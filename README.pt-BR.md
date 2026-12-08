@@ -6,9 +6,9 @@
 
 **[English](README.md) | [Português (BR)](README.pt-BR.md)**
 
-O **AI Town** é uma plataforma open-source de **Software Factory Autônoma Hub & Spoke em Duas VPS** com segurança como prioridade e GitOps auto-hospedado. A arquitetura separa completamente a orquestração de agentes de IA da execução de pipelines de CI/CD e cargas de aplicação entre dois servidores virtuais isolados conectados exclusivamente por uma malha Zero-Trust Headscale/Tailscale.
+O **AI Town** é uma plataforma open-source de **Software Factory Autônoma Hub & Spoke em Duas VPS** orientada a **GitSecOps**, conectada exclusivamente por uma malha Zero-Trust Headscale/Tailscale — com **zero portas HTTP/HTTPS abertas no Spoke**, **SSH restrito à Tailnet após o bootstrap** e **apenas `headscale.<dominio>` sem proxy no DNS público**.
 
-> Todos os serviços do **Hub** executam em containers endurecidos com sandboxing de workers via **gVisor (`runsc`)** (zero acesso ao `docker.sock` dentro dos containers de agentes). Todas as cargas do **Spoke** executam em **K3s + Argo CD + Forgejo + Woodpecker CI (backend Kubernetes)** protegidos por **Envoy Gateway** e **TLS via Cloudflare DNS-01**.
+> Todos os serviços do **Hub** executam em containers endurecidos com sandboxing de workers via **gVisor (`runsc`)** (zero acesso ao `docker.sock` dentro dos containers de agentes). Todas as cargas do **Spoke** executam em **K3s + Argo CD + Forgejo + Woodpecker CI (backend Kubernetes)** com **portões GitSecOps** (`gitleaks`, varredura de SBOM/CVE `trivy`, promoção por `--digestfile`), **Envoy Gateway** e **Cloudflare Tunnel (`cloudflared`) + TLS DNS-01**.
 
 ---
 
@@ -33,19 +33,22 @@ flowchart LR
     BROKER --> SBX
   end
 
-  subgraph SPOKE["VPS Spoke (4 vCPU / 16 GB / 200 GB) - Cluster K3s"]
+  subgraph SPOKE["VPS Spoke (4 vCPU / 16 GB / 200 GB) - Cluster K3s (Zero Portas HTTP Públicas)"]
+    CFD["cloudflared (Túnel Outbound até Cloudflare Edge)"]
     ENVOY_INT["Envoy internal-gateway (HTTPS apenas Tailnet)"]
-    ENVOY_PUB["Envoy public-gateway (:443 public-ingress opt-in)"]
-    ARGO["Argo CD (App-of-Apps GitOps)"]
+    ENVOY_PUB["Envoy public-gateway (public-ingress opt-in via Túnel)"]
+    ARGO["Argo CD (App-of-Apps GitSecOps)"]
     FORGEJO["Forgejo (Forja Git + Registry OCI)"]
-    WOODPECKER["Woodpecker CI (Pods Kubernetes, Buildah rootless)"]
+    WOODPECKER["Woodpecker CI (Pods Kubernetes, Buildah rootless + gitleaks/Trivy)"]
     CERT["cert-manager (Cloudflare DNS-01)"]
     APPS["Workloads de Produto (PSA restricted, NetPol default-deny)"]
     VM["VictoriaMetrics + Grafana + Renovate"]
+    CFD -->|"Cluster-local :443"| ENVOY_PUB
   end
 
-  CLI -->|"SSH StrictHostKeyChecking=yes"| HUB
-  CLI -->|"SSH StrictHostKeyChecking=yes"| SPOKE
+  CF_EDGE["Cloudflare Edge (CNAME *.apps proxied + WAF/DDoS)"] <-->|"Outbound 7844/443"| CFD
+  CLI -->|"SSH StrictHostKeyChecking=yes (Apenas Tailnet pós-lockdown)"| HUB
+  CLI -->|"SSH StrictHostKeyChecking=yes (Apenas Tailnet pós-lockdown)"| SPOKE
   HERMES -->|"API Forgejo/Woodpecker & kubectl somente leitura na Tailnet"| SPOKE
   HS ---|"Malha WireGuard + ACL Zero-Trust"| ENVOY_INT
 ```
@@ -56,10 +59,12 @@ flowchart LR
 
 1. **Separação Dual-VPS Hub & Spoke:** O plano de controle de IA (`Hub 2 vCPU / 8 GB`) nunca compartilha kernel do host, socket Docker ou credenciais administrativas Kubernetes com pipelines de build ou aplicações (`Spoke 4 vCPU / 16 GB`).
 2. **Hub Containerizado com gVisor (`runsc`):** O Hermes roda sem privilégios e sem `/var/run/docker.sock`. Sandboxes efêmeras de código (`engineer` / `reviewer`) sobem via `cmd/sandbox-broker` em Go usando kernel em espaço de usuário gVisor com `CapDrop: ALL`, `no-new-privileges`, `pidsLimit`, limites estritos de CPU/RAM e TTL automático.
-3. **Forja On-Premises & CI Nativa Kubernetes:** O Forgejo entrega Git e Registry OCI privados, enquanto o Woodpecker CI cria Pods nativos no namespace `ci` (`PSA restricted`) com Buildah rootless e zero DinD privilegiado.
-4. **Defesa em Profundidade de Rede e TLS:**
+3. **Forja GitSecOps On-Premises & CI Nativa Kubernetes:** O Forgejo entrega Git e Registry OCI privados, enquanto o Woodpecker CI cria Pods nativos no namespace `ci` (`PSA restricted`) com portões de `gitleaks`, `trivy` FS/imagem/SBOM CycloneDX, Buildah rootless (`--digestfile`) e zero DinD privilegiado.
+4. **Spoke com Porta Zero & Defesa em Profundidade:**
    - `nftables` nos dois nós opera fail-closed (`policy drop`) com guarda adicional `DOCKER-USER` no Hub.
-   - **Superfície pública:** O Hub expõe apenas `:443/tcp` (Headscale TLS-ALPN-01) e `:3478/udp` (DERP); o Spoke expõe `:22/tcp` e `:443/tcp` opt-in (`public-gateway`) somente para namespaces explicitamente rotulados com `aitown.io/public-ingress: "allowed"`. A porta `80` permanece fechada permanentemente via **Cloudflare DNS-01**.
+   - **DNS público mínimo:** Por padrão apenas `headscale.<dominio>` (`A`/`AAAA`, `proxied = false`) é publicado diretamente para coordenação WireGuard (`:443/tcp` TLS-ALPN-01, `:3478/udp` DERP). Nomes internos (`hub.internal.*`, `spoke.internal.*`) e painéis operam só via Split-DNS do Headscale.
+   - **Apps públicas com porta zero no Spoke (modo `tunnel` padrão):** `*.apps.<dominio>` entra por CNAME com proxy/WAF/DDoS da Cloudflare através de túnel outbound `cloudflared` até o Envoy `public-gateway`, mantendo `:443/tcp` e `:80/tcp` fechados no firewall do Spoke (modo direto `:443` é opt-in). Somente namespaces com `aitown.io/public-ingress: "allowed"` anexam rotas.
+   - **SSH apenas na Tailnet pós-bootstrap:** Execute `./bin/aitown security lockdown-ssh` após ingressar na Headscale para validar IPs `100.x` ativos e fechar a porta `22/tcp` pública em ambos os nós.
    - Painéis internos (Komodo, Hermes, Hindsight, Argo CD, Forgejo, Woodpecker, Grafana) são acessíveis apenas na Tailnet ou via `aitown tunnel`.
 5. **Software Factory Absorvida (`factory/`):** Governança multi-agente SDLC (perfis Lead, Engineer, Reviewer, máquina de estados Kanban, motor de políticas, meso-loop de CI/review, painéis Desktop/Telegram) incorporada em `factory/` com adaptador plugável (`ForgejoClient` padrão, `GitHubClient` opcional) e roteamento por risco (`routine`/`feature` -> `docker-gvisor`; `sensitive`/`infra` -> `k8s`).
 6. **Segredos Somente na Estação:** Chaves privadas SOPS+age nunca entram no Git nem nas VPS. Os segredos são descriptografados localmente em memória e enviados via streaming por `aitown secrets apply`.
@@ -98,9 +103,9 @@ make cli-build broker-build
 # 3. Provisionar infraestrutura e DNS Cloudflare (módulo Hostinger ou qualquer VPS Ubuntu 24.04)
 cd terraform && terraform init -backend=false && terraform plan
 
-# 4. Confiar fingerprints SSH out-of-band e inicializar usuário admin
-./bin/aitown host-key trust --host hub.example.com --fingerprint SHA256:...
-./bin/aitown host-key trust --host spoke.example.com --fingerprint SHA256:...
+# 4. Confiar fingerprints SSH out-of-band e inicializar usuário admin (IPs ou hosts iniciais)
+./bin/aitown host-key trust --host <ip-ou-host-hub> --fingerprint SHA256:...
+./bin/aitown host-key trust --host <ip-ou-host-spoke> --fingerprint SHA256:...
 ./bin/aitown host init --target hub
 ./bin/aitown host init --target spoke
 
@@ -108,8 +113,9 @@ cd terraform && terraform init -backend=false && terraform plan
 ./bin/aitown provision --dry-run
 ./bin/aitown provision --target all --approve-plan <hash>
 
-# 6. Aplicar segredos SOPS+age por streaming e rodar prova ponta a ponta
+# 6. Aplicar segredos SOPS+age, travar SSH só na Tailnet e validar ponta a ponta
 ./bin/aitown secrets apply --target all
+./bin/aitown security lockdown-ssh --target all
 ./bin/aitown smoke
 ./bin/aitown tunnel
 ```

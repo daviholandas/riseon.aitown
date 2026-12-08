@@ -100,6 +100,14 @@ func Catalog(repoDir string) []Profile {
 			Kind:        "k8s-manifest",
 			Description: "Renovate bot token for dependency updates",
 		},
+		{
+			Name:        "spoke-cloudflared",
+			Target:      "spoke",
+			FilePath:    filepath.Join(secDir, "spoke-cloudflared.sops.yaml"),
+			RemoteDest:  "gateway-system/cloudflared-tunnel-token",
+			Kind:        "k8s-manifest",
+			Description: "Cloudflare Tunnel (cloudflared) token for zero-port Spoke public apps ingress",
+		},
 	}
 }
 

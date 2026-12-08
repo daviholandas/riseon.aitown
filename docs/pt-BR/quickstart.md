@@ -11,7 +11,7 @@ Este guia conduz a preparação da estação de trabalho (workstation), validaç
 - Duas VPS Linux limpas:
   - **Hub**: `2 vCPU / 8 GB RAM / 100 GB`
   - **Spoke**: `4 vCPU / 16 GB RAM / 200 GB`
-- Registros DNS apontando para os IPs das VPS (com proxy Cloudflare desabilitado `proxied=false` para registros de controle).
+- Zona DNS na Cloudflare (por padrão publica apenas `headscale.<dominio>` com `proxied=false` e `*.apps` como CNAME `proxied=true` de Cloudflare Tunnel) e par de chaves `age` gerado estritamente na workstation:
 
 ## 2. Compilar a CLI e Validar Localmente
 
@@ -39,7 +39,7 @@ export SOPS_AGE_RECIPIENTS="$(grep '# public key:' ~/.config/sops/age/keys.txt |
 
 ## 4. Configurar Ambiente e Verificar Pré-voo
 
-Inicialize o arquivo de configuração local e execute as checagens estruturadas:
+Inicialize o arquivo de configuração local (informe IPs/hosts iniciais de bootstrap e depois alterne para `hub.internal.*` / `spoke.internal.*`) e execute as checagens estruturadas:
 
 ```bash
 ./bin/aitown init
@@ -51,8 +51,8 @@ Inicialize o arquivo de configuração local e execute as checagens estruturadas
 Obtenha o fingerprint SHA-256 das chaves SSH diretamente pelo console do provedor VPS antes de conectar:
 
 ```bash
-./bin/aitown host-key trust --host <hub-domain> --fingerprint SHA256:<hub-fp>
-./bin/aitown host-key trust --host <spoke-domain> --fingerprint SHA256:<spoke-fp>
+./bin/aitown host-key trust --host <ip-ou-host-hub> --fingerprint SHA256:<hub-fp>
+./bin/aitown host-key trust --host <ip-ou-host-spoke> --fingerprint SHA256:<spoke-fp>
 ```
 
 ## 6. Inicializar, Provisionar e Aplicar Segredos
@@ -60,7 +60,8 @@ Obtenha o fingerprint SHA-256 das chaves SSH diretamente pelo console do provedo
 1. Prepare os usuários administrativos e endurecimento inicial em cada host:
 
 ```bash
-./bin/aitown host init
+./bin/aitown host init --target hub
+./bin/aitown host init --target spoke
 ```
 
 2. Instale ferramentas pinadas e gere/aplique os planos de convergência para Hub e Spoke:
@@ -72,15 +73,19 @@ make setup-spoke-plan
 make provision
 ```
 
-3. Descriptografe e envie os segredos SOPS via streaming SSH seguro:
+3. Descriptografe e envie os segredos SOPS via streaming SSH seguro (incluindo `spoke-cloudflared` para o túnel sem portas abertas):
 
 ```bash
 make secrets-apply
 ```
 
-## 7. Verificar Prontidão e Abrir Túneis Privados
+## 7. Travar SSH Somente na Tailnet, Verificar Prontidão e Abrir Túneis
+
+Após confirmar que `hub` e `spoke` ingressaram na Tailnet (`100.x`), altere `hub.host` e `spoke.host` em `config.yaml` para `hub.internal.<dominio>` e `spoke.internal.<dominio>`, fixe as host keys na Tailnet e feche a porta `22/tcp` pública:
 
 ```bash
+./bin/aitown security lockdown-ssh --target all --dry-run
+./bin/aitown security lockdown-ssh --target all
 make smoke
 ./bin/aitown doctor
 ./bin/aitown status

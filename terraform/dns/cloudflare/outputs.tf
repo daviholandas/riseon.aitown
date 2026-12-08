@@ -5,3 +5,7 @@ output "records_a" {
 output "records_aaaa" {
   value = { for k, r in cloudflare_dns_record.aaaa : k => r.name }
 }
+
+output "apps_tunnel_cname" {
+  value = try(cloudflare_dns_record.apps_tunnel_cname[0].name, null)
+}

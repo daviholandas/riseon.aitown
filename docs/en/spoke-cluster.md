@@ -21,7 +21,7 @@ Every managed namespace enforces `default-deny-all` NetworkPolicies (`spoke/poli
 ## On-Premises Forge & CI (`spoke/clusters/main/forge/`)
 
 - **Forgejo (`forgejo.yaml`):** Self-hosted Git + OCI Container Registry accessible inside Tailnet at `https://forge.internal.<domain>` and `registry.internal.<domain>`.
-- **Woodpecker CI (`woodpecker.yaml`):** Connects to Forgejo OAuth and schedules pipeline steps directly as K3s Pods (`WOODPECKER_BACKEND: kubernetes`, `WOODPECKER_BACKEND_K8S_SECCTX_NONROOT: "true"`), using rootless Buildah — **zero Docker daemon, zero DinD**.
+- **Woodpecker CI (`woodpecker.yaml`):** Connects to Forgejo OAuth and schedules pipeline steps directly as K3s Pods (`WOODPECKER_BACKEND: kubernetes`, `WOODPECKER_BACKEND_K8S_SECCTX_NONROOT: "true"`), using **GitSecOps** gates (`gitleaks`, `trivy` FS/CycloneDX SBOM/CVE scan, rootless Buildah `--digestfile`) — **zero Docker daemon, zero DinD**.
 
 ## Read-Only Hermes Access
 

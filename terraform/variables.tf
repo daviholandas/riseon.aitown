@@ -22,6 +22,29 @@ variable "cloudflare_zone_id" {
   default     = ""
 }
 
+variable "public_ingress_mode" {
+  description = "Spoke public *.apps ingress mode: tunnel (Cloudflare Tunnel, zero open ports) or direct (443/tcp direct)"
+  type        = string
+  default     = "tunnel"
+
+  validation {
+    condition     = contains(["tunnel", "direct"], var.public_ingress_mode)
+    error_message = "public_ingress_mode must be 'tunnel' or 'direct'."
+  }
+}
+
+variable "cloudflare_tunnel_id" {
+  description = "Cloudflare Tunnel UUID for *.apps proxied CNAME when public_ingress_mode = 'tunnel'"
+  type        = string
+  default     = ""
+}
+
+variable "expose_node_dns_records" {
+  description = "Optional bootstrap-only toggle to publish hub.<domain> and spoke.<domain> A/AAAA records publicly"
+  type        = bool
+  default     = false
+}
+
 variable "hub_ipv4" {
   description = "Public IPv4 address of the Hub VPS (used when enable_hostinger = false)"
   type        = string

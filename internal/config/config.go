@@ -152,13 +152,13 @@ func ExampleConfig() Config {
 		},
 		Hub: HostConfig{
 			Name:    "aitown-hub",
-			Host:    "hub.example.com",
+			Host:    "hub.internal.example.com",
 			SSHUser: "ops",
 			Port:    22,
 		},
 		Spoke: HostConfig{
 			Name:    "aitown-spoke",
-			Host:    "spoke.example.com",
+			Host:    "spoke.internal.example.com",
 			SSHUser: "ops",
 			Port:    22,
 		},

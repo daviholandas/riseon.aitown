@@ -2,7 +2,7 @@
 
 > **[English](software-factory.md) | [Português (BR)](../pt-BR/software-factory.md)**
 
-Historically maintained in a separate repository, the **AI Town Software Factory** now lives natively under `factory/` inside `riseon.aitown`.
+Historically maintained in a separate repository, the **AI Town GitSecOps Software Factory** now lives natively under `factory/` inside `riseon.aitown`.
 
 ## Layout (`factory/`)
 
@@ -16,11 +16,12 @@ Historically maintained in a separate repository, the **AI Town Software Factory
 - `factory/sandbox/`: `RiskRoutedSandboxProvider` (`aitown-sandbox`) switching transparently between Hub gVisor containers (`aitown-docker-gvisor`) and Spoke K3s Pods (`aitown-k8s-sandbox`).
 - `factory/scripts/install_profiles.py`: Deterministic idempotent installer & drift verifier, wrapped by `aitown factory sync` and `aitown factory verify`.
 
-## Risk Routing & DevSecOps Delivery Tracks
+## Risk Routing & GitSecOps Delivery Tracks
 
 Configured in `factory/config/execution.yaml` (`sandbox_mode: risk`):
 - `routine` & `feature` slices execute inside Hub **gVisor (`docker-gvisor`)** via `sandbox-broker`.
 - `sensitive` & `infra` slices (auth, migrations, lockfiles, `.github/`, Terraform/Ansible/K8s manifests) automatically escalate into Spoke **K3s `sandbox`** Pods (`PSA restricted`).
+- Container promotions use `templates/pipelines/woodpecker/container-delivery.woodpecker.yaml`, enforcing `gitleaks`, `trivy` FS & CycloneDX SBOM/CVE gates, and rootless Buildah `--digestfile` pushes to Forgejo Registry before Argo CD reconciliation.
 
 Toggle execution modes safely from CLI:
 ```bash

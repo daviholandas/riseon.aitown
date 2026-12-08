@@ -1,8 +1,11 @@
 # Copy to terraform.tfvars (gitignored) and customize for your environment.
 domain                = "example.com"
 enable_hostinger      = false
-enable_cloudflare_dns = true
-cloudflare_zone_id    = "replace-with-cloudflare-zone-id"
+enable_cloudflare_dns   = true
+cloudflare_zone_id      = "replace-with-cloudflare-zone-id"
+public_ingress_mode     = "tunnel"
+cloudflare_tunnel_id    = ""
+expose_node_dns_records = false
 
 # Supply VPS IPs directly when using any Ubuntu provider (enable_hostinger = false):
 hub_ipv4   = "203.0.113.10"

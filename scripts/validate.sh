@@ -41,7 +41,7 @@ fi
 echo "==> 4/7 Go CLI + sandbox-broker vet, race tests, build & static audit"
 make cli-test cli-build broker-build
 ./bin/aitown security audit --static --repo "$ROOT_DIR" --json >/dev/null
-echo "Static audit passed (22 checks)."
+echo "Static audit passed (25 checks)."
 
 echo "==> 5/7 Absorbed Software Factory pytest suite"
 make factory-test

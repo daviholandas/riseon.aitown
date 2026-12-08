@@ -11,19 +11,20 @@ output "headscale_fqdn" {
 output "hub_endpoints" {
   description = "Effective Hub VPS addresses"
   value = {
-    ipv4 = local.effective_hub_ipv4
-    ipv6 = local.effective_hub_ipv6
-    fqdn = "hub.${var.domain}"
+    ipv4         = local.effective_hub_ipv4
+    ipv6         = local.effective_hub_ipv6
+    private_fqdn = "hub.internal.${var.domain}"
   }
 }
 
 output "spoke_endpoints" {
   description = "Effective Spoke VPS addresses"
   value = {
-    ipv4      = local.effective_spoke_ipv4
-    ipv6      = local.effective_spoke_ipv6
-    fqdn      = "spoke.${var.domain}"
-    apps_glob = "*.apps.${var.domain}"
+    ipv4                = local.effective_spoke_ipv4
+    ipv6                = local.effective_spoke_ipv6
+    private_fqdn        = "spoke.internal.${var.domain}"
+    apps_glob           = "*.apps.${var.domain}"
+    public_ingress_mode = var.public_ingress_mode
   }
 }
 

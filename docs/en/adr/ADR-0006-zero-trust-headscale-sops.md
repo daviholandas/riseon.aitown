@@ -11,8 +11,8 @@ Connecting two VPS nodes and an operator workstation over the public internet in
 
 ## Decision
 
-1. **Private Tailnet via Self-Hosted Headscale:** Headscale runs on the Hub (`443/tcp` TLS-ALPN-01 + `3478/udp` DERP) with explicit ACL policies (`sec-headscale-acl`) restricting `workstation`, `hub`, and `spoke` communication to exact required ports. All administrative panels (`9119`, `9120`, `8888`, `8080`, `3000`, `8000`, `3001`) remain private to Tailnet/loopback (`*.internal.example.com`) or `aitown tunnel`.
-2. **Host-Level Fail-Closed `nftables` + `DOCKER-USER`:** Public firewall chains default to `drop`; Docker's `DOCKER-USER` chain ensures container port mappings cannot silently bypass host firewall policy (`sec-nftables-drop`).
+1. **Private Tailnet via Self-Hosted Headscale & Minimal Public DNS:** Headscale runs on the Hub (`443/tcp` TLS-ALPN-01 + `3478/udp` DERP) with explicit ACL policies (`sec-headscale-acl`) and Split-DNS for `hub.internal.*`, `spoke.internal.*`, and all admin UIs (`9119`, `9120`, `8888`, `8080`, `3000`, `8000`, `3001`). By default (`expose_node_dns_records = false`), `headscale.<domain>` is the ONLY unproxied public infrastructure record.
+2. **Host-Level Fail-Closed `nftables`, `DOCKER-USER` & Tailnet-Only SSH Lockdown:** Public firewall chains default to `drop`; Docker's `DOCKER-USER` chain blocks bypassed container ports (`sec-nftables-drop`); and `aitown security lockdown-ssh` disables public `22/tcp` post-bootstrap after verifying an active `100.x` `tailscale0` IP (`sec-ssh-tailnet-lockdown`).
 3. **Strict SSH Pinning (`StrictHostKeyChecking=yes`):** `aitown` requires explicit out-of-band host key verification via `aitown host-key trust --host ... --fingerprint SHA256:...` (`internal/sshx`)—no automatic TOFU acceptance.
 4. **Workstation-Only SOPS + `age`:** Encrypted `*.sops.yaml` secrets never decrypt in Git or in-cluster. The operator workstation decrypts locally and streams secrets over pinned SSH (`aitown secrets apply`). Supply-chain assets are digest-pinned in `security/artifacts.lock.yaml` and `security/images.lock.yaml`.
 

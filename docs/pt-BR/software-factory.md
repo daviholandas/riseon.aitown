@@ -2,7 +2,7 @@
 
 # Software Factory Absorvida (`factory/`)
 
-A governança e o motor multiagente anteriormente mantidos em um repositório separado foram integralmente absorvidos em `factory/` dentro de `riseon.aitown` e integrados à CLI via `aitown factory` (`internal/factorycli`).
+A governança e o motor multiagente anteriormente mantidos em um repositório separado foram integralmente absorvidos em `factory/` dentro de `riseon.aitown` sob o paradigma **GitSecOps** e integrados à CLI via `aitown factory` (`internal/factorycli`).
 
 ## Estrutura de `factory/`
 
@@ -22,7 +22,7 @@ A fábrica suporta tanto o **Forgejo on-premise** no Spoke quanto **GitHub** (po
 - Validação estrita de nomes de repositório e referências (`valid_repo`, `valid_ref`) bloqueando traversal (`..`).
 - Resolução portável de credenciais via `AITOWN_HERMES_ROOT`, `RISEON_HERMES_ROOT` ou `HERMES_HOME`.
 
-## Roteamento de Sandbox por Nível de Risco (`RiskRoutedSandboxProvider`)
+## Roteamento de Sandbox por Nível de Risco (`RiskRoutedSandboxProvider`) & Esteiras GitSecOps
 
 Cada tarefa no quadro Kanban é encaminhada automaticamente ao ambiente de execução proporcional ao risco:
 
@@ -30,6 +30,8 @@ Cada tarefa no quadro Kanban é encaminhada automaticamente ao ambiente de execu
    - Executadas no Hub via `sandbox-broker` em containers efêmeros com runtime kernel user-space **`runsc` (gVisor)**, inicialização em subsegundos e sem acesso ao `docker.sock`.
 2. **Tarefas `sensitive` e `infra` → `k8s` (`aitown-k8s-sandbox`)**:
    - Executadas no Spoke em Pods efêmeros no namespace `sandbox` sob perfil PSA `restricted` e NetworkPolicy `default-deny`.
+3. **Promoção GitSecOps de Imagens**:
+   - O template `templates/pipelines/woodpecker/container-delivery.woodpecker.yaml` executa `gitleaks`, scan `trivy fs`, build OCI rootless com Buildah, geração de SBOM CycloneDX + portão `trivy image` (`HIGH,CRITICAL`) e push por digest imutável (`--digestfile`) para o Forgejo Registry antes da reconciliação pelo Argo CD.
 
 ## Operação via CLI & Testes
 

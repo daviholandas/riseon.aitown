@@ -27,21 +27,21 @@ chmod 600 ~/.config/sops/age/keys.txt
 2. **Initialize CLI config (`~/.config/aitown/config.yaml`):**
    ```bash
    ./bin/aitown init
-   # Edit domain, hub.host, spoke.host, and ssh.key_path
+   # Set hub.host/spoke.host to initial bootstrap IPs/hostnames (later switch to hub.internal.* / spoke.internal.*)
    ./bin/aitown preflight
    ```
 3. **Provision DNS & Infrastructure (`terraform/`):**
    ```bash
    cd terraform
-   cp terraform.tfvars.example terraform.tfvars
+   cp terraform.tfvars.example terraform.tfvars   # public_ingress_mode = "tunnel", expose_node_dns_records = false
    terraform init -backend=false
    terraform plan -out=tfplan
    terraform apply tfplan
    ```
 4. **Verify SSH host keys out-of-band & bootstrap non-root `ops` user:**
    ```bash
-   ./bin/aitown host-key trust --host hub.example.com --fingerprint SHA256:...
-   ./bin/aitown host-key trust --host spoke.example.com --fingerprint SHA256:...
+   ./bin/aitown host-key trust --host <hub-ip-or-host> --fingerprint SHA256:...
+   ./bin/aitown host-key trust --host <spoke-ip-or-host> --fingerprint SHA256:...
    ./bin/aitown host init --target hub
    ./bin/aitown host init --target spoke
    ```
@@ -50,13 +50,16 @@ chmod 600 ~/.config/sops/age/keys.txt
    ./bin/aitown provision --dry-run
    ./bin/aitown provision --target all --approve-plan <16-char-sha256-hash>
    ```
-6. **Stream encrypted secrets without putting `age` keys on the servers:**
+6. **Stream encrypted secrets (including `spoke-cloudflared`) without putting `age` keys on the servers:**
    ```bash
    cp .sops.yaml.example .sops.yaml   # add your age public key
    ./bin/aitown secrets apply --target all
    ```
-7. **Verify runtime health & open local tunnels:**
+7. **Lock down SSH to Tailnet-only (`tailscale0`) after Headscale enrollment, then verify:**
    ```bash
+   # Switch hub.host / spoke.host to hub.internal.<domain> / spoke.internal.<domain> in config.yaml and trust Tailnet host keys
+   ./bin/aitown security lockdown-ssh --target all --dry-run
+   ./bin/aitown security lockdown-ssh --target all
    ./bin/aitown security audit --json
    ./bin/aitown smoke
    ./bin/aitown tunnel

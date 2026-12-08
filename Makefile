@@ -1,4 +1,4 @@
-.PHONY: preflight validate cli-build cli-test cli-install broker-build factory-test test security-static bootstrap-vps-tools setup-hub-plan setup-hub setup-spoke-plan setup-spoke secrets-apply smoke provision host-key-trust
+.PHONY: preflight validate cli-build cli-test cli-install broker-build factory-test test security-static lockdown-ssh bootstrap-vps-tools setup-hub-plan setup-hub setup-spoke-plan setup-spoke secrets-apply smoke provision host-key-trust
 
 SHELL := /bin/bash
 
@@ -27,6 +27,9 @@ validate:
 
 security-static: cli-build
 	@./bin/aitown security audit --static --json
+
+lockdown-ssh: cli-build
+	@./bin/aitown security lockdown-ssh --target "$(TARGET)"
 
 preflight: cli-build
 	@./bin/aitown preflight

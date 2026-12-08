@@ -4,15 +4,21 @@
 
 AI Town keeps control planes completely dark on the public internet while allowing clean, HTTPS-only public exposure for opted-in product apps on `.apps.<domain>`.
 
-## Domain & DNS Topology (Cloudflare DNS-Only)
+## Domain & DNS Topology (Minimal Public Exposure + Cloudflare Tunnel)
 
-Configure Cloudflare DNS (`proxied = false` — orange cloud **OFF**) so ACME TLS-ALPN-01 on Headscale works directly:
+By default (`public_ingress_mode = "tunnel"`, `expose_node_dns_records = false`), only **`headscale.<domain>`** is exposed unproxied in public DNS; node FQDNs (`hub.internal.<domain>`, `spoke.internal.<domain>`) and admin UIs resolve privately inside Headscale Split-DNS:
 
-| Hostname | Target Node | Visibility | Certificate Issuer |
+| Hostname | Target / DNS Record | Visibility | Certificate Issuer |
 |---|---|---|---|
-| `headscale.<domain>` | Hub Public IPv4/IPv6 | Public `:443/tcp` & `:3478/udp` | Headscale built-in ACME TLS-ALPN-01 |
-| `*.internal.<domain>` (`hermes`, `komodo`, `hindsight`, `forge`, `registry`, `ci`, `argocd`, `grafana`) | Hub/Spoke Tailnet IPs | **Tailnet only** (Headscale `extra_records`) | Caddy (Hub) & cert-manager (Spoke) via **Cloudflare DNS-01** |
-| `*.apps.<domain>` | Spoke Public IPv4/IPv6 | Public **HTTPS `:443` only** (`port 80` closed) | cert-manager ClusterIssuer via **Cloudflare DNS-01** |
+| `headscale.<domain>` | Hub Public IP (`A`/`AAAA`, `proxied = false`) | Public `:443/tcp` & `:3478/udp` | Headscale built-in ACME TLS-ALPN-01 |
+| `*.internal.<domain>` (`hub`, `spoke`, `hermes`, `komodo`, `hindsight`, `forge`, `registry`, `ci`, `argocd`, `grafana`) | Hub/Spoke Tailnet IPs (`100.64.x.x`) | **Tailnet only** (Headscale `extra_records`) | Caddy (Hub) & cert-manager (Spoke) via **Cloudflare DNS-01** |
+| `*.apps.<domain>` (`tunnel` mode default) | Proxied `CNAME` `<tunnel-id>.cfargotunnel.com` (`proxied = true`) | Cloudflare Edge WAF/DDoS -> outbound `cloudflared` (**0 public Spoke ports**) | Cloudflare Edge + internal `cert-manager` DNS-01 to Envoy `public-gateway` |
+| `*.apps.<domain>` (`direct` mode opt-in) | Spoke Public IP (`A`/`AAAA`, `proxied = false`) | Public **HTTPS `:443` only** (`port 80` closed) | cert-manager ClusterIssuer via **Cloudflare DNS-01** |
+
+To enable `cloudflared` in the default `tunnel` mode:
+1. Create a Cloudflare Tunnel in Zero Trust pointing `*.apps.<domain>` -> `https://envoy-gateway-system-public-gateway.gateway-system.svc.cluster.local:443` (never to `internal-gateway`).
+2. Import the tunnel token via SOPS profile `spoke-cloudflared` (`secrets/examples/cloudflared-tunnel.example.yaml`) and set `cloudflare_tunnel_id` in `terraform.tfvars`.
+3. `spoke/clusters/main/platform/cloudflare-tunnel/deployment.yaml` runs rootless `cloudflared` inside `gateway-system`, confined by `constrain-cloudflared` `NetworkPolicy`.
 
 ## Exposing a Product Application Safely
 

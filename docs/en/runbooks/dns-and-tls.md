@@ -6,14 +6,14 @@ This runbook documents certificate issuance, Headscale MagicDNS naming, and how 
 
 ## 1. DNS Record Layout (Cloudflare)
 
-All control-plane DNS records must have Cloudflare orange-cloud proxying disabled (`proxied=false`) so raw TCP/UDP traffic (SSH, Headscale TLS-ALPN-01, DERP STUN/UDP, WireGuard, Envoy TLS passthrough/termination) arrives directly at your VPS nodes.
+Only `headscale.<domain>` requires unproxied DNS (`proxied=false`) so ACME TLS-ALPN-01 (`443/tcp`) and DERP STUN (`3478/udp`) reach the Hub directly. Public `*.apps.<domain>` traffic defaults to a Cloudflare-proxied Tunnel `CNAME` (`proxied=true`) routed via outbound `cloudflared`, while `hub.*`, `spoke.*`, and admin UIs stay inside Headscale Split-DNS:
 
 | Record Pattern | Target | Proxy | Purpose |
 |---|---|---|---|
-| `hub.example.com` | Hub IPv4/IPv6 | `false` | SSH (`22/tcp`), Headscale ACME (`443/tcp`), DERP (`3478/udp`) |
-| `spoke.example.com` | Spoke IPv4/IPv6 | `false` | SSH (`22/tcp`) and Spoke node control endpoint |
-| `*.internal.example.com` | Tailnet IPs / Internal Gateway | `false` | Private services (Hermes, Komodo, Hindsight, Forgejo, Woodpecker, Argo CD, Grafana) |
-| `*.apps.example.com` | Spoke Public Gateway IPv4/IPv6 | `false` | Explicitly opted-in public product workloads (`443/tcp` only) |
+| `headscale.<domain>` | Hub IPv4/IPv6 | `false` | Headscale ACME (`443/tcp`) & DERP (`3478/udp`) |
+| `*.internal.example.com` (`hub`, `spoke`, admin UIs) | Tailnet IPs / Internal Gateway | Tailnet DNS | Private nodes & control-plane services |
+| `*.apps.example.com` (`tunnel` default) | `<tunnel-id>.cfargotunnel.com` (`CNAME`) | `true` | Cloudflare WAF/DDoS -> outbound `cloudflared` -> Envoy `public-gateway` (0 public Spoke ports) |
+| `*.apps.example.com` (`direct` opt-in) | Spoke Public Gateway IPv4/IPv6 | `false` | Direct opted-in public product workloads (`443/tcp` only) |
 
 ## 2. Hub TLS Architecture
 
@@ -31,7 +31,7 @@ The Spoke cluster separates traffic at the Envoy Gateway layer (`spoke/clusters/
    - Hosts `forgejo-internal`, `woodpecker-internal`, `argocd-internal`, and `grafana-internal`.
 
 2. **`public-gateway` (`*.apps.example.com`)**
-   - Exposed on `443/tcp` only.
+   - In the default `tunnel` mode (`spoke_public_ingress_mode: "tunnel"`), reachable strictly via outbound `cloudflared` (`spoke/clusters/main/platform/cloudflare-tunnel/deployment.yaml`) with **zero open HTTP/HTTPS ports** on the Spoke firewall (`443/tcp` opens only when `direct` mode is opted in).
    - **Default-closed by namespace policy**: rejects routes unless the workload namespace explicitly sets the label `aitown.io/public-ingress: "allowed"` and provides a dedicated NetworkPolicy allowing traffic from Envoy Gateway.
    - Protected by Envoy Gateway policies in `spoke/policies/gateway-policy.yaml`:
      - `ClientTrafficPolicy`: TLS `1.3` minimum version.

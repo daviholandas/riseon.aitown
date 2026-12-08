@@ -25,9 +25,9 @@ Todo namespace gerenciado impõe **NetworkPolicy padrão `default-deny`** (`sec-
 ## Forgejo & Woodpecker CI On-Premise
 
 - **Forgejo**: Forja Git privada + Registry OCI containerizado na Tailnet, eliminando a necessidade de expor código-fonte proprietário ou fluxos internos antes da publicação.
-- **Woodpecker CI (Backend Kubernetes + Buildah Rootless)**:
-  - Opera nativamente criando Pods no namespace `ci` sob perfil PSA `restricted` (`sec-spoke-woodpecker-k8s`).
-  - **Zero Docker-in-Docker (DinD)**: Imagens de container são construídas sem privilégios elevados usando Buildah rootless e enviadas ao registry interno do Forgejo ou registry configurado.
+- **Woodpecker CI (Backend Kubernetes + GitSecOps + Buildah Rootless)**:
+  - Opera nativamente criando Pods no namespace `ci` sob perfil PSA `restricted` (`sec-spoke-woodpecker-k8s`), executando portões GitSecOps (`gitleaks`, `trivy` FS/imagem/SBOM CycloneDX) e Buildah rootless (`--digestfile`).
+  - **Zero Docker-in-Docker (DinD)**: Imagens de container são construídas sem privilégios elevados e enviadas ao registry interno do Forgejo somente após passar nos scans.
 
 ## Permissões do Hub no Spoke (`hermes-observer`)
 

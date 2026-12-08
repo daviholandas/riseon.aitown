@@ -35,7 +35,7 @@ func TestClientUsesStrictHostKeyCheckingAndRoutesTargets(t *testing.T) {
 	if !strings.Contains(joined, "StrictHostKeyChecking=yes") {
 		t.Fatalf("missing StrictHostKeyChecking=yes in args: %v", captured)
 	}
-	if !strings.Contains(joined, "ops@spoke.example.com") {
+	if !strings.Contains(joined, "ops@spoke.internal.example.com") {
 		t.Fatalf("expected spoke endpoint in args: %v", captured)
 	}
 }

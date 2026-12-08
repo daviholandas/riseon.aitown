@@ -35,18 +35,24 @@ table inet aitown_filter {
         iifname "tailscale0" tcp dport { 22, 443 } accept
 {% endif %}
 
-        # Public SSH with rate-limiting and per-source concurrency cap
+{% if ssh_public_enabled | default(true) | bool %}
+        # Bootstrap-only public SSH with rate-limiting and per-source concurrency cap
         tcp dport 22 ct state new meter ssh_concurrency { ip saddr ct count over 5 } drop
         tcp dport 22 ct state new meter ssh_ratelimit { ip saddr limit rate 15/minute burst 5 packets } accept
         tcp dport 22 ct state new drop
+{% else %}
+        # Public SSH disabled (Tailnet-only lockdown; SSH accepted exclusively on tailscale0)
+{% endif %}
 
 {% if node_role == 'hub' %}
         # Hub public ingress: Headscale HTTPS (:443 TLS-ALPN-01) and embedded DERP (:3478/udp)
         tcp dport 443 accept
         udp dport 3478 accept
-{% else %}
-        # Spoke public ingress: Envoy public-gateway (:443 HTTPS ONLY, port 80 permanently closed)
+{% elif spoke_public_ingress_mode | default('tunnel') == 'direct' %}
+        # Spoke direct public ingress mode (opt-in): Envoy public-gateway (:443 HTTPS ONLY, port 80 permanently closed)
         tcp dport 443 accept
+{% else %}
+        # Spoke tunnel mode (default): ZERO public HTTP/HTTPS ports exposed; *.apps enters via outbound cloudflared -> Envoy public-gateway
 {% endif %}
     }
 

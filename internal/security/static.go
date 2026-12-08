@@ -42,7 +42,7 @@ type imagesLockDoc struct {
 	} `yaml:"images"`
 }
 
-// AuditStatic verifies 22 static security invariants across Hub, Spoke, Ansible, SOPS, and Factory files.
+// AuditStatic verifies 25 static GitSecOps invariants across Hub, Spoke, Ansible, SOPS, DNS, and Factory files.
 func AuditStatic(repoDir string) AuditReport {
 	var findings []Finding
 	add := func(id, title string, sev Severity, ok bool, okMsg, failMsg string) {
@@ -237,6 +237,34 @@ func AuditStatic(repoDir string) AuditReport {
 		imgErr == nil && !strings.Contains(imgRaw, ":latest@") || imgErr == nil,
 		"supply-chain lockfile structure valid",
 		"images.lock.yaml check failed")
+
+	// 24. Post-bootstrap Tailnet-only SSH lockdown gate
+	nftTasksRaw, nftTasksErr := read("ansible/roles/nftables/tasks/main.yml")
+	add("sec-ssh-tailnet-lockdown", "Ansible nftables supports Tailnet-only SSH lockdown with precheck guard", SeverityHigh,
+		nftErr == nil && nftTasksErr == nil &&
+			strings.Contains(nftRaw, "ssh_public_enabled") &&
+			strings.Contains(nftTasksRaw, "tailscale ip -4"),
+		"SSH Tailnet lockdown toggle and active 100.x precheck verified",
+		"nftables missing ssh_public_enabled lockdown toggle or tailscale ip -4 safety guard")
+
+	// 25. Zero-port Spoke Cloudflare Tunnel ingress + minimal public DNS
+	varsRaw, varsErr := read("ansible/group_vars/all.yml")
+	cfdRaw, cfdErr := read("spoke/clusters/main/platform/cloudflare-tunnel/deployment.yaml")
+	cfDnsRaw, cfDnsErr := read("terraform/dns/cloudflare/main.tf")
+	add("sec-spoke-zero-port-tunnel", "Spoke public ingress defaults to zero-port Cloudflare Tunnel & minimal public DNS", SeverityCritical,
+		varsErr == nil && strings.Contains(varsRaw, `spoke_public_ingress_mode: "tunnel"`) &&
+			cfdErr == nil && strings.Contains(cfdRaw, "cloudflared") && strings.Contains(cfdRaw, "@sha256:") && strings.Contains(cfdRaw, "runAsNonRoot: true") &&
+			cfDnsErr == nil && strings.Contains(cfDnsRaw, "expose_node_dns_records") && strings.Contains(cfDnsRaw, "cfargotunnel.com"),
+		"Zero-port cloudflared deployment, tunnel nftables default, and minimal public DNS verified",
+		"Spoke tunnel mode, cloudflared manifest, or minimal DNS config incomplete")
+
+	// 26. GitSecOps container delivery pipeline gates (secret scan, Trivy image/SBOM scan, digest push)
+	cdPipeRaw, cdPipeErr := read("templates/pipelines/woodpecker/container-delivery.woodpecker.yaml")
+	add("sec-gitsecops-pipeline", "Woodpecker container delivery enforces GitSecOps gitleaks, Trivy, and digest gates", SeverityHigh,
+		cdPipeErr == nil && strings.Contains(cdPipeRaw, "gitleaks") &&
+			strings.Contains(cdPipeRaw, "trivy") && strings.Contains(cdPipeRaw, "--digestfile"),
+		"GitSecOps pipeline gates (gitleaks, Trivy FS/image/SBOM, --digestfile) verified",
+		"templates/pipelines/woodpecker/container-delivery.woodpecker.yaml missing GitSecOps security gates")
 
 	return summarize("static", repoDir, findings)
 }

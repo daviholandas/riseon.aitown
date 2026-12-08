@@ -50,9 +50,12 @@ var (
 	flagForgeProv   string
 	flagForgeURL    string
 	flagForgeToken  string
-	flagBranch      string
-	flagChecks      []string
-	flagCredFile    string
+	flagBranch         string
+	flagChecks         []string
+	flagCredFile       string
+	flagLockdownTarget string
+	flagLockdownDryRun bool
+	flagRemoteRepo     string
 )
 
 var rootCmd = &cobra.Command{
@@ -359,7 +362,7 @@ var secretsApplyCmd = &cobra.Command{
 
 var securityCmd = &cobra.Command{
 	Use:   "security",
-	Short: "Security posture audits for Hub, Spoke, and Factory",
+	Short: "Security posture audits and hardening actions for Hub, Spoke, and Factory",
 }
 
 var securityAuditCmd = &cobra.Command{
@@ -397,6 +400,34 @@ var securityAuditCmd = &cobra.Command{
 		}
 		if rep.Failed > 0 {
 			return fmt.Errorf("security audit failed (%d failing check(s))", rep.Failed)
+		}
+		return nil
+	},
+}
+
+var securityLockdownSSHCmd = &cobra.Command{
+	Use:   "lockdown-ssh",
+	Short: "Disable public port 22/tcp post-bootstrap so SSH is reachable strictly via Tailscale",
+	RunE: func(cmd *cobra.Command, args []string) error {
+		var client *sshx.Client
+		if !flagLockdownDryRun {
+			c, _, err := loadClient()
+			if err != nil {
+				return err
+			}
+			client = c
+		}
+		ctx, cancel := signalContext()
+		defer cancel()
+		res, err := security.LockdownSSH(ctx, client, flagLockdownTarget, flagRemoteRepo, flagLockdownDryRun)
+		if err != nil {
+			return err
+		}
+		if flagJSON {
+			return printJSON(res)
+		}
+		for _, r := range res {
+			fmt.Printf("%-6s [%-7s] %s (%s)\n", r.Target, r.Status, r.Detail, r.Command)
 		}
 		return nil
 	},
@@ -748,6 +779,10 @@ func init() {
 
 	securityAuditCmd.Flags().BoolVar(&flagStatic, "static", false, "Run local repository static security invariants only")
 
+	securityLockdownSSHCmd.Flags().StringVar(&flagLockdownTarget, "target", "all", "Target node: hub | spoke | all")
+	securityLockdownSSHCmd.Flags().BoolVar(&flagLockdownDryRun, "dry-run", false, "Preview Tailnet-only SSH lockdown commands without applying")
+	securityLockdownSSHCmd.Flags().StringVar(&flagRemoteRepo, "remote-repo", "/opt/aitown/repo", "Repository path on the remote Hub/Spoke VPS")
+
 	doctorCmd.Flags().StringVar(&flagTarget, "target", "all", "Target: hub | spoke | all")
 	smokeCmd.Flags().StringVar(&flagTarget, "target", "all", "Target: hub | spoke | all")
 	statusCmd.Flags().StringVar(&flagTarget, "target", "all", "Target: hub | spoke | all")
@@ -768,7 +803,7 @@ func init() {
 	hostCmd.AddCommand(hostInitCmd)
 	hostKeyCmd.AddCommand(hostKeyTrustCmd)
 	secretsCmd.AddCommand(secretsListCmd, secretsImportCmd, secretsApplyCmd)
-	securityCmd.AddCommand(securityAuditCmd)
+	securityCmd.AddCommand(securityAuditCmd, securityLockdownSSHCmd)
 	repoCmd.AddCommand(repoHardenCmd)
 	factoryCmd.AddCommand(factoryStatusCmd, factoryModeCmd, factorySyncCmd, factoryVerifyCmd)
 	skillsCmd.AddCommand(skillsInstallCmd)

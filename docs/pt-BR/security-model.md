@@ -2,11 +2,13 @@
 
 # Modelo de Segurança
 
-A arquitetura de segurança do **AI Town** foi desenhada em **cinco anéis de defesa em profundidade** para impedir exposição acidental da superfície administrativa, escalonamento de privilégios por código gerado por IA e vazamento de segredos ou dados pessoais.
+A arquitetura de segurança do **AI Town** foi desenhada em **cinco anéis GitSecOps de defesa em profundidade** para impedir exposição acidental da superfície administrativa, escalonamento de privilégios por código gerado por IA e vazamento de segredos ou dados pessoais.
 
-## Anel 1: Perímetro de Host & SSH
+## Anel 1: Perímetro de Host, DNS Mínimo & SSH na Tailnet
 
-- **Firewall `nftables` Fail-Closed + `DOCKER-USER`**: Política padrão `drop`. No Hub, apenas `22/tcp` (SSH), `443/tcp` (Headscale TLS-ALPN-01) e `3478/udp` (DERP STUN) são expostos publicamente; a porta `80/tcp` permanece permanentemente bloqueada. A cadeia `DOCKER-USER` impede que mapeamentos de porta do Docker contornem as regras do host.
+- **Firewall `nftables` Fail-Closed + `DOCKER-USER`**: Política padrão `drop`. No Hub, `22/tcp` fica aberta apenas durante o bootstrap inicial (fechada pós-bootstrap por `aitown security lockdown-ssh` após validar o IP `100.x` em `tailscale0`), permanecendo abertas publicamente somente `443/tcp` (Headscale TLS-ALPN-01) e `3478/udp` (DERP STUN). A cadeia `DOCKER-USER` impede que mapeamentos de porta do Docker contornem as regras do host.
+- **Spoke com Zero Portas HTTP Públicas por Padrão**: Com `spoke_public_ingress_mode: "tunnel"`, **nenhuma porta HTTP/HTTPS pública** (`80` ou `443`) permanece aberta no Spoke (`cloudflared` inicia túnel outbound até a Cloudflare Edge e entrega somente ao Envoy `public-gateway`); `22/tcp` fecha após `lockdown-ssh` e API K3s (`6443`), etcd, kubelet e NodePorts sofrem `drop` fora da `tailscale0`.
+- **DNS Público Mínimo**: Por padrão o Terraform publica sem proxy apenas `headscale.<dominio>` (`A`/`AAAA`) e um `CNAME` proxied de Tunnel para `*.apps.<dominio>`, mantendo `hub.*` e `spoke.*` privados no Split-DNS do Headscale (`expose_node_dns_records = false`).
 - **Autenticação SSH Estrita (`StrictHostKeyChecking=yes`)**: A CLI (`internal/sshx`) recusa Trust On First Use (TOFU). Todo operador deve verificar a impressão digital da host key fora de banda junto ao provedor VPS e fixá-la explicitamente via `aitown host-key trust --host <host> --fingerprint SHA256:...`.
 
 ## Anel 2: Isolamento de Containers & Sandbox no Hub
@@ -32,24 +34,25 @@ A arquitetura de segurança do **AI Town** foi desenhada em **cinco anéis de de
 - **SOPS + `age` Apenas na Workstation**: A chave privada (`~/.config/sops/age/keys.txt`) nunca entra no Git nem em nenhuma VPS. O comando `aitown secrets apply` descriptografa na estação do operador e injeta segredos via streaming SSH.
 - **Binários e Imagens Pinados por Digest**:
   - `security/artifacts.lock.yaml`: Checksums SHA-256 de binários de host.
-  - `security/images.lock.yaml`: **20 imagens** de container pinadas por digest imutável `sha256:...`.
+  - `security/images.lock.yaml`: **21 imagens** de container pinadas por digest imutável `sha256:...` (incluindo `cloudflared`).
 
-## Anel 5: Auditoria Estática Automatizada (22 Verificações)
+## Anel 5: Esteira GitSecOps & Auditoria Estática Automatizada (25 Verificações)
 
-Execute a auditoria offline antes de qualquer alteração de infraestrutura ou commit:
+- `templates/pipelines/woodpecker/container-delivery.woodpecker.yaml` aplica portões GitSecOps antes de enviar ao Forgejo Registry: detecção de segredos `gitleaks`, scan `trivy fs`, build OCI rootless com Buildah, geração de SBOM CycloneDX + portão `HIGH,CRITICAL` no `trivy image` e push imutável `--digestfile`.
+- Execute a auditoria offline antes de qualquer alteração de infraestrutura ou commit:
 
 ```bash
 ./bin/aitown security audit --static --repo . --json
 ```
 
-As **22 verificações** implementadas em `internal/security/static.go` cobrem:
+As **25 verificações** implementadas em `internal/security/static.go` cobrem:
 
 | Categoria | IDs de Verificação |
 |---|---|
 | Cadeia de Suprimentos | `sec-artifacts-lock`, `sec-images-lock`, `sec-images-lock-unblocked` |
 | Hub Docker & Broker | `sec-hub-compose-exists`, `sec-hub-compose-digests`, `sec-hub-hermes-no-docker-sock`, `sec-hub-broker-runsc`, `sec-hub-headscale-ports`, `sec-docker-gvisor`, `sec-broker-policy` |
-| Rede & Host | `sec-headscale-acl`, `sec-nftables-drop`, `sec-k3s-hardening` |
-| Spoke GitOps & Ingress | `sec-spoke-psa`, `sec-spoke-netpol-deny`, `sec-spoke-gateway-isolation`, `sec-spoke-certmanager-dns01`, `sec-spoke-woodpecker-k8s` |
+| Rede & Host | `sec-headscale-acl`, `sec-nftables-drop`, `sec-k3s-hardening`, `sec-ssh-tailnet-lockdown` |
+| Spoke GitSecOps & Ingress | `sec-spoke-psa`, `sec-spoke-netpol-deny`, `sec-spoke-gateway-isolation`, `sec-spoke-certmanager-dns01`, `sec-spoke-woodpecker-k8s`, `sec-spoke-zero-port-tunnel`, `sec-gitsecops-pipeline` |
 | Segredos, Vazamentos & Factory | `sec-sops-rules`, `sec-no-plaintext-keys`, `sec-no-personal-data`, `sec-factory-sandbox` |
 
 ## Próximos Passos

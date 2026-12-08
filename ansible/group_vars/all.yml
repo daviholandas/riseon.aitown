@@ -17,10 +17,19 @@ k3s_node_name: "aitown-spoke"
 docker_gvisor_enabled: true
 hub_stack_dir: "/opt/aitown/hub"
 
+# SSH public exposure (`true` only during initial bootstrap; run `aitown security lockdown-ssh` post-bootstrap to accept SSH strictly over Tailscale)
+ssh_public_enabled: true
+
+# Spoke public ingress mode:
+# - "tunnel" (default): ZERO public HTTP/HTTPS ports on Spoke; *.apps routes via outbound cloudflared -> Envoy public-gateway
+# - "direct": opens public 443/tcp on Spoke directly to Envoy public-gateway (port 80 remains closed)
+spoke_public_ingress_mode: "tunnel"
+
 # Public ports allowed per node role (port 80 is permanently closed on both nodes)
 hub_public_tcp_ports: [22, 443]
 hub_public_udp_ports: [3478]
-spoke_public_tcp_ports: [22, 443]
+# Controlled by ssh_public_enabled (22) and spoke_public_ingress_mode (443 only when direct)
+spoke_public_tcp_ports: []
 spoke_public_udp_ports: []
 
 # Cluster & internal ports blocked on public interfaces

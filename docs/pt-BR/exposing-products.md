@@ -4,16 +4,21 @@
 
 No **AI Town**, nenhum serviço implantado no cluster Spoke se torna acessível pela internet por acidente. A separação entre serviços internos de operação e aplicações públicas acontece no nível de DNS, Gateway, Namespace, NetworkPolicy e Certificados TLS.
 
-## 1. Configuração DNS na Cloudflare (`proxied=false`)
+## 1. Topologia DNS na Cloudflare (Exposição Pública Mínima + Cloudflare Tunnel)
 
-Mantenha o proxy laranja da Cloudflare desabilitado (`proxied=false`, modo "DNS Only") para que o tráfego TLS/WireGuard/SSH chegue diretamente aos nós:
+Por padrão (`public_ingress_mode = "tunnel"`, `expose_node_dns_records = false`), **somente `headscale.<dominio>`** é publicado sem proxy no DNS público; nomes dos nós (`hub.internal.<dominio>`, `spoke.internal.<dominio>`) e todos os painéis internos resolvem exclusivamente via Split-DNS do Headscale:
 
-| Padrão DNS | Destino | Proxy | Finalidade |
+| Padrão DNS | Destino / Registro DNS | Visibilidade | Finalidade |
 |---|---|---|---|
-| `hub.example.com` | Hub VPS | `false` | SSH (`22/tcp`), Headscale (`443/tcp`), DERP (`3478/udp`) |
-| `spoke.example.com` | Spoke VPS | `false` | SSH (`22/tcp`) e endpoint administrativo do nó Spoke |
-| `*.internal.example.com` | Tailnet / `internal-gateway` | `false` | Serviços privados (Hermes, Komodo, Hindsight, Forgejo, Woodpecker, Argo CD, Grafana) |
-| `*.apps.example.com` | Spoke `public-gateway` | `false` | Somente aplicações publicadas explicitamente (`443/tcp`) |
+| `headscale.<dominio>` | IP Público do Hub (`A`/`AAAA`, `proxied = false`) | Público `:443/tcp` & `:3478/udp` | Coordenação WireGuard Headscale ACME TLS-ALPN-01 + DERP |
+| `*.internal.<dominio>` (`hub`, `spoke`, `hermes`, `komodo`, `hindsight`, `forge`, `registry`, `ci`, `argocd`, `grafana`) | IPs Tailnet (`100.64.x.x`) via Split-DNS Headscale | **Somente Tailnet** | Nós e serviços administrativos internos |
+| `*.apps.<dominio>` (modo `tunnel` padrão) | `CNAME` `<tunnel-id>.cfargotunnel.com` (`proxied = true`) | Edge WAF/DDoS Cloudflare -> `cloudflared` outbound (**0 portas abertas no Spoke**) | Somente aplicações publicadas opt-in via Envoy `public-gateway` |
+| `*.apps.<dominio>` (modo `direct` opt-in) | IP Público do Spoke (`A`/`AAAA`, `proxied = false`) | HTTPS público direto `:443/tcp` (porta `80` fechada) | Exposição direta opt-in no Envoy `public-gateway` |
+
+Para ativar o túnel outbound `cloudflared` no modo padrão `tunnel`:
+1. Crie um Cloudflare Tunnel em Zero Trust apontando `*.apps.<dominio>` -> `https://envoy-gateway-system-public-gateway.gateway-system.svc.cluster.local:443` (nunca para `internal-gateway`).
+2. Importe o token via perfil SOPS `spoke-cloudflared` (`secrets/examples/cloudflared-tunnel.example.yaml`) e defina `cloudflare_tunnel_id` em `terraform.tfvars`.
+3. O manifesto `spoke/clusters/main/platform/cloudflare-tunnel/deployment.yaml` executa o `cloudflared` rootless em `gateway-system`, confinado pela `NetworkPolicy` `constrain-cloudflared`.
 
 ## 2. Dois Gateways Distintos (Envoy Gateway)
 

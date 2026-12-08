@@ -4,6 +4,25 @@
     name: nftables
     state: present
 
+- name: Verify active Tailnet IPv4 before disabling public SSH
+  ansible.builtin.command: tailscale ip -4
+  register: tailscale_ipv4_check
+  changed_when: false
+  failed_when: false
+  when:
+    - not (ssh_public_enabled | default(true) | bool)
+    - not ansible_check_mode
+
+- name: Abort public SSH lockdown if Tailscale interface has no active Tailnet IPv4
+  ansible.builtin.assert:
+    that:
+      - tailscale_ipv4_check.rc == 0
+      - (tailscale_ipv4_check.stdout | trim) is match('^100\.')
+    fail_msg: "Refusing to close public port 22/tcp because tailscale0 does not have an active 100.x Tailnet IPv4 address."
+  when:
+    - not (ssh_public_enabled | default(true) | bool)
+    - not ansible_check_mode
+
 - name: Render role-aware /etc/nftables.conf ({{ node_role }})
   ansible.builtin.template:
     src: nftables.conf.j2

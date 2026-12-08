@@ -38,7 +38,7 @@ Initialize your local operator configuration (`aitown.yaml`), pointing `hub` to 
 ./bin/aitown preflight
 ```
 
-Ensure DNS `A`/`AAAA` records for the Hub (`hub.example.com`) and Spoke (`spoke.example.com`) are active and Cloudflare proxy is disabled (`proxied=false`) for control-plane records so Headscale TLS-ALPN-01 (`:443/tcp`) and SSH (`:22/tcp`) terminate directly on the hosts.
+Ensure `headscale.<domain>` (`A`/`AAAA`, `proxied=false`) is active in Cloudflare DNS (node records `hub.*` and `spoke.*` stay private in Headscale Split-DNS unless `expose_node_dns_records = true` is explicitly set for bootstrap).
 
 ## 3. Host Identity Pinning & Initial Host Hardening
 
@@ -73,23 +73,25 @@ make provision
 ```
 
 During convergence:
-- Both hosts enforce fail-closed `nftables` (`drop` default policy; Hub exposes `22/tcp`, `443/tcp`, `3478/udp`; Spoke restricts SSH and administrative surfaces).
+- Both hosts enforce fail-closed `nftables` (`drop` default policy; Hub exposes bootstrap `22/tcp`, `443/tcp`, `3478/udp`; Spoke keeps zero HTTP/HTTPS public ports in default `tunnel` mode, exposing only bootstrap `22/tcp`).
 - Hub starts Docker Engine with `runsc` (gVisor) configured for agent sandboxes, `sandbox-broker` enforcing container policy without exposing `docker.sock` to Hermes, Headscale coordination, Caddy internal Tailnet TLS, Komodo Core/Periphery, Hindsight + `pgvector`, and Hermes + the absorbed `factory/` engine.
-- Spoke brings up single-node K3s with namespace Pod Security Admission (`restricted` for `ci`, `renovate`, `sandbox`, `products`; `baseline` for `argocd`, `forge`, `monitoring`), default-deny NetworkPolicies, and Argo CD App-of-Apps syncing Forgejo, Woodpecker CI, Envoy Gateway, cert-manager, VictoriaMetrics, and Grafana.
+- Spoke brings up single-node K3s with namespace Pod Security Admission (`restricted` for `ci`, `renovate`, `sandbox`, `products`; `baseline` for `argocd`, `forge`, `monitoring`), default-deny NetworkPolicies, and Argo CD App-of-Apps syncing Forgejo, Woodpecker CI (GitSecOps rootless Buildah + `gitleaks`/`trivy`), Envoy Gateway, `cloudflared`, cert-manager, VictoriaMetrics, and Grafana.
 
 ## 5. Secrets Streaming (Workstation-Only SOPS)
 
-Decrypt SOPS/age secrets locally on the workstation and stream them over SSH into the target hosts without persisting unencrypted secrets on disk in Git:
+Decrypt SOPS/age secrets locally on the workstation and stream them over SSH into the target hosts without persisting unencrypted secrets on disk in Git (including `spoke-cloudflared` when publishing `*.apps` over Cloudflare Tunnel):
 
 ```bash
 make secrets-apply
 ```
 
-## 6. Post-Bootstrap Verification
+## 6. Post-Bootstrap Tailnet-Only SSH Lockdown & Verification
 
-Run end-to-end health, readiness, and static security gates:
+Once both nodes report active `100.x` Tailnet IPv4 addresses, switch `hub.host` / `spoke.host` in `config.yaml` to `hub.internal.<domain>` / `spoke.internal.<domain>`, pin Tailnet SSH host keys, and lock down public port `22/tcp`:
 
 ```bash
+./bin/aitown security lockdown-ssh --target all --dry-run
+make lockdown-ssh
 make smoke
 ./bin/aitown doctor
 ./bin/aitown status

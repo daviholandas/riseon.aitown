@@ -46,6 +46,12 @@ dns:
       - 1.1.1.1
       - 1.0.0.1
   extra_records:
+    - name: hub.${INTERNAL_DOMAIN}
+      type: A
+      value: ${HUB_TAILNET_IP}
+    - name: spoke.${INTERNAL_DOMAIN}
+      type: A
+      value: ${SPOKE_TAILNET_IP}
     - name: hermes.${INTERNAL_DOMAIN}
       type: A
       value: ${HUB_TAILNET_IP}

@@ -38,7 +38,7 @@ Inicialize sua configuração local de operador (`aitown.yaml`), apontando `hub`
 ./bin/aitown preflight
 ```
 
-Garanta que os registros DNS `A`/`AAAA` para o Hub (`hub.example.com`) e Spoke (`spoke.example.com`) estejam ativos e com proxy da Cloudflare desabilitado (`proxied=false`) nos registros do plano de controle para que Headscale TLS-ALPN-01 (`:443/tcp`) e SSH (`:22/tcp`) terminem diretamente nos hosts.
+Garanta que `headscale.<dominio>` (`A`/`AAAA`, `proxied=false`) esteja ativo no DNS da Cloudflare (os registros `hub.*` e `spoke.*` permanecem privados no Split-DNS do Headscale a menos que `expose_node_dns_records = true` seja ativado explicitamente para bootstrap).
 
 ## 3. Fixação de Identidade de Host & Endurecimento Inicial
 
@@ -73,23 +73,25 @@ make provision
 ```
 
 Durante a convergência:
-- Ambos os hosts aplicam `nftables` fail-closed (política padrão `drop`; Hub expõe `22/tcp`, `443/tcp`, `3478/udp`; Spoke restringe SSH e superfícies administrativas).
+- Ambos os hosts aplicam `nftables` fail-closed (política padrão `drop`; Hub expõe `22/tcp` inicial, `443/tcp`, `3478/udp`; Spoke mantém zero portas HTTP/HTTPS públicas no modo padrão `tunnel`, expondo apenas `22/tcp` durante o bootstrap).
 - O Hub inicia o Docker Engine com `runsc` (gVisor) configurado para sandboxes de agentes, `sandbox-broker` impondo políticas de container sem expor `docker.sock` ao Hermes, coordenação Headscale, Caddy para TLS interno na Tailnet, Komodo Core/Periphery, Hindsight + `pgvector` e Hermes + o motor absorvido `factory/`.
-- O Spoke sobe o cluster K3s single-node com Pod Security Admission por namespace (`restricted` para `ci`, `renovate`, `sandbox`, `products`; `baseline` para `argocd`, `forge`, `monitoring`), NetworkPolicies `default-deny` e Argo CD App-of-Apps sincronizando Forgejo, Woodpecker CI, Envoy Gateway, cert-manager, VictoriaMetrics e Grafana.
+- O Spoke sobe o cluster K3s single-node com Pod Security Admission por namespace (`restricted` para `ci`, `renovate`, `sandbox`, `products`; `baseline` para `argocd`, `forge`, `monitoring`), NetworkPolicies `default-deny` e Argo CD App-of-Apps sincronizando Forgejo, Woodpecker CI (GitSecOps Buildah rootless + `gitleaks`/`trivy`), Envoy Gateway, `cloudflared`, cert-manager, VictoriaMetrics e Grafana.
 
 ## 5. Streaming de Segredos (SOPS Somente na Workstation)
 
-Descriptografe os segredos SOPS/age localmente na workstation e transmita-os via streaming SSH para os hosts de destino sem persistir segredos descriptografados no disco em Git:
+Descriptografe os segredos SOPS/age localmente na workstation e transmita-os via streaming SSH para os hosts de destino sem persistir segredos descriptografados no disco em Git (incluindo `spoke-cloudflared` para publicar `*.apps` via Cloudflare Tunnel):
 
 ```bash
 make secrets-apply
 ```
 
-## 6. Verificação Pós-Bootstrap
+## 6. Lockdown SSH Pós-Bootstrap & Verificação Final
 
-Execute os portões de verificação de saúde, prontidão e segurança estática ponta a ponta:
+Assim que ambos os nós apresentarem IPv4 `100.x` ativo na Tailnet, atualize `hub.host` / `spoke.host` no `config.yaml` para `hub.internal.<dominio>` / `spoke.internal.<dominio>`, fixe as host keys na Tailnet e desative a porta `22/tcp` pública:
 
 ```bash
+./bin/aitown security lockdown-ssh --target all --dry-run
+make lockdown-ssh
 make smoke
 ./bin/aitown doctor
 ./bin/aitown status

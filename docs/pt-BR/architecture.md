@@ -2,7 +2,7 @@
 
 # Arquitetura
 
-O **AI Town** (`riseon.aitown`) separa uma fábrica autônoma de software auto-hospedada em dois nós VPS fisicamente isolados conectados exclusivamente por uma malha privada **Headscale/WireGuard**.
+O **AI Town** (`riseon.aitown`) implementa uma fábrica autônoma de software orientada a **GitSecOps** separada em dois nós VPS fisicamente isolados conectados exclusivamente por uma malha privada **Headscale/WireGuard**.
 
 ## Topologia Dual-VPS (Hub & Spoke)
 
@@ -20,17 +20,19 @@ flowchart LR
     HER --> BRK
     HER --> MEM
   end
-  subgraph SPOKE["Spoke VPS (4 vCPU / 16 GB / 200 GB) - K3s + GitOps"]
+  subgraph SPOKE["Spoke VPS (4 vCPU / 16 GB / 200 GB) - K3s + GitSecOps (Zero Portas HTTP Públicas)"]
+    CFD["cloudflared (Túnel Outbound para Cloudflare Edge)"]
     ARGO["Argo CD (spoke/clusters/main/)"]
     FG["Forgejo (Git + Registry OCI)"]
-    WP["Woodpecker CI (Backend K8s + Buildah)"]
-    ENV["Envoy Gateway (internal vs public)"]
+    WP["Woodpecker CI (Backend K8s + Buildah + gitleaks/Trivy)"]
+    ENV["Envoy Gateway (internal vs public via Túnel)"]
     CM["cert-manager (Cloudflare DNS-01)"]
     OBS["VictoriaMetrics + Grafana + Renovate"]
     SBX["Namespaces sandbox & products (PSA restricted)"]
+    CFD -->|Cluster-local :443| ENV
   end
   HUB -->|Tailnet + APIs / RBAC somente leitura| SPOKE
-  INET["Internet Pública (:443/tcp)"] -->|Somente opt-in public-gateway| ENV
+  CF_EDGE["Cloudflare Edge (CNAME *.apps proxied + WAF/DDoS)"] <-->|Outbound 7844/443| CFD
 ```
 
 ## Responsabilidades dos Nós
@@ -39,7 +41,7 @@ flowchart LR
 
 O Hub executa **100% em containers** via Docker Engine + **gVisor (`runsc`)** e gerenciamento declarativo pelo **Komodo**:
 
-- **Headscale + DERP (`:443/tcp`, `:3478/udp`)**: Coordenação da malha privada WireGuard e ACLs estritas entre `workstation`, `hub` e `spoke`.
+- **Headscale + DERP (`:443/tcp`, `:3478/udp`)**: Coordenação da malha privada WireGuard, Split-DNS privado (`hub.internal.*`, `spoke.internal.*`, além de todos os painéis internos) e ACLs estritas entre `workstation`, `hub` e `spoke`.
 - **Caddy**: Proxy reverso interno na Tailnet com certificados wildcard emitidos via **Cloudflare DNS-01** (`*.internal.example.com`).
 - **Komodo Core & Periphery**: Orquestração e observabilidade de stacks Docker no Hub.
 - **`sandbox-broker` + gVisor (`runsc`)**: Broker dedicado (`cmd/sandbox-broker` + `internal/sandboxbroker`) que gerencia containers efêmeros de execução dos workers usando obrigatoriamente o runtime `runsc`. O container do `hermes` **nunca** monta `/var/run/docker.sock`.
@@ -51,8 +53,9 @@ O Hub executa **100% em containers** via Docker Engine + **gVisor (`runsc`)** e 
 O Spoke executa um cluster **K3s** single-node endurecido, reconciliado pelo **Argo CD App-of-Apps** (`spoke/clusters/main/`):
 
 - **Forgejo (`forge`)**: Forja Git on-premise e Registry OCI privado integrado.
-- **Woodpecker CI (`ci`)**: Executor nativo em Kubernetes com **Buildah rootless** em pods `restricted` (zero Docker-in-Docker / DinD).
-- **Envoy Gateway (`internal-gateway` vs `public-gateway`)**: Isolamento estrito entre painéis internos privados e rotas públicas opt-in.
+- **Woodpecker CI (`ci`)**: Executor nativo em Kubernetes com **Buildah rootless** em pods `restricted` (zero DinD), impondo portões **GitSecOps** (`gitleaks`, `trivy` FS/imagem/SBOM CycloneDX e promoção imutável `--digestfile`).
+- **Envoy Gateway + `cloudflared` (`internal-gateway` vs `public-gateway`)**: Isolamento estrito entre painéis internos privados e rotas públicas opt-in. Por padrão (`spoke_public_ingress_mode: "tunnel"`), o `cloudflared` conecta-se outbound à Cloudflare Edge levando tráfego até o `public-gateway` sem expor nenhuma porta HTTP/HTTPS pública no firewall do Spoke.
+- **SSH apenas na Tailnet pós-bootstrap**: `./bin/aitown security lockdown-ssh` fecha a porta pública `22/tcp` após validar conectividade `100.x` em `tailscale0`.
 - **cert-manager**: Emissão automatizada de certificados TLS via Cloudflare DNS-01, mantendo a porta `80/tcp` fechada.
 - **VictoriaMetrics + Grafana (`monitoring`) & Renovate (`renovate`)**: Métricas, painéis internos e atualização contínua de dependências.
 - **Namespaces `sandbox` & `products`**: Execução isolada de tarefas sensíveis/infra em Pods efêmeros e hospedagem de produtos publicados.

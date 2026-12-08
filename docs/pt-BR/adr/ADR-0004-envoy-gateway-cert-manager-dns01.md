@@ -11,12 +11,12 @@ Uma plataforma auto-hospedada precisa de uma fronteira arquitetural rigorosa ent
 
 ## Decisão
 
-1. **Dois Gateways Envoy Distintos (`spoke/clusters/main/platform/envoy-routes/`):**
+1. **Dois Gateways Envoy Distintos + Túnel Cloudflare Porta Zero (`spoke/clusters/main/platform/`):**
    - `internal-gateway` (`*.internal.example.com`): Privado à Tailnet (`aitown.io/internal-ingress: "allowed"`).
-   - `public-gateway` (`*.apps.example.com`): Voltado ao público (`443/tcp` apenas), exigindo estritamente que namespaces optem explicitamente pelo rótulo `aitown.io/public-ingress: "allowed"` além de NetworkPolicies explícitas.
+   - `public-gateway` (`*.apps.example.com`): Padrão em `spoke_public_ingress_mode: "tunnel"` via `cloudflared` rootless (`cloudflare-tunnel/deployment.yaml`, NetworkPolicy `constrain-cloudflared`) atrás de um `CNAME` proxied pela Cloudflare (`WAF/DDoS`), mantendo **zero portas HTTP/HTTPS abertas** no firewall do Spoke (modo direto `443/tcp` opt-in) e exigindo o rótulo `aitown.io/public-ingress: "allowed"` nos namespaces de produto.
 2. **Segurança Base do Gateway (`spoke/policies/gateway-policy.yaml`):** Exigir TLS `1.3` mínimo (`ClientTrafficPolicy`), rate limiting de `120 req/min` (`BackendTrafficPolicy`) e cabeçalhos de resposta estritos (`HSTS`, `nosniff`, `DENY` via `SecurityPolicy`).
-3. **cert-manager Cloudflare DNS-01:** Emitir todos os certificados wildcard e de produtos via desafios DNS-01; nunca abrir a porta `80/tcp`.
-4. **Aplicação por Auditoria Estática:** `aitown security audit --static` valida `sec-spoke-gateway-isolation`, `sec-spoke-certmanager-dns01`, `sec-spoke-psa` e `sec-spoke-netpol-deny` em todo PR.
+3. **cert-manager Cloudflare DNS-01 & GitSecOps:** Emitir todos os certificados wildcard e de produtos via desafios DNS-01; nunca abrir a porta `80/tcp`; impor portões `gitleaks`/`trivy`/`--digestfile` na entrega Woodpecker.
+4. **Aplicação por Auditoria Estática:** `aitown security audit --static` valida `sec-spoke-gateway-isolation`, `sec-spoke-zero-port-tunnel`, `sec-gitsecops-pipeline`, `sec-spoke-certmanager-dns01`, `sec-spoke-psa` e `sec-spoke-netpol-deny` em todo PR.
 
 ## Consequências
 

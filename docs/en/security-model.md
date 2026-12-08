@@ -2,13 +2,14 @@
 
 > **[English](security-model.md) | [Português (BR)](../pt-BR/security-model.md)**
 
-Security is enforced structurally across five defensive rings and audited continuously via `./bin/aitown security audit --static --json`.
+Security is enforced structurally across five GitSecOps defensive rings and audited continuously via `./bin/aitown security audit --static --json` (**25 automated checks**).
 
 ## 1. Host & Perimeter Firewall
 
 - Both VPS nodes apply `ansible/roles/nftables/templates/nftables.conf.j2` with **fail-closed `policy drop`** on both `input` and `forward` hooks.
-- **Hub public ports:** `22/tcp` (SSH), `443/tcp` (Headscale TLS-ALPN-01), `3478/udp` (Headscale DERP). Admin HTTP/HTTPS ports are accepted **only** on `tailscale0`.
-- **Spoke public ports:** `22/tcp` (SSH) and `443/tcp` (`public-gateway`). Port `80` is permanently closed; K3s API (`6443`) and node ports are dropped on non-Tailnet interfaces.
+- **Hub public ports:** `22/tcp` during initial bootstrap (closed post-bootstrap via `aitown security lockdown-ssh` after verifying `100.x` `tailscale0` IP), `443/tcp` (Headscale TLS-ALPN-01), and `3478/udp` (Headscale DERP). Admin HTTP/HTTPS ports are accepted **only** on `tailscale0`.
+- **Spoke public ports (Zero-Port Default):** `spoke_public_ingress_mode: "tunnel"` keeps **zero public HTTP/HTTPS ports open** on the Spoke (`cloudflared` dials outbound to Cloudflare Edge and routes strictly to Envoy `public-gateway`). Port `22/tcp` is closed post-bootstrap via `lockdown-ssh`; port `80` stays permanently closed; K3s API (`6443`), kubelet, etcd, and node ports are dropped on non-Tailnet interfaces. Opt-in `spoke_public_ingress_mode: "direct"` opens only `443/tcp`.
+- **Minimal public DNS:** By default Terraform publishes only `headscale.<domain>` unproxied (`A`/`AAAA`) plus an optional Cloudflare-proxied Tunnel CNAME (`*.apps.<domain>`), keeping `hub.*` and `spoke.*` private inside Headscale Split-DNS (`expose_node_dns_records = false`).
 - **Hub Docker Guard:** `ansible/roles/docker_gvisor` configures `DOCKER-USER` iptables chains to block unexpected public Docker container bindings.
 
 ## 2. Container & Kernel Isolation (Zero `docker.sock` in Agents)
@@ -31,9 +32,10 @@ Security is enforced structurally across five defensive rings and audited contin
 ## 4. Secrets, Supply Chain & SSH Verification
 
 - **Workstation-only age keys:** `.sops.yaml.example` encrypts `^(data|stringData)$` only. Plaintext `age` keys never touch Git or either VPS; `aitown secrets apply` streams decrypted manifests over SSH.
-- **Supply-chain locks:** `security/images.lock.yaml` pins 20 container images with 64-hex SHA-256 digests (`@sha256:...` in `hub/compose.yaml`), alongside `security/artifacts.lock.yaml` for VPS binaries.
+- **Supply-chain locks:** `security/images.lock.yaml` pins 21 container images with 64-hex SHA-256 digests (`@sha256:...` in `hub/compose.yaml` and `spoke/clusters/main/platform/cloudflare-tunnel/deployment.yaml`), alongside `security/artifacts.lock.yaml` for VPS binaries.
 - **SSH Host Key Trust:** `aitown` enforces `StrictHostKeyChecking=yes` (`internal/sshx`) and requires out-of-band SHA-256 fingerprint verification via `aitown host-key trust`.
 
-## 5. Automated Audit Gate
+## 5. GitSecOps Pipeline & Automated Audit Gate (`25` Static Checks)
 
-Run `./bin/aitown security audit --static --json` locally (and in CI `.github/workflows/cli.yml`) to verify all 22 static invariants before every push.
+- `templates/pipelines/woodpecker/container-delivery.woodpecker.yaml` enforces rootless GitSecOps gates before pushing to Forgejo Registry: `gitleaks` secret detection, `trivy fs` filesystem/IaC scan, `buildah` rootless OCI archive build, `trivy image` CycloneDX SBOM generation & `HIGH,CRITICAL` CVE gate, and immutable `--digestfile` push.
+- Run `./bin/aitown security audit --static --json` locally (and in CI `.github/workflows/cli.yml`) to verify all **25 static invariants**—including `sec-ssh-tailnet-lockdown`, `sec-spoke-zero-port-tunnel`, and `sec-gitsecops-pipeline`—before every push.
