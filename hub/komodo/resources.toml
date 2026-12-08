@@ -1,0 +1,12 @@
+# Declarative Komodo stack definitions for the AI Town Hub.
+[[server]]
+name = "hub-local"
+config.address = "https://aitown-komodo-periphery:8120"
+config.enabled = true
+
+[[stack]]
+name = "aitown-hub"
+config.server_id = "hub-local"
+config.project_name = "aitown-hub"
+config.file_paths = ["compose.yaml"]
+config.auto_pull = false

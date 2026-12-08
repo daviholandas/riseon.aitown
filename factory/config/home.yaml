@@ -1,0 +1,86 @@
+# Root Hermes home (profile `default`) policy for Hub gateway & Kanban dispatcher.
+operator_name: operator
+locale: en
+forge_provider: forgejo
+gateway:
+  default_profile: architect-lead
+  multiplex_profiles: true
+security:
+  allow_lazy_installs: false
+plugins:
+  auto_apply: false
+model:
+  provider: openai-codex
+  default: gpt-6.1-sol
+auxiliary:
+  goal_judge:
+    provider: openai-codex
+    model: gpt-5.6-luna
+    timeout: 60
+  triage_specifier:
+    provider: openai-codex
+    model: gpt-5.6-luna
+    timeout: 120
+    fallback_chain:
+      - provider: kilocode
+        model: qwen/qwen3.8-flash
+      - provider: nous
+        model: deepseek/deepseek-v4.1-flash
+      - provider: nous
+        model: google/gemini-4-argon
+  kanban_decomposer:
+    provider: openai-codex
+    model: gpt-5.6-luna
+    timeout: 120
+    fallback_chain:
+      - provider: kilocode
+        model: qwen/qwen3.8-flash
+      - provider: nous
+        model: deepseek/deepseek-v4.1-flash
+      - provider: nous
+        model: google/gemini-4-argon
+kanban:
+  dispatch_profiles: [engineer, reviewer]
+  dispatch_in_gateway: true
+  notify_in_gateway: true
+  auto_decompose: false
+  review_dispatch: true
+  max_spawn: 2
+  max_in_progress: 2
+  max_in_progress_per_profile: 2
+  failure_limit: 2
+  orchestrator_profile: architect-lead
+platforms:
+  telegram:
+    extra:
+      command_menu:
+        max_commands: 60
+        priority_mode: prepend
+        priority:
+          - factory
+          - factory_status
+          - factory_atencao
+          - factory_fluxo
+          - factory_fila
+          - factory_entrega
+          - factory_metricas
+          - factory_monitor
+          - factory_dispatch
+          - factory_pause
+          - factory_resume
+          - factory_board
+          - factory_new_board
+          - factory_card
+          - factory_launch
+          - factory_approve
+          - factory_unblock
+          - factory_promote
+          - factory_archive
+          - factory_model
+          - factory_probe
+          - factory_help
+          - kanban
+          - te
+          - quota
+          - delegation
+          - security

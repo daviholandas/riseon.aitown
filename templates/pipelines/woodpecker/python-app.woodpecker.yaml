@@ -1,0 +1,15 @@
+# Reusable Woodpecker CI pipeline template for Python services.
+when:
+  event: [push, pull_request]
+
+steps:
+  - name: lint-and-test
+    image: ghcr.io/astral-sh/uv:python3.13-bookworm-slim
+    commands:
+      - uv sync --frozen || pip install -e ".[dev]"
+      - uv run pytest -v
+
+  - name: secret-scan
+    image: zricethezav/gitleaks:v8.30.1
+    commands:
+      - gitleaks detect --source . --no-banner

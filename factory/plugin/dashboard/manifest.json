@@ -1,0 +1,14 @@
+{
+  "name": "aitown-governance",
+  "version": "1.0.0",
+  "description": "AI Town Software Factory Control Panel API (Attention & Decisions, DevSecOps Flow, Staging/Production Delivery, DORA+Sec Metrics)",
+  "tab": {
+    "path": "/factory",
+    "hidden": true
+  },
+  "api": "plugin_api.py",
+  "slots": [],
+  "entry": null,
+  "css": null,
+  "icon": "Activity"
+}

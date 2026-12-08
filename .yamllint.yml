@@ -1,0 +1,17 @@
+---
+extends: default
+
+rules:
+  line-length:
+    max: 180
+    level: warning
+  truthy: disable
+  comments:
+    min-spaces-from-content: 1
+  document-start: disable
+  braces:
+    max-spaces-inside: 1
+    level: warning
+  commas:
+    max-spaces-after: 1
+    level: warning

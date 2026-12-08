@@ -1,0 +1,58 @@
+# Local secrets & credentials — NEVER commit real values
+.env
+*.env
+!*.env.example
+!.env.example
+secrets/*.sops.yaml
+secrets/local/
+.sops.yaml
+!.sops.yaml.example
+*.agekey
+*age-*.key
+*.key
+*.pem
+auth.json
+*.auth
+kubeconfig*
+*.kubeconfig
+
+# Terraform local state and sensitive vars
+terraform/.terraform/
+terraform/**/.terraform/
+terraform/*.tfstate
+terraform/*.tfstate.*
+terraform/*.tfstate.backup
+terraform/*.tfvars
+!terraform/*.tfvars.example
+terraform/plan.out
+terraform/plan.txt
+
+# Ansible
+ansible/*.retry
+ansible/group_vars/all/vault.yml
+
+# Logs & temporary files
+*.log
+logs/
+tmp/
+rendered-charts/
+security/sbom/
+security/*.json
+
+# OS / editors
+.DS_Store
+*.swp
+*~
+.idea/
+.vscode/
+
+# Python caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+.venv/
+
+# Compiled binaries
+bin/

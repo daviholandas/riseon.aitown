@@ -1,0 +1,122 @@
+---
+# Single-node K3s on Spoke (SQLite, Traefik disabled, secrets encryption, PSA baseline/restricted).
+- name: Load artifacts.lock.yaml
+  ansible.builtin.include_vars:
+    file: "{{ playbook_dir }}/../security/artifacts.lock.yaml"
+    name: lock_artifacts
+
+- name: Preload AppArmor cri-containerd profile with stacked peer rules
+  when: ansible_facts['apparmor']['status'] | default('disabled') == 'enabled'
+  block:
+    - name: Check existing k3s binary
+      ansible.builtin.stat:
+        path: /usr/local/bin/k3s
+      register: k3s_installed_bin
+
+    - name: Read installed k3s version
+      ansible.builtin.command:
+        cmd: /usr/local/bin/k3s --version
+      register: k3s_installed_version
+      changed_when: false
+      check_mode: false
+      when: k3s_installed_bin.stat.exists
+
+    - name: Ensure AppArmor profile matches configured K3s version
+      ansible.builtin.assert:
+        that:
+          - k3s_version == k3s_apparmor_profile_reviewed_version
+        quiet: true
+
+    - name: Install cri-containerd AppArmor profile
+      ansible.builtin.copy:
+        src: apparmor-cri-containerd
+        dest: "{{ k3s_apparmor_profile_path }}"
+        owner: root
+        group: root
+        mode: "0644"
+        validate: apparmor_parser -QTK --Werror %s
+
+    - name: Load AppArmor profile into kernel
+      ansible.builtin.command:
+        cmd: apparmor_parser --replace --skip-read-cache --write-cache {{ k3s_apparmor_profile_path }}
+      changed_when: true
+      when: not ansible_check_mode
+
+- name: Ensure /etc/rancher/k3s directory exists
+  ansible.builtin.file:
+    path: /etc/rancher/k3s
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Render Pod Security Admission configuration
+  ansible.builtin.template:
+    src: psa-config.yaml.j2
+    dest: /etc/rancher/k3s/psa-config.yaml
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Download checksum-verified K3s installer
+  ansible.builtin.get_url:
+    url: "{{ (lock_artifacts.artifacts | selectattr('name', 'equalto', 'k3s') | first).url }}"
+    dest: /var/tmp/k3s-install.sh
+    checksum: "sha256:{{ (lock_artifacts.artifacts | selectattr('name', 'equalto', 'k3s') | first).sha256 }}"
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install and start K3s server {{ k3s_version }}
+  ansible.builtin.command:
+    cmd: >-
+      /var/tmp/k3s-install.sh server
+      --disable traefik
+      --write-kubeconfig-mode 0640
+      --secrets-encryption
+      --kube-apiserver-arg=admission-control-config-file=/etc/rancher/k3s/psa-config.yaml
+      --node-name {{ k3s_node_name | default('aitown-spoke') }}
+  args:
+    creates: /usr/local/bin/k3s
+  environment:
+    INSTALL_K3S_VERSION: "{{ k3s_version }}"
+    INSTALL_K3S_SKIP_ENABLE: "false"
+
+- name: Wait for Spoke K3s node Ready
+  ansible.builtin.command: "kubectl get node {{ k3s_node_name | default('aitown-spoke') }} -o jsonpath='{.status.conditions[?(@.type==\"Ready\")].status}'"
+  environment:
+    KUBECONFIG: /etc/rancher/k3s/k3s.yaml
+  register: node_ready
+  retries: 60
+  delay: 5
+  until: node_ready.stdout == "True"
+  changed_when: false
+  check_mode: false
+
+- name: Ensure .kube directory exists for admin user
+  ansible.builtin.file:
+    path: "/home/{{ admin_user }}/.kube"
+    state: directory
+    owner: "{{ admin_user }}"
+    group: "{{ admin_user }}"
+    mode: "0700"
+
+- name: Copy kubeconfig to admin user
+  ansible.builtin.copy:
+    src: /etc/rancher/k3s/k3s.yaml
+    dest: "/home/{{ admin_user }}/.kube/config"
+    remote_src: true
+    owner: "{{ admin_user }}"
+    group: "{{ admin_user }}"
+    mode: "0600"
+
+- name: Export KUBECONFIG in profile for admin user
+  ansible.builtin.copy:
+    dest: /etc/profile.d/k3s.sh
+    content: |
+      if [ "$USER" = "{{ admin_user }}" ]; then
+        export KUBECONFIG=/home/{{ admin_user }}/.kube/config
+      fi
+    owner: root
+    group: root
+    mode: "0644"

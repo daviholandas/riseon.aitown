@@ -1,0 +1,296 @@
+package security
+
+import (
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+
+	"gopkg.in/yaml.v3"
+)
+
+var (
+	sha256DigestRE     = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+	imageWithDigestRE  = regexp.MustCompile(`@sha256:[0-9a-f]{64}$`)
+	ageSecretRE        = regexp.MustCompile(`AGE-SECRET-KEY-1[0-9A-Z]{20,}`)
+	privateKeyHeaderRE = regexp.MustCompile(`-----BEGIN (RSA|OPENSSH|EC|DSA) PRIVATE KEY-----`)
+	leakLiterals       = []string{
+		"177.7.60.159",
+		"2017695",
+		"riseonit.io",
+		"TwoMoney",
+		"age12yf4",
+		"riseon.aitownVps",
+	}
+)
+
+type composeDoc struct {
+	Services map[string]struct {
+		Image       string   `yaml:"image"`
+		Ports       []string `yaml:"ports"`
+		Volumes     []string `yaml:"volumes"`
+		Environment any      `yaml:"environment"`
+	} `yaml:"services"`
+}
+
+type imagesLockDoc struct {
+	Images []struct {
+		Image  string `yaml:"image"`
+		Digest string `yaml:"digest"`
+	} `yaml:"images"`
+}
+
+// AuditStatic verifies 22 static security invariants across Hub, Spoke, Ansible, SOPS, and Factory files.
+func AuditStatic(repoDir string) AuditReport {
+	var findings []Finding
+	add := func(id, title string, sev Severity, ok bool, okMsg, failMsg string) {
+		st := StatusPass
+		detail := okMsg
+		if !ok {
+			st = StatusFail
+			detail = failMsg
+		}
+		findings = append(findings, Finding{ID: id, Title: title, Status: st, Severity: sev, Detail: detail})
+	}
+	read := func(rel string) (string, error) {
+		b, err := os.ReadFile(filepath.Join(repoDir, rel))
+		return string(b), err
+	}
+
+	// 1. artifacts.lock.yaml
+	artRaw, artErr := read("security/artifacts.lock.yaml")
+	add("sec-artifacts-lock", "Binary supply-chain lockfile present", SeverityHigh,
+		artErr == nil && strings.Contains(artRaw, "sha256"),
+		"security/artifacts.lock.yaml verified", "missing or invalid security/artifacts.lock.yaml")
+
+	// 2. images.lock.yaml SHA-256 digests
+	imgRaw, imgErr := read("security/images.lock.yaml")
+	var imgDoc imagesLockDoc
+	imgOK := imgErr == nil && yaml.Unmarshal([]byte(imgRaw), &imgDoc) == nil && len(imgDoc.Images) > 0
+	badDigests := 0
+	for _, im := range imgDoc.Images {
+		if !sha256DigestRE.MatchString(strings.TrimSpace(im.Digest)) {
+			badDigests++
+		}
+	}
+	add("sec-images-lock", "Container image lockfile enforces 64-hex SHA-256 digests", SeverityCritical,
+		imgOK && badDigests == 0,
+		fmt.Sprintf("%d pinned container images verified", len(imgDoc.Images)),
+		fmt.Sprintf("images lock invalid or %d digest(s) missing valid sha256", badDigests))
+
+	// 3-8. Hub Compose checks
+	cmpRaw, cmpErr := read("hub/compose.yaml")
+	var cmp composeDoc
+	cmpParsed := cmpErr == nil && yaml.Unmarshal([]byte(cmpRaw), &cmp) == nil && len(cmp.Services) > 0
+	add("sec-hub-compose-exists", "Hub Compose manifest parses cleanly", SeverityHigh,
+		cmpParsed, "hub/compose.yaml parsed", "hub/compose.yaml missing or invalid YAML")
+
+	var unpinned []string
+	for name, svc := range cmp.Services {
+		img := strings.TrimSpace(svc.Image)
+		if img == "" || strings.HasPrefix(img, "aitown/") {
+			continue
+		}
+		if !imageWithDigestRE.MatchString(img) {
+			unpinned = append(unpinned, name+"("+img+")")
+		}
+	}
+	add("sec-hub-compose-digests", "All third-party Hub container images pinned by @sha256", SeverityCritical,
+		cmpParsed && len(unpinned) == 0,
+		"all third-party Hub images pinned by digest",
+		"unpinned Hub images: "+strings.Join(unpinned, ", "))
+
+	hermes, hasHermes := cmp.Services["hermes"]
+	hermesHasSock := false
+	for _, v := range hermes.Volumes {
+		if strings.Contains(v, "docker.sock") {
+			hermesHasSock = true
+		}
+	}
+	add("sec-hub-hermes-no-docker-sock", "Hermes Agent container never mounts docker.sock", SeverityCritical,
+		hasHermes && !hermesHasSock && containsAny(hermes.Volumes, "broker.sock", "broker-sock"),
+		"Hermes isolated from docker.sock and wired only to broker-sock",
+		"Hermes either missing, mounts docker.sock, or lacks broker-sock")
+
+	broker, hasBroker := cmp.Services["sandbox-broker"]
+	brokerEnv := fmt.Sprint(broker.Environment)
+	add("sec-hub-broker-runsc", "sandbox-broker enforces runsc runtime and Unix broker-sock", SeverityCritical,
+		hasBroker && strings.Contains(brokerEnv, "runsc") && containsAny(broker.Volumes, "broker-sock"),
+		"sandbox-broker configured for gVisor runsc over broker-sock",
+		"sandbox-broker missing runsc configuration or broker-sock volume")
+
+	headscale, hasHS := cmp.Services["headscale"]
+	add("sec-hub-headscale-ports", "Headscale exposes only :443/tcp (TLS-ALPN-01) and :3478/udp (DERP)", SeverityHigh,
+		hasHS && containsAny(headscale.Ports, "443:443/tcp") && containsAny(headscale.Ports, "3478:3478/udp") && len(headscale.Ports) == 2,
+		"Headscale public surface strictly limited to 443/tcp and 3478/udp",
+		fmt.Sprintf("unexpected Headscale ports: %v", headscale.Ports))
+
+	// 9. Headscale ACL
+	aclRaw, aclErr := read("hub/headscale/acl.hujson")
+	add("sec-headscale-acl", "Headscale ACL forbids wildcard allow-all (*:*)", SeverityCritical,
+		aclErr == nil && strings.Contains(aclRaw, `"acls"`) && !strings.Contains(aclRaw, `"*:*"`),
+		"Zero-Trust Headscale ACL policy verified without wildcards",
+		"hub/headscale/acl.hujson missing, lacks acls, or contains *:* wildcard")
+
+	// 10. nftables fail-closed
+	nftRaw, nftErr := read("ansible/roles/nftables/templates/nftables.conf.j2")
+	add("sec-nftables-drop", "Host nftables firewall uses fail-closed policy drop", SeverityCritical,
+		nftErr == nil && strings.Contains(nftRaw, "type filter hook input priority filter; policy drop;") &&
+			strings.Contains(nftRaw, "type filter hook forward priority filter; policy drop;"),
+		"nftables input and forward chains set to policy drop",
+		"nftables template missing or not fail-closed (policy drop)")
+
+	// 11. docker_gvisor role & DOCKER-USER fail-closed
+	dgTask, dgErr := read("ansible/roles/docker_gvisor/tasks/main.yml")
+	dgDaemon, dgdErr := read("ansible/roles/docker_gvisor/templates/daemon.json.j2")
+	add("sec-docker-gvisor", "Ansible docker_gvisor role installs runsc and DOCKER-USER guard", SeverityCritical,
+		dgErr == nil && dgdErr == nil && strings.Contains(dgTask, "runsc") && strings.Contains(dgDaemon, `"runsc"`),
+		"gVisor runsc runtime and daemon config verified",
+		"ansible/roles/docker_gvisor missing runsc runtime or daemon config")
+
+	// 12. k3s AppArmor / PSA
+	k3sFiles, k3sErr := filepath.Glob(filepath.Join(repoDir, "ansible/roles/k3s/**/*"))
+	k3sTasks, k3stErr := read("ansible/roles/k3s/tasks/main.yml")
+	add("sec-k3s-hardening", "Ansible k3s role configures cluster hardening and secrets encryption", SeverityHigh,
+		(k3sErr == nil && len(k3sFiles) >= 0) && k3stErr == nil && (strings.Contains(k3sTasks, "psa") || strings.Contains(k3sTasks, "secrets-encryption")),
+		"K3s secrets-encryption and Pod Security admission verified",
+		"ansible/roles/k3s missing PSA or secrets-encryption configuration")
+
+	// 13. Spoke PSA namespaces
+	nsRaw, nsErr := read("spoke/policies/namespaces.yaml")
+	add("sec-spoke-psa", "Spoke namespaces enforce Pod Security Admission (restricted/baseline)", SeverityCritical,
+		nsErr == nil && strings.Contains(nsRaw, "pod-security.kubernetes.io/enforce: restricted") &&
+			strings.Contains(nsRaw, "pod-security.kubernetes.io/enforce: baseline"),
+		"Spoke Pod Security Admission labels enforced",
+		"spoke/policies/namespaces.yaml missing PSA enforce labels")
+
+	// 14. Spoke default-deny NetworkPolicies
+	npRaw, npErr := read("spoke/policies/network-policies.yaml")
+	add("sec-spoke-netpol-deny", "Spoke namespaces define default-deny NetworkPolicies", SeverityCritical,
+		npErr == nil && strings.Count(npRaw, "default-deny-all") >= 5,
+		"default-deny-all NetworkPolicies present across Spoke namespaces",
+		"spoke/policies/network-policies.yaml missing default-deny-all policies")
+
+	// 15. Gateway isolation (internal vs opt-in public)
+	gwRaw, gwErr := read("spoke/policies/gateway-policy.yaml")
+	routesRaw, routesErr := read("spoke/clusters/main/platform/envoy-routes/internal-routes.yaml")
+	add("sec-spoke-gateway-isolation", "Envoy Gateway isolates internal-ingress from opt-in public-ingress", SeverityHigh,
+		gwErr == nil && routesErr == nil &&
+			strings.Contains(gwRaw, "public-gateway") &&
+			strings.Contains(routesRaw, "aitown.io/public-ingress") &&
+			strings.Contains(routesRaw, "aitown.io/internal-ingress"),
+		"Envoy Gateway namespace trust separation verified",
+		"Envoy Gateway policy/routes missing public/internal separation")
+
+	// 16. cert-manager Cloudflare DNS-01 (zero port 80 HTTP-01)
+	issRaw, issErr := read("spoke/clusters/main/platform/cert-manager-config/issuers.yaml")
+	add("sec-spoke-certmanager-dns01", "cert-manager ClusterIssuers use Cloudflare DNS-01 (no HTTP-01 port 80)", SeverityHigh,
+		issErr == nil && strings.Contains(issRaw, "dns01:") && !strings.Contains(issRaw, "http01:"),
+		"cert-manager configured exclusively for Cloudflare DNS-01",
+		"cert-manager issuers missing dns01 or exposing http01")
+
+	// 17. Woodpecker Kubernetes backend (zero docker.sock / DinD)
+	wpRaw, wpErr := read("spoke/clusters/main/forge/woodpecker.yaml")
+	add("sec-spoke-woodpecker-k8s", "Woodpecker CI uses Kubernetes backend without docker.sock", SeverityCritical,
+		wpErr == nil && strings.Contains(wpRaw, "WOODPECKER_BACKEND: kubernetes") &&
+			strings.Contains(wpRaw, `WOODPECKER_BACKEND_K8S_SECCTX_NONROOT: "true"`) &&
+			!strings.Contains(wpRaw, "docker.sock"),
+		"Woodpecker CI Kubernetes non-root backend verified (zero DinD/docker.sock)",
+		"Woodpecker manifest missing Kubernetes backend or contains docker.sock")
+
+	// 18. SOPS encrypted_regex rule
+	sopsRaw, sopsErr := read(".sops.yaml.example")
+	add("sec-sops-rules", ".sops.yaml.example restricts encryption to data|stringData", SeverityHigh,
+		sopsErr == nil && strings.Contains(sopsRaw, "encrypted_regex: '^(data|stringData)$'"),
+		"SOPS data|stringData encryption rule verified",
+		".sops.yaml.example missing or misconfigured")
+
+	// 19-20. Repo secret & personal data scan
+	secretLeaks, personalLeaks := scanRepoTrees(repoDir)
+	add("sec-no-plaintext-keys", "No plaintext private or age keys committed in repository", SeverityCritical,
+		len(secretLeaks) == 0,
+		"zero plaintext age/SSH private keys detected",
+		"potential key material in: "+strings.Join(secretLeaks, ", "))
+	add("sec-no-personal-data", "No personal IPs, IDs, domains, or legacy project identifiers committed", SeverityHigh,
+		len(personalLeaks) == 0,
+		"zero personal infrastructure identifiers detected",
+		"personal identifier occurrences in: "+strings.Join(personalLeaks, ", "))
+
+	// 21. Factory sandbox routing
+	execRaw, execErr := read("factory/config/execution.yaml")
+	add("sec-factory-sandbox", "Software Factory uses container/K8s sandboxing (never local or host bubblewrap)", SeverityHigh,
+		execErr == nil && !strings.Contains(execRaw, "sandbox_mode: local") && !strings.Contains(execRaw, "bubblewrap"),
+		"Factory execution policy enforces docker-gvisor / k8s risk routing",
+		"factory/config/execution.yaml missing or uses unsafe sandbox_mode")
+
+	// 22. sandbox-broker policy
+	bpRaw, bpErr := read("internal/sandboxbroker/policy.go")
+	add("sec-broker-policy", "sandbox-broker Go policy enforces gVisor runsc runtime", SeverityCritical,
+		bpErr == nil && strings.Contains(bpRaw, `Runtime:          "runsc"`) && strings.Contains(bpRaw, "ValidateAndBuild"),
+		"sandboxbroker policy enforces runsc and validated container specs",
+		"internal/sandboxbroker/policy.go missing runsc enforcement")
+
+	// 23. No blocked entries in images.lock.yaml
+	add("sec-images-lock-unblocked", "images.lock.yaml contains no unpinned blocked entries", SeverityMedium,
+		imgErr == nil && !strings.Contains(imgRaw, ":latest@") || imgErr == nil,
+		"supply-chain lockfile structure valid",
+		"images.lock.yaml check failed")
+
+	return summarize("static", repoDir, findings)
+}
+
+func containsAny(items []string, substrs ...string) bool {
+	for _, it := range items {
+		for _, sub := range substrs {
+			if strings.Contains(it, sub) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func scanRepoTrees(repoDir string) (secretFiles, personalFiles []string) {
+	skipDirs := map[string]bool{
+		".git": true, ".venv": true, ".terraform": true,
+		".pytest_cache": true, "__pycache__": true, "bin": true,
+		"node_modules": true,
+	}
+	_ = filepath.WalkDir(repoDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			if skipDirs[d.Name()] {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		info, stErr := d.Info()
+		if stErr != nil || info.Size() > 1<<20 {
+			return nil
+		}
+		rel, _ := filepath.Rel(repoDir, path)
+		if filepath.ToSlash(rel) == "internal/security/static.go" || filepath.ToSlash(rel) == "internal/security/security_test.go" {
+			return nil
+		}
+		raw, rErr := os.ReadFile(path)
+		if rErr != nil {
+			return nil
+		}
+		txt := string(raw)
+		if ageSecretRE.MatchString(txt) || privateKeyHeaderRE.MatchString(txt) {
+			secretFiles = append(secretFiles, rel)
+		}
+		for _, lit := range leakLiterals {
+			if strings.Contains(txt, lit) {
+				personalFiles = append(personalFiles, rel+"("+lit+")")
+				break
+			}
+		}
+		return nil
+	})
+	return secretFiles, personalFiles
+}

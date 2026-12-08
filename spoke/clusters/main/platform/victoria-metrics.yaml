@@ -1,0 +1,94 @@
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: victoria-metrics
+  namespace: argocd
+spec:
+  project: platform
+  source:
+    repoURL: https://victoriametrics.github.io/helm-charts
+    chart: victoria-metrics-k8s-stack
+    targetRevision: 0.55.0
+    helm:
+      valuesObject:
+        fullnameOverride: vm
+        victoria-metrics-operator:
+          admissionWebhooks:
+            enabled: false
+        prometheus-operator:
+          enabled: false
+        kubeControllerManager:
+          enabled: false
+        kubeScheduler:
+          enabled: false
+        kubeEtcd:
+          enabled: false
+        kubeProxy:
+          enabled: false
+        victoria-metrics:
+          enabled: true
+          server:
+            retentionPeriod: 7d
+            resources:
+              requests:
+                cpu: 150m
+                memory: 384Mi
+              limits:
+                cpu: "1"
+                memory: 768Mi
+        grafana:
+          enabled: true
+          admin:
+            existingSecret: grafana-admin
+            userKey: admin-user
+            passwordKey: admin-password
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 472
+            runAsGroup: 472
+            fsGroup: 472
+          resources:
+            requests:
+              cpu: 100m
+              memory: 192Mi
+            limits:
+              cpu: 400m
+              memory: 384Mi
+          service:
+            type: ClusterIP
+        defaultRules:
+          create: false
+        vmalert:
+          enabled: false
+        alertmanager:
+          enabled: false
+        kube-state-metrics:
+          enabled: true
+          metricLabelsAllowlist:
+            - namespaces=[aitown.io/stage,app.kubernetes.io/managed-by]
+            - pods=[app.kubernetes.io/name,app.kubernetes.io/part-of,aitown.io/stage]
+            - deployments=[app.kubernetes.io/name,app.kubernetes.io/part-of,aitown.io/stage]
+        prometheus-node-exporter:
+          enabled: false
+        coreDns:
+          enabled: false
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: monitoring
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true
+  ignoreDifferences:
+    - group: apps
+      kind: Deployment
+      jsonPointers:
+        - /status
+    - group: apps
+      kind: StatefulSet
+      jsonPointers:
+        - /status

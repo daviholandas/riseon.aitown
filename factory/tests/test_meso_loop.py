@@ -1,0 +1,392 @@
+"""Asynchronous meso-loop tests: CI polling, sanitized CI-fix, review-round caps, fresh-context checkpoints, and hooks."""
+from __future__ import annotations
+
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[1]
+if str(REPO) not in sys.path:
+    sys.path.insert(0, str(REPO))
+
+import plugin as governance_plugin  # noqa: E402
+from plugin import control_panel as cp  # noqa: E402
+from plugin import meso_loop  # noqa: E402
+from test_control_panel import FakeKanban, _make_ctx  # noqa: E402
+
+REPO_SLUG = "example-org/demo-app"
+SHA1 = "1" * 40
+SHA2 = "2" * 40
+SHA3 = "3" * 40
+SHA4 = "4" * 40
+
+
+def _seed_ci_pending_card(
+    kb: FakeKanban,
+    *,
+    head_sha: str = SHA1,
+    risk_class: str = "routine",
+    template_id: str = "routine-fix",
+    ci_fix_attempts: int = 0,
+    review_rounds: int = 0,
+    body: str = f"Repo: {REPO_SLUG}\nFix regression test.",
+) -> dict:
+    card = kb.create_card(
+        title="PR card",
+        body=body,
+        assignee="engineer",
+        repo=REPO_SLUG,
+        goal_mode=True,
+        goal_max_turns=12,
+        workflow_template_id=template_id,
+    )
+    card["pr_url"] = f"https://github.com/{REPO_SLUG}/pull/42"
+    marker = meso_loop.format_meso_comment(
+        {
+            "state": "ci_pending",
+            "repo": REPO_SLUG,
+            "pr_number": 42,
+            "head_sha": head_sha,
+            "ci_fix_attempts": ci_fix_attempts,
+            "review_rounds": review_rounds,
+            "fresh_context_retries": 0,
+            "risk_class": risk_class,
+        },
+        f"Aguardando CI no head SHA {head_sha}.",
+    )
+    kb.add_comment(board=card["board"], task_id=card["id"], body=marker, author="engineer")
+    return card
+
+
+def test_meso_loop_ci_pending_makes_no_mutations(tmp_path):
+    kb = FakeKanban()
+    ctx = _make_ctx(tmp_path, kanban=kb)
+    card = _seed_ci_pending_card(kb)
+    initial_comments = len(card["comments"])
+
+    res = meso_loop.process_meso_loop(
+        ctx,
+        ci_checker=lambda repo, sha, pr_number=None: {"status": "pending", "head_sha": sha},
+    )
+    assert res["enabled"] is True
+    assert res["checked"] == 1
+    assert len(res["pending"]) == 1
+    assert res["ci_fix_dispatched"] == []
+    assert res["sent_to_review"] == []
+    assert res["escalated"] == []
+    assert card["status"] == "ready"
+    assert len(card["comments"]) == initial_comments
+
+
+def test_meso_loop_ci_failure_sanitizes_returns_to_engineer_then_forwards_same_card_on_green(tmp_path):
+    kb = FakeKanban()
+    ctx = _make_ctx(tmp_path, kanban=kb)
+    card = _seed_ci_pending_card(kb, head_sha=SHA1, risk_class="routine", template_id="routine-fix")
+    secret_tok = "ghp_" + "SecretTokenValueForMesoLoopTest12"
+    huge_log = f"AUTH={secret_tok}\n" + ("stack trace frame line\n" * 150)
+
+    # 1. CI fails on SHA1 -> secret redacted, summary bounded, card returns to engineer.
+    res1 = meso_loop.process_meso_loop(
+        ctx,
+        ci_checker=lambda repo, sha, pr_number=None: {
+            "status": "failed",
+            "head_sha": sha,
+            "failing": ["unit-tests"],
+            "logs": huge_log,
+        },
+    )
+    assert len(res1["ci_fix_dispatched"]) == 1
+    assert res1["ci_fix_dispatched"][0]["ci_fix_attempts"] == 1
+    assert card["status"] == "ready"
+    assert card["assignee"] == "engineer"
+    latest_body = card["comments"][-1]["body"]
+    assert secret_tok not in latest_body
+    assert "[REDACTED:github_token]" in latest_body
+    # Summary message after marker stays bounded <= 1500 chars.
+    msg_after_marker = latest_body.split("-->\n", 1)[1]
+    assert len(msg_after_marker) <= 1650  # header + bounded <= 1500 summary
+    state1 = meso_loop.parse_meso_state(card["comments"])
+    assert state1["ci_fix_attempts"] == 1
+    assert state1["last_failed_sha"] == SHA1
+
+    # 2. Repeated tick on the SAME failed SHA1 does not burn another cycle.
+    comments_before_repeat = len(card["comments"])
+    res_repeat = meso_loop.process_meso_loop(
+        ctx,
+        ci_checker=lambda repo, sha, pr_number=None: pytest.fail("should not re-query same failed SHA"),
+    )
+    assert res_repeat["checked"] == 0
+    assert len(card["comments"]) == comments_before_repeat
+
+    # 3. Engineer pushes new commit SHA2 with green CI -> SAME card moves to review (`reviewer`).
+    kb.add_comment(
+        board=card["board"],
+        task_id=card["id"],
+        author="engineer",
+        body=meso_loop.format_meso_comment(
+            {
+                **state1,
+                "state": "ci_pending",
+                "head_sha": SHA2,
+                "last_failed_sha": None,
+            },
+            f"Novo commit {SHA2} enviado.",
+        ),
+    )
+    seen_calls: list[tuple[str, str, int | None]] = []
+
+    def check_green(repo, sha, pr_number=None):
+        seen_calls.append((repo, sha, pr_number))
+        return {"status": "success", "head_sha": sha}
+
+    res2 = meso_loop.process_meso_loop(ctx, ci_checker=check_green)
+    assert seen_calls == [(REPO_SLUG, SHA2, 42)]
+    assert len(res2["sent_to_review"]) == 1
+    assert res2["sent_to_review"][0]["task_id"] == card["id"]
+    assert res2["sent_to_review"][0]["merge_requirement"] == "checks"
+    assert len(kb.cards) == 1  # same card, never a 2nd card
+    assert card["status"] == "review"
+    assert card["assignee"] == "reviewer"
+    state2 = meso_loop.parse_meso_state(card["comments"])
+    assert state2["state"] == "review_pending"
+    assert state2["head_sha"] == SHA2
+    assert "auto-merge protegido (`checks`)" in card["comments"][-1]["body"]
+
+
+def test_meso_loop_escalates_after_three_ci_fix_cycles(tmp_path):
+    kb = FakeKanban()
+    ctx = _make_ctx(tmp_path, kanban=kb)
+    card = _seed_ci_pending_card(kb, head_sha=SHA1, risk_class="feature", template_id="feature-slice")
+    secret_tok = "AKIA" + "ABCDEFGHIJKLMNOP"
+
+    for idx, sha in enumerate((SHA1, SHA2, SHA3), start=1):
+        if idx > 1:
+            cur = meso_loop.parse_meso_state(card["comments"])
+            kb.add_comment(
+                board=card["board"],
+                task_id=card["id"],
+                author="engineer",
+                body=meso_loop.format_meso_comment({**cur, "state": "ci_pending", "head_sha": sha, "last_failed_sha": None}),
+            )
+        res = meso_loop.process_meso_loop(
+            ctx,
+            ci_checker=lambda repo, s, pr_number=None, i=idx: {
+                "status": "failed",
+                "head_sha": s,
+                "failing": [f"job-{i}"],
+                "logs": f"failure {i} key={secret_tok}",
+            },
+        )
+        assert len(res["ci_fix_dispatched"]) == 1
+        assert res["ci_fix_dispatched"][0]["ci_fix_attempts"] == idx
+        assert card["status"] == "ready"
+
+    # 4th failure after 3 cycles -> escalated block for operator.
+    cur = meso_loop.parse_meso_state(card["comments"])
+    kb.add_comment(
+        board=card["board"],
+        task_id=card["id"],
+        author="engineer",
+        body=meso_loop.format_meso_comment({**cur, "state": "ci_pending", "head_sha": SHA4, "last_failed_sha": None}),
+    )
+    esc = meso_loop.process_meso_loop(
+        ctx,
+        ci_checker=lambda repo, s, pr_number=None: {"status": "failed", "head_sha": s, "failing": ["job-4"], "logs": "still failing"},
+    )
+    assert len(esc["escalated"]) == 1
+    assert esc["escalated"][0]["reason"] == "max_ci_fix_attempts"
+    assert card["status"] == "blocked"
+    assert card["block_kind"] == "needs_input"
+    assert secret_tok not in card["comments"][-1]["body"]
+    assert meso_loop.parse_meso_state(card["comments"])["state"] == "escalated"
+
+
+def test_meso_loop_escalates_after_three_request_changes_rounds(tmp_path):
+    kb = FakeKanban()
+    ctx = _make_ctx(tmp_path, kanban=kb)
+    card = kb.create_card(
+        title="Review loop card",
+        body=f"Repo: {REPO_SLUG}\nImplement per .spec/loop.md",
+        assignee="engineer",
+        repo=REPO_SLUG,
+        workflow_template_id="feature-slice",
+    )
+
+    # 2 rounds of request_review -> request_changes do NOT escalate.
+    for round_n in (1, 2):
+        cp.transition_card(ctx, task_id=card["id"], action="request_review", note=f"review {round_n}", board=card["board"])
+        cp.transition_card(ctx, task_id=card["id"], action="request_changes", note=f"changes {round_n}", board=card["board"])
+
+    under = meso_loop.process_meso_loop(ctx)
+    assert under["escalated"] == []
+    assert card["status"] == "ready"
+
+    # 3rd round of request_changes hits MAX_REVIEW_ROUNDS (3) -> escalates to operator.
+    cp.transition_card(ctx, task_id=card["id"], action="request_review", note="review 3", board=card["board"])
+    cp.transition_card(ctx, task_id=card["id"], action="request_changes", note="changes 3", board=card["board"])
+
+    over = meso_loop.process_meso_loop(ctx)
+    assert len(over["escalated"]) == 1
+    assert over["escalated"][0]["task_id"] == card["id"]
+    assert over["escalated"][0]["reason"] == "max_review_rounds"
+    assert over["escalated"][0]["review_rounds"] == 3
+    assert card["status"] == "blocked"
+    assert card["block_kind"] == "needs_input"
+    assert meso_loop.parse_meso_state(card["comments"])["state"] == "escalated"
+
+
+def _init_git_repo(repo_dir: Path, *, branch: str = "main", with_feature_commit: bool = False) -> str:
+    repo_dir.mkdir(parents=True, exist_ok=True)
+
+    def git(*args: str) -> str:
+        proc = subprocess.run(["git", "-C", str(repo_dir), *args], capture_output=True, text=True, check=True)
+        return proc.stdout.strip()
+
+    git("init", "-b", "main")
+    git("config", "user.name", "Test User")
+    git("config", "user.email", "test@example.com")
+    (repo_dir / "README.md").write_text("base\n", encoding="utf-8")
+    git("add", "README.md")
+    git("commit", "-m", "init")
+    if branch != "main":
+        git("checkout", "-b", branch)
+        if with_feature_commit:
+            (repo_dir / "change.txt").write_text("wip\n", encoding="utf-8")
+            git("add", "change.txt")
+            git("commit", "-m", "checkpoint: wip")
+    return git("rev-parse", "HEAD")
+
+
+def test_fresh_context_checkpoint_resumes_once_with_git_commit_and_blocks_without_or_on_second(tmp_path):
+    kb = FakeKanban()
+    ctx = _make_ctx(tmp_path, kanban=kb, runner=subprocess.run)
+
+    # Case 1: Goal-mode card stops by turn budget WITH real git checkpoint commit -> 1x fresh-context retry.
+    c_ok = kb.create_card(
+        title="Checkpoint task",
+        body=f"Repo: {REPO_SLUG}\nImplement per .spec/ckpt.md",
+        assignee="engineer",
+        repo=REPO_SLUG,
+        goal_mode=True,
+        goal_max_turns=12,
+    )
+    c_ok["status"] = "blocked"
+    c_ok["last_failure_error"] = "Goal-mode worker exhausted its turn budget (12/12) without completing the task."
+    c_ok["branch_name"] = "feat/ckpt-1"
+    ckpt_sha = _init_git_repo(ctx.workspaces_dir / c_ok["id"], branch="feat/ckpt-1", with_feature_commit=True)
+
+    res1 = meso_loop.handle_worker_exit_checkpoint(ctx, task_id=c_ok["id"], outcome="blocked_budget")
+    assert res1["requeued"] is True
+    assert res1["fresh_context_retries"] == 1
+    assert res1["checkpoint"]["sha"] == ckpt_sha
+    assert c_ok["status"] == "ready"
+    assert c_ok["assignee"] == "engineer"
+    assert ".spec/" in c_ok["comments"][-1]["body"]
+    assert "git diff" in c_ok["comments"][-1]["body"]
+
+    # Case 2: Second turn exhaustion when fresh_context_retries == 1 -> does NOT requeue; blocks cleanly.
+    c_ok["status"] = "running"
+    c_ok["last_failure_error"] = "Goal-mode worker exhausted its turn budget (12/12) again."
+    res2 = meso_loop.handle_worker_exit_checkpoint(ctx, task_id=c_ok["id"], outcome="blocked_budget")
+    assert res2["requeued"] is False
+    assert res2["escalated"] is True
+    assert res2["reason"] == "max_fresh_context_retries"
+    assert c_ok["status"] == "blocked"
+    assert c_ok["block_kind"] == "needs_input"
+
+    # Case 3: No checkpoint commit on branch -> does NOT requeue; blocks cleanly.
+    c_no_ckpt = kb.create_card(
+        title="No checkpoint task",
+        body=f"Repo: {REPO_SLUG}\nImplement feature",
+        assignee="engineer",
+        repo=REPO_SLUG,
+        goal_mode=True,
+        goal_max_turns=12,
+    )
+    c_no_ckpt["status"] = "running"
+    _init_git_repo(ctx.workspaces_dir / c_no_ckpt["id"], branch="feat/no-ckpt", with_feature_commit=False)
+    res3 = meso_loop.handle_worker_exit_checkpoint(
+        ctx,
+        task_id=c_no_ckpt["id"],
+        reason="Goal-mode worker exhausted its turn budget (12/12)",
+    )
+    assert res3["requeued"] is False
+    assert res3["escalated"] is True
+    assert res3["reason"] == "no_checkpoint_commit"
+    assert c_no_ckpt["status"] == "blocked"
+    assert c_no_ckpt["block_kind"] == "needs_input"
+
+    # Case 4: Custom checkpoint_checker callable works cleanly too.
+    c_custom = kb.create_card(
+        title="Custom checkpoint",
+        body=f"Repo: {REPO_SLUG}\nImplement per .spec/custom.md",
+        assignee="engineer",
+        repo=REPO_SLUG,
+        goal_mode=True,
+        goal_max_turns=12,
+    )
+    c_custom["status"] = "blocked"
+    c_custom["last_failure_error"] = "turn budget exhausted"
+    res4 = meso_loop.handle_worker_exit_checkpoint(
+        ctx,
+        task_id=c_custom["id"],
+        checkpoint_checker=lambda _ctx, _task: {"ok": True, "branch": "feat/custom", "sha": SHA2},
+    )
+    assert res4["requeued"] is True
+    assert res4["fresh_context_retries"] == 1
+    assert c_custom["status"] == "ready"
+
+
+@pytest.mark.parametrize("flag", ["0", "false", "no", "off"])
+def test_meso_loop_feature_flag_disables_all_paths(tmp_path, monkeypatch, flag):
+    kb = FakeKanban()
+    ctx = _make_ctx(tmp_path, kanban=kb)
+    card = _seed_ci_pending_card(kb, head_sha=SHA1)
+    card["last_failure_error"] = "Goal-mode worker exhausted its turn budget (12/12)"
+    monkeypatch.setenv("RISEON_MESO_LOOP_ENABLED", flag)
+
+    assert meso_loop.is_enabled() is False
+    res_loop = meso_loop.process_meso_loop(
+        ctx,
+        ci_checker=lambda *_a, **_k: pytest.fail("ci_checker must not run when disabled"),
+    )
+    res_ckpt = meso_loop.handle_worker_exit_checkpoint(
+        ctx,
+        task_id=card["id"],
+        checkpoint_checker=lambda *_a, **_k: pytest.fail("checkpoint_checker must not run when disabled"),
+    )
+    assert res_loop["enabled"] is False and res_loop["checked"] == 0
+    assert res_ckpt["enabled"] is False and res_ckpt["requeued"] is False
+
+
+def test_plugin_hooks_invoke_meso_loop_safely_in_order(tmp_path, monkeypatch):
+    monkeypatch.delenv("HERMES_HOME", raising=False)
+    monkeypatch.delenv("HERMES_PROFILE", raising=False)
+    call_order: list[tuple[str, str | None]] = []
+
+    monkeypatch.setattr(cp, "resolve_hermes_root", lambda explicit=None: tmp_path)
+    monkeypatch.setattr(
+        meso_loop,
+        "handle_worker_exit_checkpoint",
+        lambda _ctx, *, task_id, board=None, **_kw: call_order.append(("checkpoint", f"{board}:{task_id}")),
+    )
+    monkeypatch.setattr(
+        cp,
+        "route_factory_defects",
+        lambda _ctx, *, board=None, task_ids=None, **_kw: call_order.append(("route", f"{board}:{task_ids}")),
+    )
+    monkeypatch.setattr(
+        meso_loop,
+        "process_meso_loop",
+        lambda _ctx, *, board=None, **_kw: call_order.append(("meso", board)),
+    )
+    monkeypatch.setattr(governance_plugin, "_last_tick_route", {})
+
+    governance_plugin._on_kanban_worker_exited(task_id="t_1", board="demo")
+    assert call_order[:2] == [("checkpoint", "demo:t_1"), ("route", "demo:['t_1']")]
+
+    governance_plugin._on_kanban_dispatch_tick(board="demo", outcome="ok")
+    assert ("route", "demo:None") in call_order
+    assert ("meso", "demo") in call_order

@@ -1,0 +1,59 @@
+[English](../../en/security-model.md) | [Português](security-model.md)
+
+# Modelo de Segurança
+
+A arquitetura de segurança do **AI Town** foi desenhada em **cinco anéis de defesa em profundidade** para impedir exposição acidental da superfície administrativa, escalonamento de privilégios por código gerado por IA e vazamento de segredos ou dados pessoais.
+
+## Anel 1: Perímetro de Host & SSH
+
+- **Firewall `nftables` Fail-Closed + `DOCKER-USER`**: Política padrão `drop`. No Hub, apenas `22/tcp` (SSH), `443/tcp` (Headscale TLS-ALPN-01) e `3478/udp` (DERP STUN) são expostos publicamente; a porta `80/tcp` permanece permanentemente bloqueada. A cadeia `DOCKER-USER` impede que mapeamentos de porta do Docker contornem as regras do host.
+- **Autenticação SSH Estrita (`StrictHostKeyChecking=yes`)**: A CLI (`internal/sshx`) recusa Trust On First Use (TOFU). Todo operador deve verificar a impressão digital da host key fora de banda junto ao provedor VPS e fixá-la explicitamente via `aitown host-key trust --host <host> --fingerprint SHA256:...`.
+
+## Anel 2: Isolamento de Containers & Sandbox no Hub
+
+- **Zero `docker.sock` no Hermes**: O container do `hermes` nunca recebe acesso ao socket do Docker.
+- **`sandbox-broker` + gVisor (`runsc`)**: Toda criação de sandbox no Hub passa pelo `sandbox-broker` (`cmd/sandbox-broker`, `internal/sandboxbroker`), que valida imagens contra `security/images.lock.yaml`, força o runtime kernel user-space **`runsc` (gVisor)**, remove capabilities Linux e aplica limites rígidos de CPU, memória, PIDs e montagem de workspace.
+
+## Anel 3: Malha Privada & Isolamento do Cluster Spoke
+
+- **Headscale ACLs**: A política da malha restringe o tráfego entre `workstation`, `hub` e `spoke` apenas às portas estritamente necessárias.
+- **Pod Security Admission (PSA)**:
+  - `restricted`: `ci`, `renovate`, `sandbox`, `products`.
+  - `baseline`: `argocd`, `forge`, `monitoring`.
+- **NetworkPolicies Default-Deny**: Todo namespace gerenciado no Spoke inicia bloqueando todo tráfego de entrada e saída (`default-deny`), liberando apenas fluxos explícitos baseados em rótulos concretos.
+- **Separação de Ingress no Envoy Gateway**:
+  - `internal-gateway` (`*.internal.example.com`): Acessível somente via Tailnet (`aitown.io/internal-ingress: "allowed"`).
+  - `public-gateway` (`*.apps.example.com`): Somente `443/tcp`, exigindo explicitamente o rótulo `aitown.io/public-ingress: "allowed"` no namespace além de políticas em `spoke/policies/gateway-policy.yaml` (TLS mínimo `1.3`, limite de `120 req/min`, cabeçalhos `HSTS`, `X-Content-Type-Options: nosniff` e `X-Frame-Options: DENY`).
+- **Woodpecker CI sem DinD**: Builds no K3s usam Buildah rootless em pods `restricted`.
+- **RBAC `hermes-observer`**: Acesso do Hub ao cluster K3s restrito a leitura não destrutiva.
+
+## Anel 4: Segredos & Cadeia de Suprimentos
+
+- **SOPS + `age` Apenas na Workstation**: A chave privada (`~/.config/sops/age/keys.txt`) nunca entra no Git nem em nenhuma VPS. O comando `aitown secrets apply` descriptografa na estação do operador e injeta segredos via streaming SSH.
+- **Binários e Imagens Pinados por Digest**:
+  - `security/artifacts.lock.yaml`: Checksums SHA-256 de binários de host.
+  - `security/images.lock.yaml`: **20 imagens** de container pinadas por digest imutável `sha256:...`.
+
+## Anel 5: Auditoria Estática Automatizada (22 Verificações)
+
+Execute a auditoria offline antes de qualquer alteração de infraestrutura ou commit:
+
+```bash
+./bin/aitown security audit --static --repo . --json
+```
+
+As **22 verificações** implementadas em `internal/security/static.go` cobrem:
+
+| Categoria | IDs de Verificação |
+|---|---|
+| Cadeia de Suprimentos | `sec-artifacts-lock`, `sec-images-lock`, `sec-images-lock-unblocked` |
+| Hub Docker & Broker | `sec-hub-compose-exists`, `sec-hub-compose-digests`, `sec-hub-hermes-no-docker-sock`, `sec-hub-broker-runsc`, `sec-hub-headscale-ports`, `sec-docker-gvisor`, `sec-broker-policy` |
+| Rede & Host | `sec-headscale-acl`, `sec-nftables-drop`, `sec-k3s-hardening` |
+| Spoke GitOps & Ingress | `sec-spoke-psa`, `sec-spoke-netpol-deny`, `sec-spoke-gateway-isolation`, `sec-spoke-certmanager-dns01`, `sec-spoke-woodpecker-k8s` |
+| Segredos, Vazamentos & Factory | `sec-sops-rules`, `sec-no-plaintext-keys`, `sec-no-personal-data`, `sec-factory-sandbox` |
+
+## Próximos Passos
+
+- [Runbook de Segredos (SOPS/age)](runbooks/secrets.md)
+- [Exposição Segura de Produtos](exposing-products.md)
+- [ADR-0006: Malha Zero-Trust e SOPS](adr/ADR-0006-zero-trust-headscale-sops.md)

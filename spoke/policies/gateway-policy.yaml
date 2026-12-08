@@ -1,0 +1,62 @@
+---
+# Gateway API security boundary:
+# 1. `public-gateway` (port 443) accepts routes ONLY from namespaces labeled `aitown.io/public-ingress=allowed`.
+# 2. `internal-gateway` is reachable ONLY over the private Tailnet interface.
+apiVersion: gateway.networking.k8s.io/v1
+kind: GatewayClass
+metadata:
+  name: envoy
+spec:
+  controllerName: gateway.envoyproxy.io/gatewayclass-controller
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: ClientTrafficPolicy
+metadata:
+  name: public-tls-policy
+  namespace: gateway-system
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: public-gateway
+  tls:
+    minVersion: "1.3"
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: BackendTrafficPolicy
+metadata:
+  name: public-ratelimit-policy
+  namespace: gateway-system
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: public-gateway
+  rateLimit:
+    type: Local
+    local:
+      rules:
+        - limit:
+            requests: 120
+            unit: Minute
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: SecurityPolicy
+metadata:
+  name: public-security-headers
+  namespace: gateway-system
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: public-gateway
+  responseHeaders:
+    add:
+      - name: Strict-Transport-Security
+        value: "max-age=31536000; includeSubDomains"
+      - name: X-Content-Type-Options
+        value: "nosniff"
+      - name: X-Frame-Options
+        value: "DENY"
+      - name: Referrer-Policy
+        value: "strict-origin-when-cross-origin"

@@ -1,0 +1,15 @@
+{
+  "_comment": "Read-only Hindsight memory policy for worker profiles (engineer, reviewer). Writes (retain) are restricted to architect-lead via guards.py.",
+  "enforce": {
+    "recall_types": ["observation", "world", "experience"],
+    "auto_retain": false
+  },
+  "defaults": {
+    "mode": "local_external",
+    "bank_id": "aitown_factory",
+    "memory_mode": "hybrid",
+    "recall_budget": "low",
+    "auto_recall": true,
+    "auto_retain": false
+  }
+}

@@ -1,0 +1,66 @@
+---
+- name: Configure AI Town Spoke host (hardening, nftables, Tailscale, K3s)
+  hosts: all
+  become: true
+  gather_facts: true
+  vars:
+    node_role: spoke
+  roles:
+    - role: base
+      tags: [base]
+    - role: nftables
+      tags: [nftables]
+    - role: tailscale
+      tags: [tailscale]
+    - role: k3s
+      tags: [k3s]
+  tasks:
+    - name: Flush pending handlers before final validation
+      ansible.builtin.meta: flush_handlers
+
+    - name: Validate sshd configuration
+      ansible.builtin.command: sshd -t
+      changed_when: false
+
+    - name: Verify administrative user exists
+      ansible.builtin.command: "id -u {{ admin_user }}"
+      changed_when: false
+
+    - name: Verify authorized_keys for administrative user
+      ansible.builtin.stat:
+        path: "/home/{{ admin_user }}/.ssh/authorized_keys"
+      register: admin_authorized_keys
+      failed_when: not admin_authorized_keys.stat.exists
+
+    - name: Validate sudoers entry for administrative user
+      ansible.builtin.command: "visudo -cf /etc/sudoers.d/{{ admin_user }}"
+      changed_when: false
+
+    - name: Read SSH Ed25519 host key fingerprint
+      ansible.builtin.command: ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
+      register: ssh_ed25519_fp
+      changed_when: false
+
+    - name: Ensure /var/lib/aitown directory exists
+      ansible.builtin.file:
+        path: /var/lib/aitown
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Write Spoke bootstrap readiness marker
+      ansible.builtin.copy:
+        dest: "{{ spoke_bootstrap_marker | default('/var/lib/aitown/spoke-bootstrap-ready') }}"
+        content: |
+          role: spoke
+          ready: {{ ansible_date_time.iso8601 | default('2026-01-01T00:00:00Z') }}
+          fingerprint: {{ ssh_ed25519_fp.stdout }}
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Remove root authorized_keys after admin verification
+      ansible.builtin.file:
+        path: /root/.ssh/authorized_keys
+        state: absent

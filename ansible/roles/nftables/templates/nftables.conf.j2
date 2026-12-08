@@ -1,0 +1,74 @@
+#!/usr/sbin/nft -f
+# Role-aware fail-closed dual-stack host firewall (role={{ node_role }}).
+# NEVER use `flush ruleset` because it destroys Docker / kube-proxy NAT tables.
+
+table inet aitown_filter {}
+flush table inet aitown_filter
+
+table inet aitown_filter {
+    chain input {
+        type filter hook input priority filter; policy drop;
+
+        # 1. Loopback traffic
+        iifname "lo" accept
+
+        # 2. Established and related connections
+        ct state established,related accept
+        ct state invalid drop
+
+        # 3. ICMP and ICMPv6
+        ip protocol icmp accept
+        ip6 nexthdr ipv6-icmp accept
+
+{% if node_role == 'spoke' %}
+        # 4. K3s / CNI internal traffic on cluster interfaces
+        iifname { "cni0", "flannel.1" } accept
+
+        # 5. Fail-closed drop of Kubernetes control-plane & NodePort ranges from public NIC
+        iifname != "tailscale0" tcp dport { 6443, 2379, 2380, 10250, 30000-32767 } drop
+        iifname != "tailscale0" udp dport { 8472, 30000-32767 } drop
+
+        # 6. Tailnet private access on Spoke (SSH, Internal Gateway HTTPS, Forgejo SSH, K8s API, VictoriaMetrics RO)
+        iifname "tailscale0" tcp dport { 22, 443, 2222, 6443, 8428 } accept
+{% else %}
+        # 4. Tailnet private access on Hub (SSH, Internal Caddy HTTPS)
+        iifname "tailscale0" tcp dport { 22, 443 } accept
+{% endif %}
+
+        # Public SSH with rate-limiting and per-source concurrency cap
+        tcp dport 22 ct state new meter ssh_concurrency { ip saddr ct count over 5 } drop
+        tcp dport 22 ct state new meter ssh_ratelimit { ip saddr limit rate 15/minute burst 5 packets } accept
+        tcp dport 22 ct state new drop
+
+{% if node_role == 'hub' %}
+        # Hub public ingress: Headscale HTTPS (:443 TLS-ALPN-01) and embedded DERP (:3478/udp)
+        tcp dport 443 accept
+        udp dport 3478 accept
+{% else %}
+        # Spoke public ingress: Envoy public-gateway (:443 HTTPS ONLY, port 80 permanently closed)
+        tcp dport 443 accept
+{% endif %}
+    }
+
+    chain forward {
+        type filter hook forward priority filter; policy drop;
+
+        ct state established,related accept
+
+{% if node_role == 'spoke' %}
+        iifname { "cni0", "flannel.1" } accept
+        oifname { "cni0", "flannel.1" } accept
+{% else %}
+        iifname "docker0" accept
+        oifname "docker0" accept
+        iifname "br-*" accept
+        oifname "br-*" accept
+{% endif %}
+        iifname "tailscale0" accept
+        oifname "tailscale0" accept
+    }
+
+    chain output {
+        type filter hook output priority filter; policy accept;
+    }
+}

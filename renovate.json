@@ -1,0 +1,52 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": [
+    "Renovate configuration for AI Town (mise, Docker Compose, Helm/Argo CD, Kubernetes manifests)."
+  ],
+  "extends": ["config:recommended", "schedule:weekly"],
+  "packageRules": [
+    {
+      "description": "Always pin container digests for supply-chain integrity",
+      "matchDatasources": ["docker"],
+      "pinDigests": true
+    },
+    {
+      "description": "Automerge patch/minor toolchain bumps in .mise.toml",
+      "matchFileNames": [".mise.toml"],
+      "matchUpdateTypes": ["patch", "minor"],
+      "automerge": true
+    },
+    {
+      "description": "Require human review for critical infrastructure & control plane packages",
+      "matchPackageNames": [
+        "/k3s/",
+        "/argo/",
+        "/envoy/",
+        "/cert-manager/",
+        "/headscale/",
+        "/tailscale/",
+        "/forgejo/",
+        "/woodpecker/",
+        "/hindsight/",
+        "/caddy/",
+        "/komodo/"
+      ],
+      "automerge": false
+    },
+    {
+      "description": "Skip git-refs lookup on Argo CD root app pointing to repo branch",
+      "matchManagers": ["argocd"],
+      "matchDatasources": ["git-refs"],
+      "enabled": false
+    }
+  ],
+  "docker-compose": {
+    "managerFilePatterns": ["/^hub/compose\\.ya?ml$/"]
+  },
+  "kubernetes": {
+    "managerFilePatterns": ["/^spoke/(policies|apps)/.+\\.ya?ml$/"]
+  },
+  "argocd": {
+    "managerFilePatterns": ["/^spoke/clusters/main/.+\\.ya?ml$/"]
+  }
+}

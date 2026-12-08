@@ -1,0 +1,18 @@
+[English](README.md) | [Português](../../pt-BR/adr/README.md)
+
+# Architecture Decision Records (ADRs)
+
+This directory documents the core architectural decisions behind **AI Town** (`riseon.aitown`), explaining why each boundary, runtime, and security tradeoff was chosen for a self-hosted dual-VPS autonomous software factory.
+
+| ADR | Title | Status |
+|---|---|---|
+| [ADR-0001](ADR-0001-dual-vps-hub-spoke.md) | Dual-VPS Hub & Spoke Separation | Accepted |
+| [ADR-0002](ADR-0002-containerized-hub-gvisor-komodo.md) | 100% Containerized Hub with Docker + gVisor & Komodo | Accepted |
+| [ADR-0003](ADR-0003-on-prem-forgejo-woodpecker.md) | On-Premise Forgejo & Woodpecker CI (Kubernetes Backend) | Accepted |
+| [ADR-0004](ADR-0004-envoy-gateway-cert-manager-dns01.md) | Envoy Gateway Isolation & cert-manager DNS-01 TLS | Accepted |
+| [ADR-0005](ADR-0005-absorbed-factory-governance.md) | Absorbing Governance Factory into `riseon.aitown` & Dropping TUI | Accepted |
+| [ADR-0006](ADR-0006-zero-trust-headscale-sops.md) | Zero-Trust Private Mesh via Headscale & Workstation-Only SOPS/age | Accepted |
+
+## Naming & Convention
+
+All ADRs are maintained in parallel across [English](../adr/README.md) and [Português](../../pt-BR/adr/README.md) with identical identifiers and decision records.

@@ -1,0 +1,27 @@
+---
+# Argo CD App-of-Apps root entrypoint for the Spoke cluster.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: aitown-spoke-root
+  namespace: argocd
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/daviholandas/riseon.aitown.git
+    targetRevision: main
+    path: spoke/clusters/main
+    directory:
+      recurse: true
+      include: '{projects/*.yaml,platform/*.yaml,platform/**/*.yaml,forge/*.yaml}'
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: argocd
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true

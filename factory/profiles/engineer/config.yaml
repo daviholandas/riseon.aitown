@@ -1,0 +1,96 @@
+# AI Town Engineer worker. Managed by factory/scripts/install_profiles.py.
+model:
+  provider: openai-codex
+  default: gpt-6.1-terra
+# Every engineer model family must differ from every reviewer model family.
+fallback_providers:
+  - provider: anthropic
+    model: claude-sonnet-5-5
+  - provider: nous
+    model: z-ai/glm-5.3
+auxiliary:
+  goal_judge:
+    provider: openai-codex
+    model: gpt-5.6-luna
+    timeout: 60
+terminal:
+  backend: aitown-sandbox
+  degraded_mode: fail
+  cwd: /workspaces
+  env_passthrough:
+    - AITOWN_FORGE_PROVIDER
+    - AITOWN_FORGEJO_URL
+    - AITOWN_FORGEJO_TOKEN
+    - AITOWN_WOODPECKER_URL
+    - AITOWN_WOODPECKER_TOKEN
+    - AITOWN_SANDBOX_BROKER_SOCKET
+    - AITOWN_SANDBOX_MODE
+    - AITOWN_GITHUB_APP_TOKEN_FILE
+    - AITOWN_GITHUB_TOKEN
+    - MISE_DATA_DIR
+    - MISE_CACHE_DIR
+    - MISE_YES
+  sandbox_forward_env:
+    - AITOWN_FORGE_PROVIDER
+    - AITOWN_FORGEJO_URL
+    - AITOWN_FORGEJO_TOKEN
+    - AITOWN_WOODPECKER_URL
+    - AITOWN_WOODPECKER_TOKEN
+    - GITHUB_TOKEN
+    - AITOWN_GITHUB_TOKEN
+    - MISE_DATA_DIR
+    - MISE_CACHE_DIR
+    - MISE_YES
+approvals:
+  mode: manual
+  single_query_mode: deny
+  cron_mode: deny
+  unattended_mode: deny
+command_allowlist:
+  - "script execution via -e/-c flag"
+  - "script execution via heredoc"
+  - "shell command via -c/-lc flag"
+  - "shell execution via heredoc"
+security:
+  protected_instruction_files: false
+  allow_lazy_installs: false
+agent:
+  disabled_toolsets: [cronjob, code_execution, browser, computer_use, image_gen, video_gen, tts, connections, catalog, project, desktop_ui]
+memory:
+  provider: hindsight
+skills:
+  auto_load: [factory-engineer]
+delegation:
+  max_iterations: 15
+  child_timeout_seconds: 300
+  max_concurrent_children: 2
+  max_spawn_depth: 1
+  orchestrator_enabled: false
+  subagent_auto_approve: false
+  backend: model_map
+  backends:
+    model_map:
+      options:
+        - name: fast
+          description: "Fast and cheap: map repository structure, locate symbols, and summarize build/test logs."
+          provider: openai-codex
+          model: gpt-5.6-luna
+          fallback_providers:
+            - provider: nous
+              model: z-ai/glm-5.3
+        - name: deep
+          description: "Thorough: root-cause investigation, complex bugs, and structural diagnosis."
+          provider: anthropic
+          model: claude-sonnet-5-5
+          fallback_providers:
+            - provider: nous
+              model: z-ai/glm-5.3
+      default: fast
+kanban:
+  dispatch_in_gateway: false
+  auto_decompose: false
+  dispatch_profiles: []
+plugins:
+  auto_apply: false
+  enabled: [advanced-delegation, aitown-sandbox, aitown-governance, security-guidance, tokeneconomizer]
+  disabled: []

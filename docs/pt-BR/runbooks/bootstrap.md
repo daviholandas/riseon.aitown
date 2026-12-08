@@ -1,0 +1,105 @@
+[English](../../en/runbooks/bootstrap.md) | [Português](bootstrap.md)
+
+# Runbook: Bootstrap Dual-VPS (Hub & Spoke)
+
+Este runbook descreve a implantação completa ponta a ponta da topologia de dois nós do **AI Town** — um nó **Hub** (Docker Engine + gVisor + Headscale + Caddy + Komodo + Hermes + Hindsight) e um nó **Spoke** (K3s + Argo CD + Forgejo + Woodpecker CI + Envoy Gateway + cert-manager + VictoriaMetrics/Grafana) — sem armazenar credenciais em texto plano no Git nem expor painéis administrativos na internet pública.
+
+## 1. Pré-requisitos na Workstation
+
+1. Instale as toolchains pinadas via `mise` e compile os dois binários Go:
+
+```bash
+mise install
+make cli-build broker-build
+```
+
+2. Gere um par de chaves `age` na sua workstation (`~/.config/sops/age/keys.txt`). A chave privada **nunca** deve ser copiada para nenhuma VPS:
+
+```bash
+mkdir -p ~/.config/sops/age
+chmod 0700 ~/.config/sops/age
+age-keygen -o ~/.config/sops/age/keys.txt
+chmod 0600 ~/.config/sops/age/keys.txt
+```
+
+3. Valide estaticamente o repositório antes de tocar na infraestrutura:
+
+```bash
+make validate
+./bin/aitown security audit --static --repo .
+```
+
+## 2. Configurar Workspace do Operador (`aitown init` / `preflight`)
+
+Inicialize sua configuração local de operador (`aitown.yaml`), apontando `hub` para o domínio da VPS de 2 vCPU / 8 GB e `spoke` para o domínio da VPS de 4 vCPU / 16 GB:
+
+```bash
+./bin/aitown init
+./bin/aitown preflight
+```
+
+Garanta que os registros DNS `A`/`AAAA` para o Hub (`hub.example.com`) e Spoke (`spoke.example.com`) estejam ativos e com proxy da Cloudflare desabilitado (`proxied=false`) nos registros do plano de controle para que Headscale TLS-ALPN-01 (`:443/tcp`) e SSH (`:22/tcp`) terminem diretamente nos hosts.
+
+## 3. Fixação de Identidade de Host & Endurecimento Inicial
+
+Nunca confie em Trust On First Use (TOFU). Obtenha a impressão digital da host key SSH de cada servidor fora de banda pelo console do seu provedor VPS e fixe-a no `known_hosts` local:
+
+```bash
+./bin/aitown host-key trust --host <hub-host> --fingerprint SHA256:<hub-fp>
+./bin/aitown host-key trust --host <spoke-host> --fingerprint SHA256:<spoke-fp>
+```
+
+Provisione a infraestrutura base (estado Terraform sem backend conforme aplicável), execute a inicialização do host (`aitown host init`) e valide a fronteira SSH antes de rodar a convergência Ansible.
+
+## 4. Provisionamento do Hub & Spoke
+
+1. Em cada VPS como `root` (ou orquestrado via `aitown provision`), faça o bootstrap das ferramentas pinadas no host (`install-vps-tools.sh` / `make bootstrap-vps-tools`):
+
+```bash
+make bootstrap-vps-tools
+```
+
+2. Gere e inspecione planos determinísticos antes de aplicar a convergência:
+
+```bash
+make setup-hub-plan
+make setup-spoke-plan
+```
+
+3. Aplique a convergência do Hub e do Spoke (com o hash do plano gerado ou `aitown provision`):
+
+```bash
+make provision
+```
+
+Durante a convergência:
+- Ambos os hosts aplicam `nftables` fail-closed (política padrão `drop`; Hub expõe `22/tcp`, `443/tcp`, `3478/udp`; Spoke restringe SSH e superfícies administrativas).
+- O Hub inicia o Docker Engine com `runsc` (gVisor) configurado para sandboxes de agentes, `sandbox-broker` impondo políticas de container sem expor `docker.sock` ao Hermes, coordenação Headscale, Caddy para TLS interno na Tailnet, Komodo Core/Periphery, Hindsight + `pgvector` e Hermes + o motor absorvido `factory/`.
+- O Spoke sobe o cluster K3s single-node com Pod Security Admission por namespace (`restricted` para `ci`, `renovate`, `sandbox`, `products`; `baseline` para `argocd`, `forge`, `monitoring`), NetworkPolicies `default-deny` e Argo CD App-of-Apps sincronizando Forgejo, Woodpecker CI, Envoy Gateway, cert-manager, VictoriaMetrics e Grafana.
+
+## 5. Streaming de Segredos (SOPS Somente na Workstation)
+
+Descriptografe os segredos SOPS/age localmente na workstation e transmita-os via streaming SSH para os hosts de destino sem persistir segredos descriptografados no disco em Git:
+
+```bash
+make secrets-apply
+```
+
+## 6. Verificação Pós-Bootstrap
+
+Execute os portões de verificação de saúde, prontidão e segurança estática ponta a ponta:
+
+```bash
+make smoke
+./bin/aitown doctor
+./bin/aitown status
+```
+
+Para inspecionar painéis privados (`9119`, `9120`, `8888`, `8080`, `3000`, `8000`, `3001`) sem abrir portas públicas de firewall, utilize DNS da Tailnet ou túneis SSH via `aitown tunnel`.
+
+## Documentação Relacionada
+
+- [Guia Rápido](../quickstart.md)
+- [Runbook de DNS e TLS](dns-and-tls.md)
+- [Runbook de Segredos](secrets.md)
+- [Runbook de Recuperação](recovery.md)

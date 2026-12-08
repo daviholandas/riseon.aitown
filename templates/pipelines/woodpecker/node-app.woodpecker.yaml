@@ -1,0 +1,17 @@
+# Reusable Woodpecker CI pipeline template for Node.js/TypeScript applications.
+when:
+  event: [push, pull_request]
+
+steps:
+  - name: test-and-build
+    image: node:24-bookworm-slim
+    commands:
+      - npm ci
+      - npm run lint --if-present
+      - npm test
+      - npm run build --if-present
+
+  - name: secret-scan
+    image: zricethezav/gitleaks:v8.30.1
+    commands:
+      - gitleaks detect --source . --no-banner

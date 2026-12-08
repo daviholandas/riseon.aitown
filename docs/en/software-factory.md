@@ -1,0 +1,29 @@
+# Software Factory Governance (`docs/en/software-factory.md`)
+
+> **[English](software-factory.md) | [Português (BR)](../pt-BR/software-factory.md)**
+
+Historically maintained in a separate repository, the **AI Town Software Factory** now lives natively under `factory/` inside `riseon.aitown`.
+
+## Layout (`factory/`)
+
+- `factory/config/`: Fleet configuration (`home.yaml`, `execution.yaml`, `profiles.yaml`, `plugins.yaml`, `config-policy/architect-lead.yaml`, `hindsight/`).
+- `factory/profiles/`: Three distinct Hermes agent personas with disjoint model families for independent review:
+  - `architect-lead` (orchestration, planning, gate creation, Telegram/Desktop Control Tower; read-only on repos)
+  - `engineer` (implementation, unit tests, lint, PR author; isolated sandbox)
+  - `reviewer` (cold-diff + security audit on same Kanban card; strictly read-only)
+- `factory/plugin/`: Backend governance engine (`boards.py`, `decisions.py`, `gates_and_blockers.py`, `meso_loop.py`, `metrics.py`, `policy/engine.py`, `project_contract.py`, `dashboard/plugin_api.py`, `desktop/plugin.js`, `tools.py`).
+- `factory/plugin/forge/`: Pluggable Forge & CI adapter supporting **`ForgejoClient` + Woodpecker CI** (default) and optional **`GitHubClient`** (`AITOWN_FORGE_PROVIDER=forgejo|github`).
+- `factory/sandbox/`: `RiskRoutedSandboxProvider` (`aitown-sandbox`) switching transparently between Hub gVisor containers (`aitown-docker-gvisor`) and Spoke K3s Pods (`aitown-k8s-sandbox`).
+- `factory/scripts/install_profiles.py`: Deterministic idempotent installer & drift verifier, wrapped by `aitown factory sync` and `aitown factory verify`.
+
+## Risk Routing & DevSecOps Delivery Tracks
+
+Configured in `factory/config/execution.yaml` (`sandbox_mode: risk`):
+- `routine` & `feature` slices execute inside Hub **gVisor (`docker-gvisor`)** via `sandbox-broker`.
+- `sensitive` & `infra` slices (auth, migrations, lockfiles, `.github/`, Terraform/Ansible/K8s manifests) automatically escalate into Spoke **K3s `sandbox`** Pods (`PSA restricted`).
+
+Toggle execution modes safely from CLI:
+```bash
+./bin/aitown factory status
+./bin/aitown factory mode risk    # or docker-gvisor | k8s
+```

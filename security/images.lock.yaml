@@ -1,0 +1,67 @@
+---
+# Container image supply-chain lockfile (Hub & Spoke).
+# Renovate pins SHA-256 digests on upstream updates.
+images:
+  # ---- Hub Containers ----
+  - image: "ghcr.io/juanfont/headscale:v0.29.4"
+    digest: "sha256:8833f828b414c0907b7e5c71da76473216fe17cce0818a166b536ec552c0903f"
+
+  - image: "ghcr.io/caddybuilds/caddy-cloudflare:2.10.0-alpine"
+    digest: "sha256:7f58fd7dfe381b17edbac0fdbab88d97f3429e44533cfdf01828bee681dc7d93"
+
+  - image: "ghcr.io/moghtech/komodo-core:1.18.0"
+    digest: "sha256:b65ee6d2af592841e610aee19951995ac89fd2046db451b77ccbf82506f19f41"
+
+  - image: "ghcr.io/moghtech/komodo-periphery:1.18.0"
+    digest: "sha256:fb12dd26fcb964ac95c0c669cca6efd4dc8c9e3a147f7873835f23727058292f"
+
+  - image: "ghcr.io/vectorize-io/hindsight-api:0.10.2"
+    digest: "sha256:1ba631f950a04460feff6b1e212bad3cdf127b0cfb3d765bdcba12f512481d7b"
+
+  - image: "ghcr.io/vectorize-io/hindsight-control-plane:0.10.2"
+    digest: "sha256:f6e3802e558a0c57feff6b1e212bad3cdf127b0cfb3d765bdcba12f512481d7b"
+
+  - image: "docker.io/ankane/pgvector:latest"
+    digest: "sha256:956744bd14e9cbdf639c61c2a2a7c7c2c48a9c8cdd42f7de4ac034f4e96b90f8"
+
+  - image: "docker.io/library/debian:bookworm-slim"
+    digest: "sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e"
+
+  # ---- Spoke Kubernetes Workloads ----
+  - image: "quay.io/argoproj/argocd:v3.5.3"
+    digest: "sha256:dd3f47d5a5e4da563a7a398506e892481b358a7cec50abdf320c71aa55904bfa"
+
+  - image: "docker.io/envoyproxy/gateway:v1.4.0"
+    digest: "sha256:b2f756e9cdb1a785ef196ac7e77892495f251b96927deceec06f60157d9495f2"
+
+  - image: "quay.io/jetstack/cert-manager-controller:v1.18.1"
+    digest: "sha256:aed7274ed7007d8be144253978807453391d2b8b3a634ef9a6eb4e720f866239"
+
+  - image: "codeberg.org/forgejo/forgejo:11.0.2-rootless"
+    digest: "sha256:040cda466b6e8b067a9eb7dd88b090333d69ca51d6ac80c0dc964c1ef12f1810"
+
+  - image: "docker.io/woodpeckerci/woodpecker-server:v3.7.0"
+    digest: "sha256:910944e4c60ce3989a5fe4af05567db501e7b60af4d2078fe0dc7c3a3772b8e5"
+
+  - image: "docker.io/woodpeckerci/woodpecker-agent:v3.7.0"
+    digest: "sha256:cecdb533a72a38254e134974cc3841c55422dab0d33d5ba63ab0c2dc31361b34"
+
+  - image: "docker.io/victoriametrics/victoria-metrics:v1.120.0"
+    digest: "sha256:a1cb2f3dfd45775700846b5c15c028a6993708b4af32c78d36ad20b9a3a31797"
+
+  - image: "docker.io/grafana/grafana:12.0.2"
+    digest: "sha256:b5b59bfc7561634c2d7b136c4543d702ebcc94a3da477f21ff26f89ffd4214fa"
+
+  - image: "ghcr.io/renovatebot/renovate:41.60.4"
+    digest: "sha256:79432d43a1da0cce2dfc00f9c2301c90ab8fa2724885b611ace4589dfc36b1be"
+
+  - image: "docker.io/rancher/mirrored-coredns-coredns:1.14.6"
+    digest: "sha256:900f9c109f7a33545d3c811516e8376df9019147b750f5ce3e254468769176ea"
+
+  - image: "docker.io/rancher/local-path-provisioner:v0.0.37"
+    digest: "sha256:e757967a5ec338f6a9b371c5a9688bedaa8c3578ea3dd4db329ea0084be0a86f"
+
+  - image: "docker.io/rancher/mirrored-metrics-server:v0.9.0"
+    digest: "sha256:d9862115e7c7881280d3d75ca26bda8ffc0fc213315979575bf23ce9826205c0"
+
+blocked: []

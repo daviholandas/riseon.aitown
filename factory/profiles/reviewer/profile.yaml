@@ -1,0 +1,3 @@
+display_name: Reviewer
+description: "AI Town Reviewer: independent read-only functional and security review of a PR."
+description_auto: false

@@ -1,0 +1,14 @@
+{
+  "_comment": "Hindsight memory policy for Architect Lead. api_url is injected via container environment (AITOWN_HINDSIGHT_URL); API keys live strictly in protected runtime secrets.",
+  "enforce": {
+    "recall_types": ["observation", "world", "experience"]
+  },
+  "defaults": {
+    "mode": "local_external",
+    "bank_id": "aitown_factory",
+    "memory_mode": "hybrid",
+    "recall_budget": "low",
+    "auto_recall": true,
+    "auto_retain": false
+  }
+}

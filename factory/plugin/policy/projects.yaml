@@ -1,0 +1,78 @@
+# AI Town factory gate policy. Read by the aitown-governance plugin.
+# Executable gate requirements are enforced by the plugin policy engine alongside
+# Forgejo/GitHub branch protection, required CI checks, and human merge/release.
+# Any project uses `defaults` out of the box without pre-registration; add entries
+# under `projects:` only when a specific repository needs custom overrides.
+version: 1
+defaults:
+  # Most restrictive class wins; previous_path of renames is checked too.
+  risk_paths:
+    infra:
+      - ".github/workflows/**"
+      - ".github/actions/**"
+      - "deploy/**"
+      - "clusters/**"
+      - "apps/**/*.yaml"
+      - "k8s/**"
+      - "helm/**"
+      - "ansible/**"
+      - "terraform/**"
+      - "**/*.tf"
+      - "**/Dockerfile*"
+      - "**/Containerfile*"
+      - "**/*.sops.yaml"
+      - "scripts/systemd/**"
+    sensitive:
+      - "**/auth/**"
+      - "**/authn/**"
+      - "**/authz/**"
+      - "**/crypto/**"
+      - "**/security/**"
+      - "**/secrets/**"
+      - "**/migrations/**"
+      - "go.mod"
+      - "go.sum"
+      - "**/package.json"
+      - "**/package-lock.json"
+      - "**/pnpm-lock.yaml"
+      - "**/yarn.lock"
+      - "**/pyproject.toml"
+      - "**/uv.lock"
+      - "**/requirements*.txt"
+      - "**/Cargo.toml"
+      - "**/Cargo.lock"
+      - ".github/CODEOWNERS"
+      - "CODEOWNERS"
+    feature:
+      - ".spec/**"
+      - "specs/**"
+  # Only these paths can be `routine`; anything else (including `.spec/**` / `specs/**`) is at least `feature`.
+  routine_paths:
+    - "docs/**"
+    - "**/*.md"
+    - "tests/**"
+    - "**/test_*.py"
+    - "**/*_test.go"
+    - "**/*.test.ts"
+    - "**/*.spec.ts"
+  routine_max_changed_lines: 200
+  # spec/merge/deploy requirement per class: none | checks | human.
+  # `checks` = automated once required CI checks (and independent review for merge) pass.
+  # `human` = enforced via branch ruleset + required CI + operator manual review/merge.
+  gates:
+    routine:   {spec: none,  merge: checks, deploy: checks}
+    feature:   {spec: human, merge: human,  deploy: checks}
+    sensitive: {spec: human, merge: human,  deploy: human}
+    infra:     {spec: human, merge: human,  deploy: human}
+  release: human
+  require_green_checks: true
+  # Check runs that never block (e.g. informational bots).
+  ignored_checks: []
+  # Security review for routine/feature PRs on 25% (1 in 4).
+  security_sampling_modulus: 4
+# Optional per-project overrides, e.g.:
+# projects:
+#   example-org/my-product:
+#     gates:
+#       routine: {spec: none, merge: checks, deploy: checks}
+projects: {}

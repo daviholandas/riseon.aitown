@@ -1,0 +1,292 @@
+package sandboxbroker
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+)
+
+// SandboxInfo summarizes a running sandbox container.
+type SandboxInfo struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	TaskID  string `json:"task_id"`
+	Image   string `json:"image"`
+	Runtime string `json:"runtime"`
+	State   string `json:"state"`
+}
+
+// ExecResult captures command execution output inside a sandbox.
+type ExecResult struct {
+	ExitCode int    `json:"exit_code"`
+	Stdout   string `json:"stdout"`
+	Stderr   string `json:"stderr"`
+}
+
+// ContainerRuntime abstracts container operations for unit testing and production Docker API calls.
+type ContainerRuntime interface {
+	CreateAndStart(ctx context.Context, spec ValidatedSpec) (SandboxInfo, error)
+	Exec(ctx context.Context, id string, req ExecRequest) (ExecResult, error)
+	Remove(ctx context.Context, id string) error
+	List(ctx context.Context) ([]SandboxInfo, error)
+}
+
+// DockerClient communicates with the Docker Engine REST API over a Unix socket (or HTTP TCP endpoint).
+type DockerClient struct {
+	httpClient *http.Client
+	baseURL    string
+}
+
+// NewDockerClient creates a Docker Engine API client targeting unix:///var/run/docker.sock or tcp/http URL.
+func NewDockerClient(dockerEndpoint string) *DockerClient {
+	if dockerEndpoint == "" {
+		dockerEndpoint = "/var/run/docker.sock"
+	}
+	if strings.HasPrefix(dockerEndpoint, "http://") || strings.HasPrefix(dockerEndpoint, "https://") {
+		return &DockerClient{
+			httpClient: &http.Client{Timeout: 60 * time.Second},
+			baseURL:    strings.TrimRight(dockerEndpoint, "/"),
+		}
+	}
+	sockPath := strings.TrimPrefix(dockerEndpoint, "unix://")
+	transport := &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "unix", sockPath)
+		},
+	}
+	return &DockerClient{
+		httpClient: &http.Client{Transport: transport, Timeout: 60 * time.Second},
+		baseURL:    "http://docker",
+	}
+}
+
+func (c *DockerClient) CreateAndStart(ctx context.Context, spec ValidatedSpec) (SandboxInfo, error) {
+	payload := map[string]any{
+		"Image":           spec.Image,
+		"Cmd":             []string{"sleep", fmt.Sprintf("%d", spec.TTLSeconds)},
+		"WorkingDir":      spec.Workdir,
+		"Env":             spec.Env,
+		"User":            "1000:1000",
+		"AttachStdin":     false,
+		"AttachStdout":    false,
+		"AttachStderr":    false,
+		"OpenStdin":       false,
+		"NetworkDisabled": false,
+		"Labels": map[string]string{
+			"aitown.io/managed-by": "sandbox-broker",
+			"aitown.io/task-id":    spec.TaskID,
+		},
+		"HostConfig": map[string]any{
+			"Runtime":        spec.Runtime,
+			"NetworkMode":    spec.Network,
+			"Binds":          spec.Binds,
+			"CapDrop":        []string{"ALL"},
+			"SecurityOpt":    []string{"no-new-privileges:true"},
+			"ReadonlyRootfs": true,
+			"Memory":         spec.MemoryBytes,
+			"NanoCpus":       spec.NanoCPUs,
+			"PidsLimit":      spec.PidsLimit,
+			"AutoRemove":     true,
+			"Tmpfs": map[string]string{
+				"/tmp":        "rw,noexec,nosuid,nodev,size=512m",
+				"/var/tmp":    "rw,noexec,nosuid,nodev,size=128m",
+				"/home/agent": "rw,nosuid,nodev,size=256m,uid=1000,gid=1000",
+			},
+		},
+	}
+
+	var createResp struct {
+		ID string `json:"Id"`
+	}
+	endpoint := fmt.Sprintf("%s/v1.45/containers/create?name=%s", c.baseURL, url.QueryEscape(spec.Name))
+	if err := c.doJSON(ctx, http.MethodPost, endpoint, payload, &createResp); err != nil {
+		return SandboxInfo{}, fmt.Errorf("create container: %w", err)
+	}
+
+	startEndpoint := fmt.Sprintf("%s/v1.45/containers/%s/start", c.baseURL, url.PathEscape(createResp.ID))
+	if err := c.doJSON(ctx, http.MethodPost, startEndpoint, nil, nil); err != nil {
+		_ = c.Remove(ctx, createResp.ID)
+		return SandboxInfo{}, fmt.Errorf("start container: %w", err)
+	}
+
+	return SandboxInfo{
+		ID:      createResp.ID,
+		Name:    spec.Name,
+		TaskID:  spec.TaskID,
+		Image:   spec.Image,
+		Runtime: spec.Runtime,
+		State:   "running",
+	}, nil
+}
+
+func (c *DockerClient) Exec(ctx context.Context, id string, req ExecRequest) (ExecResult, error) {
+	if len(req.Command) == 0 {
+		return ExecResult{}, fmt.Errorf("exec command cannot be empty")
+	}
+	envList, err := validateEnv(req.Env)
+	if err != nil {
+		return ExecResult{}, err
+	}
+
+	execPayload := map[string]any{
+		"AttachStdout": true,
+		"AttachStderr": true,
+		"Cmd":          req.Command,
+		"Env":          envList,
+		"User":         "1000:1000",
+	}
+	if strings.TrimSpace(req.Workdir) != "" {
+		execPayload["WorkingDir"] = req.Workdir
+	}
+
+	var execCreate struct {
+		ID string `json:"Id"`
+	}
+	createURL := fmt.Sprintf("%s/v1.45/containers/%s/exec", c.baseURL, url.PathEscape(id))
+	if err := c.doJSON(ctx, http.MethodPost, createURL, execPayload, &execCreate); err != nil {
+		return ExecResult{}, fmt.Errorf("create exec: %w", err)
+	}
+
+	startURL := fmt.Sprintf("%s/v1.45/exec/%s/start", c.baseURL, url.PathEscape(execCreate.ID))
+	bodyBytes, _ := json.Marshal(map[string]any{"Detach": false, "Tty": false})
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, startURL, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return ExecResult{}, err
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+
+	resp, err := c.httpClient.Do(httpReq)
+	if err != nil {
+		return ExecResult{}, fmt.Errorf("start exec: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	rawStream, err := io.ReadAll(io.LimitReader(resp.Body, 4*1024*1024))
+	if err != nil {
+		return ExecResult{}, fmt.Errorf("read exec stream: %w", err)
+	}
+	if resp.StatusCode >= 300 {
+		return ExecResult{}, fmt.Errorf("exec start failed (%d): %s", resp.StatusCode, strings.TrimSpace(string(rawStream)))
+	}
+
+	stdout, stderr := demuxDockerStream(rawStream)
+
+	var inspect struct {
+		ExitCode int `json:"ExitCode"`
+	}
+	inspectURL := fmt.Sprintf("%s/v1.45/exec/%s/json", c.baseURL, url.PathEscape(execCreate.ID))
+	if err := c.doJSON(ctx, http.MethodGet, inspectURL, nil, &inspect); err != nil {
+		return ExecResult{}, fmt.Errorf("inspect exec: %w", err)
+	}
+
+	return ExecResult{
+		ExitCode: inspect.ExitCode,
+		Stdout:   stdout,
+		Stderr:   stderr,
+	}, nil
+}
+
+func (c *DockerClient) Remove(ctx context.Context, id string) error {
+	endpoint := fmt.Sprintf("%s/v1.45/containers/%s?force=true", c.baseURL, url.PathEscape(id))
+	return c.doJSON(ctx, http.MethodDelete, endpoint, nil, nil)
+}
+
+func (c *DockerClient) List(ctx context.Context) ([]SandboxInfo, error) {
+	filters := url.QueryEscape(`{"label":["aitown.io/managed-by=sandbox-broker"]}`)
+	endpoint := fmt.Sprintf("%s/v1.45/containers/json?all=true&filters=%s", c.baseURL, filters)
+	var raw []struct {
+		ID     string            `json:"Id"`
+		Names  []string          `json:"Names"`
+		Image  string            `json:"Image"`
+		State  string            `json:"State"`
+		Labels map[string]string `json:"Labels"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, endpoint, nil, &raw); err != nil {
+		return nil, err
+	}
+	out := make([]SandboxInfo, 0, len(raw))
+	for _, item := range raw {
+		name := ""
+		if len(item.Names) > 0 {
+			name = strings.TrimPrefix(item.Names[0], "/")
+		}
+		out = append(out, SandboxInfo{
+			ID:      item.ID,
+			Name:    name,
+			TaskID:  item.Labels["aitown.io/task-id"],
+			Image:   item.Image,
+			Runtime: "runsc",
+			State:   item.State,
+		})
+	}
+	return out, nil
+}
+
+func (c *DockerClient) doJSON(ctx context.Context, method, endpoint string, payload any, out any) error {
+	var body io.Reader
+	if payload != nil {
+		raw, err := json.Marshal(payload)
+		if err != nil {
+			return err
+		}
+		body = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, endpoint, body)
+	if err != nil {
+		return err
+	}
+	if payload != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, 4*1024*1024))
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode >= 300 {
+		return fmt.Errorf("docker API %s %s returned %d: %s", method, endpoint, resp.StatusCode, strings.TrimSpace(string(respBytes)))
+	}
+	if out != nil && len(respBytes) > 0 {
+		if err := json.Unmarshal(respBytes, out); err != nil {
+			return fmt.Errorf("decode docker response: %w", err)
+		}
+	}
+	return nil
+}
+
+// demuxDockerStream separates multiplexed Docker stdout (type 1) and stderr (type 2) frames.
+func demuxDockerStream(data []byte) (string, string) {
+	var outBuf, errBuf bytes.Buffer
+	offset := 0
+	for offset+8 <= len(data) {
+		streamType := data[offset]
+		frameLen := int(binary.BigEndian.Uint32(data[offset+4 : offset+8]))
+		offset += 8
+		if frameLen < 0 || offset+frameLen > len(data) {
+			break
+		}
+		chunk := data[offset : offset+frameLen]
+		switch streamType {
+		case 1:
+			outBuf.Write(chunk)
+		case 2:
+			errBuf.Write(chunk)
+		}
+		offset += frameLen
+	}
+	if outBuf.Len() == 0 && errBuf.Len() == 0 && len(data) > 0 && offset == 0 {
+		return string(data), ""
+	}
+	return outBuf.String(), errBuf.String()
+}

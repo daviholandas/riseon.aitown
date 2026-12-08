@@ -1,0 +1,37 @@
+name: Bug Report
+description: Report a defect in the AI Town CLI, infrastructure, or factory governance.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: Description
+      description: A clear and concise description of what the bug is.
+    validations:
+      required: true
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - Go CLI (aitown)
+        - Hub Containers / Sandbox Broker
+        - Spoke K3s / GitOps
+        - Factory Governance (factory/)
+        - Terraform / Ansible
+        - Documentation
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to Reproduce
+      description: Commands or steps that trigger the issue (sanitize all IPs, domains, and tokens).
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Observed Output
+      render: shell

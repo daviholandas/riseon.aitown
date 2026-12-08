@@ -1,0 +1,37 @@
+name: CLI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test-and-cross-compile:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Vet and race tests
+        run: |
+          go vet ./...
+          go test -race -count=1 ./...
+      - name: Build CLI and sandbox-broker matrix
+        run: |
+          mkdir -p dist
+          for pair in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64; do
+            GOOS="${pair%/*}"
+            GOARCH="${pair#*/}"
+            ext=""
+            if [ "$GOOS" = "windows" ]; then ext=".exe"; fi
+            CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" go build -o "dist/aitown-${GOOS}-${GOARCH}${ext}" ./cmd/aitown
+            if [ "$GOOS" = "linux" ]; then
+              CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" go build -o "dist/sandbox-broker-${GOOS}-${GOARCH}" ./cmd/sandbox-broker
+            fi
+          done
+      - name: Run static security audit
+        run: |
+          go build -o bin/aitown ./cmd/aitown
+          ./bin/aitown security audit --static --repo . --json

@@ -1,0 +1,186 @@
+---
+# Read-only observer ServiceAccount for Hub Hermes Lead & Control Panel.
+# Uses per-namespace RoleBindings (never a ClusterRoleBinding) with get/list/watch only.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: hermes-observer
+  namespace: sandbox
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: hermes-observer
+rules:
+  - apiGroups: ["argoproj.io"]
+    resources: ["applications"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["apps"]
+    resources: ["deployments", "replicasets", "statefulsets"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["pods", "events"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["batch"]
+    resources: ["jobs", "cronjobs"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: hermes-observer
+  namespace: argocd
+subjects:
+  - kind: ServiceAccount
+    name: hermes-observer
+    namespace: sandbox
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: hermes-observer
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: hermes-observer
+  namespace: forge
+subjects:
+  - kind: ServiceAccount
+    name: hermes-observer
+    namespace: sandbox
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: hermes-observer
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: hermes-observer
+  namespace: ci
+subjects:
+  - kind: ServiceAccount
+    name: hermes-observer
+    namespace: sandbox
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: hermes-observer
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: hermes-observer
+  namespace: monitoring
+subjects:
+  - kind: ServiceAccount
+    name: hermes-observer
+    namespace: sandbox
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: hermes-observer
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: hermes-observer
+  namespace: renovate
+subjects:
+  - kind: ServiceAccount
+    name: hermes-observer
+    namespace: sandbox
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: hermes-observer
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: hermes-observer
+  namespace: sandbox
+subjects:
+  - kind: ServiceAccount
+    name: hermes-observer
+    namespace: sandbox
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: hermes-observer
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: hermes-observer
+  namespace: products
+subjects:
+  - kind: ServiceAccount
+    name: hermes-observer
+    namespace: sandbox
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: hermes-observer
+---
+# Optional namespace-scoped ServiceAccount for high-risk remote K8s ephemeral pods (`sandbox_mode: k8s`).
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: hermes-k8s-sandbox
+  namespace: sandbox
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: hermes-k8s-sandbox
+  namespace: sandbox
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["create", "get", "list", "watch", "delete"]
+  - apiGroups: [""]
+    resources: ["pods/exec"]
+    verbs: ["create"]
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: hermes-k8s-sandbox
+  namespace: sandbox
+subjects:
+  - kind: ServiceAccount
+    name: hermes-k8s-sandbox
+    namespace: sandbox
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: hermes-k8s-sandbox
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: default
+  namespace: sandbox
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: sandbox-toolchains-cache
+  namespace: sandbox
+  labels:
+    app.kubernetes.io/name: sandbox-toolchains-cache
+    app.kubernetes.io/managed-by: aitown
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 10Gi

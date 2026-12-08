@@ -1,0 +1,139 @@
+"""aitown-governance: AI Town factory governance for Hermes.
+
+Advisory risk policy, read-only platform observation (Forgejo/GitHub + K8s),
+and outbound DLP/platform guards. Authoritative delivery gates live outside the
+agent domain (Forge branch protections, required CI, and human merge).
+"""
+from __future__ import annotations
+
+import logging
+import os
+import threading
+import time
+
+from . import control_panel as cp
+from . import factory_platform as fp
+from . import gates_and_blockers as gb
+from . import guards, meso_loop, schemas, tools, monitor_loop
+from .guards import check_tool_call
+
+logger = logging.getLogger(__name__)
+TOOLSET = "aitown_governance"
+
+
+def _pre_tool_call(tool_name: str = "", args: dict | None = None, task_id: str = "", **kwargs):
+    try:
+        directive = check_tool_call(tool_name, args, profile=kwargs.get("profile"))
+    except Exception:  # never break the agent loop on a guard bug, but log it
+        logger.exception("riseon-governance guard failed for %s", tool_name)
+        return None
+    if directive:
+        logger.warning("riseon-governance blocked %s (task %s)", tool_name, task_id)
+    return directive
+
+
+def _on_kanban_worker_exited(task_id: str = "", board: str | None = None, **kwargs):
+    """Observer (cannot veto): handle fresh-context checkpointing and route factory-scope stops right away.
+
+    Best-effort and cheap: no exception ever reaches the Hermes dispatcher.
+    """
+    try:
+        slug = str(board or "").strip() or None
+        if not task_id or slug == gb.FACTORY_BOARD:
+            return None
+        ctx = cp.FactoryContext(hermes_root=cp.resolve_hermes_root())
+        try:
+            meso_loop.handle_worker_exit_checkpoint(ctx, task_id=str(task_id), board=slug, **kwargs)
+        except Exception:
+            logger.exception("riseon-governance: checkpoint do meso-loop falhou (task %s)", task_id)
+        cp.route_factory_defects(ctx, board=slug, task_ids=[str(task_id)])
+        try:
+            cp.alert_parked_queue_cards(ctx, board=slug, task_ids=[str(task_id)])
+        except Exception:
+            logger.exception("riseon-governance: alerta de fila parada falhou (task %s)", task_id)
+    except Exception:
+        logger.exception("riseon-governance: roteamento de defeito da factory falhou (task %s)", task_id)
+    return None
+
+
+TICK_ROUTE_MIN_INTERVAL_S = 60.0
+_monotonic = time.monotonic
+_tick_lock = threading.Lock()
+_last_tick_route: dict[str, float] = {}
+MONITOR_TICK_MIN_INTERVAL_S = 300.0
+_last_monitor_tick: dict[str, float] = {}
+
+
+def _on_kanban_dispatch_tick(board: str | None = None, dry_run: bool = False, outcome: str = "", **kwargs):
+    """Observer in the dispatcher process: sweep a board for factory-scope stops and async meso-loop transitions.
+
+    Covers clean `kanban_block` stops and async `ci_pending` / review-round checks, at most once per minute per board.
+    Skips dry-run ticks, ticks that lost the dispatch lock, the `factory` board itself and worker processes. Never raises.
+    """
+    try:
+        slug = str(board or "").strip() or None
+        if dry_run or outcome == "skipped_locked" or slug == gb.FACTORY_BOARD or guards._is_worker_context():
+            return None
+        now = _monotonic()
+        with _tick_lock:
+            last = _last_tick_route.get(slug or "")
+            if last is not None and now - last < TICK_ROUTE_MIN_INTERVAL_S:
+                return None
+            _last_tick_route[slug or ""] = now
+        ctx = cp.FactoryContext(hermes_root=cp.resolve_hermes_root())
+        try:
+            cp.route_factory_defects(ctx, board=slug)
+        except Exception:
+            logger.exception("riseon-governance: varredura de defeitos da factory falhou (board %s)", board)
+        try:
+            meso_loop.process_meso_loop(ctx, board=slug)
+        except Exception:
+            logger.exception("riseon-governance: processamento do meso-loop falhou (board %s)", board)
+        if slug and slug != "default" and os.environ.get("RISEON_MONITOR_LOOP_ENABLED", "1").lower() not in {"0", "false"}:
+            with _tick_lock:
+                last_monitor = _last_monitor_tick.get(slug or "")
+                should_run = last_monitor is None or now - last_monitor >= MONITOR_TICK_MIN_INTERVAL_S
+                if should_run: _last_monitor_tick[slug or ""] = now
+            if should_run:
+                try: monitor_loop.run_monitor_cycle(ctx, board=slug)
+                except Exception: logger.exception("riseon-governance: monitor loop failed (board %s)", board)
+        try:
+            cp.alert_parked_queue_cards(ctx, board=slug)
+        except Exception:
+            logger.exception("riseon-governance: alerta de fila parada falhou (board %s)", board)
+    except Exception:
+        logger.exception("riseon-governance: varredura do dispatch tick falhou (board %s)", board)
+    return None
+
+
+def register(ctx):
+    ctx.register_tool(name="governance_classify", toolset=TOOLSET, schema=schemas.GOVERNANCE_CLASSIFY,
+                      handler=tools.governance_classify, emoji="⚖️")
+    ctx.register_tool(name="factory_ci_status", toolset=TOOLSET, schema=schemas.FACTORY_CI_STATUS,
+                      handler=tools.factory_ci_status, check_fn=fp.github_available, emoji="🧪")
+    ctx.register_tool(name="factory_deploy_status", toolset=TOOLSET, schema=schemas.FACTORY_DEPLOY_STATUS,
+                      handler=tools.factory_deploy_status, check_fn=fp.observer_available, emoji="🚀")
+    ctx.register_tool(name="factory_runtime_events", toolset=TOOLSET, schema=schemas.FACTORY_RUNTIME_EVENTS,
+                      handler=tools.factory_runtime_events, check_fn=fp.observer_available, emoji="📜")
+    ctx.register_tool(name="factory_status", toolset=TOOLSET, schema=schemas.FACTORY_STATUS,
+                      handler=tools.factory_status, emoji="📊")
+    ctx.register_tool(name="factory_monitor_triage", toolset=TOOLSET, schema=schemas.FACTORY_MONITOR_TRIAGE,
+                      handler=tools.factory_monitor_triage, check_fn=tools.is_lead_profile, emoji="🔎")
+    ctx.register_tool(name="factory_dispatch_control", toolset=TOOLSET, schema=schemas.FACTORY_DISPATCH_CONTROL,
+                      handler=tools.factory_dispatch_control, check_fn=tools.is_lead_profile, emoji="⚡")
+    ctx.register_tool(name="factory_launch_workflow", toolset=TOOLSET, schema=schemas.FACTORY_LAUNCH_WORKFLOW,
+                      handler=tools.factory_launch_workflow, check_fn=tools.is_lead_profile, emoji="🏭")
+    if hasattr(ctx, "register_command"):
+        for cmd_name, subcmd, desc, args_hint in tools.FACTORY_SLASH_SUBCOMMANDS:
+            handler = (
+                tools.handle_factory_slash_command
+                if not subcmd
+                else tools.make_factory_subcommand_handler(subcmd)
+            )
+            kwargs = {"description": desc}
+            if args_hint:
+                kwargs["args_hint"] = args_hint
+            ctx.register_command(cmd_name, handler, **kwargs)
+    ctx.register_hook("pre_tool_call", _pre_tool_call)
+    ctx.register_hook("on_kanban_worker_exited", _on_kanban_worker_exited)
+    ctx.register_hook("on_kanban_dispatch_tick", _on_kanban_dispatch_tick)

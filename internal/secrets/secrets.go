@@ -1,0 +1,234 @@
+// Package secrets manages SOPS+age local-first encryption and SSH streaming deployment.
+package secrets
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+
+	"github.com/daviholandas/riseon.aitown/internal/sshx"
+)
+
+// Profile defines one encrypted secret artifact for either Hub or Spoke.
+type Profile struct {
+	Name        string `json:"name"`
+	Target      string `json:"target"` // hub | spoke
+	FilePath    string `json:"file_path"`
+	RemoteDest  string `json:"remote_dest"` // Hub env path or Spoke namespace/name
+	Kind        string `json:"kind"`        // hub-env | k8s-manifest
+	Description string `json:"description"`
+}
+
+// CommandRunner allows stubbing sops invocations in unit tests.
+type CommandRunner func(ctx context.Context, name string, args []string, stdin io.Reader) (string, string, error)
+
+func defaultRunner(ctx context.Context, name string, args []string, stdin io.Reader) (string, string, error) {
+	cmd := exec.CommandContext(ctx, name, args...)
+	var outBuf, errBuf bytes.Buffer
+	cmd.Stdout = &outBuf
+	cmd.Stderr = &errBuf
+	if stdin != nil {
+		cmd.Stdin = stdin
+	}
+	err := cmd.Run()
+	return outBuf.String(), errBuf.String(), err
+}
+
+// Catalog returns the canonical SOPS+age secret profiles for Hub and Spoke.
+func Catalog(repoDir string) []Profile {
+	secDir := filepath.Join(repoDir, "secrets")
+	return []Profile{
+		{
+			Name:        "hub-core",
+			Target:      "hub",
+			FilePath:    filepath.Join(secDir, "hub-core.sops.yaml"),
+			RemoteDest:  "/opt/aitown/hub/.env",
+			Kind:        "hub-env",
+			Description: "Headscale, Cloudflare DNS-01, Komodo, Hindsight DB, and Hermes core environment",
+		},
+		{
+			Name:        "hub-hermes-env",
+			Target:      "hub",
+			FilePath:    filepath.Join(secDir, "hub-hermes.sops.yaml"),
+			RemoteDest:  "/opt/aitown/hub/hermes/.env",
+			Kind:        "hub-env",
+			Description: "Hermes Agent LLM API keys, Telegram bot token, and Forgejo token",
+		},
+		{
+			Name:        "spoke-cloudflare",
+			Target:      "spoke",
+			FilePath:    filepath.Join(secDir, "spoke-cloudflare.sops.yaml"),
+			RemoteDest:  "cert-manager/cloudflare-api-token",
+			Kind:        "k8s-manifest",
+			Description: "Cloudflare DNS-01 token secret for cert-manager ClusterIssuers",
+		},
+		{
+			Name:        "spoke-forgejo",
+			Target:      "spoke",
+			FilePath:    filepath.Join(secDir, "spoke-forgejo.sops.yaml"),
+			RemoteDest:  "forge/forgejo-admin",
+			Kind:        "k8s-manifest",
+			Description: "Forgejo admin credentials and OAuth/webhook secret",
+		},
+		{
+			Name:        "spoke-woodpecker",
+			Target:      "spoke",
+			FilePath:    filepath.Join(secDir, "spoke-woodpecker.sops.yaml"),
+			RemoteDest:  "ci/woodpecker-secret",
+			Kind:        "k8s-manifest",
+			Description: "Woodpecker agent RPC secret and Forgejo OAuth client secret",
+		},
+		{
+			Name:        "spoke-grafana",
+			Target:      "spoke",
+			FilePath:    filepath.Join(secDir, "spoke-grafana.sops.yaml"),
+			RemoteDest:  "monitoring/grafana-admin",
+			Kind:        "k8s-manifest",
+			Description: "Grafana initial admin credentials",
+		},
+		{
+			Name:        "spoke-renovate",
+			Target:      "spoke",
+			FilePath:    filepath.Join(secDir, "spoke-renovate.sops.yaml"),
+			RemoteDest:  "renovate/renovate-token",
+			Kind:        "k8s-manifest",
+			Description: "Renovate bot token for dependency updates",
+		},
+	}
+}
+
+// FindProfile locates a named profile from Catalog.
+func FindProfile(repoDir, name string) (Profile, error) {
+	for _, p := range Catalog(repoDir) {
+		if p.Name == name {
+			return p, nil
+		}
+	}
+	return Profile{}, fmt.Errorf("unknown secret profile %q", name)
+}
+
+// Decrypt locally decrypts a SOPS-encrypted file via `sops -d` on stdout.
+// Never writes plaintext to disk and fails closed if encrypted file is missing.
+func Decrypt(ctx context.Context, runner CommandRunner, sopsPath string) (string, error) {
+	if _, err := os.Stat(sopsPath); err != nil {
+		return "", fmt.Errorf("encrypted file %s missing: %w", sopsPath, err)
+	}
+	if runner == nil {
+		runner = defaultRunner
+	}
+	stdout, stderr, err := runner(ctx, "sops", []string{"-d", sopsPath}, nil)
+	if err != nil {
+		return "", fmt.Errorf("sops decrypt %s: %w (%s)", sopsPath, err, strings.TrimSpace(stderr))
+	}
+	return stdout, nil
+}
+
+// EncryptFile encrypts raw YAML/dotenv content into a `.sops.yaml` profile using age recipient.
+func EncryptFile(ctx context.Context, runner CommandRunner, prof Profile, sourcePath, ageRecipient string) error {
+	raw, err := os.ReadFile(sourcePath)
+	if err != nil {
+		return fmt.Errorf("read source %s: %w", sourcePath, err)
+	}
+	if runner == nil {
+		runner = defaultRunner
+	}
+	args := []string{"--encrypt", "--encrypted-regex", "^(data|stringData)$"}
+	if rec := strings.TrimSpace(ageRecipient); rec != "" {
+		args = append(args, "--age", rec)
+	}
+	args = append(args, sourcePath)
+	stdout, stderr, err := runner(ctx, "sops", args, bytes.NewReader(raw))
+	if err != nil {
+		return fmt.Errorf("sops encrypt %s: %w (%s)", prof.Name, err, strings.TrimSpace(stderr))
+	}
+	if err := os.MkdirAll(filepath.Dir(prof.FilePath), 0o750); err != nil {
+		return err
+	}
+	return os.WriteFile(prof.FilePath, []byte(stdout), 0o600)
+}
+
+// ApplyResult records one applied or skipped secret profile.
+type ApplyResult struct {
+	Profile string `json:"profile"`
+	Target  string `json:"target"`
+	Status  string `json:"status"` // applied | dry-run | skipped
+	Detail  string `json:"detail"`
+}
+
+// Apply streams decrypted secrets over SSH to Hub (0600 env files) or Spoke (`kubectl apply -f -`).
+// The age private key never leaves the operator workstation.
+func Apply(
+	ctx context.Context,
+	runner CommandRunner,
+	sshClient *sshx.Client,
+	target string,
+	repoDir string,
+	dryRun bool,
+) ([]ApplyResult, error) {
+	if target == "" {
+		target = "all"
+	}
+	if target != "hub" && target != "spoke" && target != "all" {
+		return nil, fmt.Errorf("invalid target %q (allowed: hub, spoke, all)", target)
+	}
+	var results []ApplyResult
+	for _, prof := range Catalog(repoDir) {
+		if target != "all" && prof.Target != target {
+			continue
+		}
+		if _, err := os.Stat(prof.FilePath); errors.Is(err, os.ErrNotExist) {
+			results = append(results, ApplyResult{
+				Profile: prof.Name,
+				Target:  prof.Target,
+				Status:  "skipped",
+				Detail:  "encrypted profile not present locally: " + filepath.Base(prof.FilePath),
+			})
+			continue
+		}
+		plaintext, err := Decrypt(ctx, runner, prof.FilePath)
+		if err != nil {
+			return results, err
+		}
+		if dryRun {
+			results = append(results, ApplyResult{
+				Profile: prof.Name,
+				Target:  prof.Target,
+				Status:  "dry-run",
+				Detail:  fmt.Sprintf("decrypted %d bytes for %s (%s)", len(plaintext), prof.RemoteDest, prof.Kind),
+			})
+			continue
+		}
+		if sshClient == nil {
+			return results, errors.New("ssh client is required to stream secrets")
+		}
+		switch prof.Target {
+		case "hub":
+			remoteCmd := fmt.Sprintf(
+				"sudo install -d -m 0700 %q && sudo sh -c 'umask 077 && cat > %q'",
+				filepath.Dir(prof.RemoteDest),
+				prof.RemoteDest,
+			)
+			if _, err := sshClient.RunWithInput(ctx, sshx.TargetHub, strings.NewReader(plaintext), remoteCmd); err != nil {
+				return results, fmt.Errorf("stream %s to hub: %w", prof.Name, err)
+			}
+		case "spoke":
+			remoteCmd := "sudo k3s kubectl apply -f -"
+			if _, err := sshClient.RunWithInput(ctx, sshx.TargetSpoke, strings.NewReader(plaintext), remoteCmd); err != nil {
+				return results, fmt.Errorf("stream %s to spoke: %w", prof.Name, err)
+			}
+		}
+		results = append(results, ApplyResult{
+			Profile: prof.Name,
+			Target:  prof.Target,
+			Status:  "applied",
+			Detail:  "streamed over SSH (age key kept on workstation)",
+		})
+	}
+	return results, nil
+}

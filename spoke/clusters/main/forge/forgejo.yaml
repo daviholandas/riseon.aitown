@@ -1,0 +1,78 @@
+---
+# Forgejo: Self-hosted Git Forge + OCI Container Registry + Package Registry (ClusterIP only).
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: forgejo
+  namespace: argocd
+spec:
+  project: forge
+  source:
+    repoURL: https://code.forgejo.org/forgejo-helm/forgejo
+    chart: forgejo
+    targetRevision: 11.0.2
+    helm:
+      valuesObject:
+        replicaCount: 1
+        service:
+          http:
+            type: ClusterIP
+            port: 3000
+          ssh:
+            type: ClusterIP
+            port: 2222
+        persistence:
+          enabled: true
+          size: 20Gi
+        gitea:
+          admin:
+            existingSecret: forgejo-admin
+            username: username
+            password: password
+            email: email
+          config:
+            server:
+              DOMAIN: forge.internal.example.com
+              ROOT_URL: https://forge.internal.example.com/
+              SSH_PORT: 2222
+              SSH_LISTEN_PORT: 2222
+            service:
+              DISABLE_REGISTRATION: true
+              REQUIRE_SIGNIN_VIEW: true
+            packages:
+              ENABLED: true
+            actions:
+              ENABLED: false
+            database:
+              DB_TYPE: sqlite3
+        postgresql:
+          enabled: false
+        postgresql-ha:
+          enabled: false
+        valkey-cluster:
+          enabled: false
+        valkey:
+          enabled: false
+        containerSecurityContext:
+          allowPrivilegeEscalation: false
+          runAsNonRoot: true
+          capabilities:
+            drop: ["ALL"]
+          seccompProfile:
+            type: RuntimeDefault
+        resources:
+          requests:
+            cpu: 150m
+            memory: 384Mi
+          limits:
+            cpu: "1"
+            memory: 768Mi
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: forge
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true

@@ -1,0 +1,58 @@
+workflow_templates:
+  - id: routine-fix
+    name: Correção de Rotina (Auto-merge protegido)
+    description: Alteração enxuta (<= 200 linhas em routine_paths) com teste de regressão red->green, verificadores locais, gitleaks e revisão no mesmo cartão. Elegível a auto-merge protegido quando checks e revisão independente passam.
+    risk_class: routine
+    requires_spec: false
+    steps:
+      - id: fix
+        title: 'Routine Fix: {summary}'
+        assignee: engineer
+        priority: 3
+        depends_on_previous: false
+        goal_mode: true
+        goal_max_turns: 12
+        instructions: "Repo: {repo}\n\nEscopo (<= 200 linhas em routine_paths):\n{description}\n\n1. Escreva um teste de regressão que falhe antes da correção e passe depois (red->green).\n2. Mantenha o diff <= 200 linhas em caminhos routine_paths.\n3. Execute os verificadores locais (`mise run verify` quando houver mise.toml/.mise.toml, caso contrário lint + testes unitários + build) e `gitleaks` no diff antes do push.\n4. Abra PR no GitHub, confira CI verde no head SHA exato e submeta o mesmo cartão para revisão via `kanban_request_review` (raia `review` -> `kanban_request_changes` se reprovado, elegível a auto-merge protegido após aprovação independente)."
+  - id: feature-slice
+    name: Fatia de Feature (Spec em Git + Merge Humano)
+    description: Fatia vertical enxuta (1–2 fatias ativas just-in-time) guiada por .spec/<change-id>.md (< 300 linhas, Given/When/Then e checklist Shift-Left), staging automático por checks e merge humano.
+    risk_class: feature
+    requires_spec: true
+    steps:
+      - id: implement
+        title: 'Feature Slice: {summary}'
+        assignee: engineer
+        priority: 2
+        depends_on_previous: false
+        goal_mode: true
+        goal_max_turns: 12
+        instructions: "Repo: {repo}\n\nFatia e Spec (.spec/<change-id>.md):\n{description}\n\n1. Se `.spec/<change-id>.md` (< 300 linhas, Given/When/Then e Shift-Left) ainda não estiver aprovada no Git: altere apenas a spec, valide `gitleaks` + `git diff --check` + docs-guard (sem travar por build/CVE pré-existente na base), abra **Draft PR** e chame `kanban_block(kind=\"needs_input\")` para aprovação humana antes de alterar código/manifestos.\n2. Após aprovação (ou com spec aprovada), implemente apenas esta fatia na mesma branch/PR com testes, verificadores locais completos (`mise run verify` ou lint + testes unitários + build) e `gitleaks`.\n3. Marque o PR pronto (`gh pr ready`), confira CI verde no head SHA exato e submeta no mesmo cartão via `kanban_request_review`. Staging por checks; merge humano pelo operador."
+  - id: architecture-initiative
+    name: Iniciativa Arquitetural (ADR + Spec Humana + 1ª Fatia)
+    description: Framing/ADR no Git e implementação apenas da 1ª fatia pronta (nunca fila Waterfall inteira), com spec e merge humanos obrigatórios.
+    risk_class: sensitive
+    requires_spec: true
+    steps:
+      - id: implement
+        title: 'Architecture Initiative: {summary}'
+        assignee: engineer
+        priority: 2
+        depends_on_previous: false
+        goal_mode: true
+        goal_max_turns: 12
+        instructions: "Repo: {repo}\n\nFraming/ADR e 1ª fatia pronta (.spec/<change-id>.md):\n{description}\n\n1. Se a spec/ADR em `.spec/` ainda não estiver aprovada no Git: publique apenas a spec/ADR com `gitleaks` + `git diff --check` + docs-guard em **Draft PR** (sem travar por base vermelha) e chame `kanban_block(kind=\"needs_input\")` aguardando aprovação.\n2. Após aprovação humana, implemente apenas a 1ª fatia pronta na mesma branch/PR com verificadores locais completos (`mise run verify` ou lint + unit + build) e `gitleaks`.\n3. Marque o PR pronto, confira CI verde no head SHA exato e submeta no mesmo cartão via `kanban_request_review`. Spec e merge humanos."
+  - id: repo-onboarding
+    name: Onboarding de Repositório (AGENTS.md + Mise/Makefile + CI/Automerge)
+    description: Prepara repositório com AGENTS.md (< 150 linhas), tarefas padrão setup/lint/test-unit/build/verify, pasta .spec/ e workflows ci.yml + automerge.yml da factory.
+    risk_class: feature
+    requires_spec: false
+    steps:
+      - id: onboard
+        title: 'Onboarding: {summary}'
+        assignee: engineer
+        priority: 2
+        depends_on_previous: false
+        goal_mode: true
+        goal_max_turns: 12
+        instructions: "Repo: {repo}\n\nObjetivo:\n{description}\n\n1. Leia o contrato executável do repositório (`mise.toml`, `Makefile`, `AGENTS.md`); se faltar, crie-o.\n2. Gere `AGENTS.md` (< 150 linhas), configure tarefas padrão `setup`, `lint`, `test-unit`, `build` e `verify` em `mise.toml`/`Makefile`, estruture `.spec/` e os workflows de CI/automerge (use `.aitown/factory.yaml` ou `.factory/project.yaml` só para overrides).\n3. Execute `mise run verify` (ou lint + test-unit + build) + `gitleaks` no diff, abra PR e submeta via `kanban_request_review` no mesmo cartão. Se o escopo proibir mexer em dependências e o base sem alterações já falhar no mesmo erro (`baseline-red`), prove no base, passe `gitleaks` + checks do diff, abra **Draft PR** (sem suprimir alertas) e chame `kanban_block(kind=\"needs_input\")`."
+tracked_repos: []

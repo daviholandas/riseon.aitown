@@ -1,0 +1,28 @@
+[project]
+name = "aitown-factory"
+version = "1.0.0"
+description = "Absorbed AI Town Software Factory governance, profiles, Forge adapters, and container sandbox backend"
+license = { text = "Apache-2.0" }
+requires-python = ">=3.11"
+dependencies = [
+  "pyyaml>=6.0",
+  "ruamel.yaml>=0.18",
+]
+
+[project.optional-dependencies]
+dashboard = [
+  "fastapi>=0.115",
+  "pydantic>=2.0",
+]
+dev = [
+  "pytest>=8.0",
+  "httpx>=0.28",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"

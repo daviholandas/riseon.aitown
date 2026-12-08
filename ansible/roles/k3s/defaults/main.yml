@@ -1,0 +1,4 @@
+---
+k3s_apparmor_profile_reviewed_version: "v1.36.4+k3s1"
+k3s_apparmor_profile_name: cri-containerd.apparmor.d
+k3s_apparmor_profile_path: /etc/apparmor.d/cri-containerd

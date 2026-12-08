@@ -1,0 +1,105 @@
+[English](bootstrap.md) | [Português](../../pt-BR/runbooks/bootstrap.md)
+
+# Runbook: Dual-VPS Bootstrap (Hub & Spoke)
+
+This runbook covers the end-to-end bring-up of the two-node **AI Town** topology—one **Hub** node (Docker Engine + gVisor + Headscale + Caddy + Komodo + Hermes + Hindsight) and one **Spoke** node (K3s + Argo CD + Forgejo + Woodpecker CI + Envoy Gateway + cert-manager + VictoriaMetrics/Grafana)—without storing plaintext credentials in Git or exposing internal admin UIs on public interfaces.
+
+## 1. Prerequisites on the Workstation
+
+1. Install pinned toolchains via `mise` and build both Go binaries:
+
+```bash
+mise install
+make cli-build broker-build
+```
+
+2. Generate an `age` keypair on your workstation (`~/.config/sops/age/keys.txt`). The private key **must never** be copied to either VPS:
+
+```bash
+mkdir -p ~/.config/sops/age
+chmod 0700 ~/.config/sops/age
+age-keygen -o ~/.config/sops/age/keys.txt
+chmod 0600 ~/.config/sops/age/keys.txt
+```
+
+3. Validate the repository statically before touching infrastructure:
+
+```bash
+make validate
+./bin/aitown security audit --static --repo .
+```
+
+## 2. Configure Operator Workspace (`aitown init` / `preflight`)
+
+Initialize your local operator configuration (`aitown.yaml`), pointing `hub` to the 2 vCPU / 8 GB VPS domain and `spoke` to the 4 vCPU / 16 GB VPS domain:
+
+```bash
+./bin/aitown init
+./bin/aitown preflight
+```
+
+Ensure DNS `A`/`AAAA` records for the Hub (`hub.example.com`) and Spoke (`spoke.example.com`) are active and Cloudflare proxy is disabled (`proxied=false`) for control-plane records so Headscale TLS-ALPN-01 (`:443/tcp`) and SSH (`:22/tcp`) terminate directly on the hosts.
+
+## 3. Host Identity Pinning & Initial Host Hardening
+
+Never rely on Trust On First Use (TOFU). Obtain each server's SSH host key fingerprint out-of-band from your VPS provider console, then pin it into local `known_hosts`:
+
+```bash
+./bin/aitown host-key trust --host <hub-host> --fingerprint SHA256:<hub-fp>
+./bin/aitown host-key trust --host <spoke-host> --fingerprint SHA256:<spoke-fp>
+```
+
+Provision baseline infrastructure (Terraform backendless state as appropriate), run host initialization (`aitown host init`), and validate the SSH boundary before running Ansible convergence.
+
+## 4. Hub & Spoke Provisioning
+
+1. On each VPS as `root` (or orchestrated cleanly through `aitown provision`), bootstrap the pinned host tools (`install-vps-tools.sh` / `make bootstrap-vps-tools`):
+
+```bash
+make bootstrap-vps-tools
+```
+
+2. Generate and inspect deterministic plans prior to applying convergence:
+
+```bash
+make setup-hub-plan
+make setup-spoke-plan
+```
+
+3. Apply Hub and Spoke convergence (with the generated plan hash or `aitown provision`):
+
+```bash
+make provision
+```
+
+During convergence:
+- Both hosts enforce fail-closed `nftables` (`drop` default policy; Hub exposes `22/tcp`, `443/tcp`, `3478/udp`; Spoke restricts SSH and administrative surfaces).
+- Hub starts Docker Engine with `runsc` (gVisor) configured for agent sandboxes, `sandbox-broker` enforcing container policy without exposing `docker.sock` to Hermes, Headscale coordination, Caddy internal Tailnet TLS, Komodo Core/Periphery, Hindsight + `pgvector`, and Hermes + the absorbed `factory/` engine.
+- Spoke brings up single-node K3s with namespace Pod Security Admission (`restricted` for `ci`, `renovate`, `sandbox`, `products`; `baseline` for `argocd`, `forge`, `monitoring`), default-deny NetworkPolicies, and Argo CD App-of-Apps syncing Forgejo, Woodpecker CI, Envoy Gateway, cert-manager, VictoriaMetrics, and Grafana.
+
+## 5. Secrets Streaming (Workstation-Only SOPS)
+
+Decrypt SOPS/age secrets locally on the workstation and stream them over SSH into the target hosts without persisting unencrypted secrets on disk in Git:
+
+```bash
+make secrets-apply
+```
+
+## 6. Post-Bootstrap Verification
+
+Run end-to-end health, readiness, and static security gates:
+
+```bash
+make smoke
+./bin/aitown doctor
+./bin/aitown status
+```
+
+To inspect private dashboards (`9119`, `9120`, `8888`, `8080`, `3000`, `8000`, `3001`) without opening public firewall ports, use Tailnet DNS or SSH tunnels via `aitown tunnel`.
+
+## Related Documentation
+
+- [Quickstart](../quickstart.md)
+- [DNS and TLS Runbook](dns-and-tls.md)
+- [Secrets Runbook](secrets.md)
+- [Recovery Runbook](recovery.md)

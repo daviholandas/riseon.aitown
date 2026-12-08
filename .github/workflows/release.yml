@@ -1,0 +1,46 @@
+name: Release CLI
+
+on:
+  push:
+    tags:
+      - "v*"
+      - "aitown-v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Verify before release
+        run: |
+          go vet ./...
+          go test -race ./...
+      - name: Cross-compile release artifacts
+        run: |
+          mkdir -p release
+          for pair in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64; do
+            GOOS="${pair%/*}"
+            GOARCH="${pair#*/}"
+            ext=""
+            if [ "$GOOS" = "windows" ]; then ext=".exe"; fi
+            CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" go build -trimpath -ldflags="-s -w" \
+              -o "release/aitown-${GOOS}-${GOARCH}${ext}" ./cmd/aitown
+            if [ "$GOOS" = "linux" ]; then
+              CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" go build -trimpath -ldflags="-s -w" \
+                -o "release/sandbox-broker-${GOOS}-${GOARCH}" ./cmd/sandbox-broker
+            fi
+          done
+          (cd release && sha256sum aitown-* sandbox-broker-* > SHA256SUMS.txt)
+      - uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            release/aitown-*
+            release/sandbox-broker-*
+            release/SHA256SUMS.txt

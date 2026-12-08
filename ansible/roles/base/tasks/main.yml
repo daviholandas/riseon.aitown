@@ -1,0 +1,180 @@
+---
+# Base OS hardening common to both Hub and Spoke Ubuntu hosts.
+- name: Update apt cache
+  ansible.builtin.apt:
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Install security updates
+  ansible.builtin.apt:
+    upgrade: safe
+
+- name: Install minimal baseline packages
+  ansible.builtin.apt:
+    name:
+      - chrony
+      - fail2ban
+      - curl
+      - ca-certificates
+      - gnupg
+      - git
+      - jq
+      - tar
+      - xz-utils
+      - nftables
+      - unattended-upgrades
+    state: present
+
+- name: Configure kernel security hardening via sysctl
+  ansible.builtin.copy:
+    dest: /etc/sysctl.d/99-aitown-hardening.conf
+    content: |
+      kernel.yama.ptrace_scope = 1
+      kernel.dmesg_restrict = 1
+      kernel.kptr_restrict = 2
+      fs.protected_hardlinks = 1
+      fs.protected_symlinks = 1
+    owner: root
+    group: root
+    mode: "0644"
+  notify: reload sysctl
+
+- name: Enable and start chrony
+  ansible.builtin.systemd:
+    name: chrony
+    enabled: true
+    state: started
+
+- name: Configure fail2ban sshd jail
+  ansible.builtin.copy:
+    dest: /etc/fail2ban/jail.d/sshd.local
+    content: |
+      [sshd]
+      enabled = true
+      maxretry = 5
+      bantime = 1h
+      findtime = 10m
+    owner: root
+    group: root
+    mode: "0644"
+  notify: restart fail2ban
+
+- name: Enable and start fail2ban
+  ansible.builtin.systemd:
+    name: fail2ban
+    enabled: true
+    state: started
+
+- name: Ensure journald.conf.d directory exists
+  ansible.builtin.file:
+    path: /etc/systemd/journald.conf.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Configure bounded persistent journald logging
+  ansible.builtin.copy:
+    dest: /etc/systemd/journald.conf.d/aitown.conf
+    content: |
+      [Journal]
+      Storage=persistent
+      SystemMaxUse=1G
+      MaxRetentionSec=14day
+    owner: root
+    group: root
+    mode: "0644"
+  notify: restart journald
+
+- name: Ensure non-root administrative user exists
+  ansible.builtin.user:
+    name: "{{ admin_user }}"
+    uid: "{{ admin_uid }}"
+    shell: /bin/bash
+    groups: sudo
+    append: true
+    create_home: true
+
+- name: Ensure strict permissions on administrative home directory
+  ansible.builtin.file:
+    path: "/home/{{ admin_user }}"
+    state: directory
+    owner: "{{ admin_user }}"
+    group: "{{ admin_user }}"
+    mode: "0750"
+
+- name: Configure passwordless sudo for administrative user
+  ansible.builtin.copy:
+    dest: "/etc/sudoers.d/{{ admin_user }}"
+    content: "{{ admin_user }} ALL=(ALL) NOPASSWD:ALL\n"
+    owner: root
+    group: root
+    mode: "0440"
+    validate: "visudo -cf %s"
+
+- name: Ensure .ssh directory exists for administrative user
+  ansible.builtin.file:
+    path: "/home/{{ admin_user }}/.ssh"
+    state: directory
+    owner: "{{ admin_user }}"
+    group: "{{ admin_user }}"
+    mode: "0700"
+
+- name: Check administrative authorized_keys
+  ansible.builtin.stat:
+    path: "/home/{{ admin_user }}/.ssh/authorized_keys"
+  register: admin_authorized_keys
+
+- name: Check root authorized_keys fallback
+  ansible.builtin.stat:
+    path: /root/.ssh/authorized_keys
+  register: root_authorized_keys
+
+- name: Fail if neither admin nor root authorized_keys exists
+  ansible.builtin.fail:
+    msg: "No authorized_keys found for {{ admin_user }} or root."
+  when:
+    - not admin_authorized_keys.stat.exists
+    - not root_authorized_keys.stat.exists
+
+- name: Copy root authorized_keys to administrative user when missing
+  ansible.builtin.copy:
+    src: /root/.ssh/authorized_keys
+    dest: "/home/{{ admin_user }}/.ssh/authorized_keys"
+    remote_src: true
+    owner: "{{ admin_user }}"
+    group: "{{ admin_user }}"
+    mode: "0600"
+  when:
+    - not admin_authorized_keys.stat.exists
+    - root_authorized_keys.stat.exists
+
+- name: Remove initial or cloud-init conflicting sshd snippets
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /etc/ssh/sshd_config.d/01-aitown.conf
+    - /etc/ssh/sshd_config.d/50-cloud-init.conf
+
+- name: Harden SSH daemon (key-only, no root login, restricted AllowUsers)
+  ansible.builtin.copy:
+    dest: /etc/ssh/sshd_config.d/99-aitown.conf
+    content: |
+      PasswordAuthentication no
+      PermitRootLogin no
+      PubkeyAuthentication yes
+      KbdInteractiveAuthentication no
+      AuthenticationMethods publickey
+      AllowUsers {{ admin_user }}
+      LoginGraceTime 20
+      MaxAuthTries 3
+      MaxStartups 10:30:30
+      ClientAliveInterval 15
+      ClientAliveCountMax 3
+      TCPKeepAlive yes
+      X11Forwarding no
+    owner: root
+    group: root
+    mode: "0644"
+  notify: validate and restart sshd

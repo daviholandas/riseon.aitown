@@ -1,0 +1,25 @@
+# Declarative execution toggle for factory worker sandboxes (Hub & Spoke).
+#   docker-gvisor — Ephemeral gVisor (runsc) containers via Hub sandbox-broker (default)
+#   k8s           — Ephemeral Pods on Spoke K3s `sandbox` namespace (remote high-isolation)
+#   risk          — Routes routine/feature -> docker-gvisor, sensitive/infra -> k8s
+sandbox_mode: risk
+fallback_sandbox_mode: docker-gvisor
+risk_routing:
+  routine: docker-gvisor
+  feature: docker-gvisor
+  sensitive: k8s
+  infra: k8s
+  default: docker-gvisor
+docker_gvisor:
+  broker_socket: /run/sandbox-broker/broker.sock
+  image: aitown/sandbox-base:1.0.0
+  memory_mb: 1536
+  cpus: 1.5
+  ttl_seconds: 3600
+k8s:
+  namespace: sandbox
+  image: debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+  toolchains_pvc: sandbox-toolchains-cache
+  cpu_limit: "2"
+  memory_limit: "3Gi"
+  active_deadline_seconds: 3600

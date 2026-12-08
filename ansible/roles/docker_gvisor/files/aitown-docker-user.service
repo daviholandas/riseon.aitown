@@ -1,0 +1,13 @@
+[Unit]
+Description=AI Town fail-closed DOCKER-USER firewall guard
+After=docker.service
+Wants=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/aitown-docker-user.sh
+ExecReload=/usr/local/sbin/aitown-docker-user.sh
+
+[Install]
+WantedBy=multi-user.target

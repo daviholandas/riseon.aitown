@@ -1,0 +1,100 @@
+// Package agents exposes machine-readable CLI capabilities and embedded operator skills.
+package agents
+
+import (
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+)
+
+// CommandCapability describes one agent-callable aitown CLI operation.
+type CommandCapability struct {
+	Command     string `json:"command"`
+	Target      string `json:"target"` // workstation | hub | spoke | all
+	Mutates     bool   `json:"mutates"`
+	PlanGated   bool   `json:"plan_gated"`
+	Description string `json:"description"`
+}
+
+// Manifest is the machine-readable capability index returned by `aitown capabilities --json`.
+type Manifest struct {
+	SchemaVersion int                 `json:"schema_version"`
+	Architecture  string              `json:"architecture"`
+	Capabilities  []CommandCapability `json:"capabilities"`
+	Skills        []string            `json:"skills"`
+}
+
+// BuildManifest constructs the public CLI capability catalog and embedded skill list.
+func BuildManifest(skillsFS fs.FS) Manifest {
+	var skillNames []string
+	if skillsFS != nil {
+		_ = fs.WalkDir(skillsFS, ".", func(p string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return nil
+			}
+			if filepath.Base(p) == "SKILL.md" {
+				dir := filepath.Base(filepath.Dir(p))
+				if dir != "." && dir != "" {
+					skillNames = append(skillNames, dir)
+				}
+			}
+			return nil
+		})
+	}
+	sort.Strings(skillNames)
+
+	return Manifest{
+		SchemaVersion: 1,
+		Architecture:  "dual-vps-hub-spoke",
+		Skills:        skillNames,
+		Capabilities: []CommandCapability{
+			{Command: "aitown init", Target: "workstation", Mutates: true, PlanGated: false, Description: "Initialize workstation config (~/.config/aitown/config.yaml)"},
+			{Command: "aitown preflight", Target: "workstation", Mutates: false, PlanGated: false, Description: "Verify local tools, SSH key, and Hub/Spoke configuration"},
+			{Command: "aitown host-key trust", Target: "workstation", Mutates: true, PlanGated: false, Description: "Verify out-of-band SHA256 host key and update known_hosts"},
+			{Command: "aitown setup --role hub|spoke", Target: "all", Mutates: true, PlanGated: true, Description: "Converge Hub (Docker/gVisor) or Spoke (K3s/ArgoCD) locally via SHA256 plan approval"},
+			{Command: "aitown provision --target hub|spoke|all", Target: "all", Mutates: true, PlanGated: true, Description: "Orchestrate Hub and Spoke provisioning from workstation over SSH"},
+			{Command: "aitown secrets apply --target hub|spoke|all", Target: "all", Mutates: true, PlanGated: false, Description: "Stream SOPS+age secrets to Hub/Spoke without uploading age key"},
+			{Command: "aitown security audit --static", Target: "workstation", Mutates: false, PlanGated: false, Description: "Run static security invariants audit across Hub, Spoke, Ansible, and Factory"},
+			{Command: "aitown doctor", Target: "all", Mutates: false, PlanGated: false, Description: "Inspect Hub and Spoke readiness over SSH"},
+			{Command: "aitown smoke", Target: "all", Mutates: false, PlanGated: false, Description: "Run end-to-end Hub and Spoke verification probes"},
+			{Command: "aitown status", Target: "all", Mutates: false, PlanGated: false, Description: "Show Hub, Spoke, and Software Factory health table"},
+			{Command: "aitown tunnel", Target: "all", Mutates: false, PlanGated: false, Description: "Open authenticated SSH port-forwards to private Hub and Spoke dashboards"},
+			{Command: "aitown repo harden", Target: "workstation", Mutates: true, PlanGated: false, Description: "Apply Forgejo or GitHub branch protection rules"},
+			{Command: "aitown factory status|mode|sync|verify", Target: "workstation", Mutates: true, PlanGated: false, Description: "Inspect or toggle absorbed Software Factory execution mode and profiles"},
+		},
+	}
+}
+
+// InstallSkills writes embedded SKILL.md directories to destDir cleanly.
+func InstallSkills(skillsFS fs.FS, destDir string) ([]string, error) {
+	if skillsFS == nil {
+		return nil, fmt.Errorf("skills filesystem is nil")
+	}
+	var installed []string
+	err := fs.WalkDir(skillsFS, ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() || !strings.HasSuffix(p, ".md") {
+			return nil
+		}
+		data, readErr := fs.ReadFile(skillsFS, p)
+		if readErr != nil {
+			return readErr
+		}
+		rel := strings.TrimPrefix(p, "skills/")
+		target := filepath.Join(destDir, rel)
+		if mkErr := os.MkdirAll(filepath.Dir(target), 0o700); mkErr != nil {
+			return mkErr
+		}
+		if wErr := os.WriteFile(target, data, 0o600); wErr != nil {
+			return wErr
+		}
+		installed = append(installed, rel)
+		return nil
+	})
+	return installed, err
+}

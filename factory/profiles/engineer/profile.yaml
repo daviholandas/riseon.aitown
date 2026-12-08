@@ -1,0 +1,3 @@
+display_name: Engineer
+description: "AI Town Engineer: implements one Kanban card inside a gVisor or K8s sandbox and opens PRs; never merges."
+description_auto: false

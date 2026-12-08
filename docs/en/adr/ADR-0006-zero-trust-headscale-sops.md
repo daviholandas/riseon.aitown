@@ -1,0 +1,22 @@
+[English](ADR-0006-zero-trust-headscale-sops.md) | [Português](../../pt-BR/adr/ADR-0006-zero-trust-headscale-sops.md)
+
+# ADR-0006: Zero-Trust Private Mesh via Headscale & Workstation-Only SOPS/age
+
+- **Status:** Accepted
+- **Scope:** Inter-node networking, SSH identity, and secret management
+
+## Context
+
+Connecting two VPS nodes and an operator workstation over the public internet introduces risks: exposed control-plane APIs, brute-forced SSH ports, MITM on initial SSH key verification (TOFU), and centralized secret sprawl if long-lived decryption keys or Vault clusters sit inside the VPS infrastructure.
+
+## Decision
+
+1. **Private Tailnet via Self-Hosted Headscale:** Headscale runs on the Hub (`443/tcp` TLS-ALPN-01 + `3478/udp` DERP) with explicit ACL policies (`sec-headscale-acl`) restricting `workstation`, `hub`, and `spoke` communication to exact required ports. All administrative panels (`9119`, `9120`, `8888`, `8080`, `3000`, `8000`, `3001`) remain private to Tailnet/loopback (`*.internal.example.com`) or `aitown tunnel`.
+2. **Host-Level Fail-Closed `nftables` + `DOCKER-USER`:** Public firewall chains default to `drop`; Docker's `DOCKER-USER` chain ensures container port mappings cannot silently bypass host firewall policy (`sec-nftables-drop`).
+3. **Strict SSH Pinning (`StrictHostKeyChecking=yes`):** `aitown` requires explicit out-of-band host key verification via `aitown host-key trust --host ... --fingerprint SHA256:...` (`internal/sshx`)—no automatic TOFU acceptance.
+4. **Workstation-Only SOPS + `age`:** Encrypted `*.sops.yaml` secrets never decrypt in Git or in-cluster. The operator workstation decrypts locally and streams secrets over pinned SSH (`aitown secrets apply`). Supply-chain assets are digest-pinned in `security/artifacts.lock.yaml` and `security/images.lock.yaml`.
+
+## Consequences
+
+- **Minimal public footprint:** Attackers scanning public IPs see no open admin ports, no port `80`, no Kubernetes API (`6443`), and no unauthenticated registries.
+- **No static VPS master keys:** Compromising a disk snapshot of the Spoke or Hub does not expose the workstation's `age` private key (`keys.txt`), limiting exposure strictly to runtime container/pod secrets already resident on that specific host.

@@ -1,0 +1,362 @@
+"""Static invariants of the factory profile distributions."""
+from __future__ import annotations
+
+import importlib.util
+import re
+import stat
+from pathlib import Path
+
+import pytest
+import yaml
+
+REPO = Path(__file__).resolve().parent.parent
+PROFILES = REPO / "profiles"
+WORKERS = ["engineer", "reviewer"]
+ALL = ["architect-lead", *WORKERS]
+ALLOWED_SANDBOX_BACKENDS = {"aitown-sandbox", "aitown-docker-gvisor", "aitown-k8s-sandbox"}
+
+spec = importlib.util.spec_from_file_location("install_profiles", REPO / "scripts" / "install_profiles.py")
+assert spec and spec.loader
+installer = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(installer)
+
+
+def cfg(name: str) -> dict:
+    return yaml.safe_load((PROFILES / name / "config.yaml").read_text(encoding="utf-8"))
+
+
+def family(model: str) -> str:
+    m = model.split("/")[-1].lower()
+    for prefix, fam in [("gpt", "openai"), ("claude", "anthropic"), ("gemini", "google"), ("glm", "zhipu"),
+                        ("deepseek", "deepseek"), ("kimi", "moonshot"), ("mimo", "xiaomi"), ("qwen", "qwen")]:
+        if m.startswith(prefix):
+            return fam
+    raise AssertionError(f"unknown model family: {model}")
+
+
+def all_routes(c: dict):
+    yield c["model"]["provider"], c["model"]["default"]
+    for fb in c.get("fallback_providers", []):
+        yield fb["provider"], fb["model"]
+    for opt in c.get("delegation", {}).get("backends", {}).get("model_map", {}).get("options", []):
+        yield opt["provider"], opt["model"]
+        for fb in opt.get("fallback_providers", []):
+            yield fb["provider"], fb["model"]
+    for aux in (c.get("auxiliary") or {}).values():
+        if isinstance(aux, dict):
+            if aux.get("provider") and aux.get("model"):
+                yield aux["provider"], aux["model"]
+            for fb in aux.get("fallback_chain", []):
+                if isinstance(fb, dict) and fb.get("provider") and fb.get("model"):
+                    yield fb["provider"], fb["model"]
+
+
+def test_profile_set_is_exact():
+    assert sorted(p.name for p in PROFILES.iterdir() if p.is_dir()) == sorted(ALL)
+    registry = yaml.safe_load((REPO / "config" / "profiles.yaml").read_text(encoding="utf-8"))["profiles"]
+    assert set(registry) == set(ALL)
+
+
+@pytest.mark.parametrize("name", ALL)
+def test_distribution_manifest(name):
+    manifest = yaml.safe_load((PROFILES / name / "distribution.yaml").read_text(encoding="utf-8"))
+    assert manifest["name"] == name
+    assert {"SOUL.md", "config.yaml", "profile.yaml", "skills/"} <= set(manifest["distribution_owned"])
+    for rel in ("SOUL.md", "config.yaml", "profile.yaml"):
+        assert (PROFILES / name / rel).is_file()
+
+
+@pytest.mark.parametrize("name", ALL)
+def test_no_credentials_or_runtime_state_shipped(name):
+    forbidden = {"auth.json", ".env", "state.db", "memories", "sessions", "logs", "plugins"}
+    for path in (PROFILES / name).rglob("*"):
+        assert path.name not in forbidden, path
+    secret = re.compile(r"(ghp_|github_pat_|sk-[A-Za-z0-9]{20}|AKIA[0-9A-Z]{16}|BEGIN [A-Z ]*PRIVATE KEY)")
+    for path in (PROFILES / name).rglob("*"):
+        if path.is_file():
+            assert not secret.search(path.read_text(encoding="utf-8")), path
+
+
+@pytest.mark.parametrize("name", ALL)
+def test_claude_never_via_antigravity_and_no_hidden_router(name):
+    for provider, model in all_routes(cfg(name)):
+        if "claude" in model:
+            assert provider == "anthropic", (provider, model)
+        assert not model.startswith("kilo-auto/"), model
+
+
+@pytest.mark.parametrize("name", WORKERS)
+def test_worker_fail_closed_baseline(name):
+    c = cfg(name)
+    a = c["approvals"]
+    assert a["mode"] != "off"
+    assert a["single_query_mode"] == a["cron_mode"] == a["unattended_mode"] == "deny"
+    assert c["terminal"]["degraded_mode"] == "fail"
+    k = c["kanban"]
+    assert k["dispatch_profiles"] == [] and k["auto_decompose"] is False and k["dispatch_in_gateway"] is False
+    disabled = set(c["agent"]["disabled_toolsets"])
+    assert {"cronjob", "code_execution", "browser", "computer_use"} <= disabled
+    assert "kanban" not in disabled
+    d = c["delegation"]
+    assert d["orchestrator_enabled"] is False and d["max_spawn_depth"] == 1 and d["subagent_auto_approve"] is False
+    assert d.get("backend") == "model_map" and len(d.get("backends", {}).get("model_map", {}).get("options", [])) >= 2
+
+
+@pytest.mark.parametrize("name", WORKERS)
+def test_worker_role_skill_autoloaded(name):
+    skill = PROFILES / name / "skills" / f"factory-{name}" / "SKILL.md"
+    front = yaml.safe_load(skill.read_text(encoding="utf-8").split("---")[1])
+    assert front["name"] == f"factory-{name}"
+    assert len(front["description"]) <= 80
+    assert cfg(name)["skills"]["auto_load"] == [f"factory-{name}"]
+
+
+def test_reviewer_family_differs_from_engineer_at_every_level():
+    engineer = {family(model) for _, model in all_routes(cfg("engineer"))}
+    reviewer = {family(model) for _, model in all_routes(cfg("reviewer"))}
+    assert engineer.isdisjoint(reviewer), (engineer, reviewer)
+
+
+def test_auxiliary_goal_judge_configured_and_disjoint():
+    home = yaml.safe_load((REPO / "config" / "home.yaml").read_text(encoding="utf-8"))
+    lead_policy = yaml.safe_load((REPO / "config" / "config-policy" / "architect-lead.yaml").read_text(encoding="utf-8"))
+    expected_lead_judge = {
+        "provider": "openai-codex",
+        "model": "gpt-5.6-luna",
+        "timeout": 60,
+    }
+    assert home["auxiliary"]["goal_judge"] == expected_lead_judge
+    # Root home (--profile default) does not install antigravity-subscription-directsdk.
+    assert home["auxiliary"]["goal_judge"]["provider"] != "antigravity-subscription-directsdk"
+    assert lead_policy["enforce"]["auxiliary"]["goal_judge"] == expected_lead_judge
+    assert cfg("architect-lead")["auxiliary"]["goal_judge"] == expected_lead_judge
+
+    eng_judge = cfg("engineer")["auxiliary"]["goal_judge"]
+    assert eng_judge == {
+        "provider": "openai-codex",
+        "model": "gpt-5.6-luna",
+        "timeout": 60,
+    }
+    reviewer_families = {family(model) for _, model in all_routes(cfg("reviewer"))}
+    assert family(eng_judge["model"]) not in reviewer_families
+
+
+def test_removed_lead_skills_are_not_shipped():
+    reg = yaml.safe_load((REPO / "config" / "profiles.yaml").read_text(encoding="utf-8"))["profiles"]
+    for name in reg["architect-lead"]["remove_skills"]:
+        assert not (PROFILES / "architect-lead" / "skills" / name).is_dir(), name
+
+
+def test_home_policy_enables_parallel_workers_without_lead_or_default():
+    home = yaml.safe_load((REPO / "config" / "home.yaml").read_text(encoding="utf-8"))["kanban"]
+    assert home["dispatch_profiles"] == ["engineer", "reviewer"]
+    assert set(home["dispatch_profiles"]) <= set(WORKERS)
+    assert home["auto_decompose"] is False
+    assert home["review_dispatch"] is True
+    assert home["max_in_progress"] >= 2 and home["max_in_progress_per_profile"] >= 1
+
+
+def dispatch_violations(dispatch: list[str], backend_of) -> list[str]:
+    return sorted(name for name in dispatch if backend_of(name) not in ALLOWED_SANDBOX_BACKENDS)
+
+
+def test_dispatch_guard_rejects_local_and_accepts_sandboxes():
+    for name in WORKERS:
+        assert dispatch_violations([name], lambda _: "local") == [name]
+        assert dispatch_violations([name], lambda _: "aitown-sandbox") == []
+        assert dispatch_violations([name], lambda _: "aitown-docker-gvisor") == []
+        assert dispatch_violations([name], lambda _: "aitown-k8s-sandbox") == []
+    assert dispatch_violations([], lambda _: "local") == []
+
+
+def test_dispatched_workers_use_sandbox_backend():
+    home = yaml.safe_load((REPO / "config" / "home.yaml").read_text(encoding="utf-8"))["kanban"]
+    bad = dispatch_violations(home["dispatch_profiles"], lambda name: cfg(name).get("terminal", {}).get("backend"))
+    assert not bad, f"{bad}: dispatch requires terminal.backend in {sorted(ALLOWED_SANDBOX_BACKENDS)}"
+
+
+def test_plugins_pinned_to_full_sha_and_known_profiles():
+    doc = yaml.safe_load((REPO / "config" / "plugins.yaml").read_text(encoding="utf-8"))
+    plugins = doc["plugins"]
+    retired = set(doc.get("retired_plugins") or [])
+    assert {"antigravity-oauth", "antigravity-subscription-directsdk", "snyk", "bubblewrap", "hermes-mobile-app-connector"} <= retired
+    assert retired.isdisjoint(set(plugins))
+    for name in ALL:
+        enabled = set(cfg(name).get("plugins", {}).get("enabled") or [])
+        assert retired.isdisjoint(enabled), (name, enabled & retired)
+    for name, s in plugins.items():
+        assert set(s["profiles"]) <= set(ALL), name
+        if s["source"].startswith("local:"):
+            assert (REPO / s["source"][6:] / "plugin.yaml").is_file(), name
+            assert "ref" not in s, "local plugins are pinned by the repository commit"
+            continue
+        assert re.fullmatch(r"[0-9a-f]{40}", s["ref"]), name
+    assert plugins["advanced-delegation"]["profiles"] == ["architect-lead", "engineer", "reviewer"]
+    assert plugins["hermes-security"]["profiles"] == ["architect-lead"]
+    assert plugins["aitown-sandbox"]["profiles"] == ["engineer", "reviewer"]
+    assert plugins["aitown-governance"]["profiles"] == ["architect-lead", "engineer", "reviewer"]
+    assert "security-guidance" in cfg("engineer")["plugins"]["enabled"]
+    assert cfg("architect-lead")["plugins"]["entries"]["hermes-security"]["allow_gateway_injection"] is False
+    reviewer_provider = cfg("reviewer")["model"]["provider"]
+    native_providers = {"nous", "openai-codex", "anthropic", "kilocode", "openrouter"}
+    assert (
+        reviewer_provider in native_providers
+        or any(reviewer_provider == n and "reviewer" in s["profiles"] for n, s in plugins.items())
+    )
+
+
+def test_no_antigravity_routes_configured():
+    home = yaml.safe_load((REPO / "config" / "home.yaml").read_text(encoding="utf-8"))
+    assert not str(home.get("model", {}).get("provider") or "").startswith("antigravity-")
+    assert not str(home.get("auxiliary", {}).get("goal_judge", {}).get("provider") or "").startswith("antigravity-")
+    for name in ALL:
+        for provider, model in all_routes(cfg(name)):
+            assert not str(provider).startswith("antigravity-"), (name, provider, model)
+
+
+def test_stage_source_strips_special_mode_bits():
+    stage = installer.stage_source("engineer")
+    try:
+        for path in [stage, *stage.rglob("*")]:
+            mode = path.stat().st_mode
+            assert not mode & (stat.S_ISGID | stat.S_ISUID | stat.S_ISVTX), path
+        assert (stage / "skills" / "factory-engineer" / "SKILL.md").read_bytes() == \
+            (PROFILES / "engineer" / "skills" / "factory-engineer" / "SKILL.md").read_bytes()
+    finally:
+        installer.shutil.rmtree(stage.parent)
+
+
+def test_is_subset():
+    assert installer.is_subset({"a": {"b": [1]}}, {"a": {"b": [1], "c": 2}, "d": 3})
+    assert not installer.is_subset({"a": {"b": [1]}}, {"a": {"b": [1, 2]}})
+    assert not installer.is_subset({"a": 1}, None)
+
+
+def test_souls_and_skills_are_in_english():
+    portuguese_markers = (
+        "Princípios Operacionais",
+        "Sou o ",
+        "Rápido e",
+        "Lento e",
+        "Criterioso:",
+        "Auditoria criteriosa:",
+        "Leitura e precisão",
+        "Independência cética:",
+    )
+    for name in ALL:
+        soul = (PROFILES / name / "SOUL.md").read_text(encoding="utf-8")
+        assert "## Operating Principles" in soul, name
+        for marker in portuguese_markers:
+            assert marker not in soul, (name, marker)
+        for skill in (PROFILES / name / "skills").rglob("SKILL.md"):
+            text = skill.read_text(encoding="utf-8")
+            for marker in portuguese_markers:
+                assert marker not in text, (skill, marker)
+        for opt in cfg(name).get("delegation", {}).get("backends", {}).get("model_map", {}).get("options", []):
+            desc = str(opt.get("description") or "")
+            for marker in portuguese_markers:
+                assert marker not in desc, (name, opt.get("name"), desc)
+
+
+def test_auxiliary_triage_specifier_and_decomposer_configured():
+    home = yaml.safe_load((REPO / "config" / "home.yaml").read_text(encoding="utf-8"))
+    lead_policy = yaml.safe_load((REPO / "config" / "config-policy" / "architect-lead.yaml").read_text(encoding="utf-8"))
+    lead_cfg = cfg("architect-lead")
+    expected_chain = [
+        {"provider": "kilocode", "model": "qwen/qwen3.8-flash"},
+        {"provider": "nous", "model": "deepseek/deepseek-v4.1-flash"},
+        {"provider": "nous", "model": "google/gemini-4-argon"},
+    ]
+    expected_slot = {
+        "provider": "openai-codex",
+        "model": "gpt-5.6-luna",
+        "timeout": 120,
+        "fallback_chain": expected_chain,
+    }
+
+    assert home["kanban"]["auto_decompose"] is False
+    assert "default_assignee" not in home["kanban"]
+    assert lead_cfg["kanban"]["auto_decompose"] is False
+    assert lead_policy["enforce"]["kanban"]["auto_decompose"] is False
+    assert "goal_judge" in lead_policy["enforce"]["auxiliary"]
+
+    for aux_key in ("triage_specifier", "kanban_decomposer"):
+        assert home["auxiliary"][aux_key] == expected_slot
+        assert aux_key not in lead_policy["enforce"]["auxiliary"]
+        assert lead_policy["defaults"]["auxiliary"][aux_key] == expected_slot
+        assert lead_cfg["auxiliary"][aux_key] == expected_slot
+        providers = {fb["provider"] for fb in expected_slot["fallback_chain"]}
+        assert {"kilocode", "nous"} <= providers
+        assert expected_slot["provider"] not in providers
+        assert not any(str(fb["provider"]).startswith("antigravity-") or str(fb["model"]).startswith("kilo-auto/") for fb in expected_slot["fallback_chain"])
+
+
+def test_engineer_and_reviewer_skills_support_spec_draft_pr_and_docs_only_verification():
+    eng_skill = (PROFILES / "engineer" / "skills" / "factory-engineer" / "SKILL.md").read_text(encoding="utf-8")
+    eng_lower = eng_skill.lower()
+    assert "spec / docs-only diff" in eng_lower
+    assert "gh pr create --draft" in eng_lower
+    assert "gitleaks" in eng_lower
+    assert "baseline-red" in eng_lower
+
+    rev_skill = (PROFILES / "reviewer" / "skills" / "factory-reviewer" / "SKILL.md").read_text(encoding="utf-8")
+    rev_lower = rev_skill.lower()
+    assert "100% spec/docs pr" in rev_lower
+    assert "docs_only" in rev_lower
+    assert "gitleaks" in rev_lower
+
+
+def test_engineer_and_reviewer_skills_github_app_git_and_goal_mode_block_guidance():
+    eng_skill = (PROFILES / "engineer" / "skills" / "factory-engineer" / "SKILL.md").read_text(encoding="utf-8")
+    eng_lower = eng_skill.lower()
+    assert "before first push run `gh auth setup-git`" not in eng_lower
+    assert "do **not** run `gh auth setup-git`" in eng_lower
+    assert "/etc/gitconfig" in eng_lower
+    assert "permissions.push=false" in eng_lower
+    assert "github_write" in eng_lower
+    assert "needs_input" in eng_lower and "goal_mode" in eng_lower
+
+    rev_skill = (PROFILES / "reviewer" / "skills" / "factory-reviewer" / "SKILL.md").read_text(encoding="utf-8")
+    rev_lower = rev_skill.lower()
+    assert "github_checks_read" in rev_lower
+
+
+def test_engineer_and_reviewer_skills_workflow_write_and_audit_guardrails():
+    eng_skill = (PROFILES / "engineer" / "skills" / "factory-engineer" / "SKILL.md").read_text(encoding="utf-8")
+    eng_lower = eng_skill.lower()
+    assert "version: 1.5.0" in eng_lower
+    assert "github_workflows_write" in eng_lower
+    assert "pull_request_target" in eng_lower
+    assert "gitleaks" in eng_lower and "opengrep" in eng_lower and "trivy" in eng_lower
+    assert "risk=infra" in eng_lower
+
+    rev_skill = (PROFILES / "reviewer" / "skills" / "factory-reviewer" / "SKILL.md").read_text(encoding="utf-8")
+    rev_lower = rev_skill.lower()
+    assert "version: 1.5.0" in rev_lower
+    assert ".github/workflows/**" in rev_lower
+    assert "pull_request_target" in rev_lower
+    assert "gitleaks" in rev_lower and "opengrep" in rev_lower and "trivy" in rev_lower
+    assert "kanban_request_changes" in rev_lower
+    assert "needs_input" in rev_lower and "goal_mode" in rev_lower
+
+
+def test_architect_lead_skill_documents_canonical_defect_card_contract():
+    lead_skill = (PROFILES / "architect-lead" / "skills" / "factory-architect-lead" / "SKILL.md").read_text(
+        encoding="utf-8"
+    )
+    assert "version: 1.2.0" in lead_skill
+    assert "factory-defect:<fingerprint>" in lead_skill
+    assert "Fingerprint:" in lead_skill
+
+
+def test_lazy_plugin_installs_and_auto_apply_are_disabled_everywhere():
+    home = yaml.safe_load((REPO / "config" / "home.yaml").read_text(encoding="utf-8"))
+    lead_policy = yaml.safe_load((REPO / "config" / "config-policy" / "architect-lead.yaml").read_text(encoding="utf-8"))
+    assert home["security"]["allow_lazy_installs"] is False
+    assert home["plugins"]["auto_apply"] is False
+    assert lead_policy["enforce"]["security"]["allow_lazy_installs"] is False
+    assert lead_policy["enforce"]["plugins"]["auto_apply"] is False
+    for name in ALL:
+        c = cfg(name)
+        assert c["security"]["allow_lazy_installs"] is False, name
+        assert c["plugins"]["auto_apply"] is False, name

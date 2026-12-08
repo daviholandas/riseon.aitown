@@ -1,0 +1,12 @@
+name: engineer
+version: 1.0.0
+description: "AI Town Engineer: implements one Kanban card inside a gVisor or K8s sandbox and opens PRs; never merges."
+hermes_requires: ">=0.23.0"
+author: "AI Town Contributors"
+license: "Apache-2.0"
+distribution_owned:
+  - SOUL.md
+  - config.yaml
+  - profile.yaml
+  - skills/
+  - distribution.yaml

@@ -1,0 +1,19 @@
+name: aitown-governance
+version: 1.0.0
+manifest_version: 2
+api_version: 1
+description: "AI Town factory governance & control panel: risk policy, workflow orchestration, pluggable Forge (Forgejo/GitHub) & read-only K8s observation, and outbound DLP guards"
+author: AI Town Contributors
+license: Apache-2.0
+tags: [governance, factory]
+provides_tools:
+  - governance_classify
+  - factory_ci_status
+  - factory_deploy_status
+  - factory_runtime_events
+  - factory_status
+  - factory_monitor_triage
+  - factory_dispatch_control
+  - factory_launch_workflow
+provides_hooks:
+  - pre_tool_call

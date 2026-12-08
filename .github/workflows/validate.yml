@@ -1,0 +1,36 @@
+name: Validate Infrastructure & Security
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_wrapper: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Install IaC & security scanners
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-pip shellcheck yamllint
+          pip3 install --break-system-packages ansible-core ansible-lint
+      - name: Run Terraform, Ansible, Compose, Go & EN/PT-BR checks
+        env:
+          REQUIRE_ALL_TOOLS: "0"
+        run: |
+          cd terraform && terraform fmt -check -recursive && terraform init -backend=false -input=false && terraform validate && cd ..
+          ansible-playbook --syntax-check -i 'localhost,' ansible/hub.yml ansible/spoke.yml
+          ansible-lint ansible/hub.yml ansible/spoke.yml
+          yamllint -c .yamllint.yml hub/ spoke/ factory/config/ security/
+          shellcheck bootstrap/install-vps-tools.sh scripts/validate.sh
+          docker compose --env-file hub/.env.example -f hub/compose.yaml config --quiet
+          go build -o bin/aitown ./cmd/aitown
+          ./bin/aitown security audit --static --repo . --json
+          diff -u <(cd docs/en && find . -type f | sort) <(cd docs/pt-BR && find . -type f | sort)

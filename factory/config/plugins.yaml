@@ -1,0 +1,38 @@
+# Pinned plugins per factory profile. Applied by scripts/install_profiles.py.
+retired_plugins: [antigravity-oauth, antigravity-subscription-directsdk, snyk, bubblewrap, hermes-mobile-app-connector]
+plugins:
+  advanced-delegation:
+    source: advanced-delegation
+    ref: 610da681bc9d1ce86b7ce600ace33d3e614d09c9
+    profiles: [architect-lead, engineer, reviewer]
+  hermes-security:
+    source: hermes-security
+    ref: f814c83d070944b376f16b20379867d64cef3d4b
+    profiles: [architect-lead]
+  hindsight:
+    source: hindsight
+    ref: d952b6e655fccab4581ee0722b51c5f103873d12
+    enable: false
+    profiles: [architect-lead]
+  quota:
+    source: https://github.com/rarf/hermes-quota-plugin
+    ref: 89a2ca39a28dddcdcf01cf587519ea3861274b7a
+    profiles: [architect-lead]
+  aitown-governance:
+    source: local:plugin
+    dashboard_home: true
+    profiles: [architect-lead, engineer, reviewer]
+  aitown-sandbox:
+    source: local:sandbox
+    profiles: [engineer, reviewer]
+  tokeneconomizer:
+    source: https://github.com/microsoft/TokenEconomizer
+    ref: 1bfeccdcecf48333b22762ad1dd9e36c6dc065df
+    runtime_checkout: ~/.tokeneconomizer
+    subdir: plugin/hermes
+    dashboard_home: true
+    profiles: [architect-lead, engineer, reviewer]
+    config:
+      hermes_cli: /usr/local/bin/hermes
+      loopguard: nudge
+      microskills: envfacts+distiller

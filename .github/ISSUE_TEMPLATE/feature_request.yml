@@ -1,0 +1,17 @@
+name: Feature Request
+description: Propose a capability or improvement for AI Town.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: What problem does this feature solve and how should it work?
+    validations:
+      required: true
+  - type: textarea
+    id: security_considerations
+    attributes:
+      label: Security & Boundary Impact
+      description: Does this affect public network exposure, Tailscale ACLs, sandboxes, or secret handling?

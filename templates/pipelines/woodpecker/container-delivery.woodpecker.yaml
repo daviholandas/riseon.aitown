@@ -1,0 +1,19 @@
+# Rootless container build & OCI registry push via Buildah (zero DinD, Kubernetes Pod).
+when:
+  event: [push]
+  branch: [main]
+
+steps:
+  - name: build-and-push
+    image: quay.io/buildah/stable:v1.39
+    environment:
+      REGISTRY_HOST: registry.internal.example.com
+      REGISTRY_USER:
+        from_secret: forgejo_registry_user
+      REGISTRY_PASS:
+        from_secret: forgejo_registry_token
+    commands:
+      - echo "$REGISTRY_PASS" | buildah login -u "$REGISTRY_USER" --password-stdin "$REGISTRY_HOST"
+      - IMAGE="$REGISTRY_HOST/$CI_REPO:${CI_COMMIT_SHA:0:12}"
+      - buildah bud --storage-driver=vfs -t "$IMAGE" .
+      - buildah push --storage-driver=vfs "$IMAGE"

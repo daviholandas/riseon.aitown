@@ -1,0 +1,37 @@
+# Architecture (`docs/en/architecture.md`)
+
+> **[English](architecture.md) | [Português (BR)](../pt-BR/architecture.md)**
+
+AI Town separates **control and AI orchestration** from **CI pipelines and runtime workloads** using an outside-in Dual-VPS **Hub & Spoke** topology.
+
+```mermaid
+flowchart TB
+  WS["Workstation (aitown CLI + Terraform + age key)"] -->|SSH StrictHostKeyChecking=yes| HUB["Hub VPS (2 vCPU / 8 GB / 100 GB)"]
+  WS -->|SSH StrictHostKeyChecking=yes| SPOKE["Spoke VPS (4 vCPU / 16 GB / 200 GB)"]
+  HUB <-->|"Headscale/Tailscale WireGuard Mesh (ACL-enforced)"| SPOKE
+```
+
+## 1. Hub VPS (`2 vCPU / 8 GB / 100 GB`)
+
+Every workload on the Hub runs containerized inside Docker Engine with **gVisor (`runsc`)** isolation for agent execution:
+- **`headscale`**: Tailnet coordination plane exposing `:443/tcp` (ACME TLS-ALPN-01) and `:3478/udp` (DERP relay).
+- **`caddy`**: Tailnet-only HTTPS reverse proxy using Cloudflare DNS-01 certificates (`hermes.*`, `komodo.*`, `hindsight.*`).
+- **`komodo-core` + `komodo-periphery`**: Declarative container fleet manager accessible only over Tailnet.
+- **`sandbox-broker` (`cmd/sandbox-broker`)**: Policy-enforced Go daemon on Unix socket `broker-sock` — only component besides Komodo referencing `/var/run/docker.sock`.
+- **`hermes` + `factory/`**: AI agent orchestrator running the Architect Lead, Telegram/Desktop Control Tower, Kanban engine, and worker dispatcher without Docker socket privileges.
+- **`hindsight` + `pgvector`**: Episodic auxiliary AI memory (`aitown_factory` bank), read-only for workers.
+
+## 2. Spoke VPS (`4 vCPU / 16 GB / 200 GB`)
+
+- **K3s Single-Node Cluster**: Traefik disabled, secrets encryption enabled, AppArmor + Pod Security Admission enforced (`restricted` on `ci`, `sandbox`, `products`; `baseline` on `argocd`, `forge`, `monitoring`, `envoy-gateway-system`, `cert-manager`).
+- **Argo CD**: Reconciles `spoke/clusters/main/root-application.yaml` (App-of-Apps pattern).
+- **Forgejo + Woodpecker CI**: On-premises Git forge + OCI container registry (`forge`), paired with serverless-style Kubernetes Pod pipelines in `ci` (`WOODPECKER_BACKEND=kubernetes`, non-root, zero DinD).
+- **Envoy Gateway + cert-manager**: `internal-gateway` serves `.internal.<domain>` inside the Tailnet; `public-gateway` (`:443`) serves opt-in `.apps.<domain>` routes only for namespaces carrying label `aitown.io/public-ingress: "allowed"`.
+- **Observability & Maintenance**: VictoriaMetrics, Grafana (internal only), and Renovate.
+
+## 3. Data Flow Across Layers
+
+1. Operator edits infrastructure or product specifications and pushes over Git/SSH.
+2. Argo CD syncs Spoke Kubernetes state; Komodo reconciles Hub Compose definitions.
+3. Hermes Control Tower schedules coding slices -> workers run in Hub gVisor containers (`aitown-docker-gvisor`) or Spoke `sandbox` K3s Pods (`aitown-k8s-sandbox`).
+4. Forgejo receives commits and webhooks trigger Woodpecker CI in ephemeral rootless Pods; signed images push to Forgejo OCI registry for Argo CD rollout.

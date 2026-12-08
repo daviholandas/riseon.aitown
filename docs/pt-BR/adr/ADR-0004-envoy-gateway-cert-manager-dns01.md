@@ -1,0 +1,24 @@
+[English](../../en/adr/ADR-0004-envoy-gateway-cert-manager-dns01.md) | [Português](ADR-0004-envoy-gateway-cert-manager-dns01.md)
+
+# ADR-0004: Isolamento com Envoy Gateway & cert-manager DNS-01 TLS
+
+- **Status:** Aceito
+- **Escopo:** Ingress do cluster Spoke, automação de TLS e publicação de produtos
+
+## Contexto
+
+Uma plataforma auto-hospedada precisa de uma fronteira arquitetural rigorosa entre **interfaces internas do plano de controle** (Forgejo, Woodpecker, Argo CD, Grafana) e **produtos voltados ao usuário**, garantindo certificados TLS válidos em tudo sem expor a porta `80/tcp` para desafios HTTP-01 nem publicar acidentalmente portais administrativos internos na internet.
+
+## Decisão
+
+1. **Dois Gateways Envoy Distintos (`spoke/clusters/main/platform/envoy-routes/`):**
+   - `internal-gateway` (`*.internal.example.com`): Privado à Tailnet (`aitown.io/internal-ingress: "allowed"`).
+   - `public-gateway` (`*.apps.example.com`): Voltado ao público (`443/tcp` apenas), exigindo estritamente que namespaces optem explicitamente pelo rótulo `aitown.io/public-ingress: "allowed"` além de NetworkPolicies explícitas.
+2. **Segurança Base do Gateway (`spoke/policies/gateway-policy.yaml`):** Exigir TLS `1.3` mínimo (`ClientTrafficPolicy`), rate limiting de `120 req/min` (`BackendTrafficPolicy`) e cabeçalhos de resposta estritos (`HSTS`, `nosniff`, `DENY` via `SecurityPolicy`).
+3. **cert-manager Cloudflare DNS-01:** Emitir todos os certificados wildcard e de produtos via desafios DNS-01; nunca abrir a porta `80/tcp`.
+4. **Aplicação por Auditoria Estática:** `aitown security audit --static` valida `sec-spoke-gateway-isolation`, `sec-spoke-certmanager-dns01`, `sec-spoke-psa` e `sec-spoke-netpol-deny` em todo PR.
+
+## Consequências
+
+- **Ingress público fechado por padrão (fail-closed):** Criar um Deployment Kubernetes ou mesmo um `HTTPRoute` em um namespace comum não consegue expor um endpoint publicamente a menos que os rótulos de namespace e NetworkPolicies permitam explicitamente.
+- **Superfície de ataque zero na porta 80:** Ambos os nós VPS bloqueiam publicamente a porta `80/tcp` no `nftables`, eliminando configurações incorretas de redirecionamento HTTP-01.

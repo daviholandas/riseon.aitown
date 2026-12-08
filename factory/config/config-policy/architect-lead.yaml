@@ -1,0 +1,160 @@
+# Architect Lead config policy (merge mode) for Hub Hermes container.
+#
+# enforce:  deep-merged over the live config; scalars and lists replaced.
+# union:    dotted path -> items that must be present in that list.
+# defaults: set only when the key is missing (operator choices are kept).
+# remove_values: dotted path -> values that are removed when found.
+# remove_from_list: dotted list path -> items removed from that list when present.
+# disable_unpinned_npx_mcp: set enabled=false on MCP servers run via `npx -y`.
+enforce:
+  model:
+    provider: openai-codex
+    default: gpt-6.1-sol
+  fallback_providers:
+    - provider: anthropic
+      model: claude-opus-5-5
+    - provider: nous
+      model: google/gemini-4-argon
+    - provider: nous
+      model: deepseek/deepseek-v4.1-flash
+  auxiliary:
+    goal_judge:
+      provider: openai-codex
+      model: gpt-5.6-luna
+      timeout: 60
+  delegation:
+    max_iterations: 25
+    child_timeout_seconds: 600
+    max_concurrent_children: 2
+    max_spawn_depth: 1
+    orchestrator_enabled: false
+    subagent_auto_approve: false
+    backend: model_map
+    backends:
+      model_map:
+        options:
+          - name: fast
+            description: "Fast and cheap: web search, docs reading, summaries, and reconnaissance."
+            provider: openai-codex
+            model: gpt-5.6-luna
+            fallback_providers:
+              - provider: kilocode
+                model: qwen/qwen3.8-flash
+              - provider: nous
+                model: deepseek/deepseek-v4.1-flash
+          - name: deep
+            description: "Thorough and critical: architectural critique, risk/trade-off stress-testing, and design security analysis."
+            provider: anthropic
+            model: claude-sonnet-5-5
+            fallback_providers:
+              - provider: nous
+                model: google/gemini-4-argon
+        default: fast
+  terminal:
+    backend: local
+  security:
+    allow_lazy_installs: false
+  web:
+    backend: ddgs
+    search_backend: ddgs
+  sessions:
+    auto_prune: false
+  agent:
+    coding_context: auto
+  kanban:
+    dispatch_in_gateway: false
+    auto_decompose: false
+  memory:
+    provider: hindsight
+  platforms:
+    telegram:
+      extra:
+        command_menu:
+          max_commands: 60
+          priority_mode: prepend
+          priority:
+            - factory
+            - factory_status
+            - factory_atencao
+            - factory_fluxo
+            - factory_fila
+            - factory_entrega
+            - factory_metricas
+            - factory_monitor
+            - factory_dispatch
+            - factory_pause
+            - factory_resume
+            - factory_board
+            - factory_new_board
+            - factory_card
+            - factory_launch
+            - factory_approve
+            - factory_unblock
+            - factory_promote
+            - factory_archive
+            - factory_model
+            - factory_probe
+            - factory_help
+            - kanban
+            - te
+            - quota
+            - delegation
+            - security
+  plugins:
+    auto_apply: false
+    entries:
+      hermes-security:
+        allow_gateway_injection: false
+union:
+  agent.disabled_toolsets: [cronjob, code_execution]
+  skills.disabled: [factory-onboarding, git-workflow, kanban-coordination, omp-synergy, paperclip-dispatch, subagent-specialization, claude-code, codex, computer-use]
+  skills.auto_load: [factory-architect-lead]
+  plugins.enabled: [aitown-governance, advanced-delegation, hermes-security, quota, tokeneconomizer]
+defaults:
+  approvals:
+    mode: manual
+  auxiliary:
+    triage_specifier:
+      provider: openai-codex
+      model: gpt-5.6-luna
+      timeout: 120
+      fallback_chain:
+        - provider: kilocode
+          model: qwen/qwen3.8-flash
+        - provider: nous
+          model: deepseek/deepseek-v4.1-flash
+        - provider: nous
+          model: google/gemini-4-argon
+    kanban_decomposer:
+      provider: openai-codex
+      model: gpt-5.6-luna
+      timeout: 120
+      fallback_chain:
+        - provider: kilocode
+          model: qwen/qwen3.8-flash
+        - provider: nous
+          model: deepseek/deepseek-v4.1-flash
+        - provider: nous
+          model: google/gemini-4-argon
+  terminal:
+    cwd: /workspaces
+  mcp_servers:
+    microsoft_docs:
+      url: "https://learn.microsoft.com/api/mcp"
+      enabled: true
+remove_values:
+  # An inherited chat_completions override breaks the native openai-codex transport.
+  # anthropic_messages added 2026-11-10: found live, leftover from before the model
+  # moved to openai-codex (base_url/api_mode are Anthropic-API-shape fields that
+  # do not belong with this provider; omitting api_mode makes Hermes select the
+  # native codex_responses transport, per the comment in profiles/architect-lead/config.yaml).
+  model.api_mode: [chat_completions, anthropic_messages]
+  model.base_url: ["https://api.anthropic.com"]
+  delegation.max_async_children: ["*"]
+  kanban.dispatch_profiles: ["*"]
+  mcp_servers.factory: ["*"]
+  mcp_servers.paperclip: ["*"]
+remove_from_list:
+  plugins.enabled: [antigravity-oauth, antigravity-subscription-directsdk, snyk, bubblewrap, hermes-mobile-app-connector]
+  plugins.disabled: [antigravity-oauth, antigravity-subscription-directsdk, snyk, bubblewrap, hermes-mobile-app-connector]
+disable_unpinned_npx_mcp: true

@@ -1,0 +1,73 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestSaveLoadAndStrictValidation(t *testing.T) {
+	tmp := t.TempDir()
+	path := filepath.Join(tmp, "aitown", "config.yaml")
+
+	cfg := ExampleConfig()
+	if err := Save(path, cfg); err != nil {
+		t.Fatalf("Save failed: %v", err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("Stat failed: %v", err)
+	}
+	if mode := info.Mode().Perm(); mode != 0o600 {
+		t.Fatalf("expected config file mode 0600, got %o", mode)
+	}
+	dirInfo, err := os.Stat(filepath.Dir(path))
+	if err != nil {
+		t.Fatalf("Stat dir failed: %v", err)
+	}
+	if mode := dirInfo.Mode().Perm(); mode != 0o700 {
+		t.Fatalf("expected dir mode 0700, got %o", mode)
+	}
+
+	loaded, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+	if loaded.Domain != "example.com" || loaded.Forge.Provider != "forgejo" {
+		t.Fatalf("unexpected loaded config: %+v", loaded)
+	}
+	if loaded.Ports.Woodpecker != 8000 || loaded.Ports.HermesDashboard != 9119 {
+		t.Fatalf("unexpected default ports: %+v", loaded.Ports)
+	}
+}
+
+func TestLoadRejectsUnknownFieldsAndDuplicateHubSpokeHosts(t *testing.T) {
+	tmp := t.TempDir()
+	unknownPath := filepath.Join(tmp, "unknown.yaml")
+	if err := os.WriteFile(unknownPath, []byte("version: 3\ndomain: example.com\nextra_field: bad\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(unknownPath); err == nil {
+		t.Fatal("expected unknown field error, got nil")
+	}
+
+	dupCfg := ExampleConfig()
+	dupCfg.Spoke.Host = dupCfg.Hub.Host
+	if err := dupCfg.Validate(); err == nil {
+		t.Fatal("expected error when hub.host == spoke.host")
+	}
+
+	badForge := ExampleConfig()
+	badForge.Forge.Provider = "bitbucket"
+	if err := badForge.Validate(); err == nil {
+		t.Fatal("expected unsupported forge error")
+	}
+}
+
+func TestResolvePathUsesEnvOverride(t *testing.T) {
+	custom := filepath.Join(t.TempDir(), "custom.yaml")
+	t.Setenv("AITOWN_CONFIG", custom)
+	if got := ResolvePath(""); got != custom {
+		t.Fatalf("expected %q, got %q", custom, got)
+	}
+}

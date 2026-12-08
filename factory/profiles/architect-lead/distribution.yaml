@@ -1,0 +1,12 @@
+name: architect-lead
+version: 1.0.0
+description: "AI Town Architect Lead: discovery, risk-proportionate specification, Kanban planning and supervision."
+hermes_requires: ">=0.23.0"
+author: "AI Town Contributors"
+license: "Apache-2.0"
+distribution_owned:
+  - SOUL.md
+  - config.yaml
+  - profile.yaml
+  - skills/
+  - distribution.yaml

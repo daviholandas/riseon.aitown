@@ -1,0 +1,95 @@
+# AI Town Reviewer worker (read-only). Managed by factory/scripts/install_profiles.py.
+# Every reviewer model family must differ from every engineer model family.
+model:
+  provider: nous
+  default: google/gemini-4-argon
+fallback_providers:
+  - provider: kilocode
+    model: xiaomi/mimo-v2.6-pro
+  - provider: nous
+    model: deepseek/deepseek-v4.1-flash
+terminal:
+  backend: aitown-sandbox
+  degraded_mode: fail
+  cwd: /workspaces
+  env_passthrough:
+    - AITOWN_FORGE_PROVIDER
+    - AITOWN_FORGEJO_URL
+    - AITOWN_FORGEJO_TOKEN
+    - AITOWN_WOODPECKER_URL
+    - AITOWN_WOODPECKER_TOKEN
+    - AITOWN_SANDBOX_BROKER_SOCKET
+    - AITOWN_SANDBOX_MODE
+    - AITOWN_GITHUB_APP_TOKEN_FILE
+    - AITOWN_GITHUB_READ_TOKEN
+    - AITOWN_GITHUB_TOKEN
+    - MISE_DATA_DIR
+    - MISE_CACHE_DIR
+    - MISE_YES
+  sandbox_forward_env:
+    - AITOWN_FORGE_PROVIDER
+    - AITOWN_FORGEJO_URL
+    - AITOWN_FORGEJO_TOKEN
+    - AITOWN_WOODPECKER_URL
+    - AITOWN_WOODPECKER_TOKEN
+    - GITHUB_TOKEN
+    - AITOWN_GITHUB_READ_TOKEN
+    - AITOWN_GITHUB_TOKEN
+    - MISE_DATA_DIR
+    - MISE_CACHE_DIR
+    - MISE_YES
+approvals:
+  mode: manual
+  single_query_mode: deny
+  cron_mode: deny
+  unattended_mode: deny
+command_allowlist:
+  - "script execution via -e/-c flag"
+  - "script execution via heredoc"
+  - "shell command via -c/-lc flag"
+  - "shell execution via heredoc"
+security:
+  protected_instruction_files: false
+  allow_lazy_installs: false
+agent:
+  disabled_toolsets: [cronjob, code_execution, browser, computer_use, image_gen, video_gen, tts, connections, catalog, project, desktop_ui]
+memory:
+  provider: hindsight
+skills:
+  auto_load: [factory-reviewer]
+delegation:
+  max_iterations: 15
+  child_timeout_seconds: 300
+  max_concurrent_children: 2
+  max_spawn_depth: 1
+  orchestrator_enabled: false
+  subagent_auto_approve: false
+  backend: model_map
+  backends:
+    model_map:
+      options:
+        - name: fast
+          description: "Fast and cheap: index PR changed files, map callers/callees, and summarize CI logs."
+          provider: nous
+          model: google/gemini-3.8-flash
+          fallback_providers:
+            - provider: kilocode
+              model: qwen/qwen3.8-flash
+            - provider: nous
+              model: deepseek/deepseek-v4.1-flash
+        - name: deep
+          description: "Thorough audit: trace auth flows, concurrency hazards, and infrastructure blast radius."
+          provider: nous
+          model: google/gemini-4-neon
+          fallback_providers:
+            - provider: nous
+              model: deepseek/deepseek-v4.1-flash
+      default: fast
+kanban:
+  dispatch_in_gateway: false
+  auto_decompose: false
+  dispatch_profiles: []
+plugins:
+  auto_apply: false
+  enabled: [advanced-delegation, aitown-sandbox, aitown-governance, tokeneconomizer]
+  disabled: []

@@ -1,0 +1,18 @@
+# Tailnet-only internal reverse proxy with real Let's Encrypt certs via Cloudflare DNS-01.
+# Bound strictly to the Hub Tailscale IP; port 80 is closed and HTTP->HTTPS redirect is disabled.
+{
+	auto_https disable_redirects
+	acme_dns cloudflare {$CLOUDFLARE_DNS_API_TOKEN}
+}
+
+hermes.{$INTERNAL_DOMAIN} {
+	reverse_proxy aitown-hermes:9119
+}
+
+komodo.{$INTERNAL_DOMAIN} {
+	reverse_proxy aitown-komodo-core:9120
+}
+
+hindsight.{$INTERNAL_DOMAIN} {
+	reverse_proxy aitown-hindsight-cp:3000
+}

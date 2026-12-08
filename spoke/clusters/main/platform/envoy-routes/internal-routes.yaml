@@ -1,0 +1,114 @@
+---
+# Gateway definitions:
+# - `public-gateway`: HTTPS (:443) ONLY from namespaces labeled `aitown.io/public-ingress=allowed`
+# - `internal-gateway`: HTTPS (:443) strictly on Tailnet-internal domains; admin UIs NEVER attach to `public-gateway`
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: public-gateway
+  namespace: gateway-system
+spec:
+  gatewayClassName: envoy
+  listeners:
+    - name: https
+      protocol: HTTPS
+      port: 443
+      hostname: "*.apps.example.com"
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - name: apps-wildcard-tls
+      allowedRoutes:
+        namespaces:
+          from: Selector
+          selector:
+            matchLabels:
+              aitown.io/public-ingress: "allowed"
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: internal-gateway
+  namespace: gateway-system
+spec:
+  gatewayClassName: envoy
+  listeners:
+    - name: internal-https
+      protocol: HTTPS
+      port: 443
+      hostname: "*.internal.example.com"
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - name: internal-wildcard-tls
+      allowedRoutes:
+        namespaces:
+          from: Selector
+          selector:
+            matchLabels:
+              aitown.io/internal-ingress: "allowed"
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: forgejo-internal
+  namespace: forge
+spec:
+  parentRefs:
+    - name: internal-gateway
+      namespace: gateway-system
+  hostnames:
+    - "forge.internal.example.com"
+    - "registry.internal.example.com"
+  rules:
+    - backendRefs:
+        - name: forgejo-http
+          port: 3000
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: woodpecker-internal
+  namespace: ci
+spec:
+  parentRefs:
+    - name: internal-gateway
+      namespace: gateway-system
+  hostnames:
+    - "ci.internal.example.com"
+  rules:
+    - backendRefs:
+        - name: woodpecker-server
+          port: 8000
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: argocd-internal
+  namespace: argocd
+spec:
+  parentRefs:
+    - name: internal-gateway
+      namespace: gateway-system
+  hostnames:
+    - "argocd.internal.example.com"
+  rules:
+    - backendRefs:
+        - name: argocd-server
+          port: 80
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: grafana-internal
+  namespace: monitoring
+spec:
+  parentRefs:
+    - name: internal-gateway
+      namespace: gateway-system
+  hostnames:
+    - "grafana.internal.example.com"
+  rules:
+    - backendRefs:
+        - name: vm-grafana
+          port: 80

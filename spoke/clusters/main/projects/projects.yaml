@@ -1,0 +1,66 @@
+---
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: platform
+  namespace: argocd
+spec:
+  description: Core Spoke infrastructure (Gateway API, cert-manager, monitoring, Renovate)
+  sourceRepos:
+    - "*"
+  destinations:
+    - namespace: argocd
+      server: https://kubernetes.default.svc
+    - namespace: gateway-system
+      server: https://kubernetes.default.svc
+    - namespace: cert-manager
+      server: https://kubernetes.default.svc
+    - namespace: monitoring
+      server: https://kubernetes.default.svc
+    - namespace: renovate
+      server: https://kubernetes.default.svc
+  clusterResourceWhitelist:
+    - group: "*"
+      kind: "*"
+---
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: forge
+  namespace: argocd
+spec:
+  description: On-premise Git Forge, OCI Registry, and Kubernetes-native Woodpecker CI
+  sourceRepos:
+    - "*"
+  destinations:
+    - namespace: forge
+      server: https://kubernetes.default.svc
+    - namespace: ci
+      server: https://kubernetes.default.svc
+  clusterResourceWhitelist:
+    - group: "rbac.authorization.k8s.io"
+      kind: "ClusterRole"
+    - group: "rbac.authorization.k8s.io"
+      kind: "ClusterRoleBinding"
+---
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: products
+  namespace: argocd
+spec:
+  description: Delivered software products (staging and opt-in public production)
+  sourceRepos:
+    - "*"
+  destinations:
+    - namespace: products
+      server: https://kubernetes.default.svc
+    - namespace: "product-*"
+      server: https://kubernetes.default.svc
+  namespaceResourceBlacklist:
+    - group: ""
+      kind: ResourceQuota
+    - group: ""
+      kind: LimitRange
+    - group: networking.k8s.io
+      kind: NetworkPolicy

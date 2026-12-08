@@ -1,0 +1,20 @@
+# Reusable Woodpecker CI pipeline template for Go services (Kubernetes backend, zero DinD).
+when:
+  event: [push, pull_request]
+
+steps:
+  - name: lint-and-test
+    image: golang:1.27-bookworm
+    commands:
+      - go vet ./...
+      - go test -race ./...
+
+  - name: secret-scan
+    image: zricethezav/gitleaks:v8.30.1
+    commands:
+      - gitleaks detect --source . --no-banner
+
+  - name: vulnerability-scan
+    image: aquasec/trivy:0.59.1
+    commands:
+      - trivy fs --severity HIGH,CRITICAL --exit-code 1 .

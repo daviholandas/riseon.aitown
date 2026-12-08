@@ -1,0 +1,17 @@
+# Factory profile registry used by scripts/install_profiles.py.
+retired_profiles: []
+profiles:
+  architect-lead:
+    config: merge
+    policy: config/config-policy/architect-lead.yaml
+    hindsight: config/hindsight/architect-lead.json
+    remove_skills: []
+    runtime_readonly: [SOUL.md, profile.yaml, distribution.yaml, managed_skills]
+  engineer:
+    config: replace
+    hindsight: config/hindsight/worker-readonly.json
+    runtime_readonly: [SOUL.md, profile.yaml, distribution.yaml, config.yaml, skills]
+  reviewer:
+    config: replace
+    hindsight: config/hindsight/worker-readonly.json
+    runtime_readonly: [SOUL.md, profile.yaml, distribution.yaml, config.yaml, skills]

@@ -1,0 +1,62 @@
+// Package provision implements preflight checks, SHA-256 plan-gated Hub/Spoke setup, and workstation orchestration.
+package provision
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+)
+
+// CheckResult holds one preflight dependency or config verification.
+type CheckResult struct {
+	Name     string `json:"name"`
+	Required bool   `json:"required"`
+	OK       bool   `json:"ok"`
+	Detail   string `json:"detail"`
+}
+
+// PreflightReport summarizes workstation readiness before running provision.
+type PreflightReport struct {
+	Ready  bool          `json:"ready"`
+	Checks []CheckResult `json:"checks"`
+}
+
+// PlanStep describes one planned convergence action.
+type PlanStep struct {
+	ID          string `json:"id"`
+	Target      string `json:"target"` // workstation | hub | spoke
+	Description string `json:"description"`
+	Command     string `json:"command"`
+}
+
+// Plan represents a deterministic execution plan with an immutable SHA-256 approval hash.
+type Plan struct {
+	Action string     `json:"action"` // setup-hub | setup-spoke | provision
+	Target string     `json:"target"`
+	Hash   string     `json:"hash"`
+	Steps  []PlanStep `json:"steps"`
+}
+
+// ComputeHash deterministically hashes Action, Target, and Steps into a short 16-hex SHA-256 approval digest.
+func (p *Plan) ComputeHash() string {
+	canon, _ := json.Marshal(struct {
+		Action string     `json:"action"`
+		Target string     `json:"target"`
+		Steps  []PlanStep `json:"steps"`
+	}{
+		Action: p.Action,
+		Target: p.Target,
+		Steps:  p.Steps,
+	})
+	sum := sha256.Sum256(canon)
+	p.Hash = hex.EncodeToString(sum[:])[:16]
+	return p.Hash
+}
+
+// ExecutionReport records the outcome of plan-gated setup or provisioning.
+type ExecutionReport struct {
+	DryRun  bool   `json:"dry_run"`
+	Plan    Plan   `json:"plan"`
+	Applied []bool `json:"applied,omitempty"`
+	Status  string `json:"status"` // planned | applied
+}
