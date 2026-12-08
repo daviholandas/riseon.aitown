@@ -79,7 +79,7 @@ During convergence:
 
 ## 5. Secrets Streaming (Workstation-Only SOPS)
 
-Decrypt SOPS/age secrets locally on the workstation and stream them over SSH into the target hosts without persisting unencrypted secrets on disk in Git (including `spoke-cloudflared` when publishing `*.apps` over Cloudflare Tunnel):
+Decrypt SOPS/age secrets locally on the workstation and stream them over SSH into the target hosts without persisting unencrypted secrets on disk in Git (including `spoke-cloudflared` when publishing `app-<name>.<domain>` over Cloudflare Tunnel):
 
 ```bash
 make secrets-apply
@@ -98,6 +98,13 @@ make smoke
 ```
 
 To inspect private dashboards (`9119`, `9120`, `8888`, `8080`, `3000`, `8000`, `3001`) without opening public firewall ports, use Tailnet DNS or SSH tunnels via `aitown tunnel`.
+
+## 7. Optional Post-Bootstrap Cloudflare Hardening & Public Ingress
+
+These Cloudflare steps can safely be deferred until the first public product is ready to publish; the entire Hub/Spoke control plane operates privately over the Headscale Tailnet in the meantime:
+
+1. **DNSSEC & Edge Hardening:** Enable DNSSEC in Cloudflare (`DS` record at registrar), Browser Integrity Check, WAF/Rate Limiting rules, and optional Cloudflare Access for staging apps.
+2. **Cloudflare Tunnel (`cloudflared`):** Create the tunnel in Zero Trust pointing 1st-level `app-<name>.<domain>` hostnames (covered by Cloudflare Free Universal SSL) to Envoy `public-gateway`, encrypt the tunnel token in the `spoke-cloudflared` SOPS profile, stream it via `aitown secrets apply --target spoke`, and list each exposed label in `public_app_subdomains` (`terraform.tfvars`).
 
 ## Related Documentation
 

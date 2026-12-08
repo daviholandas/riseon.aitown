@@ -13,6 +13,7 @@ A governança e o motor multiagente anteriormente mantidos em um repositório se
   - `architect-lead` — Triagem, refinamento de backlog, roteamento de risco e gates de aprovação (`operator` / `needs_operator`);
   - `engineer` — Implementação isolada em branch, execução de testes e abertura de PR;
   - `reviewer` — Revisão independente de código, verificação de critérios e sinalização de bloqueios.
+- **Plugins Hermes Pinados (`factory/config/plugins.yaml`) & Memória Nativa:** Núcleo de 7 plugins (`aitown-governance`, `aitown-sandbox`, `advanced-delegation`, `hermes-security`, `security-guidance`, `quota`, `tokeneconomizer`) combinado à memória episódica nativa `hindsight` (leitura+escrita no `architect-lead` e somente leitura nos workers).
 - `factory/tests/` — Suíte abrangente (`pytest`) executada localmente via `make factory-test`.
 
 ## Adaptadores de Forja Plugáveis (`ForgejoClient` & `GitHubClient`)

@@ -46,7 +46,7 @@ flowchart LR
     CFD -->|"Cluster-local :443"| ENVOY_PUB
   end
 
-  CF_EDGE["Cloudflare Edge (Proxied *.apps CNAME + WAF/DDoS)"] <-->|"Outbound 7844/443"| CFD
+  CF_EDGE["Cloudflare Edge (Proxied &lt;app&gt;.&lt;domain&gt; CNAME + WAF/DDoS)"] <-->|"Outbound 7844/443"| CFD
   CLI -->|"SSH StrictHostKeyChecking=yes (Tailnet-only post-lockdown)"| HUB
   CLI -->|"SSH StrictHostKeyChecking=yes (Tailnet-only post-lockdown)"| SPOKE
   HERMES -->|"Forgejo/Woodpecker API & read-only kubectl over Tailnet"| SPOKE
@@ -63,7 +63,7 @@ flowchart LR
 4. **Zero-Port Spoke & Defense-in-Depth Ingress:**
    - Host `nftables` defaults to `policy drop` on both nodes (plus `DOCKER-USER` fail-closed rules on the Hub).
    - **Minimal public DNS:** By default only `headscale.<domain>` (`A`/`AAAA`, `proxied = false`) is published unproxied for WireGuard coordination (`:443/tcp` TLS-ALPN-01, `:3478/udp` DERP). Node hostnames (`hub.internal.*`, `spoke.internal.*`) and admin UIs resolve privately inside Headscale Split-DNS.
-   - **Zero-port Spoke public apps (`tunnel` mode default):** `*.apps.<domain>` routes via Cloudflare-proxied CNAME (`WAF/DDoS`) over an outbound `cloudflared` tunnel to Envoy `public-gateway`, keeping public `:443/tcp` and `:80/tcp` closed on the Spoke firewall (`direct` `443/tcp` mode remains opt-in). Only namespaces labeled `aitown.io/public-ingress: "allowed"` can attach routes.
+   - **Zero-port Spoke public apps (`tunnel` mode default):** Explicit 1st-level `<app>.<domain>` hostnames (convention: `app-<name>.<domain>`, covered by Cloudflare Free Universal SSL via `public_app_subdomains`) route through Cloudflare-proxied CNAMEs (`WAF/DDoS`) over an outbound `cloudflared` tunnel to Envoy `public-gateway`, keeping public `:443/tcp` and `:80/tcp` closed on the Spoke firewall (`direct` `443/tcp` mode remains opt-in). Only namespaces labeled `aitown.io/public-ingress: "allowed"` can attach routes.
    - **Post-bootstrap Tailnet-only SSH:** Run `./bin/aitown security lockdown-ssh` after Headscale enrollment to verify active `100.x` Tailscale IPs and close public port `22/tcp` on both nodes.
    - Internal control panels (Komodo, Hermes, Hindsight, Argo CD, Forgejo, Woodpecker, Grafana) are strictly reachable inside the Tailnet or via `aitown tunnel`.
 5. **Absorbed Software Factory (`factory/`):** Multi-agent SDLC governance (Architect Lead, Engineer, Reviewer profiles, Kanban state machine, policy engine, meso-loop CI/review controller, Desktop/Telegram panels) ships directly inside `riseon.aitown` with a pluggable Forge adapter (`ForgejoClient` default, `GitHubClient` optional) and risk-based sandbox routing (`routine`/`feature` -> `docker-gvisor`; `sensitive`/`infra` -> `k8s`).
@@ -100,7 +100,7 @@ make cli-build broker-build
 ./bin/aitown preflight
 ./bin/aitown security audit --static --json
 
-# 3. Provision infrastructure & Cloudflare DNS (optional Hostinger module or any Ubuntu 24.04 VPS)
+# 3. Provision infrastructure & Cloudflare DNS (optional Hostinger module or any Ubuntu 26.04 LTS VPS)
 cd terraform && terraform init -backend=false && terraform plan
 
 # 4. Trust verified out-of-band SSH host keys and bootstrap admin user (initial public IPs or hostnames)

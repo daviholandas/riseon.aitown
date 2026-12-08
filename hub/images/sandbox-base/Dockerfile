@@ -13,12 +13,19 @@ ARG GITLEAKS_SHA256=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f24
 RUN DEBIAN_FRONTEND=noninteractive apt-get update && \
     apt-get install -y --no-install-recommends \
       bash \
+      build-essential \
       ca-certificates \
       curl \
       git \
+      gzip \
       jq \
+      libicu72 \
+      libssl-dev \
+      pkg-config \
       tar \
-      gzip && \
+      unzip \
+      xz-utils \
+      zlib1g && \
     apt-get clean && \
     rm -rf /var/lib/apt/lists/*
 
@@ -43,6 +50,30 @@ RUN tmpdir="$(mktemp -d)"; \
     tar -xzf "${tmpdir}/gitleaks.tar.gz" -C "${tmpdir}/gitleaks" gitleaks; \
     install -m 0755 "${tmpdir}/gitleaks/gitleaks" /usr/local/bin/gitleaks
 
+COPY hub/sandbox/mise.toml /etc/aitown/sandbox-mise.toml
+RUN chmod 0644 /etc/aitown/sandbox-mise.toml
+
+RUN cat <<'EOF' > /usr/local/bin/aitown-toolchains-sync
+#!/usr/bin/env bash
+set -euo pipefail
+mkdir -p \
+  /toolchains/cache/mise \
+  /toolchains/cache/go \
+  /toolchains/cache/go-build \
+  /toolchains/cache/cargo \
+  /toolchains/cache/nuget \
+  /toolchains/cache/gradle \
+  /toolchains/cache/uv \
+  /toolchains/cache/pnpm \
+  /toolchains/cache/npm \
+  /toolchains/cache/bun \
+  /toolchains/rustup \
+  /toolchains/shims
+mise install -y
+chown -R 1000:1000 /toolchains
+EOF
+RUN chmod 0755 /usr/local/bin/aitown-toolchains-sync
+
 RUN groupadd --gid 1000 agent && \
     useradd --uid 1000 --gid 1000 --create-home --home-dir /home/agent --shell /bin/bash agent && \
     mkdir -p /workspaces /toolchains /home/agent/.local/share/mise /home/agent/.cache/mise && \
@@ -50,8 +81,26 @@ RUN groupadd --gid 1000 agent && \
 
 ENV HOME=/home/agent \
     MISE_DATA_DIR=/toolchains \
-    MISE_CACHE_DIR=/toolchains/cache \
-    PATH="/toolchains/shims:/home/agent/.local/share/mise/shims:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    MISE_CACHE_DIR=/toolchains/cache/mise \
+    MISE_GLOBAL_CONFIG_FILE=/etc/aitown/sandbox-mise.toml \
+    MISE_TRUSTED_CONFIG_PATHS=/etc/aitown:/workspaces \
+    GOTMPDIR=/home/agent \
+    GOPATH=/toolchains/cache/go \
+    GOCACHE=/toolchains/cache/go-build \
+    CARGO_HOME=/toolchains/cache/cargo \
+    RUSTUP_HOME=/toolchains/rustup \
+    CARGO_BUILD_JOBS=2 \
+    DOTNET_EnableWriteXorExecute=0 \
+    DOTNET_CLI_TELEMETRY_OPTOUT=1 \
+    DOTNET_NOLOGO=1 \
+    NUGET_PACKAGES=/toolchains/cache/nuget \
+    JAVA_TOOL_OPTIONS=-XX:MaxRAMPercentage=65.0 \
+    GRADLE_USER_HOME=/toolchains/cache/gradle \
+    UV_CACHE_DIR=/toolchains/cache/uv \
+    PNPM_STORE_DIR=/toolchains/cache/pnpm \
+    NPM_CONFIG_CACHE=/toolchains/cache/npm \
+    BUN_INSTALL_CACHE_DIR=/toolchains/cache/bun \
+    PATH="/toolchains/shims:/toolchains/cache/cargo/bin:/home/agent/.local/share/mise/shims:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 WORKDIR /workspaces
 USER 1000:1000

@@ -79,7 +79,7 @@ Durante a convergência:
 
 ## 5. Streaming de Segredos (SOPS Somente na Workstation)
 
-Descriptografe os segredos SOPS/age localmente na workstation e transmita-os via streaming SSH para os hosts de destino sem persistir segredos descriptografados no disco em Git (incluindo `spoke-cloudflared` para publicar `*.apps` via Cloudflare Tunnel):
+Descriptografe os segredos SOPS/age localmente na workstation e transmita-os via streaming SSH para os hosts de destino sem persistir segredos descriptografados no disco em Git (incluindo `spoke-cloudflared` para publicar `app-<nome>.<dominio>` via Cloudflare Tunnel):
 
 ```bash
 make secrets-apply
@@ -98,6 +98,13 @@ make smoke
 ```
 
 Para inspecionar painéis privados (`9119`, `9120`, `8888`, `8080`, `3000`, `8000`, `3001`) sem abrir portas públicas de firewall, utilize DNS da Tailnet ou túneis SSH via `aitown tunnel`.
+
+## 7. Endurecimento Opcional da Cloudflare e Ingress Público Pós-Bootstrap
+
+Estas etapas opcionais da Cloudflare podem ser adiadas com segurança até que o primeiro produto público esteja pronto para publicação; todo o plano de controle Hub/Spoke opera de forma privada pela Tailnet do Headscale enquanto isso:
+
+1. **DNSSEC e Proteção de Borda:** Ative o DNSSEC na Cloudflare (registro `DS` no registrador do domínio), *Browser Integrity Check*, regras de WAF/Rate Limiting e Cloudflare Access opcional para ambientes de staging.
+2. **Cloudflare Tunnel (`cloudflared`):** Crie o túnel no Zero Trust apontando hostnames de 1º nível `app-<nome>.<dominio>` (cobertos pelo Universal SSL gratuito da Cloudflare) para o Envoy `public-gateway`, cifre o token no perfil SOPS `spoke-cloudflared`, envie via `aitown secrets apply --target spoke` e declare os rótulos em `public_app_subdomains` (`terraform.tfvars`).
 
 ## Documentação Relacionada
 

@@ -23,7 +23,7 @@ variable "cloudflare_zone_id" {
 }
 
 variable "public_ingress_mode" {
-  description = "Spoke public *.apps ingress mode: tunnel (Cloudflare Tunnel, zero open ports) or direct (443/tcp direct)"
+  description = "Spoke public <app>.<domain> ingress mode: tunnel (Cloudflare Tunnel, zero open ports) or direct (443/tcp direct)"
   type        = string
   default     = "tunnel"
 
@@ -34,9 +34,24 @@ variable "public_ingress_mode" {
 }
 
 variable "cloudflare_tunnel_id" {
-  description = "Cloudflare Tunnel UUID for *.apps proxied CNAME when public_ingress_mode = 'tunnel'"
+  description = "Cloudflare Tunnel UUID for 1st-level <app>.<domain> proxied CNAMEs when public_ingress_mode = 'tunnel'"
   type        = string
   default     = ""
+}
+
+variable "public_app_subdomains" {
+  description = "Explicit 1st-level public app subdomains (e.g., [\"app-demo\"]) for <app>.<domain>, compatible with Cloudflare Free Universal SSL"
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition = alltrue([
+      for s in var.public_app_subdomains :
+      can(regex("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$", s)) &&
+      !contains(["headscale", "internal", "hub", "spoke"], s)
+    ])
+    error_message = "Each public_app_subdomains entry must be a valid 1st-level DNS label and must not use reserved names (headscale, internal, hub, spoke)."
+  }
 }
 
 variable "expose_node_dns_records" {

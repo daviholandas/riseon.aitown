@@ -23,10 +23,11 @@ Para impedir que código gerado por IA ou ferramentas comprometidas dentro do `h
 
 1. **Ausência Total de `docker.sock` no Hermes**: O container `hermes` não possui montagem de `/var/run/docker.sock` (`sec-hub-hermes-no-docker-sock`).
 2. **Mediação pelo `sandbox-broker`**: Solicitações de execução do perfil `DockerGVisorEnvironment` são enviadas ao `sandbox-broker`, que valida:
-   - Imagem pertencente à allowlist pinada;
-   - Runtime OCI obrigatório **`runsc` (gVisor)** (`sec-hub-broker-runsc`);
-   - Remoção de capabilities, quotas rígidas de CPU/memória/PIDs e políticas estritas de bind mount (`sec-broker-policy`);
+   - Imagem pertencente à allowlist pinada (`aitown/sandbox-base:1.0.0`);
+   - Runtime OCI obrigatório **`runsc` (gVisor)** (`sec-hub-broker-runsc`) com `--systemd-cgroup`;
+   - Remoção de capabilities, quotas rígidas (`1.5` vCPU, teto de `2048 MiB` RAM, limite de `512` PIDs) e políticas estritas de bind mount (`sec-broker-policy`);
    - Limpeza automática por TTL ao fim da tarefa ou falha.
+3. **Toolchains Multi-Stack (`hub/sandbox/mise.toml`)**: Executando `make hub-toolchains-sync`, o serviço one-shot `sandbox-toolchains-init` popula o volume `/toolchains` com **Go, Node.js/pnpm/Bun, Python/uv, Rust, .NET SDK e Java (Temurin JDK)** junto a ajustes compatíveis com gVisor (`DOTNET_EnableWriteXorExecute=0`, `JAVA_TOOL_OPTIONS=-XX:MaxRAMPercentage=65.0`, `CARGO_BUILD_JOBS=2`, `GOTMPDIR=/home/agent` e caches em `/toolchains/cache/*`).
 
 ## Acesso Administrativo Privado
 

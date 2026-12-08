@@ -6,14 +6,14 @@ Este runbook documenta a emissão de certificados, a nomeação Headscale MagicD
 
 ## 1. Layout de Registros DNS (Cloudflare)
 
-Apenas `headscale.<dominio>` exige DNS sem proxy (`proxied=false`) para que ACME TLS-ALPN-01 (`443/tcp`) e DERP STUN (`3478/udp`) cheguem diretamente ao Hub. O tráfego público `*.apps.<dominio>` usa por padrão um `CNAME` com proxy da Cloudflare (`proxied=true`) via túnel outbound `cloudflared`, enquanto `hub.*`, `spoke.*` e painéis permanecem no Split-DNS privado do Headscale:
+Apenas `headscale.<dominio>` exige DNS sem proxy (`proxied=false`) para que ACME TLS-ALPN-01 (`443/tcp`) e DERP STUN (`3478/udp`) cheguem diretamente ao Hub. O tráfego público de produtos usa registros `CNAME` explícitos de 1º nível `app-<nome>.<dominio>` com proxy da Cloudflare (`proxied=true`, compatível com Universal SSL gratuito) via túnel outbound `cloudflared`, enquanto `hub.*`, `spoke.*` e painéis permanecem no Split-DNS privado do Headscale:
 
 | Padrão de Registro | Destino | Proxy | Finalidade |
 |---|---|---|---|
 | `headscale.<dominio>` | IPv4/IPv6 do Hub | `false` | Headscale ACME (`443/tcp`) e DERP (`3478/udp`) |
 | `*.internal.example.com` (`hub`, `spoke`, painéis) | IPs Tailnet / Internal Gateway | DNS Tailnet | Nós privados e serviços do plano de controle |
-| `*.apps.example.com` (`tunnel` padrão) | `<tunnel-id>.cfargotunnel.com` (`CNAME`) | `true` | Cloudflare WAF/DDoS -> `cloudflared` outbound -> Envoy `public-gateway` (0 portas públicas no Spoke) |
-| `*.apps.example.com` (`direct` opt-in) | IPv4/IPv6 do Spoke Public Gateway | `false` | Workloads públicos opt-in diretos (`443/tcp` apenas) |
+| `app-<nome>.example.com` (`tunnel` padrão) | `<tunnel-id>.cfargotunnel.com` (`CNAME`) | `true` | Cloudflare Universal SSL + WAF/DDoS -> `cloudflared` outbound -> Envoy `public-gateway` (0 portas públicas no Spoke) |
+| `app-<nome>.example.com` (`direct` opt-in) | IPv4/IPv6 do Spoke Public Gateway | `false` | Workloads públicos opt-in diretos (`443/tcp` apenas) |
 
 ## 2. Arquitetura TLS do Hub
 
@@ -30,7 +30,7 @@ O cluster Spoke separa o tráfego na camada do Envoy Gateway (`spoke/clusters/ma
    - Aceita objetos `HTTPRoute` de namespaces contendo `aitown.io/internal-ingress: "allowed"`.
    - Hospeda `forgejo-internal`, `woodpecker-internal`, `argocd-internal` e `grafana-internal`.
 
-2. **`public-gateway` (`*.apps.example.com`)**
+2. **`public-gateway` (`*.example.com` para rotas de 1º nível `app-<nome>.example.com`)**
    - No modo padrão `tunnel` (`spoke_public_ingress_mode: "tunnel"`), alcançável estritamente pelo túnel outbound `cloudflared` (`spoke/clusters/main/platform/cloudflare-tunnel/deployment.yaml`) com **zero portas HTTP/HTTPS abertas** no firewall do Spoke (`443/tcp` abre somente no modo opt-in `direct`).
    - **Fechado por padrão por política de namespace**: rejeita rotas a menos que o namespace do workload defina explicitamente o rótulo `aitown.io/public-ingress: "allowed"` e forneça uma NetworkPolicy dedicada liberando tráfego a partir do Envoy Gateway.
    - Protegido por políticas do Envoy Gateway em `spoke/policies/gateway-policy.yaml`:
@@ -48,7 +48,7 @@ O cluster Spoke separa o tráfego na camada do Envoy Gateway (`spoke/clusters/ma
 3. Reenvie os segredos para Hub e Spoke via `make secrets-apply`.
 4. Verifique a saúde da renovação de certificados com `./bin/aitown smoke` e `./bin/aitown security audit --static`.
 
-## 5. Checklist Antes de Expor Qualquer Produto em `*.apps.example.com`
+## 5. Checklist Antes de Expor Qualquer Produto em `app-<nome>.example.com`
 
 - Confirme que o Pod Security Admission do namespace está em `restricted` (padrão para `products`).
 - Confirme que existe uma `NetworkPolicy` `default-deny` no namespace do produto acompanhada de regra explícita liberando tráfego estritamente do seletor de pod do Envoy Gateway para a porta da app.

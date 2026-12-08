@@ -33,6 +33,7 @@ ansible/group_vars/all/vault.yml
 
 # Logs & temporary files
 *.log
+*.local.md
 logs/
 tmp/
 rendered-charts/

@@ -6,10 +6,10 @@
 
 - **Go 1.27+**, **Terraform 1.16+**, **Ansible Core 2.21+**, **SOPS**, **age**, **OpenSSH (`ssh`, `ssh-keyscan`)** (managed via `.mise.toml`).
 - **Docker** (for local Compose checks) and **`uv`** / Python 3.14 (for absorbed Software Factory tests).
-- Two Ubuntu 24.04 LTS VPS instances:
+- Two clean Ubuntu 26.04 LTS VPS instances:
   - **Hub:** `2 vCPU / 8 GB RAM / 100 GB disk`
   - **Spoke:** `4 vCPU / 16 GB RAM / 200 GB disk`
-- A Cloudflare DNS zone (`proxied = false` / DNS-only) and an `age` keypair generated strictly on your workstation:
+- A Cloudflare DNS zone (`headscale.<domain>` unproxied `proxied = false`; optional 1st-level `app-<name>.<domain>` proxied tunnel CNAMEs for Cloudflare Free Universal SSL) and an `age` keypair generated strictly on your workstation:
 
 ```bash
 mkdir -p ~/.config/sops/age && chmod 700 ~/.config/sops/age
@@ -50,8 +50,10 @@ chmod 600 ~/.config/sops/age/keys.txt
    ./bin/aitown provision --dry-run
    ./bin/aitown provision --target all --approve-plan <16-char-sha256-hash>
    ```
-6. **Stream encrypted secrets (including `spoke-cloudflared`) without putting `age` keys on the servers:**
+6. **Populate Hub toolchains & stream encrypted secrets (without putting `age` keys on the servers):**
    ```bash
+   # On Hub (or via SSH): populate /toolchains volume from hub/sandbox/mise.toml
+   make hub-toolchains-sync
    cp .sops.yaml.example .sops.yaml   # add your age public key
    ./bin/aitown secrets apply --target all
    ```

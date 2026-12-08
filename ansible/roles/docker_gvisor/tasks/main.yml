@@ -9,6 +9,17 @@
       - iptables
     state: present
 
+- name: Ensure APT keyrings directories exist
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - /etc/apt/keyrings
+    - /usr/share/keyrings
+
 - name: Download Docker official GPG key
   ansible.builtin.get_url:
     url: https://download.docker.com/linux/ubuntu/gpg
@@ -18,24 +29,44 @@
     mode: "0644"
 
 - name: Configure Docker official APT repository
-  ansible.builtin.apt_repository:
-    repo: "deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu {{ ansible_distribution_release }} stable"
+  ansible.builtin.deb822_repository:
+    name: docker
+    types:
+      - deb
+    uris:
+      - https://download.docker.com/linux/ubuntu
+    suites:
+      - "{{ ansible_distribution_release }}"
+    components:
+      - stable
+    architectures:
+      - amd64
+    signed_by: /etc/apt/keyrings/docker.asc
     state: present
-    filename: docker
 
 - name: Download gVisor official GPG key
   ansible.builtin.get_url:
     url: https://gvisor.dev/archive.key
-    dest: /usr/share/keyrings/gvisor-archive-keyring.gpg
+    dest: /etc/apt/keyrings/gvisor.asc
     owner: root
     group: root
     mode: "0644"
 
 - name: Configure gVisor official APT repository
-  ansible.builtin.apt_repository:
-    repo: "deb [arch=amd64 signed-by=/usr/share/keyrings/gvisor-archive-keyring.gpg] https://storage.googleapis.com/gvisor/releases release main"
+  ansible.builtin.deb822_repository:
+    name: gvisor
+    types:
+      - deb
+    uris:
+      - https://storage.googleapis.com/gvisor/releases
+    suites:
+      - release
+    components:
+      - main
+    architectures:
+      - amd64
+    signed_by: /etc/apt/keyrings/gvisor.asc
     state: present
-    filename: gvisor
 
 - name: Install Docker Engine, Compose plugin, and gVisor runsc
   ansible.builtin.apt:

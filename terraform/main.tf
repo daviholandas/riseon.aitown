@@ -27,5 +27,6 @@ module "cloudflare_dns" {
   spoke_ipv6              = local.effective_spoke_ipv6
   public_ingress_mode     = var.public_ingress_mode
   cloudflare_tunnel_id    = var.cloudflare_tunnel_id
+  public_app_subdomains   = var.public_app_subdomains
   expose_node_dns_records = var.expose_node_dns_records
 }

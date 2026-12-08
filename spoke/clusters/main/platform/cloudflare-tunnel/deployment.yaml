@@ -1,5 +1,5 @@
 ---
-# Zero-port Cloudflare Tunnel ingress for opt-in public products (`*.apps.<domain>`).
+# Zero-port Cloudflare Tunnel ingress for opt-in public products (<app>.<domain>, e.g. app-<name>.<domain>).
 # Outbound-only connection to Cloudflare Edge -> routes strictly to Envoy `public-gateway` HTTPS service.
 # NEVER route Cloudflare Tunnel traffic to `internal-gateway` or admin services.
 apiVersion: apps/v1

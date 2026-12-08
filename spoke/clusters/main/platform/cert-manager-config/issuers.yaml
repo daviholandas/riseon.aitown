@@ -48,7 +48,7 @@ spec:
   dnsNames:
     - "*.internal.example.com"
 ---
-# Wildcard TLS certificate for opt-in public products (`*.apps.example.com`).
+# Wildcard TLS certificate for opt-in public products (<app>.example.com / Free Universal SSL 1st-level).
 apiVersion: cert-manager.io/v1
 kind: Certificate
 metadata:
@@ -60,4 +60,4 @@ spec:
     name: letsencrypt-prod
     kind: ClusterIssuer
   dnsNames:
-    - "*.apps.example.com"
+    - "*.example.com"

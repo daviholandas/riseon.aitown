@@ -19,7 +19,7 @@ A CLI `aitown` (`cmd/aitown/main.go`) substitui scripts dispersos e uma TUI anti
 | `aitown init` | Inicializa o workspace local e o arquivo de configuração Hub/Spoke |
 | `aitown preflight` | Valida ferramentas locais, tokens, configuração SSH e pré-requisitos antes do provisionamento |
 | `aitown host-key trust --host <host> --fingerprint SHA256:<fp>` | Fixa explicitamente a chave pública SSH verificada fora de banda (proíbe TOFU) |
-| `aitown host init` | Prepara o host VPS recém-criado (usuário administrativo não-root, SSH endurecido, chaves) |
+| `aitown host init` | Prepara o host VPS Ubuntu 26.04 LTS recém-criado (usuário administrativo não-root, SSH endurecido, chaves) |
 | `aitown provision` | Orquestra a convergência declarativa externa de Hub e Spoke |
 | `aitown setup` | Executa ou planeja (`--dry-run`, `--approve-plan`) a convergência local no nó alvo |
 | `aitown secrets import-file <perfil> --source <arquivo>` | Criptografa um segredo externo em `.sops.yaml` usando `$SOPS_AGE_RECIPIENTS` |

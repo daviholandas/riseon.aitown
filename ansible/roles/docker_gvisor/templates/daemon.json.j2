@@ -1,6 +1,7 @@
 {
   "live-restore": true,
   "no-new-privileges": true,
+  "exec-opts": ["native.cgroupdriver=systemd"],
   "log-driver": "json-file",
   "log-opts": {
     "max-size": "20m",
@@ -14,7 +15,8 @@
   ],
   "runtimes": {
     "runsc": {
-      "path": "/usr/bin/runsc"
+      "path": "/usr/bin/runsc",
+      "runtimeArgs": ["--systemd-cgroup"]
     }
   }
 }

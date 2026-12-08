@@ -10,7 +10,7 @@ locals {
       spoke = { name = "spoke.${var.domain}", value = var.spoke_ipv4 }
     } : {},
     var.public_ingress_mode == "direct" && var.spoke_ipv4 != "" ? {
-      apps = { name = "*.apps.${var.domain}", value = var.spoke_ipv4 }
+      for s in var.public_app_subdomains : "app_${s}" => { name = "${s}.${var.domain}", value = var.spoke_ipv4 }
     } : {}
   )
 
@@ -25,7 +25,7 @@ locals {
       spoke = { name = "spoke.${var.domain}", value = var.spoke_ipv6 }
     } : {},
     var.public_ingress_mode == "direct" && var.spoke_ipv6 != "" ? {
-      apps = { name = "*.apps.${var.domain}", value = var.spoke_ipv6 }
+      for s in var.public_app_subdomains : "app_${s}" => { name = "${s}.${var.domain}", value = var.spoke_ipv6 }
     } : {}
   )
 }
@@ -54,12 +54,13 @@ resource "cloudflare_dns_record" "aaaa" {
   proxied = false
 }
 
-# Zero-port Spoke public apps ingress: Cloudflare-proxied CNAME into Cloudflare Tunnel (WAF/DDoS protected, no public Spoke IP/ports).
+# Zero-port Spoke public apps ingress: explicit 1st-level proxied CNAMEs (<app>.<domain>, e.g. app-demo.<domain>)
+# into Cloudflare Tunnel (compatible with Cloudflare Free Universal SSL, WAF/DDoS protected, zero public Spoke ports).
 resource "cloudflare_dns_record" "apps_tunnel_cname" {
-  count = var.public_ingress_mode == "tunnel" && var.cloudflare_tunnel_id != "" ? 1 : 0
+  for_each = var.public_ingress_mode == "tunnel" && var.cloudflare_tunnel_id != "" ? toset(var.public_app_subdomains) : toset([])
 
   zone_id = var.zone_id
-  name    = "*.apps.${var.domain}"
+  name    = "${each.value}.${var.domain}"
   type    = "CNAME"
   content = "${var.cloudflare_tunnel_id}.cfargotunnel.com"
   ttl     = 1

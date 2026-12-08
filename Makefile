@@ -1,4 +1,4 @@
-.PHONY: preflight validate cli-build cli-test cli-install broker-build factory-test test security-static lockdown-ssh bootstrap-vps-tools setup-hub-plan setup-hub setup-spoke-plan setup-spoke secrets-apply smoke provision host-key-trust
+.PHONY: preflight validate cli-build cli-test cli-install broker-build factory-test test security-static lockdown-ssh bootstrap-vps-tools setup-hub-plan setup-hub setup-spoke-plan setup-spoke secrets-apply smoke provision host-key-trust hub-toolchains-sync
 
 SHELL := /bin/bash
 
@@ -64,3 +64,6 @@ host-key-trust: cli-build
 	@test -n "$(HOST)" || { echo "ERROR: HOST=<ip-or-dns> is required" >&2; exit 1; }
 	@test -n "$(FINGERPRINT)" || { echo "ERROR: FINGERPRINT=SHA256:... is required" >&2; exit 1; }
 	@./bin/aitown host-key trust --host "$(HOST)" --fingerprint "$(FINGERPRINT)"
+
+hub-toolchains-sync:
+	@docker compose -f hub/compose.yaml --profile init run --rm sandbox-toolchains-init

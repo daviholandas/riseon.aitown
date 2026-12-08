@@ -52,7 +52,7 @@ table inet aitown_filter {
         # Spoke direct public ingress mode (opt-in): Envoy public-gateway (:443 HTTPS ONLY, port 80 permanently closed)
         tcp dport 443 accept
 {% else %}
-        # Spoke tunnel mode (default): ZERO public HTTP/HTTPS ports exposed; *.apps enters via outbound cloudflared -> Envoy public-gateway
+        # Spoke tunnel mode (default): ZERO public HTTP/HTTPS ports exposed; <app>.<domain> enters via outbound cloudflared -> Envoy public-gateway
 {% endif %}
     }
 

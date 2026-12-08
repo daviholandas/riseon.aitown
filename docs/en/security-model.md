@@ -9,7 +9,7 @@ Security is enforced structurally across five GitSecOps defensive rings and audi
 - Both VPS nodes apply `ansible/roles/nftables/templates/nftables.conf.j2` with **fail-closed `policy drop`** on both `input` and `forward` hooks.
 - **Hub public ports:** `22/tcp` during initial bootstrap (closed post-bootstrap via `aitown security lockdown-ssh` after verifying `100.x` `tailscale0` IP), `443/tcp` (Headscale TLS-ALPN-01), and `3478/udp` (Headscale DERP). Admin HTTP/HTTPS ports are accepted **only** on `tailscale0`.
 - **Spoke public ports (Zero-Port Default):** `spoke_public_ingress_mode: "tunnel"` keeps **zero public HTTP/HTTPS ports open** on the Spoke (`cloudflared` dials outbound to Cloudflare Edge and routes strictly to Envoy `public-gateway`). Port `22/tcp` is closed post-bootstrap via `lockdown-ssh`; port `80` stays permanently closed; K3s API (`6443`), kubelet, etcd, and node ports are dropped on non-Tailnet interfaces. Opt-in `spoke_public_ingress_mode: "direct"` opens only `443/tcp`.
-- **Minimal public DNS:** By default Terraform publishes only `headscale.<domain>` unproxied (`A`/`AAAA`) plus an optional Cloudflare-proxied Tunnel CNAME (`*.apps.<domain>`), keeping `hub.*` and `spoke.*` private inside Headscale Split-DNS (`expose_node_dns_records = false`).
+- **Minimal public DNS:** By default Terraform publishes only `headscale.<domain>` unproxied (`A`/`AAAA`) plus optional Cloudflare-proxied Tunnel CNAMEs (`app-<name>.<domain>` listed in `public_app_subdomains` for Free Universal SSL compatibility), keeping `hub.*` and `spoke.*` private inside Headscale Split-DNS (`expose_node_dns_records = false`).
 - **Hub Docker Guard:** `ansible/roles/docker_gvisor` configures `DOCKER-USER` iptables chains to block unexpected public Docker container bindings.
 
 ## 2. Container & Kernel Isolation (Zero `docker.sock` in Agents)
@@ -18,7 +18,7 @@ Security is enforced structurally across five GitSecOps defensive rings and audi
 - `internal/sandboxbroker/policy.go` enforces:
   - Runtime: gVisor **`runsc`** (`DefaultPolicy.Runtime == "runsc"`).
   - Allowlisted base images only.
-  - Strict CPU (`1.5` vCPU), RAM (`1.5 GiB`), PID limit (`256`), and TTL (`3600s`) ceilings.
+  - Strict CPU (`1.5` vCPU), RAM (`2048 MiB` cap), PID limit (`512`), and TTL (`3600s`) ceilings.
   - Rejected `docker.sock` binds or host path escapes.
 - Sensitive/infrastructure coding tasks route automatically (`factory/config/execution.yaml` -> `risk`) to ephemeral Spoke Pods in namespace `sandbox` under `pod-security.kubernetes.io/enforce: restricted`.
 

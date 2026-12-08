@@ -77,6 +77,9 @@ func TestPolicyEnforcesGVisorAndIsolation(t *testing.T) {
 	if spec.Network != "aitown-sandbox-net" {
 		t.Fatalf("unexpected network: %q", spec.Network)
 	}
+	if spec.PidsLimit != 512 {
+		t.Fatalf("expected PidsLimit 512, got %d", spec.PidsLimit)
+	}
 }
 
 func TestPolicyRejectsUnsafeInputs(t *testing.T) {

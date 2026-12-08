@@ -132,9 +132,9 @@ services:
       BROKER_WORKSPACES_VOLUME: aitown-hub_hermes-workspaces
       BROKER_TOOLCHAINS_VOLUME: aitown-hub_sandbox-toolchains
       BROKER_MAX_CONCURRENT: "2"
-      BROKER_MAX_MEMORY_MB: "1536"
+      BROKER_MAX_MEMORY_MB: "2048"
       BROKER_MAX_CPUS: "1.5"
-      BROKER_MAX_PIDS: "256"
+      BROKER_MAX_PIDS: "512"
       BROKER_MAX_TTL_SECONDS: "3600"
     # Only sandbox-broker holds Docker socket access for spawning gVisor sandboxes.
     # Hermes communicates strictly over the restricted Unix socket.
@@ -149,6 +149,26 @@ services:
       - sandbox-net
     mem_limit: 128m
     cpus: 0.25
+
+  sandbox-toolchains-init:
+    profiles:
+      - init
+    build:
+      context: ..
+      dockerfile: hub/images/sandbox-base/Dockerfile
+    image: aitown/sandbox-base:1.0.0
+    container_name: aitown-sandbox-toolchains-init
+    command: ["/usr/local/bin/aitown-toolchains-sync"]
+    volumes:
+      - sandbox-toolchains:/toolchains
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - edge-net
+    mem_limit: 2048m
+    cpus: 1.50
 
   hermes:
     build:

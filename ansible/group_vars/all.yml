@@ -21,7 +21,7 @@ hub_stack_dir: "/opt/aitown/hub"
 ssh_public_enabled: true
 
 # Spoke public ingress mode:
-# - "tunnel" (default): ZERO public HTTP/HTTPS ports on Spoke; *.apps routes via outbound cloudflared -> Envoy public-gateway
+# - "tunnel" (default): ZERO public HTTP/HTTPS ports on Spoke; <app>.<domain> routes via outbound cloudflared -> Envoy public-gateway
 # - "direct": opens public 443/tcp on Spoke directly to Envoy public-gateway (port 80 remains closed)
 spoke_public_ingress_mode: "tunnel"
 

@@ -12,7 +12,7 @@ Every command accepts global flags `--config <path>`, `--repo <dir>`, and `--jso
 | `aitown capabilities --json` | Print JSON catalog of commands and embedded skills. |
 | `aitown preflight` | Validate required tools (`ssh`, `git`, `sops`, `age`), SSH key mode `0600`, and config schema. |
 | `aitown host-key trust --host <h> --fingerprint SHA256:...` | Verify remote SSH key out-of-band and append to `known_hosts` (`0600`). |
-| `aitown host init --target hub\|spoke` | Bootstrap non-root `ops` sudo user and hardened SSH directory on clean Ubuntu 24.04 VPS. |
+| `aitown host init --target hub\|spoke` | Bootstrap non-root `ops` sudo user and hardened SSH directory on clean Ubuntu 26.04 LTS VPS. |
 | `aitown setup --role hub\|spoke [--dry-run] [--approve-plan <hash>]` | Converge local VPS node cleanly via SHA-256 plan verification (used by Hub/Spoke root setup). |
 | `aitown provision --target hub\|spoke\|all [--dry-run] [--approve-plan <hash>]` | Orchestrate Hub and Spoke convergence from workstation over SSH. |
 

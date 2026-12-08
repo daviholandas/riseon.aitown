@@ -39,9 +39,9 @@ func DefaultPolicy() Policy {
 		WorkspacesVolume: "aitown-hub_hermes-workspaces",
 		ToolchainsVolume: "aitown-hub_sandbox-toolchains",
 		MaxConcurrent:    2,
-		MaxMemoryBytes:   1536 * 1024 * 1024, // 1.5 GiB
+		MaxMemoryBytes:   2048 * 1024 * 1024, // 2 GiB
 		MaxNanoCPUs:      1_500_000_000,      // 1.5 vCPU
-		MaxPids:          256,
+		MaxPids:          512,
 		MaxTTLSeconds:    3600,
 	}
 }

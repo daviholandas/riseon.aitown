@@ -8,7 +8,7 @@ A arquitetura de segurança do **AI Town** foi desenhada em **cinco anéis GitSe
 
 - **Firewall `nftables` Fail-Closed + `DOCKER-USER`**: Política padrão `drop`. No Hub, `22/tcp` fica aberta apenas durante o bootstrap inicial (fechada pós-bootstrap por `aitown security lockdown-ssh` após validar o IP `100.x` em `tailscale0`), permanecendo abertas publicamente somente `443/tcp` (Headscale TLS-ALPN-01) e `3478/udp` (DERP STUN). A cadeia `DOCKER-USER` impede que mapeamentos de porta do Docker contornem as regras do host.
 - **Spoke com Zero Portas HTTP Públicas por Padrão**: Com `spoke_public_ingress_mode: "tunnel"`, **nenhuma porta HTTP/HTTPS pública** (`80` ou `443`) permanece aberta no Spoke (`cloudflared` inicia túnel outbound até a Cloudflare Edge e entrega somente ao Envoy `public-gateway`); `22/tcp` fecha após `lockdown-ssh` e API K3s (`6443`), etcd, kubelet e NodePorts sofrem `drop` fora da `tailscale0`.
-- **DNS Público Mínimo**: Por padrão o Terraform publica sem proxy apenas `headscale.<dominio>` (`A`/`AAAA`) e um `CNAME` proxied de Tunnel para `*.apps.<dominio>`, mantendo `hub.*` e `spoke.*` privados no Split-DNS do Headscale (`expose_node_dns_records = false`).
+- **DNS Público Mínimo**: Por padrão o Terraform publica sem proxy apenas `headscale.<dominio>` (`A`/`AAAA`) e CNAMEs proxied opcionais de Tunnel para subdomínios de 1º nível (`app-<nome>.<dominio>` listados em `public_app_subdomains`, compatíveis com Universal SSL gratuito), mantendo `hub.*` e `spoke.*` privados no Split-DNS do Headscale (`expose_node_dns_records = false`).
 - **Autenticação SSH Estrita (`StrictHostKeyChecking=yes`)**: A CLI (`internal/sshx`) recusa Trust On First Use (TOFU). Todo operador deve verificar a impressão digital da host key fora de banda junto ao provedor VPS e fixá-la explicitamente via `aitown host-key trust --host <host> --fingerprint SHA256:...`.
 
 ## Anel 2: Isolamento de Containers & Sandbox no Hub
@@ -25,7 +25,7 @@ A arquitetura de segurança do **AI Town** foi desenhada em **cinco anéis GitSe
 - **NetworkPolicies Default-Deny**: Todo namespace gerenciado no Spoke inicia bloqueando todo tráfego de entrada e saída (`default-deny`), liberando apenas fluxos explícitos baseados em rótulos concretos.
 - **Separação de Ingress no Envoy Gateway**:
   - `internal-gateway` (`*.internal.example.com`): Acessível somente via Tailnet (`aitown.io/internal-ingress: "allowed"`).
-  - `public-gateway` (`*.apps.example.com`): Somente `443/tcp`, exigindo explicitamente o rótulo `aitown.io/public-ingress: "allowed"` no namespace além de políticas em `spoke/policies/gateway-policy.yaml` (TLS mínimo `1.3`, limite de `120 req/min`, cabeçalhos `HSTS`, `X-Content-Type-Options: nosniff` e `X-Frame-Options: DENY`).
+  - `public-gateway` (`*.example.com` para subdomínios de 1º nível `app-<nome>.example.com`): Somente `443/tcp`, exigindo explicitamente o rótulo `aitown.io/public-ingress: "allowed"` no namespace além de políticas em `spoke/policies/gateway-policy.yaml` (TLS mínimo `1.3`, limite de `120 req/min`, cabeçalhos `HSTS`, `X-Content-Type-Options: nosniff` e `X-Frame-Options: DENY`).
 - **Woodpecker CI sem DinD**: Builds no K3s usam Buildah rootless em pods `restricted`.
 - **RBAC `hermes-observer`**: Acesso do Hub ao cluster K3s restrito a leitura não destrutiva.
 

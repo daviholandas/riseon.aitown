@@ -8,10 +8,10 @@ Este guia conduz a preparação da estação de trabalho (workstation), validaç
 
 - `mise` (para gerenciar as toolchains pinadas em `.mise.toml`, incluindo Go `1.27.1+`, Terraform e `ansible-core`)
 - `docker` (para inspeção/validação local de Compose), `sops`, `age` e `uv` (para os testes Python em `factory/`)
-- Duas VPS Linux limpas:
+- Duas VPS **Ubuntu 26.04 LTS** limpas:
   - **Hub**: `2 vCPU / 8 GB RAM / 100 GB`
   - **Spoke**: `4 vCPU / 16 GB RAM / 200 GB`
-- Zona DNS na Cloudflare (por padrão publica apenas `headscale.<dominio>` com `proxied=false` e `*.apps` como CNAME `proxied=true` de Cloudflare Tunnel) e par de chaves `age` gerado estritamente na workstation:
+- Zona DNS na Cloudflare (por padrão publica apenas `headscale.<dominio>` com `proxied=false`; apps públicos opcionais usam subdomínios de 1º nível `app-<nome>.<dominio>` como CNAME `proxied=true` de Cloudflare Tunnel compatíveis com Universal SSL gratuito) e par de chaves `age` gerado estritamente na workstation:
 
 ## 2. Compilar a CLI e Validar Localmente
 
@@ -73,9 +73,10 @@ make setup-spoke-plan
 make provision
 ```
 
-3. Descriptografe e envie os segredos SOPS via streaming SSH seguro (incluindo `spoke-cloudflared` para o túnel sem portas abertas):
+3. Popule o volume `/toolchains` das sandboxes no Hub (`hub/sandbox/mise.toml`) e envie os segredos SOPS via streaming SSH seguro (incluindo `spoke-cloudflared` quando publicar apps no túnel):
 
 ```bash
+make hub-toolchains-sync
 make secrets-apply
 ```
 

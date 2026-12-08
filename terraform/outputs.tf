@@ -23,7 +23,8 @@ output "spoke_endpoints" {
     ipv4                = local.effective_spoke_ipv4
     ipv6                = local.effective_spoke_ipv6
     private_fqdn        = "spoke.internal.${var.domain}"
-    apps_glob           = "*.apps.${var.domain}"
+    public_app_pattern  = "app-<name>.${var.domain}"
+    public_apps         = [for s in var.public_app_subdomains : "${s}.${var.domain}"]
     public_ingress_mode = var.public_ingress_mode
   }
 }

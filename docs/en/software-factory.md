@@ -11,6 +11,7 @@ Historically maintained in a separate repository, the **AI Town GitSecOps Softwa
   - `architect-lead` (orchestration, planning, gate creation, Telegram/Desktop Control Tower; read-only on repos)
   - `engineer` (implementation, unit tests, lint, PR author; isolated sandbox)
   - `reviewer` (cold-diff + security audit on same Kanban card; strictly read-only)
+- **Pinned Hermes Plugins (`factory/config/plugins.yaml`) & Native Memory:** Seven pinned plugins (`aitown-governance`, `aitown-sandbox`, `advanced-delegation`, `hermes-security`, `security-guidance`, `quota`, `tokeneconomizer`) paired with native `hindsight` episodic memory (read-write on `architect-lead`, read-only on workers).
 - `factory/plugin/`: Backend governance engine (`boards.py`, `decisions.py`, `gates_and_blockers.py`, `meso_loop.py`, `metrics.py`, `policy/engine.py`, `project_contract.py`, `dashboard/plugin_api.py`, `desktop/plugin.js`, `tools.py`).
 - `factory/plugin/forge/`: Pluggable Forge & CI adapter supporting **`ForgejoClient` + Woodpecker CI** (default) and optional **`GitHubClient`** (`AITOWN_FORGE_PROVIDER=forgejo|github`).
 - `factory/sandbox/`: `RiskRoutedSandboxProvider` (`aitown-sandbox`) switching transparently between Hub gVisor containers (`aitown-docker-gvisor`) and Spoke K3s Pods (`aitown-k8s-sandbox`).

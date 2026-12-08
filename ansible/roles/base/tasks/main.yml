@@ -1,5 +1,5 @@
 ---
-# Base OS hardening common to both Hub and Spoke Ubuntu hosts.
+# Base OS hardening common to both Hub and Spoke Ubuntu 26.04 LTS hosts.
 - name: Update apt cache
   ansible.builtin.apt:
     update_cache: true
@@ -156,6 +156,7 @@
   loop:
     - /etc/ssh/sshd_config.d/01-aitown.conf
     - /etc/ssh/sshd_config.d/50-cloud-init.conf
+    - /etc/ssh/sshd_config.d/60-cloudimg-settings.conf
 
 - name: Harden SSH daemon (key-only, no root login, restricted AllowUsers)
   ansible.builtin.copy:

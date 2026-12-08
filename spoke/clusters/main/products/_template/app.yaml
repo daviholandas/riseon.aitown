@@ -108,7 +108,7 @@ spec:
     - name: public-gateway
       namespace: gateway-system
   hostnames:
-    - "demo.apps.example.com"
+    - "app-demo.example.com"
   rules:
     - backendRefs:
         - name: demo-app

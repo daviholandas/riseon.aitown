@@ -31,15 +31,21 @@ variable "spoke_ipv6" {
 }
 
 variable "public_ingress_mode" {
-  description = "Spoke *.apps ingress mode: tunnel (Cloudflare Tunnel CNAME) or direct (A/AAAA)"
+  description = "Spoke 1st-level <app>.<domain> ingress mode: tunnel (Cloudflare Tunnel CNAME) or direct (A/AAAA)"
   type        = string
   default     = "tunnel"
 }
 
 variable "cloudflare_tunnel_id" {
-  description = "Cloudflare Tunnel UUID for *.apps CNAME in tunnel mode"
+  description = "Cloudflare Tunnel UUID for 1st-level <app>.<domain> CNAMEs in tunnel mode"
   type        = string
   default     = ""
+}
+
+variable "public_app_subdomains" {
+  description = "Explicit list of 1st-level public app subdomain labels (e.g. [\"app-demo\"])"
+  type        = list(string)
+  default     = []
 }
 
 variable "expose_node_dns_records" {

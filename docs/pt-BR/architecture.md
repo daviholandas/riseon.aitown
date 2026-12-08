@@ -32,7 +32,7 @@ flowchart LR
     CFD -->|Cluster-local :443| ENV
   end
   HUB -->|Tailnet + APIs / RBAC somente leitura| SPOKE
-  CF_EDGE["Cloudflare Edge (CNAME *.apps proxied + WAF/DDoS)"] <-->|Outbound 7844/443| CFD
+  CF_EDGE["Cloudflare Edge (CNAME app-&lt;nome&gt; proxied + WAF/DDoS)"] <-->|Outbound 7844/443| CFD
 ```
 
 ## Responsabilidades dos Nós
@@ -54,7 +54,7 @@ O Spoke executa um cluster **K3s** single-node endurecido, reconciliado pelo **A
 
 - **Forgejo (`forge`)**: Forja Git on-premise e Registry OCI privado integrado.
 - **Woodpecker CI (`ci`)**: Executor nativo em Kubernetes com **Buildah rootless** em pods `restricted` (zero DinD), impondo portões **GitSecOps** (`gitleaks`, `trivy` FS/imagem/SBOM CycloneDX e promoção imutável `--digestfile`).
-- **Envoy Gateway + `cloudflared` (`internal-gateway` vs `public-gateway`)**: Isolamento estrito entre painéis internos privados e rotas públicas opt-in. Por padrão (`spoke_public_ingress_mode: "tunnel"`), o `cloudflared` conecta-se outbound à Cloudflare Edge levando tráfego até o `public-gateway` sem expor nenhuma porta HTTP/HTTPS pública no firewall do Spoke.
+- **Envoy Gateway + `cloudflared` (`internal-gateway` vs `public-gateway`)**: Isolamento estrito entre painéis internos privados e rotas públicas opt-in de 1º nível (`app-<nome>.<dominio>`, compatível com o Universal SSL gratuito da Cloudflare). Por padrão (`spoke_public_ingress_mode: "tunnel"`), o `cloudflared` conecta-se outbound à Cloudflare Edge levando tráfego até o `public-gateway` sem expor nenhuma porta HTTP/HTTPS pública no firewall do Spoke.
 - **SSH apenas na Tailnet pós-bootstrap**: `./bin/aitown security lockdown-ssh` fecha a porta pública `22/tcp` após validar conectividade `100.x` em `tailscale0`.
 - **cert-manager**: Emissão automatizada de certificados TLS via Cloudflare DNS-01, mantendo a porta `80/tcp` fechada.
 - **VictoriaMetrics + Grafana (`monitoring`) & Renovate (`renovate`)**: Métricas, painéis internos e atualização contínua de dependências.

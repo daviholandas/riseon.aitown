@@ -12,12 +12,12 @@ Por padrão (`public_ingress_mode = "tunnel"`, `expose_node_dns_records = false`
 |---|---|---|---|
 | `headscale.<dominio>` | IP Público do Hub (`A`/`AAAA`, `proxied = false`) | Público `:443/tcp` & `:3478/udp` | Coordenação WireGuard Headscale ACME TLS-ALPN-01 + DERP |
 | `*.internal.<dominio>` (`hub`, `spoke`, `hermes`, `komodo`, `hindsight`, `forge`, `registry`, `ci`, `argocd`, `grafana`) | IPs Tailnet (`100.64.x.x`) via Split-DNS Headscale | **Somente Tailnet** | Nós e serviços administrativos internos |
-| `*.apps.<dominio>` (modo `tunnel` padrão) | `CNAME` `<tunnel-id>.cfargotunnel.com` (`proxied = true`) | Edge WAF/DDoS Cloudflare -> `cloudflared` outbound (**0 portas abertas no Spoke**) | Somente aplicações publicadas opt-in via Envoy `public-gateway` |
-| `*.apps.<dominio>` (modo `direct` opt-in) | IP Público do Spoke (`A`/`AAAA`, `proxied = false`) | HTTPS público direto `:443/tcp` (porta `80` fechada) | Exposição direta opt-in no Envoy `public-gateway` |
+| `app-<nome>.<dominio>` (modo `tunnel` padrão) | `CNAME` `<tunnel-id>.cfargotunnel.com` (`proxied = true`) | Edge WAF/DDoS Cloudflare -> `cloudflared` outbound (**0 portas abertas no Spoke**) | Universal SSL gratuito (1º nível) + Envoy `public-gateway` (`cert-manager` DNS-01) |
+| `app-<nome>.<dominio>` (modo `direct` opt-in) | IP Público do Spoke (`A`/`AAAA`, `proxied = false`) | HTTPS público direto `:443/tcp` (porta `80` fechada) | Exposição direta opt-in no Envoy `public-gateway` |
 
 Para ativar o túnel outbound `cloudflared` no modo padrão `tunnel`:
-1. Crie um Cloudflare Tunnel em Zero Trust apontando `*.apps.<dominio>` -> `https://envoy-gateway-system-public-gateway.gateway-system.svc.cluster.local:443` (nunca para `internal-gateway`).
-2. Importe o token via perfil SOPS `spoke-cloudflared` (`secrets/examples/cloudflared-tunnel.example.yaml`) e defina `cloudflare_tunnel_id` em `terraform.tfvars`.
+1. Crie um Cloudflare Tunnel em Zero Trust apontando cada `app-<nome>.<dominio>` -> `https://envoy-gateway-system-public-gateway.gateway-system.svc.cluster.local:443` (nunca para `internal-gateway`).
+2. Importe o token via perfil SOPS `spoke-cloudflared` (`secrets/examples/cloudflared-tunnel.example.yaml`), defina `cloudflare_tunnel_id` e adicione os rótulos em `public_app_subdomains` no `terraform.tfvars` (se não gerenciar o CNAME direto pelo painel Zero Trust).
 3. O manifesto `spoke/clusters/main/platform/cloudflare-tunnel/deployment.yaml` executa o `cloudflared` rootless em `gateway-system`, confinado pela `NetworkPolicy` `constrain-cloudflared`.
 
 ## 2. Dois Gateways Distintos (Envoy Gateway)
@@ -29,7 +29,7 @@ Em `spoke/clusters/main/platform/envoy-routes/internal-routes.yaml`:
    - Aceita `HTTPRoute` apenas de namespaces com o rótulo `aitown.io/internal-ingress: "allowed"`.
    - Publica privadamente `forgejo-internal`, `woodpecker-internal`, `argocd-internal` e `grafana-internal`.
 
-2. **`public-gateway` (`*.apps.example.com`)**:
+2. **`public-gateway` (`*.example.com` para subdomínios de 1º nível `app-<nome>.example.com`)**:
    - Escuta apenas na porta **`443/tcp`** (a porta `80/tcp` fica bloqueada no firewall `nftables`).
    - Rejeita rotas de qualquer namespace que **não** possua explicitamente o rótulo `aitown.io/public-ingress: "allowed"`.
 
@@ -45,7 +45,7 @@ Definidas em `spoke/policies/gateway-policy.yaml`:
 
 Todos os certificados (internos e de produtos públicos) são emitidos via desafio **Cloudflare DNS-01** no `cert-manager`, dispensando desafios HTTP-01 e mantendo a porta `80/tcp` fechada em ambos os servidores.
 
-## 5. Passo a Passo para Publicar um Produto em `*.apps.example.com`
+## 5. Passo a Passo para Publicar um Produto em `app-<nome>.example.com`
 
 1. Garanta que o namespace da aplicação utilize Pod Security Admission **`restricted`** (padrão em `products`).
 2. Mantenha a `NetworkPolicy` `default-deny` e crie uma regra específica permitindo tráfego **apenas** do seletor do pod do Envoy Gateway para a porta do serviço da aplicação.
