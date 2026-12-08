@@ -27,12 +27,19 @@ var (
 )
 
 type composeDoc struct {
+	Networks map[string]struct {
+		Internal bool `yaml:"internal"`
+	} `yaml:"networks"`
 	Services map[string]struct {
 		Image       string   `yaml:"image"`
 		Ports       []string `yaml:"ports"`
 		Volumes     []string `yaml:"volumes"`
 		Environment any      `yaml:"environment"`
 	} `yaml:"services"`
+}
+
+type egressAllowlistDoc struct {
+	AllowedDomains []string `yaml:"allowed_domains"`
 }
 
 type imagesLockDoc struct {
@@ -42,7 +49,7 @@ type imagesLockDoc struct {
 	} `yaml:"images"`
 }
 
-// AuditStatic verifies 25 static GitSecOps invariants across Hub, Spoke, Ansible, SOPS, DNS, and Factory files.
+// AuditStatic verifies 26 static GitSecOps invariants across Hub, Spoke, Ansible, SOPS, DNS, and Factory files.
 func AuditStatic(repoDir string) AuditReport {
 	var findings []Finding
 	add := func(id, title string, sev Severity, ok bool, okMsg, failMsg string) {
@@ -258,13 +265,32 @@ func AuditStatic(repoDir string) AuditReport {
 		"Zero-port cloudflared deployment, tunnel nftables default, and minimal public DNS verified",
 		"Spoke tunnel mode, cloudflared manifest, or minimal DNS config incomplete")
 
-	// 26. GitSecOps container delivery pipeline gates (secret scan, Trivy image/SBOM scan, digest push)
+	// 25. GitSecOps container delivery pipeline gates (secret scan, Trivy image/SBOM scan, digest push)
 	cdPipeRaw, cdPipeErr := read("templates/pipelines/woodpecker/container-delivery.woodpecker.yaml")
 	add("sec-gitsecops-pipeline", "Woodpecker container delivery enforces GitSecOps gitleaks, Trivy, and digest gates", SeverityHigh,
 		cdPipeErr == nil && strings.Contains(cdPipeRaw, "gitleaks") &&
 			strings.Contains(cdPipeRaw, "trivy") && strings.Contains(cdPipeRaw, "--digestfile"),
 		"GitSecOps pipeline gates (gitleaks, Trivy FS/image/SBOM, --digestfile) verified",
 		"templates/pipelines/woodpecker/container-delivery.woodpecker.yaml missing GitSecOps security gates")
+
+	// 26. Hub worker sandbox network isolation & domain-allowlisted egress proxy
+	alRaw, alErr := read("hub/sandbox/egress-allowlist.yaml")
+	var alDoc egressAllowlistDoc
+	alParsed := alErr == nil && yaml.Unmarshal([]byte(alRaw), &alDoc) == nil && len(alDoc.AllowedDomains) > 0
+	alNoWildcard := true
+	for _, d := range alDoc.AllowedDomains {
+		td := strings.TrimSpace(d)
+		if td == "*" || td == "*." || td == "" {
+			alNoWildcard = false
+		}
+	}
+	epRaw, epErr := read("internal/egressproxy/policy.go")
+	_, hasEgressProxy := cmp.Services["sandbox-egress-proxy"]
+	sandboxNetInternal := cmp.Networks["sandbox-net"].Internal
+	add("sec-hub-sandbox-egress", "Hub sandboxes use internal Docker network and allowlisted anti-SSRF egress proxy", SeverityCritical,
+		cmpParsed && sandboxNetInternal && hasEgressProxy && alParsed && alNoWildcard && epErr == nil && strings.Contains(epRaw, "IsBlockedIP"),
+		"sandbox-net internal:true, sandbox-egress-proxy, non-wildcard allowlist, and anti-SSRF IP filter verified",
+		"Hub sandbox internal network, egress proxy, non-wildcard allowlist, or anti-SSRF IP guard incomplete")
 
 	return summarize("static", repoDir, findings)
 }

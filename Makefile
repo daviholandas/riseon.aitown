@@ -1,4 +1,4 @@
-.PHONY: preflight validate cli-build cli-test cli-install broker-build factory-test test security-static lockdown-ssh bootstrap-vps-tools setup-hub-plan setup-hub setup-spoke-plan setup-spoke secrets-apply smoke provision host-key-trust hub-toolchains-sync
+.PHONY: preflight validate cli-build cli-test cli-install broker-build egress-proxy-build factory-test test security-static lockdown-ssh bootstrap-vps-tools setup-hub-plan setup-hub setup-spoke-plan setup-spoke secrets-apply smoke provision host-key-trust hub-toolchains-sync
 
 SHELL := /bin/bash
 
@@ -10,6 +10,9 @@ cli-build:
 
 broker-build:
 	@mise x go -- go build -o bin/sandbox-broker ./cmd/sandbox-broker
+
+egress-proxy-build:
+	@mise x go -- go build -o bin/sandbox-egress-proxy ./cmd/sandbox-egress-proxy
 
 cli-test:
 	@mise x go -- bash -c "go vet ./... && go test -race ./..."

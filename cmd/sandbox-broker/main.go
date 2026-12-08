@@ -95,6 +95,12 @@ func loadPolicyFromEnv() sandboxbroker.Policy {
 	if vol := strings.TrimSpace(os.Getenv("BROKER_TOOLCHAINS_VOLUME")); vol != "" {
 		p.ToolchainsVolume = vol
 	}
+	if proxyURL := strings.TrimSpace(os.Getenv("BROKER_EGRESS_PROXY_URL")); proxyURL != "" {
+		p.EgressProxyURL = proxyURL
+	}
+	if noProxy := strings.TrimSpace(os.Getenv("BROKER_NO_PROXY")); noProxy != "" {
+		p.NoProxy = noProxy
+	}
 	if mc, err := strconv.Atoi(os.Getenv("BROKER_MAX_CONCURRENT")); err == nil && mc > 0 {
 		p.MaxConcurrent = mc
 	}

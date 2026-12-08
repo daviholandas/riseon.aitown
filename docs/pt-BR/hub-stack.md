@@ -11,8 +11,9 @@ O nó **Hub** (`2 vCPU / 8 GB RAM / 100 GB`) hospeda o plano de controle privado
 | `headscale` | Servidor de coordenação Tailnet + relay DERP integrado | Público `:443/tcp` (TLS-ALPN-01) e `:3478/udp` (DERP) |
 | `caddy` | Proxy reverso privado Tailnet com TLS wildcard (Cloudflare DNS-01) | Somente Tailnet / Loopback (`*.internal.example.com`) |
 | `komodo-core` & `komodo-periphery` | Gerenciamento declarativo e monitoramento das stacks Docker do Hub | Privado (Tailnet / Tunnel `:9120`) |
-| `sandbox-broker` | Daemon Go privilegiado na medida mínima que orquestra containers gVisor | Socket interno autenticado (nunca público) |
-| `hermes` | Agente autônomo + fábrica absorvida (`factory/`) sem acesso ao `docker.sock` | Privado (`:9119` Dashboard / Control Panel) |
+| `sandbox-egress-proxy` | Proxy L7 (`cmd/sandbox-egress-proxy`) com allowlist de registries e filtro anti-SSRF (`64m`) | `sandbox-net` + `edge-net` (`:3128`) |
+| `sandbox-broker` | Daemon Go privilegiado na medida mínima que orquestra containers gVisor e injeta `HTTP_PROXY` | Socket interno autenticado (nunca público) |
+| `hermes` | Agente autônomo + fábrica absorvida (`factory/`) sem acesso ao `docker.sock` nem CLIs externos | Privado (`:9119` Dashboard / Control Panel) |
 | `hindsight` (`hindsight-api` / `hindsight-ui`) + `pgvector` | Memória semântica e banco vetorial PostgreSQL | Rede interna Docker / Privado (`:8888` / `:3001`) |
 
 Todas as imagens do Hub possuem digest imutável verificado em `security/images.lock.yaml` (`sec-hub-compose-digests`).
@@ -27,7 +28,8 @@ Para impedir que código gerado por IA ou ferramentas comprometidas dentro do `h
    - Runtime OCI obrigatório **`runsc` (gVisor)** (`sec-hub-broker-runsc`) com `--systemd-cgroup`;
    - Remoção de capabilities, quotas rígidas (`1.5` vCPU, teto de `2048 MiB` RAM, limite de `512` PIDs) e políticas estritas de bind mount (`sec-broker-policy`);
    - Limpeza automática por TTL ao fim da tarefa ou falha.
-3. **Toolchains Multi-Stack (`hub/sandbox/mise.toml`)**: Executando `make hub-toolchains-sync`, o serviço one-shot `sandbox-toolchains-init` popula o volume `/toolchains` com **Go, Node.js/pnpm/Bun, Python/uv, Rust, .NET SDK e Java (Temurin JDK)** junto a ajustes compatíveis com gVisor (`DOTNET_EnableWriteXorExecute=0`, `JAVA_TOOL_OPTIONS=-XX:MaxRAMPercentage=65.0`, `CARGO_BUILD_JOBS=2`, `GOTMPDIR=/home/agent` e caches em `/toolchains/cache/*`).
+3. **Internet Limitada nas Sandboxes (`sandbox-net` `internal: true` + `sandbox-egress-proxy`)**: A rede Docker `aitown-sandbox-net` opera sem rota direta de saída (`internal: true`). O `sandbox-broker` injeta obrigatoriamente `HTTP_PROXY`/`HTTPS_PROXY` apontando para `aitown-sandbox-egress-proxy:3128` e bloqueia overrides; o proxy permite apenas domínios de registries/Git declarados em `hub/sandbox/egress-allowlist.yaml` com bloqueio anti-DNS-rebinding contra loopback, RFC1918, metadados cloud e Tailnet (salvo hosts explícitos em `allowed_tailnet_hosts`).
+4. **Toolchains Multi-Stack (`hub/sandbox/mise.toml`)**: Executando `make hub-toolchains-sync`, o serviço one-shot `sandbox-toolchains-init` popula o volume `/toolchains` com **Go, Node.js/pnpm/Bun, Python/uv, Rust, .NET SDK e Java (Temurin JDK)** junto a ajustes compatíveis com gVisor (`DOTNET_EnableWriteXorExecute=0`, `JAVA_TOOL_OPTIONS=-XX:MaxRAMPercentage=65.0`, `CARGO_BUILD_JOBS=2`, `GOTMPDIR=/home/agent` e caches em `/toolchains/cache/*`). Nenhum CLI externo de coding agent é instalado inicialmente no Hub.
 
 ## Acesso Administrativo Privado
 

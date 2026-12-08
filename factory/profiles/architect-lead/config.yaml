@@ -137,7 +137,7 @@ platforms:
           - security
 plugins:
   auto_apply: false
-  enabled: [aitown-governance, advanced-delegation, hermes-security, quota, tokeneconomizer]
+  enabled: [aitown-governance, advanced-delegation, hermes-security, quota, tokeneconomizer, google]
   entries:
     hermes-security:
       allow_gateway_injection: false

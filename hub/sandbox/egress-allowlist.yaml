@@ -1,0 +1,43 @@
+# Declarative L7 egress allowlist for Hub gVisor worker sandboxes.
+# Sandboxes run on `aitown-sandbox-net` (`internal: true`) with zero direct internet or Tailnet routing.
+allowed_ports:
+  connect: [443]
+  http: [80]
+max_concurrent_tunnels: 64
+dial_timeout_seconds: 10
+idle_timeout_seconds: 60
+# Optional private Tailnet hostnames explicitly permitted (e.g. Spoke Forgejo); empty by default.
+allowed_tailnet_hosts: []
+allowed_domains:
+  # Go modules & checksum DB
+  - proxy.golang.org
+  - sum.golang.org
+  - storage.googleapis.com
+  # Node.js / pnpm / Bun
+  - registry.npmjs.org
+  - registry.yarnpkg.com
+  # Python / PyPI / uv
+  - pypi.org
+  - files.pythonhosted.org
+  # Rust / Cargo / crates.io
+  - crates.io
+  - index.crates.io
+  - static.crates.io
+  # .NET / NuGet
+  - api.nuget.org
+  - globalcdn.nuget.org
+  - dotnetcli.azureedge.net
+  - builds.dotnet.microsoft.com
+  # Java / Maven Central / Gradle
+  - repo.maven.apache.org
+  - repo1.maven.org
+  - plugins.gradle.org
+  - services.gradle.org
+  - downloads.gradle.org
+  # Git & package release archives
+  - github.com
+  - api.github.com
+  - codeload.github.com
+  - objects.githubusercontent.com
+  - release-assets.githubusercontent.com
+  - raw.githubusercontent.com

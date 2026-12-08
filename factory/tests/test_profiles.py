@@ -195,6 +195,7 @@ def test_plugins_pinned_to_full_sha_and_known_profiles():
     assert plugins["hermes-security"]["profiles"] == ["architect-lead"]
     assert plugins["aitown-sandbox"]["profiles"] == ["engineer", "reviewer"]
     assert plugins["aitown-governance"]["profiles"] == ["architect-lead", "engineer", "reviewer"]
+    assert plugins["google"]["profiles"] == ["architect-lead", "engineer", "reviewer"]
     assert "security-guidance" in cfg("engineer")["plugins"]["enabled"]
     assert cfg("architect-lead")["plugins"]["entries"]["hermes-security"]["allow_gateway_injection"] is False
     reviewer_provider = cfg("reviewer")["model"]["provider"]

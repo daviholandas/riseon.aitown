@@ -23,6 +23,8 @@ type Policy struct {
 	SandboxNetwork   string
 	WorkspacesVolume string
 	ToolchainsVolume string
+	EgressProxyURL   string
+	NoProxy          string
 	MaxConcurrent    int
 	MaxMemoryBytes   int64
 	MaxNanoCPUs      int64
@@ -38,6 +40,8 @@ func DefaultPolicy() Policy {
 		SandboxNetwork:   "aitown-sandbox-net",
 		WorkspacesVolume: "aitown-hub_hermes-workspaces",
 		ToolchainsVolume: "aitown-hub_sandbox-toolchains",
+		EgressProxyURL:   "http://aitown-sandbox-egress-proxy:3128",
+		NoProxy:          "localhost,127.0.0.1",
 		MaxConcurrent:    2,
 		MaxMemoryBytes:   2048 * 1024 * 1024, // 2 GiB
 		MaxNanoCPUs:      1_500_000_000,      // 1.5 vCPU
@@ -140,6 +144,20 @@ func (p Policy) ValidateAndBuild(req CreateRequest) (ValidatedSpec, error) {
 	if err != nil {
 		return ValidatedSpec{}, err
 	}
+	if proxyURL := strings.TrimSpace(p.EgressProxyURL); proxyURL != "" {
+		envList = append(envList,
+			"HTTP_PROXY="+proxyURL,
+			"HTTPS_PROXY="+proxyURL,
+			"http_proxy="+proxyURL,
+			"https_proxy="+proxyURL,
+		)
+	}
+	if noProxy := strings.TrimSpace(p.NoProxy); noProxy != "" {
+		envList = append(envList,
+			"NO_PROXY="+noProxy,
+			"no_proxy="+noProxy,
+		)
+	}
 
 	binds := []string{
 		fmt.Sprintf("%s:/workspaces", p.WorkspacesVolume),
@@ -206,6 +224,10 @@ func validateEnv(env map[string]string) ([]string, error) {
 		"CLOUDFLARE_DNS_API_TOKEN": true,
 		"KOMODO_PASSKEY":           true,
 		"KOMODO_JWT_SECRET":        true,
+		"HTTP_PROXY":               true,
+		"HTTPS_PROXY":              true,
+		"NO_PROXY":                 true,
+		"ALL_PROXY":                true,
 	}
 	out := make([]string, 0, len(env))
 	for k, v := range env {

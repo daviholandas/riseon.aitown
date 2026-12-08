@@ -36,3 +36,7 @@ plugins:
       hermes_cli: /usr/local/bin/hermes
       loopguard: nudge
       microskills: envfacts+distiller
+  google:
+    source: google
+    ref: ce5fd3d438d00c2ff6f7bb720088e3effbcc1bca
+    profiles: [architect-lead, engineer, reviewer]

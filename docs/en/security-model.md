@@ -2,7 +2,7 @@
 
 > **[English](security-model.md) | [Português (BR)](../pt-BR/security-model.md)**
 
-Security is enforced structurally across five GitSecOps defensive rings and audited continuously via `./bin/aitown security audit --static --json` (**25 automated checks**).
+Security is enforced structurally across five GitSecOps defensive rings and audited continuously via `./bin/aitown security audit --static --json` (**26 automated checks**).
 
 ## 1. Host & Perimeter Firewall
 
@@ -19,8 +19,9 @@ Security is enforced structurally across five GitSecOps defensive rings and audi
   - Runtime: gVisor **`runsc`** (`DefaultPolicy.Runtime == "runsc"`).
   - Allowlisted base images only.
   - Strict CPU (`1.5` vCPU), RAM (`2048 MiB` cap), PID limit (`512`), and TTL (`3600s`) ceilings.
-  - Rejected `docker.sock` binds or host path escapes.
-- Sensitive/infrastructure coding tasks route automatically (`factory/config/execution.yaml` -> `risk`) to ephemeral Spoke Pods in namespace `sandbox` under `pod-security.kubernetes.io/enforce: restricted`.
+  - Rejected `docker.sock` binds, proxy env overrides (`HTTP_PROXY`/`HTTPS_PROXY`), or host path escapes.
+- **Bounded sandbox package-registry egress:** Hub sandboxes sit on `aitown-sandbox-net` (`internal: true`) and access package registries strictly through `sandbox-egress-proxy` (`hub/sandbox/egress-allowlist.yaml`), which enforces non-wildcard domain allowlists, `443`/`80`-only port limits, and anti-DNS-rebinding checks blocking loopback, RFC1918, cloud metadata, and Tailnet ranges unless explicitly allowlisted in `allowed_tailnet_hosts`.
+- Sensitive/infrastructure coding tasks route automatically (`factory/config/execution.yaml` -> `risk`) to ephemeral Spoke Pods in namespace `sandbox` under `pod-security.kubernetes.io/enforce: restricted` and L4 CIDR-restricted `allow-sandbox-egress` blocking RFC1918/Tailnet/metadata (an optional L7 egress proxy can also be added inside `sandbox` once Forgejo OCI is live).
 
 ## 3. Zero-Trust Tailnet & Ingress Isolation
 
@@ -35,7 +36,7 @@ Security is enforced structurally across five GitSecOps defensive rings and audi
 - **Supply-chain locks:** `security/images.lock.yaml` pins 21 container images with 64-hex SHA-256 digests (`@sha256:...` in `hub/compose.yaml` and `spoke/clusters/main/platform/cloudflare-tunnel/deployment.yaml`), alongside `security/artifacts.lock.yaml` for VPS binaries.
 - **SSH Host Key Trust:** `aitown` enforces `StrictHostKeyChecking=yes` (`internal/sshx`) and requires out-of-band SHA-256 fingerprint verification via `aitown host-key trust`.
 
-## 5. GitSecOps Pipeline & Automated Audit Gate (`25` Static Checks)
+## 5. GitSecOps Pipeline & Automated Audit Gate (`26` Static Checks)
 
 - `templates/pipelines/woodpecker/container-delivery.woodpecker.yaml` enforces rootless GitSecOps gates before pushing to Forgejo Registry: `gitleaks` secret detection, `trivy fs` filesystem/IaC scan, `buildah` rootless OCI archive build, `trivy image` CycloneDX SBOM generation & `HIGH,CRITICAL` CVE gate, and immutable `--digestfile` push.
-- Run `./bin/aitown security audit --static --json` locally (and in CI `.github/workflows/cli.yml`) to verify all **25 static invariants**—including `sec-ssh-tailnet-lockdown`, `sec-spoke-zero-port-tunnel`, and `sec-gitsecops-pipeline`—before every push.
+- Run `./bin/aitown security audit --static --json` locally (and in CI `.github/workflows/cli.yml`) to verify all **26 static invariants**—including `sec-ssh-tailnet-lockdown`, `sec-spoke-zero-port-tunnel`, `sec-gitsecops-pipeline`, and `sec-hub-sandbox-egress`—before every push.

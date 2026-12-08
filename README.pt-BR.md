@@ -58,7 +58,7 @@ flowchart LR
 ## Princípios Arquiteturais
 
 1. **Separação Dual-VPS Hub & Spoke:** O plano de controle de IA (`Hub 2 vCPU / 8 GB`) nunca compartilha kernel do host, socket Docker ou credenciais administrativas Kubernetes com pipelines de build ou aplicações (`Spoke 4 vCPU / 16 GB`).
-2. **Hub Containerizado com gVisor (`runsc`):** O Hermes roda sem privilégios e sem `/var/run/docker.sock`. Sandboxes efêmeras de código (`engineer` / `reviewer`) sobem via `cmd/sandbox-broker` em Go usando kernel em espaço de usuário gVisor com `CapDrop: ALL`, `no-new-privileges`, `pidsLimit`, limites estritos de CPU/RAM e TTL automático.
+2. **Hub Containerizado com gVisor (`runsc`) & Egress com Allowlist:** O Hermes roda sem privilégios, sem `/var/run/docker.sock` e sem CLIs externos de agentes de código. Sandboxes efêmeras (`engineer` / `reviewer`) sobem via `cmd/sandbox-broker` em kernels user-space gVisor na rede Docker `internal: true`, acessando apenas registries de pacotes liberados via `cmd/sandbox-egress-proxy` com filtro anti-SSRF.
 3. **Forja GitSecOps On-Premises & CI Nativa Kubernetes:** O Forgejo entrega Git e Registry OCI privados, enquanto o Woodpecker CI cria Pods nativos no namespace `ci` (`PSA restricted`) com portões de `gitleaks`, `trivy` FS/imagem/SBOM CycloneDX, Buildah rootless (`--digestfile`) e zero DinD privilegiado.
 4. **Spoke com Porta Zero & Defesa em Profundidade:**
    - `nftables` nos dois nós opera fail-closed (`policy drop`) com guarda adicional `DOCKER-USER` no Hub.
@@ -76,7 +76,7 @@ flowchart LR
 | Caminho | Propósito |
 |---|---|
 | `cmd/aitown/` & `internal/` | CLI Go enxuto em inglês (`config`, `sshx`, `provider`, `secrets`, `security`, `provision`, `readiness`, `tunnel`, `repoharden`, `factorycli`, `agents`, `credentials`) + skills embutidas (`skills/`) |
-| `cmd/sandbox-broker/` & `internal/sandboxbroker/` | Broker Go com política restrita ligando o Hermes a containers gVisor (`runsc`) via socket Unix |
+| `cmd/sandbox-broker/` & `cmd/sandbox-egress-proxy/` | Broker Go de sandboxes gVisor (`internal/sandboxbroker/`) e proxy L7 com allowlist anti-SSRF (`internal/egressproxy/`) |
 | `terraform/` | Provisionamento modular (`providers/hostinger/` + `dns/cloudflare/` DNS-only) sem lock-in de backend remoto |
 | `ansible/` | Convergência em roles (`base`, `nftables`, `tailscale`, `docker_gvisor`, `k3s`) com `hub.yml` e `spoke.yml` |
 | `hub/` | Stack Docker Compose endurecido (`headscale`, `caddy`, `komodo`, `hindsight`, `pgvector`, `hermes`, `sandbox-broker`), ACLs Headscale, Caddyfile e Dockerfiles |
@@ -91,8 +91,8 @@ flowchart LR
 ## Início Rápido
 
 ```bash
-# 1. Compilar CLI e inspecionar capacidades
-make cli-build broker-build
+# 1. Compilar CLI, broker e proxy de egress e inspecionar capacidades
+make cli-build broker-build egress-proxy-build
 ./bin/aitown capabilities --json
 
 # 2. Inicializar ~/.config/aitown/config.yaml e rodar preflight + auditoria estática

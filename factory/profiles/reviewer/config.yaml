@@ -91,5 +91,5 @@ kanban:
   dispatch_profiles: []
 plugins:
   auto_apply: false
-  enabled: [advanced-delegation, aitown-sandbox, aitown-governance, tokeneconomizer]
+  enabled: [advanced-delegation, aitown-sandbox, aitown-governance, tokeneconomizer, google]
   disabled: []

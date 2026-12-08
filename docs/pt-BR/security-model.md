@@ -14,7 +14,7 @@ A arquitetura de segurança do **AI Town** foi desenhada em **cinco anéis GitSe
 ## Anel 2: Isolamento de Containers & Sandbox no Hub
 
 - **Zero `docker.sock` no Hermes**: O container do `hermes` nunca recebe acesso ao socket do Docker.
-- **`sandbox-broker` + gVisor (`runsc`)**: Toda criação de sandbox no Hub passa pelo `sandbox-broker` (`cmd/sandbox-broker`, `internal/sandboxbroker`), que valida imagens contra `security/images.lock.yaml`, força o runtime kernel user-space **`runsc` (gVisor)**, remove capabilities Linux e aplica limites rígidos de CPU, memória, PIDs e montagem de workspace.
+- **`sandbox-broker` + gVisor (`runsc`) + `sandbox-egress-proxy`**: Toda criação de sandbox no Hub passa pelo `sandbox-broker` (`cmd/sandbox-broker`, `internal/sandboxbroker`), que valida imagens contra `security/images.lock.yaml`, força o runtime kernel user-space **`runsc` (gVisor)**, remove capabilities Linux, aplica limites rígidos de CPU/memória/PIDs e injeta `HTTP_PROXY`/`HTTPS_PROXY` para o `sandbox-egress-proxy` em rede Docker `internal: true`, liberando apenas registries/Git de `hub/sandbox/egress-allowlist.yaml` com filtro anti-SSRF/anti-DNS-rebinding (enquanto Pods `sandbox` no Spoke usam `allow-sandbox-egress` com bloqueio de RFC1918/Tailnet/metadados até eventual proxy L7 pós-Forgejo OCI).
 
 ## Anel 3: Malha Privada & Isolamento do Cluster Spoke
 
@@ -36,7 +36,7 @@ A arquitetura de segurança do **AI Town** foi desenhada em **cinco anéis GitSe
   - `security/artifacts.lock.yaml`: Checksums SHA-256 de binários de host.
   - `security/images.lock.yaml`: **21 imagens** de container pinadas por digest imutável `sha256:...` (incluindo `cloudflared`).
 
-## Anel 5: Esteira GitSecOps & Auditoria Estática Automatizada (25 Verificações)
+## Anel 5: Esteira GitSecOps & Auditoria Estática Automatizada (26 Verificações)
 
 - `templates/pipelines/woodpecker/container-delivery.woodpecker.yaml` aplica portões GitSecOps antes de enviar ao Forgejo Registry: detecção de segredos `gitleaks`, scan `trivy fs`, build OCI rootless com Buildah, geração de SBOM CycloneDX + portão `HIGH,CRITICAL` no `trivy image` e push imutável `--digestfile`.
 - Execute a auditoria offline antes de qualquer alteração de infraestrutura ou commit:
@@ -45,12 +45,12 @@ A arquitetura de segurança do **AI Town** foi desenhada em **cinco anéis GitSe
 ./bin/aitown security audit --static --repo . --json
 ```
 
-As **25 verificações** implementadas em `internal/security/static.go` cobrem:
+As **26 verificações** implementadas em `internal/security/static.go` cobrem:
 
 | Categoria | IDs de Verificação |
 |---|---|
 | Cadeia de Suprimentos | `sec-artifacts-lock`, `sec-images-lock`, `sec-images-lock-unblocked` |
-| Hub Docker & Broker | `sec-hub-compose-exists`, `sec-hub-compose-digests`, `sec-hub-hermes-no-docker-sock`, `sec-hub-broker-runsc`, `sec-hub-headscale-ports`, `sec-docker-gvisor`, `sec-broker-policy` |
+| Hub Docker, Broker & Egress | `sec-hub-compose-exists`, `sec-hub-compose-digests`, `sec-hub-hermes-no-docker-sock`, `sec-hub-broker-runsc`, `sec-hub-headscale-ports`, `sec-docker-gvisor`, `sec-broker-policy`, `sec-hub-sandbox-egress` |
 | Rede & Host | `sec-headscale-acl`, `sec-nftables-drop`, `sec-k3s-hardening`, `sec-ssh-tailnet-lockdown` |
 | Spoke GitSecOps & Ingress | `sec-spoke-psa`, `sec-spoke-netpol-deny`, `sec-spoke-gateway-isolation`, `sec-spoke-certmanager-dns01`, `sec-spoke-woodpecker-k8s`, `sec-spoke-zero-port-tunnel`, `sec-gitsecops-pipeline` |
 | Segredos, Vazamentos & Factory | `sec-sops-rules`, `sec-no-plaintext-keys`, `sec-no-personal-data`, `sec-factory-sandbox` |

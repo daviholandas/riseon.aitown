@@ -109,7 +109,7 @@ union:
   agent.disabled_toolsets: [cronjob, code_execution]
   skills.disabled: [factory-onboarding, git-workflow, kanban-coordination, omp-synergy, paperclip-dispatch, subagent-specialization, claude-code, codex, computer-use]
   skills.auto_load: [factory-architect-lead]
-  plugins.enabled: [aitown-governance, advanced-delegation, hermes-security, quota, tokeneconomizer]
+  plugins.enabled: [aitown-governance, advanced-delegation, hermes-security, quota, tokeneconomizer, google]
 defaults:
   approvals:
     mode: manual

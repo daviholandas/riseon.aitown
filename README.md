@@ -58,7 +58,7 @@ flowchart LR
 ## Core Design Principles
 
 1. **Dual-VPS Hub & Spoke Separation:** AI control planes (`2 vCPU / 8 GB` Hub) never share host kernels, Docker sockets, or Kubernetes admin credentials with build pipelines or application runtimes (`4 vCPU / 16 GB` Spoke).
-2. **Containerized Hub with gVisor (`runsc`):** Hermes runs unprivileged without `/var/run/docker.sock`. Ephemeral coding sandboxes (`engineer` / `reviewer`) spawn through Go `cmd/sandbox-broker` inside gVisor user-space kernels with `CapDrop: ALL`, `no-new-privileges`, `pidsLimit`, memory/CPU bounds, and TTL auto-reap.
+2. **Containerized Hub with gVisor (`runsc`) & Allowlisted Egress:** Hermes runs unprivileged with zero `/var/run/docker.sock` and zero external coding-agent CLIs. Ephemeral coding sandboxes (`engineer` / `reviewer`) spawn through `cmd/sandbox-broker` inside gVisor user-space kernels (`aitown-sandbox-net` `internal: true`), accessing only allowlisted package registries via `cmd/sandbox-egress-proxy` with anti-SSRF IP filtering.
 3. **On-Premises GitSecOps Forge & Serverless-Style K8s CI:** Forgejo provides private Git + OCI image hosting, while Woodpecker CI spawns native Kubernetes Pods in the `ci` (`PSA restricted`) namespace with `gitleaks`, `trivy` FS/image/CycloneDX SBOM gates, rootless Buildah (`--digestfile`), and zero privileged DinD.
 4. **Zero-Port Spoke & Defense-in-Depth Ingress:**
    - Host `nftables` defaults to `policy drop` on both nodes (plus `DOCKER-USER` fail-closed rules on the Hub).
@@ -76,7 +76,7 @@ flowchart LR
 | Path | Purpose |
 |---|---|
 | `cmd/aitown/` & `internal/` | Lean English Go CLI (`config`, `sshx`, `provider`, `secrets`, `security`, `provision`, `readiness`, `tunnel`, `repoharden`, `factorycli`, `agents`, `credentials`) + embedded skills (`skills/`) |
-| `cmd/sandbox-broker/` & `internal/sandboxbroker/` | Policy-enforced Go broker bridging Hermes to gVisor (`runsc`) containers over Unix socket |
+| `cmd/sandbox-broker/` & `cmd/sandbox-egress-proxy/` | Policy-enforced gVisor sandbox broker (`internal/sandboxbroker/`) and domain-allowlisted anti-SSRF egress proxy (`internal/egressproxy/`) |
 | `terraform/` | Modular provisioning (`providers/hostinger/` + `dns/cloudflare/` DNS-only records) without remote state lock-in |
 | `ansible/` | Role-based convergence (`base`, `nftables`, `tailscale`, `docker_gvisor`, `k3s`) with `hub.yml` & `spoke.yml` |
 | `hub/` | Hardened Docker Compose control plane (`headscale`, `caddy`, `komodo`, `hindsight`, `pgvector`, `hermes`, `sandbox-broker`), Headscale ACLs, Caddyfile, Dockerfiles |
@@ -91,8 +91,8 @@ flowchart LR
 ## Quickstart
 
 ```bash
-# 1. Build the CLI and inspect capabilities
-make cli-build broker-build
+# 1. Build the CLI, broker, and egress proxy and inspect capabilities
+make cli-build broker-build egress-proxy-build
 ./bin/aitown capabilities --json
 
 # 2. Initialize ~/.config/aitown/config.yaml and run preflight + static security gate

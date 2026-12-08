@@ -9,6 +9,7 @@ networks:
   sandbox-net:
     name: aitown-sandbox-net
     driver: bridge
+    internal: true
 
 volumes:
   headscale-data:
@@ -117,6 +118,30 @@ services:
     mem_limit: 128m
     cpus: 0.25
 
+  sandbox-egress-proxy:
+    build:
+      context: ..
+      dockerfile: hub/images/sandbox-egress-proxy/Dockerfile
+    image: aitown/sandbox-egress-proxy:1.0.0
+    container_name: aitown-sandbox-egress-proxy
+    restart: unless-stopped
+    read_only: true
+    environment:
+      EGRESS_PROXY_LISTEN: ":3128"
+      EGRESS_ALLOWLIST_PATH: "/etc/aitown/egress-allowlist.yaml"
+      EGRESS_EXTRA_TAILNET_HOSTS: "forge.${INTERNAL_DOMAIN:-internal.example.com}"
+    volumes:
+      - ./sandbox/egress-allowlist.yaml:/etc/aitown/egress-allowlist.yaml:ro
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - sandbox-net
+      - edge-net
+    mem_limit: 64m
+    cpus: 0.25
+
   sandbox-broker:
     build:
       context: ..
@@ -124,6 +149,8 @@ services:
     image: aitown/sandbox-broker:1.0.0
     container_name: aitown-sandbox-broker
     restart: unless-stopped
+    depends_on:
+      - sandbox-egress-proxy
     environment:
       BROKER_SOCKET: /run/sandbox-broker/broker.sock
       BROKER_ALLOWED_IMAGES: ${SANDBOX_BASE_IMAGE:-aitown/sandbox-base:1.0.0}
@@ -131,6 +158,8 @@ services:
       BROKER_SANDBOX_NETWORK: aitown-sandbox-net
       BROKER_WORKSPACES_VOLUME: aitown-hub_hermes-workspaces
       BROKER_TOOLCHAINS_VOLUME: aitown-hub_sandbox-toolchains
+      BROKER_EGRESS_PROXY_URL: "http://aitown-sandbox-egress-proxy:3128"
+      BROKER_NO_PROXY: "localhost,127.0.0.1"
       BROKER_MAX_CONCURRENT: "2"
       BROKER_MAX_MEMORY_MB: "2048"
       BROKER_MAX_CPUS: "1.5"
@@ -193,6 +222,7 @@ services:
       AITOWN_WOODPECKER_TOKEN: ${AITOWN_WOODPECKER_TOKEN:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      GOOGLE_API_KEY: ${GOOGLE_API_KEY:-}
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
       HERMES_DASHBOARD_PASSWORD: ${HERMES_DASHBOARD_PASSWORD:-}
     # Zero docker.sock mount in Hermes; governance definitions are mounted read-only.

@@ -80,6 +80,18 @@ func TestPolicyEnforcesGVisorAndIsolation(t *testing.T) {
 	if spec.PidsLimit != 512 {
 		t.Fatalf("expected PidsLimit 512, got %d", spec.PidsLimit)
 	}
+	hasHTTPProxy, hasHTTPSProxy := false, false
+	for _, kv := range spec.Env {
+		if kv == "HTTP_PROXY=http://aitown-sandbox-egress-proxy:3128" {
+			hasHTTPProxy = true
+		}
+		if kv == "HTTPS_PROXY=http://aitown-sandbox-egress-proxy:3128" {
+			hasHTTPSProxy = true
+		}
+	}
+	if !hasHTTPProxy || !hasHTTPSProxy {
+		t.Fatalf("expected HTTP_PROXY and HTTPS_PROXY injected in spec.Env, got %v", spec.Env)
+	}
 }
 
 func TestPolicyRejectsUnsafeInputs(t *testing.T) {
@@ -97,6 +109,7 @@ func TestPolicyRejectsUnsafeInputs(t *testing.T) {
 		{"traversal workdir", CreateRequest{TaskID: "t1", Workdir: "../../etc"}},
 		{"outside workdir", CreateRequest{TaskID: "t1", Workdir: "/etc/passwd"}},
 		{"forbidden env", CreateRequest{TaskID: "t1", Env: map[string]string{"DOCKER_HOST": "unix:///var/run/docker.sock"}}},
+		{"forbidden proxy override", CreateRequest{TaskID: "t1", Env: map[string]string{"HTTP_PROXY": "http://evil:8080"}}},
 	}
 
 	for _, tc := range cases {
