@@ -29,7 +29,7 @@ jobs:
           ansible-playbook --syntax-check -i 'localhost,' ansible/hub.yml ansible/spoke.yml
           ansible-lint ansible/hub.yml ansible/spoke.yml
           yamllint -c .yamllint.yml hub/ spoke/ factory/config/ security/
-          shellcheck bootstrap/install-vps-tools.sh scripts/validate.sh
+          shellcheck bootstrap/install-vps-tools.sh hub/images/hermes/entrypoint.sh scripts/validate.sh
           docker compose --env-file hub/.env.example -f hub/compose.yaml config --quiet
           go build -o bin/aitown ./cmd/aitown
           ./bin/aitown security audit --static --repo . --json

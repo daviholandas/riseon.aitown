@@ -29,6 +29,7 @@ jobs:
             CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" go build -o "dist/aitown-${GOOS}-${GOARCH}${ext}" ./cmd/aitown
             if [ "$GOOS" = "linux" ]; then
               CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" go build -o "dist/sandbox-broker-${GOOS}-${GOARCH}" ./cmd/sandbox-broker
+              CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" go build -o "dist/sandbox-egress-proxy-${GOOS}-${GOARCH}" ./cmd/sandbox-egress-proxy
             fi
           done
       - name: Run static security audit
