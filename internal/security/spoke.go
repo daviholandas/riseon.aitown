@@ -13,11 +13,6 @@ const (
 	labelInternalIngres = "aitown.io/internal-ingress"
 )
 
-// netpolExemptNamespaces are control-plane namespaces documented as not covered by a
-// default-deny NetworkPolicy yet (see docs/en/security-model.md). Every other managed
-// namespace must have one.
-var netpolExemptNamespaces = map[string]bool{"argocd": true, "gateway-system": true, "cert-manager": true}
-
 // psaRestrictedRequired reports namespaces that must enforce `restricted` (no baseline exception).
 func psaRestrictedRequired(ns string) bool {
 	switch ns {
@@ -345,7 +340,7 @@ func checkSpokeNetpol(sm spokeModel) []string {
 		problems = append(problems, "no Namespace manifests found")
 	}
 	for _, ns := range sm.namespaceNames() {
-		if !covered[ns] && !netpolExemptNamespaces[ns] {
+		if !covered[ns] {
 			problems = append(problems, ns+": no default-deny NetworkPolicy (empty podSelector, Ingress+Egress, no rules)")
 		}
 	}
@@ -483,6 +478,319 @@ func checkWoodpeckerK8s(sm spokeModel) []string {
 				problems = append(problems, name+": docker.sock referenced in woodpecker values")
 			}
 		})
+	}
+	return problems
+}
+
+const (
+	labelImageAdmission = "aitown.io/image-admission"
+	annSyncOptions      = "argocd.argoproj.io/sync-options"
+	admissionPolicyName = "verify-product-images"
+)
+
+func appProjectsByName(sm spokeModel) map[string]m {
+	out := map[string]m{}
+	for _, p := range sm.ofKind("AppProject") {
+		out[docName(p.Doc)] = p.Doc
+	}
+	return out
+}
+
+// projectDocs returns every AppProject manifest with the given name (a project may be declared more than once).
+func projectDocs(sm spokeModel, name string) []m {
+	var out []m
+	for _, p := range sm.ofKind("AppProject") {
+		if docName(p.Doc) == name {
+			out = append(out, p.Doc)
+		}
+	}
+	return out
+}
+
+func hasWildcardEntry(v any, keys ...string) bool {
+	for _, e := range asList(v) {
+		em := asMap(e)
+		for _, k := range keys {
+			if str(em[k]) == "*" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// argoApps returns every Application and every ApplicationSet template as (file, name, project, repoURL, doc).
+type argoApp struct {
+	File, Name, Project, RepoURL string
+	Doc                          m
+}
+
+func argoApps(sm spokeModel) []argoApp {
+	var out []argoApp
+	for _, a := range sm.ofKind("Application") {
+		out = append(out, argoApp{a.File, "Application " + docName(a.Doc), str(get(a.Doc, "spec", "project")), str(get(a.Doc, "spec", "source", "repoURL")), a.Doc})
+	}
+	for _, a := range sm.ofKind("ApplicationSet") {
+		out = append(out, argoApp{a.File, "ApplicationSet " + docName(a.Doc), str(get(a.Doc, "spec", "template", "spec", "project")), str(get(a.Doc, "spec", "template", "spec", "source", "repoURL")), a.Doc})
+	}
+	return out
+}
+
+// checkSpokeGitOps enforces the Argo CD least-privilege and admission invariants of ADR-0008: dedicated bootstrap
+// project, locked default project, exact source repositories, no wildcard cluster rights, reconciled and
+// prune-protected security policies, and the fail-closed signed-image admission policy.
+func checkSpokeGitOps(sm spokeModel) []string {
+	var problems []string
+	projects := appProjectsByName(sm)
+
+	// Root app on a dedicated bootstrap project that can only create Argo CD objects.
+	rootFound := false
+	for _, a := range sm.ofKind("Application") {
+		if docName(a.Doc) != "aitown-spoke-root" {
+			continue
+		}
+		rootFound = true
+		if got := str(get(a.Doc, "spec", "project")); got != "bootstrap" {
+			problems = append(problems, fmt.Sprintf("%s: root Application must use the dedicated `bootstrap` project, not %q", a.File, got))
+		}
+	}
+	if !rootFound {
+		problems = append(problems, "root Application aitown-spoke-root not found")
+	}
+	// `bootstrap` is declared twice on purpose (applied with the root app, then reconciled from projects/): both must be tight.
+	bootstraps := projectDocs(sm, "bootstrap")
+	if len(bootstraps) == 0 {
+		problems = append(problems, "AppProject bootstrap missing")
+	}
+	for _, b := range bootstraps {
+		if len(asList(get(b, "spec", "clusterResourceWhitelist"))) != 0 {
+			problems = append(problems, "AppProject bootstrap must not allow cluster-scoped resources")
+		}
+		allowed := map[string]bool{"Application": true, "ApplicationSet": true, "AppProject": true}
+		wl := asList(get(b, "spec", "namespaceResourceWhitelist"))
+		if len(wl) == 0 {
+			problems = append(problems, "AppProject bootstrap must whitelist Application/ApplicationSet/AppProject only")
+		}
+		for _, e := range wl {
+			if em := asMap(e); str(em["group"]) != "argoproj.io" || !allowed[str(em["kind"])] {
+				problems = append(problems, fmt.Sprintf("AppProject bootstrap whitelists %s/%s (only argoproj.io Application, ApplicationSet, AppProject)", str(em["group"]), str(em["kind"])))
+			}
+		}
+	}
+
+	// Locked default project.
+	defaults := projectDocs(sm, "default")
+	if len(defaults) == 0 {
+		problems = append(problems, "AppProject default must be declared and locked (no sourceRepos, no destinations)")
+	}
+	for _, d := range defaults {
+		if len(asList(get(d, "spec", "sourceRepos"))) != 0 || len(asList(get(d, "spec", "destinations"))) != 0 || len(asList(get(d, "spec", "clusterResourceWhitelist"))) != 0 {
+			problems = append(problems, "AppProject default must have no sourceRepos, destinations or cluster resources")
+		}
+	}
+
+	// Exact sources, no wildcards.
+	names := make([]string, 0, len(projects))
+	for n := range projects {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	for _, n := range names {
+		if n == "default" {
+			continue
+		}
+		p := projects[n]
+		repos := stringList(get(p, "spec", "sourceRepos"))
+		if len(repos) == 0 {
+			problems = append(problems, fmt.Sprintf("AppProject %s: sourceRepos must list the exact repositories it uses", n))
+		}
+		for _, r := range repos {
+			if strings.Contains(r, "*") {
+				problems = append(problems, fmt.Sprintf("AppProject %s: sourceRepos entry %q contains a wildcard", n, r))
+			}
+		}
+		for _, d := range asList(get(p, "spec", "destinations")) {
+			dm := asMap(d)
+			if dm["namespace"] == "*" || dm["server"] == "*" || dm["name"] == "*" {
+				problems = append(problems, fmt.Sprintf("AppProject %s: destinations must not use a wildcard namespace/server", n))
+			}
+		}
+		for _, list := range []string{"clusterResourceWhitelist", "namespaceResourceWhitelist"} {
+			if hasWildcardEntry(get(p, "spec", list), "group", "kind") {
+				problems = append(problems, fmt.Sprintf("AppProject %s: %s must not use a wildcard group/kind", n, list))
+			}
+		}
+	}
+
+	// Every Application sits in a real, non-default project and pulls only from that project's source list.
+	for _, a := range argoApps(sm) {
+		proj, ok := projects[a.Project]
+		switch {
+		case a.Project == "" || a.Project == "default":
+			problems = append(problems, fmt.Sprintf("%s: %s must not use the default project", a.File, a.Name))
+		case !ok:
+			problems = append(problems, fmt.Sprintf("%s: %s references undefined AppProject %s", a.File, a.Name, a.Project))
+		default:
+			found := false
+			for _, r := range stringList(get(proj, "spec", "sourceRepos")) {
+				if r == a.RepoURL {
+					found = true
+				}
+			}
+			if !found {
+				problems = append(problems, fmt.Sprintf("%s: %s source %q is not in sourceRepos of AppProject %s", a.File, a.Name, a.RepoURL, a.Project))
+			}
+		}
+	}
+
+	problems = append(problems, checkPoliciesReconciled(sm)...)
+	problems = append(problems, checkImageAdmission(sm)...)
+	return problems
+}
+
+// checkPoliciesReconciled requires an Argo CD Application that reconciles spoke/policies with selfHeal and prune,
+// without a cascading finalizer, and Prune=false/Delete=false on every platform-owned Namespace.
+func checkPoliciesReconciled(sm spokeModel) []string {
+	var problems []string
+	found := false
+	for _, a := range sm.ofKind("Application") {
+		if str(get(a.Doc, "spec", "source", "path")) != "spoke/policies" {
+			continue
+		}
+		if str(get(a.Doc, "spec", "source", "directory", "include")) == "gateway-policy.yaml" {
+			continue // the CRD-dependent Envoy policies are synced separately, later
+		}
+		found = true
+		name := docName(a.Doc)
+		if str(get(a.Doc, "spec", "syncPolicy", "automated", "selfHeal")) != "true" || str(get(a.Doc, "spec", "syncPolicy", "automated", "prune")) != "true" {
+			problems = append(problems, fmt.Sprintf("%s: Application %s must enable automated prune and selfHeal", a.File, name))
+		}
+		if len(asList(get(a.Doc, "metadata", "finalizers"))) != 0 {
+			problems = append(problems, fmt.Sprintf("%s: Application %s must not carry a finalizer (deleting it must not cascade-delete security policies)", a.File, name))
+		}
+	}
+	if !found {
+		problems = append(problems, "no Argo CD Application reconciles spoke/policies")
+	}
+	for _, d := range sm.ofKind("Namespace") {
+		file := filepath.ToSlash(d.File)
+		if !strings.Contains(file, "spoke/policies/") && !strings.Contains(file, "/onboarding/") {
+			continue
+		}
+		opts := str(get(d.Doc, "metadata", "annotations", annSyncOptions))
+		if !strings.Contains(opts, "Prune=false") || !strings.Contains(opts, "Delete=false") {
+			problems = append(problems, fmt.Sprintf("%s: Namespace %s must carry %s: Prune=false,Delete=false", d.File, docName(d.Doc), annSyncOptions))
+		}
+	}
+	return problems
+}
+
+// imageAdmissionNamespaces are the namespaces whose images are verified: every product namespace.
+func imageAdmissionNamespace(ns string) bool {
+	return ns == "products" || strings.HasPrefix(ns, "product-")
+}
+
+// checkImageAdmission requires the Kyverno admission controller (digest-pinned images, webhooks scoped by label) and
+// a fail-closed ClusterPolicy that enforces registry, digest and cosign signature in product namespaces, and the
+// namespace label that scopes the webhook on every product namespace.
+func checkImageAdmission(sm spokeModel) []string {
+	var problems []string
+	var policy m
+	for _, p := range sm.ofKind("ClusterPolicy") {
+		if docName(p.Doc) == admissionPolicyName {
+			policy = p.Doc
+		}
+	}
+	if policy == nil {
+		return append(problems, "ClusterPolicy "+admissionPolicyName+" (signed-image admission) not found")
+	}
+	if str(get(policy, "spec", "validationFailureAction")) != "Enforce" {
+		problems = append(problems, admissionPolicyName+": validationFailureAction must be Enforce")
+	}
+	if str(get(policy, "spec", "failurePolicy")) != "Fail" {
+		problems = append(problems, admissionPolicyName+": failurePolicy must be Fail (fail closed)")
+	}
+	var registryOK, signatureOK bool
+	for _, r := range asList(get(policy, "spec", "rules")) {
+		rm := asMap(r)
+		nsMatch := false
+		walk(rm["match"], func(k string, v any) {
+			if k == "namespaces" {
+				got := stringList(v)
+				sort.Strings(got)
+				nsMatch = strings.Join(got, ",") == "product-*,products"
+			}
+		})
+		if !nsMatch {
+			problems = append(problems, fmt.Sprintf("%s: rule %s must match namespaces product-* and products", admissionPolicyName, str(rm["name"])))
+		}
+		if v := asMap(rm["validate"]); v != nil {
+			// Only the deny conditions count (not the human-readable message).
+			var conds strings.Builder
+			walk(v, func(k string, val any) {
+				if t, ok := val.(string); ok && k == "key" {
+					conds.WriteString(t + "\n")
+				}
+			})
+			registryOK = strings.Contains(conds.String(), "starts_with(element.image, 'registry.internal.") && strings.Contains(conds.String(), "@sha256:")
+		}
+		for _, vi := range asList(rm["verifyImages"]) {
+			vm := asMap(vi)
+			secret := get(vm, "attestors")
+			var secretName, secretNS string
+			walk(secret, func(k string, v any) {
+				if k == "secret" {
+					secretName, secretNS = str(get(v, "name")), str(get(v, "namespace"))
+				}
+			})
+			refs := stringList(vm["imageReferences"])
+			internalOnly := len(refs) > 0
+			for _, ref := range refs {
+				if !strings.HasPrefix(ref, "registry.internal.") {
+					internalOnly = false
+				}
+			}
+			signatureOK = str(vm["type"]) == "Cosign" && secretName == "cosign-public-key" && secretNS == "kyverno" &&
+				str(vm["required"]) == "true" && str(vm["verifyDigest"]) == "true" && str(vm["mutateDigest"]) == "false" && internalOnly
+		}
+	}
+	if !registryOK {
+		problems = append(problems, admissionPolicyName+": must reject images that are not registry.internal.<domain>/...@sha256:<digest>")
+	}
+	if !signatureOK {
+		problems = append(problems, admissionPolicyName+": must verify a Cosign signature (required, verifyDigest) with the key in Secret kyverno/cosign-public-key for registry.internal.* images")
+	}
+
+	// Kyverno itself: digest-pinned images and webhooks scoped by the platform-owned namespace label.
+	kyverno := false
+	for _, a := range sm.ofKind("Application") {
+		if str(get(a.Doc, "spec", "source", "chart")) != "kyverno" {
+			continue
+		}
+		kyverno = true
+		var text strings.Builder
+		walk(get(a.Doc, "spec", "source", "helm"), func(k string, v any) {
+			if k == "tag" {
+				text.WriteString(str(v) + "\n")
+			}
+		})
+		if strings.Count(text.String(), "@sha256:") < 3 {
+			problems = append(problems, fmt.Sprintf("%s: kyverno images (admission controller, init container, CRD migration) must be pinned by digest", a.File))
+		}
+		sel := get(a.Doc, "spec", "source", "helm", "valuesObject", "config", "webhooks", "namespaceSelector", "matchLabels", labelImageAdmission)
+		if str(sel) != "enforced" {
+			problems = append(problems, fmt.Sprintf("%s: kyverno webhooks must be scoped with namespaceSelector %s=enforced", a.File, labelImageAdmission))
+		}
+	}
+	if !kyverno {
+		problems = append(problems, "kyverno Application not found")
+	}
+
+	// Every product namespace opts in to the scoped webhook.
+	for _, ns := range sm.namespaceNames() {
+		if imageAdmissionNamespace(ns) && sm.Namespaces[ns][labelImageAdmission] != "enforced" {
+			problems = append(problems, fmt.Sprintf("%s: product namespace must carry %s=enforced", ns, labelImageAdmission))
+		}
 	}
 	return problems
 }

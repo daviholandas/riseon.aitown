@@ -8,7 +8,7 @@ metadata:
 spec:
   project: forge
   source:
-    repoURL: https://woodpecker-ci.org/helm
+    repoURL: ghcr.io/woodpecker-ci/helm
     chart: woodpecker
     targetRevision: 3.1.0
     helm:

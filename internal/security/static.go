@@ -32,7 +32,7 @@ type egressAllowlistDoc struct {
 
 func yamlUnmarshal(raw string, out any) error { return yaml.Unmarshal([]byte(raw), out) }
 
-// AuditStatic verifies 29 static GitSecOps invariants across Hub, Spoke, Ansible, SOPS, DNS, and Factory files.
+// AuditStatic verifies 30 static GitSecOps invariants across Hub, Spoke, Ansible, SOPS, DNS, and Factory files.
 // Structured inputs (YAML, JSON/HuJSON, Compose, Go source) are parsed and asserted semantically
 // rather than grepped, so comments and look-alike strings cannot satisfy a check.
 func AuditStatic(repoDir string) AuditReport {
@@ -177,6 +177,10 @@ func AuditStatic(repoDir string) AuditReport {
 	// 14. Spoke default-deny NetworkPolicies
 	addP("sec-spoke-netpol-deny", "Spoke namespaces define default-deny NetworkPolicies", SeverityCritical,
 		checkSpokeNetpol(sm), "default-deny-all NetworkPolicies (Ingress+Egress) present across Spoke namespaces")
+
+	// 14b. Argo CD least privilege, reconciled policies and signed-image admission (ADR-0008)
+	addP("sec-spoke-gitops-admission", "Argo CD least privilege, reconciled security policies and fail-closed signed-image admission", SeverityCritical,
+		checkSpokeGitOps(sm), "Argo CD projects least-privilege, policies reconciled, signed-image admission enforced")
 
 	// 15. Gateway isolation (internal vs opt-in public)
 	addP("sec-spoke-gateway-isolation", "Envoy Gateway isolates internal-ingress from opt-in public-ingress", SeverityHigh,

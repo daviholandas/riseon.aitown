@@ -6,6 +6,8 @@ metadata:
   labels:
     aitown.io/internal-ingress: "allowed"
     pod-security.kubernetes.io/enforce: baseline
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
 ---
 apiVersion: v1
 kind: Namespace
@@ -13,6 +15,8 @@ metadata:
   name: gateway-system
   labels:
     pod-security.kubernetes.io/enforce: baseline
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
 ---
 apiVersion: v1
 kind: Namespace
@@ -20,6 +24,8 @@ metadata:
   name: cert-manager
   labels:
     pod-security.kubernetes.io/enforce: baseline
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
 ---
 apiVersion: v1
 kind: Namespace
@@ -28,6 +34,8 @@ metadata:
   labels:
     aitown.io/internal-ingress: "allowed"
     pod-security.kubernetes.io/enforce: restricted
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
 ---
 apiVersion: v1
 kind: Namespace
@@ -36,6 +44,8 @@ metadata:
   labels:
     aitown.io/internal-ingress: "allowed"
     pod-security.kubernetes.io/enforce: restricted
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
 ---
 apiVersion: v1
 kind: Namespace
@@ -44,6 +54,8 @@ metadata:
   labels:
     aitown.io/internal-ingress: "allowed"
     pod-security.kubernetes.io/enforce: baseline
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
 ---
 apiVersion: v1
 kind: Namespace
@@ -51,6 +63,8 @@ metadata:
   name: renovate
   labels:
     pod-security.kubernetes.io/enforce: restricted
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
 ---
 apiVersion: v1
 kind: Namespace
@@ -58,3 +72,15 @@ metadata:
   name: products
   labels:
     pod-security.kubernetes.io/enforce: restricted
+    aitown.io/image-admission: enforced
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: kyverno
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
