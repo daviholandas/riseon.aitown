@@ -132,7 +132,12 @@ func collectImageRefs(r repo, compose m) (refs []imageRef) {
 			if mt[2] != "" {
 				stages[mt[2]] = true
 			}
-			if mt[1] == "scratch" || stages[mt[1]] || isSelfBuiltName(mt[1]) || !strings.Contains(mt[1], "@sha256:") {
+			if mt[1] == "scratch" || stages[mt[1]] {
+				continue
+			}
+			// Every other FROM must be pinned by digest; unpinned ones are kept (with no digest) so
+			// sec-images-lock-crossref can reject them. Self-built pinned bases are not third-party.
+			if strings.Contains(mt[1], "@sha256:") && isSelfBuiltName(mt[1]) {
 				continue
 			}
 			refs = append(refs, imageRef{filepath.ToSlash(rel), mt[1]})
@@ -157,7 +162,10 @@ func checkImagesCrossRef(lock imagesLock, refs []imageRef) []string {
 	for _, ref := range refs {
 		_, tag, digest := splitImage(ref.Ref)
 		if !sha256DigestRE.MatchString(digest) {
-			continue // unpinned or malformed; reported by sec-hub-compose-digests
+			if strings.HasPrefix(ref.Source, "hub/images/") {
+				problems = append(problems, fmt.Sprintf("%s: FROM %s must be pinned by a sha256 digest", ref.Source, ref.Ref))
+			}
+			continue // other unpinned refs are reported by sec-hub-compose-digests
 		}
 		norm := normalizeImage(ref.Ref)
 		var cands []lockEntry
