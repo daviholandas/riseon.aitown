@@ -553,3 +553,36 @@ func TestListenUnixModeAndGroup(t *testing.T) {
 		t.Fatalf("chgrp to a non-member group must fail for unprivileged process")
 	}
 }
+
+func TestValidateEnvRejectsHubSecretsOnCreateAndExecPaths(t *testing.T) {
+	forbidden := []string{
+		"OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GOOGLE_API_KEY", "TELEGRAM_BOT_TOKEN", "HERMES_DASHBOARD_PASSWORD",
+		"AITOWN_WOODPECKER_TOKEN", "AITOWN_FORGEJO_LEAD_TOKEN", "AITOWN_FORGEJO_TOKEN", "AITOWN_GITHUB_LEAD_TOKEN",
+		"AITOWN_GITHUB_APP_TOKEN", "AITOWN_GITHUB_APP_PRIVATE_KEY_PATH", "AITOWN_FORGEJO_ADMIN_TOKEN", "GITHUB_ADMIN_TOKEN",
+		"MISTRAL_API_KEY", "some_service_api_key", "openai_api_key",
+	}
+	for _, name := range forbidden {
+		if _, err := validateEnv(map[string]string{name: "x"}); err == nil {
+			t.Errorf("validateEnv must reject %s", name)
+		}
+		// Create path (ValidateAndBuild) uses the same validation as the exec path.
+		p := DefaultPolicy()
+		if _, err := p.ValidateAndBuild(CreateRequest{TaskID: "t1", Env: map[string]string{"AITOWN_FORGE_TOKEN": "ok"}}); err != nil {
+			t.Fatalf("baseline create must pass: %v", err)
+		}
+		if _, err := p.ValidateAndBuild(CreateRequest{TaskID: "t1", Env: map[string]string{name: "x"}}); err == nil {
+			t.Errorf("ValidateAndBuild must reject %s", name)
+		}
+	}
+}
+
+func TestValidateEnvKeepsRoleScopedTokensWorking(t *testing.T) {
+	env := map[string]string{
+		"AITOWN_FORGE_TOKEN": "t", "GITHUB_TOKEN": "g", "AITOWN_FORGEJO_URL": "https://forge.example.com",
+		"AITOWN_FORGE_PROVIDER": "forgejo", "AITOWN_FORGEJO_ENGINEER_TOKEN": "e", "AITOWN_FORGEJO_REVIEWER_TOKEN": "r", "MISE_YES": "1",
+	}
+	out, err := validateEnv(env)
+	if err != nil || len(out) != len(env) {
+		t.Fatalf("role-scoped env must pass: %v %v", out, err)
+	}
+}

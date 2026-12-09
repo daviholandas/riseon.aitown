@@ -115,7 +115,7 @@ def test_sandbox_and_plugin_role_tables_agree(monkeypatch):
     mod, _ = _load_v0236_sandbox_module(monkeypatch)
     assert mod.ROLES == cred.ROLES and mod.LEAD_ROLE == cred.LEAD
     for role in ("engineer", "reviewer"):
-        assert mod.ROLE_SANDBOX_TOKEN_SOURCES[role]["AITOWN_FORGEJO_TOKEN"] == cred.FORGEJO_ROLE_TOKEN_ENV[role]
+        assert mod.ROLE_SANDBOX_TOKEN_SOURCES[role]["AITOWN_FORGE_TOKEN"] == cred.FORGEJO_ROLE_TOKEN_ENV[role]
         assert mod.ROLE_SANDBOX_TOKEN_SOURCES[role]["GITHUB_TOKEN"] == cred.GITHUB_ROLE_TOKEN_ENV[role]
     assert mod.ROLE_SANDBOX_TOKEN_SOURCES[cred.LEAD] == {}
 
@@ -127,11 +127,11 @@ def test_each_sandbox_gets_only_its_own_forge_token(monkeypatch):
     lead = mod.build_sandbox_env("architect-lead", ALL_SECRETS)
     assert eng == {
         "AITOWN_FORGE_PROVIDER": "forgejo", "AITOWN_FORGEJO_URL": "https://forge.example.com",
-        "AITOWN_FORGEJO_TOKEN": "fj-engineer-write", "GITHUB_TOKEN": "gh-engineer-write",
+        "AITOWN_FORGE_TOKEN": "fj-engineer-write", "GITHUB_TOKEN": "gh-engineer-write",
     }
     assert rev == {
         "AITOWN_FORGE_PROVIDER": "forgejo", "AITOWN_FORGEJO_URL": "https://forge.example.com",
-        "AITOWN_FORGEJO_TOKEN": "fj-reviewer-read", "GITHUB_TOKEN": "gh-reviewer-read",
+        "AITOWN_FORGE_TOKEN": "fj-reviewer-read", "GITHUB_TOKEN": "gh-reviewer-read",
     }
     # The orchestrator's scratch sandbox is credential-free; unknown callers fail closed the same way.
     assert lead == {"AITOWN_FORGE_PROVIDER": "forgejo", "AITOWN_FORGEJO_URL": "https://forge.example.com"}
@@ -148,9 +148,9 @@ def test_reviewer_sandbox_never_receives_a_write_token(monkeypatch):
     only_writers = {k: v for k, v in ALL_SECRETS.items() if "REVIEWER" not in k}
     env = mod.build_sandbox_env("reviewer", only_writers)
     assert not (set(env.values()) & writers)
-    assert "AITOWN_FORGEJO_TOKEN" not in env and "GITHUB_TOKEN" not in env
+    assert "AITOWN_FORGE_TOKEN" not in env and "GITHUB_TOKEN" not in env
     # Tampering with the table to point the reviewer at a write credential is refused.
-    monkeypatch.setitem(mod.ROLE_SANDBOX_TOKEN_SOURCES["reviewer"], "AITOWN_FORGEJO_TOKEN", "AITOWN_FORGEJO_ENGINEER_TOKEN")
+    monkeypatch.setitem(mod.ROLE_SANDBOX_TOKEN_SOURCES["reviewer"], "AITOWN_FORGE_TOKEN", "AITOWN_FORGEJO_ENGINEER_TOKEN")
     with pytest.raises(RuntimeError, match="write-capable"):
         mod.build_sandbox_env("reviewer", ALL_SECRETS)
 
@@ -172,7 +172,7 @@ def test_forwarding_sources_never_match_the_secret_denylist(monkeypatch):
     for mapping in mod.ROLE_SANDBOX_TOKEN_SOURCES.values():
         for host_name in mapping.values():
             assert not mod._NEVER_FORWARD_SOURCES.search(host_name), host_name
-    monkeypatch.setitem(mod.ROLE_SANDBOX_TOKEN_SOURCES["engineer"], "AITOWN_FORGEJO_TOKEN", "AITOWN_WOODPECKER_TOKEN")
+    monkeypatch.setitem(mod.ROLE_SANDBOX_TOKEN_SOURCES["engineer"], "AITOWN_FORGE_TOKEN", "AITOWN_WOODPECKER_TOKEN")
     with pytest.raises(RuntimeError, match="refusing to forward"):
         mod.build_sandbox_env("engineer", ALL_SECRETS)
 
@@ -196,14 +196,14 @@ def test_exec_sends_role_env_through_broker_exec_request_only(monkeypatch):
     create = next(p for m, path, p in calls if path == "/v1/sandboxes")
     assert "env" not in create, "credentials must not be baked into the container at creation"
     exec_payload = calls[-1][2]
-    assert exec_payload["env"]["AITOWN_FORGEJO_TOKEN"] == "fj-reviewer-read"
+    assert exec_payload["env"]["AITOWN_FORGE_TOKEN"] == "fj-reviewer-read"
     assert "fj-engineer-write" not in str(calls)
     assert "sk-proj-" not in str(calls) and "wp-token" not in str(calls)
 
     calls.clear()
     lead = mod.DockerGVisorEnvironment("/workspaces", 60, task_id="x", broker=FakeBroker(), env=ALL_SECRETS, role="architect-lead")
     lead.execute("ls")
-    assert "AITOWN_FORGEJO_TOKEN" not in calls[-1][2]["env"]
+    assert "AITOWN_FORGE_TOKEN" not in calls[-1][2]["env"]
 
 
 def test_role_is_detected_from_the_profile_environment(monkeypatch):
