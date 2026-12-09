@@ -13,9 +13,6 @@ spec:
     helm:
       valuesObject:
         fullnameOverride: vm
-        victoria-metrics-operator:
-          admissionWebhooks:
-            enabled: false
         prometheus-operator:
           enabled: false
         kubeControllerManager:
@@ -26,9 +23,21 @@ spec:
           enabled: false
         kubeProxy:
           enabled: false
-        victoria-metrics:
-          enabled: true
-          server:
+        # VictoriaMetrics operator and the VM* custom resources (vmsingle, vmagent, vmalert, alertmanager).
+        # NOTE: the former `victoria-metrics.server.*` block was a dead key for this chart (retention stayed at the
+        # chart default and no limits were applied); the single-node settings live under `vmsingle.spec`.
+        victoria-metrics-operator:
+          admissionWebhooks:
+            enabled: false
+          resources:
+            requests:
+              cpu: 50m
+              memory: 96Mi
+            limits:
+              cpu: 300m
+              memory: 256Mi
+        vmsingle:
+          spec:
             retentionPeriod: 7d
             resources:
               requests:
@@ -36,7 +45,16 @@ spec:
                 memory: 384Mi
               limits:
                 cpu: "1"
-                memory: 768Mi
+                memory: 1Gi
+        vmagent:
+          spec:
+            resources:
+              requests:
+                cpu: 50m
+                memory: 96Mi
+              limits:
+                cpu: 300m
+                memory: 256Mi
         grafana:
           enabled: true
           admin:
@@ -57,18 +75,90 @@ spec:
               memory: 384Mi
           service:
             type: ClusterIP
+        # ---- Alerting (curated) ------------------------------------------------------------------------
+        # Default rules: only the groups whose scrape targets exist on this single-node K3s Spoke. etcd,
+        # controller-manager, scheduler and kube-proxy are not scraped (K3s embeds them), so their groups would
+        # alert "down" forever. API-server SLO burn-rate recordings are skipped (expensive, no SLO consumer).
+        # AI Town rules (disk, memory, certificates, Argo CD, Forgejo/Woodpecker, CI, Hub, backups) live in
+        # spoke/clusters/main/platform/monitoring/rules/aitown-alerts.yaml.
         defaultRules:
-          create: false
+          create: true
+          groups:
+            etcd:
+              create: false
+            kubernetesSystemControllerManager:
+              create: false
+            kubeScheduler:
+              create: false
+            kubernetesSystemScheduler:
+              create: false
+            kubeApiserverAvailability:
+              create: false
+            kubeApiserverBurnrate:
+              create: false
+            kubeApiserverHistogram:
+              create: false
+            kubeApiserverSlos:
+              create: false
+            vmcluster:
+              create: false
+          rules:
+            # Single node: overcommit alerts ("cannot survive the loss of a node") would fire permanently.
+            KubeCPUOvercommit:
+              create: false
+            KubeMemoryOvercommit:
+              create: false
+            # Replaced by the AI Town specific, higher-signal rules below.
+            CPUThrottlingHigh:
+              create: false
         vmalert:
-          enabled: false
+          enabled: true
+          spec:
+            evaluationInterval: 30s
+            resources:
+              requests:
+                cpu: 25m
+                memory: 48Mi
+              limits:
+                cpu: 200m
+                memory: 128Mi
         alertmanager:
-          enabled: false
+          enabled: true
+          spec:
+            # Full Alertmanager configuration (Telegram receiver, routes, inhibit rules) is supplied by the SOPS
+            # secret `alertmanager-config` (key `alertmanager.yaml`, see secrets/examples/spoke-alertmanager.example.yaml).
+            configSecret: alertmanager-config
+            resources:
+              requests:
+                cpu: 10m
+                memory: 32Mi
+              limits:
+                cpu: 100m
+                memory: 96Mi
+            storage:
+              volumeClaimTemplate:
+                spec:
+                  accessModes:
+                    - ReadWriteOnce
+                  resources:
+                    requests:
+                      storage: 1Gi
         kube-state-metrics:
           enabled: true
+          resources:
+            requests:
+              cpu: 20m
+              memory: 48Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
           metricLabelsAllowlist:
             - namespaces=[aitown.io/stage,app.kubernetes.io/managed-by]
             - pods=[app.kubernetes.io/name,app.kubernetes.io/part-of,aitown.io/stage]
             - deployments=[app.kubernetes.io/name,app.kubernetes.io/part-of,aitown.io/stage]
+        # Node-exporter needs hostPath access (/, /proc, /sys) that `monitoring` (PSA baseline) forbids, so the
+        # chart's copy stays off and a dedicated, narrowly scoped namespace runs it instead:
+        # spoke/clusters/main/platform/monitoring/node-exporter/node-exporter.yaml (docs/en/spoke-cluster.md).
         prometheus-node-exporter:
           enabled: false
         coreDns:

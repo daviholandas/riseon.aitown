@@ -1,0 +1,113 @@
+#!/usr/bin/env bash
+# aitown-spoke-restore-drill: restore the latest Spoke backups into a scratch directory and prove they are usable.
+#
+#   k3s         : restores the whole snapshot, requires state.db to pass PRAGMA integrity_check and the secrets
+#                 encryption config + token + TLS material to be present (without them the datastore is useless).
+#   forgejo, ci : restores ONLY the database snapshots (`--include /staging/db`; the repositories are never pulled
+#                 into the scratch area), requires every SQLite file to pass PRAGMA integrity_check, and requires a
+#                 snapshot younger than 26h.
+# Never writes outside the scratch directory (/var/lib/aitown/restore-drill). Exports
+# aitown_backup_drill_last_success_timestamp_seconds{backup=...}. Test seams as in aitown-spoke-backup, plus
+# AITOWN_DRILL_TARGETS="k3s forgejo ci" and AITOWN_CREDENTIAL_FILE_<NAME> (env file per repository).
+set -Eeuo pipefail
+umask 077
+
+ROOT="${AITOWN_ROOT:-/var/lib/aitown}"
+ENV_CACHE="${AITOWN_BACKUP_ENV:-/etc/aitown/backup.env}"
+RESTIC_BIN="${AITOWN_RESTIC_BIN:-/usr/local/bin/restic}"
+RESTORE="$ROOT/restore-drill"
+TEXTFILE="$ROOT/textfile"
+KEEP="${KEEP:-0}"
+read -ra TARGETS <<<"${AITOWN_DRILL_TARGETS:-k3s forgejo ci}"
+MAX_AGE=$((26 * 3600))
+MAGIC="SQLite format 3"
+mkdir -p "$TEXTFILE"
+install -d -m 0700 "$RESTORE"
+find "$RESTORE" -mindepth 1 -delete
+
+# Load KEY=VALUE credentials without evaluating them as shell. $1 = file, $2 = repository variable to use.
+use_credentials() {
+  local file="$1" repo_var="$2" k v
+  unset RESTIC_REPOSITORY RESTIC_REPOSITORY_K3S RESTIC_PASSWORD AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_DEFAULT_REGION || true
+  [[ -f "$file" ]] || { echo "credentials $file not found" >&2; return 1; }
+  while IFS='=' read -r k v; do
+    [[ "$k" =~ ^(RESTIC_[A-Z0-9_]+|AWS_[A-Z0-9_]+)$ ]] && export "$k=$v"
+  done <"$file"
+  export RESTIC_REPOSITORY="${!repo_var:?$repo_var missing in $file}"
+  : "${RESTIC_PASSWORD:?RESTIC_PASSWORD missing}"
+}
+fetch_secret() { # $1 namespace, $2 output file
+  [[ "${AITOWN_SKIP_KUBECTL:-0}" == "1" ]] && return 0
+  k3s kubectl -n "$1" get secret backup-restic \
+    -o go-template='{{range $k,$v := .data}}{{$k}}={{$v | base64decode}}{{"\n"}}{{end}}' >"$2"
+}
+check_dbs() { # $1 directory; prints a summary, returns 1 on any failure
+  local dir="$1" f dbs=0 bad=0 res
+  while IFS= read -r -d '' f; do
+    [[ "$(head -c 15 "$f" 2>/dev/null)" == "$MAGIC" ]] || continue
+    dbs=$((dbs + 1))
+    res=$(sqlite3 "file:$f?mode=ro" 'PRAGMA integrity_check;' 2>&1 || true)
+    if [[ "$res" == "ok" ]]; then echo "  ok   ${f#"$RESTORE"/}"; else echo "  FAIL ${f#"$RESTORE"/}: $res" >&2; bad=$((bad + 1)); fi
+  done < <(find "$dir" -type f -print0)
+  echo "  $dbs SQLite databases, $bad failed"
+  [[ "$dbs" -ge 1 && "$bad" -eq 0 ]]
+}
+latest_age() { # seconds since the newest snapshot of the current repository
+  local ts
+  ts=$("$RESTIC_BIN" snapshots latest --json | python3 -c 'import sys,json,datetime;s=json.load(sys.stdin);t=max(x["time"] for x in s);print(int(datetime.datetime.fromisoformat(t[:19]+"+00:00").timestamp()))')
+  echo $(( $(date +%s) - ts ))
+}
+export_metric() {
+  local tmp
+  tmp=$(mktemp "$TEXTFILE/.aitown_backup_drill.XXXXXX")
+  printf 'aitown_backup_drill_last_success_timestamp_seconds{backup="%s"} %s\n' "$1" "$(date +%s)" >"$tmp"
+  chmod 0644 "$tmp"
+  mv -f "$tmp" "$TEXTFILE/aitown_backup_drill_$1.prom"
+}
+
+failures=0
+for t in "${TARGETS[@]}"; do
+  echo "==> drill: $t"
+  # A bare subshell (not part of an && / || / if list) keeps `set -e` effective inside; the exit code is read after.
+  set +e
+  (
+    set -Eeuo pipefail
+    case "$t" in
+      k3s)
+        use_credentials "$ENV_CACHE" RESTIC_REPOSITORY_K3S
+        "$RESTIC_BIN" restore latest --tag k3s --host aitown-spoke --target "$RESTORE/k3s"
+        check_dbs "$RESTORE/k3s"
+        s=$(find "$RESTORE/k3s" -type d -path '*/k3s/server' | head -n1)
+        [[ -n "$s" ]] || { echo "  FAIL: no k3s/server tree restored" >&2; exit 1; }
+        for need in cred/encryption-config.json token tls; do
+          [[ -e "$s/$need" ]] || { echo "  FAIL: $need missing (the datastore would be unreadable)" >&2; exit 1; }
+        done
+        age=$(latest_age); [[ "$age" -le "$MAX_AGE" ]] || { echo "  FAIL: newest snapshot is ${age}s old" >&2; exit 1; }
+        ;;
+      forgejo|ci)
+        ns=forge; [[ "$t" == "ci" ]] && ns=ci
+        cred_override="AITOWN_CREDENTIAL_FILE_${t^^}"
+        cred="${!cred_override:-$RESTORE/.cred-$t}"
+        [[ -n "${!cred_override:-}" ]] || fetch_secret "$ns" "$cred"
+        use_credentials "$cred" RESTIC_REPOSITORY
+        "$RESTIC_BIN" restore latest --include /staging/db --target "$RESTORE/$t"
+        check_dbs "$RESTORE/$t"
+        age=$(latest_age); [[ "$age" -le "$MAX_AGE" ]] || { echo "  FAIL: newest snapshot is ${age}s old" >&2; exit 1; }
+        ;;
+      *) echo "unknown drill target $t" >&2; exit 2 ;;
+    esac
+  )
+  rc=$?
+  set -e
+  if [[ "$rc" -eq 0 ]]; then
+    echo "  $t: OK"
+    export_metric "$t"
+  else
+    echo "  $t: FAILED (exit $rc)" >&2
+    failures=$((failures + 1))
+  fi
+done
+
+if [[ "$KEEP" != "1" ]]; then find "$RESTORE" -mindepth 1 -delete; fi
+[[ "$failures" -eq 0 ]] || { echo "RESTORE DRILL FAILED ($failures target(s))" >&2; exit 1; }
+echo "RESTORE DRILL OK (${TARGETS[*]})"

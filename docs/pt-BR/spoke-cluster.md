@@ -16,12 +16,35 @@ Todo namespace gerenciado impõe **NetworkPolicy padrão `default-deny`** (`sec-
 |---|---|---|---|
 | `argocd` | `baseline` | Controladores e UI do Argo CD | Somente `internal-gateway` |
 | `forge` | `baseline` | Forgejo (Git + Registry OCI privado) | Somente `internal-gateway` |
-| `monitoring` | `baseline` | VictoriaMetrics + Grafana | Somente `internal-gateway` |
+| `monitoring` | `baseline` | VictoriaMetrics, vmalert, Alertmanager, ingest vmauth, Grafana | Somente `internal-gateway` |
+| `monitoring-node` | `privileged` (exceção documentada, [abaixo](#exceção-psa-do-node-exporter)); `baseline` audit/warn | Somente o DaemonSet node-exporter | Sem ingress |
 | `ci` | `restricted` | Servidor Woodpecker, agentes e Pods de step comuns (`pool: steps`) | Somente `internal-gateway` |
 | `ci-build` | `baseline` enforce (exceção documentada, [ADR-0007](adr/ADR-0007-ci-pod-security-and-registry-path.md)); `restricted` audit/warn | Pods de build de imagem com Buildah rootless (`pool: build`) | Sem ingress |
 | `renovate` | `restricted` | Automação de atualização de dependências | Sem ingress |
 | `products` | `restricted` | Namespace compartilhado de produtos | Opt-in explícito em `public-gateway` |
 | `product-<app>` | `restricted` | Um namespace por produto integrado (`products/<app>/onboarding/`) | Opt-in explícito em `public-gateway` |
+
+### Exceção PSA do node-exporter
+
+As métricas de host (disco, memória, carga) exigem que o node-exporter leia o sistema de arquivos raiz do host, `/proc`, `/sys` e o diretório textfile por volumes `hostPath`. O `hostPath` é proibido pelo Pod Security `baseline` e `restricted`, então o `monitoring` não pode hospedá-lo e o node-exporter do próprio chart permanece desativado. A exceção fica confinada ao namespace dedicado `monitoring-node` (declarado em `spoke/policies/network-policies-monitoring.yaml` para que o `aitown setup` o crie antes do Argo CD; `spoke/clusters/main/platform/monitoring/node-exporter/node-exporter.yaml` contém a carga):
+
+- ele só pode conter o DaemonSet `node-exporter`: o `aitown security audit --static` (`sec-spoke-psa`) falha diante de qualquer outro tipo de workload, de qualquer Application do Argo CD que aponte para o namespace, da ausência do label `aitown.io/privileged-exception: node-exporter` ou dos labels `baseline` de audit/warn, e nenhum outro namespace pode impor `privileged`;
+- o DaemonSet roda como `65534`, com `allowPrivilegeEscalation: false`, `capabilities.drop: [ALL]`, rootfs somente leitura, sem `privileged`, sem `hostNetwork`/`hostPID`/`hostIPC`, e todo `hostPath` montado `readOnly` (a auditoria verifica cada ponto e rejeita sockets de runtime de containers);
+- `default-deny-all` mais uma regra de ingress: somente o `vmagent` em `monitoring` alcança `:9100`; o pod não tem egress.
+
+## Alertas, métricas de host e backups
+
+As operações de dia 2 ficam em `spoke/clusters/main/platform/monitoring/` e `.../backup/` (aplicadas pela Application raiz) e em `spoke/policies/network-policies-monitoring.yaml` (NetworkPolicies aditivas):
+
+| Caminho | Finalidade |
+|---|---|
+| `platform/victoria-metrics.yaml` | vmalert, Alertmanager (`configSecret`), regras padrão selecionadas, limites de recursos |
+| `monitoring/rules/aitown-alerts.yaml` | regras de alerta do AI Town |
+| `monitoring/node-exporter/`, `monitoring/scrapes/` | métricas de host, coletas de Argo CD / cert-manager / Woodpecker |
+| `monitoring/ingest/vmauth-ingest.yaml` | ingest autenticado, somente escrita, pela Tailnet para o vmagent do Hub |
+| `backup/forgejo-backup.yaml`, `backup/woodpecker-backup.yaml` | CronJobs diários (`forge`, `ci`): backup online do SQLite + restic, Pod Security `restricted` |
+
+Os CronJobs de backup rodam **dentro do `restricted`** (não-root com o uid dono do volume, sem escalonamento de privilégio, todas as capabilities removidas, seccomp `RuntimeDefault`, rootfs somente leitura, sem hostPath); seu único egress é DNS e HTTPS público para o repositório offsite (faixas privadas, da Tailnet e link-local excluídas). O datastore do K3s é copiado a partir do host (não é um objeto Kubernetes) pela role Ansible `spoke_ops`. Detalhes: [observabilidade](runbooks/observability.md), [recuperação](runbooks/recovery.md#5-backups).
 
 ## Forgejo & Woodpecker CI On-Premise
 

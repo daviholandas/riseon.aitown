@@ -14,6 +14,8 @@
       tags: [tailscale]
     - role: k3s
       tags: [k3s]
+    - role: spoke_ops
+      tags: [spoke_ops]
   tasks:
     - name: Flush pending handlers before final validation
       ansible.builtin.meta: flush_handlers

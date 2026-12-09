@@ -2,6 +2,7 @@ package provision
 
 import (
 	"context"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -42,11 +43,19 @@ func TestPlanSetupDeterministicAndRequiresApprovalHash(t *testing.T) {
 		t.Fatal("expected error for invalid approval hash")
 	}
 
+	if err := os.MkdirAll(filepath.Join(repoDir, "hub"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	envPath := filepath.Join(repoDir, "hub", ".env")
+	if err := os.WriteFile(envPath, []byte("AITOWN_REPOSITORY=example-owner/example-repo\nKOMODO_PASSKEY=s3cret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	var ran []string
 	rep, err := ApplySetup(context.Background(), SetupOptions{
-		Role:        "hub",
-		RepoDir:     repoDir,
-		ApprovePlan: p1.Hash,
+		Role:            "hub",
+		RepoDir:         repoDir,
+		ApprovePlan:     p1.Hash,
+		LookupDockerGID: func() (string, error) { return "989", nil },
 		RunLocal: func(_ context.Context, _ string, name string, args ...string) error {
 			ran = append(ran, name+" "+strings.Join(args, " "))
 			return nil
@@ -55,8 +64,120 @@ func TestPlanSetupDeterministicAndRequiresApprovalHash(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ApplySetup failed: %v", err)
 	}
-	if rep.Status != "applied" || len(ran) != 2 {
+	if rep.Status != "applied" || len(ran) != 3 {
 		t.Fatalf("unexpected execution report %+v ran=%v", rep, ran)
+	}
+	if !strings.HasPrefix(ran[1], "make hub-images-pull AITOWN_REPOSITORY=example-owner/example-repo") {
+		t.Fatalf("images must be verified and pulled before compose up, got %q", ran[1])
+	}
+	if !strings.Contains(ran[2], "compose") || !strings.Contains(ran[2], " up -d --no-build --pull never") || strings.Contains(ran[2], "--build ") || strings.HasSuffix(ran[2], "--build") {
+		t.Fatalf("compose up must use pre-pulled images without --build, got %q", ran[2])
+	}
+	env, _ := os.ReadFile(envPath)
+	if !strings.Contains(string(env), "DOCKER_GID=989\n") || !strings.Contains(string(env), "BROKER_SOCKET_GID=10001\n") || !strings.Contains(string(env), "KOMODO_PASSKEY=s3cret") {
+		t.Fatalf("hub/.env not updated as expected:\n%s", env)
+	}
+}
+
+func TestApplySetupHubFailsClosedWithoutVerifiedImages(t *testing.T) {
+	repoDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(repoDir, "ansible"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, "ansible", "hub.yml"), []byte("- hosts: localhost\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := PlanSetup("hub", repoDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(failMake bool, ran *[]string) func(context.Context, string, string, ...string) error {
+		return func(_ context.Context, _ string, name string, args ...string) error {
+			*ran = append(*ran, name+" "+strings.Join(args, " "))
+			if failMake && name == "make" {
+				return errors.New("cosign verify failed")
+			}
+			return nil
+		}
+	}
+	base := SetupOptions{Role: "hub", RepoDir: repoDir, ApprovePlan: plan.Hash, LookupDockerGID: func() (string, error) { return "989", nil }}
+
+	// No AITOWN_REPOSITORY: nothing but ansible may run.
+	t.Setenv("AITOWN_REPOSITORY", "")
+	var ran []string
+	opts := base
+	opts.RunLocal = run(false, &ran)
+	if _, err := ApplySetup(context.Background(), opts); err == nil || !strings.Contains(err.Error(), "AITOWN_REPOSITORY") {
+		t.Fatalf("expected AITOWN_REPOSITORY error, got %v", err)
+	}
+	for _, c := range ran {
+		if strings.HasPrefix(c, "docker") {
+			t.Fatalf("docker must not run without verified images: %v", ran)
+		}
+	}
+
+	// Verification failure: compose up must never run.
+	t.Setenv("AITOWN_REPOSITORY", "example-owner/example-repo")
+	ran = nil
+	opts.RunLocal = run(true, &ran)
+	if _, err := ApplySetup(context.Background(), opts); err == nil {
+		t.Fatal("expected verification failure to abort setup")
+	}
+	for _, c := range ran {
+		if strings.HasPrefix(c, "docker") {
+			t.Fatalf("compose up ran after failed verification: %v", ran)
+		}
+	}
+}
+
+func TestEnsureHubRuntimeEnv(t *testing.T) {
+	gid := func(v string) func() (string, error) { return func() (string, error) { return v, nil } }
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "hub"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "hub", ".env")
+
+	// Created when absent, with a private mode.
+	changed, err := EnsureHubRuntimeEnv(dir, gid("999"))
+	if err != nil || !changed {
+		t.Fatalf("create: changed=%v err=%v", changed, err)
+	}
+	if st, _ := os.Stat(path); st.Mode().Perm() != 0o600 {
+		t.Fatalf("mode = %v, want 0600", st.Mode().Perm())
+	}
+	// Idempotent.
+	if changed, err := EnsureHubRuntimeEnv(dir, gid("999")); err != nil || changed {
+		t.Fatalf("second run: changed=%v err=%v", changed, err)
+	}
+	// Stale GID rewritten (once), commented placeholder and secrets preserved, custom broker GID kept.
+	seed := "# DOCKER_GID=1\nKOMODO_PASSKEY=abc\nDOCKER_GID=1\nDOCKER_GID=2\nBROKER_SOCKET_GID=20000\n"
+	if err := os.WriteFile(path, []byte(seed), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := EnsureHubRuntimeEnv(dir, gid("988")); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := os.ReadFile(path)
+	want := "# DOCKER_GID=1\nKOMODO_PASSKEY=abc\nDOCKER_GID=988\nBROKER_SOCKET_GID=20000\n"
+	if string(got) != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
+	}
+	if st, _ := os.Stat(path); st.Mode().Perm() != 0o640 {
+		t.Fatalf("existing mode must be preserved, got %v", st.Mode().Perm())
+	}
+	// The broker socket group must never equal the docker group.
+	if _, err := EnsureHubRuntimeEnv(dir, gid("20000")); err == nil {
+		t.Fatal("expected error when DOCKER_GID equals BROKER_SOCKET_GID")
+	}
+	if _, err := EnsureHubRuntimeEnv(dir, gid("abc")); err == nil {
+		t.Fatal("expected error for a non-numeric gid")
+	}
+	if _, err := EnsureHubRuntimeEnv(dir, func() (string, error) { return "", errors.New("no docker group") }); err == nil {
+		t.Fatal("expected lookup failure to propagate")
 	}
 }
 

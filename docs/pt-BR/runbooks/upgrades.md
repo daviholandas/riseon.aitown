@@ -1,0 +1,70 @@
+[English](../../en/runbooks/upgrades.md) | [Português](upgrades.md)
+
+# Runbook: Upgrades e Rollback
+
+Todo upgrade é uma mudança revisada em um lockfile ou em uma versão fixada no Git, seguida de uma convergência idempotente. Nada é atualizado implicitamente e nada é corrigido à mão em um host. Antes de qualquer upgrade, garanta que o último backup é recente e que o último restore drill passou ([runbook de recuperação](recovery.md#5-backups)); a role do K3s também tira o próprio snapshot.
+
+| Componente | Fixado em | Aplicado por | Atualiza quando |
+|---|---|---|---|
+| K3s | `security/artifacts.lock.yaml` (`k3s`: versão, URL do instalador, sha256), `ansible/group_vars/all.yml` (`k3s_version`), `ansible/roles/k3s/defaults/main.yml` (`k3s_apparmor_profile_reviewed_version`) | `make setup-spoke` (role Ansible `k3s`) | o `k3s --version` instalado difere de `k3s_version` |
+| Argo CD | `security/artifacts.lock.yaml` (`argocd`: versão, URL do manifesto em um commit, sha256) | `make setup-spoke` (role Ansible `k3s`) | a versão/checksum do lock difere da registrada no namespace `argocd` (`aitown.io/argocd-manifest-version`) |
+| Plataforma via Helm (Envoy Gateway, cert-manager, VictoriaMetrics, Forgejo, Woodpecker, Renovate) | `targetRevision` em `spoke/clusters/main/**` | Argo CD (auto-sync) | a mudança é mesclada na branch acompanhada |
+| Containers do Hub | digests em `hub/compose.yaml` / `hub/.env` (`AITOWN_*_DIGEST`), `security/images.lock.yaml` | `make setup-hub` (`aitown setup --role hub`) | os digests mudam; as assinaturas são verificadas antes do pull |
+| Binários de host (Tailscale, restic, ...) | `security/artifacts.lock.yaml`, `ansible/group_vars/all.yml` | `make setup-hub` / `make setup-spoke` | o lock muda |
+
+## 1. Atualizando o K3s
+
+1. Leia as notas de versão do K3s e do Kubernetes de todas as versões entre a instalada e a alvo. **Atualize uma versão minor do Kubernetes por vez**; a role recusa um downgrade e um minor pulado (sobrescreva um salto deliberado com `-e k3s_allow_minor_skip=true`).
+2. Revise `ansible/roles/k3s/files/apparmor-cri-containerd` contra o novo perfil do containerd do K3s. Só então defina `k3s_apparmor_profile_reviewed_version` com a nova versão: a role verifica `k3s_version == k3s_apparmor_profile_reviewed_version`, então o perfil nunca fica defasado em silêncio.
+3. Atualize os três lugares juntos: a entrada `k3s` de `security/artifacts.lock.yaml` (`version`, a tag da `url` e o `sha256` desse `install.sh`), `k3s_version` em `ansible/group_vars/all.yml` e a versão revisada acima. A role também verifica que `k3s_version` é igual à versão do lock, então uma atualização pela metade falha antes de tocar no nó.
+4. Confirme que os backups estão recentes: `BackupStale` não está disparando e `sudo systemctl start aitown-spoke-backup.service` funciona.
+5. Planeje e aplique:
+
+```bash
+make setup-spoke-plan          # revise o hash do plano
+make setup-spoke APPROVE_PLAN=<hash>
+```
+
+O que a role faz quando as versões diferem: verifica o salto de versão, tira um snapshot pré-upgrade consistente do datastore SQLite (`/var/lib/aitown/k3s-pre-upgrade/state-<antiga>-<timestamp>.db`, com verificação de integridade; os três mais recentes são mantidos), reexecuta o instalador com checksum verificado usando `INSTALL_K3S_VERSION` (que substitui o binário e reinicia o serviço), espera o nó ficar `Ready` **e** reportar o novo `kubeletVersion` e então continua (namespaces PSA, Argo CD, ...). Reexecutar com as versões iguais não faz nada.
+
+6. Verifique: `sudo k3s kubectl get nodes`, `argocd app list` (todos `Synced`/`Healthy`), nenhum alerta novo disparando, `make smoke` e, depois, um novo `make backup-restore-drill ROLE=spoke`.
+
+### Rollback do K3s
+
+O K3s não suporta downgrade in-place entre versões minor, e um minor mais novo pode ter migrado o esquema do datastore. Faça o rollback restaurando o snapshot pré-upgrade junto com o binário antigo:
+
+```bash
+sudo systemctl stop k3s
+# 1. recoloque a cópia pré-upgrade do datastore (use o arquivo mais recente da versão ANTIGA)
+ls -1t /var/lib/aitown/k3s-pre-upgrade/
+sudo sqlite3 /var/lib/aitown/k3s-pre-upgrade/state-<antiga>-<timestamp>.db 'PRAGMA integrity_check;'   # deve imprimir ok
+sudo cp -a /var/lib/aitown/k3s-pre-upgrade/state-<antiga>-<timestamp>.db /var/lib/rancher/k3s/server/db/state.db
+sudo rm -f /var/lib/rancher/k3s/server/db/state.db-wal /var/lib/rancher/k3s/server/db/state.db-shm
+# 2. reinstale a versão antiga com o instalador que já foi baixado e teve o checksum verificado
+sudo INSTALL_K3S_VERSION=<versao-antiga> INSTALL_K3S_SKIP_START=true /var/tmp/k3s-install.sh server \
+  --disable traefik --write-kubeconfig-mode 0640 --secrets-encryption \
+  --kube-apiserver-arg=admission-control-config-file=/etc/rancher/k3s/psa-config.yaml --node-name aitown-spoke
+sudo systemctl start k3s
+```
+
+Em seguida reverta a mudança no Git (lock, `k3s_version`, versão revisada do AppArmor) para que o repositório volte a corresponder ao nó. Para uma regressão de **patch** (mesmo minor) você pode, em vez disso, reverter a mudança no Git e reexecutar `make setup-spoke`: a role instala o patch mais antigo. Se o próprio nó estiver quebrado, reconstrua-o e restaure o datastore a partir do backup offsite ([runbook de recuperação](recovery.md#62-restaurando-o-spoke)).
+
+## 2. Atualizando o Argo CD
+
+1. Escolha a release, leia as notas de upgrade (mudanças de CRD e RBAC) e então atualize a entrada `argocd` de `security/artifacts.lock.yaml`: `version`, a `url` (fixada no **commit** da release, nunca em uma branch) e o `sha256` desse `manifests/install.yaml`. Mantenha `security/images.lock.yaml` (`quay.io/argoproj/argocd`, `indirect`) em sincronia.
+2. `make setup-spoke-plan` e `make setup-spoke APPROVE_PLAN=<hash>`. A role `k3s` baixa o manifesto com verificação de checksum, compara `<versão>/<prefixo do sha256>` com a anotação `aitown.io/argocd-manifest-version` do namespace `argocd` e, quando diferem, aplica o manifesto com server-side apply, reaplica a configuração `server.insecure`, registra a nova versão e espera o rollout de `argocd-server`, `argocd-repo-server`, `argocd-applicationset-controller` e do application controller. Use `-e argocd_force_apply=true` para reaplicar a mesma versão (por exemplo, após editar um recurso à mão).
+3. Verifique: `argocd version`, `argocd app list` e que nada fique `OutOfSync` por mais de 15 minutos (`ArgoAppOutOfSync`).
+
+Rollback: restaure a entrada anterior do lock e reexecute `make setup-spoke`; o server-side apply converge os manifestos de volta (leia antes as notas da release: mudanças de esquema de CRD podem ser sem volta; nesse caso restaure o snapshot do K3s acima).
+
+## 3. Atualizando os containers do Hub
+
+1. Mescle a mudança que atualiza as imagens; o CI (`hub-images.yml`) constrói, escaneia, assina e atesta as imagens próprias e imprime seus digests. Atualize os valores `AITOWN_*_DIGEST` em `hub/.env` (e os placeholders de `hub/.env.example` somente se o conjunto de variáveis mudar); digests de terceiros mudam em `hub/compose.yaml` **e** em `security/images.lock.yaml`.
+2. Confira que métricas e backups estão verdes e então execute `make setup-hub-plan` / `make setup-hub`. O `aitown setup --role hub` grava o GID do docker do host em `hub/.env`, executa `make hub-images-pull` (verificação da assinatura cosign e da proveniência SLSA de cada digest e, depois, o pull) e só então `docker compose up -d --no-build --pull never`. Uma falha de assinatura aborta antes de qualquer coisa ser substituída.
+3. Verifique: `docker compose ps`, nenhum alerta `HubContainer*`, `aitown smoke`.
+
+Rollback: defina os digests anteriores em `hub/.env` e reexecute `make setup-hub`. Rollbacks de dados usam o backup do Hub ([runbook de recuperação](recovery.md#61-restaurando-o-hub)).
+
+## 4. Toolchains dos sandboxes do Hub
+
+`hub/sandbox/mise.toml` acompanha as decisões de toolchain do repositório (`.mise.toml`: Go `1.27.5`, Python `3.14.x`). Após uma mudança, reconstrua a imagem `aitown-sandbox-base` (CI), atualize o digest como acima e execute `make hub-toolchains-sync` para renovar o volume `/toolchains`.

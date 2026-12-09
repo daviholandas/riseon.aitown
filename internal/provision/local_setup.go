@@ -21,6 +21,8 @@ type SetupOptions struct {
 	DryRun        bool
 	ApprovePlan   string
 	RunLocal      func(ctx context.Context, dir, name string, args ...string) error
+	// LookupDockerGID discovers the host docker group id (default: LookupDockerGID). Test seam.
+	LookupDockerGID func() (string, error)
 }
 
 // PlanSetup computes the deterministic SHA-256 plan for local Hub or Spoke convergence.
@@ -50,12 +52,25 @@ func PlanSetup(role, repoDir string) (Plan, error) {
 		},
 	}
 	if role == "hub" {
-		p.Steps = append(p.Steps, PlanStep{
-			ID:          "hub-compose",
-			Target:      "hub",
-			Description: "Render hub/headscale/config.yaml, build sandbox-broker/egress-proxy/hermes/sandbox-base images, and bring up Hub compose stack",
-			Command:     "docker compose -f hub/compose.yaml up -d --build",
-		})
+		p.Steps = append(p.Steps,
+			PlanStep{
+				ID:          "hub-env",
+				Target:      "hub",
+				Description: "Render hub/headscale/config.yaml and write the host docker GID (DOCKER_GID, BROKER_SOCKET_GID) into hub/.env",
+				Command:     "aitown setup hub-env (discover `getent group docker`, upsert DOCKER_GID/BROKER_SOCKET_GID in hub/.env)",
+			},
+			PlanStep{
+				ID:          "hub-images-verify-pull",
+				Target:      "hub",
+				Description: "Verify the cosign signature and SLSA provenance of every digest-pinned Hub image, then pull exactly those digests",
+				Command:     "make hub-images-pull AITOWN_REPOSITORY=<owner>/<repo>",
+			},
+			PlanStep{
+				ID:          "hub-compose",
+				Target:      "hub",
+				Description: "Bring up the Hub compose stack from the verified, pre-pulled images (no local builds, no registry pulls)",
+				Command:     "docker compose -f hub/compose.yaml up -d --no-build --pull never",
+			})
 	} else {
 		p.Steps = append(p.Steps, PlanStep{
 			ID:          "spoke-policies",
@@ -119,8 +134,22 @@ func ApplySetup(ctx context.Context, opts SetupOptions) (ExecutionReport, error)
 				return ExecutionReport{}, err
 			}
 		}
+		if _, err := EnsureHubRuntimeEnv(opts.RepoDir, opts.LookupDockerGID); err != nil {
+			return ExecutionReport{}, err
+		}
+		imagesRepo, err := hubImagesRepository(opts.RepoDir)
+		if err != nil {
+			return ExecutionReport{}, err
+		}
+		// Fail closed: verify signatures/provenance, then pull the verified digests (and tag the sandbox
+		// base) BEFORE anything starts. `make hub-images-pull` depends on `hub-images-verify`.
+		if err := execFn(ctx, opts.RepoDir, "make", "hub-images-pull",
+			"AITOWN_REPOSITORY="+imagesRepo,
+			"AITOWN_ENV_FILE="+filepath.Join(opts.RepoDir, "hub", ".env")); err != nil {
+			return ExecutionReport{}, err
+		}
 		composePath := filepath.Join(opts.RepoDir, "hub", "compose.yaml")
-		if err := execFn(ctx, opts.RepoDir, "docker", "compose", "-f", composePath, "up", "-d", "--build"); err != nil {
+		if err := execFn(ctx, opts.RepoDir, "docker", "compose", "-f", composePath, "up", "-d", "--no-build", "--pull", "never"); err != nil {
 			return ExecutionReport{}, err
 		}
 	} else {

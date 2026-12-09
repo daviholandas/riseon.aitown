@@ -14,6 +14,10 @@ tailscale_version: "1.102.4"
 k3s_version: "v1.36.4+k3s1"
 k3s_node_name: "aitown-spoke"
 
+# Tailnet address of the Hub (set per environment, e.g. -e hub_tailnet_ip=<address>; never commit a real one).
+# When set, the Spoke accepts the metrics ingest (8428/tcp) only from this address (nftables input + forward).
+hub_tailnet_ip: ""
+
 # Docker + gVisor (Hub host)
 docker_gvisor_enabled: true
 hub_stack_dir: "/opt/aitown/hub"

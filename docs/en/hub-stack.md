@@ -15,6 +15,18 @@ The Hub VPS (`2 vCPU / 8 GB / 100 GB`) runs every control-plane service in conta
 | `sandbox-broker` | Go daemon (`cmd/sandbox-broker`) managing up to 3 concurrent gVisor `runsc` containers | Loopback/Unix socket `broker-sock` only | Holds `docker.sock`; injects `HTTP_PROXY`/`HTTPS_PROXY` & rejects overrides |
 | `hermes` | AI Agent gateway (`architect-lead` + Kanban dispatcher + `factory/`) with pre-installed `cryptography` (Hermes Mobile) & offline **Holographic** SQLite+FTS5+HRR memory (`numpy`+`snowballstemmer`) | Loopback `:9119` (via Caddy `https://hermes.internal.<domain>`) | **Zero `docker.sock`**, zero external agent CLIs, mounts `broker.sock` + read-only `factory/` |
 
+### Day-2 services (metrics and backups)
+
+| Service | Purpose | Isolation |
+|---|---|---|
+| `node-exporter` | Hub host metrics + textfile metrics (container health, backup timestamps) on `127.0.0.1:9100` | host network namespace, loopback only, non-root `65534`, read-only, `cap_drop: ALL`, digest-pinned; its only mount is the world-readable textfile directory (**no `docker.sock`, no `/` bind**) |
+| `vmagent` | scrapes node-exporter and `remote_write`s to the Spoke ingest over the Tailnet (`SPOKE_TAILNET_IP:8428`, bearer token from `monitoring/.env`) with `node_role="hub"` | host network (reaches `tailscale0`), non-root, read-only, bounded tmpfs queue, digest-pinned |
+| `backup` (profile `backup`, never started by `up`) | digest-pinned restic client used by `aitown-hub-backup` / `aitown-hub-restore-drill` | staging mounted read-only; root with only `DAC_READ_SEARCH`, `CHOWN`, `FOWNER` so snapshots keep file owners; read-only rootfs; no `docker.sock` |
+
+**Why a host systemd timer for backups** (rather than a compose service on its own schedule): a consistent copy needs the SQLite online-backup API on the volume files and the container-health exporter needs `docker inspect`, so the orchestration belongs to the one component that legitimately talks to Docker — the host. The restic container itself stays unprivileged and network-only. The scripts, units and directories are installed by the Ansible role `hub_ops` (`aitown-hub-backup`, `aitown-hub-restore-drill`, `aitown-hub-container-metrics`). See the [observability](runbooks/observability.md) and [recovery](runbooks/recovery.md#5-backups) runbooks.
+
+`DOCKER_GID` / `BROKER_SOCKET_GID` are discovered automatically: `aitown setup --role hub` reads the host `docker` group and upserts both into `hub/.env` (`make hub-env-sync` does the same by hand; `aitown secrets apply` replaces `.env`, so re-run it afterwards). The same command now runs `make hub-images-pull` (cosign + SLSA verification of every digest, requires `AITOWN_REPOSITORY` in `hub/.env`) and starts the stack with `docker compose up -d --no-build --pull never`.
+
 ## Hub Image Supply Chain (build in CI, deploy by digest)
 
 The four self-built images (`hermes`, `sandbox-base`, `sandbox-broker`, `sandbox-egress-proxy`) are **not built on the Hub host**. `.github/workflows/hub-images.yml` builds them with buildx and:

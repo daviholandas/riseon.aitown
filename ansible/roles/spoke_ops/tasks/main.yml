@@ -1,0 +1,97 @@
+---
+# Spoke day-2 operations (host level): consistent K3s datastore backups (restic, checksum-verified binary),
+# monthly restore drills for K3s/Forgejo/Woodpecker backups, and the node-exporter textfile directory.
+# Forgejo and Woodpecker are backed up by Kubernetes CronJobs (spoke/clusters/main/platform/backup/).
+- name: Load artifacts.lock.yaml
+  ansible.builtin.include_vars:
+    file: "{{ playbook_dir }}/../security/artifacts.lock.yaml"
+    name: lock_artifacts
+
+- name: Install packages for backups (sqlite3, bzip2)
+  ansible.builtin.apt:
+    name:
+      - sqlite3
+      - bzip2
+    state: present
+
+- name: Read installed restic version
+  ansible.builtin.command:
+    cmd: /usr/local/bin/restic version
+  register: restic_installed
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Download checksum-verified restic release
+  ansible.builtin.get_url:
+    url: "{{ (lock_artifacts.artifacts | selectattr('name', 'equalto', 'restic') | first).url }}"
+    dest: /var/tmp/restic.bz2
+    checksum: "sha256:{{ (lock_artifacts.artifacts | selectattr('name', 'equalto', 'restic') | first).sha256 }}"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Install restic when missing or different from the lock
+  ansible.builtin.shell: |
+    set -euo pipefail
+    bunzip2 -c /var/tmp/restic.bz2 > /usr/local/bin/restic.new
+    chmod 0755 /usr/local/bin/restic.new
+    mv -f /usr/local/bin/restic.new /usr/local/bin/restic
+  args:
+    executable: /bin/bash
+  when: >-
+    (restic_installed.rc | default(1)) != 0
+    or ((lock_artifacts.artifacts | selectattr('name', 'equalto', 'restic') | first).version) not in (restic_installed.stdout | default(''))
+  changed_when: true
+  check_mode: false
+
+- name: Create AI Town operations directories
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    # Read by node-exporter (hostPath, uid 65534): world-readable metrics only.
+    - { path: /var/lib/aitown, mode: "0755" }
+    - { path: /var/lib/aitown/textfile, mode: "0755" }
+    - { path: /var/lib/aitown/backup-state, mode: "0700" }
+    - { path: /var/lib/aitown/backup-staging, mode: "0700" }
+    - { path: /var/lib/aitown/restore-drill, mode: "0700" }
+    - { path: /etc/aitown, mode: "0700" }
+
+- name: Install Spoke operations scripts
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "/usr/local/sbin/{{ item }}"
+    owner: root
+    group: root
+    mode: "0750"
+  loop:
+    - aitown-spoke-backup
+    - aitown-spoke-restore-drill
+
+- name: Install Spoke operations systemd units
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - aitown-spoke-backup.service
+    - aitown-spoke-backup.timer
+    - aitown-spoke-restore-drill.service
+    - aitown-spoke-restore-drill.timer
+  register: spoke_ops_units
+
+- name: Enable Spoke operations timers
+  ansible.builtin.systemd:
+    name: "{{ item }}"
+    enabled: true
+    state: started
+    daemon_reload: "{{ spoke_ops_units is changed }}"
+  loop:
+    - aitown-spoke-backup.timer
+    - aitown-spoke-restore-drill.timer

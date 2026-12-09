@@ -635,3 +635,21 @@ func egressDefaultDenyProblems(domains []string) []string {
 	}
 	return problems
 }
+
+// hasRootBind reports a compose volume that binds the host root (`/`, `/:/host`, long form source "/"), which would
+// expose /var/run/docker.sock inside the container without the path ever being written down.
+func hasRootBind(v any) bool {
+	for _, it := range asList(v) {
+		if mm := asMap(it); mm != nil {
+			if str(mm["type"]) == "bind" && strings.TrimRight(str(mm["source"]), "/") == "" && str(mm["source"]) != "" {
+				return true
+			}
+			continue
+		}
+		src, _, _ := strings.Cut(str(it), ":")
+		if strings.TrimSpace(src) == "/" {
+			return true
+		}
+	}
+	return false
+}

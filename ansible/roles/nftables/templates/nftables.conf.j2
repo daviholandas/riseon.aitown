@@ -28,8 +28,16 @@ table inet aitown_filter {
         iifname != "tailscale0" tcp dport { 6443, 2379, 2380, 10250, 30000-32767 } drop
         iifname != "tailscale0" udp dport { 8472, 30000-32767 } drop
 
-        # 6. Tailnet private access on Spoke (SSH, Internal Gateway HTTPS, Forgejo SSH, K8s API, VictoriaMetrics RO)
+{% if hub_tailnet_ip | default('') | length > 0 %}
+        # 6. Tailnet private access on Spoke (SSH, Internal Gateway HTTPS, Forgejo SSH, K8s API)
+        iifname "tailscale0" tcp dport { 22, 443, 2222, 6443 } accept
+        # 6b. Metrics ingest (vmauth, bearer-token protected) accepts ONLY the Hub's Tailnet address
+        iifname "tailscale0" ip saddr {{ hub_tailnet_ip }} tcp dport 8428 accept
+{% else %}
+        # 6. Tailnet private access on Spoke (SSH, Internal Gateway HTTPS, Forgejo SSH, K8s API, VictoriaMetrics ingest).
+        # Set hub_tailnet_ip (-e hub_tailnet_ip=<hub tailnet address>) to narrow 8428 to the Hub only.
         iifname "tailscale0" tcp dport { 22, 443, 2222, 6443, 8428 } accept
+{% endif %}
 {% else %}
         # 4. Tailnet private access on Hub (SSH, Internal Caddy HTTPS)
         iifname "tailscale0" tcp dport { 22, 443 } accept
@@ -63,6 +71,10 @@ table inet aitown_filter {
 
         ct state established,related accept
 
+{% if node_role == 'spoke' and hub_tailnet_ip | default('') | length > 0 %}
+        # The K3s ServiceLB publishes the metrics ingest (8428) by DNAT, so it is forwarded, not input: only the Hub.
+        iifname "tailscale0" tcp dport 8428 ip saddr != {{ hub_tailnet_ip }} drop
+{% endif %}
 {% if node_role == 'spoke' %}
         iifname { "cni0", "flannel.1" } accept
         oifname { "cni0", "flannel.1" } accept

@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# aitown-hub-container-metrics: container health for the Hub as node-exporter textfile metrics.
+#
+# Runs on the host (systemd timer), which already has Docker access, so no monitoring container needs docker.sock.
+# Only long-running services of the compose project (restart policy unless-stopped/always) are reported; one-shot
+# profiles (toolchains init, backup) and the gVisor worker sandboxes are not.
+set -Eeuo pipefail
+PROJECT="${AITOWN_COMPOSE_PROJECT:-aitown-hub}"
+TEXTFILE="${AITOWN_TEXTFILE_DIR:-/var/lib/aitown/textfile}"
+mkdir -p "$TEXTFILE"
+tmp=$(mktemp "$TEXTFILE/.aitown_hub_containers.XXXXXX")
+trap 'rm -f "$tmp"' EXIT
+
+{
+  echo "aitown_hub_container_metrics_timestamp_seconds $(date +%s)"
+  while IFS= read -r id; do
+    [[ -n "$id" ]] || continue
+    # name running restarting restart_count health(start epoch computed below) restart_policy
+    read -r name running restarting restarts health started policy < <(docker inspect --format \
+      '{{.Name}} {{.State.Running}} {{.State.Restarting}} {{.RestartCount}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} {{.State.StartedAt}} {{.HostConfig.RestartPolicy.Name}}' "$id")
+    name="${name#/}"
+    case "$policy" in unless-stopped|always) ;; *) continue ;; esac
+    up=0; [[ "$running" == "true" && "$restarting" != "true" ]] && up=1
+    healthy=1; [[ "$health" == "unhealthy" || "$up" == "0" ]] && healthy=0
+    start_epoch=$(date -d "$started" +%s 2>/dev/null || echo 0)
+    echo "aitown_hub_container_running{name=\"$name\"} $up"
+    echo "aitown_hub_container_healthy{name=\"$name\"} $healthy"
+    echo "aitown_hub_container_restart_count{name=\"$name\"} $restarts"
+    echo "aitown_hub_container_start_time_seconds{name=\"$name\"} $start_epoch"
+  done < <(docker ps -aq --filter "label=com.docker.compose.project=${PROJECT}")
+} >"$tmp"
+chmod 0644 "$tmp"
+mv -f "$tmp" "$TEXTFILE/aitown_hub_containers.prom"
+trap - EXIT

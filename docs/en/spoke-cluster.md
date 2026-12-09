@@ -12,12 +12,35 @@ The Spoke VPS (`4 vCPU / 16 GB / 200 GB`) runs a hardened single-node **K3s** cl
 | `forge` | `baseline` | `restricted` | `aitown.io/internal-ingress: "allowed"` | Forgejo Git + OCI registry |
 | `ci` | `restricted` | `restricted` | `aitown.io/internal-ingress: "allowed"` | Woodpecker server, agents and ordinary (`pool: steps`) step Pods |
 | `ci-build` | `baseline` (documented exception, [ADR-0007](adr/ADR-0007-ci-pod-security-and-registry-path.md)) | `restricted` | — | Rootless Buildah image-build Pods (`pool: build`) |
-| `monitoring` | `baseline` | `restricted` | `aitown.io/internal-ingress: "allowed"` | VictoriaMetrics + Grafana |
+| `monitoring` | `baseline` | `restricted` | `aitown.io/internal-ingress: "allowed"` | VictoriaMetrics, vmalert, Alertmanager, vmauth ingest, Grafana |
+| `monitoring-node` | `privileged` (documented exception, [below](#node-exporter-psa-exception)) | `baseline` | — | node-exporter DaemonSet only |
 | `renovate` | `restricted` | `restricted` | — | Automated dependency update cronjob |
 | `products` | `restricted` | `restricted` | Opt-in only (`aitown.io/public-ingress`) | Shared product namespace |
 | `product-<app>` | `restricted` | `restricted` | Opt-in only (`aitown.io/public-ingress`) | One namespace per onboarded product (`products/<app>/onboarding/`) |
 
 Every managed namespace enforces `default-deny-all` NetworkPolicies (`spoke/policies/network-policies.yaml`) and strict `ResourceQuota` + `LimitRange` bounds (`spoke/policies/resource-quotas.yaml`).
+
+### Node-exporter PSA exception
+
+Host metrics (disk, memory, load) need node-exporter to read the host root filesystem, `/proc`, `/sys` and the textfile directory through `hostPath` volumes. `hostPath` is forbidden by Pod Security `baseline` and `restricted`, so `monitoring` cannot host it and the chart's own node-exporter stays disabled. The exception is confined to the dedicated namespace `monitoring-node` (declared in `spoke/policies/network-policies-monitoring.yaml` so that `aitown setup` creates it before Argo CD, `spoke/clusters/main/platform/monitoring/node-exporter/node-exporter.yaml` holds the workload):
+
+- it may only contain the `node-exporter` DaemonSet: `aitown security audit --static` (`sec-spoke-psa`) fails on any other workload kind, any Argo CD Application targeting the namespace, a missing `aitown.io/privileged-exception: node-exporter` label or `baseline` audit/warn labels, and no other namespace may enforce `privileged`;
+- the DaemonSet runs as `65534`, `allowPrivilegeEscalation: false`, `capabilities.drop: [ALL]`, read-only root filesystem, no `privileged`, no `hostNetwork`/`hostPID`/`hostIPC`, every `hostPath` mounted `readOnly` (the audit verifies each of these and rejects container-runtime sockets);
+- `default-deny-all` plus one ingress rule: only the `vmagent` in `monitoring` may reach `:9100`; the pod has no egress.
+
+## Alerting, host metrics and backups
+
+Day-2 operations live under `spoke/clusters/main/platform/monitoring/` and `.../backup/` (applied by the root Application) and `spoke/policies/network-policies-monitoring.yaml` (additive NetworkPolicies):
+
+| Path | Purpose |
+|---|---|
+| `platform/victoria-metrics.yaml` | vmalert, Alertmanager (`configSecret`), curated default rules, resource limits |
+| `monitoring/rules/aitown-alerts.yaml` | AI Town alert rules |
+| `monitoring/node-exporter/`, `monitoring/scrapes/` | host metrics, Argo CD / cert-manager / Woodpecker scrapes |
+| `monitoring/ingest/vmauth-ingest.yaml` | authenticated, write-only Tailnet ingest for the Hub vmagent |
+| `backup/forgejo-backup.yaml`, `backup/woodpecker-backup.yaml` | daily CronJobs (`forge`, `ci`): SQLite online backup + restic, Pod Security `restricted` |
+
+The backup CronJobs run **within `restricted`** (non-root with the volume owner's uid, no privilege escalation, all capabilities dropped, `RuntimeDefault` seccomp, read-only root filesystem, no hostPath); their only egress is DNS and public HTTPS to the offsite repository (private, Tailnet and link-local ranges excluded). The K3s datastore is backed up from the host (it is not a Kubernetes object) by the `spoke_ops` Ansible role. Details: [observability](runbooks/observability.md), [recovery](runbooks/recovery.md#5-backups).
 
 ## On-Premises Forge & CI (`spoke/clusters/main/forge/`)
 

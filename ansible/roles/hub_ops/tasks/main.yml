@@ -1,0 +1,64 @@
+---
+# Hub day-2 operations: container-health metrics, consistent daily backups (restic) and monthly restore drills.
+# Everything here runs on the host so that no monitoring/backup container needs docker.sock.
+- name: Install sqlite3 (online backup API for consistent database snapshots)
+  ansible.builtin.apt:
+    name: sqlite3
+    state: present
+
+- name: Create AI Town operations directories
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ item.owner | default('root') }}"
+    group: "{{ item.group | default('root') }}"
+    mode: "{{ item.mode }}"
+  loop:
+    # Read by the node-exporter container (uid 65534): world-readable metrics only.
+    - { path: /var/lib/aitown, mode: "0755" }
+    - { path: /var/lib/aitown/textfile, mode: "0755" }
+    - { path: /var/lib/aitown/backup-state, mode: "0700" }
+    # Staging holds database copies (Headscale keys): root-only; the restic container reads it with DAC_READ_SEARCH.
+    - { path: /var/lib/aitown/backup-staging, mode: "0700" }
+    - { path: /var/lib/aitown/restore-drill, mode: "0700" }
+    - { path: /opt/aitown/hub/backup, mode: "0700" }
+    - { path: /opt/aitown/hub/monitoring, mode: "0700" }
+
+- name: Install Hub operations scripts
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "/usr/local/sbin/{{ item }}"
+    owner: root
+    group: root
+    mode: "0750"
+  loop:
+    - aitown-hub-backup
+    - aitown-hub-restore-drill
+    - aitown-hub-container-metrics
+
+- name: Install Hub operations systemd units
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - aitown-hub-backup.service
+    - aitown-hub-backup.timer
+    - aitown-hub-restore-drill.service
+    - aitown-hub-restore-drill.timer
+    - aitown-hub-container-metrics.service
+    - aitown-hub-container-metrics.timer
+  register: hub_ops_units
+
+- name: Enable Hub operations timers
+  ansible.builtin.systemd:
+    name: "{{ item }}"
+    enabled: true
+    state: started
+    daemon_reload: "{{ hub_ops_units is changed }}"
+  loop:
+    - aitown-hub-backup.timer
+    - aitown-hub-restore-drill.timer
+    - aitown-hub-container-metrics.timer
