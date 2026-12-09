@@ -27,6 +27,13 @@ A fábrica suporta tanto o **Forgejo on-premise** no Spoke quanto **GitHub** (po
 
 100% da execução dos workers (`engineer`, `reviewer`) roda em containers efêmeros Docker + **gVisor (`runsc`)** no Hub (`sandbox_mode: docker-gvisor` em `factory/config/execution.yaml`), enquanto os níveis de risco no Kanban (`routine`, `feature`, `sensitive`, `infra`) permanecem ativos no motor de políticas para governar gates de aprovação humana, especificações e merge:
 
+- Classes de risco (a mais restritiva entre todos os caminhos alterados vence, incluindo o `previous_path` de renomeações):
+  - `routine` (merge por checks, elegível a auto-merge): `docs/**`, Markdown e arquivos de teste puramente aditivos (sem linhas removidas, sem renomear testes existentes), até 200 linhas alteradas.
+  - `feature`: `.spec/**`, `specs/**`, qualquer teste existente modificado ou removido e infraestrutura de testes (`conftest.py`, `testdata/`, `fixtures/`, `test_helpers*`, `setup_test*`); tudo fora dos caminhos routine.
+  - `sensitive` (spec + merge + deploy humanos): arquivos de instrução/controle de agentes em qualquer profundidade (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `SOUL.md`, `SKILL.md`, `.cursorrules`, `*.prompt.md`, `prompts/**`, `.factory/**`, `factory/profiles/**`), executores de build/tarefas (`Makefile`, `Taskfile*`, `justfile`), caminhos de auth/crypto/secrets/migrations e manifestos/lockfiles de dependências.
+  - `infra` (spec + merge + deploy humanos): definições de CI/CD e runtime (`.woodpecker*`, `.forgejo/**`, `.github/workflows/**`, `**/clusters/**`, `compose*.yaml`, Dockerfiles, Terraform/Ansible/Helm/K8s, `renovate.json`, `mise.toml`, `.sops.yaml`, templates de pipeline).
+  - Arquivos de instrução nunca são `docs_only`: somente `.spec/**/*.md`, `docs/**/*.md` e o `README.md` da raiz recebem o escopo reduzido de verificação docs-only.
+
 1. **Execução Isolada no Hub (`aitown-sandbox` / `aitown-docker-gvisor`)**:
    - Subprocessos sobem via `sandbox-broker` (`/run/sandbox-broker/broker.sock`, até `3` containers simultâneos) em containers efêmeros `runsc`, sem acesso ao `docker.sock`, na rede `aitown-sandbox-net` (`internal: true`) com egress restrito pelo `sandbox-egress-proxy`.
 2. **Promoção GitSecOps de Imagens**:

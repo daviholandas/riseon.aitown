@@ -310,7 +310,8 @@ def test_engineer_and_reviewer_skills_support_spec_draft_pr_and_docs_only_verifi
     eng_skill = (PROFILES / "engineer" / "skills" / "factory-engineer" / "SKILL.md").read_text(encoding="utf-8")
     eng_lower = eng_skill.lower()
     assert "spec / docs-only diff" in eng_lower
-    assert "gh pr create --draft" in eng_lower
+    assert "gh pr create --draft" in eng_lower and "tea pulls create" in eng_lower
+    assert "never docs-only" in eng_lower and "root `agents.md`" not in eng_lower
     assert "gitleaks" in eng_lower
     assert "baseline-red" in eng_lower
 
@@ -319,6 +320,7 @@ def test_engineer_and_reviewer_skills_support_spec_draft_pr_and_docs_only_verifi
     assert "100% spec/docs pr" in rev_lower
     assert "docs_only" in rev_lower
     assert "gitleaks" in rev_lower
+    assert "root `agents.md`" not in rev_lower and "never `docs_only`" in rev_lower
 
 
 def test_engineer_and_reviewer_skills_github_app_git_and_goal_mode_block_guidance():
@@ -339,18 +341,24 @@ def test_engineer_and_reviewer_skills_github_app_git_and_goal_mode_block_guidanc
 def test_engineer_and_reviewer_skills_workflow_write_and_audit_guardrails():
     eng_skill = (PROFILES / "engineer" / "skills" / "factory-engineer" / "SKILL.md").read_text(encoding="utf-8")
     eng_lower = eng_skill.lower()
-    assert "version: 1.5.0" in eng_lower
+    assert "version: 1.6.0" in eng_lower
     assert "github_workflows_write" in eng_lower
     assert "pull_request_target" in eng_lower
-    assert "gitleaks" in eng_lower and "opengrep" in eng_lower and "trivy" in eng_lower
+    assert "gitleaks" in eng_lower and "trivy" in eng_lower and "opengrep" not in eng_lower
+    assert ".woodpecker/**" in eng_lower and ".forgejo/workflows/**" in eng_lower
     assert "risk=infra" in eng_lower
+    assert "adr-0010" not in eng_lower
 
     rev_skill = (PROFILES / "reviewer" / "skills" / "factory-reviewer" / "SKILL.md").read_text(encoding="utf-8")
     rev_lower = rev_skill.lower()
-    assert "version: 1.5.0" in rev_lower
+    assert "version: 1.6.0" in rev_lower
     assert ".github/workflows/**" in rev_lower
+    for audited in (".woodpecker/**", ".woodpecker.y*ml", ".forgejo/workflows/**", "agents.md", "skill.md", "soul.md"):
+        assert audited in rev_lower, audited
+    assert "/workspaces/<task-id>/review" in rev_lower and "/workspace/review-" not in rev_lower
+    assert "adr-0010" not in rev_lower and "opengrep" not in rev_lower
     assert "pull_request_target" in rev_lower
-    assert "gitleaks" in rev_lower and "opengrep" in rev_lower and "trivy" in rev_lower
+    assert "gitleaks" in rev_lower and "trivy" in rev_lower
     assert "kanban_request_changes" in rev_lower
     assert "needs_input" in rev_lower and "goal_mode" in rev_lower
 
