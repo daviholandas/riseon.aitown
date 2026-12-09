@@ -147,6 +147,53 @@ def test_read_only_commands_pass(command):
     assert guards.check_tool_call("terminal", {"command": command}) is None
 
 
+FORGEJO_WOODPECKER_BLOCKED = [
+    "tea pulls merge 12", "tea pr merge 3 --style squash", "tea admin users list", "tea branches protect main",
+    "curl -X POST -H 'Authorization: token $T' https://forge.example.com/api/v1/repos/o/r/pulls/3/merge -d '{\"Do\":\"merge\"}'",
+    "http POST https://forge.example.com/api/v1/repos/o/r/pulls/9/merge",
+    "curl -sS --request PUT https://forge.example.com/api/v1/repos/o/r/branch_protections/main",
+    "curl -X PATCH https://forge.example.com/api/v1/repos/o/r/branch_protections/main -d @x.json",
+    "tea api --method DELETE repos/o/r/branch_protections/main",
+    "curl -d '{\"state\":\"success\"}' https://forge.example.com/api/v1/repos/o/r/statuses/abcdef1234567",
+    "curl https://forge.example.com/api/v1/repos/o/r/statuses/main --data-raw x",
+    "wget --post-data=x https://forge.example.com/api/v1/repos/o/r/statuses/main",
+    "tea api -X POST /repos/o/r/statuses/abc123",
+    "curl -X POST https://forge.example.com/api/v1/admin/users",
+    "curl -X POST https://ci.example.com/api/repos/7/pipelines/12/approve",
+    "curl -X POST https://ci.example.com/api/repos/7/pipelines/12",
+    "curl -X DELETE https://ci.example.com/api/repos/7/secrets/deploy_key",
+    "curl --json '{}' https://ci.example.com/api/repos/7/secrets",
+    "woodpecker-cli pipeline approve o/r 12", "woodpecker pipeline restart o/r 3",
+    "woodpecker-cli secret add --repository o/r --name x --value y",
+]
+
+
+@pytest.mark.parametrize("command", FORGEJO_WOODPECKER_BLOCKED)
+def test_forgejo_and_woodpecker_mutations_are_blocked(command):
+    directive = guards.check_tool_call("terminal", {"command": command})
+    assert directive and directive["action"] == "block", command
+
+
+@pytest.mark.parametrize("command", [
+    "tea pulls list", "tea pulls create --title x", "tea issues list", "tea login list",
+    "tea api /repos/o/r/branch_protections",
+    "curl -s https://forge.example.com/api/v1/repos/o/r/branch_protections",
+    "curl -fsSL https://forge.example.com/api/v1/repos/o/r/pulls/3/merge",       # -f is "fail", not data
+    "curl -X GET https://forge.example.com/api/v1/repos/o/r/pulls/3/merge",
+    "curl -sf https://forge.example.com/api/v1/repos/o/r/statuses/main",
+    "curl -X POST https://forge.example.com/api/v1/repos/o/r/pulls -d '{}'",       # opening a PR is allowed
+    "curl -X POST https://forge.example.com/api/v1/repos/o/r/issues/3/comments -d '{}'",
+    "curl -X POST https://forge.example.com/api/v1/repos/o/r/pulls/3/reviews -d '{}'",
+    "curl -X POST https://example.com/hook -d x",
+    "git merge origin/main", "grep -rn 'pulls/3/merge' docs", "echo statuses/abc",
+    "woodpecker-cli pipeline ls o/r", "woodpecker-cli pipeline info o/r 3",
+    "curl -s https://ci.example.com/api/repos/7/pipelines",
+    "curl https://ci.example.com/api/repos/7/pipelines/12 -H 'Authorization: Bearer x'",
+])
+def test_forgejo_and_woodpecker_reads_and_normal_workflow_pass(command):
+    assert guards.check_tool_call("terminal", {"command": command}) is None, command
+
+
 # ------------------------------------------------------------------ tools
 def test_classify_tool_with_paths_and_registration():
     out = json.loads(tools.governance_classify({"repo": PRODUCT, "paths": [".github/workflows/x.yml"]}))

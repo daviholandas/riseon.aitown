@@ -17,27 +17,12 @@ terminal:
   backend: aitown-sandbox
   degraded_mode: fail
   cwd: /workspaces
+  # Sandbox credentials are NOT configured here: Hermes never passes a forward list to the aitown-sandbox
+  # provider. factory/sandbox/__init__.py forwards only this role's forge token (per exec, via the broker
+  # ExecRequest.Env). No LLM key, Telegram, Woodpecker or other role's token ever enters a sandbox.
   env_passthrough:
     - AITOWN_FORGE_PROVIDER
     - AITOWN_FORGEJO_URL
-    - AITOWN_FORGEJO_TOKEN
-    - AITOWN_WOODPECKER_URL
-    - AITOWN_WOODPECKER_TOKEN
-    - AITOWN_SANDBOX_BROKER_SOCKET
-    - AITOWN_SANDBOX_MODE
-    - AITOWN_GITHUB_APP_TOKEN_FILE
-    - AITOWN_GITHUB_TOKEN
-    - MISE_DATA_DIR
-    - MISE_CACHE_DIR
-    - MISE_YES
-  sandbox_forward_env:
-    - AITOWN_FORGE_PROVIDER
-    - AITOWN_FORGEJO_URL
-    - AITOWN_FORGEJO_TOKEN
-    - AITOWN_WOODPECKER_URL
-    - AITOWN_WOODPECKER_TOKEN
-    - GITHUB_TOKEN
-    - AITOWN_GITHUB_TOKEN
     - MISE_DATA_DIR
     - MISE_CACHE_DIR
     - MISE_YES

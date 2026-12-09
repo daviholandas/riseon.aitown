@@ -167,7 +167,8 @@ def test_plugins_pinned_to_full_sha_and_known_profiles():
         assert re.fullmatch(r"[0-9a-f]{40}", s["ref"]), name
     assert plugins["advanced-delegation"]["profiles"] == ["architect-lead", "engineer", "reviewer"]
     assert plugins["hermes-security"]["profiles"] == ["architect-lead"]
-    assert plugins["aitown-sandbox"]["profiles"] == ["engineer", "reviewer"]
+    # The orchestrator also runs its terminal in a (credential-free) sandbox: no profile may stay on `local`.
+    assert plugins["aitown-sandbox"]["profiles"] == ["architect-lead", "engineer", "reviewer"]
     assert plugins["aitown-governance"]["profiles"] == ["architect-lead", "engineer", "reviewer"]
     assert plugins["google"]["profiles"] == ["architect-lead", "engineer", "reviewer"]
     assert plugins["hermes-mobile-app-connector"]["profiles"] == ["architect-lead"]
@@ -357,3 +358,61 @@ def test_lazy_plugin_installs_and_auto_apply_are_disabled_everywhere():
         c = cfg(name)
         assert c["security"]["allow_lazy_installs"] is False, name
         assert c["plugins"]["auto_apply"] is False, name
+
+
+# ------------------------------------------------------------------ credential isolation (least privilege)
+SECRET_NAME_RE = re.compile(r"(?i)(TOKEN|SECRET|PASSWORD|PASSKEY|API_KEY|APP_PRIVATE)")
+
+
+@pytest.mark.parametrize("name", ALL)
+def test_no_profile_runs_its_terminal_on_the_hermes_host(name):
+    c = cfg(name)
+    assert c["terminal"]["backend"] in ALLOWED_SANDBOX_BACKENDS, name
+    assert c["terminal"]["degraded_mode"] == "fail", name
+    assert "aitown-sandbox" in c["plugins"]["enabled"], name
+
+
+def test_lead_config_policy_enforces_sandboxed_terminal():
+    policy = yaml.safe_load((REPO / "config" / "config-policy" / "architect-lead.yaml").read_text(encoding="utf-8"))
+    term = policy["enforce"]["terminal"]
+    assert term["backend"] in ALLOWED_SANDBOX_BACKENDS and term["degraded_mode"] == "fail"
+    assert "aitown-sandbox" in policy["union"]["plugins.enabled"]
+    assert "aitown-sandbox" in policy["remove_from_list"]["plugins.disabled"]
+
+
+@pytest.mark.parametrize("name", ALL)
+def test_profiles_do_not_list_secrets_for_passthrough_or_carry_dead_forward_keys(name):
+    term = cfg(name)["terminal"]
+    # Hermes never reads `sandbox_forward_env` for a plugin provider: it was a silent, misleading no-op.
+    assert "sandbox_forward_env" not in term, name
+    leaked = [v for v in term.get("env_passthrough") or [] if SECRET_NAME_RE.search(v)]
+    assert not leaked, f"{name}: secret-looking names in terminal.env_passthrough: {leaked}"
+
+
+def test_hermes_security_stays_lead_only_by_design():
+    doc = yaml.safe_load((REPO / "config" / "plugins.yaml").read_text(encoding="utf-8"))
+    assert doc["plugins"]["hermes-security"]["profiles"] == ["architect-lead"]
+    for worker in WORKERS:
+        assert "hermes-security" not in cfg(worker)["plugins"]["enabled"]
+    text = (REPO / "config" / "plugins.yaml").read_text(encoding="utf-8")
+    assert "not a prompt-injection guard" in text  # the reason is documented next to the pin
+
+
+def test_no_stale_adr_reference_or_auto_edit_assumptions_in_agent_texts():
+    roots = [REPO / "profiles", REPO / "plugin" / "panel.yaml"]
+    files = [p for r in roots for p in ([r] if r.is_file() else r.rglob("*")) if p.is_file() and p.suffix in {".md", ".yaml"}]
+    assert files
+    for p in files:
+        text = p.read_text(encoding="utf-8")
+        assert "ADR-0010" not in text, p
+        assert "automerge.yml" not in text, p
+        assert "without blocking for scope permission" not in text, p
+
+
+def test_engineer_and_onboarding_texts_require_human_merge_for_infra_and_instruction_files():
+    eng = (REPO / "profiles" / "engineer" / "skills" / "factory-engineer" / "SKILL.md").read_text(encoding="utf-8")
+    for needle in ("AGENTS.md", "mise.toml", ".woodpecker/**", "compose", "Draft PR", 'kanban_block(kind="needs_input")', "human merge"):
+        assert needle in eng, needle
+    panel = (REPO / "plugin" / "panel.yaml").read_text(encoding="utf-8")
+    onboarding = panel[panel.index("id: repo-onboarding"):]
+    assert "Draft PR" in onboarding and "merge humano" in onboarding and "nunca automerge" in onboarding

@@ -1,7 +1,7 @@
 """Deterministic guards for outbound tool calls.
 
 Defense in depth only: the agent runs as the same uid as Hermes, so these hooks
-cannot replace out-of-domain controls (GitHub ruleset + manual merge,
+cannot replace out-of-domain controls (Forgejo branch protection / GitHub ruleset + manual merge,
 GitOps-only writes, read-only observer SA). They stop accidental leaks and
 obviously forbidden platform mutations early, with a clear message.
 """
@@ -34,7 +34,33 @@ OUTBOUND_TOOLS = {
     "kanban_request_changes", "kanban_attach_url",
 }
 
-# Platform mutations that only happen through Git + GitHub ruleset + human merge.
+# --- Forgejo / Woodpecker (default forge) command forms ------------------------------------------------------
+# A forge/CI API write is "HTTP client + protected endpoint + write intent". Plain reads (GET) of the same
+# endpoints stay allowed so agents can still inspect protection, statuses and pipelines.
+_HTTP_CLIENT = r"\b(?:curl|wget|xh|https?)\b|\btea\s+api\b"
+_WRITE_INTENT = (
+    r"(?:(?:^|\s)(?:-X\s*|--request[=\s]\s*|--method[=\s]\s*)['\"]?(?:POST|PUT|PATCH|DELETE)\b"
+    r"|(?:^|\s)-(?:d|F|T)(?![A-Za-z-])"                    # curl -d/-F/-T (data implies POST); never bare -f (fail)
+    r"|\s--(?:data(?:-raw|-binary|-urlencode|-ascii)?|json|form|upload-file|post-data|post-file|field|input)\b"
+    r"|\b(?:xh|https?)\s+(?:-\S+\s+)*(?:POST|PUT|PATCH|DELETE)\b)"
+)
+_FORGEJO_PROTECTION = r"(?<![\w.-])/?repos/[^\s'\"]+/(?:branch_protections|protected_branches)\b|(?<![\w.-])/?repos/[^\s'\"]+/branches/[^\s'\"]+/protection\b"
+_FORGEJO_STATUS = r"(?<![\w.-])/?repos/[^\s'\"]+/statuses/[^\s'\"]+"
+_FORGEJO_MERGE = r"(?<![\w.-])/?repos/[^\s'\"]+/pulls/\d+/merge\b"
+_FORGEJO_ADMIN = r"/api/v1/(?:admin|user/(?:applications|keys|gpg_keys)|repos/[^\s'\"]+/(?:hooks|keys|collaborators|actions/secrets|settings|transfer))\b"
+_WOODPECKER_API = (
+    r"/api/repos/[^\s'\"]+/pipelines(?:/[^\s'\"]+)?"            # create / restart / approve / decline / cancel
+    r"|/api/(?:repos|orgs)/[^\s'\"]+/(?:secrets|registry|registries|cron|crons)\b"
+    r"|/api/(?:secrets|registries|agents|users|orgs)\b"
+)
+
+
+def _api_write(target: str) -> re.Pattern:
+    """Command that drives an HTTP client at `target` with write intent (any order, multi-line safe)."""
+    return re.compile(rf"(?s)^(?=.*(?:{_HTTP_CLIENT}))(?=.*(?:{target}))(?=.*{_WRITE_INTENT})")
+
+
+# Platform mutations that only happen through Git + forge branch protection + human merge.
 FORBIDDEN_COMMANDS = [
     ("kubectl write", re.compile(
         r"\b(?:k3s\s+)?kubectl\b(?:\s+-\S+(?:\s+\S+)?)*\s+(?:apply|create|delete|edit|patch|replace|scale|"
@@ -46,6 +72,19 @@ FORBIDDEN_COMMANDS = [
     ("approval status forgery", re.compile(r"\b(?:gh\s+api|curl|wget|http)\b.*\bstatuses/[0-9a-f]{7,40}\b")),
     ("ruleset/protection change", re.compile(r"\bgh\s+api\b.*(?:rulesets|/protection)\b.*(?:-X|--method)\s*(?:PUT|POST|PATCH|DELETE)\b"
                                              r"|\bgh\s+api\b.*(?:-X|--method)\s*(?:PUT|POST|PATCH|DELETE)\b.*(?:rulesets|/protection)\b")),
+    # --- Forgejo (tea / REST) ---
+    ("forge PR merge", re.compile(r"\btea\s+(?:pulls?|prs?)\s+(?:merge|m)\b")),
+    ("forge admin/protection (tea)", re.compile(r"\btea\s+(?:admin\b|branches?\s+(?:protect|unprotect)\b|(?:repos?|repositories)\s+(?:delete|edit|transfer)\b)")),
+    ("forge PR merge (API)", _api_write(_FORGEJO_MERGE)),
+    ("forge branch protection change (API)", _api_write(_FORGEJO_PROTECTION)),
+    ("forge commit status write (API)", _api_write(_FORGEJO_STATUS)),
+    ("forge admin/settings change (API)", _api_write(_FORGEJO_ADMIN)),
+    # --- Woodpecker CI (CLI / REST) ---
+    ("CI pipeline/secret mutation (woodpecker-cli)", re.compile(
+        r"\bwoodpecker(?:-cli)?\s+(?:pipeline\s+(?:approve|decline|restart|create|start|stop|kill|queue)"
+        r"|secret\s+(?:add|update|rm|remove)|registry\s+(?:add|update|rm|remove)|cron\s+(?:add|update|rm|remove)"
+        r"|repo\s+(?:add|rm|remove|repair|chown|update|sync)|admin\b|user\s+(?:add|rm|remove)|exec\b)")),
+    ("CI pipeline/secret mutation (Woodpecker API)", _api_write(_WOODPECKER_API)),
     ("release tag push", re.compile(r"\bgit\s+push\b.*\b(?:--tags|refs/tags/|v\d+\.\d+\.\d+)\b")),
     ("force push to default branch", re.compile(r"\bgit\s+push\b.*(?:--force|-f\b|\+)\S*.*\b(?:main|master)\b")),
 ]
@@ -199,5 +238,6 @@ def check_tool_call(tool_name: str, args: dict | None, *, profile: str | None = 
             if pattern.search(command):
                 return {"action": "block",
                         "message": (f"riseon-governance: bloqueado ({name}). Mudanças de plataforma passam por PR/GitOps "
-                                    "e ruleset do GitHub com revisão/merge humano; agentes não executam esse efeito.")}
+                                    "e proteção de branch/ruleset do forge (Forgejo ou GitHub) com revisão/merge humano; "
+                                    "agentes não executam esse efeito.")}
     return None

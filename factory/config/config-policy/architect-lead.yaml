@@ -50,8 +50,11 @@ enforce:
               - provider: nous
                 model: google/gemini-4-argon
         default: fast
+  # Never `local`: the Hermes container holds every secret and has open egress. Static audit sec-factory-sandbox
+  # fails if any factory profile or policy selects the local backend.
   terminal:
-    backend: local
+    backend: aitown-sandbox
+    degraded_mode: fail
   security:
     allow_lazy_installs: false
   web:
@@ -118,7 +121,7 @@ union:
   agent.disabled_toolsets: [cronjob, code_execution]
   skills.disabled: [factory-onboarding, git-workflow, kanban-coordination, omp-synergy, paperclip-dispatch, subagent-specialization, claude-code, codex, computer-use]
   skills.auto_load: [factory-architect-lead]
-  plugins.enabled: [aitown-governance, advanced-delegation, hermes-security, quota, tokeneconomizer, google, hermes-mobile-app-connector, holographic]
+  plugins.enabled: [aitown-governance, advanced-delegation, hermes-security, quota, tokeneconomizer, google, hermes-mobile-app-connector, holographic, aitown-sandbox]
 defaults:
   approvals:
     mode: manual
@@ -165,5 +168,5 @@ remove_values:
   mcp_servers.paperclip: ["*"]
 remove_from_list:
   plugins.enabled: [antigravity-oauth, antigravity-subscription-directsdk, snyk, bubblewrap, hindsight]
-  plugins.disabled: [antigravity-oauth, antigravity-subscription-directsdk, snyk, bubblewrap, hindsight]
+  plugins.disabled: [antigravity-oauth, antigravity-subscription-directsdk, snyk, bubblewrap, hindsight, aitown-sandbox]
 disable_unpinned_npx_mcp: true
