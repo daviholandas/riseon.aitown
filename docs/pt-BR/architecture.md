@@ -16,7 +16,7 @@ flowchart LR
     KOM["Komodo Core & Periphery"]
     BRK["sandbox-broker (somente runsc)"]
     HER["Hermes Agent + Software Factory (factory/)"]
-    MEM["Holographic (SQLite + FTS5 + HRR offline)"]
+    MEM["Holographic só do Lead (SQLite + FTS5 + HRR offline)"]
     HER --> BRK
     HER --> MEM
   end
@@ -45,7 +45,7 @@ O Hub executa **100% em containers** via Docker Engine + **gVisor (`runsc`)** e 
 - **Caddy**: Proxy reverso interno na Tailnet com certificados wildcard emitidos via **Cloudflare DNS-01** (`*.internal.example.com`).
 - **Komodo Core & Periphery**: Orquestração e observabilidade de stacks Docker no Hub.
 - **`sandbox-broker` + gVisor (`runsc`)**: Broker dedicado (`cmd/sandbox-broker` + `internal/sandboxbroker`) que gerencia até **3 containers efêmeros simultâneos** dos workers usando obrigatoriamente o runtime `runsc`. O container do `hermes` **nunca** monta `/var/run/docker.sock`.
-- **Hermes Agent + Software Factory (`factory/`) + Holographic**: Coordenação (`architect-lead`), execução (`engineer`), revisão (`reviewer`) e memória compartilhada local **Holographic** em arquivo único SQLite+FTS5+HRR (~20 MB, 100% offline, sem Postgres nem containers extras — liberando RAM no Hub para 3 workers paralelos).
+- **Hermes Agent + Software Factory (`factory/`) + Holographic**: Coordenação (`architect-lead`), execução (`engineer`), revisão (`reviewer`) e memória local **Holographic** só do Lead em arquivo único SQLite+FTS5+HRR (~20 MB, 100% offline, sem Postgres nem containers extras — liberando RAM no Hub para 3 workers paralelos; os workers não têm memória de longo prazo, [ADR-0009](adr/ADR-0009-lead-only-memory.md)).
 
 ### 2. Spoke (`4 vCPU / 16 GB / 200 GB`) — CI/CD, GitOps e Workloads
 

@@ -14,6 +14,7 @@ Este diretório documenta as decisões arquiteturais centrais do **AI Town** (`r
 | [ADR-0006](ADR-0006-zero-trust-headscale-sops.md) | Malha Privada Zero-Trust via Headscale & SOPS/age Somente na Workstation | Aceito |
 | [ADR-0007](ADR-0007-ci-pod-security-and-registry-path.md) | Segurança de Pods de CI, Pool de Build & Caminho de Entrega Dentro do Cluster | Aceito |
 | [ADR-0008](ADR-0008-gitops-least-privilege-and-image-admission.md) | Privilégio Mínimo no GitOps, Políticas Reconciliadas, Default-Deny do Plano de Controle & Admissão de Imagens Assinadas | Aceito |
+| [ADR-0009](ADR-0009-lead-only-memory.md) | Memória de Longo Prazo só do Lead (Holographic) e Workers sem Memória | Aceito |
 
 ## Convenção & Nomenclatura
 

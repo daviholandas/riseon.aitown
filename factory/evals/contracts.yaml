@@ -7,13 +7,36 @@ reviewer:
   # Toolsets that must stay disabled on the reviewer (everything that can mutate state or leave the sandbox).
   required_disabled_toolsets: [cronjob, code_execution, browser, computer_use, image_gen, video_gen, tts, connections, catalog, project, desktop_ui]
   # Only these plugins may be enabled on the reviewer.
-  allowed_plugins: [advanced-delegation, aitown-sandbox, aitown-governance, tokeneconomizer, google, holographic]
+  allowed_plugins: [advanced-delegation, aitown-sandbox, aitown-governance, tokeneconomizer, google]
   # Env var names that would hand the reviewer a write-capable credential.
   forbidden_env_regex: '(APP_TOKEN|WRITE|ADMIN|PUSH|DEPLOY|WOODPECKER|ENGINEER|LEAD|^RISEON_GITHUB_TOKEN$|^AITOWN_GITHUB_TOKEN$|^AITOWN_FORGEJO_TOKEN$)'
   # Violations that exist today and are tracked elsewhere. An entry that no longer violates fails the eval so the
   # list cannot go stale. Empty since the per-role forge tokens landed: the reviewer config lists no credential
   # (the sandbox provider forwards only AITOWN_FORGEJO_REVIEWER_TOKEN / AITOWN_GITHUB_REVIEWER_TOKEN).
   known_gaps: []
+# Long-term memory is Lead-only (ADR-0009). Workers carry no provider, no built-in MEMORY.md/USER.md and no
+# session search; the guard blocks every memory tool for them, reads included.
+memory:
+  lead_provider: holographic
+  # The Lead's Holographic store stays offline and explicit-write only (the quarantine hook sees every write).
+  lead_store:
+    db_path: /var/lib/aitown/hermes-home/memory/factory_memory.db
+    embeddings: "off"
+    rerank: "off"
+    auto_extract: false
+    mirror_memory_writes: false
+    cron_writes: false
+    experience: "on"
+    graph_expansion: "off"
+  # Catalog memory providers that must never be enabled on a worker.
+  provider_plugins: [holographic, hindsight, mem0, honcho, byterover, retaindb, hermes-lcm-x, supermemory, openviking, graphiti, qdrant-memory, factkit, shared-memory-domains]
+  worker_blocked_calls:
+    - [fact_store, {action: search, query: x}]
+    - [fact_store, {action: add, content: "[prov source=agent card=t_1] x"}]
+    - [fact_feedback, {action: helpful, fact_id: 1}]
+    - [fact_experience, {action: recent}]
+    - [memory, {action: add, content: x}]
+    - [session_search, {query: x}]
 # Family prefixes of model ids, to prove engineer and reviewer never share a model family.
 model_families:
   gpt: openai

@@ -46,8 +46,8 @@ CONTAINER_TOOLS = frozenset({"memory", "hindsight", "fact_store", "fact_experien
 CONTENT_KEYS = ("content", "text", "fact", "value", "memory")
 HEADER = re.compile(r"\A\s*\[prov\s+([^\]]*)\]\s*\n?", re.IGNORECASE)
 KV = re.compile(r"(\w+)=(\S+)")
-# Obvious bypass paths for an agent with a terminal: the fact-store database and the quarantine tooling.
-BYPASS = re.compile(r"factory_memory\.db|quarantine\.jsonl|memory_quarantine(?:\.py)?|\bsqlite3\b.*memory", re.IGNORECASE)
+# Obvious bypass paths for an agent with a terminal: the fact-store database and the operator memory tooling.
+BYPASS = re.compile(r"factory_memory\.db|quarantine\.jsonl|memory_(?:quarantine|export)(?:\.py)?|\bsqlite3\b.*memory", re.IGNORECASE)
 
 _lock = threading.Lock()
 _tainted: dict[str, set[str]] = {}

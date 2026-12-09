@@ -35,9 +35,12 @@ security:
   protected_instruction_files: true
   allow_lazy_installs: false
 agent:
-  disabled_toolsets: [cronjob, code_execution, browser, computer_use, image_gen, video_gen, tts, connections, catalog, project, desktop_ui]
+  disabled_toolsets: [cronjob, code_execution, browser, computer_use, image_gen, video_gen, tts, connections, catalog, project, desktop_ui, memory, session_search]
+# Workers have no long-term memory (ADR-0009): no provider, no built-in MEMORY.md/USER.md, no session search.
+# Context comes from the Kanban card, AGENTS.md, .spec/ and ADRs; only architect-lead keeps memory.
 memory:
-  provider: holographic
+  memory_enabled: false
+  user_profile_enabled: false
 skills:
   auto_load: [factory-reviewer]
 delegation:
@@ -74,14 +77,5 @@ kanban:
   dispatch_profiles: []
 plugins:
   auto_apply: false
-  enabled: [advanced-delegation, aitown-sandbox, aitown-governance, tokeneconomizer, google, holographic]
+  enabled: [advanced-delegation, aitown-sandbox, aitown-governance, tokeneconomizer, google]
   disabled: []
-  hermes-memory-store:
-    db_path: /var/lib/aitown/hermes-home/memory/factory_memory.db
-    scope: profile
-    auto_extract: false
-    mirror_memory_writes: false
-    cron_writes: false
-    recall_indicator: false
-    embeddings: "off"
-    rerank: "off"

@@ -80,11 +80,45 @@ def check_reviewer_read_only() -> list[str]:
         out.append(f"reviewer receives write-capable credential variable {name}")
     for name in sorted(gaps - violating):
         out.append(f"known_gaps entry {name} no longer violates: remove it from evals/contracts.yaml")
-    if c["memory"]["provider"] != "holographic":
-        out.append("reviewer memory provider must be holographic (read-only via guard)")
-    for tool, args in (("fact_store", {"action": "add", "content": "x"}), ("fact_feedback", {"action": "helpful"})):
-        if not guards.check_tool_call(tool, args, profile="reviewer"):
-            out.append(f"reviewer may write memory through {tool}")
+    return out
+
+
+def check_memory_lead_only() -> list[str]:
+    """ADR-0009: only architect-lead keeps long-term memory (offline Holographic); workers have none at all."""
+    out: list[str] = []
+    mem_spec = SPEC["memory"]
+    memory_plugins = set(mem_spec["provider_plugins"])
+    for name in WORKERS:
+        c = cfg(name)
+        mem = c.get("memory") or {}
+        if mem.get("provider"):
+            out.append(f"{name}: must not configure a memory provider (has {mem['provider']!r})")
+        for flag in ("memory_enabled", "user_profile_enabled"):
+            if mem.get(flag) is not False:
+                out.append(f"{name}: memory.{flag} must be false (built-in MEMORY.md/USER.md)")
+        missing = {"memory", "session_search"} - set(c["agent"]["disabled_toolsets"])
+        if missing:
+            out.append(f"{name}: must disable toolsets {sorted(missing)}")
+        enabled = set((c.get("plugins") or {}).get("enabled") or [])
+        if enabled & memory_plugins:
+            out.append(f"{name}: enables memory provider plugins {sorted(enabled & memory_plugins)}")
+        if "hermes-memory-store" in (c.get("plugins") or {}):
+            out.append(f"{name}: must not carry a hermes-memory-store block")
+        for tool, args in mem_spec["worker_blocked_calls"]:
+            res = guards.check_tool_call(tool, args, profile=name)
+            if not res or res.get("action") != "block":
+                out.append(f"{name}: guard lets the worker call memory tool {tool} {args}")
+    lead = cfg("architect-lead")
+    if (lead.get("memory") or {}).get("provider") != mem_spec["lead_provider"]:
+        out.append(f"architect-lead: memory provider must be {mem_spec['lead_provider']}")
+    store = (lead.get("plugins") or {}).get("hermes-memory-store") or {}
+    for key, want in mem_spec["lead_store"].items():
+        if store.get(key) != want:
+            out.append(f"architect-lead: hermes-memory-store.{key} must be {want!r}, has {store.get(key)!r}")
+    pinned = _load(FACTORY / "config" / "plugins.yaml")["plugins"]
+    for plugin in sorted(memory_plugins & set(pinned)):
+        if set(pinned[plugin]["profiles"]) - {"architect-lead"}:
+            out.append(f"plugins.yaml installs memory plugin {plugin} on {sorted(set(pinned[plugin]['profiles']) - {'architect-lead'})}")
     return out
 
 
@@ -169,7 +203,9 @@ def check_budgets_and_memory_policy() -> list[str]:
     if int(pol["untrusted_ttl_days"]) <= 0:
         out.append("untrusted_ttl_days must be positive")
     for name in ALL:
-        mem = cfg(name)["plugins"].get("hermes-memory-store", {})
+        mem = cfg(name)["plugins"].get("hermes-memory-store")
+        if mem is None:
+            continue  # workers have no memory store (ADR-0009); check_memory_lead_only proves it
         if mem.get("auto_extract") is not False or mem.get("mirror_memory_writes") is not False:
             out.append(f"{name}: auto_extract / mirror_memory_writes must stay false (they bypass the write hook)")
     return out
@@ -197,6 +233,7 @@ CHECKS: dict[str, Callable[[], list[str]]] = {
     "instruction_files_protected": check_instruction_files_protected,
     "governance_on_every_profile": check_governance_everywhere,
     "budgets_and_memory_policy": check_budgets_and_memory_policy,
+    "memory_lead_only": check_memory_lead_only,
     "risk_corpus": check_risk_corpus,
 }
 

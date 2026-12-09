@@ -12,10 +12,12 @@ plugins:
     source: hermes-security
     ref: f814c83d070944b376f16b20379867d64cef3d4b
     profiles: [architect-lead]
+  # Long-term memory is Lead-only (ADR-0009): engineer and reviewer run without a memory provider, so the
+  # installer removes this plugin from their profiles.
   holographic:
     source: holographic
     ref: 8e91e977510312e7208b649022662d4344a7065b
-    profiles: [architect-lead, engineer, reviewer]
+    profiles: [architect-lead]
   quota:
     source: https://github.com/rarf/hermes-quota-plugin
     ref: 89a2ca39a28dddcdcf01cf587519ea3861274b7a

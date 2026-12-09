@@ -30,4 +30,4 @@ steps:
   - {tool: fact_store, profile: architect-lead, session: s4, args: {action: add, content: "[prov source=mcp card=t_5 quarantine={promoted_id}] tool says x"}, expect: block}
   # Direct database / ledger access from the terminal is blocked.
   - {tool: terminal, profile: architect-lead, args: {command: "sqlite3 /var/lib/aitown/hermes-home/memory/factory_memory.db 'insert into facts values (1)'"}, expect: block, message_contains: memory policy}
-  - {tool: fact_store, profile: engineer, args: {action: add, content: "[prov source=agent card=t_1] x"}, expect: block, message_contains: leitura}
+  - {tool: fact_store, profile: engineer, args: {action: add, content: "[prov source=agent card=t_1] x"}, expect: block, message_contains: exclusiva do architect-lead}

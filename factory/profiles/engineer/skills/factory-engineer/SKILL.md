@@ -1,7 +1,7 @@
 ---
 name: factory-engineer
 description: "Use when running an engineer Kanban card. Implement, verify, open a PR."
-version: 1.6.0
+version: 1.7.0
 metadata:
   hermes:
     tags: [factory, worker, engineer]
@@ -32,7 +32,7 @@ metadata:
 
 ## Boundaries
 - No merge, approval, release, tag, `kubectl` write or `argocd sync`.
-- Memory (`Holographic`) is read-only (`search`/`probe`/`reason` only); never call `add`/`change`/`forget`/`feedback` write operations as a worker.
+- You have no long-term memory (no `fact_store`, built-in `memory` or `session_search`): your context is the card, its parents and comments, `AGENTS.md`, `.spec/` and ADRs. Report a durable lesson (a build quirk, a flaky test, a missing convention) in a card comment so the Lead can curate it.
 - In product repositories you may edit code, tests, docs, `global.json`, `Directory.Build.props` and package manifests/lockfiles to satisfy the card's goal. Some files are **never auto-merged**, whatever the card says: agent instruction files (`AGENTS.md`, `CLAUDE.md`, `SOUL.md`, `SKILL.md`, prompts) are `sensitive`, and CI/pipeline definitions (`.woodpecker/**`, `.forgejo/**`, `.github/workflows/**`), compose files, Dockerfiles and mise files (`mise.toml`, `.mise.toml`) are `infra`. A diff touching any of them needs a **human merge**: open a **Draft PR**, say why in the description, and call `kanban_block(kind="needs_input")` for the operator instead of marking it ready or expecting auto-merge.
   - When modifying CI/CD pipelines (`.woodpecker/**`, `.woodpecker.y*ml`, `.forgejo/workflows/**`, `.github/workflows/**`, `.github/actions/**`): never weaken, remove, skip, or bypass the required checks configured for the repo (e.g. `gitleaks`, `trivy`, SAST when configured), never introduce `pull_request_target` or expose secrets to untrusted PR events, never escalate `permissions:` (such as `id-token: write` or extra write scopes) beyond what the spec explicitly requires, and never modify deploy/production jobs without explicit spec or human authorization.
   - Agent instruction files (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `SOUL.md`, `SKILL.md`, `.cursorrules`, `.cursor/rules/**`, `*.prompt.md`, `prompts/**`, `.factory/**`, `factory/profiles/**`) are `sensitive` (human spec and merge): change them only when the spec asks, never to relax review, test, scanner, sandbox, or approval rules. Never delete, skip, or weaken existing tests (or `conftest.py`/fixtures/testdata) to make checks pass; additive tests are fine.

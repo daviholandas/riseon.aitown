@@ -320,18 +320,26 @@ def test_classify_tool_with_paths_and_registration():
     assert ctx.hooks["pre_tool_call"](tool_name="terminal", args={"command": "kubectl apply -f x"})["action"] == "block"
 
 
-def test_holographic_memory_writes_blocked_for_workers_and_allowed_for_lead():
+def test_workers_have_no_memory_and_lead_keeps_holographic():
+    # ADR-0009: workers run without long-term memory, so every memory tool is blocked for them, reads included.
+    worker_calls = [("fact_store", {"action": act, "content": "x", "query": "x"})
+                    for act in ("add", "change", "correct", "end", "forget", "merge", "search", "probe", "reason", "list", "history")]
+    worker_calls += [("fact_feedback", {"action": "helpful", "fact_id": 1}), ("fact_experience", {"action": "recent"}),
+                     ("memory", {"action": "add", "content": "x"}), ("memory", {"action": "read"}),
+                     ("session_search", {"query": "x"}), ("hindsight_recall", {"query": "x"}), ("brv_query", {"query": "x"}),
+                     ("retaindb_search", {"query": "x"}), ("lcm_grep", {"pattern": "x"}), ("mem0_search", {"query": "x"})]
     for worker in ("engineer", "reviewer"):
-        for act in ("add", "change", "correct", "end", "forget", "merge"):
-            res = guards.check_tool_call("fact_store", {"action": act, "content": "x"}, profile=worker)
-            assert res and res["action"] == "block", (worker, act)
-        fb = guards.check_tool_call("fact_feedback", {"action": "helpful", "fact_id": 1}, profile=worker)
-        assert fb and fb["action"] == "block", worker
-        for ro_act in ("search", "probe", "reason", "list", "history"):
-            assert guards.check_tool_call("fact_store", {"action": ro_act, "query": "x"}, profile=worker) is None
+        for tool, args in worker_calls:
+            res = guards.check_tool_call(tool, args, profile=worker)
+            assert res and res["action"] == "block" and "exclusiva do architect-lead" in res["message"], (worker, tool, args)
     assert guards.check_tool_call("fact_store", {"action": "add", "content": "[prov source=agent card=t_1] decision"}, profile="architect-lead")["action"] == "modify"
     assert guards.check_tool_call("fact_store", {"action": "add", "content": "decision"}, profile="architect-lead")["action"] == "block"
+    assert guards.check_tool_call("fact_store", {"action": "search", "query": "x"}, profile="architect-lead") is None
     assert guards.check_tool_call("fact_feedback", {"action": "helpful", "fact_id": 1}, profile="architect-lead") is None
+    assert guards.check_tool_call("fact_experience", {"action": "outcome", "attempt_id": "a1", "outcome": "useful"}, profile="architect-lead") is None
+    assert guards.check_tool_call("session_search", {"query": "x"}, profile="architect-lead") is None
+    # Ordinary worker tools are untouched by the memory block.
+    assert guards.check_tool_call("read_file", {"path": "README.md"}, profile="engineer") is None
 
 
 def test_telegram_command_menu_prioritizes_all_factory_slash_commands():

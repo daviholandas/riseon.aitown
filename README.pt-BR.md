@@ -28,7 +28,7 @@ flowchart LR
     HERMES["Hermes Agent + Governança factory/ Absorvida"]
     BROKER["sandbox-broker (Executor gVisor runsc)"]
     SBX["Sandboxes Efêmeras (aitown-sandbox / docker-gvisor, máx 3)"]
-    HOLO["Memória Holographic (SQLite + FTS5 + HRR offline)"]
+    HOLO["Memória Holographic só do Lead (SQLite + FTS5 + HRR offline)"]
     HERMES -->|"/run/sandbox-broker/broker.sock"| BROKER
     BROKER --> SBX
     HERMES --> HOLO

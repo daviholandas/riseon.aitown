@@ -85,14 +85,16 @@ def test_unpromoted_entry_expires_and_cannot_be_promoted(iso):
         mp.promote(iso, eid, now=T0 + dt.timedelta(days=31))
 
 
-def test_workers_remain_read_only_and_reads_pass():
+def test_workers_have_no_memory_and_lead_reads_pass():
     assert write("[prov source=agent card=t1] x", profile="engineer")["action"] == "block"
+    assert guards.check_tool_call("fact_store", {"action": "search", "query": "x"}, profile="engineer")["action"] == "block"
     assert guards.check_tool_call("fact_store", {"action": "search", "query": "x"}, profile="architect-lead") is None
     assert guards.check_tool_call("fact_store", {"action": "remove", "fact_id": 1}, profile="architect-lead") is None
 
 
 @pytest.mark.parametrize("cmd", ["sqlite3 /var/lib/aitown/hermes-home/memory/factory_memory.db .dump",
                                  "python factory/scripts/memory_quarantine.py promote q_1",
+                                 "python3 factory/scripts/memory_export.py --out /tmp/facts.md",
                                  "echo x >> memory/quarantine.jsonl"])
 def test_terminal_bypass_blocked(cmd):
     assert guards.check_tool_call("terminal", {"command": cmd}, profile="architect-lead")["action"] == "block"

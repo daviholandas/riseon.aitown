@@ -1241,6 +1241,42 @@ def test_remove_retired_plugins_and_drift_report(tmp_path):
     assert after == []
 
 
+def test_lead_only_memory_plugin_is_withdrawn_from_workers(tmp_path):
+    """ADR-0009: holographic is pinned for architect-lead only; a Hub synced before keeps it in worker profiles."""
+    h = installer.Hermes("hermes", tmp_path)
+    assert installer.plugin_specs()["holographic"]["profiles"] == ["architect-lead"]
+
+    eng_dir = tmp_path / "profiles" / "engineer"
+    eng_plugins = eng_dir / "plugins"
+    (eng_plugins / "holographic").mkdir(parents=True)
+    (eng_plugins / "holographic" / "__init__.py").write_text("x = 1\n", encoding="utf-8")
+    (eng_plugins / "aitown-governance").mkdir()
+    (eng_plugins / "operator-plugin").mkdir()  # not factory-pinned: never touched
+    (eng_plugins / ".install-metadata.json").write_text(
+        json.dumps({"holographic": {"pinned": True}, "operator-plugin": {"pinned": True}}), encoding="utf-8")
+    (eng_dir / "config.yaml").write_text(
+        yaml.safe_dump({"plugins": {"enabled": ["aitown-governance", "holographic"], "disabled": ["holographic"]}}),
+        encoding="utf-8")
+    lead_plugins = tmp_path / "profiles" / "architect-lead" / "plugins"
+    (lead_plugins / "holographic").mkdir(parents=True)
+
+    names = ["architect-lead", "engineer"]
+    before = [d for d in installer.drift_report(h, names, False) if "not listed" in d]
+    assert before == ["engineer: plugin holographic present but not listed for this profile"]
+
+    changes = installer.remove_unlisted_plugins(h, names)
+    assert changes == ["engineer: plugin holographic removed (not listed for this profile)"]
+    assert not (eng_plugins / "holographic").exists()
+    assert (eng_plugins / "aitown-governance").is_dir() and (eng_plugins / "operator-plugin").is_dir()
+    assert (lead_plugins / "holographic").is_dir()
+    assert json.loads((eng_plugins / ".install-metadata.json").read_text(encoding="utf-8")) == {"operator-plugin": {"pinned": True}}
+    eng_cfg = yaml.safe_load((eng_dir / "config.yaml").read_text(encoding="utf-8"))
+    assert eng_cfg["plugins"] == {"enabled": ["aitown-governance"], "disabled": []}
+
+    assert [d for d in installer.drift_report(h, names, False) if "not listed" in d] == []
+    assert installer.remove_unlisted_plugins(h, names) == []
+
+
 def test_hermes_wrapper_disables_lazy_installs_and_cleans_retired_plugin_markers(tmp_path):
     h = installer.Hermes("hermes", tmp_path)
     assert h.env["HERMES_DISABLE_LAZY_INSTALLS"] == "1"

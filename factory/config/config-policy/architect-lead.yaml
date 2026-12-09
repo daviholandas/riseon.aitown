@@ -117,6 +117,9 @@ enforce:
       recall_indicator: false
       embeddings: "off"
       rerank: "off"
+      experience: "on"
+      experience_trace: "off"
+      graph_expansion: "off"
 union:
   agent.disabled_toolsets: [cronjob, code_execution]
   skills.disabled: [factory-onboarding, git-workflow, kanban-coordination, omp-synergy, paperclip-dispatch, subagent-specialization, claude-code, codex, computer-use]

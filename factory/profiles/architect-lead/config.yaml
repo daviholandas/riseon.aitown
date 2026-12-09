@@ -154,3 +154,8 @@ plugins:
     recall_indicator: false
     embeddings: "off"
     rerank: "off"
+    # Local task-outcome journal (fact_experience): measures whether recalled facts helped; no network or model calls.
+    experience: "on"
+    experience_trace: "off"
+    # One-hop entity graph: experimental upstream, kept off until measured on the real store (ADR-0009).
+    graph_expansion: "off"

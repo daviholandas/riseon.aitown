@@ -173,16 +173,23 @@ def test_plugins_pinned_to_full_sha_and_known_profiles():
     assert plugins["google"]["profiles"] == ["architect-lead", "engineer", "reviewer"]
     assert plugins["hermes-mobile-app-connector"]["profiles"] == ["architect-lead"]
     assert plugins["hermes-mobile-app-connector"]["dashboard_home"] is True
-    assert plugins["holographic"]["profiles"] == ["architect-lead", "engineer", "reviewer"]
+    # Long-term memory is Lead-only (ADR-0009).
+    assert plugins["holographic"]["profiles"] == ["architect-lead"]
     assert "hermes-mobile-app-connector" in cfg("architect-lead")["plugins"]["enabled"]
-    for name in ALL:
-        c = cfg(name)
-        assert c["memory"]["provider"] == "holographic", name
-        assert "holographic" in c["plugins"]["enabled"], name
-        store = c["plugins"]["hermes-memory-store"]
-        assert store["db_path"] == "/var/lib/aitown/hermes-home/memory/factory_memory.db", name
-        assert store["embeddings"] == "off", name
-        assert store["rerank"] == "off", name
+    lead = cfg("architect-lead")
+    assert lead["memory"]["provider"] == "holographic"
+    assert "holographic" in lead["plugins"]["enabled"]
+    store = lead["plugins"]["hermes-memory-store"]
+    assert store["db_path"] == "/var/lib/aitown/hermes-home/memory/factory_memory.db"
+    assert store["embeddings"] == "off" and store["rerank"] == "off"
+    assert store["experience"] == "on" and store["graph_expansion"] == "off"
+    for worker in WORKERS:
+        c = cfg(worker)
+        assert "provider" not in c["memory"], worker
+        assert c["memory"]["memory_enabled"] is False and c["memory"]["user_profile_enabled"] is False, worker
+        assert {"memory", "session_search"} <= set(c["agent"]["disabled_toolsets"]), worker
+        assert "holographic" not in c["plugins"]["enabled"], worker
+        assert "hermes-memory-store" not in c["plugins"], worker
     for worker in WORKERS:
         assert "hermes-mobile-app-connector" not in cfg(worker)["plugins"]["enabled"]
     assert "security-guidance" in cfg("engineer")["plugins"]["enabled"]
@@ -316,7 +323,7 @@ def test_engineer_and_reviewer_skills_github_app_git_and_goal_mode_block_guidanc
 def test_engineer_and_reviewer_skills_workflow_write_and_audit_guardrails():
     eng_skill = (PROFILES / "engineer" / "skills" / "factory-engineer" / "SKILL.md").read_text(encoding="utf-8")
     eng_lower = eng_skill.lower()
-    assert "version: 1.6.0" in eng_lower
+    assert "version: 1.7.0" in eng_lower
     assert "github_workflows_write" in eng_lower
     assert "pull_request_target" in eng_lower
     assert "gitleaks" in eng_lower and "trivy" in eng_lower and "opengrep" not in eng_lower
@@ -326,7 +333,7 @@ def test_engineer_and_reviewer_skills_workflow_write_and_audit_guardrails():
 
     rev_skill = (PROFILES / "reviewer" / "skills" / "factory-reviewer" / "SKILL.md").read_text(encoding="utf-8")
     rev_lower = rev_skill.lower()
-    assert "version: 1.6.0" in rev_lower
+    assert "version: 1.7.0" in rev_lower
     assert ".github/workflows/**" in rev_lower
     for audited in (".woodpecker/**", ".woodpecker.y*ml", ".forgejo/workflows/**", "agents.md", "skill.md", "soul.md"):
         assert audited in rev_lower, audited
@@ -342,7 +349,7 @@ def test_architect_lead_skill_documents_canonical_defect_card_contract():
     lead_skill = (PROFILES / "architect-lead" / "skills" / "factory-architect-lead" / "SKILL.md").read_text(
         encoding="utf-8"
     )
-    assert "version: 1.2.0" in lead_skill
+    assert "version: 1.3.0" in lead_skill
     assert "factory-defect:<fingerprint>" in lead_skill
     assert "Fingerprint:" in lead_skill
 

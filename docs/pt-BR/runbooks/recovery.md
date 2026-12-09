@@ -2,7 +2,7 @@
 
 # Runbook: Backup, Resposta a Incidentes e Recuperação de Nós
 
-Como o Hub armazena dados de runtime com estado (banco SQLite/estado do Headscale, memória SQLite compartilhada Holographic em `hermes-home`, estado do Komodo e quadros da Factory) enquanto o Spoke armazena repositórios Git do Forgejo, pacotes, estado do Woodpecker CI e estado do K3s, a recuperação segue uma separação limpa entre **reconstrução declarativa** e **restauração de estado**.
+Como o Hub armazena dados de runtime com estado (banco SQLite/estado do Headscale, memória SQLite Holographic do Lead em `hermes-home`, estado do Komodo e quadros da Factory) enquanto o Spoke armazena repositórios Git do Forgejo, pacotes, estado do Woodpecker CI e estado do K3s, a recuperação segue uma separação limpa entre **reconstrução declarativa** e **restauração de estado**.
 
 ## 1. Princípio de Reconstrução Declarativa
 

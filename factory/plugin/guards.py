@@ -167,16 +167,17 @@ def _strings(value):
 
 
 WORKER_PROFILES = frozenset({"engineer", "reviewer"})
-MEMORY_WRITE_TOOLS = frozenset({
-    "memory_retain", "hindsight_retain", "memory_store", "memory_save",
-    "memory_add", "memory_delete", "memory_forget", "memory_clear",
-    "fact_feedback",
-})
-MEMORY_WRITE_ACTIONS = frozenset({
-    "retain", "add", "store", "save", "write", "delete", "remove", "forget", "clear",
-    "change", "end", "correct", "revert", "merge", "update", "alias", "rename",
-    "delete_entity", "split", "rebuild_entities", "enrich", "outcome",
-})
+# Long-term memory tools a worker must never call (ADR-0009): the built-in `memory` and `session_search` toolsets,
+# Holographic (`fact_store`, `fact_feedback`, `fact_experience`) and the tool families of other memory providers,
+# matched by prefix so a provider swap cannot silently hand workers a memory.
+MEMORY_TOOLS = frozenset({"memory", "session_search", "fact_store", "fact_feedback", "fact_experience"})
+MEMORY_TOOL_PREFIXES = ("memory_", "fact_", "hindsight", "brv_", "retaindb_", "lcm_", "mem0_", "honcho_",
+                        "graphiti_", "qdrant_memory_", "supermemory", "openviking")
+
+
+def _is_memory_tool(tool_name: str) -> bool:
+    name = (tool_name or "").strip().lower()
+    return name in MEMORY_TOOLS or name.startswith(MEMORY_TOOL_PREFIXES)
 
 
 def _is_worker_context(profile: str | None = None) -> bool:
@@ -260,13 +261,15 @@ def check_tool_call(tool_name: str, args: dict | None, *, profile: str | None = 
                     session_key: str | None = None, task_key: str | None = None) -> dict | None:
     """Return a pre_tool_call directive or None."""
     args = args or {}
-    if _is_worker_context(profile):
-        act = str(args.get("action") or args.get("op") or args.get("mode") or "").strip().lower()
-        if tool_name in MEMORY_WRITE_TOOLS or (tool_name in {"memory", "hindsight", "fact_store", "fact_experience"} and act in MEMORY_WRITE_ACTIONS):
-            return {
-                "action": "block",
-                "message": "riseon-governance: workers possuem apenas acesso de leitura à memória compartilhada (Holographic/fact_store); retenção e alterações são exclusivas do architect-lead.",
-            }
+    if _is_worker_context(profile) and _is_memory_tool(tool_name):
+        # Workers run without long-term memory (ADR-0009); the profile config already removes the provider and the
+        # built-in memory toolset, so this is defense in depth for reads as well as writes.
+        return {
+            "action": "block",
+            "message": "riseon-governance: workers (engineer/reviewer) não têm memória de longo prazo; a memória "
+                       "(Holographic/fact_store) é exclusiva do architect-lead. Use o card, AGENTS.md, .spec/ e ADRs "
+                       "e registre aprendizados duráveis no card para o Lead curar.",
+        }
     directive = _memory_policy_directive(tool_name, args, profile, session_key)
     if directive:
         return directive

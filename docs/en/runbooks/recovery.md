@@ -2,7 +2,7 @@
 
 # Runbook: Backup, Incident Response, and Node Recovery
 
-Because the Hub stores stateful runtime data (Headscale database, shared Holographic SQLite memory in `hermes-home`, Komodo state, and Factory boards) while the Spoke holds Forgejo Git repositories, packages, Woodpecker CI state, and K3s state, recovery follows a clean separation between **declarative rebuild** and **state restoration**.
+Because the Hub stores stateful runtime data (Headscale database, the Lead's Holographic SQLite memory in `hermes-home`, Komodo state, and Factory boards) while the Spoke holds Forgejo Git repositories, packages, Woodpecker CI state, and K3s state, recovery follows a clean separation between **declarative rebuild** and **state restoration**.
 
 ## 1. Declarative Rebuild Principle
 

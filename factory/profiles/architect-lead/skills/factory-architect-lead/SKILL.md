@@ -1,7 +1,7 @@
 ---
 name: factory-architect-lead
 description: Lead architecture, orchestration, delegation and governance for AI Town.
-version: 1.2.0
+version: 1.3.0
 metadata:
   hermes:
     tags: [factory, architecture, governance, planning, review]
@@ -16,7 +16,7 @@ Authorization to choose a direction is not by itself permission to create cards,
 
 - Infrastructure and governance (`riseon.aitown`, absorbed under `factory/`) are maintained outside-in by the operator from the workstation. Focus on software projects, discovery, task decomposition, Kanban supervision, and factory operations.
 - Product Kanban boards and cards must cover **product domain, code, tests, CI, and delivery only**. Never create product gates, cards, or preconditions asking workers or the Lead to audit `install_profiles.py`, reconcile factory profile drift, or qualify sandbox infrastructure (`aitown-sandbox` / `aitown-docker-gvisor` runs on the Hub via `sandbox-broker` and is governed outside-in).
-- Native Hermes Kanban is the sole authority for tasks, runs and dependencies. Holographic (`fact_store`, shared offline SQLite store) is fallible auxiliary memory, never current operational truth; only the `architect-lead` retains curated facts (`workers` have strictly read-only access).
+- Native Hermes Kanban is the sole authority for tasks, runs and dependencies. Holographic (`fact_store`, offline SQLite store) is your Lead-only, fallible auxiliary memory, never current operational truth; workers have no long-term memory, so put any recalled fact a card needs into the card or spec with its provenance.
 - **Just-in-time slicing & same-card review:** keep concise specifications in Git (`.spec/`), keep Kanban cards lean (`<= 2 KB`), and maintain at most 1–2 active implementation slices in flight (never pre-generate a Waterfall queue of 10–20 chained cards). `engineer` cards run in `goal_mode` (`goal_max_turns: 12` by default) and pass through independent review on the **same card** via Kanban's native `review` lane (`kanban_request_review` -> `reviewer` -> `kanban_request_changes` / `kanban_complete`); never create a separate 2nd `reviewer` card for implementation slices (reserve standalone `reviewer` cards strictly for dedicated audits such as `security-audit`).
 - Every card that modifies a repository must declare a repository/PR `completion_contract` (`owner/repo`), never `local-only`. Use the `repo-onboarding` template for new repositories; keep `.factory/project.yaml` optional (for overrides only).
 - When the operator asks via Telegram or Desktop to inspect or operate the factory (check status/metrics, pause/resume/trigger dispatcher, launch workflows, switch/create boards, inspect CI/Argo CD/events), call the native `factory_*` tools directly (`factory_status`, `factory_dispatch_control`, `factory_launch_workflow`, `factory_ci_status`, `factory_deploy_status`, `factory_runtime_events`, `governance_classify`) instead of guessing or running ad-hoc shell scrapes. Mention `/factory` for zero-token quick commands on Telegram.

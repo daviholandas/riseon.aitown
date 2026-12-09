@@ -14,7 +14,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Least-privilege agents:** the `architect-lead` terminal runs in a credential-free sandbox (static audit forbids `terminal.backend: local`). Per-role Forgejo/GitHub tokens, with the role token forwarded per exec as `AITOWN_FORGE_TOKEN` (`sandbox_forward_env` was a silent no-op). Sandbox egress is limited to registries. Per-profile and Forgejo/Woodpecker command guards. `aitown repo harden` gains approval/merge allowlists, signed commits, code-owner review and linear history.
 - **Static audit rewrite:** checks parse YAML/HuJSON/Compose/nftables/Go AST instead of matching strings. Tautological checks are fixed. Lockfile cross-checks are new: compose/Spoke digests vs `images.lock.yaml`, Dockerfile `FROM`/checksums vs the locks. Self-built Hub images use mandatory env digests. A mutation suite proves every check fails on its own. 30 checks in total.
 
+- **Lead-only memory (ADR-0009):**
+  - Only `architect-lead` keeps long-term memory (offline Holographic).
+  - `engineer` and `reviewer` run with no memory provider, no built-in `MEMORY.md`/`USER.md` and no `memory`/`session_search` toolsets. The guard blocks every memory tool for them, reads included, so the reviewer's review no longer shares the author's or the Lead's memory.
+  - `holographic` is pinned to the Lead only. `aitown factory sync` removes it from worker profiles and `verify` reports it as drift.
+  - The new contract eval `memory_lead_only` locks this in.
+
 ### Added
+- **Lead memory measurement and exit path (ADR-0009):**
+  - The Lead enables Holographic's local task-outcome journal (`fact_experience`) to measure whether recalled facts help.
+  - `factory/scripts/memory_export.py` exports the current facts and entities as a deterministic, read-only Markdown snapshot to version in Git. It refuses secret-like content, and agent terminals are blocked from it.
 - **Supply chain of the platform itself:** workflows pinned by commit SHA with least-privilege `permissions`, plus actionlint/zizmor. gitleaks, govulncheck, trivy (vuln/secret/misconfig), kubeconform and osv-scanner run in CI. Releases ship all three binaries with SBOM, checksums, cosign signatures and SLSA provenance. Hub images are built, scanned, signed and attested in CI, published to GHCR and consumed by digest (`hub/compose.build.yaml` for local builds). Base images are digest-pinned, Hermes is hash-locked, `factory/uv.lock` is added, and Renovate covers locks, templates and Dockerfiles.
 - **Product pipeline templates:** digest-pinned steps. A dedicated security workflow (gitleaks, trivy fs, semgrep, osv-scanner) runs on PRs and pushes. Delivery builds by digest, signs, attests CycloneDX, verifies and opens a GitOps promotion PR. `ci/woodpecker/pr/security` is a default required check.
 - **Spoke delivery path (ADR-0007):** Forgejo→Woodpecker webhooks and OAuth work. There are two CI pools: `ci` is `restricted` via MutatingAdmissionPolicy, and `ci-build` is `baseline` with a Localhost seccomp profile for Buildah. In-cluster registry/clone names resolve through CoreDNS→Envoy. Product onboarding runs through ApplicationSets with platform-owned namespaces.
