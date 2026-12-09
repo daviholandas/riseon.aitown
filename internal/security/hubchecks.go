@@ -5,6 +5,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"net/url"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -733,16 +734,43 @@ func checkHermesCredentialBoundary(r repo, cmpDoc m) []string {
 	routesRaw, err := r.read("hub/credential-gateway/routes.yaml")
 	var routes struct {
 		Routes []struct {
-			Name     string `yaml:"name"`
-			Upstream string `yaml:"upstream"`
+			Name       string `yaml:"name"`
+			Upstream   string `yaml:"upstream"`
+			Provenance *struct {
+				FetchPaths    []string            `yaml:"fetch_paths"`
+				RecordPaths   []string            `yaml:"record_paths"`
+				RequestFields map[string][]string `yaml:"request_fields"`
+			} `yaml:"provenance"`
 		} `yaml:"routes"`
 	}
 	if err != nil || yaml.Unmarshal([]byte(routesRaw), &routes) != nil || len(routes.Routes) == 0 {
 		problems = append(problems, "hub/credential-gateway/routes.yaml missing or invalid")
 	}
+	routeHosts := map[string]string{}
 	for _, rt := range routes.Routes {
 		if rt.Upstream != "" && !strings.HasPrefix(rt.Upstream, "https://") {
 			problems = append(problems, "credential gateway route "+rt.Name+" upstream must be https")
+		}
+		host := ""
+		if u, err := url.Parse(rt.Upstream); err == nil {
+			host = strings.ToLower(u.Hostname())
+			routeHosts[host] = rt.Name
+		}
+		// A service that fetches arbitrary URLs for the caller is an exfiltration channel unless the gateway
+		// enforces URL provenance and refuses the request fields that run code or send data (ADR-0011).
+		if fetchCapableUpstreams[host] {
+			pv := rt.Provenance
+			if pv == nil || len(pv.FetchPaths) == 0 || len(pv.RecordPaths) == 0 || len(pv.RequestFields) == 0 {
+				problems = append(problems, "credential gateway route "+rt.Name+" ("+host+") must enforce provenance (fetch_paths, record_paths, request_fields)")
+				continue
+			}
+			for path, fields := range pv.RequestFields {
+				for _, f := range fields {
+					if dangerousFetchFields[f] {
+						problems = append(problems, "credential gateway route "+rt.Name+" must not accept field "+f+" on "+path)
+					}
+				}
+			}
 		}
 	}
 	alRaw, err := r.read("hub/hermes/egress-allowlist.yaml")
@@ -751,12 +779,26 @@ func checkHermesCredentialBoundary(r repo, cmpDoc m) []string {
 		problems = append(problems, "hub/hermes/egress-allowlist.yaml missing or invalid")
 	}
 	for _, d := range al.AllowedDomains {
-		if td := strings.TrimSpace(d); td == "" || strings.HasPrefix(td, "*") {
+		td := strings.ToLower(strings.TrimSpace(d))
+		if td == "" || strings.HasPrefix(td, "*") {
 			problems = append(problems, "Hermes egress allowlist must not use wildcards ("+td+")")
+		}
+		// Reaching a gateway upstream directly would bypass injection and provenance (e.g. keyless Firecrawl).
+		if name, ok := routeHosts[td]; ok {
+			problems = append(problems, "Hermes egress allowlist must not contain "+td+" (served by credential gateway route "+name+")")
 		}
 	}
 	problems = append(problems, egressDefaultDenyProblems(al.AllowedDomains)...)
 	return problems
+}
+
+// fetchCapableUpstreams fetch caller-chosen URLs server-side; their gateway routes must enforce provenance.
+var fetchCapableUpstreams = map[string]bool{"api.firecrawl.dev": true}
+
+// dangerousFetchFields make a fetch service run browser code, send caller data, or fetch beyond the approved URL.
+var dangerousFetchFields = map[string]bool{
+	"actions": true, "headers": true, "scrapeOptions": true, "webhook": true, "jsonOptions": true,
+	"includePaths": true, "excludePaths": true, "crawlEntireDomain": true, "allowExternalLinks": true,
 }
 
 func asListStrings(v any) []string {

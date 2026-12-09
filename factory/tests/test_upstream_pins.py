@@ -68,8 +68,8 @@ def test_image_carries_hermes_identity_and_fixed_sqlite():
 
 # Extras Hermes >= 1.0 would install from PyPI on first use. Runtime Hermes has no PyPI route (ADR-0010) and lazy
 # installs are disabled, so the ones the factory uses must be in the image lock: the `anthropic` provider, the Telegram
-# platform, the Lead's `ddgs` web search and its remote MCP server.
-REQUIRED_HERMES_EXTRAS = {"anthropic", "telegram", "ddgs", "mcp"}
+# platform, Firecrawl web search/reading (through the credential gateway, ADR-0011) and the Lead's remote MCP server.
+REQUIRED_HERMES_EXTRAS = {"anthropic", "telegram", "firecrawl", "mcp"}
 
 
 def test_requirements_lock_matches_pinned_hermes_commit():
@@ -89,7 +89,7 @@ def test_runtime_extras_are_locked_into_the_image():
     assert extras and set(extras.group(1).split()) >= REQUIRED_HERMES_EXTRAS
     pinned = {m.group(1).lower() for m in re.finditer(r"^([A-Za-z0-9._-]+)==", REQUIREMENTS.read_text(encoding="utf-8"), re.M)}
     # The anchor packages PM checks before it would try a lazy install (pm/extras.py ANCHORS).
-    assert {"anthropic", "python-telegram-bot", "ddgs", "mcp"} <= pinned
+    assert {"anthropic", "python-telegram-bot", "firecrawl-py", "mcp"} <= pinned
 
 
 def test_requirements_lock_hashes_every_package():

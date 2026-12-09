@@ -2,7 +2,8 @@
 // platform credentials (LLM API keys, Telegram bot token, Woodpecker token) outside the Hermes container and
 // injects them on fixed, allowlisted upstream routes. Hermes only ever sees opaque placeholders, so a
 // compromised agent process, plugin or dependency can use a credential through the gateway while it runs but
-// can never read or exfiltrate it (docs/en/adr/0010-credential-gateway.md).
+// can never read or exfiltrate it (docs/en/adr/ADR-0010-credential-gateway-hermes-egress.md). Routes to fetch-capable
+// services (Firecrawl) also enforce URL provenance (docs/en/adr/ADR-0011-web-research-provenance.md).
 package credgateway
 
 import (
@@ -14,6 +15,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -57,10 +59,51 @@ type Route struct {
 	// Tailnet permits upstream addresses in the Tailnet CGNAT range (100.64.0.0/10); everything private,
 	// loopback, link-local and metadata stays blocked.
 	Tailnet bool `yaml:"tailnet"`
+	// Hosts are extra hostnames (Docker network aliases of the gateway) that serve this route at the root path,
+	// for SDKs that drop the path of a configured base URL (firecrawl-py calls `<host>/v2/...`).
+	Hosts []string `yaml:"hosts"`
+	// Paths restricts the route to these exact paths (relative to `/<name>`, or to `/` on a Hosts alias);
+	// empty allows every path.
+	Paths []string `yaml:"paths"`
+	// Provenance makes a fetch-capable upstream read only approved URLs (see Provenance).
+	Provenance *Provenance `yaml:"provenance"`
 
 	upstreamURL *url.URL
 	secret      string
 	methods     map[string]bool
+	paths       map[string]bool
+}
+
+// Provenance limits which URLs a fetch-capable upstream (Firecrawl) may be asked to read, so an injected agent
+// cannot make it request `https://attacker.example/?d=<data>`. A URL is approved when it was returned as a result
+// by a search on this route (an item of a ResultArrays array in a RecordPaths response), or when it has
+// no query string and its host is in TrustedHosts. Links inside fetched pages are deliberately not approved: a
+// page listing many attacker links would let the choice of link encode data.
+type Provenance struct {
+	// FetchPaths carry a JSON body whose `url` (string) or `urls` (array) must be approved.
+	FetchPaths []string `yaml:"fetch_paths"`
+	// RecordPaths are the search paths whose successful JSON responses approve their result URLs.
+	RecordPaths []string `yaml:"record_paths"`
+	// ResultArrays names the JSON keys whose array values hold search results (Firecrawl `web`, `news`,
+	// `images`); each item approves its `url` (object item) or itself (string item). No other array is read.
+	ResultArrays []string `yaml:"result_arrays"`
+	// RequestFields lists, per path in Paths, the top-level JSON fields a request may carry; anything else
+	// (Firecrawl `actions`, `headers`, `webhook`, `scrapeOptions`, ...) is rejected.
+	RequestFields map[string][]string `yaml:"request_fields"`
+	// TrustedHosts are exact hostnames (no wildcards) whose query-less URLs are approved without a search.
+	TrustedHosts []string `yaml:"trusted_hosts"`
+	// MaxURLs bounds the approved-URL store (oldest evicted first); TTLHours expires approvals.
+	MaxURLs  int `yaml:"max_urls"`
+	TTLHours int `yaml:"ttl_hours"`
+	// MaxRecordMB bounds the response size parsed for results; larger responses pass through unrecorded.
+	MaxRecordMB int `yaml:"max_record_mb"`
+
+	fetch   map[string]bool
+	record  map[string]bool
+	results map[string]bool
+	fields  map[string]map[string]bool
+	trusted map[string]bool
+	store   *urlStore
 }
 
 // Enabled reports whether the route has a credential.
@@ -114,6 +157,7 @@ func (c *Config) Resolve(getenv func(string) string) error {
 		return errors.New("routes cannot be empty")
 	}
 	seen := map[string]bool{}
+	hosts := map[string]bool{}
 	for i := range c.Routes {
 		r := &c.Routes[i]
 		if !routeNameRE.MatchString(r.Name) {
@@ -123,6 +167,12 @@ func (c *Config) Resolve(getenv func(string) string) error {
 			return fmt.Errorf("route %q: duplicate name", r.Name)
 		}
 		seen[r.Name] = true
+		for _, h := range r.Hosts {
+			if !aliasRE.MatchString(h) || hosts[h] {
+				return fmt.Errorf("route %q: host alias %q must be a unique lowercase DNS label", r.Name, h)
+			}
+			hosts[h] = true
+		}
 		if !envNameRE.MatchString(r.CredentialEnv) {
 			return fmt.Errorf("route %q: credential_env %q is not a valid env name", r.Name, r.CredentialEnv)
 		}
@@ -150,6 +200,10 @@ func (c *Config) Resolve(getenv func(string) string) error {
 			upstream = strings.TrimSpace(getenv(r.UpstreamEnv))
 		case r.Upstream == "":
 			return fmt.Errorf("route %q: upstream is required", r.Name)
+		}
+
+		if err := r.resolvePaths(); err != nil {
+			return err
 		}
 
 		methods := r.Methods
@@ -186,6 +240,106 @@ func (c *Config) Resolve(getenv func(string) string) error {
 		r.upstreamURL = u
 		r.secret = secret
 	}
+	return nil
+}
+
+var (
+	routePathRE = regexp.MustCompile(`^(/[A-Za-z0-9._~-]+)+$`)
+	aliasRE     = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
+	hostnameRE  = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$`)
+	resultKeyRE = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]{0,63}$`)
+)
+
+// resolvePaths validates Paths and Provenance (independent of whether the route has a credential).
+func (r *Route) resolvePaths() error {
+	r.paths = map[string]bool{}
+	for _, p := range r.Paths {
+		if !routePathRE.MatchString(p) || strings.Contains(p, "..") {
+			return fmt.Errorf("route %q: invalid path %q", r.Name, p)
+		}
+		r.paths[p] = true
+	}
+	pv := r.Provenance
+	if pv == nil {
+		return nil
+	}
+	if len(r.paths) == 0 {
+		return fmt.Errorf("route %q: provenance requires an explicit paths list", r.Name)
+	}
+	if r.Inject == InjectTelegramPath {
+		return fmt.Errorf("route %q: provenance is not supported with inject: %s", r.Name, InjectTelegramPath)
+	}
+	subset := func(field string, list []string) (map[string]bool, error) {
+		if len(list) == 0 {
+			return nil, fmt.Errorf("route %q: provenance.%s cannot be empty", r.Name, field)
+		}
+		out := map[string]bool{}
+		for _, p := range list {
+			if !r.paths[p] {
+				return nil, fmt.Errorf("route %q: provenance.%s path %q is not in paths", r.Name, field, p)
+			}
+			out[p] = true
+		}
+		return out, nil
+	}
+	var err error
+	if pv.fetch, err = subset("fetch_paths", pv.FetchPaths); err != nil {
+		return err
+	}
+	if pv.record, err = subset("record_paths", pv.RecordPaths); err != nil {
+		return err
+	}
+	for p := range pv.fetch {
+		if pv.record[p] {
+			return fmt.Errorf("route %q: path %q cannot be both a fetch and a record path", r.Name, p)
+		}
+	}
+	if len(pv.record) > 0 && len(pv.ResultArrays) == 0 {
+		return fmt.Errorf("route %q: provenance.result_arrays must name the search result arrays", r.Name)
+	}
+	pv.results = map[string]bool{}
+	for _, k := range pv.ResultArrays {
+		if !resultKeyRE.MatchString(k) {
+			return fmt.Errorf("route %q: result array key %q must be a plain JSON key", r.Name, k)
+		}
+		pv.results[k] = true
+	}
+	pv.fields = map[string]map[string]bool{}
+	for p := range r.paths {
+		fields, ok := pv.RequestFields[p]
+		if !ok || len(fields) == 0 {
+			return fmt.Errorf("route %q: provenance.request_fields must list the allowed fields of %q", r.Name, p)
+		}
+		pv.fields[p] = map[string]bool{}
+		for _, f := range fields {
+			pv.fields[p][f] = true
+		}
+		if pv.fetch[p] && !pv.fields[p]["url"] && !pv.fields[p]["urls"] {
+			return fmt.Errorf("route %q: fetch path %q must allow a url or urls field", r.Name, p)
+		}
+	}
+	for p := range pv.RequestFields {
+		if !r.paths[p] {
+			return fmt.Errorf("route %q: provenance.request_fields path %q is not in paths", r.Name, p)
+		}
+	}
+	pv.trusted = map[string]bool{}
+	for _, h := range pv.TrustedHosts {
+		if _, err := netip.ParseAddr(h); err == nil || !hostnameRE.MatchString(h) {
+			return fmt.Errorf("route %q: trusted host %q must be a lowercase hostname without wildcards", r.Name, h)
+		}
+		pv.trusted[h] = true
+	}
+	if pv.MaxURLs <= 0 {
+		pv.MaxURLs = 100000
+	}
+	if pv.TTLHours <= 0 {
+		pv.TTLHours = 72
+	}
+	if pv.MaxRecordMB <= 0 {
+		pv.MaxRecordMB = 32
+	}
+	pv.store = newURLStore(pv.MaxURLs, time.Duration(pv.TTLHours)*time.Hour)
 	return nil
 }
 

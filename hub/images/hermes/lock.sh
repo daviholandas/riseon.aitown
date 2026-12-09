@@ -15,11 +15,11 @@
 # HERMES_DISABLE_LAZY_INSTALLS=1, so every extra the factory uses is locked here and baked into the image:
 #   anthropic  provider `anthropic` (factory fallback tiers)
 #   telegram   the Telegram gateway platform (python-telegram-bot)
-#   ddgs       the Architect Lead's web search backend
+#   firecrawl  web search and page reading (firecrawl-py), routed through the credential gateway (ADR-0011)
 #   mcp        the Architect Lead's remote MCP server (microsoft_docs)
 set -euo pipefail
 
-extras=(anthropic telegram ddgs mcp)
+extras=(anthropic telegram firecrawl mcp)
 extra_args=()
 for extra in "${extras[@]}"; do extra_args+=(--extra "$extra"); done
 

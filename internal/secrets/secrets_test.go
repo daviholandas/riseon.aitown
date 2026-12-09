@@ -229,16 +229,19 @@ func TestGatewayBindingsMatchRoutesFile(t *testing.T) {
 	}
 	var doc struct {
 		Routes []struct {
-			Name          string `yaml:"name"`
-			CredentialEnv string `yaml:"credential_env"`
+			Name          string   `yaml:"name"`
+			CredentialEnv string   `yaml:"credential_env"`
+			Hosts         []string `yaml:"hosts"`
 		} `yaml:"routes"`
 	}
 	if err := yaml.Unmarshal(raw, &doc); err != nil {
 		t.Fatal(err)
 	}
 	routed := map[string]string{}
+	aliases := map[string][]string{}
 	for _, r := range doc.Routes {
 		routed[r.CredentialEnv] = r.Name
+		aliases[r.Name] = r.Hosts
 	}
 	for _, name := range GatewayCredentialNames() {
 		route, ok := routed[name]
@@ -247,7 +250,14 @@ func TestGatewayBindingsMatchRoutesFile(t *testing.T) {
 			continue
 		}
 		for _, p := range gatewayBindings[name] {
-			if strings.HasSuffix(p.key, "_BASE_URL") && !strings.HasPrefix(p.value, CredentialGatewayURL+"/"+route) {
+			if !strings.HasSuffix(p.key, "_BASE_URL") && !strings.HasSuffix(p.key, "_API_URL") {
+				continue
+			}
+			ok := strings.HasPrefix(p.value, CredentialGatewayURL+"/"+route)
+			for _, alias := range aliases[route] { // a `hosts` alias serves the route at its root
+				ok = ok || p.value == "http://"+alias+":8080"
+			}
+			if !ok {
 				t.Errorf("%s=%s does not point at route %q", p.key, p.value, route)
 			}
 		}

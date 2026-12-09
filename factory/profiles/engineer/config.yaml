@@ -39,6 +39,13 @@ command_allowlist:
 security:
   protected_instruction_files: true
   allow_lazy_installs: false
+# Web search and page reading through Firecrawl via the credential gateway, which only reads URLs a search returned
+# or query-less pages on trusted documentation hosts (ADR-0011). No keyless fallback: it would bypass the gateway.
+web:
+  backend: firecrawl
+  search_backend: firecrawl
+  extract_backend: firecrawl
+  keyless_fallback: false
 agent:
   disabled_toolsets: [cronjob, code_execution, browser, computer_use, image_gen, video_gen, tts, connections, catalog, project, desktop_ui, memory, session_search]
 # Workers have no long-term memory (ADR-0009): no provider, no built-in MEMORY.md/USER.md, no session search.

@@ -48,9 +48,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Hermes egress lockdown:** Hermes is attached only to `internal: true` networks, so it has no internet, host, Tailnet or external DNS.
   - Everything else it needs goes through `hermes-egress-proxy`, a second `sandbox-egress-proxy` instance with its own justified allowlist (`hub/hermes/egress-allowlist.yaml`).
   - Plugin installation moved to the secret-less one-shot `hermes-bootstrap`.
-  - The Hermes extras the factory uses (`anthropic`, `telegram`, `ddgs`, `mcp`) are hash-locked into the image, because Hermes v1 would otherwise install them from PyPI on first use.
+  - The Hermes extras the factory uses (`anthropic`, `telegram`, `firecrawl`, `mcp`) are hash-locked into the image, because Hermes v1 would otherwise install them from PyPI on first use.
 - **New audit check `sec-hub-hermes-credential-boundary`** (Critical, 11 mutation tests); the static audit now has 31 checks.
 - **Fixed:** the Hermes `environment:` block re-declared its secrets as `${VAR:-}`, which overrode the `env_file` values with empty strings. The Hermes secrets example used a file name the `hub-hermes-env` profile does not read.
+
+### Security (Web Research through Firecrawl with URL Provenance, ADR-0011)
+- **Web search and page reading for every profile:** `web_search` and `web_extract` use Firecrawl (`firecrawl-py`, hash-locked) through the credential gateway's new `firecrawl` route. Hermes holds a placeholder; the key lives only in `hub-credential-gateway`. `web.keyless_fallback: false` and an explicit backend keep Hermes from falling back to hosts that bypass the gateway. The `ddgs` extra and its search engines left the image and the Hermes allowlist.
+- **Gateway features:**
+  - `hosts` aliases serve a route at the root path. `firecrawl-py` drops a base path, so Hermes uses `http://aitown-firecrawl:8080`.
+  - `paths` allowlists the route's endpoints (only `/v2/search` and `/v2/scrape`).
+  - `provenance` enforces per-path JSON field allowlists (no `actions`, `headers`, `webhook`, `scrapeOptions`), records search results (`result_arrays`) and forwards a scrape only for a URL a search returned or a query-less page on a trusted documentation host. Refusals answer `403` without reaching Firecrawl and are logged as `provenance denied: <host>`.
+- **Audit:** `sec-hub-hermes-credential-boundary` also fails when a fetch-capable route has no provenance or accepts a dangerous field, or when the Hermes allowlist contains a route's upstream host (3 new mutation tests).
 
 ### Changed (Hub and Spoke images, Komodo v2)
 - **Komodo v2.3.4:**

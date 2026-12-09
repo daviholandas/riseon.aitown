@@ -1,7 +1,8 @@
 # Egress allowlist for the long-running Hermes container (aitown-hermes-egress-proxy, ADR-0010).
 #
 # Hermes sits on `aitown-hermes-net` (`internal: true`): no route to the internet, the host or the Tailnet. It reaches
-#   * the credential gateway directly (LLM API-key providers, Telegram, Woodpecker: credentials injected there), and
+#   * the credential gateway directly (LLM API-key providers, Telegram, Woodpecker and Firecrawl web research:
+#     credentials injected there, URL provenance enforced for Firecrawl, ADR-0011), and
 #   * the hosts below through this proxy, which refuses every other host, raw IPs, and private/metadata addresses.
 # Only hosts that cannot go through the gateway belong here, each with a one-line justification. Plugin and profile
 # installation runs in `hermes-bootstrap` (no secrets) and needs none of the GitHub/PyPI hosts.
@@ -27,11 +28,3 @@ allowed_domains:
   - models.dev
   # Remote MCP server of the Architect Lead (factory/profiles/architect-lead/config.yaml: microsoft_docs).
   - learn.microsoft.com
-  # The Architect Lead's web search (`web.search_backend: ddgs`). ddgs "auto" queries several engines in parallel and
-  # keeps whatever answers; only query-only engines are listed. Wikipedia and Grokipedia, which ddgs tries first, are
-  # left out on purpose: content written there is public (anonymous edits), so they would be an exfiltration channel.
-  - duckduckgo.com
-  - html.duckduckgo.com
-  - www.bing.com
-  - search.brave.com
-  - www.mojeek.com

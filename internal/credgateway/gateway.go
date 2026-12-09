@@ -44,6 +44,7 @@ type routeCtxKey struct{}
 // Gateway is the credential-injecting reverse proxy.
 type Gateway struct {
 	routes  map[string]*Route
+	byHost  map[string]*Route
 	maxBody int64
 	sem     chan struct{}
 	proxy   *httputil.ReverseProxy
@@ -64,6 +65,7 @@ func New(cfg *Config, tlsConfig *tls.Config) (*Gateway, error) {
 	}
 	g := &Gateway{
 		routes:  map[string]*Route{},
+		byHost:  map[string]*Route{},
 		maxBody: int64(cfg.MaxRequestBodyMB) << 20,
 		sem:     make(chan struct{}, cfg.MaxConcurrent),
 		Audit:   os.Stdout,
@@ -72,6 +74,9 @@ func New(cfg *Config, tlsConfig *tls.Config) (*Gateway, error) {
 	for i := range cfg.Routes {
 		r := &cfg.Routes[i]
 		g.routes[r.Name] = r
+		for _, h := range r.Hosts {
+			g.byHost[h] = r
+		}
 	}
 	if tlsConfig == nil {
 		tlsConfig = &tls.Config{MinVersion: tls.VersionTLS12}
@@ -120,7 +125,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		g.reject(w, r, start, "", http.StatusBadRequest, "unsupported request form")
 		return
 	}
-	name, rest := splitRoute(r.URL.Path)
+	name, rest := g.routeFor(r)
 	route, ok := g.routes[name]
 	if !ok {
 		g.reject(w, r, start, "", http.StatusNotFound, "unknown route")
@@ -139,6 +144,10 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		g.reject(w, r, start, name, http.StatusNotFound, err.Error())
 		return
 	}
+	if len(route.paths) > 0 && !route.paths[rest] {
+		g.reject(w, r, start, name, http.StatusNotFound, "path not allowed")
+		return
+	}
 	select {
 	case g.sem <- struct{}{}:
 		defer func() { <-g.sem }()
@@ -152,15 +161,87 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, g.maxBody)
 
+	rr := &routedRequest{route: route, path: upstreamPath, rest: rest}
+	if pv := route.Provenance; pv != nil {
+		if !g.checkProvenanceRequest(w, r, start, rr, pv) {
+			return
+		}
+	}
 	rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
-	ctx := context.WithValue(r.Context(), routeCtxKey{}, &routedRequest{route: route, path: upstreamPath})
+	ctx := context.WithValue(r.Context(), routeCtxKey{}, rr)
 	g.proxy.ServeHTTP(rec, r.WithContext(ctx))
-	g.audit(name, r.Method, route.logPath(rest), rec.status, start, rec.errText)
+	detail := rec.errText
+	if rr.note != "" {
+		detail = strings.TrimSpace(rr.note + " " + detail)
+	}
+	g.audit(name, r.Method, route.logPath(rest), rec.status, start, detail)
 }
 
 type routedRequest struct {
 	route *Route
 	path  string
+	rest  string
+	note  string // audit detail: hosts read, results recorded (never full URLs or bodies)
+}
+
+// checkProvenanceRequest buffers and validates the JSON body of a request on a provenance route: only the
+// allowed top-level fields, and for fetch paths only approved URLs. It writes the rejection itself.
+func (g *Gateway) checkProvenanceRequest(w http.ResponseWriter, r *http.Request, start time.Time, rr *routedRequest, pv *Provenance) bool {
+	name := rr.route.Name
+	if r.URL.RawQuery != "" {
+		g.reject(w, r, start, name, http.StatusBadRequest, "query parameters are not allowed on this route")
+		return false
+	}
+	if ce := r.Header.Get("Content-Encoding"); ce != "" && !strings.EqualFold(ce, "identity") {
+		g.reject(w, r, start, name, http.StatusBadRequest, "encoded request bodies are not allowed on this route")
+		return false
+	}
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			g.reject(w, r, start, name, http.StatusRequestEntityTooLarge, "request body too large")
+		} else {
+			g.reject(w, r, start, name, http.StatusBadRequest, "unreadable request body")
+		}
+		return false
+	}
+	hosts, err := pv.checkRequest(rr.rest, body)
+	if errors.Is(err, errProvenance) {
+		msg := "aitown credential gateway: " + strings.TrimPrefix(err.Error(), errProvenance.Error()+": ") +
+			" is not approved for reading. Read pages returned by web_search, or pages without a query string on " +
+			"trusted documentation hosts (ADR-0011)."
+		writeJSON(w, http.StatusForbidden, map[string]any{"success": false, "error": msg})
+		g.audit(name, r.Method, rr.route.logPath(rr.rest), http.StatusForbidden, start, "provenance denied: "+err.Error())
+		return false
+	}
+	if err != nil {
+		g.reject(w, r, start, name, http.StatusBadRequest, err.Error())
+		return false
+	}
+	if len(hosts) > 0 {
+		rr.note = "read " + strings.Join(hosts, ",")
+	}
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	r.ContentLength = int64(len(body))
+	r.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(body)), nil }
+	return true
+}
+
+// routeFor selects the route: by Host alias (whole path), else by the first path segment.
+func (g *Gateway) routeFor(r *http.Request) (name, rest string) {
+	host := strings.ToLower(r.Host)
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	if route, ok := g.byHost[host]; ok {
+		rest = r.URL.Path
+		if !strings.HasPrefix(rest, "/") {
+			rest = "/" + rest
+		}
+		return route.Name, rest
+	}
+	return splitRoute(r.URL.Path)
 }
 
 func splitRoute(p string) (name, rest string) {
@@ -234,12 +315,43 @@ func (g *Gateway) modifyResponse(resp *http.Response) error {
 		}
 	}
 	resp.Header.Del("Set-Cookie")
+	if pv := rr.route.Provenance; pv != nil && pv.record[rr.rest] && resp.StatusCode == http.StatusOK {
+		if err := recordFromResponse(resp, pv, rr); err != nil {
+			return err
+		}
+	}
 	resp.Body = newRedactingBody(resp.Body, []byte(secret), []byte(Redacted))
 	// Redaction may change the length; let the server re-frame the body.
 	resp.Header.Del("Content-Length")
 	resp.ContentLength = -1
 	return nil
 }
+
+// recordFromResponse buffers a search response (up to MaxRecordMB) and approves its result URLs. A larger
+// response is passed through unchanged and approves nothing.
+func recordFromResponse(resp *http.Response, pv *Provenance, rr *routedRequest) error {
+	limit := int64(pv.MaxRecordMB) << 20
+	buf, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil {
+		return fmt.Errorf("read search response: %w", err)
+	}
+	if int64(len(buf)) > limit {
+		resp.Body = &joinedBody{Reader: io.MultiReader(bytes.NewReader(buf), resp.Body), closer: resp.Body}
+		rr.note = "search response too large to record"
+		return nil
+	}
+	_ = resp.Body.Close()
+	resp.Body = io.NopCloser(bytes.NewReader(buf))
+	rr.note = fmt.Sprintf("recorded %d result urls", pv.recordResults(buf))
+	return nil
+}
+
+type joinedBody struct {
+	io.Reader
+	closer io.Closer
+}
+
+func (j *joinedBody) Close() error { return j.closer.Close() }
 
 func (g *Gateway) errorHandler(w http.ResponseWriter, r *http.Request, err error) {
 	status := http.StatusBadGateway
@@ -311,7 +423,7 @@ func (g *Gateway) reject(w http.ResponseWriter, r *http.Request, start time.Time
 	writeJSON(w, status, map[string]string{"error": reason})
 	path := "-"
 	if rt, ok := g.routes[route]; ok {
-		_, rest := splitRoute(r.URL.Path)
+		_, rest := g.routeFor(r)
 		path = rt.logPath(rest)
 	}
 	g.audit(route, r.Method, path, status, start, reason)

@@ -291,8 +291,10 @@ services:
     security_opt:
       - no-new-privileges:true
     networks:
-      - hermes-net
-      - edge-net
+      # `aitown-firecrawl` serves the firecrawl route at the root path (firecrawl-py drops a base path; ADR-0011).
+      hermes-net:
+        aliases: [aitown-firecrawl]
+      edge-net: {}
     mem_limit: 64m
     cpus: 0.25
 
@@ -389,8 +391,8 @@ services:
       HTTP_PROXY: http://aitown-hermes-egress-proxy:3128
       https_proxy: http://aitown-hermes-egress-proxy:3128
       http_proxy: http://aitown-hermes-egress-proxy:3128
-      NO_PROXY: aitown-credential-gateway,localhost,127.0.0.1
-      no_proxy: aitown-credential-gateway,localhost,127.0.0.1
+      NO_PROXY: aitown-credential-gateway,aitown-firecrawl,localhost,127.0.0.1
+      no_proxy: aitown-credential-gateway,aitown-firecrawl,localhost,127.0.0.1
       # Per-role forge identities (least privilege, see docs/en/runbooks/secrets.md) come from hermes/.env. The
       # plugin picks the acting profile's token; the sandbox provider forwards only that role's token into its
       # sandbox (never LLM, Telegram, Woodpecker or another role's token).

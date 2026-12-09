@@ -30,7 +30,7 @@ O objetivo é que um processo Hermes comprometido tenha o mínimo de credenciais
 
 ## Decisão
 
-1. **Gateway de credenciais** (`cmd/credential-gateway`, `internal/credgateway`). É um proxy reverso com rotas fixas (`hub/credential-gateway/routes.yaml`): `anthropic`, `openai`, `kilocode`, `google`, `telegram` e `woodpecker`.
+1. **Gateway de credenciais** (`cmd/credential-gateway`, `internal/credgateway`). É um proxy reverso com rotas fixas (`hub/credential-gateway/routes.yaml`): `anthropic`, `openai`, `kilocode`, `google`, `telegram` e `woodpecker` (a ADR-0011 acrescenta `firecrawl`, com proveniência de URL).
    - Cada rota tem um upstream `https`, literal ou via `upstream_env` para a URL do Woodpecker na Tailnet. Upstreams com IP literal, userinfo, query ou fragmento são recusados.
    - Cada rota também lista seus métodos permitidos.
 
@@ -52,10 +52,10 @@ O objetivo é que um processo Hermes comprometido tenha o mínimo de credenciais
    - o gateway, direto (`NO_PROXY`);
    - o `hermes-egress-proxy`, uma segunda instância do binário auditado `sandbox-egress-proxy` com allowlist própria (`hub/hermes/egress-allowlist.yaml`).
 
-   A allowlist tem domínios sem curinga, cada um com justificativa: os provedores de inferência OAuth, o catálogo de metadados de modelos (`models.dev`), o host MCP do Lead e buscadores web que só recebem consultas. A Wikipédia fica de fora porque edições anônimas a tornariam um canal público de escrita. O Forgejo entra por `allowed_tailnet_hosts`. IPs crus e endereços privados e de metadados continuam bloqueados.
+   A allowlist tem domínios sem curinga, cada um com justificativa: os provedores de inferência OAuth, o catálogo de metadados de modelos (`models.dev`), e o host MCP do Lead. (Os buscadores web que só recebem consultas, listados no início, foram substituídos pelo Firecrawl via gateway, ADR-0011.) A Wikipédia fica de fora porque edições anônimas a tornariam um canal público de escrita. O Forgejo entra por `allowed_tailnet_hosts`. IPs crus e endereços privados e de metadados continuam bloqueados.
 4. **A instalação é separada da execução.** A instalação de plugins e perfis precisa de GitHub e PyPI e roda no `hermes-bootstrap`: um container de execução única da mesma imagem, na `edge-net`, sem segredo nem arquivo env. O Hermes de runtime só sobe depois que ele termina com sucesso.
 
-   O Hermes de runtime pula o instalador (`AITOWN_SKIP_FACTORY_BOOTSTRAP=1`) e roda com `HERMES_DISABLE_LAZY_INSTALLS=1`. O Hermes ≥ 1.0 instala alguns provedores, plataformas e ferramentas do PyPI no primeiro uso. Por isso os que a factory usa (`anthropic`, `telegram`, `ddgs`, `mcp`) são travados por hash na imagem pelo `make hermes-lock`.
+   O Hermes de runtime pula o instalador (`AITOWN_SKIP_FACTORY_BOOTSTRAP=1`) e roda com `HERMES_DISABLE_LAZY_INSTALLS=1`. O Hermes ≥ 1.0 instala alguns provedores, plataformas e ferramentas do PyPI no primeiro uso. Por isso os que a factory usa (`anthropic`, `telegram`, `firecrawl`, `mcp`; `ddgs` até a ADR-0011) são travados por hash na imagem pelo `make hermes-lock`.
 5. **Garantido pela auditoria.** `sec-hub-hermes-credential-boundary` (Critical) falha se:
    - faltar algum dos três serviços;
    - o Hermes entrar numa rede não interna ou usar `network_mode`;
@@ -88,6 +88,6 @@ O objetivo é que um processo Hermes comprometido tenha o mínimo de credenciais
   - o resolvedor de provedores do próprio Hermes gerou as URLs base do gateway para Anthropic, OpenAI e Kilo Code;
   - o SDK da Anthropic e o python-telegram-bot, configurados exatamente como o Hermes os configura, chegaram às APIs reais pelo gateway com chaves propositalmente inválidas (`401`/`InvalidToken`), o que comprova roteamento, TLS e injeção;
   - os quatro extras embutidos foram importados sem nenhuma instalação sob demanda;
-  - uma busca web via `ddgs` trouxe resultados pelo proxy enquanto Wikipédia, Grokipedia e Startpage foram recusados;
+  - uma busca web via `ddgs` trouxe resultados pelo proxy enquanto Wikipédia, Grokipedia e Startpage foram recusados (antes de a ADR-0011 substituí-la);
   - rotas desconhecidas responderam `404`, rotas não configuradas responderam `503`, e o log de auditoria não continha credencial.
 - **Não verificado aqui:** implantação num Hub real, chamadas com chaves válidas e o build das imagens no CI.

@@ -15,6 +15,9 @@ const (
 	CredentialGatewayProfile = "hub-credential-gateway"
 	// CredentialGatewayURL is the gateway address inside aitown-hermes-net.
 	CredentialGatewayURL = "http://aitown-credential-gateway:8080"
+	// FirecrawlGatewayURL is the gateway's network alias that serves the firecrawl route at its root (firecrawl-py
+	// drops the path of FIRECRAWL_API_URL; hub/compose.yaml aliases, routes.yaml `hosts`).
+	FirecrawlGatewayURL = "http://aitown-firecrawl:8080"
 	// CredentialPlaceholder is what Hermes holds instead of a credential; it is useless outside the gateway.
 	CredentialPlaceholder = "aitown-credential-gateway"
 	// HermesGatewayEnvDest is the derived Hermes env file (hub/compose.yaml hermes env_file).
@@ -52,6 +55,11 @@ var gatewayBindings = map[string][]envPair{
 	// The plugin already calls the gateway (AITOWN_WOODPECKER_URL in hub/compose.yaml); it only needs a token value.
 	"AITOWN_WOODPECKER_TOKEN": {
 		{"AITOWN_WOODPECKER_TOKEN", CredentialPlaceholder},
+	},
+	// Web search and page reading (ADR-0011); the route enforces URL provenance.
+	"FIRECRAWL_API_KEY": {
+		{"FIRECRAWL_API_KEY", CredentialPlaceholder},
+		{"FIRECRAWL_API_URL", FirecrawlGatewayURL},
 	},
 }
 

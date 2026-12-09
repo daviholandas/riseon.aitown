@@ -84,9 +84,9 @@ Rules:
 
 Known limitation and follow-up: one Hermes container still carries all three role tokens in its environment (the plugin needs the acting role's token in-process). Broker-minted, per-sandbox, short-lived capability tokens would remove that (phase 2 of [ADR-0010](../adr/ADR-0010-credential-gateway-hermes-egress.md)); until then the sandbox, the guards and Hermes's egress allowlist keep tokens away from model-controlled execution and from arbitrary hosts.
 
-## 7. Hub Credential Gateway (LLM, Telegram and Woodpecker credentials)
+## 7. Hub Credential Gateway (LLM, Telegram, Woodpecker and Firecrawl credentials)
 
-LLM API keys, the Telegram bot token and the Woodpecker token never enter the Hermes container ([ADR-0010](../adr/ADR-0010-credential-gateway-hermes-egress.md)). They belong to profile `hub-credential-gateway` (`…` below is the gateway address, `http://aitown-credential-gateway:8080`):
+LLM API keys, the Telegram bot token, the Woodpecker token and the Firecrawl key never enter the Hermes container ([ADR-0010](../adr/ADR-0010-credential-gateway-hermes-egress.md), [ADR-0011](../adr/ADR-0011-web-research-provenance.md)). They belong to profile `hub-credential-gateway` (`…` below is the gateway address, `http://aitown-credential-gateway:8080`):
 
 | Variable | Gateway route | Hermes receives |
 |---|---|---|
@@ -96,11 +96,12 @@ LLM API keys, the Telegram bot token and the Woodpecker token never enter the He
 | `GOOGLE_API_KEY` | `google` → `https://generativelanguage.googleapis.com` (`x-goog-api-key`) | `GOOGLE_API_KEY`/`GEMINI_API_KEY` placeholders + `GEMINI_BASE_URL=…/google` |
 | `TELEGRAM_BOT_TOKEN` | `telegram` → `https://api.telegram.org` (token in the `/bot<token>/` path) | `TELEGRAM_BOT_TOKEN=0:aitown-credential-gateway`; the installer sets `platforms.telegram.extra.base_url` |
 | `AITOWN_WOODPECKER_TOKEN` | `woodpecker` → `AITOWN_WOODPECKER_URL` on the Tailnet (bearer, `GET`/`HEAD`) | `AITOWN_WOODPECKER_URL=…/woodpecker` (no token) |
+| `FIRECRAWL_API_KEY` | `firecrawl` → `https://api.firecrawl.dev` (bearer; `/v2/search` and `/v2/scrape` with URL provenance) | placeholder + `FIRECRAWL_API_URL` pointing at the gateway's `aitown-firecrawl` alias (port 8080, no path) |
 
 1. Fill `secrets/examples/hub-credential-gateway.example.yaml` outside the repository with the keys you use (all optional) and import it: `./bin/aitown secrets import-file hub-credential-gateway --source /path/to/plaintext.yaml`.
 2. `aitown secrets apply --target hub` streams the real values to `/opt/aitown/hub/credential-gateway/.env` and derives `/opt/aitown/hub/hermes/credential-gateway.env` (placeholders and base URLs for the keys present). A key without a gateway route is refused before anything is written. `--dry-run` lists both destinations.
 3. Restart both containers: `docker compose -f hub/compose.yaml up -d credential-gateway hermes`. The gateway logs the routes it enabled (names only).
-4. **Verify:** `docker exec aitown-hermes env | grep -E '_API_KEY|_TOKEN'` shows only placeholders; `docker logs aitown-credential-gateway` shows one JSON line per request with `status` and no credential.
+4. **Verify:** `docker exec aitown-hermes env | grep -E '_API_KEY|_TOKEN'` shows only placeholders; `docker logs aitown-credential-gateway` shows one JSON line per request with `status` and no credential. For Firecrawl, a search logs `recorded N result urls` and a refused page logs `provenance denied: <host>`. `recorded 0 result urls` after successful searches, or `request field ... not allowed`, means the Firecrawl SDK or API changed shape: adjust `result_arrays` or `request_fields` in `hub/credential-gateway/routes.yaml` (never add `actions`, `headers`, `webhook` or `scrapeOptions`).
 5. **Rotation:** replace the value in the SOPS file, re-apply and restart `credential-gateway` only; Hermes is unaffected. Revoke the old key at the provider afterwards.
 
 OAuth subscriptions (`openai-codex`, `nous`) are logged in from Hermes (`hermes model` or `hermes auth add <provider>`) and refreshed by Hermes itself, so they are not gateway credentials; their tokens live in the `hermes-home` volume and can only reach their own hosts (`hub/hermes/egress-allowlist.yaml`).

@@ -1,8 +1,8 @@
 # Credential gateway route table (cmd/credential-gateway, ADR-0010). Mounted read-only into aitown-credential-gateway.
 #
-# Hermes holds only placeholders. Each route is served at http://aitown-credential-gateway:8080/<name>/..., forwards
-# to its FIXED https upstream (the caller never picks the host), drops every caller-side credential header/query
-# parameter and injects the real secret read from the gateway's own environment
+# Hermes holds only placeholders. Each route is served at http://aitown-credential-gateway:8080/<name>/... (or at the
+# root of a `hosts` alias), forwards to its FIXED https upstream (the caller never picks the host), drops every
+# caller-side credential header/query parameter and injects the real secret read from the gateway's own environment
 # (/opt/aitown/hub/credential-gateway/.env, SOPS profile `hub-credential-gateway`). A route whose credential is unset
 # answers 503 and forwards nothing. Upstream addresses are resolved by the gateway and private, loopback, link-local
 # and metadata ranges are refused (Tailnet only where `tailnet: true`). Responses are streamed unbuffered and any
@@ -51,3 +51,68 @@ routes:
     inject: bearer
     methods: [GET, HEAD]
     tailnet: true
+  # Firecrawl web search + page reading for every factory profile (web_search / web_extract, ADR-0011).
+  # firecrawl-py drops the path of FIRECRAWL_API_URL, so Hermes calls the gateway's network alias
+  # http://aitown-firecrawl:8080 (hub/compose.yaml) and the route is served at its root.
+  # Firecrawl fetches whatever URL it is given, so the route enforces URL provenance: /v2/scrape only reads a URL that
+  # a /v2/search on this route returned (its result `url`), or a query-less URL on a trusted documentation host.
+  # Only the fields firecrawl-py sends are accepted: `actions` (browser JavaScript), `headers`, `scrapeOptions`,
+  # webhooks and every other endpoint (crawl, map, batch, extract, v1) are refused.
+  - name: firecrawl
+    upstream: https://api.firecrawl.dev
+    credential_env: FIRECRAWL_API_KEY
+    inject: bearer
+    methods: [POST]
+    hosts: [aitown-firecrawl]
+    paths: [/v2/search, /v2/scrape]
+    provenance:
+      record_paths: [/v2/search]
+      # Arrays of the search response whose items (object `url` or bare URL string) become readable.
+      result_arrays: [web, news, images]
+      fetch_paths: [/v2/scrape]
+      request_fields:
+        /v2/search: [query, limit, origin]
+        /v2/scrape: [url, formats, timeout, origin, onlyMainContent, skipTlsVerification, removeBase64Images, fastMode,
+          blockAds, storeInCache, maxAge, mobile]
+      max_urls: 100000
+      ttl_hours: 72
+      # Official documentation hosts readable without a prior search (exact hostnames, query-less URLs only).
+      # Only hosts whose operator, not a user, controls the content and access logs; never user-content sites.
+      trusted_hosts:
+        - docs.python.org
+        - peps.python.org
+        - packaging.python.org
+        - docs.astral.sh
+        - go.dev
+        - pkg.go.dev
+        - developer.mozilla.org
+        - nodejs.org
+        - www.typescriptlang.org
+        - react.dev
+        - docs.npmjs.com
+        - pnpm.io
+        - doc.rust-lang.org
+        - docs.rs
+        - learn.microsoft.com
+        - docs.oracle.com
+        - kubernetes.io
+        - docs.docker.com
+        - helm.sh
+        - argo-cd.readthedocs.io
+        - cert-manager.io
+        - gateway.envoyproxy.io
+        - docs.k3s.io
+        - forgejo.org
+        - woodpecker-ci.org
+        - docs.victoriametrics.com
+        - grafana.com
+        - docs.renovatebot.com
+        - kyverno.io
+        - docs.sigstore.dev
+        - tailscale.com
+        - headscale.net
+        - docs.github.com
+        - datatracker.ietf.org
+        - www.rfc-editor.org
+        - cheatsheetseries.owasp.org
+        - owasp.org

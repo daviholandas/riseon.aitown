@@ -50,7 +50,7 @@ enforce:
               - provider: nous
                 model: google/gemini-4-argon
         default: fast
-  # Never `local`: the Hermes container holds every secret and has open egress. Static audit sec-factory-sandbox
+  # Never `local`: the Hermes container holds the forge tokens and the factory state. Static audit sec-factory-sandbox
   # fails if any factory profile or policy selects the local backend.
   terminal:
     backend: aitown-sandbox
@@ -58,8 +58,10 @@ enforce:
   security:
     allow_lazy_installs: false
   web:
-    backend: ddgs
-    search_backend: ddgs
+    backend: firecrawl
+    search_backend: firecrawl
+    extract_backend: firecrawl
+    keyless_fallback: false
   sessions:
     auto_prune: false
   agent:

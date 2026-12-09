@@ -84,9 +84,9 @@ Regras:
 
 Limitação conhecida e próximo passo: um único container do Hermes ainda carrega os três tokens de papel no ambiente (o plugin precisa do token do papel atuante em processo). Tokens de capacidade curtos, por sandbox, emitidos pelo broker removeriam isso (fase 2 do [ADR-0010](../adr/ADR-0010-credential-gateway-hermes-egress.md)); até lá, o sandbox, as guardas e a allowlist de egress do Hermes mantêm os tokens longe da execução controlada pelo modelo e de hosts arbitrários.
 
-## 7. Gateway de Credenciais do Hub (credenciais de LLM, Telegram e Woodpecker)
+## 7. Gateway de Credenciais do Hub (credenciais de LLM, Telegram, Woodpecker e Firecrawl)
 
-As chaves de API de LLM, o token do bot do Telegram e o token do Woodpecker nunca entram no container do Hermes ([ADR-0010](../adr/ADR-0010-credential-gateway-hermes-egress.md)). Elas pertencem ao perfil `hub-credential-gateway` (`…` abaixo é o endereço do gateway, `http://aitown-credential-gateway:8080`):
+As chaves de API de LLM, o token do bot do Telegram, o token do Woodpecker e a chave do Firecrawl nunca entram no container do Hermes ([ADR-0010](../adr/ADR-0010-credential-gateway-hermes-egress.md), [ADR-0011](../adr/ADR-0011-web-research-provenance.md)). Elas pertencem ao perfil `hub-credential-gateway` (`…` abaixo é o endereço do gateway, `http://aitown-credential-gateway:8080`):
 
 | Variável | Rota do gateway | O Hermes recebe |
 |---|---|---|
@@ -96,11 +96,12 @@ As chaves de API de LLM, o token do bot do Telegram e o token do Woodpecker nunc
 | `GOOGLE_API_KEY` | `google` → `https://generativelanguage.googleapis.com` (`x-goog-api-key`) | placeholders `GOOGLE_API_KEY`/`GEMINI_API_KEY` + `GEMINI_BASE_URL=…/google` |
 | `TELEGRAM_BOT_TOKEN` | `telegram` → `https://api.telegram.org` (token no caminho `/bot<token>/`) | `TELEGRAM_BOT_TOKEN=0:aitown-credential-gateway`; o instalador define `platforms.telegram.extra.base_url` |
 | `AITOWN_WOODPECKER_TOKEN` | `woodpecker` → `AITOWN_WOODPECKER_URL` na Tailnet (bearer, `GET`/`HEAD`) | `AITOWN_WOODPECKER_URL=…/woodpecker` (sem token) |
+| `FIRECRAWL_API_KEY` | `firecrawl` → `https://api.firecrawl.dev` (bearer; `/v2/search` e `/v2/scrape` com proveniência de URL) | placeholder + `FIRECRAWL_API_URL` apontando para o alias `aitown-firecrawl` do gateway (porta 8080, sem caminho) |
 
 1. Preencha `secrets/examples/hub-credential-gateway.example.yaml` fora do repositório com as chaves que você usa (todas opcionais) e importe: `./bin/aitown secrets import-file hub-credential-gateway --source /caminho/para/texto-claro.yaml`.
 2. `aitown secrets apply --target hub` envia os valores reais para `/opt/aitown/hub/credential-gateway/.env` e deriva `/opt/aitown/hub/hermes/credential-gateway.env` (placeholders e URLs base das chaves presentes). Uma chave sem rota no gateway é recusada antes de qualquer escrita. `--dry-run` lista os dois destinos.
 3. Reinicie os dois containers: `docker compose -f hub/compose.yaml up -d credential-gateway hermes`. O gateway registra as rotas que habilitou (só os nomes).
-4. **Verifique:** `docker exec aitown-hermes env | grep -E '_API_KEY|_TOKEN'` mostra só placeholders; `docker logs aitown-credential-gateway` mostra uma linha JSON por requisição, com `status` e sem credencial.
+4. **Verifique:** `docker exec aitown-hermes env | grep -E '_API_KEY|_TOKEN'` mostra só placeholders; `docker logs aitown-credential-gateway` mostra uma linha JSON por requisição, com `status` e sem credencial. No Firecrawl, uma busca registra `recorded N result urls` e uma página recusada registra `provenance denied: <host>`. `recorded 0 result urls` depois de buscas bem-sucedidas, ou `request field ... not allowed`, significa que o SDK ou a API do Firecrawl mudou de formato: ajuste `result_arrays` ou `request_fields` em `hub/credential-gateway/routes.yaml` (nunca acrescente `actions`, `headers`, `webhook` nem `scrapeOptions`).
 5. **Rotação:** troque o valor no arquivo SOPS, aplique de novo e reinicie só o `credential-gateway`; o Hermes não é afetado. Depois revogue a chave antiga no provedor.
 
 Assinaturas OAuth (`openai-codex`, `nous`) são logadas a partir do Hermes (`hermes model` ou `hermes auth add <provedor>`) e renovadas pelo próprio Hermes, então não são credenciais do gateway; os tokens delas ficam no volume `hermes-home` e só alcançam os próprios hosts (`hub/hermes/egress-allowlist.yaml`).

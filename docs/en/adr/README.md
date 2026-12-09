@@ -16,6 +16,7 @@ This directory documents the core architectural decisions behind **AI Town** (`r
 | [ADR-0008](ADR-0008-gitops-least-privilege-and-image-admission.md) | GitOps Least Privilege, Reconciled Policies, Control-Plane Default-Deny & Signed-Image Admission | Accepted |
 | [ADR-0009](ADR-0009-lead-only-memory.md) | Lead-only Long-Term Memory (Holographic) and Memory-less Workers | Accepted |
 | [ADR-0010](ADR-0010-credential-gateway-hermes-egress.md) | Credential Gateway and Hermes Egress Lockdown | Accepted |
+| [ADR-0011](ADR-0011-web-research-provenance.md) | Web Research through Firecrawl with URL Provenance | Accepted |
 
 ## Naming & Convention
 
