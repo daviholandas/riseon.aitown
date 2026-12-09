@@ -1,0 +1,99 @@
+# Kyverno admission controller (ADR-0008): verifies registry, digest and cosign signature of every image created in
+# `product-*` / `products` namespaces (policy: spoke/admission/image-policy.yaml). Admission-controller only:
+# the background, cleanup and reports controllers are disabled to keep the footprint small on the 16 GB Spoke node.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: kyverno
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  project: platform
+  source:
+    repoURL: https://kyverno.github.io/kyverno/
+    chart: kyverno
+    targetRevision: 3.9.2
+    helm:
+      valuesObject:
+        config:
+          webhooks:
+            # Scope the (fail-closed) webhooks to namespaces that opted in to image admission through the
+            # platform-owned label. A Kyverno outage can therefore never block system or platform namespaces.
+            namespaceSelector:
+              matchLabels:
+                aitown.io/image-admission: enforced
+        crds:
+          migration:
+            image:
+              tag: v1.19.2@sha256:322ec5044d600930cb3af0e56dc33154a2d1d1fba58f4cadad3f47be7e78b11c
+        backgroundController:
+          enabled: false
+        cleanupController:
+          enabled: false
+        reportsController:
+          enabled: false
+        webhooksCleanup:
+          enabled: false
+        admissionController:
+          replicas: 1
+          container:
+            image:
+              tag: v1.19.2@sha256:c8c4dd09e720d2cd7fd24ca73ac28e46651001372f988e0cba3f2f612f04b955
+            resources:
+              requests:
+                cpu: 100m
+                memory: 128Mi
+              limits:
+                cpu: 500m
+                memory: 384Mi
+          initContainer:
+            image:
+              tag: v1.19.2@sha256:27f3cc52e628559b56d08363b85316819802086c9808606914f7805a244148f4
+            resources:
+              requests:
+                cpu: 10m
+                memory: 64Mi
+              limits:
+                cpu: 100m
+                memory: 128Mi
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: kyverno
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true
+---
+# The signed-image ClusterPolicy lives in git (spoke/admission); synced after Kyverno (CRDs and webhooks ready).
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: admission-policy
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+spec:
+  project: platform-policies
+  source:
+    repoURL: https://github.com/daviholandas/riseon.aitown.git
+    targetRevision: main
+    path: spoke/admission
+    directory:
+      recurse: false
+      include: '*.yaml'
+  destination:
+    server: https://kubernetes.default.svc
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    retry:
+      limit: 5
+      backoff:
+        duration: 10s
+        factor: 2
+        maxDuration: 3m

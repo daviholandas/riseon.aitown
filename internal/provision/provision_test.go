@@ -271,6 +271,8 @@ func TestRenderSpokeGitOps(t *testing.T) {
 		"spoke/clusters/main/root-application.yaml",
 		"spoke/clusters/main/forge/forgejo.yaml",
 		"spoke/clusters/main/products/applicationsets.yaml",
+		"spoke/clusters/main/projects/projects.yaml",
+		"spoke/admission/image-policy.yaml",
 	} {
 		full := filepath.Join(repoDir, rel)
 		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
@@ -284,6 +286,10 @@ func TestRenderSpokeGitOps(t *testing.T) {
 			body = "spec:\n  source:\n    repoURL: https://github.com/daviholandas/riseon.aitown.git\n    targetRevision: main\n    path: spoke/clusters/main\n"
 		case "applicationsets.yaml":
 			body = "spec:\n  generators:\n    - git:\n        repoURL: https://github.com/daviholandas/riseon.aitown.git\n        revision: main\n  template:\n    spec:\n      source:\n        repoURL: https://github.com/daviholandas/riseon.aitown.git\n        targetRevision: main\n"
+		case "projects.yaml":
+			body = "spec:\n  sourceRepos:\n    - https://github.com/daviholandas/riseon.aitown.git\n"
+		case "image-policy.yaml":
+			body = "image: registry.internal.example.com/\n"
 		default:
 			body = "DOMAIN: forge.internal.example.com\nPUBLIC: app-demo.example.com\n"
 		}
@@ -301,7 +307,7 @@ func TestRenderSpokeGitOps(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RenderSpokeGitOps failed: %v", err)
 	}
-	if len(rep.FilesWritten) != 4 {
+	if len(rep.FilesWritten) != 6 {
 		t.Fatalf("expected 4 written files, got %v", rep.FilesWritten)
 	}
 	forgeRaw, err := os.ReadFile(filepath.Join(outDir, "spoke/clusters/main/forge/forgejo.yaml"))
@@ -320,6 +326,20 @@ func TestRenderSpokeGitOps(t *testing.T) {
 	}
 	if !strings.Contains(string(rootRaw), "https://github.com/example-org/demo-live.git") {
 		t.Fatalf("expected rewritten repoURL in root-application.yaml, got:\n%s", string(rootRaw))
+	}
+	projRaw, err := os.ReadFile(filepath.Join(outDir, "spoke/clusters/main/projects/projects.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(projRaw), "daviholandas") || !strings.Contains(string(projRaw), "https://github.com/example-org/demo-live.git") {
+		t.Fatalf("AppProject sourceRepos must follow the private overlay repoURL, got:\n%s", string(projRaw))
+	}
+	polRaw, err := os.ReadFile(filepath.Join(outDir, "spoke/admission/image-policy.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(polRaw), "registry.internal.demo.invalid/") {
+		t.Fatalf("admission policy must follow the domain rewrite, got:\n%s", string(polRaw))
 	}
 	appSetRaw, err := os.ReadFile(filepath.Join(outDir, "spoke/clusters/main/products/applicationsets.yaml"))
 	if err != nil {
@@ -369,5 +389,58 @@ func TestPreflightReportsMissingAndValidConfig(t *testing.T) {
 	})
 	if !rep.Ready {
 		t.Fatalf("expected preflight ready, got %+v", rep)
+	}
+}
+
+func TestApplySetupSpokeSeedsPoliciesOnceThenAppliesRootLast(t *testing.T) {
+	repoDir := t.TempDir()
+	mk := func(rel, body string) {
+		p := filepath.Join(repoDir, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mk("ansible/spoke.yml", "- hosts: localhost\n")
+	for _, f := range []string{"namespaces.yaml", "network-policies.yaml", "gateway-policy.yaml", "seccomp/aitown-buildah.json"} {
+		mk("spoke/policies/"+f, "x: y\n")
+	}
+	mk("spoke/clusters/main/root-application.yaml", "kind: Application\n")
+	plan, err := PlanSetup("spoke", repoDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kubectl []string
+	_, err = ApplySetup(context.Background(), SetupOptions{
+		Role: "spoke", RepoDir: repoDir, ApprovePlan: plan.Hash,
+		RunLocal: func(_ context.Context, _ string, name string, args ...string) error {
+			if name == "k3s" {
+				kubectl = append(kubectl, strings.Join(args, " "))
+			}
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(kubectl) != 2 {
+		t.Fatalf("expected one seed apply and one root apply, got %v", kubectl)
+	}
+	seed, root := kubectl[0], kubectl[1]
+	for _, want := range []string{"namespaces.yaml", "network-policies.yaml"} {
+		if !strings.Contains(seed, want) {
+			t.Errorf("seed apply must include %s: %s", want, seed)
+		}
+	}
+	// gateway-policy.yaml needs Envoy Gateway CRDs (Argo CD installs them later); seccomp JSON is not a manifest.
+	for _, deny := range []string{"gateway-policy.yaml", "seccomp", ".json"} {
+		if strings.Contains(seed, deny) {
+			t.Errorf("seed apply must not include %s: %s", deny, seed)
+		}
+	}
+	if !strings.Contains(root, "root-application.yaml") {
+		t.Errorf("root application must be applied after the seed: %s", root)
 	}
 }

@@ -3,6 +3,8 @@ apiVersion: v1
 kind: Namespace
 metadata:
   name: argocd
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
   labels:
     aitown.io/internal-ingress: "allowed"
     pod-security.kubernetes.io/enforce: baseline
@@ -13,6 +15,8 @@ apiVersion: v1
 kind: Namespace
 metadata:
   name: gateway-system
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
   labels:
     pod-security.kubernetes.io/enforce: baseline
     pod-security.kubernetes.io/audit: restricted
@@ -22,6 +26,8 @@ apiVersion: v1
 kind: Namespace
 metadata:
   name: cert-manager
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
   labels:
     pod-security.kubernetes.io/enforce: baseline
     pod-security.kubernetes.io/audit: restricted
@@ -31,6 +37,8 @@ apiVersion: v1
 kind: Namespace
 metadata:
   name: forge
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
   labels:
     aitown.io/internal-ingress: "allowed"
     pod-security.kubernetes.io/enforce: restricted
@@ -41,6 +49,8 @@ apiVersion: v1
 kind: Namespace
 metadata:
   name: ci
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
   labels:
     aitown.io/internal-ingress: "allowed"
     aitown.io/ci-pool: steps
@@ -55,6 +65,8 @@ apiVersion: v1
 kind: Namespace
 metadata:
   name: ci-build
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
   labels:
     aitown.io/ci-pool: build
     pod-security.kubernetes.io/enforce: baseline
@@ -65,6 +77,8 @@ apiVersion: v1
 kind: Namespace
 metadata:
   name: monitoring
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
   labels:
     aitown.io/internal-ingress: "allowed"
     pod-security.kubernetes.io/enforce: baseline
@@ -75,6 +89,8 @@ apiVersion: v1
 kind: Namespace
 metadata:
   name: renovate
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
   labels:
     pod-security.kubernetes.io/enforce: restricted
     pod-security.kubernetes.io/audit: restricted
@@ -84,6 +100,21 @@ apiVersion: v1
 kind: Namespace
 metadata:
   name: products
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+  labels:
+    aitown.io/image-admission: enforced
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/warn: restricted
+---
+# Admission controller (Kyverno): verifies signed images in `product-*` and `products` (ADR-0008).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: kyverno
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
   labels:
     pod-security.kubernetes.io/enforce: restricted
     pod-security.kubernetes.io/audit: restricted

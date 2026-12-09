@@ -1,6 +1,7 @@
 package security
 
 import (
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -88,14 +89,14 @@ func TestRootAppIncludesProductApplicationSetsButNotTemplate(t *testing.T) {
 		t.Fatal("root Application include pattern not found")
 	}
 	re := argoGlob(include)
-	for _, want := range []string{"products/applicationsets.yaml", "projects/projects.yaml", "forge/woodpecker.yaml", "platform/coredns-custom/coredns-custom.yaml"} {
+	for _, want := range []string{"products/applicationsets.yaml", "projects/projects.yaml", "forge/woodpecker.yaml", "platform/policies.yaml", "platform/kyverno.yaml", "platform/platform-config.yaml"} {
 		if !re.MatchString(want) {
 			t.Errorf("root include %q must match %s", include, want)
 		}
 	}
-	for _, deny := range []string{"products/_template/onboarding/namespace.yaml", "products/_template/workload/app.yaml", "products/demo-prod/onboarding/namespace.yaml", "products/demo-prod/workload/app.yaml"} {
+	for _, deny := range []string{"platform/coredns-custom/coredns-custom.yaml", "platform/envoy-routes/internal-routes.yaml", "platform/cert-manager-config/issuers.yaml", "products/_template/onboarding/namespace.yaml", "products/_template/workload/app.yaml", "products/demo-prod/onboarding/namespace.yaml", "products/demo-prod/workload/app.yaml"} {
 		if re.MatchString(deny) {
-			t.Errorf("root include %q must NOT match %s (product dirs are synced only through the ApplicationSets)", include, deny)
+			t.Errorf("root include %q must NOT match %s (raw manifests belong to platform-config, product dirs to the ApplicationSets)", include, deny)
 		}
 	}
 }
@@ -222,5 +223,83 @@ func TestProductTemplateMatchesProjectBoundaries(t *testing.T) {
 	}
 	if workload == 0 || onboard == 0 {
 		t.Fatalf("template must contain onboarding (%d) and workload (%d) manifests", onboard, workload)
+	}
+}
+
+// appByName returns the Application with the given name from the real Spoke tree.
+func appByName(t *testing.T, sm spokeModel, name string) m {
+	t.Helper()
+	for _, a := range sm.ofKind("Application") {
+		if docName(a.Doc) == name {
+			return a.Doc
+		}
+	}
+	t.Fatalf("Application %s not found", name)
+	return nil
+}
+
+func relYAMLFiles(t *testing.T, dir string, recurse bool) []string {
+	t.Helper()
+	var out []string
+	err := filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if !recurse && p != dir {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if strings.HasSuffix(p, ".yaml") {
+			rel, _ := filepath.Rel(dir, p)
+			out = append(out, filepath.ToSlash(rel))
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// Every raw manifest under platform/ is synced by exactly one Application: Applications by the root app,
+// routing/issuer/tunnel/CoreDNS manifests by platform-config (never by the root app with its narrow bootstrap project).
+func TestPlatformManifestsHaveExactlyOneOwner(t *testing.T) {
+	sm := realSpoke(t)
+	root := argoGlob(str(get(appByName(t, sm, "aitown-spoke-root"), "spec", "source", "directory", "include")))
+	cfg := argoGlob(str(get(appByName(t, sm, "platform-config"), "spec", "source", "directory", "include")))
+	for _, f := range relYAMLFiles(t, filepath.Join("..", "..", "spoke", "clusters", "main", "platform"), true) {
+		inRoot, inCfg := root.MatchString("platform/"+f), cfg.MatchString(f)
+		if inRoot == inCfg {
+			t.Errorf("platform/%s must be synced by exactly one of root (%v) / platform-config (%v)", f, inRoot, inCfg)
+		}
+	}
+}
+
+// Every spoke/policies manifest is reconciled by exactly one of the two policy Applications
+// (gateway-policy.yaml needs Envoy Gateway CRDs, so it syncs later); seccomp JSON is not a manifest.
+func TestPolicyManifestsHaveExactlyOneApplication(t *testing.T) {
+	sm := realSpoke(t)
+	early := appByName(t, sm, "platform-policies")
+	late := appByName(t, sm, "platform-gateway-policy")
+	earlyInc, earlyExc := argoGlob(str(get(early, "spec", "source", "directory", "include"))), argoGlob(str(get(early, "spec", "source", "directory", "exclude")))
+	lateInc := argoGlob(str(get(late, "spec", "source", "directory", "include")))
+	if str(get(early, "spec", "source", "directory", "recurse")) == "true" {
+		t.Error("platform-policies must not recurse (seccomp/*.json are node files, not manifests)")
+	}
+	files := relYAMLFiles(t, filepath.Join("..", "..", "spoke", "policies"), false)
+	if len(files) < 5 {
+		t.Fatalf("expected the spoke/policies manifests, got %v", files)
+	}
+	for _, f := range files {
+		inEarly := earlyInc.MatchString(f) && !earlyExc.MatchString(f)
+		inLate := lateInc.MatchString(f)
+		if inEarly == inLate {
+			t.Errorf("spoke/policies/%s must be reconciled by exactly one Application (early=%v late=%v)", f, inEarly, inLate)
+		}
+	}
+	if !lateInc.MatchString("gateway-policy.yaml") || earlyExc.MatchString("namespaces.yaml") {
+		t.Error("gateway-policy.yaml must sync late; namespaces.yaml must sync early")
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 )
 
@@ -75,12 +76,41 @@ func PlanSetup(role, repoDir string) (Plan, error) {
 		p.Steps = append(p.Steps, PlanStep{
 			ID:          "spoke-policies",
 			Target:      "spoke",
-			Description: "Converge K3s + checksum-verified Argo CD, then apply Spoke namespace PSA, NetworkPolicies, ResourceQuotas, and root Argo CD app",
-			Command:     "k3s kubectl apply -f spoke/policies -f spoke/clusters/main/root-application.yaml",
+			Description: "Converge K3s + checksum-verified Argo CD, seed Spoke namespace PSA, NetworkPolicies, RBAC and quotas once, then apply the root Argo CD app (bootstrap project); Argo CD reconciles spoke/policies from then on",
+			Command:     "k3s kubectl apply -f spoke/policies/<seed manifests> -f spoke/clusters/main/root-application.yaml",
 		})
 	}
 	p.ComputeHash()
 	return p, nil
+}
+
+// seedPolicyDeferred lists spoke/policies manifests that must NOT be part of the first-boot seed: they need CRDs
+// installed later by Argo CD (Envoy Gateway), so a first-boot `kubectl apply` would fail on them and abort the
+// bootstrap before the root app is applied. The `platform-gateway-policy` Application syncs them after Envoy Gateway.
+var seedPolicyDeferred = map[string]bool{"gateway-policy.yaml": true}
+
+// seedPolicyManifests returns the spoke/policies manifests applied imperatively exactly once, at first boot, so that
+// namespaces, Pod Security labels and default-deny NetworkPolicies exist before Argo CD syncs anything. From the
+// first sync on, the `platform-policies` Application owns and self-heals the same files (ADR-0008). Sub-directories
+// (seccomp profiles are node files, not manifests) are ignored, mirroring the Application's non-recursive include.
+func seedPolicyManifests(dir string) ([]string, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", dir, err)
+	}
+	var files []string
+	for _, e := range entries {
+		name := e.Name()
+		if e.IsDir() || seedPolicyDeferred[name] || filepath.Ext(name) != ".yaml" {
+			continue
+		}
+		files = append(files, filepath.Join(dir, name))
+	}
+	if len(files) == 0 {
+		return nil, fmt.Errorf("no policy manifests found in %s", dir)
+	}
+	sort.Strings(files)
+	return files, nil
 }
 
 func defaultLocalExec(ctx context.Context, dir, name string, args ...string) error {
@@ -154,8 +184,16 @@ func ApplySetup(ctx context.Context, opts SetupOptions) (ExecutionReport, error)
 		}
 	} else {
 		policiesDir := filepath.Join(opts.RepoDir, "spoke", "policies")
+		seed, err := seedPolicyManifests(policiesDir)
+		if err != nil {
+			return ExecutionReport{}, err
+		}
 		rootApp := filepath.Join(opts.RepoDir, "spoke", "clusters", "main", "root-application.yaml")
-		if err := execFn(ctx, opts.RepoDir, "k3s", "kubectl", "apply", "-f", policiesDir); err != nil {
+		applyArgs := []string{"kubectl", "apply"}
+		for _, f := range seed {
+			applyArgs = append(applyArgs, "-f", f)
+		}
+		if err := execFn(ctx, opts.RepoDir, "k3s", applyArgs...); err != nil {
 			return ExecutionReport{}, err
 		}
 		if strings.TrimSpace(opts.GitOpsRepoURL) != "" || strings.TrimSpace(opts.GitOpsBranch) != "" {

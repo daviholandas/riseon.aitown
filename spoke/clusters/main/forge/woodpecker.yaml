@@ -21,6 +21,10 @@ spec:
         server:
           service:
             type: ClusterIP
+          # Prometheus endpoint (container port 9001) scraped by VictoriaMetrics for the CI failure-rate alert
+          # (platform/monitoring/scrapes/; the NetworkPolicies already allow the scrape).
+          metrics:
+            enabled: true
           env:
             # Browser-facing URL (Tailnet split-DNS + internal-gateway TLS). Used for the OAuth redirect URI.
             WOODPECKER_HOST: https://ci.internal.example.com

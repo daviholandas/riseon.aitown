@@ -96,6 +96,16 @@ Segredo `gitops_bot_token` (segredo do Woodpecker, eventos `push` e `tag`, restr
 
 Torne os portões obrigatórios com `aitown repo harden` (por padrão exige o contexto de status `security`) e veja o [Modelo de Segurança, Anel 5](security-model.md) para entender por que um branch de PR não consegue simplesmente removê-los.
 
+## 7. Admissão de Imagens: o que a Sua Imagem Precisa Cumprir
+
+O Kyverno rejeita Pods (e Deployments, StatefulSets, Jobs, … que os criam) em `product-*` e `products`, a menos que toda imagem de container, init container e container efêmero:
+
+1. venha de **`registry.internal.<dominio>/`** (o registry OCI do Forgejo; imagens de `docker.io`, `ghcr.io` ou qualquer outro registry são rejeitadas),
+2. seja referenciada **por digest** — `registry.internal.<dominio>/<org>/<app>@sha256:<64 hex>`; uma tag (mesmo de uma imagem assinada) é rejeitada, nunca resolvida silenciosamente, e
+3. tenha uma **assinatura cosign** (`sha256-<digest>.sig` ao lado da imagem) que valide com a chave do cluster `kyverno/cosign-public-key`.
+
+O pipeline `container-delivery` assina com os segredos de organização do Woodpecker `cosign_private_key` / `cosign_password` (`cosign sign --tlog-upload=false`, mais um atestado CycloneDX) e imprime a referência por digest para colar em `workload/`. Imagens base de terceiros, portanto, nunca são implantadas diretamente: construa-as ou espelhe-as pelo pipeline. O webhook é limitado a namespaces com o rótulo `aitown.io/image-admission: enforced`, que o `onboarding/namespace.yaml` do template já define — **mantenha esse rótulo** em todo namespace de produto (a auditoria estática falha sem ele). A política é fail closed: enquanto o Kyverno estiver fora do ar, novos Pods de produto são rejeitados até ele voltar. Importação de chave, rotação e depuração: [Cluster do Spoke](spoke-cluster.md#admissão-de-imagens-nos-namespaces-de-produto-adr-0008); desenho: [ADR-0008](adr/ADR-0008-gitops-least-privilege-and-image-admission.md).
+
 ## Próximos Passos
 
 - [Runbook de DNS e TLS](runbooks/dns-and-tls.md)

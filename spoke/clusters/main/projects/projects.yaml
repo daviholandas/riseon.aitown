@@ -1,16 +1,203 @@
+# Argo CD AppProjects: the least-privilege boundary of the Spoke GitOps control plane (ADR-0008).
+#
+# - `bootstrap`         owns ONLY the root app-of-apps: it may create Applications, ApplicationSets and
+#                        AppProjects in `argocd`, nothing else (no cluster resources, no workloads).
+# - `default`           is locked: no source repositories, no destinations, no resources.
+# - Every project pins `sourceRepos` to the exact GitOps repository and the exact Helm repositories it
+#   consumes. A new chart source is therefore an explicit, reviewed change to this file.
+# - `platform` is limited to the cluster-scoped kinds the pinned charts really create (enumerated with
+#   `helm template`, see docs/en/adr/ADR-0008-gitops-least-privilege-and-image-admission.md).
+#
+# OPT-IN commit signature verification (see docs/en/spoke-cluster.md): to require GPG-signed commits, import
+# the maintainers' public keys (`argocd gpg add --from <key.asc>`, or the `argocd-gpg-keys-cm` ConfigMap) and
+# add to every project below:
+#   signatureKeys:
+#     - keyID: <16-hex-char GPG key id>
+# Argo CD then refuses to sync a revision whose commit is not signed by one of these keys. It is off by
+# default because web-merged GitHub commits are signed by GitHub's key (not the maintainers') and a mirror
+# to Forgejo rewrites commits, so enabling it blindly would stop all reconciliation.
+---
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: bootstrap
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-20"
+spec:
+  description: Root app-of-apps only - may create Applications, ApplicationSets and AppProjects in argocd, nothing else
+  sourceRepos:
+    - https://github.com/daviholandas/riseon.aitown.git
+  destinations:
+    - namespace: argocd
+      server: https://kubernetes.default.svc
+  clusterResourceWhitelist: []
+  namespaceResourceWhitelist:
+    - group: argoproj.io
+      kind: Application
+    - group: argoproj.io
+      kind: ApplicationSet
+    - group: argoproj.io
+      kind: AppProject
+---
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: default
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-20"
+spec:
+  description: Locked. Nothing may be deployed through the built-in default project
+  sourceRepos: []
+  destinations: []
+  clusterResourceWhitelist: []
+  namespaceResourceWhitelist: []
+---
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: platform-policies
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-20"
+spec:
+  description: Platform-owned security policies (spoke/policies - namespaces/PSA, NetworkPolicies, RBAC, quotas, CI pod hardening - and the image admission policy)
+  sourceRepos:
+    - https://github.com/daviholandas/riseon.aitown.git
+  destinations:
+    - namespace: argocd
+      server: https://kubernetes.default.svc
+    - namespace: gateway-system
+      server: https://kubernetes.default.svc
+    - namespace: cert-manager
+      server: https://kubernetes.default.svc
+    - namespace: forge
+      server: https://kubernetes.default.svc
+    - namespace: ci
+      server: https://kubernetes.default.svc
+    - namespace: ci-build
+      server: https://kubernetes.default.svc
+    - namespace: monitoring
+      server: https://kubernetes.default.svc
+    - namespace: renovate
+      server: https://kubernetes.default.svc
+    - namespace: products
+      server: https://kubernetes.default.svc
+    - namespace: kyverno
+      server: https://kubernetes.default.svc
+  # Cluster scope limited to what spoke/policies and spoke/admission define. Namespaces are protected from
+  # pruning by `Prune=false,Delete=false` annotations on each manifest.
+  clusterResourceWhitelist:
+    - group: ""
+      kind: Namespace
+    - group: rbac.authorization.k8s.io
+      kind: ClusterRole
+    - group: admissionregistration.k8s.io
+      kind: MutatingAdmissionPolicy
+    - group: admissionregistration.k8s.io
+      kind: MutatingAdmissionPolicyBinding
+    - group: gateway.networking.k8s.io
+      kind: GatewayClass
+    - group: kyverno.io
+      kind: ClusterPolicy
+  namespaceResourceWhitelist:
+    - group: networking.k8s.io
+      kind: NetworkPolicy
+    - group: ""
+      kind: ResourceQuota
+    - group: ""
+      kind: LimitRange
+    - group: ""
+      kind: ServiceAccount
+    - group: rbac.authorization.k8s.io
+      kind: Role
+    - group: rbac.authorization.k8s.io
+      kind: RoleBinding
+    - group: gateway.envoyproxy.io
+      kind: BackendTrafficPolicy
+    - group: gateway.envoyproxy.io
+      kind: ClientTrafficPolicy
+    - group: gateway.envoyproxy.io
+      kind: EnvoyExtensionPolicy
+---
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: platform-config
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-20"
+spec:
+  description: Platform routing, certificate and day-2 configuration (Gateways, HTTPRoutes, issuers, tunnel, CoreDNS override, backups, alert rules, node-exporter)
+  sourceRepos:
+    - https://github.com/daviholandas/riseon.aitown.git
+  destinations:
+    - namespace: gateway-system
+      server: https://kubernetes.default.svc
+    - namespace: argocd
+      server: https://kubernetes.default.svc
+    - namespace: forge
+      server: https://kubernetes.default.svc
+    - namespace: ci
+      server: https://kubernetes.default.svc
+    - namespace: monitoring
+      server: https://kubernetes.default.svc
+    - namespace: monitoring-node
+      server: https://kubernetes.default.svc
+    - namespace: kube-system
+      server: https://kubernetes.default.svc
+  clusterResourceWhitelist:
+    - group: cert-manager.io
+      kind: ClusterIssuer
+  namespaceResourceWhitelist:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+    - group: gateway.envoyproxy.io
+      kind: EnvoyProxy
+    - group: cert-manager.io
+      kind: Certificate
+    - group: apps
+      kind: Deployment
+    # Day-2 operations: node-exporter (monitoring-node, the documented privileged PSA exception), vmauth ingest.
+    - group: apps
+      kind: DaemonSet
+    # Backup CronJobs in forge and ci.
+    - group: batch
+      kind: CronJob
+    - group: ""
+      kind: ServiceAccount
+    - group: ""
+      kind: Service
+    # kube-system: only the K3s CoreDNS override (`coredns-custom`).
+    - group: ""
+      kind: ConfigMap
+    # Alert rules and scrape configs for the VictoriaMetrics operator (platform/monitoring/).
+    - group: operator.victoriametrics.com
+      kind: VMRule
+    - group: operator.victoriametrics.com
+      kind: VMServiceScrape
+    - group: operator.victoriametrics.com
+      kind: VMPodScrape
 ---
 apiVersion: argoproj.io/v1alpha1
 kind: AppProject
 metadata:
   name: platform
   namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-20"
 spec:
-  description: Core Spoke infrastructure (Gateway API, cert-manager, monitoring, Renovate)
+  description: Core Spoke infrastructure charts (Gateway API, cert-manager, monitoring, Renovate, admission controller)
   sourceRepos:
-    - "*"
+    - https://charts.jetstack.io
+    - docker.io/envoyproxy
+    - https://docs.renovatebot.com/helm-charts
+    - https://victoriametrics.github.io/helm-charts
+    - https://kyverno.github.io/kyverno/
   destinations:
-    - namespace: argocd
-      server: https://kubernetes.default.svc
     - namespace: gateway-system
       server: https://kubernetes.default.svc
     - namespace: cert-manager
@@ -19,39 +206,57 @@ spec:
       server: https://kubernetes.default.svc
     - namespace: renovate
       server: https://kubernetes.default.svc
+    - namespace: kyverno
+      server: https://kubernetes.default.svc
+  # Exactly the cluster-scoped kinds the pinned charts create (cert-manager v1.18.1, gateway-helm v1.4.0,
+  # victoria-metrics-k8s-stack 0.55.0, renovate 43.0.0, kyverno 3.9.2), plus Namespace for CreateNamespace.
+  # Previously `*/*`: any chart or commit could create arbitrary cluster-scoped objects.
   clusterResourceWhitelist:
-    - group: "*"
-      kind: "*"
+    - group: ""
+      kind: Namespace
+    - group: apiextensions.k8s.io
+      kind: CustomResourceDefinition
+    - group: rbac.authorization.k8s.io
+      kind: ClusterRole
+    - group: rbac.authorization.k8s.io
+      kind: ClusterRoleBinding
+    - group: admissionregistration.k8s.io
+      kind: MutatingWebhookConfiguration
+    - group: admissionregistration.k8s.io
+      kind: ValidatingWebhookConfiguration
 ---
 apiVersion: argoproj.io/v1alpha1
 kind: AppProject
 metadata:
   name: forge
   namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-20"
 spec:
   description: On-premise Git Forge, OCI Registry, and Kubernetes-native Woodpecker CI
   sourceRepos:
-    - "*"
+    - ghcr.io/woodpecker-ci/helm
+    - code.forgejo.org/forgejo-helm
   destinations:
     - namespace: forge
       server: https://kubernetes.default.svc
     - namespace: ci
       server: https://kubernetes.default.svc
-  clusterResourceWhitelist:
-    - group: "rbac.authorization.k8s.io"
-      kind: "ClusterRole"
-    - group: "rbac.authorization.k8s.io"
-      kind: "ClusterRoleBinding"
+  # The pinned charts (woodpecker 3.1.0, forgejo 11.0.2) create no cluster-scoped objects (verified with
+  # `helm template`); the previous ClusterRole/ClusterRoleBinding grant was unused.
+  clusterResourceWhitelist: []
 ---
 apiVersion: argoproj.io/v1alpha1
 kind: AppProject
 metadata:
   name: product-onboarding
   namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-20"
 spec:
   description: Platform-owned product onboarding (Namespace with PSA/ingress labels, NetworkPolicies, ResourceQuota/LimitRange)
   sourceRepos:
-    - "*"
+    - https://github.com/daviholandas/riseon.aitown.git
   destinations:
     - namespace: "product-*"
       server: https://kubernetes.default.svc
@@ -73,10 +278,12 @@ kind: AppProject
 metadata:
   name: products
   namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-20"
 spec:
   description: Delivered software products - workload resources only (staging and opt-in public production)
   sourceRepos:
-    - "*"
+    - https://github.com/daviholandas/riseon.aitown.git
   destinations:
     - namespace: products
       server: https://kubernetes.default.svc

@@ -2,23 +2,69 @@
 
 > **[English](spoke-cluster.md) | [Português (BR)](../pt-BR/spoke-cluster.md)**
 
-The Spoke VPS (`4 vCPU / 16 GB / 200 GB`) runs a hardened single-node **K3s** cluster converged by `ansible/spoke.yml` and managed declaratively through **Argo CD** (`spoke/clusters/main/root-application.yaml`).
+The Spoke VPS (`4 vCPU / 16 GB / 200 GB`) runs a hardened single-node **K3s** cluster converged by `ansible/spoke.yml` and managed declaratively through **Argo CD** (`spoke/clusters/main/root-application.yaml`, an app-of-apps in the dedicated `bootstrap` project). Decisions and their evidence: [ADR-0008](adr/ADR-0008-gitops-least-privilege-and-image-admission.md).
 
 ## Namespaces & Pod Security Admission (`spoke/policies/namespaces.yaml`)
 
 | Namespace | PSA Enforce | PSA Audit/Warn | Ingress Label | Purpose |
 |---|---|---|---|---|
 | `argocd` | `baseline` | `restricted` | `aitown.io/internal-ingress: "allowed"` | GitOps controller |
-| `forge` | `baseline` | `restricted` | `aitown.io/internal-ingress: "allowed"` | Forgejo Git + OCI registry |
+| `gateway-system` | `baseline` | `restricted` | — | Envoy Gateway controller, Envoy proxies (`internal-gateway`, `public-gateway`), `cloudflared` |
+| `cert-manager` | `baseline` | `restricted` | — | cert-manager (Cloudflare DNS-01) |
+| `kyverno` | `restricted` | `restricted` | — | Admission controller verifying signed product images ([ADR-0008](adr/ADR-0008-gitops-least-privilege-and-image-admission.md)) |
+| `forge` | `restricted` | `restricted` | `aitown.io/internal-ingress: "allowed"` | Forgejo Git + OCI registry |
 | `ci` | `restricted` | `restricted` | `aitown.io/internal-ingress: "allowed"` | Woodpecker server, agents and ordinary (`pool: steps`) step Pods |
 | `ci-build` | `baseline` (documented exception, [ADR-0007](adr/ADR-0007-ci-pod-security-and-registry-path.md)) | `restricted` | — | Rootless Buildah image-build Pods (`pool: build`) |
 | `monitoring` | `baseline` | `restricted` | `aitown.io/internal-ingress: "allowed"` | VictoriaMetrics, vmalert, Alertmanager, vmauth ingest, Grafana |
 | `monitoring-node` | `privileged` (documented exception, [below](#node-exporter-psa-exception)) | `baseline` | — | node-exporter DaemonSet only |
 | `renovate` | `restricted` | `restricted` | — | Automated dependency update cronjob |
-| `products` | `restricted` | `restricted` | Opt-in only (`aitown.io/public-ingress`) | Shared product namespace |
-| `product-<app>` | `restricted` | `restricted` | Opt-in only (`aitown.io/public-ingress`) | One namespace per onboarded product (`products/<app>/onboarding/`) |
+| `products` | `restricted` | `restricted` | Opt-in only (`aitown.io/public-ingress`) | Shared product namespace (image admission enforced) |
+| `product-<app>` | `restricted` | `restricted` | Opt-in only (`aitown.io/public-ingress`) | One namespace per onboarded product (`products/<app>/onboarding/`); carries `aitown.io/image-admission: enforced` |
 
-Every managed namespace enforces `default-deny-all` NetworkPolicies (`spoke/policies/network-policies.yaml`) and strict `ResourceQuota` + `LimitRange` bounds (`spoke/policies/resource-quotas.yaml`).
+Every managed namespace — **including the control-plane namespaces `argocd`, `gateway-system`, `cert-manager` and `kyverno`** — enforces `default-deny-all` NetworkPolicies (`spoke/policies/network-policies.yaml`; there is no exemption any more) and strict `ResourceQuota` + `LimitRange` bounds (`spoke/policies/resource-quotas.yaml`).
+
+## GitOps Control Plane & Least Privilege ([ADR-0008](adr/ADR-0008-gitops-least-privilege-and-image-admission.md))
+
+The root app (`aitown-spoke-root`) runs in the `bootstrap` AppProject, which may create only `Application`, `ApplicationSet` and `AppProject` objects in `argocd`. Everything else is owned by a narrower project:
+
+| Application (project) | Source | Owns |
+|---|---|---|
+| `platform-policies` (`platform-policies`, wave `-10`) | `spoke/policies/*.yaml` | Namespaces/PSA, default-deny and allow `NetworkPolicy`s, RBAC, quotas, CI pod-hardening `MutatingAdmissionPolicy`s. `selfHeal` + `prune`, **no finalizer** |
+| `cert-manager` (`-2`), `envoy-gateway` (`-1`), `kyverno` (`-1`), `victoria-metrics`, `renovate` (`platform`) | Helm charts | Cluster kinds limited to exactly what the pinned charts create |
+| `admission-policy` (`platform-policies`, wave `0`) | `spoke/admission/` | Kyverno `ClusterPolicy` that verifies product images |
+| `platform-config` (`platform-config`, wave `1`) | `spoke/clusters/main/platform/{cert-manager-config,cloudflare-tunnel,coredns-custom,envoy-routes}/` | Issuers, Gateways, HTTPRoutes, tunnel Deployment, CoreDNS override |
+| `platform-gateway-policy` (`platform-policies`, wave `1`) | `spoke/policies/gateway-policy.yaml` | Envoy `GatewayClass`/TLS/rate-limit/header policies (need the Envoy CRDs, hence the later wave) |
+| `forge` project | Forgejo and Woodpecker charts | No cluster-scoped kinds |
+| `product-onboarding` / `products` projects | ApplicationSets | As described in [Product Onboarding](#product-onboarding-spokeclustersmainproducts) |
+
+- The `default` AppProject is **locked** (no source repositories, no destinations, no resources). Every project lists its exact `sourceRepos`: the GitOps repository and, per project, the Helm/OCI repositories it consumes. Adding a chart source is a reviewed change to `projects/projects.yaml`; the static audit also fails when an Application's source is not in its project's list.
+- **First boot and hand-off.** `aitown setup --role spoke` (and the Ansible `k3s` role for `namespaces.yaml`) applies `spoke/policies/*.yaml` once, imperatively, so namespaces, PSA labels and default-deny exist before Argo CD can sync anything; `gateway-policy.yaml` is excluded from that seed because it needs CRDs Argo CD installs later. It then applies `root-application.yaml` (the `bootstrap` project and the root app). From the first sync on, the `platform-policies` Application adopts the same objects and self-heals them: delete or edit a NetworkPolicy, quota or namespace label and Argo CD restores it. Do not re-run the seed to "repair" the cluster; fix Git.
+- **Pruning protection.** Every platform `Namespace` (and every product-onboarding `Namespace`) carries `argocd.argoproj.io/sync-options: Prune=false,Delete=false`, and the policies Application has no `resources-finalizer`, so removing a manifest or deleting the Application never deletes a namespace and the PVCs in it. Add the same annotation to product `PersistentVolumeClaim`s (see `products/_template/workload/app.yaml`).
+- **Opt-in commit-signature verification.** Add `signatureKeys: [{keyID: <GPG key id>}]` to every project in `projects/projects.yaml` and import the maintainers' public keys (`argocd gpg add --from <key.asc>`, or the `argocd-gpg-keys-cm` ConfigMap); Argo CD then refuses to sync a revision whose commit is not signed by one of them. It is **off by default on purpose**: commits merged in the GitHub web UI are signed by GitHub's key, not the maintainer's, and a mirror to Forgejo rewrites commits, so enabling it blindly would stop all reconciliation. Enable it when you merge locally with signed commits (or import GitHub's web-flow key) and your mirror preserves signatures. Verify with a deliberately unsigned commit on a test branch before relying on it.
+- A private overlay (`aitown gitops render --repo-url ...`) rewrites the repository URL in the root app, the AppProjects and the Git-sourced Applications consistently.
+
+## Control-Plane NetworkPolicies
+
+Each control-plane namespace has `default-deny-all` plus narrow allows (all in `spoke/policies/network-policies.yaml`; ports are container ports):
+
+| Namespace | Allowed |
+|---|---|
+| `argocd` | DNS; internal traffic (redis `6379`, repo-server `8081`, dex, server `8080`); controllers/server → kube-apiserver `6443`; **repo-server only** → public HTTPS `443` (private, Tailnet and link-local ranges excluded) and the Envoy internal gateway `10443` (Forgejo-hosted GitOps mirror); `argocd-server` ← Envoy internal gateway `8080`. Argo CD's own install manifest adds ingress-only policies that stay in force (additive; its server policy accepts any source — patching the install manifest to narrow it is a follow-up). |
+| `gateway-system` | DNS; Envoy Gateway controller → kube-apiserver, ← proxies on xDS `18000-18002`, ← kube-apiserver webhook `9443`; certgen hook → kube-apiserver; `internal-gateway` proxies ← anyone on `10443`, → only namespaces labelled `aitown.io/internal-ingress: allowed`; `public-gateway` proxies ← `cloudflared` only, → only namespaces labelled `aitown.io/public-ingress: allowed`; `cloudflared` keeps `constrain-cloudflared` |
+| `cert-manager` | DNS; every component → kube-apiserver `6443`; **controller only** → public `443` (Cloudflare API, ACME) and public `53` (DNS-01 self-check); webhook ← kube-apiserver `10250` |
+| `kyverno` | DNS; → kube-apiserver `6443`; → Envoy internal gateway `10443` (registry, to read signatures); webhook `9443` ← kube-apiserver |
+
+The kube-apiserver is allowed by port (`6443`) because the `kubernetes` ClusterIP is DNAT-ed to the node address (not known in Git) before policy evaluation. `spoke/tests/netpol-kind.sh` proves on kind that Argo CD still renders and syncs, cert-manager still installs and issues, Envoy still routes, and that removing an allow rule breaks the corresponding flow.
+
+## Image Admission for Product Namespaces ([ADR-0008](adr/ADR-0008-gitops-least-privilege-and-image-admission.md))
+
+Kyverno (admission controller only) enforces the `verify-product-images` `ClusterPolicy` (`spoke/admission/image-policy.yaml`) in `product-*` and `products`: every container, init container and ephemeral container image must (1) come from `registry.internal.<domain>/`, (2) be pinned by digest (`@sha256:<64 hex>`; tags are rejected, not resolved) and (3) carry a cosign signature that verifies with the public key in the Secret `kyverno/cosign-public-key` (data key `cosign.pub`). Signatures live next to the image in the Forgejo registry (`sha256-<digest>.sig`); verification needs no Rekor, Fulcio or Sigstore TUF access.
+
+- **Fail closed.** `failurePolicy: Fail`: while Kyverno is unavailable, new Pods in product namespaces are rejected (running Pods keep running). This holds for a crash, eviction or partition; **scaling Kyverno to zero is not an outage**: on graceful shutdown Kyverno deletes its own webhook configurations and admission fails open until it is back, so do not use it as a maintenance action. The webhooks are scoped by the platform-owned namespace label `aitown.io/image-admission: enforced` (set in `onboarding/namespace.yaml` and on `products`), so a Kyverno outage cannot block system or platform namespaces; the policy also matches `product-*`/`products` by name and the audit requires the label on every product namespace.
+- **Import the public key.** `cosign generate-key-pair` on the workstation; put the private key and password in Woodpecker org-level secrets `cosign_private_key` / `cosign_password`; copy `secrets/examples/cosign-public-key.example.yaml`, paste `cosign.pub`, encrypt with SOPS and `aitown secrets apply`. Name, data key and namespace are fixed by the signing convention. Rotating means replacing both and re-running the delivery pipelines; images signed with the old key stop being admitted for new Pods.
+- **Private registry.** Kyverno reads signatures anonymously unless the registry requires credentials; if `registry.internal.<domain>` packages are private, give Kyverno a pull secret (chart value `imagePullSecrets`) and reference it in the policy (`imageRegistryCredentials`).
+- **Debugging.** A rejected Pod/Deployment returns the failing rule in the API error. `kubectl -n kyverno logs deploy/kyverno-admission-controller` shows signature lookups; `kubectl get clusterpolicy verify-product-images` must be `Ready`. Prove the behaviour with `spoke/tests/admission-kind.sh`.
+
 
 ### Node-exporter PSA exception
 
@@ -57,7 +103,7 @@ The backup CronJobs run **within `restricted`** (non-root with the volume owner'
 
 | Directory | AppProject | Owner | Content |
 |---|---|---|---|
-| `onboarding/` | `product-onboarding` (least privilege: `Namespace` + guardrail kinds in `product-*`) | Platform | `product-<app>` Namespace with PSA/ingress labels, default-deny + gateway-ingress `NetworkPolicy`s, `ResourceQuota`, `LimitRange` |
+| `onboarding/` | `product-onboarding` (least privilege: `Namespace` + guardrail kinds in `product-*`) | Platform | `product-<app>` Namespace with PSA/ingress/`image-admission` labels, default-deny + gateway-ingress `NetworkPolicy`s, `ResourceQuota`, `LimitRange` |
 | `workload/` | `products` (no cluster-scoped kinds; no `NetworkPolicy`/`ResourceQuota`/`LimitRange`) | Product | Deployment, Service, HTTPRoute, … referencing `registry.internal.<domain>/<org>/<app>@sha256:<digest>` |
 
 ## Read-Only Hermes Access
