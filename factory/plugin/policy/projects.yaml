@@ -92,6 +92,9 @@ defaults:
       - ".riseon/**"
       - ".aitown/**"
       - "factory/profiles/**"
+      # Factory behaviour config and the evals that gate it (models, budgets, memory policy, baselines).
+      - "factory/config/**"
+      - "factory/evals/**"
       - "skills/**"
     feature:
       - ".spec/**"

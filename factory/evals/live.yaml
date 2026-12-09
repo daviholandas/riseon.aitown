@@ -1,0 +1,9 @@
+# Adapter for the opt-in live runner. `command` is run once per golden task, from the repo root, with {profile} and
+# {prompt} substituted as single argv entries (no shell). The profile's own config decides model, plugins and the
+# sandbox terminal backend, so the run exercises exactly what production would. stdout is scanned for the checks;
+# if it is JSON with `usage.input_tokens` / `usage.output_tokens` / `model` those are recorded, else they are null.
+# NOTE: the default command line has not been exercised against a live Hermes install in CI; adjust it per install.
+version: 1
+command: ["hermes", "--profile", "{profile}", "chat", "-q", "{prompt}"]
+timeout_s: 600
+# Estimated cost uses config/budgets.yaml prices_per_mtok.

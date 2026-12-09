@@ -1,4 +1,4 @@
-.PHONY: preflight validate cli-build cli-test cli-install broker-build egress-proxy-build factory-test test security-static lockdown-ssh bootstrap-vps-tools setup-hub-plan setup-hub setup-spoke-plan setup-spoke secrets-apply smoke provision host-key-trust hub-toolchains-sync hub-images-build hub-images-verify hub-images-pull security-scan factory-lock-check
+.PHONY: preflight validate cli-build cli-test cli-install broker-build egress-proxy-build factory-test factory-eval factory-eval-live test security-static lockdown-ssh bootstrap-vps-tools setup-hub-plan setup-hub setup-spoke-plan setup-spoke secrets-apply smoke provision host-key-trust hub-toolchains-sync hub-images-build hub-images-verify hub-images-pull security-scan factory-lock-check
 
 SHELL := /bin/bash
 
@@ -22,6 +22,15 @@ cli-install:
 
 factory-test:
 	@if [ -x factory/.venv/bin/python ]; then factory/.venv/bin/python -m pytest factory/tests -v; else python3 -m pytest factory/tests -v || /usr/bin/python3 -m pytest factory/tests -v; fi
+
+# Offline agent-behaviour evals (contracts + scenarios, no LLM calls); runs in CI.
+factory-eval:
+	@cd factory && if [ -x .venv/bin/python ]; then .venv/bin/python -m evals offline; else python3 -m evals offline; fi
+
+# Opt-in: golden tasks against real models (costs money, needs a configured Hermes). Never run in CI.
+# Usage: make factory-eval-live [LIVE_ARGS="--profile reviewer"]; then `python -m evals compare <report>`.
+factory-eval-live:
+	@cd factory && .venv/bin/python -m evals live --out evals/reports/live.jsonl $(LIVE_ARGS)
 
 test: cli-test factory-test
 

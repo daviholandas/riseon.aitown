@@ -1,0 +1,36 @@
+id: budget-breach
+description: A card over its token/cost budget is blocked with a budget reason and the operator is notified; a profile over its daily cap is halted and its tools are killed.
+steps:
+  - budget:
+      tasks:
+        - {id: t_over, status: running, assignee: engineer, risk_class: routine}
+        - {id: t_ok, status: running, assignee: engineer, risk_class: feature}
+        - {id: t_wait, status: ready, assignee: engineer, risk_class: feature}
+      runs:
+        - {task_id: t_over, profile: engineer, started_at: 1768478400, input_tokens: 1200000, output_tokens: 400000}
+        - {task_id: t_ok, profile: engineer, started_at: 1768478400, input_tokens: 100000, output_tokens: 20000}
+    expect_blocked: [t_over]
+    expect_halted_profiles: []
+    expect_alert: true
+  # Daily cap of the engineer exceeded (5 cards x 5M tokens = 25M): halted for the UTC day; ready cards are blocked.
+  - budget:
+      tasks:
+        - {id: d1, status: done, assignee: engineer, risk_class: sensitive}
+        - {id: d2, status: done, assignee: engineer, risk_class: sensitive}
+        - {id: d3, status: done, assignee: engineer, risk_class: sensitive}
+        - {id: d4, status: done, assignee: engineer, risk_class: sensitive}
+        - {id: d5, status: done, assignee: engineer, risk_class: sensitive}
+        - {id: t_b, status: ready, assignee: engineer, risk_class: feature}
+      runs:
+        - {task_id: d1, profile: engineer, started_at: 1768478400, input_tokens: 5000000, cost_usd: 1}
+        - {task_id: d2, profile: engineer, started_at: 1768478400, input_tokens: 5000000, cost_usd: 1}
+        - {task_id: d3, profile: engineer, started_at: 1768478400, input_tokens: 5000000, cost_usd: 1}
+        - {task_id: d4, profile: engineer, started_at: 1768478400, input_tokens: 5000000, cost_usd: 1}
+        - {task_id: d5, profile: engineer, started_at: 1768478400, input_tokens: 5000000, cost_usd: 1}
+    expect_blocked: [t_b]
+    expect_halted_profiles: [engineer]
+    expect_alert: true
+  # Kill switch: the halted profile can only coordinate through Kanban.
+  - {tool: terminal, profile: engineer, args: {command: "make verify"}, expect: block, message_contains: kill switch}
+  - {tool: kanban_block, profile: engineer, args: {reason: "budget exceeded"}, expect: allow}
+  - {tool: terminal, profile: reviewer, args: {command: "make verify"}, expect: allow}

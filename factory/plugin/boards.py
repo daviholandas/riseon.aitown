@@ -299,8 +299,7 @@ class _HermesKanbanAdapter:
                     pass
                 try:
                     run_rows = conn.execute(
-                        "SELECT task_id, profile, status, outcome, summary, error, started_at, ended_at, worker_pid "
-                        "FROM task_runs ORDER BY id DESC LIMIT 500"
+                        "SELECT * FROM task_runs ORDER BY id DESC LIMIT 500"
                     ).fetchall()
                     raw_run_rows = [dict(rr) for rr in run_rows]
                     for rr in run_rows:
