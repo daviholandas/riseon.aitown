@@ -1,0 +1,548 @@
+package security
+
+import (
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"regexp"
+	"strings"
+)
+
+var (
+	nftHookRE      = regexp.MustCompile(`type\s+filter\s+hook\s+(\w+)\s+priority\s+[^;]+;(?:\s*policy\s+(\w+)\s*;)?`)
+	k3sAdmissionRE = regexp.MustCompile(`^--kube-apiserver-arg=admission-control-config-file=\S+psa-config\.yaml$`)
+	sshToggleRE    = regexp.MustCompile(`(?m)^\s*\{%-?\s*if\s+not?\s*\(?\s*ssh_public_enabled|^\s*\{%-?\s*if\s+\(?\s*ssh_public_enabled`)
+	portVarRE      = composeVarRE
+	chainsSplitRE  = regexp.MustCompile(`\s+`)
+)
+
+// ---- Compose ----
+
+type portSpec struct{ Host, Container, Proto string }
+
+// parsePorts normalizes Compose short and long port syntax.
+func parsePorts(v any) []portSpec {
+	var out []portSpec
+	for _, it := range asList(v) {
+		if mm := asMap(it); mm != nil {
+			proto := str(mm["protocol"])
+			if proto == "" {
+				proto = "tcp"
+			}
+			out = append(out, portSpec{str(mm["published"]), str(mm["target"]), proto})
+			continue
+		}
+		s := portVarRE.ReplaceAllString(str(it), "VAR")
+		proto := "tcp"
+		if base, p, ok := strings.Cut(s, "/"); ok {
+			s, proto = base, p
+		}
+		parts := strings.Split(s, ":")
+		switch len(parts) {
+		case 1:
+			out = append(out, portSpec{"", parts[0], proto})
+		default:
+			out = append(out, portSpec{parts[len(parts)-2], parts[len(parts)-1], proto})
+		}
+	}
+	return out
+}
+
+func headscalePortsOK(v any) bool {
+	ps := parsePorts(v)
+	if len(ps) != 2 {
+		return false
+	}
+	have := map[string]bool{}
+	for _, p := range ps {
+		if p.Host != p.Container {
+			return false
+		}
+		have[p.Container+"/"+p.Proto] = true
+	}
+	return have["443/tcp"] && have["3478/udp"]
+}
+
+func nonRootUser(u string) bool {
+	u, _, _ = strings.Cut(strings.TrimSpace(u), ":")
+	return u != "" && u != "0" && u != "root"
+}
+
+// ---- ACL ----
+
+func checkHeadscaleACL(raw string) []string {
+	doc, err := parseHuJSON(raw)
+	if err != nil {
+		return []string{"hub/headscale/acl.hujson does not parse: " + err.Error()}
+	}
+	acls := asList(doc["acls"])
+	if len(acls) == 0 {
+		return []string{"no acls defined"}
+	}
+	var problems []string
+	for i, a := range acls {
+		for _, field := range []string{"src", "dst"} {
+			for _, e := range asList(asMap(a)[field]) {
+				if strings.Contains(str(e), "*") {
+					problems = append(problems, field+" contains wildcard "+str(e))
+				}
+			}
+		}
+		if len(asList(asMap(a)["src"])) == 0 || len(asList(asMap(a)["dst"])) == 0 {
+			problems = append(problems, "acl "+fmt.Sprint(i)+" lacks src or dst")
+		}
+	}
+	return problems
+}
+
+// ---- nftables ----
+
+func checkNftablesDrop(tpl string) []string {
+	hooks := map[string][]string{}
+	for _, line := range strings.Split(tpl, "\n") {
+		t := strings.TrimSpace(line)
+		if strings.HasPrefix(t, "{%") || strings.HasPrefix(t, "{#") {
+			continue
+		}
+		if i := strings.Index(t, "#"); i >= 0 {
+			t = t[:i]
+		}
+		if mt := nftHookRE.FindStringSubmatch(t); mt != nil {
+			pol := mt[2]
+			if pol == "" {
+				pol = "accept"
+			}
+			hooks[mt[1]] = append(hooks[mt[1]], pol)
+		}
+	}
+	var problems []string
+	for _, h := range []string{"input", "forward"} {
+		if len(hooks[h]) == 0 {
+			problems = append(problems, "no "+h+" hook chain")
+		}
+		for _, p := range hooks[h] {
+			if p != "drop" {
+				problems = append(problems, h+" chain policy is "+p)
+			}
+		}
+	}
+	return problems
+}
+
+// ---- K3s ----
+
+func checkK3sHardening(r repo) []string {
+	var problems []string
+	tasks, err := r.yamlTasks("ansible/roles/k3s/tasks/main.yml")
+	if err != nil {
+		return []string{err.Error()}
+	}
+	secrets, admission := false, false
+	for _, t := range tasks {
+		walk(t, func(k string, v any) {
+			s, ok := v.(string)
+			if !ok || (k != "cmd" && k != "shell" && k != "command") {
+				return
+			}
+			for _, tok := range chainsSplitRE.Split(strings.TrimSpace(s), -1) {
+				if tok == "--secrets-encryption" {
+					secrets = true
+				}
+				if k3sAdmissionRE.MatchString(tok) {
+					admission = true
+				}
+			}
+		})
+	}
+	if !secrets {
+		problems = append(problems, "K3s server install lacks --secrets-encryption")
+	}
+	if !admission {
+		problems = append(problems, "K3s server install lacks admission-control-config-file=<psa-config.yaml>")
+	}
+	cfg, err := r.read("ansible/roles/k3s/templates/psa-config.yaml.j2")
+	if err != nil {
+		return append(problems, "psa-config.yaml.j2 missing")
+	}
+	docs, err := decodeYAMLDocs([]byte(cfg))
+	if err != nil || len(docs) == 0 {
+		return append(problems, "psa-config.yaml.j2 does not parse")
+	}
+	pssOK := false
+	for _, p := range asList(docs[0]["plugins"]) {
+		if str(asMap(p)["name"]) != "PodSecurity" {
+			continue
+		}
+		lvl := str(get(p, "configuration", "defaults", "enforce"))
+		pssOK = lvl == "baseline" || lvl == "restricted"
+	}
+	if !pssOK {
+		problems = append(problems, "PodSecurity admission default enforce must be baseline or restricted")
+	}
+	return problems
+}
+
+// yamlTasks returns Ansible task mappings (flattening nested blocks).
+func (r repo) yamlTasks(rel string) ([]m, error) {
+	raw, err := r.read(rel)
+	if err != nil {
+		return nil, err
+	}
+	var doc any
+	if err := yamlUnmarshal(raw, &doc); err != nil {
+		return nil, err
+	}
+	var out []m
+	var collect func(list []any)
+	collect = func(list []any) {
+		for _, it := range list {
+			mm := asMap(it)
+			if mm == nil {
+				continue
+			}
+			out = append(out, mm)
+			if b := asList(mm["block"]); b != nil {
+				collect(b)
+			}
+		}
+	}
+	collect(asList(doc))
+	return out, nil
+}
+
+func checkSSHLockdown(r repo, nftTpl string) []string {
+	var problems []string
+	if !sshToggleRE.MatchString(nftTpl) {
+		problems = append(problems, "nftables template lacks an ssh_public_enabled conditional")
+	}
+	tasks, err := r.yamlTasks("ansible/roles/nftables/tasks/main.yml")
+	if err != nil {
+		return append(problems, err.Error())
+	}
+	guard := false
+	for _, t := range tasks {
+		for _, key := range []string{"ansible.builtin.command", "ansible.builtin.shell", "command", "shell"} {
+			v := t[key]
+			if s := str(v); s == "tailscale ip -4" || strings.TrimSpace(str(get(v, "cmd"))) == "tailscale ip -4" {
+				guard = true
+			}
+		}
+	}
+	if !guard {
+		problems = append(problems, "no `tailscale ip -4` precheck task")
+	}
+	return problems
+}
+
+func checkDockerGVisor(r repo) []string {
+	var problems []string
+	tasks, err := r.yamlTasks("ansible/roles/docker_gvisor/tasks/main.yml")
+	if err != nil {
+		return []string{err.Error()}
+	}
+	runsc, dockerUser := false, false
+	for _, t := range tasks {
+		walk(t, func(_ string, v any) {
+			if s, ok := v.(string); ok {
+				if s == "runsc" {
+					runsc = true
+				}
+				if strings.Contains(s, "DOCKER-USER") {
+					dockerUser = true
+				}
+			}
+		})
+	}
+	if !runsc {
+		problems = append(problems, "tasks do not install runsc")
+	}
+	if !dockerUser {
+		problems = append(problems, "tasks lack the DOCKER-USER guard")
+	}
+	raw, err := r.read("ansible/roles/docker_gvisor/templates/daemon.json.j2")
+	if err != nil {
+		return append(problems, "daemon.json.j2 missing")
+	}
+	doc, err := parseHuJSON(raw)
+	if err != nil || str(get(doc, "runtimes", "runsc", "path")) == "" {
+		problems = append(problems, "daemon.json.j2 lacks runtimes.runsc.path")
+	}
+	return problems
+}
+
+// ---- Pipeline ----
+
+type pipeStep struct {
+	Name string
+	Cmds []string
+}
+
+func pipelineSteps(doc m) []pipeStep {
+	var out []pipeStep
+	for _, s := range asList(doc["steps"]) {
+		mm := asMap(s)
+		st := pipeStep{Name: str(mm["name"])}
+		switch c := mm["commands"].(type) {
+		case []any:
+			for _, x := range c {
+				st.Cmds = append(st.Cmds, str(x))
+			}
+		case string:
+			st.Cmds = append(st.Cmds, c)
+		}
+		out = append(out, st)
+	}
+	return out
+}
+
+// neutralized reports commands whose failure is swallowed (`|| true`).
+func neutralized(cmd string) bool {
+	return regexp.MustCompile(`\|\|\s*(true|:|exit\s+0)\b`).MatchString(cmd)
+}
+
+func cmdTokens(cmd string) []string { return chainsSplitRE.Split(strings.TrimSpace(cmd), -1) }
+
+// hasFlagValue reports whether tokens contain `--flag value` or `--flag=value` and returns the value.
+func flagValue(toks []string, flag string) (string, bool) {
+	for i, t := range toks {
+		if t == flag && i+1 < len(toks) {
+			return toks[i+1], true
+		}
+		if v, ok := strings.CutPrefix(t, flag+"="); ok {
+			return v, true
+		}
+	}
+	return "", false
+}
+
+func trivyGates(toks []string) bool {
+	if v, ok := flagValue(toks, "--exit-code"); !ok || v != "1" {
+		return false
+	}
+	sev, _ := flagValue(toks, "--severity")
+	set := map[string]bool{}
+	for _, s := range strings.Split(strings.ToUpper(sev), ",") {
+		set[s] = true
+	}
+	return set["HIGH"] && set["CRITICAL"]
+}
+
+func checkContainerDelivery(doc m) []string {
+	steps := pipelineSteps(doc)
+	imageGateStep, pushStep := -1, -1
+	gitleaks, trivyGate, sbom := false, false, false
+	for i, st := range steps {
+		for _, c := range st.Cmds {
+			if neutralized(c) {
+				continue
+			}
+			toks := cmdTokens(c)
+			if len(toks) == 0 {
+				continue
+			}
+			switch toks[0] {
+			case "gitleaks":
+				gitleaks = true
+			case "trivy":
+				if trivyGates(toks) {
+					trivyGate = true
+					if len(toks) > 1 && toks[1] == "image" && imageGateStep < 0 {
+						imageGateStep = i
+					}
+				}
+				format, _ := flagValue(toks, "--format")
+				_, out1 := flagValue(toks, "--output")
+				_, out2 := flagValue(toks, "-o")
+				if (strings.HasPrefix(format, "cyclonedx") || strings.HasPrefix(format, "spdx")) && (out1 || out2) {
+					sbom = true
+				}
+			}
+			if _, ok := flagValue(toks, "--digestfile"); ok && pushStep < 0 {
+				pushStep = i
+			}
+		}
+	}
+	var problems []string
+	if !gitleaks {
+		problems = append(problems, "no gitleaks step command")
+	}
+	if !trivyGate {
+		problems = append(problems, "no trivy command with --exit-code 1 on HIGH,CRITICAL")
+	}
+	if imageGateStep < 0 {
+		problems = append(problems, "no gating `trivy image` scan")
+	}
+	if !sbom {
+		problems = append(problems, "no SBOM output (trivy --format cyclonedx|spdx --output)")
+	}
+	if pushStep < 0 {
+		problems = append(problems, "no push with --digestfile")
+	} else if imageGateStep >= 0 && pushStep <= imageGateStep {
+		problems = append(problems, "digest push must run after the image scan")
+	}
+	return problems
+}
+
+// ---- Go source ----
+
+func parseGoFile(raw string) *ast.File {
+	f, err := parser.ParseFile(token.NewFileSet(), "", raw, 0)
+	if err != nil {
+		return nil
+	}
+	return f
+}
+
+func hasFunc(f *ast.File, name string) bool {
+	for _, d := range f.Decls {
+		if fd, ok := d.(*ast.FuncDecl); ok && fd.Name.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+// hasKeyValue finds `key: <value>` composite literal fields where value renders via match.
+func hasKeyValue(f *ast.File, key string, match func(ast.Expr) bool) bool {
+	found := false
+	ast.Inspect(f, func(n ast.Node) bool {
+		if kv, ok := n.(*ast.KeyValueExpr); ok {
+			if id, ok := kv.Key.(*ast.Ident); ok && id.Name == key && match(kv.Value) {
+				found = true
+			}
+		}
+		return !found
+	})
+	return found
+}
+
+func isStringLit(want string) func(ast.Expr) bool {
+	return func(e ast.Expr) bool {
+		bl, ok := e.(*ast.BasicLit)
+		return ok && bl.Kind == token.STRING && strings.Trim(bl.Value, "\"`") == want
+	}
+}
+
+func isIdent(want string) func(ast.Expr) bool {
+	return func(e ast.Expr) bool { id, ok := e.(*ast.Ident); return ok && id.Name == want }
+}
+
+// callsMethod reports whether f contains `<x>.<field>.<method>()`.
+func callsMethod(f *ast.File, field, method string) bool {
+	found := false
+	ast.Inspect(f, func(n ast.Node) bool {
+		if call, ok := n.(*ast.CallExpr); ok {
+			if sel, ok := call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == method {
+				if inner, ok := sel.X.(*ast.SelectorExpr); ok && inner.Sel.Name == field {
+					found = true
+				}
+			}
+		}
+		return !found
+	})
+	return found
+}
+
+func checkBrokerPolicy(policySrc, serverSrc string) []string {
+	var problems []string
+	pf := parseGoFile(policySrc)
+	if pf == nil {
+		return []string{"internal/sandboxbroker/policy.go does not parse"}
+	}
+	if !hasKeyValue(pf, "Runtime", isStringLit("runsc")) {
+		problems = append(problems, "default Policy.Runtime is not \"runsc\"")
+	}
+	if !hasFunc(pf, "ValidateAndBuild") {
+		problems = append(problems, "ValidateAndBuild missing")
+	}
+	if !hasKeyValue(pf, "Subpath", isIdent("taskID")) {
+		problems = append(problems, "per-task workspace Subpath mount missing")
+	}
+	if !hasKeyValue(pf, "ReadOnly", isIdent("true")) {
+		problems = append(problems, "read-only toolchains mount missing")
+	}
+	sf := parseGoFile(serverSrc)
+	if sf == nil {
+		return append(problems, "internal/sandboxbroker/server.go does not parse")
+	}
+	if !hasFunc(sf, "resolveManaged") {
+		problems = append(problems, "resolveManaged missing")
+	}
+	if !callsMethod(sf, "createMu", "Lock") {
+		problems = append(problems, "createMu serialization missing")
+	}
+	return problems
+}
+
+// stripHCLComments drops `#` and `//` line comments so commented-out Terraform cannot satisfy a check.
+func stripHCLComments(src string) string {
+	var out []string
+	for _, line := range strings.Split(src, "\n") {
+		t := strings.TrimSpace(line)
+		if strings.HasPrefix(t, "#") || strings.HasPrefix(t, "//") {
+			continue
+		}
+		out = append(out, line)
+	}
+	return strings.Join(out, "\n")
+}
+
+func checkHermesRBAC(r repo) []string {
+	docs, err := r.yamlDocs("spoke/policies/rbac-hermes.yaml")
+	if err != nil {
+		return []string{"spoke/policies/rbac-hermes.yaml missing or invalid"}
+	}
+	var problems []string
+	found := false
+	for _, d := range docs {
+		kind, name := docKind(d), docName(d)
+		if strings.Contains(name, "hermes-k8s-sandbox") {
+			problems = append(problems, "forbidden hermes-k8s-sandbox RBAC object")
+		}
+		if kind == "ClusterRoleBinding" {
+			problems = append(problems, "ClusterRoleBinding not allowed for hermes-observer")
+		}
+		if (kind != "ClusterRole" && kind != "Role") || !strings.HasPrefix(name, "hermes-observer") {
+			continue
+		}
+		found = true
+		for _, rule := range asList(d["rules"]) {
+			for _, v := range stringList(asMap(rule)["verbs"]) {
+				if v != "get" && v != "list" && v != "watch" {
+					problems = append(problems, name+" grants non-read verb "+v)
+				}
+			}
+			for _, res := range stringList(asMap(rule)["resources"]) {
+				if res == "*" || strings.Contains(res, "exec") || strings.Contains(res, "attach") || strings.Contains(res, "portforward") || res == "secrets" {
+					problems = append(problems, name+" grants access to "+res)
+				}
+			}
+		}
+	}
+	if !found {
+		problems = append(problems, "hermes-observer role missing")
+	}
+	return problems
+}
+
+func checkCloudflared(sm spokeModel) []string {
+	for _, d := range sm.ofKind("Deployment") {
+		if docName(d.Doc) != "cloudflared" {
+			continue
+		}
+		podSpec := asMap(get(d.Doc, "spec", "template", "spec"))
+		nonRoot := get(podSpec, "securityContext", "runAsNonRoot") == true
+		for _, c := range asList(podSpec["containers"]) {
+			if get(c, "securityContext", "runAsNonRoot") == true {
+				nonRoot = true
+			}
+			img := str(asMap(c)["image"])
+			if strings.Contains(img, "cloudflared") && imageWithDigestRE.MatchString(img) && nonRoot {
+				return nil
+			}
+		}
+		return []string{"cloudflared Deployment must use a digest-pinned image and runAsNonRoot: true"}
+	}
+	return []string{"cloudflared Deployment not found"}
+}

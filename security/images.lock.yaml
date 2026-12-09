@@ -1,6 +1,11 @@
 ---
 # Container image supply-chain lockfile (Hub & Spoke).
 # Renovate pins SHA-256 digests on upstream updates.
+#
+# Every entry must be referenced (with the same digest) by hub/compose.yaml, a hub/images/**/Dockerfile
+# FROM line or a Spoke manifest `image:` field, otherwise it must be marked `indirect: true` (optional
+# `via:` is informational), e.g. images pulled by a Helm chart or by K3s itself.
+# `aitown security audit --static` enforces this (sec-images-lock-crossref / sec-images-lock-used).
 images:
   # ---- Hub Containers ----
   - image: "ghcr.io/juanfont/headscale:v0.29.4"
@@ -21,39 +26,63 @@ images:
   # ---- Spoke Kubernetes Workloads ----
   - image: "quay.io/argoproj/argocd:v3.5.3"
     digest: "sha256:dd3f47d5a5e4da563a7a398506e892481b358a7cec50abdf320c71aa55904bfa"
+    indirect: true
+    via: "argo-cd bootstrap manifest"
 
   - image: "docker.io/envoyproxy/gateway:v1.4.0"
     digest: "sha256:b2f756e9cdb1a785ef196ac7e77892495f251b96927deceec06f60157d9495f2"
+    indirect: true
+    via: "envoy-gateway Helm chart"
 
   - image: "quay.io/jetstack/cert-manager-controller:v1.18.1"
     digest: "sha256:aed7274ed7007d8be144253978807453391d2b8b3a634ef9a6eb4e720f866239"
+    indirect: true
+    via: "cert-manager Helm chart"
 
   - image: "codeberg.org/forgejo/forgejo:11.0.2-rootless"
     digest: "sha256:040cda466b6e8b067a9eb7dd88b090333d69ca51d6ac80c0dc964c1ef12f1810"
+    indirect: true
+    via: "forgejo Helm chart"
 
   - image: "docker.io/woodpeckerci/woodpecker-server:v3.7.0"
     digest: "sha256:910944e4c60ce3989a5fe4af05567db501e7b60af4d2078fe0dc7c3a3772b8e5"
+    indirect: true
+    via: "woodpecker Helm chart"
 
   - image: "docker.io/woodpeckerci/woodpecker-agent:v3.7.0"
     digest: "sha256:cecdb533a72a38254e134974cc3841c55422dab0d33d5ba63ab0c2dc31361b34"
+    indirect: true
+    via: "woodpecker Helm chart"
 
   - image: "docker.io/victoriametrics/victoria-metrics:v1.120.0"
     digest: "sha256:a1cb2f3dfd45775700846b5c15c028a6993708b4af32c78d36ad20b9a3a31797"
+    indirect: true
+    via: "victoria-metrics Helm chart"
 
   - image: "docker.io/grafana/grafana:12.0.2"
     digest: "sha256:b5b59bfc7561634c2d7b136c4543d702ebcc94a3da477f21ff26f89ffd4214fa"
+    indirect: true
+    via: "victoria-metrics-k8s-stack Helm chart"
 
   - image: "ghcr.io/renovatebot/renovate:41.60.4"
     digest: "sha256:79432d43a1da0cce2dfc00f9c2301c90ab8fa2724885b611ace4589dfc36b1be"
+    indirect: true
+    via: "renovate Helm chart"
 
   - image: "docker.io/rancher/mirrored-coredns-coredns:1.14.6"
     digest: "sha256:900f9c109f7a33545d3c811516e8376df9019147b750f5ce3e254468769176ea"
+    indirect: true
+    via: "K3s packaged component"
 
   - image: "docker.io/rancher/local-path-provisioner:v0.0.37"
     digest: "sha256:e757967a5ec338f6a9b371c5a9688bedaa8c3578ea3dd4db329ea0084be0a86f"
+    indirect: true
+    via: "K3s packaged component"
 
   - image: "docker.io/rancher/mirrored-metrics-server:v0.9.0"
     digest: "sha256:d9862115e7c7881280d3d75ca26bda8ffc0fc213315979575bf23ce9826205c0"
+    indirect: true
+    via: "K3s packaged component"
 
   - image: "docker.io/cloudflare/cloudflared:2025.8.0"
     digest: "sha256:eb5c9324efe3b8e8a48612423dd912f76fa93cf138923e7eda5d1a9805057757"

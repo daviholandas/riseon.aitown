@@ -1,0 +1,6 @@
+---
+- name: Verify an active Tailnet IPv4 before closing public SSH
+  ansible.builtin.command: tailscale ip -4
+  changed_when: false
+  when:
+    - not (ssh_public_enabled | default(true) | bool)

@@ -1,0 +1,6 @@
+# Copy to `.sops.yaml` (gitignored) and replace with your own age public key.
+# Your private age key MUST NEVER enter Git or either VPS (keep strictly on workstation).
+creation_rules:
+  - path_regex: secrets/.*\.sops\.yaml$
+    encrypted_regex: '^(data|stringData)$'
+    age: age1replacewithyourpublicagekeyxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx

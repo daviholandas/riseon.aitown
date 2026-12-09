@@ -1,0 +1,34 @@
+// Zero-Trust Tailnet ACL policy for Hub & Spoke topology.
+// Enforced by Headscale container at /etc/headscale/acl.hujson.
+{
+  "tagOwners": {
+    "tag:workstation": ["aitown@"],
+    "tag:hub": ["aitown@"],
+    "tag:spoke": ["aitown@"]
+  },
+
+  "acls": [
+    // Operator workstation -> Hub internal management (SSH + Caddy HTTPS)
+    {
+      "action": "accept",
+      "src": ["tag:workstation"],
+      "dst": ["tag:hub:22,443"]
+    },
+
+    // Operator workstation -> Spoke internal control plane (SSH, Internal Gateway, K8s API)
+    {
+      "action": "accept",
+      "src": ["tag:workstation"],
+      "dst": ["tag:spoke:22,443,6443"]
+    },
+
+    // Hub (Hermes + gVisor sandboxes) -> Spoke Forgejo (HTTPS + Git SSH),
+    // Woodpecker CI HTTPS, read-only/sandbox K8s API, and VictoriaMetrics RO.
+    // SSH (port 22) from Hub to Spoke is explicitly NOT permitted.
+    {
+      "action": "accept",
+      "src": ["tag:hub"],
+      "dst": ["tag:spoke:443,2222,6443,8428"]
+    }
+  ]
+}

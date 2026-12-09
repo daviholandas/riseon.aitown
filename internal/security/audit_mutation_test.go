@@ -1,0 +1,323 @@
+package security
+
+import (
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"testing"
+)
+
+const fixtureDir = "testdata/valid"
+
+// copyFixture copies the minimal valid fixture repository into a fresh temp dir.
+func copyFixture(t *testing.T) string {
+	t.Helper()
+	dst := t.TempDir()
+	err := filepath.WalkDir(fixtureDir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(fixtureDir, p)
+		target := filepath.Join(dst, rel)
+		if d.IsDir() {
+			return os.MkdirAll(target, 0o750)
+		}
+		b, rerr := os.ReadFile(p)
+		if rerr != nil {
+			return rerr
+		}
+		return os.WriteFile(target, b, 0o600)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dst
+}
+
+type edit struct {
+	file, old, new string
+	all            bool
+}
+
+func applyEdit(t *testing.T, dir string, e edit) {
+	t.Helper()
+	p := filepath.Join(dir, e.file)
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(b)
+	if !strings.Contains(s, e.old) {
+		t.Fatalf("mutation anchor %q not found in %s", e.old, e.file)
+	}
+	n := 1
+	if e.all {
+		n = -1
+	}
+	if err := os.WriteFile(p, []byte(strings.Replace(s, e.old, e.new, n)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func writeFile(t *testing.T, dir, rel, content string) {
+	t.Helper()
+	p := filepath.Join(dir, rel)
+	if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func failedIDs(rep AuditReport) []string {
+	var ids []string
+	for _, f := range rep.Findings {
+		if f.Status == StatusFail {
+			ids = append(ids, f.ID)
+		}
+	}
+	sort.Strings(ids)
+	return ids
+}
+
+const (
+	otherDigest = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+	headscale   = "sha256:8833f828b414c0907b7e5c71da76473216fe17cce0818a166b536ec552c0903f"
+)
+
+type mutation struct {
+	name  string
+	id    string   // check that must fail
+	also  []string // unavoidable cascade failures (documented per case)
+	edits []edit
+	extra func(t *testing.T, dir string)
+}
+
+func mutations() []mutation {
+	composeAll := []string{"sec-hub-hermes-no-docker-sock", "sec-hub-broker-runsc", "sec-hub-headscale-ports", "sec-hub-sandbox-egress",
+		"sec-hub-compose-digests", "sec-images-lock-used"}
+	ageKey := "AGE-SECRET-KEY-" + "1" + strings.Repeat("A", 30)
+	return []mutation{
+		{name: "malformed artifact checksum", id: "sec-artifacts-lock",
+			edits: []edit{{file: "security/artifacts.lock.yaml", old: `sha256: "46177d4c99440b4c0311b67233823a8e8a2fc09693f6c89af1a7161e152fbfad"`, new: `sha256: "nothex"`}}},
+		{name: "artifacts lock without artifacts", id: "sec-artifacts-lock", extra: func(t *testing.T, d string) { writeFile(t, d, "security/artifacts.lock.yaml", "artifacts: []\n") }},
+		{name: "invalid image digest", id: "sec-images-lock",
+			edits: []edit{{file: "security/images.lock.yaml", old: "sha256:aed7274ed7007d8be144253978807453391d2b8b3a634ef9a6eb4e720f866239", new: "sha256:short"}}},
+		{name: "broken compose yaml", id: "sec-hub-compose-exists", also: composeAll,
+			extra: func(t *testing.T, d string) { writeFile(t, d, "hub/compose.yaml", "services: [unterminated\n") }},
+		{name: "third-party image by tag only", id: "sec-hub-compose-digests",
+			edits: []edit{{file: "hub/compose.yaml", old: "ghcr.io/caddybuilds/caddy-cloudflare:2.10.0-alpine@sha256:7f58fd7dfe381b17edbac0fdbab88d97f3429e44533cfdf01828bee681dc7d93", new: "ghcr.io/caddybuilds/caddy-cloudflare:2.10.0-alpine"}}},
+		{name: "image without build and without digest", id: "sec-hub-compose-digests",
+			edits: []edit{{file: "hub/compose.yaml", old: "    build:\n      context: ..\n      dockerfile: hub/images/hermes/Dockerfile\n", new: ""}}},
+		{name: "hermes mounts docker.sock", id: "sec-hub-hermes-no-docker-sock",
+			edits: []edit{{file: "hub/compose.yaml", old: "      - ../factory:/opt/aitown/factory:ro", new: "      - /var/run/docker.sock:/var/run/docker.sock\n      - ../factory:/opt/aitown/factory:ro"}}},
+		{name: "hermes long-form docker.sock bind", id: "sec-hub-hermes-no-docker-sock",
+			edits: []edit{{file: "hub/compose.yaml", old: "      - ../factory:/opt/aitown/factory:ro", new: "      - type: bind\n        source: /var/run/docker.sock\n        target: /var/run/docker.sock\n      - ../factory:/opt/aitown/factory:ro"}}},
+		{name: "broker runtime runc", id: "sec-hub-broker-runsc",
+			edits: []edit{{file: "hub/compose.yaml", old: "BROKER_RUNTIME: runsc", new: "BROKER_RUNTIME: runc"}}},
+		{name: "broker runs as root", id: "sec-hub-broker-runsc",
+			edits: []edit{{file: "hub/compose.yaml", old: `user: "1000:1000"`, new: `user: "0:0"`}}},
+		{name: "broker attached to network", id: "sec-hub-broker-runsc",
+			edits: []edit{{file: "hub/compose.yaml", old: "network_mode: none", new: "networks: [sandbox-net]"}}},
+		{name: "headscale extra published port", id: "sec-hub-headscale-ports",
+			edits: []edit{{file: "hub/compose.yaml", old: `      - "${HUB_PUBLIC_IP:-203.0.113.10}:3478:3478/udp"`, new: `      - "${HUB_PUBLIC_IP:-203.0.113.10}:3478:3478/udp"` + "\n      - \"8080:8080/tcp\""}}},
+		{name: "wildcard ACL dst", id: "sec-headscale-acl",
+			edits: []edit{{file: "hub/headscale/acl.hujson", old: `"dst": ["tag:hub:22,443"]`, new: `"dst": ["*:*"]`}}},
+		{name: "wildcard ACL src", id: "sec-headscale-acl",
+			edits: []edit{{file: "hub/headscale/acl.hujson", old: `"src": ["tag:workstation"],
+      "dst": ["tag:hub:22,443"]`, new: `"src": ["*"],
+      "dst": ["tag:hub:22,443"]`}}},
+		{name: "ACL wildcard only in comment is fine to ignore but acls removed", id: "sec-headscale-acl",
+			extra: func(t *testing.T, d string) {
+				writeFile(t, d, "hub/headscale/acl.hujson", "{ \"tagOwners\": {} } // acls\n")
+			}},
+		{name: "input chain policy accept", id: "sec-nftables-drop",
+			edits: []edit{{file: "ansible/roles/nftables/templates/nftables.conf.j2", old: "hook input priority filter; policy drop;", new: "hook input priority filter; policy accept;"}}},
+		{name: "forward chain policy removed", id: "sec-nftables-drop",
+			edits: []edit{{file: "ansible/roles/nftables/templates/nftables.conf.j2", old: "hook forward priority filter; policy drop;", new: "hook forward priority filter;"}}},
+		{name: "policy drop only in comment", id: "sec-nftables-drop",
+			edits: []edit{{file: "ansible/roles/nftables/templates/nftables.conf.j2", old: "type filter hook forward priority filter; policy drop;", new: "type filter hook forward priority filter; policy accept; # policy drop;"}}},
+		{name: "daemon without runsc path", id: "sec-docker-gvisor",
+			edits: []edit{{file: "ansible/roles/docker_gvisor/templates/daemon.json.j2", old: `"/usr/bin/runsc"`, new: `""`}}},
+		{name: "DOCKER-USER guard removed", id: "sec-docker-gvisor",
+			edits: []edit{{file: "ansible/roles/docker_gvisor/tasks/main.yml", old: "DOCKER-USER", new: "OTHER", all: true}}},
+		{name: "k3s without secrets encryption", id: "sec-k3s-hardening",
+			edits: []edit{{file: "ansible/roles/k3s/tasks/main.yml", old: "      --secrets-encryption\n", new: ""}}},
+		{name: "k3s without PSA admission config", id: "sec-k3s-hardening",
+			edits: []edit{{file: "ansible/roles/k3s/tasks/main.yml", old: "      --kube-apiserver-arg=admission-control-config-file=/etc/rancher/k3s/psa-config.yaml\n", new: ""}}},
+		{name: "k3s PSA default privileged", id: "sec-k3s-hardening",
+			edits: []edit{{file: "ansible/roles/k3s/templates/psa-config.yaml.j2", old: `enforce: "baseline"`, new: `enforce: "privileged"`}}},
+		{name: "ci namespace downgraded to baseline", id: "sec-spoke-psa",
+			edits: []edit{{file: "spoke/policies/namespaces.yaml", old: "  name: ci\n  labels:\n    aitown.io/internal-ingress: \"allowed\"\n    pod-security.kubernetes.io/enforce: restricted", new: "  name: ci\n  labels:\n    aitown.io/internal-ingress: \"allowed\"\n    pod-security.kubernetes.io/enforce: baseline"}}},
+		{name: "namespace without enforce label", id: "sec-spoke-psa",
+			edits: []edit{{file: "spoke/policies/namespaces.yaml", old: "  name: monitoring\n  labels:\n    aitown.io/internal-ingress: \"allowed\"\n    pod-security.kubernetes.io/enforce: baseline", new: "  name: monitoring\n  labels:\n    aitown.io/internal-ingress: \"allowed\""}}},
+		{name: "new product namespace not restricted", id: "sec-spoke-psa", also: []string{"sec-spoke-netpol-deny"},
+			extra: func(t *testing.T, d string) {
+				writeFile(t, d, "spoke/clusters/main/products/extra.yaml", "apiVersion: v1\nkind: Namespace\nmetadata:\n  name: product-extra\n  labels:\n    pod-security.kubernetes.io/enforce: baseline\n")
+			}},
+		{name: "argo destination namespace without Namespace manifest", id: "sec-spoke-psa",
+			edits: []edit{{file: "spoke/clusters/main/forge/woodpecker.yaml", old: "    namespace: ci\n  syncPolicy", new: "    namespace: ci-unmanaged\n  syncPolicy"}}},
+		{name: "default-deny without Egress", id: "sec-spoke-netpol-deny",
+			edits: []edit{{file: "spoke/policies/network-policies.yaml", old: "  namespace: ci\nspec:\n  podSelector: {}\n  policyTypes:\n    - Ingress\n    - Egress\n", new: "  namespace: ci\nspec:\n  podSelector: {}\n  policyTypes:\n    - Ingress\n"}}},
+		{name: "default-deny with non-empty podSelector", id: "sec-spoke-netpol-deny",
+			edits: []edit{{file: "spoke/policies/network-policies.yaml", old: "  namespace: forge\nspec:\n  podSelector: {}", new: "  namespace: forge\nspec:\n  podSelector:\n    matchLabels:\n      app: x"}}},
+		{name: "default-deny that allows all ingress", id: "sec-spoke-netpol-deny",
+			edits: []edit{{file: "spoke/policies/network-policies.yaml", old: "  namespace: renovate\nspec:\n  podSelector: {}\n  policyTypes:\n    - Ingress\n    - Egress\n", new: "  namespace: renovate\nspec:\n  podSelector: {}\n  policyTypes:\n    - Ingress\n    - Egress\n  ingress:\n    - {}\n"}}},
+		{name: "namespace added without default-deny", id: "sec-spoke-netpol-deny",
+			extra: func(t *testing.T, d string) {
+				writeFile(t, d, "spoke/clusters/main/ci-build.yaml", "apiVersion: v1\nkind: Namespace\nmetadata:\n  name: ci-build\n  labels:\n    pod-security.kubernetes.io/enforce: restricted\n")
+			}},
+		{name: "public-gateway selector label changed", id: "sec-spoke-gateway-isolation",
+			edits: []edit{{file: "spoke/clusters/main/platform/envoy-routes/internal-routes.yaml", old: `              aitown.io/public-ingress: "allowed"`, new: `              aitown.io/other: "allowed"`}}},
+		{name: "public-gateway accepts all namespaces", id: "sec-spoke-gateway-isolation",
+			edits: []edit{{file: "spoke/clusters/main/platform/envoy-routes/internal-routes.yaml", old: "          from: Selector\n          selector:\n            matchLabels:\n              aitown.io/public-ingress: \"allowed\"", new: "          from: All"}}},
+		{name: "route attaches to public-gateway without namespace opt-in", id: "sec-spoke-gateway-isolation",
+			edits: []edit{{file: "spoke/clusters/main/products/_template/app.yaml", old: `    aitown.io/public-ingress: "allowed"` + "\n    pod-security", new: "    pod-security"}}},
+		{name: "cert-manager http01 solver", id: "sec-spoke-certmanager-dns01",
+			edits: []edit{{file: "spoke/clusters/main/platform/cert-manager-config/issuers.yaml", old: "dns01:", new: "http01:", all: true}}},
+		{name: "woodpecker docker backend", id: "sec-spoke-woodpecker-k8s",
+			edits: []edit{{file: "spoke/clusters/main/forge/woodpecker.yaml", old: "WOODPECKER_BACKEND: kubernetes", new: "WOODPECKER_BACKEND: docker"}}},
+		{name: "woodpecker root pods", id: "sec-spoke-woodpecker-k8s",
+			edits: []edit{{file: "spoke/clusters/main/forge/woodpecker.yaml", old: `WOODPECKER_BACKEND_K8S_SECCTX_NONROOT: "true"`, new: `WOODPECKER_BACKEND_K8S_SECCTX_NONROOT: "false"`}}},
+		{name: "woodpecker docker.sock mount", id: "sec-spoke-woodpecker-k8s",
+			edits: []edit{{file: "spoke/clusters/main/forge/woodpecker.yaml", old: "            WOODPECKER_MAX_WORKFLOWS: \"2\"", new: "            WOODPECKER_MAX_WORKFLOWS: \"2\"\n          extraVolumes:\n            - name: sock\n              hostPath:\n                path: /var/run/docker.sock"}}},
+		{name: "sops regex widened", id: "sec-sops-rules",
+			edits: []edit{{file: ".sops.yaml.example", old: "'^(data|stringData)$'", new: "'.*'"}}},
+		{name: "age key committed", id: "sec-no-plaintext-keys",
+			extra: func(t *testing.T, d string) { writeFile(t, d, "notes.txt", ageKey+"\n") }},
+		{name: "ssh private key committed", id: "sec-no-plaintext-keys",
+			extra: func(t *testing.T, d string) {
+				writeFile(t, d, "id.txt", "-----BEGIN OPENSSH"+" PRIVATE KEY-----\n")
+			}},
+		{name: "legacy identifier committed", id: "sec-no-personal-data",
+			extra: func(t *testing.T, d string) { writeFile(t, d, "notes.md", "see "+"riseon"+"it.io\n") }},
+		{name: "factory sandbox mode local", id: "sec-factory-sandbox",
+			edits: []edit{{file: "factory/config/execution.yaml", old: "sandbox_mode: docker-gvisor\ndocker_gvisor", new: "sandbox_mode: local\ndocker_gvisor"}}},
+		{name: "factory k8s sandbox reintroduced", id: "sec-factory-sandbox",
+			edits: []edit{{file: "factory/config/execution.yaml", old: "ttl_seconds: 3600", new: "ttl_seconds: 3600\nlegacy:\n  sandbox_mode: k8s"}}},
+		{name: "hermes-observer can create pods", id: "sec-factory-sandbox",
+			edits: []edit{{file: "spoke/policies/rbac-hermes.yaml", old: `    resources: ["pods", "events"]
+    verbs: ["get", "list", "watch"]`, new: `    resources: ["pods", "events"]
+    verbs: ["get", "list", "watch", "create"]`}}},
+		{name: "hermes-observer reads pods/exec", id: "sec-factory-sandbox",
+			edits: []edit{{file: "spoke/policies/rbac-hermes.yaml", old: `resources: ["pods", "events"]`, new: `resources: ["pods", "pods/exec"]`}}},
+		{name: "broker default runtime runc", id: "sec-broker-policy",
+			edits: []edit{{file: "internal/sandboxbroker/policy.go", old: `Runtime: "runsc"`, new: `Runtime: "runc"`}}},
+		{name: "broker runsc only in comment", id: "sec-broker-policy",
+			edits: []edit{{file: "internal/sandboxbroker/policy.go", old: `Runtime: "runsc"`, new: `Runtime: "runc", // "runsc"`}}},
+		{name: "broker toolchains writable", id: "sec-broker-policy",
+			edits: []edit{{file: "internal/sandboxbroker/policy.go", old: "{ReadOnly: true}", new: "{ReadOnly: false}"}}},
+		{name: "broker create no longer serialized", id: "sec-broker-policy",
+			edits: []edit{{file: "internal/sandboxbroker/server.go", old: "s.createMu.Lock()", new: "// s.createMu.Lock()"}}},
+		{name: "lock with blocked entries", id: "sec-images-lock-unblocked",
+			edits: []edit{{file: "security/images.lock.yaml", old: "blocked: []", new: `blocked: ["example.com/bad:1"]`}}},
+		{name: "lock with floating tag", id: "sec-images-lock-unblocked",
+			edits: []edit{{file: "security/images.lock.yaml", old: "blocked: []", new: "  - image: \"docker.io/library/floating:latest\"\n    digest: \"" + otherDigest + "\"\n    indirect: true\n\nblocked: []"}}},
+		{name: "tailscale precheck removed", id: "sec-ssh-tailnet-lockdown",
+			edits: []edit{{file: "ansible/roles/nftables/tasks/main.yml", old: "tailscale ip -4", new: "tailscale ip -6"}}},
+		{name: "ssh toggle removed from template", id: "sec-ssh-tailnet-lockdown",
+			edits: []edit{{file: "ansible/roles/nftables/templates/nftables.conf.j2", old: "ssh_public_enabled", new: "ssh_enabled", all: true}}},
+		{name: "tunnel mode switched to direct", id: "sec-spoke-zero-port-tunnel",
+			edits: []edit{{file: "ansible/group_vars/all.yml", old: `"tunnel"`, new: `"direct"`}}},
+		{name: "cloudflared unpinned", id: "sec-spoke-zero-port-tunnel", also: []string{"sec-images-lock-used"},
+			edits: []edit{{file: "spoke/clusters/main/platform/cloudflare-tunnel/deployment.yaml", old: "@sha256:eb5c9324efe3b8e8a48612423dd912f76fa93cf138923e7eda5d1a9805057757", new: ""}}},
+		{name: "terraform tunnel record only in comment", id: "sec-spoke-zero-port-tunnel",
+			edits: []edit{{file: "terraform/dns/cloudflare/main.tf", old: `  tunnel       = "example.cfargotunnel.com"`, new: `  # tunnel = "example.cfargotunnel.com"`}}},
+		{name: "trivy image scan moved into a comment", id: "sec-gitsecops-pipeline",
+			edits: []edit{{file: "templates/pipelines/woodpecker/container-delivery.woodpecker.yaml", old: "      - trivy image --input image.tar --severity HIGH,CRITICAL --exit-code 1", new: "      # trivy image --input image.tar --severity HIGH,CRITICAL --exit-code 1"}}},
+		{name: "trivy gate swallowed with || true", id: "sec-gitsecops-pipeline",
+			edits: []edit{{file: "templates/pipelines/woodpecker/container-delivery.woodpecker.yaml", old: "--severity HIGH,CRITICAL --exit-code 1\n", new: "--severity HIGH,CRITICAL --exit-code 1 || true\n", all: true}}},
+		{name: "trivy only gates MEDIUM", id: "sec-gitsecops-pipeline",
+			edits: []edit{{file: "templates/pipelines/woodpecker/container-delivery.woodpecker.yaml", old: "--severity HIGH,CRITICAL", new: "--severity MEDIUM", all: true}}},
+		{name: "SBOM output dropped", id: "sec-gitsecops-pipeline",
+			edits: []edit{{file: "templates/pipelines/woodpecker/container-delivery.woodpecker.yaml", old: "--format cyclonedx --output sbom.cdx.json", new: "--format json"}}},
+		{name: "digestfile dropped", id: "sec-gitsecops-pipeline",
+			edits: []edit{{file: "templates/pipelines/woodpecker/container-delivery.woodpecker.yaml", old: "--digestfile image.digest", new: ""}}},
+		{name: "gitleaks only echoed", id: "sec-gitsecops-pipeline",
+			edits: []edit{{file: "templates/pipelines/woodpecker/container-delivery.woodpecker.yaml", old: "      - gitleaks detect --source . --no-banner", new: "      - echo gitleaks"}}},
+		{name: "sandbox network no longer internal", id: "sec-hub-sandbox-egress",
+			edits: []edit{{file: "hub/compose.yaml", old: "  sandbox-net:\n    name: aitown-sandbox-net\n    internal: true", new: "  sandbox-net:\n    name: aitown-sandbox-net\n    internal: false"}}},
+		{name: "wildcard egress allowlist", id: "sec-hub-sandbox-egress",
+			edits: []edit{{file: "hub/sandbox/egress-allowlist.yaml", old: "  - proxy.golang.org", new: `  - "*"`}}},
+		{name: "image digest differs from lock", id: "sec-images-lock-crossref",
+			edits: []edit{{file: "hub/compose.yaml", old: headscale, new: otherDigest}}},
+		{name: "Dockerfile FROM digest differs from lock", id: "sec-images-lock-crossref",
+			edits: []edit{{file: "hub/images/sandbox-base/Dockerfile", old: "sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e", new: otherDigest}}},
+		{name: "third-party image pinned but not in lock", id: "sec-images-lock-crossref",
+			edits: []edit{{file: "hub/compose.yaml", old: "  caddy:\n", new: "  extra:\n    image: docker.io/library/nginx:1.27@" + otherDigest + "\n  caddy:\n"}}},
+		{name: "spoke image digest differs from lock", id: "sec-images-lock-crossref",
+			edits: []edit{{file: "spoke/clusters/main/platform/cloudflare-tunnel/deployment.yaml", old: "sha256:eb5c9324efe3b8e8a48612423dd912f76fa93cf138923e7eda5d1a9805057757", new: otherDigest}}},
+		{name: "lock entry unused and not indirect", id: "sec-images-lock-used",
+			edits: []edit{{file: "security/images.lock.yaml", old: "blocked: []", new: "  - image: \"docker.io/library/unused:1.0\"\n    digest: \"" + otherDigest + "\"\n\nblocked: []"}}},
+		{name: "indirect marker removed", id: "sec-images-lock-used",
+			edits: []edit{{file: "security/images.lock.yaml", old: "    indirect: true\n", new: ""}}},
+		{name: "Dockerfile ARG sha mismatch", id: "sec-artifacts-lock-crossref",
+			edits: []edit{{file: "hub/images/sandbox-base/Dockerfile", old: "a476449fa9625413c54a3734eded62e9e480e49f421ff08e7f3b3879c059a033", new: strings.Repeat("2", 64)}}},
+		{name: "Dockerfile ARG version mismatch", id: "sec-artifacts-lock-crossref",
+			edits: []edit{{file: "hub/images/sandbox-base/Dockerfile", old: "ARG GH_VERSION=2.106.0", new: "ARG GH_VERSION=2.0.0"}}},
+	}
+}
+
+func TestAuditStaticFixtureIsValid(t *testing.T) {
+	rep := AuditStatic(copyFixture(t))
+	if ids := failedIDs(rep); len(ids) != 0 {
+		for _, f := range rep.Findings {
+			if f.Status == StatusFail {
+				t.Errorf("%s: %s", f.ID, f.Detail)
+			}
+		}
+		t.Fatalf("fixture must pass every check, failed: %v", ids)
+	}
+}
+
+func TestAuditStaticMutations(t *testing.T) {
+	covered := map[string]bool{}
+	for _, mu := range mutations() {
+		covered[mu.id] = true
+		t.Run(mu.name, func(t *testing.T) {
+			dir := copyFixture(t)
+			for _, e := range mu.edits {
+				applyEdit(t, dir, e)
+			}
+			if mu.extra != nil {
+				mu.extra(t, dir)
+			}
+			want := append([]string{mu.id}, mu.also...)
+			sort.Strings(want)
+			got := failedIDs(AuditStatic(dir))
+			if strings.Join(got, ",") != strings.Join(want, ",") {
+				t.Fatalf("expected failing checks %v, got %v", want, got)
+			}
+		})
+	}
+	for _, f := range AuditStatic(copyFixture(t)).Findings {
+		if !covered[f.ID] {
+			t.Errorf("check %s has no mutation test", f.ID)
+		}
+	}
+}
+
+// Self-built Hub images may use `build:` or a digest-pinned registry reference, while the
+// third-party rule stays strict.
+func TestAuditStaticSelfBuiltImageForms(t *testing.T) {
+	dir := copyFixture(t)
+	applyEdit(t, dir, edit{file: "hub/compose.yaml",
+		old: "    build:\n      context: ..\n      dockerfile: hub/images/hermes/Dockerfile\n    image: aitown/hermes:1.0.0\n",
+		new: "    image: ghcr.io/example/aitown-hermes:1.0.0@" + otherDigest + "\n"})
+	if ids := failedIDs(AuditStatic(dir)); len(ids) != 0 {
+		t.Fatalf("digest-pinned self-built image must pass, failed: %v", ids)
+	}
+}
+
+func TestStripHuJSON(t *testing.T) {
+	doc, err := parseHuJSON("{\n // c\n \"a\": \"x//y\", /* b */ \"l\": [1, 2,],\n}\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if doc["a"] != "x//y" || len(asList(doc["l"])) != 2 {
+		t.Fatalf("unexpected parse: %v", doc)
+	}
+}

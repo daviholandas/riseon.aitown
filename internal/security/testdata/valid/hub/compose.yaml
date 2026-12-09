@@ -1,0 +1,45 @@
+name: aitown-hub
+networks:
+  edge-net: {}
+  internal-net:
+    internal: true
+  sandbox-net:
+    name: aitown-sandbox-net
+    internal: true
+volumes:
+  broker-sock: {}
+  hermes-workspaces: {}
+services:
+  headscale:
+    image: ghcr.io/juanfont/headscale:v0.29.4@sha256:8833f828b414c0907b7e5c71da76473216fe17cce0818a166b536ec552c0903f
+    ports:
+      - "${HUB_PUBLIC_IP:-203.0.113.10}:443:443/tcp"
+      - "${HUB_PUBLIC_IP:-203.0.113.10}:3478:3478/udp"
+  caddy:
+    image: ghcr.io/caddybuilds/caddy-cloudflare:2.10.0-alpine@sha256:7f58fd7dfe381b17edbac0fdbab88d97f3429e44533cfdf01828bee681dc7d93
+  sandbox-egress-proxy:
+    build:
+      context: ..
+      dockerfile: hub/images/sandbox-egress-proxy/Dockerfile
+    image: aitown/sandbox-egress-proxy:1.0.0
+    networks: [sandbox-net, edge-net]
+  sandbox-broker:
+    build:
+      context: ..
+      dockerfile: hub/images/sandbox-broker/Dockerfile
+    image: aitown/sandbox-broker:1.0.0
+    environment:
+      BROKER_RUNTIME: runsc
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - broker-sock:/run/sandbox-broker
+    user: "1000:1000"
+    network_mode: none
+  hermes:
+    build:
+      context: ..
+      dockerfile: hub/images/hermes/Dockerfile
+    image: aitown/hermes:1.0.0
+    volumes:
+      - ../factory:/opt/aitown/factory:ro
+      - broker-sock:/run/sandbox-broker

@@ -1,0 +1,39 @@
+---
+# Supply-chain lockfile for host-installed binaries and bootstrap manifests.
+# Checksums are verified before installation by Ansible and bootstrap scripts.
+# Optional `dockerfile_sha256`: SHA-256 of the release asset the Hub Dockerfiles download
+# (`ARG <NAME>_SHA256`) when it differs from `sha256` (the host installer). The static audit checks
+# every Dockerfile `ARG <NAME>_VERSION`/`<NAME>_SHA256` pair against the matching entry.
+artifacts:
+  - name: k3s
+    version: "v1.36.4+k3s1"
+    url: "https://raw.githubusercontent.com/k3s-io/k3s/v1.36.4+k3s1/install.sh"
+    sha256: "46177d4c99440b4c0311b67233823a8e8a2fc09693f6c89af1a7161e152fbfad"
+
+  - name: mise
+    version: "2026.9.14"
+    url: "https://github.com/jdx/mise/releases/download/v2026.9.14/install.sh"
+    sha256: "34a67da06b96115fd6e384aa5c6c651571d388bb9245a4c7cb69fc91991e5272"
+    dockerfile_sha256: "343b133839d6a1d6c92daca90c4dbf7981dc28de8d308e5198a4ef24df8f5338"
+
+  - name: argocd
+    version: "v3.5.3"
+    url: "https://raw.githubusercontent.com/argoproj/argo-cd/c9c369efcc5b2a0bd720803f8d14a1c3eaddf579/manifests/install.yaml"
+    sha256: "7efe2d6bbc03f63623640f1e4198f16c84009d510fb810ef71e56df1b7614ba9"
+
+  - name: gh
+    version: "2.106.0"
+    url: "https://github.com/cli/cli/releases/download/v2.106.0/gh_2.106.0_linux_amd64.tar.gz"
+    sha256: "a476449fa9625413c54a3734eded62e9e480e49f421ff08e7f3b3879c059a033"
+
+  - name: gitleaks
+    version: "8.30.1"
+    url: "https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz"
+    sha256: "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
+
+  - name: tea
+    version: "0.10.1"
+    url: "https://dl.gitea.com/tea/0.10.1/tea-0.10.1-linux-amd64"
+    sha256: "2d19aa860aa5f97b31f6d880f0b44455874197dc12bc3d48e0ccb2cac8f16469"
+
+blocked: []
