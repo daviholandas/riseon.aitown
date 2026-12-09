@@ -59,7 +59,7 @@ flowchart LR
 ## Core Design Principles
 
 1. **Dual-VPS Hub & Spoke Separation:** AI control planes (`2 vCPU / 8 GB` Hub) never share host kernels, Docker sockets, or Kubernetes admin credentials with build pipelines or application runtimes (`4 vCPU / 16 GB` Spoke).
-2. **Containerized Hub with gVisor (`runsc`) & Allowlisted Egress:** Hermes runs unprivileged with zero `/var/run/docker.sock` and zero external coding-agent CLIs. Ephemeral coding sandboxes (`engineer` / `reviewer`) spawn through `cmd/sandbox-broker` inside gVisor user-space kernels (`aitown-sandbox-net` `internal: true`), accessing only allowlisted package registries via `cmd/sandbox-egress-proxy` with anti-SSRF IP filtering.
+2. **Containerized Hub with gVisor (`runsc`) & Allowlisted Egress:** Hermes runs unprivileged with zero `/var/run/docker.sock` and zero external coding-agent CLIs. Ephemeral coding sandboxes (`engineer` / `reviewer`) spawn through `cmd/sandbox-broker` inside gVisor user-space kernels (`aitown-sandbox-net` `internal: true`), accessing only allowlisted package registries via `cmd/sandbox-egress-proxy` with anti-SSRF IP filtering. Hermes itself holds no LLM, Telegram or Woodpecker credential and has only `internal: true` networks: `cmd/credential-gateway` injects those credentials on fixed routes and a second egress-proxy instance allowlists the rest ([ADR-0010](docs/en/adr/ADR-0010-credential-gateway-hermes-egress.md)).
 3. **On-Premises GitSecOps Forge & Serverless-Style K8s CI:** Forgejo provides private Git + OCI image hosting, while Woodpecker CI spawns native Kubernetes Pods in the `ci` (`PSA restricted`) namespace with `gitleaks`, `trivy` FS/image/CycloneDX SBOM gates, rootless Buildah (`--digestfile`), and zero privileged DinD.
 4. **Zero-Port Spoke & Defense-in-Depth Ingress:**
    - Host `nftables` defaults to `policy drop` on both nodes (plus `DOCKER-USER` fail-closed rules on the Hub).
@@ -78,9 +78,10 @@ flowchart LR
 |---|---|
 | `cmd/aitown/` & `internal/` | Lean English Go CLI (`config`, `sshx`, `provider`, `secrets`, `security`, `provision`, `readiness`, `tunnel`, `repoharden`, `factorycli`, `agents`, `credentials`) + embedded skills (`skills/`) |
 | `cmd/sandbox-broker/` & `cmd/sandbox-egress-proxy/` | Policy-enforced gVisor sandbox broker (`internal/sandboxbroker/`) and domain-allowlisted anti-SSRF egress proxy (`internal/egressproxy/`) |
+| `cmd/credential-gateway/` | Credential-injecting reverse proxy for Hermes (`internal/credgateway/`): the only holder of LLM API keys, the Telegram token and the Woodpecker token |
 | `terraform/` | Modular provisioning (`providers/hostinger/` + `dns/cloudflare/` DNS-only records) without remote state lock-in |
 | `ansible/` | Role-based convergence (`base`, `nftables`, `tailscale`, `docker_gvisor`, `k3s`) with `hub.yml` & `spoke.yml` |
-| `hub/` | Hardened Docker Compose control plane (`headscale`, `caddy`, `komodo`, `hermes`, `sandbox-broker`, `sandbox-egress-proxy`), Headscale ACLs, Caddyfile, Dockerfiles |
+| `hub/` | Hardened Docker Compose control plane (`headscale`, `caddy`, `komodo` + `komodo-mongo`, `hermes` + `hermes-bootstrap`, `credential-gateway`, `hermes-egress-proxy`, `sandbox-broker`, `sandbox-egress-proxy`), Headscale ACLs, Caddyfile, Dockerfiles |
 | `spoke/` | Spoke K3s policies (`namespaces.yaml` PSA, default-deny `network-policies.yaml`, `gateway-policy.yaml`, `rbac-hermes.yaml`) and Argo CD App-of-Apps (`platform/`, `forge/`, `products/_template/`) |
 | `factory/` | Absorbed Software Factory (`config/`, `profiles/`, `plugin/` governance & `forge/` adapters, `sandbox/` Hub Docker+gVisor provider, `scripts/install_profiles.py`, pytest suite) |
 | `templates/pipelines/` | Woodpecker CI templates (`go-cli`, `node-app`, `python-app`, `container-delivery`) and optional GitHub Actions CI template |

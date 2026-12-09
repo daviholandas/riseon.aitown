@@ -31,10 +31,12 @@ artifacts:
     url: "https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz"
     sha256: "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
 
+  # Installed in the worker sandbox image (hub/images/sandbox-base/Dockerfile) behind a wrapper that maps the
+  # sandbox's AITOWN_FORGEJO_URL / AITOWN_FORGE_TOKEN to tea's GITEA_INSTANCE_URL / GITEA_TOKEN env login.
   - name: tea
-    version: "0.10.1"
-    url: "https://dl.gitea.com/tea/0.10.1/tea-0.10.1-linux-amd64"
-    sha256: "2d19aa860aa5f97b31f6d880f0b44455874197dc12bc3d48e0ccb2cac8f16469"
+    version: "0.16.0"
+    url: "https://dl.gitea.com/tea/0.16.0/tea-0.16.0-linux-amd64"
+    sha256: "9c142c8a0b31485eea2387031c1c404f12b7141075eb4ffbd7ced49441590636"
 
   # Spoke host backups (K3s datastore). Hub and Spoke Kubernetes jobs use the digest-pinned restic image instead.
   - name: restic

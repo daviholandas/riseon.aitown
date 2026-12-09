@@ -1,6 +1,6 @@
 name: Hub Images
 
-# Builds the four self-built Hub images (hermes, sandbox-base, sandbox-broker, sandbox-egress-proxy).
+# Builds the five self-built Hub images (hermes, sandbox-base, sandbox-broker, sandbox-egress-proxy, credential-gateway).
 #   * Pull requests: build + Trivy gate + SBOM, nothing is pushed.
 #   * main and v* tags: push to GHCR by digest, Trivy gate on the pushed digest, then keyless cosign
 #     signature + SLSA build provenance + SBOM attestation. An image that fails the gate is never signed
@@ -15,6 +15,8 @@ on:
       - "hub/images/**"
       - "cmd/sandbox-broker/**"
       - "cmd/sandbox-egress-proxy/**"
+      - "cmd/credential-gateway/**"
+      - "internal/credgateway/**"
       - "internal/sandboxbroker/**"
       - "internal/egressproxy/**"
       - "go.mod"
@@ -39,7 +41,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: [hermes, sandbox-base, sandbox-broker, sandbox-egress-proxy]
+        image: [hermes, sandbox-base, sandbox-broker, sandbox-egress-proxy, credential-gateway]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -88,7 +90,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: [hermes, sandbox-base, sandbox-broker, sandbox-egress-proxy]
+        image: [hermes, sandbox-base, sandbox-broker, sandbox-egress-proxy, credential-gateway]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

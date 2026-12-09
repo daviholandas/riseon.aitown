@@ -6,6 +6,9 @@ networks:
   sandbox-net:
     name: aitown-sandbox-net
     internal: true
+  hermes-net:
+    name: aitown-hermes-net
+    internal: true
 volumes:
   broker-sock: {}
   hermes-workspaces: {}
@@ -29,8 +32,32 @@ services:
       - broker-sock:/run/sandbox-broker
     user: "1000:1000"
     network_mode: none
+  credential-gateway:
+    image: ${AITOWN_IMAGE_PREFIX:?set AITOWN_IMAGE_PREFIX}/aitown-credential-gateway@${AITOWN_CREDENTIAL_GATEWAY_DIGEST:?set digest}
+    read_only: true
+    env_file:
+      - path: ./credential-gateway/.env
+        required: false
+    cap_drop: [ALL]
+    networks: [hermes-net, edge-net]
+  hermes-egress-proxy:
+    image: ${AITOWN_IMAGE_PREFIX:?set AITOWN_IMAGE_PREFIX}/aitown-sandbox-egress-proxy@${AITOWN_SANDBOX_EGRESS_PROXY_DIGEST:?set digest}
+    read_only: true
+    cap_drop: [ALL]
+    networks: [hermes-net, edge-net]
   hermes:
     image: ${AITOWN_IMAGE_PREFIX:?set AITOWN_IMAGE_PREFIX}/aitown-hermes@${AITOWN_HERMES_DIGEST:?set digest}
+    env_file:
+      - path: ./hermes/.env
+        required: false
+      - path: ./hermes/credential-gateway.env
+        required: false
+    environment:
+      HERMES_HOME: /var/lib/aitown/hermes-home
+      HTTPS_PROXY: http://aitown-hermes-egress-proxy:3128
+      HTTP_PROXY: http://aitown-hermes-egress-proxy:3128
+      NO_PROXY: aitown-credential-gateway,localhost,127.0.0.1
+    networks: [internal-net, hermes-net]
     volumes:
       - ../factory:/opt/aitown/factory:ro
       - broker-sock:/run/sandbox-broker

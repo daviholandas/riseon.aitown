@@ -1,0 +1,11 @@
+routes:
+  - name: anthropic
+    upstream: https://api.anthropic.com
+    credential_env: ANTHROPIC_API_KEY
+    inject: header
+    header: x-api-key
+  - name: woodpecker
+    upstream_env: AITOWN_WOODPECKER_UPSTREAM
+    credential_env: AITOWN_WOODPECKER_TOKEN
+    inject: bearer
+    tailnet: true

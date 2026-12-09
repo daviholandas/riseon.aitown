@@ -11,7 +11,7 @@
 ARG HERMES_AGENT_VERSION=v1.0.0
 ARG HERMES_AGENT_COMMIT=2e0157dd930767521e3f9ed1a7f61a7b59a0576d
 
-FROM python:3.14.11-slim-bookworm@sha256:b295aff0442bf828c71e01c8e6f4eab2076635fd84acc31099132efda6baffb7 AS builder
+FROM python:3.14.11-slim-trixie@sha256:4f5e968fa5626f4e8cd05b669f930d985d25643c98017d71e4a013f42c5debe0 AS builder
 
 ENV PIP_DISABLE_PIP_VERSION_CHECK=1 \
     PIP_NO_CACHE_DIR=1
@@ -72,11 +72,13 @@ RUN git init /opt/hermes-agent && \
 #    install must ship PM's runtime sealed in the image (otherwise: "packaged PM runtime is missing"). Like upstream's
 #    image: PM stages the uv pinned in its own lock (pm/lock.json, sha256-verified at download) into a read-only
 #    store, builds its independent runtime from its own locked dependency graph, and the install stamp names both.
-#    Only uv is staged (upstream also adds Chromium, ffmpeg, node and ripgrep, which the factory does not use).
+#    PM treats ffmpeg, node, npm, pnpm and ripgrep as required runtime tools (a sealed install without them reports
+#    "install out of sync" on every start), so they are staged from the same lock, as upstream's image does. Only the
+#    optional Chromium is left out (the factory runs no browser in Hermes).
 #    PM is staged before the stamp exists (as upstream does): a Docker stamp makes PM demand the sealed runtime.
 ENV HERMES_RUNTIME_DIR=/opt/hermes-runtime/tools
 RUN cd /opt/hermes-agent && \
-    HERMES_HOME=/tmp/pm-build-home /opt/venv/bin/python -c 'from pm import ensure; ensure("uv", explicit=True)' && \
+    HERMES_HOME=/tmp/pm-build-home /opt/venv/bin/python -c 'from pm import ensure; [ensure(name, explicit=True) for name in ("uv", "node", "npm", "pnpm", "ffmpeg", "ripgrep")]' && \
     HERMES_HOME=/tmp/pm-build-home /opt/venv/bin/python -c 'from pathlib import Path; from pm import stage_manager_runtime; stage_manager_runtime(python=Path("/usr/local/bin/python3.14"), destination=Path("/opt/hermes-runtime/pm-runtime"), project=Path("/opt/hermes-agent/pm"))' && \
     /opt/venv/bin/python /opt/hermes-agent/scripts/write_install_stamp.py \
       --output /opt/hermes-agent/install-stamp.json \
@@ -101,7 +103,7 @@ RUN rm -rf /tmp/pm-build-home /tmp/hermes-commit-date && \
     find /opt/hermes-runtime -name '*.lock' -type f -delete && \
     chmod -R a+rX,go-w /opt/hermes-runtime
 
-FROM python:3.14.11-slim-bookworm@sha256:b295aff0442bf828c71e01c8e6f4eab2076635fd84acc31099132efda6baffb7
+FROM python:3.14.11-slim-trixie@sha256:4f5e968fa5626f4e8cd05b669f930d985d25643c98017d71e4a013f42c5debe0
 
 ARG HERMES_AGENT_VERSION
 ARG HERMES_AGENT_COMMIT

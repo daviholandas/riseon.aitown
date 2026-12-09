@@ -286,6 +286,7 @@ func validateEnv(env map[string]string) ([]string, error) {
 		"CLOUDFLARE_DNS_API_TOKEN": true,
 		"KOMODO_PASSKEY":           true,
 		"KOMODO_JWT_SECRET":        true,
+		"KOMODO_DATABASE_PASSWORD": true,
 		"HTTP_PROXY":               true,
 		"HTTPS_PROXY":              true,
 		"NO_PROXY":                 true,

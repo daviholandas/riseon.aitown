@@ -43,8 +43,8 @@ func TestAuditStaticOnRealRepository(t *testing.T) {
 		}
 		t.Fatalf("expected static audit to pass on repo root %s, failed=%d/%d", repoRoot, rep.Failed, rep.ChecksTotal)
 	}
-	if rep.ChecksTotal != 30 {
-		t.Fatalf("expected 30 static checks, got %d", rep.ChecksTotal)
+	if rep.ChecksTotal != 31 {
+		t.Fatalf("expected 31 static checks, got %d", rep.ChecksTotal)
 	}
 }
 

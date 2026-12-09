@@ -63,7 +63,15 @@ func Catalog(repoDir string) []Profile {
 			FilePath:    filepath.Join(secDir, "hub-hermes.sops.yaml"),
 			RemoteDest:  "/opt/aitown/hub/hermes/.env",
 			Kind:        "hub-env",
-			Description: "Hermes Agent LLM API keys, Telegram bot token, and Forgejo token",
+			Description: "Hermes Agent per-role forge tokens and dashboard password (no LLM/Telegram/Woodpecker credential)",
+		},
+		{
+			Name:        CredentialGatewayProfile,
+			Target:      "hub",
+			FilePath:    filepath.Join(secDir, "hub-credential-gateway.sops.yaml"),
+			RemoteDest:  "/opt/aitown/hub/credential-gateway/.env",
+			Kind:        "hub-env",
+			Description: "LLM API keys, Telegram bot token and Woodpecker token held only by the credential gateway",
 		},
 		{
 			Name:        "spoke-cloudflare",
@@ -187,45 +195,59 @@ func formatDotenvValue(v string) string {
 	return v
 }
 
-func formatHubEnv(plaintext string) (string, error) {
+// hubEnvMap returns the key/values of a Kubernetes-style Secret manifest (data is base64-decoded, stringData wins),
+// or nil when plaintext is not such a manifest (already KEY=VALUE).
+func hubEnvMap(plaintext string) (map[string]string, error) {
 	var doc struct {
 		Data       map[string]string `yaml:"data"`
 		StringData map[string]string `yaml:"stringData"`
 	}
-	if err := yaml.Unmarshal([]byte(plaintext), &doc); err == nil && (len(doc.Data) > 0 || len(doc.StringData) > 0) {
-		merged := make(map[string]string, len(doc.Data)+len(doc.StringData))
-		for k, v := range doc.Data {
-			if decoded, decErr := base64.StdEncoding.DecodeString(strings.TrimSpace(v)); decErr == nil {
-				merged[k] = string(decoded)
-			} else {
-				merged[k] = v
-			}
-		}
-		for k, v := range doc.StringData {
+	if err := yaml.Unmarshal([]byte(plaintext), &doc); err != nil || (len(doc.Data) == 0 && len(doc.StringData) == 0) {
+		return nil, nil
+	}
+	merged := make(map[string]string, len(doc.Data)+len(doc.StringData))
+	for k, v := range doc.Data {
+		if decoded, decErr := base64.StdEncoding.DecodeString(strings.TrimSpace(v)); decErr == nil {
+			merged[k] = string(decoded)
+		} else {
 			merged[k] = v
 		}
-		keys := make([]string, 0, len(merged))
-		for k := range merged {
-			if !safeEnvKeyRE.MatchString(k) {
-				return "", fmt.Errorf("invalid env key %q in hub secret", k)
-			}
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		var b strings.Builder
-		for _, k := range keys {
-			v := merged[k]
-			if strings.ContainsAny(v, "\r\n") {
-				return "", fmt.Errorf("env value for %s contains newline", k)
-			}
-			b.WriteString(k)
-			b.WriteByte('=')
-			b.WriteString(formatDotenvValue(v))
-			b.WriteByte('\n')
-		}
-		return b.String(), nil
 	}
-	return plaintext, nil
+	for k, v := range doc.StringData {
+		merged[k] = v
+	}
+	for k, v := range merged {
+		if !safeEnvKeyRE.MatchString(k) {
+			return nil, fmt.Errorf("invalid env key %q in hub secret", k)
+		}
+		if strings.ContainsAny(v, "\r\n") {
+			return nil, fmt.Errorf("env value for %s contains newline", k)
+		}
+	}
+	return merged, nil
+}
+
+func formatHubEnv(plaintext string) (string, error) {
+	merged, err := hubEnvMap(plaintext)
+	if err != nil {
+		return "", err
+	}
+	if merged == nil {
+		return plaintext, nil
+	}
+	keys := make([]string, 0, len(merged))
+	for k := range merged {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var b strings.Builder
+	for _, k := range keys {
+		b.WriteString(k)
+		b.WriteByte('=')
+		b.WriteString(formatDotenvValue(merged[k]))
+		b.WriteByte('\n')
+	}
+	return b.String(), nil
 }
 
 // Decrypt locally decrypts a SOPS-encrypted file via `sops -d` on stdout.
@@ -269,6 +291,8 @@ func EncryptFile(ctx context.Context, runner CommandRunner, prof Profile, source
 }
 
 // ApplyResult records one applied or skipped secret profile.
+type derivedEnv struct{ dest, content string }
+
 type ApplyResult struct {
 	Profile string `json:"profile"`
 	Target  string `json:"target"`
@@ -310,6 +334,16 @@ func Apply(
 		if err != nil {
 			return results, err
 		}
+		// The gateway profile also yields the Hermes placeholder file; derive it before anything is streamed so a
+		// bad profile fails closed without touching either host file.
+		var derived []derivedEnv
+		if prof.Name == CredentialGatewayProfile {
+			hermesEnv, derr := HermesGatewayEnv(plaintext)
+			if derr != nil {
+				return results, derr
+			}
+			derived = append(derived, derivedEnv{dest: HermesGatewayEnvDest, content: hermesEnv})
+		}
 		if prof.Kind == "hub-env" {
 			plaintext, err = formatHubEnv(plaintext)
 			if err != nil {
@@ -323,6 +357,12 @@ func Apply(
 				Status:  "dry-run",
 				Detail:  fmt.Sprintf("decrypted %d bytes for %s (%s)", len(plaintext), prof.RemoteDest, prof.Kind),
 			})
+			for _, d := range derived {
+				results = append(results, ApplyResult{
+					Profile: prof.Name, Target: prof.Target, Status: "dry-run",
+					Detail: fmt.Sprintf("derived %d bytes of placeholders for %s", len(d.content), d.dest),
+				})
+			}
 			continue
 		}
 		if sshClient == nil {
@@ -337,6 +377,16 @@ func Apply(
 			)
 			if _, err := sshClient.RunWithInput(ctx, sshx.TargetHub, strings.NewReader(plaintext), remoteCmd); err != nil {
 				return results, fmt.Errorf("stream %s to hub: %w", prof.Name, err)
+			}
+			for _, d := range derived {
+				derivedCmd := fmt.Sprintf(
+					"sudo install -d -m 0700 %q && sudo sh -c 'umask 077 && cat > %q'",
+					filepath.Dir(d.dest),
+					d.dest,
+				)
+				if _, err := sshClient.RunWithInput(ctx, sshx.TargetHub, strings.NewReader(d.content), derivedCmd); err != nil {
+					return results, fmt.Errorf("stream %s placeholders to hub: %w", prof.Name, err)
+				}
 			}
 		case "spoke":
 			remoteCmd := "sudo k3s kubectl apply -f -"

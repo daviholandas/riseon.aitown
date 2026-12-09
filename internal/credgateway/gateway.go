@@ -1,0 +1,434 @@
+package credgateway
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httputil"
+	"net/netip"
+	"net/url"
+	"os"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/daviholandas/riseon.aitown/internal/egressproxy"
+)
+
+// Redacted replaces any echo of a credential in upstream responses and in logs.
+const Redacted = "[REDACTED]"
+
+// Inbound headers that may carry a caller-side credential, identity or routing hint. They are always dropped:
+// the gateway is the only party that authenticates upstream, with the route's own credential.
+var strippedRequestHeaders = []string{
+	"Authorization", "Proxy-Authorization", "X-Api-Key", "X-Goog-Api-Key", "Api-Key", "Cookie",
+	"Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Real-Ip",
+}
+
+// Query parameters that may carry a credential (Gemini `?key=`, OAuth-style `?access_token=`); always dropped.
+var strippedQueryParams = []string{"key", "api_key", "apikey", "access_token", "token"}
+
+var telegramPathRE = regexp.MustCompile(`^/(file/)?bot[^/]+/(.+)$`)
+
+type routeCtxKey struct{}
+
+// Gateway is the credential-injecting reverse proxy.
+type Gateway struct {
+	routes  map[string]*Route
+	maxBody int64
+	sem     chan struct{}
+	proxy   *httputil.ReverseProxy
+
+	// LookupNetIP and DialContext are overridable for tests.
+	LookupNetIP func(ctx context.Context, network, host string) ([]netip.Addr, error)
+	DialContext func(ctx context.Context, network, addr string) (net.Conn, error)
+	// Audit receives one JSON line per request (never headers, bodies or credentials).
+	Audit   io.Writer
+	auditMu sync.Mutex
+	dialTO  time.Duration
+}
+
+// New builds a Gateway from a resolved Config. tlsConfig may be nil (system roots, TLS >= 1.2).
+func New(cfg *Config, tlsConfig *tls.Config) (*Gateway, error) {
+	if cfg == nil {
+		return nil, errors.New("config cannot be nil")
+	}
+	g := &Gateway{
+		routes:  map[string]*Route{},
+		maxBody: int64(cfg.MaxRequestBodyMB) << 20,
+		sem:     make(chan struct{}, cfg.MaxConcurrent),
+		Audit:   os.Stdout,
+		dialTO:  time.Duration(cfg.DialTimeoutSeconds) * time.Second,
+	}
+	for i := range cfg.Routes {
+		r := &cfg.Routes[i]
+		g.routes[r.Name] = r
+	}
+	if tlsConfig == nil {
+		tlsConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+	}
+	transport := &http.Transport{
+		Proxy:                 nil, // never chained through an ambient proxy
+		DialContext:           g.dialUpstream,
+		TLSClientConfig:       tlsConfig,
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          32,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   g.dialTO,
+		ResponseHeaderTimeout: time.Duration(cfg.ResponseHeaderTimeoutSeconds) * time.Second,
+		DisableCompression:    true, // responses stay plain so credential echoes can be redacted
+	}
+	g.proxy = &httputil.ReverseProxy{
+		Rewrite:        g.rewrite,
+		Transport:      transport,
+		FlushInterval:  -1, // stream SSE / chunked LLM responses immediately
+		ModifyResponse: g.modifyResponse,
+		ErrorHandler:   g.errorHandler,
+	}
+	return g, nil
+}
+
+// EnabledRoutes lists the routes that have a credential (names only).
+func (g *Gateway) EnabledRoutes() []string {
+	var out []string
+	for name, r := range g.routes {
+		if r.Enabled() {
+			out = append(out, name)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	start := time.Now()
+	if r.Method == http.MethodGet && r.URL.Path == "/healthz" {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "routes": g.EnabledRoutes()})
+		return
+	}
+	// Reverse proxy only: no CONNECT tunnels, no absolute-form (forward proxy) requests, no protocol upgrades.
+	if r.Method == http.MethodConnect || r.URL.IsAbs() || r.URL.Host != "" || r.Header.Get("Upgrade") != "" {
+		g.reject(w, r, start, "", http.StatusBadRequest, "unsupported request form")
+		return
+	}
+	name, rest := splitRoute(r.URL.Path)
+	route, ok := g.routes[name]
+	if !ok {
+		g.reject(w, r, start, "", http.StatusNotFound, "unknown route")
+		return
+	}
+	if !route.Enabled() {
+		g.reject(w, r, start, name, http.StatusServiceUnavailable, "credential not configured")
+		return
+	}
+	if !route.methods[r.Method] {
+		g.reject(w, r, start, name, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	upstreamPath, err := route.upstreamPath(rest)
+	if err != nil {
+		g.reject(w, r, start, name, http.StatusNotFound, err.Error())
+		return
+	}
+	select {
+	case g.sem <- struct{}{}:
+		defer func() { <-g.sem }()
+	default:
+		g.reject(w, r, start, name, http.StatusServiceUnavailable, "too many concurrent requests")
+		return
+	}
+	if r.ContentLength > g.maxBody {
+		g.reject(w, r, start, name, http.StatusRequestEntityTooLarge, "request body too large")
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, g.maxBody)
+
+	rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+	ctx := context.WithValue(r.Context(), routeCtxKey{}, &routedRequest{route: route, path: upstreamPath})
+	g.proxy.ServeHTTP(rec, r.WithContext(ctx))
+	g.audit(name, r.Method, route.logPath(rest), rec.status, start, rec.errText)
+}
+
+type routedRequest struct {
+	route *Route
+	path  string
+}
+
+func splitRoute(p string) (name, rest string) {
+	p = strings.TrimPrefix(p, "/")
+	name, rest, _ = strings.Cut(p, "/")
+	return name, "/" + rest
+}
+
+// upstreamPath maps the path after `/<route>` to the upstream path, injecting the Telegram token.
+func (r *Route) upstreamPath(rest string) (string, error) {
+	if strings.Contains(rest, "..") {
+		return "", errors.New("path traversal rejected")
+	}
+	if r.Inject == InjectTelegramPath {
+		m := telegramPathRE.FindStringSubmatch(rest)
+		if m == nil {
+			return "", errors.New("not a Bot API path")
+		}
+		return r.upstreamURL.Path + "/" + m[1] + "bot" + r.secret + "/" + m[2], nil
+	}
+	return r.upstreamURL.Path + rest, nil
+}
+
+// logPath never contains the Telegram placeholder/token segment.
+func (r *Route) logPath(rest string) string {
+	if r.Inject == InjectTelegramPath {
+		if m := telegramPathRE.FindStringSubmatch(rest); m != nil {
+			return "/" + m[1] + "bot***/" + m[2]
+		}
+	}
+	return rest
+}
+
+func (g *Gateway) rewrite(pr *httputil.ProxyRequest) {
+	rr, _ := pr.In.Context().Value(routeCtxKey{}).(*routedRequest)
+	route := rr.route
+	q := pr.In.URL.Query()
+	for _, k := range strippedQueryParams {
+		q.Del(k)
+	}
+	pr.Out.URL = &url.URL{
+		Scheme:   route.upstreamURL.Scheme,
+		Host:     route.upstreamURL.Host,
+		Path:     rr.path,
+		RawQuery: q.Encode(),
+	}
+	pr.Out.Host = route.upstreamURL.Host
+	for _, h := range strippedRequestHeaders {
+		pr.Out.Header.Del(h)
+	}
+	pr.Out.Header.Set("Accept-Encoding", "identity")
+	switch route.Inject {
+	case InjectBearer:
+		pr.Out.Header.Set("Authorization", "Bearer "+route.secret)
+	case InjectHeader:
+		pr.Out.Header.Set(route.Header, route.secret)
+	}
+}
+
+func (g *Gateway) modifyResponse(resp *http.Response) error {
+	rr, _ := resp.Request.Context().Value(routeCtxKey{}).(*routedRequest)
+	if rr == nil {
+		return errors.New("response without route context")
+	}
+	secret := rr.route.secret
+	for k, vals := range resp.Header {
+		for i, v := range vals {
+			if strings.Contains(v, secret) {
+				resp.Header[k][i] = strings.ReplaceAll(v, secret, Redacted)
+			}
+		}
+	}
+	resp.Header.Del("Set-Cookie")
+	resp.Body = newRedactingBody(resp.Body, []byte(secret), []byte(Redacted))
+	// Redaction may change the length; let the server re-frame the body.
+	resp.Header.Del("Content-Length")
+	resp.ContentLength = -1
+	return nil
+}
+
+func (g *Gateway) errorHandler(w http.ResponseWriter, r *http.Request, err error) {
+	status := http.StatusBadGateway
+	msg := "upstream unavailable"
+	var maxErr *http.MaxBytesError
+	if errors.As(err, &maxErr) {
+		status, msg = http.StatusRequestEntityTooLarge, "request body too large"
+	}
+	if rec, ok := w.(*statusRecorder); ok {
+		text := err.Error()
+		if rr, _ := r.Context().Value(routeCtxKey{}).(*routedRequest); rr != nil {
+			text = strings.ReplaceAll(text, rr.route.secret, Redacted)
+		}
+		rec.errText = text
+	}
+	writeJSON(w, status, map[string]string{"error": msg})
+}
+
+// dialUpstream resolves the upstream host itself and refuses private, loopback, link-local and metadata
+// addresses (and the Tailnet range unless the route allows it), so DNS rebinding cannot reach the Hub.
+func (g *Gateway) dialUpstream(ctx context.Context, _, addr string) (net.Conn, error) {
+	host, portStr, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, err
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port <= 0 || port > 65535 {
+		return nil, fmt.Errorf("invalid port %q", portStr)
+	}
+	allowTailnet := false
+	if rr, _ := ctx.Value(routeCtxKey{}).(*routedRequest); rr != nil {
+		allowTailnet = rr.route.Tailnet
+	}
+	lookup := g.LookupNetIP
+	if lookup == nil {
+		lookup = net.DefaultResolver.LookupNetIP
+	}
+	dial := g.DialContext
+	if dial == nil {
+		d := &net.Dialer{Timeout: g.dialTO}
+		dial = d.DialContext
+	}
+	opCtx, cancel := context.WithTimeout(ctx, g.dialTO)
+	defer cancel()
+	addrs, err := lookup(opCtx, "ip", host)
+	if err != nil {
+		return nil, fmt.Errorf("lookup %s: %w", host, err)
+	}
+	if len(addrs) == 0 {
+		return nil, fmt.Errorf("lookup %s: no addresses", host)
+	}
+	for _, a := range addrs {
+		if egressproxy.IsBlockedIP(a.Unmap(), allowTailnet) {
+			return nil, fmt.Errorf("upstream %s resolved to blocked address %s", host, a.Unmap())
+		}
+	}
+	var lastErr error
+	for _, a := range addrs {
+		conn, err := dial(ctx, "tcp", net.JoinHostPort(a.Unmap().String(), strconv.Itoa(port)))
+		if err == nil {
+			return conn, nil
+		}
+		lastErr = err
+	}
+	return nil, lastErr
+}
+
+func (g *Gateway) reject(w http.ResponseWriter, r *http.Request, start time.Time, route string, status int, reason string) {
+	writeJSON(w, status, map[string]string{"error": reason})
+	path := "-"
+	if rt, ok := g.routes[route]; ok {
+		_, rest := splitRoute(r.URL.Path)
+		path = rt.logPath(rest)
+	}
+	g.audit(route, r.Method, path, status, start, reason)
+}
+
+func (g *Gateway) audit(route, method, path string, status int, start time.Time, detail string) {
+	if g.Audit == nil {
+		return
+	}
+	line, _ := json.Marshal(map[string]any{
+		"ts":          time.Now().UTC().Format(time.RFC3339Nano),
+		"component":   "credential-gateway",
+		"route":       route,
+		"method":      method,
+		"path":        path,
+		"status":      status,
+		"duration_ms": time.Since(start).Milliseconds(),
+		"detail":      detail,
+	})
+	g.auditMu.Lock()
+	defer g.auditMu.Unlock()
+	_, _ = g.Audit.Write(append(line, '\n'))
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+type statusRecorder struct {
+	http.ResponseWriter
+	status  int
+	wrote   bool
+	errText string
+}
+
+func (s *statusRecorder) WriteHeader(code int) {
+	if !s.wrote {
+		s.status, s.wrote = code, true
+	}
+	s.ResponseWriter.WriteHeader(code)
+}
+
+func (s *statusRecorder) Write(b []byte) (int, error) {
+	if !s.wrote {
+		s.wrote = true
+	}
+	return s.ResponseWriter.Write(b)
+}
+
+// Flush keeps streaming (SSE) responses flowing through the recorder.
+func (s *statusRecorder) Flush() {
+	if f, ok := s.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+// Unwrap lets http.ResponseController reach the underlying writer.
+func (s *statusRecorder) Unwrap() http.ResponseWriter { return s.ResponseWriter }
+
+// redactingBody replaces every occurrence of secret in a streamed body. It holds back only the shortest tail
+// that could still be the start of the secret, so ordinary streaming chunks are passed through immediately.
+type redactingBody struct {
+	src     io.ReadCloser
+	secret  []byte
+	repl    []byte
+	buf     []byte
+	pending []byte
+	carry   []byte
+	err     error
+}
+
+func newRedactingBody(src io.ReadCloser, secret, repl []byte) io.ReadCloser {
+	return &redactingBody{src: src, secret: secret, repl: repl, buf: make([]byte, 32<<10)}
+}
+
+func (r *redactingBody) Read(p []byte) (int, error) {
+	for len(r.pending) == 0 {
+		if r.err != nil {
+			if len(r.carry) > 0 {
+				r.pending, r.carry = r.carry, nil
+				break
+			}
+			return 0, r.err
+		}
+		n, err := r.src.Read(r.buf)
+		if n > 0 {
+			data := make([]byte, 0, len(r.carry)+n)
+			data = append(append(data, r.carry...), r.buf[:n]...)
+			data = bytes.ReplaceAll(data, r.secret, r.repl)
+			k := heldSuffix(data, r.secret)
+			r.pending = data[:len(data)-k]
+			r.carry = append([]byte(nil), data[len(data)-k:]...)
+		}
+		if err != nil {
+			r.err = err
+		}
+	}
+	n := copy(p, r.pending)
+	r.pending = r.pending[n:]
+	return n, nil
+}
+
+func (r *redactingBody) Close() error { return r.src.Close() }
+
+// heldSuffix is the length of the longest proper prefix of secret that data ends with.
+func heldSuffix(data, secret []byte) int {
+	max := len(secret) - 1
+	if max > len(data) {
+		max = len(data)
+	}
+	for k := max; k > 0; k-- {
+		if bytes.Equal(data[len(data)-k:], secret[:k]) {
+			return k
+		}
+	}
+	return 0
+}

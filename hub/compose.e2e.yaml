@@ -38,7 +38,7 @@ services:
     profiles:
       - e2e
     # Same python image (pinned by digest) as hub/images/hermes/Dockerfile.
-    image: python:3.14.11-slim-bookworm@sha256:b295aff0442bf828c71e01c8e6f4eab2076635fd84acc31099132efda6baffb7
+    image: python:3.14.11-slim-trixie@sha256:4f5e968fa5626f4e8cd05b669f930d985d25643c98017d71e4a013f42c5debe0
     container_name: aitown-e2e-runner
     user: "1000:1000"
     group_add:

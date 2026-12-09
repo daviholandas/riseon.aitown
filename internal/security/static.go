@@ -295,7 +295,11 @@ func AuditStatic(repoDir string) AuditReport {
 		"sandbox-net internal:true, sandbox-egress-proxy, non-wildcard allowlist without GitHub domains, and anti-SSRF IP filter verified",
 		"Hub sandbox internal network, egress proxy, non-wildcard/GitHub-free allowlist, or anti-SSRF IP guard incomplete")
 
-	// 28-30. Lockfile cross-checks
+	// 28. Hermes credential boundary (ADR-0010): no direct egress, no credentials in its environment, hardened gateway
+	addP("sec-hub-hermes-credential-boundary", "Hermes holds no provider credentials and reaches the internet only via the credential gateway and an allowlisted proxy", SeverityCritical,
+		checkHermesCredentialBoundary(r, cmpDoc), "Hermes on internal networks only, no credentials in its environment, hardened credential gateway with https routes, GitHub-free egress allowlist")
+
+	// 29-31. Lockfile cross-checks
 	refs := collectImageRefs(r, cmpDoc)
 	addP("sec-images-lock-crossref", "Every pinned third-party image digest matches images.lock.yaml", SeverityCritical,
 		checkImagesCrossRef(lock, refs), fmt.Sprintf("%d referenced image digests match images.lock.yaml", len(refs)))

@@ -40,7 +40,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: vmauth
-          image: docker.io/victoriametrics/vmauth:v1.120.0@sha256:654b508116fc7d3f5c70846055cc42d45b83e31e5644e1921c1f31078d3b19ab
+          image: docker.io/victoriametrics/vmauth:v1.158.0@sha256:40858d99ad669061db5ef48863f78d13e02edce45c53dcad0e4101ca8a7b3661
           args:
             - -auth.config=/etc/vmauth/auth.yml
             - -httpListenAddr=:8427

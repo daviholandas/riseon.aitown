@@ -1264,10 +1264,29 @@ HOME_DEFAULT_KEYS = (
 )
 
 
+# On the Hub, Hermes holds no Telegram token and has no route to api.telegram.org: the Bot API is reached through the
+# credential gateway, which injects the real token into the path (hub/compose.yaml, ADR-0010). Anywhere else the
+# variable is unset and Hermes talks to api.telegram.org directly.
+TELEGRAM_BOT_API_ENV = "AITOWN_TELEGRAM_BOT_API_URL"
+
+
+def home_policy() -> dict:
+    """Flattened root-home policy: factory/home.yaml plus deployment overlays derived from the environment."""
+    policy = flatten(load_yaml(FACTORY / "home.yaml"))
+    api = os.environ.get(TELEGRAM_BOT_API_ENV, "").strip().rstrip("/")
+    if api:
+        if not re.match(r"^https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?$", api):
+            raise SystemExit(f"ERROR: {TELEGRAM_BOT_API_ENV}={api!r} is not a plain http(s) base URL")
+        # PTB appends the token to these; the gateway swaps the placeholder token for the real one.
+        policy["platforms.telegram.extra.base_url"] = f"{api}/bot"
+        policy["platforms.telegram.extra.base_file_url"] = f"{api}/file/bot"
+    return policy
+
+
 def home_drift_keys(h: Hermes) -> dict:
     _, have = read_config(h.home / "config.yaml")
     drift = {}
-    for dotted, value in flatten(load_yaml(FACTORY / "home.yaml")).items():
+    for dotted, value in home_policy().items():
         node, leaf = _walk(have, dotted, create=False)
         if dotted.startswith(HOME_DEFAULT_KEYS):
             if node is None or leaf not in node:

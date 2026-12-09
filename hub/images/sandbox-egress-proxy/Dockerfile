@@ -1,4 +1,4 @@
-FROM golang:1.27-alpine@sha256:cf2fc05a29c7c40e7e14c6528ed5ca016d2b82daa1104c8004d9679589c7ed4d AS builder
+FROM golang:1.27.5-alpine3.25@sha256:373193bcdbf03ded14f4fce730caddd5fd877bebf719d7829c50a75589e45c8d AS builder
 
 WORKDIR /src
 COPY go.mod go.sum ./
@@ -7,7 +7,7 @@ COPY cmd/sandbox-egress-proxy ./cmd/sandbox-egress-proxy
 COPY internal/egressproxy ./internal/egressproxy
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -buildvcs=false -ldflags="-s -w" -o /out/sandbox-egress-proxy ./cmd/sandbox-egress-proxy
 
-FROM alpine:3.21@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab
+FROM alpine:3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
 # `apk upgrade` pulls security fixes published after the pinned base digest (the CI image scan gates this).
 RUN apk upgrade --no-cache && apk add --no-cache ca-certificates
 COPY --from=builder /out/sandbox-egress-proxy /usr/local/bin/sandbox-egress-proxy

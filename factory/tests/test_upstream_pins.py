@@ -55,19 +55,41 @@ def test_image_carries_hermes_identity_and_fixed_sqlite():
     # Hermes >= 1.0 publishes plugins through its package manager (PM): a Docker stamp must name the sealed PM runtime
     # and its store, staged before the stamp exists (a Docker stamp makes PM demand the sealed runtime).
     assert text.index("stage_manager_runtime") < text.index("write_install_stamp.py")
-    assert 'ensure("uv", explicit=True)' in text and "pmRuntime=" in text and "runtimeDir=" in text
+    assert "pmRuntime=" in text and "runtimeDir=" in text
+    # PM treats these tools as required: a sealed install without them reports "install out of sync" on every start.
+    ensured = re.search(r"from pm import ensure; \[ensure\(name, explicit=True\) for name in \(([^)]*)\)\]", text)
+    assert ensured, "the Hermes image must stage PM's required tools with pm.ensure(..., explicit=True)"
+    assert set(re.findall(r'"([a-z]+)"', ensured.group(1))) >= {"uv", "node", "npm", "pnpm", "ffmpeg", "ripgrep"}
     assert "COPY --from=builder /opt/hermes-runtime /opt/hermes-runtime" in text
     assert '"deployment_kind":"image"' in text and "/etc/hermes/image-provenance.json" in text
     # Debian's libsqlite3 has the WAL-reset bug; the build must fail if the linked SQLite is older than 3.51.3.
     assert "v < (3, 51, 3)" in text and "/etc/ld.so.conf.d/" in text
 
 
+# Extras Hermes >= 1.0 would install from PyPI on first use. Runtime Hermes has no PyPI route (ADR-0010) and lazy
+# installs are disabled, so the ones the factory uses must be in the image lock: the `anthropic` provider, the Telegram
+# platform, the Lead's `ddgs` web search and its remote MCP server.
+REQUIRED_HERMES_EXTRAS = {"anthropic", "telegram", "ddgs", "mcp"}
+
+
 def test_requirements_lock_matches_pinned_hermes_commit():
-    header = f"# hermes-agent {_arg('HERMES_AGENT_VERSION')} @ {_arg('HERMES_AGENT_COMMIT')}"
-    assert header in REQUIREMENTS.read_text(encoding="utf-8").splitlines()[:5], (
+    header = f"# hermes-agent {_arg('HERMES_AGENT_VERSION')} @ {_arg('HERMES_AGENT_COMMIT')}, extras: "
+    lines = REQUIREMENTS.read_text(encoding="utf-8").splitlines()[:5]
+    found = [line for line in lines if line.startswith(header)]
+    assert found, (
         "hub/images/hermes/requirements.txt was not generated for the Hermes release pinned in the Dockerfile: "
         "run `make hermes-lock` and commit the result"
     )
+    assert set(found[0][len(header):].split()) >= REQUIRED_HERMES_EXTRAS
+
+
+def test_runtime_extras_are_locked_into_the_image():
+    lock_script = (ROOT / "hub" / "images" / "hermes" / "lock.sh").read_text(encoding="utf-8")
+    extras = re.search(r"^extras=\(([^)]*)\)$", lock_script, re.MULTILINE)
+    assert extras and set(extras.group(1).split()) >= REQUIRED_HERMES_EXTRAS
+    pinned = {m.group(1).lower() for m in re.finditer(r"^([A-Za-z0-9._-]+)==", REQUIREMENTS.read_text(encoding="utf-8"), re.M)}
+    # The anchor packages PM checks before it would try a lazy install (pm/extras.py ANCHORS).
+    assert {"anthropic", "python-telegram-bot", "ddgs", "mcp"} <= pinned
 
 
 def test_requirements_lock_hashes_every_package():

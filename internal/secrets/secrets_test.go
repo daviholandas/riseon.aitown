@@ -116,12 +116,14 @@ stringData:
 func TestDayTwoProfilesHaveExamples(t *testing.T) {
 	root := filepath.Join("..", "..")
 	want := map[string]struct{ dest, example string }{
-		"hub-monitoring":     {"/opt/aitown/hub/monitoring/.env", "hub-monitoring.example.yaml"},
-		"hub-backup":         {"/opt/aitown/hub/backup/.env", "hub-backup.example.yaml"},
-		"spoke-alertmanager": {"monitoring/alertmanager-config", "spoke-alertmanager.example.yaml"},
-		"spoke-vmauth":       {"monitoring/vmauth-ingest-config", "spoke-vmauth.example.yaml"},
-		"spoke-backup-forge": {"forge/backup-restic", "spoke-backup-forge.example.yaml"},
-		"spoke-backup-ci":    {"ci/backup-restic", "spoke-backup-ci.example.yaml"},
+		"hub-monitoring":         {"/opt/aitown/hub/monitoring/.env", "hub-monitoring.example.yaml"},
+		"hub-backup":             {"/opt/aitown/hub/backup/.env", "hub-backup.example.yaml"},
+		"hub-credential-gateway": {"/opt/aitown/hub/credential-gateway/.env", "hub-credential-gateway.example.yaml"},
+		"hub-hermes-env":         {"/opt/aitown/hub/hermes/.env", "hermes-runtime.example.yaml"},
+		"spoke-alertmanager":     {"monitoring/alertmanager-config", "spoke-alertmanager.example.yaml"},
+		"spoke-vmauth":           {"monitoring/vmauth-ingest-config", "spoke-vmauth.example.yaml"},
+		"spoke-backup-forge":     {"forge/backup-restic", "spoke-backup-forge.example.yaml"},
+		"spoke-backup-ci":        {"ci/backup-restic", "spoke-backup-ci.example.yaml"},
 	}
 	for name, w := range want {
 		prof, err := FindProfile(root, name)
@@ -152,6 +154,107 @@ func TestDayTwoProfilesHaveExamples(t *testing.T) {
 			if _, err := formatHubEnv(string(raw)); err != nil {
 				t.Errorf("%s: example does not format as an env file: %v", name, err)
 			}
+		}
+	}
+}
+
+func TestCredentialGatewayProfileDerivesHermesPlaceholdersOnly(t *testing.T) {
+	repoDir := t.TempDir()
+	secDir := filepath.Join(repoDir, "secrets")
+	if err := os.MkdirAll(secDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(secDir, "hub-credential-gateway.sops.yaml"), []byte("encrypted"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const realAnthropic = "sk-ant-api03-real-value-0123456789"
+	const realTelegram = "123456:real-telegram-token-value"
+	payload := "apiVersion: v1\nkind: Secret\nmetadata:\n  name: hub-credential-gateway\nstringData:\n" +
+		"  ANTHROPIC_API_KEY: " + realAnthropic + "\n  TELEGRAM_BOT_TOKEN: \"" + realTelegram + "\"\n  OPENAI_API_KEY: \"\"\n"
+	sopsStub := func(_ context.Context, _ string, _ []string, _ io.Reader) (string, string, error) {
+		return payload, "", nil
+	}
+
+	streams := map[string]string{}
+	client := sshx.NewClient(config.ExampleConfig())
+	client.RunCmd = func(_ context.Context, _ string, args []string, stdin io.Reader) (string, string, error) {
+		raw, _ := io.ReadAll(stdin)
+		streams[args[len(args)-1]] = string(raw)
+		return "", "", nil
+	}
+	if _, err := Apply(context.Background(), sopsStub, client, "hub", repoDir, false); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	var gatewayEnv, hermesEnv string
+	for cmd, body := range streams {
+		switch {
+		case strings.Contains(cmd, "/opt/aitown/hub/credential-gateway/.env"):
+			gatewayEnv = body
+		case strings.Contains(cmd, HermesGatewayEnvDest):
+			hermesEnv = body
+		}
+	}
+	if !strings.Contains(gatewayEnv, "ANTHROPIC_API_KEY="+realAnthropic) || !strings.Contains(gatewayEnv, realTelegram) {
+		t.Fatalf("gateway env lacks the real credentials: %q", gatewayEnv)
+	}
+	if strings.Contains(hermesEnv, realAnthropic) || strings.Contains(hermesEnv, realTelegram) {
+		t.Fatalf("Hermes placeholder file contains a real credential: %q", hermesEnv)
+	}
+	for _, want := range []string{
+		"ANTHROPIC_API_KEY=" + CredentialPlaceholder,
+		"ANTHROPIC_BASE_URL=" + CredentialGatewayURL + "/anthropic",
+		"TELEGRAM_BOT_TOKEN=0:" + CredentialPlaceholder,
+	} {
+		if !strings.Contains(hermesEnv, want+"\n") {
+			t.Errorf("Hermes env missing %q:\n%s", want, hermesEnv)
+		}
+	}
+	// An empty credential disables its route: Hermes must not believe the provider is configured.
+	if strings.Contains(hermesEnv, "OPENAI_") || strings.Contains(hermesEnv, "KILOCODE_") {
+		t.Errorf("Hermes env advertises an unconfigured provider:\n%s", hermesEnv)
+	}
+}
+
+func TestCredentialGatewayProfileRejectsUnroutedKeys(t *testing.T) {
+	_, err := HermesGatewayEnv("apiVersion: v1\nkind: Secret\nstringData:\n  ANTHROPIC_API_KEY: x\n  AITOWN_FORGEJO_ENGINEER_TOKEN: y\n")
+	if err == nil || !strings.Contains(err.Error(), "AITOWN_FORGEJO_ENGINEER_TOKEN") {
+		t.Fatalf("expected rejection of an unrouted key, got %v", err)
+	}
+}
+
+func TestGatewayBindingsMatchRoutesFile(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "hub", "credential-gateway", "routes.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Routes []struct {
+			Name          string `yaml:"name"`
+			CredentialEnv string `yaml:"credential_env"`
+		} `yaml:"routes"`
+	}
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	routed := map[string]string{}
+	for _, r := range doc.Routes {
+		routed[r.CredentialEnv] = r.Name
+	}
+	for _, name := range GatewayCredentialNames() {
+		route, ok := routed[name]
+		if !ok {
+			t.Errorf("%s has Hermes placeholders but no gateway route", name)
+			continue
+		}
+		for _, p := range gatewayBindings[name] {
+			if strings.HasSuffix(p.key, "_BASE_URL") && !strings.HasPrefix(p.value, CredentialGatewayURL+"/"+route) {
+				t.Errorf("%s=%s does not point at route %q", p.key, p.value, route)
+			}
+		}
+	}
+	for env := range routed {
+		if _, ok := gatewayBindings[env]; !ok {
+			t.Errorf("gateway route for %s has no Hermes binding", env)
 		}
 	}
 }

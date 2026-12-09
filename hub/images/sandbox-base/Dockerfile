@@ -1,5 +1,5 @@
 # Multi-stack gVisor (runsc) worker sandbox image for engineer & reviewer tasks.
-FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 
@@ -9,6 +9,9 @@ ARG GH_VERSION=2.106.1
 ARG GH_SHA256=1bbab1a7006c882dcfb729ea48dd592958b0a681b38da26692018f941955266d
 ARG GITLEAKS_VERSION=8.30.1
 ARG GITLEAKS_SHA256=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+# Forgejo CLI used by the engineer/reviewer skills (`tea pulls create`, `tea pr`).
+ARG TEA_VERSION=0.16.0
+ARG TEA_SHA256=9c142c8a0b31485eea2387031c1c404f12b7141075eb4ffbd7ced49441590636
 
 # `apt-get upgrade` pulls security fixes published after the pinned base digest (the CI image scan gates this).
 RUN DEBIAN_FRONTEND=noninteractive apt-get update && \
@@ -21,7 +24,7 @@ RUN DEBIAN_FRONTEND=noninteractive apt-get update && \
       git \
       gzip \
       jq \
-      libicu72 \
+      libicu76 \
       libssl-dev \
       pkg-config \
       tar \
@@ -50,7 +53,22 @@ RUN tmpdir="$(mktemp -d)"; \
     echo "${GITLEAKS_SHA256}  ${tmpdir}/gitleaks.tar.gz" | sha256sum -c -; \
     mkdir -p "${tmpdir}/gitleaks"; \
     tar -xzf "${tmpdir}/gitleaks.tar.gz" -C "${tmpdir}/gitleaks" gitleaks; \
-    install -m 0755 "${tmpdir}/gitleaks/gitleaks" /usr/local/bin/gitleaks
+    install -m 0755 "${tmpdir}/gitleaks/gitleaks" /usr/local/bin/gitleaks; \
+    curl -fsSL --retry 3 --max-time 300 -o "${tmpdir}/tea" \
+      "https://dl.gitea.com/tea/${TEA_VERSION}/tea-${TEA_VERSION}-linux-amd64"; \
+    echo "${TEA_SHA256}  ${tmpdir}/tea" | sha256sum -c -; \
+    install -D -m 0755 "${tmpdir}/tea" /usr/local/libexec/aitown/tea
+
+# tea logs in from GITEA_INSTANCE_URL + GITEA_TOKEN (no config file, nothing written to $HOME). The sandbox provider
+# forwards the acting role's forge identity as AITOWN_FORGEJO_URL + AITOWN_FORGE_TOKEN, so map them per invocation.
+RUN cat <<'EOF' > /usr/local/bin/tea
+#!/usr/bin/env bash
+set -euo pipefail
+export GITEA_INSTANCE_URL="${GITEA_INSTANCE_URL:-${AITOWN_FORGEJO_URL:-}}"
+export GITEA_TOKEN="${GITEA_TOKEN:-${AITOWN_FORGE_TOKEN:-}}"
+exec /usr/local/libexec/aitown/tea "$@"
+EOF
+RUN chmod 0755 /usr/local/bin/tea
 
 COPY hub/sandbox/mise.toml /etc/aitown/sandbox-mise.toml
 RUN chmod 0644 /etc/aitown/sandbox-mise.toml

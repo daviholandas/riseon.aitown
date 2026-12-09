@@ -25,7 +25,7 @@ Nunca faça commit de `keys.txt` ou de qualquer chave `AGE-SECRET-KEY-*` dentro 
 
 Use o grupo de comandos `aitown secrets` para gerenciar perfis de segredos sem deixar artefatos em texto plano para trás:
 
-1. Prepare o valor secreto temporário fora do repositório (ou encaminhe diretamente de um gerenciador de senhas). Os templates ficam em `secrets/examples/` (incluindo `hub-core.example.yaml` e `hermes-runtime.example.yaml`; perfis do Hub escritos em YAML `stringData` são convertidos automaticamente para formato `.env` `KEY=VALUE` no streaming do `aitown secrets apply`).
+1. Prepare o valor secreto temporário fora do repositório (ou encaminhe diretamente de um gerenciador de senhas). Os templates ficam em `secrets/examples/` (incluindo `hub-core.example.yaml`, `hermes-runtime.example.yaml` para o perfil `hub-hermes-env` e `hub-credential-gateway.example.yaml`; perfis do Hub escritos em YAML `stringData` são convertidos automaticamente para formato `.env` `KEY=VALUE` no streaming do `aitown secrets apply`).
 2. Importe e criptografe no repositório SOPS:
 
 ```bash
@@ -69,20 +69,41 @@ A factory age no forge com três identidades bot para que a separação de funç
 | `AITOWN_FORGEJO_LEAD_TOKEN` | bot do lead | `read:repository`, `read:issue`, `write:issue` (issues/labels/comentários), `read:user` | Leitura | Ler repositórios, gerir issues e labels, ler commit statuses e status de CI. Nunca fazer push nem merge. |
 | `AITOWN_FORGEJO_ENGINEER_TOKEN` | bot do engineer | `read:repository`, `write:repository`, `write:issue` | Escrita, mas **fora** de qualquer whitelist de aprovação/merge e sem ser admin/owner | Fazer push de branches `feat/*` e `fix/*`, abrir PRs, comentar. Não pode fazer merge, aprovar, alterar proteção de branch nem escrever commit statuses. |
 | `AITOWN_FORGEJO_REVIEWER_TOKEN` | bot do reviewer | `read:repository`, `write:issue` (somente comentários) | Leitura (adicione como colaborador com Leitura) | Ler código e PRs e postar comentários de revisão. Não pode fazer push. |
-| `AITOWN_WOODPECKER_TOKEN` | usuário de leitura da CI | Token pessoal do Woodpecker de um usuário somente leitura | Leitura | Usado apenas pelo plugin no Hermes para o status de CI. Nunca repassado a um sandbox. |
+| `AITOWN_WOODPECKER_TOKEN` | usuário de leitura da CI | Token pessoal do Woodpecker de um usuário somente leitura | Leitura | Fica só no gateway de credenciais (perfil `hub-credential-gateway`); o plugin no Hermes lê o status de CI pela rota `woodpecker` do gateway (só `GET`/`HEAD`). Nunca repassado a um sandbox. |
 
 Adaptador GitHub (opcional): `AITOWN_GITHUB_LEAD_TOKEN`, `AITOWN_GITHUB_ENGINEER_TOKEN`, `AITOWN_GITHUB_REVIEWER_TOKEN`, tokens fine-grained ou de App restritos aos repositórios-alvo com `Contents: read` (engineer: `read and write`), `Pull requests: write` (engineer) / `read` (lead, reviewer), `Issues: read and write`, `Checks`/`Commit statuses: read`; nunca `Administration`.
 
 Regras:
 
-1. Coloque os tokens em `secrets/hermes-runtime.sops.yaml` (modelo: `secrets/examples/hermes-runtime.example.yaml`) e aplique com `aitown secrets apply --target hub`. O `AITOWN_FORGEJO_TOKEN` compartilhado legado é um fallback obsoleto, só do plugin (emite aviso e nunca é repassado aos sandboxes); apague-o após a migração.
+1. Coloque os tokens de forge em `secrets/hub-hermes.sops.yaml` (perfil `hub-hermes-env`, modelo: `secrets/examples/hermes-runtime.example.yaml`) e o token do Woodpecker em `secrets/hub-credential-gateway.sops.yaml` (seção 7), e aplique com `aitown secrets apply --target hub`. O `AITOWN_FORGEJO_TOKEN` compartilhado legado é um fallback obsoleto, só do plugin (emite aviso e nunca é repassado aos sandboxes); apague-o após a migração.
 2. Faça o harden de cada repositório-alvo na workstation com um token admin, listando os humanos que podem aprovar e fazer merge e as contas bot que nunca devem fazê-lo:
    `aitown repo harden <owner>/<repo> --url https://forge.example.com --approvals-whitelist-users maintainer-a --merge-whitelist-users maintainer-a --agent-bots lead-bot,engineer-bot,reviewer-bot --checks verify [--require-signed-commits]`
 3. O provider de sandbox repassa o token do engineer ou do reviewer como `AITOWN_FORGE_TOKEN` (e `GITHUB_TOKEN` no GitHub) somente dentro do sandbox daquele papel; os sandboxes alcançam o Forgejo por `allowed_tailnet_hosts` em `hub/sandbox/egress-allowlist.yaml`.
 4. **Rotação:** rotacione cada token de forma independente (no mínimo a cada 90 dias e imediatamente após suspeita de incidente de prompt injection): crie o novo token na conta bot, atualize o arquivo SOPS, `aitown secrets apply --target hub`, reinicie o Hermes (`docker compose up -d hermes`), valide com `aitown doctor` e então revogue o token antigo no Forgejo. Sandboxes efêmeros adotam o novo valor no próximo exec.
 5. **Verificação:** o token do engineer deve receber `403` em `POST /repos/<owner>/<repo>/pulls/<n>/merge` e em `/branch_protections`; o token do reviewer deve receber `403` em `git push`; o token do Lead deve receber `403` em qualquer escrita de conteúdo.
 
-Limitação conhecida e próximo passo: um único container do Hermes ainda carrega os três tokens de papel no ambiente (o plugin precisa do token do papel atuante em processo). Um cofre de segredos por perfil (arquivos `.env` por perfil ou um credential broker) removeria isso; até lá, o sandbox e as guardas mantêm os tokens longe da execução controlada pelo modelo.
+Limitação conhecida e próximo passo: um único container do Hermes ainda carrega os três tokens de papel no ambiente (o plugin precisa do token do papel atuante em processo). Tokens de capacidade curtos, por sandbox, emitidos pelo broker removeriam isso (fase 2 do [ADR-0010](../adr/ADR-0010-credential-gateway-hermes-egress.md)); até lá, o sandbox, as guardas e a allowlist de egress do Hermes mantêm os tokens longe da execução controlada pelo modelo e de hosts arbitrários.
+
+## 7. Gateway de Credenciais do Hub (credenciais de LLM, Telegram e Woodpecker)
+
+As chaves de API de LLM, o token do bot do Telegram e o token do Woodpecker nunca entram no container do Hermes ([ADR-0010](../adr/ADR-0010-credential-gateway-hermes-egress.md)). Elas pertencem ao perfil `hub-credential-gateway` (`…` abaixo é o endereço do gateway, `http://aitown-credential-gateway:8080`):
+
+| Variável | Rota do gateway | O Hermes recebe |
+|---|---|---|
+| `ANTHROPIC_API_KEY` | `anthropic` → `https://api.anthropic.com` (`x-api-key`) | `ANTHROPIC_API_KEY=aitown-credential-gateway`, `ANTHROPIC_BASE_URL=…/anthropic` |
+| `OPENAI_API_KEY` | `openai` → `https://api.openai.com` (bearer) | placeholder + `OPENAI_BASE_URL=…/openai/v1` |
+| `KILOCODE_API_KEY` | `kilocode` → `https://api.kilo.ai/api/gateway` (bearer) | placeholder + `KILOCODE_BASE_URL=…/kilocode` |
+| `GOOGLE_API_KEY` | `google` → `https://generativelanguage.googleapis.com` (`x-goog-api-key`) | placeholders `GOOGLE_API_KEY`/`GEMINI_API_KEY` + `GEMINI_BASE_URL=…/google` |
+| `TELEGRAM_BOT_TOKEN` | `telegram` → `https://api.telegram.org` (token no caminho `/bot<token>/`) | `TELEGRAM_BOT_TOKEN=0:aitown-credential-gateway`; o instalador define `platforms.telegram.extra.base_url` |
+| `AITOWN_WOODPECKER_TOKEN` | `woodpecker` → `AITOWN_WOODPECKER_URL` na Tailnet (bearer, `GET`/`HEAD`) | `AITOWN_WOODPECKER_URL=…/woodpecker` (sem token) |
+
+1. Preencha `secrets/examples/hub-credential-gateway.example.yaml` fora do repositório com as chaves que você usa (todas opcionais) e importe: `./bin/aitown secrets import-file hub-credential-gateway --source /caminho/para/texto-claro.yaml`.
+2. `aitown secrets apply --target hub` envia os valores reais para `/opt/aitown/hub/credential-gateway/.env` e deriva `/opt/aitown/hub/hermes/credential-gateway.env` (placeholders e URLs base das chaves presentes). Uma chave sem rota no gateway é recusada antes de qualquer escrita. `--dry-run` lista os dois destinos.
+3. Reinicie os dois containers: `docker compose -f hub/compose.yaml up -d credential-gateway hermes`. O gateway registra as rotas que habilitou (só os nomes).
+4. **Verifique:** `docker exec aitown-hermes env | grep -E '_API_KEY|_TOKEN'` mostra só placeholders; `docker logs aitown-credential-gateway` mostra uma linha JSON por requisição, com `status` e sem credencial.
+5. **Rotação:** troque o valor no arquivo SOPS, aplique de novo e reinicie só o `credential-gateway`; o Hermes não é afetado. Depois revogue a chave antiga no provedor.
+
+Assinaturas OAuth (`openai-codex`, `nous`) são logadas a partir do Hermes (`hermes model` ou `hermes auth add <provedor>`) e renovadas pelo próprio Hermes, então não são credenciais do gateway; os tokens delas ficam no volume `hermes-home` e só alcançam os próprios hosts (`hub/hermes/egress-allowlist.yaml`).
 
 ## Documentação Relacionada
 

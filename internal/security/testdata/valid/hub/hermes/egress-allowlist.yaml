@@ -1,0 +1,4 @@
+allowed_tailnet_hosts: []
+allowed_domains:
+  - chatgpt.com
+  - auth.openai.com

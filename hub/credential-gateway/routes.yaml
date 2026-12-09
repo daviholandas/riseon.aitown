@@ -1,0 +1,53 @@
+# Credential gateway route table (cmd/credential-gateway, ADR-0010). Mounted read-only into aitown-credential-gateway.
+#
+# Hermes holds only placeholders. Each route is served at http://aitown-credential-gateway:8080/<name>/..., forwards
+# to its FIXED https upstream (the caller never picks the host), drops every caller-side credential header/query
+# parameter and injects the real secret read from the gateway's own environment
+# (/opt/aitown/hub/credential-gateway/.env, SOPS profile `hub-credential-gateway`). A route whose credential is unset
+# answers 503 and forwards nothing. Upstream addresses are resolved by the gateway and private, loopback, link-local
+# and metadata ranges are refused (Tailnet only where `tailnet: true`). Responses are streamed unbuffered and any
+# echo of the credential is replaced with [REDACTED].
+#
+# Keep the Hermes side in sync: internal/secrets/gateway.go maps each credential to the placeholder and *_BASE_URL
+# Hermes receives (hub/hermes/credential-gateway.env, written by `aitown secrets apply --target hub`).
+max_request_body_mb: 64           # Telegram uploads (Bot API limit 50 MB) and long LLM contexts
+max_concurrent: 64
+dial_timeout_seconds: 10
+response_header_timeout_seconds: 600  # non-streaming reasoning responses can take minutes
+routes:
+  # Anthropic Messages API (fallback tier of the Lead and the engineer). Hermes: ANTHROPIC_BASE_URL.
+  - name: anthropic
+    upstream: https://api.anthropic.com
+    credential_env: ANTHROPIC_API_KEY
+    inject: header
+    header: x-api-key
+  # OpenAI API (API-key provider `openai-api`; Codex OAuth does not use it). Hermes: OPENAI_BASE_URL.
+  - name: openai
+    upstream: https://api.openai.com
+    credential_env: OPENAI_API_KEY
+    inject: bearer
+  # Kilo Code gateway (reviewer and auxiliary fallback chains). Hermes: KILOCODE_BASE_URL.
+  - name: kilocode
+    upstream: https://api.kilo.ai/api/gateway
+    credential_env: KILOCODE_API_KEY
+    inject: bearer
+  # Google Gemini API. Hermes: GEMINI_BASE_URL (host root; Hermes appends the API version).
+  - name: google
+    upstream: https://generativelanguage.googleapis.com
+    credential_env: GOOGLE_API_KEY
+    inject: header
+    header: x-goog-api-key
+  # Telegram Bot API: the token travels in the URL path (/bot<token>/<method>, /file/bot<token>/<path>).
+  # Hermes: platforms.telegram.extra.base_url / base_file_url (factory installer, AITOWN_TELEGRAM_BOT_API_URL).
+  - name: telegram
+    upstream: https://api.telegram.org
+    credential_env: TELEGRAM_BOT_TOKEN
+    inject: telegram_path
+    methods: [GET, POST]
+  # Woodpecker CI status for the factory plugin: read-only, on the Tailnet. Hermes: AITOWN_WOODPECKER_URL.
+  - name: woodpecker
+    upstream_env: AITOWN_WOODPECKER_UPSTREAM
+    credential_env: AITOWN_WOODPECKER_TOKEN
+    inject: bearer
+    methods: [GET, HEAD]
+    tailnet: true

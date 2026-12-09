@@ -1,4 +1,4 @@
-# Local-development override: build the four self-built Hub images from source instead of pulling
+# Local-development override: build the five self-built Hub images from source instead of pulling
 # the signed, digest-pinned images from the registry. NEVER use this on the production Hub host.
 #
 #   docker compose --env-file hub/.env.example -f hub/compose.yaml -f hub/compose.build.yaml build
@@ -30,3 +30,15 @@ services:
       context: ..
       dockerfile: hub/images/hermes/Dockerfile
     image: aitown/hermes:dev
+
+  hermes-bootstrap:
+    image: aitown/hermes:dev
+
+  hermes-egress-proxy:
+    image: aitown/sandbox-egress-proxy:dev
+
+  credential-gateway:
+    build:
+      context: ..
+      dockerfile: hub/images/credential-gateway/Dockerfile
+    image: aitown/credential-gateway:dev

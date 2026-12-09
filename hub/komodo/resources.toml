@@ -1,7 +1,8 @@
 # Declarative Komodo stack definitions for the AI Town Hub.
+# Komodo v2 outbound mode: the Hub Periphery connects to Core as "hub-local" (KOMODO_FIRST_SERVER_NAME /
+# PERIPHERY_CONNECT_AS in hub/compose.yaml), so the server has no address to dial.
 [[server]]
 name = "hub-local"
-config.address = "https://aitown-komodo-periphery:8120"
 config.enabled = true
 
 [[stack]]

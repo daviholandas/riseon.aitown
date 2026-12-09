@@ -1,4 +1,4 @@
-.PHONY: e2e-hub e2e-spoke preflight validate cli-build cli-test cli-install broker-build egress-proxy-build factory-test factory-eval factory-eval-live test security-static lockdown-ssh bootstrap-vps-tools setup-hub-plan setup-hub setup-spoke-plan setup-spoke secrets-apply smoke provision host-key-trust hub-toolchains-sync hub-images-build hub-images-verify hub-images-pull security-scan factory-lock-check hermes-lock plugins-pin hub-env-sync backup-restore-drill
+.PHONY: e2e-hub e2e-spoke preflight validate cli-build cli-test cli-install broker-build egress-proxy-build credential-gateway-build factory-test factory-eval factory-eval-live test security-static lockdown-ssh bootstrap-vps-tools setup-hub-plan setup-hub setup-spoke-plan setup-spoke secrets-apply smoke provision host-key-trust hub-toolchains-sync hub-images-build hub-images-verify hub-images-pull security-scan factory-lock-check hermes-lock plugins-pin hub-env-sync backup-restore-drill
 
 SHELL := /bin/bash
 
@@ -13,6 +13,9 @@ broker-build:
 
 egress-proxy-build:
 	@mise x go -- go build -o bin/sandbox-egress-proxy ./cmd/sandbox-egress-proxy
+
+credential-gateway-build:
+	@mise x go -- go build -o bin/credential-gateway ./cmd/credential-gateway
 
 cli-test:
 	@mise x go -- bash -c "go vet ./... && go test -race ./..."
@@ -86,10 +89,10 @@ hub-toolchains-sync:
 # ---------------------------------------------------------------------------
 AITOWN_ENV_FILE ?= hub/.env
 AITOWN_REPOSITORY ?=
-AITOWN_HUB_IMAGES := hermes sandbox-broker sandbox-egress-proxy sandbox-base
+AITOWN_HUB_IMAGES := hermes sandbox-broker sandbox-egress-proxy sandbox-base credential-gateway
 COSIGN_OIDC_ISSUER := https://token.actions.githubusercontent.com
 
-# Local development only: build the four Hub images from source (never on the production host).
+# Local development only: build the five self-built Hub images from source (never on the production host).
 hub-images-build:
 	@docker compose --env-file hub/.env.example -f hub/compose.yaml -f hub/compose.build.yaml --profile init build
 

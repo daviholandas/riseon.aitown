@@ -9,6 +9,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	"gopkg.in/yaml.v3"
 )
 
 var (
@@ -652,4 +654,115 @@ func hasRootBind(v any) bool {
 		}
 	}
 	return false
+}
+
+// hermesSecretEnvRE matches environment names that carry a credential. Hermes must receive none of them through
+// compose `environment:` (ADR-0010): provider/platform credentials live only in the credential gateway, and the
+// per-role forge tokens reach Hermes through hermes/.env.
+var hermesSecretEnvRE = regexp.MustCompile(`(?i)(_API_KEY$|_TOKEN$|PASSWORD|SECRET|PASSKEY)`)
+
+// checkHermesCredentialBoundary verifies the credential boundary around the long-running Hermes container:
+// it has no route out except the internal hermes-net (credential gateway + allowlisted egress proxy), carries no
+// credential in its compose environment, never loads the gateway's env file, and the gateway itself is hardened
+// and forwards only to fixed https upstreams.
+func checkHermesCredentialBoundary(r repo, cmpDoc m) []string {
+	var problems []string
+	services := asMap(cmpDoc["services"])
+	networks := asMap(cmpDoc["networks"])
+	hermes := asMap(services["hermes"])
+	gw := asMap(services["credential-gateway"])
+	proxy := asMap(services["hermes-egress-proxy"])
+	if hermes == nil || gw == nil || proxy == nil {
+		return []string{"hub/compose.yaml must define hermes, credential-gateway and hermes-egress-proxy"}
+	}
+	if get(networks, "hermes-net", "internal") != true {
+		problems = append(problems, "networks.hermes-net must be internal: true")
+	}
+	hermesNets := asList(hermes["networks"])
+	if mm := asMap(hermes["networks"]); mm != nil {
+		hermesNets = nil
+		for k := range mm {
+			hermesNets = append(hermesNets, k)
+		}
+	}
+	onHermesNet := false
+	for _, n := range hermesNets {
+		name := str(n)
+		if name == "hermes-net" {
+			onHermesNet = true
+		}
+		if get(networks, name, "internal") != true {
+			problems = append(problems, "hermes is attached to non-internal network "+name+" (direct egress)")
+		}
+	}
+	if !onHermesNet {
+		problems = append(problems, "hermes must be attached to hermes-net")
+	}
+	if str(hermes["network_mode"]) != "" {
+		problems = append(problems, "hermes must not set network_mode")
+	}
+	env := envMap(hermes["environment"])
+	for k := range env {
+		if hermesSecretEnvRE.MatchString(k) {
+			problems = append(problems, "hermes environment carries credential "+k+" (move it to the credential gateway or hermes/.env)")
+		}
+	}
+	for _, k := range []string{"HTTPS_PROXY", "HTTP_PROXY"} {
+		if !strings.Contains(env[k], "aitown-hermes-egress-proxy") {
+			problems = append(problems, "hermes "+k+" must point at aitown-hermes-egress-proxy")
+		}
+	}
+	for _, f := range asList(hermes["env_file"]) {
+		path := str(f)
+		if mm := asMap(f); mm != nil {
+			path = str(mm["path"])
+		}
+		if strings.Contains(path, "credential-gateway/") {
+			problems = append(problems, "hermes must not load the credential gateway env file "+path)
+		}
+	}
+	if gw["read_only"] != true || !containsAny(asListStrings(gw["cap_drop"]), "ALL") {
+		problems = append(problems, "credential-gateway must be read_only with cap_drop: [ALL]")
+	}
+	if len(asList(gw["ports"])) > 0 || len(asList(proxy["ports"])) > 0 {
+		problems = append(problems, "credential-gateway and hermes-egress-proxy must not publish ports")
+	}
+	if containsAny(volumeStrings(gw["volumes"]), "docker.sock") {
+		problems = append(problems, "credential-gateway must not mount docker.sock")
+	}
+	routesRaw, err := r.read("hub/credential-gateway/routes.yaml")
+	var routes struct {
+		Routes []struct {
+			Name     string `yaml:"name"`
+			Upstream string `yaml:"upstream"`
+		} `yaml:"routes"`
+	}
+	if err != nil || yaml.Unmarshal([]byte(routesRaw), &routes) != nil || len(routes.Routes) == 0 {
+		problems = append(problems, "hub/credential-gateway/routes.yaml missing or invalid")
+	}
+	for _, rt := range routes.Routes {
+		if rt.Upstream != "" && !strings.HasPrefix(rt.Upstream, "https://") {
+			problems = append(problems, "credential gateway route "+rt.Name+" upstream must be https")
+		}
+	}
+	alRaw, err := r.read("hub/hermes/egress-allowlist.yaml")
+	var al egressAllowlistDoc
+	if err != nil || yaml.Unmarshal([]byte(alRaw), &al) != nil || len(al.AllowedDomains) == 0 {
+		problems = append(problems, "hub/hermes/egress-allowlist.yaml missing or invalid")
+	}
+	for _, d := range al.AllowedDomains {
+		if td := strings.TrimSpace(d); td == "" || strings.HasPrefix(td, "*") {
+			problems = append(problems, "Hermes egress allowlist must not use wildcards ("+td+")")
+		}
+	}
+	problems = append(problems, egressDefaultDenyProblems(al.AllowedDomains)...)
+	return problems
+}
+
+func asListStrings(v any) []string {
+	var out []string
+	for _, it := range asList(v) {
+		out = append(out, str(it))
+	}
+	return out
 }

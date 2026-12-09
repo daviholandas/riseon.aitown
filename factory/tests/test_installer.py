@@ -1484,3 +1484,40 @@ def test_auxiliary_triage_defaults_seed_missing_and_preserve_operator_overrides(
     assert merged_custom["auxiliary"]["triage_specifier"] == edited_lead["auxiliary"]["triage_specifier"]
     assert merged_custom["auxiliary"]["kanban_decomposer"] == edited_lead["auxiliary"]["kanban_decomposer"]
     assert merged_custom["auxiliary"]["goal_judge"] == LEAD_POLICY["enforce"]["auxiliary"]["goal_judge"]
+
+
+# --- Telegram through the Hub credential gateway (ADR-0010) -------------------------------------------------------
+
+def test_home_policy_without_gateway_is_home_yaml(monkeypatch):
+    monkeypatch.delenv(installer.TELEGRAM_BOT_API_ENV, raising=False)
+    policy = installer.home_policy()
+    assert policy == installer.flatten(installer.load_yaml(installer.FACTORY / "home.yaml"))
+    assert "platforms.telegram.extra.base_url" not in policy
+
+
+def test_home_policy_routes_telegram_through_gateway(monkeypatch):
+    monkeypatch.setenv(installer.TELEGRAM_BOT_API_ENV, "http://aitown-credential-gateway:8080/telegram/")
+    policy = installer.home_policy()
+    assert policy["platforms.telegram.extra.base_url"] == "http://aitown-credential-gateway:8080/telegram/bot"
+    assert policy["platforms.telegram.extra.base_file_url"] == "http://aitown-credential-gateway:8080/telegram/file/bot"
+    # The factory's own Telegram settings are kept next to the overlay.
+    assert "platforms.telegram.extra.command_menu.max_commands" in policy
+
+
+@pytest.mark.parametrize("bad", ["ftp://gw/telegram", "http://gw/telegram?x=1", "http://user@gw/telegram", "gw/telegram"])
+def test_home_policy_rejects_odd_telegram_urls(monkeypatch, bad):
+    monkeypatch.setenv(installer.TELEGRAM_BOT_API_ENV, bad)
+    with pytest.raises(SystemExit):
+        installer.home_policy()
+
+
+def test_hub_compose_wires_telegram_gateway_for_bootstrap_and_runtime():
+    compose = yaml.safe_load((REPO.parent / "hub" / "compose.yaml").read_text(encoding="utf-8"))
+    for name in ("hermes-bootstrap", "hermes"):
+        env = compose["services"][name]["environment"]
+        assert env[installer.TELEGRAM_BOT_API_ENV] == "http://aitown-credential-gateway:8080/telegram"
+    assert compose["services"]["hermes"]["environment"]["AITOWN_SKIP_FACTORY_BOOTSTRAP"] == "1"
+    # The bootstrap that reaches GitHub/PyPI must not hold any secret.
+    boot = compose["services"]["hermes-bootstrap"]
+    assert "env_file" not in boot
+    assert not [k for k in boot["environment"] if any(s in k for s in ("TOKEN", "KEY", "PASSWORD", "SECRET"))]

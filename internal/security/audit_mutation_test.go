@@ -99,7 +99,7 @@ type mutation struct {
 
 func mutations() []mutation {
 	composeAll := []string{"sec-hub-hermes-no-docker-sock", "sec-hub-broker-runsc", "sec-hub-headscale-ports", "sec-hub-sandbox-egress",
-		"sec-hub-compose-digests", "sec-images-lock-used"}
+		"sec-hub-compose-digests", "sec-images-lock-used", "sec-hub-hermes-credential-boundary"}
 	ageKey := "AGE-SECRET-KEY-" + "1" + strings.Repeat("A", 30)
 	return []mutation{
 		{name: "malformed artifact checksum", id: "sec-artifacts-lock",
@@ -333,6 +333,28 @@ func mutations() []mutation {
 			edits: []edit{{file: "hub/sandbox/egress-allowlist.yaml", old: "  - registry.npmjs.org", new: "  - registry.npmjs.org\n  - github.com"}}},
 		{name: "githubusercontent added to default sandbox egress", id: "sec-hub-sandbox-egress",
 			edits: []edit{{file: "hub/sandbox/egress-allowlist.yaml", old: "  - registry.npmjs.org", new: "  - registry.npmjs.org\n  - raw.githubusercontent.com"}}},
+		{name: "hermes regains direct egress", id: "sec-hub-hermes-credential-boundary",
+			edits: []edit{{file: "hub/compose.yaml", old: "    networks: [internal-net, hermes-net]", new: "    networks: [internal-net, hermes-net, edge-net]"}}},
+		{name: "hermes-net no longer internal", id: "sec-hub-hermes-credential-boundary",
+			edits: []edit{{file: "hub/compose.yaml", old: "  hermes-net:\n    name: aitown-hermes-net\n    internal: true", new: "  hermes-net:\n    name: aitown-hermes-net"}}},
+		{name: "LLM key back in the hermes environment", id: "sec-hub-hermes-credential-boundary",
+			edits: []edit{{file: "hub/compose.yaml", old: "      HERMES_HOME: /var/lib/aitown/hermes-home", new: "      HERMES_HOME: /var/lib/aitown/hermes-home\n      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}"}}},
+		{name: "telegram token back in the hermes environment", id: "sec-hub-hermes-credential-boundary",
+			edits: []edit{{file: "hub/compose.yaml", old: "      HERMES_HOME: /var/lib/aitown/hermes-home", new: "      HERMES_HOME: /var/lib/aitown/hermes-home\n      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}"}}},
+		{name: "hermes loads the gateway env file", id: "sec-hub-hermes-credential-boundary",
+			edits: []edit{{file: "hub/compose.yaml", old: "      - path: ./hermes/credential-gateway.env", new: "      - path: ./credential-gateway/.env"}}},
+		{name: "hermes bypasses the egress proxy", id: "sec-hub-hermes-credential-boundary",
+			edits: []edit{{file: "hub/compose.yaml", old: "      HTTPS_PROXY: http://aitown-hermes-egress-proxy:3128", new: "      HTTPS_PROXY: \"\""}}},
+		{name: "credential gateway writable", id: "sec-hub-hermes-credential-boundary",
+			edits: []edit{{file: "hub/compose.yaml", old: "    read_only: true\n    env_file:\n      - path: ./credential-gateway/.env", new: "    env_file:\n      - path: ./credential-gateway/.env"}}},
+		{name: "credential gateway plain-http upstream", id: "sec-hub-hermes-credential-boundary",
+			edits: []edit{{file: "hub/credential-gateway/routes.yaml", old: "upstream: https://api.anthropic.com", new: "upstream: http://api.anthropic.com"}}},
+		{name: "github added to hermes egress", id: "sec-hub-hermes-credential-boundary",
+			edits: []edit{{file: "hub/hermes/egress-allowlist.yaml", old: "  - chatgpt.com", new: "  - chatgpt.com\n  - codeload.github.com"}}},
+		{name: "wildcard in hermes egress", id: "sec-hub-hermes-credential-boundary",
+			edits: []edit{{file: "hub/hermes/egress-allowlist.yaml", old: "  - chatgpt.com", new: "  - \"*.openai.com\""}}},
+		{name: "credential gateway removed", id: "sec-hub-hermes-credential-boundary",
+			edits: []edit{{file: "hub/compose.yaml", old: "  credential-gateway:", new: "  unused-gateway:"}}},
 		{name: "broker default runtime runc", id: "sec-broker-policy",
 			edits: []edit{{file: "internal/sandboxbroker/policy.go", old: `Runtime: "runsc"`, new: `Runtime: "runc"`}}},
 		{name: "broker runsc only in comment", id: "sec-broker-policy",

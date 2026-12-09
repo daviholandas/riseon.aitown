@@ -15,6 +15,7 @@ This directory documents the core architectural decisions behind **AI Town** (`r
 | [ADR-0007](ADR-0007-ci-pod-security-and-registry-path.md) | CI Pod Security, Build Pool & In-Cluster Delivery Path | Accepted |
 | [ADR-0008](ADR-0008-gitops-least-privilege-and-image-admission.md) | GitOps Least Privilege, Reconciled Policies, Control-Plane Default-Deny & Signed-Image Admission | Accepted |
 | [ADR-0009](ADR-0009-lead-only-memory.md) | Lead-only Long-Term Memory (Holographic) and Memory-less Workers | Accepted |
+| [ADR-0010](ADR-0010-credential-gateway-hermes-egress.md) | Credential Gateway and Hermes Egress Lockdown | Accepted |
 
 ## Naming & Convention
 

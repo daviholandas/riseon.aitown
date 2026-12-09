@@ -10,10 +10,14 @@ O nó **Hub** (`2 vCPU / 8 GB RAM / 100 GB`) hospeda o plano de controle privado
 |---|---|---|
 | `headscale` | Servidor de coordenação Tailnet + relay DERP integrado | Público `:443/tcp` (TLS-ALPN-01) e `:3478/udp` (DERP) |
 | `caddy` | Proxy reverso privado Tailnet com TLS wildcard (Cloudflare DNS-01) | Somente Tailnet / Loopback (`*.internal.example.com`) |
-| `komodo-core` & `komodo-periphery` | Gerenciamento declarativo e monitoramento das stacks Docker do Hub | Privado (Tailnet / Tunnel `:9120`) |
+| `komodo-core` & `komodo-periphery` | Komodo v2: gerenciamento declarativo e monitoramento das stacks Docker do Hub; o Periphery conecta **para fora** no Core e os dois se autenticam com pares de chaves gerados (volume `komodo-keys`, sem passkey) | `internal-net`; UI via Caddy ou `aitown tunnel` |
+| `komodo-mongo` | MongoDB do Komodo Core (obrigatório desde o Komodo v2); roda com o usuário `mongodb` da imagem (`999`), `cap_drop: ALL`, `512m` | Somente `internal-net` |
 | `sandbox-egress-proxy` | Proxy L7 (`cmd/sandbox-egress-proxy`) com allowlist de registries e filtro anti-SSRF (`64m`) | `sandbox-net` + `edge-net` (`:3128`) |
 | `sandbox-broker` | Daemon Go privilegiado na medida mínima que orquestra até 3 containers gVisor simultâneos e injeta `HTTP_PROXY` | Socket interno autenticado (nunca público) |
-| `hermes` | Agente autônomo + fábrica absorvida (`factory/`) com `cryptography` (Hermes Mobile) e memória local **Holographic** SQLite+FTS5+HRR (~20 MB, 0 containers extras) | Privado (`:9119` via Caddy `https://hermes.internal.<dominio>`) |
+| `hermes` | Agente autônomo + fábrica absorvida (`factory/`) com `cryptography` (Hermes Mobile) e memória local **Holographic** SQLite+FTS5+HRR (~20 MB, 0 containers extras); guarda **placeholders** no lugar das chaves de API ([ADR-0010](adr/ADR-0010-credential-gateway-hermes-egress.md)) | Só `internal-net` + `hermes-net` (ambas `internal: true`): sem rota para internet, host ou Tailnet; dashboard `:9119` via Caddy `https://hermes.internal.<dominio>` |
+| `credential-gateway` | Injeta as chaves de API de LLM, o token do bot do Telegram e o token do Woodpecker em rotas fixas (`cmd/credential-gateway`, `hub/credential-gateway/routes.yaml`); rootfs somente leitura, não-root `65532`, `cap_drop: ALL`, `64m`; único detentor dessas credenciais | `hermes-net` (`:8080`, sem porta publicada) + `edge-net` |
+| `hermes-egress-proxy` | Segunda instância do `sandbox-egress-proxy` para o tráfego do próprio Hermes que não passa pelo gateway (`hub/hermes/egress-allowlist.yaml`) | `hermes-net` + `edge-net` (`:3128`) |
+| `hermes-bootstrap` | Execução única do instalador da factory (perfis, plugins do GitHub, dependências de plugins do PyPI) antes de o Hermes subir; mesma imagem do `hermes`, **sem segredos e sem arquivo env** | Somente `edge-net` |
 
 Todas as imagens do Hub possuem digest imutável verificado em `security/images.lock.yaml` (`sec-hub-compose-digests`).
 
@@ -31,7 +35,7 @@ Todas as imagens do Hub possuem digest imutável verificado em `security/images.
 
 ## Cadeia de Suprimentos das Imagens do Hub (build no CI, deploy por digest)
 
-As quatro imagens próprias (`hermes`, `sandbox-base`, `sandbox-broker`, `sandbox-egress-proxy`) **não são construídas no host do Hub**. O workflow `.github/workflows/hub-images.yml` as constrói com buildx e:
+As cinco imagens próprias (`hermes`, `sandbox-base`, `sandbox-broker`, `sandbox-egress-proxy`, `credential-gateway`) **não são construídas no host do Hub**. O workflow `.github/workflows/hub-images.yml` as constrói com buildx e:
 
 - **Pull requests:** build, gate do Trivy (vulnerabilidades `HIGH`/`CRITICAL` com correção disponível e segredos falham o job; exceções somente pelo `.trivyignore.yaml`, com prazo de validade) e artefato SBOM SPDX. Nada é publicado.
 - **`main` e tags `v*`:** push para `ghcr.io/<owner>/aitown-<nome>`, mesmo gate do Trivy sobre o digest publicado e, em seguida, assinatura keyless com cosign (GitHub OIDC), com proveniência de build SLSA e atestado de SBOM. Uma imagem que falha no gate nunca é assinada.
@@ -39,7 +43,7 @@ As quatro imagens próprias (`hermes`, `sandbox-base`, `sandbox-broker`, `sandbo
 O `hub/compose.yaml` as consome como `${AITOWN_IMAGE_PREFIX}/aitown-<nome>@${AITOWN_<NOME>_DIGEST}` (defina ambos no `.env` do Hub; veja `hub/.env.example`, cujos digests zerados são placeholders que nunca podem ser baixados). Copie os digests do resumo do job `publish` da execução do workflow e verifique antes de subir qualquer coisa:
 
 ```bash
-make hub-images-verify AITOWN_REPOSITORY=<owner>/<repo>   # cosign verify + gh attestation verify dos quatro digests
+make hub-images-verify AITOWN_REPOSITORY=<owner>/<repo>   # cosign verify + gh attestation verify dos cinco digests
 make hub-images-pull   AITOWN_REPOSITORY=<owner>/<repo>   # verifica, baixa e marca a base de sandbox como $SANDBOX_BASE_IMAGE
 docker compose -f hub/compose.yaml up -d
 ```
@@ -54,9 +58,49 @@ A identidade de verificação é `https://github.com/<owner>/<repo>/.github/work
 - O Hermes é instalado de `hub/images/hermes/requirements.txt` com `pip install --require-hashes` (versões exatas, todo artefato com hash verificado), e o próprio `hermes-agent` é obtido no commit imutável para o qual a tag da release aponta (`HERMES_AGENT_VERSION` + `HERMES_AGENT_COMMIT`, hoje `v1.0.0`; conferido com `git rev-parse` após o checkout e gravado nos labels da imagem `io.aitown.hermes-agent.{version,commit}`). O upstream bloqueia builds de wheel/sdist fora do Nix e resolve os assets embarcados a partir do layout do código-fonte; por isso ele é instalado em modo **editável** a partir do checkout verificado em `/opt/hermes-agent` (sem `.git`). Como não há `.git`, o build grava o `install-stamp.json` do Hermes com o `write_install_stamp.py` do upstream (versão, commit, `distribution: docker`, `updateMechanism: external`) e o marcador `/etc/hermes/image-provenance.json`: sem o selo o Hermes ≥ 1.0 informa a versão `unknown` e `hermes profile install` recusa os perfis da factory (por causa do `hermes_requires` deles), e o marcador avisa ao Hermes que o sistema de arquivos é uma imagem imutável que ele nunca deve atualizar no lugar.
 - O lock é o próprio conjunto de dependências validado pelo Hermes: `make hermes-lock` (`hub/images/hermes/lock.sh`) confere que a tag resolve para o commit fixado, exporta o `uv.lock` do upstream naquele commit como restrições, aplica os `[tool.uv] override-dependencies` dele (por exemplo, o piso de segurança do Pillow), soma o `requirements.in` e trava o resultado com hashes para linux/amd64 CPython 3.14. Pacotes fora do lock do upstream precisam ter pelo menos 3 dias no PyPI, a mesma quarentena que o upstream aplica. Nada do checkout do Hermes é executado.
 - **Mantendo o Hermes na última versão:** o Renovate acompanha as tags de release de `NousResearch/hermes-agent` com o datasource `git-tags` (sem precisar de token do GitHub; apenas `vX.Y.Z`, tags canary, rc e de data são ignoradas) e abre um PR revisado que sobe o `HERMES_AGENT_VERSION`. Rode `make hermes-lock` nessa branch: ele fixa o `HERMES_AGENT_COMMIT` no commit para o qual a tag aponta (o `git-tags` informa o objeto da tag anotada, então o Renovate nunca escreve o commit) e regenera o `requirements.txt`; `factory/tests/test_upstream_pins.py` mantém o PR vermelho até os dois registrarem a mesma release. Leia as notas de release em busca de quebras antes do merge e siga o [runbook de upgrades](runbooks/upgrades.md#5-hermes-agent-e-plugins-hermes).
-- **Gerenciador de pacotes do Hermes (PM):** o Hermes ≥ 1.0 publica todo plugin pelo próprio PM, e uma instalação Docker precisa trazer o runtime do PM selado na imagem. O build prepara, como a imagem do upstream, o uv fixado no lock do próprio PM (verificado por sha256) na store somente leitura `/opt/hermes-runtime/tools` (`HERMES_RUNTIME_DIR`) e o runtime do PM em `/opt/hermes-runtime/pm-runtime`, e registra os dois no selo de instalação. Só o uv é preparado: o upstream também empacota Chromium, ffmpeg, node, npm, pnpm e ripgrep, que a factory não usa no container que guarda os segredos dela; por isso o Hermes mostra um aviso passivo `install out of sync (...)` sobre eles na inicialização.
+- **Gerenciador de pacotes do Hermes (PM):** o Hermes ≥ 1.0 publica todo plugin pelo próprio PM, e uma instalação Docker precisa trazer o runtime do PM selado na imagem. O build prepara, como a imagem do upstream, as ferramentas fixadas no lock do próprio PM (verificadas por sha256 no download) na store somente leitura `/opt/hermes-runtime/tools` (`HERMES_RUNTIME_DIR`) e o runtime do PM em `/opt/hermes-runtime/pm-runtime`, e registra os dois no selo de instalação. O PM trata uv, node, npm, pnpm, ffmpeg e ripgrep como obrigatórios (uma instalação selada sem eles reporta `install out of sync` a cada inicialização), então todos são preparados; só o Chromium, opcional, fica de fora (o Hermes não roda navegador). O custo é o tamanho da imagem: cerca de 2,7 GB.
+- **Extras opcionais embutidos:** o Hermes ≥ 1.0 distribui provedores, plataformas e backends de ferramentas como extras que o PM instala do PyPI no primeiro uso. O Hermes de runtime não tem rota para o PyPI e roda com `HERMES_DISABLE_LAZY_INSTALLS=1`, então o `lock.sh` trava no `requirements.txt` os extras que a factory usa: `anthropic` (provedor), `telegram` (plataforma do gateway), `ddgs` (busca web do Lead) e `mcp` (servidor MCP remoto do Lead). Adicione um extra ali antes de habilitar um provedor, plataforma ou ferramenta que precise dele.
 - **SQLite:** o `libsqlite3` do Debian (3.40.1 no bookworm, 3.46.1 no trixie) tem o [bug de corrupção no reset do WAL](https://sqlite.org/wal.html#walresetbug), corrigido no 3.51.3; com uma biblioteca afetada o Hermes Agent ≥ 1.0 recua para `journal_mode=DELETE`, em que leitores do Kanban e das sessões bloqueiam a cada escrita. A imagem compila o SQLite a partir do tarball autoconf com checksum fixado (`sqlite` em `security/artifacts.lock.yaml`) sobre o mesmo digest base, coloca-o primeiro no caminho do loader para todo processo (o `sqlite3` do Python, o Hermes, os plugins, a memória Holographic) e falha o build se a biblioteca linkada não for ≥ 3.51.3 ou não passar num autoteste de FTS5 trigram, como a própria imagem do upstream faz.
+- **Debian trixie:** as imagens do Hermes e do sandbox-base usam as bases slim do Debian 13 (`trixie`); as imagens Go usam Alpine `3.25`.
 - **Versão do Python:** a imagem do Hermes roda Python `3.14` (o Hermes suporta `>=3.11,<3.15` e condiciona suas dependências principais ao 3.14), o `.mise.toml` fixa o mesmo `3.14.x` e a matriz de CI da factory testa `3.14` (runtime da imagem) e `3.15` (mais recente suportada) a partir do `factory/uv.lock` versionado.
+
+## Fronteira de Credenciais do Hermes ([ADR-0010](adr/ADR-0010-credential-gateway-hermes-egress.md))
+
+```
+                 aitown-hermes-net (internal: true)
+ hermes ──────────┬──────────────────────────────┐
+ (placeholders)   │ http://aitown-credential-    │ HTTPS_PROXY=http://aitown-hermes-egress-proxy:3128
+                  │ gateway:8080/<rota>          │
+                  ▼                              ▼
+          credential-gateway             hermes-egress-proxy
+          (injeta a chave)               (hub/hermes/egress-allowlist.yaml)
+                  │ edge-net                     │ edge-net
+                  ▼                              ▼
+    api.anthropic.com, api.openai.com,     provedores OAuth, host MCP,
+    api.kilo.ai, generativelanguage...,    models.dev, buscadores, Forgejo
+    api.telegram.org, Woodpecker (Tailnet)
+```
+
+- **Placeholders, não chaves.** O `aitown secrets apply` deriva o `hermes/credential-gateway.env` do perfil `hub-credential-gateway`. Para cada chave configurada, o Hermes recebe `aitown-credential-gateway` (Telegram: `0:aitown-credential-gateway`) e a URL base da rota dela no gateway: `ANTHROPIC_BASE_URL=…/anthropic`, `OPENAI_BASE_URL=…/openai/v1`, `KILOCODE_BASE_URL=…/kilocode` e `GEMINI_BASE_URL=…/google`. O instalador da factory aponta a plataforma do Telegram para `…/telegram/bot`, e o plugin do Woodpecker usa `…/woodpecker`. O gateway descarta qualquer credencial que o chamador envie e injeta a real.
+- **O que o gateway recusa:**
+  - rotas desconhecidas (`404`);
+  - rotas sem credencial configurada (`503`);
+  - métodos fora da lista da rota (`405`);
+  - requisições `CONNECT`, em forma absoluta ou com `Upgrade` (`400`);
+  - corpos acima de `max_request_body_mb` (`413`);
+  - qualquer upstream que resolva para endereço loopback, privado, link-local/metadados ou CGNAT. Só a rota `woodpecker` pode alcançar a Tailnet.
+
+  Cada requisição vira uma linha JSON de log sem a credencial.
+- **O que ainda passa pelo proxy de egress:**
+  - os provedores por assinatura via OAuth (`openai-codex`, `nous`), cujos tokens o próprio Hermes renova e guarda no `hermes-home`;
+  - o catálogo de metadados `models.dev`;
+  - o servidor MCP do Lead;
+  - os buscadores web dele que só recebem consultas (o `ddgs` fica com os buscadores que responderem);
+  - o Forgejo.
+
+  Todo host aparece com justificativa; GitHub e curingas reprovam a auditoria. O proxy registra cada recusa como linha JSON (`docker logs aitown-hermes-egress-proxy`), e é ali que um host faltando aparece.
+- **Instalações acontecem antes do runtime, não durante.** O `hermes-bootstrap` roda `install_profiles.py apply` na `edge-net`, sem segredo, e termina; o Hermes só sobe depois que ele dá certo (`service_completed_successfully`). O `docker compose up -d` o executa de novo, então uma mudança em `factory/` é aplicada reimplantando a stack.
+- **Auditado:** `sec-hub-hermes-credential-boundary` (veja o [Modelo de Segurança](security-model.md)).
 
 ## Isolamento de Sandboxes com `sandbox-broker` + gVisor (`runsc`)
 

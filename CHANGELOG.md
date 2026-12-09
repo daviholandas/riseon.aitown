@@ -39,6 +39,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     - Branch-tracked plugins use `git-refs` and get commit digests directly.
     - `factory/tests/test_upstream_pins.py` fails until pins, lock and annotations agree. A local Renovate 41.60.4 dry run proposed exactly v0.23.6→v1.0.0, holographic v0.41.0→v0.44.1 and a TokenEconomizer digest for deliberately stale pins.
 
+### Security (Credential Gateway and Hermes Egress Lockdown, ADR-0010)
+- **Credential gateway:** the new `credential-gateway` service (`cmd/credential-gateway`, `internal/credgateway`, stdlib Go) is the only holder of the LLM API keys, the Telegram bot token and the Woodpecker token.
+  - It injects them on fixed `https` routes (`hub/credential-gateway/routes.yaml`), strips caller credentials, and redacts echoes from response headers and streamed bodies.
+  - It refuses private, metadata and CGNAT upstream addresses; only the Woodpecker route may reach the Tailnet.
+  - It writes an audit line per request without the credential. New SOPS profile `hub-credential-gateway`.
+- **Hermes holds placeholders only:** `aitown secrets apply` derives `hermes/credential-gateway.env` (placeholder + gateway base URL per configured key) and refuses any key without a route. The factory installer points Telegram at the gateway.
+- **Hermes egress lockdown:** Hermes is attached only to `internal: true` networks, so it has no internet, host, Tailnet or external DNS.
+  - Everything else it needs goes through `hermes-egress-proxy`, a second `sandbox-egress-proxy` instance with its own justified allowlist (`hub/hermes/egress-allowlist.yaml`).
+  - Plugin installation moved to the secret-less one-shot `hermes-bootstrap`.
+  - The Hermes extras the factory uses (`anthropic`, `telegram`, `ddgs`, `mcp`) are hash-locked into the image, because Hermes v1 would otherwise install them from PyPI on first use.
+- **New audit check `sec-hub-hermes-credential-boundary`** (Critical, 11 mutation tests); the static audit now has 31 checks.
+- **Fixed:** the Hermes `environment:` block re-declared its secrets as `${VAR:-}`, which overrode the `env_file` values with empty strings. The Hermes secrets example used a file name the `hub-hermes-env` profile does not read.
+
+### Changed (Hub and Spoke images, Komodo v2)
+- **Komodo v2.3.4:**
+  - Komodo now has a MongoDB 9.0.9 database (`komodo-mongo`, non-root).
+  - Core and Periphery use key-pair authentication with Periphery connecting out (no passkey).
+  - It has a declarative admin bootstrap and a ResourceSync from `/syncs/aitown`. See the migration in the upgrades runbook.
+- **Debian trixie:** the Hermes (`python:3.14.11-slim-trixie`) and sandbox-base (`debian:trixie-slim`) images moved to trixie. Go builds use `golang:1.27.5-alpine3.25`; runtimes use `alpine:3.25.0`.
+- **Hermes image:** PM's required tools (node, npm, pnpm, ffmpeg, ripgrep) are now staged, so the passive `install out of sync` notice is gone; only Chromium is left out. The image is about 2.7 GB.
+- **Sandbox base:** `tea` 0.16.0 (sha256-pinned in `security/artifacts.lock.yaml`) is now installed. A wrapper maps `AITOWN_FORGEJO_URL`/`AITOWN_FORGE_TOKEN` to `GITEA_INSTANCE_URL`/`GITEA_TOKEN`, so `tea pulls create` works without a login step.
+- **Spoke Renovate:**
+  - Chart 47.13.5 with Renovate 45.15.6, digest-pinned through `image.tag`.
+  - `renovate-env` now carries a read-only `RENOVATE_GITHUB_COM_TOKEN`, used for changelogs and GitHub-hosted datasources.
+- **Infra images refreshed:**
+  - Hub: Headscale, Caddy and the Go build/runtime bases.
+  - Spoke: cloudflared, node-exporter, vmagent and vmauth, plus the backup Jobs (Python trixie, restic 0.20.0).
+  - All are pinned by digest in `security/images.lock.yaml`.
+
 ### Added
 - **Lead memory measurement and exit path (ADR-0009):**
   - The Lead enables Holographic's local task-outcome journal (`fact_experience`) to measure whether recalled facts help.

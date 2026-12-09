@@ -135,7 +135,7 @@ spec:
               type: RuntimeDefault
           initContainers:
             - name: sqlite-snapshot
-              image: docker.io/library/python:3.14.11-slim-bookworm@sha256:b295aff0442bf828c71e01c8e6f4eab2076635fd84acc31099132efda6baffb7
+              image: docker.io/library/python:3.14.11-slim-trixie@sha256:4f5e968fa5626f4e8cd05b669f930d985d25643c98017d71e4a013f42c5debe0
               command: ["python", "-I", "/scripts/sqlite_snapshot.py"]
               env:
                 - name: DATA_DIR
@@ -168,7 +168,7 @@ spec:
                   readOnly: true
           containers:
             - name: restic
-              image: docker.io/restic/restic:0.18.1@sha256:39d9072fb5651c80d75c7a811612eb60b4c06b32ffe87c2e9f3c7222e1797e76
+              image: docker.io/restic/restic:0.20.0@sha256:93999df80d4ac6cb148e82d2ef1fe6a81996f17ff535e772723538211b31555a
               command: ["/bin/sh", "/scripts/backup.sh"]
               envFrom:
                 # forge/backup-restic (secrets/examples/spoke-backup-forge.example.yaml)
