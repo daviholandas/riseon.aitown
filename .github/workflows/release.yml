@@ -6,41 +6,110 @@ on:
       - "v*"
       - "aitown-v*"
 
+# Least privilege by default; only the `release` job escalates (see below).
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # Reproducible, static builds: no cgo, trimmed paths, VCS stamping from the checked-out commit.
+  CGO_ENABLED: "0"
+  GO_BUILD_FLAGS: "-trimpath -buildvcs=true"
+  GO_LDFLAGS: "-s -w -buildid="
 
 jobs:
-  release:
+  verify:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          go-version-file: go.mod
+          persist-credentials: false
+      - uses: ./.github/actions/setup-go-mise
+        with:
+          cache: "false"
       - name: Verify before release
         run: |
           go vet ./...
           go test -race ./...
+      - name: Check build reproducibility (two clean builds must be byte-identical)
+        run: |
+          for n in a b; do
+            go clean -cache
+            # shellcheck disable=SC2086 # GO_BUILD_FLAGS is an intentional word-split flag list
+            go build ${GO_BUILD_FLAGS} -ldflags="${GO_LDFLAGS}" -o "repro-${n}" ./cmd/aitown
+          done
+          cmp repro-a repro-b
+
+  release:
+    needs: verify
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write # create the GitHub release and upload assets
+      id-token: write # keyless Sigstore signing and build-provenance attestations (OIDC)
+      attestations: write # store provenance / SBOM attestations
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-go-mise
+        with:
+          cache: "false" # never restore a cache into a job that publishes signed artifacts
+      - uses: ./.github/actions/setup-scanners
+        with:
+          tools: syft
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.6
+
       - name: Cross-compile release artifacts
         run: |
           mkdir -p release
+          build() { # build <goos> <goarch> <name> <package> <ext>
+            # shellcheck disable=SC2086 # GO_BUILD_FLAGS is an intentional word-split flag list
+            env GOOS="$1" GOARCH="$2" go build ${GO_BUILD_FLAGS} -ldflags="${GO_LDFLAGS}" -o "release/$3-$1-$2$5" "./cmd/$4"
+          }
           for pair in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64; do
-            GOOS="${pair%/*}"
-            GOARCH="${pair#*/}"
+            goos="${pair%/*}"
+            goarch="${pair#*/}"
             ext=""
-            if [ "$GOOS" = "windows" ]; then ext=".exe"; fi
-            CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" go build -trimpath -ldflags="-s -w" \
-              -o "release/aitown-${GOOS}-${GOARCH}${ext}" ./cmd/aitown
-            if [ "$GOOS" = "linux" ]; then
-              CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" go build -trimpath -ldflags="-s -w" \
-                -o "release/sandbox-broker-${GOOS}-${GOARCH}" ./cmd/sandbox-broker
+            if [ "$goos" = "windows" ]; then ext=".exe"; fi
+            build "$goos" "$goarch" aitown aitown "$ext"
+            if [ "$goos" = "linux" ]; then
+              build "$goos" "$goarch" sandbox-broker sandbox-broker ""
+              build "$goos" "$goarch" sandbox-egress-proxy sandbox-egress-proxy ""
             fi
           done
-          (cd release && sha256sum aitown-* sandbox-broker-* > SHA256SUMS.txt)
-      - uses: softprops/action-gh-release@v2
+          (cd release && sha256sum aitown-* sandbox-broker-* sandbox-egress-proxy-* > SHA256SUMS.txt)
+          cat release/SHA256SUMS.txt
+
+      - name: Generate SBOM (CycloneDX, Go module dependency graph)
+        run: syft scan dir:. --select-catalogers go --source-name aitown -o cyclonedx-json=release/sbom.cdx.json
+
+      - name: Sign checksums and SBOM (keyless cosign)
+        run: |
+          cosign sign-blob --yes --bundle release/SHA256SUMS.txt.sigstore.json release/SHA256SUMS.txt
+          cosign sign-blob --yes --bundle release/sbom.cdx.json.sigstore.json release/sbom.cdx.json
+
+      - name: Attest SLSA build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          generate_release_notes: true
-          files: |
-            release/aitown-*
-            release/sandbox-broker-*
-            release/SHA256SUMS.txt
+          subject-checksums: release/SHA256SUMS.txt
+
+      - name: Attest SBOM
+        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+        with:
+          subject-checksums: release/SHA256SUMS.txt
+          sbom-path: release/sbom.cdx.json
+
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "${TAG}" --verify-tag --generate-notes --title "${TAG}" \
+            release/aitown-* release/sandbox-broker-* release/sandbox-egress-proxy-* \
+            release/SHA256SUMS.txt release/SHA256SUMS.txt.sigstore.json \
+            release/sbom.cdx.json release/sbom.cdx.json.sigstore.json

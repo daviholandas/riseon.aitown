@@ -5,16 +5,38 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   factory-pytest:
+    name: factory-pytest (python ${{ matrix.python }})
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        # 3.14 is the interpreter inside the Hermes image (hub/images/hermes/Dockerfile) and pinned in
+        # .mise.toml; 3.15 is the newest version the factory supports. Hermes itself requires <3.15.
+        python: ["3.14", "3.15"]
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
-      - name: Install Python 3.14 & Factory test dependencies
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.7"
+          enable-cache: false
+      - name: Verify uv.lock is in sync with pyproject.toml
         working-directory: factory
-        run: |
-          uv venv --python 3.14
-          uv pip install --python .venv/bin/python pyyaml==6.0.2 ruamel-yaml==0.18.10 pytest==8.3.5 fastapi==0.115.12 httpx==0.28.1 pydantic==2.14.4
+        run: uv lock --check
+      - name: Install locked dependencies (Python ${{ matrix.python }})
+        working-directory: factory
+        env:
+          PYTHON_VERSION: ${{ matrix.python }}
+        run: uv sync --frozen --all-extras --python "${PYTHON_VERSION}"
       - name: Run absorbed Software Factory test suite
         run: factory/.venv/bin/python -m pytest factory/tests -v --tb=short

@@ -1,3 +1,219 @@
-# Explicit, time-bounded Trivy config exceptions (checked by validate.yml).
-# Zero active exceptions: hermes-k8s-sandbox RBAC was removed in favor of Hub gVisor containers.
+# Explicit, time-bounded Trivy exceptions (consumed by CI via `trivy ... --ignorefile .trivyignore.yaml`).
+# Every entry needs a statement and an expiry date; re-evaluate (and remove) before it lapses.
 misconfigurations: []
+
+vulnerabilities:
+  # gitleaks is a prebuilt upstream binary (pinned + checksum-verified in hub/images/sandbox-base/Dockerfile).
+  # v8.30.1 is the latest release but was compiled with an older Go toolchain / module set, so Trivy reports
+  # fixed-in-newer-Go findings inside the binary that we cannot patch. Scoped to that single path.
+  # Re-check on every gitleaks release; drop these once a rebuilt gitleaks ships.
+  - id: CVE-2025-47913
+    paths:
+      - "usr/local/bin/gitleaks"
+    statement: "Upstream gitleaks 8.30.1 binary built with an older Go toolchain; no newer release available."
+    expired_at: 2027-03-08
+  - id: CVE-2025-61726
+    paths:
+      - "usr/local/bin/gitleaks"
+    statement: "Upstream gitleaks 8.30.1 binary built with an older Go toolchain; no newer release available."
+    expired_at: 2027-03-08
+  - id: CVE-2025-68121
+    paths:
+      - "usr/local/bin/gitleaks"
+    statement: "Upstream gitleaks 8.30.1 binary built with an older Go toolchain; no newer release available."
+    expired_at: 2027-03-08
+  - id: CVE-2026-111943
+    paths:
+      - "usr/local/bin/gitleaks"
+    statement: "Upstream gitleaks 8.30.1 binary built with an older Go toolchain; no newer release available."
+    expired_at: 2027-03-08
+  - id: CVE-2026-25679
+    paths:
+      - "usr/local/bin/gitleaks"
+    statement: "Upstream gitleaks 8.30.1 binary built with an older Go toolchain; no newer release available."
+    expired_at: 2027-03-08
+  - id: CVE-2026-27145
+    paths:
+      - "usr/local/bin/gitleaks"
+    statement: "Upstream gitleaks 8.30.1 binary built with an older Go toolchain; no newer release available."
+    expired_at: 2027-03-08
+  - id: CVE-2026-32280
+    paths:
+      - "usr/local/bin/gitleaks"
+    statement: "Upstream gitleaks 8.30.1 binary built with an older Go toolchain; no newer release available."
+    expired_at: 2027-03-08
+  - id: CVE-2026-32281
+    paths:
+      - "usr/local/bin/gitleaks"
+    statement: "Upstream gitleaks 8.30.1 binary built with an older Go toolchain; no newer release available."
+    expired_at: 2027-03-08
+  - id: CVE-2026-32283
+    paths:
+      - "usr/local/bin/gitleaks"
+    statement: "Upstream gitleaks 8.30.1 binary built with an older Go toolchain; no newer release available."
+    expired_at: 2027-03-08
+  - id: CVE-2026-33811
+    paths:
+      - "usr/local/bin/gitleaks"
+    statement: "Upstream gitleaks 8.30.1 binary built with an older Go toolchain; no newer release available."
+    expired_at: 2027-03-08
+  - id: CVE-2026-33814
+    paths:
+      - "usr/local/bin/gitleaks"
+    statement: "Upstream gitleaks 8.30.1 binary built with an older Go toolchain; no newer release available."
+    expired_at: 2027-03-08
+  - id: CVE-2026-33818
+    paths:
+      - "usr/local/bin/gitleaks"
+    statement: "Upstream gitleaks 8.30.1 binary built with an older Go toolchain; no newer release available."
+    expired_at: 2027-03-08
+  - id: CVE-2026-39820
+    paths:
+      - "usr/local/bin/gitleaks"
+    statement: "Upstream gitleaks 8.30.1 binary built with an older Go toolchain; no newer release available."
+    expired_at: 2027-03-08
+  - id: CVE-2026-39821
+    paths:
+      - "usr/local/bin/gitleaks"
+    statement: "Upstream gitleaks 8.30.1 binary built with an older Go toolchain; no newer release available."
+    expired_at: 2027-03-08
+  - id: CVE-2026-39822
+    paths:
+      - "usr/local/bin/gitleaks"
+    statement: "Upstream gitleaks 8.30.1 binary built with an older Go toolchain; no newer release available."
+    expired_at: 2027-03-08
+  - id: CVE-2026-39828
+    paths:
+      - "usr/local/bin/gitleaks"
+    statement: "Upstream gitleaks 8.30.1 binary built with an older Go toolchain; no newer release available."
+    expired_at: 2027-03-08
+  - id: CVE-2026-39829
+    paths:
+      - "usr/local/bin/gitleaks"
+    statement: "Upstream gitleaks 8.30.1 binary built with an older Go toolchain; no newer release available."
+    expired_at: 2027-03-08
+  - id: CVE-2026-39830
+    paths:
+      - "usr/local/bin/gitleaks"
+    statement: "Upstream gitleaks 8.30.1 binary built with an older Go toolchain; no newer release available."
+    expired_at: 2027-03-08
+  - id: CVE-2026-39831
+    paths:
+      - "usr/local/bin/gitleaks"
+    statement: "Upstream gitleaks 8.30.1 binary built with an older Go toolchain; no newer release available."
+    expired_at: 2027-03-08
+  - id: CVE-2026-39832
+    paths:
+      - "usr/local/bin/gitleaks"
+    statement: "Upstream gitleaks 8.30.1 binary built with an older Go toolchain; no newer release available."
+    expired_at: 2027-03-08
+  - id: CVE-2026-39835
+    paths:
+      - "usr/local/bin/gitleaks"
+    statement: "Upstream gitleaks 8.30.1 binary built with an older Go toolchain; no newer release available."
+    expired_at: 2027-03-08
+  - id: CVE-2026-39836
+    paths:
+      - "usr/local/bin/gitleaks"
+    statement: "Upstream gitleaks 8.30.1 binary built with an older Go toolchain; no newer release available."
+    expired_at: 2027-03-08
+  - id: CVE-2026-42499
+    paths:
+      - "usr/local/bin/gitleaks"
+    statement: "Upstream gitleaks 8.30.1 binary built with an older Go toolchain; no newer release available."
+    expired_at: 2027-03-08
+  - id: CVE-2026-42504
+    paths:
+      - "usr/local/bin/gitleaks"
+    statement: "Upstream gitleaks 8.30.1 binary built with an older Go toolchain; no newer release available."
+    expired_at: 2027-03-08
+  - id: CVE-2026-42508
+    paths:
+      - "usr/local/bin/gitleaks"
+    statement: "Upstream gitleaks 8.30.1 binary built with an older Go toolchain; no newer release available."
+    expired_at: 2027-03-08
+  - id: CVE-2026-46597
+    paths:
+      - "usr/local/bin/gitleaks"
+    statement: "Upstream gitleaks 8.30.1 binary built with an older Go toolchain; no newer release available."
+    expired_at: 2027-03-08
+  - id: CVE-2026-56851
+    paths:
+      - "usr/local/bin/gitleaks"
+    statement: "Upstream gitleaks 8.30.1 binary built with an older Go toolchain; no newer release available."
+    expired_at: 2027-03-08
+  - id: CVE-2026-56852
+    paths:
+      - "usr/local/bin/gitleaks"
+    statement: "Upstream gitleaks 8.30.1 binary built with an older Go toolchain; no newer release available."
+    expired_at: 2027-03-08
+  - id: CVE-2026-56853
+    paths:
+      - "usr/local/bin/gitleaks"
+    statement: "Upstream gitleaks 8.30.1 binary built with an older Go toolchain; no newer release available."
+    expired_at: 2027-03-08
+  - id: CVE-2026-56854
+    paths:
+      - "usr/local/bin/gitleaks"
+    statement: "Upstream gitleaks 8.30.1 binary built with an older Go toolchain; no newer release available."
+    expired_at: 2027-03-08
+  - id: CVE-2026-56858
+    paths:
+      - "usr/local/bin/gitleaks"
+    statement: "Upstream gitleaks 8.30.1 binary built with an older Go toolchain; no newer release available."
+    expired_at: 2027-03-08
+  - id: CVE-2026-56859
+    paths:
+      - "usr/local/bin/gitleaks"
+    statement: "Upstream gitleaks 8.30.1 binary built with an older Go toolchain; no newer release available."
+    expired_at: 2027-03-08
+  - id: CVE-2026-56860
+    paths:
+      - "usr/local/bin/gitleaks"
+    statement: "Upstream gitleaks 8.30.1 binary built with an older Go toolchain; no newer release available."
+    expired_at: 2027-03-08
+  - id: CVE-2026-56862
+    paths:
+      - "usr/local/bin/gitleaks"
+    statement: "Upstream gitleaks 8.30.1 binary built with an older Go toolchain; no newer release available."
+    expired_at: 2027-03-08
+  - id: CVE-2026-63209
+    paths:
+      - "usr/local/bin/gitleaks"
+    statement: "Upstream gitleaks 8.30.1 binary built with an older Go toolchain; no newer release available."
+    expired_at: 2027-03-08
+  - id: CVE-2026-78667
+    paths:
+      - "usr/local/bin/gitleaks"
+    statement: "Upstream gitleaks 8.30.1 binary built with an older Go toolchain; no newer release available."
+    expired_at: 2027-03-08
+  - id: CVE-2026-78669
+    paths:
+      - "usr/local/bin/gitleaks"
+    statement: "Upstream gitleaks 8.30.1 binary built with an older Go toolchain; no newer release available."
+    expired_at: 2027-03-08
+  - id: CVE-2026-97031
+    paths:
+      - "usr/local/bin/gitleaks"
+    statement: "Upstream gitleaks 8.30.1 binary built with an older Go toolchain; no newer release available."
+    expired_at: 2027-03-08
+
+  # False positives on the Hermes image: hermes-agent is installed editable from a pinned commit and reports
+  # version 0.0.0 in its metadata, so Trivy matches advisories for ancient releases (fixed in 0.16.0; the
+  # pinned commit is far newer).
+  - id: CVE-2026-53869
+    statement: "hermes-agent installs from a pinned commit with placeholder version 0.0.0; the advisory only affects releases before 0.16.0."
+    expired_at: 2027-03-08
+
+  # The only setuptools 70.3.0 reference is the build-time SBOM embedded in the resvg_py wheel
+  # (resvg_py-*.dist-info/sboms); the installed setuptools is 84.1.0 (hash-locked).
+  - id: CVE-2025-47273
+    statement: "Reported from a third-party wheel's embedded SBOM, not an installed package; installed setuptools is 84.1.0."
+    expired_at: 2027-03-08
+
+secrets:
+  # Detector false positive: source file of the hermes-agent redaction logic that documents PEM armor handling.
+  - id: gcp-service-account
+    paths:
+      - "**/agent/redact_secret_sources.py"
+    statement: "Source code describing PEM redaction, not a credential."
