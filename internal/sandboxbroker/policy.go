@@ -270,6 +270,11 @@ func sanitizeWorkspaceSubpath(taskID, raw string) (string, error) {
 	return candidate, nil
 }
 
+// secretEnvRegexp rejects credential-shaped names that only the Hermes process may hold: any *_API_KEY, lead,
+// admin and GitHub App credentials, and Woodpecker/Telegram/dashboard secrets. The engineer and reviewer
+// role tokens (AITOWN_FORGE_TOKEN, GITHUB_TOKEN) intentionally do not match.
+var secretEnvRegexp = regexp.MustCompile(`(?i)(_API_KEY$|^AITOWN_(FORGEJO|GITHUB)_LEAD_TOKEN$|ADMIN|APP_TOKEN|APP_PRIVATE|WOODPECKER|TELEGRAM|DASHBOARD_PASSWORD)`)
+
 func validateEnv(env map[string]string) ([]string, error) {
 	if len(env) == 0 {
 		return nil, nil
@@ -285,13 +290,22 @@ func validateEnv(env map[string]string) ([]string, error) {
 		"HTTPS_PROXY":              true,
 		"NO_PROXY":                 true,
 		"ALL_PROXY":                true,
+		// Hub/runtime secrets that must never enter a sandbox, whatever the caller asks for.
+		"OPENAI_API_KEY":            true,
+		"ANTHROPIC_API_KEY":         true,
+		"GOOGLE_API_KEY":            true,
+		"TELEGRAM_BOT_TOKEN":        true,
+		"HERMES_DASHBOARD_PASSWORD": true,
+		"AITOWN_WOODPECKER_TOKEN":   true,
+		"AITOWN_FORGEJO_LEAD_TOKEN": true,
+		"AITOWN_FORGEJO_TOKEN":      true, // deprecated shared token; role tokens are forwarded as AITOWN_FORGE_TOKEN
 	}
 	out := make([]string, 0, len(env))
 	for k, v := range env {
 		if !envNameRegexp.MatchString(k) {
 			return nil, fmt.Errorf("invalid env var name %q", k)
 		}
-		if blocked[strings.ToUpper(k)] {
+		if blocked[strings.ToUpper(k)] || secretEnvRegexp.MatchString(k) {
 			return nil, fmt.Errorf("forbidden env var %q", k)
 		}
 		out = append(out, k+"="+v)
