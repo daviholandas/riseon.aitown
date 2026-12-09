@@ -35,6 +35,8 @@ type composeDoc struct {
 		Ports       []string `yaml:"ports"`
 		Volumes     []string `yaml:"volumes"`
 		Environment any      `yaml:"environment"`
+		NetworkMode string   `yaml:"network_mode"`
+		User        string   `yaml:"user"`
 	} `yaml:"services"`
 }
 
@@ -123,10 +125,13 @@ func AuditStatic(repoDir string) AuditReport {
 
 	broker, hasBroker := cmp.Services["sandbox-broker"]
 	brokerEnv := fmt.Sprint(broker.Environment)
-	add("sec-hub-broker-runsc", "sandbox-broker enforces runsc runtime and Unix broker-sock", SeverityCritical,
-		hasBroker && strings.Contains(brokerEnv, "runsc") && containsAny(broker.Volumes, "broker-sock"),
-		"sandbox-broker configured for gVisor runsc over broker-sock",
-		"sandbox-broker missing runsc configuration or broker-sock volume")
+	brokerUser := strings.TrimSpace(strings.SplitN(broker.User, ":", 2)[0])
+	brokerNonRoot := brokerUser != "" && brokerUser != "0" && brokerUser != "root"
+	add("sec-hub-broker-runsc", "sandbox-broker enforces runsc, Unix broker-sock, non-root user and no network", SeverityCritical,
+		hasBroker && strings.Contains(brokerEnv, "runsc") && containsAny(broker.Volumes, "broker-sock") &&
+			broker.NetworkMode == "none" && brokerNonRoot,
+		"sandbox-broker configured for gVisor runsc over broker-sock, non-root, network_mode none",
+		"sandbox-broker missing runsc/broker-sock, runs as root, or is attached to a network (needs network_mode: none)")
 
 	headscale, hasHS := cmp.Services["headscale"]
 	add("sec-hub-headscale-ports", "Headscale exposes only :443/tcp (TLS-ALPN-01) and :3478/udp (DERP)", SeverityHigh,
@@ -243,10 +248,13 @@ func AuditStatic(repoDir string) AuditReport {
 
 	// 22. sandbox-broker policy
 	bpRaw, bpErr := read("internal/sandboxbroker/policy.go")
+	bsRaw, bsErr := read("internal/sandboxbroker/server.go")
 	add("sec-broker-policy", "sandbox-broker Go policy enforces gVisor runsc runtime", SeverityCritical,
-		bpErr == nil && strings.Contains(bpRaw, `Runtime:          "runsc"`) && strings.Contains(bpRaw, "ValidateAndBuild"),
-		"sandboxbroker policy enforces runsc and validated container specs",
-		"internal/sandboxbroker/policy.go missing runsc enforcement")
+		bpErr == nil && strings.Contains(bpRaw, `Runtime:          "runsc"`) && strings.Contains(bpRaw, "ValidateAndBuild") &&
+			strings.Contains(bpRaw, "Subpath: taskID") && strings.Contains(bpRaw, "ReadOnly: true") &&
+			bsErr == nil && strings.Contains(bsRaw, "resolveManaged") && strings.Contains(bsRaw, "createMu"),
+		"sandboxbroker policy enforces runsc, per-task workspace subpath, read-only toolchains, managed-only exec/delete, serialized create",
+		"internal/sandboxbroker policy/server missing runsc, per-task Subpath mount, read-only toolchains, resolveManaged, or createMu")
 
 	// 23. No blocked entries in images.lock.yaml
 	add("sec-images-lock-unblocked", "images.lock.yaml contains no unpinned blocked entries", SeverityMedium,

@@ -156,6 +156,14 @@ services:
       BROKER_SANDBOX_NETWORK: aitown-sandbox-net
       BROKER_WORKSPACES_VOLUME: aitown-hub_hermes-workspaces
       BROKER_TOOLCHAINS_VOLUME: aitown-hub_sandbox-toolchains
+      # The broker mounts the workspaces volume itself to create the per-task subdirectory that
+      # sandboxes mount via volume Subpath.
+      BROKER_WORKSPACES_ROOT: /var/lib/aitown/workspaces
+      # Dedicated shared group for the broker socket (mode 0660); Hermes joins it via group_add.
+      BROKER_SOCKET_GID: ${BROKER_SOCKET_GID:-10001}
+      BROKER_CACHE_TMPFS_MB: "1024"
+      BROKER_DEFAULT_EXEC_SECONDS: "600"
+      BROKER_MAX_EXEC_SECONDS: "1800"
       BROKER_EGRESS_PROXY_URL: "http://aitown-sandbox-egress-proxy:3128"
       BROKER_NO_PROXY: "localhost,127.0.0.1"
       BROKER_MAX_CONCURRENT: "3"
@@ -168,12 +176,20 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - broker-sock:/run/sandbox-broker
+      - hermes-workspaces:/var/lib/aitown/workspaces
+    # Non-root (uid 1000 also owns per-task workspace dirs); reaches docker.sock via the host
+    # docker GID (`getent group docker | cut -d: -f3`) and owns the socket group via BROKER_SOCKET_GID.
+    user: "1000:1000"
+    group_add:
+      - "${DOCKER_GID:?set DOCKER_GID to the host docker group id (getent group docker | cut -d: -f3)}"
+      - "${BROKER_SOCKET_GID:-10001}"
+    read_only: true
     cap_drop:
       - ALL
     security_opt:
       - no-new-privileges:true
-    networks:
-      - sandbox-net
+    # The broker only needs broker.sock and docker.sock; keep it off the untrusted sandbox network.
+    network_mode: none
     mem_limit: 128m
     cpus: 0.25
 
@@ -230,6 +246,9 @@ services:
       - broker-sock:/run/sandbox-broker
       - hermes-home:/var/lib/aitown/hermes-home
       - hermes-workspaces:/workspaces
+    # Membership in the broker socket group lets uid 1000 connect to broker.sock (mode 0660).
+    group_add:
+      - "${BROKER_SOCKET_GID:-10001}"
     cap_drop:
       - ALL
     security_opt:

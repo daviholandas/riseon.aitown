@@ -18,6 +18,15 @@ except ImportError:
 DEFAULT_BROKER_SOCKET = "/run/sandbox-broker/broker.sock"
 DEFAULT_GVISOR_IMAGE = "aitown/sandbox-base:1.0.0"
 
+# Must stay consistent with the broker (internal/sandboxbroker/policy.go): the broker wraps each exec in
+# `timeout --kill-after=10s`, rejects timeout_seconds above its ceiling, and bounds the stream with
+# timeout + kill-after + 15 s. The client socket timeout therefore waits for the full exec window.
+DEFAULT_EXEC_TIMEOUT_SECONDS = 600
+DEFAULT_MAX_EXEC_SECONDS = 1800
+EXEC_KILL_AFTER_SECONDS = 10
+EXEC_STREAM_GRACE_SECONDS = 15
+EXEC_SOCKET_MARGIN_SECONDS = 10
+
 IMAGE_RE = re.compile(
     r"^(?=.{2,300}\Z)"
     r"(?:[A-Za-z0-9][A-Za-z0-9._-]*(?::[0-9]{1,5})?/)?"
@@ -164,7 +173,8 @@ class DockerGVisorEnvironment(BaseEnvironment):
     def execute(self, command: str, cwd=None, *, timeout=None, **kwargs):
         if self.closed:
             raise RuntimeError("sandbox environment is closed")
-        eff_timeout = int(timeout or self.timeout or 120)
+        max_exec = int(self.exec_cfg.get("max_exec_seconds") or DEFAULT_MAX_EXEC_SECONDS)
+        eff_timeout = min(int(timeout or self.timeout or DEFAULT_EXEC_TIMEOUT_SECONDS), max_exec)
         payload = {
             "command": ["bash", "-lc", str(command)],
             "timeout_seconds": eff_timeout,
@@ -175,7 +185,9 @@ class DockerGVisorEnvironment(BaseEnvironment):
             "POST",
             f"/v1/sandboxes/{urllib.parse.quote(self.sandbox_id, safe='')}/exec",
             payload,
-            timeout=float(eff_timeout) + 10.0,
+            timeout=float(
+                eff_timeout + EXEC_KILL_AFTER_SECONDS + EXEC_STREAM_GRACE_SECONDS + EXEC_SOCKET_MARGIN_SECONDS
+            ),
         )
         if status >= 300:
             raise RuntimeError(f"sandbox-broker exec failed ({status}): {data.get('error', 'unknown error')}")

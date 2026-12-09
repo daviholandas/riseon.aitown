@@ -6,7 +6,9 @@ package sandboxbroker
 import (
 	"errors"
 	"fmt"
+	"os"
 	"path"
+	"path/filepath"
 	"regexp"
 	"strings"
 )
@@ -23,14 +25,37 @@ type Policy struct {
 	SandboxNetwork   string
 	WorkspacesVolume string
 	ToolchainsVolume string
-	EgressProxyURL   string
-	NoProxy          string
-	MaxConcurrent    int
-	MaxMemoryBytes   int64
-	MaxNanoCPUs      int64
-	MaxPids          int64
-	MaxTTLSeconds    int
+	// WorkspacesRoot is where the broker itself mounts the workspaces volume so it can create
+	// the per-task subdirectory (Docker requires a volume Subpath to exist). Empty disables creation.
+	WorkspacesRoot string
+	// CacheTmpfsMB sizes the per-sandbox private tmpfs mounted at CacheDir for build caches.
+	CacheTmpfsMB   int
+	EgressProxyURL string
+	NoProxy        string
+	MaxConcurrent  int
+	MaxMemoryBytes int64
+	MaxNanoCPUs    int64
+	MaxPids        int64
+	MaxTTLSeconds  int
+	// DefaultExecSeconds applies when an exec request omits timeout_seconds.
+	DefaultExecSeconds int
+	// MaxExecSeconds is the exec duration ceiling (never above MaxTTLSeconds, see ExecCeiling).
+	MaxExecSeconds int
 }
+
+const (
+	// ManagedByLabel and TaskIDLabel mark broker-managed sandboxes.
+	ManagedByLabel = "aitown.io/managed-by"
+	ManagedByValue = "sandbox-broker"
+	TaskIDLabel    = "aitown.io/task-id"
+
+	// CacheDir is the per-sandbox writable cache tmpfs; /toolchains is mounted read-only.
+	CacheDir = "/cache"
+	// ExecKillAfterSeconds is the SIGKILL grace appended after the exec timeout's SIGTERM.
+	ExecKillAfterSeconds = 10
+	// ExecStreamGraceSeconds is extra context time after kill-after so the stream can drain.
+	ExecStreamGraceSeconds = 15
+)
 
 // DefaultPolicy returns safe production defaults for an 8 GB Hub VPS.
 func DefaultPolicy() Policy {
@@ -47,6 +72,11 @@ func DefaultPolicy() Policy {
 		MaxNanoCPUs:      1_500_000_000,      // 1.5 vCPU
 		MaxPids:          512,
 		MaxTTLSeconds:    3600,
+		WorkspacesRoot:   "/var/lib/aitown/workspaces",
+		CacheTmpfsMB:     1024,
+
+		DefaultExecSeconds: 600,
+		MaxExecSeconds:     1800,
 	}
 }
 
@@ -82,7 +112,18 @@ type ValidatedSpec struct {
 	TTLSeconds  int
 	Workdir     string
 	Env         []string
-	Binds       []string
+	Mounts      []MountSpec
+	Tmpfs       map[string]string
+}
+
+// MountSpec is a Docker Engine API HostConfig.Mounts entry (volume with optional Subpath).
+type MountSpec struct {
+	Type     string
+	Source   string
+	Target   string
+	ReadOnly bool
+	// Subpath restricts a volume mount to a subdirectory of the volume (Engine API >= 1.45).
+	Subpath string
 }
 
 // ValidateAndBuild validates a CreateRequest against Policy and rejects unsafe parameters.
@@ -159,12 +200,27 @@ func (p Policy) ValidateAndBuild(req CreateRequest) (ValidatedSpec, error) {
 		)
 	}
 
-	binds := []string{
-		fmt.Sprintf("%s:/workspaces", p.WorkspacesVolume),
-	}
+	mounts := []MountSpec{{
+		Type:    "volume",
+		Source:  p.WorkspacesVolume,
+		Target:  "/workspaces/" + taskID,
+		Subpath: taskID,
+	}}
 	if p.ToolchainsVolume != "" {
-		binds = append(binds, fmt.Sprintf("%s:/toolchains", p.ToolchainsVolume))
+		// Read-only: the init profile is the only writer, so a sandbox can never poison shims for others.
+		mounts = append(mounts, MountSpec{Type: "volume", Source: p.ToolchainsVolume, Target: "/toolchains", ReadOnly: true})
 	}
+	cacheMB := p.CacheTmpfsMB
+	if cacheMB <= 0 {
+		cacheMB = 1024
+	}
+	tmpfs := map[string]string{
+		"/tmp":        "rw,noexec,nosuid,nodev,size=512m",
+		"/var/tmp":    "rw,noexec,nosuid,nodev,size=128m",
+		"/home/agent": "rw,nosuid,nodev,size=256m,uid=1000,gid=1000",
+		CacheDir:      fmt.Sprintf("rw,nosuid,nodev,size=%dm,uid=1000,gid=1000,mode=0700", cacheMB),
+	}
+	envList = append(envList, cacheEnv()...)
 
 	return ValidatedSpec{
 		TaskID:      taskID,
@@ -178,7 +234,8 @@ func (p Policy) ValidateAndBuild(req CreateRequest) (ValidatedSpec, error) {
 		TTLSeconds:  ttl,
 		Workdir:     workdir,
 		Env:         envList,
-		Binds:       binds,
+		Mounts:      mounts,
+		Tmpfs:       tmpfs,
 	}, nil
 }
 
@@ -240,4 +297,88 @@ func validateEnv(env map[string]string) ([]string, error) {
 		out = append(out, k+"="+v)
 	}
 	return out, nil
+}
+
+// cacheEnv redirects every writable build cache to the per-sandbox tmpfs at CacheDir.
+// /toolchains (mise installs, shims, rustup) is read-only inside sandboxes.
+func cacheEnv() []string {
+	return []string{
+		"MISE_CACHE_DIR=" + CacheDir + "/mise",
+		"GOPATH=" + CacheDir + "/go",
+		"GOCACHE=" + CacheDir + "/go-build",
+		"CARGO_HOME=" + CacheDir + "/cargo",
+		"NUGET_PACKAGES=" + CacheDir + "/nuget",
+		"GRADLE_USER_HOME=" + CacheDir + "/gradle",
+		"UV_CACHE_DIR=" + CacheDir + "/uv",
+		"PNPM_STORE_DIR=" + CacheDir + "/pnpm",
+		"NPM_CONFIG_CACHE=" + CacheDir + "/npm",
+		"BUN_INSTALL_CACHE_DIR=" + CacheDir + "/bun",
+	}
+}
+
+// ExecCeiling returns the maximum exec duration in seconds: MaxExecSeconds, never above the sandbox TTL.
+func (p Policy) ExecCeiling() int {
+	ceil := p.MaxExecSeconds
+	if ceil <= 0 {
+		ceil = 1800
+	}
+	if p.MaxTTLSeconds > 0 && ceil > p.MaxTTLSeconds {
+		ceil = p.MaxTTLSeconds
+	}
+	return ceil
+}
+
+// ResolveExecTimeout applies the default and rejects values above the ceiling.
+func (p Policy) ResolveExecTimeout(requested int) (int, error) {
+	if requested < 0 {
+		return 0, fmt.Errorf("invalid timeout_seconds %d", requested)
+	}
+	ceil := p.ExecCeiling()
+	if requested == 0 {
+		def := p.DefaultExecSeconds
+		if def <= 0 {
+			def = 600
+		}
+		if def > ceil {
+			def = ceil
+		}
+		return def, nil
+	}
+	if requested > ceil {
+		return 0, fmt.Errorf("requested timeout_seconds %d exceeds policy maximum %d", requested, ceil)
+	}
+	return requested, nil
+}
+
+// WrapWithTimeout prefixes cmd with coreutils timeout so the process group is TERMed at the
+// deadline and KILLed after ExecKillAfterSeconds (Docker has no exec-kill API).
+func WrapWithTimeout(cmd []string, seconds int) []string {
+	out := []string{"timeout", fmt.Sprintf("--kill-after=%ds", ExecKillAfterSeconds), fmt.Sprintf("%ds", seconds), "--"}
+	return append(out, cmd...)
+}
+
+// EnsureWorkspace creates WorkspacesRoot/<taskID> (broker uid/gid, mode 0750) if missing.
+// It refuses non-directories (including symlinks). No-op when WorkspacesRoot is empty.
+func (p Policy) EnsureWorkspace(taskID string) error {
+	if p.WorkspacesRoot == "" {
+		return nil
+	}
+	if !taskIDRegexp.MatchString(taskID) {
+		return fmt.Errorf("invalid task_id %q", taskID)
+	}
+	dir := filepath.Join(p.WorkspacesRoot, taskID)
+	fi, err := os.Lstat(dir)
+	switch {
+	case err == nil:
+		if !fi.IsDir() {
+			return fmt.Errorf("workspace %s exists and is not a directory", dir)
+		}
+		return nil
+	case !errors.Is(err, os.ErrNotExist):
+		return err
+	}
+	if err := os.Mkdir(dir, 0o750); err != nil && !errors.Is(err, os.ErrExist) {
+		return fmt.Errorf("create workspace: %w", err)
+	}
+	return os.Chmod(dir, 0o750)
 }

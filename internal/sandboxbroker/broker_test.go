@@ -6,23 +6,42 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
 
 type fakeRuntime struct {
-	created   []ValidatedSpec
-	sandboxes map[string]SandboxInfo
-	removed   []string
-	lastExec  ExecRequest
+	mu         sync.Mutex
+	created    []ValidatedSpec
+	sandboxes  map[string]SandboxInfo
+	containers map[string]ContainerInfo // inspectable containers, keyed by id and name
+	removed    []string
+	lastExec   ExecRequest
+	lastExecID string
+	createHook func()
 }
 
 func newFakeRuntime() *fakeRuntime {
-	return &fakeRuntime{sandboxes: make(map[string]SandboxInfo)}
+	return &fakeRuntime{sandboxes: make(map[string]SandboxInfo), containers: make(map[string]ContainerInfo)}
+}
+
+// addContainer registers an arbitrary (possibly non-managed) container addressable by id and name.
+func (f *fakeRuntime) addContainer(id, name, runtime string, labels map[string]string) {
+	ci := ContainerInfo{ID: id, Name: name, Labels: labels, Runtime: runtime, State: "running"}
+	f.containers[id] = ci
+	f.containers[name] = ci
 }
 
 func (f *fakeRuntime) CreateAndStart(_ context.Context, spec ValidatedSpec) (SandboxInfo, error) {
+	if f.createHook != nil {
+		f.createHook()
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.created = append(f.created, spec)
 	id := "sbx-" + spec.TaskID
 	info := SandboxInfo{
@@ -34,21 +53,45 @@ func (f *fakeRuntime) CreateAndStart(_ context.Context, spec ValidatedSpec) (San
 		State:   "running",
 	}
 	f.sandboxes[id] = info
+	ci := ContainerInfo{
+		ID: id, Name: spec.Name, Runtime: spec.Runtime, State: "running",
+		Labels: map[string]string{ManagedByLabel: ManagedByValue, TaskIDLabel: spec.TaskID},
+	}
+	f.containers[id] = ci
+	f.containers[spec.Name] = ci
 	return info, nil
 }
 
-func (f *fakeRuntime) Exec(_ context.Context, _ string, req ExecRequest) (ExecResult, error) {
+func (f *fakeRuntime) Inspect(_ context.Context, id string) (ContainerInfo, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	ci, ok := f.containers[id]
+	if !ok {
+		return ContainerInfo{}, ErrNotFound
+	}
+	return ci, nil
+}
+
+func (f *fakeRuntime) Exec(_ context.Context, id string, req ExecRequest) (ExecResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.lastExec = req
+	f.lastExecID = id
 	return ExecResult{ExitCode: 0, Stdout: "ok\n"}, nil
 }
 
 func (f *fakeRuntime) Remove(_ context.Context, id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	delete(f.sandboxes, id)
+	delete(f.containers, id)
 	f.removed = append(f.removed, id)
 	return nil
 }
 
 func (f *fakeRuntime) List(_ context.Context) ([]SandboxInfo, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	out := make([]SandboxInfo, 0, len(f.sandboxes))
 	for _, s := range f.sandboxes {
 		out = append(out, s)
@@ -124,6 +167,7 @@ func TestPolicyRejectsUnsafeInputs(t *testing.T) {
 func TestBrokerServerLifecycleAndConcurrency(t *testing.T) {
 	rt := newFakeRuntime()
 	p := DefaultPolicy()
+	p.WorkspacesRoot = ""
 	p.MaxConcurrent = 1
 	srv := NewServer(p, rt)
 	ts := httptest.NewServer(srv.Handler())
@@ -187,5 +231,325 @@ func TestBrokerServerLifecycleAndConcurrency(t *testing.T) {
 	}
 	if !strings.Contains(rt.created[0].Runtime, "runsc") {
 		t.Fatalf("expected runsc runtime recorded")
+	}
+}
+
+func newTestServer(t *testing.T, rt *fakeRuntime, mutate func(*Policy)) *httptest.Server {
+	t.Helper()
+	p := DefaultPolicy()
+	p.WorkspacesRoot = ""
+	if mutate != nil {
+		mutate(&p)
+	}
+	ts := httptest.NewServer(NewServer(p, rt).Handler())
+	t.Cleanup(ts.Close)
+	return ts
+}
+
+func doReq(t *testing.T, method, url string, body any) (int, []byte) {
+	t.Helper()
+	var rd *bytes.Reader
+	if body != nil {
+		raw, _ := json.Marshal(body)
+		rd = bytes.NewReader(raw)
+	} else {
+		rd = bytes.NewReader(nil)
+	}
+	req, _ := http.NewRequest(method, url, rd)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, url, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var buf bytes.Buffer
+	_, _ = buf.ReadFrom(resp.Body)
+	return resp.StatusCode, buf.Bytes()
+}
+
+func TestExecAndDeleteRejectNonManagedContainers(t *testing.T) {
+	rt := newFakeRuntime()
+	rt.addContainer("caddyid", "aitown-caddy", "runc", map[string]string{})
+	// labelled as managed but running under runc: must be rejected too.
+	rt.addContainer("runcid", "aitown-sbx-evil", "runc", map[string]string{ManagedByLabel: ManagedByValue, TaskIDLabel: "evil"})
+	// runsc but missing the label.
+	rt.addContainer("nolabel", "other", "runsc", map[string]string{TaskIDLabel: "x"})
+	ts := newTestServer(t, rt, nil)
+
+	for _, ref := range []string{"aitown-caddy", "caddyid", "runcid", "aitown-sbx-evil", "nolabel", "does-not-exist"} {
+		code, _ := doReq(t, http.MethodPost, ts.URL+"/v1/sandboxes/"+ref+"/exec", ExecRequest{Command: []string{"env"}})
+		if code != http.StatusNotFound {
+			t.Fatalf("exec %s: expected 404, got %d", ref, code)
+		}
+		code, _ = doReq(t, http.MethodDelete, ts.URL+"/v1/sandboxes/"+ref, nil)
+		if code != http.StatusNotFound {
+			t.Fatalf("delete %s: expected 404, got %d", ref, code)
+		}
+	}
+	if rt.lastExecID != "" || len(rt.removed) != 0 {
+		t.Fatalf("runtime must not be touched: exec=%q removed=%v", rt.lastExecID, rt.removed)
+	}
+}
+
+func TestExecManagedSandboxUsesFullIDWorkdirAndTimeoutWrapper(t *testing.T) {
+	rt := newFakeRuntime()
+	rt.addContainer("fullid123", "aitown-sbx-t1", "runsc", map[string]string{ManagedByLabel: ManagedByValue, TaskIDLabel: "t1"})
+	ts := newTestServer(t, rt, nil)
+
+	code, _ := doReq(t, http.MethodPost, ts.URL+"/v1/sandboxes/aitown-sbx-t1/exec",
+		ExecRequest{Command: []string{"go", "test", "./..."}, Workdir: "repo", TimeoutSeconds: 120})
+	if code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", code)
+	}
+	if rt.lastExecID != "fullid123" {
+		t.Fatalf("exec must target full ID, got %q", rt.lastExecID)
+	}
+	if rt.lastExec.Workdir != "/workspaces/t1/repo" {
+		t.Fatalf("unexpected workdir %q", rt.lastExec.Workdir)
+	}
+	want := []string{"timeout", "--kill-after=10s", "120s", "--", "go", "test", "./..."}
+	if strings.Join(rt.lastExec.Command, " ") != strings.Join(want, " ") {
+		t.Fatalf("command not wrapped: %v", rt.lastExec.Command)
+	}
+
+	// Empty workdir defaults to the task workspace.
+	doReq(t, http.MethodPost, ts.URL+"/v1/sandboxes/fullid123/exec", ExecRequest{Command: []string{"ls"}})
+	if rt.lastExec.Workdir != "/workspaces/t1" {
+		t.Fatalf("default workdir = %q", rt.lastExec.Workdir)
+	}
+	if rt.lastExec.Command[2] != "600s" {
+		t.Fatalf("expected default timeout 600s, got %v", rt.lastExec.Command)
+	}
+
+	// Delete operates on the full ID.
+	code, _ = doReq(t, http.MethodDelete, ts.URL+"/v1/sandboxes/aitown-sbx-t1", nil)
+	if code != http.StatusOK || len(rt.removed) != 1 || rt.removed[0] != "fullid123" {
+		t.Fatalf("delete: code=%d removed=%v", code, rt.removed)
+	}
+}
+
+func TestExecRejectsWorkdirEscape(t *testing.T) {
+	rt := newFakeRuntime()
+	rt.addContainer("id1", "aitown-sbx-t1", "runsc", map[string]string{ManagedByLabel: ManagedByValue, TaskIDLabel: "t1"})
+	ts := newTestServer(t, rt, nil)
+	for _, wd := range []string{"/", "/etc", "../t2", "/workspaces/t2", "/workspaces/t1/../t2", "/toolchains/shims", "/workspaces"} {
+		code, _ := doReq(t, http.MethodPost, ts.URL+"/v1/sandboxes/id1/exec", ExecRequest{Command: []string{"ls"}, Workdir: wd})
+		if code != http.StatusBadRequest {
+			t.Fatalf("workdir %q: expected 400, got %d", wd, code)
+		}
+	}
+	if rt.lastExecID != "" {
+		t.Fatalf("exec must not reach runtime")
+	}
+}
+
+func TestExecTimeoutPolicy(t *testing.T) {
+	p := DefaultPolicy()
+	p.MaxTTLSeconds = 900
+	p.MaxExecSeconds = 1800
+	if got := p.ExecCeiling(); got != 900 {
+		t.Fatalf("ceiling must not exceed TTL, got %d", got)
+	}
+	if v, err := p.ResolveExecTimeout(0); err != nil || v != 600 {
+		t.Fatalf("default: %d %v", v, err)
+	}
+	if _, err := p.ResolveExecTimeout(901); err == nil {
+		t.Fatalf("expected ceiling rejection")
+	}
+	// Long commands (> old 60s client cap) are accepted.
+	if v, err := p.ResolveExecTimeout(300); err != nil || v != 300 {
+		t.Fatalf("300: %d %v", v, err)
+	}
+}
+
+func TestDockerClientHasNoOverallTimeoutAndStreamsLongExec(t *testing.T) {
+	c := NewDockerClient("http://127.0.0.1:1")
+	if c.httpClient.Timeout != 0 {
+		t.Fatalf("http client must not set an overall timeout, got %v", c.httpClient.Timeout)
+	}
+	if NewDockerClient("/var/run/docker.sock").httpClient.Timeout != 0 {
+		t.Fatalf("unix client must not set an overall timeout")
+	}
+}
+
+func TestDockerClientExecStreamOutlivesControlTimeout(t *testing.T) {
+	// Fake Docker API: exec stream starts and takes longer than a short control timeout would allow.
+	mux := http.NewServeMux()
+	mux.HandleFunc("/v1.45/containers/cid/exec", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"Id":"e1"}`))
+	})
+	mux.HandleFunc("/v1.45/exec/e1/start", func(w http.ResponseWriter, _ *http.Request) {
+		time.Sleep(300 * time.Millisecond)
+		_, _ = w.Write([]byte{1, 0, 0, 0, 0, 0, 0, 3, 'o', 'k', '\n'})
+	})
+	mux.HandleFunc("/v1.45/exec/e1/json", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"ExitCode":0}`))
+	})
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+	c := NewDockerClient(ts.URL)
+	res, err := c.Exec(context.Background(), "cid", ExecRequest{Command: []string{"timeout", "1s", "--", "true"}})
+	if err != nil || res.Stdout != "ok\n" {
+		t.Fatalf("exec: %v %+v", err, res)
+	}
+	// A context deadline must cancel the stream.
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if _, err := c.Exec(ctx, "cid", ExecRequest{Command: []string{"true"}}); err == nil {
+		t.Fatalf("expected context deadline error")
+	}
+}
+
+func TestMountSpecIsolation(t *testing.T) {
+	p := DefaultPolicy()
+	spec, err := p.ValidateAndBuild(CreateRequest{TaskID: "task_a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ws, tc *MountSpec
+	for i := range spec.Mounts {
+		switch spec.Mounts[i].Source {
+		case p.WorkspacesVolume:
+			ws = &spec.Mounts[i]
+		case p.ToolchainsVolume:
+			tc = &spec.Mounts[i]
+		}
+	}
+	if ws == nil || ws.Subpath != "task_a" || ws.Target != "/workspaces/task_a" || ws.ReadOnly || ws.Type != "volume" {
+		t.Fatalf("workspace must be a per-task subpath mount, got %+v", ws)
+	}
+	if tc == nil || !tc.ReadOnly || tc.Target != "/toolchains" || tc.Subpath != "" {
+		t.Fatalf("toolchains must be read-only, got %+v", tc)
+	}
+	if !strings.Contains(spec.Tmpfs[CacheDir], "size=1024m") {
+		t.Fatalf("expected private size-limited cache tmpfs, got %q", spec.Tmpfs[CacheDir])
+	}
+	env := strings.Join(spec.Env, "\n")
+	for _, want := range []string{"GOCACHE=/cache/go-build", "NPM_CONFIG_CACHE=/cache/npm", "CARGO_HOME=/cache/cargo", "MISE_CACHE_DIR=/cache/mise"} {
+		if !strings.Contains(env, want) {
+			t.Fatalf("missing %s in env", want)
+		}
+	}
+	if strings.Contains(env, "/toolchains/cache") {
+		t.Fatalf("no cache env may point at the shared toolchains volume")
+	}
+
+	// Docker payload: no full-volume mount.
+	for _, m := range dockerMounts(spec.Mounts) {
+		if m["Target"] == "/workspaces" {
+			t.Fatalf("whole workspaces volume must never be mounted")
+		}
+	}
+	dm := dockerMounts(spec.Mounts)
+	vo := dm[0]["VolumeOptions"].(map[string]any)
+	if vo["Subpath"] != "task_a" {
+		t.Fatalf("docker mount lacks Subpath: %v", dm[0])
+	}
+}
+
+func TestEnsureWorkspace(t *testing.T) {
+	root := t.TempDir()
+	p := DefaultPolicy()
+	p.WorkspacesRoot = root
+	if err := p.EnsureWorkspace("t1"); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(root + "/t1")
+	if err != nil || !fi.IsDir() || fi.Mode().Perm() != 0o750 {
+		t.Fatalf("workspace dir not created with 0750: %v %v", fi, err)
+	}
+	if err := p.EnsureWorkspace("t1"); err != nil {
+		t.Fatalf("idempotent: %v", err)
+	}
+	if err := os.Symlink("/etc", root+"/link"); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.EnsureWorkspace("link"); err == nil {
+		t.Fatalf("symlink workspace must be rejected")
+	}
+	if err := p.EnsureWorkspace("../x"); err == nil {
+		t.Fatalf("invalid id must be rejected")
+	}
+}
+
+func TestParallelCreatesRespectMaxConcurrent(t *testing.T) {
+	rt := newFakeRuntime()
+	rt.createHook = func() { time.Sleep(20 * time.Millisecond) } // widen the race window
+	ts := newTestServer(t, rt, func(p *Policy) { p.MaxConcurrent = 3 })
+
+	var wg sync.WaitGroup
+	codes := make(chan int, 12)
+	for i := 0; i < 12; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			code, _ := doReq(t, http.MethodPost, ts.URL+"/v1/sandboxes", CreateRequest{TaskID: "task" + string(rune('a'+i))})
+			codes <- code
+		}(i)
+	}
+	wg.Wait()
+	close(codes)
+	created, limited := 0, 0
+	for c := range codes {
+		switch c {
+		case http.StatusCreated:
+			created++
+		case http.StatusTooManyRequests:
+			limited++
+		default:
+			t.Fatalf("unexpected status %d", c)
+		}
+	}
+	if created != 3 || limited != 9 || len(rt.created) != 3 {
+		t.Fatalf("created=%d limited=%d runtime created=%d", created, limited, len(rt.created))
+	}
+}
+
+func TestConcurrencyCountsNonRunningActiveStates(t *testing.T) {
+	rt := newFakeRuntime()
+	rt.sandboxes["a"] = SandboxInfo{ID: "a", State: "created"}
+	rt.sandboxes["b"] = SandboxInfo{ID: "b", State: "paused"}
+	rt.sandboxes["c"] = SandboxInfo{ID: "c", State: "restarting"}
+	rt.sandboxes["d"] = SandboxInfo{ID: "d", State: "exited"}
+	ts := newTestServer(t, rt, func(p *Policy) { p.MaxConcurrent = 3 })
+	code, _ := doReq(t, http.MethodPost, ts.URL+"/v1/sandboxes", CreateRequest{TaskID: "t1"})
+	if code != http.StatusTooManyRequests {
+		t.Fatalf("expected 429, got %d", code)
+	}
+}
+
+func TestListenUnixModeAndGroup(t *testing.T) {
+	dir, err := os.MkdirTemp("", "brk")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	path := dir + "/b.sock"
+	gid := os.Getgid()
+	// Prefer a supplementary group different from the primary one to prove chgrp to a member group.
+	if groups, err := os.Getgroups(); err == nil {
+		for _, g := range groups {
+			if g != gid {
+				gid = g
+				break
+			}
+		}
+	}
+	ln, err := ListenUnix(path, gid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode().Perm() != 0o660 || fi.Mode()&os.ModeSocket == 0 {
+		t.Fatalf("socket mode = %v", fi.Mode())
+	}
+	if st, ok := fi.Sys().(*syscall.Stat_t); !ok || int(st.Gid) != gid {
+		t.Fatalf("socket gid mismatch (want %d)", gid)
+	}
+	if _, err := ListenUnix(dir+"/c.sock", 1<<30); err == nil && os.Geteuid() != 0 {
+		t.Fatalf("chgrp to a non-member group must fail for unprivileged process")
 	}
 }
