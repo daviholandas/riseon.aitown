@@ -46,10 +46,35 @@ spec:
 apiVersion: argoproj.io/v1alpha1
 kind: AppProject
 metadata:
+  name: product-onboarding
+  namespace: argocd
+spec:
+  description: Platform-owned product onboarding (Namespace with PSA/ingress labels, NetworkPolicies, ResourceQuota/LimitRange)
+  sourceRepos:
+    - "*"
+  destinations:
+    - namespace: "product-*"
+      server: https://kubernetes.default.svc
+  # Least privilege: this project is fed by the `products/*` directory generator, so it must NOT be the
+  # all-powerful `platform` project. It can create namespaces and the guardrail kinds, nothing else.
+  clusterResourceWhitelist:
+    - group: ""
+      kind: Namespace
+  namespaceResourceWhitelist:
+    - group: networking.k8s.io
+      kind: NetworkPolicy
+    - group: ""
+      kind: ResourceQuota
+    - group: ""
+      kind: LimitRange
+---
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
   name: products
   namespace: argocd
 spec:
-  description: Delivered software products (staging and opt-in public production)
+  description: Delivered software products - workload resources only (staging and opt-in public production)
   sourceRepos:
     - "*"
   destinations:
@@ -57,10 +82,28 @@ spec:
       server: https://kubernetes.default.svc
     - namespace: "product-*"
       server: https://kubernetes.default.svc
-  namespaceResourceBlacklist:
+  # No cluster-scoped resources (default) and only namespaced workload kinds. Namespace labels,
+  # NetworkPolicy, ResourceQuota, LimitRange, RBAC and Secrets are platform-owned.
+  namespaceResourceWhitelist:
+    - group: apps
+      kind: Deployment
+    - group: apps
+      kind: StatefulSet
+    - group: batch
+      kind: Job
+    - group: batch
+      kind: CronJob
     - group: ""
-      kind: ResourceQuota
+      kind: Service
     - group: ""
-      kind: LimitRange
-    - group: networking.k8s.io
-      kind: NetworkPolicy
+      kind: ConfigMap
+    - group: ""
+      kind: ServiceAccount
+    - group: ""
+      kind: PersistentVolumeClaim
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+    - group: autoscaling
+      kind: HorizontalPodAutoscaler
+    - group: policy
+      kind: PodDisruptionBudget

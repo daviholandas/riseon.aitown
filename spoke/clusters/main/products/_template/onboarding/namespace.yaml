@@ -1,0 +1,19 @@
+---
+# PLATFORM-OWNED onboarding (Argo CD project `product-onboarding`). Product authors never edit this directory
+# without platform review: it decides PSA level, network exposure and resource ceilings of the namespace.
+#
+# Copy `_template/` to `products/<app>-<stage>/` (stage: `staging` | `prod`) and rename the namespace to
+# `product-<app>-<stage>`. The directory name MUST match: the namespace is derived from it.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: product-demo-prod
+  labels:
+    # staging: `staging`, production: `production`
+    aitown.io/stage: production
+    # Production ONLY: opt-in to Envoy `public-gateway`. DELETE this label for staging namespaces,
+    # which stay internal-only (ClusterIP / `internal-gateway`).
+    aitown.io/public-ingress: "allowed"
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/warn: restricted
