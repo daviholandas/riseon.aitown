@@ -37,9 +37,9 @@ A arquitetura de segurança do **AI Town** foi desenhada em **cinco anéis GitSe
 - **SOPS + `age` Apenas na Workstation**: A chave privada (`~/.config/sops/age/keys.txt`) nunca entra no Git nem em nenhuma VPS. O comando `aitown secrets apply` descriptografa na estação do operador e injeta segredos via streaming SSH.
 - **Binários e Imagens Pinados por Digest**:
   - `security/artifacts.lock.yaml`: Checksums SHA-256 de binários de host.
-  - `security/images.lock.yaml`: **18 imagens** de container pinadas por digest imutável `sha256:...` (incluindo `cloudflared`).
+  - `security/images.lock.yaml`: **18 imagens** de container pinadas por digest imutável `sha256:...` (incluindo `cloudflared`). A auditoria cruza ambos os lockfiles com os arquivos que os usam (veja o Anel 5).
 
-## Anel 5: Esteira GitSecOps & Auditoria Estática Automatizada (26 Verificações)
+## Anel 5: Esteira GitSecOps & Auditoria Estática Automatizada (29 Verificações)
 
 - `templates/pipelines/woodpecker/container-delivery.woodpecker.yaml` aplica portões GitSecOps antes de enviar ao Forgejo Registry: detecção de segredos `gitleaks`, scan `trivy fs`, build OCI rootless com Buildah, geração de SBOM CycloneDX + portão `HIGH,CRITICAL` no `trivy image` e push imutável `--digestfile`.
 - Execute a auditoria offline antes de qualquer alteração de infraestrutura ou commit:
@@ -48,15 +48,24 @@ A arquitetura de segurança do **AI Town** foi desenhada em **cinco anéis GitSe
 ./bin/aitown security audit --static --repo . --json
 ```
 
-As **26 verificações** implementadas em `internal/security/static.go` cobrem:
+As **29 verificações** implementadas em `internal/security/static.go` cobrem:
 
 | Categoria | IDs de Verificação |
 |---|---|
-| Cadeia de Suprimentos | `sec-artifacts-lock`, `sec-images-lock`, `sec-images-lock-unblocked` |
+| Cadeia de Suprimentos | `sec-artifacts-lock`, `sec-images-lock`, `sec-images-lock-unblocked`, `sec-images-lock-crossref`, `sec-images-lock-used`, `sec-artifacts-lock-crossref` |
 | Hub Docker, Broker & Egress | `sec-hub-compose-exists`, `sec-hub-compose-digests`, `sec-hub-hermes-no-docker-sock`, `sec-hub-broker-runsc`, `sec-hub-headscale-ports`, `sec-docker-gvisor`, `sec-broker-policy`, `sec-hub-sandbox-egress` |
 | Rede & Host | `sec-headscale-acl`, `sec-nftables-drop`, `sec-k3s-hardening`, `sec-ssh-tailnet-lockdown` |
 | Spoke GitSecOps & Ingress | `sec-spoke-psa`, `sec-spoke-netpol-deny`, `sec-spoke-gateway-isolation`, `sec-spoke-certmanager-dns01`, `sec-spoke-woodpecker-k8s`, `sec-spoke-zero-port-tunnel`, `sec-gitsecops-pipeline` |
 | Segredos, Vazamentos & Factory | `sec-sops-rules`, `sec-no-plaintext-keys`, `sec-no-personal-data`, `sec-factory-sandbox` |
+
+A auditoria faz o parse das entradas (YAML multi-documento, HuJSON, Compose, código Go) e valida propriedades semânticas, de modo que comentários ou strings parecidas não satisfazem uma verificação. As verificações do Spoke são orientadas a dados: todo manifesto `Namespace` sob `spoke/` deve ter o label `pod-security.kubernetes.io/enforce` (`restricted` para `ci`, `ci-build`, `renovate`, `products` e `product-*`; `baseline` é a exceção documentada para namespaces de plataforma) e uma NetworkPolicy default-deny (`podSelector` vazio, `Ingress` + `Egress`, sem regras), exceto as isenções documentadas do control plane: `argocd`, `gateway-system` e `cert-manager`.
+
+Verificações cruzadas dos lockfiles:
+
+- `sec-images-lock-crossref`: toda imagem de terceiros pinada por digest em `hub/compose.yaml`, nas linhas `FROM` de `hub/images/**/Dockerfile` e nos manifestos `spoke/**` deve constar em `security/images.lock.yaml` com o mesmo digest. Imagens Hub construídas internamente (seção `build:`, ou imagem chamada `aitown/*`, `*/aitown-*` ou `*/aitown/*` pinada por digest, p. ex. no GHCR) não são de terceiros e ficam isentas de constar no lock; sem `build:` ainda precisam de digest.
+- `sec-images-lock-used`: toda entrada do lock deve ser referenciada ou ter `indirect: true` (opcional `via: "<motivo>"`), marcador para imagens puxadas por um chart Helm ou pelo próprio K3s.
+- `sec-artifacts-lock-crossref`: todo par `ARG <NOME>_VERSION` / `ARG <NOME>_SHA256` em `hub/images/**/Dockerfile` deve coincidir com a entrada `<nome>` de `security/artifacts.lock.yaml`. Quando o Dockerfile baixa um asset de release diferente do instalador do host, a entrada traz `dockerfile_sha256` e o `ARG` é comparado com ele em vez de `sha256`.
+- `internal/security/audit_mutation_test.go` executa todas as verificações contra um fixture válido mínimo (`internal/security/testdata/valid/`) e prova que cada uma falha quando exatamente uma mutação direcionada é aplicada.
 
 ## Próximos Passos
 

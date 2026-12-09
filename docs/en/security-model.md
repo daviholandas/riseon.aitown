@@ -2,7 +2,7 @@
 
 > **[English](security-model.md) | [Português (BR)](../pt-BR/security-model.md)**
 
-Security is enforced structurally across five GitSecOps defensive rings and audited continuously via `./bin/aitown security audit --static --json` (**26 automated checks**).
+Security is enforced structurally across five GitSecOps defensive rings and audited continuously via `./bin/aitown security audit --static --json` (**29 automated checks**).
 
 ## 1. Host & Perimeter Firewall
 
@@ -36,10 +36,27 @@ Security is enforced structurally across five GitSecOps defensive rings and audi
 
 - **Workstation-only age keys:** `.sops.yaml.example` encrypts `^(data|stringData)$` only. Plaintext `age` keys never touch Git or either VPS; `aitown secrets apply` streams decrypted manifests over SSH.
 - **Offline Shared Memory (`holographic`):** Keeps agent memory 100% local in SQLite (`embeddings: "off"`, `rerank: "off"`), eliminating DB network services and ensuring worker profiles hold strictly read-only permissions via `factory/plugin/guards.py`.
-- **Supply-chain locks:** `security/images.lock.yaml` pins 18 container images with 64-hex SHA-256 digests (`@sha256:...` in `hub/compose.yaml` and `spoke/clusters/main/platform/cloudflare-tunnel/deployment.yaml`), alongside `security/artifacts.lock.yaml` for VPS binaries.
+- **Supply-chain locks:** `security/images.lock.yaml` pins 18 container images with 64-hex SHA-256 digests (`@sha256:...` in `hub/compose.yaml` and `spoke/clusters/main/platform/cloudflare-tunnel/deployment.yaml`), alongside `security/artifacts.lock.yaml` for VPS binaries. The audit cross-checks both lockfiles against the files that use them (see section 5).
 - **SSH Host Key Trust:** `aitown` enforces `StrictHostKeyChecking=yes` (`internal/sshx`) and requires out-of-band SHA-256 fingerprint verification via `aitown host-key trust`.
 
-## 5. GitSecOps Pipeline & Automated Audit Gate (`26` Static Checks)
+## 5. GitSecOps Pipeline & Automated Audit Gate (`29` Static Checks)
 
 - `templates/pipelines/woodpecker/container-delivery.woodpecker.yaml` enforces rootless GitSecOps gates before pushing to Forgejo Registry: `gitleaks` secret detection, `trivy fs` filesystem/IaC scan, `buildah` rootless OCI archive build, `trivy image` CycloneDX SBOM generation & `HIGH,CRITICAL` CVE gate, and immutable `--digestfile` push.
-- Run `./bin/aitown security audit --static --json` locally (and in CI `.github/workflows/cli.yml`) to verify all **26 static invariants**—including `sec-ssh-tailnet-lockdown`, `sec-spoke-zero-port-tunnel`, `sec-gitsecops-pipeline`, and `sec-hub-sandbox-egress`—before every push.
+- Run `./bin/aitown security audit --static --json` locally (and in CI `.github/workflows/cli.yml`) to verify all **29 static invariants**—including `sec-ssh-tailnet-lockdown`, `sec-spoke-zero-port-tunnel`, `sec-gitsecops-pipeline`, and `sec-hub-sandbox-egress`—before every push.
+
+The audit parses its inputs (multi-document YAML, HuJSON, Compose, Go source) and asserts semantic properties, so comments or look-alike strings cannot satisfy a check. Spoke checks are data-driven: every `Namespace` manifest under `spoke/` must carry a `pod-security.kubernetes.io/enforce` label (`restricted` for `ci`, `ci-build`, `renovate`, `products` and `product-*`; `baseline` is the documented exception for platform namespaces) and a default-deny NetworkPolicy (empty `podSelector`, `Ingress` + `Egress`, no rules) except the documented control-plane exemptions `argocd`, `gateway-system` and `cert-manager`.
+
+| Category | Check IDs |
+|---|---|
+| Supply chain | `sec-artifacts-lock`, `sec-images-lock`, `sec-images-lock-unblocked`, `sec-images-lock-crossref`, `sec-images-lock-used`, `sec-artifacts-lock-crossref` |
+| Hub Docker, Broker & Egress | `sec-hub-compose-exists`, `sec-hub-compose-digests`, `sec-hub-hermes-no-docker-sock`, `sec-hub-broker-runsc`, `sec-hub-headscale-ports`, `sec-docker-gvisor`, `sec-broker-policy`, `sec-hub-sandbox-egress` |
+| Network & Host | `sec-headscale-acl`, `sec-nftables-drop`, `sec-k3s-hardening`, `sec-ssh-tailnet-lockdown` |
+| Spoke GitSecOps & Ingress | `sec-spoke-psa`, `sec-spoke-netpol-deny`, `sec-spoke-gateway-isolation`, `sec-spoke-certmanager-dns01`, `sec-spoke-woodpecker-k8s`, `sec-spoke-zero-port-tunnel`, `sec-gitsecops-pipeline` |
+| Secrets, Leaks & Factory | `sec-sops-rules`, `sec-no-plaintext-keys`, `sec-no-personal-data`, `sec-factory-sandbox` |
+
+Lockfile cross-checks:
+
+- `sec-images-lock-crossref`: every digest-pinned third-party image in `hub/compose.yaml`, `hub/images/**/Dockerfile` `FROM` lines and `spoke/**` manifests must appear in `security/images.lock.yaml` with the same digest. Self-built Hub images (a `build:` section, or an image named `aitown/*`, `*/aitown-*` or `*/aitown/*` pinned by digest, e.g. from GHCR) are not third-party and are exempt from lock membership; without `build:` they must still carry a digest.
+- `sec-images-lock-used`: every lock entry must be referenced or carry `indirect: true` (optional `via: "<reason>"`), the marker for images pulled by a Helm chart or by K3s itself.
+- `sec-artifacts-lock-crossref`: every `ARG <NAME>_VERSION` / `ARG <NAME>_SHA256` pair in `hub/images/**/Dockerfile` must match the `<name>` entry of `security/artifacts.lock.yaml`. When a Dockerfile downloads a different release asset than the host installer, the entry carries `dockerfile_sha256` and the `ARG` is compared against that instead of `sha256`.
+- `internal/security/audit_mutation_test.go` runs every check against a minimal valid fixture (`internal/security/testdata/valid/`) and proves each one fails when exactly one targeted mutation is applied.

@@ -25,7 +25,7 @@ Every command accepts global flags `--config <path>`, `--repo <dir>`, and `--jso
 | `aitown secrets list` | List SOPS+age Hub & Spoke secret profiles. |
 | `aitown secrets import-file <profile> --source <file> [--age <recipient>]` | Encrypt a local secret into `secrets/<profile>.sops.yaml`. |
 | `aitown secrets apply --target hub\|spoke\|all [--dry-run]` | Decrypt locally with workstation `age` key and stream over SSH. |
-| `aitown security audit [--static]` | Run 26 GitSecOps repository static checks (`--static`) or add live Hub & Spoke SSH runtime probes. |
+| `aitown security audit [--static]` | Run 29 GitSecOps repository static checks (`--static`) or add live Hub & Spoke SSH runtime probes. |
 | `aitown security lockdown-ssh [--target hub\|spoke\|all] [--dry-run]` | Verify active `tailscale0` `100.x` IPv4 and disable public port `22/tcp` via `nftables`. |
 | `aitown doctor [--target hub\|spoke\|all]` | Check Hub Docker/gVisor/Compose and Spoke K3s/Argo CD readiness. |
 | `aitown smoke [--target hub\|spoke\|all]` | End-to-end runtime verification gate (nonzero exit on critical failures). |

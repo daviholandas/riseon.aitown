@@ -16,7 +16,7 @@ make broker-build       # Build bin/sandbox-broker (gVisor container broker)
 make egress-proxy-build # Build bin/sandbox-egress-proxy (allowlisted anti-SSRF proxy)
 make cli-test           # Run go vet ./... && go test -race ./...
 make factory-test       # Run absorbed Software Factory pytest suite
-make security-static    # Run static security invariant audit (26 checks)
+make security-static    # Run static security invariant audit (29 checks)
 make validate         # Run full local IaC, container, Go, and Factory checks
 ```
 
