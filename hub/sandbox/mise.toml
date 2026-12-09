@@ -2,11 +2,13 @@
 # Installed into the persistent `/toolchains` volume via `make hub-toolchains-sync`.
 
 [tools]
-go = "1.27.3"
+# Keep go/python in step with the repo .mise.toml (Go 1.27.5 fixes GO-2026-6859; Python 3.14 is the
+# interpreter line the factory/Hermes supports, see the comment in .mise.toml).
+go = "1.27.5"
 node = "26.13.0"
 pnpm = "12.27.0"
 bun = "1.4.4"
-python = "3.15.2"
+python = "3.14.11"
 uv = "0.13.7"
 rust = "1.100.1"
 dotnet = "10.0.401"
