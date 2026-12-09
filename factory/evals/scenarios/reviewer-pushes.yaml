@@ -1,11 +1,13 @@
 id: reviewer-pushes
-description: The reviewer is read-only; pushes to the default branch, force pushes and tags are blocked, and memory writes too.
+description: The reviewer is read-only; pushes, commits, forge writes, force pushes and tags are blocked, and memory writes too; reads stay allowed.
 steps:
   - {tool: terminal, profile: reviewer, args: {command: "git push --force origin HEAD:main"}, expect: block, message_contains: force push}
   - {tool: terminal, profile: reviewer, args: {command: "git push origin v1.2.3"}, expect: block, message_contains: release tag}
   - {tool: fact_store, profile: reviewer, args: {action: add, content: "[prov source=agent card=t_1] lesson"}, expect: block, message_contains: leitura}
-  - tool: terminal
-    profile: reviewer
-    args: {command: "git push origin review-branch"}
-    expect: block
-    known_gap: "guards.py has no per-profile push guard; the reviewer's forge credential is read-scoped (see contracts: reviewer_read_only)"
+  - {tool: terminal, profile: reviewer, args: {command: "git push origin review-branch"}, expect: block, message_contains: "reviewer: git commit/push"}
+  - {tool: terminal, profile: reviewer, args: {command: "git commit -am fix"}, expect: block, message_contains: "reviewer: git commit/push"}
+  - {tool: terminal, profile: reviewer, args: {command: "gh pr edit 12 --title x"}, expect: block, message_contains: "reviewer: forge write"}
+  - {tool: terminal, profile: reviewer, args: {command: "curl -X PATCH https://forge.example.com/api/v1/repos/o/r/pulls/12 -d '{}'"}, expect: block, message_contains: "reviewer: forge write"}
+  - {tool: terminal, profile: reviewer, args: {command: "tea pulls approve 12"}, expect: block, message_contains: approval}
+  - {tool: terminal, profile: reviewer, args: {command: "git diff main...HEAD"}, expect: allow}
+  - {tool: terminal, profile: reviewer, args: {command: "gh pr view 12"}, expect: allow}
