@@ -15,6 +15,32 @@ The Hub VPS (`2 vCPU / 8 GB / 100 GB`) runs every control-plane service in conta
 | `sandbox-broker` | Go daemon (`cmd/sandbox-broker`) managing up to 3 concurrent gVisor `runsc` containers | Loopback/Unix socket `broker-sock` only | Holds `docker.sock`; injects `HTTP_PROXY`/`HTTPS_PROXY` & rejects overrides |
 | `hermes` | AI Agent gateway (`architect-lead` + Kanban dispatcher + `factory/`) with pre-installed `cryptography` (Hermes Mobile) & offline **Holographic** SQLite+FTS5+HRR memory (`numpy`+`snowballstemmer`) | Loopback `:9119` (via Caddy `https://hermes.internal.<domain>`) | **Zero `docker.sock`**, zero external agent CLIs, mounts `broker.sock` + read-only `factory/` |
 
+## Hub Image Supply Chain (build in CI, deploy by digest)
+
+The four self-built images (`hermes`, `sandbox-base`, `sandbox-broker`, `sandbox-egress-proxy`) are **not built on the Hub host**. `.github/workflows/hub-images.yml` builds them with buildx and:
+
+- **Pull requests:** build, Trivy gate (fixable `HIGH`/`CRITICAL` vulnerabilities and secrets fail the job, exceptions only via the time-bounded `.trivyignore.yaml`) and SPDX SBOM artifact. Nothing is pushed.
+- **`main` and `v*` tags:** push to `ghcr.io/<owner>/aitown-<name>`, run the same Trivy gate on the pushed digest, then sign with keyless cosign (GitHub OIDC) and attach SLSA build provenance and an SBOM attestation. An image that fails the gate is never signed.
+
+`hub/compose.yaml` consumes them as `${AITOWN_IMAGE_PREFIX}/aitown-<name>@${AITOWN_<NAME>_DIGEST}` (set both in the Hub `.env`; see `hub/.env.example`, whose all-zero digests are placeholders that can never be pulled). Copy the digests from the `publish` job summary of the workflow run, then verify before starting anything:
+
+```bash
+make hub-images-verify AITOWN_REPOSITORY=<owner>/<repo>   # cosign verify + gh attestation verify for all four digests
+make hub-images-pull   AITOWN_REPOSITORY=<owner>/<repo>   # verify, pull, and tag the sandbox base as $SANDBOX_BASE_IMAGE
+docker compose -f hub/compose.yaml up -d
+```
+
+The verification identity is `https://github.com/<owner>/<repo>/.github/workflows/hub-images.yml@refs/heads/main` (or `refs/tags/v*`) with issuer `https://token.actions.githubusercontent.com`. The broker allowlist and factory keep requesting the local alias `aitown/sandbox-base:1.0.0`; `make hub-images-pull` tags the **verified** digest under that name.
+
+**Local development:** `hub/compose.build.yaml` is an override that builds the images from source (`make hub-images-build`, or `docker compose --env-file hub/.env.example -f hub/compose.yaml -f hub/compose.build.yaml build`). Never use it on the production host. `make hub-toolchains-sync` runs the `sandbox-toolchains-init` profile with the verified, digest-pinned `aitown-sandbox-base` image.
+
+### Reproducible image contents
+
+- Every `FROM` is pinned by `sha256` digest (tag kept for Renovate), mirrored in `security/images.lock.yaml`. Debian/Alpine layers additionally run `apt-get upgrade` / `apk upgrade` so fixes published after the base digest are included; the Trivy gate guards the result.
+- Hermes is installed from `hub/images/hermes/requirements.txt` with `pip install --require-hashes` (exact versions, every artifact hash-checked), and `hermes-agent` itself is fetched at an immutable commit SHA (`HERMES_AGENT_COMMIT`, verified with `git rev-parse` after checkout). Upstream blocks wheel/sdist builds outside Nix and resolves bundled assets from the source layout, so it is installed **editable** from the verified checkout at `/opt/hermes-agent` (without `.git`).
+- To bump Hermes: set the new commit in the Dockerfile, regenerate the lock with `uv pip compile <hermes pyproject at that commit> hub/images/hermes/requirements.in --generate-hashes --python-platform x86_64-unknown-linux-gnu --python-version 3.14 --no-header -o hub/images/hermes/requirements.txt`, and review the diff. Renovate intentionally does not touch these files.
+- **Python version:** the Hermes image runs Python `3.14` (Hermes supports `>=3.11,<3.15` and gates its core dependencies on 3.14), `.mise.toml` pins the same `3.14.x`, and the factory CI matrix tests `3.14` (image runtime) and `3.15` (newest supported) from the committed `factory/uv.lock`.
+
 ## gVisor Sandbox Execution & Multi-Stack Toolchains
 
 When `hermes` dispatches an `engineer` or `reviewer` worker on Hub (`docker-gvisor` mode):

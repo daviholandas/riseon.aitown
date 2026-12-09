@@ -76,6 +76,8 @@ make setup-spoke-plan
 make provision
 ```
 
+Antes de o Hub convergir, defina `AITOWN_IMAGE_PREFIX` e os quatro valores `AITOWN_*_DIGEST` no `.env` do Hub (os digests vêm do resumo da execução do `hub-images.yml`) e execute `make hub-images-verify AITOWN_REPOSITORY=<owner>/<repo>`; o Hub nunca constrói suas próprias imagens (veja [Pilha do Hub](../hub-stack.md#cadeia-de-suprimentos-das-imagens-do-hub-build-no-ci-deploy-por-digest)).
+
 Durante a convergência:
 - O arquivo `hub/headscale/config.yaml` é renderizado automaticamente a partir de `config.yaml.tmpl` e `hub/.env` (`HUB_PUBLIC_IP` vincula o Headscale à NIC pública deixando `HUB_TAILNET_IP:443` livre para o Caddy), e o Hermes inicia via `aitown-hermes-entrypoint` aplicando perfis e plugins da Factory.
 - Ambos os hosts aplicam `nftables` dual-stack fail-closed (política padrão `drop`; Hub expõe `22/tcp` inicial, `443/tcp`, `3478/udp`; Spoke mantém zero portas HTTP/HTTPS públicas no modo padrão `tunnel`, expondo apenas `22/tcp` durante o bootstrap).
@@ -112,6 +114,33 @@ Estas etapas opcionais da Cloudflare podem ser adiadas com segurança até que o
 
 1. **DNSSEC e Proteção de Borda:** Ative o DNSSEC na Cloudflare (registro `DS` no registrador do domínio), *Browser Integrity Check*, regras de WAF/Rate Limiting e Cloudflare Access opcional para ambientes de staging.
 2. **Cloudflare Tunnel (`cloudflared`):** Crie o túnel no Zero Trust apontando hostnames de 1º nível `app-<nome>.<dominio>` (cobertos pelo Universal SSL gratuito da Cloudflare) para o Envoy `public-gateway`, cifre o token no perfil SOPS `spoke-cloudflared`, envie via `aitown secrets apply --target spoke` e declare os rótulos em `public_app_subdomains` (`terraform.tfvars`).
+
+## Verificar uma Release
+
+Todo asset de release é coberto pelo `SHA256SUMS.txt`, que é assinado (cosign keyless, GitHub OIDC) e atestado (proveniência de build SLSA e SBOM). Substitua `<owner>/<repo>` pelo repositório que publicou a release e `<tag>` pela tag da release.
+
+```bash
+# 1. Baixe o binário desejado, os checksums, o bundle de assinatura e o SBOM
+gh release download <tag> -R <owner>/<repo> -p 'aitown-linux-amd64' -p 'SHA256SUMS.txt' \
+  -p 'SHA256SUMS.txt.sigstore.json' -p 'sbom.cdx.json' -p 'sbom.cdx.json.sigstore.json'
+
+# 2. Verifique a assinatura do manifesto de checksums (identidade = workflow de release nessa tag)
+cosign verify-blob SHA256SUMS.txt --bundle SHA256SUMS.txt.sigstore.json \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity "https://github.com/<owner>/<repo>/.github/workflows/release.yml@refs/tags/<tag>"
+
+# 3. Verifique o binário contra o manifesto assinado
+sha256sum --ignore-missing -c SHA256SUMS.txt
+
+# 4. Verifique a proveniência SLSA (e o atestado de SBOM) no repositório de atestados do GitHub
+gh attestation verify aitown-linux-amd64 -R <owner>/<repo> \
+  --signer-workflow <owner>/<repo>/.github/workflows/release.yml
+gh attestation verify aitown-linux-amd64 -R <owner>/<repo> \
+  --signer-workflow <owner>/<repo>/.github/workflows/release.yml \
+  --predicate-type https://cyclonedx.org/bom
+```
+
+O mesmo vale para `sandbox-broker-linux-*` e `sandbox-egress-proxy-linux-*`. As imagens de container do Hub são verificadas com `make hub-images-verify` (veja [Pilha do Hub](../hub-stack.md#cadeia-de-suprimentos-das-imagens-do-hub-build-no-ci-deploy-por-digest)).
 
 ## Documentação Relacionada
 
