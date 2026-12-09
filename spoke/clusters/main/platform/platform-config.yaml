@@ -1,0 +1,33 @@
+# Raw platform manifests that used to be synced directly by the root app with unrestricted rights: Gateways and
+# HTTPRoutes, cert-manager issuers/certificates, the Cloudflare tunnel Deployment, the CoreDNS override and the day-2
+# operations manifests (backup CronJobs, node-exporter, vmauth ingest, VMRule/VMServiceScrape/VMPodScrape). They are
+# synced by the dedicated `platform-config` project (explicit kinds and destinations) after the charts that
+# define their CRDs (cert-manager wave -2, envoy-gateway wave -1).
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: platform-config
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+spec:
+  project: platform-config
+  source:
+    repoURL: https://github.com/daviholandas/riseon.aitown.git
+    targetRevision: main
+    path: spoke/clusters/main/platform
+    directory:
+      recurse: true
+      include: '{cert-manager-config/*,cloudflare-tunnel/*,coredns-custom/*,envoy-routes/*,backup/*,monitoring/*/*}.yaml'
+  destination:
+    server: https://kubernetes.default.svc
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    retry:
+      limit: 5
+      backoff:
+        duration: 10s
+        factor: 2
+        maxDuration: 3m

@@ -8,12 +8,17 @@ apiVersion: v1
 kind: Namespace
 metadata:
   name: product-demo-prod
+  annotations:
+    # Offboarding a product must never silently delete its namespace (and the PVCs in it): delete it by hand.
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
   labels:
     # staging: `staging`, production: `production`
     aitown.io/stage: production
     # Production ONLY: opt-in to Envoy `public-gateway`. DELETE this label for staging namespaces,
     # which stay internal-only (ClusterIP / `internal-gateway`).
     aitown.io/public-ingress: "allowed"
+    # Signed-image admission (Kyverno, ADR-0008): REQUIRED. Scopes the fail-closed webhook to this namespace.
+    aitown.io/image-admission: enforced
     pod-security.kubernetes.io/enforce: restricted
     pod-security.kubernetes.io/audit: restricted
     pod-security.kubernetes.io/warn: restricted

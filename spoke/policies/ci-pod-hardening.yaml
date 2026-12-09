@@ -141,6 +141,17 @@ spec:
               }
             }
           ]
+    # OPT-IN, DISABLED BY DEFAULT: user-namespace isolation. The patch is empty unless an operator
+    # labels the namespace `aitown.io/ci-build-userns: enabled` (no manifest here sets it). With
+    # `hostUsers: false` in-container root maps to an unprivileged host range, shrinking the blast
+    # radius of the root Buildah step. Needs idmapped-mount support (Linux >= 6.3, containerd >= 2.0).
+    # Enable: kubectl label namespace ci-build aitown.io/ci-build-userns=enabled, run one build and
+    # confirm Buildah still works; remove the label to roll back. See ADR-0008.
+    - patchType: JSONPatch
+      jsonPatch:
+        expression: |
+          (has(namespaceObject.metadata.labels) && 'aitown.io/ci-build-userns' in namespaceObject.metadata.labels && namespaceObject.metadata.labels['aitown.io/ci-build-userns'] == 'enabled') ?
+            [JSONPatch{op: "add", path: "/spec/hostUsers", value: false}] : []
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: MutatingAdmissionPolicyBinding

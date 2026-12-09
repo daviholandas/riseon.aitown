@@ -198,16 +198,24 @@ type GitOpsRenderReport struct {
 	FilesWritten   []string `json:"files_written"`
 }
 
-// isRepoPinnedManifest reports manifests that embed this GitOps repository's URL and branch: the root
-// Application and the product ApplicationSets (git directory generators), which must follow a private overlay.
-func isRepoPinnedManifest(base string) bool {
-	return base == "root-application.yaml" || base == "applicationsets.yaml"
+// repoPinnedManifests embed this GitOps repository's URL and branch and must follow a private overlay: the root
+// Application and `bootstrap` project, the AppProjects (exact `sourceRepos`), the Git-sourced platform Applications
+// (policies, platform-config, admission policy) and the product ApplicationSets (git directory generators).
+var repoPinnedManifests = map[string]bool{
+	"root-application.yaml": true, "applicationsets.yaml": true, "projects.yaml": true,
+	"policies.yaml": true, "platform-config.yaml": true, "kyverno.yaml": true,
 }
+
+func isRepoPinnedManifest(base string) bool { return repoPinnedManifests[base] }
+
+// defaultGitOpsRepoURL is the public GitOps repository the manifests in git point at.
+const defaultGitOpsRepoURL = "https://github.com/daviholandas/riseon.aitown.git"
 
 func rewriteRootApplicationYAML(raw []byte, repoURL, branch string) []byte {
 	out := string(raw)
 	if repoURL != "" {
-		out = strings.ReplaceAll(out, "repoURL: https://github.com/daviholandas/riseon.aitown.git", "repoURL: "+repoURL)
+		// Covers `repoURL:` fields and AppProject `sourceRepos` list entries alike.
+		out = strings.ReplaceAll(out, defaultGitOpsRepoURL, repoURL)
 	}
 	if branch != "" {
 		out = strings.ReplaceAll(out, "targetRevision: main", "targetRevision: "+branch)
@@ -239,7 +247,7 @@ func RenderRootApplicationYAML(repoDir, repoURL, branch string) ([]byte, error) 
 	return rewriteRootApplicationYAML(raw, urlTrim, revTrim), nil
 }
 
-// RenderSpokeGitOps renders spoke/policies and spoke/clusters/main into an isolated OutDir with custom domains.
+// RenderSpokeGitOps renders spoke/policies, spoke/admission and spoke/clusters/main into an isolated OutDir with custom domains.
 func RenderSpokeGitOps(opts GitOpsRenderOptions) (GitOpsRenderReport, error) {
 	domain := strings.ToLower(strings.TrimSpace(opts.Domain))
 	if !dnsHostnameRE.MatchString(domain) {
@@ -325,6 +333,12 @@ func RenderSpokeGitOps(opts GitOpsRenderOptions) (GitOpsRenderReport, error) {
 
 	if err := copyTree(filepath.Join("spoke", "policies"), false); err != nil {
 		return GitOpsRenderReport{}, fmt.Errorf("render spoke/policies: %w", err)
+	}
+	// Admission policy: carries the in-cluster registry host, so it follows the domain rewrite too.
+	if _, statErr := os.Stat(filepath.Join(repoAbs, "spoke", "admission")); statErr == nil {
+		if err := copyTree(filepath.Join("spoke", "admission"), true); err != nil {
+			return GitOpsRenderReport{}, fmt.Errorf("render spoke/admission: %w", err)
+		}
 	}
 	if err := copyTree(filepath.Join("spoke", "clusters", "main"), true); err != nil {
 		return GitOpsRenderReport{}, fmt.Errorf("render spoke/clusters/main: %w", err)

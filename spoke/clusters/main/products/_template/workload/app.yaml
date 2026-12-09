@@ -3,9 +3,14 @@
 # (Deployment, StatefulSet, Job/CronJob, Service, ConfigMap, ServiceAccount, PVC, HTTPRoute, HPA, PDB).
 # Namespace, NetworkPolicy, ResourceQuota and LimitRange are platform-owned (../onboarding).
 #
+# PersistentVolumeClaims: add `argocd.argoproj.io/sync-options: Prune=false,Delete=false` so that removing the manifest
+# (or the Application) never deletes the data.
+#
 # Image: immutable digest published by the Woodpecker `container-delivery` workflow to the Forgejo OCI registry.
 # Replace `<org>/<app>` with the Forgejo repository path and `<digest>` with the 64-hex `sha256` printed by the
-# `push-immutable-digest` step (`Published immutable digest ...`). Tags are not accepted.
+# `push-immutable-digest` step (`Published immutable digest ...`). Tags are not accepted. Admission (Kyverno, ADR-0008)
+# additionally requires the image to come from `registry.internal.<domain>` and to carry a cosign signature made by the
+# Woodpecker pipeline; unsigned, tag-only or foreign-registry images are rejected when the Pod/Deployment is created.
 apiVersion: apps/v1
 kind: Deployment
 metadata:

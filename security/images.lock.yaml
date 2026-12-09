@@ -110,4 +110,20 @@ images:
   - image: "docker.io/restic/restic:0.18.1"
     digest: "sha256:39d9072fb5651c80d75c7a811612eb60b4c06b32ffe87c2e9f3c7222e1797e76"
 
+  # ---- Spoke admission controller (Kyverno Helm chart 3.9.2; images set by digest in platform/kyverno.yaml) ----
+  - image: "reg.kyverno.io/kyverno/kyverno:v1.19.2"
+    digest: "sha256:c8c4dd09e720d2cd7fd24ca73ac28e46651001372f988e0cba3f2f612f04b955"
+    indirect: true
+    via: "kyverno Helm chart (admission controller)"
+
+  - image: "reg.kyverno.io/kyverno/kyvernopre:v1.19.2"
+    digest: "sha256:27f3cc52e628559b56d08363b85316819802086c9808606914f7805a244148f4"
+    indirect: true
+    via: "kyverno Helm chart (init container)"
+
+  - image: "reg.kyverno.io/kyverno/kyverno-cli:v1.19.2"
+    digest: "sha256:322ec5044d600930cb3af0e56dc33154a2d1d1fba58f4cadad3f47be7e78b11c"
+    indirect: true
+    via: "kyverno Helm chart (CRD migration hook)"
+
 blocked: []
