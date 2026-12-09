@@ -379,8 +379,7 @@ func TestConcurrencyLimitYieldsExactlyThree(t *testing.T) {
 	}
 }
 
-// The broker must refuse Hub secrets in exec env and never echo them back. Known gap (see the e2e report):
-// an exec with a forbidden name is currently answered 502 (the Docker layer rejects it) instead of 400.
+// The broker must refuse Hub secrets in exec env with 400 (a caller error, never 5xx) and never echo them back.
 func TestExecEnvRejectsHubSecrets(t *testing.T) {
 	sb := newSandbox(t, "e2e-env", 256)
 	const sentinel = "e2e-sentinel-must-not-appear"

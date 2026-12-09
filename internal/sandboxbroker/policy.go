@@ -366,33 +366,53 @@ func (p Policy) ResolveExecTimeout(requested int) (int, error) {
 
 // WrapWithTimeout prefixes cmd with coreutils timeout so the process group is TERMed at the
 // deadline and KILLed after ExecKillAfterSeconds (Docker has no exec-kill API).
+// The `--` goes BEFORE the duration: GNU timeout stops option parsing at DURATION, so a `--` after it would be
+// executed as the command (exit 127). Everything after DURATION is the command, even if it starts with `-`.
 func WrapWithTimeout(cmd []string, seconds int) []string {
-	out := []string{"timeout", fmt.Sprintf("--kill-after=%ds", ExecKillAfterSeconds), fmt.Sprintf("%ds", seconds), "--"}
+	out := []string{"timeout", fmt.Sprintf("--kill-after=%ds", ExecKillAfterSeconds), "--", fmt.Sprintf("%ds", seconds)}
 	return append(out, cmd...)
 }
 
 // EnsureWorkspace creates WorkspacesRoot/<taskID> (broker uid/gid, mode 0750) if missing.
 // It refuses non-directories (including symlinks). No-op when WorkspacesRoot is empty.
 func (p Policy) EnsureWorkspace(taskID string) error {
+	_, err := p.ensureWorkspace(taskID)
+	return err
+}
+
+// removeNewWorkspace deletes WorkspacesRoot/<taskID> after a failed create. It only removes an empty directory
+// (os.Remove), so a workspace that gained content or was never created by this request is never destroyed.
+func (p Policy) removeNewWorkspace(taskID string) {
+	if p.WorkspacesRoot == "" || !taskIDRegexp.MatchString(taskID) {
+		return
+	}
+	_ = os.Remove(filepath.Join(p.WorkspacesRoot, taskID))
+}
+
+// ensureWorkspace is EnsureWorkspace that also reports whether this call created the directory.
+func (p Policy) ensureWorkspace(taskID string) (created bool, err error) {
 	if p.WorkspacesRoot == "" {
-		return nil
+		return false, nil
 	}
 	if !taskIDRegexp.MatchString(taskID) {
-		return fmt.Errorf("invalid task_id %q", taskID)
+		return false, fmt.Errorf("invalid task_id %q", taskID)
 	}
 	dir := filepath.Join(p.WorkspacesRoot, taskID)
 	fi, err := os.Lstat(dir)
 	switch {
 	case err == nil:
 		if !fi.IsDir() {
-			return fmt.Errorf("workspace %s exists and is not a directory", dir)
+			return false, fmt.Errorf("workspace %s exists and is not a directory", dir)
 		}
-		return nil
+		return false, nil
 	case !errors.Is(err, os.ErrNotExist):
-		return err
+		return false, err
 	}
-	if err := os.Mkdir(dir, 0o750); err != nil && !errors.Is(err, os.ErrExist) {
-		return fmt.Errorf("create workspace: %w", err)
+	if err := os.Mkdir(dir, 0o750); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return false, nil // lost a race: someone else owns it
+		}
+		return false, fmt.Errorf("create workspace: %w", err)
 	}
-	return os.Chmod(dir, 0o750)
+	return true, os.Chmod(dir, 0o750)
 }

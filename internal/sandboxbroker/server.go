@@ -128,11 +128,15 @@ func (s *Server) createLocked(ctx context.Context, spec ValidatedSpec) (SandboxI
 	if s.policy.MaxConcurrent > 0 && active >= s.policy.MaxConcurrent {
 		return SandboxInfo{}, http.StatusTooManyRequests, fmt.Errorf("concurrency limit reached (%d active sandboxes)", active)
 	}
-	if err := s.policy.EnsureWorkspace(spec.TaskID); err != nil {
+	created, err := s.policy.ensureWorkspace(spec.TaskID)
+	if err != nil {
 		return SandboxInfo{}, http.StatusInternalServerError, fmt.Errorf("prepare workspace: %w", err)
 	}
 	info, err := s.runtime.CreateAndStart(ctx, spec)
 	if err != nil {
+		if created {
+			s.policy.removeNewWorkspace(spec.TaskID)
+		}
 		return SandboxInfo{}, http.StatusBadGateway, err
 	}
 	s.mu.Lock()
@@ -183,6 +187,11 @@ func (s *Server) handleSandboxItem(w http.ResponseWriter, r *http.Request) {
 		}
 		if len(req.Command) == 0 {
 			writeError(w, http.StatusBadRequest, "exec command cannot be empty")
+			return
+		}
+		// Request-shape errors are the caller's (400); the runtime re-validates env as defence in depth.
+		if _, err := validateEnv(req.Env); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
 		timeout, err := s.policy.ResolveExecTimeout(req.TimeoutSeconds)
