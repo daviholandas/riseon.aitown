@@ -229,6 +229,16 @@ services:
       AITOWN_FORGE_PROVIDER: ${AITOWN_FORGE_PROVIDER:-forgejo}
       AITOWN_FORGEJO_URL: ${AITOWN_FORGEJO_URL:-https://forge.internal.example.com}
       AITOWN_WOODPECKER_URL: ${AITOWN_WOODPECKER_URL:-https://ci.internal.example.com}
+      # Per-role forge identities (least privilege, see docs/en/runbooks/secrets.md). The plugin picks the acting
+      # profile's token; the sandbox provider forwards only that role's token into its sandbox (never LLM,
+      # Telegram, Woodpecker or another role's token). Woodpecker stays here for the plugin's read-only CI status.
+      AITOWN_FORGEJO_LEAD_TOKEN: ${AITOWN_FORGEJO_LEAD_TOKEN:-}
+      AITOWN_FORGEJO_ENGINEER_TOKEN: ${AITOWN_FORGEJO_ENGINEER_TOKEN:-}
+      AITOWN_FORGEJO_REVIEWER_TOKEN: ${AITOWN_FORGEJO_REVIEWER_TOKEN:-}
+      AITOWN_GITHUB_LEAD_TOKEN: ${AITOWN_GITHUB_LEAD_TOKEN:-}
+      AITOWN_GITHUB_ENGINEER_TOKEN: ${AITOWN_GITHUB_ENGINEER_TOKEN:-}
+      AITOWN_GITHUB_REVIEWER_TOKEN: ${AITOWN_GITHUB_REVIEWER_TOKEN:-}
+      # DEPRECATED shared token (plugin fallback only, logs a warning, never forwarded to sandboxes).
       AITOWN_FORGEJO_TOKEN: ${AITOWN_FORGEJO_TOKEN:-}
       AITOWN_WOODPECKER_TOKEN: ${AITOWN_WOODPECKER_TOKEN:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
