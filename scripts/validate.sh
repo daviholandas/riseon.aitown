@@ -58,7 +58,7 @@ if need_or_skip yamllint; then
   yamllint -c .yamllint.yml hub/ spoke/ factory/config/ security/
 fi
 if need_or_skip shellcheck; then
-  shellcheck bootstrap/install-vps-tools.sh scripts/validate.sh
+  shellcheck bootstrap/install-vps-tools.sh hub/images/hermes/entrypoint.sh scripts/validate.sh
 fi
 if need_or_skip kubeconform; then
   kubeconform -summary -ignore-missing-schemas spoke/policies/ spoke/clusters/

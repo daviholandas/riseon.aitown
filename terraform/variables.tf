@@ -97,7 +97,7 @@ variable "ssh_public_key" {
 variable "admin_user" {
   description = "Non-root administrative Unix user"
   type        = string
-  default     = "admin"
+  default     = "ops"
 
   validation {
     condition     = can(regex("^[a-z_][a-z0-9_-]*[$]?$", var.admin_user))

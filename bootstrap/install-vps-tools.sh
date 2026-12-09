@@ -29,7 +29,7 @@ export MISE_AUTO_INSTALL=false
 echo "Installing essential OS packages..."
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -y
-apt-get install -y git make curl ca-certificates jq nftables
+apt-get install -y git make curl ca-certificates jq nftables ansible-core python3-debian
 
 LOCK_FILE="$REPO_ROOT/security/artifacts.lock.yaml"
 if [[ ! -f "$LOCK_FILE" ]]; then
@@ -112,4 +112,10 @@ EOF
   chmod 0644 /etc/profile.d/mise.sh
 fi
 
-echo "Bootstrap tools installed and verified (mise $MISE_LOCK_VERSION, Go $GO_LOCK_VERSION)."
+if [[ -d "$REPO_ROOT/cmd/aitown" ]]; then
+  echo "Building and installing aitown CLI to /usr/local/bin/aitown..."
+  MISE_AUTO_INSTALL=false mise exec -- go build -o /usr/local/bin/aitown ./cmd/aitown
+  chmod 0755 /usr/local/bin/aitown
+fi
+
+echo "Bootstrap tools installed and verified (mise $MISE_LOCK_VERSION, Go $GO_LOCK_VERSION, ansible-core, aitown CLI)."

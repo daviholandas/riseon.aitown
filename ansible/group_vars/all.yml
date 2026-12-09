@@ -3,8 +3,9 @@
 ansible_python_interpreter: /usr/bin/python3
 
 # Administrative user
-admin_user: admin
-admin_uid: 1000
+admin_user: ops
+# Optional numeric UID; leave empty to avoid colliding with Ubuntu 26.04 default UID 1000 (`ubuntu`)
+admin_uid: ""
 
 # Tailscale client
 tailscale_version: "1.102.4"

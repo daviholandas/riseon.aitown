@@ -120,3 +120,66 @@
     owner: root
     group: root
     mode: "0644"
+
+- name: Apply Spoke PSA namespaces before Argo CD bootstrap
+  ansible.builtin.command:
+    cmd: "k3s kubectl apply -f {{ playbook_dir }}/../spoke/policies/namespaces.yaml"
+  environment:
+    KUBECONFIG: /etc/rancher/k3s/k3s.yaml
+  register: spoke_ns_apply
+  changed_when: "'created' in spoke_ns_apply.stdout or 'configured' in spoke_ns_apply.stdout"
+  when: not ansible_check_mode
+
+- name: Download checksum-verified Argo CD manifest
+  ansible.builtin.get_url:
+    url: "{{ (lock_artifacts.artifacts | selectattr('name', 'equalto', 'argocd') | first).url }}"
+    dest: /var/tmp/argocd-install.yaml
+    checksum: "sha256:{{ (lock_artifacts.artifacts | selectattr('name', 'equalto', 'argocd') | first).sha256 }}"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Install Argo CD control plane with server-side apply
+  ansible.builtin.command:
+    cmd: k3s kubectl apply --server-side --force-conflicts -n argocd -f /var/tmp/argocd-install.yaml
+  environment:
+    KUBECONFIG: /etc/rancher/k3s/k3s.yaml
+  register: argocd_apply
+  changed_when: "'created' in argocd_apply.stdout or 'configured' in argocd_apply.stdout"
+  when: not ansible_check_mode
+
+- name: Wait for Argo CD Application CRD to become Established
+  ansible.builtin.command:
+    cmd: k3s kubectl wait --for=condition=Established crd/applications.argoproj.io --timeout=120s
+  environment:
+    KUBECONFIG: /etc/rancher/k3s/k3s.yaml
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Enable Argo CD HTTP backend mode behind Envoy Gateway TLS termination
+  ansible.builtin.command:
+    cmd: >-
+      k3s kubectl -n argocd patch configmap argocd-cmd-params-cm
+      --type merge -p '{"data":{"server.insecure":"true"}}'
+  environment:
+    KUBECONFIG: /etc/rancher/k3s/k3s.yaml
+  register: argocd_insecure_patch
+  changed_when: "'no change' not in (argocd_insecure_patch.stdout | default(''))"
+  when: not ansible_check_mode
+
+- name: Restart Argo CD server when insecure backend mode changed
+  ansible.builtin.command:
+    cmd: k3s kubectl -n argocd rollout restart deployment/argocd-server
+  environment:
+    KUBECONFIG: /etc/rancher/k3s/k3s.yaml
+  when:
+    - not ansible_check_mode
+    - argocd_insecure_patch is changed
+
+- name: Wait for Argo CD server deployment rollout
+  ansible.builtin.command:
+    cmd: k3s kubectl -n argocd rollout status deployment/argocd-server --timeout=300s
+  environment:
+    KUBECONFIG: /etc/rancher/k3s/k3s.yaml
+  changed_when: false
+  when: not ansible_check_mode

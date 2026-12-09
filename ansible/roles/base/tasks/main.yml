@@ -89,7 +89,7 @@
 - name: Ensure non-root administrative user exists
   ansible.builtin.user:
     name: "{{ admin_user }}"
-    uid: "{{ admin_uid }}"
+    uid: "{{ admin_uid | default(omit, true) }}"
     shell: /bin/bash
     groups: sudo
     append: true

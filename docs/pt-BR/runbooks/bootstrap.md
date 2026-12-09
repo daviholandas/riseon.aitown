@@ -49,7 +49,11 @@ Nunca confie em Trust On First Use (TOFU). Obtenha a impressão digital da host 
 ./bin/aitown host-key trust --host <spoke-host> --fingerprint SHA256:<spoke-fp>
 ```
 
-Provisione a infraestrutura base (estado Terraform sem backend conforme aplicável), execute a inicialização do host (`aitown host init`) e valide a fronteira SSH antes de rodar a convergência Ansible.
+Provisione a infraestrutura base (estado Terraform sem backend conforme aplicável), execute a inicialização do host (`aitown host init`, criando o usuário sudo unificado `ops`) e valide a fronteira SSH antes de rodar a convergência Ansible. Caso o repositório base seja público, renderize um overlay GitOps privado mantendo seu domínio real fora do Git público:
+
+```bash
+./bin/aitown gitops render --domain <seu-dominio> --repo-url <repo-gitops-privado> --out <diretorio-overlay>
+```
 
 ## 4. Provisionamento do Hub & Spoke
 
@@ -66,16 +70,17 @@ make setup-hub-plan
 make setup-spoke-plan
 ```
 
-3. Aplique a convergência do Hub e do Spoke (com o hash do plano gerado ou `aitown provision`):
+3. Aplique a convergência do Hub e do Spoke (com o hash do plano gerado ou `aitown provision`, passando `--gitops-repo <repo-gitops-privado>` ao usar overlay privado no Spoke):
 
 ```bash
 make provision
 ```
 
 Durante a convergência:
-- Ambos os hosts aplicam `nftables` fail-closed (política padrão `drop`; Hub expõe `22/tcp` inicial, `443/tcp`, `3478/udp`; Spoke mantém zero portas HTTP/HTTPS públicas no modo padrão `tunnel`, expondo apenas `22/tcp` durante o bootstrap).
+- O arquivo `hub/headscale/config.yaml` é renderizado automaticamente a partir de `config.yaml.tmpl` e `hub/.env` (`HUB_PUBLIC_IP` vincula o Headscale à NIC pública deixando `HUB_TAILNET_IP:443` livre para o Caddy), e o Hermes inicia via `aitown-hermes-entrypoint` aplicando perfis e plugins da Factory.
+- Ambos os hosts aplicam `nftables` dual-stack fail-closed (política padrão `drop`; Hub expõe `22/tcp` inicial, `443/tcp`, `3478/udp`; Spoke mantém zero portas HTTP/HTTPS públicas no modo padrão `tunnel`, expondo apenas `22/tcp` durante o bootstrap).
 - O Hub inicia o Docker Engine com `runsc` (gVisor) configurado para até 3 sandboxes paralelos de agentes, `sandbox-broker` + `sandbox-egress-proxy` sem expor `docker.sock` ao Hermes, coordenação Headscale, Caddy para TLS interno na Tailnet, Komodo Core/Periphery e Hermes + o motor absorvido `factory/` usando memória offline Holographic SQLite.
-- O Spoke sobe o cluster K3s single-node com Pod Security Admission por namespace (`restricted` para `ci`, `renovate`, `products`; `baseline` para `argocd`, `forge`, `monitoring`), NetworkPolicies `default-deny` e Argo CD App-of-Apps sincronizando Forgejo, Woodpecker CI (GitSecOps Buildah rootless + `gitleaks`/`trivy`), Envoy Gateway, `cloudflared`, cert-manager, VictoriaMetrics e Grafana.
+- O Spoke sobe o cluster K3s single-node + Argo CD verificado por checksum (modo `insecure` atrás da terminação TLS do Envoy Gateway), Pod Security Admission por namespace (`restricted` para `ci`, `renovate`, `products`; `baseline` para `argocd`, `forge`, `monitoring`), NetworkPolicies `default-deny` e Argo CD App-of-Apps sincronizando Forgejo, Woodpecker CI (GitSecOps Buildah rootless + `gitleaks`/`trivy`), Envoy Gateway, `cloudflared`, cert-manager, VictoriaMetrics e Grafana.
 
 ## 5. Streaming de Segredos (SOPS Somente na Workstation)
 

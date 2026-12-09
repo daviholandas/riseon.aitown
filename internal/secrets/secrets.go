@@ -4,13 +4,18 @@ package secrets
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"sort"
 	"strings"
+
+	"gopkg.in/yaml.v3"
 
 	"github.com/daviholandas/riseon.aitown/internal/sshx"
 )
@@ -80,7 +85,7 @@ func Catalog(repoDir string) []Profile {
 			Name:        "spoke-woodpecker",
 			Target:      "spoke",
 			FilePath:    filepath.Join(secDir, "spoke-woodpecker.sops.yaml"),
-			RemoteDest:  "ci/woodpecker-secret",
+			RemoteDest:  "ci/woodpecker-secrets",
 			Kind:        "k8s-manifest",
 			Description: "Woodpecker agent RPC secret and Forgejo OAuth client secret",
 		},
@@ -96,7 +101,7 @@ func Catalog(repoDir string) []Profile {
 			Name:        "spoke-renovate",
 			Target:      "spoke",
 			FilePath:    filepath.Join(secDir, "spoke-renovate.sops.yaml"),
-			RemoteDest:  "renovate/renovate-token",
+			RemoteDest:  "renovate/renovate-env",
 			Kind:        "k8s-manifest",
 			Description: "Renovate bot token for dependency updates",
 		},
@@ -119,6 +124,60 @@ func FindProfile(repoDir, name string) (Profile, error) {
 		}
 	}
 	return Profile{}, fmt.Errorf("unknown secret profile %q", name)
+}
+
+var safeEnvKeyRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+func formatDotenvValue(v string) string {
+	if v == "" || strings.ContainsAny(v, " \t#$\"'\\") {
+		if !strings.Contains(v, "'") {
+			return "'" + v + "'"
+		}
+		repl := strings.NewReplacer(`\`, `\\`, `"`, `\"`, `$`, `\$`)
+		return `"` + repl.Replace(v) + `"`
+	}
+	return v
+}
+
+func formatHubEnv(plaintext string) (string, error) {
+	var doc struct {
+		Data       map[string]string `yaml:"data"`
+		StringData map[string]string `yaml:"stringData"`
+	}
+	if err := yaml.Unmarshal([]byte(plaintext), &doc); err == nil && (len(doc.Data) > 0 || len(doc.StringData) > 0) {
+		merged := make(map[string]string, len(doc.Data)+len(doc.StringData))
+		for k, v := range doc.Data {
+			if decoded, decErr := base64.StdEncoding.DecodeString(strings.TrimSpace(v)); decErr == nil {
+				merged[k] = string(decoded)
+			} else {
+				merged[k] = v
+			}
+		}
+		for k, v := range doc.StringData {
+			merged[k] = v
+		}
+		keys := make([]string, 0, len(merged))
+		for k := range merged {
+			if !safeEnvKeyRE.MatchString(k) {
+				return "", fmt.Errorf("invalid env key %q in hub secret", k)
+			}
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		var b strings.Builder
+		for _, k := range keys {
+			v := merged[k]
+			if strings.ContainsAny(v, "\r\n") {
+				return "", fmt.Errorf("env value for %s contains newline", k)
+			}
+			b.WriteString(k)
+			b.WriteByte('=')
+			b.WriteString(formatDotenvValue(v))
+			b.WriteByte('\n')
+		}
+		return b.String(), nil
+	}
+	return plaintext, nil
 }
 
 // Decrypt locally decrypts a SOPS-encrypted file via `sops -d` on stdout.
@@ -202,6 +261,12 @@ func Apply(
 		plaintext, err := Decrypt(ctx, runner, prof.FilePath)
 		if err != nil {
 			return results, err
+		}
+		if prof.Kind == "hub-env" {
+			plaintext, err = formatHubEnv(plaintext)
+			if err != nil {
+				return results, fmt.Errorf("format %s: %w", prof.Name, err)
+			}
 		}
 		if dryRun {
 			results = append(results, ApplyResult{

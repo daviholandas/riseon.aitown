@@ -5,6 +5,14 @@ All notable changes to **AI Town** (`riseon.aitown`) are documented in this file
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed & Fixed (Pre-Release VPS Readiness)
+- **Headscale / Caddy Port Isolation:** Bound Headscale to `${HUB_PUBLIC_IP}:443` / `:3478` (`hub/.env.example`, `hub/compose.yaml`), freeing `${HUB_TAILNET_IP}:443` for Caddy internal TLS, and ignored generated `hub/headscale/config.yaml` in `.gitignore`.
+- **Hermes Entrypoint & `/toolchains` Permissions:** Added `hub/images/hermes/entrypoint.sh` (`aitown-hermes-entrypoint`) to reconcile Factory profiles/plugins into `HERMES_HOME` on startup, wired optional `./hermes/.env`, and guarded root-only `chown` in `aitown-toolchains-sync`.
+- **Dual-Stack Bootstrap & Unified Admin (`ops`):** Unified Ansible, Terraform, and `aitown host init` around `ops` with optional `admin_uid`, added IPv6 SSH bootstrap rate-limiting to `nftables.conf.j2`, added checksum-verified Argo CD bootstrap to `ansible/roles/k3s/tasks/main.yml`, and added `ansible-core`, `python3-debian`, and `/usr/local/bin/aitown` build to `bootstrap/install-vps-tools.sh`.
+- **Public-Repo GitOps & SOPS Hub Env Conversion:** Normalized `PlanSetup` hashes across workstation/VPS paths, added `aitown gitops render` and `aitown gitops render-headscale`, and converted YAML `stringData`/`data` SOPS payloads to sorted `KEY=VALUE` streams for `hub-env` targets (added `secrets/examples/hub-core.example.yaml`).
+
 ## [1.0.0] - 2026-12-08
 
 ### Added

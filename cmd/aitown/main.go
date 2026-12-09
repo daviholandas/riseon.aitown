@@ -53,9 +53,18 @@ var (
 	flagBranch         string
 	flagChecks         []string
 	flagCredFile       string
-	flagLockdownTarget string
-	flagLockdownDryRun bool
-	flagRemoteRepo     string
+	flagLockdownTarget    string
+	flagLockdownDryRun    bool
+	flagRemoteRepo        string
+	flagProvisionRepo     string
+	flagSetupAdminUser    string
+	flagGitOpsRepo        string
+	flagGitOpsBranch      string
+	flagRenderRepoURL     string
+	flagRenderBranch      string
+	flagDomain            string
+	flagInternalDomain    string
+	flagOutDir            string
 )
 
 var rootCmd = &cobra.Command{
@@ -157,7 +166,7 @@ var preflightCmd = &cobra.Command{
 
 var hostCmd = &cobra.Command{
 	Use:   "host",
-	Short: "Initialize clean Ubuntu 24.04 Hub/Spoke VPS hosts",
+	Short: "Initialize clean Ubuntu 26.04 LTS Hub/Spoke VPS hosts",
 }
 
 var hostInitCmd = &cobra.Command{
@@ -237,10 +246,13 @@ var setupCmd = &cobra.Command{
 		ctx, cancel := signalContext()
 		defer cancel()
 		rep, err := provision.ApplySetup(ctx, provision.SetupOptions{
-			Role:        flagRole,
-			RepoDir:     resolveRepoDir(),
-			DryRun:      flagDryRun,
-			ApprovePlan: flagApprovePlan,
+			Role:          flagRole,
+			RepoDir:       resolveRepoDir(),
+			AdminUser:     flagSetupAdminUser,
+			GitOpsRepoURL: flagGitOpsRepo,
+			GitOpsBranch:  flagGitOpsBranch,
+			DryRun:        flagDryRun,
+			ApprovePlan:   flagApprovePlan,
 		})
 		if err != nil {
 			return err
@@ -267,12 +279,15 @@ var provisionCmd = &cobra.Command{
 		ctx, cancel := signalContext()
 		defer cancel()
 		rep, err := provision.Run(ctx, provision.ProvisionOptions{
-			Target:      flagTarget,
-			RepoDir:     resolveRepoDir(),
-			Config:      cfg,
-			DryRun:      flagDryRun,
-			ApprovePlan: flagApprovePlan,
-			SSH:         client,
+			Target:        flagTarget,
+			RepoDir:       resolveRepoDir(),
+			RemoteRepoDir: flagProvisionRepo,
+			GitOpsRepoURL: flagGitOpsRepo,
+			GitOpsBranch:  flagGitOpsBranch,
+			Config:        cfg,
+			DryRun:        flagDryRun,
+			ApprovePlan:   flagApprovePlan,
+			SSH:           client,
 		})
 		if err != nil {
 			return err
@@ -722,6 +737,51 @@ var credentialsCmd = &cobra.Command{
 	},
 }
 
+var gitopsCmd = &cobra.Command{
+	Use:   "gitops",
+	Short: "Render private GitOps overlays and Headscale configurations without committing personal domains",
+}
+
+var gitopsRenderCmd = &cobra.Command{
+	Use:   "render",
+	Short: "Render spoke/policies and spoke/clusters/main into --out with custom domains and GitOps URL",
+	RunE: func(cmd *cobra.Command, args []string) error {
+		rep, err := provision.RenderSpokeGitOps(provision.GitOpsRenderOptions{
+			RepoDir:        resolveRepoDir(),
+			OutDir:         config.ExpandTilde(flagOutDir),
+			Domain:         flagDomain,
+			InternalDomain: flagInternalDomain,
+			RepoURL:        flagRenderRepoURL,
+			TargetRevision: flagRenderBranch,
+		})
+		if err != nil {
+			return err
+		}
+		if flagJSON {
+			return printJSON(rep)
+		}
+		fmt.Printf("Rendered %d Spoke GitOps files into %s (domain=%s, internal_domain=%s)\n",
+			len(rep.FilesWritten), rep.OutDir, rep.Domain, rep.InternalDomain)
+		return nil
+	},
+}
+
+var gitopsRenderHeadscaleCmd = &cobra.Command{
+	Use:   "render-headscale",
+	Short: "Render hub/headscale/config.yaml from config.yaml.tmpl and hub/.env",
+	RunE: func(cmd *cobra.Command, args []string) error {
+		dest, err := provision.RenderHubHeadscaleConfig(resolveRepoDir())
+		if err != nil {
+			return err
+		}
+		if flagJSON {
+			return printJSON(map[string]any{"status": "rendered", "path": dest})
+		}
+		fmt.Printf("Rendered Headscale config at %s\n", dest)
+		return nil
+	},
+}
+
 var skillsCmd = &cobra.Command{
 	Use:   "skills",
 	Short: "Inspect or export embedded AI Town operator skills",
@@ -763,12 +823,26 @@ func init() {
 	hostKeyTrustCmd.Flags().StringVar(&flagFingerprint, "fingerprint", "", "Expected out-of-band SHA256:... fingerprint")
 
 	setupCmd.Flags().StringVar(&flagRole, "role", "", "Node role: hub | spoke")
+	setupCmd.Flags().StringVar(&flagSetupAdminUser, "admin-user", "", "Override Ansible admin_user during setup")
+	setupCmd.Flags().StringVar(&flagGitOpsRepo, "gitops-repo", "", "Override Argo CD root repoURL (spoke setup)")
+	setupCmd.Flags().StringVar(&flagGitOpsBranch, "gitops-branch", "", "Override Argo CD root targetRevision (spoke setup)")
 	setupCmd.Flags().BoolVar(&flagDryRun, "dry-run", false, "Compute deterministic SHA-256 setup plan without mutating host")
 	setupCmd.Flags().StringVar(&flagApprovePlan, "approve-plan", "", "Expected SHA-256 plan approval hash")
 
 	provisionCmd.Flags().StringVar(&flagTarget, "target", "all", "Provision target: hub | spoke | all")
+	provisionCmd.Flags().StringVar(&flagProvisionRepo, "remote-repo", "/opt/aitown/repo", "Repository path on remote Hub/Spoke VPS")
+	provisionCmd.Flags().StringVar(&flagGitOpsRepo, "gitops-repo", "", "Override Argo CD root repoURL on Spoke")
+	provisionCmd.Flags().StringVar(&flagGitOpsBranch, "gitops-branch", "", "Override Argo CD root targetRevision on Spoke")
 	provisionCmd.Flags().BoolVar(&flagDryRun, "dry-run", false, "Plan workstation -> Hub/Spoke provisioning without mutating")
 	provisionCmd.Flags().StringVar(&flagApprovePlan, "approve-plan", "", "Expected SHA-256 plan approval hash")
+
+	gitopsRenderCmd.Flags().StringVar(&flagDomain, "domain", "", "Primary public domain (required)")
+	gitopsRenderCmd.Flags().StringVar(&flagInternalDomain, "internal-domain", "", "Private Tailnet domain (defaults to internal.<domain>)")
+	gitopsRenderCmd.Flags().StringVar(&flagOutDir, "out", "", "Destination output directory outside source repo (required)")
+	gitopsRenderCmd.Flags().StringVar(&flagRenderRepoURL, "repo-url", "", "Private GitOps repository URL for root-application.yaml")
+	gitopsRenderCmd.Flags().StringVar(&flagRenderBranch, "branch", "main", "Target revision branch for root-application.yaml")
+	_ = gitopsRenderCmd.MarkFlagRequired("domain")
+	_ = gitopsRenderCmd.MarkFlagRequired("out")
 
 	secretsImportCmd.Flags().StringVar(&flagSourceFile, "source", "", "Plaintext source file to encrypt")
 	secretsImportCmd.Flags().StringVar(&flagAgeRecip, "age", "", "Age public recipient (defaults to $SOPS_AGE_RECIPIENTS)")
@@ -806,6 +880,7 @@ func init() {
 	securityCmd.AddCommand(securityAuditCmd, securityLockdownSSHCmd)
 	repoCmd.AddCommand(repoHardenCmd)
 	factoryCmd.AddCommand(factoryStatusCmd, factoryModeCmd, factorySyncCmd, factoryVerifyCmd)
+	gitopsCmd.AddCommand(gitopsRenderCmd, gitopsRenderHeadscaleCmd)
 	skillsCmd.AddCommand(skillsInstallCmd)
 
 	rootCmd.AddCommand(
@@ -816,6 +891,7 @@ func init() {
 		hostKeyCmd,
 		setupCmd,
 		provisionCmd,
+		gitopsCmd,
 		secretsCmd,
 		securityCmd,
 		doctorCmd,

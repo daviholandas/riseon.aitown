@@ -20,8 +20,10 @@ A CLI `aitown` (`cmd/aitown/main.go`) substitui scripts dispersos e uma TUI anti
 | `aitown preflight` | Valida ferramentas locais, tokens, configuração SSH e pré-requisitos antes do provisionamento |
 | `aitown host-key trust --host <host> --fingerprint SHA256:<fp>` | Fixa explicitamente a chave pública SSH verificada fora de banda (proíbe TOFU) |
 | `aitown host init` | Prepara o host VPS Ubuntu 26.04 LTS recém-criado (usuário administrativo não-root, SSH endurecido, chaves) |
-| `aitown provision` | Orquestra a convergência declarativa externa de Hub e Spoke |
-| `aitown setup` | Executa ou planeja (`--dry-run`, `--approve-plan`) a convergência local no nó alvo |
+| `aitown provision [--remote-repo <path>] [--gitops-repo <url>] [--gitops-branch <rev>] [--dry-run] [--approve-plan <hash>]` | Orquestra a convergência declarativa externa de Hub e Spoke via SSH |
+| `aitown setup --role hub\|spoke [--admin-user <user>] [--gitops-repo <url>] [--gitops-branch <rev>] [--dry-run] [--approve-plan <hash>]` | Executa ou planeja a convergência local no nó alvo (renderiza Headscale no Hub; aplica policies + root app Argo CD no Spoke) |
+| `aitown gitops render --domain <d> --out <dir> [--internal-domain <id>] [--repo-url <url>] [--branch main]` | Renderiza `spoke/policies` e `spoke/clusters/main` com domínios/URLs reais em diretório isolado fora do repositório público |
+| `aitown gitops render-headscale` | Gera `hub/headscale/config.yaml` a partir de `config.yaml.tmpl` e `hub/.env` |
 | `aitown secrets import-file <perfil> --source <arquivo>` | Criptografa um segredo externo em `.sops.yaml` usando `$SOPS_AGE_RECIPIENTS` |
 | `aitown secrets apply` | Descriptografa localmente via `age` e aplica segredos via streaming SSH (sem chave privada na VPS) |
 | `aitown security audit --static --repo .` | Executa offline as 26 verificações estáticas GitSecOps, lockfiles, Hub, Spoke, SOPS e vazamentos |

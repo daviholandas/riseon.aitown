@@ -31,8 +31,11 @@ RUN groupadd --gid 1000 aitown && \
     mkdir -p /var/lib/aitown/hermes-home/memory /workspaces /opt/aitown/factory && \
     chown -R 1000:1000 /var/lib/aitown /workspaces /home/aitown
 
+COPY hub/images/hermes/entrypoint.sh /usr/local/bin/aitown-hermes-entrypoint
+RUN chmod 0755 /usr/local/bin/aitown-hermes-entrypoint
+
 USER 1000:1000
 WORKDIR /workspaces
 
-ENTRYPOINT ["/usr/bin/tini", "--"]
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/aitown-hermes-entrypoint"]
 CMD ["hermes", "gateway", "run"]

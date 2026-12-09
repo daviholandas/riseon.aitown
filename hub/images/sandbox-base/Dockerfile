@@ -56,6 +56,10 @@ RUN chmod 0644 /etc/aitown/sandbox-mise.toml
 RUN cat <<'EOF' > /usr/local/bin/aitown-toolchains-sync
 #!/usr/bin/env bash
 set -euo pipefail
+if [[ ! -w /toolchains ]]; then
+  echo "ERROR: /toolchains is not writable by uid $(id -u)" >&2
+  exit 1
+fi
 mkdir -p \
   /toolchains/cache/mise \
   /toolchains/cache/go \
@@ -70,7 +74,9 @@ mkdir -p \
   /toolchains/rustup \
   /toolchains/shims
 mise install -y
-chown -R 1000:1000 /toolchains
+if [[ "$(id -u)" -eq 0 ]]; then
+  chown -R 1000:1000 /toolchains
+fi
 EOF
 RUN chmod 0755 /usr/local/bin/aitown-toolchains-sync
 

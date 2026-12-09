@@ -13,20 +13,24 @@ import (
 
 // SetupOptions configures root-executed local VPS convergence for Hub or Spoke.
 type SetupOptions struct {
-	Role        string // hub | spoke
-	RepoDir     string
-	DryRun      bool
-	ApprovePlan string
-	RunLocal    func(ctx context.Context, dir, name string, args ...string) error
+	Role          string // hub | spoke
+	RepoDir       string
+	AdminUser     string
+	GitOpsRepoURL string
+	GitOpsBranch  string
+	DryRun        bool
+	ApprovePlan   string
+	RunLocal      func(ctx context.Context, dir, name string, args ...string) error
 }
 
 // PlanSetup computes the deterministic SHA-256 plan for local Hub or Spoke convergence.
+// Commands use canonical repo-relative paths so the plan hash matches across workstation and VPS.
 func PlanSetup(role, repoDir string) (Plan, error) {
+	_ = repoDir
 	role = strings.ToLower(strings.TrimSpace(role))
 	if role != "hub" && role != "spoke" {
 		return Plan{}, fmt.Errorf("invalid role %q (allowed: hub, spoke)", role)
 	}
-	playbook := filepath.Join(repoDir, "ansible", role+".yml")
 	p := Plan{
 		Action: "setup-" + role,
 		Target: role,
@@ -35,13 +39,13 @@ func PlanSetup(role, repoDir string) (Plan, error) {
 				ID:          "ansible-check",
 				Target:      role,
 				Description: "Syntax-check Ansible playbook for " + role,
-				Command:     fmt.Sprintf("ansible-playbook --syntax-check -i localhost, %s", playbook),
+				Command:     fmt.Sprintf("ansible-playbook --syntax-check -i localhost, ansible/%s.yml", role),
 			},
 			{
 				ID:          "ansible-converge",
 				Target:      role,
 				Description: "Apply hardened OS, nftables, Tailscale, and " + role + " runtime roles",
-				Command:     fmt.Sprintf("ansible-playbook -i localhost, -c local %s", playbook),
+				Command:     fmt.Sprintf("ansible-playbook -i localhost, -c local ansible/%s.yml", role),
 			},
 		},
 	}
@@ -49,15 +53,15 @@ func PlanSetup(role, repoDir string) (Plan, error) {
 		p.Steps = append(p.Steps, PlanStep{
 			ID:          "hub-compose",
 			Target:      "hub",
-			Description: "Build sandbox-broker/hermes/sandbox-base images and bring up Hub compose stack",
-			Command:     fmt.Sprintf("docker compose -f %s up -d --build", filepath.Join(repoDir, "hub", "compose.yaml")),
+			Description: "Render hub/headscale/config.yaml, build sandbox-broker/egress-proxy/hermes/sandbox-base images, and bring up Hub compose stack",
+			Command:     "docker compose -f hub/compose.yaml up -d --build",
 		})
 	} else {
 		p.Steps = append(p.Steps, PlanStep{
 			ID:          "spoke-policies",
 			Target:      "spoke",
-			Description: "Apply Spoke namespace PSA, NetworkPolicies, ResourceQuotas, and root Argo CD app",
-			Command:     fmt.Sprintf("k3s kubectl apply -f %s -f %s", filepath.Join(repoDir, "spoke", "policies"), filepath.Join(repoDir, "spoke", "clusters", "main", "root-application.yaml")),
+			Description: "Converge K3s + checksum-verified Argo CD, then apply Spoke namespace PSA, NetworkPolicies, ResourceQuotas, and root Argo CD app",
+			Command:     "k3s kubectl apply -f spoke/policies -f spoke/clusters/main/root-application.yaml",
 		})
 	}
 	p.ComputeHash()
@@ -96,10 +100,25 @@ func ApplySetup(ctx context.Context, opts SetupOptions) (ExecutionReport, error)
 	if _, statErr := os.Stat(playbook); statErr != nil {
 		return ExecutionReport{}, fmt.Errorf("missing playbook %s: %w", playbook, statErr)
 	}
-	if err := execFn(ctx, opts.RepoDir, "ansible-playbook", "-i", "localhost,", "-c", "local", playbook); err != nil {
+	ansibleArgs := []string{"-i", "localhost,", "-c", "local"}
+	if admin := strings.TrimSpace(opts.AdminUser); admin != "" {
+		if err := ValidateAdminUser(admin); err != nil {
+			return ExecutionReport{}, err
+		}
+		ansibleArgs = append(ansibleArgs, "-e", "admin_user="+admin)
+	}
+	ansibleArgs = append(ansibleArgs, playbook)
+
+	if err := execFn(ctx, opts.RepoDir, "ansible-playbook", ansibleArgs...); err != nil {
 		return ExecutionReport{}, err
 	}
 	if opts.Role == "hub" {
+		tmplPath := filepath.Join(opts.RepoDir, "hub", "headscale", "config.yaml.tmpl")
+		if _, statErr := os.Stat(tmplPath); statErr == nil {
+			if _, err := RenderHubHeadscaleConfig(opts.RepoDir); err != nil {
+				return ExecutionReport{}, err
+			}
+		}
 		composePath := filepath.Join(opts.RepoDir, "hub", "compose.yaml")
 		if err := execFn(ctx, opts.RepoDir, "docker", "compose", "-f", composePath, "up", "-d", "--build"); err != nil {
 			return ExecutionReport{}, err
@@ -109,6 +128,26 @@ func ApplySetup(ctx context.Context, opts SetupOptions) (ExecutionReport, error)
 		rootApp := filepath.Join(opts.RepoDir, "spoke", "clusters", "main", "root-application.yaml")
 		if err := execFn(ctx, opts.RepoDir, "k3s", "kubectl", "apply", "-f", policiesDir); err != nil {
 			return ExecutionReport{}, err
+		}
+		if strings.TrimSpace(opts.GitOpsRepoURL) != "" || strings.TrimSpace(opts.GitOpsBranch) != "" {
+			rendered, err := RenderRootApplicationYAML(opts.RepoDir, opts.GitOpsRepoURL, opts.GitOpsBranch)
+			if err != nil {
+				return ExecutionReport{}, err
+			}
+			tmp, err := os.CreateTemp("", "aitown-root-app-*.yaml")
+			if err != nil {
+				return ExecutionReport{}, fmt.Errorf("create temp root application: %w", err)
+			}
+			tmpName := tmp.Name()
+			defer os.Remove(tmpName)
+			if _, err := tmp.Write(rendered); err != nil {
+				_ = tmp.Close()
+				return ExecutionReport{}, err
+			}
+			if err := tmp.Close(); err != nil {
+				return ExecutionReport{}, err
+			}
+			rootApp = tmpName
 		}
 		if err := execFn(ctx, opts.RepoDir, "k3s", "kubectl", "apply", "-f", rootApp); err != nil {
 			return ExecutionReport{}, err

@@ -25,7 +25,7 @@ Never commit `keys.txt` or `AGE-SECRET-KEY-*` anywhere inside the repository or 
 
 Use the `aitown secrets` command group to manage secret profiles without leaving plaintext artifacts behind:
 
-1. Prepare the temporary secret value outside the repository (or pipe directly from a password manager).
+1. Prepare the temporary secret value outside the repository (or pipe directly from a password manager). Templates live in `secrets/examples/` (including `hub-core.example.yaml` and `hermes-runtime.example.yaml`; Hub profiles authored in Kubernetes `stringData` YAML are converted automatically to Docker Compose `KEY=VALUE` `.env` format during `aitown secrets apply`).
 2. Import and encrypt it into the SOPS store:
 
 ```bash

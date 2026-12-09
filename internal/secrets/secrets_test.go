@@ -65,3 +65,47 @@ func TestApplyStreamsWithoutWritingAgeKeyToVPS(t *testing.T) {
 		t.Fatalf("expected 2 applied profiles, got %+v", results)
 	}
 }
+
+func TestApplyConvertsHubYAMLSecretToDotenv(t *testing.T) {
+	repoDir := t.TempDir()
+	secDir := filepath.Join(repoDir, "secrets")
+	if err := os.MkdirAll(secDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(secDir, "hub-core.sops.yaml"), []byte("encrypted"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	yamlPayload := `apiVersion: v1
+kind: Secret
+metadata:
+  name: hub-core
+type: Opaque
+stringData:
+  DOMAIN: demo.invalid
+  HUB_PUBLIC_IP: 203.0.113.10
+  KOMODO_PASSKEY: secret$with#chars
+`
+	sopsStub := func(_ context.Context, _ string, _ []string, _ io.Reader) (string, string, error) {
+		return yamlPayload, "", nil
+	}
+	var streamed string
+	client := sshx.NewClient(config.ExampleConfig())
+	client.RunCmd = func(_ context.Context, _ string, _ []string, stdin io.Reader) (string, string, error) {
+		b, _ := io.ReadAll(stdin)
+		streamed = string(b)
+		return "", "", nil
+	}
+
+	results, err := Apply(context.Background(), sopsStub, client, "hub", repoDir, false)
+	if err != nil {
+		t.Fatalf("Apply failed: %v", err)
+	}
+	if len(results) == 0 || results[0].Status != "applied" {
+		t.Fatalf("unexpected results: %+v", results)
+	}
+	expected := "DOMAIN=demo.invalid\nHUB_PUBLIC_IP=203.0.113.10\nKOMODO_PASSKEY='secret$with#chars'\n"
+	if streamed != expected {
+		t.Fatalf("expected dotenv output:\n%s\ngot:\n%s", expected, streamed)
+	}
+}

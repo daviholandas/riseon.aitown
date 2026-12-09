@@ -28,8 +28,8 @@ services:
     command: serve
     restart: unless-stopped
     ports:
-      - "0.0.0.0:443:443/tcp"
-      - "0.0.0.0:3478:3478/udp"
+      - "${HUB_PUBLIC_IP:-203.0.113.10}:443:443/tcp"
+      - "${HUB_PUBLIC_IP:-203.0.113.10}:3478:3478/udp"
     volumes:
       - ./headscale/config.yaml:/etc/headscale/config.yaml:ro
       - ./headscale/acl.hujson:/etc/headscale/acl.hujson:ro
@@ -206,6 +206,9 @@ services:
     restart: unless-stopped
     depends_on:
       - sandbox-broker
+    env_file:
+      - path: ./hermes/.env
+        required: false
     environment:
       HERMES_HOME: /var/lib/aitown/hermes-home
       HERMES_DISABLE_LAZY_INSTALLS: "1"
