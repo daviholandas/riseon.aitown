@@ -23,6 +23,7 @@ spec:
     - Ingress
     - Egress
   ingress:
+    # Envoy internal-gateway (browser, Tailnet clients, node-side registry pulls).
     - from:
         - namespaceSelector:
             matchLabels:
@@ -30,10 +31,23 @@ spec:
       ports:
         - protocol: TCP
           port: 3000
+    # Woodpecker server (API/OAuth token exchange, in-cluster URL). Step and build Pods do NOT connect here:
+    # git clone and OCI registry traffic enter through the Envoy internal-gateway (rule above).
     - from:
         - namespaceSelector:
             matchLabels:
               kubernetes.io/metadata.name: ci
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: server
+      ports:
+        - protocol: TCP
+          port: 3000
+    # Renovate cronjob (Forgejo API).
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: renovate
       ports:
         - protocol: TCP
           port: 3000
@@ -68,6 +82,18 @@ spec:
           port: 3000
         - protocol: TCP
           port: 5432
+    # Webhook delivery to the Woodpecker server Pod (Service port 80 -> container port 8000).
+    # NetworkPolicy matches the destination Pod port, i.e. 8000.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ci
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: server
+      ports:
+        - protocol: TCP
+          port: 8000
     - to:
         - ipBlock:
             cidr: 0.0.0.0/0
@@ -81,7 +107,7 @@ spec:
         - protocol: TCP
           port: 443
 ---
-# 2. Namespace: ci (Woodpecker Server + Kubernetes Ephemeral Pods)
+# 2. Namespace: ci (Woodpecker server + `steps` agent + ordinary pipeline step Pods)
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -93,33 +119,16 @@ spec:
     - Ingress
     - Egress
 ---
+# DNS for every Pod in `ci`.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: allow-ci-core
+  name: allow-ci-dns
   namespace: ci
 spec:
   podSelector: {}
   policyTypes:
-    - Ingress
     - Egress
-  ingress:
-    - from:
-        - namespaceSelector:
-            matchLabels:
-              kubernetes.io/metadata.name: gateway-system
-      ports:
-        - protocol: TCP
-          port: 8000
-    - from:
-        - namespaceSelector:
-            matchLabels:
-              kubernetes.io/metadata.name: ci
-      ports:
-        - protocol: TCP
-          port: 8000
-        - protocol: TCP
-          port: 9000
   egress:
     - to:
         - namespaceSelector:
@@ -133,22 +142,190 @@ spec:
           port: 53
         - protocol: TCP
           port: 53
-    - to:
+---
+# Woodpecker server (chart label app.kubernetes.io/name=server): HTTP :8000 and gRPC :9000 on the Pod.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-ci-server
+  namespace: ci
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: server
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    # Browser/UI via Envoy internal-gateway.
+    - from:
         - namespaceSelector:
             matchLabels:
-              kubernetes.io/metadata.name: ci
+              kubernetes.io/metadata.name: gateway-system
       ports:
         - protocol: TCP
           port: 8000
+    # Forgejo webhooks (the Pod behind Service woodpecker-server:80).
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: forge
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: forgejo
+      ports:
+        - protocol: TCP
+          port: 8000
+    # Agents (both pools) -> gRPC. Step Pods are NOT allowed to reach the server.
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: agent
+      ports:
         - protocol: TCP
           port: 9000
+  egress:
+    # Forgejo API / OAuth token exchange (in-cluster URL).
     - to:
         - namespaceSelector:
             matchLabels:
               kubernetes.io/metadata.name: forge
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: forgejo
       ports:
         - protocol: TCP
           port: 3000
+---
+# Woodpecker agents (both pools run here): gRPC to the server and the Kubernetes API to manage step Pods.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-ci-agent
+  namespace: ci
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: agent
+  policyTypes:
+    - Ingress
+    - Egress
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: server
+      ports:
+        - protocol: TCP
+          port: 9000
+    # kube-apiserver. The Service ClusterIP is DNAT-ed to the node address before policy evaluation, and the
+    # node address is not known in Git, so only the API server port is opened (agents only).
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+      ports:
+        - protocol: TCP
+          port: 6443
+---
+# Ordinary pipeline step Pods (label set by WOODPECKER_BACKEND_K8S_POD_LABELS on the `steps` agent):
+# git clone from Forgejo (via the internal gateway), package downloads over public HTTPS; no access to the Woodpecker server or other namespaces.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-ci-steps
+  namespace: ci
+spec:
+  podSelector:
+    matchLabels:
+      aitown.io/ci-role: step
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    # Service containers (`services:` in a workflow) talk to steps of the same workflow namespace.
+    - from:
+        - podSelector:
+            matchLabels:
+              aitown.io/ci-role: step
+  egress:
+    # git clone of the unmodified Forgejo URL: CoreDNS maps forge.internal.<domain> to the Envoy internal-gateway
+    # Service, whose proxy Pods listen on 10443 (Service port 443).
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: gateway-system
+          podSelector:
+            matchLabels:
+              gateway.envoyproxy.io/owning-gateway-name: internal-gateway
+      ports:
+        - protocol: TCP
+          port: 10443
+    - to:
+        - podSelector:
+            matchLabels:
+              aitown.io/ci-role: step
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+              - 100.64.0.0/10
+              - 169.254.0.0/16
+      ports:
+        - protocol: TCP
+          port: 443
+---
+# 2b. Namespace: ci-build (image-build pool; only Buildah/scan step Pods of the `build` agent)
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-all
+  namespace: ci-build
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+    - Egress
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-ci-build-steps
+  namespace: ci-build
+spec:
+  podSelector:
+    matchLabels:
+      aitown.io/ci-role: build
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    # git clone + OCI registry login/push against forge/registry.internal.<domain>, mapped by CoreDNS to the Envoy
+    # internal-gateway Service (proxy Pods listen on 10443); TLS is the real cert-manager certificate.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: gateway-system
+          podSelector:
+            matchLabels:
+              gateway.envoyproxy.io/owning-gateway-name: internal-gateway
+      ports:
+        - protocol: TCP
+          port: 10443
+    # Base images, vulnerability databases, package registries (public HTTPS only; Tailnet/private ranges excluded).
     - to:
         - ipBlock:
             cidr: 0.0.0.0/0

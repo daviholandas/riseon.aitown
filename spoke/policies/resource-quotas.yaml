@@ -12,6 +12,29 @@ spec:
     limits.memory: "2Gi"
     pods: "6"
 ---
+# Without defaults the `forge-quota` admission rejects Pods whose (init) containers declare no
+# requests/limits (Forgejo chart init containers), so the Forgejo Deployment would never create a Pod.
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: forge-limits
+  namespace: forge
+spec:
+  limits:
+    - type: Container
+      default:
+        cpu: "500m"
+        memory: "512Mi"
+      defaultRequest:
+        cpu: "50m"
+        memory: "64Mi"
+      max:
+        cpu: "1"
+        memory: "1Gi"
+      min:
+        cpu: "10m"
+        memory: "16Mi"
+---
 apiVersion: v1
 kind: ResourceQuota
 metadata:
@@ -21,8 +44,10 @@ spec:
   hard:
     requests.cpu: "2"
     requests.memory: "3Gi"
-    limits.cpu: "3"
-    limits.memory: "4Gi"
+    # Control plane (server + 2 agents = 1.1 CPU / 768Mi limits) plus 2 concurrent workflows whose step Pods
+    # default to the LimitRange limit (1 CPU / 1Gi): 3 CPU was already exhausted by one extra Pod.
+    limits.cpu: "5"
+    limits.memory: "6Gi"
     pods: "12"
 ---
 apiVersion: v1
@@ -42,6 +67,40 @@ spec:
       max:
         cpu: "2"
         memory: "3Gi"
+      min:
+        cpu: "50m"
+        memory: "64Mi"
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: ci-build-quota
+  namespace: ci-build
+spec:
+  hard:
+    requests.cpu: "2"
+    requests.memory: "3Gi"
+    limits.cpu: "3"
+    limits.memory: "6Gi"
+    pods: "4"
+---
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: ci-build-limits
+  namespace: ci-build
+spec:
+  limits:
+    - type: Container
+      default:
+        cpu: "1"
+        memory: "2Gi"
+      defaultRequest:
+        cpu: "200m"
+        memory: "512Mi"
+      max:
+        cpu: "3"
+        memory: "4Gi"
       min:
         cpu: "50m"
         memory: "64Mi"

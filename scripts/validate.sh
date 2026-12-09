@@ -26,9 +26,9 @@ need_or_skip() {
 # kubeconform: CRD schemas come from the datree CRDs-catalog, pinned to a commit.
 CRDS_CATALOG_REF="b47880ea17febcd167ee477066b2dee882a5c37a"
 CRDS_SCHEMA_LOCATION="https://raw.githubusercontent.com/datreeio/CRDs-catalog/${CRDS_CATALOG_REF}/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json"
-# Known manifest defect tracked for the spoke owners: SecurityPolicy `public-security-headers` in
-# spoke/policies/gateway-policy.yaml sets a non-existent `spec.responseHeaders`. Remove the skip once fixed.
-KUBECONFORM_SKIP="${KUBECONFORM_SKIP:-SecurityPolicy}"
+# The former SecurityPolicy skip is gone: `public-security-headers` is now an EnvoyExtensionPolicy (ADR-0007).
+# Set KUBECONFORM_SKIP only for an explicitly tracked defect. The seccomp JSON profile is not a manifest.
+KUBECONFORM_SKIP="${KUBECONFORM_SKIP:-}"
 TRIVY_SKIP_DIRS=".git,bin,**/.venv,**/.pytest_cache,**/__pycache__,**/node_modules"
 
 scan_gitleaks() {
@@ -48,6 +48,7 @@ scan_trivy() {
 }
 scan_kubeconform() {
   kubeconform -summary -strict -ignore-missing-schemas -skip "$KUBECONFORM_SKIP" \
+    -ignore-filename-pattern 'seccomp/.*\.json$' \
     -schema-location default -schema-location "$CRDS_SCHEMA_LOCATION" spoke/
 }
 scan_osv_scanner() {

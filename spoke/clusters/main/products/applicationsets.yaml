@@ -1,0 +1,84 @@
+---
+# Product delivery via Argo CD ApplicationSets (git directory generator).
+# Every directory `spoke/clusters/main/products/<app>-<stage>/` (except `_template`) becomes TWO Applications:
+#   - `product-<dir>-onboarding` : platform-owned `onboarding/` (Namespace + PSA/ingress labels, NetworkPolicies,
+#                                  ResourceQuota/LimitRange) in AppProject `product-onboarding`.
+#   - `product-<dir>`            : product-owned `workload/` (Deployment, Service, HTTPRoute, ...) in AppProject `products`,
+#                                  which can create neither cluster-scoped resources nor NetworkPolicies/quotas.
+# The destination namespace is always `product-<dir>`. `_template` is excluded and therefore never synced.
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: product-onboarding
+  namespace: argocd
+spec:
+  goTemplate: true
+  goTemplateOptions: ["missingkey=error"]
+  generators:
+    - git:
+        repoURL: https://github.com/daviholandas/riseon.aitown.git
+        revision: main
+        directories:
+          - path: spoke/clusters/main/products/*
+          - path: spoke/clusters/main/products/_template
+            exclude: true
+  template:
+    metadata:
+      name: 'product-{{.path.basename}}-onboarding'
+      labels:
+        aitown.io/product: '{{.path.basename}}'
+    spec:
+      project: product-onboarding
+      source:
+        repoURL: https://github.com/daviholandas/riseon.aitown.git
+        targetRevision: main
+        path: '{{.path.path}}/onboarding'
+      destination:
+        server: https://kubernetes.default.svc
+        namespace: 'product-{{.path.basename}}'
+      syncPolicy:
+        automated:
+          prune: true
+          selfHeal: true
+---
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: product-workloads
+  namespace: argocd
+spec:
+  goTemplate: true
+  goTemplateOptions: ["missingkey=error"]
+  generators:
+    - git:
+        repoURL: https://github.com/daviholandas/riseon.aitown.git
+        revision: main
+        directories:
+          - path: spoke/clusters/main/products/*
+          - path: spoke/clusters/main/products/_template
+            exclude: true
+  template:
+    metadata:
+      name: 'product-{{.path.basename}}'
+      labels:
+        aitown.io/product: '{{.path.basename}}'
+    spec:
+      project: products
+      source:
+        repoURL: https://github.com/daviholandas/riseon.aitown.git
+        targetRevision: main
+        path: '{{.path.path}}/workload'
+      destination:
+        server: https://kubernetes.default.svc
+        namespace: 'product-{{.path.basename}}'
+      syncPolicy:
+        automated:
+          prune: true
+          selfHeal: true
+        # The namespace is created by the sibling onboarding Application; retry until it exists.
+        retry:
+          limit: 10
+          backoff:
+            duration: 15s
+            factor: 2
+            maxDuration: 5m

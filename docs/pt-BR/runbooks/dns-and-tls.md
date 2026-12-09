@@ -36,7 +36,7 @@ O cluster Spoke separa o tráfego na camada do Envoy Gateway (`spoke/clusters/ma
    - Protegido por políticas do Envoy Gateway em `spoke/policies/gateway-policy.yaml`:
      - `ClientTrafficPolicy`: versão mínima TLS `1.3`.
      - `BackendTrafficPolicy`: rate limiting de `120 req/min`.
-     - `SecurityPolicy`: `HSTS`, `X-Content-Type-Options: nosniff` e `X-Frame-Options: DENY`.
+     - `EnvoyExtensionPolicy` (Lua): `HSTS`, `X-Content-Type-Options: nosniff` e `X-Frame-Options: DENY`.
 
 3. **`cert-manager` DNS-01**
    - Todos os certificados TLS do Spoke são emitidos via desafios ACME Cloudflare DNS-01, mantendo o HTTP-01 (`80/tcp`) permanentemente desnecessário e bloqueado.

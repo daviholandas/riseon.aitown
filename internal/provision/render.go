@@ -150,9 +150,9 @@ func RenderHubHeadscaleConfig(repoDir string) (string, error) {
 	spokeTailnetIP := lookup("SPOKE_TAILNET_IP", "127.0.0.1")
 
 	for name, val := range map[string]string{
-		"DOMAIN":          domain,
-		"INTERNAL_DOMAIN": internalDomain,
-		"HUB_TAILNET_IP":  hubTailnetIP,
+		"DOMAIN":           domain,
+		"INTERNAL_DOMAIN":  internalDomain,
+		"HUB_TAILNET_IP":   hubTailnetIP,
 		"SPOKE_TAILNET_IP": spokeTailnetIP,
 	} {
 		if err := validateTemplateValue(name, val); err != nil {
@@ -198,6 +198,12 @@ type GitOpsRenderReport struct {
 	FilesWritten   []string `json:"files_written"`
 }
 
+// isRepoPinnedManifest reports manifests that embed this GitOps repository's URL and branch: the root
+// Application and the product ApplicationSets (git directory generators), which must follow a private overlay.
+func isRepoPinnedManifest(base string) bool {
+	return base == "root-application.yaml" || base == "applicationsets.yaml"
+}
+
 func rewriteRootApplicationYAML(raw []byte, repoURL, branch string) []byte {
 	out := string(raw)
 	if repoURL != "" {
@@ -205,6 +211,8 @@ func rewriteRootApplicationYAML(raw []byte, repoURL, branch string) []byte {
 	}
 	if branch != "" {
 		out = strings.ReplaceAll(out, "targetRevision: main", "targetRevision: "+branch)
+		// ApplicationSet git generators pin the same branch with `revision:`.
+		out = strings.ReplaceAll(out, "revision: main", "revision: "+branch)
 	}
 	return []byte(out)
 }
@@ -303,7 +311,7 @@ func RenderSpokeGitOps(opts GitOpsRenderOptions) (GitOpsRenderReport, error) {
 			ext := strings.ToLower(filepath.Ext(srcPath))
 			if rewriteYAML && (ext == ".yaml" || ext == ".yml") {
 				raw = []byte(repl.Replace(string(raw)))
-				if filepath.Base(srcPath) == "root-application.yaml" {
+				if isRepoPinnedManifest(filepath.Base(srcPath)) {
 					raw = rewriteRootApplicationYAML(raw, repoURL, rev)
 				}
 			}

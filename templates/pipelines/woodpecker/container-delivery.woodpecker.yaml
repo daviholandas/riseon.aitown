@@ -1,7 +1,25 @@
-# GitSecOps rootless container build & immutable OCI registry promotion (zero DinD, Kubernetes PSA restricted).
+# GitSecOps container build & immutable OCI registry promotion (zero DinD, no privileged Pods).
+# Runs on the dedicated `build` agent pool: Pods land in namespace `ci-build` (PSA baseline, node-local Localhost
+# seccomp profile for Buildah's user namespace, default-deny NetworkPolicy). See docs/en/adr/ADR-0007-ci-pod-security-and-registry-path.md.
+#
+# Registry path: CI Pods push to `registry.internal.<domain>`, the same name the K3s node pulls from. In-cluster, CoreDNS maps
+# it to the Envoy internal-gateway (valid cert-manager TLS, full certificate verification), which forwards to Forgejo; the
+# published digest reference is therefore directly usable in product manifests.
 when:
   event: [push]
   branch: [main]
+
+labels:
+  pool: build
+
+# Clone with the unmodified Forgejo clone URL: CoreDNS maps forge.internal.<domain> to the Envoy internal-gateway
+# inside the cluster (spoke/clusters/main/platform/coredns-custom/), so TLS and the netrc host Woodpecker injects
+# stay valid. plugin-git only needs a writable HOME for its netrc (the platform admission policy also defaults it).
+clone:
+  git:
+    image: woodpeckerci/plugin-git:2.6.3
+    settings:
+      home: /tmp
 
 steps:
   - name: secret-scan
@@ -18,10 +36,12 @@ steps:
     image: quay.io/buildah/stable:v1.39
     environment:
       REGISTRY_HOST: registry.internal.example.com
+      STORAGE_DRIVER: vfs
+      BUILDAH_ISOLATION: chroot
     commands:
-      - IMAGE="$REGISTRY_HOST/$CI_REPO:${CI_COMMIT_SHA:0:12}"
-      - buildah bud --storage-driver=vfs -t "$IMAGE" .
-      - buildah push --storage-driver=vfs "$IMAGE" "oci-archive:image.tar"
+      - IMAGE="$REGISTRY_HOST/$(echo "$CI_REPO" | tr 'A-Z' 'a-z'):$(echo "$CI_COMMIT_SHA" | cut -c1-12)"
+      - buildah bud -t "$IMAGE" .
+      - buildah push "$IMAGE" "oci-archive:image.tar"
 
   - name: sbom-and-image-scan
     image: aquasec/trivy:0.59.1
@@ -33,12 +53,16 @@ steps:
     image: quay.io/buildah/stable:v1.39
     environment:
       REGISTRY_HOST: registry.internal.example.com
+      STORAGE_DRIVER: vfs
+      BUILDAH_ISOLATION: chroot
       REGISTRY_USER:
         from_secret: forgejo_registry_user
       REGISTRY_PASS:
         from_secret: forgejo_registry_token
     commands:
+      - REPO="$(echo "$CI_REPO" | tr 'A-Z' 'a-z')"
       - echo "$REGISTRY_PASS" | buildah login -u "$REGISTRY_USER" --password-stdin "$REGISTRY_HOST"
-      - IMAGE="$REGISTRY_HOST/$CI_REPO:${CI_COMMIT_SHA:0:12}"
-      - buildah push --storage-driver=vfs --digestfile image.digest "oci-archive:image.tar" "docker://$IMAGE"
-      - echo "Published immutable digest $(cat image.digest)"
+      - IMAGE="$REGISTRY_HOST/$REPO:$(echo "$CI_COMMIT_SHA" | cut -c1-12)"
+      - ID="$(buildah pull "oci-archive:image.tar")"
+      - buildah push --digestfile image.digest "$ID" "docker://$IMAGE"
+      - echo "Published immutable digest $REGISTRY_HOST/$REPO@$(cat image.digest)"

@@ -149,6 +149,7 @@ func TestRenderSpokeGitOps(t *testing.T) {
 		"spoke/policies/namespaces.yaml",
 		"spoke/clusters/main/root-application.yaml",
 		"spoke/clusters/main/forge/forgejo.yaml",
+		"spoke/clusters/main/products/applicationsets.yaml",
 	} {
 		full := filepath.Join(repoDir, rel)
 		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
@@ -160,6 +161,8 @@ func TestRenderSpokeGitOps(t *testing.T) {
 			body = "apiVersion: v1\nkind: Namespace\nmetadata:\n  name: forge\n"
 		case "root-application.yaml":
 			body = "spec:\n  source:\n    repoURL: https://github.com/daviholandas/riseon.aitown.git\n    targetRevision: main\n    path: spoke/clusters/main\n"
+		case "applicationsets.yaml":
+			body = "spec:\n  generators:\n    - git:\n        repoURL: https://github.com/daviholandas/riseon.aitown.git\n        revision: main\n  template:\n    spec:\n      source:\n        repoURL: https://github.com/daviholandas/riseon.aitown.git\n        targetRevision: main\n"
 		default:
 			body = "DOMAIN: forge.internal.example.com\nPUBLIC: app-demo.example.com\n"
 		}
@@ -177,8 +180,8 @@ func TestRenderSpokeGitOps(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RenderSpokeGitOps failed: %v", err)
 	}
-	if len(rep.FilesWritten) != 3 {
-		t.Fatalf("expected 3 written files, got %v", rep.FilesWritten)
+	if len(rep.FilesWritten) != 4 {
+		t.Fatalf("expected 4 written files, got %v", rep.FilesWritten)
 	}
 	forgeRaw, err := os.ReadFile(filepath.Join(outDir, "spoke/clusters/main/forge/forgejo.yaml"))
 	if err != nil {
@@ -196,6 +199,13 @@ func TestRenderSpokeGitOps(t *testing.T) {
 	}
 	if !strings.Contains(string(rootRaw), "https://github.com/example-org/demo-live.git") {
 		t.Fatalf("expected rewritten repoURL in root-application.yaml, got:\n%s", string(rootRaw))
+	}
+	appSetRaw, err := os.ReadFile(filepath.Join(outDir, "spoke/clusters/main/products/applicationsets.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(appSetRaw), "daviholandas") || strings.Count(string(appSetRaw), "https://github.com/example-org/demo-live.git") != 2 {
+		t.Fatalf("product ApplicationSets must follow the private overlay repoURL (generator and template), got:\n%s", string(appSetRaw))
 	}
 }
 
