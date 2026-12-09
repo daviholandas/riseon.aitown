@@ -11,6 +11,8 @@ Todo upgrade é uma mudança revisada em um lockfile ou em uma versão fixada no
 | Plataforma via Helm (Envoy Gateway, cert-manager, VictoriaMetrics, Forgejo, Woodpecker, Renovate) | `targetRevision` em `spoke/clusters/main/**` | Argo CD (auto-sync) | a mudança é mesclada na branch acompanhada |
 | Containers do Hub | digests em `hub/compose.yaml` / `hub/.env` (`AITOWN_*_DIGEST`), `security/images.lock.yaml` | `make setup-hub` (`aitown setup --role hub`) | os digests mudam; as assinaturas são verificadas antes do pull |
 | Binários de host (Tailscale, restic, ...) | `security/artifacts.lock.yaml`, `ansible/group_vars/all.yml` | `make setup-hub` / `make setup-spoke` | o lock muda |
+| Hermes Agent | `hub/images/hermes/Dockerfile` (`HERMES_AGENT_VERSION` + `HERMES_AGENT_COMMIT`), `hub/images/hermes/requirements.txt` (`make hermes-lock`) | rebuild da imagem do Hermes + `make setup-hub` | o Renovate propõe uma nova release `vX.Y.Z` (PR revisado) |
+| Plugins Hermes | `factory/config/plugins.yaml` (`ref` por plugin, com uma linha `# renovate:`; `make plugins-pin` para plugins acompanhados por tag) | `aitown factory sync` | o Renovate propõe uma nova release do plugin ou um novo commit da branch de origem (PR revisado) |
 
 ## 1. Atualizando o K3s
 
@@ -67,4 +69,14 @@ Rollback: defina os digests anteriores em `hub/.env` e reexecute `make setup-hub
 
 ## 4. Toolchains dos sandboxes do Hub
 
-`hub/sandbox/mise.toml` acompanha as decisões de toolchain do repositório (`.mise.toml`: Go `1.27.5`, Python `3.14.x`). Após uma mudança, reconstrua a imagem `aitown-sandbox-base` (CI), atualize o digest como acima e execute `make hub-toolchains-sync` para renovar o volume `/toolchains`.
+`hub/sandbox/mise.toml` acompanha as decisões de toolchain do repositório (`.mise.toml`: Go `1.27.5`, Python `3.14.x`, uv). O gerenciador mise do Renovate propõe novas versões; runtimes com política de suporte ficam na linha LTS (.NET 10, Temurin 25) e o Python fica abaixo do 3.15 porque o Hermes exige `<3.15`. Após uma mudança, reconstrua a imagem `aitown-sandbox-base` (CI), atualize o digest como acima e execute `make hub-toolchains-sync` para renovar o volume `/toolchains`.
+
+## 5. Hermes Agent e plugins Hermes
+
+O Hub roda a última release do Hermes e os refs mais recentes dos plugins; o Renovate abre um PR revisado para cada novidade (nunca com automerge: ambos rodam dentro do container do Hermes, ao lado dos segredos dele).
+
+1. **PR de release do Hermes** (`hub/images/hermes/Dockerfile`): leia as notas de release do upstream em busca de quebras (chaves de config, API de plugins, plataformas ou provedores movidos) e confira a factory contra elas. Rode `make hermes-lock` na branch do PR e faça commit do Dockerfile e de `hub/images/hermes/requirements.txt`: ele fixa o commit para o qual a nova tag aponta e refaz o lock das dependências (os testes da factory ficam vermelhos até isso). Reconstrua a imagem localmente e faça um smoke test do instalador da factory nela (`docker run ... install_profiles.py apply` contra um `HERMES_HOME` descartável) antes do merge: uma release pode mudar como o Hermes instala perfis e plugins. O CI reconstrói e assina a imagem; depois atualize o `AITOWN_HERMES_DIGEST` como na [seção 3](#3-atualizando-os-containers-do-hub).
+2. **PR de plugin** (`factory/config/plugins.yaml`): revise o diff do plugin entre o ref antigo e o novo. Plugins acompanhados por branch (`git-refs`) chegam com o novo commit; para um plugin acompanhado por tag (`git-tags`) rode `make plugins-pin` na branch, que fixa o `ref` no commit para o qual a nova tag aponta e atualiza o marcador `# pinned:` (os testes da factory ficam vermelhos até isso).
+3. **Aplique** após o merge, com o Hermes já na imagem nova: `aitown factory sync` reinstala cada plugin no ref fixado (`hermes plugins install <source> --ref <sha> --force`) e remove plugins que um perfil não lista mais; `aitown factory verify` não pode reportar drift.
+
+Rollback: reverta o PR, reconstrua (ou volte ao `AITOWN_HERMES_DIGEST` anterior) e rode `aitown factory sync` de novo; o estado em `hermes-home` só é restaurado do backup do Hub se uma release o tiver migrado ([runbook de recuperação](recovery.md#61-restaurando-o-hub)).

@@ -20,6 +20,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `holographic` is pinned to the Lead only. `aitown factory sync` removes it from worker profiles and `verify` reports it as drift.
   - The new contract eval `memory_lead_only` locks this in.
 
+- **Hermes Agent v1.0.0 and current plugins/tools on the Hub:**
+  - `hermes-agent` moves from v0.23.6 to v1.0.0 (`2e0157d`), pinned by release tag + commit. The factory is compatible with its breaking changes. Its imports and terminal-backend interface are unchanged. Unattended turns still allow feature pushes and `tea pulls create`/`gh pr create`. `delegation.max_iterations` is already set on every profile. Default-catalog plugin auto-installs stay off (`security.allow_lazy_installs: false`, `HERMES_DISABLE_LAZY_INSTALLS=1`).
+  - The Hermes lock is now Hermes's own vetted dependency set. `make hermes-lock` exports upstream's `uv.lock` and its `override-dependencies`, which carry the Pillow 13 security floor; the old procedure ignored them and could not resolve v1.0.0. Packages outside upstream's lock get a 3-day PyPI quarantine.
+  - The Hermes image writes Hermes's `install-stamp.json` and `/etc/hermes/image-provenance.json`. Without the stamp, v1.0.0 reports version `unknown` and `hermes profile install` refuses the factory profiles. A smoke run of the factory installer inside the image caught this.
+  - The Hermes image ships Hermes's package manager runtime sealed, as upstream's image does. v1.0.0 publishes every plugin through it, and without it every plugin install fails with `packaged PM runtime is missing`. Only PM's pinned uv is staged; Chromium, ffmpeg, node and ripgrep stay out of the container that holds the secrets.
+  - The Hermes image builds SQLite 3.55.0 (checksum-pinned) instead of Debian's 3.40.1, which has the WAL-reset corruption bug. On that library Hermes v1 falls back to `journal_mode=DELETE`.
+  - Plugins:
+    - `advanced-delegation` 1.2.1
+    - `google` 1.0.2
+    - `holographic` v0.44.1
+    - `quota` v3.1.0
+    - `tokeneconomizer` latest `main`
+    - `hermes-security` 0.1.6 and `hermes-mobile-app-connector` 2.0.3 unchanged
+  - Tools: mise 2026.12.6, gh 2.106.1, uv 0.13.13, node 26.15.0, pnpm 12.28.0, bun 1.4.5, .NET 10.0.405 (LTS line).
+  - Renovate now tracks Hermes release tags (only `vX.Y.Z`) and every plugin ref through `# renovate:` annotations, always as reviewed PRs.
+    - Release tags use the `git-tags` datasource, so the Spoke's Renovate needs no GitHub token. Renovate bumps only the version; `make hermes-lock` and `make plugins-pin` move the commit pins.
+    - Branch-tracked plugins use `git-refs` and get commit digests directly.
+    - `factory/tests/test_upstream_pins.py` fails until pins, lock and annotations agree. A local Renovate 41.60.4 dry run proposed exactly v0.23.6→v1.0.0, holographic v0.41.0→v0.44.1 and a TokenEconomizer digest for deliberately stale pins.
+
 ### Added
 - **Lead memory measurement and exit path (ADR-0009):**
   - The Lead enables Holographic's local task-outcome journal (`fact_experience`) to measure whether recalled facts help.

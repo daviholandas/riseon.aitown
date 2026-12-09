@@ -1,4 +1,4 @@
-.PHONY: e2e-hub e2e-spoke preflight validate cli-build cli-test cli-install broker-build egress-proxy-build factory-test factory-eval factory-eval-live test security-static lockdown-ssh bootstrap-vps-tools setup-hub-plan setup-hub setup-spoke-plan setup-spoke secrets-apply smoke provision host-key-trust hub-toolchains-sync hub-images-build hub-images-verify hub-images-pull security-scan factory-lock-check hub-env-sync backup-restore-drill
+.PHONY: e2e-hub e2e-spoke preflight validate cli-build cli-test cli-install broker-build egress-proxy-build factory-test factory-eval factory-eval-live test security-static lockdown-ssh bootstrap-vps-tools setup-hub-plan setup-hub setup-spoke-plan setup-spoke secrets-apply smoke provision host-key-trust hub-toolchains-sync hub-images-build hub-images-verify hub-images-pull security-scan factory-lock-check hermes-lock plugins-pin hub-env-sync backup-restore-drill
 
 SHELL := /bin/bash
 
@@ -139,6 +139,16 @@ security-scan:
 # Fail if factory/uv.lock is out of sync with factory/pyproject.toml.
 factory-lock-check:
 	@cd factory && mise x uv -- uv lock --check
+
+# Pin HERMES_AGENT_COMMIT to the release tag in HERMES_AGENT_VERSION (hub/images/hermes/Dockerfile) and regenerate the
+# hash-locked hub/images/hermes/requirements.txt (run on a Renovate Hermes PR; see docs/en/hub-stack.md).
+hermes-lock:
+	@bash hub/images/hermes/lock.sh
+
+# Re-pin tag-tracked Hermes plugins (factory/config/plugins.yaml) to the commit their release tag points to (run after
+# Renovate bumps a plugin's version). PLUGINS_PIN_ARGS=--check only reports.
+plugins-pin:
+	@python3 factory/scripts/pin_plugins.py $(PLUGINS_PIN_ARGS)
 
 # ---------------------------------------------------------------------------
 # Day-2 operations (docs/en/runbooks/recovery.md, docs/en/runbooks/upgrades.md)

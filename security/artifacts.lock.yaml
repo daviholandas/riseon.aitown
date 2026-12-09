@@ -11,10 +11,10 @@ artifacts:
     sha256: "46177d4c99440b4c0311b67233823a8e8a2fc09693f6c89af1a7161e152fbfad"
 
   - name: mise
-    version: "2026.9.14"
-    url: "https://github.com/jdx/mise/releases/download/v2026.9.14/install.sh"
-    sha256: "34a67da06b96115fd6e384aa5c6c651571d388bb9245a4c7cb69fc91991e5272"
-    dockerfile_sha256: "343b133839d6a1d6c92daca90c4dbf7981dc28de8d308e5198a4ef24df8f5338"
+    version: "2026.12.6"
+    url: "https://github.com/jdx/mise/releases/download/v2026.12.6/install.sh"
+    sha256: "33116b1fc946c9d65427016d309d792b383d50fef900f79f149d865e0caabe19"
+    dockerfile_sha256: "073b574ef96a105ce36b0a7cfd714f5f2030b4da6639a5189e08cf95d32377a8"
 
   - name: argocd
     version: "v3.5.3"
@@ -22,9 +22,9 @@ artifacts:
     sha256: "7efe2d6bbc03f63623640f1e4198f16c84009d510fb810ef71e56df1b7614ba9"
 
   - name: gh
-    version: "2.106.0"
-    url: "https://github.com/cli/cli/releases/download/v2.106.0/gh_2.106.0_linux_amd64.tar.gz"
-    sha256: "a476449fa9625413c54a3734eded62e9e480e49f421ff08e7f3b3879c059a033"
+    version: "2.106.1"
+    url: "https://github.com/cli/cli/releases/download/v2.106.1/gh_2.106.1_linux_amd64.tar.gz"
+    sha256: "1bbab1a7006c882dcfb729ea48dd592958b0a681b38da26692018f941955266d"
 
   - name: gitleaks
     version: "8.30.1"
@@ -41,5 +41,13 @@ artifacts:
     version: "0.18.1"
     url: "https://github.com/restic/restic/releases/download/v0.18.1/restic_0.18.1_linux_amd64.bz2"
     sha256: "680838f19d67151adba227e1570cdd8af12c19cf1735783ed1ba928bc41f363d"
+
+  # Built into the Hermes image (hub/images/hermes/Dockerfile): Debian's libsqlite3 has the WAL-reset corruption bug
+  # (fixed in 3.51.3). sqlite.org publishes SHA3-256 hashes; this SHA-256 was taken from the tarball after matching
+  # its published SHA3-256 (21ba795069fe2197759d1622c281c299e1953c6640c327bc5604e2b0a8367a27).
+  - name: sqlite
+    version: "3550000"
+    url: "https://sqlite.org/2026/sqlite-autoconf-3550000.tar.gz"
+    sha256: "1d9c4569215c99f8e8e1c4a8aa405a89105de45bb1ce010a6bfba9dfa74049e8"
 
 blocked: []

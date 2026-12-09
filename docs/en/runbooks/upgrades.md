@@ -11,6 +11,8 @@ Every upgrade is a reviewed change to a lockfile or a pinned version in Git, fol
 | Helm-managed platform (Envoy Gateway, cert-manager, VictoriaMetrics, Forgejo, Woodpecker, Renovate) | `targetRevision` in `spoke/clusters/main/**` | Argo CD (auto-sync) | the change merges to the tracked branch |
 | Hub containers | digests in `hub/compose.yaml` / `hub/.env` (`AITOWN_*_DIGEST`), `security/images.lock.yaml` | `make setup-hub` (`aitown setup --role hub`) | digests change; signatures are verified before the pull |
 | Host binaries (Tailscale, restic, ...) | `security/artifacts.lock.yaml`, `ansible/group_vars/all.yml` | `make setup-hub` / `make setup-spoke` | the lock changes |
+| Hermes Agent | `hub/images/hermes/Dockerfile` (`HERMES_AGENT_VERSION` + `HERMES_AGENT_COMMIT`), `hub/images/hermes/requirements.txt` (`make hermes-lock`) | Hermes image rebuild + `make setup-hub` | Renovate proposes a new `vX.Y.Z` release (reviewed PR) |
+| Hermes plugins | `factory/config/plugins.yaml` (`ref` per plugin, with a `# renovate:` line; `make plugins-pin` for tag-tracked plugins) | `aitown factory sync` | Renovate proposes a new plugin release or source-branch commit (reviewed PR) |
 
 ## 1. Upgrading K3s
 
@@ -67,4 +69,14 @@ Rollback: set the previous digests in `hub/.env` and re-run `make setup-hub`. Da
 
 ## 4. Hub sandbox toolchains
 
-`hub/sandbox/mise.toml` follows the repository toolchain decisions (`.mise.toml`: Go `1.27.5`, Python `3.14.x`). After a change, rebuild the `aitown-sandbox-base` image (CI), roll the digest as above and run `make hub-toolchains-sync` to refresh the `/toolchains` volume.
+`hub/sandbox/mise.toml` follows the repository toolchain decisions (`.mise.toml`: Go `1.27.5`, Python `3.14.x`, uv). Renovate's mise manager proposes new versions; runtimes with a support policy stay on their LTS line (.NET 10, Temurin 25) and Python stays below 3.15 because Hermes requires `<3.15`. After a change, rebuild the `aitown-sandbox-base` image (CI), roll the digest as above and run `make hub-toolchains-sync` to refresh the `/toolchains` volume.
+
+## 5. Hermes Agent and Hermes plugins
+
+The Hub runs the latest Hermes release and the latest plugin refs; Renovate opens a reviewed PR for each new one (never automerged: both run inside the Hermes container, next to its secrets).
+
+1. **Hermes release PR** (`hub/images/hermes/Dockerfile`): read the upstream release notes for breaking changes (config keys, plugin API, platform or provider moves) and check the factory against them. Run `make hermes-lock` on the PR branch and commit the Dockerfile and `hub/images/hermes/requirements.txt`: it pins the commit the new tag points to and re-locks the dependencies (the factory tests stay red until then). Rebuild the image locally and smoke-test the factory installer in it (`docker run ... install_profiles.py apply` against a scratch `HERMES_HOME`) before merging: a release can change how Hermes installs profiles and plugins. CI rebuilds and signs the image; then roll the `AITOWN_HERMES_DIGEST` as in [section 3](#3-upgrading-hub-containers).
+2. **Plugin PR** (`factory/config/plugins.yaml`): review the plugin diff between the old and the new ref. Branch-tracked plugins (`git-refs`) arrive with the new commit; for a tag-tracked plugin (`git-tags`) run `make plugins-pin` on the branch, which pins `ref` to the commit the new tag points to and updates its `# pinned:` marker (the factory tests stay red until then).
+3. **Apply** after merge, with Hermes running the new image: `aitown factory sync` reinstalls each plugin at its pinned ref (`hermes plugins install <source> --ref <sha> --force`) and removes plugins a profile no longer lists; `aitown factory verify` must report no drift.
+
+Rollback: revert the PR, rebuild (or re-pin the previous `AITOWN_HERMES_DIGEST`) and run `aitown factory sync` again; state in `hermes-home` is restored from the Hub backup only if a release migrated it ([recovery runbook](recovery.md#61-restoring-the-hub)).
