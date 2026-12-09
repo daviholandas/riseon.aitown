@@ -108,6 +108,15 @@ Para inspecionar painéis privados (`9119`, `9120`, `8080`, `3000`, `8000`, `300
 
 Opcionalmente pareie o aplicativo mobile Hermes (`hermes-mobile-app-connector` no `architect-lead`) exclusivamente pela URL privada na Tailscale `https://hermes.internal.<dominio>`.
 
+Antes de confiar em uma nova revisão do Hub ou do Spoke (e todas as noites no CI), comprove os caminhos de sandbox e de CI de ponta a ponta em uma workstation ou runner que **não** seja o Hub de produção. Eles executam o broker, o egress proxy e o gVisor reais (Hub) e um cluster kind descartável (Spoke), não fakes:
+
+```bash
+make e2e-hub     # exige Docker com o runtime gVisor `runsc` registrado; termina com código 3 caso contrário
+make e2e-spoke   # exige docker, kind e kubectl
+```
+
+`make e2e-hub` usa seus próprios contêineres, rede e volumes `aitown-e2e` e nunca toca em uma stack `aitown-hub` em execução nem na configuração do daemon Docker. Veja `CONTRIBUTING.md` ("End-to-end tests") e `.github/workflows/e2e.yml`.
+
 ## 7. Endurecimento Opcional da Cloudflare e Ingress Público Pós-Bootstrap
 
 Estas etapas opcionais da Cloudflare podem ser adiadas com segurança até que o primeiro produto público esteja pronto para publicação; todo o plano de controle Hub/Spoke opera de forma privada pela Tailnet do Headscale enquanto isso:

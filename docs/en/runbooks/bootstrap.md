@@ -108,6 +108,15 @@ To inspect private dashboards (`9119`, `9120`, `8080`, `3000`, `8000`, `3001`) w
 
 Optionally pair the Hermes Mobile iOS/Android companion app (`hermes-mobile-app-connector` on `architect-lead`) directly against the Tailscale-bound dashboard URL `https://hermes.internal.<domain>`.
 
+Before trusting a new Hub or Spoke revision (and nightly in CI), prove the sandbox and CI paths end to end on a workstation or runner that is **not** the production Hub. These run the real broker, egress proxy and gVisor (Hub) and a throwaway kind cluster (Spoke), not fakes:
+
+```bash
+make e2e-hub     # needs Docker with the gVisor `runsc` runtime registered; exits 3 otherwise
+make e2e-spoke   # needs docker, kind and kubectl
+```
+
+`make e2e-hub` uses its own `aitown-e2e` containers, network and volumes and never touches a running `aitown-hub` stack or the Docker daemon configuration. See `CONTRIBUTING.md` ("End-to-end tests") and `.github/workflows/e2e.yml`.
+
 ## 7. Optional Post-Bootstrap Cloudflare Hardening & Public Ingress
 
 These Cloudflare steps can safely be deferred until the first public product is ready to publish; the entire Hub/Spoke control plane operates privately over the Headscale Tailnet in the meantime:
