@@ -32,6 +32,13 @@ metadata:
   namespace: gateway-system
 spec:
   gatewayClassName: envoy
+  infrastructure:
+    # Fixed Service name so CoreDNS can map the Forgejo names to this gateway for in-cluster clients
+    # (platform/coredns-custom/). The generated name would otherwise carry a hash.
+    parametersRef:
+      group: gateway.envoyproxy.io
+      kind: EnvoyProxy
+      name: internal-gateway-proxy
   listeners:
     - name: internal-https
       protocol: HTTPS
@@ -47,6 +54,18 @@ spec:
           selector:
             matchLabels:
               aitown.io/internal-ingress: "allowed"
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyProxy
+metadata:
+  name: internal-gateway-proxy
+  namespace: gateway-system
+spec:
+  provider:
+    type: Kubernetes
+    kubernetes:
+      envoyService:
+        name: envoy-internal-gateway
 ---
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
@@ -78,8 +97,9 @@ spec:
     - "ci.internal.example.com"
   rules:
     - backendRefs:
+        # Service port (80 -> container port 8000), not the container port.
         - name: woodpecker-server
-          port: 8000
+          port: 80
 ---
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute

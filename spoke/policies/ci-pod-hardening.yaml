@@ -1,0 +1,154 @@
+---
+# Woodpecker's Kubernetes backend (v3.5.x) never sets container-level `securityContext` for
+# non-privileged steps, so its Pods can never satisfy Pod Security `restricted` on their own
+# (`allowPrivilegeEscalation: false` and `capabilities.drop: [ALL]` are mandatory). These
+# MutatingAdmissionPolicies (GA in Kubernetes 1.36, the K3s version pinned by this repository) run
+# BEFORE Pod Security Admission and add the missing platform-owned fields to Pods created by the
+# Woodpecker agents, so pipeline authors cannot weaken them and `restricted`/`baseline` still
+# validate the final object. See docs/en/adr/ADR-0007-ci-pod-security-and-registry-path.md.
+#
+# Selected Pods: only those carrying the `woodpecker-ci.org/step` label, which the agent sets on
+# every step Pod it creates. Woodpecker server/agent Pods are not touched.
+#
+# 1. `ci` (pool=steps, PSA restricted): ordinary steps run as an unprivileged non-root user.
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingAdmissionPolicy
+metadata:
+  name: aitown-ci-steps-hardening
+spec:
+  failurePolicy: Fail
+  reinvocationPolicy: Never
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE"]
+        resources: ["pods"]
+  matchConditions:
+    - name: woodpecker-step-pod
+      expression: "has(object.metadata.labels) && 'woodpecker-ci.org/step' in object.metadata.labels && object.spec.containers.size() == 1 && !has(object.spec.initContainers)"
+  mutations:
+    - patchType: ApplyConfiguration
+      applyConfiguration:
+        expression: |
+          Object{
+            spec: Object.spec{
+              automountServiceAccountToken: false,
+              securityContext: Object.spec.securityContext{
+                runAsNonRoot: true,
+                runAsUser: (has(object.spec.securityContext) && has(object.spec.securityContext.runAsUser)) ? object.spec.securityContext.runAsUser : 10001,
+                runAsGroup: (has(object.spec.securityContext) && has(object.spec.securityContext.runAsGroup)) ? object.spec.securityContext.runAsGroup : 10001,
+                fsGroup: (has(object.spec.securityContext) && has(object.spec.securityContext.fsGroup)) ? object.spec.securityContext.fsGroup : 10001,
+                seccompProfile: Object.spec.securityContext.seccompProfile{
+                  type: "RuntimeDefault"
+                }
+              },
+              containers: object.spec.containers.map(c,
+                Object.spec.containers{
+                  name: c.name,
+                  env: [
+                    Object.spec.containers.env{name: "HOME", value: (has(c.env) && c.env.exists(e, e.name == "HOME")) ? c.env.filter(e, e.name == "HOME")[0].value : "/tmp"},
+                    Object.spec.containers.env{name: "PLUGIN_HOME", value: (has(c.env) && c.env.exists(e, e.name == "PLUGIN_HOME")) ? c.env.filter(e, e.name == "PLUGIN_HOME")[0].value : "/tmp"}
+                  ]
+                }
+              )
+            }
+          }
+    # `capabilities.drop` is an atomic list, so the container securityContext is replaced with JSONPatch.
+    - patchType: JSONPatch
+      jsonPatch:
+        expression: |
+          [
+            JSONPatch{
+              op: "add",
+              path: "/spec/containers/0/securityContext",
+              value: Object.spec.containers.securityContext{
+                allowPrivilegeEscalation: false,
+                privileged: false,
+                capabilities: Object.spec.containers.securityContext.capabilities{
+                  drop: ["ALL"]
+                }
+              }
+            }
+          ]
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingAdmissionPolicyBinding
+metadata:
+  name: aitown-ci-steps-hardening
+spec:
+  policyName: aitown-ci-steps-hardening
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        aitown.io/ci-pool: steps
+---
+# 2. `ci-build` (pool=build, PSA baseline): image builds with rootless-style Buildah.
+#    Buildah must create a nested user namespace, which the container runtime's default seccomp
+#    profile blocks, and `Unconfined` is forbidden by `baseline`. The Pod therefore uses the
+#    node-local `Localhost` profile `aitown-buildah.json` (spoke/policies/seccomp/, installed by
+#    the k3s Ansible role into /var/lib/kubelet/seccomp/): the container-runtime default profile
+#    plus unshare/setns/mount/clone userns. Capabilities are reduced to the minimal subset that
+#    Buildah's chroot isolation needs and that `baseline` allows; privilege escalation is off.
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingAdmissionPolicy
+metadata:
+  name: aitown-ci-build-hardening
+spec:
+  failurePolicy: Fail
+  reinvocationPolicy: Never
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE"]
+        resources: ["pods"]
+  matchConditions:
+    - name: woodpecker-step-pod
+      expression: "has(object.metadata.labels) && 'woodpecker-ci.org/step' in object.metadata.labels && object.spec.containers.size() == 1 && !has(object.spec.initContainers)"
+  mutations:
+    - patchType: ApplyConfiguration
+      applyConfiguration:
+        expression: |
+          Object{
+            spec: Object.spec{
+              automountServiceAccountToken: false,
+              securityContext: Object.spec.securityContext{
+                runAsUser: 0,
+                runAsGroup: 0,
+                runAsNonRoot: false,
+                seccompProfile: Object.spec.securityContext.seccompProfile{
+                  type: "Localhost",
+                  localhostProfile: "aitown-buildah.json"
+                }
+              }
+            }
+          }
+    - patchType: JSONPatch
+      jsonPatch:
+        expression: |
+          [
+            JSONPatch{
+              op: "add",
+              path: "/spec/containers/0/securityContext",
+              value: Object.spec.containers.securityContext{
+                allowPrivilegeEscalation: false,
+                privileged: false,
+                capabilities: Object.spec.containers.securityContext.capabilities{
+                  drop: ["ALL"],
+                  add: ["CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID", "KILL", "SETFCAP", "SETGID", "SETPCAP", "SETUID", "SYS_CHROOT"]
+                }
+              }
+            }
+          ]
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingAdmissionPolicyBinding
+metadata:
+  name: aitown-ci-build-hardening
+spec:
+  policyName: aitown-ci-build-hardening
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        aitown.io/ci-pool: build

@@ -1,6 +1,7 @@
 package security
 
 import (
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -172,6 +173,38 @@ func mutations() []mutation {
 			}},
 		{name: "argo destination namespace without Namespace manifest", id: "sec-spoke-psa",
 			edits: []edit{{file: "spoke/clusters/main/forge/woodpecker.yaml", old: "    namespace: ci\n  syncPolicy", new: "    namespace: ci-unmanaged\n  syncPolicy"}}},
+		{name: "ci-build baseline without audit/warn restricted", id: "sec-spoke-psa",
+			extra: func(t *testing.T, d string) {
+				writeFile(t, d, "spoke/clusters/main/ci-build.yaml", ciBuildFiles("baseline", "baseline", "privileged", ciBuildPolicy))
+			}},
+		{name: "ci-build baseline without hardening policy", id: "sec-spoke-psa",
+			extra: func(t *testing.T, d string) {
+				writeFile(t, d, "spoke/clusters/main/ci-build.yaml", ciBuildFiles("baseline", "restricted", "restricted", ""))
+			}},
+		{name: "ci-build hardening policy without Localhost seccomp", id: "sec-spoke-psa",
+			extra: func(t *testing.T, d string) {
+				writeFile(t, d, "spoke/clusters/main/ci-build.yaml", ciBuildFiles("baseline", "restricted", "restricted", strings.Replace(ciBuildPolicy, "type: \"Localhost\"", "type: \"Unconfined\"", 1)))
+			}},
+		{name: "ci-build privileged", id: "sec-spoke-psa",
+			extra: func(t *testing.T, d string) {
+				writeFile(t, d, "spoke/clusters/main/ci-build.yaml", ciBuildFiles("privileged", "restricted", "restricted", ciBuildPolicy))
+			}},
+		{name: "product onboarding namespace not derived from directory", id: "sec-spoke-psa", also: []string{"sec-spoke-netpol-deny"},
+			extra: func(t *testing.T, d string) {
+				writeFile(t, d, "spoke/clusters/main/products/demo-prod/onboarding/namespace.yaml", "apiVersion: v1\nkind: Namespace\nmetadata:\n  name: kube-system-shadow\n  labels:\n    pod-security.kubernetes.io/enforce: restricted\n")
+			}},
+		{name: "namespace declared in product workload directory", id: "sec-spoke-psa", also: []string{"sec-spoke-netpol-deny"},
+			extra: func(t *testing.T, d string) {
+				writeFile(t, d, "spoke/clusters/main/products/other-x/workload/ns.yaml", "apiVersion: v1\nkind: Namespace\nmetadata:\n  name: product-other-x\n  labels:\n    pod-security.kubernetes.io/enforce: restricted\n")
+			}},
+		{name: "second woodpecker agent without non-root", id: "sec-spoke-woodpecker-k8s",
+			extra: func(t *testing.T, d string) {
+				writeFile(t, d, "spoke/clusters/main/forge/woodpecker-build.yaml", fmt.Sprintf(woodpeckerBuildApp, "ci", "pool=steps", ""))
+			}},
+		{name: "build-pool exception does not cover pool label spoofing", id: "sec-spoke-woodpecker-k8s",
+			extra: func(t *testing.T, d string) {
+				writeFile(t, d, "spoke/clusters/main/forge/woodpecker-build.yaml", fmt.Sprintf(woodpeckerBuildApp, "ci-build", "pool=steps", ""))
+			}},
 		{name: "default-deny without Egress", id: "sec-spoke-netpol-deny",
 			edits: []edit{{file: "spoke/policies/network-policies.yaml", old: "  namespace: ci\nspec:\n  podSelector: {}\n  policyTypes:\n    - Ingress\n    - Egress\n", new: "  namespace: ci\nspec:\n  podSelector: {}\n  policyTypes:\n    - Ingress\n"}}},
 		{name: "default-deny with non-empty podSelector", id: "sec-spoke-netpol-deny",
@@ -270,6 +303,55 @@ func mutations() []mutation {
 			edits: []edit{{file: "hub/images/sandbox-base/Dockerfile", old: "a476449fa9625413c54a3734eded62e9e480e49f421ff08e7f3b3879c059a033", new: strings.Repeat("2", 64)}}},
 		{name: "Dockerfile ARG version mismatch", id: "sec-artifacts-lock-crossref",
 			edits: []edit{{file: "hub/images/sandbox-base/Dockerfile", old: "ARG GH_VERSION=2.106.0", new: "ARG GH_VERSION=2.0.0"}}},
+	}
+}
+
+// ciBuildFiles returns the manifests of a compliant `ci-build` baseline exception (ADR-0007): the
+// namespace (with the knobs `tweak` may break), its default-deny policy and the hardening
+// MutatingAdmissionPolicy + binding.
+func ciBuildFiles(enforce, audit, warn, policyExtra string) string {
+	return "apiVersion: v1\nkind: Namespace\nmetadata:\n  name: ci-build\n  labels:\n    aitown.io/ci-pool: build\n" +
+		"    pod-security.kubernetes.io/enforce: " + enforce + "\n" +
+		"    pod-security.kubernetes.io/audit: " + audit + "\n" +
+		"    pod-security.kubernetes.io/warn: " + warn + "\n---\n" +
+		"apiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata:\n  name: default-deny-all\n  namespace: ci-build\nspec:\n  podSelector: {}\n  policyTypes:\n    - Ingress\n    - Egress\n---\n" +
+		"apiVersion: admissionregistration.k8s.io/v1\nkind: MutatingAdmissionPolicyBinding\nmetadata:\n  name: aitown-ci-build-hardening\nspec:\n  policyName: aitown-ci-build-hardening\n  matchResources:\n    namespaceSelector:\n      matchLabels:\n        aitown.io/ci-pool: build\n" + policyExtra
+}
+
+const ciBuildPolicy = "---\napiVersion: admissionregistration.k8s.io/v1\nkind: MutatingAdmissionPolicy\nmetadata:\n  name: aitown-ci-build-hardening\nspec:\n  mutations:\n    - patchType: JSONPatch\n      jsonPatch:\n        expression: |\n          [JSONPatch{op: \"add\", path: \"/spec/containers/0/securityContext\", value: Object.spec.containers.securityContext{allowPrivilegeEscalation: false, privileged: false, capabilities: Object.spec.containers.securityContext.capabilities{drop: [\"ALL\"]}}}]\n    - patchType: ApplyConfiguration\n      applyConfiguration:\n        expression: |\n          Object{spec: Object.spec{securityContext: Object.spec.securityContext{seccompProfile: Object.spec.securityContext.seccompProfile{type: \"Localhost\", localhostProfile: \"aitown-buildah.json\"}}}}\n"
+
+const woodpeckerBuildApp = "---\napiVersion: argoproj.io/v1alpha1\nkind: Application\nmetadata:\n  name: woodpecker-build\n  namespace: argocd\nspec:\n  project: forge\n  source:\n    repoURL: ghcr.io/woodpecker-ci/helm\n    chart: woodpecker\n    targetRevision: 3.1.0\n    helm:\n      valuesObject:\n        agent:\n          env:\n            WOODPECKER_BACKEND: kubernetes\n            WOODPECKER_BACKEND_K8S_NAMESPACE: %s\n            WOODPECKER_AGENT_LABELS: %s\n%s  destination:\n    server: https://kubernetes.default.svc\n    namespace: ci\n"
+
+// ADR-0007 documented exception: only `ci-build` may enforce baseline, and only with compensating controls.
+func TestAuditStaticCIBuildBaselineException(t *testing.T) {
+	dir := copyFixture(t)
+	writeFile(t, dir, "spoke/clusters/main/ci-build.yaml", ciBuildFiles("baseline", "restricted", "restricted", ciBuildPolicy))
+	writeFile(t, dir, "spoke/clusters/main/forge/woodpecker-build.yaml", fmt.Sprintf(woodpeckerBuildApp, "ci-build", "pool=build", ""))
+	rep := AuditStatic(dir)
+	if ids := failedIDs(rep); len(ids) != 0 {
+		for _, f := range rep.Findings {
+			if f.Status == StatusFail {
+				t.Errorf("%s: %s", f.ID, f.Detail)
+			}
+		}
+		t.Fatalf("compliant ci-build baseline exception must pass, failed: %v", ids)
+	}
+}
+
+// Any namespace other than ci-build that must be restricted stays restricted, even next to the exception.
+func TestAuditStaticBaselineExceptionIsNarrow(t *testing.T) {
+	for _, ns := range []struct{ name, anchor string }{
+		{"renovate", "  name: renovate\n  labels:\n    pod-security.kubernetes.io/enforce: restricted"},
+		{"products", "  name: products\n  labels:\n    pod-security.kubernetes.io/enforce: restricted"},
+	} {
+		t.Run(ns.name, func(t *testing.T) {
+			dir := copyFixture(t)
+			writeFile(t, dir, "spoke/clusters/main/ci-build.yaml", ciBuildFiles("baseline", "restricted", "restricted", ciBuildPolicy))
+			applyEdit(t, dir, edit{file: "spoke/policies/namespaces.yaml", old: ns.anchor, new: strings.Replace(ns.anchor, "restricted", "baseline", 1)})
+			if got := strings.Join(failedIDs(AuditStatic(dir)), ","); got != "sec-spoke-psa" {
+				t.Fatalf("%s at baseline must fail sec-spoke-psa only, got %q", ns.name, got)
+			}
+		})
 	}
 }
 

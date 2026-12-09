@@ -121,6 +121,22 @@
     group: root
     mode: "0644"
 
+- name: Create kubelet seccomp profile directory
+  ansible.builtin.file:
+    path: /var/lib/kubelet/seccomp
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install Buildah Localhost seccomp profile for the ci-build pool (ADR-0007)
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../spoke/policies/seccomp/aitown-buildah.json"
+    dest: /var/lib/kubelet/seccomp/aitown-buildah.json
+    owner: root
+    group: root
+    mode: "0644"
+
 - name: Apply Spoke PSA namespaces before Argo CD bootstrap
   ansible.builtin.command:
     cmd: "k3s kubectl apply -f {{ playbook_dir }}/../spoke/policies/namespaces.yaml"

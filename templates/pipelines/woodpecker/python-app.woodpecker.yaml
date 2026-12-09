@@ -2,14 +2,45 @@
 when:
   event: [push, pull_request]
 
+# Runs on the `steps` agent pool: Pods land in namespace `ci` (Pod Security `restricted`).
+# Woodpecker's Kubernetes backend cannot set container-level securityContext; the platform's
+# MutatingAdmissionPolicy `aitown-ci-steps-hardening` adds `allowPrivilegeEscalation: false` and drops ALL
+# capabilities. The Pod-level options below make steps run as an unprivileged non-root user.
+# See docs/en/adr/ADR-0007-ci-pod-security-and-registry-path.md.
+labels:
+  pool: steps
+
+variables:
+  - &nonroot
+    kubernetes:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+
+# Clone with the unmodified Forgejo clone URL: CoreDNS maps forge.internal.<domain> to the Envoy internal-gateway
+# inside the cluster (spoke/clusters/main/platform/coredns-custom/), so TLS and the netrc host Woodpecker injects
+# stay valid. plugin-git only needs a writable HOME for its netrc (the platform admission policy also defaults it).
+clone:
+  git:
+    image: woodpeckerci/plugin-git:2.6.3
+    settings:
+      home: /tmp
+    backend_options: *nonroot
+
 steps:
   - name: lint-and-test
     image: ghcr.io/astral-sh/uv:python3.13-bookworm-slim
+    backend_options: *nonroot
     commands:
       - uv sync --frozen || pip install -e ".[dev]"
       - uv run pytest -v
 
   - name: secret-scan
     image: zricethezav/gitleaks:v8.30.1
+    backend_options: *nonroot
     commands:
       - gitleaks detect --source . --no-banner

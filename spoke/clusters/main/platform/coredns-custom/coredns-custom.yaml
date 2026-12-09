@@ -1,0 +1,18 @@
+---
+# K3s' bundled CoreDNS imports `*.override` keys of this ConfigMap into its main server block
+# (https://docs.k3s.io/networking/networking-services#coredns). Pods cannot resolve the Tailnet split-DNS names
+# (`forge.internal.<domain>`, `registry.internal.<domain>`), yet Forgejo advertises exactly these as clone URL and as
+# OCI registry token realm (`https://forge.internal.<domain>/v2/token`, derived from ROOT_URL). They are therefore
+# mapped, for in-cluster clients only, to the ClusterIP of the Envoy `internal-gateway` Service (fixed name set by
+# the EnvoyProxy in platform/envoy-routes/), which terminates the same valid cert-manager TLS certificate the Tailnet
+# clients see. CI Pods then use the unmodified Forgejo URLs (git clone, `buildah login/push`) with full TLS verification.
+# NetworkPolicies still decide which Pods may connect (ci/ci-build -> Envoy :10443 only).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: coredns-custom
+  namespace: kube-system
+data:
+  aitown-forge.override: |
+    rewrite name exact forge.internal.example.com envoy-internal-gateway.gateway-system.svc.cluster.local
+    rewrite name exact registry.internal.example.com envoy-internal-gateway.gateway-system.svc.cluster.local

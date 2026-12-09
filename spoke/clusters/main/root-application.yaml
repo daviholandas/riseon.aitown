@@ -15,7 +15,7 @@ spec:
     path: spoke/clusters/main
     directory:
       recurse: true
-      include: '{projects/*.yaml,platform/*.yaml,platform/**/*.yaml,forge/*.yaml}'
+      include: '{projects/*.yaml,platform/*.yaml,platform/**/*.yaml,forge/*.yaml,products/*.yaml}'
   destination:
     server: https://kubernetes.default.svc
     namespace: argocd
