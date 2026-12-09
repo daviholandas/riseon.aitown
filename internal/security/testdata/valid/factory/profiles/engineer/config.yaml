@@ -1,0 +1,8 @@
+# Minimal fixture: only the keys the static audit inspects.
+terminal:
+  backend: aitown-sandbox
+  degraded_mode: fail
+  cwd: /workspaces
+  env_passthrough:
+    - AITOWN_FORGE_PROVIDER
+    - MISE_YES

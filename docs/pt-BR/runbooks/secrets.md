@@ -60,6 +60,30 @@ make validate
 
 Corrija ou revogue imediatamente qualquer material sinalizado antes de fazer stage ou commit das alterações.
 
+## 6. Tokens de Forja por Papel, Escopos e Rotação
+
+A factory age no forge com três identidades bot para que a separação de funções valha no nível da credencial, e não apenas nos prompts. Crie três usuários bot no Forgejo (nunca use uma conta humana ou admin) e emita um token de acesso por bot:
+
+| Variável | Bot | Escopos do token | Permissão no repositório | Deve conseguir |
+|---|---|---|---|---|
+| `AITOWN_FORGEJO_LEAD_TOKEN` | bot do lead | `read:repository`, `read:issue`, `write:issue` (issues/labels/comentários), `read:user` | Leitura | Ler repositórios, gerir issues e labels, ler commit statuses e status de CI. Nunca fazer push nem merge. |
+| `AITOWN_FORGEJO_ENGINEER_TOKEN` | bot do engineer | `read:repository`, `write:repository`, `write:issue` | Escrita, mas **fora** de qualquer whitelist de aprovação/merge e sem ser admin/owner | Fazer push de branches `feat/*` e `fix/*`, abrir PRs, comentar. Não pode fazer merge, aprovar, alterar proteção de branch nem escrever commit statuses. |
+| `AITOWN_FORGEJO_REVIEWER_TOKEN` | bot do reviewer | `read:repository`, `write:issue` (somente comentários) | Leitura (adicione como colaborador com Leitura) | Ler código e PRs e postar comentários de revisão. Não pode fazer push. |
+| `AITOWN_WOODPECKER_TOKEN` | usuário de leitura da CI | Token pessoal do Woodpecker de um usuário somente leitura | Leitura | Usado apenas pelo plugin no Hermes para o status de CI. Nunca repassado a um sandbox. |
+
+Adaptador GitHub (opcional): `AITOWN_GITHUB_LEAD_TOKEN`, `AITOWN_GITHUB_ENGINEER_TOKEN`, `AITOWN_GITHUB_REVIEWER_TOKEN`, tokens fine-grained ou de App restritos aos repositórios-alvo com `Contents: read` (engineer: `read and write`), `Pull requests: write` (engineer) / `read` (lead, reviewer), `Issues: read and write`, `Checks`/`Commit statuses: read`; nunca `Administration`.
+
+Regras:
+
+1. Coloque os tokens em `secrets/hermes-runtime.sops.yaml` (modelo: `secrets/examples/hermes-runtime.example.yaml`) e aplique com `aitown secrets apply --target hub`. O `AITOWN_FORGEJO_TOKEN` compartilhado legado é um fallback obsoleto, só do plugin (emite aviso e nunca é repassado aos sandboxes); apague-o após a migração.
+2. Faça o harden de cada repositório-alvo na workstation com um token admin, listando os humanos que podem aprovar e fazer merge e as contas bot que nunca devem fazê-lo:
+   `aitown repo harden <owner>/<repo> --url https://forge.example.com --approvals-whitelist-users maintainer-a --merge-whitelist-users maintainer-a --agent-bots lead-bot,engineer-bot,reviewer-bot --checks verify [--require-signed-commits]`
+3. O provider de sandbox repassa o token do engineer ou do reviewer como `AITOWN_FORGEJO_TOKEN` (e `GITHUB_TOKEN` no GitHub) somente dentro do sandbox daquele papel; os sandboxes alcançam o Forgejo por `allowed_tailnet_hosts` em `hub/sandbox/egress-allowlist.yaml`.
+4. **Rotação:** rotacione cada token de forma independente (no mínimo a cada 90 dias e imediatamente após suspeita de incidente de prompt injection): crie o novo token na conta bot, atualize o arquivo SOPS, `aitown secrets apply --target hub`, reinicie o Hermes (`docker compose up -d hermes`), valide com `aitown doctor` e então revogue o token antigo no Forgejo. Sandboxes efêmeros adotam o novo valor no próximo exec.
+5. **Verificação:** o token do engineer deve receber `403` em `POST /repos/<owner>/<repo>/pulls/<n>/merge` e em `/branch_protections`; o token do reviewer deve receber `403` em `git push`; o token do Lead deve receber `403` em qualquer escrita de conteúdo.
+
+Limitação conhecida e próximo passo: um único container do Hermes ainda carrega os três tokens de papel no ambiente (o plugin precisa do token do papel atuante em processo). Um cofre de segredos por perfil (arquivos `.env` por perfil ou um credential broker) removeria isso; até lá, o sandbox e as guardas mantêm os tokens longe da execução controlada pelo modelo.
+
 ## Documentação Relacionada
 
 - [Modelo de Segurança](../security-model.md)

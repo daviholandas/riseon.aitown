@@ -1166,6 +1166,7 @@ def test_apply_policy_removes_from_list_preserving_other_plugins():
         "google",
         "hermes-mobile-app-connector",
         "holographic",
+        "aitown-sandbox",
     ]
     assert out["plugins"]["disabled"] == ["some-disabled-plugin"]
     assert out["plugins"]["entries"]["hermes-security"]["allow_gateway_injection"] is False

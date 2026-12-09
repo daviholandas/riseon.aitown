@@ -5,6 +5,7 @@ import os
 import urllib.parse
 
 from .base import ForgeError, valid_ref, valid_repo, http_json
+from .credentials import resolve_forgejo_token
 
 
 class ForgejoClient:
@@ -22,7 +23,9 @@ class ForgejoClient:
         requester=None,
     ):
         self._base_url = (base_url if base_url is not None else os.environ.get("AITOWN_FORGEJO_URL", "")).strip().rstrip("/")
-        self._token = (token if token is not None else os.environ.get("AITOWN_FORGEJO_TOKEN", "")).strip()
+        # Explicit tokens win; otherwise the per-role token of the acting profile is resolved lazily on each
+        # call (a multiplexed gateway serves several profiles from one client), see forge/credentials.py.
+        self._token = (token or "").strip()
         self._wp_url = (
             woodpecker_url if woodpecker_url is not None else os.environ.get("AITOWN_WOODPECKER_URL", "")
         ).strip().rstrip("/")
@@ -37,7 +40,7 @@ class ForgejoClient:
     def _effective_token(self, token: str | None = None) -> str:
         if token and token.strip():
             return token.strip()
-        return self._token or os.environ.get("AITOWN_FORGEJO_TOKEN", "").strip()
+        return self._token or resolve_forgejo_token()[0]
 
     def _effective_wp_url(self) -> str:
         return self._wp_url or os.environ.get("AITOWN_WOODPECKER_URL", "").strip().rstrip("/")
@@ -55,7 +58,7 @@ class ForgejoClient:
         base = self._effective_url()
         tok = self._effective_token(token)
         if not base or not tok:
-            raise ForgeError("AITOWN_FORGEJO_URL and AITOWN_FORGEJO_TOKEN are required")
+            raise ForgeError("AITOWN_FORGEJO_URL and a per-role Forgejo token (AITOWN_FORGEJO_<LEAD|ENGINEER|REVIEWER>_TOKEN) are required")
         status, body = self._request("GET", f"{base}/api/v1{path}", {"Authorization": f"token {tok}"})
         if status != 200:
             msg = (body or {}).get("message", "") if isinstance(body, dict) else ""

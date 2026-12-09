@@ -13,7 +13,7 @@ Start from the specification, existing repository conventions (`AGENTS.md`, `mis
 
 Match architectural ceremony to the DevSecOps delivery track:
 - `routine-fix` (`routine`): keep changes within `routine_paths` (`<= 200` lines); do not introduce architectural ceremony or extra cards.
-- `repo-onboarding` (`feature`, `requires_spec: false`): standardize `AGENTS.md` (`< 150` lines), `mise.toml`/`Makefile` (`setup`, `lint`, `test-unit`, `build`, `verify`), `.spec/`, and `ci.yml` + `automerge.yml` workflows without inventing unnecessary overrides.
+- `repo-onboarding` (`feature`, `requires_spec: false`): standardize `AGENTS.md` (`< 150` lines), `mise.toml`/`Makefile` (`setup`, `lint`, `test-unit`, `build`, `verify`), `.spec/`, and CI workflows without inventing unnecessary overrides. The instruction file, CI/pipeline and mise changes need a human merge (Draft PR + `kanban_block(kind="needs_input")`), never auto-merge.
 - `feature-slice` (`feature`, `requires_spec: true`): validate contracts, Shift-Left threats, and boundaries inside `.spec/<change-id>.md` (`< 300` lines) and keep Kanban cards lean (`<= 2 KB`).
 - `architecture-initiative` (`sensitive`, `requires_spec: true`): produce concise framing and ADR in Git alongside `.spec/<change-id>.md` (`< 300` lines), obtain operator spec approval, and dispatch only the **1st ready slice** — never queue an entire Waterfall backlog upfront.
 

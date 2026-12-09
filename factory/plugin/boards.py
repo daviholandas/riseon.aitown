@@ -2072,7 +2072,7 @@ def create_card(
         if f"repo: {clean_repo}".lower() not in final_body.lower() and clean_repo not in final_body:
             prefix = (
                 f"Repo: {clean_repo}\n"
-                "Autonomia técnica autorizada no PR: código, testes, manifestos/lockfiles, .mise.toml, Dockerfile* e .github/workflows/**.\n\n"
+                "Autonomia técnica autorizada no PR: código, testes e manifestos/lockfiles. AGENTS.md/SOUL.md/SKILL.md/prompts (sensitive) e CI/pipeline, compose, Dockerfile* e mise (infra) exigem merge humano: abra Draft PR e use kanban_block(kind=needs_input).\n\n"
             )
             final_body = (prefix + final_body).strip()
 

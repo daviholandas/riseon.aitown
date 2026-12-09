@@ -122,7 +122,11 @@ def detect_project_stack(workspace_dir: str | Path) -> dict[str, Any]:
             "ci": ["github-actions-required-checks"],
         },
         "autonomy": {
-            "agent_writable": ["src/**", "tests/**", "docs/**", ".github/workflows/**", "Makefile", "mise.toml", ".riseon/factory.yaml"],
+            "agent_writable": ["src/**", "tests/**", "docs/**"],
+            # Instruction files are `sensitive`; CI/pipeline, compose and mise files are `infra`: agents may
+            # propose them in a Draft PR (kanban_block needs_input) but a human always merges them.
+            "human_merge_paths": ["AGENTS.md", "**/SOUL.md", "**/SKILL.md", "**/prompts/**", "Makefile", "mise.toml", ".mise.toml",
+                                  ".woodpecker/**", ".forgejo/**", ".github/workflows/**", "**/compose*.y*ml", "**/Dockerfile*", ".riseon/factory.yaml"],
             "human_only": ["merge", "release", "deploy", "secrets"],
         },
         "credentials": {

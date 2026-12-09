@@ -52,6 +52,14 @@ var (
 	flagForgeToken  string
 	flagBranch         string
 	flagChecks         []string
+	flagApprovalsUsers []string
+	flagApprovalsTeams []string
+	flagMergeUsers     []string
+	flagMergeTeams     []string
+	flagAgentBots      []string
+	flagSignedCommits  bool
+	flagCodeOwners     bool
+	flagLinearHistory  bool
 	flagCredFile       string
 	flagLockdownTarget    string
 	flagLockdownDryRun    bool
@@ -633,6 +641,15 @@ var repoHardenCmd = &cobra.Command{
 			Repo:           parts[1],
 			Branch:         flagBranch,
 			RequiredChecks: flagChecks,
+
+			ApprovalsWhitelistUsers: flagApprovalsUsers,
+			ApprovalsWhitelistTeams: flagApprovalsTeams,
+			MergeWhitelistUsers:     flagMergeUsers,
+			MergeWhitelistTeams:     flagMergeTeams,
+			AgentBots:               flagAgentBots,
+			RequireSignedCommits:    flagSignedCommits,
+			RequireCodeOwnerReviews: flagCodeOwners,
+			RequireLinearHistory:    flagLinearHistory,
 		})
 		if err != nil {
 			return err
@@ -641,6 +658,12 @@ var repoHardenCmd = &cobra.Command{
 			return printJSON(res)
 		}
 		fmt.Printf("Hardened %s (%s branch %s): %s\n", res.Repo, res.Provider, res.Branch, res.Status)
+		if len(res.Applied) > 0 {
+			fmt.Printf("  enforced: %s\n", strings.Join(res.Applied, ", "))
+		}
+		for _, w := range res.Warnings {
+			fmt.Printf("  warning: %s\n", w)
+		}
 		return nil
 	},
 }
@@ -871,6 +894,14 @@ func init() {
 	repoHardenCmd.Flags().StringVar(&flagForgeToken, "token", "", "Forge API token (or $AITOWN_FORGEJO_TOKEN / $GITHUB_TOKEN)")
 	repoHardenCmd.Flags().StringVar(&flagBranch, "branch", "main", "Protected branch name")
 	repoHardenCmd.Flags().StringSliceVar(&flagChecks, "checks", []string{"verify"}, "Required CI status check contexts")
+	repoHardenCmd.Flags().StringSliceVar(&flagApprovalsUsers, "approvals-whitelist-users", nil, "Forgejo: only these users' approvals count (enable_approvals_whitelist); never list agent bots")
+	repoHardenCmd.Flags().StringSliceVar(&flagApprovalsTeams, "approvals-whitelist-teams", nil, "Forgejo: only these teams' approvals count")
+	repoHardenCmd.Flags().StringSliceVar(&flagMergeUsers, "merge-whitelist-users", nil, "Forgejo: only these users may merge (enable_merge_whitelist); never list agent bots")
+	repoHardenCmd.Flags().StringSliceVar(&flagMergeTeams, "merge-whitelist-teams", nil, "Forgejo: only these teams may merge")
+	repoHardenCmd.Flags().StringSliceVar(&flagAgentBots, "agent-bots", nil, "Agent bot accounts (lead/engineer/reviewer); harden refuses to whitelist them")
+	repoHardenCmd.Flags().BoolVar(&flagSignedCommits, "require-signed-commits", false, "Require signed commits (Forgejo require_signed_commits, GitHub required_signatures); opt-in")
+	repoHardenCmd.Flags().BoolVar(&flagCodeOwners, "require-code-owner-reviews", false, "GitHub: require code owner reviews (CODEOWNERS); opt-in")
+	repoHardenCmd.Flags().BoolVar(&flagLinearHistory, "require-linear-history", false, "GitHub: require linear history; opt-in")
 
 	credentialsCmd.Flags().StringVar(&flagCredFile, "file", "", "Credentials dotenv file path")
 

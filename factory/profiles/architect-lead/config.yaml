@@ -37,8 +37,12 @@ auxiliary:
         model: deepseek/deepseek-v4.1-flash
       - provider: nous
         model: google/gemini-4-argon
+# The orchestrator never executes on the Hermes host: that container holds every secret, has open egress and
+# ingests untrusted content. Its terminal/file tools run in a credential-free gVisor scratch sandbox
+# (own task namespace `architect-lead`); forge reads go through the in-process plugin tools.
 terminal:
-  backend: local
+  backend: aitown-sandbox
+  degraded_mode: fail
   cwd: /workspaces
 security:
   allow_lazy_installs: false
@@ -137,7 +141,7 @@ platforms:
           - security
 plugins:
   auto_apply: false
-  enabled: [aitown-governance, advanced-delegation, hermes-security, quota, tokeneconomizer, google, hermes-mobile-app-connector, holographic]
+  enabled: [aitown-governance, advanced-delegation, hermes-security, quota, tokeneconomizer, google, hermes-mobile-app-connector, holographic, aitown-sandbox]
   entries:
     hermes-security:
       allow_gateway_injection: false

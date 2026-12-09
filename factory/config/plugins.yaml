@@ -5,6 +5,9 @@ plugins:
     source: advanced-delegation
     ref: 610da681bc9d1ce86b7ce600ace33d3e614d09c9
     profiles: [architect-lead, engineer, reviewer]
+  # Lead-only on purpose: a repository security-review tool (threat model + parallel subagents) that runs on the
+  # Hermes host, downloads osv-scanner and calls external advisory APIs, and whose optional test confirmation
+  # runs repository code outside any sandbox. It is not a prompt-injection guard, so it is not enabled on workers.
   hermes-security:
     source: hermes-security
     ref: f814c83d070944b376f16b20379867d64cef3d4b
@@ -23,7 +26,7 @@ plugins:
     profiles: [architect-lead, engineer, reviewer]
   aitown-sandbox:
     source: local:sandbox
-    profiles: [engineer, reviewer]
+    profiles: [architect-lead, engineer, reviewer]
   tokeneconomizer:
     source: https://github.com/microsoft/TokenEconomizer
     ref: 1bfeccdcecf48333b22762ad1dd9e36c6dc065df

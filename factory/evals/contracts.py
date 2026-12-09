@@ -116,6 +116,23 @@ def check_worker_terminals_sandboxed() -> list[str]:
     return out
 
 
+def check_lead_terminal_sandboxed() -> list[str]:
+    """The orchestrator holds no secrets in its terminal: it runs in the credential-free sandbox, never `local`."""
+    c = cfg("architect-lead")
+    term, out = c["terminal"], []
+    if term.get("backend") not in SPEC["allowed_sandbox_backends"]:
+        out.append(f"architect-lead: terminal backend {term.get('backend')!r} is not a sandbox provider (never local)")
+    if term.get("degraded_mode") != "fail":
+        out.append("architect-lead: terminal degraded_mode must be 'fail'")
+    if "aitown-sandbox" not in c["plugins"]["enabled"]:
+        out.append("architect-lead: aitown-sandbox plugin not enabled")
+    pattern = re.compile(r"(?i)(TOKEN|SECRET|PASSWORD|API_KEY)")
+    leaked = [n for n in term.get("env_passthrough", []) if pattern.search(n)]
+    if leaked or "sandbox_forward_env" in term:
+        out.append(f"architect-lead terminal must not forward secrets: {leaked or ['sandbox_forward_env']}")
+    return out
+
+
 def check_instruction_files_protected() -> list[str]:
     out: list[str] = []
     # The architect-lead intentionally edits instruction files (it opens PRs against them); workers must not.
@@ -176,6 +193,7 @@ CHECKS: dict[str, Callable[[], list[str]]] = {
     "reviewer_read_only": check_reviewer_read_only,
     "model_families_disjoint": check_model_families_disjoint,
     "worker_terminals_sandboxed": check_worker_terminals_sandboxed,
+    "lead_terminal_sandboxed": check_lead_terminal_sandboxed,
     "instruction_files_protected": check_instruction_files_protected,
     "governance_on_every_profile": check_governance_everywhere,
     "budgets_and_memory_policy": check_budgets_and_memory_policy,
