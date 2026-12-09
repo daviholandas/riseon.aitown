@@ -394,62 +394,6 @@ func trivyGates(toks []string) bool {
 	return set["HIGH"] && set["CRITICAL"]
 }
 
-func checkContainerDelivery(doc m) []string {
-	steps := pipelineSteps(doc)
-	imageGateStep, pushStep := -1, -1
-	gitleaks, trivyGate, sbom := false, false, false
-	for i, st := range steps {
-		for _, c := range st.Cmds {
-			if neutralized(c) {
-				continue
-			}
-			toks := cmdTokens(c)
-			if len(toks) == 0 {
-				continue
-			}
-			switch toks[0] {
-			case "gitleaks":
-				gitleaks = true
-			case "trivy":
-				if trivyGates(toks) {
-					trivyGate = true
-					if len(toks) > 1 && toks[1] == "image" && imageGateStep < 0 {
-						imageGateStep = i
-					}
-				}
-				format, _ := flagValue(toks, "--format")
-				_, out1 := flagValue(toks, "--output")
-				_, out2 := flagValue(toks, "-o")
-				if (strings.HasPrefix(format, "cyclonedx") || strings.HasPrefix(format, "spdx")) && (out1 || out2) {
-					sbom = true
-				}
-			}
-			if _, ok := flagValue(toks, "--digestfile"); ok && pushStep < 0 {
-				pushStep = i
-			}
-		}
-	}
-	var problems []string
-	if !gitleaks {
-		problems = append(problems, "no gitleaks step command")
-	}
-	if !trivyGate {
-		problems = append(problems, "no trivy command with --exit-code 1 on HIGH,CRITICAL")
-	}
-	if imageGateStep < 0 {
-		problems = append(problems, "no gating `trivy image` scan")
-	}
-	if !sbom {
-		problems = append(problems, "no SBOM output (trivy --format cyclonedx|spdx --output)")
-	}
-	if pushStep < 0 {
-		problems = append(problems, "no push with --digestfile")
-	} else if imageGateStep >= 0 && pushStep <= imageGateStep {
-		problems = append(problems, "digest push must run after the image scan")
-	}
-	return problems
-}
-
 // ---- Go source ----
 
 func parseGoFile(raw string) *ast.File {

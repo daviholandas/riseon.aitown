@@ -1,39 +1,61 @@
-# GitSecOps container build & immutable OCI registry promotion (zero DinD, no privileged Pods).
+# GitSecOps container delivery: build -> scan -> push by digest -> cosign sign + CycloneDX attest -> verify -> promote via GitOps PR.
+# Install as `.woodpecker/container-delivery.yaml` next to the mandatory `.woodpecker/security.yaml`. Zero DinD, no privileged Pods.
+#
+# Events:
+#   pull_request : build + Trivy image gate + SBOM. NOTHING is pushed, signed or promoted (and no secrets are exposed).
+#   push to main : build, scan, push by digest, sign, attest, verify, then a STAGING promotion PR against the GitOps repo.
+#   tag          : the same, then a PRODUCTION promotion PR (human merge).
+# `depends_on: [security]` makes the delivery run only after the mandatory security workflow succeeded in the same pipeline.
+#
 # Runs on the dedicated `build` agent pool: Pods land in namespace `ci-build` (PSA baseline, node-local Localhost
-# seccomp profile for Buildah's user namespace, default-deny NetworkPolicy). See docs/en/adr/ADR-0007-ci-pod-security-and-registry-path.md.
+# seccomp profile for Buildah's user namespace, default-deny NetworkPolicy, uid 0 with a minimal capability set pinned by the
+# platform admission policy). See docs/en/adr/ADR-0007-ci-pod-security-and-registry-path.md.
 #
 # Registry path: CI Pods push to `registry.internal.<domain>`, the same name the K3s node pulls from. In-cluster, CoreDNS maps
 # it to the Envoy internal-gateway (valid cert-manager TLS, full certificate verification), which forwards to Forgejo; the
 # published digest reference is therefore directly usable in product manifests.
+#
+# Signing convention (shared with the cluster admission policy):
+#   - Org-level Woodpecker secrets `cosign_private_key` + `cosign_password` (cosign key pair; keyless is impossible on-prem).
+#   - Signature and attestation are pushed next to the image in the Forgejo registry (cosign tag scheme `sha256-<digest>.sig|.att`).
+#   - Key-based signing without a public transparency log (`--tlog-upload=false`; verify with `--insecure-ignore-tlog=true`):
+#     nothing leaves the cluster, the trust anchor is the public key in Secret `cosign-public-key` (`cosign.pub`).
+#   - The in-pipeline verification uses the public key derived from the signing key, so it proves the artefacts are well formed
+#     and signed; the cluster's own `cosign-public-key` remains the authority at admission time.
+#
+# Promotion: step `promote` opens a PR against the GitOps repository that rewrites the image reference of one manifest to the
+# pushed digest. Secret `gitops_bot_token` = a dedicated bot account, scopes: write on that single repository (Forgejo:
+# `write:repository`; GitHub: fine-grained "Contents: write" + "Pull requests: write" on that one repo), no admin, no org scope.
+# Forge-configurable: GITOPS_FORGE=forgejo|github, GITOPS_API_URL, GITOPS_REPO.
+# Every image is pinned by digest (`<name>:<tag>@sha256:<digest>`; Renovate updates tag and digest together).
 when:
-  event: [push]
-  branch: [main]
+  - event: pull_request
+  - event: push
+    branch: main
+  - event: tag
+
+depends_on:
+  - security
 
 labels:
   pool: build
+
+variables:
+  - &deliver_when
+    - event: [push, tag]
 
 # Clone with the unmodified Forgejo clone URL: CoreDNS maps forge.internal.<domain> to the Envoy internal-gateway
 # inside the cluster (spoke/clusters/main/platform/coredns-custom/), so TLS and the netrc host Woodpecker injects
 # stay valid. plugin-git only needs a writable HOME for its netrc (the platform admission policy also defaults it).
 clone:
   git:
-    image: woodpeckerci/plugin-git:2.6.3
+    image: woodpeckerci/plugin-git:2.6.3@sha256:b918d4bce61d9ae417498d19ca8b8d560028b9a010b13c46e912ff98f4a0915c
     settings:
       home: /tmp
 
 steps:
-  - name: secret-scan
-    image: zricethezav/gitleaks:v8.30.1
-    commands:
-      - gitleaks detect --source . --no-banner
-
-  - name: fs-and-iac-scan
-    image: aquasec/trivy:0.59.1
-    commands:
-      - trivy fs --severity HIGH,CRITICAL --exit-code 1 .
-
   - name: build-oci-archive
-    image: quay.io/buildah/stable:v1.39
+    image: quay.io/buildah/stable:v1.39@sha256:4f47edc1eace7a3fcbafb2c4bb784d13225986c1253e321f68c7229a33d628a0
     environment:
       REGISTRY_HOST: registry.internal.example.com
       STORAGE_DRIVER: vfs
@@ -44,13 +66,16 @@ steps:
       - buildah push "$IMAGE" "oci-archive:image.tar"
 
   - name: sbom-and-image-scan
-    image: aquasec/trivy:0.59.1
+    image: aquasec/trivy:0.59.1@sha256:029e990b328d149bf0a9ffe355919041e1f86192db2df47e217f8a36dd42ceac
+    environment:
+      TRIVY_CACHE_DIR: /tmp/trivy
     commands:
       - trivy image --input image.tar --format cyclonedx --output sbom.cdx.json
-      - trivy image --input image.tar --severity HIGH,CRITICAL --exit-code 1
+      - trivy image --input image.tar --scanners vuln,secret --severity HIGH,CRITICAL --exit-code 1 --no-progress
 
   - name: push-immutable-digest
-    image: quay.io/buildah/stable:v1.39
+    image: quay.io/buildah/stable:v1.39@sha256:4f47edc1eace7a3fcbafb2c4bb784d13225986c1253e321f68c7229a33d628a0
+    when: *deliver_when
     environment:
       REGISTRY_HOST: registry.internal.example.com
       STORAGE_DRIVER: vfs
@@ -65,4 +90,150 @@ steps:
       - IMAGE="$REGISTRY_HOST/$REPO:$(echo "$CI_COMMIT_SHA" | cut -c1-12)"
       - ID="$(buildah pull "oci-archive:image.tar")"
       - buildah push --digestfile image.digest "$ID" "docker://$IMAGE"
-      - echo "Published immutable digest $REGISTRY_HOST/$REPO@$(cat image.digest)"
+      - echo "Pushed $REGISTRY_HOST/$REPO@$(cat image.digest)"
+
+  # cosign ships in a shell-less image, so the release binary is fetched at a pinned version and verified against a pinned
+  # SHA-256 (taken from the upstream cosign_checksums.txt of v2.5.3). Public HTTPS egress to github.com only.
+  - name: install-cosign
+    image: curlimages/curl:8.11.1@sha256:c1fe1679c34d9784c1b0d1e5f62ac0a79fca01fb6377cdd33e90473c6f9f9a69
+    when: *deliver_when
+    commands:
+      - mkdir -p "$CI_WORKSPACE/.ci-bin"
+      - |
+        case "$(uname -m)" in
+          x86_64)  A=amd64; SUM=783b5d6c74105401c63946c68d9b2a4e1aab3c8abce043e06b8510b02b623ec9 ;;
+          aarch64) A=arm64; SUM=bffabe4cf183122b7de3111257a863c99e7dc6cf1093bfd7bf961de1795589b8 ;;
+          *) echo "unsupported architecture"; exit 1 ;;
+        esac
+        curl -fsSL -o "$CI_WORKSPACE/.ci-bin/cosign" "https://github.com/sigstore/cosign/releases/download/v2.5.3/cosign-linux-$A"
+        echo "$SUM  $CI_WORKSPACE/.ci-bin/cosign" | sha256sum -c -
+        chmod +x "$CI_WORKSPACE/.ci-bin/cosign"
+
+  - name: sign-and-attest
+    image: curlimages/curl:8.11.1@sha256:c1fe1679c34d9784c1b0d1e5f62ac0a79fca01fb6377cdd33e90473c6f9f9a69
+    when: *deliver_when
+    environment:
+      HOME: /tmp
+      DOCKER_CONFIG: /tmp/.docker
+      REGISTRY_HOST: registry.internal.example.com
+      REGISTRY_USER:
+        from_secret: forgejo_registry_user
+      REGISTRY_PASS:
+        from_secret: forgejo_registry_token
+      COSIGN_PRIVATE_KEY:
+        from_secret: cosign_private_key
+      COSIGN_PASSWORD:
+        from_secret: cosign_password
+    commands:
+      - export PATH="$CI_WORKSPACE/.ci-bin:$PATH"
+      - REF="$REGISTRY_HOST/$(echo "$CI_REPO" | tr 'A-Z' 'a-z')@$(cat image.digest)"
+      - echo "$REGISTRY_PASS" | cosign login -u "$REGISTRY_USER" --password-stdin "$REGISTRY_HOST"
+      - cosign sign --yes --key env://COSIGN_PRIVATE_KEY --tlog-upload=false "$REF"
+      - cosign attest --yes --key env://COSIGN_PRIVATE_KEY --tlog-upload=false --type cyclonedx --predicate sbom.cdx.json "$REF"
+      - cosign public-key --key env://COSIGN_PRIVATE_KEY > cosign.pub
+
+  - name: verify-signature
+    image: curlimages/curl:8.11.1@sha256:c1fe1679c34d9784c1b0d1e5f62ac0a79fca01fb6377cdd33e90473c6f9f9a69
+    when: *deliver_when
+    environment:
+      HOME: /tmp
+      DOCKER_CONFIG: /tmp/.docker
+      REGISTRY_HOST: registry.internal.example.com
+      REGISTRY_USER:
+        from_secret: forgejo_registry_user
+      REGISTRY_PASS:
+        from_secret: forgejo_registry_token
+    commands:
+      - export PATH="$CI_WORKSPACE/.ci-bin:$PATH"
+      - REF="$REGISTRY_HOST/$(echo "$CI_REPO" | tr 'A-Z' 'a-z')@$(cat image.digest)"
+      - echo "$REGISTRY_PASS" | cosign login -u "$REGISTRY_USER" --password-stdin "$REGISTRY_HOST"
+      - cosign verify --key cosign.pub --insecure-ignore-tlog=true "$REF" > /dev/null
+      - cosign verify-attestation --key cosign.pub --insecure-ignore-tlog=true --type cyclonedx "$REF" > /dev/null
+      - echo "$REF" > image.ref
+      - echo "Published immutable digest $REF (signed, CycloneDX attested, verified)"
+
+  # Proposes the digest to GitOps as a PR (never pushes to the GitOps base branch):
+  #   push to main -> GITOPS_STAGING_PATH, tag -> GITOPS_PROD_PATH. Merge policy lives in the GitOps repo: staging PRs may be
+  #   merged by the risk policy once checks pass; production PRs stay a human merge. First deployment (placeholder image) is manual.
+  - name: promote
+    image: python:3.13-slim-bookworm@sha256:f0fa218d5b06f9b9235024fa061cde2cb141f726de52134471053d2d9b5324a3
+    when: *deliver_when
+    environment:
+      GITOPS_FORGE: forgejo
+      GITOPS_API_URL: https://forge.internal.example.com/api/v1
+      GITOPS_REPO: example-org/gitops
+      GITOPS_BASE_BRANCH: main
+      GITOPS_STAGING_PATH: spoke/clusters/main/products/myapp-staging/workload/app.yaml
+      GITOPS_PROD_PATH: spoke/clusters/main/products/myapp-prod/workload/app.yaml
+      REGISTRY_HOST: registry.internal.example.com
+      GITOPS_BOT_TOKEN:
+        from_secret: gitops_bot_token
+    commands:
+      - export IMAGE_REPO="$REGISTRY_HOST/$(echo "$CI_REPO" | tr 'A-Z' 'a-z')"
+      - export IMAGE_DIGEST="$(cat image.digest)"
+      - |
+        python3 - <<'PY'
+        import base64, json, os, re, sys, urllib.error, urllib.parse, urllib.request
+
+        env = os.environ
+        forge = env["GITOPS_FORGE"].lower()
+        api, repo, base = env["GITOPS_API_URL"].rstrip("/"), env["GITOPS_REPO"], env["GITOPS_BASE_BRANCH"]
+        image_repo, digest = env["IMAGE_REPO"], env["IMAGE_DIGEST"]
+        if forge not in ("forgejo", "github") or not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+            sys.exit("invalid GITOPS_FORGE or image digest")
+        is_tag = env["CI_PIPELINE_EVENT"] == "tag"
+        stage, path = ("production", env["GITOPS_PROD_PATH"]) if is_tag else ("staging", env["GITOPS_STAGING_PATH"])
+        short = env["CI_COMMIT_SHA"][:12]
+        branch = f"promote/{stage}-{short}"
+        auth = ("Bearer " if forge == "github" else "token ") + env["GITOPS_BOT_TOKEN"]
+
+
+        def call(method, url, body=None, ok=(200, 201)):
+            req = urllib.request.Request(api + url, method=method, data=None if body is None else json.dumps(body).encode())
+            req.add_header("Authorization", auth)
+            req.add_header("Accept", "application/vnd.github+json" if forge == "github" else "application/json")
+            if body is not None:
+                req.add_header("Content-Type", "application/json")
+            try:
+                with urllib.request.urlopen(req, timeout=30) as resp:
+                    return resp.status, json.load(resp)
+            except urllib.error.HTTPError as err:
+                if err.code in ok:
+                    return err.code, {}
+                sys.exit(f"{method} {url} failed: HTTP {err.code} {err.read()[:300]!r}")
+
+
+        repo_api = f"/repos/{repo}"
+        quoted = urllib.parse.quote(path)
+
+        # Branch off the base branch (a re-run of the same commit finds the branch already there).
+        if forge == "github":
+            _, ref = call("GET", f"{repo_api}/git/ref/heads/{urllib.parse.quote(base)}")
+            call("POST", f"{repo_api}/git/refs", {"ref": f"refs/heads/{branch}", "sha": ref["object"]["sha"]}, ok=(422,))
+        else:
+            call("POST", f"{repo_api}/branches", {"new_branch_name": branch, "old_branch_name": base}, ok=(409, 422))
+
+        _, meta = call("GET", f"{repo_api}/contents/{quoted}?ref={urllib.parse.quote(branch)}")
+        old = base64.b64decode(meta["content"]).decode()
+        pattern = re.compile(r"(image:\s*)" + re.escape(image_repo) + r"(?:@sha256:[0-9a-f]{64}|:[^\s@]+(?:@sha256:[0-9a-f]{64})?)")
+        new, n = pattern.subn(lambda m: f"{m.group(1)}{image_repo}@{digest}", old)
+        if n == 0:
+            sys.exit(f"no `image: {image_repo}...` reference found in {path}; onboard the first image manually")
+        if new == old:
+            print(f"{path} already references {digest}; nothing to promote")
+            sys.exit(0)
+
+        call("PUT", f"{repo_api}/contents/{quoted}", {
+            "message": f"deploy({repo.split('/')[-1]}): {stage} {digest[:19]}",
+            "content": base64.b64encode(new.encode()).decode(),
+            "sha": meta["sha"],
+            "branch": branch,
+        })
+        _, pr = call("POST", f"{repo_api}/pulls", {
+            "title": f"deploy: {stage} {image_repo.split('/', 1)[1]} @ {digest[:19]}",
+            "head": branch,
+            "base": base,
+            "body": f"Promotes `{image_repo}@{digest}` to **{stage}**.\n\nSource commit: {env['CI_COMMIT_SHA']}\nPipeline: {env.get('CI_PIPELINE_URL', '')}\n\nThe image is signed and CycloneDX-attested (cosign); cluster admission verifies both.",
+        }, ok=(409, 422))
+        print(f"Opened {stage} promotion PR: {pr.get('html_url', '(already open)')}")
+        PY

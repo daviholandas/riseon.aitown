@@ -55,6 +55,16 @@ type HardenResult struct {
 	Warnings []string `json:"warnings,omitempty"`
 }
 
+// DefaultRequiredChecks returns the status contexts every protected branch must require when the caller names none:
+// the mandatory security workflow of the pipeline templates. Woodpecker 3.x publishes `ci/woodpecker/<event>/<workflow>`
+// (event `pr` for pull requests) for the file `.woodpecker/security.yaml`; the GitHub template's job is named `security`.
+func DefaultRequiredChecks(provider string) []string {
+	if strings.EqualFold(strings.TrimSpace(provider), "github") {
+		return []string{"security"}
+	}
+	return []string{"ci/woodpecker/pr/security"}
+}
+
 // Harden configures branch protection on Forgejo (default) or GitHub.
 func Harden(ctx context.Context, opts Options) (HardenResult, error) {
 	opts.Provider = strings.ToLower(strings.TrimSpace(opts.Provider))
@@ -72,6 +82,9 @@ func Harden(ctx context.Context, opts Options) (HardenResult, error) {
 	}
 	if opts.RequireReviews <= 0 {
 		opts.RequireReviews = 1
+	}
+	if len(opts.RequiredChecks) == 0 {
+		opts.RequiredChecks = DefaultRequiredChecks(opts.Provider)
 	}
 	if err := validateWhitelists(opts); err != nil {
 		return HardenResult{}, err

@@ -1,0 +1,119 @@
+# GitSecOps container delivery on GitHub: build -> Trivy image gate + SBOM -> push by digest to GHCR -> KEYLESS cosign sign +
+# CycloneDX attestation -> verify -> promotion PR against the GitOps repository.
+# Pull requests build and scan only (no push, no signing, no promotion, no write permission to packages).
+# Keyless signing uses the workflow's OIDC identity (Fulcio + Rekor); the on-prem Woodpecker flow uses a key pair instead.
+# Every third-party action is pinned by commit SHA (the `# vX.Y.Z` comment lets Renovate bump it).
+name: container-delivery
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  TRIVY_IMAGE: aquasec/trivy:0.59.1@sha256:029e990b328d149bf0a9ffe355919041e1f86192db2df47e217f8a36dd42ceac
+  IMAGE_NAME: ghcr.io/${{ github.repository }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write # push the image and the cosign signature/attestation to GHCR (skipped on PRs)
+      id-token: write # keyless signing identity (OIDC), only used on push/tag
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          load: true
+          push: false
+          provenance: false
+          tags: local/app:ci
+
+      - name: sbom-and-image-scan
+        run: |
+          docker save local/app:ci -o "$RUNNER_TEMP/image.tar"
+          docker run --rm -v "$RUNNER_TEMP:/work" "$TRIVY_IMAGE" image --input /work/image.tar --format cyclonedx --output /work/sbom.cdx.json
+          docker run --rm -v "$RUNNER_TEMP:/work" "$TRIVY_IMAGE" image --input /work/image.tar --scanners vuln,secret --severity HIGH,CRITICAL --exit-code 1 --no-progress
+
+      - name: push-immutable-digest
+        id: push
+        if: github.event_name != 'pull_request'
+        env:
+          REGISTRY_PASS: ${{ secrets.GITHUB_TOKEN }}
+          REGISTRY_USER: ${{ github.actor }}
+        run: |
+          REPO="$(echo "$IMAGE_NAME" | tr '[:upper:]' '[:lower:]')"
+          echo "$REGISTRY_PASS" | docker login ghcr.io -u "$REGISTRY_USER" --password-stdin
+          docker tag local/app:ci "$REPO:${GITHUB_SHA::12}"
+          docker push "$REPO:${GITHUB_SHA::12}"
+          DIGEST="$(docker buildx imagetools inspect "$REPO:${GITHUB_SHA::12}" --format '{{.Manifest.Digest}}')"
+          echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
+          echo "repo=$REPO" >> "$GITHUB_OUTPUT"
+          echo "Published immutable digest $REPO@$DIGEST" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        if: github.event_name != 'pull_request'
+        with:
+          cosign-release: v2.5.3
+
+      - name: sign-attest-verify
+        if: github.event_name != 'pull_request'
+        env:
+          REF: ${{ steps.push.outputs.repo }}@${{ steps.push.outputs.digest }}
+          IDENTITY: ^https://github\.com/${{ github.repository }}/\.github/workflows/container-delivery\.yml@refs/(heads/main|tags/v.+)$
+        run: |
+          cosign sign --yes "$REF"
+          cosign attest --yes --type cyclonedx --predicate "$RUNNER_TEMP/sbom.cdx.json" "$REF"
+          cosign verify --certificate-identity-regexp "$IDENTITY" --certificate-oidc-issuer https://token.actions.githubusercontent.com "$REF" > /dev/null
+          cosign verify-attestation --type cyclonedx --certificate-identity-regexp "$IDENTITY" --certificate-oidc-issuer https://token.actions.githubusercontent.com "$REF" > /dev/null
+          echo "Signed, CycloneDX-attested and verified $REF" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  promote:
+    # Opens a PR against the GitOps repository (never pushes to its base branch): push to main -> staging manifest,
+    # tag -> production manifest (human merge). GITOPS_BOT_TOKEN: dedicated bot, fine-grained token limited to ONE repository
+    # with "Contents: write" + "Pull requests: write", no admin. Repository variables: GITOPS_REPO, GITOPS_STAGING_PATH, GITOPS_PROD_PATH.
+    if: github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: open-promotion-pr
+        env:
+          GH_TOKEN: ${{ secrets.GITOPS_BOT_TOKEN }}
+          GITOPS_REPO: ${{ vars.GITOPS_REPO }}
+          GITOPS_BASE_BRANCH: ${{ vars.GITOPS_BASE_BRANCH || 'main' }}
+          MANIFEST_PATH: ${{ startsWith(github.ref, 'refs/tags/') && vars.GITOPS_PROD_PATH || vars.GITOPS_STAGING_PATH }}
+          STAGE: ${{ startsWith(github.ref, 'refs/tags/') && 'production' || 'staging' }}
+          IMAGE: ghcr.io/${{ github.repository }}
+          DIGEST: ${{ needs.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          IMAGE="$(echo "$IMAGE" | tr '[:upper:]' '[:lower:]')"
+          if ! [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then echo "invalid digest"; exit 1; fi
+          BRANCH="promote/$STAGE-${GITHUB_SHA::12}"
+          BASE_SHA="$(gh api "repos/$GITOPS_REPO/git/ref/heads/$GITOPS_BASE_BRANCH" --jq .object.sha)"
+          gh api -X POST "repos/$GITOPS_REPO/git/refs" -f ref="refs/heads/$BRANCH" -f sha="$BASE_SHA" > /dev/null
+          FILE_SHA="$(gh api "repos/$GITOPS_REPO/contents/$MANIFEST_PATH?ref=$BRANCH" --jq .sha)"
+          gh api "repos/$GITOPS_REPO/contents/$MANIFEST_PATH?ref=$BRANCH" --jq .content | base64 -d > manifest.old
+          sed -E "s#(image:[[:space:]]*)$IMAGE(@sha256:[0-9a-f]{64}|:[^[:space:]@]+(@sha256:[0-9a-f]{64})?)#\1$IMAGE@$DIGEST#" manifest.old > manifest.new
+          if cmp -s manifest.old manifest.new; then echo "no image reference for $IMAGE in $MANIFEST_PATH (or already promoted)"; exit 1; fi
+          gh api -X PUT "repos/$GITOPS_REPO/contents/$MANIFEST_PATH" -f message="deploy: $STAGE ${DIGEST:0:19}" \
+            -f content="$(base64 -w0 < manifest.new)" -f sha="$FILE_SHA" -f branch="$BRANCH" > /dev/null
+          gh pr create -R "$GITOPS_REPO" --base "$GITOPS_BASE_BRANCH" --head "$BRANCH" \
+            --title "deploy: $STAGE ${IMAGE#ghcr.io/} @ ${DIGEST:0:19}" \
+            --body "Promotes \`$IMAGE@$DIGEST\` to **$STAGE**. Source commit: $GITHUB_SHA. The image is keylessly signed and CycloneDX-attested."

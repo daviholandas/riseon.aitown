@@ -37,7 +37,7 @@ A fábrica suporta tanto o **Forgejo on-premise** no Spoke quanto **GitHub** (po
 1. **Execução Isolada no Hub (`aitown-sandbox` / `aitown-docker-gvisor`)**:
    - Subprocessos sobem via `sandbox-broker` (`/run/sandbox-broker/broker.sock`, até `3` containers simultâneos) em containers efêmeros `runsc`, sem acesso ao `docker.sock`, na rede `aitown-sandbox-net` (`internal: true`) com egress restrito pelo `sandbox-egress-proxy`.
 2. **Promoção GitSecOps de Imagens**:
-   - O template `templates/pipelines/woodpecker/container-delivery.woodpecker.yaml` executa `gitleaks`, scan `trivy fs`, build OCI rootless com Buildah, geração de SBOM CycloneDX + portão `trivy image` (`HIGH,CRITICAL`) e push por digest imutável (`--digestfile`) para o Forgejo Registry antes da reconciliação pelo Argo CD.
+   - Os templates de `templates/pipelines/woodpecker/` formam um workflow `security` obrigatório (`gitleaks`, `trivy fs` com `vuln,secret,misconfig`, SAST, SCA) em todo PR e push e o `container-delivery.woodpecker.yaml`, que constrói e escaneia em PRs e, em push/tag, envia por `--digestfile` ao registry do Forgejo, assina e atesta (cosign, CycloneDX) e abre um PR de promoção GitOps (staging em `main`, produção em tags, merge humano) que o Argo CD reconcilia após o merge; a fábrica nunca edita esses arquivos sem merge humano (classe de risco `infra`), detalhes em [Exposição de Produtos](exposing-products.md#6-entregando-a-imagem-de-um-produto-portões-obrigatórios-assinatura-e-promoção).
 
 ## Operação via CLI & Testes
 

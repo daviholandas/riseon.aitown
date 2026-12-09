@@ -254,14 +254,10 @@ func AuditStatic(repoDir string) AuditReport {
 	addP("sec-spoke-zero-port-tunnel", "Spoke public ingress defaults to zero-port Cloudflare Tunnel & minimal public DNS", SeverityCritical,
 		tunnelProblems, "Zero-port cloudflared deployment, tunnel nftables default, and minimal public DNS verified")
 
-	// 26. GitSecOps container delivery pipeline gates (secret scan, Trivy image/SBOM scan, digest push)
-	pipeDoc, pipeErr := r.yamlDoc("templates/pipelines/woodpecker/container-delivery.woodpecker.yaml")
-	pipeProblems := []string{"container-delivery pipeline missing or invalid"}
-	if pipeErr == nil {
-		pipeProblems = checkContainerDelivery(pipeDoc)
-	}
-	addP("sec-gitsecops-pipeline", "Woodpecker container delivery enforces GitSecOps gitleaks, Trivy, and digest gates", SeverityHigh,
-		pipeProblems, "GitSecOps pipeline gates (gitleaks, Trivy FS/image/SBOM, --digestfile) verified")
+	// 26. GitSecOps pipeline templates: mandatory security workflow (gitleaks, Trivy fs+misconfig, SAST, SCA) on PR+push, delivery
+	// that signs, attests and verifies by digest, digest-pinned images, SHA-pinned GitHub actions
+	addP("sec-gitsecops-pipeline", "Pipeline templates enforce mandatory GitSecOps gates, signed+attested digest delivery and pinned images", SeverityHigh,
+		checkPipelineTemplates(r), "GitSecOps pipelines (security workflow on PR+push, Trivy image gate, digest push, cosign sign/attest/verify, pinned images) verified")
 
 	// 27. Hub worker sandbox network isolation & domain-allowlisted egress proxy
 	alRaw, alErr := read("hub/sandbox/egress-allowlist.yaml")
