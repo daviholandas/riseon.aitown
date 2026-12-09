@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"strings"
 	"sync"
 	"syscall"
@@ -23,6 +25,7 @@ type fakeRuntime struct {
 	lastExec   ExecRequest
 	lastExecID string
 	createHook func()
+	createErr  error
 }
 
 func newFakeRuntime() *fakeRuntime {
@@ -39,6 +42,9 @@ func (f *fakeRuntime) addContainer(id, name, runtime string, labels map[string]s
 func (f *fakeRuntime) CreateAndStart(_ context.Context, spec ValidatedSpec) (SandboxInfo, error) {
 	if f.createHook != nil {
 		f.createHook()
+	}
+	if f.createErr != nil {
+		return SandboxInfo{}, f.createErr
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -306,7 +312,7 @@ func TestExecManagedSandboxUsesFullIDWorkdirAndTimeoutWrapper(t *testing.T) {
 	if rt.lastExec.Workdir != "/workspaces/t1/repo" {
 		t.Fatalf("unexpected workdir %q", rt.lastExec.Workdir)
 	}
-	want := []string{"timeout", "--kill-after=10s", "120s", "--", "go", "test", "./..."}
+	want := []string{"timeout", "--kill-after=10s", "--", "120s", "go", "test", "./..."}
 	if strings.Join(rt.lastExec.Command, " ") != strings.Join(want, " ") {
 		t.Fatalf("command not wrapped: %v", rt.lastExec.Command)
 	}
@@ -316,7 +322,7 @@ func TestExecManagedSandboxUsesFullIDWorkdirAndTimeoutWrapper(t *testing.T) {
 	if rt.lastExec.Workdir != "/workspaces/t1" {
 		t.Fatalf("default workdir = %q", rt.lastExec.Workdir)
 	}
-	if rt.lastExec.Command[2] != "600s" {
+	if rt.lastExec.Command[3] != "600s" {
 		t.Fatalf("expected default timeout 600s, got %v", rt.lastExec.Command)
 	}
 
@@ -584,5 +590,103 @@ func TestValidateEnvKeepsRoleScopedTokensWorking(t *testing.T) {
 	out, err := validateEnv(env)
 	if err != nil || len(out) != len(env) {
 		t.Fatalf("role-scoped env must pass: %v %v", out, err)
+	}
+}
+
+// The argv grammar GNU timeout requires: `timeout [OPTION]... [--] DURATION COMMAND...`. Binary-independent, so it
+// also guards hosts whose `timeout` is lenient (uutils accepts the broken `DURATION --` form, GNU does not).
+func TestWrapWithTimeoutArgvGrammar(t *testing.T) {
+	got := WrapWithTimeout([]string{"-weird", "x"}, 7)
+	want := []string{"timeout", "--kill-after=10s", "--", "7s", "-weird", "x"}
+	if strings.Join(got, "\x00") != strings.Join(want, "\x00") {
+		t.Fatalf("argv = %q, want %q", got, want)
+	}
+}
+
+// The wrapper must be accepted by the real `timeout` (on GNU coreutils a `--` after DURATION is executed as the
+// command and exits 127); skipped where there is no coreutils-style timeout. The CI e2e job runs it for real.
+func TestWrapWithTimeoutRunsUnderRealTimeout(t *testing.T) {
+	bin, err := exec.LookPath("timeout")
+	if err != nil {
+		t.Skip("no timeout binary on this host")
+	}
+	if out, _ := exec.Command(bin, "--version").CombinedOutput(); !strings.Contains(string(out), "coreutils") {
+		t.Skip("timeout is not coreutils")
+	}
+	run := func(cmd []string, seconds int) (string, int) {
+		argv := WrapWithTimeout(cmd, seconds)
+		argv[0] = bin
+		out, err := exec.Command(argv[0], argv[1:]...).CombinedOutput()
+		code := 0
+		if ee, ok := err.(*exec.ExitError); ok {
+			code = ee.ExitCode()
+		} else if err != nil {
+			t.Fatalf("%v: %v", argv, err)
+		}
+		return string(out), code
+	}
+	if out, code := run([]string{"echo", "hi"}, 5); code != 0 || strings.TrimSpace(out) != "hi" {
+		t.Fatalf("wrapped echo: exit=%d out=%q", code, out)
+	}
+	// A command word that starts with '-' is not parsed as a timeout option.
+	if out, code := run([]string{"echo", "-n", "x"}, 5); code != 0 || out != "x" {
+		t.Fatalf("wrapped echo -n: exit=%d out=%q", code, out)
+	}
+	if _, code := run([]string{"sleep", "30"}, 1); code != 124 {
+		t.Fatalf("expected exit 124 on timeout, got %d", code)
+	}
+}
+
+func TestExecRejectsForbiddenEnvWith400(t *testing.T) {
+	rt := newFakeRuntime()
+	rt.addContainer("fullid123", "aitown-sbx-t1", "runsc", map[string]string{ManagedByLabel: ManagedByValue, TaskIDLabel: "t1"})
+	ts := newTestServer(t, rt, nil)
+	for _, name := range []string{"OPENAI_API_KEY", "TELEGRAM_BOT_TOKEN", "AITOWN_FORGEJO_LEAD_TOKEN", "LD_PRELOAD", "1BAD"} {
+		code, body := doReq(t, http.MethodPost, ts.URL+"/v1/sandboxes/aitown-sbx-t1/exec",
+			ExecRequest{Command: []string{"env"}, Env: map[string]string{name: "x"}})
+		if code != http.StatusBadRequest {
+			t.Errorf("%s: HTTP %d (%s), want 400", name, code, body)
+		}
+	}
+	if rt.lastExecID != "" {
+		t.Fatalf("runtime must not be reached for a rejected request")
+	}
+}
+
+func TestFailedCreateRollsBackOnlyNewWorkspace(t *testing.T) {
+	root := t.TempDir()
+	rt := newFakeRuntime()
+	rt.createErr = errors.New("docker unavailable")
+	ts := newTestServer(t, rt, func(p *Policy) { p.WorkspacesRoot = root })
+
+	code, _ := doReq(t, http.MethodPost, ts.URL+"/v1/sandboxes", CreateRequest{TaskID: "fresh"})
+	if code != http.StatusBadGateway {
+		t.Fatalf("expected 502, got %d", code)
+	}
+	if _, err := os.Stat(root + "/fresh"); !os.IsNotExist(err) {
+		t.Fatalf("workspace created for a failed create must be removed, stat err=%v", err)
+	}
+
+	// A pre-existing workspace (with data) survives a failed create.
+	if err := os.MkdirAll(root+"/keep", 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(root+"/keep/work.txt", []byte("data"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	code, _ = doReq(t, http.MethodPost, ts.URL+"/v1/sandboxes", CreateRequest{TaskID: "keep"})
+	if code != http.StatusBadGateway {
+		t.Fatalf("expected 502, got %d", code)
+	}
+	if b, err := os.ReadFile(root + "/keep/work.txt"); err != nil || string(b) != "data" {
+		t.Fatalf("pre-existing workspace was damaged: %q %v", b, err)
+	}
+	// ... and so does an empty pre-existing one.
+	if err := os.Mkdir(root+"/empty", 0o750); err != nil {
+		t.Fatal(err)
+	}
+	doReq(t, http.MethodPost, ts.URL+"/v1/sandboxes", CreateRequest{TaskID: "empty"})
+	if _, err := os.Stat(root + "/empty"); err != nil {
+		t.Fatalf("pre-existing empty workspace must not be deleted: %v", err)
 	}
 }

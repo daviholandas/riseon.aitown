@@ -1,4 +1,4 @@
-.PHONY: preflight validate cli-build cli-test cli-install broker-build egress-proxy-build factory-test factory-eval factory-eval-live test security-static lockdown-ssh bootstrap-vps-tools setup-hub-plan setup-hub setup-spoke-plan setup-spoke secrets-apply smoke provision host-key-trust hub-toolchains-sync hub-images-build hub-images-verify hub-images-pull security-scan factory-lock-check hub-env-sync backup-restore-drill
+.PHONY: e2e-hub e2e-spoke preflight validate cli-build cli-test cli-install broker-build egress-proxy-build factory-test factory-eval factory-eval-live test security-static lockdown-ssh bootstrap-vps-tools setup-hub-plan setup-hub setup-spoke-plan setup-spoke secrets-apply smoke provision host-key-trust hub-toolchains-sync hub-images-build hub-images-verify hub-images-pull security-scan factory-lock-check hub-env-sync backup-restore-drill
 
 SHELL := /bin/bash
 
@@ -169,3 +169,13 @@ hub-env-sync:
 	tmp="$$(mktemp "$$f.XXXXXX")"; chmod --reference="$$f" "$$tmp"; \
 	{ grep -Ev '^(DOCKER_GID|BROKER_SOCKET_GID)=' "$$f" || true; echo "DOCKER_GID=$$gid"; echo "BROKER_SOCKET_GID=$$broker"; } > "$$tmp"; \
 	mv "$$tmp" "$$f"; echo "$$f: DOCKER_GID=$$gid BROKER_SOCKET_GID=$$broker"
+# ---------------------------------------------------------------------------
+# End-to-end tests against the real Hub sandbox path and a real Spoke (kind). See CONTRIBUTING.md.
+# ---------------------------------------------------------------------------
+# Needs docker with the `runsc` runtime registered (exits 3 otherwise), outbound internet, ~6 GB RAM.
+e2e-hub:
+	@bash tests/e2e/hub/run.sh
+
+# Needs docker, kind and kubectl. Runs every spoke/tests/*.sh script.
+e2e-spoke:
+	@set -euo pipefail; for t in spoke/tests/*.sh; do echo "==> $$t"; bash "$$t"; done
