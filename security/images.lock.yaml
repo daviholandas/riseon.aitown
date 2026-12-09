@@ -23,6 +23,16 @@ images:
   - image: "docker.io/library/debian:bookworm-slim"
     digest: "sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e"
 
+  # ---- Hub image build bases (hub/images/*/Dockerfile; Renovate updates both files in one PR) ----
+  - image: "docker.io/library/python:3.14.11-slim-bookworm"
+    digest: "sha256:b295aff0442bf828c71e01c8e6f4eab2076635fd84acc31099132efda6baffb7"
+
+  - image: "docker.io/library/golang:1.27-alpine"
+    digest: "sha256:cf2fc05a29c7c40e7e14c6528ed5ca016d2b82daa1104c8004d9679589c7ed4d"
+
+  - image: "docker.io/library/alpine:3.21"
+    digest: "sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab"
+
   # ---- Spoke Kubernetes Workloads ----
   - image: "quay.io/argoproj/argocd:v3.5.3"
     digest: "sha256:dd3f47d5a5e4da563a7a398506e892481b358a7cec50abdf320c71aa55904bfa"

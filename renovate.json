@@ -1,19 +1,30 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "description": [
-    "Renovate configuration for AI Town (mise, Docker Compose, Helm/Argo CD, Kubernetes manifests)."
+    "Renovate configuration for AI Town (mise, Docker Compose, Dockerfiles, Woodpecker templates, Argo CD, Kubernetes manifests, GitHub Actions, uv lockfile)."
   ],
-  "extends": ["config:recommended", "schedule:weekly"],
+  "extends": [
+    "config:recommended",
+    "schedule:weekly",
+    "helpers:pinGitHubActionDigests"
+  ],
   "packageRules": [
     {
       "description": "Always pin container digests for supply-chain integrity",
-      "matchDatasources": ["docker"],
+      "matchDatasources": [
+        "docker"
+      ],
       "pinDigests": true
     },
     {
       "description": "Automerge patch/minor toolchain bumps in .mise.toml",
-      "matchFileNames": [".mise.toml"],
-      "matchUpdateTypes": ["patch", "minor"],
+      "matchFileNames": [
+        ".mise.toml"
+      ],
+      "matchUpdateTypes": [
+        "patch",
+        "minor"
+      ],
       "automerge": true
     },
     {
@@ -34,18 +45,127 @@
     },
     {
       "description": "Skip git-refs lookup on Argo CD root app pointing to repo branch",
-      "matchManagers": ["argocd"],
-      "matchDatasources": ["git-refs"],
+      "matchManagers": [
+        "argocd"
+      ],
+      "matchDatasources": [
+        "git-refs"
+      ],
       "enabled": false
+    },
+    {
+      "description": "Hermes Agent runtime is Python >=3.11,<3.15; keep the Hermes base image and the mise toolchain inside that range (hub/images/hermes/Dockerfile + .mise.toml move together)",
+      "matchPackageNames": [
+        "python",
+        "docker.io/library/python"
+      ],
+      "matchFileNames": [
+        ".mise.toml",
+        "hub/images/hermes/Dockerfile",
+        "security/images.lock.yaml"
+      ],
+      "allowedVersions": "<3.15",
+      "groupName": "python runtime (mise + Hermes image)",
+      "automerge": false
+    },
+    {
+      "description": "Hub image build bases (Dockerfile FROM digests and security/images.lock.yaml entries) are updated together in one reviewed PR",
+      "matchFileNames": [
+        "hub/images/**/Dockerfile",
+        "security/images.lock.yaml"
+      ],
+      "matchPackageNames": [
+        "/golang/",
+        "/alpine/",
+        "/debian/"
+      ],
+      "groupName": "hub image build bases",
+      "automerge": false
+    },
+    {
+      "description": "Images consumed by Hub compose and the same image/digest pairs in security/images.lock.yaml are updated in the same PR (one branch per image across managers)",
+      "matchManagers": [
+        "docker-compose",
+        "custom.regex",
+        "kubernetes",
+        "dockerfile",
+        "woodpecker"
+      ],
+      "matchDatasources": [
+        "docker"
+      ],
+      "pinDigests": true
+    },
+    {
+      "description": "Never auto-update the hash-locked Hermes requirements or the pinned Hermes commit: regenerate hub/images/hermes/requirements.txt manually (see docs/en/hub-stack.md)",
+      "matchFileNames": [
+        "hub/images/hermes/requirements.txt",
+        "hub/images/hermes/requirements.in"
+      ],
+      "enabled": false
+    },
+    {
+      "description": "GitHub Actions are pinned by commit SHA; updates need review for workflows that handle release signing and image publishing",
+      "matchManagers": [
+        "github-actions"
+      ],
+      "matchFileNames": [
+        ".github/workflows/release.yml",
+        ".github/workflows/hub-images.yml"
+      ],
+      "automerge": false
     }
   ],
   "docker-compose": {
-    "managerFilePatterns": ["/^hub/compose\\.ya?ml$/"]
+    "managerFilePatterns": [
+      "/^hub/compose\\.ya?ml$/"
+    ]
   },
   "kubernetes": {
-    "managerFilePatterns": ["/^spoke/(policies|apps)/.+\\.ya?ml$/"]
+    "managerFilePatterns": [
+      "/^spoke/policies/.+\\.ya?ml$/",
+      "/^spoke/clusters/.+\\.ya?ml$/"
+    ]
   },
   "argocd": {
-    "managerFilePatterns": ["/^spoke/clusters/main/.+\\.ya?ml$/"]
-  }
+    "managerFilePatterns": [
+      "/^spoke/clusters/main/.+\\.ya?ml$/"
+    ]
+  },
+  "dockerfile": {
+    "managerFilePatterns": [
+      "/^hub/images/.+/Dockerfile$/"
+    ]
+  },
+  "woodpecker": {
+    "managerFilePatterns": [
+      "/^templates/pipelines/woodpecker/.+\\.ya?ml$/"
+    ]
+  },
+  "github-actions": {
+    "managerFilePatterns": [
+      "/^\\.github/workflows/.+\\.ya?ml$/",
+      "/^\\.github/actions/.+/action\\.ya?ml$/"
+    ]
+  },
+  "lockFileMaintenance": {
+    "enabled": true,
+    "schedule": [
+      "before 6am on the first day of the month"
+    ]
+  },
+  "customManagers": [
+    {
+      "description": "security/images.lock.yaml image + digest pairs follow upstream tags and digests",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^security/images\\.lock\\.yaml$/"
+      ],
+      "matchStrings": [
+        "image:\\s*\"(?<depName>[^\":@\\s]+):(?<currentValue>[^\":@\\s]+)\"\\s*\\n\\s*digest:\\s*\"(?<currentDigest>sha256:[a-f0-9]{64})\""
+      ],
+      "datasourceTemplate": "docker",
+      "autoReplaceStringTemplate": "image: \"{{{depName}}}:{{{newValue}}}\"\n    digest: \"{{{newDigest}}}\""
+    }
+  ]
 }

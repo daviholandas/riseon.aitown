@@ -6,6 +6,7 @@ import (
 	"go/parser"
 	"go/token"
 	"regexp"
+	"sort"
 	"strings"
 )
 
@@ -18,6 +19,70 @@ var (
 )
 
 // ---- Compose ----
+
+// selfBuiltEnvImageRE matches `<prefix>/aitown-<name>@${<VAR>:?<message>}`: a self-built Hub image
+// consumed by a digest that the deployer must supply (the `:?` form fails compose when unset).
+var selfBuiltEnvImageRE = regexp.MustCompile(`^(.+)/aitown-([a-z0-9]+(?:-[a-z0-9]+)*)@\$\{([A-Z][A-Z0-9_]*):\?[^}]*\}$`)
+
+// checkComposeImageDigests enforces the Hub image pinning policy and returns the problems found:
+//   - no service may carry a `build:` key (images are built, signed and attested in CI);
+//   - self-built images (`.../aitown-<name>`) are referenced either by a literal @sha256 digest or by
+//     `<prefix>/aitown-<name>@${AITOWN_<NAME>_DIGEST:?...}` (mandatory, tag-less), and every such
+//     variable must hold a 64-hex sha256 digest in hub/.env.example;
+//   - every other image must carry a literal @sha256 digest.
+func checkComposeImageDigests(r repo, services m) []string {
+	var problems []string
+	envVars := map[string]string{} // variable -> service that needs it
+	for name, raw := range services {
+		s := asMap(raw)
+		img := strings.TrimSpace(str(s["image"]))
+		if s["build"] != nil {
+			problems = append(problems, name+"(has a build: key; Hub images are built in CI and pulled by digest)")
+			continue
+		}
+		if img == "" {
+			continue
+		}
+		if isSelfBuiltName(img) {
+			if imageWithDigestRE.MatchString(img) {
+				continue
+			}
+			mt := selfBuiltEnvImageRE.FindStringSubmatch(img)
+			want := ""
+			if mt != nil {
+				want = "AITOWN_" + strings.ToUpper(strings.ReplaceAll(mt[2], "-", "_")) + "_DIGEST"
+			}
+			if mt == nil || mt[3] != want {
+				problems = append(problems, name+"("+img+")")
+				continue
+			}
+			envVars[mt[3]] = name
+			continue
+		}
+		if !imageWithDigestRE.MatchString(img) {
+			problems = append(problems, name+"("+img+")")
+		}
+	}
+	if len(envVars) > 0 {
+		values := map[string]string{}
+		raw, err := r.read("hub/.env.example")
+		for _, line := range strings.Split(raw, "\n") {
+			k, v, ok := strings.Cut(strings.TrimSpace(line), "=")
+			if ok {
+				values[strings.TrimSpace(k)] = strings.Trim(strings.TrimSpace(v), `"'`)
+			}
+		}
+		for v, svcName := range envVars {
+			if err != nil {
+				problems = append(problems, svcName+"(hub/.env.example unreadable)")
+			} else if !sha256DigestRE.MatchString(values[v]) {
+				problems = append(problems, svcName+"(hub/.env.example "+v+" is not a sha256 digest)")
+			}
+		}
+	}
+	sort.Strings(problems)
+	return problems
+}
 
 type portSpec struct{ Host, Container, Proto string }
 

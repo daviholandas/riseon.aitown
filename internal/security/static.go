@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -98,22 +97,10 @@ func AuditStatic(repoDir string) AuditReport {
 		return s, s != nil
 	}
 
-	var unpinned []string
-	for name, raw := range services {
-		s := asMap(raw)
-		img := strings.TrimSpace(str(s["image"]))
-		// Self-built images (a `build:` section) may use a tag; everything else needs a digest.
-		if img == "" || s["build"] != nil {
-			continue
-		}
-		if !imageWithDigestRE.MatchString(img) {
-			unpinned = append(unpinned, name+"("+img+")")
-		}
-	}
-	sort.Strings(unpinned)
-	add("sec-hub-compose-digests", "All third-party Hub container images pinned by @sha256", SeverityCritical,
+	unpinned := checkComposeImageDigests(r, services)
+	add("sec-hub-compose-digests", "Hub images pinned by digest (third-party @sha256; self-built via mandatory env digest) with no build: keys", SeverityCritical,
 		cmpParsed && len(unpinned) == 0,
-		"all third-party Hub images pinned by digest",
+		"all Hub images pinned by digest and none built on the host",
 		"unpinned Hub images: "+strings.Join(unpinned, ", "))
 
 	hermes, hasHermes := svc("hermes")

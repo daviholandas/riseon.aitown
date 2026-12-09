@@ -1,4 +1,4 @@
-.PHONY: preflight validate cli-build cli-test cli-install broker-build egress-proxy-build factory-test test security-static lockdown-ssh bootstrap-vps-tools setup-hub-plan setup-hub setup-spoke-plan setup-spoke secrets-apply smoke provision host-key-trust hub-toolchains-sync
+.PHONY: preflight validate cli-build cli-test cli-install broker-build egress-proxy-build factory-test test security-static lockdown-ssh bootstrap-vps-tools setup-hub-plan setup-hub setup-spoke-plan setup-spoke secrets-apply smoke provision host-key-trust hub-toolchains-sync hub-images-build hub-images-verify hub-images-pull security-scan factory-lock-check
 
 SHELL := /bin/bash
 
@@ -70,3 +70,63 @@ host-key-trust: cli-build
 
 hub-toolchains-sync:
 	@docker compose -f hub/compose.yaml --profile init run --rm sandbox-toolchains-init
+
+# ---------------------------------------------------------------------------
+# Hub image supply chain (images are built, scanned, signed and attested by
+# .github/workflows/hub-images.yml and consumed by digest; see docs/en/hub-stack.md)
+# ---------------------------------------------------------------------------
+AITOWN_ENV_FILE ?= hub/.env
+AITOWN_REPOSITORY ?=
+AITOWN_HUB_IMAGES := hermes sandbox-broker sandbox-egress-proxy sandbox-base
+COSIGN_OIDC_ISSUER := https://token.actions.githubusercontent.com
+
+# Local development only: build the four Hub images from source (never on the production host).
+hub-images-build:
+	@docker compose --env-file hub/.env.example -f hub/compose.yaml -f hub/compose.build.yaml --profile init build
+
+# Verify the cosign signature (GitHub OIDC identity of hub-images.yml) and the SLSA provenance
+# attestation of every image digest configured in $(AITOWN_ENV_FILE). Requires cosign and gh.
+hub-images-verify:
+	@test -n "$(AITOWN_REPOSITORY)" || { echo "ERROR: AITOWN_REPOSITORY=<owner>/<repo> is required (repository that built the images)" >&2; exit 1; }
+	@command -v cosign >/dev/null || { echo "ERROR: cosign is required" >&2; exit 1; }
+	@command -v gh >/dev/null || { echo "ERROR: gh is required (gh attestation verify)" >&2; exit 1; }
+	@test -f "$(AITOWN_ENV_FILE)" || { echo "ERROR: $(AITOWN_ENV_FILE) not found (set AITOWN_ENV_FILE)" >&2; exit 1; }
+	@set -euo pipefail; \
+	val() { grep -E "^$$1=" "$(AITOWN_ENV_FILE)" | tail -n1 | cut -d= -f2- | tr -d "\"'"; }; \
+	prefix="$$(val AITOWN_IMAGE_PREFIX)"; \
+	test -n "$$prefix" || { echo "ERROR: AITOWN_IMAGE_PREFIX missing in $(AITOWN_ENV_FILE)" >&2; exit 1; }; \
+	for img in $(AITOWN_HUB_IMAGES); do \
+	  var="AITOWN_$$(echo "$$img" | tr 'a-z-' 'A-Z_')_DIGEST"; \
+	  digest="$$(val "$$var")"; \
+	  echo "$$digest" | grep -Eq '^sha256:[0-9a-f]{64}$$' || { echo "ERROR: $$var is not a sha256 digest" >&2; exit 1; }; \
+	  case "$$digest" in sha256:0000000000000000000000000000000000000000000000000000000000000000) echo "ERROR: $$var is still the placeholder digest" >&2; exit 1;; esac; \
+	  ref="$$prefix/aitown-$$img@$$digest"; \
+	  echo "==> verifying $$ref"; \
+	  cosign verify "$$ref" \
+	    --certificate-oidc-issuer "$(COSIGN_OIDC_ISSUER)" \
+	    --certificate-identity-regexp "^https://github\.com/$(AITOWN_REPOSITORY)/\.github/workflows/hub-images\.yml@refs/(heads/main|tags/v.+)$$" >/dev/null; \
+	  gh attestation verify "oci://$$ref" --repo "$(AITOWN_REPOSITORY)" \
+	    --signer-workflow "$(AITOWN_REPOSITORY)/.github/workflows/hub-images.yml" >/dev/null; \
+	done; \
+	echo "All Hub images verified."
+
+# Pull the verified digests and tag the sandbox base under the name the broker allowlists.
+hub-images-pull: hub-images-verify
+	@set -euo pipefail; \
+	val() { grep -E "^$$1=" "$(AITOWN_ENV_FILE)" | tail -n1 | cut -d= -f2- | tr -d "\"'"; }; \
+	prefix="$$(val AITOWN_IMAGE_PREFIX)"; \
+	for img in $(AITOWN_HUB_IMAGES); do \
+	  var="AITOWN_$$(echo "$$img" | tr 'a-z-' 'A-Z_')_DIGEST"; \
+	  docker pull "$$prefix/aitown-$$img@$$(val "$$var")"; \
+	done; \
+	alias="$$(val SANDBOX_BASE_IMAGE)"; alias="$${alias:-aitown/sandbox-base:1.0.0}"; \
+	docker tag "$$prefix/aitown-sandbox-base@$$(val AITOWN_SANDBOX_BASE_DIGEST)" "$$alias"; \
+	echo "Tagged verified sandbox base as $$alias"
+
+# Same scanners as CI (gitleaks history, govulncheck, trivy fs, kubeconform, osv-scanner).
+security-scan:
+	@REQUIRE_ALL_TOOLS=1 bash scripts/validate.sh scan
+
+# Fail if factory/uv.lock is out of sync with factory/pyproject.toml.
+factory-lock-check:
+	@cd factory && mise x uv -- uv lock --check

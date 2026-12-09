@@ -110,8 +110,20 @@ func mutations() []mutation {
 			extra: func(t *testing.T, d string) { writeFile(t, d, "hub/compose.yaml", "services: [unterminated\n") }},
 		{name: "third-party image by tag only", id: "sec-hub-compose-digests",
 			edits: []edit{{file: "hub/compose.yaml", old: "ghcr.io/caddybuilds/caddy-cloudflare:2.10.0-alpine@sha256:7f58fd7dfe381b17edbac0fdbab88d97f3429e44533cfdf01828bee681dc7d93", new: "ghcr.io/caddybuilds/caddy-cloudflare:2.10.0-alpine"}}},
-		{name: "image without build and without digest", id: "sec-hub-compose-digests",
-			edits: []edit{{file: "hub/compose.yaml", old: "    build:\n      context: ..\n      dockerfile: hub/images/hermes/Dockerfile\n", new: ""}}},
+		{name: "self-built image with a tag instead of an env digest", id: "sec-hub-compose-digests",
+			edits: []edit{{file: "hub/compose.yaml", old: "${AITOWN_IMAGE_PREFIX:?set AITOWN_IMAGE_PREFIX}/aitown-hermes@${AITOWN_HERMES_DIGEST:?set digest}", new: "ghcr.io/example-owner/aitown-hermes:1.0.0"}}},
+		{name: "self-built image with an optional env digest", id: "sec-hub-compose-digests",
+			edits: []edit{{file: "hub/compose.yaml", old: "${AITOWN_HERMES_DIGEST:?set digest}", new: "${AITOWN_HERMES_DIGEST:-sha256:0000000000000000000000000000000000000000000000000000000000000000}"}}},
+		{name: "self-built image using the wrong digest variable", id: "sec-hub-compose-digests",
+			edits: []edit{{file: "hub/compose.yaml", old: "${AITOWN_HERMES_DIGEST:?set digest}", new: "${AITOWN_BROKER_DIGEST:?set digest}"}}},
+		{name: "build key back in compose", id: "sec-hub-compose-digests",
+			edits: []edit{{file: "hub/compose.yaml", old: "  hermes:\n", new: "  hermes:\n    build:\n      context: ..\n      dockerfile: hub/images/hermes/Dockerfile\n"}}},
+		{name: "malformed digest in .env.example", id: "sec-hub-compose-digests",
+			edits: []edit{{file: "hub/.env.example", old: "AITOWN_HERMES_DIGEST=sha256:0000000000000000000000000000000000000000000000000000000000000000", new: "AITOWN_HERMES_DIGEST=sha256:abc"}}},
+		{name: "missing digest variable in .env.example", id: "sec-hub-compose-digests",
+			edits: []edit{{file: "hub/.env.example", old: "AITOWN_HERMES_DIGEST=sha256:0000000000000000000000000000000000000000000000000000000000000000\n", new: ""}}},
+		{name: "Dockerfile FROM not pinned by digest", id: "sec-images-lock-crossref",
+			edits: []edit{{file: "hub/images/sandbox-base/Dockerfile", old: "debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e", new: "debian:bookworm-slim"}}},
 		{name: "hermes mounts docker.sock", id: "sec-hub-hermes-no-docker-sock",
 			edits: []edit{{file: "hub/compose.yaml", old: "      - ../factory:/opt/aitown/factory:ro", new: "      - /var/run/docker.sock:/var/run/docker.sock\n      - ../factory:/opt/aitown/factory:ro"}}},
 		{name: "hermes long-form docker.sock bind", id: "sec-hub-hermes-no-docker-sock",
@@ -300,13 +312,13 @@ func TestAuditStaticMutations(t *testing.T) {
 	}
 }
 
-// Self-built Hub images may use `build:` or a digest-pinned registry reference, while the
-// third-party rule stays strict.
+// Self-built Hub images may also be referenced by a literal digest (e.g. a pinned GHCR image),
+// while the third-party rule stays strict.
 func TestAuditStaticSelfBuiltImageForms(t *testing.T) {
 	dir := copyFixture(t)
 	applyEdit(t, dir, edit{file: "hub/compose.yaml",
-		old: "    build:\n      context: ..\n      dockerfile: hub/images/hermes/Dockerfile\n    image: aitown/hermes:1.0.0\n",
-		new: "    image: ghcr.io/example/aitown-hermes:1.0.0@" + otherDigest + "\n"})
+		old: "${AITOWN_IMAGE_PREFIX:?set AITOWN_IMAGE_PREFIX}/aitown-hermes@${AITOWN_HERMES_DIGEST:?set digest}",
+		new: "ghcr.io/example/aitown-hermes:1.0.0@" + otherDigest})
 	if ids := failedIDs(AuditStatic(dir)); len(ids) != 0 {
 		t.Fatalf("digest-pinned self-built image must pass, failed: %v", ids)
 	}

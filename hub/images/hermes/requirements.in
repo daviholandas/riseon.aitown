@@ -1,0 +1,8 @@
+# Extra pins layered on top of the hermes-agent dependency set (commit pinned in the Dockerfile).
+# Build backend for the --no-build-isolation hermes-agent wheel build:
+setuptools==84.1.0
+wheel==0.48.0
+pyyaml>=6.0,<7.0
+cryptography>=50,<51
+numpy>=1.26,<3
+snowballstemmer>=2.2,<4
