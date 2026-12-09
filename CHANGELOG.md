@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security (Gap Remediation: Software Factory, GitSecOps, SDLC)
+- **Sandbox broker isolation:** `exec`/`delete` now only act on broker-managed `runsc` sandboxes (404 otherwise). Exec workdir is confined to the task workspace. Each sandbox mounts only its own workspace (volume `Subpath`), `/toolchains` is read-only, and caches live in a private `/cache` tmpfs. The broker runs non-root with a dedicated socket group and `network_mode: none`, and validates env in the handler (400). A broker-side denylist keeps LLM, Telegram, Woodpecker and lead/admin secrets out of every sandbox.
+- **Exec correctness:** removed the 60 s overall client timeout. Exec runs under `timeout --kill-after=10s -- <N>s` (default 600 s, ceiling 1800 s), verified against real coreutils. Concurrency check and create are serialized, and a workspace created by a failed create is rolled back.
+- **Factory risk policy:** agent instruction files (`AGENTS.md`, `SOUL.md`, `SKILL.md`, prompts, `.factory/**`) are `sensitive`. Woodpecker/Forgejo pipelines, `**/clusters/**`, compose, Renovate, mise and SOPS files are `infra`. Test changes are `routine` only when purely additive. `protected_instruction_files` is enabled for workers.
+- **Least-privilege agents:** the `architect-lead` terminal runs in a credential-free sandbox (static audit forbids `terminal.backend: local`). Per-role Forgejo/GitHub tokens, with the role token forwarded per exec as `AITOWN_FORGE_TOKEN` (`sandbox_forward_env` was a silent no-op). Sandbox egress is limited to registries. Per-profile and Forgejo/Woodpecker command guards. `aitown repo harden` gains approval/merge allowlists, signed commits, code-owner review and linear history.
+- **Static audit rewrite:** checks parse YAML/HuJSON/Compose/nftables/Go AST instead of matching strings. Tautological checks are fixed. Lockfile cross-checks are new: compose/Spoke digests vs `images.lock.yaml`, Dockerfile `FROM`/checksums vs the locks. Self-built Hub images use mandatory env digests. A mutation suite proves every check fails on its own. 30 checks in total.
+
+### Added
+- **Supply chain of the platform itself:** workflows pinned by commit SHA with least-privilege `permissions`, plus actionlint/zizmor. gitleaks, govulncheck, trivy (vuln/secret/misconfig), kubeconform and osv-scanner run in CI. Releases ship all three binaries with SBOM, checksums, cosign signatures and SLSA provenance. Hub images are built, scanned, signed and attested in CI, published to GHCR and consumed by digest (`hub/compose.build.yaml` for local builds). Base images are digest-pinned, Hermes is hash-locked, `factory/uv.lock` is added, and Renovate covers locks, templates and Dockerfiles.
+- **Product pipeline templates:** digest-pinned steps. A dedicated security workflow (gitleaks, trivy fs, semgrep, osv-scanner) runs on PRs and pushes. Delivery builds by digest, signs, attests CycloneDX, verifies and opens a GitOps promotion PR. `ci/woodpecker/pr/security` is a default required check.
+- **Spoke delivery path (ADR-0007):** Forgejo→Woodpecker webhooks and OAuth work. There are two CI pools: `ci` is `restricted` via MutatingAdmissionPolicy, and `ci-build` is `baseline` with a Localhost seccomp profile for Buildah. In-cluster registry/clone names resolve through CoreDNS→Envoy. Product onboarding runs through ApplicationSets with platform-owned namespaces.
+- **GitOps & admission (ADR-0008):** `spoke/policies` is reconciled by Argo CD. A dedicated `bootstrap` project; the `default` project is locked down; `sourceRepos` are exact and the cluster-resource allowlist is narrowed. `argocd`, `gateway-system`, `cert-manager` and `kyverno` get default-deny NetworkPolicies. Kyverno admits only signed, digest-pinned images from the internal registry in `product-*` namespaces. `hostUsers: false` is available as an opt-in toggle for `ci-build`.
+- **AI-native SDLC:** offline contract and scenario evals (`make factory-eval`, run in CI), an opt-in live eval runner with baselines, per-card/per-profile token and cost budgets with a kill switch, and memory provenance with quarantine and TTL for untrusted sources.
+- **Day-2 operations:**
+  - vmalert + Alertmanager (Telegram) with curated rules.
+  - Hub metrics shipped to the Spoke over the Tailnet.
+  - restic backups with consistent SQLite copies for Hub, Forgejo, Woodpecker and K3s, plus restore drills (`make backup-restore-drill`).
+  - Version-driven K3s and Argo CD upgrades.
+  - `DOCKER_GID` discovery, and the Hub pulls and verifies signed images instead of building.
+- **End-to-end tests:** Hub harness against the real broker, egress proxy and gVisor (`make e2e-hub`), Spoke PSA/CI/admission/NetworkPolicy proofs in kind (`make e2e-spoke`), and an `e2e.yml` workflow.
+
 ### Changed & Fixed (Pre-Release VPS Readiness)
 - **Headscale / Caddy Port Isolation:** Bound Headscale to `${HUB_PUBLIC_IP}:443` / `:3478` (`hub/.env.example`, `hub/compose.yaml`), freeing `${HUB_TAILNET_IP}:443` for Caddy internal TLS, and ignored generated `hub/headscale/config.yaml` in `.gitignore`.
 - **Hermes Entrypoint & `/toolchains` Permissions:** Added `hub/images/hermes/entrypoint.sh` (`aitown-hermes-entrypoint`) to reconcile Factory profiles/plugins into `HERMES_HOME` on startup, wired optional `./hermes/.env`, and guarded root-only `chown` in `aitown-toolchains-sync`.
