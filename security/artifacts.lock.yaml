@@ -1,6 +1,9 @@
 ---
 # Supply-chain lockfile for host-installed binaries and bootstrap manifests.
 # Checksums are verified before installation by Ansible and bootstrap scripts.
+# Optional `dockerfile_sha256`: SHA-256 of the release asset the Hub Dockerfiles download
+# (`ARG <NAME>_SHA256`) when it differs from `sha256` (the host installer). The static audit checks
+# every Dockerfile `ARG <NAME>_VERSION`/`<NAME>_SHA256` pair against the matching entry.
 artifacts:
   - name: k3s
     version: "v1.36.4+k3s1"
@@ -11,6 +14,7 @@ artifacts:
     version: "2026.9.14"
     url: "https://github.com/jdx/mise/releases/download/v2026.9.14/install.sh"
     sha256: "34a67da06b96115fd6e384aa5c6c651571d388bb9245a4c7cb69fc91991e5272"
+    dockerfile_sha256: "343b133839d6a1d6c92daca90c4dbf7981dc28de8d308e5198a4ef24df8f5338"
 
   - name: argocd
     version: "v3.5.3"

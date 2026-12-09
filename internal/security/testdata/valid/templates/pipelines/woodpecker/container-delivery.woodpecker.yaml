@@ -1,0 +1,44 @@
+# GitSecOps rootless container build & immutable OCI registry promotion (zero DinD, Kubernetes PSA restricted).
+when:
+  event: [push]
+  branch: [main]
+
+steps:
+  - name: secret-scan
+    image: zricethezav/gitleaks:v8.30.1
+    commands:
+      - gitleaks detect --source . --no-banner
+
+  - name: fs-and-iac-scan
+    image: aquasec/trivy:0.59.1
+    commands:
+      - trivy fs --severity HIGH,CRITICAL --exit-code 1 .
+
+  - name: build-oci-archive
+    image: quay.io/buildah/stable:v1.39
+    environment:
+      REGISTRY_HOST: registry.internal.example.com
+    commands:
+      - IMAGE="$REGISTRY_HOST/$CI_REPO:${CI_COMMIT_SHA:0:12}"
+      - buildah bud --storage-driver=vfs -t "$IMAGE" .
+      - buildah push --storage-driver=vfs "$IMAGE" "oci-archive:image.tar"
+
+  - name: sbom-and-image-scan
+    image: aquasec/trivy:0.59.1
+    commands:
+      - trivy image --input image.tar --format cyclonedx --output sbom.cdx.json
+      - trivy image --input image.tar --severity HIGH,CRITICAL --exit-code 1
+
+  - name: push-immutable-digest
+    image: quay.io/buildah/stable:v1.39
+    environment:
+      REGISTRY_HOST: registry.internal.example.com
+      REGISTRY_USER:
+        from_secret: forgejo_registry_user
+      REGISTRY_PASS:
+        from_secret: forgejo_registry_token
+    commands:
+      - echo "$REGISTRY_PASS" | buildah login -u "$REGISTRY_USER" --password-stdin "$REGISTRY_HOST"
+      - IMAGE="$REGISTRY_HOST/$CI_REPO:${CI_COMMIT_SHA:0:12}"
+      - buildah push --storage-driver=vfs --digestfile image.digest "oci-archive:image.tar" "docker://$IMAGE"
+      - echo "Published immutable digest $(cat image.digest)"

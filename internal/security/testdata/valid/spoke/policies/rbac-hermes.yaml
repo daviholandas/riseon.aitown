@@ -1,0 +1,112 @@
+---
+# Strictly read-only observer ServiceAccount for Hub Hermes Lead & Control Panel.
+# Uses per-namespace RoleBindings (never a ClusterRoleBinding) with get/list/watch only.
+# Hub Hermes holds zero Pod-create or Pod-exec permissions on the Spoke cluster.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: hermes-observer
+  namespace: monitoring
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: hermes-observer
+rules:
+  - apiGroups: ["argoproj.io"]
+    resources: ["applications"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["apps"]
+    resources: ["deployments", "replicasets", "statefulsets"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["pods", "events"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["batch"]
+    resources: ["jobs", "cronjobs"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: hermes-observer
+  namespace: argocd
+subjects:
+  - kind: ServiceAccount
+    name: hermes-observer
+    namespace: monitoring
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: hermes-observer
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: hermes-observer
+  namespace: forge
+subjects:
+  - kind: ServiceAccount
+    name: hermes-observer
+    namespace: monitoring
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: hermes-observer
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: hermes-observer
+  namespace: ci
+subjects:
+  - kind: ServiceAccount
+    name: hermes-observer
+    namespace: monitoring
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: hermes-observer
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: hermes-observer
+  namespace: monitoring
+subjects:
+  - kind: ServiceAccount
+    name: hermes-observer
+    namespace: monitoring
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: hermes-observer
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: hermes-observer
+  namespace: renovate
+subjects:
+  - kind: ServiceAccount
+    name: hermes-observer
+    namespace: monitoring
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: hermes-observer
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: hermes-observer
+  namespace: products
+subjects:
+  - kind: ServiceAccount
+    name: hermes-observer
+    namespace: monitoring
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: hermes-observer

@@ -1,0 +1,8 @@
+---
+- name: Install and start K3s server
+  ansible.builtin.command:
+    cmd: >-
+      /var/tmp/k3s-install.sh server
+      --disable traefik
+      --secrets-encryption
+      --kube-apiserver-arg=admission-control-config-file=/etc/rancher/k3s/psa-config.yaml
