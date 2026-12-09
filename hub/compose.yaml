@@ -117,10 +117,9 @@ services:
     cpus: 0.25
 
   sandbox-egress-proxy:
-    build:
-      context: ..
-      dockerfile: hub/images/sandbox-egress-proxy/Dockerfile
-    image: aitown/sandbox-egress-proxy:1.0.0
+    # Prebuilt, signed and attested in CI (.github/workflows/hub-images.yml); pulled by digest.
+    # Verify with `make hub-images-verify` before `docker compose up`. Local source builds: hub/compose.build.yaml.
+    image: ${AITOWN_IMAGE_PREFIX:?set AITOWN_IMAGE_PREFIX}/aitown-sandbox-egress-proxy@${AITOWN_SANDBOX_EGRESS_PROXY_DIGEST:?set digest}
     container_name: aitown-sandbox-egress-proxy
     restart: unless-stopped
     read_only: true
@@ -141,10 +140,9 @@ services:
     cpus: 0.25
 
   sandbox-broker:
-    build:
-      context: ..
-      dockerfile: hub/images/sandbox-broker/Dockerfile
-    image: aitown/sandbox-broker:1.0.0
+    # Prebuilt, signed and attested in CI (.github/workflows/hub-images.yml); pulled by digest.
+    # Verify with `make hub-images-verify` before `docker compose up`. Local source builds: hub/compose.build.yaml.
+    image: ${AITOWN_IMAGE_PREFIX:?set AITOWN_IMAGE_PREFIX}/aitown-sandbox-broker@${AITOWN_SANDBOX_BROKER_DIGEST:?set digest}
     container_name: aitown-sandbox-broker
     restart: unless-stopped
     depends_on:
@@ -196,10 +194,9 @@ services:
   sandbox-toolchains-init:
     profiles:
       - init
-    build:
-      context: ..
-      dockerfile: hub/images/sandbox-base/Dockerfile
-    image: aitown/sandbox-base:1.0.0
+    # Prebuilt, signed and attested in CI (.github/workflows/hub-images.yml); pulled by digest.
+    # Verify with `make hub-images-verify` before `docker compose up`. Local source builds: hub/compose.build.yaml.
+    image: ${AITOWN_IMAGE_PREFIX:?set AITOWN_IMAGE_PREFIX}/aitown-sandbox-base@${AITOWN_SANDBOX_BASE_DIGEST:?set digest}
     container_name: aitown-sandbox-toolchains-init
     command: ["/usr/local/bin/aitown-toolchains-sync"]
     volumes:
@@ -214,10 +211,9 @@ services:
     cpus: 1.50
 
   hermes:
-    build:
-      context: ..
-      dockerfile: hub/images/hermes/Dockerfile
-    image: aitown/hermes:1.0.0
+    # Prebuilt, signed and attested in CI (.github/workflows/hub-images.yml); pulled by digest.
+    # Verify with `make hub-images-verify` before `docker compose up`. Local source builds: hub/compose.build.yaml.
+    image: ${AITOWN_IMAGE_PREFIX:?set AITOWN_IMAGE_PREFIX}/aitown-hermes@${AITOWN_HERMES_DIGEST:?set digest}
     container_name: aitown-hermes
     restart: unless-stopped
     depends_on:
