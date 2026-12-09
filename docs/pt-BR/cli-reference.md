@@ -32,7 +32,26 @@ A CLI `aitown` (`cmd/aitown/main.go`) substitui scripts dispersos e uma TUI anti
 | `aitown smoke` | Executa provas ponta a ponta de prontidão do Hub, Spoke e malha privada |
 | `aitown status [--watch]` | Exibe o estado do Hub, Spoke e serviços em tabela enxuta ou modo `--watch` / `--json` |
 | `aitown tunnel` | Abre túneis SSH autenticados para os painéis privados sem expor portas públicas |
+| `aitown repo harden <owner/repo> --provider forgejo\|github` | Aplica proteção de branch, aprovações e status checks obrigatórios (veja [`repo harden`](#aitown-repo-harden)) |
 | `aitown factory status\|mode\|sync\|verify` | Interage com a Factory, valida `aitown factory mode docker-gvisor` e sincroniza/verifica perfis |
+
+## `aitown repo harden`
+
+`aitown repo harden <owner/repo>` aplica a proteção de branch (sem push direto, aprovações obrigatórias, bloqueio em revisões rejeitadas, aprovações obsoletas descartadas, branch atualizado) e status checks obrigatórios. Execute-o na workstation com um token admin (`--token`, `$AITOWN_FORGEJO_TOKEN` ou `$GITHUB_TOKEN`), nunca com um token de papel da fábrica. Reexecutar atualiza a regra; controles opcionais são omitidos da requisição quando desligados, então uma reexecução nunca os desativa silenciosamente.
+
+| Flag | Padrão | Descrição |
+|---|---|---|
+| `--provider forgejo\|github` | `forgejo` | Forge a endurecer. |
+| `--url <url>` | | URL base do forge (obrigatória no Forgejo; o GitHub usa `https://api.github.com`). |
+| `--token <token>` | env | Token de API. |
+| `--branch <nome>` | `main` | Branch protegido. |
+| `--checks <ctx,...>` | `ci/woodpecker/pr/security` (Forgejo), `security` (GitHub) | Contextos de status obrigatórios. O padrão é o workflow de segurança obrigatório dos templates de pipeline; uma lista vazia nunca o desativa. O Woodpecker nomeia contextos `ci/woodpecker/<evento>/<workflow>`, então acrescente, por exemplo, `ci/woodpecker/pr/ci,ci/woodpecker/pr/container-delivery` para exigir mais, e ajuste se mudou `WOODPECKER_STATUS_CONTEXT(_FORMAT)`. |
+| `--approvals-whitelist-users`, `--approvals-whitelist-teams` | nenhum | Forgejo: só aprovações desses usuários/times contam (`enable_approvals_whitelist`). Nunca liste bots de agentes. |
+| `--merge-whitelist-users`, `--merge-whitelist-teams` | nenhum | Forgejo: só esses usuários/times podem mesclar (`enable_merge_whitelist`). Nunca liste bots de agentes. |
+| `--agent-bots <nomes>` | nenhum | As contas bot da fábrica (lead/engineer/reviewer); o `harden` recusa colocar qualquer uma em uma whitelist de aprovação ou merge. Sem whitelists, avisa que aprovações e merges não estão restritos a humanos. |
+| `--require-signed-commits` | desligado | `require_signed_commits` no Forgejo; endpoint `required_signatures` no GitHub. |
+| `--require-code-owner-reviews` | desligado | Somente GitHub: exige revisão dos `CODEOWNERS`. Coloque `.woodpecker/**` e `.github/workflows/**` sob code owners. |
+| `--require-linear-history` | desligado | Somente GitHub: exige histórico linear. |
 
 ## Mapa de Portas dos Túneis Privados (`aitown tunnel`)
 
