@@ -5,6 +5,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -610,4 +611,83 @@ func checkCloudflared(sm spokeModel) []string {
 		return []string{"cloudflared Deployment must use a digest-pinned image and runAsNonRoot: true"}
 	}
 	return []string{"cloudflared Deployment not found"}
+}
+
+// ---- Factory profile execution isolation ----
+
+var (
+	// Hermes runs terminal tools on the Hub container itself unless a sandbox backend is selected, and that
+	// container holds every secret and has open egress: `local` (or an omitted backend) is never acceptable.
+	allowedFactoryTerminalBackends = map[string]bool{"aitown-sandbox": true, "aitown-docker-gvisor": true}
+	secretLikeEnvNameRE            = regexp.MustCompile(`(?i)(TOKEN|SECRET|PASSWORD|PASSKEY|API_KEY|PRIVATE_KEY)`)
+)
+
+// checkFactoryTerminals asserts that no factory profile (or the Lead's merge-mode config policy) runs its
+// terminal on the Hermes host, and that profiles neither list secret-looking names in terminal.env_passthrough
+// nor carry the dead `terminal.sandbox_forward_env` key (Hermes never honors it for plugin providers).
+func checkFactoryTerminals(r repo) []string {
+	var problems []string
+	profiles, _ := filepath.Glob(filepath.Join(r.dir, "factory", "profiles", "*", "config.yaml"))
+	if len(profiles) == 0 {
+		return []string{"factory/profiles/*/config.yaml missing: cannot prove terminal.backend isolation"}
+	}
+	sort.Strings(profiles)
+	for _, abs := range profiles {
+		rel, _ := filepath.Rel(r.dir, abs)
+		rel = filepath.ToSlash(rel)
+		doc, err := r.yamlDoc(rel)
+		if err != nil {
+			problems = append(problems, rel+": unreadable: "+err.Error())
+			continue
+		}
+		term := asMap(doc["terminal"])
+		backend := str(term["backend"])
+		if !allowedFactoryTerminalBackends[backend] {
+			problems = append(problems, fmt.Sprintf("%s: terminal.backend must be aitown-sandbox or aitown-docker-gvisor, got %q (never local)", rel, backend))
+		}
+		if str(term["degraded_mode"]) != "fail" {
+			problems = append(problems, rel+": terminal.degraded_mode must be fail")
+		}
+		if _, dead := term["sandbox_forward_env"]; dead {
+			problems = append(problems, rel+": terminal.sandbox_forward_env is not honored by Hermes; credentials are forwarded by factory/sandbox only")
+		}
+		for _, n := range asList(term["env_passthrough"]) {
+			if secretLikeEnvNameRE.MatchString(str(n)) {
+				problems = append(problems, fmt.Sprintf("%s: terminal.env_passthrough must not list secret %q", rel, str(n)))
+			}
+		}
+	}
+	policies, _ := filepath.Glob(filepath.Join(r.dir, "factory", "config", "config-policy", "*.yaml"))
+	sort.Strings(policies)
+	for _, abs := range policies {
+		rel, _ := filepath.Rel(r.dir, abs)
+		rel = filepath.ToSlash(rel)
+		doc, err := r.yamlDoc(rel)
+		if err != nil {
+			problems = append(problems, rel+": unreadable: "+err.Error())
+			continue
+		}
+		if b := str(get(doc, "enforce", "terminal", "backend")); !allowedFactoryTerminalBackends[b] {
+			problems = append(problems, fmt.Sprintf("%s: enforce.terminal.backend must be aitown-sandbox or aitown-docker-gvisor, got %q", rel, b))
+		}
+		if b := str(get(doc, "defaults", "terminal", "backend")); b != "" && !allowedFactoryTerminalBackends[b] {
+			problems = append(problems, fmt.Sprintf("%s: defaults.terminal.backend must not be %q", rel, b))
+		}
+	}
+	return problems
+}
+
+// egressDefaultDenyProblems flags general-purpose exfiltration channels in the default sandbox egress
+// allowlist. GitHub is a bidirectional channel (issues, gists, releases, pushes); toolchains are pre-synced
+// read-only, so it is a per-deployment opt-in documented in docs/en/security-model.md, never a default.
+func egressDefaultDenyProblems(domains []string) []string {
+	var problems []string
+	for _, d := range domains {
+		host := strings.ToLower(strings.TrimSpace(d))
+		if host == "github.com" || strings.HasSuffix(host, ".github.com") || strings.HasSuffix(host, "githubusercontent.com") ||
+			strings.HasSuffix(host, "githubassets.com") {
+			problems = append(problems, "default sandbox egress allowlist must not include GitHub domain "+host)
+		}
+	}
+	return problems
 }

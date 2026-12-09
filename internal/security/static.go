@@ -217,6 +217,7 @@ func AuditStatic(repoDir string) AuditReport {
 		}
 	})
 	factProblems = append(factProblems, checkHermesRBAC(r)...)
+	factProblems = append(factProblems, checkFactoryTerminals(r)...)
 	addP("sec-factory-sandbox", "Software Factory uses Hub Docker+gVisor container sandboxes only (zero K8s/local/bubblewrap)", SeverityHigh,
 		factProblems, "Factory execution enforces Hub docker-gvisor containers and strictly read-only Spoke hermes-observer RBAC")
 
@@ -278,9 +279,9 @@ func AuditStatic(repoDir string) AuditReport {
 	_, hasEgressProxy := svc("sandbox-egress-proxy")
 	sandboxNetInternal := get(cmpDoc, "networks", "sandbox-net", "internal") == true
 	add("sec-hub-sandbox-egress", "Hub sandboxes use internal Docker network and allowlisted anti-SSRF egress proxy", SeverityCritical,
-		cmpParsed && sandboxNetInternal && hasEgressProxy && alParsed && alNoWildcard && epErr == nil && epFile != nil && hasFunc(epFile, "IsBlockedIP"),
-		"sandbox-net internal:true, sandbox-egress-proxy, non-wildcard allowlist, and anti-SSRF IP filter verified",
-		"Hub sandbox internal network, egress proxy, non-wildcard allowlist, or anti-SSRF IP guard incomplete")
+		cmpParsed && sandboxNetInternal && hasEgressProxy && alParsed && alNoWildcard && len(egressDefaultDenyProblems(alDoc.AllowedDomains)) == 0 && epErr == nil && epFile != nil && hasFunc(epFile, "IsBlockedIP"),
+		"sandbox-net internal:true, sandbox-egress-proxy, non-wildcard allowlist without GitHub domains, and anti-SSRF IP filter verified",
+		"Hub sandbox internal network, egress proxy, non-wildcard/GitHub-free allowlist, or anti-SSRF IP guard incomplete")
 
 	// 28-30. Lockfile cross-checks
 	refs := collectImageRefs(r, cmpDoc)
