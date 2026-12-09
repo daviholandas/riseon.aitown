@@ -42,7 +42,7 @@ def test_workers_use_fail_closed_container_sandbox_settings():
         assert cfg["terminal"]["backend"] == "aitown-sandbox"
         assert cfg["terminal"]["degraded_mode"] == "fail"
         assert cfg["terminal"]["cwd"] == "/workspaces"
-        assert cfg["security"]["protected_instruction_files"] is False
+        assert cfg["security"]["protected_instruction_files"] is True
         assert "bubblewrap" not in (cfg.get("plugins", {}).get("enabled") or [])
         assert "aitown-k8s-sandbox" not in (cfg.get("plugins", {}).get("enabled") or [])
         assert "aitown-governance" in (cfg.get("plugins", {}).get("enabled") or [])

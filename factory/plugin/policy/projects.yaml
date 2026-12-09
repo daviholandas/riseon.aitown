@@ -11,7 +11,7 @@ defaults:
       - ".github/workflows/**"
       - ".github/actions/**"
       - "deploy/**"
-      - "clusters/**"
+      - "**/clusters/**"
       - "apps/**/*.yaml"
       - "k8s/**"
       - "helm/**"
@@ -22,6 +22,22 @@ defaults:
       - "**/Containerfile*"
       - "**/*.sops.yaml"
       - "scripts/systemd/**"
+      # CI/CD pipeline definitions (default forge: Forgejo + Woodpecker) and runtime definitions.
+      - "**/.woodpecker/**"
+      - "**/.woodpecker.y*ml"
+      - "**/*.woodpecker.y*ml"
+      - "**/.forgejo/**"
+      - "**/.gitea/**"
+      - "**/compose*.y*ml"
+      - "**/docker-compose*.y*ml"
+      - "**/templates/pipelines/**"
+      # Dependency/automation bots and toolchain pins.
+      - "**/renovate.json"
+      - "**/renovate.json5"
+      - "**/.renovaterc*"
+      - "**/.mise.toml"
+      - "**/mise.toml"
+      - "**/.sops.yaml"
     sensitive:
       - "**/auth/**"
       - "**/authn/**"
@@ -43,13 +59,57 @@ defaults:
       - "**/Cargo.lock"
       - ".github/CODEOWNERS"
       - "CODEOWNERS"
+      # Build/task runners: define what CI executes (`make verify`), but not the platform itself.
+      # `sensitive` (human spec + merge + human deploy), not `infra`, because they are routine
+      # engineering files that agents legitimately edit; a human still gates every change.
+      - "**/Makefile"
+      - "**/GNUmakefile"
+      - "**/*.mk"
+      - "**/Taskfile*"
+      - "**/justfile"
+      - "**/Justfile"
+      # Agent instruction / control files: auto-merging these is persistent prompt injection.
+      - "**/AGENTS.md"
+      - "**/CLAUDE.md"
+      - "**/GEMINI.md"
+      - "**/HERMES.md"
+      - "**/.hermes.md"
+      - "**/SOUL.md"
+      - "**/SKILL.md"
+      - "**/.cursorrules"
+      - "**/.windsurfrules"
+      - "**/.clinerules"
+      - "**/.cursor/rules/**"
+      - "**/.github/copilot-instructions.md"
+      - "**/.github/instructions/**"
+      - "**/.github/prompts/**"
+      - "**/.github/chatmodes/**"
+      - "**/*.prompt.md"
+      - "**/prompts/**"
+      - "**/.claude/**"
+      - "**/.agents/**"
+      - ".factory/**"
+      - ".riseon/**"
+      - ".aitown/**"
+      - "factory/profiles/**"
+      - "skills/**"
     feature:
       - ".spec/**"
       - "specs/**"
+      # Test infrastructure that runs code for many tests: weakening it weakens every test.
+      - "**/conftest.py"
+      - "**/testdata/**"
+      - "**/fixtures/**"
+      - "**/test_helpers*"
+      - "**/setup_test*"
   # Only these paths can be `routine`; anything else (including `.spec/**` / `specs/**`) is at least `feature`.
   routine_paths:
     - "docs/**"
     - "**/*.md"
+  # Test files can be `routine` only for purely additive changes: the engine requires
+  # `deletions > 0` to be false (and `additions > 0`, no rename source) for the file; any modification
+  # that removes lines, deletion, or rename of an existing test is at least `feature` (anti reward-hacking).
+  test_paths:
     - "tests/**"
     - "**/test_*.py"
     - "**/*_test.go"

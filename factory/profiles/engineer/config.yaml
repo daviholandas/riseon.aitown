@@ -52,7 +52,7 @@ command_allowlist:
   - "shell command via -c/-lc flag"
   - "shell execution via heredoc"
 security:
-  protected_instruction_files: false
+  protected_instruction_files: true
   allow_lazy_installs: false
 agent:
   disabled_toolsets: [cronjob, code_execution, browser, computer_use, image_gen, video_gen, tts, connections, catalog, project, desktop_ui]
