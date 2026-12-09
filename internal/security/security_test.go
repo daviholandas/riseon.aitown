@@ -75,6 +75,51 @@ func TestAuditStaticDetectsHermesDockerSockRegression(t *testing.T) {
 	}
 }
 
+func TestAuditStaticDetectsBrokerRegressions(t *testing.T) {
+	cases := map[string]string{
+		"attached to network": "    networks:\n      - sandbox-net\n    user: \"1000:1000\"\n",
+		"runs as root":        "    network_mode: none\n",
+		"explicit root":       "    network_mode: none\n    user: \"0:0\"\n",
+	}
+	for name, extra := range cases {
+		t.Run(name, func(t *testing.T) {
+			tmp := t.TempDir()
+			if err := os.MkdirAll(filepath.Join(tmp, "hub"), 0o750); err != nil {
+				t.Fatal(err)
+			}
+			compose := "services:\n  sandbox-broker:\n    image: aitown/sandbox-broker:1.0.0\n    environment:\n      BROKER_RUNTIME: runsc\n    volumes:\n      - broker-sock:/run/sandbox-broker\n" + extra
+			if err := os.WriteFile(filepath.Join(tmp, "hub", "compose.yaml"), []byte(compose), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			for _, f := range AuditStatic(tmp).Findings {
+				if f.ID == "sec-hub-broker-runsc" && f.Status != StatusFail {
+					t.Fatalf("expected sec-hub-broker-runsc failure for %s", name)
+				}
+			}
+		})
+	}
+}
+
+func TestAuditStaticDetectsBrokerPolicyWeakening(t *testing.T) {
+	tmp := t.TempDir()
+	dir := filepath.Join(tmp, "internal", "sandboxbroker")
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	// runsc present but no Subpath/ReadOnly/resolveManaged markers.
+	if err := os.WriteFile(filepath.Join(dir, "policy.go"), []byte("Runtime:          \"runsc\"\nValidateAndBuild\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "server.go"), []byte("package x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range AuditStatic(tmp).Findings {
+		if f.ID == "sec-broker-policy" && f.Status != StatusFail {
+			t.Fatalf("expected sec-broker-policy failure")
+		}
+	}
+}
+
 func TestAuditRuntimeWithFakeSSH(t *testing.T) {
 	cfg := config.ExampleConfig()
 	client := sshx.NewClient(cfg)

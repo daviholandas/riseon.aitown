@@ -20,6 +20,8 @@ Security is enforced structurally across five GitSecOps defensive rings and audi
   - Allowlisted base images only.
   - Strict CPU (`1.5` vCPU), RAM (`2048 MiB` cap), concurrency (`3` max Hub workers), PID limit (`512`), and TTL (`3600s`) ceilings.
   - Rejected `docker.sock` binds, proxy env overrides (`HTTP_PROXY`/`HTTPS_PROXY`), or host path escapes.
+  - **Managed-only exec/delete:** `exec`/`DELETE` require label `aitown.io/managed-by=sandbox-broker` and `HostConfig.Runtime == "runsc"` (otherwise `404`), with `workdir` confined to the task workspace.
+  - **Isolation:** per-task workspace via volume `Subpath`, `/toolchains` read-only, private per-sandbox cache tmpfs, exec timeouts enforced in-container, serialized concurrency check, broker runs non-root with `network_mode: none` and a `0660` socket group shared only with Hermes (see `hub-stack.md`).
 - **Bounded sandbox package-registry egress:** 100% of worker sandboxes run on the Hub over `aitown-sandbox-net` (`internal: true`) and access package registries strictly through `sandbox-egress-proxy` (`hub/sandbox/egress-allowlist.yaml`), which enforces non-wildcard domain allowlists, `443`/`80`-only port limits, and anti-DNS-rebinding checks blocking loopback, RFC1918, cloud metadata, and Tailnet ranges unless explicitly allowlisted in `allowed_tailnet_hosts`.
 - **Tailnet-only Hermes Mobile & strictly read-only Spoke RBAC:** `hermes-mobile-app-connector` is enabled only on `architect-lead` + dashboard home and pairs strictly through the Tailnet-bound `https://hermes.internal.<domain>` proxy (`hermes-observer` on Spoke holds zero Pod-create or Pod-exec permissions).
 

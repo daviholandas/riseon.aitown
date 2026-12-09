@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"log"
-	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -26,14 +25,20 @@ func main() {
 	if err := os.MkdirAll(filepath.Dir(socketPath), 0o755); err != nil {
 		log.Fatalf("create socket directory: %v", err)
 	}
-	_ = os.Remove(socketPath)
 
-	ln, err := net.Listen("unix", socketPath)
+	socketGID := -1
+	if raw := strings.TrimSpace(os.Getenv("BROKER_SOCKET_GID")); raw != "" {
+		gid, err := strconv.Atoi(raw)
+		if err != nil || gid < 0 {
+			log.Fatalf("invalid BROKER_SOCKET_GID %q", raw)
+		}
+		socketGID = gid
+	} else {
+		log.Printf("warning: BROKER_SOCKET_GID unset; socket group is the broker's primary group")
+	}
+	ln, err := sandboxbroker.ListenUnix(socketPath, socketGID)
 	if err != nil {
 		log.Fatalf("listen unix socket %s: %v", socketPath, err)
-	}
-	if err := os.Chmod(socketPath, 0o660); err != nil {
-		log.Fatalf("chmod unix socket: %v", err)
 	}
 
 	httpSrv := &http.Server{
@@ -100,6 +105,18 @@ func loadPolicyFromEnv() sandboxbroker.Policy {
 	}
 	if noProxy := strings.TrimSpace(os.Getenv("BROKER_NO_PROXY")); noProxy != "" {
 		p.NoProxy = noProxy
+	}
+	if root := strings.TrimSpace(os.Getenv("BROKER_WORKSPACES_ROOT")); root != "" {
+		p.WorkspacesRoot = root
+	}
+	if mb, err := strconv.Atoi(os.Getenv("BROKER_CACHE_TMPFS_MB")); err == nil && mb > 0 {
+		p.CacheTmpfsMB = mb
+	}
+	if v, err := strconv.Atoi(os.Getenv("BROKER_MAX_EXEC_SECONDS")); err == nil && v > 0 {
+		p.MaxExecSeconds = v
+	}
+	if v, err := strconv.Atoi(os.Getenv("BROKER_DEFAULT_EXEC_SECONDS")); err == nil && v > 0 {
+		p.DefaultExecSeconds = v
 	}
 	if mc, err := strconv.Atoi(os.Getenv("BROKER_MAX_CONCURRENT")); err == nil && mc > 0 {
 		p.MaxConcurrent = mc
