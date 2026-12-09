@@ -1,6 +1,11 @@
 # Reusable Woodpecker CI pipeline template for Python services.
+# Install as `.woodpecker/ci.yaml`. The mandatory security gates live in the sibling `python-app.security.woodpecker.yaml`
+# (install as `.woodpecker/security.yaml`); they are deliberately NOT part of this workflow so they keep a stable status context.
+# Every image is pinned by digest (`<name>:<tag>@sha256:<digest>`; Renovate updates tag and digest together).
 when:
-  event: [push, pull_request]
+  - event: pull_request
+  - event: push
+    branch: main
 
 # Runs on the `steps` agent pool: Pods land in namespace `ci` (Pod Security `restricted`).
 # Woodpecker's Kubernetes backend cannot set container-level securityContext; the platform's
@@ -26,21 +31,15 @@ variables:
 # stay valid. plugin-git only needs a writable HOME for its netrc (the platform admission policy also defaults it).
 clone:
   git:
-    image: woodpeckerci/plugin-git:2.6.3
+    image: woodpeckerci/plugin-git:2.6.3@sha256:b918d4bce61d9ae417498d19ca8b8d560028b9a010b13c46e912ff98f4a0915c
     settings:
       home: /tmp
     backend_options: *nonroot
 
 steps:
   - name: lint-and-test
-    image: ghcr.io/astral-sh/uv:python3.13-bookworm-slim
+    image: ghcr.io/astral-sh/uv:python3.13-bookworm-slim@sha256:531f855bda2c73cd6ef67d56b733b357cea384185b3022bd09f05e002cd144ca
     backend_options: *nonroot
     commands:
       - uv sync --frozen || pip install -e ".[dev]"
       - uv run pytest -v
-
-  - name: secret-scan
-    image: zricethezav/gitleaks:v8.30.1
-    backend_options: *nonroot
-    commands:
-      - gitleaks detect --source . --no-banner

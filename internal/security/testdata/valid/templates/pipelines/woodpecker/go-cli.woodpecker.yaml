@@ -1,0 +1,47 @@
+# Reusable Woodpecker CI pipeline template for Go services (Kubernetes backend, zero DinD).
+# Install as `.woodpecker/ci.yaml`. The mandatory security gates live in the sibling `go-cli.security.woodpecker.yaml`
+# (install as `.woodpecker/security.yaml`); they are deliberately NOT part of this workflow so they keep a stable status context.
+# Every image is pinned by digest (`<name>:<tag>@sha256:<digest>`; Renovate updates tag and digest together).
+when:
+  - event: pull_request
+  - event: push
+    branch: main
+
+# Runs on the `steps` agent pool: Pods land in namespace `ci` (Pod Security `restricted`).
+# Woodpecker's Kubernetes backend cannot set container-level securityContext; the platform's
+# MutatingAdmissionPolicy `aitown-ci-steps-hardening` adds `allowPrivilegeEscalation: false` and drops ALL
+# capabilities. The Pod-level options below make steps run as an unprivileged non-root user.
+# See docs/en/adr/ADR-0007-ci-pod-security-and-registry-path.md.
+labels:
+  pool: steps
+
+variables:
+  - &nonroot
+    kubernetes:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+
+# Clone with the unmodified Forgejo clone URL: CoreDNS maps forge.internal.<domain> to the Envoy internal-gateway
+# inside the cluster (spoke/clusters/main/platform/coredns-custom/), so TLS and the netrc host Woodpecker injects
+# stay valid. plugin-git only needs a writable HOME for its netrc (the platform admission policy also defaults it).
+clone:
+  git:
+    image: woodpeckerci/plugin-git:2.6.3@sha256:b918d4bce61d9ae417498d19ca8b8d560028b9a010b13c46e912ff98f4a0915c
+    settings:
+      home: /tmp
+    backend_options: *nonroot
+
+steps:
+  - name: lint-and-test
+    image: golang:1.27-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f
+    backend_options: *nonroot
+    environment:
+      GOCACHE: /tmp/go-build
+    commands:
+      - go vet ./...
+      - go test -race ./...

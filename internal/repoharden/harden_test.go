@@ -249,3 +249,38 @@ func TestGitHubSignaturesFailureIsReported(t *testing.T) {
 		t.Fatal("expected required_signatures failure to surface")
 	}
 }
+
+func TestDefaultRequiredChecksAreTheSecurityGate(t *testing.T) {
+	if got := DefaultRequiredChecks("forgejo"); len(got) != 1 || got[0] != "ci/woodpecker/pr/security" {
+		t.Fatalf("Forgejo default must be the Woodpecker PR security context, got %v", got)
+	}
+	if got := DefaultRequiredChecks("GitHub"); len(got) != 1 || got[0] != "security" {
+		t.Fatalf("GitHub default must be the security job, got %v", got)
+	}
+}
+
+// An empty check list must never silently turn the security gate off: Harden falls back to the provider default.
+func TestHardenDefaultsToSecurityContextWhenNoChecksGiven(t *testing.T) {
+	for provider, want := range map[string]string{"forgejo": "ci/woodpecker/pr/security", "github": "security"} {
+		srv, calls := recordingServer(t, nil)
+		_, err := Harden(context.Background(), Options{Provider: provider, BaseURL: srv.URL, Token: "t", Owner: "o", Repo: "r", Branch: "main"})
+		srv.Close()
+		if err != nil {
+			t.Fatalf("%s: %v", provider, err)
+		}
+		body := (*calls)[0].body
+		var contexts []any
+		switch provider {
+		case "forgejo":
+			if body["enable_status_check"] != true {
+				t.Fatalf("forgejo status check disabled: %v", body)
+			}
+			contexts, _ = body["status_check_contexts"].([]any)
+		case "github":
+			contexts, _ = body["required_status_checks"].(map[string]any)["contexts"].([]any)
+		}
+		if len(contexts) != 1 || contexts[0] != want {
+			t.Fatalf("%s: contexts = %v, want [%s]", provider, contexts, want)
+		}
+	}
+}

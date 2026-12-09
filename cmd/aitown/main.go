@@ -893,7 +893,7 @@ func init() {
 	repoHardenCmd.Flags().StringVar(&flagForgeURL, "url", "", "Forge API base URL (required for forgejo)")
 	repoHardenCmd.Flags().StringVar(&flagForgeToken, "token", "", "Forge API token (or $AITOWN_FORGEJO_TOKEN / $GITHUB_TOKEN)")
 	repoHardenCmd.Flags().StringVar(&flagBranch, "branch", "main", "Protected branch name")
-	repoHardenCmd.Flags().StringSliceVar(&flagChecks, "checks", []string{"verify"}, "Required CI status check contexts")
+	repoHardenCmd.Flags().StringSliceVar(&flagChecks, "checks", nil, "Required CI status check contexts (default: the mandatory security workflow: forgejo ci/woodpecker/pr/security, github security)")
 	repoHardenCmd.Flags().StringSliceVar(&flagApprovalsUsers, "approvals-whitelist-users", nil, "Forgejo: only these users' approvals count (enable_approvals_whitelist); never list agent bots")
 	repoHardenCmd.Flags().StringSliceVar(&flagApprovalsTeams, "approvals-whitelist-teams", nil, "Forgejo: only these teams' approvals count")
 	repoHardenCmd.Flags().StringSliceVar(&flagMergeUsers, "merge-whitelist-users", nil, "Forgejo: only these users may merge (enable_merge_whitelist); never list agent bots")

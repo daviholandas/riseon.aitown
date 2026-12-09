@@ -298,17 +298,77 @@ func mutations() []mutation {
 		{name: "terraform tunnel record only in comment", id: "sec-spoke-zero-port-tunnel",
 			edits: []edit{{file: "terraform/dns/cloudflare/main.tf", old: `  tunnel       = "example.cfargotunnel.com"`, new: `  # tunnel = "example.cfargotunnel.com"`}}},
 		{name: "trivy image scan moved into a comment", id: "sec-gitsecops-pipeline",
-			edits: []edit{{file: "templates/pipelines/woodpecker/container-delivery.woodpecker.yaml", old: "      - trivy image --input image.tar --severity HIGH,CRITICAL --exit-code 1", new: "      # trivy image --input image.tar --severity HIGH,CRITICAL --exit-code 1"}}},
-		{name: "trivy gate swallowed with || true", id: "sec-gitsecops-pipeline",
-			edits: []edit{{file: "templates/pipelines/woodpecker/container-delivery.woodpecker.yaml", old: "--severity HIGH,CRITICAL --exit-code 1\n", new: "--severity HIGH,CRITICAL --exit-code 1 || true\n", all: true}}},
+			edits: []edit{{file: "templates/pipelines/woodpecker/container-delivery.woodpecker.yaml", old: "      - trivy image --input image.tar --scanners vuln,secret --severity HIGH,CRITICAL --exit-code 1 --no-progress", new: "      # trivy image --input image.tar --scanners vuln,secret --severity HIGH,CRITICAL --exit-code 1 --no-progress"}}},
+		{name: "trivy image gate swallowed with || true", id: "sec-gitsecops-pipeline",
+			edits: []edit{{file: "templates/pipelines/woodpecker/container-delivery.woodpecker.yaml", old: "--exit-code 1 --no-progress\n", new: "--exit-code 1 --no-progress || true\n"}}},
+		{name: "trivy fs gate swallowed with || true", id: "sec-gitsecops-pipeline",
+			edits: []edit{{file: "templates/pipelines/woodpecker/go-cli.security.woodpecker.yaml", old: "--exit-code 1 --no-progress .", new: "--exit-code 1 --no-progress . || true"}}},
 		{name: "trivy only gates MEDIUM", id: "sec-gitsecops-pipeline",
 			edits: []edit{{file: "templates/pipelines/woodpecker/container-delivery.woodpecker.yaml", old: "--severity HIGH,CRITICAL", new: "--severity MEDIUM", all: true}}},
+		{name: "trivy fs without misconfig scanner", id: "sec-gitsecops-pipeline",
+			edits: []edit{{file: "templates/pipelines/woodpecker/go-cli.security.woodpecker.yaml", old: "--scanners vuln,secret,misconfig --severity", new: "--scanners vuln,secret --severity"}}},
+		{name: "trivy fs only gates MEDIUM", id: "sec-gitsecops-pipeline",
+			edits: []edit{{file: "templates/pipelines/woodpecker/go-cli.security.woodpecker.yaml", old: "--severity HIGH,CRITICAL", new: "--severity MEDIUM"}}},
 		{name: "SBOM output dropped", id: "sec-gitsecops-pipeline",
 			edits: []edit{{file: "templates/pipelines/woodpecker/container-delivery.woodpecker.yaml", old: "--format cyclonedx --output sbom.cdx.json", new: "--format json"}}},
 		{name: "digestfile dropped", id: "sec-gitsecops-pipeline",
 			edits: []edit{{file: "templates/pipelines/woodpecker/container-delivery.woodpecker.yaml", old: "--digestfile image.digest", new: ""}}},
 		{name: "gitleaks only echoed", id: "sec-gitsecops-pipeline",
-			edits: []edit{{file: "templates/pipelines/woodpecker/container-delivery.woodpecker.yaml", old: "      - gitleaks detect --source . --no-banner", new: "      - echo gitleaks"}}},
+			edits: []edit{{file: "templates/pipelines/woodpecker/go-cli.security.woodpecker.yaml", old: "      - gitleaks git --no-banner --redact --exit-code 1 \"$CI_WORKSPACE\"", new: "      - echo gitleaks"}}},
+		{name: "gitleaks exit code forced to 0", id: "sec-gitsecops-pipeline",
+			edits: []edit{{file: "templates/pipelines/woodpecker/go-cli.security.woodpecker.yaml", old: "--redact --exit-code 1", new: "--redact --exit-code 0"}}},
+		{name: "SAST step replaced by echo", id: "sec-gitsecops-pipeline",
+			edits: []edit{{file: "templates/pipelines/woodpecker/go-cli.security.woodpecker.yaml", old: "semgrep scan --metrics=off", new: "echo semgrep scan --metrics=off"}}},
+		{name: "SAST ruleset not pinned to a commit", id: "sec-gitsecops-pipeline",
+			edits: []edit{{file: "templates/pipelines/woodpecker/go-cli.security.woodpecker.yaml", old: "SAST_RULES_SHA: f1d2b562b414783763fd02a6ed2736eaed622efa", new: "SAST_RULES_SHA: main"}}},
+		{name: "SAST does not fail on findings", id: "sec-gitsecops-pipeline",
+			edits: []edit{{file: "templates/pipelines/woodpecker/go-cli.security.woodpecker.yaml", old: " --error --severity ERROR", new: " --severity ERROR"}}},
+		{name: "SCA step replaced by echo", id: "sec-gitsecops-pipeline",
+			edits: []edit{{file: "templates/pipelines/woodpecker/go-cli.security.woodpecker.yaml", old: "osv-scanner scan source --recursive .", new: "echo sca"}}},
+		{name: "security gate removed from PR events", id: "sec-gitsecops-pipeline",
+			edits: []edit{{file: "templates/pipelines/woodpecker/go-cli.security.woodpecker.yaml", old: "  - event: pull_request\n  - event: push\n    branch: main", new: "  - event: push\n    branch: main"}}},
+		{name: "security gate step filtered away from PRs", id: "sec-gitsecops-pipeline",
+			edits: []edit{{file: "templates/pipelines/woodpecker/go-cli.security.woodpecker.yaml", old: "  - name: sca\n    image:", new: "  - name: sca\n    when:\n      event: push\n    image:"}}},
+		{name: "security workflow image tag-pinned", id: "sec-gitsecops-pipeline",
+			edits: []edit{{file: "templates/pipelines/woodpecker/go-cli.security.woodpecker.yaml", old: "aquasec/trivy:0.59.1@sha256:029e990b328d149bf0a9ffe355919041e1f86192db2df47e217f8a36dd42ceac", new: "aquasec/trivy:0.59.1"}}},
+		{name: "ordinary workflow image tag-pinned", id: "sec-gitsecops-pipeline",
+			edits: []edit{{file: "templates/pipelines/woodpecker/node-app.woodpecker.yaml", old: "node:24-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f", new: "node:24-bookworm-slim"}}},
+		{name: "clone image tag-pinned", id: "sec-gitsecops-pipeline",
+			edits: []edit{{file: "templates/pipelines/woodpecker/container-delivery.woodpecker.yaml", old: "woodpeckerci/plugin-git:2.6.3@sha256:b918d4bce61d9ae417498d19ca8b8d560028b9a010b13c46e912ff98f4a0915c", new: "woodpeckerci/plugin-git:2.6.3"}}},
+		{name: "security workflow missing for an ecosystem", id: "sec-gitsecops-pipeline",
+			edits: []edit{{file: "templates/pipelines/woodpecker/node-app.security.woodpecker.yaml", old: "steps:", new: "stepz:"}}},
+		{name: "delivery not gated on the security workflow", id: "sec-gitsecops-pipeline",
+			edits: []edit{{file: "templates/pipelines/woodpecker/container-delivery.woodpecker.yaml", old: "depends_on:\n  - security\n", new: ""}}},
+		{name: "delivery no longer runs on PRs", id: "sec-gitsecops-pipeline",
+			edits: []edit{{file: "templates/pipelines/woodpecker/container-delivery.woodpecker.yaml", old: "  - event: pull_request\n  - event: push\n    branch: main", new: "  - event: push\n    branch: main"}}},
+		{name: "unsigned delivery", id: "sec-gitsecops-pipeline",
+			edits: []edit{{file: "templates/pipelines/woodpecker/container-delivery.woodpecker.yaml", old: "cosign sign --yes --key env://COSIGN_PRIVATE_KEY --tlog-upload=false \"$REF\"", new: "echo \"$REF\""}}},
+		{name: "SBOM not attested", id: "sec-gitsecops-pipeline",
+			edits: []edit{{file: "templates/pipelines/woodpecker/container-delivery.woodpecker.yaml", old: "--type cyclonedx --predicate sbom.cdx.json", new: "--type slsaprovenance --predicate sbom.cdx.json"}}},
+		{name: "signature not verified in pipeline", id: "sec-gitsecops-pipeline",
+			edits: []edit{{file: "templates/pipelines/woodpecker/container-delivery.woodpecker.yaml", old: "cosign verify --key cosign.pub", new: "echo verify --key cosign.pub"}}},
+		{name: "attestation not verified in pipeline", id: "sec-gitsecops-pipeline",
+			edits: []edit{{file: "templates/pipelines/woodpecker/container-delivery.woodpecker.yaml", old: "cosign verify-attestation --key cosign.pub", new: "echo verify-attestation --key cosign.pub"}}},
+		{name: "signing key exposed to pull requests", id: "sec-gitsecops-pipeline",
+			edits: []edit{{file: "templates/pipelines/woodpecker/container-delivery.woodpecker.yaml", old: "    - event: [push, tag]", new: "    - event: [push, tag, pull_request]"}}},
+		{name: "promotion step without bot token", id: "sec-gitsecops-pipeline",
+			edits: []edit{{file: "templates/pipelines/woodpecker/container-delivery.woodpecker.yaml", old: "from_secret: gitops_bot_token", new: "from_secret: forgejo_registry_token"}}},
+		{name: "github action not pinned by SHA", id: "sec-gitsecops-pipeline",
+			edits: []edit{{file: "templates/pipelines/github/ci.yml", old: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1", new: "actions/checkout@v7"}}},
+		{name: "github checkout persists credentials", id: "sec-gitsecops-pipeline",
+			edits: []edit{{file: "templates/pipelines/github/security.yml", old: "          persist-credentials: false\n", new: ""}}},
+		{name: "github workflow permissions write-all", id: "sec-gitsecops-pipeline",
+			edits: []edit{{file: "templates/pipelines/github/security.yml", old: "permissions:\n  contents: read\n\nenv:", new: "permissions: write-all\n\nenv:"}}},
+		{name: "github scanner image tag-pinned", id: "sec-gitsecops-pipeline",
+			edits: []edit{{file: "templates/pipelines/github/security.yml", old: "aquasec/trivy:0.59.1@sha256:029e990b328d149bf0a9ffe355919041e1f86192db2df47e217f8a36dd42ceac", new: "aquasec/trivy:0.59.1"}}},
+		{name: "github security gate lacks misconfig", id: "sec-gitsecops-pipeline",
+			edits: []edit{{file: "templates/pipelines/github/security.yml", old: "--scanners vuln,secret,misconfig", new: "--scanners vuln,secret"}}},
+		{name: "github security not run on PRs", id: "sec-gitsecops-pipeline",
+			edits: []edit{{file: "templates/pipelines/github/security.yml", old: "  push:\n    branches: [main]\n    tags: [\"*\"]\n  pull_request:\n", new: "  push:\n    branches: [main]\n    tags: [\"*\"]\n"}}},
+		{name: "github unsigned delivery", id: "sec-gitsecops-pipeline",
+			edits: []edit{{file: "templates/pipelines/github/container-delivery.yml", old: "cosign sign --yes \"$REF\"", new: "echo \"$REF\""}}},
+		{name: "github delivery pushes on pull requests", id: "sec-gitsecops-pipeline",
+			edits: []edit{{file: "templates/pipelines/github/container-delivery.yml", old: "        if: github.event_name != 'pull_request'\n        env:\n          REGISTRY_PASS", new: "        env:\n          REGISTRY_PASS"}}},
 		{name: "sandbox network no longer internal", id: "sec-hub-sandbox-egress",
 			edits: []edit{{file: "hub/compose.yaml", old: "  sandbox-net:\n    name: aitown-sandbox-net\n    internal: true", new: "  sandbox-net:\n    name: aitown-sandbox-net\n    internal: false"}}},
 		{name: "wildcard egress allowlist", id: "sec-hub-sandbox-egress",
@@ -439,5 +499,25 @@ func TestStripHuJSON(t *testing.T) {
 	}
 	if doc["a"] != "x//y" || len(asList(doc["l"])) != 2 {
 		t.Fatalf("unexpected parse: %v", doc)
+	}
+}
+
+// The fixture must not drift from the real pipeline templates, otherwise the audit would be tested against a stale copy.
+func TestFixturePipelinesMatchTemplates(t *testing.T) {
+	root := filepath.Join("..", "..", "templates", "pipelines")
+	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		rel, _ := filepath.Rel(root, p)
+		want, _ := os.ReadFile(p)
+		got, rerr := os.ReadFile(filepath.Join(fixtureDir, "templates", "pipelines", rel))
+		if rerr != nil || string(got) != string(want) {
+			t.Errorf("fixture templates/pipelines/%s differs from the real template; run: cp -r templates/pipelines internal/security/testdata/valid/templates/", rel)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }
