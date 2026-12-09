@@ -331,7 +331,10 @@ services:
 
   # restic client for the daily backup. Never started by `up`: the host timer `aitown-hub-backup.timer`
   # (ansible role hub_ops) stages consistent SQLite copies and runs `docker compose --profile backup run --rm backup ...`.
-  # The staging directory is mounted read-only; the restore-drill directory is the only writable host path.
+  # The staging directory (root-only database copies with their original owners) is mounted read-only; the
+  # restore-drill directory is the only writable host path. The container runs as root so that snapshots keep file
+  # ownership, but with every capability dropped except what that needs: DAC_READ_SEARCH (read the staged files),
+  # CHOWN and FOWNER (restore ownership/mode). No network namespace sharing, no docker.sock, read-only rootfs.
   backup:
     profiles:
       - backup
@@ -343,16 +346,20 @@ services:
         required: false
     environment:
       RESTIC_CACHE_DIR: /cache
-    user: "65534:65534"
+    user: "0:0"
     read_only: true
     volumes:
       - /var/lib/aitown/backup-staging:/staging:ro
       - /var/lib/aitown/restore-drill:/restore
     tmpfs:
-      - /cache:size=268435456,uid=65534,gid=65534,mode=0700
-      - /tmp:size=67108864,uid=65534,gid=65534,mode=1777
+      - /cache:size=268435456,mode=0700
+      - /tmp:size=67108864,mode=1777
     cap_drop:
       - ALL
+    cap_add:
+      - DAC_READ_SEARCH
+      - CHOWN
+      - FOWNER
     security_opt:
       - no-new-privileges:true
     networks:

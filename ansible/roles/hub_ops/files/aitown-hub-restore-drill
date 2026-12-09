@@ -19,7 +19,6 @@ SQLITE_MAGIC="SQLite format 3"
 mkdir -p "$TEXTFILE"
 install -d -m 0700 "$RESTORE"
 find "$RESTORE" -mindepth 1 -delete
-chown 65534:65534 "$RESTORE" 2>/dev/null || true
 
 run_restic() {
   if [[ -n "${AITOWN_RESTIC_CMD:-}" ]]; then

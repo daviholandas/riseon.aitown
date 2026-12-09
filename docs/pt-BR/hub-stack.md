@@ -17,6 +17,18 @@ O nó **Hub** (`2 vCPU / 8 GB RAM / 100 GB`) hospeda o plano de controle privado
 
 Todas as imagens do Hub possuem digest imutável verificado em `security/images.lock.yaml` (`sec-hub-compose-digests`).
 
+### Serviços de dia 2 (métricas e backups)
+
+| Serviço | Finalidade | Isolamento |
+|---|---|---|
+| `node-exporter` | Métricas do host Hub + métricas textfile (saúde dos containers, timestamps de backup) em `127.0.0.1:9100` | namespace de rede do host, somente loopback, não-root `65534`, somente leitura, `cap_drop: ALL`, digest fixado; seu único mount é o diretório textfile legível por todos (**sem `docker.sock`, sem bind de `/`**) |
+| `vmagent` | coleta o node-exporter e faz `remote_write` para o ingest do Spoke pela Tailnet (`SPOKE_TAILNET_IP:8428`, bearer token de `monitoring/.env`) com `node_role="hub"` | rede do host (alcança `tailscale0`), não-root, somente leitura, fila em tmpfs limitado, digest fixado |
+| `backup` (profile `backup`, nunca iniciado por `up`) | cliente restic com digest fixado usado por `aitown-hub-backup` / `aitown-hub-restore-drill` | staging montado somente leitura; root apenas com `DAC_READ_SEARCH`, `CHOWN`, `FOWNER` para que os snapshots preservem os donos dos arquivos; rootfs somente leitura; sem `docker.sock` |
+
+**Por que um timer systemd no host para os backups** (em vez de um serviço compose com agenda própria): uma cópia consistente precisa da API de backup online do SQLite sobre os arquivos dos volumes, e o exporter de saúde dos containers precisa de `docker inspect`; portanto a orquestração pertence ao único componente que legitimamente fala com o Docker — o host. O container restic em si permanece sem privilégios e apenas com rede. Scripts, units e diretórios são instalados pela role Ansible `hub_ops` (`aitown-hub-backup`, `aitown-hub-restore-drill`, `aitown-hub-container-metrics`). Veja os runbooks de [observabilidade](runbooks/observability.md) e [recuperação](runbooks/recovery.md#5-backups).
+
+`DOCKER_GID` / `BROKER_SOCKET_GID` são descobertos automaticamente: o `aitown setup --role hub` lê o grupo `docker` do host e grava ambos em `hub/.env` (`make hub-env-sync` faz o mesmo manualmente; o `aitown secrets apply` substitui o `.env`, então reexecute-o depois). O mesmo comando agora executa `make hub-images-pull` (verificação cosign + SLSA de cada digest; exige `AITOWN_REPOSITORY` em `hub/.env`) e sobe a stack com `docker compose up -d --no-build --pull never`.
+
 ## Cadeia de Suprimentos das Imagens do Hub (build no CI, deploy por digest)
 
 As quatro imagens próprias (`hermes`, `sandbox-base`, `sandbox-broker`, `sandbox-egress-proxy`) **não são construídas no host do Hub**. O workflow `.github/workflows/hub-images.yml` as constrói com buildx e:

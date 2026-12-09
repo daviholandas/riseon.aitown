@@ -7,7 +7,7 @@
 # container, staging mounted read-only) to the S3-compatible repository, then apply retention and `restic check`;
 # (4) export success/failure as node-exporter textfile metrics, which feed the BackupStale/BackupFailed alerts.
 #
-# Test seams (never set in production): AITOWN_STAGING_OWNER=<uid:gid>, AITOWN_VOLUME_ROOT=<dir with one subdirectory per volume>,
+# Test seams (never set in production): AITOWN_VOLUME_ROOT=<dir with one subdirectory per volume>,
 # AITOWN_RESTIC_CMD="restic" (instead of `docker compose run`), AITOWN_STATE_ROOT=<dir> (staging/state/textfile).
 set -Eeuo pipefail
 umask 077
@@ -114,8 +114,7 @@ mkdir -p "$STAGING/volumes"
 for vol in "${VOLUMES[@]}"; do stage_volume "$vol"; done
 [[ "$STAGED" -ge 1 ]] || { echo "no SQLite database found: refusing to back up an empty state" >&2; false; }
 date -u +%FT%TZ >"$STAGING/backup-time.txt"
-# restic runs as uid 65534 in its container; the staging directory is private to it from here on.
-chown -R "${AITOWN_STAGING_OWNER:-65534:65534}" "$STAGING"
+# The restic container (root with DAC_READ_SEARCH only) reads the staging tree read-only and keeps original owners.
 
 run_restic snapshots >/dev/null 2>&1 || run_restic init
 run_restic backup "$RESTIC_SRC" --tag hub --host aitown-hub --exclude-caches

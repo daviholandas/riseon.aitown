@@ -10,6 +10,7 @@ import (
 
 	"github.com/daviholandas/riseon.aitown/internal/config"
 	"github.com/daviholandas/riseon.aitown/internal/sshx"
+	"gopkg.in/yaml.v3"
 )
 
 func TestApplyStreamsWithoutWritingAgeKeyToVPS(t *testing.T) {
@@ -107,5 +108,50 @@ stringData:
 	expected := "DOMAIN=demo.invalid\nHUB_PUBLIC_IP=203.0.113.10\nKOMODO_PASSKEY='secret$with#chars'\n"
 	if streamed != expected {
 		t.Fatalf("expected dotenv output:\n%s\ngot:\n%s", expected, streamed)
+	}
+}
+
+// Every day-2 operations secret profile must ship a matching, parseable example under secrets/examples/ and
+// target the namespace/secret it documents (a drift here silently breaks alerting or backups).
+func TestDayTwoProfilesHaveExamples(t *testing.T) {
+	root := filepath.Join("..", "..")
+	want := map[string]struct{ dest, example string }{
+		"hub-monitoring":     {"/opt/aitown/hub/monitoring/.env", "hub-monitoring.example.yaml"},
+		"hub-backup":         {"/opt/aitown/hub/backup/.env", "hub-backup.example.yaml"},
+		"spoke-alertmanager": {"monitoring/alertmanager-config", "spoke-alertmanager.example.yaml"},
+		"spoke-vmauth":       {"monitoring/vmauth-ingest-config", "spoke-vmauth.example.yaml"},
+		"spoke-backup-forge": {"forge/backup-restic", "spoke-backup-forge.example.yaml"},
+		"spoke-backup-ci":    {"ci/backup-restic", "spoke-backup-ci.example.yaml"},
+	}
+	for name, w := range want {
+		prof, err := FindProfile(root, name)
+		if err != nil {
+			t.Fatalf("profile %s: %v", name, err)
+		}
+		if prof.RemoteDest != w.dest {
+			t.Errorf("%s: RemoteDest = %q, want %q", name, prof.RemoteDest, w.dest)
+		}
+		raw, err := os.ReadFile(filepath.Join(root, "secrets", "examples", w.example))
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		var doc struct {
+			Metadata struct {
+				Name      string `yaml:"name"`
+				Namespace string `yaml:"namespace"`
+			} `yaml:"metadata"`
+			StringData map[string]string `yaml:"stringData"`
+		}
+		if err := yaml.Unmarshal(raw, &doc); err != nil || len(doc.StringData) == 0 {
+			t.Fatalf("%s: example is not a Secret with stringData (%v)", name, err)
+		}
+		if prof.Kind == "k8s-manifest" && doc.Metadata.Namespace+"/"+doc.Metadata.Name != prof.RemoteDest {
+			t.Errorf("%s: example is %s/%s, profile says %s", name, doc.Metadata.Namespace, doc.Metadata.Name, prof.RemoteDest)
+		}
+		if prof.Kind == "hub-env" {
+			if _, err := formatHubEnv(string(raw)); err != nil {
+				t.Errorf("%s: example does not format as an env file: %v", name, err)
+			}
+		}
 	}
 }

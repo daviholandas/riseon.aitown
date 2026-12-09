@@ -18,9 +18,9 @@
     - { path: /var/lib/aitown, mode: "0755" }
     - { path: /var/lib/aitown/textfile, mode: "0755" }
     - { path: /var/lib/aitown/backup-state, mode: "0700" }
-    # Staging holds database copies (Headscale keys): root-only until handed to the restic container at run time.
+    # Staging holds database copies (Headscale keys): root-only; the restic container reads it with DAC_READ_SEARCH.
     - { path: /var/lib/aitown/backup-staging, mode: "0700" }
-    - { path: /var/lib/aitown/restore-drill, mode: "0700", owner: "65534", group: "65534" }
+    - { path: /var/lib/aitown/restore-drill, mode: "0700" }
     - { path: /opt/aitown/hub/backup, mode: "0700" }
     - { path: /opt/aitown/hub/monitoring, mode: "0700" }
 
