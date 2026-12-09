@@ -1,0 +1,163 @@
+---
+# Spoke host metrics (node-exporter) in a DEDICATED namespace.
+#
+# Why not `monitoring`: node-exporter must read the host's root filesystem and textfile directory through
+# hostPath volumes. Pod Security `baseline` (monitoring) and `restricted` forbid hostPath, and only `privileged`
+# admits it. The exception is therefore confined to this one namespace, which may only run this one DaemonSet:
+#   - no hostNetwork / hostPID / hostIPC, no privileged container, every capability dropped, non-root (65534);
+#   - read-only root filesystem and read-only hostPath mounts only;
+#   - default-deny NetworkPolicy; only the vmagent in `monitoring` may scrape port 9100
+#     (spoke/policies/network-policies-monitoring.yaml);
+#   - `aitown security audit --static` (sec-spoke-psa) accepts `privileged` for exactly this namespace and
+#     verifies the properties above.
+# See docs/en/spoke-cluster.md ("Node-exporter PSA exception").
+# The Namespace manifest (label aitown.io/privileged-exception=node-exporter, PSA enforce=privileged) lives in
+# spoke/policies/network-policies-monitoring.yaml so that `aitown setup` creates it (and its default-deny policy)
+# before Argo CD syncs this DaemonSet.
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: node-exporter
+  namespace: monitoring-node
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: node-exporter
+  namespace: monitoring-node
+  labels:
+    app.kubernetes.io/name: node-exporter
+    app.kubernetes.io/part-of: aitown-monitoring
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: node-exporter
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 1
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: node-exporter
+        app.kubernetes.io/part-of: aitown-monitoring
+    spec:
+      serviceAccountName: node-exporter
+      automountServiceAccountToken: false
+      hostNetwork: false
+      hostPID: false
+      hostIPC: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      tolerations:
+        - operator: Exists
+      containers:
+        - name: node-exporter
+          image: quay.io/prometheus/node-exporter:v1.9.1@sha256:d00a542e409ee618a4edc67da14dd48c5da66726bbd5537ab2af9c1dfc442c8a
+          args:
+            - --path.procfs=/host/proc
+            - --path.sysfs=/host/sys
+            - --path.rootfs=/host/root
+            - --web.listen-address=:9100
+            - --collector.filesystem.mount-points-exclude=^/(dev|proc|sys|run/k3s|var/lib/kubelet/.+|var/lib/rancher/k3s/agent/containerd/.+)($|/)
+            - --collector.filesystem.fs-types-exclude=^(autofs|binfmt_misc|bpf|cgroup2?|configfs|debugfs|devpts|devtmpfs|fusectl|hugetlbfs|iso9660|mqueue|nsfs|overlay|proc|procfs|pstore|rpc_pipefs|securityfs|selinuxfs|squashfs|erofs|sysfs|tracefs)$
+            - --collector.textfile.directory=/host/textfile
+            - --no-collector.wifi
+            - --no-collector.hwmon
+          ports:
+            - name: metrics
+              containerPort: 9100
+              protocol: TCP
+          securityContext:
+            allowPrivilegeEscalation: false
+            privileged: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 20m
+              memory: 32Mi
+            limits:
+              cpu: 200m
+              memory: 96Mi
+          readinessProbe:
+            httpGet:
+              path: /
+              port: metrics
+            periodSeconds: 20
+          volumeMounts:
+            - name: proc
+              mountPath: /host/proc
+              readOnly: true
+            - name: sys
+              mountPath: /host/sys
+              readOnly: true
+            - name: root
+              mountPath: /host/root
+              readOnly: true
+              mountPropagation: HostToContainer
+            - name: textfile
+              mountPath: /host/textfile
+              readOnly: true
+      volumes:
+        - name: proc
+          hostPath:
+            path: /proc
+        - name: sys
+          hostPath:
+            path: /sys
+        - name: root
+          hostPath:
+            path: /
+        # Written by the host systemd timers (Ansible role spoke_ops): backup success timestamps.
+        - name: textfile
+          hostPath:
+            path: /var/lib/aitown/textfile
+            type: DirectoryOrCreate
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: node-exporter
+  namespace: monitoring-node
+  labels:
+    app.kubernetes.io/name: node-exporter
+    app.kubernetes.io/part-of: aitown-monitoring
+spec:
+  clusterIP: None
+  selector:
+    app.kubernetes.io/name: node-exporter
+  ports:
+    - name: metrics
+      port: 9100
+      targetPort: metrics
+---
+# The vmagent in `monitoring` discovers this scrape (selectAllByDefault). job="node-exporter" matches the default
+# node alert rules; node_role distinguishes the Spoke from the Hub (which ships the same job via remote_write).
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMServiceScrape
+metadata:
+  name: node-exporter-spoke
+  namespace: monitoring
+spec:
+  jobLabel: app.kubernetes.io/name
+  namespaceSelector:
+    matchNames:
+      - monitoring-node
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: node-exporter
+  endpoints:
+    - port: metrics
+      interval: 30s
+      relabelConfigs:
+        - action: replace
+          replacement: spoke
+          target_label: node_role

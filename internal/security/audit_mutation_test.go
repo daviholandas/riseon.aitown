@@ -129,6 +129,12 @@ func mutations() []mutation {
 			edits: []edit{{file: "hub/compose.yaml", old: "      - ../factory:/opt/aitown/factory:ro", new: "      - /var/run/docker.sock:/var/run/docker.sock\n      - ../factory:/opt/aitown/factory:ro"}}},
 		{name: "hermes long-form docker.sock bind", id: "sec-hub-hermes-no-docker-sock",
 			edits: []edit{{file: "hub/compose.yaml", old: "      - ../factory:/opt/aitown/factory:ro", new: "      - type: bind\n        source: /var/run/docker.sock\n        target: /var/run/docker.sock\n      - ../factory:/opt/aitown/factory:ro"}}},
+		{name: "monitoring service mounts docker.sock", id: "sec-hub-hermes-no-docker-sock", also: []string{"sec-images-lock-crossref"},
+			edits: []edit{{file: "hub/compose.yaml", old: "  hermes:\n", new: "  vmagent:\n    image: docker.io/victoriametrics/vmagent:v1.120.0@sha256:9061bf157f8541102d4352c963a726cb6a666c947da0d143e02e5d997dfd187f\n    volumes:\n      - /var/run/docker.sock:/var/run/docker.sock:ro\n  hermes:\n"}}},
+		{name: "monitoring service binds the host root", id: "sec-hub-hermes-no-docker-sock", also: []string{"sec-images-lock-crossref"},
+			edits: []edit{{file: "hub/compose.yaml", old: "  hermes:\n", new: "  node-exporter:\n    image: quay.io/prometheus/node-exporter:v1.9.1@sha256:d00a542e409ee618a4edc67da14dd48c5da66726bbd5537ab2af9c1dfc442c8a\n    volumes:\n      - /:/host:ro\n  hermes:\n"}}},
+		{name: "backup service gets DOCKER_HOST", id: "sec-hub-hermes-no-docker-sock", also: []string{"sec-images-lock-crossref"},
+			edits: []edit{{file: "hub/compose.yaml", old: "  hermes:\n", new: "  backup:\n    image: docker.io/restic/restic:0.18.1@sha256:39d9072fb5651c80d75c7a811612eb60b4c06b32ffe87c2e9f3c7222e1797e76\n    environment:\n      DOCKER_HOST: tcp://x:2375\n  hermes:\n"}}},
 		{name: "broker runtime runc", id: "sec-hub-broker-runsc",
 			edits: []edit{{file: "hub/compose.yaml", old: "BROKER_RUNTIME: runsc", new: "BROKER_RUNTIME: runc"}}},
 		{name: "broker runs as root", id: "sec-hub-broker-runsc",
@@ -439,5 +445,65 @@ func TestStripHuJSON(t *testing.T) {
 	}
 	if doc["a"] != "x//y" || len(asList(doc["l"])) != 2 {
 		t.Fatalf("unexpected parse: %v", doc)
+	}
+}
+
+// nodeExporterFiles returns a compliant `monitoring-node` privileged exception (node-exporter, hostPath read-only):
+// the knobs in `podSpec` / `labels` may be tweaked by the caller to break it.
+func nodeExporterFiles(labels, podSpec string) string {
+	return "apiVersion: v1\nkind: Namespace\nmetadata:\n  name: monitoring-node\n  labels:\n" + labels + "---\n" +
+		"apiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata:\n  name: default-deny-all\n  namespace: monitoring-node\nspec:\n  podSelector: {}\n  policyTypes:\n    - Ingress\n    - Egress\n---\n" +
+		"apiVersion: apps/v1\nkind: DaemonSet\nmetadata:\n  name: node-exporter\n  namespace: monitoring-node\nspec:\n  template:\n    spec:\n" + podSpec
+}
+
+const nodeExporterLabels = "    aitown.io/privileged-exception: node-exporter\n    pod-security.kubernetes.io/enforce: privileged\n    pod-security.kubernetes.io/audit: baseline\n    pod-security.kubernetes.io/warn: baseline\n"
+
+const nodeExporterPod = "      hostNetwork: false\n      securityContext:\n        runAsNonRoot: true\n      containers:\n        - name: node-exporter\n          securityContext:\n            allowPrivilegeEscalation: false\n            capabilities:\n              drop: [\"ALL\"]\n          volumeMounts:\n            - name: root\n              mountPath: /host/root\n              readOnly: true\n      volumes:\n        - name: root\n          hostPath:\n            path: /\n"
+
+// Documented exception: only `monitoring-node` may enforce `privileged`, and only for a hardened node-exporter.
+func TestAuditStaticNodeExporterPrivilegedException(t *testing.T) {
+	pass := func(t *testing.T, content string) []string {
+		dir := copyFixture(t)
+		writeFile(t, dir, "spoke/clusters/main/monitoring-node.yaml", content)
+		return failedIDs(AuditStatic(dir))
+	}
+	if ids := pass(t, nodeExporterFiles(nodeExporterLabels, nodeExporterPod)); len(ids) != 0 {
+		t.Fatalf("compliant node-exporter exception must pass, failed: %v", ids)
+	}
+	cases := []struct {
+		name, labels, pod, extra string
+	}{
+		{name: "missing exception label", labels: strings.Replace(nodeExporterLabels, "aitown.io/privileged-exception: node-exporter", "foo: bar", 1), pod: nodeExporterPod},
+		{name: "audit not baseline", labels: strings.Replace(nodeExporterLabels, "audit: baseline", "audit: privileged", 1), pod: nodeExporterPod},
+		{name: "hostNetwork", labels: nodeExporterLabels, pod: strings.Replace(nodeExporterPod, "hostNetwork: false", "hostNetwork: true", 1)},
+		{name: "hostPID", labels: nodeExporterLabels, pod: strings.Replace(nodeExporterPod, "hostNetwork: false", "hostPID: true", 1)},
+		{name: "hostPath mounted read-write", labels: nodeExporterLabels, pod: strings.Replace(nodeExporterPod, "              readOnly: true\n", "", 1)},
+		{name: "docker socket hostPath", labels: nodeExporterLabels, pod: strings.Replace(nodeExporterPod, "path: /\n", "path: /var/run/docker.sock\n", 1)},
+		{name: "privileged container", labels: nodeExporterLabels, pod: strings.Replace(nodeExporterPod, "allowPrivilegeEscalation: false", "allowPrivilegeEscalation: false\n            privileged: true", 1)},
+		{name: "capabilities not dropped", labels: nodeExporterLabels, pod: strings.Replace(nodeExporterPod, "drop: [\"ALL\"]", "drop: [\"NET_RAW\"]", 1)},
+		{name: "runs as root", labels: nodeExporterLabels, pod: strings.Replace(nodeExporterPod, "runAsNonRoot: true", "runAsNonRoot: false", 1)},
+		{name: "foreign workload in the namespace", labels: nodeExporterLabels, pod: nodeExporterPod,
+			extra: "---\napiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: shell\n  namespace: monitoring-node\n"},
+		{name: "Argo CD application deploys into the namespace", labels: nodeExporterLabels, pod: nodeExporterPod,
+			extra: "---\napiVersion: argoproj.io/v1alpha1\nkind: Application\nmetadata:\n  name: x\n  namespace: argocd\nspec:\n  destination:\n    namespace: monitoring-node\n"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			ids := pass(t, nodeExporterFiles(c.labels, c.pod)+c.extra)
+			if strings.Join(ids, ",") != "sec-spoke-psa" {
+				t.Fatalf("expected only sec-spoke-psa to fail, got %v", ids)
+			}
+		})
+	}
+	// No other namespace may borrow the exception, and the exception needs its default-deny policy.
+	dir := copyFixture(t)
+	writeFile(t, dir, "spoke/clusters/main/other.yaml", "apiVersion: v1\nkind: Namespace\nmetadata:\n  name: other-priv\n  labels:\n    pod-security.kubernetes.io/enforce: privileged\n")
+	if ids := failedIDs(AuditStatic(dir)); !strings.Contains(strings.Join(ids, ","), "sec-spoke-psa") {
+		t.Fatalf("privileged outside the exception must fail sec-spoke-psa, got %v", ids)
+	}
+	dir = copyFixture(t)
+	writeFile(t, dir, "spoke/clusters/main/monitoring-node.yaml", strings.Replace(nodeExporterFiles(nodeExporterLabels, nodeExporterPod), "    - Egress\n---\n", "    - Egress\n  ingress:\n    - {}\n---\n", 1))
+	if ids := failedIDs(AuditStatic(dir)); strings.Join(ids, ",") != "sec-spoke-netpol-deny" {
+		t.Fatalf("exception without default-deny must fail sec-spoke-netpol-deny, got %v", ids)
 	}
 }

@@ -1,0 +1,13 @@
+[Unit]
+Description=AI Town Spoke backup restore drill (K3s, Forgejo, Woodpecker: scratch restore + SQLite integrity checks)
+Wants=network-online.target
+After=network-online.target k3s.service
+
+[Service]
+Type=oneshot
+Environment=KUBECONFIG=/etc/rancher/k3s/k3s.yaml
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/local/sbin/aitown-spoke-restore-drill
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=2h

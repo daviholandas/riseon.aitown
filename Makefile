@@ -1,4 +1,4 @@
-.PHONY: preflight validate cli-build cli-test cli-install broker-build egress-proxy-build factory-test factory-eval factory-eval-live test security-static lockdown-ssh bootstrap-vps-tools setup-hub-plan setup-hub setup-spoke-plan setup-spoke secrets-apply smoke provision host-key-trust hub-toolchains-sync hub-images-build hub-images-verify hub-images-pull security-scan factory-lock-check
+.PHONY: preflight validate cli-build cli-test cli-install broker-build egress-proxy-build factory-test factory-eval factory-eval-live test security-static lockdown-ssh bootstrap-vps-tools setup-hub-plan setup-hub setup-spoke-plan setup-spoke secrets-apply smoke provision host-key-trust hub-toolchains-sync hub-images-build hub-images-verify hub-images-pull security-scan factory-lock-check hub-env-sync backup-restore-drill
 
 SHELL := /bin/bash
 
@@ -139,3 +139,33 @@ security-scan:
 # Fail if factory/uv.lock is out of sync with factory/pyproject.toml.
 factory-lock-check:
 	@cd factory && mise x uv -- uv lock --check
+
+# ---------------------------------------------------------------------------
+# Day-2 operations (docs/en/runbooks/recovery.md, docs/en/runbooks/upgrades.md)
+# ---------------------------------------------------------------------------
+ROLE ?= hub
+
+# Restore the latest backup into a scratch directory ON THE HOST THAT OWNS IT (Hub or Spoke) and verify that every
+# SQLite database passes PRAGMA integrity_check. Uses the script installed by the Ansible role (or the repo copy).
+# Usage: make backup-restore-drill ROLE=hub|spoke [KEEP=1]. Never touches live data. Needs root (sudo).
+backup-restore-drill:
+	@set -euo pipefail; \
+	case "$(ROLE)" in hub|spoke) ;; *) echo "ERROR: ROLE must be hub or spoke" >&2; exit 1;; esac; \
+	script="aitown-$(ROLE)-restore-drill"; \
+	run="/usr/local/sbin/$$script"; \
+	[ -x "$$run" ] || run="ansible/roles/$(ROLE)_ops/files/$$script"; \
+	if [ "$$(id -u)" -eq 0 ]; then KEEP="$(KEEP)" "$$run"; else sudo env KEEP="$(KEEP)" "$$run"; fi
+
+# Write the host-derived Hub variables (DOCKER_GID, BROKER_SOCKET_GID) into $(AITOWN_ENV_FILE). `aitown setup --role hub`
+# does this automatically; re-run after `aitown secrets apply` replaced the file. Other lines are preserved.
+hub-env-sync:
+	@set -euo pipefail; \
+	f="$(AITOWN_ENV_FILE)"; \
+	gid="$$(getent group docker | cut -d: -f3)"; \
+	test -n "$$gid" || { echo "ERROR: no docker group on this host (run the hub Ansible role first)" >&2; exit 1; }; \
+	[ -f "$$f" ] || { install -m 0600 /dev/null "$$f"; }; \
+	broker="$$(grep -E '^BROKER_SOCKET_GID=' "$$f" | tail -n1 | cut -d= -f2- || true)"; broker="$${broker:-10001}"; \
+	test "$$broker" != "$$gid" || { echo "ERROR: BROKER_SOCKET_GID must differ from the docker gid ($$gid)" >&2; exit 1; }; \
+	tmp="$$(mktemp "$$f.XXXXXX")"; chmod --reference="$$f" "$$tmp"; \
+	{ grep -Ev '^(DOCKER_GID|BROKER_SOCKET_GID)=' "$$f" || true; echo "DOCKER_GID=$$gid"; echo "BROKER_SOCKET_GID=$$broker"; } > "$$tmp"; \
+	mv "$$tmp" "$$f"; echo "$$f: DOCKER_GID=$$gid BROKER_SOCKET_GID=$$broker"

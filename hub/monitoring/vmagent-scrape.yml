@@ -1,0 +1,13 @@
+# Hub vmagent scrape configuration. Everything is scraped on loopback (node-exporter and vmagent run in the host
+# network namespace and listen on 127.0.0.1 only). Series are pushed to the Spoke with the label node_role="hub"
+# (-remoteWrite.label), which the AI Town alert rules key on. job="node-exporter" intentionally matches the job name
+# of the Spoke so the stock node alert rules and the node-exporter-full dashboard cover both hosts.
+global:
+  scrape_interval: 30s
+scrape_configs:
+  - job_name: node-exporter
+    static_configs:
+      - targets: ["127.0.0.1:9100"]
+  - job_name: vmagent
+    static_configs:
+      - targets: ["127.0.0.1:8429"]

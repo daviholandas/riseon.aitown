@@ -1,0 +1,63 @@
+---
+# Scrape configuration for platform components that expose metrics but ship no VM* scrape objects.
+# All scrapes live in `monitoring` and are discovered by the vmagent (selectAllByDefault).
+# The matching egress/ingress rules are in spoke/policies/network-policies-monitoring.yaml.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMServiceScrape
+metadata:
+  name: argocd
+  namespace: monitoring
+spec:
+  jobLabel: app.kubernetes.io/name
+  namespaceSelector:
+    matchNames:
+      - argocd
+  selector:
+    matchExpressions:
+      - key: app.kubernetes.io/name
+        operator: In
+        values:
+          - argocd-metrics
+          - argocd-server-metrics
+  endpoints:
+    - port: metrics
+      interval: 30s
+---
+# cert-manager controller (port 9402): certmanager_certificate_expiration_timestamp_seconds feeds the expiry alert.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMPodScrape
+metadata:
+  name: cert-manager
+  namespace: monitoring
+spec:
+  jobLabel: app.kubernetes.io/name
+  namespaceSelector:
+    matchNames:
+      - cert-manager
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: cert-manager
+      app.kubernetes.io/component: controller
+  podMetricsEndpoints:
+    - port: http-metrics
+      interval: 60s
+---
+# Woodpecker server metrics (port 9001). Inert until `server.metrics.enabled: true` is set in
+# spoke/clusters/main/forge/woodpecker.yaml (the service then exposes a `metrics` port); the CI failure-rate alert
+# needs it (docs/en/runbooks/observability.md).
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMServiceScrape
+metadata:
+  name: woodpecker-server
+  namespace: monitoring
+spec:
+  jobLabel: app.kubernetes.io/name
+  namespaceSelector:
+    matchNames:
+      - ci
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: server
+  endpoints:
+    - port: metrics
+      interval: 60s

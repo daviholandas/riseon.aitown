@@ -97,4 +97,17 @@ images:
   - image: "docker.io/cloudflare/cloudflared:2025.8.0"
     digest: "sha256:eb5c9324efe3b8e8a48612423dd912f76fa93cf138923e7eda5d1a9805057757"
 
+  # ---- Day-2 operations: Hub metrics shipping and backups ----
+  - image: "quay.io/prometheus/node-exporter:v1.9.1"
+    digest: "sha256:d00a542e409ee618a4edc67da14dd48c5da66726bbd5537ab2af9c1dfc442c8a"
+
+  - image: "docker.io/victoriametrics/vmagent:v1.120.0"
+    digest: "sha256:9061bf157f8541102d4352c963a726cb6a666c947da0d143e02e5d997dfd187f"
+
+  - image: "docker.io/victoriametrics/vmauth:v1.120.0"
+    digest: "sha256:654b508116fc7d3f5c70846055cc42d45b83e31e5644e1921c1f31078d3b19ab"
+
+  - image: "docker.io/restic/restic:0.18.1"
+    digest: "sha256:39d9072fb5651c80d75c7a811612eb60b4c06b32ffe87c2e9f3c7222e1797e76"
+
 blocked: []

@@ -1,0 +1,13 @@
+[Unit]
+Description=AI Town Spoke K3s datastore backup (consistent SQLite snapshot, restic offsite)
+Wants=network-online.target
+After=network-online.target k3s.service
+
+[Service]
+Type=oneshot
+Environment=KUBECONFIG=/etc/rancher/k3s/k3s.yaml
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/local/sbin/aitown-spoke-backup
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=2h

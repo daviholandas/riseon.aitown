@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# aitown-hub-restore-drill: restore the latest Hub snapshot into a scratch directory and prove it is usable.
+#
+# Restores the newest `hub` snapshot to /var/lib/aitown/restore-drill (never over live data), then checks that
+#   - at least one database was restored and EVERY SQLite file passes PRAGMA integrity_check (headscale included);
+#   - the restored tree is non-trivial.
+# On success it exports aitown_backup_drill_last_success_timestamp_seconds (RestoreDrillOverdue alert) and removes
+# the scratch copy unless KEEP=1. Same test seams as aitown-hub-backup.
+set -Eeuo pipefail
+umask 077
+
+HUB_DIR="${HUB_STACK_DIR:-/opt/aitown/hub}"
+ROOT="${AITOWN_STATE_ROOT:-/var/lib/aitown}"
+RESTORE="${ROOT}/restore-drill"
+TEXTFILE="${ROOT}/textfile"
+KEEP="${KEEP:-0}"
+SQLITE_MAGIC="SQLite format 3"
+
+mkdir -p "$TEXTFILE"
+install -d -m 0700 "$RESTORE"
+find "$RESTORE" -mindepth 1 -delete
+chown 65534:65534 "$RESTORE" 2>/dev/null || true
+
+run_restic() {
+  if [[ -n "${AITOWN_RESTIC_CMD:-}" ]]; then
+    # shellcheck disable=SC2086
+    ${AITOWN_RESTIC_CMD} "$@"
+  else
+    docker compose --project-directory "$HUB_DIR" -f "$HUB_DIR/compose.yaml" --profile backup run --rm -T backup "$@"
+  fi
+}
+
+TARGET="/restore"
+[[ -n "${AITOWN_RESTIC_CMD:-}" ]] && TARGET="$RESTORE"
+
+echo "==> restoring the latest hub snapshot into $RESTORE"
+run_restic restore latest --tag hub --host aitown-hub --target "$TARGET"
+
+dbs=0
+files=0
+failed=0
+while IFS= read -r -d '' f; do
+  files=$((files + 1))
+  if [[ "$(head -c 15 "$f" 2>/dev/null)" == "$SQLITE_MAGIC" ]]; then
+    dbs=$((dbs + 1))
+    res=$(sqlite3 "file:$f?mode=ro" 'PRAGMA integrity_check;' 2>&1 || true)
+    if [[ "$res" == "ok" ]]; then
+      echo "  ok   ${f#"$RESTORE"/}"
+    else
+      echo "  FAIL ${f#"$RESTORE"/}: $res" >&2
+      failed=$((failed + 1))
+    fi
+  fi
+done < <(find "$RESTORE" -type f -print0)
+
+echo "==> restored $files files, $dbs SQLite databases, $failed failed integrity checks"
+[[ "$dbs" -ge 1 ]] || { echo "DRILL FAILED: no SQLite database in the snapshot" >&2; exit 1; }
+[[ "$failed" -eq 0 ]] || { echo "DRILL FAILED: integrity check errors" >&2; exit 1; }
+# The Tailnet control-plane database must be part of every snapshot.
+[[ -n "$(find "$RESTORE" -path '*headscale-data*' -type f \( -name '*.sqlite' -o -name '*.db' \) -print -quit)" ]] \
+  || { echo "DRILL FAILED: headscale database missing from the snapshot" >&2; exit 1; }
+
+now=$(date +%s)
+tmp=$(mktemp "$TEXTFILE/.aitown_backup_drill_hub.XXXXXX")
+printf 'aitown_backup_drill_last_success_timestamp_seconds{backup="hub"} %s\n' "$now" >"$tmp"
+chmod 0644 "$tmp"
+mv -f "$tmp" "$TEXTFILE/aitown_backup_drill_hub.prom"
+
+if [[ "$KEEP" != "1" ]]; then find "$RESTORE" -mindepth 1 -delete; fi
+echo "RESTORE DRILL OK (hub)"

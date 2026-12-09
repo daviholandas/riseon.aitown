@@ -264,3 +264,98 @@ services:
       - internal-net
     mem_limit: 768m
     cpus: 1.00
+
+  # ---------------------------------------------------------------------------
+  # Day-2 operations: Hub metrics (shipped to the Spoke VictoriaMetrics over the Tailnet) and backups.
+  # No docker.sock is mounted into any of these services. Container health comes from textfile metrics written
+  # by a host systemd timer (ansible role hub_ops), which is the only component allowed to talk to Docker.
+  # ---------------------------------------------------------------------------
+  node-exporter:
+    image: quay.io/prometheus/node-exporter:v1.9.1@sha256:d00a542e409ee618a4edc67da14dd48c5da66726bbd5537ab2af9c1dfc442c8a
+    container_name: aitown-hub-node-exporter
+    restart: unless-stopped
+    command:
+      - --web.listen-address=127.0.0.1:9100
+      - --collector.textfile.directory=/textfile
+      - --collector.filesystem.mount-points-exclude=^/(dev|proc|sys|run|var/lib/docker/.+)($|/)
+      - --no-collector.wifi
+      - --no-collector.hwmon
+    # Host network: real host interface/connection metrics. It listens on loopback only, so nothing is exposed.
+    # Disk usage is read from the bind mount below, which lives on the host root filesystem (no `/` mount, hence
+    # no path to docker.sock). The container sees the host-wide /proc counters (memory, CPU, load, PSI).
+    network_mode: host
+    user: "65534:65534"
+    read_only: true
+    volumes:
+      - /var/lib/aitown/textfile:/textfile:ro
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 96m
+    cpus: 0.25
+
+  vmagent:
+    image: docker.io/victoriametrics/vmagent:v1.120.0@sha256:9061bf157f8541102d4352c963a726cb6a666c947da0d143e02e5d997dfd187f
+    container_name: aitown-hub-vmagent
+    restart: unless-stopped
+    depends_on:
+      - node-exporter
+    command:
+      - -envflag.enable
+      - -promscrape.config=/etc/vmagent/scrape.yml
+      - -remoteWrite.url=http://${SPOKE_TAILNET_IP:?set SPOKE_TAILNET_IP}:8428/api/v1/write
+      - -remoteWrite.label=node_role=hub
+      - -remoteWrite.tmpDataPath=/vmagent-queue
+      - -remoteWrite.maxDiskUsagePerURL=134217728
+      - -httpListenAddr=127.0.0.1:8429
+      - -loggerFormat=json
+    env_file:
+      # METRICS: remoteWrite_bearerToken=<token> (secrets/examples/hub-monitoring.example.yaml); read via -envflag.enable.
+      - path: ./monitoring/.env
+        required: false
+    # Host network so the node reaches the Spoke Tailnet address through tailscale0 (ACL: tag:hub -> tag:spoke:8428).
+    network_mode: host
+    user: "65534:65534"
+    read_only: true
+    volumes:
+      - ./monitoring/vmagent-scrape.yml:/etc/vmagent/scrape.yml:ro
+    tmpfs:
+      - /vmagent-queue:size=134217728,uid=65534,gid=65534,mode=0700
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 256m
+    cpus: 0.25
+
+  # restic client for the daily backup. Never started by `up`: the host timer `aitown-hub-backup.timer`
+  # (ansible role hub_ops) stages consistent SQLite copies and runs `docker compose --profile backup run --rm backup ...`.
+  # The staging directory is mounted read-only; the restore-drill directory is the only writable host path.
+  backup:
+    profiles:
+      - backup
+    image: docker.io/restic/restic:0.18.1@sha256:39d9072fb5651c80d75c7a811612eb60b4c06b32ffe87c2e9f3c7222e1797e76
+    container_name: aitown-hub-backup
+    entrypoint: ["restic"]
+    env_file:
+      - path: ./backup/.env
+        required: false
+    environment:
+      RESTIC_CACHE_DIR: /cache
+    user: "65534:65534"
+    read_only: true
+    volumes:
+      - /var/lib/aitown/backup-staging:/staging:ro
+      - /var/lib/aitown/restore-drill:/restore
+    tmpfs:
+      - /cache:size=268435456,uid=65534,gid=65534,mode=0700
+      - /tmp:size=67108864,uid=65534,gid=65534,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - edge-net
+    mem_limit: 512m
+    cpus: 1.00

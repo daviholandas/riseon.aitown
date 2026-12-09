@@ -107,10 +107,22 @@ func AuditStatic(repoDir string) AuditReport {
 	hermesVols := volumeStrings(hermes["volumes"])
 	hermesHasSock := containsAny(hermesVols, "docker.sock") || hermes["privileged"] == true ||
 		envMap(hermes["environment"])["DOCKER_HOST"] != ""
+	// Day-2 monitoring/backup services (node-exporter, vmagent, backup) get host metrics and staged copies through
+	// dedicated mounts; none may reach the Docker API (docker.sock, a bind of the host root, DOCKER_HOST, privileged).
+	var opsViolations []string
+	for _, name := range []string{"node-exporter", "vmagent", "backup"} {
+		if o, ok := svc(name); ok {
+			ov := volumeStrings(o["volumes"])
+			if containsAny(ov, "docker.sock", "containerd.sock") || hasRootBind(o["volumes"]) || o["privileged"] == true ||
+				envMap(o["environment"])["DOCKER_HOST"] != "" {
+				opsViolations = append(opsViolations, name)
+			}
+		}
+	}
 	add("sec-hub-hermes-no-docker-sock", "Hermes Agent container never mounts docker.sock", SeverityCritical,
-		hasHermes && !hermesHasSock && containsAny(hermesVols, "broker.sock", "broker-sock"),
-		"Hermes isolated from docker.sock and wired only to broker-sock",
-		"Hermes either missing, mounts docker.sock, or lacks broker-sock")
+		hasHermes && !hermesHasSock && containsAny(hermesVols, "broker.sock", "broker-sock") && len(opsViolations) == 0,
+		"Hermes isolated from docker.sock and wired only to broker-sock; monitoring/backup services have no Docker API access",
+		"Hermes either missing, mounts docker.sock, or lacks broker-sock; or a monitoring/backup service reaches the Docker API: "+strings.Join(opsViolations, ", "))
 
 	broker, hasBroker := svc("sandbox-broker")
 	brokerEnv := envMap(broker["environment"])

@@ -14,6 +14,8 @@
       tags: [tailscale]
     - role: docker_gvisor
       tags: [docker_gvisor]
+    - role: hub_ops
+      tags: [hub_ops]
   tasks:
     - name: Flush pending handlers before final validation
       ansible.builtin.meta: flush_handlers

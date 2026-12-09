@@ -1,0 +1,224 @@
+---
+# Woodpecker server state (SQLite: repositories, secrets, pipeline history) with the same consistent-snapshot + restic design as Forgejo.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: woodpecker-backup
+  namespace: ci
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: woodpecker-backup-scripts
+  namespace: ci
+data:
+  sqlite_snapshot.py: |
+    """Consistent SQLite snapshots for restic (runs as an init container, non-root, no network).
+
+    Every SQLite database below DATA_DIR is copied with the SQLite online-backup API (consistent even while the
+    application writes, WAL included), verified with PRAGMA integrity_check, and written under STAGING_DIR/db/.
+    The live files (and their -wal/-shm/-journal companions) are listed in STAGING_DIR/excludes.txt so restic never
+    archives a torn copy of them. Restoring = restic restore, then put the verified copy back in place.
+    """
+    import os
+    import sqlite3
+    import sys
+
+    DATA_DIR = os.environ["DATA_DIR"]
+    STAGING_DIR = os.environ["STAGING_DIR"]
+    SKIP_DIRS = set(filter(None, os.environ.get("SKIP_DIRS", "").split(",")))
+    MAGIC = b"SQLite format 3\x00"
+    SUFFIXES = (".db", ".sqlite", ".sqlite3")
+    COMPANIONS = ("-wal", "-shm", "-journal")
+
+
+    def is_sqlite(path):
+        try:
+            with open(path, "rb") as fh:
+                return fh.read(16) == MAGIC
+        except OSError:
+            return False
+
+
+    found = []
+    for root, dirs, files in os.walk(DATA_DIR):
+        dirs[:] = [d for d in dirs if os.path.relpath(os.path.join(root, d), DATA_DIR) not in SKIP_DIRS]
+        for name in files:
+            path = os.path.join(root, name)
+            if name.endswith(SUFFIXES) and os.path.isfile(path) and is_sqlite(path):
+                found.append(path)
+
+    if not found:
+        print("ERROR: no SQLite database found below %s" % DATA_DIR, file=sys.stderr)
+        sys.exit(1)
+
+    out_root = os.path.join(STAGING_DIR, "db")
+    os.makedirs(out_root, exist_ok=True)
+    excludes = []
+    for path in sorted(found):
+        rel = os.path.relpath(path, DATA_DIR)
+        dest = os.path.join(out_root, rel + ".backup")
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        src = sqlite3.connect(path, timeout=60)
+        dst = sqlite3.connect(dest)
+        try:
+            src.backup(dst)
+            result = dst.execute("PRAGMA integrity_check").fetchone()[0]
+        finally:
+            dst.close()
+            src.close()
+        if result != "ok":
+            print("ERROR: integrity_check failed for %s: %s" % (rel, result), file=sys.stderr)
+            sys.exit(1)
+        print("snapshot ok: %s (%d bytes)" % (rel, os.path.getsize(dest)))
+        for suffix in ("",) + COMPANIONS:
+            excludes.append(path + suffix)
+
+    with open(os.path.join(STAGING_DIR, "excludes.txt"), "w") as fh:
+        fh.write("\n".join(excludes) + "\n")
+  backup.sh: |
+    set -eu
+    export RESTIC_CACHE_DIR=/cache
+    trap 'echo "backup FAILED" >&2' EXIT
+    restic snapshots >/dev/null 2>&1 || restic init
+    restic backup "${DATA_DIR}" "${STAGING_DIR}" \
+      --exclude-file="${STAGING_DIR}/excludes.txt" ${EXTRA_EXCLUDES} \
+      --tag "${BACKUP_TAG}" --host "${BACKUP_HOST}" --one-file-system --exclude-caches
+    restic forget --tag "${BACKUP_TAG}" --host "${BACKUP_HOST}" \
+      --keep-daily 7 --keep-weekly 4 --keep-monthly 6 --prune
+    restic check
+    trap - EXIT
+    echo "backup OK"
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: woodpecker-backup
+  namespace: ci
+  labels:
+    app.kubernetes.io/name: woodpecker-backup
+    app.kubernetes.io/part-of: aitown-backup
+spec:
+  schedule: "45 2 * * *"
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 3600
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      activeDeadlineSeconds: 7200
+      ttlSecondsAfterFinished: 604800
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: woodpecker-backup
+            app.kubernetes.io/part-of: aitown-backup
+        spec:
+          serviceAccountName: woodpecker-backup
+          automountServiceAccountToken: false
+          restartPolicy: Never
+          # Pod Security `restricted`: non-root, no privilege escalation, all capabilities dropped, RuntimeDefault
+          # seccomp, read-only root filesystem. Same uid/fsGroup as the workload that owns the volume.
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            fsGroup: 65532
+            seccompProfile:
+              type: RuntimeDefault
+          initContainers:
+            - name: sqlite-snapshot
+              image: docker.io/library/python:3.14.11-slim-bookworm@sha256:b295aff0442bf828c71e01c8e6f4eab2076635fd84acc31099132efda6baffb7
+              command: ["python", "-I", "/scripts/sqlite_snapshot.py"]
+              env:
+                - name: DATA_DIR
+                  value: /var/lib/woodpecker
+                - name: STAGING_DIR
+                  value: /staging
+                - name: SKIP_DIRS
+                  value: ""
+                - name: PYTHONDONTWRITEBYTECODE
+                  value: "1"
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 64Mi
+                limits:
+                  cpu: 500m
+                  memory: 256Mi
+              volumeMounts:
+                - name: data
+                  mountPath: /var/lib/woodpecker
+                - name: staging
+                  mountPath: /staging
+                - name: scripts
+                  mountPath: /scripts
+                  readOnly: true
+          containers:
+            - name: restic
+              image: docker.io/restic/restic:0.18.1@sha256:39d9072fb5651c80d75c7a811612eb60b4c06b32ffe87c2e9f3c7222e1797e76
+              command: ["/bin/sh", "/scripts/backup.sh"]
+              envFrom:
+                # ci/backup-restic (secrets/examples/spoke-backup-ci.example.yaml)
+                - secretRef:
+                    name: backup-restic
+              env:
+                - name: DATA_DIR
+                  value: /var/lib/woodpecker
+                - name: STAGING_DIR
+                  value: /staging
+                - name: BACKUP_TAG
+                  value: woodpecker
+                - name: BACKUP_HOST
+                  value: aitown-spoke
+                - name: EXTRA_EXCLUDES
+                  value: ""
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 128Mi
+                limits:
+                  cpu: 500m
+                  memory: 512Mi
+              volumeMounts:
+                - name: data
+                  mountPath: /var/lib/woodpecker
+                  readOnly: true
+                - name: staging
+                  mountPath: /staging
+                - name: cache
+                  mountPath: /cache
+                - name: tmp
+                  mountPath: /tmp
+                - name: scripts
+                  mountPath: /scripts
+                  readOnly: true
+          volumes:
+            - name: data
+              persistentVolumeClaim:
+                claimName: data-woodpecker-server-0
+            - name: staging
+              emptyDir:
+                sizeLimit: 2Gi
+            - name: cache
+              emptyDir:
+                sizeLimit: 1Gi
+            - name: tmp
+              emptyDir:
+                sizeLimit: 256Mi
+            - name: scripts
+              configMap:
+                name: woodpecker-backup-scripts

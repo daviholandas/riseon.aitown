@@ -37,6 +37,17 @@ func psaRestrictedRequired(ns string) bool {
 // (checkCIBuildCompensation) must be present.
 var psaBaselineExceptions = map[string]string{"ci-build": "aitown.io/ci-pool"}
 
+// psaPrivilegedExceptions lists the ONLY namespaces allowed to enforce `privileged`, mapped to the single
+// DaemonSet that may run there. `monitoring-node` hosts node-exporter, which needs read-only hostPath mounts of
+// the host root, /proc, /sys and the textfile directory; no Pod Security level below `privileged` admits hostPath.
+// The exception is conditional (checkPrivilegedException): labelled with the workload name, audit/warn at
+// `baseline`, a default-deny NetworkPolicy (checkSpokeNetpol), and a workload that is non-root, drops every
+// capability, never shares host namespaces and only mounts hostPath volumes read-only. See
+// docs/en/spoke-cluster.md ("Node-exporter PSA exception").
+var psaPrivilegedExceptions = map[string]string{"monitoring-node": "node-exporter"}
+
+const privilegedExceptionLabel = "aitown.io/privileged-exception"
+
 // spokeModel is the parsed Spoke manifest tree.
 type spokeModel struct {
 	Docs       []srcDoc
@@ -94,6 +105,8 @@ func checkSpokePSA(sm spokeModel) []string {
 		switch {
 		case !ok || lvl == "":
 			problems = append(problems, ns+": missing "+labelPSAEnforce)
+		case lvl == "privileged" && psaPrivilegedExceptions[ns] != "":
+			problems = append(problems, checkPrivilegedException(sm, ns, psaPrivilegedExceptions[ns])...)
 		case lvl != "restricted" && lvl != "baseline":
 			problems = append(problems, fmt.Sprintf("%s: enforce=%s (must be restricted or baseline)", ns, lvl))
 		case lvl != "restricted" && psaRestrictedRequired(ns):
@@ -114,6 +127,124 @@ func checkSpokePSA(sm spokeModel) []string {
 		dest := str(get(app.Doc, "spec", "destination", "namespace"))
 		if _, ok := sm.Namespaces[dest]; dest != "" && !ok {
 			problems = append(problems, fmt.Sprintf("%s: Application %s targets namespace %s without a Namespace manifest", app.File, docName(app.Doc), dest))
+		}
+	}
+	return problems
+}
+
+// checkPrivilegedException verifies the compensating controls of the `privileged` namespace exception: the
+// namespace is labelled with the workload it exists for and keeps `baseline` audit/warn labels, nothing but
+// that one DaemonSet (and no Argo CD Application, which could deploy anything) targets it, and the DaemonSet is
+// hardened as far as hostPath access allows.
+func checkPrivilegedException(sm spokeModel, ns, workload string) []string {
+	var problems []string
+	labels := sm.Namespaces[ns]
+	if labels[privilegedExceptionLabel] != workload {
+		problems = append(problems, fmt.Sprintf("%s: privileged exception requires label %s=%s", ns, privilegedExceptionLabel, workload))
+	}
+	for _, mode := range []string{"audit", "warn"} {
+		if labels["pod-security.kubernetes.io/"+mode] != "baseline" {
+			problems = append(problems, fmt.Sprintf("%s: privileged exception requires pod-security.kubernetes.io/%s=baseline", ns, mode))
+		}
+	}
+	for _, app := range sm.ofKind("Application") {
+		if str(get(app.Doc, "spec", "destination", "namespace")) == ns {
+			problems = append(problems, fmt.Sprintf("%s: Application %s must not deploy into privileged namespace %s", app.File, docName(app.Doc), ns))
+		}
+	}
+	var found bool
+	for _, d := range sm.Docs {
+		if docNS(d.Doc) != ns {
+			continue
+		}
+		switch kind := docKind(d.Doc); kind {
+		case "Deployment", "StatefulSet", "ReplicaSet", "ReplicationController", "Job", "CronJob", "Pod":
+			problems = append(problems, fmt.Sprintf("%s: %s %s is not allowed in privileged namespace %s (only DaemonSet %s)", d.File, kind, docName(d.Doc), ns, workload))
+		case "DaemonSet":
+			if docName(d.Doc) != workload {
+				problems = append(problems, fmt.Sprintf("%s: DaemonSet %s is not allowed in privileged namespace %s (only %s)", d.File, docName(d.Doc), ns, workload))
+				continue
+			}
+			found = true
+			problems = append(problems, checkPrivilegedDaemonSet(d)...)
+		}
+	}
+	if !found {
+		problems = append(problems, fmt.Sprintf("%s: privileged exception requires DaemonSet %s (otherwise remove the exception)", ns, workload))
+	}
+	return problems
+}
+
+func checkPrivilegedDaemonSet(d srcDoc) []string {
+	var problems []string
+	pod := asMap(get(d.Doc, "spec", "template", "spec"))
+	bad := func(msg string) {
+		problems = append(problems, fmt.Sprintf("%s: DaemonSet %s %s", d.File, docName(d.Doc), msg))
+	}
+	for _, k := range []string{"hostNetwork", "hostPID", "hostIPC"} {
+		if str(pod[k]) == "true" {
+			bad("must not set " + k)
+		}
+	}
+	podNonRoot := str(get(pod, "securityContext", "runAsNonRoot")) == "true"
+	var containers []any
+	containers = append(containers, asList(pod["containers"])...)
+	containers = append(containers, asList(pod["initContainers"])...)
+	if len(asList(pod["containers"])) == 0 {
+		bad("has no containers")
+	}
+	readOnlyMounts := map[string]bool{} // mount name -> every mount is readOnly
+	for _, raw := range containers {
+		c := asMap(raw)
+		name := str(c["name"])
+		sc := asMap(c["securityContext"])
+		if str(sc["privileged"]) == "true" {
+			bad("container " + name + " must not be privileged")
+		}
+		if str(sc["allowPrivilegeEscalation"]) != "false" {
+			bad("container " + name + " must set allowPrivilegeEscalation=false")
+		}
+		if str(sc["runAsNonRoot"]) != "true" && !podNonRoot {
+			bad("container " + name + " must run as non-root")
+		}
+		if str(sc["runAsUser"]) == "0" {
+			bad("container " + name + " must not run as uid 0")
+		}
+		dropAll := false
+		for _, cp := range asList(get(sc, "capabilities", "drop")) {
+			if str(cp) == "ALL" {
+				dropAll = true
+			}
+		}
+		if !dropAll {
+			bad("container " + name + " must drop ALL capabilities")
+		}
+		if len(asList(get(sc, "capabilities", "add"))) != 0 {
+			bad("container " + name + " must not add capabilities")
+		}
+		for _, vm := range asList(c["volumeMounts"]) {
+			mm := asMap(vm)
+			vn := str(mm["name"])
+			ro := str(mm["readOnly"]) == "true"
+			if prev, seen := readOnlyMounts[vn]; seen {
+				ro = ro && prev
+			}
+			readOnlyMounts[vn] = ro
+		}
+	}
+	for _, raw := range asList(pod["volumes"]) {
+		v := asMap(raw)
+		hp := asMap(v["hostPath"])
+		if hp == nil {
+			continue
+		}
+		name := str(v["name"])
+		path := str(hp["path"])
+		if strings.Contains(path, "docker.sock") || strings.Contains(path, "containerd.sock") || strings.Contains(path, "crio.sock") {
+			bad("volume " + name + " must not expose a container runtime socket")
+		}
+		if ro, mounted := readOnlyMounts[name]; !mounted || !ro {
+			bad("hostPath volume " + name + " must be mounted readOnly")
 		}
 	}
 	return problems
