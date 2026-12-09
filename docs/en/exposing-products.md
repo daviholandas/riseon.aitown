@@ -31,6 +31,7 @@ To enable `cloudflared` in the default `tunnel` mode:
      name: product-myapp
      labels:
        aitown.io/public-ingress: "allowed"
+       aitown.io/image-admission: enforced
        pod-security.kubernetes.io/enforce: restricted
    ```
 3. Attach an `HTTPRoute` to `public-gateway` (`namespace: gateway-system`) for `app-<name>.<domain>`.
@@ -79,4 +80,14 @@ Secret `gitops_bot_token` (Woodpecker secret, events `push` and `tag`, restricte
 
 **GitHub variant** (`templates/pipelines/github/{ci,security,container-delivery}.yml`): actions pinned by commit SHA, workflow `permissions: contents: read`, `persist-credentials: false`, scanners as digest-pinned containers, required check `security`; delivery pushes to GHCR and signs **keylessly** (`cosign sign`, `cosign attest --type cyclonedx`, verified against the workflow identity and `https://token.actions.githubusercontent.com`); promotion uses `GITOPS_BOT_TOKEN` with the same scopes and repository variables `GITOPS_REPO`, `GITOPS_STAGING_PATH`, `GITOPS_PROD_PATH`.
 
-Make the gates mandatory with `aitown repo harden` (defaults to requiring the `security` status context) and see [Security Model §5](security-model.md#5-gitsecops-pipeline--automated-audit-gate-29-static-checks) for why a PR branch cannot simply delete them.
+Make the gates mandatory with `aitown repo harden` (defaults to requiring the `security` status context) and see [Security Model §5](security-model.md#5-gitsecops-pipeline--automated-audit-gate-30-static-checks) for why a PR branch cannot simply delete them.
+
+## Image Admission: What Your Image Must Satisfy
+
+Kyverno rejects Pods (and Deployments, StatefulSets, Jobs, … that create them) in `product-*` and `products` unless every container, init container and ephemeral container image:
+
+1. comes from **`registry.internal.<domain>/`** (the Forgejo OCI registry; images from `docker.io`, `ghcr.io` or any other registry are rejected),
+2. is referenced **by digest** — `registry.internal.<domain>/<org>/<app>@sha256:<64 hex>`; a tag (even of a signed image) is rejected, never silently resolved, and
+3. carries a **cosign signature** (`sha256-<digest>.sig` next to the image) that verifies with the cluster key `kyverno/cosign-public-key`.
+
+The `container-delivery` pipeline signs with the Woodpecker org secrets `cosign_private_key` / `cosign_password` (`cosign sign --tlog-upload=false`, plus a CycloneDX attestation) and prints the digest reference to paste into `workload/`. Third-party base images are therefore never deployed directly: build or mirror them through the pipeline. The webhook is scoped to namespaces labelled `aitown.io/image-admission: enforced`, which the template `onboarding/namespace.yaml` already sets — **keep that label** on every product namespace (the static audit fails otherwise). The policy fails closed: while Kyverno is down, new product Pods are rejected until it returns. Key import, rotation and debugging: [Spoke Cluster](spoke-cluster.md#image-admission-for-product-namespaces-adr-0008); design: [ADR-0008](adr/ADR-0008-gitops-least-privilege-and-image-admission.md).

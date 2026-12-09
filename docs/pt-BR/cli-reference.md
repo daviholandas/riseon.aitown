@@ -26,7 +26,7 @@ A CLI `aitown` (`cmd/aitown/main.go`) substitui scripts dispersos e uma TUI anti
 | `aitown gitops render-headscale` | Gera `hub/headscale/config.yaml` a partir de `config.yaml.tmpl` e `hub/.env` |
 | `aitown secrets import-file <perfil> --source <arquivo>` | Criptografa um segredo externo em `.sops.yaml` usando `$SOPS_AGE_RECIPIENTS` |
 | `aitown secrets apply` | Descriptografa localmente via `age` e aplica segredos via streaming SSH (sem chave privada na VPS) |
-| `aitown security audit --static --repo .` | Executa offline as 29 verificações estáticas GitSecOps, lockfiles, Hub, Spoke, SOPS e vazamentos |
+| `aitown security audit --static --repo .` | Executa offline as 30 verificações estáticas GitSecOps, lockfiles, Hub, Spoke, SOPS e vazamentos |
 | `aitown security lockdown-ssh [--target hub\|spoke\|all] [--dry-run]` | Verifica IP `100.x` ativo em `tailscale0` e fecha a porta pública `22/tcp` via `nftables` |
 | `aitown doctor` | Diagnostica saúde local e conectividade/serviços remotos |
 | `aitown smoke` | Executa provas ponta a ponta de prontidão do Hub, Spoke e malha privada |
@@ -72,7 +72,7 @@ make broker-build       # Compila bin/sandbox-broker
 make egress-proxy-build # Compila bin/sandbox-egress-proxy
 make test               # Executa testes Go (-race) + pytest da factory
 make validate           # Executa bash scripts/validate.sh
-make security-static    # Roda auditoria estática GitSecOps (29 checagens)
+make security-static    # Roda auditoria estática GitSecOps (30 checagens)
 make lockdown-ssh       # Fecha porta 22/tcp pública pós-bootstrap (SSH apenas na Tailnet)
 make preflight          # Roda aitown preflight
 make bootstrap-vps-tools# Instala ferramentas pinadas na VPS alvo
