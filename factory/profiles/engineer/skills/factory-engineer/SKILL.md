@@ -32,7 +32,7 @@ metadata:
 
 ## Boundaries
 - No merge, approval, release, tag, `kubectl` write or `argocd sync`.
-- Memory (`Hindsight`) is read-only (`recall` only); never call retain/write memory operations as a worker.
+- Memory (`Holographic`) is read-only (`search`/`probe`/`reason` only); never call `add`/`change`/`forget`/`feedback` write operations as a worker.
 - In product repositories, you are authorized to update `.github/workflows/**`, `Dockerfile*`, `global.json`, `Directory.Build.props`, `.mise.toml`, `.factory/project.yaml`, and package manifests whenever needed to satisfy the card's goal (such as SDK/package upgrades, build/test fixes, or CI alignment) without blocking for scope permission.
   - When modifying `.github/workflows/**` or `.github/actions/**`: never weaken, remove, or bypass required security scanners (`gitleaks`, `opengrep`, `trivy`) or required CI checks, never introduce `pull_request_target`, never escalate `permissions:` (such as `id-token: write` or extra write scopes) beyond what the spec explicitly requires, and never modify deploy/production workflow jobs without explicit spec or human authorization.
   - Whenever a PR modifies `.github/workflows/**` or `.github/actions/**`, explicitly highlight the workflow diff, rationale, and CI/CD security impact in the PR description (`risk=infra`, human merge only).

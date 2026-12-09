@@ -595,7 +595,7 @@ def handle_factory_slash_command(raw_args: str = "", session_key: str = "", *, h
             "• `/factory gates` / `/factory approve-batch <id1,id2> [nota]` — Lista gates e aprova em lote\n"
             "• `/factory recover [board]` / `/factory capabilities` — Recupera bloqueios e checa capacidades\n"
             "• `/factory_model` (`/factory model`) — Mostra o modelo do Lead e link para edição no Git\n"
-            "• `/factory_probe` (`/factory probe`) — Testa sandbox gVisor, Hindsight, Forge/CI, K3s e VictoriaMetrics\n"
+            "• `/factory_probe` (`/factory probe`) — Testa sandbox gVisor, memória Holographic, Forge/CI, K3s e VictoriaMetrics\n"
             "• `/factory_help` (`/factory help`) — Exibe este guia rápido"
         )
 

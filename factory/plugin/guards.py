@@ -76,8 +76,13 @@ WORKER_PROFILES = frozenset({"engineer", "reviewer"})
 MEMORY_WRITE_TOOLS = frozenset({
     "memory_retain", "hindsight_retain", "memory_store", "memory_save",
     "memory_add", "memory_delete", "memory_forget", "memory_clear",
+    "fact_feedback",
 })
-MEMORY_WRITE_ACTIONS = frozenset({"retain", "add", "store", "save", "write", "delete", "remove", "forget", "clear"})
+MEMORY_WRITE_ACTIONS = frozenset({
+    "retain", "add", "store", "save", "write", "delete", "remove", "forget", "clear",
+    "change", "end", "correct", "revert", "merge", "update", "alias", "rename",
+    "delete_entity", "split", "rebuild_entities", "enrich", "outcome",
+})
 
 
 def _is_worker_context(profile: str | None = None) -> bool:
@@ -138,10 +143,10 @@ def check_tool_call(tool_name: str, args: dict | None, *, profile: str | None = 
     args = args or {}
     if _is_worker_context(profile):
         act = str(args.get("action") or args.get("op") or args.get("mode") or "").strip().lower()
-        if tool_name in MEMORY_WRITE_TOOLS or (tool_name in {"memory", "hindsight"} and act in MEMORY_WRITE_ACTIONS):
+        if tool_name in MEMORY_WRITE_TOOLS or (tool_name in {"memory", "hindsight", "fact_store", "fact_experience"} and act in MEMORY_WRITE_ACTIONS):
             return {
                 "action": "block",
-                "message": "riseon-governance: workers possuem apenas acesso de leitura (recall) à memória Hindsight; retenção (retain) é exclusiva do architect-lead.",
+                "message": "riseon-governance: workers possuem apenas acesso de leitura à memória compartilhada (Holographic/fact_store); retenção e alterações são exclusivas do architect-lead.",
             }
     if tool_name in OUTBOUND_TOOLS:
         found = sorted({s for text in _strings(args) for s in find_secrets(text)})

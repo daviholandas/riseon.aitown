@@ -14,8 +14,8 @@ A arquitetura de segurança do **AI Town** foi desenhada em **cinco anéis GitSe
 ## Anel 2: Isolamento de Containers & Sandbox no Hub
 
 - **Zero `docker.sock` no Hermes**: O container do `hermes` nunca recebe acesso ao socket do Docker.
-- **`sandbox-broker` + gVisor (`runsc`) + `sandbox-egress-proxy`**: 100% da execução dos workers ocorre no Hub passando pelo `sandbox-broker` (`cmd/sandbox-broker`, `internal/sandboxbroker`), que valida imagens contra `security/images.lock.yaml`, força o runtime kernel user-space **`runsc` (gVisor)**, remove capabilities Linux, aplica limites rígidos de CPU/memória/PIDs e injeta `HTTP_PROXY`/`HTTPS_PROXY` para o `sandbox-egress-proxy` em rede Docker `internal: true`, liberando apenas registries/Git de `hub/sandbox/egress-allowlist.yaml` com filtro anti-SSRF/anti-DNS-rebinding.
-- **Hermes Mobile apenas via Tailnet:** O `hermes-mobile-app-connector` fica habilitado apenas no `architect-lead` e na home do dashboard, sendo pareado exclusivamente via HTTPS na Tailnet (`https://hermes.internal.<dominio>`).
+- **`sandbox-broker` + gVisor (`runsc`) + `sandbox-egress-proxy`**: 100% da execução dos workers ocorre no Hub passando pelo `sandbox-broker` (`cmd/sandbox-broker`, `internal/sandboxbroker`), que valida imagens contra `security/images.lock.yaml`, força o runtime kernel user-space **`runsc` (gVisor)**, remove capabilities Linux, aplica limites rígidos (até `3` workers simultâneos, CPU/memória/PIDs) e injeta `HTTP_PROXY`/`HTTPS_PROXY` para o `sandbox-egress-proxy` em rede Docker `internal: true`, liberando apenas registries/Git de `hub/sandbox/egress-allowlist.yaml` com filtro anti-SSRF/anti-DNS-rebinding.
+- **Memória Offline Compartilhada (`holographic`) & Hermes Mobile na Tailnet:** O banco de fatos `holographic` roda 100% offline em SQLite (`embeddings: "off"`, `rerank: "off"`, escrita restrita ao `architect-lead` via `factory/plugin/guards.py`); o `hermes-mobile-app-connector` fica habilitado apenas no `architect-lead` e na home do dashboard, pareado exclusivamente via HTTPS na Tailnet (`https://hermes.internal.<dominio>`).
 
 ## Anel 3: Malha Privada & Isolamento do Cluster Spoke
 
@@ -35,7 +35,7 @@ A arquitetura de segurança do **AI Town** foi desenhada em **cinco anéis GitSe
 - **SOPS + `age` Apenas na Workstation**: A chave privada (`~/.config/sops/age/keys.txt`) nunca entra no Git nem em nenhuma VPS. O comando `aitown secrets apply` descriptografa na estação do operador e injeta segredos via streaming SSH.
 - **Binários e Imagens Pinados por Digest**:
   - `security/artifacts.lock.yaml`: Checksums SHA-256 de binários de host.
-  - `security/images.lock.yaml`: **21 imagens** de container pinadas por digest imutável `sha256:...` (incluindo `cloudflared`).
+  - `security/images.lock.yaml`: **18 imagens** de container pinadas por digest imutável `sha256:...` (incluindo `cloudflared`).
 
 ## Anel 5: Esteira GitSecOps & Auditoria Estática Automatizada (26 Verificações)
 

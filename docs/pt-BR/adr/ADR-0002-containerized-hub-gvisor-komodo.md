@@ -11,7 +11,7 @@ Historicamente, sandboxes baseadas em `bubblewrap` no host compartilhavam estado
 
 ## Decisão
 
-1. **Pilha do Hub 100% Containerizada:** Toda aplicação do Hub (`headscale`, `caddy`, `komodo-core`, `komodo-periphery`, `sandbox-broker`, `hermes`, `hindsight`, `pgvector`) executa como container pinado por digest (`security/images.lock.yaml`), gerenciado declarativamente via Docker Compose e monitorado/operado via **Komodo**.
+1. **Pilha do Hub 100% Containerizada:** Toda aplicação do Hub (`headscale`, `caddy`, `komodo-core`, `komodo-periphery`, `sandbox-broker`, `sandbox-egress-proxy`, `hermes`) executa como container pinado por digest (`security/images.lock.yaml`), gerenciado declarativamente via Docker Compose e monitorado/operado via **Komodo**, com memória compartilhada offline da factory via plugin `holographic` (SQLite+FTS5+HRR) dentro de `hermes-home`.
 2. **Sandboxes Intermediadas por Broker com gVisor (`runsc`):** Containers de execução dos agentes rodam sob o runtime kernel em user-space **`runsc` (gVisor)**, e NÃO sob o `runc` padrão.
 3. **Zero `docker.sock` no Hermes:** O container `hermes` nunca monta `/var/run/docker.sock`. Em vez disso, todas as chamadas de ciclo de vida de sandbox passam por um socket/API interno autenticado para o **`sandbox-broker`** (`cmd/sandbox-broker` + `internal/sandboxbroker`), que valida imagens permitidas (de `images.lock.yaml`), impõe `Runtime: runsc`, remove capabilities, limita CPU/memória/PIDs, aplica políticas de bind de workspace e impõe TTLs aos containers.
 

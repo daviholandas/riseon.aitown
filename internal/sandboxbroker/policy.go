@@ -42,7 +42,7 @@ func DefaultPolicy() Policy {
 		ToolchainsVolume: "aitown-hub_sandbox-toolchains",
 		EgressProxyURL:   "http://aitown-sandbox-egress-proxy:3128",
 		NoProxy:          "localhost,127.0.0.1",
-		MaxConcurrent:    2,
+		MaxConcurrent:    3,
 		MaxMemoryBytes:   2048 * 1024 * 1024, // 2 GiB
 		MaxNanoCPUs:      1_500_000_000,      // 1.5 vCPU
 		MaxPids:          512,

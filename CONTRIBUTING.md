@@ -20,7 +20,7 @@ Core development checks:
 - `cmd/aitown/` and `internal/`: Go CLI (`aitown`) and `sandbox-broker`
 - `terraform/`: VPS-agnostic IaC root + optional Hostinger and Cloudflare modules
 - `ansible/`: Minimal Hub (`hub.yml`) and Spoke (`spoke.yml`) host playbooks
-- `hub/`: Containerized Hub stack (Headscale, Caddy, Komodo, Hermes, Sandbox Broker, Hindsight)
+- `hub/`: Containerized Hub stack (Headscale, Caddy, Komodo, Hermes, Sandbox Broker, Egress Proxy)
 - `spoke/`: K3s cluster policies and Argo CD GitOps manifests (Envoy Gateway, cert-manager, Forgejo, Woodpecker CI, Observability)
 - `factory/`: Agent profiles, governance plugin, Forge adapters, sandbox backends, and test suite
 - `docs/en/` and `docs/pt-BR/`: Bilingual documentation (1:1 parity required for documentation changes)

@@ -16,8 +16,6 @@ volumes:
   caddy-data:
   caddy-config:
   komodo-db:
-  hindsight-pgdata:
-  hindsight-model-cache:
   hermes-home:
   hermes-workspaces:
   sandbox-toolchains:
@@ -160,7 +158,7 @@ services:
       BROKER_TOOLCHAINS_VOLUME: aitown-hub_sandbox-toolchains
       BROKER_EGRESS_PROXY_URL: "http://aitown-sandbox-egress-proxy:3128"
       BROKER_NO_PROXY: "localhost,127.0.0.1"
-      BROKER_MAX_CONCURRENT: "2"
+      BROKER_MAX_CONCURRENT: "3"
       BROKER_MAX_MEMORY_MB: "2048"
       BROKER_MAX_CPUS: "1.5"
       BROKER_MAX_PIDS: "512"
@@ -208,13 +206,11 @@ services:
     restart: unless-stopped
     depends_on:
       - sandbox-broker
-      - hindsight-api
     environment:
       HERMES_HOME: /var/lib/aitown/hermes-home
       HERMES_DISABLE_LAZY_INSTALLS: "1"
       AITOWN_FACTORY_DIR: /opt/aitown/factory
       AITOWN_SANDBOX_BROKER_SOCKET: /run/sandbox-broker/broker.sock
-      AITOWN_HINDSIGHT_URL: http://hindsight-api:8888
       AITOWN_FORGE_PROVIDER: ${AITOWN_FORGE_PROVIDER:-forgejo}
       AITOWN_FORGEJO_URL: ${AITOWN_FORGEJO_URL:-https://forge.internal.example.com}
       AITOWN_WOODPECKER_URL: ${AITOWN_WOODPECKER_URL:-https://ci.internal.example.com}
@@ -240,79 +236,3 @@ services:
       - internal-net
     mem_limit: 768m
     cpus: 1.00
-
-  hindsight-postgres:
-    image: docker.io/ankane/pgvector:latest@sha256:956744bd14e9cbdf639c61c2a2a7c7c2c48a9c8cdd42f7de4ac034f4e96b90f8
-    container_name: aitown-hindsight-postgres
-    restart: unless-stopped
-    command:
-      - postgres
-      - -c
-      - shared_buffers=256MB
-      - -c
-      - max_connections=50
-      - -c
-      - work_mem=8MB
-    environment:
-      POSTGRES_USER: hindsight
-      POSTGRES_DB: hindsight
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
-    volumes:
-      - hindsight-pgdata:/var/lib/postgresql/data
-    cap_drop:
-      - ALL
-    cap_add:
-      - CHOWN
-      - DAC_OVERRIDE
-      - FOWNER
-      - SETGID
-      - SETUID
-    security_opt:
-      - no-new-privileges:true
-    networks:
-      - internal-net
-    mem_limit: 512m
-    cpus: 0.50
-
-  hindsight-api:
-    image: ghcr.io/vectorize-io/hindsight-api:0.10.2@sha256:1ba631f950a04460feff6b1e212bad3cdf127b0cfb3d765bdcba12f512481d7b
-    container_name: aitown-hindsight-api
-    restart: unless-stopped
-    depends_on:
-      - hindsight-postgres
-    environment:
-      HINDSIGHT_API_DATABASE_URL: postgresql://hindsight:${POSTGRES_PASSWORD:-}@hindsight-postgres:5432/hindsight
-      HINDSIGHT_API_LLM_PROVIDER: openai
-      HINDSIGHT_API_LLM_API_KEY: ${HINDSIGHT_API_LLM_API_KEY:-}
-    volumes:
-      - hindsight-model-cache:/home/hindsight/.cache
-    cap_drop:
-      - ALL
-    security_opt:
-      - no-new-privileges:true
-    networks:
-      - edge-net
-      - internal-net
-    mem_limit: 1200m
-    cpus: 1.00
-
-  hindsight-control-plane:
-    image: ghcr.io/vectorize-io/hindsight-control-plane:0.10.2@sha256:f6e3802e558a0c57feff6b1e212bad3cdf127b0cfb3d765bdcba12f512481d7b
-    container_name: aitown-hindsight-cp
-    restart: unless-stopped
-    depends_on:
-      - hindsight-api
-    environment:
-      NODE_ENV: production
-      HINDSIGHT_CP_HOSTNAME: 0.0.0.0
-      HINDSIGHT_CP_PORT: "3000"
-      HINDSIGHT_CP_API_URL: http://hindsight-api:8888
-      HINDSIGHT_CP_ACCESS_KEY: ${HINDSIGHT_CP_ACCESS_KEY:-}
-    cap_drop:
-      - ALL
-    security_opt:
-      - no-new-privileges:true
-    networks:
-      - internal-net
-    mem_limit: 256m
-    cpus: 0.25

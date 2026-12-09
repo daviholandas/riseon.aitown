@@ -53,7 +53,7 @@ except ImportError:  # loaded outside package context (control_panel.py imported
     )
 
 __all__ = [
-    "_hindsight_info", "get_agents", "run_probes", "_compute_drift", "get_governance", "simulate_classify",
+    "_holographic_info", "get_agents", "run_probes", "_compute_drift", "get_governance", "simulate_classify",
     "get_delivery", "get_ci_status", "_dir_size_kb", "_disk_usage_info", "get_workspaces", "_resolve_vm_url",
     "_vm_instant_query", "_vm_scalar", "_collect_victoriametrics", "_collect_host_metrics",
     "_build_metrics_history", "_read_tokeneconomizer_status", "get_metrics", "get_overview",
@@ -67,20 +67,21 @@ except ImportError:
     from monitor_loop import collect_monitor_signals as get_monitor_signals, run_monitor_cycle as run_monitor_triage
 
 
-def _hindsight_info(ctx: FactoryContext, profile_dir: Path) -> dict[str, Any] | None:
-    cfg_path = profile_dir / "hindsight" / "config.json"
-    if not cfg_path.is_file():
+def _holographic_info(ctx: FactoryContext, cfg: dict[str, Any]) -> dict[str, Any] | None:
+    plugins_cfg = cfg.get("plugins") if isinstance(cfg.get("plugins"), dict) else {}
+    store_cfg = plugins_cfg.get("hermes-memory-store") if isinstance(plugins_cfg.get("hermes-memory-store"), dict) else {}
+    raw_path = str(store_cfg.get("db_path") or "").strip()
+    if not raw_path:
         return None
-    try:
-        data = json.loads(cfg_path.read_text(encoding="utf-8"))
-        return {
-            "api_url": data.get("api_url"),
-            "bank_id": data.get("bank_id"),
-            "auto_recall": data.get("auto_recall"),
-            "auto_retain": data.get("auto_retain"),
-        }
-    except Exception:
-        return {"error": "falha ao ler hindsight/config.json"}
+    expanded = os.path.expandvars(raw_path.replace("$HERMES_HOME", str(ctx.hermes_root)))
+    db_path = Path(expanded)
+    return {
+        "db_path": str(db_path),
+        "scope": store_cfg.get("scope") or "profile",
+        "embeddings": store_cfg.get("embeddings") or "off",
+        "rerank": store_cfg.get("rerank") or "off",
+        "exists": db_path.is_file(),
+    }
 
 
 
@@ -142,7 +143,7 @@ def get_agents(ctx: FactoryContext) -> dict[str, Any]:
                 "degraded_mode": term_cfg.get("degraded_mode"),
             },
             "memory_provider": mem_cfg.get("provider") or "builtin",
-            "hindsight": _hindsight_info(ctx, pdir),
+            "memory_store": _holographic_info(ctx, cfg),
             "plugins": {
                 "enabled": list(plugins_cfg.get("enabled") or []),
                 "disabled": list(plugins_cfg.get("disabled") or []),
@@ -176,19 +177,24 @@ def run_probes(ctx: FactoryContext) -> dict[str, Any]:
     else:
         probes["docker_gvisor"] = {"ok": False, "socket": broker_sock, "detail": "sandbox-broker socket unavailable"}
 
-    # 2. Hindsight health
-    hs = _hindsight_info(ctx, ctx.profile_dir("architect-lead"))
-    api_url = (hs or {}).get("api_url") or os.environ.get("AITOWN_HINDSIGHT_URL", os.environ.get("RISEON_HINDSIGHT_URL", "")).strip()
-    if api_url:
-        try:
-            url = api_url.rstrip("/") + "/health"
-            req = urllib.request.Request(url, method="GET")
-            with urllib.request.urlopen(req, timeout=3) as resp:
-                probes["hindsight"] = {"ok": resp.status == 200, "url": api_url, "status_code": resp.status}
-        except Exception as exc:
-            probes["hindsight"] = {"ok": False, "url": api_url, "detail": redact(str(exc))}
+    # 2. Holographic local SQLite memory store health
+    _, lead_cfg = _read_yaml_rt(ctx.profile_dir("architect-lead") / "config.yaml")
+    ms = _holographic_info(ctx, lead_cfg)
+    if ms and ms.get("db_path"):
+        db_p = Path(ms["db_path"])
+        exists = db_p.is_file()
+        parent_writable = db_p.parent.is_dir() and os.access(db_p.parent, os.W_OK)
+        readable = exists and os.access(db_p, os.R_OK)
+        ok = readable or parent_writable
+        detail = "sqlite ready" if readable else ("memory directory writable (db not yet initialized)" if parent_writable else "db_path parent missing or unwritable")
+        probes["holographic"] = {
+            "ok": ok,
+            "db_path": ms["db_path"],
+            "exists": exists,
+            "detail": detail,
+        }
     else:
-        probes["hindsight"] = {"ok": False, "detail": "Hindsight api_url not configured"}
+        probes["holographic"] = {"ok": False, "detail": "Holographic hermes-memory-store db_path not configured"}
 
     # 3. Forge read probe (Forgejo or GitHub)
     forge_url = os.environ.get("AITOWN_FORGEJO_URL", "").strip()

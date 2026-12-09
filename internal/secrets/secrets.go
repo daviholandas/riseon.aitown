@@ -50,7 +50,7 @@ func Catalog(repoDir string) []Profile {
 			FilePath:    filepath.Join(secDir, "hub-core.sops.yaml"),
 			RemoteDest:  "/opt/aitown/hub/.env",
 			Kind:        "hub-env",
-			Description: "Headscale, Cloudflare DNS-01, Komodo, Hindsight DB, and Hermes core environment",
+			Description: "Headscale, Cloudflare DNS-01, Komodo, and Hermes core environment",
 		},
 		{
 			Name:        "hub-hermes-env",

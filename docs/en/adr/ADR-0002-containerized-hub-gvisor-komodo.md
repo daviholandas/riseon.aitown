@@ -11,7 +11,7 @@ Historically, host-level `bubblewrap` sandboxes shared host toolchain state and 
 
 ## Decision
 
-1. **100% Containerized Hub Stack:** Every Hub application (`headscale`, `caddy`, `komodo-core`, `komodo-periphery`, `sandbox-broker`, `hermes`, `hindsight`, `pgvector`) runs as a digest-pinned container (`security/images.lock.yaml`) managed declaratively via Docker Compose and monitored/operated via **Komodo**.
+1. **100% Containerized Hub Stack:** Every Hub application (`headscale`, `caddy`, `komodo-core`, `komodo-periphery`, `sandbox-broker`, `sandbox-egress-proxy`, `hermes`) runs as a digest-pinned container (`security/images.lock.yaml`) managed declaratively via Docker Compose and monitored/operated via **Komodo**, with shared offline factory memory via the `holographic` SQLite+FTS5+HRR plugin inside `hermes-home`.
 2. **Brokered gVisor (`runsc`) Sandboxes:** Agent execution containers run under the **`runsc` (gVisor)** OCI user-space kernel runtime, NOT standard `runc`.
 3. **Zero `docker.sock` in Hermes:** The `hermes` container never mounts `/var/run/docker.sock`. Instead, all sandbox lifecycle calls go over an internal authenticated socket/API to **`sandbox-broker`** (`cmd/sandbox-broker` + `internal/sandboxbroker`), which validates allowed images (from `images.lock.yaml`), enforces `Runtime: runsc`, drops capabilities, caps CPU/memory/PIDs, enforces workspace bind policies, and enforces container TTLs.
 

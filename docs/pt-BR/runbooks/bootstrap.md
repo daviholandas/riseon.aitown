@@ -2,7 +2,7 @@
 
 # Runbook: Bootstrap Dual-VPS (Hub & Spoke)
 
-Este runbook descreve a implantação completa ponta a ponta da topologia de dois nós do **AI Town** — um nó **Hub** (Docker Engine + gVisor + Headscale + Caddy + Komodo + Hermes + Hindsight) e um nó **Spoke** (K3s + Argo CD + Forgejo + Woodpecker CI + Envoy Gateway + cert-manager + VictoriaMetrics/Grafana) — sem armazenar credenciais em texto plano no Git nem expor painéis administrativos na internet pública.
+Este runbook descreve a implantação completa ponta a ponta da topologia de dois nós do **AI Town** — um nó **Hub** (Docker Engine + gVisor + Headscale + Caddy + Komodo + Hermes com memória local Holographic SQLite) e um nó **Spoke** (K3s + Argo CD + Forgejo + Woodpecker CI + Envoy Gateway + cert-manager + VictoriaMetrics/Grafana) — sem armazenar credenciais em texto plano no Git nem expor painéis administrativos na internet pública.
 
 ## 1. Pré-requisitos na Workstation
 
@@ -74,7 +74,7 @@ make provision
 
 Durante a convergência:
 - Ambos os hosts aplicam `nftables` fail-closed (política padrão `drop`; Hub expõe `22/tcp` inicial, `443/tcp`, `3478/udp`; Spoke mantém zero portas HTTP/HTTPS públicas no modo padrão `tunnel`, expondo apenas `22/tcp` durante o bootstrap).
-- O Hub inicia o Docker Engine com `runsc` (gVisor) configurado para sandboxes de agentes, `sandbox-broker` impondo políticas de container sem expor `docker.sock` ao Hermes, coordenação Headscale, Caddy para TLS interno na Tailnet, Komodo Core/Periphery, Hindsight + `pgvector` e Hermes + o motor absorvido `factory/`.
+- O Hub inicia o Docker Engine com `runsc` (gVisor) configurado para até 3 sandboxes paralelos de agentes, `sandbox-broker` + `sandbox-egress-proxy` sem expor `docker.sock` ao Hermes, coordenação Headscale, Caddy para TLS interno na Tailnet, Komodo Core/Periphery e Hermes + o motor absorvido `factory/` usando memória offline Holographic SQLite.
 - O Spoke sobe o cluster K3s single-node com Pod Security Admission por namespace (`restricted` para `ci`, `renovate`, `products`; `baseline` para `argocd`, `forge`, `monitoring`), NetworkPolicies `default-deny` e Argo CD App-of-Apps sincronizando Forgejo, Woodpecker CI (GitSecOps Buildah rootless + `gitleaks`/`trivy`), Envoy Gateway, `cloudflared`, cert-manager, VictoriaMetrics e Grafana.
 
 ## 5. Streaming de Segredos (SOPS Somente na Workstation)
@@ -97,7 +97,7 @@ make smoke
 ./bin/aitown status
 ```
 
-Para inspecionar painéis privados (`9119`, `9120`, `8888`, `8080`, `3000`, `8000`, `3001`) sem abrir portas públicas de firewall, utilize DNS da Tailnet ou túneis SSH via `aitown tunnel`.
+Para inspecionar painéis privados (`9119`, `9120`, `8080`, `3000`, `8000`, `3001`) sem abrir portas públicas de firewall, utilize DNS da Tailnet ou túneis SSH via `aitown tunnel`.
 
 Opcionalmente pareie o aplicativo mobile Hermes (`hermes-mobile-app-connector` no `architect-lead`) exclusivamente pela URL privada na Tailscale `https://hermes.internal.<dominio>`.
 

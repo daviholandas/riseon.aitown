@@ -2,7 +2,7 @@
 
 # Runbook: Backup, Incident Response, and Node Recovery
 
-Because the Hub stores stateful runtime data (Headscale database, `pgvector`/Hindsight memory, Komodo state, and Factory boards) while the Spoke holds Forgejo Git repositories, packages, Woodpecker CI state, and K3s state, recovery follows a clean separation between **declarative rebuild** and **state restoration**.
+Because the Hub stores stateful runtime data (Headscale database, shared Holographic SQLite memory in `hermes-home`, Komodo state, and Factory boards) while the Spoke holds Forgejo Git repositories, packages, Woodpecker CI state, and K3s state, recovery follows a clean separation between **declarative rebuild** and **state restoration**.
 
 ## 1. Declarative Rebuild Principle
 
@@ -25,7 +25,7 @@ make setup-hub
 ```
 
 4. Re-stream secrets from the workstation (`make secrets-apply`).
-5. Restore persistent Docker volumes (Headscale SQLite/state, `pgvector` database dump, Hermes/factory runtime board state) into the respective volume mountpoints, then restart the Hub Compose stack cleanly (`docker compose up -d`).
+5. Restore persistent Docker volumes (Headscale SQLite/state, shared `hermes-home` volume including `memory/factory_memory.db` and factory runtime board state, Komodo state) into the respective volume mountpoints, then restart the Hub Compose stack cleanly (`docker compose up -d`).
 6. Confirm Tailnet re-enrollment of the Spoke node (`aitown smoke`).
 
 ## 3. Rebuilding the Spoke Node (4 vCPU / 16 GB)

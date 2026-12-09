@@ -134,7 +134,7 @@ def test_apply_without_pending_publication_proceeds(tmp_path, monkeypatch):
     monkeypatch.setattr(installer.Hermes, "run", lambda self, *args, **kwargs: calls.append(args))
     monkeypatch.setattr(installer, "apply_home", lambda h: [])
     monkeypatch.setattr(installer, "remove_retired_profiles", lambda h: [])
-    monkeypatch.setattr(installer, "apply_profile", lambda h, name, adopt, url: calls.append(name) or [])
+    monkeypatch.setattr(installer, "apply_profile", lambda h, name, adopt: calls.append(name) or [])
     monkeypatch.setattr(installer, "sync_profile_credentials", lambda home: [])
     monkeypatch.setattr(installer, "tighten_profile_home_mode", lambda *args: [])
     monkeypatch.setattr(installer, "drift_report", lambda *args: [])
@@ -223,8 +223,6 @@ def test_registry_matches_distributions():
         assert s["config"] in {"replace", "merge"}, name
         if s["config"] == "merge":
             assert (REPO / s["policy"]).is_file(), name
-        if s.get("hindsight"):
-            json.loads((REPO / s["hindsight"]).read_text(encoding="utf-8"))
 
 
 def test_lead_shipped_config_already_satisfies_policy():
@@ -344,19 +342,32 @@ def test_policy_preserves_runtime_keys_and_operator_defaults():
     assert installer.apply_policy(out, LEAD_POLICY) == out
 
 
-def test_hindsight_url_only_replaces_missing_or_managed_endpoint(tmp_path):
-    h = installer.Hermes("hermes", tmp_path)
-    d = tmp_path / "profiles" / "architect-lead" / "hindsight"
-    d.mkdir(parents=True)
-    current, want, set_url = installer.hindsight_target(h, "architect-lead", "http://10.0.0.1:8888")
-    assert current is None and set_url and want["api_url"] == "http://10.0.0.1:8888"
-    assert want["bank_id"] == "aitown_factory" and want["recall_types"] == ["observation", "world", "experience"]
-    (d / "config.json").write_text(json.dumps({"api_url": "http://custom", "bank_id": "Custom", "recall_budget": "mid"}))
-    _, want, set_url = installer.hindsight_target(h, "architect-lead", "http://10.0.0.1:8888")
-    assert not set_url and want["api_url"] == "http://custom" and want["bank_id"] == "Custom" and want["recall_budget"] == "mid"
-    (d / ".aitown-managed-url").write_text("http://custom\n")
-    _, want, set_url = installer.hindsight_target(h, "architect-lead", "http://10.0.0.2:8888")
-    assert set_url and want["api_url"] == "http://10.0.0.2:8888"
+def test_apply_home_creates_shared_memory_dir_and_cleans_retired_hindsight(tmp_path):
+    class FakeHermes(installer.Hermes):
+        def __init__(self, home):
+            super().__init__("hermes", home)
+            self.calls = []
+
+        def run(self, *args, **kwargs):
+            self.calls.append(args)
+            return ""
+
+    h = FakeHermes(tmp_path)
+    (tmp_path / "config.yaml").write_text(
+        yaml.safe_dump({"plugins": {"enabled": ["aitown-governance", "hindsight"]}}),
+        encoding="utf-8",
+    )
+    (tmp_path / "plugins" / "hindsight").mkdir(parents=True)
+
+    home_changes = installer.apply_home(h)
+    assert "default: created shared memory directory" in home_changes
+    assert (tmp_path / "memory").is_dir()
+
+    retired_changes = installer.remove_retired_plugins(h, ["architect-lead"])
+    assert any("default: retired plugin hindsight removed" in c for c in retired_changes)
+    assert not (tmp_path / "plugins" / "hindsight").exists()
+    cfg_after = yaml.safe_load((tmp_path / "config.yaml").read_text(encoding="utf-8"))
+    assert "hindsight" not in cfg_after["plugins"]["enabled"]
 
 
 def test_governed_paths_cover_every_profile_and_never_secrets(tmp_path):
@@ -536,7 +547,7 @@ def test_dashboard_home_local_plugin_applied_and_drift_checked(tmp_path):
 
     h = FakeHermes(tmp_path)
     (tmp_path / "config.yaml").write_text(yaml.safe_dump({"plugins": {"enabled": []}}), encoding="utf-8")
-    before = [d for d in installer.drift_report(h, [], False, None) if "aitown-governance" in d]
+    before = [d for d in installer.drift_report(h, [], False) if "aitown-governance" in d]
     assert any("default: plugin aitown-governance at none" in d for d in before)
     assert any("default: plugin aitown-governance not enabled" in d for d in before)
 
@@ -545,7 +556,7 @@ def test_dashboard_home_local_plugin_applied_and_drift_checked(tmp_path):
     assert "default: plugin aitown-governance enabled" in changes
     assert (tmp_path / "plugins" / "aitown-governance" / "dashboard" / "plugin_api.py").is_file()
 
-    after = [d for d in installer.drift_report(h, [], False, None) if "aitown-governance" in d]
+    after = [d for d in installer.drift_report(h, [], False) if "aitown-governance" in d]
     assert after == []
 
 
@@ -719,7 +730,7 @@ def test_tokeneconomizer_runtime_checkout_convergence_and_drift(tmp_path, monkey
         assert "tokeneconomizer" in prof_cfg["plugins"]["enabled"]
         assert real_installed_ref(h, prof, "tokeneconomizer") == sha
 
-    te_drift = [d for d in installer.drift_report(h, ["architect-lead", "engineer", "reviewer"], False, None) if "tokeneconomizer" in d]
+    te_drift = [d for d in installer.drift_report(h, ["architect-lead", "engineer", "reviewer"], False) if "tokeneconomizer" in d]
     assert te_drift == []
 
     # Reproduz Run 8 de twomoney:#t_83900ee1: nenhuma variável HERMES_KANBAN_* ou marcador de worker pode vazar.
@@ -802,7 +813,7 @@ def test_tokeneconomizer_runtime_checkout_convergence_and_drift(tmp_path, monkey
     assert any("patched desktop+kanban" in c for c in upgrade_changes)
     ok_after, status_after = installer._tokeneconomizer_state_ok(h, specs["tokeneconomizer"])
     assert (ok_after, status_after) == (True, sha)
-    assert [d for d in installer.drift_report(h, ["architect-lead", "engineer", "reviewer"], False, None) if "tokeneconomizer" in d] == []
+    assert [d for d in installer.drift_report(h, ["architect-lead", "engineer", "reviewer"], False) if "tokeneconomizer" in d] == []
 
 
 def test_apply_profile_tightens_group_writable_profile_dir(tmp_path, monkeypatch):
@@ -818,7 +829,7 @@ def test_apply_profile_tightens_group_writable_profile_dir(tmp_path, monkeypatch
     monkeypatch.setattr(installer, "files_drift", lambda *_: [])
     monkeypatch.setattr(installer, "converge_profile_config", lambda *_: [])
 
-    changes = installer.apply_profile(h, "engineer", set(), None)
+    changes = installer.apply_profile(h, "engineer", set())
     mode = stat.S_IMODE(pdir.stat().st_mode)
     assert mode == 0o0750
     assert (mode & 0o022) == 0
@@ -1138,9 +1149,10 @@ def test_apply_policy_removes_from_list_preserving_other_plugins():
                 "antigravity-subscription-directsdk",
                 "antigravity-oauth",
                 "snyk",
+                "hindsight",
                 "aitown-governance",
             ],
-            "disabled": ["antigravity-oauth", "snyk", "some-disabled-plugin"],
+            "disabled": ["antigravity-oauth", "snyk", "hindsight", "some-disabled-plugin"],
         },
     }
     out = installer.apply_policy(live, LEAD_POLICY)
@@ -1153,6 +1165,7 @@ def test_apply_policy_removes_from_list_preserving_other_plugins():
         "tokeneconomizer",
         "google",
         "hermes-mobile-app-connector",
+        "holographic",
     ]
     assert out["plugins"]["disabled"] == ["some-disabled-plugin"]
     assert out["plugins"]["entries"]["hermes-security"]["allow_gateway_injection"] is False
@@ -1196,7 +1209,7 @@ def test_remove_retired_plugins_and_drift_report(tmp_path):
         encoding="utf-8",
     )
 
-    before = [d for d in installer.drift_report(h, ["reviewer"], False, None) if "retired plugin" in d]
+    before = [d for d in installer.drift_report(h, ["reviewer"], False) if "retired plugin" in d]
     assert "default: retired plugin antigravity-oauth present" in before
     assert "default: retired plugin snyk present" in before
     assert "reviewer: retired plugin antigravity-oauth present" in before
@@ -1223,7 +1236,7 @@ def test_remove_retired_plugins_and_drift_report(tmp_path):
     assert rev_cfg["plugins"]["enabled"] == ["aitown-governance"]
     assert rev_cfg["plugins"]["disabled"] == []
 
-    after = [d for d in installer.drift_report(h, ["reviewer"], False, None) if "retired plugin" in d]
+    after = [d for d in installer.drift_report(h, ["reviewer"], False) if "retired plugin" in d]
     assert after == []
 
 
@@ -1254,7 +1267,7 @@ def test_hermes_wrapper_disables_lazy_installs_and_cleans_retired_plugin_markers
         encoding="utf-8",
     )
 
-    before = [d for d in installer.drift_report(h, ["engineer"], False, None) if "snyk" in d]
+    before = [d for d in installer.drift_report(h, ["engineer"], False) if "snyk" in d]
     assert sorted(before) == [
         "default: retired plugin snyk present",
         "engineer: retired plugin snyk present",
@@ -1277,7 +1290,7 @@ def test_hermes_wrapper_disables_lazy_installs_and_cleans_retired_plugin_markers
     eng_cfg = yaml.safe_load((eng_dir / "config.yaml").read_text(encoding="utf-8"))
     assert eng_cfg["_default_plugins_installed"] == []
 
-    after = [d for d in installer.drift_report(h, ["engineer"], False, None) if "retired plugin" in d]
+    after = [d for d in installer.drift_report(h, ["engineer"], False) if "retired plugin" in d]
     assert after == []
 
 
@@ -1333,7 +1346,7 @@ def test_dashboard_home_catalog_plugin_applied_and_drift_checked(tmp_path, monke
     specs.pop("tokeneconomizer", None)
     monkeypatch.setattr(installer, "plugin_specs", lambda: specs)
 
-    before = [d for d in installer.drift_report(h, ["architect-lead", "engineer", "reviewer"], False, None)
+    before = [d for d in installer.drift_report(h, ["architect-lead", "engineer", "reviewer"], False)
               if "hermes-mobile-app-connector" in d]
     assert f"default: plugin hermes-mobile-app-connector at none (want {mobile_sha[:12]})" in before
     assert "default: plugin hermes-mobile-app-connector not enabled in config.yaml" in before
@@ -1343,7 +1356,7 @@ def test_dashboard_home_catalog_plugin_applied_and_drift_checked(tmp_path, monke
     assert f"default: plugin hermes-mobile-app-connector @ {mobile_sha[:12]}" in changes
     assert f"architect-lead: plugin hermes-mobile-app-connector @ {mobile_sha[:12]}" in changes
 
-    after = [d for d in installer.drift_report(h, ["architect-lead", "engineer", "reviewer"], False, None)
+    after = [d for d in installer.drift_report(h, ["architect-lead", "engineer", "reviewer"], False)
              if "hermes-mobile-app-connector" in d]
     assert after == []
     # Never installed on engineer or reviewer workers

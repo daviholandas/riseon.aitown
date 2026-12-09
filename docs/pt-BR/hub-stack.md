@@ -12,9 +12,8 @@ O nó **Hub** (`2 vCPU / 8 GB RAM / 100 GB`) hospeda o plano de controle privado
 | `caddy` | Proxy reverso privado Tailnet com TLS wildcard (Cloudflare DNS-01) | Somente Tailnet / Loopback (`*.internal.example.com`) |
 | `komodo-core` & `komodo-periphery` | Gerenciamento declarativo e monitoramento das stacks Docker do Hub | Privado (Tailnet / Tunnel `:9120`) |
 | `sandbox-egress-proxy` | Proxy L7 (`cmd/sandbox-egress-proxy`) com allowlist de registries e filtro anti-SSRF (`64m`) | `sandbox-net` + `edge-net` (`:3128`) |
-| `sandbox-broker` | Daemon Go privilegiado na medida mínima que orquestra containers gVisor e injeta `HTTP_PROXY` | Socket interno autenticado (nunca público) |
-| `hermes` | Agente autônomo + fábrica absorvida (`factory/`) com `cryptography` pré-instalado para o `hermes-mobile-app-connector` via Tailnet | Privado (`:9119` via Caddy `https://hermes.internal.<dominio>`) |
-| `hindsight` (`hindsight-api` / `hindsight-ui`) + `pgvector` | Memória semântica e banco vetorial PostgreSQL | Rede interna Docker / Privado (`:8888` / `:3001`) |
+| `sandbox-broker` | Daemon Go privilegiado na medida mínima que orquestra até 3 containers gVisor simultâneos e injeta `HTTP_PROXY` | Socket interno autenticado (nunca público) |
+| `hermes` | Agente autônomo + fábrica absorvida (`factory/`) com `cryptography` (Hermes Mobile) e memória local **Holographic** SQLite+FTS5+HRR (~20 MB, 0 containers extras) | Privado (`:9119` via Caddy `https://hermes.internal.<dominio>`) |
 
 Todas as imagens do Hub possuem digest imutável verificado em `security/images.lock.yaml` (`sec-hub-compose-digests`).
 
@@ -26,7 +25,7 @@ Para impedir que código gerado por IA ou ferramentas comprometidas dentro do `h
 2. **Mediação pelo `sandbox-broker`**: Solicitações de execução do perfil `DockerGVisorEnvironment` são enviadas ao `sandbox-broker`, que valida:
    - Imagem pertencente à allowlist pinada (`aitown/sandbox-base:1.0.0`);
    - Runtime OCI obrigatório **`runsc` (gVisor)** (`sec-hub-broker-runsc`) com `--systemd-cgroup`;
-   - Remoção de capabilities, quotas rígidas (`1.5` vCPU, teto de `2048 MiB` RAM, limite de `512` PIDs) e políticas estritas de bind mount (`sec-broker-policy`);
+   - Remoção de capabilities, quotas rígidas (até `3` workers simultâneos, `1.5` vCPU, teto de `2048 MiB` RAM, limite de `512` PIDs) e políticas estritas de bind mount (`sec-broker-policy`);
    - Limpeza automática por TTL ao fim da tarefa ou falha.
 3. **Internet Limitada nas Sandboxes (`sandbox-net` `internal: true` + `sandbox-egress-proxy`)**: A rede Docker `aitown-sandbox-net` opera sem rota direta de saída (`internal: true`). O `sandbox-broker` injeta obrigatoriamente `HTTP_PROXY`/`HTTPS_PROXY` apontando para `aitown-sandbox-egress-proxy:3128` e bloqueia overrides; o proxy permite apenas domínios de registries/Git declarados em `hub/sandbox/egress-allowlist.yaml` com bloqueio anti-DNS-rebinding contra loopback, RFC1918, metadados cloud e Tailnet (salvo hosts explícitos em `allowed_tailnet_hosts`).
 4. **Toolchains Multi-Stack (`hub/sandbox/mise.toml`)**: Executando `make hub-toolchains-sync`, o serviço one-shot `sandbox-toolchains-init` popula o volume `/toolchains` com **Go, Node.js/pnpm/Bun, Python/uv, Rust, .NET SDK e Java (Temurin JDK)** junto a ajustes compatíveis com gVisor (`DOTNET_EnableWriteXorExecute=0`, `JAVA_TOOL_OPTIONS=-XX:MaxRAMPercentage=65.0`, `CARGO_BUILD_JOBS=2`, `GOTMPDIR=/home/agent` e caches em `/toolchains/cache/*`). Nenhum CLI externo de coding agent é instalado inicialmente no Hub.
@@ -36,7 +35,7 @@ Para impedir que código gerado por IA ou ferramentas comprometidas dentro do `h
 Nenhum painel administrativo do Hub escuta em interfaces públicas:
 
 - Via **Headscale MagicDNS**: acesse diretamente os domínios internos (`*.internal.example.com`) roteados pelo Caddy com TLS válido.
-- Via **`aitown tunnel`**: encaminhe portas localmente via SSH autenticado por chave (Hermes `:9119`, Komodo `:9120`, Hindsight API `:8888`, além das portas do Spoke).
+- Via **`aitown tunnel`**: encaminhe portas localmente via SSH autenticado por chave (Hermes `:9119`, Komodo `:9120`, além das portas do Spoke).
 
 ## Próximos Passos
 

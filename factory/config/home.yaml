@@ -45,8 +45,8 @@ kanban:
   notify_in_gateway: true
   auto_decompose: false
   review_dispatch: true
-  max_spawn: 2
-  max_in_progress: 2
+  max_spawn: 3
+  max_in_progress: 3
   max_in_progress_per_profile: 2
   failure_limit: 2
   orchestrator_profile: architect-lead

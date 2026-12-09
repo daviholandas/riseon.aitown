@@ -27,7 +27,6 @@
         "/tailscale/",
         "/forgejo/",
         "/woodpecker/",
-        "/hindsight/",
         "/caddy/",
         "/komodo/"
       ],

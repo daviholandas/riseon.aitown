@@ -19,7 +19,7 @@ Apenas `headscale.<dominio>` exige DNS sem proxy (`proxied=false`) para que ACME
 
 - **Headscale (`:443/tcp` + `:3478/udp`)**: Obtém seu certificado ACME via **TLS-ALPN-01** diretamente na porta `443`. A porta `80/tcp` permanece fechada pelo `nftables`.
 - **Caddy (Proxy Reverso Tailnet)**: Obtém certificados wildcard para `*.internal.example.com` via **Cloudflare DNS-01** usando um token de API restrito exclusivamente a `Zone:DNS:Edit` na zona alvo, injetado em runtime via streaming SOPS.
-- O Caddy escuta apenas nas interfaces Tailnet / loopback para que as interfaces do Hub (Komodo, Hindsight UI, Hermes Dashboard) nunca fiquem acessíveis pela internet pública.
+- O Caddy escuta apenas nas interfaces Tailnet / loopback para que as interfaces do Hub (Komodo, Hermes Dashboard) nunca fiquem acessíveis pela internet pública.
 
 ## 3. Arquitetura de TLS & Gateway do Spoke
 

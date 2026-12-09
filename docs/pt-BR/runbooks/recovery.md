@@ -2,7 +2,7 @@
 
 # Runbook: Backup, Resposta a Incidentes e Recuperação de Nós
 
-Como o Hub armazena dados de runtime com estado (banco SQLite/estado do Headscale, memória `pgvector`/Hindsight, estado do Komodo e quadros da Factory) enquanto o Spoke armazena repositórios Git do Forgejo, pacotes, estado do Woodpecker CI e estado do K3s, a recuperação segue uma separação limpa entre **reconstrução declarativa** e **restauração de estado**.
+Como o Hub armazena dados de runtime com estado (banco SQLite/estado do Headscale, memória SQLite compartilhada Holographic em `hermes-home`, estado do Komodo e quadros da Factory) enquanto o Spoke armazena repositórios Git do Forgejo, pacotes, estado do Woodpecker CI e estado do K3s, a recuperação segue uma separação limpa entre **reconstrução declarativa** e **restauração de estado**.
 
 ## 1. Princípio de Reconstrução Declarativa
 
@@ -25,7 +25,7 @@ make setup-hub
 ```
 
 4. Reenvie os segredos pela workstation (`make secrets-apply`).
-5. Restaure os volumes persistentes Docker (estado/SQLite do Headscale, dump do banco `pgvector`, estado de quadros de runtime Hermes/factory) nos respectivos pontos de montagem e reinicie a stack Compose do Hub (`docker compose up -d`).
+5. Restaure os volumes persistentes Docker (estado/SQLite do Headscale, volume compartilhado `hermes-home` incluindo `memory/factory_memory.db` e quadros de runtime da factory, estado do Komodo) nos respectivos pontos de montagem e reinicie a stack Compose do Hub (`docker compose up -d`).
 6. Confirme o reingresso do nó Spoke na Tailnet (`aitown smoke`).
 
 ## 3. Reconstruindo o Nó Spoke (4 vCPU / 16 GB)

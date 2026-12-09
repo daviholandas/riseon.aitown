@@ -13,7 +13,7 @@ A governança e o motor multiagente anteriormente mantidos em um repositório se
   - `architect-lead` — Triagem, refinamento de backlog, roteamento de risco e gates de aprovação (`operator` / `needs_operator`);
   - `engineer` — Implementação isolada em branch, execução de testes e abertura de PR;
   - `reviewer` — Revisão independente de código, verificação de critérios e sinalização de bloqueios.
-- **Plugins Hermes Pinados (`factory/config/plugins.yaml`) & Memória Nativa:** Núcleo de 9 plugins ativos (8 instalados: `aitown-governance`, `aitown-sandbox`, `advanced-delegation`, `hermes-security`, `quota`, `tokeneconomizer`, `google` e `hermes-mobile-app-connector` apenas no `architect-lead` + `default`, somados ao built-in `security-guidance` no `engineer`) combinado à memória episódica nativa `hindsight` (leitura+escrita no `architect-lead` e somente leitura nos workers). **Zero CLIs externos de agentes de código** (`claude-code`, `codex`, etc.) são instalados no Hub.
+- **Plugins Hermes Pinados (`factory/config/plugins.yaml`) & Memória Compartilhada Offline:** Núcleo de 10 plugins ativos (9 pinados: `aitown-governance`, `aitown-sandbox`, `advanced-delegation`, `hermes-security`, `quota`, `tokeneconomizer`, `google`, `holographic` e `hermes-mobile-app-connector` apenas no `architect-lead` + `default`, somados ao built-in `security-guidance` no `engineer`). A memória de longo prazo usa o **Holographic** (`holographic` v0.41.0, `plugins.hermes-memory-store`) sobre um único banco SQLite+FTS5+HRR offline (`/var/lib/aitown/hermes-home/memory/factory_memory.db` com `embeddings: "off"` e `rerank: "off"`, escrita somente no `architect-lead` e leitura nos workers; ~20 MB de RAM, liberando ~2 GB no Hub para escalar para até 3 sandboxes paralelos). **Zero CLIs externos de agentes de código** (`claude-code`, `codex`, etc.) são instalados no Hub.
 - `factory/tests/` — Suíte abrangente (`pytest`) executada localmente via `make factory-test`.
 
 ## Adaptadores de Forja Plugáveis (`ForgejoClient` & `GitHubClient`)
@@ -28,7 +28,7 @@ A fábrica suporta tanto o **Forgejo on-premise** no Spoke quanto **GitHub** (po
 100% da execução dos workers (`engineer`, `reviewer`) roda em containers efêmeros Docker + **gVisor (`runsc`)** no Hub (`sandbox_mode: docker-gvisor` em `factory/config/execution.yaml`), enquanto os níveis de risco no Kanban (`routine`, `feature`, `sensitive`, `infra`) permanecem ativos no motor de políticas para governar gates de aprovação humana, especificações e merge:
 
 1. **Execução Isolada no Hub (`aitown-sandbox` / `aitown-docker-gvisor`)**:
-   - Subprocessos sobem via `sandbox-broker` (`/run/sandbox-broker/broker.sock`) em containers efêmeros `runsc`, sem acesso ao `docker.sock`, na rede `aitown-sandbox-net` (`internal: true`) com egress restrito pelo `sandbox-egress-proxy`.
+   - Subprocessos sobem via `sandbox-broker` (`/run/sandbox-broker/broker.sock`, até `3` containers simultâneos) em containers efêmeros `runsc`, sem acesso ao `docker.sock`, na rede `aitown-sandbox-net` (`internal: true`) com egress restrito pelo `sandbox-egress-proxy`.
 2. **Promoção GitSecOps de Imagens**:
    - O template `templates/pipelines/woodpecker/container-delivery.woodpecker.yaml` executa `gitleaks`, scan `trivy fs`, build OCI rootless com Buildah, geração de SBOM CycloneDX + portão `trivy image` (`HIGH,CRITICAL`) e push por digest imutável (`--digestfile`) para o Forgejo Registry antes da reconciliação pelo Argo CD.
 

@@ -65,7 +65,7 @@ enforce:
     dispatch_in_gateway: false
     auto_decompose: false
   memory:
-    provider: hindsight
+    provider: holographic
   platforms:
     telegram:
       extra:
@@ -105,11 +105,20 @@ enforce:
     entries:
       hermes-security:
         allow_gateway_injection: false
+    hermes-memory-store:
+      db_path: /var/lib/aitown/hermes-home/memory/factory_memory.db
+      scope: profile
+      auto_extract: false
+      mirror_memory_writes: false
+      cron_writes: false
+      recall_indicator: false
+      embeddings: "off"
+      rerank: "off"
 union:
   agent.disabled_toolsets: [cronjob, code_execution]
   skills.disabled: [factory-onboarding, git-workflow, kanban-coordination, omp-synergy, paperclip-dispatch, subagent-specialization, claude-code, codex, computer-use]
   skills.auto_load: [factory-architect-lead]
-  plugins.enabled: [aitown-governance, advanced-delegation, hermes-security, quota, tokeneconomizer, google, hermes-mobile-app-connector]
+  plugins.enabled: [aitown-governance, advanced-delegation, hermes-security, quota, tokeneconomizer, google, hermes-mobile-app-connector, holographic]
 defaults:
   approvals:
     mode: manual
@@ -155,6 +164,6 @@ remove_values:
   mcp_servers.factory: ["*"]
   mcp_servers.paperclip: ["*"]
 remove_from_list:
-  plugins.enabled: [antigravity-oauth, antigravity-subscription-directsdk, snyk, bubblewrap]
-  plugins.disabled: [antigravity-oauth, antigravity-subscription-directsdk, snyk, bubblewrap]
+  plugins.enabled: [antigravity-oauth, antigravity-subscription-directsdk, snyk, bubblewrap, hindsight]
+  plugins.disabled: [antigravity-oauth, antigravity-subscription-directsdk, snyk, bubblewrap, hindsight]
 disable_unpinned_npx_mcp: true

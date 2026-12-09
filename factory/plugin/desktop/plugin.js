@@ -1629,7 +1629,7 @@ function MetricsView({ ctx, data, invalidate }) {
         right: jsx(Button, { size: "sm", variant: "outline", disabled: probeMut.isPending, onClick: () => probeMut.mutate(), children: probeMut.isPending ? "Testando..." : "Rodar probes" }),
         children:
           probeRows.length === 0
-            ? jsx("div", { style: S.muted, children: "Rode os probes para checar bubblewrap, VictoriaMetrics, Hindsight, GitHub e K3s." })
+            ? jsx("div", { style: S.muted, children: "Rode os probes para checar sandbox gVisor, memória Holographic, VictoriaMetrics, Forge e K3s." })
             : jsx("div", {
                 style: S.stack,
                 children: probeRows.map(([name, v]) =>

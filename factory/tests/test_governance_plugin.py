@@ -194,6 +194,19 @@ def test_classify_tool_with_paths_and_registration():
     assert ctx.hooks["pre_tool_call"](tool_name="terminal", args={"command": "kubectl apply -f x"})["action"] == "block"
 
 
+def test_holographic_memory_writes_blocked_for_workers_and_allowed_for_lead():
+    for worker in ("engineer", "reviewer"):
+        for act in ("add", "change", "correct", "end", "forget", "merge"):
+            res = guards.check_tool_call("fact_store", {"action": act, "content": "x"}, profile=worker)
+            assert res and res["action"] == "block", (worker, act)
+        fb = guards.check_tool_call("fact_feedback", {"action": "helpful", "fact_id": 1}, profile=worker)
+        assert fb and fb["action"] == "block", worker
+        for ro_act in ("search", "probe", "reason", "list", "history"):
+            assert guards.check_tool_call("fact_store", {"action": ro_act, "query": "x"}, profile=worker) is None
+    assert guards.check_tool_call("fact_store", {"action": "add", "content": "decision"}, profile="architect-lead") is None
+    assert guards.check_tool_call("fact_feedback", {"action": "helpful", "fact_id": 1}, profile="architect-lead") is None
+
+
 def test_telegram_command_menu_prioritizes_all_factory_slash_commands():
     import yaml
 

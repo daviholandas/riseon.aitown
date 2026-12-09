@@ -15,15 +15,6 @@ images:
   - image: "ghcr.io/moghtech/komodo-periphery:1.18.0"
     digest: "sha256:fb12dd26fcb964ac95c0c669cca6efd4dc8c9e3a147f7873835f23727058292f"
 
-  - image: "ghcr.io/vectorize-io/hindsight-api:0.10.2"
-    digest: "sha256:1ba631f950a04460feff6b1e212bad3cdf127b0cfb3d765bdcba12f512481d7b"
-
-  - image: "ghcr.io/vectorize-io/hindsight-control-plane:0.10.2"
-    digest: "sha256:f6e3802e558a0c57feff6b1e212bad3cdf127b0cfb3d765bdcba12f512481d7b"
-
-  - image: "docker.io/ankane/pgvector:latest"
-    digest: "sha256:956744bd14e9cbdf639c61c2a2a7c7c2c48a9c8cdd42f7de4ac034f4e96b90f8"
-
   - image: "docker.io/library/debian:bookworm-slim"
     digest: "sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e"
 

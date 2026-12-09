@@ -46,7 +46,7 @@ If an operator workstation is decommissioned or compromised:
 1. Generate a new `age` keypair on the clean workstation (`age-keygen`).
 2. Update `.sops.yaml` with the new public recipient and remove the old recipient.
 3. Re-encrypt every `*.sops.yaml` file using `sops updatekeys`.
-4. Rotate all underlying credentials (Cloudflare API token, Forgejo/Woodpecker OAuth/agent secrets, Grafana admin password, Hermes model/forge tokens, Hindsight/Postgres credentials) and re-run `make secrets-apply`.
+4. Rotate all underlying credentials (Cloudflare API token, Forgejo/Woodpecker OAuth/agent secrets, Grafana admin password, Hermes model/forge tokens) and re-run `make secrets-apply`.
 5. Run `./bin/aitown smoke` and `./bin/aitown security audit --static`.
 
 ## 5. Emergency Secret Audit

@@ -26,9 +26,9 @@ def test_home_policy_configures_parallel_engineer_and_reviewer_dispatch():
     k = yaml.safe_load((REPO / "config/home.yaml").read_text(encoding="utf-8"))["kanban"]
     assert k["dispatch_profiles"] == ["engineer", "reviewer"]
     assert k["dispatch_in_gateway"] is True
-    assert k["max_spawn"] >= 2
-    assert k["max_in_progress"] >= 2
-    assert k["max_in_progress_per_profile"] >= 2
+    assert k["max_spawn"] == 3
+    assert k["max_in_progress"] == 3
+    assert k["max_in_progress_per_profile"] == 2
     assert k["auto_decompose"] is False
     assert k["review_dispatch"] is True
     assert not k.get("default_assignee")

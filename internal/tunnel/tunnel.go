@@ -29,7 +29,6 @@ func DefaultForwards(cfg config.Config) []Forward {
 	return []Forward{
 		{Name: "hermes-dashboard", Target: sshx.TargetHub, LocalPort: cfg.Ports.HermesDashboard, RemoteHost: "127.0.0.1", RemotePort: 9119},
 		{Name: "komodo", Target: sshx.TargetHub, LocalPort: cfg.Ports.Komodo, RemoteHost: "127.0.0.1", RemotePort: 9120},
-		{Name: "hindsight", Target: sshx.TargetHub, LocalPort: cfg.Ports.Hindsight, RemoteHost: "127.0.0.1", RemotePort: 8888},
 		{Name: "argocd", Target: sshx.TargetSpoke, LocalPort: cfg.Ports.ArgoCD, RemoteHost: "127.0.0.1", RemotePort: 30080},
 		{Name: "forgejo", Target: sshx.TargetSpoke, LocalPort: cfg.Ports.Forgejo, RemoteHost: "127.0.0.1", RemotePort: 3000},
 		{Name: "woodpecker", Target: sshx.TargetSpoke, LocalPort: cfg.Ports.Woodpecker, RemoteHost: "127.0.0.1", RemotePort: 8000},

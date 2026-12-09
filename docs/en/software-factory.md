@@ -6,12 +6,12 @@ Historically maintained in a separate repository, the **AI Town GitSecOps Softwa
 
 ## Layout (`factory/`)
 
-- `factory/config/`: Fleet configuration (`home.yaml`, `execution.yaml`, `profiles.yaml`, `plugins.yaml`, `config-policy/architect-lead.yaml`, `hindsight/`).
+- `factory/config/`: Fleet configuration (`home.yaml`, `execution.yaml`, `profiles.yaml`, `plugins.yaml`, `config-policy/architect-lead.yaml`).
 - `factory/profiles/`: Three distinct Hermes agent personas with disjoint model families for independent review:
   - `architect-lead` (orchestration, planning, gate creation, Telegram/Desktop Control Tower; read-only on repos)
   - `engineer` (implementation, unit tests, lint, PR author; isolated sandbox)
   - `reviewer` (cold-diff + security audit on same Kanban card; strictly read-only)
-- **Pinned Hermes Plugins (`factory/config/plugins.yaml`) & Native Memory:** Eight installed plugins (`aitown-governance`, `aitown-sandbox`, `advanced-delegation`, `hermes-security`, `quota`, `tokeneconomizer`, `google`, and `hermes-mobile-app-connector` on `architect-lead` + `default`) plus built-in `security-guidance` (`engineer`) — 9 active plugins total — paired with native `hindsight` episodic memory (read-write on `architect-lead`, read-only on workers). **Zero external coding agent CLIs** (`claude-code`, `codex`, etc.) are installed on the Hub.
+- **Pinned Hermes Plugins (`factory/config/plugins.yaml`) & Shared Offline Memory:** Nine pinned plugins (`aitown-governance`, `aitown-sandbox`, `advanced-delegation`, `hermes-security`, `quota`, `tokeneconomizer`, `google`, `holographic`, and `hermes-mobile-app-connector` on `architect-lead` + `default`) plus built-in `security-guidance` (`engineer`) — 10 active plugins total. Long-term memory uses **Holographic** (`holographic` v0.41.0, `plugins.hermes-memory-store`) over a single shared offline SQLite+FTS5+HRR database (`/var/lib/aitown/hermes-home/memory/factory_memory.db` with `embeddings: "off"` and `rerank: "off"`, read-write on `architect-lead` and read-only on workers; ~20 MB RAM, freeing ~2 GB on the Hub for up to 3 concurrent sandboxes). **Zero external coding agent CLIs** (`claude-code`, `codex`, etc.) are installed on the Hub.
 - `factory/plugin/`: Backend governance engine (`boards.py`, `decisions.py`, `gates_and_blockers.py`, `meso_loop.py`, `metrics.py`, `policy/engine.py`, `project_contract.py`, `dashboard/plugin_api.py`, `desktop/plugin.js`, `tools.py`).
 - `factory/plugin/forge/`: Pluggable Forge & CI adapter supporting **`ForgejoClient` + Woodpecker CI** (default) and optional **`GitHubClient`** (`AITOWN_FORGE_PROVIDER=forgejo|github`).
 - `factory/sandbox/`: `ContainerSandboxProvider` (`aitown-sandbox` / `aitown-docker-gvisor`) running all workers in Hub Docker + gVisor (`runsc`) containers over `sandbox-broker` and `sandbox-egress-proxy`.
@@ -20,7 +20,7 @@ Historically maintained in a separate repository, the **AI Town GitSecOps Softwa
 ## Container Sandboxing & GitSecOps Delivery Tracks
 
 Configured in `factory/config/execution.yaml` (`sandbox_mode: docker-gvisor`):
-- 100% of coding and review worker slices (`engineer`, `reviewer`) execute inside ephemeral Hub **Docker + gVisor (`runsc`)** containers via `sandbox-broker`, on `aitown-sandbox-net` (`internal: true`) with allowlisted egress via `sandbox-egress-proxy`.
+- 100% of coding and review worker slices (`engineer`, `reviewer`) execute inside ephemeral Hub **Docker + gVisor (`runsc`)** containers via `sandbox-broker` (up to `3` concurrent Hub sandboxes), on `aitown-sandbox-net` (`internal: true`) with allowlisted egress via `sandbox-egress-proxy`.
 - Kanban risk classes (`routine`, `feature`, `sensitive`, `infra`) remain enforced by `factory/plugin/policy/engine.py` to govern specification requirements, human approval gates, and protected merge rulesets.
 - Container promotions use `templates/pipelines/woodpecker/container-delivery.woodpecker.yaml`, enforcing `gitleaks`, `trivy` FS & CycloneDX SBOM/CVE gates, and rootless Buildah `--digestfile` pushes to Forgejo Registry before Argo CD reconciliation.
 

@@ -179,7 +179,7 @@ def test_plugins_pinned_to_full_sha_and_known_profiles():
     doc = yaml.safe_load((REPO / "config" / "plugins.yaml").read_text(encoding="utf-8"))
     plugins = doc["plugins"]
     retired = set(doc.get("retired_plugins") or [])
-    assert {"antigravity-oauth", "antigravity-subscription-directsdk", "snyk", "bubblewrap"} <= retired
+    assert {"antigravity-oauth", "antigravity-subscription-directsdk", "snyk", "bubblewrap", "hindsight"} <= retired
     assert retired.isdisjoint(set(plugins))
     for name in ALL:
         enabled = set(cfg(name).get("plugins", {}).get("enabled") or [])
@@ -198,7 +198,16 @@ def test_plugins_pinned_to_full_sha_and_known_profiles():
     assert plugins["google"]["profiles"] == ["architect-lead", "engineer", "reviewer"]
     assert plugins["hermes-mobile-app-connector"]["profiles"] == ["architect-lead"]
     assert plugins["hermes-mobile-app-connector"]["dashboard_home"] is True
+    assert plugins["holographic"]["profiles"] == ["architect-lead", "engineer", "reviewer"]
     assert "hermes-mobile-app-connector" in cfg("architect-lead")["plugins"]["enabled"]
+    for name in ALL:
+        c = cfg(name)
+        assert c["memory"]["provider"] == "holographic", name
+        assert "holographic" in c["plugins"]["enabled"], name
+        store = c["plugins"]["hermes-memory-store"]
+        assert store["db_path"] == "/var/lib/aitown/hermes-home/memory/factory_memory.db", name
+        assert store["embeddings"] == "off", name
+        assert store["rerank"] == "off", name
     for worker in WORKERS:
         assert "hermes-mobile-app-connector" not in cfg(worker)["plugins"]["enabled"]
     assert "security-guidance" in cfg("engineer")["plugins"]["enabled"]

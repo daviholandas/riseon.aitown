@@ -19,7 +19,7 @@ Split the platform into two physically separate nodes linked over an encrypted H
    - Komodo container management
    - `sandbox-broker` + Docker/gVisor (`runsc`) fast agent sandboxes
    - Hermes Agent + absorbed Software Factory (`factory/`)
-   - Hindsight semantic memory + PostgreSQL (`pgvector`)
+   - Offline SQLite+FTS5+HRR shared factory memory (`holographic` plugin inside `hermes-home`)
 2. **Spoke (`4 vCPU / 16 GB / 200 GB`)** — Dedicated to **CI/CD, cluster GitOps, and workload hosting**:
    - Single-node K3s cluster managed via Argo CD (`spoke/clusters/main/`)
    - Forgejo (Git + OCI container registry)

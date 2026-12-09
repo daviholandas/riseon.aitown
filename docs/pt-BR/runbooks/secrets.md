@@ -46,7 +46,7 @@ Caso uma workstation de operador seja desativada ou comprometida:
 1. Gere um novo par de chaves `age` na workstation limpa (`age-keygen`).
 2. Atualize `.sops.yaml` com o novo destinatário público e remova o destinatário antigo.
 3. Re-criptografe cada arquivo `*.sops.yaml` usando `sops updatekeys`.
-4. Rotacione todas as credenciais subjacentes (token de API Cloudflare, segredos OAuth/agent do Forgejo/Woodpecker, senha admin do Grafana, tokens de modelo/forja do Hermes, credenciais Hindsight/Postgres) e execute novamente `make secrets-apply`.
+4. Rotacione todas as credenciais subjacentes (token de API Cloudflare, segredos OAuth/agent do Forgejo/Woodpecker, senha admin do Grafana, tokens de modelo/forja do Hermes) e execute novamente `make secrets-apply`.
 5. Execute `./bin/aitown smoke` e `./bin/aitown security audit --static`.
 
 ## 5. Auditoria de Emergência de Segredos

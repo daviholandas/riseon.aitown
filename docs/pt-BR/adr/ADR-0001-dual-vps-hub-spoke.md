@@ -19,7 +19,7 @@ Dividir a plataforma em dois nós fisicamente separados interligados por uma mal
    - Gerenciamento de containers Komodo
    - `sandbox-broker` + sandboxes rápidos em Docker/gVisor (`runsc`)
    - Hermes Agent + Software Factory absorvida (`factory/`)
-   - Memória semântica Hindsight + PostgreSQL (`pgvector`)
+   - Memória compartilhada offline SQLite+FTS5+HRR da factory (plugin `holographic` dentro de `hermes-home`)
 2. **Spoke (`4 vCPU / 16 GB / 200 GB`)** — Dedicado a **CI/CD, GitOps de cluster e hospedagem de workloads**:
    - Cluster K3s single-node gerenciado via Argo CD (`spoke/clusters/main/`)
    - Forgejo (Git + registry de containers OCI)

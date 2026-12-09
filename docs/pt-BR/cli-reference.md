@@ -38,11 +38,10 @@ A CLI `aitown` (`cmd/aitown/main.go`) substitui scripts dispersos e uma TUI anti
 |---|---|---|
 | `9119` | Hermes Dashboard / Control Panel | Hub |
 | `9120` | Komodo Core UI | Hub |
-| `8888` | Hindsight API / Memória | Hub |
-| `3001` | Hindsight UI / Grafana (conforme perfil de túnel ativo) | Hub / Spoke |
 | `8080` | Argo CD UI | Spoke |
 | `3000` | Forgejo Web & Git/OCI | Spoke |
 | `8000` | Woodpecker CI UI | Spoke |
+| `3001` | Grafana | Spoke |
 
 ## Atalhos do `Makefile`
 

@@ -57,7 +57,7 @@ security:
 agent:
   disabled_toolsets: [cronjob, code_execution, browser, computer_use, image_gen, video_gen, tts, connections, catalog, project, desktop_ui]
 memory:
-  provider: hindsight
+  provider: holographic
 skills:
   auto_load: [factory-engineer]
 delegation:
@@ -92,5 +92,14 @@ kanban:
   dispatch_profiles: []
 plugins:
   auto_apply: false
-  enabled: [advanced-delegation, aitown-sandbox, aitown-governance, security-guidance, tokeneconomizer, google]
+  enabled: [advanced-delegation, aitown-sandbox, aitown-governance, security-guidance, tokeneconomizer, google, holographic]
   disabled: []
+  hermes-memory-store:
+    db_path: /var/lib/aitown/hermes-home/memory/factory_memory.db
+    scope: profile
+    auto_extract: false
+    mirror_memory_writes: false
+    cron_writes: false
+    recall_indicator: false
+    embeddings: "off"
+    rerank: "off"

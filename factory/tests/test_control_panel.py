@@ -227,7 +227,8 @@ def _fake_jwt(exp_ts: int) -> str:
 
 def _make_ctx(tmp_path: Path, *, kanban=None, runner=None) -> cp.FactoryContext:
     home = tmp_path / "hermes-home"
-    (home / "profiles" / "architect-lead" / "hindsight").mkdir(parents=True)
+    (home / "memory").mkdir(parents=True)
+    (home / "profiles" / "architect-lead").mkdir(parents=True)
     (home / "profiles" / "engineer").mkdir(parents=True)
     (home / "profiles" / "reviewer").mkdir(parents=True)
     home_kanban = yaml.safe_load((REPO / "config" / "home.yaml").read_text(encoding="utf-8")).get("kanban") or {}
@@ -242,14 +243,19 @@ def _make_ctx(tmp_path: Path, *, kanban=None, runner=None) -> cp.FactoryContext:
     (home / "profiles" / "architect-lead" / "config.yaml").write_text(
         yaml.safe_dump({
             "model": {"provider": "openai-codex", "default": "gpt-6.1-sol"},
-            "plugins": {"enabled": ["aitown-governance"], "disabled": ["snyk"]},
+            "plugins": {
+                "enabled": ["aitown-governance", "holographic"],
+                "disabled": ["snyk"],
+                "hermes-memory-store": {
+                    "db_path": str(home / "memory" / "factory_memory.db"),
+                    "scope": "profile",
+                    "embeddings": "off",
+                    "rerank": "off",
+                },
+            },
             "terminal": {"backend": "local", "cwd": "/workspaces"},
-            "memory": {"provider": "hindsight"},
+            "memory": {"provider": "holographic"},
         }, sort_keys=False),
-        encoding="utf-8",
-    )
-    (home / "profiles" / "architect-lead" / "hindsight" / "config.json").write_text(
-        json.dumps({"api_url": "http://127.0.0.1:8888", "bank_id": "aitown_factory", "auto_recall": True, "auto_retain": True}),
         encoding="utf-8",
     )
     (home / "profiles" / "architect-lead" / ".env").write_text(
@@ -449,7 +455,9 @@ def test_secrets_and_raw_tokens_never_exposed(tmp_path, monkeypatch):
     assert lead_info["env_readiness"]["GITHUB_TOKEN"] is True
     assert "RISEON_GITHUB_TOKEN" in cp.PROFILE_ENV_EXPECTED_KEYS["engineer"]
 
-    probes_json = json.dumps(cp.run_probes(ctx))
+    probes_res = cp.run_probes(ctx)
+    assert probes_res["probes"]["holographic"]["ok"] is True
+    probes_json = json.dumps(probes_res)
     assert "secret-tg-token-123" not in probes_json
     assert probe_token not in probes_json
     assert "sigtokenVALUE" not in probes_json

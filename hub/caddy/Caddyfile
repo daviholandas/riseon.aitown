@@ -12,7 +12,3 @@ hermes.{$INTERNAL_DOMAIN} {
 komodo.{$INTERNAL_DOMAIN} {
 	reverse_proxy aitown-komodo-core:9120
 }
-
-hindsight.{$INTERNAL_DOMAIN} {
-	reverse_proxy aitown-hindsight-cp:3000
-}

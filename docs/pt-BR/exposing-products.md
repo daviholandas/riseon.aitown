@@ -11,7 +11,7 @@ Por padrão (`public_ingress_mode = "tunnel"`, `expose_node_dns_records = false`
 | Padrão DNS | Destino / Registro DNS | Visibilidade | Finalidade |
 |---|---|---|---|
 | `headscale.<dominio>` | IP Público do Hub (`A`/`AAAA`, `proxied = false`) | Público `:443/tcp` & `:3478/udp` | Coordenação WireGuard Headscale ACME TLS-ALPN-01 + DERP |
-| `*.internal.<dominio>` (`hub`, `spoke`, `hermes`, `komodo`, `hindsight`, `forge`, `registry`, `ci`, `argocd`, `grafana`) | IPs Tailnet (`100.64.x.x`) via Split-DNS Headscale | **Somente Tailnet** | Nós e serviços administrativos internos |
+| `*.internal.<dominio>` (`hub`, `spoke`, `hermes`, `komodo`, `forge`, `registry`, `ci`, `argocd`, `grafana`) | IPs Tailnet (`100.64.x.x`) via Split-DNS Headscale | **Somente Tailnet** | Nós e serviços administrativos internos |
 | `app-<nome>.<dominio>` (modo `tunnel` padrão) | `CNAME` `<tunnel-id>.cfargotunnel.com` (`proxied = true`) | Edge WAF/DDoS Cloudflare -> `cloudflared` outbound (**0 portas abertas no Spoke**) | Universal SSL gratuito (1º nível) + Envoy `public-gateway` (`cert-manager` DNS-01) |
 | `app-<nome>.<dominio>` (modo `direct` opt-in) | IP Público do Spoke (`A`/`AAAA`, `proxied = false`) | HTTPS público direto `:443/tcp` (porta `80` fechada) | Exposição direta opt-in no Envoy `public-gateway` |
 

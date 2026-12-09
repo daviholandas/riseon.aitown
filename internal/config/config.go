@@ -66,7 +66,6 @@ type HeadscaleConfig struct {
 type PortsConfig struct {
 	HermesDashboard int `yaml:"hermes_dashboard,omitempty"`
 	Komodo          int `yaml:"komodo,omitempty"`
-	Hindsight       int `yaml:"hindsight,omitempty"`
 	ArgoCD          int `yaml:"argocd,omitempty"`
 	Forgejo         int `yaml:"forgejo,omitempty"`
 	Woodpecker      int `yaml:"woodpecker,omitempty"`
@@ -170,7 +169,6 @@ func ExampleConfig() Config {
 		Ports: PortsConfig{
 			HermesDashboard: 9119,
 			Komodo:          9120,
-			Hindsight:       8888,
 			ArgoCD:          8080,
 			Forgejo:         3000,
 			Woodpecker:      8000,
@@ -218,9 +216,6 @@ func (c *Config) applyDefaults() {
 	}
 	if c.Ports.Komodo == 0 {
 		c.Ports.Komodo = 9120
-	}
-	if c.Ports.Hindsight == 0 {
-		c.Ports.Hindsight = 8888
 	}
 	if c.Ports.ArgoCD == 0 {
 		c.Ports.ArgoCD = 8080

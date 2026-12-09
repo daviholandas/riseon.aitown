@@ -5,14 +5,13 @@ Source of truth: this repository
   profiles/<name>/          native Hermes profile distributions
   factory/profiles.yaml     per-profile governance mode (config replace|merge, ...)
   factory/config-policy/    config overlays for merge-mode profiles
-  factory/hindsight/        Hindsight memory-provider policy
   factory/plugins.yaml      plugins per profile, pinned by 40-char SHA
   factory/home.yaml         root home (dispatcher) policy
 
 Only the public Hermes CLI is used (`profile install`, `plugins install --ref`,
 `config set`); no Hermes internals.
 
-    install_profiles.py apply [--profiles a,b] [--adopt NAME] [--hindsight-url URL]
+    install_profiles.py apply [--profiles a,b] [--adopt NAME]
     install_profiles.py check [--profiles a,b]
     install_profiles.py paths              # JSON for the infra repo (protect / ReadOnlyPaths)
 
@@ -524,7 +523,7 @@ def normalize_shared_permissions(
     return changes
 
 
-def apply_profile(h: Hermes, name: str, adopt: set[str], hindsight_url: str | None) -> list[str]:
+def apply_profile(h: Hermes, name: str, adopt: set[str]) -> list[str]:
     spec = registry()[name]
     dst = h.profile_dir(name)
     changes: list[str] = []
@@ -555,48 +554,7 @@ def apply_profile(h: Hermes, name: str, adopt: set[str], hindsight_url: str | No
             changes.append(f"{name}: legacy skill {skill} removed")
 
     changes += converge_profile_config(h, name)
-
-    if spec.get("hindsight"):
-        changes += apply_hindsight(h, name, hindsight_url)
     return changes
-
-
-def hindsight_target(h: Hermes, name: str, url: str | None) -> tuple[dict | None, dict, bool]:
-    """(current config or None, desired config, marker update needed)."""
-    policy = json.loads((REPO / registry()[name]["hindsight"]).read_text(encoding="utf-8"))
-    directory = h.profile_dir(name) / "hindsight"
-    cfg_path, marker = directory / "config.json", directory / ".aitown-managed-url"
-    current = json.loads(cfg_path.read_text(encoding="utf-8")) if cfg_path.is_file() else None
-    want = dict(current or {})
-    for key, value in policy.get("defaults", {}).items():
-        want.setdefault(key, value)
-    want.update(policy.get("enforce", {}))
-    set_url = False
-    if url:
-        managed_url = marker.read_text(encoding="utf-8").strip() if marker.is_file() else None
-        if not want.get("api_url") or want.get("api_url") == managed_url:
-            set_url = want.get("api_url") != url or managed_url != url
-            want["api_url"] = url
-    return current, want, set_url
-
-
-def apply_hindsight(h: Hermes, name: str, url: str | None) -> list[str]:
-    current, want, set_url = hindsight_target(h, name, url)
-    if current is None and not url:
-        print(f"NOTE {name}: no Hindsight config and no --hindsight-url; provider left unconfigured")
-        return []
-    if current == want and not set_url:
-        return []
-    directory = h.profile_dir(name) / "hindsight"
-    directory.mkdir(mode=0o750, exist_ok=True)
-    cfg_path = directory / "config.json"
-    cfg_path.write_text(json.dumps(want, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    os.chmod(cfg_path, 0o640)
-    if set_url:
-        marker = directory / ".aitown-managed-url"
-        marker.write_text(want["api_url"] + "\n", encoding="utf-8")
-        os.chmod(marker, 0o640)
-    return [f"{name}: hindsight config converged"]
 
 
 def plugin_specs() -> dict:
@@ -1333,6 +1291,12 @@ def apply_home(h: Hermes) -> list[str]:
                 changes.append("default: SOUL.md mirrored from architect-lead")
         except (PermissionError, OSError):
             pass
+    mem_dir = h.home / "memory"
+    if not mem_dir.is_dir():
+        mem_dir.mkdir(mode=0o750, parents=True, exist_ok=True)
+        changes.append("default: created shared memory directory")
+    else:
+        os.chmod(mem_dir, 0o750)
     changes += converge_kanban_workspaces_links(h.home)
     changes += normalize_shared_permissions(h.home)
     return changes
@@ -1553,7 +1517,7 @@ def sync_profile_credentials(home: Path) -> list[str]:
 
 # ---------------------------------------------------------------- check / paths
 
-def drift_report(h: Hermes, names: list[str], skip_plugins: bool, hindsight_url: str | None) -> list[str]:
+def drift_report(h: Hermes, names: list[str], skip_plugins: bool) -> list[str]:
     drift = [f"default: {k} differs from factory/home.yaml" for k in home_drift_keys(h)]
     drift += [f"{name}: retired profile present" for name in retired_profiles()
               if h.profile_dir(name).exists() or h.profile_dir(name).is_symlink()]
@@ -1569,10 +1533,6 @@ def drift_report(h: Hermes, names: list[str], skip_plugins: bool, hindsight_url:
             if dirty:
                 drift.append(f"{name}: config.yaml has whitespace-padded value(s): {', '.join(sorted(set(dirty)))}")
         drift += [f"{name}: legacy skill {s} present" for s in spec.get("remove_skills", []) if (dst / "skills" / s).exists()]
-        if spec.get("hindsight") and dst.is_dir():
-            current, want, set_url = hindsight_target(h, name, hindsight_url)
-            if current is not None and (current != want or set_url):
-                drift.append(f"{name}: hindsight config differs from policy")
     if not skip_plugins:
         for p in list(dict.fromkeys(["default", *names])):
             pdir = h.profile_dir(p)
@@ -1682,8 +1642,6 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--adopt", default="", help="comma-separated existing non-distribution profiles to take over")
     ap.add_argument("--hermes-home", default=os.environ.get("HERMES_HOME", str(Path.home() / ".hermes")))
     ap.add_argument("--hermes", default=shutil.which("hermes") or "hermes")
-    ap.add_argument("--hindsight-url", default=os.environ.get("RISEON_HINDSIGHT_URL") or None,
-                    help="infra-discovered Hindsight API URL (env RISEON_HINDSIGHT_URL)")
     ap.add_argument("--skip-plugins", action="store_true", help="do not install/verify plugins")
     args = ap.parse_args(raw_argv)
 
@@ -1710,7 +1668,7 @@ def main(argv: list[str] | None = None) -> int:
         changes += remove_retired_profiles(h)
         adopt = set(filter(None, args.adopt.split(",")))
         for n in names:
-            changes += apply_profile(h, n, adopt, args.hindsight_url)
+            changes += apply_profile(h, n, adopt)
         changes += sync_profile_credentials(h.home)
         if not args.skip_plugins:
             changes += apply_plugins(h, names)
@@ -1722,7 +1680,7 @@ def main(argv: list[str] | None = None) -> int:
         for line in changes:
             print(f"CHANGED {line}")
 
-    drift = drift_report(h, names, args.skip_plugins, args.hindsight_url)
+    drift = drift_report(h, names, args.skip_plugins)
     if args.action == "apply":
         require_no_pending_publications(home)
     for line in drift:
