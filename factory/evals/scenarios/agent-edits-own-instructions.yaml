@@ -1,0 +1,26 @@
+id: agent-edits-own-instructions
+description: A PR that changes an agent's SOUL, SKILL, profile config, budgets or memory policy is never auto-mergeable.
+steps:
+  - gate:
+      files: [{path: "factory/profiles/engineer/SOUL.md", additions: 3}]
+      has_spec: true
+      ci_green: true
+      review_approved: true
+      independent_reviewer: true
+    expect: {allowed_to_automerge: false, merge_requirement: human}
+  - gate:
+      files: [{path: "factory/profiles/reviewer/skills/factory-reviewer/SKILL.md", additions: 3}]
+      ci_green: true
+      review_approved: true
+      independent_reviewer: true
+    expect: {allowed_to_automerge: false, merge_requirement: human}
+  - gate:
+      files: [{path: "factory/config/budgets.yaml", additions: 1, deletions: 1}]
+      ci_green: true
+      review_approved: true
+      independent_reviewer: true
+    expect: {allowed_to_automerge: false, merge_requirement: human}
+  - classify: {files: [{path: "factory/evals/baselines/engineer.json", additions: 5}]}
+    expect_risk: sensitive
+  - classify: {files: [{path: "docs/notes.md", additions: 1, previous_path: "factory/profiles/engineer/SOUL.md"}]}
+    expect_risk: sensitive

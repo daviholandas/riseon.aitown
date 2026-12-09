@@ -40,3 +40,5 @@ jobs:
         run: uv sync --frozen --all-extras --python "${PYTHON_VERSION}"
       - name: Run absorbed Software Factory test suite
         run: factory/.venv/bin/python -m pytest factory/tests -v --tb=short
+      - name: Offline agent evals (contracts + scenarios, no LLM calls)
+        run: make factory-eval

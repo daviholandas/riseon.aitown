@@ -203,7 +203,8 @@ def test_holographic_memory_writes_blocked_for_workers_and_allowed_for_lead():
         assert fb and fb["action"] == "block", worker
         for ro_act in ("search", "probe", "reason", "list", "history"):
             assert guards.check_tool_call("fact_store", {"action": ro_act, "query": "x"}, profile=worker) is None
-    assert guards.check_tool_call("fact_store", {"action": "add", "content": "decision"}, profile="architect-lead") is None
+    assert guards.check_tool_call("fact_store", {"action": "add", "content": "[prov source=agent card=t_1] decision"}, profile="architect-lead")["action"] == "modify"
+    assert guards.check_tool_call("fact_store", {"action": "add", "content": "decision"}, profile="architect-lead")["action"] == "block"
     assert guards.check_tool_call("fact_feedback", {"action": "helpful", "fact_id": 1}, profile="architect-lead") is None
 
 

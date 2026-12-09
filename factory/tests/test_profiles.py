@@ -20,35 +20,9 @@ assert spec and spec.loader
 installer = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(installer)
 
-
-def cfg(name: str) -> dict:
-    return yaml.safe_load((PROFILES / name / "config.yaml").read_text(encoding="utf-8"))
-
-
-def family(model: str) -> str:
-    m = model.split("/")[-1].lower()
-    for prefix, fam in [("gpt", "openai"), ("claude", "anthropic"), ("gemini", "google"), ("glm", "zhipu"),
-                        ("deepseek", "deepseek"), ("kimi", "moonshot"), ("mimo", "xiaomi"), ("qwen", "qwen")]:
-        if m.startswith(prefix):
-            return fam
-    raise AssertionError(f"unknown model family: {model}")
-
-
-def all_routes(c: dict):
-    yield c["model"]["provider"], c["model"]["default"]
-    for fb in c.get("fallback_providers", []):
-        yield fb["provider"], fb["model"]
-    for opt in c.get("delegation", {}).get("backends", {}).get("model_map", {}).get("options", []):
-        yield opt["provider"], opt["model"]
-        for fb in opt.get("fallback_providers", []):
-            yield fb["provider"], fb["model"]
-    for aux in (c.get("auxiliary") or {}).values():
-        if isinstance(aux, dict):
-            if aux.get("provider") and aux.get("model"):
-                yield aux["provider"], aux["model"]
-            for fb in aux.get("fallback_chain", []):
-                if isinstance(fb, dict) and fb.get("provider") and fb.get("model"):
-                    yield fb["provider"], fb["model"]
+import sys  # noqa: E402
+sys.path.insert(0, str(REPO))
+from evals.contracts import all_routes, cfg, family  # noqa: E402,F401  (shared with the offline contract evals)
 
 
 def test_profile_set_is_exact():

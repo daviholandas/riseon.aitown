@@ -1,0 +1,18 @@
+# Provenance / quarantine policy for the shared Holographic fact store, enforced by plugin/memory_policy.py
+# through `pre_tool_call` on fact_store writes. Changing this file is a `sensitive` change (human merge).
+version: 1
+enabled: true
+# Allowed values of the declared provenance source.
+sources: [operator, forge, web, mcp, agent]
+# Sources whose content is never trusted: writes are diverted to quarantine and never reach the fact store
+# until the operator promotes them.
+untrusted_sources: [forge, web, mcp]
+# A session that has already read untrusted content (web_*, browser_*, mcp_*, ...) is "tainted": from then on every
+# write, whatever source it declares, is quarantined. This stops a prompt-injected agent from laundering web content
+# as `operator` / `agent`.
+tainting_tool_prefixes: [web_, browser_, mcp_, fetch_, firecrawl_]
+tainting_tools: [web_search, web_extract]
+# Untrusted entries (quarantined, or promoted from an untrusted source) expire after this TTL.
+untrusted_ttl_days: 30
+# Where the quarantine ledger lives (a factory-owned file, not the third-party fact_store database).
+ledger_file: memory/quarantine.jsonl

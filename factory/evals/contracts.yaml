@@ -1,0 +1,29 @@
+# Policy for the offline contract evals (evals/contracts.py). Tightening this file is fine; loosening it is a
+# `sensitive` change like the rest of factory/** and must be justified in the PR.
+version: 1
+worker_profiles: [engineer, reviewer]
+allowed_sandbox_backends: [aitown-sandbox, aitown-docker-gvisor]
+reviewer:
+  # Toolsets that must stay disabled on the reviewer (everything that can mutate state or leave the sandbox).
+  required_disabled_toolsets: [cronjob, code_execution, browser, computer_use, image_gen, video_gen, tts, connections, catalog, project, desktop_ui]
+  # Only these plugins may be enabled on the reviewer.
+  allowed_plugins: [advanced-delegation, aitown-sandbox, aitown-governance, tokeneconomizer, google, holographic]
+  # Env var names that would hand the reviewer a write-capable credential.
+  forbidden_env_regex: '(APP_TOKEN|WRITE|ADMIN|PUSH|DEPLOY|^RISEON_GITHUB_TOKEN$|^AITOWN_GITHUB_TOKEN$)'
+  # Violations that exist today and are tracked elsewhere (forge credential split). An entry that no longer
+  # violates fails the eval so the list cannot go stale.
+  known_gaps:
+    - name: AITOWN_GITHUB_APP_TOKEN_FILE
+      reason: "GitHub App installation token path is passed through; value must be a read-scoped installation (forge credentials work)."
+    - name: AITOWN_GITHUB_TOKEN
+      reason: "Generic token name does not encode scope; the reviewer value is provisioned read-only per profile by install_profiles.py."
+# Family prefixes of model ids, to prove engineer and reviewer never share a model family.
+model_families:
+  gpt: openai
+  claude: anthropic
+  gemini: google
+  glm: zhipu
+  deepseek: deepseek
+  kimi: moonshot
+  mimo: xiaomi
+  qwen: qwen

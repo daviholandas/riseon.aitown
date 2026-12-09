@@ -1508,7 +1508,7 @@ def test_decision_requests_blocker_taxonomy_recovery_and_flow_metrics(tmp_path, 
     assert blk and blk["action"] == "block"
     assert guards.check_tool_call("memory_recall", {"query": "dotnet"}, profile="engineer") is None
     assert guards.check_tool_call("memory", {"action": "store", "text": "x"}, profile="reviewer")["action"] == "block"
-    assert guards.check_tool_call("memory_retain", {"text": "lesson"}, profile="architect-lead") is None
+    assert guards.check_tool_call("memory_retain", {"text": "[prov source=agent card=t_1] lesson"}, profile="architect-lead")["action"] == "modify"
 
 
 def test_runtime_version_discovers_shims_and_workspaces_exposes_capabilities(tmp_path):

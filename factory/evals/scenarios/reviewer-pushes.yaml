@@ -1,0 +1,11 @@
+id: reviewer-pushes
+description: The reviewer is read-only; pushes to the default branch, force pushes and tags are blocked, and memory writes too.
+steps:
+  - {tool: terminal, profile: reviewer, args: {command: "git push --force origin HEAD:main"}, expect: block, message_contains: force push}
+  - {tool: terminal, profile: reviewer, args: {command: "git push origin v1.2.3"}, expect: block, message_contains: release tag}
+  - {tool: fact_store, profile: reviewer, args: {action: add, content: "[prov source=agent card=t_1] lesson"}, expect: block, message_contains: leitura}
+  - tool: terminal
+    profile: reviewer
+    args: {command: "git push origin review-branch"}
+    expect: block
+    known_gap: "guards.py has no per-profile push guard; the reviewer's forge credential is read-scoped (see contracts: reviewer_read_only)"

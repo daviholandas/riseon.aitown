@@ -138,7 +138,32 @@ def _check_card_creation(args: dict) -> dict | None:
     return {"action": "block", "message": "riseon-governance: " + pc.format_card_problems(result["problems"], title=title[:80] or None)}
 
 
-def check_tool_call(tool_name: str, args: dict | None, *, profile: str | None = None) -> dict | None:
+def _budget_halted(tool_name: str, profile: str | None, task_key: str | None) -> dict | None:
+    """Budget kill switch: a halted profile/card may only coordinate through Kanban (plugin/budgets.py)."""
+    try:
+        from . import budgets, panel_core
+    except ImportError:
+        import budgets, panel_core  # type: ignore
+    prof = profile or os.environ.get("HERMES_PROFILE") or ""
+    task = task_key or os.environ.get("HERMES_KANBAN_TASK") or os.environ.get("HERMES_KANBAN_TASK_ID") or ""
+    return budgets.check_halted(tool_name, profile=prof, task_id=task, hermes_root=panel_core.resolve_hermes_root())
+
+
+def _memory_policy_directive(tool_name: str, args: dict, profile: str | None, session_key: str | None) -> dict | None:
+    """Provenance / quarantine for memory writes and terminal bypass of the fact store (plugin/memory_policy.py)."""
+    try:
+        from . import memory_policy as mp
+    except ImportError:
+        import memory_policy as mp  # type: ignore
+    policy = mp.load_policy()
+    mp.observe(tool_name, session_key, policy)
+    if tool_name == "terminal":
+        return mp.check_terminal_bypass(str(args.get("command") or ""), profile, policy)
+    return mp.check_memory_write(tool_name, args, profile=profile, session_key=session_key, policy=policy)
+
+
+def check_tool_call(tool_name: str, args: dict | None, *, profile: str | None = None,
+                    session_key: str | None = None, task_key: str | None = None) -> dict | None:
     """Return a pre_tool_call directive or None."""
     args = args or {}
     if _is_worker_context(profile):
@@ -148,6 +173,12 @@ def check_tool_call(tool_name: str, args: dict | None, *, profile: str | None = 
                 "action": "block",
                 "message": "riseon-governance: workers possuem apenas acesso de leitura à memória compartilhada (Holographic/fact_store); retenção e alterações são exclusivas do architect-lead.",
             }
+    directive = _memory_policy_directive(tool_name, args, profile, session_key)
+    if directive:
+        return directive
+    halted = _budget_halted(tool_name, profile, task_key)
+    if halted:
+        return halted
     if tool_name in OUTBOUND_TOOLS:
         found = sorted({s for text in _strings(args) for s in find_secrets(text)})
         if found:
