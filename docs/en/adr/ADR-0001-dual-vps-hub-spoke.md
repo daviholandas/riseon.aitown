@@ -25,7 +25,7 @@ Split the platform into two physically separate nodes linked over an encrypted H
    - Forgejo (Git + OCI container registry)
    - Woodpecker CI (Kubernetes backend with rootless Buildah)
    - Envoy Gateway (`internal-gateway` vs opt-in `public-gateway`) + cert-manager
-   - VictoriaMetrics + Grafana + Renovate + isolated `sandbox`/`products` namespaces
+   - VictoriaMetrics + Grafana + Renovate + isolated `products` namespace
 
 ## Consequences
 

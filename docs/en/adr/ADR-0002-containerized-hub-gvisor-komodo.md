@@ -19,4 +19,4 @@ Historically, host-level `bubblewrap` sandboxes shared host toolchain state and 
 
 - **Kernel attack surface reduction:** gVisor intercepts application syscalls in user space, drastically reducing container-escape exposure from untrusted AI-generated code compared to `runc` or host `bubblewrap`.
 - **Least privilege for agents:** Even full code execution inside `hermes` cannot inspect sibling containers, modify host firewall rules, or escape `sandbox-broker` allowlists.
-- **Dual-mode execution preserved:** Low/routine tasks spin up sub-second `docker-gvisor` sandboxes on the Hub, while sensitive/infra tasks can still route through `RiskRoutedSandboxProvider` to ephemeral `sandbox` Pods on the Spoke K3s cluster.
+- **Uniform container-only sandboxing:** 100% of coding and review worker execution (`engineer`, `reviewer`) runs exclusively in Hub `docker-gvisor` (`runsc`) containers over `aitown-sandbox-net` + `sandbox-egress-proxy`, eliminating Spoke Pod-creation RBAC and Kubernetes Pod startup latency.

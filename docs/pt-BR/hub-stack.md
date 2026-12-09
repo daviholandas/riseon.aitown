@@ -13,7 +13,7 @@ O nó **Hub** (`2 vCPU / 8 GB RAM / 100 GB`) hospeda o plano de controle privado
 | `komodo-core` & `komodo-periphery` | Gerenciamento declarativo e monitoramento das stacks Docker do Hub | Privado (Tailnet / Tunnel `:9120`) |
 | `sandbox-egress-proxy` | Proxy L7 (`cmd/sandbox-egress-proxy`) com allowlist de registries e filtro anti-SSRF (`64m`) | `sandbox-net` + `edge-net` (`:3128`) |
 | `sandbox-broker` | Daemon Go privilegiado na medida mínima que orquestra containers gVisor e injeta `HTTP_PROXY` | Socket interno autenticado (nunca público) |
-| `hermes` | Agente autônomo + fábrica absorvida (`factory/`) sem acesso ao `docker.sock` nem CLIs externos | Privado (`:9119` Dashboard / Control Panel) |
+| `hermes` | Agente autônomo + fábrica absorvida (`factory/`) com `cryptography` pré-instalado para o `hermes-mobile-app-connector` via Tailnet | Privado (`:9119` via Caddy `https://hermes.internal.<dominio>`) |
 | `hindsight` (`hindsight-api` / `hindsight-ui`) + `pgvector` | Memória semântica e banco vetorial PostgreSQL | Rede interna Docker / Privado (`:8888` / `:3001`) |
 
 Todas as imagens do Hub possuem digest imutável verificado em `security/images.lock.yaml` (`sec-hub-compose-digests`).

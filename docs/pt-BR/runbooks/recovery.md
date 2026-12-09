@@ -44,8 +44,8 @@ make setup-spoke
 
 ## 4. Tratando um Sandbox ou Evento de Agente Comprometido
 
-- **Sandbox de Container no Hub (`docker-gvisor`)**: Cada worker executa sob `runsc` via `sandbox-broker` com capabilities removidas, rootfs somente leitura onde aplicável, quotas rígidas de CPU/memória/PIDs e nenhum acesso ao `docker.sock`. Encerre o container ofensivo via `sandbox-broker`/Docker e inspecione os logs de auditoria do `sandbox-broker`.
-- **Sandbox Efêmero no Spoke (namespace `sandbox`)**: Pod Security Admission impõe `restricted` e NetworkPolicies impõem isolamento `default-deny` de egress/ingress. Delete imediatamente o Job/Pod em `sandbox` e revise os logs de `hermes-observer` / auditoria do K3s.
+- **Sandbox de Container no Hub (`docker-gvisor`)**: Cada worker executa exclusivamente sob `runsc` via `sandbox-broker` com capabilities removidas, rootfs somente leitura onde aplicável, quotas rígidas de CPU/memória/PIDs, rede interna isolada (`sandbox-egress-proxy`) e nenhum acesso ao `docker.sock`. Encerre o container ofensivo via `sandbox-broker`/Docker e inspecione os logs de auditoria do `sandbox-broker` e `sandbox-egress-proxy`.
+- **Isolamento de CI / Workloads no Spoke**: Pods do Woodpecker CI (`ci`) e apps publicados (`products`) impõem Pod Security Admission `restricted` e NetworkPolicies `default-deny`, enquanto o `hermes-observer` possui apenas RBAC de leitura. Delete imediatamente qualquer Job/Pod suspeito e revise os logs de auditoria do K3s.
 - **Comprometimento de Credenciais**: Siga [Rotação de Segredos](secrets.md#4-rotacionando-a-chave-destinataria-age) imediatamente antes de reabilitar a automação dos agentes.
 
 ## 5. Portão de Verificação Pós-Recuperação

@@ -242,7 +242,7 @@ def _make_ctx(tmp_path: Path, *, kanban=None, runner=None) -> cp.FactoryContext:
     (home / "profiles" / "architect-lead" / "config.yaml").write_text(
         yaml.safe_dump({
             "model": {"provider": "openai-codex", "default": "gpt-6.1-sol"},
-            "plugins": {"enabled": ["aitown-governance"], "disabled": ["k8s-sandbox"]},
+            "plugins": {"enabled": ["aitown-governance"], "disabled": ["snyk"]},
             "terminal": {"backend": "local", "cwd": "/workspaces"},
             "memory": {"provider": "hindsight"},
         }, sort_keys=False),
@@ -1024,7 +1024,7 @@ def test_metrics_victoriametrics_and_agent_delegation_exposure(tmp_path):
         assert lead["delegation"]["backend"] == "model_map"
         assert {r["name"] for r in lead["delegation"]["routes"]} == {"fast", "deep"}
         assert len(lead["fallback_providers"]) >= 1
-        assert ag["execution"]["sandbox_mode"] in {"docker-gvisor", "k8s", "risk"}
+        assert ag["execution"]["sandbox_mode"] == "docker-gvisor"
     finally:
         srv.shutdown()
         srv.server_close()

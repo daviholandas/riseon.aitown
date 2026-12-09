@@ -77,7 +77,7 @@ class FakeKb:
 def _write_profile(home: Path, name: str, security: dict | None) -> None:
     pdir = home / "profiles" / name
     pdir.mkdir(parents=True, exist_ok=True)
-    cfg: dict = {"terminal": {"backend": "bubblewrap"}}
+    cfg: dict = {"terminal": {"backend": "aitown-sandbox"}}
     if security is not None:
         cfg["security"] = security
     (pdir / "config.yaml").write_text(yaml.safe_dump(cfg), encoding="utf-8")

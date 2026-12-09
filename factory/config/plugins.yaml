@@ -1,5 +1,5 @@
 # Pinned plugins per factory profile. Applied by scripts/install_profiles.py.
-retired_plugins: [antigravity-oauth, antigravity-subscription-directsdk, snyk, bubblewrap, hermes-mobile-app-connector]
+retired_plugins: [antigravity-oauth, antigravity-subscription-directsdk, snyk, bubblewrap]
 plugins:
   advanced-delegation:
     source: advanced-delegation
@@ -40,3 +40,8 @@ plugins:
     source: google
     ref: ce5fd3d438d00c2ff6f7bb720088e3effbcc1bca
     profiles: [architect-lead, engineer, reviewer]
+  hermes-mobile-app-connector:
+    source: hermes-mobile-app-connector
+    ref: 49283ed8d9b2e96918cc732e631fa49234dfacbb
+    dashboard_home: true
+    profiles: [architect-lead]

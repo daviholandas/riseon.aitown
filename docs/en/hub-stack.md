@@ -13,7 +13,7 @@ The Hub VPS (`2 vCPU / 8 GB / 100 GB`) runs every control-plane service in conta
 | `komodo-core` / `komodo-periphery` | GitOps container dashboard & Compose reconciler | Loopback/Tailnet `:9120` via Caddy or `aitown tunnel` | Isolated control net; zero public ports |
 | `sandbox-egress-proxy` | L7 domain-allowlisted proxy (`cmd/sandbox-egress-proxy`) blocking SSRF/private IPs (`64m`) | `sandbox-net` + `edge-net` (`:3128`) | Read-only rootfs, non-root `65532`, `CapDrop: ALL`, `hub/sandbox/egress-allowlist.yaml` |
 | `sandbox-broker` | Go daemon (`cmd/sandbox-broker`) managing gVisor `runsc` containers | Loopback/Unix socket `broker-sock` only | Holds `docker.sock`; injects `HTTP_PROXY`/`HTTPS_PROXY` & rejects overrides |
-| `hermes` | AI Agent gateway (`architect-lead` + Kanban dispatcher + `factory/`) | Loopback `:9119` | **Zero `docker.sock`**, zero external agent CLIs, mounts `broker.sock` + read-only `factory/` |
+| `hermes` | AI Agent gateway (`architect-lead` + Kanban dispatcher + `factory/`) with pre-installed `cryptography` for Tailnet-paired `hermes-mobile-app-connector` | Loopback `:9119` (via Caddy `https://hermes.internal.<domain>`) | **Zero `docker.sock`**, zero external agent CLIs, mounts `broker.sock` + read-only `factory/` |
 | `hindsight-api` / `hindsight-ui` + `pgvector` | Vector + episodic AI memory (`aitown_factory` bank) | Loopback `:8888`, private DB net | Non-public Docker bridge |
 
 ## gVisor Sandbox Execution & Multi-Stack Toolchains

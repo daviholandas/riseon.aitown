@@ -16,11 +16,8 @@ import (
 
 // ExecutionConfig mirrors factory/config/execution.yaml.
 type ExecutionConfig struct {
-	SandboxMode         string            `yaml:"sandbox_mode" json:"sandbox_mode"`
-	FallbackSandboxMode string            `yaml:"fallback_sandbox_mode,omitempty" json:"fallback_sandbox_mode,omitempty"`
-	RiskRouting         map[string]string `yaml:"risk_routing,omitempty" json:"risk_routing,omitempty"`
-	DockerGVisor        map[string]any    `yaml:"docker_gvisor,omitempty" json:"docker_gvisor,omitempty"`
-	K8s                 map[string]any    `yaml:"k8s,omitempty" json:"k8s,omitempty"`
+	SandboxMode  string         `yaml:"sandbox_mode" json:"sandbox_mode"`
+	DockerGVisor map[string]any `yaml:"docker_gvisor,omitempty" json:"docker_gvisor,omitempty"`
 }
 
 // FactoryStatus summarizes the absorbed Software Factory state on disk.
@@ -52,8 +49,8 @@ func LoadExecution(repoDir string) (ExecutionConfig, error) {
 // SetSandboxMode validates and updates sandbox_mode in factory/config/execution.yaml.
 func SetSandboxMode(repoDir, mode string) (ExecutionConfig, error) {
 	mode = strings.ToLower(strings.TrimSpace(mode))
-	if mode != "docker-gvisor" && mode != "k8s" && mode != "risk" {
-		return ExecutionConfig{}, fmt.Errorf("invalid sandbox_mode %q (allowed: docker-gvisor, k8s, risk)", mode)
+	if mode != "docker-gvisor" {
+		return ExecutionConfig{}, fmt.Errorf("invalid sandbox_mode %q (only docker-gvisor container sandboxing is supported)", mode)
 	}
 	cfg, err := LoadExecution(repoDir)
 	if err != nil {

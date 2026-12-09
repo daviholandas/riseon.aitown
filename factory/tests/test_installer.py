@@ -232,74 +232,58 @@ def test_lead_shipped_config_already_satisfies_policy():
     assert installer.plain(installer.apply_policy(shipped, LEAD_POLICY)) == shipped
 
 
-def test_execution_toggle_switches_engineer_between_docker_gvisor_and_k8s(monkeypatch):
+def test_execution_toggle_enforces_docker_gvisor_container_sandbox(monkeypatch):
     monkeypatch.setattr(installer, "execution_config", lambda: {"sandbox_mode": "docker-gvisor"})
-    dg = installer.desired_config("engineer", {})
-    assert dg["terminal"]["backend"] == "aitown-docker-gvisor"
-    assert dg["terminal"]["cwd"] == "/workspaces"
-    assert "aitown-sandbox" in dg["plugins"]["enabled"]
-    assert "aitown-sandbox" not in dg["plugins"]["disabled"]
+    eng = installer.desired_config("engineer", {})
+    assert eng["terminal"]["backend"] == "aitown-sandbox"
+    assert eng["terminal"]["cwd"] == "/workspaces"
+    assert "aitown-sandbox" in eng["plugins"]["enabled"]
+    assert "aitown-sandbox" not in eng["plugins"]["disabled"]
 
     monkeypatch.setattr(installer, "execution_config", lambda: {"sandbox_mode": "k8s"})
-    k8s = installer.desired_config("engineer", {})
-    assert k8s["terminal"]["backend"] == "aitown-k8s-sandbox"
-    assert k8s["terminal"]["cwd"] == "/workspace"
-    assert "aitown-sandbox" in k8s["plugins"]["enabled"]
-    assert "aitown-sandbox" not in k8s["plugins"]["disabled"]
+    with pytest.raises(ValueError, match="only 'docker-gvisor' is supported"):
+        installer.desired_config("engineer", {})
 
-    # Other profiles keep risk-routed default without following engineer toggle.
+    # Reviewer also uses container-only aitown-sandbox.
+    monkeypatch.setattr(installer, "execution_config", lambda: {"sandbox_mode": "docker-gvisor"})
     rev = installer.desired_config("reviewer", {})
     assert rev["terminal"]["backend"] == "aitown-sandbox"
+
 
 def test_execution_toggle_ignores_legacy_local_override(tmp_path, monkeypatch):
     legacy = tmp_path / "factory-control-overrides.yaml"
     legacy.write_text("sandbox_mode: k8s\n", encoding="utf-8")
     monkeypatch.setattr(installer, "execution_config", lambda: {"sandbox_mode": "docker-gvisor"})
     cfg = installer.desired_config("engineer", {}, home=tmp_path)
-    assert cfg["terminal"]["backend"] == "aitown-docker-gvisor"
+    assert cfg["terminal"]["backend"] == "aitown-sandbox"
     assert legacy.read_text(encoding="utf-8") == "sandbox_mode: k8s\n"
 
 
-
-def test_execution_config_rejects_invalid_mode(tmp_path, monkeypatch):
-    monkeypatch.setattr(installer, "load_yaml", lambda _: {"sandbox_mode": "local"})
+@pytest.mark.parametrize("bad_mode", ["local", "bubblewrap", "k8s", "risk"])
+def test_execution_config_rejects_invalid_mode(monkeypatch, bad_mode):
+    monkeypatch.setattr(installer, "load_yaml", lambda _: {"sandbox_mode": bad_mode})
     with pytest.raises(ValueError, match="sandbox_mode"):
         installer.execution_config()
 
 
-def test_execution_config_validates_k8s_toolchains_pvc_and_rejects_hostpath(monkeypatch):
+def test_execution_config_rejects_k8s_and_toolchains_hostpath(monkeypatch):
     real = installer.execution_config()
-    assert real["k8s"]["toolchains_pvc"] == "sandbox-toolchains-cache"
-    assert "toolchains_hostpath" not in real["k8s"]
+    assert real["sandbox_mode"] == "docker-gvisor"
+    assert "k8s" not in real
+    assert "toolchains_hostpath" not in real
 
     for bad_cfg in [
-        {"sandbox_mode": "k8s", "toolchains_hostpath": "/var/lib/aitown-agent/toolchains"},
-        {"sandbox_mode": "k8s", "k8s": {"toolchains_hostpath": "/var/lib/aitown-agent/toolchains"}},
-        {"sandbox_mode": "k8s", "k8s": {"toolchains_hostpath": ""}},
+        {"sandbox_mode": "docker-gvisor", "toolchains_hostpath": "/var/lib/aitown-agent/toolchains"},
+        {"sandbox_mode": "docker-gvisor", "k8s": {"namespace": "sandbox"}},
+        {"sandbox_mode": "k8s"},
+        {"sandbox_mode": "docker-gvisor", "docker_gvisor": "not-a-dict"},
     ]:
         monkeypatch.setattr(installer, "load_yaml", lambda _, cfg=bad_cfg: cfg)
-        with pytest.raises(ValueError, match="toolchains_hostpath"):
+        with pytest.raises(ValueError):
             installer.execution_config()
 
-    for bad_pvc in ["../bad", "Bad_Name", "bad pvc", 123]:
-        monkeypatch.setattr(
-            installer,
-            "load_yaml",
-            lambda _, pvc=bad_pvc: {"sandbox_mode": "k8s", "k8s": {"toolchains_pvc": pvc}},
-        )
-        with pytest.raises(ValueError, match="toolchains_pvc"):
-            installer.execution_config()
 
-    for ok_pvc in ["sandbox-toolchains-cache", "", "none", "NONE"]:
-        monkeypatch.setattr(
-            installer,
-            "load_yaml",
-            lambda _, pvc=ok_pvc: {"sandbox_mode": "k8s", "k8s": {"toolchains_pvc": pvc}},
-        )
-        assert installer.execution_config()["k8s"]["toolchains_pvc"] == ok_pvc
-
-
-def test_apply_plugins_respects_disabled_plugins_under_both_modes(tmp_path, monkeypatch):
+def test_apply_plugins_enforces_aitown_sandbox_and_respects_retired_plugins(tmp_path, monkeypatch):
     class FakeHermes(installer.Hermes):
         def __init__(self, home):
             super().__init__("hermes", home)
@@ -319,11 +303,7 @@ def test_apply_plugins_respects_disabled_plugins_under_both_modes(tmp_path, monk
     assert ("-p", "engineer", "plugins", "enable", "aitown-governance") in h.calls
     assert (tmp_path / "profiles" / "engineer" / "plugins" / "aitown-sandbox" / "__init__.py").is_file()
     assert not any("bubblewrap" in c for c in h.calls)
-
-    h.calls.clear()
-    monkeypatch.setattr(installer, "execution_config", lambda: {"sandbox_mode": "k8s"})
-    installer.apply_plugins(h, ["engineer"])
-    assert ("-p", "engineer", "plugins", "enable", "aitown-sandbox") in h.calls
+    assert not any("hermes-mobile-app-connector" in c and p == "engineer" for c in h.calls for p in [c[1] if len(c) > 1 else ""])
 
 
 def test_whitespace_padded_scalars_are_flagged():
@@ -918,41 +898,39 @@ def test_sync_profile_credentials_preserves_distinct_read_and_write_tokens(tmp_p
     assert installer.sync_profile_credentials(tmp_path) == []
 
 
-def test_sandbox_mode_env_sync_rolls_back_and_converges_all_modes(tmp_path, monkeypatch):
-    engineer=tmp_path/"profiles/engineer"
+def test_sandbox_mode_env_sync_converges_docker_gvisor(tmp_path, monkeypatch):
+    engineer = tmp_path / "profiles/engineer"
+    reviewer = tmp_path / "profiles/reviewer"
     engineer.mkdir(parents=True)
-    env_path=engineer/".env"
-    env_path.write_text("AITOWN_SANDBOX_MODE=risk\n",encoding="utf-8")
-    cfg={"sandbox_mode":"docker-gvisor"}
-    monkeypatch.setattr(installer,"execution_config",lambda:cfg)
+    reviewer.mkdir(parents=True)
+    eng_env_path = engineer / ".env"
+    rev_env_path = reviewer / ".env"
+    eng_env_path.write_text("AITOWN_SANDBOX_MODE=risk\n", encoding="utf-8")
+
+    monkeypatch.setattr(installer, "execution_config", lambda: {"sandbox_mode": "docker-gvisor"})
     installer.sync_profile_credentials(tmp_path)
-    assert installer._parse_dotenv(env_path)["AITOWN_SANDBOX_MODE"]=="docker-gvisor"
-    cfg.update({"sandbox_mode":"k8s","risk_routing":{"sensitive":"k8s"},"k8s":{"namespace":"sandbox","image":"image:tag","toolchains_pvc":"cache","cpu_limit":"2","memory_limit":"3Gi","active_deadline_seconds":3600}})
-    installer.sync_profile_credentials(tmp_path)
-    env=installer._parse_dotenv(env_path)
-    assert env["AITOWN_SANDBOX_MODE"]=="k8s" and env["AITOWN_SANDBOX_RISK_ROUTING"]=='{"sensitive":"k8s"}'
-    assert env["AITOWN_K8S_SANDBOX_NAMESPACE"]=="sandbox"
-    cfg["sandbox_mode"]="risk"
-    installer.sync_profile_credentials(tmp_path)
-    assert installer._parse_dotenv(env_path)["AITOWN_SANDBOX_MODE"]=="risk"
-    for mode,backend in (("docker-gvisor","aitown-docker-gvisor"),("k8s","aitown-k8s-sandbox"),("risk","aitown-sandbox")):
-        monkeypatch.setattr(installer,"effective_sandbox_mode",lambda mode=mode:mode)
-        wanted=installer.desired_config("engineer",{},home=tmp_path)
-        assert wanted["terminal"]["backend"]==backend
-        assert "aitown-sandbox" in wanted["plugins"]["enabled"]
-        assert "aitown-sandbox" not in wanted["plugins"]["disabled"]
+    assert installer._parse_dotenv(eng_env_path)["AITOWN_SANDBOX_MODE"] == "docker-gvisor"
+    assert installer._parse_dotenv(rev_env_path)["AITOWN_SANDBOX_MODE"] == "docker-gvisor"
+
+    for bad_mode in ("k8s", "risk", "local", "bubblewrap"):
+        monkeypatch.setattr(installer, "execution_config", lambda m=bad_mode: {"sandbox_mode": m})
+        with pytest.raises(ValueError, match="unsupported sandbox_mode"):
+            installer.sync_profile_credentials(tmp_path)
 
 
-@pytest.mark.parametrize("bad",[
-    {"sandbox_mode":"risk","risk_routing":{"unknown":"k8s"}},
-    {"sandbox_mode":"risk","risk_routing":{"sensitive":"local"}},
-    {"sandbox_mode":"risk","toolchains_hostpath":"/host"},
+@pytest.mark.parametrize("bad", [
+    {"sandbox_mode": "risk"},
+    {"sandbox_mode": "k8s"},
+    {"sandbox_mode": "docker-gvisor", "k8s": {"namespace": "sandbox"}},
+    {"sandbox_mode": "docker-gvisor", "toolchains_hostpath": "/host"},
 ])
-def test_execution_config_rejects_invalid_routing_and_hostpath(tmp_path,monkeypatch,bad):
-    cfg_dir=tmp_path/"config";cfg_dir.mkdir()
-    (cfg_dir/"execution.yaml").write_text(yaml.safe_dump(bad),encoding="utf-8")
-    monkeypatch.setattr(installer,"FACTORY",cfg_dir)
-    with pytest.raises(ValueError): installer.execution_config()
+def test_execution_config_rejects_invalid_routing_and_hostpath(tmp_path, monkeypatch, bad):
+    cfg_dir = tmp_path / "config"
+    cfg_dir.mkdir()
+    (cfg_dir / "execution.yaml").write_text(yaml.safe_dump(bad), encoding="utf-8")
+    monkeypatch.setattr(installer, "FACTORY", cfg_dir)
+    with pytest.raises(ValueError):
+        installer.execution_config()
 
 
 def test_github_app_jwt_signing_minting_and_rotation(tmp_path, monkeypatch):
@@ -1174,6 +1152,7 @@ def test_apply_policy_removes_from_list_preserving_other_plugins():
         "quota",
         "tokeneconomizer",
         "google",
+        "hermes-mobile-app-connector",
     ]
     assert out["plugins"]["disabled"] == ["some-disabled-plugin"]
     assert out["plugins"]["entries"]["hermes-security"]["allow_gateway_injection"] is False
@@ -1248,18 +1227,18 @@ def test_remove_retired_plugins_and_drift_report(tmp_path):
     assert after == []
 
 
-def test_hermes_wrapper_disables_lazy_installs_and_cleans_mobile_connector_markers(tmp_path):
+def test_hermes_wrapper_disables_lazy_installs_and_cleans_retired_plugin_markers(tmp_path):
     h = installer.Hermes("hermes", tmp_path)
     assert h.env["HERMES_DISABLE_LAZY_INSTALLS"] == "1"
 
     default_cache = tmp_path / "cache"
     default_cache.mkdir(parents=True)
-    (default_cache / "default-plugins.installing-hermes-mobile-app-connector").write_text("", encoding="utf-8")
-    (tmp_path / "plugins" / "hermes-mobile-app-connector").mkdir(parents=True)
+    (default_cache / "default-plugins.installing-snyk").write_text("", encoding="utf-8")
+    (tmp_path / "plugins" / "snyk").mkdir(parents=True)
     (tmp_path / "config.yaml").write_text(
         yaml.safe_dump({
-            "plugins": {"enabled": ["aitown-governance", "hermes-mobile-app-connector"]},
-            "_default_plugins_installed": ["hermes-mobile-app-connector", "some-other-default"],
+            "plugins": {"enabled": ["aitown-governance", "snyk"]},
+            "_default_plugins_installed": ["snyk", "hermes-mobile-app-connector"],
         }),
         encoding="utf-8",
     )
@@ -1267,39 +1246,111 @@ def test_hermes_wrapper_disables_lazy_installs_and_cleans_mobile_connector_marke
     eng_dir = tmp_path / "profiles" / "engineer"
     eng_cache = eng_dir / "cache"
     eng_cache.mkdir(parents=True)
-    (eng_cache / "default-plugins.placed-hermes-mobile-app-connector").write_text("", encoding="utf-8")
-    (eng_cache / "left-core-default-hermes-mobile-app-connector.failed").write_text("", encoding="utf-8")
+    (eng_cache / "default-plugins.placed-snyk").write_text("", encoding="utf-8")
+    (eng_cache / "left-core-default-snyk.failed").write_text("", encoding="utf-8")
     (eng_cache / "unrelated-cache-file").write_text("keep", encoding="utf-8")
     (eng_dir / "config.yaml").write_text(
-        yaml.safe_dump({"plugins": {"enabled": ["aitown-governance"]}, "_default_plugins_installed": ["hermes-mobile-app-connector"]}),
+        yaml.safe_dump({"plugins": {"enabled": ["aitown-governance"]}, "_default_plugins_installed": ["snyk"]}),
         encoding="utf-8",
     )
 
-    before = [d for d in installer.drift_report(h, ["engineer"], False, None) if "hermes-mobile-app-connector" in d]
+    before = [d for d in installer.drift_report(h, ["engineer"], False, None) if "snyk" in d]
     assert sorted(before) == [
-        "default: retired plugin hermes-mobile-app-connector present",
-        "engineer: retired plugin hermes-mobile-app-connector present",
+        "default: retired plugin snyk present",
+        "engineer: retired plugin snyk present",
     ]
 
     changes = installer.remove_retired_plugins(h, ["engineer"])
-    assert any("default: retired plugin hermes-mobile-app-connector removed" in c for c in changes)
-    assert any("default-plugins.installing-hermes-mobile-app-connector removed" in c for c in changes)
-    assert any("default: retired plugin hermes-mobile-app-connector removed from _default_plugins_installed" in c for c in changes)
-    assert any("default-plugins.placed-hermes-mobile-app-connector removed" in c for c in changes)
-    assert any("left-core-default-hermes-mobile-app-connector.failed removed" in c for c in changes)
-    assert not (default_cache / "default-plugins.installing-hermes-mobile-app-connector").exists()
-    assert not (eng_cache / "default-plugins.placed-hermes-mobile-app-connector").exists()
-    assert not (eng_cache / "left-core-default-hermes-mobile-app-connector.failed").exists()
+    assert any("default: retired plugin snyk removed" in c for c in changes)
+    assert any("default-plugins.installing-snyk removed" in c for c in changes)
+    assert any("default: retired plugin snyk removed from _default_plugins_installed" in c for c in changes)
+    assert any("default-plugins.placed-snyk removed" in c for c in changes)
+    assert any("left-core-default-snyk.failed removed" in c for c in changes)
+    assert not (default_cache / "default-plugins.installing-snyk").exists()
+    assert not (eng_cache / "default-plugins.placed-snyk").exists()
+    assert not (eng_cache / "left-core-default-snyk.failed").exists()
     assert (eng_cache / "unrelated-cache-file").is_file()
 
     default_cfg = yaml.safe_load((tmp_path / "config.yaml").read_text(encoding="utf-8"))
     assert default_cfg["plugins"]["enabled"] == ["aitown-governance"]
-    assert default_cfg["_default_plugins_installed"] == ["some-other-default"]
+    assert default_cfg["_default_plugins_installed"] == ["hermes-mobile-app-connector"]
     eng_cfg = yaml.safe_load((eng_dir / "config.yaml").read_text(encoding="utf-8"))
     assert eng_cfg["_default_plugins_installed"] == []
 
     after = [d for d in installer.drift_report(h, ["engineer"], False, None) if "retired plugin" in d]
     assert after == []
+
+
+def test_dashboard_home_catalog_plugin_applied_and_drift_checked(tmp_path, monkeypatch):
+    mobile_sha = installer.plugin_specs()["hermes-mobile-app-connector"]["ref"]
+
+    class FakeHermes(installer.Hermes):
+        def __init__(self, home):
+            super().__init__("hermes", home)
+            self.calls = []
+
+        def run(self, *args, **kwargs):
+            self.calls.append(args)
+            if len(args) >= 6 and args[0] == "-p" and args[2:4] == ("plugins", "install"):
+                profile = args[1]
+                source = args[4]
+                ref = args[args.index("--ref") + 1]
+                pdir = self.profile_dir(profile)
+                meta_path = pdir / "plugins" / ".install-metadata.json"
+                meta_path.parent.mkdir(parents=True, exist_ok=True)
+                meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.is_file() else {}
+                meta[source] = {"pinned": True, "revision": ref}
+                meta_path.write_text(json.dumps(meta), encoding="utf-8")
+                if "--enable" in args:
+                    cfg_path = pdir / "config.yaml"
+                    data = yaml.safe_load(cfg_path.read_text(encoding="utf-8")) if cfg_path.is_file() else {}
+                    plugins = data.setdefault("plugins", {})
+                    enabled = list(plugins.get("enabled") or [])
+                    if source not in enabled:
+                        enabled.append(source)
+                    plugins["enabled"] = enabled
+                    cfg_path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+            elif len(args) >= 5 and args[0] == "-p" and args[2:4] == ("plugins", "enable"):
+                cfg_path = self.profile_dir(args[1]) / "config.yaml"
+                data = yaml.safe_load(cfg_path.read_text(encoding="utf-8")) if cfg_path.is_file() else {}
+                plugins = data.setdefault("plugins", {})
+                enabled = list(plugins.get("enabled") or [])
+                if args[4] not in enabled:
+                    enabled.append(args[4])
+                plugins["enabled"] = enabled
+                cfg_path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+            return ""
+
+    h = FakeHermes(tmp_path)
+    (tmp_path / "config.yaml").write_text(yaml.safe_dump({"plugins": {"enabled": []}}), encoding="utf-8")
+    for prof in ("architect-lead", "engineer", "reviewer"):
+        pdir = tmp_path / "profiles" / prof
+        pdir.mkdir(parents=True)
+        (pdir / "config.yaml").write_text(yaml.safe_dump({"plugins": {"enabled": []}}), encoding="utf-8")
+
+    # Skip tokeneconomizer network clone in this unit test while keeping real checks for all other plugins.
+    specs = installer.plugin_specs()
+    specs.pop("tokeneconomizer", None)
+    monkeypatch.setattr(installer, "plugin_specs", lambda: specs)
+
+    before = [d for d in installer.drift_report(h, ["architect-lead", "engineer", "reviewer"], False, None)
+              if "hermes-mobile-app-connector" in d]
+    assert f"default: plugin hermes-mobile-app-connector at none (want {mobile_sha[:12]})" in before
+    assert "default: plugin hermes-mobile-app-connector not enabled in config.yaml" in before
+    assert f"architect-lead: plugin hermes-mobile-app-connector at none (want {mobile_sha[:12]})" in before
+
+    changes = installer.apply_plugins(h, ["architect-lead", "engineer", "reviewer"])
+    assert f"default: plugin hermes-mobile-app-connector @ {mobile_sha[:12]}" in changes
+    assert f"architect-lead: plugin hermes-mobile-app-connector @ {mobile_sha[:12]}" in changes
+
+    after = [d for d in installer.drift_report(h, ["architect-lead", "engineer", "reviewer"], False, None)
+             if "hermes-mobile-app-connector" in d]
+    assert after == []
+    # Never installed on engineer or reviewer workers
+    assert not any(
+        len(c) >= 5 and c[1] in {"engineer", "reviewer"} and c[4] == "hermes-mobile-app-connector"
+        for c in h.calls
+    )
 
 
 def test_auxiliary_triage_defaults_seed_missing_and_preserve_operator_overrides(tmp_path):

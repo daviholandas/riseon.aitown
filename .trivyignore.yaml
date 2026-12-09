@@ -1,8 +1,3 @@
 # Explicit, time-bounded Trivy config exceptions (checked by validate.yml).
-# Every entry requires a clear statement and an expiration date.
-misconfigurations:
-  - id: KSV-0053
-    paths:
-      - spoke/policies/rbac-hermes.yaml
-    statement: "Intentional: hermes-k8s-sandbox Role is strictly namespace-scoped to `sandbox` for ephemeral pod exec when k8s mode is enabled; pods have automountServiceAccountToken=false."
-    expired_at: 2027-06-01
+# Zero active exceptions: hermes-k8s-sandbox RBAC was removed in favor of Hub gVisor containers.
+misconfigurations: []

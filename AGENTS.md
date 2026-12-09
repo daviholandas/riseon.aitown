@@ -6,16 +6,17 @@
 - **Workstation** runs `aitown` CLI, Terraform (`terraform/`), SOPS+age encryption (`~/.config/sops/age/keys.txt` never leaves the workstation), and Ansible/SSH orchestration.
 - **Hub VPS (`2 vCPU / 8 GB`)** runs 100% containerized under Docker + gVisor (`runsc`): Headscale (`:443` TLS-ALPN-01, `:3478/udp` DERP), Caddy (Tailnet TLS via Cloudflare DNS-01), Komodo, Hindsight + pgvector, Hermes Agent, and `cmd/sandbox-broker`.
 - **Spoke VPS (`4 vCPU / 16 GB`)** runs K3s + Argo CD (`spoke/clusters/main/root-application.yaml`), Forgejo (Git + OCI), Woodpecker CI (Kubernetes backend), Envoy Gateway (`internal-gateway` vs opt-in `public-gateway`), cert-manager (Cloudflare DNS-01), VictoriaMetrics, Grafana, and Renovate.
-- **Software Factory (`factory/`)** is natively absorbed (`config/`, `profiles/`, `plugin/`, `sandbox/`, `scripts/`, `tests/`), supporting both on-prem `Forgejo + Woodpecker CI` (default) and optional `GitHub` adapters, with `aitown-docker-gvisor` / `aitown-k8s-sandbox` risk-based worker sandboxing.
+- **Software Factory (`factory/`)** is natively absorbed (`config/`, `profiles/`, `plugin/`, `sandbox/`, `scripts/`, `tests/`), supporting both on-prem `Forgejo + Woodpecker CI` (default) and optional `GitHub` adapters, with 100% Hub Docker+gVisor container worker sandboxing (`aitown-sandbox` / `aitown-docker-gvisor` via `cmd/sandbox-broker` + `cmd/sandbox-egress-proxy`).
 
 ## Development Commands
 
 ```bash
 make cli-build        # Build bin/aitown (English Cobra CLI, stdlib table status)
-make broker-build     # Build bin/sandbox-broker (gVisor container broker)
-make cli-test         # Run go vet ./... && go test -race ./...
-make factory-test     # Run absorbed Software Factory unit tests (490 tests)
-make security-static  # Run static security invariant audit (22 checks)
+make broker-build       # Build bin/sandbox-broker (gVisor container broker)
+make egress-proxy-build # Build bin/sandbox-egress-proxy (allowlisted anti-SSRF proxy)
+make cli-test           # Run go vet ./... && go test -race ./...
+make factory-test       # Run absorbed Software Factory pytest suite
+make security-static    # Run static security invariant audit (26 checks)
 make validate         # Run full local IaC, container, Go, and Factory checks
 ```
 
@@ -24,7 +25,7 @@ make validate         # Run full local IaC, container, Go, and Factory checks
 - **Language:** Go CLI (`cmd/`, `internal/`), documentation (`README.md`, `docs/en/`), skills (`skills/`), and factory agent SOULs/skills (`factory/profiles/`) are written in **English**. Complete Portuguese mirrors live at `README.pt-BR.md` and `docs/pt-BR/`.
 - **Minimal Go dependencies:** Use stdlib + `cobra`, `yaml.v3`, `golang.org/x/crypto`, `golang.org/x/term`. Do not add Bubble Tea, Lipgloss, or external TUI frameworks.
 - **Hub container boundaries:** Never mount `/var/run/docker.sock` inside Hermes or worker containers. Pin external images in `hub/compose.yaml` and `security/images.lock.yaml` by 64-hex `sha256` digests.
-- **Spoke K3s boundaries:** Keep `pod-security.kubernetes.io/enforce: restricted` for `ci`, `sandbox`, and `products`; keep `default-deny-all` NetworkPolicies; never expose HTTP-01 port 80; require explicit `aitown.io/public-ingress: "allowed"` to attach HTTPRoutes to `public-gateway`.
+- **Spoke K3s boundaries:** Keep `pod-security.kubernetes.io/enforce: restricted` for `ci`, `renovate`, and `products`; keep `default-deny-all` NetworkPolicies; never expose HTTP-01 port 80; require explicit `aitown.io/public-ingress: "allowed"` to attach HTTPRoutes to `public-gateway`.
 - **No personal identifiers or secrets:** Never commit IPs, VPS IDs, private domains, personal repos, or plaintext private keys/age keys. Always run `./bin/aitown security audit --static --json` before committing.
 
 ## Quality Gate Before Finishing Any Change

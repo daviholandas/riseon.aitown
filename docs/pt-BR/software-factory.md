@@ -13,7 +13,7 @@ A governança e o motor multiagente anteriormente mantidos em um repositório se
   - `architect-lead` — Triagem, refinamento de backlog, roteamento de risco e gates de aprovação (`operator` / `needs_operator`);
   - `engineer` — Implementação isolada em branch, execução de testes e abertura de PR;
   - `reviewer` — Revisão independente de código, verificação de critérios e sinalização de bloqueios.
-- **Plugins Hermes Pinados (`factory/config/plugins.yaml`) & Memória Nativa:** Núcleo de 8 plugins (`aitown-governance`, `aitown-sandbox`, `advanced-delegation`, `hermes-security`, `security-guidance`, `quota`, `tokeneconomizer`, `google`) combinado à memória episódica nativa `hindsight` (leitura+escrita no `architect-lead` e somente leitura nos workers). **Zero CLIs externos de agentes de código** (`claude-code`, `codex`, etc.) são instalados no Hub.
+- **Plugins Hermes Pinados (`factory/config/plugins.yaml`) & Memória Nativa:** Núcleo de 9 plugins ativos (8 instalados: `aitown-governance`, `aitown-sandbox`, `advanced-delegation`, `hermes-security`, `quota`, `tokeneconomizer`, `google` e `hermes-mobile-app-connector` apenas no `architect-lead` + `default`, somados ao built-in `security-guidance` no `engineer`) combinado à memória episódica nativa `hindsight` (leitura+escrita no `architect-lead` e somente leitura nos workers). **Zero CLIs externos de agentes de código** (`claude-code`, `codex`, etc.) são instalados no Hub.
 - `factory/tests/` — Suíte abrangente (`pytest`) executada localmente via `make factory-test`.
 
 ## Adaptadores de Forja Plugáveis (`ForgejoClient` & `GitHubClient`)
@@ -23,15 +23,13 @@ A fábrica suporta tanto o **Forgejo on-premise** no Spoke quanto **GitHub** (po
 - Validação estrita de nomes de repositório e referências (`valid_repo`, `valid_ref`) bloqueando traversal (`..`).
 - Resolução portável de credenciais via `AITOWN_HERMES_ROOT`, `RISEON_HERMES_ROOT` ou `HERMES_HOME`.
 
-## Roteamento de Sandbox por Nível de Risco (`RiskRoutedSandboxProvider`) & Esteiras GitSecOps
+## Sandboxing em Containers Hub gVisor (`ContainerSandboxProvider`) & Esteiras GitSecOps
 
-Cada tarefa no quadro Kanban é encaminhada automaticamente ao ambiente de execução proporcional ao risco:
+100% da execução dos workers (`engineer`, `reviewer`) roda em containers efêmeros Docker + **gVisor (`runsc`)** no Hub (`sandbox_mode: docker-gvisor` em `factory/config/execution.yaml`), enquanto os níveis de risco no Kanban (`routine`, `feature`, `sensitive`, `infra`) permanecem ativos no motor de políticas para governar gates de aprovação humana, especificações e merge:
 
-1. **Tarefas `routine` e `feature` → `docker-gvisor` (`aitown-docker-gvisor`)**:
-   - Executadas no Hub via `sandbox-broker` em containers efêmeros com runtime kernel user-space **`runsc` (gVisor)**, inicialização em subsegundos e sem acesso ao `docker.sock`.
-2. **Tarefas `sensitive` e `infra` → `k8s` (`aitown-k8s-sandbox`)**:
-   - Executadas no Spoke em Pods efêmeros no namespace `sandbox` sob perfil PSA `restricted` e NetworkPolicy `default-deny`.
-3. **Promoção GitSecOps de Imagens**:
+1. **Execução Isolada no Hub (`aitown-sandbox` / `aitown-docker-gvisor`)**:
+   - Subprocessos sobem via `sandbox-broker` (`/run/sandbox-broker/broker.sock`) em containers efêmeros `runsc`, sem acesso ao `docker.sock`, na rede `aitown-sandbox-net` (`internal: true`) com egress restrito pelo `sandbox-egress-proxy`.
+2. **Promoção GitSecOps de Imagens**:
    - O template `templates/pipelines/woodpecker/container-delivery.woodpecker.yaml` executa `gitleaks`, scan `trivy fs`, build OCI rootless com Buildah, geração de SBOM CycloneDX + portão `trivy image` (`HIGH,CRITICAL`) e push por digest imutável (`--digestfile`) para o Forgejo Registry antes da reconciliação pelo Argo CD.
 
 ## Operação via CLI & Testes
@@ -39,13 +37,15 @@ Cada tarefa no quadro Kanban é encaminhada automaticamente ao ambiente de execu
 ```bash
 # Inspecionar e gerenciar o estado da fábrica via CLI Go
 ./bin/aitown factory --help
+./bin/aitown factory mode docker-gvisor
 
 # Executar toda a suíte de testes unitários e de comportamento da fábrica
 make factory-test
 ```
 
-### Autenticação do Plugin Google Gemini (`google`)
+### App Mobile Hermes & Autenticação Google Gemini (`google`)
 
+- **Hermes Mobile (`hermes-mobile-app-connector`):** Ativado exclusivamente no `architect-lead` e na home `default` (nunca nos workers `engineer`/`reviewer`). Pareie o app iOS/Android exclusivamente pela URL privada na Tailscale (`https://hermes.internal.<dominio>`). A imagem `hub/images/hermes/Dockerfile` já pré-instala `cryptography>=50,<51` para previews cifrados em AES-256-GCM.
 - **Google AI Ultra (OAuth PKCE + DPoP):** As credenciais são vinculadas ao dispositivo — nunca copie arquivos de autenticação da sua estação. Faça o login diretamente no container `hermes` do Hub via encaminhamento de porta SSH (`hermes model` -> Google AI Ultra).
 - **Gemini API Key:** Envie `GOOGLE_API_KEY` via streaming SOPS+age para o runtime do `hermes` no Hub (`secrets/examples/hermes-runtime.example.yaml`).
 

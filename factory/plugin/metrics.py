@@ -153,7 +153,6 @@ def get_agents(ctx: FactoryContext) -> dict[str, Any]:
         })
 
     kube_info = {
-        "k8s_sandbox": _kubeconfig_jwt_expiry(ctx.kube_dir / "k8s-sandbox.yaml"),
         "observer": _kubeconfig_jwt_expiry(ctx.kube_dir / "observer.yaml"),
     }
     execution = _sandbox_mode_from_repo(ctx)

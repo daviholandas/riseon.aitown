@@ -30,7 +30,7 @@ A CLI `aitown` (`cmd/aitown/main.go`) substitui scripts dispersos e uma TUI anti
 | `aitown smoke` | Executa provas ponta a ponta de prontidão do Hub, Spoke e malha privada |
 | `aitown status [--watch]` | Exibe o estado do Hub, Spoke e serviços em tabela enxuta ou modo `--watch` / `--json` |
 | `aitown tunnel` | Abre túneis SSH autenticados para os painéis privados sem expor portas públicas |
-| `aitown factory` | Interage com os fluxos da Software Factory absorvida (`factory/`) |
+| `aitown factory status\|mode\|sync\|verify` | Interage com a Factory, valida `aitown factory mode docker-gvisor` e sincroniza/verifica perfis |
 
 ## Mapa de Portas dos Túneis Privados (`aitown tunnel`)
 

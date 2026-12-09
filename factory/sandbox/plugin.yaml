@@ -2,11 +2,10 @@ name: aitown-sandbox
 version: 1.0.0
 manifest_version: 2
 api_version: 1
-description: "AI Town container sandbox backend: gVisor (runsc) via Hub sandbox-broker and remote Spoke K3s ephemeral Pods with risk-based routing"
+description: "AI Town container sandbox backend: ephemeral gVisor (runsc) containers via Hub sandbox-broker"
 author: AI Town Contributors
 license: Apache-2.0
-tags: [sandbox, gvisor, kubernetes]
+tags: [sandbox, gvisor, docker]
 provides_terminal_backends:
   - aitown-sandbox
   - aitown-docker-gvisor
-  - aitown-k8s-sandbox

@@ -20,13 +20,13 @@ Security is enforced structurally across five GitSecOps defensive rings and audi
   - Allowlisted base images only.
   - Strict CPU (`1.5` vCPU), RAM (`2048 MiB` cap), PID limit (`512`), and TTL (`3600s`) ceilings.
   - Rejected `docker.sock` binds, proxy env overrides (`HTTP_PROXY`/`HTTPS_PROXY`), or host path escapes.
-- **Bounded sandbox package-registry egress:** Hub sandboxes sit on `aitown-sandbox-net` (`internal: true`) and access package registries strictly through `sandbox-egress-proxy` (`hub/sandbox/egress-allowlist.yaml`), which enforces non-wildcard domain allowlists, `443`/`80`-only port limits, and anti-DNS-rebinding checks blocking loopback, RFC1918, cloud metadata, and Tailnet ranges unless explicitly allowlisted in `allowed_tailnet_hosts`.
-- Sensitive/infrastructure coding tasks route automatically (`factory/config/execution.yaml` -> `risk`) to ephemeral Spoke Pods in namespace `sandbox` under `pod-security.kubernetes.io/enforce: restricted` and L4 CIDR-restricted `allow-sandbox-egress` blocking RFC1918/Tailnet/metadata (an optional L7 egress proxy can also be added inside `sandbox` once Forgejo OCI is live).
+- **Bounded sandbox package-registry egress:** 100% of worker sandboxes run on the Hub over `aitown-sandbox-net` (`internal: true`) and access package registries strictly through `sandbox-egress-proxy` (`hub/sandbox/egress-allowlist.yaml`), which enforces non-wildcard domain allowlists, `443`/`80`-only port limits, and anti-DNS-rebinding checks blocking loopback, RFC1918, cloud metadata, and Tailnet ranges unless explicitly allowlisted in `allowed_tailnet_hosts`.
+- **Tailnet-only Hermes Mobile & strictly read-only Spoke RBAC:** `hermes-mobile-app-connector` is enabled only on `architect-lead` + dashboard home and pairs strictly through the Tailnet-bound `https://hermes.internal.<domain>` proxy (`hermes-observer` on Spoke holds zero Pod-create or Pod-exec permissions).
 
 ## 3. Zero-Trust Tailnet & Ingress Isolation
 
 - `hub/headscale/acl.hujson` forbids wildcard `*:*` rules and restricts Spoke workloads from calling Hub admin control ports.
-- `spoke/policies/namespaces.yaml` enforces Pod Security Admission (`restricted` for `ci`, `sandbox`, `products`).
+- `spoke/policies/namespaces.yaml` enforces Pod Security Admission (`restricted` for `ci`, `renovate`, `products`).
 - `spoke/policies/network-policies.yaml` seeds `default-deny-all` across every managed namespace.
 - `spoke/policies/gateway-policy.yaml` + `spoke/clusters/main/platform/envoy-routes/internal-routes.yaml` bind `ClientTrafficPolicy` (`TLS >= 1.3`), rate limiting, security headers (`HSTS`, `X-Frame-Options: DENY`, `nosniff`), and separate `internal-gateway` from opt-in `public-gateway`.
 

@@ -75,7 +75,7 @@ make provision
 During convergence:
 - Both hosts enforce fail-closed `nftables` (`drop` default policy; Hub exposes bootstrap `22/tcp`, `443/tcp`, `3478/udp`; Spoke keeps zero HTTP/HTTPS public ports in default `tunnel` mode, exposing only bootstrap `22/tcp`).
 - Hub starts Docker Engine with `runsc` (gVisor) configured for agent sandboxes, `sandbox-broker` enforcing container policy without exposing `docker.sock` to Hermes, Headscale coordination, Caddy internal Tailnet TLS, Komodo Core/Periphery, Hindsight + `pgvector`, and Hermes + the absorbed `factory/` engine.
-- Spoke brings up single-node K3s with namespace Pod Security Admission (`restricted` for `ci`, `renovate`, `sandbox`, `products`; `baseline` for `argocd`, `forge`, `monitoring`), default-deny NetworkPolicies, and Argo CD App-of-Apps syncing Forgejo, Woodpecker CI (GitSecOps rootless Buildah + `gitleaks`/`trivy`), Envoy Gateway, `cloudflared`, cert-manager, VictoriaMetrics, and Grafana.
+- Spoke brings up single-node K3s with namespace Pod Security Admission (`restricted` for `ci`, `renovate`, `products`; `baseline` for `argocd`, `forge`, `monitoring`), default-deny NetworkPolicies, and Argo CD App-of-Apps syncing Forgejo, Woodpecker CI (GitSecOps rootless Buildah + `gitleaks`/`trivy`), Envoy Gateway, `cloudflared`, cert-manager, VictoriaMetrics, and Grafana.
 
 ## 5. Secrets Streaming (Workstation-Only SOPS)
 
@@ -98,6 +98,8 @@ make smoke
 ```
 
 To inspect private dashboards (`9119`, `9120`, `8888`, `8080`, `3000`, `8000`, `3001`) without opening public firewall ports, use Tailnet DNS or SSH tunnels via `aitown tunnel`.
+
+Optionally pair the Hermes Mobile iOS/Android companion app (`hermes-mobile-app-connector` on `architect-lead`) directly against the Tailscale-bound dashboard URL `https://hermes.internal.<domain>`.
 
 ## 7. Optional Post-Bootstrap Cloudflare Hardening & Public Ingress
 

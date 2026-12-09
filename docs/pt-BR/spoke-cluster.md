@@ -19,7 +19,6 @@ Todo namespace gerenciado impõe **NetworkPolicy padrão `default-deny`** (`sec-
 | `monitoring` | `baseline` | VictoriaMetrics + Grafana | Somente `internal-gateway` |
 | `ci` | `restricted` | Woodpecker CI Server & Kubernetes Agent (Buildah rootless) | Somente `internal-gateway` |
 | `renovate` | `restricted` | Automação de atualização de dependências | Sem ingress |
-| `sandbox` | `restricted` | Pods efêmeros para tarefas de alto risco (`aitown-k8s-sandbox`) | Sem ingress (`default-deny`) |
 | `products` | `restricted` | Aplicações construídas e promovidas pela fábrica | Opt-in explícito em `public-gateway` |
 
 ## Forgejo & Woodpecker CI On-Premise
@@ -31,7 +30,7 @@ Todo namespace gerenciado impõe **NetworkPolicy padrão `default-deny`** (`sec-
 
 ## Permissões do Hub no Spoke (`hermes-observer`)
 
-O Hermes (no Hub) nunca recebe credenciais `cluster-admin` irrestritas. O Spoke provisiona a conta de serviço e RBAC **`hermes-observer`**, concedendo acesso somente leitura a pods, deployments, eventos e logs necessários para diagnóstico e verificação pela fábrica, além de regras delimitadas ao namespace `sandbox` quando o modo Kubernetes está ativo.
+O Hermes (no Hub) nunca recebe credenciais `cluster-admin` irrestritas nem permissão de criar ou executar Pods no Spoke. O Spoke provisiona a conta de serviço e RBAC **`hermes-observer`** no namespace `monitoring`, concedendo acesso estritamente somente leitura (`get`/`list`/`watch`) a pods, deployments, eventos e logs necessários para diagnóstico e verificação pela fábrica.
 
 ## Acesso aos Painéis Internos
 

@@ -25,7 +25,7 @@ Dividir a plataforma em dois nós fisicamente separados interligados por uma mal
    - Forgejo (Git + registry de containers OCI)
    - Woodpecker CI (backend Kubernetes com Buildah rootless)
    - Envoy Gateway (`internal-gateway` vs `public-gateway` opt-in) + cert-manager
-   - VictoriaMetrics + Grafana + Renovate + namespaces isolados `sandbox`/`products`
+   - VictoriaMetrics + Grafana + Renovate + namespace isolado `products`
 
 ## Consequências
 

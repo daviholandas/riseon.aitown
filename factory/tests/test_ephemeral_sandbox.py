@@ -45,16 +45,19 @@ def test_detect_project_stack_has_no_testcontainers_guesswork(tmp_path):
     assert stack["integration_evidence"] == "github_actions"
 
 
-def test_execution_yaml_uses_static_toolchains_pvc_without_hostpath(monkeypatch):
+def test_execution_yaml_enforces_docker_gvisor_and_rejects_k8s_or_hostpath(monkeypatch):
     installer = _load_installer()
     cfg = installer.execution_config()
-    assert cfg["k8s"]["toolchains_pvc"] == "sandbox-toolchains-cache"
-    assert "toolchains_hostpath" not in cfg["k8s"]
+    assert cfg["sandbox_mode"] == "docker-gvisor"
+    assert "k8s" not in cfg
+    assert "toolchains_hostpath" not in cfg
 
-    monkeypatch.setattr(
-        installer,
-        "load_yaml",
-        lambda _: {"sandbox_mode": "k8s", "k8s": {"toolchains_hostpath": "/var/lib/aitown-agent/toolchains"}},
-    )
-    with pytest.raises(ValueError, match="toolchains_hostpath"):
-        installer.execution_config()
+    for bad_cfg in (
+        {"sandbox_mode": "k8s"},
+        {"sandbox_mode": "risk"},
+        {"sandbox_mode": "docker-gvisor", "k8s": {"namespace": "sandbox"}},
+        {"sandbox_mode": "docker-gvisor", "toolchains_hostpath": "/var/lib/aitown-agent/toolchains"},
+    ):
+        monkeypatch.setattr(installer, "load_yaml", lambda _, c=bad_cfg: c)
+        with pytest.raises(ValueError):
+            installer.execution_config()

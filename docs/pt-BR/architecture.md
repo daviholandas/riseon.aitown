@@ -28,7 +28,7 @@ flowchart LR
     ENV["Envoy Gateway (internal vs public via Túnel)"]
     CM["cert-manager (Cloudflare DNS-01)"]
     OBS["VictoriaMetrics + Grafana + Renovate"]
-    SBX["Namespaces sandbox & products (PSA restricted)"]
+    SBX["Namespace products (PSA restricted)"]
     CFD -->|Cluster-local :443| ENV
   end
   HUB -->|Tailnet + APIs / RBAC somente leitura| SPOKE
@@ -58,7 +58,7 @@ O Spoke executa um cluster **K3s** single-node endurecido, reconciliado pelo **A
 - **SSH apenas na Tailnet pós-bootstrap**: `./bin/aitown security lockdown-ssh` fecha a porta pública `22/tcp` após validar conectividade `100.x` em `tailscale0`.
 - **cert-manager**: Emissão automatizada de certificados TLS via Cloudflare DNS-01, mantendo a porta `80/tcp` fechada.
 - **VictoriaMetrics + Grafana (`monitoring`) & Renovate (`renovate`)**: Métricas, painéis internos e atualização contínua de dependências.
-- **Namespaces `sandbox` & `products`**: Execução isolada de tarefas sensíveis/infra em Pods efêmeros e hospedagem de produtos publicados.
+- **Namespace `products` & `renovate`**: Hospedagem isolada de produtos publicados (`PSA restricted`) e automação de dependências (`renovate`), enquanto todos os workers da fábrica rodam no Hub via containers gVisor.
 
 ## As Quatro Camadas de Controle
 

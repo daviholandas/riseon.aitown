@@ -13,7 +13,7 @@ REPO = Path(__file__).resolve().parent.parent
 PROFILES = REPO / "profiles"
 WORKERS = ["engineer", "reviewer"]
 ALL = ["architect-lead", *WORKERS]
-ALLOWED_SANDBOX_BACKENDS = {"aitown-sandbox", "aitown-docker-gvisor", "aitown-k8s-sandbox"}
+ALLOWED_SANDBOX_BACKENDS = {"aitown-sandbox", "aitown-docker-gvisor"}
 
 spec = importlib.util.spec_from_file_location("install_profiles", REPO / "scripts" / "install_profiles.py")
 assert spec and spec.loader
@@ -163,9 +163,9 @@ def dispatch_violations(dispatch: list[str], backend_of) -> list[str]:
 def test_dispatch_guard_rejects_local_and_accepts_sandboxes():
     for name in WORKERS:
         assert dispatch_violations([name], lambda _: "local") == [name]
+        assert dispatch_violations([name], lambda _: "aitown-k8s-sandbox") == [name]
         assert dispatch_violations([name], lambda _: "aitown-sandbox") == []
         assert dispatch_violations([name], lambda _: "aitown-docker-gvisor") == []
-        assert dispatch_violations([name], lambda _: "aitown-k8s-sandbox") == []
     assert dispatch_violations([], lambda _: "local") == []
 
 
@@ -179,7 +179,7 @@ def test_plugins_pinned_to_full_sha_and_known_profiles():
     doc = yaml.safe_load((REPO / "config" / "plugins.yaml").read_text(encoding="utf-8"))
     plugins = doc["plugins"]
     retired = set(doc.get("retired_plugins") or [])
-    assert {"antigravity-oauth", "antigravity-subscription-directsdk", "snyk", "bubblewrap", "hermes-mobile-app-connector"} <= retired
+    assert {"antigravity-oauth", "antigravity-subscription-directsdk", "snyk", "bubblewrap"} <= retired
     assert retired.isdisjoint(set(plugins))
     for name in ALL:
         enabled = set(cfg(name).get("plugins", {}).get("enabled") or [])
@@ -196,6 +196,11 @@ def test_plugins_pinned_to_full_sha_and_known_profiles():
     assert plugins["aitown-sandbox"]["profiles"] == ["engineer", "reviewer"]
     assert plugins["aitown-governance"]["profiles"] == ["architect-lead", "engineer", "reviewer"]
     assert plugins["google"]["profiles"] == ["architect-lead", "engineer", "reviewer"]
+    assert plugins["hermes-mobile-app-connector"]["profiles"] == ["architect-lead"]
+    assert plugins["hermes-mobile-app-connector"]["dashboard_home"] is True
+    assert "hermes-mobile-app-connector" in cfg("architect-lead")["plugins"]["enabled"]
+    for worker in WORKERS:
+        assert "hermes-mobile-app-connector" not in cfg(worker)["plugins"]["enabled"]
     assert "security-guidance" in cfg("engineer")["plugins"]["enabled"]
     assert cfg("architect-lead")["plugins"]["entries"]["hermes-security"]["allow_gateway_injection"] is False
     reviewer_provider = cfg("reviewer")["model"]["provider"]

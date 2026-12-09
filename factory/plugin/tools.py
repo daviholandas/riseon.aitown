@@ -883,7 +883,7 @@ def handle_factory_slash_command(raw_args: str = "", session_key: str = "", *, h
             if rest:
                 return f"Uso: `/factory sandbox` — edição somente via PR: {cp.CONFIG_PR_LINKS['sandbox']}"
             ex = cp._sandbox_mode_from_repo(ctx)
-            return f"🧱 **Sandbox Mode:** `{ex.get('sandbox_mode', 'bubblewrap')}`. Edite via PR: {cp.CONFIG_PR_LINKS['sandbox']}"
+            return f"🧱 **Sandbox Mode:** `{ex.get('sandbox_mode', 'docker-gvisor')}`. Edite via PR: {cp.CONFIG_PR_LINKS['sandbox']}"
 
         if cmd == "model":
             if rest:

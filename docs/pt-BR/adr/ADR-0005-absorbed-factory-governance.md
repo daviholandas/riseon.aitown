@@ -11,7 +11,7 @@ Anteriormente, o projeto de plugin de governança do Hermes vivia em um reposit�
 
 ## Decisão
 
-1. **Absorver a Software Factory (`factory/`) em `riseon.aitown`:** Co-locar o plugin de governança do Hermes (`factory/plugin/`), perfis de papéis (`architect-lead`, `engineer`, `reviewer`), máquina de estados Kanban/meso-loop, `ForgejoClient`/`GitHubClient`, `RiskRoutedSandboxProvider` (`docker-gvisor` + `k8s`) e sua suíte `pytest` (`make factory-test`), orquestrados via `aitown factory` (`internal/factorycli`).
+1. **Absorver a Software Factory (`factory/`) em `riseon.aitown`:** Co-locar o plugin de governança do Hermes (`factory/plugin/`), perfis de papéis (`architect-lead`, `engineer`, `reviewer`), máquina de estados Kanban/meso-loop, `ForgejoClient`/`GitHubClient`, `ContainerSandboxProvider` (`docker-gvisor`) e sua suíte `pytest` (`make factory-test`), orquestrados via `aitown factory` (`internal/factorycli`).
 2. **Substituir a TUI em Bubble Tea por `text/tabwriter` + `--json`:** Remover completamente Bubble Tea/Bubbles/Lipgloss de `go.mod`, reduzindo as dependências Go de terceiros estritamente a `cobra`, `yaml.v3`, `x/crypto` e `x/term`. Entregar saída tabular limpa em terminal (`aitown status`, `--watch`) além de `--json` determinístico para scripts e agentes de IA.
 3. **Despersonalização do Zero & Documentação Bilíngue:** Estabelecer `github.com/daviholandas/riseon.aitown` (Apache-2.0) com documentação primária em inglês (`README.md`, `docs/en/`) e espelho 1:1 em português (`README.pt-BR.md`, `docs/pt-BR/`), apoiado por detecção estática de vazamentos (`sec-no-personal-data`).
 

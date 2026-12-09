@@ -14,20 +14,21 @@ A arquitetura de segurança do **AI Town** foi desenhada em **cinco anéis GitSe
 ## Anel 2: Isolamento de Containers & Sandbox no Hub
 
 - **Zero `docker.sock` no Hermes**: O container do `hermes` nunca recebe acesso ao socket do Docker.
-- **`sandbox-broker` + gVisor (`runsc`) + `sandbox-egress-proxy`**: Toda criação de sandbox no Hub passa pelo `sandbox-broker` (`cmd/sandbox-broker`, `internal/sandboxbroker`), que valida imagens contra `security/images.lock.yaml`, força o runtime kernel user-space **`runsc` (gVisor)**, remove capabilities Linux, aplica limites rígidos de CPU/memória/PIDs e injeta `HTTP_PROXY`/`HTTPS_PROXY` para o `sandbox-egress-proxy` em rede Docker `internal: true`, liberando apenas registries/Git de `hub/sandbox/egress-allowlist.yaml` com filtro anti-SSRF/anti-DNS-rebinding (enquanto Pods `sandbox` no Spoke usam `allow-sandbox-egress` com bloqueio de RFC1918/Tailnet/metadados até eventual proxy L7 pós-Forgejo OCI).
+- **`sandbox-broker` + gVisor (`runsc`) + `sandbox-egress-proxy`**: 100% da execução dos workers ocorre no Hub passando pelo `sandbox-broker` (`cmd/sandbox-broker`, `internal/sandboxbroker`), que valida imagens contra `security/images.lock.yaml`, força o runtime kernel user-space **`runsc` (gVisor)**, remove capabilities Linux, aplica limites rígidos de CPU/memória/PIDs e injeta `HTTP_PROXY`/`HTTPS_PROXY` para o `sandbox-egress-proxy` em rede Docker `internal: true`, liberando apenas registries/Git de `hub/sandbox/egress-allowlist.yaml` com filtro anti-SSRF/anti-DNS-rebinding.
+- **Hermes Mobile apenas via Tailnet:** O `hermes-mobile-app-connector` fica habilitado apenas no `architect-lead` e na home do dashboard, sendo pareado exclusivamente via HTTPS na Tailnet (`https://hermes.internal.<dominio>`).
 
 ## Anel 3: Malha Privada & Isolamento do Cluster Spoke
 
 - **Headscale ACLs**: A política da malha restringe o tráfego entre `workstation`, `hub` e `spoke` apenas às portas estritamente necessárias.
 - **Pod Security Admission (PSA)**:
-  - `restricted`: `ci`, `renovate`, `sandbox`, `products`.
+  - `restricted`: `ci`, `renovate`, `products`.
   - `baseline`: `argocd`, `forge`, `monitoring`.
 - **NetworkPolicies Default-Deny**: Todo namespace gerenciado no Spoke inicia bloqueando todo tráfego de entrada e saída (`default-deny`), liberando apenas fluxos explícitos baseados em rótulos concretos.
 - **Separação de Ingress no Envoy Gateway**:
   - `internal-gateway` (`*.internal.example.com`): Acessível somente via Tailnet (`aitown.io/internal-ingress: "allowed"`).
   - `public-gateway` (`*.example.com` para subdomínios de 1º nível `app-<nome>.example.com`): Somente `443/tcp`, exigindo explicitamente o rótulo `aitown.io/public-ingress: "allowed"` no namespace além de políticas em `spoke/policies/gateway-policy.yaml` (TLS mínimo `1.3`, limite de `120 req/min`, cabeçalhos `HSTS`, `X-Content-Type-Options: nosniff` e `X-Frame-Options: DENY`).
 - **Woodpecker CI sem DinD**: Builds no K3s usam Buildah rootless em pods `restricted`.
-- **RBAC `hermes-observer`**: Acesso do Hub ao cluster K3s restrito a leitura não destrutiva.
+- **RBAC `hermes-observer` somente leitura**: Acesso do Hub ao cluster K3s restrito a leitura não destrutiva no namespace `monitoring`, com zero permissões de criar ou executar Pods no Spoke.
 
 ## Anel 4: Segredos & Cadeia de Suprimentos
 

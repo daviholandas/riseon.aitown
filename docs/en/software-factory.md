@@ -11,26 +11,27 @@ Historically maintained in a separate repository, the **AI Town GitSecOps Softwa
   - `architect-lead` (orchestration, planning, gate creation, Telegram/Desktop Control Tower; read-only on repos)
   - `engineer` (implementation, unit tests, lint, PR author; isolated sandbox)
   - `reviewer` (cold-diff + security audit on same Kanban card; strictly read-only)
-- **Pinned Hermes Plugins (`factory/config/plugins.yaml`) & Native Memory:** Eight pinned plugins (`aitown-governance`, `aitown-sandbox`, `advanced-delegation`, `hermes-security`, `security-guidance`, `quota`, `tokeneconomizer`, `google`) paired with native `hindsight` episodic memory (read-write on `architect-lead`, read-only on workers). **Zero external coding agent CLIs** (`claude-code`, `codex`, etc.) are installed on the Hub.
+- **Pinned Hermes Plugins (`factory/config/plugins.yaml`) & Native Memory:** Eight installed plugins (`aitown-governance`, `aitown-sandbox`, `advanced-delegation`, `hermes-security`, `quota`, `tokeneconomizer`, `google`, and `hermes-mobile-app-connector` on `architect-lead` + `default`) plus built-in `security-guidance` (`engineer`) — 9 active plugins total — paired with native `hindsight` episodic memory (read-write on `architect-lead`, read-only on workers). **Zero external coding agent CLIs** (`claude-code`, `codex`, etc.) are installed on the Hub.
 - `factory/plugin/`: Backend governance engine (`boards.py`, `decisions.py`, `gates_and_blockers.py`, `meso_loop.py`, `metrics.py`, `policy/engine.py`, `project_contract.py`, `dashboard/plugin_api.py`, `desktop/plugin.js`, `tools.py`).
 - `factory/plugin/forge/`: Pluggable Forge & CI adapter supporting **`ForgejoClient` + Woodpecker CI** (default) and optional **`GitHubClient`** (`AITOWN_FORGE_PROVIDER=forgejo|github`).
-- `factory/sandbox/`: `RiskRoutedSandboxProvider` (`aitown-sandbox`) switching transparently between Hub gVisor containers (`aitown-docker-gvisor`) and Spoke K3s Pods (`aitown-k8s-sandbox`).
+- `factory/sandbox/`: `ContainerSandboxProvider` (`aitown-sandbox` / `aitown-docker-gvisor`) running all workers in Hub Docker + gVisor (`runsc`) containers over `sandbox-broker` and `sandbox-egress-proxy`.
 - `factory/scripts/install_profiles.py`: Deterministic idempotent installer & drift verifier, wrapped by `aitown factory sync` and `aitown factory verify`.
 
-## Risk Routing & GitSecOps Delivery Tracks
+## Container Sandboxing & GitSecOps Delivery Tracks
 
-Configured in `factory/config/execution.yaml` (`sandbox_mode: risk`):
-- `routine` & `feature` slices execute inside Hub **gVisor (`docker-gvisor`)** via `sandbox-broker`.
-- `sensitive` & `infra` slices (auth, migrations, lockfiles, `.github/`, Terraform/Ansible/K8s manifests) automatically escalate into Spoke **K3s `sandbox`** Pods (`PSA restricted`).
+Configured in `factory/config/execution.yaml` (`sandbox_mode: docker-gvisor`):
+- 100% of coding and review worker slices (`engineer`, `reviewer`) execute inside ephemeral Hub **Docker + gVisor (`runsc`)** containers via `sandbox-broker`, on `aitown-sandbox-net` (`internal: true`) with allowlisted egress via `sandbox-egress-proxy`.
+- Kanban risk classes (`routine`, `feature`, `sensitive`, `infra`) remain enforced by `factory/plugin/policy/engine.py` to govern specification requirements, human approval gates, and protected merge rulesets.
 - Container promotions use `templates/pipelines/woodpecker/container-delivery.woodpecker.yaml`, enforcing `gitleaks`, `trivy` FS & CycloneDX SBOM/CVE gates, and rootless Buildah `--digestfile` pushes to Forgejo Registry before Argo CD reconciliation.
 
-Toggle execution modes safely from CLI:
+Inspect and validate the execution mode from CLI:
 ```bash
 ./bin/aitown factory status
-./bin/aitown factory mode risk    # or docker-gvisor | k8s
+./bin/aitown factory mode docker-gvisor
 ```
 
-### Google Gemini Plugin Authentication (`google`)
+### Hermes Mobile App Connector & Google Gemini Authentication (`google`)
 
+- **Hermes Mobile (`hermes-mobile-app-connector`):** Enabled only on `architect-lead` and `default` dashboard home (never on `engineer` or `reviewer` workers). Pair the companion iOS/Android app strictly over the Tailscale-only dashboard URL (`https://hermes.internal.<domain>`). `hub/images/hermes/Dockerfile` pre-installs `cryptography>=50,<51` for AES-256-GCM encrypted push previews.
 - **Google AI Ultra (OAuth PKCE + DPoP):** Credentials are device-bound—never copy auth files from a workstation. Enroll directly inside the Hub `hermes` container over SSH port forwarding (`hermes model` -> Google AI Ultra).
 - **Gemini API Key:** Stream `GOOGLE_API_KEY` into the Hub `hermes` runtime via SOPS+age (`secrets/examples/hermes-runtime.example.yaml`).

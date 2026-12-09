@@ -61,41 +61,22 @@ def registry() -> dict:
     return load_yaml(FACTORY / "profiles.yaml")["profiles"]
 
 
-K8S_NAME_RE = re.compile(r"[a-z0-9](?:[-a-z0-9.]{0,251}[a-z0-9])?\Z")
-
-
 def execution_config() -> dict:
     cfg = load_yaml(FACTORY / "execution.yaml") or {}
     if not isinstance(cfg, dict):
         raise ValueError("invalid config/execution.yaml: expected mapping")
     mode = cfg.get("sandbox_mode")
-    if mode not in {"docker-gvisor", "k8s", "risk"}:
-        raise ValueError(f"invalid sandbox_mode in config/execution.yaml: {mode!r}")
-    if cfg.get("fallback_sandbox_mode", "docker-gvisor") not in {"docker-gvisor", "k8s"}:
-        raise ValueError("invalid fallback_sandbox_mode")
-    routing = cfg.get("risk_routing", {})
-    if not isinstance(routing, dict) or set(routing) - {"routine", "feature", "sensitive", "infra", "default"} or any(v not in {"docker-gvisor", "k8s"} for v in routing.values()):
-        raise ValueError("invalid risk_routing")
+    if mode != "docker-gvisor":
+        raise ValueError(f"invalid sandbox_mode in config/execution.yaml: {mode!r} (only 'docker-gvisor' is supported)")
     if "toolchains_hostpath" in cfg:
         raise ValueError(
-            "toolchains_hostpath is forbidden in config/execution.yaml under PSA restricted; "
-            "use k8s.toolchains_pvc"
+            "toolchains_hostpath is forbidden in config/execution.yaml"
         )
-    k8s = cfg.get("k8s")
-    if k8s is not None:
-        if not isinstance(k8s, dict):
-            raise ValueError(f"invalid k8s section in config/execution.yaml: {k8s!r}")
-        if "toolchains_hostpath" in k8s:
-            raise ValueError(
-                "toolchains_hostpath is forbidden in config/execution.yaml under PSA restricted; "
-                "use k8s.toolchains_pvc"
-            )
-        if "toolchains_pvc" in k8s:
-            pvc = k8s["toolchains_pvc"]
-            if not isinstance(pvc, str):
-                raise ValueError(f"invalid k8s.toolchains_pvc in config/execution.yaml: {pvc!r}")
-            if pvc.strip().lower() not in ("", "none") and not K8S_NAME_RE.fullmatch(pvc):
-                raise ValueError(f"invalid k8s.toolchains_pvc in config/execution.yaml: {pvc!r}")
+    if "k8s" in cfg:
+        raise ValueError("k8s sandbox backend is retired in config/execution.yaml; use Hub docker-gvisor containers")
+    docker_gvisor = cfg.get("docker_gvisor")
+    if docker_gvisor is not None and not isinstance(docker_gvisor, dict):
+        raise ValueError(f"invalid docker_gvisor section in config/execution.yaml: {docker_gvisor!r}")
     return cfg
 
 
@@ -255,19 +236,14 @@ def desired_config(name: str, live_plain: dict, home: Path | None = None) -> dic
         cfg = copy.deepcopy(load_yaml(PROFILES_DIR / name / "config.yaml"))
         if name == "engineer":
             mode = effective_sandbox_mode()
+            if mode != "docker-gvisor":
+                raise ValueError(f"unsupported sandbox_mode {mode!r}: only 'docker-gvisor' is supported")
             terminal = cfg.setdefault("terminal", {})
             plugins = cfg.setdefault("plugins", {})
             enabled = list(plugins.get("enabled") or [])
             disabled = list(plugins.get("disabled") or [])
-            if mode == "docker-gvisor":
-                terminal["backend"] = "aitown-docker-gvisor"
-                terminal["cwd"] = "/workspaces"
-            elif mode == "k8s":
-                terminal["backend"] = "aitown-k8s-sandbox"
-                terminal["cwd"] = "/workspace"
-            else:
-                terminal["backend"] = "aitown-sandbox"
-                terminal["cwd"] = "/workspaces"
+            terminal["backend"] = "aitown-sandbox"
+            terminal["cwd"] = "/workspaces"
             if "aitown-sandbox" not in enabled:
                 enabled.append("aitown-sandbox")
             disabled = [p for p in disabled if p != "aitown-sandbox"]
@@ -1143,10 +1119,21 @@ def apply_plugins(h: Hermes, names: list[str]) -> list[str]:
         if s.get("runtime_checkout"):
             changes += apply_runtime_checkout_plugin(h, plugin, s, names, disabled_by_profile)
             continue
-        if s.get("dashboard_home") and str(s["source"]).startswith(LOCAL_PREFIX):
-            changes += apply_local_plugin(
-                h, "default", plugin, REPO / s["source"][len(LOCAL_PREFIX):], enable=bool(s.get("enable", True))
-            )
+        if s.get("dashboard_home"):
+            should_enable_home = bool(s.get("enable", True))
+            if str(s["source"]).startswith(LOCAL_PREFIX):
+                changes += apply_local_plugin(
+                    h, "default", plugin, REPO / s["source"][len(LOCAL_PREFIX):], enable=should_enable_home
+                )
+            elif installed_plugin_ref(h, "default", plugin) != s["ref"]:
+                enable_flag = "--enable" if should_enable_home else "--no-enable"
+                h.run("-p", "default", "plugins", "install", s["source"], "--ref", s["ref"], "--force", enable_flag, "--yes-deps", timeout=900)
+                changes.append(f"default: plugin {plugin} @ {s['ref'][:12]}")
+            elif should_enable_home:
+                _, home_cfg = read_config(h.home / "config.yaml")
+                if plugin not in ((home_cfg.get("plugins") or {}).get("enabled") or []):
+                    h.run("-p", "default", "plugins", "enable", plugin)
+                    changes.append(f"default: plugin {plugin} enabled")
         for p in s["profiles"]:
             if p not in names:
                 continue
@@ -1479,16 +1466,13 @@ def sync_profile_credentials(home: Path) -> list[str]:
         env_path = pdir / ".env"
         existing = _parse_dotenv(env_path)
         updates: dict[str, str] = {}
-        if target == "engineer":
+        if target in {"engineer", "reviewer"}:
             ex = execution_config()
             mode = str(ex.get("sandbox_mode") or "docker-gvisor")
-            updates.update({"AITOWN_SANDBOX_MODE": mode} if existing.get("AITOWN_SANDBOX_MODE") != mode else {})
-            if mode in {"risk", "k8s"}:
-                risk_env = {"AITOWN_SANDBOX_RISK_ROUTING": json.dumps(ex.get("risk_routing", {}), sort_keys=True, separators=(",", ":"))}
-                k8s = ex.get("k8s", {})
-                for key, env_key in (("namespace", "AITOWN_K8S_SANDBOX_NAMESPACE"), ("image", "AITOWN_K8S_SANDBOX_IMAGE"), ("toolchains_pvc", "AITOWN_K8S_SANDBOX_TOOLCHAINS_PVC"), ("cpu_limit", "AITOWN_K8S_SANDBOX_CPU_LIMIT"), ("memory_limit", "AITOWN_K8S_SANDBOX_MEMORY_LIMIT"), ("active_deadline_seconds", "AITOWN_K8S_SANDBOX_DEADLINE")):
-                    if k8s.get(key) is not None: risk_env[env_key] = str(k8s[key])
-                updates.update({k: v for k, v in risk_env.items() if existing.get(k) != v})
+            if mode != "docker-gvisor":
+                raise ValueError(f"unsupported sandbox_mode {mode!r}: only 'docker-gvisor' is supported")
+            if existing.get("AITOWN_SANDBOX_MODE") != mode:
+                updates["AITOWN_SANDBOX_MODE"] = mode
         target_gh = write_gh if target == "engineer" else (read_gh or write_gh)
         for k in keys:
             if k == "GITHUB_TOKEN":
@@ -1621,7 +1605,7 @@ def drift_report(h: Hermes, names: list[str], skip_plugins: bool, hindsight_url:
         _, live_home = read_config(h.home / "config.yaml")
         home_enabled = set(((live_home.get("plugins") or {}).get("enabled")) or [])
         for plugin, s in plugin_specs().items():
-            if not (s.get("dashboard_home") and (str(s["source"]).startswith(LOCAL_PREFIX) or s.get("runtime_checkout"))):
+            if not s.get("dashboard_home"):
                 continue
             have_ref = installed_plugin_ref(h, "default", plugin)
             want_ref = plugin_want(s)

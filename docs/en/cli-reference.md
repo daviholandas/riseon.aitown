@@ -38,6 +38,6 @@ Every command accepts global flags `--config <path>`, `--repo <dir>`, and `--jso
 | `aitown kubeconfig` | Fetch Spoke kubeconfig rewritten to its Tailnet IP (`0600`). |
 | `aitown tunnel [--target hub\|spoke\|all]` | Open authenticated SSH forwards (`127.0.0.1` ports `9119`, `9120`, `8888`, `8080`, `3000`, `8000`, `3001`). |
 | `aitown repo harden <owner/repo> --provider forgejo\|github` | Enforce branch protection, approvals, and required status checks. |
-| `aitown factory status\|mode\|sync\|verify` | Inspect Factory state, toggle `docker-gvisor\|k8s\|risk`, sync or verify profiles. |
+| `aitown factory status\|mode\|sync\|verify` | Inspect Factory state, enforce `docker-gvisor` sandbox mode, sync or verify profiles. |
 | `aitown credentials` | Display non-reversible SHA-256 fingerprints of stored local credentials. |
 | `aitown skills install [dest]` | Export embedded operational agent skills (`skills/aitown-*`). |

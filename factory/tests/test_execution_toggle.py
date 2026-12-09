@@ -1,37 +1,25 @@
-"""Contracts for parallel execution policy and the docker-gvisor <-> k8s toggle."""
+"""Contracts for Hub Docker+gVisor container execution policy and parallel worker settings."""
 from __future__ import annotations
 
 from pathlib import Path
-import re
 
 import yaml
 
 REPO = Path(__file__).resolve().parent.parent
 
 
-def test_execution_yaml_defaults_to_docker_gvisor_with_valid_k8s_fallback():
+def test_execution_yaml_enforces_docker_gvisor_without_k8s_or_risk_routing():
     ex = yaml.safe_load((REPO / "config/execution.yaml").read_text(encoding="utf-8"))
-    assert ex["sandbox_mode"] == "risk"
-    assert ex["fallback_sandbox_mode"] == "docker-gvisor"
-    assert ex["risk_routing"] == {
-        "routine": "docker-gvisor",
-        "feature": "docker-gvisor",
-        "sensitive": "k8s",
-        "infra": "k8s",
-        "default": "docker-gvisor",
-    }
+    assert ex["sandbox_mode"] == "docker-gvisor"
+    assert "k8s" not in ex
+    assert "risk_routing" not in ex
+    assert "fallback_sandbox_mode" not in ex
     dg = ex["docker_gvisor"]
     assert dg["broker_socket"] == "/run/sandbox-broker/broker.sock"
     assert dg["image"]
     assert int(dg["memory_mb"]) > 0
-    k8s = ex["k8s"]
-    assert k8s["namespace"] == "sandbox"
-    assert re.fullmatch(r".+@sha256:[0-9a-f]{64}", k8s["image"])
-    assert k8s["toolchains_pvc"] == "sandbox-toolchains-cache"
-    assert "toolchains_hostpath" not in k8s
-    assert k8s["cpu_limit"]
-    assert k8s["memory_limit"]
-    assert int(k8s["active_deadline_seconds"]) > 0
+    assert float(dg["cpus"]) > 0
+    assert int(dg["ttl_seconds"]) > 0
 
 
 def test_home_policy_configures_parallel_engineer_and_reviewer_dispatch():
@@ -56,6 +44,6 @@ def test_workers_use_fail_closed_container_sandbox_settings():
         assert cfg["terminal"]["cwd"] == "/workspaces"
         assert cfg["security"]["protected_instruction_files"] is False
         assert "bubblewrap" not in (cfg.get("plugins", {}).get("enabled") or [])
+        assert "aitown-k8s-sandbox" not in (cfg.get("plugins", {}).get("enabled") or [])
         assert "aitown-governance" in (cfg.get("plugins", {}).get("enabled") or [])
-        if name == "engineer":
-            assert "aitown-sandbox" in (cfg.get("plugins", {}).get("enabled") or [])
+        assert "aitown-sandbox" in (cfg.get("plugins", {}).get("enabled") or [])

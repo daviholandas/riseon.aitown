@@ -17,10 +17,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     apt-get clean && \
     rm -rf /var/lib/apt/lists/*
 
-# Install pinned Hermes Agent + PyYAML
+# Install pinned Hermes Agent + PyYAML + cryptography (for Hermes Mobile AES-256-GCM previews)
 ARG HERMES_AGENT_REF=v0.23.6
 RUN pip install --no-cache-dir \
       "pyyaml>=6.0,<7.0" \
+      "cryptography>=50,<51" \
       "git+https://github.com/NousResearch/hermes-agent.git@${HERMES_AGENT_REF}"
 
 RUN groupadd --gid 1000 aitown && \

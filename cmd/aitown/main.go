@@ -646,15 +646,15 @@ var factoryStatusCmd = &cobra.Command{
 		if flagJSON {
 			return printJSON(st)
 		}
-		fmt.Printf("Factory Sandbox Mode: %s (fallback=%s)\nForge Env: %s\nProfiles: %s\n",
-			st.Execution.SandboxMode, st.Execution.FallbackSandboxMode, st.ForgeProviderEnv, strings.Join(st.Profiles, ", "))
+		fmt.Printf("Factory Sandbox Mode: %s\nForge Env: %s\nProfiles: %s\n",
+			st.Execution.SandboxMode, st.ForgeProviderEnv, strings.Join(st.Profiles, ", "))
 		return nil
 	},
 }
 
 var factoryModeCmd = &cobra.Command{
-	Use:   "mode <docker-gvisor|k8s|risk>",
-	Short: "Toggle worker sandbox execution mode cleanly",
+	Use:   "mode <docker-gvisor>",
+	Short: "Validate or set the Hub Docker+gVisor container sandbox execution mode",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		cfg, err := factorycli.SetSandboxMode(resolveRepoDir(), args[0])

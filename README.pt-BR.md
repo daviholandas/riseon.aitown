@@ -27,7 +27,7 @@ flowchart LR
     KOMODO["Komodo (Gerenciador GitOps de Containers)"]
     HERMES["Hermes Agent + Governança factory/ Absorvida"]
     BROKER["sandbox-broker (Executor gVisor runsc)"]
-    SBX["Sandboxes Efêmeras (aitown-docker-gvisor)"]
+    SBX["Sandboxes Efêmeras (aitown-sandbox / docker-gvisor)"]
     HINDSIGHT["Memória Hindsight + pgvector"]
     HERMES -->|"/run/sandbox-broker/broker.sock"| BROKER
     BROKER --> SBX
@@ -66,7 +66,7 @@ flowchart LR
    - **Apps públicas com porta zero no Spoke (modo `tunnel` padrão):** Subdomínios explícitos de 1º nível `<app>.<dominio>` (convenção `app-<nome>.<dominio>`, compatível com o Universal SSL gratuito da Cloudflare via `public_app_subdomains`) entram por CNAMEs com proxy/WAF/DDoS da Cloudflare através de túnel outbound `cloudflared` até o Envoy `public-gateway`, mantendo `:443/tcp` e `:80/tcp` fechados no firewall do Spoke (modo direto `:443` é opt-in). Somente namespaces com `aitown.io/public-ingress: "allowed"` anexam rotas.
    - **SSH apenas na Tailnet pós-bootstrap:** Execute `./bin/aitown security lockdown-ssh` após ingressar na Headscale para validar IPs `100.x` ativos e fechar a porta `22/tcp` pública em ambos os nós.
    - Painéis internos (Komodo, Hermes, Hindsight, Argo CD, Forgejo, Woodpecker, Grafana) são acessíveis apenas na Tailnet ou via `aitown tunnel`.
-5. **Software Factory Absorvida (`factory/`):** Governança multi-agente SDLC (perfis Lead, Engineer, Reviewer, máquina de estados Kanban, motor de políticas, meso-loop de CI/review, painéis Desktop/Telegram) incorporada em `factory/` com adaptador plugável (`ForgejoClient` padrão, `GitHubClient` opcional) e roteamento por risco (`routine`/`feature` -> `docker-gvisor`; `sensitive`/`infra` -> `k8s`).
+5. **Software Factory Absorvida (`factory/`):** Governança multi-agente SDLC (perfis Lead, Engineer, Reviewer, máquina de estados Kanban, motor de políticas, meso-loop de CI/review, painéis Desktop/Telegram e `hermes-mobile-app-connector` pareado via Tailnet no `architect-lead`) incorporada em `factory/` com adaptador plugável (`ForgejoClient` padrão, `GitHubClient` opcional) e sandboxing 100% em containers Docker+gVisor no Hub (`docker-gvisor`).
 6. **Segredos Somente na Estação:** Chaves privadas SOPS+age nunca entram no Git nem nas VPS. Os segredos são descriptografados localmente em memória e enviados via streaming por `aitown secrets apply`.
 
 ---
@@ -81,7 +81,7 @@ flowchart LR
 | `ansible/` | Convergência em roles (`base`, `nftables`, `tailscale`, `docker_gvisor`, `k3s`) com `hub.yml` e `spoke.yml` |
 | `hub/` | Stack Docker Compose endurecido (`headscale`, `caddy`, `komodo`, `hindsight`, `pgvector`, `hermes`, `sandbox-broker`), ACLs Headscale, Caddyfile e Dockerfiles |
 | `spoke/` | Políticas K3s (`namespaces.yaml` PSA, `network-policies.yaml` default-deny, `gateway-policy.yaml`, `rbac-hermes.yaml`) e App-of-Apps Argo CD (`platform/`, `forge/`, `products/_template/`) |
-| `factory/` | Software Factory absorvida (`config/`, `profiles/`, `plugin/` com adaptadores `forge/`, `sandbox/` gVisor+K8s, `scripts/install_profiles.py`, 490 testes unitários) |
+| `factory/` | Software Factory absorvida (`config/`, `profiles/`, `plugin/` com adaptadores `forge/`, `sandbox/` Hub Docker+gVisor, `scripts/install_profiles.py`, suíte pytest) |
 | `templates/pipelines/` | Templates Woodpecker CI (`go-cli`, `node-app`, `python-app`, `container-delivery`) e template opcional GitHub Actions |
 | `security/` | Lockfiles pinados (`artifacts.lock.yaml`, `images.lock.yaml`) validados por `aitown security audit --static` |
 | `docs/en/` & `docs/pt-BR/` | Documentação bilíngue completa 1:1, runbooks operacionais e ADRs |

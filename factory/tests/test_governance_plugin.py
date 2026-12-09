@@ -24,7 +24,7 @@ def test_factory_configuration_commands_are_informational(monkeypatch):
     monkeypatch.setattr(tools.cp, "get_agents", lambda _ctx: {
         "profiles": [{"name": "architect-lead", "model": {"provider": "p", "default": "m"}}]
     })
-    monkeypatch.setattr(tools.cp, "_sandbox_mode_from_repo", lambda _ctx: {"sandbox_mode": "bubblewrap"})
+    monkeypatch.setattr(tools.cp, "_sandbox_mode_from_repo", lambda _ctx: {"sandbox_mode": "docker-gvisor"})
     for command, key in (("model", "lead_model"), ("sandbox", "sandbox")):
         assert tools.cp.CONFIG_PR_LINKS[key] in tools.handle_factory_slash_command(command)
         assert tools.cp.CONFIG_PR_LINKS[key] in tools.handle_factory_slash_command(command + " invalid")

@@ -23,7 +23,7 @@ Every workload on the Hub runs containerized inside Docker Engine with **gVisor 
 
 ## 2. Spoke VPS (`4 vCPU / 16 GB / 200 GB`)
 
-- **K3s Single-Node Cluster**: Traefik disabled, secrets encryption enabled, AppArmor + Pod Security Admission enforced (`restricted` on `ci`, `sandbox`, `products`; `baseline` on `argocd`, `forge`, `monitoring`, `envoy-gateway-system`, `cert-manager`).
+- **K3s Single-Node Cluster**: Traefik disabled, secrets encryption enabled, AppArmor + Pod Security Admission enforced (`restricted` on `ci`, `renovate`, `products`; `baseline` on `argocd`, `forge`, `monitoring`, `gateway-system`, `cert-manager`).
 - **Argo CD**: Reconciles `spoke/clusters/main/root-application.yaml` (App-of-Apps pattern).
 - **Forgejo + Woodpecker CI (GitSecOps)**: On-premises Git forge + OCI container registry (`forge`), paired with serverless-style Kubernetes Pod pipelines in `ci` (`WOODPECKER_BACKEND=kubernetes`, non-root, zero DinD) enforcing `gitleaks`, `trivy` FS/image/CycloneDX SBOM gates, and `--digestfile` immutable OCI pushes.
 - **Envoy Gateway + `cloudflared` + cert-manager**: `internal-gateway` serves `*.internal.<domain>` inside the Tailnet; `public-gateway` serves opt-in 1st-level `<app>.<domain>` (`app-<name>.<domain>`) routes only for namespaces carrying `aitown.io/public-ingress: "allowed"`, fronted by a Cloudflare-proxied Tunnel (`cloudflared`) compatible with Cloudflare Free Universal SSL so the Spoke opens **zero public HTTP/HTTPS ports**.
@@ -34,5 +34,5 @@ Every workload on the Hub runs containerized inside Docker Engine with **gVisor 
 
 1. Operator edits infrastructure or product specifications and pushes over Git/SSH.
 2. Argo CD syncs Spoke Kubernetes state; Komodo reconciles Hub Compose definitions.
-3. Hermes Control Tower schedules coding slices -> workers run in Hub gVisor containers (`aitown-docker-gvisor`) or Spoke `sandbox` K3s Pods (`aitown-k8s-sandbox`).
+3. Hermes Control Tower schedules coding slices -> workers run exclusively in isolated Hub Docker+gVisor (`runsc`) containers (`aitown-sandbox` / `aitown-docker-gvisor`).
 4. Forgejo receives commits and webhooks trigger Woodpecker CI in ephemeral rootless Pods; signed images push to Forgejo OCI registry for Argo CD rollout.

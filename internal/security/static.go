@@ -225,12 +225,21 @@ func AuditStatic(repoDir string) AuditReport {
 		"zero personal infrastructure identifiers detected",
 		"personal identifier occurrences in: "+strings.Join(personalLeaks, ", "))
 
-	// 21. Factory sandbox routing
+	// 21. Factory sandbox isolation
 	execRaw, execErr := read("factory/config/execution.yaml")
-	add("sec-factory-sandbox", "Software Factory uses container/K8s sandboxing (never local or host bubblewrap)", SeverityHigh,
-		execErr == nil && !strings.Contains(execRaw, "sandbox_mode: local") && !strings.Contains(execRaw, "bubblewrap"),
-		"Factory execution policy enforces docker-gvisor / k8s risk routing",
-		"factory/config/execution.yaml missing or uses unsafe sandbox_mode")
+	rbacRaw, rbacErr := read("spoke/policies/rbac-hermes.yaml")
+	add("sec-factory-sandbox", "Software Factory uses Hub Docker+gVisor container sandboxes only (zero K8s/local/bubblewrap)", SeverityHigh,
+		execErr == nil &&
+			strings.Contains(execRaw, "sandbox_mode: docker-gvisor") &&
+			!strings.Contains(execRaw, "sandbox_mode: local") &&
+			!strings.Contains(execRaw, "bubblewrap") &&
+			!strings.Contains(execRaw, "sandbox_mode: k8s") &&
+			!strings.Contains(execRaw, "aitown-k8s-sandbox") &&
+			rbacErr == nil &&
+			strings.Contains(rbacRaw, "hermes-observer") &&
+			!strings.Contains(rbacRaw, "hermes-k8s-sandbox"),
+		"Factory execution enforces Hub docker-gvisor containers and strictly read-only Spoke hermes-observer RBAC",
+		"factory/config/execution.yaml or spoke/policies/rbac-hermes.yaml violates container-only sandbox / read-only RBAC policy")
 
 	// 22. sandbox-broker policy
 	bpRaw, bpErr := read("internal/sandboxbroker/policy.go")

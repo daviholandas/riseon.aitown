@@ -27,7 +27,7 @@ flowchart LR
     KOMODO["Komodo (GitOps Container Manager)"]
     HERMES["Hermes Agent + Absorbed factory/ Governance"]
     BROKER["sandbox-broker (gVisor runsc Enforcer)"]
-    SBX["Ephemeral Sandboxes (aitown-docker-gvisor)"]
+    SBX["Ephemeral Sandboxes (aitown-sandbox / docker-gvisor)"]
     HINDSIGHT["Hindsight Memory + pgvector"]
     HERMES -->|"/run/sandbox-broker/broker.sock"| BROKER
     BROKER --> SBX
@@ -66,7 +66,7 @@ flowchart LR
    - **Zero-port Spoke public apps (`tunnel` mode default):** Explicit 1st-level `<app>.<domain>` hostnames (convention: `app-<name>.<domain>`, covered by Cloudflare Free Universal SSL via `public_app_subdomains`) route through Cloudflare-proxied CNAMEs (`WAF/DDoS`) over an outbound `cloudflared` tunnel to Envoy `public-gateway`, keeping public `:443/tcp` and `:80/tcp` closed on the Spoke firewall (`direct` `443/tcp` mode remains opt-in). Only namespaces labeled `aitown.io/public-ingress: "allowed"` can attach routes.
    - **Post-bootstrap Tailnet-only SSH:** Run `./bin/aitown security lockdown-ssh` after Headscale enrollment to verify active `100.x` Tailscale IPs and close public port `22/tcp` on both nodes.
    - Internal control panels (Komodo, Hermes, Hindsight, Argo CD, Forgejo, Woodpecker, Grafana) are strictly reachable inside the Tailnet or via `aitown tunnel`.
-5. **Absorbed Software Factory (`factory/`):** Multi-agent SDLC governance (Architect Lead, Engineer, Reviewer profiles, Kanban state machine, policy engine, meso-loop CI/review controller, Desktop/Telegram panels) ships directly inside `riseon.aitown` with a pluggable Forge adapter (`ForgejoClient` default, `GitHubClient` optional) and risk-based sandbox routing (`routine`/`feature` -> `docker-gvisor`; `sensitive`/`infra` -> `k8s`).
+5. **Absorbed Software Factory (`factory/`):** Multi-agent SDLC governance (Architect Lead, Engineer, Reviewer profiles, Kanban state machine, policy engine, meso-loop CI/review controller, Desktop/Telegram panels, and Tailnet-paired `hermes-mobile-app-connector` on `architect-lead`) ships directly inside `riseon.aitown` with a pluggable Forge adapter (`ForgejoClient` default, `GitHubClient` optional) and 100% Hub Docker+gVisor container worker sandboxing (`docker-gvisor`).
 6. **Workstation-Only Secrets:** SOPS+age private keys never enter Git or either VPS. Secrets are decrypted locally in memory and streamed via `aitown secrets apply`.
 
 ---
@@ -81,7 +81,7 @@ flowchart LR
 | `ansible/` | Role-based convergence (`base`, `nftables`, `tailscale`, `docker_gvisor`, `k3s`) with `hub.yml` & `spoke.yml` |
 | `hub/` | Hardened Docker Compose control plane (`headscale`, `caddy`, `komodo`, `hindsight`, `pgvector`, `hermes`, `sandbox-broker`), Headscale ACLs, Caddyfile, Dockerfiles |
 | `spoke/` | Spoke K3s policies (`namespaces.yaml` PSA, default-deny `network-policies.yaml`, `gateway-policy.yaml`, `rbac-hermes.yaml`) and Argo CD App-of-Apps (`platform/`, `forge/`, `products/_template/`) |
-| `factory/` | Absorbed Software Factory (`config/`, `profiles/`, `plugin/` governance & `forge/` adapters, `sandbox/` gVisor+K8s provider, `scripts/install_profiles.py`, 490 unit tests) |
+| `factory/` | Absorbed Software Factory (`config/`, `profiles/`, `plugin/` governance & `forge/` adapters, `sandbox/` Hub Docker+gVisor provider, `scripts/install_profiles.py`, pytest suite) |
 | `templates/pipelines/` | Woodpecker CI templates (`go-cli`, `node-app`, `python-app`, `container-delivery`) and optional GitHub Actions CI template |
 | `security/` | Pin lockfiles (`artifacts.lock.yaml`, `images.lock.yaml`) validated by `aitown security audit --static` |
 | `docs/en/` & `docs/pt-BR/` | Complete 1:1 bilingual documentation, runbooks, and Architecture Decision Records (ADRs) |

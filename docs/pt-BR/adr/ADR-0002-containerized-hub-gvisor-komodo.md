@@ -19,4 +19,4 @@ Historicamente, sandboxes baseadas em `bubblewrap` no host compartilhavam estado
 
 - **Redução da superfície de ataque do kernel:** O gVisor intercepta chamadas de sistema (syscalls) da aplicação em user space, reduzindo drasticamente a exposição a fugas de container vindas de código não confiável gerado por IA em comparação ao `runc` ou `bubblewrap` no host.
 - **Menor privilégio para agentes:** Mesmo execução arbitrária de código dentro do `hermes` não consegue inspecionar containers irmãos, alterar regras de firewall do host ou burlar as allowlists do `sandbox-broker`.
-- **Execução dual preservada:** Tarefas rotineiras/baixas sobem sandboxes `docker-gvisor` em subsegundos no Hub, enquanto tarefas sensíveis/infra ainda podem rotear pelo `RiskRoutedSandboxProvider` para Pods efêmeros em `sandbox` no cluster K3s do Spoke.
+- **Sandboxing uniforme em containers:** 100% da execução dos workers (`engineer`, `reviewer`) roda exclusivamente em containers Hub `docker-gvisor` (`runsc`) na rede `aitown-sandbox-net` + `sandbox-egress-proxy`, eliminando RBAC de criação de Pods no Spoke e latência de scheduling em K8s.

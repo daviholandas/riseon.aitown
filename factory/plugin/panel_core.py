@@ -511,14 +511,10 @@ def _sandbox_mode_from_repo(ctx: FactoryContext) -> dict[str, Any]:
     cand_legacy = ctx.governance_repo_dir / "factory" / "execution.yaml"
     path = cand_config if cand_config.is_file() else cand_legacy
     repo_cfg = _yaml_safe_load(path.read_text(encoding="utf-8"))
-    if not isinstance(repo_cfg, dict) or repo_cfg.get("sandbox_mode") not in {"docker-gvisor", "bubblewrap", "k8s", "risk"}:
-        raise ValueError("execution.yaml contains invalid sandbox_mode")
-    if not isinstance(repo_cfg.get("k8s", {}), dict):
-        raise ValueError("execution.yaml contains invalid k8s configuration")
+    if not isinstance(repo_cfg, dict) or repo_cfg.get("sandbox_mode") != "docker-gvisor":
+        raise ValueError("execution.yaml contains invalid sandbox_mode (only docker-gvisor is supported)")
     return {
-        "sandbox_mode": repo_cfg["sandbox_mode"],
+        "sandbox_mode": "docker-gvisor",
         "docker_gvisor": repo_cfg.get("docker_gvisor", {}),
-        "k8s": repo_cfg.get("k8s", {}),
-        "risk_routing": repo_cfg.get("risk_routing", {}),
         "source": str(path),
     }

@@ -11,7 +11,7 @@ Previously, the Hermes governance plugin lived in a separate repository alongsid
 
 ## Decision
 
-1. **Absorb the Software Factory (`factory/`) into `riseon.aitown`:** Co-locate the Hermes governance plugin (`factory/plugin/`), role profiles (`architect-lead`, `engineer`, `reviewer`), Kanban/meso-loop state machine, `ForgejoClient`/`GitHubClient`, `RiskRoutedSandboxProvider` (`docker-gvisor` + `k8s`), and its `pytest` suite (`make factory-test`), orchestrated via `aitown factory` (`internal/factorycli`).
+1. **Absorb the Software Factory (`factory/`) into `riseon.aitown`:** Co-locate the Hermes governance plugin (`factory/plugin/`), role profiles (`architect-lead`, `engineer`, `reviewer`), Kanban/meso-loop state machine, `ForgejoClient`/`GitHubClient`, `ContainerSandboxProvider` (`docker-gvisor`), and its `pytest` suite (`make factory-test`), orchestrated via `aitown factory` (`internal/factorycli`).
 2. **Replace Bubble Tea TUI with `text/tabwriter` + `--json`:** Remove Bubble Tea/Bubbles/Lipgloss completely from `go.mod`, reducing third-party Go dependencies strictly to `cobra`, `yaml.v3`, `x/crypto`, and `x/term`. Deliver clean tabular terminal output (`aitown status`, `--watch`) plus deterministic `--json` output for scripts and AI agents.
 3. **Clean-Slate De-personalization & Bilingual Docs:** Establish `github.com/daviholandas/riseon.aitown` (Apache-2.0) with English primary documentation (`README.md`, `docs/en/`) and a 1:1 Portuguese mirror (`README.pt-BR.md`, `docs/pt-BR/`), backed by static leak detection (`sec-no-personal-data`).
 
