@@ -39,7 +39,7 @@ Definidas em `spoke/policies/gateway-policy.yaml`:
 
 - **`ClientTrafficPolicy`**: Exige versão mínima **TLS 1.3**.
 - **`BackendTrafficPolicy`**: Limitação de taxa (`120 req/min`) contra abuso básico.
-- **`SecurityPolicy`**: Injeta cabeçalhos `HSTS`, `X-Content-Type-Options: nosniff` e `X-Frame-Options: DENY`.
+- **`EnvoyExtensionPolicy` (Lua)**: Injeta cabeçalhos `HSTS`, `X-Content-Type-Options: nosniff` e `X-Frame-Options: DENY`.
 
 ## 4. Emissão de Certificados TLS via `cert-manager` (DNS-01)
 
@@ -47,10 +47,11 @@ Todos os certificados (internos e de produtos públicos) são emitidos via desaf
 
 ## 5. Passo a Passo para Publicar um Produto em `app-<nome>.example.com`
 
-1. Garanta que o namespace da aplicação utilize Pod Security Admission **`restricted`** (padrão em `products`).
-2. Mantenha a `NetworkPolicy` `default-deny` e crie uma regra específica permitindo tráfego **apenas** do seletor do pod do Envoy Gateway para a porta do serviço da aplicação.
-3. Rotule exclusivamente o namespace do produto alvo com `aitown.io/public-ingress: "allowed"` (nunca adicione esse rótulo a `forge`, `ci`, `argocd` ou `monitoring`).
-4. Crie um `HTTPRoute` apontando para `public-gateway` e valide após a sincronização do Argo CD.
+1. Copie `spoke/clusters/main/products/_template/` para `spoke/clusters/main/products/<app>/`. O nome do diretório vira o namespace `product-<app>`; os `ApplicationSet`s de `products/applicationsets.yaml` sincronizam `onboarding/` (namespace, quotas, NetworkPolicies; responsabilidade da plataforma) e `workload/` (seu Deployment/Service/HTTPRoute) com AppProjects distintos. Referencie imagens por digest, por exemplo `registry.internal.<dominio>/<org>/<app>@sha256:<digest>` (o pipeline `container-delivery` imprime esse valor). Mantenha o staging somente interno; a produção faz opt-in conforme abaixo.
+2. O namespace usa Pod Security Admission **`restricted`** (definido em `onboarding/`).
+3. A `NetworkPolicy` `default-deny` e a regra que permite tráfego **apenas** do Envoy Gateway para a porta do serviço ficam em `onboarding/` (plataforma); ajuste a porta lá — workloads de produto não podem enviar objetos `NetworkPolicy`.
+4. Rotule exclusivamente o namespace do produto alvo com `aitown.io/public-ingress: "allowed"` (nunca adicione esse rótulo a `forge`, `ci`, `ci-build`, `argocd` ou `monitoring`).
+5. Crie um `HTTPRoute` apontando para `public-gateway` e valide após a sincronização do Argo CD.
 
 ## Próximos Passos
 

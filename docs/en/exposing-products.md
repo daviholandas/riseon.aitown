@@ -22,18 +22,18 @@ To enable `cloudflared` in the default `tunnel` mode:
 
 ## Exposing a Product Application Safely
 
-1. Deploy your product manifests under `spoke/clusters/main/products/<app>/` (starting from `products/_template/`).
+1. Copy `spoke/clusters/main/products/_template/` to `spoke/clusters/main/products/<app>/`. The directory name becomes the namespace `product-<app>`; the `ApplicationSet`s in `products/applicationsets.yaml` sync `onboarding/` (namespace, quotas, NetworkPolicies; platform-owned) and `workload/` (your Deployment/Service/HTTPRoute) with separate AppProjects. Reference images by digest, e.g. `registry.internal.<domain>/<org>/<app>@sha256:<digest>` (the `container-delivery` pipeline prints it). Keep staging internal-only; production opts in as below.
 2. Explicitly opt the namespace into public routing only if public internet access is intentional:
    ```yaml
    apiVersion: v1
    kind: Namespace
    metadata:
-     name: products-myapp
+     name: product-myapp
      labels:
        aitown.io/public-ingress: "allowed"
        pod-security.kubernetes.io/enforce: restricted
    ```
 3. Attach an `HTTPRoute` to `public-gateway` (`namespace: gateway-system`) for `app-<name>.<domain>`.
-4. Add a `NetworkPolicy` allowing ingress strictly from `gateway-system` pods to your application container port.
+4. The ingress `NetworkPolicy` from `gateway-system` pods to your container port lives in `onboarding/` (platform-owned); adjust the port there — product workloads cannot ship `NetworkPolicy` objects.
 5. `public-tls-policy`, `public-ratelimit-policy` (120 req/min default), and `public-security-headers` (HSTS, `X-Frame-Options: DENY`, `nosniff`) in `spoke/policies/gateway-policy.yaml` automatically protect every public route.
 6. **Admin UIs (`argocd`, `forgejo`, `woodpecker`, `grafana`, `hermes`, `komodo`) MUST NEVER carry `aitown.io/public-ingress: "allowed"`.**

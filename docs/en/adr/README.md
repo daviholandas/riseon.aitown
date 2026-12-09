@@ -12,6 +12,7 @@ This directory documents the core architectural decisions behind **AI Town** (`r
 | [ADR-0004](ADR-0004-envoy-gateway-cert-manager-dns01.md) | Envoy Gateway Isolation & cert-manager DNS-01 TLS | Accepted |
 | [ADR-0005](ADR-0005-absorbed-factory-governance.md) | Absorbing Governance Factory into `riseon.aitown` & Dropping TUI | Accepted |
 | [ADR-0006](ADR-0006-zero-trust-headscale-sops.md) | Zero-Trust Private Mesh via Headscale & Workstation-Only SOPS/age | Accepted |
+| [ADR-0007](ADR-0007-ci-pod-security-and-registry-path.md) | CI Pod Security, Build Pool & In-Cluster Delivery Path | Accepted |
 
 ## Naming & Convention
 
