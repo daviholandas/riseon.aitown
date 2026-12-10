@@ -1,0 +1,13 @@
+# gitleaks reads this file from the repository root (scripts/validate.sh scans the full git history).
+# It keeps every default rule and adds one reviewed false positive. The allowlist matches by path AND value, not by
+# commit fingerprint, because squash merges and rebases give the same lines new commit SHAs.
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Fake sentinel-* values the Hub e2e test asserts never reach a sandbox; they are not credentials."
+condition = "AND"
+paths = ['''^tests/e2e/hub/test_provider_e2e\.py$''']
+regexTarget = "secret"
+regexes = ['''^sentinel-[a-z]+(-[a-z]+)*-[0-9a-f]{4}$''']

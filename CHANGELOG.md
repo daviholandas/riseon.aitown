@@ -97,6 +97,9 @@ Found by reading the deploy path end to end before the first staging deploy:
   - Before: the slim base lacks `libatomic.so.1`, which PM's node 26 links against, so node exited 127 before it started.
   - Now: the runtime stage installs `libatomic1`.
   - `build + scan (hermes)` smoke-tests the staged tools. Every executable and shared object in PM's store must resolve its libraries, and node, uv, ripgrep, ffmpeg and Python must run.
+- **gitleaks on `main` after squash merges:**
+  - Before: `.gitleaksignore` excused the Hub e2e test's fake `sentinel-*` values by commit fingerprint. The squash merge of #1 gave those lines a new commit SHA, so `security-scans` failed on `main`.
+  - Now: `.gitleaks.toml` keeps every default rule and allowlists only `sentinel-…-xxxx` values in `tests/e2e/hub/test_provider_e2e.py`. A real token in that file is still caught.
 
 ### Changed (Hub and Spoke images, Komodo v2)
 - **Komodo v2.3.4:**
