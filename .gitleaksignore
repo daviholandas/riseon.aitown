@@ -1,0 +1,14 @@
+# Fingerprints of reviewed gitleaks false positives (commit:file:rule:line).
+# tests/e2e/hub/test_provider_e2e.py holds fake "sentinel-*" values that the e2e test
+# asserts never reach a sandbox; they are not credentials. fcfddfa is the pre-merge
+# copy of the same commit on the e2e-tests branch.
+9ad49db3aba2c737e03a4a5e7cc6b1fd1bb69718:tests/e2e/hub/test_provider_e2e.py:generic-api-key:49
+9ad49db3aba2c737e03a4a5e7cc6b1fd1bb69718:tests/e2e/hub/test_provider_e2e.py:generic-api-key:51
+9ad49db3aba2c737e03a4a5e7cc6b1fd1bb69718:tests/e2e/hub/test_provider_e2e.py:generic-api-key:52
+9ad49db3aba2c737e03a4a5e7cc6b1fd1bb69718:tests/e2e/hub/test_provider_e2e.py:generic-api-key:54
+9ad49db3aba2c737e03a4a5e7cc6b1fd1bb69718:tests/e2e/hub/test_provider_e2e.py:generic-api-key:55
+fcfddfafee950d8c842ad1f7606cae6bd21571e7:tests/e2e/hub/test_provider_e2e.py:generic-api-key:49
+fcfddfafee950d8c842ad1f7606cae6bd21571e7:tests/e2e/hub/test_provider_e2e.py:generic-api-key:51
+fcfddfafee950d8c842ad1f7606cae6bd21571e7:tests/e2e/hub/test_provider_e2e.py:generic-api-key:52
+fcfddfafee950d8c842ad1f7606cae6bd21571e7:tests/e2e/hub/test_provider_e2e.py:generic-api-key:54
+fcfddfafee950d8c842ad1f7606cae6bd21571e7:tests/e2e/hub/test_provider_e2e.py:generic-api-key:55
