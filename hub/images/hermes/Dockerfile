@@ -156,12 +156,15 @@ ENV DEBIAN_FRONTEND=noninteractive \
     HERMES_DISABLE_LAZY_INSTALLS=1
 
 # `apt-get upgrade` pulls security fixes published after the pinned base digest (the CI image scan gates this).
+# libatomic1: PM's node build links libatomic.so.1, which the slim base lacks (the CI smoke test checks every staged
+# tool resolves its shared libraries).
 RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends \
       bash \
       ca-certificates \
       curl \
       git \
       jq \
+      libatomic1 \
       openssl \
       tini && \
     apt-get clean && \

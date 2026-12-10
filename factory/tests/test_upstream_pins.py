@@ -73,6 +73,18 @@ def test_image_carries_hermes_identity_and_fixed_sqlite():
     assert "v < (3, 51, 3)" in text and "/etc/ld.so.conf.d/" in text
 
 
+def test_runtime_stage_loads_pm_tools():
+    # PM's node links libatomic.so.1, which the slim base lacks: without libatomic1 node exits 127 before it starts.
+    runtime = DOCKERFILE.read_text(encoding="utf-8").rsplit("\nFROM ", 1)[1]
+    assert re.search(r"^\s+libatomic1 \\$", runtime, re.MULTILINE), "the runtime stage must install libatomic1"
+    # The image CI runs every staged tool and fails on any unresolved shared library, so the next missing one is caught.
+    workflow = yaml.safe_load((ROOT / ".github" / "workflows" / "hub-images.yml").read_text(encoding="utf-8"))
+    smoke = [s for s in workflow["jobs"]["build-scan"]["steps"] if s.get("if") == "matrix.image == 'hermes'"]
+    assert len(smoke) == 1, "build-scan needs one hermes-only smoke step"
+    for check in ("ldd", "unresolved shared libraries", "node-*/bin/node --version", "uv-*/uv --version"):
+        assert check in smoke[0]["run"], check
+
+
 # Extras Hermes >= 1.0 would install from PyPI on first use. Runtime Hermes has no PyPI route (ADR-0010) and lazy
 # installs are disabled, so the ones the factory uses must be in the image lock: the `anthropic` provider, the Telegram
 # platform, Firecrawl web search/reading (through the credential gateway, ADR-0011) and the Lead's remote MCP server.
