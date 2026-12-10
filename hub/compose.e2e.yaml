@@ -59,7 +59,7 @@ services:
         rc=0
         /e2e-bin/hub.test -test.v -test.timeout=25m || rc=1
         python3 -I /e2e/test_provider_e2e.py -v || rc=1
-        exit "$rc"
+        exit "$$rc"
     read_only: true
     tmpfs:
       - /tmp
