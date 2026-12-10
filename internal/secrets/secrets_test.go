@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -113,6 +114,96 @@ stringData:
 
 // Every day-2 operations secret profile must ship a matching, parseable example under secrets/examples/ and
 // target the namespace/secret it documents (a drift here silently breaks alerting or backups).
+// The Hub compose stack reads its env files from <remote repo>/hub. Every Hub destination must sit there, and
+// Ansible's hub_stack_dir must agree, or secrets land in a directory the stack never reads.
+func TestHubSecretsLandInTheComposeProjectDir(t *testing.T) {
+	if config.HubStackDir != config.RemoteRepoDir+"/hub" {
+		t.Fatalf("HubStackDir %q is not RemoteRepoDir/hub (%q)", config.HubStackDir, config.RemoteRepoDir)
+	}
+	root := filepath.Join("..", "..")
+	dests := []string{HermesGatewayEnvDest}
+	for _, p := range Catalog(root) {
+		if p.Target == "hub" {
+			dests = append(dests, p.RemoteDest)
+		}
+	}
+	for _, d := range dests {
+		if !strings.HasPrefix(d, config.HubStackDir+"/") {
+			t.Errorf("hub destination %s is outside %s", d, config.HubStackDir)
+		}
+	}
+	raw, err := os.ReadFile(filepath.Join(root, "ansible", "group_vars", "all.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var vars struct {
+		HubStackDir string `yaml:"hub_stack_dir"`
+	}
+	if err := yaml.Unmarshal(raw, &vars); err != nil {
+		t.Fatal(err)
+	}
+	if vars.HubStackDir != config.HubStackDir {
+		t.Errorf("ansible hub_stack_dir = %q, want %q", vars.HubStackDir, config.HubStackDir)
+	}
+}
+
+// Argo CD only reads a repository Secret that carries its label, and argocd-repo-server may reach Git hosts on 443
+// only (spoke/policies/network-policies.yaml), so the overlay credential must be an HTTPS one.
+func TestArgoCDRepoExampleIsAnHTTPSRepositorySecret(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "secrets", "examples", "spoke-argocd-repo.example.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Metadata struct {
+			Labels map[string]string `yaml:"labels"`
+		} `yaml:"metadata"`
+		StringData map[string]string `yaml:"stringData"`
+	}
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc.Metadata.Labels["argocd.argoproj.io/secret-type"] != "repository" {
+		t.Error("missing label argocd.argoproj.io/secret-type: repository")
+	}
+	for _, k := range []string{"type", "url", "username", "password"} {
+		if doc.StringData[k] == "" {
+			t.Errorf("stringData.%s is empty", k)
+		}
+	}
+	if !strings.HasPrefix(doc.StringData["url"], "https://") {
+		t.Errorf("url %q must be HTTPS", doc.StringData["url"])
+	}
+}
+
+// `secrets apply` replaces hub/.env with the hub-core profile, so its template must carry every variable
+// hub/compose.yaml interpolates, except the two `aitown setup --role hub` writes from the host.
+func TestHubCoreExampleCoversComposeVariables(t *testing.T) {
+	root := filepath.Join("..", "..")
+	compose, err := os.ReadFile(filepath.Join(root, "hub", "compose.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(root, "secrets", "examples", "hub-core.example.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		StringData map[string]string `yaml:"stringData"`
+	}
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	setByHost := map[string]bool{"DOCKER_GID": true, "BROKER_SOCKET_GID": true}
+	for _, m := range regexp.MustCompile(`\$\{([A-Z_][A-Z0-9_]*)`).FindAllStringSubmatch(string(compose), -1) {
+		if v := m[1]; !setByHost[v] {
+			if _, ok := doc.StringData[v]; !ok {
+				t.Errorf("hub/compose.yaml uses ${%s} but hub-core.example.yaml does not define it", v)
+			}
+		}
+	}
+}
+
 func TestDayTwoProfilesHaveExamples(t *testing.T) {
 	root := filepath.Join("..", "..")
 	want := map[string]struct{ dest, example string }{
@@ -124,6 +215,7 @@ func TestDayTwoProfilesHaveExamples(t *testing.T) {
 		"spoke-vmauth":           {"monitoring/vmauth-ingest-config", "spoke-vmauth.example.yaml"},
 		"spoke-backup-forge":     {"forge/backup-restic", "spoke-backup-forge.example.yaml"},
 		"spoke-backup-ci":        {"ci/backup-restic", "spoke-backup-ci.example.yaml"},
+		"spoke-argocd-repo":      {"argocd/aitown-gitops-repo", "spoke-argocd-repo.example.yaml"},
 	}
 	for name, w := range want {
 		prof, err := FindProfile(root, name)

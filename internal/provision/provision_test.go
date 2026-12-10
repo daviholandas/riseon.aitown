@@ -47,7 +47,7 @@ func TestPlanSetupDeterministicAndRequiresApprovalHash(t *testing.T) {
 		t.Fatal(err)
 	}
 	envPath := filepath.Join(repoDir, "hub", ".env")
-	if err := os.WriteFile(envPath, []byte("AITOWN_REPOSITORY=example-owner/example-repo\nKOMODO_PASSKEY=s3cret\n"), 0o600); err != nil {
+	if err := os.WriteFile(envPath, []byte("AITOWN_REPOSITORY=example-owner/example-repo\nKOMODO_PASSKEY=s3cret\nHUB_TAILNET_IP=100.64.0.1\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	var ran []string
@@ -56,6 +56,7 @@ func TestPlanSetupDeterministicAndRequiresApprovalHash(t *testing.T) {
 		RepoDir:         repoDir,
 		ApprovePlan:     p1.Hash,
 		LookupDockerGID: func() (string, error) { return "989", nil },
+		HostHasIP:       func(ip string) bool { return ip == "100.64.0.1" },
 		RunLocal: func(_ context.Context, _ string, name string, args ...string) error {
 			ran = append(ran, name+" "+strings.Join(args, " "))
 			return nil
@@ -76,6 +77,78 @@ func TestPlanSetupDeterministicAndRequiresApprovalHash(t *testing.T) {
 	env, _ := os.ReadFile(envPath)
 	if !strings.Contains(string(env), "DOCKER_GID=989\n") || !strings.Contains(string(env), "BROKER_SOCKET_GID=10001\n") || !strings.Contains(string(env), "KOMODO_PASSKEY=s3cret") {
 		t.Fatalf("hub/.env not updated as expected:\n%s", env)
+	}
+}
+
+// Before the tailnet exists, Caddy cannot bind HUB_TAILNET_IP:443: setup starts Headscale alone and says what to do,
+// instead of failing half-way through `docker compose up`.
+func TestApplySetupHubStartsOnlyHeadscaleUntilTailnetIPExists(t *testing.T) {
+	repoDir := t.TempDir()
+	for _, d := range []string{"ansible", "hub"} {
+		if err := os.MkdirAll(filepath.Join(repoDir, d), 0o750); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, "ansible", "hub.yml"), []byte("- hosts: localhost\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := PlanSetup("hub", repoDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, env := range []string{"HUB_TAILNET_IP=100.64.0.10\n", ""} {
+		if err := os.WriteFile(filepath.Join(repoDir, "hub", ".env"), []byte("AITOWN_REPOSITORY=example-owner/example-repo\n"+env), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var ran []string
+		rep, err := ApplySetup(context.Background(), SetupOptions{
+			Role:            "hub",
+			RepoDir:         repoDir,
+			ApprovePlan:     plan.Hash,
+			LookupDockerGID: func() (string, error) { return "989", nil },
+			HostHasIP:       func(string) bool { return false },
+			RunLocal: func(_ context.Context, _ string, name string, args ...string) error {
+				ran = append(ran, name+" "+strings.Join(args, " "))
+				return nil
+			},
+		})
+		if err != nil {
+			t.Fatalf("env %q: %v", env, err)
+		}
+		if rep.Status != StatusAwaitingTailnet || !strings.Contains(rep.Detail, "aitown tailnet join") {
+			t.Fatalf("env %q: unexpected report %+v", env, rep)
+		}
+		last := ran[len(ran)-1]
+		if !strings.HasPrefix(last, "docker compose") || !strings.HasSuffix(last, "up -d --no-build --pull never headscale") {
+			t.Fatalf("env %q: expected headscale-only compose up, got %v", env, ran)
+		}
+		if !strings.HasPrefix(ran[len(ran)-2], "make hub-images-pull") {
+			t.Fatalf("env %q: images must still be verified first, got %v", env, ran)
+		}
+	}
+}
+
+func TestProvisionReportsAwaitingTailnet(t *testing.T) {
+	cfg := config.ExampleConfig()
+	repoDir := t.TempDir()
+	plan, err := PlanProvision("hub", cfg, repoDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := sshx.NewClient(cfg)
+	client.RunCmd = func(context.Context, string, []string, io.Reader) (string, string, error) {
+		noise := strings.Repeat("TASK [ansible] ok\n", 40)
+		return noise + "{\n  \"status\": \"awaiting-tailnet\"\n}\n", "", nil
+	}
+	rep, err := Run(context.Background(), ProvisionOptions{Target: "hub", RepoDir: repoDir, Config: cfg, ApprovePlan: plan.Hash, SSH: client})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Status != StatusAwaitingTailnet || !strings.Contains(rep.Detail, "HUB_TAILNET_IP") {
+		t.Fatalf("unexpected report %+v", rep)
+	}
+	if n := strings.Count(rep.RemoteOutput["hub"], "\n") + 1; n > remoteOutputLines {
+		t.Fatalf("remote output keeps %d lines, want at most %d", n, remoteOutputLines)
 	}
 }
 
@@ -209,8 +282,8 @@ func TestProvisionDryRunAndRemoteExecution(t *testing.T) {
 	if rep.Status != "applied" || len(cmds) != 2 {
 		t.Fatalf("expected hub+spoke SSH runs, got cmds=%v", cmds)
 	}
-	if !strings.Contains(cmds[0], "--repo /opt/aitown/repo") || !strings.Contains(cmds[1], "--repo /opt/aitown/repo") {
-		t.Fatalf("expected --repo /opt/aitown/repo in remote setup commands, got %v", cmds)
+	if !strings.Contains(cmds[0], "--repo /opt/aitown ") || !strings.Contains(cmds[1], "--repo /opt/aitown ") {
+		t.Fatalf("expected --repo /opt/aitown (config.RemoteRepoDir) in remote setup commands, got %v", cmds)
 	}
 }
 

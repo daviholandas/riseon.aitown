@@ -31,7 +31,7 @@ Todas as imagens do Hub possuem digest imutável verificado em `security/images.
 
 **Por que um timer systemd no host para os backups** (em vez de um serviço compose com agenda própria): uma cópia consistente precisa da API de backup online do SQLite sobre os arquivos dos volumes, e o exporter de saúde dos containers precisa de `docker inspect`; portanto a orquestração pertence ao único componente que legitimamente fala com o Docker — o host. O container restic em si permanece sem privilégios e apenas com rede. Scripts, units e diretórios são instalados pela role Ansible `hub_ops` (`aitown-hub-backup`, `aitown-hub-restore-drill`, `aitown-hub-container-metrics`). Veja os runbooks de [observabilidade](runbooks/observability.md) e [recuperação](runbooks/recovery.md#5-backups).
 
-`DOCKER_GID` / `BROKER_SOCKET_GID` são descobertos automaticamente: o `aitown setup --role hub` lê o grupo `docker` do host e grava ambos em `hub/.env` (`make hub-env-sync` faz o mesmo manualmente; o `aitown secrets apply` substitui o `.env`, então reexecute-o depois). O mesmo comando agora executa `make hub-images-pull` (verificação cosign + SLSA de cada digest; exige `AITOWN_REPOSITORY` em `hub/.env`) e sobe a stack com `docker compose up -d --no-build --pull never`.
+`DOCKER_GID` / `BROKER_SOCKET_GID` são descobertos automaticamente: o `aitown setup --role hub` lê o grupo `docker` do host e grava ambos em `hub/.env` (`make hub-env-sync` faz o mesmo manualmente; o `aitown secrets apply` substitui o `.env`, então reexecute-o depois). O mesmo comando agora executa `make hub-images-pull` (verificação cosign + SLSA de cada digest; exige `AITOWN_REPOSITORY` em `hub/.env`) e sobe a stack com `docker compose up -d --no-build --pull never`. Enquanto o `HUB_TAILNET_IP` não estiver atribuído no host (primeiro boot, antes do `aitown tailnet join`), ele sobe só o `headscale` e informa o status `awaiting-tailnet`, porque o Caddy não consegue ligar num endereço que a Tailnet ainda não entregou.
 
 ## Cadeia de Suprimentos das Imagens do Hub (build no CI, deploy por digest)
 
@@ -40,15 +40,15 @@ As cinco imagens próprias (`hermes`, `sandbox-base`, `sandbox-broker`, `sandbox
 - **Pull requests:** build, gate do Trivy (vulnerabilidades `HIGH`/`CRITICAL` com correção disponível e segredos falham o job; exceções somente pelo `.trivyignore.yaml`, com prazo de validade) e artefato SBOM SPDX. Nada é publicado.
 - **`main` e tags `v*`:** push para `ghcr.io/<owner>/aitown-<nome>`, mesmo gate do Trivy sobre o digest publicado e, em seguida, assinatura keyless com cosign (GitHub OIDC), com proveniência de build SLSA e atestado de SBOM. Uma imagem que falha no gate nunca é assinada.
 
-O `hub/compose.yaml` as consome como `${AITOWN_IMAGE_PREFIX}/aitown-<nome>@${AITOWN_<NOME>_DIGEST}` (defina ambos no `.env` do Hub; veja `hub/.env.example`, cujos digests zerados são placeholders que nunca podem ser baixados). Copie os digests do resumo do job `publish` da execução do workflow e verifique antes de subir qualquer coisa:
+O `hub/compose.yaml` as consome como `${AITOWN_IMAGE_PREFIX}/aitown-<nome>@${AITOWN_<NOME>_DIGEST}`. Defina ambos no perfil `hub-core` (`secrets/examples/hub-core.example.yaml`; o `aitown secrets apply` substitui o `.env` do Hub por ele), cujos digests zerados são placeholders que nunca podem ser baixados. Copie os digests do resumo do job `publish` da execução do workflow e verifique antes de subir qualquer coisa:
 
 ```bash
-make hub-images-verify AITOWN_REPOSITORY=<owner>/<repo>   # cosign verify + gh attestation verify dos cinco digests
+make hub-images-verify AITOWN_REPOSITORY=<owner>/<repo>   # cosign verify + cosign verify-attestation (SLSA) dos cinco digests
 make hub-images-pull   AITOWN_REPOSITORY=<owner>/<repo>   # verifica, baixa e marca a base de sandbox como $SANDBOX_BASE_IMAGE
 docker compose -f hub/compose.yaml up -d
 ```
 
-A identidade de verificação é `https://github.com/<owner>/<repo>/.github/workflows/hub-images.yml@refs/heads/main` (ou `refs/tags/v*`) com emissor `https://token.actions.githubusercontent.com`. A allowlist do broker e a factory continuam pedindo o alias local `aitown/sandbox-base:1.0.0`; `make hub-images-pull` marca o digest **verificado** com esse nome.
+A identidade de verificação é `https://github.com/<owner>/<repo>/.github/workflows/hub-images.yml@refs/heads/main` (ou `refs/tags/v*`) com emissor `https://token.actions.githubusercontent.com`. Só o `cosign` é obrigatório, e o role Ansible `hub_ops` o instala no Hub a partir do `security/artifacts.lock.yaml`: o bundle de proveniência que o `hub-images.yml` publica no registry é lido por `cosign verify-attestation --type slsaprovenance1`, que não exige login no GitHub. Onde o `gh` estiver instalado e logado (uma workstation), o alvo também roda `gh attestation verify` contra a API de atestados do GitHub; o `gh` recusa esse comando sem login, então o Hub não o usa. A allowlist do broker e a factory continuam pedindo o alias local `aitown/sandbox-base:1.0.0`; `make hub-images-pull` marca o digest **verificado** com esse nome.
 
 **Desenvolvimento local:** `hub/compose.build.yaml` é um override que constrói as imagens a partir do código-fonte (`make hub-images-build`, ou `docker compose --env-file hub/.env.example -f hub/compose.yaml -f hub/compose.build.yaml build`). Nunca o use no host de produção. `make hub-toolchains-sync` executa o perfil `sandbox-toolchains-init` com a imagem `aitown-sandbox-base` verificada e fixada por digest.
 

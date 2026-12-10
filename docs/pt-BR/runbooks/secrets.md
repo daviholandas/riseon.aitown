@@ -25,7 +25,7 @@ Nunca faça commit de `keys.txt` ou de qualquer chave `AGE-SECRET-KEY-*` dentro 
 
 Use o grupo de comandos `aitown secrets` para gerenciar perfis de segredos sem deixar artefatos em texto plano para trás:
 
-1. Prepare o valor secreto temporário fora do repositório (ou encaminhe diretamente de um gerenciador de senhas). Os templates ficam em `secrets/examples/` (incluindo `hub-core.example.yaml`, `hermes-runtime.example.yaml` para o perfil `hub-hermes-env` e `hub-credential-gateway.example.yaml`; perfis do Hub escritos em YAML `stringData` são convertidos automaticamente para formato `.env` `KEY=VALUE` no streaming do `aitown secrets apply`).
+1. Prepare o valor secreto temporário fora do repositório (ou encaminhe diretamente de um gerenciador de senhas). Os templates ficam em `secrets/examples/` (incluindo `hub-core.example.yaml`, `hermes-runtime.example.yaml` para o perfil `hub-hermes-env`, `hub-credential-gateway.example.yaml` e `spoke-argocd-repo.example.yaml` para um overlay GitOps privado; perfis do Hub escritos em YAML `stringData` são convertidos automaticamente para formato `.env` `KEY=VALUE` no streaming do `aitown secrets apply`). O `hub-core` vira o `.env` inteiro do Hub, então também carrega os pins não secretos das imagens do Hub (`AITOWN_IMAGE_PREFIX`, `AITOWN_REPOSITORY`, os cinco `AITOWN_*_DIGEST`, `SANDBOX_BASE_IMAGE`).
 2. Importe e criptografe no repositório SOPS:
 
 ```bash

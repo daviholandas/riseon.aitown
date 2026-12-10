@@ -60,6 +60,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `provenance` enforces per-path JSON field allowlists (no `actions`, `headers`, `webhook`, `scrapeOptions`), records search results (`result_arrays`) and forwards a scrape only for a URL a search returned or a query-less page on a trusted documentation host. Refusals answer `403` without reaching Firecrawl and are logged as `provenance denied: <host>`.
 - **Audit:** `sec-hub-hermes-credential-boundary` also fails when a fetch-capable route has no provenance or accepts a dangerous field, or when the Hermes allowlist contains a route's upstream host (3 new mutation tests).
 
+### Fixed (Deploy Path to the VPSs)
+Found by reading the deploy path end to end before the first staging deploy:
+- **Hub secrets and compose now share a directory.** `aitown secrets apply` wrote the Hub `.env` files to `/opt/aitown/hub`, while `aitown provision` ran the compose stack from `/opt/aitown/repo/hub`. The default `--remote-repo` of `provision` and `security lockdown-ssh` is now `/opt/aitown` (`config.RemoteRepoDir`), so its `hub/` is the directory secrets, Komodo Periphery, the backup scripts and Ansible's `hub_stack_dir` already used. A test keeps every Hub destination and `hub_stack_dir` under it.
+- **New `aitown host sync --target hub|spoke|all`:** ships the committed tree (`git archive`, never untracked or gitignored files) over SSH to `/opt/aitown`, keeps existing directory modes and generated files, and records the commit in `/opt/aitown/.aitown-revision`. Nothing explained how the code reached the VPS before.
+- **Hub image verification works on the Hub.** The Ansible `hub_ops` role installs a checksum-pinned `cosign` (v3.1.6, new `security/artifacts.lock.yaml` entry), and `make hub-images-verify` checks SLSA provenance with `cosign verify-attestation --type slsaprovenance1`, which needs no GitHub login. `gh attestation verify` refuses to run without a login (verified in the gh v2.106.1 source), so it now runs only where `gh` is installed and logged in.
+- **First Hub boot no longer fails on Caddy.** While `HUB_TAILNET_IP` is not on the host, `aitown setup --role hub` starts only Headscale and reports `awaiting-tailnet` with the next steps; `aitown provision` prints the last lines of each remote setup and that status.
+- **New `aitown tailnet join --target hub|spoke|workstation`:** creates the Headscale user `aitown` and a single-use pre-auth key tagged `tag:<target>` (the tags the ACL allows), and passes it to `tailscale up --auth-key=file:/dev/stdin`, so the key never appears in a command line, a shell history or the output. Headscale's CLI flags and JSON output were checked against the pinned v0.29.8 image.
+- **`hub-core` template is complete.** `secrets apply` replaces the whole Hub `.env`, but the template lacked `AITOWN_IMAGE_PREFIX`, `AITOWN_REPOSITORY`, the five image digests and `SANDBOX_BASE_IMAGE`. A test now fails when `hub/compose.yaml` uses a variable the template does not define.
+- **New `spoke-argocd-repo` profile:** a read-only HTTPS repository Secret so Argo CD can read the private GitOps overlay (the `argocd` NetworkPolicy only allows Git over 443).
+- `hub/.env.example` and the `secrets list` descriptions now name `FIRECRAWL_API_KEY`.
+- Bootstrap runbook, quickstart, CLI reference, Hub stack, Spoke cluster, secrets runbook and both READMEs (en and pt-BR) follow the corrected order.
+
 ### Changed (Hub and Spoke images, Komodo v2)
 - **Komodo v2.3.4:**
   - Komodo now has a MongoDB 9.0.9 database (`komodo-mongo`, non-root).

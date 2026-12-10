@@ -58,5 +58,9 @@ type ExecutionReport struct {
 	DryRun  bool   `json:"dry_run"`
 	Plan    Plan   `json:"plan"`
 	Applied []bool `json:"applied,omitempty"`
-	Status  string `json:"status"` // planned | applied
+	Status  string `json:"status"` // planned | applied | awaiting-tailnet
+	// Detail explains a status that needs operator action (awaiting-tailnet: what to do next).
+	Detail string `json:"detail,omitempty"`
+	// RemoteOutput holds the last lines each remote `aitown setup` printed (provision only).
+	RemoteOutput map[string]string `json:"remote_output,omitempty"`
 }

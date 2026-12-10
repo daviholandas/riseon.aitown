@@ -64,20 +64,29 @@ Obtenha o fingerprint SHA-256 das chaves SSH diretamente pelo console do provedo
 ./bin/aitown host init --target spoke
 ```
 
-2. Instale ferramentas pinadas e gere/aplique os planos de convergência para Hub e Spoke:
+2. Envie o código, instale as ferramentas fixadas e provisione o Hub (com aprovação do plano SHA-256):
 
 ```bash
-make bootstrap-vps-tools
-make setup-hub-plan
-make setup-spoke-plan
-make provision
+./bin/aitown host sync --target all            # git archive do HEAD em /opt/aitown, nada fora do Git
+./bin/aitown ssh --target hub 'sudo bash /opt/aitown/bootstrap/install-vps-tools.sh'
+./bin/aitown ssh --target spoke 'sudo bash /opt/aitown/bootstrap/install-vps-tools.sh'
+cp .sops.yaml.example .sops.yaml               # adicione sua chave pública age
+./bin/aitown secrets apply --target hub        # o hub-core traz os cinco digests das imagens do Hub
+./bin/aitown provision --target hub --dry-run
+./bin/aitown provision --target hub --approve-plan <hash>   # primeira vez: awaiting-tailnet
 ```
 
-3. Popule o volume `/toolchains` das sandboxes no Hub (`hub/sandbox/mise.toml`) e envie os segredos SOPS via streaming SSH seguro (incluindo `spoke-cloudflared` quando publicar apps no túnel):
+3. Entre na Tailnet, conclua o Hub e provisione o Spoke (incluindo `spoke-cloudflared` quando publicar apps no túnel e `spoke-argocd-repo` para o overlay privado):
 
 ```bash
-make hub-toolchains-sync
-make secrets-apply
+./bin/aitown tailnet join --target hub         # depois --target spoke e --target workstation
+# Coloque os IPs informados em HUB_TAILNET_IP / SPOKE_TAILNET_IP do hub-core, reimporte e então:
+./bin/aitown secrets apply --target hub
+./bin/aitown provision --target hub --approve-plan <mesmo-hash>
+./bin/aitown ssh --target hub 'cd /opt/aitown && sudo make hub-toolchains-sync'
+./bin/aitown provision --target spoke --dry-run
+./bin/aitown provision --target spoke --approve-plan <hash> --gitops-repo <url-do-overlay-privado>
+./bin/aitown secrets apply --target spoke
 ```
 
 ## 7. Travar SSH Somente na Tailnet, Verificar Prontidão e Abrir Túneis

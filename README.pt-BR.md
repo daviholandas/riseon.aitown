@@ -110,13 +110,20 @@ cd terraform && terraform init -backend=false && terraform plan
 ./bin/aitown host-key trust --host <ip-ou-host-spoke> --fingerprint SHA256:...
 ./bin/aitown host init --target hub
 ./bin/aitown host init --target spoke
+./bin/aitown host sync --target all   # git archive do HEAD em /opt/aitown; depois rode bootstrap/install-vps-tools.sh lá
 
-# 5. Gerar plano SHA-256 e convergir Hub antes do Spoke
-./bin/aitown provision --dry-run
-./bin/aitown provision --target all --approve-plan <hash>
+# 5. Enviar os segredos do Hub (o hub-core traz os digests das imagens) e convergir o Hub (primeira vez: só Headscale)
+./bin/aitown secrets apply --target hub
+./bin/aitown provision --target hub --dry-run
+./bin/aitown provision --target hub --approve-plan <hash>
 
-# 6. Aplicar segredos SOPS+age, travar SSH só na Tailnet e validar ponta a ponta
-./bin/aitown secrets apply --target all
+# 6. Entrar na Tailnet, definir HUB_TAILNET_IP/SPOKE_TAILNET_IP no hub-core, concluir o Hub e convergir o Spoke
+./bin/aitown tailnet join --target hub    # depois --target spoke e --target workstation
+./bin/aitown secrets apply --target hub && ./bin/aitown provision --target hub --approve-plan <hash>
+./bin/aitown provision --target spoke --approve-plan <hash> --gitops-repo <url-do-overlay-privado>
+
+# 7. Enviar os segredos do Spoke, travar SSH só na Tailnet e validar ponta a ponta
+./bin/aitown secrets apply --target spoke
 ./bin/aitown security lockdown-ssh --target all
 ./bin/aitown smoke
 ./bin/aitown tunnel

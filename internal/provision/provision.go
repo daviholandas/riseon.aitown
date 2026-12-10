@@ -95,7 +95,7 @@ func Run(ctx context.Context, opts ProvisionOptions) (ExecutionReport, error) {
 	}
 	remoteRepo := strings.TrimSpace(opts.RemoteRepoDir)
 	if remoteRepo == "" {
-		remoteRepo = "/opt/aitown/repo"
+		remoteRepo = config.RemoteRepoDir
 	}
 	if err := validateSafeArg("remote-repo", remoteRepo); err != nil {
 		return ExecutionReport{}, err
@@ -128,24 +128,49 @@ func Run(ctx context.Context, opts ProvisionOptions) (ExecutionReport, error) {
 		return ExecutionReport{}, fmt.Errorf("ssh client is required")
 	}
 	t := plan.Target
+	remote := map[string]string{}
+	status := "applied"
 	if t == "hub" || t == "all" {
 		hubPlan, _ := PlanSetup("hub", opts.RepoDir)
 		cmd := buildRemoteSetupCmd("hub", remoteRepo, hubPlan.Hash, opts.Config.Hub.SSHUser, "", "")
-		if _, err := opts.SSH.Run(ctx, sshx.TargetHub, cmd); err != nil {
+		out, err := opts.SSH.Run(ctx, sshx.TargetHub, cmd)
+		if err != nil {
 			return ExecutionReport{}, fmt.Errorf("remote hub setup: %w", err)
+		}
+		remote["hub"] = lastLines(out, remoteOutputLines)
+		if strings.Contains(out, `"status": "`+StatusAwaitingTailnet+`"`) {
+			status = StatusAwaitingTailnet
 		}
 	}
 	if t == "spoke" || t == "all" {
 		spokePlan, _ := PlanSetup("spoke", opts.RepoDir)
 		cmd := buildRemoteSetupCmd("spoke", remoteRepo, spokePlan.Hash, opts.Config.Spoke.SSHUser, gitopsRepo, gitopsBranch)
-		if _, err := opts.SSH.Run(ctx, sshx.TargetSpoke, cmd); err != nil {
+		out, err := opts.SSH.Run(ctx, sshx.TargetSpoke, cmd)
+		if err != nil {
 			return ExecutionReport{}, fmt.Errorf("remote spoke setup: %w", err)
 		}
+		remote["spoke"] = lastLines(out, remoteOutputLines)
 	}
-	return ExecutionReport{
-		DryRun:  false,
-		Plan:    plan,
-		Applied: []bool{true},
-		Status:  "applied",
-	}, nil
+	rep := ExecutionReport{
+		DryRun:       false,
+		Plan:         plan,
+		Applied:      []bool{true},
+		Status:       status,
+		RemoteOutput: remote,
+	}
+	if status == StatusAwaitingTailnet {
+		rep.Detail = "the Hub runs only headscale until HUB_TAILNET_IP exists. " + AwaitingTailnetNext
+	}
+	return rep, nil
+}
+
+// remoteOutputLines is how much of each remote `aitown setup` output provision keeps (Ansible prints a lot).
+const remoteOutputLines = 15
+
+func lastLines(s string, n int) string {
+	lines := strings.Split(strings.TrimRight(s, "\n"), "\n")
+	if len(lines) > n {
+		lines = lines[len(lines)-n:]
+	}
+	return strings.Join(lines, "\n")
 }

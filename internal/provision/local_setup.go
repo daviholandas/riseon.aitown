@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -24,6 +25,35 @@ type SetupOptions struct {
 	RunLocal      func(ctx context.Context, dir, name string, args ...string) error
 	// LookupDockerGID discovers the host docker group id (default: LookupDockerGID). Test seam.
 	LookupDockerGID func() (string, error)
+	// HostHasIP reports whether an IP is configured on this host (default: HostHasIP). Test seam.
+	HostHasIP func(ip string) bool
+}
+
+// StatusAwaitingTailnet is the Hub setup status when HUB_TAILNET_IP is not on this host yet: only Headscale runs,
+// because Caddy binds HUB_TAILNET_IP:443 and the tailnet only exists once Headscale is up and the nodes joined.
+const StatusAwaitingTailnet = "awaiting-tailnet"
+
+// AwaitingTailnetNext is what the operator does after a setup that ended in StatusAwaitingTailnet.
+const AwaitingTailnetNext = "Join the nodes (aitown tailnet join --target hub, then spoke and workstation), put the " +
+	"reported IPs in HUB_TAILNET_IP and SPOKE_TAILNET_IP of the hub-core profile, run aitown secrets apply --target hub, " +
+	"then re-run the same provision or setup command"
+
+// HostHasIP reports whether ip is assigned to one of this host's network interfaces.
+func HostHasIP(ip string) bool {
+	want := net.ParseIP(strings.TrimSpace(ip))
+	if want == nil {
+		return false
+	}
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return false
+	}
+	for _, a := range addrs {
+		if n, ok := a.(*net.IPNet); ok && n.IP.Equal(want) {
+			return true
+		}
+	}
+	return false
 }
 
 // PlanSetup computes the deterministic SHA-256 plan for local Hub or Spoke convergence.
@@ -179,6 +209,30 @@ func ApplySetup(ctx context.Context, opts SetupOptions) (ExecutionReport, error)
 			return ExecutionReport{}, err
 		}
 		composePath := filepath.Join(opts.RepoDir, "hub", "compose.yaml")
+		hostHasIP := opts.HostHasIP
+		if hostHasIP == nil {
+			hostHasIP = HostHasIP
+		}
+		envVals, err := parseDotenvFile(filepath.Join(opts.RepoDir, "hub", ".env"))
+		if err != nil {
+			return ExecutionReport{}, err
+		}
+		if tailnetIP := strings.TrimSpace(envVals["HUB_TAILNET_IP"]); tailnetIP == "" || !hostHasIP(tailnetIP) {
+			// First boot: the tailnet does not exist yet. Start Headscale alone instead of failing on Caddy.
+			if err := execFn(ctx, opts.RepoDir, "docker", "compose", "-f", composePath, "up", "-d", "--no-build", "--pull", "never", "headscale"); err != nil {
+				return ExecutionReport{}, err
+			}
+			shown := tailnetIP
+			if shown == "" {
+				shown = "(unset)"
+			}
+			return ExecutionReport{
+				Plan:    plan,
+				Applied: []bool{true},
+				Status:  StatusAwaitingTailnet,
+				Detail:  fmt.Sprintf("only headscale started: HUB_TAILNET_IP %s is not on this host. %s", shown, AwaitingTailnetNext),
+			}, nil
+		}
 		if err := execFn(ctx, opts.RepoDir, "docker", "compose", "-f", composePath, "up", "-d", "--no-build", "--pull", "never"); err != nil {
 			return ExecutionReport{}, err
 		}

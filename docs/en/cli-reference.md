@@ -13,8 +13,10 @@ Every command accepts global flags `--config <path>`, `--repo <dir>`, and `--jso
 | `aitown preflight` | Validate required tools (`ssh`, `git`, `sops`, `age`), SSH key mode `0600`, and config schema. |
 | `aitown host-key trust --host <h> --fingerprint SHA256:...` | Verify remote SSH key out-of-band and append to `known_hosts` (`0600`). |
 | `aitown host init --target hub\|spoke` | Bootstrap non-root `ops` sudo user and hardened SSH directory on clean Ubuntu 26.04 LTS VPS. |
+| `aitown host sync --target hub\|spoke\|all [--ref HEAD] [--remote-dir /opt/aitown] [--dry-run]` | Ship the committed tree (`git archive`: never untracked or gitignored files such as `hub/.env`) over SSH to `/opt/aitown`, keep existing directory modes and generated files, and record the commit in `/opt/aitown/.aitown-revision`. Files deleted upstream are not removed. |
+| `aitown tailnet join --target hub\|spoke\|workstation [--expiration 15m] [--dry-run]` | Create the Headscale user `aitown` when absent and a single-use pre-auth key tagged `tag:<target>` on the Hub, then run `tailscale up --auth-key=file:/dev/stdin` on the node (the key travels on stdin, never in a command line or the output) and print its tailnet IPv4. |
 | `aitown setup --role hub\|spoke [--admin-user <user>] [--gitops-repo <url>] [--gitops-branch <rev>] [--dry-run] [--approve-plan <hash>]` | Converge local VPS node cleanly via SHA-256 plan verification (renders Headscale config on Hub; applies Spoke policies + root Argo CD app). |
-| `aitown provision --target hub\|spoke\|all [--remote-repo <path>] [--gitops-repo <url>] [--gitops-branch <rev>] [--dry-run] [--approve-plan <hash>]` | Orchestrate Hub and Spoke convergence from workstation over SSH. |
+| `aitown provision --target hub\|spoke\|all [--remote-repo /opt/aitown] [--gitops-repo <url>] [--gitops-branch <rev>] [--dry-run] [--approve-plan <hash>]` | Orchestrate Hub and Spoke convergence from workstation over SSH and print the last lines of each remote setup. The default `--remote-repo` puts the Hub stack in `/opt/aitown/hub`, where `secrets apply` writes. A first Hub run ends with status `awaiting-tailnet` (only Headscale started) until `HUB_TAILNET_IP` exists on the Hub. |
 | `aitown gitops render --domain <d> --out <dir> [--internal-domain <id>] [--repo-url <url>] [--branch main]` | Render `spoke/policies` and `spoke/clusters/main` with real domains/URLs into an isolated directory outside this repo. |
 | `aitown gitops render-headscale [--repo <dir>]` | Materialize `hub/headscale/config.yaml` from `config.yaml.tmpl` and `hub/.env`. |
 
@@ -25,7 +27,7 @@ Every command accepts global flags `--config <path>`, `--repo <dir>`, and `--jso
 | `aitown secrets list` | List SOPS+age Hub & Spoke secret profiles. |
 | `aitown secrets import-file <profile> --source <file> [--age <recipient>]` | Encrypt a local secret into `secrets/<profile>.sops.yaml`. |
 | `aitown secrets apply --target hub\|spoke\|all [--dry-run]` | Decrypt locally with workstation `age` key and stream over SSH. |
-| `aitown security audit [--static]` | Run 30 GitSecOps repository static checks (`--static`) or add live Hub & Spoke SSH runtime probes. |
+| `aitown security audit [--static]` | Run 31 GitSecOps repository static checks (`--static`) or add live Hub & Spoke SSH runtime probes. |
 | `aitown security lockdown-ssh [--target hub\|spoke\|all] [--dry-run]` | Verify active `tailscale0` `100.x` IPv4 and disable public port `22/tcp` via `nftables`. |
 | `aitown doctor [--target hub\|spoke\|all]` | Check Hub Docker/gVisor/Compose and Spoke K3s/Argo CD readiness. |
 | `aitown smoke [--target hub\|spoke\|all]` | End-to-end runtime verification gate (nonzero exit on critical failures). |

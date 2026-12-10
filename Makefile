@@ -96,17 +96,21 @@ COSIGN_OIDC_ISSUER := https://token.actions.githubusercontent.com
 hub-images-build:
 	@docker compose --env-file hub/.env.example -f hub/compose.yaml -f hub/compose.build.yaml --profile init build
 
-# Verify the cosign signature (GitHub OIDC identity of hub-images.yml) and the SLSA provenance
-# attestation of every image digest configured in $(AITOWN_ENV_FILE). Requires cosign and gh.
+# Verify the cosign signature (GitHub OIDC identity of hub-images.yml) and the SLSA provenance attestation of every
+# image digest configured in $(AITOWN_ENV_FILE). Requires only cosign (the Hub gets it from Ansible): the provenance
+# bundle that hub-images.yml pushes to the registry is checked with `cosign verify-attestation`, which needs no GitHub
+# login. When gh is installed AND logged in (a workstation), `gh attestation verify` also checks it against GitHub's
+# attestation API; `gh attestation verify` refuses to run without a login, so the Hub never depends on it.
 hub-images-verify:
 	@test -n "$(AITOWN_REPOSITORY)" || { echo "ERROR: AITOWN_REPOSITORY=<owner>/<repo> is required (repository that built the images)" >&2; exit 1; }
-	@command -v cosign >/dev/null || { echo "ERROR: cosign is required" >&2; exit 1; }
-	@command -v gh >/dev/null || { echo "ERROR: gh is required (gh attestation verify)" >&2; exit 1; }
+	@command -v cosign >/dev/null || { echo "ERROR: cosign is required (installed on the Hub by the hub_ops Ansible role)" >&2; exit 1; }
 	@test -f "$(AITOWN_ENV_FILE)" || { echo "ERROR: $(AITOWN_ENV_FILE) not found (set AITOWN_ENV_FILE)" >&2; exit 1; }
 	@set -euo pipefail; \
 	val() { grep -E "^$$1=" "$(AITOWN_ENV_FILE)" | tail -n1 | cut -d= -f2- | tr -d "\"'"; }; \
 	prefix="$$(val AITOWN_IMAGE_PREFIX)"; \
 	test -n "$$prefix" || { echo "ERROR: AITOWN_IMAGE_PREFIX missing in $(AITOWN_ENV_FILE)" >&2; exit 1; }; \
+	identity="^https://github\.com/$(AITOWN_REPOSITORY)/\.github/workflows/hub-images\.yml@refs/(heads/main|tags/v.+)$$"; \
+	use_gh=0; if command -v gh >/dev/null && gh auth status >/dev/null 2>&1; then use_gh=1; fi; \
 	for img in $(AITOWN_HUB_IMAGES); do \
 	  var="AITOWN_$$(echo "$$img" | tr 'a-z-' 'A-Z_')_DIGEST"; \
 	  digest="$$(val "$$var")"; \
@@ -116,9 +120,14 @@ hub-images-verify:
 	  echo "==> verifying $$ref"; \
 	  cosign verify "$$ref" \
 	    --certificate-oidc-issuer "$(COSIGN_OIDC_ISSUER)" \
-	    --certificate-identity-regexp "^https://github\.com/$(AITOWN_REPOSITORY)/\.github/workflows/hub-images\.yml@refs/(heads/main|tags/v.+)$$" >/dev/null; \
-	  gh attestation verify "oci://$$ref" --repo "$(AITOWN_REPOSITORY)" \
-	    --signer-workflow "$(AITOWN_REPOSITORY)/.github/workflows/hub-images.yml" >/dev/null; \
+	    --certificate-identity-regexp "$$identity" >/dev/null; \
+	  cosign verify-attestation "$$ref" --type slsaprovenance1 \
+	    --certificate-oidc-issuer "$(COSIGN_OIDC_ISSUER)" \
+	    --certificate-identity-regexp "$$identity" >/dev/null; \
+	  if [ "$$use_gh" = 1 ]; then \
+	    gh attestation verify "oci://$$ref" --repo "$(AITOWN_REPOSITORY)" \
+	      --signer-workflow "$(AITOWN_REPOSITORY)/.github/workflows/hub-images.yml" >/dev/null; \
+	  fi; \
 	done; \
 	echo "All Hub images verified."
 

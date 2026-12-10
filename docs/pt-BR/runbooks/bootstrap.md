@@ -57,26 +57,50 @@ Provisione a infraestrutura base (estado Terraform sem backend conforme aplicáv
 
 ## 4. Provisionamento do Hub & Spoke
 
-1. Em cada VPS como `root` (ou orquestrado via `aitown provision`), faça o bootstrap das ferramentas pinadas no host (`install-vps-tools.sh` / `make bootstrap-vps-tools`):
+1. Envie a árvore commitada para `/opt/aitown` nos dois nós e instale lá, como `root`, as ferramentas fixadas (`mise`, Go, `ansible-core` e a CLI `aitown` em `/usr/local/bin`). O `host sync` transmite um `git archive` por SSH, então arquivos não rastreados e ignorados pelo Git (`hub/.env`, `terraform.tfvars`) nunca saem da workstation. Uma VPS nova ainda não tem `make`, por isso chame o script diretamente:
 
 ```bash
-make bootstrap-vps-tools
+./bin/aitown host sync --target all
+./bin/aitown ssh --target hub 'sudo bash /opt/aitown/bootstrap/install-vps-tools.sh'
+./bin/aitown ssh --target spoke 'sudo bash /opt/aitown/bootstrap/install-vps-tools.sh'
 ```
 
-2. Gere e inspecione planos determinísticos antes de aplicar a convergência:
+   `/opt/aitown` é o `--remote-repo` padrão do `provision` e do `security lockdown-ssh`: o `hub/` dele é `/opt/aitown/hub`, onde o `aitown secrets apply` grava os `.env` do Hub. Rode o `host sync` de novo depois de cada merge que for implantar; arquivos apagados no repositório não são removidos na VPS.
+
+2. Coloque os pins das imagens do Hub no perfil `hub-core` (`secrets/examples/hub-core.example.yaml`): `AITOWN_IMAGE_PREFIX`, `AITOWN_REPOSITORY` e os cinco valores `AITOWN_*_DIGEST` do resumo de uma execução do `hub-images.yml` em `main` ou numa tag `v*`. O `secrets apply` substitui o `.env` do Hub inteiro, então variáveis guardadas em outro lugar se perdem. Depois envie os segredos do Hub:
 
 ```bash
-make setup-hub-plan
-make setup-spoke-plan
+./bin/aitown secrets apply --target hub
 ```
 
-3. Aplique a convergência do Hub e do Spoke (com o hash do plano gerado ou `aitown provision`, passando `--gitops-repo <repo-gitops-privado>` ao usar overlay privado no Spoke):
+   O Hub nunca constrói suas próprias imagens (veja [Pilha do Hub](../hub-stack.md#cadeia-de-suprimentos-das-imagens-do-hub-build-no-ci-deploy-por-digest)): o `aitown setup --role hub` roda `make hub-images-pull`, que verifica a assinatura cosign e a proveniência SLSA de cada digest com o `cosign` (instalado no Hub pelo role `hub_ops`) antes de baixar.
+
+3. Provisione o Hub a partir do plano que você inspecionou:
 
 ```bash
-make provision
+./bin/aitown provision --target hub --dry-run
+./bin/aitown provision --target hub --approve-plan <hash>
 ```
 
-Antes de o Hub convergir, defina `AITOWN_IMAGE_PREFIX` e os quatro valores `AITOWN_*_DIGEST` no `.env` do Hub (os digests vêm do resumo da execução do `hub-images.yml`) e execute `make hub-images-verify AITOWN_REPOSITORY=<owner>/<repo>`; o Hub nunca constrói suas próprias imagens (veja [Pilha do Hub](../hub-stack.md#cadeia-de-suprimentos-das-imagens-do-hub-build-no-ci-deploy-por-digest)).
+   A primeira execução termina com status `awaiting-tailnet`: o Caddy liga em `HUB_TAILNET_IP:443`, e esse endereço só existe depois que os nós entram na Tailnet servida pelo Headscale, então o setup sobe o Headscale sozinho.
+
+4. Inscreva os nós. Cada `join` cria uma chave de pré-autorização de uso único com a tag `tag:hub`, `tag:spoke` ou `tag:workstation` (as tags que o `hub/headscale/acl.hujson` libera; um nó sem tag não recebe tráfego) e a entrega ao `tailscale up` pelo stdin:
+
+```bash
+./bin/aitown tailnet join --target hub
+./bin/aitown tailnet join --target spoke
+./bin/aitown tailnet join --target workstation
+```
+
+   Coloque os endereços informados em `HUB_TAILNET_IP` e `SPOKE_TAILNET_IP` do `hub-core`, reimporte o perfil, rode `./bin/aitown secrets apply --target hub` e repita o mesmo `provision --target hub --approve-plan <hash>`: agora a stack sobe inteira.
+
+5. Provisione o Spoke. Com um overlay GitOps privado (seção 3), passe a URL dele e dê ao Argo CD uma credencial HTTPS somente leitura no perfil `spoke-argocd-repo` (`secrets/examples/spoke-argocd-repo.example.yaml`; a NetworkPolicy do `argocd` só libera Git na porta 443, então deploy keys SSH não funcionam). Os perfis do Spoke são aplicados depois do provisionamento, quando os namespaces já existem:
+
+```bash
+./bin/aitown provision --target spoke --dry-run
+./bin/aitown provision --target spoke --approve-plan <hash> --gitops-repo <repo-gitops-privado> --gitops-branch main
+./bin/aitown secrets apply --target spoke
+```
 
 Durante a convergência:
 - O arquivo `hub/headscale/config.yaml` é renderizado automaticamente a partir de `config.yaml.tmpl` e `hub/.env` (`HUB_PUBLIC_IP` vincula o Headscale à NIC pública deixando `HUB_TAILNET_IP:443` livre para o Caddy), e o Hermes inicia via `aitown-hermes-entrypoint` aplicando perfis e plugins da Factory.
@@ -86,7 +110,7 @@ Durante a convergência:
 
 ## 5. Streaming de Segredos (SOPS Somente na Workstation)
 
-Descriptografe os segredos SOPS/age localmente na workstation e transmita-os via streaming SSH para os hosts de destino sem persistir segredos descriptografados no disco em Git (incluindo `spoke-cloudflared` para publicar `app-<nome>.<dominio>` via Cloudflare Tunnel):
+Descriptografe os segredos SOPS/age localmente na workstation e transmita-os via streaming SSH para os hosts de destino sem persistir segredos descriptografados no disco em Git (incluindo `spoke-cloudflared` para publicar `app-<nome>.<dominio>` via Cloudflare Tunnel). A seção 4 já aplicou os perfis do Hub antes do provisionamento do Hub e os do Spoke depois do provisionamento do Spoke; com os dois nós no ar, reenvie todos os perfis depois de qualquer mudança:
 
 ```bash
 make secrets-apply

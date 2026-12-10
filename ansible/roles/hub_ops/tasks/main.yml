@@ -1,6 +1,22 @@
 ---
 # Hub day-2 operations: container-health metrics, consistent daily backups (restic) and monthly restore drills.
 # Everything here runs on the host so that no monitoring/backup container needs docker.sock.
+- name: Load artifacts.lock.yaml
+  ansible.builtin.include_vars:
+    file: "{{ playbook_dir }}/../security/artifacts.lock.yaml"
+    name: lock_artifacts
+
+# `aitown setup --role hub` runs `make hub-images-verify`, which refuses to pull or start any Hub image whose cosign
+# signature and SLSA provenance (identity of .github/workflows/hub-images.yml) it cannot verify.
+- name: Install checksum-verified cosign (Hub image signature and provenance verification)
+  ansible.builtin.get_url:
+    url: "{{ (lock_artifacts.artifacts | selectattr('name', 'equalto', 'cosign') | first).url }}"
+    dest: /usr/local/bin/cosign
+    checksum: "sha256:{{ (lock_artifacts.artifacts | selectattr('name', 'equalto', 'cosign') | first).sha256 }}"
+    owner: root
+    group: root
+    mode: "0755"
+
 - name: Install sqlite3 (online backup API for consistent database snapshots)
   ansible.builtin.apt:
     name: sqlite3

@@ -17,6 +17,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/daviholandas/riseon.aitown/internal/config"
 	"github.com/daviholandas/riseon.aitown/internal/sshx"
 )
 
@@ -53,7 +54,7 @@ func Catalog(repoDir string) []Profile {
 			Name:        "hub-core",
 			Target:      "hub",
 			FilePath:    filepath.Join(secDir, "hub-core.sops.yaml"),
-			RemoteDest:  "/opt/aitown/hub/.env",
+			RemoteDest:  config.HubStackDir + "/.env",
 			Kind:        "hub-env",
 			Description: "Headscale, Cloudflare DNS-01, Komodo, and Hermes core environment",
 		},
@@ -61,17 +62,17 @@ func Catalog(repoDir string) []Profile {
 			Name:        "hub-hermes-env",
 			Target:      "hub",
 			FilePath:    filepath.Join(secDir, "hub-hermes.sops.yaml"),
-			RemoteDest:  "/opt/aitown/hub/hermes/.env",
+			RemoteDest:  config.HubStackDir + "/hermes/.env",
 			Kind:        "hub-env",
-			Description: "Hermes Agent per-role forge tokens and dashboard password (no LLM/Telegram/Woodpecker credential)",
+			Description: "Hermes Agent per-role forge tokens and dashboard password (no LLM/Telegram/Woodpecker/Firecrawl credential)",
 		},
 		{
 			Name:        CredentialGatewayProfile,
 			Target:      "hub",
 			FilePath:    filepath.Join(secDir, "hub-credential-gateway.sops.yaml"),
-			RemoteDest:  "/opt/aitown/hub/credential-gateway/.env",
+			RemoteDest:  config.HubStackDir + "/credential-gateway/.env",
 			Kind:        "hub-env",
-			Description: "LLM API keys, Telegram bot token and Woodpecker token held only by the credential gateway",
+			Description: "LLM API keys, Telegram bot, Woodpecker and Firecrawl tokens held only by the credential gateway",
 		},
 		{
 			Name:        "spoke-cloudflare",
@@ -106,6 +107,14 @@ func Catalog(repoDir string) []Profile {
 			Description: "Grafana initial admin credentials",
 		},
 		{
+			Name:        "spoke-argocd-repo",
+			Target:      "spoke",
+			FilePath:    filepath.Join(secDir, "spoke-argocd-repo.sops.yaml"),
+			RemoteDest:  "argocd/aitown-gitops-repo",
+			Kind:        "k8s-manifest",
+			Description: "Read-only HTTPS credential Argo CD uses to fetch the private GitOps overlay repository",
+		},
+		{
 			Name:        "spoke-renovate",
 			Target:      "spoke",
 			FilePath:    filepath.Join(secDir, "spoke-renovate.sops.yaml"),
@@ -125,7 +134,7 @@ func Catalog(repoDir string) []Profile {
 			Name:        "hub-monitoring",
 			Target:      "hub",
 			FilePath:    filepath.Join(secDir, "hub-monitoring.sops.yaml"),
-			RemoteDest:  "/opt/aitown/hub/monitoring/.env",
+			RemoteDest:  config.HubStackDir + "/monitoring/.env",
 			Kind:        "hub-env",
 			Description: "Bearer token the Hub vmagent uses to remote_write metrics to the Spoke",
 		},
@@ -133,7 +142,7 @@ func Catalog(repoDir string) []Profile {
 			Name:        "hub-backup",
 			Target:      "hub",
 			FilePath:    filepath.Join(secDir, "hub-backup.sops.yaml"),
-			RemoteDest:  "/opt/aitown/hub/backup/.env",
+			RemoteDest:  config.HubStackDir + "/backup/.env",
 			Kind:        "hub-env",
 			Description: "restic repository, password and S3 credentials for Hub backups",
 		},

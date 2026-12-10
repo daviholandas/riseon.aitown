@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+
+	"github.com/daviholandas/riseon.aitown/internal/config"
 )
 
 // Credential gateway wiring (ADR-0010). The `hub-credential-gateway` profile holds the real provider and platform
@@ -21,7 +23,7 @@ const (
 	// CredentialPlaceholder is what Hermes holds instead of a credential; it is useless outside the gateway.
 	CredentialPlaceholder = "aitown-credential-gateway"
 	// HermesGatewayEnvDest is the derived Hermes env file (hub/compose.yaml hermes env_file).
-	HermesGatewayEnvDest = "/opt/aitown/hub/hermes/credential-gateway.env"
+	HermesGatewayEnvDest = config.HubStackDir + "/hermes/credential-gateway.env"
 )
 
 type envPair struct{ key, value string }

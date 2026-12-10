@@ -20,13 +20,15 @@ A CLI `aitown` (`cmd/aitown/main.go`) substitui scripts dispersos e uma TUI anti
 | `aitown preflight` | Valida ferramentas locais, tokens, configuração SSH e pré-requisitos antes do provisionamento |
 | `aitown host-key trust --host <host> --fingerprint SHA256:<fp>` | Fixa explicitamente a chave pública SSH verificada fora de banda (proíbe TOFU) |
 | `aitown host init` | Prepara o host VPS Ubuntu 26.04 LTS recém-criado (usuário administrativo não-root, SSH endurecido, chaves) |
-| `aitown provision [--remote-repo <path>] [--gitops-repo <url>] [--gitops-branch <rev>] [--dry-run] [--approve-plan <hash>]` | Orquestra a convergência declarativa externa de Hub e Spoke via SSH |
+| `aitown host sync --target hub\|spoke\|all [--ref HEAD] [--remote-dir /opt/aitown] [--dry-run]` | Envia a árvore commitada (`git archive`: nunca arquivos não rastreados ou ignorados, como `hub/.env`) por SSH para `/opt/aitown`, preserva os modos dos diretórios existentes e os arquivos gerados e registra o commit em `/opt/aitown/.aitown-revision`. Arquivos apagados no repositório não são removidos. |
+| `aitown tailnet join --target hub\|spoke\|workstation [--expiration 15m] [--dry-run]` | Cria o usuário `aitown` no Headscale quando falta e uma chave de pré-autorização de uso único com a tag `tag:<alvo>` no Hub, roda `tailscale up --auth-key=file:/dev/stdin` no nó (a chave vai pelo stdin, nunca numa linha de comando nem na saída) e imprime o IPv4 dele na Tailnet. |
+| `aitown provision [--remote-repo /opt/aitown] [--gitops-repo <url>] [--gitops-branch <rev>] [--dry-run] [--approve-plan <hash>]` | Orquestra a convergência declarativa externa de Hub e Spoke via SSH e mostra as últimas linhas de cada setup remoto. O `--remote-repo` padrão põe a stack do Hub em `/opt/aitown/hub`, onde o `secrets apply` grava. A primeira execução no Hub termina com status `awaiting-tailnet` (só o Headscale sobe) até o `HUB_TAILNET_IP` existir no Hub |
 | `aitown setup --role hub\|spoke [--admin-user <user>] [--gitops-repo <url>] [--gitops-branch <rev>] [--dry-run] [--approve-plan <hash>]` | Executa ou planeja a convergência local no nó alvo (renderiza Headscale no Hub; aplica policies + root app Argo CD no Spoke) |
 | `aitown gitops render --domain <d> --out <dir> [--internal-domain <id>] [--repo-url <url>] [--branch main]` | Renderiza `spoke/policies` e `spoke/clusters/main` com domínios/URLs reais em diretório isolado fora do repositório público |
 | `aitown gitops render-headscale` | Gera `hub/headscale/config.yaml` a partir de `config.yaml.tmpl` e `hub/.env` |
 | `aitown secrets import-file <perfil> --source <arquivo>` | Criptografa um segredo externo em `.sops.yaml` usando `$SOPS_AGE_RECIPIENTS` |
 | `aitown secrets apply` | Descriptografa localmente via `age` e aplica segredos via streaming SSH (sem chave privada na VPS) |
-| `aitown security audit --static --repo .` | Executa offline as 30 verificações estáticas GitSecOps, lockfiles, Hub, Spoke, SOPS e vazamentos |
+| `aitown security audit --static --repo .` | Executa offline as 31 verificações estáticas GitSecOps, lockfiles, Hub, Spoke, SOPS e vazamentos |
 | `aitown security lockdown-ssh [--target hub\|spoke\|all] [--dry-run]` | Verifica IP `100.x` ativo em `tailscale0` e fecha a porta pública `22/tcp` via `nftables` |
 | `aitown doctor` | Diagnostica saúde local e conectividade/serviços remotos |
 | `aitown smoke` | Executa provas ponta a ponta de prontidão do Hub, Spoke e malha privada |
