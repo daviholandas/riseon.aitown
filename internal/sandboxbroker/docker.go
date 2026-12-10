@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -125,6 +126,15 @@ func (c *DockerClient) CreateAndStart(ctx context.Context, spec ValidatedSpec) (
 			"Tmpfs":          spec.Tmpfs,
 		},
 	}
+	if spec.ProxyHost != "" {
+		// Without this entry a gVisor sandbox cannot resolve the proxy at all (no embedded DNS under runsc), so
+		// every proxied request fails. A lookup failure keeps the old behavior instead of refusing the sandbox.
+		if ip, err := c.containerIP(ctx, spec.ProxyHost, spec.Network); err == nil {
+			payload["HostConfig"].(map[string]any)["ExtraHosts"] = []string{spec.ProxyHost + ":" + ip}
+		} else {
+			log.Printf("sandbox %s: cannot pin egress proxy %q on network %q: %v", spec.Name, spec.ProxyHost, spec.Network, err)
+		}
+	}
 
 	var createResp struct {
 		ID string `json:"Id"`
@@ -224,6 +234,30 @@ func (c *DockerClient) Exec(ctx context.Context, id string, req ExecRequest) (Ex
 func (c *DockerClient) Remove(ctx context.Context, id string) error {
 	endpoint := fmt.Sprintf("%s/v1.45/containers/%s?force=true", c.baseURL, url.PathEscape(id))
 	return c.doJSON(ctx, http.MethodDelete, endpoint, nil, nil)
+}
+
+// containerIP returns the IP address of container name on network (Docker's own view, not DNS).
+func (c *DockerClient) containerIP(ctx context.Context, name, network string) (string, error) {
+	endpoint := fmt.Sprintf("%s/v1.45/containers/%s/json", c.baseURL, url.PathEscape(name))
+	var raw struct {
+		NetworkSettings struct {
+			Networks map[string]struct {
+				IPAddress string `json:"IPAddress"`
+			} `json:"Networks"`
+		} `json:"NetworkSettings"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, endpoint, nil, &raw); err != nil {
+		return "", err
+	}
+	n, ok := raw.NetworkSettings.Networks[network]
+	if !ok {
+		return "", fmt.Errorf("container %q is not attached to network %q", name, network)
+	}
+	ip := net.ParseIP(n.IPAddress)
+	if ip == nil {
+		return "", fmt.Errorf("container %q has no valid address on network %q", name, network)
+	}
+	return ip.String(), nil
 }
 
 func (c *DockerClient) Inspect(ctx context.Context, id string) (ContainerInfo, error) {

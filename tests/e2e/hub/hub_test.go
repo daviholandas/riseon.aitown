@@ -177,7 +177,8 @@ func TestToolchainsReadOnlyAndCachePrivate(t *testing.T) {
 	if tc == "" || !regexp.MustCompile(`(^|,)ro(,|$)`).MatchString(strings.Fields(tc)[3]) {
 		t.Fatalf("/toolchains is not mounted read-only: %q", tc)
 	}
-	if cache == "" || !strings.HasPrefix(cache, "tmpfs ") {
+	// Check the filesystem type (third field): gVisor reports the tmpfs source device as "none".
+	if cache == "" || strings.Fields(cache)[2] != "tmpfs" {
 		t.Fatalf("/cache is not a tmpfs: %q", cache)
 	}
 

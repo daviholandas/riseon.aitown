@@ -2,4 +2,4 @@
 # `sandbox-toolchains-init` profile by hub/compose.e2e.yaml. Production defaults live in hub/sandbox/mise.toml;
 # the e2e harness asserts the Go version below equals the production one so the two cannot drift.
 [tools]
-go = "1.27.3"
+go = "1.27.5"

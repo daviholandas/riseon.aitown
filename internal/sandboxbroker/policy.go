@@ -6,6 +6,8 @@ package sandboxbroker
 import (
 	"errors"
 	"fmt"
+	"net"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -114,6 +116,10 @@ type ValidatedSpec struct {
 	Env         []string
 	Mounts      []MountSpec
 	Tmpfs       map[string]string
+	// ProxyHost is the egress proxy's container name when EgressProxyURL names it by hostname. gVisor sandboxes
+	// cannot use Docker's embedded DNS (127.0.0.11) on a user-defined network, so the runtime pins the name to
+	// the proxy's address on Network through /etc/hosts (HostConfig.ExtraHosts) when it creates the sandbox.
+	ProxyHost string
 }
 
 // MountSpec is a Docker Engine API HostConfig.Mounts entry (volume with optional Subpath).
@@ -236,7 +242,22 @@ func (p Policy) ValidateAndBuild(req CreateRequest) (ValidatedSpec, error) {
 		Env:         envList,
 		Mounts:      mounts,
 		Tmpfs:       tmpfs,
+		ProxyHost:   proxyContainerHost(p.EgressProxyURL),
 	}, nil
+}
+
+// proxyContainerHost returns the hostname of the egress proxy URL, or "" when it is unset or an IP literal (an IP
+// needs no name resolution inside the sandbox).
+func proxyContainerHost(proxyURL string) string {
+	u, err := url.Parse(strings.TrimSpace(proxyURL))
+	if err != nil {
+		return ""
+	}
+	host := u.Hostname()
+	if host == "" || net.ParseIP(host) != nil {
+		return ""
+	}
+	return host
 }
 
 func (p Policy) isImageAllowed(image string) bool {

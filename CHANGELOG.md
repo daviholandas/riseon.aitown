@@ -71,6 +71,18 @@ Found by reading the deploy path end to end before the first staging deploy:
 - **New `spoke-argocd-repo` profile:** a read-only HTTPS repository Secret so Argo CD can read the private GitOps overlay (the `argocd` NetworkPolicy only allows Git over 443).
 - `hub/.env.example` and the `secrets list` descriptions now name `FIRECRAWL_API_KEY`.
 - Bootstrap runbook, quickstart, CLI reference, Hub stack, Spoke cluster, secrets runbook and both READMEs (en and pt-BR) follow the corrected order.
+- **Sandbox egress under gVisor:**
+  - Before: a `runsc` sandbox could not resolve `aitown-sandbox-egress-proxy`, because gVisor cannot reach Docker's embedded DNS on a user-defined network. Every proxied download failed (found by the Hub e2e run in CI).
+  - Now: the broker looks up the proxy's address on the sandbox network through the Docker API and pins it in the sandbox's `/etc/hosts` (`ExtraHosts`).
+- **CI on this branch:**
+  - The validate job installs `ansible-core` 2.22 into a Python 3.14 venv, because 2.22 needs Python 3.13 or newer.
+  - Two yamllint errors are fixed.
+  - Trivy exceptions are scoped and time-bounded:
+    - the read-only node-exporter host mounts;
+    - the Woodpecker build Role;
+    - the token-shaped eval input;
+    - the upstream `tea` 0.16.0 binary.
+  - The e2e checks read the tmpfs filesystem type as gVisor reports it, and the e2e Go pin matches production.
 
 ### Changed (Hub and Spoke images, Komodo v2)
 - **Komodo v2.3.4:**

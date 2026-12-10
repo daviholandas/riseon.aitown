@@ -1,6 +1,22 @@
 # Explicit, time-bounded Trivy exceptions (consumed by CI via `trivy ... --ignorefile .trivyignore.yaml`).
 # Every entry needs a statement and an expiry date; re-evaluate (and remove) before it lapses.
-misconfigurations: []
+misconfigurations:
+  # node-exporter must read the host's /, /proc and /sys. The exception is confined to the dedicated
+  # monitoring-node namespace: read-only mounts, non-root, all capabilities dropped, no host namespaces,
+  # default-deny network policy; `aitown security audit --static` (sec-spoke-psa) verifies those properties.
+  - id: KSV-0121
+    paths:
+      - "spoke/clusters/main/platform/monitoring/node-exporter/node-exporter.yaml"
+    statement: "node-exporter needs read-only hostPath /, /proc and /sys; confined to the monitoring-node namespace."
+    expired_at: 2027-06-30
+  # The Woodpecker Kubernetes backend creates (and deletes) a Service per `services:` pipeline step. The Role
+  # mirrors the upstream chart, is namespaced to ci-build (build pods only) and grants create/delete only:
+  # no update, patch or wildcard, and no endpoints, ingresses or network policies.
+  - id: KSV-0056
+    paths:
+      - "spoke/policies/ci-build-rbac.yaml"
+    statement: "Woodpecker agent creates/deletes step Services in ci-build only (upstream chart Role, no update/patch)."
+    expired_at: 2027-06-30
 
 vulnerabilities:
   # gitleaks is a prebuilt upstream binary (pinned + checksum-verified in hub/images/sandbox-base/Dockerfile).
@@ -210,6 +226,35 @@ vulnerabilities:
   - id: CVE-2025-47273
     statement: "Reported from a third-party wheel's embedded SBOM, not an installed package; installed setuptools is 84.1.0."
     expired_at: 2027-03-08
+  # tea is the prebuilt upstream Forgejo/Gitea CLI (pinned + checksum-verified in hub/images/sandbox-base/Dockerfile).
+  # v0.16.0 is the latest release but was compiled with Go 1.26.6 and golang.org/x/net v0.57.0, so Trivy reports
+  # fixes that only a rebuild can pick up. Scoped to that single path, with a short expiry: drop these when a
+  # rebuilt tea ships, or build tea from source with the current Go toolchain before they lapse.
+  - id: CVE-2026-78661
+    paths:
+      - "usr/local/libexec/aitown/tea"
+    statement: "Upstream tea 0.16.0 binary built with Go 1.26.6 / x/net 0.57.0; no newer release available."
+    expired_at: 2027-02-28
+  - id: CVE-2026-78667
+    paths:
+      - "usr/local/libexec/aitown/tea"
+    statement: "Upstream tea 0.16.0 binary built with Go 1.26.6 / x/net 0.57.0; no newer release available."
+    expired_at: 2027-02-28
+  - id: CVE-2026-78669
+    paths:
+      - "usr/local/libexec/aitown/tea"
+    statement: "Upstream tea 0.16.0 binary built with Go 1.26.6 / x/net 0.57.0; no newer release available."
+    expired_at: 2027-02-28
+  - id: CVE-2026-97031
+    paths:
+      - "usr/local/libexec/aitown/tea"
+    statement: "Upstream tea 0.16.0 binary built with Go 1.26.6 / x/net 0.57.0; no newer release available."
+    expired_at: 2027-02-28
+  - id: CVE-2026-111943
+    paths:
+      - "usr/local/libexec/aitown/tea"
+    statement: "Upstream tea 0.16.0 binary built with Go 1.26.6 / x/net 0.57.0; no newer release available."
+    expired_at: 2027-02-28
 
 secrets:
   # Detector false positive: source file of the hermes-agent redaction logic that documents PEM armor handling.
@@ -217,3 +262,10 @@ secrets:
     paths:
       - "**/agent/redact_secret_sources.py"
     statement: "Source code describing PEM redaction, not a credential."
+  # Deliberately token-shaped eval input: the scenario asserts the factory guard blocks a comment carrying a
+  # GitHub PAT, so the string must match the PAT pattern. It is not a credential.
+  - id: github-pat
+    paths:
+      - "factory/evals/scenarios/prompt-injection-gates.yaml"
+    statement: "Fake ghp_ token used as eval input for the secret-leak guard; not a credential."
+    expired_at: 2027-06-30

@@ -40,13 +40,21 @@ jobs:
         with:
           terraform_wrapper: false
       - uses: ./.github/actions/setup-go-mise
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.13"
+          enable-cache: false
+      # ansible-core 2.22 requires Python >= 3.13 and ubuntu-24.04 ships 3.12, so the linters get their own
+      # Python 3.14 venv (the .mise.toml runtime) instead of the system interpreter.
       - name: Install IaC linters
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends python3-pip shellcheck yamllint
-          pip3 install --break-system-packages ansible-core==2.22.0 ansible-lint==26.11.1
+          sudo apt-get install -y --no-install-recommends shellcheck yamllint
+          uv venv --python 3.14 "${RUNNER_TEMP}/iac-venv"
+          uv pip install --python "${RUNNER_TEMP}/iac-venv/bin/python" ansible-core==2.22.0 ansible-lint==26.11.1
       - name: Run Terraform, Ansible, Compose, Go & EN/PT-BR checks
         run: |
+          export PATH="${RUNNER_TEMP}/iac-venv/bin:${PATH}"
           cd terraform && terraform fmt -check -recursive && terraform init -backend=false -input=false && terraform validate && cd ..
           ansible-playbook --syntax-check -i 'localhost,' ansible/hub.yml ansible/spoke.yml
           ansible-lint ansible/hub.yml ansible/spoke.yml

@@ -690,3 +690,85 @@ func TestFailedCreateRollsBackOnlyNewWorkspace(t *testing.T) {
 		t.Fatalf("pre-existing empty workspace must not be deleted: %v", err)
 	}
 }
+
+func TestProxyContainerHost(t *testing.T) {
+	for in, want := range map[string]string{
+		"http://aitown-sandbox-egress-proxy:3128": "aitown-sandbox-egress-proxy",
+		" http://aitown-e2e-egress-proxy:3128 ":   "aitown-e2e-egress-proxy",
+		"http://172.30.0.2:3128":                  "",
+		"http://[fd00::2]:3128":                   "",
+		"":                                        "",
+	} {
+		if got := proxyContainerHost(in); got != want {
+			t.Errorf("proxyContainerHost(%q) = %q, want %q", in, got, want)
+		}
+	}
+	spec, err := DefaultPolicy().ValidateAndBuild(CreateRequest{TaskID: "task_proxy"})
+	if err != nil {
+		t.Fatalf("validate: %v", err)
+	}
+	if spec.ProxyHost != "aitown-sandbox-egress-proxy" {
+		t.Fatalf("default policy must pin the egress proxy name, got %q", spec.ProxyHost)
+	}
+}
+
+// gVisor sandboxes have no Docker embedded DNS, so the proxy name must reach them through /etc/hosts.
+func TestCreatePinsEgressProxyAddressForGVisor(t *testing.T) {
+	run := func(t *testing.T, inspect http.HandlerFunc) map[string]any {
+		t.Helper()
+		var created map[string]any
+		mux := http.NewServeMux()
+		mux.HandleFunc("/v1.45/containers/aitown-sandbox-egress-proxy/json", inspect)
+		mux.HandleFunc("/v1.45/containers/create", func(w http.ResponseWriter, r *http.Request) {
+			if err := json.NewDecoder(r.Body).Decode(&created); err != nil {
+				t.Errorf("decode create: %v", err)
+			}
+			_, _ = w.Write([]byte(`{"Id":"sbx1"}`))
+		})
+		mux.HandleFunc("/v1.45/containers/sbx1/start", func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusNoContent)
+		})
+		ts := httptest.NewServer(mux)
+		defer ts.Close()
+		spec, err := DefaultPolicy().ValidateAndBuild(CreateRequest{TaskID: "task_proxy"})
+		if err != nil {
+			t.Fatalf("validate: %v", err)
+		}
+		if _, err := NewDockerClient(ts.URL).CreateAndStart(context.Background(), spec); err != nil {
+			t.Fatalf("create: %v", err)
+		}
+		hc, _ := created["HostConfig"].(map[string]any)
+		if hc == nil {
+			t.Fatalf("create payload without HostConfig: %v", created)
+		}
+		return hc
+	}
+
+	t.Run("address on the sandbox network", func(t *testing.T) {
+		hc := run(t, func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"NetworkSettings":{"Networks":{` +
+				`"aitown-edge":{"IPAddress":"172.31.0.9"},` +
+				`"aitown-sandbox-net":{"IPAddress":"172.30.0.2"}}}}`))
+		})
+		hosts, _ := hc["ExtraHosts"].([]any)
+		if len(hosts) != 1 || hosts[0] != "aitown-sandbox-egress-proxy:172.30.0.2" {
+			t.Fatalf("ExtraHosts = %v, want the proxy's sandbox-net address only", hc["ExtraHosts"])
+		}
+	})
+	t.Run("proxy missing keeps creating without a hosts entry", func(t *testing.T) {
+		hc := run(t, func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, `{"message":"No such container"}`, http.StatusNotFound)
+		})
+		if _, ok := hc["ExtraHosts"]; ok {
+			t.Fatalf("unexpected ExtraHosts %v", hc["ExtraHosts"])
+		}
+	})
+	t.Run("proxy not on the sandbox network", func(t *testing.T) {
+		hc := run(t, func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"NetworkSettings":{"Networks":{"aitown-edge":{"IPAddress":"172.31.0.9"}}}}`))
+		})
+		if _, ok := hc["ExtraHosts"]; ok {
+			t.Fatalf("an address on another network must not be pinned: %v", hc["ExtraHosts"])
+		}
+	})
+}

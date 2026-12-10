@@ -72,8 +72,9 @@ routes:
       fetch_paths: [/v2/scrape]
       request_fields:
         /v2/search: [query, limit, origin]
-        /v2/scrape: [url, formats, timeout, origin, onlyMainContent, skipTlsVerification, removeBase64Images, fastMode,
-          blockAds, storeInCache, maxAge, mobile]
+        /v2/scrape:
+          [url, formats, timeout, origin, onlyMainContent, skipTlsVerification, removeBase64Images, fastMode, blockAds,
+           storeInCache, maxAge, mobile]
       max_urls: 100000
       ttl_hours: 72
       # Official documentation hosts readable without a prior search (exact hostnames, query-less URLs only).
