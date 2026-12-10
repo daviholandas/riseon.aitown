@@ -92,6 +92,7 @@ Found by reading the deploy path end to end before the first staging deploy:
   - Now: the image no longer stages npm or pnpm, and it strips node's bundled npm/npx and that pip. PM's own `tree_digest` refreshes the changed facts.
   - The image scan passes with 0 HIGH/CRITICAL findings. The factory bootstrap converges exactly as before.
   - PM now reports npm and pnpm as missing at startup. In this image that is expected, because nothing on this Hub runs them.
+- **Required `factory-pytest` check:** branch protection on `main` requires a check named `factory-pytest`. The Python 3.14/3.15 matrix reports one check per leg, so PRs waited forever for a check that never arrived. A `factory-pytest` gate job now reports the combined result. It fails if any leg fails or is cancelled, because a skipped required check would count as passing.
 
 ### Changed (Hub and Spoke images, Komodo v2)
 - **Komodo v2.3.4:**

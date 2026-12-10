@@ -42,3 +42,19 @@ jobs:
         run: factory/.venv/bin/python -m pytest factory/tests -v --tb=short
       - name: Offline agent evals (contracts + scenarios, no LLM calls)
         run: make factory-eval
+
+  # Branch protection on main requires a status check named exactly `factory-pytest`, but the matrix above reports one
+  # check per leg (`factory-pytest (python 3.14)`, ...), so the required one would never arrive. This job reports the
+  # combined result under that name. It runs even when a leg fails, because a skipped required check counts as passing.
+  factory-pytest-gate:
+    name: factory-pytest
+    needs: factory-pytest
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Every Python leg passed
+        env:
+          RESULT: ${{ needs.factory-pytest.result }}
+        run: |
+          echo "factory-pytest matrix result: ${RESULT}"
+          test "${RESULT}" = success
