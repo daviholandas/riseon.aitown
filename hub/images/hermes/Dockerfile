@@ -72,13 +72,13 @@ RUN git init /opt/hermes-agent && \
 #    install must ship PM's runtime sealed in the image (otherwise: "packaged PM runtime is missing"). Like upstream's
 #    image: PM stages the uv pinned in its own lock (pm/lock.json, sha256-verified at download) into a read-only
 #    store, builds its independent runtime from its own locked dependency graph, and the install stamp names both.
-#    PM treats ffmpeg, node, npm, pnpm and ripgrep as required runtime tools (a sealed install without them reports
-#    "install out of sync" on every start), so they are staged from the same lock, as upstream's image does. Only the
-#    optional Chromium is left out (the factory runs no browser in Hermes).
+#    PM expects ffmpeg, node and ripgrep at runtime (a sealed install without them reports "install out of sync" on
+#    every start), so they are staged from the same lock, as upstream's image does. npm and pnpm are left out on
+#    purpose (step 4), as is the optional Chromium (the factory runs no browser in Hermes).
 #    PM is staged before the stamp exists (as upstream does): a Docker stamp makes PM demand the sealed runtime.
 ENV HERMES_RUNTIME_DIR=/opt/hermes-runtime/tools
 RUN cd /opt/hermes-agent && \
-    HERMES_HOME=/tmp/pm-build-home /opt/venv/bin/python -c 'from pm import ensure; [ensure(name, explicit=True) for name in ("uv", "node", "npm", "pnpm", "ffmpeg", "ripgrep")]' && \
+    HERMES_HOME=/tmp/pm-build-home /opt/venv/bin/python -c 'from pm import ensure; [ensure(name, explicit=True) for name in ("uv", "node", "ffmpeg", "ripgrep")]' && \
     HERMES_HOME=/tmp/pm-build-home /opt/venv/bin/python -c 'from pathlib import Path; from pm import stage_manager_runtime; stage_manager_runtime(python=Path("/usr/local/bin/python3.14"), destination=Path("/opt/hermes-runtime/pm-runtime"), project=Path("/opt/hermes-agent/pm"))' && \
     /opt/venv/bin/python /opt/hermes-agent/scripts/write_install_stamp.py \
       --output /opt/hermes-agent/install-stamp.json \
@@ -98,6 +98,45 @@ stamp_path = pathlib.Path("/opt/hermes-agent/install-stamp.json")
 stamp = json.loads(stamp_path.read_text(encoding="utf-8"))
 stamp.update(pmRuntime=str(runtime), runtimeDir="/opt/hermes-runtime/tools")
 stamp_path.write_text(json.dumps(stamp, indent=2) + "\n", encoding="utf-8")
+PY
+# 4. Drop the package managers this runtime never runs, which carry advisories with no fixed release:
+#    - npm: every npm release (12.2.x included) bundles tar 7, and most tar 7 advisories are fixed only in tar 8,
+#      a new API that npm cannot load. Hermes reaches no npm registry (hub/hermes/egress-allowlist.yaml), npx MCP
+#      servers are disabled by policy (factory/config/config-policy/architect-lead.yaml) and the factory runs no
+#      Node plugin, so npm is not staged. PM then reports "npm: not installed or outdated" at startup; that notice
+#      is expected here and changes nothing else.
+#    - pnpm: build_only upstream (optional in a sealed install); the runtime ships prebuilt UIs.
+#    - node's bundled npm/npx (also tar 7, undici, brace-expansion) and the pip of PM's staged Python (old vendored
+#      msgpack/urllib3): uv installs everything PM builds.
+#    The changed trees get fresh digests from PM's own tree_digest, so explicit installs still verify them.
+RUN cd /opt/hermes-agent && /opt/venv/bin/python - <<'PY'
+import json, pathlib, shutil
+import pm.store
+
+tools = pathlib.Path("/opt/hermes-runtime/tools")
+facts_path = tools / "facts.json"
+original = facts_path.read_text(encoding="utf-8")
+facts = json.loads(original)
+assert json.dumps(facts, indent=2, sort_keys=True) + "\n" == original, "facts.json layout changed upstream"
+packages = facts["packages"]
+assert "npm" not in packages and "pnpm" not in packages, sorted(packages)
+
+node = tools / packages["node"]["entry"]
+for rel in ("bin/npm", "bin/npx"):
+    (node / rel).unlink()
+shutil.rmtree(node / "lib/node_modules/npm")
+
+python = tools / packages["python"]["entry"]
+site = python / "lib/python3.14/site-packages"
+shutil.rmtree(site / "pip")
+for dist in site.glob("pip-*.dist-info"):
+    shutil.rmtree(dist)
+for launcher in python.glob("bin/pip*"):
+    launcher.unlink()
+
+for name, entry in (("node", node), ("python", python)):
+    packages[name]["digest"] = pm.store.tree_digest(entry)
+facts_path.write_text(json.dumps(facts, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 PY
 RUN rm -rf /tmp/pm-build-home /tmp/hermes-commit-date && \
     find /opt/hermes-runtime -name '*.lock' -type f -delete && \

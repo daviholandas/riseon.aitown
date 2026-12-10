@@ -83,6 +83,15 @@ Found by reading the deploy path end to end before the first staging deploy:
     - the token-shaped eval input;
     - the upstream `tea` 0.16.0 binary.
   - The e2e checks read the tmpfs filesystem type as gVisor reports it, and the e2e Go pin matches production.
+- **Hermes image scan gate:**
+  - Before: trivy found 32 HIGH advisories, so the image never published:
+    - tar 7 in npm, node's bundled npm and pnpm;
+    - undici and brace-expansion in node's bundled npm;
+    - msgpack and urllib3 vendored by the pip of PM's Python.
+  - No npm release fixes the tar 7 advisories: the fix is tar 8, a new API that npm cannot load.
+  - Now: the image no longer stages npm or pnpm, and it strips node's bundled npm/npx and that pip. PM's own `tree_digest` refreshes the changed facts.
+  - The image scan passes with 0 HIGH/CRITICAL findings. The factory bootstrap converges exactly as before.
+  - PM now reports npm and pnpm as missing at startup. In this image that is expected, because nothing on this Hub runs them.
 
 ### Changed (Hub and Spoke images, Komodo v2)
 - **Komodo v2.3.4:**

@@ -56,10 +56,17 @@ def test_image_carries_hermes_identity_and_fixed_sqlite():
     # and its store, staged before the stamp exists (a Docker stamp makes PM demand the sealed runtime).
     assert text.index("stage_manager_runtime") < text.index("write_install_stamp.py")
     assert "pmRuntime=" in text and "runtimeDir=" in text
-    # PM treats these tools as required: a sealed install without them reports "install out of sync" on every start.
+    # PM expects these tools at runtime: an install without them reports "install out of sync" on every start.
     ensured = re.search(r"from pm import ensure; \[ensure\(name, explicit=True\) for name in \(([^)]*)\)\]", text)
     assert ensured, "the Hermes image must stage PM's required tools with pm.ensure(..., explicit=True)"
-    assert set(re.findall(r'"([a-z]+)"', ensured.group(1))) >= {"uv", "node", "npm", "pnpm", "ffmpeg", "ripgrep"}
+    staged = set(re.findall(r'"([a-z]+)"', ensured.group(1)))
+    assert staged >= {"uv", "node", "ffmpeg", "ripgrep"}
+    # npm and pnpm carry tar 7 advisories that no npm release fixes; this Hub never runs them, so they stay out of the
+    # image, together with node's bundled npm/npx and the pip of PM's Python, and the changed trees get new PM digests.
+    assert not staged & {"npm", "pnpm"}, staged
+    for strip in ('shutil.rmtree(node / "lib/node_modules/npm")', '(node / rel).unlink()',
+                  'shutil.rmtree(site / "pip")', 'pm.store.tree_digest(entry)'):
+        assert strip in text, strip
     assert "COPY --from=builder /opt/hermes-runtime /opt/hermes-runtime" in text
     assert '"deployment_kind":"image"' in text and "/etc/hermes/image-provenance.json" in text
     # Debian's libsqlite3 has the WAL-reset bug; the build must fail if the linked SQLite is older than 3.51.3.
