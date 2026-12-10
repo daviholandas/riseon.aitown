@@ -198,7 +198,7 @@ def run_probes(ctx: FactoryContext) -> dict[str, Any]:
 
     # 3. Forge read probe (Forgejo or GitHub)
     forge_url = os.environ.get("AITOWN_FORGEJO_URL", "").strip()
-    forge_tok = os.environ.get("AITOWN_FORGEJO_TOKEN", "").strip()
+    forge_tok = fp.resolve_forgejo_token()[0]
     if forge_url and forge_tok:
         try:
             st, _ = fp._http_json("GET", forge_url.rstrip("/") + "/api/v1/version", forge_tok, timeout=5)

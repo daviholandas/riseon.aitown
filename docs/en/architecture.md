@@ -18,7 +18,7 @@ Every workload on the Hub runs containerized inside Docker Engine with **gVisor 
 - **`caddy`**: Tailnet-only HTTPS reverse proxy using Cloudflare DNS-01 certificates (`hermes.*`, `komodo.*`).
 - **`komodo-core` + `komodo-periphery`**: Declarative container fleet manager accessible only over Tailnet.
 - **`sandbox-broker` (`cmd/sandbox-broker`)**: Policy-enforced Go daemon on Unix socket `broker-sock` running up to **3 concurrent gVisor workers** — only component besides Komodo referencing `/var/run/docker.sock`.
-- **`hermes` + `factory/` + `holographic`**: AI agent orchestrator running the Architect Lead, Telegram/Desktop Control Tower, Kanban engine, worker dispatcher without Docker socket privileges, and shared offline **Holographic** SQLite+FTS5+HRR memory (~20 MB footprint; zero Postgres or extra containers).
+- **`hermes` + `factory/` + `holographic`**: AI agent orchestrator running the Architect Lead, Telegram/Desktop Control Tower, Kanban engine, worker dispatcher without Docker socket privileges, and the Lead-only offline **Holographic** SQLite+FTS5+HRR memory (~20 MB footprint; zero Postgres or extra containers; workers have no long-term memory, [ADR-0009](adr/ADR-0009-lead-only-memory.md)).
 
 ## 2. Spoke VPS (`4 vCPU / 16 GB / 200 GB`)
 

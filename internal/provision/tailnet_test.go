@@ -1,0 +1,164 @@
+package provision
+
+import (
+	"context"
+	"errors"
+	"io"
+	"strings"
+	"testing"
+
+	"github.com/daviholandas/riseon.aitown/internal/config"
+	"github.com/daviholandas/riseon.aitown/internal/sshx"
+)
+
+// Output shapes captured from headscale v0.29.8 (the digest pinned in hub/compose.yaml).
+const (
+	hsUsersEmpty   = "null\n"
+	hsUserCreated  = `{"id": 1, "name": "aitown", "created_at": {"seconds": 1796926388}}`
+	hsUsersOne     = `[{"id": 1, "name": "aitown"}]`
+	hsKeyCreated   = `{"user": {"id": 1, "name": "aitown"}, "id": 1, "key": "hskey-auth-test-only-not-a-real-key", "acl_tags": ["tag:spoke"]}`
+	testPreAuthKey = "hskey-auth-test-only-not-a-real-key"
+)
+
+type sshCall struct {
+	host  string
+	cmd   string
+	stdin string
+}
+
+func fakeTailnetSSH(t *testing.T, users string, calls *[]sshCall) *sshx.Client {
+	t.Helper()
+	cfg := config.ExampleConfig()
+	cfg.Hub.Host, cfg.Spoke.Host = "hub.test", "spoke.test"
+	client := sshx.NewClient(cfg)
+	client.RunCmd = func(_ context.Context, _ string, args []string, stdin io.Reader) (string, string, error) {
+		cmd := args[len(args)-1]
+		host := args[len(args)-3]
+		in := ""
+		if stdin != nil {
+			b, _ := io.ReadAll(stdin)
+			in = string(b)
+		}
+		*calls = append(*calls, sshCall{host: host, cmd: cmd, stdin: in})
+		switch {
+		case strings.Contains(cmd, "users list"):
+			return users, "", nil
+		case strings.Contains(cmd, "users create"):
+			return hsUserCreated, "", nil
+		case strings.Contains(cmd, "preauthkeys create"):
+			return hsKeyCreated, "", nil
+		case strings.Contains(cmd, "tailscale up"):
+			return "100.64.0.2\nfd7a:115c:a1e0::2\n", "", nil
+		}
+		return "", "unexpected", errors.New("unexpected command " + cmd)
+	}
+	return client
+}
+
+func TestTailnetJoinSpokeCreatesUserAndPassesKeyOnStdin(t *testing.T) {
+	var calls []sshCall
+	res, err := TailnetJoin(context.Background(), TailnetJoinOptions{
+		Target: "spoke", Domain: "corp.test", SSH: fakeTailnetSSH(t, hsUsersEmpty, &calls),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != "joined" || res.TailnetIP != "100.64.0.2" || res.Tag != "tag:spoke" {
+		t.Fatalf("unexpected result %+v", res)
+	}
+	if len(calls) != 4 {
+		t.Fatalf("want list, create user, create key, join; got %+v", calls)
+	}
+	if !strings.Contains(calls[2].cmd, "preauthkeys create --user 1 --tags tag:spoke --expiration 15m -o json") || !strings.Contains(calls[2].host, "hub.test") {
+		t.Fatalf("key must be created on the hub with the target tag: %+v", calls[2])
+	}
+	join := calls[3]
+	if !strings.Contains(join.host, "spoke.test") || join.stdin != testPreAuthKey {
+		t.Fatalf("join must run on the spoke with the key on stdin: %+v", join)
+	}
+	for _, want := range []string{"--login-server=https://headscale.corp.test", "--auth-key=file:/dev/stdin", "--hostname=spoke"} {
+		if !strings.Contains(join.cmd, want) {
+			t.Errorf("join command %q missing %q", join.cmd, want)
+		}
+	}
+	for _, c := range calls {
+		if strings.Contains(c.cmd, testPreAuthKey) {
+			t.Fatalf("pre-auth key leaked into a command line: %q", c.cmd)
+		}
+	}
+	for _, c := range res.Commands {
+		if strings.Contains(c, testPreAuthKey) {
+			t.Fatalf("pre-auth key leaked into the result: %q", c)
+		}
+	}
+}
+
+func TestTailnetJoinWorkstationRunsLocally(t *testing.T) {
+	var calls []sshCall
+	var local []string
+	var localStdin string
+	res, err := TailnetJoin(context.Background(), TailnetJoinOptions{
+		Target: "workstation", Domain: "corp.test", Expiration: "1h", SSH: fakeTailnetSSH(t, hsUsersOne, &calls),
+		RunLocal: func(_ context.Context, stdin io.Reader, name string, args ...string) (string, error) {
+			local = append(local, name+" "+strings.Join(args, " "))
+			if stdin != nil {
+				b, _ := io.ReadAll(stdin)
+				localStdin = string(b)
+			}
+			if name == "tailscale" {
+				return "100.64.0.3\n", nil
+			}
+			return "", nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.TailnetIP != "100.64.0.3" || len(calls) != 2 {
+		t.Fatalf("existing user must be reused and no node SSH join made: res=%+v calls=%+v", res, calls)
+	}
+	if !strings.Contains(calls[1].cmd, "--tags tag:workstation --expiration 1h") {
+		t.Fatalf("unexpected key command %q", calls[1].cmd)
+	}
+	if len(local) != 2 || !strings.HasPrefix(local[0], "sudo tailscale up --reset") || strings.Contains(local[0], "--hostname") || localStdin != testPreAuthKey {
+		t.Fatalf("unexpected local commands %v (stdin %q)", local, localStdin)
+	}
+}
+
+func TestTailnetJoinValidationAndDryRun(t *testing.T) {
+	res, err := TailnetJoin(context.Background(), TailnetJoinOptions{Target: "hub", Domain: "corp.test", DryRun: true})
+	if err != nil || res.Status != "planned" || len(res.Commands) != 3 {
+		t.Fatalf("dry run: %+v %v", res, err)
+	}
+	for i, o := range []TailnetJoinOptions{
+		{Target: "laptop", Domain: "corp.test"},
+		{Target: "hub", Domain: "example.com"},
+		{Target: "hub", Domain: "corp.test; reboot"},
+		{Target: "hub", Domain: "corp.test", Expiration: "0m"},
+		{Target: "hub", Domain: "corp.test", Expiration: "10d"},
+	} {
+		o.DryRun = true
+		if _, err := TailnetJoin(context.Background(), o); err == nil {
+			t.Errorf("case %d: expected rejection", i)
+		}
+	}
+}
+
+func TestHeadscaleIDAndTailnetIP(t *testing.T) {
+	for _, ok := range []any{float64(1), "7"} {
+		if _, err := headscaleID(ok); err != nil {
+			t.Errorf("%v: %v", ok, err)
+		}
+	}
+	for _, bad := range []any{float64(0), 1.5, "x", nil} {
+		if _, err := headscaleID(bad); err == nil {
+			t.Errorf("%v: expected error", bad)
+		}
+	}
+	if got := tailnetIPv4("Success.\n100.64.0.9\n"); got != "100.64.0.9" {
+		t.Errorf("got %q", got)
+	}
+	if got := tailnetIPv4("203.0.113.10\n"); got != "" {
+		t.Errorf("public IP accepted: %q", got)
+	}
+}

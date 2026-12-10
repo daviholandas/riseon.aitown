@@ -1,0 +1,63 @@
+# MANDATORY GitSecOps security gates (GitHub Actions). Make the job `security` a required status check
+# (`aitown repo harden --provider github`, default `--checks security`) and protect `.github/workflows/**` with CODEOWNERS.
+#
+# Gates (all fail the job): gitleaks (full history), trivy fs `vuln,secret,misconfig` HIGH+CRITICAL, SAST (semgrep OSS engine
+# + opengrep-rules pinned by commit, ERROR findings), SCA (osv-scanner). Scanners run as digest-pinned containers instead of
+# marketplace actions (smaller supply-chain surface; the Trivy action was compromised once and tags were rewritten).
+# The workspace is mounted read-only and no token is passed to any container.
+name: security
+on:
+  push:
+    branches: [main]
+    tags: ["*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  GITLEAKS_IMAGE: zricethezav/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
+  TRIVY_IMAGE: aquasec/trivy:0.59.1@sha256:029e990b328d149bf0a9ffe355919041e1f86192db2df47e217f8a36dd42ceac
+  SEMGREP_IMAGE: semgrep/semgrep:1.100.0@sha256:7acf76eaa621465588fdfcc84f46fd7ea1e8337ebb1aa1ed6f4685f6eedaec25
+  OSV_IMAGE: ghcr.io/google/osv-scanner:v2.2.2@sha256:fd62daecbaaed24442031574540e8af6dbaf0ab0a3e28c626bec0dd235a28346
+  # opengrep-rules commit (40 hex). Bump deliberately, never use a branch name.
+  SAST_RULES_SHA: f1d2b562b414783763fd02a6ed2736eaed622efa
+
+jobs:
+  security:
+    name: security
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: secret-scan
+        run: |
+          docker run --rm -v "$PWD:/src:ro" -w /src \
+            -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/src \
+            "$GITLEAKS_IMAGE" git --no-banner --redact --exit-code 1 /src
+
+      - name: fs-scan
+        run: |
+          docker run --rm -v "$PWD:/src:ro" -w /src "$TRIVY_IMAGE" \
+            fs --scanners vuln,secret,misconfig --severity HIGH,CRITICAL --exit-code 1 --no-progress .
+
+      - name: sast
+        run: |
+          rules="$RUNNER_TEMP/sast-rules"
+          git init -q "$rules"
+          git -C "$rules" fetch -q --depth 1 https://github.com/opengrep/opengrep-rules.git "$SAST_RULES_SHA"
+          git -C "$rules" checkout -q --detach FETCH_HEAD
+          docker run --rm -v "$PWD:/src:ro" -v "$rules:/rules:ro" -w /src \
+            -e SEMGREP_ENABLE_VERSION_CHECK=0 -e SEMGREP_SEND_METRICS=off \
+            -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/src \
+            "$SEMGREP_IMAGE" semgrep scan --metrics=off --disable-version-check --error --severity ERROR --quiet \
+            --config /rules/generic/secrets --config /rules/dockerfile --config /rules/go --config /rules/python \
+            --config /rules/javascript --config /rules/typescript .
+
+      - name: sca
+        run: |
+          docker run --rm -v "$PWD:/src:ro" -w /src "$OSV_IMAGE" scan source --recursive .

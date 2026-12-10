@@ -43,7 +43,7 @@ const TRACKS = [
   { id: "routine-fix", label: "Routine fix", hint: "bump/CVE/correção pequena · risco routine" },
   { id: "feature-slice", label: "Feature slice", hint: "fatia vertical com .spec/ · risco feature" },
   { id: "architecture-initiative", label: "Architecture initiative", hint: "mudança sensível com spec aprovada" },
-  { id: "repo-onboarding", label: "Repo onboarding", hint: "mise.toml + Makefile + AGENTS.md + CI" },
+  { id: "repo-onboarding", label: "Repo onboarding", hint: "mise.toml + Makefile + AGENTS.md + CI (Draft PR, human merge)" },
 ];
 
 const STAGES = [

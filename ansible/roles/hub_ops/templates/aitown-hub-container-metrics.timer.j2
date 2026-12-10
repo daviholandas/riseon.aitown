@@ -1,0 +1,10 @@
+[Unit]
+Description=Refresh AI Town Hub container health metrics every 30s
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=30s
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

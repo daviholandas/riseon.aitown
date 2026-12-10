@@ -1,0 +1,30 @@
+# Egress allowlist for the long-running Hermes container (aitown-hermes-egress-proxy, ADR-0010).
+#
+# Hermes sits on `aitown-hermes-net` (`internal: true`): no route to the internet, the host or the Tailnet. It reaches
+#   * the credential gateway directly (LLM API-key providers, Telegram, Woodpecker and Firecrawl web research:
+#     credentials injected there, URL provenance enforced for Firecrawl, ADR-0011), and
+#   * the hosts below through this proxy, which refuses every other host, raw IPs, and private/metadata addresses.
+# Only hosts that cannot go through the gateway belong here, each with a one-line justification. Plugin and profile
+# installation runs in `hermes-bootstrap` (no secrets) and needs none of the GitHub/PyPI hosts.
+allowed_ports:
+  connect: [443]
+  http: [80]
+max_concurrent_tunnels: 64
+dial_timeout_seconds: 10
+idle_timeout_seconds: 300
+# The Forgejo API on the Tailnet (factory plugin: issues, PRs, statuses). Added from INTERNAL_DOMAIN via
+# EGRESS_EXTRA_TAILNET_HOSTS in hub/compose.yaml.
+allowed_tailnet_hosts: []
+allowed_domains:
+  # OpenAI Codex (ChatGPT subscription, provider `openai-codex`): inference at chatgpt.com/backend-api/codex and the
+  # OAuth token refresh at auth.openai.com. Hermes refreshes these tokens itself, so they cannot be gateway-injected.
+  - chatgpt.com
+  - auth.openai.com
+  # Nous Portal (provider `nous`): OAuth/agent-key minting on the portal, inference on the inference API.
+  - portal.nousresearch.com
+  - inference-api.nousresearch.com
+  # Model metadata catalog (context length, capabilities, pricing): Hermes reads https://models.dev/api.json and caches
+  # it in hermes-home; read-only public JSON.
+  - models.dev
+  # Remote MCP server of the Architect Lead (factory/profiles/architect-lead/config.yaml: microsoft_docs).
+  - learn.microsoft.com

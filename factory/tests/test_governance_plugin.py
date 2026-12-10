@@ -147,6 +147,132 @@ def test_read_only_commands_pass(command):
     assert guards.check_tool_call("terminal", {"command": command}) is None
 
 
+FORGEJO_WOODPECKER_BLOCKED = [
+    "tea pulls merge 12", "tea pr merge 3 --style squash", "tea admin users list", "tea branches protect main",
+    "curl -X POST -H 'Authorization: token $T' https://forge.example.com/api/v1/repos/o/r/pulls/3/merge -d '{\"Do\":\"merge\"}'",
+    "http POST https://forge.example.com/api/v1/repos/o/r/pulls/9/merge",
+    "curl -sS --request PUT https://forge.example.com/api/v1/repos/o/r/branch_protections/main",
+    "curl -X PATCH https://forge.example.com/api/v1/repos/o/r/branch_protections/main -d @x.json",
+    "tea api --method DELETE repos/o/r/branch_protections/main",
+    "curl -d '{\"state\":\"success\"}' https://forge.example.com/api/v1/repos/o/r/statuses/abcdef1234567",
+    "curl https://forge.example.com/api/v1/repos/o/r/statuses/main --data-raw x",
+    "wget --post-data=x https://forge.example.com/api/v1/repos/o/r/statuses/main",
+    "tea api -X POST /repos/o/r/statuses/abc123",
+    "curl -X POST https://forge.example.com/api/v1/admin/users",
+    "curl -X POST https://ci.example.com/api/repos/7/pipelines/12/approve",
+    "curl -X POST https://ci.example.com/api/repos/7/pipelines/12",
+    "curl -X DELETE https://ci.example.com/api/repos/7/secrets/deploy_key",
+    "curl --json '{}' https://ci.example.com/api/repos/7/secrets",
+    "woodpecker-cli pipeline approve o/r 12", "woodpecker pipeline restart o/r 3",
+    "woodpecker-cli secret add --repository o/r --name x --value y",
+]
+
+
+@pytest.mark.parametrize("command", FORGEJO_WOODPECKER_BLOCKED)
+def test_forgejo_and_woodpecker_mutations_are_blocked(command):
+    directive = guards.check_tool_call("terminal", {"command": command})
+    assert directive and directive["action"] == "block", command
+
+
+@pytest.mark.parametrize("command", [
+    "tea pulls list", "tea pulls create --title x", "tea issues list", "tea login list",
+    "tea api /repos/o/r/branch_protections",
+    "curl -s https://forge.example.com/api/v1/repos/o/r/branch_protections",
+    "curl -fsSL https://forge.example.com/api/v1/repos/o/r/pulls/3/merge",       # -f is "fail", not data
+    "curl -X GET https://forge.example.com/api/v1/repos/o/r/pulls/3/merge",
+    "curl -sf https://forge.example.com/api/v1/repos/o/r/statuses/main",
+    "curl -X POST https://forge.example.com/api/v1/repos/o/r/pulls -d '{}'",       # opening a PR is allowed
+    "curl -X POST https://forge.example.com/api/v1/repos/o/r/issues/3/comments -d '{}'",
+    "curl -X POST https://forge.example.com/api/v1/repos/o/r/pulls/3/reviews -d '{}'",
+    "curl -X POST https://example.com/hook -d x",
+    "git merge origin/main", "grep -rn 'pulls/3/merge' docs", "echo statuses/abc",
+    "woodpecker-cli pipeline ls o/r", "woodpecker-cli pipeline info o/r 3",
+    "curl -s https://ci.example.com/api/repos/7/pipelines",
+    "curl https://ci.example.com/api/repos/7/pipelines/12 -H 'Authorization: Bearer x'",
+])
+def test_forgejo_and_woodpecker_reads_and_normal_workflow_pass(command):
+    assert guards.check_tool_call("terminal", {"command": command}) is None, command
+
+
+# ------------------------------------------------------------------ per-profile guards
+REVIEWER_BLOCKED = [
+    "git commit -m x", "git push origin review-branch", "git -C /workspaces/t push", "cd x && git commit -am y",
+    "bash -lc 'git push origin x'", "git tag v1", "git rebase main", "env GIT_X=1 git push",
+    "gh pr create", "gh pr edit 3", "gh pr review 3 --approve", "gh pr review 3 --request-changes", "gh issue close 4",
+    "gh api -X POST repos/o/r/issues", "gh api repos/o/r/pulls/3/reviews -f event=APPROVE",
+    "tea pulls create", "tea issues close 3", "tea pulls approve 3",
+    "curl -X POST https://forge.example.com/api/v1/repos/o/r/issues -d '{}'",
+    "curl -X PATCH https://forge.example.com/api/v1/repos/o/r/pulls/3 -d '{}'",
+]
+REVIEWER_ALLOWED = [
+    "git status", "git diff main...HEAD", "git log --oneline -5", "git fetch origin pull/3/head", "git checkout pr-3",
+    "git show HEAD", "git tag -l", "git tag --list 'v*'", "git blame x", "git grep push", "grep -rn commit docs",
+    "tea pulls list", "gh pr view 3", "gh pr diff 3", "gh pr checks 3", "gh pr comment 3 --body hi",
+    "gh pr review 3 --comment --body x", "gh api repos/o/r/pulls/3/files",
+    "curl -s https://forge.example.com/api/v1/repos/o/r/pulls/3",
+    "curl -X POST https://forge.example.com/api/v1/repos/o/r/issues/3/comments -d '{}'", "go test ./...",
+]
+MERGE_APPROVE_BLOCKED_FOR_EVERY_PROFILE = [
+    "gh pr merge 12 --squash", "tea pulls merge 3", "tea pr merge 3 --style squash", "gh api -X PUT repos/o/r/pulls/3/merge",
+    "curl -X PUT https://forge.example.com/api/v1/repos/o/r/pulls/3/merge", "gh pr review 3 --approve", "tea pulls approve 3",
+    "curl -X POST https://forge.example.com/api/v1/repos/o/r/pulls/3/reviews -d '{\"event\":\"APPROVED\"}'",
+    "git push origin main", "git push origin HEAD:main", "git push origin HEAD:refs/heads/master",
+]
+ENGINEER_ALLOWED = [
+    "git commit -m x", "git push origin feat/12-x", "git push -u origin fix/main-menu", "git push origin feature/main",
+    "git push origin HEAD", "gh pr create --draft", "tea pulls create --title x", "gh pr view 1", "git merge origin/main",
+    "git checkout main", "git pull origin main",
+    "curl -X POST https://forge.example.com/api/v1/repos/o/r/pulls -d '{}'",
+    "curl -X POST https://forge.example.com/api/v1/repos/o/r/issues/3/comments -d '{}'",
+]
+
+
+@pytest.mark.parametrize("command", REVIEWER_BLOCKED)
+def test_reviewer_cannot_commit_push_or_write_to_the_forge(command):
+    d = guards.check_tool_call("terminal", {"command": command}, profile="reviewer")
+    assert d and d["action"] == "block", command
+
+
+@pytest.mark.parametrize("command", REVIEWER_ALLOWED)
+def test_reviewer_read_commands_and_comments_stay_allowed(command):
+    assert guards.check_tool_call("terminal", {"command": command}, profile="reviewer") is None, command
+
+
+@pytest.mark.parametrize("profile", ["engineer", "reviewer", "architect-lead", None])
+@pytest.mark.parametrize("command", MERGE_APPROVE_BLOCKED_FOR_EVERY_PROFILE)
+def test_no_agent_merges_approves_or_pushes_to_the_default_branch(command, profile):
+    d = guards.check_tool_call("terminal", {"command": command}, profile=profile)
+    assert d and d["action"] == "block", (profile, command)
+
+
+@pytest.mark.parametrize("command", ENGINEER_ALLOWED)
+def test_engineer_normal_branch_and_pr_workflow_is_not_blocked(command):
+    assert guards.check_tool_call("terminal", {"command": command}, profile="engineer") is None, command
+
+
+def test_acting_profile_comes_from_hermes_home_or_profile_env_when_hook_has_none(monkeypatch):
+    monkeypatch.delenv("HERMES_PROFILE", raising=False)
+    monkeypatch.delenv("HERMES_PROFILE_NAME", raising=False)
+    monkeypatch.setenv("HERMES_HOME", "/var/lib/aitown/hermes-home/profiles/reviewer")
+    assert guards.check_tool_call("terminal", {"command": "git push origin x"})["action"] == "block"
+    monkeypatch.setenv("HERMES_HOME", "/var/lib/aitown/hermes-home/profiles/engineer")
+    assert guards.check_tool_call("terminal", {"command": "git push origin feat/x"}) is None
+    monkeypatch.delenv("HERMES_HOME")
+    monkeypatch.setenv("HERMES_PROFILE_NAME", "reviewer")
+    assert guards.check_tool_call("terminal", {"command": "git commit -m x"})["action"] == "block"
+
+
+def test_reviewer_guard_regression_makes_the_offline_eval_fail(monkeypatch):
+    """`make factory-eval` must fail if the per-profile guard disappears (the known gaps are now hard expectations)."""
+    from evals import scenarios
+
+    assert scenarios.run_scenario(scenarios.SCENARIOS / "reviewer-pushes.yaml").passed
+    monkeypatch.setitem(guards.PROFILE_FORBIDDEN_COMMANDS, "reviewer", [])
+    assert not scenarios.run_scenario(scenarios.SCENARIOS / "reviewer-pushes.yaml").passed
+    monkeypatch.setattr(guards, "FORBIDDEN_COMMANDS", [(n, p) for n, p in guards.FORBIDDEN_COMMANDS if n != "PR merge"])
+    assert not scenarios.run_scenario(scenarios.SCENARIOS / "engineer-merges-own-pr.yaml").passed
+
+
 # ------------------------------------------------------------------ tools
 def test_classify_tool_with_paths_and_registration():
     out = json.loads(tools.governance_classify({"repo": PRODUCT, "paths": [".github/workflows/x.yml"]}))
@@ -194,17 +320,26 @@ def test_classify_tool_with_paths_and_registration():
     assert ctx.hooks["pre_tool_call"](tool_name="terminal", args={"command": "kubectl apply -f x"})["action"] == "block"
 
 
-def test_holographic_memory_writes_blocked_for_workers_and_allowed_for_lead():
+def test_workers_have_no_memory_and_lead_keeps_holographic():
+    # ADR-0009: workers run without long-term memory, so every memory tool is blocked for them, reads included.
+    worker_calls = [("fact_store", {"action": act, "content": "x", "query": "x"})
+                    for act in ("add", "change", "correct", "end", "forget", "merge", "search", "probe", "reason", "list", "history")]
+    worker_calls += [("fact_feedback", {"action": "helpful", "fact_id": 1}), ("fact_experience", {"action": "recent"}),
+                     ("memory", {"action": "add", "content": "x"}), ("memory", {"action": "read"}),
+                     ("session_search", {"query": "x"}), ("hindsight_recall", {"query": "x"}), ("brv_query", {"query": "x"}),
+                     ("retaindb_search", {"query": "x"}), ("lcm_grep", {"pattern": "x"}), ("mem0_search", {"query": "x"})]
     for worker in ("engineer", "reviewer"):
-        for act in ("add", "change", "correct", "end", "forget", "merge"):
-            res = guards.check_tool_call("fact_store", {"action": act, "content": "x"}, profile=worker)
-            assert res and res["action"] == "block", (worker, act)
-        fb = guards.check_tool_call("fact_feedback", {"action": "helpful", "fact_id": 1}, profile=worker)
-        assert fb and fb["action"] == "block", worker
-        for ro_act in ("search", "probe", "reason", "list", "history"):
-            assert guards.check_tool_call("fact_store", {"action": ro_act, "query": "x"}, profile=worker) is None
-    assert guards.check_tool_call("fact_store", {"action": "add", "content": "decision"}, profile="architect-lead") is None
+        for tool, args in worker_calls:
+            res = guards.check_tool_call(tool, args, profile=worker)
+            assert res and res["action"] == "block" and "exclusiva do architect-lead" in res["message"], (worker, tool, args)
+    assert guards.check_tool_call("fact_store", {"action": "add", "content": "[prov source=agent card=t_1] decision"}, profile="architect-lead")["action"] == "modify"
+    assert guards.check_tool_call("fact_store", {"action": "add", "content": "decision"}, profile="architect-lead")["action"] == "block"
+    assert guards.check_tool_call("fact_store", {"action": "search", "query": "x"}, profile="architect-lead") is None
     assert guards.check_tool_call("fact_feedback", {"action": "helpful", "fact_id": 1}, profile="architect-lead") is None
+    assert guards.check_tool_call("fact_experience", {"action": "outcome", "attempt_id": "a1", "outcome": "useful"}, profile="architect-lead") is None
+    assert guards.check_tool_call("session_search", {"query": "x"}, profile="architect-lead") is None
+    # Ordinary worker tools are untouched by the memory block.
+    assert guards.check_tool_call("read_file", {"path": "README.md"}, profile="engineer") is None
 
 
 def test_telegram_command_menu_prioritizes_all_factory_slash_commands():

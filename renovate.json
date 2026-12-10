@@ -1,19 +1,30 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "description": [
-    "Renovate configuration for AI Town (mise, Docker Compose, Helm/Argo CD, Kubernetes manifests)."
+    "Renovate configuration for AI Town (mise, Docker Compose, Dockerfiles, Woodpecker templates, Argo CD, Kubernetes manifests, GitHub Actions, uv lockfile, the Hermes Agent release and the factory's Hermes plugin pins)."
   ],
-  "extends": ["config:recommended", "schedule:weekly"],
+  "extends": [
+    "config:recommended",
+    "schedule:weekly",
+    "helpers:pinGitHubActionDigests"
+  ],
   "packageRules": [
     {
       "description": "Always pin container digests for supply-chain integrity",
-      "matchDatasources": ["docker"],
+      "matchDatasources": [
+        "docker"
+      ],
       "pinDigests": true
     },
     {
       "description": "Automerge patch/minor toolchain bumps in .mise.toml",
-      "matchFileNames": [".mise.toml"],
-      "matchUpdateTypes": ["patch", "minor"],
+      "matchFileNames": [
+        ".mise.toml"
+      ],
+      "matchUpdateTypes": [
+        "patch",
+        "minor"
+      ],
       "automerge": true
     },
     {
@@ -34,18 +45,169 @@
     },
     {
       "description": "Skip git-refs lookup on Argo CD root app pointing to repo branch",
-      "matchManagers": ["argocd"],
-      "matchDatasources": ["git-refs"],
+      "matchManagers": [
+        "argocd"
+      ],
+      "matchDatasources": [
+        "git-refs"
+      ],
       "enabled": false
+    },
+    {
+      "description": "Hermes Agent runtime is Python >=3.11,<3.15; keep the Hermes base image and the mise toolchain inside that range (hub/images/hermes/Dockerfile + .mise.toml move together)",
+      "matchPackageNames": [
+        "python",
+        "docker.io/library/python"
+      ],
+      "matchFileNames": [
+        ".mise.toml",
+        "hub/images/hermes/Dockerfile",
+        "security/images.lock.yaml"
+      ],
+      "allowedVersions": "<3.15",
+      "groupName": "python runtime (mise + Hermes image)",
+      "automerge": false
+    },
+    {
+      "description": "Hub image build bases (Dockerfile FROM digests and security/images.lock.yaml entries) are updated together in one reviewed PR",
+      "matchFileNames": [
+        "hub/images/**/Dockerfile",
+        "security/images.lock.yaml"
+      ],
+      "matchPackageNames": [
+        "/golang/",
+        "/alpine/",
+        "/debian/"
+      ],
+      "groupName": "hub image build bases",
+      "automerge": false
+    },
+    {
+      "description": "Images consumed by Hub compose and the same image/digest pairs in security/images.lock.yaml are updated in the same PR (one branch per image across managers)",
+      "matchManagers": [
+        "docker-compose",
+        "custom.regex",
+        "kubernetes",
+        "dockerfile",
+        "woodpecker"
+      ],
+      "matchDatasources": [
+        "docker"
+      ],
+      "pinDigests": true
+    },
+    {
+      "description": "Never auto-update the hash-locked Hermes requirements: `make hermes-lock` regenerates them from upstream's vetted uv.lock on the PR that bumps HERMES_AGENT_COMMIT (see docs/en/hub-stack.md)",
+      "matchFileNames": [
+        "hub/images/hermes/requirements.txt",
+        "hub/images/hermes/requirements.in"
+      ],
+      "enabled": false
+    },
+    {
+      "description": "Hermes Agent releases (hub/images/hermes/Dockerfile ARG HERMES_AGENT_VERSION): only vX.Y.Z release tags (not canary, rc or date tags), always reviewed; the PR stays red until `make hermes-lock` re-pins HERMES_AGENT_COMMIT and regenerates requirements.txt",
+      "matchDepNames": [
+        "https://github.com/NousResearch/hermes-agent"
+      ],
+      "allowedVersions": "/^v[0-9]{1,3}\\.[0-9]+\\.[0-9]+$/",
+      "automerge": false,
+      "prBodyNotes": [
+        "Run `make hermes-lock` on this branch and commit the Dockerfile and hub/images/hermes/requirements.txt: it pins HERMES_AGENT_COMMIT to the commit this tag points to and re-locks the dependencies (the factory tests fail until it does). Read the release notes for breaking changes, rebuild the Hub image and smoke-test `aitown factory sync` before merging."
+      ]
+    },
+    {
+      "description": "Hermes plugins pinned in factory/config/plugins.yaml run inside the Hermes container next to its secrets: every bump is a reviewed PR, one per plugin source",
+      "matchFileNames": [
+        "factory/config/plugins.yaml"
+      ],
+      "automerge": false,
+      "prBodyNotes": [
+        "Review the plugin diff between the old and the new ref before merging (plugins run in the Hermes container with its secrets). For a tag-tracked plugin (git-tags) run `make plugins-pin` on this branch and commit: it pins `ref` to the commit the new tag points to. Apply after merge with `aitown factory sync`."
+      ]
+    },
+    {
+      "description": "GitHub Actions are pinned by commit SHA; updates need review for workflows that handle release signing and image publishing",
+      "matchManagers": [
+        "github-actions"
+      ],
+      "matchFileNames": [
+        ".github/workflows/release.yml",
+        ".github/workflows/hub-images.yml"
+      ],
+      "automerge": false
     }
   ],
   "docker-compose": {
-    "managerFilePatterns": ["/^hub/compose\\.ya?ml$/"]
+    "managerFilePatterns": [
+      "/^hub/compose\\.ya?ml$/"
+    ]
   },
   "kubernetes": {
-    "managerFilePatterns": ["/^spoke/(policies|apps)/.+\\.ya?ml$/"]
+    "managerFilePatterns": [
+      "/^spoke/policies/.+\\.ya?ml$/",
+      "/^spoke/clusters/.+\\.ya?ml$/"
+    ]
   },
   "argocd": {
-    "managerFilePatterns": ["/^spoke/clusters/main/.+\\.ya?ml$/"]
-  }
+    "managerFilePatterns": [
+      "/^spoke/clusters/main/.+\\.ya?ml$/"
+    ]
+  },
+  "dockerfile": {
+    "managerFilePatterns": [
+      "/^hub/images/.+/Dockerfile$/"
+    ]
+  },
+  "woodpecker": {
+    "managerFilePatterns": [
+      "/^templates/pipelines/woodpecker/.+\\.ya?ml$/"
+    ]
+  },
+  "github-actions": {
+    "managerFilePatterns": [
+      "/^\\.github/workflows/.+\\.ya?ml$/",
+      "/^\\.github/actions/.+/action\\.ya?ml$/"
+    ]
+  },
+  "lockFileMaintenance": {
+    "enabled": true,
+    "schedule": [
+      "before 6am on the first day of the month"
+    ]
+  },
+  "customManagers": [
+    {
+      "description": "security/images.lock.yaml image + digest pairs follow upstream tags and digests",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^security/images\\.lock\\.yaml$/"
+      ],
+      "matchStrings": [
+        "image:\\s*\"(?<depName>[^\":@\\s]+):(?<currentValue>[^\":@\\s]+)\"\\s*\\n\\s*digest:\\s*\"(?<currentDigest>sha256:[a-f0-9]{64})\""
+      ],
+      "datasourceTemplate": "docker",
+      "autoReplaceStringTemplate": "image: \"{{{depName}}}:{{{newValue}}}\"\n    digest: \"{{{newDigest}}}\""
+    },
+    {
+      "description": "Hermes Agent release tag (hub/images/hermes/Dockerfile). git-tags needs no GitHub token; it reports annotated-tag objects, so the commit pin is moved by `make hermes-lock`, not by Renovate",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^hub/images/hermes/Dockerfile$/"
+      ],
+      "matchStrings": [
+        "#\\s*renovate:\\s*datasource=(?<datasource>git-tags)\\s+depName=(?<depName>\\S+)\\s*\\nARG HERMES_AGENT_VERSION=(?<currentValue>v\\S+)\\s*\\n"
+      ]
+    },
+    {
+      "description": "Hermes plugin pins in factory/config/plugins.yaml (`# renovate:` line above each `ref:`): git-refs entries track the source branch head and Renovate rewrites the commit; git-tags entries track release tags and `make plugins-pin` moves the commit",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^factory/config/plugins\\.yaml$/"
+      ],
+      "matchStrings": [
+        "#\\s*renovate:\\s*datasource=(?<datasource>git-refs)\\s+depName=(?<depName>\\S+)\\s+version=(?<currentValue>\\S+)\\s*\\n\\s*ref:\\s*(?<currentDigest>[0-9a-f]{40})",
+        "#\\s*renovate:\\s*datasource=(?<datasource>git-tags)\\s+depName=(?<depName>\\S+)\\s+version=(?<currentValue>\\S+)\\s*\\n"
+      ]
+    }
+  ]
 }

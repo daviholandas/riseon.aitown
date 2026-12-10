@@ -5,32 +5,89 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
+  workflow-lint:
+    name: workflow-lint (actionlint + zizmor)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-scanners
+        with:
+          tools: actionlint zizmor
+      - name: actionlint
+        run: actionlint -color
+      - name: zizmor (fails on any finding, including online impostor-commit and known-vulnerable-action audits)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: zizmor --config .github/zizmor.yml --no-progress .github
+
   validate:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: hashicorp/setup-terraform@v3
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
         with:
           terraform_wrapper: false
-      - uses: actions/setup-go@v5
+      - uses: ./.github/actions/setup-go-mise
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          go-version-file: go.mod
-      - name: Install IaC & security scanners
+          version: "0.13.13"
+          enable-cache: false
+      # ansible-core 2.22 requires Python >= 3.13 and ubuntu-24.04 ships 3.12, so the linters get their own
+      # Python 3.14 venv (the .mise.toml runtime) instead of the system interpreter.
+      - name: Install IaC linters
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends python3-pip shellcheck yamllint
-          pip3 install --break-system-packages ansible-core ansible-lint
+          sudo apt-get install -y --no-install-recommends shellcheck yamllint
+          uv venv --python 3.14 "${RUNNER_TEMP}/iac-venv"
+          uv pip install --python "${RUNNER_TEMP}/iac-venv/bin/python" ansible-core==2.22.0 ansible-lint==26.11.1
       - name: Run Terraform, Ansible, Compose, Go & EN/PT-BR checks
-        env:
-          REQUIRE_ALL_TOOLS: "0"
         run: |
+          export PATH="${RUNNER_TEMP}/iac-venv/bin:${PATH}"
           cd terraform && terraform fmt -check -recursive && terraform init -backend=false -input=false && terraform validate && cd ..
           ansible-playbook --syntax-check -i 'localhost,' ansible/hub.yml ansible/spoke.yml
           ansible-lint ansible/hub.yml ansible/spoke.yml
           yamllint -c .yamllint.yml hub/ spoke/ factory/config/ security/
           shellcheck bootstrap/install-vps-tools.sh hub/images/hermes/entrypoint.sh scripts/validate.sh
           docker compose --env-file hub/.env.example -f hub/compose.yaml config --quiet
+          docker compose --env-file hub/.env.example -f hub/compose.yaml -f hub/compose.build.yaml config --quiet
           go build -o bin/aitown ./cmd/aitown
           ./bin/aitown security audit --static --repo . --json
           diff -u <(cd docs/en && find . -type f | sort) <(cd docs/pt-BR && find . -type f | sort)
+
+  # Security scanners run through scripts/validate.sh so CI and `make validate` use identical tools and
+  # flags. REQUIRE_ALL_TOOLS=1 turns a missing scanner into a failure instead of a silent skip.
+  security-scans:
+    runs-on: ubuntu-24.04
+    env:
+      REQUIRE_ALL_TOOLS: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # gitleaks scans the full git history
+          persist-credentials: false
+      - uses: ./.github/actions/setup-go-mise
+      - uses: ./.github/actions/setup-scanners
+        with:
+          tools: gitleaks govulncheck trivy kubeconform osv-scanner
+      - name: gitleaks (full history)
+        run: bash scripts/validate.sh scan gitleaks
+      - name: govulncheck (Go module)
+        run: bash scripts/validate.sh scan govulncheck
+      - name: trivy fs (vuln, secret, misconfig)
+        run: bash scripts/validate.sh scan trivy
+      - name: kubeconform (spoke/)
+        run: bash scripts/validate.sh scan kubeconform
+      - name: osv-scanner (factory/uv.lock)
+        run: bash scripts/validate.sh scan osv-scanner

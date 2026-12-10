@@ -148,3 +148,28 @@ def test_docker_gvisor_environment_rejects_bad_image_and_missing_socket(monkeypa
 def test_docker_gvisor_provider_reports_name(monkeypatch):
     mod = _load_sandbox_module(monkeypatch)
     assert mod.DockerGVisorProvider().name == "aitown-docker-gvisor"
+
+
+def test_exec_timeouts_are_clamped_and_socket_timeout_covers_kill_window(monkeypatch):
+    mod = _load_sandbox_module(monkeypatch)
+    calls: list[dict] = []
+
+    class FakeBroker:
+        def is_available(self):
+            return True
+
+        def request(self, method, path, payload=None, timeout=60.0):
+            calls.append({"method": method, "path": path, "payload": payload, "timeout": timeout})
+            if path == "/v1/sandboxes":
+                return 201, {"id": "sbx-1"}
+            return 200, {"stdout": "", "stderr": "", "exit_code": 0}
+
+    env = mod.DockerGVisorEnvironment("/workspaces", 300, task_id="t1", broker=FakeBroker(), env={})
+    env.execute("go test ./...")
+    # Long builds (> the old 60 s cap) pass through; socket waits for timeout + kill-after + grace + margin.
+    assert calls[-1]["payload"]["timeout_seconds"] == 300
+    assert calls[-1]["timeout"] == 300 + 10 + 15 + 10
+    # Requests above the broker ceiling are clamped client-side instead of being rejected with 400.
+    env.execute("sleep 99999", timeout=99999)
+    assert calls[-1]["payload"]["timeout_seconds"] == 1800
+    assert calls[-1]["timeout"] > 1800

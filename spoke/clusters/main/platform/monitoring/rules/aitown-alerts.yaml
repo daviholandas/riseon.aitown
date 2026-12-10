@@ -1,0 +1,275 @@
+---
+# AI Town alert rules (evaluated by vmalert, routed by Alertmanager to the dedicated Telegram bot).
+# Severity contract: `critical` = page now (platform or backups are not working), `warning` = act within a day.
+# The generic Kubernetes/VictoriaMetrics rules come from the chart's curated defaultRules (victoria-metrics.yaml).
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: aitown-alerts
+  namespace: monitoring
+spec:
+  groups:
+    # ---- Hosts (Spoke via node-exporter, Hub via vmagent remote_write; both job="node-exporter") ----
+    - name: aitown-hosts
+      rules:
+        - alert: NodeDiskUsageHigh
+          expr: |
+            (1 - node_filesystem_avail_bytes{job="node-exporter",fstype!="",mountpoint!=""}
+               / node_filesystem_size_bytes{job="node-exporter",fstype!="",mountpoint!=""}) * 100 > 80
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Disk {{ $labels.mountpoint }} on {{ $labels.node_role }} host {{ $labels.instance }} is {{ $value | printf \"%.0f\" }}% full"
+            description: "Above 80% for 10m. Free space before images, volumes or backups fail (docs/en/runbooks/observability.md)."
+        - alert: NodeDiskUsageCritical
+          expr: |
+            (1 - node_filesystem_avail_bytes{job="node-exporter",fstype!="",mountpoint!=""}
+               / node_filesystem_size_bytes{job="node-exporter",fstype!="",mountpoint!=""}) * 100 > 92
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Disk {{ $labels.mountpoint }} on {{ $labels.node_role }} host {{ $labels.instance }} is {{ $value | printf \"%.0f\" }}% full"
+            description: "Above 92%: databases and the container runtime are about to fail."
+        - alert: NodeMemoryPressure
+          expr: |
+            (node_memory_MemAvailable_bytes{job="node-exporter"} / node_memory_MemTotal_bytes{job="node-exporter"}) * 100 < 10
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "{{ $labels.node_role }} host {{ $labels.instance }} has {{ $value | printf \"%.0f\" }}% memory available"
+            description: "Less than 10% of memory available for 10m."
+        - alert: NodeMemoryStalls
+          expr: rate(node_pressure_memory_waiting_seconds_total{job="node-exporter"}[5m]) > 0.15
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Tasks on {{ $labels.node_role }} host {{ $labels.instance }} stall on memory (PSI)"
+            description: "Kernel pressure-stall information reports memory stalls above 15% of the time."
+        - alert: NodeOOMKills
+          expr: increase(node_vmstat_oom_kill{job="node-exporter"}[15m]) > 0
+          labels:
+            severity: warning
+          annotations:
+            summary: "The kernel OOM-killed a process on {{ $labels.node_role }} host {{ $labels.instance }}"
+            description: "Check which container hit its limit (`kubectl top`, `docker stats`) and the sandbox/Quota sizing."
+        - alert: SpokeNodeExporterDown
+          expr: up{job="node-exporter",node_role="spoke"} == 0
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Spoke node-exporter is not scraped"
+            description: "Host metrics (disk, memory, backup timestamps) of the Spoke are missing."
+
+    # ---- Certificates (cert-manager) ----
+    - name: aitown-certificates
+      rules:
+        - alert: CertificateExpiringSoon
+          expr: (certmanager_certificate_expiration_timestamp_seconds - time()) < 14 * 24 * 3600
+          for: 1h
+          labels:
+            severity: critical
+          annotations:
+            summary: "Certificate {{ $labels.namespace }}/{{ $labels.name }} expires in {{ $value | humanizeDuration }}"
+            description: "cert-manager should renew at two thirds of the lifetime; renewal is failing (DNS-01 token, rate limits)."
+        - alert: CertificateNotReady
+          expr: certmanager_certificate_ready_status{condition="False"} == 1
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Certificate {{ $labels.namespace }}/{{ $labels.name }} is not Ready"
+            description: "`kubectl describe certificate` and the Challenge/Order objects show why."
+        - alert: CertManagerDown
+          expr: absent(up{job="cert-manager"} == 1)
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "cert-manager metrics are not scraped"
+            description: "Certificate expiry alerts are blind until the controller is scraped again."
+
+    # ---- GitOps (Argo CD) ----
+    - name: aitown-argocd
+      rules:
+        - alert: ArgoAppOutOfSync
+          expr: argocd_app_info{sync_status="OutOfSync"} == 1
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Argo CD application {{ $labels.name }} is OutOfSync for 15m"
+            description: "Self-heal should converge it; check the diff, sync errors and the project allow-lists."
+        - alert: ArgoAppDegraded
+          expr: argocd_app_info{health_status=~"Degraded|Missing"} == 1
+          for: 15m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Argo CD application {{ $labels.name }} is {{ $labels.health_status }} for 15m"
+            description: "A workload managed by Argo CD is unhealthy."
+        - alert: ArgoCDMetricsMissing
+          expr: absent(argocd_app_info)
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "No Argo CD application metrics"
+            description: "The Argo CD application controller is down or not scraped."
+
+    # ---- Forge and CI ----
+    - name: aitown-forge-ci
+      rules:
+        - alert: ForgejoDown
+          expr: (sum(kube_deployment_status_replicas_available{namespace="forge",deployment=~"forgejo.*"}) or vector(0)) < 1
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Forgejo has no available replica"
+            description: "Git, the OCI registry and Woodpecker webhooks are down (kubectl -n forge describe pod)."
+        - alert: WoodpeckerServerDown
+          expr: (sum(kube_statefulset_status_replicas_ready{namespace="ci",statefulset="woodpecker-server"}) or vector(0)) < 1
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Woodpecker server is down"
+            description: "No pipeline can start or finish (kubectl -n ci describe pod woodpecker-server-0)."
+        - alert: WoodpeckerAgentDown
+          expr: (sum(kube_statefulset_status_replicas_ready{namespace="ci",statefulset=~"woodpecker.*agent.*"}) or vector(0)) < 1
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "No Woodpecker agent is ready"
+            description: "Pipelines queue up without an agent."
+        # Needs the Woodpecker metrics endpoint (server.metrics.enabled in forge/woodpecker.yaml); series are
+        # absent otherwise and the rule stays silent. Validate the metric name against your Woodpecker version.
+        - alert: CIFailureRateHigh
+          expr: |
+            (sum(increase(woodpecker_pipeline_count{status=~"failure|error|killed"}[1h]))
+              / sum(increase(woodpecker_pipeline_count{status=~"success|failure|error|killed"}[1h])) > 0.5)
+            and sum(increase(woodpecker_pipeline_count{status=~"success|failure|error|killed"}[1h])) >= 5
+          for: 30m
+          labels:
+            severity: warning
+          annotations:
+            summary: "More than half of the CI pipelines failed in the last hour"
+            description: "The factory is likely burning tokens on a broken pipeline or runner; check Woodpecker and the agents."
+        - alert: ForgeCIPodsCrashLooping
+          expr: increase(kube_pod_container_status_restarts_total{namespace=~"forge|ci"}[30m]) > 3
+          labels:
+            severity: warning
+          annotations:
+            summary: "Pod {{ $labels.namespace }}/{{ $labels.pod }} restarted more than 3 times in 30m"
+            description: "Container {{ $labels.container }} keeps restarting."
+
+    # ---- Hub (shipped over the Tailnet by the Hub vmagent; node_role="hub") ----
+    - name: aitown-hub
+      rules:
+        - alert: HubMetricsMissing
+          expr: absent_over_time(up{job="node-exporter",node_role="hub"}[10m])
+          labels:
+            severity: critical
+          annotations:
+            summary: "No metrics from the Hub for 10m"
+            description: "The Hub is down, the Tailnet link is broken, or the Hub vmagent/node-exporter stopped (docs/en/runbooks/observability.md)."
+        - alert: HubNodeExporterDown
+          expr: up{job="node-exporter",node_role="hub"} == 0
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Hub node-exporter is not scraped by the Hub vmagent"
+            description: "docker logs aitown-hub-node-exporter."
+        - alert: HubContainerDown
+          expr: aitown_hub_container_running{node_role="hub"} == 0
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Hub container {{ $labels.name }} is not running"
+            description: "docker ps -a / docker logs {{ $labels.name }} on the Hub."
+        - alert: HubContainerRestarting
+          expr: increase(aitown_hub_container_restart_count{node_role="hub"}[30m]) >= 3
+          labels:
+            severity: warning
+          annotations:
+            summary: "Hub container {{ $labels.name }} restarted {{ $value | printf \"%.0f\" }} times in 30m"
+            description: "Crash loop: docker logs {{ $labels.name }}."
+        - alert: HubContainerUnhealthy
+          expr: aitown_hub_container_healthy{node_role="hub"} == 0
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Hub container {{ $labels.name }} reports unhealthy"
+            description: "Its healthcheck has been failing for 10m."
+        - alert: HubContainerMetricsStale
+          expr: (time() - aitown_hub_container_metrics_timestamp_seconds{node_role="hub"}) > 300
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Hub container health exporter has not run for 5m"
+            description: "systemctl status aitown-hub-container-metrics.timer on the Hub."
+
+    # ---- Backups (Hub and Spoke host timers via textfile metrics, Spoke CronJobs via kube-state-metrics) ----
+    - name: aitown-backups
+      rules:
+        - alert: BackupStale
+          expr: (time() - aitown_backup_last_success_timestamp_seconds) > 26 * 3600
+          labels:
+            severity: critical
+          annotations:
+            summary: "Backup {{ $labels.backup }} has not succeeded for {{ $value | humanizeDuration }}"
+            description: "Daily backups must succeed at least every 26h (journalctl -u aitown-{{ $labels.backup }}-backup)."
+        - alert: BackupFailed
+          expr: aitown_backup_last_run_success == 0
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: "The last {{ $labels.backup }} backup run failed"
+            description: "Check the unit journal; the previous snapshot is still the latest restorable state."
+        - alert: BackupNeverReported
+          expr: absent_over_time(aitown_backup_last_success_timestamp_seconds{backup="hub"}[26h]) or absent_over_time(aitown_backup_last_success_timestamp_seconds{backup="k3s"}[26h])
+          labels:
+            severity: critical
+          annotations:
+            summary: "A host backup (hub or k3s) never reported a success in 26h"
+            description: "The timer is not installed, never ran, or its metrics do not reach VictoriaMetrics."
+        - alert: BackupCronJobStale
+          expr: (time() - kube_cronjob_status_last_successful_time{namespace=~"forge|ci",cronjob=~".*-backup"}) > 26 * 3600
+          labels:
+            severity: critical
+          annotations:
+            summary: "CronJob {{ $labels.namespace }}/{{ $labels.cronjob }} has not succeeded for {{ $value | humanizeDuration }}"
+            description: "kubectl -n {{ $labels.namespace }} get jobs,pods; logs of the latest backup pod."
+        - alert: BackupCronJobNeverSucceeded
+          expr: (time() - kube_cronjob_created{namespace=~"forge|ci",cronjob=~".*-backup"}) > 26 * 3600 unless on(namespace, cronjob) kube_cronjob_status_last_successful_time
+          labels:
+            severity: critical
+          annotations:
+            summary: "CronJob {{ $labels.namespace }}/{{ $labels.cronjob }} never completed successfully"
+            description: "Usually missing restic credentials (secret backup-restic) or an unreachable offsite repository."
+        - alert: BackupJobFailed
+          expr: kube_job_status_failed{namespace=~"forge|ci",job_name=~".*-backup-.*"} > 0
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Backup job {{ $labels.namespace }}/{{ $labels.job_name }} failed"
+            description: "kubectl -n {{ $labels.namespace }} logs job/{{ $labels.job_name }} --all-containers"
+        - alert: RestoreDrillOverdue
+          expr: (time() - aitown_backup_drill_last_success_timestamp_seconds) > 40 * 24 * 3600
+          labels:
+            severity: warning
+          annotations:
+            summary: "Restore drill for {{ $labels.backup }} has not succeeded for {{ $value | humanizeDuration }}"
+            description: "Run `make backup-restore-drill` (docs/en/runbooks/recovery.md); an untested backup is not a backup."

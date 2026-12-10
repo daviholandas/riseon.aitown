@@ -1,21 +1,37 @@
 # Pinned plugins per factory profile. Applied by scripts/install_profiles.py.
+# Every external plugin is pinned by an immutable commit (`ref`). The `# renovate:` line above each ref lets Renovate
+# propose, always as a reviewed PR (plugins run inside the Hermes container next to its secrets):
+#   - git-refs: the newest commit of the source branch (official monorepo plugins, versioned per directory, and
+#     untagged sources); Renovate rewrites the ref itself.
+#   - git-tags: the newest release tag; Renovate bumps `version=` only, then `make plugins-pin` re-pins `ref` to the
+#     commit the tag points to and its `# pinned:` marker (factory/tests/test_upstream_pins.py fails until it does).
+# Apply a merged bump with `aitown factory sync` (docs/en/runbooks/upgrades.md).
 retired_plugins: [antigravity-oauth, antigravity-subscription-directsdk, snyk, bubblewrap, hindsight]
 plugins:
   advanced-delegation:
     source: advanced-delegation
-    ref: 610da681bc9d1ce86b7ce600ace33d3e614d09c9
+    # renovate: datasource=git-refs depName=https://github.com/NousResearch/hermes-official-plugins version=main
+    ref: 006253fa6fd766b05461b44b28aa613111be701b
     profiles: [architect-lead, engineer, reviewer]
+  # Lead-only on purpose: a repository security-review tool (threat model + parallel subagents) that runs on the
+  # Hermes host, downloads osv-scanner and calls external advisory APIs, and whose optional test confirmation
+  # runs repository code outside any sandbox. It is not a prompt-injection guard, so it is not enabled on workers.
   hermes-security:
     source: hermes-security
-    ref: f814c83d070944b376f16b20379867d64cef3d4b
+    # renovate: datasource=git-refs depName=https://github.com/NousResearch/hermes-official-plugins version=main
+    ref: 006253fa6fd766b05461b44b28aa613111be701b
     profiles: [architect-lead]
+  # Long-term memory is Lead-only (ADR-0009): engineer and reviewer run without a memory provider, so the
+  # installer removes this plugin from their profiles.
   holographic:
     source: holographic
-    ref: 8e91e977510312e7208b649022662d4344a7065b
-    profiles: [architect-lead, engineer, reviewer]
+    # renovate: datasource=git-tags depName=https://github.com/itpartypattaya/hermes-plugin-holographic version=v0.44.1
+    ref: c52e6a69ef266daf7139f017bc54b2c41a637001  # pinned: v0.44.1
+    profiles: [architect-lead]
   quota:
     source: https://github.com/rarf/hermes-quota-plugin
-    ref: 89a2ca39a28dddcdcf01cf587519ea3861274b7a
+    # renovate: datasource=git-tags depName=https://github.com/rarf/hermes-quota-plugin version=v3.1.0
+    ref: 39708d74349d482b568009835c54cd5b6a123d0c  # pinned: v3.1.0
     profiles: [architect-lead]
   aitown-governance:
     source: local:plugin
@@ -23,10 +39,11 @@ plugins:
     profiles: [architect-lead, engineer, reviewer]
   aitown-sandbox:
     source: local:sandbox
-    profiles: [engineer, reviewer]
+    profiles: [architect-lead, engineer, reviewer]
   tokeneconomizer:
     source: https://github.com/microsoft/TokenEconomizer
-    ref: 1bfeccdcecf48333b22762ad1dd9e36c6dc065df
+    # renovate: datasource=git-refs depName=https://github.com/microsoft/TokenEconomizer version=main
+    ref: 7993da53b42288263e2837c96707a2fc30f90066
     runtime_checkout: ~/.tokeneconomizer
     subdir: plugin/hermes
     dashboard_home: true
@@ -37,10 +54,12 @@ plugins:
       microskills: envfacts+distiller
   google:
     source: google
-    ref: ce5fd3d438d00c2ff6f7bb720088e3effbcc1bca
+    # renovate: datasource=git-refs depName=https://github.com/NousResearch/hermes-official-plugins version=main
+    ref: 006253fa6fd766b05461b44b28aa613111be701b
     profiles: [architect-lead, engineer, reviewer]
   hermes-mobile-app-connector:
     source: hermes-mobile-app-connector
-    ref: 49283ed8d9b2e96918cc732e631fa49234dfacbb
+    # renovate: datasource=git-refs depName=https://github.com/NousResearch/hermes-official-plugins version=main
+    ref: 006253fa6fd766b05461b44b28aa613111be701b
     dashboard_home: true
     profiles: [architect-lead]

@@ -18,6 +18,15 @@ except ImportError:
 DEFAULT_BROKER_SOCKET = "/run/sandbox-broker/broker.sock"
 DEFAULT_GVISOR_IMAGE = "aitown/sandbox-base:1.0.0"
 
+# Must stay consistent with the broker (internal/sandboxbroker/policy.go): the broker wraps each exec in
+# `timeout --kill-after=10s`, rejects timeout_seconds above its ceiling, and bounds the stream with
+# timeout + kill-after + 15 s. The client socket timeout therefore waits for the full exec window.
+DEFAULT_EXEC_TIMEOUT_SECONDS = 600
+DEFAULT_MAX_EXEC_SECONDS = 1800
+EXEC_KILL_AFTER_SECONDS = 10
+EXEC_STREAM_GRACE_SECONDS = 15
+EXEC_SOCKET_MARGIN_SECONDS = 10
+
 IMAGE_RE = re.compile(
     r"^(?=.{2,300}\Z)"
     r"(?:[A-Za-z0-9][A-Za-z0-9._-]*(?::[0-9]{1,5})?/)?"
@@ -27,7 +36,95 @@ IMAGE_RE = re.compile(
 )
 
 
-def resolve_sandbox_route(task_id, *, env=None, execution_cfg=None):
+# --- Per-role sandbox credentials -------------------------------------------------------------------------
+# Hermes does NOT hand `terminal.env_passthrough` / any forward list to a plugin terminal provider, and
+# `BaseEnvironment.execute()` is fully overridden below, so a profile-level `sandbox_forward_env` key is
+# never consulted (it was a silent no-op). Forwarding is therefore explicit and code-defined here: the
+# acting role gets ONLY its own forge identity, delivered per exec through the broker's `ExecRequest.Env`
+# (never at container creation, so it is absent from `docker inspect`). Every other variable of the Hermes
+# process (LLM keys, Telegram, dashboard password, Woodpecker token, other roles' tokens) stays out.
+#
+# Keep in sync with plugin/forge/credentials.py (tests/test_role_credentials.py asserts it).
+LEAD_ROLE = "architect-lead"
+ROLES = (LEAD_ROLE, "engineer", "reviewer")
+# Non-secret routing variables every sandbox may see.
+SANDBOX_PLAIN_ENV = ("AITOWN_FORGE_PROVIDER", "AITOWN_FORGEJO_URL")
+# sandbox variable -> host variable holding the role's token. The architect-lead gets NO token: it reads the
+# forge through in-process plugin tools and its terminal is a credential-free scratch sandbox.
+ROLE_SANDBOX_TOKEN_SOURCES: dict[str, dict[str, str]] = {
+    LEAD_ROLE: {},
+    "engineer": {
+        "AITOWN_FORGE_TOKEN": "AITOWN_FORGEJO_ENGINEER_TOKEN",
+        "GITHUB_TOKEN": "AITOWN_GITHUB_ENGINEER_TOKEN",
+    },
+    "reviewer": {
+        "AITOWN_FORGE_TOKEN": "AITOWN_FORGEJO_REVIEWER_TOKEN",
+        "GITHUB_TOKEN": "AITOWN_GITHUB_REVIEWER_TOKEN",
+    },
+}
+# Final allowlist enforced on whatever is sent to the broker (defense in depth against a bad table edit).
+ALLOWED_SANDBOX_ENV_NAMES = frozenset(SANDBOX_PLAIN_ENV) | {
+    name for mapping in ROLE_SANDBOX_TOKEN_SOURCES.values() for name in mapping
+}
+# Host variables that must never be a source for a sandbox variable (any role).
+_NEVER_FORWARD_SOURCES = re.compile(
+    r"(?i)(?:WOODPECKER|TELEGRAM|DASHBOARD|OPENAI|ANTHROPIC|GOOGLE|KILOCODE|NOUS|FIRECRAWL|API_KEY|PASSWORD|PASSKEY"
+    r"|APP_TOKEN|APP_PRIVATE|ADMIN|DNS_API)"
+)
+_REVIEWER_WRITE_SOURCES = re.compile(r"(?i)(?:ENGINEER|LEGACY|_ADMIN|APP_)")
+
+
+def resolve_sandbox_role(env=None):
+    """Acting factory role: Hermes profile name (override-aware), launcher pins, then HERMES_HOME basename.
+
+    Returns "" when no factory profile can be identified; `build_sandbox_env` then treats it exactly like
+    the credential-free `architect-lead` (fail closed: unknown callers never receive a forge token).
+    """
+    source = os.environ if env is None else env
+    if source is os.environ:
+        try:
+            from hermes_cli.profiles import current_profile_name  # type: ignore
+
+            name = str(current_profile_name() or "").strip().lower()
+            if name in ROLES:
+                return name
+        except Exception:
+            pass
+    for var in ("HERMES_PROFILE_NAME", "HERMES_PROFILE"):
+        cand = str(source.get(var) or "").strip().lower()
+        if cand in ROLES:
+            return cand
+    home = str(source.get("HERMES_HOME") or "").strip()
+    if home and Path(home).name.lower() in ROLES:
+        return Path(home).name.lower()
+    return ""
+
+
+def build_sandbox_env(role, env=None):
+    """Return the exact env a sandbox exec of `role` receives (host values resolved from `env`)."""
+    source = os.environ if env is None else env
+    if role not in ROLE_SANDBOX_TOKEN_SOURCES:
+        role = LEAD_ROLE
+    out = {}
+    for name in SANDBOX_PLAIN_ENV:
+        val = str(source.get(name) or "").strip()
+        if val:
+            out[name] = val
+    for sandbox_name, host_name in ROLE_SANDBOX_TOKEN_SOURCES[role].items():
+        if _NEVER_FORWARD_SOURCES.search(host_name):
+            raise RuntimeError(f"refusing to forward {host_name!r} into a sandbox")
+        if role == "reviewer" and _REVIEWER_WRITE_SOURCES.search(host_name):
+            raise RuntimeError(f"reviewer sandbox must not receive write-capable credential {host_name!r}")
+        val = str(source.get(host_name) or "").strip()
+        if val:
+            out[sandbox_name] = val
+    extra = set(out) - ALLOWED_SANDBOX_ENV_NAMES
+    if extra:
+        raise RuntimeError(f"sandbox env contains non-allowlisted names: {sorted(extra)}")
+    return out
+
+
+def resolve_sandbox_route(task_id, *, env=None, execution_cfg=None, role=None):
     """Validate container-only sandbox mode (`docker-gvisor`) and resolve effective task ID."""
     env = os.environ if env is None else env
     cfg = execution_cfg or {}
@@ -46,6 +143,15 @@ def resolve_sandbox_route(task_id, *, env=None, execution_cfg=None):
         effective_task_id = env_task or raw_task_id or "default"
     else:
         effective_task_id = raw_task_id
+
+    if role == LEAD_ROLE:
+        # The orchestrator gets its own namespace: its scratch sandbox can never collide with, or mount
+        # the workspace subpath of, a worker card.
+        # Idempotent: the provider chain (aitown-sandbox -> docker-gvisor) resolves the route twice.
+        if effective_task_id in {"", "default"}:
+            effective_task_id = LEAD_ROLE
+        elif effective_task_id != LEAD_ROLE and not effective_task_id.startswith("lead-"):
+            effective_task_id = f"lead-{effective_task_id}"
 
     return {
         "backend": "docker-gvisor",
@@ -123,9 +229,11 @@ class DockerGVisorEnvironment(BaseEnvironment):
         broker=None,
         exec_cfg=None,
         image=None,
+        role=None,
     ):
         super().__init__(cwd=cwd or "/workspaces", timeout=timeout)
         self.env = os.environ if env is None else env
+        self.role = role if role in ROLES else resolve_sandbox_role(self.env)  # "" = unknown, token-free
         self.exec_cfg = exec_cfg or {}
         socket_ep = (
             self.env.get("AITOWN_SANDBOX_BROKER_SOCKET")
@@ -164,18 +272,24 @@ class DockerGVisorEnvironment(BaseEnvironment):
     def execute(self, command: str, cwd=None, *, timeout=None, **kwargs):
         if self.closed:
             raise RuntimeError("sandbox environment is closed")
-        eff_timeout = int(timeout or self.timeout or 120)
+        max_exec = int(self.exec_cfg.get("max_exec_seconds") or DEFAULT_MAX_EXEC_SECONDS)
+        eff_timeout = min(int(timeout or self.timeout or DEFAULT_EXEC_TIMEOUT_SECONDS), max_exec)
         payload = {
             "command": ["bash", "-lc", str(command)],
             "timeout_seconds": eff_timeout,
         }
         if cwd:
             payload["workdir"] = str(cwd)
+        exec_env = build_sandbox_env(self.role, self.env)
+        if exec_env:
+            payload["env"] = exec_env
         status, data = self.broker.request(
             "POST",
             f"/v1/sandboxes/{urllib.parse.quote(self.sandbox_id, safe='')}/exec",
             payload,
-            timeout=float(eff_timeout) + 10.0,
+            timeout=float(
+                eff_timeout + EXEC_KILL_AFTER_SECONDS + EXEC_STREAM_GRACE_SECONDS + EXEC_SOCKET_MARGIN_SECONDS
+            ),
         )
         if status >= 300:
             raise RuntimeError(f"sandbox-broker exec failed ({status}): {data.get('error', 'unknown error')}")
@@ -222,13 +336,15 @@ class DockerGVisorProvider(TerminalEnvironmentProvider):
 
     def create_environment(self, *, cwd, timeout, task_id="default", image=None, container_config=None, **kwargs):
         cfg = _load_execution_cfg()
-        resolve_sandbox_route(task_id, env=os.environ, execution_cfg=cfg)
+        role = resolve_sandbox_role()
+        route = resolve_sandbox_route(task_id, env=os.environ, execution_cfg=cfg, role=role)
         return DockerGVisorEnvironment(
             cwd,
             timeout,
-            task_id=task_id,
+            task_id=route.get("task_id") or task_id,
             exec_cfg=cfg.get("docker_gvisor") or {},
             image=image,
+            role=role,
         )
 
 
@@ -249,7 +365,8 @@ class ContainerSandboxProvider(TerminalEnvironmentProvider):
 
     def create_environment(self, *, cwd, timeout, task_id="default", image=None, container_config=None, **kwargs):
         cfg = self.execution_cfg if self.execution_cfg is not None else _load_execution_cfg()
-        route = resolve_sandbox_route(task_id, env=os.environ, execution_cfg=cfg)
+        role = resolve_sandbox_role()
+        route = resolve_sandbox_route(task_id, env=os.environ, execution_cfg=cfg, role=role)
         eff_task_id = route.get("task_id") or task_id
         if self.provider_resolver:
             return self.provider_resolver("docker-gvisor").create_environment(
@@ -265,6 +382,7 @@ class ContainerSandboxProvider(TerminalEnvironmentProvider):
             task_id=eff_task_id,
             exec_cfg=cfg.get("docker_gvisor") or {},
             image=image,
+            role=role,
         )
 
 

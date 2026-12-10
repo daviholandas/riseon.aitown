@@ -1,0 +1,13 @@
+[Unit]
+Description=AI Town Hub backup (consistent SQLite snapshots, restic offsite)
+Wants=network-online.target
+After=network-online.target docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+Environment=HUB_STACK_DIR={{ hub_stack_dir | default('/opt/aitown/hub') }}
+ExecStart=/usr/local/sbin/aitown-hub-backup
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=4h

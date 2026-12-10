@@ -10,12 +10,20 @@ networks:
     name: aitown-sandbox-net
     driver: bridge
     internal: true
+  # Hermes' only way out (ADR-0010): no route to the internet or the host. Shared exclusively with the credential
+  # gateway (provider/platform APIs, credentials injected there) and the Hermes egress proxy (allowlisted hosts).
+  hermes-net:
+    name: aitown-hermes-net
+    driver: bridge
+    internal: true
 
 volumes:
   headscale-data:
   caddy-data:
   caddy-config:
   komodo-db:
+  komodo-db-config:
+  komodo-keys:
   hermes-home:
   hermes-workspaces:
   sandbox-toolchains:
@@ -23,7 +31,7 @@ volumes:
 
 services:
   headscale:
-    image: ghcr.io/juanfont/headscale:v0.29.4@sha256:8833f828b414c0907b7e5c71da76473216fe17cce0818a166b536ec552c0903f
+    image: ghcr.io/juanfont/headscale:v0.29.8@sha256:f549a444481d7ab0ad8b506a7ee43cadb00001a20fbaec34b56f8ccb136735e0
     container_name: aitown-headscale
     command: serve
     restart: unless-stopped
@@ -47,7 +55,7 @@ services:
     cpus: 0.50
 
   caddy:
-    image: ghcr.io/caddybuilds/caddy-cloudflare:2.10.0-alpine@sha256:7f58fd7dfe381b17edbac0fdbab88d97f3429e44533cfdf01828bee681dc7d93
+    image: ghcr.io/caddybuilds/caddy-cloudflare:2.11.9-alpine@sha256:17505a5e55432764957953787b065f400a1f1a0c280c3b4da2c99ce4746708d6
     container_name: aitown-caddy
     restart: unless-stopped
     # Bound strictly to the Hub Tailnet IP; never exposed on the public interface.
@@ -72,21 +80,59 @@ services:
     mem_limit: 128m
     cpus: 0.25
 
+  # Komodo v2 (https://komo.do/docs/releases/v2.0.0): Core needs a MongoDB-compatible database; Periphery connects
+  # OUT to Core (no listening port) and both sides authenticate with the key pairs they generate in `komodo-keys`
+  # (Core trusts periphery.pub, Periphery trusts core.pub). Passkeys are deprecated in v2 and no longer used.
+  komodo-mongo:
+    image: docker.io/library/mongo:9.0.9@sha256:0a914fea59146911ea5109112e93a7a2013d8f5c606aae12d86ad3c17b9df4ff
+    container_name: aitown-komodo-mongo
+    restart: unless-stopped
+    command: ["--quiet", "--wiredTigerCacheSizeGB", "0.25"]
+    labels:
+      # Komodo never stops its own database with "stop all containers".
+      komodo.skip: ""
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${KOMODO_DATABASE_USERNAME:-komodo}
+      MONGO_INITDB_ROOT_PASSWORD: ${KOMODO_DATABASE_PASSWORD:?set KOMODO_DATABASE_PASSWORD}
+    volumes:
+      - komodo-db:/data/db
+      - komodo-db-config:/data/configdb
+    # The image's mongodb user (uid 999) owns /data/db and /data/configdb, so no root entrypoint (gosu) is needed.
+    user: "999:999"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - internal-net
+    mem_limit: 512m
+    cpus: 0.50
+
   komodo-core:
-    image: ghcr.io/moghtech/komodo-core:1.18.0@sha256:b65ee6d2af592841e610aee19951995ac89fd2046db451b77ccbf82506f19f41
+    image: ghcr.io/moghtech/komodo-core:2.3.4@sha256:91b2afd7b3bb2abea0ebd3046d65ec457eb1f3d505868d1d60cb0f8562490ef9
     container_name: aitown-komodo-core
     restart: unless-stopped
+    init: true
+    depends_on:
+      - komodo-mongo
     environment:
       KOMODO_HOST: https://komodo.${INTERNAL_DOMAIN:-internal.example.com}
-      KOMODO_PASSKEY: ${KOMODO_PASSKEY:-}
-      KOMODO_JWT_SECRET: ${KOMODO_JWT_SECRET:-}
+      KOMODO_DATABASE_ADDRESS: aitown-komodo-mongo:27017
+      KOMODO_DATABASE_USERNAME: ${KOMODO_DATABASE_USERNAME:-komodo}
+      KOMODO_DATABASE_PASSWORD: ${KOMODO_DATABASE_PASSWORD:?set KOMODO_DATABASE_PASSWORD}
+      KOMODO_JWT_SECRET: ${KOMODO_JWT_SECRET:?set KOMODO_JWT_SECRET}
       KOMODO_LOCAL_AUTH: "true"
-      KOMODO_LOCAL_AUTH_ADMIN_USER: admin
-      KOMODO_LOCAL_AUTH_ADMIN_PASSWORD: ${KOMODO_LOCAL_AUTH_ADMIN_PASSWORD:-}
+      KOMODO_INIT_ADMIN_USERNAME: admin
+      KOMODO_INIT_ADMIN_PASSWORD: ${KOMODO_INIT_ADMIN_PASSWORD:?set KOMODO_INIT_ADMIN_PASSWORD}
       KOMODO_DISABLE_USER_REGISTRATION: "true"
+      KOMODO_ENABLE_NEW_USERS: "false"
+      # The Hub's own Periphery (outbound mode) attaches to this server, authenticated by its public key.
+      KOMODO_FIRST_SERVER_NAME: hub-local
+      KOMODO_PERIPHERY_PUBLIC_KEY: file:/config/keys/periphery.pub
     volumes:
-      - komodo-db:/data
-      - ./komodo/resources.toml:/config/resources.toml:ro
+      - komodo-keys:/config/keys
+      # Declarative stack definitions, read by a "Files on Server" ResourceSync pointed at /syncs/aitown.
+      - ./komodo/resources.toml:/syncs/aitown/resources.toml:ro
     cap_drop:
       - ALL
     security_opt:
@@ -97,14 +143,22 @@ services:
     cpus: 0.50
 
   komodo-periphery:
-    image: ghcr.io/moghtech/komodo-periphery:1.18.0@sha256:fb12dd26fcb964ac95c0c669cca6efd4dc8c9e3a147f7873835f23727058292f
+    image: ghcr.io/moghtech/komodo-periphery:2.3.4@sha256:fb4b52961fcce7a31e3776930e422967b6640f653de876f59f26dea243e29beb
     container_name: aitown-komodo-periphery
     restart: unless-stopped
+    init: true
+    depends_on:
+      - komodo-core
     environment:
-      PERIPHERY_PASSKEY: ${KOMODO_PASSKEY:-}
-      PERIPHERY_ALLOWED_IPS: "172.16.0.0/12"
+      PERIPHERY_CORE_ADDRESS: ws://aitown-komodo-core:9120
+      PERIPHERY_CONNECT_AS: hub-local
+      PERIPHERY_CORE_PUBLIC_KEYS: file:/config/keys/core.pub
       PERIPHERY_ROOT_DIRECTORY: /opt/aitown/hub
+      # Komodo's UI must not become a shell on the Hub (host or containers): reconcile Compose only.
+      PERIPHERY_DISABLE_TERMINALS: "true"
+      PERIPHERY_DISABLE_CONTAINER_TERMINALS: "true"
     volumes:
+      - komodo-keys:/config/keys
       - /var/run/docker.sock:/var/run/docker.sock
       - /opt/aitown/hub:/opt/aitown/hub
     cap_drop:
@@ -117,10 +171,9 @@ services:
     cpus: 0.25
 
   sandbox-egress-proxy:
-    build:
-      context: ..
-      dockerfile: hub/images/sandbox-egress-proxy/Dockerfile
-    image: aitown/sandbox-egress-proxy:1.0.0
+    # Prebuilt, signed and attested in CI (.github/workflows/hub-images.yml); pulled by digest.
+    # Verify with `make hub-images-verify` before `docker compose up`. Local source builds: hub/compose.build.yaml.
+    image: ${AITOWN_IMAGE_PREFIX:?set AITOWN_IMAGE_PREFIX}/aitown-sandbox-egress-proxy@${AITOWN_SANDBOX_EGRESS_PROXY_DIGEST:?set digest}
     container_name: aitown-sandbox-egress-proxy
     restart: unless-stopped
     read_only: true
@@ -141,10 +194,9 @@ services:
     cpus: 0.25
 
   sandbox-broker:
-    build:
-      context: ..
-      dockerfile: hub/images/sandbox-broker/Dockerfile
-    image: aitown/sandbox-broker:1.0.0
+    # Prebuilt, signed and attested in CI (.github/workflows/hub-images.yml); pulled by digest.
+    # Verify with `make hub-images-verify` before `docker compose up`. Local source builds: hub/compose.build.yaml.
+    image: ${AITOWN_IMAGE_PREFIX:?set AITOWN_IMAGE_PREFIX}/aitown-sandbox-broker@${AITOWN_SANDBOX_BROKER_DIGEST:?set digest}
     container_name: aitown-sandbox-broker
     restart: unless-stopped
     depends_on:
@@ -156,6 +208,14 @@ services:
       BROKER_SANDBOX_NETWORK: aitown-sandbox-net
       BROKER_WORKSPACES_VOLUME: aitown-hub_hermes-workspaces
       BROKER_TOOLCHAINS_VOLUME: aitown-hub_sandbox-toolchains
+      # The broker mounts the workspaces volume itself to create the per-task subdirectory that
+      # sandboxes mount via volume Subpath.
+      BROKER_WORKSPACES_ROOT: /var/lib/aitown/workspaces
+      # Dedicated shared group for the broker socket (mode 0660); Hermes joins it via group_add.
+      BROKER_SOCKET_GID: ${BROKER_SOCKET_GID:-10001}
+      BROKER_CACHE_TMPFS_MB: "1024"
+      BROKER_DEFAULT_EXEC_SECONDS: "600"
+      BROKER_MAX_EXEC_SECONDS: "1800"
       BROKER_EGRESS_PROXY_URL: "http://aitown-sandbox-egress-proxy:3128"
       BROKER_NO_PROXY: "localhost,127.0.0.1"
       BROKER_MAX_CONCURRENT: "3"
@@ -168,22 +228,29 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - broker-sock:/run/sandbox-broker
+      - hermes-workspaces:/var/lib/aitown/workspaces
+    # Non-root (uid 1000 also owns per-task workspace dirs); reaches docker.sock via the host
+    # docker GID (`getent group docker | cut -d: -f3`) and owns the socket group via BROKER_SOCKET_GID.
+    user: "1000:1000"
+    group_add:
+      - "${DOCKER_GID:?set DOCKER_GID to the host docker group id (getent group docker | cut -d: -f3)}"
+      - "${BROKER_SOCKET_GID:-10001}"
+    read_only: true
     cap_drop:
       - ALL
     security_opt:
       - no-new-privileges:true
-    networks:
-      - sandbox-net
+    # The broker only needs broker.sock and docker.sock; keep it off the untrusted sandbox network.
+    network_mode: none
     mem_limit: 128m
     cpus: 0.25
 
   sandbox-toolchains-init:
     profiles:
       - init
-    build:
-      context: ..
-      dockerfile: hub/images/sandbox-base/Dockerfile
-    image: aitown/sandbox-base:1.0.0
+    # Prebuilt, signed and attested in CI (.github/workflows/hub-images.yml); pulled by digest.
+    # Verify with `make hub-images-verify` before `docker compose up`. Local source builds: hub/compose.build.yaml.
+    image: ${AITOWN_IMAGE_PREFIX:?set AITOWN_IMAGE_PREFIX}/aitown-sandbox-base@${AITOWN_SANDBOX_BASE_DIGEST:?set digest}
     container_name: aitown-sandbox-toolchains-init
     command: ["/usr/local/bin/aitown-toolchains-sync"]
     volumes:
@@ -197,45 +264,256 @@ services:
     mem_limit: 2048m
     cpus: 1.50
 
-  hermes:
-    build:
-      context: ..
-      dockerfile: hub/images/hermes/Dockerfile
-    image: aitown/hermes:1.0.0
-    container_name: aitown-hermes
+  # Credential gateway (ADR-0010): the ONLY holder of the LLM API keys, the Telegram bot token and the Woodpecker
+  # token. Hermes gets placeholders plus *_BASE_URL values pointing here (hermes/credential-gateway.env, written by
+  # `aitown secrets apply --target hub`); the gateway injects the real credential on fixed upstream routes
+  # (credential-gateway/routes.yaml) and redacts any echo of it.
+  credential-gateway:
+    # Prebuilt, signed and attested in CI (.github/workflows/hub-images.yml); pulled by digest.
+    # Verify with `make hub-images-verify` before `docker compose up`. Local source builds: hub/compose.build.yaml.
+    image: ${AITOWN_IMAGE_PREFIX:?set AITOWN_IMAGE_PREFIX}/aitown-credential-gateway@${AITOWN_CREDENTIAL_GATEWAY_DIGEST:?set digest}
+    container_name: aitown-credential-gateway
     restart: unless-stopped
-    depends_on:
-      - sandbox-broker
+    read_only: true
     env_file:
-      - path: ./hermes/.env
+      # SOPS profile `hub-credential-gateway`: ANTHROPIC_API_KEY, OPENAI_API_KEY, KILOCODE_API_KEY, GOOGLE_API_KEY,
+      # TELEGRAM_BOT_TOKEN, AITOWN_WOODPECKER_TOKEN (each optional; an unset one disables its route).
+      - path: ./credential-gateway/.env
         required: false
+    environment:
+      CREDENTIAL_GATEWAY_LISTEN: ":8080"
+      CREDENTIAL_GATEWAY_ROUTES: /etc/aitown/credential-gateway/routes.yaml
+      AITOWN_WOODPECKER_UPSTREAM: ${AITOWN_WOODPECKER_URL:-https://ci.internal.example.com}
+    volumes:
+      - ./credential-gateway/routes.yaml:/etc/aitown/credential-gateway/routes.yaml:ro
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      # `aitown-firecrawl` serves the firecrawl route at the root path (firecrawl-py drops a base path; ADR-0011).
+      hermes-net:
+        aliases: [aitown-firecrawl]
+      edge-net: {}
+    mem_limit: 64m
+    cpus: 0.25
+
+  # Hermes' allowlisted forward proxy for the hosts that cannot go through the credential gateway: OAuth providers
+  # whose tokens Hermes refreshes itself (Codex, Nous Portal), remote MCP servers and the Forgejo API on the Tailnet.
+  # Same signed binary as sandbox-egress-proxy, with its own allowlist (hub/hermes/egress-allowlist.yaml).
+  hermes-egress-proxy:
+    image: ${AITOWN_IMAGE_PREFIX:?set AITOWN_IMAGE_PREFIX}/aitown-sandbox-egress-proxy@${AITOWN_SANDBOX_EGRESS_PROXY_DIGEST:?set digest}
+    container_name: aitown-hermes-egress-proxy
+    restart: unless-stopped
+    read_only: true
+    environment:
+      EGRESS_PROXY_LISTEN: ":3128"
+      EGRESS_ALLOWLIST_PATH: "/etc/aitown/egress-allowlist.yaml"
+      EGRESS_EXTRA_TAILNET_HOSTS: "forge.${INTERNAL_DOMAIN:-internal.example.com}"
+    volumes:
+      - ./hermes/egress-allowlist.yaml:/etc/aitown/egress-allowlist.yaml:ro
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - hermes-net
+      - edge-net
+    mem_limit: 64m
+    cpus: 0.25
+
+  # One-shot factory installer (install_profiles.py apply): installs the pinned profiles and plugins (git sources on
+  # GitHub, Python dependencies) into hermes-home BEFORE Hermes starts. It runs on edge-net but holds no secret at all,
+  # so the long-running Hermes never needs github.com, a bidirectional exfiltration channel.
+  hermes-bootstrap:
+    image: ${AITOWN_IMAGE_PREFIX:?set AITOWN_IMAGE_PREFIX}/aitown-hermes@${AITOWN_HERMES_DIGEST:?set digest}
+    container_name: aitown-hermes-bootstrap
+    restart: "no"
+    command: ["true"]
     environment:
       HERMES_HOME: /var/lib/aitown/hermes-home
       HERMES_DISABLE_LAZY_INSTALLS: "1"
       AITOWN_FACTORY_DIR: /opt/aitown/factory
-      AITOWN_SANDBOX_BROKER_SOCKET: /run/sandbox-broker/broker.sock
       AITOWN_FORGE_PROVIDER: ${AITOWN_FORGE_PROVIDER:-forgejo}
-      AITOWN_FORGEJO_URL: ${AITOWN_FORGEJO_URL:-https://forge.internal.example.com}
-      AITOWN_WOODPECKER_URL: ${AITOWN_WOODPECKER_URL:-https://ci.internal.example.com}
-      AITOWN_FORGEJO_TOKEN: ${AITOWN_FORGEJO_TOKEN:-}
-      AITOWN_WOODPECKER_TOKEN: ${AITOWN_WOODPECKER_TOKEN:-}
-      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
-      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
-      GOOGLE_API_KEY: ${GOOGLE_API_KEY:-}
-      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
-      HERMES_DASHBOARD_PASSWORD: ${HERMES_DASHBOARD_PASSWORD:-}
-    # Zero docker.sock mount in Hermes; governance definitions are mounted read-only.
+      # Telegram goes through the credential gateway (written into hermes-home config by the installer).
+      AITOWN_TELEGRAM_BOT_API_URL: http://aitown-credential-gateway:8080/telegram
     volumes:
       - ../factory:/opt/aitown/factory:ro
-      - broker-sock:/run/sandbox-broker
       - hermes-home:/var/lib/aitown/hermes-home
-      - hermes-workspaces:/workspaces
     cap_drop:
       - ALL
     security_opt:
       - no-new-privileges:true
     networks:
       - edge-net
-      - internal-net
     mem_limit: 768m
+    cpus: 1.00
+
+  hermes:
+    # Prebuilt, signed and attested in CI (.github/workflows/hub-images.yml); pulled by digest.
+    # Verify with `make hub-images-verify` before `docker compose up`. Local source builds: hub/compose.build.yaml.
+    image: ${AITOWN_IMAGE_PREFIX:?set AITOWN_IMAGE_PREFIX}/aitown-hermes@${AITOWN_HERMES_DIGEST:?set digest}
+    container_name: aitown-hermes
+    restart: unless-stopped
+    depends_on:
+      sandbox-broker:
+        condition: service_started
+      credential-gateway:
+        condition: service_started
+      hermes-egress-proxy:
+        condition: service_started
+      hermes-bootstrap:
+        condition: service_completed_successfully
+    # Secrets reach Hermes ONLY through these files, never through compose interpolation of the Hub .env:
+    #   hermes/.env                    SOPS profile `hub-hermes-env`: per-role forge tokens, dashboard password.
+    #   hermes/credential-gateway.env  written by `aitown secrets apply`: a placeholder + *_BASE_URL for every
+    #                                  credential the gateway holds (no real LLM/Telegram/Woodpecker secret).
+    env_file:
+      - path: ./hermes/.env
+        required: false
+      - path: ./hermes/credential-gateway.env
+        required: false
+    environment:
+      HERMES_HOME: /var/lib/aitown/hermes-home
+      HERMES_DISABLE_LAZY_INSTALLS: "1"
+      # hermes-bootstrap already converged the factory into hermes-home.
+      AITOWN_SKIP_FACTORY_BOOTSTRAP: "1"
+      AITOWN_FACTORY_DIR: /opt/aitown/factory
+      AITOWN_SANDBOX_BROKER_SOCKET: /run/sandbox-broker/broker.sock
+      AITOWN_FORGE_PROVIDER: ${AITOWN_FORGE_PROVIDER:-forgejo}
+      AITOWN_FORGEJO_URL: ${AITOWN_FORGEJO_URL:-https://forge.internal.example.com}
+      # Read-only CI status through the credential gateway (the token is injected there).
+      AITOWN_WOODPECKER_URL: http://aitown-credential-gateway:8080/woodpecker
+      AITOWN_TELEGRAM_BOT_API_URL: http://aitown-credential-gateway:8080/telegram
+      # No direct route out (hermes-net is internal): everything that is not the gateway goes through the
+      # allowlisted proxy, which refuses any other host and every private/metadata address.
+      HTTPS_PROXY: http://aitown-hermes-egress-proxy:3128
+      HTTP_PROXY: http://aitown-hermes-egress-proxy:3128
+      https_proxy: http://aitown-hermes-egress-proxy:3128
+      http_proxy: http://aitown-hermes-egress-proxy:3128
+      NO_PROXY: aitown-credential-gateway,aitown-firecrawl,localhost,127.0.0.1
+      no_proxy: aitown-credential-gateway,aitown-firecrawl,localhost,127.0.0.1
+      # Per-role forge identities (least privilege, see docs/en/runbooks/secrets.md) come from hermes/.env. The
+      # plugin picks the acting profile's token; the sandbox provider forwards only that role's token into its
+      # sandbox (never LLM, Telegram, Woodpecker or another role's token).
+    # Zero docker.sock mount in Hermes; governance definitions are mounted read-only.
+    volumes:
+      - ../factory:/opt/aitown/factory:ro
+      - broker-sock:/run/sandbox-broker
+      - hermes-home:/var/lib/aitown/hermes-home
+      - hermes-workspaces:/workspaces
+    # Membership in the broker socket group lets uid 1000 connect to broker.sock (mode 0660).
+    group_add:
+      - "${BROKER_SOCKET_GID:-10001}"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    # internal-net: Caddy reaches the dashboard. hermes-net: gateway + egress proxy. No edge-net.
+    networks:
+      - internal-net
+      - hermes-net
+    mem_limit: 768m
+    cpus: 1.00
+
+  # ---------------------------------------------------------------------------
+  # Day-2 operations: Hub metrics (shipped to the Spoke VictoriaMetrics over the Tailnet) and backups.
+  # No docker.sock is mounted into any of these services. Container health comes from textfile metrics written
+  # by a host systemd timer (ansible role hub_ops), which is the only component allowed to talk to Docker.
+  # ---------------------------------------------------------------------------
+  node-exporter:
+    image: quay.io/prometheus/node-exporter:v1.13.1@sha256:011e2d12c5bff759b90804bda642664775d7b4b127bf5148539bb82d3f590bb7
+    container_name: aitown-hub-node-exporter
+    restart: unless-stopped
+    command:
+      - --web.listen-address=127.0.0.1:9100
+      - --collector.textfile.directory=/textfile
+      - --collector.filesystem.mount-points-exclude=^/(dev|proc|sys|run|var/lib/docker/.+)($|/)
+      - --no-collector.wifi
+      - --no-collector.hwmon
+    # Host network: real host interface/connection metrics. It listens on loopback only, so nothing is exposed.
+    # Disk usage is read from the bind mount below, which lives on the host root filesystem (no `/` mount, hence
+    # no path to docker.sock). The container sees the host-wide /proc counters (memory, CPU, load, PSI).
+    network_mode: host
+    user: "65534:65534"
+    read_only: true
+    volumes:
+      - /var/lib/aitown/textfile:/textfile:ro
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 96m
+    cpus: 0.25
+
+  vmagent:
+    image: docker.io/victoriametrics/vmagent:v1.158.0@sha256:3eeb7e7607687d926a2d70379575e0e087715a61a1d779c5e808ab7ca87c69d3
+    container_name: aitown-hub-vmagent
+    restart: unless-stopped
+    depends_on:
+      - node-exporter
+    command:
+      - -envflag.enable
+      - -promscrape.config=/etc/vmagent/scrape.yml
+      - -remoteWrite.url=http://${SPOKE_TAILNET_IP:?set SPOKE_TAILNET_IP}:8428/api/v1/write
+      - -remoteWrite.label=node_role=hub
+      - -remoteWrite.tmpDataPath=/vmagent-queue
+      - -remoteWrite.maxDiskUsagePerURL=134217728
+      - -httpListenAddr=127.0.0.1:8429
+      - -loggerFormat=json
+    env_file:
+      # METRICS: remoteWrite_bearerToken=<token> (secrets/examples/hub-monitoring.example.yaml); read via -envflag.enable.
+      - path: ./monitoring/.env
+        required: false
+    # Host network so the node reaches the Spoke Tailnet address through tailscale0 (ACL: tag:hub -> tag:spoke:8428).
+    network_mode: host
+    user: "65534:65534"
+    read_only: true
+    volumes:
+      - ./monitoring/vmagent-scrape.yml:/etc/vmagent/scrape.yml:ro
+    tmpfs:
+      - /vmagent-queue:size=134217728,uid=65534,gid=65534,mode=0700
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 256m
+    cpus: 0.25
+
+  # restic client for the daily backup. Never started by `up`: the host timer `aitown-hub-backup.timer`
+  # (ansible role hub_ops) stages consistent SQLite copies and runs `docker compose --profile backup run --rm backup ...`.
+  # The staging directory (root-only database copies with their original owners) is mounted read-only; the
+  # restore-drill directory is the only writable host path. The container runs as root so that snapshots keep file
+  # ownership, but with every capability dropped except what that needs: DAC_READ_SEARCH (read the staged files),
+  # CHOWN and FOWNER (restore ownership/mode). No network namespace sharing, no docker.sock, read-only rootfs.
+  backup:
+    profiles:
+      - backup
+    image: docker.io/restic/restic:0.20.0@sha256:93999df80d4ac6cb148e82d2ef1fe6a81996f17ff535e772723538211b31555a
+    container_name: aitown-hub-backup
+    entrypoint: ["restic"]
+    env_file:
+      - path: ./backup/.env
+        required: false
+    environment:
+      RESTIC_CACHE_DIR: /cache
+    user: "0:0"
+    read_only: true
+    volumes:
+      - /var/lib/aitown/backup-staging:/staging:ro
+      - /var/lib/aitown/restore-drill:/restore
+    tmpfs:
+      - /cache:size=268435456,mode=0700
+      - /tmp:size=67108864,mode=1777
+    cap_drop:
+      - ALL
+    cap_add:
+      - DAC_READ_SEARCH
+      - CHOWN
+      - FOWNER
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - edge-net
+    mem_limit: 512m
     cpus: 1.00

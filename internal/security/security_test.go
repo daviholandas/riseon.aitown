@@ -43,8 +43,8 @@ func TestAuditStaticOnRealRepository(t *testing.T) {
 		}
 		t.Fatalf("expected static audit to pass on repo root %s, failed=%d/%d", repoRoot, rep.Failed, rep.ChecksTotal)
 	}
-	if rep.ChecksTotal != 26 {
-		t.Fatalf("expected 26 static checks, got %d", rep.ChecksTotal)
+	if rep.ChecksTotal != 31 {
+		t.Fatalf("expected 31 static checks, got %d", rep.ChecksTotal)
 	}
 }
 
@@ -72,6 +72,51 @@ func TestAuditStaticDetectsHermesDockerSockRegression(t *testing.T) {
 	}
 	if !foundFail {
 		t.Fatalf("expected sec-hub-hermes-no-docker-sock failure, got %+v", rep.Findings)
+	}
+}
+
+func TestAuditStaticDetectsBrokerRegressions(t *testing.T) {
+	cases := map[string]string{
+		"attached to network": "    networks:\n      - sandbox-net\n    user: \"1000:1000\"\n",
+		"runs as root":        "    network_mode: none\n",
+		"explicit root":       "    network_mode: none\n    user: \"0:0\"\n",
+	}
+	for name, extra := range cases {
+		t.Run(name, func(t *testing.T) {
+			tmp := t.TempDir()
+			if err := os.MkdirAll(filepath.Join(tmp, "hub"), 0o750); err != nil {
+				t.Fatal(err)
+			}
+			compose := "services:\n  sandbox-broker:\n    image: aitown/sandbox-broker:1.0.0\n    environment:\n      BROKER_RUNTIME: runsc\n    volumes:\n      - broker-sock:/run/sandbox-broker\n" + extra
+			if err := os.WriteFile(filepath.Join(tmp, "hub", "compose.yaml"), []byte(compose), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			for _, f := range AuditStatic(tmp).Findings {
+				if f.ID == "sec-hub-broker-runsc" && f.Status != StatusFail {
+					t.Fatalf("expected sec-hub-broker-runsc failure for %s", name)
+				}
+			}
+		})
+	}
+}
+
+func TestAuditStaticDetectsBrokerPolicyWeakening(t *testing.T) {
+	tmp := t.TempDir()
+	dir := filepath.Join(tmp, "internal", "sandboxbroker")
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	// runsc present but no Subpath/ReadOnly/resolveManaged markers.
+	if err := os.WriteFile(filepath.Join(dir, "policy.go"), []byte("Runtime:          \"runsc\"\nValidateAndBuild\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "server.go"), []byte("package x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range AuditStatic(tmp).Findings {
+		if f.ID == "sec-broker-policy" && f.Status != StatusFail {
+			t.Fatalf("expected sec-broker-policy failure")
+		}
 	}
 }
 

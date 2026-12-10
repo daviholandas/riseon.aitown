@@ -5,26 +5,91 @@
     file: "{{ playbook_dir }}/../security/artifacts.lock.yaml"
     name: lock_artifacts
 
+- name: Ensure the K3s version in group_vars matches security/artifacts.lock.yaml
+  ansible.builtin.assert:
+    that:
+      - k3s_version == (lock_artifacts.artifacts | selectattr('name', 'equalto', 'k3s') | first).version
+    fail_msg: >-
+      k3s_version ({{ k3s_version }}) differs from the k3s entry of security/artifacts.lock.yaml
+      ({{ (lock_artifacts.artifacts | selectattr('name', 'equalto', 'k3s') | first).version }}).
+      Bump ansible/group_vars/all.yml, the lock (version, url, sha256) and
+      k3s_apparmor_profile_reviewed_version together (docs/en/runbooks/upgrades.md).
+    quiet: true
+
+- name: Check existing k3s binary
+  ansible.builtin.stat:
+    path: /usr/local/bin/k3s
+  register: k3s_installed_bin
+
+- name: Read installed k3s version
+  ansible.builtin.command:
+    cmd: /usr/local/bin/k3s --version
+  register: k3s_installed_version
+  changed_when: false
+  check_mode: false
+  when: k3s_installed_bin.stat.exists
+
+- name: Parse the installed K3s version
+  ansible.builtin.set_fact:
+    k3s_installed_semver: "{{ (k3s_installed_version.stdout | default('')) | regex_search('v[0-9]+\\.[0-9]+\\.[0-9]+\\+k3s[0-9]+') | default('', true) }}"
+
+- name: Decide whether K3s must be installed or upgraded
+  ansible.builtin.set_fact:
+    k3s_needs_install: "{{ (not k3s_installed_bin.stat.exists) or (k3s_installed_semver != k3s_version) }}"
+
+- name: Refuse unsafe K3s version jumps (downgrades or skipped minor versions)
+  ansible.builtin.assert:
+    that:
+      - (k3s_target_minor | int) >= (k3s_installed_minor | int)
+      - (k3s_target_minor | int) - (k3s_installed_minor | int) <= 1 or (k3s_allow_minor_skip | default(false) | bool)
+    fail_msg: >-
+      Refusing to move K3s from {{ k3s_installed_semver }} to {{ k3s_version }}: Kubernetes supports upgrades one
+      minor version at a time and never downgrades in place (restore the pre-upgrade snapshot instead, see
+      docs/en/runbooks/upgrades.md). Override a deliberate skip with -e k3s_allow_minor_skip=true.
+    quiet: true
+  vars:
+    k3s_target_minor: "{{ k3s_version | regex_search('^v[0-9]+\\.([0-9]+)\\.', '\\1') | first }}"
+    k3s_installed_minor: "{{ k3s_installed_semver | regex_search('^v[0-9]+\\.([0-9]+)\\.', '\\1') | first }}"
+  when:
+    - k3s_needs_install | bool
+    - k3s_installed_bin.stat.exists
+    - k3s_installed_semver | length > 0
+
+- name: Install sqlite3 (consistent K3s datastore snapshots before upgrades and for backups)
+  ansible.builtin.apt:
+    name: sqlite3
+    state: present
+
+- name: Take a consistent pre-upgrade snapshot of the K3s SQLite datastore
+  ansible.builtin.shell: |
+    set -euo pipefail
+    install -d -m 0700 /var/lib/aitown/k3s-pre-upgrade
+    snap="/var/lib/aitown/k3s-pre-upgrade/state-{{ k3s_installed_semver }}-$(date -u +%Y%m%dT%H%M%SZ).db"
+    sqlite3 /var/lib/rancher/k3s/server/db/state.db ".backup '${snap}'"
+    test "$(sqlite3 "${snap}" 'PRAGMA integrity_check;')" = "ok"
+    chmod 0600 "${snap}"
+    # Keep the three most recent pre-upgrade snapshots.
+    ls -1t /var/lib/aitown/k3s-pre-upgrade/state-*.db | tail -n +4 | xargs -r rm -f
+    echo "${snap}"
+  args:
+    executable: /bin/bash
+  register: k3s_pre_upgrade_snapshot
+  changed_when: true
+  when:
+    - k3s_needs_install | bool
+    - k3s_installed_bin.stat.exists
+    - not ansible_check_mode
+
 - name: Preload AppArmor cri-containerd profile with stacked peer rules
   when: ansible_facts['apparmor']['status'] | default('disabled') == 'enabled'
   block:
-    - name: Check existing k3s binary
-      ansible.builtin.stat:
-        path: /usr/local/bin/k3s
-      register: k3s_installed_bin
-
-    - name: Read installed k3s version
-      ansible.builtin.command:
-        cmd: /usr/local/bin/k3s --version
-      register: k3s_installed_version
-      changed_when: false
-      check_mode: false
-      when: k3s_installed_bin.stat.exists
-
     - name: Ensure AppArmor profile matches configured K3s version
       ansible.builtin.assert:
         that:
           - k3s_version == k3s_apparmor_profile_reviewed_version
+        fail_msg: >-
+          Review ansible/roles/k3s/files/apparmor-cri-containerd against K3s {{ k3s_version }} and then set
+          k3s_apparmor_profile_reviewed_version to the same value (ansible/roles/k3s/defaults/main.yml).
         quiet: true
 
     - name: Install cri-containerd AppArmor profile
@@ -67,7 +132,7 @@
     group: root
     mode: "0755"
 
-- name: Install and start K3s server {{ k3s_version }}
+- name: Install, upgrade and (re)start K3s server {{ k3s_version }}
   ansible.builtin.command:
     cmd: >-
       /var/tmp/k3s-install.sh server
@@ -76,11 +141,12 @@
       --secrets-encryption
       --kube-apiserver-arg=admission-control-config-file=/etc/rancher/k3s/psa-config.yaml
       --node-name {{ k3s_node_name | default('aitown-spoke') }}
-  args:
-    creates: /usr/local/bin/k3s
   environment:
     INSTALL_K3S_VERSION: "{{ k3s_version }}"
     INSTALL_K3S_SKIP_ENABLE: "false"
+  register: k3s_install_result
+  changed_when: true
+  when: k3s_needs_install | bool
 
 - name: Wait for Spoke K3s node Ready
   ansible.builtin.command: "kubectl get node {{ k3s_node_name | default('aitown-spoke') }} -o jsonpath='{.status.conditions[?(@.type==\"Ready\")].status}'"
@@ -92,6 +158,18 @@
   until: node_ready.stdout == "True"
   changed_when: false
   check_mode: false
+
+- name: Wait until the node reports the configured K3s version (old kubelet status is stale right after an upgrade)
+  ansible.builtin.command: "kubectl get node {{ k3s_node_name | default('aitown-spoke') }} -o jsonpath='{.status.nodeInfo.kubeletVersion}'"
+  environment:
+    KUBECONFIG: /etc/rancher/k3s/k3s.yaml
+  register: node_version
+  retries: 60
+  delay: 5
+  until: node_version.stdout == k3s_version
+  changed_when: false
+  check_mode: false
+  when: not ansible_check_mode
 
 - name: Ensure .kube directory exists for admin user
   ansible.builtin.file:
@@ -121,6 +199,22 @@
     group: root
     mode: "0644"
 
+- name: Create kubelet seccomp profile directory
+  ansible.builtin.file:
+    path: /var/lib/kubelet/seccomp
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install Buildah Localhost seccomp profile for the ci-build pool (ADR-0007)
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../spoke/policies/seccomp/aitown-buildah.json"
+    dest: /var/lib/kubelet/seccomp/aitown-buildah.json
+    owner: root
+    group: root
+    mode: "0644"
+
 - name: Apply Spoke PSA namespaces before Argo CD bootstrap
   ansible.builtin.command:
     cmd: "k3s kubectl apply -f {{ playbook_dir }}/../spoke/policies/namespaces.yaml"
@@ -139,14 +233,51 @@
     group: root
     mode: "0644"
 
-- name: Install Argo CD control plane with server-side apply
+- name: Read the Argo CD version recorded on the argocd namespace by the previous apply
+  ansible.builtin.command:
+    cmd: >-
+      k3s kubectl get namespace argocd
+      -o go-template='{{ '{{' }}index .metadata.annotations "aitown.io/argocd-manifest-version"{{ '}}' }}'
+  environment:
+    KUBECONFIG: /etc/rancher/k3s/k3s.yaml
+  register: argocd_applied_version
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: not ansible_check_mode
+
+- name: Decide whether the pinned Argo CD manifest must be (re-)applied
+  ansible.builtin.set_fact:
+    argocd_lock_version: "{{ (lock_artifacts.artifacts | selectattr('name', 'equalto', 'argocd') | first).version }}"
+    argocd_lock_sha256: "{{ (lock_artifacts.artifacts | selectattr('name', 'equalto', 'argocd') | first).sha256 }}"
+    argocd_needs_apply: >-
+      {{ (argocd_force_apply | default(false) | bool)
+         or (argocd_applied_version.stdout | default('') | trim)
+            != ((lock_artifacts.artifacts | selectattr('name', 'equalto', 'argocd') | first).version ~ '/' ~ (lock_artifacts.artifacts | selectattr('name', 'equalto', 'argocd') | first).sha256[:12]) }}
+  when: not ansible_check_mode
+
+- name: Install or upgrade Argo CD control plane with server-side apply
   ansible.builtin.command:
     cmd: k3s kubectl apply --server-side --force-conflicts -n argocd -f /var/tmp/argocd-install.yaml
   environment:
     KUBECONFIG: /etc/rancher/k3s/k3s.yaml
   register: argocd_apply
   changed_when: "'created' in argocd_apply.stdout or 'configured' in argocd_apply.stdout"
-  when: not ansible_check_mode
+  when:
+    - not ansible_check_mode
+    - argocd_needs_apply | bool
+
+- name: Record the applied Argo CD manifest version on the argocd namespace
+  ansible.builtin.command:
+    cmd: >-
+      k3s kubectl annotate namespace argocd --overwrite
+      aitown.io/argocd-manifest-version={{ argocd_lock_version }}/{{ argocd_lock_sha256[:12] }}
+  environment:
+    KUBECONFIG: /etc/rancher/k3s/k3s.yaml
+  changed_when: true
+  when:
+    - not ansible_check_mode
+    - argocd_needs_apply | bool
 
 - name: Wait for Argo CD Application CRD to become Established
   ansible.builtin.command:
@@ -176,10 +307,15 @@
     - not ansible_check_mode
     - argocd_insecure_patch is changed
 
-- name: Wait for Argo CD server deployment rollout
+- name: Wait for every Argo CD workload rollout (also verifies an upgrade)
   ansible.builtin.command:
-    cmd: k3s kubectl -n argocd rollout status deployment/argocd-server --timeout=300s
+    cmd: "k3s kubectl -n argocd rollout status {{ item }} --timeout=300s"
   environment:
     KUBECONFIG: /etc/rancher/k3s/k3s.yaml
+  loop:
+    - deployment/argocd-server
+    - deployment/argocd-repo-server
+    - deployment/argocd-applicationset-controller
+    - statefulset/argocd-application-controller
   changed_when: false
   when: not ansible_check_mode

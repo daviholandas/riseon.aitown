@@ -1,0 +1,81 @@
+# Signed-image admission for product namespaces (ADR-0008). Engine: Kyverno (admission controller only).
+#
+# In `product-*` namespaces and the legacy `products` namespace every container, init container and ephemeral
+# container image must:
+#   1. come from the in-cluster registry `registry.internal.example.com` (see ADR-0007),
+#   2. be referenced by digest (`@sha256:<64 hex>`; tags are rejected, never silently resolved), and
+#   3. carry a cosign signature made with the private key matching the public key in the Secret
+#      `kyverno/cosign-public-key` (data key `cosign.pub`, distributed with SOPS: secrets/examples/cosign-public-key.example.yaml).
+#      Signatures live next to the image in the same registry (cosign's default `sha256-<digest>.sig` tag scheme).
+#
+# Fail closed: `failurePolicy: Fail` - while Kyverno is unavailable, Pods/workloads in these namespaces cannot be
+# created or updated (running Pods are unaffected). The webhooks are scoped by the platform-owned namespace label
+# `aitown.io/image-admission: enforced` (platform/kyverno.yaml), so system and platform namespaces are never
+# evaluated; the explicit `product-*` / `products` match below is a second, independent scope.
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: verify-product-images
+  annotations:
+    policies.kyverno.io/title: Verify product images (registry, digest, signature)
+    policies.kyverno.io/category: Supply Chain Security
+    policies.kyverno.io/severity: high
+    policies.kyverno.io/description: >-
+      Product images must come from registry.internal.<domain>, be pinned by digest and be signed with the
+      platform cosign key.
+spec:
+  validationFailureAction: Enforce
+  failurePolicy: Fail
+  webhookTimeoutSeconds: 30
+  background: false
+  rules:
+    - name: registry-and-digest
+      match:
+        any:
+          - resources:
+              kinds: [Pod]
+              namespaces: ["product-*", "products"]
+      validate:
+        message: >-
+          Images in product namespaces must be pulled from registry.internal.example.com and pinned by digest
+          (registry.internal.example.com/<org>/<app>@sha256:<64 hex>).
+        foreach:
+          - list: "request.object.spec.[ephemeralContainers, initContainers, containers][]"
+            deny:
+              conditions:
+                any:
+                  - key: "{{ starts_with(element.image, 'registry.internal.example.com/') }}"
+                    operator: Equals
+                    value: false
+                  # Digest pin: `...@sha256:<64 hex>` (no tags, no tag+digest ambiguity).
+                  - key: "{{ regex_match('@sha256:[a-f0-9]{64}$', element.image) }}"
+                    operator: Equals
+                    value: false
+    - name: signed-by-platform-key
+      match:
+        any:
+          - resources:
+              kinds: [Pod]
+              namespaces: ["product-*", "products"]
+      verifyImages:
+        - type: Cosign
+          imageReferences:
+            - "registry.internal.example.com/*"
+          # Already enforced by `registry-and-digest`; never rewrite tags to digests behind the author's back.
+          mutateDigest: false
+          verifyDigest: true
+          required: true
+          attestors:
+            - count: 1
+              entries:
+                - keys:
+                    # Public key distributed by SOPS (`cosign.pub`); private key and password are Woodpecker
+                    # org-level secrets `cosign_private_key` / `cosign_password`.
+                    secret:
+                      namespace: kyverno
+                      name: cosign-public-key
+                    # On-prem signing has no Rekor/Fulcio (no OIDC issuer, no public transparency log).
+                    rekor:
+                      ignoreTlog: true
+                    ctlog:
+                      ignoreSCT: true

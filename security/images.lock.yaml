@@ -1,61 +1,132 @@
 ---
 # Container image supply-chain lockfile (Hub & Spoke).
 # Renovate pins SHA-256 digests on upstream updates.
+#
+# Every entry must be referenced (with the same digest) by hub/compose.yaml, a hub/images/**/Dockerfile
+# FROM line or a Spoke manifest `image:` field, otherwise it must be marked `indirect: true` (optional
+# `via:` is informational), e.g. images pulled by a Helm chart or by K3s itself.
+# `aitown security audit --static` enforces this (sec-images-lock-crossref / sec-images-lock-used).
 images:
   # ---- Hub Containers ----
-  - image: "ghcr.io/juanfont/headscale:v0.29.4"
-    digest: "sha256:8833f828b414c0907b7e5c71da76473216fe17cce0818a166b536ec552c0903f"
+  - image: "ghcr.io/juanfont/headscale:v0.29.8"
+    digest: "sha256:f549a444481d7ab0ad8b506a7ee43cadb00001a20fbaec34b56f8ccb136735e0"
 
-  - image: "ghcr.io/caddybuilds/caddy-cloudflare:2.10.0-alpine"
-    digest: "sha256:7f58fd7dfe381b17edbac0fdbab88d97f3429e44533cfdf01828bee681dc7d93"
+  - image: "ghcr.io/caddybuilds/caddy-cloudflare:2.11.9-alpine"
+    digest: "sha256:17505a5e55432764957953787b065f400a1f1a0c280c3b4da2c99ce4746708d6"
 
-  - image: "ghcr.io/moghtech/komodo-core:1.18.0"
-    digest: "sha256:b65ee6d2af592841e610aee19951995ac89fd2046db451b77ccbf82506f19f41"
+  - image: "ghcr.io/moghtech/komodo-core:2.3.4"
+    digest: "sha256:91b2afd7b3bb2abea0ebd3046d65ec457eb1f3d505868d1d60cb0f8562490ef9"
 
-  - image: "ghcr.io/moghtech/komodo-periphery:1.18.0"
-    digest: "sha256:fb12dd26fcb964ac95c0c669cca6efd4dc8c9e3a147f7873835f23727058292f"
+  - image: "ghcr.io/moghtech/komodo-periphery:2.3.4"
+    digest: "sha256:fb4b52961fcce7a31e3776930e422967b6640f653de876f59f26dea243e29beb"
 
-  - image: "docker.io/library/debian:bookworm-slim"
-    digest: "sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e"
+  - image: "docker.io/library/mongo:9.0.9"
+    digest: "sha256:0a914fea59146911ea5109112e93a7a2013d8f5c606aae12d86ad3c17b9df4ff"
+
+  - image: "docker.io/library/debian:trixie-slim"
+    digest: "sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0"
+
+  # ---- Hub image build bases (hub/images/*/Dockerfile; Renovate updates both files in one PR) ----
+  - image: "docker.io/library/python:3.14.11-slim-trixie"
+    digest: "sha256:4f5e968fa5626f4e8cd05b669f930d985d25643c98017d71e4a013f42c5debe0"
+
+  - image: "docker.io/library/golang:1.27.5-alpine3.25"
+    digest: "sha256:373193bcdbf03ded14f4fce730caddd5fd877bebf719d7829c50a75589e45c8d"
+
+  - image: "docker.io/library/alpine:3.25.0"
+    digest: "sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc"
 
   # ---- Spoke Kubernetes Workloads ----
   - image: "quay.io/argoproj/argocd:v3.5.3"
     digest: "sha256:dd3f47d5a5e4da563a7a398506e892481b358a7cec50abdf320c71aa55904bfa"
+    indirect: true
+    via: "argo-cd bootstrap manifest"
 
   - image: "docker.io/envoyproxy/gateway:v1.4.0"
     digest: "sha256:b2f756e9cdb1a785ef196ac7e77892495f251b96927deceec06f60157d9495f2"
+    indirect: true
+    via: "envoy-gateway Helm chart"
 
   - image: "quay.io/jetstack/cert-manager-controller:v1.18.1"
     digest: "sha256:aed7274ed7007d8be144253978807453391d2b8b3a634ef9a6eb4e720f866239"
+    indirect: true
+    via: "cert-manager Helm chart"
 
   - image: "codeberg.org/forgejo/forgejo:11.0.2-rootless"
     digest: "sha256:040cda466b6e8b067a9eb7dd88b090333d69ca51d6ac80c0dc964c1ef12f1810"
+    indirect: true
+    via: "forgejo Helm chart"
 
   - image: "docker.io/woodpeckerci/woodpecker-server:v3.7.0"
     digest: "sha256:910944e4c60ce3989a5fe4af05567db501e7b60af4d2078fe0dc7c3a3772b8e5"
+    indirect: true
+    via: "woodpecker Helm chart"
 
   - image: "docker.io/woodpeckerci/woodpecker-agent:v3.7.0"
     digest: "sha256:cecdb533a72a38254e134974cc3841c55422dab0d33d5ba63ab0c2dc31361b34"
+    indirect: true
+    via: "woodpecker Helm chart"
 
   - image: "docker.io/victoriametrics/victoria-metrics:v1.120.0"
     digest: "sha256:a1cb2f3dfd45775700846b5c15c028a6993708b4af32c78d36ad20b9a3a31797"
+    indirect: true
+    via: "victoria-metrics Helm chart"
 
   - image: "docker.io/grafana/grafana:12.0.2"
     digest: "sha256:b5b59bfc7561634c2d7b136c4543d702ebcc94a3da477f21ff26f89ffd4214fa"
+    indirect: true
+    via: "victoria-metrics-k8s-stack Helm chart"
 
-  - image: "ghcr.io/renovatebot/renovate:41.60.4"
-    digest: "sha256:79432d43a1da0cce2dfc00f9c2301c90ab8fa2724885b611ace4589dfc36b1be"
+  - image: "ghcr.io/renovatebot/renovate:45.15.6"
+    digest: "sha256:6841a6aee9f1ea1a4e63c5464dba9777160dc6e7d1084d3dab65057a4ac593e7"
+    indirect: true
+    via: "renovate Helm chart 47.13.5 (image.tag pinned by digest in platform/renovate.yaml)"
 
   - image: "docker.io/rancher/mirrored-coredns-coredns:1.14.6"
     digest: "sha256:900f9c109f7a33545d3c811516e8376df9019147b750f5ce3e254468769176ea"
+    indirect: true
+    via: "K3s packaged component"
 
   - image: "docker.io/rancher/local-path-provisioner:v0.0.37"
     digest: "sha256:e757967a5ec338f6a9b371c5a9688bedaa8c3578ea3dd4db329ea0084be0a86f"
+    indirect: true
+    via: "K3s packaged component"
 
   - image: "docker.io/rancher/mirrored-metrics-server:v0.9.0"
     digest: "sha256:d9862115e7c7881280d3d75ca26bda8ffc0fc213315979575bf23ce9826205c0"
+    indirect: true
+    via: "K3s packaged component"
 
-  - image: "docker.io/cloudflare/cloudflared:2025.8.0"
-    digest: "sha256:eb5c9324efe3b8e8a48612423dd912f76fa93cf138923e7eda5d1a9805057757"
+  - image: "docker.io/cloudflare/cloudflared:2026.12.0"
+    digest: "sha256:cfe98613e211b393c5dd7dfd7adc4d302a16d87d7601b5f193edf343cc1e0254"
+
+  # ---- Day-2 operations: Hub metrics shipping and backups ----
+  - image: "quay.io/prometheus/node-exporter:v1.13.1"
+    digest: "sha256:011e2d12c5bff759b90804bda642664775d7b4b127bf5148539bb82d3f590bb7"
+
+  - image: "docker.io/victoriametrics/vmagent:v1.158.0"
+    digest: "sha256:3eeb7e7607687d926a2d70379575e0e087715a61a1d779c5e808ab7ca87c69d3"
+
+  - image: "docker.io/victoriametrics/vmauth:v1.158.0"
+    digest: "sha256:40858d99ad669061db5ef48863f78d13e02edce45c53dcad0e4101ca8a7b3661"
+
+  - image: "docker.io/restic/restic:0.20.0"
+    digest: "sha256:93999df80d4ac6cb148e82d2ef1fe6a81996f17ff535e772723538211b31555a"
+
+  # ---- Spoke admission controller (Kyverno Helm chart 3.9.2; images set by digest in platform/kyverno.yaml) ----
+  - image: "reg.kyverno.io/kyverno/kyverno:v1.19.2"
+    digest: "sha256:c8c4dd09e720d2cd7fd24ca73ac28e46651001372f988e0cba3f2f612f04b955"
+    indirect: true
+    via: "kyverno Helm chart (admission controller)"
+
+  - image: "reg.kyverno.io/kyverno/kyvernopre:v1.19.2"
+    digest: "sha256:27f3cc52e628559b56d08363b85316819802086c9808606914f7805a244148f4"
+    indirect: true
+    via: "kyverno Helm chart (init container)"
+
+  - image: "reg.kyverno.io/kyverno/kyverno-cli:v1.19.2"
+    digest: "sha256:322ec5044d600930cb3af0e56dc33154a2d1d1fba58f4cadad3f47be7e78b11c"
+    indirect: true
+    via: "kyverno Helm chart (CRD migration hook)"
 
 blocked: []

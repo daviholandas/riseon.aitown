@@ -28,7 +28,7 @@ flowchart LR
     HERMES["Hermes Agent + Governança factory/ Absorvida"]
     BROKER["sandbox-broker (Executor gVisor runsc)"]
     SBX["Sandboxes Efêmeras (aitown-sandbox / docker-gvisor, máx 3)"]
-    HOLO["Memória Holographic (SQLite + FTS5 + HRR offline)"]
+    HOLO["Memória Holographic só do Lead (SQLite + FTS5 + HRR offline)"]
     HERMES -->|"/run/sandbox-broker/broker.sock"| BROKER
     BROKER --> SBX
     HERMES --> HOLO
@@ -59,7 +59,7 @@ flowchart LR
 ## Princípios Arquiteturais
 
 1. **Separação Dual-VPS Hub & Spoke:** O plano de controle de IA (`Hub 2 vCPU / 8 GB`) nunca compartilha kernel do host, socket Docker ou credenciais administrativas Kubernetes com pipelines de build ou aplicações (`Spoke 4 vCPU / 16 GB`).
-2. **Hub Containerizado com gVisor (`runsc`) & Egress com Allowlist:** O Hermes roda sem privilégios, sem `/var/run/docker.sock` e sem CLIs externos de agentes de código. Sandboxes efêmeras (`engineer` / `reviewer`) sobem via `cmd/sandbox-broker` em kernels user-space gVisor na rede Docker `internal: true`, acessando apenas registries de pacotes liberados via `cmd/sandbox-egress-proxy` com filtro anti-SSRF.
+2. **Hub Containerizado com gVisor (`runsc`) & Egress com Allowlist:** O Hermes roda sem privilégios, sem `/var/run/docker.sock` e sem CLIs externos de agentes de código. Sandboxes efêmeras (`engineer` / `reviewer`) sobem via `cmd/sandbox-broker` em kernels user-space gVisor na rede Docker `internal: true`, acessando apenas registries de pacotes liberados via `cmd/sandbox-egress-proxy` com filtro anti-SSRF. O próprio Hermes não guarda credencial de LLM, Telegram ou Woodpecker e só tem redes `internal: true`: o `cmd/credential-gateway` injeta essas credenciais em rotas fixas e uma segunda instância do proxy de egress libera o resto por allowlist ([ADR-0010](docs/pt-BR/adr/ADR-0010-credential-gateway-hermes-egress.md)).
 3. **Forja GitSecOps On-Premises & CI Nativa Kubernetes:** O Forgejo entrega Git e Registry OCI privados, enquanto o Woodpecker CI cria Pods nativos no namespace `ci` (`PSA restricted`) com portões de `gitleaks`, `trivy` FS/imagem/SBOM CycloneDX, Buildah rootless (`--digestfile`) e zero DinD privilegiado.
 4. **Spoke com Porta Zero & Defesa em Profundidade:**
    - `nftables` nos dois nós opera fail-closed (`policy drop`) com guarda adicional `DOCKER-USER` no Hub.
@@ -78,9 +78,10 @@ flowchart LR
 |---|---|
 | `cmd/aitown/` & `internal/` | CLI Go enxuto em inglês (`config`, `sshx`, `provider`, `secrets`, `security`, `provision`, `readiness`, `tunnel`, `repoharden`, `factorycli`, `agents`, `credentials`) + skills embutidas (`skills/`) |
 | `cmd/sandbox-broker/` & `cmd/sandbox-egress-proxy/` | Broker Go de sandboxes gVisor (`internal/sandboxbroker/`) e proxy L7 com allowlist anti-SSRF (`internal/egressproxy/`) |
+| `cmd/credential-gateway/` | Proxy reverso que injeta credenciais para o Hermes (`internal/credgateway/`): único detentor das chaves de API de LLM, do token do Telegram e do token do Woodpecker |
 | `terraform/` | Provisionamento modular (`providers/hostinger/` + `dns/cloudflare/` DNS-only) sem lock-in de backend remoto |
 | `ansible/` | Convergência em roles (`base`, `nftables`, `tailscale`, `docker_gvisor`, `k3s`) com `hub.yml` e `spoke.yml` |
-| `hub/` | Stack Docker Compose endurecido (`headscale`, `caddy`, `komodo`, `hermes`, `sandbox-broker`, `sandbox-egress-proxy`), ACLs Headscale, Caddyfile e Dockerfiles |
+| `hub/` | Stack Docker Compose endurecido (`headscale`, `caddy`, `komodo` + `komodo-mongo`, `hermes` + `hermes-bootstrap`, `credential-gateway`, `hermes-egress-proxy`, `sandbox-broker`, `sandbox-egress-proxy`), ACLs Headscale, Caddyfile e Dockerfiles |
 | `spoke/` | Políticas K3s (`namespaces.yaml` PSA, `network-policies.yaml` default-deny, `gateway-policy.yaml`, `rbac-hermes.yaml`) e App-of-Apps Argo CD (`platform/`, `forge/`, `products/_template/`) |
 | `factory/` | Software Factory absorvida (`config/`, `profiles/`, `plugin/` com adaptadores `forge/`, `sandbox/` Hub Docker+gVisor, `scripts/install_profiles.py`, suíte pytest) |
 | `templates/pipelines/` | Templates Woodpecker CI (`go-cli`, `node-app`, `python-app`, `container-delivery`) e template opcional GitHub Actions |
@@ -109,13 +110,20 @@ cd terraform && terraform init -backend=false && terraform plan
 ./bin/aitown host-key trust --host <ip-ou-host-spoke> --fingerprint SHA256:...
 ./bin/aitown host init --target hub
 ./bin/aitown host init --target spoke
+./bin/aitown host sync --target all   # git archive do HEAD em /opt/aitown; depois rode bootstrap/install-vps-tools.sh lá
 
-# 5. Gerar plano SHA-256 e convergir Hub antes do Spoke
-./bin/aitown provision --dry-run
-./bin/aitown provision --target all --approve-plan <hash>
+# 5. Enviar os segredos do Hub (o hub-core traz os digests das imagens) e convergir o Hub (primeira vez: só Headscale)
+./bin/aitown secrets apply --target hub
+./bin/aitown provision --target hub --dry-run
+./bin/aitown provision --target hub --approve-plan <hash>
 
-# 6. Aplicar segredos SOPS+age, travar SSH só na Tailnet e validar ponta a ponta
-./bin/aitown secrets apply --target all
+# 6. Entrar na Tailnet, definir HUB_TAILNET_IP/SPOKE_TAILNET_IP no hub-core, concluir o Hub e convergir o Spoke
+./bin/aitown tailnet join --target hub    # depois --target spoke e --target workstation
+./bin/aitown secrets apply --target hub && ./bin/aitown provision --target hub --approve-plan <hash>
+./bin/aitown provision --target spoke --approve-plan <hash> --gitops-repo <url-do-overlay-privado>
+
+# 7. Enviar os segredos do Spoke, travar SSH só na Tailnet e validar ponta a ponta
+./bin/aitown secrets apply --target spoke
 ./bin/aitown security lockdown-ssh --target all
 ./bin/aitown smoke
 ./bin/aitown tunnel

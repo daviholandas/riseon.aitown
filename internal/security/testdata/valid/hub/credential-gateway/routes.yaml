@@ -1,0 +1,27 @@
+routes:
+  - name: anthropic
+    upstream: https://api.anthropic.com
+    credential_env: ANTHROPIC_API_KEY
+    inject: header
+    header: x-api-key
+  - name: woodpecker
+    upstream_env: AITOWN_WOODPECKER_UPSTREAM
+    credential_env: AITOWN_WOODPECKER_TOKEN
+    inject: bearer
+    tailnet: true
+  - name: firecrawl
+    upstream: https://api.firecrawl.dev
+    credential_env: FIRECRAWL_API_KEY
+    inject: bearer
+    methods: [POST]
+    hosts: [aitown-firecrawl]
+    paths: [/v2/search, /v2/scrape]
+    provenance:
+      record_paths: [/v2/search]
+      # Arrays of the search response whose items (object `url` or bare URL string) become readable.
+      result_arrays: [web, news, images]
+      fetch_paths: [/v2/scrape]
+      request_fields:
+        /v2/search: [query, limit, origin]
+        /v2/scrape: [url, formats, timeout, origin]
+      trusted_hosts: [docs.python.org]

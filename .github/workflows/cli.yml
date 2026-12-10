@@ -5,31 +5,40 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   test-and-cross-compile:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          go-version-file: go.mod
-          cache: true
+          persist-credentials: false
+      - uses: ./.github/actions/setup-go-mise
       - name: Vet and race tests
         run: |
           go vet ./...
           go test -race -count=1 ./...
-      - name: Build CLI and sandbox-broker matrix
+      - name: Build CLI, sandbox-broker and sandbox-egress-proxy matrix
         run: |
           mkdir -p dist
+          build() { # build <goos> <goarch> <name> <package> <ext>
+            env CGO_ENABLED=0 GOOS="$1" GOARCH="$2" go build -trimpath -ldflags="-s -w" -o "dist/$3-$1-$2$5" "./cmd/$4"
+          }
           for pair in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64; do
-            GOOS="${pair%/*}"
-            GOARCH="${pair#*/}"
+            goos="${pair%/*}"
+            goarch="${pair#*/}"
             ext=""
-            if [ "$GOOS" = "windows" ]; then ext=".exe"; fi
-            CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" go build -o "dist/aitown-${GOOS}-${GOARCH}${ext}" ./cmd/aitown
-            if [ "$GOOS" = "linux" ]; then
-              CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" go build -o "dist/sandbox-broker-${GOOS}-${GOARCH}" ./cmd/sandbox-broker
-              CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" go build -o "dist/sandbox-egress-proxy-${GOOS}-${GOARCH}" ./cmd/sandbox-egress-proxy
+            if [ "$goos" = "windows" ]; then ext=".exe"; fi
+            build "$goos" "$goarch" aitown aitown "$ext"
+            if [ "$goos" = "linux" ]; then
+              build "$goos" "$goarch" sandbox-broker sandbox-broker ""
+              build "$goos" "$goarch" sandbox-egress-proxy sandbox-egress-proxy ""
             fi
           done
       - name: Run static security audit

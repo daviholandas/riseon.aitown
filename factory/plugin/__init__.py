@@ -14,7 +14,7 @@ import time
 from . import control_panel as cp
 from . import factory_platform as fp
 from . import gates_and_blockers as gb
-from . import guards, meso_loop, schemas, tools, monitor_loop
+from . import budgets, guards, meso_loop, schemas, tools, monitor_loop
 from .guards import check_tool_call
 
 logger = logging.getLogger(__name__)
@@ -23,7 +23,9 @@ TOOLSET = "aitown_governance"
 
 def _pre_tool_call(tool_name: str = "", args: dict | None = None, task_id: str = "", **kwargs):
     try:
-        directive = check_tool_call(tool_name, args, profile=kwargs.get("profile"))
+        directive = check_tool_call(
+            tool_name, args, profile=kwargs.get("profile"),
+            session_key=str(kwargs.get("session_id") or task_id or "") or None, task_key=str(task_id or "") or None)
     except Exception:  # never break the agent loop on a guard bug, but log it
         logger.exception("riseon-governance guard failed for %s", tool_name)
         return None
@@ -85,6 +87,10 @@ def _on_kanban_dispatch_tick(board: str | None = None, dry_run: bool = False, ou
             cp.route_factory_defects(ctx, board=slug)
         except Exception:
             logger.exception("riseon-governance: varredura de defeitos da factory falhou (board %s)", board)
+        try:
+            budgets.enforce(ctx, cp._kanban(ctx), board=slug)
+        except Exception:
+            logger.exception("riseon-governance: budget enforcement failed (board %s)", board)
         try:
             meso_loop.process_meso_loop(ctx, board=slug)
         except Exception:

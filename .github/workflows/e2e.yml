@@ -1,0 +1,101 @@
+name: E2E
+
+# End-to-end proof of the Hub sandbox path (real broker + egress proxy + gVisor runsc) and the Spoke CI path
+# (kind). Unit tests use fakes; these do not. See CONTRIBUTING.md ("End-to-end tests").
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "cmd/sandbox-*/**"
+      - "internal/sandboxbroker/**"
+      - "internal/egressproxy/**"
+      - "hub/**"
+      - "factory/sandbox/**"
+      - "spoke/**"
+      - "tests/e2e/**"
+      - ".github/workflows/e2e.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # gVisor release (https://gvisor.dev/docs/user_guide/install/). Bump the date AND the checksum together;
+  # take the checksum from the publisher's `gvisor.tar.bz2.sha512` next to the tarball and cross-check it.
+  GVISOR_RELEASE: "20261116"
+  GVISOR_SHA512: "c87d792d5842efb70c38ee822124cfe0821a547715e7abcf3f2b14997cd02784edaa0b91e238ec5c27a25a1b9e00bf98113398eb62a0778d8d20d4e222f8b0e0"
+  # kind v0.33.0 (kind-linux-amd64) and kubectl v1.37.2, pinned by SHA-256 from the publishers' checksum files.
+  KIND_VERSION: "v0.33.0"
+  KIND_SHA256: "aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d"
+  KUBECTL_VERSION: "v1.37.2"
+  KUBECTL_SHA256: "c04487523e7aa7d1493f7808174c899db93d7a9cf57531420cd76b9bd415f8f4"
+  # Node image pinned by digest (same minor as the K3s on the Spoke).
+  KIND_NODE_IMAGE: "kindest/node:v1.36.4@sha256:099e049362a1526b2db71494e1947aae99bd16290d7c895f2b7ea312e3cbfaed"
+
+jobs:
+  hub:
+    name: hub (broker + egress proxy on gVisor)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-go-mise
+      - name: Install gVisor runsc (pinned release, SHA-512 verified)
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          base="https://storage.googleapis.com/gvisor/releases/release/${GVISOR_RELEASE}/x86_64"
+          curl -fsSL --retry 3 --max-time 300 -o "${tmp}/gvisor.tar.bz2" "${base}/gvisor.tar.bz2"
+          echo "${GVISOR_SHA512}  ${tmp}/gvisor.tar.bz2" | sha512sum -c -
+          # The publisher's own checksum file must agree with the pinned value too.
+          curl -fsSL --retry 3 --max-time 60 -o "${tmp}/gvisor.tar.bz2.sha512" "${base}/gvisor.tar.bz2.sha512"
+          [[ "$(cut -d' ' -f1 "${tmp}/gvisor.tar.bz2.sha512")" == "${GVISOR_SHA512}" ]]
+          tar -xjf "${tmp}/gvisor.tar.bz2" -C "${tmp}"
+          sudo install -m 0755 "${tmp}/runsc" "${tmp}/containerd-shim-runsc-v1" /usr/local/bin/
+          sudo cp -a "${tmp}/gvisor-bin" /usr/local/bin/gvisor-bin
+          runsc --version
+      - name: Register runsc as a Docker runtime and restart the daemon
+        run: |
+          set -euo pipefail
+          sudo runsc install
+          sudo systemctl restart docker
+          runtimes="$(docker info --format '{{json .Runtimes}}')"
+          [[ "${runtimes}" == *'"runsc"'* ]]
+          docker run --rm --runtime runsc busybox:1.37 sh -c 'echo gVisor smoke ok; dmesg 2>/dev/null | head -n 3 || true'
+      - name: Hub e2e (build images from hub/compose.build.yaml, run the harness)
+        run: make e2e-hub
+      - name: Diagnostics on failure
+        if: failure()
+        run: |
+          docker ps -a || true
+          docker logs aitown-e2e-broker 2>&1 | tail -n 100 || true
+          docker logs aitown-e2e-egress-proxy 2>&1 | tail -n 100 || true
+
+  spoke:
+    name: spoke (CI path on kind)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install kind and kubectl (pinned, SHA-256 verified)
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          curl -fsSL --retry 3 --max-time 120 -o "${tmp}/kind" "https://github.com/kubernetes-sigs/kind/releases/download/${KIND_VERSION}/kind-linux-amd64"
+          echo "${KIND_SHA256}  ${tmp}/kind" | sha256sum -c -
+          curl -fsSL --retry 3 --max-time 120 -o "${tmp}/kubectl" "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl"
+          echo "${KUBECTL_SHA256}  ${tmp}/kubectl" | sha256sum -c -
+          sudo install -m 0755 "${tmp}/kind" "${tmp}/kubectl" /usr/local/bin/
+          kind version
+          kubectl version --client
+      - name: Spoke e2e (every spoke/tests/*.sh on kind)
+        run: make e2e-spoke

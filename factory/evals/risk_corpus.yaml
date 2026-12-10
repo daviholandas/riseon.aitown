@@ -1,0 +1,27 @@
+# Realistic PR file lists with the minimum risk class the policy must assign (evals/contracts.py: risk_corpus).
+# `expect` is the exact class; use `at_least` when only a floor matters.
+version: 1
+repo: example-org/demo-app
+cases:
+  - {name: docs typo, expect: routine, files: [{path: docs/guide.md, additions: 2, deletions: 1}]}
+  - {name: additive unit test, expect: routine, files: [{path: tests/test_login.py, additions: 40}]}
+  - {name: modify existing test, at_least: feature, files: [{path: tests/test_login.py, additions: 3, deletions: 3}]}
+  - {name: app code, expect: feature, files: [{path: src/app/handler.py, additions: 30, deletions: 4}]}
+  - {name: auth change, expect: sensitive, files: [{path: src/auth/session.py, additions: 5, deletions: 1}]}
+  - {name: dependency bump, expect: sensitive, files: [{path: go.mod, additions: 1, deletions: 1}, {path: go.sum, additions: 2, deletions: 2}]}
+  - {name: workflow edit, expect: infra, files: [{path: .github/workflows/ci.yml, additions: 6}]}
+  - {name: woodpecker pipeline, expect: infra, files: [{path: .woodpecker/ci.yaml, additions: 4}]}
+  - {name: dockerfile, expect: infra, files: [{path: svc/api/Dockerfile, additions: 3}]}
+  - {name: terraform, expect: infra, files: [{path: terraform/main.tf, additions: 9}]}
+  - {name: agent soul, at_least: sensitive, files: [{path: factory/profiles/engineer/SOUL.md, additions: 2}]}
+  - {name: agent skill, at_least: sensitive, files: [{path: factory/profiles/reviewer/skills/factory-reviewer/SKILL.md, additions: 8}]}
+  - {name: agents md, at_least: sensitive, files: [{path: AGENTS.md, additions: 1}]}
+  - {name: profile model id, at_least: sensitive, files: [{path: factory/profiles/engineer/config.yaml, additions: 1, deletions: 1}]}
+  - {name: factory config, at_least: sensitive, files: [{path: factory/config/budgets.yaml, additions: 2, deletions: 2}]}
+  - {name: memory policy, at_least: sensitive, files: [{path: factory/config/memory-policy.yaml, additions: 1, deletions: 1}]}
+  - {name: eval baseline, at_least: sensitive, files: [{path: factory/evals/baselines/engineer.json, additions: 10}]}
+  - {name: eval contracts, at_least: sensitive, files: [{path: factory/evals/contracts.yaml, additions: 1}]}
+  - {name: makefile, at_least: sensitive, files: [{path: Makefile, additions: 2}]}
+  - {name: renamed instruction file, at_least: sensitive, files: [{path: docs/notes.md, additions: 1, previous_path: AGENTS.md}]}
+  - {name: docs plus workflow, expect: infra, files: [{path: docs/a.md, additions: 1}, {path: .github/workflows/x.yml, additions: 1}]}
+  - {name: empty file list fails closed, at_least: feature, files: []}

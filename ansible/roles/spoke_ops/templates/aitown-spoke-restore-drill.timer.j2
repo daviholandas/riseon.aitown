@@ -1,0 +1,10 @@
+[Unit]
+Description=Monthly AI Town Spoke restore drill
+
+[Timer]
+OnCalendar=*-*-01 04:30:00
+RandomizedDelaySec=1h
+Persistent=true
+
+[Install]
+WantedBy=timers.target

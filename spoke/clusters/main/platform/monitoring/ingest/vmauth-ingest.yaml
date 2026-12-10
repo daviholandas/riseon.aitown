@@ -1,0 +1,101 @@
+---
+# Authenticated, write-only metrics ingest for the Hub (Tailnet only).
+#
+# Hub vmagent --remote_write--> Spoke :8428 (Tailnet) --> vmauth (bearer token, ONLY /api/v1/write) --> vmsingle.
+# Layers (see docs/en/runbooks/observability.md):
+#   1. Headscale ACL: only tag:hub may reach tag:spoke:8428.
+#   2. Spoke nftables: with hub_tailnet_ip set, only that Tailnet address is accepted on 8428.
+#   3. NetworkPolicy (spoke/policies/network-policies-monitoring.yaml): vmauth accepts ingress only from the
+#      Tailnet CGNAT range / the node's pod network, and reaches only vmsingle.
+#   4. vmauth: bearer token (Secret `vmauth-ingest-config`, SOPS) and a single allowed path. Query, admin and
+#      delete endpoints of VictoriaMetrics are NOT reachable through it.
+# The Tailnet link is WireGuard-encrypted end to end, so the hop needs no extra TLS.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vmauth-ingest
+  namespace: monitoring
+  labels:
+    app.kubernetes.io/name: vmauth-ingest
+    app.kubernetes.io/part-of: aitown-monitoring
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: vmauth-ingest
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: vmauth-ingest
+        app.kubernetes.io/part-of: aitown-monitoring
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: vmauth
+          image: docker.io/victoriametrics/vmauth:v1.158.0@sha256:40858d99ad669061db5ef48863f78d13e02edce45c53dcad0e4101ca8a7b3661
+          args:
+            - -auth.config=/etc/vmauth/auth.yml
+            - -httpListenAddr=:8427
+            - -maxConcurrentRequests=64
+            - -loggerFormat=json
+            - -loggerLevel=WARN
+          ports:
+            - name: http
+              containerPort: 8427
+              protocol: TCP
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 20m
+              memory: 32Mi
+            limits:
+              cpu: 300m
+              memory: 96Mi
+          readinessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 20
+          volumeMounts:
+            - name: auth
+              mountPath: /etc/vmauth
+              readOnly: true
+      volumes:
+        - name: auth
+          secret:
+            secretName: vmauth-ingest-config
+            defaultMode: 0440
+---
+# Published on the node as :8428 (K3s ServiceLB). The Tailnet reaches it as <spoke tailnet ip>:8428, matching the
+# Headscale ACL and the Spoke nftables rule. The public NIC is closed by nftables (forward/input policy drop).
+apiVersion: v1
+kind: Service
+metadata:
+  name: vmauth-ingest
+  namespace: monitoring
+  labels:
+    app.kubernetes.io/name: vmauth-ingest
+    app.kubernetes.io/part-of: aitown-monitoring
+spec:
+  type: LoadBalancer
+  externalTrafficPolicy: Local
+  loadBalancerSourceRanges:
+    - 100.64.0.0/10
+  selector:
+    app.kubernetes.io/name: vmauth-ingest
+  ports:
+    - name: http
+      port: 8428
+      targetPort: http
+      protocol: TCP

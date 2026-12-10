@@ -5,9 +5,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 )
 
@@ -21,6 +23,37 @@ type SetupOptions struct {
 	DryRun        bool
 	ApprovePlan   string
 	RunLocal      func(ctx context.Context, dir, name string, args ...string) error
+	// LookupDockerGID discovers the host docker group id (default: LookupDockerGID). Test seam.
+	LookupDockerGID func() (string, error)
+	// HostHasIP reports whether an IP is configured on this host (default: HostHasIP). Test seam.
+	HostHasIP func(ip string) bool
+}
+
+// StatusAwaitingTailnet is the Hub setup status when HUB_TAILNET_IP is not on this host yet: only Headscale runs,
+// because Caddy binds HUB_TAILNET_IP:443 and the tailnet only exists once Headscale is up and the nodes joined.
+const StatusAwaitingTailnet = "awaiting-tailnet"
+
+// AwaitingTailnetNext is what the operator does after a setup that ended in StatusAwaitingTailnet.
+const AwaitingTailnetNext = "Join the nodes (aitown tailnet join --target hub, then spoke and workstation), put the " +
+	"reported IPs in HUB_TAILNET_IP and SPOKE_TAILNET_IP of the hub-core profile, run aitown secrets apply --target hub, " +
+	"then re-run the same provision or setup command"
+
+// HostHasIP reports whether ip is assigned to one of this host's network interfaces.
+func HostHasIP(ip string) bool {
+	want := net.ParseIP(strings.TrimSpace(ip))
+	if want == nil {
+		return false
+	}
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return false
+	}
+	for _, a := range addrs {
+		if n, ok := a.(*net.IPNet); ok && n.IP.Equal(want) {
+			return true
+		}
+	}
+	return false
 }
 
 // PlanSetup computes the deterministic SHA-256 plan for local Hub or Spoke convergence.
@@ -50,22 +83,64 @@ func PlanSetup(role, repoDir string) (Plan, error) {
 		},
 	}
 	if role == "hub" {
-		p.Steps = append(p.Steps, PlanStep{
-			ID:          "hub-compose",
-			Target:      "hub",
-			Description: "Render hub/headscale/config.yaml, build sandbox-broker/egress-proxy/hermes/sandbox-base images, and bring up Hub compose stack",
-			Command:     "docker compose -f hub/compose.yaml up -d --build",
-		})
+		p.Steps = append(p.Steps,
+			PlanStep{
+				ID:          "hub-env",
+				Target:      "hub",
+				Description: "Render hub/headscale/config.yaml and write the host docker GID (DOCKER_GID, BROKER_SOCKET_GID) into hub/.env",
+				Command:     "aitown setup hub-env (discover `getent group docker`, upsert DOCKER_GID/BROKER_SOCKET_GID in hub/.env)",
+			},
+			PlanStep{
+				ID:          "hub-images-verify-pull",
+				Target:      "hub",
+				Description: "Verify the cosign signature and SLSA provenance of every digest-pinned Hub image, then pull exactly those digests",
+				Command:     "make hub-images-pull AITOWN_REPOSITORY=<owner>/<repo>",
+			},
+			PlanStep{
+				ID:          "hub-compose",
+				Target:      "hub",
+				Description: "Bring up the Hub compose stack from the verified, pre-pulled images (no local builds, no registry pulls)",
+				Command:     "docker compose -f hub/compose.yaml up -d --no-build --pull never",
+			})
 	} else {
 		p.Steps = append(p.Steps, PlanStep{
 			ID:          "spoke-policies",
 			Target:      "spoke",
-			Description: "Converge K3s + checksum-verified Argo CD, then apply Spoke namespace PSA, NetworkPolicies, ResourceQuotas, and root Argo CD app",
-			Command:     "k3s kubectl apply -f spoke/policies -f spoke/clusters/main/root-application.yaml",
+			Description: "Converge K3s + checksum-verified Argo CD, seed Spoke namespace PSA, NetworkPolicies, RBAC and quotas once, then apply the root Argo CD app (bootstrap project); Argo CD reconciles spoke/policies from then on",
+			Command:     "k3s kubectl apply -f spoke/policies/<seed manifests> -f spoke/clusters/main/root-application.yaml",
 		})
 	}
 	p.ComputeHash()
 	return p, nil
+}
+
+// seedPolicyDeferred lists spoke/policies manifests that must NOT be part of the first-boot seed: they need CRDs
+// installed later by Argo CD (Envoy Gateway), so a first-boot `kubectl apply` would fail on them and abort the
+// bootstrap before the root app is applied. The `platform-gateway-policy` Application syncs them after Envoy Gateway.
+var seedPolicyDeferred = map[string]bool{"gateway-policy.yaml": true}
+
+// seedPolicyManifests returns the spoke/policies manifests applied imperatively exactly once, at first boot, so that
+// namespaces, Pod Security labels and default-deny NetworkPolicies exist before Argo CD syncs anything. From the
+// first sync on, the `platform-policies` Application owns and self-heals the same files (ADR-0008). Sub-directories
+// (seccomp profiles are node files, not manifests) are ignored, mirroring the Application's non-recursive include.
+func seedPolicyManifests(dir string) ([]string, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", dir, err)
+	}
+	var files []string
+	for _, e := range entries {
+		name := e.Name()
+		if e.IsDir() || seedPolicyDeferred[name] || filepath.Ext(name) != ".yaml" {
+			continue
+		}
+		files = append(files, filepath.Join(dir, name))
+	}
+	if len(files) == 0 {
+		return nil, fmt.Errorf("no policy manifests found in %s", dir)
+	}
+	sort.Strings(files)
+	return files, nil
 }
 
 func defaultLocalExec(ctx context.Context, dir, name string, args ...string) error {
@@ -119,14 +194,60 @@ func ApplySetup(ctx context.Context, opts SetupOptions) (ExecutionReport, error)
 				return ExecutionReport{}, err
 			}
 		}
+		if _, err := EnsureHubRuntimeEnv(opts.RepoDir, opts.LookupDockerGID); err != nil {
+			return ExecutionReport{}, err
+		}
+		imagesRepo, err := hubImagesRepository(opts.RepoDir)
+		if err != nil {
+			return ExecutionReport{}, err
+		}
+		// Fail closed: verify signatures/provenance, then pull the verified digests (and tag the sandbox
+		// base) BEFORE anything starts. `make hub-images-pull` depends on `hub-images-verify`.
+		if err := execFn(ctx, opts.RepoDir, "make", "hub-images-pull",
+			"AITOWN_REPOSITORY="+imagesRepo,
+			"AITOWN_ENV_FILE="+filepath.Join(opts.RepoDir, "hub", ".env")); err != nil {
+			return ExecutionReport{}, err
+		}
 		composePath := filepath.Join(opts.RepoDir, "hub", "compose.yaml")
-		if err := execFn(ctx, opts.RepoDir, "docker", "compose", "-f", composePath, "up", "-d", "--build"); err != nil {
+		hostHasIP := opts.HostHasIP
+		if hostHasIP == nil {
+			hostHasIP = HostHasIP
+		}
+		envVals, err := parseDotenvFile(filepath.Join(opts.RepoDir, "hub", ".env"))
+		if err != nil {
+			return ExecutionReport{}, err
+		}
+		if tailnetIP := strings.TrimSpace(envVals["HUB_TAILNET_IP"]); tailnetIP == "" || !hostHasIP(tailnetIP) {
+			// First boot: the tailnet does not exist yet. Start Headscale alone instead of failing on Caddy.
+			if err := execFn(ctx, opts.RepoDir, "docker", "compose", "-f", composePath, "up", "-d", "--no-build", "--pull", "never", "headscale"); err != nil {
+				return ExecutionReport{}, err
+			}
+			shown := tailnetIP
+			if shown == "" {
+				shown = "(unset)"
+			}
+			return ExecutionReport{
+				Plan:    plan,
+				Applied: []bool{true},
+				Status:  StatusAwaitingTailnet,
+				Detail:  fmt.Sprintf("only headscale started: HUB_TAILNET_IP %s is not on this host. %s", shown, AwaitingTailnetNext),
+			}, nil
+		}
+		if err := execFn(ctx, opts.RepoDir, "docker", "compose", "-f", composePath, "up", "-d", "--no-build", "--pull", "never"); err != nil {
 			return ExecutionReport{}, err
 		}
 	} else {
 		policiesDir := filepath.Join(opts.RepoDir, "spoke", "policies")
+		seed, err := seedPolicyManifests(policiesDir)
+		if err != nil {
+			return ExecutionReport{}, err
+		}
 		rootApp := filepath.Join(opts.RepoDir, "spoke", "clusters", "main", "root-application.yaml")
-		if err := execFn(ctx, opts.RepoDir, "k3s", "kubectl", "apply", "-f", policiesDir); err != nil {
+		applyArgs := []string{"kubectl", "apply"}
+		for _, f := range seed {
+			applyArgs = append(applyArgs, "-f", f)
+		}
+		if err := execFn(ctx, opts.RepoDir, "k3s", applyArgs...); err != nil {
 			return ExecutionReport{}, err
 		}
 		if strings.TrimSpace(opts.GitOpsRepoURL) != "" || strings.TrimSpace(opts.GitOpsBranch) != "" {

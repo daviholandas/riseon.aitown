@@ -1,0 +1,63 @@
+name: aitown-hub
+networks:
+  edge-net: {}
+  internal-net:
+    internal: true
+  sandbox-net:
+    name: aitown-sandbox-net
+    internal: true
+  hermes-net:
+    name: aitown-hermes-net
+    internal: true
+volumes:
+  broker-sock: {}
+  hermes-workspaces: {}
+services:
+  headscale:
+    image: ghcr.io/juanfont/headscale:v0.29.4@sha256:8833f828b414c0907b7e5c71da76473216fe17cce0818a166b536ec552c0903f
+    ports:
+      - "${HUB_PUBLIC_IP:-203.0.113.10}:443:443/tcp"
+      - "${HUB_PUBLIC_IP:-203.0.113.10}:3478:3478/udp"
+  caddy:
+    image: ghcr.io/caddybuilds/caddy-cloudflare:2.10.0-alpine@sha256:7f58fd7dfe381b17edbac0fdbab88d97f3429e44533cfdf01828bee681dc7d93
+  sandbox-egress-proxy:
+    image: ${AITOWN_IMAGE_PREFIX:?set AITOWN_IMAGE_PREFIX}/aitown-sandbox-egress-proxy@${AITOWN_SANDBOX_EGRESS_PROXY_DIGEST:?set digest}
+    networks: [sandbox-net, edge-net]
+  sandbox-broker:
+    image: ${AITOWN_IMAGE_PREFIX:?set AITOWN_IMAGE_PREFIX}/aitown-sandbox-broker@${AITOWN_SANDBOX_BROKER_DIGEST:?set digest}
+    environment:
+      BROKER_RUNTIME: runsc
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - broker-sock:/run/sandbox-broker
+    user: "1000:1000"
+    network_mode: none
+  credential-gateway:
+    image: ${AITOWN_IMAGE_PREFIX:?set AITOWN_IMAGE_PREFIX}/aitown-credential-gateway@${AITOWN_CREDENTIAL_GATEWAY_DIGEST:?set digest}
+    read_only: true
+    env_file:
+      - path: ./credential-gateway/.env
+        required: false
+    cap_drop: [ALL]
+    networks: [hermes-net, edge-net]
+  hermes-egress-proxy:
+    image: ${AITOWN_IMAGE_PREFIX:?set AITOWN_IMAGE_PREFIX}/aitown-sandbox-egress-proxy@${AITOWN_SANDBOX_EGRESS_PROXY_DIGEST:?set digest}
+    read_only: true
+    cap_drop: [ALL]
+    networks: [hermes-net, edge-net]
+  hermes:
+    image: ${AITOWN_IMAGE_PREFIX:?set AITOWN_IMAGE_PREFIX}/aitown-hermes@${AITOWN_HERMES_DIGEST:?set digest}
+    env_file:
+      - path: ./hermes/.env
+        required: false
+      - path: ./hermes/credential-gateway.env
+        required: false
+    environment:
+      HERMES_HOME: /var/lib/aitown/hermes-home
+      HTTPS_PROXY: http://aitown-hermes-egress-proxy:3128
+      HTTP_PROXY: http://aitown-hermes-egress-proxy:3128
+      NO_PROXY: aitown-credential-gateway,localhost,127.0.0.1
+    networks: [internal-net, hermes-net]
+    volumes:
+      - ../factory:/opt/aitown/factory:ro
+      - broker-sock:/run/sandbox-broker

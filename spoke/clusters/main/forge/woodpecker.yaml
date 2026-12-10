@@ -1,5 +1,10 @@
 ---
-# Woodpecker CI: Native Kubernetes backend (ephemeral unprivileged Pods, zero Docker-in-Docker).
+# Woodpecker CI: native Kubernetes backend (ephemeral Pods, zero Docker-in-Docker).
+# Two agent pools, one server (see docs/en/adr/ADR-0007-ci-pod-security-and-registry-path.md):
+#   - `woodpecker`       : server + `steps` agent. Step Pods run in `ci` (PSA restricted).
+#   - `woodpecker-build` : `build` agent only. Step Pods run in `ci-build` (PSA baseline + Localhost seccomp).
+# Charts are published as OCI artifacts only (https://woodpecker-ci.org/helm is not a Helm repository),
+# which Argo CD expects as a scheme-less `repoURL` plus `chart`.
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
@@ -8,7 +13,7 @@ metadata:
 spec:
   project: forge
   source:
-    repoURL: https://woodpecker-ci.org/helm
+    repoURL: ghcr.io/woodpecker-ci/helm
     chart: woodpecker
     targetRevision: 3.1.0
     helm:
@@ -16,13 +21,36 @@ spec:
         server:
           service:
             type: ClusterIP
+          # Prometheus endpoint (container port 9001) scraped by VictoriaMetrics for the CI failure-rate alert
+          # (platform/monitoring/scrapes/; the NetworkPolicies already allow the scrape).
+          metrics:
+            enabled: true
           env:
+            # Browser-facing URL (Tailnet split-DNS + internal-gateway TLS). Used for the OAuth redirect URI.
             WOODPECKER_HOST: https://ci.internal.example.com
+            # URL the forge calls for webhooks. In-cluster Service `woodpecker-server` (port 80 -> pod 8000):
+            # the Tailnet name is not resolvable by CoreDNS. Must stay in sync with Forgejo
+            # `webhook.ALLOWED_HOST_LIST` and the `forge -> ci:8000` NetworkPolicies.
+            WOODPECKER_EXPERT_WEBHOOK_HOST: http://woodpecker-server.ci.svc.cluster.local
             WOODPECKER_OPEN: "false"
             WOODPECKER_FORGEJO: "true"
+            # Server-side API/token calls stay in-cluster ...
             WOODPECKER_FORGEJO_URL: http://forgejo-http.forge.svc.cluster.local:3000
+            # ... while the browser is sent to the public-to-Tailnet Forgejo URL for the OAuth login.
+            WOODPECKER_EXPERT_FORGE_OAUTH_HOST: https://forge.internal.example.com
           extraSecretNamesForEnvFrom:
             - woodpecker-secrets
+          podSecurityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            fsGroup: 65532
+            seccompProfile:
+              type: RuntimeDefault
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
           resources:
             requests:
               cpu: 100m
@@ -37,9 +65,97 @@ spec:
             WOODPECKER_BACKEND: kubernetes
             WOODPECKER_BACKEND_K8S_NAMESPACE: ci
             WOODPECKER_BACKEND_K8S_SECCTX_NONROOT: "true"
+            # K3s ships local-path (ReadWriteOnce only); the RWX default would leave workspace PVCs Pending.
+            WOODPECKER_BACKEND_K8S_STORAGE_RWX: "false"
+            WOODPECKER_BACKEND_K8S_VOLUME_SIZE: 5G
+            # Selector label for NetworkPolicies (YAML map).
+            WOODPECKER_BACKEND_K8S_POD_LABELS: '{"aitown.io/ci-role": "step"}'
+            # Workflows that set `labels: {pool: build}` are never picked up by this agent.
+            WOODPECKER_AGENT_LABELS: pool=steps
             WOODPECKER_MAX_WORKFLOWS: "2"
           extraSecretNamesForEnvFrom:
             - woodpecker-secrets
+          podSecurityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            fsGroup: 65532
+            seccompProfile:
+              type: RuntimeDefault
+          securityContext:
+            allowPrivilegeEscalation: false
+            runAsUser: 65532
+            runAsGroup: 65532
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 50m
+              memory: 96Mi
+            limits:
+              cpu: 300m
+              memory: 256Mi
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: ci
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+---
+# Dedicated image-build agent. It runs in `ci` (restricted) but schedules its Pods into `ci-build`.
+# It needs no server, no default RBAC in `ci` (Role/RoleBinding for `ci-build` live in
+# spoke/policies/ci-build-rbac.yaml) and shares the agent secret with the main release.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: woodpecker-build
+  namespace: argocd
+spec:
+  project: forge
+  source:
+    repoURL: ghcr.io/woodpecker-ci/helm
+    chart: woodpecker
+    targetRevision: 3.1.0
+    helm:
+      releaseName: woodpecker-build
+      valuesObject:
+        server:
+          enabled: false
+        agent:
+          replicaCount: 1
+          serviceAccount:
+            rbac:
+              create: false
+          env:
+            WOODPECKER_SERVER: woodpecker-server.ci.svc.cluster.local:9000
+            WOODPECKER_BACKEND: kubernetes
+            WOODPECKER_BACKEND_K8S_NAMESPACE: ci-build
+            # Build Pods run as root inside the container (Buildah needs a nested user namespace and
+            # newuidmap-free single mapping); the MutatingAdmissionPolicy `aitown-ci-build-hardening`
+            # pins the rest of the security context, so SECCTX_NONROOT is intentionally NOT set here.
+            WOODPECKER_BACKEND_K8S_STORAGE_RWX: "false"
+            WOODPECKER_BACKEND_K8S_VOLUME_SIZE: 5G
+            WOODPECKER_BACKEND_K8S_POD_LABELS: '{"aitown.io/ci-role": "build"}'
+            WOODPECKER_AGENT_LABELS: pool=build
+            WOODPECKER_MAX_WORKFLOWS: "1"
+          extraSecretNamesForEnvFrom:
+            - woodpecker-secrets
+          podSecurityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            fsGroup: 65532
+            seccompProfile:
+              type: RuntimeDefault
+          securityContext:
+            allowPrivilegeEscalation: false
+            runAsUser: 65532
+            runAsGroup: 65532
+            capabilities:
+              drop: ["ALL"]
           resources:
             requests:
               cpu: 50m

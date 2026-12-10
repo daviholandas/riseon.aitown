@@ -15,6 +15,7 @@ import urllib.request
 from pathlib import Path
 
 from .base import ForgeError, valid_ref, valid_repo, http_json
+from .credentials import resolve_github_role_token
 
 _APP_TOKEN_CACHE: dict[str, object] = {"token": "", "expires_epoch": 0.0, "cache_key": ""}
 
@@ -180,6 +181,9 @@ def _dotenv_search_paths() -> list[Path]:
 def resolve_github_token_with_source(token: str | None = None) -> tuple[str, str]:
     if token and token.strip():
         return token.strip(), "explicit"
+    role_tok, role_var = resolve_github_role_token()
+    if role_tok:
+        return role_tok, f"env:{role_var}"
     for file_var in ("AITOWN_GITHUB_APP_TOKEN_FILE", "RISEON_GITHUB_APP_TOKEN_FILE"):
         p = os.environ.get(file_var, "").strip()
         if p:

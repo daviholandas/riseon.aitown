@@ -1,0 +1,11 @@
+# zizmor configuration (workflow security linter, run by .github/workflows/validate.yml).
+rules:
+  unpinned-uses:
+    config:
+      policies:
+        # Every action (including first-party) must be pinned to a full commit SHA.
+        "*": hash-pin
+  self-repository:
+    # Local composite actions are referenced as ./.github/actions/<name>; the `$/` shorthand is not
+    # yet relied upon here.
+    disable: true

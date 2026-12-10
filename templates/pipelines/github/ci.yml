@@ -1,4 +1,6 @@
-# Optional GitHub Actions CI template when hosting product repositories on GitHub.
+# Optional GitHub Actions CI template when hosting product repositories on GitHub (default forge is Forgejo + Woodpecker).
+# The mandatory security gates live in security.yml (required status check `security`); delivery in container-delivery.yml.
+# Every third-party action is pinned by commit SHA (the `# vX.Y.Z` comment lets Renovate bump it).
 name: ci
 on:
   push:
@@ -12,11 +14,8 @@ jobs:
   verify:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
-      - uses: jdx/mise-action@v2
+          persist-credentials: false
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
       - run: mise run verify
-      - uses: gitleaks/gitleaks-action@v2
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

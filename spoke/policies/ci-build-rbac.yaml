@@ -1,0 +1,33 @@
+---
+# The `woodpecker-build` agent runs in `ci` but creates step Pods in `ci-build`; the Helm release's own
+# Role (rbac.create=false) is replaced by this Role/RoleBinding, scoped to the build namespace only.
+# Rules mirror the Woodpecker 3.1.0 chart (agent 2.0.1) Role.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: woodpecker-build-agent
+  namespace: ci-build
+rules:
+  - apiGroups: [""]
+    resources: ["persistentvolumeclaims", "services", "secrets"]
+    verbs: ["create", "delete"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["watch", "create", "delete", "get", "list"]
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: woodpecker-build-agent
+  namespace: ci-build
+subjects:
+  - kind: ServiceAccount
+    name: woodpecker-build-agent
+    namespace: ci
+roleRef:
+  kind: Role
+  name: woodpecker-build-agent
+  apiGroup: rbac.authorization.k8s.io

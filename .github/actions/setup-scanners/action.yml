@@ -1,0 +1,78 @@
+name: Setup pinned scanners
+description: >-
+  Installs the repository's CI security and lint tools from GitHub release assets. Every artifact is
+  pinned by version and verified against a SHA-256 checksum before it is extracted; govulncheck is built
+  from a pinned module version (verified by the Go checksum database). To bump a tool, change the
+  version and checksum together (see CONTRIBUTING.md, "Updating CI tool pins").
+
+inputs:
+  tools:
+    description: Space-separated tools to install (gitleaks trivy kubeconform osv-scanner syft actionlint zizmor govulncheck).
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Install tools
+      shell: bash
+      env:
+        TOOLS: ${{ inputs.tools }}
+      # bin_dir is a constant directory under RUNNER_TEMP, not attacker-controlled input.
+      run: | # zizmor: ignore[github-env]
+        set -euo pipefail
+        bin_dir="${RUNNER_TEMP}/aitown-tools/bin"
+        dl_dir="${RUNNER_TEMP}/aitown-tools/dl"
+        mkdir -p "${bin_dir}" "${dl_dir}"
+
+        # fetch <url> <sha256> <outfile>: download and verify before use.
+        fetch() {
+          curl -fsSL --retry 3 --max-time 300 -o "$3" "$1"
+          echo "$2  $3" | sha256sum -c -
+        }
+        # install_tar <name> <url> <sha256> <path-inside-archive>
+        install_tar() {
+          local archive="${dl_dir}/$1.tar.gz"
+          fetch "$2" "$3" "${archive}"
+          mkdir -p "${dl_dir}/$1"
+          tar -xzf "${archive}" -C "${dl_dir}/$1"
+          install -m 0755 "${dl_dir}/$1/$4" "${bin_dir}/$1"
+        }
+
+        for tool in ${TOOLS}; do
+          case "${tool}" in
+            gitleaks)
+              install_tar gitleaks \
+                "https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz" \
+                551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb gitleaks ;;
+            trivy)
+              install_tar trivy \
+                "https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz" \
+                c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6 trivy ;;
+            kubeconform)
+              install_tar kubeconform \
+                "https://github.com/yannh/kubeconform/releases/download/v0.8.0/kubeconform-linux-amd64.tar.gz" \
+                9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883 kubeconform ;;
+            syft)
+              install_tar syft \
+                "https://github.com/anchore/syft/releases/download/v1.57.2/syft_1.57.2_linux_amd64.tar.gz" \
+                ad92bd3ec1b94a3df01d4d0aec199afa9c42b72e86da436ff5f837914d32706b syft ;;
+            actionlint)
+              install_tar actionlint \
+                "https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz" \
+                8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8 actionlint ;;
+            zizmor)
+              install_tar zizmor \
+                "https://github.com/woodruffw/zizmor/releases/download/v1.33.1/zizmor-x86_64-unknown-linux-gnu.tar.gz" \
+                3e6a301c7a820a2501915f5a9de8c0486da82bdec7965f068477538a98743d43 zizmor ;;
+            osv-scanner)
+              fetch "https://github.com/google/osv-scanner/releases/download/v2.7.1/osv-scanner_linux_amd64" \
+                fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8 "${dl_dir}/osv-scanner"
+              install -m 0755 "${dl_dir}/osv-scanner" "${bin_dir}/osv-scanner" ;;
+            govulncheck)
+              GOBIN="${bin_dir}" go install golang.org/x/vuln/cmd/govulncheck@v1.10.0 ;;
+            *)
+              echo "ERROR: unknown tool '${tool}'" >&2
+              exit 1 ;;
+          esac
+        done
+        echo "${bin_dir}" >> "${GITHUB_PATH}"

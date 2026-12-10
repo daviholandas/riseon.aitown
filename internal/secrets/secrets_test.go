@@ -5,11 +5,13 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
 	"github.com/daviholandas/riseon.aitown/internal/config"
 	"github.com/daviholandas/riseon.aitown/internal/sshx"
+	"gopkg.in/yaml.v3"
 )
 
 func TestApplyStreamsWithoutWritingAgeKeyToVPS(t *testing.T) {
@@ -107,5 +109,254 @@ stringData:
 	expected := "DOMAIN=demo.invalid\nHUB_PUBLIC_IP=203.0.113.10\nKOMODO_PASSKEY='secret$with#chars'\n"
 	if streamed != expected {
 		t.Fatalf("expected dotenv output:\n%s\ngot:\n%s", expected, streamed)
+	}
+}
+
+// Every day-2 operations secret profile must ship a matching, parseable example under secrets/examples/ and
+// target the namespace/secret it documents (a drift here silently breaks alerting or backups).
+// The Hub compose stack reads its env files from <remote repo>/hub. Every Hub destination must sit there, and
+// Ansible's hub_stack_dir must agree, or secrets land in a directory the stack never reads.
+func TestHubSecretsLandInTheComposeProjectDir(t *testing.T) {
+	if config.HubStackDir != config.RemoteRepoDir+"/hub" {
+		t.Fatalf("HubStackDir %q is not RemoteRepoDir/hub (%q)", config.HubStackDir, config.RemoteRepoDir)
+	}
+	root := filepath.Join("..", "..")
+	dests := []string{HermesGatewayEnvDest}
+	for _, p := range Catalog(root) {
+		if p.Target == "hub" {
+			dests = append(dests, p.RemoteDest)
+		}
+	}
+	for _, d := range dests {
+		if !strings.HasPrefix(d, config.HubStackDir+"/") {
+			t.Errorf("hub destination %s is outside %s", d, config.HubStackDir)
+		}
+	}
+	raw, err := os.ReadFile(filepath.Join(root, "ansible", "group_vars", "all.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var vars struct {
+		HubStackDir string `yaml:"hub_stack_dir"`
+	}
+	if err := yaml.Unmarshal(raw, &vars); err != nil {
+		t.Fatal(err)
+	}
+	if vars.HubStackDir != config.HubStackDir {
+		t.Errorf("ansible hub_stack_dir = %q, want %q", vars.HubStackDir, config.HubStackDir)
+	}
+}
+
+// Argo CD only reads a repository Secret that carries its label, and argocd-repo-server may reach Git hosts on 443
+// only (spoke/policies/network-policies.yaml), so the overlay credential must be an HTTPS one.
+func TestArgoCDRepoExampleIsAnHTTPSRepositorySecret(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "secrets", "examples", "spoke-argocd-repo.example.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Metadata struct {
+			Labels map[string]string `yaml:"labels"`
+		} `yaml:"metadata"`
+		StringData map[string]string `yaml:"stringData"`
+	}
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc.Metadata.Labels["argocd.argoproj.io/secret-type"] != "repository" {
+		t.Error("missing label argocd.argoproj.io/secret-type: repository")
+	}
+	for _, k := range []string{"type", "url", "username", "password"} {
+		if doc.StringData[k] == "" {
+			t.Errorf("stringData.%s is empty", k)
+		}
+	}
+	if !strings.HasPrefix(doc.StringData["url"], "https://") {
+		t.Errorf("url %q must be HTTPS", doc.StringData["url"])
+	}
+}
+
+// `secrets apply` replaces hub/.env with the hub-core profile, so its template must carry every variable
+// hub/compose.yaml interpolates, except the two `aitown setup --role hub` writes from the host.
+func TestHubCoreExampleCoversComposeVariables(t *testing.T) {
+	root := filepath.Join("..", "..")
+	compose, err := os.ReadFile(filepath.Join(root, "hub", "compose.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(root, "secrets", "examples", "hub-core.example.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		StringData map[string]string `yaml:"stringData"`
+	}
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	setByHost := map[string]bool{"DOCKER_GID": true, "BROKER_SOCKET_GID": true}
+	for _, m := range regexp.MustCompile(`\$\{([A-Z_][A-Z0-9_]*)`).FindAllStringSubmatch(string(compose), -1) {
+		if v := m[1]; !setByHost[v] {
+			if _, ok := doc.StringData[v]; !ok {
+				t.Errorf("hub/compose.yaml uses ${%s} but hub-core.example.yaml does not define it", v)
+			}
+		}
+	}
+}
+
+func TestDayTwoProfilesHaveExamples(t *testing.T) {
+	root := filepath.Join("..", "..")
+	want := map[string]struct{ dest, example string }{
+		"hub-monitoring":         {"/opt/aitown/hub/monitoring/.env", "hub-monitoring.example.yaml"},
+		"hub-backup":             {"/opt/aitown/hub/backup/.env", "hub-backup.example.yaml"},
+		"hub-credential-gateway": {"/opt/aitown/hub/credential-gateway/.env", "hub-credential-gateway.example.yaml"},
+		"hub-hermes-env":         {"/opt/aitown/hub/hermes/.env", "hermes-runtime.example.yaml"},
+		"spoke-alertmanager":     {"monitoring/alertmanager-config", "spoke-alertmanager.example.yaml"},
+		"spoke-vmauth":           {"monitoring/vmauth-ingest-config", "spoke-vmauth.example.yaml"},
+		"spoke-backup-forge":     {"forge/backup-restic", "spoke-backup-forge.example.yaml"},
+		"spoke-backup-ci":        {"ci/backup-restic", "spoke-backup-ci.example.yaml"},
+		"spoke-argocd-repo":      {"argocd/aitown-gitops-repo", "spoke-argocd-repo.example.yaml"},
+	}
+	for name, w := range want {
+		prof, err := FindProfile(root, name)
+		if err != nil {
+			t.Fatalf("profile %s: %v", name, err)
+		}
+		if prof.RemoteDest != w.dest {
+			t.Errorf("%s: RemoteDest = %q, want %q", name, prof.RemoteDest, w.dest)
+		}
+		raw, err := os.ReadFile(filepath.Join(root, "secrets", "examples", w.example))
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		var doc struct {
+			Metadata struct {
+				Name      string `yaml:"name"`
+				Namespace string `yaml:"namespace"`
+			} `yaml:"metadata"`
+			StringData map[string]string `yaml:"stringData"`
+		}
+		if err := yaml.Unmarshal(raw, &doc); err != nil || len(doc.StringData) == 0 {
+			t.Fatalf("%s: example is not a Secret with stringData (%v)", name, err)
+		}
+		if prof.Kind == "k8s-manifest" && doc.Metadata.Namespace+"/"+doc.Metadata.Name != prof.RemoteDest {
+			t.Errorf("%s: example is %s/%s, profile says %s", name, doc.Metadata.Namespace, doc.Metadata.Name, prof.RemoteDest)
+		}
+		if prof.Kind == "hub-env" {
+			if _, err := formatHubEnv(string(raw)); err != nil {
+				t.Errorf("%s: example does not format as an env file: %v", name, err)
+			}
+		}
+	}
+}
+
+func TestCredentialGatewayProfileDerivesHermesPlaceholdersOnly(t *testing.T) {
+	repoDir := t.TempDir()
+	secDir := filepath.Join(repoDir, "secrets")
+	if err := os.MkdirAll(secDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(secDir, "hub-credential-gateway.sops.yaml"), []byte("encrypted"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const realAnthropic = "sk-ant-api03-real-value-0123456789"
+	const realTelegram = "123456:real-telegram-token-value"
+	payload := "apiVersion: v1\nkind: Secret\nmetadata:\n  name: hub-credential-gateway\nstringData:\n" +
+		"  ANTHROPIC_API_KEY: " + realAnthropic + "\n  TELEGRAM_BOT_TOKEN: \"" + realTelegram + "\"\n  OPENAI_API_KEY: \"\"\n"
+	sopsStub := func(_ context.Context, _ string, _ []string, _ io.Reader) (string, string, error) {
+		return payload, "", nil
+	}
+
+	streams := map[string]string{}
+	client := sshx.NewClient(config.ExampleConfig())
+	client.RunCmd = func(_ context.Context, _ string, args []string, stdin io.Reader) (string, string, error) {
+		raw, _ := io.ReadAll(stdin)
+		streams[args[len(args)-1]] = string(raw)
+		return "", "", nil
+	}
+	if _, err := Apply(context.Background(), sopsStub, client, "hub", repoDir, false); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	var gatewayEnv, hermesEnv string
+	for cmd, body := range streams {
+		switch {
+		case strings.Contains(cmd, "/opt/aitown/hub/credential-gateway/.env"):
+			gatewayEnv = body
+		case strings.Contains(cmd, HermesGatewayEnvDest):
+			hermesEnv = body
+		}
+	}
+	if !strings.Contains(gatewayEnv, "ANTHROPIC_API_KEY="+realAnthropic) || !strings.Contains(gatewayEnv, realTelegram) {
+		t.Fatalf("gateway env lacks the real credentials: %q", gatewayEnv)
+	}
+	if strings.Contains(hermesEnv, realAnthropic) || strings.Contains(hermesEnv, realTelegram) {
+		t.Fatalf("Hermes placeholder file contains a real credential: %q", hermesEnv)
+	}
+	for _, want := range []string{
+		"ANTHROPIC_API_KEY=" + CredentialPlaceholder,
+		"ANTHROPIC_BASE_URL=" + CredentialGatewayURL + "/anthropic",
+		"TELEGRAM_BOT_TOKEN=0:" + CredentialPlaceholder,
+	} {
+		if !strings.Contains(hermesEnv, want+"\n") {
+			t.Errorf("Hermes env missing %q:\n%s", want, hermesEnv)
+		}
+	}
+	// An empty credential disables its route: Hermes must not believe the provider is configured.
+	if strings.Contains(hermesEnv, "OPENAI_") || strings.Contains(hermesEnv, "KILOCODE_") {
+		t.Errorf("Hermes env advertises an unconfigured provider:\n%s", hermesEnv)
+	}
+}
+
+func TestCredentialGatewayProfileRejectsUnroutedKeys(t *testing.T) {
+	_, err := HermesGatewayEnv("apiVersion: v1\nkind: Secret\nstringData:\n  ANTHROPIC_API_KEY: x\n  AITOWN_FORGEJO_ENGINEER_TOKEN: y\n")
+	if err == nil || !strings.Contains(err.Error(), "AITOWN_FORGEJO_ENGINEER_TOKEN") {
+		t.Fatalf("expected rejection of an unrouted key, got %v", err)
+	}
+}
+
+func TestGatewayBindingsMatchRoutesFile(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "hub", "credential-gateway", "routes.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Routes []struct {
+			Name          string   `yaml:"name"`
+			CredentialEnv string   `yaml:"credential_env"`
+			Hosts         []string `yaml:"hosts"`
+		} `yaml:"routes"`
+	}
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	routed := map[string]string{}
+	aliases := map[string][]string{}
+	for _, r := range doc.Routes {
+		routed[r.CredentialEnv] = r.Name
+		aliases[r.Name] = r.Hosts
+	}
+	for _, name := range GatewayCredentialNames() {
+		route, ok := routed[name]
+		if !ok {
+			t.Errorf("%s has Hermes placeholders but no gateway route", name)
+			continue
+		}
+		for _, p := range gatewayBindings[name] {
+			if !strings.HasSuffix(p.key, "_BASE_URL") && !strings.HasSuffix(p.key, "_API_URL") {
+				continue
+			}
+			ok := strings.HasPrefix(p.value, CredentialGatewayURL+"/"+route)
+			for _, alias := range aliases[route] { // a `hosts` alias serves the route at its root
+				ok = ok || p.value == "http://"+alias+":8080"
+			}
+			if !ok {
+				t.Errorf("%s=%s does not point at route %q", p.key, p.value, route)
+			}
+		}
+	}
+	for env := range routed {
+		if _, ok := gatewayBindings[env]; !ok {
+			t.Errorf("gateway route for %s has no Hermes binding", env)
+		}
 	}
 }

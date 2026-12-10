@@ -22,18 +22,72 @@ To enable `cloudflared` in the default `tunnel` mode:
 
 ## Exposing a Product Application Safely
 
-1. Deploy your product manifests under `spoke/clusters/main/products/<app>/` (starting from `products/_template/`).
+1. Copy `spoke/clusters/main/products/_template/` to `spoke/clusters/main/products/<app>/`. The directory name becomes the namespace `product-<app>`; the `ApplicationSet`s in `products/applicationsets.yaml` sync `onboarding/` (namespace, quotas, NetworkPolicies; platform-owned) and `workload/` (your Deployment/Service/HTTPRoute) with separate AppProjects. Reference images by digest, e.g. `registry.internal.<domain>/<org>/<app>@sha256:<digest>` (the `container-delivery` pipeline prints it). Keep staging internal-only; production opts in as below.
 2. Explicitly opt the namespace into public routing only if public internet access is intentional:
    ```yaml
    apiVersion: v1
    kind: Namespace
    metadata:
-     name: products-myapp
+     name: product-myapp
      labels:
        aitown.io/public-ingress: "allowed"
+       aitown.io/image-admission: enforced
        pod-security.kubernetes.io/enforce: restricted
    ```
 3. Attach an `HTTPRoute` to `public-gateway` (`namespace: gateway-system`) for `app-<name>.<domain>`.
-4. Add a `NetworkPolicy` allowing ingress strictly from `gateway-system` pods to your application container port.
+4. The ingress `NetworkPolicy` from `gateway-system` pods to your container port lives in `onboarding/` (platform-owned); adjust the port there — product workloads cannot ship `NetworkPolicy` objects.
 5. `public-tls-policy`, `public-ratelimit-policy` (120 req/min default), and `public-security-headers` (HSTS, `X-Frame-Options: DENY`, `nosniff`) in `spoke/policies/gateway-policy.yaml` automatically protect every public route.
 6. **Admin UIs (`argocd`, `forgejo`, `woodpecker`, `grafana`, `hermes`, `komodo`) MUST NEVER carry `aitown.io/public-ingress: "allowed"`.**
+
+## Delivering a Product Image: Mandatory Gates, Signing and Promotion
+
+Product repositories get their CI from `templates/pipelines/woodpecker/` (default: Forgejo + Woodpecker; optional GitHub in `templates/pipelines/github/`). Install the files for your ecosystem (`go-cli`, `node-app`, `python-app`) under these names so the status contexts are stable:
+
+| Template | Install as | Pool | Status context (PR / push) |
+|---|---|---|---|
+| `<kind>.security.woodpecker.yaml` | `.woodpecker/security.yaml` | `steps` (`ci`, restricted) | `ci/woodpecker/pr/security`, `ci/woodpecker/push/security` |
+| `<kind>.woodpecker.yaml` | `.woodpecker/ci.yaml` | `steps` | `ci/woodpecker/pr/ci`, `ci/woodpecker/push/ci` |
+| `container-delivery.woodpecker.yaml` | `.woodpecker/container-delivery.yaml` | `build` (`ci-build`, [ADR-0007](adr/ADR-0007-ci-pod-security-and-registry-path.md)) | `ci/woodpecker/pr/container-delivery`, `ci/woodpecker/push/container-delivery` |
+
+Woodpecker 3.x names a commit status `{{ .context }}/{{ .event }}/{{ .workflow }}` (`WOODPECKER_STATUS_CONTEXT_FORMAT`, default prefix `ci/woodpecker`, event `pr` for pull requests, workflow = file name without extension; verified against Woodpecker v3.5.2). Keep the file name `security.yaml`, or the required check stops matching.
+
+**Security gates** (`security` workflow; every pull request, every push to `main`, every tag; none may be filtered or swallowed, enforced by the static audit):
+
+1. `gitleaks git` over the full history of the checkout.
+2. `trivy fs --scanners vuln,secret,misconfig --severity HIGH,CRITICAL --exit-code 1` (dependencies, secrets and IaC: Dockerfile, Kubernetes, Terraform).
+3. SAST with the semgrep OSS engine (pinned by digest) and the [opengrep-rules](https://github.com/opengrep/opengrep-rules) ruleset pinned by commit (`SAST_RULES_SHA`); `ERROR` findings fail. Chosen over `semgrep --config p/...` because it needs no account or login, sends no telemetry and the rules are an immutable commit; the opengrep engine image is not anonymously pullable from `ghcr.io`.
+4. SCA with `osv-scanner scan source --recursive` (any known vulnerability in a lockfile fails; suppress with a reasoned `osv-scanner.toml` entry).
+
+Egress at scan time (the `steps` pool allows public HTTPS only): `github.com` (rules), `ghcr.io`/`mirror.gcr.io` (Trivy DB), `api.osv.dev`. Air-gapped: vendor the rules in the repo (`SAST_RULES_DIR`) and mirror the Trivy DB (`TRIVY_DB_REPOSITORY`).
+
+Every image in every template is pinned as `<name>:<tag>@sha256:<digest>` (Renovate updates both); digests were resolved with `docker buildx imagetools inspect`.
+
+**Delivery** (`container-delivery`, runs only after `security` succeeded: `depends_on: [security]`):
+
+| Event | What runs |
+|---|---|
+| `pull_request` | Buildah build to an OCI archive, Trivy image gate (`HIGH,CRITICAL`) and CycloneDX SBOM. **Nothing is pushed, signed or promoted, and no secret is exposed.** |
+| push to `main` | The above, then push by digest (`--digestfile`), cosign sign, `cosign attest --type cyclonedx` with the SBOM, in-pipeline `cosign verify` and `verify-attestation`, then a **staging** promotion PR. |
+| tag | The same, then a **production** promotion PR. |
+
+The digest is printed as `Published immutable digest <registry>/<org>/<app>@sha256:<digest> (signed, CycloneDX attested, verified)` and is also in the promotion PR; Woodpecker has no cross-workflow artifact store.
+
+**Signing convention (shared with cluster admission).** Keyless signing needs an OIDC issuer, which on-prem does not exist, so Woodpecker uses a cosign key pair kept in the org-level secrets `cosign_private_key` and `cosign_password` (restrict them to events `push`, `tag` and to the images used by the signing steps). Signatures and attestations are pushed next to the image in the Forgejo registry (cosign tag scheme `sha256-<digest>.sig` / `.att`). Signing is done without a transparency log (`--tlog-upload=false`, verify with `--insecure-ignore-tlog=true`): nothing leaves the cluster and the trust anchor is the public key. The cluster holds that public key in Secret `cosign-public-key` (data key `cosign.pub`, `secrets/examples/cosign-public-key.example.yaml`); in `product-*` namespaces admission requires images from `registry.internal.<domain>`, by digest, with a valid signature for it. The in-pipeline `verify` uses the key derived from the signing key, so it proves the artefacts are well formed and signed; the cluster key stays the authority. The `cosign` binary is downloaded at a pinned version and checked against a pinned SHA-256 (its official image has no shell).
+
+**Promotion.** The `promote` step opens a pull request against the GitOps repository that rewrites the `image:` of one manifest (`spoke/clusters/main/products/<app>-<stage>/workload/app.yaml`, see `products/_template/`) to the pushed digest. It never pushes to the GitOps base branch. Push to `main` targets `GITOPS_STAGING_PATH` (the risk policy may merge it once checks pass), a tag targets `GITOPS_PROD_PATH` (human merge, as production opts into public ingress). The first deployment of an app, whose manifest still has the `<org>/<app>@sha256:<digest>` placeholder, is edited by hand. Configure through the `environment` of the step: `GITOPS_FORGE` (`forgejo` default, or `github`), `GITOPS_API_URL` (`https://forge.internal.<domain>/api/v1` or `https://api.github.com`), `GITOPS_REPO`, `GITOPS_BASE_BRANCH`, `GITOPS_STAGING_PATH`, `GITOPS_PROD_PATH`. The ApplicationSets in this repository read a GitHub repository, so for the platform repository itself use `GITOPS_FORGE=github`.
+
+Secret `gitops_bot_token` (Woodpecker secret, events `push` and `tag`, restricted to the `python` promotion image): a **dedicated bot account**, scoped to the single GitOps repository, no admin, no organisation or user scopes. Forgejo: a token with `write:repository` only (branch + contents + pull request), bot added as collaborator with *write* on that repository. GitHub: fine-grained token for that one repository with `Contents: write` and `Pull requests: write`. Branch protection on the GitOps base branch (`aitown repo harden`) stops the bot from merging its own PR. Rotate it like the other forge tokens ([secrets runbook](runbooks/secrets.md)).
+
+**GitHub variant** (`templates/pipelines/github/{ci,security,container-delivery}.yml`): actions pinned by commit SHA, workflow `permissions: contents: read`, `persist-credentials: false`, scanners as digest-pinned containers, required check `security`; delivery pushes to GHCR and signs **keylessly** (`cosign sign`, `cosign attest --type cyclonedx`, verified against the workflow identity and `https://token.actions.githubusercontent.com`); promotion uses `GITOPS_BOT_TOKEN` with the same scopes and repository variables `GITOPS_REPO`, `GITOPS_STAGING_PATH`, `GITOPS_PROD_PATH`.
+
+Make the gates mandatory with `aitown repo harden` (defaults to requiring the `security` status context) and see [Security Model §5](security-model.md#5-gitsecops-pipeline--automated-audit-gate-30-static-checks) for why a PR branch cannot simply delete them.
+
+## Image Admission: What Your Image Must Satisfy
+
+Kyverno rejects Pods (and Deployments, StatefulSets, Jobs, … that create them) in `product-*` and `products` unless every container, init container and ephemeral container image:
+
+1. comes from **`registry.internal.<domain>/`** (the Forgejo OCI registry; images from `docker.io`, `ghcr.io` or any other registry are rejected),
+2. is referenced **by digest** — `registry.internal.<domain>/<org>/<app>@sha256:<64 hex>`; a tag (even of a signed image) is rejected, never silently resolved, and
+3. carries a **cosign signature** (`sha256-<digest>.sig` next to the image) that verifies with the cluster key `kyverno/cosign-public-key`.
+
+The `container-delivery` pipeline signs with the Woodpecker org secrets `cosign_private_key` / `cosign_password` (`cosign sign --tlog-upload=false`, plus a CycloneDX attestation) and prints the digest reference to paste into `workload/`. Third-party base images are therefore never deployed directly: build or mirror them through the pipeline. The webhook is scoped to namespaces labelled `aitown.io/image-admission: enforced`, which the template `onboarding/namespace.yaml` already sets — **keep that label** on every product namespace (the static audit fails otherwise). The policy fails closed: while Kyverno is down, new product Pods are rejected until it returns. Key import, rotation and debugging: [Spoke Cluster](spoke-cluster.md#image-admission-for-product-namespaces-adr-0008); design: [ADR-0008](adr/ADR-0008-gitops-least-privilege-and-image-admission.md).

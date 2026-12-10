@@ -17,6 +17,7 @@ from pathlib import Path
 try:
     from .forge import ForgeError, ForgejoClient, GitHubClient, get_forge_client
     from .forge.base import REF_RE, REPO_RE, http_json
+    from .forge.credentials import resolve_forgejo_token
     from .forge.github import (
         _APP_TOKEN_CACHE,
         _mint_app_token_from_config,
@@ -27,6 +28,7 @@ try:
 except ImportError:  # standalone import via importlib.spec_from_file_location
     from forge import ForgeError, ForgejoClient, GitHubClient, get_forge_client  # type: ignore
     from forge.base import REF_RE, REPO_RE, http_json  # type: ignore
+    from forge.credentials import resolve_forgejo_token  # type: ignore
     from forge.github import (  # type: ignore
         _APP_TOKEN_CACHE,
         _mint_app_token_from_config,
@@ -127,7 +129,7 @@ def _select_client(provider: str | None = None):
         return ForgejoClient()
     if env_prov == "github":
         return GitHubClient(requester=_github_requester())
-    if os.environ.get("AITOWN_FORGEJO_URL", "").strip() and os.environ.get("AITOWN_FORGEJO_TOKEN", "").strip():
+    if os.environ.get("AITOWN_FORGEJO_URL", "").strip() and resolve_forgejo_token()[0]:
         return ForgejoClient()
     return GitHubClient(requester=_github_requester())
 

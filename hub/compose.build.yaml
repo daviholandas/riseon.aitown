@@ -1,0 +1,44 @@
+# Local-development override: build the five self-built Hub images from source instead of pulling
+# the signed, digest-pinned images from the registry. NEVER use this on the production Hub host.
+#
+#   docker compose --env-file hub/.env.example -f hub/compose.yaml -f hub/compose.build.yaml build
+#   make hub-images-build
+#
+# The base file still requires AITOWN_IMAGE_PREFIX / AITOWN_*_DIGEST to be set (the placeholders in
+# hub/.env.example are enough); the `image:` below replaces the registry reference.
+services:
+  sandbox-egress-proxy:
+    build:
+      context: ..
+      dockerfile: hub/images/sandbox-egress-proxy/Dockerfile
+    image: aitown/sandbox-egress-proxy:dev
+
+  sandbox-broker:
+    build:
+      context: ..
+      dockerfile: hub/images/sandbox-broker/Dockerfile
+    image: aitown/sandbox-broker:dev
+
+  sandbox-toolchains-init:
+    build:
+      context: ..
+      dockerfile: hub/images/sandbox-base/Dockerfile
+    image: aitown/sandbox-base:dev
+
+  hermes:
+    build:
+      context: ..
+      dockerfile: hub/images/hermes/Dockerfile
+    image: aitown/hermes:dev
+
+  hermes-bootstrap:
+    image: aitown/hermes:dev
+
+  hermes-egress-proxy:
+    image: aitown/sandbox-egress-proxy:dev
+
+  credential-gateway:
+    build:
+      context: ..
+      dockerfile: hub/images/credential-gateway/Dockerfile
+    image: aitown/credential-gateway:dev

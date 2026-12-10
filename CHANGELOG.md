@@ -7,6 +7,126 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security (Gap Remediation: Software Factory, GitSecOps, SDLC)
+- **Sandbox broker isolation:** `exec`/`delete` now only act on broker-managed `runsc` sandboxes (404 otherwise). Exec workdir is confined to the task workspace. Each sandbox mounts only its own workspace (volume `Subpath`), `/toolchains` is read-only, and caches live in a private `/cache` tmpfs. The broker runs non-root with a dedicated socket group and `network_mode: none`, and validates env in the handler (400). A broker-side denylist keeps LLM, Telegram, Woodpecker and lead/admin secrets out of every sandbox.
+- **Exec correctness:** removed the 60 s overall client timeout. Exec runs under `timeout --kill-after=10s -- <N>s` (default 600 s, ceiling 1800 s), verified against real coreutils. Concurrency check and create are serialized, and a workspace created by a failed create is rolled back.
+- **Factory risk policy:** agent instruction files (`AGENTS.md`, `SOUL.md`, `SKILL.md`, prompts, `.factory/**`) are `sensitive`. Woodpecker/Forgejo pipelines, `**/clusters/**`, compose, Renovate, mise and SOPS files are `infra`. Test changes are `routine` only when purely additive. `protected_instruction_files` is enabled for workers.
+- **Least-privilege agents:** the `architect-lead` terminal runs in a credential-free sandbox (static audit forbids `terminal.backend: local`). Per-role Forgejo/GitHub tokens, with the role token forwarded per exec as `AITOWN_FORGE_TOKEN` (`sandbox_forward_env` was a silent no-op). Sandbox egress is limited to registries. Per-profile and Forgejo/Woodpecker command guards. `aitown repo harden` gains approval/merge allowlists, signed commits, code-owner review and linear history.
+- **Static audit rewrite:** checks parse YAML/HuJSON/Compose/nftables/Go AST instead of matching strings. Tautological checks are fixed. Lockfile cross-checks are new: compose/Spoke digests vs `images.lock.yaml`, Dockerfile `FROM`/checksums vs the locks. Self-built Hub images use mandatory env digests. A mutation suite proves every check fails on its own. 30 checks in total.
+
+- **Lead-only memory (ADR-0009):**
+  - Only `architect-lead` keeps long-term memory (offline Holographic).
+  - `engineer` and `reviewer` run with no memory provider, no built-in `MEMORY.md`/`USER.md` and no `memory`/`session_search` toolsets. The guard blocks every memory tool for them, reads included, so the reviewer's review no longer shares the author's or the Lead's memory.
+  - `holographic` is pinned to the Lead only. `aitown factory sync` removes it from worker profiles and `verify` reports it as drift.
+  - The new contract eval `memory_lead_only` locks this in.
+
+- **Hermes Agent v1.0.0 and current plugins/tools on the Hub:**
+  - `hermes-agent` moves from v0.23.6 to v1.0.0 (`2e0157d`), pinned by release tag + commit. The factory is compatible with its breaking changes. Its imports and terminal-backend interface are unchanged. Unattended turns still allow feature pushes and `tea pulls create`/`gh pr create`. `delegation.max_iterations` is already set on every profile. Default-catalog plugin auto-installs stay off (`security.allow_lazy_installs: false`, `HERMES_DISABLE_LAZY_INSTALLS=1`).
+  - The Hermes lock is now Hermes's own vetted dependency set. `make hermes-lock` exports upstream's `uv.lock` and its `override-dependencies`, which carry the Pillow 13 security floor; the old procedure ignored them and could not resolve v1.0.0. Packages outside upstream's lock get a 3-day PyPI quarantine.
+  - The Hermes image writes Hermes's `install-stamp.json` and `/etc/hermes/image-provenance.json`. Without the stamp, v1.0.0 reports version `unknown` and `hermes profile install` refuses the factory profiles. A smoke run of the factory installer inside the image caught this.
+  - The Hermes image ships Hermes's package manager runtime sealed, as upstream's image does. v1.0.0 publishes every plugin through it, and without it every plugin install fails with `packaged PM runtime is missing`. Only PM's pinned uv is staged; Chromium, ffmpeg, node and ripgrep stay out of the container that holds the secrets.
+  - The Hermes image builds SQLite 3.55.0 (checksum-pinned) instead of Debian's 3.40.1, which has the WAL-reset corruption bug. On that library Hermes v1 falls back to `journal_mode=DELETE`.
+  - Plugins:
+    - `advanced-delegation` 1.2.1
+    - `google` 1.0.2
+    - `holographic` v0.44.1
+    - `quota` v3.1.0
+    - `tokeneconomizer` latest `main`
+    - `hermes-security` 0.1.6 and `hermes-mobile-app-connector` 2.0.3 unchanged
+  - Tools: mise 2026.12.6, gh 2.106.1, uv 0.13.13, node 26.15.0, pnpm 12.28.0, bun 1.4.5, .NET 10.0.405 (LTS line).
+  - Renovate now tracks Hermes release tags (only `vX.Y.Z`) and every plugin ref through `# renovate:` annotations, always as reviewed PRs.
+    - Release tags use the `git-tags` datasource, so the Spoke's Renovate needs no GitHub token. Renovate bumps only the version; `make hermes-lock` and `make plugins-pin` move the commit pins.
+    - Branch-tracked plugins use `git-refs` and get commit digests directly.
+    - `factory/tests/test_upstream_pins.py` fails until pins, lock and annotations agree. A local Renovate 41.60.4 dry run proposed exactly v0.23.6→v1.0.0, holographic v0.41.0→v0.44.1 and a TokenEconomizer digest for deliberately stale pins.
+
+### Security (Credential Gateway and Hermes Egress Lockdown, ADR-0010)
+- **Credential gateway:** the new `credential-gateway` service (`cmd/credential-gateway`, `internal/credgateway`, stdlib Go) is the only holder of the LLM API keys, the Telegram bot token and the Woodpecker token.
+  - It injects them on fixed `https` routes (`hub/credential-gateway/routes.yaml`), strips caller credentials, and redacts echoes from response headers and streamed bodies.
+  - It refuses private, metadata and CGNAT upstream addresses; only the Woodpecker route may reach the Tailnet.
+  - It writes an audit line per request without the credential. New SOPS profile `hub-credential-gateway`.
+- **Hermes holds placeholders only:** `aitown secrets apply` derives `hermes/credential-gateway.env` (placeholder + gateway base URL per configured key) and refuses any key without a route. The factory installer points Telegram at the gateway.
+- **Hermes egress lockdown:** Hermes is attached only to `internal: true` networks, so it has no internet, host, Tailnet or external DNS.
+  - Everything else it needs goes through `hermes-egress-proxy`, a second `sandbox-egress-proxy` instance with its own justified allowlist (`hub/hermes/egress-allowlist.yaml`).
+  - Plugin installation moved to the secret-less one-shot `hermes-bootstrap`.
+  - The Hermes extras the factory uses (`anthropic`, `telegram`, `firecrawl`, `mcp`) are hash-locked into the image, because Hermes v1 would otherwise install them from PyPI on first use.
+- **New audit check `sec-hub-hermes-credential-boundary`** (Critical, 11 mutation tests); the static audit now has 31 checks.
+- **Fixed:** the Hermes `environment:` block re-declared its secrets as `${VAR:-}`, which overrode the `env_file` values with empty strings. The Hermes secrets example used a file name the `hub-hermes-env` profile does not read.
+
+### Security (Web Research through Firecrawl with URL Provenance, ADR-0011)
+- **Web search and page reading for every profile:** `web_search` and `web_extract` use Firecrawl (`firecrawl-py`, hash-locked) through the credential gateway's new `firecrawl` route. Hermes holds a placeholder; the key lives only in `hub-credential-gateway`. `web.keyless_fallback: false` and an explicit backend keep Hermes from falling back to hosts that bypass the gateway. The `ddgs` extra and its search engines left the image and the Hermes allowlist.
+- **Gateway features:**
+  - `hosts` aliases serve a route at the root path. `firecrawl-py` drops a base path, so Hermes uses `http://aitown-firecrawl:8080`.
+  - `paths` allowlists the route's endpoints (only `/v2/search` and `/v2/scrape`).
+  - `provenance` enforces per-path JSON field allowlists (no `actions`, `headers`, `webhook`, `scrapeOptions`), records search results (`result_arrays`) and forwards a scrape only for a URL a search returned or a query-less page on a trusted documentation host. Refusals answer `403` without reaching Firecrawl and are logged as `provenance denied: <host>`.
+- **Audit:** `sec-hub-hermes-credential-boundary` also fails when a fetch-capable route has no provenance or accepts a dangerous field, or when the Hermes allowlist contains a route's upstream host (3 new mutation tests).
+
+### Fixed (Deploy Path to the VPSs)
+Found by reading the deploy path end to end before the first staging deploy:
+- **Hub secrets and compose now share a directory.** `aitown secrets apply` wrote the Hub `.env` files to `/opt/aitown/hub`, while `aitown provision` ran the compose stack from `/opt/aitown/repo/hub`. The default `--remote-repo` of `provision` and `security lockdown-ssh` is now `/opt/aitown` (`config.RemoteRepoDir`), so its `hub/` is the directory secrets, Komodo Periphery, the backup scripts and Ansible's `hub_stack_dir` already used. A test keeps every Hub destination and `hub_stack_dir` under it.
+- **New `aitown host sync --target hub|spoke|all`:** ships the committed tree (`git archive`, never untracked or gitignored files) over SSH to `/opt/aitown`, keeps existing directory modes and generated files, and records the commit in `/opt/aitown/.aitown-revision`. Nothing explained how the code reached the VPS before.
+- **Hub image verification works on the Hub.** The Ansible `hub_ops` role installs a checksum-pinned `cosign` (v3.1.6, new `security/artifacts.lock.yaml` entry), and `make hub-images-verify` checks SLSA provenance with `cosign verify-attestation --type slsaprovenance1`, which needs no GitHub login. `gh attestation verify` refuses to run without a login (verified in the gh v2.106.1 source), so it now runs only where `gh` is installed and logged in.
+- **First Hub boot no longer fails on Caddy.** While `HUB_TAILNET_IP` is not on the host, `aitown setup --role hub` starts only Headscale and reports `awaiting-tailnet` with the next steps; `aitown provision` prints the last lines of each remote setup and that status.
+- **New `aitown tailnet join --target hub|spoke|workstation`:** creates the Headscale user `aitown` and a single-use pre-auth key tagged `tag:<target>` (the tags the ACL allows), and passes it to `tailscale up --auth-key=file:/dev/stdin`, so the key never appears in a command line, a shell history or the output. Headscale's CLI flags and JSON output were checked against the pinned v0.29.8 image.
+- **`hub-core` template is complete.** `secrets apply` replaces the whole Hub `.env`, but the template lacked `AITOWN_IMAGE_PREFIX`, `AITOWN_REPOSITORY`, the five image digests and `SANDBOX_BASE_IMAGE`. A test now fails when `hub/compose.yaml` uses a variable the template does not define.
+- **New `spoke-argocd-repo` profile:** a read-only HTTPS repository Secret so Argo CD can read the private GitOps overlay (the `argocd` NetworkPolicy only allows Git over 443).
+- `hub/.env.example` and the `secrets list` descriptions now name `FIRECRAWL_API_KEY`.
+- Bootstrap runbook, quickstart, CLI reference, Hub stack, Spoke cluster, secrets runbook and both READMEs (en and pt-BR) follow the corrected order.
+- **Sandbox egress under gVisor:**
+  - Before: a `runsc` sandbox could not resolve `aitown-sandbox-egress-proxy`, because gVisor cannot reach Docker's embedded DNS on a user-defined network. Every proxied download failed (found by the Hub e2e run in CI).
+  - Now: the broker looks up the proxy's address on the sandbox network through the Docker API and pins it in the sandbox's `/etc/hosts` (`ExtraHosts`).
+- **CI on this branch:**
+  - The validate job installs `ansible-core` 2.22 into a Python 3.14 venv, because 2.22 needs Python 3.13 or newer.
+  - Two yamllint errors are fixed.
+  - Trivy exceptions are scoped and time-bounded:
+    - the read-only node-exporter host mounts;
+    - the Woodpecker build Role;
+    - the token-shaped eval input;
+    - the upstream `tea` 0.16.0 binary.
+  - The e2e checks read the tmpfs filesystem type as gVisor reports it, and the e2e Go pin matches production.
+- **Hermes image scan gate:**
+  - Before: trivy found 32 HIGH advisories, so the image never published:
+    - tar 7 in npm, node's bundled npm and pnpm;
+    - undici and brace-expansion in node's bundled npm;
+    - msgpack and urllib3 vendored by the pip of PM's Python.
+  - No npm release fixes the tar 7 advisories: the fix is tar 8, a new API that npm cannot load.
+  - Now: the image no longer stages npm or pnpm, and it strips node's bundled npm/npx and that pip. PM's own `tree_digest` refreshes the changed facts.
+  - The image scan passes with 0 HIGH/CRITICAL findings. The factory bootstrap converges exactly as before.
+  - PM now reports npm and pnpm as missing at startup. In this image that is expected, because nothing on this Hub runs them.
+- **Required `factory-pytest` check:** branch protection on `main` requires a check named `factory-pytest`. The Python 3.14/3.15 matrix reports one check per leg, so PRs waited forever for a check that never arrived. A `factory-pytest` gate job now reports the combined result. It fails if any leg fails or is cancelled, because a skipped required check would count as passing.
+
+### Changed (Hub and Spoke images, Komodo v2)
+- **Komodo v2.3.4:**
+  - Komodo now has a MongoDB 9.0.9 database (`komodo-mongo`, non-root).
+  - Core and Periphery use key-pair authentication with Periphery connecting out (no passkey).
+  - It has a declarative admin bootstrap and a ResourceSync from `/syncs/aitown`. See the migration in the upgrades runbook.
+- **Debian trixie:** the Hermes (`python:3.14.11-slim-trixie`) and sandbox-base (`debian:trixie-slim`) images moved to trixie. Go builds use `golang:1.27.5-alpine3.25`; runtimes use `alpine:3.25.0`.
+- **Hermes image:** PM's required tools (node, npm, pnpm, ffmpeg, ripgrep) are now staged, so the passive `install out of sync` notice is gone; only Chromium is left out. The image is about 2.7 GB.
+- **Sandbox base:** `tea` 0.16.0 (sha256-pinned in `security/artifacts.lock.yaml`) is now installed. A wrapper maps `AITOWN_FORGEJO_URL`/`AITOWN_FORGE_TOKEN` to `GITEA_INSTANCE_URL`/`GITEA_TOKEN`, so `tea pulls create` works without a login step.
+- **Spoke Renovate:**
+  - Chart 47.13.5 with Renovate 45.15.6, digest-pinned through `image.tag`.
+  - `renovate-env` now carries a read-only `RENOVATE_GITHUB_COM_TOKEN`, used for changelogs and GitHub-hosted datasources.
+- **Infra images refreshed:**
+  - Hub: Headscale, Caddy and the Go build/runtime bases.
+  - Spoke: cloudflared, node-exporter, vmagent and vmauth, plus the backup Jobs (Python trixie, restic 0.20.0).
+  - All are pinned by digest in `security/images.lock.yaml`.
+
+### Added
+- **Lead memory measurement and exit path (ADR-0009):**
+  - The Lead enables Holographic's local task-outcome journal (`fact_experience`) to measure whether recalled facts help.
+  - `factory/scripts/memory_export.py` exports the current facts and entities as a deterministic, read-only Markdown snapshot to version in Git. It refuses secret-like content, and agent terminals are blocked from it.
+- **Supply chain of the platform itself:** workflows pinned by commit SHA with least-privilege `permissions`, plus actionlint/zizmor. gitleaks, govulncheck, trivy (vuln/secret/misconfig), kubeconform and osv-scanner run in CI. Releases ship all three binaries with SBOM, checksums, cosign signatures and SLSA provenance. Hub images are built, scanned, signed and attested in CI, published to GHCR and consumed by digest (`hub/compose.build.yaml` for local builds). Base images are digest-pinned, Hermes is hash-locked, `factory/uv.lock` is added, and Renovate covers locks, templates and Dockerfiles.
+- **Product pipeline templates:** digest-pinned steps. A dedicated security workflow (gitleaks, trivy fs, semgrep, osv-scanner) runs on PRs and pushes. Delivery builds by digest, signs, attests CycloneDX, verifies and opens a GitOps promotion PR. `ci/woodpecker/pr/security` is a default required check.
+- **Spoke delivery path (ADR-0007):** Forgejo→Woodpecker webhooks and OAuth work. There are two CI pools: `ci` is `restricted` via MutatingAdmissionPolicy, and `ci-build` is `baseline` with a Localhost seccomp profile for Buildah. In-cluster registry/clone names resolve through CoreDNS→Envoy. Product onboarding runs through ApplicationSets with platform-owned namespaces.
+- **GitOps & admission (ADR-0008):** `spoke/policies` is reconciled by Argo CD. A dedicated `bootstrap` project; the `default` project is locked down; `sourceRepos` are exact and the cluster-resource allowlist is narrowed. `argocd`, `gateway-system`, `cert-manager` and `kyverno` get default-deny NetworkPolicies. Kyverno admits only signed, digest-pinned images from the internal registry in `product-*` namespaces. `hostUsers: false` is available as an opt-in toggle for `ci-build`.
+- **AI-native SDLC:** offline contract and scenario evals (`make factory-eval`, run in CI), an opt-in live eval runner with baselines, per-card/per-profile token and cost budgets with a kill switch, and memory provenance with quarantine and TTL for untrusted sources.
+- **Day-2 operations:**
+  - vmalert + Alertmanager (Telegram) with curated rules.
+  - Hub metrics shipped to the Spoke over the Tailnet.
+  - restic backups with consistent SQLite copies for Hub, Forgejo, Woodpecker and K3s, plus restore drills (`make backup-restore-drill`).
+  - Version-driven K3s and Argo CD upgrades.
+  - `DOCKER_GID` discovery, and the Hub pulls and verifies signed images instead of building.
+- **End-to-end tests:** Hub harness against the real broker, egress proxy and gVisor (`make e2e-hub`), Spoke PSA/CI/admission/NetworkPolicy proofs in kind (`make e2e-spoke`), and an `e2e.yml` workflow.
+
 ### Changed & Fixed (Pre-Release VPS Readiness)
 - **Headscale / Caddy Port Isolation:** Bound Headscale to `${HUB_PUBLIC_IP}:443` / `:3478` (`hub/.env.example`, `hub/compose.yaml`), freeing `${HUB_TAILNET_IP}:443` for Caddy internal TLS, and ignored generated `hub/headscale/config.yaml` in `.gitignore`.
 - **Hermes Entrypoint & `/toolchains` Permissions:** Added `hub/images/hermes/entrypoint.sh` (`aitown-hermes-entrypoint`) to reconcile Factory profiles/plugins into `HERMES_HOME` on startup, wired optional `./hermes/.env`, and guarded root-only `chown` in `aitown-toolchains-sync`.

@@ -304,7 +304,13 @@ def test_spec_paths_are_never_routine_and_keep_human_merge_and_docs_stay_routine
     "changes,expected_docs_only",
     [
         ([F(".spec/dotnet11-upgrade.md")], True),
-        ([F(".spec/sub/plan.md"), F("docs/arch.md"), F("AGENTS.md"), F("README.md")], True),
+        ([F(".spec/sub/plan.md"), F("docs/arch.md"), F("README.md")], True),
+        # Agent instruction files are never docs-only (full verification scope), even under docs/.
+        ([F("AGENTS.md")], False),
+        ([F("docs/arch.md"), F("AGENTS.md")], False),
+        ([F("docs/AGENTS.md")], False),
+        ([F("docs/prompts/system.md")], False),
+        ([F("docs/guide.md", previous_path="AGENTS.md")], False),
         ([F("./docs/nested/a.md"), F("/README.md")], True),
         ([F(".spec/a.md"), F("src/Program.cs")], False),
         ([F("docs/guide.md"), F("Makefile")], False),

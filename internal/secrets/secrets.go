@@ -17,6 +17,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/daviholandas/riseon.aitown/internal/config"
 	"github.com/daviholandas/riseon.aitown/internal/sshx"
 )
 
@@ -53,7 +54,7 @@ func Catalog(repoDir string) []Profile {
 			Name:        "hub-core",
 			Target:      "hub",
 			FilePath:    filepath.Join(secDir, "hub-core.sops.yaml"),
-			RemoteDest:  "/opt/aitown/hub/.env",
+			RemoteDest:  config.HubStackDir + "/.env",
 			Kind:        "hub-env",
 			Description: "Headscale, Cloudflare DNS-01, Komodo, and Hermes core environment",
 		},
@@ -61,9 +62,17 @@ func Catalog(repoDir string) []Profile {
 			Name:        "hub-hermes-env",
 			Target:      "hub",
 			FilePath:    filepath.Join(secDir, "hub-hermes.sops.yaml"),
-			RemoteDest:  "/opt/aitown/hub/hermes/.env",
+			RemoteDest:  config.HubStackDir + "/hermes/.env",
 			Kind:        "hub-env",
-			Description: "Hermes Agent LLM API keys, Telegram bot token, and Forgejo token",
+			Description: "Hermes Agent per-role forge tokens and dashboard password (no LLM/Telegram/Woodpecker/Firecrawl credential)",
+		},
+		{
+			Name:        CredentialGatewayProfile,
+			Target:      "hub",
+			FilePath:    filepath.Join(secDir, "hub-credential-gateway.sops.yaml"),
+			RemoteDest:  config.HubStackDir + "/credential-gateway/.env",
+			Kind:        "hub-env",
+			Description: "LLM API keys, Telegram bot, Woodpecker and Firecrawl tokens held only by the credential gateway",
 		},
 		{
 			Name:        "spoke-cloudflare",
@@ -98,6 +107,14 @@ func Catalog(repoDir string) []Profile {
 			Description: "Grafana initial admin credentials",
 		},
 		{
+			Name:        "spoke-argocd-repo",
+			Target:      "spoke",
+			FilePath:    filepath.Join(secDir, "spoke-argocd-repo.sops.yaml"),
+			RemoteDest:  "argocd/aitown-gitops-repo",
+			Kind:        "k8s-manifest",
+			Description: "Read-only HTTPS credential Argo CD uses to fetch the private GitOps overlay repository",
+		},
+		{
 			Name:        "spoke-renovate",
 			Target:      "spoke",
 			FilePath:    filepath.Join(secDir, "spoke-renovate.sops.yaml"),
@@ -112,6 +129,54 @@ func Catalog(repoDir string) []Profile {
 			RemoteDest:  "gateway-system/cloudflared-tunnel-token",
 			Kind:        "k8s-manifest",
 			Description: "Cloudflare Tunnel (cloudflared) token for zero-port Spoke public apps ingress",
+		},
+		{
+			Name:        "hub-monitoring",
+			Target:      "hub",
+			FilePath:    filepath.Join(secDir, "hub-monitoring.sops.yaml"),
+			RemoteDest:  config.HubStackDir + "/monitoring/.env",
+			Kind:        "hub-env",
+			Description: "Bearer token the Hub vmagent uses to remote_write metrics to the Spoke",
+		},
+		{
+			Name:        "hub-backup",
+			Target:      "hub",
+			FilePath:    filepath.Join(secDir, "hub-backup.sops.yaml"),
+			RemoteDest:  config.HubStackDir + "/backup/.env",
+			Kind:        "hub-env",
+			Description: "restic repository, password and S3 credentials for Hub backups",
+		},
+		{
+			Name:        "spoke-alertmanager",
+			Target:      "spoke",
+			FilePath:    filepath.Join(secDir, "spoke-alertmanager.sops.yaml"),
+			RemoteDest:  "monitoring/alertmanager-config",
+			Kind:        "k8s-manifest",
+			Description: "Alertmanager configuration with the dedicated Telegram alerting bot",
+		},
+		{
+			Name:        "spoke-vmauth",
+			Target:      "spoke",
+			FilePath:    filepath.Join(secDir, "spoke-vmauth.sops.yaml"),
+			RemoteDest:  "monitoring/vmauth-ingest-config",
+			Kind:        "k8s-manifest",
+			Description: "vmauth bearer-token configuration for the Tailnet metrics ingest",
+		},
+		{
+			Name:        "spoke-backup-forge",
+			Target:      "spoke",
+			FilePath:    filepath.Join(secDir, "spoke-backup-forge.sops.yaml"),
+			RemoteDest:  "forge/backup-restic",
+			Kind:        "k8s-manifest",
+			Description: "restic credentials for Forgejo and K3s datastore backups",
+		},
+		{
+			Name:        "spoke-backup-ci",
+			Target:      "spoke",
+			FilePath:    filepath.Join(secDir, "spoke-backup-ci.sops.yaml"),
+			RemoteDest:  "ci/backup-restic",
+			Kind:        "k8s-manifest",
+			Description: "restic credentials for Woodpecker server state backups",
 		},
 	}
 }
@@ -139,45 +204,59 @@ func formatDotenvValue(v string) string {
 	return v
 }
 
-func formatHubEnv(plaintext string) (string, error) {
+// hubEnvMap returns the key/values of a Kubernetes-style Secret manifest (data is base64-decoded, stringData wins),
+// or nil when plaintext is not such a manifest (already KEY=VALUE).
+func hubEnvMap(plaintext string) (map[string]string, error) {
 	var doc struct {
 		Data       map[string]string `yaml:"data"`
 		StringData map[string]string `yaml:"stringData"`
 	}
-	if err := yaml.Unmarshal([]byte(plaintext), &doc); err == nil && (len(doc.Data) > 0 || len(doc.StringData) > 0) {
-		merged := make(map[string]string, len(doc.Data)+len(doc.StringData))
-		for k, v := range doc.Data {
-			if decoded, decErr := base64.StdEncoding.DecodeString(strings.TrimSpace(v)); decErr == nil {
-				merged[k] = string(decoded)
-			} else {
-				merged[k] = v
-			}
-		}
-		for k, v := range doc.StringData {
+	if err := yaml.Unmarshal([]byte(plaintext), &doc); err != nil || (len(doc.Data) == 0 && len(doc.StringData) == 0) {
+		return nil, nil
+	}
+	merged := make(map[string]string, len(doc.Data)+len(doc.StringData))
+	for k, v := range doc.Data {
+		if decoded, decErr := base64.StdEncoding.DecodeString(strings.TrimSpace(v)); decErr == nil {
+			merged[k] = string(decoded)
+		} else {
 			merged[k] = v
 		}
-		keys := make([]string, 0, len(merged))
-		for k := range merged {
-			if !safeEnvKeyRE.MatchString(k) {
-				return "", fmt.Errorf("invalid env key %q in hub secret", k)
-			}
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		var b strings.Builder
-		for _, k := range keys {
-			v := merged[k]
-			if strings.ContainsAny(v, "\r\n") {
-				return "", fmt.Errorf("env value for %s contains newline", k)
-			}
-			b.WriteString(k)
-			b.WriteByte('=')
-			b.WriteString(formatDotenvValue(v))
-			b.WriteByte('\n')
-		}
-		return b.String(), nil
 	}
-	return plaintext, nil
+	for k, v := range doc.StringData {
+		merged[k] = v
+	}
+	for k, v := range merged {
+		if !safeEnvKeyRE.MatchString(k) {
+			return nil, fmt.Errorf("invalid env key %q in hub secret", k)
+		}
+		if strings.ContainsAny(v, "\r\n") {
+			return nil, fmt.Errorf("env value for %s contains newline", k)
+		}
+	}
+	return merged, nil
+}
+
+func formatHubEnv(plaintext string) (string, error) {
+	merged, err := hubEnvMap(plaintext)
+	if err != nil {
+		return "", err
+	}
+	if merged == nil {
+		return plaintext, nil
+	}
+	keys := make([]string, 0, len(merged))
+	for k := range merged {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var b strings.Builder
+	for _, k := range keys {
+		b.WriteString(k)
+		b.WriteByte('=')
+		b.WriteString(formatDotenvValue(merged[k]))
+		b.WriteByte('\n')
+	}
+	return b.String(), nil
 }
 
 // Decrypt locally decrypts a SOPS-encrypted file via `sops -d` on stdout.
@@ -221,6 +300,8 @@ func EncryptFile(ctx context.Context, runner CommandRunner, prof Profile, source
 }
 
 // ApplyResult records one applied or skipped secret profile.
+type derivedEnv struct{ dest, content string }
+
 type ApplyResult struct {
 	Profile string `json:"profile"`
 	Target  string `json:"target"`
@@ -262,6 +343,16 @@ func Apply(
 		if err != nil {
 			return results, err
 		}
+		// The gateway profile also yields the Hermes placeholder file; derive it before anything is streamed so a
+		// bad profile fails closed without touching either host file.
+		var derived []derivedEnv
+		if prof.Name == CredentialGatewayProfile {
+			hermesEnv, derr := HermesGatewayEnv(plaintext)
+			if derr != nil {
+				return results, derr
+			}
+			derived = append(derived, derivedEnv{dest: HermesGatewayEnvDest, content: hermesEnv})
+		}
 		if prof.Kind == "hub-env" {
 			plaintext, err = formatHubEnv(plaintext)
 			if err != nil {
@@ -275,6 +366,12 @@ func Apply(
 				Status:  "dry-run",
 				Detail:  fmt.Sprintf("decrypted %d bytes for %s (%s)", len(plaintext), prof.RemoteDest, prof.Kind),
 			})
+			for _, d := range derived {
+				results = append(results, ApplyResult{
+					Profile: prof.Name, Target: prof.Target, Status: "dry-run",
+					Detail: fmt.Sprintf("derived %d bytes of placeholders for %s", len(d.content), d.dest),
+				})
+			}
 			continue
 		}
 		if sshClient == nil {
@@ -289,6 +386,16 @@ func Apply(
 			)
 			if _, err := sshClient.RunWithInput(ctx, sshx.TargetHub, strings.NewReader(plaintext), remoteCmd); err != nil {
 				return results, fmt.Errorf("stream %s to hub: %w", prof.Name, err)
+			}
+			for _, d := range derived {
+				derivedCmd := fmt.Sprintf(
+					"sudo install -d -m 0700 %q && sudo sh -c 'umask 077 && cat > %q'",
+					filepath.Dir(d.dest),
+					d.dest,
+				)
+				if _, err := sshClient.RunWithInput(ctx, sshx.TargetHub, strings.NewReader(d.content), derivedCmd); err != nil {
+					return results, fmt.Errorf("stream %s placeholders to hub: %w", prof.Name, err)
+				}
 			}
 		case "spoke":
 			remoteCmd := "sudo k3s kubectl apply -f -"

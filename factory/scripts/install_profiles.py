@@ -659,6 +659,64 @@ def remove_retired_plugins(h: Hermes, names: list[str]) -> list[str]:
     return changes
 
 
+def unlisted_pinned_plugins(h: Hermes, profile: str) -> list[str]:
+    """Pinned factory plugins installed in a managed profile that plugins.yaml does not list for it.
+
+    Only factory-pinned plugins are considered (never operator plugins), and only managed profiles, so a plugin
+    narrowed to fewer profiles (e.g. Lead-only memory, ADR-0009) is withdrawn from the others on the next sync.
+    """
+    if profile == "default":
+        return []
+    plugins_dir = h.profile_dir(profile) / "plugins"
+    return [
+        plugin for plugin, spec in plugin_specs().items()
+        if profile not in spec["profiles"] and ((plugins_dir / plugin).is_symlink() or (plugins_dir / plugin).exists())
+    ]
+
+
+def remove_unlisted_plugins(h: Hermes, names: list[str]) -> list[str]:
+    """Remove pinned plugins from managed profiles that plugins.yaml no longer lists them for."""
+    changes: list[str] = []
+    for p in names:
+        stale = unlisted_pinned_plugins(h, p)
+        if not stale:
+            continue
+        pdir = h.profile_dir(p)
+        meta_path = pdir / "plugins" / ".install-metadata.json"
+        meta: dict | None = None
+        if meta_path.is_file():
+            try:
+                loaded = json.loads(meta_path.read_text(encoding="utf-8"))
+                meta = loaded if isinstance(loaded, dict) else None
+            except (OSError, ValueError):
+                meta = None
+        cfg_path = pdir / "config.yaml"
+        rt_data, _ = read_config(cfg_path)
+        meta_changed = cfg_changed = False
+        for plugin in stale:
+            plugin_path = pdir / "plugins" / plugin
+            if plugin_path.is_symlink() or plugin_path.is_file():
+                plugin_path.unlink()
+            else:
+                shutil.rmtree(plugin_path)
+            changes.append(f"{p}: plugin {plugin} removed (not listed for this profile)")
+            if meta is not None and plugin in meta:
+                del meta[plugin]
+                meta_changed = True
+            plugins_cfg = rt_data.get("plugins") if isinstance(rt_data, dict) else None
+            if isinstance(plugins_cfg, dict):
+                for list_key in ("enabled", "disabled"):
+                    entries = plugins_cfg.get(list_key)
+                    if isinstance(entries, list) and plugin in entries:
+                        plugins_cfg[list_key] = [item for item in entries if item != plugin]
+                        cfg_changed = True
+        if meta_changed and meta is not None:
+            meta_path.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+        if cfg_changed and rt_data is not None:
+            dump_config(cfg_path, rt_data)
+    return changes
+
+
 LOCAL_PREFIX = "local:"
 
 
@@ -1068,6 +1126,7 @@ def apply_plugins(h: Hermes, names: list[str]) -> list[str]:
     require_no_pending_publications(h.home)
     changes = []
     changes += remove_retired_plugins(h, names)
+    changes += remove_unlisted_plugins(h, names)
     disabled_by_profile: dict[str, set[str]] = {}
     for p in names:
         _, live = read_config(h.profile_dir(p) / "config.yaml")
@@ -1205,10 +1264,29 @@ HOME_DEFAULT_KEYS = (
 )
 
 
+# On the Hub, Hermes holds no Telegram token and has no route to api.telegram.org: the Bot API is reached through the
+# credential gateway, which injects the real token into the path (hub/compose.yaml, ADR-0010). Anywhere else the
+# variable is unset and Hermes talks to api.telegram.org directly.
+TELEGRAM_BOT_API_ENV = "AITOWN_TELEGRAM_BOT_API_URL"
+
+
+def home_policy() -> dict:
+    """Flattened root-home policy: factory/home.yaml plus deployment overlays derived from the environment."""
+    policy = flatten(load_yaml(FACTORY / "home.yaml"))
+    api = os.environ.get(TELEGRAM_BOT_API_ENV, "").strip().rstrip("/")
+    if api:
+        if not re.match(r"^https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?$", api):
+            raise SystemExit(f"ERROR: {TELEGRAM_BOT_API_ENV}={api!r} is not a plain http(s) base URL")
+        # PTB appends the token to these; the gateway swaps the placeholder token for the real one.
+        policy["platforms.telegram.extra.base_url"] = f"{api}/bot"
+        policy["platforms.telegram.extra.base_file_url"] = f"{api}/file/bot"
+    return policy
+
+
 def home_drift_keys(h: Hermes) -> dict:
     _, have = read_config(h.home / "config.yaml")
     drift = {}
-    for dotted, value in flatten(load_yaml(FACTORY / "home.yaml")).items():
+    for dotted, value in home_policy().items():
         node, leaf = _walk(have, dotted, create=False)
         if dotted.startswith(HOME_DEFAULT_KEYS):
             if node is None or leaf not in node:
@@ -1557,6 +1635,7 @@ def drift_report(h: Hermes, names: list[str], skip_plugins: bool) -> list[str]:
                     or has_marker
                 ):
                     drift.append(f"{p}: retired plugin {plugin} present")
+            drift += [f"{p}: plugin {plugin} present but not listed for this profile" for plugin in unlisted_pinned_plugins(h, p)]
         drift += [
             f"{p}: plugin {plugin} at {(installed_plugin_ref(h, p, plugin) or 'none')[:12]} (want {plugin_want(s)[:12]})"
             for plugin, s in plugin_specs().items() for p in s["profiles"]

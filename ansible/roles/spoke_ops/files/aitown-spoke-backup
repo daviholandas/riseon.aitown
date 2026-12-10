@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+# aitown-spoke-backup: consistent K3s datastore backup + encrypted offsite restic upload (Spoke host).
+#
+# K3s runs on SQLite (kine), so `k3s etcd-snapshot` does not apply: the datastore is copied with the SQLite online
+# backup API (`sqlite3 .backup`, WAL-safe while the API server writes) and verified with PRAGMA integrity_check.
+# Without the secrets-encryption key material the encrypted Secrets in that database are unreadable, so the
+# server token, credentials and TLS directories (which hold encryption-config.json) travel in the same snapshot.
+#
+# restic credentials come from the Kubernetes Secret forge/backup-restic (key RESTIC_REPOSITORY_K3S selects this
+# repository). They are cached in /etc/aitown/backup.env (0600) so a dead API server can still be backed up.
+# Success/failure is exported as node-exporter textfile metrics (BackupStale / BackupFailed alerts).
+# Test seams (never set in production): AITOWN_ROOT, K3S_DIR, K3S_ETC, AITOWN_BACKUP_ENV, AITOWN_RESTIC_BIN,
+# AITOWN_SKIP_KUBECTL=1.
+set -Eeuo pipefail
+umask 077
+
+ROOT="${AITOWN_ROOT:-/var/lib/aitown}"
+K3S_DIR="${K3S_DIR:-/var/lib/rancher/k3s}"
+K3S_ETC="${K3S_ETC:-/etc/rancher/k3s}"
+ENV_CACHE="${AITOWN_BACKUP_ENV:-/etc/aitown/backup.env}"
+RESTIC_BIN="${AITOWN_RESTIC_BIN:-/usr/local/bin/restic}"
+STAGING="$ROOT/backup-staging"
+STATE="$ROOT/backup-state"
+TEXTFILE="$ROOT/textfile"
+mkdir -p "$STAGING" "$STATE" "$TEXTFILE"
+
+exec 9>"$STATE/k3s-backup.lock"
+flock -n 9 || { echo "another k3s backup is running" >&2; exit 0; }
+START=$(date +%s)
+
+write_metrics() { # $1 = 1 | 0
+  local now last tmp
+  now=$(date +%s)
+  last=$(cat "$STATE/k3s.last_success" 2>/dev/null || echo 0)
+  if [[ "$1" == "1" ]]; then echo "$now" >"$STATE/k3s.last_success"; last=$now; fi
+  tmp=$(mktemp "$TEXTFILE/.aitown_backup_k3s.XXXXXX")
+  {
+    echo "aitown_backup_last_run_timestamp_seconds{backup=\"k3s\"} $now"
+    echo "aitown_backup_last_run_success{backup=\"k3s\"} $1"
+    echo "aitown_backup_duration_seconds{backup=\"k3s\"} $((now - START))"
+    [[ "$last" -gt 0 ]] && echo "aitown_backup_last_success_timestamp_seconds{backup=\"k3s\"} $last"
+  } >"$tmp"
+  chmod 0644 "$tmp"
+  mv -f "$tmp" "$TEXTFILE/aitown_backup_k3s.prom"
+}
+clean_staging() { find "$STAGING" -mindepth 1 -delete 2>/dev/null || true; }
+on_error() {
+  local rc=$?
+  echo "aitown-spoke-backup FAILED (exit $rc)" >&2
+  write_metrics 0 || true
+  clean_staging
+  exit "$rc"
+}
+trap on_error ERR
+
+# Refresh the credential cache from the cluster when possible, then load it WITHOUT shell evaluation.
+refresh_credentials() {
+  [[ "${AITOWN_SKIP_KUBECTL:-0}" == "1" ]] && return 0
+  local out
+  if out=$(k3s kubectl -n forge get secret backup-restic \
+      -o go-template='{{range $k,$v := .data}}{{$k}}={{$v | base64decode}}{{"\n"}}{{end}}' 2>/dev/null) && [[ -n "$out" ]]; then
+    install -d -m 0700 "$(dirname "$ENV_CACHE")"
+    printf '%s\n' "$out" >"$ENV_CACHE.tmp"
+    chmod 0600 "$ENV_CACHE.tmp"
+    mv -f "$ENV_CACHE.tmp" "$ENV_CACHE"
+  fi
+}
+load_credentials() {
+  local k v
+  [[ -f "$ENV_CACHE" ]] || { echo "no restic credentials: apply the backup-restic secret (secrets/examples/spoke-backup-forge.example.yaml)" >&2; return 1; }
+  while IFS='=' read -r k v; do
+    [[ "$k" =~ ^(RESTIC_[A-Z0-9_]+|AWS_[A-Z0-9_]+)$ ]] || continue
+    export "$k=$v"
+  done <"$ENV_CACHE"
+  : "${RESTIC_REPOSITORY_K3S:?RESTIC_REPOSITORY_K3S missing in the backup-restic secret}"
+  export RESTIC_REPOSITORY="$RESTIC_REPOSITORY_K3S"
+  : "${RESTIC_PASSWORD:?RESTIC_PASSWORD missing}"
+}
+
+refresh_credentials
+load_credentials
+
+clean_staging
+db="$K3S_DIR/server/db/state.db"
+[[ -f "$db" ]] || { echo "K3s datastore $db not found" >&2; false; }
+mkdir -p "$STAGING/k3s/server/db"
+sqlite3 "$db" ".timeout 30000" ".backup '$STAGING/k3s/server/db/state.db'"
+[[ "$(sqlite3 "$STAGING/k3s/server/db/state.db" 'PRAGMA integrity_check;')" == "ok" ]] || { echo "datastore snapshot failed integrity_check" >&2; false; }
+# Key material needed to read the encrypted Secrets and keep existing kubeconfigs/tokens valid.
+for p in server/token server/agent-token server/cred server/tls; do
+  [[ -e "$K3S_DIR/$p" ]] && { mkdir -p "$STAGING/k3s/$(dirname "$p")"; cp -a "$K3S_DIR/$p" "$STAGING/k3s/$p"; }
+done
+if [[ -d "$K3S_ETC" ]]; then
+  mkdir -p "$STAGING/etc-rancher-k3s"
+  find "$K3S_ETC" -maxdepth 1 -type f \( -name 'config.yaml' -o -name 'psa-config.yaml' -o -name '*.yaml.d' \) -exec cp -a {} "$STAGING/etc-rancher-k3s/" \;
+fi
+[[ -f "$STAGING/k3s/server/cred/encryption-config.json" ]] || echo "warning: encryption-config.json not found (secrets encryption off?)" >&2
+date -u +%FT%TZ >"$STAGING/backup-time.txt"
+
+"$RESTIC_BIN" snapshots >/dev/null 2>&1 || "$RESTIC_BIN" init
+"$RESTIC_BIN" backup "$STAGING" --tag k3s --host aitown-spoke --exclude-caches
+"$RESTIC_BIN" forget --tag k3s --host aitown-spoke --keep-daily 7 --keep-weekly 4 --keep-monthly 6 --prune
+if [[ "$(date +%u)" == "7" ]]; then "$RESTIC_BIN" check --read-data-subset=10%; else "$RESTIC_BIN" check; fi
+
+clean_staging
+write_metrics 1
+echo "aitown-spoke-backup OK"

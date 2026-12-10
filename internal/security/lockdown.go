@@ -6,6 +6,7 @@ import (
 	"path"
 	"strings"
 
+	"github.com/daviholandas/riseon.aitown/internal/config"
 	"github.com/daviholandas/riseon.aitown/internal/sshx"
 )
 
@@ -38,7 +39,7 @@ func LockdownSSH(ctx context.Context, client *sshx.Client, target, remoteRepoDir
 
 	repo := strings.TrimSpace(remoteRepoDir)
 	if repo == "" {
-		repo = "/opt/aitown/repo"
+		repo = config.RemoteRepoDir
 	}
 	if strings.ContainsAny(repo, " \t\r\n;&|`$<>'\"") {
 		return nil, fmt.Errorf("invalid remote repository path %q", remoteRepoDir)

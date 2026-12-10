@@ -50,13 +50,18 @@ enforce:
               - provider: nous
                 model: google/gemini-4-argon
         default: fast
+  # Never `local`: the Hermes container holds the forge tokens and the factory state. Static audit sec-factory-sandbox
+  # fails if any factory profile or policy selects the local backend.
   terminal:
-    backend: local
+    backend: aitown-sandbox
+    degraded_mode: fail
   security:
     allow_lazy_installs: false
   web:
-    backend: ddgs
-    search_backend: ddgs
+    backend: firecrawl
+    search_backend: firecrawl
+    extract_backend: firecrawl
+    keyless_fallback: false
   sessions:
     auto_prune: false
   agent:
@@ -114,11 +119,14 @@ enforce:
       recall_indicator: false
       embeddings: "off"
       rerank: "off"
+      experience: "on"
+      experience_trace: "off"
+      graph_expansion: "off"
 union:
   agent.disabled_toolsets: [cronjob, code_execution]
   skills.disabled: [factory-onboarding, git-workflow, kanban-coordination, omp-synergy, paperclip-dispatch, subagent-specialization, claude-code, codex, computer-use]
   skills.auto_load: [factory-architect-lead]
-  plugins.enabled: [aitown-governance, advanced-delegation, hermes-security, quota, tokeneconomizer, google, hermes-mobile-app-connector, holographic]
+  plugins.enabled: [aitown-governance, advanced-delegation, hermes-security, quota, tokeneconomizer, google, hermes-mobile-app-connector, holographic, aitown-sandbox]
 defaults:
   approvals:
     mode: manual
@@ -165,5 +173,5 @@ remove_values:
   mcp_servers.paperclip: ["*"]
 remove_from_list:
   plugins.enabled: [antigravity-oauth, antigravity-subscription-directsdk, snyk, bubblewrap, hindsight]
-  plugins.disabled: [antigravity-oauth, antigravity-subscription-directsdk, snyk, bubblewrap, hindsight]
+  plugins.disabled: [antigravity-oauth, antigravity-subscription-directsdk, snyk, bubblewrap, hindsight, aitown-sandbox]
 disable_unpinned_npx_mcp: true

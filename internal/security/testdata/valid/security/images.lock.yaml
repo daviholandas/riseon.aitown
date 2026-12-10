@@ -1,0 +1,16 @@
+---
+images:
+  - image: "ghcr.io/juanfont/headscale:v0.29.4"
+    digest: "sha256:8833f828b414c0907b7e5c71da76473216fe17cce0818a166b536ec552c0903f"
+  - image: "ghcr.io/caddybuilds/caddy-cloudflare:2.10.0-alpine"
+    digest: "sha256:7f58fd7dfe381b17edbac0fdbab88d97f3429e44533cfdf01828bee681dc7d93"
+  - image: "docker.io/library/debian:bookworm-slim"
+    digest: "sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e"
+  - image: "docker.io/cloudflare/cloudflared:2025.8.0"
+    digest: "sha256:eb5c9324efe3b8e8a48612423dd912f76fa93cf138923e7eda5d1a9805057757"
+  - image: "quay.io/jetstack/cert-manager-controller:v1.18.1"
+    digest: "sha256:aed7274ed7007d8be144253978807453391d2b8b3a634ef9a6eb4e720f866239"
+    indirect: true
+    via: "cert-manager Helm chart"
+
+blocked: []

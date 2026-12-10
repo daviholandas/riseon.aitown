@@ -1,48 +1,16 @@
 ---
-# Template for a delivered product with opt-in public HTTPS exposure.
-# Only namespaces labeled `aitown.io/public-ingress: "allowed"` can attach to Envoy `public-gateway`.
-apiVersion: v1
-kind: Namespace
-metadata:
-  name: product-demo-prod
-  labels:
-    aitown.io/stage: production
-    aitown.io/public-ingress: "allowed"
-    pod-security.kubernetes.io/enforce: restricted
-    pod-security.kubernetes.io/audit: restricted
-    pod-security.kubernetes.io/warn: restricted
----
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: default-deny-all
-  namespace: product-demo-prod
-spec:
-  podSelector: {}
-  policyTypes:
-    - Ingress
-    - Egress
----
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: allow-gateway-ingress-only
-  namespace: product-demo-prod
-spec:
-  podSelector:
-    matchLabels:
-      app.kubernetes.io/name: demo-app
-  policyTypes:
-    - Ingress
-  ingress:
-    - from:
-        - namespaceSelector:
-            matchLabels:
-              kubernetes.io/metadata.name: gateway-system
-      ports:
-        - protocol: TCP
-          port: 8080
----
+# PRODUCT-OWNED workload (Argo CD project `products`): only namespaced workload kinds are permitted
+# (Deployment, StatefulSet, Job/CronJob, Service, ConfigMap, ServiceAccount, PVC, HTTPRoute, HPA, PDB).
+# Namespace, NetworkPolicy, ResourceQuota and LimitRange are platform-owned (../onboarding).
+#
+# PersistentVolumeClaims: add `argocd.argoproj.io/sync-options: Prune=false,Delete=false` so that removing the manifest
+# (or the Application) never deletes the data.
+#
+# Image: immutable digest published by the Woodpecker `container-delivery` workflow to the Forgejo OCI registry.
+# Replace `<org>/<app>` with the Forgejo repository path and `<digest>` with the 64-hex `sha256` printed by the
+# `push-immutable-digest` step (`Published immutable digest ...`). Tags are not accepted. Admission (Kyverno, ADR-0008)
+# additionally requires the image to come from `registry.internal.<domain>` and to carry a cosign signature made by the
+# Woodpecker pipeline; unsigned, tag-only or foreign-registry images are rejected when the Pod/Deployment is created.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -69,7 +37,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: app
-          image: ghcr.io/example/demo-app:1.0.0
+          image: registry.internal.example.com/<org>/<app>@sha256:<digest>
           ports:
             - containerPort: 8080
           securityContext:

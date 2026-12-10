@@ -1503,12 +1503,12 @@ def test_decision_requests_blocker_taxonomy_recovery_and_flow_metrics(tmp_path, 
     assert fm["median_run_duration_s"] == 180.0
     assert fm["first_time_approval_rate_pct"] == 50.0
 
-    # Guard blocks memory writes for workers while allowing read/recall and Lead writes
+    # Workers have no long-term memory (ADR-0009): writes and recalls are blocked; Lead writes go through the policy
     blk = guards.check_tool_call("memory_retain", {"text": "lesson"}, profile="engineer")
     assert blk and blk["action"] == "block"
-    assert guards.check_tool_call("memory_recall", {"query": "dotnet"}, profile="engineer") is None
+    assert guards.check_tool_call("memory_recall", {"query": "dotnet"}, profile="engineer")["action"] == "block"
     assert guards.check_tool_call("memory", {"action": "store", "text": "x"}, profile="reviewer")["action"] == "block"
-    assert guards.check_tool_call("memory_retain", {"text": "lesson"}, profile="architect-lead") is None
+    assert guards.check_tool_call("memory_retain", {"text": "[prov source=agent card=t_1] lesson"}, profile="architect-lead")["action"] == "modify"
 
 
 def test_runtime_version_discovers_shims_and_workspaces_exposes_capabilities(tmp_path):

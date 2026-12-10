@@ -20,35 +20,9 @@ assert spec and spec.loader
 installer = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(installer)
 
-
-def cfg(name: str) -> dict:
-    return yaml.safe_load((PROFILES / name / "config.yaml").read_text(encoding="utf-8"))
-
-
-def family(model: str) -> str:
-    m = model.split("/")[-1].lower()
-    for prefix, fam in [("gpt", "openai"), ("claude", "anthropic"), ("gemini", "google"), ("glm", "zhipu"),
-                        ("deepseek", "deepseek"), ("kimi", "moonshot"), ("mimo", "xiaomi"), ("qwen", "qwen")]:
-        if m.startswith(prefix):
-            return fam
-    raise AssertionError(f"unknown model family: {model}")
-
-
-def all_routes(c: dict):
-    yield c["model"]["provider"], c["model"]["default"]
-    for fb in c.get("fallback_providers", []):
-        yield fb["provider"], fb["model"]
-    for opt in c.get("delegation", {}).get("backends", {}).get("model_map", {}).get("options", []):
-        yield opt["provider"], opt["model"]
-        for fb in opt.get("fallback_providers", []):
-            yield fb["provider"], fb["model"]
-    for aux in (c.get("auxiliary") or {}).values():
-        if isinstance(aux, dict):
-            if aux.get("provider") and aux.get("model"):
-                yield aux["provider"], aux["model"]
-            for fb in aux.get("fallback_chain", []):
-                if isinstance(fb, dict) and fb.get("provider") and fb.get("model"):
-                    yield fb["provider"], fb["model"]
+import sys  # noqa: E402
+sys.path.insert(0, str(REPO))
+from evals.contracts import all_routes, cfg, family  # noqa: E402,F401  (shared with the offline contract evals)
 
 
 def test_profile_set_is_exact():
@@ -193,21 +167,29 @@ def test_plugins_pinned_to_full_sha_and_known_profiles():
         assert re.fullmatch(r"[0-9a-f]{40}", s["ref"]), name
     assert plugins["advanced-delegation"]["profiles"] == ["architect-lead", "engineer", "reviewer"]
     assert plugins["hermes-security"]["profiles"] == ["architect-lead"]
-    assert plugins["aitown-sandbox"]["profiles"] == ["engineer", "reviewer"]
+    # The orchestrator also runs its terminal in a (credential-free) sandbox: no profile may stay on `local`.
+    assert plugins["aitown-sandbox"]["profiles"] == ["architect-lead", "engineer", "reviewer"]
     assert plugins["aitown-governance"]["profiles"] == ["architect-lead", "engineer", "reviewer"]
     assert plugins["google"]["profiles"] == ["architect-lead", "engineer", "reviewer"]
     assert plugins["hermes-mobile-app-connector"]["profiles"] == ["architect-lead"]
     assert plugins["hermes-mobile-app-connector"]["dashboard_home"] is True
-    assert plugins["holographic"]["profiles"] == ["architect-lead", "engineer", "reviewer"]
+    # Long-term memory is Lead-only (ADR-0009).
+    assert plugins["holographic"]["profiles"] == ["architect-lead"]
     assert "hermes-mobile-app-connector" in cfg("architect-lead")["plugins"]["enabled"]
-    for name in ALL:
-        c = cfg(name)
-        assert c["memory"]["provider"] == "holographic", name
-        assert "holographic" in c["plugins"]["enabled"], name
-        store = c["plugins"]["hermes-memory-store"]
-        assert store["db_path"] == "/var/lib/aitown/hermes-home/memory/factory_memory.db", name
-        assert store["embeddings"] == "off", name
-        assert store["rerank"] == "off", name
+    lead = cfg("architect-lead")
+    assert lead["memory"]["provider"] == "holographic"
+    assert "holographic" in lead["plugins"]["enabled"]
+    store = lead["plugins"]["hermes-memory-store"]
+    assert store["db_path"] == "/var/lib/aitown/hermes-home/memory/factory_memory.db"
+    assert store["embeddings"] == "off" and store["rerank"] == "off"
+    assert store["experience"] == "on" and store["graph_expansion"] == "off"
+    for worker in WORKERS:
+        c = cfg(worker)
+        assert "provider" not in c["memory"], worker
+        assert c["memory"]["memory_enabled"] is False and c["memory"]["user_profile_enabled"] is False, worker
+        assert {"memory", "session_search"} <= set(c["agent"]["disabled_toolsets"]), worker
+        assert "holographic" not in c["plugins"]["enabled"], worker
+        assert "hermes-memory-store" not in c["plugins"], worker
     for worker in WORKERS:
         assert "hermes-mobile-app-connector" not in cfg(worker)["plugins"]["enabled"]
     assert "security-guidance" in cfg("engineer")["plugins"]["enabled"]
@@ -310,7 +292,8 @@ def test_engineer_and_reviewer_skills_support_spec_draft_pr_and_docs_only_verifi
     eng_skill = (PROFILES / "engineer" / "skills" / "factory-engineer" / "SKILL.md").read_text(encoding="utf-8")
     eng_lower = eng_skill.lower()
     assert "spec / docs-only diff" in eng_lower
-    assert "gh pr create --draft" in eng_lower
+    assert "gh pr create --draft" in eng_lower and "tea pulls create" in eng_lower
+    assert "never docs-only" in eng_lower and "root `agents.md`" not in eng_lower
     assert "gitleaks" in eng_lower
     assert "baseline-red" in eng_lower
 
@@ -319,6 +302,7 @@ def test_engineer_and_reviewer_skills_support_spec_draft_pr_and_docs_only_verifi
     assert "100% spec/docs pr" in rev_lower
     assert "docs_only" in rev_lower
     assert "gitleaks" in rev_lower
+    assert "root `agents.md`" not in rev_lower and "never `docs_only`" in rev_lower
 
 
 def test_engineer_and_reviewer_skills_github_app_git_and_goal_mode_block_guidance():
@@ -339,18 +323,24 @@ def test_engineer_and_reviewer_skills_github_app_git_and_goal_mode_block_guidanc
 def test_engineer_and_reviewer_skills_workflow_write_and_audit_guardrails():
     eng_skill = (PROFILES / "engineer" / "skills" / "factory-engineer" / "SKILL.md").read_text(encoding="utf-8")
     eng_lower = eng_skill.lower()
-    assert "version: 1.5.0" in eng_lower
+    assert "version: 1.7.0" in eng_lower
     assert "github_workflows_write" in eng_lower
     assert "pull_request_target" in eng_lower
-    assert "gitleaks" in eng_lower and "opengrep" in eng_lower and "trivy" in eng_lower
+    assert "gitleaks" in eng_lower and "trivy" in eng_lower and "opengrep" not in eng_lower
+    assert ".woodpecker/**" in eng_lower and ".forgejo/workflows/**" in eng_lower
     assert "risk=infra" in eng_lower
+    assert "adr-0010" not in eng_lower
 
     rev_skill = (PROFILES / "reviewer" / "skills" / "factory-reviewer" / "SKILL.md").read_text(encoding="utf-8")
     rev_lower = rev_skill.lower()
-    assert "version: 1.5.0" in rev_lower
+    assert "version: 1.7.0" in rev_lower
     assert ".github/workflows/**" in rev_lower
+    for audited in (".woodpecker/**", ".woodpecker.y*ml", ".forgejo/workflows/**", "agents.md", "skill.md", "soul.md"):
+        assert audited in rev_lower, audited
+    assert "/workspaces/<task-id>/review" in rev_lower and "/workspace/review-" not in rev_lower
+    assert "adr-0010" not in rev_lower and "opengrep" not in rev_lower
     assert "pull_request_target" in rev_lower
-    assert "gitleaks" in rev_lower and "opengrep" in rev_lower and "trivy" in rev_lower
+    assert "gitleaks" in rev_lower and "trivy" in rev_lower
     assert "kanban_request_changes" in rev_lower
     assert "needs_input" in rev_lower and "goal_mode" in rev_lower
 
@@ -359,7 +349,7 @@ def test_architect_lead_skill_documents_canonical_defect_card_contract():
     lead_skill = (PROFILES / "architect-lead" / "skills" / "factory-architect-lead" / "SKILL.md").read_text(
         encoding="utf-8"
     )
-    assert "version: 1.2.0" in lead_skill
+    assert "version: 1.3.0" in lead_skill
     assert "factory-defect:<fingerprint>" in lead_skill
     assert "Fingerprint:" in lead_skill
 
@@ -375,3 +365,61 @@ def test_lazy_plugin_installs_and_auto_apply_are_disabled_everywhere():
         c = cfg(name)
         assert c["security"]["allow_lazy_installs"] is False, name
         assert c["plugins"]["auto_apply"] is False, name
+
+
+# ------------------------------------------------------------------ credential isolation (least privilege)
+SECRET_NAME_RE = re.compile(r"(?i)(TOKEN|SECRET|PASSWORD|PASSKEY|API_KEY|APP_PRIVATE)")
+
+
+@pytest.mark.parametrize("name", ALL)
+def test_no_profile_runs_its_terminal_on_the_hermes_host(name):
+    c = cfg(name)
+    assert c["terminal"]["backend"] in ALLOWED_SANDBOX_BACKENDS, name
+    assert c["terminal"]["degraded_mode"] == "fail", name
+    assert "aitown-sandbox" in c["plugins"]["enabled"], name
+
+
+def test_lead_config_policy_enforces_sandboxed_terminal():
+    policy = yaml.safe_load((REPO / "config" / "config-policy" / "architect-lead.yaml").read_text(encoding="utf-8"))
+    term = policy["enforce"]["terminal"]
+    assert term["backend"] in ALLOWED_SANDBOX_BACKENDS and term["degraded_mode"] == "fail"
+    assert "aitown-sandbox" in policy["union"]["plugins.enabled"]
+    assert "aitown-sandbox" in policy["remove_from_list"]["plugins.disabled"]
+
+
+@pytest.mark.parametrize("name", ALL)
+def test_profiles_do_not_list_secrets_for_passthrough_or_carry_dead_forward_keys(name):
+    term = cfg(name)["terminal"]
+    # Hermes never reads `sandbox_forward_env` for a plugin provider: it was a silent, misleading no-op.
+    assert "sandbox_forward_env" not in term, name
+    leaked = [v for v in term.get("env_passthrough") or [] if SECRET_NAME_RE.search(v)]
+    assert not leaked, f"{name}: secret-looking names in terminal.env_passthrough: {leaked}"
+
+
+def test_hermes_security_stays_lead_only_by_design():
+    doc = yaml.safe_load((REPO / "config" / "plugins.yaml").read_text(encoding="utf-8"))
+    assert doc["plugins"]["hermes-security"]["profiles"] == ["architect-lead"]
+    for worker in WORKERS:
+        assert "hermes-security" not in cfg(worker)["plugins"]["enabled"]
+    text = (REPO / "config" / "plugins.yaml").read_text(encoding="utf-8")
+    assert "not a prompt-injection guard" in text  # the reason is documented next to the pin
+
+
+def test_no_stale_adr_reference_or_auto_edit_assumptions_in_agent_texts():
+    roots = [REPO / "profiles", REPO / "plugin" / "panel.yaml"]
+    files = [p for r in roots for p in ([r] if r.is_file() else r.rglob("*")) if p.is_file() and p.suffix in {".md", ".yaml"}]
+    assert files
+    for p in files:
+        text = p.read_text(encoding="utf-8")
+        assert "ADR-0010" not in text, p
+        assert "automerge.yml" not in text, p
+        assert "without blocking for scope permission" not in text, p
+
+
+def test_engineer_and_onboarding_texts_require_human_merge_for_infra_and_instruction_files():
+    eng = (REPO / "profiles" / "engineer" / "skills" / "factory-engineer" / "SKILL.md").read_text(encoding="utf-8")
+    for needle in ("AGENTS.md", "mise.toml", ".woodpecker/**", "compose", "Draft PR", 'kanban_block(kind="needs_input")', "human merge"):
+        assert needle in eng, needle
+    panel = (REPO / "plugin" / "panel.yaml").read_text(encoding="utf-8")
+    onboarding = panel[panel.index("id: repo-onboarding"):]
+    assert "Draft PR" in onboarding and "merge humano" in onboarding and "nunca automerge" in onboarding

@@ -12,6 +12,11 @@ Este diretório documenta as decisões arquiteturais centrais do **AI Town** (`r
 | [ADR-0004](ADR-0004-envoy-gateway-cert-manager-dns01.md) | Isolamento com Envoy Gateway & cert-manager DNS-01 TLS | Aceito |
 | [ADR-0005](ADR-0005-absorbed-factory-governance.md) | Absorção da Governance Factory no `riseon.aitown` & Remoção da TUI | Aceito |
 | [ADR-0006](ADR-0006-zero-trust-headscale-sops.md) | Malha Privada Zero-Trust via Headscale & SOPS/age Somente na Workstation | Aceito |
+| [ADR-0007](ADR-0007-ci-pod-security-and-registry-path.md) | Segurança de Pods de CI, Pool de Build & Caminho de Entrega Dentro do Cluster | Aceito |
+| [ADR-0008](ADR-0008-gitops-least-privilege-and-image-admission.md) | Privilégio Mínimo no GitOps, Políticas Reconciliadas, Default-Deny do Plano de Controle & Admissão de Imagens Assinadas | Aceito |
+| [ADR-0009](ADR-0009-lead-only-memory.md) | Memória de Longo Prazo só do Lead (Holographic) e Workers sem Memória | Aceito |
+| [ADR-0010](ADR-0010-credential-gateway-hermes-egress.md) | Gateway de Credenciais e Bloqueio de Egress do Hermes | Aceito |
+| [ADR-0011](ADR-0011-web-research-provenance.md) | Pesquisa Web via Firecrawl com Proveniência de URL | Aceito |
 
 ## Convenção & Nomenclatura
 

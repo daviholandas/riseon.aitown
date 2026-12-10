@@ -19,7 +19,14 @@ RISK_ORDER = ("routine", "feature", "sensitive", "infra")
 GATES = ("spec", "merge", "deploy", "release")
 REQUIREMENTS = ("none", "checks", "human")
 POLICY_FILE = "projects.yaml"
-DOCS_ONLY_PATTERNS = (".spec/**/*.md", "docs/**/*.md", "AGENTS.md", "README.md")
+DOCS_ONLY_PATTERNS = (".spec/**/*.md", "docs/**/*.md", "README.md")
+# Agent instruction/control files are never "docs", even under docs/ or .spec/ (defense in depth;
+# the risk class for them comes from projects.yaml `risk_paths.sensitive`).
+INSTRUCTION_FILE_PATTERNS = (
+    "**/AGENTS.md", "**/CLAUDE.md", "**/GEMINI.md", "**/HERMES.md", "**/.hermes.md",
+    "**/SOUL.md", "**/SKILL.md", "**/*.prompt.md", "**/prompts/**", "**/.cursor/**",
+    "**/.claude/**", "**/.agents/**",
+)
 
 
 @lru_cache(maxsize=512)
@@ -91,6 +98,8 @@ def is_docs_only_changes(files: Iterable[FileChange]) -> bool:
         for candidate in candidates:
             norm = _normalize_change_path(candidate)
             if norm is None or path_matches(norm, DOCS_ONLY_PATTERNS) is None:
+                return False
+            if path_matches(norm, INSTRUCTION_FILE_PATTERNS) is not None:
                 return False
     return True
 
@@ -272,7 +281,16 @@ class Policy:
                         bump(risk, f"{candidate} matches {risk} pattern {hit}")
                         break
                 else:
-                    if not path_matches(candidate, p.get("routine_paths") or []):
+                    if path_matches(candidate, p.get("routine_paths") or []):
+                        continue
+                    test_hit = path_matches(candidate, p.get("test_paths") or [])
+                    if test_hit:
+                        # Tests may stay routine only when purely additive (never weakened/removed/moved).
+                        if candidate != f.path:
+                            bump("feature", f"{candidate} (previous path of a rename) is an existing test file")
+                        elif f.deletions > 0 or f.additions <= 0:
+                            bump("feature", f"{candidate} modifies or deletes existing test code ({test_hit}); only additive test changes are routine")
+                    else:
                         bump("feature", f"{candidate} is outside routine paths")
         limit = int(p.get("routine_max_changed_lines", 0))
         if computed == "routine" and changed > limit:

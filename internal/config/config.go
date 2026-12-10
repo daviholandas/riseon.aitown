@@ -16,6 +16,15 @@ import (
 // SchemaVersion is the current configuration schema revision.
 const SchemaVersion = 3
 
+// RemoteRepoDir is where the repository lives on the Hub and the Spoke (`aitown host sync` writes it there, and
+// `aitown provision` / `aitown security lockdown-ssh` run from it). It is chosen so that its `hub/` directory is
+// HubStackDir: the Hub compose stack reads its `.env` files from the same directory `aitown secrets apply` writes.
+const RemoteRepoDir = "/opt/aitown"
+
+// HubStackDir is the Hub compose project directory on the Hub (`RemoteRepoDir/hub`). Secrets streamed to the Hub,
+// Komodo Periphery, the backup scripts and Ansible's `hub_stack_dir` all use this path.
+const HubStackDir = RemoteRepoDir + "/hub"
+
 // HostConfig identifies a single VPS node (Hub or Spoke).
 type HostConfig struct {
 	Name        string `yaml:"name"`

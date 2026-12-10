@@ -8,12 +8,16 @@ metadata:
 spec:
   project: forge
   source:
-    repoURL: https://code.forgejo.org/forgejo-helm/forgejo
+    # OCI-only chart: Argo CD expects a scheme-less repoURL plus `chart` (not a Helm HTTP repository).
+    repoURL: code.forgejo.org/forgejo-helm
     chart: forgejo
     targetRevision: 11.0.2
     helm:
       valuesObject:
         replicaCount: 1
+        # Single RWO volume + LevelDB queue lock: RollingUpdate deadlocks (new pod waits for the old pod's lock).
+        strategy:
+          type: Recreate
         service:
           http:
             type: ClusterIP
@@ -27,9 +31,9 @@ spec:
         gitea:
           admin:
             existingSecret: forgejo-admin
-            username: username
-            password: password
-            email: email
+            # Secret `forgejo-admin` supplies the `username` and `password` keys; the e-mail is read from here
+            # and must be syntactically valid or the configure-gitea init container fails (placeholder domain).
+            email: admin@forge.internal.example.com
           config:
             server:
               DOMAIN: forge.internal.example.com
@@ -41,6 +45,19 @@ spec:
               REQUIRE_SIGNIN_VIEW: true
             packages:
               ENABLED: true
+            # Webhooks are delivered to the in-cluster Woodpecker server Service. Forgejo blocks
+            # private/cluster hosts by default (`external`); allow exactly this one host, nothing more.
+            # Must match WOODPECKER_EXPERT_WEBHOOK_HOST in woodpecker.yaml.
+            webhook:
+              ALLOWED_HOST_LIST: woodpecker-server.ci.svc.cluster.local
+            # Single replica on sqlite: no Redis/Valkey cluster (chart 11.x still deploys redis-cluster by default,
+            # which exceeds the `forge` pod quota and pulls an unpinned image).
+            cache:
+              ADAPTER: memory
+            session:
+              PROVIDER: memory
+            queue:
+              TYPE: level
             actions:
               ENABLED: false
             database:
@@ -48,6 +65,10 @@ spec:
         postgresql:
           enabled: false
         postgresql-ha:
+          enabled: false
+        redis-cluster:
+          enabled: false
+        redis:
           enabled: false
         valkey-cluster:
           enabled: false

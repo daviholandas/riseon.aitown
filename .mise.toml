@@ -3,9 +3,12 @@
 
 [tools]
 # Languages & Runtimes
-go = "1.27.3"
-python = "3.15.2"
-uv = "0.13.7"
+go = "1.27.5"
+# Aligned with the Hermes image base (python:3.14.x-slim-trixie in hub/images/hermes/Dockerfile):
+# Hermes Agent supports >=3.11,<3.15 and gates its core dependencies on 3.14, and the factory runs
+# inside that image. CI tests 3.14 (the image runtime) and 3.15 (newest supported) - see factory.yml.
+python = "3.14.11"
+uv = "0.13.13"
 
 # Infrastructure & Kubernetes CLIs
 terraform = "1.17.1"

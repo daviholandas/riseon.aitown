@@ -1,0 +1,10 @@
+---
+- name: Install Docker Engine and gVisor runsc
+  ansible.builtin.apt:
+    name:
+      - docker-ce
+      - runsc
+- name: Install fail-closed DOCKER-USER firewall script
+  ansible.builtin.copy:
+    dest: /usr/local/sbin/aitown-docker-user.sh
+    content: "iptables -N DOCKER-USER"

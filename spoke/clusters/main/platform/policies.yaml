@@ -1,0 +1,72 @@
+# Reconciles the platform security policies in spoke/policies with Argo CD (ADR-0008). `aitown setup` applies the
+# same files imperatively only as the first-boot seed (before Argo CD can sync anything); from the first sync on,
+# Argo CD owns them and self-heals deleted or modified Namespaces/PSA labels, default-deny NetworkPolicies, RBAC,
+# quotas and the CI pod-hardening MutatingAdmissionPolicies.
+#
+# Deliberately NO `resources-finalizer`: deleting this Application must never cascade-delete the security
+# policies (or, through Namespaces, the workloads inside them). Namespaces additionally carry
+# `argocd.argoproj.io/sync-options: Prune=false,Delete=false`.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: platform-policies
+  namespace: argocd
+  annotations:
+    # Earliest wave after the AppProjects: namespaces and default-deny exist before any workload syncs.
+    argocd.argoproj.io/sync-wave: "-10"
+spec:
+  project: platform-policies
+  source:
+    repoURL: https://github.com/daviholandas/riseon.aitown.git
+    targetRevision: main
+    path: spoke/policies
+    directory:
+      recurse: false
+      include: '*.yaml'
+      # Needs the Envoy Gateway CRDs (installed later by the envoy-gateway Application): see below.
+      exclude: gateway-policy.yaml
+  destination:
+    server: https://kubernetes.default.svc
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - PruneLast=true
+    retry:
+      limit: 5
+      backoff:
+        duration: 10s
+        factor: 2
+        maxDuration: 3m
+---
+# Envoy Gateway API policies (GatewayClass, TLS/rate-limit/header policies): they need the Envoy Gateway CRDs, so they
+# sync after the envoy-gateway Application (wave -1) instead of with the rest of spoke/policies.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: platform-gateway-policy
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+spec:
+  project: platform-policies
+  source:
+    repoURL: https://github.com/daviholandas/riseon.aitown.git
+    targetRevision: main
+    path: spoke/policies
+    directory:
+      recurse: false
+      include: gateway-policy.yaml
+  destination:
+    server: https://kubernetes.default.svc
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    retry:
+      limit: 5
+      backoff:
+        duration: 10s
+        factor: 2
+        maxDuration: 3m

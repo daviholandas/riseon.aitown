@@ -54,6 +54,8 @@ func BuildManifest(skillsFS fs.FS) Manifest {
 			{Command: "aitown init", Target: "workstation", Mutates: true, PlanGated: false, Description: "Initialize workstation config (~/.config/aitown/config.yaml)"},
 			{Command: "aitown preflight", Target: "workstation", Mutates: false, PlanGated: false, Description: "Verify local tools, SSH key, and Hub/Spoke configuration"},
 			{Command: "aitown host-key trust", Target: "workstation", Mutates: true, PlanGated: false, Description: "Verify out-of-band SHA256 host key and update known_hosts"},
+			{Command: "aitown host sync --target hub|spoke|all", Target: "all", Mutates: true, PlanGated: false, Description: "Ship the committed tree (git archive) to /opt/aitown on Hub/Spoke over SSH"},
+			{Command: "aitown tailnet join --target hub|spoke|workstation", Target: "all", Mutates: true, PlanGated: false, Description: "Enroll a node in Headscale with a single-use tagged pre-auth key passed on stdin"},
 			{Command: "aitown setup --role hub|spoke", Target: "all", Mutates: true, PlanGated: true, Description: "Converge Hub (Docker/gVisor) or Spoke (K3s/ArgoCD) locally via SHA256 plan approval"},
 			{Command: "aitown provision --target hub|spoke|all", Target: "all", Mutates: true, PlanGated: true, Description: "Orchestrate Hub and Spoke provisioning from workstation over SSH"},
 			{Command: "aitown secrets apply --target hub|spoke|all", Target: "all", Mutates: true, PlanGated: false, Description: "Stream SOPS+age secrets to Hub/Spoke without uploading age key"},

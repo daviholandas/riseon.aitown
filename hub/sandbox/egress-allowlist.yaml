@@ -1,5 +1,11 @@
 # Declarative L7 egress allowlist for Hub gVisor worker sandboxes.
 # Sandboxes run on `aitown-sandbox-net` (`internal: true`) with zero direct internet or Tailnet routing.
+#
+# Policy: PACKAGE REGISTRIES ONLY. Toolchains (go, node, python, rust, dotnet, java, ...) are pre-synced read-only
+# into /toolchains by `sandbox-toolchains-init` (on edge-net, not through this proxy), so no toolchain/SDK download
+# host is needed here. Every domain below must keep a one-line justification; general-purpose hosting/exfiltration
+# channels (github.com, raw/objects/codeload/release-assets.githubusercontent.com, api.github.com, paste/file hosts)
+# are NOT allowed by default. See the opt-in block at the bottom and docs/en/security-model.md.
 allowed_ports:
   connect: [443]
   http: [80]
@@ -9,35 +15,48 @@ idle_timeout_seconds: 60
 # Optional private Tailnet hostnames explicitly permitted (e.g. Spoke Forgejo); empty by default.
 allowed_tailnet_hosts: []
 allowed_domains:
-  # Go modules & checksum DB
+  # Go modules: GOPROXY=proxy.golang.org (default) with GOSUMDB=sum.golang.org (checksum DB; the proxy answers 404
+  # for /sumdb/ lookups so the client talks to sum.golang.org directly). Toolchains stay local (GOTOOLCHAIN=local).
   - proxy.golang.org
   - sum.golang.org
+  # RESIDUAL RISK, KEPT ON PURPOSE: proxy.golang.org answers `302 -> https://storage.googleapis.com/proxy-golang-org-prod/...`
+  # for most module zips (verified against the live proxy), so `go mod download` fails without it. It is a general
+  # GCS endpoint (signed-URL PUT to an attacker-owned bucket is possible). Remove it as soon as Go modules come from a
+  # Hub/Spoke-local GOPROXY (follow-up) or repositories vendor their modules (GOFLAGS=-mod=vendor).
   - storage.googleapis.com
-  # Node.js / pnpm / Bun
+  # Node.js (npm/pnpm/bun use registry.npmjs.org; yarn v1 defaults to registry.yarnpkg.com).
   - registry.npmjs.org
   - registry.yarnpkg.com
-  # Python / PyPI / uv
+  # Python (pip/uv): simple index on pypi.org, artifacts on files.pythonhosted.org.
   - pypi.org
   - files.pythonhosted.org
-  # Rust / Cargo / crates.io
-  - crates.io
+  # Rust (cargo sparse registry): index.crates.io serves config.json (dl=static.crates.io) and crate metadata,
+  # static.crates.io serves the .crate files. `crates.io` itself (web/API/publish) is not needed to build.
   - index.crates.io
   - static.crates.io
-  # .NET / NuGet
+  # .NET (NuGet v3): api.nuget.org service index + flat container; globalcdn.nuget.org is the package CDN some
+  # clients/regions are redirected to (NOT verified offline: kept to avoid breaking `dotnet restore`).
   - api.nuget.org
   - globalcdn.nuget.org
-  - dotnetcli.azureedge.net
-  - builds.dotnet.microsoft.com
-  # Java / Maven Central / Gradle
+  # Java (Maven Central under both its hostnames, and the Gradle plugin portal for `plugins { id ... }`).
   - repo.maven.apache.org
   - repo1.maven.org
   - plugins.gradle.org
-  - services.gradle.org
-  - downloads.gradle.org
-  # Git & package release archives
-  - github.com
-  - api.github.com
-  - codeload.github.com
-  - objects.githubusercontent.com
-  - release-assets.githubusercontent.com
-  - raw.githubusercontent.com
+#
+# --- OPT-IN, DEFAULT OFF (deployment-wide: the proxy has a single allowlist) --------------------------------------
+# Enable only when a project provably needs it, add the domains to `allowed_domains` above and re-deploy the Hub
+# (`docker compose up -d sandbox-egress-proxy`); revert when the project is done. GitHub is a bidirectional
+# channel (issues/gists/releases/push over HTTPS), so enabling it re-opens an exfiltration path for every sandbox.
+#   github-source-deps (cargo git deps, `go get` direct fallback, npm/pip git+https, submodules):
+#     - github.com
+#     - codeload.github.com
+#   github-release-assets (tool or binary downloads that redirect to release assets):
+#     - objects.githubusercontent.com
+#     - release-assets.githubusercontent.com
+#     - raw.githubusercontent.com
+#   gradle-wrapper (./gradlew downloads its distribution; Gradle is NOT pre-synced. services.gradle.org and
+#   downloads.gradle.org 307-redirect to github.com/gradle/gradle-distributions, so it needs the two groups above too):
+#     - services.gradle.org
+#     - downloads.gradle.org
+# `api.github.com` is never needed by sandboxes: the forge API is reached through the role token on the Forgejo URL
+# (add that hostname to `allowed_tailnet_hosts`, not here) or, on the GitHub adapter, via the plugin outside the sandbox.

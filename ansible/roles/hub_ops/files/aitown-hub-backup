@@ -1,0 +1,130 @@
+#!/usr/bin/env bash
+# aitown-hub-backup: consistent SQLite snapshots of the Hub state + encrypted, deduplicated offsite restic backup.
+#
+# Flow: (1) copy every Hub volume that holds state into a root-only staging directory, using the SQLite online
+# backup API (`sqlite3 .backup`, safe while the services write, WAL included) for every database and a plain copy for
+# everything else; (2) verify each database copy with PRAGMA integrity_check; (3) run restic (digest-pinned
+# container, staging mounted read-only) to the S3-compatible repository, then apply retention and `restic check`;
+# (4) export success/failure as node-exporter textfile metrics, which feed the BackupStale/BackupFailed alerts.
+#
+# Test seams (never set in production): AITOWN_VOLUME_ROOT=<dir with one subdirectory per volume>,
+# AITOWN_RESTIC_CMD="restic" (instead of `docker compose run`), AITOWN_STATE_ROOT=<dir> (staging/state/textfile).
+set -Eeuo pipefail
+umask 077
+
+HUB_DIR="${HUB_STACK_DIR:-/opt/aitown/hub}"
+PROJECT="${AITOWN_COMPOSE_PROJECT:-aitown-hub}"
+ROOT="${AITOWN_STATE_ROOT:-/var/lib/aitown}"
+STAGING="${ROOT}/backup-staging"
+STATE="${ROOT}/backup-state"
+TEXTFILE="${ROOT}/textfile"
+# Volumes that hold unrecoverable state. hermes-workspaces / sandbox-toolchains are reproducible and excluded;
+# .env files are secrets that live in SOPS on the workstation and are re-applied with `aitown secrets apply`.
+read -ra VOLUMES <<<"${AITOWN_BACKUP_VOLUMES:-headscale-data komodo-db hermes-home caddy-data}"
+SQLITE_MAGIC="SQLite format 3"
+
+mkdir -p "$STAGING" "$STATE" "$TEXTFILE"
+LOCK="${ROOT}/backup-state/hub-backup.lock"
+exec 9>"$LOCK"
+flock -n 9 || { echo "another hub backup is running" >&2; exit 0; }
+
+START=$(date +%s)
+STAGED=0
+
+write_metrics() { # $1 = 1 (success) | 0 (failure)
+  local now last_success tmp
+  now=$(date +%s)
+  last_success=$(cat "$STATE/hub.last_success" 2>/dev/null || echo 0)
+  if [[ "$1" == "1" ]]; then
+    echo "$now" >"$STATE/hub.last_success"
+    last_success=$now
+  fi
+  tmp=$(mktemp "$TEXTFILE/.aitown_backup_hub.XXXXXX")
+  {
+    echo "aitown_backup_last_run_timestamp_seconds{backup=\"hub\"} $now"
+    echo "aitown_backup_last_run_success{backup=\"hub\"} $1"
+    echo "aitown_backup_duration_seconds{backup=\"hub\"} $((now - START))"
+    echo "aitown_backup_staged_databases{backup=\"hub\"} $STAGED"
+    if [[ "$last_success" -gt 0 ]]; then
+      echo "aitown_backup_last_success_timestamp_seconds{backup=\"hub\"} $last_success"
+    fi
+  } >"$tmp"
+  chmod 0644 "$tmp"
+  mv -f "$tmp" "$TEXTFILE/aitown_backup_hub.prom"
+}
+
+clean_staging() { find "$STAGING" -mindepth 1 -delete 2>/dev/null || true; }
+
+on_error() {
+  local rc=$?
+  echo "aitown-hub-backup FAILED (exit $rc)" >&2
+  write_metrics 0 || true
+  clean_staging
+  exit "$rc"
+}
+trap on_error ERR
+
+run_restic() {
+  if [[ -n "${AITOWN_RESTIC_CMD:-}" ]]; then
+    # shellcheck disable=SC2086
+    ${AITOWN_RESTIC_CMD} "$@"
+  else
+    docker compose --project-directory "$HUB_DIR" -f "$HUB_DIR/compose.yaml" --profile backup run --rm -T backup "$@"
+  fi
+}
+
+# Path of the staging directory as seen by restic (inside its container it is /staging).
+RESTIC_SRC=/staging
+[[ -n "${AITOWN_RESTIC_CMD:-}" ]] && RESTIC_SRC="$STAGING"
+
+is_sqlite() { [[ "$(head -c 15 "$1" 2>/dev/null)" == "$SQLITE_MAGIC" ]]; }
+
+stage_volume() {
+  local vol="$1" mp dest exclude f rel
+  if [[ -n "${AITOWN_VOLUME_ROOT:-}" ]]; then
+    mp="${AITOWN_VOLUME_ROOT}/${vol}"
+  else
+    mp=$(docker volume inspect "${PROJECT}_${vol}" --format '{{.Mountpoint}}')
+  fi
+  [[ -d "$mp" ]] || { echo "volume ${vol}: mountpoint $mp not found" >&2; return 1; }
+  dest="$STAGING/volumes/$vol"
+  mkdir -p "$dest"
+  exclude=$(mktemp)
+  # 1. Databases: online backup + integrity check; remember them (and their WAL/journal) to skip in the file copy.
+  while IFS= read -r -d '' f; do
+    is_sqlite "$f" || continue
+    rel="${f#"$mp"/}"
+    case "$rel" in *\'*) echo "refusing database path with a quote: $rel" >&2; return 1 ;; esac
+    mkdir -p "$dest/$(dirname "$rel")"
+    sqlite3 "$f" ".timeout 30000" ".backup '$dest/$rel'"
+    [[ "$(sqlite3 "$dest/$rel" 'PRAGMA integrity_check;')" == "ok" ]] || { echo "integrity_check failed for $vol/$rel" >&2; return 1; }
+    printf './%s\n./%s-wal\n./%s-shm\n./%s-journal\n' "$rel" "$rel" "$rel" "$rel" >>"$exclude"
+    STAGED=$((STAGED + 1))
+    echo "staged database: $vol/$rel"
+  done < <(find "$mp" -type f \( -name '*.db' -o -name '*.sqlite' -o -name '*.sqlite3' \) -print0)
+  # 2. Everything else is copied as is (tar exit 1 = a file changed while being read: acceptable for logs/caches).
+  local rc=0
+  tar -C "$mp" --no-wildcards --anchored --exclude-from="$exclude" -cf - . | tar -C "$dest" -xpf - || rc=$?
+  rm -f "$exclude"
+  [[ $rc -le 1 ]] || { echo "file copy of $vol failed (rc=$rc)" >&2; return 1; }
+}
+
+clean_staging
+mkdir -p "$STAGING/volumes"
+for vol in "${VOLUMES[@]}"; do stage_volume "$vol"; done
+[[ "$STAGED" -ge 1 ]] || { echo "no SQLite database found: refusing to back up an empty state" >&2; false; }
+date -u +%FT%TZ >"$STAGING/backup-time.txt"
+# The restic container (root with DAC_READ_SEARCH only) reads the staging tree read-only and keeps original owners.
+
+run_restic snapshots >/dev/null 2>&1 || run_restic init
+run_restic backup "$RESTIC_SRC" --tag hub --host aitown-hub --exclude-caches
+run_restic forget --tag hub --host aitown-hub --keep-daily 7 --keep-weekly 4 --keep-monthly 6 --prune
+if [[ "$(date +%u)" == "7" ]]; then
+  run_restic check --read-data-subset=10%
+else
+  run_restic check
+fi
+
+clean_staging
+write_metrics 1
+echo "aitown-hub-backup OK (${STAGED} databases)"

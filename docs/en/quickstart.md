@@ -45,17 +45,26 @@ chmod 600 ~/.config/sops/age/keys.txt
    ./bin/aitown host init --target hub
    ./bin/aitown host init --target spoke
    ```
-5. **Provision Hub first, then Spoke (SHA-256 plan-gated):**
+5. **Ship the code, install host tools and provision the Hub (SHA-256 plan-gated):**
    ```bash
-   ./bin/aitown provision --dry-run
-   ./bin/aitown provision --target all --approve-plan <16-char-sha256-hash>
+   ./bin/aitown host sync --target all            # git archive of HEAD to /opt/aitown, nothing untracked
+   ./bin/aitown ssh --target hub 'sudo bash /opt/aitown/bootstrap/install-vps-tools.sh'
+   ./bin/aitown ssh --target spoke 'sudo bash /opt/aitown/bootstrap/install-vps-tools.sh'
+   cp .sops.yaml.example .sops.yaml               # add your age public key
+   ./bin/aitown secrets apply --target hub        # hub-core carries the five Hub image digests
+   ./bin/aitown provision --target hub --dry-run
+   ./bin/aitown provision --target hub --approve-plan <16-char-sha256-hash>   # first run: awaiting-tailnet
    ```
-6. **Populate Hub toolchains & stream encrypted secrets (without putting `age` keys on the servers):**
+6. **Join the tailnet, finish the Hub, then provision the Spoke:**
    ```bash
-   # On Hub (or via SSH): populate /toolchains volume from hub/sandbox/mise.toml
-   make hub-toolchains-sync
-   cp .sops.yaml.example .sops.yaml   # add your age public key
-   ./bin/aitown secrets apply --target all
+   ./bin/aitown tailnet join --target hub         # then --target spoke and --target workstation
+   # Put the reported IPs in HUB_TAILNET_IP / SPOKE_TAILNET_IP of hub-core, re-import it, then:
+   ./bin/aitown secrets apply --target hub
+   ./bin/aitown provision --target hub --approve-plan <same-hash>
+   ./bin/aitown ssh --target hub 'cd /opt/aitown && sudo make hub-toolchains-sync'
+   ./bin/aitown provision --target spoke --dry-run
+   ./bin/aitown provision --target spoke --approve-plan <hash> --gitops-repo <private-overlay-url>
+   ./bin/aitown secrets apply --target spoke      # includes spoke-argocd-repo for the private overlay
    ```
 7. **Lock down SSH to Tailnet-only (`tailscale0`) after Headscale enrollment, then verify:**
    ```bash

@@ -1,0 +1,29 @@
+name: Setup Go (version from .mise.toml)
+description: >-
+  Installs the Go toolchain pinned in .mise.toml (the single source of truth for local development and CI),
+  so CI never drifts from the version govulncheck and the release builds are validated against.
+
+inputs:
+  cache:
+    description: Enable the setup-go module/build cache (disable in jobs that publish release artifacts).
+    required: false
+    default: "true"
+
+runs:
+  using: composite
+  steps:
+    - name: Read Go version from .mise.toml
+      id: goversion
+      shell: bash
+      run: |
+        set -euo pipefail
+        version="$(sed -n 's/^go = "\([0-9][0-9.]*\)".*/\1/p' .mise.toml | head -n1)"
+        if [[ -z "${version}" ]]; then
+          echo "ERROR: could not read the go version from .mise.toml" >&2
+          exit 1
+        fi
+        echo "version=${version}" >> "${GITHUB_OUTPUT}"
+    - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      with:
+        go-version: ${{ steps.goversion.outputs.version }}
+        cache: ${{ inputs.cache }}

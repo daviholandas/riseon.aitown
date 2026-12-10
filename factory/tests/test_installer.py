@@ -1166,6 +1166,7 @@ def test_apply_policy_removes_from_list_preserving_other_plugins():
         "google",
         "hermes-mobile-app-connector",
         "holographic",
+        "aitown-sandbox",
     ]
     assert out["plugins"]["disabled"] == ["some-disabled-plugin"]
     assert out["plugins"]["entries"]["hermes-security"]["allow_gateway_injection"] is False
@@ -1238,6 +1239,42 @@ def test_remove_retired_plugins_and_drift_report(tmp_path):
 
     after = [d for d in installer.drift_report(h, ["reviewer"], False) if "retired plugin" in d]
     assert after == []
+
+
+def test_lead_only_memory_plugin_is_withdrawn_from_workers(tmp_path):
+    """ADR-0009: holographic is pinned for architect-lead only; a Hub synced before keeps it in worker profiles."""
+    h = installer.Hermes("hermes", tmp_path)
+    assert installer.plugin_specs()["holographic"]["profiles"] == ["architect-lead"]
+
+    eng_dir = tmp_path / "profiles" / "engineer"
+    eng_plugins = eng_dir / "plugins"
+    (eng_plugins / "holographic").mkdir(parents=True)
+    (eng_plugins / "holographic" / "__init__.py").write_text("x = 1\n", encoding="utf-8")
+    (eng_plugins / "aitown-governance").mkdir()
+    (eng_plugins / "operator-plugin").mkdir()  # not factory-pinned: never touched
+    (eng_plugins / ".install-metadata.json").write_text(
+        json.dumps({"holographic": {"pinned": True}, "operator-plugin": {"pinned": True}}), encoding="utf-8")
+    (eng_dir / "config.yaml").write_text(
+        yaml.safe_dump({"plugins": {"enabled": ["aitown-governance", "holographic"], "disabled": ["holographic"]}}),
+        encoding="utf-8")
+    lead_plugins = tmp_path / "profiles" / "architect-lead" / "plugins"
+    (lead_plugins / "holographic").mkdir(parents=True)
+
+    names = ["architect-lead", "engineer"]
+    before = [d for d in installer.drift_report(h, names, False) if "not listed" in d]
+    assert before == ["engineer: plugin holographic present but not listed for this profile"]
+
+    changes = installer.remove_unlisted_plugins(h, names)
+    assert changes == ["engineer: plugin holographic removed (not listed for this profile)"]
+    assert not (eng_plugins / "holographic").exists()
+    assert (eng_plugins / "aitown-governance").is_dir() and (eng_plugins / "operator-plugin").is_dir()
+    assert (lead_plugins / "holographic").is_dir()
+    assert json.loads((eng_plugins / ".install-metadata.json").read_text(encoding="utf-8")) == {"operator-plugin": {"pinned": True}}
+    eng_cfg = yaml.safe_load((eng_dir / "config.yaml").read_text(encoding="utf-8"))
+    assert eng_cfg["plugins"] == {"enabled": ["aitown-governance"], "disabled": []}
+
+    assert [d for d in installer.drift_report(h, names, False) if "not listed" in d] == []
+    assert installer.remove_unlisted_plugins(h, names) == []
 
 
 def test_hermes_wrapper_disables_lazy_installs_and_cleans_retired_plugin_markers(tmp_path):
@@ -1447,3 +1484,40 @@ def test_auxiliary_triage_defaults_seed_missing_and_preserve_operator_overrides(
     assert merged_custom["auxiliary"]["triage_specifier"] == edited_lead["auxiliary"]["triage_specifier"]
     assert merged_custom["auxiliary"]["kanban_decomposer"] == edited_lead["auxiliary"]["kanban_decomposer"]
     assert merged_custom["auxiliary"]["goal_judge"] == LEAD_POLICY["enforce"]["auxiliary"]["goal_judge"]
+
+
+# --- Telegram through the Hub credential gateway (ADR-0010) -------------------------------------------------------
+
+def test_home_policy_without_gateway_is_home_yaml(monkeypatch):
+    monkeypatch.delenv(installer.TELEGRAM_BOT_API_ENV, raising=False)
+    policy = installer.home_policy()
+    assert policy == installer.flatten(installer.load_yaml(installer.FACTORY / "home.yaml"))
+    assert "platforms.telegram.extra.base_url" not in policy
+
+
+def test_home_policy_routes_telegram_through_gateway(monkeypatch):
+    monkeypatch.setenv(installer.TELEGRAM_BOT_API_ENV, "http://aitown-credential-gateway:8080/telegram/")
+    policy = installer.home_policy()
+    assert policy["platforms.telegram.extra.base_url"] == "http://aitown-credential-gateway:8080/telegram/bot"
+    assert policy["platforms.telegram.extra.base_file_url"] == "http://aitown-credential-gateway:8080/telegram/file/bot"
+    # The factory's own Telegram settings are kept next to the overlay.
+    assert "platforms.telegram.extra.command_menu.max_commands" in policy
+
+
+@pytest.mark.parametrize("bad", ["ftp://gw/telegram", "http://gw/telegram?x=1", "http://user@gw/telegram", "gw/telegram"])
+def test_home_policy_rejects_odd_telegram_urls(monkeypatch, bad):
+    monkeypatch.setenv(installer.TELEGRAM_BOT_API_ENV, bad)
+    with pytest.raises(SystemExit):
+        installer.home_policy()
+
+
+def test_hub_compose_wires_telegram_gateway_for_bootstrap_and_runtime():
+    compose = yaml.safe_load((REPO.parent / "hub" / "compose.yaml").read_text(encoding="utf-8"))
+    for name in ("hermes-bootstrap", "hermes"):
+        env = compose["services"][name]["environment"]
+        assert env[installer.TELEGRAM_BOT_API_ENV] == "http://aitown-credential-gateway:8080/telegram"
+    assert compose["services"]["hermes"]["environment"]["AITOWN_SKIP_FACTORY_BOOTSTRAP"] == "1"
+    # The bootstrap that reaches GitHub/PyPI must not hold any secret.
+    boot = compose["services"]["hermes-bootstrap"]
+    assert "env_file" not in boot
+    assert not [k for k in boot["environment"] if any(s in k for s in ("TOKEN", "KEY", "PASSWORD", "SECRET"))]

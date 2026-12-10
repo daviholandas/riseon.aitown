@@ -1,0 +1,77 @@
+# End-to-end test override (tests/e2e/hub, `make e2e-hub`). NEVER use on a production Hub host.
+#
+#   docker compose -p aitown-e2e --env-file hub/.env.example -f hub/compose.yaml -f hub/compose.build.yaml \
+#     -f hub/compose.e2e.yaml up -d sandbox-egress-proxy sandbox-broker
+#
+# It layers on top of hub/compose.yaml + hub/compose.build.yaml and changes only what is needed to run the real
+# Hub sandbox path next to an existing Hub or a developer's containers:
+#   - every container, network and volume gets an `aitown-e2e` name (no clash with a real `aitown-hub` stack);
+#   - the toolchains-init profile installs a MINIMAL toolchain set (Go only) from tests/e2e/hub/mise.e2e.toml,
+#     mounted over /etc/aitown/sandbox-mise.toml, so CI does not download the full production set;
+#   - `e2e-runner` replays Hermes' view of the broker: uid 1000 plus the broker socket group, no network, no
+#     docker.sock, only the broker socket volume.
+# Broker policy is NOT changed: runtime stays `runsc`, limits and allowlist stay as in hub/compose.yaml.
+networks:
+  sandbox-net:
+    name: aitown-e2e-sandbox-net
+
+services:
+  sandbox-egress-proxy:
+    container_name: aitown-e2e-egress-proxy
+    restart: "no"
+
+  sandbox-broker:
+    container_name: aitown-e2e-broker
+    restart: "no"
+    environment:
+      BROKER_SANDBOX_NETWORK: aitown-e2e-sandbox-net
+      BROKER_WORKSPACES_VOLUME: ${E2E_PROJECT:-aitown-e2e}_hermes-workspaces
+      BROKER_TOOLCHAINS_VOLUME: ${E2E_PROJECT:-aitown-e2e}_sandbox-toolchains
+      BROKER_EGRESS_PROXY_URL: http://aitown-e2e-egress-proxy:3128
+
+  sandbox-toolchains-init:
+    container_name: aitown-e2e-toolchains-init
+    volumes:
+      - ../tests/e2e/hub/mise.e2e.toml:/etc/aitown/sandbox-mise.toml:ro
+
+  e2e-runner:
+    profiles:
+      - e2e
+    # Same python image (pinned by digest) as hub/images/hermes/Dockerfile.
+    image: python:3.14.11-slim-trixie@sha256:4f5e968fa5626f4e8cd05b669f930d985d25643c98017d71e4a013f42c5debe0
+    container_name: aitown-e2e-runner
+    user: "1000:1000"
+    group_add:
+      - "${BROKER_SOCKET_GID:-10001}"
+    working_dir: /e2e
+    environment:
+      E2E_BROKER_SOCKET: /run/sandbox-broker/broker.sock
+      E2E_SANDBOX_IMAGE: ${SANDBOX_BASE_IMAGE:-aitown/sandbox-base:dev}
+      E2E_PROXY_CONTAINER: aitown-e2e-egress-proxy
+      E2E_BROKER_CONTAINER: aitown-e2e-broker
+      E2E_MAX_CONCURRENT: "3"
+      E2E_FACTORY_SANDBOX: /factory-sandbox/__init__.py
+      E2E_MISE_TOML: /e2e/mise.e2e.toml
+      E2E_PROD_MISE_TOML: /prod-mise.toml
+    entrypoint: ["/bin/bash", "-euo", "pipefail", "-c"]
+    command:
+      - |
+        rc=0
+        /e2e-bin/hub.test -test.v -test.timeout=25m || rc=1
+        python3 -I /e2e/test_provider_e2e.py -v || rc=1
+        exit "$$rc"
+    read_only: true
+    tmpfs:
+      - /tmp
+    network_mode: none
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - broker-sock:/run/sandbox-broker
+      - ../tests/e2e/hub:/e2e:ro
+      - ../bin/e2e:/e2e-bin:ro
+      - ../factory/sandbox:/factory-sandbox:ro
+      - ./sandbox/mise.toml:/prod-mise.toml:ro
+    mem_limit: 256m

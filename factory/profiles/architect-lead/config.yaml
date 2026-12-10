@@ -37,8 +37,12 @@ auxiliary:
         model: deepseek/deepseek-v4.1-flash
       - provider: nous
         model: google/gemini-4-argon
+# The orchestrator never executes on the Hermes host: that container holds every secret, has open egress and
+# ingests untrusted content. Its terminal/file tools run in a credential-free gVisor scratch sandbox
+# (own task namespace `architect-lead`); forge reads go through the in-process plugin tools.
 terminal:
-  backend: local
+  backend: aitown-sandbox
+  degraded_mode: fail
   cwd: /workspaces
 security:
   allow_lazy_installs: false
@@ -82,10 +86,13 @@ skills:
   auto_load: [factory-architect-lead]
 memory:
   provider: holographic
-# The built-in DDGS provider searches; it is not a web_extract backend.
+# Web search and page reading through Firecrawl via the credential gateway, which only reads URLs a search returned
+# or query-less pages on trusted documentation hosts (ADR-0011). No keyless fallback: it would bypass the gateway.
 web:
-  backend: ddgs
-  search_backend: ddgs
+  backend: firecrawl
+  search_backend: firecrawl
+  extract_backend: firecrawl
+  keyless_fallback: false
 kanban:
   dispatch_in_gateway: false
   auto_decompose: false
@@ -137,7 +144,7 @@ platforms:
           - security
 plugins:
   auto_apply: false
-  enabled: [aitown-governance, advanced-delegation, hermes-security, quota, tokeneconomizer, google, hermes-mobile-app-connector, holographic]
+  enabled: [aitown-governance, advanced-delegation, hermes-security, quota, tokeneconomizer, google, hermes-mobile-app-connector, holographic, aitown-sandbox]
   entries:
     hermes-security:
       allow_gateway_injection: false
@@ -150,3 +157,8 @@ plugins:
     recall_indicator: false
     embeddings: "off"
     rerank: "off"
+    # Local task-outcome journal (fact_experience): measures whether recalled facts helped; no network or model calls.
+    experience: "on"
+    experience_trace: "off"
+    # One-hop entity graph: experimental upstream, kept off until measured on the real store (ADR-0009).
+    graph_expansion: "off"

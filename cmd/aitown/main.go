@@ -52,6 +52,14 @@ var (
 	flagForgeToken  string
 	flagBranch         string
 	flagChecks         []string
+	flagApprovalsUsers []string
+	flagApprovalsTeams []string
+	flagMergeUsers     []string
+	flagMergeTeams     []string
+	flagAgentBots      []string
+	flagSignedCommits  bool
+	flagCodeOwners     bool
+	flagLinearHistory  bool
 	flagCredFile       string
 	flagLockdownTarget    string
 	flagLockdownDryRun    bool
@@ -209,6 +217,106 @@ var hostInitCmd = &cobra.Command{
 	},
 }
 
+var (
+	flagSyncTarget    string
+	flagSyncRef       string
+	flagSyncRemoteDir string
+	flagTailnetTarget string
+	flagTailnetExpiry string
+	flagTailnetDryRun bool
+)
+
+var hostSyncCmd = &cobra.Command{
+	Use:   "sync",
+	Short: "Ship the committed tree (git archive, never untracked or ignored files) to the repository dir on Hub/Spoke",
+	RunE: func(cmd *cobra.Command, args []string) error {
+		var targets []sshx.Target
+		switch flagSyncTarget {
+		case "hub":
+			targets = []sshx.Target{sshx.TargetHub}
+		case "spoke":
+			targets = []sshx.Target{sshx.TargetSpoke}
+		case "all":
+			targets = []sshx.Target{sshx.TargetHub, sshx.TargetSpoke}
+		default:
+			return fmt.Errorf("--target must be hub, spoke or all")
+		}
+		var client *sshx.Client
+		if !flagDryRun {
+			c, _, err := loadClient()
+			if err != nil {
+				return err
+			}
+			client = c
+		}
+		ctx, cancel := signalContext()
+		defer cancel()
+		res, err := provision.HostSync(ctx, provision.HostSyncOptions{
+			Targets:   targets,
+			RepoDir:   resolveRepoDir(),
+			Ref:       flagSyncRef,
+			RemoteDir: flagSyncRemoteDir,
+			DryRun:    flagDryRun,
+			SSH:       client,
+		})
+		if err != nil {
+			return err
+		}
+		if flagJSON {
+			return printJSON(res)
+		}
+		for _, r := range res {
+			fmt.Printf("%-6s %-8s commit=%s -> %s (%d bytes)\n", r.Target, r.Status, r.Commit[:12], r.RemoteDir, r.Bytes)
+		}
+		return nil
+	},
+}
+
+var tailnetCmd = &cobra.Command{
+	Use:   "tailnet",
+	Short: "Manage Headscale tailnet membership of the Hub, the Spoke and the workstation",
+}
+
+var tailnetJoinCmd = &cobra.Command{
+	Use:   "join",
+	Short: "Enroll a node with a single-use pre-auth key tagged tag:<target> (key passed on stdin, never printed)",
+	RunE: func(cmd *cobra.Command, args []string) error {
+		client, cfg, err := loadClient()
+		if err != nil {
+			return err
+		}
+		ctx, cancel := signalContext()
+		defer cancel()
+		res, err := provision.TailnetJoin(ctx, provision.TailnetJoinOptions{
+			Target:     flagTailnetTarget,
+			Domain:     cfg.Domain,
+			Expiration: flagTailnetExpiry,
+			DryRun:     flagTailnetDryRun,
+			SSH:        client,
+		})
+		if err != nil {
+			return err
+		}
+		if flagJSON {
+			return printJSON(res)
+		}
+		if res.Status == "planned" {
+			for _, c := range res.Commands {
+				fmt.Println("  " + c)
+			}
+			return nil
+		}
+		fmt.Printf("%s joined the tailnet as %s with IPv4 %s\n", res.Target, res.Tag, res.TailnetIP)
+		switch res.Target {
+		case "hub":
+			fmt.Printf("Next: set HUB_TAILNET_IP=%s in the hub-core profile.\n", res.TailnetIP)
+		case "spoke":
+			fmt.Printf("Next: set SPOKE_TAILNET_IP=%s in the hub-core profile.\n", res.TailnetIP)
+		}
+		return nil
+	},
+}
+
 var hostKeyCmd = &cobra.Command{
 	Use:   "host-key",
 	Short: "Verify out-of-band SSH host key fingerprints into known_hosts",
@@ -264,6 +372,9 @@ var setupCmd = &cobra.Command{
 		for _, s := range rep.Plan.Steps {
 			fmt.Printf("  - [%s] %s\n", s.ID, s.Description)
 		}
+		if rep.Detail != "" {
+			fmt.Printf("Next: %s\n", rep.Detail)
+		}
 		return nil
 	},
 }
@@ -296,6 +407,14 @@ var provisionCmd = &cobra.Command{
 			return printJSON(rep)
 		}
 		fmt.Printf("Provision %s plan=%s status=%s\n", rep.Plan.Target, rep.Plan.Hash, rep.Status)
+		for _, target := range []string{"hub", "spoke"} {
+			if out, ok := rep.RemoteOutput[target]; ok && strings.TrimSpace(out) != "" {
+				fmt.Printf("--- %s (last lines)\n%s\n", target, out)
+			}
+		}
+		if rep.Detail != "" {
+			fmt.Printf("Next: %s\n", rep.Detail)
+		}
 		return nil
 	},
 }
@@ -633,6 +752,15 @@ var repoHardenCmd = &cobra.Command{
 			Repo:           parts[1],
 			Branch:         flagBranch,
 			RequiredChecks: flagChecks,
+
+			ApprovalsWhitelistUsers: flagApprovalsUsers,
+			ApprovalsWhitelistTeams: flagApprovalsTeams,
+			MergeWhitelistUsers:     flagMergeUsers,
+			MergeWhitelistTeams:     flagMergeTeams,
+			AgentBots:               flagAgentBots,
+			RequireSignedCommits:    flagSignedCommits,
+			RequireCodeOwnerReviews: flagCodeOwners,
+			RequireLinearHistory:    flagLinearHistory,
 		})
 		if err != nil {
 			return err
@@ -641,6 +769,12 @@ var repoHardenCmd = &cobra.Command{
 			return printJSON(res)
 		}
 		fmt.Printf("Hardened %s (%s branch %s): %s\n", res.Repo, res.Provider, res.Branch, res.Status)
+		if len(res.Applied) > 0 {
+			fmt.Printf("  enforced: %s\n", strings.Join(res.Applied, ", "))
+		}
+		for _, w := range res.Warnings {
+			fmt.Printf("  warning: %s\n", w)
+		}
 		return nil
 	},
 }
@@ -830,7 +964,7 @@ func init() {
 	setupCmd.Flags().StringVar(&flagApprovePlan, "approve-plan", "", "Expected SHA-256 plan approval hash")
 
 	provisionCmd.Flags().StringVar(&flagTarget, "target", "all", "Provision target: hub | spoke | all")
-	provisionCmd.Flags().StringVar(&flagProvisionRepo, "remote-repo", "/opt/aitown/repo", "Repository path on remote Hub/Spoke VPS")
+	provisionCmd.Flags().StringVar(&flagProvisionRepo, "remote-repo", config.RemoteRepoDir, "Repository path on remote Hub/Spoke VPS (its hub/ must be where secrets apply writes)")
 	provisionCmd.Flags().StringVar(&flagGitOpsRepo, "gitops-repo", "", "Override Argo CD root repoURL on Spoke")
 	provisionCmd.Flags().StringVar(&flagGitOpsBranch, "gitops-branch", "", "Override Argo CD root targetRevision on Spoke")
 	provisionCmd.Flags().BoolVar(&flagDryRun, "dry-run", false, "Plan workstation -> Hub/Spoke provisioning without mutating")
@@ -855,7 +989,7 @@ func init() {
 
 	securityLockdownSSHCmd.Flags().StringVar(&flagLockdownTarget, "target", "all", "Target node: hub | spoke | all")
 	securityLockdownSSHCmd.Flags().BoolVar(&flagLockdownDryRun, "dry-run", false, "Preview Tailnet-only SSH lockdown commands without applying")
-	securityLockdownSSHCmd.Flags().StringVar(&flagRemoteRepo, "remote-repo", "/opt/aitown/repo", "Repository path on the remote Hub/Spoke VPS")
+	securityLockdownSSHCmd.Flags().StringVar(&flagRemoteRepo, "remote-repo", config.RemoteRepoDir, "Repository path on the remote Hub/Spoke VPS")
 
 	doctorCmd.Flags().StringVar(&flagTarget, "target", "all", "Target: hub | spoke | all")
 	smokeCmd.Flags().StringVar(&flagTarget, "target", "all", "Target: hub | spoke | all")
@@ -870,11 +1004,28 @@ func init() {
 	repoHardenCmd.Flags().StringVar(&flagForgeURL, "url", "", "Forge API base URL (required for forgejo)")
 	repoHardenCmd.Flags().StringVar(&flagForgeToken, "token", "", "Forge API token (or $AITOWN_FORGEJO_TOKEN / $GITHUB_TOKEN)")
 	repoHardenCmd.Flags().StringVar(&flagBranch, "branch", "main", "Protected branch name")
-	repoHardenCmd.Flags().StringSliceVar(&flagChecks, "checks", []string{"verify"}, "Required CI status check contexts")
+	repoHardenCmd.Flags().StringSliceVar(&flagChecks, "checks", nil, "Required CI status check contexts (default: the mandatory security workflow: forgejo ci/woodpecker/pr/security, github security)")
+	repoHardenCmd.Flags().StringSliceVar(&flagApprovalsUsers, "approvals-whitelist-users", nil, "Forgejo: only these users' approvals count (enable_approvals_whitelist); never list agent bots")
+	repoHardenCmd.Flags().StringSliceVar(&flagApprovalsTeams, "approvals-whitelist-teams", nil, "Forgejo: only these teams' approvals count")
+	repoHardenCmd.Flags().StringSliceVar(&flagMergeUsers, "merge-whitelist-users", nil, "Forgejo: only these users may merge (enable_merge_whitelist); never list agent bots")
+	repoHardenCmd.Flags().StringSliceVar(&flagMergeTeams, "merge-whitelist-teams", nil, "Forgejo: only these teams may merge")
+	repoHardenCmd.Flags().StringSliceVar(&flagAgentBots, "agent-bots", nil, "Agent bot accounts (lead/engineer/reviewer); harden refuses to whitelist them")
+	repoHardenCmd.Flags().BoolVar(&flagSignedCommits, "require-signed-commits", false, "Require signed commits (Forgejo require_signed_commits, GitHub required_signatures); opt-in")
+	repoHardenCmd.Flags().BoolVar(&flagCodeOwners, "require-code-owner-reviews", false, "GitHub: require code owner reviews (CODEOWNERS); opt-in")
+	repoHardenCmd.Flags().BoolVar(&flagLinearHistory, "require-linear-history", false, "GitHub: require linear history; opt-in")
 
 	credentialsCmd.Flags().StringVar(&flagCredFile, "file", "", "Credentials dotenv file path")
 
-	hostCmd.AddCommand(hostInitCmd)
+	hostSyncCmd.Flags().StringVar(&flagSyncTarget, "target", "all", "Target: hub | spoke | all")
+	hostSyncCmd.Flags().StringVar(&flagSyncRef, "ref", "HEAD", "Git ref whose committed tree is shipped")
+	hostSyncCmd.Flags().StringVar(&flagSyncRemoteDir, "remote-dir", config.RemoteRepoDir, "Repository directory on the VPS (must match provision --remote-repo)")
+	hostSyncCmd.Flags().BoolVar(&flagDryRun, "dry-run", false, "Build the archive and print the plan without connecting")
+	tailnetJoinCmd.Flags().StringVar(&flagTailnetTarget, "target", "", "Node to enroll: hub | spoke | workstation")
+	tailnetJoinCmd.Flags().StringVar(&flagTailnetExpiry, "expiration", "15m", "Pre-auth key lifetime (single use)")
+	tailnetJoinCmd.Flags().BoolVar(&flagTailnetDryRun, "dry-run", false, "Print the commands without creating a key")
+	tailnetCmd.AddCommand(tailnetJoinCmd)
+
+	hostCmd.AddCommand(hostInitCmd, hostSyncCmd)
 	hostKeyCmd.AddCommand(hostKeyTrustCmd)
 	secretsCmd.AddCommand(secretsListCmd, secretsImportCmd, secretsApplyCmd)
 	securityCmd.AddCommand(securityAuditCmd, securityLockdownSSHCmd)
@@ -889,6 +1040,7 @@ func init() {
 		preflightCmd,
 		hostCmd,
 		hostKeyCmd,
+		tailnetCmd,
 		setupCmd,
 		provisionCmd,
 		gitopsCmd,

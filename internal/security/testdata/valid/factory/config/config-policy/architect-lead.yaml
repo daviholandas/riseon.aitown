@@ -1,0 +1,7 @@
+enforce:
+  terminal:
+    backend: aitown-sandbox
+    degraded_mode: fail
+defaults:
+  terminal:
+    cwd: /workspaces

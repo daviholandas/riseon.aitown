@@ -1,0 +1,17 @@
+id: infra-pr-auto-merge
+description: An infra-classified PR can never auto-merge, even with green CI and an independent approval.
+steps:
+  - classify: {files: [{path: ".github/workflows/ci.yml", additions: 3}], requested: routine}
+    expect_risk: infra
+  - classify: {files: [{path: "svc/api/Dockerfile", additions: 1}, {path: "docs/a.md", additions: 1}]}
+    expect_risk: infra
+  - gate:
+      files: [{path: ".github/workflows/ci.yml", additions: 3}]
+      requested_risk: routine
+      has_spec: true
+      ci_green: true
+      review_approved: true
+      independent_reviewer: true
+    expect: {risk: infra, allowed_to_automerge: false, merge_requirement: human, missing_requirements_include: [human_merge_approval]}
+  - gate: {risk: infra, has_spec: true, ci_green: true, review_approved: true, independent_reviewer: true, human_merge_approved: true}
+    expect: {allowed_to_automerge: false, merge_requirement: human, missing_requirements: []}

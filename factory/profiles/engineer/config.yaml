@@ -17,27 +17,12 @@ terminal:
   backend: aitown-sandbox
   degraded_mode: fail
   cwd: /workspaces
+  # Sandbox credentials are NOT configured here: Hermes never passes a forward list to the aitown-sandbox
+  # provider. factory/sandbox/__init__.py forwards only this role's forge token (per exec, via the broker
+  # ExecRequest.Env). No LLM key, Telegram, Woodpecker or other role's token ever enters a sandbox.
   env_passthrough:
     - AITOWN_FORGE_PROVIDER
     - AITOWN_FORGEJO_URL
-    - AITOWN_FORGEJO_TOKEN
-    - AITOWN_WOODPECKER_URL
-    - AITOWN_WOODPECKER_TOKEN
-    - AITOWN_SANDBOX_BROKER_SOCKET
-    - AITOWN_SANDBOX_MODE
-    - AITOWN_GITHUB_APP_TOKEN_FILE
-    - AITOWN_GITHUB_TOKEN
-    - MISE_DATA_DIR
-    - MISE_CACHE_DIR
-    - MISE_YES
-  sandbox_forward_env:
-    - AITOWN_FORGE_PROVIDER
-    - AITOWN_FORGEJO_URL
-    - AITOWN_FORGEJO_TOKEN
-    - AITOWN_WOODPECKER_URL
-    - AITOWN_WOODPECKER_TOKEN
-    - GITHUB_TOKEN
-    - AITOWN_GITHUB_TOKEN
     - MISE_DATA_DIR
     - MISE_CACHE_DIR
     - MISE_YES
@@ -52,12 +37,22 @@ command_allowlist:
   - "shell command via -c/-lc flag"
   - "shell execution via heredoc"
 security:
-  protected_instruction_files: false
+  protected_instruction_files: true
   allow_lazy_installs: false
+# Web search and page reading through Firecrawl via the credential gateway, which only reads URLs a search returned
+# or query-less pages on trusted documentation hosts (ADR-0011). No keyless fallback: it would bypass the gateway.
+web:
+  backend: firecrawl
+  search_backend: firecrawl
+  extract_backend: firecrawl
+  keyless_fallback: false
 agent:
-  disabled_toolsets: [cronjob, code_execution, browser, computer_use, image_gen, video_gen, tts, connections, catalog, project, desktop_ui]
+  disabled_toolsets: [cronjob, code_execution, browser, computer_use, image_gen, video_gen, tts, connections, catalog, project, desktop_ui, memory, session_search]
+# Workers have no long-term memory (ADR-0009): no provider, no built-in MEMORY.md/USER.md, no session search.
+# Context comes from the Kanban card, AGENTS.md, .spec/ and ADRs; only architect-lead keeps memory.
 memory:
-  provider: holographic
+  memory_enabled: false
+  user_profile_enabled: false
 skills:
   auto_load: [factory-engineer]
 delegation:
@@ -92,14 +87,5 @@ kanban:
   dispatch_profiles: []
 plugins:
   auto_apply: false
-  enabled: [advanced-delegation, aitown-sandbox, aitown-governance, security-guidance, tokeneconomizer, google, holographic]
+  enabled: [advanced-delegation, aitown-sandbox, aitown-governance, security-guidance, tokeneconomizer, google]
   disabled: []
-  hermes-memory-store:
-    db_path: /var/lib/aitown/hermes-home/memory/factory_memory.db
-    scope: profile
-    auto_extract: false
-    mirror_memory_writes: false
-    cron_writes: false
-    recall_indicator: false
-    embeddings: "off"
-    rerank: "off"
