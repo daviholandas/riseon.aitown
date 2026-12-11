@@ -1,4 +1,4 @@
-// Package setup is the engine behind `aitown setup`: it inspects the workstation/Hub/Spoke bring-up state, renders
+// Package setup is the engine behind `aitown configure`: it inspects the workstation/Hub/Spoke bring-up state, renders
 // the derived files (terraform.tfvars, .sops.yaml) from the single source of truth (config.yaml), and persists a
 // resumable, secret-free progress file. It has NO terminal dependency: the interactive front-end lives in
 // internal/setup/tui and only talks to the types and functions declared here (ADR-0012).
@@ -14,7 +14,6 @@ package setup
 
 import (
 	"context"
-	"errors"
 
 	"github.com/daviholandas/riseon.aitown/internal/config"
 )
@@ -76,7 +75,7 @@ type Env struct {
 
 // Inspect computes the Snapshot. It reads config, local key files and generated files only (no network, no SSH).
 func Inspect(ctx context.Context, env Env, st State) (Snapshot, error) {
-	return Snapshot{}, errNotImplemented
+	return inspect(ctx, env, st)
 }
 
 // FileAction says what Apply would do with a generated file.
@@ -104,17 +103,17 @@ type Options struct {
 }
 
 // Render computes terraform/terraform.tfvars and .sops.yaml from config.yaml, ~/.ssh/<key>.pub and the age
-// recipient. It never writes. Both files start with "# DO NOT EDIT: managed by aitown (aitown setup)".
-func Render(env Env, opt Options) ([]FileChange, error) { return nil, errNotImplemented }
+// recipient. It never writes. Both files start with "# DO NOT EDIT: managed by aitown (aitown configure)".
+func Render(env Env, opt Options) ([]FileChange, error) { return render(env, opt) }
 
 // Apply writes the changes atomically (temp file + rename), refusing any ActionConflict unless opt.Force.
-func Apply(changes []FileChange, opt Options) error { return errNotImplemented }
+func Apply(changes []FileChange, opt Options) error { return apply(changes, opt) }
 
 // Drift reports generated files whose on-disk content differs from what Render would produce (preflight uses it).
-func Drift(env Env) ([]FileChange, error) { return nil, errNotImplemented }
+func Drift(env Env) ([]FileChange, error) { return drift(env) }
 
 // AgeRecipient returns the public age recipient (age1...) from keysFile by reading ONLY its "# public key:" line.
-func AgeRecipient(keysFile string) (string, error) { return "", errNotImplemented }
+func AgeRecipient(keysFile string) (string, error) { return ageRecipient(keysFile) }
 
 // State is the resumable progress file (~/.config/aitown/setup-state.yaml, mode 0600). It holds no secret.
 type State struct {
@@ -127,12 +126,10 @@ type State struct {
 }
 
 // StatePath returns setup-state.yaml next to the config file.
-func StatePath(configPath string) string { return "" }
+func StatePath(configPath string) string { return statePath(configPath) }
 
 // LoadState reads the state file; a missing file yields the zero State.
-func LoadState(path string) (State, error) { return State{}, errNotImplemented }
+func LoadState(path string) (State, error) { return loadState(path) }
 
 // SaveState writes the state atomically with mode 0600.
-func SaveState(path string, st State) error { return errNotImplemented }
-
-var errNotImplemented = errors.New("setup: not implemented")
+func SaveState(path string, st State) error { return saveState(path, st) }

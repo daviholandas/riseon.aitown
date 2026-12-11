@@ -1064,6 +1064,7 @@ func init() {
 		hostKeyCmd,
 		tailnetCmd,
 		setupCmd,
+		configureCmd,
 		provisionCmd,
 		gitopsCmd,
 		secretsCmd,

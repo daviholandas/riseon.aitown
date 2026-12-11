@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (Guided setup, ADR-0012)
+- **`aitown configure`:** guided, resumable first-run assistant (Charm TUI on a terminal; offline `status`/`render` and `--json` otherwise). `terraform.tfvars` and `.sops.yaml` are now 100% generated from `config.yaml`. API tokens are ephemeral (memory only); SSH fingerprints are confirmed by typing them. The Charm stack (`bubbletea` 1.3.11, `bubbles` 1.0.1, `lipgloss` 1.1.1, `huh` 1.0.1) is confined to `internal/setup/tui`.
+
 ### Security (Gap Remediation: Software Factory, GitSecOps, SDLC)
 - **Sandbox broker isolation:** `exec`/`delete` now only act on broker-managed `runsc` sandboxes (404 otherwise). Exec workdir is confined to the task workspace. Each sandbox mounts only its own workspace (volume `Subpath`), `/toolchains` is read-only, and caches live in a private `/cache` tmpfs. The broker runs non-root with a dedicated socket group and `network_mode: none`, and validates env in the handler (400). A broker-side denylist keeps LLM, Telegram, Woodpecker and lead/admin secrets out of every sandbox.
 - **Exec correctness:** removed the 60 s overall client timeout. Exec runs under `timeout --kill-after=10s -- <N>s` (default 600 s, ceiling 1800 s), verified against real coreutils. Concurrency check and create are serialized, and a workspace created by a failed create is rolled back.
