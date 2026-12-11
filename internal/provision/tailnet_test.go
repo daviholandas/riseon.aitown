@@ -162,3 +162,84 @@ func TestHeadscaleIDAndTailnetIP(t *testing.T) {
 		t.Errorf("public IP accepted: %q", got)
 	}
 }
+
+func switchConfig() config.Config {
+	cfg := config.ExampleConfig()
+	_ = cfg.ApplyDomain("town.example.org")
+	cfg.Hub.Host, cfg.Spoke.Host = "203.0.113.10", "203.0.113.20"
+	cfg.Hub.TailscaleIP, cfg.Spoke.TailscaleIP = "100.64.0.1", "100.64.0.2"
+	return cfg
+}
+
+func fakeLookup(addrs map[string][]string) LookupFunc {
+	return func(_ context.Context, host string) ([]string, error) {
+		if a, ok := addrs[host]; ok {
+			return a, nil
+		}
+		return nil, errors.New("no such host")
+	}
+}
+
+func TestTailnetSwitchMovesBothHostsOnceTheyResolveToTheTailnetIPs(t *testing.T) {
+	cfg := switchConfig()
+	lookup := fakeLookup(map[string][]string{
+		"hub.internal.town.example.org":   {"100.64.0.1"},
+		"spoke.internal.town.example.org": {"100.64.0.2"},
+	})
+	changed, err := TailnetSwitch(context.Background(), &cfg, lookup)
+	if err != nil {
+		t.Fatalf("TailnetSwitch: %v", err)
+	}
+	if cfg.Hub.Host != "hub.internal.town.example.org" || cfg.Spoke.Host != "spoke.internal.town.example.org" {
+		t.Fatalf("hosts not switched: hub=%q spoke=%q", cfg.Hub.Host, cfg.Spoke.Host)
+	}
+	if strings.Join(changed, ",") != "hub.host,spoke.host" {
+		t.Fatalf("unexpected changed keys %v", changed)
+	}
+	if again, err := TailnetSwitch(context.Background(), &cfg, lookup); err != nil || len(again) != 0 {
+		t.Fatalf("a second switch must be a no-op, got %v err=%v", again, err)
+	}
+}
+
+func TestTailnetSwitchRefusesAndLeavesConfigUntouched(t *testing.T) {
+	good := map[string][]string{
+		"hub.internal.town.example.org":   {"100.64.0.1"},
+		"spoke.internal.town.example.org": {"100.64.0.2"},
+	}
+	cases := map[string]struct {
+		mutate func(*config.Config)
+		lookup LookupFunc
+		want   string
+	}{
+		"hub never joined":            {func(c *config.Config) { c.Hub.TailscaleIP = "" }, fakeLookup(good), "tailnet join --target hub"},
+		"spoke never joined":          {func(c *config.Config) { c.Spoke.TailscaleIP = "" }, fakeLookup(good), "tailnet join --target spoke"},
+		"placeholder domain":          {func(c *config.Config) { _ = c.ApplyDomain("example.com") }, fakeLookup(good), "set a real domain"},
+		"workstation off the tailnet": {func(*config.Config) {}, fakeLookup(nil), "--target workstation"},
+		"name points elsewhere": {func(*config.Config) {}, fakeLookup(map[string][]string{
+			"hub.internal.town.example.org":   {"100.64.0.9"},
+			"spoke.internal.town.example.org": {"100.64.0.2"},
+		}), "check `tailscale status`"},
+	}
+	for name, tc := range cases {
+		cfg := switchConfig()
+		tc.mutate(&cfg)
+		hub, spoke := cfg.Hub.Host, cfg.Spoke.Host
+		_, err := TailnetSwitch(context.Background(), &cfg, tc.lookup)
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Fatalf("%s: want an error containing %q, got %v", name, tc.want, err)
+		}
+		if cfg.Hub.Host != hub || cfg.Spoke.Host != spoke {
+			t.Fatalf("%s: config changed on a refused switch: hub=%q spoke=%q", name, cfg.Hub.Host, cfg.Spoke.Host)
+		}
+	}
+}
+
+func TestTailnetSwitchWithoutDNSCheckOnlyNeedsTheRecordedIPs(t *testing.T) {
+	cfg := switchConfig()
+	if _, err := TailnetSwitch(context.Background(), &cfg, nil); err != nil {
+		t.Fatalf("nil lookup must skip the DNS check: %v", err)
+	}
+	if cfg.Hub.Host != "hub.internal.town.example.org" {
+		t.Fatalf("hub not switched: %q", cfg.Hub.Host)
+	}
+}

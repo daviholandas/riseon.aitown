@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/daviholandas/riseon.aitown/internal/config"
+	"github.com/daviholandas/riseon.aitown/internal/credentials"
 	"github.com/daviholandas/riseon.aitown/internal/sshx"
 )
 
@@ -515,5 +516,59 @@ func TestApplySetupSpokeSeedsPoliciesOnceThenAppliesRootLast(t *testing.T) {
 	}
 	if !strings.Contains(root, "root-application.yaml") {
 		t.Errorf("root application must be applied after the seed: %s", root)
+	}
+}
+
+func TestPreflightProviderTokenIsAdvisoryAndNeverRevealed(t *testing.T) {
+	tmp := t.TempDir()
+	keyPath := filepath.Join(tmp, "id_ed25519")
+	if err := os.WriteFile(keyPath, []byte("dummy"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.ExampleConfig()
+	cfg.SSH.KeyPath = keyPath
+	cfgPath := filepath.Join(tmp, "config.yaml")
+	if err := config.Save(cfgPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOSTINGER_API_TOKEN", "")
+	look := func(file string) (string, error) { return "/usr/bin/" + file, nil }
+	find := func(rep PreflightReport) CheckResult {
+		for _, c := range rep.Checks {
+			if c.Name == "provider_token" {
+				return c
+			}
+		}
+		t.Fatal("provider_token check missing")
+		return CheckResult{}
+	}
+
+	rep := Preflight(context.Background(), cfgPath, look)
+	missing := find(rep)
+	if missing.OK || missing.Required || !rep.Ready || !strings.Contains(missing.Detail, "aitown provider login hostinger") {
+		t.Fatalf("a missing token must warn without blocking the bring-up: %+v ready=%v", missing, rep.Ready)
+	}
+
+	const secret = "tok-secret-value"
+	if err := credentials.Store(credentials.FilePath(cfgPath), "HOSTINGER_API_TOKEN", secret); err != nil {
+		t.Fatal(err)
+	}
+	found := find(Preflight(context.Background(), cfgPath, look))
+	if !found.OK || strings.Contains(found.Detail, secret) || !strings.Contains(found.Detail, "credentials file") {
+		t.Fatalf("a stored token must be reported by location only: %+v", found)
+	}
+
+	t.Setenv("HOSTINGER_API_TOKEN", secret)
+	if env := find(Preflight(context.Background(), cfgPath, look)); !env.OK || !strings.Contains(env.Detail, "environment variable") || strings.Contains(env.Detail, secret) {
+		t.Fatalf("the environment must win and stay hidden: %+v", env)
+	}
+
+	cfg.Provider.Name = "generic"
+	if err := config.Save(cfgPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOSTINGER_API_TOKEN", "")
+	if other := find(Preflight(context.Background(), cfgPath, look)); !other.OK {
+		t.Fatalf("a provider without an API needs no token: %+v", other)
 	}
 }

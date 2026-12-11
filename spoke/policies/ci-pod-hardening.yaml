@@ -48,7 +48,8 @@ spec:
                   name: c.name,
                   env: [
                     Object.spec.containers.env{name: "HOME", value: (has(c.env) && c.env.exists(e, e.name == "HOME")) ? c.env.filter(e, e.name == "HOME")[0].value : "/tmp"},
-                    Object.spec.containers.env{name: "PLUGIN_HOME", value: (has(c.env) && c.env.exists(e, e.name == "PLUGIN_HOME")) ? c.env.filter(e, e.name == "PLUGIN_HOME")[0].value : "/tmp"}
+                    Object.spec.containers.env{name: "PLUGIN_HOME",
+                      value: (has(c.env) && c.env.exists(e, e.name == "PLUGIN_HOME")) ? c.env.filter(e, e.name == "PLUGIN_HOME")[0].value : "/tmp"}
                   ]
                 }
               )
@@ -150,7 +151,8 @@ spec:
     - patchType: JSONPatch
       jsonPatch:
         expression: |
-          (has(namespaceObject.metadata.labels) && 'aitown.io/ci-build-userns' in namespaceObject.metadata.labels && namespaceObject.metadata.labels['aitown.io/ci-build-userns'] == 'enabled') ?
+          (has(namespaceObject.metadata.labels) && 'aitown.io/ci-build-userns' in namespaceObject.metadata.labels &&
+           namespaceObject.metadata.labels['aitown.io/ci-build-userns'] == 'enabled') ?
             [JSONPatch{op: "add", path: "/spec/hostUsers", value: false}] : []
 ---
 apiVersion: admissionregistration.k8s.io/v1

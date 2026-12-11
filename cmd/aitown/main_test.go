@@ -12,7 +12,7 @@ import (
 )
 
 func TestRootCommandContainsCoreSubcommandsAndSecurityStatic(t *testing.T) {
-	expected := []string{"init", "capabilities", "preflight", "setup", "provision", "secrets", "security", "doctor", "smoke", "status", "tunnel", "factory", "repo", "skills"}
+	expected := []string{"init", "capabilities", "preflight", "setup", "provision", "secrets", "security", "doctor", "smoke", "status", "tunnel", "factory", "repo", "skills", "config", "provider"}
 	names := map[string]bool{}
 	for _, c := range rootCmd.Commands() {
 		names[c.Name()] = true

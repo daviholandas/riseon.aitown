@@ -6,6 +6,7 @@ import (
 	"os/exec"
 
 	"github.com/daviholandas/riseon.aitown/internal/config"
+	"github.com/daviholandas/riseon.aitown/internal/credentials"
 )
 
 // LookPathFunc resolves binaries on PATH; injectable for testing.
@@ -63,5 +64,28 @@ func Preflight(_ context.Context, cfgPath string, lookPath LookPathFunc) Preflig
 			checks = append(checks, CheckResult{Name: "ssh_key", Required: true, OK: true, Detail: cfg.SSH.KeyPath})
 		}
 	}
+	checks = append(checks, providerTokenCheck(cfg, cfgPath))
 	return PreflightReport{Ready: ready, Checks: checks}
+}
+
+// providerTokenCheck reports whether the VPS provider token is registered. It is advisory (Required false): the
+// token only enables discovery (`aitown init --discover`, `aitown provider sync`) and Terraform, never the SSH bring-up.
+// The token itself is never read into the report, only where it was found.
+func providerTokenCheck(cfg config.Config, cfgPath string) CheckResult {
+	if cfg.Provider.Name != "hostinger" {
+		return CheckResult{Name: "provider_token", Required: false, OK: true, Detail: "not needed for provider " + cfg.Provider.Name}
+	}
+	envName := cfg.Provider.TokenEnv
+	if envName == "" {
+		envName = "HOSTINGER_API_TOKEN"
+	}
+	file := credentials.FilePath(config.ResolvePath(cfgPath))
+	if _, source := credentials.Lookup(envName, file); source != "" {
+		where := "credentials file " + file
+		if source == "env" {
+			where = "environment variable " + envName
+		}
+		return CheckResult{Name: "provider_token", Required: false, OK: true, Detail: "Hostinger token found in " + where}
+	}
+	return CheckResult{Name: "provider_token", Required: false, OK: false, Detail: "no Hostinger token; run `aitown provider login hostinger` to enable VPS discovery"}
 }

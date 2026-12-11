@@ -26,8 +26,14 @@ chmod 600 ~/.config/sops/age/keys.txt
    ```
 2. **Initialize CLI config (`~/.config/aitown/config.yaml`):**
    ```bash
-   ./bin/aitown init
-   # Set hub.host/spoke.host to initial bootstrap IPs/hostnames (later switch to hub.internal.* / spoke.internal.*)
+   # Register the Hostinger API token once, in YOUR terminal (hidden prompt; never an argument, never in chat).
+   ./bin/aitown provider login hostinger
+   # Name the domain once; the rest is derived. --discover reads both VPS (ids + public IPs) from the account.
+   ./bin/aitown init --domain <domain> --discover --ssh-user root
+   # No Hostinger token? Give the addresses instead: --hub-host <hub-ip> --spoke-host <spoke-ip>
+   # Without flags, `init` asks on a terminal (and offers the hidden token prompt).
+   # Later: `aitown provider vps` lists the account, `aitown provider sync` refreshes ids/IPs,
+   # `aitown config set dns.zone_id=<zone>` changes single values (no editor needed).
    ./bin/aitown preflight
    ```
 3. **Provision DNS & Infrastructure (`terraform/`):**
@@ -43,7 +49,7 @@ chmod 600 ~/.config/sops/age/keys.txt
    ./bin/aitown host-key trust --host <hub-ip-or-host> --fingerprint SHA256:...
    ./bin/aitown host-key trust --host <spoke-ip-or-host> --fingerprint SHA256:...
    ./bin/aitown host init --target hub
-   ./bin/aitown host init --target spoke
+   ./bin/aitown host init --target spoke          # also sets hub/spoke ssh_user to ops in config.yaml
    ```
 5. **Ship the code, install host tools and provision the Hub (SHA-256 plan-gated):**
    ```bash
@@ -57,7 +63,7 @@ chmod 600 ~/.config/sops/age/keys.txt
    ```
 6. **Join the tailnet, finish the Hub, then provision the Spoke:**
    ```bash
-   ./bin/aitown tailnet join --target hub         # then --target spoke and --target workstation
+   ./bin/aitown tailnet join --target hub         # then --target spoke and --target workstation; each join records the node's tailnet IP in config.yaml
    # Put the reported IPs in HUB_TAILNET_IP / SPOKE_TAILNET_IP of hub-core, re-import it, then:
    ./bin/aitown secrets apply --target hub
    ./bin/aitown provision --target hub --approve-plan <same-hash>
@@ -68,7 +74,8 @@ chmod 600 ~/.config/sops/age/keys.txt
    ```
 7. **Lock down SSH to Tailnet-only (`tailscale0`) after Headscale enrollment, then verify:**
    ```bash
-   # Switch hub.host / spoke.host to hub.internal.<domain> / spoke.internal.<domain> in config.yaml and trust Tailnet host keys
+   ./bin/aitown host-key trust --host hub.internal.<domain> --fingerprint SHA256:...    # and the same for spoke.internal.<domain>
+   ./bin/aitown tailnet switch                    # hub.host / spoke.host -> hub.internal.<domain> / spoke.internal.<domain> (checks both resolve to their tailnet IPs)
    ./bin/aitown security lockdown-ssh --target all --dry-run
    ./bin/aitown security lockdown-ssh --target all
    ./bin/aitown security audit --json

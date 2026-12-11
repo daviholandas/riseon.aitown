@@ -238,7 +238,9 @@ spec:
             summary: "The last {{ $labels.backup }} backup run failed"
             description: "Check the unit journal; the previous snapshot is still the latest restorable state."
         - alert: BackupNeverReported
-          expr: absent_over_time(aitown_backup_last_success_timestamp_seconds{backup="hub"}[26h]) or absent_over_time(aitown_backup_last_success_timestamp_seconds{backup="k3s"}[26h])
+          expr: >-
+            absent_over_time(aitown_backup_last_success_timestamp_seconds{backup="hub"}[26h])
+            or absent_over_time(aitown_backup_last_success_timestamp_seconds{backup="k3s"}[26h])
           labels:
             severity: critical
           annotations:

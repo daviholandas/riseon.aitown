@@ -31,12 +31,29 @@ make validate
 
 ## 2. Configure Operator Workspace (`aitown init` / `preflight`)
 
-Initialize your local operator configuration (`aitown.yaml`), pointing `hub` to the 2 vCPU / 8 GB VPS domain and `spoke` to the 4 vCPU / 16 GB VPS domain:
+Write your local operator configuration (`~/.config/aitown/config.yaml`) from flags. Name the domain once: the internal domain, the Headscale and Forgejo URLs and the node names follow from it. `--hub-host` and `--spoke-host` are the addresses for the first SSH connection (the public IPs of the 2 vCPU / 8 GB Hub and the 4 vCPU / 16 GB Spoke; section 6 moves them to the tailnet names), and `--ssh-user` is the user the provider created on the fresh VPS (usually `root`; `host init` creates `ops` and switches the config to it). On a terminal, `aitown init` without flags asks for these values.
+
+With a Hostinger account you do not have to type the addresses or the VPS ids. Register the API token once, in your own terminal, and let `init` read the two VPS from the account:
 
 ```bash
-./bin/aitown init
+./bin/aitown provider login hostinger          # hidden prompt; verified against the API, then stored 0600 in credentials.env
+./bin/aitown init --domain <domain> --discover --ssh-user root
+./bin/aitown config set dns.zone_id=<zone> forge.org=<org>   # the ones you use
 ./bin/aitown preflight
 ```
+
+Without a Hostinger token (or another VPS provider), give the addresses yourself:
+
+```bash
+./bin/aitown init --domain <domain> --hub-host <hub-ip> --spoke-host <spoke-ip> --ssh-user root
+./bin/aitown config set provider.hub_vps_id=<id> provider.spoke_vps_id=<id> dns.zone_id=<zone> forge.org=<org>   # the ones you use
+```
+
+How discovery decides which VPS is the Hub and which is the Spoke: ids already given (`--hub-vps-id`, `--spoke-vps-id` or the config) win; otherwise a host name containing `hub` or `spoke`; otherwise the single VPS left once one role is known. When it still cannot tell (two look-alike VPS), it asks on a terminal and fails without one: it never guesses, because a swapped Hub and Spoke is expensive to undo. Destroyed VPS are ignored and a VPS without an IPv4 is refused. `aitown provider vps` shows what the account has, and `aitown provider sync [--dry-run]` refreshes the ids and public IPs later; a node that already has a recorded tailnet IP keeps its host, because `tailnet switch` moved it on.
+
+The token is never a command-line argument, is never printed and never goes into `config.yaml`. It is stored in `credentials.env` next to the config (mode `0600`, plain text at rest: protect the workstation account and disk encryption accordingly, and revoke the token in the Hostinger panel if the workstation is lost). A `HOSTINGER_API_TOKEN` already in the environment wins over the file. `aitown preflight` reports where the token was found (never its value). Run `provider login` yourself rather than through an assistant: an AI agent can then call `aitown init --discover` or `aitown provider sync` and use the stored token without ever seeing it. Terraform reads `HOSTINGER_API_TOKEN` from its own environment; export it yourself for that step (`credentials.env` is not meant to be `source`d).
+
+`aitown init` never overwrites an existing file unless you pass `--force`. `aitown config show` prints the file and `aitown config set key=value ...` changes single values by dotted key (`hub.host`, `ssh.key_path`, ...), writing only when the result validates. No step of this runbook needs a text editor on `config.yaml`.
 
 Ensure `headscale.<domain>` (`A`/`AAAA`, `proxied=false`) is active in Cloudflare DNS (node records `hub.*` and `spoke.*` stay private in Headscale Split-DNS unless `expose_node_dns_records = true` is explicitly set for bootstrap).
 
@@ -49,7 +66,7 @@ Never rely on Trust On First Use (TOFU). Obtain each server's SSH host key finge
 ./bin/aitown host-key trust --host <spoke-host> --fingerprint SHA256:<spoke-fp>
 ```
 
-Provision baseline infrastructure (Terraform backendless state as appropriate), run host initialization (`aitown host init`, creating the unified `ops` sudo user), and validate the SSH boundary before running Ansible convergence. For public-repository deployments, render a private GitOps overlay keeping your live domain out of Git:
+Provision baseline infrastructure (Terraform backendless state as appropriate), run host initialization (`aitown host init`, creating the unified `ops` sudo user and then setting `hub.ssh_user` / `spoke.ssh_user` to it in `config.yaml`), and validate the SSH boundary before running Ansible convergence. For public-repository deployments, render a private GitOps overlay keeping your live domain out of Git:
 
 ```bash
 ./bin/aitown gitops render --domain <your-domain> --repo-url <private-gitops-repo-url> --out <overlay-dir>
@@ -118,9 +135,12 @@ make secrets-apply
 
 ## 6. Post-Bootstrap Tailnet-Only SSH Lockdown & Verification
 
-Once both nodes report active `100.x` Tailnet IPv4 addresses, switch `hub.host` / `spoke.host` in `config.yaml` to `hub.internal.<domain>` / `spoke.internal.<domain>`, pin Tailnet SSH host keys, and lock down public port `22/tcp`:
+Once both nodes report active `100.x` Tailnet IPv4 addresses (`aitown tailnet join` records each as `hub.tailscale_ip` / `spoke.tailscale_ip`), run `aitown tailnet switch`. It moves `hub.host` / `spoke.host` to `hub.internal.<domain>` / `spoke.internal.<domain>` only when both nodes have a recorded address and each name resolves from the workstation to exactly that address (`--skip-dns-check` waives the lookup). It trusts no key: pin the Tailnet SSH host keys yourself first (the nodes keep the host keys you already verified, so the fingerprints are the ones from the provider console), then switch and lock down public port `22/tcp`:
 
 ```bash
+./bin/aitown host-key trust --host hub.internal.<domain> --fingerprint SHA256:<hub-fp>
+./bin/aitown host-key trust --host spoke.internal.<domain> --fingerprint SHA256:<spoke-fp>
+./bin/aitown tailnet switch
 ./bin/aitown security lockdown-ssh --target all --dry-run
 make lockdown-ssh
 make smoke

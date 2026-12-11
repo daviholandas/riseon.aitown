@@ -11,6 +11,9 @@ type VPSInfo struct {
 	IPv4     string `json:"ipv4,omitempty"`
 	IPv6     string `json:"ipv6,omitempty"`
 	OS       string `json:"os,omitempty"`
+	Plan     string `json:"plan,omitempty"`
+	CPUs     int    `json:"cpus,omitempty"`
+	Memory   int    `json:"memory,omitempty"` // as the provider API reports it
 }
 
 // RecreateRequest parameterizes a clean VPS OS reinstall.
@@ -26,4 +29,9 @@ type VPSProvider interface {
 	Name() string
 	Inspect(ctx context.Context, vpsID string) (VPSInfo, error)
 	Recreate(ctx context.Context, req RecreateRequest) error
+}
+
+// VPSLister is implemented by providers whose API can enumerate the VPS of the account that owns the token.
+type VPSLister interface {
+	List(ctx context.Context) ([]VPSInfo, error)
 }

@@ -110,23 +110,6 @@ func signalContext() (context.Context, context.CancelFunc) {
 	return signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 }
 
-var initCmd = &cobra.Command{
-	Use:   "init",
-	Short: "Write default workstation configuration (~/.config/aitown/config.yaml)",
-	RunE: func(cmd *cobra.Command, args []string) error {
-		dest := config.ResolvePath(flagConfig)
-		cfg := config.ExampleConfig()
-		if err := config.Save(dest, cfg); err != nil {
-			return err
-		}
-		if flagJSON {
-			return printJSON(map[string]any{"status": "initialized", "path": dest, "version": config.SchemaVersion})
-		}
-		fmt.Printf("Initialized AI Town configuration at %s (mode 0600)\n", dest)
-		return nil
-	},
-}
-
 var capabilitiesCmd = &cobra.Command{
 	Use:   "capabilities",
 	Short: "Print machine-readable CLI capabilities and embedded operator skills",
@@ -209,10 +192,29 @@ var hostInitCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
+		// From here on the node only accepts the admin user, so the config must stop pointing at the provider's user.
+		var updated []string
+		var updateErr error
+		if !flagDryRun {
+			updated, updateErr = recordConfig(func(c *config.Config) []string {
+				node, name := nodeConfig(c, flagTarget)
+				if node.SSHUser == flagAdminUser {
+					return nil
+				}
+				node.SSHUser = flagAdminUser
+				return []string{name + ".ssh_user"}
+			})
+		}
 		if flagJSON {
-			return printJSON(map[string]any{"target": flagTarget, "dry_run": flagDryRun, "output": out})
+			return printJSON(map[string]any{"target": flagTarget, "dry_run": flagDryRun, "output": out, "config_updated": updated})
 		}
 		fmt.Println(out)
+		for _, key := range updated {
+			fmt.Printf("config: %s is now %s\n", key, flagAdminUser)
+		}
+		if updateErr != nil {
+			fmt.Fprintf(os.Stderr, "warning: the node is ready but the config was not updated (%v): run `aitown config set %s.ssh_user=%s`\n", updateErr, flagTarget, flagAdminUser)
+		}
 		return nil
 	},
 }
@@ -297,6 +299,18 @@ var tailnetJoinCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
+		var updateErr error
+		if res.Status == "joined" && (res.Target == "hub" || res.Target == "spoke") {
+			// `tailnet switch` and the Spoke kubeconfig need the node's tailnet address; record it so nobody types it.
+			res.ConfigUpdated, updateErr = recordConfig(func(c *config.Config) []string {
+				node, name := nodeConfig(c, res.Target)
+				if node.TailscaleIP == res.TailnetIP {
+					return nil
+				}
+				node.TailscaleIP = res.TailnetIP
+				return []string{name + ".tailscale_ip"}
+			})
+		}
 		if flagJSON {
 			return printJSON(res)
 		}
@@ -307,11 +321,19 @@ var tailnetJoinCmd = &cobra.Command{
 			return nil
 		}
 		fmt.Printf("%s joined the tailnet as %s with IPv4 %s\n", res.Target, res.Tag, res.TailnetIP)
+		for _, key := range res.ConfigUpdated {
+			fmt.Printf("config: %s = %s\n", key, res.TailnetIP)
+		}
+		if updateErr != nil {
+			fmt.Fprintf(os.Stderr, "warning: the node joined but the config was not updated (%v): run `aitown config set %s.tailscale_ip=%s`\n", updateErr, res.Target, res.TailnetIP)
+		}
 		switch res.Target {
 		case "hub":
 			fmt.Printf("Next: set HUB_TAILNET_IP=%s in the hub-core profile.\n", res.TailnetIP)
 		case "spoke":
 			fmt.Printf("Next: set SPOKE_TAILNET_IP=%s in the hub-core profile.\n", res.TailnetIP)
+		case "workstation":
+			fmt.Println("Next, once the Hub and the Spoke have joined too: aitown tailnet switch")
 		}
 		return nil
 	},
@@ -854,7 +876,7 @@ var credentialsCmd = &cobra.Command{
 	RunE: func(cmd *cobra.Command, args []string) error {
 		path := flagCredFile
 		if path == "" {
-			path = filepath.Join(filepath.Dir(config.ResolvePath(flagConfig)), "credentials.env")
+			path = credentialsFile()
 		}
 		envMap, err := credentials.LoadEnvFile(config.ExpandTilde(path))
 		if err != nil {

@@ -7,15 +7,22 @@ cd "$ROOT_DIR"
 REQUIRE_ALL_TOOLS="${REQUIRE_ALL_TOOLS:-0}"
 
 need_or_skip() {
-  local bin="$1"
-  if command -v "$bin" >/dev/null 2>&1; then
+  local bin="$1" path reason=""
+  path="$(command -v "$bin" 2>/dev/null || true)"
+  if [[ -z "$path" ]]; then
+    reason="not installed on host"
+  elif [[ "$path" == */shims/* ]] && command -v mise >/dev/null 2>&1 && ! mise which "$bin" >/dev/null 2>&1; then
+    # A mise shim exists but no active version resolves for this repo (tool not declared in .mise.toml).
+    reason="mise shim has no active version here (declare it in .mise.toml and run: mise install $bin)"
+  fi
+  if [[ -z "$reason" ]]; then
     return 0
   fi
   if [[ "$REQUIRE_ALL_TOOLS" == "1" ]]; then
-    echo "ERROR: required verifier '$bin' is missing (REQUIRE_ALL_TOOLS=1)" >&2
+    echo "ERROR: required verifier '$bin' is unusable: $reason (REQUIRE_ALL_TOOLS=1)" >&2
     exit 1
   fi
-  echo "SKIP: optional verifier '$bin' not installed on host"
+  echo "SKIP: optional verifier '$bin' is unusable: $reason"
   return 1
 }
 
@@ -120,7 +127,10 @@ echo "Documentation EN/PT-BR file tree parity verified."
 
 echo "==> 7/7 Optional CI linters & security scanners (gitleaks history, govulncheck, trivy fs, kubeconform, osv-scanner)"
 if need_or_skip ansible-lint; then
-  ansible-lint ansible/hub.yml ansible/spoke.yml
+  # ansible-core 2.22 prints "[DEPRECATION WARNING]: oneline/tree has been deprecated" for its own bundled callback plugins
+  # whenever ansible-lint runs `ansible-config dump` (upstream noise; our ansible.cfg uses neither). Scoped to this one
+  # command; ansible-lint rules still flag deprecated content in our playbooks. Remove when ansible-core 2.23 drops them.
+  ANSIBLE_DEPRECATION_WARNINGS=false ansible-lint ansible/hub.yml ansible/spoke.yml
 fi
 if need_or_skip yamllint; then
   yamllint -c .yamllint.yml hub/ spoke/ factory/config/ security/

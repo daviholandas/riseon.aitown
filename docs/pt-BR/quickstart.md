@@ -39,10 +39,12 @@ export SOPS_AGE_RECIPIENTS="$(grep '# public key:' ~/.config/sops/age/keys.txt |
 
 ## 4. Configurar Ambiente e Verificar Pré-voo
 
-Inicialize o arquivo de configuração local (informe IPs/hosts iniciais de bootstrap e depois alterne para `hub.internal.*` / `spoke.internal.*`) e execute as checagens estruturadas:
+Grave o arquivo de configuração local informando o domínio uma única vez (o domínio interno, as URLs do Headscale e do Forgejo e os nomes dos nós são derivados dele) e os IPs/hosts iniciais de bootstrap, e execute as checagens estruturadas. Num terminal, o `init` sem flags pergunta esses valores. Para mudar valores avulsos depois, sem editor: `aitown config set chave=valor`. Com o token da API da Hostinger registrado (`aitown provider login hostinger`, no seu próprio terminal), o `init --discover` lê as duas VPS da conta e preenche os ids e os IPs públicos sozinho; o token nunca é argumento, nunca é impresso e nunca vai para o `config.yaml`.
 
 ```bash
-./bin/aitown init
+./bin/aitown provider login hostinger   # no SEU terminal: prompt oculto, o token é verificado antes de ser guardado
+./bin/aitown init --domain <dominio> --discover --ssh-user root
+# Sem token da Hostinger: --hub-host <ip-do-hub> --spoke-host <ip-do-spoke> no lugar de --discover
 ./bin/aitown preflight
 ```
 
@@ -61,7 +63,7 @@ Obtenha o fingerprint SHA-256 das chaves SSH diretamente pelo console do provedo
 
 ```bash
 ./bin/aitown host init --target hub
-./bin/aitown host init --target spoke
+./bin/aitown host init --target spoke          # também troca o ssh_user do hub/spoke para ops no config.yaml
 ```
 
 2. Envie o código, instale as ferramentas fixadas e provisione o Hub (com aprovação do plano SHA-256):
@@ -79,7 +81,7 @@ cp .sops.yaml.example .sops.yaml               # adicione sua chave pública age
 3. Entre na Tailnet, conclua o Hub e provisione o Spoke (incluindo `spoke-cloudflared` quando publicar apps no túnel e `spoke-argocd-repo` para o overlay privado):
 
 ```bash
-./bin/aitown tailnet join --target hub         # depois --target spoke e --target workstation
+./bin/aitown tailnet join --target hub         # depois --target spoke e --target workstation; cada join grava o IP da tailnet do nó no config.yaml
 # Coloque os IPs informados em HUB_TAILNET_IP / SPOKE_TAILNET_IP do hub-core, reimporte e então:
 ./bin/aitown secrets apply --target hub
 ./bin/aitown provision --target hub --approve-plan <mesmo-hash>
@@ -91,9 +93,11 @@ cp .sops.yaml.example .sops.yaml               # adicione sua chave pública age
 
 ## 7. Travar SSH Somente na Tailnet, Verificar Prontidão e Abrir Túneis
 
-Após confirmar que `hub` e `spoke` ingressaram na Tailnet (`100.x`), altere `hub.host` e `spoke.host` em `config.yaml` para `hub.internal.<dominio>` e `spoke.internal.<dominio>`, fixe as host keys na Tailnet e feche a porta `22/tcp` pública:
+Após confirmar que `hub`, `spoke` e a workstation ingressaram na Tailnet (`100.x`), rode `aitown tailnet switch` (depois de fixar as host keys dos nomes da Tailnet): ele troca `hub.host` e `spoke.host` por `hub.internal.<dominio>` e `spoke.internal.<dominio>` (só se os dois nomes resolverem para os IPs da tailnet registrados). Fixe antes as host keys na Tailnet e depois feche a porta `22/tcp` pública:
 
 ```bash
+./bin/aitown host-key trust --host hub.internal.<dominio> --fingerprint SHA256:...    # e o mesmo para spoke.internal.<dominio>
+./bin/aitown tailnet switch
 ./bin/aitown security lockdown-ssh --target all --dry-run
 ./bin/aitown security lockdown-ssh --target all
 make smoke

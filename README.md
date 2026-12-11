@@ -98,7 +98,9 @@ make cli-build broker-build egress-proxy-build
 ./bin/aitown capabilities --json
 
 # 2. Initialize ~/.config/aitown/config.yaml and run preflight + static security gate
-./bin/aitown init
+./bin/aitown provider login hostinger   # your own terminal: hidden prompt, token verified then stored 0600 (never in config.yaml)
+./bin/aitown init --domain <domain> --discover --ssh-user root   # VPS ids + public IPs read from the account
+# (no Hostinger token: use --hub-host <hub-ip> --spoke-host <spoke-ip> instead of --discover)
 ./bin/aitown preflight
 ./bin/aitown security audit --static --json
 

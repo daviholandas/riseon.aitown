@@ -98,7 +98,9 @@ make cli-build broker-build egress-proxy-build
 ./bin/aitown capabilities --json
 
 # 2. Inicializar ~/.config/aitown/config.yaml e rodar preflight + auditoria estática
-./bin/aitown init
+./bin/aitown provider login hostinger   # no seu terminal: prompt oculto, token verificado e guardado 0600 (nunca no config.yaml)
+./bin/aitown init --domain <dominio> --discover --ssh-user root   # ids e IPs públicos das VPS lidos da conta
+# (sem token da Hostinger: use --hub-host <ip-do-hub> --spoke-host <ip-do-spoke> no lugar de --discover)
 ./bin/aitown preflight
 ./bin/aitown security audit --static --json
 
