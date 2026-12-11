@@ -13,8 +13,8 @@
 package setup
 
 import (
-	"errors"
 	"context"
+	"errors"
 
 	"github.com/daviholandas/riseon.aitown/internal/config"
 )
@@ -75,7 +75,9 @@ type Env struct {
 }
 
 // Inspect computes the Snapshot. It reads config, local key files and generated files only (no network, no SSH).
-func Inspect(ctx context.Context, env Env, st State) (Snapshot, error) { return Snapshot{}, errNotImplemented }
+func Inspect(ctx context.Context, env Env, st State) (Snapshot, error) {
+	return Snapshot{}, errNotImplemented
+}
 
 // FileAction says what Apply would do with a generated file.
 type FileAction string
