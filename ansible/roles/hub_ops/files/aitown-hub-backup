@@ -19,7 +19,7 @@ STAGING="${ROOT}/backup-staging"
 STATE="${ROOT}/backup-state"
 TEXTFILE="${ROOT}/textfile"
 # Volumes that hold unrecoverable state. hermes-workspaces / sandbox-toolchains are reproducible and excluded;
-# .env files are secrets that live in SOPS on the workstation and are re-applied with `aitown secrets apply`.
+# .env files are secrets that live in SOPS on the workstation and are re-applied with `aitown configure secrets apply`.
 read -ra VOLUMES <<<"${AITOWN_BACKUP_VOLUMES:-headscale-data komodo-db hermes-home caddy-data}"
 SQLITE_MAGIC="SQLite format 3"
 

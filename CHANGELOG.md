@@ -7,8 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (CLI surface cleanup, ADR-0012 amendment)
+- **No hidden commands.** Every command is in `aitown --help`, in task groups; a test enforces it. Configuration subcommands moved under `configure` (`configure config|provider|host-key|tailnet|secrets`); `host init|sync` became `provision init|sync`; `capabilities` became `skills capabilities`.
+- **Removed (redundant):** `init` (use `configure`, or `configure config set --derive domain=... ` which now creates `config.yaml`), `doctor` (use `status --strict`), `kctl` (use `ssh --target spoke -- sudo k3s kubectl ...`), `credentials`, `factory status`, `factory mode`.
+- **Security:** `provider login` and `credentials.env` are gone: aitown never stores a provider token. `HOSTINGER_API_TOKEN` is read from the environment of the one command (or the TUI's memory-only prompt); `preflight` only reports whether it is set.
+
 ### Added (Guided setup, ADR-0012)
-- **One entry point for configuration.** `init`, `config`, `provider`, `host`, `host-key`, `tailnet` and `secrets` are now hidden from `--help` (they keep working for automation, CI and the assistant). The assistant derives phase state from real facts (config, keys, secrets, trusted fingerprints) and runs the Hub bring-up in a single pass: provision, tailnet join, record both tailnet IPs in `hub-core`, apply secrets, provision again, resuming from the last sub-step after a failure.
+- **One entry point for configuration.** `aitown configure` is the guided path; `configure config|provider|host-key|tailnet|secrets` are the same steps for automation and CI. The assistant derives phase state from real facts (config, keys, secrets, trusted fingerprints) and runs the Hub bring-up in a single pass: provision, tailnet join, record both tailnet IPs in `hub-core`, apply secrets, provision again, resuming from the last sub-step after a failure.
 - **Security:** `golang.org/x/crypto` v0.61.0 (clears GO-2026-5932); child processes get a minimal environment and report stderr; plans are approved by hash.
 - **`aitown configure`:** guided, resumable first-run assistant (Charm TUI on a terminal; offline `status`/`render` and `--json` otherwise). `terraform.tfvars` and `.sops.yaml` are now 100% generated from `config.yaml`. API tokens are ephemeral (memory only); SSH fingerprints are confirmed by typing them. The Charm stack (`bubbletea` 1.3.11, `bubbles` 1.0.1, `lipgloss` 1.1.1, `huh` 1.0.1) is confined to `internal/setup/tui`.
 

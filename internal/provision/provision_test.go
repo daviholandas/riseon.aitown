@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	"github.com/daviholandas/riseon.aitown/internal/config"
-	"github.com/daviholandas/riseon.aitown/internal/credentials"
 	"github.com/daviholandas/riseon.aitown/internal/sshx"
 )
 
@@ -116,7 +115,7 @@ func TestApplySetupHubStartsOnlyHeadscaleUntilTailnetIPExists(t *testing.T) {
 		if err != nil {
 			t.Fatalf("env %q: %v", env, err)
 		}
-		if rep.Status != StatusAwaitingTailnet || !strings.Contains(rep.Detail, "aitown tailnet join") {
+		if rep.Status != StatusAwaitingTailnet || !strings.Contains(rep.Detail, "aitown configure tailnet join") {
 			t.Fatalf("env %q: unexpected report %+v", env, rep)
 		}
 		last := ran[len(ran)-1]
@@ -545,19 +544,11 @@ func TestPreflightProviderTokenIsAdvisoryAndNeverRevealed(t *testing.T) {
 
 	rep := Preflight(context.Background(), cfgPath, look)
 	missing := find(rep)
-	if missing.OK || missing.Required || !rep.Ready || !strings.Contains(missing.Detail, "aitown provider login hostinger") {
+	if missing.OK || missing.Required || !rep.Ready || !strings.Contains(missing.Detail, "HOSTINGER_API_TOKEN") {
 		t.Fatalf("a missing token must warn without blocking the bring-up: %+v ready=%v", missing, rep.Ready)
 	}
 
 	const secret = "tok-secret-value"
-	if err := credentials.Store(credentials.FilePath(cfgPath), "HOSTINGER_API_TOKEN", secret); err != nil {
-		t.Fatal(err)
-	}
-	found := find(Preflight(context.Background(), cfgPath, look))
-	if !found.OK || strings.Contains(found.Detail, secret) || !strings.Contains(found.Detail, "credentials file") {
-		t.Fatalf("a stored token must be reported by location only: %+v", found)
-	}
-
 	t.Setenv("HOSTINGER_API_TOKEN", secret)
 	if env := find(Preflight(context.Background(), cfgPath, look)); !env.OK || !strings.Contains(env.Detail, "environment variable") || strings.Contains(env.Detail, secret) {
 		t.Fatalf("the environment must win and stay hidden: %+v", env)

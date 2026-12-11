@@ -44,7 +44,7 @@ A fábrica suporta tanto o **Forgejo on-premise** no Spoke quanto **GitHub** (po
 ```bash
 # Inspecionar e gerenciar o estado da fábrica via CLI Go
 ./bin/aitown factory --help
-./bin/aitown factory mode docker-gvisor
+./bin/aitown factory verify   # o modo de execução é `sandbox_mode: docker-gvisor` em factory/config/execution.yaml
 
 # Executar toda a suíte de testes unitários e de comportamento da fábrica
 make factory-test

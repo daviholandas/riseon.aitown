@@ -28,7 +28,7 @@ O assistente mostra um passo por vez (Workstation → Provider → DNS → Hub �
 - **Você mantém o controle.** Fingerprints SSH são confirmados digitando o valor do console do provedor; o provisionamento e o travamento do SSH mostram o plano e o hash e esperam sua aprovação.
 - **Sem terminal?** `aitown configure --non-interactive` (ou `configure status --json`) imprime o progresso, e `configure render [--write]` mostra ou grava os arquivos gerados, então CI e agentes nunca são forçados a passar pela TUI.
 
-Os comandos passo a passo abaixo são o que o assistente executa por você. Eles ficam ocultos em `aitown --help` e são mantidos para automação e recuperação.
+Os comandos passo a passo abaixo são o que o assistente executa por você. Eles aparecem em `aitown configure --help` e são mantidos para automação e recuperação.
 
 ## 2. Compilar a CLI e Validar Localmente
 
@@ -56,12 +56,12 @@ export SOPS_AGE_RECIPIENTS="$(grep '# public key:' ~/.config/sops/age/keys.txt |
 
 ## 4. Configurar Ambiente e Verificar Pré-voo
 
-Grave o arquivo de configuração local informando o domínio uma única vez (o domínio interno, as URLs do Headscale e do Forgejo e os nomes dos nós são derivados dele) e os IPs/hosts iniciais de bootstrap, e execute as checagens estruturadas. Num terminal, o `init` sem flags pergunta esses valores. Para mudar valores avulsos depois, sem editor: `aitown config set chave=valor`. Com o token da API da Hostinger registrado (`aitown provider login hostinger`, no seu próprio terminal), o `init --discover` lê as duas VPS da conta e preenche os ids e os IPs públicos sozinho; o token nunca é argumento, nunca é impresso e nunca vai para o `config.yaml`.
+Grave o arquivo de configuração local informando o domínio uma única vez (o domínio interno, as URLs do Headscale e do Forgejo são derivados dele) e os IPs/hosts iniciais de bootstrap. O jeito guiado é `aitown configure`. Sem terminal (CI), `aitown configure config set --derive domain=<dominio> ...` cria o arquivo quando ele não existe, sem editor; depois, `aitown configure config set chave=valor` muda valores avulsos. Com um token da API da Hostinger exportado só neste shell (`export HOSTINGER_API_TOKEN=...`), o assistente lê as duas VPS da conta e preenche ids e IPs públicos. O aitown nunca guarda esse token: ele fica só na memória e nunca é argumento.
 
 ```bash
-./bin/aitown provider login hostinger   # no SEU terminal: prompt oculto, o token é verificado antes de ser guardado
-./bin/aitown init --domain <dominio> --discover --ssh-user root
-# Sem token da Hostinger: --hub-host <ip-do-hub> --spoke-host <ip-do-spoke> no lugar de --discover
+export HOSTINGER_API_TOKEN=...   # opcional, só neste shell
+./bin/aitown configure           # guiado e retomável
+# Sem terminal: ./bin/aitown configure config set --derive domain=<dominio> hub.host=<ip-do-hub> spoke.host=<ip-do-spoke> hub.ssh_user=root spoke.ssh_user=root
 ./bin/aitown preflight
 ```
 
@@ -70,8 +70,8 @@ Grave o arquivo de configuração local informando o domínio uma única vez (o 
 Obtenha o fingerprint SHA-256 das chaves SSH diretamente pelo console do provedor VPS antes de conectar:
 
 ```bash
-./bin/aitown host-key trust --host <ip-ou-host-hub> --fingerprint SHA256:<hub-fp>
-./bin/aitown host-key trust --host <ip-ou-host-spoke> --fingerprint SHA256:<spoke-fp>
+./bin/aitown configure host-key trust --host <ip-ou-host-hub> --fingerprint SHA256:<hub-fp>
+./bin/aitown configure host-key trust --host <ip-ou-host-spoke> --fingerprint SHA256:<spoke-fp>
 ```
 
 ## 6. Inicializar, Provisionar e Aplicar Segredos
@@ -79,18 +79,18 @@ Obtenha o fingerprint SHA-256 das chaves SSH diretamente pelo console do provedo
 1. Prepare os usuários administrativos e endurecimento inicial em cada host:
 
 ```bash
-./bin/aitown host init --target hub
-./bin/aitown host init --target spoke          # também troca o ssh_user do hub/spoke para ops no config.yaml
+./bin/aitown provision init --target hub
+./bin/aitown provision init --target spoke          # também troca o ssh_user do hub/spoke para ops no config.yaml
 ```
 
 2. Envie o código, instale as ferramentas fixadas e provisione o Hub (com aprovação do plano SHA-256):
 
 ```bash
-./bin/aitown host sync --target all            # git archive do HEAD em /opt/aitown, nada fora do Git
+./bin/aitown provision sync --target all            # git archive do HEAD em /opt/aitown, nada fora do Git
 ./bin/aitown ssh --target hub 'sudo bash /opt/aitown/bootstrap/install-vps-tools.sh'
 ./bin/aitown ssh --target spoke 'sudo bash /opt/aitown/bootstrap/install-vps-tools.sh'
 cp .sops.yaml.example .sops.yaml               # adicione sua chave pública age
-./bin/aitown secrets apply --target hub        # o hub-core traz os cinco digests das imagens do Hub
+./bin/aitown configure secrets apply --target hub        # o hub-core traz os cinco digests das imagens do Hub
 ./bin/aitown provision --target hub --dry-run
 ./bin/aitown provision --target hub --approve-plan <hash>   # primeira vez: awaiting-tailnet
 ```
@@ -98,27 +98,27 @@ cp .sops.yaml.example .sops.yaml               # adicione sua chave pública age
 3. Entre na Tailnet, conclua o Hub e provisione o Spoke (incluindo `spoke-cloudflared` quando publicar apps no túnel e `spoke-argocd-repo` para o overlay privado):
 
 ```bash
-./bin/aitown tailnet join --target hub         # depois --target spoke e --target workstation; cada join grava o IP da tailnet do nó no config.yaml
+./bin/aitown configure tailnet join --target hub         # depois --target spoke e --target workstation; cada join grava o IP da tailnet do nó no config.yaml
 # Coloque os IPs informados em HUB_TAILNET_IP / SPOKE_TAILNET_IP do hub-core, reimporte e então:
-./bin/aitown secrets apply --target hub
+./bin/aitown configure secrets apply --target hub
 ./bin/aitown provision --target hub --approve-plan <mesmo-hash>
 ./bin/aitown ssh --target hub 'cd /opt/aitown && sudo make hub-toolchains-sync'
 ./bin/aitown provision --target spoke --dry-run
 ./bin/aitown provision --target spoke --approve-plan <hash> --gitops-repo <url-do-overlay-privado>
-./bin/aitown secrets apply --target spoke
+./bin/aitown configure secrets apply --target spoke
 ```
 
 ## 7. Travar SSH Somente na Tailnet, Verificar Prontidão e Abrir Túneis
 
-Após confirmar que `hub`, `spoke` e a workstation ingressaram na Tailnet (`100.x`), rode `aitown tailnet switch` (depois de fixar as host keys dos nomes da Tailnet): ele troca `hub.host` e `spoke.host` por `hub.internal.<dominio>` e `spoke.internal.<dominio>` (só se os dois nomes resolverem para os IPs da tailnet registrados). Fixe antes as host keys na Tailnet e depois feche a porta `22/tcp` pública:
+Após confirmar que `hub`, `spoke` e a workstation ingressaram na Tailnet (`100.x`), rode `aitown configure tailnet switch` (depois de fixar as host keys dos nomes da Tailnet): ele troca `hub.host` e `spoke.host` por `hub.internal.<dominio>` e `spoke.internal.<dominio>` (só se os dois nomes resolverem para os IPs da tailnet registrados). Fixe antes as host keys na Tailnet e depois feche a porta `22/tcp` pública:
 
 ```bash
-./bin/aitown host-key trust --host hub.internal.<dominio> --fingerprint SHA256:...    # e o mesmo para spoke.internal.<dominio>
-./bin/aitown tailnet switch
+./bin/aitown configure host-key trust --host hub.internal.<dominio> --fingerprint SHA256:...    # e o mesmo para spoke.internal.<dominio>
+./bin/aitown configure tailnet switch
 ./bin/aitown security lockdown-ssh --target all --dry-run
 ./bin/aitown security lockdown-ssh --target all
 make smoke
-./bin/aitown doctor
+./bin/aitown status --strict
 ./bin/aitown status
 ./bin/aitown tunnel
 ```

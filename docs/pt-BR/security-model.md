@@ -9,7 +9,7 @@ A arquitetura de segurança do **AI Town** foi desenhada em **cinco anéis GitSe
 - **Firewall `nftables` Fail-Closed + `DOCKER-USER`**: Política padrão `drop`. No Hub, `22/tcp` fica aberta apenas durante o bootstrap inicial (fechada pós-bootstrap por `aitown security lockdown-ssh` após validar o IP `100.x` em `tailscale0`), permanecendo abertas publicamente somente `443/tcp` (Headscale TLS-ALPN-01) e `3478/udp` (DERP STUN). A cadeia `DOCKER-USER` impede que mapeamentos de porta do Docker contornem as regras do host.
 - **Spoke com Zero Portas HTTP Públicas por Padrão**: Com `spoke_public_ingress_mode: "tunnel"`, **nenhuma porta HTTP/HTTPS pública** (`80` ou `443`) permanece aberta no Spoke (`cloudflared` inicia túnel outbound até a Cloudflare Edge e entrega somente ao Envoy `public-gateway`); `22/tcp` fecha após `lockdown-ssh` e API K3s (`6443`), etcd, kubelet e NodePorts sofrem `drop` fora da `tailscale0`.
 - **DNS Público Mínimo**: Por padrão o Terraform publica sem proxy apenas `headscale.<dominio>` (`A`/`AAAA`) e CNAMEs proxied opcionais de Tunnel para subdomínios de 1º nível (`app-<nome>.<dominio>` listados em `public_app_subdomains`, compatíveis com Universal SSL gratuito), mantendo `hub.*` e `spoke.*` privados no Split-DNS do Headscale (`expose_node_dns_records = false`).
-- **Autenticação SSH Estrita (`StrictHostKeyChecking=yes`)**: A CLI (`internal/sshx`) recusa Trust On First Use (TOFU). Todo operador deve verificar a impressão digital da host key fora de banda junto ao provedor VPS e fixá-la explicitamente via `aitown host-key trust --host <host> --fingerprint SHA256:...`.
+- **Autenticação SSH Estrita (`StrictHostKeyChecking=yes`)**: A CLI (`internal/sshx`) recusa Trust On First Use (TOFU). Todo operador deve verificar a impressão digital da host key fora de banda junto ao provedor VPS e fixá-la explicitamente via `aitown configure host-key trust --host <host> --fingerprint SHA256:...`.
 
 ## Anel 2: Isolamento de Containers & Sandbox no Hub
 
@@ -38,7 +38,7 @@ A arquitetura de segurança do **AI Town** foi desenhada em **cinco anéis GitSe
 
 ## Anel 4: Segredos & Cadeia de Suprimentos
 
-- **SOPS + `age` Apenas na Workstation**: A chave privada (`~/.config/sops/age/keys.txt`) nunca entra no Git nem em nenhuma VPS. O comando `aitown secrets apply` descriptografa na estação do operador e injeta segredos via streaming SSH.
+- **SOPS + `age` Apenas na Workstation**: A chave privada (`~/.config/sops/age/keys.txt`) nunca entra no Git nem em nenhuma VPS. O comando `aitown configure secrets apply` descriptografa na estação do operador e injeta segredos via streaming SSH.
 - **Binários e Imagens Pinados por Digest**:
   - `security/artifacts.lock.yaml`: Checksums SHA-256 de binários de host.
   - `security/images.lock.yaml`: **29 imagens** de container (incluindo as bases de build das imagens do Hub) pinadas por digest imutável `sha256:...` (incluindo `cloudflared`). A auditoria cruza ambos os lockfiles com os arquivos que os usam (veja o Anel 5).

@@ -70,7 +70,7 @@ provision: cli-build
 	@./bin/aitown provision --target "$(TARGET)" --approve-plan "$(APPROVE_PLAN)"
 
 secrets-apply: cli-build
-	@./bin/aitown secrets apply --target "$(TARGET)" --json
+	@./bin/aitown configure secrets apply --target "$(TARGET)" --json
 
 smoke: cli-build
 	@./bin/aitown smoke --json
@@ -78,7 +78,7 @@ smoke: cli-build
 host-key-trust: cli-build
 	@test -n "$(HOST)" || { echo "ERROR: HOST=<ip-or-dns> is required" >&2; exit 1; }
 	@test -n "$(FINGERPRINT)" || { echo "ERROR: FINGERPRINT=SHA256:... is required" >&2; exit 1; }
-	@./bin/aitown host-key trust --host "$(HOST)" --fingerprint "$(FINGERPRINT)"
+	@./bin/aitown configure host-key trust --host "$(HOST)" --fingerprint "$(FINGERPRINT)"
 
 hub-toolchains-sync:
 	@docker compose -f hub/compose.yaml --profile init run --rm sandbox-toolchains-init
@@ -179,7 +179,7 @@ backup-restore-drill:
 	if [ "$$(id -u)" -eq 0 ]; then KEEP="$(KEEP)" "$$run"; else sudo env KEEP="$(KEEP)" "$$run"; fi
 
 # Write the host-derived Hub variables (DOCKER_GID, BROKER_SOCKET_GID) into $(AITOWN_ENV_FILE). `aitown setup --role hub`
-# does this automatically; re-run after `aitown secrets apply` replaced the file. Other lines are preserved.
+# does this automatically; re-run after `aitown configure secrets apply` replaced the file. Other lines are preserved.
 hub-env-sync:
 	@set -euo pipefail; \
 	f="$(AITOWN_ENV_FILE)"; \

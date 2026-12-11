@@ -29,10 +29,10 @@ Configured in `factory/config/execution.yaml` (`sandbox_mode: docker-gvisor`):
   - The most restrictive class across all changed paths (including the previous path of renames) wins. Instruction files are never `docs_only`: only `.spec/**/*.md`, `docs/**/*.md`, and the root `README.md` get the reduced docs-only verification scope.
 - Product pipelines come from `templates/pipelines/woodpecker/`: a mandatory `security` workflow (`gitleaks`, `trivy fs` with `vuln,secret,misconfig`, SAST, SCA) on every PR and push, and `container-delivery.woodpecker.yaml`, which builds and scans on PRs and, on push/tag, pushes by `--digestfile` to the Forgejo registry, signs and attests (cosign, CycloneDX) and opens a GitOps promotion PR (staging on `main`, production on tags, human merge) that Argo CD reconciles after merge. The factory never edits these files without a human merge (`infra` risk class); details in [Exposing Products](exposing-products.md#delivering-a-product-image-mandatory-gates-signing-and-promotion).
 
-Inspect and validate the execution mode from CLI:
+Verify the managed profiles and governance plugins from the CLI (the execution mode is `sandbox_mode: docker-gvisor` in `factory/config/execution.yaml`):
 ```bash
-./bin/aitown factory status
-./bin/aitown factory mode docker-gvisor
+./bin/aitown factory verify
+./bin/aitown factory sync
 ```
 
 ### Hermes Mobile App Connector & Google Gemini Authentication (`google`)

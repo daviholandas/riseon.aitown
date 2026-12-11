@@ -266,7 +266,7 @@ services:
 
   # Credential gateway (ADR-0010): the ONLY holder of the LLM API keys, the Telegram bot token and the Woodpecker
   # token. Hermes gets placeholders plus *_BASE_URL values pointing here (hermes/credential-gateway.env, written by
-  # `aitown secrets apply --target hub`); the gateway injects the real credential on fixed upstream routes
+  # `aitown configure secrets apply --target hub`); the gateway injects the real credential on fixed upstream routes
   # (credential-gateway/routes.yaml) and redacts any echo of it.
   credential-gateway:
     # Prebuilt, signed and attested in CI (.github/workflows/hub-images.yml); pulled by digest.
@@ -366,7 +366,7 @@ services:
         condition: service_completed_successfully
     # Secrets reach Hermes ONLY through these files, never through compose interpolation of the Hub .env:
     #   hermes/.env                    SOPS profile `hub-hermes-env`: per-role forge tokens, dashboard password.
-    #   hermes/credential-gateway.env  written by `aitown secrets apply`: a placeholder + *_BASE_URL for every
+    #   hermes/credential-gateway.env  written by `aitown configure secrets apply`: a placeholder + *_BASE_URL for every
     #                                  credential the gateway holds (no real LLM/Telegram/Woodpecker secret).
     env_file:
       - path: ./hermes/.env

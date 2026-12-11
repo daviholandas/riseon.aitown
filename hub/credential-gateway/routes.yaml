@@ -9,7 +9,7 @@
 # echo of the credential is replaced with [REDACTED].
 #
 # Keep the Hermes side in sync: internal/secrets/gateway.go maps each credential to the placeholder and *_BASE_URL
-# Hermes receives (hub/hermes/credential-gateway.env, written by `aitown secrets apply --target hub`).
+# Hermes receives (hub/hermes/credential-gateway.env, written by `aitown configure secrets apply --target hub`).
 max_request_body_mb: 64           # Telegram uploads (Bot API limit 50 MB) and long LLM contexts
 max_concurrent: 64
 dial_timeout_seconds: 10

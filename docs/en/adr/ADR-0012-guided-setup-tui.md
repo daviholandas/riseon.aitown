@@ -25,3 +25,16 @@ Bringing up the workstation, Hub and Spoke required hand-editing `config.yaml`, 
 - Fewer manual edits and one place to change a value; derived files cannot silently diverge.
 - More third-party Go packages to audit (Charm stack and its transitive modules), contained to one package and covered by the existing vulnerability scanners.
 - Documentation, `AGENTS.md` and the CLI reference are updated; `docs/en` and `docs/pt-BR` stay 1:1.
+
+## Amendment: command surface
+
+The CLI is flat and discoverable: every command is listed in `aitown --help`, in task groups, and **none is hidden** (a test fails otherwise).
+
+- **Set up:** `configure` (TUI) and, for scripts and CI, its subcommands `configure config|provider|host-key|tailnet|secrets`.
+- **Deploy:** `provision` (with `provision init` and `provision sync` for the first login and shipping the repository) and `setup --role`.
+- **Check:** `status` (`--strict` replaces `doctor`; `--watch`), `preflight`, `smoke`, `security`.
+- **Reach:** `ssh`, `tunnel`, `kubeconfig`.
+- **Factory and GitOps:** `factory sync|verify`, `gitops`, `repo`.
+- **Tools:** `skills` (`skills capabilities`, `skills install`).
+
+Removed as redundant: `init` (`configure`, or `configure config set --derive` without a terminal), `doctor` (`status --strict`), `kctl` (`ssh --target spoke -- sudo k3s kubectl ...`), `credentials`, `factory status`, `factory mode` (only one mode exists) and `provider login`. The last two items follow decision 5: aitown never stores a provider token, `credentials.env` is gone, and the token comes from the environment of the one command that needs it or from the TUI's memory-only prompt.

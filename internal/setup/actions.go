@@ -449,7 +449,7 @@ func (r *actionRunner) runAction(ctx context.Context, id string, v map[string]st
 			name = "HOSTINGER_API_TOKEN"
 		}
 		_, err := step("Read the VPS from the provider", func() (string, error) {
-			return r.aitown(ctx, []string{name + "=" + v["hostinger_token"]}, "provider", "sync")
+			return r.aitown(ctx, []string{name + "=" + v["hostinger_token"]}, "configure", "provider", "sync")
 		})
 		return Result{Message: "VPS ids and addresses saved", Changed: []string{"provider.hub_vps_id", "provider.spoke_vps_id", "hub.host", "spoke.host"}}, err
 	case "provider.manual":
@@ -477,7 +477,7 @@ func (r *actionRunner) runAction(ctx context.Context, id string, v map[string]st
 		return Result{Message: "terraform.tfvars and .sops.yaml generated", Changed: []string{"terraform/terraform.tfvars", ".sops.yaml"}}, err
 	case "hub.trust-hostkey", "spoke.trust-hostkey":
 		role := targetOf(id)
-		_, err := cmd("Verify the "+role+" host key", "host-key", "trust", "--host="+v["host"], "--fingerprint="+v["fingerprint"])
+		_, err := cmd("Verify the "+role+" host key", "configure", "host-key", "trust", "--host="+v["host"], "--fingerprint="+v["fingerprint"])
 		if err == nil {
 			err = r.mutate(func(s *State) {
 				if s.FingerprintsTrusted == nil {
@@ -488,10 +488,10 @@ func (r *actionRunner) runAction(ctx context.Context, id string, v map[string]st
 		}
 		return Result{Message: "Host key trusted", Changed: []string{"known_hosts"}}, err
 	case "hub.host-init", "spoke.host-init":
-		_, err := cmd("Create the admin account", "host", "init", "--target", targetOf(id), "--pubkey="+key+".pub")
+		_, err := cmd("Create the admin account", "provision", "init", "--target", targetOf(id), "--pubkey="+key+".pub")
 		return Result{Message: "Admin account created; SSH now uses ops", Changed: []string{targetOf(id) + ".ssh_user"}}, err
 	case "hub.sync", "spoke.sync":
-		_, err := cmd("Copy the repository", "host", "sync", "--target", targetOf(id))
+		_, err := cmd("Copy the repository", "provision", "sync", "--target", targetOf(id))
 		return Result{Message: "Repository copied"}, err
 	case "hub.install-tools", "spoke.install-tools":
 		_, err := cmd("Install tools", "ssh", "--target", targetOf(id), hubInstall)
@@ -500,10 +500,10 @@ func (r *actionRunner) runAction(ctx context.Context, id string, v map[string]st
 		msg, err := r.initHubCore(ctx, cfg, v, emit)
 		return Result{Message: msg, Changed: []string{"secrets/hub-core.sops.yaml"}}, err
 	case "hub.secrets", "spoke.secrets":
-		_, err := cmd("Send the secrets", "secrets", "apply", "--target", targetOf(id))
+		_, err := cmd("Send the secrets", "configure", "secrets", "apply", "--target", targetOf(id))
 		return Result{Message: "Secrets applied"}, err
 	case "tailnet.join":
-		_, err := cmd("Join "+v["target"]+" to the tailnet", "tailnet", "join", "--target", v["target"], "--json")
+		_, err := cmd("Join "+v["target"]+" to the tailnet", "configure", "tailnet", "join", "--target", v["target"], "--json")
 		if err != nil {
 			return Result{}, err
 		}
@@ -515,7 +515,7 @@ func (r *actionRunner) runAction(ctx context.Context, id string, v map[string]st
 		}
 		return Result{Message: "Joined the tailnet", NextHint: hint}, nil
 	case "tailnet.switch":
-		_, err := cmd("Switch to tailnet addresses", "tailnet", "switch")
+		_, err := cmd("Switch to tailnet addresses", "configure", "tailnet", "switch")
 		return Result{Message: "SSH now uses the tailnet names"}, err
 	case "spoke.provision":
 		_, err := cmd("Provision the Spoke", "provision", "--target", "spoke", "--approve-plan="+approve, "--gitops-repo="+v["gitops_repo"])
@@ -577,7 +577,7 @@ func (r *actionRunner) bringUp(ctx context.Context, approve string, emit func(Ev
 			}
 		case "join-hub":
 			note("Join the Hub to the tailnet")
-			if _, err := r.aitown(ctx, nil, "tailnet", "join", "--target", "hub", "--json"); err != nil {
+			if _, err := r.aitown(ctx, nil, "configure", "tailnet", "join", "--target", "hub", "--json"); err != nil {
 				return Result{}, err
 			}
 		case "join-spoke":
@@ -587,7 +587,7 @@ func (r *actionRunner) bringUp(ctx context.Context, approve string, emit func(Ev
 				continue
 			}
 			note("Join the Spoke to the tailnet")
-			if _, err := r.aitown(ctx, nil, "tailnet", "join", "--target", "spoke", "--json"); err != nil {
+			if _, err := r.aitown(ctx, nil, "configure", "tailnet", "join", "--target", "spoke", "--json"); err != nil {
 				return Result{}, err
 			}
 		case "record-ips":
@@ -597,7 +597,7 @@ func (r *actionRunner) bringUp(ctx context.Context, approve string, emit func(Ev
 			}
 		case "apply-secrets":
 			note("Send the secrets to the Hub")
-			if _, err := r.aitown(ctx, nil, "secrets", "apply", "--target", "hub"); err != nil {
+			if _, err := r.aitown(ctx, nil, "configure", "secrets", "apply", "--target", "hub"); err != nil {
 				return Result{}, err
 			}
 		}

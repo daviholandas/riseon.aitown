@@ -102,7 +102,7 @@ func (c Config) Get(key string) (string, error) {
 }
 
 // Set assigns one value by dotted YAML path. It only edits the named key (set `domain` does not rewrite
-// `internal_domain`: use ApplyDomain, or `aitown init --domain`, for that); Save validates the result.
+// `internal_domain`: use ApplyDomain, which `aitown configure` calls, for that); Save validates the result.
 func (c *Config) Set(key, value string) error {
 	f, err := field(reflect.ValueOf(c).Elem(), key)
 	if err != nil {

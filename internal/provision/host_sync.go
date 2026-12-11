@@ -13,7 +13,7 @@ import (
 	"github.com/daviholandas/riseon.aitown/internal/sshx"
 )
 
-// RevisionFile records, inside the remote repository, the commit `aitown host sync` shipped.
+// RevisionFile records, inside the remote repository, the commit `aitown provision sync` shipped.
 const RevisionFile = ".aitown-revision"
 
 var (
@@ -25,7 +25,7 @@ var (
 // GitArchiver produces a tar of the committed tree at ref and the commit it resolved to. Test seam.
 type GitArchiver func(ctx context.Context, repoDir, ref string) (tarball []byte, commit string, err error)
 
-// HostSyncOptions configures `aitown host sync`.
+// HostSyncOptions configures `aitown provision sync`.
 type HostSyncOptions struct {
 	Targets   []sshx.Target
 	RepoDir   string // local repository

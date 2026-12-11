@@ -68,7 +68,7 @@ flowchart LR
    - **Post-bootstrap Tailnet-only SSH:** Run `./bin/aitown security lockdown-ssh` after Headscale enrollment to verify active `100.x` Tailscale IPs and close public port `22/tcp` on both nodes.
    - Internal control panels (Komodo, Hermes, Argo CD, Forgejo, Woodpecker, Grafana) are strictly reachable inside the Tailnet or via `aitown tunnel`.
 5. **Absorbed Software Factory (`factory/`):** Multi-agent SDLC governance (Architect Lead, Engineer, Reviewer profiles, Kanban state machine, policy engine, meso-loop CI/review controller, Desktop/Telegram panels, and Tailnet-paired `hermes-mobile-app-connector` on `architect-lead`) ships directly inside `riseon.aitown` with a pluggable Forge adapter (`ForgejoClient` default, `GitHubClient` optional) and 100% Hub Docker+gVisor container worker sandboxing (`docker-gvisor`).
-6. **Workstation-Only Secrets:** SOPS+age private keys never enter Git or either VPS. Secrets are decrypted locally in memory and streamed via `aitown secrets apply`.
+6. **Workstation-Only Secrets:** SOPS+age private keys never enter Git or either VPS. Secrets are decrypted locally in memory and streamed via `aitown configure secrets apply`.
 
 ---
 
@@ -95,12 +95,12 @@ flowchart LR
 ```bash
 # 1. Build the CLI, broker, and egress proxy and inspect capabilities
 make cli-build broker-build egress-proxy-build
-./bin/aitown capabilities --json
+./bin/aitown skills capabilities --json
 
 # 2. Initialize ~/.config/aitown/config.yaml and run preflight + static security gate
-./bin/aitown provider login hostinger   # your own terminal: hidden prompt, token verified then stored 0600 (never in config.yaml)
-./bin/aitown init --domain <domain> --discover --ssh-user root   # VPS ids + public IPs read from the account
-# (no Hostinger token: use --hub-host <hub-ip> --spoke-host <spoke-ip> instead of --discover)
+export HOSTINGER_API_TOKEN=...   # optional, this shell only: aitown never stores a provider token
+./bin/aitown configure                     # guided TUI: domain, VPS discovery, keys, DNS, Hub, tailnet, Spoke
+# no terminal / CI: ./bin/aitown configure config set --derive domain=<domain> hub.host=<hub-ip> spoke.host=<spoke-ip>
 ./bin/aitown preflight
 ./bin/aitown security audit --static --json
 
@@ -108,24 +108,24 @@ make cli-build broker-build egress-proxy-build
 cd terraform && terraform init -backend=false && terraform plan
 
 # 4. Trust verified out-of-band SSH host keys and bootstrap admin user (initial public IPs or hostnames)
-./bin/aitown host-key trust --host <hub-ip-or-host> --fingerprint SHA256:...
-./bin/aitown host-key trust --host <spoke-ip-or-host> --fingerprint SHA256:...
-./bin/aitown host init --target hub
-./bin/aitown host init --target spoke
-./bin/aitown host sync --target all   # git archive of HEAD to /opt/aitown; then run bootstrap/install-vps-tools.sh there
+./bin/aitown configure host-key trust --host <hub-ip-or-host> --fingerprint SHA256:...
+./bin/aitown configure host-key trust --host <spoke-ip-or-host> --fingerprint SHA256:...
+./bin/aitown provision init --target hub
+./bin/aitown provision init --target spoke
+./bin/aitown provision sync --target all   # git archive of HEAD to /opt/aitown; then run bootstrap/install-vps-tools.sh there
 
 # 5. Stream the Hub secrets (hub-core carries the Hub image digests) and converge the Hub (first run: Headscale only)
-./bin/aitown secrets apply --target hub
+./bin/aitown configure secrets apply --target hub
 ./bin/aitown provision --target hub --dry-run
 ./bin/aitown provision --target hub --approve-plan <hash>
 
 # 6. Join the tailnet, set HUB_TAILNET_IP/SPOKE_TAILNET_IP in hub-core, finish the Hub, then converge the Spoke
-./bin/aitown tailnet join --target hub    # then --target spoke and --target workstation
-./bin/aitown secrets apply --target hub && ./bin/aitown provision --target hub --approve-plan <hash>
+./bin/aitown configure tailnet join --target hub    # then --target spoke and --target workstation
+./bin/aitown configure secrets apply --target hub && ./bin/aitown provision --target hub --approve-plan <hash>
 ./bin/aitown provision --target spoke --approve-plan <hash> --gitops-repo <private-overlay-url>
 
 # 7. Stream the Spoke secrets, lock down SSH to Tailnet-only, and verify
-./bin/aitown secrets apply --target spoke
+./bin/aitown configure secrets apply --target spoke
 ./bin/aitown security lockdown-ssh --target all
 ./bin/aitown smoke
 ./bin/aitown tunnel

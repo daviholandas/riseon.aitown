@@ -34,8 +34,8 @@ type SetupOptions struct {
 const StatusAwaitingTailnet = "awaiting-tailnet"
 
 // AwaitingTailnetNext is what the operator does after a setup that ended in StatusAwaitingTailnet.
-const AwaitingTailnetNext = "Join the nodes (aitown tailnet join --target hub, then spoke and workstation), put the " +
-	"reported IPs in HUB_TAILNET_IP and SPOKE_TAILNET_IP of the hub-core profile, run aitown secrets apply --target hub, " +
+const AwaitingTailnetNext = "Join the nodes (aitown configure tailnet join --target hub, then spoke and workstation), put the " +
+	"reported IPs in HUB_TAILNET_IP and SPOKE_TAILNET_IP of the hub-core profile, run aitown configure secrets apply --target hub, " +
 	"then re-run the same provision or setup command"
 
 // HostHasIP reports whether ip is assigned to one of this host's network interfaces.

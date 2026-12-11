@@ -6,7 +6,7 @@
 // Security invariants (enforced by tests):
 //   - No secret is ever stored in State, logged, returned in a Snapshot or written to a generated file.
 //   - The Hostinger/Cloudflare API tokens are EPHEMERAL: the setup flow keeps them in memory only and never calls
-//     credentials.Store. The age private key (~/.config/sops/age/keys.txt) is never read beyond its
+//     the credentials file. The age private key (~/.config/sops/age/keys.txt) is never read beyond its
 //     "# public key:" comment line, and only that public recipient is returned.
 //   - Generated files carry a "managed by aitown" header; an existing file without it is a Conflict and is never
 //     overwritten unless Options.Force is set.

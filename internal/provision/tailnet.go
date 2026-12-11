@@ -35,7 +35,7 @@ var (
 // LocalRunner runs a command on the workstation with stdin and returns its stdout. Test seam.
 type LocalRunner func(ctx context.Context, stdin io.Reader, name string, args ...string) (string, error)
 
-// TailnetJoinOptions configures `aitown tailnet join`.
+// TailnetJoinOptions configures `aitown configure tailnet join`.
 type TailnetJoinOptions struct {
 	Target     string // hub | spoke | workstation (also the ACL tag: tag:<target>)
 	Domain     string // Headscale is https://headscale.<domain>
@@ -231,7 +231,7 @@ type LookupFunc func(ctx context.Context, host string) ([]string, error)
 func TailnetSwitch(ctx context.Context, cfg *config.Config, lookup LookupFunc) ([]string, error) {
 	internal := strings.ToLower(strings.TrimSpace(cfg.InternalDomain))
 	if !domainRE.MatchString(internal) || internal == "example.com" || strings.HasSuffix(internal, ".example.com") {
-		return nil, fmt.Errorf("set a real domain first (internal_domain is %q): aitown config set domain=<domain> internal_domain=internal.<domain>", cfg.InternalDomain)
+		return nil, fmt.Errorf("set a real domain first (internal_domain is %q): aitown configure config set domain=<domain> internal_domain=internal.<domain>", cfg.InternalDomain)
 	}
 	type node struct {
 		target string
@@ -242,7 +242,7 @@ func TailnetSwitch(ctx context.Context, cfg *config.Config, lookup LookupFunc) (
 	for i, n := range nodes {
 		ip := strings.TrimSpace(n.host.TailscaleIP)
 		if ip == "" {
-			return nil, fmt.Errorf("%s has no recorded tailnet IPv4: run `aitown tailnet join --target %s` first", n.target, n.target)
+			return nil, fmt.Errorf("%s has no recorded tailnet IPv4: run `aitown configure tailnet join --target %s` first", n.target, n.target)
 		}
 		names[i] = n.target + "." + internal
 		if lookup == nil {
@@ -250,7 +250,7 @@ func TailnetSwitch(ctx context.Context, cfg *config.Config, lookup LookupFunc) (
 		}
 		addrs, err := lookup(ctx, names[i])
 		if err != nil {
-			return nil, fmt.Errorf("%s does not resolve from this workstation (%v): run `aitown tailnet join --target workstation` and check MagicDNS, or pass --skip-dns-check", names[i], err)
+			return nil, fmt.Errorf("%s does not resolve from this workstation (%v): run `aitown configure tailnet join --target workstation` and check MagicDNS, or pass --skip-dns-check", names[i], err)
 		}
 		matched := false
 		for _, a := range addrs {

@@ -8,7 +8,7 @@ O **AI Town** segue um modelo estrito de **descriptografia somente na workstatio
 
 - Apenas arquivos `.sops.yaml` criptografados com destinatários `age` (`$SOPS_AGE_RECIPIENTS`) podem existir no controle de versão.
 - As regras em `.sops.yaml` exigem criptografia dos campos `data`, `stringData` e payloads secretos, mantendo chaves de metadados Kubernetes legíveis para verificações estruturais de GitOps.
-- A descriptografia ocorre estritamente na workstation do operador (`~/.config/sops/age/keys.txt`), e os payloads em texto plano são transmitidos via SSH (`StrictHostKeyChecking=yes`) para alvos temporários em memória ou `kubectl apply -f -` (`aitown secrets apply`).
+- A descriptografia ocorre estritamente na workstation do operador (`~/.config/sops/age/keys.txt`), e os payloads em texto plano são transmitidos via SSH (`StrictHostKeyChecking=yes`) para alvos temporários em memória ou `kubectl apply -f -` (`aitown configure secrets apply`).
 - A CI e a validação local impõem `sec-sops-rules` e `sec-no-plaintext-keys` via `aitown security audit --static`.
 
 ## 2. Configuração na Workstation & Higiene de Chaves
@@ -23,13 +23,13 @@ Nunca faça commit de `keys.txt` ou de qualquer chave `AGE-SECRET-KEY-*` dentro 
 
 ## 3. Importando e Rotacionando Segredos
 
-Use o grupo de comandos `aitown secrets` para gerenciar perfis de segredos sem deixar artefatos em texto plano para trás:
+Use o grupo de comandos `aitown configure secrets` para gerenciar perfis de segredos sem deixar artefatos em texto plano para trás:
 
-1. Prepare o valor secreto temporário fora do repositório (ou encaminhe diretamente de um gerenciador de senhas). Os templates ficam em `secrets/examples/` (incluindo `hub-core.example.yaml`, `hermes-runtime.example.yaml` para o perfil `hub-hermes-env`, `hub-credential-gateway.example.yaml` e `spoke-argocd-repo.example.yaml` para um overlay GitOps privado; perfis do Hub escritos em YAML `stringData` são convertidos automaticamente para formato `.env` `KEY=VALUE` no streaming do `aitown secrets apply`). O `hub-core` vira o `.env` inteiro do Hub, então também carrega os pins não secretos das imagens do Hub (`AITOWN_IMAGE_PREFIX`, `AITOWN_REPOSITORY`, os cinco `AITOWN_*_DIGEST`, `SANDBOX_BASE_IMAGE`).
+1. Prepare o valor secreto temporário fora do repositório (ou encaminhe diretamente de um gerenciador de senhas). Os templates ficam em `secrets/examples/` (incluindo `hub-core.example.yaml`, `hermes-runtime.example.yaml` para o perfil `hub-hermes-env`, `hub-credential-gateway.example.yaml` e `spoke-argocd-repo.example.yaml` para um overlay GitOps privado; perfis do Hub escritos em YAML `stringData` são convertidos automaticamente para formato `.env` `KEY=VALUE` no streaming do `aitown configure secrets apply`). O `hub-core` vira o `.env` inteiro do Hub, então também carrega os pins não secretos das imagens do Hub (`AITOWN_IMAGE_PREFIX`, `AITOWN_REPOSITORY`, os cinco `AITOWN_*_DIGEST`, `SANDBOX_BASE_IMAGE`).
 2. Importe e criptografe no repositório SOPS:
 
 ```bash
-./bin/aitown secrets import-file <perfil> --source /caminho/para/plaintext.yaml
+./bin/aitown configure secrets import-file <perfil> --source /caminho/para/plaintext.yaml
 ```
 
 3. Verifique se o arquivo criptografado expõe apenas metadados e payloads `ENC[AES256_GCM,...]`.
@@ -75,11 +75,11 @@ Adaptador GitHub (opcional): `AITOWN_GITHUB_LEAD_TOKEN`, `AITOWN_GITHUB_ENGINEER
 
 Regras:
 
-1. Coloque os tokens de forge em `secrets/hub-hermes.sops.yaml` (perfil `hub-hermes-env`, modelo: `secrets/examples/hermes-runtime.example.yaml`) e o token do Woodpecker em `secrets/hub-credential-gateway.sops.yaml` (seção 7), e aplique com `aitown secrets apply --target hub`. O `AITOWN_FORGEJO_TOKEN` compartilhado legado é um fallback obsoleto, só do plugin (emite aviso e nunca é repassado aos sandboxes); apague-o após a migração.
+1. Coloque os tokens de forge em `secrets/hub-hermes.sops.yaml` (perfil `hub-hermes-env`, modelo: `secrets/examples/hermes-runtime.example.yaml`) e o token do Woodpecker em `secrets/hub-credential-gateway.sops.yaml` (seção 7), e aplique com `aitown configure secrets apply --target hub`. O `AITOWN_FORGEJO_TOKEN` compartilhado legado é um fallback obsoleto, só do plugin (emite aviso e nunca é repassado aos sandboxes); apague-o após a migração.
 2. Faça o harden de cada repositório-alvo na workstation com um token admin, listando os humanos que podem aprovar e fazer merge e as contas bot que nunca devem fazê-lo:
    `aitown repo harden <owner>/<repo> --url https://forge.example.com --approvals-whitelist-users maintainer-a --merge-whitelist-users maintainer-a --agent-bots lead-bot,engineer-bot,reviewer-bot --checks verify [--require-signed-commits]`
 3. O provider de sandbox repassa o token do engineer ou do reviewer como `AITOWN_FORGE_TOKEN` (e `GITHUB_TOKEN` no GitHub) somente dentro do sandbox daquele papel; os sandboxes alcançam o Forgejo por `allowed_tailnet_hosts` em `hub/sandbox/egress-allowlist.yaml`.
-4. **Rotação:** rotacione cada token de forma independente (no mínimo a cada 90 dias e imediatamente após suspeita de incidente de prompt injection): crie o novo token na conta bot, atualize o arquivo SOPS, `aitown secrets apply --target hub`, reinicie o Hermes (`docker compose up -d hermes`), valide com `aitown doctor` e então revogue o token antigo no Forgejo. Sandboxes efêmeros adotam o novo valor no próximo exec.
+4. **Rotação:** rotacione cada token de forma independente (no mínimo a cada 90 dias e imediatamente após suspeita de incidente de prompt injection): crie o novo token na conta bot, atualize o arquivo SOPS, `aitown configure secrets apply --target hub`, reinicie o Hermes (`docker compose up -d hermes`), valide com `aitown status --strict` e então revogue o token antigo no Forgejo. Sandboxes efêmeros adotam o novo valor no próximo exec.
 5. **Verificação:** o token do engineer deve receber `403` em `POST /repos/<owner>/<repo>/pulls/<n>/merge` e em `/branch_protections`; o token do reviewer deve receber `403` em `git push`; o token do Lead deve receber `403` em qualquer escrita de conteúdo.
 
 Limitação conhecida e próximo passo: um único container do Hermes ainda carrega os três tokens de papel no ambiente (o plugin precisa do token do papel atuante em processo). Tokens de capacidade curtos, por sandbox, emitidos pelo broker removeriam isso (fase 2 do [ADR-0010](../adr/ADR-0010-credential-gateway-hermes-egress.md)); até lá, o sandbox, as guardas e a allowlist de egress do Hermes mantêm os tokens longe da execução controlada pelo modelo e de hosts arbitrários.
@@ -98,8 +98,8 @@ As chaves de API de LLM, o token do bot do Telegram, o token do Woodpecker e a c
 | `AITOWN_WOODPECKER_TOKEN` | `woodpecker` → `AITOWN_WOODPECKER_URL` na Tailnet (bearer, `GET`/`HEAD`) | `AITOWN_WOODPECKER_URL=…/woodpecker` (sem token) |
 | `FIRECRAWL_API_KEY` | `firecrawl` → `https://api.firecrawl.dev` (bearer; `/v2/search` e `/v2/scrape` com proveniência de URL) | placeholder + `FIRECRAWL_API_URL` apontando para o alias `aitown-firecrawl` do gateway (porta 8080, sem caminho) |
 
-1. Preencha `secrets/examples/hub-credential-gateway.example.yaml` fora do repositório com as chaves que você usa (todas opcionais) e importe: `./bin/aitown secrets import-file hub-credential-gateway --source /caminho/para/texto-claro.yaml`.
-2. `aitown secrets apply --target hub` envia os valores reais para `/opt/aitown/hub/credential-gateway/.env` e deriva `/opt/aitown/hub/hermes/credential-gateway.env` (placeholders e URLs base das chaves presentes). Uma chave sem rota no gateway é recusada antes de qualquer escrita. `--dry-run` lista os dois destinos.
+1. Preencha `secrets/examples/hub-credential-gateway.example.yaml` fora do repositório com as chaves que você usa (todas opcionais) e importe: `./bin/aitown configure secrets import-file hub-credential-gateway --source /caminho/para/texto-claro.yaml`.
+2. `aitown configure secrets apply --target hub` envia os valores reais para `/opt/aitown/hub/credential-gateway/.env` e deriva `/opt/aitown/hub/hermes/credential-gateway.env` (placeholders e URLs base das chaves presentes). Uma chave sem rota no gateway é recusada antes de qualquer escrita. `--dry-run` lista os dois destinos.
 3. Reinicie os dois containers: `docker compose -f hub/compose.yaml up -d credential-gateway hermes`. O gateway registra as rotas que habilitou (só os nomes).
 4. **Verifique:** `docker exec aitown-hermes env | grep -E '_API_KEY|_TOKEN'` mostra só placeholders; `docker logs aitown-credential-gateway` mostra uma linha JSON por requisição, com `status` e sem credencial. No Firecrawl, uma busca registra `recorded N result urls` e uma página recusada registra `provenance denied: <host>`. `recorded 0 result urls` depois de buscas bem-sucedidas, ou `request field ... not allowed`, significa que o SDK ou a API do Firecrawl mudou de formato: ajuste `result_arrays` ou `request_fields` em `hub/credential-gateway/routes.yaml` (nunca acrescente `actions`, `headers`, `webhook` nem `scrapeOptions`).
 5. **Rotação:** troque o valor no arquivo SOPS, aplique de novo e reinicie só o `credential-gateway`; o Hermes não é afetado. Depois revogue a chave antiga no provedor.

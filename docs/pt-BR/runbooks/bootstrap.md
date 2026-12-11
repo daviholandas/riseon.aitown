@@ -29,31 +29,30 @@ make validate
 ./bin/aitown security audit --static --repo .
 ```
 
-## 2. Configurar Workspace do Operador (`aitown init` / `preflight`)
+## 2. Configurar Workspace do Operador (`aitown configure` / `preflight`)
 
-Grave sua configuração local de operador (`~/.config/aitown/config.yaml`) a partir de flags. Informe o domínio uma única vez: o domínio interno, as URLs do Headscale e do Forgejo e os nomes dos nós são derivados dele. `--hub-host` e `--spoke-host` são os endereços da primeira conexão SSH (os IPs públicos do Hub de 2 vCPU / 8 GB e do Spoke de 4 vCPU / 16 GB; a seção 6 os troca pelos nomes da tailnet) e `--ssh-user` é o usuário que o provedor criou na VPS nova (em geral `root`; o `host init` cria o `ops` e troca a configuração para ele). Num terminal, o `aitown init` sem flags pergunta esses valores.
+O caminho guiado é o `aitown configure`: ele pergunta o domínio uma única vez (o domínio interno e as URLs do Headscale e do Forgejo são derivados dele) e percorre as etapas de workstation, provedor, DNS, Hub, tailnet, Spoke e lockdown SSH. Os endereços são os da primeira conexão SSH (os IPs públicos do Hub de 2 vCPU / 8 GB e do Spoke de 4 vCPU / 16 GB; a seção 6 os troca pelos nomes da tailnet) e o usuário SSH é o que o provedor criou na VPS nova (em geral `root`; o `provision init` cria o `ops` e troca a configuração para ele).
 
-Com uma conta Hostinger você não precisa digitar os endereços nem os ids das VPS. Registre o token da API uma vez, no seu próprio terminal, e deixe o `init` ler as duas VPS da conta:
+Sem terminal (CI, scripts) os mesmos valores entram pelo `config set`, que cria o `config.yaml` quando ele não existe:
 
 ```bash
-./bin/aitown provider login hostinger          # prompt oculto; verificado na API e só então guardado (0600) em credentials.env
-./bin/aitown init --domain <dominio> --discover --ssh-user root
-./bin/aitown config set dns.zone_id=<zona> forge.org=<org>   # os que você usa
+./bin/aitown configure config set --derive domain=<dominio> hub.host=<ip-do-hub> spoke.host=<ip-do-spoke> hub.ssh_user=root spoke.ssh_user=root
+./bin/aitown configure config set dns.zone_id=<zona> forge.org=<org>   # os que você usa
 ./bin/aitown preflight
 ```
 
-Sem token da Hostinger (ou com outro provedor de VPS), informe os endereços você mesmo:
+Com uma conta Hostinger você não precisa digitar os ids das VPS. Exporte o token da API só neste shell e deixe o `provider sync` ler as duas VPS da conta:
 
 ```bash
-./bin/aitown init --domain <dominio> --hub-host <ip-do-hub> --spoke-host <ip-do-spoke> --ssh-user root
-./bin/aitown config set provider.hub_vps_id=<id> provider.spoke_vps_id=<id> dns.zone_id=<zona> forge.org=<org>   # os que você usa
+export HOSTINGER_API_TOKEN=...      # só neste shell
+./bin/aitown configure provider sync
 ```
 
-Como a descoberta decide qual VPS é o Hub e qual é o Spoke: os ids já informados (`--hub-vps-id`, `--spoke-vps-id` ou a configuração) vencem; senão, um nome de host com `hub` ou `spoke`; senão, a única VPS que sobra quando um dos papéis já é conhecido. Quando ainda não dá para saber (duas VPS parecidas), ela pergunta num terminal e falha sem um: nunca adivinha, porque Hub e Spoke trocados são caros de desfazer. VPS destruídas são ignoradas e uma VPS sem IPv4 é recusada. O `aitown provider vps` mostra o que a conta tem e o `aitown provider sync [--dry-run]` atualiza ids e IPs públicos depois; um nó que já tem IP da tailnet registrado mantém o host, porque o `tailnet switch` já o moveu.
+Como a descoberta decide qual VPS é o Hub e qual é o Spoke: os ids já informados (`--hub-vps-id`, `--spoke-vps-id` ou a configuração) vencem; senão, um nome de host com `hub` ou `spoke`; senão, a única VPS que sobra quando um dos papéis já é conhecido. Quando ainda não dá para saber (duas VPS parecidas), ela pergunta num terminal e falha sem um: nunca adivinha, porque Hub e Spoke trocados são caros de desfazer. VPS destruídas são ignoradas e uma VPS sem IPv4 é recusada. O `aitown configure provider vps` mostra o que a conta tem e o `aitown configure provider sync [--dry-run]` atualiza ids e IPs públicos depois; um nó que já tem IP da tailnet registrado mantém o host, porque o `tailnet switch` já o moveu.
 
-O token nunca é argumento de linha de comando, nunca é impresso e nunca vai para o `config.yaml`. Ele fica em `credentials.env`, ao lado da configuração (modo `0600`, texto puro em repouso: proteja a conta da estação e a criptografia do disco de acordo, e revogue o token no painel da Hostinger se a estação for perdida). Um `HOSTINGER_API_TOKEN` já presente no ambiente vence o arquivo. O `aitown preflight` informa onde o token foi encontrado (nunca o valor). Rode o `provider login` você mesmo, não por um assistente: assim um agente de IA pode chamar `aitown init --discover` ou `aitown provider sync` e usar o token guardado sem nunca vê-lo. O Terraform lê `HOSTINGER_API_TOKEN` do próprio ambiente; exporte-o você mesmo nessa etapa (o `credentials.env` não foi feito para ser usado com `source`).
+O aitown nunca guarda um token de provedor. Ele é lido do ambiente daquele único comando (o `aitown configure` guiado o pede num prompt oculto e o mantém só na memória), nunca é argumento de linha de comando, nunca é impresso e nunca vai para o `config.yaml` nem para qualquer arquivo. O `aitown preflight` só informa se `HOSTINGER_API_TOKEN` está definido (nunca o valor). Revogue o token no painel da Hostinger quando não precisar mais dele. O Terraform lê `HOSTINGER_API_TOKEN` do próprio ambiente; exporte-o você mesmo nessa etapa.
 
-O `aitown init` nunca sobrescreve um arquivo existente sem `--force`. O `aitown config show` imprime o arquivo e o `aitown config set chave=valor ...` altera valores avulsos por chave com pontos (`hub.host`, `ssh.key_path`, ...), gravando só quando o resultado é válido. Nenhum passo deste runbook exige um editor de texto no `config.yaml`.
+O `aitown configure config show` imprime o arquivo e o `aitown configure config set chave=valor ...` altera valores avulsos por chave com pontos (`hub.host`, `ssh.key_path`, ...), gravando só quando o resultado é válido. Nenhum passo deste runbook exige um editor de texto no `config.yaml`.
 
 Garanta que `headscale.<dominio>` (`A`/`AAAA`, `proxied=false`) esteja ativo no DNS da Cloudflare (os registros `hub.*` e `spoke.*` permanecem privados no Split-DNS do Headscale a menos que `expose_node_dns_records = true` seja ativado explicitamente para bootstrap).
 
@@ -62,11 +61,11 @@ Garanta que `headscale.<dominio>` (`A`/`AAAA`, `proxied=false`) esteja ativo no 
 Nunca confie em Trust On First Use (TOFU). Obtenha a impressão digital da host key SSH de cada servidor fora de banda pelo console do seu provedor VPS e fixe-a no `known_hosts` local:
 
 ```bash
-./bin/aitown host-key trust --host <hub-host> --fingerprint SHA256:<hub-fp>
-./bin/aitown host-key trust --host <spoke-host> --fingerprint SHA256:<spoke-fp>
+./bin/aitown configure host-key trust --host <hub-host> --fingerprint SHA256:<hub-fp>
+./bin/aitown configure host-key trust --host <spoke-host> --fingerprint SHA256:<spoke-fp>
 ```
 
-Provisione a infraestrutura base (estado Terraform sem backend conforme aplicável), execute a inicialização do host (`aitown host init`, criando o usuário sudo unificado `ops` e depois trocando `hub.ssh_user` / `spoke.ssh_user` para ele no `config.yaml`) e valide a fronteira SSH antes de rodar a convergência Ansible. Caso o repositório base seja público, renderize um overlay GitOps privado mantendo seu domínio real fora do Git público:
+Provisione a infraestrutura base (estado Terraform sem backend conforme aplicável), execute a inicialização do host (`aitown provision init`, criando o usuário sudo unificado `ops` e depois trocando `hub.ssh_user` / `spoke.ssh_user` para ele no `config.yaml`) e valide a fronteira SSH antes de rodar a convergência Ansible. Caso o repositório base seja público, renderize um overlay GitOps privado mantendo seu domínio real fora do Git público:
 
 ```bash
 ./bin/aitown gitops render --domain <seu-dominio> --repo-url <repo-gitops-privado> --out <diretorio-overlay>
@@ -77,17 +76,17 @@ Provisione a infraestrutura base (estado Terraform sem backend conforme aplicáv
 1. Envie a árvore commitada para `/opt/aitown` nos dois nós e instale lá, como `root`, as ferramentas fixadas (`mise`, Go, `ansible-core` e a CLI `aitown` em `/usr/local/bin`). O `host sync` transmite um `git archive` por SSH, então arquivos não rastreados e ignorados pelo Git (`hub/.env`, `terraform.tfvars`) nunca saem da workstation. Uma VPS nova ainda não tem `make`, por isso chame o script diretamente:
 
 ```bash
-./bin/aitown host sync --target all
+./bin/aitown provision sync --target all
 ./bin/aitown ssh --target hub 'sudo bash /opt/aitown/bootstrap/install-vps-tools.sh'
 ./bin/aitown ssh --target spoke 'sudo bash /opt/aitown/bootstrap/install-vps-tools.sh'
 ```
 
-   `/opt/aitown` é o `--remote-repo` padrão do `provision` e do `security lockdown-ssh`: o `hub/` dele é `/opt/aitown/hub`, onde o `aitown secrets apply` grava os `.env` do Hub. Rode o `host sync` de novo depois de cada merge que for implantar; arquivos apagados no repositório não são removidos na VPS.
+   `/opt/aitown` é o `--remote-repo` padrão do `provision` e do `security lockdown-ssh`: o `hub/` dele é `/opt/aitown/hub`, onde o `aitown configure secrets apply` grava os `.env` do Hub. Rode o `host sync` de novo depois de cada merge que for implantar; arquivos apagados no repositório não são removidos na VPS.
 
 2. Coloque os pins das imagens do Hub no perfil `hub-core` (`secrets/examples/hub-core.example.yaml`): `AITOWN_IMAGE_PREFIX`, `AITOWN_REPOSITORY` e os cinco valores `AITOWN_*_DIGEST` do resumo de uma execução do `hub-images.yml` em `main` ou numa tag `v*`. O `secrets apply` substitui o `.env` do Hub inteiro, então variáveis guardadas em outro lugar se perdem. Depois envie os segredos do Hub:
 
 ```bash
-./bin/aitown secrets apply --target hub
+./bin/aitown configure secrets apply --target hub
 ```
 
    O Hub nunca constrói suas próprias imagens (veja [Pilha do Hub](../hub-stack.md#cadeia-de-suprimentos-das-imagens-do-hub-build-no-ci-deploy-por-digest)): o `aitown setup --role hub` roda `make hub-images-pull`, que verifica a assinatura cosign e a proveniência SLSA de cada digest com o `cosign` (instalado no Hub pelo role `hub_ops`) antes de baixar.
@@ -104,19 +103,19 @@ Provisione a infraestrutura base (estado Terraform sem backend conforme aplicáv
 4. Inscreva os nós. Cada `join` cria uma chave de pré-autorização de uso único com a tag `tag:hub`, `tag:spoke` ou `tag:workstation` (as tags que o `hub/headscale/acl.hujson` libera; um nó sem tag não recebe tráfego) e a entrega ao `tailscale up` pelo stdin:
 
 ```bash
-./bin/aitown tailnet join --target hub
-./bin/aitown tailnet join --target spoke
-./bin/aitown tailnet join --target workstation
+./bin/aitown configure tailnet join --target hub
+./bin/aitown configure tailnet join --target spoke
+./bin/aitown configure tailnet join --target workstation
 ```
 
-   Coloque os endereços informados em `HUB_TAILNET_IP` e `SPOKE_TAILNET_IP` do `hub-core`, reimporte o perfil, rode `./bin/aitown secrets apply --target hub` e repita o mesmo `provision --target hub --approve-plan <hash>`: agora a stack sobe inteira.
+   Coloque os endereços informados em `HUB_TAILNET_IP` e `SPOKE_TAILNET_IP` do `hub-core`, reimporte o perfil, rode `./bin/aitown configure secrets apply --target hub` e repita o mesmo `provision --target hub --approve-plan <hash>`: agora a stack sobe inteira.
 
 5. Provisione o Spoke. Com um overlay GitOps privado (seção 3), passe a URL dele e dê ao Argo CD uma credencial HTTPS somente leitura no perfil `spoke-argocd-repo` (`secrets/examples/spoke-argocd-repo.example.yaml`; a NetworkPolicy do `argocd` só libera Git na porta 443, então deploy keys SSH não funcionam). Os perfis do Spoke são aplicados depois do provisionamento, quando os namespaces já existem:
 
 ```bash
 ./bin/aitown provision --target spoke --dry-run
 ./bin/aitown provision --target spoke --approve-plan <hash> --gitops-repo <repo-gitops-privado> --gitops-branch main
-./bin/aitown secrets apply --target spoke
+./bin/aitown configure secrets apply --target spoke
 ```
 
 Durante a convergência:
@@ -135,16 +134,16 @@ make secrets-apply
 
 ## 6. Lockdown SSH Pós-Bootstrap & Verificação Final
 
-Assim que ambos os nós apresentarem IPv4 `100.x` ativo na Tailnet (o `aitown tailnet join` grava cada um em `hub.tailscale_ip` / `spoke.tailscale_ip`), rode `aitown tailnet switch`. Ele troca `hub.host` / `spoke.host` por `hub.internal.<dominio>` / `spoke.internal.<dominio>` só quando os dois nós têm endereço registrado e cada nome resolve, a partir da workstation, exatamente para esse endereço (`--skip-dns-check` dispensa a consulta). Ele não confia em nenhuma chave: fixe você mesmo antes as host keys da Tailnet (os nós mantêm as host keys que você já verificou, então os fingerprints são os do console do provedor), depois troque e desative a porta `22/tcp` pública:
+Assim que ambos os nós apresentarem IPv4 `100.x` ativo na Tailnet (o `aitown configure tailnet join` grava cada um em `hub.tailscale_ip` / `spoke.tailscale_ip`), rode `aitown configure tailnet switch`. Ele troca `hub.host` / `spoke.host` por `hub.internal.<dominio>` / `spoke.internal.<dominio>` só quando os dois nós têm endereço registrado e cada nome resolve, a partir da workstation, exatamente para esse endereço (`--skip-dns-check` dispensa a consulta). Ele não confia em nenhuma chave: fixe você mesmo antes as host keys da Tailnet (os nós mantêm as host keys que você já verificou, então os fingerprints são os do console do provedor), depois troque e desative a porta `22/tcp` pública:
 
 ```bash
-./bin/aitown host-key trust --host hub.internal.<dominio> --fingerprint SHA256:<hub-fp>
-./bin/aitown host-key trust --host spoke.internal.<dominio> --fingerprint SHA256:<spoke-fp>
-./bin/aitown tailnet switch
+./bin/aitown configure host-key trust --host hub.internal.<dominio> --fingerprint SHA256:<hub-fp>
+./bin/aitown configure host-key trust --host spoke.internal.<dominio> --fingerprint SHA256:<spoke-fp>
+./bin/aitown configure tailnet switch
 ./bin/aitown security lockdown-ssh --target all --dry-run
 make lockdown-ssh
 make smoke
-./bin/aitown doctor
+./bin/aitown status --strict
 ./bin/aitown status
 ```
 
@@ -166,7 +165,7 @@ make e2e-spoke   # exige docker, kind e kubectl
 Estas etapas opcionais da Cloudflare podem ser adiadas com segurança até que o primeiro produto público esteja pronto para publicação; todo o plano de controle Hub/Spoke opera de forma privada pela Tailnet do Headscale enquanto isso:
 
 1. **DNSSEC e Proteção de Borda:** Ative o DNSSEC na Cloudflare (registro `DS` no registrador do domínio), *Browser Integrity Check*, regras de WAF/Rate Limiting e Cloudflare Access opcional para ambientes de staging.
-2. **Cloudflare Tunnel (`cloudflared`):** Crie o túnel no Zero Trust apontando hostnames de 1º nível `app-<nome>.<dominio>` (cobertos pelo Universal SSL gratuito da Cloudflare) para o Envoy `public-gateway`, cifre o token no perfil SOPS `spoke-cloudflared`, envie via `aitown secrets apply --target spoke` e declare os rótulos em `public_app_subdomains` (`terraform.tfvars`).
+2. **Cloudflare Tunnel (`cloudflared`):** Crie o túnel no Zero Trust apontando hostnames de 1º nível `app-<nome>.<dominio>` (cobertos pelo Universal SSL gratuito da Cloudflare) para o Envoy `public-gateway`, cifre o token no perfil SOPS `spoke-cloudflared`, envie via `aitown configure secrets apply --target spoke` e declare os rótulos em `public_app_subdomains` (`terraform.tfvars`).
 
 ## Verificar uma Release
 

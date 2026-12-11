@@ -32,7 +32,7 @@ The assistant shows one step at a time (Workstation → Provider → DNS → Hub
 - **You stay in control.** SSH fingerprints are confirmed by typing the value from your provider's console; provisioning and the SSH lockdown show their plan and hash and wait for your approval.
 - **No terminal?** `aitown configure --non-interactive` (or `configure status --json`) prints the progress, and `configure render [--write]` previews or writes the generated files, so CI and agents are never forced through the TUI.
 
-The step-by-step commands below are what the assistant runs for you. They are hidden from `aitown --help` and kept for automation and recovery.
+The step-by-step commands below are what the assistant runs for you. They are listed under `aitown configure --help` and kept for automation and recovery.
 
 ## Step-by-Step Bring-Up
 
@@ -43,14 +43,15 @@ The step-by-step commands below are what the assistant runs for you. They are hi
    ```
 2. **Initialize CLI config (`~/.config/aitown/config.yaml`):**
    ```bash
-   # Register the Hostinger API token once, in YOUR terminal (hidden prompt; never an argument, never in chat).
-   ./bin/aitown provider login hostinger
-   # Name the domain once; the rest is derived. --discover reads both VPS (ids + public IPs) from the account.
-   ./bin/aitown init --domain <domain> --discover --ssh-user root
-   # No Hostinger token? Give the addresses instead: --hub-host <hub-ip> --spoke-host <spoke-ip>
-   # Without flags, `init` asks on a terminal (and offers the hidden token prompt).
-   # Later: `aitown provider vps` lists the account, `aitown provider sync` refreshes ids/IPs,
-   # `aitown config set dns.zone_id=<zone>` changes single values (no editor needed).
+   # Optional, this shell only: a Hostinger token lets the assistant read both VPS (ids + public IPs) from the account.
+   # aitown never stores it: it is kept in memory and is never an argument.
+   export HOSTINGER_API_TOKEN=...
+   # Guided and resumable: asks the domain once and derives the rest.
+   ./bin/aitown configure
+   # Without a terminal (CI): the same values, no editor needed. `config set` creates config.yaml when it is missing.
+   ./bin/aitown configure config set --derive domain=<domain> hub.host=<hub-ip> spoke.host=<spoke-ip> hub.ssh_user=root spoke.ssh_user=root
+   # Later: `aitown configure provider vps` lists the account, `aitown configure provider sync` refreshes ids/IPs,
+   # `aitown configure config set dns.zone_id=<zone>` changes single values.
    ./bin/aitown preflight
    ```
 3. **Provision DNS & Infrastructure (`terraform/`):**
@@ -63,36 +64,36 @@ The step-by-step commands below are what the assistant runs for you. They are hi
    ```
 4. **Verify SSH host keys out-of-band & bootstrap non-root `ops` user:**
    ```bash
-   ./bin/aitown host-key trust --host <hub-ip-or-host> --fingerprint SHA256:...
-   ./bin/aitown host-key trust --host <spoke-ip-or-host> --fingerprint SHA256:...
-   ./bin/aitown host init --target hub
-   ./bin/aitown host init --target spoke          # also sets hub/spoke ssh_user to ops in config.yaml
+   ./bin/aitown configure host-key trust --host <hub-ip-or-host> --fingerprint SHA256:...
+   ./bin/aitown configure host-key trust --host <spoke-ip-or-host> --fingerprint SHA256:...
+   ./bin/aitown provision init --target hub
+   ./bin/aitown provision init --target spoke          # also sets hub/spoke ssh_user to ops in config.yaml
    ```
 5. **Ship the code, install host tools and provision the Hub (SHA-256 plan-gated):**
    ```bash
-   ./bin/aitown host sync --target all            # git archive of HEAD to /opt/aitown, nothing untracked
+   ./bin/aitown provision sync --target all            # git archive of HEAD to /opt/aitown, nothing untracked
    ./bin/aitown ssh --target hub 'sudo bash /opt/aitown/bootstrap/install-vps-tools.sh'
    ./bin/aitown ssh --target spoke 'sudo bash /opt/aitown/bootstrap/install-vps-tools.sh'
    cp .sops.yaml.example .sops.yaml               # add your age public key
-   ./bin/aitown secrets apply --target hub        # hub-core carries the five Hub image digests
+   ./bin/aitown configure secrets apply --target hub        # hub-core carries the five Hub image digests
    ./bin/aitown provision --target hub --dry-run
    ./bin/aitown provision --target hub --approve-plan <16-char-sha256-hash>   # first run: awaiting-tailnet
    ```
 6. **Join the tailnet, finish the Hub, then provision the Spoke:**
    ```bash
-   ./bin/aitown tailnet join --target hub         # then --target spoke and --target workstation; each join records the node's tailnet IP in config.yaml
+   ./bin/aitown configure tailnet join --target hub         # then --target spoke and --target workstation; each join records the node's tailnet IP in config.yaml
    # Put the reported IPs in HUB_TAILNET_IP / SPOKE_TAILNET_IP of hub-core, re-import it, then:
-   ./bin/aitown secrets apply --target hub
+   ./bin/aitown configure secrets apply --target hub
    ./bin/aitown provision --target hub --approve-plan <same-hash>
    ./bin/aitown ssh --target hub 'cd /opt/aitown && sudo make hub-toolchains-sync'
    ./bin/aitown provision --target spoke --dry-run
    ./bin/aitown provision --target spoke --approve-plan <hash> --gitops-repo <private-overlay-url>
-   ./bin/aitown secrets apply --target spoke      # includes spoke-argocd-repo for the private overlay
+   ./bin/aitown configure secrets apply --target spoke      # includes spoke-argocd-repo for the private overlay
    ```
 7. **Lock down SSH to Tailnet-only (`tailscale0`) after Headscale enrollment, then verify:**
    ```bash
-   ./bin/aitown host-key trust --host hub.internal.<domain> --fingerprint SHA256:...    # and the same for spoke.internal.<domain>
-   ./bin/aitown tailnet switch                    # hub.host / spoke.host -> hub.internal.<domain> / spoke.internal.<domain> (checks both resolve to their tailnet IPs)
+   ./bin/aitown configure host-key trust --host hub.internal.<domain> --fingerprint SHA256:...    # and the same for spoke.internal.<domain>
+   ./bin/aitown configure tailnet switch                    # hub.host / spoke.host -> hub.internal.<domain> / spoke.internal.<domain> (checks both resolve to their tailnet IPs)
    ./bin/aitown security lockdown-ssh --target all --dry-run
    ./bin/aitown security lockdown-ssh --target all
    ./bin/aitown security audit --json
