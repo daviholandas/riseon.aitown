@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"text/tabwriter"
 
@@ -17,7 +19,7 @@ var (
 	setupNonInteractive bool
 	setupWrite          bool
 	setupForce          bool
-	runSetupTUI         func(ctx context.Context, env setup.Env) error
+	runSetupTUI         func(ctx context.Context, env setup.Env, runner setup.Runner) error
 )
 
 var configureCmd = func() *cobra.Command {
@@ -27,7 +29,12 @@ var configureCmd = func() *cobra.Command {
 			return err
 		}
 		if !setupNonInteractive && term.IsTerminal(int(os.Stdout.Fd())) && runSetupTUI != nil {
-			return runSetupTUI(cmd.Context(), env)
+			self, e := os.Executable()
+			if e != nil {
+				return e
+			}
+			runner := setup.NewRunner(env, setup.RunnerDeps{Self: self, HomeDir: os.Getenv("HOME"), Exec: execChild})
+			return runSetupTUI(cmd.Context(), env, runner)
 		}
 		return setupStatus(env, st, flagJSON)
 	}}
@@ -73,6 +80,10 @@ var configureCmd = func() *cobra.Command {
 func setupEnv() (setup.Env, setup.State, error) {
 	path := config.ResolvePath(flagConfig)
 	cfg, err := config.Load(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		// First run: there is no config.yaml yet. The assistant creates it, so start from the built-in example.
+		cfg, err = config.ExampleConfig(), nil
+	}
 	if err != nil {
 		return setup.Env{}, setup.State{}, err
 	}

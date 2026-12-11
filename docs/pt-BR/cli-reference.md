@@ -4,6 +4,8 @@
 
 A CLI `aitown` (`cmd/aitown/main.go`) substitui scripts dispersos e uma TUI antiga em Bubble Tea por uma ferramenta enxuta em Go (`cobra`, `yaml.v3`, `x/crypto`, `x/term`), oferecendo saída tabular via `text/tabwriter` e saída estruturada `--json` para operadores humanos, scripts de CI e agentes.
 
+> **A configuração vive em `aitown configure`.** Os comandos `init`, `config`, `provider`, `host`, `host-key`, `tailnet` e `secrets` são os blocos que o assistente guiado executa. Eles ficam ocultos em `aitown --help`, continuam funcionando sem mudanças para automação, CI e recuperação, e estão documentados abaixo para esse fim. Para a configuração do dia a dia use `aitown configure`.
+
 ## Flags Globais
 
 | Flag | Descrição |

@@ -55,9 +55,10 @@ type Check struct {
 
 // Phase groups checks.
 type Phase struct {
-	ID     PhaseID
-	Title  string
-	Checks []Check
+	ID      PhaseID
+	Title   string
+	Summary string // one plain-language sentence: what this step achieves and why
+	Checks  []Check
 }
 
 // Snapshot is the offline view of the bring-up, computed without touching the network.
@@ -120,6 +121,7 @@ type State struct {
 	Version   int                `yaml:"version"`
 	Completed map[PhaseID]string `yaml:"completed,omitempty"` // phase -> RFC3339 completion time
 	Current   PhaseID            `yaml:"current,omitempty"`
+	BringUp   string             `yaml:"bring_up,omitempty"`
 	// FingerprintsTrusted records the SHA256:... host-key fingerprints the operator confirmed, per role
 	// ("hub"/"spoke"); the tailnet host later reuses the same fingerprint instead of asking again.
 	FingerprintsTrusted map[string]string `yaml:"fingerprints_trusted,omitempty"`

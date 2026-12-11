@@ -10,17 +10,10 @@ import (
 	"github.com/daviholandas/riseon.aitown/internal/config"
 )
 
-const managedHeader = "# DO NOT EDIT: managed by aitown (aitown setup)"
+const managedHeader = "# DO NOT EDIT: managed by aitown (aitown configure)"
 
 func render(env Env, _ Options) ([]FileChange, error) {
-	cfg := env.Config
-	if env.ConfigPath != "" && cfg.Domain == "" {
-		var err error
-		cfg, err = config.Load(env.ConfigPath)
-		if err != nil {
-			return nil, fmt.Errorf("load config: %w", err)
-		}
-	}
+	cfg := freshConfig(env)
 	pubPath := config.ExpandTilde(cfg.SSH.KeyPath) + ".pub"
 	pub, err := os.ReadFile(pubPath)
 	if err != nil {

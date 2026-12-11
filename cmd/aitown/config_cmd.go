@@ -184,8 +184,9 @@ func isInteractive() bool {
 }
 
 var initCmd = &cobra.Command{
-	Use:   "init",
-	Short: "Write the workstation configuration (~/.config/aitown/config.yaml) from flags or prompts",
+	Use:    "init",
+	Hidden: true,
+	Short:  "Write the workstation configuration (~/.config/aitown/config.yaml) from flags or prompts",
 	Long: `Write ~/.config/aitown/config.yaml (mode 0600). Name the domain once and the internal domain, the Headscale and
 Forgejo URLs and the node names are derived from it. On a terminal, anything not given as a flag is asked for; without
 a terminal (or with --json) the flags are all there is, and the rest keeps its placeholder default.
@@ -246,8 +247,9 @@ and refresh the VPS ids and addresses with 'aitown provider sync'.`,
 }
 
 var configCmd = &cobra.Command{
-	Use:   "config",
-	Short: "Show or change the workstation configuration without editing the file",
+	Use:    "config",
+	Hidden: true,
+	Short:  "Show or change the workstation configuration without editing the file",
 }
 
 var configShowCmd = &cobra.Command{

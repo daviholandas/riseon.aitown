@@ -77,7 +77,7 @@ var (
 
 var rootCmd = &cobra.Command{
 	Use:          "aitown",
-	Short:        "Orchestrate the AI Town Hub & Spoke infrastructure and Software Factory",
+	Short:        "Orchestrate the AI Town Hub & Spoke infrastructure and Software Factory; run `aitown configure` for guided setup",
 	SilenceUsage: true,
 }
 
@@ -157,6 +157,7 @@ var preflightCmd = &cobra.Command{
 
 var hostCmd = &cobra.Command{
 	Use:   "host",
+	Hidden: true,
 	Short: "Initialize clean Ubuntu 26.04 LTS Hub/Spoke VPS hosts",
 }
 
@@ -276,6 +277,7 @@ var hostSyncCmd = &cobra.Command{
 
 var tailnetCmd = &cobra.Command{
 	Use:   "tailnet",
+	Hidden: true,
 	Short: "Manage Headscale tailnet membership of the Hub, the Spoke and the workstation",
 }
 
@@ -341,6 +343,7 @@ var tailnetJoinCmd = &cobra.Command{
 
 var hostKeyCmd = &cobra.Command{
 	Use:   "host-key",
+	Hidden: true,
 	Short: "Verify out-of-band SSH host key fingerprints into known_hosts",
 }
 
@@ -443,6 +446,7 @@ var provisionCmd = &cobra.Command{
 
 var secretsCmd = &cobra.Command{
 	Use:   "secrets",
+	Hidden: true,
 	Short: "Manage workstation-only SOPS+age secret profiles",
 }
 

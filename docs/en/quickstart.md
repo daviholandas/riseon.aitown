@@ -17,6 +17,23 @@ age-keygen -o ~/.config/sops/age/keys.txt
 chmod 600 ~/.config/sops/age/keys.txt
 ```
 
+## Guided Setup (recommended)
+
+Run one command and follow the screen; it resumes where you stopped and never asks for something it can derive:
+
+```bash
+make cli-build
+./bin/aitown configure
+```
+
+The assistant shows one step at a time (Workstation → Provider → DNS → Hub → Tailnet → Spoke → Security), the actions you can take in it, and why a blocked action is blocked. It creates your SSH and age keys, writes `config.yaml`, detects both VPS from the provider, generates `terraform/terraform.tfvars` and `.sops.yaml` (never edit them by hand), creates the Hub secrets with generated passwords, confirms SSH fingerprints, brings the Hub up in a single pass (tailnet hand-off included) and locks SSH down at the end.
+
+- **Secrets stay in memory.** API tokens are typed into masked fields, handed to the one sub-command that needs them through its environment (never its arguments) and discarded. The age private key is never read.
+- **You stay in control.** SSH fingerprints are confirmed by typing the value from your provider's console; provisioning and the SSH lockdown show their plan and hash and wait for your approval.
+- **No terminal?** `aitown configure --non-interactive` (or `configure status --json`) prints the progress, and `configure render [--write]` previews or writes the generated files, so CI and agents are never forced through the TUI.
+
+The step-by-step commands below are what the assistant runs for you. They are hidden from `aitown --help` and kept for automation and recovery.
+
 ## Step-by-Step Bring-Up
 
 1. **Build the CLI and run offline checks:**

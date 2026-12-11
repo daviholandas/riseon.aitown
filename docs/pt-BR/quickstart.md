@@ -13,6 +13,23 @@ Este guia conduz a preparação da estação de trabalho (workstation), validaç
   - **Spoke**: `4 vCPU / 16 GB RAM / 200 GB`
 - Zona DNS na Cloudflare (por padrão publica apenas `headscale.<dominio>` com `proxied=false`; apps públicos opcionais usam subdomínios de 1º nível `app-<nome>.<dominio>` como CNAME `proxied=true` de Cloudflare Tunnel compatíveis com Universal SSL gratuito) e par de chaves `age` gerado estritamente na workstation:
 
+## Configuração Guiada (recomendada)
+
+Rode um comando e siga a tela; ele retoma de onde você parou e nunca pede o que consegue derivar:
+
+```bash
+make cli-build
+./bin/aitown configure
+```
+
+O assistente mostra um passo por vez (Workstation → Provider → DNS → Hub → Tailnet → Spoke → Security), as ações possíveis nele e por que uma ação bloqueada está bloqueada. Ele cria suas chaves SSH e age, grava o `config.yaml`, detecta as duas VPS no provedor, gera `terraform/terraform.tfvars` e `.sops.yaml` (nunca os edite à mão), cria os segredos do Hub com senhas geradas, confirma os fingerprints SSH, sobe o Hub em uma única passada (incluindo a passagem da tailnet) e trava o SSH no final.
+
+- **Segredos ficam só em memória.** Tokens de API são digitados em campos mascarados, entregues ao único subcomando que precisa deles pelo ambiente (nunca pelos argumentos) e descartados. A chave privada age nunca é lida.
+- **Você mantém o controle.** Fingerprints SSH são confirmados digitando o valor do console do provedor; o provisionamento e o travamento do SSH mostram o plano e o hash e esperam sua aprovação.
+- **Sem terminal?** `aitown configure --non-interactive` (ou `configure status --json`) imprime o progresso, e `configure render [--write]` mostra ou grava os arquivos gerados, então CI e agentes nunca são forçados a passar pela TUI.
+
+Os comandos passo a passo abaixo são o que o assistente executa por você. Eles ficam ocultos em `aitown --help` e são mantidos para automação e recuperação.
+
 ## 2. Compilar a CLI e Validar Localmente
 
 ```bash

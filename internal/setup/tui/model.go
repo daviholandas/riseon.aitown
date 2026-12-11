@@ -2,166 +2,171 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"sort"
 	"strings"
 
-	"github.com/charmbracelet/bubbles/progress"
-	"github.com/charmbracelet/bubbles/textinput"
+	"github.com/charmbracelet/bubbles/spinner"
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/huh"
-	"github.com/charmbracelet/lipgloss"
+
 	"github.com/daviholandas/riseon.aitown/internal/setup"
 )
 
-// Screen identifies the active view in the setup TUI.
-type Screen int
-
-const (
-	ScreenOverview Screen = iota
-	ScreenFiles
-	ScreenSecrets
-	ScreenFingerprint
-)
-
-// Tokens holds ephemeral API tokens in memory only.
-// It never writes to disk and redacts itself in String/GoString.
-type Tokens struct {
-	Hostinger  string
-	Cloudflare string
-}
-
-// String implements fmt.Stringer without leaking secret values.
-func (t Tokens) String() string {
-	return "Tokens{Hostinger:[REDACTED], Cloudflare:[REDACTED]}"
-}
-
-// GoString implements fmt.GoStringer without leaking secret values.
-func (t Tokens) GoString() string {
-	return t.String()
-}
-
-// Deps groups the setup package functions used by Model so tests can inject fakes.
+// Deps injects side-effecting dependencies for pure unit testing.
 type Deps struct {
 	Inspect   func(ctx context.Context, env setup.Env, st setup.State) (setup.Snapshot, error)
-	Render    func(env setup.Env, opt setup.Options) ([]setup.FileChange, error)
-	Apply     func(changes []setup.FileChange, opt setup.Options) error
+	Runner    setup.Runner
 	LoadState func(path string) (setup.State, error)
-	SaveState func(path string, st setup.State) error
-	StatePath func(configPath string) string
 }
 
-// DefaultDeps returns the production setup package bindings.
-func DefaultDeps() Deps {
-	return Deps{
-		Inspect:   setup.Inspect,
-		Render:    setup.Render,
-		Apply:     setup.Apply,
-		LoadState: setup.LoadState,
-		SaveState: setup.SaveState,
-		StatePath: setup.StatePath,
+type screen int
+
+const (
+	screenPhase screen = iota
+	screenForm
+	screenRun
+	screenApproval
+	screenHelp
+)
+
+type menuItem struct {
+	isContinue bool
+	title      string
+	action     setup.Action
+}
+
+type formBinding struct {
+	input setup.Input
+	buf   *string
+}
+
+func (b formBinding) String() string {
+	if b.input.Secret {
+		return fmt.Sprintf("formBinding{key:%q, value:[REDACTED]}", b.input.Key)
 	}
+	val := ""
+	if b.buf != nil {
+		val = *b.buf
+	}
+	return fmt.Sprintf("formBinding{key:%q, value:%q}", b.input.Key, val)
 }
 
-type refreshMsg struct {
-	snapshot setup.Snapshot
-	state    setup.State
-	err      error
+func (b formBinding) GoString() string { return b.String() }
+
+type secretRequest struct {
+	req setup.RunRequest
 }
 
-// Model is the pure Bubble Tea model for `aitown setup`.
+func (r *secretRequest) String() string {
+	if r == nil {
+		return "<nil>"
+	}
+	return fmt.Sprintf("RunRequest{ActionID:%q, Values:[REDACTED]}", r.req.ActionID)
+}
+
+func (r *secretRequest) GoString() string { return r.String() }
+
+type runOutcome struct {
+	res setup.Result
+	err error
+}
+
+type runEventMsg struct {
+	ev     setup.Event
+	ch     <-chan setup.Event
+	doneCh <-chan runOutcome
+}
+
+type runFinishedMsg struct {
+	res setup.Result
+	err error
+}
+
+// Model is the Bubble Tea model for `aitown configure`.
 type Model struct {
 	ctx    context.Context
 	env    setup.Env
+	state  setup.State
+	snap   setup.Snapshot
 	deps   Deps
-	styles Styles
+	styles styles
 
 	width  int
 	height int
 
-	screen        Screen
-	snapshot      setup.Snapshot
-	state         setup.State
-	selectedPhase int
-	progress      progress.Model
+	screen       screen
+	prevScreen   screen
+	phaseIdx     int
+	menu         []menuItem
+	cursor       int
+	toast        string
+	disabledMsg  string
+	activeAction setup.Action
 
-	statusMsg string
-	errMsg    string
+	form         *huh.Form
+	formBindings []formBinding
 
-	// Ephemeral in-memory tokens (never persisted or printed).
-	tokens Tokens
+	spinner    spinner.Model
+	viewport   viewport.Model
+	runStep    string
+	runLines   []string
+	runErr     error
+	runCancel  context.CancelFunc
+	cancelling bool
+	lastReq    *secretRequest
 
-	// Generated files review state.
-	changes      []setup.FileChange
-	fileCursor   int
-	diffViewport viewport.Model
-	confirmApply bool
-	hasConflict  bool
-	awaitForce   bool
-	forceInput   textinput.Model
-
-	// Secret-entry form state.
-	secretForm *huh.Form
-	// Heap-allocated so the huh form (which binds by pointer) and every value copy of Model share one buffer.
-	hostingerBuf  *string
-	cloudflareBuf *string
-
-	// SSH host-key fingerprint confirmation state.
-	fpRole  string
-	fpInput textinput.Model
+	approval       *setup.Approval
+	approvalCursor int
 }
 
-// NewModel creates a ready-to-run Model from an initial Snapshot and State.
-func NewModel(ctx context.Context, env setup.Env, snap setup.Snapshot, st setup.State, deps Deps, noColor bool) Model {
-	if deps.Inspect == nil {
-		deps = DefaultDeps()
+// NewModel constructs a Model starting on the first incomplete phase.
+func NewModel(ctx context.Context, env setup.Env, st setup.State, snap setup.Snapshot, deps Deps) Model {
+	if ctx == nil {
+		ctx = context.Background()
 	}
-	styles := NewStyles(noColor)
+	s := newStyles()
+	sp := spinner.New()
+	sp.Spinner = spinner.Dot
+	sp.Style = s.accentBold
 
-	forceTi := textinput.New()
-	forceTi.Placeholder = "Type FORCE to overwrite conflicting files"
-	forceTi.CharLimit = 16
-	forceTi.Width = 44
-
-	fpTi := textinput.New()
-	fpTi.Placeholder = "SHA256:..."
-	fpTi.CharLimit = 128
-	fpTi.Width = 56
-
-	vp := viewport.New(60, 14)
+	vp := viewport.New(72, 10)
 
 	m := Model{
-		ctx:          ctx,
-		env:          env,
-		deps:         deps,
-		styles:       styles,
-		width:        100,
-		height:       30,
-		screen:       ScreenOverview,
-		snapshot:     snap,
-		state:        st,
-		progress:     newProgressBar(noColor, 26),
-		diffViewport: vp,
-		forceInput:   forceTi,
-		fpRole:       "hub",
-		fpInput:      fpTi,
+		ctx:      ctx,
+		env:      env,
+		state:    st,
+		snap:     snap,
+		deps:     deps,
+		styles:   s,
+		width:    80,
+		height:   24,
+		screen:   screenPhase,
+		phaseIdx: firstIncompletePhase(snap),
+		spinner:  sp,
+		viewport: vp,
 	}
+	m.rebuildMenu()
 	return m
 }
 
-// Tokens returns the in-memory tokens collected during the session.
-func (m Model) Tokens() Tokens {
-	return m.tokens
+// String redacts any secret-bearing state from formatted output.
+func (m Model) String() string {
+	return fmt.Sprintf("tui.Model{screen:%d, phaseIdx:%d, activeAction:%q}", m.screen, m.phaseIdx, m.activeAction.ID)
 }
 
-// Screen returns the currently active screen.
-func (m Model) Screen() Screen {
-	return m.screen
-}
+// GoString redacts any secret-bearing state from %#v formatted output.
+func (m Model) GoString() string { return m.String() }
 
-// State returns the current setup state.
-func (m Model) State() setup.State {
-	return m.state
+func firstIncompletePhase(snap setup.Snapshot) int {
+	for i, p := range snap.Phases {
+		if !phaseAllDone(p) {
+			return i
+		}
+	}
+	return 0
 }
 
 // Init implements tea.Model.
@@ -175,672 +180,451 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
-		m.resizeComponents()
-		if m.screen == ScreenSecrets && m.secretForm != nil {
-			updated, cmd := m.secretForm.Update(msg)
-			if f, ok := updated.(*huh.Form); ok {
-				m.secretForm = f
-			}
+		if m.form != nil {
+			m.form.WithWidth(m.cardInnerWidth())
+		}
+		m.resizeViewport()
+		return m, nil
+
+	case spinner.TickMsg:
+		if m.screen == screenRun && m.runErr == nil {
+			var cmd tea.Cmd
+			m.spinner, cmd = m.spinner.Update(msg)
 			return m, cmd
 		}
 		return m, nil
 
-	case refreshMsg:
+	case runEventMsg:
+		if msg.ev.Step != "" {
+			m.runStep = msg.ev.Step
+		}
+		if msg.ev.Line != "" {
+			m.runLines = append(m.runLines, msg.ev.Line)
+			m.viewport.SetContent(strings.Join(m.runLines, "\n"))
+			m.viewport.GotoBottom()
+		}
+		return m, waitForRunMsg(msg.ch, msg.doneCh)
+
+	case runFinishedMsg:
+		m.runCancel = nil
+		m.cancelling = false
 		if msg.err != nil {
-			m.errMsg = msg.err.Error()
+			if errors.Is(msg.err, context.Canceled) {
+				m.wipeLastReq()
+				m.screen = screenPhase
+				m.toast = "Cancelled."
+				return m, nil
+			}
+			m.runErr = msg.err
 			return m, nil
 		}
-		m.snapshot = msg.snapshot
-		m.state = msg.state
-		if m.selectedPhase >= len(m.snapshot.Phases) && len(m.snapshot.Phases) > 0 {
-			m.selectedPhase = len(m.snapshot.Phases) - 1
+		if msg.res.Approval != nil {
+			m.approval = msg.res.Approval
+			m.approvalCursor = 1 // Default to Cancel.
+			m.screen = screenApproval
+			return m, nil
 		}
-		m.errMsg = ""
-		m.statusMsg = "State refreshed."
+		m.wipeLastReq()
+		m.toast = formatToast(msg.res)
+		m.disabledMsg = ""
+		m.refreshAfterSuccess()
+		m.screen = screenPhase
+		return m, nil
+	}
+
+	if m.screen == screenForm && m.form != nil {
+		return m.updateForm(msg)
+	}
+
+	key, ok := msg.(tea.KeyMsg)
+	if !ok {
 		return m, nil
 	}
 
 	switch m.screen {
-	case ScreenSecrets:
-		return m.updateSecrets(msg)
-	case ScreenFiles:
-		return m.updateFiles(msg)
-	case ScreenFingerprint:
-		return m.updateFingerprint(msg)
-	default:
-		return m.updateOverview(msg)
-	}
-}
-
-func (m *Model) resizeComponents() {
-	sidebarW := 30
-	if m.width < 80 {
-		sidebarW = 24
-	}
-	m.progress.Width = sidebarW - 6
-	mainW := m.width - sidebarW - 8
-	if mainW < 30 {
-		mainW = 30
-	}
-	vpH := m.height - 16
-	if vpH < 6 {
-		vpH = 6
-	}
-	m.diffViewport.Width = mainW
-	m.diffViewport.Height = vpH
-}
-
-func (m Model) updateOverview(msg tea.Msg) (tea.Model, tea.Cmd) {
-	key, ok := msg.(tea.KeyMsg)
-	if !ok {
+	case screenHelp:
+		switch key.String() {
+		case "esc", "?", "q", "ctrl+c":
+			m.screen = m.prevScreen
+		}
 		return m, nil
-	}
 
+	case screenRun:
+		return m.updateRunKey(key)
+
+	case screenApproval:
+		return m.updateApprovalKey(key)
+
+	default:
+		return m.updatePhaseKey(key)
+	}
+}
+
+func (m Model) updatePhaseKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch key.String() {
 	case "q", "ctrl+c":
 		return m, tea.Quit
-	case "up", "k":
-		if m.selectedPhase > 0 {
-			m.selectedPhase--
-		}
-		m.errMsg = ""
+	case "?":
+		m.prevScreen = screenPhase
+		m.screen = screenHelp
 		return m, nil
-	case "down", "j":
-		if m.selectedPhase < len(m.snapshot.Phases)-1 {
-			m.selectedPhase++
+	case "left", "shift+tab":
+		if m.phaseIdx > 0 {
+			m.phaseIdx--
+			m.toast = ""
+			m.disabledMsg = ""
+			m.rebuildMenu()
 		}
-		m.errMsg = ""
 		return m, nil
-	case "r":
-		return m, m.refreshCmd()
-	case "enter", "g":
-		return m.openFilesScreen()
-	case "t":
-		return m.openSecretsScreen()
-	case "f":
-		return m.openFingerprintScreen()
-	}
-	return m, nil
-}
-
-func (m Model) refreshCmd() tea.Cmd {
-	ctx := m.ctx
-	env := m.env
-	deps := m.deps
-	return func() tea.Msg {
-		st, err := deps.LoadState(deps.StatePath(env.ConfigPath))
-		if err != nil {
-			return refreshMsg{err: err}
+	case "right", "tab":
+		if m.phaseIdx+1 < len(m.snap.Phases) {
+			m.phaseIdx++
+			m.toast = ""
+			m.disabledMsg = ""
+			m.rebuildMenu()
 		}
-		snap, err := deps.Inspect(ctx, env, st)
-		if err != nil {
-			return refreshMsg{err: err}
-		}
-		return refreshMsg{snapshot: snap, state: st}
-	}
-}
-
-func (m Model) openFilesScreen() (tea.Model, tea.Cmd) {
-	changes, err := m.deps.Render(m.env, setup.Options{})
-	if err != nil {
-		m.errMsg = fmt.Sprintf("render failed: %v", err)
 		return m, nil
-	}
-	m.changes = changes
-	m.fileCursor = 0
-	m.confirmApply = false
-	m.awaitForce = false
-	m.forceInput.SetValue("")
-	m.forceInput.Blur()
-	m.hasConflict = false
-	for _, c := range changes {
-		if c.Action == setup.ActionConflict {
-			m.hasConflict = true
-			break
-		}
-	}
-	m.errMsg = ""
-	m.statusMsg = ""
-	m.screen = ScreenFiles
-	m.syncDiffViewport()
-	return m, nil
-}
-
-func (m *Model) syncDiffViewport() {
-	if len(m.changes) == 0 {
-		m.diffViewport.SetContent("No generated files.")
-		return
-	}
-	if m.fileCursor >= len(m.changes) {
-		m.fileCursor = len(m.changes) - 1
-	}
-	c := m.changes[m.fileCursor]
-	var content string
-	switch c.Action {
-	case setup.ActionUnchanged:
-		content = "(unchanged on disk)"
-	case setup.ActionCreate:
-		content = string(c.Content)
-	default:
-		if c.Diff != "" {
-			content = c.Diff
-		} else {
-			content = string(c.Content)
-		}
-	}
-	m.diffViewport.SetContent(content)
-	m.diffViewport.GotoTop()
-}
-
-func (m Model) updateFiles(msg tea.Msg) (tea.Model, tea.Cmd) {
-	key, ok := msg.(tea.KeyMsg)
-	if !ok {
-		var cmd tea.Cmd
-		m.diffViewport, cmd = m.diffViewport.Update(msg)
-		return m, cmd
-	}
-
-	if m.awaitForce {
-		switch key.String() {
-		case "esc":
-			m.awaitForce = false
-			m.forceInput.SetValue("")
-			m.forceInput.Blur()
-			m.statusMsg = "Force overwrite cancelled."
-			return m, nil
-		case "enter":
-			if strings.TrimSpace(m.forceInput.Value()) != "FORCE" {
-				m.errMsg = "Type FORCE exactly to overwrite conflicting unmanaged files."
-				return m, nil
+	case "up":
+		if len(m.menu) > 0 {
+			m.cursor--
+			if m.cursor < 0 {
+				m.cursor = len(m.menu) - 1
 			}
-			if err := m.deps.Apply(m.changes, setup.Options{Force: true}); err != nil {
-				m.errMsg = fmt.Sprintf("apply failed: %v", err)
-				return m, nil
-			}
-			m.awaitForce = false
-			m.forceInput.SetValue("")
-			m.forceInput.Blur()
-			m.screen = ScreenOverview
-			m.errMsg = ""
-			m.statusMsg = "Generated files applied (Force)."
-			return m, m.refreshCmd()
-		default:
-			var cmd tea.Cmd
-			m.forceInput, cmd = m.forceInput.Update(msg)
-			return m, cmd
-		}
-	}
-
-	if m.confirmApply {
-		switch key.String() {
-		case "y", "Y":
-			if err := m.deps.Apply(m.changes, setup.Options{Force: false}); err != nil {
-				m.errMsg = fmt.Sprintf("apply failed: %v", err)
-				m.confirmApply = false
-				return m, nil
-			}
-			m.confirmApply = false
-			m.screen = ScreenOverview
-			m.errMsg = ""
-			m.statusMsg = "Generated files applied."
-			return m, m.refreshCmd()
-		case "n", "N", "esc":
-			m.confirmApply = false
-			m.statusMsg = "Apply cancelled."
-			return m, nil
+			m.disabledMsg = ""
 		}
 		return m, nil
-	}
-
-	switch key.String() {
-	case "esc", "q":
-		m.screen = ScreenOverview
-		m.errMsg = ""
-		return m, nil
-	case "up", "k":
-		if m.fileCursor > 0 {
-			m.fileCursor--
-			m.syncDiffViewport()
+	case "down":
+		if len(m.menu) > 0 {
+			m.cursor = (m.cursor + 1) % len(m.menu)
+			m.disabledMsg = ""
 		}
-		return m, nil
-	case "down", "j":
-		if m.fileCursor < len(m.changes)-1 {
-			m.fileCursor++
-			m.syncDiffViewport()
-		}
-		return m, nil
-	case "pgup", "pgdown":
-		var cmd tea.Cmd
-		m.diffViewport, cmd = m.diffViewport.Update(msg)
-		return m, cmd
-	case "a", "enter":
-		if !hasPendingChanges(m.changes) {
-			m.statusMsg = "All generated files are already up to date."
-			return m, nil
-		}
-		if m.hasConflict {
-			m.awaitForce = true
-			m.forceInput.SetValue("")
-			m.forceInput.Focus()
-			m.errMsg = ""
-			return m, nil
-		}
-		m.confirmApply = true
-		m.errMsg = ""
-		return m, nil
-	}
-
-	var cmd tea.Cmd
-	m.diffViewport, cmd = m.diffViewport.Update(msg)
-	return m, cmd
-}
-
-func hasPendingChanges(changes []setup.FileChange) bool {
-	for _, c := range changes {
-		if c.Action != setup.ActionUnchanged {
-			return true
-		}
-	}
-	return false
-}
-
-func (m Model) openSecretsScreen() (tea.Model, tea.Cmd) {
-	m.hostingerBuf, m.cloudflareBuf = new(string), new(string)
-	m.errMsg = ""
-	m.statusMsg = ""
-
-	theme := huh.ThemeCharm()
-	if m.styles.NoColor {
-		theme = huh.ThemeBase()
-	}
-
-	hostingerInput := huh.NewInput().
-		Title("Hostinger API Token").
-		Description("Kept in memory only; never written to disk or logged.").
-		Placeholder("Enter Hostinger API token (leave blank to skip)").
-		EchoMode(huh.EchoModePassword).
-		Value(m.hostingerBuf)
-
-	cloudflareInput := huh.NewInput().
-		Title("Cloudflare API Token").
-		Description("Kept in memory only; never written to disk or logged.").
-		Placeholder("Enter Cloudflare API token (leave blank to skip)").
-		EchoMode(huh.EchoModePassword).
-		Value(m.cloudflareBuf)
-
-	form := huh.NewForm(huh.NewGroup(hostingerInput, cloudflareInput)).
-		WithTheme(theme).
-		WithShowHelp(true)
-
-	m.secretForm = form
-	m.screen = ScreenSecrets
-	return m, form.Init()
-}
-
-func (m Model) updateSecrets(msg tea.Msg) (tea.Model, tea.Cmd) {
-	if key, ok := msg.(tea.KeyMsg); ok && key.String() == "esc" {
-		m.scrubBuffers()
-		m.secretForm = nil
-		m.screen = ScreenOverview
-		m.statusMsg = "Token entry cancelled."
-		return m, nil
-	}
-
-	if m.secretForm == nil {
-		m.screen = ScreenOverview
-		return m, nil
-	}
-
-	updated, cmd := m.secretForm.Update(msg)
-	if f, ok := updated.(*huh.Form); ok {
-		m.secretForm = f
-	}
-
-	switch m.secretForm.State {
-	case huh.StateCompleted:
-		if strings.TrimSpace(*m.hostingerBuf) != "" {
-			m.tokens.Hostinger = *m.hostingerBuf
-		}
-		if strings.TrimSpace(*m.cloudflareBuf) != "" {
-			m.tokens.Cloudflare = *m.cloudflareBuf
-		}
-		// Immediately scrub temporary form buffers from memory.
-		m.scrubBuffers()
-		m.secretForm = nil
-		m.screen = ScreenOverview
-		m.errMsg = ""
-		m.statusMsg = "API tokens updated in memory only."
-		return m, nil
-
-	case huh.StateAborted:
-		m.scrubBuffers()
-		m.secretForm = nil
-		m.screen = ScreenOverview
-		m.statusMsg = "Token entry cancelled."
-		return m, nil
-	}
-
-	return m, cmd
-}
-
-func (m Model) openFingerprintScreen() (tea.Model, tea.Cmd) {
-	m.errMsg = ""
-	m.statusMsg = ""
-	m.fpInput.SetValue("")
-	m.fpInput.Focus()
-	m.screen = ScreenFingerprint
-	return m, nil
-}
-
-func (m Model) updateFingerprint(msg tea.Msg) (tea.Model, tea.Cmd) {
-	key, ok := msg.(tea.KeyMsg)
-	if !ok {
-		var cmd tea.Cmd
-		m.fpInput, cmd = m.fpInput.Update(msg)
-		return m, cmd
-	}
-
-	switch key.String() {
-	case "esc":
-		m.fpInput.SetValue("")
-		m.fpInput.Blur()
-		m.screen = ScreenOverview
-		m.errMsg = ""
-		return m, nil
-	case "tab":
-		if m.fpRole == "hub" {
-			m.fpRole = "spoke"
-		} else {
-			m.fpRole = "hub"
-		}
-		m.errMsg = ""
 		return m, nil
 	case "enter":
-		fp := strings.TrimSpace(m.fpInput.Value())
-		if !strings.HasPrefix(fp, "SHA256:") || len(fp) <= len("SHA256:") {
-			m.errMsg = "Enter the full SSH host-key fingerprint starting with SHA256: from your provider console."
+		if len(m.menu) == 0 || m.cursor < 0 || m.cursor >= len(m.menu) {
 			return m, nil
 		}
-		if m.state.FingerprintsTrusted == nil {
-			m.state.FingerprintsTrusted = make(map[string]string)
-		}
-		m.state.FingerprintsTrusted[m.fpRole] = fp
-		if err := m.deps.SaveState(m.deps.StatePath(m.env.ConfigPath), m.state); err != nil {
-			m.errMsg = fmt.Sprintf("save state failed: %v", err)
+		item := m.menu[m.cursor]
+		if item.isContinue {
+			if m.phaseIdx+1 < len(m.snap.Phases) {
+				m.phaseIdx++
+				m.toast = ""
+				m.disabledMsg = ""
+				m.rebuildMenu()
+			}
 			return m, nil
 		}
-		m.fpInput.SetValue("")
-		m.fpInput.Blur()
-		m.screen = ScreenOverview
-		m.errMsg = ""
-		m.statusMsg = fmt.Sprintf("Trusted %s SSH fingerprint recorded.", m.fpRole)
-		return m, m.refreshCmd()
+		if item.action.Disabled != "" {
+			m.disabledMsg = item.action.Disabled
+			return m, nil
+		}
+		return m.startAction(item.action)
+	}
+	return m, nil
+}
+
+func (m Model) updateForm(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if key, ok := msg.(tea.KeyMsg); ok {
+		if key.String() == "esc" || key.String() == "ctrl+c" {
+			m.wipeFormSecrets()
+			m.form = nil
+			m.formBindings = nil
+			m.screen = screenPhase
+			return m, nil
+		}
 	}
 
-	var cmd tea.Cmd
-	m.fpInput, cmd = m.fpInput.Update(msg)
+	nextForm, cmd := m.form.Update(msg)
+	if f, ok := nextForm.(*huh.Form); ok {
+		m.form = f
+	}
+
+	if m.form.State == huh.StateAborted {
+		m.wipeFormSecrets()
+		m.form = nil
+		m.formBindings = nil
+		m.screen = screenPhase
+		return m, nil
+	}
+
+	if m.form.State == huh.StateCompleted {
+		req := setup.RunRequest{
+			ActionID: m.activeAction.ID,
+			Values:   make(map[string]string, len(m.formBindings)),
+		}
+		for _, b := range m.formBindings {
+			if b.buf != nil {
+				req.Values[b.input.Key] = *b.buf
+			}
+		}
+		m.wipeFormSecrets()
+		m.form = nil
+		m.formBindings = nil
+		return m.startRun(req)
+	}
+
 	return m, cmd
+}
+
+func (m Model) updateRunKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if m.runErr != nil {
+		switch key.String() {
+		case "r":
+			if m.lastReq != nil {
+				req := m.lastReq.req
+				return m.startRun(req)
+			}
+		case "esc":
+			m.wipeLastReq()
+			m.runErr = nil
+			m.screen = screenPhase
+			return m, nil
+		case "q", "ctrl+c":
+			m.wipeLastReq()
+			return m, tea.Quit
+		}
+		return m, nil
+	}
+
+	switch key.String() {
+	case "esc", "ctrl+c":
+		if m.runCancel != nil && !m.cancelling {
+			m.cancelling = true
+			m.runCancel()
+		}
+		return m, nil
+	case "up", "down", "pgup", "pgdown":
+		var cmd tea.Cmd
+		m.viewport, cmd = m.viewport.Update(key)
+		return m, cmd
+	}
+	return m, nil
+}
+
+func (m Model) updateApprovalKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch key.String() {
+	case "up", "down", "tab", "shift+tab":
+		m.approvalCursor = 1 - m.approvalCursor
+		return m, nil
+	case "esc":
+		m.wipeLastReq()
+		m.approval = nil
+		m.screen = screenPhase
+		return m, nil
+	case "enter":
+		if m.approvalCursor == 0 && m.approval != nil && m.lastReq != nil {
+			req := m.lastReq.req
+			req.Approve = m.approval.Hash
+			m.approval = nil
+			return m.startRun(req)
+		}
+		m.wipeLastReq()
+		m.approval = nil
+		m.screen = screenPhase
+		return m, nil
+	}
+	return m, nil
+}
+
+func (m Model) startAction(action setup.Action) (Model, tea.Cmd) {
+	m.activeAction = action
+	m.toast = ""
+	m.disabledMsg = ""
+
+	if len(action.Inputs) == 0 {
+		return m.startRun(setup.RunRequest{ActionID: action.ID})
+	}
+
+	bindings := make([]formBinding, 0, len(action.Inputs))
+	fields := make([]huh.Field, 0, len(action.Inputs))
+	for _, in := range action.Inputs {
+		inCopy := in
+		buf := new(string)
+		if !inCopy.Secret && inCopy.Default != "" {
+			*buf = inCopy.Default
+		}
+		bindings = append(bindings, formBinding{input: inCopy, buf: buf})
+
+		field := huh.NewInput().
+			Key(inCopy.Key).
+			Title(inCopy.Label).
+			Description(inCopy.Help).
+			Value(buf).
+			Validate(func(v string) error {
+				return validateInput(inCopy, v)
+			})
+		if inCopy.Secret {
+			field = field.EchoMode(huh.EchoModePassword)
+		}
+		fields = append(fields, field)
+	}
+
+	form := huh.NewForm(huh.NewGroup(fields...)).
+		WithWidth(m.cardInnerWidth()).
+		WithShowHelp(false)
+
+	m.form = form
+	m.formBindings = bindings
+	m.screen = screenForm
+	return m, m.form.Init()
+}
+
+func (m Model) startRun(req setup.RunRequest) (Model, tea.Cmd) {
+	if m.deps.Runner == nil {
+		m.runErr = errors.New("no action runner configured")
+		m.screen = screenRun
+		return m, nil
+	}
+	m.lastReq = &secretRequest{req: req}
+	m.screen = screenRun
+	m.runErr = nil
+	m.runStep = m.activeAction.Title
+	m.runLines = nil
+	m.cancelling = false
+	m.viewport.SetContent("")
+	m.resizeViewport()
+
+	runCtx, cancel := context.WithCancel(m.ctx)
+	m.runCancel = cancel
+
+	ch := make(chan setup.Event, 32)
+	doneCh := make(chan runOutcome, 1)
+	runner := m.deps.Runner
+
+	go func() {
+		res, err := runner.Run(runCtx, req, func(ev setup.Event) {
+			select {
+			case ch <- ev:
+			case <-runCtx.Done():
+			}
+		})
+		close(ch)
+		doneCh <- runOutcome{res: res, err: err}
+	}()
+
+	return m, tea.Batch(m.spinner.Tick, waitForRunMsg(ch, doneCh))
+}
+
+func waitForRunMsg(ch <-chan setup.Event, doneCh <-chan runOutcome) tea.Cmd {
+	return func() tea.Msg {
+		ev, ok := <-ch
+		if !ok {
+			out := <-doneCh
+			return runFinishedMsg{res: out.res, err: out.err}
+		}
+		return runEventMsg{ev: ev, ch: ch, doneCh: doneCh}
+	}
+}
+
+func (m *Model) wipeFormSecrets() {
+	for _, b := range m.formBindings {
+		if b.input.Secret && b.buf != nil {
+			*b.buf = ""
+		}
+	}
+}
+
+func (m *Model) wipeLastReq() {
+	if m.lastReq != nil {
+		m.lastReq.req.Values = nil
+		m.lastReq.req.Approve = ""
+		m.lastReq = nil
+	}
+}
+
+func (m *Model) rebuildMenu() {
+	m.menu = nil
+	m.cursor = 0
+	if len(m.snap.Phases) == 0 || m.phaseIdx < 0 || m.phaseIdx >= len(m.snap.Phases) {
+		return
+	}
+	phase := m.snap.Phases[m.phaseIdx]
+	if phaseAllDone(phase) && m.phaseIdx+1 < len(m.snap.Phases) {
+		next := m.snap.Phases[m.phaseIdx+1]
+		m.menu = append(m.menu, menuItem{
+			isContinue: true,
+			title:      "Continue to " + phaseShortLabel(next.ID),
+		})
+	}
+	if m.deps.Runner == nil {
+		return
+	}
+	actions := m.deps.Runner.Actions(phase.ID, m.snap)
+	ordered := make([]setup.Action, len(actions))
+	copy(ordered, actions)
+	sort.SliceStable(ordered, func(i, j int) bool {
+		return ordered[i].Recommended && !ordered[j].Recommended
+	})
+	for _, a := range ordered {
+		m.menu = append(m.menu, menuItem{action: a})
+	}
+}
+
+func (m *Model) refreshAfterSuccess() {
+	// The runner is the only writer of the progress file: reload it, never write it from here.
+	if m.deps.LoadState != nil && m.env.ConfigPath != "" {
+		if st, err := m.deps.LoadState(setup.StatePath(m.env.ConfigPath)); err == nil {
+			m.state = st
+		}
+	}
+	if m.deps.Inspect != nil {
+		if snap, err := m.deps.Inspect(m.ctx, m.env, m.state); err == nil {
+			m.snap = snap
+		}
+	}
+	m.rebuildMenu()
+}
+
+func (m *Model) resizeViewport() {
+	w := m.cardInnerWidth()
+	h := m.height - 14
+	if h < 4 {
+		h = 4
+	}
+	if h > 16 {
+		h = 16
+	}
+	m.viewport.Width = w
+	m.viewport.Height = h
+}
+
+func formatToast(res setup.Result) string {
+	if res.Message == "" {
+		return res.NextHint
+	}
+	if res.NextHint == "" {
+		return res.Message
+	}
+	return res.Message + " — " + res.NextHint
 }
 
 // View implements tea.Model.
 func (m Model) View() string {
+	w := m.width
+	if w <= 0 {
+		w = 80
+	}
+
+	header := renderHeader(w, m.phaseIdx, m.snap.Phases, m.styles)
+	stepper := renderStepper(w, m.phaseIdx, m.snap.Phases, m.styles)
+	rule := renderRule(w, m.styles)
+
 	var body string
 	switch m.screen {
-	case ScreenFiles:
-		body = m.viewFiles()
-	case ScreenSecrets:
-		body = m.viewSecrets()
-	case ScreenFingerprint:
-		body = m.viewFingerprint()
+	case screenForm:
+		body = m.renderFormScreen()
+	case screenRun:
+		body = m.renderRunScreen()
+	case screenApproval:
+		body = m.renderApprovalScreen()
+	case screenHelp:
+		body = m.renderHelpScreen()
 	default:
-		body = m.viewOverview()
+		body = m.renderPhaseScreen()
 	}
 
-	header := m.styles.Header.Render("aitown setup — Interactive Bring-Up")
-	footer := m.viewFooter()
+	card := m.renderCard(body)
+	footer := renderFooter(w, m.styles)
 
-	parts := []string{header, body}
-	if m.errMsg != "" {
-		parts = append(parts, m.styles.Error.Render("Error: "+m.errMsg))
-	} else if m.statusMsg != "" {
-		parts = append(parts, m.styles.Success.Render(m.statusMsg))
-	}
-	parts = append(parts, footer)
-
-	return m.styles.App.Render(lipgloss.JoinVertical(lipgloss.Left, parts...))
-}
-
-func (m Model) viewOverview() string {
-	sidebar := m.viewSidebar()
-	main := m.viewPhaseDetails()
-	return lipgloss.JoinHorizontal(lipgloss.Top, sidebar, main)
-}
-
-func (m Model) viewSidebar() string {
-	sidebarW := 30
-	if m.width < 80 {
-		sidebarW = 24
-	}
-
-	var lines []string
-	lines = append(lines, m.styles.CheckTitle.Render("Phases"))
-	lines = append(lines, "")
-
-	doneCount := 0
-	for i, p := range m.snapshot.Phases {
-		st := phaseStatus(p)
-		if st == setup.StatusDone {
-			doneCount++
-		}
-		glyph := m.styles.statusGlyph(st)
-		label := p.Title
-		if label == "" {
-			label = string(p.ID)
-		}
-		line := fmt.Sprintf("%s %s", glyph, label)
-		if i == m.selectedPhase {
-			line = m.styles.PhaseActive.Render("> " + line)
-		} else {
-			line = m.styles.PhaseItem.Render("  " + line)
-		}
-		lines = append(lines, line)
-	}
-
-	lines = append(lines, "")
-	pct := 0.0
-	if len(m.snapshot.Phases) > 0 {
-		pct = float64(doneCount) / float64(len(m.snapshot.Phases))
-	}
-	lines = append(lines, m.progress.ViewAs(pct))
-	lines = append(lines, m.styles.Muted.Render(fmt.Sprintf("%d/%d phases done", doneCount, len(m.snapshot.Phases))))
-
-	return m.styles.Sidebar.Width(sidebarW).Render(strings.Join(lines, "\n"))
-}
-
-func phaseStatus(p setup.Phase) setup.Status {
-	if len(p.Checks) == 0 {
-		return setup.StatusPending
-	}
-	hasPending := false
-	hasBlocked := false
-	for _, c := range p.Checks {
-		if c.Status == setup.StatusAttention {
-			return setup.StatusAttention
-		}
-		if c.Status == setup.StatusPending {
-			hasPending = true
-		}
-		if c.Status == setup.StatusBlocked {
-			hasBlocked = true
-		}
-	}
-	if hasPending {
-		return setup.StatusPending
-	}
-	if hasBlocked {
-		return setup.StatusBlocked
-	}
-	return setup.StatusDone
-}
-
-func (m Model) viewPhaseDetails() string {
-	sidebarW := 30
-	if m.width < 80 {
-		sidebarW = 24
-	}
-	mainW := m.width - sidebarW - 8
-	if mainW < 36 {
-		mainW = 36
-	}
-
-	var lines []string
-	if len(m.snapshot.Phases) == 0 {
-		lines = append(lines, m.styles.Muted.Render("No phases loaded."))
-	} else {
-		p := m.snapshot.Phases[m.selectedPhase]
-		title := p.Title
-		if title == "" {
-			title = string(p.ID)
-		}
-		lines = append(lines, m.styles.CheckTitle.Render(fmt.Sprintf("Phase: %s (%s)", title, p.ID)))
-		lines = append(lines, "")
-
-		for _, c := range p.Checks {
-			glyph := m.styles.statusGlyph(c.Status)
-			lines = append(lines, fmt.Sprintf("%s %s", glyph, m.styles.CheckTitle.Render(c.Title)))
-			if c.Detail != "" {
-				lines = append(lines, "    "+m.styles.CheckDetail.Render(c.Detail))
-			}
-			if c.Hint != "" && c.Status != setup.StatusDone {
-				lines = append(lines, "    "+m.styles.CheckHint.Render("Hint: "+c.Hint))
-			}
-			lines = append(lines, "")
-		}
-	}
-
-	lines = append(lines, m.styles.Muted.Render("Session Tokens (in-memory only):"))
-	lines = append(lines, fmt.Sprintf("  Hostinger:  %s", m.maskToken(m.tokens.Hostinger)))
-	lines = append(lines, fmt.Sprintf("  Cloudflare: %s", m.maskToken(m.tokens.Cloudflare)))
-
-	return m.styles.Main.Width(mainW).Render(strings.Join(lines, "\n"))
-}
-
-func (m Model) maskToken(val string) string {
-	if strings.TrimSpace(val) == "" {
-		return m.styles.Muted.Render("(not set)")
-	}
-	return m.styles.SecretMask.Render("••••••• (set)")
-}
-
-func (m Model) viewFiles() string {
-	var lines []string
-	lines = append(lines, m.styles.CheckTitle.Render("Generated Files Review (terraform.tfvars, .sops.yaml)"))
-	lines = append(lines, "")
-
-	for i, c := range m.changes {
-		prefix := "  "
-		if i == m.fileCursor {
-			prefix = "> "
-		}
-		badge := string(c.Action)
-		switch c.Action {
-		case setup.ActionConflict:
-			badge = m.styles.Warning.Render("CONFLICT")
-		case setup.ActionCreate:
-			badge = m.styles.Success.Render("create")
-		case setup.ActionUpdate:
-			badge = m.styles.GlyphPending.Render("update")
-		case setup.ActionUnchanged:
-			badge = m.styles.Muted.Render("unchanged")
-		}
-		lines = append(lines, fmt.Sprintf("%s[%s] %s", prefix, badge, c.Path))
-	}
-
-	lines = append(lines, "")
-	lines = append(lines, m.styles.DiffHeader.Render("Diff / Content Preview:"))
-	lines = append(lines, m.diffViewport.View())
-	lines = append(lines, "")
-
-	if m.hasConflict {
-		lines = append(lines, m.styles.Warning.Render("WARNING: One or more files exist without the 'managed by aitown' header (ActionConflict)."))
-	}
-
-	if m.awaitForce {
-		lines = append(lines, m.styles.Warning.Render("Type FORCE and press Enter to overwrite conflicting unmanaged files (Esc to cancel):"))
-		lines = append(lines, m.forceInput.View())
-	} else if m.confirmApply {
-		lines = append(lines, m.styles.Warning.Render("Apply generated files to disk? Press 'y' to confirm, 'n' or Esc to cancel."))
-	} else if hasPendingChanges(m.changes) {
-		lines = append(lines, m.styles.Muted.Render("Press 'a' or Enter to apply changes, Esc to return."))
-	} else {
-		lines = append(lines, m.styles.Muted.Render("All files are up to date. Press Esc to return."))
-	}
-
-	w := m.width - 6
-	if w < 40 {
-		w = 40
-	}
-	return m.styles.Main.Width(w).Render(strings.Join(lines, "\n"))
-}
-
-func (m Model) viewSecrets() string {
-	var lines []string
-	lines = append(lines, m.styles.CheckTitle.Render("Ephemeral API Token Entry"))
-	lines = append(lines, m.styles.Muted.Render("Tokens stay in memory only and are never written to disk, logged, or echoed."))
-	lines = append(lines, "")
-	if m.secretForm != nil {
-		lines = append(lines, m.secretForm.View())
-	}
-	w := m.width - 6
-	if w < 40 {
-		w = 40
-	}
-	return m.styles.Main.Width(w).Render(strings.Join(lines, "\n"))
-}
-
-func (m Model) viewFingerprint() string {
-	var lines []string
-	lines = append(lines, m.styles.CheckTitle.Render("SSH Host-Key Fingerprint Confirmation"))
-	lines = append(lines, m.styles.Muted.Render("Type the exact SHA256:... fingerprint shown in your VPS provider console. Never auto-confirmed."))
-	lines = append(lines, "")
-	lines = append(lines, fmt.Sprintf("Target role (Tab to switch): %s", m.styles.PhaseActive.Render(m.fpRole)))
-	if existing, ok := m.state.FingerprintsTrusted[m.fpRole]; ok && existing != "" {
-		lines = append(lines, m.styles.Muted.Render("Currently trusted: "+existing))
-	} else {
-		lines = append(lines, m.styles.Muted.Render("Currently trusted: (none)"))
-	}
-	lines = append(lines, "")
-	lines = append(lines, m.fpInput.View())
-	lines = append(lines, "")
-	lines = append(lines, m.styles.Muted.Render("Press Enter to confirm, Tab to switch hub/spoke, Esc to cancel."))
-
-	w := m.width - 6
-	if w < 40 {
-		w = 40
-	}
-	return m.styles.Main.Width(w).Render(strings.Join(lines, "\n"))
-}
-
-func (m Model) viewFooter() string {
-	switch m.screen {
-	case ScreenFiles:
-		return m.styles.Footer.Render("↑/↓ select file • pgup/pgdn scroll diff • a/enter apply • esc back")
-	case ScreenSecrets:
-		return m.styles.Footer.Render("enter next/submit • esc cancel (tokens stay in memory only)")
-	case ScreenFingerprint:
-		return m.styles.Footer.Render("tab switch hub/spoke • enter confirm fingerprint • esc cancel")
-	default:
-		return m.styles.Footer.Render("↑/↓ phases • enter/g generated files • t tokens • f fingerprint • r refresh • q quit")
-	}
-}
-
-// scrubBuffers wipes the shared form buffers and drops them; the tokens themselves live only in m.tokens.
-func (m *Model) scrubBuffers() {
-	if m.hostingerBuf != nil {
-		*m.hostingerBuf = ""
-	}
-	if m.cloudflareBuf != nil {
-		*m.cloudflareBuf = ""
-	}
-	m.hostingerBuf, m.cloudflareBuf = nil, nil
+	out := strings.Join([]string{header, stepper, rule, card, footer}, "\n")
+	return clampLines(out, w)
 }

@@ -4,6 +4,8 @@
 
 Every command accepts global flags `--config <path>`, `--repo <dir>`, and `--json` for structured machine output.
 
+> **Configuration lives in `aitown configure`.** The commands `init`, `config`, `provider`, `host`, `host-key`, `tailnet` and `secrets` are the building blocks the guided assistant runs. They are hidden from `aitown --help`, keep working unchanged for automation, CI and recovery, and are documented below for that purpose. For day-to-day setup use `aitown configure`.
+
 ## Lifecycle & Bootstrap Commands
 
 | Command | Description |

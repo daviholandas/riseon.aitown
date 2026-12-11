@@ -257,8 +257,9 @@ func discoverForInit(ctx context.Context, in *initInput, ui *initUI) error {
 }
 
 var providerCmd = &cobra.Command{
-	Use:   "provider",
-	Short: "Register the VPS provider token and read the account's VPS (Hostinger)",
+	Use:    "provider",
+	Hidden: true,
+	Short:  "Register the VPS provider token and read the account's VPS (Hostinger)",
 }
 
 var providerLoginCmd = &cobra.Command{
@@ -367,7 +368,10 @@ config.yaml. A node that already has a recorded tailnet IP keeps its host, becau
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		envName := firstNonEmpty(cfg.Provider.TokenEnv, defaultProviderTokenEnv)
-		token, _ := credentials.Lookup(envName, credentialsFile())
+		token := strings.TrimSpace(os.Getenv(envName))
+		if token == "" {
+			token, _ = credentials.Lookup(envName, credentialsFile())
+		}
 		if token == "" {
 			return errNoToken(envName)
 		}
