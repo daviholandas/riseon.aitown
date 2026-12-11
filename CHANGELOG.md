@@ -24,7 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `hermes-agent` moves from v0.23.6 to v1.0.0 (`2e0157d`), pinned by release tag + commit. The factory is compatible with its breaking changes. Its imports and terminal-backend interface are unchanged. Unattended turns still allow feature pushes and `tea pulls create`/`gh pr create`. `delegation.max_iterations` is already set on every profile. Default-catalog plugin auto-installs stay off (`security.allow_lazy_installs: false`, `HERMES_DISABLE_LAZY_INSTALLS=1`).
   - The Hermes lock is now Hermes's own vetted dependency set. `make hermes-lock` exports upstream's `uv.lock` and its `override-dependencies`, which carry the Pillow 13 security floor; the old procedure ignored them and could not resolve v1.0.0. Packages outside upstream's lock get a 3-day PyPI quarantine.
   - The Hermes image writes Hermes's `install-stamp.json` and `/etc/hermes/image-provenance.json`. Without the stamp, v1.0.0 reports version `unknown` and `hermes profile install` refuses the factory profiles. A smoke run of the factory installer inside the image caught this.
-  - The Hermes image ships Hermes's package manager runtime sealed, as upstream's image does. v1.0.0 publishes every plugin through it, and without it every plugin install fails with `packaged PM runtime is missing`. Only PM's pinned uv is staged; Chromium, ffmpeg, node and ripgrep stay out of the container that holds the secrets.
+  - The Hermes image ships Hermes's package manager runtime sealed, as upstream's image does. v1.0.0 publishes every plugin through it, and without it every plugin install fails with `packaged PM runtime is missing`. PM's pinned uv, node, ffmpeg and ripgrep are staged; the optional Chromium stays out of the container that holds the secrets.
   - The Hermes image builds SQLite 3.55.0 (checksum-pinned) instead of Debian's 3.40.1, which has the WAL-reset corruption bug. On that library Hermes v1 falls back to `journal_mode=DELETE`.
   - Plugins:
     - `advanced-delegation` 1.2.1
@@ -93,6 +93,13 @@ Found by reading the deploy path end to end before the first staging deploy:
   - The image scan passes with 0 HIGH/CRITICAL findings. The factory bootstrap converges exactly as before.
   - PM now reports npm and pnpm as missing at startup. In this image that is expected, because nothing on this Hub runs them.
 - **Required `factory-pytest` check:** branch protection on `main` requires a check named `factory-pytest`. The Python 3.14/3.15 matrix reports one check per leg, so PRs waited forever for a check that never arrived. A `factory-pytest` gate job now reports the combined result. It fails if any leg fails or is cancelled, because a skipped required check would count as passing.
+- **PM's node runs in the Hermes image:**
+  - Before: the slim base lacks `libatomic.so.1`, which PM's node 26 links against, so node exited 127 before it started.
+  - Now: the runtime stage installs `libatomic1`.
+  - `build + scan (hermes)` smoke-tests the staged tools. Every executable and shared object in PM's store must resolve its libraries, and node, uv, ripgrep, ffmpeg and Python must run.
+- **gitleaks on `main` after squash merges:**
+  - Before: `.gitleaksignore` excused the Hub e2e test's fake `sentinel-*` values by commit fingerprint. The squash merge of #1 gave those lines a new commit SHA, so `security-scans` failed on `main`.
+  - Now: `.gitleaks.toml` keeps every default rule and allowlists only `sentinel-…-xxxx` values in `tests/e2e/hub/test_provider_e2e.py`. A real token in that file is still caught.
 
 ### Changed (Hub and Spoke images, Komodo v2)
 - **Komodo v2.3.4:**

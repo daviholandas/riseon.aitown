@@ -60,6 +60,23 @@ jobs:
           provenance: false
           sbom: false
           tags: aitown-${{ matrix.image }}:scan
+      # Every executable and shared object in PM's store must resolve its shared libraries, and each staged tool must run.
+      - name: Smoke-test the tools PM staged (hermes)
+        if: matrix.image == 'hermes'
+        run: |
+          docker run --rm -i --network none --read-only --user 1000:1000 --entrypoint sh aitown-hermes:scan -s <<'SH'
+          set -eu
+          store=/opt/hermes-runtime/tools
+          unresolved=$(find "$store" -type f \( -perm -u+x -o -name '*.so' -o -name '*.so.*' \) | while read -r f; do
+            if ldd "$f" 2>/dev/null | grep -q 'not found'; then printf '%s\n' "$f"; ldd "$f" | grep 'not found'; fi
+          done)
+          if [ -n "$unresolved" ]; then printf 'unresolved shared libraries:\n%s\n' "$unresolved"; exit 1; fi
+          "$store"/node-*/bin/node --version
+          "$store"/uv-*/uv --version
+          "$store"/ripgrep-*/rg --version | head -n 1
+          "$store"/ffmpeg-*/bin/ffmpeg -version | head -n 1
+          "$store"/python-*/bin/python3 --version
+          SH
       - name: Trivy gate (fixable HIGH/CRITICAL vulnerabilities and secrets fail the build)
         run: |
           trivy image --scanners vuln,secret --severity HIGH,CRITICAL --ignore-unfixed \
