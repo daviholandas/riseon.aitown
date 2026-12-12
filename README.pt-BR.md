@@ -50,7 +50,7 @@ flowchart LR
   CF_EDGE["Cloudflare Edge (CNAME &lt;app&gt;.&lt;dominio&gt; proxied + WAF/DDoS)"] <-->|"Outbound 7844/443"| CFD
   CLI -->|"SSH StrictHostKeyChecking=yes (Apenas Tailnet pós-lockdown)"| HUB
   CLI -->|"SSH StrictHostKeyChecking=yes (Apenas Tailnet pós-lockdown)"| SPOKE
-  HERMES -->|"API Forgejo/Woodpecker & kubectl somente leitura na Tailnet"| SPOKE
+  HERMES -->|"Forgejo via proxy, Woodpecker via gateway de credenciais"| SPOKE
   HS ---|"Malha WireGuard + ACL Zero-Trust"| ENVOY_INT
 ```
 
@@ -59,13 +59,13 @@ flowchart LR
 ## Princípios Arquiteturais
 
 1. **Separação Dual-VPS Hub & Spoke:** O plano de controle de IA (`Hub 2 vCPU / 8 GB`) nunca compartilha kernel do host, socket Docker ou credenciais administrativas Kubernetes com pipelines de build ou aplicações (`Spoke 4 vCPU / 16 GB`).
-2. **Hub Containerizado com gVisor (`runsc`) & Egress com Allowlist:** O Hermes roda sem privilégios, sem `/var/run/docker.sock` e sem CLIs externos de agentes de código. Sandboxes efêmeras (`engineer` / `reviewer`) sobem via `cmd/sandbox-broker` em kernels user-space gVisor na rede Docker `internal: true`, acessando apenas registries de pacotes liberados via `cmd/sandbox-egress-proxy` com filtro anti-SSRF. O próprio Hermes não guarda credencial de LLM, Telegram ou Woodpecker e só tem redes `internal: true`: o `cmd/credential-gateway` injeta essas credenciais em rotas fixas e uma segunda instância do proxy de egress libera o resto por allowlist ([ADR-0010](docs/pt-BR/adr/ADR-0010-credential-gateway-hermes-egress.md)).
+2. **Hub Containerizado com gVisor (`runsc`) & Egress com Allowlist:** O Hermes roda sem privilégios, sem `/var/run/docker.sock` e sem CLIs externos de agentes de código. Sandboxes efêmeras (`engineer` / `reviewer`) sobem via `cmd/sandbox-broker` em kernels user-space gVisor na rede Docker `internal: true`, acessando apenas registries de pacotes liberados via `cmd/sandbox-egress-proxy` com filtro anti-SSRF. O próprio Hermes não guarda chaves de API de LLM ou tokens do Telegram, Firecrawl ou Woodpecker e só tem redes `internal: true`: o `cmd/credential-gateway` injeta essas credenciais em rotas fixas e uma segunda instância do proxy de egress libera o resto por allowlist ([ADR-0010](docs/pt-BR/adr/ADR-0010-credential-gateway-hermes-egress.md)).
 3. **Forja GitSecOps On-Premises & CI Nativa Kubernetes:** O Forgejo entrega Git e Registry OCI privados, enquanto o Woodpecker CI cria Pods nativos no namespace `ci` (`PSA restricted`) com portões de `gitleaks`, `trivy` FS/imagem/SBOM CycloneDX, Buildah rootless (`--digestfile`) e zero DinD privilegiado.
 4. **Spoke com Porta Zero & Defesa em Profundidade:**
    - `nftables` nos dois nós opera fail-closed (`policy drop`) com guarda adicional `DOCKER-USER` no Hub.
    - **DNS público mínimo:** Por padrão apenas `headscale.<dominio>` (`A`/`AAAA`, `proxied = false`) é publicado diretamente para coordenação WireGuard (`:443/tcp` TLS-ALPN-01, `:3478/udp` DERP). Nomes internos (`hub.internal.*`, `spoke.internal.*`) e painéis operam só via Split-DNS do Headscale.
    - **Apps públicas com porta zero no Spoke (modo `tunnel` padrão):** Subdomínios explícitos de 1º nível `<app>.<dominio>` (convenção `app-<nome>.<dominio>`, compatível com o Universal SSL gratuito da Cloudflare via `public_app_subdomains`) entram por CNAMEs com proxy/WAF/DDoS da Cloudflare através de túnel outbound `cloudflared` até o Envoy `public-gateway`, mantendo `:443/tcp` e `:80/tcp` fechados no firewall do Spoke (modo direto `:443` é opt-in). Somente namespaces com `aitown.io/public-ingress: "allowed"` anexam rotas.
-   - **SSH apenas na Tailnet pós-bootstrap:** Execute `./bin/aitown security lockdown-ssh` após ingressar na Headscale para validar IPs `100.x` ativos e fechar a porta `22/tcp` pública em ambos os nós.
+   - **SSH pela Tailnet.** O fechamento da porta pública `22/tcp` exige uma aprovação separada e nova sessão administrativa privada em cada nó.
    - Painéis internos (Komodo, Hermes, Argo CD, Forgejo, Woodpecker, Grafana) são acessíveis apenas na Tailnet ou via `aitown tunnel`.
 5. **Software Factory Absorvida (`factory/`):** Governança multi-agente SDLC (perfis Lead, Engineer, Reviewer, máquina de estados Kanban, motor de políticas, meso-loop de CI/review, painéis Desktop/Telegram e `hermes-mobile-app-connector` pareado via Tailnet no `architect-lead`) incorporada em `factory/` com adaptador plugável (`ForgejoClient` padrão, `GitHubClient` opcional) e sandboxing 100% em containers Docker+gVisor no Hub (`docker-gvisor`).
 6. **Segredos Somente na Estação:** Chaves privadas SOPS+age nunca entram no Git nem nas VPS. Os segredos são descriptografados localmente em memória e enviados via streaming por `aitown configure secrets apply`.
@@ -78,7 +78,7 @@ flowchart LR
 |---|---|
 | `cmd/aitown/` & `internal/` | CLI Go enxuto em inglês (`config`, `sshx`, `provider`, `secrets`, `security`, `provision`, `readiness`, `tunnel`, `repoharden`, `factorycli`, `agents`, `credentials`) + skills embutidas (`skills/`) |
 | `cmd/sandbox-broker/` & `cmd/sandbox-egress-proxy/` | Broker Go de sandboxes gVisor (`internal/sandboxbroker/`) e proxy L7 com allowlist anti-SSRF (`internal/egressproxy/`) |
-| `cmd/credential-gateway/` | Proxy reverso que injeta credenciais para o Hermes (`internal/credgateway/`): único detentor das chaves de API de LLM, do token do Telegram e do token do Woodpecker |
+| `cmd/credential-gateway/` | Proxy reverso que injeta credenciais para o Hermes (`internal/credgateway/`): único detentor das chaves de API de LLM, da chave do Firecrawl, do token do Telegram e do token do Woodpecker |
 | `terraform/` | Provisionamento modular (`providers/hostinger/` + `dns/cloudflare/` DNS-only) sem lock-in de backend remoto |
 | `ansible/` | Convergência em roles (`base`, `nftables`, `tailscale`, `docker_gvisor`, `k3s`) com `hub.yml` e `spoke.yml` |
 | `hub/` | Stack Docker Compose endurecido (`headscale`, `caddy`, `komodo` + `komodo-mongo`, `hermes` + `hermes-bootstrap`, `credential-gateway`, `hermes-egress-proxy`, `sandbox-broker`, `sandbox-egress-proxy`), ACLs Headscale, Caddyfile e Dockerfiles |
@@ -92,44 +92,18 @@ flowchart LR
 
 ## Início Rápido
 
+Execute a partir de um checkout Git limpo na workstation. A configuração guiada usa **duas VPS existentes e limpas com Ubuntu 26.04 LTS**. O Terraform cuida apenas da alteração aprovada no DNS do Headscale. A CLI inicia o Ansible localmente em cada servidor por SSH verificado.
+
 ```bash
-# 1. Compilar CLI, broker e proxy de egress e inspecionar capacidades
-make cli-build broker-build egress-proxy-build
-./bin/aitown skills capabilities --json
-
-# 2. Inicializar ~/.config/aitown/config.yaml e rodar preflight + auditoria estática
-export HOSTINGER_API_TOKEN=...   # opcional, só neste shell: o aitown nunca guarda um token de provedor
-./bin/aitown configure                     # TUI guiada: domínio, descoberta das VPS, chaves, DNS, Hub, tailnet, Spoke
-# sem terminal / CI: ./bin/aitown configure config set --derive domain=<dominio> hub.host=<ip-do-hub> spoke.host=<ip-do-spoke>
-./bin/aitown preflight
+mise install
+make cli-build
 ./bin/aitown security audit --static --json
-
-# 3. Provisionar infraestrutura e DNS Cloudflare (módulo Hostinger ou qualquer VPS Ubuntu 26.04 LTS)
-cd terraform && terraform init -backend=false && terraform plan
-
-# 4. Confiar fingerprints SSH out-of-band e inicializar usuário admin (IPs ou hosts iniciais)
-./bin/aitown configure host-key trust --host <ip-ou-host-hub> --fingerprint SHA256:...
-./bin/aitown configure host-key trust --host <ip-ou-host-spoke> --fingerprint SHA256:...
-./bin/aitown provision init --target hub
-./bin/aitown provision init --target spoke
-./bin/aitown provision sync --target all   # git archive do HEAD em /opt/aitown; depois rode bootstrap/install-vps-tools.sh lá
-
-# 5. Enviar os segredos do Hub (o hub-core traz os digests das imagens) e convergir o Hub (primeira vez: só Headscale)
-./bin/aitown configure secrets apply --target hub
-./bin/aitown provision --target hub --dry-run
-./bin/aitown provision --target hub --approve-plan <hash>
-
-# 6. Entrar na Tailnet, definir HUB_TAILNET_IP/SPOKE_TAILNET_IP no hub-core, concluir o Hub e convergir o Spoke
-./bin/aitown configure tailnet join --target hub    # depois --target spoke e --target workstation
-./bin/aitown configure secrets apply --target hub && ./bin/aitown provision --target hub --approve-plan <hash>
-./bin/aitown provision --target spoke --approve-plan <hash> --gitops-repo <url-do-overlay-privado>
-
-# 7. Enviar os segredos do Spoke, travar SSH só na Tailnet e validar ponta a ponta
-./bin/aitown configure secrets apply --target spoke
-./bin/aitown security lockdown-ssh --target all
-./bin/aitown smoke
-./bin/aitown tunnel
+./bin/aitown configure
 ```
+
+Prepare a URL do GitOps privado, os perfis criptografados e as impressões digitais SSH obtidas no console do provedor. Para DNS gerenciado, forneça `CLOUDFLARE_API_TOKEN` pelo ambiente local. Revise primeiro o plano de implantação. Após a verificação dos dois servidores, aprove separadamente o fechamento do SSH público. Cada aprovação exige seu próprio hash SHA-256 completo.
+
+Consulte o [início rápido](docs/pt-BR/quickstart.md) para o fluxo JSON e o [runbook de bootstrap](docs/pt-BR/runbooks/bootstrap.md) para recuperação. Execute `./bin/aitown release check --json` após fechar o SSH público. A release também exige CI aprovada, testes ponta a ponta e restaurações de backup bem-sucedidas.
 
 ---
 

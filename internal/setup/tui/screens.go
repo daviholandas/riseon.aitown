@@ -389,7 +389,7 @@ func (m Model) renderApprovalScreen() string {
 			b.WriteByte('\n')
 		}
 		b.WriteByte('\n')
-		b.WriteString(s.muted.Render(truncatePlain("Plan hash: "+m.approval.Hash, innerW)))
+		b.WriteString(s.muted.Render(wrapText("Plan hash: "+m.approval.Hash, innerW)))
 		b.WriteByte('\n')
 	}
 

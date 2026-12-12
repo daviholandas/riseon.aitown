@@ -16,6 +16,11 @@ table inet aitown_filter {
         ct state established,related accept
         ct state invalid drop
 
+{% set tailnet_only = (aitown_ssh_locked | bool) or (aitown_stage_lockdown | default(false) | bool) %}
+{% if not (ssh_public_enabled | default(true) | bool) or tailnet_only %}
+        iifname != "tailscale0" tcp dport 22 drop comment "aitown-ssh-tailnet"
+{% endif %}
+
         # 3. ICMP and ICMPv6
         ip protocol icmp accept
         ip6 nexthdr ipv6-icmp accept
@@ -43,7 +48,7 @@ table inet aitown_filter {
         iifname "tailscale0" tcp dport { 22, 443 } accept
 {% endif %}
 
-{% if ssh_public_enabled | default(true) | bool %}
+{% if (ssh_public_enabled | default(true) | bool) and not tailnet_only %}
         # Bootstrap-only public SSH (dual-stack IPv4/IPv6) with rate-limiting and per-source concurrency cap
         tcp dport 22 ct state new meter ssh_concurrency_v4 { ip saddr ct count over 5 } drop
         tcp dport 22 ct state new meter ssh_ratelimit_v4 { ip saddr limit rate 15/minute burst 5 packets } accept

@@ -65,8 +65,8 @@ func TestEveryConfigureActionBuildsValidCLIInvocations(t *testing.T) {
 	// An existing profile lets the actions that need it run; hub.secrets-init is exercised separately below.
 	write(prof.FilePath, "x")
 	if err := setup.SaveState(setup.StatePath(cfgPath), setup.State{
-		FingerprintsTrusted: map[string]string{"hub": "x", "spoke": "x"},
-		Completed:           map[setup.PhaseID]string{setup.PhaseHub: "t", setup.PhaseSpoke: "t"},
+		TrustedHosts: map[string]string{"hub": "198.51.100.10", "spoke": "198.51.100.20"}, FingerprintsTrusted: map[string]string{"hub": "SHA256:" + strings.Repeat("A", 43), "spoke": "SHA256:" + strings.Repeat("B", 43)},
+		Completed: map[setup.PhaseID]string{setup.PhaseHub: "t", setup.PhaseSpoke: "t"},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -81,9 +81,9 @@ func TestEveryConfigureActionBuildsValidCLIInvocations(t *testing.T) {
 		j := strings.Join(args, " ")
 		switch {
 		case strings.Contains(j, "provision") && strings.Contains(j, "--dry-run"):
-			return `{"plan":{"hash":"0123456789abcdef","steps":[{"description":"x"}]},"status":"planned"}`, nil
+			return `{"plan":{"hash":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","steps":[{"description":"x"}]},"status":"planned"}`, nil
 		case strings.Contains(j, "lockdown-ssh") && strings.Contains(j, "--dry-run"):
-			return `[{"target":"hub","detail":"x"}]`, nil
+			return `{"hash":"` + strings.Repeat("a", 64) + `","results":[{"target":"hub","status":"planned","detail":"x"},{"target":"spoke","status":"planned","detail":"x"}]}`, nil
 		}
 		return `{"status":"applied"}`, nil
 	}
@@ -102,8 +102,13 @@ func TestEveryConfigureActionBuildsValidCLIInvocations(t *testing.T) {
 	ran := 0
 	for _, p := range setup.Phases {
 		for _, a := range runner.Actions(p, snap) {
-			if a.ID == "hub.secrets-init" || a.ID == "ws.ssh-key" || a.ID == "ws.age-key" {
+			if a.ID == "deployment" || a.ID == "hub.secrets-init" || a.ID == "ws.ssh-key" || a.ID == "ws.age-key" {
 				continue // creating secrets/keys is covered in internal/setup tests
+			}
+			values["host"] = c.Hub.Host
+			if a.ID == "spoke.trust-hostkey" {
+				values["host"] = c.Spoke.Host
+				values["fingerprint"] = "SHA256:" + strings.Repeat("B", 43)
 			}
 			req := setup.RunRequest{ActionID: a.ID, Values: values}
 			// Go-native actions rewrite config.yaml (as in real use); restore it so later gates stay satisfied.
@@ -133,6 +138,9 @@ func TestEveryConfigureActionBuildsValidCLIInvocations(t *testing.T) {
 		}
 		args := c.args
 		if len(args) >= 2 && args[0] == "--config" {
+			args = args[2:]
+		}
+		if len(args) >= 2 && args[0] == "--repo" {
 			args = args[2:]
 		}
 		sub, rest, err := rootCmd.Find(args)

@@ -24,10 +24,11 @@ type call struct {
 
 // fakeExec records every child process and answers like the real CLI.
 type fakeExec struct {
-	mu    sync.Mutex
-	calls []call
-	fail  func(c call) error
-	hash  string
+	mu       sync.Mutex
+	calls    []call
+	fail     func(c call) error
+	hash     string
+	hubReady bool
 }
 
 func (f *fakeExec) exec(_ context.Context, env []string, name string, args ...string) (string, error) {
@@ -50,7 +51,7 @@ func (f *fakeExec) exec(_ context.Context, env []string, name string, args ...st
 		}
 		return `{"status":"applied"}`, nil
 	case strings.Contains(joined, "lockdown-ssh") && strings.Contains(joined, "--dry-run"):
-		return `[{"target":"hub","status":"planned","detail":"close port 22"}]`, nil
+		return `{"hash":"` + strings.Repeat("a", 64) + `","results":[{"target":"hub","status":"planned","detail":"x"},{"target":"spoke","status":"planned","detail":"x"}]}`, nil
 	}
 	return "", nil
 }
@@ -63,7 +64,7 @@ func (f *fakeExec) awaiting() bool {
 			n++
 		}
 	}
-	return n == 1
+	return !f.hubReady && n == 1
 }
 
 func (f *fakeExec) aitownCalls() [][]string {
@@ -143,12 +144,12 @@ func newFixture(t *testing.T) *fixture {
 	must(t, err)
 	must(t, Apply(changes, Options{}))
 	must(t, SaveState(StatePath(cfgPath), State{
-		Version:             1,
-		FingerprintsTrusted: map[string]string{"hub": "SHA256:" + strings.Repeat("A", 43), "spoke": "SHA256:" + strings.Repeat("B", 43)},
-		Completed:           map[PhaseID]string{PhaseHub: "t", PhaseSpoke: "t"},
+		Version:      1,
+		TrustedHosts: map[string]string{"hub": "198.51.100.10", "spoke": "198.51.100.20"}, FingerprintsTrusted: map[string]string{"hub": "SHA256:" + strings.Repeat("A", 43), "spoke": "SHA256:" + strings.Repeat("B", 43)},
+		Completed: map[PhaseID]string{PhaseHub: "t", PhaseSpoke: "t"},
 	}))
 
-	fe := &fakeExec{hash: "0123456789abcdef"}
+	fe := &fakeExec{hash: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}
 	sf := &sopsFake{}
 	r := NewRunner(env, RunnerDeps{Exec: fe.exec, Self: "aitown-bin", HomeDir: home, SecretsRunner: sf.run})
 	return &fixture{t: t, home: home, repo: repo, cfg: cfgPath, env: env, exec: fe, sops: sf, runner: r}
@@ -395,7 +396,7 @@ func TestBringUpIsSinglePassAndResumes(t *testing.T) {
 	f := newFixture(t)
 	must(t, os.WriteFile(f.profile().FilePath, []byte("x"), 0o600))
 	f.sops.plain = "stringData:\n  HUB_TAILNET_IP: 1.1.1.1\n  SPOKE_TAILNET_IP: 2.2.2.2\n"
-	must(t, SaveState(StatePath(f.cfg), State{FingerprintsTrusted: map[string]string{"hub": "x"}}))
+	must(t, SaveState(StatePath(f.cfg), State{TrustedHosts: map[string]string{"hub": "198.51.100.10", "spoke": "198.51.100.20"}, FingerprintsTrusted: map[string]string{"hub": "x"}}))
 
 	res, _, err := f.run("hub.bring-up", nil, "")
 	must(t, err)
@@ -422,6 +423,7 @@ func TestBringUpIsSinglePassAndResumes(t *testing.T) {
 
 	// Resume: provision must NOT run again from scratch; only the remaining steps run.
 	f.exec.calls, f.exec.fail = nil, nil
+	f.exec.hubReady = true
 	if _, _, err = f.run("hub.bring-up", nil, hash); err != nil {
 		t.Fatal(err)
 	}

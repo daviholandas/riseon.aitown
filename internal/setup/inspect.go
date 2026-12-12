@@ -69,8 +69,14 @@ func inspect(ctx context.Context, env Env, st State) (Snapshot, error) {
 	for _, p := range Phases {
 		phases = append(phases, Phase{ID: p, Title: p.String(), Summary: summaries[p]})
 	}
-	done := func(p PhaseID) bool { _, ok := st.Completed[p]; return ok }
-	trusted := func(role string) bool { return st.FingerprintsTrusted[role] != "" }
+
+	trusted := func(role string) bool {
+		host := cfg.Hub.Host
+		if role == "spoke" {
+			host = cfg.Spoke.Host
+		}
+		return st.TrustedHosts[role] == host && reFingerprint.MatchString(st.FingerprintsTrusted[role])
+	}
 
 	// Workstation.
 	key := config.ExpandTilde(cfg.SSH.KeyPath)
@@ -106,6 +112,7 @@ func inspect(ctx context.Context, env Env, st State) (Snapshot, error) {
 
 	// Hub.
 	add(PhaseHub, "hub.hostkey", "Hub SSH host key", trusted("hub"), "", "confirm the fingerprint from the provider console")
+	add(PhaseHub, "spoke.hostkey", "Spoke SSH host key", trusted("spoke"), "", "confirm the fingerprint from the provider console")
 	add(PhaseHub, "hub.host-init", "Hub admin account", haveCfg && cfg.Hub.SSHUser != "" && cfg.Hub.SSHUser != "root", cfg.Hub.SSHUser, "initialise the Hub host")
 	add(PhaseHub, "sops.generated", "SOPS configuration", sops, ".sops.yaml from your age key", "generate the files")
 	hubProfile := false
@@ -114,6 +121,7 @@ func inspect(ctx context.Context, env Env, st State) (Snapshot, error) {
 		hubProfile = e == nil
 	}
 	add(PhaseHub, "hub.profile", "Hub secrets (hub-core)", hubProfile, "", "create the hub-core secrets")
+	done := func(p PhaseID) bool { return trusted("hub") && trusted("spoke") && st.Completed[p] != "" }
 	add(PhaseHub, "hub.up", "Hub running", done(PhaseHub), "", "bring up the Hub")
 
 	// Tailnet.
@@ -121,7 +129,7 @@ func inspect(ctx context.Context, env Env, st State) (Snapshot, error) {
 	add(PhaseTailnet, "tailnet.spoke", "Spoke on the tailnet", cfg.Spoke.TailscaleIP != "", cfg.Spoke.TailscaleIP, "join the Spoke to the tailnet")
 
 	// Spoke.
-	add(PhaseSpoke, "spoke.hostkey", "Spoke SSH host key", trusted("spoke"), "", "confirm the fingerprint from the provider console")
+
 	add(PhaseSpoke, "spoke.host-init", "Spoke admin account", haveCfg && cfg.Spoke.SSHUser != "" && cfg.Spoke.SSHUser != "root", cfg.Spoke.SSHUser, "initialise the Spoke host")
 	add(PhaseSpoke, "spoke.up", "Spoke running", done(PhaseSpoke), "", "provision the Spoke")
 

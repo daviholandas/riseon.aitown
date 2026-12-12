@@ -137,8 +137,7 @@ func TestProvisionReportsAwaitingTailnet(t *testing.T) {
 	}
 	client := sshx.NewClient(cfg)
 	client.RunCmd = func(context.Context, string, []string, io.Reader) (string, string, error) {
-		noise := strings.Repeat("TASK [ansible] ok\n", 40)
-		return noise + "{\n  \"status\": \"awaiting-tailnet\"\n}\n", "", nil
+		return "{\n  \"status\": \"awaiting-tailnet\"\n}\n", "", nil
 	}
 	rep, err := Run(context.Background(), ProvisionOptions{Target: "hub", RepoDir: repoDir, Config: cfg, ApprovePlan: plan.Hash, SSH: client})
 	if err != nil {
@@ -266,7 +265,7 @@ func TestProvisionDryRunAndRemoteExecution(t *testing.T) {
 	client := sshx.NewClient(cfg)
 	client.RunCmd = func(_ context.Context, _ string, args []string, _ io.Reader) (string, string, error) {
 		cmds = append(cmds, args[len(args)-1])
-		return "ok", "", nil
+		return `{"status":"applied"}`, "", nil
 	}
 
 	rep, err := Run(context.Background(), ProvisionOptions{
@@ -462,6 +461,28 @@ func TestPreflightReportsMissingAndValidConfig(t *testing.T) {
 	})
 	if !rep.Ready {
 		t.Fatalf("expected preflight ready, got %+v", rep)
+	}
+
+	missingTS := Preflight(context.Background(), cfgPath, func(file string) (string, error) {
+		if file == "tailscale" {
+			return "", errors.New("not found")
+		}
+		return "/usr/bin/" + file, nil
+	})
+	if missingTS.Ready {
+		t.Fatalf("expected preflight to fail without tailscale, got %+v", missingTS)
+	}
+	foundTS := false
+	for _, c := range missingTS.Checks {
+		if c.Name == "bin:tailscale" {
+			foundTS = true
+			if !c.Required || c.OK {
+				t.Fatalf("unexpected bin:tailscale check %+v", c)
+			}
+		}
+	}
+	if !foundTS {
+		t.Fatalf("missing bin:tailscale check in %+v", missingTS.Checks)
 	}
 }
 

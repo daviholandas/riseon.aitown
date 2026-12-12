@@ -118,6 +118,11 @@ func AgeRecipient(keysFile string) (string, error) { return ageRecipient(keysFil
 
 // State is the resumable progress file (~/.config/aitown/setup-state.yaml, mode 0600). It holds no secret.
 type State struct {
+	WorkerEvidence   string            `yaml:"worker_evidence,omitempty"`
+	WorkerVerifiedAt int64             `yaml:"worker_verified_at,omitempty"`
+	TrustedHosts     map[string]string `yaml:"trusted_hosts,omitempty"`
+	DeploymentStep   string            `yaml:"deployment_step,omitempty"`
+
 	Version   int                `yaml:"version"`
 	Completed map[PhaseID]string `yaml:"completed,omitempty"` // phase -> RFC3339 completion time
 	Current   PhaseID            `yaml:"current,omitempty"`

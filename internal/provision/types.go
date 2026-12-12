@@ -31,25 +31,27 @@ type PlanStep struct {
 
 // Plan represents a deterministic execution plan with an immutable SHA-256 approval hash.
 type Plan struct {
+	Inputs string     `json:"inputs_sha256,omitempty"`
 	Action string     `json:"action"` // setup-hub | setup-spoke | provision
 	Target string     `json:"target"`
 	Hash   string     `json:"hash"`
 	Steps  []PlanStep `json:"steps"`
 }
 
-// ComputeHash deterministically hashes Action, Target, and Steps into a short 16-hex SHA-256 approval digest.
+// ComputeHash deterministically hashes Action, Target, and Steps into a full SHA-256 approval digest.
 func (p *Plan) ComputeHash() string {
 	canon, _ := json.Marshal(struct {
+		Inputs string     `json:"inputs_sha256,omitempty"`
 		Action string     `json:"action"`
 		Target string     `json:"target"`
 		Steps  []PlanStep `json:"steps"`
 	}{
-		Action: p.Action,
+		Inputs: p.Inputs, Action: p.Action,
 		Target: p.Target,
 		Steps:  p.Steps,
 	})
 	sum := sha256.Sum256(canon)
-	p.Hash = hex.EncodeToString(sum[:])[:16]
+	p.Hash = hex.EncodeToString(sum[:])
 	return p.Hash
 }
 

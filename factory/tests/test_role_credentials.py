@@ -19,6 +19,9 @@ ALL_SECRETS = {
     "OPENAI_API_KEY": "sk-proj-" + "a" * 40,
     "ANTHROPIC_API_KEY": "sk-ant-" + "b" * 40,
     "GOOGLE_API_KEY": "AIza" + "c" * 35,
+    "GEMINI_API_KEY": "gemini-test-only",
+    "KILOCODE_API_KEY": "kilocode-test-only",
+    "FIRECRAWL_API_KEY": "firecrawl-test-only",
     "TELEGRAM_BOT_TOKEN": "123456789:AA" + "d" * 33,
     "HERMES_DASHBOARD_PASSWORD": "dash-pass",
     "AITOWN_WOODPECKER_TOKEN": "wp-token",
@@ -79,7 +82,7 @@ def test_forgejo_client_uses_profile_token_and_explicit_token_wins(monkeypatch):
     assert seen[-1] == "token fj-engineer-write"  # resolved per call, multiplex-safe
     client.pr_files("example-org/app", 1, token="explicit")
     assert seen[-1] == "token explicit"
-    # The Woodpecker token is the plugin's own, not an agent identity.
+    # In the Hub this value is the gateway placeholder, independent of the acting role.
     assert client._effective_wp_token() == "wp-token"
 
 
@@ -156,11 +159,12 @@ def test_reviewer_sandbox_never_receives_a_write_token(monkeypatch):
 
 
 @pytest.mark.parametrize("role", ["architect-lead", "engineer", "reviewer", "", "unknown"])
-def test_no_sandbox_receives_llm_telegram_dashboard_or_woodpecker_secrets(monkeypatch, role):
+def test_no_sandbox_receives_gateway_dashboard_or_app_secrets(monkeypatch, role):
     mod, _ = _load_v0236_sandbox_module(monkeypatch)
     env = mod.build_sandbox_env(role, ALL_SECRETS)
     forbidden_values = {ALL_SECRETS[k] for k in (
         "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GOOGLE_API_KEY", "TELEGRAM_BOT_TOKEN",
+        "GEMINI_API_KEY", "KILOCODE_API_KEY", "FIRECRAWL_API_KEY",
         "HERMES_DASHBOARD_PASSWORD", "AITOWN_WOODPECKER_TOKEN", "AITOWN_GITHUB_APP_TOKEN")}
     assert not (set(env.values()) & forbidden_values)
     assert set(env) <= mod.ALLOWED_SANDBOX_ENV_NAMES
@@ -172,7 +176,15 @@ def test_forwarding_sources_never_match_the_secret_denylist(monkeypatch):
     for mapping in mod.ROLE_SANDBOX_TOKEN_SOURCES.values():
         for host_name in mapping.values():
             assert not mod._NEVER_FORWARD_SOURCES.search(host_name), host_name
-    monkeypatch.setitem(mod.ROLE_SANDBOX_TOKEN_SOURCES["engineer"], "AITOWN_FORGE_TOKEN", "AITOWN_WOODPECKER_TOKEN")
+
+
+@pytest.mark.parametrize("source", [
+    "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GOOGLE_API_KEY", "GEMINI_API_KEY", "KILOCODE_API_KEY",
+    "TELEGRAM_BOT_TOKEN", "AITOWN_WOODPECKER_TOKEN", "FIRECRAWL_API_KEY",
+])
+def test_gateway_secret_cannot_be_remapped_as_a_forge_token(monkeypatch, source):
+    mod, _ = _load_v0236_sandbox_module(monkeypatch)
+    monkeypatch.setitem(mod.ROLE_SANDBOX_TOKEN_SOURCES["engineer"], "AITOWN_FORGE_TOKEN", source)
     with pytest.raises(RuntimeError, match="refusing to forward"):
         mod.build_sandbox_env("engineer", ALL_SECRETS)
 

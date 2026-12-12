@@ -77,9 +77,9 @@ jobs:
           "$store"/ffmpeg-*/bin/ffmpeg -version | head -n 1
           "$store"/python-*/bin/python3 --version
           SH
-      - name: Trivy gate (fixable HIGH/CRITICAL vulnerabilities and secrets fail the build)
+      - name: Trivy gate (HIGH/CRITICAL vulnerabilities and secrets fail the build)
         run: |
-          trivy image --scanners vuln,secret --severity HIGH,CRITICAL --ignore-unfixed \
+          trivy image --scanners vuln,secret --severity HIGH,CRITICAL \
             --ignorefile .trivyignore.yaml --exit-code 1 --quiet "aitown-${IMAGE}:scan"
         env:
           IMAGE: ${{ matrix.image }}
@@ -144,7 +144,7 @@ jobs:
         env:
           REF: ${{ steps.ref.outputs.name }}@${{ steps.build.outputs.digest }}
         run: |
-          trivy image --scanners vuln,secret --severity HIGH,CRITICAL --ignore-unfixed \
+          trivy image --scanners vuln,secret --severity HIGH,CRITICAL \
             --ignorefile .trivyignore.yaml --exit-code 1 --quiet "${REF}"
       - name: Generate SBOM (SPDX)
         env:

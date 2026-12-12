@@ -3,7 +3,7 @@ package setup
 import (
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
+
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -48,6 +48,8 @@ var digestInputs = []Input{
 }
 
 var actionSpecs = []Action{
+	{ID: "deployment", Phase: PhaseHub, Title: "Deploy both existing servers", Why: "Review DNS, bootstrap, Tailnet, Factory and GitOps together. SSH lockdown is separate.", TwoStep: true, Inputs: []Input{{Key: "gitops_repo", Label: "Private GitOps repository URL", Required: true, Validate: "repo-url"}}},
+
 	{ID: "ws.ssh-key", Phase: PhaseWorkstation, Title: "Create the SSH key", Why: "The key this workstation uses to administer both VPS."},
 	{ID: "ws.age-key", Phase: PhaseWorkstation, Title: "Create the age key", Why: "The key that encrypts your secret profiles; it never leaves this machine."},
 	{ID: "ws.config", Phase: PhaseWorkstation, Title: "Save the base configuration", Why: "Writes config.yaml once; every other file is derived from it.", Inputs: []Input{
@@ -84,7 +86,7 @@ var actionSpecs = []Action{
 		{Key: "target", Label: "Machine (hub, spoke or workstation)", Required: true, Validate: "target", Default: "spoke"}}},
 	{ID: "tailnet.switch", Phase: PhaseTailnet, Title: "Switch to the private tailnet addresses", Why: "From now on SSH uses the tailnet names."},
 
-	{ID: "spoke.trust-hostkey", Phase: PhaseSpoke, Title: "Trust the Spoke's SSH host key", Why: "Type the fingerprint shown in your provider's console.", Inputs: []Input{
+	{ID: "spoke.trust-hostkey", Phase: PhaseHub, Title: "Trust the Spoke's SSH host key", Why: "Type the fingerprint shown in your provider's console.", Inputs: []Input{
 		{Key: "host", Label: "Spoke address", Required: true, Validate: "host"},
 		{Key: "fingerprint", Label: "Fingerprint from the provider console", Required: true, Validate: "fingerprint"}}},
 	{ID: "spoke.host-init", Phase: PhaseSpoke, Title: "Create the admin account on the Spoke", Why: "Adds the non-root 'ops' user and hardens SSH."},
@@ -95,17 +97,18 @@ var actionSpecs = []Action{
 	{ID: "spoke.secrets", Phase: PhaseSpoke, Title: "Send the secrets to the Spoke", Why: "Applies the encrypted Spoke profiles."},
 
 	{ID: "sec.lockdown", Phase: PhaseSecurity, Title: "Lock SSH down to the tailnet", Why: "Closes public port 22 on both servers.", TwoStep: true},
-	{ID: "sec.audit", Phase: PhaseSecurity, Title: "Run the security audit", Why: "Checks the static security invariants."},
+	{ID: "sec.audit", Phase: PhaseSecurity, Title: "Run the security audit", Why: "Check repository and live services."},
 }
 
 var gates = map[string]gate{
+	"deployment": {[]string{"hub.hostkey", "spoke.hostkey", "hub.profile", "sops.generated"}, "spoke.up"},
 	"ws.ssh-key": {nil, "ssh.keypair"}, "ws.age-key": {nil, "age.keypair"}, "ws.config": {nil, "config.valid"},
 	"provider.discover": {[]string{"config.valid"}, "vps.addresses"}, "provider.manual": {[]string{"config.valid"}, "vps.addresses"},
 	"dns.settings": {[]string{"config.valid"}, "dns.zone"}, "dns.render": {[]string{"dns.zone", "ssh.keypair", "age.keypair"}, "tfvars.generated"},
 	"hub.trust-hostkey": {[]string{"vps.addresses", "ssh.keypair"}, "hub.hostkey"},
 	"hub.host-init":     {[]string{"hub.hostkey"}, "hub.host-init"},
 	"hub.sync":          {[]string{"hub.host-init"}, ""}, "hub.install-tools": {[]string{"hub.host-init"}, ""},
-	"hub.secrets-init": {[]string{"hub.host-init", "sops.generated"}, "hub.profile"},
+	"hub.secrets-init": {[]string{"hub.hostkey", "sops.generated"}, "hub.profile"},
 	"hub.secrets":      {[]string{"hub.profile", "hub.host-init"}, ""},
 	"hub.bring-up":     {[]string{"hub.profile", "hub.host-init", "sops.generated"}, "hub.up"},
 	"tailnet.join":     {[]string{"hub.host-init"}, "tailnet.spoke"}, "tailnet.switch": {[]string{"tailnet.hub", "tailnet.spoke"}, ""},
@@ -196,7 +199,7 @@ var (
 	reRepo        = regexp.MustCompile(`^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$`)
 	reRepoURL     = regexp.MustCompile(`^(https://|ssh://|git@)[A-Za-z0-9._~:/@%+-]+$`)
 	reHost        = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$`)
-	reHash        = regexp.MustCompile(`^[0-9a-f]{16}$`)
+	reHash        = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	reTokenID     = regexp.MustCompile(`^[A-Za-z0-9_-]{8,64}$`)
 )
 
@@ -262,6 +265,16 @@ func (r *actionRunner) Run(ctx context.Context, req RunRequest, emit func(Event)
 			return Result{}, errors.New(a.Disabled)
 		}
 	}
+	if spec.ID == "sec.lockdown" {
+		unlock, e := deploymentLock(r.statePath + ".lock")
+		if e != nil {
+			return Result{}, e
+		}
+		defer unlock()
+	}
+	if spec.ID == "deployment" {
+		return r.Deploy(ctx, vals["gitops_repo"], req.Approve, emit)
+	}
 	if spec.TwoStep {
 		hash, lines, perr := r.plan(ctx, spec.ID, vals)
 		if perr != nil {
@@ -301,14 +314,21 @@ func (r *actionRunner) plan(ctx context.Context, id string, vals map[string]stri
 		if err != nil {
 			return "", nil, err
 		}
-		var rows []struct{ Target, Detail, Command string }
-		_ = json.Unmarshal([]byte(strings.TrimSpace(out)), &rows)
-		lines := make([]string, 0, len(rows))
-		for _, row := range rows {
-			lines = append(lines, row.Target+": "+row.Detail)
+		var report struct {
+			Hash    string
+			Results []struct{ Target, Detail, Status, Fingerprint, TailnetIP string }
 		}
-		sum := sha256.Sum256([]byte(out))
-		return hex.EncodeToString(sum[:])[:16], lines, nil
+		if json.Unmarshal([]byte(out), &report) != nil || !reHash.MatchString(report.Hash) || len(report.Results) != 2 {
+			return "", nil, errors.New("invalid SSH lockdown preview")
+		}
+		var lines []string
+		for i, row := range report.Results {
+			if row.Target != []string{"hub", "spoke"}[i] || row.Status != "planned" || row.Detail == "" {
+				return "", nil, errors.New("incomplete SSH lockdown preview")
+			}
+			lines = append(lines, row.Target+" "+row.Fingerprint+": "+row.Detail)
+		}
+		return report.Hash, lines, nil
 	}
 	args := []string{"provision", "--target", targetOf(id), "--dry-run", "--json"}
 	if id == "spoke.provision" {
@@ -348,6 +368,9 @@ func (r *actionRunner) aitown(ctx context.Context, env []string, args ...string)
 	if r.deps.Exec == nil || r.deps.Self == "" {
 		return "", errors.New("the setup executor is unavailable")
 	}
+	if r.env.RepoRoot != "" {
+		args = append([]string{"--repo", r.env.RepoRoot}, args...)
+	}
 	if r.env.ConfigPath != "" {
 		args = append([]string{"--config", r.env.ConfigPath}, args...)
 	}
@@ -367,7 +390,10 @@ func (r *actionRunner) load() State {
 }
 
 func (r *actionRunner) mutate(fn func(*State)) error {
-	st := r.load()
+	st, err := LoadState(r.statePath)
+	if err != nil {
+		return err
+	}
 	fn(&st)
 	return SaveState(r.statePath, st)
 }
@@ -477,14 +503,16 @@ func (r *actionRunner) runAction(ctx context.Context, id string, v map[string]st
 		return Result{Message: "terraform.tfvars and .sops.yaml generated", Changed: []string{"terraform/terraform.tfvars", ".sops.yaml"}}, err
 	case "hub.trust-hostkey", "spoke.trust-hostkey":
 		role := targetOf(id)
+		host := cfg.Hub.Host
+		if role == "spoke" {
+			host = cfg.Spoke.Host
+		}
+		if v["host"] != host {
+			return Result{}, errors.New("the fingerprint must match the configured server")
+		}
 		_, err := cmd("Verify the "+role+" host key", "configure", "host-key", "trust", "--host="+v["host"], "--fingerprint="+v["fingerprint"])
 		if err == nil {
-			err = r.mutate(func(s *State) {
-				if s.FingerprintsTrusted == nil {
-					s.FingerprintsTrusted = map[string]string{}
-				}
-				s.FingerprintsTrusted[role] = v["fingerprint"]
-			})
+			err = RecordTrust(r.env.ConfigPath, role, host, v["fingerprint"])
 		}
 		return Result{Message: "Host key trusted", Changed: []string{"known_hosts"}}, err
 	case "hub.host-init", "spoke.host-init":
@@ -524,13 +552,19 @@ func (r *actionRunner) runAction(ctx context.Context, id string, v map[string]st
 		}
 		return Result{Message: "Spoke provisioned", NextHint: "Now send the Spoke secrets."}, err
 	case "sec.lockdown":
-		_, err := cmd("Lock SSH down", "security", "lockdown-ssh", "--target", "all")
+		_, err := cmd("Verify before lockdown", "configure", "verify", "--json")
+		if err == nil {
+			_, err = cmd("Lock SSH down", "security", "lockdown-ssh", "--target", "all", "--approve-plan="+approve, "--json")
+		}
+		if err == nil {
+			_, err = cmd("Verify private access", "release", "check", "--json")
+		}
 		if err == nil {
 			err = r.complete(PhaseSecurity)
 		}
 		return Result{Message: "Public SSH is closed"}, err
 	case "sec.audit":
-		_, err := cmd("Run the audit", "security", "audit", "--static", "--json")
+		_, err := cmd("Run the audit", "security", "audit", "--full", "--json")
 		return Result{Message: "Security audit passed"}, err
 	case "hub.bring-up":
 		return r.bringUp(ctx, approve, emit)
@@ -572,7 +606,11 @@ func (r *actionRunner) bringUp(ctx context.Context, approve string, emit func(Ev
 			if err != nil {
 				return Result{}, err
 			}
-			if name == "provision" && !strings.Contains(out, "awaiting-tailnet") {
+			var rep struct{ Status string }
+			if json.Unmarshal([]byte(out), &rep) != nil || (rep.Status != "applied" && (rep.Status != "awaiting-tailnet" || name != "provision")) {
+				return Result{}, errors.New("Hub did not reach the required state")
+			}
+			if name == "provision" && rep.Status == "applied" {
 				idx = len(order) // already complete: nothing left to hand off
 			}
 		case "join-hub":

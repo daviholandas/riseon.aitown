@@ -50,7 +50,7 @@ scan_govulncheck() {
   fi
 }
 scan_trivy() {
-  trivy fs --scanners vuln,secret,misconfig --severity HIGH,CRITICAL --ignore-unfixed \
+  trivy fs --scanners vuln,secret,misconfig --severity HIGH,CRITICAL \
     --ignorefile .trivyignore.yaml --skip-dirs "$TRIVY_SKIP_DIRS" --exit-code 1 --quiet "$ROOT_DIR"
 }
 scan_kubeconform() {
@@ -59,7 +59,7 @@ scan_kubeconform() {
     -schema-location default -schema-location "$CRDS_SCHEMA_LOCATION" spoke/
 }
 scan_osv_scanner() {
-  osv-scanner scan source --lockfile factory/uv.lock
+  osv-scanner scan source --lockfile go.mod --lockfile factory/uv.lock
 }
 
 run_scan() {
@@ -95,10 +95,20 @@ if [[ "${1:-}" == "scan" ]]; then
 fi
 
 echo "==> 1/7 Terraform fmt + init + validate"
-if command -v mise >/dev/null 2>&1; then
-  mise x terraform -- bash -c "cd '$ROOT_DIR/terraform' && terraform fmt -check -recursive && terraform init -backend=false -input=false >/dev/null && terraform validate"
-elif need_or_skip terraform; then
-  (cd "$ROOT_DIR/terraform" && terraform fmt -check -recursive && terraform init -backend=false -input=false >/dev/null && terraform validate)
+# Check source formatting independently of private, ignored operator inputs.
+validate_terraform() (
+  cd "$ROOT_DIR/terraform"
+  local -a tf=(terraform)
+  if command -v mise >/dev/null 2>&1; then tf=(mise x terraform -- terraform); fi
+  local file
+  while IFS= read -r -d '' file; do
+    "${tf[@]}" fmt -check "$file"
+  done < <(find . -name .terraform -prune -o -type f -name '*.tf' -print0)
+  "${tf[@]}" init -backend=false -input=false -lockfile=readonly >/dev/null
+  "${tf[@]}" validate
+)
+if command -v mise >/dev/null 2>&1 || need_or_skip terraform; then
+  validate_terraform
 fi
 
 echo "==> 2/7 Ansible syntax check (hub & spoke)"
@@ -116,7 +126,7 @@ fi
 echo "==> 4/7 Go CLI + sandbox-broker + egress-proxy + credential-gateway vet, race tests, build & static audit"
 make cli-test cli-build broker-build egress-proxy-build credential-gateway-build
 ./bin/aitown security audit --static --repo "$ROOT_DIR" --json >/dev/null
-echo "Static audit passed (31 checks)."
+echo "Static audit passed."
 
 echo "==> 5/7 Absorbed Software Factory pytest suite"
 make factory-test
@@ -136,7 +146,7 @@ if need_or_skip yamllint; then
   yamllint -c .yamllint.yml hub/ spoke/ factory/config/ security/
 fi
 if need_or_skip shellcheck; then
-  shellcheck bootstrap/install-vps-tools.sh hub/images/hermes/entrypoint.sh scripts/validate.sh
+  shellcheck bootstrap/install-vps-tools.sh hub/images/hermes/entrypoint.sh scripts/validate.sh internal/security/lockdown.sh internal/security/worker_proof.sh
 fi
 run_scanners
 

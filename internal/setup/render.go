@@ -28,9 +28,22 @@ func render(env Env, _ Options) ([]FileChange, error) {
 	if err != nil {
 		return nil, err
 	}
-	tfvars := fmt.Sprintf("%s\ndomain                = %q\nenable_hostinger      = %t\nenable_cloudflare_dns = %t\ncloudflare_zone_id    = %q\npublic_ingress_mode   = %q\ncloudflare_tunnel_id  = %q\npublic_app_subdomains = []\nexpose_node_dns_records = false\nhub_ipv4   = %q\nspoke_ipv4 = %q\nssh_public_key = %q\nadmin_user     = %q\nadmin_uid      = 1000\n",
-		managedHeader, cfg.Domain, strings.EqualFold(cfg.Provider.Name, "hostinger"), strings.EqualFold(cfg.DNS.Provider, "cloudflare"), cfg.DNS.ZoneID,
-		"tunnel", "", cfg.Hub.Host, cfg.Spoke.Host, pubkey, cfg.Hub.SSHUser)
+	tfvars := fmt.Sprintf(`%s
+domain                  = %q
+enable_hostinger        = %t
+enable_cloudflare_dns   = %t
+cloudflare_zone_id      = %q
+public_ingress_mode     = %q
+cloudflare_tunnel_id    = %q
+public_app_subdomains   = []
+expose_node_dns_records = false
+hub_ipv4                = %q
+spoke_ipv4              = %q
+ssh_public_key          = %q
+admin_user              = %q
+admin_uid               = 1000
+`, managedHeader, cfg.Domain, false, strings.EqualFold(cfg.DNS.Provider, "cloudflare"), cfg.DNS.ZoneID,
+		"tunnel", "", cfg.Hub.Host, cfg.Spoke.Host, pubkey, "ops")
 	sops := fmt.Sprintf("%s\ncreation_rules:\n  - path_regex: secrets/.*\\.sops\\.yaml$\n    encrypted_regex: '^(data|stringData)$'\n    age: %s\n", managedHeader, recipient)
 	root := env.RepoRoot
 	if root == "" {

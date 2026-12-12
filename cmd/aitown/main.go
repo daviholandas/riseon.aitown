@@ -23,6 +23,7 @@ import (
 	"github.com/daviholandas/riseon.aitown/internal/repoharden"
 	"github.com/daviholandas/riseon.aitown/internal/secrets"
 	"github.com/daviholandas/riseon.aitown/internal/security"
+	"github.com/daviholandas/riseon.aitown/internal/setup"
 	"github.com/daviholandas/riseon.aitown/internal/sshx"
 	"github.com/daviholandas/riseon.aitown/internal/tunnel"
 	"github.com/daviholandas/riseon.aitown/skills"
@@ -62,7 +63,6 @@ var (
 	flagLinearHistory  bool
 	flagLockdownTarget string
 	flagLockdownDryRun bool
-	flagRemoteRepo     string
 	flagProvisionRepo  string
 	flagSetupAdminUser string
 	flagGitOpsRepo     string
@@ -199,6 +199,9 @@ var hostInitCmd = &cobra.Command{
 				return []string{name + ".ssh_user"}
 			})
 		}
+		if updateErr != nil {
+			return fmt.Errorf("record admin login: %w", updateErr)
+		}
 		if flagJSON {
 			return printJSON(map[string]any{"target": flagTarget, "dry_run": flagDryRun, "output": out, "config_updated": updated})
 		}
@@ -305,6 +308,9 @@ var tailnetJoinCmd = &cobra.Command{
 				return []string{name + ".tailscale_ip"}
 			})
 		}
+		if updateErr != nil {
+			return fmt.Errorf("record tailnet address: %w", updateErr)
+		}
 		if flagJSON {
 			return printJSON(res)
 		}
@@ -354,6 +360,13 @@ var hostKeyTrustCmd = &cobra.Command{
 		defer cancel()
 		if err := sshx.VerifyAndTrustHostKey(ctx, flagHost, flagPort, flagFingerprint, kh); err != nil {
 			return err
+		}
+		for role, h := range map[string]config.HostConfig{"hub": cfg.Hub, "spoke": cfg.Spoke} {
+			if flagHost == h.Host && flagPort == 22 {
+				if e := setup.RecordTrust(flagConfig, role, flagHost, flagFingerprint); e != nil {
+					return e
+				}
+			}
 		}
 		if flagJSON {
 			return printJSON(map[string]any{"host": flagHost, "fingerprint": flagFingerprint, "known_hosts": config.ExpandTilde(kh), "status": "trusted"})
@@ -557,27 +570,39 @@ var securityAuditCmd = &cobra.Command{
 
 var securityLockdownSSHCmd = &cobra.Command{
 	Use:   "lockdown-ssh",
-	Short: "Disable public port 22/tcp post-bootstrap so SSH is reachable strictly via Tailscale",
+	Args:  cobra.NoArgs,
+	Short: "Disable public SSH after separate approval and verified Tailnet access",
 	RunE: func(cmd *cobra.Command, args []string) error {
-		var client *sshx.Client
-		if !flagLockdownDryRun {
-			c, _, err := loadClient()
-			if err != nil {
-				return err
-			}
-			client = c
+		client, cfg, err := loadClient()
+		if err != nil {
+			return err
 		}
 		ctx, cancel := signalContext()
 		defer cancel()
-		res, err := security.LockdownSSH(ctx, client, flagLockdownTarget, flagRemoteRepo, flagLockdownDryRun)
+		res, err := security.LockdownSSH(ctx, client, cfg, flagLockdownTarget, flagLockdownDryRun, flagApprovePlan, func(role sshx.Target) error {
+			current, err := config.Load(flagConfig)
+			if err != nil {
+				return err
+			}
+			node, _ := nodeConfig(&current, string(role))
+			approved, _ := nodeConfig(&cfg, string(role))
+			if *node != *approved || current.SSH != cfg.SSH {
+				return errors.New("SSH configuration changed during lockdown")
+			}
+			node.UseTailnet = true
+			return config.Save(flagConfig, current)
+		})
 		if err != nil {
 			return err
 		}
 		if flagJSON {
 			return printJSON(res)
 		}
-		for _, r := range res {
-			fmt.Printf("%-6s [%-7s] %s (%s)\n", r.Target, r.Status, r.Detail, r.Command)
+		for _, r := range res.Results {
+			fmt.Printf("%-6s [%-7s] %s@%s %s\n  %s (%s)\n  Policy SHA-256: %s\n", r.Target, r.Status, r.User, r.TailnetIP, r.Fingerprint, r.Detail, r.Command, r.PolicyHash)
+		}
+		if flagLockdownDryRun {
+			fmt.Printf("Review the SSH lockdown plan and approve separately with --approve-plan %s\n", res.Hash)
 		}
 		return nil
 	},
@@ -680,7 +705,28 @@ var kubeconfigCmd = &cobra.Command{
 		if err := os.MkdirAll(filepath.Dir(outPath), 0o700); err != nil {
 			return err
 		}
-		if err := os.WriteFile(outPath, []byte(rewritten), 0o600); err != nil {
+		tmp, err := os.CreateTemp(filepath.Dir(outPath), ".spoke-kubeconfig-*")
+		if err != nil {
+			return err
+		}
+		tmpName := tmp.Name()
+		defer os.Remove(tmpName)
+		if err := tmp.Chmod(0o600); err != nil {
+			_ = tmp.Close()
+			return err
+		}
+		if _, err := tmp.WriteString(rewritten); err != nil {
+			_ = tmp.Close()
+			return err
+		}
+		if err := tmp.Sync(); err != nil {
+			_ = tmp.Close()
+			return err
+		}
+		if err := tmp.Close(); err != nil {
+			return err
+		}
+		if err := os.Rename(tmpName, outPath); err != nil {
 			return err
 		}
 		fmt.Printf("Saved Spoke kubeconfig to %s (server=%s)\n", outPath, host)
@@ -914,7 +960,8 @@ func init() {
 
 	securityLockdownSSHCmd.Flags().StringVar(&flagLockdownTarget, "target", "all", "Target node: hub | spoke | all")
 	securityLockdownSSHCmd.Flags().BoolVar(&flagLockdownDryRun, "dry-run", false, "Preview Tailnet-only SSH lockdown commands without applying")
-	securityLockdownSSHCmd.Flags().StringVar(&flagRemoteRepo, "remote-repo", config.RemoteRepoDir, "Repository path on the remote Hub/Spoke VPS")
+	securityLockdownSSHCmd.Flags().StringVar(&flagApprovePlan, "approve-plan", "", "Separate SHA-256 approval from the verified SSH lockdown preview")
+	securityLockdownSSHCmd.MarkFlagsMutuallyExclusive("dry-run", "approve-plan")
 
 	smokeCmd.Flags().StringVar(&flagTarget, "target", "all", "Target: hub | spoke | all")
 	statusCmd.Flags().StringVar(&flagTarget, "target", "all", "Target: hub | spoke | all")
@@ -956,6 +1003,7 @@ func init() {
 	factoryCmd.AddCommand(factorySyncCmd, factoryVerifyCmd)
 	gitopsCmd.AddCommand(gitopsRenderCmd, gitopsRenderHeadscaleCmd)
 	skillsCmd.AddCommand(capabilitiesCmd, skillsInstallCmd)
+	registerReleaseCommands()
 	configureCmd.AddCommand(configCmd, providerCmd, hostKeyCmd, tailnetCmd, secretsCmd)
 
 	rootCmd.AddGroup(

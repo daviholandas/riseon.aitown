@@ -2,6 +2,7 @@ package provision
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -33,12 +34,23 @@ func validateRepoURL(repoURL string) error {
 	if err := validateSafeArg("gitops-repo", repoURL); err != nil {
 		return err
 	}
-	if !strings.HasPrefix(repoURL, "https://") &&
-		!strings.HasPrefix(repoURL, "ssh://") &&
-		!strings.HasPrefix(repoURL, "git@") {
+	switch {
+	case strings.HasPrefix(repoURL, "https://"), strings.HasPrefix(repoURL, "ssh://"):
+		u, err := url.Parse(repoURL)
+		if err != nil || u.Hostname() == "" || u.User != nil {
+			return fmt.Errorf("invalid gitops-repo %q (must be credential-free https:// or ssh:// URL)", repoURL)
+		}
+		return nil
+	case strings.HasPrefix(repoURL, "git@"):
+		rest := strings.TrimPrefix(repoURL, "git@")
+		host, path, ok := strings.Cut(rest, ":")
+		if !ok || host == "" || path == "" || strings.Contains(rest, "@") || strings.Contains(host, "/") {
+			return fmt.Errorf("invalid gitops-repo %q (expected git@host:path)", repoURL)
+		}
+		return nil
+	default:
 		return fmt.Errorf("invalid gitops-repo %q (must start with https://, ssh://, or git@)", repoURL)
 	}
-	return nil
 }
 
 func parseDotenvFile(path string) (map[string]string, error) {

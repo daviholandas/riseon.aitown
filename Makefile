@@ -18,7 +18,7 @@ credential-gateway-build:
 	@mise x go -- go build -o bin/credential-gateway ./cmd/credential-gateway
 
 cli-test:
-	@mise x go -- bash -c "go vet ./... && go test -race ./..."
+	@mise x go -- bash -c "CGO_ENABLED=1 go vet ./... && CGO_ENABLED=1 go test -race ./..."
 
 cli-install:
 	@MISE_AUTO_INSTALL=false mise x go -- go install ./cmd/aitown
@@ -44,7 +44,7 @@ security-static: cli-build
 	@./bin/aitown security audit --static --json
 
 lockdown-ssh: cli-build
-	@./bin/aitown security lockdown-ssh --target "$(TARGET)"
+	@./bin/aitown security lockdown-ssh --target "$(TARGET)" $(if $(APPROVE_PLAN),--approve-plan "$(APPROVE_PLAN)",--dry-run)
 
 preflight: cli-build
 	@./bin/aitown preflight

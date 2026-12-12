@@ -21,6 +21,8 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-go-mise
       - name: Vet and race tests
+        env:
+          CGO_ENABLED: "1"
         run: |
           go vet ./...
           go test -race -count=1 ./...

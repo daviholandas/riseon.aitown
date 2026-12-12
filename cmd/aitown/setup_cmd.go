@@ -23,12 +23,12 @@ var (
 )
 
 var configureCmd = func() *cobra.Command {
-	cmd := &cobra.Command{Use: "configure", Short: "Guided, resumable workstation/Hub/Spoke configuration (TUI on a terminal)", RunE: func(cmd *cobra.Command, args []string) error {
+	cmd := &cobra.Command{Use: "configure", Args: cobra.NoArgs, Short: "Guided, resumable workstation/Hub/Spoke configuration (TUI on a terminal)", RunE: func(cmd *cobra.Command, args []string) error {
 		env, st, err := setupEnv()
 		if err != nil {
 			return err
 		}
-		if !setupNonInteractive && term.IsTerminal(int(os.Stdout.Fd())) && runSetupTUI != nil {
+		if !flagJSON && !setupNonInteractive && term.IsTerminal(int(os.Stdout.Fd())) && runSetupTUI != nil {
 			self, e := os.Executable()
 			if e != nil {
 				return e
@@ -58,6 +58,9 @@ var configureCmd = func() *cobra.Command {
 			if err := setup.Apply(changes, setup.Options{Force: setupForce}); err != nil {
 				return err
 			}
+		}
+		if flagJSON {
+			return printJSON(changes)
 		}
 		for _, c := range changes {
 			fmt.Fprintf(cmd.OutOrStdout(), "%s %s\n", c.Action, c.Path)

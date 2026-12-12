@@ -21,8 +21,18 @@ env:
   GO_LDFLAGS: "-s -w -buildid="
 
 jobs:
+  # Re-run every gate at the tagged commit, independently of main and PR checks.
+  validation:
+    uses: ./.github/workflows/validate.yml
+  factory:
+    uses: ./.github/workflows/factory.yml
+  e2e:
+    uses: ./.github/workflows/e2e.yml
+
   verify:
     runs-on: ubuntu-24.04
+    outputs:
+      linux_sha256: ${{ steps.repro.outputs.linux_sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -31,20 +41,24 @@ jobs:
         with:
           cache: "false"
       - name: Verify before release
+        env:
+          CGO_ENABLED: "1" # Linux race detection requires cgo.
         run: |
           go vet ./...
           go test -race ./...
       - name: Check build reproducibility (two clean builds must be byte-identical)
+        id: repro
         run: |
           for n in a b; do
             go clean -cache
             # shellcheck disable=SC2086 # GO_BUILD_FLAGS is an intentional word-split flag list
-            go build ${GO_BUILD_FLAGS} -ldflags="${GO_LDFLAGS}" -o "repro-${n}" ./cmd/aitown
+            go build ${GO_BUILD_FLAGS} -ldflags="${GO_LDFLAGS}" -o "${RUNNER_TEMP}/repro-${n}" ./cmd/aitown
           done
-          cmp repro-a repro-b
+          cmp "${RUNNER_TEMP}/repro-a" "${RUNNER_TEMP}/repro-b"
+          echo "linux_sha256=$(sha256sum "${RUNNER_TEMP}/repro-a" | cut -d' ' -f1)" >> "${GITHUB_OUTPUT}"
 
   release:
-    needs: verify
+    needs: [verify, validation, factory, e2e]
     runs-on: ubuntu-24.04
     permissions:
       contents: write # create the GitHub release and upload assets
@@ -65,11 +79,15 @@ jobs:
           cosign-release: v3.1.6
 
       - name: Cross-compile release artifacts
+        env:
+          VERIFIED_SHA256: ${{ needs.verify.outputs.linux_sha256 }}
         run: |
-          mkdir -p release
+          # Keep build outputs outside the worktree so every binary gets clean VCS metadata.
+          out="${RUNNER_TEMP}/release"
+          mkdir -p "${out}"
           build() { # build <goos> <goarch> <name> <package> <ext>
             # shellcheck disable=SC2086 # GO_BUILD_FLAGS is an intentional word-split flag list
-            env GOOS="$1" GOARCH="$2" go build ${GO_BUILD_FLAGS} -ldflags="${GO_LDFLAGS}" -o "release/$3-$1-$2$5" "./cmd/$4"
+            env GOOS="$1" GOARCH="$2" go build ${GO_BUILD_FLAGS} -ldflags="${GO_LDFLAGS}" -o "${out}/$3-$1-$2$5" "./cmd/$4"
           }
           for pair in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64; do
             goos="${pair%/*}"
@@ -82,6 +100,8 @@ jobs:
               build "$goos" "$goarch" sandbox-egress-proxy sandbox-egress-proxy ""
             fi
           done
+          echo "${VERIFIED_SHA256}  ${out}/aitown-linux-amd64" | sha256sum -c -
+          mv "${out}" release
           (cd release && sha256sum aitown-* sandbox-broker-* sandbox-egress-proxy-* > SHA256SUMS.txt)
           cat release/SHA256SUMS.txt
 

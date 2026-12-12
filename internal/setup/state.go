@@ -68,3 +68,29 @@ func saveState(path string, st State) error {
 	}
 	return nil
 }
+
+// RecordTrust associates a verified SSH fingerprint with its actual endpoint.
+// Switching endpoints invalidates previous completion and resume markers.
+func RecordTrust(path, role, host, fp string) error {
+	path = StatePath(path)
+	s, err := LoadState(path)
+	if err != nil {
+		return err
+	}
+	if s.TrustedHosts == nil {
+		s.TrustedHosts = map[string]string{}
+	}
+	if s.FingerprintsTrusted == nil {
+		s.FingerprintsTrusted = map[string]string{}
+	}
+	if s.TrustedHosts[role] != host || s.FingerprintsTrusted[role] != fp {
+		s.WorkerEvidence = ""
+		s.WorkerVerifiedAt = 0
+		s.Completed = nil
+		s.BringUp = ""
+		s.DeploymentStep = ""
+	}
+	s.TrustedHosts[role] = host
+	s.FingerprintsTrusted[role] = fp
+	return SaveState(path, s)
+}

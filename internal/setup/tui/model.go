@@ -555,6 +555,12 @@ func (m *Model) rebuildMenu() {
 		return ordered[i].Recommended && !ordered[j].Recommended
 	})
 	for _, a := range ordered {
+		// The guided path has a single deployment approval. Individual remote
+		// operations are maintenance commands, never a shortcut in the menu.
+		switch a.ID {
+		case "hub.host-init", "hub.sync", "hub.install-tools", "hub.secrets", "hub.bring-up", "spoke.host-init", "spoke.sync", "spoke.install-tools", "spoke.provision", "spoke.secrets", "tailnet.join", "tailnet.switch":
+			continue
+		}
 		m.menu = append(m.menu, menuItem{action: a})
 	}
 }

@@ -17,7 +17,7 @@ func Preflight(_ context.Context, cfgPath string, lookPath LookPathFunc) Preflig
 	if lookPath == nil {
 		lookPath = exec.LookPath
 	}
-	requiredTools := []string{"ssh", "git", "sops", "age"}
+	requiredTools := []string{"ssh", "git", "sops", "age", "tailscale"}
 	optionalTools := []string{"terraform", "ansible-playbook", "kubectl", "docker", "helm"}
 
 	var checks []CheckResult

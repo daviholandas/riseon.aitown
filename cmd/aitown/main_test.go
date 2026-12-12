@@ -16,7 +16,7 @@ import (
 func TestRootCommandTreeIsFlatDiscoverableAndGrouped(t *testing.T) {
 	want := map[string]string{
 		"configure": groupSetup, "provision": groupDeploy, "setup": groupDeploy,
-		"status": groupVerify, "preflight": groupVerify, "smoke": groupVerify, "security": groupVerify,
+		"release": groupVerify, "status": groupVerify, "preflight": groupVerify, "smoke": groupVerify, "security": groupVerify,
 		"ssh": groupAccess, "tunnel": groupAccess, "kubeconfig": groupAccess,
 		"factory": groupFactory, "gitops": groupFactory, "repo": groupFactory, "skills": groupTools,
 	}
@@ -65,7 +65,9 @@ func TestRemovedCommandsStayRemoved(t *testing.T) {
 		}
 	}
 	for _, path := range [][]string{{"configure", "config", "set"}, {"configure", "provider", "sync"}, {"configure", "host-key", "trust"},
-		{"configure", "tailnet", "join"}, {"configure", "secrets", "apply"}, {"provision", "init"}, {"provision", "sync"}, {"skills", "capabilities"}} {
+		{"configure", "tailnet", "join"}, {"configure", "secrets", "apply"}, {"configure", "secrets", "prepare"},
+		{"configure", "plan"}, {"configure", "apply"}, {"configure", "resume"}, {"configure", "verify"}, {"release", "check"},
+		{"provision", "init"}, {"provision", "sync"}, {"skills", "capabilities"}} {
 		if c, _, err := rootCmd.Find(path); err != nil || c.CommandPath() != "aitown "+strings.Join(path, " ") {
 			t.Errorf("%s is missing", strings.Join(path, " "))
 		}
@@ -81,8 +83,9 @@ func TestCapabilitiesCommandJSONOutput(t *testing.T) {
 	os.Stdout = w
 	defer func() { os.Stdout = oldStdout }()
 
+	oldJSON := flagJSON
 	flagJSON = true
-	defer func() { flagJSON = false }()
+	defer func() { flagJSON = oldJSON }()
 
 	if err := capabilitiesCmd.RunE(capabilitiesCmd, nil); err != nil {
 		t.Fatalf("capabilitiesCmd failed: %v", err)

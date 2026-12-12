@@ -65,8 +65,15 @@ func UpdateProfileValues(ctx context.Context, runner secrets.CommandRunner, prof
 	if err != nil {
 		return err
 	}
+	changed := false
 	for k, v := range kv {
-		entries[k] = v
+		if entries[k] != v {
+			changed = true
+			entries[k] = v
+		}
+	}
+	if !changed {
+		return nil
 	}
 	return encryptDoc(ctx, runner, profile, keysFile, doc)
 }
