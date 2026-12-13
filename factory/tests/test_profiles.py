@@ -32,6 +32,30 @@ def test_profile_set_is_exact():
 
 
 @pytest.mark.parametrize("name", ALL)
+def test_web_research_uses_gateway_without_keyless_fallback(name):
+    web = cfg(name)["web"]
+    for backend in ("backend", "search_backend", "extract_backend"):
+        assert web[backend] == "firecrawl"
+    assert web["keyless_fallback"] is False
+
+
+def test_lead_policy_replaces_untrusted_web_settings():
+    policy = installer.load_yaml(REPO / "config" / "config-policy" / "architect-lead.yaml")
+    old = {"backend": "auto", "search_backend": "auto", "extract_backend": "auto", "keyless_fallback": True}
+    installed = installer.apply_policy({"web": old}, policy)
+    for key in old:
+        assert installed["web"][key] == cfg("architect-lead")["web"][key]
+
+
+def test_hub_telegram_api_and_file_downloads_use_the_gateway(monkeypatch):
+    gateway = "http://aitown-credential-gateway:8080/telegram"
+    monkeypatch.setenv("AITOWN_TELEGRAM_BOT_API_URL", gateway + "/")
+    policy = installer.home_policy()
+    assert policy["platforms.telegram.extra.base_url"] == gateway + "/bot"
+    assert policy["platforms.telegram.extra.base_file_url"] == gateway + "/file/bot"
+
+
+@pytest.mark.parametrize("name", ALL)
 def test_distribution_manifest(name):
     manifest = yaml.safe_load((PROFILES / name / "distribution.yaml").read_text(encoding="utf-8"))
     assert manifest["name"] == name

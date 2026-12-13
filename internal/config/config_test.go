@@ -71,3 +71,22 @@ func TestResolvePathUsesEnvOverride(t *testing.T) {
 		t.Fatalf("expected %q, got %q", custom, got)
 	}
 }
+
+func TestPrivateSSHRoutePreservesDNSHost(t *testing.T) {
+	c := ExampleConfig()
+	host := c.Hub.Host
+	c.Hub.UseTailnet = true
+	for _, addr := range []string{"", "100.63.0.1", "100.128.0.1"} {
+		c.Hub.TailscaleIP = addr
+		if c.Validate() == nil {
+			t.Errorf("accepted invalid Tailnet address %q", addr)
+		}
+	}
+	c.Hub.TailscaleIP = "100.64.0.1"
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if c.Hub.EffectiveHost() != c.Hub.TailscaleIP || c.Hub.Host != host || c.Spoke.EffectiveHost() != c.Spoke.Host {
+		t.Fatalf("unexpected SSH route %+v", c.Hub)
+	}
+}

@@ -4,24 +4,82 @@
     name: nftables
     state: present
 
+- name: Refuse legacy ssh_public_enabled override outside lockdown-ssh
+  ansible.builtin.assert:
+    that:
+      - ssh_public_enabled | default(true) | bool
+    fail_msg: "Close public SSH only through aitown security lockdown-ssh."
+
+- name: Validate optional hub_tailnet_ip is inside CGNAT 100.64.0.0/10
+  ansible.builtin.assert:
+    that:
+      - hub_tailnet_ip | default('') == '' or (hub_tailnet_ip is match('^100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\.(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])$'))
+    fail_msg: "hub_tailnet_ip must be empty or a valid 100.64.0.0/10 Tailnet IPv4 address."
+
+# The confirmed ruleset is the durable source of truth, even if the repo is re-synced.
+- name: Detect confirmed Tailnet-only policy in the boot ruleset
+  ansible.builtin.command:
+    argv:
+      - grep
+      - -F
+      - -e
+      - 'comment "aitown-ssh-tailnet"'
+      - -e
+      - '# Public SSH disabled (Tailnet-only lockdown'
+      - /etc/nftables.conf
+  register: aitown_ssh_policy
+  changed_when: false
+  failed_when: aitown_ssh_policy.rc not in [0, 1]
+  check_mode: false
+
+- name: Preserve a confirmed SSH lockdown across every subsequent convergence
+  ansible.builtin.set_fact:
+    aitown_ssh_locked: "{{ aitown_ssh_policy.rc == 0 }}"
+
 - name: Verify active Tailnet IPv4 before disabling public SSH
   ansible.builtin.command: tailscale ip -4
   register: tailscale_ipv4_check
   changed_when: false
   failed_when: false
   when:
-    - not (ssh_public_enabled | default(true) | bool)
+    - aitown_ssh_locked or not (ssh_public_enabled | default(true) | bool)
     - not ansible_check_mode
 
 - name: Abort public SSH lockdown if Tailscale interface has no active Tailnet IPv4
   ansible.builtin.assert:
     that:
       - tailscale_ipv4_check.rc == 0
-      - (tailscale_ipv4_check.stdout | trim) is match('^100\.')
-    fail_msg: "Refusing to close public port 22/tcp because tailscale0 does not have an active 100.x Tailnet IPv4 address."
+      - (tailscale_ipv4_check.stdout_lines | length) == 1
+      - (tailscale_ipv4_check.stdout | trim) is match('^100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.')
+    fail_msg: "Refusing to close public port 22/tcp because tailscale0 does not have an active 100.64.0.0/10 Tailnet IPv4 address."
   when:
-    - not (ssh_public_enabled | default(true) | bool)
+    - aitown_ssh_locked or not (ssh_public_enabled | default(true) | bool)
     - not ansible_check_mode
+
+- name: Check for an active SSH lockdown verification window
+  ansible.builtin.stat:
+    path: /run/aitown-ssh-pending
+  register: aitown_ssh_pending
+  when: not ansible_check_mode
+
+- name: Refuse nftables reload while SSH lockdown verification is pending
+  ansible.builtin.assert:
+    that:
+      - not aitown_ssh_pending.stat.exists
+    fail_msg: "Cannot reload nftables while /run/aitown-ssh-pending is active."
+  when: not ansible_check_mode
+
+# The CLI approves this exact digest. Staging must never reload the live firewall.
+- name: Stage validated Tailnet-only rules for an independently approved SSH lockdown
+  ansible.builtin.template:
+    src: nftables.conf.j2
+    dest: /etc/aitown-nftables-tailnet.conf
+    owner: root
+    group: root
+    mode: "0644"
+    validate: "nft -c -f %s"
+  vars:
+    aitown_stage_lockdown: true
 
 - name: Render role-aware /etc/nftables.conf ({{ node_role }})
   ansible.builtin.template:

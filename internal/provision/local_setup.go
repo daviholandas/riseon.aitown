@@ -34,8 +34,8 @@ type SetupOptions struct {
 const StatusAwaitingTailnet = "awaiting-tailnet"
 
 // AwaitingTailnetNext is what the operator does after a setup that ended in StatusAwaitingTailnet.
-const AwaitingTailnetNext = "Join the nodes (aitown tailnet join --target hub, then spoke and workstation), put the " +
-	"reported IPs in HUB_TAILNET_IP and SPOKE_TAILNET_IP of the hub-core profile, run aitown secrets apply --target hub, " +
+const AwaitingTailnetNext = "Join the nodes (aitown configure tailnet join --target hub, then spoke and workstation), put the " +
+	"reported IPs in HUB_TAILNET_IP and SPOKE_TAILNET_IP of the hub-core profile, run aitown configure secrets apply --target hub, " +
 	"then re-run the same provision or setup command"
 
 // HostHasIP reports whether ip is assigned to one of this host's network interfaces.
@@ -148,7 +148,7 @@ func defaultLocalExec(ctx context.Context, dir, name string, args ...string) err
 	cmd.Dir = dir
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
-	cmd.Stdout = os.Stdout
+	cmd.Stdout = os.Stderr
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("%s %s failed: %w (%s)", name, strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
 	}
@@ -274,7 +274,7 @@ func ApplySetup(ctx context.Context, opts SetupOptions) (ExecutionReport, error)
 			return ExecutionReport{}, err
 		}
 	}
-	if os.Geteuid() == 0 {
+	if os.Geteuid() == 0 && opts.Role == "hub" {
 		_ = os.MkdirAll("/var/lib/aitown", 0o750)
 		_ = os.WriteFile(fmt.Sprintf("/var/lib/aitown/%s-ready", opts.Role), []byte(plan.Hash+"\n"), 0o600)
 	}

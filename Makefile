@@ -18,7 +18,7 @@ credential-gateway-build:
 	@mise x go -- go build -o bin/credential-gateway ./cmd/credential-gateway
 
 cli-test:
-	@mise x go -- bash -c "go vet ./... && go test -race ./..."
+	@mise x go -- bash -c "CGO_ENABLED=1 go vet ./... && CGO_ENABLED=1 go test -race ./..."
 
 cli-install:
 	@MISE_AUTO_INSTALL=false mise x go -- go install ./cmd/aitown
@@ -44,7 +44,7 @@ security-static: cli-build
 	@./bin/aitown security audit --static --json
 
 lockdown-ssh: cli-build
-	@./bin/aitown security lockdown-ssh --target "$(TARGET)"
+	@./bin/aitown security lockdown-ssh --target "$(TARGET)" $(if $(APPROVE_PLAN),--approve-plan "$(APPROVE_PLAN)",--dry-run)
 
 preflight: cli-build
 	@./bin/aitown preflight
@@ -70,7 +70,7 @@ provision: cli-build
 	@./bin/aitown provision --target "$(TARGET)" --approve-plan "$(APPROVE_PLAN)"
 
 secrets-apply: cli-build
-	@./bin/aitown secrets apply --target "$(TARGET)" --json
+	@./bin/aitown configure secrets apply --target "$(TARGET)" --json
 
 smoke: cli-build
 	@./bin/aitown smoke --json
@@ -78,7 +78,7 @@ smoke: cli-build
 host-key-trust: cli-build
 	@test -n "$(HOST)" || { echo "ERROR: HOST=<ip-or-dns> is required" >&2; exit 1; }
 	@test -n "$(FINGERPRINT)" || { echo "ERROR: FINGERPRINT=SHA256:... is required" >&2; exit 1; }
-	@./bin/aitown host-key trust --host "$(HOST)" --fingerprint "$(FINGERPRINT)"
+	@./bin/aitown configure host-key trust --host "$(HOST)" --fingerprint "$(FINGERPRINT)"
 
 hub-toolchains-sync:
 	@docker compose -f hub/compose.yaml --profile init run --rm sandbox-toolchains-init
@@ -179,7 +179,7 @@ backup-restore-drill:
 	if [ "$$(id -u)" -eq 0 ]; then KEEP="$(KEEP)" "$$run"; else sudo env KEEP="$(KEEP)" "$$run"; fi
 
 # Write the host-derived Hub variables (DOCKER_GID, BROKER_SOCKET_GID) into $(AITOWN_ENV_FILE). `aitown setup --role hub`
-# does this automatically; re-run after `aitown secrets apply` replaced the file. Other lines are preserved.
+# does this automatically; re-run after `aitown configure secrets apply` replaced the file. Other lines are preserved.
 hub-env-sync:
 	@set -euo pipefail; \
 	f="$(AITOWN_ENV_FILE)"; \

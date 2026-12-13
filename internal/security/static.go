@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -322,7 +323,27 @@ func containsAny(items []string, substrs ...string) bool {
 	return false
 }
 
+// gitTracked returns the set of files git tracks in repoDir, or nil when repoDir is not a git work tree (or git is
+// missing), in which case every file counts as committed.
+func gitTracked(repoDir string) map[string]bool {
+	out, err := exec.Command("git", "-C", repoDir, "ls-files", "-z").Output()
+	if err != nil {
+		return nil
+	}
+	set := map[string]bool{}
+	for _, name := range strings.Split(string(out), "\x00") {
+		if name != "" {
+			set[name] = true
+		}
+	}
+	return set
+}
+
+// scanRepoTrees looks for plaintext keys in every file under repoDir, but for personal identifiers only in files
+// that can be committed: generated, gitignored files (terraform.tfvars, .sops.yaml written by `aitown configure`)
+// legitimately hold the operator's own domain and never leave the workstation.
 func scanRepoTrees(repoDir string) (secretFiles, personalFiles []string) {
+	tracked := gitTracked(repoDir)
 	skipDirs := map[string]bool{
 		".git": true, ".venv": true, ".terraform": true,
 		".pytest_cache": true, "__pycache__": true, "bin": true,
@@ -353,6 +374,9 @@ func scanRepoTrees(repoDir string) (secretFiles, personalFiles []string) {
 		txt := string(raw)
 		if ageSecretRE.MatchString(txt) || privateKeyHeaderRE.MatchString(txt) {
 			secretFiles = append(secretFiles, rel)
+		}
+		if tracked != nil && !tracked[filepath.ToSlash(rel)] {
+			return nil
 		}
 		for _, lit := range leakLiterals {
 			if strings.Contains(txt, lit) {

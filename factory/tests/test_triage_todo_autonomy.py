@@ -397,6 +397,8 @@ def test_plugin_api_queue_specify_and_action_routes(tmp_path, monkeypatch):
 
 
 def test_telegram_commands_fila_promote_archive_reassign_specify_and_fluxo(tmp_path, monkeypatch):
+    # Keep queue status offline even when kubectl and the fixture observer config exist.
+    monkeypatch.setattr(plugin_tools.fp, "observer_available", lambda kubeconfig=None: False)
     ctx, kb = _setup_repo_ok(monkeypatch, tmp_path)
     kb.boards.append({"slug": "factory", "name": "Factory", "description": ""})
     parent = kb.create_card(title="Onboarding", assignee="engineer", blocked=True)
@@ -432,6 +434,7 @@ def test_telegram_commands_fila_promote_archive_reassign_specify_and_fluxo(tmp_p
     assert "especificado" in spec_out and triage2["status"] == "todo"
 
     st = json.loads(plugin_tools.factory_status({}))
+    assert st["argocd_applications"] == []
     assert any(p["id"] == todo_card["id"] for p in st["parked_queue"])
     assert st["other_boards_summary"][0]["board"] == "factory"
 

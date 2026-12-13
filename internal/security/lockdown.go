@@ -2,95 +2,153 @@ package security
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	_ "embed"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"fmt"
-	"path"
+	"net/netip"
 	"strings"
+	"time"
 
 	"github.com/daviholandas/riseon.aitown/internal/config"
 	"github.com/daviholandas/riseon.aitown/internal/sshx"
 )
 
-// LockdownResult describes a Tailnet-only SSH firewall lockdown outcome for one VPS node.
+//go:embed lockdown.sh
+var lockdownScript string
+
+// LockdownResult describes the exact host and policies covered by approval.
 type LockdownResult struct {
-	Target    string `json:"target"`
-	Status    string `json:"status"` // planned | locked
-	TailnetIP string `json:"tailnet_ip,omitempty"`
-	Command   string `json:"command"`
-	Detail    string `json:"detail"`
+	Target      sshx.Target `json:"target"`
+	Status      string      `json:"status"`
+	TailnetIP   string      `json:"tailnet_ip"`
+	User        string      `json:"user"`
+	Fingerprint string      `json:"fingerprint"`
+	PolicyHash  string      `json:"policy_hash"`
+	Command     string      `json:"command"`
+	Detail      string      `json:"detail"`
 }
 
-// LockdownSSH restricts SSH ingress strictly to tailscale0 after verifying active Tailnet IPv4 connectivity.
-func LockdownSSH(ctx context.Context, client *sshx.Client, target, remoteRepoDir string, dryRun bool) ([]LockdownResult, error) {
-	t := strings.ToLower(strings.TrimSpace(target))
-	if t == "" {
-		t = "all"
+type LockdownReport struct {
+	Hash    string           `json:"hash"`
+	Results []LockdownResult `json:"results"`
+}
+
+func validLockdownHash(h string) bool {
+	_, err := hex.DecodeString(h)
+	return err == nil && len(h) == sha256.Size*2 && h == strings.ToLower(h)
+}
+
+// LockdownSSH inspects all targets over verified Tailnet SSH before making any
+// change. Each staged firewall is confirmed from a new, non-multiplexed session.
+func LockdownSSH(ctx context.Context, client *sshx.Client, cfg config.Config, target string, dryRun bool, approval string, onLocked func(sshx.Target) error) (LockdownReport, error) {
+	var report LockdownReport
+	if client == nil {
+		return report, errors.New("SSH client required for Tailnet verification")
 	}
-	var roles []sshx.Target
-	switch t {
-	case "hub":
-		roles = []sshx.Target{sshx.TargetHub}
-	case "spoke":
-		roles = []sshx.Target{sshx.TargetSpoke}
+	if !dryRun && !validLockdownHash(approval) {
+		return report, errors.New("SSH lockdown requires separate --approve-plan <sha256> from security lockdown-ssh --dry-run")
+	}
+	roles := []sshx.Target{sshx.TargetHub, sshx.TargetSpoke}
+	switch target {
 	case "all":
-		roles = []sshx.Target{sshx.TargetHub, sshx.TargetSpoke}
+	case "hub", "spoke":
+		roles = []sshx.Target{sshx.Target(target)}
 	default:
-		return nil, fmt.Errorf("invalid target %q (allowed: hub, spoke, all)", target)
+		return report, errors.New("lockdown target must be hub, spoke or all")
 	}
-
-	repo := strings.TrimSpace(remoteRepoDir)
-	if repo == "" {
-		repo = config.RemoteRepoDir
-	}
-	if strings.ContainsAny(repo, " \t\r\n;&|`$<>'\"") {
-		return nil, fmt.Errorf("invalid remote repository path %q", remoteRepoDir)
-	}
-	repo = path.Clean(repo)
-
-	var results []LockdownResult
+	sessions := make(map[sshx.Target]*sshx.PinnedSession)
 	for _, role := range roles {
-		playbook := path.Join(repo, "ansible", string(role)+".yml")
-		cmd := fmt.Sprintf("sudo ansible-playbook -i localhost, -c local --tags nftables -e ssh_public_enabled=false %s", playbook)
-		if dryRun {
-			results = append(results, LockdownResult{
-				Target:  string(role),
-				Status:  "planned",
-				Command: cmd,
-				Detail:  "dry-run: would verify active 100.x Tailnet IPv4 and disable public port 22/tcp",
-			})
-			continue
+		host := cfg.Hub
+		if role == sshx.TargetSpoke {
+			host = cfg.Spoke
 		}
-		if client == nil {
-			return results, fmt.Errorf("ssh client is required when --dry-run is false")
-		}
-
-		ipOut, err := client.Run(ctx, role, "tailscale ip -4")
+		ip, err := netip.ParseAddr(host.TailscaleIP)
 		if err != nil {
-			return results, fmt.Errorf("abort %s lockdown (tailscale precheck failed): %w", role, err)
+			return report, fmt.Errorf("join %s to the Tailnet before requesting lockdown", role)
 		}
-		tailnetIP := firstNonEmptyLine(ipOut)
-		if !strings.HasPrefix(tailnetIP, "100.") {
-			return results, fmt.Errorf("abort %s lockdown: tailscale0 has no active 100.x IPv4 address (got %q)", role, tailnetIP)
+		session, err := client.PinTailnet(role, ip)
+		if err != nil {
+			return report, err
 		}
-
-		if _, err := client.Run(ctx, role, cmd); err != nil {
-			return results, fmt.Errorf("apply nftables SSH lockdown on %s: %w", role, err)
+		if len(report.Results) > 0 && (report.Results[0].TailnetIP == ip.String() || report.Results[0].Fingerprint == session.Fingerprint()) {
+			return report, errors.New("Hub and Spoke require distinct SSH identities and Tailnet addresses")
 		}
-		results = append(results, LockdownResult{
-			Target:    string(role),
-			Status:    "locked",
-			TailnetIP: tailnetIP,
-			Command:   cmd,
-			Detail:    "public port 22/tcp disabled; SSH permitted strictly on tailscale0 (" + tailnetIP + ")",
+		sessions[role] = session
+		command := fmt.Sprintf("sudo -n bash -s -- inspect %s %s", role, ip)
+		out, err := runLockdown(ctx, session, command)
+		if err != nil || !validLockdownHash(out) {
+			return report, fmt.Errorf("%s Tailnet preflight failed: check pinned SSH identity, passwordless sudo, Tailscale and the staged nftables policy", role)
+		}
+		report.Results = append(report.Results, LockdownResult{
+			Target: role, Status: "planned", TailnetIP: ip.String(), User: host.SSHUser,
+			Fingerprint: session.Fingerprint(), PolicyHash: out, Command: "nft -f /etc/aitown-nftables-tailnet.conf",
+			Detail: "Disable public SSH on port 22, verify a fresh Tailnet SSH session with sudo, then persist (120s rollback timer)",
 		})
 	}
-	return results, nil
-}
-
-func firstNonEmptyLine(s string) string {
-	for _, line := range strings.Split(s, "\n") {
-		if trimmed := strings.TrimSpace(line); trimmed != "" {
-			return trimmed
+	data, err := json.Marshal(report.Results)
+	if err != nil {
+		return report, err
+	}
+	report.Hash = fmt.Sprintf("%x", sha256.Sum256(append(data, lockdownScript...)))
+	if dryRun {
+		return report, nil
+	}
+	if approval != report.Hash {
+		return report, errors.New("SSH lockdown plan changed: run --dry-run again and obtain separate approval")
+	}
+	for i := range report.Results {
+		row := &report.Results[i]
+		if err := sessions[row.Target].SaveTailnetPin(); err != nil {
+			return report, fmt.Errorf("pin %s private SSH route before applying: %w", row.Target, err)
+		}
+		if err := applyLockdown(ctx, sessions[row.Target], *row); err != nil {
+			row.Status = "failed"
+			return report, err
+		}
+		row.Status = "locked"
+		row.Detail = "Confirmed fresh Tailnet SSH and persisted the verified firewall policy"
+		if onLocked != nil {
+			if err := onLocked(row.Target); err != nil {
+				return report, fmt.Errorf("%s SSH locked, could not record private route; set %s.use_tailnet=true: %w", row.Target, row.Target, err)
+			}
 		}
 	}
-	return ""
+	return report, nil
+}
+
+func runLockdown(ctx context.Context, s *sshx.PinnedSession, command string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 35*time.Second)
+	defer cancel()
+	out, err := s.Run(ctx, strings.NewReader(lockdownScript), command)
+	return strings.TrimSpace(out), err
+}
+
+func applyLockdown(ctx context.Context, s *sshx.PinnedSession, row LockdownResult) error {
+	var token [16]byte
+	if _, err := rand.Read(token[:]); err != nil {
+		return err
+	}
+	command := func(mode string) string {
+		return fmt.Sprintf("sudo -n bash -s -- %s %s %s %s %x", mode, row.Target, row.TailnetIP, row.PolicyHash, token)
+	}
+	for _, mode := range []string{"stage", "commit"} {
+		reply, err := runLockdown(ctx, s, command(mode))
+		if err == nil && reply != fmt.Sprintf("%s:%x", mode, token) {
+			err = errors.New("missing host confirmation")
+		}
+		if err != nil {
+			// Try to recover immediately even on operator cancellation. The host
+			// timer remains independent of the workstation and this connection.
+			_, recoveryErr := runLockdown(context.WithoutCancel(ctx), s, command("rollback"))
+			if recoveryErr != nil {
+				return fmt.Errorf("%s lockdown %s failed and recovery could not be confirmed; allow 120s for host rollback and verify access: %w", row.Target, mode, err)
+			}
+			return fmt.Errorf("%s lockdown %s failed; recovery requested, verify access before retrying: %w", row.Target, mode, err)
+		}
+	}
+	return nil
 }

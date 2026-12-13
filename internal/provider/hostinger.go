@@ -69,7 +69,11 @@ func (c *HostingerClient) doJSON(ctx context.Context, method, path string, paylo
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("hostinger %s %s: HTTP %d: %s", method, path, resp.StatusCode, strings.TrimSpace(string(raw)))
+		detail := strings.TrimSpace(string(raw))
+		if len(detail) > 300 {
+			detail = detail[:300] + "..."
+		}
+		return fmt.Errorf("hostinger %s %s: HTTP %d: %s", method, path, resp.StatusCode, detail)
 	}
 	if out != nil && len(raw) > 0 {
 		if err := json.Unmarshal(raw, out); err != nil {
@@ -79,44 +83,82 @@ func (c *HostingerClient) doJSON(ctx context.Context, method, path string, paylo
 	return nil
 }
 
+// hostingerVM is one virtual machine as the Hostinger VPS API returns it (VirtualMachineResource).
+type hostingerVM struct {
+	ID       json.Number `json:"id"`
+	Hostname string      `json:"hostname"`
+	State    string      `json:"state"`
+	Plan     string      `json:"plan"`
+	CPUs     int         `json:"cpus"`
+	Memory   int         `json:"memory"`
+	IPv4     []struct {
+		Address string `json:"address"`
+	} `json:"ipv4"`
+	IPv6 []struct {
+		Address string `json:"address"`
+	} `json:"ipv6"`
+	Template *struct {
+		Name string `json:"name"`
+	} `json:"template"`
+}
+
+func (vm hostingerVM) info() VPSInfo {
+	info := VPSInfo{ID: vm.ID.String(), Hostname: vm.Hostname, State: vm.State, Plan: vm.Plan, CPUs: vm.CPUs, Memory: vm.Memory}
+	if len(vm.IPv4) > 0 {
+		info.IPv4 = vm.IPv4[0].Address
+	}
+	if len(vm.IPv6) > 0 {
+		info.IPv6 = vm.IPv6[0].Address
+	}
+	if vm.Template != nil {
+		info.OS = vm.Template.Name
+	}
+	return info
+}
+
 // Inspect returns VM metadata from Hostinger.
 func (c *HostingerClient) Inspect(ctx context.Context, vpsID string) (VPSInfo, error) {
 	vpsID = strings.TrimSpace(vpsID)
 	if vpsID == "" {
 		return VPSInfo{}, errors.New("vps id is required")
 	}
-	var raw struct {
-		ID       json.Number `json:"id"`
-		Hostname string      `json:"hostname"`
-		State    string      `json:"state"`
-		IPv4     []struct {
-			Address string `json:"address"`
-		} `json:"ipv4"`
-		IPv6 []struct {
-			Address string `json:"address"`
-		} `json:"ipv6"`
-		Template *struct {
-			Name string `json:"name"`
-		} `json:"template"`
-	}
+	var raw hostingerVM
 	if err := c.doJSON(ctx, http.MethodGet, "/api/vps/v1/virtual-machines/"+vpsID, nil, &raw); err != nil {
 		return VPSInfo{}, err
 	}
-	info := VPSInfo{
-		ID:       raw.ID.String(),
-		Hostname: raw.Hostname,
-		State:    raw.State,
+	return raw.info(), nil
+}
+
+// List returns every VPS of the account that owns the token (GET /api/vps/v1/virtual-machines). The API answers with
+// a bare array and does not paginate this endpoint; a {"data": [...]} wrapper is accepted too.
+func (c *HostingerClient) List(ctx context.Context) ([]VPSInfo, error) {
+	var raw json.RawMessage
+	if err := c.doJSON(ctx, http.MethodGet, "/api/vps/v1/virtual-machines", nil, &raw); err != nil {
+		return nil, err
 	}
-	if len(raw.IPv4) > 0 {
-		info.IPv4 = raw.IPv4[0].Address
+	var vms []hostingerVM
+	trimmed := bytes.TrimSpace(raw)
+	switch {
+	case bytes.HasPrefix(trimmed, []byte("[")):
+		if err := json.Unmarshal(trimmed, &vms); err != nil {
+			return nil, fmt.Errorf("decode hostinger VM list: %w", err)
+		}
+	case bytes.HasPrefix(trimmed, []byte("{")):
+		var wrapped struct {
+			Data []hostingerVM `json:"data"`
+		}
+		if err := json.Unmarshal(trimmed, &wrapped); err != nil {
+			return nil, fmt.Errorf("decode hostinger VM list: %w", err)
+		}
+		vms = wrapped.Data
+	default:
+		return nil, errors.New("decode hostinger VM list: unexpected response shape")
 	}
-	if len(raw.IPv6) > 0 {
-		info.IPv6 = raw.IPv6[0].Address
+	infos := make([]VPSInfo, 0, len(vms))
+	for _, vm := range vms {
+		infos = append(infos, vm.info())
 	}
-	if raw.Template != nil {
-		info.OS = raw.Template.Name
-	}
-	return info, nil
+	return infos, nil
 }
 
 // Recreate triggers a destructive OS reinstall on Hostinger VPS.

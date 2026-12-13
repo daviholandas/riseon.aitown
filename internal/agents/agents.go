@@ -19,7 +19,7 @@ type CommandCapability struct {
 	Description string `json:"description"`
 }
 
-// Manifest is the machine-readable capability index returned by `aitown capabilities --json`.
+// Manifest is the machine-readable capability index returned by `aitown skills capabilities --json`.
 type Manifest struct {
 	SchemaVersion int                 `json:"schema_version"`
 	Architecture  string              `json:"architecture"`
@@ -51,21 +51,25 @@ func BuildManifest(skillsFS fs.FS) Manifest {
 		Architecture:  "dual-vps-hub-spoke",
 		Skills:        skillNames,
 		Capabilities: []CommandCapability{
-			{Command: "aitown init", Target: "workstation", Mutates: true, PlanGated: false, Description: "Initialize workstation config (~/.config/aitown/config.yaml)"},
+			{Command: "aitown configure", Target: "workstation", Mutates: true, PlanGated: false, Description: "Guided TUI (or `configure status --json` without a terminal) for workstation, provider, DNS, Hub, tailnet, Spoke and SSH lockdown; API tokens stay in memory and are never written to disk; the commands below are the same steps for scripts and CI"},
+			{Command: "aitown configure config show|get|set", Target: "workstation", Mutates: true, PlanGated: false, Description: "Show or change config.yaml values by dotted key (hub.host, provider.hub_vps_id, ...); writes only when the result validates"},
+			{Command: "aitown configure provider vps", Target: "workstation", Mutates: false, PlanGated: false, Description: "List the provider account's VPS (id, name, state, plan, IPv4) using $HOSTINGER_API_TOKEN from the environment; the token is never printed or stored"},
+			{Command: "aitown configure provider sync [--dry-run]", Target: "workstation", Mutates: true, PlanGated: false, Description: "Fill provider.hub_vps_id/spoke_vps_id and the bootstrap IPs in config.yaml from the account; ids already in the config pin each role, ambiguity is an error, nodes already on the tailnet keep their host"},
 			{Command: "aitown preflight", Target: "workstation", Mutates: false, PlanGated: false, Description: "Verify local tools, SSH key, and Hub/Spoke configuration"},
-			{Command: "aitown host-key trust", Target: "workstation", Mutates: true, PlanGated: false, Description: "Verify out-of-band SHA256 host key and update known_hosts"},
-			{Command: "aitown host sync --target hub|spoke|all", Target: "all", Mutates: true, PlanGated: false, Description: "Ship the committed tree (git archive) to /opt/aitown on Hub/Spoke over SSH"},
-			{Command: "aitown tailnet join --target hub|spoke|workstation", Target: "all", Mutates: true, PlanGated: false, Description: "Enroll a node in Headscale with a single-use tagged pre-auth key passed on stdin"},
+			{Command: "aitown configure host-key trust", Target: "workstation", Mutates: true, PlanGated: false, Description: "Verify out-of-band SHA256 host key and update known_hosts"},
+			{Command: "aitown provision init --target hub|spoke", Target: "all", Mutates: true, PlanGated: false, Description: "Create the non-root admin user and harden SSH on a fresh VPS; then sets <target>.ssh_user to that user in config.yaml"},
+			{Command: "aitown provision sync --target hub|spoke|all", Target: "all", Mutates: true, PlanGated: false, Description: "Ship the committed tree (git archive) to /opt/aitown on Hub/Spoke over SSH"},
+			{Command: "aitown configure tailnet join --target hub|spoke|workstation", Target: "all", Mutates: true, PlanGated: false, Description: "Enroll a node in Headscale with a single-use tagged pre-auth key passed on stdin; records the node's tailnet IPv4 in config.yaml"},
+			{Command: "aitown configure tailnet switch", Target: "workstation", Mutates: true, PlanGated: false, Description: "Point hub.host and spoke.host at their Headscale names once both nodes and the workstation are on the tailnet and the names resolve to the recorded IPs"},
 			{Command: "aitown setup --role hub|spoke", Target: "all", Mutates: true, PlanGated: true, Description: "Converge Hub (Docker/gVisor) or Spoke (K3s/ArgoCD) locally via SHA256 plan approval"},
 			{Command: "aitown provision --target hub|spoke|all", Target: "all", Mutates: true, PlanGated: true, Description: "Orchestrate Hub and Spoke provisioning from workstation over SSH"},
-			{Command: "aitown secrets apply --target hub|spoke|all", Target: "all", Mutates: true, PlanGated: false, Description: "Stream SOPS+age secrets to Hub/Spoke without uploading age key"},
+			{Command: "aitown configure secrets apply --target hub|spoke|all", Target: "all", Mutates: true, PlanGated: false, Description: "Stream SOPS+age secrets to Hub/Spoke without uploading age key"},
 			{Command: "aitown security audit --static", Target: "workstation", Mutates: false, PlanGated: false, Description: "Run static security invariants audit across Hub, Spoke, Ansible, and Factory"},
-			{Command: "aitown doctor", Target: "all", Mutates: false, PlanGated: false, Description: "Inspect Hub and Spoke readiness over SSH"},
 			{Command: "aitown smoke", Target: "all", Mutates: false, PlanGated: false, Description: "Run end-to-end Hub and Spoke verification probes"},
-			{Command: "aitown status", Target: "all", Mutates: false, PlanGated: false, Description: "Show Hub, Spoke, and Software Factory health table"},
+			{Command: "aitown status [--strict] [--watch]", Target: "all", Mutates: false, PlanGated: false, Description: "Show Hub, Spoke, and Software Factory health table; --strict exits non-zero when a critical check is degraded"},
 			{Command: "aitown tunnel", Target: "all", Mutates: false, PlanGated: false, Description: "Open authenticated SSH port-forwards to private Hub and Spoke dashboards"},
 			{Command: "aitown repo harden", Target: "workstation", Mutates: true, PlanGated: false, Description: "Apply Forgejo or GitHub branch protection rules"},
-			{Command: "aitown factory status|mode|sync|verify", Target: "workstation", Mutates: true, PlanGated: false, Description: "Inspect or toggle absorbed Software Factory execution mode and profiles"},
+			{Command: "aitown factory sync|verify", Target: "workstation", Mutates: true, PlanGated: false, Description: "Apply or verify the managed Software Factory profiles and governance plugins"},
 		},
 	}
 }

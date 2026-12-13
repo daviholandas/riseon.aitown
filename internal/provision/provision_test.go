@@ -115,7 +115,7 @@ func TestApplySetupHubStartsOnlyHeadscaleUntilTailnetIPExists(t *testing.T) {
 		if err != nil {
 			t.Fatalf("env %q: %v", env, err)
 		}
-		if rep.Status != StatusAwaitingTailnet || !strings.Contains(rep.Detail, "aitown tailnet join") {
+		if rep.Status != StatusAwaitingTailnet || !strings.Contains(rep.Detail, "aitown configure tailnet join") {
 			t.Fatalf("env %q: unexpected report %+v", env, rep)
 		}
 		last := ran[len(ran)-1]
@@ -137,8 +137,7 @@ func TestProvisionReportsAwaitingTailnet(t *testing.T) {
 	}
 	client := sshx.NewClient(cfg)
 	client.RunCmd = func(context.Context, string, []string, io.Reader) (string, string, error) {
-		noise := strings.Repeat("TASK [ansible] ok\n", 40)
-		return noise + "{\n  \"status\": \"awaiting-tailnet\"\n}\n", "", nil
+		return "{\n  \"status\": \"awaiting-tailnet\"\n}\n", "", nil
 	}
 	rep, err := Run(context.Background(), ProvisionOptions{Target: "hub", RepoDir: repoDir, Config: cfg, ApprovePlan: plan.Hash, SSH: client})
 	if err != nil {
@@ -266,7 +265,7 @@ func TestProvisionDryRunAndRemoteExecution(t *testing.T) {
 	client := sshx.NewClient(cfg)
 	client.RunCmd = func(_ context.Context, _ string, args []string, _ io.Reader) (string, string, error) {
 		cmds = append(cmds, args[len(args)-1])
-		return "ok", "", nil
+		return `{"status":"applied"}`, "", nil
 	}
 
 	rep, err := Run(context.Background(), ProvisionOptions{
@@ -463,6 +462,28 @@ func TestPreflightReportsMissingAndValidConfig(t *testing.T) {
 	if !rep.Ready {
 		t.Fatalf("expected preflight ready, got %+v", rep)
 	}
+
+	missingTS := Preflight(context.Background(), cfgPath, func(file string) (string, error) {
+		if file == "tailscale" {
+			return "", errors.New("not found")
+		}
+		return "/usr/bin/" + file, nil
+	})
+	if missingTS.Ready {
+		t.Fatalf("expected preflight to fail without tailscale, got %+v", missingTS)
+	}
+	foundTS := false
+	for _, c := range missingTS.Checks {
+		if c.Name == "bin:tailscale" {
+			foundTS = true
+			if !c.Required || c.OK {
+				t.Fatalf("unexpected bin:tailscale check %+v", c)
+			}
+		}
+	}
+	if !foundTS {
+		t.Fatalf("missing bin:tailscale check in %+v", missingTS.Checks)
+	}
 }
 
 func TestApplySetupSpokeSeedsPoliciesOnceThenAppliesRootLast(t *testing.T) {
@@ -515,5 +536,51 @@ func TestApplySetupSpokeSeedsPoliciesOnceThenAppliesRootLast(t *testing.T) {
 	}
 	if !strings.Contains(root, "root-application.yaml") {
 		t.Errorf("root application must be applied after the seed: %s", root)
+	}
+}
+
+func TestPreflightProviderTokenIsAdvisoryAndNeverRevealed(t *testing.T) {
+	tmp := t.TempDir()
+	keyPath := filepath.Join(tmp, "id_ed25519")
+	if err := os.WriteFile(keyPath, []byte("dummy"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.ExampleConfig()
+	cfg.SSH.KeyPath = keyPath
+	cfgPath := filepath.Join(tmp, "config.yaml")
+	if err := config.Save(cfgPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOSTINGER_API_TOKEN", "")
+	look := func(file string) (string, error) { return "/usr/bin/" + file, nil }
+	find := func(rep PreflightReport) CheckResult {
+		for _, c := range rep.Checks {
+			if c.Name == "provider_token" {
+				return c
+			}
+		}
+		t.Fatal("provider_token check missing")
+		return CheckResult{}
+	}
+
+	rep := Preflight(context.Background(), cfgPath, look)
+	missing := find(rep)
+	if missing.OK || missing.Required || !rep.Ready || !strings.Contains(missing.Detail, "HOSTINGER_API_TOKEN") {
+		t.Fatalf("a missing token must warn without blocking the bring-up: %+v ready=%v", missing, rep.Ready)
+	}
+
+	const secret = "tok-secret-value"
+	t.Setenv("HOSTINGER_API_TOKEN", secret)
+	if env := find(Preflight(context.Background(), cfgPath, look)); !env.OK || !strings.Contains(env.Detail, "environment variable") || strings.Contains(env.Detail, secret) {
+		t.Fatalf("the environment must win and stay hidden: %+v", env)
+	}
+
+	cfg.Provider.Name = "generic"
+	if err := config.Save(cfgPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOSTINGER_API_TOKEN", "")
+	if other := find(Preflight(context.Background(), cfgPath, look)); !other.OK {
+		t.Fatalf("a provider without an API needs no token: %+v", other)
 	}
 }

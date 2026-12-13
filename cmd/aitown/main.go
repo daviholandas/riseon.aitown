@@ -17,39 +17,40 @@ import (
 
 	"github.com/daviholandas/riseon.aitown/internal/agents"
 	"github.com/daviholandas/riseon.aitown/internal/config"
-	"github.com/daviholandas/riseon.aitown/internal/credentials"
 	"github.com/daviholandas/riseon.aitown/internal/factorycli"
 	"github.com/daviholandas/riseon.aitown/internal/provision"
 	"github.com/daviholandas/riseon.aitown/internal/readiness"
 	"github.com/daviholandas/riseon.aitown/internal/repoharden"
 	"github.com/daviholandas/riseon.aitown/internal/secrets"
 	"github.com/daviholandas/riseon.aitown/internal/security"
+	"github.com/daviholandas/riseon.aitown/internal/setup"
 	"github.com/daviholandas/riseon.aitown/internal/sshx"
 	"github.com/daviholandas/riseon.aitown/internal/tunnel"
 	"github.com/daviholandas/riseon.aitown/skills"
 )
 
 var (
-	flagConfig      string
-	flagJSON        bool
-	flagRepoDir     string
-	flagTarget      string
-	flagRole        string
-	flagDryRun      bool
-	flagApprovePlan string
-	flagWatch       bool
-	flagInterval    time.Duration
-	flagStatic      bool
-	flagAdminUser   string
-	flagPubKeyFile  string
-	flagHost        string
-	flagPort        int
-	flagFingerprint string
-	flagSourceFile  string
-	flagAgeRecip    string
-	flagForgeProv   string
-	flagForgeURL    string
-	flagForgeToken  string
+	flagConfig         string
+	flagJSON           bool
+	flagRepoDir        string
+	flagTarget         string
+	flagRole           string
+	flagDryRun         bool
+	flagApprovePlan    string
+	flagStrict         bool
+	flagWatch          bool
+	flagInterval       time.Duration
+	flagStatic         bool
+	flagAdminUser      string
+	flagPubKeyFile     string
+	flagHost           string
+	flagPort           int
+	flagFingerprint    string
+	flagSourceFile     string
+	flagAgeRecip       string
+	flagForgeProv      string
+	flagForgeURL       string
+	flagForgeToken     string
 	flagBranch         string
 	flagChecks         []string
 	flagApprovalsUsers []string
@@ -60,24 +61,22 @@ var (
 	flagSignedCommits  bool
 	flagCodeOwners     bool
 	flagLinearHistory  bool
-	flagCredFile       string
-	flagLockdownTarget    string
-	flagLockdownDryRun    bool
-	flagRemoteRepo        string
-	flagProvisionRepo     string
-	flagSetupAdminUser    string
-	flagGitOpsRepo        string
-	flagGitOpsBranch      string
-	flagRenderRepoURL     string
-	flagRenderBranch      string
-	flagDomain            string
-	flagInternalDomain    string
-	flagOutDir            string
+	flagLockdownTarget string
+	flagLockdownDryRun bool
+	flagProvisionRepo  string
+	flagSetupAdminUser string
+	flagGitOpsRepo     string
+	flagGitOpsBranch   string
+	flagRenderRepoURL  string
+	flagRenderBranch   string
+	flagDomain         string
+	flagInternalDomain string
+	flagOutDir         string
 )
 
 var rootCmd = &cobra.Command{
 	Use:          "aitown",
-	Short:        "Orchestrate the AI Town Hub & Spoke infrastructure and Software Factory",
+	Short:        "Orchestrate the AI Town Hub & Spoke infrastructure and Software Factory; run `aitown configure` for guided setup",
 	SilenceUsage: true,
 }
 
@@ -110,26 +109,9 @@ func signalContext() (context.Context, context.CancelFunc) {
 	return signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 }
 
-var initCmd = &cobra.Command{
-	Use:   "init",
-	Short: "Write default workstation configuration (~/.config/aitown/config.yaml)",
-	RunE: func(cmd *cobra.Command, args []string) error {
-		dest := config.ResolvePath(flagConfig)
-		cfg := config.ExampleConfig()
-		if err := config.Save(dest, cfg); err != nil {
-			return err
-		}
-		if flagJSON {
-			return printJSON(map[string]any{"status": "initialized", "path": dest, "version": config.SchemaVersion})
-		}
-		fmt.Printf("Initialized AI Town configuration at %s (mode 0600)\n", dest)
-		return nil
-	},
-}
-
 var capabilitiesCmd = &cobra.Command{
 	Use:   "capabilities",
-	Short: "Print machine-readable CLI capabilities and embedded operator skills",
+	Short: "Print machine-readable CLI capabilities and embedded operator skills (agent entry point)",
 	RunE: func(cmd *cobra.Command, args []string) error {
 		m := agents.BuildManifest(skills.FS)
 		if flagJSON {
@@ -172,11 +154,6 @@ var preflightCmd = &cobra.Command{
 	},
 }
 
-var hostCmd = &cobra.Command{
-	Use:   "host",
-	Short: "Initialize clean Ubuntu 26.04 LTS Hub/Spoke VPS hosts",
-}
-
 var hostInitCmd = &cobra.Command{
 	Use:   "init",
 	Short: "Bootstrap non-root admin user and hardened SSH on a fresh VPS",
@@ -209,10 +186,32 @@ var hostInitCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
+		// From here on the node only accepts the admin user, so the config must stop pointing at the provider's user.
+		var updated []string
+		var updateErr error
+		if !flagDryRun {
+			updated, updateErr = recordConfig(func(c *config.Config) []string {
+				node, name := nodeConfig(c, flagTarget)
+				if node.SSHUser == flagAdminUser {
+					return nil
+				}
+				node.SSHUser = flagAdminUser
+				return []string{name + ".ssh_user"}
+			})
+		}
+		if updateErr != nil {
+			return fmt.Errorf("record admin login: %w", updateErr)
+		}
 		if flagJSON {
-			return printJSON(map[string]any{"target": flagTarget, "dry_run": flagDryRun, "output": out})
+			return printJSON(map[string]any{"target": flagTarget, "dry_run": flagDryRun, "output": out, "config_updated": updated})
 		}
 		fmt.Println(out)
+		for _, key := range updated {
+			fmt.Printf("config: %s is now %s\n", key, flagAdminUser)
+		}
+		if updateErr != nil {
+			fmt.Fprintf(os.Stderr, "warning: the node is ready but the config was not updated (%v): run `aitown configure config set %s.ssh_user=%s`\n", updateErr, flagTarget, flagAdminUser)
+		}
 		return nil
 	},
 }
@@ -297,6 +296,21 @@ var tailnetJoinCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
+		var updateErr error
+		if res.Status == "joined" && (res.Target == "hub" || res.Target == "spoke") {
+			// `tailnet switch` and the Spoke kubeconfig need the node's tailnet address; record it so nobody types it.
+			res.ConfigUpdated, updateErr = recordConfig(func(c *config.Config) []string {
+				node, name := nodeConfig(c, res.Target)
+				if node.TailscaleIP == res.TailnetIP {
+					return nil
+				}
+				node.TailscaleIP = res.TailnetIP
+				return []string{name + ".tailscale_ip"}
+			})
+		}
+		if updateErr != nil {
+			return fmt.Errorf("record tailnet address: %w", updateErr)
+		}
 		if flagJSON {
 			return printJSON(res)
 		}
@@ -307,11 +321,19 @@ var tailnetJoinCmd = &cobra.Command{
 			return nil
 		}
 		fmt.Printf("%s joined the tailnet as %s with IPv4 %s\n", res.Target, res.Tag, res.TailnetIP)
+		for _, key := range res.ConfigUpdated {
+			fmt.Printf("config: %s = %s\n", key, res.TailnetIP)
+		}
+		if updateErr != nil {
+			fmt.Fprintf(os.Stderr, "warning: the node joined but the config was not updated (%v): run `aitown configure config set %s.tailscale_ip=%s`\n", updateErr, res.Target, res.TailnetIP)
+		}
 		switch res.Target {
 		case "hub":
 			fmt.Printf("Next: set HUB_TAILNET_IP=%s in the hub-core profile.\n", res.TailnetIP)
 		case "spoke":
 			fmt.Printf("Next: set SPOKE_TAILNET_IP=%s in the hub-core profile.\n", res.TailnetIP)
+		case "workstation":
+			fmt.Println("Next, once the Hub and the Spoke have joined too: aitown configure tailnet switch")
 		}
 		return nil
 	},
@@ -338,6 +360,13 @@ var hostKeyTrustCmd = &cobra.Command{
 		defer cancel()
 		if err := sshx.VerifyAndTrustHostKey(ctx, flagHost, flagPort, flagFingerprint, kh); err != nil {
 			return err
+		}
+		for role, h := range map[string]config.HostConfig{"hub": cfg.Hub, "spoke": cfg.Spoke} {
+			if flagHost == h.Host && flagPort == 22 {
+				if e := setup.RecordTrust(flagConfig, role, flagHost, flagFingerprint); e != nil {
+					return e
+				}
+			}
 		}
 		if flagJSON {
 			return printJSON(map[string]any{"host": flagHost, "fingerprint": flagFingerprint, "known_hosts": config.ExpandTilde(kh), "status": "trusted"})
@@ -381,7 +410,7 @@ var setupCmd = &cobra.Command{
 
 var provisionCmd = &cobra.Command{
 	Use:   "provision",
-	Short: "Orchestrate Hub and Spoke provisioning from workstation over SSH",
+	Short: "Provision the Hub and Spoke over SSH: init (first login), sync (ship the repo), then the approved plan",
 	RunE: func(cmd *cobra.Command, args []string) error {
 		client, cfg, err := loadClient()
 		if err != nil {
@@ -541,52 +570,39 @@ var securityAuditCmd = &cobra.Command{
 
 var securityLockdownSSHCmd = &cobra.Command{
 	Use:   "lockdown-ssh",
-	Short: "Disable public port 22/tcp post-bootstrap so SSH is reachable strictly via Tailscale",
+	Args:  cobra.NoArgs,
+	Short: "Disable public SSH after separate approval and verified Tailnet access",
 	RunE: func(cmd *cobra.Command, args []string) error {
-		var client *sshx.Client
-		if !flagLockdownDryRun {
-			c, _, err := loadClient()
-			if err != nil {
-				return err
-			}
-			client = c
+		client, cfg, err := loadClient()
+		if err != nil {
+			return err
 		}
 		ctx, cancel := signalContext()
 		defer cancel()
-		res, err := security.LockdownSSH(ctx, client, flagLockdownTarget, flagRemoteRepo, flagLockdownDryRun)
+		res, err := security.LockdownSSH(ctx, client, cfg, flagLockdownTarget, flagLockdownDryRun, flagApprovePlan, func(role sshx.Target) error {
+			current, err := config.Load(flagConfig)
+			if err != nil {
+				return err
+			}
+			node, _ := nodeConfig(&current, string(role))
+			approved, _ := nodeConfig(&cfg, string(role))
+			if *node != *approved || current.SSH != cfg.SSH {
+				return errors.New("SSH configuration changed during lockdown")
+			}
+			node.UseTailnet = true
+			return config.Save(flagConfig, current)
+		})
 		if err != nil {
 			return err
 		}
 		if flagJSON {
 			return printJSON(res)
 		}
-		for _, r := range res {
-			fmt.Printf("%-6s [%-7s] %s (%s)\n", r.Target, r.Status, r.Detail, r.Command)
+		for _, r := range res.Results {
+			fmt.Printf("%-6s [%-7s] %s@%s %s\n  %s (%s)\n  Policy SHA-256: %s\n", r.Target, r.Status, r.User, r.TailnetIP, r.Fingerprint, r.Detail, r.Command, r.PolicyHash)
 		}
-		return nil
-	},
-}
-
-var doctorCmd = &cobra.Command{
-	Use:   "doctor",
-	Short: "Inspect Hub Docker/gVisor and Spoke K3s/Argo CD readiness over SSH",
-	RunE: func(cmd *cobra.Command, args []string) error {
-		client, _, err := loadClient()
-		if err != nil {
-			return err
-		}
-		ctx, cancel := signalContext()
-		defer cancel()
-		rep := readiness.Doctor(ctx, client, flagTarget)
-		if flagJSON {
-			if err := printJSON(rep); err != nil {
-				return err
-			}
-		} else {
-			fmt.Print(readiness.FormatTable(rep))
-		}
-		if !rep.Healthy {
-			return errors.New("doctor reported degraded critical checks")
+		if flagLockdownDryRun {
+			fmt.Printf("Review the SSH lockdown plan and approve separately with --approve-plan %s\n", res.Hash)
 		}
 		return nil
 	},
@@ -633,9 +649,15 @@ var statusCmd = &cobra.Command{
 		rep := readiness.Doctor(ctx, client, flagTarget)
 		rep.Mode = "status"
 		if flagJSON {
-			return printJSON(rep)
+			if err := printJSON(rep); err != nil {
+				return err
+			}
+		} else {
+			fmt.Print(readiness.FormatTable(rep))
 		}
-		fmt.Print(readiness.FormatTable(rep))
+		if flagStrict && !rep.Healthy {
+			return errors.New("status reported degraded critical checks")
+		}
 		return nil
 	},
 }
@@ -657,21 +679,6 @@ var sshCmd = &cobra.Command{
 			return client.ExecInteractive(ctx, sshx.Target(flagTarget), "")
 		}
 		return client.RunStream(ctx, sshx.Target(flagTarget), os.Stdout, os.Stderr, strings.Join(args, " "))
-	},
-}
-
-var kctlCmd = &cobra.Command{
-	Use:   "kctl [kubectl args...]",
-	Short: "Run kubectl against Spoke K3s cluster over hardened SSH",
-	RunE: func(cmd *cobra.Command, args []string) error {
-		client, _, err := loadClient()
-		if err != nil {
-			return err
-		}
-		ctx, cancel := signalContext()
-		defer cancel()
-		remoteCmd := "sudo k3s kubectl " + strings.Join(args, " ")
-		return client.RunStream(ctx, sshx.TargetSpoke, os.Stdout, os.Stderr, remoteCmd)
 	},
 }
 
@@ -698,7 +705,28 @@ var kubeconfigCmd = &cobra.Command{
 		if err := os.MkdirAll(filepath.Dir(outPath), 0o700); err != nil {
 			return err
 		}
-		if err := os.WriteFile(outPath, []byte(rewritten), 0o600); err != nil {
+		tmp, err := os.CreateTemp(filepath.Dir(outPath), ".spoke-kubeconfig-*")
+		if err != nil {
+			return err
+		}
+		tmpName := tmp.Name()
+		defer os.Remove(tmpName)
+		if err := tmp.Chmod(0o600); err != nil {
+			_ = tmp.Close()
+			return err
+		}
+		if _, err := tmp.WriteString(rewritten); err != nil {
+			_ = tmp.Close()
+			return err
+		}
+		if err := tmp.Sync(); err != nil {
+			_ = tmp.Close()
+			return err
+		}
+		if err := tmp.Close(); err != nil {
+			return err
+		}
+		if err := os.Rename(tmpName, outPath); err != nil {
 			return err
 		}
 		fmt.Printf("Saved Spoke kubeconfig to %s (server=%s)\n", outPath, host)
@@ -781,41 +809,7 @@ var repoHardenCmd = &cobra.Command{
 
 var factoryCmd = &cobra.Command{
 	Use:   "factory",
-	Short: "Manage absorbed Software Factory profiles and sandbox execution mode",
-}
-
-var factoryStatusCmd = &cobra.Command{
-	Use:   "status",
-	Short: "Inspect Software Factory sandbox execution mode and agent profiles",
-	RunE: func(cmd *cobra.Command, args []string) error {
-		st, err := factorycli.Inspect(resolveRepoDir())
-		if err != nil {
-			return err
-		}
-		if flagJSON {
-			return printJSON(st)
-		}
-		fmt.Printf("Factory Sandbox Mode: %s\nForge Env: %s\nProfiles: %s\n",
-			st.Execution.SandboxMode, st.ForgeProviderEnv, strings.Join(st.Profiles, ", "))
-		return nil
-	},
-}
-
-var factoryModeCmd = &cobra.Command{
-	Use:   "mode <docker-gvisor>",
-	Short: "Validate or set the Hub Docker+gVisor container sandbox execution mode",
-	Args:  cobra.ExactArgs(1),
-	RunE: func(cmd *cobra.Command, args []string) error {
-		cfg, err := factorycli.SetSandboxMode(resolveRepoDir(), args[0])
-		if err != nil {
-			return err
-		}
-		if flagJSON {
-			return printJSON(cfg)
-		}
-		fmt.Printf("Updated factory sandbox_mode to %q\n", cfg.SandboxMode)
-		return nil
-	},
+	Short: "Apply and verify the managed Software Factory profiles and governance plugins",
 }
 
 var factorySyncCmd = &cobra.Command{
@@ -844,29 +838,6 @@ var factoryVerifyCmd = &cobra.Command{
 			return err
 		}
 		fmt.Print(out)
-		return nil
-	},
-}
-
-var credentialsCmd = &cobra.Command{
-	Use:   "credentials",
-	Short: "Show redacted workstation credential metadata (never prints secrets)",
-	RunE: func(cmd *cobra.Command, args []string) error {
-		path := flagCredFile
-		if path == "" {
-			path = filepath.Join(filepath.Dir(config.ResolvePath(flagConfig)), "credentials.env")
-		}
-		envMap, err := credentials.LoadEnvFile(config.ExpandTilde(path))
-		if err != nil {
-			return err
-		}
-		summary := credentials.Summarize(envMap)
-		if flagJSON {
-			return printJSON(summary)
-		}
-		for k, v := range summary {
-			fmt.Printf("%-28s %s\n", k, v)
-		}
 		return nil
 	},
 }
@@ -989,11 +960,12 @@ func init() {
 
 	securityLockdownSSHCmd.Flags().StringVar(&flagLockdownTarget, "target", "all", "Target node: hub | spoke | all")
 	securityLockdownSSHCmd.Flags().BoolVar(&flagLockdownDryRun, "dry-run", false, "Preview Tailnet-only SSH lockdown commands without applying")
-	securityLockdownSSHCmd.Flags().StringVar(&flagRemoteRepo, "remote-repo", config.RemoteRepoDir, "Repository path on the remote Hub/Spoke VPS")
+	securityLockdownSSHCmd.Flags().StringVar(&flagApprovePlan, "approve-plan", "", "Separate SHA-256 approval from the verified SSH lockdown preview")
+	securityLockdownSSHCmd.MarkFlagsMutuallyExclusive("dry-run", "approve-plan")
 
-	doctorCmd.Flags().StringVar(&flagTarget, "target", "all", "Target: hub | spoke | all")
 	smokeCmd.Flags().StringVar(&flagTarget, "target", "all", "Target: hub | spoke | all")
 	statusCmd.Flags().StringVar(&flagTarget, "target", "all", "Target: hub | spoke | all")
+	statusCmd.Flags().BoolVar(&flagStrict, "strict", false, "Exit non-zero when a critical check is degraded (for scripts and CI)")
 	statusCmd.Flags().BoolVar(&flagWatch, "watch", false, "Continuously refresh status output")
 	statusCmd.Flags().DurationVar(&flagInterval, "interval", 5*time.Second, "Refresh interval for --watch")
 
@@ -1014,8 +986,6 @@ func init() {
 	repoHardenCmd.Flags().BoolVar(&flagCodeOwners, "require-code-owner-reviews", false, "GitHub: require code owner reviews (CODEOWNERS); opt-in")
 	repoHardenCmd.Flags().BoolVar(&flagLinearHistory, "require-linear-history", false, "GitHub: require linear history; opt-in")
 
-	credentialsCmd.Flags().StringVar(&flagCredFile, "file", "", "Credentials dotenv file path")
-
 	hostSyncCmd.Flags().StringVar(&flagSyncTarget, "target", "all", "Target: hub | spoke | all")
 	hostSyncCmd.Flags().StringVar(&flagSyncRef, "ref", "HEAD", "Git ref whose committed tree is shipped")
 	hostSyncCmd.Flags().StringVar(&flagSyncRemoteDir, "remote-dir", config.RemoteRepoDir, "Repository directory on the VPS (must match provision --remote-repo)")
@@ -1025,40 +995,51 @@ func init() {
 	tailnetJoinCmd.Flags().BoolVar(&flagTailnetDryRun, "dry-run", false, "Print the commands without creating a key")
 	tailnetCmd.AddCommand(tailnetJoinCmd)
 
-	hostCmd.AddCommand(hostInitCmd, hostSyncCmd)
+	provisionCmd.AddCommand(hostInitCmd, hostSyncCmd)
 	hostKeyCmd.AddCommand(hostKeyTrustCmd)
 	secretsCmd.AddCommand(secretsListCmd, secretsImportCmd, secretsApplyCmd)
 	securityCmd.AddCommand(securityAuditCmd, securityLockdownSSHCmd)
 	repoCmd.AddCommand(repoHardenCmd)
-	factoryCmd.AddCommand(factoryStatusCmd, factoryModeCmd, factorySyncCmd, factoryVerifyCmd)
+	factoryCmd.AddCommand(factorySyncCmd, factoryVerifyCmd)
 	gitopsCmd.AddCommand(gitopsRenderCmd, gitopsRenderHeadscaleCmd)
-	skillsCmd.AddCommand(skillsInstallCmd)
+	skillsCmd.AddCommand(capabilitiesCmd, skillsInstallCmd)
+	registerReleaseCommands()
+	configureCmd.AddCommand(configCmd, providerCmd, hostKeyCmd, tailnetCmd, secretsCmd)
 
-	rootCmd.AddCommand(
-		initCmd,
-		capabilitiesCmd,
-		preflightCmd,
-		hostCmd,
-		hostKeyCmd,
-		tailnetCmd,
-		setupCmd,
-		provisionCmd,
-		gitopsCmd,
-		secretsCmd,
-		securityCmd,
-		doctorCmd,
-		smokeCmd,
-		statusCmd,
-		sshCmd,
-		kctlCmd,
-		kubeconfigCmd,
-		tunnelCmd,
-		repoCmd,
-		factoryCmd,
-		credentialsCmd,
-		skillsCmd,
+	rootCmd.AddGroup(
+		&cobra.Group{ID: groupSetup, Title: "Set up (start here):"},
+		&cobra.Group{ID: groupDeploy, Title: "Deploy to the VPS:"},
+		&cobra.Group{ID: groupVerify, Title: "Check and verify:"},
+		&cobra.Group{ID: groupAccess, Title: "Reach the nodes:"},
+		&cobra.Group{ID: groupFactory, Title: "Software Factory, GitOps and repositories:"},
+		&cobra.Group{ID: groupTools, Title: "Tools:"},
 	)
+	rootCmd.SetHelpCommandGroupID(groupTools)
+	rootCmd.SetCompletionCommandGroupID(groupTools)
+	for group, cmds := range map[string][]*cobra.Command{
+		groupSetup:   {configureCmd},
+		groupDeploy:  {provisionCmd, setupCmd},
+		groupVerify:  {statusCmd, preflightCmd, smokeCmd, securityCmd},
+		groupAccess:  {sshCmd, tunnelCmd, kubeconfigCmd},
+		groupFactory: {factoryCmd, gitopsCmd, repoCmd},
+		groupTools:   {skillsCmd},
+	} {
+		for _, c := range cmds {
+			c.GroupID = group
+			rootCmd.AddCommand(c)
+		}
+	}
 }
+
+// Help groups of the top-level commands. Every top-level command belongs to exactly one, and none is hidden.
+const (
+	groupSetup   = "setup"
+	groupDeploy  = "deploy"
+	groupVerify  = "verify"
+	groupAccess  = "access"
+	groupFactory = "factory"
+	groupTools   = "tools"
+)
 
 func main() {
 	if err := rootCmd.Execute(); err != nil {

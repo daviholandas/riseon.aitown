@@ -14,8 +14,8 @@ Core development checks:
 - **Go CLI & Sandbox Broker:** `make cli-test` (`go test -race ./... && go vet ./...`)
 - **Factory Governance (Python):** `make factory-test` (`pytest`)
 - **Static Security & Infrastructure Validation:** `make validate` & `make security-static`
-- **Security scanners (same tools and flags as CI):** `make security-scan` (`gitleaks` history, `govulncheck`, `trivy fs`, `kubeconform`, `osv-scanner`; install the pinned versions from `.github/actions/setup-scanners/action.yml`)
-- **Python lockfile:** `factory/uv.lock` is committed; after editing `factory/pyproject.toml` run `cd factory && uv lock` (`make factory-lock-check` verifies it is in sync) and install with `uv sync --frozen --all-extras`. Python is aligned with the Hermes image (`3.14`, see `.mise.toml`); CI also tests `3.15`.
+- **Security scanners (same tools and flags as CI):** `make security-scan` (`gitleaks` history, `govulncheck`, `trivy fs`, `kubeconform`, `osv-scanner`). `mise install` provides them, and the linters `make validate` runs (`shellcheck`, `yamllint`, `ansible-lint`, `actionlint`), at the versions CI uses. Run from a shell with `mise activate` (or the mise shims on `PATH`) so they resolve; a tool that is missing or has no active version is skipped locally and fails CI (`REQUIRE_ALL_TOOLS=1`).
+- **Python lockfile:** `factory/uv.lock` is committed; after editing `factory/pyproject.toml` run `cd factory && uv lock` (`make factory-lock-check` verifies it is in sync) and install with `uv sync --frozen --all-extras` (run it again after pulling a lockfile change: a stale `factory/.venv` runs older FastAPI/Starlette and floods pytest with deprecation warnings). Python is aligned with the Hermes image (`3.14`, see `.mise.toml`); CI also tests `3.15`.
 
 ## End-to-end tests
 
@@ -42,7 +42,7 @@ This repository is held to the standard it enforces:
 - **Pin every GitHub Action by full commit SHA** with a `# vX.Y.Z` comment (Renovate keeps them current); resolve SHAs with `gh api repos/<owner>/<repo>/git/ref/tags/<tag>` (dereference annotated tags), never invent them.
 - Every workflow declares top-level `permissions: contents: read`; escalate per job only (`packages: write`, `id-token: write`, `attestations: write`, `contents: write`). Use `persist-credentials: false` on checkout unless the job pushes, and pass `${{ ... }}` values through `env:` instead of interpolating them into `run:`.
 - Run `actionlint` and `zizmor --config .github/zizmor.yml .github` before changing workflows; `workflow-lint` in CI fails on findings.
-- **Updating CI tool pins:** scanner binaries in `.github/actions/setup-scanners/action.yml` are pinned by version **and** SHA-256. Bump both together, taking the checksum from the publisher's checksum file (for example `gh release download <tag> -R <owner>/<repo> -p '*checksums*'`) and cross-checking `sha256sum` of the downloaded archive.
+- **Updating CI tool pins:** scanner binaries in `.github/actions/setup-scanners/action.yml` are pinned by version **and** SHA-256. Bump both together, and move the same version in `.mise.toml` (`factory/tests/test_toolchain_pins.py` fails when they differ), taking the checksum from the publisher's checksum file (for example `gh release download <tag> -R <owner>/<repo> -p '*checksums*'`) and cross-checking `sha256sum` of the downloaded archive.
 - **Hub images** are built and signed in CI only (`hub-images.yml`); never reintroduce `build:` in `hub/compose.yaml` (use `hub/compose.build.yaml` for local development). New `FROM` lines must be digest-pinned (`docker buildx imagetools inspect <image:tag>`), and the pair recorded in `security/images.lock.yaml`.
 - Trivy exceptions go in `.trivyignore.yaml` with a statement and an `expired_at` date.
 

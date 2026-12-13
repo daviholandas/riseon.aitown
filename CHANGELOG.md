@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (CLI surface cleanup, ADR-0012 amendment)
+- **No hidden commands.** Every command is in `aitown --help`, in task groups; a test enforces it. Configuration subcommands moved under `configure` (`configure config|provider|host-key|tailnet|secrets`); `host init|sync` became `provision init|sync`; `capabilities` became `skills capabilities`.
+- **Removed (redundant):** `init` (use `configure`, or `configure config set --derive domain=... ` which now creates `config.yaml`), `doctor` (use `status --strict`), `kctl` (use `ssh --target spoke -- sudo k3s kubectl ...`), `credentials`, `factory status`, `factory mode`.
+- **Security:** `provider login` and `credentials.env` are gone: aitown never stores a provider token. `HOSTINGER_API_TOKEN` is read from the environment of the one command (or the TUI's memory-only prompt); `preflight` only reports whether it is set.
+
+### Added (Guided setup, ADR-0012)
+- **One entry point for configuration.** `aitown configure` is the guided path; `configure config|provider|host-key|tailnet|secrets` are the same steps for automation and CI. The assistant derives phase state from real facts (config, keys, secrets, trusted fingerprints) and runs the Hub bring-up in a single pass: provision, tailnet join, record both tailnet IPs in `hub-core`, apply secrets, provision again, resuming from the last sub-step after a failure.
+- **Security:** `golang.org/x/crypto` v0.61.0 (clears GO-2026-5932); child processes get a minimal environment and report stderr; plans are approved by hash.
+- **`aitown configure`:** guided, resumable first-run assistant (Charm TUI on a terminal; offline `status`/`render` and `--json` otherwise). `terraform.tfvars` and `.sops.yaml` are now 100% generated from `config.yaml`. API tokens are ephemeral (memory only); SSH fingerprints are confirmed by typing them. The Charm stack (`bubbletea` 1.3.11, `bubbles` 1.0.1, `lipgloss` 1.1.1, `huh` 1.0.1) is confined to `internal/setup/tui`.
+
 ### Security (Gap Remediation: Software Factory, GitSecOps, SDLC)
 - **Sandbox broker isolation:** `exec`/`delete` now only act on broker-managed `runsc` sandboxes (404 otherwise). Exec workdir is confined to the task workspace. Each sandbox mounts only its own workspace (volume `Subpath`), `/toolchains` is read-only, and caches live in a private `/cache` tmpfs. The broker runs non-root with a dedicated socket group and `network_mode: none`, and validates env in the handler (400). A broker-side denylist keeps LLM, Telegram, Woodpecker and lead/admin secrets out of every sandbox.
 - **Exec correctness:** removed the 60 s overall client timeout. Exec runs under `timeout --kill-after=10s -- <N>s` (default 600 s, ceiling 1800 s), verified against real coreutils. Concurrency check and create are serialized, and a workspace created by a failed create is rolled back.
@@ -139,6 +149,43 @@ Found by reading the deploy path end to end before the first staging deploy:
 - **Hermes Entrypoint & `/toolchains` Permissions:** Added `hub/images/hermes/entrypoint.sh` (`aitown-hermes-entrypoint`) to reconcile Factory profiles/plugins into `HERMES_HOME` on startup, wired optional `./hermes/.env`, and guarded root-only `chown` in `aitown-toolchains-sync`.
 - **Dual-Stack Bootstrap & Unified Admin (`ops`):** Unified Ansible, Terraform, and `aitown host init` around `ops` with optional `admin_uid`, added IPv6 SSH bootstrap rate-limiting to `nftables.conf.j2`, added checksum-verified Argo CD bootstrap to `ansible/roles/k3s/tasks/main.yml`, and added `ansible-core`, `python3-debian`, and `/usr/local/bin/aitown` build to `bootstrap/install-vps-tools.sh`.
 - **Public-Repo GitOps & SOPS Hub Env Conversion:** Normalized `PlanSetup` hashes across workstation/VPS paths, added `aitown gitops render` and `aitown gitops render-headscale`, and converted YAML `stringData`/`data` SOPS payloads to sorted `KEY=VALUE` streams for `hub-env` targets (added `secrets/examples/hub-core.example.yaml`).
+
+### Fixed (`make validate` warnings and errors)
+- **Local validation runs every verifier the way CI does:**
+  - Before: step 7 of `make validate` aborted with `mise ERROR No version is set for shim: shellcheck`, skipped `ansible-lint`, `yamllint`, `gitleaks`, `trivy`, `osv-scanner` and `govulncheck` as "not installed", and the `kubeconform`/`actionlint` shims had the same no-version problem.
+  - Now: `.mise.toml` declares `shellcheck`, `actionlint`, `yamllint` (1.33.0, the ubuntu-24.04 version), `ansible-lint` 26.11.1 (in its own venv with `ansible-core` 2.22.0, as CI runs it), `gitleaks`, `trivy`, `kubeconform`, `osv-scanner` and `govulncheck` at the versions CI pins, so `mise install` provides them. All nine run clean, and `REQUIRE_ALL_TOOLS=1 bash scripts/validate.sh scan` passes with no findings.
+  - `need_or_skip` in `scripts/validate.sh` treats a mise shim with no active version as missing (SKIP locally, error under `REQUIRE_ALL_TOOLS=1`) instead of aborting on mise's own error.
+  - `factory/tests/test_toolchain_pins.py` fails a PR that moves `.mise.toml` and `.github/actions/setup-scanners/action.yml` (or the `validate.yml` linter pins) apart, because Renovate does not track the CI side.
+- **Linter findings the new tools surfaced:**
+  - `.yamllint.yml` now complies with what `ansible-lint` requires (`comments-indentation` off, implicit and explicit octals forbidden); without it `ansible-lint` warned on every run.
+  - `vmauth-ingest.yaml` writes `defaultMode: 288` (the same value as `0440`) because the stricter octal rule rejects the leading-zero form. Three lines over 180 characters in `aitown-alerts.yaml` and `ci-pod-hardening.yaml` are re-wrapped without changing the value (`>-` folded scalar and CEL inside `|` blocks).
+  - The local `ansible-lint` run holds `cryptography` at 50.0.1 (51.x makes ansible-core print a DSA `CryptographyDeprecationWarning`) and sets `ANSIBLE_DEPRECATION_WARNINGS=false` on that one command in `scripts/validate.sh`, because ansible-core 2.22 warns about its own `oneline` and `tree` callbacks. Both are upstream noise; remove them when ansible-core stops emitting it.
+- **Factory pytest ran with about 360 deprecation warnings:**
+  - Cause: a `factory/.venv` that was not synced to `factory/uv.lock` (fastapi 0.115 and starlette 0.46 instead of the locked 0.166 and 1.10). On the locked versions the `asyncio.iscoroutinefunction` and `anyio.abc.BlockingPortal` warnings do not exist.
+  - Fix: after `cd factory && uv sync --frozen --all-extras` the suite runs with no warnings. The `dev` extra moves from `httpx` to `httpx2`, because Starlette's `TestClient` deprecates `httpx`. No `filterwarnings` were added.
+
+### Added (no hand-edited `config.yaml` in the VPS bring-up)
+- **Before:** the deploy steps told the operator to open `~/.config/aitown/config.yaml` in an editor three times: after `aitown init` (domain, internal domain, both addresses, SSH user and key), after `host init` (`ssh_user` from `root` to `ops`) and after the tailnet came up (`hub.host` / `spoke.host` to the Headscale names). Every one of those edits could be mistyped, and `aitown init` silently overwrote a configured file when re-run.
+- **Now:**
+  - `aitown init --domain <d> --hub-host <h> --spoke-host <h> --ssh-user root [--ssh-key --provider --hub-vps-id --spoke-vps-id --dns-provider --zone-id --forge-provider --forge-org]` writes the file. The domain is named once and `internal_domain`, the Headscale URL, the Forgejo URL and the node names are derived. On a terminal, missing essentials are asked for; without a terminal the flags are all there is and the rest keeps its placeholder.
+  - `aitown init` refuses to replace an existing file unless `--force` is given (it used to overwrite it).
+  - `aitown config show|get|set` reads and changes values by dotted key (`hub.host`, `provider.hub_vps_id`, `dns.zone_id`, ...). `set` changes exactly the named keys and writes only when the whole result validates.
+  - `aitown host init` sets `<target>.ssh_user` to the new admin user once the node is ready, and `aitown tailnet join` records the Hub's and the Spoke's tailnet IPv4 as `<target>.tailscale_ip` (the Spoke kubeconfig already read that field, which nothing filled before).
+  - `aitown tailnet switch` moves `hub.host` / `spoke.host` to `hub.<internal_domain>` / `spoke.<internal_domain>`, and only when both nodes have a recorded tailnet IPv4 and each name resolves from the workstation to exactly that address (`--skip-dns-check` waives the lookup). It pins no SSH host key: `host-key trust` for the new names stays a manual, out-of-band step, done before the switch because every SSH command uses the new names afterwards.
+  - A failed update after a successful `host init` or `tailnet join` only warns, with the exact `aitown config set` command to run.
+  - The quickstart, bootstrap runbook, CLI reference (EN and PT-BR), the `aitown-bootstrap` skill, the capability manifest and the deploy roteiro use these commands.
+
+### Added (register the VPS provider token once, let `init` read the VPS from the account)
+- **Before:** after the config automation the operator still had to look up the two VPS ids and public IPs in the Hostinger panel and type them into `aitown init` / `aitown config set`.
+- **Now:**
+  - `aitown provider login hostinger [--token-stdin]` reads the API token from a hidden prompt (or standard input), verifies it with a read-only VPS listing and only then stores it in `credentials.env` (`0600`, next to `config.yaml`). The token is never a command-line argument, never printed and never written to `config.yaml`; a `HOSTINGER_API_TOKEN` in the environment wins over the file. The operator runs it in their own terminal, so an agent can use the token through `aitown` without ever seeing it.
+  - `aitown init --discover` (and, on a terminal, `aitown init` whenever the addresses are not given; `--no-discover` opts out) reads the account and fills `provider.hub_vps_id`, `provider.spoke_vps_id` and the public IPv4 of both nodes. The interactive flow offers the hidden token prompt when none is stored. Values given as flags win.
+  - Roles are decided by explicit ids first (flags or config), then a host name containing `hub`/`spoke`, then the single VPS left once one role is known. Two look-alike VPS are asked about on a terminal and are an error without one: discovery never guesses. Destroyed VPS are ignored; a VPS with no IPv4 is refused; Hub and Spoke cannot be the same VPS.
+  - `aitown provider vps [--json]` lists the account and `aitown provider sync [--dry-run]` refreshes ids and IPs on an existing config; a node with a recorded `tailscale_ip` keeps its `host` (it was moved on by `tailnet switch`).
+  - `aitown preflight` gains an advisory `provider_token` check (never blocks the bring-up) that reports whether the token is in the environment or the credentials file, never its value.
+  - `HostingerClient.List` (`GET /api/vps/v1/virtual-machines`, bare array or `{"data": [...]}`), API error bodies truncated to 300 characters, and `VPSInfo` now carries plan, CPUs and memory.
+  - Docs (EN and PT-BR), the `aitown-bootstrap` skill, the capability manifest and the deploy roteiro describe the flow.
+- **Limits:** the listing was verified against the Hostinger OpenAPI document and a fake HTTP server, not against a live account. The token is stored in plain text at rest (`0600`), like the rest of `credentials.env`; Terraform still needs `HOSTINGER_API_TOKEN` exported in its own environment.
 
 ## [1.0.0] - 2026-12-08
 

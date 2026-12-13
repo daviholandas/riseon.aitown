@@ -43,7 +43,7 @@ O objetivo é que um processo Hermes comprometido tenha o mínimo de credenciais
    - registra uma linha JSON de auditoria sem a credencial (o caminho do Telegram aparece como `/bot***/`).
 
    Ele recusa `CONNECT`, requisições em forma absoluta e `Upgrade`, então não serve como proxy genérico. As credenciais vêm só do próprio arquivo env (perfil SOPS `hub-credential-gateway`) e são removidas do ambiente do processo depois de carregadas. Uma rota sem credencial responde `503`. O container é somente leitura, não-root, com `cap_drop: ALL`, não publica portas e só é alcançável pela `aitown-hermes-net`.
-2. **O Hermes guarda só placeholders.** O `aitown secrets apply` deriva o `hermes/credential-gateway.env` a partir do perfil do gateway. Para cada chave configurada, ele escreve:
+2. **O Hermes guarda só placeholders.** O `aitown configure secrets apply` deriva o `hermes/credential-gateway.env` a partir do perfil do gateway. Para cada chave configurada, ele escreve:
    - o placeholder `aitown-credential-gateway` (`0:aitown-credential-gateway` para o Telegram);
    - a URL base da rota correspondente (`ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL`, `KILOCODE_BASE_URL` ou `GEMINI_BASE_URL`).
 

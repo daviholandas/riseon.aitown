@@ -14,10 +14,10 @@ Cada digest de binário (`security/artifacts.lock.yaml`), digest de container (`
 2. Obtenha o novo fingerprint da host key SSH fora de banda e atualize a confiança local:
 
 ```bash
-./bin/aitown host-key trust --host <hub-host> --fingerprint SHA256:<novo-hub-fp>
+./bin/aitown configure host-key trust --host <hub-host> --fingerprint SHA256:<novo-hub-fp>
 ```
 
-3. Execute `aitown host init`, `make bootstrap-vps-tools` e a convergência do Hub:
+3. Execute `aitown provision init`, `make bootstrap-vps-tools` e a convergência do Hub:
 
 ```bash
 make setup-hub-plan
@@ -30,7 +30,7 @@ make setup-hub
 
 ## 3. Reconstruindo o Nó Spoke (4 vCPU / 16 GB)
 
-1. Provisione uma nova VPS e fixe o novo fingerprint SSH via `aitown host-key trust`.
+1. Provisione uma nova VPS e fixe o novo fingerprint SSH via `aitown configure host-key trust`.
 2. Reexecute a inicialização de host e a convergência do Spoke:
 
 ```bash

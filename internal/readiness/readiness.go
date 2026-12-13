@@ -3,7 +3,6 @@ package readiness
 
 import (
 	"context"
-	"fmt"
 	"strings"
 	"time"
 
@@ -27,26 +26,35 @@ type Report struct {
 	Probes    []Probe `json:"probes"`
 }
 
-func runProbe(ctx context.Context, client *sshx.Client, target sshx.Target, name string, critical bool, cmd, expect string) Probe {
+// Reduce potentially sensitive service and cluster state on the remote host.
+// Commands and filters here are fixed literals. pipefail prevents partial
+// output from a failed command from being accepted as a successful probe.
+func checkJSON(command, filter string) string {
+	script := command + " | jq -e '" + filter + "'"
+	return "bash -o pipefail -c '" + strings.ReplaceAll(script, "'", "'\"'\"'") + "'"
+}
+
+func runProbe(ctx context.Context, client *sshx.Client, target sshx.Target, name, cmd string) Probe {
+	p := Probe{Target: string(target), Name: name, Critical: true, Detail: "SSH client unavailable"}
 	if client == nil {
-		return Probe{Target: string(target), Name: name, Critical: critical, OK: false, Detail: "ssh client unavailable"}
+		return p
 	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
 	out, err := client.Run(ctx, target, cmd)
-	if err != nil {
-		return Probe{Target: string(target), Name: name, Critical: critical, OK: false, Detail: err.Error()}
+	switch {
+	case err != nil:
+		p.Detail = "Remote check failed"
+	case strings.TrimSpace(out) != "true":
+		p.Detail = "Missing or invalid readiness evidence"
+	default:
+		p.OK, p.Detail = true, "Verified"
 	}
-	clean := strings.TrimSpace(out)
-	if expect != "" && !strings.Contains(clean, expect) {
-		return Probe{Target: string(target), Name: name, Critical: critical, OK: false, Detail: fmt.Sprintf("expected %q, got %q", expect, clean)}
-	}
-	if len(clean) > 120 {
-		clean = clean[:117] + "..."
-	}
-	return Probe{Target: string(target), Name: name, Critical: critical, OK: true, Detail: clean}
+	return p
 }
 
 func buildReport(mode string, probes []Probe) Report {
-	healthy := true
+	healthy := len(probes) > 0
 	for _, p := range probes {
 		if p.Critical && !p.OK {
 			healthy = false
@@ -54,52 +62,90 @@ func buildReport(mode string, probes []Probe) Report {
 		}
 	}
 	return Report{
-		Mode:      mode,
-		Timestamp: time.Now().UTC().Format(time.RFC3339),
-		Healthy:   healthy,
-		Probes:    probes,
+		Mode: mode, Timestamp: time.Now().UTC().Format(time.RFC3339), Healthy: healthy, Probes: probes,
 	}
 }
+
+const (
+	tailnetReady = `.BackendState == "Running" and .Self.Online == true and (.TailscaleIPs | length > 0)`
+	nodesReady   = `(.items | length > 0) and all(.items[];
+		.metadata.deletionTimestamp == null and .spec.unschedulable != true and
+		any(.status.conditions[]; .type == "Ready" and .status == "True"))`
+	// Ignore completed Jobs. Check the selected controller-backed pods by
+	// component so that a ready dependency cannot mask a missing service.
+	podsReady = `[.items[] | select(.metadata.deletionTimestamp == null and
+		any(.metadata.ownerReferences[]?; .kind == "ReplicaSet" or .kind == "StatefulSet"))] |
+		length > 0 and all(.[];
+			.status.phase == "Running" and
+			any(.status.conditions[]; .type == "Ready" and .status == "True") and
+			(.status.containerStatuses | length > 0) and all(.status.containerStatuses[]; .ready == true))`
+	argoReady = `([.items[].metadata.name] as $present |
+		(["aitown-spoke-root","admission-policy","cert-manager","envoy-gateway","forgejo","kyverno",
+		 "platform-config","platform-gateway-policy","platform-policies","renovate","victoria-metrics",
+		 "woodpecker","woodpecker-build"] - $present | length == 0)) and
+		all(.items[]; .metadata.deletionTimestamp == null and
+			.status.sync.status == "Synced" and .status.health.status == "Healthy" and
+			(.status.operationState.phase == null or .status.operationState.phase == "Succeeded"))`
+	brokerReady = `.ok == true and .runtime == "runsc" and (.max_concurrent > 0 and .max_concurrent <= 3)`
+)
 
 // Doctor inspects Hub and Spoke services and core runtime health over SSH.
 func Doctor(ctx context.Context, client *sshx.Client, target string) Report {
 	var probes []Probe
+	probe := func(host sshx.Target, name, cmd string) {
+		probes = append(probes, runProbe(ctx, client, host, name, cmd))
+	}
+	tailnet := checkJSON("tailscale status --json", tailnetReady)
 	if target == "" || target == "all" || target == "hub" {
-		probes = append(probes,
-			runProbe(ctx, client, sshx.TargetHub, "docker-engine", true, "sudo systemctl is-active docker", "active"),
-			runProbe(ctx, client, sshx.TargetHub, "gvisor-runsc", true, "sudo runsc --version", "runsc"),
-			runProbe(ctx, client, sshx.TargetHub, "tailscale", true, "tailscale status --json | head -n 5", ""),
-			runProbe(ctx, client, sshx.TargetHub, "hub-compose", true, "sudo docker ps --format '{{.Names}}:{{.Status}}'", "aitown-"),
-		)
+		const hub = sshx.TargetHub
+		probe(hub, "docker-engine", "sudo -n systemctl is-active --quiet docker && echo true")
+		probe(hub, "gvisor-runsc", "sudo -n runsc --version >/dev/null && echo true")
+		probe(hub, "tailscale", tailnet)
+		probe(hub, "hub-compose", checkJSON("sudo -n docker inspect --type container "+
+			"aitown-headscale aitown-caddy aitown-komodo-mongo aitown-komodo-core aitown-komodo-periphery "+
+			"aitown-sandbox-egress-proxy aitown-sandbox-broker aitown-credential-gateway aitown-hermes-egress-proxy "+
+			"aitown-hermes aitown-hub-node-exporter aitown-hub-vmagent",
+			`length == 12 and all(.[]; .State.Status == "running" and
+				(.State.Health == null or .State.Health.Status == "healthy"))`))
 	}
 	if target == "" || target == "all" || target == "spoke" {
-		probes = append(probes,
-			runProbe(ctx, client, sshx.TargetSpoke, "k3s-service", true, "sudo systemctl is-active k3s", "active"),
-			runProbe(ctx, client, sshx.TargetSpoke, "tailscale", true, "tailscale status --json | head -n 5", ""),
-			runProbe(ctx, client, sshx.TargetSpoke, "k3s-nodes", true, "sudo k3s kubectl get nodes --no-headers", "Ready"),
-			runProbe(ctx, client, sshx.TargetSpoke, "argocd-pods", true, "sudo k3s kubectl -n argocd get pods --no-headers", "Running"),
-		)
+		const spoke = sshx.TargetSpoke
+		probe(spoke, "k3s-service", "sudo -n systemctl is-active --quiet k3s && echo true")
+		probe(spoke, "tailscale", tailnet)
+		probe(spoke, "k3s-nodes", checkJSON("sudo -n k3s kubectl get nodes -o json", nodesReady))
+		probe(spoke, "argocd-controllers", checkJSON("sudo -n k3s kubectl -n argocd get "+
+			"deployment/argocd-server deployment/argocd-repo-server deployment/argocd-applicationset-controller "+
+			"statefulset/argocd-application-controller -o json",
+			`(.items | length == 4) and all(.items[]; .metadata.deletionTimestamp == null and
+				.status.observedGeneration >= .metadata.generation and .spec.replicas > 0 and
+				.status.readyReplicas == .spec.replicas and .status.updatedReplicas == .spec.replicas)`))
+		probe(spoke, "argocd-applications", checkJSON("sudo -n k3s kubectl -n argocd get applications.argoproj.io -o json", argoReady))
 	}
 	return buildReport("doctor", probes)
 }
 
-// Smoke performs end-to-end functional proofs across Hub containers and Spoke workloads.
+// Smoke performs read-only functional probes across Hub containers and Spoke workloads.
 func Smoke(ctx context.Context, client *sshx.Client, target string) Report {
-	doc := Doctor(ctx, client, target)
-	probes := append([]Probe(nil), doc.Probes...)
+	probes := Doctor(ctx, client, target).Probes
 	if target == "" || target == "all" || target == "hub" {
+		const hub = sshx.TargetHub
+		const hermesCurl = "sudo -n docker exec aitown-hermes curl -fsS --max-time 10 --noproxy '*' "
 		probes = append(probes,
-			runProbe(ctx, client, sshx.TargetHub, "headscale-health", true, "sudo docker exec aitown-headscale headscale nodes list", ""),
-			runProbe(ctx, client, sshx.TargetHub, "sandbox-broker-sock", true, "sudo docker exec aitown-hermes test -S /run/sandbox-broker/broker.sock && echo ok", "ok"),
-			runProbe(ctx, client, sshx.TargetHub, "hermes-dashboard", false, "curl -sf http://127.0.0.1:9119/health || echo pending", ""),
+			runProbe(ctx, client, hub, "headscale-health", checkJSON("sudo -n docker exec aitown-headscale headscale nodes list -o json", `type == "array" and length >= 2`)),
+			runProbe(ctx, client, hub, "sandbox-broker-sock", checkJSON(hermesCurl+"--unix-socket /run/sandbox-broker/broker.sock http://localhost/healthz", brokerReady)),
+			runProbe(ctx, client, hub, "credential-gateway", checkJSON(hermesCurl+"http://aitown-credential-gateway:8080/healthz", `.ok == true`)),
 		)
 	}
 	if target == "" || target == "all" || target == "spoke" {
-		probes = append(probes,
-			runProbe(ctx, client, sshx.TargetSpoke, "forgejo-ready", true, "sudo k3s kubectl -n forge get pods --no-headers", "Running"),
-			runProbe(ctx, client, sshx.TargetSpoke, "woodpecker-ready", true, "sudo k3s kubectl -n ci get pods --no-headers", "Running"),
-			runProbe(ctx, client, sshx.TargetSpoke, "cert-manager-ready", true, "sudo k3s kubectl -n cert-manager get pods --no-headers", "Running"),
-		)
+		for _, service := range []struct{ ns, name, selector string }{
+			{"forge", "forgejo", "app.kubernetes.io/name=forgejo"},
+			{"ci", "woodpecker", "app.kubernetes.io/instance=woodpecker"},
+			{"ci", "woodpecker-build", "app.kubernetes.io/instance=woodpecker-build"},
+			{"cert-manager", "cert-manager", "app.kubernetes.io/instance=cert-manager"},
+		} {
+			cmd := "sudo -n k3s kubectl -n " + service.ns + " get pods -l " + service.selector + " -o json"
+			probes = append(probes, runProbe(ctx, client, sshx.TargetSpoke, service.name+"-ready", checkJSON(cmd, podsReady)))
+		}
 	}
 	return buildReport("smoke", probes)
 }

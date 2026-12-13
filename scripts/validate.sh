@@ -7,15 +7,22 @@ cd "$ROOT_DIR"
 REQUIRE_ALL_TOOLS="${REQUIRE_ALL_TOOLS:-0}"
 
 need_or_skip() {
-  local bin="$1"
-  if command -v "$bin" >/dev/null 2>&1; then
+  local bin="$1" path reason=""
+  path="$(command -v "$bin" 2>/dev/null || true)"
+  if [[ -z "$path" ]]; then
+    reason="not installed on host"
+  elif [[ "$path" == */shims/* ]] && command -v mise >/dev/null 2>&1 && ! mise which "$bin" >/dev/null 2>&1; then
+    # A mise shim exists but no active version resolves for this repo (tool not declared in .mise.toml).
+    reason="mise shim has no active version here (declare it in .mise.toml and run: mise install $bin)"
+  fi
+  if [[ -z "$reason" ]]; then
     return 0
   fi
   if [[ "$REQUIRE_ALL_TOOLS" == "1" ]]; then
-    echo "ERROR: required verifier '$bin' is missing (REQUIRE_ALL_TOOLS=1)" >&2
+    echo "ERROR: required verifier '$bin' is unusable: $reason (REQUIRE_ALL_TOOLS=1)" >&2
     exit 1
   fi
-  echo "SKIP: optional verifier '$bin' not installed on host"
+  echo "SKIP: optional verifier '$bin' is unusable: $reason"
   return 1
 }
 
@@ -43,7 +50,7 @@ scan_govulncheck() {
   fi
 }
 scan_trivy() {
-  trivy fs --scanners vuln,secret,misconfig --severity HIGH,CRITICAL --ignore-unfixed \
+  trivy fs --scanners vuln,secret,misconfig --severity HIGH,CRITICAL \
     --ignorefile .trivyignore.yaml --skip-dirs "$TRIVY_SKIP_DIRS" --exit-code 1 --quiet "$ROOT_DIR"
 }
 scan_kubeconform() {
@@ -52,7 +59,7 @@ scan_kubeconform() {
     -schema-location default -schema-location "$CRDS_SCHEMA_LOCATION" spoke/
 }
 scan_osv_scanner() {
-  osv-scanner scan source --lockfile factory/uv.lock
+  osv-scanner scan source --lockfile go.mod --lockfile factory/uv.lock
 }
 
 run_scan() {
@@ -88,10 +95,20 @@ if [[ "${1:-}" == "scan" ]]; then
 fi
 
 echo "==> 1/7 Terraform fmt + init + validate"
-if command -v mise >/dev/null 2>&1; then
-  mise x terraform -- bash -c "cd '$ROOT_DIR/terraform' && terraform fmt -check -recursive && terraform init -backend=false -input=false >/dev/null && terraform validate"
-elif need_or_skip terraform; then
-  (cd "$ROOT_DIR/terraform" && terraform fmt -check -recursive && terraform init -backend=false -input=false >/dev/null && terraform validate)
+# Check source formatting independently of private, ignored operator inputs.
+validate_terraform() (
+  cd "$ROOT_DIR/terraform"
+  local -a tf=(terraform)
+  if command -v mise >/dev/null 2>&1; then tf=(mise x terraform -- terraform); fi
+  local file
+  while IFS= read -r -d '' file; do
+    "${tf[@]}" fmt -check "$file"
+  done < <(find . -name .terraform -prune -o -type f -name '*.tf' -print0)
+  "${tf[@]}" init -backend=false -input=false -lockfile=readonly >/dev/null
+  "${tf[@]}" validate
+)
+if command -v mise >/dev/null 2>&1 || need_or_skip terraform; then
+  validate_terraform
 fi
 
 echo "==> 2/7 Ansible syntax check (hub & spoke)"
@@ -109,7 +126,7 @@ fi
 echo "==> 4/7 Go CLI + sandbox-broker + egress-proxy + credential-gateway vet, race tests, build & static audit"
 make cli-test cli-build broker-build egress-proxy-build credential-gateway-build
 ./bin/aitown security audit --static --repo "$ROOT_DIR" --json >/dev/null
-echo "Static audit passed (31 checks)."
+echo "Static audit passed."
 
 echo "==> 5/7 Absorbed Software Factory pytest suite"
 make factory-test
@@ -120,13 +137,16 @@ echo "Documentation EN/PT-BR file tree parity verified."
 
 echo "==> 7/7 Optional CI linters & security scanners (gitleaks history, govulncheck, trivy fs, kubeconform, osv-scanner)"
 if need_or_skip ansible-lint; then
-  ansible-lint ansible/hub.yml ansible/spoke.yml
+  # ansible-core 2.22 prints "[DEPRECATION WARNING]: oneline/tree has been deprecated" for its own bundled callback plugins
+  # whenever ansible-lint runs `ansible-config dump` (upstream noise; our ansible.cfg uses neither). Scoped to this one
+  # command; ansible-lint rules still flag deprecated content in our playbooks. Remove when ansible-core 2.23 drops them.
+  ANSIBLE_DEPRECATION_WARNINGS=false ansible-lint ansible/hub.yml ansible/spoke.yml
 fi
 if need_or_skip yamllint; then
   yamllint -c .yamllint.yml hub/ spoke/ factory/config/ security/
 fi
 if need_or_skip shellcheck; then
-  shellcheck bootstrap/install-vps-tools.sh hub/images/hermes/entrypoint.sh scripts/validate.sh
+  shellcheck bootstrap/install-vps-tools.sh hub/images/hermes/entrypoint.sh scripts/validate.sh internal/security/lockdown.sh internal/security/worker_proof.sh
 fi
 run_scanners
 

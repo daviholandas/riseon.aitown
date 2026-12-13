@@ -8,18 +8,68 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/spf13/cobra"
+
 	"github.com/daviholandas/riseon.aitown/internal/security"
 )
 
-func TestRootCommandContainsCoreSubcommandsAndSecurityStatic(t *testing.T) {
-	expected := []string{"init", "capabilities", "preflight", "setup", "provision", "secrets", "security", "doctor", "smoke", "status", "tunnel", "factory", "repo", "skills"}
-	names := map[string]bool{}
-	for _, c := range rootCmd.Commands() {
-		names[c.Name()] = true
+func TestRootCommandTreeIsFlatDiscoverableAndGrouped(t *testing.T) {
+	want := map[string]string{
+		"configure": groupSetup, "provision": groupDeploy, "setup": groupDeploy,
+		"release": groupVerify, "status": groupVerify, "preflight": groupVerify, "smoke": groupVerify, "security": groupVerify,
+		"ssh": groupAccess, "tunnel": groupAccess, "kubeconfig": groupAccess,
+		"factory": groupFactory, "gitops": groupFactory, "repo": groupFactory, "skills": groupTools,
 	}
-	for _, want := range expected {
-		if !names[want] {
-			t.Fatalf("missing subcommand %q in rootCmd", want)
+	seen := map[string]bool{}
+	for _, c := range rootCmd.Commands() {
+		if c.Name() == "help" || c.Name() == "completion" {
+			continue
+		}
+		seen[c.Name()] = true
+		if g, ok := want[c.Name()]; !ok {
+			t.Errorf("unexpected top-level command %q: add it to the grouped tree on purpose", c.Name())
+		} else if c.GroupID != g {
+			t.Errorf("%q is in group %q, want %q", c.Name(), c.GroupID, g)
+		}
+	}
+	for name := range want {
+		if !seen[name] {
+			t.Errorf("missing top-level command %q", name)
+		}
+	}
+}
+
+// A command nobody can find in --help is a hidden contract: Makefile, Ansible and agents would depend on it silently.
+func TestNoCommandIsHiddenAndEveryCommandIsDescribed(t *testing.T) {
+	var walk func(c *cobra.Command)
+	walk = func(c *cobra.Command) {
+		for _, s := range c.Commands() {
+			if s.Hidden {
+				t.Errorf("%s is hidden: every command must be listed in --help", s.CommandPath())
+			}
+			if strings.TrimSpace(s.Short) == "" {
+				t.Errorf("%s has no short description", s.CommandPath())
+			}
+			walk(s)
+		}
+	}
+	walk(rootCmd)
+}
+
+// Commands that were merged away must stay gone, so there is one canonical path per task.
+func TestRemovedCommandsStayRemoved(t *testing.T) {
+	for _, path := range [][]string{{"init"}, {"doctor"}, {"kctl"}, {"credentials"}, {"capabilities"}, {"config"}, {"provider"}, {"host"}, {"host-key"}, {"tailnet"}, {"secrets"},
+		{"factory", "mode"}, {"factory", "status"}, {"configure", "provider", "login"}} {
+		if c, _, err := rootCmd.Find(path); err == nil && c != rootCmd && c.CommandPath() == "aitown "+strings.Join(path, " ") {
+			t.Errorf("%s must not exist", strings.Join(path, " "))
+		}
+	}
+	for _, path := range [][]string{{"configure", "config", "set"}, {"configure", "provider", "sync"}, {"configure", "host-key", "trust"},
+		{"configure", "tailnet", "join"}, {"configure", "secrets", "apply"}, {"configure", "secrets", "prepare"},
+		{"configure", "plan"}, {"configure", "apply"}, {"configure", "resume"}, {"configure", "verify"}, {"release", "check"},
+		{"provision", "init"}, {"provision", "sync"}, {"skills", "capabilities"}} {
+		if c, _, err := rootCmd.Find(path); err != nil || c.CommandPath() != "aitown "+strings.Join(path, " ") {
+			t.Errorf("%s is missing", strings.Join(path, " "))
 		}
 	}
 }
@@ -33,8 +83,9 @@ func TestCapabilitiesCommandJSONOutput(t *testing.T) {
 	os.Stdout = w
 	defer func() { os.Stdout = oldStdout }()
 
+	oldJSON := flagJSON
 	flagJSON = true
-	defer func() { flagJSON = false }()
+	defer func() { flagJSON = oldJSON }()
 
 	if err := capabilitiesCmd.RunE(capabilitiesCmd, nil); err != nil {
 		t.Fatalf("capabilitiesCmd failed: %v", err)

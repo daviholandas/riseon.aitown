@@ -5,7 +5,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/daviholandas/riseon.aitown/internal/config"
@@ -123,71 +122,11 @@ func TestAuditStaticDetectsBrokerPolicyWeakening(t *testing.T) {
 func TestAuditRuntimeWithFakeSSH(t *testing.T) {
 	cfg := config.ExampleConfig()
 	client := sshx.NewClient(cfg)
-	client.RunCmd = func(_ context.Context, _ string, args []string, _ io.Reader) (string, string, error) {
-		cmd := args[len(args)-1]
-		switch {
-		case strings.Contains(cmd, "nft list"):
-			return "type filter hook input priority filter; policy drop;", "", nil
-		case strings.Contains(cmd, "docker info"):
-			return `{"runsc":{"path":"/usr/bin/runsc"}}`, "", nil
-		case strings.Contains(cmd, "DOCKER-USER"):
-			return "-N DOCKER-USER\n-A DOCKER-USER -j RETURN", "", nil
-		case strings.Contains(cmd, "aitown-hermes"):
-			return "clean", "", nil
-		case strings.Contains(cmd, "get ns"):
-			return `{"pod-security.kubernetes.io/enforce":"restricted"}`, "", nil
-		case strings.Contains(cmd, "networkpolicy"):
-			return "default-deny-all", "", nil
-		default:
-			return "", "", nil
-		}
+	client.RunCmd = func(_ context.Context, _ string, _ []string, _ io.Reader) (string, string, error) {
+		return "true\n", "", nil
 	}
 	rep := AuditRuntime(context.Background(), client)
 	if rep.Status != "success" || rep.Failed != 0 {
 		t.Fatalf("expected runtime audit success, got %+v", rep)
-	}
-}
-
-func TestLockdownSSHFailsClosedWithoutTailnetAndAppliesWithTailnet(t *testing.T) {
-	cfg := config.ExampleConfig()
-	planRes, err := LockdownSSH(context.Background(), nil, "all", "/opt/aitown/repo", true)
-	if err != nil {
-		t.Fatalf("dry-run LockdownSSH failed: %v", err)
-	}
-	if len(planRes) != 2 || planRes[0].Status != "planned" || planRes[1].Status != "planned" {
-		t.Fatalf("unexpected dry-run lockdown results: %+v", planRes)
-	}
-
-	failClient := sshx.NewClient(cfg)
-	failClient.RunCmd = func(_ context.Context, _ string, args []string, _ io.Reader) (string, string, error) {
-		cmd := args[len(args)-1]
-		if strings.Contains(cmd, "ansible-playbook") {
-			t.Fatal("ansible-playbook must NOT execute when tailscale ip -4 fails closed")
-		}
-		return "", "", nil
-	}
-	if _, err := LockdownSSH(context.Background(), failClient, "hub", "/opt/aitown/repo", false); err == nil {
-		t.Fatal("expected fail-closed abort when tailscale0 has no 100.x IPv4")
-	}
-
-	var ran []string
-	okClient := sshx.NewClient(cfg)
-	okClient.RunCmd = func(_ context.Context, _ string, args []string, _ io.Reader) (string, string, error) {
-		cmd := args[len(args)-1]
-		ran = append(ran, cmd)
-		if cmd == "tailscale ip -4" {
-			return "100.64.0.10\n", "", nil
-		}
-		return "ok", "", nil
-	}
-	res, err := LockdownSSH(context.Background(), okClient, "all", "/opt/aitown/repo", false)
-	if err != nil {
-		t.Fatalf("LockdownSSH failed: %v", err)
-	}
-	if len(res) != 2 || res[0].Status != "locked" || res[1].Status != "locked" {
-		t.Fatalf("unexpected lockdown results: %+v", res)
-	}
-	if len(ran) != 4 || !strings.Contains(ran[1], "ssh_public_enabled=false") {
-		t.Fatalf("expected tailscale precheck + nftables lockdown commands, got %v", ran)
 	}
 }

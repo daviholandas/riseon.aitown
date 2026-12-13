@@ -3,6 +3,7 @@ name: E2E
 # End-to-end proof of the Hub sandbox path (real broker + egress proxy + gVisor runsc) and the Spoke CI path
 # (kind). Unit tests use fakes; these do not. See CONTRIBUTING.md ("End-to-end tests").
 on:
+  workflow_call:
   schedule:
     - cron: "17 3 * * *"
   workflow_dispatch:
@@ -21,7 +22,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: e2e-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:

@@ -1,6 +1,7 @@
 name: Validate Infrastructure & Security
 
 on:
+  workflow_call:
   push:
     branches: [main]
   pull_request:
@@ -9,7 +10,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: validate-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -59,7 +60,7 @@ jobs:
           ansible-playbook --syntax-check -i 'localhost,' ansible/hub.yml ansible/spoke.yml
           ansible-lint ansible/hub.yml ansible/spoke.yml
           yamllint -c .yamllint.yml hub/ spoke/ factory/config/ security/
-          shellcheck bootstrap/install-vps-tools.sh hub/images/hermes/entrypoint.sh scripts/validate.sh
+          shellcheck bootstrap/install-vps-tools.sh hub/images/hermes/entrypoint.sh scripts/validate.sh internal/security/lockdown.sh internal/security/worker_proof.sh
           docker compose --env-file hub/.env.example -f hub/compose.yaml config --quiet
           docker compose --env-file hub/.env.example -f hub/compose.yaml -f hub/compose.build.yaml config --quiet
           go build -o bin/aitown ./cmd/aitown
@@ -89,5 +90,5 @@ jobs:
         run: bash scripts/validate.sh scan trivy
       - name: kubeconform (spoke/)
         run: bash scripts/validate.sh scan kubeconform
-      - name: osv-scanner (factory/uv.lock)
+      - name: osv-scanner (go.mod and factory/uv.lock)
         run: bash scripts/validate.sh scan osv-scanner

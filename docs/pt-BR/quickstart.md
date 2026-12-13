@@ -1,111 +1,63 @@
-[English](../../en/quickstart.md) | [Português](quickstart.md)
+[English](../en/quickstart.md) | [Português](quickstart.md)
 
-# Guia Rápido (Quickstart)
+# Início rápido com duas VPS existentes
 
-Este guia conduz a preparação da estação de trabalho (workstation), validação estática do repositório e bootstrap das duas VPS do **AI Town** (Hub + Spoke).
+Comece na workstation com um checkout Git limpo e revisado. A workstation controla SSH, DNS e SOPS. Cada VPS executa o Ansible localmente sob supervisão da CLI. A configuração guiada mantém desativadas a criação, substituição e exclusão de VPS.
 
-## 1. Pré-requisitos na Workstation
+## Prepare a workstation
 
-- `mise` (para gerenciar as toolchains pinadas em `.mise.toml`, incluindo Go `1.27.1+`, Terraform e `ansible-core`)
-- `docker` (para inspeção/validação local de Compose), `sops`, `age` e `uv` (para os testes Python em `factory/`)
-- Duas VPS **Ubuntu 26.04 LTS** limpas:
-  - **Hub**: `2 vCPU / 8 GB RAM / 100 GB`
-  - **Spoke**: `4 vCPU / 16 GB RAM / 200 GB`
-- Zona DNS na Cloudflare (por padrão publica apenas `headscale.<dominio>` com `proxied=false`; apps públicos opcionais usam subdomínios de 1º nível `app-<nome>.<dominio>` como CNAME `proxied=true` de Cloudflare Tunnel compatíveis com Universal SSL gratuito) e par de chaves `age` gerado estritamente na workstation:
-
-## 2. Compilar a CLI e Validar Localmente
+- Use duas VPS limpas com Ubuntu 26.04 LTS. Reserve 2 vCPU, 8 GB de RAM e 100 GB de disco para o Hub e 4 vCPU, 16 GB de RAM e 200 GB de disco para o Spoke.
+- Instale Git, mise, OpenSSH, Tailscale e Docker com Compose. Use um login SSH inicial com root ou sudo sem senha e tenha acesso aos consoles do provedor.
+- Prepare um repositório GitOps privado acessível com o overlay renderizado e acesso HTTPS de leitura para o Argo CD.
 
 ```bash
-# Instalar toolchains pinadas e compilar aitown + sandbox-broker
 mise install
-make cli-build broker-build
-
-# Executar suíte completa de validação e auditoria estática
-make validate
-./bin/aitown security audit --static --repo .
+make cli-build
+./bin/aitown security audit --static --json
+./bin/aitown configure
 ```
 
-## 3. Gerar a Chave `age` da Workstation
+Na interface guiada, confirme o papel de cada VPS e confira a impressão digital SSH no console do provedor. Mantenha a chave privada age na workstation. Para DNS gerenciado, forneça `CLOUDFLARE_API_TOKEN` no ambiente da workstation antes de iniciar a TUI ou executar os comandos abaixo. Com DNS manual, aponte o registro `headscale.<domínio>` sem proxy para o Hub.
 
-Mantenha sua chave privada apenas na estação de trabalho (nunca envie para o Git ou para as VPS):
+Consulte `./bin/aitown configure secrets list` e prepare todos os perfis criptografados exceto `spoke-cloudflared`, necessário apenas para Cloudflare Tunnel. Consulte o [runbook de bootstrap](runbooks/bootstrap.md) para digests das imagens, credenciais e recuperação.
+
+Após preparar `hub-core`, consulte os dados pendentes com `./bin/aitown configure secrets prepare --json`. Encaminhe por pipe um objeto JSON privado que associe cada perfil aos respectivos pares de chave e valor para `./bin/aitown configure secrets prepare --stdin --json`. Mantenha os valores fora dos argumentos dos comandos, logs e conversas.
+
+**Primeira instalação sem credenciais do Forgejo.** Acrescente `--bootstrap` ao comando que lê a entrada padrão para adiar `hub-hermes-env`, `spoke-woodpecker` e `spoke-renovate`. Quando esses perfis faltam, a primeira execução aprovada da infraestrutura para com credenciais pendentes. Após a disponibilidade do Forgejo, forneça os valores restantes sem `--bootstrap`, gere novo plano e obtenha aprovação antes de retomar. Conclua a verificação antes de fechar o SSH público ou liberar a release.
+
+## Aprove a implantação
+
+Execute os comandos na workstation, na raiz do repositório. Na TUI, escolha **Deploy both existing servers** para revisar o mesmo plano. Para automação, defina `GITOPS_URL` com a URL HTTPS privada sem credenciais. O operador deve revisar o commit, os nós, as impressões digitais, a mudança de DNS, o repositório privado e as ações. Preencha `DEPLOY_HASH` com os 64 caracteres do SHA-256 de `Approval.Hash` somente após a aprovação.
 
 ```bash
-mkdir -p ~/.config/sops/age
-chmod 0700 ~/.config/sops/age
-age-keygen -o ~/.config/sops/age/keys.txt
-chmod 0600 ~/.config/sops/age/keys.txt
-export SOPS_AGE_RECIPIENTS="$(grep '# public key:' ~/.config/sops/age/keys.txt | awk '{print $NF}')"
+./bin/aitown configure plan --gitops-repo "$GITOPS_URL" --json
 ```
-
-## 4. Configurar Ambiente e Verificar Pré-voo
-
-Inicialize o arquivo de configuração local (informe IPs/hosts iniciais de bootstrap e depois alterne para `hub.internal.*` / `spoke.internal.*`) e execute as checagens estruturadas:
 
 ```bash
-./bin/aitown init
-./bin/aitown preflight
+./bin/aitown configure apply --gitops-repo "$GITOPS_URL" --approve-plan "$DEPLOY_HASH" --json
+./bin/aitown configure verify --json
+./bin/aitown security audit --full --json
 ```
 
-## 5. Confiar nas Impressões Digitais SSH (Sem TOFU)
-
-Obtenha o fingerprint SHA-256 das chaves SSH diretamente pelo console do provedor VPS antes de conectar:
+Se houver interrupção, consulte `./bin/aitown configure status --json`, corrija a causa e execute novamente `configure plan`. Revise o novo plano antes de usar o hash completo dele. Mantenha a mesma URL do repositório privado.
 
 ```bash
-./bin/aitown host-key trust --host <ip-ou-host-hub> --fingerprint SHA256:<hub-fp>
-./bin/aitown host-key trust --host <ip-ou-host-spoke> --fingerprint SHA256:<spoke-fp>
+./bin/aitown configure resume --gitops-repo "$GITOPS_URL" --approve-plan "$DEPLOY_HASH" --json
 ```
 
-## 6. Inicializar, Provisionar e Aplicar Segredos
+## Aprove o fechamento do SSH público separadamente
 
-1. Prepare os usuários administrativos e endurecimento inicial em cada host:
+Mantenha o console do provedor disponível. A prévia se conecta pela Tailnet e inspeciona as duas políticas preparadas. Revise os usuários administrativos, as impressões digitais fixadas, os IPs da Tailnet e os hashes das políticas antes de autorizar a segunda operação.
 
 ```bash
-./bin/aitown host init --target hub
-./bin/aitown host init --target spoke
+./bin/aitown security lockdown-ssh --target all --dry-run --json
 ```
 
-2. Envie o código, instale as ferramentas fixadas e provisione o Hub (com aprovação do plano SHA-256):
+Defina `SSH_HASH` com o valor completo do campo `hash` na raiz da prévia. Use esta aprovação separada somente após os dois nós passarem nas verificações.
 
 ```bash
-./bin/aitown host sync --target all            # git archive do HEAD em /opt/aitown, nada fora do Git
-./bin/aitown ssh --target hub 'sudo bash /opt/aitown/bootstrap/install-vps-tools.sh'
-./bin/aitown ssh --target spoke 'sudo bash /opt/aitown/bootstrap/install-vps-tools.sh'
-cp .sops.yaml.example .sops.yaml               # adicione sua chave pública age
-./bin/aitown secrets apply --target hub        # o hub-core traz os cinco digests das imagens do Hub
-./bin/aitown provision --target hub --dry-run
-./bin/aitown provision --target hub --approve-plan <hash>   # primeira vez: awaiting-tailnet
+./bin/aitown security lockdown-ssh --target all --approve-plan "$SSH_HASH" --json
+./bin/aitown release check --json
 ```
 
-3. Entre na Tailnet, conclua o Hub e provisione o Spoke (incluindo `spoke-cloudflared` quando publicar apps no túnel e `spoke-argocd-repo` para o overlay privado):
-
-```bash
-./bin/aitown tailnet join --target hub         # depois --target spoke e --target workstation
-# Coloque os IPs informados em HUB_TAILNET_IP / SPOKE_TAILNET_IP do hub-core, reimporte e então:
-./bin/aitown secrets apply --target hub
-./bin/aitown provision --target hub --approve-plan <mesmo-hash>
-./bin/aitown ssh --target hub 'cd /opt/aitown && sudo make hub-toolchains-sync'
-./bin/aitown provision --target spoke --dry-run
-./bin/aitown provision --target spoke --approve-plan <hash> --gitops-repo <url-do-overlay-privado>
-./bin/aitown secrets apply --target spoke
-```
-
-## 7. Travar SSH Somente na Tailnet, Verificar Prontidão e Abrir Túneis
-
-Após confirmar que `hub` e `spoke` ingressaram na Tailnet (`100.x`), altere `hub.host` e `spoke.host` em `config.yaml` para `hub.internal.<dominio>` e `spoke.internal.<dominio>`, fixe as host keys na Tailnet e feche a porta `22/tcp` pública:
-
-```bash
-./bin/aitown security lockdown-ssh --target all --dry-run
-./bin/aitown security lockdown-ssh --target all
-make smoke
-./bin/aitown doctor
-./bin/aitown status
-./bin/aitown tunnel
-```
-
-Com os túneis ou Tailnet ativos, os painéis internos privados respondem localmente pelas portas encaminhadas (`9119`, `9120`, `8888`, `8080`, `3000`, `8000`, `3001`) sem expor nenhuma interface administrativa na internet pública.
-
-## Próximos Passos
-
-- [Runbook Completo de Bootstrap](runbooks/bootstrap.md)
-- [Pilha do Hub](hub-stack.md)
-- [Cluster do Spoke](spoke-cluster.md)
+Cada nó tem um temporizador de reversão de 120 segundos enquanto a CLI confirma novo acesso administrativo pela Tailnet. A verificação de release cobre a operação dos serviços e o fechamento do SSH público. Exija também CI aprovada, testes ponta a ponta no Hub e no Spoke e restauração de backups comprovada antes da release.

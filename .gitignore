@@ -57,5 +57,6 @@ __pycache__/
 .venv/
 
 # Compiled binaries
+/aitown
 bin/
 factory/evals/reports/

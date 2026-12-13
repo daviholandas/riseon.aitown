@@ -213,6 +213,11 @@ vulnerabilities:
       - "usr/local/bin/gitleaks"
     statement: "Upstream gitleaks 8.30.1 binary built with an older Go toolchain; no newer release available."
     expired_at: 2027-03-08
+  - id: CVE-2026-116591
+    paths:
+      - "usr/local/bin/gitleaks"
+    statement: "Upstream gitleaks 8.30.1 binary built with older klauspost/compress v1.17.11; no newer release available."
+    expired_at: 2027-03-08
 
   # False positives on the Hermes image: hermes-agent is installed editable from a pinned commit and reports
   # version 0.0.0 in its metadata, so Trivy matches advisories for ancient releases (fixed in 0.16.0; the

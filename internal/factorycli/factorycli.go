@@ -46,27 +46,6 @@ func LoadExecution(repoDir string) (ExecutionConfig, error) {
 	return cfg, nil
 }
 
-// SetSandboxMode validates and updates sandbox_mode in factory/config/execution.yaml.
-func SetSandboxMode(repoDir, mode string) (ExecutionConfig, error) {
-	mode = strings.ToLower(strings.TrimSpace(mode))
-	if mode != "docker-gvisor" {
-		return ExecutionConfig{}, fmt.Errorf("invalid sandbox_mode %q (only docker-gvisor container sandboxing is supported)", mode)
-	}
-	cfg, err := LoadExecution(repoDir)
-	if err != nil {
-		return ExecutionConfig{}, err
-	}
-	cfg.SandboxMode = mode
-	out, err := yaml.Marshal(&cfg)
-	if err != nil {
-		return ExecutionConfig{}, err
-	}
-	if err := os.WriteFile(ExecutionPath(repoDir), out, 0o600); err != nil {
-		return ExecutionConfig{}, err
-	}
-	return cfg, nil
-}
-
 // Inspect returns Factory configuration and discovered profiles under factory/profiles/.
 func Inspect(repoDir string) (FactoryStatus, error) {
 	cfg, err := LoadExecution(repoDir)

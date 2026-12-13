@@ -75,7 +75,7 @@ spec:
         - name: auth
           secret:
             secretName: vmauth-ingest-config
-            defaultMode: 0440
+            defaultMode: 288 # octal 0440; decimal because yamllint forbids implicit octal and YAML 1.1 and 1.2 parsers agree on decimal
 ---
 # Published on the node as :8428 (K3s ServiceLB). The Tailnet reaches it as <spoke tailnet ip>:8428, matching the
 # Headscale ACL and the Spoke nftables rule. The public NIC is closed by nftables (forward/input policy drop).

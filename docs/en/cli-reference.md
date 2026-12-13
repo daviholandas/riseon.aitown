@@ -1,20 +1,44 @@
-# CLI Reference (`docs/en/cli-reference.md`)
+[English](cli-reference.md) | [Português](../pt-BR/cli-reference.md)
 
-> **[English](cli-reference.md) | [Português (BR)](../pt-BR/cli-reference.md)**
+# CLI reference
 
-Every command accepts global flags `--config <path>`, `--repo <dir>`, and `--json` for structured machine output.
+Run `aitown configure` on the workstation to open the guided TUI ([ADR-0012](adr/ADR-0012-guided-setup-tui.md)). Global flags include `--config <path>` for the local `config.yaml`, `--repo <dir>` for the checkout and `--json` for structured results. See [bootstrap](runbooks/bootstrap.md) for the operational sequence.
 
-## Lifecycle & Bootstrap Commands
+## Existing VPS deployment
+
+Use a clean checkout, verified SSH identities and a private HTTPS GitOps URL without credentials. Supply `CLOUDFLARE_API_TOKEN` through the workstation environment for managed DNS. Agents must wait for operator approval of each plan. Use full SHA-256 values of 64 lowercase hexadecimal characters.
+
+| Command | Purpose |
+|---|---|
+| `aitown configure secrets prepare --json` | Preview missing inputs for encrypted profiles beyond `hub-core`. |
+| `aitown configure secrets prepare --stdin [--bootstrap] --json` | Read a private JSON object mapping each profile to its key/value pairs on stdin. Bootstrap can defer the three Forgejo-dependent profiles described below. |
+| `aitown configure plan --gitops-repo URL --json` | Review the targets, revision, DNS and setup actions before applying them. |
+| `aitown configure apply --gitops-repo URL --approve-plan HASH --json` | Apply the approved plan to both servers. Public SSH requires independent approval to close. |
+| `aitown configure resume --gitops-repo URL --approve-plan HASH --json` | Reconcile after an interruption using a freshly reviewed plan. |
+| `aitown configure verify --json` | Check repository invariants, runtime security and service health on both nodes. |
+| `aitown security audit --static --json` | Check repository invariants locally. |
+| `aitown security audit --full --json` | Include live SSH checks on the Hub and Spoke. |
+| `aitown security lockdown-ssh --target all --dry-run --json` | Inspect each staged `/etc/aitown-nftables-tailnet.conf` over the Tailnet and return a separate approval hash. |
+| `aitown security lockdown-ssh --target all --approve-plan HASH --json` | Apply the second plan one node at a time and verify fresh private SSH with sudo under a 120-second rollback timer. |
+| `aitown release check --json` | Require successful verification, no audit warnings and active, persistent SSH lockdown. CI, end-to-end tests and backup restores remain separate requirements. |
+
+The full deployment needs every encrypted profile in `configure secrets list` except `spoke-cloudflared` when no tunnel is used. During first boot, `--bootstrap` can defer `hub-hermes-env`, `spoke-woodpecker` and `spoke-renovate`. Pending credentials block release. Supply them after Forgejo is available, regenerate the deployment plan and obtain approval for the new hash.
+
+## Individual commands for preparation and recovery
 
 | Command | Description |
 |---|---|
-| `aitown init` | Write clean Schema v3 config at `~/.config/aitown/config.yaml` (`0600`). |
-| `aitown capabilities --json` | Print JSON catalog of commands and embedded skills. |
-| `aitown preflight` | Validate required tools (`ssh`, `git`, `sops`, `age`), SSH key mode `0600`, and config schema. |
-| `aitown host-key trust --host <h> --fingerprint SHA256:...` | Verify remote SSH key out-of-band and append to `known_hosts` (`0600`). |
-| `aitown host init --target hub\|spoke` | Bootstrap non-root `ops` sudo user and hardened SSH directory on clean Ubuntu 26.04 LTS VPS. |
-| `aitown host sync --target hub\|spoke\|all [--ref HEAD] [--remote-dir /opt/aitown] [--dry-run]` | Ship the committed tree (`git archive`: never untracked or gitignored files such as `hub/.env`) over SSH to `/opt/aitown`, keep existing directory modes and generated files, and record the commit in `/opt/aitown/.aitown-revision`. Files deleted upstream are not removed. |
-| `aitown tailnet join --target hub\|spoke\|workstation [--expiration 15m] [--dry-run]` | Create the Headscale user `aitown` when absent and a single-use pre-auth key tagged `tag:<target>` on the Hub, then run `tailscale up --auth-key=file:/dev/stdin` on the node (the key travels on stdin, never in a command line or the output) and print its tailnet IPv4. |
+| `aitown configure config show` / `get <key>` / `set [--derive] key=value [key=value ...]` | Print the config, read one value, or change values by dotted key (`hub.host`, `spoke.ssh_user`, `provider.hub_vps_id`, `dns.zone_id`, ...). `set` changes exactly the keys named and writes only when the whole result validates (`--derive` makes `domain=<d>` also derive `internal_domain` and the Headscale/Forgejo URLs; it creates `config.yaml` when missing); an unknown key lists every valid one. |
+| `aitown configure [--non-interactive]` / `configure status` / `configure render [--write] [--force]` | Guided, resumable first-run assistant (ADR-0012). On a terminal it opens a full-screen TUI (phase sidebar, generated-file review with diff, masked **in-memory-only** API-token entry, typed SSH fingerprint confirmation). Without a TTY, or with `--non-interactive`, it prints the offline progress table (`--json` supported). `configure render` previews `terraform/terraform.tfvars` and `.sops.yaml`, which are 100% generated from `config.yaml` (header `DO NOT EDIT: managed by aitown`); `--write` applies them atomically and an existing hand-edited file is a conflict that only `--force` overwrites. Progress is kept in `setup-state.yaml` (`0600`, no secrets). |
+| `aitown configure provider vps [--json]` | List the provider account's VPS (id, name, state, plan, IPv4) using `HOSTINGER_API_TOKEN` from the command environment. |
+| `aitown configure provider sync [--hub-vps-id <id>] [--spoke-vps-id <id>] [--dry-run]` | Write `provider.hub_vps_id`, `provider.spoke_vps_id` and the public IPv4 of both nodes into `config.yaml` from the account. Ids already in the config pin each role; ambiguity is an error; a node with a recorded `tailscale_ip` keeps its `host`. `--dry-run` prints the changes without writing. |
+| `aitown skills capabilities --json` | Print JSON catalog of commands and embedded skills. |
+| `aitown preflight` | Validate required tools (`ssh`, `git`, `sops`, `age`, `tailscale`), SSH key mode `0600`, and config schema. |
+| `aitown configure host-key trust --host <h> --fingerprint SHA256:...` | Verify remote SSH key out-of-band and append to `known_hosts` (`0600`). |
+| `aitown provision init --target hub\|spoke` | Bootstrap non-root `ops` sudo user and hardened SSH directory on clean Ubuntu 26.04 LTS VPS, then set `<target>.ssh_user` to that user in `config.yaml`. |
+| `aitown provision sync --target hub\|spoke\|all [--ref HEAD] [--remote-dir /opt/aitown] [--dry-run]` | Ship the committed tree (`git archive`: never untracked or gitignored files such as `hub/.env`) over SSH to `/opt/aitown`, keep existing directory modes and generated files, and record the commit in `/opt/aitown/.aitown-revision`. Files deleted upstream are not removed. |
+| `aitown configure tailnet join --target hub\|spoke\|workstation [--expiration 15m] [--dry-run]` | Create the Headscale user `aitown` when absent and a single-use pre-auth key tagged `tag:<target>` on the Hub, then run `tailscale up --auth-key=file:/dev/stdin` on the node (the key travels on stdin, never in a command line or the output) and print its tailnet IPv4. For the Hub and the Spoke it also records that address as `hub.tailscale_ip` / `spoke.tailscale_ip` in `config.yaml`. |
+| `aitown configure tailnet switch [--skip-dns-check]` | Once the Hub, the Spoke and this workstation have joined, set `hub.host` / `spoke.host` to `hub.<internal_domain>` / `spoke.<internal_domain>`. Refuses unless both nodes have a recorded tailnet IPv4 and each name resolves from the workstation to exactly that address. It pins no SSH host key: pin the new names with `host-key trust` first, because every SSH command uses them afterwards. |
 | `aitown setup --role hub\|spoke [--admin-user <user>] [--gitops-repo <url>] [--gitops-branch <rev>] [--dry-run] [--approve-plan <hash>]` | Converge local VPS node cleanly via SHA-256 plan verification (renders Headscale config on Hub; applies Spoke policies + root Argo CD app). |
 | `aitown provision --target hub\|spoke\|all [--remote-repo /opt/aitown] [--gitops-repo <url>] [--gitops-branch <rev>] [--dry-run] [--approve-plan <hash>]` | Orchestrate Hub and Spoke convergence from workstation over SSH and print the last lines of each remote setup. The default `--remote-repo` puts the Hub stack in `/opt/aitown/hub`, where `secrets apply` writes. A first Hub run ends with status `awaiting-tailnet` (only Headscale started) until `HUB_TAILNET_IP` exists on the Hub. |
 | `aitown gitops render --domain <d> --out <dir> [--internal-domain <id>] [--repo-url <url>] [--branch main]` | Render `spoke/policies` and `spoke/clusters/main` with real domains/URLs into an isolated directory outside this repo. |
@@ -24,26 +48,21 @@ Every command accepts global flags `--config <path>`, `--repo <dir>`, and `--jso
 
 | Command | Description |
 |---|---|
-| `aitown secrets list` | List SOPS+age Hub & Spoke secret profiles. |
-| `aitown secrets import-file <profile> --source <file> [--age <recipient>]` | Encrypt a local secret into `secrets/<profile>.sops.yaml`. |
-| `aitown secrets apply --target hub\|spoke\|all [--dry-run]` | Decrypt locally with workstation `age` key and stream over SSH. |
-| `aitown security audit [--static]` | Run 31 GitSecOps repository static checks (`--static`) or add live Hub & Spoke SSH runtime probes. |
-| `aitown security lockdown-ssh [--target hub\|spoke\|all] [--dry-run]` | Verify active `tailscale0` `100.x` IPv4 and disable public port `22/tcp` via `nftables`. |
-| `aitown doctor [--target hub\|spoke\|all]` | Check Hub Docker/gVisor/Compose and Spoke K3s/Argo CD readiness. |
+| `aitown configure secrets list` | List SOPS+age Hub & Spoke secret profiles. |
+| `aitown configure secrets import-file <profile> --source <file> [--age <recipient>]` | Encrypt a local secret into `secrets/<profile>.sops.yaml`. |
+| `aitown configure secrets apply --target hub\|spoke\|all [--dry-run]` | Decrypt locally with workstation `age` key and stream over SSH. |
 | `aitown smoke [--target hub\|spoke\|all]` | End-to-end runtime verification gate (nonzero exit on critical failures). |
-| `aitown status [--watch] [--interval 5s]` | Render clean stdlib tabular health status across Hub and Spoke. |
+| `aitown status [--strict] [--watch] [--interval 5s] [--target hub\|spoke\|all]` | Health table for the Hub (Docker/gVisor/Compose), the Spoke (K3s/Argo CD) and the Factory; `--strict` exits non-zero when a critical check is degraded; `--watch` refreshes it. |
 
 ## Access, Governance & Factory
 
 | Command | Description |
 |---|---|
 | `aitown ssh --target hub\|spoke [cmd...]` | Open interactive shell or run a command using `StrictHostKeyChecking=yes`. |
-| `aitown kctl [args...]` | Execute `kubectl` against Spoke K3s over hardened SSH. |
 | `aitown kubeconfig` | Fetch Spoke kubeconfig rewritten to its Tailnet IP (`0600`). |
 | `aitown tunnel [--target hub\|spoke\|all]` | Open authenticated SSH forwards (`127.0.0.1` ports `9119`, `9120`, `8080`, `3000`, `8000`, `3001`). |
 | `aitown repo harden <owner/repo> --provider forgejo\|github` | Enforce branch protection, approvals, and required status checks (see [`repo harden`](#aitown-repo-harden)). |
-| `aitown factory status\|mode\|sync\|verify` | Inspect Factory state, enforce `docker-gvisor` sandbox mode, sync or verify profiles. |
-| `aitown credentials` | Display non-reversible SHA-256 fingerprints of stored local credentials. |
+| `aitown factory sync` / `verify` | Apply the managed Hermes factory profiles and governance plugins, or check them for drift. |
 | `aitown skills install [dest]` | Export embedded operational agent skills (`skills/aitown-*`). |
 
 ## `aitown repo harden`

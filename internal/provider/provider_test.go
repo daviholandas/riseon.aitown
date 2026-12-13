@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -89,5 +90,46 @@ func TestCloudflareClientUpsertForcesDNSOnly(t *testing.T) {
 	}
 	if proxied, ok := createdPayload["proxied"].(bool); !ok || proxied {
 		t.Fatalf("expected proxied=false enforced, got %v", createdPayload["proxied"])
+	}
+}
+
+func TestHostingerClientListAcceptsBareArrayAndWrappedData(t *testing.T) {
+	vm := `{"id":9001,"hostname":"srv1.example.net","state":"running","plan":"KVM 2","cpus":2,"memory":8192,"ipv4":[{"id":1,"address":"203.0.113.10","ptr":null}],"ipv6":null,"template":{"id":1,"name":"Ubuntu 24.04"}}`
+	for name, body := range map[string]string{"array": "[" + vm + "]", "wrapped": `{"data":[` + vm + `]}`} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Authorization") != "Bearer tok-secret" || r.URL.Path != "/api/vps/v1/virtual-machines" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			_, _ = w.Write([]byte(body))
+		}))
+		c := NewHostingerClient("tok-secret")
+		c.BaseURL = srv.URL
+		list, err := c.List(context.Background())
+		srv.Close()
+		if err != nil || len(list) != 1 {
+			t.Fatalf("%s: list=%v err=%v", name, list, err)
+		}
+		got := list[0]
+		if got.ID != "9001" || got.IPv4 != "203.0.113.10" || got.Plan != "KVM 2" || got.CPUs != 2 || got.Memory != 8192 || got.OS != "Ubuntu 24.04" || got.IPv6 != "" {
+			t.Fatalf("%s: unexpected VPS %+v", name, got)
+		}
+	}
+}
+
+func TestHostingerClientListReportsRejectedTokensWithoutLeakingThem(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"message":"Unauthenticated."}`))
+	}))
+	defer srv.Close()
+	c := NewHostingerClient("tok-secret")
+	c.BaseURL = srv.URL
+	_, err := c.List(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "HTTP 401") || strings.Contains(err.Error(), "tok-secret") {
+		t.Fatalf("want a 401 error that never contains the token, got %v", err)
+	}
+	if _, err := NewHostingerClient("").List(context.Background()); err == nil {
+		t.Fatal("an empty token must fail before any request")
 	}
 }

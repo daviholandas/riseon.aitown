@@ -2,9 +2,11 @@ package provision
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"fmt"
+	"os/exec"
 	"path"
-	"path/filepath"
 	"strings"
 
 	"github.com/daviholandas/riseon.aitown/internal/config"
@@ -44,6 +46,11 @@ func buildRemoteSetupCmd(role, remoteRepo, approveHash, adminUser, gitopsRepo, g
 
 // PlanProvision builds the deterministic workstation -> Hub/Spoke provisioning plan.
 func PlanProvision(target string, cfg config.Config, repoDir string) (Plan, error) {
+	return planWithOptions(ProvisionOptions{Target: target, Config: cfg, RepoDir: repoDir})
+}
+
+func planWithOptions(o ProvisionOptions) (Plan, error) {
+	target, repoDir := o.Target, o.RepoDir
 	t := strings.ToLower(strings.TrimSpace(target))
 	if t == "" {
 		t = "all"
@@ -52,12 +59,13 @@ func PlanProvision(target string, cfg config.Config, repoDir string) (Plan, erro
 		return Plan{}, fmt.Errorf("invalid target %q (allowed: hub, spoke, all)", target)
 	}
 	p := Plan{Action: "provision", Target: t}
-	p.Steps = append(p.Steps, PlanStep{
-		ID:          "tf-plan",
-		Target:      "workstation",
-		Description: "Plan infrastructure and Cloudflare DNS records in terraform/",
-		Command:     fmt.Sprintf("terraform -chdir=%s plan -input=false", filepath.Join(repoDir, "terraform")),
-	})
+	// DNS is planned separately by the guided deployment, never advertised here.
+	rev, _ := exec.Command("git", "-C", repoDir, "rev-parse", "--verify", "HEAD").Output()
+	b, err := json.Marshal([]any{o.Config, o.RemoteRepoDir, o.GitOpsRepoURL, o.GitOpsBranch, strings.TrimSpace(string(rev))})
+	if err != nil {
+		return Plan{}, err
+	}
+	p.Inputs = fmt.Sprintf("%x", sha256.Sum256(b))
 	if t == "hub" || t == "all" {
 		hubPlan, _ := PlanSetup("hub", repoDir)
 		p.Steps = append(p.Steps, PlanStep{
@@ -76,14 +84,14 @@ func PlanProvision(target string, cfg config.Config, repoDir string) (Plan, erro
 			Command:     fmt.Sprintf("sudo aitown setup --role spoke --approve-plan %s", spokePlan.Hash),
 		})
 	}
-	_ = cfg
+
 	p.ComputeHash()
 	return p, nil
 }
 
 // Run executes workstation -> remote Hub/Spoke setup steps over hardened SSH.
 func Run(ctx context.Context, opts ProvisionOptions) (ExecutionReport, error) {
-	plan, err := PlanProvision(opts.Target, opts.Config, opts.RepoDir)
+	plan, err := planWithOptions(opts)
 	if err != nil {
 		return ExecutionReport{}, err
 	}
@@ -138,16 +146,22 @@ func Run(ctx context.Context, opts ProvisionOptions) (ExecutionReport, error) {
 			return ExecutionReport{}, fmt.Errorf("remote hub setup: %w", err)
 		}
 		remote["hub"] = lastLines(out, remoteOutputLines)
-		if strings.Contains(out, `"status": "`+StatusAwaitingTailnet+`"`) {
-			status = StatusAwaitingTailnet
+		var result ExecutionReport
+		if json.Unmarshal([]byte(out), &result) != nil || (result.Status != "applied" && result.Status != StatusAwaitingTailnet) {
+			return ExecutionReport{}, fmt.Errorf("invalid Hub setup report")
 		}
+		status = result.Status
 	}
-	if t == "spoke" || t == "all" {
+	if status == "applied" && (t == "spoke" || t == "all") {
 		spokePlan, _ := PlanSetup("spoke", opts.RepoDir)
 		cmd := buildRemoteSetupCmd("spoke", remoteRepo, spokePlan.Hash, opts.Config.Spoke.SSHUser, gitopsRepo, gitopsBranch)
 		out, err := opts.SSH.Run(ctx, sshx.TargetSpoke, cmd)
 		if err != nil {
 			return ExecutionReport{}, fmt.Errorf("remote spoke setup: %w", err)
+		}
+		var result ExecutionReport
+		if json.Unmarshal([]byte(out), &result) != nil || result.Status != "applied" {
+			return ExecutionReport{}, fmt.Errorf("invalid Spoke setup report")
 		}
 		remote["spoke"] = lastLines(out, remoteOutputLines)
 	}

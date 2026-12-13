@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -16,9 +17,9 @@ import (
 // SchemaVersion is the current configuration schema revision.
 const SchemaVersion = 3
 
-// RemoteRepoDir is where the repository lives on the Hub and the Spoke (`aitown host sync` writes it there, and
-// `aitown provision` / `aitown security lockdown-ssh` run from it). It is chosen so that its `hub/` directory is
-// HubStackDir: the Hub compose stack reads its `.env` files from the same directory `aitown secrets apply` writes.
+// RemoteRepoDir is where the repository lives on the Hub and the Spoke (`aitown provision sync` writes it there, and
+// `aitown provision` runs from it). It is chosen so that its `hub/` directory is
+// HubStackDir: the Hub compose stack reads its `.env` files from the same directory `aitown configure secrets apply` writes.
 const RemoteRepoDir = "/opt/aitown"
 
 // HubStackDir is the Hub compose project directory on the Hub (`RemoteRepoDir/hub`). Secrets streamed to the Hub,
@@ -30,6 +31,7 @@ type HostConfig struct {
 	Name        string `yaml:"name"`
 	Host        string `yaml:"host"`
 	TailscaleIP string `yaml:"tailscale_ip,omitempty"`
+	UseTailnet  bool   `yaml:"use_tailnet,omitempty"`
 	SSHUser     string `yaml:"ssh_user"`
 	Port        int    `yaml:"port,omitempty"`
 }
@@ -267,6 +269,12 @@ func (c Config) Validate() error {
 		return fmt.Errorf("invalid ssh.port %d", c.SSH.Port)
 	}
 	for label, host := range map[string]HostConfig{"hub": c.Hub, "spoke": c.Spoke} {
+		if host.UseTailnet {
+			ip, err := netip.ParseAddr(host.TailscaleIP)
+			if err != nil || !netip.MustParsePrefix("100.64.0.0/10").Contains(ip) {
+				return fmt.Errorf("%s.use_tailnet requires a valid Tailnet IPv4 address", label)
+			}
+		}
 		if host.Port < 1 || host.Port > 65535 {
 			return fmt.Errorf("invalid %s.port %d", label, host.Port)
 		}
@@ -347,8 +355,11 @@ func Save(path string, cfg Config) error {
 	return nil
 }
 
-// Endpoint returns preferred SSH target host (public DNS or tailnet IP) and user@host:port string.
+// EffectiveHost keeps the bootstrap address for DNS while routing SSH privately after lockdown.
 func (h HostConfig) EffectiveHost() string {
+	if h.UseTailnet {
+		return strings.TrimSpace(h.TailscaleIP)
+	}
 	if strings.TrimSpace(h.Host) != "" {
 		return strings.TrimSpace(h.Host)
 	}

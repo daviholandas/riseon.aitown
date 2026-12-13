@@ -17,6 +17,7 @@ Este diretório documenta as decisões arquiteturais centrais do **AI Town** (`r
 | [ADR-0009](ADR-0009-lead-only-memory.md) | Memória de Longo Prazo só do Lead (Holographic) e Workers sem Memória | Aceito |
 | [ADR-0010](ADR-0010-credential-gateway-hermes-egress.md) | Gateway de Credenciais e Bloqueio de Egress do Hermes | Aceito |
 | [ADR-0011](ADR-0011-web-research-provenance.md) | Pesquisa Web via Firecrawl com Proveniência de URL | Aceito |
+| [ADR-0012](ADR-0012-guided-setup-tui.md) | TUI de Setup Guiado (`aitown configure`) e Configuração Derivada Gerada | Aceito |
 
 ## Convenção & Nomenclatura
 

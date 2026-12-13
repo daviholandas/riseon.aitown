@@ -16,7 +16,7 @@ dashboard = [
 ]
 dev = [
   "pytest>=8.0",
-  "httpx>=0.28",
+  "httpx2>=2.18",
 ]
 
 [tool.pytest.ini_options]

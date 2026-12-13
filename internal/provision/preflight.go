@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"os/exec"
+	"strings"
 
 	"github.com/daviholandas/riseon.aitown/internal/config"
 )
@@ -16,7 +17,7 @@ func Preflight(_ context.Context, cfgPath string, lookPath LookPathFunc) Preflig
 	if lookPath == nil {
 		lookPath = exec.LookPath
 	}
-	requiredTools := []string{"ssh", "git", "sops", "age"}
+	requiredTools := []string{"ssh", "git", "sops", "age", "tailscale"}
 	optionalTools := []string{"terraform", "ansible-playbook", "kubectl", "docker", "helm"}
 
 	var checks []CheckResult
@@ -63,5 +64,23 @@ func Preflight(_ context.Context, cfgPath string, lookPath LookPathFunc) Preflig
 			checks = append(checks, CheckResult{Name: "ssh_key", Required: true, OK: true, Detail: cfg.SSH.KeyPath})
 		}
 	}
+	checks = append(checks, providerTokenCheck(cfg, cfgPath))
 	return PreflightReport{Ready: ready, Checks: checks}
+}
+
+// providerTokenCheck reports whether the VPS provider token is registered. It is advisory (Required false): the
+// token only enables discovery (`aitown configure`, `aitown configure provider sync`) and Terraform, never the SSH bring-up.
+// The token itself is never read into the report, only where it was found.
+func providerTokenCheck(cfg config.Config, cfgPath string) CheckResult {
+	if cfg.Provider.Name != "hostinger" {
+		return CheckResult{Name: "provider_token", Required: false, OK: true, Detail: "not needed for provider " + cfg.Provider.Name}
+	}
+	envName := cfg.Provider.TokenEnv
+	if envName == "" {
+		envName = "HOSTINGER_API_TOKEN"
+	}
+	if strings.TrimSpace(os.Getenv(envName)) != "" {
+		return CheckResult{Name: "provider_token", Required: false, OK: true, Detail: "Hostinger token present in environment variable " + envName}
+	}
+	return CheckResult{Name: "provider_token", Required: false, OK: false, Detail: "no Hostinger token in $" + envName + " (optional: only `aitown configure` VPS discovery needs it; it is kept in memory, never stored)"}
 }

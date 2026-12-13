@@ -44,7 +44,7 @@ O cluster Spoke separa o tráfego na camada do Envoy Gateway (`spoke/clusters/ma
 ## 4. Rotacionando o Token Cloudflare DNS-01
 
 1. Crie um novo token de API Cloudflare restrito estritamente à zona alvo (`Zone:DNS:Edit`).
-2. Atualize o perfil de segredo SOPS da workstation (`cloudflare-dns`) usando `aitown secrets`.
+2. Atualize o perfil de segredo SOPS da workstation (`cloudflare-dns`) usando `aitown configure secrets`.
 3. Reenvie os segredos para Hub e Spoke via `make secrets-apply`.
 4. Verifique a saúde da renovação de certificados com `./bin/aitown smoke` e `./bin/aitown security audit --static`.
 
