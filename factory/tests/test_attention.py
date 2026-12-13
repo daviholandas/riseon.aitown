@@ -5,6 +5,7 @@ import json
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -430,6 +431,8 @@ def test_attention_route_is_registered_like_overview():
 
 def test_factory_atencao_slash_command_sections(tmp_path, monkeypatch):
     kb, ctx, cards = _factory_with_defects(tmp_path)
+    fixed_now = time.time()
+    monkeypatch.setattr(cp.decisions, "time", SimpleNamespace(time=lambda: fixed_now))
     monkeypatch.setattr(plugin_tools, "_panel_ctx", lambda hermes_root=None: ctx)
     monkeypatch.delenv("HERMES_HOME", raising=False)
 
