@@ -123,10 +123,12 @@ type State struct {
 	TrustedHosts     map[string]string `yaml:"trusted_hosts,omitempty"`
 	DeploymentStep   string            `yaml:"deployment_step,omitempty"`
 
-	Version   int                `yaml:"version"`
-	Completed map[PhaseID]string `yaml:"completed,omitempty"` // phase -> RFC3339 completion time
-	Current   PhaseID            `yaml:"current,omitempty"`
-	BringUp   string             `yaml:"bring_up,omitempty"`
+	Version       int                `yaml:"version"`
+	Completed     map[PhaseID]string `yaml:"completed,omitempty"` // phase -> RFC3339 completion time
+	Current       PhaseID            `yaml:"current,omitempty"`
+	BringUp       string             `yaml:"bring_up,omitempty"`
+	GitOpsRepo    string             `yaml:"gitops_repo,omitempty"`
+	BackupDrillAt map[string]int64   `yaml:"backup_drill_at,omitempty"`
 	// FingerprintsTrusted records the SHA256:... host-key fingerprints the operator confirmed, per role
 	// ("hub"/"spoke"); the tailnet host later reuses the same fingerprint instead of asking again.
 	FingerprintsTrusted map[string]string `yaml:"fingerprints_trusted,omitempty"`

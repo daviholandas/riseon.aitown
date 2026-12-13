@@ -25,15 +25,17 @@ Nunca faça commit de `keys.txt` ou de qualquer chave `AGE-SECRET-KEY-*` dentro 
 
 Use o grupo de comandos `aitown configure secrets` para gerenciar perfis de segredos sem deixar artefatos em texto plano para trás:
 
-1. Prepare o valor secreto temporário fora do repositório (ou encaminhe diretamente de um gerenciador de senhas). Os templates ficam em `secrets/examples/` (incluindo `hub-core.example.yaml`, `hermes-runtime.example.yaml` para o perfil `hub-hermes-env`, `hub-credential-gateway.example.yaml` e `spoke-argocd-repo.example.yaml` para um overlay GitOps privado; perfis do Hub escritos em YAML `stringData` são convertidos automaticamente para formato `.env` `KEY=VALUE` no streaming do `aitown configure secrets apply`). O `hub-core` vira o `.env` inteiro do Hub, então também carrega os pins não secretos das imagens do Hub (`AITOWN_IMAGE_PREFIX`, `AITOWN_REPOSITORY`, os cinco `AITOWN_*_DIGEST`, `SANDBOX_BASE_IMAGE`).
-2. Importe e criptografe no repositório SOPS:
+- **Assistente guiado da 1ª onda na workstation (somente TTY):** execute `./bin/aitown configure secrets init --bootstrap` em um terminal interativo local para buscar automaticamente os digests assinados de `Hub Images`, derivar os quatro caminhos S3 do Restic a partir de um único bucket e criptografar `hub-core` e os perfis da 1ª onda em memória antes de validar com `--dry-run`.
+- **Importação de perfil avulso por arquivo:**
+  1. Prepare o valor secreto temporário fora do repositório (ou encaminhe diretamente de um gerenciador de senhas). Os templates ficam em `secrets/examples/` (incluindo `hub-core.example.yaml`, `hermes-runtime.example.yaml` para o perfil `hub-hermes-env`, `hub-credential-gateway.example.yaml` e `spoke-argocd-repo.example.yaml` para um overlay GitOps privado; perfis do Hub escritos em YAML `stringData` são convertidos automaticamente para formato `.env` `KEY=VALUE` no streaming do `aitown configure secrets apply`). O `hub-core` vira o `.env` inteiro do Hub, então também carrega os pins não secretos das imagens do Hub (`AITOWN_IMAGE_PREFIX`, `AITOWN_REPOSITORY`, os cinco `AITOWN_*_DIGEST`, `SANDBOX_BASE_IMAGE`).
+  2. Importe e criptografe no repositório SOPS (apagando o arquivo em texto claro imediatamente depois):
 
 ```bash
 ./bin/aitown configure secrets import-file <perfil> --source /caminho/para/plaintext.yaml
 ```
 
-3. Verifique se o arquivo criptografado expõe apenas metadados e payloads `ENC[AES256_GCM,...]`.
-4. Transmita os segredos atualizados para os hosts Hub e Spoke ativos:
+  3. Verifique se o arquivo criptografa apenas payloads `ENC[AES256_GCM,...]` e mantém os metadados legíveis.
+  4. Transmita os segredos atualizados para os hosts Hub e Spoke ativos:
 
 ```bash
 make secrets-apply
@@ -75,7 +77,7 @@ Adaptador GitHub (opcional): `AITOWN_GITHUB_LEAD_TOKEN`, `AITOWN_GITHUB_ENGINEER
 
 Regras:
 
-1. Coloque os tokens de forge em `secrets/hub-hermes.sops.yaml` (perfil `hub-hermes-env`, modelo: `secrets/examples/hermes-runtime.example.yaml`) e o token do Woodpecker em `secrets/hub-credential-gateway.sops.yaml` (seção 7), e aplique com `aitown configure secrets apply --target hub`. O `AITOWN_FORGEJO_TOKEN` compartilhado legado é um fallback obsoleto, só do plugin (emite aviso e nunca é repassado aos sandboxes); apague-o após a migração.
+1. **Provisionamento automatizado da 2ª onda (recomendado):** com o Forgejo ativo, execute `./bin/aitown configure secrets bootstrap-forgejo` no seu TTY local (`--via-ssh-port-forward` se necessário antes do DNS da Tailnet). Ele usa as credenciais admin de `spoke-forgejo` em memória para criar os quatro usuários/tokens bot segregados (`lead-bot`, `engineer-bot`, `reviewer-bot`, `renovate-bot`) e o app OAuth2 do Woodpecker, pede uma única vez de forma mascarada `RENOVATE_GITHUB_COM_TOKEN` e criptografa `hub-hermes-env`, `spoke-woodpecker` e `spoke-renovate`. Para configuração manual, coloque os tokens de forge em `secrets/hub-hermes.sops.yaml` (perfil `hub-hermes-env`, modelo: `secrets/examples/hermes-runtime.example.yaml`) e o token do Woodpecker em `secrets/hub-credential-gateway.sops.yaml` (seção 7), e aplique com `aitown configure secrets apply --target hub`. O `AITOWN_FORGEJO_TOKEN` compartilhado legado é um fallback obsoleto, só do plugin (emite aviso e nunca é repassado aos sandboxes); apague-o após a migração.
 2. Faça o harden de cada repositório-alvo na workstation com um token admin, listando os humanos que podem aprovar e fazer merge e as contas bot que nunca devem fazê-lo:
    `aitown repo harden <owner>/<repo> --url https://forge.example.com --approvals-whitelist-users maintainer-a --merge-whitelist-users maintainer-a --agent-bots lead-bot,engineer-bot,reviewer-bot --checks verify [--require-signed-commits]`
 3. O provider de sandbox repassa o token do engineer ou do reviewer como `AITOWN_FORGE_TOKEN` (e `GITHUB_TOKEN` no GitHub) somente dentro do sandbox daquele papel; os sandboxes alcançam o Forgejo por `allowed_tailnet_hosts` em `hub/sandbox/egress-allowlist.yaml`.

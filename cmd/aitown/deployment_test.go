@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/daviholandas/riseon.aitown/internal/secrets"
+	"github.com/daviholandas/riseon.aitown/internal/setup"
 )
 
 func setupCmdSecretsRepo(t *testing.T) string {
@@ -187,5 +188,26 @@ func TestDeploymentApplyRequiresApprovalDigest(t *testing.T) {
 	err := cmd.RunE(cmd, nil)
 	if err == nil || !strings.Contains(err.Error(), "--approve-plan") {
 		t.Fatalf("expected missing --approve-plan error, got %v", err)
+	}
+}
+
+func TestDeploymentPlanRequiresGitOpsRepoOrSavedState(t *testing.T) {
+	dir := t.TempDir()
+	withCLIFlags(t, dir, false)
+	flagConfig = filepath.Join(dir, "config.yaml")
+
+	cmd := deploymentCommand("plan")
+	err := cmd.RunE(cmd, nil)
+	if err == nil || !strings.Contains(err.Error(), "aitown gitops publish") {
+		t.Fatalf("expected missing GitOps repo guidance, got %v", err)
+	}
+
+	if err := setup.RecordGitOpsRepo(flagConfig, "https://git.acme.test/org/gitops.git"); err != nil {
+		t.Fatalf("RecordGitOpsRepo failed: %v", err)
+	}
+	cmd2 := deploymentCommand("plan")
+	err2 := cmd2.RunE(cmd2, nil)
+	if err2 == nil || strings.Contains(err2.Error(), "private GitOps URL is required") {
+		t.Fatalf("expected saved GitOpsRepo to be picked up before config precondition failure, got %v", err2)
 	}
 }

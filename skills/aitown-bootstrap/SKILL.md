@@ -1,14 +1,27 @@
 ---
 name: aitown-bootstrap
-description: Bootstrap dual-VPS Hub and Spoke infrastructure safely from workstation.
+description: Bootstrap and release dual-VPS Hub and Spoke infrastructure safely from the workstation with any AI agent.
 ---
 
-# AI Town Bootstrap
+# AI Town Universal Agent Bootstrap & Release Protocol
 
-1. Create the local configuration without an editor: `aitown configure config set --derive domain=<d> hub.host=<h> spoke.host=<h> hub.ssh_user=root spoke.ssh_user=root` (it creates `config.yaml` when missing; never hand-edit it, use `aitown configure config set key=value` for later changes), then run `aitown preflight --json`. The guided TUI is `aitown configure` (operator terminal). With a Hostinger account, the operator exports `HOSTINGER_API_TOKEN` in their own shell for that one command, then `aitown configure provider sync` reads the VPS ids and public IPs from the account. aitown never stores the token: never ask for it in chat, never pass it as an argument, never write it to a file. If discovery reports two look-alike VPS, ask the operator which is the Hub and pass `--hub-vps-id`/`--spoke-vps-id`; do not guess.
-2. Provision infrastructure in `terraform/` with minimal public DNS (`headscale.<domain>` `proxied = false`; optional 1st-level `app-<name>.<domain>` Cloudflare-proxied tunnel CNAMEs for Free Universal SSL; node DNS private in Headscale Split-DNS).
-3. Verify SSH host key fingerprints out-of-band with `aitown configure host-key trust --host <ip-or-dns> --fingerprint SHA256:...`.
-4. Bootstrap non-root operator access on both VPS nodes (`aitown provision init --target hub|spoke`, which also switches `ssh_user` to `ops` in the config), ship the committed tree to `/opt/aitown` (`aitown provision sync --target all`) and run `bootstrap/install-vps-tools.sh` there as root.
-5. Converge Hub (`aitown provision --target hub --dry-run` -> `--approve-plan <hash>`) before Spoke (`--target spoke`). The first Hub run ends `awaiting-tailnet` with only Headscale up: enroll the nodes (`aitown configure tailnet join --target hub|spoke|workstation`, which records each tailnet IP in the config), put the reported IPs in `HUB_TAILNET_IP`/`SPOKE_TAILNET_IP` of the `hub-core` profile, apply it and re-run the Hub provision.
-6. Stream encrypted SOPS+age secrets (`aitown configure secrets apply --target all`, including `spoke-cloudflared` and `spoke-argocd-repo` for a private GitOps overlay). Never upload age private keys or root SSH keys.
-7. Once all three nodes are on the tailnet, pin the Headscale names with `aitown configure host-key trust --host hub.internal.<domain> ...` and then run `aitown configure tailnet switch` (moves `hub.host`/`spoke.host` to those names after checking they resolve to the recorded IPs). Lock down public SSH post-bootstrap (`aitown security lockdown-ssh --target all`) after confirming `100.x` Tailscale connectivity, then run `aitown security audit --json` and `aitown smoke --json`.
+Any agent (Claude, Codex, OpenCode, Antigravity, Hermes) or operator follows a single deterministic loop from a clean Git checkout on the workstation:
+
+```bash
+./bin/aitown release next --json
+```
+
+Inspect `step_id`, `actor`, `requires_tty`, `approval_gate`, `command`, and `blockers`, then act strictly according to `actor`:
+
+1. **`"actor": "agent"` (non-secret automation):** execute `command` directly, then re-run `./bin/aitown release next --json`.
+   - Typical steps: `repo.clean`, `audit.static`, `config.rendered` (`./bin/aitown configure render --write`), `gitops.published` (`./bin/aitown gitops publish --create-private --repo-url <https-url> --json`), `release.drills` (`./bin/aitown release drill --target all --json`), `release.verify` (`./bin/aitown release check --json`).
+2. **`"actor": "operator_terminal"` (TTY secrets, local `sudo`, or out-of-band provider console):** NEVER ask the operator to paste secrets, API tokens, or private keys into agent chat. Hand the operator the exact local terminal command (`aitown preflight --json`, `aitown configure`, `aitown configure host-key trust`, `aitown configure secrets init --bootstrap`, or `aitown configure secrets bootstrap-forgejo`).
+3. **`"actor": "human_approval"` (SHA-256 approval gates):** run the dry-run preview (`aitown configure plan` or `aitown security lockdown-ssh --target all --dry-run --json`), present the sanitized summary and full 64-hex hash, and wait for explicit operator confirmation before running `--approve-plan <HASH>`.
+
+## Security Invariants (Never Bypass)
+
+- Keep `git status --short` clean: write rendered GitOps overlays (`aitown gitops publish`) to isolated temporary directories, never inside `riseon.aitown`.
+- `aitown configure secrets init --bootstrap` requires a real local TTY (`requires_tty: true`), resolves signed `Hub Images` digests automatically, derives 4 segregated Restic repository paths from one S3 bucket, and encrypts `hub-core` + wave-1 profiles in memory.
+- Initial `configure apply` uses two separate SHA-256 gates: first infrastructure (`DEPLOY_HASH`), stopping at `awaiting-forge-credentials` when `--bootstrap` is used; then `aitown configure secrets bootstrap-forgejo` provisions the 4 segregated Forgejo bot users/tokens + Woodpecker OAuth2 app via API and encrypts wave-2 profiles; then `configure plan` -> `configure resume` proves disposable `runsc` gVisor worker isolation.
+- Public SSH (`22/tcp`) lockdown (`SSH_HASH`) is a completely separate second approval executed over the Tailnet under a 120s host rollback timer, only after `configure verify` and `security audit --full` pass and the provider console is confirmed open.
+- Never consider release complete until `aitown release check --json` returns `"verified": true` and `aitown release drill --target all --json` succeeds on both Hub and Spoke.

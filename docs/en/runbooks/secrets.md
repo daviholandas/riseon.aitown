@@ -25,15 +25,17 @@ Never commit `keys.txt` or `AGE-SECRET-KEY-*` anywhere inside the repository or 
 
 Use the `aitown configure secrets` command group to manage secret profiles without leaving plaintext artifacts behind:
 
-1. Prepare the temporary secret value outside the repository (or pipe directly from a password manager). Templates live in `secrets/examples/` (including `hub-core.example.yaml`, `hermes-runtime.example.yaml` for profile `hub-hermes-env`, `hub-credential-gateway.example.yaml` and `spoke-argocd-repo.example.yaml` for a private GitOps overlay; Hub profiles authored in Kubernetes `stringData` YAML are converted automatically to Docker Compose `KEY=VALUE` `.env` format during `aitown configure secrets apply`). `hub-core` becomes the whole Hub `.env`, so it also carries the non-secret Hub image pins (`AITOWN_IMAGE_PREFIX`, `AITOWN_REPOSITORY`, the five `AITOWN_*_DIGEST`, `SANDBOX_BASE_IMAGE`).
-2. Import and encrypt it into the SOPS store:
+- **Guided wave-1 workstation wizard (TTY only):** run `./bin/aitown configure secrets init --bootstrap` on a local interactive terminal to fetch signed `Hub Images` digests automatically, derive the four S3 Restic repository paths from one bucket, and encrypt `hub-core` plus all wave-1 profiles strictly in memory before running `--dry-run`.
+- **Single-profile file import:**
+  1. Prepare the temporary secret value outside the repository (or pipe directly from a password manager). Templates live in `secrets/examples/` (including `hub-core.example.yaml`, `hermes-runtime.example.yaml` for profile `hub-hermes-env`, `hub-credential-gateway.example.yaml` and `spoke-argocd-repo.example.yaml` for a private GitOps overlay; Hub profiles authored in Kubernetes `stringData` YAML are converted automatically to Docker Compose `KEY=VALUE` `.env` format during `aitown configure secrets apply`). `hub-core` becomes the whole Hub `.env`, so it also carries the non-secret Hub image pins (`AITOWN_IMAGE_PREFIX`, `AITOWN_REPOSITORY`, the five `AITOWN_*_DIGEST`, `SANDBOX_BASE_IMAGE`).
+  2. Import and encrypt it into the SOPS store (and remove the plaintext file immediately afterwards):
 
 ```bash
 ./bin/aitown configure secrets import-file <profile> --source /path/to/plaintext.yaml
 ```
 
-3. Verify the encrypted file only exposes metadata and `ENC[AES256_GCM,...]` payloads.
-4. Stream updated secrets to the live Hub and Spoke hosts:
+  3. Verify the encrypted file only exposes metadata and `ENC[AES256_GCM,...]` payloads.
+  4. Stream updated secrets to the live Hub and Spoke hosts:
 
 ```bash
 make secrets-apply
@@ -75,7 +77,7 @@ GitHub adapter (optional): `AITOWN_GITHUB_LEAD_TOKEN`, `AITOWN_GITHUB_ENGINEER_T
 
 Rules:
 
-1. Put the forge tokens in `secrets/hub-hermes.sops.yaml` (profile `hub-hermes-env`, template: `secrets/examples/hermes-runtime.example.yaml`) and the Woodpecker token in `secrets/hub-credential-gateway.sops.yaml` (section 7), then apply with `aitown configure secrets apply --target hub`. The legacy shared `AITOWN_FORGEJO_TOKEN` is a deprecated plugin-only fallback (it logs a warning, is never forwarded into sandboxes); delete it after migrating.
+1. **Automated wave-2 provisioning (recommended):** once Forgejo is up, run `./bin/aitown configure secrets bootstrap-forgejo` on your local TTY (`--via-ssh-port-forward` if needed before Tailnet DNS). It uses in-memory `spoke-forgejo` admin credentials to create the four segregated bot users/tokens (`lead-bot`, `engineer-bot`, `reviewer-bot`, `renovate-bot`) and the Woodpecker OAuth2 app, prompts masked once for `RENOVATE_GITHUB_COM_TOKEN`, and encrypts `hub-hermes-env`, `spoke-woodpecker`, and `spoke-renovate`. For manual setup, put the forge tokens in `secrets/hub-hermes.sops.yaml` (profile `hub-hermes-env`, template: `secrets/examples/hermes-runtime.example.yaml`) and the Woodpecker token in `secrets/hub-credential-gateway.sops.yaml` (section 7), then apply with `aitown configure secrets apply --target hub`. The legacy shared `AITOWN_FORGEJO_TOKEN` is a deprecated plugin-only fallback (it logs a warning, is never forwarded into sandboxes); delete it after migrating.
 2. Harden every target repository from the workstation with an admin token, listing the humans who may approve and merge and the bot accounts that must never do so:
    `aitown repo harden <owner>/<repo> --url https://forge.example.com --approvals-whitelist-users maintainer-a --merge-whitelist-users maintainer-a --agent-bots lead-bot,engineer-bot,reviewer-bot --checks verify [--require-signed-commits]`
 3. The sandbox provider forwards the engineer or reviewer token as `AITOWN_FORGE_TOKEN` (and `GITHUB_TOKEN` for GitHub) inside that role's sandbox only; sandboxes reach Forgejo through `allowed_tailnet_hosts` in `hub/sandbox/egress-allowlist.yaml`.

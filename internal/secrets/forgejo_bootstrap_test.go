@@ -1,0 +1,276 @@
+package secrets
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+func TestBootstrapForgejoEndToEndMockAPI(t *testing.T) {
+	ctx := context.Background()
+	repo := setupPrepareRepo(t)
+	recipient := "age1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq"
+
+	// Mark wave-1 profiles as already encrypted on disk; leave wave-2 missing.
+	for _, p := range Catalog(repo) {
+		if p.Name == "spoke-cloudflared" || p.Name == "hub-hermes-env" || p.Name == "spoke-woodpecker" || p.Name == "spoke-renovate" {
+			continue
+		}
+		body := "enc-" + p.Name
+		if err := os.WriteFile(p.FilePath, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var mu sync.Mutex
+	botScopes := map[string][]string{}
+	oauthRedirect := ""
+	versionHits := 0
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		user, pass, ok := r.BasicAuth()
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/version":
+			mu.Lock()
+			versionHits++
+			hits := versionHits
+			mu.Unlock()
+			if hits == 1 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			_, _ = w.Write([]byte(`{"version":"11.0.2"}`))
+			return
+
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/admin/users":
+			if !ok || user != "aitown-admin" || pass != "admin-secret-pw" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			var body struct {
+				Username string `json:"username"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body.Username == "reviewer-bot" {
+				// Exercise idempotent 422 -> PATCH update path.
+				w.WriteHeader(http.StatusUnprocessableEntity)
+				return
+			}
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"username":"` + body.Username + `"}`))
+			return
+
+		case r.Method == http.MethodPatch && strings.HasPrefix(r.URL.Path, "/api/v1/admin/users/"):
+			if !ok || user != "aitown-admin" || pass != "admin-secret-pw" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{}`))
+			return
+
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/tokens"):
+			parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/v1/users/"), "/")
+			botName := parts[0]
+			if !ok || user != botName || len(pass) < 16 {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			var body struct {
+				Scopes []string `json:"scopes"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			botScopes[botName] = slices.Clone(body.Scopes)
+			mu.Unlock()
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"sha1":"tok-for-` + botName + `"}`))
+			return
+
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/user/applications/oauth2":
+			_, _ = w.Write([]byte(`[{"id":9,"name":"woodpecker"}]`))
+			return
+
+		case r.Method == http.MethodDelete && r.URL.Path == "/api/v1/user/applications/oauth2/9":
+			w.WriteHeader(http.StatusNoContent)
+			return
+
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/user/applications/oauth2":
+			if !ok || user != "aitown-admin" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			var body struct {
+				RedirectURIs []string `json:"redirect_uris"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			if len(body.RedirectURIs) > 0 {
+				oauthRedirect = body.RedirectURIs[0]
+			}
+			mu.Unlock()
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"client_id":"wp-client-id","client_secret":"wp-client-sec"}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	// Test fake SOPS runner storing plaintexts in memory to assert zero secret leakage & exact tokens.
+	storedPlain := map[string]string{}
+	fakeSops := func(_ context.Context, _ string, args []string, stdin io.Reader) (string, string, error) {
+		if len(args) > 0 && args[0] == "-d" {
+			target := filepath.Base(args[1])
+			if target == "spoke-forgejo.sops.yaml" {
+				return "apiVersion: v1\nkind: Secret\nmetadata:\n  name: forgejo-admin\n  namespace: forge\ntype: Opaque\nstringData:\n  username: aitown-admin\n  password: admin-secret-pw\n  email: admin@acme.test\n", "", nil
+			}
+			if v, ok := storedPlain[target]; ok {
+				return v, "", nil
+			}
+			if target == "hub-credential-gateway.sops.yaml" {
+				return "apiVersion: v1\nkind: Secret\ntype: Opaque\nstringData:\n  OPENAI_API_KEY: sk-mock\n", "", nil
+			}
+			return "apiVersion: v1\nkind: Secret\ntype: Opaque\nstringData:\n  k: v\n", "", nil
+		}
+		raw, _ := io.ReadAll(stdin)
+		var name string
+		for i := 0; i < len(args)-1; i++ {
+			if args[i] == "--filename-override" {
+				name = filepath.Base(args[i+1])
+			}
+		}
+		storedPlain[name] = string(raw)
+		return "stringData:\n  token: ENC[AES256_GCM,data:mock]\nsops:\n  age:\n    - recipient: " + recipient + "\n", "", nil
+	}
+
+	// Replace httptest IPv4 host cleanly with loopback URL allowed by validForgeAPIBaseURL.
+	rep, err := BootstrapForgejo(ctx, BootstrapForgejoOptions{
+		Repo:          repo,
+		AgeRecipient:  recipient,
+		ForgeURL:      srv.URL,
+		WoodpeckerURL: "https://ci.internal.acme.test",
+		WaitTimeout:   2 * time.Second,
+		PollInterval:  10 * time.Millisecond,
+		HTTPClient:    srv.Client(),
+		RunSops:       fakeSops,
+		Prompt: &stubPromptIO{
+			tty:     true,
+			secrets: []string{"ghp_readonly_test_token"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("BootstrapForgejo failed: %v", err)
+	}
+	if rep.Status != "encrypted" || !rep.OAuthConfigured || len(rep.CreatedProfiles) != 3 || len(rep.BotsProvisioned) != 4 {
+		t.Fatalf("unexpected report: %+v", rep)
+	}
+	if oauthRedirect != "https://ci.internal.acme.test/authorize" {
+		t.Fatalf("unexpected oauth redirect URI: %q", oauthRedirect)
+	}
+	if !slices.Equal(botScopes["lead-bot"], []string{"read:repository", "read:issue", "write:issue", "read:user"}) {
+		t.Fatalf("unexpected lead-bot scopes: %v", botScopes["lead-bot"])
+	}
+	if !slices.Equal(botScopes["engineer-bot"], []string{"read:repository", "write:repository", "write:issue"}) {
+		t.Fatalf("unexpected engineer-bot scopes: %v", botScopes["engineer-bot"])
+	}
+	if !slices.Equal(botScopes["reviewer-bot"], []string{"read:repository", "write:issue"}) {
+		t.Fatalf("unexpected reviewer-bot scopes: %v", botScopes["reviewer-bot"])
+	}
+	if !strings.Contains(storedPlain["hub-hermes.sops.yaml"], "tok-for-engineer-bot") ||
+		!strings.Contains(storedPlain["spoke-woodpecker.sops.yaml"], "wp-client-sec") ||
+		!strings.Contains(storedPlain["spoke-renovate.sops.yaml"], "ghp_readonly_test_token") {
+		t.Fatalf("missing expected values in encrypted payloads: %+v", storedPlain)
+	}
+	// Verify validForgeAPIBaseURL rejects remote insecure http://.
+	if _, err := validForgeAPIBaseURL("http://forge.internal.acme.test"); err == nil {
+		t.Fatal("expected remote http:// Forgejo URL to be rejected")
+	}
+
+	// Idempotent rerun once all wave-2 profiles exist returns already_configured cleanly.
+	rep2, err := BootstrapForgejo(ctx, BootstrapForgejoOptions{
+		Repo:          repo,
+		AgeRecipient:  recipient,
+		ForgeURL:      srv.URL,
+		WoodpeckerURL: "https://ci.internal.acme.test",
+		RunSops:       fakeSops,
+		Prompt:        &stubPromptIO{tty: false},
+	})
+	if err != nil || rep2.Status != "already_configured" {
+		t.Fatalf("expected already_configured on rerun, got rep=%+v err=%v", rep2, err)
+	}
+}
+
+func TestBootstrapForgejoRealSops(t *testing.T) {
+	if _, err := exec.LookPath("sops"); err != nil {
+		t.Skip("sops unavailable")
+	}
+	if _, err := exec.LookPath("age-keygen"); err != nil {
+		t.Skip("age-keygen unavailable")
+	}
+	keyFile := filepath.Join(t.TempDir(), "keys.txt")
+	if out, err := exec.Command("age-keygen", "-o", keyFile).CombinedOutput(); err != nil {
+		t.Fatalf("age-keygen failed: %v (%s)", err, string(out))
+	}
+	t.Setenv("SOPS_AGE_KEY_FILE", keyFile)
+	kb, err := os.ReadFile(keyFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recipient := ""
+	for _, line := range strings.Split(string(kb), "\n") {
+		if strings.HasPrefix(line, "# public key: ") {
+			recipient = strings.TrimSpace(strings.TrimPrefix(line, "# public key: "))
+		}
+	}
+	repo := setupPrepareRepo(t)
+	if _, err := PrepareProfiles(context.Background(), nil, PrepareOptions{Repo: repo, Bootstrap: true}, recipient, validBootstrapValues()); err != nil {
+		t.Fatalf("wave-1 PrepareProfiles failed: %v", err)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/version":
+			_, _ = w.Write([]byte(`{"version":"11.0.2"}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/admin/users":
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{}`))
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/tokens"):
+			parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/v1/users/"), "/")
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"sha1":"real-sops-tok-` + parts[0] + `"}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/user/applications/oauth2":
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"client_id":"wp-cid","client_secret":"wp-csec"}`))
+		default:
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`[]`))
+		}
+	}))
+	defer srv.Close()
+
+	rep, err := BootstrapForgejo(context.Background(), BootstrapForgejoOptions{
+		Repo:          repo,
+		AgeRecipient:  recipient,
+		ForgeURL:      srv.URL,
+		WoodpeckerURL: "https://ci.internal.acme.test",
+		HTTPClient:    srv.Client(),
+		Prompt:        &stubPromptIO{tty: true, secrets: []string{"ghp_real_sops"}},
+	})
+	if err != nil {
+		t.Fatalf("real SOPS BootstrapForgejo failed: %v", err)
+	}
+	if rep.Status != "encrypted" || len(rep.CreatedProfiles) != 3 {
+		t.Fatalf("unexpected real SOPS report: %+v", rep)
+	}
+}

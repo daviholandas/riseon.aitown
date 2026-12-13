@@ -14,16 +14,23 @@ Comece na workstation com um checkout Git limpo e revisado. A workstation contro
 mise install
 make cli-build
 ./bin/aitown security audit --static --json
+./bin/aitown release next --json
 ./bin/aitown configure
 ```
 
+Qualquer agente de IA ou operador pode executar `./bin/aitown release next --json` a cada passo para obter a ação determinística exata (`agent`, `operator_terminal` ou `human_approval`).
+
 Na interface guiada, confirme o papel de cada VPS e confira a impressão digital SSH no console do provedor. Mantenha a chave privada age na workstation. Para DNS gerenciado, forneça `CLOUDFLARE_API_TOKEN` no ambiente da workstation antes de iniciar a TUI ou executar os comandos abaixo. Com DNS manual, aponte o registro `headscale.<domínio>` sem proxy para o Hub.
 
-Consulte `./bin/aitown configure secrets list` e prepare todos os perfis criptografados exceto `spoke-cloudflared`, necessário apenas para Cloudflare Tunnel. Consulte o [runbook de bootstrap](runbooks/bootstrap.md) para digests das imagens, credenciais e recuperação.
+Publique o overlay GitOps privado fora do repositório (`./bin/aitown gitops publish --create-private --repo-url "$GITOPS_URL" --json`) e então criptografe `hub-core` e os perfis da 1ª onda diretamente no seu TTY local sem montar JSON/YAML à mão:
 
-Após preparar `hub-core`, consulte os dados pendentes com `./bin/aitown configure secrets prepare --json`. Encaminhe por pipe um objeto JSON privado que associe cada perfil aos respectivos pares de chave e valor para `./bin/aitown configure secrets prepare --stdin --json`. Mantenha os valores fora dos argumentos dos comandos, logs e conversas.
+```bash
+./bin/aitown configure secrets init --bootstrap --gitops-repo "$GITOPS_URL"
+```
 
-**Primeira instalação sem credenciais do Forgejo.** Acrescente `--bootstrap` ao comando que lê a entrada padrão para adiar `hub-hermes-env`, `spoke-woodpecker` e `spoke-renovate`. Quando esses perfis faltam, a primeira execução aprovada da infraestrutura para com credenciais pendentes. Após a disponibilidade do Forgejo, forneça os valores restantes sem `--bootstrap`, gere novo plano e obtenha aprovação antes de retomar. Conclua a verificação antes de fechar o SSH público ou liberar a release.
+Consulte o [runbook de bootstrap](runbooks/bootstrap.md) para uso manual de `configure secrets prepare --stdin`, digests das imagens, credenciais e recuperação.
+
+**Primeira instalação sem credenciais do Forgejo.** `--bootstrap` adia `hub-hermes-env`, `spoke-woodpecker` e `spoke-renovate`, então a primeira execução aprovada para em `awaiting-forge-credentials`. Com o Forgejo ativo, execute `./bin/aitown configure secrets bootstrap-forgejo` no seu TTY (ele cria os 4 bots segregados e o app OAuth2 do Woodpecker via API e criptografa a 2ª onda), gere novo plano e aprove a retomada. Conclua a verificação antes de fechar o SSH público ou liberar a release.
 
 ## Aprove a implantação
 
@@ -57,7 +64,8 @@ Defina `SSH_HASH` com o valor completo do campo `hash` na raiz da prévia. Use e
 
 ```bash
 ./bin/aitown security lockdown-ssh --target all --approve-plan "$SSH_HASH" --json
+./bin/aitown release drill --target all --json
 ./bin/aitown release check --json
 ```
 
-Cada nó tem um temporizador de reversão de 120 segundos enquanto a CLI confirma novo acesso administrativo pela Tailnet. A verificação de release cobre a operação dos serviços e o fechamento do SSH público. Exija também CI aprovada, testes ponta a ponta no Hub e no Spoke e restauração de backups comprovada antes da release.
+Cada nó tem um temporizador de reversão de 120 segundos enquanto a CLI confirma novo acesso administrativo pela Tailnet. `release drill` dispara os backups iniciais e verifica a integridade SQLite de restauração em área temporária, enquanto a verificação de release cobre a operação dos serviços e o fechamento do SSH público. Exija também CI aprovada e testes ponta a ponta no Hub e no Spoke antes da release.
