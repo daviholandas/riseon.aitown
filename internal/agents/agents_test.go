@@ -2,6 +2,7 @@ package agents
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 	"testing/fstest"
 )
@@ -14,6 +15,18 @@ func TestBuildManifestAndInstallSkills(t *testing.T) {
 	m := BuildManifest(fsys)
 	if len(m.Capabilities) < 10 {
 		t.Fatalf("expected >= 10 capabilities, got %d", len(m.Capabilities))
+	}
+	hasNext, hasSecretsInit := false, false
+	for _, cap := range m.Capabilities {
+		if strings.HasPrefix(cap.Command, "aitown release next") && !cap.Mutates {
+			hasNext = true
+		}
+		if strings.HasPrefix(cap.Command, "aitown configure secrets init") && cap.Mutates {
+			hasSecretsInit = true
+		}
+	}
+	if !hasNext || !hasSecretsInit {
+		t.Fatalf("expected release next and secrets init capabilities, got hasNext=%t hasSecretsInit=%t", hasNext, hasSecretsInit)
 	}
 	if len(m.Skills) != 2 || m.Skills[0] != "aitown-bootstrap" {
 		t.Fatalf("unexpected skills list: %v", m.Skills)

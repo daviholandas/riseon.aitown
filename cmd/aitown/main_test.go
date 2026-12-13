@@ -66,7 +66,9 @@ func TestRemovedCommandsStayRemoved(t *testing.T) {
 	}
 	for _, path := range [][]string{{"configure", "config", "set"}, {"configure", "provider", "sync"}, {"configure", "host-key", "trust"},
 		{"configure", "tailnet", "join"}, {"configure", "secrets", "apply"}, {"configure", "secrets", "prepare"},
-		{"configure", "plan"}, {"configure", "apply"}, {"configure", "resume"}, {"configure", "verify"}, {"release", "check"},
+		{"configure", "secrets", "init"}, {"configure", "secrets", "bootstrap-forgejo"},
+		{"configure", "plan"}, {"configure", "apply"}, {"configure", "resume"}, {"configure", "verify"},
+		{"gitops", "publish"}, {"release", "check"}, {"release", "next"}, {"release", "drill"},
 		{"provision", "init"}, {"provision", "sync"}, {"skills", "capabilities"}} {
 		if c, _, err := rootCmd.Find(path); err != nil || c.CommandPath() != "aitown "+strings.Join(path, " ") {
 			t.Errorf("%s is missing", strings.Join(path, " "))

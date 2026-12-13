@@ -10,16 +10,21 @@ Use um checkout limpo, identidades SSH verificadas e uma URL HTTPS privada do Gi
 
 | Comando | Objetivo |
 |---|---|
+| `aitown release next [--gitops-repo URL] [--cloudflared] --json` | Máquina de estados universal multi-agente: inspeciona pré-requisitos locais, segredos, estado do deploy e evidências de restore drill, retornando o próximo passo único e o `actor` (`agent`, `operator_terminal` ou `human_approval`). |
+| `aitown gitops publish --repo-url URL [--create-private] [--domain D] [--internal-domain ID] [--branch main] [--dry-run] --json` | Renderiza os manifestos do Spoke em diretório temporário fora do repositório, cria o repositório privado no GitHub se solicitado, envia o overlay e salva a URL sem credenciais em `setup-state.yaml`. |
+| `aitown configure secrets init [--bootstrap] [--cloudflared] [--digests-run ID] [--gitops-repo URL] [--age RECIP]` | Assistente local mascarado restrito a TTY real: busca os digests assinados de `Hub Images`, deriva os prefixos S3 Restic a partir de um único bucket, criptografa `hub-core` e a 1ª onda em memória e valida com `--dry-run`. |
 | `aitown configure secrets prepare --json` | Mostra os dados pendentes para os perfis criptografados além de `hub-core`. |
 | `aitown configure secrets prepare --stdin [--bootstrap] --json` | Lê pela entrada padrão um objeto JSON privado com os pares de chave e valor de cada perfil. O bootstrap pode adiar os três perfis dependentes do Forgejo descritos abaixo. |
-| `aitown configure plan --gitops-repo URL --json` | Revisa alvos, revisão, DNS e ações de configuração antes da aplicação. |
-| `aitown configure apply --gitops-repo URL --approve-plan HASH --json` | Aplica o plano aprovado nos dois servidores. O SSH público exige aprovação independente para ser fechado. |
-| `aitown configure resume --gitops-repo URL --approve-plan HASH --json` | Reconcilia após uma interrupção usando um plano recém-revisado. |
+| `aitown configure secrets bootstrap-forgejo [--wait 10m] [--forge-url URL] [--via-ssh-port-forward] [--age RECIP]` | Autentica no Forgejo usando `spoke-forgejo` em memória, cria os 4 bots segregados + tokens e o app OAuth2 do Woodpecker via API, pede uma vez em TTY `RENOVATE_GITHUB_COM_TOKEN` e criptografa a 2ª onda em SOPS. |
+| `aitown configure plan [--gitops-repo URL] --json` | Revisa alvos, revisão, DNS e ações de configuração antes da aplicação (usa `gitops_repo` salvo em `setup-state.yaml` como padrão). |
+| `aitown configure apply [--gitops-repo URL] --approve-plan HASH --json` | Aplica o plano aprovado nos dois servidores. O SSH público exige aprovação independente para ser fechado. |
+| `aitown configure resume [--gitops-repo URL] --approve-plan HASH --json` | Reconcilia após uma interrupção usando um plano recém-revisado. |
 | `aitown configure verify --json` | Verifica invariantes do repositório, segurança em execução e integridade dos serviços nos dois nós. |
 | `aitown security audit --static --json` | Verifica invariantes do repositório localmente. |
 | `aitown security audit --full --json` | Inclui verificações por SSH em tempo real no Hub e no Spoke. |
 | `aitown security lockdown-ssh --target all --dry-run --json` | Inspeciona cada `/etc/aitown-nftables-tailnet.conf` preparado pela Tailnet e devolve um hash de aprovação separado. |
 | `aitown security lockdown-ssh --target all --approve-plan HASH --json` | Aplica o segundo plano um nó por vez e verifica nova sessão SSH privada com sudo sob temporizador de reversão de 120 segundos. |
+| `aitown release drill [--target hub\|spoke\|all] [--skip-backup] --json` | Dispara backups iniciais em Hub/Spoke e executa restore drills não destrutivos de SQLite por SSH fixado, registrando os timestamps em `setup-state.yaml`. |
 | `aitown release check --json` | Exige verificação aprovada, zero avisos na auditoria e bloqueio de SSH ativo e persistente. CI, testes ponta a ponta e restauração de backups permanecem requisitos separados. |
 
 A implantação completa exige todos os perfis criptografados de `configure secrets list` exceto `spoke-cloudflared` quando não há túnel. Na primeira inicialização, `--bootstrap` permite adiar `hub-hermes-env`, `spoke-woodpecker` e `spoke-renovate`. Credenciais pendentes bloqueiam a release. Forneça-as após a disponibilidade do Forgejo, gere novo plano e obtenha aprovação para o novo hash.

@@ -30,13 +30,15 @@ For optional read-only Hostinger discovery, supply `HOSTINGER_API_TOKEN` to `con
 
 ## Prepare GitOps and encrypted profiles
 
-The private GitOps repository must be reachable before the Spoke can reconcile. If you need an overlay, run `./bin/aitown gitops render --domain "$DOMAIN" --repo-url "$GITOPS_URL" --out "$OVERLAY_DIR"` with the output directory outside the public source tree. Review and publish the result to the private repository's main branch. Use HTTPS on port 443 with a read-only credential in `spoke-argocd-repo`. Never embed a token in the URL.
+The private GitOps repository must be reachable before the Spoke can reconcile. To render and push the private overlay without touching this source tree, run `./bin/aitown gitops publish --create-private --repo-url "$GITOPS_URL" --json` (or render manually with `gitops render --out "$OVERLAY_DIR"`). It renders `spoke/policies`, `spoke/admission` and `spoke/clusters/main` with real domains, verifies no `example.com`/secret leaks, pushes to `main` and stores the credential-free URL in `setup-state.yaml`. Use HTTPS on port 443 with a read-only credential in `spoke-argocd-repo`. Never embed a token in the URL.
 
-Use the [secrets runbook](secrets.md) and the templates under `secrets/examples/`. Encrypt every profile returned by the catalog except `spoke-cloudflared`, which is required only when using Cloudflare Tunnel. For each missing profile, set `PROFILE` to its catalog name, `SOURCE` to a protected local file outside Git and `AGE_RECIPIENT` to the public age recipient. Run the dry run after completing the imports. Remove temporary plaintext sources after confirming encryption.
+On a local interactive terminal (TTY), run `./bin/aitown configure secrets init --bootstrap --gitops-repo "$GITOPS_URL"` to fetch the five signed `Hub Images` digests automatically, generate `hub-core` in memory, collect minimal external credentials via masked prompts, derive the four Restic S3 paths from one bucket, and encrypt wave-1 profiles in SOPS+age. Any agent or script can run `./bin/aitown release next --json` at each step to obtain the next required action (`agent`, `operator_terminal`, or `human_approval`).
+
+For manual/batch use, follow the [secrets runbook](secrets.md) and the templates under `secrets/examples/` (`secrets list`, `import-file`, `prepare --stdin [--bootstrap]`), always verifying afterwards with dry-run:
 
 ```bash
 ./bin/aitown configure secrets list
-./bin/aitown configure secrets import-file "$PROFILE" --source "$SOURCE" --age "$AGE_RECIPIENT"
+./bin/aitown configure secrets init --bootstrap --gitops-repo "$GITOPS_URL"
 ./bin/aitown configure secrets apply --target all --dry-run --json
 ```
 
@@ -44,9 +46,7 @@ Use the [secrets runbook](secrets.md) and the templates under `secrets/examples/
 - Keep role-specific forge tokens and the dashboard password in `hub-hermes-env`. Put LLM API keys, Telegram, Woodpecker and Firecrawl credentials only in `hub-credential-gateway`. See [ADR-0010](../adr/ADR-0010-credential-gateway-hermes-egress.md).
 - Use separate backup credentials and confirm that the backup destinations are accessible. Never send decrypted files to agents.
 
-Once `hub-core` is ready, preview the remaining inputs with `./bin/aitown configure secrets prepare --json`. Pipe a private JSON object mapping profile names to their key/value pairs into `./bin/aitown configure secrets prepare --stdin --json`. Keep values out of command arguments, logs and chat.
-
-**First installation without Forgejo credentials.** Add `--bootstrap` to the stdin command to defer `hub-hermes-env`, `spoke-woodpecker` and `spoke-renovate`. When these profiles are missing, the first approved infrastructure run stops with credentials pending. After Forgejo is available, supply the remaining values without `--bootstrap`, generate a fresh plan and obtain approval before resuming. Complete verification before SSH lockdown or release.
+**First installation without Forgejo credentials.** `--bootstrap` defers `hub-hermes-env`, `spoke-woodpecker` and `spoke-renovate`, so the first approved infrastructure run stops at `awaiting-forge-credentials`. After Forgejo is reachable, run `./bin/aitown configure secrets bootstrap-forgejo` on your TTY (it creates the 4 role-segregated bots and Woodpecker OAuth2 app via API and encrypts wave-2 profiles, or pass `--via-ssh-port-forward`), generate a fresh plan and obtain approval before resuming. Complete verification before SSH lockdown or release.
 
 ## What the deployment approval covers
 
@@ -106,7 +106,7 @@ make e2e-hub
 make e2e-spoke
 ```
 
-Complete the [backup restore drills](recovery.md) for both roles in scratch locations. Check private SSH and firewall persistence after a controlled reboot and reconvergence. Use `./bin/aitown tunnel` for private dashboards. Public product ingress is a separate change covered in [Exposing Products](../exposing-products.md).
+Complete the [backup restore drills](recovery.md) for both roles in scratch locations via `./bin/aitown release drill --target all --json` (which records verified timestamps in `setup-state.yaml`). Check private SSH and firewall persistence after a controlled reboot and reconvergence. Use `./bin/aitown tunnel` for private dashboards. Public product ingress is a separate change covered in [Exposing Products](../exposing-products.md).
 
 ## Verify a Release
 

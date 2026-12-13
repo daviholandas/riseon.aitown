@@ -98,12 +98,13 @@ Execute a partir de um checkout Git limpo na workstation. A configuração guiad
 mise install
 make cli-build
 ./bin/aitown security audit --static --json
+./bin/aitown release next --json
 ./bin/aitown configure
 ```
 
-Prepare a URL do GitOps privado, os perfis criptografados e as impressões digitais SSH obtidas no console do provedor. Para DNS gerenciado, forneça `CLOUDFLARE_API_TOKEN` pelo ambiente local. Revise primeiro o plano de implantação. Após a verificação dos dois servidores, aprove separadamente o fechamento do SSH público. Cada aprovação exige seu próprio hash SHA-256 completo.
+Qualquer operador ou agente de IA pode usar `./bin/aitown release next --json` (após exportar as skills embutidas com `./bin/aitown skills install`, se desejar) para inspecionar o próximo passo determinístico (`gitops publish`, TTY mascarado `configure secrets init --bootstrap`, `configure plan`/`apply`, `configure secrets bootstrap-forgejo`, `configure resume`, `security lockdown-ssh` separado, `release drill` e `release check`). Para DNS gerenciado, forneça `CLOUDFLARE_API_TOKEN` pelo ambiente local. Revise primeiro o plano de implantação. Após a verificação dos dois servidores, aprove separadamente o fechamento do SSH público. Cada aprovação exige seu próprio hash SHA-256 completo.
 
-Consulte o [início rápido](docs/pt-BR/quickstart.md) para o fluxo JSON e o [runbook de bootstrap](docs/pt-BR/runbooks/bootstrap.md) para recuperação. Execute `./bin/aitown release check --json` após fechar o SSH público. A release também exige CI aprovada, testes ponta a ponta e restaurações de backup bem-sucedidas.
+Consulte o [início rápido](docs/pt-BR/quickstart.md) para o fluxo JSON e o [runbook de bootstrap](docs/pt-BR/runbooks/bootstrap.md) para recuperação. Execute `./bin/aitown release check --json` após fechar o SSH público e `./bin/aitown release drill --target all --json` para comprovar os backups. CI aprovada, testes ponta a ponta e restaurações de backup bem-sucedidas continuam requisitos da release.
 
 ---
 

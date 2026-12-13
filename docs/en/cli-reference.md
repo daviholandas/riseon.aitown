@@ -10,16 +10,21 @@ Use a clean checkout, verified SSH identities and a private HTTPS GitOps URL wit
 
 | Command | Purpose |
 |---|---|
+| `aitown release next [--gitops-repo URL] [--cloudflared] --json` | Universal multi-agent state machine: inspect local prerequisites, secrets, deployment state and backup drill evidence, returning the single next step and `actor` (`agent`, `operator_terminal`, or `human_approval`). |
+| `aitown gitops publish --repo-url URL [--create-private] [--domain D] [--internal-domain ID] [--branch main] [--dry-run] --json` | Render Spoke manifests into a temporary directory outside the repo, optionally create the private GitHub repository, push the overlay, and save the credential-free URL in `setup-state.yaml`. |
+| `aitown configure secrets init [--bootstrap] [--cloudflared] [--digests-run ID] [--gitops-repo URL] [--age RECIP]` | Masked local TTY-only wizard: fetch signed `Hub Images` digests, derive S3 Restic backup paths from one bucket, encrypt `hub-core` and wave-1 SOPS profiles in memory, and verify with `--dry-run`. |
 | `aitown configure secrets prepare --json` | Preview missing inputs for encrypted profiles beyond `hub-core`. |
 | `aitown configure secrets prepare --stdin [--bootstrap] --json` | Read a private JSON object mapping each profile to its key/value pairs on stdin. Bootstrap can defer the three Forgejo-dependent profiles described below. |
-| `aitown configure plan --gitops-repo URL --json` | Review the targets, revision, DNS and setup actions before applying them. |
-| `aitown configure apply --gitops-repo URL --approve-plan HASH --json` | Apply the approved plan to both servers. Public SSH requires independent approval to close. |
-| `aitown configure resume --gitops-repo URL --approve-plan HASH --json` | Reconcile after an interruption using a freshly reviewed plan. |
+| `aitown configure secrets bootstrap-forgejo [--wait 10m] [--forge-url URL] [--via-ssh-port-forward] [--age RECIP]` | Authenticate to Forgejo using in-memory `spoke-forgejo`, create the 4 role-segregated bot accounts/tokens and Woodpecker OAuth2 app via API, prompt once on TTY for `RENOVATE_GITHUB_COM_TOKEN`, and encrypt wave-2 SOPS profiles. |
+| `aitown configure plan [--gitops-repo URL] --json` | Review the targets, revision, DNS and setup actions before applying them (defaults to saved `gitops_repo` from `setup-state.yaml`). |
+| `aitown configure apply [--gitops-repo URL] --approve-plan HASH --json` | Apply the approved plan to both servers. Public SSH requires independent approval to close. |
+| `aitown configure resume [--gitops-repo URL] --approve-plan HASH --json` | Reconcile after an interruption using a freshly reviewed plan. |
 | `aitown configure verify --json` | Check repository invariants, runtime security and service health on both nodes. |
 | `aitown security audit --static --json` | Check repository invariants locally. |
 | `aitown security audit --full --json` | Include live SSH checks on the Hub and Spoke. |
 | `aitown security lockdown-ssh --target all --dry-run --json` | Inspect each staged `/etc/aitown-nftables-tailnet.conf` over the Tailnet and return a separate approval hash. |
 | `aitown security lockdown-ssh --target all --approve-plan HASH --json` | Apply the second plan one node at a time and verify fresh private SSH with sudo under a 120-second rollback timer. |
+| `aitown release drill [--target hub\|spoke\|all] [--skip-backup] --json` | Trigger initial Hub/Spoke backups and run non-destructive SQLite restore drills over pinned SSH, recording timestamps in `setup-state.yaml`. |
 | `aitown release check --json` | Require successful verification, no audit warnings and active, persistent SSH lockdown. CI, end-to-end tests and backup restores remain separate requirements. |
 
 The full deployment needs every encrypted profile in `configure secrets list` except `spoke-cloudflared` when no tunnel is used. During first boot, `--bootstrap` can defer `hub-hermes-env`, `spoke-woodpecker` and `spoke-renovate`. Pending credentials block release. Supply them after Forgejo is available, regenerate the deployment plan and obtain approval for the new hash.

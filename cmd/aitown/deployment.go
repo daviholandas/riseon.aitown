@@ -25,9 +25,16 @@ func deploymentCommand(name string) *cobra.Command {
 	c := &cobra.Command{Use: name, Args: cobra.NoArgs, Short: map[string]string{
 		"plan": "Preview deployment to both existing servers", "apply": "Converge both servers using an approved plan", "resume": "Reconcile interrupted setup using a reviewed plan",
 	}[name], RunE: func(cmd *cobra.Command, _ []string) error {
-		env, _, err := setupEnv()
+		env, st, err := setupEnv()
 		if err != nil {
 			return err
+		}
+		repoURL := strings.TrimSpace(repo)
+		if repoURL == "" {
+			repoURL = strings.TrimSpace(st.GitOpsRepo)
+		}
+		if repoURL == "" {
+			return errors.New("a credential-free private GitOps URL is required (pass --gitops-repo or run aitown gitops publish)")
 		}
 		self, err := os.Executable()
 		if err != nil {
@@ -39,7 +46,7 @@ func deploymentCommand(name string) *cobra.Command {
 		ctx, cancel := signalContext()
 		defer cancel()
 		runner := setup.NewRunner(env, setup.RunnerDeps{Self: self, HomeDir: os.Getenv("HOME"), Exec: execChild})
-		res, err := runner.Run(ctx, setup.RunRequest{ActionID: "deployment", Approve: approval, Values: map[string]string{"gitops_repo": repo}}, func(e setup.Event) {
+		res, err := runner.Run(ctx, setup.RunRequest{ActionID: "deployment", Approve: approval, Values: map[string]string{"gitops_repo": repoURL}}, func(e setup.Event) {
 			if !flagJSON {
 				fmt.Fprintln(cmd.ErrOrStderr(), e.Line)
 			}
@@ -59,8 +66,7 @@ func deploymentCommand(name string) *cobra.Command {
 		fmt.Fprintln(cmd.OutOrStdout(), res.Message)
 		return nil
 	}}
-	c.Flags().StringVar(&repo, "gitops-repo", "", "Private GitOps repository URL without credentials")
-	_ = c.MarkFlagRequired("gitops-repo")
+	c.Flags().StringVar(&repo, "gitops-repo", "", "Private GitOps repository URL without credentials (defaults to saved state)")
 	if name != "plan" {
 		c.Flags().StringVar(&approval, "approve-plan", "", "Reviewed deployment SHA-256")
 	}
@@ -214,10 +220,11 @@ func secretsPrepareCommand() *cobra.Command {
 }
 
 func registerReleaseCommands() {
-	secretsCmd.AddCommand(secretsPrepareCommand())
+	secretsCmd.AddCommand(secretsPrepareCommand(), secretsInitCommand(), secretsBootstrapForgejoCommand())
+	gitopsCmd.AddCommand(gitopsPublishCommand())
 	configureCmd.AddCommand(deploymentCommand("plan"), deploymentCommand("apply"), deploymentCommand("resume"), verifyCommand(false))
 	release := &cobra.Command{Use: "release", Short: "Check deployment release readiness", GroupID: groupVerify}
-	release.AddCommand(verifyCommand(true))
+	release.AddCommand(verifyCommand(true), releaseNextCommand(), releaseDrillCommand())
 	rootCmd.AddCommand(release)
 	securityAuditCmd.Flags().Bool("full", false, "Run repository and live checks (default)")
 	securityAuditCmd.MarkFlagsMutuallyExclusive("full", "static")

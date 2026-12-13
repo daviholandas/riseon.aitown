@@ -14,16 +14,23 @@ Start on the workstation with a clean, reviewed Git checkout. The workstation co
 mise install
 make cli-build
 ./bin/aitown security audit --static --json
+./bin/aitown release next --json
 ./bin/aitown configure
 ```
 
+Any AI agent or operator can run `./bin/aitown release next --json` at each step to see the exact deterministic action (`agent`, `operator_terminal`, or `human_approval`).
+
 In the guided interface, confirm each server's role and verify its SSH fingerprint against the provider console. Keep the private age key on the workstation. For managed DNS, supply `CLOUDFLARE_API_TOKEN` in the workstation environment before starting the TUI or running the commands below. For manual DNS, point the unproxied `headscale.<domain>` record at the Hub.
 
-Use `./bin/aitown configure secrets list` and prepare every encrypted profile except `spoke-cloudflared`, which is needed only for a Cloudflare Tunnel. Use [the bootstrap runbook](runbooks/bootstrap.md) for image digests, credentials and recovery.
+Publish the private GitOps overlay outside the repo (`./bin/aitown gitops publish --create-private --repo-url "$GITOPS_URL" --json`), then encrypt `hub-core` and all wave-1 profiles on your local TTY without hand-writing JSON/YAML:
 
-Once `hub-core` is ready, preview the remaining inputs with `./bin/aitown configure secrets prepare --json`. Pipe a private JSON object mapping profile names to their key/value pairs into `./bin/aitown configure secrets prepare --stdin --json`. Keep values out of command arguments, logs and chat.
+```bash
+./bin/aitown configure secrets init --bootstrap --gitops-repo "$GITOPS_URL"
+```
 
-**First installation without Forgejo credentials.** Add `--bootstrap` to the stdin command to defer `hub-hermes-env`, `spoke-woodpecker` and `spoke-renovate`. When these profiles are missing, the first approved infrastructure run stops with credentials pending. After Forgejo is available, supply the remaining values without `--bootstrap`, generate a fresh plan and obtain approval before resuming. Complete verification before SSH lockdown or release.
+Use [the bootstrap runbook](runbooks/bootstrap.md) for manual `configure secrets prepare --stdin`, image digests, credentials and recovery.
+
+**First installation without Forgejo credentials.** `--bootstrap` defers `hub-hermes-env`, `spoke-woodpecker` and `spoke-renovate`, so the first approved infrastructure run stops with `awaiting-forge-credentials`. Once Forgejo is up, run `./bin/aitown configure secrets bootstrap-forgejo` on your TTY (it creates the 4 role-segregated bots and Woodpecker OAuth2 app via API and encrypts wave-2 profiles), generate a fresh plan and approve resuming. Complete verification before SSH lockdown or release.
 
 ## Approve the deployment
 
@@ -57,7 +64,8 @@ Set `SSH_HASH` to the preview's full top-level `hash`. Use this separate approva
 
 ```bash
 ./bin/aitown security lockdown-ssh --target all --approve-plan "$SSH_HASH" --json
+./bin/aitown release drill --target all --json
 ./bin/aitown release check --json
 ```
 
-Each node has a 120-second rollback timer while the CLI confirms fresh administrative access over the Tailnet. The release check covers runtime and lockdown. Also require passing CI, Hub and Spoke end-to-end tests, and verified backup restores before release.
+Each node has a 120-second rollback timer while the CLI confirms fresh administrative access over the Tailnet. `release drill` triggers initial backups and verifies SQLite restore integrity in scratch storage, while the release check covers runtime and lockdown. Also require passing CI, Hub and Spoke end-to-end tests before release.

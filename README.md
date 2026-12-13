@@ -98,12 +98,13 @@ Run from a clean Git checkout on the workstation. Guided setup targets two **exi
 mise install
 make cli-build
 ./bin/aitown security audit --static --json
+./bin/aitown release next --json
 ./bin/aitown configure
 ```
 
-Prepare the private GitOps URL, encrypted profiles and SSH fingerprints from the provider console. For managed DNS, supply `CLOUDFLARE_API_TOKEN` through the local environment. Review the deployment plan first. After both servers pass verification, approve closing public SSH separately. Each approval requires its own full SHA-256 digest.
+Any operator or AI agent can use `./bin/aitown release next --json` (after exporting embedded skills with `./bin/aitown skills install` if needed) to inspect the next deterministic step (`gitops publish`, masked TTY `configure secrets init --bootstrap`, `configure plan`/`apply`, `configure secrets bootstrap-forgejo`, `configure resume`, separate `security lockdown-ssh`, `release drill` and `release check`). For managed DNS, supply `CLOUDFLARE_API_TOKEN` through the local environment. Review the deployment plan first. After both servers pass verification, approve closing public SSH separately. Each approval requires its own full SHA-256 digest.
 
-See the [quickstart](docs/en/quickstart.md) for the JSON workflow and [bootstrap runbook](docs/en/runbooks/bootstrap.md) for recovery. Run `./bin/aitown release check --json` after lockdown. CI, end-to-end tests and successful backup restores are separate release requirements.
+See the [quickstart](docs/en/quickstart.md) for the JSON workflow and [bootstrap runbook](docs/en/runbooks/bootstrap.md) for recovery. Run `./bin/aitown release check --json` after lockdown and `./bin/aitown release drill --target all --json` to verify backups. CI, end-to-end tests and successful backup restores remain release requirements.
 
 ---
 

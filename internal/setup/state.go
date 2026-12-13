@@ -1,6 +1,7 @@
 package setup
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -69,28 +70,66 @@ func saveState(path string, st State) error {
 	return nil
 }
 
-// RecordTrust associates a verified SSH fingerprint with its actual endpoint.
-// Switching endpoints invalidates previous completion and resume markers.
-func RecordTrust(path, role, host, fp string) error {
-	path = StatePath(path)
+func updateState(configPath string, fn func(*State) error) error {
+	path := StatePath(configPath)
 	s, err := LoadState(path)
 	if err != nil {
 		return err
 	}
-	if s.TrustedHosts == nil {
-		s.TrustedHosts = map[string]string{}
+	if err := fn(&s); err != nil {
+		return err
 	}
-	if s.FingerprintsTrusted == nil {
-		s.FingerprintsTrusted = map[string]string{}
-	}
-	if s.TrustedHosts[role] != host || s.FingerprintsTrusted[role] != fp {
-		s.WorkerEvidence = ""
-		s.WorkerVerifiedAt = 0
-		s.Completed = nil
-		s.BringUp = ""
-		s.DeploymentStep = ""
-	}
-	s.TrustedHosts[role] = host
-	s.FingerprintsTrusted[role] = fp
 	return SaveState(path, s)
+}
+
+// RecordTrust associates a verified SSH fingerprint with its actual endpoint.
+// Switching endpoints invalidates previous completion and resume markers.
+func RecordTrust(path, role, host, fp string) error {
+	return updateState(path, func(s *State) error {
+		if s.TrustedHosts == nil {
+			s.TrustedHosts = map[string]string{}
+		}
+		if s.FingerprintsTrusted == nil {
+			s.FingerprintsTrusted = map[string]string{}
+		}
+		if s.TrustedHosts[role] != host || s.FingerprintsTrusted[role] != fp {
+			s.WorkerEvidence = ""
+			s.WorkerVerifiedAt = 0
+			s.Completed = nil
+			s.BringUp = ""
+			s.DeploymentStep = ""
+		}
+		s.TrustedHosts[role] = host
+		s.FingerprintsTrusted[role] = fp
+		return nil
+	})
+}
+
+// RecordGitOpsRepo stores the credential-free private GitOps repository URL in setup state.
+func RecordGitOpsRepo(configPath, repoURL string) error {
+	u := strings.TrimSpace(repoURL)
+	if !validCredentialFreeRepoURL(u) {
+		return errors.New("a credential-free private GitOps URL is required")
+	}
+	return updateState(configPath, func(s *State) error {
+		s.GitOpsRepo = u
+		return nil
+	})
+}
+
+// RecordBackupDrill records the Unix timestamp of the last verified restore drill for role ("hub" or "spoke").
+func RecordBackupDrill(configPath, role string, ts int64) error {
+	if role != "hub" && role != "spoke" {
+		return fmt.Errorf("invalid backup drill role %q", role)
+	}
+	if ts <= 0 {
+		return errors.New("backup drill timestamp must be positive")
+	}
+	return updateState(configPath, func(s *State) error {
+		if s.BackupDrillAt == nil {
+			s.BackupDrillAt = map[string]int64{}
+		}
+		s.BackupDrillAt[role] = ts
+		return nil
+	})
 }
