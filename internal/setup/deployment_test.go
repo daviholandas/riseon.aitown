@@ -502,3 +502,178 @@ func TestWorkerVerifiedRules(t *testing.T) {
 		t.Fatal("expected changed Tailnet IP to invalidate worker proof")
 	}
 }
+
+func TestDeployFailureDiagnosticsAndSecretsLogSkip(t *testing.T) {
+	ctx := context.Background()
+	const repoURL = "https://git.acme.test/org/overlay.git"
+	const dummyAgeKey = "AGE-SECRET-KEY-1TESTDUMMYKEYVALUE"
+	const dummyBearer = "dummy-bearer-val"
+
+	t.Run("Prepare hub failure records redacted deploy-last.log and concise error", func(t *testing.T) {
+		f := newDeployFixture(t, "cloudflare", true)
+		exec := func(_ context.Context, _ []string, name string, args ...string) (string, error) {
+			joined := strings.Join(args, " ")
+			switch name {
+			case "git":
+				if strings.Contains(joined, "rev-parse") {
+					return f.rev + "\n", nil
+				}
+				return f.dirty, nil
+			case "tailscale":
+				if joined == "debug prefs" {
+					return f.tsPrefs, nil
+				}
+				return f.tsStatus, nil
+			case "terraform":
+				if strings.Contains(joined, " show ") {
+					return f.tfShow, nil
+				}
+				return "ok", nil
+			case f.selfPath:
+				if strings.Contains(joined, "ansible/hub.yml") {
+					out := strings.Join([]string{
+						"TASK [tailscale : Install tailscale package]",
+						"Authorization: Bearer " + dummyBearer,
+						dummyAgeKey,
+						`fatal: [localhost]: FAILED! => {"changed": false, "msg": "No package matching 'tailscale' is available"}`,
+						"PLAY RECAP: localhost failed=1",
+					}, "\n")
+					return out, errors.New("exit status 2")
+				}
+				return `{"status":"success"}`, nil
+			}
+			return "", errors.New("unexpected command: " + name)
+		}
+		r := newActionRunner(f.env, RunnerDeps{Self: f.selfPath, HomeDir: f.home, Exec: exec}).(*actionRunner)
+		planRes, err := r.Deploy(ctx, repoURL, "", nil)
+		if err != nil {
+			t.Fatalf("plan failed: %v", err)
+		}
+		var events []Event
+		_, err = r.Deploy(ctx, repoURL, planRes.Approval.Hash, func(e Event) { events = append(events, e) })
+		if err == nil {
+			t.Fatal("expected Prepare hub failure")
+		}
+		logPath := r.deployLogPath()
+		errMsg := err.Error()
+		if !strings.Contains(errMsg, "Prepare hub failed") || !strings.Contains(errMsg, "No package matching 'tailscale' is available") || !strings.Contains(errMsg, logPath) {
+			t.Fatalf("expected detailed redacted error containing Prepare hub failed, package msg, and logPath %q, got: %q", logPath, errMsg)
+		}
+		if strings.Contains(errMsg, dummyAgeKey) || strings.Contains(errMsg, dummyBearer) {
+			t.Fatalf("error leaked secret pattern: %q", errMsg)
+		}
+		info, statErr := os.Stat(logPath)
+		if statErr != nil {
+			t.Fatalf("expected deploy-last.log to exist: %v", statErr)
+		}
+		if info.Mode().Perm() != 0o600 {
+			t.Fatalf("expected deploy-last.log perm 0600, got %#o", info.Mode().Perm())
+		}
+		rawLog, readErr := os.ReadFile(logPath)
+		if readErr != nil {
+			t.Fatalf("read deploy-last.log: %v", readErr)
+		}
+		logStr := string(rawLog)
+		if !strings.Contains(logStr, "No package matching 'tailscale' is available") {
+			t.Fatalf("expected deploy-last.log to include failure details, got:\n%s", logStr)
+		}
+		if strings.Contains(logStr, dummyAgeKey) || strings.Contains(logStr, dummyBearer) {
+			t.Fatalf("deploy-last.log leaked secret pattern:\n%s", logStr)
+		}
+	})
+
+	t.Run("secrets apply failure does not write stdout to deploy-last.log", func(t *testing.T) {
+		f := newDeployFixture(t, "cloudflare", true)
+		const secretStdoutCanary = "super-sensitive-stdout-canary"
+		exec := func(_ context.Context, _ []string, name string, args ...string) (string, error) {
+			joined := strings.Join(args, " ")
+			switch name {
+			case "git":
+				if strings.Contains(joined, "rev-parse") {
+					return f.rev + "\n", nil
+				}
+				return f.dirty, nil
+			case "tailscale":
+				if joined == "debug prefs" {
+					return f.tsPrefs, nil
+				}
+				return f.tsStatus, nil
+			case "terraform":
+				if strings.Contains(joined, " show ") {
+					return f.tfShow, nil
+				}
+				return "ok", nil
+			case f.selfPath:
+				if strings.Contains(joined, "configure secrets apply --target hub") {
+					return secretStdoutCanary, errors.New("exit status 1: ssh failure")
+				}
+				return `{"status":"success"}`, nil
+			}
+			return "", errors.New("unexpected command: " + name)
+		}
+		r := newActionRunner(f.env, RunnerDeps{Self: f.selfPath, HomeDir: f.home, Exec: exec}).(*actionRunner)
+		planRes, err := r.Deploy(ctx, repoURL, "", nil)
+		if err != nil {
+			t.Fatalf("plan failed: %v", err)
+		}
+		_, err = r.Deploy(ctx, repoURL, planRes.Approval.Hash, nil)
+		if err == nil {
+			t.Fatal("expected Apply Hub profiles failure")
+		}
+		if strings.Contains(err.Error(), secretStdoutCanary) {
+			t.Fatalf("error leaked secrets command stdout: %q", err.Error())
+		}
+		if _, statErr := os.Stat(r.deployLogPath()); !os.IsNotExist(statErr) {
+			t.Fatalf("expected no deploy-last.log on secrets command failure, got err=%v", statErr)
+		}
+	})
+
+	t.Run("Inspect surfaces DeploymentStep on hub.up and spoke.up", func(t *testing.T) {
+		f := newDeployFixture(t, "cloudflare", true)
+		findCheck := func(snap Snapshot, phaseID PhaseID, checkID string) Check {
+			for _, p := range snap.Phases {
+				if p.ID != phaseID {
+					continue
+				}
+				for _, c := range p.Checks {
+					if c.ID == checkID {
+						return c
+					}
+				}
+			}
+			t.Fatalf("missing check %s/%s", phaseID, checkID)
+			return Check{}
+		}
+
+		fps := map[string]string{
+			"hub":   "SHA256:" + strings.Repeat("A", 43),
+			"spoke": "SHA256:" + strings.Repeat("B", 43),
+		}
+		snapHub, err := inspect(ctx, f.env, State{
+			TrustedHosts:        map[string]string{"hub": f.cfg.Hub.Host, "spoke": f.cfg.Spoke.Host},
+			FingerprintsTrusted: fps,
+			DeploymentStep:      "Prepare hub",
+		})
+		if err != nil {
+			t.Fatalf("inspect hub pending: %v", err)
+		}
+		hubCheck := findCheck(snapHub, PhaseHub, "hub.up")
+		if hubCheck.Detail != "last step: Prepare hub" {
+			t.Fatalf("expected hub.up detail 'last step: Prepare hub', got %q", hubCheck.Detail)
+		}
+
+		snapSpoke, err := inspect(ctx, f.env, State{
+			TrustedHosts:        map[string]string{"hub": f.cfg.Hub.Host, "spoke": f.cfg.Spoke.Host},
+			FingerprintsTrusted: fps,
+			Completed:           map[PhaseID]string{PhaseHub: f.rev},
+			DeploymentStep:      "awaiting-forge-credentials",
+		})
+		if err != nil {
+			t.Fatalf("inspect spoke pending: %v", err)
+		}
+		spokeCheck := findCheck(snapSpoke, PhaseSpoke, "spoke.up")
+		if spokeCheck.Detail != "last step: awaiting-forge-credentials" {
+			t.Fatalf("expected spoke.up detail 'last step: awaiting-forge-credentials', got %q", spokeCheck.Detail)
+		}
+	})
+}

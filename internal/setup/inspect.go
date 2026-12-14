@@ -146,7 +146,11 @@ func inspect(ctx context.Context, env Env, st State) (Snapshot, error) {
 	}
 	add(PhaseHub, "secrets.wave1", "Wave-1 encrypted secrets", wave1OK, wave1Detail, "run the guided Wave-1 secrets wizard")
 	done := func(p PhaseID) bool { return trusted("hub") && trusted("spoke") && st.Completed[p] != "" }
-	add(PhaseHub, "hub.up", "Hub running", done(PhaseHub), "", "bring up the Hub")
+	hubDetail := ""
+	if !done(PhaseHub) && st.DeploymentStep != "" {
+		hubDetail = "last step: " + st.DeploymentStep
+	}
+	add(PhaseHub, "hub.up", "Hub running", done(PhaseHub), hubDetail, "bring up the Hub")
 
 	// Tailnet.
 	add(PhaseTailnet, "tailnet.hub", "Hub on the tailnet", cfg.Hub.TailscaleIP != "", cfg.Hub.TailscaleIP, "join the Hub to the tailnet")
@@ -169,7 +173,11 @@ func inspect(ctx context.Context, env Env, st State) (Snapshot, error) {
 		wave2Detail = "waiting for Forgejo bootstrap (hub-hermes-env, spoke-woodpecker, spoke-renovate)"
 	}
 	add(PhaseSpoke, "secrets.wave2", "Wave-2 Forgejo & CI secrets", wave2Done == len(wave2Profiles), wave2Detail, "provision Forgejo bots & Wave-2 secrets")
-	add(PhaseSpoke, "spoke.up", "Spoke running", done(PhaseSpoke), "", "provision the Spoke")
+	spokeDetail := ""
+	if done(PhaseHub) && !done(PhaseSpoke) && st.DeploymentStep != "" {
+		spokeDetail = "last step: " + st.DeploymentStep
+	}
+	add(PhaseSpoke, "spoke.up", "Spoke running", done(PhaseSpoke), spokeDetail, "provision the Spoke")
 
 	// Security.
 	add(PhaseSecurity, "sec.lockdown", "SSH locked down to the tailnet", done(PhaseSecurity), "", "lock down public SSH")
