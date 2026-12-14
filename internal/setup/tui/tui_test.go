@@ -483,3 +483,185 @@ func TestTwoStepApprovalRequiresExplicitApprove(t *testing.T) {
 		t.Fatalf("expected success toast in View(), got:\n%s", m.View())
 	}
 }
+
+func TestMultiGroupWizardSelectConditionalAndSecretRedaction(t *testing.T) {
+	const r2Secret = "dummy-r2-pass"
+	const s3Secret = "dummy-s3-pass"
+	const acctID = "0123456789abcdef0123456789abcdef"
+	const s3URL = "s3:https://s3.acme.test/backups"
+
+	snap := testSnapshot()
+	runner := &fakeRunner{
+		actions: map[setup.PhaseID][]setup.Action{
+			setup.PhaseDNS: {
+				{
+					ID:          "secrets.wizard",
+					Phase:       setup.PhaseDNS,
+					Title:       "Configure Wave-1 secrets (guided wizard)",
+					Why:         "Collects backup settings once.",
+					Recommended: true,
+					Inputs: []setup.Input{
+						{
+							Key:          "backup_provider",
+							Label:        "Backup provider",
+							Help:         "Select Cloudflare R2 or S3.",
+							Required:     true,
+							Default:      "cloudflare-r2",
+							Group:        "Storage Provider",
+							GroupSummary: "Choose where encrypted Restic backups are stored.",
+							Options: []setup.InputOption{
+								{Label: "Cloudflare R2 (Recommended)", Value: "cloudflare-r2"},
+								{Label: "Other S3-compatible", Value: "s3-compatible"},
+							},
+						},
+						{
+							Key:          "r2_account_id",
+							Label:        "Cloudflare Account ID",
+							Help:         "Copy from R2 Overview sidebar.",
+							Required:     true,
+							Validate:     "r2-account",
+							WhenKey:      "backup_provider",
+							WhenValue:    "cloudflare-r2",
+							Group:        "Cloudflare R2 Bucket",
+							GroupSummary: "R2 maps to Restic S3 credentials with region=auto.",
+						},
+						{
+							Key:          "r2_secret",
+							Label:        "Cloudflare R2 Secret",
+							Help:         "Copy from R2 API Token page.",
+							Secret:       true,
+							Required:     true,
+							WhenKey:      "backup_provider",
+							WhenValue:    "cloudflare-r2",
+							Group:        "Cloudflare R2 Bucket",
+							GroupSummary: "R2 maps to Restic S3 credentials with region=auto.",
+						},
+						{
+							Key:          "s3_base_url",
+							Label:        "S3 Base URL",
+							Help:         "Start with s3:https://...",
+							Required:     true,
+							Validate:     "s3-url",
+							WhenKey:      "backup_provider",
+							WhenValue:    "s3-compatible",
+							Group:        "S3 Bucket",
+							GroupSummary: "Generic HTTPS S3 bucket.",
+						},
+						{
+							Key:          "s3_secret",
+							Label:        "S3 Secret",
+							Help:         "IAM secret key.",
+							Secret:       true,
+							Required:     true,
+							WhenKey:      "backup_provider",
+							WhenValue:    "s3-compatible",
+							Group:        "S3 Bucket",
+							GroupSummary: "Generic HTTPS S3 bucket.",
+						},
+					},
+				},
+			},
+		},
+		runFn: func(_ context.Context, _ setup.RunRequest, emit func(setup.Event)) (setup.Result, error) {
+			emit(setup.Event{Step: "Encrypt", Line: "Encrypted profiles"})
+			return setup.Result{Message: "Secrets encrypted"}, nil
+		},
+	}
+
+	newSizedModel := func(w, h int) Model {
+		m := NewModel(context.Background(), setup.Env{}, setup.State{}, snap, Deps{
+			Runner: runner,
+			Inspect: func(_ context.Context, _ setup.Env, _ setup.State) (setup.Snapshot, error) {
+				return snap, nil
+			},
+		})
+		return sendSize(m, w, h)
+	}
+
+	typeString := func(m Model, s, secretCheck string) Model {
+		for _, r := range s {
+			m, _ = sendKey(m, string(r))
+			if secretCheck != "" {
+				if strings.Contains(m.View(), secretCheck) || strings.Contains(fmt.Sprintf("%+v", m), secretCheck) {
+					t.Fatalf("secret leaked during typing")
+				}
+			}
+		}
+		return m
+	}
+
+	// 1. Cloudflare R2 path (width 120x36): selects default R2, completes Group 2, skips Group 3.
+	m := newSizedModel(120, 36)
+	var cmd tea.Cmd
+	m, cmd = sendKey(m, "enter")
+	m = driveRun(t, m, cmd)
+	if m.screen != screenForm {
+		t.Fatalf("expected screenForm, got %d", m.screen)
+	}
+	view := m.View()
+	if !strings.Contains(view, "Storage Provider") || !strings.Contains(view, "Cloudflare R2") {
+		t.Fatalf("expected Storage Provider select page, got:\n%s", view)
+	}
+	assertMaxWidth(t, view, 120)
+
+	// Submit Select (default cloudflare-r2).
+	m, cmd = sendKey(m, "enter")
+	m = driveRun(t, m, cmd)
+	if !strings.Contains(m.View(), "Cloudflare R2 Bucket") {
+		t.Fatalf("expected conditional Cloudflare R2 page, got:\n%s", m.View())
+	}
+	m = typeString(m, acctID, "")
+	m, cmd = sendKey(m, "enter")
+	m = driveRun(t, m, cmd)
+	m = typeString(m, r2Secret, r2Secret)
+	m, cmd = sendKey(m, "enter")
+	m = driveRun(t, m, cmd)
+
+	if strings.Contains(m.View(), r2Secret) || strings.Contains(fmt.Sprintf("%+v", m), r2Secret) {
+		t.Fatalf("secret leaked after R2 run")
+	}
+	if len(runner.calls) != 1 {
+		t.Fatalf("expected 1 Runner call after skipping S3 group, got %d", len(runner.calls))
+	}
+	call1 := runner.calls[0].Values
+	if call1["backup_provider"] != "cloudflare-r2" || call1["r2_account_id"] != acctID || call1["r2_secret"] != r2Secret {
+		t.Fatalf("unexpected R2 call values: %+v", call1)
+	}
+	if _, hasS3 := call1["s3_base_url"]; hasS3 {
+		t.Fatalf("hidden S3 field should not be present in R2 submission: %+v", call1)
+	}
+
+	// 2. S3-compatible path (compact 70x24): picks second option, skips R2 group, completes S3 group.
+	m2 := newSizedModel(70, 24)
+	m2, cmd = sendKey(m2, "enter")
+	m2 = driveRun(t, m2, cmd)
+	assertMaxWidth(t, m2.View(), 70)
+	m2, cmd = sendKey(m2, "down")
+	m2 = driveRun(t, m2, cmd)
+	m2, cmd = sendKey(m2, "enter")
+	m2 = driveRun(t, m2, cmd)
+	if !strings.Contains(m2.View(), "S3 Bucket") {
+		t.Fatalf("expected conditional S3 Bucket page at 70x24, got:\n%s", m2.View())
+	}
+	assertMaxWidth(t, m2.View(), 70)
+	m2 = typeString(m2, s3URL, "")
+	m2, cmd = sendKey(m2, "enter")
+	m2 = driveRun(t, m2, cmd)
+	m2 = typeString(m2, s3Secret, s3Secret)
+	m2, cmd = sendKey(m2, "enter")
+	m2 = driveRun(t, m2, cmd)
+
+	if strings.Contains(m2.View(), s3Secret) || strings.Contains(fmt.Sprintf("%+v", m2), s3Secret) {
+		t.Fatalf("secret leaked after S3 run")
+	}
+	if len(runner.calls) != 2 {
+		t.Fatalf("expected 2 total Runner calls, got %d", len(runner.calls))
+	}
+	call2 := runner.calls[1].Values
+	if call2["backup_provider"] != "s3-compatible" || call2["s3_base_url"] != s3URL || call2["s3_secret"] != s3Secret {
+		t.Fatalf("unexpected S3 call values: %+v", call2)
+	}
+	if _, hasR2 := call2["r2_account_id"]; hasR2 {
+		t.Fatalf("hidden R2 field should not be present in S3 submission: %+v", call2)
+	}
+}

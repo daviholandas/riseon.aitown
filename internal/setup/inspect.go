@@ -2,6 +2,7 @@ package setup
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -121,6 +122,29 @@ func inspect(ctx context.Context, env Env, st State) (Snapshot, error) {
 		hubProfile = e == nil
 	}
 	add(PhaseHub, "hub.profile", "Hub secrets (hub-core)", hubProfile, "", "create the hub-core secrets")
+	wave1OK := false
+	wave1Detail := "missing wave-1 encrypted profiles"
+	if hubProfile {
+		if missing, mErr := secrets.MissingProfiles(secrets.PrepareOptions{Repo: env.RepoRoot, Bootstrap: true}); mErr == nil {
+			if len(missing) == 0 {
+				wave1OK = true
+				wave1Detail = "all 12 wave-1 profiles encrypted"
+			} else {
+				var names []string
+				for i, it := range missing {
+					if i < 3 {
+						names = append(names, it.Profile)
+					}
+				}
+				suffix := ""
+				if len(missing) > 3 {
+					suffix = ", …"
+				}
+				wave1Detail = fmt.Sprintf("%d remaining (%s%s)", len(missing), strings.Join(names, ", "), suffix)
+			}
+		}
+	}
+	add(PhaseHub, "secrets.wave1", "Wave-1 encrypted secrets", wave1OK, wave1Detail, "run the guided Wave-1 secrets wizard")
 	done := func(p PhaseID) bool { return trusted("hub") && trusted("spoke") && st.Completed[p] != "" }
 	add(PhaseHub, "hub.up", "Hub running", done(PhaseHub), "", "bring up the Hub")
 
@@ -131,6 +155,20 @@ func inspect(ctx context.Context, env Env, st State) (Snapshot, error) {
 	// Spoke.
 
 	add(PhaseSpoke, "spoke.host-init", "Spoke admin account", haveCfg && cfg.Spoke.SSHUser != "" && cfg.Spoke.SSHUser != "root", cfg.Spoke.SSHUser, "initialise the Spoke host")
+	wave2Profiles := []string{"hub-hermes-env", "spoke-woodpecker", "spoke-renovate"}
+	wave2Done := 0
+	for _, name := range wave2Profiles {
+		if p, pErr := secrets.FindProfile(env.RepoRoot, name); pErr == nil {
+			if _, stErr := os.Stat(p.FilePath); stErr == nil {
+				wave2Done++
+			}
+		}
+	}
+	wave2Detail := fmt.Sprintf("%d/3 wave-2 profiles encrypted", wave2Done)
+	if wave2Done < len(wave2Profiles) {
+		wave2Detail = "waiting for Forgejo bootstrap (hub-hermes-env, spoke-woodpecker, spoke-renovate)"
+	}
+	add(PhaseSpoke, "secrets.wave2", "Wave-2 Forgejo & CI secrets", wave2Done == len(wave2Profiles), wave2Detail, "provision Forgejo bots & Wave-2 secrets")
 	add(PhaseSpoke, "spoke.up", "Spoke running", done(PhaseSpoke), "", "provision the Spoke")
 
 	// Security.

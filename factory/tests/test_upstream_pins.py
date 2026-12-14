@@ -81,7 +81,7 @@ def test_runtime_stage_loads_pm_tools():
     workflow = yaml.safe_load((ROOT / ".github" / "workflows" / "hub-images.yml").read_text(encoding="utf-8"))
     smoke = [s for s in workflow["jobs"]["build-scan"]["steps"] if s.get("if") == "matrix.image == 'hermes'"]
     assert len(smoke) == 1, "build-scan needs one hermes-only smoke step"
-    for check in ("ldd", "unresolved shared libraries", "node-*/bin/node --version", "uv-*/uv --version"):
+    for check in ("ldd", "unresolved shared libraries", "node-*/bin/node --version", "uv-*/uv --version", "claude --version"):
         assert check in smoke[0]["run"], check
 
 

@@ -449,41 +449,101 @@ func RunInitWizard(ctx context.Context, io PromptIO, opts InitWizardOptions) (In
 			if backupPrompted {
 				return nil
 			}
-			io.Printf("\n==> Backup S3/Restic settings (one bucket derives /hub, /spoke-forgejo, /spoke-k3s, /spoke-woodpecker):\n")
-			for s3Base == "" {
-				v, rErr := io.ReadLine("S3 Restic bucket base URL (e.g. s3:https://s3.example.com/aitown-backups)", "")
+			io.Printf("\n==> Offsite Backups (S3/Restic — derives /hub, /spoke-forgejo, /spoke-k3s, /spoke-woodpecker):\n")
+			io.Printf("Note: Restic's S3 backend stores credentials in AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY even for Cloudflare R2.\n")
+			var resolved BackupStorageResolved
+			for {
+				provRaw, rErr := io.ReadLine("Backup storage provider (cloudflare-r2 or s3)", BackupProviderCloudflareR2)
 				if rErr != nil {
 					return rErr
 				}
-				v = strings.TrimRight(strings.TrimSpace(v), "/")
-				if strings.HasPrefix(v, "s3:") {
-					s3Base = v
-				} else {
-					io.Printf("Expected URL starting with s3: (e.g. s3:https://.../<bucket>).\n")
+				in := BackupStorageInput{Provider: provRaw}
+				switch strings.ToLower(strings.TrimSpace(provRaw)) {
+				case "", BackupProviderCloudflareR2, "r2":
+					in.Provider = BackupProviderCloudflareR2
+					for !IsValidR2AccountID(in.R2AccountID) {
+						v, err := io.ReadLine("Cloudflare Account ID (from Cloudflare Dashboard -> R2 -> Overview)", "")
+						if err != nil {
+							return err
+						}
+						if IsValidR2AccountID(v) {
+							in.R2AccountID = strings.TrimSpace(v)
+							break
+						}
+						io.Printf("Expected 16-64 hexadecimal characters for Cloudflare Account ID.\n")
+					}
+					for !IsValidR2Bucket(in.R2Bucket) {
+						v, err := io.ReadLine("Cloudflare R2 bucket name (dedicated bucket with versioning/object-lock enabled)", "")
+						if err != nil {
+							return err
+						}
+						if IsValidR2Bucket(v) {
+							in.R2Bucket = strings.TrimSpace(v)
+							break
+						}
+						io.Printf("Expected 3-63 lowercase letters, digits, or hyphens.\n")
+					}
+					for in.AccessKeyID == "" {
+						v, err := io.ReadSecret("Cloudflare R2 Access Key ID (stored as AWS_ACCESS_KEY_ID for Restic)")
+						if err != nil {
+							return err
+						}
+						in.AccessKeyID = strings.TrimSpace(v)
+					}
+					for in.SecretAccessKey == "" {
+						v, err := io.ReadSecret("Cloudflare R2 Secret Access Key (stored as AWS_SECRET_ACCESS_KEY for Restic)")
+						if err != nil {
+							return err
+						}
+						in.SecretAccessKey = strings.TrimSpace(v)
+					}
+				case BackupProviderS3Compatible, "s3":
+					in.Provider = BackupProviderS3Compatible
+					for !IsValidS3BaseURL(in.S3BaseURL) {
+						v, err := io.ReadLine("S3 Restic bucket base URL (e.g. s3:https://s3.example.com/aitown-backups)", "")
+						if err != nil {
+							return err
+						}
+						if IsValidS3BaseURL(v) {
+							in.S3BaseURL = strings.TrimRight(strings.TrimSpace(v), "/")
+							break
+						}
+						io.Printf("Expected URL starting with s3:https:// and a bucket path.\n")
+					}
+					for in.AccessKeyID == "" {
+						v, err := io.ReadSecret("S3 AWS_ACCESS_KEY_ID")
+						if err != nil {
+							return err
+						}
+						in.AccessKeyID = strings.TrimSpace(v)
+					}
+					for in.SecretAccessKey == "" {
+						v, err := io.ReadSecret("S3 AWS_SECRET_ACCESS_KEY")
+						if err != nil {
+							return err
+						}
+						in.SecretAccessKey = strings.TrimSpace(v)
+					}
+					reg, err := io.ReadLine("S3 AWS_DEFAULT_REGION", "us-east-1")
+					if err != nil {
+						return err
+					}
+					in.Region = reg
+				default:
+					io.Printf("Choose 'cloudflare-r2' or 's3'.\n")
+					continue
 				}
-			}
-			for s3Key == "" {
-				v, rErr := io.ReadSecret("S3 AWS_ACCESS_KEY_ID")
-				if rErr != nil {
-					return rErr
+				var resErr error
+				resolved, resErr = ResolveBackupStorage(in)
+				if resErr == nil {
+					break
 				}
-				s3Key = strings.TrimSpace(v)
+				io.Printf("Invalid backup configuration: %v\n", resErr)
 			}
-			for s3Secret == "" {
-				v, rErr := io.ReadSecret("S3 AWS_SECRET_ACCESS_KEY")
-				if rErr != nil {
-					return rErr
-				}
-				s3Secret = strings.TrimSpace(v)
-			}
-			reg, rErr := io.ReadLine("S3 AWS_DEFAULT_REGION", "us-east-1")
-			if rErr != nil {
-				return rErr
-			}
-			s3Region = strings.TrimSpace(reg)
-			if s3Region == "" {
-				s3Region = "us-east-1"
-			}
+			s3Base = resolved.BaseURL
+			s3Key = resolved.AccessKeyID
+			s3Secret = resolved.SecretAccessKey
+			s3Region = resolved.Region
 			backupPrompted = true
 			return nil
 		}
@@ -492,6 +552,7 @@ func RunInitWizard(ctx context.Context, io PromptIO, opts InitWizardOptions) (In
 			switch item.Profile {
 			case CredentialGatewayProfile:
 				io.Printf("\n==> Hub credential-gateway (supply at least one API key/token; press Enter to skip unused):\n")
+				io.Printf("Note: OpenAI Codex, Claude Pro/Max, Google AI Ultra, and Nous subscriptions sign in inside Hermes after deploy—leave LLM API keys empty when using subscriptions (provide TELEGRAM_BOT_TOKEN and/or FIRECRAWL_API_KEY).\n")
 				gw := map[string]string{}
 				for len(gw) == 0 {
 					for _, k := range item.OneOrMore {

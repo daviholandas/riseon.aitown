@@ -129,7 +129,7 @@ def check_model_families_disjoint() -> list[str]:
     out = [f"engineer and reviewer share model families {sorted(shared)}"] if shared else []
     for name in ALL:
         for provider, model in all_routes(cfg(name)):
-            if "claude" in model and provider != "anthropic":
+            if "claude" in model and provider not in ("anthropic", "claude-subscription-directsdk-experimental"):
                 out.append(f"{name}: claude model {model} routed via {provider}")
     return out
 

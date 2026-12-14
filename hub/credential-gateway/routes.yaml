@@ -15,12 +15,14 @@ max_concurrent: 64
 dial_timeout_seconds: 10
 response_header_timeout_seconds: 600  # non-streaming reasoning responses can take minutes
 routes:
-  # Anthropic Messages API (fallback tier of the Lead and the engineer). Hermes: ANTHROPIC_BASE_URL.
+  # Anthropic Messages API (API-key provider `anthropic`). Dual-mode host: `direct_oauth: true` allows
+  # `claude-subscription-directsdk` to reach api.anthropic.com via hermes-egress-proxy when ANTHROPIC_API_KEY is unset.
   - name: anthropic
     upstream: https://api.anthropic.com
     credential_env: ANTHROPIC_API_KEY
     inject: header
     header: x-api-key
+    direct_oauth: true
   # OpenAI API (API-key provider `openai-api`; Codex OAuth does not use it). Hermes: OPENAI_BASE_URL.
   - name: openai
     upstream: https://api.openai.com
@@ -31,12 +33,14 @@ routes:
     upstream: https://api.kilo.ai/api/gateway
     credential_env: KILOCODE_API_KEY
     inject: bearer
-  # Google Gemini API. Hermes: GEMINI_BASE_URL (host root; Hermes appends the API version).
+  # Google Gemini API (API-key provider `gemini`). Dual-mode host: `direct_oauth: true` allows `google-ai-ultra`
+  # OAuth subscription inference via hermes-egress-proxy when GOOGLE_API_KEY is unset.
   - name: google
     upstream: https://generativelanguage.googleapis.com
     credential_env: GOOGLE_API_KEY
     inject: header
     header: x-goog-api-key
+    direct_oauth: true
   # Telegram Bot API: the token travels in the URL path (/bot<token>/<method>, /file/bot<token>/<path>).
   # Hermes: platforms.telegram.extra.base_url / base_file_url (factory installer, AITOWN_TELEGRAM_BOT_API_URL).
   - name: telegram

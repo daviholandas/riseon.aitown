@@ -56,7 +56,14 @@ plugins:
     source: google
     # renovate: datasource=git-refs depName=https://github.com/NousResearch/hermes-official-plugins version=main
     ref: 006253fa6fd766b05461b44b28aa613111be701b
+    dashboard_home: true
     profiles: [architect-lead, engineer, reviewer]
+  claude-subscription-directsdk:
+    source: claude-subscription-directsdk
+    # renovate: datasource=git-refs depName=https://github.com/NousResearch/hermes-official-plugins version=main
+    ref: 006253fa6fd766b05461b44b28aa613111be701b
+    dashboard_home: true
+    profiles: [architect-lead, engineer]
   hermes-mobile-app-connector:
     source: hermes-mobile-app-connector
     # renovate: datasource=git-refs depName=https://github.com/NousResearch/hermes-official-plugins version=main

@@ -60,4 +60,12 @@ artifacts:
     url: "https://sqlite.org/2026/sqlite-autoconf-3550000.tar.gz"
     sha256: "1d9c4569215c99f8e8e1c4a8aa405a89105de45bb1ce010a6bfba9dfa74049e8"
 
+  # Official Claude Code standalone Linux x64 binary used strictly as a stateless model client by the
+  # `claude-subscription-directsdk` Hermes plugin (tools disabled; Hermes executes all tools inside gVisor
+  # sandboxes via sandbox-broker).
+  - name: claude-code
+    version: "2.1.346"
+    url: "https://downloads.claude.ai/claude-code-releases/2.1.346/linux-x64/claude"
+    sha256: "b76dfbed1b73751a5485bb8d44ea15325854909ac82010a77143b6210c220d06"
+
 blocked: []

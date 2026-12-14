@@ -156,18 +156,15 @@ func TestBootstrapForgejoEndToEndMockAPI(t *testing.T) {
 
 	// Replace httptest IPv4 host cleanly with loopback URL allowed by validForgeAPIBaseURL.
 	rep, err := BootstrapForgejo(ctx, BootstrapForgejoOptions{
-		Repo:          repo,
-		AgeRecipient:  recipient,
-		ForgeURL:      srv.URL,
-		WoodpeckerURL: "https://ci.internal.acme.test",
-		WaitTimeout:   2 * time.Second,
-		PollInterval:  10 * time.Millisecond,
-		HTTPClient:    srv.Client(),
-		RunSops:       fakeSops,
-		Prompt: &stubPromptIO{
-			tty:     true,
-			secrets: []string{"ghp_readonly_test_token"},
-		},
+		Repo:                repo,
+		AgeRecipient:        recipient,
+		ForgeURL:            srv.URL,
+		WoodpeckerURL:       "https://ci.internal.acme.test",
+		RenovateGitHubToken: "ghp_readonly_test_token",
+		WaitTimeout:         2 * time.Second,
+		PollInterval:        10 * time.Millisecond,
+		HTTPClient:          srv.Client(),
+		RunSops:             fakeSops,
 	})
 	if err != nil {
 		t.Fatalf("BootstrapForgejo failed: %v", err)

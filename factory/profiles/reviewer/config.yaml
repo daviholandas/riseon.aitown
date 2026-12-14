@@ -1,11 +1,11 @@
 # AI Town Reviewer worker (read-only). Managed by factory/scripts/install_profiles.py.
 # Every reviewer model family must differ from every engineer model family.
 model:
-  provider: nous
-  default: google/gemini-4-argon
+  provider: google-ai-ultra
+  default: gemini-4-neon
 fallback_providers:
-  - provider: kilocode
-    model: xiaomi/mimo-v2.6-pro
+  - provider: google-ai-ultra
+    model: gemini-4-hydrogen
   - provider: nous
     model: deepseek/deepseek-v4.1-flash
 terminal:
@@ -63,17 +63,15 @@ delegation:
       options:
         - name: fast
           description: "Fast and cheap: index PR changed files, map callers/callees, and summarize CI logs."
-          provider: nous
-          model: google/gemini-3.8-flash
+          provider: google-ai-ultra
+          model: gemini-3.5-flash-lite
           fallback_providers:
-            - provider: kilocode
-              model: qwen/qwen3.8-flash
             - provider: nous
               model: deepseek/deepseek-v4.1-flash
         - name: deep
           description: "Thorough audit: trace auth flows, concurrency hazards, and infrastructure blast radius."
-          provider: nous
-          model: google/gemini-4-neon
+          provider: google-ai-ultra
+          model: gemini-4-neon
           fallback_providers:
             - provider: nous
               model: deepseek/deepseek-v4.1-flash

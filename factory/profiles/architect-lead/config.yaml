@@ -4,11 +4,11 @@ model:
   default: gpt-6.1-sol
 # Primary subscription tier (operator-configured provider/model).
 fallback_providers:
-  - provider: anthropic                            # Tier 2
+  - provider: claude-subscription-directsdk-experimental  # Tier 2 (Claude Pro/Max subscription)
     model: claude-opus-5-5
-  - provider: nous                                 # Tier 3 (Google Gemini via Nous)
-    model: google/gemini-4-argon
-  - provider: nous                                 # Tier 4 (API)
+  - provider: google-ai-ultra                      # Tier 3 (Google AI Ultra subscription)
+    model: gemini-4-neon
+  - provider: nous                                 # Tier 4 (Nous subscription/API)
     model: deepseek/deepseek-v4.1-flash
 auxiliary:
   goal_judge:
@@ -20,23 +20,23 @@ auxiliary:
     model: gpt-5.6-luna
     timeout: 120
     fallback_chain:
-      - provider: kilocode
-        model: qwen/qwen3.8-flash
+      - provider: google-ai-ultra
+        model: gemini-3.5-flash-lite
       - provider: nous
         model: deepseek/deepseek-v4.1-flash
-      - provider: nous
-        model: google/gemini-4-argon
+      - provider: kilocode
+        model: qwen/qwen3.8-flash
   kanban_decomposer:
     provider: openai-codex
     model: gpt-5.6-luna
     timeout: 120
     fallback_chain:
-      - provider: kilocode
-        model: qwen/qwen3.8-flash
+      - provider: google-ai-ultra
+        model: gemini-3.5-flash-lite
       - provider: nous
         model: deepseek/deepseek-v4.1-flash
-      - provider: nous
-        model: google/gemini-4-argon
+      - provider: kilocode
+        model: qwen/qwen3.8-flash
 # The orchestrator never executes on the Hermes host: that container holds every secret, has open egress and
 # ingests untrusted content. Its terminal/file tools run in a credential-free gVisor scratch sandbox
 # (own task namespace `architect-lead`); forge reads go through the in-process plugin tools.
@@ -65,17 +65,19 @@ delegation:
           provider: openai-codex
           model: gpt-5.6-luna
           fallback_providers:
-            - provider: kilocode
-              model: qwen/qwen3.8-flash
+            - provider: google-ai-ultra
+              model: gemini-3.5-flash-lite
             - provider: nous
               model: deepseek/deepseek-v4.1-flash
         - name: deep
           description: "Thorough and critical: architectural critique, risk/trade-off stress-testing, and design security analysis."
-          provider: anthropic
+          provider: claude-subscription-directsdk-experimental
           model: claude-sonnet-5-5
           fallback_providers:
+            - provider: google-ai-ultra
+              model: gemini-4-neon
             - provider: nous
-              model: google/gemini-4-argon
+              model: deepseek/deepseek-v4.1-flash
       default: fast
 # Human response language is defined by SOUL; skills.auto_load is native in v0.22.7.
 agent:
@@ -144,10 +146,15 @@ platforms:
           - security
 plugins:
   auto_apply: false
-  enabled: [aitown-governance, advanced-delegation, hermes-security, quota, tokeneconomizer, google, hermes-mobile-app-connector, holographic, aitown-sandbox]
+  enabled: [aitown-governance, advanced-delegation, hermes-security, quota, tokeneconomizer, google, claude-subscription-directsdk, hermes-mobile-app-connector, holographic, aitown-sandbox]
   entries:
     hermes-security:
       allow_gateway_injection: false
+    claude-subscription-directsdk:
+      claude_config_dir: /var/lib/aitown/hermes-home/claude
+      max_concurrent: 2
+      extra_usage: stop
+      claude_code_telemetry: false
   hermes-memory-store:
     db_path: /var/lib/aitown/hermes-home/memory/factory_memory.db
     scope: profile

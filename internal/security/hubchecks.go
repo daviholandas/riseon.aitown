@@ -734,9 +734,10 @@ func checkHermesCredentialBoundary(r repo, cmpDoc m) []string {
 	routesRaw, err := r.read("hub/credential-gateway/routes.yaml")
 	var routes struct {
 		Routes []struct {
-			Name       string `yaml:"name"`
-			Upstream   string `yaml:"upstream"`
-			Provenance *struct {
+			Name        string `yaml:"name"`
+			Upstream    string `yaml:"upstream"`
+			DirectOAuth bool   `yaml:"direct_oauth"`
+			Provenance  *struct {
 				FetchPaths    []string            `yaml:"fetch_paths"`
 				RecordPaths   []string            `yaml:"record_paths"`
 				RequestFields map[string][]string `yaml:"request_fields"`
@@ -747,6 +748,7 @@ func checkHermesCredentialBoundary(r repo, cmpDoc m) []string {
 		problems = append(problems, "hub/credential-gateway/routes.yaml missing or invalid")
 	}
 	routeHosts := map[string]string{}
+	directOAuthAllowed := map[string]bool{}
 	for _, rt := range routes.Routes {
 		if rt.Upstream != "" && !strings.HasPrefix(rt.Upstream, "https://") {
 			problems = append(problems, "credential gateway route "+rt.Name+" upstream must be https")
@@ -755,6 +757,13 @@ func checkHermesCredentialBoundary(r repo, cmpDoc m) []string {
 		if u, err := url.Parse(rt.Upstream); err == nil {
 			host = strings.ToLower(u.Hostname())
 			routeHosts[host] = rt.Name
+		}
+		if rt.DirectOAuth {
+			if !directOAuthCapableUpstreams[host] {
+				problems = append(problems, "credential gateway route "+rt.Name+" ("+host+") must not set direct_oauth")
+			} else {
+				directOAuthAllowed[host] = true
+			}
 		}
 		// A service that fetches arbitrary URLs for the caller is an exfiltration channel unless the gateway
 		// enforces URL provenance and refuses the request fields that run code or send data (ADR-0011).
@@ -784,12 +793,19 @@ func checkHermesCredentialBoundary(r repo, cmpDoc m) []string {
 			problems = append(problems, "Hermes egress allowlist must not use wildcards ("+td+")")
 		}
 		// Reaching a gateway upstream directly would bypass injection and provenance (e.g. keyless Firecrawl).
-		if name, ok := routeHosts[td]; ok {
+		if name, ok := routeHosts[td]; ok && !directOAuthAllowed[td] {
 			problems = append(problems, "Hermes egress allowlist must not contain "+td+" (served by credential gateway route "+name+")")
 		}
 	}
 	problems = append(problems, egressDefaultDenyProblems(al.AllowedDomains)...)
 	return problems
+}
+
+// directOAuthCapableUpstreams are the only gateway-routed hosts where direct OAuth subscription clients
+// (`claude-subscription-directsdk`, `google-ai-ultra`) may also connect through the egress allowlist.
+var directOAuthCapableUpstreams = map[string]bool{
+	"api.anthropic.com":                 true,
+	"generativelanguage.googleapis.com": true,
 }
 
 // fetchCapableUpstreams fetch caller-chosen URLs server-side; their gateway routes must enforce provenance.

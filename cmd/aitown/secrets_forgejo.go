@@ -1,12 +1,8 @@
 package main
 
 import (
-	"bytes"
-	"context"
 	"errors"
 	"fmt"
-	"net"
-	"os/exec"
 	"strings"
 	"time"
 
@@ -14,42 +10,6 @@ import (
 	"github.com/daviholandas/riseon.aitown/internal/sshx"
 	"github.com/spf13/cobra"
 )
-
-func startForgejoSSHTunnel(ctx context.Context, client *sshx.Client) (string, func(), error) {
-	ep, err := client.EndpointFor(sshx.TargetSpoke)
-	if err != nil {
-		return "", nil, err
-	}
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		return "", nil, fmt.Errorf("allocate local tunnel port: %w", err)
-	}
-	localPort := ln.Addr().(*net.TCPAddr).Port
-	_ = ln.Close()
-	remotePort := 13000 + (localPort % 1000)
-
-	fwdCtx, cancel := context.WithCancel(ctx)
-	args := client.BaseArgs(ep)
-	args = append(args,
-		"-o", "ExitOnForwardFailure=yes",
-		"-L", fmt.Sprintf("127.0.0.1:%d:127.0.0.1:%d", localPort, remotePort),
-		ep.User+"@"+ep.Host,
-		"--",
-		fmt.Sprintf("sudo -n k3s kubectl -n forge port-forward --address 127.0.0.1 svc/forgejo-http %d:3000", remotePort),
-	)
-	cmd := exec.CommandContext(fwdCtx, "ssh", args...)
-	var errBuf bytes.Buffer
-	cmd.Stderr = &errBuf
-	if err := cmd.Start(); err != nil {
-		cancel()
-		return "", nil, fmt.Errorf("start SSH tunnel to Spoke Forgejo: %w", err)
-	}
-	cleanup := func() {
-		cancel()
-		_ = cmd.Wait()
-	}
-	return fmt.Sprintf("http://127.0.0.1:%d", localPort), cleanup, nil
-}
 
 func secretsBootstrapForgejoCommand() *cobra.Command {
 	var waitTimeout time.Duration
@@ -96,7 +56,7 @@ func secretsBootstrapForgejoCommand() *cobra.Command {
 				if wpURL == "" {
 					return errors.New("internal_domain or domain must be configured before bootstrap-forgejo")
 				}
-				tunURL, cleanup, tErr := startForgejoSSHTunnel(ctx, client)
+				tunURL, cleanup, tErr := sshx.StartSpokeK3sTunnel(ctx, client, "forge", "svc/forgejo-http", 3000)
 				if tErr != nil {
 					return tErr
 				}

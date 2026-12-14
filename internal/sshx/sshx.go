@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -123,6 +124,47 @@ func (c *Client) BaseArgs(ep Endpoint) []string {
 		args = append(args, "-i", c.KeyPath, "-o", "IdentitiesOnly=yes")
 	}
 	return args
+}
+
+// StartSpokeK3sTunnel opens a pinned SSH local port-forward to a K3s service on the Spoke node
+// and returns the local loopback HTTP URL plus a cleanup function that closes the tunnel.
+func StartSpokeK3sTunnel(ctx context.Context, client *Client, namespace, resource string, targetPort int) (string, func(), error) {
+	if client == nil {
+		return "", nil, errors.New("SSH client is required")
+	}
+	ep, err := client.EndpointFor(TargetSpoke)
+	if err != nil {
+		return "", nil, err
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return "", nil, fmt.Errorf("allocate local tunnel port: %w", err)
+	}
+	localPort := ln.Addr().(*net.TCPAddr).Port
+	_ = ln.Close()
+	remotePort := 13000 + (localPort % 1000)
+
+	fwdCtx, cancel := context.WithCancel(ctx)
+	args := client.BaseArgs(ep)
+	args = append(args,
+		"-o", "ExitOnForwardFailure=yes",
+		"-L", fmt.Sprintf("127.0.0.1:%d:127.0.0.1:%d", localPort, remotePort),
+		ep.User+"@"+ep.Host,
+		"--",
+		fmt.Sprintf("sudo -n k3s kubectl -n %s port-forward --address 127.0.0.1 %s %d:%d", namespace, resource, remotePort, targetPort),
+	)
+	cmd := exec.CommandContext(fwdCtx, "ssh", args...)
+	var errBuf bytes.Buffer
+	cmd.Stderr = &errBuf
+	if err := cmd.Start(); err != nil {
+		cancel()
+		return "", nil, fmt.Errorf("start SSH tunnel to Spoke %s/%s: %w", namespace, resource, err)
+	}
+	cleanup := func() {
+		cancel()
+		_ = cmd.Wait()
+	}
+	return fmt.Sprintf("http://127.0.0.1:%d", localPort), cleanup, nil
 }
 
 // Run executes a remote command on target and returns stdout.

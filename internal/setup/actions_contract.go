@@ -13,15 +13,27 @@ import (
 // their environment (never argv), are never put in an Event, a Result, State or a log, and are dropped when Run
 // returns. API tokens are ephemeral (ADR-0012).
 
+// InputOption is one selectable choice when Input.Options is non-empty.
+type InputOption struct {
+	Label string
+	Value string
+}
+
 // Input is one value the TUI must collect before running an Action.
 type Input struct {
-	Key      string // stable key in RunRequest.Values, e.g. "hostinger_token", "domain", "fingerprint"
-	Label    string
-	Help     string // one sentence on where to find the value
-	Secret   bool   // masked entry, never echoed, never stored
-	Required bool
-	Default  string // prefilled from config when known (never for Secret)
-	Validate string // optional named validator: "domain" | "ipv4" | "fingerprint" | "duration" | ""
+	Key          string        // stable key in RunRequest.Values, e.g. "hostinger_token", "domain", "fingerprint"
+	Label        string
+	Help         string        // plain-language explanation of what it is and how to obtain it
+	Secret       bool          // masked entry, never echoed, never stored
+	Required     bool
+	Default      string        // prefilled from config when known (never for Secret)
+	Validate     string        // optional named validator: "domain" | "ipv4" | "fingerprint" | "duration" | ...
+	Group        string        // optional wizard page title; consecutive/matching inputs share one page
+	GroupSummary string        // introductory context shown on that wizard page
+	Options      []InputOption // non-empty => rendered as a select picker instead of text input
+	WhenKey      string        // conditional visibility: active only when Values[WhenKey] == WhenValue
+	WhenValue    string
+	Placeholder  string        // example format hint
 }
 
 // Action is one thing the operator can do in a phase.

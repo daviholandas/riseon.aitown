@@ -20,9 +20,21 @@ allowed_domains:
   # OAuth token refresh at auth.openai.com. Hermes refreshes these tokens itself, so they cannot be gateway-injected.
   - chatgpt.com
   - auth.openai.com
-  # Nous Portal (provider `nous`): OAuth/agent-key minting on the portal, inference on the inference API.
+  # Nous Portal (provider `nous`): OAuth/agent-key minting on the portal (also used by google-ai-ultra desktop config),
+  # inference on the inference API.
   - portal.nousresearch.com
   - inference-api.nousresearch.com
+  # Google AI Ultra (provider `google-ai-ultra` via `google` plugin): OAuth PKCE+DPoP token exchange/refresh/revoke
+  # at oauth2.googleapis.com and per-user-quota Gemini inference at generativelanguage.googleapis.com.
+  - oauth2.googleapis.com
+  - generativelanguage.googleapis.com
+  # Claude Pro/Max subscription (provider `claude-subscription-directsdk-experimental` via pinned `claude` binary):
+  # Messages inference at api.anthropic.com, OAuth exchange/refresh/revoke at platform.claude.com, login/auth at
+  # claude.ai and claude.com.
+  - api.anthropic.com
+  - platform.claude.com
+  - claude.ai
+  - claude.com
   # Model metadata catalog (context length, capabilities, pricing): Hermes reads https://models.dev/api.json and caches
   # it in hermes-home; read-only public JSON.
   - models.dev

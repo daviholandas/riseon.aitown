@@ -102,7 +102,7 @@ func TestEveryConfigureActionBuildsValidCLIInvocations(t *testing.T) {
 	ran := 0
 	for _, p := range setup.Phases {
 		for _, a := range runner.Actions(p, snap) {
-			if a.ID == "deployment" || a.ID == "hub.secrets-init" || a.ID == "ws.ssh-key" || a.ID == "ws.age-key" {
+			if a.ID == "deployment" || a.ID == "hub.secrets-init" || a.ID == "secrets.wave1" || a.ID == "secrets.wave2" || a.ID == "ws.ssh-key" || a.ID == "ws.age-key" {
 				continue // creating secrets/keys is covered in internal/setup tests
 			}
 			values["host"] = c.Hub.Host

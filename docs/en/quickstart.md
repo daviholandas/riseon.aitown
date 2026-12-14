@@ -24,7 +24,7 @@ Any AI agent or operator can run `./bin/aitown release next --json` at each step
 
 In the guided interface, confirm each server's role and verify its SSH fingerprint against the provider console. Keep the private age key on the workstation. For managed DNS, export `CLOUDFLARE_API_TOKEN` in the workstation shell before starting the TUI or running `configure plan`, `apply` or `resume`. For manual DNS, point the unproxied `headscale.<domain>` record at the Hub.
 
-Publish the private GitOps overlay outside the repo (`./bin/aitown gitops publish --create-private --repo-url "$GITOPS_URL" --json`), then encrypt `hub-core` and all wave-1 profiles on your local TTY without hand-writing JSON/YAML:
+Publish the private GitOps overlay outside the repo (`./bin/aitown gitops publish --create-private --repo-url "$GITOPS_URL" --json`), then encrypt `hub-core` and all wave-1 profiles directly inside the guided TUI (`./bin/aitown configure` -> Hub -> **Configure Wave-1 secrets (guided wizard)**, which includes per-field instructions and native **Cloudflare R2** bucket support) or via the CLI TTY equivalent without hand-writing JSON/YAML:
 
 ```bash
 ./bin/aitown configure secrets init --bootstrap --gitops-repo "$GITOPS_URL"
@@ -32,9 +32,9 @@ Publish the private GitOps overlay outside the repo (`./bin/aitown gitops publis
 
 Use [the bootstrap runbook](runbooks/bootstrap.md) for manual `configure secrets prepare --stdin`, image digests, credentials and recovery.
 
-Tailnet-only is the default and needs no flag. With a Cloudflare Tunnel, pass `--cloudflared` to `release next`, `gitops publish` and `configure secrets init`. `--bootstrap` exists only on `configure secrets init` and `prepare`, not on `configure plan`, `apply` or `resume`.
+Tailnet-only is the default and needs no flag (in the TUI Wave-1 wizard, keep `Enable Cloudflare Tunnel` set to No; in the CLI, omit `--cloudflared`). With a Cloudflare Tunnel, pass `--cloudflared` to `release next`, `gitops publish` and `configure secrets init` (or choose Yes inside the TUI Wave-1 wizard). `--bootstrap` exists only on `configure secrets init` and `prepare`, not on `configure plan`, `apply` or `resume`.
 
-**First installation without Forgejo credentials.** `--bootstrap` defers `hub-hermes-env`, `spoke-woodpecker` and `spoke-renovate`, so the first approved infrastructure run stops with `awaiting-forge-credentials`. Once Forgejo is up, run `./bin/aitown configure secrets bootstrap-forgejo` on your TTY (it creates the 4 role-segregated bots and Woodpecker OAuth2 app via API and encrypts wave-2 profiles), generate a fresh plan and approve resuming. Complete verification before SSH lockdown or release.
+**First installation without Forgejo credentials.** `--bootstrap` defers `hub-hermes-env`, `spoke-woodpecker` and `spoke-renovate`, so the first approved infrastructure run stops with `awaiting-forge-credentials`. Once Forgejo is up, open `./bin/aitown configure` -> Spoke -> **Provision Forgejo bots & Wave-2 secrets** (or run `./bin/aitown configure secrets bootstrap-forgejo` on your TTY — both create the 4 role-segregated bots and Woodpecker OAuth2 app via API and encrypt wave-2 profiles), generate a fresh plan and approve resuming. Complete verification before SSH lockdown or release.
 
 ## Approve the deployment
 
@@ -75,4 +75,4 @@ Set `SSH_HASH` to the preview's full top-level `hash`. Use this separate approva
 Each node has a 120-second rollback timer while the CLI confirms fresh administrative access over the Tailnet. `release drill` triggers initial backups and verifies SQLite restore integrity in scratch storage, while the release check covers runtime and lockdown. Also require passing CI, Hub and Spoke end-to-end tests before release.
 A passing `release check` also records the lockdown, so `release next` can advance.
 
-After deployment, log in the factory's primary models (`hermes auth add openai-codex` and `nous`) and allow your Telegram account: see [Model logins and Telegram](runbooks/bootstrap.md#model-logins-and-telegram-after-deployment).
+After deployment, log in the factory's subscription providers (`openai-codex`, `claude auth login`, `google-ai-ultra`, and `nous`) and allow your Telegram account: see [Model logins and Telegram](runbooks/bootstrap.md#model-logins-and-telegram-after-deployment).

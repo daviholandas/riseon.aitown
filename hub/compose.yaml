@@ -396,6 +396,8 @@ services:
       # Per-role forge identities (least privilege, see docs/en/runbooks/secrets.md) come from hermes/.env. The
       # plugin picks the acting profile's token; the sandbox provider forwards only that role's token into its
       # sandbox (never LLM, Telegram, Woodpecker or another role's token).
+      # Persistent config directory for `claude-subscription-directsdk` (`claude auth login`) inside hermes-home.
+      CLAUDE_CONFIG_DIR: /var/lib/aitown/hermes-home/claude
     # Zero docker.sock mount in Hermes; governance definitions are mounted read-only.
     volumes:
       - ../factory:/opt/aitown/factory:ro
@@ -413,7 +415,7 @@ services:
     networks:
       - internal-net
       - hermes-net
-    mem_limit: 768m
+    mem_limit: 1280m
     cpus: 1.00
 
   # ---------------------------------------------------------------------------
