@@ -284,7 +284,11 @@ func EncryptFile(ctx context.Context, runner CommandRunner, prof Profile, source
 	if runner == nil {
 		runner = defaultRunner
 	}
-	args := []string{"--encrypt", "--encrypted-regex", "^(data|stringData)$"}
+	args := []string{"--encrypt"}
+	if fp := strings.TrimSpace(prof.FilePath); fp != "" {
+		args = append(args, "--filename-override", fp)
+	}
+	args = append(args, "--encrypted-regex", "^(data|stringData)$")
 	if rec := strings.TrimSpace(ageRecipient); rec != "" {
 		args = append(args, "--age", rec)
 	}
