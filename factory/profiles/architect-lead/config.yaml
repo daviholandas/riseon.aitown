@@ -146,15 +146,26 @@ platforms:
           - security
 plugins:
   auto_apply: false
-  enabled: [aitown-governance, advanced-delegation, hermes-security, quota, tokeneconomizer, google, claude-subscription-directsdk, hermes-mobile-app-connector, holographic, aitown-sandbox]
+  enabled:
+    - aitown-governance
+    - advanced-delegation
+    - hermes-security
+    - quota
+    - tokeneconomizer
+    - google
+    - claude-subscription-directsdk-experimental
+    - hermes-mobile-app-connector
+    - holographic
+    - aitown-sandbox
   entries:
     hermes-security:
       allow_gateway_injection: false
-    claude-subscription-directsdk:
-      claude_config_dir: /var/lib/aitown/hermes-home/claude
-      max_concurrent: 2
-      extra_usage: stop
-      claude_code_telemetry: false
+    claude-subscription-directsdk-experimental:
+      settings:
+        claude_config_dir: /var/lib/aitown/hermes-home/claude
+        max_concurrent: 2
+        extra_usage: stop
+        claude_code_telemetry: false
   hermes-memory-store:
     db_path: /var/lib/aitown/hermes-home/memory/factory_memory.db
     scope: profile
