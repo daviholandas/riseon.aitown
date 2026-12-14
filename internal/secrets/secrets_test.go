@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -358,5 +359,114 @@ func TestGatewayBindingsMatchRoutesFile(t *testing.T) {
 		if _, ok := gatewayBindings[env]; !ok {
 			t.Errorf("gateway route for %s has no Hermes binding", env)
 		}
+	}
+}
+
+func TestEncryptFilePassesFilenameOverride(t *testing.T) {
+	tmpDir := t.TempDir()
+	src := filepath.Join(tmpDir, "plain.yaml")
+	if err := os.WriteFile(src, []byte("apiVersion: v1\nkind: Secret\nstringData:\n  HUB_TAILNET_IP: 100.64.0.1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	repo := t.TempDir()
+	prof := Profile{
+		Name:     "hub-core",
+		FilePath: filepath.Join(repo, "secrets", "hub-core.sops.yaml"),
+	}
+	const recip = "age1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq"
+	var gotName string
+	var gotArgs []string
+	runner := func(_ context.Context, name string, args []string, _ io.Reader) (string, string, error) {
+		gotName = name
+		gotArgs = append([]string(nil), args...)
+		return "ENC[AES256_GCM,data:ok]", "", nil
+	}
+	if err := EncryptFile(context.Background(), runner, prof, src, recip); err != nil {
+		t.Fatalf("EncryptFile failed: %v", err)
+	}
+	if gotName != "sops" {
+		t.Fatalf("expected sops binary, got %q", gotName)
+	}
+	joined := " " + strings.Join(gotArgs, " ") + " "
+	for _, want := range []string{
+		" --encrypt ",
+		" --filename-override " + prof.FilePath + " ",
+		" --encrypted-regex ^(data|stringData)$ ",
+		" --age " + recip + " ",
+		" " + src + " ",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("sops args missing %q in %v", strings.TrimSpace(want), gotArgs)
+		}
+	}
+	data, err := os.ReadFile(prof.FilePath)
+	if err != nil || string(data) != "ENC[AES256_GCM,data:ok]" {
+		t.Fatalf("unexpected written profile content: %q (err=%v)", string(data), err)
+	}
+}
+
+func TestEncryptFileRealSopsMatchesCreationRuleFromTempSource(t *testing.T) {
+	if _, err := exec.LookPath("sops"); err != nil {
+		t.Skip("sops unavailable")
+	}
+	if _, err := exec.LookPath("age-keygen"); err != nil {
+		t.Skip("age-keygen unavailable")
+	}
+	keyDir := t.TempDir()
+	keyFile := filepath.Join(keyDir, "keys.txt")
+	if out, err := exec.Command("age-keygen", "-o", keyFile).CombinedOutput(); err != nil {
+		t.Fatalf("age-keygen failed: %v (%s)", err, string(out))
+	}
+	rawKey, err := os.ReadFile(keyFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rec string
+	for _, line := range strings.Split(string(rawKey), "\n") {
+		if strings.HasPrefix(line, "# public key:") {
+			rec = strings.TrimSpace(strings.TrimPrefix(line, "# public key:"))
+		}
+	}
+	if !strings.HasPrefix(rec, "age1") {
+		t.Fatalf("missing age public key in %q", string(rawKey))
+	}
+	t.Setenv("SOPS_AGE_KEY_FILE", keyFile)
+
+	repo := t.TempDir()
+	sopsCfg := "creation_rules:\n  - path_regex: secrets/.*\\.sops\\.yaml$\n    encrypted_regex: '^(data|stringData)$'\n    age: " + rec + "\n"
+	if err := os.WriteFile(filepath.Join(repo, ".sops.yaml"), []byte(sopsCfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(repo, "secrets"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(repo)
+
+	srcDir := t.TempDir()
+	src := filepath.Join(srcDir, "plain.yaml")
+	if err := os.WriteFile(src, []byte("apiVersion: v1\nkind: Secret\nstringData:\n  HUB_TAILNET_IP: \"100.64.0.1\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	prof := Profile{
+		Name:     "hub-core",
+		FilePath: filepath.Join(repo, "secrets", "hub-core.sops.yaml"),
+	}
+	if err := EncryptFile(context.Background(), nil, prof, src, rec); err != nil {
+		t.Fatalf("real sops EncryptFile failed from outside-repo source: %v", err)
+	}
+	encRaw, err := os.ReadFile(prof.FilePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(encRaw), "ENC[AES256_GCM,") || strings.Contains(string(encRaw), "100.64.0.1") {
+		t.Fatalf("expected encrypted payload in %s, got:\n%s", prof.FilePath, string(encRaw))
+	}
+	plain, err := Decrypt(context.Background(), nil, prof.FilePath)
+	if err != nil {
+		t.Fatalf("real sops Decrypt failed: %v", err)
+	}
+	if !strings.Contains(plain, "100.64.0.1") {
+		t.Fatalf("decrypted profile missing HUB_TAILNET_IP 100.64.0.1:\n%s", plain)
 	}
 }
