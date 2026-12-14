@@ -80,6 +80,9 @@ spec:
       server: https://kubernetes.default.svc
     - namespace: monitoring
       server: https://kubernetes.default.svc
+    # NetworkPolicies of the node-exporter namespace (spoke/policies/network-policies-monitoring.yaml).
+    - namespace: monitoring-node
+      server: https://kubernetes.default.svc
     - namespace: renovate
       server: https://kubernetes.default.svc
     - namespace: products

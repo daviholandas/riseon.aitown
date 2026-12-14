@@ -9,6 +9,8 @@ Start on the workstation with a clean, reviewed Git checkout. The workstation co
 - Use two clean Ubuntu 26.04 LTS servers. Allocate 2 vCPU, 8 GB RAM and 100 GB disk to the Hub and 4 vCPU, 16 GB RAM and 200 GB disk to the Spoke.
 - Install Git, mise, OpenSSH, Tailscale and Docker with Compose. Use an initial SSH login with root or passwordless sudo and have access to both provider consoles.
 - Prepare an accessible private GitOps repository with the rendered overlay and read-only HTTPS access for Argo CD.
+- Install the workstation's public key (`~/.ssh/aitown_ed25519.pub`) for the initial account on both servers before host init or the first deployment. SSH runs in `BatchMode` and never asks for a password.
+- In the provider firewall, allow only `22/tcp` on the Spoke until lockdown and never expose `443/tcp` publicly there. The Hub also needs `443/tcp` and `3478/udp`. See [the bootstrap runbook](runbooks/bootstrap.md#prepare-access-and-the-provider-firewall).
 
 ```bash
 mise install
@@ -20,7 +22,7 @@ make cli-build
 
 Any AI agent or operator can run `./bin/aitown release next --json` at each step to see the exact deterministic action (`agent`, `operator_terminal`, or `human_approval`).
 
-In the guided interface, confirm each server's role and verify its SSH fingerprint against the provider console. Keep the private age key on the workstation. For managed DNS, supply `CLOUDFLARE_API_TOKEN` in the workstation environment before starting the TUI or running the commands below. For manual DNS, point the unproxied `headscale.<domain>` record at the Hub.
+In the guided interface, confirm each server's role and verify its SSH fingerprint against the provider console. Keep the private age key on the workstation. For managed DNS, export `CLOUDFLARE_API_TOKEN` in the workstation shell before starting the TUI or running `configure plan`, `apply` or `resume`. For manual DNS, point the unproxied `headscale.<domain>` record at the Hub.
 
 Publish the private GitOps overlay outside the repo (`./bin/aitown gitops publish --create-private --repo-url "$GITOPS_URL" --json`), then encrypt `hub-core` and all wave-1 profiles on your local TTY without hand-writing JSON/YAML:
 
@@ -29,6 +31,8 @@ Publish the private GitOps overlay outside the repo (`./bin/aitown gitops publis
 ```
 
 Use [the bootstrap runbook](runbooks/bootstrap.md) for manual `configure secrets prepare --stdin`, image digests, credentials and recovery.
+
+Tailnet-only is the default and needs no flag. With a Cloudflare Tunnel, pass `--cloudflared` to `release next`, `gitops publish` and `configure secrets init`. `--bootstrap` exists only on `configure secrets init` and `prepare`, not on `configure plan`, `apply` or `resume`.
 
 **First installation without Forgejo credentials.** `--bootstrap` defers `hub-hermes-env`, `spoke-woodpecker` and `spoke-renovate`, so the first approved infrastructure run stops with `awaiting-forge-credentials`. Once Forgejo is up, run `./bin/aitown configure secrets bootstrap-forgejo` on your TTY (it creates the 4 role-segregated bots and Woodpecker OAuth2 app via API and encrypts wave-2 profiles), generate a fresh plan and approve resuming. Complete verification before SSH lockdown or release.
 
@@ -69,3 +73,6 @@ Set `SSH_HASH` to the preview's full top-level `hash`. Use this separate approva
 ```
 
 Each node has a 120-second rollback timer while the CLI confirms fresh administrative access over the Tailnet. `release drill` triggers initial backups and verifies SQLite restore integrity in scratch storage, while the release check covers runtime and lockdown. Also require passing CI, Hub and Spoke end-to-end tests before release.
+A passing `release check` also records the lockdown, so `release next` can advance.
+
+After deployment, log in the factory's primary models (`hermes auth add openai-codex` and `nous`) and allow your Telegram account: see [Model logins and Telegram](runbooks/bootstrap.md#model-logins-and-telegram-after-deployment).

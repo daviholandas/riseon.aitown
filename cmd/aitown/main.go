@@ -97,12 +97,14 @@ func printJSON(v any) error {
 	return enc.Encode(v)
 }
 
+var newSSHClient = sshx.NewClient // replaced in tests
+
 func loadClient() (*sshx.Client, config.Config, error) {
 	cfg, err := config.Load(flagConfig)
 	if err != nil {
 		return nil, config.Config{}, err
 	}
-	return sshx.NewClient(cfg), cfg, nil
+	return newSSHClient(cfg), cfg, nil
 }
 
 func signalContext() (context.Context, context.CancelFunc) {

@@ -9,6 +9,13 @@ metadata:
   namespace: gateway-system
 spec:
   gatewayClassName: envoy
+  infrastructure:
+    # ClusterIP with a fixed name: single-node K3s can give node port 443 to only one LoadBalancer Service
+    # (internal-gateway), and public traffic arrives through the in-cluster cloudflared.
+    parametersRef:
+      group: gateway.envoyproxy.io
+      kind: EnvoyProxy
+      name: public-gateway-proxy
   listeners:
     - name: https
       protocol: HTTPS
@@ -66,6 +73,26 @@ spec:
     kubernetes:
       envoyService:
         name: envoy-internal-gateway
+        type: LoadBalancer
+        # Tailnet clients only. nftables does not filter ServiceLB traffic on the public interface; in-cluster
+        # clients use the ClusterIP (CoreDNS rewrite), which this does not restrict. 10.42.0.0/24 is the node's pod
+        # subnet: Tailscale may SNAT Tailnet clients to it (e.g. after a tailscaled restart).
+        loadBalancerSourceRanges:
+          - 100.64.0.0/10
+          - 10.42.0.0/24
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyProxy
+metadata:
+  name: public-gateway-proxy
+  namespace: gateway-system
+spec:
+  provider:
+    type: Kubernetes
+    kubernetes:
+      envoyService:
+        name: envoy-public-gateway
+        type: ClusterIP
 ---
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute

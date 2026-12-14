@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/daviholandas/riseon.aitown/internal/config"
 	"gopkg.in/yaml.v3"
@@ -101,6 +102,18 @@ func RecordTrust(path, role, host, fp string) error {
 		}
 		s.TrustedHosts[role] = host
 		s.FingerprintsTrusted[role] = fp
+		return nil
+	})
+}
+
+// RecordLockdownVerified marks SSH lockdown complete. Only call it after `release check` verified the persisted
+// Tailnet-only firewall on both hosts together with the live services and the worker proof.
+func RecordLockdownVerified(configPath string) error {
+	return updateState(configPath, func(s *State) error {
+		if s.Completed == nil {
+			s.Completed = map[PhaseID]string{}
+		}
+		s.Completed[PhaseSecurity] = time.Now().UTC().Format(time.RFC3339)
 		return nil
 	})
 }

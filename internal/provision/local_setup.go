@@ -3,12 +3,14 @@ package provision
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -93,7 +95,7 @@ func PlanSetup(role, repoDir string) (Plan, error) {
 			PlanStep{
 				ID:          "hub-images-verify-pull",
 				Target:      "hub",
-				Description: "Verify the cosign signature and SLSA provenance of every digest-pinned Hub image, then pull exactly those digests",
+				Description: "Verify the cosign signature and SLSA provenance of the project Hub images, then pull them and the digest-pinned third-party images",
 				Command:     "make hub-images-pull AITOWN_REPOSITORY=<owner>/<repo>",
 			},
 			PlanStep{
@@ -143,6 +145,26 @@ func seedPolicyManifests(dir string) ([]string, error) {
 	return files, nil
 }
 
+// headscaleAppliedFile records, next to the rendered config, the SHA-256 of the config headscale was last started with.
+const headscaleAppliedFile = "config.yaml.applied"
+
+// headscaleConfigState reports whether headscale must be recreated to load the rendered config: it is a single-file
+// bind mount replaced by rename and dns.extra_records is read only at startup. markApplied records the digest and is
+// called only after `up` succeeded, so a run that stopped in between is completed by the next one.
+func headscaleConfigState(configPath string) (stale bool, markApplied func() error, err error) {
+	rendered, err := os.ReadFile(configPath)
+	if err != nil {
+		return false, nil, fmt.Errorf("read %s: %w", configPath, err)
+	}
+	digest := fmt.Sprintf("%x\n", sha256.Sum256(rendered))
+	marker := filepath.Join(filepath.Dir(configPath), headscaleAppliedFile)
+	applied, err := os.ReadFile(marker)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return false, nil, fmt.Errorf("read %s: %w", marker, err)
+	}
+	return string(applied) != digest, func() error { return atomicWriteFile(marker, []byte(digest), 0o644) }, nil
+}
+
 func defaultLocalExec(ctx context.Context, dir, name string, args ...string) error {
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Dir = dir
@@ -189,8 +211,13 @@ func ApplySetup(ctx context.Context, opts SetupOptions) (ExecutionReport, error)
 	}
 	if opts.Role == "hub" {
 		tmplPath := filepath.Join(opts.RepoDir, "hub", "headscale", "config.yaml.tmpl")
+		recreateHeadscale, markHeadscaleApplied := false, func() error { return nil }
 		if _, statErr := os.Stat(tmplPath); statErr == nil {
-			if _, err := RenderHubHeadscaleConfig(opts.RepoDir); err != nil {
+			rendered, err := RenderHubHeadscaleConfig(opts.RepoDir)
+			if err != nil {
+				return ExecutionReport{}, err
+			}
+			if recreateHeadscale, markHeadscaleApplied, err = headscaleConfigState(rendered); err != nil {
 				return ExecutionReport{}, err
 			}
 		}
@@ -202,7 +229,8 @@ func ApplySetup(ctx context.Context, opts SetupOptions) (ExecutionReport, error)
 			return ExecutionReport{}, err
 		}
 		// Fail closed: verify signatures/provenance, then pull the verified digests (and tag the sandbox
-		// base) BEFORE anything starts. `make hub-images-pull` depends on `hub-images-verify`.
+		// base) and the digest-pinned third-party images BEFORE anything starts, since `up` never pulls.
+		// `make hub-images-pull` depends on `hub-images-verify`.
 		if err := execFn(ctx, opts.RepoDir, "make", "hub-images-pull",
 			"AITOWN_REPOSITORY="+imagesRepo,
 			"AITOWN_ENV_FILE="+filepath.Join(opts.RepoDir, "hub", ".env")); err != nil {
@@ -217,9 +245,20 @@ func ApplySetup(ctx context.Context, opts SetupOptions) (ExecutionReport, error)
 		if err != nil {
 			return ExecutionReport{}, err
 		}
+		up := []string{"compose", "-f", composePath, "up", "-d", "--no-build", "--pull", "never"}
+		startHeadscale := func() error {
+			args := slices.Clone(up)
+			if recreateHeadscale {
+				args = append(args, "--force-recreate")
+			}
+			if err := execFn(ctx, opts.RepoDir, "docker", append(args, "headscale")...); err != nil {
+				return err
+			}
+			return markHeadscaleApplied()
+		}
 		if tailnetIP := strings.TrimSpace(envVals["HUB_TAILNET_IP"]); tailnetIP == "" || !hostHasIP(tailnetIP) {
 			// First boot: the tailnet does not exist yet. Start Headscale alone instead of failing on Caddy.
-			if err := execFn(ctx, opts.RepoDir, "docker", "compose", "-f", composePath, "up", "-d", "--no-build", "--pull", "never", "headscale"); err != nil {
+			if err := startHeadscale(); err != nil {
 				return ExecutionReport{}, err
 			}
 			shown := tailnetIP
@@ -233,7 +272,13 @@ func ApplySetup(ctx context.Context, opts SetupOptions) (ExecutionReport, error)
 				Detail:  fmt.Sprintf("only headscale started: HUB_TAILNET_IP %s is not on this host. %s", shown, AwaitingTailnetNext),
 			}, nil
 		}
-		if err := execFn(ctx, opts.RepoDir, "docker", "compose", "-f", composePath, "up", "-d", "--no-build", "--pull", "never"); err != nil {
+		// `up` does not recreate a service whose definition is unchanged, so a re-rendered config needs its own step.
+		if recreateHeadscale {
+			if err := startHeadscale(); err != nil {
+				return ExecutionReport{}, err
+			}
+		}
+		if err := execFn(ctx, opts.RepoDir, "docker", up...); err != nil {
 			return ExecutionReport{}, err
 		}
 	} else {

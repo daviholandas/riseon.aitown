@@ -52,6 +52,9 @@ chmod 0440 /etc/sudoers.d/%[1]s.tmp
 visudo -cf /etc/sudoers.d/%[1]s.tmp
 mv /etc/sudoers.d/%[1]s.tmp /etc/sudoers.d/%[1]s
 install -d -m 0750 /opt/aitown /var/lib/aitown
+# The admin runs "cd /opt/aitown && sudo ..." over SSH: its primary group may traverse and read the repository root.
+# /var/lib/aitown stays root-only.
+chgrp "$(id -g %[1]q)" /opt/aitown
 `, admin, pub)
 
 	if opts.DryRun {

@@ -161,3 +161,42 @@ func TestDefaultGitArchiverShipsCommittedTreeOnly(t *testing.T) {
 		}
 	}
 }
+
+// Sync must not leave /opt/aitown as root:root: the admin it connects as runs `cd /opt/aitown && sudo ...` afterwards.
+// A sync connected as root keeps whatever group host init or Ansible already set.
+func TestHostSyncCommandKeepsAdminGroupOnRepoRoot(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("sh not installed")
+	}
+	bin := t.TempDir()
+	stub := func(name, body string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+body), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stub("sudo", `printf '%s\n' "$*" >> "$LOG"; cat >/dev/null`)
+	stub("id", `case "$1" in -u) echo "$FAKE_UID" ;; -g) echo "$FAKE_GID" ;; esac`)
+	run := func(uid, gid string) string {
+		t.Helper()
+		logPath := filepath.Join(t.TempDir(), "sudo.log")
+		cmd := exec.Command("sh", "-c", hostSyncCommand(config.RemoteRepoDir, fakeCommit))
+		cmd.Env = []string{"PATH=" + bin + ":/usr/bin:/bin", "LOG=" + logPath, "FAKE_UID=" + uid, "FAKE_GID=" + gid}
+		cmd.Stdin = strings.NewReader("")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("uid %s: %v\n%s", uid, err, out)
+		}
+		raw, err := os.ReadFile(logPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	admin := run("1001", "1002")
+	if !strings.Contains(admin, "chgrp 1002 "+config.RemoteRepoDir+"\n") || !strings.Contains(admin, "tar -x ") {
+		t.Fatalf("admin sync must give its group the repository root, then extract:\n%s", admin)
+	}
+	if root := run("0", "0"); strings.Contains(root, "chgrp") || !strings.Contains(root, "tar -x ") {
+		t.Fatalf("root sync must not reset the group:\n%s", root)
+	}
+}

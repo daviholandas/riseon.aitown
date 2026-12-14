@@ -27,6 +27,8 @@ spec:
       exclude: gateway-policy.yaml
   destination:
     server: https://kubernetes.default.svc
+    # A restricted AppProject rejects an empty namespace (InvalidSpecError); every manifest sets its own.
+    namespace: argocd
   syncPolicy:
     automated:
       prune: true
@@ -60,6 +62,7 @@ spec:
       include: gateway-policy.yaml
   destination:
     server: https://kubernetes.default.svc
+    namespace: gateway-system
   syncPolicy:
     automated:
       prune: true

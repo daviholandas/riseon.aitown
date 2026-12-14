@@ -13,12 +13,15 @@ By default (`public_ingress_mode = "tunnel"`, `expose_node_dns_records = false`)
 | `headscale.<domain>` | Hub Public IP (`A`/`AAAA`, `proxied = false`) | Public `:443/tcp` & `:3478/udp` | Headscale built-in ACME TLS-ALPN-01 |
 | `*.internal.<domain>` (`hub`, `spoke`, `hermes`, `komodo`, `forge`, `registry`, `ci`, `argocd`, `grafana`) | Hub/Spoke Tailnet IPs (`100.64.x.x`) | **Tailnet only** (Headscale `extra_records`) | Caddy (Hub) & cert-manager (Spoke) via **Cloudflare DNS-01** |
 | `app-<name>.<domain>` (`tunnel` mode default) | Proxied `CNAME` `<tunnel-id>.cfargotunnel.com` (`proxied = true`) | Cloudflare Edge WAF/DDoS -> outbound `cloudflared` (**0 public Spoke ports**) | Cloudflare Free Universal SSL + internal `cert-manager` DNS-01 to Envoy `public-gateway` |
-| `app-<name>.<domain>` (`direct` mode opt-in) | Spoke Public IP (`A`/`AAAA`, `proxied = false`) | Public **HTTPS `:443` only** (`port 80` closed) | cert-manager ClusterIssuer via **Cloudflare DNS-01** |
+| `app-<name>.<domain>` (`direct` mode opt-in) | Spoke Public IP (`A`/`AAAA`, `proxied = false`) | **Not supported** by the shipped manifests (see below) | cert-manager ClusterIssuer via **Cloudflare DNS-01** |
 
 To enable `cloudflared` in the default `tunnel` mode:
-1. Create a Cloudflare Tunnel in Zero Trust pointing each published `app-<name>.<domain>` -> `https://envoy-gateway-system-public-gateway.gateway-system.svc.cluster.local:443` (never to `internal-gateway`).
+1. Create a Cloudflare Tunnel in Zero Trust pointing each published `app-<name>.<domain>` -> `https://envoy-public-gateway.gateway-system.svc.cluster.local:443` (never to `internal-gateway`), with the app hostname as **Origin Server Name** (the listener is `*.<domain>`).
 2. Import the tunnel token via SOPS profile `spoke-cloudflared` (`secrets/examples/cloudflared-tunnel.example.yaml`), set `cloudflare_tunnel_id`, and add exposed labels (e.g., `["app-demo"]`) to `public_app_subdomains` in `terraform.tfvars` (only if not already created via Zero Trust UI).
 3. `spoke/clusters/main/platform/cloudflare-tunnel/deployment.yaml` runs rootless `cloudflared` inside `gateway-system`, confined by `constrain-cloudflared` `NetworkPolicy`.
+4. Republish the GitOps overlay with `./bin/aitown gitops publish --repo-url "$GITOPS_URL" --cloudflared --json`. Without the flag on a new overlay, `cloudflared` stays at zero replicas.
+
+**`direct` mode is not supported by the shipped manifests.** `public-gateway` is a `ClusterIP` Service, because single-node K3s can give node port 443 to only one `LoadBalancer` Service and `internal-gateway` holds it. Opening `443/tcp` on the Spoke would not publish products, and it would reach the private gateway.
 
 ## Exposing a Product Application Safely
 

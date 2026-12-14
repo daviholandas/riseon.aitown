@@ -33,6 +33,8 @@ spec:
             # `webhook.ALLOWED_HOST_LIST` and the `forge -> ci:8000` NetworkPolicies.
             WOODPECKER_EXPERT_WEBHOOK_HOST: http://woodpecker-server.ci.svc.cluster.local
             WOODPECKER_OPEN: "false"
+            # With registration closed only admins can log in: the Forgejo admin (`forgejo-admin` Secret `username`).
+            WOODPECKER_ADMIN: aitown-admin
             WOODPECKER_FORGEJO: "true"
             # Server-side API/token calls stay in-cluster ...
             WOODPECKER_FORGEJO_URL: http://forgejo-http.forge.svc.cluster.local:3000

@@ -94,6 +94,17 @@
     groups: sudo
     append: true
     create_home: true
+  register: admin_account
+
+# The operator CLI runs `cd /opt/aitown && sudo ...` over SSH as the admin: its primary group may traverse and read the
+# repository root (host init and `provision sync` set the same). Nothing below it changes; secrets stay root 0600.
+- name: Ensure the repository root is traversable by the administrative group
+  ansible.builtin.file:
+    path: /opt/aitown
+    state: directory
+    owner: root
+    group: "{{ admin_account.group }}"
+    mode: "0750"
 
 - name: Ensure strict permissions on administrative home directory
   ansible.builtin.file:

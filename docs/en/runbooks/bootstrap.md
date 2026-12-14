@@ -25,12 +25,22 @@ For optional read-only Hostinger discovery, supply `HOSTINGER_API_TOKEN` to `con
 ./bin/aitown preflight
 ```
 
-- **Managed DNS.** Provide `CLOUDFLARE_API_TOKEN` in the local environment for plan, apply and resume. The saved Terraform plan may only create, update or preserve the unproxied Headscale A record pointing to the Hub. Hostinger provisioning stays off. Treat the local plan and state as sensitive.
+- **Managed DNS.** Export `CLOUDFLARE_API_TOKEN` in the shell that runs plan, apply and resume (or before starting the TUI); it is read from the environment and never stored. `HOSTINGER_API_TOKEN` is not needed while `enable_hostinger=false`. The saved Terraform plan may only create, update or preserve the unproxied Headscale A record pointing to the Hub. Hostinger provisioning stays off. Treat the local plan and state as sensitive.
 - **Manual DNS.** Set `dns.provider=manual` and verify that `headscale.<domain>` resolves to the Hub's public IPv4 with proxying disabled.
+
+## Prepare access and the provider firewall
+
+Do this before host init or the first `configure apply`.
+
+- **SSH public key.** Install `~/.ssh/aitown_ed25519.pub` (or the public half of your configured `ssh.key_path`) for the initial account (`hub.ssh_user` / `spoke.ssh_user`, `root` by default) on **both** servers, through the provider panel or console, or with `ssh-copy-id`. Every command connects with `BatchMode=yes` and only that key, so SSH never asks for a password. If the key has a passphrase, load it into `ssh-agent` first. Host init then installs the same key for `ops`.
+- **Spoke provider firewall.** Allow only `22/tcp` inbound until SSH lockdown, then close it too. **Never expose `443/tcp` publicly on the Spoke.** K3s ServiceLB publishes the private `internal-gateway` on node port 443 by DNAT. That traffic crosses the nftables `forward` chain, which accepts traffic to the cluster network, so the host `input` rules do not block it. This follows from the shipped firewall template and manifests; it was not reproduced on a live node.
+- **Hub provider firewall.** Allow `22/tcp` until lockdown, plus `443/tcp` and `3478/udp`.
 
 ## Prepare GitOps and encrypted profiles
 
 The private GitOps repository must be reachable before the Spoke can reconcile. To render and push the private overlay without touching this source tree, run `./bin/aitown gitops publish --create-private --repo-url "$GITOPS_URL" --json` (or render manually with `gitops render --out "$OVERLAY_DIR"`). It renders `spoke/policies`, `spoke/admission` and `spoke/clusters/main` with real domains, verifies no `example.com`/secret leaks, pushes to `main` and stores the credential-free URL in `setup-state.yaml`. Use HTTPS on port 443 with a read-only credential in `spoke-argocd-repo`. Never embed a token in the URL.
+
+**Tailnet-only or Cloudflare Tunnel.** Tailnet-only deployments pass no extra flag: `cloudflared` stays at zero replicas. For a tunnel, publish with `gitops publish --cloudflared` and pass `--cloudflared` to `release next` and `configure secrets init` (profile `spoke-cloudflared`). A later publish without the flag keeps the published choice; `--cloudflared=false` turns the tunnel off. `gitops render` has no such flag and always renders zero replicas.
 
 On a local interactive terminal (TTY), run `./bin/aitown configure secrets init --bootstrap --gitops-repo "$GITOPS_URL"` to fetch the five signed `Hub Images` digests automatically, generate `hub-core` in memory, collect minimal external credentials via masked prompts, derive the four Restic S3 paths from one bucket, and encrypt wave-1 profiles in SOPS+age. Any agent or script can run `./bin/aitown release next --json` at each step to obtain the next required action (`agent`, `operator_terminal`, or `human_approval`).
 
@@ -47,6 +57,8 @@ For manual/batch use, follow the [secrets runbook](secrets.md) and the templates
 - Use separate backup credentials and confirm that the backup destinations are accessible. Never send decrypted files to agents.
 
 **First installation without Forgejo credentials.** `--bootstrap` defers `hub-hermes-env`, `spoke-woodpecker` and `spoke-renovate`, so the first approved infrastructure run stops at `awaiting-forge-credentials`. After Forgejo is reachable, run `./bin/aitown configure secrets bootstrap-forgejo` on your TTY (it creates the 4 role-segregated bots and Woodpecker OAuth2 app via API and encrypts wave-2 profiles, or pass `--via-ssh-port-forward`), generate a fresh plan and obtain approval before resuming. Complete verification before SSH lockdown or release.
+
+`--bootstrap` belongs only to `configure secrets init` and `configure secrets prepare`. `configure plan`, `apply` and `resume` have no such flag: they detect the deferred profiles themselves.
 
 ## What the deployment approval covers
 
@@ -93,7 +105,30 @@ Set `SSH_HASH` to the preview's full top-level `hash`. Use this separate approva
 
 The preview reads `/etc/aitown-nftables-tailnet.conf` over Tailnet SSH and checks passwordless sudo. The executor stages the firewall on one host at a time, arms a **120-second rollback** and requires a fresh private administrative session before committing. The CLI records the Tailnet route for each locked node.
 
+Run `release check` after locking both nodes. When it passes, it records the lockdown in `setup-state.yaml`, so `release next` moves on to the backup drills. The lockdown command alone does not record it. The check needs a gVisor worker proof less than 24 hours old; if it is older, `release next` asks for a `configure resume` first.
+
 If a connection fails, stop and verify each node independently. Allow 120 seconds for recovery on the affected host if automatic recovery could not be confirmed. Check the provider console before retrying. A previously confirmed node can remain locked. Recreate the preview and obtain a fresh approval after resolving the cause.
+
+## Model logins and Telegram after deployment
+
+The factory's primary models are subscription logins, not gateway API keys: `architect-lead` and `engineer` use `openai-codex`, and `reviewer` uses `nous`. Open a shell on the Hub with `./bin/aitown ssh --target hub` and log in, then re-run the factory installer so the role profiles receive the sessions:
+
+```bash
+sudo docker exec -it aitown-hermes hermes auth add openai-codex
+sudo docker exec -it aitown-hermes hermes auth add nous
+cd /opt/aitown && sudo docker compose -f hub/compose.yaml run --rm hermes-bootstrap
+sudo docker restart aitown-hermes
+```
+
+Keep `ANTHROPIC_API_KEY` and `KILOCODE_API_KEY` in `hub-credential-gateway` as fallbacks. Without the logins, `architect-lead` and `engineer` can only fall back to Anthropic, and `reviewer` only to Kilocode. These login steps were not exercised against a live Hub: confirm that each role answers a task.
+
+**Telegram.** Allow your account before expecting replies. Add `TELEGRAM_ALLOWED_USERS` (comma-separated numeric user ids) under `stringData` with `sops secrets/hub-hermes.sops.yaml` (created by `bootstrap-forgejo`) and run `./bin/aitown configure secrets apply --target hub`. Then, on the Hub, restore the generated variables and recreate Hermes:
+
+```bash
+cd /opt/aitown && sudo make hub-env-sync && sudo docker compose -f hub/compose.yaml up -d --no-build --pull never hermes
+```
+
+The alternative is pairing: message the bot and approve the code with `sudo docker exec -it aitown-hermes hermes pairing approve telegram <code>`. Both behaviours belong to upstream Hermes Agent and were not verified here. Kanban notifications from the factory plugin read `TELEGRAM_ALLOWED_USERS` and `TELEGRAM_HOME_CHANNEL` from the `.env` files inside `hermes-home`, so they may need the values there too.
 
 ## Collect release evidence
 

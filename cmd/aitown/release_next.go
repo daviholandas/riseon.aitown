@@ -47,6 +47,6 @@ func releaseNextCommand() *cobra.Command {
 		},
 	}
 	c.Flags().StringVar(&gitopsRepo, "gitops-repo", "", "Override private GitOps repository URL without credentials")
-	c.Flags().BoolVar(&cloudflared, "cloudflared", false, "Require the optional spoke-cloudflared profile")
+	c.Flags().BoolVar(&cloudflared, "cloudflared", false, "Cloudflare Tunnel mode: require the spoke-cloudflared profile and publish the overlay with --cloudflared")
 	return c
 }

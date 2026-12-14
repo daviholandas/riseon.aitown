@@ -31,7 +31,7 @@ O cluster Spoke separa o tráfego na camada do Envoy Gateway (`spoke/clusters/ma
    - Hospeda `forgejo-internal`, `woodpecker-internal`, `argocd-internal` e `grafana-internal`.
 
 2. **`public-gateway` (`*.example.com` para rotas de 1º nível `app-<nome>.example.com`)**
-   - No modo padrão `tunnel` (`spoke_public_ingress_mode: "tunnel"`), alcançável estritamente pelo túnel outbound `cloudflared` (`spoke/clusters/main/platform/cloudflare-tunnel/deployment.yaml`) com **zero portas HTTP/HTTPS abertas** no firewall do Spoke (`443/tcp` abre somente no modo opt-in `direct`).
+   - No modo padrão `tunnel` (`spoke_public_ingress_mode: "tunnel"`), alcançável estritamente pelo túnel outbound `cloudflared` (`spoke/clusters/main/platform/cloudflare-tunnel/deployment.yaml`) com **zero portas HTTP/HTTPS abertas** no firewall do Spoke (`443/tcp` abre somente no modo opt-in `direct`). O modo `direct` não é suportado pelos manifestos distribuídos (`public-gateway` é `ClusterIP`), e o `nftables` do host não bloqueia a porta 443 que o ServiceLB do K3s publica para o `internal-gateway`: mantenha-a fechada no firewall do provedor.
    - **Fechado por padrão por política de namespace**: rejeita rotas a menos que o namespace do workload defina explicitamente o rótulo `aitown.io/public-ingress: "allowed"` e forneça uma NetworkPolicy dedicada liberando tráfego a partir do Envoy Gateway.
    - Protegido por políticas do Envoy Gateway em `spoke/policies/gateway-policy.yaml`:
      - `ClientTrafficPolicy`: versão mínima TLS `1.3`.

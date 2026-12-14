@@ -78,7 +78,9 @@ spec:
             defaultMode: 288 # octal 0440; decimal because yamllint forbids implicit octal and YAML 1.1 and 1.2 parsers agree on decimal
 ---
 # Published on the node as :8428 (K3s ServiceLB). The Tailnet reaches it as <spoke tailnet ip>:8428, matching the
-# Headscale ACL and the Spoke nftables rule. The public NIC is closed by nftables (forward/input policy drop).
+# Headscale ACL and the Spoke nftables rule. ServiceLB traffic crosses the nftables `forward` chain, so the
+# Service's loadBalancerSourceRanges is what restricts it to the Tailnet. 10.42.0.0/24 is the node's pod subnet:
+# Tailscale may SNAT Tailnet clients to it (e.g. after a tailscaled restart).
 apiVersion: v1
 kind: Service
 metadata:
@@ -92,6 +94,7 @@ spec:
   externalTrafficPolicy: Local
   loadBalancerSourceRanges:
     - 100.64.0.0/10
+    - 10.42.0.0/24
   selector:
     app.kubernetes.io/name: vmauth-ingest
   ports:

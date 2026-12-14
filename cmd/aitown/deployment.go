@@ -107,6 +107,12 @@ func verifyCommand(final bool) *cobra.Command {
 					ok = false
 				}
 			}
+			// The same proof the guided lockdown requires, so `release next` can advance after the CLI lockdown.
+			if ok {
+				if err := setup.RecordLockdownVerified(flagConfig); err != nil {
+					return fmt.Errorf("verification passed but could not record it: %w", err)
+				}
+			}
 		}
 		if flagJSON {
 			if err := printJSON(map[string]any{"verified": ok, "static": local, "runtime": live, "smoke": smoke, "lockdown": checks}); err != nil {

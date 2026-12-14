@@ -20,6 +20,7 @@ type GitOpsPublishOptions struct {
 	Branch         string
 	CreatePrivate  bool
 	DryRun         bool
+	Cloudflared    *bool // nil keeps what the published overlay has (disabled for a new overlay)
 	RunLocal       LocalRunner
 }
 
@@ -30,6 +31,7 @@ type GitOpsPublishReport struct {
 	Domain         string `json:"domain"`
 	InternalDomain string `json:"internal_domain"`
 	CreatedRepo    bool   `json:"created_repo,omitempty"`
+	Cloudflared    bool   `json:"cloudflared"`
 	FilesCount     int    `json:"files_count"`
 	Commit         string `json:"commit,omitempty"`
 	Status         string `json:"status"` // dry-run | published | unchanged
@@ -163,6 +165,14 @@ func PublishSpokeGitOps(ctx context.Context, opts GitOpsPublishOptions) (GitOpsP
 		}
 	}
 
+	// Read the previous choice before the rendered trees are replaced.
+	cloudflared := false
+	if opts.Cloudflared != nil {
+		cloudflared = *opts.Cloudflared
+	} else if prev, err := os.ReadFile(filepath.Join(workDir, filepath.FromSlash(cloudflaredManifest))); err == nil {
+		cloudflared = strings.Contains(string(prev), cloudflaredOn)
+	}
+
 	for _, sub := range []string{
 		filepath.Join(workDir, "spoke", "policies"),
 		filepath.Join(workDir, "spoke", "admission"),
@@ -178,6 +188,7 @@ func PublishSpokeGitOps(ctx context.Context, opts GitOpsPublishOptions) (GitOpsP
 		InternalDomain: internalDomain,
 		RepoURL:        repoURL,
 		TargetRevision: branch,
+		Cloudflared:    cloudflared,
 	})
 	if err != nil {
 		return GitOpsPublishReport{}, err
@@ -192,6 +203,7 @@ func PublishSpokeGitOps(ctx context.Context, opts GitOpsPublishOptions) (GitOpsP
 		Domain:         renderRep.Domain,
 		InternalDomain: renderRep.InternalDomain,
 		CreatedRepo:    createdRepo,
+		Cloudflared:    renderRep.Cloudflared,
 		FilesCount:     len(renderRep.FilesWritten),
 	}
 	if opts.DryRun {

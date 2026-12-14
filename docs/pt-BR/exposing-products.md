@@ -13,12 +13,15 @@ Por padrão (`public_ingress_mode = "tunnel"`, `expose_node_dns_records = false`
 | `headscale.<dominio>` | IP Público do Hub (`A`/`AAAA`, `proxied = false`) | Público `:443/tcp` & `:3478/udp` | Coordenação WireGuard Headscale ACME TLS-ALPN-01 + DERP |
 | `*.internal.<dominio>` (`hub`, `spoke`, `hermes`, `komodo`, `forge`, `registry`, `ci`, `argocd`, `grafana`) | IPs Tailnet (`100.64.x.x`) via Split-DNS Headscale | **Somente Tailnet** | Nós e serviços administrativos internos |
 | `app-<nome>.<dominio>` (modo `tunnel` padrão) | `CNAME` `<tunnel-id>.cfargotunnel.com` (`proxied = true`) | Edge WAF/DDoS Cloudflare -> `cloudflared` outbound (**0 portas abertas no Spoke**) | Universal SSL gratuito (1º nível) + Envoy `public-gateway` (`cert-manager` DNS-01) |
-| `app-<nome>.<dominio>` (modo `direct` opt-in) | IP Público do Spoke (`A`/`AAAA`, `proxied = false`) | HTTPS público direto `:443/tcp` (porta `80` fechada) | Exposição direta opt-in no Envoy `public-gateway` |
+| `app-<nome>.<dominio>` (modo `direct` opt-in) | IP Público do Spoke (`A`/`AAAA`, `proxied = false`) | **Não suportado** pelos manifestos distribuídos (veja abaixo) | Exposição direta opt-in no Envoy `public-gateway` |
 
 Para ativar o túnel outbound `cloudflared` no modo padrão `tunnel`:
-1. Crie um Cloudflare Tunnel em Zero Trust apontando cada `app-<nome>.<dominio>` -> `https://envoy-gateway-system-public-gateway.gateway-system.svc.cluster.local:443` (nunca para `internal-gateway`).
+1. Crie um Cloudflare Tunnel em Zero Trust apontando cada `app-<nome>.<dominio>` -> `https://envoy-public-gateway.gateway-system.svc.cluster.local:443` (nunca para `internal-gateway`), com o hostname da aplicação como **Origin Server Name** (o listener é `*.<dominio>`).
 2. Importe o token via perfil SOPS `spoke-cloudflared` (`secrets/examples/cloudflared-tunnel.example.yaml`), defina `cloudflare_tunnel_id` e adicione os rótulos em `public_app_subdomains` no `terraform.tfvars` (se não gerenciar o CNAME direto pelo painel Zero Trust).
 3. O manifesto `spoke/clusters/main/platform/cloudflare-tunnel/deployment.yaml` executa o `cloudflared` rootless em `gateway-system`, confinado pela `NetworkPolicy` `constrain-cloudflared`.
+4. Republique o overlay GitOps com `./bin/aitown gitops publish --repo-url "$GITOPS_URL" --cloudflared --json`. Sem a flag em um overlay novo, o `cloudflared` fica com zero réplicas.
+
+**O modo `direct` não é suportado pelos manifestos distribuídos.** O `public-gateway` é um Service `ClusterIP`, porque o K3s de um nó só entrega a porta 443 do nó a um único Service `LoadBalancer`, e quem a ocupa é o `internal-gateway`. Abrir `443/tcp` no Spoke não publicaria produtos e alcançaria o gateway privado.
 
 ## 2. Dois Gateways Distintos (Envoy Gateway)
 

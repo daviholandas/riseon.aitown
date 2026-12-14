@@ -29,7 +29,7 @@ The Hub VPS (`2 vCPU / 8 GB / 100 GB`) runs every control-plane service in conta
 
 **Why a host systemd timer for backups** (rather than a compose service on its own schedule): a consistent copy needs the SQLite online-backup API on the volume files and the container-health exporter needs `docker inspect`, so the orchestration belongs to the one component that legitimately talks to Docker — the host. The restic container itself stays unprivileged and network-only. The scripts, units and directories are installed by the Ansible role `hub_ops` (`aitown-hub-backup`, `aitown-hub-restore-drill`, `aitown-hub-container-metrics`). See the [observability](runbooks/observability.md) and [recovery](runbooks/recovery.md#5-backups) runbooks.
 
-`DOCKER_GID` / `BROKER_SOCKET_GID` are discovered automatically: `aitown setup --role hub` reads the host `docker` group and upserts both into `hub/.env` (`make hub-env-sync` does the same by hand; `aitown configure secrets apply` replaces `.env`, so re-run it afterwards). The same command now runs `make hub-images-pull` (cosign + SLSA verification of every digest, requires `AITOWN_REPOSITORY` in `hub/.env`) and starts the stack with `docker compose up -d --no-build --pull never`. While `HUB_TAILNET_IP` is not assigned on the host (first boot, before `aitown configure tailnet join`), it starts `headscale` alone and reports status `awaiting-tailnet`, because Caddy cannot bind an address the tailnet has not handed out yet.
+`DOCKER_GID` / `BROKER_SOCKET_GID` are discovered automatically: `aitown setup --role hub` reads the host `docker` group and upserts both into `hub/.env` (`make hub-env-sync` does the same by hand; `aitown configure secrets apply` replaces `.env`, so re-run it afterwards). The same command now runs `make hub-images-pull` (cosign + SLSA verification of every digest, requires `AITOWN_REPOSITORY` in `hub/.env`) and starts the stack with `docker compose up -d --no-build --pull never`. While `HUB_TAILNET_IP` is not assigned on the host (first boot, before `aitown configure tailnet join`), it starts `headscale` alone and reports status `awaiting-tailnet`, because Caddy cannot bind an address the tailnet has not handed out yet. `make hub-images-pull` also pulls the third-party images by the `sha256` digest pinned in `hub/compose.yaml` (those are not signature-verified). Setup force-recreates `headscale` when the rendered `hub/headscale/config.yaml` changed (tracked in `config.yaml.applied`); after editing that file by hand, run `docker compose -f hub/compose.yaml up -d --force-recreate headscale`.
 
 ## Hub Image Supply Chain (build in CI, deploy by digest)
 
@@ -42,7 +42,7 @@ The five self-built images (`hermes`, `sandbox-base`, `sandbox-broker`, `sandbox
 
 ```bash
 make hub-images-verify AITOWN_REPOSITORY=<owner>/<repo>   # cosign verify + cosign verify-attestation (SLSA) for all five digests
-make hub-images-pull   AITOWN_REPOSITORY=<owner>/<repo>   # verify, pull, and tag the sandbox base as $SANDBOX_BASE_IMAGE
+make hub-images-pull   AITOWN_REPOSITORY=<owner>/<repo>   # verify, pull (plus third-party images by digest), tag the sandbox base as $SANDBOX_BASE_IMAGE
 docker compose -f hub/compose.yaml up -d
 ```
 
