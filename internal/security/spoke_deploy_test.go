@@ -213,3 +213,24 @@ func TestTailnetOnlyLoadBalancersRestrictSources(t *testing.T) {
 		t.Fatalf("expected internal-gateway-proxy and vmauth-ingest, found %d", found)
 	}
 }
+
+func TestVmauthIngestSecretReadableByPodGroup(t *testing.T) {
+	sm := realSpoke(t)
+	var found bool
+	for _, d := range sm.ofKind("Deployment") {
+		if docName(d.Doc) != "vmauth-ingest" {
+			continue
+		}
+		found = true
+		sc := get(d.Doc, "spec", "template", "spec", "securityContext")
+		if got := str(get(sc, "runAsGroup")); got != "65532" {
+			t.Fatalf("vmauth-ingest runAsGroup = %q, want 65532", got)
+		}
+		if got := str(get(sc, "fsGroup")); got != "65532" {
+			t.Fatalf("vmauth-ingest fsGroup = %q, want 65532 (required for Secret defaultMode 0440)", got)
+		}
+	}
+	if !found {
+		t.Fatal("vmauth-ingest Deployment not found")
+	}
+}

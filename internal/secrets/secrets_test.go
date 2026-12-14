@@ -470,3 +470,114 @@ func TestEncryptFileRealSopsMatchesCreationRuleFromTempSource(t *testing.T) {
 		t.Fatalf("decrypted profile missing HUB_TAILNET_IP 100.64.0.1:\n%s", plain)
 	}
 }
+
+func TestApplyBatchesMultipleSpokeProfilesIntoSingleSSHCall(t *testing.T) {
+	repoDir := t.TempDir()
+	secDir := filepath.Join(repoDir, "secrets")
+	if err := os.MkdirAll(secDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	files := []string{"spoke-cloudflare.sops.yaml", "spoke-forgejo.sops.yaml", "spoke-backup-ci.sops.yaml"}
+	for _, f := range files {
+		if err := os.WriteFile(filepath.Join(secDir, f), []byte("encrypted"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	manifests := map[string]string{
+		"spoke-cloudflare.sops.yaml": "---\r\napiVersion: v1\r\nkind: Secret\r\nmetadata:\r\n  name: cloudflare-api-token\r\n  namespace: cert-manager\r\nstringData:\r\n  api-token: tok\r\n",
+		"spoke-forgejo.sops.yaml":    "apiVersion: v1\nkind: Secret\nmetadata:\n  name: forgejo-admin\n  namespace: forge\nstringData:\n  username: admin\n\n---\n",
+		"spoke-backup-ci.sops.yaml":  "apiVersion: v1\nkind: Secret\nmetadata:\n  name: backup-restic\n  namespace: ci\nstringData:\n  RESTIC_PASSWORD: pw\n",
+	}
+	sopsStub := func(_ context.Context, name string, args []string, _ io.Reader) (string, string, error) {
+		if name != "sops" || len(args) < 2 || args[0] != "-d" {
+			t.Fatalf("unexpected sops call: %s %v", name, args)
+		}
+		base := filepath.Base(args[1])
+		body, ok := manifests[base]
+		if !ok {
+			t.Fatalf("unexpected secret file %s", base)
+		}
+		return body, "", nil
+	}
+
+	var calls int
+	var streamed string
+	var remoteCmd string
+	client := sshx.NewClient(config.ExampleConfig())
+	client.RunCmd = func(_ context.Context, _ string, args []string, stdin io.Reader) (string, string, error) {
+		calls++
+		b, err := io.ReadAll(stdin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		streamed = string(b)
+		remoteCmd = args[len(args)-1]
+		return "", "", nil
+	}
+
+	results, err := Apply(context.Background(), sopsStub, client, "spoke", repoDir, false)
+	if err != nil {
+		t.Fatalf("Apply failed: %v", err)
+	}
+	if calls != 1 {
+		t.Fatalf("expected 1 batched SSH call, got %d", calls)
+	}
+	if remoteCmd != "sudo k3s kubectl apply -f -" {
+		t.Fatalf("unexpected remote command %q", remoteCmd)
+	}
+
+	type k8sDoc struct {
+		Kind     string `yaml:"kind"`
+		Metadata struct {
+			Name      string `yaml:"name"`
+			Namespace string `yaml:"namespace"`
+		} `yaml:"metadata"`
+	}
+	var docs []k8sDoc
+	dec := yaml.NewDecoder(strings.NewReader(streamed))
+	for {
+		var doc k8sDoc
+		err := dec.Decode(&doc)
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatalf("decode batched YAML: %v\npayload:\n%s", err, streamed)
+		}
+		docs = append(docs, doc)
+	}
+	if len(docs) != 3 {
+		t.Fatalf("expected 3 YAML documents, got %d:\n%s", len(docs), streamed)
+	}
+	wantNames := map[string]bool{"cloudflare-api-token": false, "forgejo-admin": false, "backup-restic": false}
+	for _, d := range docs {
+		if d.Kind != "Secret" {
+			t.Fatalf("unexpected Kind %q", d.Kind)
+		}
+		if _, ok := wantNames[d.Metadata.Name]; !ok {
+			t.Fatalf("unexpected Secret name %q", d.Metadata.Name)
+		}
+		wantNames[d.Metadata.Name] = true
+	}
+	for name, seen := range wantNames {
+		if !seen {
+			t.Fatalf("missing Secret %q in batched YAML", name)
+		}
+	}
+
+	wantProfiles := map[string]bool{"spoke-cloudflare": false, "spoke-forgejo": false, "spoke-backup-ci": false}
+	for _, r := range results {
+		if _, ok := wantProfiles[r.Profile]; ok {
+			if r.Status != "applied" {
+				t.Fatalf("profile %s status = %q, want applied", r.Profile, r.Status)
+			}
+			wantProfiles[r.Profile] = true
+		}
+	}
+	for prof, applied := range wantProfiles {
+		if !applied {
+			t.Fatalf("missing applied result for %s: %+v", prof, results)
+		}
+	}
+}

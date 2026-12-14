@@ -313,7 +313,30 @@ type ApplyResult struct {
 	Detail  string `json:"detail"`
 }
 
+func joinYAMLDocuments(docs []string) string {
+	var cleaned []string
+	for _, doc := range docs {
+		normalized := strings.ReplaceAll(doc, "\r\n", "\n")
+		lines := strings.Split(normalized, "\n")
+		start, end := 0, len(lines)
+		for start < end && (strings.TrimSpace(lines[start]) == "" || strings.TrimSpace(lines[start]) == "---") {
+			start++
+		}
+		for end > start && (strings.TrimSpace(lines[end-1]) == "" || strings.TrimSpace(lines[end-1]) == "---" || strings.TrimSpace(lines[end-1]) == "...") {
+			end--
+		}
+		if start < end {
+			cleaned = append(cleaned, strings.Join(lines[start:end], "\n"))
+		}
+	}
+	if len(cleaned) == 0 {
+		return ""
+	}
+	return strings.Join(cleaned, "\n---\n") + "\n"
+}
+
 // Apply streams decrypted secrets over SSH to Hub (0600 env files) or Spoke (`kubectl apply -f -`).
+// Spoke manifests are batched into a single `kubectl apply -f -` SSH invocation so bootstrap rate limits are not exhausted.
 // The age private key never leaves the operator workstation.
 func Apply(
 	ctx context.Context,
@@ -329,7 +352,12 @@ func Apply(
 	if target != "hub" && target != "spoke" && target != "all" {
 		return nil, fmt.Errorf("invalid target %q (allowed: hub, spoke, all)", target)
 	}
+	type spokeEntry struct {
+		prof     Profile
+		manifest string
+	}
 	var results []ApplyResult
+	var spokePending []spokeEntry
 	for _, prof := range Catalog(repoDir) {
 		if target != "all" && prof.Target != target {
 			continue
@@ -401,18 +429,35 @@ func Apply(
 					return results, fmt.Errorf("stream %s placeholders to hub: %w", prof.Name, err)
 				}
 			}
+			results = append(results, ApplyResult{
+				Profile: prof.Name,
+				Target:  prof.Target,
+				Status:  "applied",
+				Detail:  "streamed over SSH (age key kept on workstation)",
+			})
 		case "spoke":
-			remoteCmd := "sudo k3s kubectl apply -f -"
-			if _, err := sshClient.RunWithInput(ctx, sshx.TargetSpoke, strings.NewReader(plaintext), remoteCmd); err != nil {
-				return results, fmt.Errorf("stream %s to spoke: %w", prof.Name, err)
-			}
+			spokePending = append(spokePending, spokeEntry{prof: prof, manifest: plaintext})
 		}
-		results = append(results, ApplyResult{
-			Profile: prof.Name,
-			Target:  prof.Target,
-			Status:  "applied",
-			Detail:  "streamed over SSH (age key kept on workstation)",
-		})
+	}
+	if len(spokePending) > 0 {
+		docs := make([]string, len(spokePending))
+		names := make([]string, len(spokePending))
+		for i, entry := range spokePending {
+			docs[i] = entry.manifest
+			names[i] = entry.prof.Name
+		}
+		remoteCmd := "sudo k3s kubectl apply -f -"
+		if _, err := sshClient.RunWithInput(ctx, sshx.TargetSpoke, strings.NewReader(joinYAMLDocuments(docs)), remoteCmd); err != nil {
+			return results, fmt.Errorf("stream %s to spoke: %w", strings.Join(names, ", "), err)
+		}
+		for _, entry := range spokePending {
+			results = append(results, ApplyResult{
+				Profile: entry.prof.Name,
+				Target:  entry.prof.Target,
+				Status:  "applied",
+				Detail:  "streamed over SSH (age key kept on workstation)",
+			})
+		}
 	}
 	return results, nil
 }
