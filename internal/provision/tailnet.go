@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/daviholandas/riseon.aitown/internal/config"
 	"github.com/daviholandas/riseon.aitown/internal/sshx"
@@ -29,7 +30,23 @@ var (
 	authKeyRE    = regexp.MustCompile(`^[A-Za-z0-9_-]{16,256}$`)
 	// tailnetPrefix is Headscale's IPv4 range (hub/headscale/config.yaml.tmpl prefixes.v4).
 	tailnetPrefix = netip.MustParsePrefix("100.64.0.0/10")
+
+	headscaleReadyAttempts = 10
+	headscaleReadyInterval = time.Second
 )
+
+func isHeadscaleStartingErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	for _, needle := range []string{"no such file or directory", "connection refused", "is restarting", "not running"} {
+		if strings.Contains(msg, needle) {
+			return true
+		}
+	}
+	return false
+}
 
 // LocalRunner runs a command on the workstation with stdin and returns its stdout. Test seam.
 type LocalRunner func(ctx context.Context, stdin io.Reader, name string, args ...string) (string, error)
@@ -247,9 +264,23 @@ func TailnetJoin(ctx context.Context, opts TailnetJoinOptions) (TailnetJoinResul
 
 // ensureHeadscaleUser returns the id of the ACL tag owner, creating the user on first use.
 func ensureHeadscaleUser(ctx context.Context, ssh *sshx.Client) (uint64, error) {
-	out, err := ssh.Run(ctx, sshx.TargetHub, headscaleCmd("users list --name "+HeadscaleUser+" -o json"))
-	if err != nil {
-		return 0, fmt.Errorf("list headscale users (is the %s container running?): %w", HeadscaleContainer, err)
+	var out string
+	var err error
+	for attempt := 0; attempt < headscaleReadyAttempts; attempt++ {
+		out, err = ssh.Run(ctx, sshx.TargetHub, headscaleCmd("users list --name "+HeadscaleUser+" -o json"))
+		if err == nil {
+			break
+		}
+		if !isHeadscaleStartingErr(err) || attempt+1 >= headscaleReadyAttempts {
+			return 0, fmt.Errorf("list headscale users (is the %s container running?): %w", HeadscaleContainer, err)
+		}
+		if headscaleReadyInterval > 0 {
+			select {
+			case <-ctx.Done():
+				return 0, ctx.Err()
+			case <-time.After(headscaleReadyInterval):
+			}
+		}
 	}
 	var users []map[string]any
 	if trimmed := strings.TrimSpace(out); trimmed != "" && trimmed != "null" {
