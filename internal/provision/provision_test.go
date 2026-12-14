@@ -584,3 +584,94 @@ func TestPreflightProviderTokenIsAdvisoryAndNeverRevealed(t *testing.T) {
 		t.Fatalf("a provider without an API needs no token: %+v", other)
 	}
 }
+
+func TestApplySetupHubRecreatesCaddyWhenCaddyfileChanges(t *testing.T) {
+	repoDir := t.TempDir()
+	write := func(rel, body string) {
+		t.Helper()
+		p := filepath.Join(repoDir, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("ansible/hub.yml", "- hosts: localhost\n")
+	write("hub/.env", "AITOWN_REPOSITORY=example-owner/example-repo\nHUB_TAILNET_IP=100.64.0.1\n")
+	write("hub/caddy/Caddyfile", "hermes.internal.example.com {\n\treverse_proxy aitown-hermes:9119\n}\n")
+
+	plan, err := PlanSetup("hub", repoDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var dockerCmds []string
+	apply := func(onHost bool) error {
+		t.Helper()
+		dockerCmds = nil
+		_, err := ApplySetup(context.Background(), SetupOptions{
+			Role:            "hub",
+			RepoDir:         repoDir,
+			ApprovePlan:     plan.Hash,
+			LookupDockerGID: func() (string, error) { return "989", nil },
+			HostHasIP:       func(ip string) bool { return onHost && ip == "100.64.0.1" },
+			RunLocal: func(_ context.Context, _ string, name string, args ...string) error {
+				if name == "docker" {
+					dockerCmds = append(dockerCmds, strings.Join(args, " "))
+				}
+				return nil
+			},
+		})
+		return err
+	}
+	hasForceRecreateCaddy := func() bool {
+		for _, c := range dockerCmds {
+			if strings.Contains(c, "--force-recreate caddy") {
+				return true
+			}
+		}
+		return false
+	}
+
+	markerPath := filepath.Join(repoDir, "hub", "caddy", caddyAppliedFile)
+
+	// 1. While awaiting tailnet, caddy must NOT be recreated and Caddyfile.applied must NOT be created.
+	if err := apply(false); err != nil {
+		t.Fatalf("awaiting tailnet apply failed: %v", err)
+	}
+	if hasForceRecreateCaddy() {
+		t.Fatalf("caddy recreated while awaiting tailnet: %v", dockerCmds)
+	}
+	if _, err := os.Stat(markerPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected no %s while awaiting tailnet, got err=%v", caddyAppliedFile, err)
+	}
+
+	// 2. Once HUB_TAILNET_IP is present, first run force-recreates caddy and writes Caddyfile.applied.
+	if err := apply(true); err != nil {
+		t.Fatalf("first tailnet apply failed: %v", err)
+	}
+	if !hasForceRecreateCaddy() {
+		t.Fatalf("expected --force-recreate caddy on first run, got %v", dockerCmds)
+	}
+	if _, err := os.Stat(markerPath); err != nil {
+		t.Fatalf("expected %s to exist after apply: %v", caddyAppliedFile, err)
+	}
+
+	// 3. Second run with unchanged Caddyfile does NOT force-recreate caddy.
+	if err := apply(true); err != nil {
+		t.Fatalf("second apply failed: %v", err)
+	}
+	if hasForceRecreateCaddy() {
+		t.Fatalf("unexpected --force-recreate caddy on unchanged Caddyfile: %v", dockerCmds)
+	}
+
+	// 4. After editing Caddyfile, third run force-recreates caddy again.
+	write("hub/caddy/Caddyfile", "hermes.internal.example.com {\n\ttls {\n\t\tresolvers 1.1.1.1 9.9.9.9\n\t}\n\treverse_proxy aitown-hermes:9119\n}\n")
+	if err := apply(true); err != nil {
+		t.Fatalf("third apply failed: %v", err)
+	}
+	if !hasForceRecreateCaddy() {
+		t.Fatalf("expected --force-recreate caddy after editing Caddyfile, got %v", dockerCmds)
+	}
+}

@@ -1150,9 +1150,16 @@ def test_apply_policy_removes_from_list_preserving_other_plugins():
                 "antigravity-oauth",
                 "snyk",
                 "hindsight",
+                "claude-subscription-directsdk",
                 "aitown-governance",
             ],
             "disabled": ["antigravity-oauth", "snyk", "hindsight", "some-disabled-plugin"],
+            "entries": {
+                "claude-subscription-directsdk": {
+                    "claude_config_dir": "/var/lib/aitown/hermes-home/claude",
+                    "extra_usage": "stop",
+                },
+            },
         },
     }
     out = installer.apply_policy(live, LEAD_POLICY)
@@ -1164,11 +1171,19 @@ def test_apply_policy_removes_from_list_preserving_other_plugins():
         "quota",
         "tokeneconomizer",
         "google",
-        "claude-subscription-directsdk",
+        "claude-subscription-directsdk-experimental",
         "hermes-mobile-app-connector",
         "holographic",
         "aitown-sandbox",
     ]
+    assert "claude-subscription-directsdk" not in out["plugins"]["enabled"]
+    assert "claude-subscription-directsdk" not in out["plugins"]["entries"]
+    assert out["plugins"]["entries"]["claude-subscription-directsdk-experimental"]["settings"] == {
+        "claude_config_dir": "/var/lib/aitown/hermes-home/claude",
+        "max_concurrent": 2,
+        "extra_usage": "stop",
+        "claude_code_telemetry": False,
+    }
     assert out["plugins"]["disabled"] == ["some-disabled-plugin"]
     assert out["plugins"]["entries"]["hermes-security"]["allow_gateway_injection"] is False
 
@@ -1334,6 +1349,8 @@ def test_hermes_wrapper_disables_lazy_installs_and_cleans_retired_plugin_markers
 
 def test_dashboard_home_catalog_plugin_applied_and_drift_checked(tmp_path, monkeypatch):
     mobile_sha = installer.plugin_specs()["hermes-mobile-app-connector"]["ref"]
+    claude_sha = installer.plugin_specs()["claude-subscription-directsdk-experimental"]["ref"]
+    manifest_by_source = {"claude-subscription-directsdk": "claude-subscription-directsdk-experimental"}
 
     class FakeHermes(installer.Hermes):
         def __init__(self, home):
@@ -1345,20 +1362,21 @@ def test_dashboard_home_catalog_plugin_applied_and_drift_checked(tmp_path, monke
             if len(args) >= 6 and args[0] == "-p" and args[2:4] == ("plugins", "install"):
                 profile = args[1]
                 source = args[4]
+                manifest_name = manifest_by_source.get(source, source)
                 ref = args[args.index("--ref") + 1]
                 pdir = self.profile_dir(profile)
                 meta_path = pdir / "plugins" / ".install-metadata.json"
                 meta_path.parent.mkdir(parents=True, exist_ok=True)
                 meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.is_file() else {}
-                meta[source] = {"pinned": True, "revision": ref}
+                meta[manifest_name] = {"pinned": True, "revision": ref}
                 meta_path.write_text(json.dumps(meta), encoding="utf-8")
                 if "--enable" in args:
                     cfg_path = pdir / "config.yaml"
                     data = yaml.safe_load(cfg_path.read_text(encoding="utf-8")) if cfg_path.is_file() else {}
                     plugins = data.setdefault("plugins", {})
                     enabled = list(plugins.get("enabled") or [])
-                    if source not in enabled:
-                        enabled.append(source)
+                    if manifest_name not in enabled:
+                        enabled.append(manifest_name)
                     plugins["enabled"] = enabled
                     cfg_path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
             elif len(args) >= 5 and args[0] == "-p" and args[2:4] == ("plugins", "enable"):
@@ -1384,22 +1402,39 @@ def test_dashboard_home_catalog_plugin_applied_and_drift_checked(tmp_path, monke
     specs.pop("tokeneconomizer", None)
     monkeypatch.setattr(installer, "plugin_specs", lambda: specs)
 
-    before = [d for d in installer.drift_report(h, ["architect-lead", "engineer", "reviewer"], False)
-              if "hermes-mobile-app-connector" in d]
-    assert f"default: plugin hermes-mobile-app-connector at none (want {mobile_sha[:12]})" in before
-    assert "default: plugin hermes-mobile-app-connector not enabled in config.yaml" in before
-    assert f"architect-lead: plugin hermes-mobile-app-connector at none (want {mobile_sha[:12]})" in before
+    before = installer.drift_report(h, ["architect-lead", "engineer", "reviewer"], False)
+    before_mobile = [d for d in before if "hermes-mobile-app-connector" in d]
+    assert f"default: plugin hermes-mobile-app-connector at none (want {mobile_sha[:12]})" in before_mobile
+    assert "default: plugin hermes-mobile-app-connector not enabled in config.yaml" in before_mobile
+    assert f"architect-lead: plugin hermes-mobile-app-connector at none (want {mobile_sha[:12]})" in before_mobile
+    before_claude = [d for d in before if "claude-subscription-directsdk" in d]
+    assert f"default: plugin claude-subscription-directsdk-experimental at none (want {claude_sha[:12]})" in before_claude
+    assert "default: plugin claude-subscription-directsdk-experimental not enabled in config.yaml" in before_claude
+    assert f"architect-lead: plugin claude-subscription-directsdk-experimental at none (want {claude_sha[:12]})" in before_claude
+    assert f"engineer: plugin claude-subscription-directsdk-experimental at none (want {claude_sha[:12]})" in before_claude
 
     changes = installer.apply_plugins(h, ["architect-lead", "engineer", "reviewer"])
     assert f"default: plugin hermes-mobile-app-connector @ {mobile_sha[:12]}" in changes
     assert f"architect-lead: plugin hermes-mobile-app-connector @ {mobile_sha[:12]}" in changes
+    assert f"default: plugin claude-subscription-directsdk-experimental @ {claude_sha[:12]}" in changes
+    assert f"architect-lead: plugin claude-subscription-directsdk-experimental @ {claude_sha[:12]}" in changes
+    assert f"engineer: plugin claude-subscription-directsdk-experimental @ {claude_sha[:12]}" in changes
+    for prof in ("default", "architect-lead", "engineer"):
+        assert any(
+            len(c) >= 5 and c[1] == prof and c[2:5] == ("plugins", "install", "claude-subscription-directsdk")
+            for c in h.calls
+        ), prof
 
-    after = [d for d in installer.drift_report(h, ["architect-lead", "engineer", "reviewer"], False)
-             if "hermes-mobile-app-connector" in d]
-    assert after == []
-    # Never installed on engineer or reviewer workers
+    after = installer.drift_report(h, ["architect-lead", "engineer", "reviewer"], False)
+    assert [d for d in after if "hermes-mobile-app-connector" in d] == []
+    assert [d for d in after if "claude-subscription-directsdk" in d] == []
+    # Never installed on engineer or reviewer workers (mobile) or reviewer (claude)
     assert not any(
         len(c) >= 5 and c[1] in {"engineer", "reviewer"} and c[4] == "hermes-mobile-app-connector"
+        for c in h.calls
+    )
+    assert not any(
+        len(c) >= 5 and c[1] == "reviewer" and c[4] == "claude-subscription-directsdk"
         for c in h.calls
     )
 

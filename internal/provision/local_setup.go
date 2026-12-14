@@ -148,21 +148,32 @@ func seedPolicyManifests(dir string) ([]string, error) {
 // headscaleAppliedFile records, next to the rendered config, the SHA-256 of the config headscale was last started with.
 const headscaleAppliedFile = "config.yaml.applied"
 
-// headscaleConfigState reports whether headscale must be recreated to load the rendered config: it is a single-file
-// bind mount replaced by rename and dns.extra_records is read only at startup. markApplied records the digest and is
-// called only after `up` succeeded, so a run that stopped in between is completed by the next one.
-func headscaleConfigState(configPath string) (stale bool, markApplied func() error, err error) {
+// caddyAppliedFile records, next to Caddyfile, the SHA-256 of Caddyfile that aitown-caddy was last started with.
+const caddyAppliedFile = "Caddyfile.applied"
+
+// configFileAppliedState reports whether a single-file bind-mounted config changed since its container last started
+// (so `docker compose up -d` alone would keep the stale mount). markApplied records the digest only after `up` succeeds,
+// so a run that stopped in between is completed by the next one.
+func configFileAppliedState(configPath, markerName string) (stale bool, markApplied func() error, err error) {
 	rendered, err := os.ReadFile(configPath)
 	if err != nil {
 		return false, nil, fmt.Errorf("read %s: %w", configPath, err)
 	}
 	digest := fmt.Sprintf("%x\n", sha256.Sum256(rendered))
-	marker := filepath.Join(filepath.Dir(configPath), headscaleAppliedFile)
+	marker := filepath.Join(filepath.Dir(configPath), markerName)
 	applied, err := os.ReadFile(marker)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return false, nil, fmt.Errorf("read %s: %w", marker, err)
 	}
 	return string(applied) != digest, func() error { return atomicWriteFile(marker, []byte(digest), 0o644) }, nil
+}
+
+func headscaleConfigState(configPath string) (stale bool, markApplied func() error, err error) {
+	return configFileAppliedState(configPath, headscaleAppliedFile)
+}
+
+func caddyConfigState(configPath string) (stale bool, markApplied func() error, err error) {
+	return configFileAppliedState(configPath, caddyAppliedFile)
 }
 
 func defaultLocalExec(ctx context.Context, dir, name string, args ...string) error {
@@ -277,6 +288,24 @@ func ApplySetup(ctx context.Context, opts SetupOptions) (ExecutionReport, error)
 			if err := startHeadscale(); err != nil {
 				return ExecutionReport{}, err
 			}
+		}
+		caddyfilePath := filepath.Join(opts.RepoDir, "hub", "caddy", "Caddyfile")
+		if _, statErr := os.Stat(caddyfilePath); statErr == nil {
+			recreateCaddy, markCaddyApplied, err := caddyConfigState(caddyfilePath)
+			if err != nil {
+				return ExecutionReport{}, err
+			}
+			if recreateCaddy {
+				args := append(slices.Clone(up), "--force-recreate", "caddy")
+				if err := execFn(ctx, opts.RepoDir, "docker", args...); err != nil {
+					return ExecutionReport{}, err
+				}
+				if err := markCaddyApplied(); err != nil {
+					return ExecutionReport{}, err
+				}
+			}
+		} else if !errors.Is(statErr, os.ErrNotExist) {
+			return ExecutionReport{}, fmt.Errorf("stat %s: %w", caddyfilePath, statErr)
 		}
 		if err := execFn(ctx, opts.RepoDir, "docker", up...); err != nil {
 			return ExecutionReport{}, err

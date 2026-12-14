@@ -196,11 +196,14 @@ def test_plugins_pinned_to_full_sha_and_known_profiles():
     assert plugins["aitown-governance"]["profiles"] == ["architect-lead", "engineer", "reviewer"]
     assert plugins["google"]["profiles"] == ["architect-lead", "engineer", "reviewer"]
     assert plugins["google"]["dashboard_home"] is True
-    assert plugins["claude-subscription-directsdk"]["profiles"] == ["architect-lead", "engineer"]
-    assert plugins["claude-subscription-directsdk"]["dashboard_home"] is True
+    assert plugins["claude-subscription-directsdk-experimental"]["source"] == "claude-subscription-directsdk"
+    assert plugins["claude-subscription-directsdk-experimental"]["profiles"] == ["architect-lead", "engineer"]
+    assert plugins["claude-subscription-directsdk-experimental"]["dashboard_home"] is True
     assert plugins["hermes-mobile-app-connector"]["profiles"] == ["architect-lead"]
     assert plugins["hermes-mobile-app-connector"]["dashboard_home"] is True
-    assert "claude-subscription-directsdk" not in cfg("reviewer")["plugins"]["enabled"]
+    assert "claude-subscription-directsdk-experimental" not in cfg("reviewer")["plugins"]["enabled"]
+    for prof_name in ALL:
+        assert "claude-subscription-directsdk" not in cfg(prof_name)["plugins"]["enabled"], prof_name
     # Long-term memory is Lead-only (ADR-0009).
     assert plugins["holographic"]["profiles"] == ["architect-lead"]
     assert "hermes-mobile-app-connector" in cfg("architect-lead")["plugins"]["enabled"]
@@ -222,11 +225,21 @@ def test_plugins_pinned_to_full_sha_and_known_profiles():
         assert "hermes-mobile-app-connector" not in cfg(worker)["plugins"]["enabled"]
     assert "security-guidance" in cfg("engineer")["plugins"]["enabled"]
     assert cfg("architect-lead")["plugins"]["entries"]["hermes-security"]["allow_gateway_injection"] is False
+    expected_claude_settings = {
+        "claude_config_dir": "/var/lib/aitown/hermes-home/claude",
+        "max_concurrent": 2,
+        "extra_usage": "stop",
+        "claude_code_telemetry": False,
+    }
+    for prof_name in ("architect-lead", "engineer"):
+        entries = cfg(prof_name)["plugins"]["entries"]
+        assert "claude-subscription-directsdk" not in entries, prof_name
+        assert entries["claude-subscription-directsdk-experimental"]["settings"] == expected_claude_settings, prof_name
     reviewer_provider = cfg("reviewer")["model"]["provider"]
     native_providers = {"nous", "openai-codex", "anthropic", "kilocode", "openrouter"}
     plugin_providers = {
         "google": {"gemini", "google-ai-ultra"},
-        "claude-subscription-directsdk": {"claude-subscription-directsdk-experimental"},
+        "claude-subscription-directsdk-experimental": {"claude-subscription-directsdk-experimental"},
     }
     assert (
         reviewer_provider in native_providers

@@ -112,11 +112,12 @@ enforce:
     entries:
       hermes-security:
         allow_gateway_injection: false
-      claude-subscription-directsdk:
-        claude_config_dir: /var/lib/aitown/hermes-home/claude
-        max_concurrent: 2
-        extra_usage: stop
-        claude_code_telemetry: false
+      claude-subscription-directsdk-experimental:
+        settings:
+          claude_config_dir: /var/lib/aitown/hermes-home/claude
+          max_concurrent: 2
+          extra_usage: stop
+          claude_code_telemetry: false
     hermes-memory-store:
       db_path: /var/lib/aitown/hermes-home/memory/factory_memory.db
       scope: profile
@@ -140,7 +141,7 @@ union:
     - quota
     - tokeneconomizer
     - google
-    - claude-subscription-directsdk
+    - claude-subscription-directsdk-experimental
     - hermes-mobile-app-connector
     - holographic
     - aitown-sandbox
@@ -188,7 +189,8 @@ remove_values:
   kanban.dispatch_profiles: ["*"]
   mcp_servers.factory: ["*"]
   mcp_servers.paperclip: ["*"]
+  plugins.entries.claude-subscription-directsdk: ["*"]
 remove_from_list:
-  plugins.enabled: [antigravity-oauth, antigravity-subscription-directsdk, snyk, bubblewrap, hindsight]
+  plugins.enabled: [antigravity-oauth, antigravity-subscription-directsdk, snyk, bubblewrap, hindsight, claude-subscription-directsdk]
   plugins.disabled: [antigravity-oauth, antigravity-subscription-directsdk, snyk, bubblewrap, hindsight, aitown-sandbox]
 disable_unpinned_npx_mcp: true

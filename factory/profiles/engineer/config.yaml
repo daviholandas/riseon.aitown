@@ -87,11 +87,19 @@ kanban:
   dispatch_profiles: []
 plugins:
   auto_apply: false
-  enabled: [advanced-delegation, aitown-sandbox, aitown-governance, security-guidance, tokeneconomizer, google, claude-subscription-directsdk]
+  enabled:
+    - advanced-delegation
+    - aitown-sandbox
+    - aitown-governance
+    - security-guidance
+    - tokeneconomizer
+    - google
+    - claude-subscription-directsdk-experimental
   disabled: []
   entries:
-    claude-subscription-directsdk:
-      claude_config_dir: /var/lib/aitown/hermes-home/claude
-      max_concurrent: 2
-      extra_usage: stop
-      claude_code_telemetry: false
+    claude-subscription-directsdk-experimental:
+      settings:
+        claude_config_dir: /var/lib/aitown/hermes-home/claude
+        max_concurrent: 2
+        extra_usage: stop
+        claude_code_telemetry: false
