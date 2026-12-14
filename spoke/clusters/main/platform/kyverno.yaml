@@ -87,6 +87,8 @@ spec:
       include: '*.yaml'
   destination:
     server: https://kubernetes.default.svc
+    # Required by the restricted AppProject; the ClusterPolicy itself is cluster-scoped.
+    namespace: kyverno
   syncPolicy:
     automated:
       prune: true

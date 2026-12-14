@@ -21,7 +21,10 @@ func realSpoke(t *testing.T) spokeModel {
 	return sm
 }
 
-// argoGlob converts an Argo CD `directory.include` pattern (gobwas glob with {a,b} alternation) to a regexp.
+// argoGlob converts an Argo CD `directory.include`/`exclude` pattern to a regexp. Argo CD calls gobwas
+// `glob.Match(pattern, relPath)` WITHOUT separators (util/glob, v3.5.3), so `*`, `**` and `?` also match `/`:
+// `platform/*.yaml` selects `platform/cloudflare-tunnel/deployment.yaml` too. Character classes are not modelled
+// (no manifest pattern uses them).
 func argoGlob(pattern string) *regexp.Regexp {
 	var b strings.Builder
 	b.WriteString("^")
@@ -29,12 +32,9 @@ func argoGlob(pattern string) *regexp.Regexp {
 	for i := 0; i < len(pattern); i++ {
 		switch c := pattern[i]; c {
 		case '*':
-			if i+1 < len(pattern) && pattern[i+1] == '*' {
-				b.WriteString(".*")
-				i++
-			} else {
-				b.WriteString("[^/]*")
-			}
+			b.WriteString(".*")
+		case '?':
+			b.WriteString(".")
 		case '{':
 			inAlt = true
 			b.WriteString("(?:")
@@ -47,14 +47,22 @@ func argoGlob(pattern string) *regexp.Regexp {
 			} else {
 				b.WriteString(",")
 			}
-		case '.', '+', '?', '(', ')', '[', ']', '^', '$', '|', '\\':
-			b.WriteString("\\" + string(c))
 		default:
-			b.WriteByte(c)
+			b.WriteString(regexp.QuoteMeta(string(c)))
 		}
 	}
 	b.WriteString("$")
 	return regexp.MustCompile(b.String())
+}
+
+// argoDirectorySelects mirrors Argo CD's directory source filter: `exclude` wins over `include`, and an empty
+// pattern filters nothing. rel is relative to `spec.source.path`.
+func argoDirectorySelects(app m, rel string) bool {
+	if exc := str(get(app, "spec", "source", "directory", "exclude")); exc != "" && argoGlob(exc).MatchString(rel) {
+		return false
+	}
+	inc := str(get(app, "spec", "source", "directory", "include"))
+	return inc == "" || argoGlob(inc).MatchString(rel)
 }
 
 func appProject(t *testing.T, sm spokeModel, name string) m {
@@ -79,24 +87,18 @@ func listKinds(v any) map[string]bool {
 
 func TestRootAppIncludesProductApplicationSetsButNotTemplate(t *testing.T) {
 	sm := realSpoke(t)
-	var include string
-	for _, a := range sm.ofKind("Application") {
-		if docName(a.Doc) == "aitown-spoke-root" {
-			include = str(get(a.Doc, "spec", "source", "directory", "include"))
-		}
-	}
-	if include == "" {
+	root := appByName(t, sm, "aitown-spoke-root")
+	if str(get(root, "spec", "source", "directory", "include")) == "" {
 		t.Fatal("root Application include pattern not found")
 	}
-	re := argoGlob(include)
 	for _, want := range []string{"products/applicationsets.yaml", "projects/projects.yaml", "forge/woodpecker.yaml", "platform/policies.yaml", "platform/kyverno.yaml", "platform/platform-config.yaml"} {
-		if !re.MatchString(want) {
-			t.Errorf("root include %q must match %s", include, want)
+		if !argoDirectorySelects(root, want) {
+			t.Errorf("root app must select %s", want)
 		}
 	}
 	for _, deny := range []string{"platform/coredns-custom/coredns-custom.yaml", "platform/envoy-routes/internal-routes.yaml", "platform/cert-manager-config/issuers.yaml", "products/_template/onboarding/namespace.yaml", "products/_template/workload/app.yaml", "products/demo-prod/onboarding/namespace.yaml", "products/demo-prod/workload/app.yaml"} {
-		if re.MatchString(deny) {
-			t.Errorf("root include %q must NOT match %s (raw manifests belong to platform-config, product dirs to the ApplicationSets)", include, deny)
+		if argoDirectorySelects(root, deny) {
+			t.Errorf("root app must NOT select %s (raw manifests belong to platform-config, product dirs to the ApplicationSets)", deny)
 		}
 	}
 }
@@ -267,10 +269,9 @@ func relYAMLFiles(t *testing.T, dir string, recurse bool) []string {
 // routing/issuer/tunnel/CoreDNS manifests by platform-config (never by the root app with its narrow bootstrap project).
 func TestPlatformManifestsHaveExactlyOneOwner(t *testing.T) {
 	sm := realSpoke(t)
-	root := argoGlob(str(get(appByName(t, sm, "aitown-spoke-root"), "spec", "source", "directory", "include")))
-	cfg := argoGlob(str(get(appByName(t, sm, "platform-config"), "spec", "source", "directory", "include")))
+	root, cfg := appByName(t, sm, "aitown-spoke-root"), appByName(t, sm, "platform-config")
 	for _, f := range relYAMLFiles(t, filepath.Join("..", "..", "spoke", "clusters", "main", "platform"), true) {
-		inRoot, inCfg := root.MatchString("platform/"+f), cfg.MatchString(f)
+		inRoot, inCfg := argoDirectorySelects(root, "platform/"+f), argoDirectorySelects(cfg, f)
 		if inRoot == inCfg {
 			t.Errorf("platform/%s must be synced by exactly one of root (%v) / platform-config (%v)", f, inRoot, inCfg)
 		}
@@ -283,8 +284,6 @@ func TestPolicyManifestsHaveExactlyOneApplication(t *testing.T) {
 	sm := realSpoke(t)
 	early := appByName(t, sm, "platform-policies")
 	late := appByName(t, sm, "platform-gateway-policy")
-	earlyInc, earlyExc := argoGlob(str(get(early, "spec", "source", "directory", "include"))), argoGlob(str(get(early, "spec", "source", "directory", "exclude")))
-	lateInc := argoGlob(str(get(late, "spec", "source", "directory", "include")))
 	if str(get(early, "spec", "source", "directory", "recurse")) == "true" {
 		t.Error("platform-policies must not recurse (seccomp/*.json are node files, not manifests)")
 	}
@@ -293,13 +292,12 @@ func TestPolicyManifestsHaveExactlyOneApplication(t *testing.T) {
 		t.Fatalf("expected the spoke/policies manifests, got %v", files)
 	}
 	for _, f := range files {
-		inEarly := earlyInc.MatchString(f) && !earlyExc.MatchString(f)
-		inLate := lateInc.MatchString(f)
+		inEarly, inLate := argoDirectorySelects(early, f), argoDirectorySelects(late, f)
 		if inEarly == inLate {
 			t.Errorf("spoke/policies/%s must be reconciled by exactly one Application (early=%v late=%v)", f, inEarly, inLate)
 		}
 	}
-	if !lateInc.MatchString("gateway-policy.yaml") || earlyExc.MatchString("namespaces.yaml") {
+	if !argoDirectorySelects(late, "gateway-policy.yaml") || !argoDirectorySelects(early, "namespaces.yaml") {
 		t.Error("gateway-policy.yaml must sync late; namespaces.yaml must sync early")
 	}
 }

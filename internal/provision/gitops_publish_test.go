@@ -136,3 +136,105 @@ func TestPublishSpokeGitOpsBareRemoteRoundTrip(t *testing.T) {
 		t.Fatalf("unexpected published root-application.yaml:\n%s", text)
 	}
 }
+
+const fakeTunnelDeployment = "kind: Deployment\nmetadata:\n  name: cloudflared\nspec:\n  replicas: 0\n  selector: {}\n"
+
+// The source tree is Tailnet-only; `--cloudflared` scales the tunnel up in the private overlay, a later publish
+// without the flag keeps that choice, and `--cloudflared=false` turns it off again.
+func TestPublishSpokeGitOpsCloudflaredIsOptInAndSticky(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git unavailable")
+	}
+	ctx := context.Background()
+	repo := setupFakeSpokeRepo(t)
+	bareDir := filepath.Join(t.TempDir(), "remote.git")
+	if out, err := exec.Command("git", "init", "--bare", "-b", "main", bareDir).CombinedOutput(); err != nil {
+		t.Fatalf("git init --bare failed: %v (%s)", err, out)
+	}
+	opts := GitOpsPublishOptions{RepoDir: repo, Domain: "acme.test", RepoURL: "ssh://localhost" + filepath.ToSlash(bareDir)}
+	opts.RunLocal = func(c context.Context, stdin io.Reader, name string, args ...string) (string, error) {
+		rewritten := append([]string(nil), args...)
+		for i, a := range rewritten {
+			if a == opts.RepoURL {
+				rewritten[i] = "file://" + bareDir
+			}
+		}
+		return defaultLocalRunner(c, stdin, name, rewritten...)
+	}
+
+	// Fail closed when the flag cannot be honoured.
+	on, off := true, false
+	opts.Cloudflared = &on
+	if _, err := PublishSpokeGitOps(ctx, opts); err == nil || !strings.Contains(err.Error(), "cloudflared") {
+		t.Fatalf("expected an error without a tunnel manifest, got %v", err)
+	}
+
+	src := filepath.Join(repo, filepath.FromSlash(cloudflaredManifest))
+	if err := os.MkdirAll(filepath.Dir(src), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(src, []byte(fakeTunnelDeployment), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, step := range []struct {
+		name     string
+		flag     *bool
+		replicas string
+		status   string
+	}{
+		{"default", nil, "replicas: 0\n", "published"},
+		{"enable", &on, "replicas: 1 ", "published"},
+		{"republish without the flag", nil, "replicas: 1 ", "unchanged"},
+		{"disable", &off, "replicas: 0\n", "published"},
+		{"republish after disable", nil, "replicas: 0\n", "unchanged"},
+	} {
+		opts.Cloudflared = step.flag
+		rep, err := PublishSpokeGitOps(ctx, opts)
+		if err != nil {
+			t.Fatalf("%s: %v", step.name, err)
+		}
+		shown, err := exec.Command("git", "-C", bareDir, "show", "HEAD:"+cloudflaredManifest).CombinedOutput()
+		if err != nil {
+			t.Fatalf("%s: git show: %v (%s)", step.name, err, shown)
+		}
+		if !strings.Contains(string(shown), step.replicas) || rep.Status != step.status || rep.Cloudflared != (step.replicas == "replicas: 1 ") {
+			t.Fatalf("%s: report %+v, published manifest:\n%s", step.name, rep, shown)
+		}
+	}
+	if raw, err := os.ReadFile(src); err != nil || string(raw) != fakeTunnelDeployment {
+		t.Fatalf("source tree must stay untouched: %v\n%s", err, raw)
+	}
+}
+
+// Renders the real repository: the tunnel toggle must match the real manifest, and the overlay must keep the
+// root app's exclude of nested manifests.
+func TestRenderRealSpokeTree(t *testing.T) {
+	for _, tunnel := range []bool{false, true} {
+		out := t.TempDir()
+		if _, err := RenderSpokeGitOps(GitOpsRenderOptions{
+			RepoDir: filepath.Join("..", ".."), OutDir: out, Domain: "acme.test", Cloudflared: tunnel,
+			RepoURL: "https://git.acme.test/org/gitops.git",
+		}); err != nil {
+			t.Fatalf("render (cloudflared=%v): %v", tunnel, err)
+		}
+		dep, err := os.ReadFile(filepath.Join(out, filepath.FromSlash(cloudflaredManifest)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := "\n  replicas: 0\n"
+		if tunnel {
+			want = "\n  replicas: 1 "
+		}
+		if !strings.Contains(string(dep), want) {
+			t.Errorf("cloudflared=%v: rendered Deployment lacks %q", tunnel, strings.TrimSpace(want))
+		}
+		root, err := os.ReadFile(filepath.Join(out, "spoke", "clusters", "main", "root-application.yaml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(root), "exclude: '*/*/*'") || !strings.Contains(string(root), "https://git.acme.test/org/gitops.git") {
+			t.Errorf("rendered root app must keep the nested-manifest exclude and use the overlay URL:\n%s", root)
+		}
+	}
+}

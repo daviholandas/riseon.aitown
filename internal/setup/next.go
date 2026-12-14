@@ -228,10 +228,14 @@ func Next(ctx context.Context, opts NextOptions) (NextReport, error) {
 
 	// 7. Private GitOps overlay repository must be published and credential-free.
 	if !validCredentialFreeRepoURL(gitopsRepo) {
+		publish := "./bin/aitown gitops publish --create-private --repo-url https://github.com/<owner>/<private-gitops-repo>.git"
+		if opts.Cloudflared {
+			publish += " --cloudflared"
+		}
 		return step("gitops.published", "spoke", ActorAgent,
 			"Render and publish private Spoke GitOps overlay repository",
 			"Spoke Argo CD reconciliation requires a credential-free HTTPS private GitOps repository URL.",
-			"./bin/aitown gitops publish --create-private --repo-url https://github.com/<owner>/<private-gitops-repo>.git --json", nil), nil
+			publish+" --json", nil), nil
 	}
 	completed = append(completed, "gitops.published")
 
@@ -254,12 +258,14 @@ func Next(ctx context.Context, opts NextOptions) (NextReport, error) {
 	}
 	if len(wave1Missing) > 0 {
 		cmd := fmt.Sprintf("./bin/aitown configure secrets init --bootstrap --gitops-repo %q", gitopsRepo)
+		reason := "Run the masked TTY wizard locally so Hub digests and initial external credentials are encrypted without exposing secrets to any AI chat."
 		if opts.Cloudflared {
 			cmd += " --cloudflared"
+			reason += " If the GitOps overlay was published without --cloudflared, republish it with that flag or the tunnel stays at zero replicas."
 		}
 		rep := step("secrets.wave1", "hub", ActorOperatorTerminal,
 			"Initialize hub-core and wave-1 encrypted SOPS profiles",
-			"Run the masked TTY wizard locally so Hub digests and initial external credentials are encrypted without exposing secrets to any AI chat.",
+			reason,
 			cmd, wave1Missing)
 		rep.RequiresTTY = true
 		return rep, nil
@@ -280,6 +286,12 @@ func Next(ctx context.Context, opts NextOptions) (NextReport, error) {
 		wave2Missing = append(wave2Missing, it.Profile)
 	}
 
+	// Terraform reads the token from the environment of the plan/apply/resume process; it is never stored.
+	dnsNote := ""
+	if cfg.DNS.Provider == "cloudflare" {
+		dnsNote = " Export CLOUDFLARE_API_TOKEN in the shell that runs plan, apply and resume (dns.provider=cloudflare)."
+	}
+
 	// 9. Wave-1 deployment (Plan + Human SHA-256 Approval + Apply).
 	if opts.State.Completed[PhaseHub] == "" ||
 		(opts.State.Completed[PhaseSpoke] == "" && opts.State.DeploymentStep != "awaiting-forge-credentials" && len(wave2Missing) > 0) {
@@ -289,7 +301,7 @@ func Next(ctx context.Context, opts NextOptions) (NextReport, error) {
 		}
 		rep := step("deploy.wave1", "hub", ActorHumanApproval,
 			"Review deployment plan and approve initial Hub + Spoke convergence",
-			"Generate a deterministic plan, review commit/hosts/fingerprints/DNS, then apply using the 64-hex Approval.Hash.",
+			"Generate a deterministic plan, review commit/hosts/fingerprints/DNS, then apply using the 64-hex Approval.Hash."+dnsNote,
 			fmt.Sprintf("./bin/aitown configure plan --gitops-repo %q --json && ./bin/aitown configure %s --gitops-repo %q --approve-plan <DEPLOY_HASH> --json", gitopsRepo, verb, gitopsRepo),
 			nil)
 		rep.ApprovalGate = true
@@ -315,7 +327,7 @@ func Next(ctx context.Context, opts NextOptions) (NextReport, error) {
 	if opts.State.Completed[PhaseSpoke] == "" || !workerOK {
 		rep := step("deploy.resume", "spoke", ActorHumanApproval,
 			"Review updated deployment plan and approve full convergence + gVisor worker proof",
-			"Generate a fresh plan reflecting wave-2 secrets and approve resume until Argo CD sync, Spoke smoke, and gVisor worker proof pass.",
+			"Generate a fresh plan reflecting wave-2 secrets and approve resume until Argo CD sync, Spoke smoke, and gVisor worker proof pass."+dnsNote,
 			fmt.Sprintf("./bin/aitown configure plan --gitops-repo %q --json && ./bin/aitown configure resume --gitops-repo %q --approve-plan <DEPLOY_HASH> --json", gitopsRepo, gitopsRepo),
 			nil)
 		rep.ApprovalGate = true
@@ -332,10 +344,17 @@ func Next(ctx context.Context, opts NextOptions) (NextReport, error) {
 		if !cfg.Spoke.UseTailnet {
 			blockers = append(blockers, "spoke.use_tailnet")
 		}
+		if len(blockers) == 0 {
+			// Both hosts are already on the private route: only the recorded proof is missing.
+			return step("security.lockdown", "security", ActorAgent,
+				"Verify the SSH lockdown and record it",
+				"Both hosts use the Tailnet route but no verification is recorded. A passing release check records it; if it reports a host as not locked, preview the lockdown again and obtain approval.",
+				"./bin/aitown release check --json", nil), nil
+		}
 		rep := step("security.lockdown", "security", ActorHumanApproval,
 			"Verify live services over Tailnet and separately approve public SSH lockdown",
-			"Run pre-lockdown checks and Tailnet dry-run, keep your provider console open, then approve SSH_HASH (120s host rollback safeguard).",
-			"./bin/aitown configure verify --json && ./bin/aitown security audit --full --json && ./bin/aitown security lockdown-ssh --target all --dry-run --json",
+			"Run pre-lockdown checks and the Tailnet dry-run, keep your provider console open, then apply with --approve-plan <SSH_HASH> from the preview (120s host rollback safeguard). The final release check records the lockdown.",
+			"./bin/aitown configure verify --json && ./bin/aitown security audit --full --json && ./bin/aitown security lockdown-ssh --target all --dry-run --json && ./bin/aitown security lockdown-ssh --target all --approve-plan <SSH_HASH> --json && ./bin/aitown release check --json",
 			blockers)
 		rep.ApprovalGate = true
 		return rep, nil

@@ -21,6 +21,8 @@ spec:
       include: '{cert-manager-config/*,cloudflare-tunnel/*,coredns-custom/*,envoy-routes/*,backup/*,monitoring/*/*}.yaml'
   destination:
     server: https://kubernetes.default.svc
+    # A restricted AppProject rejects an empty namespace (InvalidSpecError); every manifest sets its own.
+    namespace: gateway-system
   syncPolicy:
     automated:
       prune: true

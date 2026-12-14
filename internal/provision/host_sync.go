@@ -66,9 +66,11 @@ func DefaultGitArchiver(ctx context.Context, repoDir, ref string) ([]byte, strin
 
 // hostSyncCommand extracts the tar from stdin over the remote repository and records the shipped commit. Files
 // deleted upstream are not removed; generated files (.env, rendered Headscale config) are left untouched, and
-// --no-overwrite-dir keeps the modes Ansible and `secrets apply` set on existing directories.
+// --no-overwrite-dir keeps the modes Ansible and `secrets apply` set on existing directories. The repository root gets
+// the SSH user's primary group (the admin runs `cd` there before `sudo`); a root login keeps the existing group.
 func hostSyncCommand(remoteDir, commit string) string {
-	return fmt.Sprintf("sudo install -d -m 0750 %[1]s && sudo tar -x --no-same-owner --no-overwrite-dir -C %[1]s && "+
+	return fmt.Sprintf("sudo install -d -m 0750 %[1]s && { [ \"$(id -u)\" -eq 0 ] || sudo chgrp \"$(id -g)\" %[1]s; } && "+
+		"sudo tar -x --no-same-owner --no-overwrite-dir -C %[1]s && "+
 		"echo %[2]s | sudo tee %[1]s/%[3]s >/dev/null", remoteDir, commit, RevisionFile)
 }
 

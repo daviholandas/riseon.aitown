@@ -131,7 +131,9 @@ hub-images-verify:
 	done; \
 	echo "All Hub images verified."
 
-# Pull the verified digests and tag the sandbox base under the name the broker allowlists.
+# Pull everything hub/compose.yaml runs (`up` uses --pull never): the verified project digests, then the third-party
+# images, which this repository does not sign, by the literal sha256 digest pinned there. Also tags the sandbox base
+# under the name the broker allowlists.
 hub-images-pull: hub-images-verify
 	@set -euo pipefail; \
 	val() { grep -E "^$$1=" "$(AITOWN_ENV_FILE)" | tail -n1 | cut -d= -f2- | tr -d "\"'"; }; \
@@ -140,6 +142,9 @@ hub-images-pull: hub-images-verify
 	  var="AITOWN_$$(echo "$$img" | tr 'a-z-' 'A-Z_')_DIGEST"; \
 	  docker pull "$$prefix/aitown-$$img@$$(val "$$var")"; \
 	done; \
+	third_party="$$(sed -nE 's/^[[:space:]]+image:[[:space:]]+([^$$[:space:]]+@sha256:[0-9a-f]{64})[[:space:]]*$$/\1/p' hub/compose.yaml | sort -u)"; \
+	test -n "$$third_party" || { echo "ERROR: no digest-pinned third-party image found in hub/compose.yaml" >&2; exit 1; }; \
+	for ref in $$third_party; do docker pull "$$ref"; done; \
 	alias="$$(val SANDBOX_BASE_IMAGE)"; alias="$${alias:-aitown/sandbox-base:1.0.0}"; \
 	docker tag "$$prefix/aitown-sandbox-base@$$(val AITOWN_SANDBOX_BASE_DIGEST)" "$$alias"; \
 	echo "Tagged verified sandbox base as $$alias"

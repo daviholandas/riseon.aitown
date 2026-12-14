@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (from-scratch deployment on two new VPS)
+- **Release state machine:** a passing `release check` now records the SSH lockdown, so `release next` no longer stays at `security.lockdown` after the CLI lockdown. `release next` emits the `--approve-plan` step, passes `--cloudflared` to `gitops publish` and names `CLOUDFLARE_API_TOKEN` when DNS is managed.
+- **GitOps overlay:** `gitops publish --cloudflared[=false]` controls the tunnel, which now defaults to zero replicas. `gitops publish --domain` works without `config.yaml`. Upgrading a tunnel deployment: pass `--cloudflared` once, because overlays published before this change carry no opt-in marker.
+- **Spoke GitOps:** the root application no longer matches nested manifests; platform applications have destinations their AppProjects permit; cert-manager leader election stays in its namespace; `public-gateway` is `ClusterIP` (`direct` mode is not supported); the Woodpecker admin is `aitown-admin`.
+- **Provisioning:** `/opt/aitown` is readable by the admin group; `make hub-images-pull` pulls the digest-pinned third-party images; `headscale` is recreated when its rendered configuration changes; a disabled Hostinger provider no longer requires a token.
+
 ### Changed (CLI surface cleanup, ADR-0012 amendment)
 - **No hidden commands.** Every command is in `aitown --help`, in task groups; a test enforces it. Configuration subcommands moved under `configure` (`configure config|provider|host-key|tailnet|secrets`); `host init|sync` became `provision init|sync`; `capabilities` became `skills capabilities`.
 - **Removed (redundant):** `init` (use `configure`, or `configure config set --derive domain=... ` which now creates `config.yaml`), `doctor` (use `status --strict`), `kctl` (use `ssh --target spoke -- sudo k3s kubectl ...`), `credentials`, `factory status`, `factory mode`.

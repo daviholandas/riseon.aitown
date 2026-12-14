@@ -27,7 +27,8 @@ ssh_public_enabled: true
 
 # Spoke public ingress mode:
 # - "tunnel" (default): ZERO public HTTP/HTTPS ports on Spoke; <app>.<domain> routes via outbound cloudflared -> Envoy public-gateway
-# - "direct": opens public 443/tcp on Spoke directly to Envoy public-gateway (port 80 remains closed)
+# - "direct": opens public 443/tcp on the Spoke. NOT SUPPORTED by the shipped manifests: public-gateway is
+#   ClusterIP and node port 443 belongs to the Tailnet-only internal-gateway (port 80 remains closed)
 spoke_public_ingress_mode: "tunnel"
 
 # Public ports allowed per node role (port 80 is permanently closed on both nodes)

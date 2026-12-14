@@ -16,6 +16,10 @@ spec:
       valuesObject:
         crds:
           enabled: true
+        # The chart defaults to kube-system, which the `platform` project does not permit.
+        global:
+          leaderElection:
+            namespace: cert-manager
         securityContext:
           runAsNonRoot: true
           seccompProfile:

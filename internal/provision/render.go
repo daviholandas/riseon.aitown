@@ -198,7 +198,16 @@ type GitOpsRenderOptions struct {
 	InternalDomain string
 	RepoURL        string
 	TargetRevision string
+	Cloudflared    bool // run the Cloudflare Tunnel (the source tree keeps it at zero replicas)
 }
+
+// The only manifest the Cloudflare Tunnel opt-in rewrites. The marker on the enabled line lets a later publish
+// recognise the choice made before.
+const (
+	cloudflaredManifest = "spoke/clusters/main/platform/cloudflare-tunnel/deployment.yaml"
+	cloudflaredOff      = "\n  replicas: 0\n"
+	cloudflaredOn       = "\n  replicas: 1 # aitown gitops publish --cloudflared\n"
+)
 
 // GitOpsRenderReport summarizes rendered Spoke GitOps manifests written to OutDir.
 type GitOpsRenderReport struct {
@@ -207,6 +216,7 @@ type GitOpsRenderReport struct {
 	InternalDomain string   `json:"internal_domain"`
 	RepoURL        string   `json:"repo_url,omitempty"`
 	TargetRevision string   `json:"target_revision"`
+	Cloudflared    bool     `json:"cloudflared"`
 	FilesWritten   []string `json:"files_written"`
 }
 
@@ -309,6 +319,7 @@ func RenderSpokeGitOps(opts GitOpsRenderOptions) (GitOpsRenderReport, error) {
 	)
 
 	var written []string
+	tunnelEnabled := false
 	copyTree := func(relRoot string, rewriteYAML bool) error {
 		srcRoot := filepath.Join(repoAbs, relRoot)
 		return filepath.WalkDir(srcRoot, func(srcPath string, d os.DirEntry, walkErr error) error {
@@ -334,6 +345,10 @@ func RenderSpokeGitOps(opts GitOpsRenderOptions) (GitOpsRenderReport, error) {
 				if isRepoPinnedManifest(filepath.Base(srcPath)) {
 					raw = rewriteRootApplicationYAML(raw, repoURL, rev)
 				}
+				if opts.Cloudflared && relFromRepo == cloudflaredManifest && strings.Contains(string(raw), cloudflaredOff) {
+					raw = []byte(strings.Replace(string(raw), cloudflaredOff, cloudflaredOn, 1))
+					tunnelEnabled = true
+				}
 			}
 			if err := atomicWriteFile(destPath, raw, 0o644); err != nil {
 				return err
@@ -356,6 +371,10 @@ func RenderSpokeGitOps(opts GitOpsRenderOptions) (GitOpsRenderReport, error) {
 		return GitOpsRenderReport{}, fmt.Errorf("render spoke/clusters/main: %w", err)
 	}
 
+	if opts.Cloudflared && !tunnelEnabled {
+		return GitOpsRenderReport{}, fmt.Errorf("cannot enable cloudflared: %s with `replicas: 0` not found", cloudflaredManifest)
+	}
+
 	sort.Strings(written)
 	return GitOpsRenderReport{
 		OutDir:         outAbs,
@@ -363,6 +382,7 @@ func RenderSpokeGitOps(opts GitOpsRenderOptions) (GitOpsRenderReport, error) {
 		InternalDomain: internalDomain,
 		RepoURL:        repoURL,
 		TargetRevision: rev,
+		Cloudflared:    tunnelEnabled,
 		FilesWritten:   written,
 	}, nil
 }

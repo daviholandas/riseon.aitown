@@ -14,7 +14,7 @@ import (
 
 func gitopsPublishCommand() *cobra.Command {
 	var repoURL, domain, internalDomain, branch string
-	var createPrivate, dryRun bool
+	var createPrivate, dryRun, cloudflared bool
 
 	c := &cobra.Command{
 		Use:   "publish",
@@ -22,8 +22,9 @@ func gitopsPublishCommand() *cobra.Command {
 		Short: "Render and push the private Spoke GitOps overlay without touching the local repo",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cfg, err := config.Load(flagConfig)
+			// Without config.yaml only the flags supply domains: the example values must never reach the overlay.
 			if errors.Is(err, fs.ErrNotExist) {
-				cfg = config.ExampleConfig()
+				cfg = config.Config{}
 			} else if err != nil {
 				return err
 			}
@@ -35,6 +36,10 @@ func gitopsPublishCommand() *cobra.Command {
 			if id == "" {
 				id = cfg.InternalDomain
 			}
+			var tunnel *bool // unset keeps the published overlay's choice
+			if cmd.Flags().Changed("cloudflared") {
+				tunnel = &cloudflared
+			}
 			ctx, cancel := signalContext()
 			defer cancel()
 			rep, err := provision.PublishSpokeGitOps(ctx, provision.GitOpsPublishOptions{
@@ -45,6 +50,7 @@ func gitopsPublishCommand() *cobra.Command {
 				Branch:         branch,
 				CreatePrivate:  createPrivate,
 				DryRun:         dryRun,
+				Cloudflared:    tunnel,
 			})
 			if err != nil {
 				return err
@@ -57,8 +63,8 @@ func gitopsPublishCommand() *cobra.Command {
 			if flagJSON {
 				return printJSON(rep)
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "GitOps %s (%s branch=%s files=%d commit=%s)\n",
-				rep.Status, rep.RepoURL, rep.Branch, rep.FilesCount, rep.Commit)
+			fmt.Fprintf(cmd.OutOrStdout(), "GitOps %s (%s branch=%s files=%d cloudflared=%t commit=%s)\n",
+				rep.Status, rep.RepoURL, rep.Branch, rep.FilesCount, rep.Cloudflared, rep.Commit)
 			return nil
 		},
 	}
@@ -67,6 +73,7 @@ func gitopsPublishCommand() *cobra.Command {
 	c.Flags().StringVar(&domain, "domain", "", "Primary public domain (defaults to config.yaml)")
 	c.Flags().StringVar(&internalDomain, "internal-domain", "", "Private Tailnet domain (defaults to config.yaml)")
 	c.Flags().StringVar(&branch, "branch", "main", "Target Git branch for the GitOps overlay")
+	c.Flags().BoolVar(&cloudflared, "cloudflared", false, "Run the Cloudflare Tunnel (needs the spoke-cloudflared secret); omit to keep the published setting (off for a new overlay), --cloudflared=false turns it off")
 	c.Flags().BoolVar(&dryRun, "dry-run", false, "Render and verify overlay in a temporary directory without pushing")
 	_ = c.MarkFlagRequired("repo-url")
 	return c

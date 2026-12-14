@@ -25,12 +25,22 @@ Para descoberta opcional da Hostinger em modo de leitura, forneça `HOSTINGER_AP
 ./bin/aitown preflight
 ```
 
-- **DNS gerenciado.** Forneça `CLOUDFLARE_API_TOKEN` no ambiente local para planejar, aplicar e retomar. O plano salvo do Terraform só pode criar, atualizar ou preservar o registro A sem proxy do Headscale apontando para o Hub. O provisionamento da Hostinger permanece desativado. Proteja o plano e o estado local como dados sensíveis.
+- **DNS gerenciado.** Exporte `CLOUDFLARE_API_TOKEN` no shell que executa plan, apply e resume (ou antes de iniciar a TUI); ele é lido do ambiente e nunca armazenado. `HOSTINGER_API_TOKEN` não é necessário enquanto `enable_hostinger=false`. O plano salvo do Terraform só pode criar, atualizar ou preservar o registro A sem proxy do Headscale apontando para o Hub. O provisionamento da Hostinger permanece desativado. Proteja o plano e o estado local como dados sensíveis.
 - **DNS manual.** Defina `dns.provider=manual` e confirme que `headscale.<domínio>` resolve para o IPv4 público do Hub com proxy desativado.
+
+## Prepare o acesso e o firewall do provedor
+
+Faça isso antes do host init ou do primeiro `configure apply`.
+
+- **Chave pública SSH.** Instale `~/.ssh/aitown_ed25519.pub` (ou a parte pública do `ssh.key_path` configurado) na conta inicial (`hub.ssh_user` / `spoke.ssh_user`, `root` por padrão) das **duas** VPS, pelo painel ou console do provedor, ou com `ssh-copy-id`. Todo comando conecta com `BatchMode=yes` e somente essa chave, então o SSH nunca pede senha. Se a chave tiver passphrase, carregue-a antes no `ssh-agent`. Depois o host init instala a mesma chave para `ops`.
+- **Firewall do provedor no Spoke.** Libere somente `22/tcp` na entrada até o fechamento do SSH e depois feche também. **Nunca exponha `443/tcp` publicamente no Spoke.** O ServiceLB do K3s publica o `internal-gateway` privado na porta 443 do nó por DNAT. Esse tráfego passa pela chain `forward` do nftables, que aceita tráfego para a rede do cluster, então as regras de `input` do host não o bloqueiam. Isso decorre do template de firewall e dos manifestos distribuídos; não foi reproduzido em um nó real.
+- **Firewall do provedor no Hub.** Libere `22/tcp` até o fechamento, além de `443/tcp` e `3478/udp`.
 
 ## Prepare o GitOps e os perfis criptografados
 
 O repositório privado do GitOps precisa estar acessível antes da reconciliação do Spoke. Para renderizar e enviar o overlay privado sem tocar nesta árvore Git, execute `./bin/aitown gitops publish --create-private --repo-url "$GITOPS_URL" --json` (ou renderize manualmente com `gitops render --out "$OVERLAY_DIR"`). Ele gera `spoke/policies`, `spoke/admission` e `spoke/clusters/main` com domínios reais, verifica ausência de `example.com`/segredos, faz push para `main` e grava a URL limpa em `setup-state.yaml`. Use HTTPS na porta 443 com uma credencial de leitura em `spoke-argocd-repo`. Nunca inclua tokens na URL.
+
+**Somente Tailnet ou Cloudflare Tunnel.** Implantações somente Tailnet não usam nenhuma flag extra: o `cloudflared` fica com zero réplicas. Para usar o túnel, publique com `gitops publish --cloudflared` e passe `--cloudflared` para `release next` e `configure secrets init` (perfil `spoke-cloudflared`). Uma publicação posterior sem a flag mantém a escolha publicada; `--cloudflared=false` desliga o túnel. O `gitops render` não tem essa flag e sempre renderiza zero réplicas.
 
 Em um terminal interativo local (TTY), execute `./bin/aitown configure secrets init --bootstrap --gitops-repo "$GITOPS_URL"` para coletar automaticamente os cinco digests assinados de `Hub Images`, gerar `hub-core` em memória, ler credenciais externas mínimas de forma mascarada, derivar os quatro caminhos S3 do Restic a partir de um único bucket e criptografar os perfis da 1ª onda em SOPS+age. Qualquer agente ou script pode rodar `./bin/aitown release next --json` a cada passo para obter a próxima ação obrigatória (`agent`, `operator_terminal` ou `human_approval`).
 
@@ -47,6 +57,8 @@ Para uso manual/em lote, siga o [runbook de segredos](secrets.md) e os modelos d
 - Use credenciais de backup separadas e confirme o acesso aos destinos. Nunca envie arquivos descriptografados aos agentes.
 
 **Primeira instalação sem credenciais do Forgejo.** `--bootstrap` adia `hub-hermes-env`, `spoke-woodpecker` e `spoke-renovate`, portanto a primeira execução aprovada da infraestrutura para em `awaiting-forge-credentials`. Após o Forgejo ficar acessível, execute `./bin/aitown configure secrets bootstrap-forgejo` no seu TTY (ele cria os 4 bots segregados e o app OAuth2 do Woodpecker via API e criptografa a 2ª onda, ou use `--via-ssh-port-forward`), gere novo plano e obtenha aprovação antes de retomar. Conclua a verificação antes de fechar o SSH público ou liberar a release.
+
+`--bootstrap` pertence somente a `configure secrets init` e `configure secrets prepare`. `configure plan`, `apply` e `resume` não têm essa flag: eles detectam sozinhos os perfis adiados.
 
 ## O que a aprovação da implantação cobre
 
@@ -93,7 +105,30 @@ Defina `SSH_HASH` com o valor completo do campo `hash` na raiz da prévia. Use e
 
 A prévia lê `/etc/aitown-nftables-tailnet.conf` por SSH pela Tailnet e confere o sudo sem senha. O executor aplica a política de firewall provisoriamente em um nó por vez, arma a **reversão em 120 segundos** e exige nova sessão administrativa privada antes de persistir a alteração. A CLI registra a rota da Tailnet em cada nó confirmado.
 
+Execute `release check` depois de fechar os dois nós. Quando passa, ele registra o fechamento em `setup-state.yaml`, e o `release next` avança para os testes de restauração. O comando de lockdown sozinho não registra isso. A verificação exige uma prova de worker gVisor com menos de 24 horas; se for mais antiga, o `release next` pede antes um `configure resume`.
+
 Se a conexão falhar, pare e confira cada nó de forma independente. Aguarde 120 segundos para recuperação do host afetado se a recuperação automática não tiver sido confirmada. Consulte o console do provedor antes de tentar novamente. Um nó confirmado anteriormente pode permanecer com o SSH público fechado. Resolva a causa, gere nova prévia e obtenha nova aprovação.
+
+## Logins de modelos e Telegram após a implantação
+
+Os modelos primários da factory são logins de assinatura, não chaves de API do gateway: `architect-lead` e `engineer` usam `openai-codex`, e `reviewer` usa `nous`. Abra um shell no Hub com `./bin/aitown ssh --target hub`, faça login e reexecute o instalador da factory para os perfis de papel receberem as sessões:
+
+```bash
+sudo docker exec -it aitown-hermes hermes auth add openai-codex
+sudo docker exec -it aitown-hermes hermes auth add nous
+cd /opt/aitown && sudo docker compose -f hub/compose.yaml run --rm hermes-bootstrap
+sudo docker restart aitown-hermes
+```
+
+Mantenha `ANTHROPIC_API_KEY` e `KILOCODE_API_KEY` em `hub-credential-gateway` como fallback. Sem os logins, `architect-lead` e `engineer` só conseguem recorrer à Anthropic, e `reviewer` só ao Kilocode. Esses passos de login não foram exercitados em um Hub real: confirme que cada papel responde a uma tarefa.
+
+**Telegram.** Autorize sua conta antes de esperar respostas. Adicione `TELEGRAM_ALLOWED_USERS` (ids numéricos de usuário separados por vírgula) em `stringData` com `sops secrets/hub-hermes.sops.yaml` (criado pelo `bootstrap-forgejo`) e execute `./bin/aitown configure secrets apply --target hub`. Depois, no Hub, restaure as variáveis geradas e recrie o Hermes:
+
+```bash
+cd /opt/aitown && sudo make hub-env-sync && sudo docker compose -f hub/compose.yaml up -d --no-build --pull never hermes
+```
+
+A alternativa é o pareamento: envie uma mensagem ao bot e aprove o código com `sudo docker exec -it aitown-hermes hermes pairing approve telegram <código>`. Os dois comportamentos são do Hermes Agent upstream e não foram verificados aqui. As notificações de Kanban do plugin da factory leem `TELEGRAM_ALLOWED_USERS` e `TELEGRAM_HOME_CHANNEL` dos arquivos `.env` dentro de `hermes-home`, então podem precisar dos valores também lá.
 
 ## Reúna evidências para a release
 

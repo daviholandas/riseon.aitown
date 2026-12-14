@@ -44,6 +44,9 @@ spec:
       # Only the Application/ApplicationSet/AppProject manifests. platform/<dir>/*.yaml (raw routing/issuer
       # manifests) are synced by the `platform-config` Application, never by the root app.
       include: '{projects/*.yaml,platform/*.yaml,forge/*.yaml,products/*.yaml}'
+      # Argo CD globs have no path separator, so `*` above also matches `/`. Drop everything nested deeper than
+      # one directory, or the `bootstrap` project rejects the whole sync.
+      exclude: '*/*/*'
   destination:
     server: https://kubernetes.default.svc
     namespace: argocd
