@@ -181,7 +181,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.width = msg.Width
 		m.height = msg.Height
 		if m.form != nil {
-			m.form.WithWidth(m.cardInnerWidth())
+			m.form.WithWidth(m.cardInnerWidth()).WithHeight(m.formHeight())
 		}
 		m.resizeViewport()
 		return m, nil
@@ -356,6 +356,11 @@ func (m Model) updateForm(msg tea.Msg) (tea.Model, tea.Cmd) {
 				req.Values[b.input.Key] = *b.buf
 			}
 		}
+		for _, b := range m.formBindings {
+			if b.input.WhenKey != "" && strings.TrimSpace(req.Values[b.input.WhenKey]) != b.input.WhenValue {
+				delete(req.Values, b.input.Key)
+			}
+		}
 		m.wipeFormSecrets()
 		m.form = nil
 		m.formBindings = nil
@@ -435,37 +440,163 @@ func (m Model) startAction(action setup.Action) (Model, tea.Cmd) {
 	}
 
 	bindings := make([]formBinding, 0, len(action.Inputs))
-	fields := make([]huh.Field, 0, len(action.Inputs))
+	bufByKey := make(map[string]*string, len(action.Inputs))
 	for _, in := range action.Inputs {
 		inCopy := in
 		buf := new(string)
-		if !inCopy.Secret && inCopy.Default != "" {
-			*buf = inCopy.Default
+		if !inCopy.Secret {
+			if inCopy.Default != "" {
+				*buf = inCopy.Default
+			} else if len(inCopy.Options) > 0 {
+				*buf = inCopy.Options[0].Value
+			}
 		}
 		bindings = append(bindings, formBinding{input: inCopy, buf: buf})
-
-		field := huh.NewInput().
-			Key(inCopy.Key).
-			Title(inCopy.Label).
-			Description(inCopy.Help).
-			Value(buf).
-			Validate(func(v string) error {
-				return validateInput(inCopy, v)
-			})
-		if inCopy.Secret {
-			field = field.EchoMode(huh.EchoModePassword)
-		}
-		fields = append(fields, field)
+		bufByKey[inCopy.Key] = buf
 	}
 
-	form := huh.NewForm(huh.NewGroup(fields...)).
+	type groupSpec struct {
+		title   string
+		summary string
+		whenKey string
+		whenVal string
+		inputs  []setup.Input
+	}
+	var groups []groupSpec
+	groupIdx := map[string]int{}
+	for _, in := range action.Inputs {
+		idx, ok := groupIdx[in.Group]
+		if !ok {
+			idx = len(groups)
+			groupIdx[in.Group] = idx
+			groups = append(groups, groupSpec{
+				title:   in.Group,
+				summary: in.GroupSummary,
+				whenKey: in.WhenKey,
+				whenVal: in.WhenValue,
+			})
+		}
+		if groups[idx].summary == "" && in.GroupSummary != "" {
+			groups[idx].summary = in.GroupSummary
+		}
+		if groups[idx].whenKey != in.WhenKey || groups[idx].whenVal != in.WhenValue {
+			groups[idx].whenKey = ""
+			groups[idx].whenVal = ""
+		}
+		groups[idx].inputs = append(groups[idx].inputs, in)
+	}
+
+	huhGroups := make([]*huh.Group, 0, len(groups))
+	for _, gs := range groups {
+		fields := make([]huh.Field, 0, len(gs.inputs))
+		for _, in := range gs.inputs {
+			inCopy := in
+			buf := bufByKey[inCopy.Key]
+			if len(inCopy.Options) > 0 {
+				opts := make([]huh.Option[string], 0, len(inCopy.Options))
+				for _, opt := range inCopy.Options {
+					opts = append(opts, huh.NewOption(opt.Label, opt.Value))
+				}
+				sel := huh.NewSelect[string]().
+					Key(inCopy.Key).
+					Title(inCopy.Label).
+					Description(inCopy.Help).
+					Options(opts...).
+					Value(buf)
+				fields = append(fields, sel)
+				continue
+			}
+			field := huh.NewInput().
+				Key(inCopy.Key).
+				Title(inCopy.Label).
+				Description(inCopy.Help).
+				Value(buf).
+				Validate(buildFieldValidator(inCopy, bufByKey))
+			if inCopy.Placeholder != "" {
+				field = field.Placeholder(inCopy.Placeholder)
+			}
+			if inCopy.Secret {
+				field = field.EchoMode(huh.EchoModePassword)
+			}
+			fields = append(fields, field)
+		}
+		grp := huh.NewGroup(fields...)
+		if gs.title != "" {
+			grp = grp.Title(gs.title)
+		}
+		if gs.summary != "" {
+			grp = grp.Description(gs.summary)
+		}
+		if gs.whenKey != "" {
+			condBuf := bufByKey[gs.whenKey]
+			wantVal := gs.whenVal
+			if condBuf != nil {
+				grp = grp.WithHideFunc(func() bool {
+					return strings.TrimSpace(*condBuf) != wantVal
+				})
+			}
+		}
+		huhGroups = append(huhGroups, grp)
+	}
+
+	form := huh.NewForm(huhGroups...).
 		WithWidth(m.cardInnerWidth()).
+		WithHeight(m.formHeight()).
 		WithShowHelp(false)
 
 	m.form = form
 	m.formBindings = bindings
 	m.screen = screenForm
 	return m, m.form.Init()
+}
+
+func (m Model) formHeight() int {
+	h := m.height - 12
+	if h < 10 {
+		h = 10
+	}
+	if h > 28 {
+		h = 28
+	}
+	return h
+}
+
+func buildFieldValidator(in setup.Input, bufByKey map[string]*string) func(string) error {
+	return func(v string) error {
+		if err := validateInput(in, v); err != nil {
+			return err
+		}
+		trimmed := strings.TrimSpace(v)
+		switch in.Key {
+		case "gw_kilocode_api_key":
+			gwKeys := []string{
+				"gw_telegram_bot_token",
+				"gw_firecrawl_api_key",
+				"gw_anthropic_api_key",
+				"gw_google_api_key",
+				"gw_openai_api_key",
+				"gw_kilocode_api_key",
+			}
+			hasAny := trimmed != ""
+			for _, k := range gwKeys {
+				if k == in.Key {
+					continue
+				}
+				if b := bufByKey[k]; b != nil && strings.TrimSpace(*b) != "" {
+					hasAny = true
+					break
+				}
+			}
+			if !hasAny {
+				return errors.New("provide at least one gateway credential (e.g. Hermes Telegram bot or Firecrawl key)")
+			}
+		case "alert_bot_token":
+			if b := bufByKey["gw_telegram_bot_token"]; b != nil && trimmed != "" && trimmed == strings.TrimSpace(*b) {
+				return errors.New("must be a different Telegram bot token from the Hermes Factory bot")
+			}
+		}
+		return nil
+	}
 }
 
 func (m Model) startRun(req setup.RunRequest) (Model, tea.Cmd) {
@@ -558,7 +689,7 @@ func (m *Model) rebuildMenu() {
 		// The guided path has a single deployment approval. Individual remote
 		// operations are maintenance commands, never a shortcut in the menu.
 		switch a.ID {
-		case "hub.host-init", "hub.sync", "hub.install-tools", "hub.secrets", "hub.bring-up", "spoke.host-init", "spoke.sync", "spoke.install-tools", "spoke.provision", "spoke.secrets", "tailnet.join", "tailnet.switch":
+		case "hub.host-init", "hub.sync", "hub.install-tools", "hub.secrets-init", "hub.secrets", "hub.bring-up", "spoke.host-init", "spoke.sync", "spoke.install-tools", "spoke.provision", "spoke.secrets", "tailnet.join", "tailnet.switch":
 			continue
 		}
 		m.menu = append(m.menu, menuItem{action: a})

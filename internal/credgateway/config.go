@@ -59,6 +59,10 @@ type Route struct {
 	// Tailnet permits upstream addresses in the Tailnet CGNAT range (100.64.0.0/10); everything private,
 	// loopback, link-local and metadata stays blocked.
 	Tailnet bool `yaml:"tailnet"`
+	// DirectOAuth allows dual-mode LLM hosts (e.g. api.anthropic.com, generativelanguage.googleapis.com) to be
+	// reached via hermes-egress-proxy for OAuth subscriptions when API keys are not configured. Never allowed on
+	// provenance, tailnet or telegram routes.
+	DirectOAuth bool `yaml:"direct_oauth"`
 	// Hosts are extra hostnames (Docker network aliases of the gateway) that serve this route at the root path,
 	// for SDKs that drop the path of a configured base URL (firecrawl-py calls `<host>/v2/...`).
 	Hosts []string `yaml:"hosts"`
@@ -204,6 +208,9 @@ func (c *Config) Resolve(getenv func(string) string) error {
 
 		if err := r.resolvePaths(); err != nil {
 			return err
+		}
+		if r.DirectOAuth && (r.Provenance != nil || r.Tailnet || r.Inject == InjectTelegramPath) {
+			return fmt.Errorf("route %q: direct_oauth cannot be set on provenance, tailnet or telegram routes", r.Name)
 		}
 
 		methods := r.Methods

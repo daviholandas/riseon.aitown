@@ -258,7 +258,7 @@ func Next(ctx context.Context, opts NextOptions) (NextReport, error) {
 	}
 	if len(wave1Missing) > 0 {
 		cmd := fmt.Sprintf("./bin/aitown configure secrets init --bootstrap --gitops-repo %q", gitopsRepo)
-		reason := "Run the masked TTY wizard locally so Hub digests and initial external credentials are encrypted without exposing secrets to any AI chat."
+		reason := "Run the guided TUI wizard (`./bin/aitown configure`) or the masked TTY wizard locally so Hub digests and initial external credentials are encrypted without exposing secrets to any AI chat."
 		if opts.Cloudflared {
 			cmd += " --cloudflared"
 			reason += " If the GitOps overlay was published without --cloudflared, republish it with that flag or the tunnel stays at zero replicas."
@@ -313,7 +313,7 @@ func Next(ctx context.Context, opts NextOptions) (NextReport, error) {
 	if len(wave2Missing) > 0 {
 		rep := step("secrets.wave2", "spoke", ActorOperatorTerminal,
 			"Provision Forgejo bots + Woodpecker OAuth and encrypt wave-2 SOPS profiles",
-			"Run bootstrap-forgejo in your local terminal to create the 4 least-privilege Forgejo bots, Woodpecker OAuth app, and wave-2 SOPS files.",
+			"Run the guided TUI (`./bin/aitown configure` -> Spoke -> Provision Forgejo bots & Wave-2 secrets) or `bootstrap-forgejo` in your local terminal to create the 4 least-privilege Forgejo bots, Woodpecker OAuth app, and wave-2 SOPS files.",
 			"./bin/aitown configure secrets bootstrap-forgejo", wave2Missing)
 		rep.RequiresTTY = true
 		return rep, nil

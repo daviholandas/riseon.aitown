@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,6 +14,7 @@ import (
 
 	"github.com/daviholandas/riseon.aitown/internal/config"
 	"github.com/daviholandas/riseon.aitown/internal/secrets"
+	"gopkg.in/yaml.v3"
 )
 
 const canary = "CANARY-s3cr3t-value-9f2e"
@@ -465,5 +468,229 @@ func TestInputValidationRejectsOptionInjection(t *testing.T) {
 	}
 	if _, _, err := f.run("hub.trust-hostkey", map[string]string{"host": "198.51.100.10", "fingerprint": "nope"}, ""); err == nil {
 		t.Fatal("a malformed fingerprint must be rejected")
+	}
+}
+
+func copyExampleTemplates(t *testing.T, dstRepo string) {
+	t.Helper()
+	srcDir := filepath.Join("..", "..", "secrets", "examples")
+	entries, err := os.ReadDir(srcDir)
+	must(t, err)
+	for _, ent := range entries {
+		if ent.IsDir() {
+			continue
+		}
+		b, rErr := os.ReadFile(filepath.Join(srcDir, ent.Name()))
+		must(t, rErr)
+		must(t, os.WriteFile(filepath.Join(dstRepo, "secrets", "examples", ent.Name()), b, 0o644))
+	}
+}
+
+type multiProfileSopsFake struct {
+	mu     sync.Mutex
+	plains map[string]string
+}
+
+func newMultiProfileSopsFake() *multiProfileSopsFake {
+	return &multiProfileSopsFake{plains: map[string]string{}}
+}
+
+func (m *multiProfileSopsFake) run(_ context.Context, name string, args []string, stdin io.Reader) (string, string, error) {
+	if name != "sops" {
+		return "", "", errors.New("unexpected tool")
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(args) > 0 && args[0] == "-d" {
+		base := filepath.Base(args[1])
+		if v, ok := m.plains[base]; ok {
+			return v, "", nil
+		}
+		return "", "", errors.New("missing fake sops profile: " + base)
+	}
+	raw, _ := io.ReadAll(stdin)
+	var target string
+	for i := 0; i < len(args)-1; i++ {
+		if args[i] == "--filename-override" {
+			target = filepath.Base(args[i+1])
+			break
+		}
+	}
+	if target == "" {
+		target = filepath.Base(args[len(args)-1])
+	}
+	m.plains[target] = string(raw)
+	var doc map[string]any
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		return "", "", err
+	}
+	enc := map[string]any{
+		"apiVersion": doc["apiVersion"],
+		"kind":       doc["kind"],
+		"metadata":   doc["metadata"],
+		"type":       doc["type"],
+		"stringData": map[string]string{},
+		"sops": map[string]any{
+			"age": []map[string]string{{"recipient": "age1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq"}},
+		},
+	}
+	if sd, ok := doc["stringData"].(map[string]any); ok {
+		outSD := enc["stringData"].(map[string]string)
+		for k := range sd {
+			outSD[k] = "ENC[AES256_GCM,data:mock]"
+		}
+	}
+	outBytes, err := yaml.Marshal(enc)
+	return string(outBytes), "", err
+}
+
+func TestWave1SecretsCloudflareR2AndRedaction(t *testing.T) {
+	f := newFixture(t)
+	copyExampleTemplates(t, f.repo)
+	sf := newMultiProfileSopsFake()
+	sf.plains["hub-core.sops.yaml"] = "apiVersion: v1\nkind: Secret\nmetadata:\n  name: hub-core\ntype: Opaque\nstringData:\n  DOMAIN: acme.test\n"
+	must(t, os.WriteFile(f.profile().FilePath, []byte("encrypted-hub-core\n"), 0o600))
+	f.runner = NewRunner(f.env, RunnerDeps{Exec: f.exec.exec, Self: "aitown-bin", HomeDir: f.home, SecretsRunner: sf.run})
+
+	snap, err := Inspect(context.Background(), f.env, f.runnerState())
+	must(t, err)
+	if snap.Next == nil || snap.Next.ID != "secrets.wave1" {
+		t.Fatalf("expected next=secrets.wave1 when hub-core exists, got %+v", snap.Next)
+	}
+
+	var wave1Action Action
+	for _, a := range f.runner.Actions(PhaseHub, snap) {
+		if a.ID == "secrets.wave1" {
+			wave1Action = a
+		}
+	}
+	if wave1Action.ID == "" || !wave1Action.Recommended {
+		t.Fatalf("expected secrets.wave1 recommended, got %+v", wave1Action)
+	}
+	for _, in := range wave1Action.Inputs {
+		if in.Key == "cloudflare_dns_token" || in.Key == "komodo_admin_password" {
+			t.Fatalf("hub-core input %q should be skipped when hub-core already exists", in.Key)
+		}
+	}
+
+	baseVals := func() map[string]string {
+		return map[string]string{
+			"gw_telegram_bot_token":  "111:hermes-bot-secret",
+			"spoke_cloudflare_token": "cf-spoke-tok",
+			"forgejo_admin_email":    "admin@acme.test",
+			"gitops_repo_url":        "https://github.com/acme/gitops.git",
+			"gitops_username":        "gitops-reader",
+			"gitops_pat":             "ghp-ro-pat",
+			"alert_bot_token":        "222:alert-bot-secret",
+			"alert_chat_id":          "-100123456",
+			"backup_provider":        secrets.BackupProviderCloudflareR2,
+			"r2_account_id":          "0123456789abcdef0123456789abcdef",
+			"r2_bucket":              "aitown-backups",
+			"r2_access_key_id":       canary,
+			"r2_secret_access_key":   canary,
+			"enable_cloudflared":     "no",
+		}
+	}
+
+	// Reject empty gateway credentials.
+	noGW := baseVals()
+	delete(noGW, "gw_telegram_bot_token")
+	if _, _, err := f.run("secrets.wave1", noGW, ""); err == nil || !strings.Contains(err.Error(), "at least one credential") {
+		t.Fatalf("expected gateway credential check error, got %v", err)
+	}
+
+	// Reject duplicate Telegram bot token.
+	dupBot := baseVals()
+	dupBot["alert_bot_token"] = dupBot["gw_telegram_bot_token"]
+	if _, _, err := f.run("secrets.wave1", dupBot, ""); err == nil || !strings.Contains(err.Error(), "differ") {
+		t.Fatalf("expected duplicate bot token check error, got %v", err)
+	}
+
+	// Valid Cloudflare R2 wave-1 encryption + dry-run verification + canary redaction.
+	res, evs, err := f.run("secrets.wave1", baseVals(), "")
+	must(t, err)
+	assertNoCanary(t, res, evs, nil, f)
+
+	hubBk := sf.plains["hub-backup.sops.yaml"]
+	forgeBk := sf.plains["spoke-backup-forge.sops.yaml"]
+	ciBk := sf.plains["spoke-backup-ci.sops.yaml"]
+	for _, want := range []struct {
+		text, needle string
+	}{
+		{hubBk, "s3:https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com/aitown-backups/hub"},
+		{hubBk, "AWS_DEFAULT_REGION: auto"},
+		{forgeBk, "s3:https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com/aitown-backups/spoke-forgejo"},
+		{forgeBk, "s3:https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com/aitown-backups/spoke-k3s"},
+		{ciBk, "s3:https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com/aitown-backups/spoke-woodpecker"},
+	} {
+		if !strings.Contains(want.text, want.needle) {
+			t.Fatalf("expected %q in backup payload:\n%s", want.needle, want.text)
+		}
+	}
+	gwPlain := sf.plains["hub-credential-gateway.sops.yaml"]
+	if !strings.Contains(gwPlain, "TELEGRAM_BOT_TOKEN") || strings.Contains(gwPlain, "ANTHROPIC_API_KEY") {
+		t.Fatalf("expected gateway to hold only supplied credentials, got:\n%s", gwPlain)
+	}
+}
+
+func TestWave2SecretsBootstrapAction(t *testing.T) {
+	f := newFixture(t)
+	copyExampleTemplates(t, f.repo)
+	sf := newMultiProfileSopsFake()
+
+	// Seed wave-1 profiles on disk so only wave-2 profiles are missing.
+	for _, p := range secrets.Catalog(f.repo) {
+		if p.Name == "spoke-cloudflared" || deferredProfile(p.Name) {
+			continue
+		}
+		must(t, os.WriteFile(p.FilePath, []byte("enc-"+p.Name), 0o600))
+		if p.Name == secrets.CredentialGatewayProfile {
+			sf.plains[filepath.Base(p.FilePath)] = "apiVersion: v1\nkind: Secret\nmetadata:\n  name: hub-credential-gateway\ntype: Opaque\nstringData:\n  TELEGRAM_BOT_TOKEN: 111:hermes-bot\n"
+		} else {
+			sf.plains[filepath.Base(p.FilePath)] = "apiVersion: v1\nkind: Secret\nmetadata:\n  name: " + p.Name + "\ntype: Opaque\nstringData:\n  k: v\n"
+		}
+	}
+	sf.plains["spoke-forgejo.sops.yaml"] = "apiVersion: v1\nkind: Secret\nmetadata:\n  name: forgejo-admin\n  namespace: forge\ntype: Opaque\nstringData:\n  username: aitown-admin\n  password: admin-secret-pw\n  email: admin@acme.test\n"
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/version":
+			_, _ = w.Write([]byte(`{"version":"11.0.2"}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/admin/users":
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{}`))
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/tokens"):
+			parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/v1/users/"), "/")
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"sha1":"tok-` + parts[0] + `"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/user/applications/oauth2":
+			_, _ = w.Write([]byte(`[]`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/user/applications/oauth2":
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"client_id":"wp-cid","client_secret":"wp-sec"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	cfg, err := config.Load(f.cfg)
+	must(t, err)
+	cfg.Forge.URL = srv.URL
+	must(t, config.Save(f.cfg, cfg))
+	f.env.Config = cfg
+	f.runner = NewRunner(f.env, RunnerDeps{Exec: f.exec.exec, Self: "aitown-bin", HomeDir: f.home, SecretsRunner: sf.run})
+
+	res, evs, err := f.run("secrets.wave2", map[string]string{
+		"renovate_github_token": canary,
+		"via_ssh_port_forward":  "no",
+	}, "")
+	must(t, err)
+	assertNoCanary(t, res, evs, nil, f)
+	if !strings.Contains(sf.plains["spoke-renovate.sops.yaml"], canary) {
+		t.Fatal("expected renovate token in encrypted payload")
+	}
+	if !strings.Contains(sf.plains["hub-hermes.sops.yaml"], "tok-engineer-bot") || !strings.Contains(sf.plains["spoke-woodpecker.sops.yaml"], "wp-sec") {
+		t.Fatal("expected wave-2 Forgejo bot tokens and Woodpecker OAuth secret")
 	}
 }

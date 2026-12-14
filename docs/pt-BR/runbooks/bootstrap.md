@@ -42,7 +42,7 @@ O repositório privado do GitOps precisa estar acessível antes da reconciliaç�
 
 **Somente Tailnet ou Cloudflare Tunnel.** Implantações somente Tailnet não usam nenhuma flag extra: o `cloudflared` fica com zero réplicas. Para usar o túnel, publique com `gitops publish --cloudflared` e passe `--cloudflared` para `release next` e `configure secrets init` (perfil `spoke-cloudflared`). Uma publicação posterior sem a flag mantém a escolha publicada; `--cloudflared=false` desliga o túnel. O `gitops render` não tem essa flag e sempre renderiza zero réplicas.
 
-Em um terminal interativo local (TTY), execute `./bin/aitown configure secrets init --bootstrap --gitops-repo "$GITOPS_URL"` para coletar automaticamente os cinco digests assinados de `Hub Images`, gerar `hub-core` em memória, ler credenciais externas mínimas de forma mascarada, derivar os quatro caminhos S3 do Restic a partir de um único bucket e criptografar os perfis da 1ª onda em SOPS+age. Qualquer agente ou script pode rodar `./bin/aitown release next --json` a cada passo para obter a próxima ação obrigatória (`agent`, `operator_terminal` ou `human_approval`).
+Na TUI (`./bin/aitown configure` -> Hub -> **Configure Wave-1 secrets (guided wizard)**), ou em um terminal interativo local (TTY) com `./bin/aitown configure secrets init --bootstrap --gitops-repo "$GITOPS_URL"`, o AI Town coleta automaticamente os cinco digests assinados de `Hub Images`, gera `hub-core` em memória, explica onde obter cada credencial, permite escolher **Cloudflare R2** (derivando os caminhos Restic `s3:https://<account-id>.r2.cloudflarestorage.com/<bucket>/{hub,spoke-forgejo,spoke-k3s,spoke-woodpecker}` e `AWS_DEFAULT_REGION=auto`) ou S3 genérico, e criptografa os perfis da 1ª onda em SOPS+age. Qualquer agente ou script pode rodar `./bin/aitown release next --json` a cada passo para obter a próxima ação obrigatória (`agent`, `operator_terminal` ou `human_approval`).
 
 Para uso manual/em lote, siga o [runbook de segredos](secrets.md) e os modelos de `secrets/examples/` (`secrets list`, `import-file`, `prepare --stdin [--bootstrap]`), sempre validando depois com simulação:
 
@@ -56,7 +56,7 @@ Para uso manual/em lote, siga o [runbook de segredos](secrets.md) e os modelos d
 - Mantenha os tokens de forge por papel e a senha do dashboard em `hub-hermes-env`. Coloque as chaves de API dos LLMs e credenciais de Telegram, Woodpecker e Firecrawl exclusivamente em `hub-credential-gateway`. Consulte o [ADR-0010](../adr/ADR-0010-credential-gateway-hermes-egress.md).
 - Use credenciais de backup separadas e confirme o acesso aos destinos. Nunca envie arquivos descriptografados aos agentes.
 
-**Primeira instalação sem credenciais do Forgejo.** `--bootstrap` adia `hub-hermes-env`, `spoke-woodpecker` e `spoke-renovate`, portanto a primeira execução aprovada da infraestrutura para em `awaiting-forge-credentials`. Após o Forgejo ficar acessível, execute `./bin/aitown configure secrets bootstrap-forgejo` no seu TTY (ele cria os 4 bots segregados e o app OAuth2 do Woodpecker via API e criptografa a 2ª onda, ou use `--via-ssh-port-forward`), gere novo plano e obtenha aprovação antes de retomar. Conclua a verificação antes de fechar o SSH público ou liberar a release.
+**Primeira instalação sem credenciais do Forgejo.** `--bootstrap` adia `hub-hermes-env`, `spoke-woodpecker` e `spoke-renovate`, portanto a primeira execução aprovada da infraestrutura para em `awaiting-forge-credentials`. Após o Forgejo ficar acessível, abra `./bin/aitown configure` -> Spoke -> **Provision Forgejo bots & Wave-2 secrets** (ou execute `./bin/aitown configure secrets bootstrap-forgejo` no seu TTY, com `--via-ssh-port-forward` se necessário — ambos criam os 4 bots segregados e o app OAuth2 do Woodpecker via API e criptografam a 2ª onda), gere novo plano e obtenha aprovação antes de retomar. Conclua a verificação antes de fechar o SSH público ou liberar a release.
 
 `--bootstrap` pertence somente a `configure secrets init` e `configure secrets prepare`. `configure plan`, `apply` e `resume` não têm essa flag: eles detectam sozinhos os perfis adiados.
 
@@ -111,16 +111,18 @@ Se a conexão falhar, pare e confira cada nó de forma independente. Aguarde 120
 
 ## Logins de modelos e Telegram após a implantação
 
-Os modelos primários da factory são logins de assinatura, não chaves de API do gateway: `architect-lead` e `engineer` usam `openai-codex`, e `reviewer` usa `nous`. Abra um shell no Hub com `./bin/aitown ssh --target hub`, faça login e reexecute o instalador da factory para os perfis de papel receberem as sessões:
+Os modelos primários da factory usam suas assinaturas pessoais em vez de chaves de API cobradas por token: `architect-lead` e `engineer` usam `openai-codex` + `claude-subscription-directsdk-experimental`, e `reviewer` usa `google-ai-ultra` (`gemini-4-neon`, mantendo as famílias de modelos estritamente disjuntas em relação ao `engineer`, com `nous` como fallback auxiliar). Abra um shell no Hub com `./bin/aitown ssh --target hub`, faça login e reexecute o instalador da factory para os perfis de papel receberem as sessões:
 
 ```bash
 sudo docker exec -it aitown-hermes hermes auth add openai-codex
+sudo docker exec -it aitown-hermes claude auth login
+sudo docker exec -it aitown-hermes hermes auth add google-ai-ultra
 sudo docker exec -it aitown-hermes hermes auth add nous
 cd /opt/aitown && sudo docker compose -f hub/compose.yaml run --rm hermes-bootstrap
 sudo docker restart aitown-hermes
 ```
 
-Mantenha `ANTHROPIC_API_KEY` e `KILOCODE_API_KEY` em `hub-credential-gateway` como fallback. Sem os logins, `architect-lead` e `engineer` só conseguem recorrer à Anthropic, e `reviewer` só ao Kilocode. Esses passos de login não foram exercitados em um Hub real: confirme que cada papel responde a uma tarefa.
+Deixe `ANTHROPIC_API_KEY` e `GOOGLE_API_KEY` vazias em `hub-credential-gateway` ao usar suas assinaturas Claude Pro/Max e Google AI Ultra (`KILOCODE_API_KEY` permanece como fallback auxiliar opcional). Observe que, se `secrets/hub-core.sops.yaml` foi gerado antes de `aitown-hermes` incluir `/usr/local/bin/claude`, faça commit e push para o workflow `Hub Images` construir e assinar a nova imagem e atualize `AITOWN_HERMES_DIGEST` em `hub-core` antes da implantação. Esses passos interativos de OAuth não foram exercitados em um Hub real: confirme que cada papel responde a uma tarefa.
 
 **Telegram.** Autorize sua conta antes de esperar respostas. Adicione `TELEGRAM_ALLOWED_USERS` (ids numéricos de usuário separados por vírgula) em `stringData` com `sops secrets/hub-hermes.sops.yaml` (criado pelo `bootstrap-forgejo`) e execute `./bin/aitown configure secrets apply --target hub`. Depois, no Hub, restaure as variáveis geradas e recrie o Hermes:
 

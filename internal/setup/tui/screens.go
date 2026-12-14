@@ -4,6 +4,9 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/url"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -11,6 +14,12 @@ import (
 	"github.com/charmbracelet/lipgloss"
 
 	"github.com/daviholandas/riseon.aitown/internal/setup"
+)
+
+var (
+	reTelegramBot = regexp.MustCompile(`^[0-9]+:[a-zA-Z0-9_-]+$`)
+	reR2Account   = regexp.MustCompile(`^[a-fA-F0-9]{16,64}$`)
+	reR2Bucket    = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$`)
 )
 
 func validateInput(in setup.Input, val string) error {
@@ -39,6 +48,36 @@ func validateInput(in setup.Input, val string) error {
 		d, err := time.ParseDuration(trimmed)
 		if err != nil || d <= 0 {
 			return errors.New("enter a valid positive duration (e.g. 30m, 24h)")
+		}
+	case "email":
+		at := strings.IndexByte(trimmed, '@')
+		if at <= 0 || at >= len(trimmed)-1 || strings.ContainsAny(trimmed, " \t\r\n") || !strings.Contains(trimmed[at+1:], ".") {
+			return errors.New("enter a valid email address (e.g. admin@yourdomain.com)")
+		}
+	case "telegram-bot":
+		if !reTelegramBot.MatchString(trimmed) {
+			return errors.New("enter a Telegram bot token in the format <digits>:<secret>")
+		}
+	case "nonzero-int":
+		if n, err := strconv.ParseInt(trimmed, 10, 64); err != nil || n == 0 {
+			return errors.New("enter a non-zero integer chat_id (negative for groups/channels)")
+		}
+	case "r2-account":
+		if !reR2Account.MatchString(trimmed) {
+			return errors.New("enter your 16-64 hex Cloudflare Account ID from the R2 dashboard")
+		}
+	case "r2-bucket":
+		if !reR2Bucket.MatchString(trimmed) {
+			return errors.New("enter a valid bucket name (3-63 lowercase letters, digits, hyphens)")
+		}
+	case "s3-url":
+		if !strings.HasPrefix(trimmed, "s3:https://") || len(trimmed) <= len("s3:https://") || !strings.Contains(strings.TrimPrefix(trimmed, "s3:https://"), "/") {
+			return errors.New("enter a URL starting with s3:https://<endpoint>/<bucket>")
+		}
+	case "https-repo-url":
+		u, err := url.Parse(trimmed)
+		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Path == "" {
+			return errors.New("enter a credential-free https:// Git repository URL")
 		}
 	}
 	return nil
@@ -331,7 +370,7 @@ func (m Model) renderFormScreen() string {
 		b.WriteByte('\n')
 	}
 	b.WriteByte('\n')
-	b.WriteString(s.muted.Render(truncatePlain("enter next/submit "+s.g.dot+" esc cancel", innerW)))
+	b.WriteString(s.muted.Render(truncatePlain("enter next/submit "+s.g.dot+" shift+tab back "+s.g.dot+" esc cancel", innerW)))
 	return b.String()
 }
 

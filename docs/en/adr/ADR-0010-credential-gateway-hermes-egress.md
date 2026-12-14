@@ -42,7 +42,7 @@ The goal is that a compromised Hermes process holds as few credentials as possib
    - Hermes loads the gateway's env file;
    - the gateway is writable, keeps capabilities, publishes ports or mounts `docker.sock`;
    - a route upstream is not `https`;
-   - the Hermes allowlist has a wildcard or a GitHub domain.
+   - the Hermes allowlist has a wildcard or a GitHub domain, or connects directly to a gateway upstream host unless the route explicitly sets `direct_oauth: true` (allowed solely for `anthropic` at `api.anthropic.com` and `google` at `generativelanguage.googleapis.com`, and strictly forbidden by `internal/credgateway/config.go` on `provenance`/fetch-capable, `tailnet`, or `telegram_path` routes).
 
    Each case has a mutation test.
 
@@ -50,7 +50,7 @@ The goal is that a compromised Hermes process holds as few credentials as possib
 
 - **Positive:** a compromised Hermes process no longer yields an LLM API key, the Telegram token or the Woodpecker token, and it can only reach allowlisted hosts. Keys are confined to a small, reviewable component that only Hermes can reach.
 - **Residual risks:**
-  - **OAuth subscription tiers stay in Hermes.** These are `openai-codex` (ChatGPT) and `nous` (Nous Portal). Hermes refreshes their tokens itself and keeps them in `hermes-home`, so the gateway cannot inject them. They can only be sent to their own hosts. Moving those tiers to API keys would bring them behind the gateway.
+  - **OAuth subscription tiers stay in Hermes.** These are `openai-codex` (ChatGPT), `claude-subscription-directsdk` (Claude Pro/Max under `/var/lib/aitown/hermes-home/claude`), `google-ai-ultra` (Google AI Ultra), and `nous` (Nous Portal). Hermes refreshes their tokens itself and keeps them in `hermes-home`, so the gateway cannot inject them. Dual-mode routes (`anthropic` and `google`) opt in via `direct_oauth: true` so direct subscription users can reach `api.anthropic.com` and `generativelanguage.googleapis.com` through `hermes-egress-proxy` without weakening gateway isolation for fetch-capable (`api.firecrawl.dev`) or non-OAuth routes. Moving those tiers to API keys brings them behind the gateway.
   - **The per-role forge tokens and the dashboard password stay in Hermes.** The factory plugin uses the acting role's token in-process and forwards it per exec to that role's sandbox. A follow-up (phase 2) is broker-minted, per-sandbox, short-lived capability tokens.
   - **Allowlisted hosts are still theoretical exfiltration channels.** The list is kept to hosts whose content an attacker cannot read back, and every addition is a reviewed change.
   - **The gateway is a high-value target.** It holds every API key in memory; that is mitigated by its size, read-only container, no published ports and reachability only from `aitown-hermes-net`.

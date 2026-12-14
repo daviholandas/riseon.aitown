@@ -9,13 +9,16 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/daviholandas/riseon.aitown/internal/config"
+	"github.com/daviholandas/riseon.aitown/internal/secrets"
 )
 
 type actionRunner struct {
@@ -79,6 +82,7 @@ var actionSpecs = []Action{
 		{Key: "komodo_admin_password", Label: "Komodo admin password", Secret: true, Help: "Leave empty to generate one."},
 		{Key: "image_prefix", Label: "Image registry prefix", Required: true, Help: "e.g. ghcr.io/<owner>"},
 		{Key: "repository", Label: "Repository", Required: true, Validate: "repo", Help: "<owner>/<repo> that built the images."}}, digestInputs...)},
+	{ID: "secrets.wave1", Phase: PhaseHub, Title: "Configure Wave-1 secrets (guided wizard)", Why: "Collects external tokens & R2/S3 backup settings once, generates random passwords, and encrypts all wave-1 SOPS profiles locally."},
 	{ID: "hub.secrets", Phase: PhaseHub, Title: "Send the secrets to the Hub", Why: "Streams the decrypted profiles over SSH; the age key stays here."},
 	{ID: "hub.bring-up", Phase: PhaseHub, Title: "Bring up the Hub", Why: "Provisions the Hub and finishes tailnet enrolment in one pass.", TwoStep: true},
 
@@ -94,6 +98,7 @@ var actionSpecs = []Action{
 	{ID: "spoke.install-tools", Phase: PhaseSpoke, Title: "Install the Spoke's tools", Why: "The tools K3s and GitOps need."},
 	{ID: "spoke.provision", Phase: PhaseSpoke, Title: "Provision the Spoke", Why: "Installs K3s, Argo CD and the platform from your private GitOps repository.", TwoStep: true, Inputs: []Input{
 		{Key: "gitops_repo", Label: "Private GitOps repository URL", Required: true, Validate: "repo-url"}}},
+	{ID: "secrets.wave2", Phase: PhaseSpoke, Title: "Provision Forgejo bots & Wave-2 secrets", Why: "Creates 4 least-privilege Forgejo bots + Woodpecker OAuth2 via API and encrypts hub-hermes-env, spoke-woodpecker, and spoke-renovate."},
 	{ID: "spoke.secrets", Phase: PhaseSpoke, Title: "Send the secrets to the Spoke", Why: "Applies the encrypted Spoke profiles."},
 
 	{ID: "sec.lockdown", Phase: PhaseSecurity, Title: "Lock SSH down to the tailnet", Why: "Closes public port 22 on both servers.", TwoStep: true},
@@ -101,7 +106,7 @@ var actionSpecs = []Action{
 }
 
 var gates = map[string]gate{
-	"deployment": {[]string{"hub.hostkey", "spoke.hostkey", "hub.profile", "sops.generated"}, "spoke.up"},
+	"deployment": {[]string{"hub.hostkey", "spoke.hostkey", "hub.profile", "secrets.wave1", "sops.generated"}, "spoke.up"},
 	"ws.ssh-key": {nil, "ssh.keypair"}, "ws.age-key": {nil, "age.keypair"}, "ws.config": {nil, "config.valid"},
 	"provider.discover": {[]string{"config.valid"}, "vps.addresses"}, "provider.manual": {[]string{"config.valid"}, "vps.addresses"},
 	"dns.settings": {[]string{"config.valid"}, "dns.zone"}, "dns.render": {[]string{"dns.zone", "ssh.keypair", "age.keypair"}, "tfvars.generated"},
@@ -109,13 +114,14 @@ var gates = map[string]gate{
 	"hub.host-init":     {[]string{"hub.hostkey"}, "hub.host-init"},
 	"hub.sync":          {[]string{"hub.host-init"}, ""}, "hub.install-tools": {[]string{"hub.host-init"}, ""},
 	"hub.secrets-init": {[]string{"hub.hostkey", "sops.generated"}, "hub.profile"},
+	"secrets.wave1":    {[]string{"hub.hostkey", "spoke.hostkey", "sops.generated"}, "secrets.wave1"},
 	"hub.secrets":      {[]string{"hub.profile", "hub.host-init"}, ""},
 	"hub.bring-up":     {[]string{"hub.profile", "hub.host-init", "sops.generated"}, "hub.up"},
 	"tailnet.join":     {[]string{"hub.host-init"}, "tailnet.spoke"}, "tailnet.switch": {[]string{"tailnet.hub", "tailnet.spoke"}, ""},
 	"spoke.trust-hostkey": {[]string{"vps.addresses", "ssh.keypair"}, "spoke.hostkey"},
 	"spoke.host-init":     {[]string{"spoke.hostkey"}, "spoke.host-init"},
 	"spoke.sync":          {[]string{"spoke.host-init"}, ""}, "spoke.install-tools": {[]string{"spoke.host-init"}, ""},
-	"spoke.provision": {[]string{"spoke.host-init", "hub.up"}, "spoke.up"}, "spoke.secrets": {[]string{"spoke.host-init"}, ""},
+	"spoke.provision": {[]string{"spoke.host-init", "hub.up"}, "spoke.up"}, "secrets.wave2": {[]string{"hub.up"}, "secrets.wave2"}, "spoke.secrets": {[]string{"spoke.host-init"}, ""},
 	"sec.lockdown": {[]string{"spoke.up", "tailnet.hub", "tailnet.spoke"}, "sec.lockdown"}, "sec.audit": {nil, ""},
 }
 
@@ -131,6 +137,7 @@ func (r *actionRunner) Actions(phase PhaseID, snap Snapshot) []Action {
 		}
 	}
 	cfg := freshConfig(r.env)
+	st := r.load()
 	var out []Action
 	recommended := false
 	for _, spec := range actionSpecs {
@@ -138,7 +145,14 @@ func (r *actionRunner) Actions(phase PhaseID, snap Snapshot) []Action {
 			continue
 		}
 		a := spec
-		a.Inputs = append([]Input(nil), spec.Inputs...)
+		switch a.ID {
+		case "secrets.wave1":
+			a.Inputs = wave1Inputs(r.env.RepoRoot, cfg, st)
+		case "secrets.wave2":
+			a.Inputs = wave2Inputs()
+		default:
+			a.Inputs = append([]Input(nil), spec.Inputs...)
+		}
 		for i := range a.Inputs {
 			switch a.Inputs[i].Key {
 			case "domain":
@@ -173,8 +187,12 @@ func (r *actionRunner) Actions(phase PhaseID, snap Snapshot) []Action {
 				break
 			}
 		}
-		if a.Disabled == "" && (a.ID == "ws.ssh-key" || a.ID == "ws.age-key") && done[g.done] {
-			a.Disabled = "Already created"
+		if a.Disabled == "" && (a.ID == "ws.ssh-key" || a.ID == "ws.age-key" || a.ID == "secrets.wave1" || a.ID == "secrets.wave2") && done[g.done] {
+			if a.ID == "secrets.wave1" || a.ID == "secrets.wave2" {
+				a.Disabled = "Already encrypted"
+			} else {
+				a.Disabled = "Already created"
+			}
 		}
 		if a.Disabled == "" && !recommended && g.done != "" && !done[g.done] {
 			a.Recommended, recommended = true, true
@@ -201,6 +219,7 @@ var (
 	reHost        = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$`)
 	reHash        = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	reTokenID     = regexp.MustCompile(`^[A-Za-z0-9_-]{8,64}$`)
+	reTelegramBot = regexp.MustCompile(`^[0-9]+:[a-zA-Z0-9_-]+$`)
 )
 
 func validInput(kind, v string) bool {
@@ -220,10 +239,27 @@ func validInput(kind, v string) bool {
 		return reRepo.MatchString(v)
 	case "repo-url":
 		return reRepoURL.MatchString(v)
+	case "https-repo-url":
+		u, err := url.Parse(v)
+		return err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil && u.RawQuery == "" && u.Fragment == "" && u.Path != ""
 	case "target":
 		return v == "hub" || v == "spoke" || v == "workstation"
 	case "token-id":
 		return reTokenID.MatchString(v)
+	case "email":
+		at := strings.IndexByte(v, '@')
+		return at > 0 && at < len(v)-1 && !strings.ContainsAny(v, " \t\r\n") && strings.Contains(v[at+1:], ".")
+	case "telegram-bot":
+		return reTelegramBot.MatchString(v)
+	case "nonzero-int":
+		n, err := strconv.ParseInt(v, 10, 64)
+		return err == nil && n != 0
+	case "r2-account":
+		return secrets.IsValidR2AccountID(v)
+	case "r2-bucket":
+		return secrets.IsValidR2Bucket(v)
+	case "s3-url":
+		return secrets.IsValidS3BaseURL(v)
 	}
 	return true
 }
@@ -236,11 +272,30 @@ func (r *actionRunner) Run(ctx context.Context, req RunRequest, emit func(Event)
 	if !ok {
 		return Result{}, errors.New("unknown action")
 	}
+	snap, err := inspect(ctx, r.env, r.load())
+	if err != nil {
+		return Result{}, err
+	}
+	var liveAction Action
+	foundAction := false
+	for _, a := range r.Actions(spec.Phase, snap) {
+		if a.ID == spec.ID {
+			liveAction = a
+			foundAction = true
+			break
+		}
+	}
+	if !foundAction {
+		liveAction = spec
+	}
 	vals := req.Values
 	if vals == nil {
 		vals = map[string]string{}
 	}
-	for _, in := range spec.Inputs {
+	for _, in := range liveAction.Inputs {
+		if in.WhenKey != "" && strings.TrimSpace(vals[in.WhenKey]) != in.WhenValue {
+			continue
+		}
 		v := strings.TrimSpace(vals[in.Key])
 		vals[in.Key] = v
 		if v == "" {
@@ -249,21 +304,15 @@ func (r *actionRunner) Run(ctx context.Context, req RunRequest, emit func(Event)
 			}
 			continue
 		}
-		if !in.Secret && strings.HasPrefix(v, "-") {
+		if !in.Secret && in.Validate != "nonzero-int" && strings.HasPrefix(v, "-") {
 			return Result{}, fmt.Errorf("%s must not start with '-'", in.Label)
 		}
 		if in.Validate != "" && !validInput(in.Validate, v) {
 			return Result{}, fmt.Errorf("%s is not valid", in.Label)
 		}
 	}
-	snap, err := inspect(ctx, r.env, r.load())
-	if err != nil {
-		return Result{}, err
-	}
-	for _, a := range r.Actions(spec.Phase, snap) {
-		if a.ID == spec.ID && a.Disabled != "" && !(spec.ID == "hub.bring-up" && r.load().BringUp != "") {
-			return Result{}, errors.New(a.Disabled)
-		}
+	if liveAction.Disabled != "" && !(spec.ID == "hub.bring-up" && r.load().BringUp != "") {
+		return Result{}, errors.New(liveAction.Disabled)
 	}
 	if spec.ID == "sec.lockdown" {
 		unlock, e := deploymentLock(r.statePath + ".lock")
@@ -527,6 +576,10 @@ func (r *actionRunner) runAction(ctx context.Context, id string, v map[string]st
 	case "hub.secrets-init":
 		msg, err := r.initHubCore(ctx, cfg, v, emit)
 		return Result{Message: msg, Changed: []string{"secrets/hub-core.sops.yaml"}}, err
+	case "secrets.wave1":
+		return r.runWave1Secrets(ctx, cfg, v, emit)
+	case "secrets.wave2":
+		return r.runWave2Secrets(ctx, cfg, v, emit)
 	case "hub.secrets", "spoke.secrets":
 		_, err := cmd("Send the secrets", "configure", "secrets", "apply", "--target", targetOf(id))
 		return Result{Message: "Secrets applied"}, err

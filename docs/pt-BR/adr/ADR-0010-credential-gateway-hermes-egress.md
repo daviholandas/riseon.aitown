@@ -64,7 +64,7 @@ O objetivo é que um processo Hermes comprometido tenha o mínimo de credenciais
    - o Hermes carregar o arquivo env do gateway;
    - o gateway for gravável, mantiver capabilities, publicar portas ou montar o `docker.sock`;
    - um upstream de rota não for `https`;
-   - a allowlist do Hermes tiver curinga ou domínio do GitHub.
+   - a allowlist do Hermes tiver curinga, domínio do GitHub ou conectar diretamente a um host atendido pelo gateway sem `direct_oauth: true` explícito na rota (permitido somente para `anthropic` em `api.anthropic.com` e `google` em `generativelanguage.googleapis.com`, e proibido por `internal/credgateway/config.go` em rotas com `provenance`/fetch, `tailnet` ou `telegram_path`).
 
    Cada caso tem um teste de mutação.
 
@@ -72,7 +72,7 @@ O objetivo é que um processo Hermes comprometido tenha o mínimo de credenciais
 
 - **Positivas:** um processo Hermes comprometido não entrega mais chave de API de LLM, token do Telegram nem token do Woodpecker, e só alcança hosts da allowlist. As chaves ficam num componente pequeno e revisável que só o Hermes alcança.
 - **Riscos residuais:**
-  - **Os planos por assinatura via OAuth continuam no Hermes.** São o `openai-codex` (ChatGPT) e o `nous` (Nous Portal). O próprio Hermes renova esses tokens e os guarda no `hermes-home`, então o gateway não consegue injetá-los. Eles só podem ir para os próprios hosts. Passar esses níveis para chaves de API os colocaria atrás do gateway.
+  - **Os planos por assinatura via OAuth continuam no Hermes.** São o `openai-codex` (ChatGPT), `claude-subscription-directsdk` (Claude Pro/Max em `/var/lib/aitown/hermes-home/claude`), `google-ai-ultra` (Google AI Ultra) e `nous` (Nous Portal). O próprio Hermes renova esses tokens e os guarda no `hermes-home`, então o gateway não consegue injetá-los. As rotas de modo duplo (`anthropic` e `google`) declaram `direct_oauth: true` para que usuários por assinatura direta alcancem `api.anthropic.com` e `generativelanguage.googleapis.com` via `hermes-egress-proxy`, sem relaxar o isolamento de rotas fetch-capable (`api.firecrawl.dev`) nem de outros segredos. Passar esses níveis para chaves de API os colocaria atrás do gateway.
   - **Os tokens de forge por papel e a senha do dashboard continuam no Hermes.** O plugin da factory usa o token do papel em ação dentro do processo e o repassa, por exec, para o sandbox desse papel. A continuação prevista (fase 2) são tokens de capacidade curtos, por sandbox, emitidos pelo broker.
   - **Os hosts da allowlist ainda são canais teóricos de exfiltração.** A lista se limita a hosts cujo conteúdo um atacante não consegue ler de volta, e toda inclusão é uma mudança revisada.
   - **O gateway vira um alvo de alto valor.** Ele guarda toda chave de API em memória; isso é mitigado pelo tamanho reduzido, container somente leitura, nenhuma porta publicada e alcance apenas pela `aitown-hermes-net`.

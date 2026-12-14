@@ -185,18 +185,19 @@ func TestRunInitWizardRealSopsEndToEnd(t *testing.T) {
 			"111:hermes-bot",  // TELEGRAM_BOT_TOKEN
 			"",                // spoke-cloudflare (reuse hub-core cf-token-init)
 			"ro-pat-secret",   // spoke-argocd-repo password
-			"AKIATESTKEY",     // S3 access key
-			"S3SECRETVALUE",   // S3 secret
+			"R2ACCESSKEY",     // Cloudflare R2 Access Key ID (AWS_ACCESS_KEY_ID)
+			"R2SECRETVALUE",   // Cloudflare R2 Secret Access Key (AWS_SECRET_ACCESS_KEY)
 			"111:hermes-bot",  // intentionally duplicate bot_token (must be rejected & re-prompted)
 			"222:alert-bot",   // dedicated Alertmanager bot_token
 		},
 		lines: []string{
-			"",                                  // spoke-forgejo email default (admin@acme.test)
-			"",                                  // spoke-argocd-repo url default (GitOpsRepo)
-			"",                                  // spoke-argocd-repo username default (gitops-reader)
-			"s3:https://s3.acme.test/backups",   // S3 base URL
-			"us-east-1",                         // S3 region
-			"-100777888999",                     // Alertmanager chat_id
+			"",                                 // spoke-forgejo email default (admin@acme.test)
+			"",                                 // spoke-argocd-repo url default (GitOpsRepo)
+			"",                                 // spoke-argocd-repo username default (gitops-reader)
+			"",                                 // backup storage provider default (cloudflare-r2)
+			"0123456789abcdef0123456789abcdef", // Cloudflare Account ID
+			"aitown-backups",                   // Cloudflare R2 bucket name
+			"-100777888999",                    // Alertmanager chat_id
 		},
 	}
 
@@ -215,13 +216,15 @@ func TestRunInitWizardRealSopsEndToEnd(t *testing.T) {
 		t.Fatalf("unexpected wizard report: %+v", rep)
 	}
 
-	// Verify derived bucket path on spoke-backup-forge and reused Cloudflare token.
+	// Verify derived Cloudflare R2 bucket paths on spoke-backup-forge and reused Cloudflare token.
 	plainForgeBackup, err := Decrypt(context.Background(), nil, filepath.Join(repo, "secrets", "spoke-backup-forge.sops.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(plainForgeBackup, "s3:https://s3.acme.test/backups/spoke-forgejo") || !strings.Contains(plainForgeBackup, "s3:https://s3.acme.test/backups/spoke-k3s") {
-		t.Fatalf("expected derived Restic paths, got:\n%s", plainForgeBackup)
+	wantForge := "s3:https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com/aitown-backups/spoke-forgejo"
+	wantK3s := "s3:https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com/aitown-backups/spoke-k3s"
+	if !strings.Contains(plainForgeBackup, wantForge) || !strings.Contains(plainForgeBackup, wantK3s) || !strings.Contains(plainForgeBackup, "AWS_DEFAULT_REGION: auto") {
+		t.Fatalf("expected derived Restic R2 paths and auto region, got:\n%s", plainForgeBackup)
 	}
 	plainHubCore, err := Decrypt(context.Background(), nil, filepath.Join(repo, "secrets", "hub-core.sops.yaml"))
 	if err != nil {
@@ -229,5 +232,46 @@ func TestRunInitWizardRealSopsEndToEnd(t *testing.T) {
 	}
 	if !strings.Contains(plainHubCore, "cf-token-init") || !strings.Contains(plainHubCore, "sha256:"+d) {
 		t.Fatalf("expected hub-core values encrypted cleanly, got:\n%s", plainHubCore)
+	}
+
+	// Verify generic S3-compatible provider also works cleanly.
+	s3Repo := setupPrepareRepo(t)
+	s3Prompts := &stubPromptIO{
+		tty: true,
+		secrets: []string{
+			"cf-token-init",
+			"",
+			"", "", "", "", "", "", "111:hermes-bot",
+			"",
+			"ro-pat-secret",
+			"AKIATESTKEY",
+			"S3SECRETVALUE",
+			"222:alert-bot",
+		},
+		lines: []string{
+			"", "", "",
+			"s3",
+			"s3:https://s3.acme.test/backups",
+			"eu-central-1",
+			"-100777888999",
+		},
+	}
+	s3Rep, err := RunInitWizard(context.Background(), s3Prompts, InitWizardOptions{
+		Repo:         s3Repo,
+		Config:       cfg,
+		AgeRecipient: recipient,
+		GitOpsRepo:   "https://github.com/acme/gitops-private.git",
+		Bootstrap:    true,
+		RunDigests:   fakeGH,
+	})
+	if err != nil || s3Rep.Status != "encrypted" {
+		t.Fatalf("RunInitWizard S3 failed: %v (%+v)", err, s3Rep)
+	}
+	plainHubBackup, err := Decrypt(context.Background(), nil, filepath.Join(s3Repo, "secrets", "hub-backup.sops.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(plainHubBackup, "s3:https://s3.acme.test/backups/hub") || !strings.Contains(plainHubBackup, "AWS_DEFAULT_REGION: eu-central-1") {
+		t.Fatalf("expected S3 hub path and region, got:\n%s", plainHubBackup)
 	}
 }

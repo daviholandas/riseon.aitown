@@ -42,7 +42,7 @@ The private GitOps repository must be reachable before the Spoke can reconcile. 
 
 **Tailnet-only or Cloudflare Tunnel.** Tailnet-only deployments pass no extra flag: `cloudflared` stays at zero replicas. For a tunnel, publish with `gitops publish --cloudflared` and pass `--cloudflared` to `release next` and `configure secrets init` (profile `spoke-cloudflared`). A later publish without the flag keeps the published choice; `--cloudflared=false` turns the tunnel off. `gitops render` has no such flag and always renders zero replicas.
 
-On a local interactive terminal (TTY), run `./bin/aitown configure secrets init --bootstrap --gitops-repo "$GITOPS_URL"` to fetch the five signed `Hub Images` digests automatically, generate `hub-core` in memory, collect minimal external credentials via masked prompts, derive the four Restic S3 paths from one bucket, and encrypt wave-1 profiles in SOPS+age. Any agent or script can run `./bin/aitown release next --json` at each step to obtain the next required action (`agent`, `operator_terminal`, or `human_approval`).
+In the TUI (`./bin/aitown configure` -> Hub -> **Configure Wave-1 secrets (guided wizard)**), or on a local interactive terminal (TTY) with `./bin/aitown configure secrets init --bootstrap --gitops-repo "$GITOPS_URL"`, AI Town fetches the five signed `Hub Images` digests automatically, generates `hub-core` in memory, explains where to obtain each credential, lets you pick **Cloudflare R2** (deriving the `https://<account-id>.r2.cloudflarestorage.com/<bucket>/{hub,spoke-forgejo,spoke-k3s,spoke-woodpecker}` Restic paths and `AWS_DEFAULT_REGION=auto`) or generic S3, and encrypts wave-1 profiles in SOPS+age. Any agent or script can run `./bin/aitown release next --json` at each step to obtain the next required action (`agent`, `operator_terminal`, or `human_approval`).
 
 For manual/batch use, follow the [secrets runbook](secrets.md) and the templates under `secrets/examples/` (`secrets list`, `import-file`, `prepare --stdin [--bootstrap]`), always verifying afterwards with dry-run:
 
@@ -56,7 +56,7 @@ For manual/batch use, follow the [secrets runbook](secrets.md) and the templates
 - Keep role-specific forge tokens and the dashboard password in `hub-hermes-env`. Put LLM API keys, Telegram, Woodpecker and Firecrawl credentials only in `hub-credential-gateway`. See [ADR-0010](../adr/ADR-0010-credential-gateway-hermes-egress.md).
 - Use separate backup credentials and confirm that the backup destinations are accessible. Never send decrypted files to agents.
 
-**First installation without Forgejo credentials.** `--bootstrap` defers `hub-hermes-env`, `spoke-woodpecker` and `spoke-renovate`, so the first approved infrastructure run stops at `awaiting-forge-credentials`. After Forgejo is reachable, run `./bin/aitown configure secrets bootstrap-forgejo` on your TTY (it creates the 4 role-segregated bots and Woodpecker OAuth2 app via API and encrypts wave-2 profiles, or pass `--via-ssh-port-forward`), generate a fresh plan and obtain approval before resuming. Complete verification before SSH lockdown or release.
+**First installation without Forgejo credentials.** `--bootstrap` defers `hub-hermes-env`, `spoke-woodpecker` and `spoke-renovate`, so the first approved infrastructure run stops at `awaiting-forge-credentials`. After Forgejo is reachable, run `./bin/aitown configure` -> Spoke -> **Provision Forgejo bots & Wave-2 secrets** (or `./bin/aitown configure secrets bootstrap-forgejo` on your TTY, with `--via-ssh-port-forward` if needed — it creates the 4 role-segregated bots and Woodpecker OAuth2 app via API and encrypts wave-2 profiles), generate a fresh plan and obtain approval before resuming. Complete verification before SSH lockdown or release.
 
 `--bootstrap` belongs only to `configure secrets init` and `configure secrets prepare`. `configure plan`, `apply` and `resume` have no such flag: they detect the deferred profiles themselves.
 
@@ -111,16 +111,18 @@ If a connection fails, stop and verify each node independently. Allow 120 second
 
 ## Model logins and Telegram after deployment
 
-The factory's primary models are subscription logins, not gateway API keys: `architect-lead` and `engineer` use `openai-codex`, and `reviewer` uses `nous`. Open a shell on the Hub with `./bin/aitown ssh --target hub` and log in, then re-run the factory installer so the role profiles receive the sessions:
+The factory's primary models use your personal subscriptions rather than pay-per-token API keys: `architect-lead` and `engineer` use `openai-codex` + `claude-subscription-directsdk-experimental`, and `reviewer` uses `google-ai-ultra` (`gemini-4-neon`, keeping model families strictly disjoint from `engineer`, with `nous` as auxiliary fallback). Open a shell on the Hub with `./bin/aitown ssh --target hub` and sign in, then re-run the factory installer so the role profiles receive the sessions:
 
 ```bash
 sudo docker exec -it aitown-hermes hermes auth add openai-codex
+sudo docker exec -it aitown-hermes claude auth login
+sudo docker exec -it aitown-hermes hermes auth add google-ai-ultra
 sudo docker exec -it aitown-hermes hermes auth add nous
 cd /opt/aitown && sudo docker compose -f hub/compose.yaml run --rm hermes-bootstrap
 sudo docker restart aitown-hermes
 ```
 
-Keep `ANTHROPIC_API_KEY` and `KILOCODE_API_KEY` in `hub-credential-gateway` as fallbacks. Without the logins, `architect-lead` and `engineer` can only fall back to Anthropic, and `reviewer` only to Kilocode. These login steps were not exercised against a live Hub: confirm that each role answers a task.
+Leave `ANTHROPIC_API_KEY` and `GOOGLE_API_KEY` unset in `hub-credential-gateway` when using your Claude Pro/Max and Google AI Ultra subscriptions (`KILOCODE_API_KEY` remains an optional auxiliary fallback). Note that if `secrets/hub-core.sops.yaml` was generated before `aitown-hermes` included `/usr/local/bin/claude`, commit and push so `Hub Images` builds and signs the updated image, then refresh `AITOWN_HERMES_DIGEST` in `hub-core` before deploying. These interactive OAuth steps were not exercised against a live Hub: confirm that each role answers a task.
 
 **Telegram.** Allow your account before expecting replies. Add `TELEGRAM_ALLOWED_USERS` (comma-separated numeric user ids) under `stringData` with `sops secrets/hub-hermes.sops.yaml` (created by `bootstrap-forgejo`) and run `./bin/aitown configure secrets apply --target hub`. Then, on the Hub, restore the generated variables and recreate Hermes:
 

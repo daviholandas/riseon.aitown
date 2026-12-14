@@ -79,7 +79,7 @@ def test_no_credentials_or_runtime_state_shipped(name):
 def test_claude_never_via_antigravity_and_no_hidden_router(name):
     for provider, model in all_routes(cfg(name)):
         if "claude" in model:
-            assert provider == "anthropic", (provider, model)
+            assert provider in ("anthropic", "claude-subscription-directsdk-experimental"), (provider, model)
         assert not model.startswith("kilo-auto/"), model
 
 
@@ -195,8 +195,12 @@ def test_plugins_pinned_to_full_sha_and_known_profiles():
     assert plugins["aitown-sandbox"]["profiles"] == ["architect-lead", "engineer", "reviewer"]
     assert plugins["aitown-governance"]["profiles"] == ["architect-lead", "engineer", "reviewer"]
     assert plugins["google"]["profiles"] == ["architect-lead", "engineer", "reviewer"]
+    assert plugins["google"]["dashboard_home"] is True
+    assert plugins["claude-subscription-directsdk"]["profiles"] == ["architect-lead", "engineer"]
+    assert plugins["claude-subscription-directsdk"]["dashboard_home"] is True
     assert plugins["hermes-mobile-app-connector"]["profiles"] == ["architect-lead"]
     assert plugins["hermes-mobile-app-connector"]["dashboard_home"] is True
+    assert "claude-subscription-directsdk" not in cfg("reviewer")["plugins"]["enabled"]
     # Long-term memory is Lead-only (ADR-0009).
     assert plugins["holographic"]["profiles"] == ["architect-lead"]
     assert "hermes-mobile-app-connector" in cfg("architect-lead")["plugins"]["enabled"]
@@ -220,9 +224,17 @@ def test_plugins_pinned_to_full_sha_and_known_profiles():
     assert cfg("architect-lead")["plugins"]["entries"]["hermes-security"]["allow_gateway_injection"] is False
     reviewer_provider = cfg("reviewer")["model"]["provider"]
     native_providers = {"nous", "openai-codex", "anthropic", "kilocode", "openrouter"}
+    plugin_providers = {
+        "google": {"gemini", "google-ai-ultra"},
+        "claude-subscription-directsdk": {"claude-subscription-directsdk-experimental"},
+    }
     assert (
         reviewer_provider in native_providers
-        or any(reviewer_provider == n and "reviewer" in s["profiles"] for n, s in plugins.items())
+        or any(
+            (reviewer_provider == n or reviewer_provider in plugin_providers.get(n, set()))
+            and "reviewer" in s["profiles"]
+            for n, s in plugins.items()
+        )
     )
 
 
@@ -284,9 +296,9 @@ def test_auxiliary_triage_specifier_and_decomposer_configured():
     lead_policy = yaml.safe_load((REPO / "config" / "config-policy" / "architect-lead.yaml").read_text(encoding="utf-8"))
     lead_cfg = cfg("architect-lead")
     expected_chain = [
-        {"provider": "kilocode", "model": "qwen/qwen3.8-flash"},
+        {"provider": "google-ai-ultra", "model": "gemini-3.5-flash-lite"},
         {"provider": "nous", "model": "deepseek/deepseek-v4.1-flash"},
-        {"provider": "nous", "model": "google/gemini-4-argon"},
+        {"provider": "kilocode", "model": "qwen/qwen3.8-flash"},
     ]
     expected_slot = {
         "provider": "openai-codex",
@@ -307,7 +319,7 @@ def test_auxiliary_triage_specifier_and_decomposer_configured():
         assert lead_policy["defaults"]["auxiliary"][aux_key] == expected_slot
         assert lead_cfg["auxiliary"][aux_key] == expected_slot
         providers = {fb["provider"] for fb in expected_slot["fallback_chain"]}
-        assert {"kilocode", "nous"} <= providers
+        assert {"google-ai-ultra", "kilocode", "nous"} <= providers
         assert expected_slot["provider"] not in providers
         assert not any(str(fb["provider"]).startswith("antigravity-") or str(fb["model"]).startswith("kilo-auto/") for fb in expected_slot["fallback_chain"])
 

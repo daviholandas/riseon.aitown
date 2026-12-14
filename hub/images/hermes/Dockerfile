@@ -44,6 +44,17 @@ RUN curl -fsSL --retry 3 -o /tmp/sqlite.tar.gz \
     make install && \
     rm -rf /opt/sqlite/bin /opt/sqlite/include /opt/sqlite/share /opt/sqlite/lib/pkgconfig /tmp/sqlite*
 
+# Official Claude Code standalone binary (verified against security/artifacts.lock.yaml) for
+# `claude-subscription-directsdk` (stateless Claude Pro/Max subscription transport).
+ARG CLAUDE_CODE_VERSION=2.1.346
+ARG CLAUDE_CODE_SHA256=b76dfbed1b73751a5485bb8d44ea15325854909ac82010a77143b6210c220d06
+RUN curl -fsSL --retry 3 -o /tmp/claude \
+      "https://downloads.claude.ai/claude-code-releases/${CLAUDE_CODE_VERSION}/linux-x64/claude" && \
+    echo "${CLAUDE_CODE_SHA256}  /tmp/claude" | sha256sum -c - && \
+    install -d /opt/claude-code && \
+    install -m 0755 /tmp/claude /opt/claude-code/claude && \
+    rm -f /tmp/claude
+
 # 1. Hash-locked dependencies (hermes-agent's own vetted dependency set + PyYAML, cryptography, numpy,
 #    snowballstemmer, and its pinned build backend). pip refuses any artifact whose hash differs.
 COPY hub/images/hermes/requirements.txt /tmp/requirements.txt
@@ -188,6 +199,7 @@ db.close()"
 COPY --from=builder /opt/venv /opt/venv
 COPY --from=builder /opt/hermes-agent /opt/hermes-agent
 COPY --from=builder /opt/hermes-runtime /opt/hermes-runtime
+COPY --from=builder /opt/claude-code/claude /usr/local/bin/claude
 ENV PATH="/opt/venv/bin:${PATH}"
 
 # Image provenance marker (read by Hermes >= 1.0 outside HERMES_HOME and the checkout): this filesystem comes from an
@@ -199,7 +211,7 @@ RUN mkdir -p /etc/hermes && \
 
 RUN groupadd --gid 1000 aitown && \
     useradd --uid 1000 --gid 1000 --create-home --home-dir /home/aitown --shell /bin/bash aitown && \
-    mkdir -p /var/lib/aitown/hermes-home/memory /workspaces /opt/aitown/factory && \
+    mkdir -p /var/lib/aitown/hermes-home/memory /var/lib/aitown/hermes-home/claude /workspaces /opt/aitown/factory && \
     chown -R 1000:1000 /var/lib/aitown /workspaces /home/aitown
 
 COPY hub/images/hermes/entrypoint.sh /usr/local/bin/aitown-hermes-entrypoint

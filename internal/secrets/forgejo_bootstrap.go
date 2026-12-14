@@ -57,15 +57,16 @@ var forgeBotSpecs = []forgeBotSpec{
 // BootstrapForgejoOptions configures automated provisioning of Forgejo bot identities, OAuth credentials,
 // and wave-2 SOPS+age secret profiles.
 type BootstrapForgejoOptions struct {
-	Repo          string
-	AgeRecipient  string
-	ForgeURL      string
-	WoodpeckerURL string
-	WaitTimeout   time.Duration
-	PollInterval  time.Duration
-	HTTPClient    *http.Client
-	RunSops       CommandRunner
-	Prompt        PromptIO
+	Repo                string
+	AgeRecipient        string
+	ForgeURL            string
+	WoodpeckerURL       string
+	RenovateGitHubToken string
+	WaitTimeout         time.Duration
+	PollInterval        time.Duration
+	HTTPClient          *http.Client
+	RunSops             CommandRunner
+	Prompt              PromptIO
 }
 
 // BootstrapForgejoReport records provisioned non-secret entities without returning tokens or passwords.
@@ -213,7 +214,7 @@ func BootstrapForgejo(ctx context.Context, opts BootstrapForgejoOptions) (Bootst
 	if len(missing) == 0 {
 		return BootstrapForgejoReport{Status: "already_configured"}, nil
 	}
-	if missing["spoke-renovate"] && (opts.Prompt == nil || !opts.Prompt.IsTTY()) {
+	if missing["spoke-renovate"] && strings.TrimSpace(opts.RenovateGitHubToken) == "" && (opts.Prompt == nil || !opts.Prompt.IsTTY()) {
 		return BootstrapForgejoReport{}, errors.New("configure secrets bootstrap-forgejo requires an interactive TTY to collect RENOVATE_GITHUB_COM_TOKEN")
 	}
 
@@ -320,7 +321,7 @@ func BootstrapForgejo(ctx context.Context, opts BootstrapForgejoOptions) (Bootst
 	}
 
 	if missing["spoke-renovate"] {
-		ghTok := ""
+		ghTok := strings.TrimSpace(opts.RenovateGitHubToken)
 		for ghTok == "" {
 			v, rErr := opts.Prompt.ReadSecret("GitHub read-only PAT for Renovate release notes (RENOVATE_GITHUB_COM_TOKEN)")
 			if rErr != nil {

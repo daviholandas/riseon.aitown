@@ -1164,6 +1164,7 @@ def test_apply_policy_removes_from_list_preserving_other_plugins():
         "quota",
         "tokeneconomizer",
         "google",
+        "claude-subscription-directsdk",
         "hermes-mobile-app-connector",
         "holographic",
         "aitown-sandbox",

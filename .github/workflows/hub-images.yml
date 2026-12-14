@@ -76,6 +76,8 @@ jobs:
           "$store"/ripgrep-*/rg --version | head -n 1
           "$store"/ffmpeg-*/bin/ffmpeg -version | head -n 1
           "$store"/python-*/bin/python3 --version
+          if ldd /usr/local/bin/claude 2>/dev/null | grep -q 'not found'; then printf 'unresolved shared libraries for claude\n'; ldd /usr/local/bin/claude; exit 1; fi
+          /usr/local/bin/claude --version
           SH
       - name: Trivy gate (fixable HIGH/CRITICAL vulnerabilities and secrets fail the build)
         run: |

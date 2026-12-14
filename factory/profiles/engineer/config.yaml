@@ -4,7 +4,7 @@ model:
   default: gpt-6.1-terra
 # Every engineer model family must differ from every reviewer model family.
 fallback_providers:
-  - provider: anthropic
+  - provider: claude-subscription-directsdk-experimental
     model: claude-sonnet-5-5
   - provider: nous
     model: z-ai/glm-5.3
@@ -75,7 +75,7 @@ delegation:
               model: z-ai/glm-5.3
         - name: deep
           description: "Thorough: root-cause investigation, complex bugs, and structural diagnosis."
-          provider: anthropic
+          provider: claude-subscription-directsdk-experimental
           model: claude-sonnet-5-5
           fallback_providers:
             - provider: nous
@@ -87,5 +87,11 @@ kanban:
   dispatch_profiles: []
 plugins:
   auto_apply: false
-  enabled: [advanced-delegation, aitown-sandbox, aitown-governance, security-guidance, tokeneconomizer, google]
+  enabled: [advanced-delegation, aitown-sandbox, aitown-governance, security-guidance, tokeneconomizer, google, claude-subscription-directsdk]
   disabled: []
+  entries:
+    claude-subscription-directsdk:
+      claude_config_dir: /var/lib/aitown/hermes-home/claude
+      max_concurrent: 2
+      extra_usage: stop
+      claude_code_telemetry: false
