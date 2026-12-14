@@ -35,7 +35,6 @@
     name: tailscale
     state: present
     update_cache: true
-    cache_valid_time: 3600
 
 - name: Enable and start tailscaled service
   ansible.builtin.systemd:

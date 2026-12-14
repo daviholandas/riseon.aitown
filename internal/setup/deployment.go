@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/daviholandas/riseon.aitown/internal/config"
 	"github.com/daviholandas/riseon.aitown/internal/provision"
@@ -25,6 +26,163 @@ import (
 // The private Terraform plan never enters the event stream, git archive or JSON report.
 func (r *actionRunner) dnsPath() string {
 	return filepath.Join(filepath.Dir(r.statePath), "dns.tfplan")
+}
+
+func (r *actionRunner) deployLogPath() string {
+	if strings.TrimSpace(r.statePath) == "" {
+		return ""
+	}
+	return filepath.Join(filepath.Dir(r.statePath), "deploy-last.log")
+}
+
+var (
+	reDiagAgeKey = regexp.MustCompile(`AGE-SECRET-KEY-[A-Z0-9]+`)
+	reDiagBearer = regexp.MustCompile(`(?i)(bearer\s+)\S+`)
+	reDiagKV     = regexp.MustCompile(`(?i)((?:password|passwd|secret|token|api[_-]?key)\s*[:=]\s*["']?)[^\s"',}]+`)
+	reDiagBotTok = regexp.MustCompile(`\b\d{6,12}:[A-Za-z0-9_-]{20,}\b`)
+)
+
+func sanitizeDiagnostic(s string) string {
+	s = reDiagAgeKey.ReplaceAllString(s, "[redacted]")
+	s = reDiagBearer.ReplaceAllString(s, "${1}[redacted]")
+	s = reDiagKV.ReplaceAllString(s, "${1}[redacted]")
+	s = reDiagBotTok.ReplaceAllString(s, "[redacted]")
+	return s
+}
+
+func collapseAndTruncate(s string, maxRunes int) string {
+	collapsed := strings.Join(strings.Fields(s), " ")
+	if collapsed == "" {
+		return ""
+	}
+	if utf8.RuneCountInString(collapsed) <= maxRunes {
+		return collapsed
+	}
+	runes := []rune(collapsed)
+	if maxRunes <= 3 {
+		return string(runes[:maxRunes])
+	}
+	return string(runes[:maxRunes-3]) + "..."
+}
+
+func extractErrorSummary(out string, err error) string {
+	sanOut := sanitizeDiagnostic(out)
+	sanErr := ""
+	if err != nil {
+		sanErr = sanitizeDiagnostic(err.Error())
+	}
+	markers := []string{"fatal:", "FAILED!", "ERROR:", "Permission denied", "Error:"}
+	findMarked := func(text string) string {
+		lines := strings.Split(text, "\n")
+		for i := len(lines) - 1; i >= 0; i-- {
+			trimmed := strings.TrimSpace(lines[i])
+			if trimmed == "" {
+				continue
+			}
+			for _, m := range markers {
+				if strings.Contains(trimmed, m) {
+					return trimmed
+				}
+			}
+		}
+		return ""
+	}
+	if line := findMarked(sanOut); line != "" {
+		return collapseAndTruncate(line, 240)
+	}
+	if line := findMarked(sanErr); line != "" {
+		return collapseAndTruncate(line, 240)
+	}
+	lastLine := func(text string) string {
+		lines := strings.Split(text, "\n")
+		for i := len(lines) - 1; i >= 0; i-- {
+			if trimmed := strings.TrimSpace(lines[i]); trimmed != "" {
+				return trimmed
+			}
+		}
+		return ""
+	}
+	if line := lastLine(sanErr); line != "" {
+		return collapseAndTruncate(line, 240)
+	}
+	if line := lastLine(sanOut); line != "" {
+		return collapseAndTruncate(line, 240)
+	}
+	return ""
+}
+
+func tailUTF8(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	s = s[len(s)-maxBytes:]
+	for len(s) > 0 && (s[0]&0xc0) == 0x80 {
+		s = s[1:]
+	}
+	return s
+}
+
+func writeFilePrivate(path string, content []byte) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, ".aitown-log-*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	defer os.Remove(tmp)
+	if err = f.Chmod(0o600); err == nil {
+		_, err = f.Write(content)
+	}
+	if err == nil {
+		err = f.Sync()
+	}
+	if cErr := f.Close(); err == nil {
+		err = cErr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+func (r *actionRunner) recordDeployFailure(step string, skipLog bool, out string, err error) (string, string) {
+	if skipLog {
+		return "", extractErrorSummary("", err)
+	}
+	summary := extractErrorSummary(out, err)
+	logPath := r.deployLogPath()
+	if logPath == "" {
+		return "", summary
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "step: %s\ntimestamp: %s\n", step, time.Now().UTC().Format(time.RFC3339))
+	if err != nil {
+		fmt.Fprintf(&b, "error: %s\n", sanitizeDiagnostic(err.Error()))
+	}
+	if trimmed := strings.TrimSpace(out); trimmed != "" {
+		sanOut := tailUTF8(sanitizeDiagnostic(trimmed), 64<<10)
+		fmt.Fprintf(&b, "\n--- output ---\n%s\n", sanOut)
+	}
+	if wErr := writeFilePrivate(logPath, []byte(b.String())); wErr != nil {
+		return "", summary
+	}
+	return logPath, summary
+}
+
+func formatDeployStepError(prefix, summary, logPath, fallbackSuffix string) error {
+	if summary != "" && logPath != "" {
+		return fmt.Errorf("%s: %s (log: %s)", prefix, summary, logPath)
+	}
+	if summary != "" {
+		return fmt.Errorf("%s: %s", prefix, summary)
+	}
+	if fallbackSuffix != "" {
+		return fmt.Errorf("%s; %s", prefix, fallbackSuffix)
+	}
+	return errors.New(prefix)
 }
 
 func checkDNS(raw string, c config.Config) (string, error) {
@@ -277,8 +435,14 @@ func (r *actionRunner) deploy(ctx context.Context, repo, rev, dnsDigest string, 
 		}
 		sub, cancel := context.WithTimeout(ctx, 30*time.Minute)
 		defer cancel()
-		if _, err := r.aitown(sub, nil, args...); err != nil {
-			return fmt.Errorf("%s failed; review the current state before resuming", step)
+		out, err := r.aitown(sub, nil, args...)
+		if err != nil {
+			skipLog := len(args) >= 2 && args[1] == "secrets"
+			logPath, summary := r.recordDeployFailure(step, skipLog, out, err)
+			if summary != "" {
+				emit(Event{Step: step, Line: summary})
+			}
+			return formatDeployStepError(step+" failed", summary, logPath, "review the current state before resuming")
 		}
 		return nil
 	}
@@ -331,7 +495,12 @@ func (r *actionRunner) deploy(ctx context.Context, repo, rev, dnsDigest string, 
 		raw, e := r.aitown(ctx, nil, args...)
 		var report struct{ Status string }
 		if e != nil || json.Unmarshal([]byte(raw), &report) != nil || (report.Status != "applied" && report.Status != "awaiting-tailnet") {
-			return "", fmt.Errorf("%s did not converge", role)
+			provErr := e
+			if provErr == nil {
+				provErr = fmt.Errorf("unexpected %s status %q", role, report.Status)
+			}
+			logPath, summary := r.recordDeployFailure("Converge "+role, false, raw, provErr)
+			return "", formatDeployStepError(role+" did not converge", summary, logPath, "")
 		}
 		return report.Status, nil
 	}
@@ -421,6 +590,9 @@ func (r *actionRunner) deploy(ctx context.Context, repo, rev, dnsDigest string, 
 	}
 	if err := r.complete(PhaseSpoke); err != nil {
 		return err
+	}
+	if lp := r.deployLogPath(); lp != "" {
+		_ = os.Remove(lp)
 	}
 	return r.mutate(func(s *State) { s.DeploymentStep = "" })
 }
