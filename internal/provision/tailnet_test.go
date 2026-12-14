@@ -328,3 +328,57 @@ func TestTailnetSwitchWithoutDNSCheckOnlyNeedsTheRecordedIPs(t *testing.T) {
 		t.Fatalf("hub not switched: %q", cfg.Hub.Host)
 	}
 }
+
+func TestEnsureHeadscaleUserRetriesWhileStarting(t *testing.T) {
+	origInterval := headscaleReadyInterval
+	origAttempts := headscaleReadyAttempts
+	headscaleReadyInterval = 0
+	headscaleReadyAttempts = 5
+	t.Cleanup(func() {
+		headscaleReadyInterval = origInterval
+		headscaleReadyAttempts = origAttempts
+	})
+
+	newSSH := func(fn func(attempt int) (string, error), count *int) *sshx.Client {
+		cfg := config.ExampleConfig()
+		cfg.Hub.Host, cfg.Spoke.Host = "hub.test", "spoke.test"
+		c := sshx.NewClient(cfg)
+		c.RunCmd = func(_ context.Context, _ string, _ []string, _ io.Reader) (string, string, error) {
+			*count++
+			out, err := fn(*count)
+			return out, "", err
+		}
+		return c
+	}
+
+	t.Run("retries transient startup errors and succeeds", func(t *testing.T) {
+		calls := 0
+		ssh := newSSH(func(attempt int) (string, error) {
+			if attempt < 3 {
+				return "", errors.New("exit status 1 (connect: no such file or directory)")
+			}
+			return hsUsersOne, nil
+		}, &calls)
+		id, err := ensureHeadscaleUser(context.Background(), ssh)
+		if err != nil {
+			t.Fatalf("expected retry success, got %v", err)
+		}
+		if id != 1 || calls != 3 {
+			t.Fatalf("want id=1 on 3rd attempt, got id=%d calls=%d", id, calls)
+		}
+	})
+
+	t.Run("fails immediately on non-transient error", func(t *testing.T) {
+		calls := 0
+		ssh := newSSH(func(int) (string, error) {
+			return "", errors.New("exit status 255: permission denied")
+		}, &calls)
+		_, err := ensureHeadscaleUser(context.Background(), ssh)
+		if err == nil || !strings.Contains(err.Error(), "permission denied") {
+			t.Fatalf("expected permission denied error, got %v", err)
+		}
+		if calls != 1 {
+			t.Fatalf("expected immediate failure on attempt 1, got %d calls", calls)
+		}
+	})
+}

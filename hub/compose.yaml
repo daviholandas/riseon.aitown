@@ -42,6 +42,10 @@ services:
       - ./headscale/config.yaml:/etc/headscale/config.yaml:ro
       - ./headscale/acl.hujson:/etc/headscale/acl.hujson:ro
       - headscale-data:/var/lib/headscale
+    # Headscale v0.29+ ko distroless image ships /var/run with mode 0555; with cap_drop: ALL (no CAP_DAC_OVERRIDE),
+    # mount a small tmpfs at /var/run/headscale so headscale can create its Unix socket without adding capabilities.
+    tmpfs:
+      - /var/run/headscale:size=1048576,uid=0,gid=0,mode=0755
     cap_drop:
       - ALL
     cap_add:
