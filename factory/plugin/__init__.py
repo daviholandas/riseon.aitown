@@ -14,7 +14,7 @@ import time
 from . import control_panel as cp
 from . import factory_platform as fp
 from . import gates_and_blockers as gb
-from . import budgets, guards, meso_loop, schemas, tools, monitor_loop
+from . import budgets, guards, meso_loop, schemas, telegram_ui, tools, monitor_loop
 from .guards import check_tool_call
 
 logger = logging.getLogger(__name__)
@@ -53,6 +53,10 @@ def _on_kanban_worker_exited(task_id: str = "", board: str | None = None, **kwar
             cp.alert_parked_queue_cards(ctx, board=slug, task_ids=[str(task_id)])
         except Exception:
             logger.exception("riseon-governance: alerta de fila parada falhou (task %s)", task_id)
+        try:
+            telegram_ui.notify_pending_actions(ctx, board=slug)
+        except Exception:
+            logger.exception("riseon-governance: action card telegram falhou (task %s)", task_id)
     except Exception:
         logger.exception("riseon-governance: roteamento de defeito da factory falhou (task %s)", task_id)
     return None
@@ -107,6 +111,10 @@ def _on_kanban_dispatch_tick(board: str | None = None, dry_run: bool = False, ou
             cp.alert_parked_queue_cards(ctx, board=slug)
         except Exception:
             logger.exception("riseon-governance: alerta de fila parada falhou (board %s)", board)
+        try:
+            telegram_ui.notify_pending_actions(ctx, board=slug)
+        except Exception:
+            logger.exception("riseon-governance: action card telegram falhou (board %s)", board)
     except Exception:
         logger.exception("riseon-governance: varredura do dispatch tick falhou (board %s)", board)
     return None
@@ -140,6 +148,8 @@ def register(ctx):
             if args_hint:
                 kwargs["args_hint"] = args_hint
             ctx.register_command(cmd_name, handler, **kwargs)
+    if hasattr(ctx, "register_telegram_handler") and tools.is_lead_profile():
+        ctx.register_telegram_handler(telegram_ui.install_telegram_handlers)
     ctx.register_hook("pre_tool_call", _pre_tool_call)
     ctx.register_hook("on_kanban_worker_exited", _on_kanban_worker_exited)
     ctx.register_hook("on_kanban_dispatch_tick", _on_kanban_dispatch_tick)
