@@ -16,7 +16,7 @@ Hub:   node-exporter + textfile (saúde dos containers, backups) ─ vmagent ─
 | Peça | Onde | Notas |
 |---|---|---|
 | vmalert, Alertmanager (`configSecret: alertmanager-config`) | `monitoring` (`spoke/clusters/main/platform/victoria-metrics.yaml`) | Limites dimensionados para o Spoke de 16 GB: vmalert ≤128 Mi, Alertmanager ≤96 Mi, vmagent ≤256 Mi, vmsingle ≤1 Gi, operator ≤256 Mi, kube-state-metrics ≤128 Mi. Retenção de 7 d. `alertmanager.templateFiles` (`aitown-telegram.tmpl`) fornece o layout HTML móvel em pt-BR gerenciado via GitOps (`America/Fortaleza` BRT, `<blockquote expandable>`, link Tailnet para o Grafana). |
-| Regras padrão | `defaultRules` do chart | Apenas grupos cujos alvos existem no K3s: general, alertmanager, kubernetes apps/storage/system/kubelet/apiserver, kube-state-metrics, node, vmagent/vmsingle/vmhealth/vmoperator. Desativados: etcd, controller-manager, scheduler, gravações de SLO do API server (não são coletados no K3s), os alertas permanentes de overcommit de nó único e `CPUThrottlingHigh`. |
+| Regras padrão | `defaultRules` do chart | Apenas grupos cujos alvos existem no K3s: general, alertmanager, kubernetes apps/storage/system/kubelet/apiserver, kube-state-metrics, node, vmagent/vmsingle/vmhealth/vmoperator. Desativados: etcd, controller-manager, scheduler, gravações de SLO do API server (não são coletados no K3s), os alertas permanentes de overcommit e quota-overcommit de nó único (`KubeCPUOvercommit`, `KubeMemoryOvercommit`, `KubeCPUQuotaOvercommit`, `KubeMemoryQuotaOvercommit`) e `CPUThrottlingHigh`. |
 | Regras do AI Town | `spoke/clusters/main/platform/monitoring/rules/aitown-alerts.yaml` (`VMRule`) | Anotações estruturadas (`title`, `component`, `summary`, `impact`, `action`, `command`, `description` em pt-BR); tabela abaixo. |
 | Métricas do host Spoke | DaemonSet `monitoring-node/node-exporter` (`monitoring/node-exporter/`) | Namespace dedicado, veja [Cluster do Spoke](../spoke-cluster.md#exceção-psa-do-node-exporter). |
 | Coletas extras | `monitoring/scrapes/platform-scrapes.yaml` | Argo CD (`argocd_app_info`), controller do cert-manager (9402), servidor Woodpecker (veja §5). |
@@ -47,7 +47,7 @@ Hub:   node-exporter + textfile (saúde dos containers, backups) ─ vmagent ─
 | `BackupStale` | nenhum backup bem-sucedido há > 26 h (`backup="hub"`/`"k3s"`) | critical |
 | `BackupFailed` | a última execução de um backup de host falhou | critical |
 | `BackupNeverReported` | um backup de host nunca reportou sucesso em 26 h | critical |
-| `BackupCronJobStale`, `BackupCronJobNeverSucceeded`, `BackupJobFailed` | CronJobs de backup do Forgejo/Woodpecker: > 26 h sem sucesso, nunca tiveram sucesso, Job falhou | critical |
+| `BackupCronJobStale`, `BackupCronJobNeverSucceeded`, `BackupJobFailed` | CronJobs de backup do Forgejo/Woodpecker: > 26 h sem sucesso, nunca tiveram sucesso, Job falhou (auto-resolve assim que uma nova execução do CronJob conclui com sucesso e inibe `KubeJobFailed` duplicado) | critical |
 | `RestoreDrillOverdue` | nenhum restore drill bem-sucedido há 40 dias | warning |
 | mais os padrões do chart | por exemplo `KubePodCrashLooping`, `KubePersistentVolumeFillingUp`, `KubeNodeNotReady`, `TooManyLogs`, saúde dos componentes VM | conforme a regra |
 
