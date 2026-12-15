@@ -581,3 +581,105 @@ func TestApplyBatchesMultipleSpokeProfilesIntoSingleSSHCall(t *testing.T) {
 		}
 	}
 }
+
+func TestApplyHubCorePreservesHostGIDsWhileOtherProfilesStayPlain(t *testing.T) {
+	repoDir := t.TempDir()
+	secDir := filepath.Join(repoDir, "secrets")
+	if err := os.MkdirAll(secDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"hub-core.sops.yaml", "hub-backup.sops.yaml"} {
+		if err := os.WriteFile(filepath.Join(secDir, name), []byte("enc"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	sopsStub := func(_ context.Context, _ string, args []string, _ io.Reader) (string, string, error) {
+		if strings.HasSuffix(args[1], "hub-core.sops.yaml") {
+			return "DOMAIN=demo.invalid\n", "", nil
+		}
+		return "RESTIC_REPOSITORY=s3:https://s3.invalid/hub\n", "", nil
+	}
+
+	cmds := map[string]string{}
+	client := sshx.NewClient(config.ExampleConfig())
+	client.RunCmd = func(_ context.Context, _ string, args []string, stdin io.Reader) (string, string, error) {
+		b, _ := io.ReadAll(stdin)
+		cmd := args[len(args)-1]
+		if strings.Contains(string(b), "DOMAIN=demo.invalid") {
+			cmds["hub-core"] = cmd
+		} else {
+			cmds["hub-backup"] = cmd
+		}
+		return "", "", nil
+	}
+
+	if _, err := Apply(context.Background(), sopsStub, client, "hub", repoDir, false); err != nil {
+		t.Fatalf("Apply failed: %v", err)
+	}
+	coreCmd := cmds["hub-core"]
+	for _, needle := range []string{"getent group docker", "DOCKER_GID=", "BROKER_SOCKET_GID="} {
+		if !strings.Contains(coreCmd, needle) {
+			t.Fatalf("expected %q in hub-core remote command:\n%s", needle, coreCmd)
+		}
+	}
+	if strings.Contains(cmds["hub-backup"], "DOCKER_GID") || !strings.Contains(cmds["hub-backup"], "umask 077 && cat >") {
+		t.Fatalf("unexpected hub-backup remote command:\n%s", cmds["hub-backup"])
+	}
+
+	// Execute the generated `sh -c '...'` snippet against a fake getent and temp .env file.
+	idx := strings.Index(coreCmd, "sudo sh -c '")
+	if idx < 0 {
+		t.Fatalf("expected sudo sh -c single-quoted command in %s", coreCmd)
+	}
+	script := strings.TrimSuffix(coreCmd[idx+len("sudo sh -c '"):], "'")
+
+	tmpHost := t.TempDir()
+	binDir := filepath.Join(tmpHost, "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fakeGetent := filepath.Join(binDir, "getent")
+	if err := os.WriteFile(fakeGetent, []byte("#!/bin/sh\necho 'docker:x:998:'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fakeEnv := filepath.Join(tmpHost, ".env")
+	if err := os.WriteFile(fakeEnv, []byte("OLD=1\nBROKER_SOCKET_GID=10042\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	rewritten := strings.ReplaceAll(script, `"/opt/aitown/hub/.env"`, `"`+fakeEnv+`"`)
+	cmd := exec.Command("sh", "-c", rewritten)
+	cmd.Env = []string{"PATH=" + binDir + ":" + os.Getenv("PATH")}
+	cmd.Stdin = strings.NewReader("DOMAIN=demo.invalid\n")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("hub-core script failed with existing .env: %v\n%s", err, out)
+	}
+	got, err := os.ReadFile(fakeEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "DOMAIN=demo.invalid\nDOCKER_GID=998\nBROKER_SOCKET_GID=10042\n"
+	if string(got) != want {
+		t.Fatalf("existing .env preserve mismatch:\ngot:\n%s\nwant:\n%s", got, want)
+	}
+
+	// Fresh .env without prior file defaults BROKER_SOCKET_GID to 10001.
+	if err := os.Remove(fakeEnv); err != nil {
+		t.Fatal(err)
+	}
+	cmd2 := exec.Command("sh", "-c", rewritten)
+	cmd2.Env = []string{"PATH=" + binDir + ":" + os.Getenv("PATH")}
+	cmd2.Stdin = strings.NewReader("DOMAIN=demo.invalid\n")
+	if out, err := cmd2.CombinedOutput(); err != nil {
+		t.Fatalf("hub-core script failed without prior .env: %v\n%s", err, out)
+	}
+	got2, err := os.ReadFile(fakeEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want2 := "DOMAIN=demo.invalid\nDOCKER_GID=998\nBROKER_SOCKET_GID=10001\n"
+	if string(got2) != want2 {
+		t.Fatalf("fresh .env default mismatch:\ngot:\n%s\nwant:\n%s", got2, want2)
+	}
+}
