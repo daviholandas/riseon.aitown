@@ -320,7 +320,7 @@ spec:
             summary: "O healthcheck do container {{ $labels.name }} no Hub está falhando há 10 minutos."
             impact: "O serviço continua rodando, mas não responde como saudável."
             action: "Verifique os logs do container e o output do último healthcheck."
-            command: "docker inspect --format '{{json .State.Health}}' {{ $labels.name }}"
+            command: "docker ps -a --filter name={{ $labels.name }} && docker logs {{ $labels.name }} --tail 40"
             description: "Healthcheck do Docker reprovado por mais de 10 minutos."
         - alert: HubContainerMetricsStale
           expr: (time() - aitown_hub_container_metrics_timestamp_seconds{node_role="hub"}) > 300
