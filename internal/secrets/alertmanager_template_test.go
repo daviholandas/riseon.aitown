@@ -411,6 +411,18 @@ func TestAlertmanagerRulesHaveStructuredAnnotations(t *testing.T) {
 	}
 	total := 0
 	required := []string{"title", "component", "summary", "impact", "action", "command", "description"}
+	vmalertFuncs := template.FuncMap{
+		"humanize":           func(v any) string { return "1" },
+		"humanize1024":       func(v any) string { return "1Ki" },
+		"humanizeDuration":   func(v any) string { return "1h" },
+		"humanizePercentage": func(v any) string { return "10%" },
+		"toUpper":            strings.ToUpper,
+		"toLower":            strings.ToLower,
+		"title":              strings.Title, //nolint:staticcheck // matches Prometheus template funcs
+		"reReplaceAll": func(pattern, repl, text string) string {
+			return regexp.MustCompile(pattern).ReplaceAllString(text, repl)
+		},
+	}
 	for _, grp := range doc.Spec.Groups {
 		for _, rule := range grp.Rules {
 			total++
@@ -419,8 +431,14 @@ func TestAlertmanagerRulesHaveStructuredAnnotations(t *testing.T) {
 				t.Errorf("%s/%s: unexpected severity %q", grp.Name, rule.Alert, sev)
 			}
 			for _, key := range required {
-				if strings.TrimSpace(rule.Annotations[key]) == "" {
+				val := rule.Annotations[key]
+				if strings.TrimSpace(val) == "" {
 					t.Errorf("%s/%s: missing non-empty annotation %q", grp.Name, rule.Alert, key)
+					continue
+				}
+				wrapped := "{{ $labels := .Labels }}{{ $value := .Value }}" + val
+				if _, err := template.New(rule.Alert + ":" + key).Funcs(vmalertFuncs).Parse(wrapped); err != nil {
+					t.Errorf("%s/%s annotation %q invalid vmalert template syntax: %v", grp.Name, rule.Alert, key, err)
 				}
 			}
 		}

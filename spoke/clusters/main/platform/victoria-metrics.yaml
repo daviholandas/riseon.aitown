@@ -242,7 +242,7 @@ spec:
               {{- end }}
 
               <blockquote expandable><b>Detalhes técnicos</b>
-              • <b>Alerta:</b> <code>{{ or .CommonLabels.alertname $first.Labels.alertname | html }}</code> ({{ $sev | toUpper | html }})
+              • <b>Alerta:</b> <code>{{ or .CommonLabels.alertname $first.Labels.alertname "N/A" | html }}</code> ({{ $sev | toUpper | html }})
               {{- if $cmd }}
               • <b>Comando:</b> <code>{{ $cmd | html }}</code>
               {{- end }}
