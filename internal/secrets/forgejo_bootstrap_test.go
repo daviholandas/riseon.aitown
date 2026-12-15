@@ -41,6 +41,11 @@ func TestBootstrapForgejoEndToEndMockAPI(t *testing.T) {
 		user, pass, ok := r.BasicAuth()
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/version":
+			if !ok || user != "aitown-admin" || pass != "admin-secret-pw" {
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(`{"message":"Only signed in user is allowed to call APIs."}`))
+				return
+			}
 			mu.Lock()
 			versionHits++
 			hits := versionHits
@@ -269,5 +274,41 @@ func TestBootstrapForgejoRealSops(t *testing.T) {
 	}
 	if rep.Status != "encrypted" || len(rep.CreatedProfiles) != 3 {
 		t.Fatalf("unexpected real SOPS report: %+v", rep)
+	}
+}
+
+func TestWaitForForgejoReadyAuthAndDiagnostics(t *testing.T) {
+	var mu sync.Mutex
+	authedHits := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/version" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		user, pass, ok := r.BasicAuth()
+		if !ok || user != "aitown-admin" || pass != "admin-secret-pw" {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"message":"Only signed in user is allowed to call APIs."}`))
+			return
+		}
+		mu.Lock()
+		authedHits++
+		hits := authedHits
+		mu.Unlock()
+		if hits == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = w.Write([]byte(`{"version":"10.0.1"}`))
+	}))
+	defer srv.Close()
+
+	if err := waitForForgejoReady(context.Background(), srv.Client(), srv.URL, "aitown-admin", "admin-secret-pw", time.Second, 5*time.Millisecond); err != nil {
+		t.Fatalf("expected waitForForgejoReady with Basic Auth to succeed, got %v", err)
+	}
+
+	err := waitForForgejoReady(context.Background(), srv.Client(), srv.URL, "", "", 25*time.Millisecond, 5*time.Millisecond)
+	if err == nil || !strings.Contains(err.Error(), "last HTTP status 403") {
+		t.Fatalf("expected timeout error reporting last HTTP status 403, got %v", err)
 	}
 }

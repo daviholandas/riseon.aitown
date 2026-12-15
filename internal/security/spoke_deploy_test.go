@@ -234,3 +234,17 @@ func TestVmauthIngestSecretReadableByPodGroup(t *testing.T) {
 		t.Fatal("vmauth-ingest Deployment not found")
 	}
 }
+
+func TestKyvernoApplicationIgnoresEmptyCRDLabels(t *testing.T) {
+	sm := realSpoke(t)
+	app := appByName(t, sm, "kyverno")
+	for _, entry := range asList(get(app, "spec", "ignoreDifferences")) {
+		m := asMap(entry)
+		if str(m["group"]) == "apiextensions.k8s.io" && str(m["kind"]) == "CustomResourceDefinition" {
+			if slices.Contains(asListStrings(m["jsonPointers"]), "/metadata/labels") {
+				return
+			}
+		}
+	}
+	t.Fatal("kyverno Application must ignore /metadata/labels differences on CustomResourceDefinition")
+}

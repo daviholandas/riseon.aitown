@@ -93,7 +93,7 @@ func validForgeAPIBaseURL(raw string) (string, error) {
 	return "", errors.New("Forgejo API URL must use https:// (http:// allowed on loopback tunnel only)")
 }
 
-func waitForForgejoReady(ctx context.Context, client *http.Client, baseURL string, timeout, interval time.Duration) error {
+func waitForForgejoReady(ctx context.Context, client *http.Client, baseURL, user, pass string, timeout, interval time.Duration) error {
 	if timeout <= 0 {
 		timeout = 10 * time.Minute
 	}
@@ -102,10 +102,15 @@ func waitForForgejoReady(ctx context.Context, client *http.Client, baseURL strin
 	}
 	deadline := time.Now().Add(timeout)
 	versionURL := baseURL + "/api/v1/version"
+	var lastStatus int
+	var lastErr error
 	for {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, versionURL, nil)
 		if err != nil {
 			return err
+		}
+		if user != "" || pass != "" {
+			req.SetBasicAuth(user, pass)
 		}
 		resp, err := client.Do(req)
 		if err == nil {
@@ -114,8 +119,19 @@ func waitForForgejoReady(ctx context.Context, client *http.Client, baseURL strin
 			if resp.StatusCode == http.StatusOK {
 				return nil
 			}
+			lastStatus = resp.StatusCode
+			lastErr = nil
+		} else {
+			lastStatus = 0
+			lastErr = err
 		}
 		if time.Now().After(deadline) {
+			if lastStatus > 0 {
+				return fmt.Errorf("Forgejo API did not become ready within %s (last HTTP status %d)", timeout, lastStatus)
+			}
+			if lastErr != nil {
+				return fmt.Errorf("Forgejo API did not become ready within %s (%v)", timeout, lastErr)
+			}
 			return fmt.Errorf("Forgejo API did not become ready within %s", timeout)
 		}
 		select {
@@ -227,7 +243,7 @@ func BootstrapForgejo(ctx context.Context, opts BootstrapForgejoOptions) (Bootst
 		httpClient = &http.Client{Timeout: 20 * time.Second}
 	}
 
-	if err := waitForForgejoReady(ctx, httpClient, baseURL, opts.WaitTimeout, opts.PollInterval); err != nil {
+	if err := waitForForgejoReady(ctx, httpClient, baseURL, adminUser, adminPass, opts.WaitTimeout, opts.PollInterval); err != nil {
 		return BootstrapForgejoReport{}, err
 	}
 
