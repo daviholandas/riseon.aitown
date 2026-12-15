@@ -25,6 +25,7 @@ touched: Hermes hard-excludes them from distribution installs.
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import copy
 import hashlib
 import io
@@ -47,6 +48,10 @@ DEFAULT_TOOLCHAINS_DIR = Path("/toolchains")
 IDENTITY_FILES = ["SOUL.md", "profile.yaml"]
 # Keys Hermes itself maintains inside a config.yaml; never treated as drift.
 HERMES_OWNED_KEYS = {"_config_version"}
+# Optional hermes-agent extras baked into /opt/venv (hub/images/hermes/lock.sh).
+# When Hermes PM creates an install venv in hermes-home/installs/, activate_dependencies()
+# replaces /opt/venv on sys.path with that PM venv, so apply must explicitly sync these extras.
+REQUIRED_PM_EXTRAS: tuple[str, ...] = ("anthropic", "telegram", "firecrawl", "mcp")
 
 
 # ---------------------------------------------------------------- helpers
@@ -1167,6 +1172,62 @@ def apply_plugins(h: Hermes, names: list[str]) -> list[str]:
     return changes
 
 
+def _load_pm_module():
+    """Return Hermes's `pm` package manager when running inside the Hermes image, else None."""
+    try:
+        import pm  # type: ignore[import-not-found]
+    except ImportError:
+        return None
+    return pm
+
+
+@contextmanager
+def _scoped_hermes_home(home: Path):
+    """Temporarily bind HERMES_HOME so in-process pm calls inspect or mutate *home*."""
+    prev = os.environ.get("HERMES_HOME")
+    os.environ["HERMES_HOME"] = str(home)
+    try:
+        yield
+    finally:
+        if prev is None:
+            os.environ.pop("HERMES_HOME", None)
+        else:
+            os.environ["HERMES_HOME"] = prev
+
+
+def _missing_pm_extras(home: Path) -> list[str]:
+    """Return required extras absent from *home*'s PM venv, or [] when no PM venv is active."""
+    if not (home / "installs").is_dir():
+        return []
+    pm = _load_pm_module()
+    if pm is None:
+        return []
+    with _scoped_hermes_home(home):
+        enabled = set(pm.enabled_extras() or ())
+    return [extra for extra in REQUIRED_PM_EXTRAS if extra not in enabled]
+
+
+def sync_pm_extras(home: Path) -> list[str]:
+    """Ensure *home*'s PM venv carries every factory extra whenever plugins initialized PM."""
+    missing = _missing_pm_extras(home)
+    if not missing:
+        return []
+    pm = _load_pm_module()
+    if pm is None:
+        return []
+    with _scoped_hermes_home(home):
+        pm.sync_venv(list(REQUIRED_PM_EXTRAS), explicit=True)
+    return [f"pm: synced required extras ({', '.join(missing)})"]
+
+
+def pm_extras_drift(home: Path) -> list[str]:
+    """Report required extras missing from an active PM venv in *home*."""
+    missing = _missing_pm_extras(home)
+    if not missing:
+        return []
+    return [f"pm: missing required extras: {', '.join(missing)}"]
+
+
 def apply_local_plugin(h: Hermes, profile: str, plugin: str, src: Path, *, enable: bool = True) -> list[str]:
     changes = []
     dst = h.profile_dir(profile) / "plugins" / plugin
@@ -1652,6 +1713,7 @@ def drift_report(h: Hermes, names: list[str], skip_plugins: bool) -> list[str]:
                 drift.append(f"default: plugin {plugin} at {(have_ref or 'none')[:12]} (want {want_ref[:12]})")
             if bool(s.get("enable", True)) and plugin not in home_enabled:
                 drift.append(f"default: plugin {plugin} not enabled in config.yaml")
+        drift += pm_extras_drift(h.home)
     return drift
 
 
@@ -1751,6 +1813,7 @@ def main(argv: list[str] | None = None) -> int:
         changes += sync_profile_credentials(h.home)
         if not args.skip_plugins:
             changes += apply_plugins(h, names)
+            changes += sync_pm_extras(h.home)
             for n in names:
                 if registry()[n]["config"] == "replace":
                     changes += converge_profile_config(h, n)

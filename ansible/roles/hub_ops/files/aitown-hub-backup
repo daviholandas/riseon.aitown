@@ -116,7 +116,15 @@ for vol in "${VOLUMES[@]}"; do stage_volume "$vol"; done
 date -u +%FT%TZ >"$STAGING/backup-time.txt"
 # The restic container (root with DAC_READ_SEARCH only) reads the staging tree read-only and keeps original owners.
 
-run_restic snapshots >/dev/null 2>&1 || run_restic init
+# Exit 10 = repository does not exist yet (restic >= 0.17); any other non-zero code (e.g. 400/403 bad
+# credentials) fails fast with stderr preserved instead of hanging ~14m30s in backoff retries.
+rc=0
+run_restic -o s3.retries=3 cat config >/dev/null || rc=$?
+if [[ "$rc" -eq 10 ]]; then
+  run_restic -o s3.retries=3 init
+elif [[ "$rc" -ne 0 ]]; then
+  (exit "$rc")
+fi
 run_restic backup "$RESTIC_SRC" --tag hub --host aitown-hub --exclude-caches
 run_restic forget --tag hub --host aitown-hub --keep-daily 7 --keep-weekly 4 --keep-monthly 6 --prune
 if [[ "$(date +%u)" == "7" ]]; then

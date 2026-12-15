@@ -87,6 +87,9 @@ func ResolveBackupStorage(in BackupStorageInput) (BackupStorageResolved, error) 
 	if err := validateCleanValue("AWS_SECRET_ACCESS_KEY", secret); err != nil {
 		return BackupStorageResolved{}, err
 	}
+	if keyID == secret {
+		return BackupStorageResolved{}, errors.New("AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY must be distinct values")
+	}
 
 	prov := strings.ToLower(strings.TrimSpace(in.Provider))
 	switch prov {
@@ -98,6 +101,12 @@ func ResolveBackupStorage(in BackupStorageInput) (BackupStorageResolved, error) 
 		bucket := strings.TrimSpace(in.R2Bucket)
 		if !IsValidR2Bucket(bucket) {
 			return BackupStorageResolved{}, errors.New("Cloudflare R2 bucket name must be 3-63 lowercase letters, digits, or hyphens")
+		}
+		if strings.EqualFold(keyID, bucket) || strings.EqualFold(secret, bucket) {
+			return BackupStorageResolved{}, errors.New("Cloudflare R2 Access Key ID and Secret Access Key must be R2 S3 API token credentials, not the bucket name")
+		}
+		if strings.EqualFold(keyID, acct) || strings.EqualFold(secret, acct) {
+			return BackupStorageResolved{}, errors.New("Cloudflare R2 Access Key ID and Secret Access Key must be R2 S3 API token credentials, not the Cloudflare Account ID")
 		}
 		return BackupStorageResolved{
 			BaseURL:         fmt.Sprintf("s3:https://%s.r2.cloudflarestorage.com/%s", acct, bucket),

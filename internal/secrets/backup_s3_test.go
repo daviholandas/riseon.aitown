@@ -98,6 +98,36 @@ func TestResolveBackupStorageRejectsInvalidInputs(t *testing.T) {
 				SecretAccessKey: "s",
 			},
 		},
+		{
+			name: "identical access key and secret",
+			in: BackupStorageInput{
+				Provider:        BackupProviderCloudflareR2,
+				R2AccountID:     "0123456789abcdef0123456789abcdef",
+				R2Bucket:        "aitown-backups",
+				AccessKeyID:     "same-value",
+				SecretAccessKey: "same-value",
+			},
+		},
+		{
+			name: "r2 key matches bucket name",
+			in: BackupStorageInput{
+				Provider:        BackupProviderCloudflareR2,
+				R2AccountID:     "0123456789abcdef0123456789abcdef",
+				R2Bucket:        "aitown-backups",
+				AccessKeyID:     "aitown-backups",
+				SecretAccessKey: "r2-secret-key",
+			},
+		},
+		{
+			name: "r2 key matches account id",
+			in: BackupStorageInput{
+				Provider:        BackupProviderCloudflareR2,
+				R2AccountID:     "0123456789abcdef0123456789abcdef",
+				R2Bucket:        "aitown-backups",
+				AccessKeyID:     "r2-access-key",
+				SecretAccessKey: strings.ToUpper("0123456789abcdef0123456789abcdef"),
+			},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

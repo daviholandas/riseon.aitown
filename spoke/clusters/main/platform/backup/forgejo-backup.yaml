@@ -85,7 +85,13 @@ data:
     set -eu
     export RESTIC_CACHE_DIR=/cache
     trap 'echo "backup FAILED" >&2' EXIT
-    restic snapshots >/dev/null 2>&1 || restic init
+    rc=0
+    restic -o s3.retries=3 cat config >/dev/null || rc=$?
+    if [ "$rc" -eq 10 ]; then
+      restic -o s3.retries=3 init
+    elif [ "$rc" -ne 0 ]; then
+      exit "$rc"
+    fi
     restic backup "${DATA_DIR}" "${STAGING_DIR}" \
       --exclude-file="${STAGING_DIR}/excludes.txt" ${EXTRA_EXCLUDES} \
       --tag "${BACKUP_TAG}" --host "${BACKUP_HOST}" --one-file-system --exclude-caches
