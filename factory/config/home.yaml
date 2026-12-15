@@ -58,27 +58,27 @@ platforms:
         priority_mode: prepend
         priority:
           - factory
-          - factory_status
           - factory_atencao
-          - factory_fluxo
           - factory_fila
+          - factory_fluxo
           - factory_entrega
           - factory_metricas
-          - factory_monitor
+          - factory_launch
+          - factory_help
+          - factory_status
           - factory_dispatch
-          - factory_pause
-          - factory_resume
+          - factory_probe
           - factory_board
           - factory_new_board
           - factory_card
-          - factory_launch
           - factory_approve
           - factory_unblock
           - factory_promote
           - factory_archive
+          - factory_monitor
+          - factory_pause
+          - factory_resume
           - factory_model
-          - factory_probe
-          - factory_help
           - kanban
           - te
           - quota
