@@ -25,6 +25,12 @@ run_restic() {
     # shellcheck disable=SC2086
     ${AITOWN_RESTIC_CMD} "$@"
   else
+    if [[ -z "${DOCKER_GID:-}" ]] && ! grep -q '^DOCKER_GID=' "$HUB_DIR/.env" 2>/dev/null; then
+      DOCKER_GID=$(getent group docker 2>/dev/null | cut -d: -f3 || true)
+      if [[ -n "$DOCKER_GID" ]]; then
+        export DOCKER_GID
+      fi
+    fi
     docker compose --project-directory "$HUB_DIR" -f "$HUB_DIR/compose.yaml" --profile backup run --rm -T backup "$@"
   fi
 }

@@ -411,11 +411,21 @@ func Apply(
 		}
 		switch prof.Target {
 		case "hub":
-			remoteCmd := fmt.Sprintf(
-				"sudo install -d -m 0700 %q && sudo sh -c 'umask 077 && cat > %q'",
-				filepath.Dir(prof.RemoteDest),
-				prof.RemoteDest,
-			)
+			var remoteCmd string
+			if prof.Name == "hub-core" {
+				// Preserve host-derived DOCKER_GID / BROKER_SOCKET_GID across hub/.env re-applies.
+				remoteCmd = fmt.Sprintf(
+					"sudo install -d -m 0700 %q && sudo sh -c 'set -eu; umask 077; f=%q; broker=\"\"; if [ -f \"$f\" ]; then broker=\"$(grep -E \"^BROKER_SOCKET_GID=\" \"$f\" | tail -n1 | cut -d= -f2- || true)\"; fi; cat > \"$f\"; chmod 0600 \"$f\"; gid=\"$(getent group docker 2>/dev/null | cut -d: -f3 || true)\"; if [ -n \"$gid\" ]; then broker=\"${broker:-10001}\"; if [ \"$broker\" != \"$gid\" ]; then grep -q \"^DOCKER_GID=\" \"$f\" || printf \"DOCKER_GID=%%s\\n\" \"$gid\" >> \"$f\"; grep -q \"^BROKER_SOCKET_GID=\" \"$f\" || printf \"BROKER_SOCKET_GID=%%s\\n\" \"$broker\" >> \"$f\"; fi; fi'",
+					filepath.Dir(prof.RemoteDest),
+					prof.RemoteDest,
+				)
+			} else {
+				remoteCmd = fmt.Sprintf(
+					"sudo install -d -m 0700 %q && sudo sh -c 'umask 077 && cat > %q'",
+					filepath.Dir(prof.RemoteDest),
+					prof.RemoteDest,
+				)
+			}
 			if _, err := sshClient.RunWithInput(ctx, sshx.TargetHub, strings.NewReader(plaintext), remoteCmd); err != nil {
 				return results, fmt.Errorf("stream %s to hub: %w", prof.Name, err)
 			}
