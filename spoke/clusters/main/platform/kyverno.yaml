@@ -8,6 +8,7 @@ metadata:
   namespace: argocd
   annotations:
     argocd.argoproj.io/sync-wave: "-1"
+    argocd.argoproj.io/compare-options: ServerSideDiff=true
 spec:
   project: platform
   source:
@@ -69,11 +70,11 @@ spec:
       - ServerSideApply=true
   ignoreDifferences:
     # Kyverno chart 3.9.2 renders `metadata.labels: {}` on its policies.kyverno.io CRDs, which Kubernetes strips
-    # on Server-Side Apply, leaving Argo CD's client-side diff permanently OutOfSync without this rule.
+    # on Server-Side Apply, leaving Argo CD's client-side diff permanently OutOfSync without ServerSideDiff and this rule.
     - group: apiextensions.k8s.io
       kind: CustomResourceDefinition
-      jsonPointers:
-        - /metadata/labels
+      jqPathExpressions:
+        - .metadata.labels
 ---
 # The signed-image ClusterPolicy lives in git (spoke/admission); synced after Kyverno (CRDs and webhooks ready).
 apiVersion: argoproj.io/v1alpha1

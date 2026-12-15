@@ -110,5 +110,5 @@ spec:
     - "grafana.internal.example.com"
   rules:
     - backendRefs:
-        - name: vm-grafana
+        - name: victoria-metrics-grafana
           port: 80

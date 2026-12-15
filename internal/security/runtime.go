@@ -79,67 +79,181 @@ const (
 		(.spec.ingress | length == 0) and (.spec.egress | length == 0)`
 )
 
-// AuditRuntime executes live read-only SSH security probes on Hub and Spoke nodes.
+type runtimeProbe struct {
+	id    string
+	title string
+	body  string
+}
+
+func jqProbeBody(source, predicate string) string {
+	return source + " | jq -e '" + strings.ReplaceAll(predicate, "'", `'\''`) + "'"
+}
+
+func buildRuntimeProbeScript(probes []runtimeProbe) string {
+	var b strings.Builder
+	b.WriteString("__aitown_check() {\n")
+	b.WriteString("  local id=\"$1\" out=\"\"\n")
+	b.WriteString("  out=$(bash -o pipefail 2>/dev/null) || out=\"\"\n")
+	b.WriteString("  if [ \"$out\" = \"true\" ]; then\n")
+	b.WriteString("    printf '%s=true\\n' \"$id\"\n")
+	b.WriteString("  elif [ \"$id\" = \"workers\" ] && [ \"$out\" = \"idle\" ]; then\n")
+	b.WriteString("    printf '%s=idle\\n' \"$id\"\n")
+	b.WriteString("  else\n")
+	b.WriteString("    printf '%s=false\\n' \"$id\"\n")
+	b.WriteString("  fi\n")
+	b.WriteString("}\n")
+	for _, p := range probes {
+		b.WriteString("__aitown_check ")
+		b.WriteString(p.id)
+		b.WriteString(" <<'__AITOWN_PROBE_EOF__'\n")
+		b.WriteString(strings.TrimSpace(p.body))
+		b.WriteString("\n__AITOWN_PROBE_EOF__\n")
+	}
+	return b.String()
+}
+
+func parseRuntimeProbeOutput(out string) map[string]string {
+	results := make(map[string]string)
+	dups := make(map[string]bool)
+	for _, rawLine := range strings.Split(out, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" {
+			continue
+		}
+		id, val, ok := strings.Cut(line, "=")
+		if !ok || id == "" {
+			continue
+		}
+		if _, seen := results[id]; seen {
+			dups[id] = true
+			continue
+		}
+		results[id] = val
+	}
+	for id := range dups {
+		results[id] = "false"
+	}
+	return results
+}
+
+// AuditRuntime executes batched read-only SSH security probes on Hub and Spoke nodes.
 // Raw SSH errors may include private addresses, command output or credentials.
 func AuditRuntime(ctx context.Context, client *sshx.Client) AuditReport {
-	var findings []Finding
-	probe := func(target sshx.Target, id, title, cmd string) {
-		f := Finding{ID: "rt-" + string(target) + "-" + id, Title: title, Severity: SeverityCritical,
-			Status: StatusFail, Detail: "Missing or invalid evidence on " + string(target)}
-		if client != nil {
-			probeCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-			defer cancel()
-			out, err := client.Run(probeCtx, target, cmd)
-			if err == nil && strings.TrimSpace(out) == "true" {
-				f.Status, f.Detail = StatusPass, "Verified on "+string(target)
-			} else if err == nil && id == "workers" && strings.TrimSpace(out) == "idle" {
-				f.Status, f.Detail = StatusWarn, "No active worker to inspect. Require the disposable worker E2E proof."
-			}
-		}
-		findings = append(findings, f)
+	hubProbes := []runtimeProbe{
+		{
+			id:    "nftables",
+			title: "nftables input hook drops by default",
+			body:  jqProbeBody("sudo -n nft -j list chain inet aitown_filter input", firewallPolicy),
+		},
+		{
+			id:    "gvisor",
+			title: "Docker registers runsc",
+			body:  jqProbeBody("sudo -n docker info --format '{{json .Runtimes}}'", `.runsc | type == "object"`),
+		},
+		{
+			id:    "docker-user",
+			title: "Forwarded traffic reaches DOCKER-USER and ends in DROP",
+			body: `sudo -n iptables -C FORWARD -j DOCKER-USER && rules=$(sudo -n iptables -S DOCKER-USER) &&
+			[ "$(printf '%s\n' "$rules" | tail -n 1)" = "-A DOCKER-USER -j DROP" ] &&
+			! printf '%s\n' "$rules" | grep -Ex -- '-A DOCKER-USER -j (ACCEPT|RETURN)' && echo true`,
+		},
+		{
+			id:    "networks",
+			title: "Hermes and worker networks are internal",
+			body: jqProbeBody("sudo -n docker network inspect aitown-hermes-net aitown-hub_internal-net aitown-sandbox-net",
+				`length == 3 and all(.[]; .Internal == true)`),
+		},
+		{
+			id:    "hermes-isolation",
+			title: "Hermes mounts, networks and credential placeholders",
+			body:  jqProbeBody("sudo -n docker inspect --type container aitown-hermes", hermesGuard),
+		},
+		{
+			id:    "gateway",
+			title: "Credential gateway is running with a read-only root filesystem",
+			body: jqProbeBody("sudo -n docker inspect --type container aitown-credential-gateway",
+				`length == 1 and all(.[]; `+containerGuard+` and .HostConfig.ReadonlyRootfs == true and
+				(.NetworkSettings.Networks | keys == ["aitown-hermes-net","aitown-hub_edge-net"]))`),
+		},
+		{
+			id:    "broker",
+			title: "Sandbox broker has no network and enforces the worker policy",
+			body:  jqProbeBody("sudo -n docker inspect --type container aitown-sandbox-broker", brokerGuard),
+		},
+		{
+			id:    "workers",
+			title: "Running broker workers use isolated, resource-limited gVisor sandboxes",
+			body: `ids=$(sudo -n docker ps -q --filter label=aitown.io/managed-by=sandbox-broker) || exit 1
+if [ -z "$ids" ]; then echo idle; exit 0; fi
+set -f
+` + jqProbeBody("sudo -n docker inspect --type container $ids", workerGuard),
+		},
 	}
 
-	for _, target := range []sshx.Target{sshx.TargetHub, sshx.TargetSpoke} {
-		probe(target, "nftables", "nftables input hook drops by default",
-			runtimePredicate("sudo -n nft -j list chain inet aitown_filter input", firewallPolicy))
+	spokeProbes := []runtimeProbe{
+		{
+			id:    "nftables",
+			title: "nftables input hook drops by default",
+			body:  jqProbeBody("sudo -n nft -j list chain inet aitown_filter input", firewallPolicy),
+		},
 	}
-	probe(sshx.TargetHub, "gvisor", "Docker registers runsc",
-		runtimePredicate("sudo -n docker info --format '{{json .Runtimes}}'", `.runsc | type == "object"`))
-	probe(sshx.TargetHub, "docker-user", "Forwarded traffic reaches DOCKER-USER and ends in DROP",
-		`sudo -n iptables -C FORWARD -j DOCKER-USER && rules=$(sudo -n iptables -S DOCKER-USER) &&
-		[ "$(printf '%s\n' "$rules" | tail -n 1)" = "-A DOCKER-USER -j DROP" ] &&
-		! printf '%s\n' "$rules" | grep -Ex -- '-A DOCKER-USER -j (ACCEPT|RETURN)' && echo true`)
-	probe(sshx.TargetHub, "networks", "Hermes and worker networks are internal",
-		runtimePredicate("sudo -n docker network inspect aitown-hermes-net aitown-hub_internal-net aitown-sandbox-net",
-			`length == 3 and all(.[]; .Internal == true)`))
-	probe(sshx.TargetHub, "hermes-isolation", "Hermes mounts, networks and credential placeholders",
-		runtimePredicate("sudo -n docker inspect --type container aitown-hermes", hermesGuard))
-	probe(sshx.TargetHub, "gateway", "Credential gateway is running with a read-only root filesystem",
-		runtimePredicate("sudo -n docker inspect --type container aitown-credential-gateway",
-			`length == 1 and all(.[]; `+containerGuard+` and .HostConfig.ReadonlyRootfs == true and
-			(.NetworkSettings.Networks | keys == ["aitown-hermes-net","aitown-hub_edge-net"]))`))
-	probe(sshx.TargetHub, "broker", "Sandbox broker has no network and enforces the worker policy",
-		runtimePredicate("sudo -n docker inspect --type container aitown-sandbox-broker", brokerGuard))
-	probe(sshx.TargetHub, "workers", "Running broker workers use isolated, resource-limited gVisor sandboxes",
-		runtimePredicate(`ids=$(sudo -n docker ps -q --filter label=aitown.io/managed-by=sandbox-broker) || exit 1
-		if [ -z "$ids" ]; then echo idle; exit 0; fi
-		set -f
-		sudo -n docker inspect --type container $ids`, workerGuard))
-
 	for _, name := range []string{"internal-gateway", "public-gateway"} {
-		probe(sshx.TargetSpoke, name, name+" requires HTTPS and namespace opt-in",
-			runtimePredicate("sudo -n k3s kubectl -n gateway-system get gateways.gateway.networking.k8s.io "+name+" -o json",
-				`.metadata.name == "`+name+`" and (`+gatewayListeners+`)`))
+		spokeProbes = append(spokeProbes, runtimeProbe{
+			id:    name,
+			title: name + " requires HTTPS and namespace opt-in",
+			body: jqProbeBody("sudo -n k3s kubectl -n gateway-system get gateways.gateway.networking.k8s.io "+name+" -o json",
+				`.metadata.name == "`+name+`" and (`+gatewayListeners+`)`),
+		})
 	}
 	for _, ns := range []string{"ci", "forge", "kyverno", "renovate", "products"} {
-		probe(sshx.TargetSpoke, "psa-"+ns, ns+" enforces restricted Pod Security",
-			runtimePredicate("sudo -n k3s kubectl get ns "+ns+" -o json",
-				`.metadata.name == "`+ns+`" and .metadata.labels["pod-security.kubernetes.io/enforce"] == "restricted"`))
+		spokeProbes = append(spokeProbes, runtimeProbe{
+			id:    "psa-" + ns,
+			title: ns + " enforces restricted Pod Security",
+			body: jqProbeBody("sudo -n k3s kubectl get ns "+ns+" -o json",
+				`.metadata.name == "`+ns+`" and .metadata.labels["pod-security.kubernetes.io/enforce"] == "restricted"`),
+		})
 	}
 	for _, ns := range []string{"argocd", "cert-manager", "ci", "ci-build", "forge", "gateway-system", "kyverno", "monitoring", "products", "renovate"} {
-		probe(sshx.TargetSpoke, "netpol-"+ns, ns+" denies ingress and egress by default",
-			runtimePredicate("sudo -n k3s kubectl -n "+ns+" get networkpolicy default-deny-all -o json",
-				`.metadata.namespace == "`+ns+`" and `+defaultDeny))
+		spokeProbes = append(spokeProbes, runtimeProbe{
+			id:    "netpol-" + ns,
+			title: ns + " denies ingress and egress by default",
+			body: jqProbeBody("sudo -n k3s kubectl -n "+ns+" get networkpolicy default-deny-all -o json",
+				`.metadata.namespace == "`+ns+`" and `+defaultDeny),
+		})
 	}
+
+	var findings []Finding
+	runTarget := func(target sshx.Target, probes []runtimeProbe) {
+		var results map[string]string
+		if client != nil {
+			probeCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+			script := buildRuntimeProbeScript(probes)
+			out, err := client.RunWithInput(probeCtx, target, strings.NewReader(script), "bash -s")
+			cancel()
+			if err == nil {
+				results = parseRuntimeProbeOutput(out)
+			}
+		}
+		for _, p := range probes {
+			f := Finding{
+				ID:       "rt-" + string(target) + "-" + p.id,
+				Title:    p.title,
+				Severity: SeverityCritical,
+				Status:   StatusFail,
+				Detail:   "Missing or invalid evidence on " + string(target),
+			}
+			val := results[p.id]
+			switch {
+			case val == "true":
+				f.Status, f.Detail = StatusPass, "Verified on "+string(target)
+			case p.id == "workers" && val == "idle":
+				f.Status, f.Detail = StatusWarn, "No active worker to inspect. Re-run with --prove-worker or complete a deployment proof."
+			}
+			findings = append(findings, f)
+		}
+	}
+
+	runTarget(sshx.TargetHub, hubProbes)
+	runTarget(sshx.TargetSpoke, spokeProbes)
 	return summarize("runtime", "", findings)
 }

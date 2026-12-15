@@ -238,13 +238,36 @@ func TestVmauthIngestSecretReadableByPodGroup(t *testing.T) {
 func TestKyvernoApplicationIgnoresEmptyCRDLabels(t *testing.T) {
 	sm := realSpoke(t)
 	app := appByName(t, sm, "kyverno")
+	compareOpts := str(get(app, "metadata", "annotations", "argocd.argoproj.io/compare-options"))
+	if !strings.Contains(compareOpts, "ServerSideDiff=true") {
+		t.Fatalf("kyverno Application compare-options = %q, want ServerSideDiff=true", compareOpts)
+	}
 	for _, entry := range asList(get(app, "spec", "ignoreDifferences")) {
 		m := asMap(entry)
 		if str(m["group"]) == "apiextensions.k8s.io" && str(m["kind"]) == "CustomResourceDefinition" {
-			if slices.Contains(asListStrings(m["jsonPointers"]), "/metadata/labels") {
+			if slices.Contains(asListStrings(m["jqPathExpressions"]), ".metadata.labels") ||
+				slices.Contains(asListStrings(m["jsonPointers"]), "/metadata/labels") {
 				return
 			}
 		}
 	}
-	t.Fatal("kyverno Application must ignore /metadata/labels differences on CustomResourceDefinition")
+	t.Fatal("kyverno Application must ignore empty .metadata.labels differences on CustomResourceDefinition")
+}
+
+func TestGrafanaHTTPRouteTargetsChartService(t *testing.T) {
+	sm := realSpoke(t)
+	for _, r := range sm.ofKind("HTTPRoute") {
+		if docName(r.Doc) != "grafana-internal" || docNS(r.Doc) != "monitoring" {
+			continue
+		}
+		for _, rule := range asList(get(r.Doc, "spec", "rules")) {
+			for _, ref := range asList(get(rule, "backendRefs")) {
+				if str(get(ref, "name")) == "victoria-metrics-grafana" && str(get(ref, "port")) == "80" {
+					return
+				}
+			}
+		}
+		t.Fatalf("grafana-internal HTTPRoute must target victoria-metrics-grafana:80, got %+v", r.Doc)
+	}
+	t.Fatal("monitoring/grafana-internal HTTPRoute not found")
 }

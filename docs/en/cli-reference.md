@@ -21,7 +21,7 @@ Use a clean checkout, verified SSH identities and a private HTTPS GitOps URL wit
 | `aitown configure resume [--gitops-repo URL] --approve-plan HASH --json` | Reconcile after an interruption using a freshly reviewed plan. |
 | `aitown configure verify --json` | Check repository invariants, runtime security and service health on both nodes. |
 | `aitown security audit --static --json` | Check repository invariants locally. |
-| `aitown security audit --full --json` | Include live SSH checks on the Hub and Spoke. |
+| `aitown security audit --full [--prove-worker] --json` | Include live SSH checks on the Hub and Spoke (honors fresh recorded worker proof when idle; pass `--prove-worker` to launch and verify a disposable gVisor sandbox). |
 | `aitown security lockdown-ssh --target all --dry-run --json` | Inspect each staged `/etc/aitown-nftables-tailnet.conf` over the Tailnet and return a separate approval hash. |
 | `aitown security lockdown-ssh --target all --approve-plan HASH --json` | Apply the second plan one node at a time and verify fresh private SSH with sudo under a 120-second rollback timer. |
 | `aitown release drill [--target hub\|spoke\|all] [--skip-backup] --json` | Trigger initial Hub/Spoke backups and run non-destructive SQLite restore drills over pinned SSH, recording timestamps in `setup-state.yaml`. |

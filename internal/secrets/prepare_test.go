@@ -334,11 +334,20 @@ func TestPrepareProfilesSharedMonitoringTokenAndResume(t *testing.T) {
 		}
 		var cfg struct {
 			Users []struct {
-				Token string `yaml:"bearer_token"`
+				Name     string `yaml:"name"`
+				Username string `yaml:"username"`
+				Password string `yaml:"password"`
+				Token    string `yaml:"bearer_token"`
 			}
 		}
 		if err := yaml.Unmarshal([]byte(doc.Data["auth.yml"]), &cfg); err != nil || len(cfg.Users) != 1 {
 			t.Fatalf("invalid vmauth payload: %v", err)
+		}
+		if cfg.Users[0].Username != "" || cfg.Users[0].Password != "" {
+			t.Fatalf("vmauth user entry must not mix username/password with bearer_token: %+v", cfg.Users[0])
+		}
+		if cfg.Users[0].Name != "hub-metrics" {
+			t.Fatalf("vmauth user name = %q, want hub-metrics", cfg.Users[0].Name)
 		}
 		return cfg.Users[0].Token
 	}
