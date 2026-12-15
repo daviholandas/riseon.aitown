@@ -2,6 +2,7 @@ package secrets
 
 import (
 	"bytes"
+	htmltemplate "html/template"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -74,9 +75,9 @@ type amData struct {
 	ExternalURL       string
 }
 
-func alertmanagerFuncMap(t *testing.T) template.FuncMap {
+func alertmanagerFuncMap(t *testing.T) htmltemplate.FuncMap {
 	t.Helper()
-	return template.FuncMap{
+	return htmltemplate.FuncMap{
 		"toUpper":   strings.ToUpper,
 		"toLower":   strings.ToLower,
 		"title":     strings.Title, //nolint:staticcheck // matches Alertmanager template.DefaultFuncs
@@ -99,7 +100,7 @@ func alertmanagerFuncMap(t *testing.T) template.FuncMap {
 		"since": func(ts time.Time) string {
 			return time.Since(ts).String()
 		},
-		"safeHtml": func(s string) string { return s },
+		"safeHtml": func(s string) htmltemplate.HTML { return htmltemplate.HTML(s) },
 	}
 }
 
@@ -132,15 +133,17 @@ func loadTelegramTemplateSource(t *testing.T, root string) string {
 	return src
 }
 
-func renderTelegramMessage(t *testing.T, tmpl *template.Template, data amData) string {
+func renderTelegramMessage(t *testing.T, tmpl *htmltemplate.Template, data amData) string {
 	t.Helper()
 	var buf bytes.Buffer
 	if err := tmpl.ExecuteTemplate(&buf, "aitown.telegram.message", data); err != nil {
 		t.Fatalf("execute aitown.telegram.message: %v", err)
 	}
 	out := buf.String()
-	if strings.Contains(out, "<no value>") {
-		t.Fatalf("rendered message contains <no value>:\n%s", out)
+	for _, bad := range []string{"<no value>", "&lt;b&gt;", "&lt;/b&gt;", "&amp;amp;"} {
+		if strings.Contains(out, bad) {
+			t.Fatalf("rendered message contains escaped/invalid marker %q:\n%s", bad, out)
+		}
 	}
 	return out
 }
@@ -149,8 +152,8 @@ func TestAlertmanagerTelegramTemplateRendering(t *testing.T) {
 	root := filepath.Join("..", "..")
 	src := loadTelegramTemplateSource(t, root)
 
-	// Zero-arg Execute on a named template parses all definitions in aitown-telegram.tmpl.
-	tmpl, err := template.New("aitown").Funcs(alertmanagerFuncMap(t)).Parse(src)
+	// Alertmanager executes parse_mode=HTML templates via html/template (ExecuteHTMLString).
+	tmpl, err := htmltemplate.New("aitown").Funcs(alertmanagerFuncMap(t)).Parse(src)
 	if err != nil {
 		t.Fatalf("parse aitown-telegram.tmpl: %v", err)
 	}
@@ -383,6 +386,137 @@ func TestAlertmanagerTelegramTemplateRendering(t *testing.T) {
 			})
 		}
 	})
+
+	t.Run("firing BackupJobFailed uses job target and strips kube-state-metrics scraper labels", func(t *testing.T) {
+		msg := renderTelegramMessage(t, tmpl, amData{
+			Status: "firing",
+			CommonLabels: amKV{
+				"alertname": "BackupJobFailed",
+				"container": "kube-state-metrics",
+				"endpoint":  "http",
+				"instance":  "10.42.0.26:8080",
+				"job":       "kube-state-metrics",
+				"job_name":  "woodpecker-backup-29955045",
+				"namespace": "ci",
+				"pod":       "victoria-metrics-kube-state-metrics-64bc59d89c-vrnlw",
+				"reason":    "BackoffLimitExceeded",
+				"severity":  "critical",
+			},
+			Alerts: amAlerts{{
+				Status: "firing",
+				Labels: amKV{
+					"alertname":  "BackupJobFailed",
+					"alertgroup": "aitown-backups",
+					"container":  "kube-state-metrics",
+					"endpoint":   "http",
+					"instance":   "10.42.0.26:8080",
+					"job":        "kube-state-metrics",
+					"job_name":   "woodpecker-backup-29955045",
+					"namespace":  "ci",
+					"pod":        "victoria-metrics-kube-state-metrics-64bc59d89c-vrnlw",
+					"prometheus": "monitoring/vm",
+					"reason":     "BackoffLimitExceeded",
+					"service":    "victoria-metrics-kube-state-metrics",
+					"severity":   "critical",
+				},
+				Annotations: amKV{
+					"title":       "Job de backup falhou",
+					"component":   "Backups",
+					"summary":     "O Job ci/woodpecker-backup-29955045 falhou ao executar o backup.",
+					"impact":      "A tentativa atual de backup não salvou dados no bucket R2.",
+					"action":      "Verifique os logs de todos os containers do Job que falhou.",
+					"command":     "kubectl -n ci logs job/woodpecker-backup-29955045 --all-containers",
+					"description": "Falha registrada no status do Job Kubernetes de backup.",
+				},
+				StartsAt: startUTC,
+			}},
+		})
+
+		for _, want := range []string{
+			"🔴 <b>CRÍTICO</b> · Job de backup falhou",
+			"📍 <b>Alvo:</b> Spoke (K3s) · <code>ci/woodpecker-backup-29955045</code>",
+			"📦 <b>Área:</b> Backups",
+		} {
+			if !strings.Contains(msg, want) {
+				t.Errorf("missing %q in BackupJobFailed message:\n%s", want, msg)
+			}
+		}
+		if strings.Contains(msg, "victoria-metrics-kube-state-metrics") {
+			t.Errorf("kube-state-metrics scraper pod leaked into BackupJobFailed message:\n%s", msg)
+		}
+	})
+
+	t.Run("firing BackupStale on Spoke prioritizes backup over node-exporter pod", func(t *testing.T) {
+		msg := renderTelegramMessage(t, tmpl, amData{
+			Status: "firing",
+			CommonLabels: amKV{
+				"alertname": "BackupStale",
+				"severity":  "critical",
+				"node_role": "spoke",
+				"backup":    "k3s",
+			},
+			Alerts: amAlerts{{
+				Status: "firing",
+				Labels: amKV{
+					"alertname": "BackupStale",
+					"severity":  "critical",
+					"node_role": "spoke",
+					"backup":    "k3s",
+					"namespace": "monitoring-node",
+					"pod":       "node-exporter-t8dj6",
+					"container": "node-exporter",
+				},
+				Annotations: amKV{
+					"title":     "Backup k3s atrasado",
+					"component": "Backups",
+					"summary":   "Backup k3s não conclui com sucesso há 27h.",
+				},
+				StartsAt: startUTC,
+			}},
+		})
+
+		if !strings.Contains(msg, "📍 <b>Alvo:</b> Spoke · <code>k3s</code>") {
+			t.Errorf("expected Spoke backup target in message:\n%s", msg)
+		}
+		if strings.Contains(msg, "📍 <b>Alvo:</b> Spoke · <code>monitoring-node/node-exporter-t8dj6</code>") {
+			t.Errorf("node-exporter pod shadowed backup target:\n%s", msg)
+		}
+	})
+
+	t.Run("firing ArgoAppDegraded prioritizes Argo CD app name over controller pod", func(t *testing.T) {
+		msg := renderTelegramMessage(t, tmpl, amData{
+			Status: "firing",
+			CommonLabels: amKV{
+				"alertname":     "ArgoAppDegraded",
+				"severity":      "critical",
+				"namespace":     "argocd",
+				"name":          "platform-config",
+				"pod":           "argocd-application-controller-0",
+				"health_status": "Degraded",
+			},
+			Alerts: amAlerts{{
+				Status: "firing",
+				Labels: amKV{
+					"alertname":     "ArgoAppDegraded",
+					"severity":      "critical",
+					"namespace":     "argocd",
+					"name":          "platform-config",
+					"pod":           "argocd-application-controller-0",
+					"health_status": "Degraded",
+				},
+				Annotations: amKV{
+					"title":     "App platform-config Degraded",
+					"component": "GitOps (Argo CD)",
+					"summary":   "Aplicação platform-config está com saúde Degraded há 15 minutos.",
+				},
+				StartsAt: startUTC,
+			}},
+		})
+
+		if !strings.Contains(msg, "📍 <b>Alvo:</b> Spoke (K3s) · <code>argocd/platform-config</code>") {
+			t.Errorf("expected argocd/platform-config target in message:\n%s", msg)
+		}
+	})
 }
 
 func TestAlertmanagerRulesHaveStructuredAnnotations(t *testing.T) {
@@ -472,6 +606,8 @@ func TestSpokeAlertmanagerExampleTemplateAndInhibit(t *testing.T) {
 		`HubMetricsMissing`,
 		`NodeDiskUsageCritical`,
 		`BackupNeverReported`,
+		`BackupJobFailed`,
+		`KubeJobFailed`,
 	} {
 		if !strings.Contains(amRaw, want) {
 			t.Errorf("alertmanager.yaml missing %q", want)

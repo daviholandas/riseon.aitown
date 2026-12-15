@@ -108,6 +108,11 @@ spec:
               create: false
             KubeMemoryOvercommit:
               create: false
+            # Single node: per-namespace ResourceQuota burst caps intentionally sum > 1.5x of 4 vCPU / 16 GB.
+            KubeCPUQuotaOvercommit:
+              create: false
+            KubeMemoryQuotaOvercommit:
+              create: false
             # Replaced by the AI Town specific, higher-signal rules below.
             CPUThrottlingHigh:
               create: false
@@ -135,18 +140,21 @@ spec:
                 {{- $scope = "Hub" -}}
               {{- else if eq $role "spoke" -}}
                 {{- $scope = "Spoke" -}}
-              {{- else if or $l.namespace $l.pod $l.node $l.cronjob $l.job_name -}}
+              {{- else if or $l.namespace $l.pod $l.node $l.cronjob $l.job_name $l.deployment $l.statefulset $l.daemonset $l.persistentvolumeclaim -}}
                 {{- $scope = "Spoke (K3s)" -}}
               {{- end -}}
               {{- $scope -}}
               {{- if $l.mountpoint }} · <code>{{ $l.mountpoint | html }}</code>{{ if $l.instance }} ({{ $l.instance | html }}){{ end -}}
-              {{- else if and $l.namespace $l.pod }} · <code>{{ $l.namespace | html }}/{{ $l.pod | html }}</code>{{ if $l.container }} ({{ $l.container | html }}){{ end -}}
+              {{- else if $l.backup }} · <code>{{ $l.backup | html }}</code>
               {{- else if and $l.namespace $l.cronjob }} · <code>{{ $l.namespace | html }}/{{ $l.cronjob | html }}</code>{{ if $l.job_name }} ({{ $l.job_name | html }}){{ end -}}
               {{- else if and $l.namespace $l.job_name }} · <code>{{ $l.namespace | html }}/{{ $l.job_name | html }}</code>
               {{- else if and $l.namespace $l.persistentvolumeclaim }} · <code>{{ $l.namespace | html }}/{{ $l.persistentvolumeclaim | html }}</code>
+              {{- else if and $l.namespace $l.deployment }} · <code>{{ $l.namespace | html }}/{{ $l.deployment | html }}</code>
+              {{- else if and $l.namespace $l.statefulset }} · <code>{{ $l.namespace | html }}/{{ $l.statefulset | html }}</code>
+              {{- else if and $l.namespace $l.daemonset }} · <code>{{ $l.namespace | html }}/{{ $l.daemonset | html }}</code>
               {{- else if and $l.namespace $l.name }} · <code>{{ $l.namespace | html }}/{{ $l.name | html }}</code>
               {{- else if $l.name }} · <code>{{ $l.name | html }}</code>
-              {{- else if $l.backup }} · <code>{{ $l.backup | html }}</code>
+              {{- else if and $l.namespace $l.pod }} · <code>{{ $l.namespace | html }}/{{ $l.pod | html }}</code>{{ if $l.container }} ({{ $l.container | html }}){{ end -}}
               {{- else if $l.node }} · nó <code>{{ $l.node | html }}</code>
               {{- else if $l.namespace }} · <code>{{ $l.namespace | html }}</code>
               {{- else if $l.instance }} · <code>{{ $l.instance | html }}</code>
@@ -184,17 +192,15 @@ spec:
 
               📊 <a href="https://grafana.internal.example.com">Abrir Grafana (Tailnet)</a>
               {{- else -}}
-              {{- $badge := "🔵 <b>INFO</b>" -}}
-              {{- if eq $sev "critical" -}}
-                {{- $badge = "🔴 <b>CRÍTICO</b>" -}}
-              {{- else if eq $sev "warning" -}}
-                {{- $badge = "🟡 <b>ATENÇÃO</b>" -}}
-              {{- end -}}
               {{- $component := or .CommonAnnotations.component $first.Annotations.component "" -}}
-              {{- if and (not $component) (or $first.Labels.namespace $first.Labels.pod $first.Labels.node) -}}
+              {{- if and (not $component) (or $first.Labels.namespace $first.Labels.pod $first.Labels.node $first.Labels.cronjob $first.Labels.job_name) -}}
                 {{- $component = "Kubernetes" -}}
               {{- end -}}
-              {{ $badge }} · {{ $title | html }}{{ if gt (len $alerts) 1 }} ({{ len $alerts }} ativos){{ end }}
+              {{- if eq $sev "critical" -}}🔴 <b>CRÍTICO</b>
+              {{- else if eq $sev "warning" -}}🟡 <b>ATENÇÃO</b>
+              {{- else -}}🔵 <b>INFO</b>
+              {{- end }} · {{ $title | html }}
+              {{- if gt (len $alerts) 1 }} ({{ len $alerts }} ativos){{ end }}
               ━━━━━━━━━━━━━━━━━━━━━━
               📍 <b>Alvo:</b> {{ template "aitown.telegram.target" $first }}
               {{- if $component }}
@@ -249,8 +255,14 @@ spec:
               {{- if and $desc (not $impactFromDesc) }}
               • <b>Descrição:</b> {{ $desc | html }}
               {{- end }}
+              {{- $isKsmResource := and
+                (eq (or $first.Labels.container "") "kube-state-metrics")
+                (or $first.Labels.job_name $first.Labels.cronjob $first.Labels.deployment
+                    $first.Labels.statefulset $first.Labels.daemonset $first.Labels.persistentvolumeclaim) -}}
               {{- range $first.Labels.SortedPairs }}
-              {{- if and (ne .Name "alertname") (ne .Name "severity") (ne .Name "prometheus") (ne .Name "endpoint") (ne .Name "service") (ne .Name "uid") }}
+              {{- if and (ne .Name "alertname") (ne .Name "severity") (ne .Name "prometheus")
+                         (ne .Name "endpoint") (ne .Name "service") (ne .Name "uid")
+                         (or (not $isKsmResource) (and (ne .Name "pod") (ne .Name "container"))) }}
               • <b>{{ .Name | html }}:</b> <code>{{ .Value | html }}</code>
               {{- end }}
               {{- end }}</blockquote>
