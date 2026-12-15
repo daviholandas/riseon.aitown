@@ -153,6 +153,15 @@ RUN rm -rf /tmp/pm-build-home /tmp/hermes-commit-date && \
     find /opt/hermes-runtime -name '*.lock' -type f -delete && \
     chmod -R a+rX,go-w /opt/hermes-runtime
 
+# 5. Browser-hosted Hermes Webapp (apps/desktop/dist-webapp) built in a throwaway stage so pnpm and
+#    node_modules never enter the runtime image (same separation upstream's Dockerfile uses).
+FROM builder AS webapp_builder
+RUN cd /opt/hermes-agent && \
+    rm -f /opt/hermes-agent/install-stamp.json && \
+    HERMES_HOME=/tmp/pm-webapp-home /opt/venv/bin/python -c 'from pathlib import Path; from pm import ensure, installed_package; ensure("pnpm", explicit=True); Path("/usr/local/bin/node").symlink_to(installed_package("node").binary); Path("/usr/local/bin/pnpm").symlink_to(installed_package("pnpm").binary)' && \
+    node apps/desktop/scripts/build-webapp.mjs && \
+    rm -rf /opt/hermes-agent/.build /tmp/pm-webapp-home
+
 FROM python:3.14.11-slim-trixie@sha256:4f5e968fa5626f4e8cd05b669f930d985d25643c98017d71e4a013f42c5debe0
 
 ARG HERMES_AGENT_VERSION
@@ -198,6 +207,7 @@ db.close()"
 # Hermes Agent + hash-locked dependencies built in the builder stage (no compilers or pip in the runtime path).
 COPY --from=builder /opt/venv /opt/venv
 COPY --from=builder /opt/hermes-agent /opt/hermes-agent
+COPY --from=webapp_builder /opt/hermes-agent/apps/desktop/dist-webapp /opt/hermes-agent/apps/desktop/dist-webapp
 COPY --from=builder /opt/hermes-runtime /opt/hermes-runtime
 COPY --from=builder /opt/claude-code/claude /usr/local/bin/claude
 ENV PATH="/opt/venv/bin:${PATH}"

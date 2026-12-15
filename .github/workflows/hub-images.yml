@@ -78,6 +78,9 @@ jobs:
           "$store"/python-*/bin/python3 --version
           if ldd /usr/local/bin/claude 2>/dev/null | grep -q 'not found'; then printf 'unresolved shared libraries for claude\n'; ldd /usr/local/bin/claude; exit 1; fi
           /usr/local/bin/claude --version
+          test -f /opt/hermes-agent/apps/desktop/dist-webapp/index.html
+          if [ -e /opt/hermes-agent/apps/desktop/dist-webapp/node_modules ]; then echo 'unexpected node_modules in dist-webapp' >&2; exit 1; fi
+          if find "$store" -maxdepth 2 \( -name 'npm*' -o -name 'pnpm*' \) | grep -q .; then echo 'unexpected npm/pnpm in pm store' >&2; exit 1; fi
           SH
       - name: Trivy gate (fixable HIGH/CRITICAL vulnerabilities and secrets fail the build)
         run: |

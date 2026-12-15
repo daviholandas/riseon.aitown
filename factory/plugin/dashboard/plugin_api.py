@@ -8,6 +8,8 @@ from __future__ import annotations
 import functools
 import importlib
 import importlib.machinery
+import os
+import re
 import sys
 import types
 from pathlib import Path
@@ -38,18 +40,27 @@ def _load_control_panel():
 
 
 _LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+_HOST_RE = re.compile(r"^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$")
+
+
+def _allowed_origins_hosts() -> frozenset[str]:
+    domain = os.environ.get("AITOWN_INTERNAL_DOMAIN", "").strip().lower()
+    if domain and ".." not in domain and _HOST_RE.fullmatch(domain):
+        return _LOCAL_HOSTS | {f"hermes.{domain}"}
+    return _LOCAL_HOSTS
 
 
 def _verify_same_origin(request: Request) -> None:
     if request.method not in {"POST", "PUT", "PATCH", "DELETE"}:
         return
+    allowed_hosts = _allowed_origins_hosts()
     for header in ("origin", "referer"):
         val = (request.headers.get(header) or "").strip()
         if not val:
             continue
         parsed = urlparse(val)
         host = (parsed.hostname or "").lower()
-        if host not in _LOCAL_HOSTS:
+        if host not in allowed_hosts:
             raise HTTPException(status_code=403, detail=f"CSRF check failed: untrusted {header}")
 
 
