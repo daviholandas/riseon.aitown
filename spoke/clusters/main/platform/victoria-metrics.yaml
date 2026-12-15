@@ -124,6 +124,141 @@ spec:
                 memory: 128Mi
         alertmanager:
           enabled: true
+          # GitOps-managed Telegram HTML formatting templates (mounted as ConfigMap `vmalertmanager-vm-extra-tpl`).
+          templateFiles:
+            aitown-telegram.tmpl: |-
+              {{ define "aitown.telegram.target" -}}
+              {{- $l := .Labels -}}
+              {{- $role := toLower (or $l.node_role "") -}}
+              {{- $scope := "Cluster" -}}
+              {{- if eq $role "hub" -}}
+                {{- $scope = "Hub" -}}
+              {{- else if eq $role "spoke" -}}
+                {{- $scope = "Spoke" -}}
+              {{- else if or $l.namespace $l.pod $l.node $l.cronjob $l.job_name -}}
+                {{- $scope = "Spoke (K3s)" -}}
+              {{- end -}}
+              {{- $scope -}}
+              {{- if $l.mountpoint }} · <code>{{ $l.mountpoint | html }}</code>{{ if $l.instance }} ({{ $l.instance | html }}){{ end -}}
+              {{- else if and $l.namespace $l.pod }} · <code>{{ $l.namespace | html }}/{{ $l.pod | html }}</code>{{ if $l.container }} ({{ $l.container | html }}){{ end -}}
+              {{- else if and $l.namespace $l.cronjob }} · <code>{{ $l.namespace | html }}/{{ $l.cronjob | html }}</code>{{ if $l.job_name }} ({{ $l.job_name | html }}){{ end -}}
+              {{- else if and $l.namespace $l.job_name }} · <code>{{ $l.namespace | html }}/{{ $l.job_name | html }}</code>
+              {{- else if and $l.namespace $l.persistentvolumeclaim }} · <code>{{ $l.namespace | html }}/{{ $l.persistentvolumeclaim | html }}</code>
+              {{- else if and $l.namespace $l.name }} · <code>{{ $l.namespace | html }}/{{ $l.name | html }}</code>
+              {{- else if $l.name }} · <code>{{ $l.name | html }}</code>
+              {{- else if $l.backup }} · <code>{{ $l.backup | html }}</code>
+              {{- else if $l.node }} · nó <code>{{ $l.node | html }}</code>
+              {{- else if $l.namespace }} · <code>{{ $l.namespace | html }}</code>
+              {{- else if $l.instance }} · <code>{{ $l.instance | html }}</code>
+              {{- end -}}
+              {{- end }}
+
+              {{ define "aitown.telegram.duration" -}}
+              {{- $d := (.EndsAt.Sub .StartsAt).Round 1000000000 -}}
+              {{- if le $d 0 -}}&lt;1s{{- else -}}
+              {{- $d.String | reReplaceAll "([hm])0s$" "$1" | reReplaceAll "h0m$" "h" | html -}}
+              {{- end -}}
+              {{- end }}
+
+              {{ define "aitown.telegram.message" -}}
+              {{- if eq (len .Alerts) 0 -}}
+              🔵 <b>ALERTA</b> · {{ or .CommonLabels.alertname "Sem detalhes" | html }}
+              {{- else -}}
+              {{- $isResolved := eq (toLower (or .Status "")) "resolved" -}}
+              {{- $alerts := .Alerts -}}
+              {{- if and (not $isResolved) (gt (len .Alerts.Firing) 0) -}}
+                {{- $alerts = .Alerts.Firing -}}
+              {{- end -}}
+              {{- $first := index $alerts 0 -}}
+              {{- $title := or .CommonAnnotations.title $first.Annotations.title .CommonLabels.alertname $first.Labels.alertname "Alerta" -}}
+              {{- $sev := toLower (or .CommonLabels.severity $first.Labels.severity "info") -}}
+              {{- if $isResolved -}}
+              🟢 <b>RESOLVIDO</b> · {{ $title | html }}{{ if gt (len .Alerts) 1 }} ({{ len .Alerts }}){{ end }}
+              ━━━━━━━━━━━━━━━━━━━━━━
+              📍 <b>Alvo:</b> {{ template "aitown.telegram.target" $first }}
+              ⏱️ <b>Duração:</b> {{ template "aitown.telegram.duration" $first }} ({{ $first.StartsAt | tz "America/Fortaleza" | date "15:04" }} → {{ $first.EndsAt | tz "America/Fortaleza" | date "15:04" }} BRT · {{ $first.EndsAt | tz "America/Fortaleza" | date "02/01" }})
+              {{- if $first.Annotations.summary }}
+
+              📌 {{ $first.Annotations.summary | html }}
+              {{- end }}
+
+              📊 <a href="https://grafana.internal.example.com">Abrir Grafana (Tailnet)</a>
+              {{- else -}}
+              {{- $badge := "🔵 <b>INFO</b>" -}}
+              {{- if eq $sev "critical" -}}
+                {{- $badge = "🔴 <b>CRÍTICO</b>" -}}
+              {{- else if eq $sev "warning" -}}
+                {{- $badge = "🟡 <b>ATENÇÃO</b>" -}}
+              {{- end -}}
+              {{- $component := or .CommonAnnotations.component $first.Annotations.component "" -}}
+              {{- if and (not $component) (or $first.Labels.namespace $first.Labels.pod $first.Labels.node) -}}
+                {{- $component = "Kubernetes" -}}
+              {{- end -}}
+              {{ $badge }} · {{ $title | html }}{{ if gt (len $alerts) 1 }} ({{ len $alerts }} ativos){{ end }}
+              ━━━━━━━━━━━━━━━━━━━━━━
+              📍 <b>Alvo:</b> {{ template "aitown.telegram.target" $first }}
+              {{- if $component }}
+              📦 <b>Área:</b> {{ $component | html }}
+              {{- end }}
+              ⏱️ <b>Início:</b> {{ $first.StartsAt | tz "America/Fortaleza" | date "02/01 15:04" }} BRT
+              {{- if eq (len $alerts) 1 }}
+              {{- if $first.Annotations.summary }}
+
+              📌 {{ $first.Annotations.summary | html }}
+              {{- else if $first.Annotations.message }}
+
+              📌 {{ $first.Annotations.message | html }}
+              {{- end }}
+              {{- else }}
+
+              📌 <b>Ocorrências:</b>
+              {{- range $i, $a := $alerts }}
+              {{- if lt $i 5 }}
+              • {{ or $a.Annotations.summary $a.Annotations.message $a.Labels.instance $a.Labels.pod $a.Labels.name $a.Labels.alertname | html }}
+              {{- end }}
+              {{- end }}
+              {{- if gt (len $alerts) 5 }}
+              … e mais {{ len (slice $alerts 5) }} alerta(s) neste grupo.
+              {{- end }}
+              {{- end }}
+              {{- $impact := or .CommonAnnotations.impact $first.Annotations.impact "" -}}
+              {{- $desc := or .CommonAnnotations.description $first.Annotations.description "" -}}
+              {{- $action := or .CommonAnnotations.action $first.Annotations.action "" -}}
+              {{- $cmd := or .CommonAnnotations.command $first.Annotations.command "" -}}
+              {{- $impactFromDesc := false -}}
+              {{- if and (not $impact) $desc -}}
+                {{- $impact = $desc -}}
+                {{- $impactFromDesc = true -}}
+              {{- end -}}
+              {{- if $impact }}
+
+              ⚡ <b>Impacto:</b>
+              {{ $impact | html }}
+              {{- end }}
+              {{- if $action }}
+
+              🛠️ <b>Próximo passo:</b>
+              {{ $action | html }}
+              {{- end }}
+
+              <blockquote expandable><b>Detalhes técnicos</b>
+              • <b>Alerta:</b> <code>{{ or .CommonLabels.alertname $first.Labels.alertname | html }}</code> ({{ $sev | toUpper | html }})
+              {{- if $cmd }}
+              • <b>Comando:</b> <code>{{ $cmd | html }}</code>
+              {{- end }}
+              {{- if and $desc (not $impactFromDesc) }}
+              • <b>Descrição:</b> {{ $desc | html }}
+              {{- end }}
+              {{- range $first.Labels.SortedPairs }}
+              {{- if and (ne .Name "alertname") (ne .Name "severity") (ne .Name "prometheus") (ne .Name "endpoint") (ne .Name "service") (ne .Name "uid") }}
+              • <b>{{ .Name | html }}:</b> <code>{{ .Value | html }}</code>
+              {{- end }}
+              {{- end }}</blockquote>
+
+              📊 <a href="https://grafana.internal.example.com">Abrir Grafana (Tailnet)</a>
+              {{- end -}}
+              {{- end -}}
+              {{- end }}
           spec:
             # Full Alertmanager configuration (Telegram receiver, routes, inhibit rules) is supplied by the SOPS
             # secret `alertmanager-config` (key `alertmanager.yaml`, see secrets/examples/spoke-alertmanager.example.yaml).
