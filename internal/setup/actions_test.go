@@ -586,8 +586,8 @@ func TestWave1SecretsCloudflareR2AndRedaction(t *testing.T) {
 			"backup_provider":        secrets.BackupProviderCloudflareR2,
 			"r2_account_id":          "0123456789abcdef0123456789abcdef",
 			"r2_bucket":              "aitown-backups",
-			"r2_access_key_id":       canary,
-			"r2_secret_access_key":   canary,
+			"r2_access_key_id":       canary + "-id",
+			"r2_secret_access_key":   canary + "-secret",
 			"enable_cloudflared":     "no",
 		}
 	}

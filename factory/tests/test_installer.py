@@ -1557,3 +1557,70 @@ def test_hub_compose_wires_telegram_gateway_for_bootstrap_and_runtime():
     boot = compose["services"]["hermes-bootstrap"]
     assert "env_file" not in boot
     assert not [k for k in boot["environment"] if any(s in k for s in ("TOKEN", "KEY", "PASSWORD", "SECRET"))]
+
+
+def test_required_pm_extras_match_hermes_lock_sh():
+    import re
+
+    lock_sh = (REPO.parent / "hub" / "images" / "hermes" / "lock.sh").read_text(encoding="utf-8")
+    m = re.search(r"^extras=\(([^)]+)\)", lock_sh, re.MULTILINE)
+    assert m, "extras=(...) declaration missing from hub/images/hermes/lock.sh"
+    locked_extras = tuple(m.group(1).split())
+    assert installer.REQUIRED_PM_EXTRAS == locked_extras
+
+
+def test_sync_pm_extras_noop_without_installs_or_pm(tmp_path, monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
+    sync_calls = []
+    fake_pm = SimpleNamespace(
+        enabled_extras=lambda: ["web"],
+        sync_venv=lambda extras, **kw: sync_calls.append((extras, kw)),
+    )
+    monkeypatch.setitem(sys.modules, "pm", fake_pm)
+    # Without installs/, PM venv is inactive; runtime uses /opt/venv directly.
+    assert installer.sync_pm_extras(tmp_path) == []
+    assert installer.pm_extras_drift(tmp_path) == []
+    assert sync_calls == []
+
+    # With installs/ present but pm unavailable (host/CI Python), gracefully no-ops.
+    (tmp_path / "installs").mkdir()
+    monkeypatch.setitem(sys.modules, "pm", None)
+    assert installer.sync_pm_extras(tmp_path) == []
+    assert installer.pm_extras_drift(tmp_path) == []
+
+
+def test_sync_pm_extras_syncs_missing_extras_and_scopes_hermes_home(tmp_path, monkeypatch):
+    import os
+    import sys
+    from types import SimpleNamespace
+
+    (tmp_path / "installs").mkdir()
+    seen = []
+    enabled = ["web"]
+
+    def fake_enabled():
+        seen.append(("enabled", os.environ.get("HERMES_HOME")))
+        return list(enabled)
+
+    def fake_sync(extras, **kwargs):
+        seen.append(("sync", os.environ.get("HERMES_HOME"), list(extras), kwargs))
+        enabled.extend(e for e in extras if e not in enabled)
+
+    monkeypatch.setitem(sys.modules, "pm", SimpleNamespace(enabled_extras=fake_enabled, sync_venv=fake_sync))
+    monkeypatch.setenv("HERMES_HOME", "/tmp/original-hermes-home")
+
+    assert installer.pm_extras_drift(tmp_path) == [
+        "pm: missing required extras: anthropic, telegram, firecrawl, mcp"
+    ]
+    changes = installer.sync_pm_extras(tmp_path)
+    assert changes == ["pm: synced required extras (anthropic, telegram, firecrawl, mcp)"]
+    assert seen[0] == ("enabled", str(tmp_path))
+    assert seen[1] == ("enabled", str(tmp_path))
+    assert seen[2] == ("sync", str(tmp_path), list(installer.REQUIRED_PM_EXTRAS), {"explicit": True})
+    assert os.environ.get("HERMES_HOME") == "/tmp/original-hermes-home"
+
+    # Second pass after extras are enabled is a clean no-op with zero drift.
+    assert installer.sync_pm_extras(tmp_path) == []
+    assert installer.pm_extras_drift(tmp_path) == []
