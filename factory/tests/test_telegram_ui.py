@@ -418,6 +418,9 @@ def test_install_telegram_handlers_with_stub_ptb(monkeypatch):
     monkeypatch.setattr(tools, "is_lead_profile", lambda: True)
 
     class _NativeApp:
+        # Mirror PTB TelegramApplication's __slots__ (no __dict__, no __weakref__).
+        __slots__ = ("bot", "handlers")
+
         def __init__(self):
             self.bot = object()
             self.handlers = []

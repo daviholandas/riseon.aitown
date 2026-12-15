@@ -20,6 +20,7 @@ import sys
 import threading
 import time
 from typing import Any, Callable
+import weakref
 from zoneinfo import ZoneInfo
 
 from . import control_panel as cp
@@ -97,7 +98,9 @@ _TOKEN_TO_TASK: dict[str, str] = {}
 _PENDING_LOCK = threading.Lock()
 _PENDING_NOTES: dict[tuple[str, str], PendingNote] = {}
 _NOTIFY_LOCK = threading.Lock()
+_INSTALL_LOCK = threading.Lock()
 _RUNTIME_ATTR = "_aitown_tg_ui_runtime"
+_INSTALLED_ATTR = "_aitown_tg_ui_installed_apps"
 
 
 # ------------------------------------------------------------------ Formatting & safety helpers
@@ -253,6 +256,8 @@ def _clear_test_state() -> None:
         _PENDING_NOTES.clear()
     if hasattr(sys, _RUNTIME_ATTR):
         delattr(sys, _RUNTIME_ATTR)
+    if hasattr(sys, _INSTALLED_ATTR):
+        delattr(sys, _INSTALLED_ATTR)
 
 
 # ------------------------------------------------------------------ Shared runtime registry
@@ -1359,11 +1364,40 @@ def _build_markup(buttons: list[list[dict[str, str]]], button_cls: Any, markup_c
     return markup_cls(rows) if rows else None
 
 
+def _app_registry() -> tuple[weakref.WeakSet[Any], set[int]]:
+    reg = getattr(sys, _INSTALLED_ATTR, None)
+    if isinstance(reg, tuple) and len(reg) == 2:
+        return reg
+    reg = (weakref.WeakSet(), set())
+    setattr(sys, _INSTALLED_ATTR, reg)
+    return reg
+
+
+def _is_app_installed(native: Any) -> bool:
+    with _INSTALL_LOCK:
+        weak_apps, id_apps = _app_registry()
+        try:
+            if native in weak_apps:
+                return True
+        except TypeError:
+            pass
+        return id(native) in id_apps
+
+
+def _mark_app_installed(native: Any) -> None:
+    with _INSTALL_LOCK:
+        weak_apps, id_apps = _app_registry()
+        try:
+            weak_apps.add(native)
+        except TypeError:
+            id_apps.add(id(native))
+
+
 def install_telegram_handlers(native: Any, adapter: Any) -> None:
     """Register interactive `/factory*`, `aitown:*` callbacks, and ForceReply note handlers on PTB Application."""
     if not tools.is_lead_profile():
         return
-    if getattr(native, "_aitown_tg_ui_installed", False):
+    if _is_app_installed(native):
         return
 
     import telegram
@@ -1536,4 +1570,4 @@ def install_telegram_handlers(native: Any, adapter: Any) -> None:
         tg_cmd = cmd_name.replace("-", "_")
         native.add_handler(CommandHandler(tg_cmd, _on_command))
     native.add_handler(MessageHandler(_PendingNoteFilter(), _on_pending_note))
-    setattr(native, "_aitown_tg_ui_installed", True)
+    _mark_app_installed(native)
