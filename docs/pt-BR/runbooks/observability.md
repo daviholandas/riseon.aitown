@@ -15,9 +15,9 @@ Hub:   node-exporter + textfile (saúde dos containers, backups) ─ vmagent ─
 
 | Peça | Onde | Notas |
 |---|---|---|
-| vmalert, Alertmanager (`configSecret: alertmanager-config`) | `monitoring` (`spoke/clusters/main/platform/victoria-metrics.yaml`) | Limites dimensionados para o Spoke de 16 GB: vmalert ≤128 Mi, Alertmanager ≤96 Mi, vmagent ≤256 Mi, vmsingle ≤1 Gi, operator ≤256 Mi, kube-state-metrics ≤128 Mi. Retenção de 7 d. (Os antigos valores `victoria-metrics.server.*` eram uma chave morta do chart: retenção e limites agora ficam em `vmsingle.spec`.) |
+| vmalert, Alertmanager (`configSecret: alertmanager-config`) | `monitoring` (`spoke/clusters/main/platform/victoria-metrics.yaml`) | Limites dimensionados para o Spoke de 16 GB: vmalert ≤128 Mi, Alertmanager ≤96 Mi, vmagent ≤256 Mi, vmsingle ≤1 Gi, operator ≤256 Mi, kube-state-metrics ≤128 Mi. Retenção de 7 d. `alertmanager.templateFiles` (`aitown-telegram.tmpl`) fornece o layout HTML móvel em pt-BR gerenciado via GitOps (`America/Fortaleza` BRT, `<blockquote expandable>`, link Tailnet para o Grafana). |
 | Regras padrão | `defaultRules` do chart | Apenas grupos cujos alvos existem no K3s: general, alertmanager, kubernetes apps/storage/system/kubelet/apiserver, kube-state-metrics, node, vmagent/vmsingle/vmhealth/vmoperator. Desativados: etcd, controller-manager, scheduler, gravações de SLO do API server (não são coletados no K3s), os alertas permanentes de overcommit de nó único e `CPUThrottlingHigh`. |
-| Regras do AI Town | `spoke/clusters/main/platform/monitoring/rules/aitown-alerts.yaml` (`VMRule`) | Tabela abaixo. |
+| Regras do AI Town | `spoke/clusters/main/platform/monitoring/rules/aitown-alerts.yaml` (`VMRule`) | Anotações estruturadas (`title`, `component`, `summary`, `impact`, `action`, `command`, `description` em pt-BR); tabela abaixo. |
 | Métricas do host Spoke | DaemonSet `monitoring-node/node-exporter` (`monitoring/node-exporter/`) | Namespace dedicado, veja [Cluster do Spoke](../spoke-cluster.md#exceção-psa-do-node-exporter). |
 | Coletas extras | `monitoring/scrapes/platform-scrapes.yaml` | Argo CD (`argocd_app_info`), controller do cert-manager (9402), servidor Woodpecker (veja §5). |
 | Métricas do host Hub | serviços compose `node-exporter` + `vmagent` (`hub/compose.yaml`) | Rede do host, somente loopback, `cap_drop: ALL`, somente leitura, digest fixado, **sem `docker.sock`**. |
@@ -56,13 +56,13 @@ Hub:   node-exporter + textfile (saúde dos containers, backups) ─ vmagent ─
 ## 3. Receiver do Telegram (bot dedicado)
 
 1. No Telegram, crie um **novo** bot com o @BotFather (nunca reutilize o `TELEGRAM_BOT_TOKEN` do Hermes: o caminho de alertas precisa continuar funcionando quando o Hermes estiver comprometido ou fora do ar, e um token de alertas vazado não pode ler as conversas do Hermes). Adicione-o a um chat/grupo dedicado e obtenha o chat id numérico (negativo para grupos).
-2. Copie `secrets/examples/spoke-alertmanager.example.yaml` para `secrets/spoke-alertmanager.sops.yaml`, preencha `bot_token` e `chat_id`, criptografe com SOPS (`sops --encrypt`) e execute `make secrets-apply TARGET=spoke`. Toda a configuração do Alertmanager é o segredo porque o `chat_id` não pode ser lido de um arquivo.
+2. Copie `secrets/examples/spoke-alertmanager.example.yaml` para `secrets/spoke-alertmanager.sops.yaml`, preencha `bot_token` e `chat_id`, criptografe com SOPS (`sops --encrypt`) e execute `make secrets-apply TARGET=spoke`. O segredo guarda roteamento, `inhibit_rules` e as credenciais do Telegram (pois `chat_id` não pode ser lido de arquivo), enquanto a formatação das mensagens (`aitown.telegram.message`) fica em GitOps em `alertmanager.templateFiles` (`spoke/clusters/main/platform/victoria-metrics.yaml`: HTML em pt-BR com `<blockquote expandable>`, horários em `America/Fortaleza` BRT e link Tailnet para o Grafana).
 3. Teste a rota de ponta a ponta com um alerta sintético; uma mensagem do Telegram deve chegar em até `group_wait` (30 s):
 
 ```bash
 sudo k3s kubectl -n monitoring port-forward svc/vmalertmanager-vm 9093 &
 curl -s -XPOST -H 'Content-Type: application/json' http://127.0.0.1:9093/api/v2/alerts \
-  -d '[{"labels":{"alertname":"TelegramTest","severity":"critical"},"annotations":{"summary":"Alerting path test"}}]'
+  -d '[{"labels":{"alertname":"TelegramTest","severity":"warning","node_role":"spoke"},"annotations":{"title":"Teste da rota de alertas","component":"Monitoramento","summary":"Validação ponta a ponta do Alertmanager","impact":"Nenhum impacto real — alerta sintético.","action":"Confirmar o recebimento no Telegram.","command":"aitown status"}}]'
 ```
 
 Até o secret existir, o pod do Alertmanager fica em `ContainerCreating`: aplique-o logo após o primeiro sync.

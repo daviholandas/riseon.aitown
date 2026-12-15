@@ -1,6 +1,8 @@
 ---
 # AI Town alert rules (evaluated by vmalert, routed by Alertmanager to the dedicated Telegram bot).
 # Severity contract: `critical` = page now (platform or backups are not working), `warning` = act within a day.
+# Annotations follow the mobile Telegram template (`aitown.telegram.message` in victoria-metrics.yaml):
+# `title`, `component`, `summary`, `impact`, `action`, `command`, and `description` (pt-BR).
 # The generic Kubernetes/VictoriaMetrics rules come from the chart's curated defaultRules (victoria-metrics.yaml).
 apiVersion: operator.victoriametrics.com/v1beta1
 kind: VMRule
@@ -20,8 +22,13 @@ spec:
           labels:
             severity: warning
           annotations:
-            summary: "Disk {{ $labels.mountpoint }} on {{ $labels.node_role }} host {{ $labels.instance }} is {{ $value | printf \"%.0f\" }}% full"
-            description: "Above 80% for 10m. Free space before images, volumes or backups fail (docs/en/runbooks/observability.md)."
+            title: "Disco acima de 80%"
+            component: "Armazenamento"
+            summary: "Ponto de montagem {{ $labels.mountpoint }} no host {{ $labels.node_role }} ({{ $labels.instance }}) está com {{ $value | printf \"%.0f\" }}% de uso."
+            impact: "O espaço livre está diminuindo e pode impedir novos deploys, logs ou snapshots."
+            action: "Limpe imagens/containers antigos ou amplie o disco antes de atingir 92%."
+            command: "df -h {{ $labels.mountpoint }} && docker system df"
+            description: "Uso acima de 80% por mais de 10 minutos (docs/pt-BR/runbooks/observability.md)."
         - alert: NodeDiskUsageCritical
           expr: |
             (1 - node_filesystem_avail_bytes{job="node-exporter",fstype!="",mountpoint!=""}
@@ -30,8 +37,13 @@ spec:
           labels:
             severity: critical
           annotations:
-            summary: "Disk {{ $labels.mountpoint }} on {{ $labels.node_role }} host {{ $labels.instance }} is {{ $value | printf \"%.0f\" }}% full"
-            description: "Above 92%: databases and the container runtime are about to fail."
+            title: "Disco em nível crítico ({{ $value | printf \"%.0f\" }}%)"
+            component: "Armazenamento"
+            summary: "Ponto de montagem {{ $labels.mountpoint }} no host {{ $labels.node_role }} ({{ $labels.instance }}) atingiu {{ $value | printf \"%.0f\" }}%."
+            impact: "Bancos de dados, registry OCI e container runtime podem parar de gravar a qualquer momento."
+            action: "Libere espaço imediatamente neste host antes que os serviços travem."
+            command: "df -h {{ $labels.mountpoint }} && docker system prune -af"
+            description: "Acima de 92% há mais de 5 minutos: risco iminente de falha de escrita."
         - alert: NodeMemoryPressure
           expr: |
             (node_memory_MemAvailable_bytes{job="node-exporter"} / node_memory_MemTotal_bytes{job="node-exporter"}) * 100 < 10
@@ -39,31 +51,51 @@ spec:
           labels:
             severity: warning
           annotations:
-            summary: "{{ $labels.node_role }} host {{ $labels.instance }} has {{ $value | printf \"%.0f\" }}% memory available"
-            description: "Less than 10% of memory available for 10m."
+            title: "Memória disponível baixa ({{ $value | printf \"%.0f\" }}%)"
+            component: "Memória"
+            summary: "Host {{ $labels.node_role }} ({{ $labels.instance }}) está com apenas {{ $value | printf \"%.0f\" }}% de RAM disponível."
+            impact: "Novos workers, builds de CI ou pods podem sofrer lentidão extrema ou OOM kill."
+            action: "Verifique os processos com maior consumo de memória e limites de containers."
+            command: "free -h && kubectl top pods -A --sort-by=memory"
+            description: "Menos de 10% de memória disponível sustentada por 10 minutos."
         - alert: NodeMemoryStalls
           expr: rate(node_pressure_memory_waiting_seconds_total{job="node-exporter"}[5m]) > 0.15
           for: 10m
           labels:
             severity: warning
           annotations:
-            summary: "Tasks on {{ $labels.node_role }} host {{ $labels.instance }} stall on memory (PSI)"
-            description: "Kernel pressure-stall information reports memory stalls above 15% of the time."
+            title: "Contenção de memória (PSI)"
+            component: "Memória"
+            summary: "Processos no host {{ $labels.node_role }} ({{ $labels.instance }}) ficaram bloqueados esperando RAM."
+            impact: "A latência de respostas, builds e sessões de IA está degradando por falta de RAM."
+            action: "Inspecione o uso de memória e reduza concorrência se necessário."
+            command: "cat /proc/pressure/memory && free -h"
+            description: "Pressão PSI de memória acima de 15% do tempo nos últimos 10 minutos."
         - alert: NodeOOMKills
           expr: increase(node_vmstat_oom_kill{job="node-exporter"}[15m]) > 0
           labels:
             severity: warning
           annotations:
-            summary: "The kernel OOM-killed a process on {{ $labels.node_role }} host {{ $labels.instance }}"
-            description: "Check which container hit its limit (`kubectl top`, `docker stats`) and the sandbox/Quota sizing."
+            title: "Processo encerrado por OOM"
+            component: "Memória"
+            summary: "O kernel matou um processo por falta de memória no host {{ $labels.node_role }} ({{ $labels.instance }})."
+            impact: "Um worker ou container foi interrompido abruptamente durante a execução."
+            action: "Identifique o container afetado e avalie os limites de memória."
+            command: "dmesg -T | tail -n 30 && kubectl get pods -A"
+            description: "Evento OOM kill detectado via vmstat nos últimos 15 minutos."
         - alert: SpokeNodeExporterDown
           expr: up{job="node-exporter",node_role="spoke"} == 0
           for: 5m
           labels:
             severity: warning
           annotations:
-            summary: "Spoke node-exporter is not scraped"
-            description: "Host metrics (disk, memory, backup timestamps) of the Spoke are missing."
+            title: "Coleta do host Spoke fora do ar"
+            component: "Monitoramento"
+            summary: "O vmagent não conseguiu coletar o node-exporter do Spoke por 5 minutos."
+            impact: "Alertas de disco, RAM, PSI e backup do nó K3s ficam cegos até a coleta voltar."
+            action: "Verifique o DaemonSet node-exporter no namespace monitoring-node."
+            command: "kubectl -n monitoring-node get pods -o wide"
+            description: "Métricas de sistema do host Spoke estão ausentes na janela de coleta."
 
     # ---- Certificates (cert-manager) ----
     - name: aitown-certificates
@@ -74,24 +106,39 @@ spec:
           labels:
             severity: critical
           annotations:
-            summary: "Certificate {{ $labels.namespace }}/{{ $labels.name }} expires in {{ $value | humanizeDuration }}"
-            description: "cert-manager should renew at two thirds of the lifetime; renewal is failing (DNS-01 token, rate limits)."
+            title: "Certificado TLS prestes a vencer"
+            component: "Certificados TLS"
+            summary: "Certificado {{ $labels.namespace }}/{{ $labels.name }} expira em {{ $value | humanizeDuration }}."
+            impact: "Quando vencer, acessos HTTPS aos painéis internos e produtos públicos vão falhar."
+            action: "Verifique os eventos do Certificate, Challenge e token DNS-01 do Cloudflare."
+            command: "kubectl -n {{ $labels.namespace }} describe certificate {{ $labels.name }}"
+            description: "O cert-manager deveria renovar em 2/3 da validade; a renovação automática está falhando."
         - alert: CertificateNotReady
           expr: certmanager_certificate_ready_status{condition="False"} == 1
           for: 15m
           labels:
             severity: warning
           annotations:
-            summary: "Certificate {{ $labels.namespace }}/{{ $labels.name }} is not Ready"
-            description: "`kubectl describe certificate` and the Challenge/Order objects show why."
+            title: "Certificado TLS não está Ready"
+            component: "Certificados TLS"
+            summary: "Certificado {{ $labels.namespace }}/{{ $labels.name }} está fora do estado Ready há 15 minutos."
+            impact: "Novas emissões ou renovações de TLS estão paradas para este domínio."
+            action: "Inspecione os objetos CertificateRequest, Order e Challenge no namespace."
+            command: "kubectl -n {{ $labels.namespace }} describe certificate,order,challenge"
+            description: "Certificado em condição Ready=False há pelo menos 15 minutos."
         - alert: CertManagerDown
           expr: absent(up{job="cert-manager"} == 1)
           for: 10m
           labels:
             severity: warning
           annotations:
-            summary: "cert-manager metrics are not scraped"
-            description: "Certificate expiry alerts are blind until the controller is scraped again."
+            title: "Métricas do cert-manager ausentes"
+            component: "Certificados TLS"
+            summary: "O controller do cert-manager não está sendo coletado pelo VictoriaMetrics."
+            impact: "Alertas de expiração de certificados TLS ficam sem visibilidade."
+            action: "Confirme se os pods do cert-manager e as NetworkPolicies de scrape estão saudáveis."
+            command: "kubectl -n cert-manager get pods"
+            description: "Série up{job=\"cert-manager\"} ausente há 10 minutos."
 
     # ---- GitOps (Argo CD) ----
     - name: aitown-argocd
@@ -102,24 +149,39 @@ spec:
           labels:
             severity: warning
           annotations:
-            summary: "Argo CD application {{ $labels.name }} is OutOfSync for 15m"
-            description: "Self-heal should converge it; check the diff, sync errors and the project allow-lists."
+            title: "Argo CD OutOfSync há 15m"
+            component: "GitOps (Argo CD)"
+            summary: "A aplicação {{ $labels.name }} continua OutOfSync após 15 minutos."
+            impact: "Mudanças no repositório GitOps não estão convergindo automaticamente para o cluster."
+            action: "Confira o diff e erros de sync no Argo CD ou via CLI."
+            command: "kubectl -n argocd get app {{ $labels.name }} -o yaml"
+            description: "O self-heal do Argo CD deveria reconciliar em minutos; pode haver erro de manifesto ou allow-list."
         - alert: ArgoAppDegraded
           expr: argocd_app_info{health_status=~"Degraded|Missing"} == 1
           for: 15m
           labels:
             severity: critical
           annotations:
-            summary: "Argo CD application {{ $labels.name }} is {{ $labels.health_status }} for 15m"
-            description: "A workload managed by Argo CD is unhealthy."
+            title: "App {{ $labels.name }} {{ $labels.health_status }}"
+            component: "GitOps (Argo CD)"
+            summary: "Aplicação {{ $labels.name }} está com saúde {{ $labels.health_status }} há 15 minutos."
+            impact: "Um componente da plataforma ou produto gerenciado pelo Argo CD não está saudável."
+            action: "Abra o Argo CD ou inspecione os recursos e pods dessa aplicação."
+            command: "kubectl -n argocd describe app {{ $labels.name }}"
+            description: "Estado Degraded/Missing persistente no Argo CD."
         - alert: ArgoCDMetricsMissing
           expr: absent(argocd_app_info)
           for: 15m
           labels:
             severity: warning
           annotations:
-            summary: "No Argo CD application metrics"
-            description: "The Argo CD application controller is down or not scraped."
+            title: "Métricas do Argo CD ausentes"
+            component: "GitOps (Argo CD)"
+            summary: "Nenhuma série argocd_app_info foi coletada nos últimos 15 minutos."
+            impact: "O monitoramento de drift e saúde GitOps está cego."
+            action: "Verifique o pod argocd-application-controller e a coleta em monitoring."
+            command: "kubectl -n argocd get pods"
+            description: "Application controller do Argo CD indisponível ou bloqueado na rede."
 
     # ---- Forge and CI ----
     - name: aitown-forge-ci
@@ -130,24 +192,39 @@ spec:
           labels:
             severity: critical
           annotations:
-            summary: "Forgejo has no available replica"
-            description: "Git, the OCI registry and Woodpecker webhooks are down (kubectl -n forge describe pod)."
+            title: "Forgejo indisponível"
+            component: "Forge & CI"
+            summary: "Nenhuma réplica do Forgejo está disponível no namespace forge há 5 minutos."
+            impact: "Git interno, registry OCI e webhooks para o Woodpecker CI estão fora do ar."
+            action: "Verifique eventos, PVCs e logs do deployment forgejo no Spoke."
+            command: "kubectl -n forge get pods && kubectl -n forge describe deploy"
+            description: "Disponibilidade do Forgejo zerada por 5 minutos."
         - alert: WoodpeckerServerDown
           expr: (sum(kube_statefulset_status_replicas_ready{namespace="ci",statefulset="woodpecker-server"}) or vector(0)) < 1
           for: 5m
           labels:
             severity: critical
           annotations:
-            summary: "Woodpecker server is down"
-            description: "No pipeline can start or finish (kubectl -n ci describe pod woodpecker-server-0)."
+            title: "Woodpecker Server fora do ar"
+            component: "Forge & CI"
+            summary: "O servidor Woodpecker CI não tem réplica pronta no namespace ci há 5 minutos."
+            impact: "Nenhuma pipeline de CI/CD consegue iniciar, atualizar status ou concluir."
+            action: "Inspecione os eventos e logs do pod woodpecker-server-0."
+            command: "kubectl -n ci logs statefulset/woodpecker-server --tail=50"
+            description: "StatefulSet woodpecker-server com zero réplicas prontas."
         - alert: WoodpeckerAgentDown
           expr: (sum(kube_statefulset_status_replicas_ready{namespace="ci",statefulset=~"woodpecker.*agent.*"}) or vector(0)) < 1
           for: 10m
           labels:
             severity: warning
           annotations:
-            summary: "No Woodpecker agent is ready"
-            description: "Pipelines queue up without an agent."
+            title: "Sem runners do Woodpecker"
+            component: "Forge & CI"
+            summary: "Nenhum agente do Woodpecker CI está pronto no namespace ci há 10 minutos."
+            impact: "As pipelines ficam paradas na fila sem executar builds ou testes."
+            action: "Verifique o StatefulSet dos agentes no namespace ci."
+            command: "kubectl -n ci get pods && kubectl -n ci describe pod -l app.kubernetes.io/component=agent"
+            description: "Agentes de CI indisponíveis por mais de 10 minutos."
         # Needs the Woodpecker metrics endpoint (server.metrics.enabled in forge/woodpecker.yaml); series are
         # absent otherwise and the rule stays silent. Validate the metric name against your Woodpecker version.
         - alert: CIFailureRateHigh
@@ -159,15 +236,25 @@ spec:
           labels:
             severity: warning
           annotations:
-            summary: "More than half of the CI pipelines failed in the last hour"
-            description: "The factory is likely burning tokens on a broken pipeline or runner; check Woodpecker and the agents."
+            title: "Taxa alta de falhas no CI"
+            component: "Forge & CI"
+            summary: "Mais de 50% das pipelines do Woodpecker falharam na última hora."
+            impact: "A Factory pode estar gastando tokens em loop de correção ou o runner está quebrado."
+            action: "Revise os logs das pipelines recentes no Woodpecker ou pause o dispatch."
+            command: "kubectl -n ci get pods && kubectl -n ci-build get pods"
+            description: "Acima de 50% de falhas com ao menos 5 pipelines executadas em 1h."
         - alert: ForgeCIPodsCrashLooping
           expr: increase(kube_pod_container_status_restarts_total{namespace=~"forge|ci"}[30m]) > 3
           labels:
             severity: warning
           annotations:
-            summary: "Pod {{ $labels.namespace }}/{{ $labels.pod }} restarted more than 3 times in 30m"
-            description: "Container {{ $labels.container }} keeps restarting."
+            title: "Pod reiniciando em Forge/CI"
+            component: "Forge & CI"
+            summary: "Pod {{ $labels.namespace }}/{{ $labels.pod }} (container {{ $labels.container }}) reiniciou mais de 3x em 30m."
+            impact: "Serviços de Git ou CI estão instáveis e podem derrubar entregas."
+            action: "Leia os logs do container anterior para ver o motivo da queda."
+            command: "kubectl -n {{ $labels.namespace }} logs {{ $labels.pod }} -c {{ $labels.container }} --previous"
+            description: "Mais de 3 reinícios detectados em janela de 30 minutos."
 
     # ---- Hub (shipped over the Tailnet by the Hub vmagent; node_role="hub") ----
     - name: aitown-hub
@@ -177,47 +264,77 @@ spec:
           labels:
             severity: critical
           annotations:
-            summary: "No metrics from the Hub for 10m"
-            description: "The Hub is down, the Tailnet link is broken, or the Hub vmagent/node-exporter stopped (docs/en/runbooks/observability.md)."
+            title: "Sem telemetria do Hub há 10m"
+            component: "Hub"
+            summary: "Nenhuma métrica do Hub chegou ao VictoriaMetrics do Spoke nos últimos 10 minutos."
+            impact: "O Hub está desligado, a Tailnet/Headscale caiu ou o vmagent do Hub parou de enviar."
+            action: "Execute `aitown status` e verifique os containers do Hub via SSH ou console."
+            command: "aitown status && docker logs aitown-hub-vmagent --tail 30"
+            description: "Série up{node_role=\"hub\"} ausente por 10m (docs/pt-BR/runbooks/observability.md)."
         - alert: HubNodeExporterDown
           expr: up{job="node-exporter",node_role="hub"} == 0
           for: 5m
           labels:
             severity: warning
           annotations:
-            summary: "Hub node-exporter is not scraped by the Hub vmagent"
-            description: "docker logs aitown-hub-node-exporter."
+            title: "Node-exporter do Hub parado"
+            component: "Hub"
+            summary: "O vmagent do Hub não consegue coletar o aitown-hub-node-exporter há 5 minutos."
+            impact: "Métricas de disco, CPU, memória e backups do Hub não estão sendo reportadas."
+            action: "Verifique o container aitown-hub-node-exporter na VPS Hub."
+            command: "docker ps -a --filter name=node-exporter && docker logs aitown-hub-node-exporter --tail 30"
+            description: "Alvo node-exporter do Hub retornando up == 0."
         - alert: HubContainerDown
           expr: aitown_hub_container_running{node_role="hub"} == 0
           for: 5m
           labels:
             severity: critical
           annotations:
-            summary: "Hub container {{ $labels.name }} is not running"
-            description: "docker ps -a / docker logs {{ $labels.name }} on the Hub."
+            title: "Container {{ $labels.name }} parado"
+            component: "Hub"
+            summary: "O container {{ $labels.name }} no Hub está parado há 5 minutos."
+            impact: "O serviço correspondente no Hub (VPN, proxy, Hermes, gateway ou sandbox) está fora do ar."
+            action: "Inspecione o status e os logs do container na VPS Hub e suba o compose."
+            command: "docker ps -a --filter name={{ $labels.name }} && docker logs {{ $labels.name }} --tail 40"
+            description: "Serviço compose de longa duração não está em execução."
         - alert: HubContainerRestarting
           expr: increase(aitown_hub_container_restart_count{node_role="hub"}[30m]) >= 3
           labels:
             severity: warning
           annotations:
-            summary: "Hub container {{ $labels.name }} restarted {{ $value | printf \"%.0f\" }} times in 30m"
-            description: "Crash loop: docker logs {{ $labels.name }}."
+            title: "Container {{ $labels.name }} em crash loop"
+            component: "Hub"
+            summary: "O container {{ $labels.name }} no Hub reiniciou {{ $value | printf \"%.0f\" }} vezes em 30 minutos."
+            impact: "O serviço está instável e pode perder mensagens ou tarefas da Factory."
+            action: "Analise os logs do container para identificar o erro de inicialização."
+            command: "docker logs {{ $labels.name }} --tail 60"
+            description: "Três ou mais reinícios detectados pelo exporter do Hub em 30m."
         - alert: HubContainerUnhealthy
           expr: aitown_hub_container_healthy{node_role="hub"} == 0
           for: 10m
           labels:
             severity: warning
           annotations:
-            summary: "Hub container {{ $labels.name }} reports unhealthy"
-            description: "Its healthcheck has been failing for 10m."
+            title: "Container {{ $labels.name }} unhealthy"
+            component: "Hub"
+            summary: "O healthcheck do container {{ $labels.name }} no Hub está falhando há 10 minutos."
+            impact: "O serviço continua rodando, mas não responde como saudável."
+            action: "Verifique os logs do container e o output do último healthcheck."
+            command: "docker inspect --format '{{json .State.Health}}' {{ $labels.name }}"
+            description: "Healthcheck do Docker reprovado por mais de 10 minutos."
         - alert: HubContainerMetricsStale
           expr: (time() - aitown_hub_container_metrics_timestamp_seconds{node_role="hub"}) > 300
           for: 5m
           labels:
             severity: warning
           annotations:
-            summary: "Hub container health exporter has not run for 5m"
-            description: "systemctl status aitown-hub-container-metrics.timer on the Hub."
+            title: "Exporter de containers do Hub parado"
+            component: "Hub"
+            summary: "As métricas de saúde dos containers do Hub não atualizam há mais de 5 minutos."
+            impact: "Quedas ou reinícios de containers no Hub não gerarão alertas até o timer voltar."
+            action: "Verifique o timer systemd aitown-hub-container-metrics na VPS Hub."
+            command: "systemctl status aitown-hub-container-metrics.timer aitown-hub-container-metrics.service"
+            description: "Timestamp do arquivo textfile do Hub atrasado mais de 300s."
 
     # ---- Backups (Hub and Spoke host timers via textfile metrics, Spoke CronJobs via kube-state-metrics) ----
     - name: aitown-backups
@@ -227,16 +344,26 @@ spec:
           labels:
             severity: critical
           annotations:
-            summary: "Backup {{ $labels.backup }} has not succeeded for {{ $value | humanizeDuration }}"
-            description: "Daily backups must succeed at least every 26h (journalctl -u aitown-{{ $labels.backup }}-backup)."
+            title: "Backup {{ $labels.backup }} atrasado"
+            component: "Backups"
+            summary: "Backup {{ $labels.backup }} não conclui com sucesso há {{ $value | humanizeDuration }}."
+            impact: "A janela diária (26h) venceu e o ponto de recuperação está desatualizado no R2."
+            action: "Verifique o serviço systemd de backup no host e as credenciais Restic/R2."
+            command: "journalctl -u aitown-{{ $labels.backup }}-backup -n 50 --no-pager"
+            description: "Backups diários devem concluir em no máximo 26h."
         - alert: BackupFailed
           expr: aitown_backup_last_run_success == 0
           for: 5m
           labels:
             severity: critical
           annotations:
-            summary: "The last {{ $labels.backup }} backup run failed"
-            description: "Check the unit journal; the previous snapshot is still the latest restorable state."
+            title: "Falha no backup {{ $labels.backup }}"
+            component: "Backups"
+            summary: "A última execução do backup {{ $labels.backup }} terminou com erro."
+            impact: "Os dados mais recentes não foram enviados para o bucket R2 (snapshot anterior preservado)."
+            action: "Leia o log da unidade systemd para ver o erro de envio ou travamento."
+            command: "journalctl -u aitown-{{ $labels.backup }}-backup -n 60 --no-pager"
+            description: "Última execução de backup de host registrou falha."
         - alert: BackupNeverReported
           expr: >-
             absent_over_time(aitown_backup_last_success_timestamp_seconds{backup="hub"}[26h])
@@ -244,34 +371,59 @@ spec:
           labels:
             severity: critical
           annotations:
-            summary: "A host backup (hub or k3s) never reported a success in 26h"
-            description: "The timer is not installed, never ran, or its metrics do not reach VictoriaMetrics."
+            title: "Backup sem registro nas últimas 26h"
+            component: "Backups"
+            summary: "Um backup de host (hub ou k3s) nunca reportou sucesso nas últimas 26 horas."
+            impact: "Não há garantia de snapshot válido para recuperação de desastre."
+            action: "Confirme se os timers estão ativos e rode `aitown release drill --target all`."
+            command: "systemctl list-timers '*backup*' && aitown release drill --target all"
+            description: "Timer ausente, nunca executado ou métricas textfile não chegam ao VictoriaMetrics."
         - alert: BackupCronJobStale
           expr: (time() - kube_cronjob_status_last_successful_time{namespace=~"forge|ci",cronjob=~".*-backup"}) > 26 * 3600
           labels:
             severity: critical
           annotations:
-            summary: "CronJob {{ $labels.namespace }}/{{ $labels.cronjob }} has not succeeded for {{ $value | humanizeDuration }}"
-            description: "kubectl -n {{ $labels.namespace }} get jobs,pods; logs of the latest backup pod."
+            title: "Backup {{ $labels.cronjob }} atrasado"
+            component: "Backups"
+            summary: "CronJob {{ $labels.namespace }}/{{ $labels.cronjob }} está sem sucesso há {{ $value | humanizeDuration }}."
+            impact: "Repositórios Git (Forgejo) ou histórico de CI (Woodpecker) estão sem snapshot recente no R2."
+            action: "Liste os últimos jobs e leia os logs do pod de backup."
+            command: "kubectl -n {{ $labels.namespace }} get jobs,pods && kubectl -n {{ $labels.namespace }} logs -l app.kubernetes.io/part-of=aitown-backup --tail=50"
+            description: "CronJob de backup sem execução bem-sucedida há mais de 26h."
         - alert: BackupCronJobNeverSucceeded
           expr: (time() - kube_cronjob_created{namespace=~"forge|ci",cronjob=~".*-backup"}) > 26 * 3600 unless on(namespace, cronjob) kube_cronjob_status_last_successful_time
           labels:
             severity: critical
           annotations:
-            summary: "CronJob {{ $labels.namespace }}/{{ $labels.cronjob }} never completed successfully"
-            description: "Usually missing restic credentials (secret backup-restic) or an unreachable offsite repository."
+            title: "Backup {{ $labels.cronjob }} nunca concluiu"
+            component: "Backups"
+            summary: "CronJob {{ $labels.namespace }}/{{ $labels.cronjob }} foi criado há >26h e nunca concluiu."
+            impact: "Nenhum backup automático desse serviço existe no repositório R2 até agora."
+            action: "Confira o secret `backup-restic` e a conectividade HTTPS com o endpoint R2."
+            command: "kubectl -n {{ $labels.namespace }} get secret backup-restic && kubectl -n {{ $labels.namespace }} get jobs"
+            description: "Geralmente causado por credenciais Restic ausentes ou egress HTTPS bloqueado."
         - alert: BackupJobFailed
           expr: kube_job_status_failed{namespace=~"forge|ci",job_name=~".*-backup-.*"} > 0
           for: 5m
           labels:
             severity: critical
           annotations:
-            summary: "Backup job {{ $labels.namespace }}/{{ $labels.job_name }} failed"
-            description: "kubectl -n {{ $labels.namespace }} logs job/{{ $labels.job_name }} --all-containers"
+            title: "Job de backup falhou"
+            component: "Backups"
+            summary: "O Job {{ $labels.namespace }}/{{ $labels.job_name }} falhou ao executar o backup."
+            impact: "A tentativa atual de backup não salvou dados no bucket R2."
+            action: "Verifique os logs de todos os containers do Job que falhou."
+            command: "kubectl -n {{ $labels.namespace }} logs job/{{ $labels.job_name }} --all-containers"
+            description: "Falha registrada no status do Job Kubernetes de backup."
         - alert: RestoreDrillOverdue
           expr: (time() - aitown_backup_drill_last_success_timestamp_seconds) > 40 * 24 * 3600
           labels:
             severity: warning
           annotations:
-            summary: "Restore drill for {{ $labels.backup }} has not succeeded for {{ $value | humanizeDuration }}"
-            description: "Run `make backup-restore-drill` (docs/en/runbooks/recovery.md); an untested backup is not a backup."
+            title: "Simulado de restore vencido"
+            component: "Backups"
+            summary: "O simulado de restore para {{ $labels.backup }} não é validado há {{ $value | humanizeDuration }}."
+            impact: "Sem teste periódico recente, não há prova de que os snapshots no R2 restauram sem erro."
+            action: "Execute o drill de verificação não destrutivo pela workstation."
+            command: "aitown release drill --target all --json"
+            description: "Intervalo máximo recomendado de 40 dias entre simulados (docs/pt-BR/runbooks/recovery.md)."
