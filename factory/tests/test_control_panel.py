@@ -1290,7 +1290,7 @@ def test_guard_preserves_args_and_ci_status_enforces_ruleset_and_skipped(monkeyp
     assert "test" in res["missing_required"]
 
 
-def test_plugin_api_csrf_same_origin_guard():
+def test_plugin_api_csrf_same_origin_guard(monkeypatch):
     fastapi = pytest.importorskip("fastapi")
     spec = importlib.util.spec_from_file_location("plugin_api_csrf_test", PLUGIN_DIR / "dashboard" / "plugin_api.py")
     assert spec and spec.loader
@@ -1302,6 +1302,7 @@ def test_plugin_api_csrf_same_origin_guard():
             self.method = method
             self.headers = headers
 
+    monkeypatch.delenv("AITOWN_INTERNAL_DOMAIN", raising=False)
     # Safe GET is never blocked
     api_mod._verify_same_origin(FakeReq("GET", {"origin": "https://evil.example.com"}))
     # Local origin allowed on POST
@@ -1313,6 +1314,15 @@ def test_plugin_api_csrf_same_origin_guard():
     with pytest.raises(fastapi.HTTPException) as exc_info:
         api_mod._verify_same_origin(FakeReq("POST", {"origin": "https://evil.example.com"}))
     assert exc_info.value.status_code == 403
+
+    # Configured Caddy Tailnet host is allowed while arbitrary hosts remain blocked
+    monkeypatch.setenv("AITOWN_INTERNAL_DOMAIN", "internal.example.com")
+    api_mod._verify_same_origin(FakeReq("POST", {"origin": "https://hermes.internal.example.com"}))
+    api_mod._verify_same_origin(FakeReq("POST", {"referer": "https://hermes.internal.example.com/factory"}))
+    for bad_origin in ("https://evil.example.com", "https://other.internal.example.com"):
+        with pytest.raises(fastapi.HTTPException) as exc_info:
+            api_mod._verify_same_origin(FakeReq("POST", {"origin": bad_origin}))
+        assert exc_info.value.status_code == 403
     assert cp.normalize_workspace_permissions(None)["normalized"] is False
 
 

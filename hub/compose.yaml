@@ -386,6 +386,7 @@ services:
       AITOWN_SANDBOX_BROKER_SOCKET: /run/sandbox-broker/broker.sock
       AITOWN_FORGE_PROVIDER: ${AITOWN_FORGE_PROVIDER:-forgejo}
       AITOWN_FORGEJO_URL: ${AITOWN_FORGEJO_URL:-https://forge.internal.example.com}
+      AITOWN_INTERNAL_DOMAIN: ${INTERNAL_DOMAIN:-internal.example.com}
       # Read-only CI status through the credential gateway (the token is injected there).
       AITOWN_WOODPECKER_URL: http://aitown-credential-gateway:8080/woodpecker
       AITOWN_TELEGRAM_BOT_API_URL: http://aitown-credential-gateway:8080/telegram

@@ -472,3 +472,20 @@ def test_engineer_and_onboarding_texts_require_human_merge_for_infra_and_instruc
     panel = (REPO / "plugin" / "panel.yaml").read_text(encoding="utf-8")
     onboarding = panel[panel.index("id: repo-onboarding"):]
     assert "Draft PR" in onboarding and "merge humano" in onboarding and "nunca automerge" in onboarding
+
+
+def test_home_policy_enables_gateway_webapp_and_bounded_trusted_proxies():
+    import ipaddress
+
+    home = yaml.safe_load((REPO / "config" / "home.yaml").read_text(encoding="utf-8"))
+    webapp = home["webapp"]
+    assert webapp["enabled"] is True
+    assert webapp["host"] == "0.0.0.0"
+    assert webapp["port"] == 9119
+
+    proxies = home["dashboard"]["trusted_proxies"]
+    assert isinstance(proxies, list) and proxies
+    for entry in proxies:
+        assert isinstance(entry, str) and entry != "*"
+        net = ipaddress.ip_network(entry, strict=False)
+        assert net.prefixlen > 0
