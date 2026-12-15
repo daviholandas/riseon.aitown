@@ -14,29 +14,117 @@ import (
 )
 
 func TestRuntimeEvidence(t *testing.T) {
-	client := sshx.NewClient(config.ExampleConfig())
-	client.RunCmd = func(_ context.Context, _ string, args []string, _ io.Reader) (string, string, error) {
-		cmd := args[len(args)-1]
+	cfg := config.ExampleConfig()
+	client := sshx.NewClient(cfg)
+	var calls int
+	client.RunCmd = func(_ context.Context, _ string, args []string, stdin io.Reader) (string, string, error) {
+		calls++
+		if stdin == nil || args[len(args)-1] != "bash -s" {
+			t.Fatalf("expected batched bash -s invocation with stdin, got args=%v stdin=%v", args, stdin != nil)
+		}
+		rawScript, err := io.ReadAll(stdin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		script := string(rawScript)
+		target := args[len(args)-3]
 		switch {
-		case strings.Contains(cmd, "get ns products"):
-			return "false", "", nil
-		case strings.Contains(cmd, "-n ci get networkpolicy"):
-			return "true", "private-error", errors.New("failed")
-		case strings.Contains(cmd, "docker ps"):
-			return "idle", "", nil
-		case strings.Contains(cmd, "docker info"):
-			return "true\nprivate-output", "", nil
+		case strings.Contains(target, cfg.Hub.EffectiveHost()):
+			if !strings.Contains(script, "docker ps") || !strings.Contains(script, "docker info") {
+				t.Fatalf("hub batch script missing expected probes: %s", script)
+			}
+			return strings.Join([]string{
+				"nftables=true",
+				"gvisor=true private-output",
+				"docker-user=true",
+				"networks=true",
+				"hermes-isolation=true",
+				"gateway=true",
+				"broker=true",
+				"workers=idle",
+			}, "\n") + "\n", "", nil
+		case strings.Contains(target, cfg.Spoke.EffectiveHost()):
+			if !strings.Contains(script, "get ns products") || !strings.Contains(script, "-n ci get networkpolicy") {
+				t.Fatalf("spoke batch script missing expected probes: %s", script)
+			}
+			// Include: explicit false (psa-products), missing line (netpol-ci), and duplicate spoof attempt (psa-forge).
+			return strings.Join([]string{
+				"nftables=true",
+				"internal-gateway=true",
+				"public-gateway=true",
+				"psa-ci=true",
+				"psa-forge=true",
+				"psa-forge=false",
+				"psa-kyverno=true",
+				"psa-renovate=true",
+				"psa-products=false",
+				"netpol-argocd=true",
+				"netpol-cert-manager=true",
+				"netpol-ci-build=true",
+				"netpol-forge=true",
+				"netpol-gateway-system=true",
+				"netpol-kyverno=true",
+				"netpol-monitoring=true",
+				"netpol-products=true",
+				"netpol-renovate=true",
+			}, "\n") + "\n", "", nil
 		default:
-			return "true", "", nil
+			return "", "", fmt.Errorf("unexpected target %s", target)
 		}
 	}
 	rep := AuditRuntime(context.Background(), client)
-	if rep.Status != "failed" || rep.Failed != 3 || rep.Warnings != 1 || strings.Contains(fmt.Sprint(rep), "private-") {
-		t.Fatalf("expected sanitized failures for missing namespace, policy, malformed output and idle worker warning: %+v", rep)
+	if calls != 2 {
+		t.Fatalf("expected 2 batched SSH calls (hub + spoke), got %d", calls)
 	}
+	// 4 failures: gvisor (extra output), psa-forge (duplicate), psa-products (false), netpol-ci (missing).
+	if rep.Status != "failed" || rep.Failed != 4 || rep.Warnings != 1 || strings.Contains(fmt.Sprint(rep), "private-") {
+		t.Fatalf("expected sanitized failures and idle worker warning: %+v", rep)
+	}
+
+	// An SSH failure with private stderr must fail all target probes without leaking stderr.
+	client.RunCmd = func(_ context.Context, _ string, args []string, _ io.Reader) (string, string, error) {
+		if strings.Contains(args[len(args)-3], cfg.Spoke.EffectiveHost()) {
+			return "nftables=true\n", "private-error", errors.New("failed")
+		}
+		return strings.Join([]string{
+			"nftables=true", "gvisor=true", "docker-user=true", "networks=true",
+			"hermes-isolation=true", "gateway=true", "broker=true", "workers=true",
+		}, "\n") + "\n", "", nil
+	}
+	rep = AuditRuntime(context.Background(), client)
+	if rep.Status != "failed" || rep.Failed != 18 || strings.Contains(fmt.Sprint(rep), "private-") {
+		t.Fatalf("expected all 18 spoke probes to fail silently on SSH error: %+v", rep)
+	}
+
 	rep = AuditRuntime(context.Background(), nil)
 	if rep.Failed != rep.ChecksTotal || rep.ChecksTotal == 0 {
 		t.Fatal("missing SSH client passed")
+	}
+}
+
+func TestBatchedRuntimeScriptWorkersIdleVsPass(t *testing.T) {
+	if _, err := exec.LookPath("jq"); err != nil {
+		t.Skip("jq unavailable")
+	}
+	idleBody := `ids=$(true) || exit 1
+if [ -z "$ids" ]; then echo idle; exit 0; fi
+echo '[{"ok":true}]' | jq -e 'length == 1'`
+	passBody := `echo '{"ok":true}' | jq -e '.ok == true'`
+	failBody := `echo '{"ok":false}' | jq -e '.ok == true'`
+	script := buildRuntimeProbeScript([]runtimeProbe{
+		{id: "workers", body: idleBody},
+		{id: "other", body: passBody},
+		{id: "broken", body: failBody},
+	})
+	cmd := exec.Command("bash", "-s")
+	cmd.Stdin = strings.NewReader(script)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("batched probe script failed: %v (%s)", err, out)
+	}
+	got := parseRuntimeProbeOutput(string(out))
+	if got["workers"] != "idle" || got["other"] != "true" || got["broken"] != "false" {
+		t.Fatalf("unexpected parsed outputs: %+v (raw=%q)", got, out)
 	}
 }
 

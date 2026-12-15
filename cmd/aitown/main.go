@@ -41,6 +41,7 @@ var (
 	flagWatch          bool
 	flagInterval       time.Duration
 	flagStatic         bool
+	flagProveWorker    bool
 	flagAdminUser      string
 	flagPubKeyFile     string
 	flagHost           string
@@ -536,7 +537,7 @@ var securityAuditCmd = &cobra.Command{
 	RunE: func(cmd *cobra.Command, args []string) error {
 		rep := security.AuditStatic(resolveRepoDir())
 		if !flagStatic {
-			client, _, err := loadClient()
+			client, cfg, err := loadClient()
 			if err != nil {
 				return err
 			}
@@ -552,13 +553,14 @@ var securityAuditCmd = &cobra.Command{
 			if rep.Failed > 0 {
 				rep.Status = "failed"
 			}
+			reconcileWorkerAudit(ctx, client, cfg, flagConfig, flagProveWorker, &rep)
 		}
 		if flagJSON {
 			if err := printJSON(rep); err != nil {
 				return err
 			}
 		} else {
-			fmt.Printf("Security Audit (%s): %d/%d passed, %d failed\n", rep.Mode, rep.Passed, rep.ChecksTotal, rep.Failed)
+			fmt.Printf("Security Audit (%s): %d/%d passed, %d failed, %d warnings\n", rep.Mode, rep.Passed, rep.ChecksTotal, rep.Failed, rep.Warnings)
 			for _, f := range rep.Findings {
 				fmt.Printf("[%s] %-30s %s (%s)\n", strings.ToUpper(string(f.Status)), f.ID, f.Title, f.Detail)
 			}
@@ -959,6 +961,8 @@ func init() {
 	secretsApplyCmd.Flags().BoolVar(&flagDryRun, "dry-run", false, "Verify local decryption without streaming over SSH")
 
 	securityAuditCmd.Flags().BoolVar(&flagStatic, "static", false, "Run local repository static security invariants only")
+	securityAuditCmd.Flags().BoolVar(&flagProveWorker, "prove-worker", false, "Launch and verify a disposable gVisor worker when idle")
+	securityAuditCmd.MarkFlagsMutuallyExclusive("prove-worker", "static")
 
 	securityLockdownSSHCmd.Flags().StringVar(&flagLockdownTarget, "target", "all", "Target node: hub | spoke | all")
 	securityLockdownSSHCmd.Flags().BoolVar(&flagLockdownDryRun, "dry-run", false, "Preview Tailnet-only SSH lockdown commands without applying")

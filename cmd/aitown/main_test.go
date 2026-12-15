@@ -116,3 +116,22 @@ func TestStaticAuditCLIHelper(t *testing.T) {
 		t.Fatalf("expected repo static audit success, got %+v", rep)
 	}
 }
+
+func TestSecurityAuditProveWorkerFlagAndExclusion(t *testing.T) {
+	if f := securityAuditCmd.Flags().Lookup("prove-worker"); f == nil {
+		t.Fatal("expected --prove-worker flag on security audit")
+	}
+	if err := securityAuditCmd.Flags().Set("static", "true"); err != nil {
+		t.Fatal(err)
+	}
+	if err := securityAuditCmd.Flags().Set("prove-worker", "true"); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = securityAuditCmd.Flags().Set("static", "false")
+		_ = securityAuditCmd.Flags().Set("prove-worker", "false")
+	}()
+	if err := securityAuditCmd.ValidateFlagGroups(); err == nil {
+		t.Fatal("expected --static and --prove-worker to be mutually exclusive")
+	}
+}

@@ -501,6 +501,26 @@ func TestWorkerVerifiedRules(t *testing.T) {
 	if WorkerVerified(st, otherCfg, rev, now) {
 		t.Fatal("expected changed Tailnet IP to invalidate worker proof")
 	}
+
+	home := t.TempDir()
+	cfgPath := filepath.Join(home, ".config", "aitown", "config.yaml")
+	must(t, SaveState(StatePath(cfgPath), State{
+		Version:             1,
+		FingerprintsTrusted: map[string]string{"hub": fp},
+	}))
+	if err := RecordWorkerVerified(cfgPath, cfg, "not-a-rev"); err == nil {
+		t.Fatal("expected invalid rev to fail RecordWorkerVerified")
+	}
+	if err := RecordWorkerVerified(cfgPath, cfg, rev); err != nil {
+		t.Fatalf("RecordWorkerVerified failed: %v", err)
+	}
+	recorded, err := LoadState(StatePath(cfgPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !WorkerVerified(recorded, cfg, rev, time.Now()) {
+		t.Fatalf("expected recorded worker proof to satisfy WorkerVerified: %+v", recorded)
+	}
 }
 
 func TestDeployFailureDiagnosticsAndSecretsLogSkip(t *testing.T) {

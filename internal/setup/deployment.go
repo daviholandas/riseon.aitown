@@ -613,3 +613,21 @@ func WorkerVerified(s State, c config.Config, rev string, now time.Time) bool {
 	fp := s.FingerprintsTrusted["hub"]
 	return gitRevision.MatchString(rev) && reFingerprint.MatchString(fp) && age >= 0 && age < 24*time.Hour && s.WorkerEvidence == workerEvidence(c, fp, rev)
 }
+
+// RecordWorkerVerified stores disposable gVisor worker proof evidence for rev
+// when both rev and the trusted Hub fingerprint are valid.
+func RecordWorkerVerified(configPath string, cfg config.Config, rev string) error {
+	rev = strings.TrimSpace(rev)
+	if !gitRevision.MatchString(rev) {
+		return errors.New("valid Hub git revision is required to record worker proof")
+	}
+	return updateState(configPath, func(s *State) error {
+		fp := s.FingerprintsTrusted["hub"]
+		if !reFingerprint.MatchString(fp) {
+			return errors.New("trusted Hub SSH fingerprint is required to record worker proof")
+		}
+		s.WorkerEvidence = workerEvidence(cfg, fp, rev)
+		s.WorkerVerifiedAt = time.Now().Unix()
+		return nil
+	})
+}

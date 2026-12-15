@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/daviholandas/riseon.aitown/internal/config"
@@ -122,11 +123,22 @@ func TestAuditStaticDetectsBrokerPolicyWeakening(t *testing.T) {
 func TestAuditRuntimeWithFakeSSH(t *testing.T) {
 	cfg := config.ExampleConfig()
 	client := sshx.NewClient(cfg)
-	client.RunCmd = func(_ context.Context, _ string, _ []string, _ io.Reader) (string, string, error) {
-		return "true\n", "", nil
+	client.RunCmd = func(_ context.Context, _ string, args []string, stdin io.Reader) (string, string, error) {
+		raw, err := io.ReadAll(stdin)
+		if err != nil {
+			return "", "", err
+		}
+		var out strings.Builder
+		for _, line := range strings.Split(string(raw), "\n") {
+			if id, ok := strings.CutPrefix(line, "__aitown_check "); ok {
+				id = strings.TrimSpace(strings.TrimSuffix(id, " <<'__AITOWN_PROBE_EOF__'"))
+				out.WriteString(id + "=true\n")
+			}
+		}
+		return out.String(), "", nil
 	}
 	rep := AuditRuntime(context.Background(), client)
-	if rep.Status != "success" || rep.Failed != 0 {
-		t.Fatalf("expected runtime audit success, got %+v", rep)
+	if rep.Status != "success" || rep.Failed != 0 || rep.Warnings != 0 || rep.ChecksTotal != 26 {
+		t.Fatalf("expected runtime audit success (26/26), got %+v", rep)
 	}
 }

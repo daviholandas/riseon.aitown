@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/daviholandas/riseon.aitown/internal/config"
 	"github.com/daviholandas/riseon.aitown/internal/readiness"
 	"github.com/daviholandas/riseon.aitown/internal/secrets"
 	"github.com/daviholandas/riseon.aitown/internal/security"
@@ -127,6 +128,63 @@ func verifyCommand(final bool) *cobra.Command {
 		}
 		return nil
 	}}
+}
+
+func reconcileWorkerAudit(ctx context.Context, client *sshx.Client, cfg config.Config, configPath string, proveWorker bool, rep *security.AuditReport) {
+	if rep == nil || client == nil {
+		return
+	}
+	idx := -1
+	for i := range rep.Findings {
+		if rep.Findings[i].ID == "rt-hub-workers" {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 || rep.Findings[idx].Status != security.StatusWarn {
+		return
+	}
+	readHubRevision := func() string {
+		revCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		rev, err := client.Run(revCtx, sshx.TargetHub, "sudo -n cat /opt/aitown/.aitown-revision")
+		if err != nil {
+			return ""
+		}
+		return strings.TrimSpace(rev)
+	}
+	if proveWorker {
+		if err := security.ProveWorker(ctx, client); err != nil {
+			rep.Findings[idx].Status = security.StatusFail
+			rep.Findings[idx].Detail = "Disposable gVisor worker proof failed on hub"
+			if rep.Warnings > 0 {
+				rep.Warnings--
+			}
+			rep.Failed++
+			rep.Status = "failed"
+			return
+		}
+		if rev := readHubRevision(); rev != "" {
+			_ = setup.RecordWorkerVerified(configPath, cfg, rev)
+		}
+		rep.Findings[idx].Status = security.StatusPass
+		rep.Findings[idx].Detail = "Verified via disposable gVisor worker proof on hub"
+		if rep.Warnings > 0 {
+			rep.Warnings--
+		}
+		rep.Passed++
+		return
+	}
+	if rev := readHubRevision(); rev != "" {
+		if st, err := setup.LoadState(setup.StatePath(configPath)); err == nil && setup.WorkerVerified(st, cfg, rev, time.Now()) {
+			rep.Findings[idx].Status = security.StatusPass
+			rep.Findings[idx].Detail = "Idle; disposable gVisor worker proof verified for current Hub revision"
+			if rep.Warnings > 0 {
+				rep.Warnings--
+			}
+			rep.Passed++
+		}
+	}
 }
 func secretsPrepareCommand() *cobra.Command {
 	var useStdin, bootstrap, cloudflared bool

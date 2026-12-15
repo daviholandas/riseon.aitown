@@ -100,8 +100,26 @@ func TestReleaseCheckRecordsLockdownCompletion(t *testing.T) {
 			t.Cleanup(func() { newSSHClient = old })
 			newSSHClient = func(cfg config.Config) *sshx.Client {
 				client := sshx.NewClient(cfg)
-				client.RunCmd = func(_ context.Context, _ string, args []string, _ io.Reader) (string, string, error) {
+				client.RunCmd = func(_ context.Context, _ string, args []string, stdin io.Reader) (string, string, error) {
 					remote := args[len(args)-1]
+					if remote == "bash -s" && stdin != nil {
+						raw, err := io.ReadAll(stdin)
+						if err != nil {
+							return "", "", err
+						}
+						var out strings.Builder
+						for _, line := range strings.Split(string(raw), "\n") {
+							if id, ok := strings.CutPrefix(line, "__aitown_check "); ok {
+								id = strings.TrimSpace(strings.TrimSuffix(id, " <<'__AITOWN_PROBE_EOF__'"))
+								if id == "workers" {
+									out.WriteString("workers=idle\n")
+								} else {
+									out.WriteString(id + "=true\n")
+								}
+							}
+						}
+						return out.String(), "", nil
+					}
 					switch {
 					case strings.Contains(remote, "docker ps"):
 						return "idle", "", nil
