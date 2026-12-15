@@ -3,7 +3,7 @@
 # NEVER use `flush ruleset` because it destroys Docker / kube-proxy NAT tables.
 
 table inet aitown_filter {}
-flush table inet aitown_filter
+delete table inet aitown_filter
 
 table inet aitown_filter {
     chain input {
@@ -52,9 +52,9 @@ table inet aitown_filter {
         # Bootstrap-only public SSH (dual-stack IPv4/IPv6) with per-source concurrency cap and rate-limiting.
         # Burst headroom accommodates sequential `aitown` automation probes (secrets apply, runtime audit) before lockdown-ssh closes port 22.
         tcp dport 22 ct state new meter ssh_concurrency_v4 { ip saddr ct count over 5 } drop
-        tcp dport 22 ct state new meter ssh_ratelimit_v4 { ip saddr limit rate 120/minute burst 30 packets } accept
+        tcp dport 22 ct state new meter ssh_ratelimit_v4 { ip saddr timeout 5m limit rate 120/minute burst 30 packets } accept
         tcp dport 22 ct state new meter ssh_concurrency_v6 { ip6 saddr ct count over 5 } drop
-        tcp dport 22 ct state new meter ssh_ratelimit_v6 { ip6 saddr limit rate 120/minute burst 30 packets } accept
+        tcp dport 22 ct state new meter ssh_ratelimit_v6 { ip6 saddr timeout 5m limit rate 120/minute burst 30 packets } accept
         tcp dport 22 ct state new drop
 {% else %}
         # Public SSH disabled (Tailnet-only lockdown; SSH accepted exclusively on tailscale0)

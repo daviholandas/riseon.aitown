@@ -142,3 +142,22 @@ func TestAuditRuntimeWithFakeSSH(t *testing.T) {
 		t.Fatalf("expected runtime audit success (26/26), got %+v", rep)
 	}
 }
+
+func TestNftablesTemplateDeletesTableAndExpiresMeters(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "ansible", "roles", "nftables", "templates", "nftables.conf.j2"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tpl := string(raw)
+	if !strings.Contains(tpl, "delete table inet aitown_filter") || strings.Contains(tpl, "flush table inet aitown_filter") {
+		t.Fatalf("nftables template must use delete table inet aitown_filter (not flush table) so dynamic meters reload cleanly")
+	}
+	for _, want := range []string{
+		"meter ssh_ratelimit_v4 { ip saddr timeout 5m limit rate 120/minute burst 30 packets }",
+		"meter ssh_ratelimit_v6 { ip6 saddr timeout 5m limit rate 120/minute burst 30 packets }",
+	} {
+		if !strings.Contains(tpl, want) {
+			t.Fatalf("nftables template missing %q", want)
+		}
+	}
+}
