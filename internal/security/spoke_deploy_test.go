@@ -3,6 +3,7 @@ package security
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -177,6 +178,22 @@ func TestWoodpeckerAdminIsTheForgejoAdmin(t *testing.T) {
 	got := str(get(app, "spec", "source", "helm", "valuesObject", "server", "env", "WOODPECKER_ADMIN"))
 	if admin == "" || got != admin {
 		t.Errorf("WOODPECKER_ADMIN = %q, want the Forgejo admin %q", got, admin)
+	}
+}
+
+func TestForgejoHelmConfigKeysAreShellSafe(t *testing.T) {
+	app := appByName(t, realSpoke(t), "forgejo")
+	config := asMap(get(app, "spec", "source", "helm", "valuesObject", "gitea", "config"))
+	shellSuffix := regexp.MustCompile(`^[A-Za-z0-9_]+$`)
+	for section, values := range config {
+		for key := range asMap(values) {
+			if !shellSuffix.MatchString(key) {
+				t.Errorf("Forgejo chart exports [%s].%s as a shell variable; escape punctuation in the key", section, key)
+			}
+		}
+	}
+	if got := str(get(config, "git.config", "HTTP_0X2E_FOLLOWREDIRECTS")); got != "false" {
+		t.Errorf("Forgejo Git HTTP redirect setting = %q, want false", got)
 	}
 }
 
