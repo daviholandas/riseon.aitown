@@ -59,7 +59,7 @@ scan_kubeconform() {
     -schema-location default -schema-location "$CRDS_SCHEMA_LOCATION" spoke/
 }
 scan_osv_scanner() {
-  osv-scanner scan source --lockfile go.mod --lockfile factory/uv.lock
+  osv-scanner scan source --lockfile go.mod --lockfile hub/images/sandbox-base/tools/go.mod --lockfile factory/uv.lock
 }
 
 run_scan() {
