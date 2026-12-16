@@ -98,7 +98,7 @@ var actionSpecs = []Action{
 	{ID: "spoke.install-tools", Phase: PhaseSpoke, Title: "Install the Spoke's tools", Why: "The tools K3s and GitOps need."},
 	{ID: "spoke.provision", Phase: PhaseSpoke, Title: "Provision the Spoke", Why: "Installs K3s, Argo CD and the platform from your private GitOps repository.", TwoStep: true, Inputs: []Input{
 		{Key: "gitops_repo", Label: "Private GitOps repository URL", Required: true, Validate: "repo-url"}}},
-	{ID: "secrets.wave2", Phase: PhaseSpoke, Title: "Provision Forgejo bots & Wave-2 secrets", Why: "Creates 4 least-privilege Forgejo bots + Woodpecker OAuth2 via API and encrypts hub-hermes-env, spoke-woodpecker, and spoke-renovate."},
+	{ID: "secrets.wave2", Phase: PhaseSpoke, Title: "Provision Forgejo bots & Wave-2 secrets", Why: "Creates Forgejo bots, the private riseon import organization and Woodpecker OAuth2, and encrypts the wave-2 profiles."},
 	{ID: "spoke.secrets", Phase: PhaseSpoke, Title: "Send the secrets to the Spoke", Why: "Applies the encrypted Spoke profiles."},
 
 	{ID: "sec.lockdown", Phase: PhaseSecurity, Title: "Lock SSH down to the tailnet", Why: "Closes public port 22 on both servers.", TwoStep: true},
