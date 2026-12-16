@@ -811,6 +811,7 @@ def render_help_view(*, internal_domain: str | None = None) -> tuple[str, list[l
         "",
         "🛠️ <b>Operação &amp; Criação</b>",
         "• /factory_launch <code>&lt;tpl&gt; &lt;repo|-&gt; | &lt;resumo&gt;</code>",
+        "• /factory_launch <code>repo-onboarding &lt;URL HTTPS&gt;</code>",
         "• /factory_card <code>&lt;engineer|reviewer&gt; | &lt;título&gt;</code>",
         "• /factory_board <code>[slug]</code> · /factory_probe",
         "",

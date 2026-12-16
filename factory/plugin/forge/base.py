@@ -60,7 +60,12 @@ class ForgeError(RuntimeError):
     """Raised when a Forge or CI API request fails or configuration is missing."""
 
 
-def http_json(method: str, url: str, headers: dict[str, str] | None = None, payload: dict | None = None, timeout: int = 20):
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def http_json(method: str, url: str, headers: dict[str, str] | None = None, payload: dict | None = None, timeout: int = 20, *, follow_redirects: bool = True):
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
     req_headers = {"Accept": "application/json", "User-Agent": "aitown-governance"}
     if headers:
@@ -68,8 +73,9 @@ def http_json(method: str, url: str, headers: dict[str, str] | None = None, payl
     if data is not None:
         req_headers.setdefault("Content-Type", "application/json")
     req = urllib.request.Request(url, data=data, method=method, headers=req_headers)
+    open_request = urllib.request.urlopen if follow_redirects else urllib.request.build_opener(_NoRedirect()).open
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with open_request(req, timeout=timeout) as resp:
             raw = resp.read()
             return resp.status, json.loads(raw) if raw else None
     except urllib.error.HTTPError as exc:

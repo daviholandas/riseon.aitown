@@ -1920,12 +1920,15 @@ function LaunchTrack({ ctx, data, invalidate }) {
   const [autoDispatch, setAutoDispatch] = useState(true);
   const chosen = track || (available[0] && available[0].id) || "";
   const tpl = templates.find((t) => t.id === chosen) || {};
+  const acceptsRemote = chosen === "repo-onboarding" && data.forge_provider === "forgejo";
+  const remoteOnboarding = acceptsRemote && repo.trim().startsWith("https://");
 
   const launch = useMutation({
     mutationFn: (body) => ctx.rest("/workflows/launch", { method: "POST", body }),
     onSuccess: (res) => {
       const cards = (res && res.cards) || [];
-      host.notify({ kind: "success", message: `Trilha ${chosen} lançada: ${cards.map((c) => `${c.id} (${c.assignee})`).join(" → ")}` });
+      const destination = res?.repository?.repo ? ` em ${res.repository.repo}` : "";
+      host.notify({ kind: "success", message: `Trilha ${chosen} lançada${destination}: ${cards.map((c) => `${c.id} (${c.assignee})`).join(" → ")}` });
       setSummary("");
       setDesc("");
       invalidate();
@@ -1965,14 +1968,14 @@ function LaunchTrack({ ctx, data, invalidate }) {
           children: [
             jsxs("div", {
               children: [
-                jsx("label", { style: S.label, children: "Repositório (owner/repo)" }),
-                jsx(Input, { value: repo, placeholder: repos[0] || "owner/repo", onChange: (e) => setRepo(e.target.value), list: "riseon-tracked-repos" }),
+                jsx("label", { style: S.label, children: acceptsRemote ? "Repositório (URL HTTPS ou owner/repo)" : "Repositório (owner/repo)" }),
+                jsx(Input, { value: repo, placeholder: acceptsRemote ? "https://github.com/owner/repo" : repos[0] || "owner/repo", onChange: (e) => setRepo(e.target.value), list: "riseon-tracked-repos" }),
                 jsx("datalist", { id: "riseon-tracked-repos", children: repos.map((r) => jsx("option", { value: r }, r)) }),
               ],
             }),
             jsxs("div", {
               children: [
-                jsx("label", { style: S.label, children: "Resumo" }),
+                jsx("label", { style: S.label, children: remoteOnboarding ? "Resumo (opcional)" : "Resumo" }),
                 jsx(Input, { value: summary, placeholder: "Ex.: Expor /healthz", onChange: (e) => setSummary(e.target.value) }),
               ],
             }),
@@ -1990,7 +1993,7 @@ function LaunchTrack({ ctx, data, invalidate }) {
             jsx(CheckOption, { checked: autoDispatch, onToggle: setAutoDispatch, label: "Disparar dispatcher após lançar" }),
             jsx(Button, {
               size: "sm",
-              disabled: launch.isPending || !chosen || !summary.trim(),
+              disabled: launch.isPending || !chosen || (!remoteOnboarding && !summary.trim()),
               onClick: () =>
                 launch.mutate({
                   template_id: chosen,
@@ -2000,7 +2003,7 @@ function LaunchTrack({ ctx, data, invalidate }) {
                   board: data.selected_board || null,
                   auto_dispatch: autoDispatch,
                 }),
-              children: launch.isPending ? "Lançando..." : "Lançar trilha",
+              children: launch.isPending ? "Lançando..." : remoteOnboarding ? "Importar e iniciar onboarding" : "Lançar trilha",
             }),
           ],
         }),

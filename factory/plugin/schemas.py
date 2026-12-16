@@ -67,14 +67,16 @@ FACTORY_DISPATCH_CONTROL = {
 FACTORY_LAUNCH_WORKFLOW = {
     "name": "factory_launch_workflow",
     "description": ("Create a workflow chain of Kanban cards from a template (routine-fix, feature-slice, architecture-initiative, repo-onboarding) "
-                    "or a single quick card (with template_id='card'), automatically subscribing Telegram notifications."),
+                    "or a single quick card (with template_id='card'), automatically subscribing Telegram notifications. "
+                    "When the operator requests onboarding from a remote Git URL, use repo-onboarding with that URL as repo. "
+                    "The Hub imports the repository privately into its configured Forgejo organization before creating the engineer card."),
     "parameters": {"type": "object", "properties": {
         "template_id": {"type": "string", "description": "Template slug (routine-fix, feature-slice, architecture-initiative, repo-onboarding) or 'card'."},
-        "summary": {"type": "string", "description": "Short task/workflow summary or card title."},
-        "repo": {"type": "string", "description": "Target repository owner/repo (optional for 'card')."},
+        "summary": {"type": "string", "description": "Short task/workflow summary or card title. Optional for onboarding from a URL."},
+        "repo": {"type": "string", "description": "Target repository owner/repo. For repo-onboarding, accepts a public HTTPS Git repository URL without credentials."},
         "description": {"type": "string", "description": "Detailed scope and acceptance criteria."},
         "assignee": {"type": "string", "enum": ["engineer", "reviewer"], "description": "Used only when template_id='card' (default engineer)."},
         "board": {"type": "string", "description": "Target Kanban board slug (defaults to active board)."},
         "auto_dispatch": {"type": "boolean", "description": "Trigger dispatch immediately if gateway dispatcher is active (default true)."}},
-        "required": ["template_id", "summary"]},
+        "required": ["template_id"]},
 }

@@ -183,7 +183,7 @@ class ProjectInspectBody(BaseModel):
 
 class LaunchWorkflowBody(BaseModel):
     template_id: str
-    summary: str
+    summary: str = ""
     repo: str = ""
     description: str = ""
     board: Optional[str] = None
