@@ -654,6 +654,26 @@ func TestWave2SecretsBootstrapAction(t *testing.T) {
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/users/factory-import-bot":
+			_, _ = w.Write([]byte(`{"email":"factory-import-bot@bots.internal"}`))
+		case r.Method == http.MethodPatch && r.URL.Path == "/api/v1/admin/users/factory-import-bot":
+			_, _ = w.Write([]byte(`{}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/orgs/riseon":
+			_, _ = w.Write([]byte(`{"visibility":"private"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/users/factory-import-bot/orgs":
+			_, _ = w.Write([]byte(`[{"username":"riseon"}]`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/orgs/riseon/teams":
+			_, _ = w.Write([]byte(`[
+				{"id": 1, "name": "Owners", "permission": "owner"},
+				{"id": 2, "name": "factory-readers", "permission": "read", "includes_all_repositories": true, "units": ["repo.code","repo.issues","repo.pulls"]},
+				{"id": 3, "name": "factory-engineers", "permission": "write", "includes_all_repositories": true, "units": ["repo.code","repo.issues","repo.pulls"]}
+			]`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/teams/1/members":
+			_, _ = w.Write([]byte(`[{"login":"factory-import-bot"}]`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/teams/2/members":
+			_, _ = w.Write([]byte(`[{"login":"lead-bot"},{"login":"reviewer-bot"}]`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/teams/3/members":
+			_, _ = w.Write([]byte(`[{"login":"engineer-bot"}]`))
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/version":
 			_, _ = w.Write([]byte(`{"version":"11.0.2"}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/admin/users":

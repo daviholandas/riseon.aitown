@@ -3,6 +3,7 @@ package secrets
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +16,73 @@ import (
 	"testing"
 	"time"
 )
+
+// importSetupAPI covers the organization, teams and scoped-token probe. The surrounding
+// bootstrap tests still handle creating the users and minting tokens on the same server.
+type importSetupAPI struct {
+	created bool
+	teams   []importTeam
+	members map[int64][]string
+}
+
+func (a *importSetupAPI) handle(w http.ResponseWriter, r *http.Request) bool {
+	path := r.URL.Path
+	orgPath := "/api/v1/orgs/" + importOrg
+	switch {
+	case r.Method == http.MethodGet && path == "/api/v1/users/"+importBot:
+		if !a.created {
+			w.WriteHeader(http.StatusNotFound)
+		} else {
+			_ = json.NewEncoder(w).Encode(map[string]string{"email": importBotEmail})
+		}
+	case r.Method == http.MethodGet && path == orgPath:
+		if !a.created {
+			w.WriteHeader(http.StatusNotFound)
+		} else {
+			_, _ = io.WriteString(w, `{"visibility":"private"}`)
+		}
+	case r.Method == http.MethodPost && path == "/api/v1/admin/users/"+importBot+"/orgs":
+		a.created = true
+		a.teams = []importTeam{{ID: 1, Name: "Owners", Permission: "owner"}}
+		a.members = map[int64][]string{1: {importBot}}
+		w.WriteHeader(http.StatusCreated)
+		_, _ = io.WriteString(w, `{"visibility":"private"}`)
+	case r.Method == http.MethodGet && path == "/api/v1/users/"+importBot+"/orgs":
+		_ = json.NewEncoder(w).Encode([]map[string]string{{"username": "RiseOn"}})
+	case path == orgPath+"/teams" && r.Method == http.MethodGet:
+		_ = json.NewEncoder(w).Encode(a.teams)
+	case path == orgPath+"/teams" && r.Method == http.MethodPost:
+		var team importTeam
+		_ = json.NewDecoder(r.Body).Decode(&team)
+		team.ID = int64(len(a.teams) + 1)
+		a.teams = append(a.teams, team)
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(team)
+	case strings.HasPrefix(path, "/api/v1/teams/"):
+		var id int64
+		if _, err := fmt.Sscanf(path, "/api/v1/teams/%d/members", &id); err != nil {
+			w.WriteHeader(http.StatusNotFound)
+			break
+		}
+		if r.Method == http.MethodPut {
+			parts := strings.Split(path, "/")
+			a.members[id] = append(a.members[id], parts[len(parts)-1])
+			w.WriteHeader(http.StatusNoContent)
+		} else {
+			users := []map[string]string{}
+			for _, user := range a.members[id] {
+				users = append(users, map[string]string{"login": user})
+			}
+			_ = json.NewEncoder(w).Encode(users)
+		}
+	case path == "/api/v1/repos/migrate" && r.Method == http.MethodPost &&
+		r.Header.Get("Authorization") == "token tok-for-"+importBot:
+		w.WriteHeader(http.StatusUnprocessableEntity)
+	default:
+		return false
+	}
+	return true
+}
 
 func TestBootstrapForgejoEndToEndMockAPI(t *testing.T) {
 	ctx := context.Background()
@@ -37,7 +105,11 @@ func TestBootstrapForgejoEndToEndMockAPI(t *testing.T) {
 	oauthRedirect := ""
 	versionHits := 0
 
+	var importAPI importSetupAPI
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if importAPI.handle(w, r) {
+			return
+		}
 		user, pass, ok := r.BasicAuth()
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/version":
@@ -174,7 +246,7 @@ func TestBootstrapForgejoEndToEndMockAPI(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BootstrapForgejo failed: %v", err)
 	}
-	if rep.Status != "encrypted" || !rep.OAuthConfigured || len(rep.CreatedProfiles) != 3 || len(rep.BotsProvisioned) != 4 {
+	if rep.Status != "encrypted" || !rep.OAuthConfigured || len(rep.CreatedProfiles) != 3 || len(rep.BotsProvisioned) != 5 || rep.ImportOrganization != "riseon" {
 		t.Fatalf("unexpected report: %+v", rep)
 	}
 	if oauthRedirect != "https://ci.internal.acme.test/authorize" {
@@ -189,7 +261,17 @@ func TestBootstrapForgejoEndToEndMockAPI(t *testing.T) {
 	if !slices.Equal(botScopes["reviewer-bot"], []string{"read:repository", "write:issue"}) {
 		t.Fatalf("unexpected reviewer-bot scopes: %v", botScopes["reviewer-bot"])
 	}
+	if !slices.Equal(botScopes[importBot], []string{"write:repository"}) {
+		t.Fatalf("unexpected importer scopes: %v", botScopes[importBot])
+	}
+	if !slices.Equal(importAPI.members[2], []string{"lead-bot", "reviewer-bot"}) ||
+		!slices.Equal(importAPI.members[3], []string{"engineer-bot"}) ||
+		importAPI.teams[1].Permission != "read" || importAPI.teams[2].Permission != "write" {
+		t.Fatalf("unexpected import teams: %+v, members: %+v", importAPI.teams, importAPI.members)
+	}
 	if !strings.Contains(storedPlain["hub-hermes.sops.yaml"], "tok-for-engineer-bot") ||
+		!strings.Contains(storedPlain["hub-hermes.sops.yaml"], importOrgKey+": riseon") ||
+		!strings.Contains(storedPlain["hub-hermes.sops.yaml"], "tok-for-"+importBot) ||
 		!strings.Contains(storedPlain["spoke-woodpecker.sops.yaml"], "wp-client-sec") ||
 		!strings.Contains(storedPlain["spoke-renovate.sops.yaml"], "ghp_readonly_test_token") {
 		t.Fatalf("missing expected values in encrypted payloads: %+v", storedPlain)
@@ -240,7 +322,11 @@ func TestBootstrapForgejoRealSops(t *testing.T) {
 		t.Fatalf("wave-1 PrepareProfiles failed: %v", err)
 	}
 
+	var importAPI importSetupAPI
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if importAPI.handle(w, r) {
+			return
+		}
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/version":
 			_, _ = w.Write([]byte(`{"version":"11.0.2"}`))

@@ -378,7 +378,7 @@ func wave1Inputs(repoRoot string, cfg config.Config, st State) []Input {
 }
 
 func wave2Inputs() []Input {
-	summary := "Run after Hub & Spoke infrastructure reaches awaiting-forge-credentials. Automatically creates 4 least-privilege bots in Forgejo (lead-bot, engineer-bot, reviewer-bot, renovate-bot), registers Woodpecker OAuth2, generates HERMES_DASHBOARD_PASSWORD & WOODPECKER_AGENT_SECRET, and encrypts hub-hermes-env, spoke-woodpecker, and spoke-renovate."
+	summary := "Run after Hub & Spoke infrastructure reaches awaiting-forge-credentials. Creates least-privilege Forgejo bots and the private riseon import organization, registers Woodpecker OAuth2, generates HERMES_DASHBOARD_PASSWORD & WOODPECKER_AGENT_SECRET, and encrypts hub-hermes-env, spoke-woodpecker, and spoke-renovate."
 	return []Input{
 		{
 			Key:          "renovate_github_token",
@@ -646,7 +646,7 @@ func (r *actionRunner) runWave2Secrets(ctx context.Context, cfg config.Config, v
 		fURL = tunURL
 	}
 
-	emit(Event{Step: "Bootstrap Forgejo", Line: "Waiting for Forgejo API and provisioning 4 bots + Woodpecker OAuth2…"})
+	emit(Event{Step: "Bootstrap Forgejo", Line: "Waiting for Forgejo API and provisioning bots, the riseon import organization and Woodpecker OAuth2…"})
 	rep, err := secrets.BootstrapForgejo(ctx, secrets.BootstrapForgejoOptions{
 		Repo:                r.env.RepoRoot,
 		AgeRecipient:        recipient,

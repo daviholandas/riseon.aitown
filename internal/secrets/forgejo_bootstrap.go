@@ -71,11 +71,12 @@ type BootstrapForgejoOptions struct {
 
 // BootstrapForgejoReport records provisioned non-secret entities without returning tokens or passwords.
 type BootstrapForgejoReport struct {
-	Status          string   `json:"status"`
-	CreatedProfiles []string `json:"created_profiles,omitempty"`
-	BotsProvisioned []string `json:"bots_provisioned,omitempty"`
-	OAuthConfigured bool     `json:"oauth_configured,omitempty"`
-	DryRunCount     int      `json:"dry_run_count,omitempty"`
+	Status             string   `json:"status"`
+	CreatedProfiles    []string `json:"created_profiles,omitempty"`
+	BotsProvisioned    []string `json:"bots_provisioned,omitempty"`
+	OAuthConfigured    bool     `json:"oauth_configured,omitempty"`
+	ImportOrganization string   `json:"import_organization,omitempty"`
+	DryRunCount        int      `json:"dry_run_count,omitempty"`
 }
 
 func validForgeAPIBaseURL(raw string) (string, error) {
@@ -202,8 +203,8 @@ func readForgejoAdminCreds(ctx context.Context, run CommandRunner, repo string) 
 	return user, pass, nil
 }
 
-// BootstrapForgejo creates the four segregated bot users/tokens and the Woodpecker OAuth2 application
-// against the live Forgejo API, collects RENOVATE_GITHUB_COM_TOKEN on TTY, and encrypts wave-2 profiles.
+// BootstrapForgejo creates the role identities, import organization, and Woodpecker OAuth app
+// against the live Forgejo API, then encrypts the wave-2 profiles on the workstation.
 func BootstrapForgejo(ctx context.Context, opts BootstrapForgejoOptions) (BootstrapForgejoReport, error) {
 	baseURL, err := validForgeAPIBaseURL(opts.ForgeURL)
 	if err != nil {
@@ -227,8 +228,8 @@ func BootstrapForgejo(ctx context.Context, opts BootstrapForgejoOptions) (Bootst
 			missing[it.Profile] = true
 		}
 	}
-	if len(missing) == 0 {
-		return BootstrapForgejoReport{Status: "already_configured"}, nil
+	if len(items) > len(missing) {
+		return BootstrapForgejoReport{}, errors.New("wave-1 profiles are incomplete; run aitown configure secrets init --bootstrap first")
 	}
 	if missing["spoke-renovate"] && strings.TrimSpace(opts.RenovateGitHubToken) == "" && (opts.Prompt == nil || !opts.Prompt.IsTTY()) {
 		return BootstrapForgejoReport{}, errors.New("configure secrets bootstrap-forgejo requires an interactive TTY to collect RENOVATE_GITHUB_COM_TOKEN")
@@ -242,14 +243,34 @@ func BootstrapForgejo(ctx context.Context, opts BootstrapForgejoOptions) (Bootst
 	if httpClient == nil {
 		httpClient = &http.Client{Timeout: 20 * time.Second}
 	}
+	directClient := *httpClient
+	directClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	httpClient = &directClient
 
 	if err := waitForForgejoReady(ctx, httpClient, baseURL, adminUser, adminPass, opts.WaitTimeout, opts.PollInterval); err != nil {
 		return BootstrapForgejoReport{}, err
 	}
 
 	values := ProfileValues{}
+	hubProfile, _ := FindProfile(opts.Repo, "hub-hermes-env")
+	var existingHub struct {
+		StringData map[string]string `yaml:"stringData"`
+	}
 	if missing["hub-hermes-env"] {
 		values["hub-hermes-env"] = map[string]string{}
+	} else {
+		plain, err := Decrypt(ctx, opts.RunSops, hubProfile.FilePath)
+		if err != nil {
+			return BootstrapForgejoReport{}, err
+		}
+		if yaml.Unmarshal([]byte(plain), &existingHub) != nil {
+			return BootstrapForgejoReport{}, errors.New("parse decrypted hub-hermes-env profile")
+		}
+		switch existingHub.StringData[importOrgKey] {
+		case "", importOrg, "factory-imports":
+		default:
+			return BootstrapForgejoReport{}, fmt.Errorf("hub-hermes-env points to a different import organization; migrate it to %s before rerunning bootstrap-forgejo", importOrg)
+		}
 	}
 	if missing["spoke-woodpecker"] {
 		values["spoke-woodpecker"] = map[string]string{}
@@ -305,6 +326,34 @@ func BootstrapForgejo(ctx context.Context, opts BootstrapForgejoOptions) (Bootst
 		botsDone = append(botsDone, bot.Username)
 	}
 
+	importToken, err := reconcileForgejoImport(ctx, httpClient, baseURL, adminUser, adminPass, existingHub.StringData[importTokenKey])
+	if err != nil {
+		return BootstrapForgejoReport{}, err
+	}
+	profileUpdated := false
+	if missing["hub-hermes-env"] {
+		values["hub-hermes-env"][importOrgKey] = importOrg
+		values["hub-hermes-env"][importTokenKey] = importToken
+		botsDone = append(botsDone, importBot)
+	} else if existingHub.StringData[importOrgKey] != importOrg || existingHub.StringData[importTokenKey] != importToken {
+		if existingHub.StringData == nil {
+			existingHub.StringData = make(map[string]string)
+		}
+		existingHub.StringData[importOrgKey] = importOrg
+		existingHub.StringData[importTokenKey] = importToken
+		if err := updateForgejoImportProfile(ctx, opts.RunSops, hubProfile.FilePath, existingHub.StringData); err != nil {
+			return BootstrapForgejoReport{}, err
+		}
+		profileUpdated = true
+	}
+	if len(missing) == 0 {
+		status := "already_configured"
+		if profileUpdated {
+			status = "encrypted"
+		}
+		return BootstrapForgejoReport{Status: status, ImportOrganization: importOrg}, nil
+	}
+
 	oauthDone := false
 	if missing["spoke-woodpecker"] {
 		var existing []struct {
@@ -348,10 +397,6 @@ func BootstrapForgejo(ctx context.Context, opts BootstrapForgejoOptions) (Bootst
 		values["spoke-renovate"]["RENOVATE_GITHUB_COM_TOKEN"] = ghTok
 	}
 
-	// Only pass values for wave-2 profiles; if other unrelated profiles are missing, fail clearly.
-	if len(items) > len(missing) {
-		return BootstrapForgejoReport{}, errors.New("wave-1 profiles are incomplete; run aitown configure secrets init --bootstrap first")
-	}
 	created, err := PrepareProfiles(ctx, opts.RunSops, PrepareOptions{
 		Repo:        opts.Repo,
 		Bootstrap:   false,
@@ -366,10 +411,11 @@ func BootstrapForgejo(ctx context.Context, opts BootstrapForgejoOptions) (Bootst
 		return BootstrapForgejoReport{}, fmt.Errorf("dry-run verification after Forgejo bootstrap failed: %w", err)
 	}
 	return BootstrapForgejoReport{
-		Status:          "encrypted",
-		CreatedProfiles: created,
-		BotsProvisioned: botsDone,
-		OAuthConfigured: oauthDone,
-		DryRunCount:     len(dryRes),
+		Status:             "encrypted",
+		CreatedProfiles:    created,
+		BotsProvisioned:    botsDone,
+		OAuthConfigured:    oauthDone,
+		ImportOrganization: importOrg,
+		DryRunCount:        len(dryRes),
 	}, nil
 }
