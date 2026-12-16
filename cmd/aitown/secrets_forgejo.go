@@ -19,7 +19,7 @@ func secretsBootstrapForgejoCommand() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "bootstrap-forgejo",
 		Args:  cobra.NoArgs,
-		Short: "Provision Forgejo bots and Woodpecker OAuth via API and encrypt wave-2 SOPS profiles",
+		Short: "Provision Forgejo bots, the import organization and Woodpecker OAuth, then encrypt wave-2 profiles",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			env, _, err := setupEnv()
 			if err != nil {

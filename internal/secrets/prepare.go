@@ -94,7 +94,7 @@ func validatePreparation(items []Preparation, values ProfileValues) error {
 		allowed[p.Profile] = true
 		v := values[p.Profile]
 		for k, val := range v {
-			if !slices.Contains(p.Required, k) && !slices.Contains(p.OneOrMore, k) {
+			if !slices.Contains(p.Required, k) && !slices.Contains(p.OneOrMore, k) && !forgejoImportKey(p.Profile, k) {
 				return fmt.Errorf("unexpected input for %s", p.Profile)
 			}
 			if strings.TrimSpace(val) == "" || strings.ContainsAny(val, "\r\n\x00") || strings.Contains(val, "replace-") || strings.Contains(val, "example.com") || val == CredentialPlaceholder {
@@ -111,8 +111,14 @@ func validatePreparation(items []Preparation, values ProfileValues) error {
 		}
 		switch p.Profile {
 		case "hub-hermes-env":
+			if (v[importOrgKey] != "" || v[importTokenKey] != "") && (v[importOrgKey] != importOrg || v[importTokenKey] == "") {
+				return fmt.Errorf("supply both Forgejo import settings for %s", importOrg)
+			}
 			seen := map[string]bool{}
-			for _, value := range v {
+			for key, value := range v {
+				if key == importOrgKey {
+					continue
+				}
 				if seen[value] {
 					return errors.New("use separate Forgejo credentials per role")
 				}
@@ -238,7 +244,7 @@ func renderProfile(repo string, p Profile, v map[string]string, token string) ([
 			doc.Data[key] = randomHex()
 		}
 		for k, val := range v {
-			if _, ok := doc.Data[k]; !ok {
+			if _, ok := doc.Data[k]; !ok && !forgejoImportKey(p.Name, k) {
 				return nil, invalid
 			}
 			doc.Data[k] = val
