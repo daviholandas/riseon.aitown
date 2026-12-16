@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -24,20 +25,24 @@ from typing import Any, Callable
 _PLUGIN_DIR = Path(__file__).resolve().parent
 
 try:
+    from . import factory_platform as fp
     from .policy import engine as policy_engine
 except ImportError:  # loaded outside package context (direct path import)
     if str(_PLUGIN_DIR) not in sys.path:
         sys.path.append(str(_PLUGIN_DIR))
+    import factory_platform as fp  # type: ignore
     from policy import engine as policy_engine  # type: ignore
 
 __all__ = [
     "BOARD_SLUG_RE", "TEMPLATE_ID_RE", "REPO_RE", "WORKER_PROFILES", "MANAGED_PROFILES",
     "PROFILE_ENV_EXPECTED_KEYS", "_CONFIG_EDIT_ROOT", "CONFIG_PR_LINKS", "_ENV_LOCK", "_ACTOR_RE",
-    "_normalize_actor", "resolve_hermes_root", "FactoryContext", "_yaml_safe_load", "_yaml_safe_dump",
-    "_plain", "_read_yaml_rt", "_atomic_write_text", "_write_yaml_rt", "_normalize_workflow_step",
-    "normalize_workflow_template", "load_panel_config", "_read_env_keys", "_read_env_secret_in_memory",
-    "_resolve_github_read_token", "_resolve_observer_kubeconfig", "_with_platform_env",
-    "_kubeconfig_jwt_expiry", "_resolve_telegram_notify_target", "_auth_providers",
+    "_HOST_RE", "_normalize_actor", "resolve_hermes_root", "resolve_internal_domain", "build_service_links",
+    "FactoryContext", "_yaml_safe_load", "_yaml_safe_dump", "_plain", "_read_yaml_rt",
+    "_atomic_write_text", "_write_yaml_rt", "_normalize_workflow_step", "normalize_workflow_template",
+    "load_panel_config", "_read_env_keys", "_read_env_secret_in_memory", "_resolve_github_read_token",
+    "_resolve_observer_kubeconfig", "_with_platform_env", "_kubeconfig_jwt_expiry",
+    "_resolve_telegram_notify_target", "_auth_providers", "_detect_claude_oauth",
+    "_detect_profile_oauth_providers", "_clear_repo_cache", "discover_tracked_repos",
     "_PLUGIN_COMMENT_AUTHORS", "_is_plugin_comment", "_sandbox_mode_from_repo",
 ]
 
@@ -65,7 +70,35 @@ CONFIG_PR_LINKS = {
 }
 
 _ENV_LOCK = threading.RLock()
+_REPO_CACHE_LOCK = threading.Lock()
+_REPO_CACHE: dict[str, Any] = {"key": None, "expires_at": 0.0, "repos": []}
 _ACTOR_RE = re.compile(r"^[A-Za-z0-9._:@ ()-]{1,64}$")
+_HOST_RE = re.compile(r"^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$")
+
+
+def resolve_internal_domain() -> str | None:
+    """Return validated internal Tailnet domain from `AITOWN_INTERNAL_DOMAIN`, or None."""
+    domain = os.environ.get("AITOWN_INTERNAL_DOMAIN", "").strip().lower()
+    if domain and ".." not in domain and _HOST_RE.fullmatch(domain):
+        return domain
+    return None
+
+
+def build_service_links() -> dict[str, str]:
+    """Build internal Tailnet console URLs and in-app navigation links."""
+    links: dict[str, str] = {"kanban": "/kanban"}
+    fj_url = os.environ.get("AITOWN_FORGEJO_URL", "").strip().rstrip("/")
+    if fj_url.startswith(("https://", "http://")):
+        links["forgejo"] = fj_url
+    domain = resolve_internal_domain()
+    if domain:
+        links["hermes"] = f"https://hermes.{domain}"
+        links["komodo"] = f"https://komodo.{domain}"
+        links.setdefault("forgejo", f"https://forge.{domain}")
+        links["woodpecker"] = f"https://ci.{domain}"
+        links["argocd"] = f"https://argocd.{domain}"
+        links["grafana"] = f"https://grafana.{domain}"
+    return links
 
 
 def _normalize_actor(actor: str | None) -> str:
@@ -488,6 +521,75 @@ def _auth_providers(auth_path: Path) -> list[str]:
         return sorted(providers)
     except Exception:
         return []
+
+
+def _detect_claude_oauth(ctx: FactoryContext) -> bool:
+    """Return True when Claude subscription OAuth credentials exist cleanly on disk."""
+    raw_dir = os.environ.get("CLAUDE_CONFIG_DIR", "").strip()
+    cfg_dir = Path(raw_dir) if raw_dir else (ctx.hermes_root / "claude")
+    if not cfg_dir.is_dir():
+        return False
+    for fname in (".credentials.json", "credentials.json"):
+        cred = cfg_dir / fname
+        if not cred.is_file():
+            continue
+        try:
+            data = json.loads(cred.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and any(bool(v) for v in data.values()):
+                return True
+        except (OSError, ValueError):
+            continue
+    return False
+
+
+def _detect_profile_oauth_providers(ctx: FactoryContext, profile_name: str) -> list[str]:
+    """Combine profile auth.json, root auth.json, and Hub Claude subscription credentials."""
+    found = set(_auth_providers(ctx.profile_dir(profile_name) / "auth.json"))
+    found.update(_auth_providers(ctx.hermes_root / "auth.json"))
+    if profile_name in {"architect-lead", "engineer", "default"} and _detect_claude_oauth(ctx):
+        found.add("claude-subscription-directsdk-experimental")
+    return sorted(found)
+
+
+def _clear_repo_cache() -> None:
+    """Clear the Forgejo repository discovery cache (intended for tests)."""
+    with _REPO_CACHE_LOCK:
+        _REPO_CACHE["key"] = None
+        _REPO_CACHE["expires_at"] = 0.0
+        _REPO_CACHE["repos"] = []
+
+
+def discover_tracked_repos(ctx: FactoryContext, *, ttl_seconds: float = 60.0) -> tuple[list[str], list[str]]:
+    """Return `(merged_repos, discovered_repos)` combining `panel.yaml` and live Forgejo discovery."""
+    configured = list(load_panel_config(ctx)["tracked_repos"])
+    discovered: list[str] = []
+    if fp.forge_provider_name() == "forgejo" and fp.forge_available():
+        fj_url = os.environ.get("AITOWN_FORGEJO_URL", "").strip().rstrip("/")
+        cache_key = ("forgejo", fj_url)
+        now = time.monotonic()
+        with _REPO_CACHE_LOCK:
+            if _REPO_CACHE.get("key") == cache_key and now < float(_REPO_CACHE.get("expires_at") or 0.0):
+                discovered = list(_REPO_CACHE.get("repos") or [])
+            else:
+                try:
+                    discovered = list(fp.list_repos(limit=50))
+                except Exception:
+                    discovered = []
+                _REPO_CACHE["key"] = cache_key
+                _REPO_CACHE["expires_at"] = now + max(0.0, float(ttl_seconds))
+                _REPO_CACHE["repos"] = list(discovered)
+    merged: list[str] = []
+    seen: set[str] = set()
+    for repo in [*configured, *discovered]:
+        clean = str(repo or "").strip()
+        if not clean or not REPO_RE.fullmatch(clean):
+            continue
+        lowered = clean.lower()
+        if lowered in seen:
+            continue
+        seen.add(lowered)
+        merged.append(clean)
+    return merged, discovered
 
 
 _PLUGIN_COMMENT_AUTHORS = frozenset({"factory-routing", "recovery-engine", "meso-loop"})

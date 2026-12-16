@@ -24,7 +24,7 @@ from pathlib import Path
 _PLUGIN_DIR = Path(__file__).resolve().parent
 
 try:
-    from . import boards, decisions, metrics, panel_core  # noqa: F401
+    from . import boards, decisions, metrics, panel_core, sandboxes_panel  # noqa: F401
     from . import factory_platform as fp  # noqa: F401
     from . import gates_and_blockers as gb  # noqa: F401
     from . import project_contract as pc  # noqa: F401
@@ -33,6 +33,7 @@ try:
     from .guards import redact  # noqa: F401
     from .metrics import *  # noqa: F401,F403
     from .panel_core import *  # noqa: F401,F403
+    from .sandboxes_panel import *  # noqa: F401,F403
     from .policy import engine as policy_engine  # noqa: F401
 except ImportError:  # loaded outside package context (e.g. direct path import)
     if str(_PLUGIN_DIR) not in sys.path:
@@ -44,11 +45,13 @@ except ImportError:  # loaded outside package context (e.g. direct path import)
     import metrics  # type: ignore  # noqa: F401
     import panel_core  # type: ignore  # noqa: F401
     import project_contract as pc  # type: ignore  # noqa: F401
+    import sandboxes_panel  # type: ignore  # noqa: F401
     from boards import *  # type: ignore  # noqa: F401,F403
     from decisions import *  # type: ignore  # noqa: F401,F403
     from guards import redact  # type: ignore  # noqa: F401
     from metrics import *  # type: ignore  # noqa: F401,F403
     from panel_core import *  # type: ignore  # noqa: F401,F403
+    from sandboxes_panel import *  # type: ignore  # noqa: F401,F403
     from policy import engine as policy_engine  # type: ignore  # noqa: F401
 
 try:

@@ -5,10 +5,14 @@ import json
 import re
 import urllib.error
 import urllib.request
-from typing import Protocol, runtime_checkable
+from typing import Any, Iterable, Protocol, runtime_checkable
 
 REPO_RE = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9_.-]*/[A-Za-z0-9_-][A-Za-z0-9._-]*$")
 REF_RE = re.compile(r"^[A-Za-z0-9._/-]{1,200}$")
+PR_URL_RE = re.compile(
+    r"https?://[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::[0-9]{1,5})?/"
+    r"([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pulls?/([1-9][0-9]*)"
+)
 
 
 def valid_repo(repo: str) -> bool:
@@ -17,6 +21,39 @@ def valid_repo(repo: str) -> bool:
 
 def valid_ref(ref: str) -> bool:
     return bool(ref and ".." not in ref and REF_RE.match(ref))
+
+
+def parse_pr_url(text: str | None) -> tuple[str, str, str] | None:
+    """Extract `(url, owner/repo, pr_number)` from a GitHub or Forgejo PR URL."""
+    if not text:
+        return None
+    m = PR_URL_RE.search(str(text))
+    if not m:
+        return None
+    repo, pr_num = m.group(1), m.group(2)
+    if not valid_repo(repo):
+        return None
+    return m.group(0).rstrip(".,;:)"), repo, pr_num
+
+
+def extract_valid_repos(rows: Iterable[Any] | None) -> list[str]:
+    """Extract deduplicated, validated `owner/repo` strings preserving API order."""
+    if not isinstance(rows, Iterable) or isinstance(rows, (str, bytes, dict)):
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in rows:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("full_name") or "").strip()
+        if not valid_repo(name):
+            continue
+        key = name.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(name)
+    return out
 
 
 class ForgeError(RuntimeError):
@@ -60,3 +97,5 @@ class ForgeClient(Protocol):
     def ci_status(self, repo: str, ref: str, *, token: str | None = None) -> dict: ...
 
     def list_open_prs(self, repo: str, *, author_filter=..., limit: int = 30, token: str | None = None) -> list[dict]: ...
+
+    def list_repos(self, *, limit: int = 50, token: str | None = None) -> list[str]: ...

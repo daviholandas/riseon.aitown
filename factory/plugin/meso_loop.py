@@ -38,7 +38,7 @@ MESO_STATES = frozenset({"ci_pending", "review_pending", "ready_for_merge", "esc
 _DISABLED_VALUES = frozenset({"0", "false", "no", "off"})
 _MARKER_RE = re.compile(r"<!--\s*riseon-meso-loop\s+(\{.*?\})\s*-->", re.DOTALL)
 _SHA_RE = re.compile(r"\b([0-9a-f]{40})\b", re.IGNORECASE)
-_PR_URL_RE = re.compile(r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/([1-9][0-9]*)")
+_PR_URL_RE = fp.PR_URL_RE
 _TURN_BUDGET_RE = re.compile(
     r"(?:blocked_budget|goal_max_turns|max[_ ]turns|turn[_ ]?budget|turn[_ ]?limit|"
     r"turns?\s+exhausted|budget\s+exhausted|exhausted\s+its\s+turn\s+budget|"

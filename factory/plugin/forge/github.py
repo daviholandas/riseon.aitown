@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-from .base import ForgeError, valid_ref, valid_repo, http_json
+from .base import ForgeError, extract_valid_repos, valid_ref, valid_repo, http_json
 from .credentials import resolve_github_role_token
 
 _APP_TOKEN_CACHE: dict[str, object] = {"token": "", "expires_epoch": 0.0, "cache_key": ""}
@@ -411,3 +411,9 @@ class GitHubClient:
             for x in rows
             if ((x.get("user") or {}).get("login") in authors or str((x.get("head") or {}).get("ref") or "").startswith("renovate/"))
         ]
+
+    def list_repos(self, *, limit: int = 50, token: str | None = None) -> list[str]:
+        """List accessible GitHub repositories ordered by most recently updated."""
+        take = max(1, min(int(limit), 100))
+        rows = self._get(f"/user/repos?per_page={take}&sort=updated&direction=desc", token=token) or []
+        return extract_valid_repos(rows)

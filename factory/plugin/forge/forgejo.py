@@ -4,7 +4,7 @@ from __future__ import annotations
 import os
 import urllib.parse
 
-from .base import ForgeError, valid_ref, valid_repo, http_json
+from .base import ForgeError, extract_valid_repos, valid_ref, valid_repo, http_json
 from .credentials import resolve_forgejo_token
 
 
@@ -231,3 +231,10 @@ class ForgejoClient:
             for x in rows
             if ((x.get("user") or {}).get("login") in authors or str((x.get("head") or {}).get("ref") or "").startswith("renovate/"))
         ]
+
+    def list_repos(self, *, limit: int = 50, token: str | None = None) -> list[str]:
+        """List accessible Forgejo repositories ordered by most recently updated."""
+        take = max(1, min(int(limit), 100))
+        body = self._get(f"/repos/search?limit={take}&sort=updated&order=desc", token=token)
+        rows = body.get("data") if isinstance(body, dict) else body
+        return extract_valid_repos(rows)
