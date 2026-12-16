@@ -44,7 +44,7 @@ DEFECT_MARKER_PREFIX = "[factory-defect="
 RECOVERY_MARKER_PREFIX = "[factory-recovery="
 # Falhas transitórias só viram defeito quando reincidem com a mesma causa.
 TRANSIENT_ROUTING_RECURRENCES = 2
-_PR_URL_RE = re.compile(r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/([1-9][0-9]*)")
+_PR_URL_RE = fp.PR_URL_RE
 _SHA_RE = re.compile(r"\b([0-9a-f]{40})\b")
 _SCOPE_WORD_RE = re.compile(r"(?<![^\W_])(?:scopes?|escopos?)(?![^\W_])", re.IGNORECASE)
 

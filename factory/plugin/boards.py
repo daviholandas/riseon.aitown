@@ -18,26 +18,30 @@ from pathlib import Path
 from typing import Any
 
 try:
+    from . import factory_platform as fp
     from . import gates_and_blockers as gb
     from . import project_contract as pc
     from .guards import redact
     from .policy import engine as policy_engine
     from .panel_core import (
         BOARD_SLUG_RE, CONFIG_PR_LINKS, FactoryContext, REPO_RE, WORKER_PROFILES, _ENV_LOCK,
-        _auth_providers, _is_plugin_comment, _normalize_actor, _read_env_keys, _read_yaml_rt,
-        _resolve_telegram_notify_target, _sandbox_mode_from_repo, _with_platform_env, _write_yaml_rt,
-        _yaml_safe_load, load_panel_config,
+        _auth_providers, _detect_profile_oauth_providers, _is_plugin_comment, _normalize_actor,
+        _read_env_keys, _read_yaml_rt, _resolve_telegram_notify_target, _sandbox_mode_from_repo,
+        _with_platform_env, _write_yaml_rt, _yaml_safe_load, build_service_links,
+        discover_tracked_repos, load_panel_config,
     )
 except ImportError:  # loaded outside package context (control_panel.py imported by path)
+    import factory_platform as fp  # type: ignore
     import gates_and_blockers as gb  # type: ignore
     import project_contract as pc  # type: ignore
     from guards import redact  # type: ignore
     from policy import engine as policy_engine  # type: ignore
     from panel_core import (  # type: ignore
         BOARD_SLUG_RE, CONFIG_PR_LINKS, FactoryContext, REPO_RE, WORKER_PROFILES, _ENV_LOCK,
-        _auth_providers, _is_plugin_comment, _normalize_actor, _read_env_keys, _read_yaml_rt,
-        _resolve_telegram_notify_target, _sandbox_mode_from_repo, _with_platform_env, _write_yaml_rt,
-        _yaml_safe_load, load_panel_config,
+        _auth_providers, _detect_profile_oauth_providers, _is_plugin_comment, _normalize_actor,
+        _read_env_keys, _read_yaml_rt, _resolve_telegram_notify_target, _sandbox_mode_from_repo,
+        _with_platform_env, _write_yaml_rt, _yaml_safe_load, build_service_links,
+        discover_tracked_repos, load_panel_config,
     )
 
 __all__ = [
@@ -49,11 +53,14 @@ __all__ = [
     "MAX_CARD_BODY_BYTES", "SPEC_REQUIRED_TEMPLATES", "_SPEC_REF_RE", "has_spec_reference",
     "_enforce_executable_policy", "create_card", "normalize_workspace_permissions",
     "GOAL_UPDATE_START", "GOAL_UPDATE_END", "sync_goal_directive_in_body", "transition_card",
-    "specify_card", "QUEUE_COLUMNS", "enrich_task_queue_state", "get_queue", "alert_parked_queue_cards",
-    "get_executor_capabilities", "inspect_project_contract", "prepare_project_workspace", "launch_workflow",
-    "DEVSECOPS_TRACKS", "DEVSECOPS_STAGES", "MESO_CI_FIX_MAX", "MESO_REVIEW_ROUNDS_MAX", "_meso_state_of",
-    "card_devsecops_state", "with_devsecops_state", "summarize_devsecops_loops",
+    "specify_card", "QUEUE_COLUMNS", "enrich_task_queue_state", "get_queue", "get_card_detail",
+    "alert_parked_queue_cards", "get_executor_capabilities", "inspect_project_contract",
+    "prepare_project_workspace", "launch_workflow", "DEVSECOPS_TRACKS", "DEVSECOPS_STAGES",
+    "MESO_CI_FIX_MAX", "MESO_REVIEW_ROUNDS_MAX", "_meso_state_of", "card_devsecops_state",
+    "with_devsecops_state", "summarize_devsecops_loops",
 ]
+
+_CARD_ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 
 GOAL_UPDATE_START = "<!-- riseon-goal-update:start -->"
 GOAL_UPDATE_END = "<!-- riseon-goal-update:end -->"
@@ -236,15 +243,12 @@ class _HermesKanbanAdapter:
             return {"board": meta, "current": kanban_db.get_current_board()}
 
     def snapshot(self, board: str | None = None, *, include_archived: bool = False) -> dict[str, Any]:
-        import re as _re
         from hermes_cli import kanban_db, kanban_db_connect  # type: ignore
 
         try:
             from hermes_cli import kanban_db_dispatch  # type: ignore
         except Exception:
             kanban_db_dispatch = None  # type: ignore
-
-        pr_re = _re.compile(r"https://github\.com/[^\s<>()\[\]\"']+/pull/\d+")
 
         with self._root_env():
             current = kanban_db.get_current_board()
@@ -371,9 +375,9 @@ class _HermesKanbanAdapter:
                         [c.get("body") or "" for c in recent_comments]
                         + [last_run_summary or "", body_text, last_fail or ""]
                     ):
-                        m = pr_re.search(candidate_text)
-                        if m:
-                            pr_url = m.group(0).rstrip(".,;:")
+                        parsed_pr = fp.parse_pr_url(candidate_text)
+                        if parsed_pr:
+                            pr_url = parsed_pr[0]
                             break
                     dispatch_hold_reason: str | None = None
                     if t.status == "ready" and (t.assignee or "") not in {"", "architect-lead"} and kanban_db_dispatch is not None:
@@ -472,6 +476,230 @@ class _HermesKanbanAdapter:
                     "recent_run_timestamps": recent_run_timestamps,
                     "raw_run_rows": raw_run_rows,
                     "raw_event_rows": raw_event_rows,
+                }
+
+    def card_detail(self, *, task_id: str, board: str | None = None) -> dict[str, Any]:
+        """Load full redacted card details, comments, runs, and events from Kanban SQLite."""
+        from hermes_cli import kanban_db, kanban_db_connect  # type: ignore
+
+        try:
+            from hermes_cli import kanban_db_dispatch  # type: ignore
+        except Exception:
+            kanban_db_dispatch = None  # type: ignore
+
+        with self._root_env():
+            current = kanban_db.get_current_board()
+            target = board or current
+            self._require_board(kanban_db, target)
+            kanban_db.init_db(board=target)
+            with kanban_db_connect.connect_closing(board=target) as conn:
+                t = kanban_db.get_task(conn, task_id)
+                if t is None:
+                    raise KeyError(f"cartão {task_id!r} não encontrado no board {target!r}")
+
+                parent_details: list[dict[str, Any]] = []
+                children: list[dict[str, Any]] = []
+                try:
+                    for pr in conn.execute(
+                        "SELECT t.id, t.title, t.status, t.assignee FROM tasks t "
+                        "JOIN task_links l ON l.parent_id = t.id WHERE l.child_id = ?",
+                        (task_id,),
+                    ).fetchall():
+                        parent_details.append({
+                            "id": str(pr["id"]),
+                            "title": pr["title"] or str(pr["id"]),
+                            "status": pr["status"] or "todo",
+                            "assignee": pr["assignee"],
+                        })
+                    for cr in conn.execute(
+                        "SELECT t.id, t.title, t.status FROM tasks t "
+                        "JOIN task_links l ON l.child_id = t.id WHERE l.parent_id = ?",
+                        (task_id,),
+                    ).fetchall():
+                        children.append({
+                            "id": str(cr["id"]),
+                            "title": cr["title"] or str(cr["id"]),
+                            "status": cr["status"] or "todo",
+                        })
+                except sqlite3.Error:
+                    pass
+
+                comments: list[dict[str, Any]] = []
+                try:
+                    for cr in conn.execute(
+                        "SELECT id, author, body, created_at FROM task_comments "
+                        "WHERE task_id = ? ORDER BY created_at DESC, id DESC LIMIT 50",
+                        (task_id,),
+                    ).fetchall():
+                        is_plugin = _is_plugin_comment(cr["author"], cr["body"])
+                        comments.append({
+                            "id": cr["id"],
+                            "author": cr["author"],
+                            "body": redact(str(cr["body"] or ""))[:4000],
+                            "created_at": cr["created_at"],
+                            "is_plugin": is_plugin,
+                        })
+                except sqlite3.Error:
+                    pass
+
+                runs: list[dict[str, Any]] = []
+                try:
+                    for rr_raw in conn.execute(
+                        "SELECT * FROM task_runs WHERE task_id = ? ORDER BY id DESC LIMIT 30",
+                        (task_id,),
+                    ).fetchall():
+                        rr = dict(rr_raw)
+                        meta_obj: dict[str, Any] = {}
+                        if isinstance(rr.get("metadata"), str) and rr["metadata"].strip():
+                            try:
+                                parsed_meta = json.loads(rr["metadata"])
+                                if isinstance(parsed_meta, dict):
+                                    meta_obj = parsed_meta
+                            except ValueError:
+                                meta_obj = {}
+                        summary = redact(str(rr.get("summary") or ""))[:1500].strip() or None
+                        error = redact(str(rr.get("error") or ""))[:1500].strip() or None
+                        runs.append({
+                            "id": rr.get("id"),
+                            "profile": rr.get("profile"),
+                            "step_key": rr.get("step_key"),
+                            "status": rr.get("status"),
+                            "outcome": rr.get("outcome"),
+                            "summary": summary,
+                            "error": error,
+                            "started_at": rr.get("started_at"),
+                            "ended_at": rr.get("ended_at"),
+                            "model": redact(str(rr.get("model") or meta_obj.get("model") or "")) or None,
+                            "input_tokens": rr.get("input_tokens") if rr.get("input_tokens") is not None else meta_obj.get("input_tokens"),
+                            "output_tokens": rr.get("output_tokens") if rr.get("output_tokens") is not None else meta_obj.get("output_tokens"),
+                            "total_tokens": rr.get("total_tokens") if rr.get("total_tokens") is not None else meta_obj.get("total_tokens"),
+                            "cost_usd": rr.get("cost_usd") if rr.get("cost_usd") is not None else meta_obj.get("cost_usd"),
+                        })
+                except sqlite3.Error:
+                    pass
+
+                events: list[dict[str, Any]] = []
+                last_event_at: Any = None
+                try:
+                    for er in conn.execute(
+                        "SELECT id, run_id, kind, payload, created_at FROM task_events "
+                        "WHERE task_id = ? ORDER BY id DESC LIMIT 40",
+                        (task_id,),
+                    ).fetchall():
+                        if last_event_at is None:
+                            last_event_at = er["created_at"]
+                        events.append({
+                            "id": er["id"],
+                            "run_id": er["run_id"],
+                            "kind": er["kind"],
+                            "payload": gb.slim_event_payload(er["payload"]),
+                            "created_at": er["created_at"],
+                        })
+                except sqlite3.Error:
+                    pass
+
+                body_text = redact(str(getattr(t, "body", "") or ""))[:16384]
+                last_fail = redact(str(getattr(t, "last_failure_error", "") or "")).strip() or None
+                latest_run = runs[0] if runs else None
+                last_run_summary = (
+                    (latest_run.get("summary") or latest_run.get("error") or "")[:600]
+                    if latest_run
+                    else None
+                ) or None
+                non_plugin_comments = [c for c in comments if not c["is_plugin"]]
+                pr_url: str | None = None
+                for candidate_text in (
+                    [c.get("body") or "" for c in non_plugin_comments[:5]]
+                    + [last_run_summary or "", body_text, last_fail or ""]
+                ):
+                    parsed_pr = fp.parse_pr_url(candidate_text)
+                    if parsed_pr:
+                        pr_url = parsed_pr[0]
+                        break
+
+                dispatch_hold_reason: str | None = None
+                if t.status == "ready" and (t.assignee or "") not in {"", "architect-lead"} and kanban_db_dispatch is not None:
+                    try:
+                        dispatch_hold_reason = kanban_db_dispatch.check_respawn_guard(conn, t.id, lane="ready")
+                    except Exception:
+                        dispatch_hold_reason = None
+
+                block_recurrences = int(getattr(t, "block_recurrences", 0) or 0)
+                blocked_reason = getattr(t, "blocked_reason", None)
+                if not blocked_reason and (
+                    t.status == "blocked"
+                    or (t.status == "triage" and (getattr(t, "block_kind", None) or block_recurrences > 0))
+                    or (last_fail and not last_fail.lower().startswith("reclaimed "))
+                ):
+                    if last_fail and not last_fail.lower().startswith("reclaimed "):
+                        blocked_reason = last_fail[:600]
+                    elif last_run_summary:
+                        blocked_reason = last_run_summary[:600]
+                    elif non_plugin_comments:
+                        blocked_reason = str(non_plugin_comments[0].get("body") or "")[:600] or None
+                    elif last_fail:
+                        blocked_reason = last_fail[:600]
+
+                is_human_gate = t.assignee == "architect-lead" or getattr(t, "block_kind", None) == "clarification"
+                if t.status == "review":
+                    attention_kind: str | None = "review_ready"
+                elif t.status in {"blocked", "triage", "ready"} and is_human_gate:
+                    attention_kind = "human_input"
+                elif t.status == "blocked" or (
+                    t.status == "triage" and (getattr(t, "block_kind", None) or block_recurrences > 0 or bool(last_fail) or bool(last_run_summary))
+                ):
+                    attention_kind = "technical_block"
+                elif dispatch_hold_reason:
+                    attention_kind = "dispatch_held"
+                else:
+                    attention_kind = None
+
+                blocking_parents = [
+                    p for p in parent_details
+                    if str(p.get("status") or "").lower() not in {"done", "archived"}
+                ]
+                card_dict = {
+                    "id": t.id,
+                    "board": target,
+                    "title": redact(str(t.title or t.id)),
+                    "body": body_text,
+                    "status": t.status,
+                    "assignee": t.assignee,
+                    "priority": t.priority,
+                    "parents": [p["id"] for p in parent_details],
+                    "parent_details": parent_details,
+                    "blocking_parents": blocking_parents,
+                    "children": children,
+                    "block_kind": getattr(t, "block_kind", None),
+                    "block_recurrences": block_recurrences,
+                    "blocked_reason": blocked_reason,
+                    "last_failure_error": last_fail,
+                    "last_run_summary": last_run_summary,
+                    "last_run_outcome": latest_run.get("outcome") if latest_run else None,
+                    "last_run_profile": latest_run.get("profile") if latest_run else None,
+                    "recent_comments": non_plugin_comments[:3],
+                    "pr_url": pr_url,
+                    "dispatch_hold_reason": dispatch_hold_reason,
+                    "attention_kind": attention_kind,
+                    "created_at": t.created_at,
+                    "updated_at": getattr(t, "updated_at", None),
+                    "last_event_at": last_event_at,
+                    "branch_name": getattr(t, "branch_name", None),
+                    "workspace_path": getattr(t, "workspace_path", None),
+                    "completion_contract": getattr(t, "completion_contract", None),
+                    "goal_mode": bool(getattr(t, "goal_mode", False)),
+                    "goal_max_turns": getattr(t, "goal_max_turns", None),
+                    "workflow_template_id": getattr(t, "workflow_template_id", None),
+                    "current_step_key": getattr(t, "current_step_key", None),
+                    "completed_at": getattr(t, "completed_at", None),
+                }
+                return {
+                    "board": target,
+                    "current_board": current,
+                    "card": card_dict,
+                    "comments": comments,
+                    "runs": runs,
+                    "events": events,
                 }
 
     def line_health_rows(self, board: str | None = None) -> dict[str, Any]:
@@ -1517,6 +1745,9 @@ _AUXILIARY_DEFAULT_FALLBACKS = [
 ]
 _AUXILIARY_SUGGESTED_ROUTES = [
     {"provider": "openai-codex", "model": "gpt-5.6-luna"},
+    {"provider": "google-ai-ultra", "model": "gemini-3.5-flash-lite"},
+    {"provider": "google-ai-ultra", "model": "gemini-4-neon"},
+    {"provider": "claude-subscription-directsdk-experimental", "model": "claude-sonnet-5-5"},
     {"provider": "kilocode", "model": "qwen/qwen3.8-flash"},
     {"provider": "nous", "model": "deepseek/deepseek-v4.1-flash"},
     {"provider": "nous", "model": "google/gemini-4-argon"},
@@ -1558,8 +1789,8 @@ def _validate_aux_route(provider: Any, model: Any, *, allow_auto: bool = False) 
         raise ValueError(f"model obrigatório e válido para provider {clean_provider!r}: {model!r}")
     if clean_model.lower().startswith("kilo-auto/"):
         raise ValueError("roteador oculto kilo-auto/* é proibido pela política AI Town")
-    if "claude" in clean_model.lower() and clean_provider != "anthropic":
-        raise ValueError("modelos Claude devem usar o provider 'anthropic'")
+    if "claude" in clean_model.lower() and clean_provider not in {"anthropic", "claude-subscription-directsdk-experimental"}:
+        raise ValueError("modelos Claude devem usar o provider 'anthropic' ou 'claude-subscription-directsdk-experimental'")
     return clean_provider, clean_model
 
 
@@ -1594,14 +1825,14 @@ def _normalize_aux_block(raw: Any, default_block: dict[str, Any]) -> dict[str, A
 
 def _available_aux_providers(ctx: FactoryContext) -> list[str]:
     found: set[str] = set()
-    for pdir in (ctx.profile_dir("default"), ctx.profile_dir("architect-lead")):
-        for prov in _auth_providers(pdir / "auth.json"):
+    for prof_name in ("default", "architect-lead"):
+        for prov in _detect_profile_oauth_providers(ctx, prof_name):
             norm = str(prov or "").strip().lower()
             if norm and not norm.startswith("antigravity-"):
                 found.add(norm)
-        env_map = _read_env_keys(pdir / ".env")
+        env_map = _read_env_keys(ctx.profile_dir(prof_name) / ".env")
         for env_key, prov_name in _AUX_ENV_PROVIDER_MAP.items():
-            if env_map.get(env_key):
+            if env_map.get(env_key) or os.environ.get(env_key, "").strip():
                 found.add(prov_name)
     return sorted(found)
 
@@ -1613,9 +1844,17 @@ def _repo_aux_defaults(ctx: FactoryContext) -> dict[str, dict[str, Any]]:
         "timeout": 120,
         "fallback_chain": [dict(fb) for fb in _AUXILIARY_DEFAULT_FALLBACKS],
     }
-    home_yaml = ctx.governance_repo_dir / "factory" / "home.yaml"
-    if not home_yaml.is_file():
-        home_yaml = Path(__file__).resolve().parent.parent / "factory" / "home.yaml"
+    home_yaml = ctx.governance_repo_dir / "config" / "home.yaml"
+    for candidate in (
+        ctx.governance_repo_dir / "config" / "home.yaml",
+        ctx.governance_repo_dir / "factory" / "config" / "home.yaml",
+        ctx.governance_repo_dir / "factory" / "home.yaml",
+        Path(__file__).resolve().parent.parent / "config" / "home.yaml",
+        Path(__file__).resolve().parent.parent / "factory" / "home.yaml",
+    ):
+        if candidate.is_file():
+            home_yaml = candidate
+            break
     home_doc: dict[str, Any] = {}
     if home_yaml.is_file():
         _, home_doc = _read_yaml_rt(home_yaml)
@@ -1746,6 +1985,7 @@ def get_workflows(ctx: FactoryContext, board: str | None = None) -> dict[str, An
     panel = load_panel_config(ctx)
     exec_cfg = _sandbox_mode_from_repo(ctx)
     tasks = enrich_task_queue_state([with_devsecops_state(t) for t in snap.get("tasks", [])])
+    merged_repos, discovered_repos = discover_tracked_repos(ctx)
     return {
         "dispatcher": _read_dispatcher_config(ctx),
         "sandbox_mode": exec_cfg.get("sandbox_mode", "docker-gvisor"),
@@ -1759,7 +1999,11 @@ def get_workflows(ctx: FactoryContext, board: str | None = None) -> dict[str, An
         "devsecops": summarize_devsecops_loops(tasks),
         "tracks": list(DEVSECOPS_TRACKS),
         "templates": panel["workflow_templates"],
-        "tracked_repos": panel["tracked_repos"],
+        "tracked_repos": merged_repos,
+        "discovered_repos": discovered_repos,
+        "forge_provider": fp.forge_provider_name(),
+        "forge_configured": fp.forge_available(),
+        "service_links": build_service_links(),
         "config_pr_links": CONFIG_PR_LINKS,
         "worker_profiles": sorted(_known_worker_profiles(ctx)),
         "auxiliary": get_auxiliary_config(ctx),
@@ -2313,6 +2557,133 @@ def get_queue(ctx: FactoryContext, *, board: str | None = None, all_boards: bool
         "columns": columns,
         "parked_queue": parked_queue,
         "other_boards_summary": other_boards_summary,
+    }
+
+
+def get_card_detail(
+    ctx: FactoryContext,
+    *,
+    task_id: str,
+    board: str | None = None,
+    include_ci: bool = False,
+) -> dict[str, Any]:
+    """Return full redacted card details, comments, run history, events, PR/CI and budget usage."""
+    if board and not BOARD_SLUG_RE.match(board):
+        raise ValueError(f"board slug inválido: {board!r}")
+    clean_tid = str(task_id or "").strip()
+    if not clean_tid or clean_tid in {".", ".."} or not _CARD_ID_RE.fullmatch(clean_tid):
+        raise ValueError(f"task_id inválido: {task_id!r}")
+
+    kb = _kanban(ctx)
+    if hasattr(kb, "card_detail"):
+        detail = kb.card_detail(task_id=clean_tid, board=board)
+        target_board = str(detail.get("board") or board or "default")
+        current_board = str(detail.get("current_board") or target_board)
+        card_raw = dict(detail.get("card") or {})
+        comments = list(detail.get("comments") or [])
+        runs = list(detail.get("runs") or [])
+        events = list(detail.get("events") or [])
+    else:
+        snap = kb.snapshot(board=board)
+        target_board = str(snap.get("board") or board or "default")
+        current_board = str(snap.get("current_board") or target_board)
+        matched = next((t for t in (snap.get("tasks") or ()) if str(t.get("id")) == clean_tid), None)
+        if matched is None:
+            raise KeyError(f"cartão {clean_tid!r} não encontrado no board {target_board!r}")
+        card_raw = dict(matched)
+        card_raw["body"] = redact(str(card_raw.get("body") or ""))[:16384]
+        raw_comments = card_raw.get("comments") or card_raw.get("recent_comments") or []
+        comments = [
+            {
+                "id": c.get("id"),
+                "author": c.get("author"),
+                "body": redact(str(c.get("body") or ""))[:4000],
+                "created_at": c.get("created_at"),
+                "is_plugin": _is_plugin_comment(c.get("author"), c.get("body")),
+            }
+            for c in raw_comments
+            if isinstance(c, dict)
+        ][:50]
+        runs = [
+            {
+                **r,
+                "summary": redact(str(r.get("summary") or ""))[:1500] or None,
+                "error": redact(str(r.get("error") or ""))[:1500] or None,
+            }
+            for r in (card_raw.get("runs") or [])
+            if isinstance(r, dict)
+        ][:30]
+        events = [dict(ev) for ev in (card_raw.get("events") or []) if isinstance(ev, dict)][:40]
+
+    # Attach full comment list briefly for meso-loop parsing without leaking unredacted raw fields
+    enriched_input = with_devsecops_state({**card_raw, "comments": comments})
+    enriched_list = enrich_task_queue_state([enriched_input])
+    card = enriched_list[0] if enriched_list else enriched_input
+    card.pop("comments", None)
+
+    parsed_pr = fp.parse_pr_url(card.get("pr_url")) or fp.parse_pr_url(card.get("body"))
+    pr_repo = parsed_pr[1] if parsed_pr else None
+    pr_number = int(parsed_pr[2]) if parsed_pr else None
+    if parsed_pr and not card.get("pr_url"):
+        card["pr_url"] = parsed_pr[0]
+
+    blocker_tax = gb.classify_blocker(card)
+    if blocker_tax.get("blocked"):
+        card["blocker_taxonomy"] = blocker_tax
+    dr = gb.build_decision_request(card)
+    if dr is not None:
+        card["decision_request"] = dr
+
+    card_budget: dict[str, Any] | None = None
+    try:
+        try:
+            from . import budgets
+        except ImportError:
+            import budgets  # type: ignore
+        bstat = budgets.get_budget_status(ctx, kb, board=target_board)
+        card_budget = next((c for c in bstat.get("cards") or () if str(c.get("task_id")) == clean_tid), None)
+        if card_budget is None and bstat.get("available"):
+            risk = budgets.task_risk(card)
+            lim = (bstat.get("limits") or {}).get("card", {}).get(risk) or {}
+            card_budget = {
+                "task_id": clean_tid,
+                "risk": risk,
+                "tokens_in": 0,
+                "tokens_out": 0,
+                "total_tokens": 0,
+                "cost_usd": 0.0,
+                "limit_tokens": lim.get("max_tokens"),
+                "limit_usd": lim.get("max_usd"),
+                "pct_tokens": 0.0 if lim.get("max_tokens") else None,
+                "pct_usd": 0.0 if lim.get("max_usd") else None,
+                "halted": False,
+                "halt_reason": None,
+            }
+    except Exception:
+        card_budget = None
+
+    ci_info: dict[str, Any] | None = None
+    if include_ci and pr_repo and pr_number is not None:
+        with _with_platform_env(ctx):
+            if fp.github_available():
+                try:
+                    ci_info = fp.ci_status(pr_repo, str(pr_number))
+                except Exception as exc:
+                    ci_info = {"repo": pr_repo, "ref": str(pr_number), "error": redact(str(exc))}
+
+    return {
+        "board": target_board,
+        "current_board": current_board,
+        "task_id": clean_tid,
+        "card": card,
+        "comments": comments,
+        "runs": runs,
+        "events": events,
+        "pr_repo": pr_repo,
+        "pr_number": pr_number,
+        "budget": card_budget,
+        "ci": ci_info,
+        "service_links": build_service_links(),
     }
 
 

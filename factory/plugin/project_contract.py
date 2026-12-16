@@ -776,23 +776,58 @@ def probe_executor_capabilities(ctx: Any, *, ttl_seconds: int = 3600) -> dict[st
         "installed": _installed_mise_versions(tc_dir),
     }
 
+    try:
+        try:
+            from .sandboxes_panel import probe_broker_health
+        except ImportError:
+            from sandboxes_panel import probe_broker_health  # type: ignore
+
+        sbx_probe = probe_broker_health()
+    except Exception as exc:
+        sbx_probe = {"ok": False, "socket": None, "runtime": None, "max_concurrent": None, "detail": str(exc)}
+
     now = dt.datetime.now(dt.timezone.utc)
     valid_until = now + dt.timedelta(seconds=max(60, int(ttl_seconds)))
     gh_mode = fp.github_auth_mode() if hasattr(fp, "github_auth_mode") else "unknown"
-    core_ok = bool(
-        ws_probe["ok"]
-        and tc_probe["ok"]
-        and tar_probe["ok"]
-        and pub_reconcile.get("ok", True)
-        and runtimes["git"]["available"]
-        and runtimes["gh"]["available"]
-    )
+    forge_provider = fp.forge_provider_name() if hasattr(fp, "forge_provider_name") else "forgejo"
+    forge_auth_mode = fp.forge_auth_mode() if hasattr(fp, "forge_auth_mode") else gh_mode
+
+    if sbx_probe.get("ok"):
+        for legacy_probe in (tc_probe, tar_probe, pg_probe, k8s_eph_probe):
+            if not legacy_probe.get("ok"):
+                legacy_probe["applicable"] = False
+                legacy_probe["note"] = "gerenciado dentro do sandbox docker-gvisor"
+        forge_ready = bool(
+            (hasattr(fp, "forge_available") and fp.forge_available())
+            or (hasattr(fp, "_github_token") and fp._github_token())
+            or runtimes["gh"]["available"]
+        )
+        core_ok = bool(
+            ws_probe["ok"]
+            and pub_reconcile.get("ok", True)
+            and sbx_probe["ok"]
+            and runtimes["git"]["available"]
+            and forge_ready
+        )
+    else:
+        core_ok = bool(
+            ws_probe["ok"]
+            and tc_probe["ok"]
+            and tar_probe["ok"]
+            and pub_reconcile.get("ok", True)
+            and runtimes["git"]["available"]
+            and runtimes["gh"]["available"]
+        )
     report = {
         "verified_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "valid_until": valid_until.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "all_ready": core_ok,
+        "sandbox_mode": "docker-gvisor",
+        "forge_provider": forge_provider,
+        "forge_auth_mode": forge_auth_mode,
         "github_auth_mode": gh_mode,
         "capabilities": {
+            "sandbox_broker": sbx_probe,
             "workspaces_writable": ws_probe,
             "toolchains_writable": tc_probe,
             "tar_bwrap_openat2": tar_probe,

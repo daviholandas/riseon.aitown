@@ -15,18 +15,22 @@ import datetime as dt
 import json
 import logging
 import os
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable
 
 try:
     from . import gates_and_blockers as gb
+    from .guards import redact
     from .panel_core import _yaml_safe_load
 except ImportError:  # pragma: no cover - direct path import
     import gates_and_blockers as gb  # type: ignore
+    from guards import redact  # type: ignore
     from panel_core import _yaml_safe_load  # type: ignore
 
 logger = logging.getLogger(__name__)
+_SUBJECT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 
 RISK_CLASSES = ("routine", "feature", "sensitive", "infra")
 STATE_FILE = "aitown-budget-state.json"
@@ -268,6 +272,7 @@ def _save_state(path: Path, state: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(state, sort_keys=True), encoding="utf-8")
+    os.chmod(tmp, 0o600)
     os.replace(tmp, path)
 
 
@@ -371,3 +376,225 @@ def enforce(ctx: Any, kb: Any, *, board: str | None = None, config: dict[str, An
     except OSError:
         logger.exception("riseon-governance: could not persist budget state")
     return {"enabled": True, "board": target, "breaches": [b.as_dict() for b in ev.breaches], "actions": actions}
+
+
+def _pct_ratio(used: float, limit: float | None) -> float | None:
+    if not limit:
+        return None
+    return round((float(used) / float(limit)) * 100.0, 1)
+
+
+def _resolve_budget_config(ctx: Any, config: dict[str, Any] | None) -> dict[str, Any] | None:
+    if config is not None:
+        return config
+    repo_dir = Path(ctx.governance_repo_dir)
+    for cand in (default_config_path(repo_dir), repo_dir / "factory" / "config" / "budgets.yaml"):
+        if cand.is_file():
+            return load_config(cand)
+    return None
+
+
+def get_budget_status(
+    ctx: Any,
+    kb: Any,
+    *,
+    board: str | None = None,
+    config: dict[str, Any] | None = None,
+    now: float | None = None,
+    snap: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Return structured per-profile daily and per-card budget usage, breaches, and active halts."""
+    ts_now = now if now is not None else _clock()
+    checked_at = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    cfg = _resolve_budget_config(ctx, config)
+    if cfg is None:
+        return {
+            "checked_at": checked_at,
+            "board": board or "default",
+            "enabled": False,
+            "available": False,
+            "error": "budgets.yaml não encontrado",
+            "warn_ratio": 0.8,
+            "limits": {},
+            "profiles": [],
+            "cards": [],
+            "breaches": [],
+            "halted_profiles": {},
+            "halted_cards": {},
+            "halted_count": 0,
+            "breach_count": 0,
+            "warn_count": 0,
+        }
+
+    snap_data = snap if snap is not None else kb.snapshot(board=board)
+    target = str(snap_data.get("board") or board or "default")
+    tasks = list(snap_data.get("tasks") or ())
+    by_id = {str(t.get("id")): t for t in tasks if t.get("id") is not None}
+    today = _day(ts_now)
+    ev = evaluate(cfg, tasks, snap_data.get("raw_run_rows") or (), now=ts_now)
+
+    state = load_state(state_path(ctx.hermes_root))
+    active_halted_profiles: dict[str, dict[str, Any]] = {
+        str(p): {
+            **v,
+            "reason": redact(str(v.get("reason") or "")) if v.get("reason") else None,
+        }
+        for p, v in (state.get("halted_profiles") or {}).items()
+        if isinstance(v, dict) and v.get("day") == today
+    }
+    active_halted_cards: dict[str, dict[str, Any]] = {
+        str(c): {
+            **v,
+            "reason": redact(str(v.get("reason") or "")) if v.get("reason") else None,
+        }
+        for c, v in (state.get("halted_cards") or {}).items()
+        if isinstance(v, dict)
+    }
+
+    profiles_out: list[dict[str, Any]] = []
+    for prof in sorted(cfg["profile_daily"]):
+        limits = cfg["profile_daily"][prof]
+        usage = ev.profile_usage.get(prof, Usage())
+        halt = active_halted_profiles.get(prof)
+        lim_tok = limits.get("max_tokens")
+        lim_usd = limits.get("max_usd")
+        profiles_out.append({
+            "profile": prof,
+            "tokens_in": usage.tokens_in,
+            "tokens_out": usage.tokens_out,
+            "total_tokens": usage.total_tokens,
+            "cost_usd": round(usage.cost_usd, 4),
+            "limit_tokens": lim_tok,
+            "limit_usd": lim_usd,
+            "pct_tokens": _pct_ratio(usage.total_tokens, lim_tok),
+            "pct_usd": _pct_ratio(usage.cost_usd, lim_usd),
+            "halted": halt is not None,
+            "halt_reason": halt.get("reason") if halt else None,
+            "halted_day": halt.get("day") if halt else None,
+        })
+
+    cards_out: list[dict[str, Any]] = []
+    for tid in sorted(set(ev.card_usage) | set(active_halted_cards)):
+        usage = ev.card_usage.get(tid, Usage())
+        task = by_id.get(tid) or {}
+        risk = task_risk(task) if task else "feature"
+        limits = cfg["card"].get(risk, cfg["card"]["feature"])
+        lim_tok = limits.get("max_tokens")
+        lim_usd = limits.get("max_usd")
+        halt = active_halted_cards.get(tid)
+        cards_out.append({
+            "task_id": tid,
+            "title": redact(str(task.get("title") or tid)),
+            "status": task.get("status"),
+            "assignee": task.get("assignee"),
+            "risk": risk,
+            "tokens_in": usage.tokens_in,
+            "tokens_out": usage.tokens_out,
+            "total_tokens": usage.total_tokens,
+            "cost_usd": round(usage.cost_usd, 4),
+            "limit_tokens": lim_tok,
+            "limit_usd": lim_usd,
+            "pct_tokens": _pct_ratio(usage.total_tokens, lim_tok),
+            "pct_usd": _pct_ratio(usage.cost_usd, lim_usd),
+            "halted": halt is not None,
+            "halt_reason": halt.get("reason") if halt else None,
+        })
+    cards_out.sort(key=lambda c: (not c["halted"], -(c["pct_tokens"] or 0.0), c["task_id"]))
+    cards_out = cards_out[:50]
+
+    breaches_out = [{**b.as_dict(), "reason": redact(b.reason())} for b in ev.breaches]
+    return {
+        "checked_at": checked_at,
+        "board": target,
+        "enabled": bool(cfg.get("enabled", True)),
+        "available": True,
+        "error": None,
+        "warn_ratio": cfg["warn_ratio"],
+        "limits": {"card": cfg["card"], "profile_daily": cfg["profile_daily"]},
+        "profiles": profiles_out,
+        "cards": cards_out,
+        "breaches": breaches_out,
+        "halted_profiles": active_halted_profiles,
+        "halted_cards": active_halted_cards,
+        "halted_count": len(active_halted_profiles) + len(active_halted_cards),
+        "breach_count": len(ev.hard),
+        "warn_count": sum(1 for b in ev.breaches if b.level == "warn"),
+    }
+
+
+def clear_halt(
+    ctx: Any,
+    *,
+    scope: str,
+    subject: str,
+    board: str | None = None,
+    unblock: bool = False,
+    actor: str = "operator",
+    note: str | None = None,
+    transition_fn=None,
+    now: float | None = None,
+) -> dict[str, Any]:
+    """Clear a persisted budget kill-switch halt for a profile or card (optionally unblocking the card)."""
+    clean_scope = str(scope or "").strip().lower()
+    if clean_scope not in {"profile", "card"}:
+        raise ValueError(f"escopo inválido: {scope!r} (use 'profile' ou 'card')")
+    clean_subject = str(subject or "").strip()
+    if clean_subject in {"", ".", ".."} or not _SUBJECT_RE.fullmatch(clean_subject):
+        raise ValueError(f"subject inválido: {subject!r}")
+
+    path = state_path(ctx.hermes_root)
+    state = load_state(path)
+    bucket_key = "halted_profiles" if clean_scope == "profile" else "halted_cards"
+    bucket = state.get(bucket_key)
+    removed = bucket.pop(clean_subject, None) if isinstance(bucket, dict) else None
+
+    notified = state.get("notified")
+    if isinstance(notified, dict):
+        prefixes = (f"budget:{clean_scope}:{clean_subject}:", f"budget-warn:{clean_scope}:{clean_subject}:")
+        exact = {f"budget:{clean_scope}:{clean_subject}", f"budget-warn:{clean_scope}:{clean_subject}"}
+        state["notified"] = {
+            k: v for k, v in notified.items()
+            if not (k in exact or any(k.startswith(pref) for pref in prefixes))
+        }
+    _save_state(path, state)
+
+    today = _day(now if now is not None else _clock())
+    remaining_profiles = {
+        p: v for p, v in (state.get("halted_profiles") or {}).items()
+        if isinstance(v, dict) and v.get("day") == today
+    }
+    remaining_cards = {
+        c: v for c, v in (state.get("halted_cards") or {}).items()
+        if isinstance(v, dict)
+    }
+
+    unblocked = False
+    unblock_detail: str | None = None
+    if clean_scope == "card" and unblock and transition_fn is not None:
+        unblock_note = (
+            redact(note.strip()) if note and note.strip()
+            else f"[{actor}] Kill-switch de orçamento liberado via Control Panel"
+        )
+        try:
+            transition_fn(
+                ctx,
+                task_id=clean_subject,
+                action="unblock",
+                note=unblock_note,
+                board=board,
+                actor=actor,
+            )
+            unblocked = True
+        except (KeyError, ValueError) as exc:
+            unblock_detail = redact(str(exc))
+
+    return {
+        "ok": True,
+        "scope": clean_scope,
+        "subject": clean_subject,
+        "was_halted": removed is not None,
+        "unblocked": unblocked,
+        "unblock_detail": unblock_detail,
+        "actor": actor,
+        "halted_count": len(remaining_profiles) + len(remaining_cards),
+    }

@@ -23,16 +23,19 @@ try:
     from .policy import engine as policy_engine
     from .panel_core import (
         CONFIG_PR_LINKS, FactoryContext, MANAGED_PROFILES, PROFILE_ENV_EXPECTED_KEYS, REPO_RE,
-        WORKER_PROFILES, _auth_providers, _kubeconfig_jwt_expiry, _read_env_keys, _read_yaml_rt,
-        _resolve_github_read_token, _sandbox_mode_from_repo, _with_platform_env, load_panel_config,
+        WORKER_PROFILES, _auth_providers, _detect_profile_oauth_providers, _kubeconfig_jwt_expiry,
+        _read_env_keys, _read_yaml_rt, _resolve_github_read_token, _sandbox_mode_from_repo,
+        _with_platform_env, build_service_links, discover_tracked_repos, load_panel_config,
+        resolve_internal_domain,
     )
     from .boards import (
         MESO_CI_FIX_MAX, MESO_REVIEW_ROUNDS_MAX, _kanban, _read_dispatcher_config, card_devsecops_state,
         get_executor_capabilities, get_workflows, summarize_devsecops_loops, with_devsecops_state,
     )
     from .decisions import (
-        _factory_board_tasks,
+        _factory_board_tasks, get_budgets,
     )
+    from .sandboxes_panel import get_sandboxes, probe_broker_health
 except ImportError:  # loaded outside package context (control_panel.py imported by path)
     import factory_platform as fp  # type: ignore
     import gates_and_blockers as gb  # type: ignore
@@ -41,16 +44,19 @@ except ImportError:  # loaded outside package context (control_panel.py imported
     from policy import engine as policy_engine  # type: ignore
     from panel_core import (  # type: ignore
         CONFIG_PR_LINKS, FactoryContext, MANAGED_PROFILES, PROFILE_ENV_EXPECTED_KEYS, REPO_RE,
-        WORKER_PROFILES, _auth_providers, _kubeconfig_jwt_expiry, _read_env_keys, _read_yaml_rt,
-        _resolve_github_read_token, _sandbox_mode_from_repo, _with_platform_env, load_panel_config,
+        WORKER_PROFILES, _auth_providers, _detect_profile_oauth_providers, _kubeconfig_jwt_expiry,
+        _read_env_keys, _read_yaml_rt, _resolve_github_read_token, _sandbox_mode_from_repo,
+        _with_platform_env, build_service_links, discover_tracked_repos, load_panel_config,
+        resolve_internal_domain,
     )
     from boards import (  # type: ignore
         MESO_CI_FIX_MAX, MESO_REVIEW_ROUNDS_MAX, _kanban, _read_dispatcher_config, card_devsecops_state,
         get_executor_capabilities, get_workflows, summarize_devsecops_loops, with_devsecops_state,
     )
     from decisions import (  # type: ignore
-        _factory_board_tasks,
+        _factory_board_tasks, get_budgets,
     )
+    from sandboxes_panel import get_sandboxes, probe_broker_health  # type: ignore
 
 __all__ = [
     "_holographic_info", "get_agents", "run_probes", "_compute_drift", "get_governance", "simulate_classify",
@@ -85,7 +91,51 @@ def _holographic_info(ctx: FactoryContext, cfg: dict[str, Any]) -> dict[str, Any
 
 
 
+def _profile_env_readiness(name: str, env_map: dict[str, bool], *, hub_forgejo_mode: bool) -> dict[str, bool]:
+    if not hub_forgejo_mode:
+        expected = PROFILE_ENV_EXPECTED_KEYS.get(name, ())
+        return {k: env_map.get(k, False) for k in expected}
+
+    token_var = f"AITOWN_FORGEJO_{'LEAD' if name == 'architect-lead' else name.upper()}_TOKEN"
+    has_role_tok = bool(fp.resolve_forgejo_token(name)[0]) or bool(env_map.get(token_var))
+    has_forge_url = bool(os.environ.get("AITOWN_FORGEJO_URL", "").strip() or env_map.get("AITOWN_FORGEJO_URL"))
+    has_firecrawl = bool(
+        os.environ.get("FIRECRAWL_API_URL", "").strip()
+        or os.environ.get("FIRECRAWL_API_KEY", "").strip()
+        or env_map.get("FIRECRAWL_API_KEY")
+    )
+    readiness: dict[str, bool] = {
+        token_var: has_role_tok,
+        "AITOWN_FORGEJO_URL": has_forge_url,
+        "FIRECRAWL_GATEWAY": has_firecrawl,
+    }
+    if name == "architect-lead":
+        readiness["TELEGRAM_GATEWAY"] = bool(
+            os.environ.get("AITOWN_TELEGRAM_BOT_API_URL", "").strip()
+            or os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+            or env_map.get("TELEGRAM_BOT_TOKEN")
+        )
+        readiness["WOODPECKER_GATEWAY"] = bool(
+            os.environ.get("AITOWN_WOODPECKER_URL", "").strip()
+            or os.environ.get("AITOWN_WOODPECKER_TOKEN", "").strip()
+            or env_map.get("AITOWN_WOODPECKER_TOKEN")
+        )
+    return readiness
+
+
 def get_agents(ctx: FactoryContext) -> dict[str, Any]:
+    forge_provider = fp.forge_provider_name()
+    gateway_mode = bool(
+        os.environ.get("AITOWN_TELEGRAM_BOT_API_URL", "").strip()
+        or os.environ.get("AITOWN_WOODPECKER_URL", "").strip()
+        or os.environ.get("FIRECRAWL_API_URL", "").strip()
+    )
+    hub_forgejo_mode = bool(
+        os.environ.get("AITOWN_FORGE_PROVIDER", "").strip().lower() == "forgejo"
+        or os.environ.get("AITOWN_FORGEJO_URL", "").strip()
+        or os.environ.get("AITOWN_FORGEJO_LEAD_TOKEN", "").strip()
+        or gateway_mode
+    )
     profiles_out: list[dict[str, Any]] = []
     for name in MANAGED_PROFILES:
         pdir = ctx.profile_dir(name)
@@ -97,7 +147,7 @@ def get_agents(ctx: FactoryContext) -> dict[str, Any]:
         dist_path = pdir / "distribution.yaml"
         _, dist = _read_yaml_rt(dist_path)
         env_map = _read_env_keys(pdir / ".env")
-        expected = PROFILE_ENV_EXPECTED_KEYS.get(name, ())
+        env_readiness = _profile_env_readiness(name, env_map, hub_forgejo_mode=hub_forgejo_mode)
         fallbacks = [
             {"provider": fb.get("provider"), "model": fb.get("model")}
             for fb in (cfg.get("fallback_providers") or [])
@@ -120,6 +170,10 @@ def get_agents(ctx: FactoryContext) -> dict[str, Any]:
             for opt in (mm_cfg.get("options") or [])
             if isinstance(opt, dict) and opt.get("name")
         ]
+        env_keys_present = sorted({
+            *(k for k, present in env_map.items() if present),
+            *(k for k, ok in env_readiness.items() if ok),
+        })
         profiles_out.append({
             "name": name,
             "exists": pdir.is_dir(),
@@ -148,9 +202,9 @@ def get_agents(ctx: FactoryContext) -> dict[str, Any]:
                 "enabled": list(plugins_cfg.get("enabled") or []),
                 "disabled": list(plugins_cfg.get("disabled") or []),
             },
-            "env_readiness": {k: env_map.get(k, False) for k in expected},
-            "env_keys_present": sorted(k for k, present in env_map.items() if present),
-            "oauth_providers": _auth_providers(pdir / "auth.json"),
+            "env_readiness": env_readiness,
+            "env_keys_present": env_keys_present,
+            "oauth_providers": _detect_profile_oauth_providers(ctx, name),
         })
 
     kube_info = {
@@ -161,6 +215,8 @@ def get_agents(ctx: FactoryContext) -> dict[str, Any]:
         "profiles": profiles_out,
         "execution": execution,
         "kubeconfigs": kube_info,
+        "forge_provider": forge_provider,
+        "credential_gateway_active": gateway_mode,
         "config_pr_links": CONFIG_PR_LINKS,
     }
 
@@ -171,11 +227,7 @@ def run_probes(ctx: FactoryContext) -> dict[str, Any]:
     probes: dict[str, Any] = {}
 
     # 1. docker-gvisor sandbox-broker probe
-    broker_sock = os.environ.get("AITOWN_SANDBOX_BROKER_SOCKET", "/run/sandbox-broker/broker.sock").strip()
-    if broker_sock and Path(broker_sock).exists():
-        probes["docker_gvisor"] = {"ok": True, "socket": broker_sock, "detail": "ok"}
-    else:
-        probes["docker_gvisor"] = {"ok": False, "socket": broker_sock, "detail": "sandbox-broker socket unavailable"}
+    probes["docker_gvisor"] = probe_broker_health()
 
     # 2. Holographic local SQLite memory store health
     _, lead_cfg = _read_yaml_rt(ctx.profile_dir("architect-lead") / "config.yaml")
@@ -351,7 +403,7 @@ def simulate_classify(
 # ------------------------------------------------------------------ Module 4: Delivery, CI & K3s
 
 def get_delivery(ctx: FactoryContext, *, ref: str = "main") -> dict[str, Any]:
-    repos = load_panel_config(ctx)["tracked_repos"]
+    repos, discovered_repos = discover_tracked_repos(ctx)
     apps: list[dict[str, Any]] = []
     apps_error: str | None = None
     namespaces_data: dict[str, Any] = {}
@@ -362,7 +414,7 @@ def get_delivery(ctx: FactoryContext, *, ref: str = "main") -> dict[str, Any]:
                 apps = fp.deploy_status(None, "argocd")
             except Exception as exc:
                 apps_error = redact(str(exc))
-            for ns in ("ai", "sandbox", "products"):
+            for ns in ("argocd", "forge", "ci", "monitoring", "renovate", "products"):
                 try:
                     pods_raw = fp.kubectl_get("pods", ns)
                     pod_items = pods_raw.get("items", [])
@@ -383,6 +435,9 @@ def get_delivery(ctx: FactoryContext, *, ref: str = "main") -> dict[str, Any]:
             apps_error = "hermes-observer kubeconfig ou kubectl indisponível neste host"
 
     environments = split_delivery_environments(apps)
+    gh_configured = bool(_resolve_github_read_token(ctx))
+    forge_provider = fp.forge_provider_name()
+    wp_url = os.environ.get("AITOWN_WOODPECKER_URL", "").strip()
     return {
         "argocd": {"applications": apps, "error": apps_error},
         "environments": {
@@ -395,7 +450,15 @@ def get_delivery(ctx: FactoryContext, *, ref: str = "main") -> dict[str, Any]:
         },
         "namespaces": namespaces_data,
         "tracked_repos": repos,
-        "github_configured": bool(_resolve_github_read_token(ctx)),
+        "discovered_repos": discovered_repos,
+        "github_configured": gh_configured,
+        "forge_provider": forge_provider,
+        "forge_configured": bool(fp.forge_available() or gh_configured),
+        "forge_url": os.environ.get("AITOWN_FORGEJO_URL", "").strip() or None,
+        "woodpecker_configured": bool(
+            wp_url and (os.environ.get("AITOWN_WOODPECKER_TOKEN", "").strip() or "credential-gateway" in wp_url)
+        ),
+        "service_links": build_service_links(),
         "default_ref": ref,
         "config_pr_links": CONFIG_PR_LINKS,
     }
@@ -416,7 +479,7 @@ def get_ci_status(ctx: FactoryContext, *, repo: str, ref: str = "main") -> dict[
                 "repo": repo,
                 "ref": ref,
                 "configured": False,
-                "error": "RISEON_GITHUB_READ_TOKEN / GITHUB_TOKEN indisponível neste perfil",
+                "error": "Token Forgejo (AITOWN_FORGEJO_*_TOKEN) ou GitHub (GITHUB_TOKEN) indisponível neste perfil",
             }
         try:
             data = fp.ci_status(repo, ref)
@@ -945,12 +1008,48 @@ def get_overview(ctx: FactoryContext) -> dict[str, Any]:
         for t in _factory_board_tasks(_kanban(ctx), str(wf.get("selected_board", wf.get("current_board", "default"))))
         if gb.build_decision_request(t)
     )
+    try:
+        sbx = get_sandboxes(ctx)
+        sandboxes_summary = {
+            "available": bool(sbx.get("available")),
+            "runtime": sbx.get("runtime"),
+            "active_count": int(sbx.get("active_count") or 0),
+            "max_concurrent": sbx.get("max_concurrent") if sbx.get("max_concurrent") is not None else disp.get("max_in_progress", 3),
+        }
+    except Exception:
+        sandboxes_summary = {
+            "available": False,
+            "runtime": None,
+            "active_count": 0,
+            "max_concurrent": disp.get("max_in_progress", 3),
+        }
+    try:
+        bg = get_budgets(ctx, board=wf.get("selected_board", wf.get("current_board")))
+        budgets_summary = {
+            "enabled": bool(bg.get("enabled")),
+            "halted_count": int(bg.get("halted_count") or 0),
+            "warn_count": int(bg.get("warn_count") or 0),
+            "breach_count": int(bg.get("breach_count") or 0),
+        }
+    except Exception:
+        budgets_summary = {
+            "enabled": False,
+            "halted_count": 0,
+            "warn_count": 0,
+            "breach_count": 0,
+        }
     return {
         "dispatcher_active": bool(disp.get("dispatch_in_gateway")),
         "dispatch_profiles": disp.get("dispatch_profiles") or [],
         "active_workers": len(wf.get("active_workers") or []),
         "max_in_progress": disp.get("max_in_progress", 3),
         "sandbox_mode": exec_cfg.get("sandbox_mode", "docker-gvisor"),
+        "forge_provider": fp.forge_provider_name(),
+        "forge_configured": bool(fp.forge_available() or _resolve_github_read_token(ctx)),
+        "internal_domain": resolve_internal_domain(),
+        "service_links": build_service_links(),
+        "sandboxes": sandboxes_summary,
+        "budgets": budgets_summary,
         "current_board": wf.get("current_board", "default"),
         "open_cards": sum(int(counts.get(col, 0)) for col in ("triage", "todo", "ready", "running", "review", "blocked")),
         "running_cards": int(counts.get("running", 0)),

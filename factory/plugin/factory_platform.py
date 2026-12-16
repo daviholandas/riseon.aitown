@@ -16,7 +16,7 @@ from pathlib import Path
 
 try:
     from .forge import ForgeError, ForgejoClient, GitHubClient, get_forge_client
-    from .forge.base import REF_RE, REPO_RE, http_json
+    from .forge.base import PR_URL_RE, REF_RE, REPO_RE, http_json, parse_pr_url
     from .forge.credentials import resolve_forgejo_token
     from .forge.github import (
         _APP_TOKEN_CACHE,
@@ -27,7 +27,7 @@ try:
     )
 except ImportError:  # standalone import via importlib.spec_from_file_location
     from forge import ForgeError, ForgejoClient, GitHubClient, get_forge_client  # type: ignore
-    from forge.base import REF_RE, REPO_RE, http_json  # type: ignore
+    from forge.base import PR_URL_RE, REF_RE, REPO_RE, http_json, parse_pr_url  # type: ignore
     from forge.credentials import resolve_forgejo_token  # type: ignore
     from forge.github import (  # type: ignore
         _APP_TOKEN_CACHE,
@@ -73,6 +73,14 @@ def forge_available(provider: str | None = None) -> bool:
         return get_forge_client(provider).is_available()
     except ForgeError:
         return False
+
+
+def forge_auth_mode(provider: str | None = None) -> str:
+    """Return the active Forge client's authentication mode safely."""
+    try:
+        return _select_client(provider).auth_mode()
+    except ForgeError:
+        return "unconfigured"
 
 
 def github_auth_mode() -> str:
@@ -158,6 +166,14 @@ def list_open_prs(
 ) -> list[dict]:
     try:
         return _select_client(provider).list_open_prs(repo, author_filter=author_filter, limit=limit, token=token)
+    except ForgeError as exc:
+        raise PlatformError(str(exc)) from exc
+
+
+def list_repos(*, limit: int = 50, token: str | None = None, provider: str | None = None) -> list[str]:
+    """List repositories visible to the active Forge client."""
+    try:
+        return _select_client(provider).list_repos(limit=limit, token=token)
     except ForgeError as exc:
         raise PlatformError(str(exc)) from exc
 

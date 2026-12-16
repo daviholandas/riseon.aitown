@@ -199,6 +199,16 @@ class ClassifyBody(BaseModel):
     requested_risk: Optional[str] = None
 
 
+class ClearBudgetHaltBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    scope: str
+    subject: str
+    board: Optional[str] = None
+    unblock: bool = False
+    note: Optional[str] = None
+    actor: Optional[str] = None
+
+
 
 
 # --- Routes ----------------------------------------------------------------
@@ -452,6 +462,16 @@ def batch_card_action(payload: BatchCardActionBody, request: Request):
     )
 
 
+@router.get("/workflows/cards/{task_id}")
+@_guarded
+def card_detail(
+    task_id: str,
+    board: Optional[str] = Query(None),
+    include_ci: bool = Query(False),
+):
+    return cp.get_card_detail(_ctx(), task_id=task_id, board=board, include_ci=include_ci)
+
+
 @router.post("/workflows/recover")
 @_guarded
 def recover_board(payload: RecoverBody):
@@ -468,3 +488,41 @@ def capabilities():
 @_guarded
 def inspect_project(payload: ProjectInspectBody):
     return cp.inspect_project_contract(_ctx(), workspace=payload.workspace)
+
+
+@router.get("/sandboxes")
+@_guarded
+def sandboxes():
+    return cp.get_sandboxes(_ctx())
+
+
+@router.delete("/sandboxes/{sandbox_id}")
+@_guarded
+def terminate_sandbox(
+    sandbox_id: str,
+    request: Request,
+    note: Optional[str] = Query(None),
+):
+    actor = (request.headers.get("X-Aitown-Actor") or "operator").strip() or "operator"
+    return cp.terminate_sandbox(_ctx(), sandbox_id=sandbox_id, actor=actor, note=note)
+
+
+@router.get("/budgets")
+@_guarded
+def budgets(board: Optional[str] = Query(None)):
+    return cp.get_budgets(_ctx(), board=board)
+
+
+@router.post("/budgets/clear")
+@_guarded
+def clear_budget_halt(payload: ClearBudgetHaltBody, request: Request):
+    actor = (payload.actor or request.headers.get("X-Aitown-Actor") or "operator").strip() or "operator"
+    return cp.clear_budget_halt(
+        _ctx(),
+        scope=payload.scope,
+        subject=payload.subject,
+        board=payload.board,
+        unblock=payload.unblock,
+        actor=actor,
+        note=payload.note,
+    )

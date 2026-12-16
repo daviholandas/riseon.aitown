@@ -10,6 +10,7 @@ import time
 from typing import Any
 
 try:
+    from . import budgets
     from . import factory_platform as fp
     from . import gates_and_blockers as gb
     from . import project_contract as pc
@@ -21,6 +22,7 @@ try:
         _kanban, card_devsecops_state, enrich_task_queue_state, transition_card,
     )
 except ImportError:  # loaded outside package context (control_panel.py imported by path)
+    import budgets  # type: ignore
     import factory_platform as fp  # type: ignore
     import gates_and_blockers as gb  # type: ignore
     import project_contract as pc  # type: ignore
@@ -37,6 +39,7 @@ __all__ = [
     "_build_decision_requests", "_scoped_tasks", "get_decision_requests", "_age_hours", "_card_age_hours",
     "_defect_card_links", "get_attention", "batch_transition_cards", "approve_policy_gate",
     "auto_advance_routine_cards", "recover_blocked_cards", "route_factory_defects",
+    "get_budgets", "clear_budget_halt",
 ]
 
 
@@ -429,3 +432,35 @@ def route_factory_defects(
     res.pop("defects", None)
     res.pop("recurrences", None)
     return res
+
+
+def get_budgets(ctx: FactoryContext, *, board: str | None = None) -> dict[str, Any]:
+    """Return token/cost budget status, daily caps, and active kill-switches."""
+    if board and not BOARD_SLUG_RE.match(board):
+        raise ValueError(f"board slug inválido: {board!r}")
+    return budgets.get_budget_status(ctx, _kanban(ctx), board=board)
+
+
+def clear_budget_halt(
+    ctx: FactoryContext,
+    *,
+    scope: str,
+    subject: str,
+    board: str | None = None,
+    unblock: bool = False,
+    actor: str = "operator",
+    note: str | None = None,
+) -> dict[str, Any]:
+    """Clear a budget kill-switch halt for a profile or card (optionally unblocking the card)."""
+    if board and not BOARD_SLUG_RE.match(board):
+        raise ValueError(f"board slug inválido: {board!r}")
+    return budgets.clear_halt(
+        ctx,
+        scope=scope,
+        subject=subject,
+        board=board,
+        unblock=bool(unblock),
+        actor=_normalize_actor(actor),
+        note=note,
+        transition_fn=transition_card,
+    )
