@@ -518,20 +518,41 @@ def test_manifest_is_backend_only_and_web_frontend_is_retired():
     assert "_verify_same_origin" in api_src and "X-Aitown-Actor" in api_src
 
 
-def test_desktop_plugin_defines_four_devsecops_views():
+def test_desktop_plugin_defines_devsecops_control_tower_views():
     desk_js = (PLUGIN_DIR / "desktop" / "plugin.js").read_text(encoding="utf-8")
     tabs_block = re.search(r"const TABS = \[(.*?)\];", desk_js, re.S).group(1)
-    assert re.findall(r'id: "([a-z]+)"', tabs_block) == ["attention", "flow", "delivery", "metrics"]
-    for label in ("Atenção & Decisões", "Fluxo DevSecOps & Loops", "Entrega & Runtime", "Métricas DORA+Sec & Saúde"):
+    assert re.findall(r'id: "([a-z]+)"', tabs_block) == ["attention", "flow", "delivery", "agents", "metrics"]
+    for label in (
+        "Atenção & Decisões",
+        "Fluxo & Sandboxes",
+        "Entrega & Monitor",
+        "Agentes & Orçamentos",
+        "Métricas DORA+Sec",
+    ):
         assert label in tabs_block
     for track in ("routine-fix", "feature-slice", "architecture-initiative", "repo-onboarding"):
         assert f'"{track}"' in desk_js
-    for field in ("ci_fix_attempts", "review_rounds", "goal_mode", "goal_max_turns", "zero_touch_execution_rate_pct",
-                  "loop_convergence_rate_pct", "change_failure_rate_pct", "mttr_hours_median", "/workflows/cards/batch-action"):
+    for field in (
+        "ci_fix_attempts",
+        "review_rounds",
+        "goal_mode",
+        "goal_max_turns",
+        "zero_touch_execution_rate_pct",
+        "loop_convergence_rate_pct",
+        "change_failure_rate_pct",
+        "mttr_hours_median",
+        "/workflows/cards/batch-action",
+        "/sandboxes",
+        "/budgets",
+        "/monitor",
+        "KANBAN_CARD_AREAS",
+        "ConfirmDialog",
+    ):
         assert field in desk_js, field
     assert '"staging"' in desk_js and '"production"' in desk_js
-    # sem quadro Kanban duplicado e sem entrevista heurística
+    # no duplicated Kanban board, no heuristic interview, and no browser prompt/confirm
     assert "interview" not in desk_js
+    assert "window.prompt" not in desk_js and "window.confirm" not in desk_js
 
 
 def test_manifest_and_ui_bundle_invariants():
@@ -599,15 +620,24 @@ export const useState = (init) => [typeof init === "function" ? init() : init, (
 export const Badge = "Badge";
 export const Button = "Button";
 export const Checkbox = "Checkbox";
+export const ConfirmDialog = "ConfirmDialog";
+export const Dialog = "Dialog";
+export const DialogContent = "DialogContent";
+export const DialogDescription = "DialogDescription";
+export const DialogFooter = "DialogFooter";
+export const DialogHeader = "DialogHeader";
+export const DialogTitle = "DialogTitle";
 export const Input = "Input";
+export const SearchField = "SearchField";
 export const Textarea = "Textarea";
 export const StatusDot = "StatusDot";
+export const KANBAN_CARD_AREAS = { badges: "kanban.card.badges" };
 export const PALETTE_AREA = "palette";
 export const ROUTES_AREA = "routes";
 export const SIDEBAR_NAV_AREA = "sidebar";
 export const STATUSBAR_AREAS = { left: "sb.left", right: "sb.right" };
 export const host = { navigate: () => {}, notify: () => {}, notifyError: () => {} };
-export const useMutation = () => ({ mutate: () => {}, isPending: false });
+export const useMutation = () => ({ mutate: () => {}, mutateAsync: () => Promise.resolve({}), isPending: false });
 export const useQuery = () => ({ data: undefined, isLoading: false, isError: false, isFetching: false });
 export const useQueryClient = () => ({ invalidateQueries: () => {} });
 export default {};
@@ -628,7 +658,7 @@ mod.default.register({
   rest: () => Promise.resolve({}),
 });
 const ids = regs.map((r) => r.id);
-if (JSON.stringify(ids) !== JSON.stringify(["page", "nav", "statusbar", "palette-open", "palette-dispatch"])) {
+if (JSON.stringify(ids) !== JSON.stringify(["page", "nav", "statusbar", "kanban-badges", "palette-open", "palette-dispatch", "palette-monitor"])) {
   throw new Error("unexpected contribution ids: " + JSON.stringify(ids));
 }
 for (const r of regs) {
@@ -653,15 +683,20 @@ const stubCode = `
 export const Fragment = Symbol("Fragment");
 export const jsx = (type, props) => ({ type, props });
 export const jsxs = (type, props) => ({ type, props });
+export const useEffect = () => {};
 export const useMemo = (fn) => fn();
 export const useState = (init) => [init === "attention" ? globalThis.__TAB__ : (typeof init === "function" ? init() : init), () => {}];
 export const Badge = "Badge"; export const Button = "Button"; export const Checkbox = "Checkbox";
-export const Input = "Input"; export const Textarea = "Textarea"; export const StatusDot = "StatusDot";
+export const ConfirmDialog = "ConfirmDialog";
+export const Dialog = "Dialog"; export const DialogContent = "DialogContent"; export const DialogDescription = "DialogDescription";
+export const DialogFooter = "DialogFooter"; export const DialogHeader = "DialogHeader"; export const DialogTitle = "DialogTitle";
+export const Input = "Input"; export const SearchField = "SearchField"; export const Textarea = "Textarea"; export const StatusDot = "StatusDot";
+export const KANBAN_CARD_AREAS = { badges: "kanban.card.badges" };
 export const PALETTE_AREA = "palette"; export const ROUTES_AREA = "routes"; export const SIDEBAR_NAV_AREA = "sidebar";
 export const STATUSBAR_AREAS = { left: "sb.left", right: "sb.right" };
 export const host = { navigate: () => {}, notify: () => {}, notifyError: () => {} };
-export const useMutation = () => ({ mutate: () => {}, isPending: false });
-export const useQuery = ({ queryKey }) => ({ data: globalThis.__FIX__[queryKey[1]], isLoading: false, isError: false, isFetching: false });
+export const useMutation = () => ({ mutate: () => {}, mutateAsync: () => Promise.resolve({}), isPending: false });
+export const useQuery = ({ queryKey }) => ({ data: globalThis.__FIX__[queryKey[1]], isLoading: false, isError: false, isFetching: false, refetch: () => {} });
 export const useQueryClient = () => ({ invalidateQueries: () => {} });
 export default {};
 `;
@@ -689,16 +724,25 @@ process.stdout.write(JSON.stringify(texts));
 
 @pytest.mark.parametrize("tab,expected", [
     ("attention", ["Decisões pendentes (2)", "Loop no limite", "Aprovar spec/plano", "CI-fix 3/3", "Defeitos da factory (0)"]),
-    ("flow", ["Lançar trilha DevSecOps", "Plan", "Operate", "CI-fix 1/3", "review 2/3", "on · 12 turnos", "feature-slice"]),
-    ("delivery", ["Staging", "Production", "app-staging", "app-prod", "CI no head SHA exato"]),
-    ("metrics", ["DORA + Sec", "Zero-Touch Execution", "Loop Convergence", "75%", "architect-lead"]),
+    ("flow", ["Sandboxes gVisor ao vivo (1/3)", "Lançar trilha DevSecOps", "Plan", "Operate", "CI-fix 1/3", "review 2/3", "on · 12 turnos", "feature-slice"]),
+    ("delivery", ["Monitor → Plan", "Staging", "Production", "app-staging", "app-prod", "CI no head SHA exato"]),
+    ("agents", ["Perfis da Factory", "architect-lead", "Orçamentos & Kill-Switch", "Modelos auxiliares (TRIAGE & Decompose)", "Probes ao vivo & Capabilities do executor"]),
+    ("metrics", ["DORA + Sec", "Zero-Touch Execution", "Loop Convergence", "75%", "Distribuição Kanban", "Execuções de Dispatch"]),
 ])
 def test_desktop_views_deep_render_with_backend_payloads(tab, expected):
     if shutil.which("node") is None:
         pytest.skip("node binary unavailable")
     loop_card = {"ci_fix_attempts": 3, "ci_fix_max": 3, "review_rounds": 0, "review_rounds_max": 3, "escalated": True, "track": "routine-fix", "head_sha": "a" * 40}
     fixtures = {
-        "overview": {"dispatcher_active": True, "decision_requests_count": 2, "current_board": "demo", "metrics": {"dora_sec": {"zero_touch_execution_rate_pct": 75.0}}},
+        "overview": {
+            "dispatcher_active": True,
+            "decision_requests_count": 2,
+            "current_board": "demo",
+            "sandboxes": {"available": True, "runtime": "runsc", "active_count": 1, "max_concurrent": 3},
+            "budgets": {"enabled": True, "halted_count": 0, "warn_count": 0},
+            "service_links": {"kanban": "/kanban", "forgejo": "https://forge.internal.acme.test", "grafana": "https://grafana.internal.acme.test"},
+            "metrics": {"dora_sec": {"zero_touch_execution_rate_pct": 75.0}},
+        },
         "attention": {
             "board": "demo",
             "needs_you": [
@@ -714,20 +758,47 @@ def test_desktop_views_deep_render_with_backend_payloads(tab, expected):
             "selected_board": "demo", "current_board": "demo", "boards": [{"slug": "demo"}],
             "dispatcher": {"dispatch_in_gateway": True, "dispatch_profiles": ["engineer"]},
             "templates": [{"id": "feature-slice", "risk_class": "feature"}], "tracked_repos": ["o/r"],
+            "discovered_repos": ["o/r"], "forge_provider": "forgejo",
             "devsecops": {"by_stage": {"plan": 1, "code": 2}, "ci_pending": 1},
             "tasks": [{"id": "1", "title": "Impl", "status": "running", "assignee": "engineer", "devsecops": {
                 "track": "feature-slice", "stage": "build", "goal_mode": True, "goal_max_turns": 12,
                 "ci_fix_attempts": 1, "ci_fix_max": 3, "review_rounds": 2, "review_rounds_max": 3, "ci_pending": True}}],
         },
+        "sandboxes": {
+            "available": True, "runtime": "runsc", "max_concurrent": 3, "active_count": 1,
+            "sandboxes": [{"id": "sbx_1", "name": "aitown-sbx-1", "task_id": "1", "image": "aitown/sandbox-base:1.0.0", "runtime": "runsc", "state": "running", "active": True, "orphan": False, "card_title": "Impl", "card_status": "running", "assignee": "engineer"}],
+        },
+        "monitor": {"sources": {"victoriametrics": {"available": True}, "argocd": {"available": True}}, "findings": []},
         "delivery": {"environments": {
             "staging": {"applications": [{"name": "app-staging", "sync": "Synced", "health": "Healthy"}], "synced": 1, "healthy": 1},
             "production": {"applications": [{"name": "app-prod", "sync": "OutOfSync", "health": "Healthy"}], "synced": 0, "healthy": 1},
-            "platform": {"applications": []}}, "tracked_repos": ["o/r"], "argocd": {}},
+            "platform": {"applications": []}}, "tracked_repos": ["o/r"], "argocd": {}, "forge_provider": "forgejo", "forge_configured": True},
         "governance": {"effective_digest": "abc", "drift": {"drifted_count": 0, "items": []}, "execution": {}},
-        "metrics": {"dora_sec": {"window_days": 30, "zero_touch_execution_rate_pct": 75.0, "loop_convergence_rate_pct": 50.0,
-                                 "ci_fix_loops": {}, "review_loops": {}, "security": {}}, "host": {}, "victoriametrics": {}},
-        "agents": {"profiles": [{"name": "architect-lead", "exists": True, "env_readiness": {}, "model": {}}]},
-        "workspaces": {"workspaces": [], "mise_tools_grouped": []},
+        "metrics": {
+            "dora_sec": {"window_days": 30, "zero_touch_execution_rate_pct": 75.0, "loop_convergence_rate_pct": 50.0,
+                         "ci_fix_loops": {}, "review_loops": {}, "security": {}},
+            "host": {"cpu_cores": 2, "load_percent": 20.0, "mem_used_percent": 45.0, "disk_used_percent": 30.0},
+            "victoriametrics": {"available": True, "targets_up": 4, "targets_total": 4},
+            "kanban_distribution": {"board": "demo", "total_tasks": 3, "counts": {"running": 1, "done": 2}, "by_profile": {"engineer": 3}},
+            "history": {"6h": {"labels": ["-6h", "Agora"], "dispatch_runs": [1, 2]}},
+            "tokeneconomizer": {"enabled": True},
+        },
+        "agents": {
+            "forge_provider": "forgejo",
+            "credential_gateway_active": True,
+            "profiles": [{"name": "architect-lead", "exists": True, "env_readiness": {"AITOWN_FORGEJO_LEAD_TOKEN": True}, "model": {"provider": "claude-subscription-directsdk-experimental", "default": "claude-sonnet-5-5"}, "oauth_providers": ["claude-subscription-directsdk-experimental"]}],
+        },
+        "budgets": {
+            "available": True, "enabled": True, "board": "demo", "warn_ratio": 0.8, "halted_count": 0, "warn_count": 0,
+            "profiles": [{"profile": "engineer", "total_tokens": 1000, "limit_tokens": 100000, "cost_usd": 0.05, "limit_usd": 5.0, "pct_tokens": 1.0, "halted": False}],
+            "cards": [],
+        },
+        "auxiliary": {
+            "tasks": {"triage_specifier": {"task": "triage_specifier", "provider": "google-ai-ultra", "model": "gemini-3.5-flash-lite", "timeout": 120, "fallback_chain": [], "in_sync": True}},
+            "available_providers": ["google-ai-ultra", "claude-subscription-directsdk-experimental"],
+            "suggested_routes": [],
+        },
+        "workspaces": {"workspaces": [], "mise_tools_grouped": [], "executor_capabilities": {"all_ready": True, "sandbox_mode": "docker-gvisor", "capabilities": {}}},
     }
     env = dict(os.environ, PLUGIN_PATH=str(PLUGIN_DIR / "desktop" / "plugin.js"), TAB=tab, FIXTURES=json.dumps(fixtures))
     proc = subprocess.run(["node", "--input-type=module", "-e", _DEEP_RENDER_SCRIPT], env=env, capture_output=True, text=True, check=False)
