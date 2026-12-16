@@ -7,6 +7,8 @@
 package credgateway
 
 import (
+	"crypto/x509"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"net/http"
@@ -59,6 +61,11 @@ type Route struct {
 	// Tailnet permits upstream addresses in the Tailnet CGNAT range (100.64.0.0/10); everything private,
 	// loopback, link-local and metadata stays blocked.
 	Tailnet bool `yaml:"tailnet"`
+	// CAEnv names an environment variable holding the base64 PEM bundle (kubeconfig `certificate-authority-data`)
+	// that replaces the system roots for this route's upstream, e.g. the K3s API server. Empty keeps system roots.
+	CAEnv string `yaml:"ca_env"`
+	// QueryParams, when set, lists the only query parameters forwarded on this route.
+	QueryParams []string `yaml:"query_params"`
 	// DirectOAuth allows dual-mode LLM hosts (e.g. api.anthropic.com, generativelanguage.googleapis.com) to be
 	// reached via hermes-egress-proxy for OAuth subscriptions when API keys are not configured. Never allowed on
 	// provenance, tailnet or telegram routes.
@@ -73,6 +80,8 @@ type Route struct {
 	Provenance *Provenance `yaml:"provenance"`
 
 	upstreamURL *url.URL
+	rootCAs     *x509.CertPool
+	query       map[string]bool
 	secret      string
 	methods     map[string]bool
 	paths       map[string]bool
@@ -213,6 +222,16 @@ func (c *Config) Resolve(getenv func(string) string) error {
 			return fmt.Errorf("route %q: direct_oauth cannot be set on provenance, tailnet or telegram routes", r.Name)
 		}
 
+		if r.CAEnv != "" && !envNameRE.MatchString(r.CAEnv) {
+			return fmt.Errorf("route %q: ca_env %q is not a valid env name", r.Name, r.CAEnv)
+		}
+		if len(r.QueryParams) > 0 {
+			r.query = map[string]bool{}
+			for _, k := range r.QueryParams {
+				r.query[k] = true
+			}
+		}
+
 		methods := r.Methods
 		if len(methods) == 0 {
 			methods = []string{http.MethodGet, http.MethodHead, http.MethodPost}
@@ -243,6 +262,11 @@ func (c *Config) Resolve(getenv func(string) string) error {
 		u, err := parseUpstream(upstream)
 		if err != nil {
 			return fmt.Errorf("route %q: %w", r.Name, err)
+		}
+		if r.CAEnv != "" {
+			if r.rootCAs, err = parseCABundle(getenv(r.CAEnv)); err != nil {
+				return fmt.Errorf("route %q: %s %w", r.Name, r.CAEnv, err)
+			}
 		}
 		r.upstreamURL = u
 		r.secret = secret
@@ -348,6 +372,23 @@ func (r *Route) resolvePaths() error {
 	}
 	pv.store = newURLStore(pv.MaxURLs, time.Duration(pv.TTLHours)*time.Hour)
 	return nil
+}
+
+// parseCABundle decodes a base64 PEM bundle. An empty value keeps the system roots (nil pool).
+func parseCABundle(raw string) (*x509.CertPool, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+	pem, err := base64.StdEncoding.DecodeString(raw)
+	if err != nil {
+		return nil, errors.New("is not base64")
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(pem) {
+		return nil, errors.New("holds no PEM certificate")
+	}
+	return pool, nil
 }
 
 func parseUpstream(raw string) (*url.URL, error) {

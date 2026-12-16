@@ -46,6 +46,10 @@ The goal is that a compromised Hermes process holds as few credentials as possib
 
    Each case has a mutation test.
 
+### Read-only Spoke observation
+
+The gateway also holds `AITOWN_OBSERVER_TOKEN`, `AITOWN_OBSERVER_CA` and `AITOWN_VM_READ_TOKEN`. Its `kube` route permits exact GET list paths with a route-specific K3s CA. Its `victoriametrics` route permits only instant queries through a separate query-only vmauth user. Hermes receives `AITOWN_OBSERVER_URL` and `AITOWN_VICTORIAMETRICS_URL` only. Bootstrap and rotation run on the workstation and persist encrypted profiles; observer credentials are never mounted into Hermes.
+
 ## Consequences
 
 - **Positive:** a compromised Hermes process no longer yields an LLM API key, the Telegram token or the Woodpecker token, and it can only reach allowlisted hosts. Keys are confined to a small, reviewable component that only Hermes can reach.

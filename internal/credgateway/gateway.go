@@ -92,14 +92,38 @@ func New(cfg *Config, tlsConfig *tls.Config) (*Gateway, error) {
 		ResponseHeaderTimeout: time.Duration(cfg.ResponseHeaderTimeoutSeconds) * time.Second,
 		DisableCompression:    true, // responses stay plain so credential echoes can be redacted
 	}
+	// Routes with their own CA get a dedicated transport so their trust never widens (or leaks into) other routes.
+	byRoute := map[string]*http.Transport{}
+	for name, r := range g.routes {
+		if r.rootCAs != nil {
+			t := transport.Clone()
+			t.TLSClientConfig = tlsConfig.Clone()
+			t.TLSClientConfig.RootCAs = r.rootCAs
+			byRoute[name] = t
+		}
+	}
 	g.proxy = &httputil.ReverseProxy{
 		Rewrite:        g.rewrite,
-		Transport:      transport,
+		Transport:      &routeTransport{fallback: transport, byRoute: byRoute},
 		FlushInterval:  -1, // stream SSE / chunked LLM responses immediately
 		ModifyResponse: g.modifyResponse,
 		ErrorHandler:   g.errorHandler,
 	}
 	return g, nil
+}
+
+type routeTransport struct {
+	fallback *http.Transport
+	byRoute  map[string]*http.Transport
+}
+
+func (t *routeTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if rr, _ := r.Context().Value(routeCtxKey{}).(*routedRequest); rr != nil {
+		if own, ok := t.byRoute[rr.route.Name]; ok {
+			return own.RoundTrip(r)
+		}
+	}
+	return t.fallback.RoundTrip(r)
 }
 
 // EnabledRoutes lists the routes that have a credential (names only).
@@ -281,6 +305,13 @@ func (g *Gateway) rewrite(pr *httputil.ProxyRequest) {
 	q := pr.In.URL.Query()
 	for _, k := range strippedQueryParams {
 		q.Del(k)
+	}
+	if route.query != nil {
+		for k := range q {
+			if !route.query[k] {
+				q.Del(k)
+			}
+		}
 	}
 	pr.Out.URL = &url.URL{
 		Scheme:   route.upstreamURL.Scheme,

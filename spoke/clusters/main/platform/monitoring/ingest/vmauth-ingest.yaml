@@ -1,5 +1,5 @@
 ---
-# Authenticated, write-only metrics ingest for the Hub (Tailnet only).
+# Authenticated metrics ingest (write) and instant query (read) for the Hub (Tailnet only).
 #
 # Hub vmagent --remote_write--> Spoke :8428 (Tailnet) --> vmauth (bearer token, ONLY /api/v1/write) --> vmsingle.
 # Layers (see docs/en/runbooks/observability.md):
@@ -7,8 +7,9 @@
 #   2. Spoke nftables: with hub_tailnet_ip set, only that Tailnet address is accepted on 8428.
 #   3. NetworkPolicy (spoke/policies/network-policies-monitoring.yaml): vmauth accepts ingress only from the
 #      Tailnet CGNAT range / the node's pod network, and reaches only vmsingle.
-#   4. vmauth: bearer token (Secret `vmauth-ingest-config`, SOPS) and a single allowed path. Query, admin and
-#      delete endpoints of VictoriaMetrics are NOT reachable through it.
+#   4. vmauth: bearer tokens (Secret `vmauth-ingest-config`, SOPS), one allowed path per user: the vmagent writer
+#      (/api/v1/write) and the read user of the Hub credential gateway (/api/v1/query, reached through the
+#      internal-gateway HTTPRoute `vmquery-internal`). Admin and delete endpoints are NOT reachable through it.
 # The Tailnet link is WireGuard-encrypted end to end, so the hop needs no extra TLS.
 apiVersion: apps/v1
 kind: Deployment

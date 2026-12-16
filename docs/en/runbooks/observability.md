@@ -73,7 +73,7 @@ Until the secret exists the Alertmanager pod stays `ContainerCreating`: apply it
 2. Set `hub_tailnet_ip` for the Spoke convergence (`-e hub_tailnet_ip=<hub tailnet address>`, per environment, never committed) and re-run `make setup-spoke`: nftables then accepts `8428/tcp` only from that address (input and forward chains, because the K3s ServiceLB publishes the port by DNAT). Without it the rule falls back to "any Tailnet peer" and only the Headscale ACL (`tag:hub → tag:spoke:8428`) limits who can connect.
 3. On the Hub, `aitown setup --role hub` starts `node-exporter` and `vmagent`. `vmagent` pushes with the label `node_role="hub"` to `http://<SPOKE_TAILNET_IP>:8428/api/v1/write`; its disk queue is a bounded tmpfs, so a Spoke outage drops old samples instead of filling the Hub.
 
-Defence in depth for the ingest: Headscale ACL → nftables (Hub address only) → NetworkPolicy (`allow-vmauth-ingest`: only Tailnet/pod-network sources, egress only to vmsingle) → vmauth bearer token with a single allowed path. The query, import, admin and delete endpoints of VictoriaMetrics are not reachable through it, and the hop is WireGuard-encrypted by the Tailnet.
+Defence in depth for the ingest: Headscale ACL → nftables (Hub address only) → NetworkPolicy (`allow-vmauth-ingest`: only Tailnet/pod-network sources, egress only to vmsingle) → vmauth bearer token with a single allowed path. The writer cannot reach query, import, admin or delete endpoints, and the hop is WireGuard-encrypted by the Tailnet.
 
 Rotation: generate a new token, update both secrets, `make secrets-apply`, restart `vmauth-ingest` (`kubectl -n monitoring rollout restart deployment/vmauth-ingest`) and the Hub `vmagent` (`docker compose up -d --force-recreate vmagent`).
 
@@ -88,7 +88,13 @@ cat /var/lib/aitown/textfile/aitown_hub_containers.prom
 docker logs aitown-hub-vmagent --tail 20
 ```
 
-## 5. Known limits and follow-ups
+## 5. Factory Monitor and Delivery reads
+
+The Hub credential gateway exposes two fixed GET-only routes to Hermes: `kube` lists allowed resources using the `hermes-observer` ServiceAccount, and `victoriametrics` queries `/api/v1/query` through the internal gateway and vmauth's separate `hub-reader` user. The writer token remains limited to ingest. K3s TLS uses a route-specific CA with certificate verification enabled. Credentials stay outside Hermes and worker sandboxes.
+
+Provision and rotate them with `aitown configure secrets bootstrap-observer`; follow the [secrets runbook](secrets.md). Monitor distinguishes unavailable/unconfigured sources from empty data and partial coverage. A source with no findings does not prove full coverage. The observer covers the six fixed platform namespaces; Kubernetes events in `product-*-staging` and `product-*-prod` namespaces remain outside its RBAC. Pod anomalies there are collected through metrics.
+
+## 6. Known limits and follow-ups
 
 - **CI failure rate** needs the Woodpecker metrics endpoint. Add `server.metrics.enabled: true` (port `9001`) to `spoke/clusters/main/forge/woodpecker.yaml`; the scrape (`woodpecker-server`) and the NetworkPolicies are already in place and the rule stays silent until the series exist. Check the metric name `woodpecker_pipeline_count` against your Woodpecker version.
 - Spoke `monitoring-node` and the new platform apps are applied by the root Application as plain manifests. If the Argo CD projects are tightened, the `platform` project must allow `monitoring-node` and the `forge`/`ci` namespaces for the backup CronJobs (see [Spoke Cluster](../spoke-cluster.md)).

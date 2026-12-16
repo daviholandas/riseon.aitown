@@ -2,7 +2,9 @@
 
 Supports pluggable Git Forge & CI observation (Forgejo + Woodpecker CI default,
 GitHub optional) and read-only Spoke Kubernetes observation via the
-`hermes-observer` ServiceAccount (`AITOWN_OBSERVER_KUBECONFIG`).
+`hermes-observer` ServiceAccount: on the Hub through the credential gateway
+(`AITOWN_OBSERVER_URL`, token never enters Hermes), elsewhere through `kubectl`
+and `AITOWN_OBSERVER_KUBECONFIG`.
 """
 from __future__ import annotations
 
@@ -12,6 +14,8 @@ import os
 import re
 import shutil
 import subprocess
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 try:
@@ -52,6 +56,26 @@ OBSERVABLE_KINDS = {
 
 class PlatformError(ForgeError):
     pass
+
+
+class SourceNotConfigured(PlatformError):
+    """An observation source has no endpoint or credential provisioned."""
+
+
+class ObserverUnreachable(PlatformError):
+    """The observer as a whole failed (transport or authentication); further calls would fail the same way."""
+
+
+# Kinds the credential gateway route `kube` exposes (hub/credential-gateway/routes.yaml).
+_GATEWAY_KIND_PREFIX = {
+    "applications.argoproj.io": ("/apis/argoproj.io/v1alpha1", "applications"),
+    "pods": ("/api/v1", "pods"),
+    "events": ("/api/v1", "events"),
+    "cronjobs": ("/apis/batch/v1", "cronjobs"),
+    "jobs": ("/apis/batch/v1", "jobs"),
+}
+OBSERVER_TIMEOUT_SECONDS = 8
+_OBSERVER_MAX_BYTES = 16 << 20
 
 
 def _http_json(method: str, url: str, token: str, payload: dict | None = None, timeout: int = 20):
@@ -202,7 +226,14 @@ def _resolve_kubeconfig(kubeconfig: str | Path | None = None) -> Path | None:
     return None
 
 
+def _observer_gateway_url() -> str:
+    url = os.environ.get("AITOWN_OBSERVER_URL", "").strip().rstrip("/")
+    return url if url.startswith(("http://", "https://")) else ""
+
+
 def observer_available(kubeconfig: str | Path | None = None) -> bool:
+    if kubeconfig is None and _observer_gateway_url():
+        return True
     return bool(_resolve_kubeconfig(kubeconfig)) and bool(shutil.which("kubectl") or shutil.which("k3s"))
 
 
@@ -212,9 +243,11 @@ def kubectl_get(kind: str, namespace: str | None, name: str | None = None, *, ku
     for value in (namespace, name):
         if value is not None and not K8S_NAME_RE.match(value):
             raise PlatformError("invalid namespace or name")
+    if kubeconfig is None and _observer_gateway_url():
+        return _gateway_get(kind, namespace, name)
     kc_path = _resolve_kubeconfig(kubeconfig)
-    if kc_path is None:
-        raise PlatformError("AITOWN_OBSERVER_KUBECONFIG not available")
+    if kc_path is None or not (shutil.which("kubectl") or shutil.which("k3s")):
+        raise SourceNotConfigured("observer not configured (AITOWN_OBSERVER_URL, or kubeconfig and kubectl)")
     base = [shutil.which("kubectl")] if shutil.which("kubectl") else [shutil.which("k3s") or "k3s", "kubectl"]
     argv = [
         *base,
@@ -238,6 +271,39 @@ def kubectl_get(kind: str, namespace: str | None, name: str | None = None, *, ku
     if proc.returncode != 0:
         raise PlatformError(proc.stderr.strip()[-300:] or "kubectl failed")
     return json.loads(proc.stdout)
+
+
+def _gateway_get(kind: str, namespace: str | None, name: str | None) -> dict:
+    if kind not in _GATEWAY_KIND_PREFIX or namespace is None:
+        raise PlatformError(f"not exposed by the observer gateway: {kind} in {namespace or 'all namespaces'}")
+    prefix, resource = _GATEWAY_KIND_PREFIX[kind]
+    url = f"{_observer_gateway_url()}{prefix}/namespaces/{namespace}/{resource}"
+    try:
+        with urllib.request.urlopen(url, timeout=OBSERVER_TIMEOUT_SECONDS) as resp:
+            raw = resp.read(_OBSERVER_MAX_BYTES + 1)
+    except urllib.error.HTTPError as exc:
+        try:
+            body = json.loads(exc.read(4096))
+            reason = str(body.get("message") or body.get("error") or exc.reason)
+        except Exception:
+            reason = str(exc.reason)
+        error = ObserverUnreachable if exc.code in (401, 502, 503, 504) else PlatformError
+        raise error(f"observer HTTP {exc.code}: {reason[:200]}") from exc
+    except OSError as exc:
+        raise ObserverUnreachable(f"observer gateway unreachable: {exc}") from exc
+    if len(raw) > _OBSERVER_MAX_BYTES:
+        raise PlatformError("observer response too large")
+    try:
+        data = json.loads(raw)
+    except ValueError as exc:
+        raise PlatformError("observer returned invalid JSON") from exc
+    if name is None:
+        return data
+    # Single objects are not exposed by the gateway: pick from the list.
+    for item in data.get("items", []):
+        if (item.get("metadata") or {}).get("name") == name:
+            return item
+    raise PlatformError(f"{resource} not found: {name}")
 
 
 def deploy_status(application: str | None, namespace: str = "argocd", *, kubeconfig: str | Path | None = None) -> list[dict]:
@@ -295,6 +361,7 @@ def renovate_jobs_status(namespace: str = "renovate", *, kubeconfig=None) -> dic
             }
             for c in cronjobs
         ],
+        "jobs_total": len(jobs),
         "active": sum(int((j.get("status") or {}).get("active", 0) or 0) for j in jobs),
         "succeeded": sum(int((j.get("status") or {}).get("succeeded", 0) or 0) for j in jobs),
         "failed": [

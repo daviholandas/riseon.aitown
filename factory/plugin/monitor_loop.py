@@ -42,10 +42,18 @@ def _sanitize(value):
 
 def _vm_query(expr, ctx=None):
     url = _cp()._resolve_vm_url(ctx)
-    if not url: raise RuntimeError("VictoriaMetrics URL unavailable")
+    if not url: raise fp.SourceNotConfigured("VictoriaMetrics URL not configured (AITOWN_VICTORIAMETRICS_URL)")
     req = urllib.request.Request(url.rstrip("/") + "/api/v1/query?query=" + urllib.parse.quote(expr))
     with urllib.request.urlopen(req, timeout=3) as resp:
-        return (json.loads(resp.read()) or {}).get("data", {}).get("result", [])
+        payload = json.loads(resp.read()) or {}
+    if payload.get("status") != "success":
+        raise fp.PlatformError(f"VictoriaMetrics query failed: {str(payload.get('error') or 'invalid response')[:200]}")
+    return (payload.get("data") or {}).get("result") or []
+
+def _failed(error):
+    """A source that returned nothing at all: distinguish "never provisioned" from "broken"."""
+    status = "not_configured" if isinstance(error, fp.SourceNotConfigured) else "unavailable"
+    return {"available": False, "status": status, "error": guards.redact(str(error))}
 
 def collect_monitor_signals(ctx, *, board=None, vm_query_fn=None, deploy_status_fn=None, runtime_events_fn=None,
                             renovate_jobs_fn=None, open_prs_fn=None, pr_files_fn=None) -> dict:
@@ -64,8 +72,10 @@ def collect_monitor_signals(ctx, *, board=None, vm_query_fn=None, deploy_status_
                 if name == "renovate_last_schedule": continue
                 metric = r.get("metric", {}) if isinstance(r,dict) else {}
                 add(name, f"{name}: {metric}", metric=metric, value=(r.get("value") or [None,None])[1])
-        sources["victoriametrics"] = {"available": True, "signals": vals}
-    except Exception as e: sources["victoriametrics"] = {"available": False, "error": guards.redact(str(e))}
+        # No anomaly series is the healthy case; only an empty store (no scrape data at all) is "no data".
+        status = "ok" if any(vals.values()) or vm("count(up)") else "no_data"
+        sources["victoriametrics"] = {"available": True, "status": status, "signals": vals}
+    except Exception as e: sources["victoriametrics"] = _failed(e)
     try:
         apps = (deploy_status_fn or (lambda: fp.deploy_status(None,"argocd")))()
         bad = []
@@ -74,8 +84,8 @@ def collect_monitor_signals(ctx, *, board=None, vm_query_fn=None, deploy_status_
                 name = str(app.get("name") or "")
                 env = "staging" if "staging" in name else "production"
                 row={**app,"environment":env}; bad.append(row); add("argocd_drift", f"Argo {name}: {app.get('sync')}/{app.get('health')}", environment=env, application=name)
-        sources["argocd"]={"available":True,"applications":apps,"anomalies":bad}
-    except Exception as e:sources["argocd"]={"available":False,"error":guards.redact(str(e))}
+        sources["argocd"]={"available":True,"status":"ok" if apps else "no_data","applications":apps,"anomalies":bad}
+    except Exception as e:sources["argocd"]=_failed(e)
     try:
         namespaces=["products"]
         try:
@@ -84,19 +94,29 @@ def collect_monitor_signals(ctx, *, board=None, vm_query_fn=None, deploy_status_
                                       if __import__('re').fullmatch(r"product-[a-z0-9-]+-(?:staging|prod)", str(p.get("metadata",{}).get("namespace") or ""))}))
         except Exception: pass
         namespaces=list(dict.fromkeys(namespaces))
-        events=[]
-        for ns in namespaces+["renovate"]:
-            rows=(runtime_events_fn or fp.runtime_events)(ns)
+        events=[]; failed={}; targets=namespaces+["renovate"]
+        for ns in targets:
+            try:
+                rows=(runtime_events_fn or fp.runtime_events)(ns)
+            except (fp.SourceNotConfigured, fp.ObserverUnreachable):
+                raise
+            except Exception as e:
+                failed[ns]=e; continue
             for ev in rows or []:
                 if ev.get("type")=="Warning":
                     events.append({**ev,"namespace":ns}); add("warning_event",f"{ns} {ev.get('reason')}: {ev.get('message')}",namespace=ns,reason=ev.get("reason"),object=ev.get("object"))
-        sources["events"]={"available":True,"events":events}
-    except Exception as e:sources["events"]={"available":False,"error":guards.redact(str(e))}
+        if failed and len(failed)==len(targets): raise next(iter(failed.values()))
+        sources["events"]={"available":True,"status":"degraded" if failed else "ok","events":events}
+        if failed:
+            sources["events"]["error"]=guards.redact("; ".join(f"{ns}: {e}" for ns,e in failed.items()))
+    except Exception as e:sources["events"]=_failed(e)
     try:
         jobs=(renovate_jobs_fn or fp.renovate_jobs_status)()
         for job in jobs.get("failed",[]): add("renovate_job_failure",f"Renovate job failed: {job.get('name')}",job=job)
-        sources["renovate_jobs"]={"available":True,"jobs":jobs}
-    except Exception as e:sources["renovate_jobs"]={"available":False,"error":guards.redact(str(e))}
+        # A CronJob that has not fired yet (weekly schedule) has no Jobs: that is not an outage.
+        status="no_data" if jobs.get("jobs_total")==0 else "ok"
+        sources["renovate_jobs"]={"available":True,"status":status,"jobs":jobs}
+    except Exception as e:sources["renovate_jobs"]=_failed(e)
     prs=[]
     try:
         cp=_cp()
@@ -125,8 +145,8 @@ def collect_monitor_signals(ctx, *, board=None, vm_query_fn=None, deploy_status_
                     risk=klass.risk, computed_risk=klass.computed_risk, reasons=klass.reasons,
                     changed_lines=klass.changed_lines, file_count=len(files),
                     risk_paths=finding["risk_paths"], protected_paths=finding["protected_paths"])
-        sources["github"]={"available":True,"pull_requests":prs}
-    except Exception as e:sources["github"]={"available":False,"error":guards.redact(str(e))}
+        sources["github"]={"available":True,"status":"ok" if repos else "no_data","pull_requests":prs}
+    except Exception as e:sources["github"]=_failed(e)
     return _sanitize({"sources":sources,"findings":findings})
 
 def run_monitor_cycle(ctx, *, board=None, dry_run=False, signals=None) -> dict:

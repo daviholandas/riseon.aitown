@@ -305,6 +305,7 @@ def test_classify_tool_with_paths_and_registration():
             "factory_monitor_triage",
         "factory_dispatch_control",
         "factory_launch_workflow",
+        "factory_migrate_repository",
     ])
     expected_cmds = [name for name, _, _, _ in tools.FACTORY_SLASH_SUBCOMMANDS]
     assert len(expected_cmds) == 22

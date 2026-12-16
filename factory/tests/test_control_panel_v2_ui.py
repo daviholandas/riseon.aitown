@@ -448,12 +448,26 @@ globalThis.__FIX__ = fixtures;
 globalThis.__COMP_STATES__ = new Map();
 globalThis.__CURRENT_COMP__ = "root";
 globalThis.__COMP_CURSOR__ = 0;
+globalThis.__CALLS__ = [];
 
 const stubCode = `
 export const Fragment = Symbol("Fragment");
 export const jsx = (type, props) => ({ type, props });
 export const jsxs = (type, props) => ({ type, props });
-export const useEffect = () => {};
+export const useEffect = (fn, deps) => {
+  const key = globalThis.__CURRENT_COMP__;
+  let slots = globalThis.__COMP_STATES__.get(key);
+  if (!slots) {
+    slots = [];
+    globalThis.__COMP_STATES__.set(key, slots);
+  }
+  const idx = globalThis.__COMP_CURSOR__++;
+  const prev = slots[idx];
+  if (!prev || !deps || deps.some((d, i) => d !== prev.deps[i])) {
+    slots[idx] = { deps };
+    fn();
+  }
+};
 export const useMemo = (fn) => fn();
 export const useState = (init) => {
   const key = globalThis.__CURRENT_COMP__;
@@ -493,7 +507,14 @@ export const ROUTES_AREA = "routes";
 export const SIDEBAR_NAV_AREA = "sidebar";
 export const STATUSBAR_AREAS = { left: "sb.left", right: "sb.right" };
 export const host = { navigate: () => {}, notify: () => {}, notifyError: () => {} };
-export const useMutation = () => ({ mutate: () => {}, mutateAsync: () => Promise.resolve({}), isPending: false });
+export const useMutation = ({ mutationFn, onSuccess }) => {
+  const run = (vars) => {
+    const res = mutationFn(vars);
+    if (onSuccess) onSuccess(res, vars);
+    return res;
+  };
+  return { mutate: run, mutateAsync: (vars) => Promise.resolve(run(vars)), isPending: false };
+};
 export const useQuery = ({ queryKey }) => ({
   data: globalThis.__FIX__[queryKey[1]],
   isLoading: false,
@@ -515,13 +536,17 @@ const regs = [];
 mod.default.register({
   source: "plugin:aitown-governance",
   registerMany: (arr) => regs.push(...arr),
-  rest: () => Promise.resolve({}),
+  rest: (path, options) => {
+    globalThis.__CALLS__.push({ path, method: (options && options.method) || "GET", body: (options && options.body) || null });
+    return (globalThis.__FIX__.__responses__ || {})[path] || {};
+  },
 });
 const pageContrib = regs.find((r) => r.id === "page");
 
 function collect() {
   const texts = [];
   const clicks = [];
+  const inputs = [];
   function walk(node, depth, path) {
     if (depth > 220 || node == null || typeof node === "boolean") return;
     if (typeof node === "string" || typeof node === "number") { texts.push(String(node)); return; }
@@ -540,44 +565,59 @@ function collect() {
     const props = node.props || {};
     if (typeof props.onClick === "function") {
       const lbl = typeof props.children === "string" ? props.children : (Array.isArray(props.children) ? props.children.filter((x) => typeof x === "string").join(" ") : "");
-      clicks.push({ label: lbl, onClick: props.onClick });
+      clicks.push({ label: lbl, onClick: props.onClick, disabled: Boolean(props.disabled) });
+    }
+    if (typeof props.onChange === "function" && props.placeholder) {
+      inputs.push({ placeholder: props.placeholder, value: props.value, onChange: props.onChange });
     }
     for (const k of ["children", "title", "subtitle", "description", "confirmLabel", "right", "value"]) {
       walk(props[k], depth + 1, `${path}:${k}`);
     }
   }
   walk(pageContrib.render(), 0, "root");
-  return { texts, clicks };
+  return { texts, clicks, inputs };
 }
 
-function clickButton(exactLabel) {
-  const snap = collect();
-  const target = snap.clicks.find((c) => c.label === exactLabel);
-  if (!target) throw new Error("Button not found: " + exactLabel + " in " + JSON.stringify(snap.clicks.map((c) => c.label)));
-  target.onClick();
-  return collect().texts.join(" | ");
-}
+// Effects set state while rendering, so settle with one pass before reading.
+function settle() { collect(); return collect(); }
 
 const snapshots = {};
-snapshots.delivery = clickButton("Entrega & Monitor");
-snapshots.flow = clickButton("Fluxo & Sandboxes");
-snapshots.createBoard = clickButton("+ Board");
-clickButton("Cancelar");
-snapshots.createCard = clickButton("+ Cartão");
-clickButton("Cancelar");
-snapshots.cardDetail = clickButton("Detalhes");
-clickButton("Fechar");
-snapshots.reassignInput = clickButton("Reatribuir");
-clickButton("Cancelar");
-snapshots.confirmArchive = clickButton("Arquivar");
+for (const [op, a, b] of JSON.parse(process.env.STEPS)) {
+  const snap = settle();
+  if (op === "click") {
+    const target = snap.clicks.find((c) => c.label === a);
+    if (!target) throw new Error("Button not found: " + a + " in " + JSON.stringify(snap.clicks.map((c) => c.label)));
+    if (target.disabled) throw new Error("Button disabled: " + a);
+    target.onClick();
+  } else if (op === "type") {
+    const target = snap.inputs.find((i) => i.placeholder === a);
+    if (!target) throw new Error("Input not found: " + a + " in " + JSON.stringify(snap.inputs.map((i) => i.placeholder)));
+    target.onChange({ target: { value: b } });
+  } else if (op === "snapshot") {
+    snapshots[a] = {
+      text: snap.texts.join(" | "),
+      buttons: snap.clicks.map((c) => ({ label: c.label, disabled: c.disabled })),
+      values: snap.inputs.map((i) => i.value),
+      calls: [...globalThis.__CALLS__],
+    };
+  }
+}
 
 process.stdout.write(JSON.stringify(snapshots));
 """
 
 
-def test_v2_delivery_monitor_and_interactive_dialogs():
+def _drive(fixtures: dict, steps: list) -> dict:
+    """Render the page, apply click/type steps and return the named snapshots."""
     if shutil.which("node") is None:
         pytest.skip("node binary unavailable")
+    env = dict(os.environ, PLUGIN_PATH=str(PLUGIN_JS), FIXTURES=json.dumps(fixtures), STEPS=json.dumps(steps))
+    proc = subprocess.run(["node", "--input-type=module", "-e", _INTERACTIVE_RENDER_SCRIPT], env=env, capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, proc.stderr + proc.stdout
+    return json.loads(proc.stdout)
+
+
+def test_v2_delivery_monitor_and_interactive_dialogs():
     fixtures = {
         "overview": {
             "dispatcher_active": True,
@@ -646,13 +686,34 @@ def test_v2_delivery_monitor_and_interactive_dialogs():
             "ci": {"repo": "acme/api", "all_green": True},
         },
     }
-    env = dict(os.environ, PLUGIN_PATH=str(PLUGIN_JS), FIXTURES=json.dumps(fixtures))
-    proc = subprocess.run(["node", "--input-type=module", "-e", _INTERACTIVE_RENDER_SCRIPT], env=env, capture_output=True, text=True, check=False)
-    assert proc.returncode == 0, proc.stderr + proc.stdout
-    snaps = json.loads(proc.stdout)
+    opened = [
+        ("Entrega", "delivery"),
+        ("Monitor", "monitor"),
+        ("Fluxo & Sandboxes", "flow"),
+        ("+ Board", "createBoard"),
+        ("Cancelar", None),
+        ("+ Cartão", "createCard"),
+        ("Cancelar", None),
+        ("Detalhes", "cardDetail"),
+        ("Fechar", None),
+        ("Reatribuir", "reassignInput"),
+        ("Cancelar", None),
+        ("Arquivar", "confirmArchive"),
+    ]
+    steps = []
+    for label, name in opened:
+        steps.append(["click", label])
+        if name:
+            steps.append(["snapshot", name])
+    snaps = {name: snap["text"] for name, snap in _drive(fixtures, steps).items()}
 
-    assert "Monitor → Plan (1 sinal(is))" in snaps["delivery"]
-    assert "products OOMKilled: api-1" in snaps["delivery"]
+    assert "Monitor → Plan (" not in snaps["delivery"]
+    assert "Rodar triagem" not in snaps["delivery"]
+    assert "products OOMKilled: api-1" not in snaps["delivery"]
+    assert "CI no head SHA exato" in snaps["delivery"]
+    assert "Monitor → Plan (1 sinal(is))" in snaps["monitor"]
+    assert "products OOMKilled: api-1" in snaps["monitor"]
+    assert "CI no head SHA exato" not in snaps["monitor"]
     assert "Namespaces K3s Spoke (1)" in snaps["delivery"]
     assert "1/1 Running" in snaps["delivery"]
     assert "Woodpecker conectado" in snaps["delivery"]
@@ -671,3 +732,172 @@ def test_v2_delivery_monitor_and_interactive_dialogs():
     assert "Arquivar cartão t_1?" in snaps["confirmArchive"]
     assert "Reatribuir cartão t_1" in snaps["reassignInput"]
     assert "engineer (implementação)" in snaps["reassignInput"]
+
+
+_SOURCE_URL = "https://github.com/owner/project"
+_MIGRATE_INPUT = "https://github.com/owner/repo"
+
+
+def _flow_fixtures(provider: str = "forgejo") -> dict:
+    return {
+        "overview": {"current_board": "demo"},
+        "attention": {"needs_you": []},
+        "flow": {
+            "selected_board": "demo",
+            "current_board": "demo",
+            "boards": [{"slug": "demo"}],
+            "forge_provider": provider,
+            "templates": [{"id": "routine-fix"}, {"id": "repo-onboarding"}],
+            "tracked_repos": ["acme/api"],
+            "tasks": [],
+        },
+        "__responses__": {
+            "/workflows/migrate": {
+                "repo": "riseon/project",
+                "source": _SOURCE_URL + ".git",
+                "url": "https://forge.internal.acme.test/riseon/project",
+                "imported": True,
+            },
+        },
+    }
+
+
+def test_migration_is_standalone_and_onboarding_needs_an_explicit_launch():
+    snaps = _drive(
+        _flow_fixtures(),
+        [
+            ["click", "Fluxo & Sandboxes"],
+            ["snapshot", "initial"],
+            ["type", _MIGRATE_INPUT, f"  {_SOURCE_URL}  "],
+            ["click", "Migrar repositório"],
+            ["snapshot", "migrated"],
+            ["click", "Preparar onboarding"],
+            ["snapshot", "prepared"],
+            ["click", "Lançar trilha"],
+            ["snapshot", "launched"],
+        ],
+    )
+    migrate_call = {"path": "/workflows/migrate", "method": "POST", "body": {"source_url": _SOURCE_URL}}
+
+    assert "Migrar repositório externo" in snaps["initial"]["text"]
+    assert {"label": "Migrar repositório", "disabled": True} in snaps["initial"]["buttons"]
+
+    assert snaps["migrated"]["calls"] == [migrate_call]
+    for needle in ("Migrado agora", "riseon/project", "destino: https://forge.internal.acme.test/riseon/project", "Nenhum cartão foi criado"):
+        assert needle in snaps["migrated"]["text"], needle
+    assert "riseon/project" not in snaps["migrated"]["values"]
+
+    assert snaps["prepared"]["calls"] == [migrate_call]
+    assert "riseon/project" in snaps["prepared"]["values"]
+    assert "Formulário preenchido para riseon/project" in snaps["prepared"]["text"]
+
+    launch = snaps["launched"]["calls"][-1]
+    assert launch["path"] == "/workflows/launch"
+    assert launch["body"]["template_id"] == "repo-onboarding"
+    assert launch["body"]["repo"] == "riseon/project"
+
+
+def test_launcher_rejects_external_urls_and_hides_migration_without_forgejo():
+    steps = [
+        ["click", "Fluxo & Sandboxes"],
+        ["type", "acme/api", _SOURCE_URL],
+        ["type", "Ex.: Expor /healthz", "Onboard"],
+        ["snapshot", "url"],
+    ]
+    snap = _drive(_flow_fixtures(), steps)["url"]
+    assert {"label": "Lançar trilha", "disabled": True} in snap["buttons"]
+    assert "migre-o primeiro" in snap["text"]
+
+    github = _drive(_flow_fixtures("github"), steps)["url"]
+    assert "Migrar repositório externo" not in github["text"]
+    assert "Use owner/repo de um repositório existente." in github["text"]
+
+
+def test_monitor_tab_source_health_grouping_and_triage_operations():
+    warnings = [{"kind": "warning_event", "summary": f"warning-{i}", "fingerprint": f"fp_w{i}", "namespace": "products"} for i in range(7)]
+    drift = {"kind": "argocd_drift", "summary": "Argo api-staging: OutOfSync/Healthy", "fingerprint": "fp_a", "environment": "staging"}
+    signals = {
+        "sources": {
+            "victoriametrics": {"available": False, "error": "connection refused"},
+            "argocd": {"available": True, "applications": [{}, {}], "anomalies": [{}]},
+            "events": {"available": True, "events": [{}] * 7},
+            "renovate_jobs": {"available": True, "jobs": {"cronjobs": [{}], "active": 1, "succeeded": 4, "failed": []}},
+            "github": {"available": True, "pull_requests": []},
+        },
+        "findings": [drift, *warnings],
+    }
+    run = {
+        "dry_run": True,
+        "active_anomalies": [drift, *warnings],
+        "routine_dispatches": [],
+        "informational_prs": [],
+        "planned_actions": [{"action": "consolidated_triage", "fingerprint": "d1", "count": 8}],
+    }
+    snaps = _drive(
+        {"overview": {}, "attention": {"needs_you": []}, "monitor": signals, "__responses__": {"/monitor/run": run}},
+        [
+            ["click", "Monitor"],
+            ["snapshot", "initial"],
+            ["click", "Mostrar mais 2"],
+            ["snapshot", "expanded"],
+            ["click", "Dry-run Monitor"],
+            ["snapshot", "dry"],
+            ["click", "Rodar triagem"],
+            ["snapshot", "real"],
+        ],
+    )
+    text = snaps["initial"]["text"]
+    for needle in (
+        "Monitor → Plan (8 sinal(is))",
+        "4/5",
+        "1 indisponível(is)",
+        "connection refused",
+        "2 aplicação(ões) · 1 com anomalia",
+        "1 CronJob(s) · 1 ativo(s) · 4 ok · 0 falha(s)",
+        "Eventos Warning K8s",
+        "Drift / saúde Argo CD",
+        "warning-4",
+    ):
+        assert needle in text, needle
+    # Largest group first, capped until expanded; an offline source has no count.
+    assert text.index("Eventos Warning K8s") < text.index("Drift / saúde Argo CD")
+    assert "warning-5" not in text
+    assert "warning-6" in snaps["expanded"]["text"]
+    assert "VictoriaMetrics | indisponível | — |" in text
+
+    assert "• Criar cartão de triagem consolidado (8 sinal(is))" in snaps["dry"]["text"]
+    assert [(c["path"], c["body"]) for c in snaps["real"]["calls"]] == [
+        ("/monitor/run", {"dry_run": True}),
+        ("/monitor/run", {"dry_run": False}),
+    ]
+
+
+def test_monitor_without_findings_reports_incomplete_coverage_and_keeps_triage():
+    base = {"overview": {}, "attention": {"needs_you": []}}
+    steps = [["click", "Monitor"], ["snapshot", "monitor"]]
+
+    partial = _drive({**base, "monitor": {"sources": {"events": {"available": False, "error": "no kubeconfig"}}, "findings": []}}, steps)
+    assert "o resultado está incompleto" in partial["monitor"]["text"]
+    assert "Nenhuma anomalia ativa" not in partial["monitor"]["text"]
+
+    missing = _drive(base, steps)["monitor"]
+    assert "Nenhuma anomalia ativa" not in missing["text"]
+    assert {"label": "Rodar triagem", "disabled": False} in missing["buttons"]
+
+
+def test_monitor_distinguishes_unconfigured_empty_and_partial_sources():
+    fixtures = {"overview": {}, "attention": {"needs_you": []}, "monitor": {
+        "sources": {
+            "victoriametrics": {"available": True, "status": "no_data"},
+            "argocd": {"available": False, "status": "not_configured", "error": "observer not configured"},
+            "events": {"available": True, "status": "degraded", "events": []},
+            "renovate_jobs": {"available": True, "status": "no_data", "jobs": {}},
+            "github": {"available": True, "status": "ok", "pull_requests": []},
+        }, "findings": [],
+    }}
+    text = _drive(fixtures, [["click", "Monitor"], ["snapshot", "monitor"]])["monitor"]["text"]
+    assert "VictoriaMetrics | sem dados | — |" in text
+    assert "Argo CD | não configurado | — |" in text
+    assert "K8s Events | parcial |" in text
+    assert "o resultado está incompleto" in text
+    assert "Nenhuma anomalia ativa" not in text

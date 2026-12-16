@@ -15,5 +15,6 @@ provides_tools:
   - factory_monitor_triage
   - factory_dispatch_control
   - factory_launch_workflow
+  - factory_migrate_repository
 provides_hooks:
   - pre_tool_call

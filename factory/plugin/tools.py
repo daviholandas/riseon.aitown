@@ -181,6 +181,15 @@ def factory_dispatch_control(args: dict, **kwargs) -> str:
         return _err(exc)
 
 
+def factory_migrate_repository(args: dict, **kwargs) -> str:
+    try:
+        if not is_lead_profile():
+            return _err("operação restrita ao architect-lead")
+        return _ok(cp.migrate_repository(_panel_ctx(kwargs.get("hermes_root")), source_url=str(args.get("source_url") or "")))
+    except Exception as exc:
+        return _err(exc)
+
+
 def factory_launch_workflow(args: dict, **kwargs) -> str:
     try:
         if not is_lead_profile():
@@ -587,7 +596,7 @@ def handle_factory_slash_command(raw_args: str = "", session_key: str = "", *, h
             "• `/factory_new_board` (`/factory new-board <slug> [nome]`) — Cria e ativa um novo board\n"
             "• `/factory_card` (`/factory card <engineer|reviewer> | <título> [| <descrição>]`) — Cria cartão\n"
             "• `/factory_launch` (`/factory launch <template> <owner/repo|-> | <resumo> [| <descrição>]`) — Lança workflow\n"
-            "• `/factory launch repo-onboarding https://github.com/owner/repo` — Importa para o Forgejo e lança o onboarding\n"
+            "• `/factory migrate https://github.com/owner/repo` — Migra para o Forgejo sem iniciar onboarding\n"
             "• `/factory_approve` (`/factory approve <task_id> [nota]`) — Aprova e conclui gate/cartão como operador\n"
             "• `/factory_unblock` (`/factory unblock <task_id> [nota]`) — Destrava cartão bloqueado\n"
             "• `/factory_promote` (`/factory promote <task_id> [--assignee engineer|reviewer] [--unlink] [nota]`) — Promove cartão para READY\n"
@@ -663,15 +672,20 @@ def handle_factory_slash_command(raw_args: str = "", session_key: str = "", *, h
             c = res["card"]
             return redact(f"🃏 Cartão `#{c['id']}` criado para `{c.get('assignee')}` no board `{c.get('board')}`: **{c['title']}**")
 
+        if cmd == "migrate":
+            if len(rest) != 1:
+                return "Uso: `/factory migrate <URL HTTPS>`"
+            result = cp.migrate_repository(ctx, source_url=rest[0])
+            return redact(f"✅ Repositório `{result['repo']}` disponível no Forgejo. Inicie o onboarding separadamente com `/factory launch repo-onboarding {result['repo']} | Preparar projeto`.")
+
         if cmd == "launch":
             raw_after = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
             parts = [p.strip() for p in raw_after.split("|")]
             head = parts[0].split() if parts else []
-            remote_onboarding = len(head) == 2 and head[0] == "repo-onboarding" and head[1].startswith("https://")
             summary = parts[1] if len(parts) > 1 else ""
-            if not head or (not summary and not remote_onboarding):
+            if not head or not summary:
                 tpls = ", ".join(t["id"] for t in (cp.get_workflows(ctx).get("templates") or []))
-                return f"Uso: `/factory launch <template> <owner/repo|-> | <resumo> [| <descrição>]`\nOnboarding remoto: `/factory launch repo-onboarding <URL HTTPS>`\nTemplates: `{tpls}`"
+                return f"Uso: `/factory launch <template> <owner/repo|-> | <resumo> [| <descrição>]`\nMigração separada: `/factory migrate <URL HTTPS>`\nTemplates: `{tpls}`"
             tpl_id = head[0]
             repo = "" if (len(head) < 2 or head[1] == "-") else head[1]
             desc = parts[2] if len(parts) > 2 else ""

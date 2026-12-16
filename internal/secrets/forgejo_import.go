@@ -1,20 +1,13 @@
 package secrets
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
-
-	"gopkg.in/yaml.v3"
 )
 
 const (
@@ -220,51 +213,4 @@ func reconcileForgejoImport(ctx context.Context, client *http.Client, baseURL, a
 		return "", fmt.Errorf("mint Forgejo import token: HTTP %d", status)
 	}
 	return token.SHA1, nil
-}
-
-func updateForgejoImportProfile(ctx context.Context, run CommandRunner, path string, fields map[string]string) error {
-	if run == nil {
-		run = defaultRunner
-	}
-	ciphertext, err := os.ReadFile(path)
-	if err != nil {
-		return err
-	}
-	file, err := os.CreateTemp(filepath.Dir(path), ".forgejo-import-*.sops.yaml")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(file.Name())
-	_, writeErr := file.Write(ciphertext)
-	if err := errors.Join(writeErr, file.Close()); err != nil {
-		return err
-	}
-	payload, err := json.Marshal(fields)
-	if err != nil {
-		return err
-	}
-	_, _, err = run(ctx, "sops", []string{"set", "--value-stdin", file.Name(), `["stringData"]`}, bytes.NewReader(payload))
-	if err != nil {
-		return errors.New("could not update encrypted hub-hermes-env profile")
-	}
-	encrypted, err := os.ReadFile(file.Name())
-	if err != nil {
-		return err
-	}
-	var verified struct {
-		StringData map[string]string `yaml:"stringData"`
-	}
-	if yaml.Unmarshal(encrypted, &verified) != nil || len(verified.StringData) != len(fields) {
-		return errors.New("SOPS did not write the expected hub-hermes-env fields")
-	}
-	for key := range fields {
-		if !strings.HasPrefix(verified.StringData[key], "ENC[AES256_GCM,") {
-			return errors.New("SOPS returned an unencrypted hub-hermes-env field")
-		}
-	}
-	onDisk, err := os.ReadFile(path)
-	if err != nil || !bytes.Equal(onDisk, ciphertext) {
-		return errors.New("hub-hermes-env changed during bootstrap; retry with the current profile")
-	}
-	return os.Rename(file.Name(), path)
 }

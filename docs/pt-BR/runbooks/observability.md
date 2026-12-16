@@ -73,7 +73,7 @@ Até o secret existir, o pod do Alertmanager fica em `ContainerCreating`: apliqu
 2. Defina `hub_tailnet_ip` na convergência do Spoke (`-e hub_tailnet_ip=<endereço Tailnet do Hub>`, por ambiente, nunca versionado) e reexecute `make setup-spoke`: o nftables passa a aceitar `8428/tcp` somente desse endereço (cadeias input e forward, pois o ServiceLB do K3s publica a porta por DNAT). Sem isso a regra recai em "qualquer peer da Tailnet" e apenas a ACL do Headscale (`tag:hub → tag:spoke:8428`) limita quem pode conectar.
 3. No Hub, `aitown setup --role hub` sobe `node-exporter` e `vmagent`. O `vmagent` envia com o label `node_role="hub"` para `http://<SPOKE_TAILNET_IP>:8428/api/v1/write`; sua fila em disco é um tmpfs limitado, então uma indisponibilidade do Spoke descarta amostras antigas em vez de encher o Hub.
 
-Defesa em profundidade do ingest: ACL do Headscale → nftables (somente o endereço do Hub) → NetworkPolicy (`allow-vmauth-ingest`: somente origens da Tailnet/rede de pods, egress apenas para o vmsingle) → bearer token do vmauth com um único caminho permitido. Os endpoints de consulta, import, admin e delete do VictoriaMetrics não são alcançáveis por ele, e o salto é criptografado por WireGuard pela Tailnet.
+Defesa em profundidade do ingest: ACL do Headscale → nftables (somente o endereço do Hub) → NetworkPolicy (`allow-vmauth-ingest`: somente origens da Tailnet/rede de pods, egress apenas para o vmsingle) → bearer token do vmauth com um único caminho permitido. O escritor não alcança os endpoints de consulta, import, admin ou delete, e o salto é criptografado por WireGuard pela Tailnet.
 
 Rotação: gere um novo token, atualize os dois secrets, `make secrets-apply`, reinicie o `vmauth-ingest` (`kubectl -n monitoring rollout restart deployment/vmauth-ingest`) e o `vmagent` do Hub (`docker compose up -d --force-recreate vmagent`).
 
@@ -88,7 +88,13 @@ cat /var/lib/aitown/textfile/aitown_hub_containers.prom
 docker logs aitown-hub-vmagent --tail 20
 ```
 
-## 5. Limites conhecidos e próximos passos
+## 5. Consultas de Monitor e Entrega da Factory
+
+O credential gateway do Hub expõe duas rotas GET fixas para o Hermes: `kube` lista recursos permitidos usando a ServiceAccount `hermes-observer`, e `victoriametrics` consulta `/api/v1/query` pelo gateway interno e pelo usuário separado `hub-reader` do vmauth. O token de escrita continua limitado ao ingest. O TLS K3s usa uma CA exclusiva da rota, com verificação de certificado habilitada. As credenciais permanecem fora do Hermes e das sandboxes.
+
+Provisione e rotacione com `aitown configure secrets bootstrap-observer`; siga o [runbook de segredos](secrets.md). O Monitor distingue fontes indisponíveis/não configuradas de dados vazios e cobertura parcial. Uma fonte sem sinais não comprova cobertura completa. O observador cobre os seis namespaces fixos de plataforma; eventos Kubernetes em namespaces `product-*-staging` e `product-*-prod` permanecem fora do seu RBAC. Anomalias de pods nesses namespaces são coletadas por métricas.
+
+## 6. Limites conhecidos e próximos passos
 
 - A **taxa de falha de CI** precisa do endpoint de métricas do Woodpecker. Adicione `server.metrics.enabled: true` (porta `9001`) a `spoke/clusters/main/forge/woodpecker.yaml`; a coleta (`woodpecker-server`) e as NetworkPolicies já estão prontas e a regra fica silenciosa até as séries existirem. Confira o nome da métrica `woodpecker_pipeline_count` na sua versão do Woodpecker.
 - O `monitoring-node` do Spoke e os novos apps de plataforma são aplicados pela Application raiz como manifestos simples. Se os projetos do Argo CD forem restringidos, o projeto `platform` precisa permitir `monitoring-node` e os namespaces `forge`/`ci` para os CronJobs de backup (veja [Cluster do Spoke](../spoke-cluster.md)).
