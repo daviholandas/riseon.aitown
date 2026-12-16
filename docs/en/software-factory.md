@@ -54,6 +54,13 @@ Verify the managed profiles and governance plugins from the CLI (the execution m
 - **Token/cost budgets & kill-switch control (`budgets.py` + `decisions.py`):** Exposes daily profile and per-card usage/limits alongside active kill-switch halts (`GET /budgets`) and lets operators clear halts and optionally unblock affected cards (`POST /budgets/clear`).
 - **Hub Forgejo & subscription alignment (`boards.py`, `metrics.py`, `panel_core.py`, `project_contract.py`):** Automatically discovers accessible Forgejo repositories with short TTL caching, parses both Forgejo (`/pulls/<n>`) and GitHub (`/pull/<n>`) PR URLs for gates and meso-loop checks, reports accurate Hub gateway + Claude/Google subscription readiness without legacy single-host `bwrap` false failures, and exposes full redacted card inspection (`GET /workflows/cards/{task_id}`).
 
+### Webapp / Desktop Control Panel v2 Frontend (`factory/plugin/desktop/plugin.js`)
+
+- **Five DevSecOps views (`@hermes/plugin-sdk`, plain ESM, zero build step):** Organizes the Control Tower at `/factory` into **Attention & Decisions**, **Flow & Sandboxes**, **Delivery & Monitor**, **Agents & Budgets**, and **DORA+Sec Metrics**, preceded by a persistent 6-card Hero Strip and Tailnet quick-link buttons (`Kanban`, `Forgejo`, `Woodpecker CI`, `Argo CD`, `Grafana`, `Komodo`).
+- **Native Kanban governance badges (`KANBAN_CARD_AREAS.badges`):** Enriches cards on Hermes's native `/kanban` board synchronously (up to 2 chips per card) with budget kill-switch halts, meso-loop escalations, `CI-fix`/`review` loop meters, pending CI indicators, parent blockers, risk class, and DevSecOps track.
+- **Full card & operational dialogs (zero `window.prompt`/`window.confirm`):** Uses SDK `ConfirmDialog` and Radix `Dialog` modals for Card Detail inspection (`Descrição`, `Comentários`, `Execuções`, `Eventos`, PR/CI status, per-card budget), Board creation/switching, ad-hoc card creation, confirmation-guarded gVisor sandbox termination (`DELETE /sandboxes/{sandbox_id}`), and confirmation-guarded budget kill-switch clearing (`POST /budgets/clear`).
+- **Monitor → Plan, subscriptions & inline SVG charts:** Surfaces Monitor signal sources (`VictoriaMetrics`, `Argo CD`, `K8s Events`, `Renovate`, `Forge PRs`) with dry-run/run triage controls, auxiliary model tuning supporting `google-ai-ultra` and `claude-subscription-directsdk-experimental`, and theme-token (`var(--ui-*)`) SVG charts for Kanban distribution and dispatch run history.
+
 ## Agent evals, budgets and memory policy (AI-native SDLC for the factory)
 
 The 500+ pytest tests cover plugin code; the evals under `factory/evals/` cover **agent behaviour and configuration**.

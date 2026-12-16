@@ -725,10 +725,45 @@ def test_desktop_ui_deep_renders_auxiliary_models_editor():
         "governance": {"effective_digest": "abc", "drift": {"drifted_count": 0, "items": []}, "execution": {}},
         "metrics": {"dora_sec": {"window_days": 30, "ci_fix_loops": {}, "review_loops": {}, "security": {}}, "host": {}, "victoriametrics": {}},
         "agents": {"profiles": []},
+        "auxiliary": {
+            "tasks": {
+                "triage_specifier": {
+                    "task": "triage_specifier",
+                    "label": "Triage Specifier (Especificar cartões)",
+                    "provider": "openai-codex",
+                    "model": "gpt-5.6-luna",
+                    "timeout": 120,
+                    "fallback_chain": [
+                        {"provider": "kilocode", "model": "qwen/qwen3.8-flash"},
+                        {"provider": "nous", "model": "deepseek/deepseek-v4.1-flash"},
+                    ],
+                    "in_sync": True,
+                },
+                "kanban_decomposer": {
+                    "task": "kanban_decomposer",
+                    "label": "Kanban Decomposer (Decompor cartões)",
+                    "provider": "openai-codex",
+                    "model": "gpt-5.6-luna",
+                    "timeout": 120,
+                    "fallback_chain": [{"provider": "kilocode", "model": "qwen/qwen3.8-flash"}],
+                    "in_sync": True,
+                },
+            },
+            "defaults": {
+                "triage_specifier": {
+                    "provider": "openai-codex",
+                    "model": "gpt-5.6-luna",
+                    "timeout": 120,
+                    "fallback_chain": [{"provider": "kilocode", "model": "qwen/qwen3.8-flash"}],
+                },
+            },
+            "available_providers": ["google-ai-ultra", "claude-subscription-directsdk-experimental", "kilocode", "nous", "openai-codex"],
+            "suggested_routes": [{"provider": "openai-codex", "model": "gpt-5.6-luna"}],
+        },
         "workspaces": {"workspaces": [], "mise_tools_grouped": []},
     }
 
-    env = dict(os.environ, PLUGIN_PATH=str(PLUGIN_DIR / "desktop" / "plugin.js"), TAB="flow", FIXTURES=json.dumps(fixtures))
+    env = dict(os.environ, PLUGIN_PATH=str(PLUGIN_DIR / "desktop" / "plugin.js"), TAB="agents", FIXTURES=json.dumps(fixtures))
     proc = subprocess.run(["node", "--input-type=module", "-e", _DEEP_RENDER_SCRIPT], env=env, capture_output=True, text=True, check=False)
     assert proc.returncode == 0, proc.stderr + proc.stdout
     rendered = " | ".join(json.loads(proc.stdout))
@@ -738,6 +773,8 @@ def test_desktop_ui_deep_renders_auxiliary_models_editor():
         "Kanban Decomposer",
         "gpt-5.6-luna",
         "qwen/qwen3.8-flash",
+        "google-ai-ultra",
+        "claude-subscription-directsdk-experimental",
         "Salvar configuração",
         "Aplicação imediata (sem restart)",
         "Sincronizado (gateway + desktop)",
