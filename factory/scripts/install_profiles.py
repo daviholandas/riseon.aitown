@@ -345,15 +345,16 @@ def files_drift(h: Hermes, name: str) -> list[str]:
     return drift
 
 
-def stage_tree(src: Path) -> Path:
+def stage_tree(src: Path, *, exclude: tuple[str, ...] = ()) -> Path:
     """Copy `src` to a private temp dir with plain 0755/0644 modes (see stage_source)."""
     stage_root = Path(tempfile.mkdtemp(prefix="riseon-stage-", dir="/tmp" if os.access("/tmp", os.W_OK) else None))
     stage = stage_root / src.name
     stage.mkdir(mode=0o755)
     for path in sorted(src.rglob("*")):
-        if "__pycache__" in path.parts:
+        rel = path.relative_to(src)
+        if "__pycache__" in rel.parts or any(part in exclude for part in rel.parts):
             continue
-        target = stage / path.relative_to(src)
+        target = stage / rel
         if path.is_dir():
             target.mkdir(parents=True, exist_ok=True)
             os.chmod(target, 0o755)
@@ -723,23 +724,42 @@ def remove_unlisted_plugins(h: Hermes, names: list[str]) -> list[str]:
 
 
 LOCAL_PREFIX = "local:"
+DESKTOP_PLUGIN_PACKAGE_MARKER = ".hermes-package.json"
+RETIRED_DESKTOP_PLUGINS: tuple[str, ...] = ("riseon-governance",)
 
 
-def tree_digest(root: Path) -> str | None:
-    """sha256 over relative paths + bytes (ignores __pycache__)."""
+def tree_digest(root: Path, *, exclude: tuple[str, ...] = ()) -> str | None:
+    """sha256 over relative paths + bytes (ignores __pycache__ and excluded dirs)."""
     if not root.is_dir():
         return None
     h = hashlib.sha256()
     for p in sorted(root.rglob("*")):
-        if "__pycache__" in p.parts or not p.is_file():
+        if not p.is_file():
             continue
-        h.update(str(p.relative_to(root)).encode() + b"\0" + p.read_bytes() + b"\0")
+        rel = p.relative_to(root)
+        if "__pycache__" in rel.parts or any(part in exclude for part in rel.parts):
+            continue
+        h.update(str(rel).encode() + b"\0" + p.read_bytes() + b"\0")
     return h.hexdigest()
+
+
+def _local_plugin_desktop_bundle(spec: dict) -> Path | None:
+    """Return the desktop `plugin.js` path for a local plugin that ships one."""
+    source = str(spec.get("source", ""))
+    if not source.startswith(LOCAL_PREFIX):
+        return None
+    candidate = REPO / source[len(LOCAL_PREFIX):] / "desktop" / "plugin.js"
+    return candidate if candidate.is_file() else None
+
+
+def _local_plugin_exclude(spec: dict) -> tuple[str, ...]:
+    """Subtrees omitted from profile `plugins/` dirs when installed standalone under `desktop-plugins/`."""
+    return ("desktop",) if _local_plugin_desktop_bundle(spec) is not None else ()
 
 
 def plugin_want(spec: dict) -> str:
     if spec["source"].startswith(LOCAL_PREFIX):
-        return tree_digest(REPO / spec["source"][len(LOCAL_PREFIX):]) or "missing"
+        return tree_digest(REPO / spec["source"][len(LOCAL_PREFIX):], exclude=_local_plugin_exclude(spec)) or "missing"
     return spec["ref"]
 
 
@@ -1145,7 +1165,12 @@ def apply_plugins(h: Hermes, names: list[str]) -> list[str]:
             should_enable_home = bool(s.get("enable", True))
             if str(s["source"]).startswith(LOCAL_PREFIX):
                 changes += apply_local_plugin(
-                    h, "default", plugin, REPO / s["source"][len(LOCAL_PREFIX):], enable=should_enable_home
+                    h,
+                    "default",
+                    plugin,
+                    REPO / s["source"][len(LOCAL_PREFIX):],
+                    enable=should_enable_home,
+                    exclude=_local_plugin_exclude(s),
                 )
             elif installed_plugin_ref(h, "default", plugin) != s["ref"]:
                 enable_flag = "--enable" if should_enable_home else "--no-enable"
@@ -1161,13 +1186,21 @@ def apply_plugins(h: Hermes, names: list[str]) -> list[str]:
                 continue
             should_enable = bool(s.get("enable", True)) and (plugin not in disabled_by_profile[p])
             if s["source"].startswith(LOCAL_PREFIX):
-                changes += apply_local_plugin(h, p, plugin, REPO / s["source"][len(LOCAL_PREFIX):], enable=should_enable)
+                changes += apply_local_plugin(
+                    h,
+                    p,
+                    plugin,
+                    REPO / s["source"][len(LOCAL_PREFIX):],
+                    enable=should_enable,
+                    exclude=_local_plugin_exclude(s),
+                )
                 continue
             if installed_plugin_ref(h, p, plugin) == s["ref"]:
                 continue
             enable = "--enable" if should_enable else "--no-enable"
             h.run("-p", p, "plugins", "install", s["source"], "--ref", s["ref"], "--force", enable, "--yes-deps", timeout=900)
             changes.append(f"{p}: plugin {plugin} @ {s['ref'][:12]}")
+    changes += apply_desktop_plugin(h.home)
     require_no_pending_publications(h.home)
     return changes
 
@@ -1228,13 +1261,23 @@ def pm_extras_drift(home: Path) -> list[str]:
     return [f"pm: missing required extras: {', '.join(missing)}"]
 
 
-def apply_local_plugin(h: Hermes, profile: str, plugin: str, src: Path, *, enable: bool = True) -> list[str]:
+def apply_local_plugin(
+    h: Hermes,
+    profile: str,
+    plugin: str,
+    src: Path,
+    *,
+    enable: bool = True,
+    exclude: tuple[str, ...] = (),
+) -> list[str]:
     changes = []
     dst = h.profile_dir(profile) / "plugins" / plugin
-    if tree_digest(dst) != tree_digest(src):
-        stage = stage_tree(src)
+    if tree_digest(dst) != tree_digest(src, exclude=exclude):
+        stage = stage_tree(src, exclude=exclude)
         try:
-            if dst.exists():
+            if dst.is_symlink():
+                dst.unlink()
+            elif dst.exists():
                 shutil.rmtree(dst)
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copytree(stage, dst, copy_function=shutil.copyfile)  # plain modes, no copystat
@@ -1713,6 +1756,7 @@ def drift_report(h: Hermes, names: list[str], skip_plugins: bool) -> list[str]:
                 drift.append(f"default: plugin {plugin} at {(have_ref or 'none')[:12]} (want {want_ref[:12]})")
             if bool(s.get("enable", True)) and plugin not in home_enabled:
                 drift.append(f"default: plugin {plugin} not enabled in config.yaml")
+        drift += desktop_plugin_drift(h.home)
         drift += pm_extras_drift(h.home)
     return drift
 
@@ -1740,29 +1784,112 @@ def governed_paths(home: Path) -> dict:
     return {"profiles": list(registry()), "managed": managed, "readonly": readonly}
 
 
-def install_desktop_plugin(home: Path, *, link: bool = False) -> dict[str, str]:
+def _remove_path(path: Path) -> bool:
+    """Remove a symlink, regular file, or directory tree if present; return True when removed."""
+    if path.is_symlink() or path.is_file():
+        path.unlink()
+        return True
+    if path.is_dir():
+        shutil.rmtree(path)
+        return True
+    return False
+
+
+def _standalone_desktop_plugins() -> list[tuple[str, Path]]:
+    """Return `(plugin_name, src_plugin_js)` pairs for `dashboard_home` local plugins with a desktop UI."""
+    entries: list[tuple[str, Path]] = []
+    for plugin, spec in plugin_specs().items():
+        if not spec.get("dashboard_home"):
+            continue
+        src = _local_plugin_desktop_bundle(spec)
+        if src is not None:
+            entries.append((plugin, src))
+    return entries
+
+
+def desktop_plugin_drift(home: Path) -> list[str]:
+    """Report missing, outdated, marker-tainted, or retired standalone desktop plugins."""
+    drift: list[str] = []
+    desktop_root = Path(home) / "desktop-plugins"
+    for retired in RETIRED_DESKTOP_PLUGINS:
+        retired_path = desktop_root / retired
+        if retired_path.is_symlink() or retired_path.exists():
+            drift.append(f"default: retired desktop-plugin {retired} present")
+    for plugin, src in _standalone_desktop_plugins():
+        dest_dir = desktop_root / plugin
+        dest = dest_dir / "plugin.js"
+        marker = dest_dir / DESKTOP_PLUGIN_PACKAGE_MARKER
+        if not dest.is_file() or dest.is_symlink():
+            drift.append(f"default: desktop-plugin {plugin} missing or symlinked")
+        else:
+            want_bytes = src.read_bytes()
+            have_bytes = dest.read_bytes()
+            if have_bytes != want_bytes:
+                want_sha = hashlib.sha256(want_bytes).hexdigest()[:12]
+                have_sha = hashlib.sha256(have_bytes).hexdigest()[:12]
+                drift.append(f"default: desktop-plugin {plugin} at {have_sha} (want {want_sha})")
+        if marker.is_symlink() or marker.exists():
+            drift.append(f"default: desktop-plugin {plugin} has package marker {DESKTOP_PLUGIN_PACKAGE_MARKER}")
+    return drift
+
+
+def apply_desktop_plugin(home: Path) -> list[str]:
+    """Converge standalone desktop plugin bundles in `<home>/desktop-plugins/` without package markers."""
+    changes: list[str] = []
+    desktop_root = Path(home) / "desktop-plugins"
+    for retired in RETIRED_DESKTOP_PLUGINS:
+        if _remove_path(desktop_root / retired):
+            changes.append(f"default: retired desktop-plugin {retired} removed")
+    for plugin, src in _standalone_desktop_plugins():
+        dest_dir = desktop_root / plugin
+        dest = dest_dir / "plugin.js"
+        marker = dest_dir / DESKTOP_PLUGIN_PACKAGE_MARKER
+        want_bytes = src.read_bytes()
+        needs_copy = not dest.is_file() or dest.is_symlink() or dest.read_bytes() != want_bytes
+        has_marker = marker.is_symlink() or marker.exists()
+        if needs_copy or has_marker:
+            install_desktop_plugin(home, link=False, plugin_name=plugin, src=src)
+            if needs_copy:
+                sha12 = hashlib.sha256(want_bytes).hexdigest()[:12]
+                changes.append(f"default: desktop-plugin {plugin} @ {sha12}")
+            if has_marker:
+                changes.append(f"default: desktop-plugin {plugin} cleared package marker")
+    return changes
+
+
+def install_desktop_plugin(
+    home: Path,
+    *,
+    link: bool = False,
+    plugin_name: str = "aitown-governance",
+    src: Path | None = None,
+) -> dict[str, str]:
     """Install only `plugin/desktop/plugin.js` as a standalone Desktop plugin.
 
-    Omitting `.hermes-package.json` ensures Hermes Desktop treats this directory
-    as a manually installed plugin (preserving it across remote Rescans).
+    Omitting `.hermes-package.json` ensures Hermes Desktop and the Webapp treat this
+    directory as a manually installed plugin (auto-enabled per `defaultEnabled` and
+    preserved across rescans), while cleaning retired legacy desktop plugins.
     """
-    src = REPO / "plugin" / "desktop" / "plugin.js"
-    if not src.is_file():
-        raise FileNotFoundError(f"missing desktop plugin bundle: {src}")
-    dest_dir = Path(home) / "desktop-plugins" / "aitown-governance"
+    src_path = src if src is not None else (REPO / "plugin" / "desktop" / "plugin.js")
+    if not src_path.is_file():
+        raise FileNotFoundError(f"missing desktop plugin bundle: {src_path}")
+    desktop_root = Path(home) / "desktop-plugins"
+    for retired in RETIRED_DESKTOP_PLUGINS:
+        _remove_path(desktop_root / retired)
+    dest_dir = desktop_root / plugin_name
     dest_dir.mkdir(parents=True, exist_ok=True)
+    _remove_path(dest_dir / DESKTOP_PLUGIN_PACKAGE_MARKER)
     dest = dest_dir / "plugin.js"
-    if dest.is_symlink() or dest.exists():
-        dest.unlink()
+    _remove_path(dest)
     if link:
-        dest.symlink_to(src.resolve())
+        dest.symlink_to(src_path.resolve())
     else:
-        shutil.copy2(src, dest)
-        dest.chmod(0o644)
+        shutil.copyfile(src_path, dest)
+        os.chmod(dest, 0o644)
     return {
         "action": "desktop-install",
         "mode": "symlink" if link else "copy",
-        "source": str(src),
+        "source": str(src_path),
         "dest": str(dest),
     }
 
