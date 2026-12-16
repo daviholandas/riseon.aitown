@@ -400,7 +400,9 @@ def test_local_governance_plugin_is_readonly_everywhere_and_digest_ignores_pycac
         (stage / "__pycache__").mkdir(exist_ok=True)
         (stage / "__pycache__" / "x.pyc").write_bytes(b"junk")
         assert installer.tree_digest(stage) == installer.tree_digest(src)
-        assert installer.plugin_want(installer.plugin_specs()["aitown-governance"]) == installer.tree_digest(src)
+        assert installer.plugin_want(installer.plugin_specs()["aitown-governance"]) == installer.tree_digest(
+            src, exclude=("desktop",)
+        )
     finally:
         installer.shutil.rmtree(stage.parent)
 
@@ -512,18 +514,27 @@ def test_retired_profile_missing_propagates_purge_failure(tmp_path, monkeypatch)
 
 
 def test_desktop_install_copies_and_links_without_package_marker(tmp_path):
+    dest_dir = tmp_path / "desktop-plugins" / "aitown-governance"
+    dest_dir.mkdir(parents=True)
+    marker = dest_dir / ".hermes-package.json"
+    marker.write_text('{"package": "aitown-governance"}\n', encoding="utf-8")
+    retired_dir = tmp_path / "desktop-plugins" / "riseon-governance"
+    retired_dir.mkdir(parents=True)
+    (retired_dir / "plugin.js").write_text("export default { id: 'riseon-governance' };\n", encoding="utf-8")
+
     res_copy = installer.install_desktop_plugin(tmp_path, link=False)
-    dest = tmp_path / "desktop-plugins" / "aitown-governance" / "plugin.js"
+    dest = dest_dir / "plugin.js"
     assert dest.is_file() and not dest.is_symlink()
     assert res_copy["mode"] == "copy"
-    assert not (dest.parent / ".hermes-package.json").exists()
+    assert not marker.exists()
+    assert not retired_dir.exists()
     assert dest.read_text(encoding="utf-8") == (REPO / "plugin" / "desktop" / "plugin.js").read_text(encoding="utf-8")
 
     res_link = installer.install_desktop_plugin(tmp_path, link=True)
     assert res_link["mode"] == "symlink"
     assert dest.is_symlink()
     assert dest.resolve() == (REPO / "plugin" / "desktop" / "plugin.js").resolve()
-    assert not (dest.parent / ".hermes-package.json").exists()
+    assert not marker.exists()
 
 
 def test_dashboard_home_local_plugin_applied_and_drift_checked(tmp_path):
@@ -550,14 +561,131 @@ def test_dashboard_home_local_plugin_applied_and_drift_checked(tmp_path):
     before = [d for d in installer.drift_report(h, [], False) if "aitown-governance" in d]
     assert any("default: plugin aitown-governance at none" in d for d in before)
     assert any("default: plugin aitown-governance not enabled" in d for d in before)
+    assert any("default: desktop-plugin aitown-governance missing or symlinked" in d for d in before)
 
     changes = installer.apply_plugins(h, [])
     assert any("default: plugin aitown-governance @" in c for c in changes)
     assert "default: plugin aitown-governance enabled" in changes
+    assert any("default: desktop-plugin aitown-governance @" in c for c in changes)
     assert (tmp_path / "plugins" / "aitown-governance" / "dashboard" / "plugin_api.py").is_file()
+    assert not (tmp_path / "plugins" / "aitown-governance" / "desktop").exists()
+    desktop_js = tmp_path / "desktop-plugins" / "aitown-governance" / "plugin.js"
+    assert desktop_js.is_file() and not desktop_js.is_symlink()
+    assert not (tmp_path / "desktop-plugins" / "aitown-governance" / ".hermes-package.json").exists()
 
     after = [d for d in installer.drift_report(h, [], False) if "aitown-governance" in d]
     assert after == []
+
+
+def test_apply_plugins_strips_desktop_subdir_and_maintains_standalone_desktop_plugin(tmp_path, monkeypatch):
+    class FakeHermes(installer.Hermes):
+        def __init__(self, home):
+            super().__init__("hermes", home)
+
+        def run(self, *args, **kwargs):
+            if len(args) >= 5 and args[0] == "-p" and args[2:4] == ("plugins", "enable"):
+                cfg_path = self.profile_dir(args[1]) / "config.yaml"
+                data = yaml.safe_load(cfg_path.read_text(encoding="utf-8")) if cfg_path.is_file() else {}
+                plugins = data.setdefault("plugins", {})
+                enabled = list(plugins.get("enabled") or [])
+                if args[4] not in enabled:
+                    enabled.append(args[4])
+                plugins["enabled"] = enabled
+                cfg_path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+            return ""
+
+    h = FakeHermes(tmp_path)
+    (tmp_path / "config.yaml").write_text(yaml.safe_dump({"plugins": {"enabled": []}}), encoding="utf-8")
+    profiles = ["architect-lead", "engineer", "reviewer"]
+    for prof in profiles:
+        pdir = h.profile_dir(prof)
+        pdir.mkdir(parents=True)
+        (pdir / "config.yaml").write_text(yaml.safe_dump({"plugins": {"enabled": []}}), encoding="utf-8")
+
+    # Seed pre-fix state: desktop/ inside plugins/aitown-governance/, .hermes-package.json,
+    # stale desktop-plugins/aitown-governance/plugin.js, and legacy desktop-plugins/riseon-governance/.
+    for pdir in [tmp_path, *(h.profile_dir(p) for p in profiles)]:
+        stale_desktop = pdir / "plugins" / "aitown-governance" / "desktop"
+        stale_desktop.mkdir(parents=True)
+        (stale_desktop / "plugin.js").write_text("stale\n", encoding="utf-8")
+
+    dp_dir = tmp_path / "desktop-plugins" / "aitown-governance"
+    dp_dir.mkdir(parents=True)
+    (dp_dir / "plugin.js").write_text("outdated-bundle\n", encoding="utf-8")
+    (dp_dir / ".hermes-package.json").write_text('{"package": "aitown-governance"}\n', encoding="utf-8")
+    legacy_dp = tmp_path / "desktop-plugins" / "riseon-governance"
+    legacy_dp.mkdir(parents=True)
+    (legacy_dp / "plugin.js").write_text("legacy\n", encoding="utf-8")
+
+    local_only_specs = {
+        k: v for k, v in installer.plugin_specs().items() if str(v.get("source", "")).startswith("local:")
+    }
+    monkeypatch.setattr(installer, "plugin_specs", lambda: local_only_specs)
+
+    before_drift = installer.drift_report(h, profiles, False)
+    assert any("default: retired desktop-plugin riseon-governance present" == d for d in before_drift)
+    assert any("default: desktop-plugin aitown-governance has package marker" in d for d in before_drift)
+    assert any("default: desktop-plugin aitown-governance at" in d for d in before_drift)
+
+    changes = installer.apply_plugins(h, profiles)
+    assert "default: retired desktop-plugin riseon-governance removed" in changes
+    assert any("default: desktop-plugin aitown-governance @" in c for c in changes)
+    assert "default: desktop-plugin aitown-governance cleared package marker" in changes
+
+    for pdir in [tmp_path, *(h.profile_dir(p) for p in profiles)]:
+        assert not (pdir / "plugins" / "aitown-governance" / "desktop").exists()
+        assert (pdir / "plugins" / "aitown-governance" / "dashboard" / "plugin_api.py").is_file()
+
+    dest_js = dp_dir / "plugin.js"
+    want_js = (REPO / "plugin" / "desktop" / "plugin.js").read_text(encoding="utf-8")
+    assert dest_js.is_file() and not dest_js.is_symlink()
+    assert dest_js.read_text(encoding="utf-8") == want_js
+    assert not (dp_dir / ".hermes-package.json").exists()
+    assert not legacy_dp.exists()
+
+    # After apply_plugins: zero plugin/desktop-plugin drift, idempotent second run.
+    def _plugin_drift():
+        return [
+            d for d in installer.drift_report(h, profiles, False)
+            if "plugin " in d or "desktop-plugin " in d
+        ]
+
+    assert _plugin_drift() == []
+    assert installer.apply_plugins(h, profiles) == []
+
+    # Vector 1: re-introducing .hermes-package.json is flagged and removed idempotently.
+    (dp_dir / ".hermes-package.json").write_text('{"package": "aitown-governance"}\n', encoding="utf-8")
+    assert any("has package marker" in d for d in _plugin_drift())
+    assert installer.apply_plugins(h, profiles) == ["default: desktop-plugin aitown-governance cleared package marker"]
+    assert _plugin_drift() == []
+
+    # Vector 2: replacing plugin.js with a symlink is flagged and replaced with a regular file.
+    dest_js.unlink()
+    dest_js.symlink_to((REPO / "plugin" / "desktop" / "plugin.js").resolve())
+    assert any("missing or symlinked" in d for d in _plugin_drift())
+    assert any("default: desktop-plugin aitown-governance @" in c for c in installer.apply_plugins(h, profiles))
+    assert dest_js.is_file() and not dest_js.is_symlink()
+    assert _plugin_drift() == []
+
+    # Vector 3: stale plugins/aitown-governance/desktop/ inside default or profile triggers drift & cleanup.
+    for pdir in (tmp_path, h.profile_dir("engineer")):
+        d = pdir / "plugins" / "aitown-governance" / "desktop"
+        d.mkdir(parents=True)
+        (d / "plugin.js").write_text(want_js, encoding="utf-8")
+    drift_sub = _plugin_drift()
+    assert any(d.startswith("default: plugin aitown-governance") for d in drift_sub)
+    assert any(d.startswith("engineer: plugin aitown-governance") for d in drift_sub)
+    installer.apply_plugins(h, profiles)
+    assert not (tmp_path / "plugins" / "aitown-governance" / "desktop").exists()
+    assert not (h.profile_dir("engineer") / "plugins" / "aitown-governance" / "desktop").exists()
+    assert _plugin_drift() == []
+
+    # Vector 4: re-creating legacy riseon-governance/ is flagged and removed.
+    legacy_dp.mkdir(parents=True)
+    (legacy_dp / "plugin.js").write_text("legacy\n", encoding="utf-8")
+    assert "default: retired desktop-plugin riseon-governance present" in _plugin_drift()
+    assert installer.apply_plugins(h, profiles) == ["default: retired desktop-plugin riseon-governance removed"]
+    assert _plugin_drift() == []
 
 
 def test_sync_profile_credentials_and_apply_home(tmp_path):
