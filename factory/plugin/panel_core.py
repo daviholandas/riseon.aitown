@@ -552,7 +552,7 @@ def _detect_profile_oauth_providers(ctx: FactoryContext, profile_name: str) -> l
 
 
 def _clear_repo_cache() -> None:
-    """Clear the Forgejo repository discovery cache (intended for tests)."""
+    """Invalidate Forgejo repository discovery after a repository import."""
     with _REPO_CACHE_LOCK:
         _REPO_CACHE["key"] = None
         _REPO_CACHE["expires_at"] = 0.0

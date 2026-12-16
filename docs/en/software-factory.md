@@ -35,6 +35,24 @@ Verify the managed profiles and governance plugins from the CLI (the execution m
 ./bin/aitown factory sync
 ```
 
+### Onboard a remote Git repository
+
+Ask the Architect Lead to onboard a repository using its HTTPS URL, paste the URL into **Flow & Sandboxes → Repo onboarding** in the Factory panel, or run:
+
+```text
+/factory_launch repo-onboarding https://github.com/example/project
+```
+
+Forgejo creates a private copy in the configured organization, protects its default branch, and checks the Factory identities' access. The workflow creates an engineer card on the selected Kanban board. The engineer proposes `AGENTS.md`, project tasks, `.spec/` and CI in a Draft PR for human merge. A retry reuses a private destination imported from the same URL and any non-archived onboarding card on that board. A destination with the same name and a different origin requires an operator decision.
+
+The default Forgejo setup provisions the private `riseon` organization during **Provision Forgejo bots & Wave-2 secrets**. The dedicated `factory-import-bot` owns that organization and gets a `write:repository` token. The Lead and reviewer get read access and the engineer gets write access to all its repositories through Forgejo teams.
+
+On an existing deployment, run `./bin/aitown configure secrets bootstrap-forgejo --via-ssh-port-forward` and apply the resulting `hub-hermes-env` profile to the Hub. The command reuses a valid import token and preserves unrelated settings in the encrypted profile. If an earlier setup used `factory-imports`, move the importer into the private `riseon` organization before running bootstrap. See the [secrets runbook](runbooks/secrets.md).
+
+By default, public HTTPS repositories on GitHub, GitLab.com, and Codeberg are accepted. To add a trusted public Git host, update `AITOWN_FORGEJO_IMPORT_HOSTS` in the Hub profile and `migrations.ALLOWED_DOMAINS` in the [Forgejo application](../../spoke/clusters/main/forge/forgejo.yaml). Use the canonical repository URL because Git redirects are disabled on Forgejo.
+
+This path imports Git history as a one-time copy. For authenticated source repositories, import through the Forgejo operator UI first and launch `repo-onboarding` with the destination `owner/repo`. The operator activates Woodpecker after reviewing the pipeline.
+
 ### Hermes Mobile App Connector, Google Gemini & Claude Subscription Authentication
 
 - **Hermes Mobile (`hermes-mobile-app-connector`):** Enabled only on `architect-lead` and `default` dashboard home (never on `engineer` or `reviewer` workers). Pair the companion iOS/Android app strictly over the Tailscale-only dashboard URL (`https://hermes.internal.<domain>`). `hub/images/hermes/Dockerfile` pre-installs `cryptography>=50,<51` for AES-256-GCM encrypted push previews.

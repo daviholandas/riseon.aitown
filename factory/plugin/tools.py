@@ -192,9 +192,9 @@ def factory_launch_workflow(args: dict, **kwargs) -> str:
         description = str(args.get("description") or "").strip()
         board = str(args.get("board") or "").strip() or None
         auto_dispatch = bool(args.get("auto_dispatch", True))
-        if not summary:
-            return _err("`summary` obrigatório")
         if tpl_id == "card":
+            if not summary:
+                return _err("`summary` obrigatório")
             assignee = str(args.get("assignee") or "engineer").strip()
             body = (f"Repo: {repo}\n\n" if repo else "") + description
             return _ok(cp.create_card(ctx, title=summary, body=body.strip() or None, assignee=assignee, board=board))
@@ -587,6 +587,7 @@ def handle_factory_slash_command(raw_args: str = "", session_key: str = "", *, h
             "• `/factory_new_board` (`/factory new-board <slug> [nome]`) — Cria e ativa um novo board\n"
             "• `/factory_card` (`/factory card <engineer|reviewer> | <título> [| <descrição>]`) — Cria cartão\n"
             "• `/factory_launch` (`/factory launch <template> <owner/repo|-> | <resumo> [| <descrição>]`) — Lança workflow\n"
+            "• `/factory launch repo-onboarding https://github.com/owner/repo` — Importa para o Forgejo e lança o onboarding\n"
             "• `/factory_approve` (`/factory approve <task_id> [nota]`) — Aprova e conclui gate/cartão como operador\n"
             "• `/factory_unblock` (`/factory unblock <task_id> [nota]`) — Destrava cartão bloqueado\n"
             "• `/factory_promote` (`/factory promote <task_id> [--assignee engineer|reviewer] [--unlink] [nota]`) — Promove cartão para READY\n"
@@ -666,17 +667,19 @@ def handle_factory_slash_command(raw_args: str = "", session_key: str = "", *, h
             raw_after = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
             parts = [p.strip() for p in raw_after.split("|")]
             head = parts[0].split() if parts else []
-            if len(head) < 1 or len(parts) < 2 or not parts[1]:
+            remote_onboarding = len(head) == 2 and head[0] == "repo-onboarding" and head[1].startswith("https://")
+            summary = parts[1] if len(parts) > 1 else ""
+            if not head or (not summary and not remote_onboarding):
                 tpls = ", ".join(t["id"] for t in (cp.get_workflows(ctx).get("templates") or []))
-                return f"Uso: `/factory launch <template> <owner/repo|-> | <resumo> [| <descrição>]`\nTemplates: `{tpls}`"
+                return f"Uso: `/factory launch <template> <owner/repo|-> | <resumo> [| <descrição>]`\nOnboarding remoto: `/factory launch repo-onboarding <URL HTTPS>`\nTemplates: `{tpls}`"
             tpl_id = head[0]
             repo = "" if (len(head) < 2 or head[1] == "-") else head[1]
-            summary = parts[1]
             desc = parts[2] if len(parts) > 2 else ""
             res = cp.launch_workflow(ctx, template_id=tpl_id, summary=summary, repo=repo, description=desc, auto_dispatch=True)
             cards = res.get("cards") or []
             ids = " → ".join(f"#{c['id']} ({c['assignee']})" for c in cards)
-            return redact(f"🚀 Workflow `{tpl_id}` lançado: {ids}")
+            destination = f" em `{res['repository']['repo']}`" if res.get("repository") else ""
+            return redact(f"🚀 Workflow `{tpl_id}` lançado{destination}: {ids}")
 
         if cmd in {"approve", "unblock", "review", "changes"}:
             if not rest:
