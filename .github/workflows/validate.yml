@@ -90,5 +90,5 @@ jobs:
         run: bash scripts/validate.sh scan trivy
       - name: kubeconform (spoke/)
         run: bash scripts/validate.sh scan kubeconform
-      - name: osv-scanner (go.mod and factory/uv.lock)
+      - name: osv-scanner (Go modules and Factory lockfile)
         run: bash scripts/validate.sh scan osv-scanner

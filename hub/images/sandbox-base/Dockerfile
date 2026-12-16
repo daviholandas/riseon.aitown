@@ -1,17 +1,26 @@
 # Multi-stack gVisor (runsc) worker sandbox image for engineer & reviewer tasks.
+FROM golang:1.27.5-alpine3.25@sha256:373193bcdbf03ded14f4fce730caddd5fd877bebf719d7829c50a75589e45c8d AS cli-builder
+
+ENV CGO_ENABLED=0 GOTOOLCHAIN=local
+WORKDIR /src
+COPY hub/images/sandbox-base/tools/go.mod hub/images/sandbox-base/tools/go.sum ./
+RUN go mod download && go mod verify
+
+# Build with the patched Go standard library and the modules locked for this image.
+RUN --network=none set -eu; \
+    gh_version="$(go list -mod=readonly -m -f '{{.Version}}' github.com/cli/cli/v2)"; \
+    gitleaks_version="$(go list -mod=readonly -m -f '{{.Version}}' github.com/zricethezav/gitleaks/v8)"; \
+    tea_version="$(go list -mod=readonly -m -f '{{.Version}}' gitea.dev/tea)"; \
+    go build -mod=readonly -trimpath -ldflags "-s -w -X github.com/cli/cli/v2/internal/build.Version=${gh_version#v}" -o /out/gh github.com/cli/cli/v2/cmd/gh; \
+    go build -mod=readonly -trimpath -ldflags "-s -w -X github.com/zricethezav/gitleaks/v8/version.Version=${gitleaks_version#v}" -o /out/gitleaks github.com/zricethezav/gitleaks/v8; \
+    go build -mod=readonly -trimpath -ldflags "-s -w -X gitea.dev/tea/modules/version.Version=${tea_version#v}" -o /out/tea gitea.dev/tea
+
 FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 
 ARG MISE_VERSION=2026.12.6
 ARG MISE_SHA256=073b574ef96a105ce36b0a7cfd714f5f2030b4da6639a5189e08cf95d32377a8
-ARG GH_VERSION=2.106.1
-ARG GH_SHA256=1bbab1a7006c882dcfb729ea48dd592958b0a681b38da26692018f941955266d
-ARG GITLEAKS_VERSION=8.30.1
-ARG GITLEAKS_SHA256=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
-# Forgejo CLI used by the engineer/reviewer skills (`tea pulls create`, `tea pr`).
-ARG TEA_VERSION=0.16.0
-ARG TEA_SHA256=9c142c8a0b31485eea2387031c1c404f12b7141075eb4ffbd7ced49441590636
 
 # `apt-get upgrade` pulls security fixes published after the pinned base digest (the CI image scan gates this).
 RUN DEBIAN_FRONTEND=noninteractive apt-get update && \
@@ -41,23 +50,10 @@ RUN tmpdir="$(mktemp -d)"; \
     echo "${MISE_SHA256}  ${tmpdir}/mise.tar.gz" | sha256sum -c -; \
     mkdir -p "${tmpdir}/mise"; \
     tar -xzf "${tmpdir}/mise.tar.gz" -C "${tmpdir}/mise" mise/bin/mise; \
-    install -m 0755 "${tmpdir}/mise/mise/bin/mise" /usr/local/bin/mise; \
-    curl -fsSL --retry 3 --max-time 300 -o "${tmpdir}/gh.tar.gz" \
-      "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_amd64.tar.gz"; \
-    echo "${GH_SHA256}  ${tmpdir}/gh.tar.gz" | sha256sum -c -; \
-    mkdir -p "${tmpdir}/gh"; \
-    tar -xzf "${tmpdir}/gh.tar.gz" -C "${tmpdir}/gh" "gh_${GH_VERSION}_linux_amd64/bin/gh"; \
-    install -m 0755 "${tmpdir}/gh/gh_${GH_VERSION}_linux_amd64/bin/gh" /usr/local/bin/gh; \
-    curl -fsSL --retry 3 --max-time 300 -o "${tmpdir}/gitleaks.tar.gz" \
-      "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"; \
-    echo "${GITLEAKS_SHA256}  ${tmpdir}/gitleaks.tar.gz" | sha256sum -c -; \
-    mkdir -p "${tmpdir}/gitleaks"; \
-    tar -xzf "${tmpdir}/gitleaks.tar.gz" -C "${tmpdir}/gitleaks" gitleaks; \
-    install -m 0755 "${tmpdir}/gitleaks/gitleaks" /usr/local/bin/gitleaks; \
-    curl -fsSL --retry 3 --max-time 300 -o "${tmpdir}/tea" \
-      "https://dl.gitea.com/tea/${TEA_VERSION}/tea-${TEA_VERSION}-linux-amd64"; \
-    echo "${TEA_SHA256}  ${tmpdir}/tea" | sha256sum -c -; \
-    install -D -m 0755 "${tmpdir}/tea" /usr/local/libexec/aitown/tea
+    install -m 0755 "${tmpdir}/mise/mise/bin/mise" /usr/local/bin/mise
+
+COPY --from=cli-builder /out/gh /out/gitleaks /usr/local/bin/
+COPY --from=cli-builder /out/tea /usr/local/libexec/aitown/tea
 
 # tea logs in from GITEA_INSTANCE_URL + GITEA_TOKEN (no config file, nothing written to $HOME). The sandbox provider
 # forwards the acting role's forge identity as AITOWN_FORGEJO_URL + AITOWN_FORGE_TOKEN, so map them per invocation.
