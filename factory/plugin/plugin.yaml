@@ -16,5 +16,6 @@ provides_tools:
   - factory_dispatch_control
   - factory_launch_workflow
   - factory_migrate_repository
+  - factory_github_integration
 provides_hooks:
   - pre_tool_call

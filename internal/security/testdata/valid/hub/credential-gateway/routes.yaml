@@ -25,3 +25,16 @@ routes:
         /v2/search: [query, limit, origin]
         /v2/scrape: [url, formats, timeout, origin]
       trusted_hosts: [docs.python.org]
+  - name: forgejo-import
+    upstream_env: AITOWN_FORGEJO_IMPORT_UPSTREAM
+    credential_env: AITOWN_FORGEJO_IMPORT_TOKEN
+    inject: token
+    methods: [GET, POST]
+    tailnet: true
+    paths: [/api/v1/repos/migrate, /integration, /refresh]
+    migration:
+      github_app:
+        app_id_env: AITOWN_IMPORT_GITHUB_APP_ID
+        installation_id_env: AITOWN_IMPORT_GITHUB_INSTALLATION_ID
+        private_key_env: AITOWN_IMPORT_GITHUB_APP_PRIVATE_KEY
+      organization_env: AITOWN_FORGEJO_IMPORT_ORG

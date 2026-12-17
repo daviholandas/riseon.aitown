@@ -37,7 +37,7 @@ Verify the managed profiles and governance plugins from the CLI (the execution m
 
 ### Migrate and onboard a remote Git repository
 
-Migration and onboarding are separate actions. In **Flow & Sandboxes → Migrar repositório externo**, paste a public HTTPS Git URL, or ask the Architect Lead to migrate it:
+Migration and onboarding are separate actions. In **Flow & Sandboxes → Migrar repositório externo**, paste a public HTTPS Git URL, or ask the Architect Lead to migrate it (private GitHub sources need the [one-time operator approval below](#import-a-private-github-repository)):
 
 ```text
 /factory migrate https://github.com/example/project
@@ -59,7 +59,50 @@ On an existing deployment, run `./bin/aitown configure secrets bootstrap-forgejo
 
 By default, public HTTPS repositories on GitHub, GitLab.com, and Codeberg are accepted. To add a trusted public Git host, update `AITOWN_FORGEJO_IMPORT_HOSTS` in the Hub profile and `migrations.ALLOWED_DOMAINS` in the [Forgejo application](../../spoke/clusters/main/forge/forgejo.yaml). Use the canonical repository URL because Git redirects are disabled on Forgejo.
 
-This path imports Git history as a one-time copy. For authenticated source repositories, import through the Forgejo operator UI first and launch `repo-onboarding` with the destination `owner/repo`. The operator activates Woodpecker after reviewing the pipeline.
+This path imports Git history as a one-time copy. The operator activates Woodpecker after reviewing the pipeline.
+
+### Import a private GitHub repository
+
+Connect a GitHub App once, then manage repository access in the App installation on GitHub. Factory agents, the Integrations tab and the migration selector share the installation catalog. There is no second repository allowlist in aitown and no `--github-repo` setup flag.
+
+1. Create a dedicated GitHub App with `Contents: read` and the implicit `Metadata: read`, no write, workflows, administration or organization permissions. Disable webhooks; no public callback is needed. Install on the source account using **Only select repositories**. Keep the RSA PEM key outside the repository.
+2. On the workstation, run the guided connection:
+
+   ```bash
+   ./bin/aitown configure integrations github
+   ```
+
+   The assistant asks for the App ID and local PEM path, validates the App, discovers installations and lets you choose the account. You do not type an installation ID or repository list. It encrypts the identity/key in SOPS and reports that Hub application is pending; it neither applies secrets nor migrates repositories. See `--help` for the noninteractive `--json` path.
+   For automation, use the noninteractive equivalent (when only one installation qualifies):
+
+   ```bash
+   ./bin/aitown configure integrations github \
+     --app-id APP_ID --private-key-file /secure/path/app.pem --json
+   ```
+
+   If several accounts qualify, add `--installation-account ACCOUNT`. No repository name is needed.
+
+3. Deliver the matching signed gateway image and `routes.yaml` together, apply the Hub profile with `aitown configure secrets apply --target hub`, then recreate the gateway and Hermes. The prior binary rejects the new route schema. Hermes receives only `AITOWN_FORGEJO_IMPORT_GATEWAY_URL` for this connection.
+
+The **Integrations** tab shows the App, connected account, status, available repositories and last refresh. **Refresh** reloads the catalog; **Manage access on GitHub** opens the installation settings. Adding or removing selected repositories on GitHub requires no aitown configuration change or container restart. This first version connects one App installation.
+
+In **Flow & Sandboxes**, choose **Private GitHub**, search for the repository and explicitly migrate it. The Lead can use `factory_github_integration(refresh=true)` to discover the same sources and `factory_migrate_repository(source_url, source_auth='github')` to import. Public HTTPS migration remains unchanged. Migration creates no Kanban card and launches no onboarding.
+
+The gateway uses a metadata-only discovery token to paginate the installation catalog and verifies current installation membership before every migration, including when a clone token is cached. GitHub outages, removed access, a suspended installation or insufficient permissions block the operation before Forgejo. It mints a token limited to the chosen repository with `contents: read`, never returns credentials to the caller, and forces a private non-mirror destination in the import organization. Infrastructure/governance repositories remain blocked by platform policy even when selected in GitHub.
+
+SOPS stores `AITOWN_IMPORT_GITHUB_APP_ID`, `AITOWN_IMPORT_GITHUB_INSTALLATION_ID` and `AITOWN_IMPORT_GITHUB_APP_PRIVATE_KEY` (base64 PEM); the existing Forgejo organization/importer token come from `hub-hermes-env`. Repository names are discovered at runtime. Reconnecting removes the obsolete PAT and repository-list fields from both `data` and `stringData`. Reprovisioning restores the connection and rebuilds the catalog without recreating the App.
+
+The App key remains a long-lived secret; rotate it through the workstation assistant, apply and recreate the gateway, then revoke the old key in GitHub. Suspend or uninstall the App installation to block GitHub access. Neither the browser nor Hermes/worker containers receive the App key or source tokens. Hermes retains its existing Forgejo importer token for metadata and protection steps.
+
+An existing empty destination remains blocked for separate recovery; reconnecting the App never deletes, recreates or fills it implicitly. Onboarding is a separate action after verification, and merges remain human decisions.
+
+### Recover a partial migration
+
+A failed migration can leave a private, empty destination. A private-source import does not change this rule. Retrying must not delete, recreate or silently populate an existing repository. Keep the incident card blocked with no dispatch. The operator diagnoses the Forgejo server's migration logs and source Git reachability outside the agent container; a denied CONNECT from Hermes does not establish why Forgejo failed.
+
+Record the destination repository ID, visibility, original source and existing refs before recovery. Preserve that identity. Reconcile all source branches and tags by object ID, confirm the default branch exists, then verify protection against direct pushes and the Lead/reviewer read and engineer write permissions. Any deletion or replacement requires separate operator authorization. Start onboarding only after the repository passes the read-only readiness gate. Merge remains a human decision.
+
+Migration errors expose a bounded diagnostic category and recovery instructions rather than echoing untrusted server response bodies or credentials. Unknown failures need operator investigation; retries on an empty destination report recovery required.
 
 ### Hermes Mobile App Connector, Google Gemini & Claude Subscription Authentication
 
@@ -82,7 +125,7 @@ This path imports Git history as a one-time copy. For authenticated source repos
 
 ### Webapp / Desktop Control Panel v2 Frontend (`factory/plugin/desktop/plugin.js`)
 
-- **Six DevSecOps views (`@hermes/plugin-sdk`, plain ESM, zero build step):** Organizes the Control Tower at `/factory` into **Attention & Decisions**, **Flow & Sandboxes**, **Delivery**, **Monitor**, **Agents & Budgets**, and **DORA+Sec Metrics**, preceded by a persistent 6-card Hero Strip and Tailnet quick-link buttons (`Kanban`, `Forgejo`, `Woodpecker CI`, `Argo CD`, `Grafana`, `Komodo`).
+- **Seven DevSecOps views (`@hermes/plugin-sdk`, plain ESM, zero build step):** Organizes the Control Tower at `/factory` into **Attention & Decisions**, **Flow & Sandboxes**, **Delivery**, **Monitor**, **Agents & Budgets**, **Integrations**, and **DORA+Sec Metrics**, preceded by a persistent 6-card Hero Strip and Tailnet quick-link buttons (`Kanban`, `Forgejo`, `Woodpecker CI`, `Argo CD`, `Grafana`, `Komodo`).
 - **Native Kanban governance badges (`KANBAN_CARD_AREAS.badges`):** Enriches cards on Hermes's native `/kanban` board synchronously (up to 2 chips per card) with budget kill-switch halts, meso-loop escalations, `CI-fix`/`review` loop meters, pending CI indicators, parent blockers, risk class, and DevSecOps track.
 - **Full card & operational dialogs (zero `window.prompt`/`window.confirm`):** Uses SDK `ConfirmDialog` and Radix `Dialog` modals for Card Detail inspection (`Descrição`, `Comentários`, `Execuções`, `Eventos`, PR/CI status, per-card budget), Board creation/switching, ad-hoc card creation, confirmation-guarded gVisor sandbox termination (`DELETE /sandboxes/{sandbox_id}`), and confirmation-guarded budget kill-switch clearing (`POST /budgets/clear`).
 - **Monitor → Plan, subscriptions & inline SVG charts:** Surfaces Monitor signal sources (`VictoriaMetrics`, `Argo CD`, `K8s Events`, `Renovate`, `Forge PRs`) with dry-run/run triage controls, auxiliary model tuning supporting `google-ai-ultra` and `claude-subscription-directsdk-experimental`, and theme-token (`var(--ui-*)`) SVG charts for Kanban distribution and dispatch run history.

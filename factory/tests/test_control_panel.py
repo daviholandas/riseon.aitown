@@ -521,13 +521,14 @@ def test_manifest_is_backend_only_and_web_frontend_is_retired():
 def test_desktop_plugin_defines_devsecops_control_tower_views():
     desk_js = (PLUGIN_DIR / "desktop" / "plugin.js").read_text(encoding="utf-8")
     tabs_block = re.search(r"const TABS = \[(.*?)\];", desk_js, re.S).group(1)
-    assert re.findall(r'id: "([a-z]+)"', tabs_block) == ["attention", "flow", "delivery", "monitor", "agents", "metrics"]
+    assert re.findall(r'id: "([a-z]+)"', tabs_block) == ["attention", "flow", "delivery", "monitor", "agents", "integrations", "metrics"]
     for label in (
         "Atenção & Decisões",
         "Fluxo & Sandboxes",
         "Entrega",
         "Monitor",
         "Agentes & Orçamentos",
+        "Integrações",
         "Métricas DORA+Sec",
     ):
         assert label in tabs_block
@@ -2171,7 +2172,8 @@ def test_create_card_goal_mode_defaults_and_overrides(tmp_path):
     assert "goal_mode" not in lead_card
 
 
-def test_launch_workflow_single_card_review_and_sdlc_metadata(tmp_path):
+def test_launch_workflow_single_card_review_and_sdlc_metadata(tmp_path, monkeypatch):
+    monkeypatch.setattr(cp.boards, "verify_onboarding_target", lambda repo: {"repo": repo})
     fake_kb = FakeKanban()
     ctx = _make_ctx(tmp_path, kanban=fake_kb)
 

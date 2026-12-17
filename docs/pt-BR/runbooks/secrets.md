@@ -117,6 +117,42 @@ Após sincronizar o RBAC do Spoke e criar os perfis `hub-credential-gateway` e `
 
 Publique uma imagem assinada do credential-gateway com suporte a `ca_env` e `query_params` junto das rotas atualizadas. O binário antigo rejeita esses campos. Aplique o perfil do Spoke e reinicie `monitoring/vmauth-ingest`; publique a HTTPRoute interna de consulta por GitOps. Depois sincronize o Hub, aplique seu perfil e recrie `credential-gateway` e Hermes com a imagem assinada correspondente. As abas Monitor e Entrega não exigem kubeconfig ou `kubectl` no Hermes.
 
+### Importação de repositório privado do GitHub
+
+Conecte um GitHub App uma vez e gerencie o acesso aos repositórios na instalação do App no GitHub. Os agentes da Factory, a aba Integrações e o seletor de migração compartilham o catálogo da instalação. Não existe uma segunda lista de autorização no aitown nem a opção de configuração `--github-repo`.
+
+1. Crie um GitHub App dedicado com `Contents: read` e o implícito `Metadata: read`, sem permissões de escrita, workflows, administração ou organização. Desative webhooks; não é necessário callback público. Instale na conta da origem usando **Only select repositories**. Guarde a chave RSA PEM fora do repositório.
+2. Na workstation, execute a conexão guiada:
+
+   ```bash
+   ./bin/aitown configure integrations github
+   ```
+
+   O assistente pede o App ID e o caminho local do PEM, valida o App, descobre as instalações e permite escolher a conta. Você não digita installation ID nem lista de repositórios. Ele criptografa a identidade/chave em SOPS e informa que a aplicação no Hub está pendente; não aplica segredos nem migra repositórios. Consulte `--help` para o caminho não interativo com `--json`.
+   Para automação, use o equivalente não interativo (quando somente uma instalação for elegível):
+
+   ```bash
+   ./bin/aitown configure integrations github \
+     --app-id APP_ID --private-key-file /secure/path/app.pem --json
+   ```
+
+   Se várias contas forem elegíveis, acrescente `--installation-account ACCOUNT`. Nenhum nome de repositório é necessário.
+
+3. Entregue juntos a imagem assinada correspondente do gateway e o `routes.yaml`, aplique o perfil do Hub com `aitown configure secrets apply --target hub` e recrie o gateway e o Hermes. O binário anterior rejeita o novo esquema de rotas. O Hermes recebe somente `AITOWN_FORGEJO_IMPORT_GATEWAY_URL` para essa conexão.
+
+A aba **Integrações** mostra o App, a conta conectada, o estado, os repositórios disponíveis e a última atualização. **Atualizar** recarrega o catálogo; **Gerenciar acesso no GitHub** abre as configurações da instalação. Adicionar ou remover repositórios selecionados no GitHub não exige alterar o aitown nem reiniciar containers. Esta primeira versão conecta uma instalação do App.
+
+Em **Fluxo & Sandboxes**, escolha **GitHub privado**, busque o repositório e execute a migração explicitamente. O Lead pode usar `factory_github_integration(refresh=true)` para descobrir as mesmas origens e `factory_migrate_repository(source_url, source_auth='github')` para importar. A migração pública por HTTPS continua igual. A migração não cria card no Kanban nem inicia onboarding.
+
+O gateway usa um token de descoberta somente de metadados para paginar o catálogo da instalação e verifica a autorização atual antes de cada migração, inclusive quando existe token de clone em cache. Indisponibilidade do GitHub, acesso removido, instalação suspensa ou permissões insuficientes bloqueiam a operação antes do Forgejo. Ele emite um token limitado ao repositório escolhido com `contents: read`, nunca devolve credenciais ao chamador e fixa um destino privado, sem espelhamento, na organização de importação. Repositórios de infraestrutura/governança continuam bloqueados pela política da plataforma mesmo quando selecionados no GitHub.
+
+SOPS guarda `AITOWN_IMPORT_GITHUB_APP_ID`, `AITOWN_IMPORT_GITHUB_INSTALLATION_ID` e `AITOWN_IMPORT_GITHUB_APP_PRIVATE_KEY` (PEM em base64); a organização/token importador existentes do Forgejo vêm de `hub-hermes-env`. Os nomes dos repositórios são descobertos em execução. Reconectar remove os campos antigos de PAT e lista de repositórios de `data` e `stringData`. Reprovisionar restaura a conexão e reconstrói o catálogo sem recriar o App.
+
+A chave do App continua sendo segredo de longa duração; rotacione pelo assistente na workstation, aplique e recrie o gateway, depois revogue a chave antiga no GitHub. Suspenda ou desinstale a instalação do App para bloquear o acesso no GitHub. Nem o navegador nem os containers Hermes/workers recebem a chave do App ou tokens de origem. O Hermes mantém seu token importador existente do Forgejo para metadados e proteção.
+
+Um destino existente vazio permanece bloqueado para recuperação separada; reconectar o App nunca o exclui, recria ou preenche implicitamente. O onboarding é uma ação separada após verificação, e os merges continuam sendo decisões humanas.
+
+
 ## Documentação Relacionada
 
 - [Modelo de Segurança](../security-model.md)

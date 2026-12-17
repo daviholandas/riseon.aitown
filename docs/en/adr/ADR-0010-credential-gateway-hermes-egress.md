@@ -50,6 +50,10 @@ The goal is that a compromised Hermes process holds as few credentials as possib
 
 The gateway also holds `AITOWN_OBSERVER_TOKEN`, `AITOWN_OBSERVER_CA` and `AITOWN_VM_READ_TOKEN`. Its `kube` route permits exact GET list paths with a route-specific K3s CA. Its `victoriametrics` route permits only instant queries through a separate query-only vmauth user. Hermes receives `AITOWN_OBSERVER_URL` and `AITOWN_VICTORIAMETRICS_URL` only. Bootstrap and rotation run on the workstation and persist encrypted profiles; observer credentials are never mounted into Hermes.
 
+### Private repository import
+
+Private GitHub imports use the connected GitHub App installation as the sole repository authorization source. The gateway discovers selected repositories using metadata-only tokens and verifies current installation access before every clone, even with a cached contents token. It blocks platform infrastructure repositories, enforces a fixed Forgejo migration endpoint and destination organization, and mints one-repository read-only tokens without returning them to Hermes or workers. The Integrations panel and Lead tool consume only a sanitized catalog. The workstation command `aitown configure integrations github` discovers installations and persists the App identity/key in SOPS without a repository allowlist. It performs no migration or deployment; existing empty targets stay blocked for separate recovery. Gateway image and routes must ship together.
+
 ## Consequences
 
 - **Positive:** a compromised Hermes process no longer yields an LLM API key, the Telegram token or the Woodpecker token, and it can only reach allowlisted hosts. Keys are confined to a small, reviewable component that only Hermes can reach.

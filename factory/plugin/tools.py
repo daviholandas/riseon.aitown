@@ -181,11 +181,22 @@ def factory_dispatch_control(args: dict, **kwargs) -> str:
         return _err(exc)
 
 
+def factory_github_integration(args: dict, **kwargs) -> str:
+    try:
+        if not is_lead_profile():
+            return _err("operação restrita ao architect-lead")
+        if set(args) - {"refresh"} or ("refresh" in args and not isinstance(args["refresh"], bool)):
+            return _err("Supply only the optional boolean refresh; never supply credentials or a URL.")
+        return _ok(cp.get_github_integration(_panel_ctx(kwargs.get("hermes_root")), refresh=args.get("refresh", False)))
+    except Exception:
+        return _err("GitHub integration is unavailable.")
+
+
 def factory_migrate_repository(args: dict, **kwargs) -> str:
     try:
         if not is_lead_profile():
             return _err("operação restrita ao architect-lead")
-        return _ok(cp.migrate_repository(_panel_ctx(kwargs.get("hermes_root")), source_url=str(args.get("source_url") or "")))
+        return _ok(cp.migrate_repository(_panel_ctx(kwargs.get("hermes_root")), source_url=str(args.get("source_url") or ""), source_auth=str(args.get("source_auth") or "none")))
     except Exception as exc:
         return _err(exc)
 
@@ -673,9 +684,10 @@ def handle_factory_slash_command(raw_args: str = "", session_key: str = "", *, h
             return redact(f"🃏 Cartão `#{c['id']}` criado para `{c.get('assignee')}` no board `{c.get('board')}`: **{c['title']}**")
 
         if cmd == "migrate":
-            if len(rest) != 1:
-                return "Uso: `/factory migrate <URL HTTPS>`"
-            result = cp.migrate_repository(ctx, source_url=rest[0])
+            private = len(rest) == 2 and rest[1] == "--github-private"
+            if len(rest) != 1 and not private:
+                return "Uso: `/factory migrate <URL HTTPS> [--github-private]`"
+            result = cp.migrate_repository(ctx, source_url=rest[0], source_auth="github" if private else "none")
             return redact(f"✅ Repositório `{result['repo']}` disponível no Forgejo. Inicie o onboarding separadamente com `/factory launch repo-onboarding {result['repo']} | Preparar projeto`.")
 
         if cmd == "launch":

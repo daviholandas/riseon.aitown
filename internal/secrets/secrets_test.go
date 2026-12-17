@@ -315,6 +315,21 @@ func TestCredentialGatewayProfileRejectsUnroutedKeys(t *testing.T) {
 	}
 }
 
+// migrationEnvNames collects every string leaf of a route's migration policy, however it is nested.
+func migrationEnvNames(node any) []string {
+	switch v := node.(type) {
+	case string:
+		return []string{v}
+	case map[string]any:
+		var out []string
+		for _, child := range v {
+			out = append(out, migrationEnvNames(child)...)
+		}
+		return out
+	}
+	return nil
+}
+
 func TestGatewayBindingsMatchRoutesFile(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("..", "..", "hub", "credential-gateway", "routes.yaml"))
 	if err != nil {
@@ -322,9 +337,10 @@ func TestGatewayBindingsMatchRoutesFile(t *testing.T) {
 	}
 	var doc struct {
 		Routes []struct {
-			Name          string   `yaml:"name"`
-			CredentialEnv string   `yaml:"credential_env"`
-			Hosts         []string `yaml:"hosts"`
+			Name          string         `yaml:"name"`
+			CredentialEnv string         `yaml:"credential_env"`
+			Hosts         []string       `yaml:"hosts"`
+			Migration     map[string]any `yaml:"migration"`
 		} `yaml:"routes"`
 	}
 	if err := yaml.Unmarshal(raw, &doc); err != nil {
@@ -334,15 +350,18 @@ func TestGatewayBindingsMatchRoutesFile(t *testing.T) {
 	aliases := map[string][]string{}
 	for _, r := range doc.Routes {
 		routed[r.CredentialEnv] = r.Name
+		for _, env := range migrationEnvNames(r.Migration) { // every env named by the migration policy belongs to this route
+			routed[env] = r.Name
+		}
 		aliases[r.Name] = r.Hosts
 	}
 	bindings := map[string][]envPair{}
-	for _, m := range []map[string][]envPair{gatewayBindings, observerBindings} {
+	for _, m := range []map[string][]envPair{gatewayBindings, observerBindings, importBindings} {
 		for k, v := range m {
 			bindings[k] = v
 		}
 	}
-	for _, name := range sortedKeys(gatewayBindings, observerBindings) {
+	for _, name := range sortedKeys(gatewayBindings, observerBindings, importBindings) {
 		if bindings[name] == nil {
 			continue // gateway-only input (the observer CA)
 		}

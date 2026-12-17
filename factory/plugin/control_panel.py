@@ -34,6 +34,7 @@ try:
     from .metrics import *  # noqa: F401,F403
     from .panel_core import *  # noqa: F401,F403
     from .sandboxes_panel import *  # noqa: F401,F403
+    from .integrations import *  # noqa: F401,F403
     from .policy import engine as policy_engine  # noqa: F401
 except ImportError:  # loaded outside package context (e.g. direct path import)
     if str(_PLUGIN_DIR) not in sys.path:
@@ -52,6 +53,7 @@ except ImportError:  # loaded outside package context (e.g. direct path import)
     from metrics import *  # type: ignore  # noqa: F401,F403
     from panel_core import *  # type: ignore  # noqa: F401,F403
     from sandboxes_panel import *  # type: ignore  # noqa: F401,F403
+    from integrations import *  # type: ignore  # noqa: F401,F403
     from policy import engine as policy_engine  # type: ignore  # noqa: F401
 
 try:

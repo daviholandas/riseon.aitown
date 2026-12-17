@@ -72,6 +72,10 @@ O objetivo é que um processo Hermes comprometido tenha o mínimo de credenciais
 
 O gateway também guarda `AITOWN_OBSERVER_TOKEN`, `AITOWN_OBSERVER_CA` e `AITOWN_VM_READ_TOKEN`. A rota `kube` permite caminhos GET exatos de listagem com CA K3s exclusiva. A rota `victoriametrics` permite apenas consultas instantâneas por um usuário separado do vmauth, somente leitura. O Hermes recebe apenas `AITOWN_OBSERVER_URL` e `AITOWN_VICTORIAMETRICS_URL`. Bootstrap e rotação rodam na workstation e persistem perfis criptografados; credenciais do observador nunca são montadas no Hermes.
 
+### Importação de repositório privado
+
+As importações privadas do GitHub usam a instalação conectada do GitHub App como única fonte de autorização dos repositórios. O gateway descobre os repositórios selecionados usando tokens somente de metadados e verifica o acesso atual antes de cada clone, mesmo com token de conteúdo em cache. Bloqueia os repositórios de infraestrutura da plataforma, fixa o endpoint de migração do Forgejo e a organização de destino, e emite tokens somente leitura para um repositório sem devolvê-los ao Hermes ou aos workers. O painel Integrações e a ferramenta do Lead recebem somente um catálogo sanitizado. O comando na workstation `aitown configure integrations github` descobre as instalações e persiste identidade/chave do App em SOPS, sem lista paralela de repositórios. Não migra nem publica; destinos vazios existentes continuam bloqueados para recuperação separada. A imagem do gateway e as rotas devem ser entregues juntas.
+
 ## Consequências
 
 - **Positivas:** um processo Hermes comprometido não entrega mais chave de API de LLM, token do Telegram nem token do Woodpecker, e só alcança hosts da allowlist. As chaves ficam num componente pequeno e revisável que só o Hermes alcança.

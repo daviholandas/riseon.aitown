@@ -153,7 +153,8 @@ def test_evaluate_gates_rejects_unknown_risk_and_never_automerge_above_routine()
     assert dec.allowed_to_automerge is False
 
 
-def test_launch_workflow_and_create_card_enforce_spec_and_body_size(tmp_path):
+def test_launch_workflow_and_create_card_enforce_spec_and_body_size(tmp_path, monkeypatch):
+    monkeypatch.setattr(cp.boards, "verify_onboarding_target", lambda repo: {"repo": repo})
     kb = FakeKanban()
     ctx = _make_ctx(tmp_path, kanban=kb)
 
