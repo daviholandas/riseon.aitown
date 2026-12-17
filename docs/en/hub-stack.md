@@ -67,6 +67,8 @@ The verification identity is `https://github.com/<owner>/<repo>/.github/workflow
 - **Debian trixie:** the Hermes and sandbox-base images use the Debian 13 (`trixie`) slim bases; the Go images use Alpine `3.25`.
 - **Python version:** the Hermes image runs Python `3.14` (Hermes supports `>=3.11,<3.15` and gates its core dependencies on 3.14), `.mise.toml` pins the same `3.14.x`, and the factory CI matrix tests `3.14` (image runtime) and `3.15` (newest supported) from the committed `factory/uv.lock`.
 
+The bootstrap and Hermes share `TOKENECONOMIZER_HOME=/var/lib/aitown/hermes-home/.tokeneconomizer` on the persistent home volume. A checkout under `/home/aitown` belongs to the disposable bootstrap container and disappears when it exits.
+
 ## Hermes Credential Boundary ([ADR-0010](adr/ADR-0010-credential-gateway-hermes-egress.md))
 
 ```

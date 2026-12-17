@@ -342,6 +342,7 @@ services:
     command: ["true"]
     environment:
       HERMES_HOME: /var/lib/aitown/hermes-home
+      TOKENECONOMIZER_HOME: /var/lib/aitown/hermes-home/.tokeneconomizer
       HERMES_DISABLE_LAZY_INSTALLS: "1"
       AITOWN_FACTORY_DIR: /opt/aitown/factory
       AITOWN_FORGE_PROVIDER: ${AITOWN_FORGE_PROVIDER:-forgejo}
@@ -385,6 +386,7 @@ services:
         required: false
     environment:
       HERMES_HOME: /var/lib/aitown/hermes-home
+      TOKENECONOMIZER_HOME: /var/lib/aitown/hermes-home/.tokeneconomizer
       HERMES_DISABLE_LAZY_INSTALLS: "1"
       # hermes-bootstrap already converged the factory into hermes-home.
       AITOWN_SKIP_FACTORY_BOOTSTRAP: "1"
