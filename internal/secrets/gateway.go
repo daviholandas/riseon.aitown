@@ -79,12 +79,17 @@ var observerBindings = map[string][]envPair{
 	vmReadTokenKey:   {{"AITOWN_VICTORIAMETRICS_URL", CredentialGatewayURL + "/victoriametrics"}},
 }
 
-// Optional source credentials are provisioned explicitly, never prompted by the initial secrets wizard.
+// Optional private-import keys form ONE group, provisioned explicitly by `aitown configure secrets bootstrap-import`
+// (GitHub App credentials) and never prompted by the setup wizard, so they are not in gatewayBindings and not in
+// GatewayCredentialNames. Hermes only learns the fixed gateway URL, and only when the whole group is configured; the
+// App id, installation id, private key, allowlist and importer token stay in the gateway.
 var importBindings = map[string][]envPair{
-	"AITOWN_IMPORT_GITHUB_TOKEN":        {{"AITOWN_FORGEJO_IMPORT_GATEWAY_URL", CredentialGatewayURL + "/forgejo-import"}},
-	"AITOWN_IMPORT_GITHUB_REPOSITORIES": nil,
-	"AITOWN_FORGEJO_IMPORT_ORG":         nil,
-	"AITOWN_FORGEJO_IMPORT_TOKEN":       nil,
+	importAppIDKey:          nil,
+	importInstallationIDKey: nil,
+	importAppPrivateKeyKey:  {{"AITOWN_FORGEJO_IMPORT_GATEWAY_URL", CredentialGatewayURL + "/forgejo-import"}},
+	importRepositoriesKey:   nil,
+	importOrgKey:            nil,
+	importTokenKey:          nil,
 }
 
 func sortedKeys(maps ...map[string][]envPair) []string {
@@ -113,14 +118,18 @@ func HermesGatewayEnv(plaintext string) (string, error) {
 	if vals == nil {
 		return "", fmt.Errorf("%s must be a Secret manifest with data/stringData", CredentialGatewayProfile)
 	}
+	if _, obsolete := vals[obsoleteImportGitHubTokenKey]; obsolete {
+		return "", fmt.Errorf("%s holds the obsolete %s; remove it and run `aitown configure secrets bootstrap-import` with a GitHub App (there is no personal-access-token fallback)",
+			CredentialGatewayProfile, obsoleteImportGitHubTokenKey)
+	}
 	importConfigured := false
 	for key := range importBindings {
 		importConfigured = importConfigured || strings.TrimSpace(vals[key]) != ""
 	}
 	if importConfigured {
-		for key := range importBindings {
+		for _, key := range sortedKeys(importBindings) {
 			if strings.TrimSpace(vals[key]) == "" {
-				return "", fmt.Errorf("private imports require all import policy fields; missing %s", key)
+				return "", fmt.Errorf("private imports require every GitHub App import field; missing %s", key)
 			}
 		}
 	}

@@ -87,6 +87,15 @@ def test_destination_and_protection_checks_stay_direct_with_importer_token(env):
     assert direct[0][2]["Authorization"] == "token importer"
 
 
+def test_app_access_failure_is_reported_without_anonymous_fallback(env):
+    env.gateway_response = (502, {"code": "source_auth", "error": HOSTILE})
+    with pytest.raises(ValueError, match="reason: source_auth") as exc:
+        private()
+    assert all(value not in str(exc.value) for value in SECRETS)
+    assert len(env.gateway_calls()) == 1
+    assert not any(url == f"{BASE}/api/v1/repos/migrate" for _, url, _, _ in env.calls)
+
+
 def test_default_and_explicit_none_use_direct_forgejo_and_ignore_gateway(env):
     env.gateway_response = (422, {})
     for kwargs in ({}, {"source_auth": "none"}, {"source_auth": None}, {"source_auth": ""}):

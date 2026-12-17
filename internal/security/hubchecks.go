@@ -660,7 +660,7 @@ func hasRootBind(v any) bool {
 // hermesSecretEnvRE matches environment names that carry a credential. Hermes must receive none of them through
 // compose `environment:` (ADR-0010): provider/platform credentials live only in the credential gateway, and the
 // per-role forge tokens reach Hermes through hermes/.env.
-var hermesSecretEnvRE = regexp.MustCompile(`(?i)(_API_KEY$|_TOKEN$|PASSWORD|SECRET|PASSKEY)`)
+var hermesSecretEnvRE = regexp.MustCompile(`(?i)(_API_KEY$|_TOKEN$|PRIVATE_KEY|PASSWORD|SECRET|PASSKEY)`)
 
 // checkHermesCredentialBoundary verifies the credential boundary around the long-running Hermes container:
 // it has no route out except the internal hermes-net (credential gateway + allowlisted egress proxy), carries no
@@ -745,7 +745,12 @@ func checkHermesCredentialBoundary(r repo, cmpDoc m) []string {
 			Hosts         []string `yaml:"hosts"`
 			Tailnet       bool     `yaml:"tailnet"`
 			Migration     *struct {
-				Token        string `yaml:"github_token_env"`
+				LegacyToken string `yaml:"github_token_env"`
+				GitHubApp   *struct {
+					AppID          string `yaml:"app_id_env"`
+					InstallationID string `yaml:"installation_id_env"`
+					PrivateKey     string `yaml:"private_key_env"`
+				} `yaml:"github_app"`
 				Repositories string `yaml:"repositories_env"`
 				Organization string `yaml:"organization_env"`
 			} `yaml:"migration"`
@@ -773,7 +778,7 @@ func checkHermesCredentialBoundary(r repo, cmpDoc m) []string {
 		// A clone-capable route must enforce operator-approved source provenance, never arbitrary fetch URLs.
 		if rt.Name == "forgejo-import" {
 			m := rt.Migration
-			if m == nil || m.Token != "AITOWN_IMPORT_GITHUB_TOKEN" || m.Repositories != "AITOWN_IMPORT_GITHUB_REPOSITORIES" || m.Organization != "AITOWN_FORGEJO_IMPORT_ORG" || rt.Inject != "token" || rt.CredentialEnv != "AITOWN_FORGEJO_IMPORT_TOKEN" || rt.UpstreamEnv != "AITOWN_FORGEJO_IMPORT_UPSTREAM" || rt.Upstream != "" || !rt.Tailnet || len(rt.Methods) != 1 || rt.Methods[0] != "POST" || len(rt.Paths) != 1 || rt.Paths[0] != "/api/v1/repos/migrate" || len(rt.Hosts) != 0 || rt.DirectOAuth {
+			if m == nil || m.LegacyToken != "" || m.GitHubApp == nil || m.GitHubApp.AppID != "AITOWN_IMPORT_GITHUB_APP_ID" || m.GitHubApp.InstallationID != "AITOWN_IMPORT_GITHUB_INSTALLATION_ID" || m.GitHubApp.PrivateKey != "AITOWN_IMPORT_GITHUB_APP_PRIVATE_KEY" || m.Repositories != "AITOWN_IMPORT_GITHUB_REPOSITORIES" || m.Organization != "AITOWN_FORGEJO_IMPORT_ORG" || rt.Inject != "token" || rt.CredentialEnv != "AITOWN_FORGEJO_IMPORT_TOKEN" || rt.UpstreamEnv != "AITOWN_FORGEJO_IMPORT_UPSTREAM" || rt.Upstream != "" || !rt.Tailnet || len(rt.Methods) != 1 || rt.Methods[0] != "POST" || len(rt.Paths) != 1 || rt.Paths[0] != "/api/v1/repos/migrate" || len(rt.Hosts) != 0 || rt.DirectOAuth {
 				problems = append(problems, "private imports must enforce the fixed Forgejo migration route and exact source repository provenance")
 			}
 		}

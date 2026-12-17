@@ -810,9 +810,9 @@ def test_migration_source_auth_defaults_to_public_and_has_no_credential_field():
     initial, private = snaps["initial"], snaps["private"]
     assert {"label": "Repositório público", "disabled": False} in initial["buttons"]
     assert {"label": "GitHub privado", "disabled": False} in initial["buttons"]
-    assert "já estar configurada pelo operador" not in initial["text"]
-    assert "já estar configurada pelo operador" in private["text"]
-    assert "Nenhum token é digitado" in private["text"]
+    assert "O GitHub App deve estar instalado" not in initial["text"]
+    assert "O GitHub App deve estar instalado" in private["text"]
+    assert "Nenhuma chave ou token é digitado" in private["text"]
     # Only the repository URL (and onboarding form fields) are inputs: no token/auth input.
     for state in (initial, private):
         placeholders = " ".join(str(v) for v in state["values"]).lower()

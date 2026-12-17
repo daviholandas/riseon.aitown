@@ -49,7 +49,7 @@ _REASONS = {
     "source_auth": "The source requires authentication or is not public; use a public repository URL.",
     "source_auth_not_configured": (
         "Private-source import is not configured: the Hub credential gateway import route is missing, unreachable or has no "
-        "source credential. An operator must configure it; migration was not attempted anonymously."
+        "GitHub App configuration. An operator must configure it; migration was not attempted anonymously."
     ),
     "source_unreachable": "Forgejo could not reach or read the source repository.",
     "blocked_host": "Forgejo refused the source host (instance migration allowlist or local-network policy).",
@@ -115,7 +115,7 @@ class _ForgejoClient:
         http = f"HTTP {status}, " if isinstance(status, int) and not isinstance(status, bool) else ""
         reason = _REASONS[code]
         if code == "source_auth" and getattr(self, "_source_auth", "none") == "github":
-            reason = "The credential gateway's GitHub source access was rejected or does not cover this repository; an operator must grant it."
+            reason = "The credential gateway could not obtain GitHub App access for this repository; an operator must check the installation, permissions and gateway availability."
         return ValueError(f"Forgejo could not {action} {self.repo} ({http}reason: {code}). {reason}")
 
     def _verify_role_access(self, resolve=None) -> None:
@@ -260,6 +260,8 @@ class ForgejoOnboarding(_ForgejoClient):
                 })
                 if status == 201 and isinstance(metadata, dict):
                     code = None
+                elif self._source_auth == "github" and status == 502 and isinstance(metadata, dict) and metadata.get("code") == "source_auth":
+                    code = "source_auth"
                 elif self._source_auth == "github" and status in (501, 503):
                     code = "source_auth_not_configured"
                 else:

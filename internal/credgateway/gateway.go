@@ -102,6 +102,20 @@ func New(cfg *Config, tlsConfig *tls.Config) (*Gateway, error) {
 			byRoute[name] = t
 		}
 	}
+	// The GitHub App client shares the SSRF-checked resolver but never a route's Tailnet allowance or custom CA.
+	for i := range cfg.Routes {
+		if m := cfg.Routes[i].Migration; m != nil && m.app != nil {
+			t := transport.Clone()
+			t.DialContext = g.dialPublic
+			t.TLSClientConfig = tlsConfig.Clone()
+			t.ResponseHeaderTimeout = githubRequestTimeout
+			m.app.attach(&http.Client{
+				Transport:     t,
+				Timeout:       githubRequestTimeout,
+				CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+			})
+		}
+	}
 	g.proxy = &httputil.ReverseProxy{
 		Rewrite:        g.rewrite,
 		Transport:      &routeTransport{fallback: transport, byRoute: byRoute},
@@ -210,6 +224,25 @@ type routedRequest struct {
 	path  string
 	rest  string
 	note  string // audit detail: hosts read, results recorded (never full URLs or bodies)
+	// dynamic holds the redaction needles of per-request secrets (the minted GitHub installation token), applied
+	// on top of the route's static needles to everything echoed back or logged for this request.
+	dynamic [][]byte
+}
+
+func (rr *routedRequest) redact(s string) string {
+	s = rr.route.redact(s)
+	for _, n := range rr.dynamic {
+		s = strings.ReplaceAll(s, string(n), Redacted)
+	}
+	return s
+}
+
+func (rr *routedRequest) redactBody(body io.ReadCloser) io.ReadCloser {
+	body = rr.route.redactBody(body)
+	for _, n := range rr.dynamic {
+		body = newRedactingBody(body, n, []byte(Redacted))
+	}
+	return body
 }
 
 // checkProvenanceRequest buffers and validates the JSON body of a request on a provenance route: only the
@@ -365,7 +398,7 @@ func (g *Gateway) modifyResponse(resp *http.Response) error {
 	}
 	for k, vals := range resp.Header {
 		for i, v := range vals {
-			resp.Header[k][i] = rr.route.redact(v)
+			resp.Header[k][i] = rr.redact(v)
 		}
 	}
 	resp.Header.Del("Set-Cookie")
@@ -374,7 +407,7 @@ func (g *Gateway) modifyResponse(resp *http.Response) error {
 			return err
 		}
 	}
-	resp.Body = rr.route.redactBody(resp.Body)
+	resp.Body = rr.redactBody(resp.Body)
 	// Redaction may change the length; let the server re-frame the body.
 	resp.Header.Del("Content-Length")
 	resp.ContentLength = -1
@@ -417,7 +450,7 @@ func (g *Gateway) errorHandler(w http.ResponseWriter, r *http.Request, err error
 	if rec, ok := w.(*statusRecorder); ok {
 		text := err.Error()
 		if rr, _ := r.Context().Value(routeCtxKey{}).(*routedRequest); rr != nil {
-			text = rr.route.redact(text)
+			text = rr.redact(text)
 		}
 		rec.errText = text
 	}
@@ -427,6 +460,20 @@ func (g *Gateway) errorHandler(w http.ResponseWriter, r *http.Request, err error
 // dialUpstream resolves the upstream host itself and refuses private, loopback, link-local and metadata
 // addresses (and the Tailnet range unless the route allows it), so DNS rebinding cannot reach the Hub.
 func (g *Gateway) dialUpstream(ctx context.Context, _, addr string) (net.Conn, error) {
+	allowTailnet := false
+	if rr, _ := ctx.Value(routeCtxKey{}).(*routedRequest); rr != nil {
+		allowTailnet = rr.route.Tailnet
+	}
+	return g.dialChecked(ctx, addr, allowTailnet)
+}
+
+// dialPublic is the dialer of the GitHub API client: public addresses only, whatever the route being served
+// allows (a Tailnet route never widens what the App key and the installation tokens can reach).
+func (g *Gateway) dialPublic(ctx context.Context, _, addr string) (net.Conn, error) {
+	return g.dialChecked(ctx, addr, false)
+}
+
+func (g *Gateway) dialChecked(ctx context.Context, addr string, allowTailnet bool) (net.Conn, error) {
 	host, portStr, err := net.SplitHostPort(addr)
 	if err != nil {
 		return nil, err
@@ -434,10 +481,6 @@ func (g *Gateway) dialUpstream(ctx context.Context, _, addr string) (net.Conn, e
 	port, err := strconv.Atoi(portStr)
 	if err != nil || port <= 0 || port > 65535 {
 		return nil, fmt.Errorf("invalid port %q", portStr)
-	}
-	allowTailnet := false
-	if rr, _ := ctx.Value(routeCtxKey{}).(*routedRequest); rr != nil {
-		allowTailnet = rr.route.Tailnet
 	}
 	lookup := g.LookupNetIP
 	if lookup == nil {

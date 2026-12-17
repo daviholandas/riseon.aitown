@@ -293,7 +293,7 @@ func (c *Config) Resolve(getenv func(string) string) error {
 		r.secret = secret
 		secrets := []string{secret}
 		if migrationOn {
-			secrets = append(secrets, r.Migration.sourceToken)
+			secrets = append(secrets, r.Migration.app.static...)
 		}
 		r.needles = redactionNeedles(secrets...)
 	}

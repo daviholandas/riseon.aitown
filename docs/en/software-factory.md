@@ -63,24 +63,35 @@ This path imports Git history as a one-time copy. The operator activates Woodpec
 
 ### Import a private GitHub repository
 
-Factory agents can import a private GitHub repository securely, but only from an exact source the operator approved beforehand. The operator does not migrate or recreate repositories. Public imports are unchanged (`source_auth='none'` is the default). For a private source, choose the private GitHub option in the migration form, run `/factory migrate https://github.com/example-owner/example-private-repo --github-private`, or call `factory_migrate_repository(source_url, source_auth='github')`. The agent, UI and tool arguments never carry a source credential.
+Factory agents can import a private GitHub repository securely, but only from an exact source the operator approved beforehand. The operator does not migrate or recreate repositories. Public imports are unchanged (`source_auth='none'` is the default). For a private source, choose the private GitHub option in the migration form, run `/factory migrate https://github.com/example-owner/example-private-repo --github-private`, or call `factory_migrate_repository(source_url, source_auth='github')`. The agent, UI and tool arguments never carry a source credential. Agent migration stays a separate action from onboarding: a successful import creates no Kanban card and dispatches no worker.
 
-One-time operator setup on the workstation:
+Authentication uses a dedicated **GitHub App**, not a personal access token. The gateway holds the App's private key and mints a short-lived installation token for one approved repository per import. No PAT is created, stored or rotated.
 
-1. In GitHub, create a **dedicated** fine-grained token with only `Contents: read` on the approved repository and a short expiry. Do not reuse a personal `gh` login. Enter it only in a private terminal prompt, never in agent chat, the UI or a command-line argument.
-2. Encrypt it with the exact approved sources. The command reads the token from stdin, replaces the stored allowlist and token, copies the existing import organization and importer token from `hub-hermes-env` into `hub-credential-gateway`, and performs **no migration**:
+One-time operator setup:
+
+1. **Create and install the App manually on GitHub.** The Factory does not register or install Apps for you, and the Factory UI has no screen to list or install them. Create a private GitHub App with **Repository permissions: `Contents: read`** (`Metadata: read` is mandatory and implicit) and nothing else: no write access, no `Workflows`, no `Administration`, no organization or account permissions. **Disable the webhook**; the flow needs no public webhook endpoint. Install it on the owner of the source and choose **Only select repositories**, selecting only the approved repositories. Note the App ID and the installation ID, generate one private key (`.pem`) and keep it in a private location outside the repository.
+2. **Persist the configuration on the workstation.** The command reads the PEM from stdin (never as an argument), validates it, and encrypts it with the App identity and the exact approved sources into `hub-credential-gateway`. It copies the existing import organization and importer token from `hub-hermes-env`, replaces the stored import configuration on every run (a former `AITOWN_IMPORT_GITHUB_TOKEN` PAT is erased), and performs **no migration**:
 
    ```bash
-   read -rs -p 'GitHub token: ' T; echo
-   printf '%s' "$T" | ./bin/aitown configure secrets bootstrap-import \
-     --github-repo example-owner/example-private-repo --token-stdin --json
-   unset T
+   ./bin/aitown configure secrets bootstrap-import \
+     --github-app-id APP_ID --github-installation-id INSTALLATION_ID \
+     --github-repo example-owner/example-private-repo \
+     --private-key-stdin --json < /secure/path/app.pem
    ```
 
-   `--github-repo` is repeatable and accepts exact `owner/repo` names only: no URL, wildcard or `.git` suffix.
-3. Apply the Hub profile (`aitown configure secrets apply --target hub`), deploy the matching new signed `credential-gateway` image, then recreate `credential-gateway` and Hermes. An older gateway binary rejects the new route fields. The apply gives Hermes only `AITOWN_FORGEJO_IMPORT_GATEWAY_URL`.
+   `--github-repo` is repeatable and accepts exact `owner/repo` names only: no URL, wildcard or `.git` suffix. The gateway profile receives `AITOWN_IMPORT_GITHUB_APP_ID`, `AITOWN_IMPORT_GITHUB_INSTALLATION_ID`, `AITOWN_IMPORT_GITHUB_APP_PRIVATE_KEY` (the PEM, base64-encoded) and `AITOWN_IMPORT_GITHUB_REPOSITORIES`; `hub-hermes-env` supplies `AITOWN_FORGEJO_IMPORT_ORG` and the importer token.
+3. Apply the Hub profile (`aitown configure secrets apply --target hub`), deploy the matching new signed `credential-gateway` image, then recreate `credential-gateway` and Hermes. The gateway image and `hub/credential-gateway/routes.yaml` must ship together: an older gateway binary rejects the new route fields. The apply gives Hermes only `AITOWN_FORGEJO_IMPORT_GATEWAY_URL`.
 
-How it stays safe: Hermes sends a request only to that exact gateway URL (`…/forgejo-import`). The gateway accepts `POST /api/v1/repos/migrate` only, to its fixed Forgejo upstream. It checks that the source is exactly an approved GitHub `owner/repo`, forces a private, non-mirror destination in the import organization, and injects the source token and the organization-scoped importer token itself. The GitHub token exists only in the gateway and in the transient clone Forgejo performs. Hermes and the workers never hold it. Hermes keeps the importer token for the existing metadata and protection steps.
+How it stays safe: Hermes sends a request only to that exact gateway URL (`…/forgejo-import`). The gateway accepts `POST /api/v1/repos/migrate` only, to its fixed Forgejo upstream. It checks that the source is exactly an approved GitHub `owner/repo`, forces a private, non-mirror destination in the import organization, signs a short-lived App JWT with the private key and requests an installation token restricted to that single repository with `contents: read` and `metadata: read`. It hands that temporary token to Forgejo as the one-time clone credential and injects the organization-scoped importer token itself. GitHub expires installation tokens after one hour; the gateway renews them before that and never writes them to disk or logs. Hermes and the workers see only the gateway URL. Forgejo sees only the temporary clone token, never the App key. Hermes keeps the importer token for the existing metadata and protection steps.
+
+Mandatory deny list: `bootstrap-import` refuses infrastructure and governance repository names (the command fails and nothing is silently dropped), so a mistaken approval cannot store the platform's own repositories as an agent-reachable import source. Do not install the App on those repositories either. Commit no product or source repository names to this repository; they live only in the encrypted profile.
+
+Limits and operator duties:
+
+- The App private key is still a long-lived secret. Keep it in a private location, never in agent chat, the UI, a command line or Git. Rotate it by generating a new key in the App settings, rerunning the command with the new PEM, applying, recreating the gateway and then deleting the old key in GitHub.
+- Reprovisioning the Hub restores the same encrypted profile and key, so the App identity is unchanged and lives outside the VPS. Nothing needs to be recreated on GitHub.
+- Changing the approved list or the installation is a rerun of the command with the complete list of repositories, then apply and recreate the gateway. To block access, suspend or uninstall the App installation in GitHub. Deleting a signing key prevents new tokens from being minted with that key; do not rely on key deletion alone to revoke tokens already issued.
+- The Factory UI does not list or install Apps and the CLI does not register them. Creation and installation stay manual on GitHub; only the persistent configuration is a CLI step.
 
 An existing empty or partial destination is never deleted, recreated or retried implicitly: the card stays blocked with no dispatch (see below). Deleting it needs a separate operator authorization.
 

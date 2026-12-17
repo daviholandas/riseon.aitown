@@ -16,6 +16,9 @@ import (
 	"github.com/daviholandas/riseon.aitown/internal/credgateway"
 )
 
+// legacyImportTokenEnv was the personal-access-token variable replaced by the GitHub App; it is never read.
+const legacyImportTokenEnv = "AITOWN_IMPORT_GITHUB_TOKEN"
+
 func main() {
 	listenAddr := envOr("CREDENTIAL_GATEWAY_LISTEN", ":8080")
 	routesPath := envOr("CREDENTIAL_GATEWAY_ROUTES", "/etc/aitown/credential-gateway/routes.yaml")
@@ -26,9 +29,17 @@ func main() {
 	}
 	// The secrets now live only in the route table; drop them from this process environment as well.
 	for _, r := range cfg.Routes {
+		if notice := r.MigrationNotice(); notice != "" {
+			log.Print(notice)
+		}
 		for _, name := range r.SecretEnvNames() {
 			_ = os.Unsetenv(name)
 		}
+	}
+	// Private imports authenticate only through the GitHub App; a leftover personal access token is ignored and dropped.
+	if _, legacy := os.LookupEnv(legacyImportTokenEnv); legacy {
+		log.Printf("%s is set but ignored: private GitHub imports use the GitHub App only, there is no token fallback", legacyImportTokenEnv)
+		_ = os.Unsetenv(legacyImportTokenEnv)
 	}
 	gw, err := credgateway.New(cfg, nil)
 	if err != nil {

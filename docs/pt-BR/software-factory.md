@@ -63,24 +63,35 @@ Esse fluxo importa o histórico Git em uma única cópia. O operador ativa o Woo
 
 ### Importar um repositório privado do GitHub
 
-Os agentes da Factory importam com segurança um repositório privado do GitHub, mas somente de uma origem exata aprovada antes pelo operador. O operador não migra nem recria repositórios. Importações públicas não mudam (`source_auth='none'` é o padrão). Para uma origem privada, escolha a opção de GitHub privado no formulário de migração, execute `/factory migrate https://github.com/example-owner/example-private-repo --github-private` ou chame `factory_migrate_repository(source_url, source_auth='github')`. O agente, a interface e os argumentos da ferramenta nunca carregam credencial de origem.
+Os agentes da Factory importam com segurança um repositório privado do GitHub, mas somente de uma origem exata aprovada antes pelo operador. O operador não migra nem recria repositórios. Importações públicas não mudam (`source_auth='none'` é o padrão). Para uma origem privada, escolha a opção de GitHub privado no formulário de migração, execute `/factory migrate https://github.com/example-owner/example-private-repo --github-private` ou chame `factory_migrate_repository(source_url, source_auth='github')`. O agente, a interface e os argumentos da ferramenta nunca carregam credencial de origem. A migração pelo agente continua sendo uma ação separada do onboarding: uma importação bem-sucedida não cria card no Kanban nem despacha worker.
 
-Configuração única do operador na workstation:
+A autenticação usa um **GitHub App** dedicado, não um token de acesso pessoal. O gateway guarda a chave privada do App e emite um token de instalação de curta duração para um único repositório aprovado por importação. Nenhum PAT é criado, armazenado ou rotacionado.
 
-1. No GitHub, crie um token fine-grained **dedicado**, apenas com `Contents: read` no repositório aprovado e validade curta. Não reutilize o login pessoal do `gh`. Digite-o somente em um prompt privado do terminal, nunca no chat do agente, na interface ou em argumento de linha de comando.
-2. Criptografe-o com as origens exatas aprovadas. O comando lê o token pela stdin, substitui a lista e o token armazenados, copia a organização de importação e o token importador existentes de `hub-hermes-env` para `hub-credential-gateway` e **não executa nenhuma migração**:
+Configuração única do operador:
+
+1. **Crie e instale o App manualmente no GitHub.** A Factory não registra nem instala Apps por você, e a interface da Factory não tem tela para listá-los ou instalá-los. Crie um GitHub App privado com **Repository permissions: `Contents: read`** (`Metadata: read` é obrigatório e implícito) e nada mais: sem escrita, sem `Workflows`, sem `Administration`, sem permissões de organização ou de conta. **Desative o webhook**; o fluxo não precisa de endpoint de webhook público. Instale-o no proprietário da origem e escolha **Only select repositories**, selecionando apenas os repositórios aprovados. Anote o App ID e o installation ID, gere uma chave privada (`.pem`) e guarde-a em um local privado fora do repositório.
+2. **Persista a configuração na workstation.** O comando lê o PEM pela stdin (nunca como argumento), o valida e o criptografa, junto da identidade do App e das origens exatas aprovadas, em `hub-credential-gateway`. Ele copia de `hub-hermes-env` a organização de importação e o token importador existentes, substitui a configuração de importação armazenada a cada execução (um antigo PAT `AITOWN_IMPORT_GITHUB_TOKEN` é apagado) e **não executa nenhuma migração**:
 
    ```bash
-   read -rs -p 'GitHub token: ' T; echo
-   printf '%s' "$T" | ./bin/aitown configure secrets bootstrap-import \
-     --github-repo example-owner/example-private-repo --token-stdin --json
-   unset T
+   ./bin/aitown configure secrets bootstrap-import \
+     --github-app-id APP_ID --github-installation-id INSTALLATION_ID \
+     --github-repo example-owner/example-private-repo \
+     --private-key-stdin --json < /secure/path/app.pem
    ```
 
-   `--github-repo` é repetível e aceita apenas nomes exatos `owner/repo`: sem URL, curinga ou sufixo `.git`.
-3. Aplique o perfil do Hub (`aitown configure secrets apply --target hub`), publique a nova imagem assinada correspondente do `credential-gateway` e recrie `credential-gateway` e Hermes. Um binário antigo do gateway rejeita os novos campos da rota. O apply entrega ao Hermes somente `AITOWN_FORGEJO_IMPORT_GATEWAY_URL`.
+   `--github-repo` é repetível e aceita somente nomes exatos `owner/repo`: sem URL, curinga ou sufixo `.git`. O perfil do gateway recebe `AITOWN_IMPORT_GITHUB_APP_ID`, `AITOWN_IMPORT_GITHUB_INSTALLATION_ID`, `AITOWN_IMPORT_GITHUB_APP_PRIVATE_KEY` (o PEM codificado em base64) e `AITOWN_IMPORT_GITHUB_REPOSITORIES`; `hub-hermes-env` fornece `AITOWN_FORGEJO_IMPORT_ORG` e o token importador.
+3. Aplique o perfil do Hub (`aitown configure secrets apply --target hub`), publique a nova imagem assinada correspondente do `credential-gateway` e recrie o `credential-gateway` e o Hermes. A imagem do gateway e o `hub/credential-gateway/routes.yaml` devem ser entregues juntos: um binário antigo do gateway rejeita os novos campos da rota. O apply entrega ao Hermes somente `AITOWN_FORGEJO_IMPORT_GATEWAY_URL`.
 
-Por que é seguro: o Hermes envia a requisição apenas a essa URL exata do gateway (`…/forgejo-import`). O gateway aceita somente `POST /api/v1/repos/migrate`, para seu upstream Forgejo fixo. Ele confere que a origem é exatamente um `owner/repo` aprovado do GitHub, força um destino privado, sem espelhamento, na organização de importação e injeta por conta própria o token de origem e o token importador com escopo na organização. O token do GitHub existe apenas no gateway e no clone transitório feito pelo Forgejo. O Hermes e os workers nunca o guardam. O Hermes mantém o token importador para as etapas já existentes de metadados e proteção.
+Por que é seguro: o Hermes envia a requisição apenas a essa URL exata do gateway (`…/forgejo-import`). O gateway aceita somente `POST /api/v1/repos/migrate`, para seu upstream Forgejo fixo. Ele confere que a origem é exatamente um `owner/repo` aprovado do GitHub, força um destino privado, sem espelhamento, na organização de importação, assina um JWT de curta duração do App com a chave privada e solicita um token de instalação restrito àquele único repositório, com `contents: read` e `metadata: read`. Entrega esse token temporário ao Forgejo como credencial de clone de uso único e injeta por conta própria o token importador com escopo na organização. O GitHub expira os tokens de instalação após uma hora; o gateway os renova antes disso e nunca os grava em disco nem em logs. O Hermes e os workers veem apenas a URL do gateway. O Forgejo vê apenas o token temporário de clone, nunca a chave do App. O Hermes mantém o token importador para as etapas já existentes de metadados e proteção.
+
+Lista de negação obrigatória: o `bootstrap-import` recusa nomes de repositórios de infraestrutura e governança (o comando falha e nada é descartado silenciosamente), de modo que uma aprovação equivocada não armazene os repositórios da própria plataforma como origem de importação acessível ao agente. Não instale o App nesses repositórios também. Não faça commit de nomes de repositórios de produto ou de origem neste repositório; eles ficam apenas no perfil criptografado.
+
+Limites e deveres do operador:
+
+- A chave privada do App continua sendo um segredo de longa duração. Guarde-a em local privado, nunca no chat do agente, na interface, em linha de comando ou no Git. Rotacione-a gerando uma nova chave nas configurações do App, repetindo o comando com o novo PEM, aplicando, recriando o gateway e só então excluindo a chave antiga no GitHub.
+- Reprovisionar o Hub restaura o mesmo perfil criptografado e a mesma chave, então a identidade do App não muda e vive fora da VPS. Nada precisa ser recriado no GitHub.
+- Alterar a lista aprovada ou a instalação é repetir o comando com a lista completa de repositórios, aplicar e recriar o gateway. Para bloquear o acesso, suspenda ou desinstale a instalação do App no GitHub. Excluir uma chave de assinatura impede a emissão de novos tokens com essa chave; não dependa apenas da exclusão da chave para revogar tokens já emitidos.
+- A interface da Factory não lista nem instala Apps e a CLI não os registra. Criação e instalação continuam manuais no GitHub; somente a configuração persistente é um passo da CLI.
 
 Um destino existente vazio ou parcial nunca é excluído, recriado ou repetido implicitamente: o card permanece bloqueado, sem dispatch (veja abaixo). Excluí-lo exige autorização separada do operador.
 

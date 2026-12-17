@@ -56,7 +56,7 @@ routes:
     methods: [GET, HEAD]
     tailnet: true
   # Private GitHub imports: the exact repository allowlist is operator-approved source provenance.
-  # The agent chooses no credentials, source host or destination organization. Both tokens stay in this gateway.
+  # The App key stays in this gateway; a repository-scoped installation token is injected for the Forgejo clone.
   - name: forgejo-import
     upstream_env: AITOWN_FORGEJO_IMPORT_UPSTREAM
     credential_env: AITOWN_FORGEJO_IMPORT_TOKEN
@@ -65,7 +65,10 @@ routes:
     tailnet: true
     paths: [/api/v1/repos/migrate]
     migration:
-      github_token_env: AITOWN_IMPORT_GITHUB_TOKEN
+      github_app:
+        app_id_env: AITOWN_IMPORT_GITHUB_APP_ID
+        installation_id_env: AITOWN_IMPORT_GITHUB_INSTALLATION_ID
+        private_key_env: AITOWN_IMPORT_GITHUB_APP_PRIVATE_KEY
       repositories_env: AITOWN_IMPORT_GITHUB_REPOSITORIES
       organization_env: AITOWN_FORGEJO_IMPORT_ORG
   # Read-only Spoke observation for the factory Monitor/Delivery views: the K3s API on the Tailnet with the

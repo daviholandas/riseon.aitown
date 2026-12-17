@@ -33,6 +33,9 @@ routes:
     tailnet: true
     paths: [/api/v1/repos/migrate]
     migration:
-      github_token_env: AITOWN_IMPORT_GITHUB_TOKEN
+      github_app:
+        app_id_env: AITOWN_IMPORT_GITHUB_APP_ID
+        installation_id_env: AITOWN_IMPORT_GITHUB_INSTALLATION_ID
+        private_key_env: AITOWN_IMPORT_GITHUB_APP_PRIVATE_KEY
       repositories_env: AITOWN_IMPORT_GITHUB_REPOSITORIES
       organization_env: AITOWN_FORGEJO_IMPORT_ORG

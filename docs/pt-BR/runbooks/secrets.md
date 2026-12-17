@@ -119,22 +119,24 @@ Publique uma imagem assinada do credential-gateway com suporte a `ca_env` e `que
 
 ### Importação de repositório privado do GitHub
 
-Origens privadas do GitHub são opcionais e aprovadas por repositório. O Hermes e os workers nunca guardam a credencial de origem; ela fica na rota `forgejo-import` do gateway ([ADR-0010](../adr/ADR-0010-credential-gateway-hermes-egress.md)). O operador não migra repositórios manualmente.
+Origens privadas do GitHub são opcionais e aprovadas por repositório. Elas se autenticam por um **GitHub App** dedicado, não por um PAT. O Hermes e os workers nunca guardam a credencial de origem; a rota `forgejo-import` do gateway guarda a chave do App e emite tokens de instalação de curta duração ([ADR-0010](../adr/ADR-0010-credential-gateway-hermes-egress.md)). O operador não migra repositórios manualmente.
 
-1. Crie um token fine-grained dedicado do GitHub, apenas com `Contents: read` no repositório aprovado e validade curta. Não reutilize o login pessoal do `gh` nem um token OAuth. Digite-o somente em um prompt privado, nunca no chat do agente, na interface ou em linha de comando.
-2. Execute, com o token na stdin:
+1. **Crie e instale o App manualmente no GitHub** (nenhuma interface ou CLI registra ou lista Apps): permissões de repositório `Contents: read` mais o obrigatório `Metadata: read`, nada além disso (sem escrita, `Workflows` ou `Administration`), webhook desativado (não é preciso endpoint público), instalado em **Only select repositories** apenas com os aprovados. Gere uma chave privada e anote o App ID e o installation ID. Guarde o `.pem` em local privado, nunca no chat do agente, na interface, em linha de comando ou no Git.
+2. Execute, com o PEM na stdin:
 
    ```bash
-   read -rs -p 'GitHub token: ' T; echo
-   printf '%s' "$T" | ./bin/aitown configure secrets bootstrap-import \
-     --github-repo example-owner/example-private-repo --token-stdin --json
-   unset T
+   ./bin/aitown configure secrets bootstrap-import \
+     --github-app-id APP_ID --github-installation-id INSTALLATION_ID \
+     --github-repo example-owner/example-private-repo \
+     --private-key-stdin --json < /secure/path/app.pem
    ```
 
-   O comando grava `AITOWN_IMPORT_GITHUB_TOKEN` e `AITOWN_IMPORT_GITHUB_REPOSITORIES` (nomes exatos) em `hub-credential-gateway` e copia `AITOWN_FORGEJO_IMPORT_ORG` e o token importador `AITOWN_FORGEJO_IMPORT_TOKEN` de `hub-hermes-env`. Exige a organização de importação criada por `bootstrap-forgejo`, não contata nada e informa `migration_performed: false`. Não preencha essas chaves manualmente nem as deixe parcialmente configuradas.
-3. Execute `aitown configure secrets apply --target hub`, publique a nova imagem assinada correspondente do `credential-gateway` e recrie `credential-gateway` e Hermes. Um binário antigo rejeita os novos campos da rota. O Hermes recebe somente `AITOWN_FORGEJO_IMPORT_GATEWAY_URL=…/forgejo-import`.
-4. **Verifique:** `docker exec aitown-hermes env | grep -i github` não mostra token de origem. Um agente da Factory importa com `/factory migrate https://github.com/example-owner/example-private-repo --github-private`; qualquer outra origem é recusada.
-5. **Rotação ou mudança da lista aprovada:** repita o passo 2 com um novo token e a lista completa de repositórios aprovados (cada execução substitui ambos), aplique e recrie o gateway. Revogue depois o token antigo do GitHub.
+   `--github-repo` é repetível (somente `owner/repo` exato). O comando grava `AITOWN_IMPORT_GITHUB_APP_ID`, `AITOWN_IMPORT_GITHUB_INSTALLATION_ID`, `AITOWN_IMPORT_GITHUB_APP_PRIVATE_KEY` (PEM em base64) e `AITOWN_IMPORT_GITHUB_REPOSITORIES` (nomes exatos) em `hub-credential-gateway` e copia `AITOWN_FORGEJO_IMPORT_ORG` e o token importador `AITOWN_FORGEJO_IMPORT_TOKEN` de `hub-hermes-env`. Exige a organização de importação criada por `bootstrap-forgejo`, não contata nada e informa `migration_performed: false`. Não preencha essas chaves manualmente nem as deixe parcialmente configuradas.
+3. `aitown configure secrets apply --target hub`, publique a nova imagem assinada correspondente do `credential-gateway` junto com seu `routes.yaml` e recrie o `credential-gateway` e o Hermes. Um binário antigo rejeita os novos campos da rota. O Hermes recebe somente `AITOWN_FORGEJO_IMPORT_GATEWAY_URL=…/forgejo-import`.
+4. **Verifique:** `docker exec aitown-hermes env | grep -i github` não mostra chave do App nem token de origem. Um agente da Factory importa com `/factory migrate https://github.com/example-owner/example-private-repo --github-private`; qualquer outra origem é recusada. O `bootstrap-import` recusa nomes de repositórios de infraestrutura e governança.
+5. **Rotação ou mudança da lista aprovada:** os tokens de instalação são por repositório, pedem apenas `contents: read` e `metadata: read` e são renovados pelo gateway antes da expiração de uma hora; não há nada a rotacionar neles. A **chave privada do App continua sendo um segredo de longa duração**: gere uma nova chave nas configurações do App, repita o passo 2 com o novo PEM e a lista completa de repositórios aprovados (cada execução substitui a configuração armazenada), aplique, recrie o gateway e só então exclua a chave antiga no GitHub. Para bloquear o acesso, suspenda ou desinstale a instalação do App no GitHub. Não dependa apenas da exclusão da chave de assinatura para revogar tokens já emitidos.
+
+Reprovisionar o Hub restaura o mesmo perfil criptografado e a mesma chave, então a identidade do App não muda e permanece fora da VPS.
 
 Um destino existente vazio ou parcial nunca é excluído nem recriado por esse fluxo. A recuperação é uma decisão separada do operador ([recuperação de migração parcial](../software-factory.md#recuperar-uma-migração-parcial)).
 

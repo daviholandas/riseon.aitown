@@ -2,15 +2,13 @@ package credgateway
 
 import (
 	"bytes"
-	"context"
-	"crypto/tls"
-	"crypto/x509"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"io"
-	"net"
 	"net/http"
-	"net/http/httptest"
-	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -20,110 +18,52 @@ import (
 
 const (
 	importerToken = "fj-importer-token-0123456789abcdef"
-	githubToken   = "github_pat_11ABC+/def=ghi_0123456789"
 	importOrg     = "imported"
 	validBody     = `{"clone_addr":"https://github.com/acme/widget.git","repo_name":"widget","private":true,"mirror":false,"service":"git"}`
 )
-
-func migrationEnv() map[string]string {
-	return map[string]string{
-		"FORGEJO_UP":                        "https://forgejo.example.com",
-		"AITOWN_FORGEJO_IMPORT_TOKEN":       importerToken,
-		"AITOWN_IMPORT_GITHUB_TOKEN":        githubToken,
-		"AITOWN_IMPORT_GITHUB_REPOSITORIES": "acme/widget, acme/gadget.v2\nother/Repo_1",
-		"AITOWN_FORGEJO_IMPORT_ORG":         importOrg,
-		"OPENAI_API_KEY":                    openaiKey,
-	}
-}
-
-func migrationRoute() Route {
-	return Route{
-		Name: "forgejo-import", UpstreamEnv: "FORGEJO_UP", CredentialEnv: "AITOWN_FORGEJO_IMPORT_TOKEN", Inject: InjectToken,
-		Migration: &Migration{
-			GitHubTokenEnv: "AITOWN_IMPORT_GITHUB_TOKEN", RepositoriesEnv: "AITOWN_IMPORT_GITHUB_REPOSITORIES",
-			OrganizationEnv: "AITOWN_FORGEJO_IMPORT_ORG",
-		},
-	}
-}
-
-func newMigrationGateway(t *testing.T, upstream http.HandlerFunc, env map[string]string, upstreamIP string, tweak func(*Route)) (*Gateway, *seen, *bytes.Buffer, *[][]byte) {
-	t.Helper()
-	s := &seen{}
-	var bodies [][]byte
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		b, _ := io.ReadAll(r.Body)
-		bodies = append(bodies, b)
-		s.add(r.Clone(context.Background()))
-		upstream(w, r)
-	}))
-	t.Cleanup(srv.Close)
-	mr := migrationRoute()
-	if tweak != nil {
-		tweak(&mr)
-	}
-	cfg := &Config{Routes: []Route{
-		{Name: "openai", Upstream: "https://example.com", CredentialEnv: "OPENAI_API_KEY", Inject: InjectBearer},
-		mr,
-	}}
-	if err := cfg.Resolve(func(k string) string { return env[k] }); err != nil {
-		t.Fatalf("resolve: %v", err)
-	}
-	pool := x509.NewCertPool()
-	pool.AddCert(srv.Certificate())
-	gw, err := New(cfg, &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12})
-	if err != nil {
-		t.Fatal(err)
-	}
-	ip := netip.MustParseAddr(upstreamIP)
-	gw.LookupNetIP = func(context.Context, string, string) ([]netip.Addr, error) { return []netip.Addr{ip}, nil }
-	target := srv.Listener.Addr().String()
-	gw.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
-		var d net.Dialer
-		return d.DialContext(ctx, network, target)
-	}
-	audit := &bytes.Buffer{}
-	gw.Audit = audit
-	return gw, s, audit, &bodies
-}
 
 var jsonHdr = map[string]string{"Content-Type": "application/json"}
 
 const migratePath = "/forgejo-import/api/v1/repos/migrate"
 
 func TestMigrationInjectsSourceCredentialsAndDropsCallerInput(t *testing.T) {
-	gw, s, audit, bodies := newMigrationGateway(t, func(w http.ResponseWriter, _ *http.Request) {
+	h := newImportHarness(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusCreated)
 		_, _ = io.WriteString(w, `{"id":7,"full_name":"imported/widget"}`)
 	}, migrationEnv(), "203.0.113.7", nil)
 
-	rec := serve(gw, http.MethodPost, migratePath, strings.NewReader(validBody), map[string]string{
+	rec := serve(h.gw, http.MethodPost, migratePath, strings.NewReader(validBody), map[string]string{
 		"Content-Type": "application/json; charset=utf-8", "Authorization": "Bearer aitown-credential-gateway",
 		"Sudo": "admin", "X-Webauth-User": "admin", "Cookie": "i_like_gitea=x", "X-Forwarded-For": "1.2.3.4", "X-Custom": "y",
 	})
 	if rec.Code != http.StatusCreated || !strings.Contains(rec.Body.String(), "imported/widget") {
 		t.Fatalf("got %d %q", rec.Code, rec.Body.String())
 	}
-	got := s.last(t)
+	got := h.forgejo.last(t)
 	if got.Method != http.MethodPost || got.URL.Path != "/api/v1/repos/migrate" || got.URL.RawQuery != "" || got.Host != "forgejo.example.com" {
 		t.Fatalf("upstream request %s %s?%s host %s", got.Method, got.URL.Path, got.URL.RawQuery, got.Host)
 	}
 	if a := got.Header.Get("Authorization"); a != "token "+importerToken {
 		t.Fatalf("authorization %q", a)
 	}
-	for _, h := range []string{"Sudo", "X-Webauth-User", "Cookie", "X-Forwarded-For", "X-Custom", "X-Api-Key"} {
-		if got.Header.Get(h) != "" {
-			t.Errorf("caller header %s reached Forgejo", h)
+	for _, name := range []string{"Sudo", "X-Webauth-User", "Cookie", "X-Forwarded-For", "X-Custom", "X-Api-Key"} {
+		if got.Header.Get(name) != "" {
+			t.Errorf("caller header %s reached Forgejo", name)
 		}
 	}
 	if got.Header.Get("Content-Type") != "application/json" {
 		t.Errorf("content-type %q", got.Header.Get("Content-Type"))
 	}
+	token := h.github.issuedTokens()
+	if len(token) != 1 {
+		t.Fatalf("issued tokens %v", token)
+	}
 	var sent map[string]any
-	if err := json.Unmarshal((*bodies)[0], &sent); err != nil {
+	if err := json.Unmarshal(h.sentBodies()[0], &sent); err != nil {
 		t.Fatal(err)
 	}
 	want := map[string]any{
-		"clone_addr": "https://github.com/acme/widget.git", "auth_username": "x-access-token", "auth_password": githubToken,
+		"clone_addr": "https://github.com/acme/widget.git", "auth_username": "x-access-token", "auth_password": token[0],
 		"repo_owner": importOrg, "repo_name": "widget", "service": "git", "mirror": false, "private": true,
 	}
 	if len(sent) != len(want) {
@@ -134,11 +74,11 @@ func TestMigrationInjectsSourceCredentialsAndDropsCallerInput(t *testing.T) {
 			t.Errorf("upstream %s = %v, want %v", k, sent[k], v)
 		}
 	}
-	if strings.Contains(audit.String(), githubToken) || strings.Contains(audit.String(), importerToken) {
-		t.Fatalf("audit leaks a token: %s", audit.String())
+	if strings.Contains(h.audit.String(), token[0]) || strings.Contains(h.audit.String(), importerToken) {
+		t.Fatalf("audit leaks a token: %s", h.audit.String())
 	}
-	if !strings.Contains(audit.String(), "migrate acme/widget to "+importOrg) {
-		t.Errorf("audit note missing: %s", audit.String())
+	if !strings.Contains(h.audit.String(), "migrate acme/widget to "+importOrg) {
+		t.Errorf("audit note missing: %s", h.audit.String())
 	}
 }
 
@@ -167,7 +107,8 @@ func TestMigrationNormalizesOptionalFieldsAndAcceptsBareCloneURL(t *testing.T) {
 }
 
 func TestMigrationRejectsInvalidRequestsWithoutReachingForgejo(t *testing.T) {
-	gw, s, audit, _ := newMigrationGateway(t, func(http.ResponseWriter, *http.Request) {}, migrationEnv(), "203.0.113.7", nil)
+	h := newImportHarness(t, func(http.ResponseWriter, *http.Request) {}, migrationEnv(), "203.0.113.7", nil)
+	gw, s, audit := h.gw, h.forgejo, h.audit
 	body := func(clone, name string) string {
 		return `{"clone_addr":"` + clone + `","repo_name":"` + name + `"}`
 	}
@@ -249,7 +190,7 @@ func TestMigrationRejectsInvalidRequestsWithoutReachingForgejo(t *testing.T) {
 			if rec.Code != tc.want {
 				t.Fatalf("status %d, want %d (%s)", rec.Code, tc.want, rec.Body.String())
 			}
-			for _, secret := range []string{githubToken, importerToken, "caller-token-123456", "x:y"} {
+			for _, secret := range []string{"ghs_", testKeyB64(), importerToken, "caller-token-123456", "x:y"} {
 				if strings.Contains(rec.Body.String(), secret) || strings.Contains(audit.String(), secret) {
 					t.Fatalf("a credential leaked through the rejection of %s", tc.name)
 				}
@@ -259,45 +200,58 @@ func TestMigrationRejectsInvalidRequestsWithoutReachingForgejo(t *testing.T) {
 	if s.count() != 0 {
 		t.Fatalf("%d rejected requests reached Forgejo", s.count())
 	}
+	if h.github.count() != 0 {
+		t.Fatalf("%d rejected requests asked GitHub for a token", h.github.count())
+	}
 }
 
 func TestMigrationRedactsBothTokensInEveryEncoding(t *testing.T) {
-	esc := url.QueryEscape(githubToken)
-	jsonEsc := strings.NewReplacer("/", `\/`).Replace(githubToken) // JSON producers may escape slashes
-	if jsonEsc == githubToken {
-		t.Fatal("test token must contain a slash")
-	}
-	gw, _, audit, _ := newMigrationGateway(t, func(w http.ResponseWriter, _ *http.Request) {
+	var h *importHarness
+	h = newImportHarness(t, func(w http.ResponseWriter, _ *http.Request) {
+		// Forgejo (or git) echoing the minted clone password back in every shape.
+		tok := h.lastToken()
+		esc := url.QueryEscape(tok)
+		jsonEsc := strings.NewReplacer("/", `\/`).Replace(tok) // JSON producers may escape slashes
 		w.Header().Set("X-Echo-Importer", "token "+importerToken)
 		w.Header().Set("X-Echo-Source", "u=x-access-token&p="+esc)
 		w.WriteHeader(http.StatusUnprocessableEntity)
-		half := len(githubToken) / 2
-		_, _ = io.WriteString(w, `{"message":"clone failed: https://x-access-token:`+githubToken[:half])
+		half := len(tok) / 2
+		_, _ = io.WriteString(w, `{"message":"clone failed: https://x-access-token:`+tok[:half])
 		w.(http.Flusher).Flush()
-		_, _ = io.WriteString(w, githubToken[half:]+`@github.com/acme/widget.git","raw":"`+githubToken+`","urlenc":"`+esc+`","json":"`+jsonEsc+
+		_, _ = io.WriteString(w, tok[half:]+`@github.com/acme/widget.git","raw":"`+tok+`","urlenc":"`+esc+`","json":"`+jsonEsc+
+			`","basic":"`+base64.StdEncoding.EncodeToString([]byte("x-access-token:"+tok))+
 			`","importer":"`+importerToken+`","importer_q":"`+url.QueryEscape(importerToken)+`"}`)
 	}, migrationEnv(), "203.0.113.7", nil)
 
-	rec := serve(gw, http.MethodPost, migratePath, strings.NewReader(validBody), jsonHdr)
+	rec := h.post(validBody)
 	if rec.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("status %d", rec.Code)
 	}
-	all := rec.Body.String() + rec.Header().Get("X-Echo-Importer") + rec.Header().Get("X-Echo-Source") + audit.String()
-	for _, secret := range []string{githubToken, esc, jsonEsc, importerToken} {
+	tok := h.lastToken()
+	esc := url.QueryEscape(tok)
+	jsonEsc := strings.NewReplacer("/", `\/`).Replace(tok)
+	if jsonEsc == tok {
+		t.Fatal("test token must contain a slash")
+	}
+	all := rec.Body.String() + rec.Header().Get("X-Echo-Importer") + rec.Header().Get("X-Echo-Source") + h.audit.String()
+	for _, secret := range []string{tok, esc, jsonEsc, base64.StdEncoding.EncodeToString([]byte("x-access-token:" + tok)), importerToken} {
 		if strings.Contains(all, secret) {
 			t.Fatalf("secret form %q reached the caller: %s", secret, all)
 		}
 	}
-	if !strings.Contains(rec.Body.String(), Redacted) || rec.Header().Get("X-Echo-Importer") != "token "+Redacted {
-		t.Fatalf("expected redaction markers: %q / %q", rec.Body.String(), rec.Header().Get("X-Echo-Importer"))
+	if !strings.Contains(rec.Body.String(), Redacted) || rec.Header().Get("X-Echo-Importer") != "token "+Redacted ||
+		rec.Header().Get("X-Echo-Source") != "u=x-access-token&p="+Redacted {
+		t.Fatalf("expected redaction markers: %q / %v", rec.Body.String(), rec.Header())
 	}
 }
 
 func TestMigrationRefusesUpstreamRedirects(t *testing.T) {
-	gw, s, audit, _ := newMigrationGateway(t, func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Location", "https://evil.example/?t="+url.QueryEscape(githubToken))
+	var h *importHarness
+	h = newImportHarness(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Location", "https://evil.example/?t="+url.QueryEscape(h.lastToken()))
 		w.WriteHeader(http.StatusTemporaryRedirect)
 	}, migrationEnv(), "203.0.113.7", nil)
+	gw, s, audit := h.gw, h.forgejo, h.audit
 	rec := serve(gw, http.MethodPost, migratePath, strings.NewReader(validBody), jsonHdr)
 	if rec.Code != http.StatusBadGateway || rec.Header().Get("Location") != "" {
 		t.Fatalf("redirect not refused: %d %v", rec.Code, rec.Header())
@@ -305,7 +259,7 @@ func TestMigrationRefusesUpstreamRedirects(t *testing.T) {
 	if s.count() != 1 {
 		t.Fatalf("redirect was followed: %d requests", s.count())
 	}
-	if strings.Contains(audit.String(), githubToken) {
+	if strings.Contains(audit.String(), h.lastToken()) {
 		t.Fatal("audit leaks the token")
 	}
 }
@@ -331,16 +285,17 @@ func TestMigrationUpstreamAddressIsStillSSRFChecked(t *testing.T) {
 
 func TestMigrationDisabledAndOtherRoutesUnaffected(t *testing.T) {
 	env := migrationEnv()
-	for _, k := range []string{"AITOWN_FORGEJO_IMPORT_TOKEN", "AITOWN_IMPORT_GITHUB_TOKEN", "AITOWN_IMPORT_GITHUB_REPOSITORIES", "AITOWN_FORGEJO_IMPORT_ORG"} {
+	for _, k := range migrationEnvNames {
 		delete(env, k)
 	}
-	gw, s, _, _ := newMigrationGateway(t, func(w http.ResponseWriter, _ *http.Request) {}, env, "203.0.113.7", nil)
+	h := newImportHarness(t, func(w http.ResponseWriter, _ *http.Request) {}, env, "203.0.113.7", nil)
+	gw, s := h.gw, h.forgejo
 	rec := serve(gw, http.MethodPost, migratePath, strings.NewReader(validBody), jsonHdr)
 	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "AITOWN_FORGEJO_IMPORT_TOKEN") {
 		t.Fatalf("disabled route: %d %s", rec.Code, rec.Body.String())
 	}
-	if s.count() != 0 {
-		t.Fatal("disabled route forwarded")
+	if s.count() != 0 || h.github.count() != 0 {
+		t.Fatal("disabled route forwarded or asked GitHub for a token")
 	}
 	if got := gw.EnabledRoutes(); len(got) != 1 || got[0] != "openai" {
 		t.Fatalf("enabled routes %v", got)
@@ -351,7 +306,13 @@ func TestMigrationDisabledAndOtherRoutesUnaffected(t *testing.T) {
 }
 
 func TestMigrationConfigurationIsolatedFromOtherRoutes(t *testing.T) {
-	gw, s, _, bodies := newMigrationGateway(t, func(http.ResponseWriter, *http.Request) {}, migrationEnv(), "203.0.113.7", nil)
+	h := newImportHarness(t, func(http.ResponseWriter, *http.Request) {}, migrationEnv(), "203.0.113.7", nil)
+	gw, s := h.gw, h.forgejo
+	// A token minted earlier for the migration route must not appear on another route's traffic.
+	if rec := h.post(validBody); rec.Code != http.StatusOK {
+		t.Fatalf("migration: %d", rec.Code)
+	}
+	minted := h.github.issuedTokens()
 	// The other route keeps the generic behaviour and never sees the migration credentials.
 	rec := serve(gw, http.MethodPost, "/openai/v1/chat/completions", strings.NewReader(`{"x":1}`), map[string]string{"Content-Type": "text/plain"})
 	if rec.Code != http.StatusOK {
@@ -361,10 +322,15 @@ func TestMigrationConfigurationIsolatedFromOtherRoutes(t *testing.T) {
 	if got.Header.Get("Authorization") != "Bearer "+openaiKey {
 		t.Fatalf("openai authorization %q", got.Header.Get("Authorization"))
 	}
-	for _, b := range *bodies {
-		if bytes.Contains(b, []byte(githubToken)) {
-			t.Fatal("source token reached a non-migration request")
+	for _, b := range h.sentBodies()[1:] {
+		for _, tok := range minted {
+			if bytes.Contains(b, []byte(tok)) {
+				t.Fatal("source token reached a non-migration request")
+			}
 		}
+	}
+	if bytes.Contains([]byte(s.last(t).Header.Get("Authorization")), []byte(minted[0])) {
+		t.Fatal("source token used as another route's credential")
 	}
 	// The migration endpoint is not reachable through any other route name or path prefix.
 	for _, target := range []string{"/openai/api/v1/repos/migrate", "/Forgejo-Import/api/v1/repos/migrate", "/forgejo-import", "/forgejo-import/"} {
@@ -401,9 +367,13 @@ func TestMigrationConfigRules(t *testing.T) {
 		"host alias":        mutate(func(r *Route) { r.Hosts = []string{"forgejo-import"} }),
 		"ca env":            mutate(func(r *Route) { r.CAEnv = "FORGEJO_CA" }),
 		"upstream path":     mutate(func(r *Route) { r.UpstreamEnv = "FORGEJO_UP_PATH" }),
-		"duplicate env":     mutate(func(r *Route) { r.Migration.OrganizationEnv = r.Migration.GitHubTokenEnv }),
-		"credential reused": mutate(func(r *Route) { r.Migration.GitHubTokenEnv = r.CredentialEnv }),
+		"duplicate env":     mutate(func(r *Route) { r.Migration.OrganizationEnv = r.Migration.GitHubApp.AppIDEnv }),
+		"key env duplicate": mutate(func(r *Route) { r.Migration.GitHubApp.PrivateKeyEnv = r.Migration.GitHubApp.InstallationIDEnv }),
+		"credential reused": mutate(func(r *Route) { r.Migration.GitHubApp.PrivateKeyEnv = r.CredentialEnv }),
 		"bad env name":      mutate(func(r *Route) { r.Migration.RepositoriesEnv = "lower" }),
+		"bad app env name":  mutate(func(r *Route) { r.Migration.GitHubApp.AppIDEnv = "lower" }),
+		"no github app":     mutate(func(r *Route) { r.Migration.GitHubApp = GitHubApp{} }),
+		"no key env":        mutate(func(r *Route) { r.Migration.GitHubApp.PrivateKeyEnv = "" }),
 		"two migration routes": func() *Config {
 			a, b := migrationRoute(), migrationRoute()
 			b.Name = "second-import"
@@ -414,10 +384,15 @@ func TestMigrationConfigRules(t *testing.T) {
 			b := Route{Name: "evil", Upstream: "https://example.com", CredentialEnv: "AITOWN_FORGEJO_IMPORT_TOKEN", Inject: InjectBearer}
 			return &Config{Routes: []Route{a, b}}
 		},
-		"github token stolen": func() *Config {
+		"app key stolen": func() *Config {
 			a := migrationRoute()
-			b := Route{Name: "evil", Upstream: "https://example.com", CredentialEnv: "AITOWN_IMPORT_GITHUB_TOKEN", Inject: InjectBearer}
+			b := Route{Name: "evil", Upstream: "https://example.com", CredentialEnv: "AITOWN_IMPORT_GITHUB_APP_PRIVATE_KEY", Inject: InjectBearer}
 			return &Config{Routes: []Route{b, a}}
+		},
+		"app id stolen": func() *Config {
+			a := migrationRoute()
+			b := Route{Name: "evil", UpstreamEnv: "AITOWN_IMPORT_GITHUB_APP_ID", CredentialEnv: "OPENAI_API_KEY", Inject: InjectBearer}
+			return &Config{Routes: []Route{a, b}}
 		},
 		"upstream env stolen": func() *Config {
 			a := migrationRoute()
@@ -437,7 +412,7 @@ func TestMigrationConfigRules(t *testing.T) {
 			if err == nil {
 				t.Fatal("expected a configuration error")
 			}
-			for _, secret := range []string{githubToken, importerToken} {
+			for _, secret := range []string{testKeyB64(), importerToken} {
 				if strings.Contains(err.Error(), secret) {
 					t.Fatalf("error leaks a credential: %v", err)
 				}
@@ -453,33 +428,58 @@ func TestMigrationConfigRules(t *testing.T) {
 	if len(r.methods) != 1 || !r.methods[http.MethodPost] || len(r.paths) != 1 || !r.paths[MigrationPath] || !r.Enabled() {
 		t.Fatalf("methods %v paths %v", r.methods, r.paths)
 	}
-	if names := r.SecretEnvNames(); len(names) != 4 {
+	if names := r.SecretEnvNames(); len(names) != 6 {
 		t.Fatalf("secret env names %v", names)
 	}
 }
 
 func TestMigrationEnvironmentValidation(t *testing.T) {
+	const (
+		appID   = "AITOWN_IMPORT_GITHUB_APP_ID"
+		instID  = "AITOWN_IMPORT_GITHUB_INSTALLATION_ID"
+		keyEnv  = "AITOWN_IMPORT_GITHUB_APP_PRIVATE_KEY"
+		repoEnv = "AITOWN_IMPORT_GITHUB_REPOSITORIES"
+		orgEnv  = "AITOWN_FORGEJO_IMPORT_ORG"
+		impEnv  = "AITOWN_FORGEJO_IMPORT_TOKEN"
+	)
+	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
 	cases := map[string]struct {
 		set     map[string]string
 		unset   []string
 		wantErr string // "" means the route loads
 		enabled bool
 	}{
-		"all unset":          {unset: []string{"AITOWN_FORGEJO_IMPORT_TOKEN", "AITOWN_IMPORT_GITHUB_TOKEN", "AITOWN_IMPORT_GITHUB_REPOSITORIES", "AITOWN_FORGEJO_IMPORT_ORG"}},
+		"all unset":          {unset: migrationEnvNames},
 		"complete":           {enabled: true},
-		"importer only":      {unset: []string{"AITOWN_IMPORT_GITHUB_TOKEN", "AITOWN_IMPORT_GITHUB_REPOSITORIES", "AITOWN_FORGEJO_IMPORT_ORG"}, wantErr: "AITOWN_IMPORT_GITHUB_TOKEN, AITOWN_IMPORT_GITHUB_REPOSITORIES, AITOWN_FORGEJO_IMPORT_ORG"},
-		"github no importer": {unset: []string{"AITOWN_FORGEJO_IMPORT_TOKEN"}, wantErr: "AITOWN_FORGEJO_IMPORT_TOKEN"},
-		"no allowlist":       {unset: []string{"AITOWN_IMPORT_GITHUB_REPOSITORIES"}, wantErr: "AITOWN_IMPORT_GITHUB_REPOSITORIES"},
-		"no org":             {unset: []string{"AITOWN_FORGEJO_IMPORT_ORG"}, wantErr: "AITOWN_FORGEJO_IMPORT_ORG"},
-		"same token":         {set: map[string]string{"AITOWN_IMPORT_GITHUB_TOKEN": importerToken}, wantErr: "different credentials"},
-		"short github":       {set: map[string]string{"AITOWN_IMPORT_GITHUB_TOKEN": "short"}, wantErr: "AITOWN_IMPORT_GITHUB_TOKEN is shorter"},
-		"spaced github":      {set: map[string]string{"AITOWN_IMPORT_GITHUB_TOKEN": "ghp_aaaa bbbbbbbb"}, wantErr: "whitespace"},
-		"wildcard repo":      {set: map[string]string{"AITOWN_IMPORT_GITHUB_REPOSITORIES": "acme/*"}, wantErr: "exact owner/repo"},
-		"owner only":         {set: map[string]string{"AITOWN_IMPORT_GITHUB_REPOSITORIES": "acme"}, wantErr: "exact owner/repo"},
-		"url allowlist":      {set: map[string]string{"AITOWN_IMPORT_GITHUB_REPOSITORIES": "https://github.com/acme/widget"}, wantErr: "exact owner/repo"},
-		"git suffix":         {set: map[string]string{"AITOWN_IMPORT_GITHUB_REPOSITORIES": "acme/widget.git"}, wantErr: "exact owner/repo"},
-		"slash in org":       {set: map[string]string{"AITOWN_FORGEJO_IMPORT_ORG": "a/b"}, wantErr: "organization name"},
-		"short importer":     {set: map[string]string{"AITOWN_FORGEJO_IMPORT_TOKEN": "abc"}, wantErr: "shorter"},
+		"importer only":      {unset: []string{appID, instID, keyEnv, repoEnv, orgEnv}, wantErr: appID + ", " + instID + ", " + keyEnv + ", " + repoEnv + ", " + orgEnv},
+		"app only":           {unset: []string{impEnv, repoEnv, orgEnv}, wantErr: impEnv + ", " + repoEnv + ", " + orgEnv},
+		"no importer":        {unset: []string{impEnv}, wantErr: impEnv},
+		"no app id":          {unset: []string{appID}, wantErr: appID},
+		"no installation id": {unset: []string{instID}, wantErr: instID},
+		"no key":             {unset: []string{keyEnv}, wantErr: keyEnv},
+		"no allowlist":       {unset: []string{repoEnv}, wantErr: repoEnv},
+		"no org":             {unset: []string{orgEnv}, wantErr: orgEnv},
+		"legacy token only":  {set: map[string]string{"AITOWN_IMPORT_GITHUB_TOKEN": "github_pat_legacy_0123456789"}, unset: []string{appID, instID, keyEnv}, wantErr: appID + ", " + instID + ", " + keyEnv},
+		"key is credential":  {set: map[string]string{keyEnv: importerToken}, wantErr: "different credentials"},
+		"app id letters":     {set: map[string]string{appID: "Iv1.abc"}, wantErr: "app id must be a positive number"},
+		"app id zero":        {set: map[string]string{appID: "0"}, wantErr: "app id must be a positive number"},
+		"app id negative":    {set: map[string]string{appID: "-5"}, wantErr: "app id must be a positive number"},
+		"app id spaced":      {set: map[string]string{appID: "12 34"}, wantErr: "app id must be a positive number"},
+		"installation id":    {set: map[string]string{instID: "abc"}, wantErr: "installation id must be a positive number"},
+		"key raw pem":        {set: map[string]string{keyEnv: pkcs1PEM(testKey(0))}, wantErr: "base64-encoded PEM"},
+		"key not base64":     {set: map[string]string{keyEnv: "!!!not base64!!!"}, wantErr: "base64-encoded PEM"},
+		"key not pem":        {set: map[string]string{keyEnv: b64str("just some text, not a key")}, wantErr: "exactly one PEM block"},
+		"key ecdsa":          {set: map[string]string{keyEnv: b64str(pkcs8PEM(ecKey))}, wantErr: "must be an RSA key"},
+		"wildcard repo":      {set: map[string]string{repoEnv: "acme/*"}, wantErr: "exact owner/repo"},
+		"owner only":         {set: map[string]string{repoEnv: "acme"}, wantErr: "exact owner/repo"},
+		"url allowlist":      {set: map[string]string{repoEnv: "https://github.com/acme/widget"}, wantErr: "exact owner/repo"},
+		"git suffix":         {set: map[string]string{repoEnv: "acme/widget.git"}, wantErr: "exact owner/repo"},
+		"only denied repos":  {set: map[string]string{repoEnv: "acme/riseon.aitown, acme/Riseon.AitownVps"}, wantErr: "mandatory infrastructure deny list"},
+		"slash in org":       {set: map[string]string{orgEnv: "a/b"}, wantErr: "organization name"},
+		"short importer":     {set: map[string]string{impEnv: "abc"}, wantErr: "shorter"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -496,7 +496,7 @@ func TestMigrationEnvironmentValidation(t *testing.T) {
 				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 					t.Fatalf("error %v, want containing %q", err, tc.wantErr)
 				}
-				for _, secret := range []string{githubToken, importerToken, "ghp_aaaa bbbbbbbb"} {
+				for _, secret := range []string{testKeyB64(), pkcs1PEM(testKey(0)), importerToken, "github_pat_legacy_0123456789"} {
 					if strings.Contains(err.Error(), secret) {
 						t.Fatalf("error leaks a credential: %v", err)
 					}
@@ -525,7 +525,10 @@ routes:
     methods: [POST]
     paths: [/api/v1/repos/migrate]
     migration:
-      github_token_env: AITOWN_IMPORT_GITHUB_TOKEN
+      github_app:
+        app_id_env: AITOWN_IMPORT_GITHUB_APP_ID
+        installation_id_env: AITOWN_IMPORT_GITHUB_INSTALLATION_ID
+        private_key_env: AITOWN_IMPORT_GITHUB_APP_PRIVATE_KEY
       repositories_env: AITOWN_IMPORT_GITHUB_REPOSITORIES
       organization_env: AITOWN_FORGEJO_IMPORT_ORG
 `
@@ -543,6 +546,33 @@ routes:
 	}
 	if _, err := LoadConfig(path, func(k string) string { return env[k] }); err == nil {
 		t.Fatal("unknown migration fields must be rejected")
+	}
+	// The personal-access-token schema is gone: it is an unknown field, not a fallback.
+	legacy := strings.Replace(yaml, `      github_app:
+        app_id_env: AITOWN_IMPORT_GITHUB_APP_ID
+        installation_id_env: AITOWN_IMPORT_GITHUB_INSTALLATION_ID
+        private_key_env: AITOWN_IMPORT_GITHUB_APP_PRIVATE_KEY
+`, "      github_token_env: AITOWN_IMPORT_GITHUB_TOKEN\n", 1)
+	if legacy == yaml {
+		t.Fatal("test fixture not rewritten")
+	}
+	if err := os.WriteFile(path, []byte(legacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadConfig(path, func(k string) string { return env[k] }); err == nil || !strings.Contains(err.Error(), "github_token_env") {
+		t.Fatalf("github_token_env must be rejected: %v", err)
+	}
+	// A route without github_app is not valid either.
+	missing := strings.Replace(yaml, `      github_app:
+        app_id_env: AITOWN_IMPORT_GITHUB_APP_ID
+        installation_id_env: AITOWN_IMPORT_GITHUB_INSTALLATION_ID
+        private_key_env: AITOWN_IMPORT_GITHUB_APP_PRIVATE_KEY
+`, "", 1)
+	if err := os.WriteFile(path, []byte(missing), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadConfig(path, func(k string) string { return env[k] }); err == nil {
+		t.Fatal("a migration route without github_app must be rejected")
 	}
 }
 

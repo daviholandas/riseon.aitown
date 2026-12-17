@@ -2018,7 +2018,7 @@ function MigrateRepoCard({ ctx, invalidate, onPrepareOnboarding }) {
               ? jsx("div", {
                   style: S.muted,
                   children:
-                    "A credencial do GitHub deve já estar configurada pelo operador, fora desta tela, para o repositório permitido. Nenhum token é digitado ou exibido aqui.",
+                    "O GitHub App deve estar instalado com acesso a este repositório e configurado pelo operador. A Factory obtém acesso temporário automaticamente. Nenhuma chave ou token é digitado ou exibido aqui.",
                 })
               : null,
           ],
