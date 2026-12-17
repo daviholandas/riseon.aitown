@@ -61,6 +61,14 @@ By default, public HTTPS repositories on GitHub, GitLab.com, and Codeberg are ac
 
 This path imports Git history as a one-time copy. For authenticated source repositories, import through the Forgejo operator UI first and launch `repo-onboarding` with the destination `owner/repo`. The operator activates Woodpecker after reviewing the pipeline.
 
+### Recover a partial migration
+
+A failed migration can leave a private, empty destination. Retrying must not delete, recreate or silently populate an existing repository. Keep the incident card blocked with no dispatch. The operator diagnoses the Forgejo server's migration logs and source Git reachability outside the agent container; a denied CONNECT from Hermes does not establish why Forgejo failed.
+
+Record the destination repository ID, visibility, original source and existing refs before recovery. Preserve that identity. Reconcile all source branches and tags by object ID, confirm the default branch exists, then verify protection against direct pushes and the Lead/reviewer read and engineer write permissions. Any deletion or replacement requires separate operator authorization. Start onboarding only after the repository passes the read-only readiness gate. Merge remains a human decision.
+
+Migration errors expose a bounded diagnostic category and recovery instructions rather than echoing untrusted server response bodies or credentials. Unknown failures need operator investigation; retries on an empty destination report recovery required.
+
 ### Hermes Mobile App Connector, Google Gemini & Claude Subscription Authentication
 
 - **Hermes Mobile (`hermes-mobile-app-connector`):** Enabled only on `architect-lead` and `default` dashboard home (never on `engineer` or `reviewer` workers). Pair the companion iOS/Android app strictly over the Tailscale-only dashboard URL (`https://hermes.internal.<domain>`). `hub/images/hermes/Dockerfile` pre-installs `cryptography>=50,<51` for AES-256-GCM encrypted push previews.

@@ -3,9 +3,9 @@ from __future__ import annotations
 
 import os
 import re
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
-from .base import ForgeError, http_json, valid_ref
+from .base import ForgeError, http_json, valid_ref, valid_repo
 from .credentials import LEAD, current_role, resolve_forgejo_token
 
 _HOST_RE = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z](?:[a-z0-9-]*[a-z0-9])?")
@@ -33,7 +33,96 @@ def _source_url(raw: str, allowed_hosts: set[str]) -> tuple[str, str]:
     return f"https://{host}/{'/'.join(parts)}.git", parts[-1]
 
 
-class ForgejoOnboarding:
+_MAX_SCAN = 2000
+
+# Fixed vocabulary only: untrusted Forgejo text is classified and never echoed.
+_REASONS = {
+    "unauthorized": "The importer token lacks the required Forgejo permissions.",
+    "not_found": "Forgejo or the migration source reported not found; check the source URL and that the importer organization exists.",
+    "conflict": "Forgejo reported a conflicting repository; re-check the destination before retrying.",
+    "rate_limited": "A rate limit was reported; wait before retrying.",
+    "source_auth": "The source requires authentication or is not public; use a public repository URL.",
+    "source_unreachable": "Forgejo could not reach or read the source repository.",
+    "blocked_host": "Forgejo refused the source host (instance migration allowlist or local-network policy).",
+    "limit": "A Forgejo repository count, quota or size limit was reported.",
+    "invalid_request": "Forgejo rejected the request as invalid; check the source URL and destination name.",
+    "forge_error": "Forgejo reported a server-side error; retry later.",
+    "timeout": "The request timed out; the migration may still be running on the server.",
+    "unreachable": "Forgejo could not be reached.",
+    "unclassified": "Forgejo gave no usable error detail; check the Forgejo logs.",
+}
+
+
+class _Transport(ValueError):
+    def __init__(self, code: str):
+        super().__init__(code)
+        self.code = code
+
+
+def _classify(status, body) -> str:
+    """Map an untrusted Forgejo error response to a fixed reason code."""
+    status = status if isinstance(status, int) and not isinstance(status, bool) else 0
+    if status in (401, 403):
+        return "unauthorized"
+    if status == 409:
+        return "conflict"
+    if status == 429:
+        return "rate_limited"
+    if status >= 500:
+        return "forge_error"
+    message = body.get("message") if isinstance(body, dict) else None
+    text = message[:_MAX_SCAN].lower() if isinstance(message, str) else ""
+    for code, needles in (
+        ("rate_limited", ("rate limit", "too many requests")),
+        ("source_auth", ("authentication", "unauthorized", "credentials", "authorization failed", "could not read username", "terminal prompts disabled")),
+        ("blocked_host", ("not allowed", "blocked", "local network", "loopback", "allow list", "allowlist")),
+        ("conflict", ("already exist", "same name")),
+        ("limit", ("limit", "quota", "too large")),
+        ("source_unreachable", ("not found", "does not exist", "could not resolve", "unable to access", "unreachable", "timed out")),
+        ("invalid_request", ("invalid", "required", "not valid", "illegal")),
+    ):
+        if any(n in text for n in needles):
+            return code
+    return "not_found" if status == 404 else "unclassified"
+
+
+class _ForgejoClient:
+    def __init__(self, repo: str, base: str, token: str, requester=None):
+        self.repo, self._base, self._token = repo, base, token
+        self._request = requester or http_json
+
+    def _api(self, method: str, path: str, *, payload: dict | None = None, timeout: int = 20, token: str | None = None):
+        try:
+            return self._request(
+                method, f"{self._base}/api/v1{path}", {"Authorization": f"token {token or self._token}"},
+                payload=payload, timeout=timeout, follow_redirects=False,
+            )
+        except TimeoutError:
+            raise _Transport("timeout") from None
+        except (ForgeError, OSError, ValueError):
+            raise _Transport("unreachable") from None
+
+    def _failure(self, action: str, code: str, status=None) -> ValueError:
+        http = f"HTTP {status}, " if isinstance(status, int) and not isinstance(status, bool) else ""
+        return ValueError(f"Forgejo could not {action} {self.repo} ({http}reason: {code}). {_REASONS[code]}")
+
+    def _verify_role_access(self, resolve=None) -> None:
+        resolve = resolve or resolve_forgejo_token
+        for role in ("architect-lead", "engineer", "reviewer"):
+            token, _ = resolve(role)
+            if not token:
+                raise ValueError(f"Configure the {role} Forgejo token before migration.")
+            try:
+                status, visible = self._api("GET", f"/repos/{self.repo}", token=token)
+            except _Transport as exc:
+                raise self._failure("verify access to", exc.code) from None
+            access = visible.get("permissions") if isinstance(visible, dict) else None
+            required = "push" if role == "engineer" else "pull"
+            if status != 200 or not isinstance(access, dict) or access.get(required) is not True:
+                raise ValueError(f"Grant the {role} Forgejo identity {required} access to {self.repo}, then retry migration.")
+
+
+class ForgejoOnboarding(_ForgejoClient):
     def __init__(self, source: str, *, requester=None):
         if current_role() != LEAD:
             raise PermissionError("Remote repository migration is restricted to the Architect Lead.")
@@ -48,25 +137,50 @@ class ForgejoOnboarding:
         self._base = os.environ.get("AITOWN_FORGEJO_URL", "").strip().rstrip("/")
         if not _OWNER_RE.fullmatch(self._owner) or not self._token or not self._base.startswith("https://"):
             raise ValueError("Configure AITOWN_FORGEJO_URL, AITOWN_FORGEJO_IMPORT_ORG and AITOWN_FORGEJO_IMPORT_TOKEN on the Hub.")
-        self.repo = f"{self._owner}/{name}"
-        self._request = requester or http_json
+        super().__init__(f"{self._owner}/{name}", self._base, self._token, requester)
 
-    def _api(self, method: str, path: str, *, payload: dict | None = None, timeout: int = 20, token: str | None = None):
-        try:
-            return self._request(
-                method, f"{self._base}/api/v1{path}", {"Authorization": f"token {token or self._token}"},
-                payload=payload, timeout=timeout, follow_redirects=False,
-            )
-        except (ForgeError, OSError, ValueError):
-            raise ValueError(f"Forgejo request failed for {self.repo}. Retry to resume migration.") from None
+    def _recovery_needed(self, same_source: bool) -> ValueError:
+        origin = (
+            "was created for this same source by a migration that did not complete"
+            if same_source else "has no recorded source, so it cannot be confirmed as this migration"
+        )
+        return ValueError(
+            f"Recovery needed: Forgejo destination {self.repo} exists but is empty and {origin}. "
+            "It was not reused, modified, deleted or onboarded, and migration is NOT complete. "
+            "An operator must recover this same repository identity: inspect it in Forgejo, then either complete the import "
+            "into it, then re-run migration. Deletion or recreation requires separate explicit operator authorization. Do not start onboarding."
+        )
 
-    def _verify_source(self, metadata: dict) -> None:
+    def _check_destination(self, metadata: dict) -> None:
+        if metadata.get("private") is not True or metadata.get("mirror") is not False:
+            raise ValueError(f"Forgejo destination {self.repo} already exists with a different source or settings.")
+        raw = str(metadata.get("original_url") or "")[:500].strip()
         try:
-            original, _ = _source_url(str(metadata.get("original_url") or ""), self._hosts)
+            original, _ = _source_url(raw, self._hosts) if raw else ("", "")
         except ValueError:
             original = ""
-        if original != self.source or metadata.get("private") is not True or metadata.get("mirror") is not False:
+        if metadata.get("empty") is not False:
+            if raw and original != self.source:
+                raise ValueError(f"Forgejo destination {self.repo} already exists with a different source or settings.")
+            raise self._recovery_needed(bool(raw))
+        if original != self.source:
             raise ValueError(f"Forgejo destination {self.repo} already exists with a different source or settings.")
+
+    def _failed_import(self, status, code: str) -> ValueError:
+        """Report a failed migration, after one read-only look for a half-created destination."""
+        error = self._failure("import", code, status)
+        try:
+            seen, metadata = self._api("GET", f"/repos/{self.repo}")
+        except _Transport:
+            return error
+        if seen == 200 and isinstance(metadata, dict):
+            try:
+                self._check_destination(metadata)
+            except ValueError as exc:
+                if str(exc).startswith("Recovery needed"):
+                    return ValueError(f"{error} {exc}")
+            return ValueError(f"{error} A destination now exists; re-run migration to verify it before onboarding.")
+        return error
 
     def _protect_branch(self, path: str, branch: str) -> None:
         status, rules = self._api("GET", path)
@@ -89,31 +203,76 @@ class ForgejoOnboarding:
 
     def ensure_repository(self) -> dict:
         path = f"/repos/{self.repo}"
-        status, metadata = self._api("GET", path)
+        try:
+            status, metadata = self._api("GET", path)
+        except _Transport as exc:
+            raise self._failure("read", exc.code) from None
         imported = status == 404
         if imported:
-            status, metadata = self._api("POST", "/repos/migrate", payload={
-                "clone_addr": self.source,
-                "repo_owner": self._owner,
-                "repo_name": self.repo.split("/", 1)[1],
-                "service": "git",
-                "private": True,
-                "mirror": False,
-            }, timeout=90)
-        if status != (201 if imported else 200) or not isinstance(metadata, dict):
-            raise ValueError(f"Forgejo could not import or read {self.repo} (HTTP {status}). Check the source and import permissions, then retry.")
-        self._verify_source(metadata)
+            try:
+                status, metadata = self._api("POST", "/repos/migrate", payload={
+                    "clone_addr": self.source,
+                    "repo_owner": self._owner,
+                    "repo_name": self.repo.split("/", 1)[1],
+                    "service": "git",
+                    "private": True,
+                    "mirror": False,
+                }, timeout=90)
+                code = None if status == 201 and isinstance(metadata, dict) else _classify(status, metadata)
+            except _Transport as exc:
+                status, metadata, code = None, None, exc.code
+            if code:
+                raise self._failed_import(status, code)
+        elif status != 200 or not isinstance(metadata, dict):
+            raise self._failure("read", _classify(status, metadata), status)
+        self._check_destination(metadata)
         branch = str(metadata.get("default_branch") or "")
-        if metadata.get("archived") or metadata.get("empty") is not False or not valid_ref(branch):
+        if metadata.get("archived") or not valid_ref(branch):
             raise ValueError(f"{self.repo} has no available default branch. Confirm Forgejo finished importing, then retry.")
         self._protect_branch(path + "/branch_protections", branch)
-        for role in ("architect-lead", "engineer", "reviewer"):
-            token, _ = resolve_forgejo_token(role)
-            if not token:
-                raise ValueError(f"Configure the {role} Forgejo token before migration.")
-            status, visible = self._api("GET", path, token=token)
-            access = visible.get("permissions") if isinstance(visible, dict) else None
-            required = "push" if role == "engineer" else "pull"
-            if status != 200 or not isinstance(access, dict) or access.get(required) is not True:
-                raise ValueError(f"Grant the {role} Forgejo identity {required} access to {self.repo}, then retry migration.")
+        self._verify_role_access(resolve_forgejo_token)
         return {"repo": self.repo, "source": self.source, "url": f"{self._base}/{self.repo}", "imported": imported}
+
+
+def verify_onboarding_target(repo: str, *, requester=None) -> dict:
+    """Read-only gate: confirm ``repo`` is a usable, populated, protected Forgejo repository before onboarding.
+
+    Uses only the per-role read tokens (never the import token), disables redirects and mutates nothing.
+    Returns ``{"repo", "default_branch", "url"}`` or raises ``ValueError`` (``PermissionError`` for non-leads).
+    """
+    if current_role() != LEAD:
+        raise PermissionError("Repository onboarding is restricted to the Architect Lead.")
+    repo = str(repo or "").strip()
+    base = os.environ.get("AITOWN_FORGEJO_URL", "").strip().rstrip("/")
+    if not valid_repo(repo) or repo.count("/") != 1 or not base.startswith("https://"):
+        raise ValueError("Use an existing owner/repo and configure AITOWN_FORGEJO_URL before onboarding.")
+    lead, _ = resolve_forgejo_token(LEAD)
+    if not lead:
+        raise ValueError("Configure the architect-lead Forgejo token before onboarding.")
+    client = _ForgejoClient(repo, base, lead, requester)
+    path = f"/repos/{repo}"
+    try:
+        status, metadata = client._api("GET", path)
+        if status == 404:
+            raise ValueError(f"{repo} does not exist in Forgejo or is not readable by the architect lead. Migrate it first; onboarding was not started.")
+        if status != 200 or not isinstance(metadata, dict):
+            raise client._failure("read", _classify(status, metadata), status)
+        if metadata.get("archived") is not False:
+            raise ValueError(f"{repo} is archived; onboarding was not started.")
+        if metadata.get("empty") is not False:
+            raise ValueError(
+                f"Recovery needed: {repo} is empty, so its migration is not complete and onboarding was not started. "
+                "Recover this same repository identity before retrying. Deletion or recreation requires separate explicit operator authorization."
+            )
+        branch = str(metadata.get("default_branch") or "")
+        if not valid_ref(branch):
+            raise ValueError(f"{repo} has no usable default branch; onboarding was not started.")
+        status, info = client._api("GET", f"{path}/branches/{quote(branch, safe='/')}")
+        if status != 200 or not isinstance(info, dict) or info.get("name") != branch:
+            raise ValueError(f"The default branch {branch} of {repo} does not exist; onboarding was not started.")
+        if info.get("protected") is not True:
+            raise ValueError(f"Protect the {repo} default branch against direct pushes before onboarding (run migration to apply protection).")
+        client._verify_role_access()
+    except _Transport as exc:
+        raise client._failure("verify", exc.code) from None
+    return {"repo": repo, "default_branch": branch, "url": f"{base}/{repo}"}

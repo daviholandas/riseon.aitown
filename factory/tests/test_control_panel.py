@@ -2171,7 +2171,8 @@ def test_create_card_goal_mode_defaults_and_overrides(tmp_path):
     assert "goal_mode" not in lead_card
 
 
-def test_launch_workflow_single_card_review_and_sdlc_metadata(tmp_path):
+def test_launch_workflow_single_card_review_and_sdlc_metadata(tmp_path, monkeypatch):
+    monkeypatch.setattr(cp.boards, "verify_onboarding_target", lambda repo: {"repo": repo})
     fake_kb = FakeKanban()
     ctx = _make_ctx(tmp_path, kanban=fake_kb)
 

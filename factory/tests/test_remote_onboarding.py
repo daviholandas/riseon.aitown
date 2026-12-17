@@ -32,13 +32,16 @@ class ImportForge:
                 "private": True,
                 "mirror": False,
             }
-            self.repository = dict(original_url=self.origin, empty=False, private=True, mirror=False, default_branch="trunk")
+            self.repository = dict(original_url=self.origin, empty=False, archived=False, private=True, mirror=False, default_branch="trunk")
             return 201, self.repository
         if path.endswith("/branch_protections"):
             if method == "POST":
                 self.protection = payload
                 return 201, payload
             return 200, [self.protection] if self.protection else []
+        if path.startswith(f"/repos/{self.repo}/branches/"):
+            name = path.rsplit("/", 1)[1]
+            return 200, {"name": name, "protected": bool(self.protection)}
         assert method == "GET" and path == f"/repos/{self.repo}"
         if not self.repository:
             return 404, {}
@@ -111,7 +114,8 @@ def test_onboarding_is_explicit_after_migration_and_never_imports(launch):
     }))
     assert result["cards"][0]["completion_contract"] == forge.repo
     assert "Draft PR" in result["cards"][0]["body"]
-    assert forge.calls == calls_before
+    assert forge.calls[:len(calls_before)] == calls_before
+    assert {method for method, _ in forge.calls[len(calls_before):]} == {"GET"}  # verification is read-only
     assert len(kb.cards) == 1
 
 

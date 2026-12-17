@@ -21,7 +21,7 @@ try:
     from . import factory_platform as fp
     from . import gates_and_blockers as gb
     from . import project_contract as pc
-    from .forge.onboarding import ForgejoOnboarding
+    from .forge.onboarding import ForgejoOnboarding, verify_onboarding_target
     from .guards import redact
     from .policy import engine as policy_engine
     from .panel_core import (
@@ -35,7 +35,7 @@ except ImportError:  # loaded outside package context (control_panel.py imported
     import factory_platform as fp  # type: ignore
     import gates_and_blockers as gb  # type: ignore
     import project_contract as pc  # type: ignore
-    from forge.onboarding import ForgejoOnboarding  # type: ignore
+    from forge.onboarding import ForgejoOnboarding, verify_onboarding_target  # type: ignore
     from guards import redact  # type: ignore
     from policy import engine as policy_engine  # type: ignore
     from panel_core import (  # type: ignore
@@ -2960,6 +2960,11 @@ def launch_workflow(
     if not repo and any((s.get("assignee") or "engineer") in {"engineer", "reviewer"} for s in tpl.get("steps") or []):
         # Mesmo comportamento do create_card: repo do board (cartões existentes / tracked_repos) antes do lint.
         repo = _infer_board_repo(ctx, _kanban(ctx), board=board) or ""
+
+    if template_id == "repo-onboarding":
+        with _with_platform_env(ctx):
+            if fp.forge_provider_name() == "forgejo":
+                verify_onboarding_target(repo)
 
     scope = description.strip() or summary
     if template_id == "repo-onboarding":

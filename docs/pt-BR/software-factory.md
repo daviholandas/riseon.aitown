@@ -61,6 +61,14 @@ O padrão aceita repositórios HTTPS públicos no GitHub, GitLab.com e Codeberg.
 
 Esse fluxo importa o histórico Git em uma única cópia. Para origens que exigem autenticação, faça a importação pela interface do Forgejo e inicie `repo-onboarding` com o `owner/repo` de destino. O operador ativa o Woodpecker após revisar o pipeline.
 
+### Recuperar uma migração parcial
+
+Uma migração com falha pode deixar um destino privado e vazio. Repetir a operação não deve excluir, recriar ou preencher silenciosamente um repositório existente. Mantenha o card do incidente bloqueado, sem dispatch. O operador investiga os logs de migração no servidor Forgejo e seu acesso Git à origem, fora do container do agente; um CONNECT negado no Hermes não determina a causa da falha do Forgejo.
+
+Registre o ID do destino, a visibilidade, a origem e as refs existentes antes da recuperação. Preserve essa identidade. Confira todas as branches e tags da origem por ID dos objetos, confirme a branch padrão e então verifique proteção contra push direto e acesso de leitura para Lead/reviewer e escrita para engineer. Qualquer exclusão ou substituição exige autorização separada do operador. Inicie onboarding somente após passar pela verificação somente leitura de prontidão. O merge continua sendo uma decisão humana.
+
+Erros de migração expõem uma categoria de diagnóstico limitada e instruções de recuperação, sem ecoar respostas não confiáveis do servidor nem credenciais. Falhas desconhecidas exigem investigação do operador; novas tentativas sobre um destino vazio informam que é necessária recuperação.
+
 ### Conector do App Mobile Hermes, Autenticação Google Gemini & Assinatura Claude
 
 - **Hermes Mobile (`hermes-mobile-app-connector`):** Habilitado apenas no `architect-lead` e na home `default` do dashboard (nunca nos workers `engineer` ou `reviewer`). Pareie o app iOS/Android estritamente pela URL do dashboard somente Tailscale (`https://hermes.internal.<domínio>`). `hub/images/hermes/Dockerfile` pré-instala `cryptography>=50,<51` para previews criptografados com AES-256-GCM.
