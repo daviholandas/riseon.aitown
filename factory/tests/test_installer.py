@@ -1684,7 +1684,23 @@ def test_hub_compose_wires_telegram_gateway_for_bootstrap_and_runtime():
     # The bootstrap that reaches GitHub/PyPI must not hold any secret.
     boot = compose["services"]["hermes-bootstrap"]
     assert "env_file" not in boot
-    assert not [k for k in boot["environment"] if any(s in k for s in ("TOKEN", "KEY", "PASSWORD", "SECRET"))]
+    assert not [k for k in boot["environment"] if k != "TOKENECONOMIZER_HOME" and any(s in k for s in ("TOKEN", "KEY", "PASSWORD", "SECRET"))]
+    # This public path must be shared through a persistent volume, never the disposable bootstrap home.
+    for name in ("hermes-bootstrap", "hermes"):
+        service = compose["services"][name]
+        assert service["environment"]["TOKENECONOMIZER_HOME"] == "/var/lib/aitown/hermes-home/.tokeneconomizer"
+        assert "hermes-home:/var/lib/aitown/hermes-home" in service["volumes"]
+
+
+def test_upstream_left_core_marker_is_metadata_but_sandbox_policy_still_detects_drift(tmp_path):
+    cfg = installer.load_yaml(REPO / "profiles/reviewer/config.yaml")
+    cfg["_left_core_installed"] = True
+    path = tmp_path / "config.yaml"
+    path.write_text(yaml.safe_dump(cfg))
+    assert not installer.config_drift("reviewer", path)
+    cfg.setdefault("terminal", {})["backend"] = "local"
+    path.write_text(yaml.safe_dump(cfg))
+    assert installer.config_drift("reviewer", path)
 
 
 def test_required_pm_extras_match_hermes_lock_sh():

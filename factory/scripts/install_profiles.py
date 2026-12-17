@@ -47,7 +47,7 @@ FACTORY = REPO / "config"
 DEFAULT_TOOLCHAINS_DIR = Path("/toolchains")
 IDENTITY_FILES = ["SOUL.md", "profile.yaml"]
 # Keys Hermes itself maintains inside a config.yaml; never treated as drift.
-HERMES_OWNED_KEYS = {"_config_version"}
+HERMES_OWNED_KEYS = {"_config_version", "_left_core_installed"}
 # Optional hermes-agent extras baked into /opt/venv (hub/images/hermes/lock.sh).
 # When Hermes PM creates an install venv in hermes-home/installs/, activate_dependencies()
 # replaces /opt/venv on sys.path with that PM venv, so apply must explicitly sync these extras.
