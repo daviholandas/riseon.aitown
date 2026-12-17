@@ -28,6 +28,8 @@ const (
 	InjectBearer = "bearer"
 	// InjectHeader sets `<header>: <secret>` (e.g. Anthropic `x-api-key`, Gemini `x-goog-api-key`).
 	InjectHeader = "header"
+	// InjectToken sets `Authorization: token <secret>` (Forgejo/Gitea API tokens).
+	InjectToken = "token"
 	// InjectTelegramPath rewrites the Bot API path `/bot<placeholder>/<method>` (and `/file/bot<placeholder>/...`)
 	// to carry the real token, which Telegram expects in the URL path.
 	InjectTelegramPath = "telegram_path"
@@ -78,11 +80,14 @@ type Route struct {
 	Paths []string `yaml:"paths"`
 	// Provenance makes a fetch-capable upstream read only approved URLs (see Provenance).
 	Provenance *Provenance `yaml:"provenance"`
+	// Migration turns the route into the fixed GitHub-to-Forgejo private repository import endpoint (see Migration).
+	Migration *Migration `yaml:"migration"`
 
 	upstreamURL *url.URL
 	rootCAs     *x509.CertPool
 	query       map[string]bool
 	secret      string
+	needles     [][]byte // every form of the route's secrets to redact from responses, logs and errors
 	methods     map[string]bool
 	paths       map[string]bool
 }
@@ -190,7 +195,7 @@ func (c *Config) Resolve(getenv func(string) string) error {
 			return fmt.Errorf("route %q: credential_env %q is not a valid env name", r.Name, r.CredentialEnv)
 		}
 		switch r.Inject {
-		case InjectBearer, InjectTelegramPath:
+		case InjectBearer, InjectToken, InjectTelegramPath:
 			if r.Header != "" {
 				return fmt.Errorf("route %q: header is only valid with inject: header", r.Name)
 			}
@@ -199,7 +204,7 @@ func (c *Config) Resolve(getenv func(string) string) error {
 				return fmt.Errorf("route %q: invalid header %q", r.Name, r.Header)
 			}
 		default:
-			return fmt.Errorf("route %q: inject must be %s, %s or %s", r.Name, InjectBearer, InjectHeader, InjectTelegramPath)
+			return fmt.Errorf("route %q: inject must be %s, %s, %s or %s", r.Name, InjectBearer, InjectToken, InjectHeader, InjectTelegramPath)
 		}
 
 		upstream := r.Upstream
@@ -215,6 +220,11 @@ func (c *Config) Resolve(getenv func(string) string) error {
 			return fmt.Errorf("route %q: upstream is required", r.Name)
 		}
 
+		if r.Migration != nil {
+			if err := r.validateMigrationStatic(); err != nil {
+				return err
+			}
+		}
 		if err := r.resolvePaths(); err != nil {
 			return err
 		}
@@ -247,6 +257,14 @@ func (c *Config) Resolve(getenv func(string) string) error {
 		}
 
 		secret := strings.TrimSpace(getenv(r.CredentialEnv))
+		migrationOn := false
+		if r.Migration != nil {
+			on, err := r.resolveMigrationEnv(getenv, secret)
+			if err != nil {
+				return err
+			}
+			migrationOn = on
+		}
 		if secret == "" {
 			continue // disabled route: answered with 503, never forwarded
 		}
@@ -268,10 +286,18 @@ func (c *Config) Resolve(getenv func(string) string) error {
 				return fmt.Errorf("route %q: %s %w", r.Name, r.CAEnv, err)
 			}
 		}
+		if r.Migration != nil && u.Path != "" {
+			return fmt.Errorf("route %q: a migration upstream must not carry a path", r.Name)
+		}
 		r.upstreamURL = u
 		r.secret = secret
+		secrets := []string{secret}
+		if migrationOn {
+			secrets = append(secrets, r.Migration.sourceToken)
+		}
+		r.needles = redactionNeedles(secrets...)
 	}
-	return nil
+	return checkMigrationIsolation(c.Routes)
 }
 
 var (

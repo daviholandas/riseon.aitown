@@ -325,6 +325,9 @@ func TestGatewayBindingsMatchRoutesFile(t *testing.T) {
 			Name          string   `yaml:"name"`
 			CredentialEnv string   `yaml:"credential_env"`
 			Hosts         []string `yaml:"hosts"`
+			Migration     *struct {
+				GitHubTokenEnv string `yaml:"github_token_env"`
+			} `yaml:"migration"`
 		} `yaml:"routes"`
 	}
 	if err := yaml.Unmarshal(raw, &doc); err != nil {
@@ -334,15 +337,18 @@ func TestGatewayBindingsMatchRoutesFile(t *testing.T) {
 	aliases := map[string][]string{}
 	for _, r := range doc.Routes {
 		routed[r.CredentialEnv] = r.Name
+		if r.Migration != nil {
+			routed[r.Migration.GitHubTokenEnv] = r.Name
+		}
 		aliases[r.Name] = r.Hosts
 	}
 	bindings := map[string][]envPair{}
-	for _, m := range []map[string][]envPair{gatewayBindings, observerBindings} {
+	for _, m := range []map[string][]envPair{gatewayBindings, observerBindings, importBindings} {
 		for k, v := range m {
 			bindings[k] = v
 		}
 	}
-	for _, name := range sortedKeys(gatewayBindings, observerBindings) {
+	for _, name := range sortedKeys(gatewayBindings, observerBindings, importBindings) {
 		if bindings[name] == nil {
 			continue // gateway-only input (the observer CA)
 		}

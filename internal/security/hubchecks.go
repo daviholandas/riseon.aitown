@@ -734,10 +734,22 @@ func checkHermesCredentialBoundary(r repo, cmpDoc m) []string {
 	routesRaw, err := r.read("hub/credential-gateway/routes.yaml")
 	var routes struct {
 		Routes []struct {
-			Name        string `yaml:"name"`
-			Upstream    string `yaml:"upstream"`
-			DirectOAuth bool   `yaml:"direct_oauth"`
-			Provenance  *struct {
+			Name          string   `yaml:"name"`
+			Upstream      string   `yaml:"upstream"`
+			DirectOAuth   bool     `yaml:"direct_oauth"`
+			UpstreamEnv   string   `yaml:"upstream_env"`
+			CredentialEnv string   `yaml:"credential_env"`
+			Inject        string   `yaml:"inject"`
+			Methods       []string `yaml:"methods"`
+			Paths         []string `yaml:"paths"`
+			Hosts         []string `yaml:"hosts"`
+			Tailnet       bool     `yaml:"tailnet"`
+			Migration     *struct {
+				Token        string `yaml:"github_token_env"`
+				Repositories string `yaml:"repositories_env"`
+				Organization string `yaml:"organization_env"`
+			} `yaml:"migration"`
+			Provenance *struct {
 				FetchPaths    []string            `yaml:"fetch_paths"`
 				RecordPaths   []string            `yaml:"record_paths"`
 				RequestFields map[string][]string `yaml:"request_fields"`
@@ -757,6 +769,13 @@ func checkHermesCredentialBoundary(r repo, cmpDoc m) []string {
 		if u, err := url.Parse(rt.Upstream); err == nil {
 			host = strings.ToLower(u.Hostname())
 			routeHosts[host] = rt.Name
+		}
+		// A clone-capable route must enforce operator-approved source provenance, never arbitrary fetch URLs.
+		if rt.Name == "forgejo-import" {
+			m := rt.Migration
+			if m == nil || m.Token != "AITOWN_IMPORT_GITHUB_TOKEN" || m.Repositories != "AITOWN_IMPORT_GITHUB_REPOSITORIES" || m.Organization != "AITOWN_FORGEJO_IMPORT_ORG" || rt.Inject != "token" || rt.CredentialEnv != "AITOWN_FORGEJO_IMPORT_TOKEN" || rt.UpstreamEnv != "AITOWN_FORGEJO_IMPORT_UPSTREAM" || rt.Upstream != "" || !rt.Tailnet || len(rt.Methods) != 1 || rt.Methods[0] != "POST" || len(rt.Paths) != 1 || rt.Paths[0] != "/api/v1/repos/migrate" || len(rt.Hosts) != 0 || rt.DirectOAuth {
+				problems = append(problems, "private imports must enforce the fixed Forgejo migration route and exact source repository provenance")
+			}
 		}
 		if rt.DirectOAuth {
 			if !directOAuthCapableUpstreams[host] {

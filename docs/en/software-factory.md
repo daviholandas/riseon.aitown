@@ -37,7 +37,7 @@ Verify the managed profiles and governance plugins from the CLI (the execution m
 
 ### Migrate and onboard a remote Git repository
 
-Migration and onboarding are separate actions. In **Flow & Sandboxes → Migrar repositório externo**, paste a public HTTPS Git URL, or ask the Architect Lead to migrate it:
+Migration and onboarding are separate actions. In **Flow & Sandboxes → Migrar repositório externo**, paste a public HTTPS Git URL, or ask the Architect Lead to migrate it (private GitHub sources need the [one-time operator approval below](#import-a-private-github-repository)):
 
 ```text
 /factory migrate https://github.com/example/project
@@ -59,11 +59,34 @@ On an existing deployment, run `./bin/aitown configure secrets bootstrap-forgejo
 
 By default, public HTTPS repositories on GitHub, GitLab.com, and Codeberg are accepted. To add a trusted public Git host, update `AITOWN_FORGEJO_IMPORT_HOSTS` in the Hub profile and `migrations.ALLOWED_DOMAINS` in the [Forgejo application](../../spoke/clusters/main/forge/forgejo.yaml). Use the canonical repository URL because Git redirects are disabled on Forgejo.
 
-This path imports Git history as a one-time copy. For authenticated source repositories, import through the Forgejo operator UI first and launch `repo-onboarding` with the destination `owner/repo`. The operator activates Woodpecker after reviewing the pipeline.
+This path imports Git history as a one-time copy. The operator activates Woodpecker after reviewing the pipeline.
+
+### Import a private GitHub repository
+
+Factory agents can import a private GitHub repository securely, but only from an exact source the operator approved beforehand. The operator does not migrate or recreate repositories. Public imports are unchanged (`source_auth='none'` is the default). For a private source, choose the private GitHub option in the migration form, run `/factory migrate https://github.com/example-owner/example-private-repo --github-private`, or call `factory_migrate_repository(source_url, source_auth='github')`. The agent, UI and tool arguments never carry a source credential.
+
+One-time operator setup on the workstation:
+
+1. In GitHub, create a **dedicated** fine-grained token with only `Contents: read` on the approved repository and a short expiry. Do not reuse a personal `gh` login. Enter it only in a private terminal prompt, never in agent chat, the UI or a command-line argument.
+2. Encrypt it with the exact approved sources. The command reads the token from stdin, replaces the stored allowlist and token, copies the existing import organization and importer token from `hub-hermes-env` into `hub-credential-gateway`, and performs **no migration**:
+
+   ```bash
+   read -rs -p 'GitHub token: ' T; echo
+   printf '%s' "$T" | ./bin/aitown configure secrets bootstrap-import \
+     --github-repo example-owner/example-private-repo --token-stdin --json
+   unset T
+   ```
+
+   `--github-repo` is repeatable and accepts exact `owner/repo` names only: no URL, wildcard or `.git` suffix.
+3. Apply the Hub profile (`aitown configure secrets apply --target hub`), deploy the matching new signed `credential-gateway` image, then recreate `credential-gateway` and Hermes. An older gateway binary rejects the new route fields. The apply gives Hermes only `AITOWN_FORGEJO_IMPORT_GATEWAY_URL`.
+
+How it stays safe: Hermes sends a request only to that exact gateway URL (`…/forgejo-import`). The gateway accepts `POST /api/v1/repos/migrate` only, to its fixed Forgejo upstream. It checks that the source is exactly an approved GitHub `owner/repo`, forces a private, non-mirror destination in the import organization, and injects the source token and the organization-scoped importer token itself. The GitHub token exists only in the gateway and in the transient clone Forgejo performs. Hermes and the workers never hold it. Hermes keeps the importer token for the existing metadata and protection steps.
+
+An existing empty or partial destination is never deleted, recreated or retried implicitly: the card stays blocked with no dispatch (see below). Deleting it needs a separate operator authorization.
 
 ### Recover a partial migration
 
-A failed migration can leave a private, empty destination. Retrying must not delete, recreate or silently populate an existing repository. Keep the incident card blocked with no dispatch. The operator diagnoses the Forgejo server's migration logs and source Git reachability outside the agent container; a denied CONNECT from Hermes does not establish why Forgejo failed.
+A failed migration can leave a private, empty destination. A private-source import does not change this rule. Retrying must not delete, recreate or silently populate an existing repository. Keep the incident card blocked with no dispatch. The operator diagnoses the Forgejo server's migration logs and source Git reachability outside the agent container; a denied CONNECT from Hermes does not establish why Forgejo failed.
 
 Record the destination repository ID, visibility, original source and existing refs before recovery. Preserve that identity. Reconcile all source branches and tags by object ID, confirm the default branch exists, then verify protection against direct pushes and the Lead/reviewer read and engineer write permissions. Any deletion or replacement requires separate operator authorization. Start onboarding only after the repository passes the read-only readiness gate. Merge remains a human decision.
 

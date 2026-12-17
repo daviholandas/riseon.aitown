@@ -156,7 +156,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !route.Enabled() {
-		g.reject(w, r, start, name, http.StatusServiceUnavailable, "credential not configured")
+		g.reject(w, r, start, name, http.StatusServiceUnavailable, route.disabledMessage())
 		return
 	}
 	if !route.methods[r.Method] {
@@ -186,7 +186,11 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, g.maxBody)
 
 	rr := &routedRequest{route: route, path: upstreamPath, rest: rest}
-	if pv := route.Provenance; pv != nil {
+	if route.Migration != nil {
+		if !g.checkMigrationRequest(w, r, start, rr) {
+			return
+		}
+	} else if pv := route.Provenance; pv != nil {
 		if !g.checkProvenanceRequest(w, r, start, rr, pv) {
 			return
 		}
@@ -250,6 +254,14 @@ func (g *Gateway) checkProvenanceRequest(w http.ResponseWriter, r *http.Request,
 	r.ContentLength = int64(len(body))
 	r.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(body)), nil }
 	return true
+}
+
+// disabledMessage is the 503 reason of a route without credential; it names variables, never values.
+func (r *Route) disabledMessage() string {
+	if r.Migration != nil {
+		return "credential not configured: the migration route needs " + strings.Join(r.secretEnvNames(), ", ")
+	}
+	return "credential not configured"
 }
 
 // routeFor selects the route: by Host alias (whole path), else by the first path segment.
@@ -323,8 +335,19 @@ func (g *Gateway) rewrite(pr *httputil.ProxyRequest) {
 	for _, h := range strippedRequestHeaders {
 		pr.Out.Header.Del(h)
 	}
+	if route.Migration != nil {
+		// Nothing the caller sent is forwarded: Forgejo honours headers such as Sudo or reverse-proxy auth.
+		pr.Out.Header = http.Header{
+			"Content-Type": {"application/json"},
+			"Accept":       {"application/json"},
+			"User-Agent":   {"aitown-credential-gateway"},
+		}
+		pr.Out.URL.RawQuery = ""
+	}
 	pr.Out.Header.Set("Accept-Encoding", "identity")
 	switch route.Inject {
+	case InjectToken:
+		pr.Out.Header.Set("Authorization", "token "+route.secret)
 	case InjectBearer:
 		pr.Out.Header.Set("Authorization", "Bearer "+route.secret)
 	case InjectHeader:
@@ -337,12 +360,12 @@ func (g *Gateway) modifyResponse(resp *http.Response) error {
 	if rr == nil {
 		return errors.New("response without route context")
 	}
-	secret := rr.route.secret
+	if rr.route.Migration != nil && resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		return errors.New("upstream redirect refused")
+	}
 	for k, vals := range resp.Header {
 		for i, v := range vals {
-			if strings.Contains(v, secret) {
-				resp.Header[k][i] = strings.ReplaceAll(v, secret, Redacted)
-			}
+			resp.Header[k][i] = rr.route.redact(v)
 		}
 	}
 	resp.Header.Del("Set-Cookie")
@@ -351,7 +374,7 @@ func (g *Gateway) modifyResponse(resp *http.Response) error {
 			return err
 		}
 	}
-	resp.Body = newRedactingBody(resp.Body, []byte(secret), []byte(Redacted))
+	resp.Body = rr.route.redactBody(resp.Body)
 	// Redaction may change the length; let the server re-frame the body.
 	resp.Header.Del("Content-Length")
 	resp.ContentLength = -1
@@ -394,7 +417,7 @@ func (g *Gateway) errorHandler(w http.ResponseWriter, r *http.Request, err error
 	if rec, ok := w.(*statusRecorder); ok {
 		text := err.Error()
 		if rr, _ := r.Context().Value(routeCtxKey{}).(*routedRequest); rr != nil {
-			text = strings.ReplaceAll(text, rr.route.secret, Redacted)
+			text = rr.route.redact(text)
 		}
 		rec.errText = text
 	}

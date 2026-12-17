@@ -2924,11 +2924,11 @@ def prepare_project_workspace(ctx: FactoryContext, *, workspace: str, install_to
 
 
 
-def migrate_repository(ctx: FactoryContext, *, source_url: str) -> dict[str, Any]:
+def migrate_repository(ctx: FactoryContext, *, source_url: str, source_auth: str = "none") -> dict[str, Any]:
     """Import Git history without creating cards or dispatching any worker."""
     if fp.forge_provider_name() != "forgejo":
         raise ValueError("Remote repository imports require the Forgejo adapter.")
-    result = ForgejoOnboarding(str(source_url or "").strip()).ensure_repository()
+    result = ForgejoOnboarding(str(source_url or "").strip(), source_auth=source_auth).ensure_repository()
     _clear_repo_cache()
     return result
 

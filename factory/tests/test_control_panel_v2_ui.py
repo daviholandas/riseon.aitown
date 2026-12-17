@@ -777,7 +777,7 @@ def test_migration_is_standalone_and_onboarding_needs_an_explicit_launch():
             ["snapshot", "launched"],
         ],
     )
-    migrate_call = {"path": "/workflows/migrate", "method": "POST", "body": {"source_url": _SOURCE_URL}}
+    migrate_call = {"path": "/workflows/migrate", "method": "POST", "body": {"source_url": _SOURCE_URL, "source_auth": "none"}}
 
     assert "Migrar repositório externo" in snaps["initial"]["text"]
     assert {"label": "Migrar repositório", "disabled": True} in snaps["initial"]["buttons"]
@@ -795,6 +795,73 @@ def test_migration_is_standalone_and_onboarding_needs_an_explicit_launch():
     assert launch["path"] == "/workflows/launch"
     assert launch["body"]["template_id"] == "repo-onboarding"
     assert launch["body"]["repo"] == "riseon/project"
+
+
+def test_migration_source_auth_defaults_to_public_and_has_no_credential_field():
+    snaps = _drive(
+        _flow_fixtures(),
+        [
+            ["click", "Fluxo & Sandboxes"],
+            ["snapshot", "initial"],
+            ["click", "GitHub privado"],
+            ["snapshot", "private"],
+        ],
+    )
+    initial, private = snaps["initial"], snaps["private"]
+    assert {"label": "Repositório público", "disabled": False} in initial["buttons"]
+    assert {"label": "GitHub privado", "disabled": False} in initial["buttons"]
+    assert "já estar configurada pelo operador" not in initial["text"]
+    assert "já estar configurada pelo operador" in private["text"]
+    assert "Nenhum token é digitado" in private["text"]
+    # Only the repository URL (and onboarding form fields) are inputs: no token/auth input.
+    for state in (initial, private):
+        placeholders = " ".join(str(v) for v in state["values"]).lower()
+        assert "token" not in placeholders and "senha" not in placeholders
+
+
+def test_migration_sends_private_github_mode_and_never_launches_onboarding():
+    snaps = _drive(
+        _flow_fixtures(),
+        [
+            ["click", "Fluxo & Sandboxes"],
+            ["click", "GitHub privado"],
+            ["type", _MIGRATE_INPUT, f" {_SOURCE_URL} "],
+            ["click", "Migrar repositório"],
+            ["snapshot", "migrated"],
+        ],
+    )
+    migrated = snaps["migrated"]
+    assert migrated["calls"] == [
+        {"path": "/workflows/migrate", "method": "POST", "body": {"source_url": _SOURCE_URL, "source_auth": "github"}}
+    ]
+    assert all(call["path"] != "/workflows/launch" for call in migrated["calls"])
+    assert "Nenhum cartão foi criado" in migrated["text"]
+
+
+def test_migration_private_github_rejects_wrong_host_and_credentials():
+    steps = [
+        ["click", "Fluxo & Sandboxes"],
+        ["click", "GitHub privado"],
+        ["type", _MIGRATE_INPUT, "https://gitlab.com/owner/repo"],
+        ["snapshot", "wrong_host"],
+        ["type", _MIGRATE_INPUT, "https://token@github.com/owner/repo"],
+        ["snapshot", "userinfo"],
+        ["type", _MIGRATE_INPUT, "http://github.com/owner/repo"],
+        ["snapshot", "http"],
+        ["click", "Repositório público"],
+        ["type", _MIGRATE_INPUT, "https://gitlab.com/owner/repo"],
+        ["snapshot", "public_other_host"],
+    ]
+    snaps = _drive(_flow_fixtures(), steps)
+    disabled = {"label": "Migrar repositório", "disabled": True}
+    for name in ("wrong_host", "userinfo", "http"):
+        assert disabled in snaps[name]["buttons"], name
+        assert snaps[name]["calls"] == [], name
+    assert "aceita apenas URLs HTTPS de github.com" in snaps["wrong_host"]["text"]
+    assert "Não inclua credenciais na URL" in snaps["userinfo"]["text"]
+    assert "Use uma URL HTTPS" in snaps["http"]["text"]
+    # Public mode keeps allowing any HTTPS host.
+    assert {"label": "Migrar repositório", "disabled": False} in snaps["public_other_host"]["buttons"]
 
 
 def test_launcher_rejects_external_urls_and_hides_migration_without_forgejo():

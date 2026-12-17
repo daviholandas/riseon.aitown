@@ -289,6 +289,7 @@ services:
       CREDENTIAL_GATEWAY_ROUTES: /etc/aitown/credential-gateway/routes.yaml
       AITOWN_WOODPECKER_UPSTREAM: ${AITOWN_WOODPECKER_URL:-https://ci.internal.example.com}
       # Spoke observation (routes `kube` and `victoriametrics`). `aitown-spoke` is a SAN of the K3s API certificate.
+      AITOWN_FORGEJO_IMPORT_UPSTREAM: https://forge.${INTERNAL_DOMAIN:-internal.example.com}
       AITOWN_KUBE_UPSTREAM: https://aitown-spoke:6443
       AITOWN_VICTORIAMETRICS_UPSTREAM: https://spoke.${INTERNAL_DOMAIN:-internal.example.com}
     extra_hosts:

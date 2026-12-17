@@ -1947,10 +1947,35 @@ function SandboxesCard({ ctx, ui, invalidate }) {
   });
 }
 
+// Migration source auth is only a mode choice; the token lives in the operator-side
+// credential gateway profile and never passes through this UI (ADR-0010).
+const MIGRATE_AUTH_MODES = [
+  { id: "none", label: "Repositório público" },
+  { id: "github", label: "GitHub privado" },
+];
+
+function migrateSourceProblem(url, auth) {
+  if (!url) return "";
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return "URL inválida. Use https://host/owner/repo.";
+  }
+  if (parsed.protocol !== "https:") return "Use uma URL HTTPS.";
+  if (parsed.username || parsed.password) return "Não inclua credenciais na URL.";
+  if (auth === "github" && (parsed.hostname !== "github.com" || parsed.port)) {
+    return "O modo GitHub privado aceita apenas URLs HTTPS de github.com.";
+  }
+  return "";
+}
+
 function MigrateRepoCard({ ctx, invalidate, onPrepareOnboarding }) {
   const [sourceUrl, setSourceUrl] = useState("");
+  const [sourceAuth, setSourceAuth] = useState("none");
   const [result, setResult] = useState(null);
   const url = sourceUrl.trim();
+  const problem = migrateSourceProblem(url, sourceAuth);
 
   const migrate = useMutation({
     mutationFn: (body) => ctx.rest("/workflows/migrate", { method: "POST", body }),
@@ -1971,6 +1996,35 @@ function MigrateRepoCard({ ctx, invalidate, onPrepareOnboarding }) {
       children: [
         jsxs("div", {
           children: [
+            jsx("label", { style: S.label, children: "Autenticação da origem" }),
+            jsx("div", {
+              style: S.row,
+              children: MIGRATE_AUTH_MODES.map((mode) =>
+                jsx(
+                  Button,
+                  {
+                    size: "sm",
+                    variant: sourceAuth === mode.id ? "default" : "outline",
+                    "aria-pressed": sourceAuth === mode.id,
+                    disabled: migrate.isPending,
+                    onClick: () => setSourceAuth(mode.id),
+                    children: mode.label,
+                  },
+                  mode.id,
+                ),
+              ),
+            }),
+            sourceAuth === "github"
+              ? jsx("div", {
+                  style: S.muted,
+                  children:
+                    "A credencial do GitHub deve já estar configurada pelo operador, fora desta tela, para o repositório permitido. Nenhum token é digitado ou exibido aqui.",
+                })
+              : null,
+          ],
+        }),
+        jsxs("div", {
+          children: [
             jsx("label", { style: S.label, children: "URL HTTPS do repositório de origem" }),
             jsxs("div", {
               style: S.row,
@@ -1978,10 +2032,10 @@ function MigrateRepoCard({ ctx, invalidate, onPrepareOnboarding }) {
                 jsx(Input, { value: sourceUrl, placeholder: "https://github.com/owner/repo", onChange: (e) => setSourceUrl(e.target.value), style: { maxWidth: "420px" } }),
                 jsx(Button, {
                   size: "sm",
-                  disabled: migrate.isPending || !url.startsWith("https://"),
+                  disabled: migrate.isPending || !url || Boolean(problem),
                   onClick: () => {
                     setResult(null);
-                    migrate.mutate({ source_url: url });
+                    migrate.mutate({ source_url: url, source_auth: sourceAuth });
                   },
                   children: migrate.isPending ? "Migrando..." : "Migrar repositório",
                 }),
@@ -1989,6 +2043,7 @@ function MigrateRepoCard({ ctx, invalidate, onPrepareOnboarding }) {
             }),
           ],
         }),
+        problem ? jsx("div", { style: S.bannerErr, children: problem }) : null,
         migrate.isError ? jsx("div", { style: S.bannerErr, children: parseError(migrate.error) }) : null,
         result
           ? jsxs("div", {

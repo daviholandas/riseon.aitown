@@ -55,6 +55,19 @@ routes:
     inject: bearer
     methods: [GET, HEAD]
     tailnet: true
+  # Private GitHub imports: the exact repository allowlist is operator-approved source provenance.
+  # The agent chooses no credentials, source host or destination organization. Both tokens stay in this gateway.
+  - name: forgejo-import
+    upstream_env: AITOWN_FORGEJO_IMPORT_UPSTREAM
+    credential_env: AITOWN_FORGEJO_IMPORT_TOKEN
+    inject: token
+    methods: [POST]
+    tailnet: true
+    paths: [/api/v1/repos/migrate]
+    migration:
+      github_token_env: AITOWN_IMPORT_GITHUB_TOKEN
+      repositories_env: AITOWN_IMPORT_GITHUB_REPOSITORIES
+      organization_env: AITOWN_FORGEJO_IMPORT_ORG
   # Read-only Spoke observation for the factory Monitor/Delivery views: the K3s API on the Tailnet with the
   # `hermes-observer` ServiceAccount token (spoke/policies/rbac-hermes.yaml). Hermes never holds the token or a
   # kubeconfig. Exact list paths only (no watch, logs, exec, secrets or other namespaces). Hermes: AITOWN_OBSERVER_URL.

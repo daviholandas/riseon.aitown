@@ -83,8 +83,9 @@ FACTORY_LAUNCH_WORKFLOW = {
 
 FACTORY_MIGRATE_REPOSITORY = {
     "name": "factory_migrate_repository",
-    "description": "Import a public HTTPS Git repository privately into Forgejo, protect its default branch and verify role access. Creates no Kanban cards and starts no onboarding. Ask the operator before launching repo-onboarding separately with the returned owner/repo.",
+    "description": "Import a public HTTPS Git repository or an operator-authorized private GitHub source into Forgejo, protect its default branch and verify role access. Creates no Kanban cards and starts no onboarding. Ask the operator before launching repo-onboarding separately with the returned owner/repo.",
     "parameters": {"type": "object", "properties": {
-        "source_url": {"type": "string", "description": "Canonical public HTTPS repository URL on an allowed host, without credentials."}},
+        "source_url": {"type": "string", "description": "Canonical HTTPS repository URL on an allowed host, without credentials."},
+        "source_auth": {"type": "string", "enum": ["none", "github"], "description": "none for public sources; github for private GitHub sources already authorized in the credential gateway. Never supply credentials in arguments."}},
         "required": ["source_url"]},
 }

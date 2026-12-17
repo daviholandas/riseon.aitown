@@ -1,4 +1,4 @@
-"""Import public Git repositories into the operator's Forgejo organization."""
+"""Import Git repositories (public, or private GitHub via the credential gateway) into the operator's Forgejo organization."""
 from __future__ import annotations
 
 import os
@@ -35,6 +35,11 @@ def _source_url(raw: str, allowed_hosts: set[str]) -> tuple[str, str]:
 
 _MAX_SCAN = 2000
 
+SOURCE_AUTH_MODES = ("none", "github")
+# The only accepted private-source import endpoint: the Hub-internal credential gateway route, which holds the
+# source read token and the importer credential. Never configurable beyond this exact value.
+IMPORT_GATEWAY_URL = "http://aitown-credential-gateway:8080/forgejo-import"
+
 # Fixed vocabulary only: untrusted Forgejo text is classified and never echoed.
 _REASONS = {
     "unauthorized": "The importer token lacks the required Forgejo permissions.",
@@ -42,6 +47,10 @@ _REASONS = {
     "conflict": "Forgejo reported a conflicting repository; re-check the destination before retrying.",
     "rate_limited": "A rate limit was reported; wait before retrying.",
     "source_auth": "The source requires authentication or is not public; use a public repository URL.",
+    "source_auth_not_configured": (
+        "Private-source import is not configured: the Hub credential gateway import route is missing, unreachable or has no "
+        "source credential. An operator must configure it; migration was not attempted anonymously."
+    ),
     "source_unreachable": "Forgejo could not reach or read the source repository.",
     "blocked_host": "Forgejo refused the source host (instance migration allowlist or local-network policy).",
     "limit": "A Forgejo repository count, quota or size limit was reported.",
@@ -104,7 +113,10 @@ class _ForgejoClient:
 
     def _failure(self, action: str, code: str, status=None) -> ValueError:
         http = f"HTTP {status}, " if isinstance(status, int) and not isinstance(status, bool) else ""
-        return ValueError(f"Forgejo could not {action} {self.repo} ({http}reason: {code}). {_REASONS[code]}")
+        reason = _REASONS[code]
+        if code == "source_auth" and getattr(self, "_source_auth", "none") == "github":
+            reason = "The credential gateway's GitHub source access was rejected or does not cover this repository; an operator must grant it."
+        return ValueError(f"Forgejo could not {action} {self.repo} ({http}reason: {code}). {reason}")
 
     def _verify_role_access(self, resolve=None) -> None:
         resolve = resolve or resolve_forgejo_token
@@ -123,21 +135,49 @@ class _ForgejoClient:
 
 
 class ForgejoOnboarding(_ForgejoClient):
-    def __init__(self, source: str, *, requester=None):
+    def __init__(self, source: str, *, requester=None, source_auth: str | None = "none"):
         if current_role() != LEAD:
             raise PermissionError("Remote repository migration is restricted to the Architect Lead.")
+        mode = "none" if source_auth is None or source_auth == "" else source_auth
+        if not isinstance(mode, str) or mode not in SOURCE_AUTH_MODES:
+            raise ValueError("source_auth must be 'none' (public source) or 'github' (private GitHub source via the credential gateway).")
+        self._source_auth = mode
         self._hosts = {
             host.strip().lower()
             for host in os.environ.get("AITOWN_FORGEJO_IMPORT_HOSTS", "github.com,gitlab.com,codeberg.org").split(",")
             if host.strip()
         }
         self.source, name = _source_url(source, self._hosts)
+        self._gateway = ""
+        if mode == "github":
+            if urlsplit(self.source).netloc != "github.com":
+                raise ValueError("source_auth 'github' only supports canonical https://github.com/owner/repo sources.")
+            gateway = os.environ.get("AITOWN_FORGEJO_IMPORT_GATEWAY_URL", "").strip().rstrip("/")
+            if gateway != IMPORT_GATEWAY_URL:
+                raise ValueError(
+                    "Private-source import is not configured (reason: source_auth_not_configured). "
+                    "AITOWN_FORGEJO_IMPORT_GATEWAY_URL must be the Hub credential gateway import route; "
+                    "an operator must configure it. Migration was not attempted anonymously."
+                )
+            self._gateway = gateway
         self._owner = os.environ.get("AITOWN_FORGEJO_IMPORT_ORG", "").strip()
         self._token = os.environ.get("AITOWN_FORGEJO_IMPORT_TOKEN", "").strip()
         self._base = os.environ.get("AITOWN_FORGEJO_URL", "").strip().rstrip("/")
         if not _OWNER_RE.fullmatch(self._owner) or not self._token or not self._base.startswith("https://"):
             raise ValueError("Configure AITOWN_FORGEJO_URL, AITOWN_FORGEJO_IMPORT_ORG and AITOWN_FORGEJO_IMPORT_TOKEN on the Hub.")
         super().__init__(f"{self._owner}/{name}", self._base, self._token, requester)
+
+    def _migrate(self, payload: dict):
+        """POST the migration. In ``github`` mode it goes only to the gateway, with no caller credential header."""
+        if self._source_auth != "github":
+            return self._api("POST", "/repos/migrate", payload=payload, timeout=90)
+        try:
+            # The gateway authenticates to the source and Forgejo itself; Hermes never sends or holds either secret.
+            return self._request("POST", f"{self._gateway}/api/v1/repos/migrate", {}, payload=payload, timeout=90, follow_redirects=False)
+        except TimeoutError:
+            raise _Transport("timeout") from None
+        except (ForgeError, OSError, ValueError):
+            raise _Transport("source_auth_not_configured") from None
 
     def _recovery_needed(self, same_source: bool) -> ValueError:
         origin = (
@@ -210,15 +250,20 @@ class ForgejoOnboarding(_ForgejoClient):
         imported = status == 404
         if imported:
             try:
-                status, metadata = self._api("POST", "/repos/migrate", payload={
+                status, metadata = self._migrate({
                     "clone_addr": self.source,
                     "repo_owner": self._owner,
                     "repo_name": self.repo.split("/", 1)[1],
                     "service": "git",
                     "private": True,
                     "mirror": False,
-                }, timeout=90)
-                code = None if status == 201 and isinstance(metadata, dict) else _classify(status, metadata)
+                })
+                if status == 201 and isinstance(metadata, dict):
+                    code = None
+                elif self._source_auth == "github" and status in (501, 503):
+                    code = "source_auth_not_configured"
+                else:
+                    code = _classify(status, metadata)
             except _Transport as exc:
                 status, metadata, code = None, None, exc.code
             if code:

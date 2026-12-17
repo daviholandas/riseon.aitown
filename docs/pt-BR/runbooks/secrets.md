@@ -117,6 +117,27 @@ Após sincronizar o RBAC do Spoke e criar os perfis `hub-credential-gateway` e `
 
 Publique uma imagem assinada do credential-gateway com suporte a `ca_env` e `query_params` junto das rotas atualizadas. O binário antigo rejeita esses campos. Aplique o perfil do Spoke e reinicie `monitoring/vmauth-ingest`; publique a HTTPRoute interna de consulta por GitOps. Depois sincronize o Hub, aplique seu perfil e recrie `credential-gateway` e Hermes com a imagem assinada correspondente. As abas Monitor e Entrega não exigem kubeconfig ou `kubectl` no Hermes.
 
+### Importação de repositório privado do GitHub
+
+Origens privadas do GitHub são opcionais e aprovadas por repositório. O Hermes e os workers nunca guardam a credencial de origem; ela fica na rota `forgejo-import` do gateway ([ADR-0010](../adr/ADR-0010-credential-gateway-hermes-egress.md)). O operador não migra repositórios manualmente.
+
+1. Crie um token fine-grained dedicado do GitHub, apenas com `Contents: read` no repositório aprovado e validade curta. Não reutilize o login pessoal do `gh` nem um token OAuth. Digite-o somente em um prompt privado, nunca no chat do agente, na interface ou em linha de comando.
+2. Execute, com o token na stdin:
+
+   ```bash
+   read -rs -p 'GitHub token: ' T; echo
+   printf '%s' "$T" | ./bin/aitown configure secrets bootstrap-import \
+     --github-repo example-owner/example-private-repo --token-stdin --json
+   unset T
+   ```
+
+   O comando grava `AITOWN_IMPORT_GITHUB_TOKEN` e `AITOWN_IMPORT_GITHUB_REPOSITORIES` (nomes exatos) em `hub-credential-gateway` e copia `AITOWN_FORGEJO_IMPORT_ORG` e o token importador `AITOWN_FORGEJO_IMPORT_TOKEN` de `hub-hermes-env`. Exige a organização de importação criada por `bootstrap-forgejo`, não contata nada e informa `migration_performed: false`. Não preencha essas chaves manualmente nem as deixe parcialmente configuradas.
+3. Execute `aitown configure secrets apply --target hub`, publique a nova imagem assinada correspondente do `credential-gateway` e recrie `credential-gateway` e Hermes. Um binário antigo rejeita os novos campos da rota. O Hermes recebe somente `AITOWN_FORGEJO_IMPORT_GATEWAY_URL=…/forgejo-import`.
+4. **Verifique:** `docker exec aitown-hermes env | grep -i github` não mostra token de origem. Um agente da Factory importa com `/factory migrate https://github.com/example-owner/example-private-repo --github-private`; qualquer outra origem é recusada.
+5. **Rotação ou mudança da lista aprovada:** repita o passo 2 com um novo token e a lista completa de repositórios aprovados (cada execução substitui ambos), aplique e recrie o gateway. Revogue depois o token antigo do GitHub.
+
+Um destino existente vazio ou parcial nunca é excluído nem recriado por esse fluxo. A recuperação é uma decisão separada do operador ([recuperação de migração parcial](../software-factory.md#recuperar-uma-migração-parcial)).
+
 ## Documentação Relacionada
 
 - [Modelo de Segurança](../security-model.md)

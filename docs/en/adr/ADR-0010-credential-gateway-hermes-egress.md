@@ -50,6 +50,10 @@ The goal is that a compromised Hermes process holds as few credentials as possib
 
 The gateway also holds `AITOWN_OBSERVER_TOKEN`, `AITOWN_OBSERVER_CA` and `AITOWN_VM_READ_TOKEN`. Its `kube` route permits exact GET list paths with a route-specific K3s CA. Its `victoriametrics` route permits only instant queries through a separate query-only vmauth user. Hermes receives `AITOWN_OBSERVER_URL` and `AITOWN_VICTORIAMETRICS_URL` only. Bootstrap and rotation run on the workstation and persist encrypted profiles; observer credentials are never mounted into Hermes.
 
+### Private repository import
+
+Factory agents can import a private GitHub repository without holding its credential. The `forgejo-import` route accepts only `POST /api/v1/repos/migrate` to a fixed Forgejo upstream. The gateway validates that the source is exactly an operator-approved GitHub `owner/repo` (`AITOWN_IMPORT_GITHUB_REPOSITORIES`), fixes the destination as a private, non-mirror repository in the import organization, and injects the dedicated read-only source token and the organization-scoped importer token. The source token reaches only the gateway and Forgejo's transient clone. Hermes receives only `AITOWN_FORGEJO_IMPORT_GATEWAY_URL`, and the plugin accepts only that exact gateway URL. `aitown configure secrets bootstrap-import` persists the credentials on the workstation and performs no migration. An existing empty destination is never deleted, recreated or retried implicitly.
+
 ## Consequences
 
 - **Positive:** a compromised Hermes process no longer yields an LLM API key, the Telegram token or the Woodpecker token, and it can only reach allowlisted hosts. Keys are confined to a small, reviewable component that only Hermes can reach.
