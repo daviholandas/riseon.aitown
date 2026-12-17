@@ -225,6 +225,13 @@ def test_probe_executor_capabilities_docker_gvisor_ready(tmp_path, monkeypatch):
             lambda name: "/usr/bin/git" if name == "git" else (None if name in {"bwrap", "gh", "mise", "node", "go", "dotnet", "uv"} else orig_which(name)),
         )
 
+        monkeypatch.setattr(pc, "_probe_worker_toolchains", lambda: {
+            "ok": True, "detail": "worker verified", "dotnet_sdks": ["11.0.101"],
+            "runtimes": {"git": {"available": True}, "mise": {"available": True}},
+            "mise_toolchains": {"mise_available": True, "installed": {}, "installable": False},
+            "workspaces_writable": {"ok": True, "path": "/workspaces/probe"},
+            "build_caches": {"NUGET_PACKAGES": {"ok": True, "path": "/cache/nuget"}},
+        })
         ctx = _make_ctx(tmp_path, runner=fake_runner)
         ctx.toolchains_dir = tmp_path / "missing-toolchains"
         report = pc.probe_executor_capabilities(ctx)

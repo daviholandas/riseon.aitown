@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 )
@@ -325,5 +326,63 @@ func TestPlainHTTPGetAllowedAndPostRejected(t *testing.T) {
 	_ = resBad.Body.Close()
 	if resBad.StatusCode != http.StatusForbidden {
 		t.Fatalf("expected 403 for disallowed HTTP host, got %d", resBad.StatusCode)
+	}
+}
+
+func TestHTTPAndConnectShareConcurrencyBudget(t *testing.T) {
+	cfg := baseTestConfig()
+	cfg.MaxConcurrentTunnels = 1
+	px, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	px.AuditWriter = io.Discard
+	px.LookupNetIP = func(context.Context, string, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+	}
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var dials atomic.Int32
+	px.DialContext = func(context.Context, string, string) (net.Conn, error) {
+		if dials.Add(1) == 1 {
+			close(started)
+			<-release
+		}
+		return nil, net.ErrClosed
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		px.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "http://proxy.golang.org/first", nil))
+	}()
+	<-started
+	// Always release the upstream even when an assertion fails.
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }); <-done }
+	defer unblock()
+	for _, method := range []string{http.MethodGet, http.MethodHead, http.MethodConnect} {
+		target := "http://proxy.golang.org/second"
+		if method == http.MethodConnect {
+			target = "proxy.golang.org:443"
+		}
+		res := httptest.NewRecorder()
+		px.ServeHTTP(res, httptest.NewRequest(method, target, nil))
+		if res.Code != http.StatusTooManyRequests {
+			t.Errorf("%s status = %d, want 429", method, res.Code)
+		}
+	}
+	health := httptest.NewRecorder()
+	px.ServeHTTP(health, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	if health.Code != http.StatusOK {
+		t.Errorf("health status = %d, want 200", health.Code)
+	}
+	if dials.Load() != 1 {
+		t.Errorf("overload dialed upstream: %d attempts", dials.Load())
+	}
+	unblock()
+	after := httptest.NewRecorder()
+	px.ServeHTTP(after, httptest.NewRequest(http.MethodGet, "http://proxy.golang.org/after", nil))
+	if after.Code != http.StatusBadGateway || dials.Load() != 2 {
+		t.Errorf("slot was not released after upstream failure: status=%d dials=%d", after.Code, dials.Load())
 	}
 }

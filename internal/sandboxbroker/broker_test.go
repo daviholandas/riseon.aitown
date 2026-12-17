@@ -415,7 +415,9 @@ func TestMountSpecIsolation(t *testing.T) {
 	for i := range spec.Mounts {
 		switch spec.Mounts[i].Source {
 		case p.WorkspacesVolume:
-			ws = &spec.Mounts[i]
+			if spec.Mounts[i].Target != CacheDir {
+				ws = &spec.Mounts[i]
+			}
 		case p.ToolchainsVolume:
 			tc = &spec.Mounts[i]
 		}
@@ -426,11 +428,29 @@ func TestMountSpecIsolation(t *testing.T) {
 	if tc == nil || !tc.ReadOnly || tc.Target != "/toolchains" || tc.Subpath != "" {
 		t.Fatalf("toolchains must be read-only, got %+v", tc)
 	}
-	if !strings.Contains(spec.Tmpfs[CacheDir], "size=1024m") {
-		t.Fatalf("expected private size-limited cache tmpfs, got %q", spec.Tmpfs[CacheDir])
+	if _, ok := spec.Tmpfs[CacheDir]; ok {
+		t.Fatal("build caches must not consume worker tmpfs memory")
+	}
+	var cache *MountSpec
+	for i := range spec.Mounts {
+		if spec.Mounts[i].Target == CacheDir {
+			cache = &spec.Mounts[i]
+		}
+	}
+	if cache == nil || cache.Type != "volume" || cache.Source != p.WorkspacesVolume || cache.Subpath != "task_a/.aitown-cache" || cache.ReadOnly {
+		t.Fatalf("cache must mount only this task's private disk directory: %+v", cache)
+	}
+	other, err := p.ValidateAndBuild(CreateRequest{TaskID: "task_b"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mount := range other.Mounts {
+		if mount.Target == CacheDir && mount.Subpath == cache.Subpath {
+			t.Fatal("different tasks must never share a cache subpath")
+		}
 	}
 	env := strings.Join(spec.Env, "\n")
-	for _, want := range []string{"GOCACHE=/cache/go-build", "NPM_CONFIG_CACHE=/cache/npm", "CARGO_HOME=/cache/cargo", "MISE_CACHE_DIR=/cache/mise"} {
+	for _, want := range []string{"GOCACHE=/cache/go-build", "NPM_CONFIG_CACHE=/cache/npm", "CARGO_HOME=/cache/cargo", "MISE_CACHE_DIR=/cache/mise", "NUGET_HTTP_CACHE_PATH=/cache/nuget-http", "DOTNET_CLI_HOME=/cache/dotnet-home", "DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE=true"} {
 		if !strings.Contains(env, want) {
 			t.Fatalf("missing %s in env", want)
 		}
@@ -465,6 +485,19 @@ func TestEnsureWorkspace(t *testing.T) {
 	}
 	if err := p.EnsureWorkspace("t1"); err != nil {
 		t.Fatalf("idempotent: %v", err)
+	}
+	cache := root + "/t1/.aitown-cache"
+	if fi, err := os.Stat(cache); err != nil || !fi.IsDir() || fi.Mode().Perm() != 0o700 {
+		t.Fatalf("private disk cache permissions: %v %v", fi, err)
+	}
+	if err := os.Remove(cache); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(root, cache); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.EnsureWorkspace("t1"); err == nil {
+		t.Fatal("symlink cache must be rejected")
 	}
 	if err := os.Symlink("/etc", root+"/link"); err != nil {
 		t.Fatal(err)

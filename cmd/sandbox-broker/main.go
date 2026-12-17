@@ -109,9 +109,6 @@ func loadPolicyFromEnv() sandboxbroker.Policy {
 	if root := strings.TrimSpace(os.Getenv("BROKER_WORKSPACES_ROOT")); root != "" {
 		p.WorkspacesRoot = root
 	}
-	if mb, err := strconv.Atoi(os.Getenv("BROKER_CACHE_TMPFS_MB")); err == nil && mb > 0 {
-		p.CacheTmpfsMB = mb
-	}
 	if v, err := strconv.Atoi(os.Getenv("BROKER_MAX_EXEC_SECONDS")); err == nil && v > 0 {
 		p.MaxExecSeconds = v
 	}

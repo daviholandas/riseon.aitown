@@ -1002,4 +1002,5 @@ def test_probe_executor_capabilities_reports_mise_cache_versions_ignoring_aliase
     mise_caps = report["capabilities"]["mise_toolchains"]
     assert mise_caps["installed"] == {"node": ["26.13.0", "22.14.0"]}
     assert set(mise_caps) == {"mise_available", "installable", "installed"}
-    assert pc.evaluate_card_readiness(["toolchain:node@22"], report)["ready"] is True
+    # Hermes-local directories do not prove availability in the worker volume.
+    assert pc.evaluate_card_readiness(["toolchain:node@22"], report)["ready"] is False

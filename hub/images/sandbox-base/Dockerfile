@@ -89,7 +89,8 @@ mkdir -p \
   /toolchains/cache/bun \
   /toolchains/rustup \
   /toolchains/shims
-mise install -y
+# Serialize installations: extraction/build peaks must fit the bounded init container.
+mise install --jobs 1 -y
 if [[ "$(id -u)" -eq 0 ]]; then
   chown -R 1000:1000 /toolchains
 fi
@@ -114,6 +115,7 @@ ENV HOME=/home/agent \
     CARGO_BUILD_JOBS=2 \
     DOTNET_EnableWriteXorExecute=0 \
     DOTNET_CLI_TELEMETRY_OPTOUT=1 \
+    DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE=true \
     DOTNET_NOLOGO=1 \
     NUGET_PACKAGES=/toolchains/cache/nuget \
     JAVA_TOOL_OPTIONS=-XX:MaxRAMPercentage=65.0 \
