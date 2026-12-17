@@ -17,6 +17,7 @@ on:
       - "spoke/**"
       - "tests/e2e/**"
       - ".github/workflows/e2e.yml"
+      - ".github/actions/setup-registry-mirror/**"
 
 permissions:
   contents: read
@@ -48,6 +49,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-go-mise
+      - uses: ./.github/actions/setup-registry-mirror
       - name: Install gVisor runsc (pinned release, SHA-512 verified)
         run: |
           set -euo pipefail
@@ -87,6 +89,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: ./.github/actions/setup-registry-mirror
       - name: Install kind and kubectl (pinned, SHA-256 verified)
         run: |
           set -euo pipefail
@@ -99,4 +102,6 @@ jobs:
           kind version
           kubectl version --client
       - name: Spoke e2e (every spoke/tests/*.sh on kind)
+        env:
+          KIND_CONFIG: .github/actions/setup-registry-mirror/kind.yaml
         run: make e2e-spoke

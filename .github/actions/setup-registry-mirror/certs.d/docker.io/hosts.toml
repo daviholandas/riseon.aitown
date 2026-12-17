@@ -1,0 +1,5 @@
+# containerd tries the mirror first and falls back to `server` (Docker Hub).
+server = "https://registry-1.docker.io"
+
+[host."https://mirror.gcr.io"]
+  capabilities = ["pull", "resolve"]

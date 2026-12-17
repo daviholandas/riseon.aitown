@@ -55,6 +55,43 @@ routes:
     inject: bearer
     methods: [GET, HEAD]
     tailnet: true
+  # Read-only Spoke observation for the factory Monitor/Delivery views: the K3s API on the Tailnet with the
+  # `hermes-observer` ServiceAccount token (spoke/policies/rbac-hermes.yaml). Hermes never holds the token or a
+  # kubeconfig. Exact list paths only (no watch, logs, exec, secrets or other namespaces). Hermes: AITOWN_OBSERVER_URL.
+  - name: kube
+    upstream_env: AITOWN_KUBE_UPSTREAM
+    credential_env: AITOWN_OBSERVER_TOKEN
+    ca_env: AITOWN_OBSERVER_CA
+    inject: bearer
+    methods: [GET]
+    tailnet: true
+    query_params: [limit]
+    paths:
+      - /apis/argoproj.io/v1alpha1/namespaces/argocd/applications
+      - /api/v1/namespaces/argocd/pods
+      - /api/v1/namespaces/argocd/events
+      - /api/v1/namespaces/forge/pods
+      - /api/v1/namespaces/forge/events
+      - /api/v1/namespaces/ci/pods
+      - /api/v1/namespaces/ci/events
+      - /api/v1/namespaces/monitoring/pods
+      - /api/v1/namespaces/monitoring/events
+      - /api/v1/namespaces/renovate/pods
+      - /api/v1/namespaces/renovate/events
+      - /api/v1/namespaces/products/pods
+      - /api/v1/namespaces/products/events
+      - /apis/batch/v1/namespaces/renovate/cronjobs
+      - /apis/batch/v1/namespaces/renovate/jobs
+  # Read-only PromQL instant queries: vmauth on the Spoke (read user, `/api/v1/query` only) published by the internal
+  # gateway. Hermes: AITOWN_VICTORIAMETRICS_URL.
+  - name: victoriametrics
+    upstream_env: AITOWN_VICTORIAMETRICS_UPSTREAM
+    credential_env: AITOWN_VM_READ_TOKEN
+    inject: bearer
+    methods: [GET]
+    tailnet: true
+    paths: [/api/v1/query]
+    query_params: [query, time]
   # Firecrawl web search + page reading for every factory profile (web_search / web_extract, ADR-0011).
   # firecrawl-py drops the path of FIRECRAWL_API_URL, so Hermes calls the gateway's network alias
   # http://aitown-firecrawl:8080 (hub/compose.yaml) and the route is served at its root.

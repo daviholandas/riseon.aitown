@@ -223,6 +223,9 @@ def get_agents(ctx: FactoryContext) -> dict[str, Any]:
 
 
 
+_OBSERVER_MISSING = "observer do Spoke não configurado (AITOWN_OBSERVER_TOKEN no credential gateway)"
+
+
 def run_probes(ctx: FactoryContext) -> dict[str, Any]:
     probes: dict[str, Any] = {}
 
@@ -284,7 +287,7 @@ def run_probes(ctx: FactoryContext) -> dict[str, Any]:
             except Exception as exc:
                 probes["k8s_observer"] = {"ok": False, "detail": redact(str(exc))}
         else:
-            probes["k8s_observer"] = {"ok": False, "detail": "observer kubeconfig ou kubectl indisponível"}
+            probes["k8s_observer"] = {"ok": False, "status": "not_configured", "detail": _OBSERVER_MISSING}
 
     # 5. VictoriaMetrics probe
     vm = _collect_victoriametrics(ctx)
@@ -406,15 +409,24 @@ def get_delivery(ctx: FactoryContext, *, ref: str = "main") -> dict[str, Any]:
     repos, discovered_repos = discover_tracked_repos(ctx)
     apps: list[dict[str, Any]] = []
     apps_error: str | None = None
+    status = "ok"
     namespaces_data: dict[str, Any] = {}
 
     with _with_platform_env(ctx):
         if fp.observer_available():
+            unreachable: str | None = None
             try:
                 apps = fp.deploy_status(None, "argocd")
+                status = "ok" if apps else "no_data"
             except Exception as exc:
                 apps_error = redact(str(exc))
+                status = "unavailable"
+                if isinstance(exc, fp.ObserverUnreachable):
+                    unreachable = apps_error
             for ns in ("argocd", "forge", "ci", "monitoring", "renovate", "products"):
+                if unreachable:  # do not spend one timeout per namespace on a dead observer
+                    namespaces_data[ns] = {"pods": [], "events": [], "error": unreachable}
+                    continue
                 try:
                     pods_raw = fp.kubectl_get("pods", ns)
                     pod_items = pods_raw.get("items", [])
@@ -431,15 +443,20 @@ def get_delivery(ctx: FactoryContext, *, ref: str = "main") -> dict[str, Any]:
                     namespaces_data[ns] = {"pods": pods, "events": events, "error": None}
                 except Exception as exc:
                     namespaces_data[ns] = {"pods": [], "events": [], "error": redact(str(exc))}
+                    if isinstance(exc, fp.ObserverUnreachable):
+                        unreachable = redact(str(exc))
+            if status != "unavailable" and any(v["error"] for v in namespaces_data.values()):
+                status = "degraded"
         else:
-            apps_error = "hermes-observer kubeconfig ou kubectl indisponível neste host"
+            apps_error = _OBSERVER_MISSING
+            status = "not_configured"
 
     environments = split_delivery_environments(apps)
     gh_configured = bool(_resolve_github_read_token(ctx))
     forge_provider = fp.forge_provider_name()
     wp_url = os.environ.get("AITOWN_WOODPECKER_URL", "").strip()
     return {
-        "argocd": {"applications": apps, "error": apps_error},
+        "argocd": {"applications": apps, "error": apps_error, "status": status},
         "environments": {
             env: {
                 "applications": environments[env],
@@ -614,9 +631,10 @@ def get_workspaces(ctx: FactoryContext) -> dict[str, Any]:
 def _resolve_vm_url(ctx: FactoryContext) -> str | None:
     if ctx.victoriametrics_url:
         return str(ctx.victoriametrics_url).strip()
-    env_url = os.environ.get("RISEON_VICTORIAMETRICS_URL", "").strip()
-    if env_url:
-        return env_url
+    for key in ("AITOWN_VICTORIAMETRICS_URL", "RISEON_VICTORIAMETRICS_URL"):
+        env_url = os.environ.get(key, "").strip()
+        if env_url:
+            return env_url
     if ctx.hermes_root == Path("/var/lib/homelab/hermes-home"):
         return "http://10.43.168.52:8428"
     return None
@@ -628,7 +646,7 @@ def _vm_instant_query(vm_url: str, expr: str, timeout: int = 2) -> list[dict[str
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         payload = json.loads(resp.read().decode("utf-8"))
     if not isinstance(payload, dict) or payload.get("status") != "success":
-        return []
+        raise ValueError("VictoriaMetrics query failed")
     return ((payload.get("data") or {}).get("result") or [])
 
 
@@ -647,13 +665,14 @@ def _collect_victoriametrics(ctx: FactoryContext) -> dict[str, Any]:
     if not url:
         return {
             "available": False,
+            "status": "not_configured",
             "url": None,
             "targets_total": None,
             "targets_up": None,
             "vm_rows": None,
             "k3s_running_pods": None,
             "k3s_memory_mb": None,
-            "error": "RISEON_VICTORIAMETRICS_URL não configurada",
+            "error": "AITOWN_VICTORIAMETRICS_URL não configurada (AITOWN_VM_READ_TOKEN no credential gateway)",
         }
     try:
         up_rows = _vm_instant_query(url, "up")
@@ -668,6 +687,7 @@ def _collect_victoriametrics(ctx: FactoryContext) -> dict[str, Any]:
             mem_bytes = _vm_scalar(_vm_instant_query(url, "sum(process_resident_memory_bytes)"))
         return {
             "available": True,
+            "status": "ok" if targets_total else "no_data",
             "url": url,
             "targets_total": targets_total,
             "targets_up": targets_up,
@@ -679,6 +699,7 @@ def _collect_victoriametrics(ctx: FactoryContext) -> dict[str, Any]:
     except Exception as exc:
         return {
             "available": False,
+            "status": "unavailable",
             "url": url,
             "targets_total": None,
             "targets_up": None,

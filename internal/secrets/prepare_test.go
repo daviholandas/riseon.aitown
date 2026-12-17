@@ -340,11 +340,14 @@ func TestPrepareProfilesSharedMonitoringTokenAndResume(t *testing.T) {
 				Token    string `yaml:"bearer_token"`
 			}
 		}
-		if err := yaml.Unmarshal([]byte(doc.Data["auth.yml"]), &cfg); err != nil || len(cfg.Users) != 1 {
+		if err := yaml.Unmarshal([]byte(doc.Data["auth.yml"]), &cfg); err != nil || len(cfg.Users) != 2 {
 			t.Fatalf("invalid vmauth payload: %v", err)
 		}
 		if cfg.Users[0].Username != "" || cfg.Users[0].Password != "" {
 			t.Fatalf("vmauth user entry must not mix username/password with bearer_token: %+v", cfg.Users[0])
+		}
+		if cfg.Users[1].Name != "hub-reader" || cfg.Users[1].Token == cfg.Users[0].Token || !tokenPattern.MatchString(cfg.Users[1].Token) {
+			t.Fatal("vmauth needs a hub-reader user with its own 64-hex token")
 		}
 		if cfg.Users[0].Name != "hub-metrics" {
 			t.Fatalf("vmauth user name = %q, want hub-metrics", cfg.Users[0].Name)

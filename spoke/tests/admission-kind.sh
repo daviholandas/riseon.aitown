@@ -81,7 +81,7 @@ YAML
 
 echo "### setup: kind cluster, local registry, throwaway cosign key"
 docker rm -f "$REG_NAME" >/dev/null 2>&1 || true
-kind create cluster --name "$CLUSTER" --image "$NODE_IMAGE" --wait 180s >/dev/null
+kind create cluster --name "$CLUSTER" --image "$NODE_IMAGE" ${KIND_CONFIG:+--config "$KIND_CONFIG"} --wait 180s >/dev/null
 ensure_kube_proxy
 keep_kube_proxy_alive
 docker run -d --restart=always --name "$REG_NAME" --network kind -p "127.0.0.1::5000" "$REGISTRY_IMAGE" >/dev/null

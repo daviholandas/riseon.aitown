@@ -181,6 +181,10 @@ class ProjectInspectBody(BaseModel):
 
 
 
+class MigrateRepositoryBody(BaseModel):
+    source_url: str
+
+
 class LaunchWorkflowBody(BaseModel):
     template_id: str
     summary: str = ""
@@ -353,6 +357,12 @@ def card_interview(payload: CardActionBody, request: Request):
     )
 
 
+
+
+@router.post("/workflows/migrate")
+@_guarded
+def migrate_repository(payload: MigrateRepositoryBody):
+    return cp.migrate_repository(_ctx(), source_url=payload.source_url)
 
 
 @router.post("/workflows/launch")

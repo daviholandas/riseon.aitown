@@ -1,12 +1,13 @@
 /**
  * AI Town Factory — DevSecOps Control Tower v2 (Hermes Webapp / Desktop plugin, plain ESM, no JSX).
  *
- * Five views over the `/api/plugins/aitown-governance/*` backend (plugin_api.py):
+ * Six views over the `/api/plugins/aitown-governance/*` backend (plugin_api.py):
  *   1. Atenção & Decisões   — human decisions only (spec/merge/production, loop caps, defects), parked queue, line health
- *   2. Fluxo & Sandboxes    — boards (switch/create/ad-hoc card), dispatcher, DevSecOps pipeline, live gVisor sandboxes, launcher & card filter
- *   3. Entrega & Monitor    — Monitor -> Plan signals/triage, Argo CD staging/production/platform, Forgejo/Woodpecker CI on head SHA, policy & drift
- *   4. Agentes & Orçamentos — profiles (Forgejo/gateway + OAuth badges), budgets & kill-switch clear, auxiliary models, probes & capabilities
- *   5. Métricas DORA+Sec    — DORA+Sec tiles, inline SVG Kanban/dispatch charts, Hub telemetry, VictoriaMetrics & TokenEconomizer
+ *   2. Fluxo & Sandboxes    — boards (switch/create/ad-hoc card), dispatcher, DevSecOps pipeline, live gVisor sandboxes, external repo migration, launcher & card filter
+ *   3. Entrega              — Argo CD staging/production/platform, Forgejo/Woodpecker CI on head SHA, policy & drift
+ *   4. Monitor              — Monitor -> Plan triage, source health, signals grouped by kind
+ *   5. Agentes & Orçamentos — profiles (Forgejo/gateway + OAuth badges), budgets & kill-switch clear, auxiliary models, probes & capabilities
+ *   6. Métricas DORA+Sec    — DORA+Sec tiles, inline SVG Kanban/dispatch charts, Hub telemetry, VictoriaMetrics & TokenEconomizer
  *
  * Native Kanban stays in Hermes's built-in `/kanban` view, enriched synchronously via
  * `KANBAN_CARD_AREAS.badges` with governance, loop and budget state chips.
@@ -46,7 +47,8 @@ const PLUGIN_ID = "aitown-governance";
 const TABS = [
   { id: "attention", label: "Atenção & Decisões" },
   { id: "flow", label: "Fluxo & Sandboxes" },
-  { id: "delivery", label: "Entrega & Monitor" },
+  { id: "delivery", label: "Entrega" },
+  { id: "monitor", label: "Monitor" },
   { id: "agents", label: "Agentes & Orçamentos" },
   { id: "metrics", label: "Métricas DORA+Sec" },
 ];
@@ -76,6 +78,43 @@ const STAGES = [
 ];
 
 const KANBAN_COLUMNS = ["triage", "todo", "ready", "running", "review", "blocked", "done"];
+
+// Tracks only accept an existing forge repository; external URLs are migrated first.
+const OWNER_REPO_RE = /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/;
+
+// Sources returned by GET /monitor and the finding kinds each one produces.
+const MONITOR_SOURCES = [
+  {
+    id: "victoriametrics",
+    label: "VictoriaMetrics",
+    hint: "Saúde de pods e deployments",
+    kinds: ["crashloop_pods", "oom_killed_containers", "unavailable_deployments", "non_running_pods", "renovate_failed_jobs"],
+  },
+  { id: "argocd", label: "Argo CD", hint: "Drift e saúde das aplicações", kinds: ["argocd_drift"] },
+  { id: "events", label: "K8s Events", hint: "Eventos Warning do cluster", kinds: ["warning_event"] },
+  { id: "renovate_jobs", label: "Renovate", hint: "Jobs de atualização de dependências", kinds: ["renovate_job_failure"] },
+  { id: "github", label: "Forge PRs", hint: "PRs de dependências classificados por risco", kinds: ["renovate_cve_pr"] },
+];
+
+const SIGNAL_KIND_LABELS = {
+  crashloop_pods: "Pods em CrashLoop / erro de imagem",
+  oom_killed_containers: "Containers encerrados por OOM",
+  unavailable_deployments: "Deployments com réplicas indisponíveis",
+  non_running_pods: "Pods Failed / Unknown",
+  renovate_failed_jobs: "Jobs Renovate com falha (métrica)",
+  argocd_drift: "Drift / saúde Argo CD",
+  warning_event: "Eventos Warning K8s",
+  renovate_job_failure: "Falhas de job Renovate",
+  renovate_cve_pr: "PRs de dependências / CVE",
+};
+
+const MONITOR_ACTION_LABELS = {
+  dispatch_routine_fix: "Despachar routine-fix",
+  consolidated_triage: "Criar cartão de triagem consolidado",
+  update_triage: "Atualizar cartão de triagem",
+};
+
+const MONITOR_GROUP_PREVIEW = 5;
 
 const DECISION_KINDS = {
   merge_approval: { label: "Aprovar merge", variant: "default" },
@@ -1908,7 +1947,81 @@ function SandboxesCard({ ctx, ui, invalidate }) {
   });
 }
 
-function LaunchTrack({ ctx, data, invalidate }) {
+function MigrateRepoCard({ ctx, invalidate, onPrepareOnboarding }) {
+  const [sourceUrl, setSourceUrl] = useState("");
+  const [result, setResult] = useState(null);
+  const url = sourceUrl.trim();
+
+  const migrate = useMutation({
+    mutationFn: (body) => ctx.rest("/workflows/migrate", { method: "POST", body }),
+    onSuccess: (res) => {
+      setResult(res);
+      setSourceUrl("");
+      host.notify({ kind: "success", message: res?.imported ? `Repositório migrado: ${res.repo}.` : `${res?.repo} já estava no Forgejo.` });
+      invalidate();
+    },
+    onError: (err) => host.notifyError(err, parseError(err)),
+  });
+
+  return jsx(CardBox, {
+    title: "Migrar repositório externo",
+    subtitle: "Importa um repositório Git para o Forgejo. Não cria cartões nem inicia o onboarding.",
+    children: jsxs("div", {
+      style: S.stack,
+      children: [
+        jsxs("div", {
+          children: [
+            jsx("label", { style: S.label, children: "URL HTTPS do repositório de origem" }),
+            jsxs("div", {
+              style: S.row,
+              children: [
+                jsx(Input, { value: sourceUrl, placeholder: "https://github.com/owner/repo", onChange: (e) => setSourceUrl(e.target.value), style: { maxWidth: "420px" } }),
+                jsx(Button, {
+                  size: "sm",
+                  disabled: migrate.isPending || !url.startsWith("https://"),
+                  onClick: () => {
+                    setResult(null);
+                    migrate.mutate({ source_url: url });
+                  },
+                  children: migrate.isPending ? "Migrando..." : "Migrar repositório",
+                }),
+              ],
+            }),
+          ],
+        }),
+        migrate.isError ? jsx("div", { style: S.bannerErr, children: parseError(migrate.error) }) : null,
+        result
+          ? jsxs("div", {
+              style: { ...S.subbox, borderColor: "var(--ui-green)", background: tint("var(--ui-green)", 10) },
+              children: [
+                jsxs("div", {
+                  style: S.row,
+                  children: [
+                    jsx(Badge, { variant: result.imported ? "success" : "outline", children: result.imported ? "Migrado agora" : "Já existia no Forgejo" }),
+                    jsx("span", { style: { ...S.mono, fontWeight: 600 }, children: result.repo }),
+                  ],
+                }),
+                result.source ? jsx("div", { style: { ...S.muted, ...S.mono }, children: `origem: ${result.source}` }) : null,
+                result.url ? jsx("div", { style: { ...S.muted, ...S.mono }, children: `destino: ${result.url}` }) : null,
+                jsxs("div", {
+                  style: S.row,
+                  children: [
+                    isSafeHttpUrl(result.url)
+                      ? jsx(Button, { size: "sm", variant: "outline", onClick: () => openSafeExternal(ctx, result.url), children: "Abrir no Forgejo" })
+                      : null,
+                    result.repo ? jsx(Button, { size: "sm", onClick: () => onPrepareOnboarding(result.repo), children: "Preparar onboarding" }) : null,
+                  ],
+                }),
+                jsx("div", { style: S.muted, children: "Nenhum cartão foi criado. O onboarding só começa quando você lançar a trilha." }),
+              ],
+            })
+          : null,
+      ],
+    }),
+  });
+}
+
+function LaunchTrack({ ctx, data, invalidate, draft }) {
   const templates = Array.isArray(data.templates) ? data.templates : [];
   const repos = Array.isArray(data.tracked_repos) ? data.tracked_repos : [];
   const discovered = Array.isArray(data.discovered_repos) ? data.discovered_repos : [];
@@ -1920,15 +2033,22 @@ function LaunchTrack({ ctx, data, invalidate }) {
   const [autoDispatch, setAutoDispatch] = useState(true);
   const chosen = track || (available[0] && available[0].id) || "";
   const tpl = templates.find((t) => t.id === chosen) || {};
-  const acceptsRemote = chosen === "repo-onboarding" && data.forge_provider === "forgejo";
-  const remoteOnboarding = acceptsRemote && repo.trim().startsWith("https://");
+  const repoInvalid = Boolean(repo.trim()) && !OWNER_REPO_RE.test(repo.trim());
+
+  // A migration result only pre-fills the form; launching stays an explicit click.
+  useEffect(() => {
+    if (!draft) return;
+    setTrack("repo-onboarding");
+    setRepo(draft.repo);
+    setSummary(`Onboarding de ${draft.repo}`);
+    setDesc("");
+  }, [draft]);
 
   const launch = useMutation({
     mutationFn: (body) => ctx.rest("/workflows/launch", { method: "POST", body }),
     onSuccess: (res) => {
       const cards = (res && res.cards) || [];
-      const destination = res?.repository?.repo ? ` em ${res.repository.repo}` : "";
-      host.notify({ kind: "success", message: `Trilha ${chosen} lançada${destination}: ${cards.map((c) => `${c.id} (${c.assignee})`).join(" → ")}` });
+      host.notify({ kind: "success", message: `Trilha ${chosen} lançada: ${cards.map((c) => `${c.id} (${c.assignee})`).join(" → ")}` });
       setSummary("");
       setDesc("");
       invalidate();
@@ -1963,24 +2083,35 @@ function LaunchTrack({ ctx, data, invalidate }) {
           style: S.muted,
           children: `${(TRACKS.find((t) => t.id === chosen) || {}).hint || ""}${tpl.risk_class ? ` · risco: ${tpl.risk_class}` : ""}${tpl.goal_mode ? ` · goal_mode (${tpl.goal_max_turns || "—"} turnos)` : ""}`,
         }),
+        draft && chosen === "repo-onboarding" && repo === draft.repo
+          ? jsx("div", { style: S.bannerOk, children: `Formulário preenchido para ${draft.repo}. Revise e clique em “Lançar trilha” para iniciar o onboarding.` })
+          : null,
         jsxs("div", {
           style: S.grid2,
           children: [
             jsxs("div", {
               children: [
-                jsx("label", { style: S.label, children: acceptsRemote ? "Repositório (URL HTTPS ou owner/repo)" : "Repositório (owner/repo)" }),
-                jsx(Input, { value: repo, placeholder: acceptsRemote ? "https://github.com/owner/repo" : repos[0] || "owner/repo", onChange: (e) => setRepo(e.target.value), list: "riseon-tracked-repos" }),
+                jsx("label", { style: S.label, children: "Repositório existente (owner/repo)" }),
+                jsx(Input, { value: repo, placeholder: repos[0] || "owner/repo", onChange: (e) => setRepo(e.target.value), list: "riseon-tracked-repos" }),
                 jsx("datalist", { id: "riseon-tracked-repos", children: repos.map((r) => jsx("option", { value: r }, r)) }),
               ],
             }),
             jsxs("div", {
               children: [
-                jsx("label", { style: S.label, children: remoteOnboarding ? "Resumo (opcional)" : "Resumo" }),
+                jsx("label", { style: S.label, children: "Resumo" }),
                 jsx(Input, { value: summary, placeholder: "Ex.: Expor /healthz", onChange: (e) => setSummary(e.target.value) }),
               ],
             }),
           ],
         }),
+        repoInvalid
+          ? jsx("div", {
+              style: S.bannerWarn,
+              children: data.forge_provider === "forgejo"
+                ? "Use owner/repo. Para um repositório externo, migre-o primeiro em “Migrar repositório externo”."
+                : "Use owner/repo de um repositório existente.",
+            })
+          : null,
         jsxs("div", {
           children: [
             jsx("label", { style: S.label, children: "Descrição (referencie `.spec/<id>.md` em feature/architecture)" }),
@@ -1993,7 +2124,7 @@ function LaunchTrack({ ctx, data, invalidate }) {
             jsx(CheckOption, { checked: autoDispatch, onToggle: setAutoDispatch, label: "Disparar dispatcher após lançar" }),
             jsx(Button, {
               size: "sm",
-              disabled: launch.isPending || !chosen || (!remoteOnboarding && !summary.trim()),
+              disabled: launch.isPending || !chosen || !summary.trim() || repoInvalid,
               onClick: () =>
                 launch.mutate({
                   template_id: chosen,
@@ -2003,7 +2134,7 @@ function LaunchTrack({ ctx, data, invalidate }) {
                   board: data.selected_board || null,
                   auto_dispatch: autoDispatch,
                 }),
-              children: launch.isPending ? "Lançando..." : remoteOnboarding ? "Importar e iniciar onboarding" : "Lançar trilha",
+              children: launch.isPending ? "Lançando..." : "Lançar trilha",
             }),
           ],
         }),
@@ -2044,6 +2175,7 @@ function FlowView({ ctx, data, boardSlug, onBoardSelect, invalidate, ui }) {
   const [assigneeFilter, setAssigneeFilter] = useState("all");
   const [boardDlgOpen, setBoardDlgOpen] = useState(false);
   const [cardDlgOpen, setCardDlgOpen] = useState(false);
+  const [onboardingDraft, setOnboardingDraft] = useState(null);
   const actions = useCardActions(ctx, invalidate, ui);
   const targetBoard = data.selected_board || data.current_board || null;
   const viewingInactiveBoard = Boolean(targetBoard && data.current_board && targetBoard !== data.current_board);
@@ -2169,7 +2301,11 @@ function FlowView({ ctx, data, boardSlug, onBoardSelect, invalidate, ui }) {
 
       jsx(SandboxesCard, { ctx, ui, invalidate }),
 
-      jsx(LaunchTrack, { ctx, data, invalidate }),
+      data.forge_provider === "forgejo"
+        ? jsx(MigrateRepoCard, { ctx, invalidate, onPrepareOnboarding: (repo) => setOnboardingDraft({ repo }) })
+        : null,
+
+      jsx(LaunchTrack, { ctx, data, invalidate, draft: onboardingDraft }),
 
       jsx(CardBox, {
         title: `Cartões ativos (${filteredTasks.length}/${rawTasks.length})`,
@@ -2354,110 +2490,8 @@ function FlowView({ ctx, data, boardSlug, onBoardSelect, invalidate, ui }) {
 }
 
 // ---------------------------------------------------------------------------
-// View 3: Entrega & Monitor (Monitor -> Plan, staging/production, CI, drift)
+// View 3: Entrega (staging/production, CI, drift)
 // ---------------------------------------------------------------------------
-
-function MonitorCard({ ctx, invalidate }) {
-  const [lastRun, setLastRun] = useState(null);
-  const monQ = useQuery({
-    queryKey: [ctx.source, "monitor"],
-    queryFn: () => ctx.rest("/monitor"),
-  });
-
-  const runMut = useMutation({
-    mutationFn: (dryRun) => ctx.rest("/monitor/run", { method: "POST", body: { dry_run: Boolean(dryRun) } }),
-    onSuccess: (res) => {
-      setLastRun(res);
-      host.notify({
-        kind: "success",
-        message: `Monitor ${res && res.dry_run ? "(dry-run) " : ""}concluído: ${((res && res.planned_actions) || []).length} ação(ões).`,
-      });
-      invalidate();
-    },
-    onError: (err) => host.notifyError(err, parseError(err)),
-  });
-
-  const mon = (lastRun && lastRun.signals) || monQ.data || {};
-  const sources = mon.sources || {};
-  const findings = Array.isArray(mon.findings) ? mon.findings : [];
-  const sourceList = [
-    ["victoriametrics", "VictoriaMetrics"],
-    ["argocd", "Argo CD"],
-    ["events", "K8s Events"],
-    ["renovate_jobs", "Renovate"],
-    ["github", "Forge PRs"],
-  ];
-
-  return jsx(CardBox, {
-    title: `Monitor → Plan (${findings.length} sinal(is))`,
-    subtitle: "Detecção automática de anomalias (pods, Argo drift, Renovate CVE) alimentando cartões MT ou routine-fix",
-    right: jsxs("div", {
-      style: S.row,
-      children: [
-        jsx(Button, { size: "sm", variant: "outline", disabled: runMut.isPending, onClick: () => runMut.mutate(true), children: "Dry-run Monitor" }),
-        jsx(Button, { size: "sm", disabled: runMut.isPending, onClick: () => runMut.mutate(false), children: runMut.isPending ? "Executando..." : "Rodar triagem" }),
-      ],
-    }),
-    children: jsxs("div", {
-      style: S.stack,
-      children: [
-        monQ.isError ? jsx("div", { style: S.bannerWarn, children: `Monitor indisponível: ${parseError(monQ.error)}` }) : null,
-        jsxs("div", {
-          style: S.row,
-          children: sourceList.map(([key, label]) => {
-            const st = sources[key] || {};
-            const hasKey = Object.prototype.hasOwnProperty.call(sources, key);
-            return jsx(
-              StatusPill,
-              {
-                ok: Boolean(st.available),
-                warn: !hasKey,
-                text: `${label}: ${!hasKey ? "aguardando" : st.available ? "online" : "indisponível"}`,
-              },
-              key,
-            );
-          }),
-        }),
-        lastRun
-          ? jsx("div", {
-              style: S.bannerOk,
-              children: `Última execução ${lastRun.dry_run ? "(dry-run)" : ""}: ${((lastRun.active_anomalies) || []).length} anomalia(s) ativa(s) · ${((lastRun.routine_dispatches) || []).length} routine-fix · ${((lastRun.informational_prs) || []).length} PR(s) informativo(s).`,
-            })
-          : null,
-        findings.length === 0
-          ? jsx("div", { style: S.muted, children: "Nenhuma anomalia ativa detectada pelo Monitor." })
-          : jsx("div", {
-              style: S.stack,
-              children: findings.slice(0, 10).map((f, idx) =>
-                jsxs(
-                  "div",
-                  {
-                    style: S.subbox,
-                    children: [
-                      jsxs("div", {
-                        style: S.between,
-                        children: [
-                          jsx("span", { style: { fontWeight: 600, fontSize: "12px" }, children: f.summary || f.kind }),
-                          jsxs("div", {
-                            style: S.row,
-                            children: [
-                              f.kind ? jsx(Badge, { variant: "outline", children: f.kind }) : null,
-                              f.risk ? jsx(Badge, { variant: f.risk === "routine" ? "success" : "warn", children: f.risk }) : null,
-                            ],
-                          }),
-                        ],
-                      }),
-                      f.fingerprint ? jsx("div", { style: { ...S.muted, ...S.mono }, children: `fingerprint: ${f.fingerprint}` }) : null,
-                    ],
-                  },
-                  f.fingerprint || idx,
-                ),
-              ),
-            }),
-      ],
-    }),
-  });
-}
 
 function EnvironmentColumn({ env, info }) {
   const apps = (info && info.applications) || [];
@@ -2498,7 +2532,7 @@ function EnvironmentColumn({ env, info }) {
   });
 }
 
-function DeliveryView({ ctx, data, invalidate }) {
+function DeliveryView({ ctx, data }) {
   const envs = data.environments || {};
   const repos = Array.isArray(data.tracked_repos) ? data.tracked_repos : [];
   const namespaces = data.namespaces && typeof data.namespaces === "object" ? Object.entries(data.namespaces) : [];
@@ -2528,8 +2562,6 @@ function DeliveryView({ ctx, data, invalidate }) {
   return jsxs("div", {
     style: S.stack,
     children: [
-      jsx(MonitorCard, { ctx, invalidate }),
-
       (data.argocd || {}).error ? jsx("div", { style: S.bannerWarn, children: `Argo CD / K3s observer: ${data.argocd.error}` }) : null,
       jsx("div", {
         style: S.grid2,
@@ -2679,7 +2711,211 @@ function DeliveryView({ ctx, data, invalidate }) {
 }
 
 // ---------------------------------------------------------------------------
-// View 4: Agentes & Orçamentos
+// View 4: Monitor (Monitor -> Plan triage, source health, grouped signals)
+// ---------------------------------------------------------------------------
+
+function monitorSourceDetail(id, src) {
+  const list = (v) => (Array.isArray(v) ? v : []);
+  if (id === "victoriametrics") return `${Object.keys(src.signals || {}).length} consulta(s) PromQL`;
+  if (id === "argocd") return `${list(src.applications).length} aplicação(ões) · ${list(src.anomalies).length} com anomalia`;
+  if (id === "events") return `${list(src.events).length} evento(s) Warning`;
+  if (id === "renovate_jobs") {
+    const jobs = src.jobs || {};
+    return `${list(jobs.cronjobs).length} CronJob(s) · ${jobs.active || 0} ativo(s) · ${jobs.succeeded || 0} ok · ${list(jobs.failed).length} falha(s)`;
+  }
+  return `${list(src.pull_requests).length} PR(s) analisado(s)`;
+}
+
+function MonitorSourceCard({ source, state, count }) {
+  const known = Boolean(state);
+  const online = known && Boolean(state.available);
+  const incomplete = known && ["no_data", "degraded", "not_configured"].includes(state.status);
+  const statusLabel = !known ? "aguardando" : ({ no_data: "sem dados", degraded: "parcial", not_configured: "não configurado" }[state.status] || (online ? "online" : "indisponível"));
+  const accent = incomplete ? "var(--ui-yellow)" : !known ? "var(--ui-stroke-tertiary)" : !online ? "var(--ui-red)" : count > 0 ? "var(--ui-yellow)" : "var(--ui-green)";
+  return jsxs("div", {
+    style: { ...S.card, gap: "6px", borderTop: `3px solid ${accent}` },
+    children: [
+      jsxs("div", {
+        style: S.between,
+        children: [
+          jsx("span", { style: { fontSize: "13px", fontWeight: 600 }, children: source.label }),
+          jsx(StatusPill, { ok: online && !incomplete, warn: !known || incomplete, text: statusLabel }),
+        ],
+      }),
+      // An offline source has an unknown signal count, not zero.
+      jsx("div", { style: { fontSize: "22px", fontWeight: 700 }, children: (online && state.status !== "no_data") || count > 0 ? String(count) : "—" }),
+      jsx("div", { style: S.muted, children: source.hint }),
+      known
+        ? jsx("div", { style: { ...S.muted, ...S.mono }, children: online ? monitorSourceDetail(source.id, state) : state.error || "sem detalhe do erro" })
+        : null,
+    ],
+  });
+}
+
+function MonitorFinding({ ctx, finding }) {
+  const prUrl = finding.pr && finding.pr.html_url;
+  return jsxs("div", {
+    style: S.subbox,
+    children: [
+      jsxs("div", {
+        style: S.between,
+        children: [
+          jsx("span", { style: { fontWeight: 600, fontSize: "12px", wordBreak: "break-word" }, children: finding.summary || finding.kind }),
+          jsxs("div", {
+            style: S.row,
+            children: [
+              finding.environment ? jsx(Badge, { variant: "outline", children: finding.environment }) : null,
+              finding.namespace ? jsx(Badge, { variant: "outline", children: finding.namespace }) : null,
+              finding.risk ? jsx(Badge, { variant: finding.risk === "routine" ? "success" : "warn", children: `risco: ${finding.risk}` }) : null,
+              isSafeHttpUrl(prUrl) ? jsx(Button, { size: "xs", variant: "ghost", onClick: () => openSafeExternal(ctx, prUrl), children: "Abrir PR" }) : null,
+            ],
+          }),
+        ],
+      }),
+      finding.fingerprint ? jsx("div", { style: { ...S.muted, ...S.mono }, children: `fingerprint: ${finding.fingerprint}` }) : null,
+    ],
+  });
+}
+
+function MonitorView({ ctx, query, invalidate }) {
+  const [lastRun, setLastRun] = useState(null);
+  const [expanded, setExpanded] = useState({});
+
+  const runMut = useMutation({
+    mutationFn: (dryRun) => ctx.rest("/monitor/run", { method: "POST", body: { dry_run: Boolean(dryRun) } }),
+    onSuccess: (res) => {
+      setLastRun(res);
+      host.notify({
+        kind: "success",
+        message: `Monitor ${res && res.dry_run ? "(dry-run) " : ""}concluído: ${((res && res.planned_actions) || []).length} ação(ões).`,
+      });
+      invalidate();
+    },
+    onError: (err) => host.notifyError(err, parseError(err)),
+  });
+
+  // Prefer the latest GET so a refresh is never hidden behind an older run.
+  const mon = query.data || (lastRun && lastRun.signals) || null;
+  const sources = (mon && mon.sources) || {};
+  const findings = mon && Array.isArray(mon.findings) ? mon.findings : [];
+  const online = MONITOR_SOURCES.filter((src) => sources[src.id] && sources[src.id].available).length;
+  const offline = MONITOR_SOURCES.filter((src) => !sources[src.id] || !sources[src.id].available).length;
+  const incomplete = MONITOR_SOURCES.filter((src) => !sources[src.id] || !sources[src.id].available || ["no_data", "degraded"].includes(sources[src.id].status)).length;
+  const groups = Object.entries(
+    findings.reduce((acc, f) => {
+      const kind = f.kind || "outro";
+      (acc[kind] = acc[kind] || []).push(f);
+      return acc;
+    }, {}),
+  ).sort((a, b) => b[1].length - a[1].length);
+  const planned = (lastRun && lastRun.planned_actions) || [];
+
+  return jsxs("div", {
+    style: S.stack,
+    children: [
+      jsx(CardBox, {
+        title: mon ? `Monitor → Plan (${findings.length} sinal(is))` : "Monitor → Plan",
+        subtitle: "Detecção de anomalias (pods, Argo drift, Renovate CVE) alimentando cartões MT ou routine-fix",
+        right: jsxs("div", {
+          style: S.row,
+          children: [
+            jsx(Button, { size: "sm", variant: "outline", disabled: query.isFetching, onClick: () => query.refetch && query.refetch(), children: "Atualizar sinais" }),
+            jsx(Button, { size: "sm", variant: "outline", disabled: runMut.isPending, onClick: () => runMut.mutate(true), children: "Dry-run Monitor" }),
+            jsx(Button, { size: "sm", disabled: runMut.isPending, onClick: () => runMut.mutate(false), children: runMut.isPending ? "Executando..." : "Rodar triagem" }),
+          ],
+        }),
+        children: jsxs("div", {
+          style: S.stack,
+          children: [
+            query.isError ? jsx("div", { style: S.bannerWarn, children: `Monitor indisponível: ${parseError(query.error)}` }) : null,
+            query.isLoading ? jsx("div", { style: S.muted, children: "Consultando fontes do Monitor..." }) : null,
+            jsxs("div", {
+              style: S.kpiGrid,
+              children: [
+                jsx(Kpi, { title: "Sinais ativos", value: mon ? String(findings.length) : "—", sub: `${groups.length} tipo(s)`, tone: findings.length > 0 ? "warn" : null }),
+                jsx(Kpi, { title: "Fontes online", value: mon ? `${online}/${MONITOR_SOURCES.length}` : "—", sub: `${offline} indisponível(is)`, tone: offline > 0 ? "bad" : online === MONITOR_SOURCES.length ? "good" : null }),
+              ],
+            }),
+            lastRun
+              ? jsxs("div", {
+                  style: S.bannerOk,
+                  children: [
+                    jsx("div", {
+                      children: `Última execução ${lastRun.dry_run ? "(dry-run)" : ""}: ${(lastRun.active_anomalies || []).length} anomalia(s) ativa(s) · ${(lastRun.routine_dispatches || []).length} routine-fix · ${(lastRun.informational_prs || []).length} PR(s) informativo(s).`,
+                    }),
+                    planned.length === 0
+                      ? jsx("div", { children: "Nenhuma ação planejada." })
+                      : planned.map((a, i) =>
+                          jsx("div", { children: `• ${MONITOR_ACTION_LABELS[a.action] || a.action}${a.count ? ` (${a.count} sinal(is))` : ""}` }, `${a.action}-${a.fingerprint || i}`),
+                        ),
+                  ],
+                })
+              : null,
+          ],
+        }),
+      }),
+
+      jsx("div", {
+        style: S.kpiGrid,
+        children: MONITOR_SOURCES.map((src) =>
+          jsx(MonitorSourceCard, { source: src, state: sources[src.id], count: findings.filter((f) => src.kinds.includes(f.kind)).length }, src.id),
+        ),
+      }),
+
+      mon
+        ? jsx(CardBox, {
+            title: "Sinais por tipo",
+            children: groups.length === 0
+              ? jsx("div", {
+                  style: incomplete > 0 ? S.bannerWarn : S.muted,
+                  children: incomplete > 0
+                    ? `Nenhum sinal nas fontes disponíveis. ${incomplete} fonte(s) sem cobertura completa: o resultado está incompleto.`
+                    : "Nenhuma anomalia ativa detectada pelo Monitor.",
+                })
+              : jsx("div", {
+                  style: S.stack,
+                  children: groups.map(([kind, rows]) => {
+                    const open = Boolean(expanded[kind]);
+                    return jsxs(
+                      "div",
+                      {
+                        style: S.stack,
+                        children: [
+                          jsxs("div", {
+                            style: S.between,
+                            children: [
+                              jsx("span", { style: { fontSize: "12px", fontWeight: 600 }, children: SIGNAL_KIND_LABELS[kind] || kind }),
+                              jsx(Badge, { variant: "outline", children: String(rows.length) }),
+                            ],
+                          }),
+                          // Share of all signals: a neutral fill, since it is not a health measure.
+                          jsx("div", {
+                            style: S.barTrack,
+                            children: jsx("div", { style: { width: `${clampPct((rows.length / findings.length) * 100)}%`, height: "100%", background: "var(--ui-accent)" } }),
+                          }),
+                          (open ? rows : rows.slice(0, MONITOR_GROUP_PREVIEW)).map((f, i) => jsx(MonitorFinding, { ctx, finding: f }, f.fingerprint || i)),
+                          rows.length > MONITOR_GROUP_PREVIEW
+                            ? jsx(Button, {
+                                size: "xs",
+                                variant: "ghost",
+                                onClick: () => setExpanded({ ...expanded, [kind]: !open }),
+                                children: open ? "Mostrar menos" : `Mostrar mais ${rows.length - MONITOR_GROUP_PREVIEW}`,
+                              })
+                            : null,
+                        ],
+                      },
+                      kind,
+                    );
+                  }),
+                }),
+          })
+        : null,
+    ],
+  });
+}
+
+// ---------------------------------------------------------------------------
+// View 5: Agentes & Orçamentos
 // ---------------------------------------------------------------------------
 
 function AuxiliaryModelsCard({ ctx, auxiliary, invalidate }) {
@@ -3285,7 +3521,7 @@ function AgentsView({ ctx, data, boardSlug, ui, invalidate }) {
 }
 
 // ---------------------------------------------------------------------------
-// View 5: Métricas DORA+Sec & Telemetria (with lightweight inline SVG charts)
+// View 6: Métricas DORA+Sec & Telemetria (with lightweight inline SVG charts)
 // ---------------------------------------------------------------------------
 
 function DispatchHistoryChart({ history }) {
@@ -3564,6 +3800,7 @@ function FactoryDesktopPage({ ctx }) {
     if (tab === "attention") return `/attention${boardQs}`;
     if (tab === "flow") return `/workflows${boardQs}`;
     if (tab === "delivery") return "/delivery";
+    if (tab === "monitor") return "/monitor";
     if (tab === "agents") return "/agents";
     return "/metrics";
   }, [tab, boardSlug]);
@@ -3686,7 +3923,10 @@ function FactoryDesktopPage({ ctx }) {
           }),
         }),
 
-        tabQ.isLoading
+        // Monitor renders its own loading/error states so triage stays reachable.
+        tab === "monitor"
+          ? jsx(MonitorView, { ctx, query: tabQ, invalidate: invalidateAll })
+          : tabQ.isLoading
           ? jsx("div", { style: S.muted, children: "Carregando..." })
           : !d
             ? jsx("div", { style: S.muted, children: "Sem dados disponíveis. Clique em Atualizar." })
@@ -3695,7 +3935,7 @@ function FactoryDesktopPage({ ctx }) {
               : tab === "flow"
                 ? jsx(FlowView, { ctx, data: d, boardSlug, onBoardSelect: setBoardSlug, invalidate: invalidateAll, ui })
                 : tab === "delivery"
-                  ? jsx(DeliveryView, { ctx, data: d, invalidate: invalidateAll })
+                  ? jsx(DeliveryView, { ctx, data: d })
                   : tab === "agents"
                     ? jsx(AgentsView, { ctx, data: d, boardSlug, ui, invalidate: invalidateAll })
                     : jsx(MetricsView, { ctx, data: d }),

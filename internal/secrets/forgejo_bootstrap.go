@@ -341,7 +341,7 @@ func BootstrapForgejo(ctx context.Context, opts BootstrapForgejoOptions) (Bootst
 		}
 		existingHub.StringData[importOrgKey] = importOrg
 		existingHub.StringData[importTokenKey] = importToken
-		if err := updateForgejoImportProfile(ctx, opts.RunSops, hubProfile.FilePath, existingHub.StringData); err != nil {
+		if err := updateEncryptedStringData(ctx, opts.RunSops, hubProfile.FilePath, existingHub.StringData); err != nil {
 			return BootstrapForgejoReport{}, err
 		}
 		profileUpdated = true

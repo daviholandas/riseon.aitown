@@ -36,7 +36,7 @@ def _source_url(raw: str, allowed_hosts: set[str]) -> tuple[str, str]:
 class ForgejoOnboarding:
     def __init__(self, source: str, *, requester=None):
         if current_role() != LEAD:
-            raise PermissionError("Remote repository onboarding is restricted to the Architect Lead.")
+            raise PermissionError("Remote repository migration is restricted to the Architect Lead.")
         self._hosts = {
             host.strip().lower()
             for host in os.environ.get("AITOWN_FORGEJO_IMPORT_HOSTS", "github.com,gitlab.com,codeberg.org").split(",")
@@ -58,7 +58,7 @@ class ForgejoOnboarding:
                 payload=payload, timeout=timeout, follow_redirects=False,
             )
         except (ForgeError, OSError, ValueError):
-            raise ValueError(f"Forgejo request failed for {self.repo}. Retry to resume onboarding.") from None
+            raise ValueError(f"Forgejo request failed for {self.repo}. Retry to resume migration.") from None
 
     def _verify_source(self, metadata: dict) -> None:
         try:
@@ -83,7 +83,7 @@ class ForgejoOnboarding:
                 "block_on_rejected_reviews": True,
             })
             if status != 201:
-                raise ValueError(f"Could not protect {self.repo} branch {branch} (Forgejo {status}). Retry onboarding.")
+                raise ValueError(f"Could not protect {self.repo} branch {branch} (Forgejo {status}). Retry migration.")
         if rule.get("enable_push") is not False or not rule.get("required_approvals"):
             raise ValueError(f"Protect the {self.repo} default branch against direct pushes and require a review before onboarding.")
 
@@ -110,10 +110,10 @@ class ForgejoOnboarding:
         for role in ("architect-lead", "engineer", "reviewer"):
             token, _ = resolve_forgejo_token(role)
             if not token:
-                raise ValueError(f"Configure the {role} Forgejo token before onboarding.")
+                raise ValueError(f"Configure the {role} Forgejo token before migration.")
             status, visible = self._api("GET", path, token=token)
             access = visible.get("permissions") if isinstance(visible, dict) else None
             required = "push" if role == "engineer" else "pull"
             if status != 200 or not isinstance(access, dict) or access.get(required) is not True:
-                raise ValueError(f"Grant the {role} Forgejo identity {required} access to {self.repo}, then retry onboarding.")
+                raise ValueError(f"Grant the {role} Forgejo identity {required} access to {self.repo}, then retry migration.")
         return {"repo": self.repo, "source": self.source, "url": f"{self._base}/{self.repo}", "imported": imported}

@@ -99,7 +99,7 @@ wait_app() { # name, expected-regex, timeout seconds
 }
 
 echo "### setup: kind cluster, namespaces (PSA), Argo CD install, default-deny seed (first-boot order)"
-kind create cluster --name "$CLUSTER" --image "$NODE_IMAGE" --wait 180s >/dev/null
+kind create cluster --name "$CLUSTER" --image "$NODE_IMAGE" ${KIND_CONFIG:+--config "$KIND_CONFIG"} --wait 180s >/dev/null
 ensure_kube_proxy
 keep_kube_proxy_alive
 $K apply -f "$POLICIES/namespaces.yaml" >/dev/null
@@ -212,7 +212,11 @@ for s in internal-wildcard-tls apps-wildcard-tls; do
   $K -n gateway-system create secret tls "$s" --cert="$WORK/tls/tls.crt" --key="$WORK/tls/tls.key" >/dev/null
 done
 yaml_values "$ROOT_DIR/spoke/clusters/main/platform/envoy-gateway.yaml" > "$WORK/eg-values.yaml"
-if $H upgrade --install eg oci://docker.io/envoyproxy/gateway-helm --version v1.4.0 -n gateway-system -f "$WORK/eg-values.yaml" --wait --timeout 300s >/dev/null 2>&1; then
+# Helm pulls the chart itself (no daemon or containerd mirror applies): in CI (KIND_CONFIG selects the mirror) try
+# Google's Docker Hub cache first; Docker Hub is the default and the fallback.
+eg_chart() { $H pull "oci://$1/envoyproxy/gateway-helm" --version v1.4.0 -d "$WORK" >/dev/null 2>&1; }
+if { { [[ -n "${KIND_CONFIG:-}" ]] && eg_chart mirror.gcr.io; } || eg_chart docker.io; } \
+  && $H upgrade --install eg "$WORK/gateway-helm-v1.4.0.tgz" -n gateway-system -f "$WORK/eg-values.yaml" --wait --timeout 300s >/dev/null 2>&1; then
   ok "Envoy Gateway installs (certgen hook, controller -> kube-apiserver, webhook 9443) under default-deny"
 else bad "Envoy Gateway install failed under default-deny"; fi
 $K apply -f "$POLICIES/gateway-policy.yaml" >/dev/null

@@ -35,15 +35,23 @@ Verify the managed profiles and governance plugins from the CLI (the execution m
 ./bin/aitown factory sync
 ```
 
-### Onboard a remote Git repository
+### Migrate and onboard a remote Git repository
 
-Ask the Architect Lead to onboard a repository using its HTTPS URL, paste the URL into **Flow & Sandboxes → Repo onboarding** in the Factory panel, or run:
+Migration and onboarding are separate actions. In **Flow & Sandboxes → Migrar repositório externo**, paste a public HTTPS Git URL, or ask the Architect Lead to migrate it:
 
 ```text
-/factory_launch repo-onboarding https://github.com/example/project
+/factory migrate https://github.com/example/project
 ```
 
-Forgejo creates a private copy in the configured organization, protects its default branch, and checks the Factory identities' access. The workflow creates an engineer card on the selected Kanban board. The engineer proposes `AGENTS.md`, project tasks, `.spec/` and CI in a Draft PR for human merge. A retry reuses a private destination imported from the same URL and any non-archived onboarding card on that board. A destination with the same name and a different origin requires an operator decision.
+Forgejo creates a private copy, protects its default branch, and checks the Factory identities' access. Migration creates no Kanban cards and dispatches no workers. Retrying reuses a private destination from the same source; a name collision with a different origin requires an operator decision.
+
+After reviewing the destination, explicitly launch **Repo onboarding** with its `owner/repo`:
+
+```text
+/factory_launch repo-onboarding riseon/project | Prepare project
+```
+
+Onboarding creates an engineer card on the selected board. The engineer proposes `AGENTS.md`, project tasks, `.spec/` and CI in a Draft PR for human merge. Retrying reuses a non-archived onboarding card on that board.
 
 The default Forgejo setup provisions the private `riseon` organization during **Provision Forgejo bots & Wave-2 secrets**. The dedicated `factory-import-bot` owns that organization and gets a `write:repository` token. The Lead and reviewer get read access and the engineer gets write access to all its repositories through Forgejo teams.
 
@@ -74,10 +82,11 @@ This path imports Git history as a one-time copy. For authenticated source repos
 
 ### Webapp / Desktop Control Panel v2 Frontend (`factory/plugin/desktop/plugin.js`)
 
-- **Five DevSecOps views (`@hermes/plugin-sdk`, plain ESM, zero build step):** Organizes the Control Tower at `/factory` into **Attention & Decisions**, **Flow & Sandboxes**, **Delivery & Monitor**, **Agents & Budgets**, and **DORA+Sec Metrics**, preceded by a persistent 6-card Hero Strip and Tailnet quick-link buttons (`Kanban`, `Forgejo`, `Woodpecker CI`, `Argo CD`, `Grafana`, `Komodo`).
+- **Six DevSecOps views (`@hermes/plugin-sdk`, plain ESM, zero build step):** Organizes the Control Tower at `/factory` into **Attention & Decisions**, **Flow & Sandboxes**, **Delivery**, **Monitor**, **Agents & Budgets**, and **DORA+Sec Metrics**, preceded by a persistent 6-card Hero Strip and Tailnet quick-link buttons (`Kanban`, `Forgejo`, `Woodpecker CI`, `Argo CD`, `Grafana`, `Komodo`).
 - **Native Kanban governance badges (`KANBAN_CARD_AREAS.badges`):** Enriches cards on Hermes's native `/kanban` board synchronously (up to 2 chips per card) with budget kill-switch halts, meso-loop escalations, `CI-fix`/`review` loop meters, pending CI indicators, parent blockers, risk class, and DevSecOps track.
 - **Full card & operational dialogs (zero `window.prompt`/`window.confirm`):** Uses SDK `ConfirmDialog` and Radix `Dialog` modals for Card Detail inspection (`Descrição`, `Comentários`, `Execuções`, `Eventos`, PR/CI status, per-card budget), Board creation/switching, ad-hoc card creation, confirmation-guarded gVisor sandbox termination (`DELETE /sandboxes/{sandbox_id}`), and confirmation-guarded budget kill-switch clearing (`POST /budgets/clear`).
 - **Monitor → Plan, subscriptions & inline SVG charts:** Surfaces Monitor signal sources (`VictoriaMetrics`, `Argo CD`, `K8s Events`, `Renovate`, `Forge PRs`) with dry-run/run triage controls, auxiliary model tuning supporting `google-ai-ultra` and `claude-subscription-directsdk-experimental`, and theme-token (`var(--ui-*)`) SVG charts for Kanban distribution and dispatch run history.
+- **Monitor source coverage:** A dedicated Monitor tab groups signals and shows per-source health, counts, errors, empty stores and partial results. Kubernetes and metrics queries on the Hub use read-only credential gateway routes; no observer token, kubeconfig or VictoriaMetrics credential enters Hermes. See the [secrets runbook](runbooks/secrets.md#7-hub-credential-gateway-llm-telegram-woodpecker-and-firecrawl-credentials).
 - **Standalone desktop auto-activation & workstation install:** `factory/scripts/install_profiles.py` installs `aitown-governance` into `<hermes-home>/desktop-plugins/aitown-governance/plugin.js` as a standalone regular-file plugin (without `.hermes-package.json`, while omitting `desktop/` from `plugins/aitown-governance/`), so the Hub Webapp auto-enables **Factory** in the sidebar and at `/#/factory` across browsers. For the local Hermes Desktop app on your workstation (which reads its own `~/.hermes/desktop-plugins/` folder), install or refresh it with `python3 factory/scripts/install_profiles.py desktop-install --hermes-home ~/.hermes` (plain copy; also removes legacy `riseon-governance/`).
 
 ## Agent evals, budgets and memory policy (AI-native SDLC for the factory)

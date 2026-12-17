@@ -72,6 +72,9 @@ A factory age no forge com três identidades bot para que a separação de funç
 | `AITOWN_FORGEJO_ENGINEER_TOKEN` | bot do engineer | `read:repository`, `write:repository`, `write:issue` | Escrita, mas **fora** de qualquer whitelist de aprovação/merge e sem ser admin/owner | Fazer push de branches `feat/*` e `fix/*`, abrir PRs, comentar. Não pode fazer merge, aprovar, alterar proteção de branch nem escrever commit statuses. |
 | `AITOWN_FORGEJO_REVIEWER_TOKEN` | bot do reviewer | `read:repository`, `write:issue` (somente comentários) | Leitura (adicione como colaborador com Leitura) | Ler código e PRs e postar comentários de revisão. Não pode fazer push. |
 | `AITOWN_WOODPECKER_TOKEN` | usuário de leitura da CI | Token pessoal do Woodpecker de um usuário somente leitura | Leitura | Fica só no gateway de credenciais (perfil `hub-credential-gateway`); o plugin no Hermes lê o status de CI pela rota `woodpecker` do gateway (só `GET`/`HEAD`). Nunca repassado a um sandbox. |
+| `AITOWN_OBSERVER_TOKEN` | `kube` → API K3s pela Tailnet (bearer, caminhos exatos de listagem somente leitura) | `AITOWN_OBSERVER_URL=…/kube`; sem token ou kubeconfig |
+| `AITOWN_OBSERVER_CA` | CA PEM em base64 exclusiva do upstream `kube`; verificação TLS permanece habilitada | Nada |
+| `AITOWN_VM_READ_TOKEN` | `victoriametrics` → vmauth interno (somente `GET /api/v1/query`) | `AITOWN_VICTORIAMETRICS_URL=…/victoriametrics`; sem token |
 
 Adaptador GitHub (opcional): `AITOWN_GITHUB_LEAD_TOKEN`, `AITOWN_GITHUB_ENGINEER_TOKEN`, `AITOWN_GITHUB_REVIEWER_TOKEN`, tokens fine-grained ou de App restritos aos repositórios-alvo com `Contents: read` (engineer: `read and write`), `Pull requests: write` (engineer) / `read` (lead, reviewer), `Issues: read and write`, `Checks`/`Commit statuses: read`; nunca `Administration`.
 
@@ -107,6 +110,12 @@ As chaves de API de LLM, o token do bot do Telegram, o token do Woodpecker e a c
 5. **Rotação:** troque o valor no arquivo SOPS, aplique de novo e reinicie só o `credential-gateway`; o Hermes não é afetado. Depois revogue a chave antiga no provedor.
 
 Assinaturas OAuth (`openai-codex`, `claude-subscription-directsdk`, `google-ai-ultra` e `nous`) são logadas dentro do Hermes (`claude auth login` ou `hermes auth add <provedor>`) e renovadas pelo próprio Hermes, então não são credenciais do gateway; os tokens delas ficam no volume `hermes-home` (`/var/lib/aitown/hermes-home/claude` para o Claude) e só alcançam os próprios hosts na allowlist (`hub/hermes/egress-allowlist.yaml`).
+
+### Credenciais de observação da Factory
+
+Após sincronizar o RBAC do Spoke e criar os perfis `hub-credential-gateway` e `spoke-vmauth`, execute `./bin/aitown configure secrets bootstrap-observer --json`. O comando solicita um token de ServiceAccount de um ano por SSH verificado, lê a CA K3s e reutiliza ou adiciona um token distinto do usuário `hub-reader`, limitado a consultas. Somente arquivos SOPS criptografados são gravados; outras chaves e o escritor de métricas são preservados. O relatório mostra a expiração real, que pode ser encurtada pela API. Reexecute antes dela ou após reprovisionar o Spoke.
+
+Publique uma imagem assinada do credential-gateway com suporte a `ca_env` e `query_params` junto das rotas atualizadas. O binário antigo rejeita esses campos. Aplique o perfil do Spoke e reinicie `monitoring/vmauth-ingest`; publique a HTTPRoute interna de consulta por GitOps. Depois sincronize o Hub, aplique seu perfil e recrie `credential-gateway` e Hermes com a imagem assinada correspondente. As abas Monitor e Entrega não exigem kubeconfig ou `kubectl` no Hermes.
 
 ## Documentação Relacionada
 

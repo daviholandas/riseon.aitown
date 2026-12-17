@@ -183,13 +183,18 @@ func monitoringToken(ctx context.Context, run CommandRunner, repo string, items 
 	if hub {
 		var config struct {
 			Users []struct {
+				Name  string
 				Token string `yaml:"bearer_token"`
 			}
 		}
-		if yaml.Unmarshal([]byte(doc.Data["auth.yml"]), &config) != nil || len(config.Users) != 1 {
+		if yaml.Unmarshal([]byte(doc.Data["auth.yml"]), &config) != nil {
 			return "", invalid
 		}
-		token = config.Users[0].Token
+		for _, u := range config.Users {
+			if u.Name == "hub-metrics" {
+				token = u.Token
+			}
+		}
 	}
 	if !tokenPattern.MatchString(token) {
 		return "", invalid
@@ -223,6 +228,8 @@ func renderProfile(repo string, p Profile, v map[string]string, token string) ([
 		doc.Data["remoteWrite_bearerToken"] = token
 	case "spoke-vmauth":
 		doc.Data["auth.yml"] = strings.Replace(doc.Data["auth.yml"], "replace-random-64-hex-token", token, 1)
+		// The read user's token is independent; the operator copies it into hub-credential-gateway.
+		doc.Data["auth.yml"] = strings.Replace(doc.Data["auth.yml"], "replace-random-64-hex-read-token", randomHex(), 1)
 		if !strings.Contains(doc.Data["auth.yml"], token) {
 			return nil, invalid
 		}

@@ -68,15 +68,23 @@ FACTORY_LAUNCH_WORKFLOW = {
     "name": "factory_launch_workflow",
     "description": ("Create a workflow chain of Kanban cards from a template (routine-fix, feature-slice, architecture-initiative, repo-onboarding) "
                     "or a single quick card (with template_id='card'), automatically subscribing Telegram notifications. "
-                    "When the operator requests onboarding from a remote Git URL, use repo-onboarding with that URL as repo. "
-                    "The Hub imports the repository privately into its configured Forgejo organization before creating the engineer card."),
+                    "Use an existing owner/repo. Migrate external repositories separately with factory_migrate_repository first."),
     "parameters": {"type": "object", "properties": {
         "template_id": {"type": "string", "description": "Template slug (routine-fix, feature-slice, architecture-initiative, repo-onboarding) or 'card'."},
-        "summary": {"type": "string", "description": "Short task/workflow summary or card title. Optional for onboarding from a URL."},
-        "repo": {"type": "string", "description": "Target repository owner/repo. For repo-onboarding, accepts a public HTTPS Git repository URL without credentials."},
+        "summary": {"type": "string", "description": "Short task/workflow summary or card title."},
+        "repo": {"type": "string", "description": "Existing target repository owner/repo. External URLs must be migrated separately."},
         "description": {"type": "string", "description": "Detailed scope and acceptance criteria."},
         "assignee": {"type": "string", "enum": ["engineer", "reviewer"], "description": "Used only when template_id='card' (default engineer)."},
         "board": {"type": "string", "description": "Target Kanban board slug (defaults to active board)."},
         "auto_dispatch": {"type": "boolean", "description": "Trigger dispatch immediately if gateway dispatcher is active (default true)."}},
         "required": ["template_id"]},
+}
+
+
+FACTORY_MIGRATE_REPOSITORY = {
+    "name": "factory_migrate_repository",
+    "description": "Import a public HTTPS Git repository privately into Forgejo, protect its default branch and verify role access. Creates no Kanban cards and starts no onboarding. Ask the operator before launching repo-onboarding separately with the returned owner/repo.",
+    "parameters": {"type": "object", "properties": {
+        "source_url": {"type": "string", "description": "Canonical public HTTPS repository URL on an allowed host, without credentials."}},
+        "required": ["source_url"]},
 }

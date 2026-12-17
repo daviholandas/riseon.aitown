@@ -21,7 +21,7 @@ expect_match() { grep -Eq -- "$2" <<<"$3" || fail "$1: expected /$2/ in: $3"; }
 cleanup() { [[ "$KEEP" == "1" ]] || kind delete cluster --name "$CLUSTER" >/dev/null 2>&1 || true; }
 trap cleanup EXIT
 
-kind create cluster --name "$CLUSTER" --image "$NODE_IMAGE" --wait 180s >/dev/null
+kind create cluster --name "$CLUSTER" --image "$NODE_IMAGE" ${KIND_CONFIG:+--config "$KIND_CONFIG"} --wait 180s >/dev/null
 docker exec "${CLUSTER}-control-plane" mkdir -p /var/lib/kubelet/seccomp
 docker cp "$ROOT_DIR/spoke/policies/seccomp/aitown-buildah.json" "${CLUSTER}-control-plane:/var/lib/kubelet/seccomp/aitown-buildah.json"
 
@@ -94,6 +94,7 @@ metadata: {name: build-script, namespace: ci-build}
 data:
   build.sh: |
     set -ex
+    if [ -f /s/registries.conf ]; then export CONTAINERS_REGISTRIES_CONF=/s/registries.conf; fi
     mkdir -p /tmp/ctx && cd /tmp/ctx
     printf 'FROM docker.io/library/busybox:1.37\nRUN echo built-in-ci-build > /marker && id\n' > Dockerfile
     B="buildah --storage-driver=vfs --root /tmp/root --runroot /tmp/run"
@@ -101,6 +102,12 @@ data:
     $B push localhost/demo:1 oci-archive:/tmp/image.tar
     ls -l /tmp/image.tar
 YAML
+# CI only (KIND_CONFIG selects the mirror): Buildah runs inside the Pod, out of reach of the node's mirror, so it
+# gets the same Docker Hub mirror here. Buildah falls back to docker.io on its own.
+if [[ -n "${KIND_CONFIG:-}" ]]; then
+  $K -n ci-build patch configmap build-script --type merge \
+    -p '{"data":{"registries.conf":"[[registry]]\nlocation = \"docker.io\"\n[[registry.mirror]]\nlocation = \"mirror.gcr.io\"\n"}}' >/dev/null
+fi
 woodpecker_pod buildah-step ci-build quay.io/buildah/stable:v1.39 'sh /s/build.sh' yes \
   | sed 's|^      command:|      volumeMounts: [{name: s, mountPath: /s}, {name: tmp, mountPath: /tmp}]\n      command:|' \
   | sed 's|^  containers:|  volumes: [{name: s, configMap: {name: build-script}}, {name: tmp, emptyDir: {}}]\n  containers:|' \

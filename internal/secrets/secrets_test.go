@@ -336,14 +336,23 @@ func TestGatewayBindingsMatchRoutesFile(t *testing.T) {
 		routed[r.CredentialEnv] = r.Name
 		aliases[r.Name] = r.Hosts
 	}
-	for _, name := range GatewayCredentialNames() {
+	bindings := map[string][]envPair{}
+	for _, m := range []map[string][]envPair{gatewayBindings, observerBindings} {
+		for k, v := range m {
+			bindings[k] = v
+		}
+	}
+	for _, name := range sortedKeys(gatewayBindings, observerBindings) {
+		if bindings[name] == nil {
+			continue // gateway-only input (the observer CA)
+		}
 		route, ok := routed[name]
 		if !ok {
 			t.Errorf("%s has Hermes placeholders but no gateway route", name)
 			continue
 		}
-		for _, p := range gatewayBindings[name] {
-			if !strings.HasSuffix(p.key, "_BASE_URL") && !strings.HasSuffix(p.key, "_API_URL") {
+		for _, p := range bindings[name] {
+			if !strings.HasSuffix(p.key, "_BASE_URL") && !strings.HasSuffix(p.key, "_URL") {
 				continue
 			}
 			ok := strings.HasPrefix(p.value, CredentialGatewayURL+"/"+route)
@@ -356,7 +365,7 @@ func TestGatewayBindingsMatchRoutesFile(t *testing.T) {
 		}
 	}
 	for env := range routed {
-		if _, ok := gatewayBindings[env]; !ok {
+		if _, ok := bindings[env]; !ok {
 			t.Errorf("gateway route for %s has no Hermes binding", env)
 		}
 	}

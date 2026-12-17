@@ -135,6 +135,8 @@ def register(ctx):
                       handler=tools.factory_monitor_triage, check_fn=tools.is_lead_profile, emoji="🔎")
     ctx.register_tool(name="factory_dispatch_control", toolset=TOOLSET, schema=schemas.FACTORY_DISPATCH_CONTROL,
                       handler=tools.factory_dispatch_control, check_fn=tools.is_lead_profile, emoji="⚡")
+    ctx.register_tool(name="factory_migrate_repository", toolset=TOOLSET, schema=schemas.FACTORY_MIGRATE_REPOSITORY,
+                      handler=tools.factory_migrate_repository, check_fn=tools.is_lead_profile, emoji="📥")
     ctx.register_tool(name="factory_launch_workflow", toolset=TOOLSET, schema=schemas.FACTORY_LAUNCH_WORKFLOW,
                       handler=tools.factory_launch_workflow, check_fn=tools.is_lead_profile, emoji="🏭")
     if hasattr(ctx, "register_command"):
