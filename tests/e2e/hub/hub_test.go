@@ -177,9 +177,9 @@ func TestToolchainsReadOnlyAndCachePrivate(t *testing.T) {
 	if tc == "" || !regexp.MustCompile(`(^|,)ro(,|$)`).MatchString(strings.Fields(tc)[3]) {
 		t.Fatalf("/toolchains is not mounted read-only: %q", tc)
 	}
-	// Check the filesystem type (third field): gVisor reports the tmpfs source device as "none".
-	if cache == "" || strings.Fields(cache)[2] != "tmpfs" {
-		t.Fatalf("/cache is not a tmpfs: %q", cache)
+	// gVisor exposes disk volume mounts through 9p; do not require a host filesystem type.
+	if cache == "" || strings.Fields(cache)[2] == "tmpfs" {
+		t.Fatalf("/cache must be a disk-backed mount, got %q", cache)
 	}
 
 	mustFail(t, "write /toolchains", a.sh("touch /toolchains/pwn"))
@@ -191,14 +191,25 @@ func TestToolchainsReadOnlyAndCachePrivate(t *testing.T) {
 	if strings.TrimSpace(mode.Stdout) != "700 1000" {
 		t.Fatalf("/cache mode/owner = %q, want \"700 1000\"", mode.Stdout)
 	}
-	mustOK(t, "A writes caches", a.sh(`for v in GOCACHE GOPATH MISE_CACHE_DIR NPM_CONFIG_CACHE; do d="${!v}"; case "$d" in /cache/*) ;; *) echo "$v=$d not under /cache"; exit 1;; esac; mkdir -p "$d" && echo a > "$d/marker" || exit 1; done`))
+	mustOK(t, "A writes caches", a.sh(`for v in GOCACHE GOPATH MISE_CACHE_DIR NPM_CONFIG_CACHE NUGET_PACKAGES NUGET_HTTP_CACHE_PATH DOTNET_CLI_HOME; do d="${!v}"; case "$d" in /cache/*) ;; *) echo "$v=$d not under /cache"; exit 1;; esac; mkdir -p "$d" && echo a > "$d/marker" || exit 1; done`))
+	// /cache must alias only this task's persistent workspace directory, in both directions.
+	mustOK(t, "cache aliases task disk directory", a.sh(`set -eu
+test "$(cat .aitown-cache/nuget/marker)" = a
+echo from-workspace > .aitown-cache/workspace-marker
+test "$(cat /cache/workspace-marker)" = from-workspace`))
+	mustOK(t, "cache has capacity beyond the former 1 GiB ceiling", a.sh(`set -euo pipefail
+read -r blocks size available < <(stat -f -c '%b %S %a' /cache)
+(( blocks * size > 1073741824 && available * size > 1073741824 ))`))
 
-	// Private: B's /cache is a different, empty tmpfs.
+	// Private: B's /cache is a different, empty task directory.
 	ls := b.sh("ls -A /cache")
 	mustOK(t, "B lists /cache", ls)
 	if strings.TrimSpace(ls.Stdout) != "" {
 		t.Fatalf("B sees A's cache content: %q", ls.Stdout)
 	}
+	mustFail(t, "B reads A's disk cache", b.sh("cat /workspaces/"+a.TaskID+"/.aitown-cache/nuget/marker"))
+	mustOK(t, "B writes its own disk cache", b.sh("mkdir -p /cache/nuget; echo b > /cache/nuget/marker"))
+	mustOK(t, "B cannot overwrite A's disk cache", a.sh(`test "$(cat /cache/nuget/marker)" = a`))
 }
 
 func goVersionFrom(t *testing.T, path string) string {
@@ -248,7 +259,7 @@ GOTOOLCHAIN=local GOFLAGS=-mod=mod go build -o hello .
 	if !strings.Contains(build.Stdout, "hello from the read-only toolchain") {
 		t.Fatalf("built binary output = %q (stderr %q)", build.Stdout, build.Stderr)
 	}
-	// Build artifacts and module cache went to the private tmpfs, not to /toolchains.
+	// Build artifacts and module cache went to the task's private disk cache, not to /toolchains.
 	cached := sb.sh("ls -A /cache/go-build | head -1")
 	if strings.TrimSpace(strings.Split(cached.Stdout, "\n")[0]) == "" {
 		t.Fatalf("GOCACHE /cache/go-build is empty after a build: %q", cached.Stdout)

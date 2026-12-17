@@ -21,7 +21,7 @@ network, no docker socket. It runs `hub.test` (Go, build tag `e2e`, stdlib only)
 | exec > 90 s succeeds (regression: 60 s death) | `TestLongExecSucceedsPast90Seconds`, `test_exec_past_the_old_60s_client_timeout` |
 | timeout kills the process tree (TERM, and KILL after the grace) | `TestExecTimeoutKillsProcessTree` |
 | per-task workspace isolation | `TestWorkspaceIsolationBetweenTasks` |
-| `/toolchains` read-only, `/cache` private tmpfs | `TestToolchainsReadOnlyAndCachePrivate` |
+| `/toolchains` read-only, `/cache` isolated task disk directory with capacity above 1 GiB | `TestToolchainsReadOnlyAndCachePrivate` |
 | Go-only toolchain set builds a module | `TestMinimalGoToolchainBuilds` (`mise.e2e.toml`) |
 | egress allowlist, metadata IP, RFC1918, no bypass | `TestEgressThroughProxy` |
 | non-managed containers answer 404 | `TestNonManagedContainersAreInvisible` |
