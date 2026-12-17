@@ -81,11 +81,18 @@ FACTORY_LAUNCH_WORKFLOW = {
 }
 
 
+FACTORY_GITHUB_INTEGRATION = {
+    "name": "factory_github_integration",
+    "description": "Read the connected GitHub App and repositories selected in its installation. Refresh discovery without changing access, migrating or launching onboarding. Repository authorization is managed in GitHub; never request credentials.",
+    "parameters": {"type": "object", "properties": {"refresh": {"type": "boolean"}}, "additionalProperties": False},
+}
+
+
 FACTORY_MIGRATE_REPOSITORY = {
     "name": "factory_migrate_repository",
-    "description": "Import a public HTTPS Git repository or an operator-authorized private GitHub source into Forgejo, protect its default branch and verify role access. Creates no Kanban cards and starts no onboarding. Ask the operator before launching repo-onboarding separately with the returned owner/repo.",
+    "description": "Import a public HTTPS Git repository or a private GitHub source selected in the connected App installation into Forgejo, protect its default branch and verify role access. Creates no Kanban cards and starts no onboarding. Ask the operator before launching repo-onboarding separately with the returned owner/repo.",
     "parameters": {"type": "object", "properties": {
         "source_url": {"type": "string", "description": "Canonical HTTPS repository URL on an allowed host, without credentials."},
-        "source_auth": {"type": "string", "enum": ["none", "github"], "description": "none for public sources; github for private GitHub sources authorized through the configured GitHub App in the credential gateway. Never supply keys or tokens in arguments."}},
+        "source_auth": {"type": "string", "enum": ["none", "github"], "description": "none for public sources; github for private GitHub sources currently selected in the connected App installation, discovered with factory_github_integration. Never supply keys or tokens in arguments."}},
         "required": ["source_url"]},
 }

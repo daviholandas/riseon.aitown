@@ -16,14 +16,12 @@ import (
 	"time"
 )
 
-// MigrationPath is the only Forgejo endpoint a migration route serves.
+// MigrationPath is the only Forgejo endpoint a migration route proxies. A migration route also answers
+// IntegrationPath (GET) and RefreshPath (POST) itself (see integration.go).
 const MigrationPath = "/api/v1/repos/migrate"
 
 // migrationMaxBody bounds the JSON a caller may send to a migration route.
 const migrationMaxBody = 16 << 10
-
-// migrationMaxRepos bounds the allowlist so a typo cannot turn it into a bulk grant.
-const migrationMaxRepos = 256
 
 const migrationSourceUsername = "x-access-token"
 
@@ -31,30 +29,33 @@ const migrationSourceUsername = "x-access-token"
 // GitHub App installation token (so Forgejo was never contacted).
 const MigrationSourceAuthCode = "source_auth"
 
+// MigrationSourceDeniedCode is the `code` of the 403 JSON body returned when GitHub no longer authorises the
+// import (repository removed from the installation, owner mismatch, installation suspended or set to all
+// repositories); Forgejo was never contacted either.
+const MigrationSourceDeniedCode = "source_denied"
+
 // Migration turns a route into a fixed, single-purpose private-repository import endpoint for Forgejo's
-// `POST /api/v1/repos/migrate`. The caller (a factory agent) only names an allowlisted GitHub repository; the
-// gateway holds the GitHub App private key and the Forgejo importer token, validates every field, pins the
-// destination organization, mints a GitHub App installation token scoped to exactly the requested repository with
-// contents:read, and injects it as the clone password into the Forgejo request body. The key, the JWT and the
+// `POST /api/v1/repos/migrate`. The caller (a factory agent) only names a GitHub repository; the gateway holds the
+// GitHub App private key and the Forgejo importer token, validates every field, pins the destination
+// organization and authorises the import against the LIVE repository membership of the one configured GitHub App
+// installation (no static allowlist: a repository removed from the installation stops being importable at once).
+// For an authorised repository it mints a GitHub App installation token scoped to exactly that repository (by id)
+// with contents:read and injects it as the clone password into the Forgejo request body. The key, the JWT and the
 // installation token never reach the caller (ADR-0010), and there is no personal-access-token alternative.
+// The route also serves GET IntegrationPath and POST RefreshPath: the sanitised App status and repository catalog.
 //
 // A route with a Migration block is constrained at load time and the constraints cannot be loosened by other
-// settings: inject must be `token`, only POST on exactly MigrationPath, no provenance, direct_oauth,
-// query_params, hosts or ca_env, an upstream without a path, and none of its environment variables may be
-// referenced by another route.
+// settings: inject must be `token`, only methods GET and POST on exactly MigrationPath, IntegrationPath and
+// RefreshPath, no provenance, direct_oauth, query_params, hosts or ca_env, an upstream without a path, and none
+// of its environment variables may be referenced by another route.
 type Migration struct {
 	// GitHubApp names the variables of the GitHub App whose installation tokens authorise the clones.
 	GitHubApp GitHubApp `yaml:"github_app"`
-	// RepositoriesEnv names the variable holding the exact `owner/repo` allowlist (comma, space or newline
-	// separated; no wildcards).
-	RepositoriesEnv string `yaml:"repositories_env"`
 	// OrganizationEnv names the variable holding the one Forgejo organization imports are created in.
 	OrganizationEnv string `yaml:"organization_env"`
 
-	app    *githubApp
-	org    string
-	repos  map[string]bool // lower-case owner/repo, mandatory deny list already applied
-	denied int             // allowlist entries dropped by the mandatory infrastructure deny list
+	app *githubApp
+	org string
 }
 
 var (
@@ -86,7 +87,7 @@ func (r *Route) secretEnvNames() []string {
 	names := []string{r.CredentialEnv}
 	if m := r.Migration; m != nil {
 		names = append(names, m.GitHubApp.envNames()...)
-		names = append(names, m.RepositoriesEnv, m.OrganizationEnv)
+		names = append(names, m.OrganizationEnv)
 	}
 	return names
 }
@@ -100,7 +101,7 @@ func (r *Route) validateMigrationStatic() error {
 	m := r.Migration
 	for field, name := range map[string]string{
 		"github_app.app_id_env": m.GitHubApp.AppIDEnv, "github_app.installation_id_env": m.GitHubApp.InstallationIDEnv,
-		"github_app.private_key_env": m.GitHubApp.PrivateKeyEnv, "repositories_env": m.RepositoriesEnv, "organization_env": m.OrganizationEnv,
+		"github_app.private_key_env": m.GitHubApp.PrivateKeyEnv, "organization_env": m.OrganizationEnv,
 	} {
 		if !envNameRE.MatchString(name) {
 			return fmt.Errorf("route %q: migration.%s %q is not a valid env name", r.Name, field, name)
@@ -129,16 +130,38 @@ func (r *Route) validateMigrationStatic() error {
 	case r.Upstream != "" && r.UpstreamEnv != "":
 		return nil // reported by the generic upstream check
 	}
-	if len(r.Methods) > 0 && (len(r.Methods) != 1 || r.Methods[0] != http.MethodPost) {
-		return fmt.Errorf("route %q: a migration route only allows methods: [POST]", r.Name)
+	if len(r.Methods) > 0 && !sameSet(r.Methods, migrationMethods) {
+		return fmt.Errorf("route %q: a migration route only allows methods: [%s]", r.Name, strings.Join(migrationMethods, ", "))
 	}
-	if len(r.Paths) > 0 && (len(r.Paths) != 1 || r.Paths[0] != MigrationPath) {
-		return fmt.Errorf("route %q: a migration route only serves paths: [%s]", r.Name, MigrationPath)
+	if len(r.Paths) > 0 && !sameSet(r.Paths, migrationPaths) {
+		return fmt.Errorf("route %q: a migration route only serves paths: [%s]", r.Name, strings.Join(migrationPaths, ", "))
 	}
 	// Normalised so that even a table that omits them cannot widen the route.
-	r.Methods = []string{http.MethodPost}
-	r.Paths = []string{MigrationPath}
+	r.Methods = append([]string(nil), migrationMethods...)
+	r.Paths = append([]string(nil), migrationPaths...)
 	return nil
+}
+
+var (
+	migrationMethods = []string{http.MethodGet, http.MethodPost}
+	migrationPaths   = []string{MigrationPath, IntegrationPath, RefreshPath}
+)
+
+// sameSet reports whether got holds exactly the elements of want (any order, no duplicates, no extras).
+func sameSet(got, want []string) bool {
+	if len(got) != len(want) {
+		return false
+	}
+	seen := map[string]bool{}
+	for _, g := range got {
+		seen[g] = true
+	}
+	for _, w := range want {
+		if !seen[w] {
+			return false
+		}
+	}
+	return len(seen) == len(want)
 }
 
 // resolveMigrationEnv reads the migration environment. It reports whether the route is configured at all: all
@@ -165,51 +188,19 @@ func (r *Route) resolveMigrationEnv(getenv func(string) string, credential strin
 		return false, fmt.Errorf("route %q: migration is partially configured, set %s (or unset every migration variable to disable the route)",
 			r.Name, strings.Join(missing, ", "))
 	}
-	reposRaw, org, keyRaw := val[m.RepositoriesEnv], val[m.OrganizationEnv], val[m.GitHubApp.PrivateKeyEnv]
+	org, keyRaw := val[m.OrganizationEnv], val[m.GitHubApp.PrivateKeyEnv]
 	if keyRaw == credential {
 		return false, fmt.Errorf("route %q: %s and %s must be different credentials", r.Name, m.GitHubApp.PrivateKeyEnv, r.CredentialEnv)
 	}
 	if !migrationOrgRE.MatchString(org) {
 		return false, fmt.Errorf("route %q: %s must be a single Forgejo organization name", r.Name, m.OrganizationEnv)
 	}
-	repos := map[string]bool{}
-	entries, denied := 0, 0
-	for _, entry := range strings.FieldsFunc(reposRaw, func(c rune) bool { return c == ',' || c == ' ' || c == '\t' || c == '\n' || c == '\r' }) {
-		owner, repo, ok := splitMigrationRepo(migrationSlugRE, entry, false)
-		if !ok {
-			return false, fmt.Errorf("route %q: %s entry %d is not an exact owner/repo name", r.Name, m.RepositoriesEnv, entries+1)
-		}
-		entries++
-		if entries > migrationMaxRepos {
-			return false, fmt.Errorf("route %q: %s lists more than %d repositories", r.Name, m.RepositoriesEnv, migrationMaxRepos)
-		}
-		if isDeniedRepo(repo) {
-			denied++ // mandatory infrastructure deny list: filtered, never importable and never given a token
-			continue
-		}
-		repos[strings.ToLower(owner+"/"+repo)] = true
-	}
-	switch {
-	case entries == 0:
-		return false, fmt.Errorf("route %q: %s lists no repository", r.Name, m.RepositoriesEnv)
-	case len(repos) == 0:
-		return false, fmt.Errorf("route %q: %s lists only repositories on the mandatory infrastructure deny list", r.Name, m.RepositoriesEnv)
-	}
-	app, err := newGitHubApp(val[m.GitHubApp.AppIDEnv], val[m.GitHubApp.InstallationIDEnv], keyRaw, repos)
+	app, err := newGitHubApp(val[m.GitHubApp.AppIDEnv], val[m.GitHubApp.InstallationIDEnv], keyRaw)
 	if err != nil {
 		return false, fmt.Errorf("route %q: %s/%s/%s: %w", r.Name, m.GitHubApp.AppIDEnv, m.GitHubApp.InstallationIDEnv, m.GitHubApp.PrivateKeyEnv, err)
 	}
-	m.app, m.org, m.repos, m.denied = app, org, repos, denied
+	m.app, m.org = app, org
 	return true, nil
-}
-
-// MigrationNotice describes configuration the gateway adjusted on load (empty when none); it never holds secrets.
-func (r *Route) MigrationNotice() string {
-	if r.Migration == nil || r.Migration.denied == 0 {
-		return ""
-	}
-	return fmt.Sprintf("route %s: %d import allowlist entr%s dropped by the mandatory infrastructure deny list",
-		r.Name, r.Migration.denied, map[bool]string{true: "y", false: "ies"}[r.Migration.denied == 1])
 }
 
 // checkMigrationIsolation rejects a table where another route could reuse the migration route's variables.
@@ -355,11 +346,9 @@ func (m *Migration) parseRequest(body []byte) (owner, repo string, merr *migrati
 		return "", "", badMigration("clone_addr must be https://github.com/<owner>/<repo>[.git] without port, query, fragment or credentials")
 	}
 	slug := owner + "/" + repo
+	// Membership of the GitHub App installation is checked live in checkMigrationRequest, never here.
 	if isDeniedRepo(repo) {
 		return "", "", deniedMigration("repository " + slug + " is on the mandatory infrastructure deny list and can never be imported")
-	}
-	if !m.repos[strings.ToLower(slug)] {
-		return "", "", deniedMigration("repository " + slug + " is not in the import allowlist")
 	}
 	rawName, ok := fields["repo_name"]
 	if !ok {
@@ -446,8 +435,19 @@ func (g *Gateway) checkMigrationRequest(w http.ResponseWriter, r *http.Request, 
 		return false
 	}
 	slug := owner + "/" + repo
-	// Only a fully validated, allowlisted request reaches GitHub: the token is scoped to exactly this repository.
+	// Only a fully validated request reaches GitHub, and GitHub authorises it live, on every request: the token is
+	// scoped to exactly this repository, which must currently belong to the one configured installation.
 	token, minted, err := m.app.token(r.Context(), owner, repo)
+	var denied *authzError
+	if errors.As(err, &denied) {
+		// The repository (or the whole installation) is not authorised any more: Forgejo is never contacted.
+		writeJSON(w, http.StatusForbidden, map[string]string{
+			"code":  MigrationSourceDeniedCode,
+			"error": "aitown credential gateway: repository " + slug + " is not authorised for import: " + denied.reason,
+		})
+		g.audit(name, r.Method, rr.route.logPath(rr.rest), http.StatusForbidden, start, "github app authorization for "+slug+": "+denied.reason)
+		return false
+	}
 	if err != nil {
 		// code is a fixed machine-readable marker: this failure happened before Forgejo was contacted, so a caller
 		// must not mistake it for a Forgejo server error. The detailed, sanitised reason stays in the audit log.

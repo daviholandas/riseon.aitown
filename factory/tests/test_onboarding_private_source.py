@@ -96,6 +96,15 @@ def test_app_access_failure_is_reported_without_anonymous_fallback(env):
     assert not any(url == f"{BASE}/api/v1/repos/migrate" for _, url, _, _ in env.calls)
 
 
+def test_removed_installation_access_is_not_a_forgejo_importer_error(env):
+    env.gateway_response = (403, {"code": "source_denied", "error": HOSTILE})
+    with pytest.raises(ValueError, match="reason: source_denied") as exc:
+        private()
+    assert all(value not in str(exc.value) for value in SECRETS)
+    assert "Forgejo permissions" not in str(exc.value)
+    assert len(env.gateway_calls()) == 1
+
+
 def test_default_and_explicit_none_use_direct_forgejo_and_ignore_gateway(env):
     env.gateway_response = (422, {})
     for kwargs in ({}, {"source_auth": "none"}, {"source_auth": None}, {"source_auth": ""}):

@@ -12,7 +12,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -90,73 +89,6 @@ func (c *fakeClock) Advance(d time.Duration) {
 	c.t = c.t.Add(d)
 }
 
-// mintCall is one `POST /app/installations/{id}/access_tokens` seen by the fake GitHub.
-type mintCall struct {
-	Host   string
-	Path   string
-	JWT    string
-	JWTErr string // non-empty when the App JWT did not verify
-	Body   map[string]any
-	Header http.Header
-	Repo   string
-	Token  string // token issued in the response (empty on failure)
-}
-
-// fakeGitHub is a GitHub API stand-in that really verifies the RS256 App JWT against the App public key and
-// answers like GitHub does, with hooks to make it lie.
-type fakeGitHub struct {
-	t     *testing.T
-	pub   *rsa.PublicKey
-	clock *fakeClock
-	srv   *httptest.Server
-
-	// Behaviour hooks, set before requests are served.
-	owners   map[string]string                   // lower-case repo -> account (default "acme")
-	status   int                                 // overrides the 201 of a mint
-	raw      *string                             // overrides the mint response body entirely
-	location string                              // makes the mint answer a redirect
-	mutate   func(m map[string]any, c *mintCall) // edits the valid response
-	token    func(repo string, n int) string     // token generator
-	delay    time.Duration
-
-	mu      sync.Mutex
-	calls   []*mintCall
-	revoked []string
-	other   []string // unexpected requests
-	issued  []string
-}
-
-func newFakeGitHub(t *testing.T, clock *fakeClock) *fakeGitHub {
-	f := &fakeGitHub{t: t, pub: &testKey(0).PublicKey, clock: clock, owners: map[string]string{"repo_1": "other"}}
-	f.srv = httptest.NewTLSServer(http.HandlerFunc(f.handle))
-	t.Cleanup(f.srv.Close)
-	return f
-}
-
-func (f *fakeGitHub) count() int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return len(f.calls)
-}
-
-func (f *fakeGitHub) mints() []*mintCall {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return append([]*mintCall(nil), f.calls...)
-}
-
-func (f *fakeGitHub) revokes() []string {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return append([]string(nil), f.revoked...)
-}
-
-func (f *fakeGitHub) issuedTokens() []string {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return append([]string(nil), f.issued...)
-}
-
 // verifyJWT checks the App JWT exactly as GitHub would: RS256 over header.payload, iss, a short validity window.
 func (f *fakeGitHub) verifyJWT(tok string) string {
 	parts := strings.Split(tok, ".")
@@ -199,87 +131,6 @@ func (f *fakeGitHub) verifyJWT(tok string) string {
 	return ""
 }
 
-func (f *fakeGitHub) handle(w http.ResponseWriter, r *http.Request) {
-	body, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
-	bearer := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-	switch {
-	case r.Method == http.MethodPost && r.URL.Path == "/app/installations/"+testInstallationID+"/access_tokens":
-		f.handleMint(w, r, body, bearer)
-	case r.Method == http.MethodDelete && r.URL.Path == "/installation/token":
-		f.mu.Lock()
-		f.revoked = append(f.revoked, bearer)
-		f.mu.Unlock()
-		w.WriteHeader(http.StatusNoContent)
-	default:
-		f.mu.Lock()
-		f.other = append(f.other, r.Method+" "+r.URL.Path)
-		f.mu.Unlock()
-		http.NotFound(w, r)
-	}
-}
-
-func (f *fakeGitHub) handleMint(w http.ResponseWriter, r *http.Request, body []byte, bearer string) {
-	c := &mintCall{Host: r.Host, Path: r.URL.Path, JWT: bearer, Header: r.Header.Clone()}
-	c.JWTErr = f.verifyJWT(bearer)
-	_ = json.Unmarshal(body, &c.Body)
-	if repos, _ := c.Body["repositories"].([]any); len(repos) == 1 {
-		c.Repo, _ = repos[0].(string)
-	}
-	f.mu.Lock()
-	f.calls = append(f.calls, c)
-	n := len(f.calls)
-	f.mu.Unlock()
-	if f.delay > 0 {
-		time.Sleep(f.delay)
-	}
-	w.Header().Set("Content-Type", "application/json")
-	if c.JWTErr != "" {
-		// Like real error bodies that quote what they were given: the redaction tests rely on this echo.
-		w.WriteHeader(http.StatusUnauthorized)
-		_ = json.NewEncoder(w).Encode(map[string]string{"message": c.JWTErr + ": " + bearer + " key=" + b64str(pkcs1PEM(testKey(0)))})
-		return
-	}
-	if f.location != "" {
-		w.Header().Set("Location", f.location)
-		w.WriteHeader(http.StatusTemporaryRedirect)
-		return
-	}
-	owner := f.owners[strings.ToLower(c.Repo)]
-	if owner == "" {
-		owner = "acme"
-	}
-	gen := f.token
-	if gen == nil {
-		gen = func(repo string, n int) string { return fmt.Sprintf("ghs_%s_%d+/=Zx0123456789abcdef", repo, n) }
-	}
-	c.Token = gen(c.Repo, n)
-	resp := map[string]any{
-		"token":                c.Token,
-		"expires_at":           f.clock.Now().Add(time.Hour).UTC().Format(time.RFC3339),
-		"permissions":          map[string]string{"contents": "read", "metadata": "read"},
-		"repository_selection": "selected",
-		"repositories":         []map[string]string{{"name": c.Repo, "full_name": owner + "/" + c.Repo}},
-	}
-	if f.mutate != nil {
-		f.mutate(resp, c)
-	}
-	status := http.StatusCreated
-	if f.status != 0 {
-		status = f.status
-	}
-	if tok, _ := resp["token"].(string); tok != "" && status == http.StatusCreated {
-		f.mu.Lock()
-		f.issued = append(f.issued, tok)
-		f.mu.Unlock()
-	}
-	w.WriteHeader(status)
-	if f.raw != nil {
-		_, _ = io.WriteString(w, *f.raw)
-		return
-	}
-	_ = json.NewEncoder(w).Encode(resp)
-}
-
 // importHarness runs the migration route end to end: gateway -> fake GitHub (token) and fake Forgejo (import).
 type importHarness struct {
 	t         *testing.T
@@ -299,7 +150,7 @@ type importHarness struct {
 // migrationEnvNames are every environment variable of the migration route.
 var migrationEnvNames = []string{
 	"AITOWN_FORGEJO_IMPORT_TOKEN", "AITOWN_IMPORT_GITHUB_APP_ID", "AITOWN_IMPORT_GITHUB_INSTALLATION_ID",
-	"AITOWN_IMPORT_GITHUB_APP_PRIVATE_KEY", "AITOWN_IMPORT_GITHUB_REPOSITORIES", "AITOWN_FORGEJO_IMPORT_ORG",
+	"AITOWN_IMPORT_GITHUB_APP_PRIVATE_KEY", "AITOWN_FORGEJO_IMPORT_ORG",
 }
 
 func migrationEnv() map[string]string {
@@ -309,7 +160,6 @@ func migrationEnv() map[string]string {
 		"AITOWN_IMPORT_GITHUB_APP_ID":          testAppID,
 		"AITOWN_IMPORT_GITHUB_INSTALLATION_ID": testInstallationID,
 		"AITOWN_IMPORT_GITHUB_APP_PRIVATE_KEY": testKeyB64(),
-		"AITOWN_IMPORT_GITHUB_REPOSITORIES":    "acme/widget, acme/gadget.v2\nother/Repo_1",
 		"AITOWN_FORGEJO_IMPORT_ORG":            importOrg,
 		"OPENAI_API_KEY":                       openaiKey,
 	}
@@ -323,7 +173,7 @@ func migrationRoute() Route {
 				AppIDEnv: "AITOWN_IMPORT_GITHUB_APP_ID", InstallationIDEnv: "AITOWN_IMPORT_GITHUB_INSTALLATION_ID",
 				PrivateKeyEnv: "AITOWN_IMPORT_GITHUB_APP_PRIVATE_KEY",
 			},
-			RepositoriesEnv: "AITOWN_IMPORT_GITHUB_REPOSITORIES", OrganizationEnv: "AITOWN_FORGEJO_IMPORT_ORG",
+			OrganizationEnv: "AITOWN_FORGEJO_IMPORT_ORG",
 		},
 	}
 }
@@ -418,4 +268,25 @@ func (h *importHarness) lastToken() string {
 		h.t.Fatal(err)
 	}
 	return sent.AuthPassword
+}
+
+// integration calls GET /integration (or POST /refresh) and decodes the status.
+func (h *importHarness) integration(method string) *IntegrationStatus {
+	h.t.Helper()
+	rec := h.integrationRaw(method)
+	if rec.Code != http.StatusOK {
+		h.t.Fatalf("%s integration: %d %s", method, rec.Code, rec.Body)
+	}
+	var st IntegrationStatus
+	if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil {
+		h.t.Fatalf("integration body %q: %v", rec.Body, err)
+	}
+	return &st
+}
+
+func (h *importHarness) integrationRaw(method string) *httptest.ResponseRecorder {
+	if method == http.MethodPost {
+		return serve(h.gw, http.MethodPost, "/forgejo-import/refresh", nil, nil)
+	}
+	return serve(h.gw, http.MethodGet, "/forgejo-import/integration", nil, nil)
 }

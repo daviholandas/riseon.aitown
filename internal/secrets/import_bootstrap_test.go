@@ -11,7 +11,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -46,7 +45,7 @@ func pkcs8PEM(t *testing.T, key *rsa.PrivateKey) []byte {
 func importFields(encodedKey string) map[string]string {
 	return map[string]string{
 		importAppIDKey: "123456", importInstallationIDKey: "7890123", importAppPrivateKeyKey: encodedKey,
-		importRepositoriesKey: "owner/project", importTokenKey: strings.Repeat("b", 40), importOrgKey: "factory",
+		importTokenKey: strings.Repeat("b", 40), importOrgKey: "factory",
 	}
 }
 
@@ -61,7 +60,7 @@ func TestPrivateImportCredentialBoundary(t *testing.T) {
 	if !strings.Contains(env, "AITOWN_FORGEJO_IMPORT_GATEWAY_URL="+CredentialGatewayURL+"/forgejo-import\n") {
 		t.Fatal("gateway URL missing")
 	}
-	for _, value := range []string{encodedKey, fields[importTokenKey], "owner/project", "123456", "7890123", "GITHUB_APP", "GITHUB_INSTALLATION", "IMPORT_GITHUB", "AITOWN_FORGEJO_IMPORT_TOKEN=", "AITOWN_FORGEJO_IMPORT_ORG="} {
+	for _, value := range []string{encodedKey, fields[importTokenKey], "123456", "7890123", "GITHUB_APP", "GITHUB_INSTALLATION", "IMPORT_GITHUB", "AITOWN_FORGEJO_IMPORT_TOKEN=", "AITOWN_FORGEJO_IMPORT_ORG="} {
 		if strings.Contains(env, value) {
 			t.Fatalf("source or importer credential/policy %q reached Hermes", value)
 		}
@@ -157,56 +156,54 @@ func TestParseGitHubAppPrivateKey(t *testing.T) {
 	}
 }
 
-func TestMandatoryDeniedImportRepositories(t *testing.T) {
-	for _, name := range []string{"riseon.aitown", "Riseon.AiTown", "any/riseon.aitown", "ACME/RISEON.AITOWNVPS", "x/riseon.governance-hermes-plugin", "riseon.governance-hermes-plugin", ""} {
-		if !IsDeniedImportRepository(name) {
-			t.Fatalf("%q must be denied", name)
+func TestLegacyRepositoryAllowlistIsRejected(t *testing.T) {
+	encodedKey := base64.StdEncoding.EncodeToString(pkcs1PEM(testRSAKey(t, 2048)))
+	for name, fields := range map[string]map[string]string{
+		"alone": {legacyImportRepositoriesKey: "owner/project"},
+		"with app": func() map[string]string {
+			f := importFields(encodedKey)
+			f[legacyImportRepositoriesKey] = "owner/project"
+			return f
+		}(),
+		"blank": {legacyImportRepositoriesKey: ""},
+	} {
+		raw, _ := yaml.Marshal(map[string]any{"stringData": fields})
+		env, err := HermesGatewayEnv(string(raw))
+		if err == nil || !strings.Contains(err.Error(), legacyImportRepositoriesKey) || !strings.Contains(err.Error(), "integrations github") || env != "" {
+			t.Fatalf("%s: legacy allowlist must fail closed with migration instructions: %v", name, err)
 		}
 	}
-	for _, name := range []string{"acme/widget", "acme/riseon.aitown.docs", "riseon/aitown"} {
-		if IsDeniedImportRepository(name) {
-			t.Fatalf("%q must be allowed", name)
-		}
-	}
-	for _, repos := range [][]string{{"owner/Riseon.AitownVps"}, {"owner/ok", "owner/riseon.aitown"}, {"o/RISEON.governance-hermes-plugin"}} {
-		if _, err := NormalizeImportRepositories(repos); err == nil {
-			t.Fatalf("%v accepted", repos)
-		}
-	}
-	names, err := NormalizeImportRepositories([]string{"Owner/Project", "owner/project", "b/a"})
-	if err != nil || strings.Join(names, ",") != "b/a,owner/project" {
-		t.Fatalf("normalize: %v %v", names, err)
+	// The same key supplied through `data` (base64) is rejected too.
+	raw, _ := yaml.Marshal(map[string]any{"data": map[string]string{legacyImportRepositoriesKey: base64.StdEncoding.EncodeToString([]byte("owner/project"))}})
+	if _, err := HermesGatewayEnv(string(raw)); err == nil {
+		t.Fatal("legacy allowlist in data accepted")
 	}
 }
 
-func TestImportRepositoryPolicyMatchesGatewayLimits(t *testing.T) {
-	for _, name := range []string{"owner_name/project", "_owner/project", strings.Repeat("a", 40) + "/project", "owner/."} {
-		if _, err := NormalizeImportRepositories([]string{name}); err == nil {
-			t.Fatal("repository outside gateway syntax accepted")
+func TestImportGroupHasFiveKeysAndNoRepositoryList(t *testing.T) {
+	keys := sortedKeys(importBindings)
+	want := []string{importAppIDKey, importAppPrivateKeyKey, importInstallationIDKey, importOrgKey, importTokenKey}
+	if len(keys) != 5 {
+		t.Fatalf("import group must have exactly five keys, got %v", keys)
+	}
+	for _, k := range want {
+		if _, ok := importBindings[k]; !ok {
+			t.Fatalf("missing %s", k)
 		}
 	}
-	var repos []string
-	for i := 0; i < 256; i++ {
-		repos = append(repos, fmt.Sprintf("owner/project-%d", i))
-	}
-	if _, err := NormalizeImportRepositories(repos); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := NormalizeImportRepositories(append(repos, "owner/extra")); err == nil {
-		t.Fatal("repository list larger than gateway capacity accepted")
+	if _, ok := importBindings[legacyImportRepositoriesKey]; ok {
+		t.Fatal("legacy repository list must not be part of the group")
 	}
 }
 
 func TestBootstrapImportRejectsBadInputBeforeAnyIO(t *testing.T) {
 	pemKey := pkcs1PEM(testRSAKey(t, 2048))
-	ok := ImportBootstrapInput{AppID: "1", InstallationID: "2", Repositories: []string{"o/r"}, PrivateKeyPEM: pemKey}
+	ok := ImportBootstrapInput{AppID: "1", InstallationID: "2", PrivateKeyPEM: pemKey}
 	for name, mutate := range map[string]func(*ImportBootstrapInput){
 		"zero app id": func(i *ImportBootstrapInput) { i.AppID = "0" }, "text app id": func(i *ImportBootstrapInput) { i.AppID = "abc" },
 		"empty installation": func(i *ImportBootstrapInput) { i.InstallationID = "" }, "signed installation": func(i *ImportBootstrapInput) { i.InstallationID = "-5" },
-		"huge id":  func(i *ImportBootstrapInput) { i.AppID = strings.Repeat("9", 30) },
-		"no repos": func(i *ImportBootstrapInput) { i.Repositories = nil }, "wildcard": func(i *ImportBootstrapInput) { i.Repositories = []string{"o/*"} },
-		"url": func(i *ImportBootstrapInput) { i.Repositories = []string{"https://github.com/o/r"} }, "git": func(i *ImportBootstrapInput) { i.Repositories = []string{"o/r.git"} },
-		"denied": func(i *ImportBootstrapInput) { i.Repositories = []string{"o/riseon.aitown"} }, "no key": func(i *ImportBootstrapInput) { i.PrivateKeyPEM = nil },
+		"huge id": func(i *ImportBootstrapInput) { i.AppID = strings.Repeat("9", 30) },
+		"no key":  func(i *ImportBootstrapInput) { i.PrivateKeyPEM = nil },
 	} {
 		in := ok
 		mutate(&in)
@@ -244,24 +241,26 @@ func TestBootstrapImportRealSops(t *testing.T) {
 		return path
 	}
 	oldPAT := "github_pat_" + strings.Repeat("x", 40)
-	gateway := write(CredentialGatewayProfile, map[string]string{"OPENAI_API_KEY": "keep-existing", obsoleteImportGitHubTokenKey: oldPAT})
+	legacyList := "legacy-owner/legacy-repo"
+	gateway := write(CredentialGatewayProfile, map[string]string{"OPENAI_API_KEY": "keep-existing", obsoleteImportGitHubTokenKey: oldPAT, legacyImportRepositoriesKey: legacyList})
 	legacyData, _ := json.Marshal(map[string]string{
 		obsoleteImportGitHubTokenKey: base64.StdEncoding.EncodeToString([]byte(oldPAT)),
+		legacyImportRepositoriesKey:  base64.StdEncoding.EncodeToString([]byte(legacyList)),
 		"FIRECRAWL_API_KEY":          base64.StdEncoding.EncodeToString([]byte("keep-data-value")),
 	})
 	if _, _, err := defaultRunner(context.Background(), "sops", []string{"set", "--value-stdin", gateway, `["data"]`}, bytes.NewReader(legacyData)); err != nil {
 		t.Fatal(err)
+	}
+	// Before bootstrap the legacy PAT and allowlist block the Hermes derivation.
+	if _, err := HermesGatewayEnv(mustDecrypt(t, gateway)); err == nil {
+		t.Fatal("legacy keys must block the Hermes env until bootstrap erases them")
 	}
 	hermesTok := strings.Repeat("b", 40)
 	hermes := write("hub-hermes", map[string]string{importOrgKey: "factory", importTokenKey: hermesTok})
 	hermesBefore, _ := os.ReadFile(hermes)
 	read := func() map[string]string {
 		t.Helper()
-		plain, err := Decrypt(context.Background(), nil, gateway)
-		if err != nil {
-			t.Fatal(err)
-		}
-		vals, err := hubEnvMap(plain)
+		vals, err := hubEnvMap(mustDecrypt(t, gateway))
 		if err != nil || vals == nil {
 			t.Fatalf("gateway profile unreadable: %v", err)
 		}
@@ -273,36 +272,55 @@ func TestBootstrapImportRealSops(t *testing.T) {
 
 	// An invalid request must leave the encrypted file byte-identical.
 	snapshot, _ := os.ReadFile(gateway)
-	bad := ImportBootstrapInput{AppID: "123456", InstallationID: "7890123", Repositories: []string{"owner/riseon.aitown"}, PrivateKeyPEM: firstPEM}
-	if _, err := BootstrapImport(context.Background(), nil, repo, bad); err == nil {
-		t.Fatal("denied repository accepted")
+	if _, err := BootstrapImport(context.Background(), nil, repo, ImportBootstrapInput{AppID: "abc", InstallationID: "7890123", PrivateKeyPEM: firstPEM}); err == nil {
+		t.Fatal("non-numeric app id accepted")
 	}
 	if after, _ := os.ReadFile(gateway); string(after) != string(snapshot) {
 		t.Fatal("rejected bootstrap modified the profile")
 	}
+	if err := CheckImportPrerequisites(context.Background(), nil, repo); err != nil {
+		t.Fatal(err)
+	}
 
-	// First bootstrap persists encrypted fields, preserves unrelated ones, erases the obsolete PAT.
-	res, err := BootstrapImport(context.Background(), nil, repo, ImportBootstrapInput{AppID: "123456", InstallationID: "7890123", Repositories: []string{"Owner/Project", "owner/project", "Org/Other"}, PrivateKeyPEM: firstPEM})
+	// First bootstrap persists the five encrypted fields, preserves unrelated ones, erases the PAT and the legacy list from stringData AND data.
+	res, err := BootstrapImport(context.Background(), nil, repo, ImportBootstrapInput{AppID: "123456", InstallationID: "7890123", PrivateKeyPEM: firstPEM})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(res.Repositories, ",") != "org/other,owner/project" || !res.ObsoleteTokenRemoved {
+	if !res.Changed || !res.ObsoleteTokenRemoved || !res.LegacyRepositoriesRemoved {
 		t.Fatalf("unexpected result %+v", res)
 	}
 	if after, _ := os.ReadFile(hermes); string(after) != string(hermesBefore) {
 		t.Fatal("Hermes credential profile changed")
 	}
 	encrypted, _ := os.ReadFile(gateway)
-	for _, plain := range []string{oldPAT, "keep-existing", pemMarker, "123456", "7890123", "owner/project", hermesTok} {
+	for _, plain := range []string{oldPAT, legacyList, "keep-existing", pemMarker, "123456", "7890123", hermesTok} {
 		if strings.Contains(string(encrypted), plain) {
 			t.Fatalf("plaintext %q written", plain)
 		}
 	}
 	vals := read()
-	if _, present := vals[obsoleteImportGitHubTokenKey]; present || vals["OPENAI_API_KEY"] != "keep-existing" || vals["FIRECRAWL_API_KEY"] != "keep-data-value" {
-		t.Fatal("PAT not erased or unrelated field lost")
+	if _, present := vals[obsoleteImportGitHubTokenKey]; present {
+		t.Fatal("PAT not erased")
 	}
-	if vals[importAppIDKey] != "123456" || vals[importInstallationIDKey] != "7890123" || vals[importRepositoriesKey] != "org/other,owner/project" || vals[importOrgKey] != "factory" || vals[importTokenKey] != hermesTok {
+	if _, present := vals[legacyImportRepositoriesKey]; present {
+		t.Fatal("legacy repository allowlist not erased from stringData and data")
+	}
+	var onDisk struct {
+		Data map[string]string `yaml:"data"`
+	}
+	if err := yaml.Unmarshal(encrypted, &onDisk); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{obsoleteImportGitHubTokenKey, legacyImportRepositoriesKey} {
+		if _, present := onDisk.Data[key]; present {
+			t.Fatalf("%s remains in encrypted data", key)
+		}
+	}
+	if vals["OPENAI_API_KEY"] != "keep-existing" || vals["FIRECRAWL_API_KEY"] != "keep-data-value" {
+		t.Fatal("unrelated field lost")
+	}
+	if vals[importAppIDKey] != "123456" || vals[importInstallationIDKey] != "7890123" || vals[importOrgKey] != "factory" || vals[importTokenKey] != hermesTok {
 		t.Fatalf("import fields not persisted: %v", vals)
 	}
 	decoded, err := base64.StdEncoding.DecodeString(vals[importAppPrivateKeyKey])
@@ -313,54 +331,60 @@ func TestBootstrapImportRealSops(t *testing.T) {
 		t.Fatal("stored key is not the base64-encoded PEM")
 	}
 
-	// Reprovision: re-render the Hermes env from the persisted profile; only the fixed gateway URL is derived.
-	plain, err := Decrypt(context.Background(), nil, gateway)
-	if err != nil {
-		t.Fatal(err)
-	}
-	env, err := HermesGatewayEnv(plain)
+	// The persisted profile renders; only the fixed gateway URL is derived for Hermes.
+	env, err := HermesGatewayEnv(mustDecrypt(t, gateway))
 	if err != nil {
 		t.Fatalf("persisted profile must render: %v", err)
 	}
 	if !strings.Contains(env, "AITOWN_FORGEJO_IMPORT_GATEWAY_URL="+CredentialGatewayURL+"/forgejo-import\n") || !strings.Contains(env, "OPENAI_API_KEY="+CredentialPlaceholder) {
 		t.Fatalf("Hermes env incomplete: %q", env)
 	}
-	for _, secret := range []string{vals[importAppPrivateKeyKey], pemMarker, "123456", "7890123", hermesTok, "keep-existing", "owner/project"} {
+	for _, secret := range []string{vals[importAppPrivateKeyKey], pemMarker, "123456", "7890123", hermesTok, "keep-existing", legacyList} {
 		if strings.Contains(env, secret) {
 			t.Fatalf("Hermes env leaks %q", secret)
 		}
 	}
 
-	// Reprovision with a rotated key (PKCS#8), new ids and fewer repositories replaces every field idempotently.
+	// Repeating the same request is idempotent: reported unchanged and the ciphertext is not rewritten.
+	before, _ := os.ReadFile(gateway)
+	res, err = BootstrapImport(context.Background(), nil, repo, ImportBootstrapInput{AppID: "123456", InstallationID: "7890123", PrivateKeyPEM: firstPEM})
+	if err != nil || res.Changed || res.ObsoleteTokenRemoved || res.LegacyRepositoriesRemoved {
+		t.Fatalf("identical rebootstrap must be a no-op: %+v %v", res, err)
+	}
+	if after, _ := os.ReadFile(gateway); string(after) != string(before) {
+		t.Fatal("unchanged bootstrap rewrote the profile")
+	}
+
+	// Rotation (PKCS#8 key, new ids) replaces every field.
 	secondPEM := pkcs8PEM(t, testRSAKey(t, 3072))
-	res, err = BootstrapImport(context.Background(), nil, repo, ImportBootstrapInput{AppID: "654321", InstallationID: "3210987", Repositories: []string{"owner/project"}, PrivateKeyPEM: secondPEM})
-	if err != nil || res.ObsoleteTokenRemoved {
-		t.Fatalf("rebootstrap: %+v %v", res, err)
+	res, err = BootstrapImport(context.Background(), nil, repo, ImportBootstrapInput{AppID: "654321", InstallationID: "3210987", PrivateKeyPEM: secondPEM})
+	if err != nil || !res.Changed || res.ObsoleteTokenRemoved || res.LegacyRepositoriesRemoved {
+		t.Fatalf("rotation: %+v %v", res, err)
 	}
 	vals = read()
 	decoded, _ = base64.StdEncoding.DecodeString(vals[importAppPrivateKeyKey])
-	if string(decoded) != string(secondPEM) || vals[importAppIDKey] != "654321" || vals[importInstallationIDKey] != "3210987" || vals[importRepositoriesKey] != "owner/project" || vals["OPENAI_API_KEY"] != "keep-existing" {
-		t.Fatalf("reprovision did not replace fields: %v", vals)
+	if string(decoded) != string(secondPEM) || vals[importAppIDKey] != "654321" || vals[importInstallationIDKey] != "3210987" || vals["OPENAI_API_KEY"] != "keep-existing" {
+		t.Fatalf("rotation did not replace fields: %v", vals)
 	}
-	if _, err := HermesGatewayEnv(mustDecrypt(t, gateway)); err != nil {
-		t.Fatal(err)
-	}
-	// A leftover PAT in the profile (hand-edited) fails the Hermes derivation until bootstrap erases it.
-	vals[obsoleteImportGitHubTokenKey] = oldPAT
-	if err := updateEncryptedStringData(context.Background(), nil, gateway, vals); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := HermesGatewayEnv(mustDecrypt(t, gateway)); err == nil {
-		t.Fatal("obsolete PAT must block the Hermes env")
-	}
-	if res, err = BootstrapImport(context.Background(), nil, repo, ImportBootstrapInput{AppID: "654321", InstallationID: "3210987", Repositories: []string{"owner/project"}, PrivateKeyPEM: secondPEM}); err != nil || !res.ObsoleteTokenRemoved {
-		t.Fatalf("bootstrap must erase a leftover PAT: %+v %v", res, err)
-	}
-	if _, err := HermesGatewayEnv(mustDecrypt(t, gateway)); err != nil {
-		t.Fatal(err)
+	// A leftover PAT or legacy list (hand-edited) blocks the Hermes derivation until bootstrap erases it.
+	for _, leftover := range []string{obsoleteImportGitHubTokenKey, legacyImportRepositoriesKey} {
+		vals = read()
+		vals[leftover] = "left-over"
+		if err := updateEncryptedStringData(context.Background(), nil, gateway, vals); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := HermesGatewayEnv(mustDecrypt(t, gateway)); err == nil {
+			t.Fatalf("%s must block the Hermes env", leftover)
+		}
+		if res, err = BootstrapImport(context.Background(), nil, repo, ImportBootstrapInput{AppID: "654321", InstallationID: "3210987", PrivateKeyPEM: secondPEM}); err != nil || !res.Changed {
+			t.Fatalf("bootstrap must erase a leftover %s: %+v %v", leftover, res, err)
+		}
+		if _, err := HermesGatewayEnv(mustDecrypt(t, gateway)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	report, _ := json.Marshal(res)
-	for _, secret := range []string{oldPAT, pemMarker, "654321"} {
+	for _, secret := range []string{oldPAT, pemMarker, "654321", legacyList} {
 		if strings.Contains(string(report), secret) {
 			t.Fatal("credential in report")
 		}

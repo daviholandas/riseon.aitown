@@ -170,6 +170,11 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !route.Enabled() {
+		if route.Migration != nil && (rest == IntegrationPath || rest == RefreshPath) {
+			// An unconfigured integration is a status, not an outage: the UI shows it instead of an error.
+			g.serveIntegration(w, r, start, route, rest)
+			return
+		}
 		g.reject(w, r, start, name, http.StatusServiceUnavailable, route.disabledMessage())
 		return
 	}
@@ -185,6 +190,19 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if len(route.paths) > 0 && !route.paths[rest] {
 		g.reject(w, r, start, name, http.StatusNotFound, "path not allowed")
 		return
+	}
+	if route.Migration != nil {
+		switch rest {
+		case IntegrationPath, RefreshPath:
+			g.serveIntegration(w, r, start, route, rest) // answered here, never proxied
+			return
+		default: // MigrationPath is the only other path; each path has exactly one method
+			if r.Method != http.MethodPost {
+				w.Header().Set("Allow", http.MethodPost)
+				g.reject(w, r, start, name, http.StatusMethodNotAllowed, "method not allowed")
+				return
+			}
+		}
 	}
 	select {
 	case g.sem <- struct{}{}:

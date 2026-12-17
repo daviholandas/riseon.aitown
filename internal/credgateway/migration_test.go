@@ -54,9 +54,12 @@ func TestMigrationInjectsSourceCredentialsAndDropsCallerInput(t *testing.T) {
 	if got.Header.Get("Content-Type") != "application/json" {
 		t.Errorf("content-type %q", got.Header.Get("Content-Type"))
 	}
-	token := h.github.issuedTokens()
+	var token []string
+	for _, c := range h.github.mintsOf("contents") {
+		token = append(token, c.Token)
+	}
 	if len(token) != 1 {
-		t.Fatalf("issued tokens %v", token)
+		t.Fatalf("issued contents tokens %v", token)
 	}
 	var sent map[string]any
 	if err := json.Unmarshal(h.sentBodies()[0], &sent); err != nil {
@@ -117,7 +120,6 @@ func TestMigrationRejectsInvalidRequestsWithoutReachingForgejo(t *testing.T) {
 		name, method, target, body, ctype string
 		want                              int
 	}{
-		{"get", http.MethodGet, migratePath, "", "", http.StatusMethodNotAllowed},
 		{"head", http.MethodHead, migratePath, "", "", http.StatusMethodNotAllowed},
 		{"put", http.MethodPut, migratePath, validBody, "application/json", http.StatusMethodNotAllowed},
 		{"other forgejo path", http.MethodPost, "/forgejo-import/api/v1/user/repos", validBody, "application/json", http.StatusNotFound},
@@ -164,8 +166,9 @@ func TestMigrationRejectsInvalidRequestsWithoutReachingForgejo(t *testing.T) {
 		{"dot repo", http.MethodPost, migratePath, body("https://github.com/acme/..", ".."), "application/json", http.StatusBadRequest},
 		{"newline suffix", http.MethodPost, migratePath, `{"clone_addr":"https://github.com/acme/widget.git\n","repo_name":"widget"}`, "application/json", http.StatusBadRequest},
 		{"encoded slash", http.MethodPost, migratePath, body("https://github.com/acme%2Fwidget.git", "widget"), "application/json", http.StatusBadRequest},
-		{"repo not allowlisted", http.MethodPost, migratePath, body("https://github.com/acme/secret", "secret"), "application/json", http.StatusForbidden},
-		{"owner not allowlisted", http.MethodPost, migratePath, body("https://github.com/evil/widget", "widget"), "application/json", http.StatusForbidden},
+		{"deny-listed repository", http.MethodPost, migratePath, body("https://github.com/acme/riseon.aitown", "riseon.aitown"), "application/json", http.StatusForbidden},
+		{"get", http.MethodGet, migratePath, "", "", http.StatusMethodNotAllowed},
+		{"delete", http.MethodDelete, migratePath, "", "", http.StatusMethodNotAllowed},
 		{"name mismatch", http.MethodPost, migratePath, body("https://github.com/acme/widget", "gadget"), "application/json", http.StatusBadRequest},
 		{"name with git suffix", http.MethodPost, migratePath, body("https://github.com/acme/widget.git", "widget.git"), "application/json", http.StatusBadRequest},
 		{"name case", http.MethodPost, migratePath, body("https://github.com/acme/widget", "Widget"), "application/json", http.StatusBadRequest},
@@ -200,8 +203,8 @@ func TestMigrationRejectsInvalidRequestsWithoutReachingForgejo(t *testing.T) {
 	if s.count() != 0 {
 		t.Fatalf("%d rejected requests reached Forgejo", s.count())
 	}
-	if h.github.count() != 0 {
-		t.Fatalf("%d rejected requests asked GitHub for a token", h.github.count())
+	if h.github.hits() != 0 {
+		t.Fatalf("%d rejected requests reached GitHub", h.github.hits())
 	}
 }
 
@@ -294,8 +297,8 @@ func TestMigrationDisabledAndOtherRoutesUnaffected(t *testing.T) {
 	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "AITOWN_FORGEJO_IMPORT_TOKEN") {
 		t.Fatalf("disabled route: %d %s", rec.Code, rec.Body.String())
 	}
-	if s.count() != 0 || h.github.count() != 0 {
-		t.Fatal("disabled route forwarded or asked GitHub for a token")
+	if s.count() != 0 || h.github.hits() != 0 {
+		t.Fatal("disabled route forwarded or reached GitHub")
 	}
 	if got := gw.EnabledRoutes(); len(got) != 1 || got[0] != "openai" {
 		t.Fatalf("enabled routes %v", got)
@@ -357,7 +360,13 @@ func TestMigrationConfigRules(t *testing.T) {
 	bad := map[string]func() *Config{
 		"wrong inject":      mutate(func(r *Route) { r.Inject = InjectBearer }),
 		"header inject":     mutate(func(r *Route) { r.Inject, r.Header = InjectHeader, "x-api-key" }),
-		"extra method":      mutate(func(r *Route) { r.Methods = []string{http.MethodPost, http.MethodGet} }),
+		"extra method":      mutate(func(r *Route) { r.Methods = []string{http.MethodPost, http.MethodGet, http.MethodPut} }),
+		"post only":         mutate(func(r *Route) { r.Methods = []string{http.MethodPost} }),
+		"duplicate method":  mutate(func(r *Route) { r.Methods = []string{http.MethodPost, http.MethodPost} }),
+		"missing path":      mutate(func(r *Route) { r.Paths = []string{MigrationPath, IntegrationPath} }),
+		"duplicate path":    mutate(func(r *Route) { r.Paths = []string{MigrationPath, MigrationPath, IntegrationPath} }),
+		"migrate only":      mutate(func(r *Route) { r.Paths = []string{MigrationPath} }),
+		"extra path":        mutate(func(r *Route) { r.Paths = []string{MigrationPath, IntegrationPath, RefreshPath, "/api/v1/user"} }),
 		"get method":        mutate(func(r *Route) { r.Methods = []string{http.MethodGet} }),
 		"other path":        mutate(func(r *Route) { r.Paths = []string{"/api/v1/repos/migrate", "/api/v1/user"} }),
 		"wrong path":        mutate(func(r *Route) { r.Paths = []string{"/api/v1/admin/users"} }),
@@ -370,7 +379,7 @@ func TestMigrationConfigRules(t *testing.T) {
 		"duplicate env":     mutate(func(r *Route) { r.Migration.OrganizationEnv = r.Migration.GitHubApp.AppIDEnv }),
 		"key env duplicate": mutate(func(r *Route) { r.Migration.GitHubApp.PrivateKeyEnv = r.Migration.GitHubApp.InstallationIDEnv }),
 		"credential reused": mutate(func(r *Route) { r.Migration.GitHubApp.PrivateKeyEnv = r.CredentialEnv }),
-		"bad env name":      mutate(func(r *Route) { r.Migration.RepositoriesEnv = "lower" }),
+		"bad env name":      mutate(func(r *Route) { r.Migration.OrganizationEnv = "lower" }),
 		"bad app env name":  mutate(func(r *Route) { r.Migration.GitHubApp.AppIDEnv = "lower" }),
 		"no github app":     mutate(func(r *Route) { r.Migration.GitHubApp = GitHubApp{} }),
 		"no key env":        mutate(func(r *Route) { r.Migration.GitHubApp.PrivateKeyEnv = "" }),
@@ -396,7 +405,7 @@ func TestMigrationConfigRules(t *testing.T) {
 		},
 		"upstream env stolen": func() *Config {
 			a := migrationRoute()
-			b := Route{Name: "evil", UpstreamEnv: "AITOWN_IMPORT_GITHUB_REPOSITORIES", CredentialEnv: "OPENAI_API_KEY", Inject: InjectBearer}
+			b := Route{Name: "evil", UpstreamEnv: "AITOWN_FORGEJO_IMPORT_ORG", CredentialEnv: "OPENAI_API_KEY", Inject: InjectBearer}
 			return &Config{Routes: []Route{a, b}}
 		},
 	}
@@ -425,11 +434,27 @@ func TestMigrationConfigRules(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := cfg.Routes[0]
-	if len(r.methods) != 1 || !r.methods[http.MethodPost] || len(r.paths) != 1 || !r.paths[MigrationPath] || !r.Enabled() {
+	if len(r.methods) != 2 || !r.methods[http.MethodPost] || !r.methods[http.MethodGet] || len(r.paths) != 3 ||
+		!r.paths[MigrationPath] || !r.paths[IntegrationPath] || !r.paths[RefreshPath] || !r.Enabled() {
 		t.Fatalf("methods %v paths %v", r.methods, r.paths)
 	}
-	if names := r.SecretEnvNames(); len(names) != 6 {
+	// Five variables: the importer credential, the three GitHub App values and the Forgejo organization. There is
+	// no repository list any more.
+	if names := r.SecretEnvNames(); len(names) != 5 {
 		t.Fatalf("secret env names %v", names)
+	}
+	for _, n := range r.SecretEnvNames() {
+		if strings.Contains(n, "REPOSITORIES") {
+			t.Fatalf("repository list env %s still belongs to the route", n)
+		}
+	}
+	// The explicit table (any order) is accepted and normalised to exactly the same route.
+	explicit := migrationRoute()
+	explicit.Methods = []string{http.MethodPost, http.MethodGet}
+	explicit.Paths = []string{RefreshPath, MigrationPath, IntegrationPath}
+	ecfg := &Config{Routes: []Route{explicit}}
+	if err := ecfg.Resolve(env); err != nil || len(ecfg.Routes[0].paths) != 3 || len(ecfg.Routes[0].methods) != 2 {
+		t.Fatalf("explicit table: %v", err)
 	}
 }
 
@@ -438,7 +463,7 @@ func TestMigrationEnvironmentValidation(t *testing.T) {
 		appID   = "AITOWN_IMPORT_GITHUB_APP_ID"
 		instID  = "AITOWN_IMPORT_GITHUB_INSTALLATION_ID"
 		keyEnv  = "AITOWN_IMPORT_GITHUB_APP_PRIVATE_KEY"
-		repoEnv = "AITOWN_IMPORT_GITHUB_REPOSITORIES"
+		repoEnv = "AITOWN_IMPORT_GITHUB_REPOSITORIES" // the removed static allowlist: never read
 		orgEnv  = "AITOWN_FORGEJO_IMPORT_ORG"
 		impEnv  = "AITOWN_FORGEJO_IMPORT_TOKEN"
 	)
@@ -452,34 +477,31 @@ func TestMigrationEnvironmentValidation(t *testing.T) {
 		wantErr string // "" means the route loads
 		enabled bool
 	}{
-		"all unset":          {unset: migrationEnvNames},
-		"complete":           {enabled: true},
-		"importer only":      {unset: []string{appID, instID, keyEnv, repoEnv, orgEnv}, wantErr: appID + ", " + instID + ", " + keyEnv + ", " + repoEnv + ", " + orgEnv},
-		"app only":           {unset: []string{impEnv, repoEnv, orgEnv}, wantErr: impEnv + ", " + repoEnv + ", " + orgEnv},
-		"no importer":        {unset: []string{impEnv}, wantErr: impEnv},
-		"no app id":          {unset: []string{appID}, wantErr: appID},
-		"no installation id": {unset: []string{instID}, wantErr: instID},
-		"no key":             {unset: []string{keyEnv}, wantErr: keyEnv},
-		"no allowlist":       {unset: []string{repoEnv}, wantErr: repoEnv},
-		"no org":             {unset: []string{orgEnv}, wantErr: orgEnv},
-		"legacy token only":  {set: map[string]string{"AITOWN_IMPORT_GITHUB_TOKEN": "github_pat_legacy_0123456789"}, unset: []string{appID, instID, keyEnv}, wantErr: appID + ", " + instID + ", " + keyEnv},
-		"key is credential":  {set: map[string]string{keyEnv: importerToken}, wantErr: "different credentials"},
-		"app id letters":     {set: map[string]string{appID: "Iv1.abc"}, wantErr: "app id must be a positive number"},
-		"app id zero":        {set: map[string]string{appID: "0"}, wantErr: "app id must be a positive number"},
-		"app id negative":    {set: map[string]string{appID: "-5"}, wantErr: "app id must be a positive number"},
-		"app id spaced":      {set: map[string]string{appID: "12 34"}, wantErr: "app id must be a positive number"},
-		"installation id":    {set: map[string]string{instID: "abc"}, wantErr: "installation id must be a positive number"},
-		"key raw pem":        {set: map[string]string{keyEnv: pkcs1PEM(testKey(0))}, wantErr: "base64-encoded PEM"},
-		"key not base64":     {set: map[string]string{keyEnv: "!!!not base64!!!"}, wantErr: "base64-encoded PEM"},
-		"key not pem":        {set: map[string]string{keyEnv: b64str("just some text, not a key")}, wantErr: "exactly one PEM block"},
-		"key ecdsa":          {set: map[string]string{keyEnv: b64str(pkcs8PEM(ecKey))}, wantErr: "must be an RSA key"},
-		"wildcard repo":      {set: map[string]string{repoEnv: "acme/*"}, wantErr: "exact owner/repo"},
-		"owner only":         {set: map[string]string{repoEnv: "acme"}, wantErr: "exact owner/repo"},
-		"url allowlist":      {set: map[string]string{repoEnv: "https://github.com/acme/widget"}, wantErr: "exact owner/repo"},
-		"git suffix":         {set: map[string]string{repoEnv: "acme/widget.git"}, wantErr: "exact owner/repo"},
-		"only denied repos":  {set: map[string]string{repoEnv: "acme/riseon.aitown, acme/Riseon.AitownVps"}, wantErr: "mandatory infrastructure deny list"},
-		"slash in org":       {set: map[string]string{orgEnv: "a/b"}, wantErr: "organization name"},
-		"short importer":     {set: map[string]string{impEnv: "abc"}, wantErr: "shorter"},
+		"all unset":                       {unset: migrationEnvNames},
+		"complete":                        {enabled: true},
+		"importer only":                   {unset: []string{appID, instID, keyEnv, orgEnv}, wantErr: appID + ", " + instID + ", " + keyEnv + ", " + orgEnv},
+		"app only":                        {unset: []string{impEnv, orgEnv}, wantErr: impEnv + ", " + orgEnv},
+		"no importer":                     {unset: []string{impEnv}, wantErr: impEnv},
+		"no app id":                       {unset: []string{appID}, wantErr: appID},
+		"no installation id":              {unset: []string{instID}, wantErr: instID},
+		"no key":                          {unset: []string{keyEnv}, wantErr: keyEnv},
+		"repository list is not required": {unset: []string{repoEnv}, enabled: true},
+		"repository list is ignored":      {set: map[string]string{repoEnv: "acme/*, not a repo"}, enabled: true},
+		"no org":                          {unset: []string{orgEnv}, wantErr: orgEnv},
+		"legacy token only":               {set: map[string]string{"AITOWN_IMPORT_GITHUB_TOKEN": "github_pat_legacy_0123456789"}, unset: []string{appID, instID, keyEnv}, wantErr: appID + ", " + instID + ", " + keyEnv},
+		"key is credential":               {set: map[string]string{keyEnv: importerToken}, wantErr: "different credentials"},
+		"app id letters":                  {set: map[string]string{appID: "Iv1.abc"}, wantErr: "app id must be a positive number"},
+		"app id zero":                     {set: map[string]string{appID: "0"}, wantErr: "app id must be a positive number"},
+		"app id negative":                 {set: map[string]string{appID: "-5"}, wantErr: "app id must be a positive number"},
+		"app id spaced":                   {set: map[string]string{appID: "12 34"}, wantErr: "app id must be a positive number"},
+		"installation id":                 {set: map[string]string{instID: "abc"}, wantErr: "installation id must be a positive number"},
+		"key raw pem":                     {set: map[string]string{keyEnv: pkcs1PEM(testKey(0))}, wantErr: "base64-encoded PEM"},
+		"key not base64":                  {set: map[string]string{keyEnv: "!!!not base64!!!"}, wantErr: "base64-encoded PEM"},
+		"key not pem":                     {set: map[string]string{keyEnv: b64str("just some text, not a key")}, wantErr: "exactly one PEM block"},
+		"key ecdsa":                       {set: map[string]string{keyEnv: b64str(pkcs8PEM(ecKey))}, wantErr: "must be an RSA key"},
+		"app id overflow":                 {set: map[string]string{appID: "99999999999999999999"}, wantErr: "app id must be a positive number"},
+		"slash in org":                    {set: map[string]string{orgEnv: "a/b"}, wantErr: "organization name"},
+		"short importer":                  {set: map[string]string{impEnv: "abc"}, wantErr: "shorter"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -522,14 +544,13 @@ routes:
     credential_env: AITOWN_FORGEJO_IMPORT_TOKEN
     inject: token
     tailnet: true
-    methods: [POST]
-    paths: [/api/v1/repos/migrate]
+    methods: [GET, POST]
+    paths: [/api/v1/repos/migrate, /integration, /refresh]
     migration:
       github_app:
         app_id_env: AITOWN_IMPORT_GITHUB_APP_ID
         installation_id_env: AITOWN_IMPORT_GITHUB_INSTALLATION_ID
         private_key_env: AITOWN_IMPORT_GITHUB_APP_PRIVATE_KEY
-      repositories_env: AITOWN_IMPORT_GITHUB_REPOSITORIES
       organization_env: AITOWN_FORGEJO_IMPORT_ORG
 `
 	if err := os.WriteFile(path, []byte(yaml), 0o600); err != nil {
@@ -546,6 +567,14 @@ routes:
 	}
 	if _, err := LoadConfig(path, func(k string) string { return env[k] }); err == nil {
 		t.Fatal("unknown migration fields must be rejected")
+	}
+	// The static repository allowlist schema is gone: it is an unknown field, never silently honoured.
+	withRepos := strings.Replace(yaml, "organization_env: AITOWN_FORGEJO_IMPORT_ORG", "organization_env: AITOWN_FORGEJO_IMPORT_ORG\n      repositories_env: AITOWN_IMPORT_GITHUB_REPOSITORIES", 1)
+	if err := os.WriteFile(path, []byte(withRepos), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadConfig(path, func(k string) string { return env[k] }); err == nil || !strings.Contains(err.Error(), "repositories_env") {
+		t.Fatalf("repositories_env must be rejected: %v", err)
 	}
 	// The personal-access-token schema is gone: it is an unknown field, not a fallback.
 	legacy := strings.Replace(yaml, `      github_app:
@@ -607,11 +636,9 @@ func TestRedactionNeedlesCoverEncodingsAndChunking(t *testing.T) {
 }
 
 func TestMigrationMatchesGitHubRepositoryCaseInsensitively(t *testing.T) {
-	env := migrationEnv()
-	env["AITOWN_IMPORT_GITHUB_REPOSITORIES"] = "ACME/Widget"
-	gw, _, _, _ := newMigrationGateway(t, func(http.ResponseWriter, *http.Request) {}, env, "203.0.113.7", nil)
+	gw, _, _, _ := newMigrationGateway(t, func(http.ResponseWriter, *http.Request) {}, migrationEnv(), "203.0.113.7", nil)
 	body := `{"clone_addr":"https://github.com/Acme/widget.git","repo_name":"widget"}`
 	if rec := serve(gw, http.MethodPost, migratePath, strings.NewReader(body), jsonHdr); rec.Code != http.StatusOK {
-		t.Fatalf("GitHub identity case should match approved repository: %d", rec.Code)
+		t.Fatalf("GitHub identity case should match the installation repository: %d", rec.Code)
 	}
 }

@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import subprocess
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -449,6 +450,10 @@ globalThis.__COMP_STATES__ = new Map();
 globalThis.__CURRENT_COMP__ = "root";
 globalThis.__COMP_CURSOR__ = 0;
 globalThis.__CALLS__ = [];
+globalThis.__OPENS__ = [];
+globalThis.__ERRORS__ = [];
+globalThis.__NOTICES__ = [];
+globalThis.__INVALIDATED__ = [];
 
 const stubCode = `
 export const Fragment = Symbol("Fragment");
@@ -506,23 +511,43 @@ export const PALETTE_AREA = "palette";
 export const ROUTES_AREA = "routes";
 export const SIDEBAR_NAV_AREA = "sidebar";
 export const STATUSBAR_AREAS = { left: "sb.left", right: "sb.right" };
-export const host = { navigate: () => {}, notify: () => {}, notifyError: () => {} };
-export const useMutation = ({ mutationFn, onSuccess }) => {
+export const host = {
+  navigate: () => {},
+  notify: (n) => globalThis.__NOTICES__.push(n),
+  notifyError: (err, msg) => globalThis.__ERRORS__.push({ message: String((err && err.message) || err), shown: msg }),
+};
+export const useMutation = ({ mutationFn, onSuccess, onError }) => {
   const run = (vars) => {
-    const res = mutationFn(vars);
+    let res;
+    try {
+      res = mutationFn(vars);
+    } catch (err) {
+      if (onError) onError(err);
+      return undefined;
+    }
     if (onSuccess) onSuccess(res, vars);
     return res;
   };
   return { mutate: run, mutateAsync: (vars) => Promise.resolve(run(vars)), isPending: false };
 };
-export const useQuery = ({ queryKey }) => ({
-  data: globalThis.__FIX__[queryKey[1]],
-  isLoading: false,
-  isError: false,
-  isFetching: false,
-  refetch: () => {},
+// fixtures.__query__[name] simulates request state: {isLoading, isError, error}.
+export const useQuery = ({ queryKey, enabled }) => {
+  const st = (globalThis.__FIX__.__query__ || {})[queryKey[1]] || {};
+  const hidden = enabled === false || st.isLoading;
+  return {
+    data: hidden ? undefined : globalThis.__FIX__[queryKey[1]],
+    isLoading: Boolean(st.isLoading) && enabled !== false,
+    isError: Boolean(st.isError),
+    error: st.error,
+    isFetching: false,
+    refetch: () => {},
+  };
+};
+export const useQueryClient = () => ({
+  invalidateQueries: (opts) => globalThis.__INVALIDATED__.push(opts && opts.queryKey),
+  // Mirrors a real cache write so later renders see the refreshed object.
+  setQueryData: (key, value) => { globalThis.__FIX__[key[1]] = value; },
 });
-export const useQueryClient = () => ({ invalidateQueries: () => {} });
 export default {};
 `;
 const stubUrl = "data:text/javascript;base64," + Buffer.from(stubCode).toString("base64");
@@ -538,8 +563,11 @@ mod.default.register({
   registerMany: (arr) => regs.push(...arr),
   rest: (path, options) => {
     globalThis.__CALLS__.push({ path, method: (options && options.method) || "GET", body: (options && options.body) || null });
-    return (globalThis.__FIX__.__responses__ || {})[path] || {};
+    const resp = (globalThis.__FIX__.__responses__ || {})[path] || {};
+    if (resp.__throw__) throw new Error(resp.__throw__);
+    return resp;
   },
+  os: { openExternal: async (url) => { globalThis.__OPENS__.push(url); return true; } },
 });
 const pageContrib = regs.find((r) => r.id === "page");
 
@@ -585,7 +613,8 @@ const snapshots = {};
 for (const [op, a, b] of JSON.parse(process.env.STEPS)) {
   const snap = settle();
   if (op === "click") {
-    const target = snap.clicks.find((c) => c.label === a);
+    // Optional third element picks the nth button when several share a label.
+    const target = snap.clicks.filter((c) => c.label === a)[b || 0];
     if (!target) throw new Error("Button not found: " + a + " in " + JSON.stringify(snap.clicks.map((c) => c.label)));
     if (target.disabled) throw new Error("Button disabled: " + a);
     target.onClick();
@@ -598,7 +627,12 @@ for (const [op, a, b] of JSON.parse(process.env.STEPS)) {
       text: snap.texts.join(" | "),
       buttons: snap.clicks.map((c) => ({ label: c.label, disabled: c.disabled })),
       values: snap.inputs.map((i) => i.value),
+      placeholders: snap.inputs.map((i) => i.placeholder),
       calls: [...globalThis.__CALLS__],
+      opens: [...globalThis.__OPENS__],
+      errors: [...globalThis.__ERRORS__],
+      notices: [...globalThis.__NOTICES__],
+      invalidated: [...globalThis.__INVALIDATED__],
     };
   }
 }
@@ -819,49 +853,427 @@ def test_migration_source_auth_defaults_to_public_and_has_no_credential_field():
         assert "token" not in placeholders and "senha" not in placeholders
 
 
-def test_migration_sends_private_github_mode_and_never_launches_onboarding():
-    snaps = _drive(
-        _flow_fixtures(),
-        [
-            ["click", "Fluxo & Sandboxes"],
-            ["click", "GitHub privado"],
-            ["type", _MIGRATE_INPUT, f" {_SOURCE_URL} "],
-            ["click", "Migrar repositório"],
-            ["snapshot", "migrated"],
-        ],
-    )
-    migrated = snaps["migrated"]
-    assert migrated["calls"] == [
-        {"path": "/workflows/migrate", "method": "POST", "body": {"source_url": _SOURCE_URL, "source_auth": "github"}}
-    ]
-    assert all(call["path"] != "/workflows/launch" for call in migrated["calls"])
-    assert "Nenhum cartão foi criado" in migrated["text"]
-
-
-def test_migration_private_github_rejects_wrong_host_and_credentials():
+def test_migration_public_mode_rejects_non_https_and_credentials():
     steps = [
         ["click", "Fluxo & Sandboxes"],
-        ["click", "GitHub privado"],
-        ["type", _MIGRATE_INPUT, "https://gitlab.com/owner/repo"],
-        ["snapshot", "wrong_host"],
         ["type", _MIGRATE_INPUT, "https://token@github.com/owner/repo"],
         ["snapshot", "userinfo"],
         ["type", _MIGRATE_INPUT, "http://github.com/owner/repo"],
         ["snapshot", "http"],
-        ["click", "Repositório público"],
         ["type", _MIGRATE_INPUT, "https://gitlab.com/owner/repo"],
         ["snapshot", "public_other_host"],
     ]
     snaps = _drive(_flow_fixtures(), steps)
     disabled = {"label": "Migrar repositório", "disabled": True}
-    for name in ("wrong_host", "userinfo", "http"):
+    for name in ("userinfo", "http"):
         assert disabled in snaps[name]["buttons"], name
         assert snaps[name]["calls"] == [], name
-    assert "aceita apenas URLs HTTPS de github.com" in snaps["wrong_host"]["text"]
     assert "Não inclua credenciais na URL" in snaps["userinfo"]["text"]
     assert "Use uma URL HTTPS" in snaps["http"]["text"]
     # Public mode keeps allowing any HTTPS host.
     assert {"label": "Migrar repositório", "disabled": False} in snaps["public_other_host"]["buttons"]
+
+
+# ---------------------------------------------------------------------------
+# Integrações tab + private GitHub migration picker (GitHub App catalog)
+# ---------------------------------------------------------------------------
+
+_SOURCE_NAME = "plugin:aitown-governance"
+_REFRESH_PATH = "/integrations/github/refresh"
+_SETUP_COMMAND = "aitown configure integrations github"
+_FIXED_INSTALLATIONS_URL = "https://github.com/settings/installations"
+_ORG_SETTINGS_URL = "https://github.com/organizations/acme-org/settings/installations/4242"
+
+
+def _iso_ago(minutes: int) -> str:
+    return (datetime.now(timezone.utc) - timedelta(minutes=minutes)).isoformat()
+
+
+def _repo(full_name: str, **over) -> dict:
+    name = full_name.split("/", 1)[1]
+    base = {
+        "id": abs(hash(full_name)) % 10_000,
+        "full_name": full_name,
+        "name": name,
+        "private": True,
+        "default_branch": "main",
+        "archived": False,
+        "clone_url": f"https://github.com/{full_name}.git",
+        "blocked": False,
+        "block_reason": "",
+    }
+    base.update(over)
+    return base
+
+
+def _github_state(**over) -> dict:
+    repos = [
+        _repo("acme-org/api"),
+        _repo("acme-org/web", private=False),
+        _repo("acme-org/legacy", archived=True),
+        _repo("acme-org/vault", blocked=True, block_reason="Bloqueado pela política do operador"),
+    ]
+    base = {
+        "status": "connected",
+        "app": {"id": 7, "name": "AI Town Factory", "slug": "ai-town-factory", "url": "https://github.com/apps/ai-town-factory"},
+        "installation": {
+            "id": 4242,
+            "account": "acme-org",
+            "repository_selection": "selected",
+            "settings_url": _ORG_SETTINGS_URL,
+        },
+        "repositories": repos,
+        "repository_count": len(repos),
+        "last_checked_at": _iso_ago(1),
+    }
+    base.update(over)
+    return base
+
+
+def _integrations_fixtures(state: dict | None, *, provider: str = "forgejo", query: dict | None = None, responses: dict | None = None) -> dict:
+    fixtures = _flow_fixtures(provider)
+    if state is not None:
+        fixtures["integrations"] = state
+    if query:
+        fixtures["__query__"] = {"integrations": query}
+    fixtures["__responses__"] = {**fixtures["__responses__"], **(responses or {})}
+    return fixtures
+
+
+def _labels(snapshot: dict) -> list[str]:
+    return [b["label"] for b in snapshot["buttons"]]
+
+
+def test_integrations_tab_shows_github_app_status_and_accessible_repositories():
+    snap = _drive(_integrations_fixtures(_github_state()), [["click", "Integrações"], ["snapshot", "tab"]])["tab"]
+    text = snap["text"]
+    for needle in (
+        "GitHub App",
+        "Conectado",
+        "AI Town Factory",
+        "ai-town-factory",
+        "acme-org",
+        "#4242",
+        "Repositórios selecionados",
+        "Repositórios permitidos",
+        "Última verificação",
+        "Repositórios acessíveis (4)",
+        "acme-org/api",
+        "acme-org/web",
+        "Privado",
+        "Público",
+        "Arquivado",
+        "Bloqueado pela política do operador",
+    ):
+        assert needle in text, needle
+    assert "Verificação desatualizada" not in text
+    assert "Configuração inicial" not in text
+    labels = _labels(snap)
+    assert "Atualizar" in labels
+    assert {"label": "Gerenciar acesso no GitHub", "disabled": False} in snap["buttons"]
+    # Archived and blocked repositories can be inspected but never handed to the migration.
+    assert {"label": "Usar acme-org/api na migração", "disabled": False} in snap["buttons"]
+    assert {"label": "Usar acme-org/legacy na migração", "disabled": True} in snap["buttons"]
+    assert {"label": "Usar acme-org/vault na migração", "disabled": True} in snap["buttons"]
+    assert snap["calls"] == []
+    assert snap["placeholders"] == ["Buscar repositório do GitHub App"]
+
+
+@pytest.mark.parametrize(
+    ("state", "needles", "manage_disabled"),
+    [
+        (
+            {"status": "not_configured", "repositories": [], "repository_count": 0, "last_checked_at": None},
+            ["Não configurado", "Configuração inicial", _SETUP_COMMAND, "Nenhuma chave ou token é digitado ou exibido aqui"],
+            True,
+        ),
+        (
+            {"status": "unavailable", "error": "GitHub respondeu 502.\x00\x1b[31m"},
+            ["Indisponível", "Não foi possível consultar o GitHub agora", "Erro: GitHub respondeu 502."],
+            False,
+        ),
+        (
+            {"status": "suspended"},
+            ["Instalação suspensa", "Reative-a no GitHub"],
+            False,
+        ),
+        (
+            {"status": "permissions_missing", "error": "Metadata: read ausente"},
+            ["Permissões insuficientes", "Ajuste-as no GitHub", "Erro: Metadata: read ausente"],
+            False,
+        ),
+        (
+            {"status": "something_new"},
+            ["Indisponível"],
+            False,
+        ),
+    ],
+)
+def test_integrations_tab_renders_each_backend_status(state, needles, manage_disabled):
+    snap = _drive(_integrations_fixtures(_github_state(**state)), [["click", "Integrações"], ["snapshot", "tab"]])["tab"]
+    for needle in needles:
+        assert needle in snap["text"], needle
+    assert "\x00" not in snap["text"] and "\x1b" not in snap["text"]
+    assert {"label": "Gerenciar acesso no GitHub", "disabled": manage_disabled} in snap["buttons"]
+    assert "Atualizar" in _labels(snap)
+    # The setup command is only offered as guidance, never as a credential form.
+    for placeholder in snap["placeholders"]:
+        assert not re.search(r"token|chave|senha|secret|password|key", placeholder, re.I)
+
+
+def test_integrations_tab_handles_loading_error_empty_and_missing_data():
+    steps = [["click", "Integrações"], ["snapshot", "tab"]]
+
+    loading = _drive(_integrations_fixtures(None, query={"isLoading": True}), steps)["tab"]
+    assert "Consultando o GitHub App..." in loading["text"]
+    assert "Repositórios acessíveis" not in loading["text"]
+    assert "Atualizar" in _labels(loading)
+
+    failed = _drive(
+        _integrations_fixtures(None, query={"isError": True, "error": {"message": '502: {"detail": "gateway indisponível"}'}}),
+        steps,
+    )["tab"]
+    assert "Não foi possível consultar a integração com o GitHub: gateway indisponível" in failed["text"]
+    # Backend routes are an implementation detail the operator should not need.
+    assert "/api/plugins" not in failed["text"]
+    assert "Erro ao consultar backend" not in failed["text"]
+    assert "Atualizar" in _labels(failed)
+
+    missing = _drive(_integrations_fixtures(None), steps)["tab"]
+    assert "Sem dados da integração. Use Atualizar para consultar o GitHub." in missing["text"]
+
+    refetch_failed = _drive(_integrations_fixtures(_github_state(), query={"isError": True, "error": {"message": "boom"}}), steps)["tab"]
+    assert "exibindo o último estado conhecido" in refetch_failed["text"]
+    assert "acme-org/api" in refetch_failed["text"]
+
+    empty = _drive(_integrations_fixtures(_github_state(repositories=[], repository_count=0)), steps)["tab"]
+    assert "Repositórios acessíveis (0)" in empty["text"]
+    assert "O GitHub App não tem acesso a nenhum repositório" in empty["text"]
+
+
+def test_integrations_tab_flags_stale_checks_and_truncated_catalogs():
+    steps = [["click", "Integrações"], ["snapshot", "tab"]]
+    stale = _drive(_integrations_fixtures(_github_state(last_checked_at=_iso_ago(180))), steps)["tab"]
+    assert "Verificação desatualizada" in stale["text"]
+    assert "Desatualizado: use Atualizar." in stale["text"]
+
+    never = _drive(_integrations_fixtures(_github_state(last_checked_at=None)), steps)["tab"]
+    assert "Verificação desatualizada" in never["text"]
+
+    truncated = _drive(_integrations_fixtures(_github_state(repository_count=900)), steps)["tab"]
+    assert "O catálogo lista 4 de 900 repositório(s) permitidos." in truncated["text"]
+
+
+def test_integrations_refresh_posts_without_auth_fields_and_shows_the_fresh_object():
+    fresh = _github_state(
+        installation={"id": 9, "account": "acme-fresh", "repository_selection": "all", "settings_url": ""},
+        repositories=[_repo("acme-fresh/service")],
+        repository_count=1,
+    )
+    snaps = _drive(
+        _integrations_fixtures(_github_state(last_checked_at=_iso_ago(180)), responses={_REFRESH_PATH: fresh}),
+        [
+            ["click", "Integrações"],
+            ["snapshot", "before"],
+            # Header "Atualizar" re-reads the cache; the card's "Atualizar" re-checks GitHub.
+            ["click", "Atualizar", 1],
+            ["snapshot", "after"],
+        ],
+    )
+    assert snaps["before"]["calls"] == []
+    after = snaps["after"]
+    assert after["calls"] == [{"path": _REFRESH_PATH, "method": "POST", "body": {}}]
+    assert "acme-fresh" in after["text"] and "Todos os repositórios" in after["text"]
+    assert "acme-org/api" not in after["text"]
+    assert "acme-fresh/service" in after["text"]
+    # The shared integrations cache is invalidated so the migration picker also re-reads it.
+    assert [_SOURCE_NAME, "integrations"] in after["invalidated"]
+    assert any(n["kind"] == "success" and "1 repositório(s)" in n["message"] for n in after["notices"])
+
+
+def test_integrations_refresh_failure_is_reported_without_losing_the_last_state():
+    snaps = _drive(
+        _integrations_fixtures(_github_state(), responses={_REFRESH_PATH: {"__throw__": '502: {"detail": "GitHub indisponível"}'}}),
+        [["click", "Integrações"], ["click", "Atualizar", 1], ["snapshot", "after"]],
+    )
+    after = snaps["after"]
+    assert after["errors"] and after["errors"][0]["shown"] == "GitHub indisponível"
+    assert "acme-org/api" in after["text"]
+
+
+def test_integrations_manage_button_only_opens_a_validated_github_url():
+    fixtures = _github_state()
+    fixtures["installation"]["upstream_url"] = "https://evil.example/steal"
+    opened = _drive(
+        _integrations_fixtures(fixtures),
+        [["click", "Integrações"], ["click", "Gerenciar acesso no GitHub"], ["snapshot", "valid"]],
+    )["valid"]
+    assert opened["opens"] == [_ORG_SETTINGS_URL]
+
+    personal = "https://github.com/settings/installations/77"
+    state = _github_state()
+    state["installation"]["settings_url"] = personal
+    assert _drive(_integrations_fixtures(state), [["click", "Integrações"], ["click", "Gerenciar acesso no GitHub"], ["snapshot", "s"]])["s"]["opens"] == [personal]
+
+    for bad in (
+        "https://evil.example/settings/installations/1",
+        "http://github.com/settings/installations/1",
+        "https://github.com.evil.test/settings/installations/1",
+        "https://evilgithub.com/settings/installations/1",
+        "https://user@github.com/settings/installations/1",
+        "https://github.com:8443/settings/installations/1",
+        "https://github.com/settings/installations/1?next=https://evil.example",
+        "https://github.com/settings/installations/1#frag",
+        "https://github.com/evil/path",
+        "https://github.com/settings/installations/abc",
+        "javascript:alert(1)",
+        "",
+        None,
+    ):
+        state = _github_state()
+        state["installation"]["settings_url"] = bad
+        snap = _drive(_integrations_fixtures(state), [["click", "Integrações"], ["click", "Gerenciar acesso no GitHub"], ["snapshot", "s"]])["s"]
+        assert snap["opens"] == [_FIXED_INSTALLATIONS_URL], bad
+    # The app page link from the backend is never an outbound target.
+    assert "https://github.com/apps/ai-town-factory" not in opened["opens"]
+
+
+def test_private_migration_uses_a_searchable_catalog_selector_and_sends_canonical_clone_url():
+    steps = [
+        ["click", "Fluxo & Sandboxes"],
+        ["click", "GitHub privado"],
+        ["snapshot", "picker"],
+        ["type", "Buscar repositório do GitHub App", "WEB"],
+        ["snapshot", "searched"],
+        ["type", "Buscar repositório do GitHub App", ""],
+        ["click", "acme-org/api"],
+        ["snapshot", "selected"],
+        ["click", "Migrar repositório"],
+        ["snapshot", "migrated"],
+    ]
+    snaps = _drive(_integrations_fixtures(_github_state()), steps)
+
+    picker = snaps["picker"]
+    assert "O GitHub App deve estar instalado" in picker["text"]
+    assert "Nenhuma chave ou token é digitado" in picker["text"]
+    # No free-form URL, token or per-repository allowlist field in private mode.
+    assert _MIGRATE_INPUT not in picker["placeholders"]
+    assert "Buscar repositório do GitHub App" in picker["placeholders"]
+    assert {"label": "Migrar repositório", "disabled": True} in picker["buttons"]
+    assert {"label": "acme-org/api", "disabled": False} in picker["buttons"]
+    assert {"label": "acme-org/web", "disabled": False} in picker["buttons"]
+    assert {"label": "acme-org/legacy", "disabled": True} in picker["buttons"]
+    assert {"label": "acme-org/vault", "disabled": True} in picker["buttons"]
+    assert "Bloqueado pela política do operador" in picker["text"]
+
+    searched = _labels(snaps["searched"])
+    assert "acme-org/web" in searched and "acme-org/api" not in searched
+
+    selected = snaps["selected"]
+    assert "origem: https://github.com/acme-org/api.git" in selected["text"]
+    assert {"label": "Migrar repositório", "disabled": False} in selected["buttons"]
+    assert selected["calls"] == []
+
+    migrated = snaps["migrated"]
+    assert migrated["calls"] == [
+        {
+            "path": "/workflows/migrate",
+            "method": "POST",
+            "body": {"source_url": "https://github.com/acme-org/api.git", "source_auth": "github"},
+        }
+    ]
+    assert "Nenhum cartão foi criado" in migrated["text"]
+    assert all(call["path"] != "/workflows/launch" for call in migrated["calls"])
+
+
+def test_private_migration_blocks_unsafe_catalog_entries_and_unready_catalogs():
+    odd = _github_state(repositories=[_repo("acme-org/odd", clone_url="https://evil.example/acme-org/odd.git"), _repo("acme-org/ok")])
+    snap = _drive(_integrations_fixtures(odd), [["click", "Fluxo & Sandboxes"], ["click", "GitHub privado"], ["snapshot", "s"]])["s"]
+    assert {"label": "acme-org/odd", "disabled": True} in snap["buttons"]
+    assert {"label": "acme-org/ok", "disabled": False} in snap["buttons"]
+    assert "URL de clone indisponível." in snap["text"]
+
+    steps = [["click", "Fluxo & Sandboxes"], ["click", "GitHub privado"], ["snapshot", "s"]]
+    cases = [
+        (_integrations_fixtures(None, query={"isLoading": True}), "Carregando catálogo do GitHub App..."),
+        (
+            _integrations_fixtures(None, query={"isError": True, "error": {"message": '503: {"detail": "sem catálogo"}'}}),
+            "Não foi possível carregar o catálogo do GitHub App: sem catálogo",
+        ),
+        (_integrations_fixtures(None), "Catálogo do GitHub App ainda não carregado."),
+        (_integrations_fixtures(_github_state(status="not_configured", repositories=[])), _SETUP_COMMAND),
+        (_integrations_fixtures(_github_state(status="suspended")), "A instalação do GitHub App está suspensa"),
+        (_integrations_fixtures(_github_state(repositories=[], repository_count=0)), "O GitHub App não tem acesso a nenhum repositório"),
+        (_integrations_fixtures(_github_state(last_checked_at=_iso_ago(240))), "Catálogo desatualizado"),
+    ]
+    for fixtures, needle in cases:
+        got = _drive(fixtures, steps)["s"]
+        assert needle in got["text"], needle
+        assert "Atualizar catálogo" in _labels(got)
+        if "desatualizado" not in needle:
+            assert {"label": "Migrar repositório", "disabled": True} in got["buttons"], needle
+
+
+def test_use_button_only_fills_the_migration_selection_and_never_starts_anything():
+    snaps = _drive(
+        _integrations_fixtures(_github_state()),
+        [
+            ["click", "Integrações"],
+            ["click", "Usar acme-org/api na migração"],
+            ["snapshot", "prefilled"],
+        ],
+    )
+    pre = snaps["prefilled"]
+    assert "Migrar repositório externo" in pre["text"]
+    assert "origem: https://github.com/acme-org/api.git" in pre["text"]
+    assert {"label": "Migrar repositório", "disabled": False} in pre["buttons"]
+    assert {"label": "acme-org/api", "disabled": False} in pre["buttons"]
+    # Neither migration nor onboarding started: the operator still has to confirm.
+    assert pre["calls"] == []
+    assert any("selecionado" in n["message"] for n in pre["notices"])
+
+
+def test_selected_repository_missing_after_catalog_refresh_cannot_be_migrated():
+    shrunk = _github_state(repositories=[_repo("acme-org/web")], repository_count=1)
+    snaps = _drive(
+        _integrations_fixtures(_github_state(), responses={_REFRESH_PATH: shrunk}),
+        [
+            ["click", "Integrações"],
+            ["click", "Usar acme-org/api na migração"],
+            ["click", "Atualizar catálogo"],
+            ["snapshot", "dropped"],
+        ],
+    )
+    dropped = snaps["dropped"]
+    assert "acme-org/api não está no catálogo atual do GitHub App" in dropped["text"]
+    assert {"label": "Migrar repositório", "disabled": True} in dropped["buttons"]
+    assert dropped["calls"] == [{"path": _REFRESH_PATH, "method": "POST", "body": {}}]
+    assert [_SOURCE_NAME, "integrations"] in dropped["invalidated"]
+    assert all(call["path"] not in ("/workflows/migrate", "/workflows/launch") for call in dropped["calls"])
+
+
+def test_integrations_and_migration_never_render_secret_inputs():
+    src = PLUGIN_JS.read_text(encoding="utf-8")
+    assert '"password"' not in src
+    assert "type: \"password\"" not in src
+    assert "upstream_url" not in src
+    assert "allowlist" not in src.lower()
+    assert 'ctx.rest("/integrations/github")' in src
+    assert f'"{_REFRESH_PATH}"' in src
+    assert src.count(_SETUP_COMMAND) == 1
+
+    steps = [
+        ["click", "Integrações"],
+        ["snapshot", "tab"],
+        ["click", "Fluxo & Sandboxes"],
+        ["click", "GitHub privado"],
+        ["snapshot", "migration"],
+    ]
+    for state in (_github_state(), _github_state(status="not_configured", repositories=[])):
+        snaps = _drive(_integrations_fixtures(state), steps)
+        for name in ("tab", "migration"):
+            for placeholder in snaps[name]["placeholders"]:
+                assert not re.search(r"token|chave|senha|secret|password|private key|pem", placeholder, re.I), placeholder
 
 
 def test_launcher_rejects_external_urls_and_hides_migration_without_forgejo():

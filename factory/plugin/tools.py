@@ -181,6 +181,17 @@ def factory_dispatch_control(args: dict, **kwargs) -> str:
         return _err(exc)
 
 
+def factory_github_integration(args: dict, **kwargs) -> str:
+    try:
+        if not is_lead_profile():
+            return _err("operação restrita ao architect-lead")
+        if set(args) - {"refresh"} or ("refresh" in args and not isinstance(args["refresh"], bool)):
+            return _err("Supply only the optional boolean refresh; never supply credentials or a URL.")
+        return _ok(cp.get_github_integration(_panel_ctx(kwargs.get("hermes_root")), refresh=args.get("refresh", False)))
+    except Exception:
+        return _err("GitHub integration is unavailable.")
+
+
 def factory_migrate_repository(args: dict, **kwargs) -> str:
     try:
         if not is_lead_profile():

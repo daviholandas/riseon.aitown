@@ -1,13 +1,14 @@
 /**
  * AI Town Factory — DevSecOps Control Tower v2 (Hermes Webapp / Desktop plugin, plain ESM, no JSX).
  *
- * Six views over the `/api/plugins/aitown-governance/*` backend (plugin_api.py):
+ * Seven views over the `/api/plugins/aitown-governance/*` backend (plugin_api.py):
  *   1. Atenção & Decisões   — human decisions only (spec/merge/production, loop caps, defects), parked queue, line health
  *   2. Fluxo & Sandboxes    — boards (switch/create/ad-hoc card), dispatcher, DevSecOps pipeline, live gVisor sandboxes, external repo migration, launcher & card filter
  *   3. Entrega              — Argo CD staging/production/platform, Forgejo/Woodpecker CI on head SHA, policy & drift
  *   4. Monitor              — Monitor -> Plan triage, source health, signals grouped by kind
  *   5. Agentes & Orçamentos — profiles (Forgejo/gateway + OAuth badges), budgets & kill-switch clear, auxiliary models, probes & capabilities
- *   6. Métricas DORA+Sec    — DORA+Sec tiles, inline SVG Kanban/dispatch charts, Hub telemetry, VictoriaMetrics & TokenEconomizer
+ *   6. Integrações          — GitHub App status, accessible-repository catalog (read-only; setup stays with the operator CLI)
+ *   7. Métricas DORA+Sec    — DORA+Sec tiles, inline SVG Kanban/dispatch charts, Hub telemetry, VictoriaMetrics & TokenEconomizer
  *
  * Native Kanban stays in Hermes's built-in `/kanban` view, enriched synchronously via
  * `KANBAN_CARD_AREAS.badges` with governance, loop and budget state chips.
@@ -50,6 +51,7 @@ const TABS = [
   { id: "delivery", label: "Entrega" },
   { id: "monitor", label: "Monitor" },
   { id: "agents", label: "Agentes & Orçamentos" },
+  { id: "integrations", label: "Integrações" },
   { id: "metrics", label: "Métricas DORA+Sec" },
 ];
 
@@ -1947,8 +1949,347 @@ function SandboxesCard({ ctx, ui, invalidate }) {
   });
 }
 
+// ---------------------------------------------------------------------------
+// GitHub App integration: read-only catalog of the repositories the installed App
+// may read. Credentials live in the operator-side credential gateway (ADR-0010);
+// this UI never receives, asks for, or displays a key or token.
+// ---------------------------------------------------------------------------
+
+const GITHUB_SETUP_COMMAND = "aitown configure integrations github";
+// Fixed fallback: the only outbound GitHub destination that is not derived from backend data.
+const GITHUB_INSTALLATIONS_URL = "https://github.com/settings/installations";
+const GITHUB_STALE_AFTER_MS = 15 * 60 * 1000;
+const GITHUB_ROW_LIMIT = 50;
+
+const GITHUB_STATUS_META = {
+  connected: { label: "Conectado", variant: "success", hint: "" },
+  not_configured: {
+    label: "Não configurado",
+    variant: "outline",
+    hint: "O GitHub App ainda não foi configurado pelo operador.",
+  },
+  unavailable: {
+    label: "Indisponível",
+    variant: "destructive",
+    hint: "Não foi possível consultar o GitHub agora. Tente Atualizar em instantes.",
+  },
+  suspended: {
+    label: "Instalação suspensa",
+    variant: "warn",
+    hint: "A instalação do GitHub App está suspensa. Reative-a no GitHub e use Atualizar.",
+  },
+  permissions_missing: {
+    label: "Permissões insuficientes",
+    variant: "warn",
+    hint: "O GitHub App não tem todas as permissões necessárias. Ajuste-as no GitHub e use Atualizar.",
+  },
+};
+
+const GITHUB_SELECTION_LABELS = {
+  all: "Todos os repositórios",
+  selected: "Repositórios selecionados",
+};
+
+function githubQueryKey(ctx) {
+  return [ctx.source, "integrations", "github"];
+}
+
+function cleanText(value, max = 240) {
+  if (typeof value !== "string") return "";
+  return value.replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, max);
+}
+
+function githubStatusOf(data) {
+  return data && Object.prototype.hasOwnProperty.call(GITHUB_STATUS_META, data.status) ? data.status : "unavailable";
+}
+
+function githubCheckedAtMs(ts) {
+  if (ts == null || ts === "") return null;
+  const n = Number(ts);
+  const ms = Number.isFinite(n) ? (n > 1e12 ? n : n * 1000) : Date.parse(String(ts));
+  return Number.isFinite(ms) ? ms : null;
+}
+
+function githubIsStale(ts) {
+  const ms = githubCheckedAtMs(ts);
+  return ms == null || Date.now() - ms > GITHUB_STALE_AFTER_MS;
+}
+
+// The settings link comes from the backend, so it is only honoured when it is exactly a
+// GitHub installation settings page; anything else falls back to the fixed github.com URL.
+function safeGithubManageUrl(candidate) {
+  if (typeof candidate === "string") {
+    try {
+      const u = new URL(candidate.trim());
+      if (
+        u.protocol === "https:" &&
+        u.hostname === "github.com" &&
+        !u.port &&
+        !u.username &&
+        !u.password &&
+        !u.search &&
+        !u.hash &&
+        /^\/(?:settings|organizations\/[A-Za-z0-9-]+\/settings)\/installations\/\d+\/?$/.test(u.pathname)
+      ) {
+        return u.href;
+      }
+    } catch { /* fall through to the fixed URL */ }
+  }
+  return GITHUB_INSTALLATIONS_URL;
+}
+
+function githubCatalog(data) {
+  const raw = data && Array.isArray(data.repositories) ? data.repositories : [];
+  return raw.filter((r) => r && typeof r === "object" && typeof r.full_name === "string" && r.full_name);
+}
+
+// Returns why a catalog repository cannot be migrated, or "" when it can.
+function repoSelectionProblem(repo) {
+  if (repo.archived) return "Repositório arquivado.";
+  if (repo.blocked) return cleanText(repo.block_reason) || "Bloqueado pelo operador.";
+  if (typeof repo.clone_url !== "string" || !repo.clone_url || migrateSourceProblem(repo.clone_url, "github")) {
+    return "URL de clone indisponível.";
+  }
+  return "";
+}
+
+function filterRepos(repos, search) {
+  const q = search.trim().toLowerCase();
+  return q ? repos.filter((r) => r.full_name.toLowerCase().includes(q)) : repos;
+}
+
+function useGithubCatalogQuery(ctx, enabled) {
+  return useQuery({
+    queryKey: githubQueryKey(ctx),
+    queryFn: () => ctx.rest("/integrations/github"),
+    enabled,
+  });
+}
+
+// POST /integrations/github/refresh carries no auth fields; it answers with the fresh object.
+function useGithubRefresh(ctx) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => ctx.rest("/integrations/github/refresh", { method: "POST", body: {} }),
+    onSuccess: (res) => {
+      if (res && typeof res === "object" && typeof res.status === "string") {
+        qc.setQueryData(githubQueryKey(ctx), res);
+        if (res.status === "connected") {
+          host.notify({ kind: "success", message: `GitHub App atualizado: ${githubCatalog(res).length} repositório(s) acessível(is).` });
+        }
+      }
+      qc.invalidateQueries({ queryKey: [ctx.source, "integrations"] });
+    },
+    onError: (err) => host.notifyError(err, cleanText(parseError(err), 200)),
+  });
+}
+
+function GithubSetupGuide() {
+  return jsxs("div", {
+    style: S.subbox,
+    children: [
+      jsx("div", { style: { fontSize: "12px", fontWeight: 600 }, children: "Configuração inicial" }),
+      jsx("div", { style: S.muted, children: "A configuração é feita pelo operador na estação de trabalho. Execute:" }),
+      jsx("div", { style: S.mono, children: GITHUB_SETUP_COMMAND }),
+      jsx("div", { style: S.muted, children: "Após aplicar a conexão no Hub conforme indicado pelo assistente, use Atualizar. Nenhuma chave ou token é digitado ou exibido aqui." }),
+    ],
+  });
+}
+
+function GithubField({ label, value, sub }) {
+  return jsxs("div", {
+    style: S.subbox,
+    children: [
+      jsx("div", { style: S.label, children: label }),
+      jsx("div", { style: { fontSize: "13px", fontWeight: 600, wordBreak: "break-word" }, children: value == null || value === "" ? "—" : String(value) }),
+      sub ? jsx("div", { style: S.muted, children: sub }) : null,
+    ],
+  });
+}
+
+function GithubRepoBadges({ repo }) {
+  return jsxs(Fragment, {
+    children: [
+      jsx(Badge, { variant: "outline", children: repo.private ? "Privado" : "Público" }),
+      repo.archived ? jsx(Badge, { variant: "warn", children: "Arquivado" }) : null,
+      repo.blocked ? jsx(Badge, { variant: "destructive", children: "Bloqueado" }) : null,
+    ],
+  });
+}
+
+function GithubIntegrationCard({ ctx, query, onUseRepo }) {
+  const refresh = useGithubRefresh(ctx);
+  const [search, setSearch] = useState("");
+  const data = query.data && typeof query.data === "object" ? query.data : null;
+  const status = githubStatusOf(data);
+  const meta = GITHUB_STATUS_META[status];
+  const repos = githubCatalog(data);
+  const visible = filterRepos(repos, search);
+  const total = data && Number.isFinite(Number(data.repository_count)) ? Number(data.repository_count) : repos.length;
+  const app = (data && data.app) || {};
+  const inst = (data && data.installation) || {};
+  const stale = data ? githubIsStale(data.last_checked_at) : false;
+  const errorText = data ? cleanText(data.error) : "";
+  const manageDisabled = !data || status === "not_configured";
+  const selectionLabel = GITHUB_SELECTION_LABELS[inst.repository_selection] || cleanText(inst.repository_selection, 40);
+
+  const header = jsxs("div", {
+    style: S.row,
+    children: [
+      data ? jsx(Badge, { variant: meta.variant, children: meta.label }) : null,
+      jsx(Button, {
+        size: "sm",
+        variant: "outline",
+        disabled: refresh.isPending,
+        onClick: () => refresh.mutate(),
+        children: refresh.isPending ? "Atualizando..." : "Atualizar",
+      }),
+      jsx(Button, {
+        size: "sm",
+        variant: "outline",
+        disabled: manageDisabled,
+        onClick: () => openSafeExternal(ctx, safeGithubManageUrl(inst.settings_url)),
+        children: "Gerenciar acesso no GitHub",
+      }),
+    ],
+  });
+
+  let body;
+  if (query.isLoading && !data) {
+    body = jsx("div", { style: S.muted, children: "Consultando o GitHub App..." });
+  } else if (!data) {
+    body = jsxs("div", {
+      style: S.stack,
+      children: [
+        query.isError
+          ? jsx("div", { style: S.bannerErr, children: `Não foi possível consultar a integração com o GitHub: ${cleanText(parseError(query.error), 200)}` })
+          : jsx("div", { style: S.muted, children: "Sem dados da integração. Use Atualizar para consultar o GitHub." }),
+      ],
+    });
+  } else {
+    body = jsxs("div", {
+      style: S.stack,
+      children: [
+        query.isError
+          ? jsx("div", { style: S.bannerWarn, children: "Falha ao atualizar a consulta; exibindo o último estado conhecido." })
+          : null,
+        meta.hint ? jsx("div", { style: status === "unavailable" ? S.bannerErr : S.bannerWarn, children: meta.hint }) : null,
+        errorText ? jsx("div", { style: S.bannerErr, children: `Erro: ${errorText}` }) : null,
+        status === "not_configured" ? jsx(GithubSetupGuide, {}) : null,
+        status !== "not_configured"
+          ? jsxs("div", {
+              style: S.grid3,
+              children: [
+                jsx(GithubField, { label: "GitHub App", value: cleanText(app.name, 80), sub: cleanText(app.slug, 80) }),
+                jsx(GithubField, { label: "Conta", value: cleanText(inst.account, 80) }),
+                jsx(GithubField, {
+                  label: "Instalação selecionada",
+                  value: inst.id != null && inst.id !== "" ? `#${cleanText(String(inst.id), 20)}` : "",
+                  sub: selectionLabel,
+                }),
+                jsx(GithubField, { label: "Repositórios permitidos", value: total }),
+                jsx(GithubField, {
+                  label: "Última verificação",
+                  value: fmtTimestamp(data.last_checked_at),
+                  sub: stale ? "Desatualizado: use Atualizar." : "",
+                }),
+              ],
+            })
+          : null,
+        stale && status !== "not_configured" ? jsx(Badge, { variant: "warn", children: "Verificação desatualizada" }) : null,
+        status === "unavailable" ? jsx("div", { style: S.muted, children: `Se o problema persistir, revise a configuração com: ${GITHUB_SETUP_COMMAND}` }) : null,
+        refresh.isError ? jsx("div", { style: S.bannerErr, children: cleanText(parseError(refresh.error), 200) }) : null,
+      ],
+    });
+  }
+
+  const showCatalog = data && (repos.length > 0 || status === "connected");
+  return jsxs(Fragment, {
+    children: [
+      jsx(CardBox, {
+        title: "GitHub App",
+        subtitle: "Acesso somente leitura a repositórios privados, usado pela migração. Credenciais ficam com o operador.",
+        right: header,
+        children: body,
+      }),
+      showCatalog
+        ? jsx(CardBox, {
+            title: `Repositórios acessíveis (${total})`,
+            subtitle: "Catálogo do GitHub App instalado. Inspecionar não migra nada; “Usar” apenas preenche a seleção da migração.",
+            children: jsxs("div", {
+              style: S.stack,
+              children: [
+                repos.length === 0
+                  ? jsx("div", {
+                      style: S.muted,
+                      children: "O GitHub App não tem acesso a nenhum repositório. Use Gerenciar acesso no GitHub para conceder acesso e depois Atualizar.",
+                    })
+                  : jsxs(Fragment, {
+                      children: [
+                        jsx(Input, { value: search, placeholder: "Buscar repositório do GitHub App", onChange: (e) => setSearch(e.target.value), style: { maxWidth: "360px" } }),
+                        visible.length === 0
+                          ? jsx("div", { style: S.muted, children: "Nenhum repositório corresponde à busca." })
+                          : jsx("div", {
+                              style: S.stack,
+                              children: visible.slice(0, GITHUB_ROW_LIMIT).map((repo) => {
+                                const problem = repoSelectionProblem(repo);
+                                return jsxs(
+                                  "div",
+                                  {
+                                    style: { ...S.between, ...S.subbox, flexDirection: "row" },
+                                    children: [
+                                      jsxs("div", {
+                                        style: S.stack,
+                                        children: [
+                                          jsxs("div", {
+                                            style: S.row,
+                                            children: [
+                                              jsx("span", { style: { ...S.mono, fontWeight: 600 }, children: repo.full_name }),
+                                              jsx(GithubRepoBadges, { repo }),
+                                              repo.default_branch ? jsx("span", { style: S.muted, children: `branch ${cleanText(repo.default_branch, 80)}` }) : null,
+                                            ],
+                                          }),
+                                          problem ? jsx("div", { style: S.muted, children: problem }) : null,
+                                        ],
+                                      }),
+                                      jsx(Button, {
+                                        size: "xs",
+                                        variant: "outline",
+                                        disabled: Boolean(problem),
+                                        onClick: () => onUseRepo(repo),
+                                        children: `Usar ${repo.full_name} na migração`,
+                                      }),
+                                    ],
+                                  },
+                                  repo.full_name,
+                                );
+                              }),
+                            }),
+                        visible.length > GITHUB_ROW_LIMIT
+                          ? jsx("div", { style: S.muted, children: `Mostrando ${GITHUB_ROW_LIMIT} de ${visible.length}. Refine a busca.` })
+                          : null,
+                        total > repos.length ? jsx("div", { style: S.muted, children: `O catálogo lista ${repos.length} de ${total} repositório(s) permitidos.` }) : null,
+                      ],
+                    }),
+              ],
+            }),
+          })
+        : null,
+    ],
+  });
+}
+
+function IntegrationsView({ ctx, query, onUseRepo }) {
+  return jsx("div", { style: S.stack, children: jsx(GithubIntegrationCard, { ctx, query, onUseRepo }) });
+}
+
+// ---------------------------------------------------------------------------
+// External repository migration
+// ---------------------------------------------------------------------------
+
 // Migration source auth is only a mode choice; the token lives in the operator-side
-// credential gateway profile and never passes through this UI (ADR-0010).
+// credential gateway profile and never passes through this UI (ADR-0010). Private GitHub
+// repositories are picked from the GitHub App catalog, never typed or allow-listed here.
 const MIGRATE_AUTH_MODES = [
   { id: "none", label: "Repositório público" },
   { id: "github", label: "GitHub privado" },
@@ -1970,23 +2311,145 @@ function migrateSourceProblem(url, auth) {
   return "";
 }
 
-function MigrateRepoCard({ ctx, invalidate, onPrepareOnboarding }) {
+function GithubCatalogPicker({ ctx, gh, refresh, selectedName, onSelect }) {
+  const [search, setSearch] = useState("");
+  const data = gh.data && typeof gh.data === "object" ? gh.data : null;
+  const status = githubStatusOf(data);
+  const repos = githubCatalog(data);
+  const visible = filterRepos(repos, search);
+  const stale = data ? githubIsStale(data.last_checked_at) : false;
+  const refreshButton = jsx(Button, {
+    size: "sm",
+    variant: "outline",
+    disabled: refresh.isPending,
+    onClick: () => refresh.mutate(),
+    children: refresh.isPending ? "Atualizando..." : "Atualizar catálogo",
+  });
+
+  let body;
+  if (gh.isLoading && !data) {
+    body = jsx("div", { style: S.muted, children: "Carregando catálogo do GitHub App..." });
+  } else if (!data) {
+    body = jsxs(Fragment, {
+      children: [
+        gh.isError
+          ? jsx("div", { style: S.bannerErr, children: `Não foi possível carregar o catálogo do GitHub App: ${cleanText(parseError(gh.error), 200)}` })
+          : jsx("div", { style: S.muted, children: "Catálogo do GitHub App ainda não carregado." }),
+      ],
+    });
+  } else if (status !== "connected") {
+    body = jsxs(Fragment, {
+      children: [
+        jsx("div", { style: status === "unavailable" ? S.bannerErr : S.bannerWarn, children: GITHUB_STATUS_META[status].hint }),
+        status === "not_configured" ? jsx(GithubSetupGuide, {}) : null,
+        cleanText(data.error) ? jsx("div", { style: S.bannerErr, children: `Erro: ${cleanText(data.error)}` }) : null,
+      ],
+    });
+  } else if (repos.length === 0) {
+    body = jsx("div", {
+      style: S.bannerWarn,
+      children: "O GitHub App não tem acesso a nenhum repositório. Conceda acesso em Integrações → Gerenciar acesso no GitHub e atualize o catálogo.",
+    });
+  } else {
+    body = jsxs(Fragment, {
+      children: [
+        stale
+          ? jsx("div", { style: S.bannerWarn, children: `Catálogo desatualizado (última verificação: ${fmtTimestamp(data.last_checked_at)}). Use Atualizar catálogo antes de migrar.` })
+          : null,
+        jsx(Input, { value: search, placeholder: "Buscar repositório do GitHub App", onChange: (e) => setSearch(e.target.value), style: { maxWidth: "360px" } }),
+        visible.length === 0
+          ? jsx("div", { style: S.muted, children: "Nenhum repositório corresponde à busca." })
+          : jsx("div", {
+              style: S.stack,
+              children: visible.slice(0, GITHUB_ROW_LIMIT).map((repo) => {
+                const problem = repoSelectionProblem(repo);
+                return jsxs(
+                  "div",
+                  {
+                    style: S.row,
+                    children: [
+                      jsx(Button, {
+                        size: "sm",
+                        variant: selectedName === repo.full_name ? "default" : "outline",
+                        "aria-pressed": selectedName === repo.full_name,
+                        disabled: Boolean(problem),
+                        onClick: () => onSelect(repo.full_name),
+                        children: repo.full_name,
+                      }),
+                      jsx(GithubRepoBadges, { repo }),
+                      problem ? jsx("span", { style: S.muted, children: problem }) : null,
+                    ],
+                  },
+                  repo.full_name,
+                );
+              }),
+            }),
+        visible.length > GITHUB_ROW_LIMIT ? jsx("div", { style: S.muted, children: `Mostrando ${GITHUB_ROW_LIMIT} de ${visible.length}. Refine a busca.` }) : null,
+      ],
+    });
+  }
+
+  return jsxs("div", {
+    style: S.stack,
+    children: [
+      jsxs("div", {
+        style: S.between,
+        children: [jsx("label", { style: S.label, children: "Repositório do catálogo do GitHub App" }), refreshButton],
+      }),
+      body,
+      refresh.isError ? jsx("div", { style: S.bannerErr, children: cleanText(parseError(refresh.error), 200) }) : null,
+    ],
+  });
+}
+
+function MigrateRepoCard({ ctx, invalidate, onPrepareOnboarding, selectionRequest, onSelectionApplied }) {
   const [sourceUrl, setSourceUrl] = useState("");
   const [sourceAuth, setSourceAuth] = useState("none");
+  const [selectedName, setSelectedName] = useState("");
   const [result, setResult] = useState(null);
   const url = sourceUrl.trim();
-  const problem = migrateSourceProblem(url, sourceAuth);
+  const privateMode = sourceAuth === "github";
+  const gh = useGithubCatalogQuery(ctx, privateMode);
+  const refresh = useGithubRefresh(ctx);
+
+  // "Usar na migração" in Integrações only pre-selects; the operator still starts the migration.
+  useEffect(() => {
+    if (selectionRequest && selectionRequest.fullName) {
+      setSourceAuth("github");
+      setSelectedName(selectionRequest.fullName);
+      setResult(null);
+      if (onSelectionApplied) onSelectionApplied();
+    }
+  }, [selectionRequest]);
+
+  const data = gh.data && typeof gh.data === "object" ? gh.data : null;
+  const catalogReady = Boolean(data) && githubStatusOf(data) === "connected";
+  const selectedRepo = catalogReady ? githubCatalog(data).find((r) => r.full_name === selectedName) || null : null;
+  const selectionProblem = selectedRepo ? repoSelectionProblem(selectedRepo) : "";
+  const selectionMissing = Boolean(selectedName) && catalogReady && !selectedRepo;
+  const urlProblem = privateMode ? "" : migrateSourceProblem(url, sourceAuth);
+  const canMigrate = privateMode ? Boolean(selectedRepo) && !selectionProblem : Boolean(url) && !urlProblem;
 
   const migrate = useMutation({
     mutationFn: (body) => ctx.rest("/workflows/migrate", { method: "POST", body }),
     onSuccess: (res) => {
       setResult(res);
       setSourceUrl("");
+      setSelectedName("");
       host.notify({ kind: "success", message: res?.imported ? `Repositório migrado: ${res.repo}.` : `${res?.repo} já estava no Forgejo.` });
       invalidate();
     },
     onError: (err) => host.notifyError(err, parseError(err)),
   });
+
+  function startMigration() {
+    setResult(null);
+    if (privateMode) {
+      migrate.mutate({ source_url: selectedRepo.clone_url, source_auth: "github" });
+    } else {
+      migrate.mutate({ source_url: url, source_auth: sourceAuth });
+    }
+  }
 
   return jsx(CardBox, {
     title: "Migrar repositório externo",
@@ -2014,36 +2477,60 @@ function MigrateRepoCard({ ctx, invalidate, onPrepareOnboarding }) {
                 ),
               ),
             }),
-            sourceAuth === "github"
+            privateMode
               ? jsx("div", {
                   style: S.muted,
                   children:
-                    "O GitHub App deve estar instalado com acesso a este repositório e configurado pelo operador. A Factory obtém acesso temporário automaticamente. Nenhuma chave ou token é digitado ou exibido aqui.",
+                    "O GitHub App deve estar instalado com acesso ao repositório e configurado pelo operador. Escolha abaixo um repositório do catálogo; a Factory obtém acesso temporário automaticamente. Nenhuma chave ou token é digitado ou exibido aqui.",
                 })
               : null,
           ],
         }),
-        jsxs("div", {
-          children: [
-            jsx("label", { style: S.label, children: "URL HTTPS do repositório de origem" }),
-            jsxs("div", {
-              style: S.row,
+        privateMode
+          ? jsxs(Fragment, {
               children: [
+                jsx(GithubCatalogPicker, { ctx, gh, refresh, selectedName, onSelect: (name) => setSelectedName(name) }),
+                selectedRepo && !selectionProblem
+                  ? jsxs("div", {
+                      style: S.subbox,
+                      children: [
+                        jsxs("div", {
+                          style: S.row,
+                          children: [
+                            jsx(Badge, { variant: "success", children: "Selecionado" }),
+                            jsx("span", { style: { ...S.mono, fontWeight: 600 }, children: selectedRepo.full_name }),
+                            jsx(Button, { size: "xs", variant: "ghost", onClick: () => setSelectedName(""), children: "Limpar seleção" }),
+                          ],
+                        }),
+                        jsx("div", { style: { ...S.muted, ...S.mono }, children: `origem: ${selectedRepo.clone_url}` }),
+                      ],
+                    })
+                  : null,
+                selectionMissing
+                  ? jsx("div", {
+                      style: S.bannerWarn,
+                      children: `${selectedName} não está no catálogo atual do GitHub App. Atualize o catálogo ou escolha outro repositório.`,
+                    })
+                  : null,
+                selectedRepo && selectionProblem ? jsx("div", { style: S.bannerWarn, children: `${selectedRepo.full_name}: ${selectionProblem}` }) : null,
+              ],
+            })
+          : jsxs("div", {
+              children: [
+                jsx("label", { style: S.label, children: "URL HTTPS do repositório de origem" }),
                 jsx(Input, { value: sourceUrl, placeholder: "https://github.com/owner/repo", onChange: (e) => setSourceUrl(e.target.value), style: { maxWidth: "420px" } }),
-                jsx(Button, {
-                  size: "sm",
-                  disabled: migrate.isPending || !url || Boolean(problem),
-                  onClick: () => {
-                    setResult(null);
-                    migrate.mutate({ source_url: url, source_auth: sourceAuth });
-                  },
-                  children: migrate.isPending ? "Migrando..." : "Migrar repositório",
-                }),
               ],
             }),
-          ],
+        jsx("div", {
+          style: S.row,
+          children: jsx(Button, {
+            size: "sm",
+            disabled: migrate.isPending || !canMigrate,
+            onClick: startMigration,
+            children: migrate.isPending ? "Migrando..." : "Migrar repositório",
+          }),
         }),
-        problem ? jsx("div", { style: S.bannerErr, children: problem }) : null,
+        urlProblem ? jsx("div", { style: S.bannerErr, children: urlProblem }) : null,
         migrate.isError ? jsx("div", { style: S.bannerErr, children: parseError(migrate.error) }) : null,
         result
           ? jsxs("div", {
@@ -2218,7 +2705,7 @@ function StagePipeline({ loops }) {
   });
 }
 
-function FlowView({ ctx, data, boardSlug, onBoardSelect, invalidate, ui }) {
+function FlowView({ ctx, data, boardSlug, onBoardSelect, invalidate, ui, migrationSelection, onMigrationSelectionApplied }) {
   const disp = data.dispatcher || {};
   const boards = Array.isArray(data.boards) ? data.boards : [];
   const loops = data.devsecops || {};
@@ -2357,7 +2844,13 @@ function FlowView({ ctx, data, boardSlug, onBoardSelect, invalidate, ui }) {
       jsx(SandboxesCard, { ctx, ui, invalidate }),
 
       data.forge_provider === "forgejo"
-        ? jsx(MigrateRepoCard, { ctx, invalidate, onPrepareOnboarding: (repo) => setOnboardingDraft({ repo }) })
+        ? jsx(MigrateRepoCard, {
+            ctx,
+            invalidate,
+            onPrepareOnboarding: (repo) => setOnboardingDraft({ repo }),
+            selectionRequest: migrationSelection,
+            onSelectionApplied: onMigrationSelectionApplied,
+          })
         : null,
 
       jsx(LaunchTrack, { ctx, data, invalidate, draft: onboardingDraft }),
@@ -3843,6 +4336,8 @@ function FactoryDesktopPage({ ctx }) {
   const [confirmSpec, setConfirmSpec] = useState(null);
   const [inputSpec, setInputSpec] = useState(null);
   const [cardDetailTarget, setCardDetailTarget] = useState(null);
+  // Set by Integrações ("Usar na migração"); only pre-selects the migration card.
+  const [migrationSelection, setMigrationSelection] = useState(null);
 
   const overviewQ = useQuery({
     queryKey: [ctx.source, "overview"],
@@ -3857,11 +4352,13 @@ function FactoryDesktopPage({ ctx }) {
     if (tab === "delivery") return "/delivery";
     if (tab === "monitor") return "/monitor";
     if (tab === "agents") return "/agents";
+    if (tab === "integrations") return "/integrations/github";
     return "/metrics";
   }, [tab, boardSlug]);
 
   const tabQ = useQuery({
-    queryKey: [ctx.source, tab, boardSlug || ""],
+    // The integrations tab shares its cache entry with the migration catalog picker.
+    queryKey: tab === "integrations" ? githubQueryKey(ctx) : [ctx.source, tab, boardSlug || ""],
     queryFn: () => ctx.rest(tabPath),
     refetchInterval: tab === "attention" || tab === "flow" ? 30000 : false,
   });
@@ -3874,6 +4371,12 @@ function FactoryDesktopPage({ ctx }) {
 
   function invalidateAll() {
     qc.invalidateQueries({ queryKey: [ctx.source] });
+  }
+
+  function selectRepoForMigration(repo) {
+    setMigrationSelection({ fullName: repo.full_name });
+    setTab("flow");
+    host.notify({ kind: "success", message: `${repo.full_name} selecionado. Revise e inicie em “Migrar repositório externo”.` });
   }
 
   const ui = useMemo(
@@ -3955,7 +4458,7 @@ function FactoryDesktopPage({ ctx }) {
           ],
         }),
 
-        tabQ.isError
+        tabQ.isError && tab !== "integrations"
           ? jsx("div", { style: S.bannerErr, children: `Erro ao consultar backend (/api/plugins/${PLUGIN_ID}${tabPath}): ${parseError(tabQ.error)}` })
           : null,
 
@@ -3978,9 +4481,11 @@ function FactoryDesktopPage({ ctx }) {
           }),
         }),
 
-        // Monitor renders its own loading/error states so triage stays reachable.
+        // Monitor and Integrações render their own loading/error states so recovery stays reachable.
         tab === "monitor"
           ? jsx(MonitorView, { ctx, query: tabQ, invalidate: invalidateAll })
+          : tab === "integrations"
+          ? jsx(IntegrationsView, { ctx, query: tabQ, onUseRepo: selectRepoForMigration })
           : tabQ.isLoading
           ? jsx("div", { style: S.muted, children: "Carregando..." })
           : !d
@@ -3988,7 +4493,16 @@ function FactoryDesktopPage({ ctx }) {
             : tab === "attention"
               ? jsx(AttentionView, { ctx, data: d, invalidate: invalidateAll, ui })
               : tab === "flow"
-                ? jsx(FlowView, { ctx, data: d, boardSlug, onBoardSelect: setBoardSlug, invalidate: invalidateAll, ui })
+                ? jsx(FlowView, {
+                    ctx,
+                    data: d,
+                    boardSlug,
+                    onBoardSelect: setBoardSlug,
+                    invalidate: invalidateAll,
+                    ui,
+                    migrationSelection,
+                    onMigrationSelectionApplied: () => setMigrationSelection(null),
+                  })
                 : tab === "delivery"
                   ? jsx(DeliveryView, { ctx, data: d })
                   : tab === "agents"

@@ -286,7 +286,7 @@ func secretsPrepareCommand() *cobra.Command {
 func registerReleaseCommands() {
 	secretsCmd.AddCommand(secretsPrepareCommand(), secretsInitCommand(), secretsBootstrapForgejoCommand(), secretsBootstrapObserverCommand(), secretsBootstrapImportCommand())
 	gitopsCmd.AddCommand(gitopsPublishCommand())
-	configureCmd.AddCommand(deploymentCommand("plan"), deploymentCommand("apply"), deploymentCommand("resume"), verifyCommand(false))
+	configureCmd.AddCommand(deploymentCommand("plan"), deploymentCommand("apply"), deploymentCommand("resume"), verifyCommand(false), integrationsCommand())
 	release := &cobra.Command{Use: "release", Short: "Check deployment release readiness", GroupID: groupVerify}
 	release.AddCommand(verifyCommand(true), releaseNextCommand(), releaseDrillCommand())
 	rootCmd.AddCommand(release)

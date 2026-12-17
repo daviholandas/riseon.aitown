@@ -63,37 +63,38 @@ Esse fluxo importa o histórico Git em uma única cópia. O operador ativa o Woo
 
 ### Importar um repositório privado do GitHub
 
-Os agentes da Factory importam com segurança um repositório privado do GitHub, mas somente de uma origem exata aprovada antes pelo operador. O operador não migra nem recria repositórios. Importações públicas não mudam (`source_auth='none'` é o padrão). Para uma origem privada, escolha a opção de GitHub privado no formulário de migração, execute `/factory migrate https://github.com/example-owner/example-private-repo --github-private` ou chame `factory_migrate_repository(source_url, source_auth='github')`. O agente, a interface e os argumentos da ferramenta nunca carregam credencial de origem. A migração pelo agente continua sendo uma ação separada do onboarding: uma importação bem-sucedida não cria card no Kanban nem despacha worker.
+Conecte um GitHub App uma vez e gerencie o acesso aos repositórios na instalação do App no GitHub. Os agentes da Factory, a aba Integrações e o seletor de migração compartilham o catálogo da instalação. Não existe uma segunda lista de autorização no aitown nem a opção de configuração `--github-repo`.
 
-A autenticação usa um **GitHub App** dedicado, não um token de acesso pessoal. O gateway guarda a chave privada do App e emite um token de instalação de curta duração para um único repositório aprovado por importação. Nenhum PAT é criado, armazenado ou rotacionado.
-
-Configuração única do operador:
-
-1. **Crie e instale o App manualmente no GitHub.** A Factory não registra nem instala Apps por você, e a interface da Factory não tem tela para listá-los ou instalá-los. Crie um GitHub App privado com **Repository permissions: `Contents: read`** (`Metadata: read` é obrigatório e implícito) e nada mais: sem escrita, sem `Workflows`, sem `Administration`, sem permissões de organização ou de conta. **Desative o webhook**; o fluxo não precisa de endpoint de webhook público. Instale-o no proprietário da origem e escolha **Only select repositories**, selecionando apenas os repositórios aprovados. Anote o App ID e o installation ID, gere uma chave privada (`.pem`) e guarde-a em um local privado fora do repositório.
-2. **Persista a configuração na workstation.** O comando lê o PEM pela stdin (nunca como argumento), o valida e o criptografa, junto da identidade do App e das origens exatas aprovadas, em `hub-credential-gateway`. Ele copia de `hub-hermes-env` a organização de importação e o token importador existentes, substitui a configuração de importação armazenada a cada execução (um antigo PAT `AITOWN_IMPORT_GITHUB_TOKEN` é apagado) e **não executa nenhuma migração**:
+1. Crie um GitHub App dedicado com `Contents: read` e o implícito `Metadata: read`, sem permissões de escrita, workflows, administração ou organização. Desative webhooks; não é necessário callback público. Instale na conta da origem usando **Only select repositories**. Guarde a chave RSA PEM fora do repositório.
+2. Na workstation, execute a conexão guiada:
 
    ```bash
-   ./bin/aitown configure secrets bootstrap-import \
-     --github-app-id APP_ID --github-installation-id INSTALLATION_ID \
-     --github-repo example-owner/example-private-repo \
-     --private-key-stdin --json < /secure/path/app.pem
+   ./bin/aitown configure integrations github
    ```
 
-   `--github-repo` é repetível e aceita somente nomes exatos `owner/repo`: sem URL, curinga ou sufixo `.git`. O perfil do gateway recebe `AITOWN_IMPORT_GITHUB_APP_ID`, `AITOWN_IMPORT_GITHUB_INSTALLATION_ID`, `AITOWN_IMPORT_GITHUB_APP_PRIVATE_KEY` (o PEM codificado em base64) e `AITOWN_IMPORT_GITHUB_REPOSITORIES`; `hub-hermes-env` fornece `AITOWN_FORGEJO_IMPORT_ORG` e o token importador.
-3. Aplique o perfil do Hub (`aitown configure secrets apply --target hub`), publique a nova imagem assinada correspondente do `credential-gateway` e recrie o `credential-gateway` e o Hermes. A imagem do gateway e o `hub/credential-gateway/routes.yaml` devem ser entregues juntos: um binário antigo do gateway rejeita os novos campos da rota. O apply entrega ao Hermes somente `AITOWN_FORGEJO_IMPORT_GATEWAY_URL`.
+   O assistente pede o App ID e o caminho local do PEM, valida o App, descobre as instalações e permite escolher a conta. Você não digita installation ID nem lista de repositórios. Ele criptografa a identidade/chave em SOPS e informa que a aplicação no Hub está pendente; não aplica segredos nem migra repositórios. Consulte `--help` para o caminho não interativo com `--json`.
+   Para automação, use o equivalente não interativo (quando somente uma instalação for elegível):
 
-Por que é seguro: o Hermes envia a requisição apenas a essa URL exata do gateway (`…/forgejo-import`). O gateway aceita somente `POST /api/v1/repos/migrate`, para seu upstream Forgejo fixo. Ele confere que a origem é exatamente um `owner/repo` aprovado do GitHub, força um destino privado, sem espelhamento, na organização de importação, assina um JWT de curta duração do App com a chave privada e solicita um token de instalação restrito àquele único repositório, com `contents: read` e `metadata: read`. Entrega esse token temporário ao Forgejo como credencial de clone de uso único e injeta por conta própria o token importador com escopo na organização. O GitHub expira os tokens de instalação após uma hora; o gateway os renova antes disso e nunca os grava em disco nem em logs. O Hermes e os workers veem apenas a URL do gateway. O Forgejo vê apenas o token temporário de clone, nunca a chave do App. O Hermes mantém o token importador para as etapas já existentes de metadados e proteção.
+   ```bash
+   ./bin/aitown configure integrations github \
+     --app-id APP_ID --private-key-file /secure/path/app.pem --json
+   ```
 
-Lista de negação obrigatória: o `bootstrap-import` recusa nomes de repositórios de infraestrutura e governança (o comando falha e nada é descartado silenciosamente), de modo que uma aprovação equivocada não armazene os repositórios da própria plataforma como origem de importação acessível ao agente. Não instale o App nesses repositórios também. Não faça commit de nomes de repositórios de produto ou de origem neste repositório; eles ficam apenas no perfil criptografado.
+   Se várias contas forem elegíveis, acrescente `--installation-account ACCOUNT`. Nenhum nome de repositório é necessário.
 
-Limites e deveres do operador:
+3. Entregue juntos a imagem assinada correspondente do gateway e o `routes.yaml`, aplique o perfil do Hub com `aitown configure secrets apply --target hub` e recrie o gateway e o Hermes. O binário anterior rejeita o novo esquema de rotas. O Hermes recebe somente `AITOWN_FORGEJO_IMPORT_GATEWAY_URL` para essa conexão.
 
-- A chave privada do App continua sendo um segredo de longa duração. Guarde-a em local privado, nunca no chat do agente, na interface, em linha de comando ou no Git. Rotacione-a gerando uma nova chave nas configurações do App, repetindo o comando com o novo PEM, aplicando, recriando o gateway e só então excluindo a chave antiga no GitHub.
-- Reprovisionar o Hub restaura o mesmo perfil criptografado e a mesma chave, então a identidade do App não muda e vive fora da VPS. Nada precisa ser recriado no GitHub.
-- Alterar a lista aprovada ou a instalação é repetir o comando com a lista completa de repositórios, aplicar e recriar o gateway. Para bloquear o acesso, suspenda ou desinstale a instalação do App no GitHub. Excluir uma chave de assinatura impede a emissão de novos tokens com essa chave; não dependa apenas da exclusão da chave para revogar tokens já emitidos.
-- A interface da Factory não lista nem instala Apps e a CLI não os registra. Criação e instalação continuam manuais no GitHub; somente a configuração persistente é um passo da CLI.
+A aba **Integrações** mostra o App, a conta conectada, o estado, os repositórios disponíveis e a última atualização. **Atualizar** recarrega o catálogo; **Gerenciar acesso no GitHub** abre as configurações da instalação. Adicionar ou remover repositórios selecionados no GitHub não exige alterar o aitown nem reiniciar containers. Esta primeira versão conecta uma instalação do App.
 
-Um destino existente vazio ou parcial nunca é excluído, recriado ou repetido implicitamente: o card permanece bloqueado, sem dispatch (veja abaixo). Excluí-lo exige autorização separada do operador.
+Em **Fluxo & Sandboxes**, escolha **GitHub privado**, busque o repositório e execute a migração explicitamente. O Lead pode usar `factory_github_integration(refresh=true)` para descobrir as mesmas origens e `factory_migrate_repository(source_url, source_auth='github')` para importar. A migração pública por HTTPS continua igual. A migração não cria card no Kanban nem inicia onboarding.
+
+O gateway usa um token de descoberta somente de metadados para paginar o catálogo da instalação e verifica a autorização atual antes de cada migração, inclusive quando existe token de clone em cache. Indisponibilidade do GitHub, acesso removido, instalação suspensa ou permissões insuficientes bloqueiam a operação antes do Forgejo. Ele emite um token limitado ao repositório escolhido com `contents: read`, nunca devolve credenciais ao chamador e fixa um destino privado, sem espelhamento, na organização de importação. Repositórios de infraestrutura/governança continuam bloqueados pela política da plataforma mesmo quando selecionados no GitHub.
+
+SOPS guarda `AITOWN_IMPORT_GITHUB_APP_ID`, `AITOWN_IMPORT_GITHUB_INSTALLATION_ID` e `AITOWN_IMPORT_GITHUB_APP_PRIVATE_KEY` (PEM em base64); a organização/token importador existentes do Forgejo vêm de `hub-hermes-env`. Os nomes dos repositórios são descobertos em execução. Reconectar remove os campos antigos de PAT e lista de repositórios de `data` e `stringData`. Reprovisionar restaura a conexão e reconstrói o catálogo sem recriar o App.
+
+A chave do App continua sendo segredo de longa duração; rotacione pelo assistente na workstation, aplique e recrie o gateway, depois revogue a chave antiga no GitHub. Suspenda ou desinstale a instalação do App para bloquear o acesso no GitHub. Nem o navegador nem os containers Hermes/workers recebem a chave do App ou tokens de origem. O Hermes mantém seu token importador existente do Forgejo para metadados e proteção.
+
+Um destino existente vazio permanece bloqueado para recuperação separada; reconectar o App nunca o exclui, recria ou preenche implicitamente. O onboarding é uma ação separada após verificação, e os merges continuam sendo decisões humanas.
 
 ### Recuperar uma migração parcial
 
@@ -124,7 +125,7 @@ Erros de migração expõem uma categoria de diagnóstico limitada e instruçõe
 
 ### Frontend v2 do Control Panel Webapp / Desktop (`factory/plugin/desktop/plugin.js`)
 
-- **Seis visões DevSecOps (`@hermes/plugin-sdk`, ESM puro, sem etapa de build):** Organiza a Torre de Controle em `/factory` entre **Atenção & Decisões**, **Fluxo & Sandboxes**, **Entrega**, **Monitor**, **Agentes & Orçamentos** e **Métricas DORA+Sec**, precedidas por um Hero Strip persistente com 6 KPIs e atalhos Tailnet (`Kanban`, `Forgejo`, `Woodpecker CI`, `Argo CD`, `Grafana`, `Komodo`).
+- **Sete visões DevSecOps (`@hermes/plugin-sdk`, ESM puro, sem etapa de build):** Organiza a Torre de Controle em `/factory` entre **Atenção & Decisões**, **Fluxo & Sandboxes**, **Entrega**, **Monitor**, **Agentes & Orçamentos**, **Integrações** e **Métricas DORA+Sec**, precedidas por um Hero Strip persistente com 6 KPIs e atalhos Tailnet (`Kanban`, `Forgejo`, `Woodpecker CI`, `Argo CD`, `Grafana`, `Komodo`).
 - **Badges de governança no Kanban nativo (`KANBAN_CARD_AREAS.badges`):** Enriquece sincronamente os cartões do quadro `/kanban` nativo do Hermes (até 2 chips por cartão) com travas de kill-switch de orçamento, escalonamentos de meso-loop, contadores `CI-fix`/`review`, pendência de CI, bloqueio por cartão pai, classe de risco e trilha DevSecOps.
 - **Modais completos de cartão e operação (zero `window.prompt`/`window.confirm`):** Usa `ConfirmDialog` e `Dialog` Radix do SDK para inspeção completa de cartão (`Descrição`, `Comentários`, `Execuções`, `Eventos`, link de PR/CI, orçamento do cartão), criação e troca de board ativo, criação ad-hoc de cartão, encerramento confirmado de sandbox gVisor (`DELETE /sandboxes/{sandbox_id}`) e liberação confirmada de kill-switch de orçamento (`POST /budgets/clear`).
 - **Monitor → Plan, assinaturas e gráficos SVG inline:** Expõe fontes de sinal do Monitor (`VictoriaMetrics`, `Argo CD`, `K8s Events`, `Renovate`, `Forge PRs`) com ações de dry-run e triagem, ajuste imediato de modelos auxiliares com suporte a `google-ai-ultra` e `claude-subscription-directsdk-experimental`, e gráficos SVG usando estritamente tokens de tema (`var(--ui-*)`) para distribuição Kanban e histórico real de dispatches.

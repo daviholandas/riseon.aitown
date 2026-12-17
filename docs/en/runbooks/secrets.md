@@ -119,26 +119,39 @@ Deploy a signed credential-gateway image supporting `ca_env` and `query_params` 
 
 ### Private GitHub repository import
 
-Private GitHub sources are optional and approved per repository. They authenticate through a dedicated **GitHub App**, not a PAT. Hermes and the workers never hold the source credential; the `forgejo-import` gateway route holds the App key and mints short-lived installation tokens ([ADR-0010](../adr/ADR-0010-credential-gateway-hermes-egress.md)). The operator does not migrate repositories by hand.
+Connect a GitHub App once, then manage repository access in the App installation on GitHub. Factory agents, the Integrations tab and the migration selector share the installation catalog. There is no second repository allowlist in aitown and no `--github-repo` setup flag.
 
-1. **Create and install the App manually on GitHub** (no UI or CLI registers or lists Apps): repository permissions `Contents: read` plus the mandatory `Metadata: read`, nothing else (no write, `Workflows` or `Administration`), webhook disabled (no public endpoint is needed), installed on **Only select repositories** with just the approved ones. Generate one private key and note the App ID and installation ID. Keep the `.pem` in a private location, never in agent chat, the UI, a command line or Git.
-2. Run, with the PEM on stdin:
+1. Create a dedicated GitHub App with `Contents: read` and the implicit `Metadata: read`, no write, workflows, administration or organization permissions. Disable webhooks; no public callback is needed. Install on the source account using **Only select repositories**. Keep the RSA PEM key outside the repository.
+2. On the workstation, run the guided connection:
 
    ```bash
-   ./bin/aitown configure secrets bootstrap-import \
-     --github-app-id APP_ID --github-installation-id INSTALLATION_ID \
-     --github-repo example-owner/example-private-repo \
-     --private-key-stdin --json < /secure/path/app.pem
+   ./bin/aitown configure integrations github
    ```
 
-   `--github-repo` is repeatable (exact `owner/repo` only). The command writes `AITOWN_IMPORT_GITHUB_APP_ID`, `AITOWN_IMPORT_GITHUB_INSTALLATION_ID`, `AITOWN_IMPORT_GITHUB_APP_PRIVATE_KEY` (base64 PEM) and `AITOWN_IMPORT_GITHUB_REPOSITORIES` (exact names) to `hub-credential-gateway` and copies `AITOWN_FORGEJO_IMPORT_ORG` and the importer token `AITOWN_FORGEJO_IMPORT_TOKEN` from `hub-hermes-env`. It requires the import organization from `bootstrap-forgejo`, contacts nothing and reports `migration_performed: false`. Do not fill these keys by hand or leave them partially configured.
-3. `aitown configure secrets apply --target hub`, deploy the matching new signed `credential-gateway` image together with its `routes.yaml`, and recreate `credential-gateway` and Hermes. An older binary rejects the new route fields. Hermes receives only `AITOWN_FORGEJO_IMPORT_GATEWAY_URL=…/forgejo-import`.
-4. **Verify:** `docker exec aitown-hermes env | grep -i github` shows no App key or source token. A Factory agent imports with `/factory migrate https://github.com/example-owner/example-private-repo --github-private`; any other source is refused. `bootstrap-import` refuses infrastructure and governance repository names.
-5. **Rotation or changing the approved list:** the installation tokens are per repository, request only `contents: read` and `metadata: read`, and are renewed by the gateway before their one-hour expiry; there is nothing to rotate for them. The **App private key is still a long-lived secret**: generate a new key in the App settings, rerun step 2 with the new PEM and the complete list of approved repositories (each run replaces the stored configuration), apply, recreate the gateway, then delete the old key in GitHub. To block access, suspend or uninstall the App installation in GitHub. Do not rely on deleting the signing key alone to revoke tokens already issued.
+   The assistant asks for the App ID and local PEM path, validates the App, discovers installations and lets you choose the account. You do not type an installation ID or repository list. It encrypts the identity/key in SOPS and reports that Hub application is pending; it neither applies secrets nor migrates repositories. See `--help` for the noninteractive `--json` path.
+   For automation, use the noninteractive equivalent (when only one installation qualifies):
 
-Reprovisioning the Hub restores the same encrypted profile and key, so the App identity is unchanged and stays outside the VPS.
+   ```bash
+   ./bin/aitown configure integrations github \
+     --app-id APP_ID --private-key-file /secure/path/app.pem --json
+   ```
 
-An existing empty or partial destination is never deleted or recreated by this flow. Recovery is a separate operator decision ([partial migration recovery](../software-factory.md#recover-a-partial-migration)).
+   If several accounts qualify, add `--installation-account ACCOUNT`. No repository name is needed.
+
+3. Deliver the matching signed gateway image and `routes.yaml` together, apply the Hub profile with `aitown configure secrets apply --target hub`, then recreate the gateway and Hermes. The prior binary rejects the new route schema. Hermes receives only `AITOWN_FORGEJO_IMPORT_GATEWAY_URL` for this connection.
+
+The **Integrations** tab shows the App, connected account, status, available repositories and last refresh. **Refresh** reloads the catalog; **Manage access on GitHub** opens the installation settings. Adding or removing selected repositories on GitHub requires no aitown configuration change or container restart. This first version connects one App installation.
+
+In **Flow & Sandboxes**, choose **Private GitHub**, search for the repository and explicitly migrate it. The Lead can use `factory_github_integration(refresh=true)` to discover the same sources and `factory_migrate_repository(source_url, source_auth='github')` to import. Public HTTPS migration remains unchanged. Migration creates no Kanban card and launches no onboarding.
+
+The gateway uses a metadata-only discovery token to paginate the installation catalog and verifies current installation membership before every migration, including when a clone token is cached. GitHub outages, removed access, a suspended installation or insufficient permissions block the operation before Forgejo. It mints a token limited to the chosen repository with `contents: read`, never returns credentials to the caller, and forces a private non-mirror destination in the import organization. Infrastructure/governance repositories remain blocked by platform policy even when selected in GitHub.
+
+SOPS stores `AITOWN_IMPORT_GITHUB_APP_ID`, `AITOWN_IMPORT_GITHUB_INSTALLATION_ID` and `AITOWN_IMPORT_GITHUB_APP_PRIVATE_KEY` (base64 PEM); the existing Forgejo organization/importer token come from `hub-hermes-env`. Repository names are discovered at runtime. Reconnecting removes the obsolete PAT and repository-list fields from both `data` and `stringData`. Reprovisioning restores the connection and rebuilds the catalog without recreating the App.
+
+The App key remains a long-lived secret; rotate it through the workstation assistant, apply and recreate the gateway, then revoke the old key in GitHub. Suspend or uninstall the App installation to block GitHub access. Neither the browser nor Hermes/worker containers receive the App key or source tokens. Hermes retains its existing Forgejo importer token for metadata and protection steps.
+
+An existing empty destination remains blocked for separate recovery; reconnecting the App never deletes, recreates or fills it implicitly. Onboarding is a separate action after verification, and merges remain human decisions.
+
 
 ## Related Documentation
 

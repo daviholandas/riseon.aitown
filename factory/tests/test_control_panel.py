@@ -521,13 +521,14 @@ def test_manifest_is_backend_only_and_web_frontend_is_retired():
 def test_desktop_plugin_defines_devsecops_control_tower_views():
     desk_js = (PLUGIN_DIR / "desktop" / "plugin.js").read_text(encoding="utf-8")
     tabs_block = re.search(r"const TABS = \[(.*?)\];", desk_js, re.S).group(1)
-    assert re.findall(r'id: "([a-z]+)"', tabs_block) == ["attention", "flow", "delivery", "monitor", "agents", "metrics"]
+    assert re.findall(r'id: "([a-z]+)"', tabs_block) == ["attention", "flow", "delivery", "monitor", "agents", "integrations", "metrics"]
     for label in (
         "Atenção & Decisões",
         "Fluxo & Sandboxes",
         "Entrega",
         "Monitor",
         "Agentes & Orçamentos",
+        "Integrações",
         "Métricas DORA+Sec",
     ):
         assert label in tabs_block

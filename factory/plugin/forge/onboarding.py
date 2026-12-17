@@ -47,6 +47,7 @@ _REASONS = {
     "conflict": "Forgejo reported a conflicting repository; re-check the destination before retrying.",
     "rate_limited": "A rate limit was reported; wait before retrying.",
     "source_auth": "The source requires authentication or is not public; use a public repository URL.",
+    "source_denied": "This repository is not currently authorized by the connected GitHub App installation or Factory policy. Refresh the integration and check access in GitHub; do not retry anonymously.",
     "source_auth_not_configured": (
         "Private-source import is not configured: the Hub credential gateway import route is missing, unreachable or has no "
         "GitHub App configuration. An operator must configure it; migration was not attempted anonymously."
@@ -260,6 +261,8 @@ class ForgejoOnboarding(_ForgejoClient):
                 })
                 if status == 201 and isinstance(metadata, dict):
                     code = None
+                elif self._source_auth == "github" and status == 403 and isinstance(metadata, dict) and metadata.get("code") == "source_denied":
+                    code = "source_denied"
                 elif self._source_auth == "github" and status == 502 and isinstance(metadata, dict) and metadata.get("code") == "source_auth":
                     code = "source_auth"
                 elif self._source_auth == "github" and status in (501, 503):

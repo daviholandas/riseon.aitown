@@ -29,13 +29,12 @@ routes:
     upstream_env: AITOWN_FORGEJO_IMPORT_UPSTREAM
     credential_env: AITOWN_FORGEJO_IMPORT_TOKEN
     inject: token
-    methods: [POST]
+    methods: [GET, POST]
     tailnet: true
-    paths: [/api/v1/repos/migrate]
+    paths: [/api/v1/repos/migrate, /integration, /refresh]
     migration:
       github_app:
         app_id_env: AITOWN_IMPORT_GITHUB_APP_ID
         installation_id_env: AITOWN_IMPORT_GITHUB_INSTALLATION_ID
         private_key_env: AITOWN_IMPORT_GITHUB_APP_PRIVATE_KEY
-      repositories_env: AITOWN_IMPORT_GITHUB_REPOSITORIES
       organization_env: AITOWN_FORGEJO_IMPORT_ORG

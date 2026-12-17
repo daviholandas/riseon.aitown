@@ -187,6 +187,10 @@ class MigrateRepositoryBody(BaseModel):
     source_auth: Literal["none", "github"] = "none"
 
 
+class IntegrationRefreshBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
 class LaunchWorkflowBody(BaseModel):
     template_id: str
     summary: str = ""
@@ -365,6 +369,18 @@ def card_interview(payload: CardActionBody, request: Request):
 @_guarded
 def migrate_repository(payload: MigrateRepositoryBody):
     return cp.migrate_repository(_ctx(), source_url=payload.source_url, source_auth=payload.source_auth)
+
+
+@router.get("/integrations/github")
+@_guarded
+def github_integration():
+    return cp.get_github_integration(_ctx())
+
+
+@router.post("/integrations/github/refresh")
+@_guarded
+def github_integration_refresh(payload: IntegrationRefreshBody | None = None):
+    return cp.get_github_integration(_ctx(), refresh=True)
 
 
 @router.post("/workflows/launch")

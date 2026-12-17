@@ -79,15 +79,15 @@ var observerBindings = map[string][]envPair{
 	vmReadTokenKey:   {{"AITOWN_VICTORIAMETRICS_URL", CredentialGatewayURL + "/victoriametrics"}},
 }
 
-// Optional private-import keys form ONE group, provisioned explicitly by `aitown configure secrets bootstrap-import`
-// (GitHub App credentials) and never prompted by the setup wizard, so they are not in gatewayBindings and not in
-// GatewayCredentialNames. Hermes only learns the fixed gateway URL, and only when the whole group is configured; the
-// App id, installation id, private key, allowlist and importer token stay in the gateway.
+// Optional private-import keys form ONE group of five, provisioned explicitly by `aitown configure integrations
+// github` (or the headless `aitown configure secrets bootstrap-import`) and never prompted by the setup wizard, so they
+// are not in gatewayBindings and not in GatewayCredentialNames. Hermes only learns the fixed gateway URL, and only when
+// the whole group is configured; the App id, installation id, private key and importer token stay in the gateway.
+// Repository authorization belongs to GitHub (the installation's selected repositories), so no repository list exists.
 var importBindings = map[string][]envPair{
 	importAppIDKey:          nil,
 	importInstallationIDKey: nil,
 	importAppPrivateKeyKey:  {{"AITOWN_FORGEJO_IMPORT_GATEWAY_URL", CredentialGatewayURL + "/forgejo-import"}},
-	importRepositoriesKey:   nil,
 	importOrgKey:            nil,
 	importTokenKey:          nil,
 }
@@ -119,8 +119,12 @@ func HermesGatewayEnv(plaintext string) (string, error) {
 		return "", fmt.Errorf("%s must be a Secret manifest with data/stringData", CredentialGatewayProfile)
 	}
 	if _, obsolete := vals[obsoleteImportGitHubTokenKey]; obsolete {
-		return "", fmt.Errorf("%s holds the obsolete %s; remove it and run `aitown configure secrets bootstrap-import` with a GitHub App (there is no personal-access-token fallback)",
+		return "", fmt.Errorf("%s holds the obsolete %s; remove it and run `aitown configure integrations github` with a GitHub App (there is no personal-access-token fallback)",
 			CredentialGatewayProfile, obsoleteImportGitHubTokenKey)
+	}
+	if _, legacy := vals[legacyImportRepositoriesKey]; legacy {
+		return "", fmt.Errorf("%s holds the obsolete %s repository allowlist; GitHub installation permissions now authorize repositories. Run `aitown configure integrations github` (or `aitown configure secrets bootstrap-import`) to erase it",
+			CredentialGatewayProfile, legacyImportRepositoriesKey)
 	}
 	importConfigured := false
 	for key := range importBindings {
