@@ -13,6 +13,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PYTHONPATH=/opt/housekeeper
 
+# `apt-get upgrade` pulls security fixes published after the pinned base digest (the CI image scan gates this).
+RUN apt-get update && apt-get upgrade -y && apt-get clean && rm -rf /var/lib/apt/lists/*
+
 # State directory owned by the unprivileged user so a fresh named volume inherits the ownership.
 RUN mkdir -p /var/lib/housekeeper && chown 65532:65532 /var/lib/housekeeper
 
