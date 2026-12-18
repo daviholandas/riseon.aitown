@@ -81,8 +81,11 @@ spec:
             summary: "O kernel matou um processo por falta de memória no host {{ $labels.node_role }} ({{ $labels.instance }})."
             impact: "Um worker ou container foi interrompido abruptamente durante a execução."
             action: "Identifique o container afetado e avalie os limites de memória."
-            command: "dmesg -T | tail -n 30 && kubectl get pods -A"
-            description: "Evento OOM kill detectado via vmstat nos últimos 15 minutos."
+            command: >-
+              {{ if eq $labels.node_role "hub" }}sudo journalctl -k --since "30 minutes ago" | tail -n 100;
+              sudo docker stats --no-stream{{ else }}sudo journalctl -k --since "30 minutes ago" | tail -n 100;
+              sudo k3s kubectl get pods -A{{ end }}
+            description: "Evento OOM kill detectado via vmstat nos últimos 15 minutos; pode indicar limite de memória de um container, mesmo com RAM livre no host."
         - alert: SpokeNodeExporterDown
           expr: up{job="node-exporter",node_role="spoke"} == 0
           for: 5m

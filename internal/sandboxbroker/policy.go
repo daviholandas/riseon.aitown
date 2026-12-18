@@ -30,8 +30,6 @@ type Policy struct {
 	// WorkspacesRoot is where the broker itself mounts the workspaces volume so it can create
 	// the per-task subdirectory (Docker requires a volume Subpath to exist). Empty disables creation.
 	WorkspacesRoot string
-	// CacheTmpfsMB sizes the per-sandbox private tmpfs mounted at CacheDir for build caches.
-	CacheTmpfsMB   int
 	EgressProxyURL string
 	NoProxy        string
 	MaxConcurrent  int
@@ -51,7 +49,7 @@ const (
 	ManagedByValue = "sandbox-broker"
 	TaskIDLabel    = "aitown.io/task-id"
 
-	// CacheDir is the per-sandbox writable cache tmpfs; /toolchains is mounted read-only.
+	// CacheDir mounts a private disk-backed subdirectory of the task workspace.
 	CacheDir = "/cache"
 	// ExecKillAfterSeconds is the SIGKILL grace appended after the exec timeout's SIGTERM.
 	ExecKillAfterSeconds = 10
@@ -75,7 +73,6 @@ func DefaultPolicy() Policy {
 		MaxPids:          512,
 		MaxTTLSeconds:    3600,
 		WorkspacesRoot:   "/var/lib/aitown/workspaces",
-		CacheTmpfsMB:     1024,
 
 		DefaultExecSeconds: 600,
 		MaxExecSeconds:     1800,
@@ -216,15 +213,14 @@ func (p Policy) ValidateAndBuild(req CreateRequest) (ValidatedSpec, error) {
 		// Read-only: the init profile is the only writer, so a sandbox can never poison shims for others.
 		mounts = append(mounts, MountSpec{Type: "volume", Source: p.ToolchainsVolume, Target: "/toolchains", ReadOnly: true})
 	}
-	cacheMB := p.CacheTmpfsMB
-	if cacheMB <= 0 {
-		cacheMB = 1024
-	}
+	// Disk-backed caches avoid consuming the worker's memory limit during large restores.
+	// Docker resolves this subpath within the volume; no other task's cache is mounted.
+	mounts = append(mounts, MountSpec{Type: "volume", Source: p.WorkspacesVolume,
+		Target: CacheDir, Subpath: taskID + "/.aitown-cache"})
 	tmpfs := map[string]string{
 		"/tmp":        "rw,noexec,nosuid,nodev,size=512m",
 		"/var/tmp":    "rw,noexec,nosuid,nodev,size=128m",
 		"/home/agent": "rw,nosuid,nodev,size=256m,uid=1000,gid=1000",
-		CacheDir:      fmt.Sprintf("rw,nosuid,nodev,size=%dm,uid=1000,gid=1000,mode=0700", cacheMB),
 	}
 	envList = append(envList, cacheEnv()...)
 
@@ -335,7 +331,7 @@ func validateEnv(env map[string]string) ([]string, error) {
 	return out, nil
 }
 
-// cacheEnv redirects every writable build cache to the per-sandbox tmpfs at CacheDir.
+// cacheEnv redirects every writable build cache to the per-task disk cache at CacheDir.
 // /toolchains (mise installs, shims, rustup) is read-only inside sandboxes.
 func cacheEnv() []string {
 	return []string{
@@ -344,6 +340,9 @@ func cacheEnv() []string {
 		"GOCACHE=" + CacheDir + "/go-build",
 		"CARGO_HOME=" + CacheDir + "/cargo",
 		"NUGET_PACKAGES=" + CacheDir + "/nuget",
+		"NUGET_HTTP_CACHE_PATH=" + CacheDir + "/nuget-http",
+		"DOTNET_CLI_HOME=" + CacheDir + "/dotnet-home",
+		"DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE=true",
 		"GRADLE_USER_HOME=" + CacheDir + "/gradle",
 		"UV_CACHE_DIR=" + CacheDir + "/uv",
 		"PNPM_STORE_DIR=" + CacheDir + "/pnpm",
@@ -395,7 +394,7 @@ func WrapWithTimeout(cmd []string, seconds int) []string {
 	return append(out, cmd...)
 }
 
-// EnsureWorkspace creates WorkspacesRoot/<taskID> (broker uid/gid, mode 0750) if missing.
+// EnsureWorkspace creates the task workspace and its private disk cache if missing.
 // It refuses non-directories (including symlinks). No-op when WorkspacesRoot is empty.
 func (p Policy) EnsureWorkspace(taskID string) error {
 	_, err := p.ensureWorkspace(taskID)
@@ -408,6 +407,8 @@ func (p Policy) removeNewWorkspace(taskID string) {
 	if p.WorkspacesRoot == "" || !taskIDRegexp.MatchString(taskID) {
 		return
 	}
+	// Remove only an empty cache and workspace; never discard working data.
+	_ = os.Remove(filepath.Join(p.WorkspacesRoot, taskID, ".aitown-cache"))
 	_ = os.Remove(filepath.Join(p.WorkspacesRoot, taskID))
 }
 
@@ -420,21 +421,36 @@ func (p Policy) ensureWorkspace(taskID string) (created bool, err error) {
 		return false, fmt.Errorf("invalid task_id %q", taskID)
 	}
 	dir := filepath.Join(p.WorkspacesRoot, taskID)
+	created, err = ensurePrivateDirectory(dir, 0o750)
+	if err != nil {
+		return false, err
+	}
+	if _, err := ensurePrivateDirectory(filepath.Join(dir, ".aitown-cache"), 0o700); err != nil {
+		if created {
+			p.removeNewWorkspace(taskID)
+		}
+		return false, err
+	}
+	return created, nil
+}
+
+func ensurePrivateDirectory(dir string, mode os.FileMode) (bool, error) {
 	fi, err := os.Lstat(dir)
 	switch {
 	case err == nil:
 		if !fi.IsDir() {
-			return false, fmt.Errorf("workspace %s exists and is not a directory", dir)
+			return false, fmt.Errorf("workspace path %s exists and is not a directory", dir)
 		}
 		return false, nil
 	case !errors.Is(err, os.ErrNotExist):
 		return false, err
 	}
-	if err := os.Mkdir(dir, 0o750); err != nil {
+	if err := os.Mkdir(dir, mode); err != nil {
 		if errors.Is(err, os.ErrExist) {
-			return false, nil // lost a race: someone else owns it
+			// Validate the winner rather than accepting a raced symlink.
+			return ensurePrivateDirectory(dir, mode)
 		}
-		return false, fmt.Errorf("create workspace: %w", err)
+		return false, fmt.Errorf("create workspace directory: %w", err)
 	}
-	return true, os.Chmod(dir, 0o750)
+	return true, os.Chmod(dir, mode)
 }

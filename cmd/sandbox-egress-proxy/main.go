@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -40,6 +41,7 @@ func main() {
 		Addr:              listenAddr,
 		Handler:           px,
 		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       time.Duration(cfg.IdleTimeoutSeconds) * time.Second,
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -54,7 +56,11 @@ func main() {
 
 	log.Printf("sandbox-egress-proxy listening on %s (%d domains, %d tailnet hosts)",
 		listenAddr, len(cfg.AllowedDomains), len(cfg.AllowedTailnetHosts))
-	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	listener, err := net.Listen("tcp", listenAddr)
+	if err != nil {
+		log.Fatalf("listen: %v", err)
+	}
+	if err := srv.Serve(egressproxy.BoundedListener{Listener: listener}); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatalf("egress proxy error: %v", err)
 	}
 }

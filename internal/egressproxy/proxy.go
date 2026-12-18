@@ -222,6 +222,16 @@ func (p *Proxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Plain HTTP shares the CONNECT budget: otherwise downloads can bypass it.
+	select {
+	case p.sem <- struct{}{}:
+		defer func() { <-p.sem }()
+	default:
+		p.logAudit("deny", r.Method, host, port, "concurrency_limit")
+		http.Error(w, "proxy concurrency limit reached", http.StatusTooManyRequests)
+		return
+	}
+
 	outCtx := context.WithValue(r.Context(), tailnetCtxKey{}, allowTailnet)
 	outReq := r.Clone(outCtx)
 	outReq.RequestURI = ""
@@ -284,6 +294,10 @@ func (p *Proxy) resolveAndDial(ctx context.Context, host string, port int, allow
 		targetAddr := net.JoinHostPort(ip.String(), strconv.Itoa(port))
 		conn, dialErr := dialFn(opCtx, "tcp", targetAddr)
 		if dialErr == nil {
+			if err := limitTCPBuffers(conn); err != nil {
+				_ = conn.Close()
+				return nil, fmt.Errorf("limit upstream socket buffers: %w", err)
+			}
 			return conn, nil
 		}
 		lastErr = dialErr

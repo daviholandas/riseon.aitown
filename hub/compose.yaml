@@ -182,6 +182,7 @@ services:
     restart: unless-stopped
     read_only: true
     environment:
+      GOMEMLIMIT: "64MiB"
       EGRESS_PROXY_LISTEN: ":3128"
       EGRESS_ALLOWLIST_PATH: "/etc/aitown/egress-allowlist.yaml"
       EGRESS_EXTRA_TAILNET_HOSTS: "forge.${INTERNAL_DOMAIN:-internal.example.com}"
@@ -194,7 +195,9 @@ services:
     networks:
       - sandbox-net
       - edge-net
-    mem_limit: 64m
+    # TCP socket buffers are charged to the cgroup in addition to Go memory.
+    mem_limit: 128m
+    memswap_limit: 128m
     cpus: 0.25
 
   sandbox-broker:
@@ -217,7 +220,6 @@ services:
       BROKER_WORKSPACES_ROOT: /var/lib/aitown/workspaces
       # Dedicated shared group for the broker socket (mode 0660); Hermes joins it via group_add.
       BROKER_SOCKET_GID: ${BROKER_SOCKET_GID:-10001}
-      BROKER_CACHE_TMPFS_MB: "1024"
       BROKER_DEFAULT_EXEC_SECONDS: "600"
       BROKER_MAX_EXEC_SECONDS: "1800"
       BROKER_EGRESS_PROXY_URL: "http://aitown-sandbox-egress-proxy:3128"

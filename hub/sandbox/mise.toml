@@ -11,5 +11,6 @@ bun = "1.4.5"
 python = "3.14.11"
 uv = "0.13.13"
 rust = "1.100.1"
-dotnet = "10.0.405"
+# Keep .NET 10 available for existing global.json pins; default to the stable .NET 11 SDK.
+dotnet = ["11.0.101", "10.0.405"]
 java = "temurin-25.0.5.1+2.0.LTS"

@@ -53,6 +53,12 @@ Hub:   node-exporter + textfile (container health, backups) ─ vmagent ─ remo
 
 `Watchdog` (always firing) and `InfoInhibitor` are routed to a blackhole receiver; point `Watchdog` at an external dead-man's-switch if you want to be told when the whole alerting pipeline dies.
 
+### Investigating a Hub OOM
+
+`NodeOOMKills` also counts container cgroup OOM events; it does not prove the host ran out of RAM. On the Hub, inspect `sudo journalctl -k --since "30 minutes ago"` and match the `oom_memcg` container ID to `sudo docker ps -a --no-trunc`. Inspect that container's memory limit, restart count and cgroup `memory.stat` as well as `sudo docker stats --no-stream`. Socket buffers are charged to the container even when process RSS is small. The Hub runs Docker, so Kubernetes pod commands belong on the Spoke.
+
+Worker SDKs are provisioned outside the sandbox by `make hub-toolchains-sync`; an SDK download denied by the worker proxy is expected. Keep `/toolchains` read-only and verify the installed SDK and a NuGet restore in a real broker worker. A writable cache alone does not prove registry reachability. Record that evidence on the Factory defect before completing it; recovery must revalidate the affected card's requirements.
+
 ## 3. Telegram receiver (dedicated bot)
 
 1. In Telegram, create a **new** bot with @BotFather (never reuse the Hermes `TELEGRAM_BOT_TOKEN`: the alerting path must keep working when Hermes is compromised or down, and a leaked alerting token must not read Hermes conversations). Add it to a dedicated chat/group and read its numeric chat id (negative for groups).

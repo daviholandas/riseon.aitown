@@ -53,6 +53,12 @@ Hub:   node-exporter + textfile (saúde dos containers, backups) ─ vmagent ─
 
 `Watchdog` (sempre disparando) e `InfoInhibitor` são enviados a um receiver blackhole; aponte o `Watchdog` para um dead-man's-switch externo se quiser ser avisado quando todo o pipeline de alertas morrer.
 
+### Investigar OOM no Hub
+
+`NodeOOMKills` também conta eventos OOM do cgroup de containers; isso não prova que a RAM do host acabou. No Hub, consulte `sudo journalctl -k --since "30 minutes ago"` e relacione o ID em `oom_memcg` com `sudo docker ps -a --no-trunc`. Confira o limite de memória, as reinicializações e o `memory.stat` do cgroup desse container, além de `sudo docker stats --no-stream`. Buffers de sockets contam no limite do container mesmo com RSS pequeno. O Hub usa Docker; comandos de pods Kubernetes pertencem ao Spoke.
+
+Os SDKs dos workers são provisionados fora da sandbox por `make hub-toolchains-sync`; o proxy do worker recusar downloads de SDK é esperado. Mantenha `/toolchains` somente leitura e verifique o SDK instalado e um restore NuGet em um worker real do broker. Cache gravável sozinho não comprova acesso ao registry. Registre essa evidência no defeito da Factory antes de concluí-lo; a recuperação deve revalidar os requisitos do cartão afetado.
+
 ## 3. Receiver do Telegram (bot dedicado)
 
 1. No Telegram, crie um **novo** bot com o @BotFather (nunca reutilize o `TELEGRAM_BOT_TOKEN` do Hermes: o caminho de alertas precisa continuar funcionando quando o Hermes estiver comprometido ou fora do ar, e um token de alertas vazado não pode ler as conversas do Hermes). Adicione-o a um chat/grupo dedicado e obtenha o chat id numérico (negativo para grupos).

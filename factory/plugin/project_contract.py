@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+import uuid
 from pathlib import Path
 from typing import Any, Callable
 
@@ -725,13 +726,104 @@ def _installed_mise_versions(tc_dir: Path) -> dict[str, list[str]]:
     return found
 
 
+
+# Executed in a credential-free worker. No install, repair, restore, or toolchain writes.
+_WORKER_TOOLCHAIN_PROBE = r'''import json, os, pathlib, re, shutil, subprocess, tempfile
+os.environ["MISE_AUTO_INSTALL"] = "false"
+os.environ["DOTNET_SKIP_FIRST_TIME_EXPERIENCE"] = "1"
+os.environ["DOTNET_CLI_HOME"] = "/cache/dotnet-home"
+os.environ["XDG_CACHE_HOME"] = "/cache/xdg"
+def run(cmd):
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
+        return p.returncode == 0, p.stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        return False, ""
+runtimes = {}
+for name, args in {"git": ["--version"], "gh": ["--version"], "mise": ["--version"], "dotnet": ["--version"], "node": ["--version"], "go": ["version"], "python3": ["--version"], "uv": ["--version"]}.items():
+    exe = shutil.which(name)
+    ok, out = run([exe, *args]) if exe else (False, "")
+    runtimes[name] = {"available": ok, "version": out.splitlines()[0][:120] if out else None, "path": exe}
+ok, out = run(["dotnet", "--list-sdks"])
+sdks = [line.split()[0] for line in out.splitlines() if re.match(r"^\d+(?:\.\d+)+[^ ]* \[", line)] if ok else []
+installed = {}
+for name, directory in {"node": "node", "go": "go", "python3": "python", "uv": "uv", "bun": "bun"}.items():
+    root = pathlib.Path("/toolchains/installs") / directory
+    if root.is_dir():
+        installed[name] = sorted(p.name for p in root.iterdir() if re.fullmatch(r"[0-9]+(?:\.[0-9]+)*", p.name) and p.is_dir() and not p.is_symlink())
+def writable(path):
+    try:
+        root = pathlib.Path(path)
+        root.mkdir(parents=True, exist_ok=True)
+        fd, name = tempfile.mkstemp(prefix=".cap-probe-", dir=root)
+        os.close(fd)
+        os.unlink(name)
+        return {"ok": True, "path": str(root), "detail": "writable; network not tested"}
+    except OSError as exc:
+        return {"ok": False, "path": str(path), "detail": str(exc)}
+print(json.dumps({"runtimes": runtimes, "dotnet_sdks": sdks, "mise_toolchains": {"mise_available": runtimes["mise"]["available"], "installable": False, "installed": installed}, "workspaces_writable": writable(os.getcwd()), "build_caches": {name: writable(os.environ.get(name, "/nonexistent")) for name in ("NUGET_PACKAGES", "MISE_CACHE_DIR")}}))
+'''
+
+
+def _worker_probe_request(method: str, path: str, payload: dict | None = None, *, timeout: float = 30) -> tuple[int, Any]:
+    try:
+        from .sandboxes_panel import _UnixHTTPConnection, broker_socket_path
+    except ImportError:
+        from sandboxes_panel import _UnixHTTPConnection, broker_socket_path
+    conn = _UnixHTTPConnection(broker_socket_path(), timeout=timeout)
+    try:
+        conn.request(method, path, body=json.dumps(payload) if payload is not None else None,
+                     headers={"Content-Type": "application/json"})
+        response = conn.getresponse()
+        return response.status, json.loads(response.read(1024 * 1024))
+    finally:
+        conn.close()
+
+
+def _probe_worker_toolchains() -> dict[str, Any]:
+    """Bounded real-worker inventory; failures never fall back to Hermes's local SDKs."""
+    task_id = "lead-capability-" + uuid.uuid4().hex
+    # The unique name also permits cleanup when creation starts but its response is lost.
+    ref = "aitown-sbx-" + task_id
+    result: dict[str, Any] = {"ok": False, "detail": "worker probe failed"}
+    try:
+        status, body = _worker_probe_request("POST", "/v1/sandboxes", {
+            "task_id": task_id, "memory_mb": 512, "cpus": 0.5, "ttl_seconds": 120,
+        })
+        if status != 201 or not isinstance(body, dict) or not body.get("id"):
+            raise RuntimeError(f"worker probe create HTTP {status}")
+        ref = str(body["id"])
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+", ref):
+            raise RuntimeError("invalid worker probe id")
+        status, body = _worker_probe_request("POST", f"/v1/sandboxes/{ref}/exec", {
+            "command": ["python3", "-c", _WORKER_TOOLCHAIN_PROBE], "timeout_seconds": 60,
+        }, timeout=95)
+        if status != 200 or not isinstance(body, dict) or body.get("exit_code") != 0 or body.get("timed_out"):
+            raise RuntimeError(f"worker probe exec failed (HTTP {status})")
+        inventory = json.loads(body.get("stdout") or "")
+        if not isinstance(inventory, dict) or not all(isinstance(inventory.get(k), t) for k, t in (
+            ("dotnet_sdks", list), ("runtimes", dict), ("mise_toolchains", dict),
+            ("workspaces_writable", dict), ("build_caches", dict),
+        )):
+            raise ValueError("invalid worker probe inventory")
+        result = {**inventory, "ok": True, "detail": "credential-free docker-gvisor worker; network not tested"}
+    except Exception as exc:
+        result = {"ok": False, "detail": str(exc)}
+    finally:
+        try:
+            status, _ = _worker_probe_request("DELETE", f"/v1/sandboxes/{ref}", timeout=15)
+            if status not in (200, 204, 404):
+                result.update(ok=False, detail=f"worker probe cleanup HTTP {status}")
+        except Exception as exc:
+            result.update(ok=False, detail=f"worker probe cleanup failed: {exc}; TTL 120s")
+    return result
+
+
 def probe_executor_capabilities(ctx: Any, *, ttl_seconds: int = 3600) -> dict[str, Any]:
     """Run deterministic executor capability probes replacing manual G01 cards."""
     runner = getattr(ctx, "runner", subprocess.run)
     tc_dir = Path(ctx.toolchains_dir)
     pub_reconcile = reconcile_hermes_publications(getattr(ctx, "hermes_root", None))
-    cleanup_broken_toolchain_installs(tc_dir)
-    dotnet_sync = sync_dotnet_multiversion_root(tc_dir)
     ws_probe = _probe_dir_writable(Path(ctx.workspaces_dir))
     tc_probe = _probe_dir_writable(tc_dir)
     tar_probe = _probe_tar_bwrap(Path(ctx.workspaces_dir), runner)
@@ -786,6 +878,17 @@ def probe_executor_capabilities(ctx: Any, *, ttl_seconds: int = 3600) -> dict[st
     except Exception as exc:
         sbx_probe = {"ok": False, "socket": None, "runtime": None, "max_concurrent": None, "detail": str(exc)}
 
+    worker_probe = _probe_worker_toolchains() if sbx_probe.get("ok") else None
+    dotnet_sdks: list[str] = []
+    if worker_probe is not None:
+        # Never promote Hermes-local runtime/cache evidence to worker capabilities.
+        runtimes = worker_probe.get("runtimes", {}) if worker_probe.get("ok") else {}
+        dotnet_sdks = worker_probe.get("dotnet_sdks", []) if worker_probe.get("ok") else []
+        mise_toolchains = worker_probe.get("mise_toolchains", {}) if worker_probe.get("ok") else {}
+        mise_toolchains["installable"] = False
+        ws_probe = worker_probe.get("workspaces_writable", {"ok": False, "detail": worker_probe.get("detail", "worker probe unavailable")})
+        tc_probe = {"ok": False, "path": "/toolchains", "applicable": False, "detail": "read-only worker mount; operator installs toolchains"}
+
     now = dt.datetime.now(dt.timezone.utc)
     valid_until = now + dt.timedelta(seconds=max(60, int(ttl_seconds)))
     gh_mode = fp.github_auth_mode() if hasattr(fp, "github_auth_mode") else "unknown"
@@ -800,13 +903,13 @@ def probe_executor_capabilities(ctx: Any, *, ttl_seconds: int = 3600) -> dict[st
         forge_ready = bool(
             (hasattr(fp, "forge_available") and fp.forge_available())
             or (hasattr(fp, "_github_token") and fp._github_token())
-            or runtimes["gh"]["available"]
+            or runtimes.get("gh", {}).get("available", False)
         )
         core_ok = bool(
             ws_probe["ok"]
             and pub_reconcile.get("ok", True)
             and sbx_probe["ok"]
-            and runtimes["git"]["available"]
+            and runtimes.get("git", {}).get("available", False)
             and forge_ready
         )
     else:
@@ -815,8 +918,8 @@ def probe_executor_capabilities(ctx: Any, *, ttl_seconds: int = 3600) -> dict[st
             and tc_probe["ok"]
             and tar_probe["ok"]
             and pub_reconcile.get("ok", True)
-            and runtimes["git"]["available"]
-            and runtimes["gh"]["available"]
+            and runtimes.get("git", {}).get("available", False)
+            and runtimes.get("gh", {}).get("available", False)
         )
     report = {
         "verified_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -834,7 +937,8 @@ def probe_executor_capabilities(ctx: Any, *, ttl_seconds: int = 3600) -> dict[st
             "hermes_pm_publication_clean": pub_reconcile,
             "ephemeral_postgres": pg_probe,
             "k8s_ephemeral_containers": k8s_eph_probe,
-            "dotnet_sdks": dotnet_sync.get("sdks", []),
+            "dotnet_sdks": dotnet_sdks,
+            "worker_toolchains": worker_probe or {"ok": False, "detail": "sandbox-broker unavailable; worker toolchains not verified"},
             "observer_available": fp.observer_available(),
             "runtimes": runtimes,
             "mise_toolchains": mise_toolchains,
@@ -1312,6 +1416,14 @@ def _first_version(text: Any) -> str | None:
 
 def _check_toolchain(name: str, wanted: str, caps: dict[str, Any]) -> tuple[bool, str]:
     runtime_key = _TOOLCHAIN_ALIASES.get(name, name)
+    worker = caps.get("worker_toolchains")
+    if isinstance(worker, dict):
+        if not worker.get("ok"):
+            return False, f"worker probe failed: {worker.get('detail', 'unavailable')}"
+        if runtime_key == "dotnet":
+            nuget = (worker.get("build_caches") or {}).get("NUGET_PACKAGES", {})
+            if not nuget.get("ok"):
+                return False, f"NuGet cache not writable: {nuget.get('detail', 'not verified')}"
     runtimes = caps.get("runtimes") if isinstance(caps.get("runtimes"), dict) else {}
     rt = runtimes.get(runtime_key)
     sdks = [str(v) for v in (caps.get("dotnet_sdks") or [])] if runtime_key == "dotnet" else []

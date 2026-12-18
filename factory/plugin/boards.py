@@ -2905,7 +2905,14 @@ def specify_card(
 
 def get_executor_capabilities(ctx: FactoryContext) -> dict[str, Any]:
     with _with_platform_env(ctx):
-        return pc.probe_executor_capabilities(ctx)
+        report = pc.ensure_capabilities(ctx)
+        # Publication journals can change while the worker inventory is cached.
+        publication = pc.reconcile_hermes_publications(ctx.hermes_root)
+        report = {**report, "capabilities": {**report.get("capabilities", {}),
+                   "hermes_pm_publication_clean": publication}}
+        if not publication.get("ok"):
+            report["all_ready"] = False
+        return report
 
 
 def inspect_project_contract(ctx: FactoryContext, *, workspace: str) -> dict[str, Any]:
