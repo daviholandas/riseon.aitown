@@ -181,7 +181,7 @@ func TestRunInitWizardRealSopsEndToEnd(t *testing.T) {
 	}
 
 	// Prompts match GatewayCredentialNames() sorted order:
-	// AITOWN_WOODPECKER_TOKEN, ANTHROPIC_API_KEY, FIRECRAWL_API_KEY, GOOGLE_API_KEY, KILOCODE_API_KEY, OPENAI_API_KEY, TELEGRAM_BOT_TOKEN
+	// AITOWN_WOODPECKER_TOKEN, ANTHROPIC_API_KEY, FIRECRAWL_API_KEY, GOOGLE_API_KEY, MINIMAX_API_KEY, OPENAI_API_KEY, TELEGRAM_BOT_TOKEN, ZAI_API_KEY
 	prompts := &stubPromptIO{
 		tty: true,
 		secrets: []string{
@@ -191,9 +191,10 @@ func TestRunInitWizardRealSopsEndToEnd(t *testing.T) {
 			"sk-ant-init",     // ANTHROPIC_API_KEY
 			"",                // FIRECRAWL_API_KEY
 			"",                // GOOGLE_API_KEY
-			"",                // KILOCODE_API_KEY
+			"",                // MINIMAX_API_KEY
 			"",                // OPENAI_API_KEY
 			"111:hermes-bot",  // TELEGRAM_BOT_TOKEN
+			"",                // ZAI_API_KEY
 			"",                // spoke-cloudflare (reuse hub-core cf-token-init)
 			"ro-pat-secret",   // spoke-argocd-repo password
 			"R2ACCESSKEY",     // Cloudflare R2 Access Key ID (AWS_ACCESS_KEY_ID)

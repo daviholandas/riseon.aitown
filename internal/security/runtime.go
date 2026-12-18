@@ -37,7 +37,7 @@ const (
 		(.Config.Env | type == "array") and
 		(.Config.Env | index("HTTPS_PROXY=http://aitown-hermes-egress-proxy:3128") != null) and
 		all(.Config.Env[];
-			if test("^(ANTHROPIC_API_KEY|OPENAI_API_KEY|KILOCODE_API_KEY|GOOGLE_API_KEY|GEMINI_API_KEY|AITOWN_WOODPECKER_TOKEN|FIRECRAWL_API_KEY)=")
+			if test("^(ANTHROPIC_API_KEY|OPENAI_API_KEY|MINIMAX_API_KEY|ZAI_API_KEY|GLM_API_KEY|GOOGLE_API_KEY|GEMINI_API_KEY|AITOWN_WOODPECKER_TOKEN|FIRECRAWL_API_KEY)=")
 			then endswith("=aitown-credential-gateway") and (split("=") | length == 2)
 			elif startswith("TELEGRAM_BOT_TOKEN=") then . == "TELEGRAM_BOT_TOKEN=0:aitown-credential-gateway"
 			else true end))`

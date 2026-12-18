@@ -28,10 +28,22 @@ routes:
     upstream: https://api.openai.com
     credential_env: OPENAI_API_KEY
     inject: bearer
-  # Kilo Code gateway (reviewer and auxiliary fallback chains). Hermes: KILOCODE_BASE_URL.
-  - name: kilocode
-    upstream: https://api.kilo.ai/api/gateway
-    credential_env: KILOCODE_API_KEY
+  # MiniMax (API-key provider `minimax`, Anthropic Messages shape at /anthropic/v1/messages; agent fallback chains).
+  # Hermes: MINIMAX_BASE_URL=.../minimax/anthropic (the Anthropic SDK appends /v1/messages) and MINIMAX_API_KEY.
+  # MiniMax authenticates with `Authorization: Bearer`. Hermes only sends Bearer for MiniMax base URLs it
+  # recognizes, so the gateway drops whatever credential the caller sent and injects Bearer. MiniMax also fails
+  # tool-use requests when the fine-grained tool-streaming beta is present (and rejects the 1M-context beta);
+  # Hermes only strips those for its own MiniMax URLs, so strip_betas removes them from the forwarded header.
+  - name: minimax
+    upstream: https://api.minimax.io
+    credential_env: MINIMAX_API_KEY
+    inject: bearer
+    strip_betas: [fine-grained-tool-streaming-2025-05-14, context-1m-2025-08-07]
+  # Z.AI / GLM (API-key provider `zai`, OpenAI-compatible at /api/paas/v4/chat/completions; agent fallback chains).
+  # Hermes: GLM_BASE_URL=.../zai/api/paas/v4 and ZAI_API_KEY (also written as GLM_API_KEY, both names Hermes reads).
+  - name: zai
+    upstream: https://api.z.ai
+    credential_env: ZAI_API_KEY
     inject: bearer
   # Google Gemini API (API-key provider `gemini`). Dual-mode host: `direct_oauth: true` allows `google-ai-ultra`
   # OAuth subscription inference via hermes-egress-proxy when GOOGLE_API_KEY is unset.

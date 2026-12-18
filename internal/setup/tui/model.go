@@ -568,14 +568,15 @@ func buildFieldValidator(in setup.Input, bufByKey map[string]*string) func(strin
 		}
 		trimmed := strings.TrimSpace(v)
 		switch in.Key {
-		case "gw_kilocode_api_key":
+		case "gw_zai_api_key":
 			gwKeys := []string{
 				"gw_telegram_bot_token",
 				"gw_firecrawl_api_key",
 				"gw_anthropic_api_key",
 				"gw_google_api_key",
 				"gw_openai_api_key",
-				"gw_kilocode_api_key",
+				"gw_minimax_api_key",
+				"gw_zai_api_key",
 			}
 			hasAny := trimmed != ""
 			for _, k := range gwKeys {

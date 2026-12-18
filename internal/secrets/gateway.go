@@ -39,9 +39,16 @@ var gatewayBindings = map[string][]envPair{
 		{"OPENAI_API_KEY", CredentialPlaceholder},
 		{"OPENAI_BASE_URL", CredentialGatewayURL + "/openai/v1"},
 	},
-	"KILOCODE_API_KEY": {
-		{"KILOCODE_API_KEY", CredentialPlaceholder},
-		{"KILOCODE_BASE_URL", CredentialGatewayURL + "/kilocode"},
+	// Hermes' Anthropic SDK appends /v1/messages to the base URL (its own MiniMax default ends in /anthropic).
+	"MINIMAX_API_KEY": {
+		{"MINIMAX_API_KEY", CredentialPlaceholder},
+		{"MINIMAX_BASE_URL", CredentialGatewayURL + "/minimax/anthropic"},
+	},
+	// The `zai` provider reads GLM_BASE_URL and any of GLM_API_KEY / ZAI_API_KEY / Z_AI_API_KEY.
+	"ZAI_API_KEY": {
+		{"ZAI_API_KEY", CredentialPlaceholder},
+		{"GLM_API_KEY", CredentialPlaceholder},
+		{"GLM_BASE_URL", CredentialGatewayURL + "/zai/api/paas/v4"},
 	},
 	"GOOGLE_API_KEY": {
 		{"GOOGLE_API_KEY", CredentialPlaceholder},
