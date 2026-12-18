@@ -9,9 +9,19 @@ networks:
   hermes-net:
     name: aitown-hermes-net
     internal: true
+  housekeeper-net:
+    name: aitown-housekeeper-net
+    internal: true
+  housekeeper-ops-net:
+    name: aitown-housekeeper-ops-net
+    internal: true
 volumes:
   broker-sock: {}
+  hermes-home: {}
   hermes-workspaces: {}
+  housekeeper-broker-sock: {}
+  housekeeper-data: {}
+  housekeeper-poller-state: {}
 services:
   headscale:
     image: ghcr.io/juanfont/headscale:v0.29.4@sha256:8833f828b414c0907b7e5c71da76473216fe17cce0818a166b536ec552c0903f
@@ -27,9 +37,16 @@ services:
     image: ${AITOWN_IMAGE_PREFIX:?set AITOWN_IMAGE_PREFIX}/aitown-sandbox-broker@${AITOWN_SANDBOX_BROKER_DIGEST:?set digest}
     environment:
       BROKER_RUNTIME: runsc
+      BROKER_HOUSEKEEPER_IMAGE: ${AITOWN_HOUSEKEEPER_DIGEST:+${AITOWN_IMAGE_PREFIX:?set AITOWN_IMAGE_PREFIX}/aitown-housekeeper@${AITOWN_HOUSEKEEPER_DIGEST}}
+      BROKER_HOUSEKEEPER_SOCKET: /run/housekeeper-broker/broker.sock
+      BROKER_HOUSEKEEPER_NETWORK: aitown-housekeeper-net
+      BROKER_HOUSEKEEPER_EGRESS_PROXY_URL: "http://aitown-housekeeper-egress-proxy:3128"
+      BROKER_HOUSEKEEPER_NO_PROXY: "aitown-housekeeper-api,aitown-housekeeper-gateway,localhost,127.0.0.1"
+      BROKER_HOUSEKEEPER_PIN_HOSTS: "aitown-housekeeper-egress-proxy,aitown-housekeeper-api,aitown-housekeeper-gateway"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - broker-sock:/run/sandbox-broker
+      - housekeeper-broker-sock:/run/housekeeper-broker
     user: "1000:1000"
     network_mode: none
   credential-gateway:
@@ -52,12 +69,95 @@ services:
         required: false
       - path: ./hermes/credential-gateway.env
         required: false
+      - path: ./hermes/housekeeper-writer.env
+        required: false
     environment:
       HERMES_HOME: /var/lib/aitown/hermes-home
+      AITOWN_HOUSEKEEPER_API_URL: http://aitown-housekeeper-api:8080
       HTTPS_PROXY: http://aitown-hermes-egress-proxy:3128
       HTTP_PROXY: http://aitown-hermes-egress-proxy:3128
-      NO_PROXY: aitown-credential-gateway,localhost,127.0.0.1
+      NO_PROXY: aitown-credential-gateway,aitown-housekeeper-api,localhost,127.0.0.1
     networks: [internal-net, hermes-net]
     volumes:
       - ../factory:/opt/aitown/factory:ro
       - broker-sock:/run/sandbox-broker
+      - hermes-home:/var/lib/aitown/hermes-home
+  komodo-periphery:
+    image: ghcr.io/juanfont/headscale:v0.29.4@sha256:8833f828b414c0907b7e5c71da76473216fe17cce0818a166b536ec552c0903f
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+  housekeeper-runner-image:
+    profiles: [housekeeper]
+    image: ${AITOWN_IMAGE_PREFIX:?set AITOWN_IMAGE_PREFIX}/aitown-housekeeper@${AITOWN_HOUSEKEEPER_DIGEST:-sha256:0000000000000000000000000000000000000000000000000000000000000000}
+    read_only: true
+    cap_drop: [ALL]
+    network_mode: none
+  housekeeper-api:
+    profiles: [housekeeper]
+    image: ${AITOWN_IMAGE_PREFIX:?set AITOWN_IMAGE_PREFIX}/aitown-housekeeper-hub@${AITOWN_HOUSEKEEPER_HUB_DIGEST:-sha256:0000000000000000000000000000000000000000000000000000000000000000}
+    container_name: aitown-housekeeper-api
+    read_only: true
+    env_file:
+      - ./housekeeper/api.env
+    environment:
+      HOUSEKEEPER_DB_PATH: /var/lib/housekeeper/state.db
+    volumes:
+      - housekeeper-data:/var/lib/housekeeper
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks: [housekeeper-net, housekeeper-ops-net, internal-net]
+  housekeeper-poller:
+    profiles: [housekeeper]
+    image: ${AITOWN_IMAGE_PREFIX:?set AITOWN_IMAGE_PREFIX}/aitown-housekeeper-hub@${AITOWN_HOUSEKEEPER_HUB_DIGEST:-sha256:0000000000000000000000000000000000000000000000000000000000000000}
+    container_name: aitown-housekeeper-poller
+    read_only: true
+    env_file:
+      - ./housekeeper/poller.env
+    environment:
+      HOUSEKEEPER_API_URL: http://aitown-housekeeper-api:8080
+    volumes:
+      - housekeeper-poller-state:/var/lib/housekeeper
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks: [housekeeper-ops-net, edge-net]
+  housekeeper-gateway:
+    profiles: [housekeeper]
+    image: ${AITOWN_IMAGE_PREFIX:?set AITOWN_IMAGE_PREFIX}/aitown-credential-gateway@${AITOWN_CREDENTIAL_GATEWAY_DIGEST:?set digest}
+    container_name: aitown-housekeeper-gateway
+    read_only: true
+    env_file:
+      - ./housekeeper/gateway.env
+    environment:
+      CREDENTIAL_GATEWAY_ROUTES: /etc/aitown/housekeeper/gateway-routes.yaml
+    volumes:
+      - ./housekeeper/gateway-routes.yaml:/etc/aitown/housekeeper/gateway-routes.yaml:ro
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks: [housekeeper-net, edge-net]
+  housekeeper-egress-proxy:
+    profiles: [housekeeper]
+    image: ${AITOWN_IMAGE_PREFIX:?set AITOWN_IMAGE_PREFIX}/aitown-sandbox-egress-proxy@${AITOWN_SANDBOX_EGRESS_PROXY_DIGEST:?set digest}
+    container_name: aitown-housekeeper-egress-proxy
+    read_only: true
+    environment:
+      EGRESS_ALLOWLIST_PATH: "/etc/aitown/egress-allowlist.yaml"
+    volumes:
+      - ./housekeeper/egress-allowlist.yaml:/etc/aitown/egress-allowlist.yaml:ro
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks: [housekeeper-net, edge-net]
+  housekeeper-scheduler:
+    profiles: [housekeeper]
+    image: ${AITOWN_IMAGE_PREFIX:?set AITOWN_IMAGE_PREFIX}/aitown-sandbox-broker@${AITOWN_SANDBOX_BROKER_DIGEST:?set digest}
+    container_name: aitown-housekeeper-scheduler
+    read_only: true
+    env_file:
+      - ./housekeeper/agent.env
+    environment:
+      HOUSEKEEPER_API_URL: http://aitown-housekeeper-api:8080
+    volumes:
+      - ./housekeeper/scheduler.yaml:/etc/aitown/housekeeper/scheduler.yaml:ro
+      - housekeeper-broker-sock:/run/housekeeper-broker
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks: [housekeeper-ops-net]

@@ -17,7 +17,7 @@ make egress-proxy-build # Build bin/sandbox-egress-proxy (allowlisted anti-SSRF 
 make credential-gateway-build # Build bin/credential-gateway (credential-injecting gateway for Hermes, ADR-0010)
 make cli-test           # Run go vet ./... && go test -race ./...
 make factory-test       # Run absorbed Software Factory pytest suite
-make security-static    # Run static security invariant audit (31 checks)
+make security-static    # Run static security invariant audit (41 checks)
 make validate         # Run full local IaC, container, Go, and Factory checks
 ```
 

@@ -1,0 +1,31 @@
+# Factory Housekeeper scheduler configuration (cmd/housekeeper-scheduler, ADR-0013 §3). Mounted read-only into
+# aitown-housekeeper-scheduler. Every value here is configuration calibrated from the ADR-0013 §8 benchmark; the numbers
+# are initial defaults, not commitments. The CONTAINER limits of a run (memory, CPUs, PIDs, TTL, wall-clock, cost) are
+# NOT set here: they are the sandbox-broker housekeeper policy (BROKER_HOUSEKEEPER_* in hub/compose.yaml), and the
+# scheduler reads them from the broker status endpoint. Secrets (hub-housekeeper-agent) come from agent.env, never from
+# this file. Unknown keys are rejected.
+interval_seconds: 120            # admission tick; one task per run, never a batch
+max_concurrent: 1                # scheduler-side ceiling (the broker enforces its own)
+max_starts_per_day: 12           # container starts per UTC day
+max_starts_per_fingerprint: 3    # container starts per defect fingerprint, across generations
+defer_backoff_seconds: 300       # next_check_after pushed on a deferred defect
+max_snapshot_age_seconds: 900    # refuse admission on a stale factory snapshot (0 disables)
+
+# Hub headroom, measured on the host (/proc, statfs). Unreadable input defers the run (fail closed).
+headroom:
+  min_available_memory_mb: 1024  # must stay available AFTER the run's own memory limit
+  max_load_per_cpu: 0.7          # 1-minute load average per CPU
+  min_free_disk_mb: 5120
+  disk_path: /var/lib/housekeeper-scheduler
+
+api_url: http://aitown-housekeeper-api:8080
+api_timeout_seconds: 10
+broker_socket: /run/housekeeper-broker/broker.sock
+state_path: /var/lib/housekeeper-scheduler/state.json
+metrics_path: /textfile/housekeeper_scheduler.prom
+
+# Non-secret environment forwarded to each runner through the broker's exact HOUSEKEEPER_* allowlist. The model and the
+# forge repository come from HOUSEKEEPER_MODEL / HOUSEKEEPER_FORGE_REPO in hub/.env (no personal repository here).
+run:
+  api_url: http://aitown-housekeeper-api:8080
+  llm_base_url: http://aitown-housekeeper-gateway:8080/llm

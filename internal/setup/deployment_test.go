@@ -78,7 +78,7 @@ func newDeployFixture(t *testing.T, dnsProvider string, deferForge bool) *deploy
 	}))
 
 	for _, p := range secrets.Catalog(repo) {
-		if p.Name == "spoke-cloudflared" {
+		if p.Name == "spoke-cloudflared" || p.Optional {
 			continue
 		}
 		if deferForge && deferredProfile(p.Name) {

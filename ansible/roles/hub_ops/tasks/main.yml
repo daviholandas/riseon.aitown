@@ -40,6 +40,18 @@
     - { path: /opt/aitown/hub/backup, mode: "0700" }
     - { path: /opt/aitown/hub/monitoring, mode: "0700" }
 
+# The Factory Housekeeper scheduler (container user 1000:1000, see hub/images/sandbox-broker/Dockerfile) rewrites this
+# one file in place. Pre-creating it keeps the textfile directory itself root-owned and not writable by that uid.
+- name: Pre-create the Housekeeper scheduler metrics file (directory stays root-owned)
+  ansible.builtin.file:
+    path: /var/lib/aitown/textfile/housekeeper_scheduler.prom
+    state: touch
+    owner: "1000"
+    group: "1000"
+    mode: "0644"
+    access_time: preserve
+    modification_time: preserve
+
 - name: Install Hub operations scripts
   ansible.builtin.copy:
     src: "{{ item }}"

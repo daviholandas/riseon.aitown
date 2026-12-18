@@ -1,0 +1,8 @@
+routes:
+  - name: llm
+    upstream: https://api.anthropic.com
+    credential_env: HOUSEKEEPER_LLM_API_KEY
+    inject: header
+    header: x-api-key
+    methods: [POST]
+    paths: [/v1/messages]

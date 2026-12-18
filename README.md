@@ -79,9 +79,10 @@ flowchart LR
 | `cmd/aitown/` & `internal/` | Lean English Go CLI (`config`, `sshx`, `provider`, `secrets`, `security`, `provision`, `readiness`, `tunnel`, `repoharden`, `factorycli`, `agents`, `credentials`) + embedded skills (`skills/`) |
 | `cmd/sandbox-broker/` & `cmd/sandbox-egress-proxy/` | Policy-enforced gVisor sandbox broker (`internal/sandboxbroker/`) and domain-allowlisted anti-SSRF egress proxy (`internal/egressproxy/`) |
 | `cmd/credential-gateway/` | Credential-injecting reverse proxy for Hermes (`internal/credgateway/`): the only holder of LLM API keys, the Firecrawl key, Telegram token and Woodpecker token |
+| `cmd/housekeeper-scheduler/` & `factory/housekeeper/` | Opt-in Factory Housekeeper ([ADR-0013](docs/en/adr/ADR-0013-factory-housekeeper.md)): trusted admission loop (`internal/housekeeper/`) and the defect API, Telegram poller and one-shot `omp` runner (stdlib Python) that work factory defect cards through pull requests |
 | `terraform/` | Modular provisioning (`providers/hostinger/` + `dns/cloudflare/` DNS-only records) without remote state lock-in |
 | `ansible/` | Role-based convergence (`base`, `nftables`, `tailscale`, `docker_gvisor`, `k3s`) with `hub.yml` & `spoke.yml` |
-| `hub/` | Hardened Docker Compose control plane (`headscale`, `caddy`, `komodo` + `komodo-mongo`, `hermes` + `hermes-bootstrap`, `credential-gateway`, `hermes-egress-proxy`, `sandbox-broker`, `sandbox-egress-proxy`), Headscale ACLs, Caddyfile, Dockerfiles |
+| `hub/` | Hardened Docker Compose control plane (`headscale`, `caddy`, `komodo` + `komodo-mongo`, `hermes` + `hermes-bootstrap`, `credential-gateway`, `hermes-egress-proxy`, `sandbox-broker`, `sandbox-egress-proxy`; opt-in profile `housekeeper`), Headscale ACLs, Caddyfile, Dockerfiles |
 | `spoke/` | Spoke K3s policies (`namespaces.yaml` PSA, default-deny `network-policies.yaml`, `gateway-policy.yaml`, `rbac-hermes.yaml`) and Argo CD App-of-Apps (`platform/`, `forge/`, `products/_template/`) |
 | `factory/` | Absorbed Software Factory (`config/`, `profiles/`, `plugin/` governance & `forge/` adapters, `sandbox/` Hub Docker+gVisor provider, `scripts/install_profiles.py`, pytest suite) |
 | `templates/pipelines/` | Woodpecker CI templates (`go-cli`, `node-app`, `python-app`, `container-delivery`) and optional GitHub Actions CI template |

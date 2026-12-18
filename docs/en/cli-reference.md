@@ -29,7 +29,7 @@ Use a clean checkout, verified SSH identities and a private HTTPS GitOps URL wit
 | `aitown release drill [--target hub\|spoke\|all] [--skip-backup] --json` | Trigger initial Hub/Spoke backups and run non-destructive SQLite restore drills over pinned SSH, recording timestamps in `setup-state.yaml`. |
 | `aitown release check --json` | Require successful verification, no audit warnings and active, persistent SSH lockdown. A passing check records the SSH lockdown as complete in `setup-state.yaml`. CI, end-to-end tests and backup restores remain separate requirements. |
 
-The full deployment needs every encrypted profile in `configure secrets list` except `spoke-cloudflared` when no tunnel is used. During first boot, `--bootstrap` can defer `hub-hermes-env`, `spoke-woodpecker` and `spoke-renovate`. Pending credentials block release. Supply them after Forgejo is available, regenerate the deployment plan and obtain approval for the new hash.
+The full deployment needs every encrypted profile in `configure secrets list` except `spoke-cloudflared` when no tunnel is used and the optional `hub-housekeeper-*` profiles of the opt-in Factory Housekeeper ([runbook](runbooks/housekeeper.md)). During first boot, `--bootstrap` can defer `hub-hermes-env`, `spoke-woodpecker` and `spoke-renovate`. Pending credentials block release. Supply them after Forgejo is available, regenerate the deployment plan and obtain approval for the new hash.
 
 ## Individual commands for preparation and recovery
 

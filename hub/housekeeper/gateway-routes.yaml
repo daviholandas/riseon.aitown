@@ -1,0 +1,25 @@
+# Credential gateway route table of the HOUSEKEEPER instance (aitown-housekeeper-gateway, ADR-0013 §4/§6, addendum 6).
+# Same binary as the Hermes gateway (hub/credential-gateway/routes.yaml), its own table with exactly ONE LLM route and
+# its own env file (SOPS profile `hub-housekeeper-gateway`: HOUSEKEEPER_LLM_API_KEY, a DEDICATED key with a hard budget set
+# at the provider, never a key from hub-credential-gateway). The runner holds only a placeholder key and a base URL
+# pointing here (HOUSEKEEPER_LLM_BASE_URL=http://aitown-housekeeper-gateway:8080/llm): the caller never picks the host,
+# caller-side credential headers are dropped, the real key is injected here, private/loopback/link-local/metadata
+# upstream addresses are refused, and an unset key answers 503 and forwards nothing.
+#
+# To use another provider, change `upstream`, `inject`/`header` and `paths` together (e.g. https://api.openai.com with
+# `inject: bearer` and /v1/chat/completions, /v1/responses). Keep exactly one route: a second route would widen what the
+# runner can reach. Do not add Telegram, Woodpecker, Forgejo, Firecrawl or Spoke routes here.
+max_request_body_mb: 16
+max_concurrent: 8
+dial_timeout_seconds: 10
+response_header_timeout_seconds: 600
+routes:
+  # Anthropic Messages API: the only endpoint a housekeeper run needs. Count-tokens, batches, files and model listing
+  # are not reachable (exact path allowlist).
+  - name: llm
+    upstream: https://api.anthropic.com
+    credential_env: HOUSEKEEPER_LLM_API_KEY
+    inject: header
+    header: x-api-key
+    methods: [POST]
+    paths: [/v1/messages]

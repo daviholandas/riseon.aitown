@@ -153,8 +153,50 @@ A chave do App continua sendo segredo de longa duração; rotacione pelo assiste
 Um destino existente vazio permanece bloqueado para recuperação separada; reconectar o App nunca o exclui, recria ou preenche implicitamente. O onboarding é uma ação separada após verificação, e os merges continuam sendo decisões humanas.
 
 
+## 8. Perfis do Factory Housekeeper (ADR-0013)
+
+O Factory Housekeeper ([ADR-0013](../adr/ADR-0013-factory-housekeeper.md)) é opcional. Seus cinco perfis são opcionais: os assistentes de configuração nunca os solicitam, um Hub sem eles é implantado normalmente, e `aitown configure secrets apply` ignora em silêncio um perfil que não foi importado. Cada perfil é enviado a um único arquivo env lido por um único componente e aceita apenas suas próprias chaves; uma chave estranha (chave de LLM, token do Telegram, chave age) é rejeitada antes de qualquer escrita.
+
+| Perfil | Destino | Chaves | Lido por |
+|---|---|---|---|
+| `hub-housekeeper-api` | `/opt/aitown/hub/housekeeper/api.env` | `HOUSEKEEPER_AGENT_TOKEN_SHA256`, `HOUSEKEEPER_POLLER_TOKEN_SHA256`, `HOUSEKEEPER_WRITER_TOKEN_SHA256`, `HOUSEKEEPER_OPERATOR_USER_IDS`; opcionais `HOUSEKEEPER_MAX_LEASES_PER_FINGERPRINT`, `HOUSEKEEPER_MAX_LEASES_PER_DAY`, `HOUSEKEEPER_MAX_CONCURRENT`, `HOUSEKEEPER_COMMENT_MAX_CHARS`, `HOUSEKEEPER_LEASE_TTL_MAX_S`, e em conjunto `HOUSEKEEPER_FORGE_REPO` + `HOUSEKEEPER_FORGE_READ_TOKEN` | `housekeeper-api` |
+| `hub-housekeeper-writer` | `/opt/aitown/hub/hermes/housekeeper-writer.env` | `HOUSEKEEPER_WRITER_TOKEN` | `hermes` (`env_file` opcional; o cliente housekeeper do plugin da factory fica desligado sem ele) |
+| `hub-housekeeper-poller` | `/opt/aitown/hub/housekeeper/poller.env` | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_OPERATOR_CHAT_ID`, `TELEGRAM_OPERATOR_USER_IDS`, `HOUSEKEEPER_POLLER_TOKEN` | somente `housekeeper-poller` |
+| `hub-housekeeper-agent` | `/opt/aitown/hub/housekeeper/agent.env` | `HOUSEKEEPER_AGENT_TOKEN`, `HOUSEKEEPER_FORGE_TOKEN` (sem chave de LLM) | `housekeeper-scheduler`, que repassa exatamente esses dois valores a cada container runner |
+| `hub-housekeeper-gateway` | `/opt/aitown/hub/housekeeper/gateway.env` | `HOUSEKEEPER_LLM_API_KEY` (chave dedicada do provedor com orçamento rígido) | somente `housekeeper-gateway` |
+
+Templates: `secrets/examples/hub-housekeeper-{api,writer,poller,agent,gateway}.example.yaml`. Os arquivos são 0600 e pertencem ao mesmo dono dos demais arquivos env do Hub. O Hermes não deriva placeholder nem URL base de `hub-housekeeper-gateway`, `hub-credential-gateway` recusa `HOUSEKEEPER_LLM_API_KEY`, e `hub-hermes-env` recusa qualquer chave `HOUSEKEEPER_*`: o único valor do housekeeper que o Hermes recebe é o token writer.
+
+1. **Crie o bot manualmente (BotFather).** No Telegram abra `@BotFather`, envie `/newbot` e dê ao bot o nome **AITown Housekeeper** (escolha qualquer username livre). Copie o token para `TELEGRAM_BOT_TOKEN` de `hub-housekeeper-poller`. Use um bot dedicado: nunca reutilize o bot do Hermes (`hub-credential-gateway`) nem o do Alertmanager, e o `aitown configure secrets apply` recusa um poller que compartilhe o token do bot do Hermes. Envie ao bot uma mensagem da sua conta e leia uma vez, na workstation, `https://api.telegram.org/bot<token>/getUpdates` para obter seu `chat.id` numérico (`TELEGRAM_OPERATOR_CHAT_ID`) e seu `from.id` (`TELEGRAM_OPERATOR_USER_IDS`). A API mantém sua própria lista de operadores em `HOUSEKEEPER_OPERATOR_USER_IDS`; preencha as duas.
+2. **Gere três tokens de máquina distintos** e os digests que a API armazena (`printf %s TOKEN | sha256sum`). Mantenha o texto claro apenas no perfil de cada um:
+
+   ```bash
+   for role in agent poller writer; do
+     tok="$(openssl rand -hex 32)"
+     echo "token $role  (perfil próprio): $tok"
+     echo "digest $role (perfil da API): $(printf %s "$tok" | sha256sum | cut -d' ' -f1)"
+   done
+   ```
+
+   Execute em um terminal privado e limpe o histórico de rolagem depois. Coloque os tokens em `HOUSEKEEPER_AGENT_TOKEN` (`hub-housekeeper-agent`), `HOUSEKEEPER_POLLER_TOKEN` (`hub-housekeeper-poller`) e `HOUSEKEEPER_WRITER_TOKEN` (`hub-housekeeper-writer`), e os digests nas chaves `*_SHA256` correspondentes de `hub-housekeeper-api`. O apply recusa um digest que não corresponde ao token, e digests idênticos ou reutilizados.
+3. **Credenciais da forja.** `HOUSEKEEPER_FORGE_TOKEN` é um token fine-grained do GitHub limitado ao repositório da factory com `Contents: read and write` e `Pull requests: read and write`, e nunca `Administration`, `Workflows` nem direito de merge ou de bypass. O gate de merge protegido é configuração do repositório: proteção de branch no branch padrão com revisão e checks obrigatórios, esta credencial fora de toda lista de bypass e `CODEOWNERS` nos caminhos protegidos. Verifique antes de habilitar o runner: um push e um merge no branch padrão com este token devem falhar. O opcional `HOUSEKEEPER_FORGE_READ_TOKEN` (com `HOUSEKEEPER_FORGE_REPO=owner/repo`, definidos juntos ou nenhum) é um token diferente, somente leitura, que a API usa para verificar merges por fora; sem ele, os fechamentos de mudança em repositório falham fechados e você fecha o card.
+4. **Chave de LLM.** Crie uma chave dedicada no provedor com orçamento rígido definido no provedor e coloque-a em `HOUSEKEEPER_LLM_API_KEY`. Nunca a compartilhe com `hub-credential-gateway`.
+5. Importe cada perfil e aplique (os perfis são verificados em conjunto quando aplicados juntos):
+
+   ```bash
+   ./bin/aitown configure secrets import-file hub-housekeeper-api --source /caminho/para/texto-claro.yaml
+   # repita para hub-housekeeper-writer, -poller, -agent e -gateway, depois
+   ./bin/aitown configure secrets apply --target hub --dry-run
+   ./bin/aitown configure secrets apply --target hub
+   ```
+
+6. Recrie os containers afetados: `docker compose -f hub/compose.yaml up -d housekeeper-api housekeeper-poller housekeeper-gateway housekeeper-scheduler hermes`.
+7. **Verifique:** `docker exec aitown-hermes env | grep HOUSEKEEPER` imprime somente `HOUSEKEEPER_WRITER_TOKEN`; entre os serviços do housekeeper, só o container poller tem `TELEGRAM_BOT_TOKEN`; o container runner nunca tem `TELEGRAM_*`, uma `*_API_KEY` nem chave age.
+8. **Rotação:** rotacione cada token de forma independente (e após qualquer suspeita de incidente de prompt injection): gere um novo token, atualize o perfil dele e o digest em `hub-housekeeper-api`, aplique de novo, recrie os dois containers afetados e descarte o valor antigo. Rotacione o token do BotFather com `/revoke`, os tokens da forja no GitHub e a chave de LLM no provedor.
+
 ## Documentação Relacionada
 
 - [Modelo de Segurança](../security-model.md)
+- [ADR-0013: Factory Housekeeper](../adr/ADR-0013-factory-housekeeper.md)
 - [Referência da CLI](../cli-reference.md)
 - [Runbook de Recuperação](recovery.md)

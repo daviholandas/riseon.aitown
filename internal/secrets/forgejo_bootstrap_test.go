@@ -91,7 +91,7 @@ func TestBootstrapForgejoEndToEndMockAPI(t *testing.T) {
 
 	// Mark wave-1 profiles as already encrypted on disk; leave wave-2 missing.
 	for _, p := range Catalog(repo) {
-		if p.Name == "spoke-cloudflared" || p.Name == "hub-hermes-env" || p.Name == "spoke-woodpecker" || p.Name == "spoke-renovate" {
+		if p.Optional || p.Name == "spoke-cloudflared" || p.Name == "hub-hermes-env" || p.Name == "spoke-woodpecker" || p.Name == "spoke-renovate" {
 			continue
 		}
 		body := "enc-" + p.Name

@@ -46,7 +46,7 @@ func wave1Inputs(repoRoot string, cfg config.Config, st State) []Input {
 	} else {
 		// Fall back to showing all wave-1 profiles if secrets/ is not initialized in a fixture.
 		for _, p := range secrets.Catalog(repoRoot) {
-			if p.Name != "hub-core" && !deferredProfile(p.Name) {
+			if p.Name != "hub-core" && !p.Optional && !deferredProfile(p.Name) {
 				missingSet[p.Name] = true
 			}
 		}

@@ -1,0 +1,45 @@
+# Code owners for the paths a Factory Housekeeper pull request must never merge without operator review
+# (docs/en/adr/ADR-0013-factory-housekeeper.md, section 1: "Protected merge").
+#
+# This repository has no earlier owner convention, so ONE owner is used for every rule: the placeholder team below.
+# Replace `@example-owner/operators` (search and replace, nothing else in this file changes) with the team or handle
+# of the operator who reviews these paths, in the form `@<org>/<team>` or `@<user>`. Personal identifiers do not
+# belong in this file in any other form. Until it is replaced GitHub reports an unknown owner and requires no review,
+# so enable "Require review from Code Owners" in the branch protection of the default branch (`aitown repo harden
+# --require-code-owner-reviews`) only after the replacement.
+#
+# Later rules win over earlier ones; every rule here has the same owner.
+
+# Housekeeper: runner, API, poller, plugin client, images, scheduler, broker policy and their deployment configuration.
+/factory/housekeeper/**                  @example-owner/operators
+/factory/plugin/housekeeper_client.py    @example-owner/operators
+/hub/images/housekeeper/**               @example-owner/operators
+/hub/images/housekeeper-hub/**           @example-owner/operators
+/hub/housekeeper/**                      @example-owner/operators
+/cmd/housekeeper-scheduler/**            @example-owner/operators
+/internal/housekeeper/**                 @example-owner/operators
+
+# Sandbox broker (hosts the housekeeper policy profile), credential gateway and egress policy.
+/cmd/sandbox-broker/**                   @example-owner/operators
+/hub/images/sandbox-broker/**            @example-owner/operators
+/internal/sandboxbroker/**               @example-owner/operators
+/hub/credential-gateway/**               @example-owner/operators
+/internal/credgateway/**                 @example-owner/operators
+/hub/sandbox/egress-allowlist.yaml       @example-owner/operators
+/hub/hermes/egress-allowlist.yaml        @example-owner/operators
+/internal/egressproxy/**                 @example-owner/operators
+
+# Hub stack definition, host operations and the image supply chain.
+/hub/compose.yaml                        @example-owner/operators
+/ansible/**                              @example-owner/operators
+/security/**                             @example-owner/operators
+/secrets/examples/**                     @example-owner/operators
+/Makefile                                @example-owner/operators
+
+# CI, workflows and this file.
+/.github/**                              @example-owner/operators
+
+# Spoke policy paths a housekeeper change could otherwise widen.
+/spoke/policies/**                       @example-owner/operators
+/spoke/admission/**                      @example-owner/operators
+/spoke/clusters/**                       @example-owner/operators

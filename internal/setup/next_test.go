@@ -149,7 +149,7 @@ func TestNextStateMachineProgression(t *testing.T) {
 		t.Fatal("secrets.wave1 must require TTY")
 	}
 	for _, p := range secrets.Catalog(repo) {
-		if p.Name == "spoke-cloudflared" || deferredProfile(p.Name) {
+		if p.Name == "spoke-cloudflared" || p.Optional || deferredProfile(p.Name) {
 			continue
 		}
 		must(t, os.WriteFile(p.FilePath, []byte("enc-"+p.Name), 0o600))

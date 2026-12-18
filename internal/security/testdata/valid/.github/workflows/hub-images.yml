@@ -1,0 +1,13 @@
+name: hub-images
+jobs:
+  build-scan:
+    strategy:
+      matrix:
+        image: [hermes, sandbox-base, sandbox-broker, sandbox-egress-proxy, credential-gateway, housekeeper, housekeeper-hub]
+    steps: []
+  publish:
+    needs: build-scan
+    strategy:
+      matrix:
+        image: [hermes, sandbox-base, sandbox-broker, sandbox-egress-proxy, credential-gateway, housekeeper, housekeeper-hub]
+    steps: []

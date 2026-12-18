@@ -14,7 +14,7 @@ import time
 from . import control_panel as cp
 from . import factory_platform as fp
 from . import gates_and_blockers as gb
-from . import budgets, guards, meso_loop, schemas, telegram_ui, tools, monitor_loop
+from . import budgets, guards, housekeeper_client, meso_loop, schemas, telegram_ui, tools, monitor_loop
 from .guards import check_tool_call
 
 logger = logging.getLogger(__name__)
@@ -87,6 +87,12 @@ def _on_kanban_dispatch_tick(board: str | None = None, dry_run: bool = False, ou
                 return None
             _last_tick_route[slug or ""] = now
         ctx = cp.FactoryContext(hermes_root=cp.resolve_hermes_root())
+        # Housekeeper writer client (ADR-0013): own throttle, OFF unless its API URL and writer token are configured.
+        if housekeeper_client.enabled():
+            try:
+                housekeeper_client.run_tick(ctx, kanban=cp._kanban(ctx), transition_fn=cp.transition_card)
+            except Exception:
+                logger.exception("riseon-governance: housekeeper writer tick failed (board %s)", board)
         try:
             cp.route_factory_defects(ctx, board=slug)
         except Exception:

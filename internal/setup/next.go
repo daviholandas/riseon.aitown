@@ -122,7 +122,7 @@ func Next(ctx context.Context, opts NextOptions) (NextReport, error) {
 	}
 	completed = append(completed, "repo.clean")
 
-	// 2. Local static security audit (31 invariants).
+	// 2. Local static security audit (41 invariants).
 	auditRep := auditFn(repoRoot)
 	if !strings.EqualFold(auditRep.Status, "success") || auditRep.Failed > 0 {
 		var failedIDs []string

@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (Factory Housekeeper secrets, ADR-0013)
+- **Optional SOPS profiles:** `hub-housekeeper-api`, `-writer`, `-poller`, `-agent` and `-gateway` (examples in `secrets/examples/`). Each streams to its own Hub env file under `/opt/aitown/hub/housekeeper/` (the writer token to Hermes' optional `hermes/housekeeper-writer.env`) and accepts only its own keys. `secrets apply` checks the token digests against the tokens, refuses a Telegram bot shared with Hermes and a push token reused as the read token, and `hub-hermes-env` and `hub-credential-gateway` refuse housekeeper keys. The wizards never prompt for them; the runbook (EN/pt-BR) adds the manual BotFather step that creates the "AITown Housekeeper" bot.
+
 ### Fixed (from-scratch deployment on two new VPS)
 - **Release state machine:** a passing `release check` now records the SSH lockdown, so `release next` no longer stays at `security.lockdown` after the CLI lockdown. `release next` emits the `--approve-plan` step, passes `--cloudflared` to `gitops publish` and names `CLOUDFLARE_API_TOKEN` when DNS is managed.
 - **GitOps overlay:** `gitops publish --cloudflared[=false]` controls the tunnel, which now defaults to zero replicas. `gitops publish --domain` works without `config.yaml`. Upgrading a tunnel deployment: pass `--cloudflared` once, because overlays published before this change carry no opt-in marker.

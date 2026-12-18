@@ -27,7 +27,8 @@ type PromptIO interface {
 	ReadSecret(prompt string) (string, error)
 }
 
-// HubImageDigests holds the five signed GHCR image digests produced by Hub Images CI.
+// HubImageDigests holds the signed GHCR image digests produced by Hub Images CI. The five Hub images are required;
+// the two opt-in Factory Housekeeper digests are optional and written to hub-core only when CI produced them.
 type HubImageDigests struct {
 	ImagePrefix        string `json:"image_prefix"`
 	Repository         string `json:"repository"`
@@ -36,13 +37,15 @@ type HubImageDigests struct {
 	SandboxEgressProxy string `json:"sandbox_egress_proxy"`
 	SandboxBase        string `json:"sandbox_base"`
 	CredentialGateway  string `json:"credential_gateway"`
+	Housekeeper        string `json:"housekeeper,omitempty"`
+	HousekeeperHub     string `json:"housekeeper_hub,omitempty"`
 }
 
 var (
 	digestValueRE   = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
-	summaryDigestRE = regexp.MustCompile(`AITOWN_(HERMES|SANDBOX_BROKER|SANDBOX_EGRESS_PROXY|SANDBOX_BASE|CREDENTIAL_GATEWAY)_DIGEST=(sha256:[0-9a-f]{64})`)
-	signRefRE       = regexp.MustCompile(`REF:\s*(ghcr\.io/[^\s/@]+/aitown-(hermes|sandbox-broker|sandbox-egress-proxy|sandbox-base|credential-gateway))@(sha256:[0-9a-f]{64})`)
-	jobEnvImageRE   = regexp.MustCompile(`\bIMAGE:\s*(hermes|sandbox-broker|sandbox-egress-proxy|sandbox-base|credential-gateway)\b`)
+	summaryDigestRE = regexp.MustCompile(`AITOWN_(HERMES|SANDBOX_BROKER|SANDBOX_EGRESS_PROXY|SANDBOX_BASE|CREDENTIAL_GATEWAY|HOUSEKEEPER_HUB|HOUSEKEEPER)_DIGEST=(sha256:[0-9a-f]{64})`)
+	signRefRE       = regexp.MustCompile(`REF:\s*(ghcr\.io/[^\s/@]+/aitown-(hermes|sandbox-broker|sandbox-egress-proxy|sandbox-base|credential-gateway|housekeeper-hub|housekeeper))@(sha256:[0-9a-f]{64})`)
+	jobEnvImageRE   = regexp.MustCompile(`\bIMAGE:\s*(hermes|sandbox-broker|sandbox-egress-proxy|sandbox-base|credential-gateway|housekeeper-hub|housekeeper)\b`)
 	jobEnvDigestRE  = regexp.MustCompile(`\bDIGEST:\s*(sha256:[0-9a-f]{64})\b`)
 	ghRunSlugRE     = regexp.MustCompile(`https://github\.com/([^/]+/[^/]+)/actions/runs/`)
 )
@@ -69,6 +72,10 @@ func (d *HubImageDigests) setImage(img, digest string) {
 		d.SandboxBase = digest
 	case "credential-gateway":
 		d.CredentialGateway = digest
+	case "housekeeper":
+		d.Housekeeper = digest
+	case "housekeeper-hub":
+		d.HousekeeperHub = digest
 	}
 }
 
@@ -276,6 +283,18 @@ func BuildHubCoreYAML(repoDir string, cfg config.Config, digests HubImageDigests
 	}
 	for k, v := range set {
 		entries[k] = v
+	}
+	// Optional keys: the Housekeeper images are opt-in. Absent keys leave compose on its placeholder default and the
+	// broker's housekeeper profile disabled.
+	for k, v := range map[string]string{
+		"AITOWN_HOUSEKEEPER_DIGEST":     digests.Housekeeper,
+		"AITOWN_HOUSEKEEPER_HUB_DIGEST": digests.HousekeeperHub,
+	} {
+		if validNonZeroDigest(v) {
+			entries[k] = v
+		} else {
+			delete(entries, k)
+		}
 	}
 	for k, rawVal := range entries {
 		s := fmt.Sprint(rawVal)

@@ -29,7 +29,7 @@ Use um checkout limpo, identidades SSH verificadas e uma URL HTTPS privada do Gi
 | `aitown release drill [--target hub\|spoke\|all] [--skip-backup] --json` | Dispara backups iniciais em Hub/Spoke e executa restore drills não destrutivos de SQLite por SSH fixado, registrando os timestamps em `setup-state.yaml`. |
 | `aitown release check --json` | Exige verificação aprovada, zero avisos na auditoria e bloqueio de SSH ativo e persistente. Uma verificação aprovada registra o fechamento do SSH como concluído em `setup-state.yaml`. CI, testes ponta a ponta e restauração de backups permanecem requisitos separados. |
 
-A implantação completa exige todos os perfis criptografados de `configure secrets list` exceto `spoke-cloudflared` quando não há túnel. Na primeira inicialização, `--bootstrap` permite adiar `hub-hermes-env`, `spoke-woodpecker` e `spoke-renovate`. Credenciais pendentes bloqueiam a release. Forneça-as após a disponibilidade do Forgejo, gere novo plano e obtenha aprovação para o novo hash.
+A implantação completa exige todos os perfis criptografados de `configure secrets list` exceto `spoke-cloudflared` quando não há túnel e os perfis opcionais `hub-housekeeper-*` do Factory Housekeeper opt-in ([runbook](runbooks/housekeeper.md)). Na primeira inicialização, `--bootstrap` permite adiar `hub-hermes-env`, `spoke-woodpecker` e `spoke-renovate`. Credenciais pendentes bloqueiam a release. Forneça-as após a disponibilidade do Forgejo, gere novo plano e obtenha aprovação para o novo hash.
 
 ## Comandos individuais de preparação e recuperação
 

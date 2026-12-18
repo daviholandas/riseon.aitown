@@ -26,8 +26,9 @@ type Profile struct {
 	Name        string `json:"name"`
 	Target      string `json:"target"` // hub | spoke
 	FilePath    string `json:"file_path"`
-	RemoteDest  string `json:"remote_dest"` // Hub env path or Spoke namespace/name
-	Kind        string `json:"kind"`        // hub-env | k8s-manifest
+	RemoteDest  string `json:"remote_dest"`        // Hub env path or Spoke namespace/name
+	Kind        string `json:"kind"`               // hub-env | k8s-manifest
+	Optional    bool   `json:"optional,omitempty"` // opt-in feature: absent locally is normal, never prompted by setup wizards
 	Description string `json:"description"`
 }
 
@@ -49,6 +50,10 @@ func defaultRunner(ctx context.Context, name string, args []string, stdin io.Rea
 // Catalog returns the canonical SOPS+age secret profiles for Hub and Spoke.
 func Catalog(repoDir string) []Profile {
 	secDir := filepath.Join(repoDir, "secrets")
+	return append(coreCatalog(secDir), housekeeperCatalog(secDir)...)
+}
+
+func coreCatalog(secDir string) []Profile {
 	return []Profile{
 		{
 			Name:        "hub-core",
@@ -281,6 +286,11 @@ func EncryptFile(ctx context.Context, runner CommandRunner, prof Profile, source
 	if err != nil {
 		return fmt.Errorf("read source %s: %w", sourcePath, err)
 	}
+	if IsHousekeeperProfile(prof.Name) {
+		if _, err := ValidateHousekeeperProfile(prof.Name, string(raw)); err != nil {
+			return err
+		}
+	}
 	if runner == nil {
 		runner = defaultRunner
 	}
@@ -358,11 +368,20 @@ func Apply(
 	}
 	var results []ApplyResult
 	var spokePending []spokeEntry
+	// Housekeeper profiles are validated together before anything is streamed, so a bad token pair or a stray key
+	// fails the whole apply instead of leaving the Hub half updated.
+	housekeeperPlain, err := decryptHousekeeperProfiles(ctx, runner, target, repoDir)
+	if err != nil {
+		return nil, err
+	}
 	for _, prof := range Catalog(repoDir) {
 		if target != "all" && prof.Target != target {
 			continue
 		}
 		if _, err := os.Stat(prof.FilePath); errors.Is(err, os.ErrNotExist) {
+			if prof.Optional {
+				continue
+			}
 			results = append(results, ApplyResult{
 				Profile: prof.Name,
 				Target:  prof.Target,
@@ -371,9 +390,21 @@ func Apply(
 			})
 			continue
 		}
-		plaintext, err := Decrypt(ctx, runner, prof.FilePath)
-		if err != nil {
-			return results, err
+		plaintext, cached := housekeeperPlain[prof.Name]
+		if !cached {
+			plaintext, err = Decrypt(ctx, runner, prof.FilePath)
+			if err != nil {
+				return results, err
+			}
+		}
+		if prof.Name == "hub-hermes-env" {
+			hermesVals, herr := hubEnvMap(plaintext)
+			if herr != nil {
+				return results, fmt.Errorf("format %s: %w", prof.Name, herr)
+			}
+			if err := rejectHousekeeperKeys(prof.Name, hermesVals); err != nil {
+				return results, err
+			}
 		}
 		// The gateway profile also yields the Hermes placeholder file; derive it before anything is streamed so a
 		// bad profile fails closed without touching either host file.
