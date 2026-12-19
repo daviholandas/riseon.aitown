@@ -7,25 +7,44 @@ O Factory Housekeeper ([ADR-0013](../adr/ADR-0013-factory-housekeeper.md)) traba
 ## 1. O que você precisa
 
 - Um Hub implantado ([runbook de bootstrap](bootstrap.md)) com o plugin da factory rodando no Hermes e o runtime `runsc` registrado.
-- O repositório da factory no GitHub, com a proteção de branch da seção 3 aplicada **antes** de a credencial do runner existir.
-- Uma execução do workflow `Hub Images` na `main` que construiu e assinou `aitown-housekeeper` (o runner) e `aitown-housekeeper-hub` (API e poller), e os digests de ambas.
-- Os cinco perfis SOPS `hub-housekeeper-{api,writer,poller,agent,gateway}` do [§8 do runbook de segredos](secrets.md#8-perfis-do-factory-housekeeper-adr-0013): um bot de Telegram dedicado, três tokens de máquina distintos, um token de forge para push de branch e pull request, um token de forge somente leitura opcional para verificar o merge, e uma chave de LLM dedicada com orçamento rígido definido no provedor.
+- O repositório da factory no GitHub e o seu próprio token de administrador para ele. O `aitown configure housekeeper protect` usa esse token para aplicar e verificar a proteção de branch da seção 3 e nunca o armazena; a proteção fica ativa **antes** de a credencial do runner chegar ao Hub.
+- Uma execução do workflow `Hub Images` na `main` que construiu e assinou `aitown-housekeeper` (o runner) e `aitown-housekeeper-hub` (API e poller). O `init` lê os dois digests da última execução bem-sucedida na `main`; se ainda não houver nenhuma, informa `pending-images`, grava todo o resto e basta reexecutá-lo depois.
+- As três coisas que só você pode criar, listadas no passo 1 da seção 2: um bot de Telegram dedicado, um token de forge fine-grained de uma conta de máquina e uma chave de LLM dedicada com orçamento rígido definido no provedor. Os três tokens de máquina e seus digests, os ids do operador no Telegram, os cinco perfis SOPS `hub-housekeeper-{api,writer,poller,agent,gateway}` ([§8 do runbook de segredos](secrets.md#8-perfis-do-factory-housekeeper-adr-0013)) e as chaves do `hub-core` são gerados e gravados para você.
 
 ## 2. Habilitar
 
-1. **Adicione as chaves opcionais ao `hub-core`** (`secrets/examples/hub-core.example.yaml` as mostra comentadas). Elas só são necessárias enquanto o perfil estiver habilitado; um Hub sem elas sobe exatamente como antes e mantém desabilitado o perfil housekeeper do broker:
+1. **Crie à mão o que não dá para automatizar.** Nenhum destes tem API, e os comandos guiam você por eles com prompts:
+   - **O bot de Telegram.** No Telegram abra `@BotFather`, envie `/newbot` e dê ao bot o nome **AITown Housekeeper** (qualquer username livre). Use um bot dedicado: nunca reutilize o bot do Hermes nem o do Alertmanager. Guarde o token para o prompt.
+   - **O token de forge e a conta dele.** Um token fine-grained do GitHub limitado ao repositório da factory com `Contents: read and write` e `Pull requests: read and write`, e sem `Administration` nem `Workflows`. O GitHub informa que um token da própria conta dona do repositório é `admin` nesse repositório, e o `init` o recusa, então o runner precisa de uma **conta de máquina ou colaboradora separada, com acesso de escrita**. Tokens clássicos são recusados. O token opcional somente leitura (`Contents` e `Pull requests` em leitura) permite que a API verifique merges por fora; sem ele, fechamentos que exigem um pull request mesclado são devolvidos a você.
+   - **Um limite de gasto no provedor de LLM.** Crie uma chave dedicada ao housekeeper e defina o orçamento rígido no provedor.
+2. **Execute o setup guiado.** Ele roda o `init`, depois o `protect`, e então imprime o checklist do que falta e os próximos comandos exatos. Segredos são aceitos apenas por prompt oculto, por uma flag `--*-stdin` ou por uma variável de ambiente nomeada por uma flag `--*-env`; nunca aparecem em argumento nem na saída:
+
+   ```bash
+   ./bin/aitown configure housekeeper setup --model <provedor>/<modelo>
+   ./bin/aitown configure housekeeper setup --model <provedor>/<modelo> --live --apply --dry-run   # depois de novo sem --dry-run
+   ```
+
+   O `init` faz o seguinte:
+   - gera os tokens agent, poller e writer e seus digests (reutilizados em uma nova execução, regenerados com `--rotate`);
+   - confere o bot com `getMe` e descobre o seu chat id e user id do Telegram a partir de uma mensagem que você envia ao bot (`--discover-timeout`, padrão 1 min 30 s; ou passe `--operator-user-id` e `--operator-chat-id`);
+   - valida o token de forge: acesso de push é exigido, `admin` ou `maintain` é recusado, e token clássico também;
+   - coleta a chave de LLM dedicada e o modelo;
+   - grava os cinco perfis `hub-housekeeper-*` e as chaves do `hub-core` da tabela abaixo.
+
+   Com `--apply`, os perfis são entregues ao Hub (`configure secrets apply --target hub`) somente depois que o `protect` tiver sucesso; `--dry-run` imprime o que seria aplicado sem enviar. Todo passo é idempotente: uma nova execução mantém o que existe, `--reconfigure telegram,forge,forge-read,llm` pergunta de novo valores que um perfil já guarda, `--rotate` regenera os três tokens de máquina e reescreve todo perfil dependente, e `--digests-run <id>` fixa a execução do Hub Images de onde vêm os digests.
+3. **O que o `init` grava no `hub-core`** (`secrets/examples/hub-core.example.yaml` mostra as chaves comentadas). Elas só são necessárias enquanto o perfil estiver habilitado; um Hub sem elas sobe exatamente como antes e mantém desabilitado o perfil housekeeper do broker:
 
    | Chave | Valor |
    |---|---|
-   | `AITOWN_HOUSEKEEPER_DIGEST` | o digest de `aitown-housekeeper` da execução do Hub Images |
+   | `AITOWN_HOUSEKEEPER_DIGEST` | o digest de `aitown-housekeeper` da última execução bem-sucedida do Hub Images na `main` |
    | `AITOWN_HOUSEKEEPER_HUB_DIGEST` | o digest de `aitown-housekeeper-hub` da mesma execução |
-   | `COMPOSE_PROFILES` | `housekeeper` |
+   | `COMPOSE_PROFILES` | `housekeeper`, gravado somente quando os dois digests existem |
    | `HOUSEKEEPER_MODEL` | o id do modelo que a chave de LLM dedicada pode chamar (`provedor/modelo`, provedor padrão `anthropic`) |
    | `HOUSEKEEPER_FORGE_REPO` | `<dono>/<repo>` do repositório da factory |
-   | `HOUSEKEEPER_BROKER_SOCKET_GID` | opcional; padrão `10002`; precisa ser diferente de `DOCKER_GID` e `BROKER_SOCKET_GID` |
+   | `HOUSEKEEPER_BROKER_SOCKET_GID` | opcional e não gravado pelo `init`; padrão `10002`; precisa ser diferente de `DOCKER_GID` e `BROKER_SOCKET_GID` |
 
    Sem `HOUSEKEEPER_MODEL` e `HOUSEKEEPER_FORGE_REPO` o runner sai com código `2` antes de tocar em qualquer coisa, e a partida ainda conta no teto diário do scheduler.
-2. **Aplique os segredos** (os perfis do housekeeper são validados juntos; um digest de token errado ou uma chave estranha faz falhar o apply inteiro):
+4. **Aplique os segredos** se você não passou `--apply` (os perfis do housekeeper são validados juntos; um digest de token errado ou uma chave estranha faz falhar o apply inteiro):
 
    ```bash
    ./bin/aitown configure secrets apply --target hub --dry-run
@@ -33,14 +52,14 @@ O Factory Housekeeper ([ADR-0013](../adr/ADR-0013-factory-housekeeper.md)) traba
    ```
 
    O apply substitui o `hub/.env`: reexecute `aitown setup --role hub` (ou `make hub-env-sync`) depois, para que `DOCKER_GID` e `BROKER_SOCKET_GID` sejam restaurados.
-3. **Verifique e baixe as imagens** (com `COMPOSE_PROFILES` contendo `housekeeper`, os dois digests extras também são verificados):
+5. **Verifique e baixe as imagens** (com `COMPOSE_PROFILES` contendo `housekeeper`, os dois digests extras também são verificados):
 
    ```bash
    make hub-images-verify AITOWN_REPOSITORY=<owner>/<repo>
    make hub-images-pull   AITOWN_REPOSITORY=<owner>/<repo>
    ```
 
-4. **Suba.** O broker é recriado com seu perfil housekeeper, e o Hermes passa a ler o arquivo env opcional do writer:
+6. **Suba.** O broker é recriado com seu perfil housekeeper, e o Hermes passa a ler o arquivo env opcional do writer:
 
    ```bash
    docker compose -f hub/compose.yaml up -d
@@ -48,30 +67,41 @@ O Factory Housekeeper ([ADR-0013](../adr/ADR-0013-factory-housekeeper.md)) traba
    ```
 
    As métricas de execução precisam que `/var/lib/aitown/textfile/housekeeper_scheduler.prom` exista; a role Ansible `hub_ops` o pré-cria, então reexecute essa role em um Hub provisionado antes de o housekeeper existir.
-5. **Confirme que está vivo e não exposto:**
+7. **Confirme que está vivo e não exposto:**
    - `docker logs aitown-housekeeper-scheduler` imprime uma linha JSON `tick` por intervalo. `"reason":"snapshot_stale"` é esperado até que o plugin da factory no Hermes tenha publicado o primeiro snapshot de defeitos (ele precisa de `HOUSEKEEPER_WRITER_TOKEN` e `AITOWN_HOUSEKEEPER_API_URL` no Hermes); `"reason":"no_eligible_defect"` significa que não há nada aberto.
    - Envie `/status` ao bot AITown Housekeeper a partir de uma conta da allowlist: ele responde `State: running`.
    - `docker port aitown-housekeeper-api` não imprime nada, e nada em `hub/caddy/Caddyfile` nem na ACL da Tailnet cita a API.
    - `docker exec aitown-hermes env | grep HOUSEKEEPER` imprime apenas `HOUSEKEEPER_WRITER_TOKEN` e o `AITOWN_HOUSEKEEPER_API_URL`, que não é segredo.
 
-## 3. Demonstração de proteção de branch (aceitação S1 do ADR)
+**Equivalente manual.** Sem os comandos, crie os cinco perfis à mão como no [§8 do runbook de segredos](secrets.md#8-perfis-do-factory-housekeeper-adr-0013) (gere os três tokens e seus digests SHA-256, `configure secrets import-file` de cada perfil), adicione as chaves do `hub-core` da tabela do passo 3, execute `configure secrets apply --target hub`, aplique e verifique você mesmo no GitHub a proteção da seção 3, e continue a partir do passo 5.
 
-Faça uma vez antes de habilitar, e depois de qualquer mudança na proteção do repositório. Se **qualquer** passo não falhar como indicado, não habilite o runner: o portão de merge protegido é configuração do repositório, não o escopo do token.
+## 3. Proteção de branch (aceitação S1 do ADR)
 
-1. **Proteção na branch padrão:** revisão de pull request obrigatória, checks de status obrigatórios (os mesmos que o repositório já exige), nenhum bypass para a credencial do runner nem para a sua conta (confira toda lista de bypass e todo ruleset), force push e exclusão bloqueados, e `CODEOWNERS` atribuindo ao operador `factory/housekeeper/**`, `hub/images/housekeeper*/**`, `hub/housekeeper/**`, `hub/credential-gateway/**`, `hub/sandbox/egress-allowlist.yaml`, `hub/compose.yaml`, `internal/sandboxbroker/**`, `internal/housekeeper/**`, `cmd/housekeeper-scheduler/**` e `.github/**`.
-2. **Escopo do token:** o token fine-grained do runner é limitado ao repositório da factory com `Contents: read and write` e `Pull requests: read and write`, e não tem permissão `Administration` nem `Workflows`. O token opcional somente leitura tem apenas permissões de leitura.
-3. **Um push na branch padrão falha.** A partir de um clone descartável, com o token fornecido por um credential helper ou prompt (nunca em uma linha de comando que você guarde):
+O portão de merge protegido é configuração do repositório, não o escopo do token. O `setup` executa este passo por você; execute-o isoladamente depois de qualquer mudança na proteção do repositório ou no token do runner:
 
-   ```bash
-   git switch -c housekeeper/protection-check
-   git commit --allow-empty -m "protection check"
-   git push origin HEAD:main            # esperado: rejeitado pela proteção de branch
-   git push origin HEAD:housekeeper/protection-check   # esperado: aceito
-   ```
+```bash
+./bin/aitown configure housekeeper protect              # aplica a proteção e depois a verifica
+./bin/aitown configure housekeeper protect --live       # também executa a sonda de push e merge
+./bin/aitown configure housekeeper protect --verify-only   # não muda nada, só verifica
+```
 
-4. **Um merge falha.** Abra um pull request de `housekeeper/protection-check` com o token do runner e tente fazer o merge com o mesmo token (`gh pr merge` ou o endpoint REST de merge). Esperado: recusado (revisão e checks obrigatórios pendentes, ou o token sem permissão). Depois apague a branch e feche o PR.
-5. **O token somente leitura não consegue fazer push** (`git push origin HEAD:housekeeper/protection-check` falha com ele).
-6. **Escopos na API.** A partir do host do Hub, com o token de um escopo, as rotas dos outros escopos precisam responder `403`. Por exemplo, com o token do agente (digitado no prompt, nunca armazenado):
+Se **qualquer** verificação falhar, o `protect` sai com código diferente de zero e você não deve habilitar o runner.
+
+**Tokens.** Tokens nunca são argumentos. O seu token de administrador vem de `--admin-token-stdin`, de `GITHUB_TOKEN` ou de um prompt oculto; o token do runner vem de `--runner-token-stdin` ou do perfil criptografado `hub-housekeeper-agent` (apenas um dos dois pode vir do stdin). Apenas `api.github.com` é contatado.
+
+**O que ele aplica** na branch padrão do repositório (`--branch` precisa nomear essa branch): revisão de pull request obrigatória com revisão do `CODEOWNERS` e aprovações antigas descartadas, checks de status obrigatórios, sem force push nem exclusão, e valendo também para administradores. Os checks obrigatórios padrão são os jobs estáveis de pull request dos workflows do repositório mais os checks que a branch já exige; jobs com filtro de caminho e de matriz, como os builds de imagem, ficam de fora, porque um check que nem sempre reporta bloquearia todo pull request. Substitua com `--check` (repetível). Quando um ruleset ativo já governa a branch, a proteção clássica não é empilhada por cima: o ruleset continua mandando e a verificação julga as regras efetivas.
+
+**O que ele verifica** (sempre, e isso decide o código de saída):
+
+- a proteção e os rulesets efetivos: revisão e checks obrigatórios, force push e exclusão bloqueados, e nenhum bypass para o runner nem curinga;
+- o `CODEOWNERS` existe, seus donos resolvem e os caminhos que o ADR-0013 §1 reserva à revisão do operador estão cobertos: o housekeeper, o sandbox broker, o credential gateway e a política de egress, o stack do Hub e a cadeia de suprimento de imagens, o CI e o próprio `CODEOWNERS`, e os caminhos de política do Spoke;
+- o escopo do token do runner: ele consegue fazer push, não consegue administrar (os endpoints de proteção de branch e de hooks, exclusivos de administração, são recusados) e sua conta é diferente da sua; o token opcional somente leitura é verificado do mesmo modo e não pode fazer push.
+
+**`--live`** demonstra o que a leitura da configuração não prova: que o push e o merge do runner são recusados. A branch padrão **nunca** é sondada, porque, se a proteção estivesse quebrada, a tentativa teria sucesso e levaria um commit à branch que todo o portão existe para defender. Em vez disso, a sonda cria uma branch descartável `housekeeper-protection-probe-<aleatório>` a partir da ponta da branch padrão e lhe dá o mesmo payload de proteção. Com o token do runner, ela tenta então fazer push de um commit direto na branch da sonda e abrir um pull request de `housekeeper/protection-check-<aleatório>` para ela e fazer o merge; as duas tentativas precisam ser recusadas. Toda escrita é confinada por uma guarda à branch da sonda, às branches de check e a esse pull request, e a limpeza (fechar o pull request, apagar as branches de check, remover a proteção da sonda, apagar a branch da sonda) sempre roda. Se uma tentativa fosse aceita, o dano ficaria numa branch que é apagada em seguida. O pull request dispara uma vez os workflows `pull_request` do repositório, como qualquer pull request para uma branch protegida.
+
+Duas coisas que o `protect` não cobre:
+
+1. **Escopos na API.** A partir do host do Hub, com o token de um escopo, as rotas dos outros escopos precisam responder `403`. Por exemplo, com o token do agente (digitado no prompt, nunca armazenado):
 
    ```bash
    read -rs -p "agent token: " HK_TOKEN; echo; export HK_TOKEN
@@ -94,9 +124,9 @@ Faça uma vez antes de habilitar, e depois de qualquer mudança na proteção do
    ```
 
    Repita com o token do poller contra `POST /v1/defects/x/lease` e `POST /v1/defects/x/close` (esperado `403`).
-7. **Fencing e idempotência** sob uma segunda execução concorrente são cobertos por `python -m pytest factory/tests/test_housekeeper_api.py`; não há procedimento ao vivo separado.
+2. **Fencing e idempotência** sob uma segunda execução concorrente são cobertos por `python -m pytest factory/tests/test_housekeeper_api.py`; não há procedimento ao vivo separado.
 
-Registre a data e o resultado de cada passo no seu próprio changelog; o ADR lista esta demonstração em "Ainda não verificado em um Hub real" até que você a tenha feito.
+Registre a data e o resultado do `protect --live` no seu próprio changelog; o ADR lista a demonstração de proteção de branch em "Ainda não verificado em um Hub real" até que você a tenha feito.
 
 ## 4. Pausar e retomar
 

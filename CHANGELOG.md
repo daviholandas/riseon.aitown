@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (Factory Housekeeper guided setup, ADR-0013)
+- **`aitown configure housekeeper setup|init|protect`:** `init` generates the three machine tokens and digests, discovers the operator's Telegram ids, validates the forge token (push yes, admin/maintain no, classic refused), writes the five `hub-housekeeper-*` profiles and the `hub-core` keys (`COMPOSE_PROFILES` only once both image digests exist; otherwise `pending-images` and a rerun), idempotent, with `--rotate` and `--apply [--dry-run]`; `protect` applies and verifies GitHub branch protection with your administrator token (`--live` runs the push and merge probe on a throwaway branch, never the default branch) and exits non-zero on failure; `setup` runs both and lists what stays manual (BotFather bot, fine-grained forge token and machine account, provider spend limit). Documented in the [housekeeper runbook](docs/en/runbooks/housekeeper.md).
+
 ### Added (Factory Housekeeper secrets, ADR-0013)
 - **Optional SOPS profiles:** `hub-housekeeper-api`, `-writer`, `-poller`, `-agent` and `-gateway` (examples in `secrets/examples/`). Each streams to its own Hub env file under `/opt/aitown/hub/housekeeper/` (the writer token to Hermes' optional `hermes/housekeeper-writer.env`) and accepts only its own keys. `secrets apply` checks the token digests against the tokens, refuses a Telegram bot shared with Hermes and a push token reused as the read token, and `hub-hermes-env` and `hub-credential-gateway` refuse housekeeper keys. The wizards never prompt for them; the runbook (EN/pt-BR) adds the manual BotFather step that creates the "AITown Housekeeper" bot.
 

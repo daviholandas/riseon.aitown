@@ -81,7 +81,7 @@ Tudo acima é coberto apenas por testes unitários e verificações estáticas. 
 
 - um container runner criado pelo perfil do broker sob gVisor (`runsc`) em um host Docker real, incluindo a rede com hosts fixados;
 - folga do Hub com workers de produto e Hermes rodando, e o custo medido de uma execução;
-- a demonstração de proteção de branch do §1: um push e um merge na branch padrão com a credencial do runner precisam falhar;
+- a demonstração de proteção de branch do §1: um push e um merge com a credencial do runner precisam ser ambos recusados (`aitown configure housekeeper protect --live` a executa em uma branch descartável protegida com o mesmo payload e nunca escreve na branch padrão; ainda não foi executada contra um repositório real);
 - a janela de retenção de atualizações do Telegram;
 - o benchmark de omp contra o Hermes (§8);
 - o comportamento concorrente do plugin escritor: aplicar intenções no banco do Kanban enquanto o dispatcher do Hermes roda.
@@ -268,7 +268,7 @@ O benchmark compara omp e Hermes em uma tarefa equivalente: o mesmo defeito de f
 | Fatia | Conteúdo | Depende de |
 |---|---|---|
 | S0 | Verificação das precondições: omp não interativo e seu empacotamento e superfície de controle, medição da folga do Hub, viabilidade do scheduler, forge e demonstração do merge protegido, checks exigidos e seu caminho de status somente leitura, concorrência no Kanban, canal do Telegram, caminho de rede. **Aceitação: toda precondição ou vale com evidência ou tem um padrão explícito de falha fechada; se as precondições do omp não valerem, esta ADR não é implementada.** | — |
-| S1 | Contrato da API de defeitos, armazenamento de estado durável, intents e caminho de escrita única no plugin; decisão de hospedagem (A ou B); transporte apenas interno; perfis `hub-housekeeper-api` e `hub-housekeeper-writer`. Aceitação: um push e um merge no branch padrão com a credencial do runner falham; o token do agente é rejeitado em toda rota de operador, de controle e do writer; a API é inalcançável de fora do Hub; fencing e idempotência se comportam sob uma segunda execução concorrente | S0 |
+| S1 | Contrato da API de defeitos, armazenamento de estado durável, intents e caminho de escrita única no plugin; decisão de hospedagem (A ou B); transporte apenas interno; perfis `hub-housekeeper-api` e `hub-housekeeper-writer`. Aceitação (`aitown configure housekeeper protect`, com `--live` para a sonda de push e merge): um push e um merge no branch padrão com a credencial do runner falham; o token do agente é rejeitado em toda rota de operador, de controle e do writer; a API é inalcançável de fora do Hub; fencing e idempotência se comportam sob uma segunda execução concorrente | S0 |
 | S2 | Bot do Hub, fila de atenção e Torre de Controle cientes do lease, incluindo invalidação do lease em transições do operador e o estado adiado | estado do S1 |
 | S3 | Imagem do runner, renderizador de tarefa, playbooks, admissão do scheduler, ciclo de vida e reaping, orçamentos, política de verificações focadas, adiamento de verificações pesadas para a CI do Spoke, métricas de execução. Aceitação: uma execução não consegue ampliar os próprios limites; uma admissão recusada não cria container; uma execução com checks indisponíveis reporta correção não verificada | S0, S1 |
 | S4 | Bot AITown Housekeeper: poller independente do agente, prova de autorização, templates e botões fixos, notificações | S1, S3 |

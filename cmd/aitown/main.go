@@ -1010,7 +1010,7 @@ func init() {
 	gitopsCmd.AddCommand(gitopsRenderCmd, gitopsRenderHeadscaleCmd)
 	skillsCmd.AddCommand(capabilitiesCmd, skillsInstallCmd)
 	registerReleaseCommands()
-	configureCmd.AddCommand(configCmd, providerCmd, hostKeyCmd, tailnetCmd, secretsCmd)
+	configureCmd.AddCommand(configCmd, providerCmd, hostKeyCmd, tailnetCmd, secretsCmd, housekeeperCommand())
 
 	rootCmd.AddGroup(
 		&cobra.Group{ID: groupSetup, Title: "Set up (start here):"},

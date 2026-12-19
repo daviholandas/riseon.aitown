@@ -284,3 +284,25 @@ func TestHardenDefaultsToSecurityContextWhenNoChecksGiven(t *testing.T) {
 		}
 	}
 }
+
+// The GitHub payload must close force pushes and deletion explicitly and carry no push restriction or bypass
+// allowance, because PUT replaces the whole rule and a hand-made weaker rule must not survive it.
+func TestGitHubProtectionPayloadBlocksForcePushDeletionAndBypass(t *testing.T) {
+	p, applied := GitHubProtectionPayload(Options{RequiredChecks: []string{"validate"}, RequireReviews: 2, RequireCodeOwnerReviews: true})
+	if p["enforce_admins"] != true || p["allow_force_pushes"] != false || p["allow_deletions"] != false {
+		t.Fatalf("payload: %v", p)
+	}
+	if v, present := p["restrictions"]; !present || v != nil {
+		t.Fatalf("restrictions must be an explicit null: %v", p)
+	}
+	rv := p["required_pull_request_reviews"].(map[string]any)
+	if rv["required_approving_review_count"] != 2 || rv["require_code_owner_reviews"] != true || rv["dismiss_stale_reviews"] != true {
+		t.Fatalf("reviews: %v", rv)
+	}
+	if _, present := rv["bypass_pull_request_allowances"]; present {
+		t.Fatalf("no bypass allowance may be set: %v", rv)
+	}
+	if len(applied) != 1 || applied[0] != "require_code_owner_reviews" {
+		t.Fatalf("applied: %v", applied)
+	}
+}
