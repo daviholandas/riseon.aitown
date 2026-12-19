@@ -46,6 +46,7 @@ func housekeeperProtectCommand() *cobra.Command {
 		adminStdin, runnerStdin bool
 		live, verifyOnly        bool
 		checks                  []string
+		reviews                 int
 	)
 	cmd := &cobra.Command{
 		Use: "protect", Args: cobra.NoArgs,
@@ -54,13 +55,19 @@ func housekeeperProtectCommand() *cobra.Command {
 			"CODEOWNERS review, required status checks, no force pushes or deletions, enforced for administrators, stale approvals dismissed) " +
 			"and then verifies it. Verification always runs and decides the exit status: the effective protection and rulesets (no bypass for the " +
 			"runner or a wildcard), CODEOWNERS (exists, owners resolve, protected paths covered) and the runner token scope (can push, cannot " +
-			"administer). With --live it also demonstrates, on a throwaway probe branch protected with the same payload, that the runner token's push " +
-			"and merge are refused; the default branch is never written by that probe.\n\n" +
+			"administer: proven by capability probes, because a repository owner's own fine-grained token always reads as admin). With --live it also demonstrates, on a throwaway probe branch protected with the same payload, that the runner token's push " +
+			"is refused and, when the accounts differ, its merge too (in single-owner mode the merge is recorded as a finding); the default " +
+			"branch is never written by that probe.\n\n" +
 			"Tokens are never accepted as arguments: the administrator token comes from --admin-token-stdin, the GITHUB_TOKEN variable or a hidden " +
 			"prompt; the runner token from --runner-token-stdin or the encrypted hub-housekeeper-agent profile. Only one of the two may come from " +
 			"stdin. Only api.github.com is contacted. The default required checks are the stable pull-request jobs of the repository's workflows " +
 			"(path-filtered and matrix jobs, such as the image builds, are not required because a check that does not always report would block " +
-			"every pull request); override with --check.",
+			"every pull request); override with --check.\n\n" +
+			"Single-owner mode: when the runner token is a fine-grained token of the same account as the administrator token (a repository " +
+			"with one owner), the runner could merge its own pull request, and GitHub never lets an author approve their own pull request. " +
+			"The default then requires a pull request with no required approval (--require-reviews 0, no CODEOWNERS approval); the merge " +
+			"gate is you merging manually. A separate machine account or a GitHub App restores a technical merge gate. An explicit " +
+			"--require-reviews always wins.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if adminStdin && runnerStdin {
 				return errors.New("--admin-token-stdin and --runner-token-stdin cannot both read stdin: pass the runner token from the encrypted profile, or set GITHUB_TOKEN for the administrator token")
@@ -111,8 +118,12 @@ func housekeeperProtectCommand() *cobra.Command {
 				}
 			}
 
+			var requireReviews *int
+			if cmd.Flags().Changed("require-reviews") {
+				requireReviews = &reviews
+			}
 			rep, err := housekeeperprotect.Run(ctx, housekeeperprotect.Options{
-				Owner: owner, Repo: repo, Branch: branch,
+				Owner: owner, Repo: repo, Branch: branch, RequireReviews: requireReviews,
 				AdminToken: adminTok, RunnerToken: runnerTok, ReadToken: readTok, ReadTokenNote: readNote,
 				RequiredChecks: checks, VerifyOnly: verifyOnly, Live: live,
 				BaseURL: housekeeperProtectAPIBase,
@@ -139,7 +150,8 @@ func housekeeperProtectCommand() *cobra.Command {
 	f.BoolVar(&adminStdin, "admin-token-stdin", false, "Read your administrator token from stdin (otherwise GITHUB_TOKEN, or a hidden prompt on a terminal)")
 	f.BoolVar(&runnerStdin, "runner-token-stdin", false, "Read the runner (HOUSEKEEPER_FORGE_TOKEN) token from stdin instead of the encrypted hub-housekeeper-agent profile")
 	f.StringArrayVar(&checks, "check", nil, "Required status check context (repeatable); default: the stable pull-request jobs of the repository's workflows plus the checks already required")
-	f.BoolVar(&live, "live", false, "Also demonstrate on a throwaway probe branch that the runner token cannot push or merge (never writes the default branch)")
+	f.IntVar(&reviews, "require-reviews", 1, "Approving reviews to require (0-6). Default: 1, or 0 in single-owner mode (the runner token belongs to the administrator account)")
+	f.BoolVar(&live, "live", false, "Also demonstrate on a throwaway probe branch that the runner token cannot push or (with distinct accounts) merge (never writes the default branch)")
 	f.BoolVar(&verifyOnly, "verify-only", false, "Do not change anything: only verify")
 	return cmd
 }

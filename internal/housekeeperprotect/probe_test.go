@@ -307,3 +307,43 @@ func TestProbeGuardRefusesEverythingOutsideTheProbe(t *testing.T) {
 		t.Error("a colliding default branch name must refuse every write")
 	}
 }
+
+func TestLiveProbeSingleOwnerRecordsTheMergeAsAFindingNotAGuarantee(t *testing.T) {
+	for name, merge := range map[string]func(r rec) (int, any, bool){
+		"merge refused": nil,
+		"merge succeeds": func(r rec) (int, any, bool) {
+			if strings.HasSuffix(r.Path, "/merge") {
+				return 200, map[string]any{"merged": true}, true
+			}
+			return 0, nil, false
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFake(t)
+			f.override = merge
+			f.protectedGood()
+			o := ownerRunner(f)
+			o.VerifyOnly, o.Live, o.ReadToken = true, true, readTok
+			rep := mustRun(t, o)
+			if rep.Failed() {
+				b, _ := json.MarshalIndent(rep, "", " ")
+				t.Fatalf("%s", b)
+			}
+			a := assertionOf(t, rep, StepLive, "runner-merge-finding")
+			if !a.Passed || !strings.Contains(a.Detail, "not a guarantee") {
+				t.Fatalf("%+v", a)
+			}
+			for _, x := range stepOf(t, rep, StepLive).Assertions {
+				if x.Name == "runner-merge-rejected" {
+					t.Fatal("the strict merge assertion must not be used when the accounts are the same")
+				}
+			}
+			// Everything else stays strict: the direct push is still refused and the probe still cleans up.
+			if p := assertionOf(t, rep, StepLive, "runner-push-rejected"); !p.Passed {
+				t.Fatalf("%+v", p)
+			}
+			assertNoDefaultBranchWrite(t, f)
+			assertCleanedUp(t, f)
+		})
+	}
+}

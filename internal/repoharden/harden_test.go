@@ -306,3 +306,20 @@ func TestGitHubProtectionPayloadBlocksForcePushDeletionAndBypass(t *testing.T) {
 		t.Fatalf("applied: %v", applied)
 	}
 }
+
+func TestGitHubProtectionPayloadZeroReviewsStillRequiresAPullRequest(t *testing.T) {
+	p, _ := GitHubProtectionPayload(Options{RequiredChecks: []string{"validate"}, RequireReviews: 0})
+	rv, ok := p["required_pull_request_reviews"].(map[string]any)
+	if !ok {
+		t.Fatalf("a zero approval count must still emit required_pull_request_reviews (a pull request stays required): %v", p)
+	}
+	if n, present := rv["required_approving_review_count"]; !present || n != 0 {
+		t.Fatalf("count must be an explicit 0, got %v", rv)
+	}
+	if _, present := rv["require_code_owner_reviews"]; present {
+		t.Fatalf("code owner review is opt-in: %v", rv)
+	}
+	if p["enforce_admins"] != true || p["allow_force_pushes"] != false || p["allow_deletions"] != false {
+		t.Fatalf("%v", p)
+	}
+}

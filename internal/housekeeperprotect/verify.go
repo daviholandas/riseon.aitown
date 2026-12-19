@@ -79,7 +79,9 @@ func flagOn(f *enabledFlag) bool { return f != nil && f.Enabled }
 
 // preserveInto copies the stricter or unrelated settings of an existing rule into the payload so PUT (which replaces
 // the whole rule) never silently loosens them, and returns the bypass allowances it deliberately drops.
-func (p *protection) preserveInto(payload map[string]any) (dropped []string) {
+// carryReviews keeps a higher existing approving-review count; it is false when the count was derived by default
+// (single-owner mode), where an old count of 1 would deadlock the owner and the replacing PUT must lower it.
+func (p *protection) preserveInto(payload map[string]any, carryReviews bool) (dropped []string) {
 	for key, f := range map[string]*enabledFlag{
 		"required_linear_history":          p.RequiredLinearHistory,
 		"required_conversation_resolution": p.RequiredConversationResolution,
@@ -92,7 +94,7 @@ func (p *protection) preserveInto(payload map[string]any) (dropped []string) {
 		}
 	}
 	if rv, ok := payload["required_pull_request_reviews"].(map[string]any); ok && p.RequiredPullRequestReviews != nil {
-		if n := p.RequiredPullRequestReviews.RequiredApprovingReviewCount; n > rv["required_approving_review_count"].(int) {
+		if n := p.RequiredPullRequestReviews.RequiredApprovingReviewCount; carryReviews && n > rv["required_approving_review_count"].(int) {
 			rv["required_approving_review_count"] = n
 		}
 		if l := p.RequiredPullRequestReviews.BypassPullRequestAllowances; !l.empty() {
@@ -131,7 +133,7 @@ func (p *protection) matches(payload map[string]any) bool {
 		return false
 	}
 	pr := p.RequiredPullRequestReviews
-	if pr.RequiredApprovingReviewCount != rv["required_approving_review_count"] || !pr.RequireCodeOwnerReviews ||
+	if pr.RequiredApprovingReviewCount != rv["required_approving_review_count"] || pr.RequireCodeOwnerReviews != (rv["require_code_owner_reviews"] == true) ||
 		!pr.DismissStaleReviews || !pr.BypassPullRequestAllowances.empty() {
 		return false
 	}
@@ -241,6 +243,9 @@ type staticInput struct {
 	rulesUnread []string // rulesets whose bypass list could not be read
 	runnerLogin string
 	runnerKnown bool
+	// singleOwner: the runner token belongs to the administrator account, so GitHub never lets it (the PR author)
+	// be approved by the operator: no review count or CODEOWNERS approval can be required without blocking them.
+	singleOwner bool
 }
 
 type rulesetPR struct {
@@ -304,18 +309,27 @@ func evaluate(in staticInput) []Assertion {
 	protected := in.classic != nil || len(in.rules) > 0
 	add("protected", protected, ifElse(protected, "the branch has classic protection or an active ruleset", "the branch has no protection at all"))
 
-	approvals, codeOwner, dismiss := 0, false, false
+	approvals, codeOwner, dismiss, prRequired := 0, false, false, false
 	if in.classic != nil && in.classic.RequiredPullRequestReviews != nil {
+		prRequired = true
 		pr := in.classic.RequiredPullRequestReviews
 		approvals, codeOwner, dismiss = pr.RequiredApprovingReviewCount, pr.RequireCodeOwnerReviews, pr.DismissStaleReviews
 	}
 	for _, p := range in.prRules() {
+		prRequired = true
 		approvals = max(approvals, p.Count)
 		codeOwner = codeOwner || p.CodeOwner
 		dismiss = dismiss || p.DismissOnPush
 	}
-	add("required-review", approvals >= 1, fmt.Sprintf("required approving reviews: %d (need at least 1)", approvals))
-	add("code-owner-review", codeOwner, ifElse(codeOwner, "CODEOWNERS review is required", "CODEOWNERS review is not required: protected paths could merge without the operator"))
+	if in.singleOwner {
+		add("required-review", prRequired, fmt.Sprintf("single-owner mode: a pull request is required, approving reviews: %d (the PR author cannot approve; you merge manually)", approvals))
+		add("code-owner-review", codeOwner || approvals == 0, ifElse(codeOwner, "CODEOWNERS review is required",
+			ifElse(approvals == 0, "single-owner mode: CODEOWNERS review cannot be required (the owner is the PR author and the only code owner)",
+				"CODEOWNERS review is not required: protected paths could merge without the operator")))
+	} else {
+		add("required-review", approvals >= 1, fmt.Sprintf("required approving reviews: %d (need at least 1)", approvals))
+		add("code-owner-review", codeOwner, ifElse(codeOwner, "CODEOWNERS review is required", "CODEOWNERS review is not required: protected paths could merge without the operator"))
+	}
 	add("stale-approvals-dismissed", dismiss, ifElse(dismiss, "new pushes dismiss stale approvals", "stale approvals are not dismissed on new pushes"))
 
 	checks := in.checks()
@@ -398,7 +412,7 @@ func (r *run) verifyProtection(ctx context.Context) {
 		return
 	}
 	login, known := r.runnerIdentity(ctx)
-	in := staticInput{classic: cur, rules: rules, runnerLogin: login, runnerKnown: known}
+	in := staticInput{classic: cur, rules: rules, runnerLogin: login, runnerKnown: known, singleOwner: r.singleOwner(ctx)}
 	if len(rules) > 0 {
 		in.rulesBypass, in.rulesUnread = r.rulesetBypass(ctx, rules)
 	}

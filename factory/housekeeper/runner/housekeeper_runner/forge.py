@@ -1,6 +1,7 @@
 """Forge REST client (GitHub): open a pull request and read its state with the branch-push + PR token.
 
-The token cannot merge (ADR-0013 §1 gate: protected merge); this client has no merge call by design.
+This client has no merge call by design (ADR-0013 §1: the operator merges). With a machine account the token cannot
+merge; in single-owner mode the token's account could, so the absence of a merge call here is what keeps the merge manual.
 """
 from __future__ import annotations
 

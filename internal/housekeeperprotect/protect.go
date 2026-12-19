@@ -61,6 +61,11 @@ type Options struct {
 	ReadToken     string
 	ReadTokenNote string
 
+	// RequireReviews is the number of approving reviews to require. Nil means the default: 1, or 0 in single-owner
+	// mode (the runner token belongs to the administrator account), where GitHub forbids the PR author from approving
+	// and a required review would deadlock the operator. An explicit value always wins.
+	RequireReviews *int
+
 	// RequiredChecks overrides the status contexts to require. Empty: the stable jobs of the default branch's
 	// workflows plus the contexts the existing protection already requires.
 	RequiredChecks []string
@@ -160,6 +165,9 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 	}
 	if opts.AdminToken == opts.RunnerToken || (opts.ReadToken != "" && opts.AdminToken == opts.ReadToken) || (opts.RunnerToken != "" && opts.RunnerToken == opts.ReadToken) {
 		return nil, errors.New("the administrator, runner and read-only tokens must be three different credentials")
+	}
+	if n := opts.RequireReviews; n != nil && (*n < 0 || *n > 6) {
+		return nil, errors.New("required approving reviews must be between 0 and 6")
 	}
 	c, err := newClient(opts.BaseURL, opts.HTTPClient)
 	if err != nil {
@@ -282,6 +290,27 @@ func (r *run) userLogin(ctx context.Context, token string) (string, bool) {
 	return u.Login, true
 }
 
+// singleOwner reports whether the runner token belongs to the administrator account (the repository is single-owner).
+// Whether that is acceptable is decided by verifyRunner; this only selects the defaults that cannot deadlock the owner.
+func (r *run) singleOwner(ctx context.Context) bool {
+	login, known := r.runnerIdentity(ctx)
+	return known && r.adminLogin != "" && strings.EqualFold(login, r.adminLogin)
+}
+
+// reviewPolicy returns the approving reviews to require, whether CODEOWNERS review is required, and whether an
+// existing rule's higher review count must be carried over. In single-owner mode the default is no required approval
+// (the owner is both PR author and sole code owner, and GitHub never lets an author approve their own pull request),
+// so neither a review count nor CODEOWNERS review can be demanded without blocking the owner's own manual merge.
+func (r *run) reviewPolicy(ctx context.Context) (reviews int, codeOwners, carry bool) {
+	if n := r.opts.RequireReviews; n != nil {
+		return *n, true, true
+	}
+	if r.singleOwner(ctx) {
+		return 0, false, false
+	}
+	return 1, true, true
+}
+
 func (r *run) runnerIdentity(ctx context.Context) (string, bool) {
 	if !r.runnerLoginTried {
 		r.runnerLoginTried = true
@@ -365,8 +394,8 @@ func (r *run) apply(ctx context.Context) {
 		return
 	}
 	st.Status = StatusApplied
-	st.Detail = fmt.Sprintf("enforced on %s: 1 approving review with CODEOWNERS review, stale approvals dismissed, required checks (%s: %s), "+
-		"no force pushes, no deletions, enforced for administrators", r.branch, source, strings.Join(checks, ", "))
+	st.Detail = fmt.Sprintf("enforced on %s: %s, stale approvals dismissed, required checks (%s: %s), "+
+		"no force pushes, no deletions, enforced for administrators", r.branch, info.reviewText, source, strings.Join(checks, ", "))
 	if len(dropped) > 0 {
 		st.Detail += "; removed bypass allowances: " + strings.Join(dropped, ", ")
 	}
@@ -377,6 +406,8 @@ type payloadInfo struct {
 	source  string
 	dropped []string
 	current *protection
+	// reviewText describes the review requirement for the report.
+	reviewText string
 }
 
 // protectionPayload builds the exact payload Apply sends (and the live probe reuses): the repoharden GitHub payload
@@ -394,14 +425,26 @@ func (r *run) protectionPayload(ctx context.Context) (map[string]any, payloadInf
 	if err != nil {
 		return nil, payloadInfo{}, err
 	}
+	reviews, codeOwners, carry := r.reviewPolicy(ctx)
 	payload, _ := repoharden.GitHubProtectionPayload(repoharden.Options{
-		RequiredChecks: checks, RequireReviews: 1, RequireCodeOwnerReviews: true,
+		RequiredChecks: checks, RequireReviews: reviews, RequireCodeOwnerReviews: codeOwners,
 	})
-	info := payloadInfo{checks: checks, source: source, current: cur}
+	info := payloadInfo{checks: checks, source: source, current: cur, reviewText: reviewText(reviews, codeOwners)}
 	if cur != nil {
-		info.dropped = cur.preserveInto(payload)
+		info.dropped = cur.preserveInto(payload, carry)
 	}
 	return payload, info, nil
+}
+
+func reviewText(reviews int, codeOwners bool) string {
+	if reviews == 0 {
+		return "a pull request with no required approval (single-owner mode: GitHub forbids authors approving their own pull request; you merge manually)"
+	}
+	t := fmt.Sprintf("%d approving review(s)", reviews)
+	if codeOwners {
+		t += " with CODEOWNERS review"
+	}
+	return t
 }
 
 func rulesetNames(rules []effRule) []string {

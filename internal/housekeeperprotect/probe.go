@@ -213,7 +213,18 @@ func (p *probeState) body(ctx context.Context, st *Step) {
 	st.assert("runner-can-open-pr", true, fmt.Sprintf("pull request #%d opened by the runner token against the probe branch", p.pr))
 
 	res, err = p.write(ctx, r.opts.RunnerToken, http.MethodPut, fmt.Sprintf("/pulls/%d/merge", p.pr), map[string]any{"merge_method": "merge"})
-	st.assert("runner-merge-rejected", err == nil && rejected(res.Status), mergeVerdict(res, err))
+	if r.singleOwner(ctx) {
+		// Same identity as the administrator: GitHub grants the runner token the owner's merge right once the rules are
+		// met, so a refused or accepted merge is a finding to record, not a guarantee the gate can promise.
+		verdict := mergeVerdict(res, err)
+		if err == nil && res.ok() {
+			verdict = fmt.Sprintf("the runner's merge was accepted (HTTP %d) on the throwaway probe branch", res.Status)
+		}
+		st.assert("runner-merge-finding", true, "single-owner mode, recorded and not a guarantee: "+verdict+
+			"; the merge gate is you merging manually, and the runner code never calls merge")
+	} else {
+		st.assert("runner-merge-rejected", err == nil && rejected(res.Status), mergeVerdict(res, err))
+	}
 
 	if r.opts.ReadToken != "" {
 		extra := p.check + "-ro"

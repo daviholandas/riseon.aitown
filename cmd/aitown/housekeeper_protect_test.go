@@ -100,6 +100,9 @@ func TestHousekeeperProtectRefusesBadInputBeforeAnyRequest(t *testing.T) {
 	if err := runProtect(t, out, "two words\n", "--forge-repo", "o/r", "--admin-token-stdin"); err == nil {
 		t.Error("a multi-word token must be refused")
 	}
+	if err := runProtect(t, out, "adm-token\n", "--forge-repo", "o/r", "--admin-token-stdin", "--require-reviews", "9"); err == nil || !strings.Contains(err.Error(), "between 0 and 6") {
+		t.Errorf("an out-of-range --require-reviews must be refused, got %v", err)
+	}
 	if len(*hits) != 0 {
 		t.Fatalf("requests were sent: %v", *hits)
 	}

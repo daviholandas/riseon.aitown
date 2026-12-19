@@ -274,7 +274,7 @@ func housekeeperInitCommand() *cobra.Command {
 		Short: "Create and verify every Housekeeper credential and write the encrypted profiles and hub-core keys",
 		Long: "Generates the agent, poller and writer tokens (reused on rerun, regenerated with --rotate), verifies the dedicated Telegram bot " +
 			"with getMe and discovers the operator by asking them to message it, verifies the fine-grained GitHub token against the factory " +
-			"repository (push access required; admin or maintain refused), collects the dedicated MiniMax and Z.ai keys and the model chain " +
+			"repository (push access required; a classic token whose account has admin or maintain is refused, and a fine-grained token of the owner is accepted only when capability probes prove it has no Administration), collects the dedicated MiniMax and Z.ai keys and the model chain " +
 			"(a primary and a fallback on different providers among minimax-code and zai, each needing its provider's key), and writes " +
 			"hub-housekeeper-{api,writer,poller,agent,gateway} plus COMPOSE_PROFILES, HOUSEKEEPER_MODEL, HOUSEKEEPER_FALLBACK_MODEL, HOUSEKEEPER_FORGE_REPO and the two " +
 			"housekeeper image digests to hub-core. COMPOSE_PROFILES is added only once both digests exist; until a Hub Images run on main " +

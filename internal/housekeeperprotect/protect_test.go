@@ -477,6 +477,8 @@ func TestOptionsAreValidatedBeforeAnyRequest(t *testing.T) {
 		"remote base":        func(o *Options) { o.BaseURL = "https://evil.example" },
 		"remote http base":   func(o *Options) { o.BaseURL = "http://api.github.com.evil.test" },
 		"read equals runner": func(o *Options) { o.ReadToken = o.RunnerToken },
+		"too many reviews":   func(o *Options) { n := 7; o.RequireReviews = &n },
+		"negative reviews":   func(o *Options) { n := -1; o.RequireReviews = &n },
 	} {
 		o := f.opts()
 		mut(&o)
@@ -579,5 +581,217 @@ func TestRedirectsNeverLeaveTheAPIHost(t *testing.T) {
 	}
 	if err := c.hc.CheckRedirect(&http.Request{URL: mustURL(f.srv.URL + "/x")}, nil); err != nil {
 		t.Fatalf("same-host redirect: %v", err)
+	}
+}
+
+// Single-owner mode: the runner token is a fine-grained token of the administrator's own account.
+
+const (
+	ownerRunnerTok = "github_pat_owner_runner_0004"
+	ownerReadTok   = "github_pat_owner_read_0005"
+)
+
+// ownerRunner gives f an owner-account runner token whose scope lacks Administration.
+func ownerRunner(f *fakeGitHub) Options {
+	f.tokens[ownerRunnerTok] = tokenInfo{login: "op", push: true, admin: true, maintain: true, scoped: true}
+	o := f.opts()
+	o.RunnerToken = ownerRunnerTok
+	return o
+}
+
+func appliedReviews(t *testing.T, f *fakeGitHub) map[string]any {
+	t.Helper()
+	for _, w := range f.writes() {
+		if w.Method == "PUT" && w.Path == "/repos/o/r/branches/main/protection" {
+			return w.Body["required_pull_request_reviews"].(map[string]any)
+		}
+	}
+	t.Fatalf("no protection PUT: %+v", f.writes())
+	return nil
+}
+
+func TestSingleOwnerModeRequiresAPullRequestButNoApproval(t *testing.T) {
+	f := newFake(t)
+	f.protectedGood() // an earlier run left one required approval: it would deadlock the owner and must be lowered
+	rep := mustRun(t, ownerRunner(f))
+	if rep.Failed() {
+		b, _ := json.MarshalIndent(rep, "", " ")
+		t.Fatalf("%s", b)
+	}
+	rv := appliedReviews(t, f)
+	if n, present := rv["required_approving_review_count"]; !present || n != float64(0) {
+		t.Fatalf("single-owner mode must send an explicit count of 0: %v", rv)
+	}
+	if rv["require_code_owner_reviews"] == true || rv["dismiss_stale_reviews"] != true {
+		t.Fatalf("an author-owner can never satisfy CODEOWNERS approval; stale dismissal stays: %v", rv)
+	}
+	body := f.writes()[0].Body
+	if body["enforce_admins"] != true || body["allow_force_pushes"] != false || body["allow_deletions"] != false || !body["required_status_checks"].(map[string]any)["strict"].(bool) {
+		t.Fatalf("every other rule must stay: %v", body)
+	}
+	if v, present := body["restrictions"]; !present || v != nil {
+		t.Fatalf("no push restriction or bypass: %v", body)
+	}
+	for _, n := range []string{"distinct-from-admin", "runner-not-admin", "runner-denied-hooks", "runner-denied-branch-protection"} {
+		if a := assertionOf(t, rep, StepRunner, n); !a.Passed {
+			t.Fatalf("%+v", a)
+		}
+	}
+	if a := assertionOf(t, rep, StepRunner, "distinct-from-admin"); !strings.Contains(a.Detail, "single-owner mode") {
+		t.Fatalf("%+v", a)
+	}
+	if a := assertionOf(t, rep, StepRunner, "runner-not-admin"); !strings.Contains(a.Detail, "account role is owner; token scope proven limited by capability probes") {
+		t.Fatalf("%+v", a)
+	}
+	if !strings.Contains(strings.Join(rep.Remaining, "\n"), "Single-owner mode: the runner token can merge its own PR once required checks pass; the merge gate is you merging manually and the runner code never calls merge.") {
+		t.Fatalf("remaining: %v", rep.Remaining)
+	}
+	if rr := assertionOf(t, rep, StepProtection, "required-review"); !rr.Passed || !strings.Contains(rr.Detail, "single-owner") {
+		t.Fatalf("%+v", rr)
+	}
+	// And a second run finds nothing to change.
+	if s := stepOf(t, mustRun(t, ownerRunner(f)), StepApply); s.Status != StatusUnchanged {
+		t.Fatalf("second apply: %+v", s)
+	}
+}
+
+func TestSingleOwnerModeExplicitReviewsWin(t *testing.T) {
+	f := newFake(t)
+	o := ownerRunner(f)
+	two := 2
+	o.RequireReviews = &two
+	rep := mustRun(t, o)
+	if rep.Failed() {
+		t.Fatalf("%+v", rep)
+	}
+	rv := appliedReviews(t, f)
+	if rv["required_approving_review_count"] != float64(2) || rv["require_code_owner_reviews"] != true {
+		t.Fatalf("an explicit --require-reviews must win: %v", rv)
+	}
+}
+
+func TestSingleOwnerModeNeedsAProvenLimitedFineGrainedToken(t *testing.T) {
+	t.Run("hooks readable", func(t *testing.T) {
+		f := newFake(t)
+		o := ownerRunner(f)
+		f.adminEndpointsOK = map[string]bool{ownerRunnerTok: true}
+		o.VerifyOnly = true
+		f.protectedGood()
+		rep := mustRun(t, o)
+		wantFailed(t, rep, StepRunner, "runner-denied-hooks")
+		for _, n := range []string{"distinct-from-admin", "runner-not-admin"} {
+			if a := assertionOf(t, rep, StepRunner, n); a.Passed {
+				t.Fatalf("%s must fail when the token reads admin-only endpoints: %+v", n, a)
+			}
+		}
+	})
+	t.Run("classic token of the administrator account", func(t *testing.T) {
+		f := newFake(t)
+		f.tokens[runnerTok] = tokenInfo{login: "op", push: true, admin: true, maintain: true, scoped: true}
+		o := f.opts()
+		o.VerifyOnly = true
+		f.protectedGood()
+		rep := mustRun(t, o)
+		// Every capability probe is denied, but a classic token cannot be limited: the role decides.
+		for _, n := range []string{"distinct-from-admin", "runner-not-admin"} {
+			wantFailed(t, rep, StepRunner, n)
+		}
+		if a := assertionOf(t, rep, StepRunner, "runner-denied-hooks"); !a.Passed {
+			t.Fatalf("%+v", a)
+		}
+	})
+	t.Run("distinct accounts keep strict reviews", func(t *testing.T) {
+		f := newFake(t)
+		rep := mustRun(t, f.opts())
+		rv := appliedReviews(t, f)
+		if rv["required_approving_review_count"] != float64(1) || rv["require_code_owner_reviews"] != true {
+			t.Fatalf("%v", rv)
+		}
+		if strings.Contains(strings.Join(rep.Remaining, "\n"), "Single-owner") {
+			t.Fatalf("%v", rep.Remaining)
+		}
+	})
+	t.Run("distinct accounts fail with zero approvals", func(t *testing.T) {
+		f := newFake(t)
+		zero := 0
+		o := f.opts()
+		o.RequireReviews = &zero
+		wantFailed(t, mustRun(t, o), StepProtection, "required-review")
+	})
+}
+
+func TestOwnerReadOnlyTokenIsJudgedByTheBogusRefProbe(t *testing.T) {
+	run := func(t *testing.T, info tokenInfo) (*Report, *fakeGitHub) {
+		f := newFake(t)
+		f.tokens[ownerReadTok] = info
+		o := f.opts()
+		o.VerifyOnly = true
+		o.ReadToken = ownerReadTok
+		f.protectedGood()
+		return mustRun(t, o), f
+	}
+	t.Run("no Contents write is accepted", func(t *testing.T) {
+		rep, f := run(t, tokenInfo{login: "op", push: true, admin: true, maintain: true, scoped: true, noWrite: true})
+		for _, n := range []string{"read-only-push", "read-only-not-admin", "read-only-denied-hooks"} {
+			if a := assertionOf(t, rep, StepRunner, n); !a.Passed {
+				t.Fatalf("%+v", a)
+			}
+		}
+		for _, w := range f.writes() {
+			if w.Token == ownerReadTok && (w.Method != "POST" || w.Path != "/repos/o/r/git/refs" || w.Body["sha"] != strings.Repeat("0", 40) || w.Body["ref"] != "refs/heads/aitown-probe-nowrite") {
+				t.Fatalf("the read-only token may only send the bogus-ref probe: %+v", w)
+			}
+		}
+	})
+	t.Run("a 422 means it can write and is refused", func(t *testing.T) {
+		rep, f := run(t, tokenInfo{login: "op", push: true, admin: true, maintain: true, scoped: true})
+		wantFailed(t, rep, StepRunner, "read-only-push")
+		if a := assertionOf(t, rep, StepRunner, "read-only-push"); !strings.Contains(a.Detail, "422") {
+			t.Fatalf("%+v", a)
+		}
+		for _, r := range f.requests() {
+			if r.Token == ownerReadTok && r.Method == "POST" && r.Body["sha"] != strings.Repeat("0", 40) {
+				t.Fatalf("only a bogus SHA may ever be sent: %+v", r)
+			}
+		}
+		if _, created := f.refs[noWriteProbeRef]; created {
+			t.Fatal("the probe must never create a branch")
+		}
+	})
+	t.Run("classic read token with a write role is refused without probing", func(t *testing.T) {
+		f := newFake(t)
+		f.tokens[readTok] = tokenInfo{login: "op", push: true, admin: true, scoped: true, noWrite: true}
+		o := f.opts()
+		o.VerifyOnly = true
+		o.ReadToken = readTok
+		f.protectedGood()
+		wantFailed(t, mustRun(t, o), StepRunner, "read-only-push")
+		for _, r := range f.requests() {
+			if r.Token == readTok && r.Method == "POST" {
+				t.Fatalf("a classic token is judged by role alone: %+v", r)
+			}
+		}
+	})
+}
+
+func TestProbeHelpersExportedForInit(t *testing.T) {
+	f := newFake(t)
+	f.tokens[ownerRunnerTok] = tokenInfo{login: "op", push: true, admin: true, scoped: true, noWrite: true}
+	f.tokens[ownerReadTok] = tokenInfo{login: "op", push: true, admin: true, scoped: true}
+	ctx := context.Background()
+	if err := ProbeAdminDenied(ctx, f.srv.URL, "o/r", "main", ownerRunnerTok); err != nil {
+		t.Fatal(err)
+	}
+	if err := ProbeAdminDenied(ctx, f.srv.URL, "o/r", "main", adminTok); err == nil {
+		t.Fatal("an administrator token must not be proven denied")
+	}
+	if err := ProbeWriteDenied(ctx, f.srv.URL, "o/r", ownerRunnerTok); err != nil {
+		t.Fatal(err)
+	}
+	if err := ProbeWriteDenied(ctx, f.srv.URL, "o/r", ownerReadTok); err == nil {
+		t.Fatal("a token that reaches ref validation (422) can write")
+	}
+	if err := ProbeWriteDenied(ctx, "https://evil.example", "o/r", ownerReadTok); err == nil {
+		t.Fatal("a remote base must be refused")
 	}
 }

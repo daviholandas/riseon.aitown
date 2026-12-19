@@ -28,6 +28,9 @@ type rec struct {
 type tokenInfo struct {
 	login                 string
 	push, admin, maintain bool
+	// A fine-grained token carries the ACCOUNT role in `permissions` whatever it was granted: scoped = no
+	// Administration permission (admin-only endpoints refuse it), noWrite = no Contents write (ref creation refused).
+	scoped, noWrite bool
 }
 
 // fakeGitHub is a small stateful stand-in for the parts of the GitHub REST API the package uses. Tests mutate its
@@ -231,7 +234,7 @@ func (f *fakeGitHub) route(rc rec, r *http.Request) (int, any) {
 		return 404, msg("Not Found " + rc.Path)
 	}
 	rest := m[1]
-	adminOnly := func() bool { return ti.admin || f.adminEndpointsOK[rc.Token] }
+	adminOnly := func() bool { return (ti.admin && !ti.scoped) || f.adminEndpointsOK[rc.Token] }
 	switch {
 	case rest == "" && rc.Method == "GET":
 		return 200, map[string]any{
@@ -304,7 +307,7 @@ func (f *fakeGitHub) route(rc rec, r *http.Request) (int, any) {
 }
 
 func (f *fakeGitHub) protectionRoute(rc rec, ti tokenInfo, branch string) (int, any) {
-	if !ti.admin {
+	if !ti.admin || (ti.scoped && !f.adminEndpointsOK[rc.Token]) {
 		return 403, msg("Resource not accessible by personal access token")
 	}
 	switch rc.Method {
@@ -327,7 +330,7 @@ func (f *fakeGitHub) protectionRoute(rc rec, ti tokenInfo, branch string) (int, 
 }
 
 func (f *fakeGitHub) writeRoute(rc rec, ti tokenInfo, rest string) (int, any) {
-	canWrite := ti.push || ti.admin
+	canWrite := (ti.push || ti.admin) && !ti.noWrite
 	switch {
 	case rest == "/git/commits" && rc.Method == "POST":
 		if !canWrite {
@@ -339,6 +342,10 @@ func (f *fakeGitHub) writeRoute(rc rec, ti tokenInfo, rest string) (int, any) {
 			return 403, msg("Resource not accessible by personal access token")
 		}
 		name := strings.TrimPrefix(rc.Body["ref"].(string), "refs/heads/")
+		if name == noWriteProbeRef {
+			// The bogus SHA never creates anything: a token that can write gets a validation error.
+			return 422, msg("Object does not exist")
+		}
 		if _, ok := f.refs[name]; ok {
 			return 422, msg("Reference already exists")
 		}
@@ -374,7 +381,7 @@ func (f *fakeGitHub) writeRoute(rc rec, ti tokenInfo, rest string) (int, any) {
 		name := mm[1]
 		switch rc.Method {
 		case "PATCH":
-			if _, protected := f.prot[name]; protected && !ti.admin {
+			if p, protected := f.prot[name]; protected && (!ti.admin || enforcedForAdmins(p)) {
 				return 422, msg("Changes must be made through a pull request")
 			}
 			if !canWrite {
@@ -394,6 +401,12 @@ func (f *fakeGitHub) writeRoute(rc rec, ti tokenInfo, rest string) (int, any) {
 		}
 	}
 	return 404, msg("Not Found " + rc.Method + " " + rest)
+}
+
+// enforcedForAdmins reports whether a rendered protection applies to administrators too (enforce_admins).
+func enforcedForAdmins(p map[string]any) bool {
+	e, _ := p["enforce_admins"].(map[string]any)
+	return boolOf(e["enabled"])
 }
 
 func boolOf(v any) bool { b, _ := v.(bool); return b }

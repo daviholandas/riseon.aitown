@@ -78,7 +78,12 @@ func (r *run) verifyCodeowners(ctx context.Context) {
 				isOwner = true
 			}
 		}
-		st.assert("runner-not-owner", !isOwner, ifElse(!isOwner, "the runner account owns no path", "the runner account "+login+" is a code owner: it could approve its own pull requests"))
+		if isOwner && r.singleOwner(ctx) {
+			st.assert("runner-not-owner", true, "single-owner mode: the runner account "+login+" is the repository owner and a code owner; GitHub never lets an author "+
+				"approve their own pull request, so the owner merges manually (see the runner-scope step)")
+		} else {
+			st.assert("runner-not-owner", !isOwner, ifElse(!isOwner, "the runner account owns no path", "the runner account "+login+" is a code owner: it could approve its own pull requests"))
+		}
 	}
 
 	var uncovered []string
@@ -163,11 +168,12 @@ func (r *run) resolveOwner(ctx context.Context, owner string) string {
 	return ""
 }
 
-// deniedStatus is the answer an admin-only endpoint gives a token without administration rights: 403 (forbidden) or
-// 404 (GitHub hides private resources).
-func deniedStatus(s int) bool { return s == http.StatusForbidden || s == http.StatusNotFound }
-
-// verifyRunner proves the runner (and the optional read-only) credential is a plain push (read) credential.
+// verifyRunner proves the runner (and the optional read-only) credential is limited to what the Housekeeper needs.
+//
+// Role assertions come first. The role GitHub reports is the ACCOUNT's, so a fine-grained token of the repository
+// owner reads as admin: for such a token (and only for a fine-grained one) the admin and write assertions pass on
+// capability proofs instead (single-owner mode). A classic token cannot be limited and must come from an account
+// without admin or maintain.
 func (r *run) verifyRunner(ctx context.Context) {
 	st := Step{ID: StepRunner, Title: "Verify runner token scope"}
 	defer func() { r.add(st) }()
@@ -181,53 +187,88 @@ func (r *run) verifyRunner(ctx context.Context) {
 
 	login, known := r.runnerIdentity(ctx)
 	st.assert("identity-resolved", known, ifElse(known, "runner account "+login, "the runner token could not authenticate (GET /user failed)"))
+	runner := r.inspectToken(ctx, "runner", r.opts.RunnerToken, true)
 	if known && r.adminLogin != "" {
 		same := strings.EqualFold(login, r.adminLogin)
-		st.assert("distinct-from-admin", !same, ifElse(!same, "the runner account differs from the administrator account",
-			"the runner token belongs to the administrator account "+login+": the runner would hold the operator's repository role; use a separate machine account"))
+		single := same && FineGrained(r.opts.RunnerToken) && runner.adminDenied
+		switch {
+		case !same:
+			st.assert("distinct-from-admin", true, "the runner account differs from the administrator account")
+		case single:
+			st.assert("distinct-from-admin", true, "single-owner mode: the runner token belongs to the administrator account "+login+
+				" and is a fine-grained token proven limited by capability probes (administration endpoints refused)")
+		default:
+			st.assert("distinct-from-admin", false, "the runner token belongs to the administrator account "+login+": the runner would hold the operator's repository role, "+
+				"and only a fine-grained token proven without administration (single-owner mode) may do that; otherwise use a separate machine account")
+		}
+		if same {
+			r.rep.Remaining = append(r.rep.Remaining,
+				"Single-owner mode: the runner token can merge its own PR once required checks pass; the merge gate is you merging manually and the runner code never calls merge.")
+		}
 	}
-	r.checkPlainToken(ctx, &st, "runner", r.opts.RunnerToken, true)
+	st.Assertions = append(st.Assertions, runner.role...)
+	st.Assertions = append(st.Assertions, runner.denied...)
 
 	if r.opts.ReadToken != "" {
-		r.checkPlainToken(ctx, &st, "read-only", r.opts.ReadToken, false)
+		read := r.inspectToken(ctx, "read-only", r.opts.ReadToken, false)
+		st.Assertions = append(st.Assertions, read.role...)
+		st.Assertions = append(st.Assertions, read.denied...)
 	} else if r.opts.ReadTokenNote != "" {
 		st.Detail = "read-only token not checked: " + r.opts.ReadTokenNote
 	}
 	st.finish()
 }
 
-// checkPlainToken asserts the token sees the repository with the expected role and cannot call admin-only endpoints.
-func (r *run) checkPlainToken(ctx context.Context, st *Step, label, token string, wantPush bool) {
+// tokenFacts is what inspecting one token established.
+type tokenFacts struct {
+	role        []Assertion // repository role (and, for fine-grained owner tokens, the capability proofs replacing it)
+	denied      []Assertion // admin-only endpoints refused
+	adminDenied bool
+}
+
+const ownerRoleNote = "account role is owner; token scope proven limited by capability probes"
+
+// inspectToken reads the repository with token and probes what the token can really do. wantPush is true for the
+// runner (must push) and false for the read-only token (must not write).
+func (r *run) inspectToken(ctx context.Context, label, token string, wantPush bool) tokenFacts {
+	var f tokenFacts
+	f.denied, f.adminDenied = r.c.adminDenied(ctx, r.repo, r.defaultBranch, token, label)
+	fine := FineGrained(token)
+	add := func(name string, ok bool, detail string) {
+		f.role = append(f.role, Assertion{Name: name, Passed: ok, Detail: detail})
+	}
+
 	var info repoInfo
 	res, err := r.c.getJSON(ctx, token, r.repo.path(""), &info)
 	switch {
 	case err != nil:
-		st.assert(label+"-repository-access", false, err.Error())
+		add(label+"-repository-access", false, err.Error())
 	case !res.ok():
-		st.assert(label+"-repository-access", false, res.errorf("read repository as the "+label+" token").Error())
+		add(label+"-repository-access", false, res.errorf("read repository as the "+label+" token").Error())
 	case info.Permissions == nil:
-		st.assert(label+"-repository-access", false, "GitHub reported no permissions for the "+label+" token; its role cannot be determined")
+		add(label+"-repository-access", false, "GitHub reported no permissions for the "+label+" token; its role cannot be determined")
 	default:
 		p := info.Permissions
-		st.assert(label+"-push", p.Push == wantPush, fmt.Sprintf("push=%t, expected %t", p.Push, wantPush))
-		st.assert(label+"-not-admin", !p.Admin && !p.Maintain,
-			fmt.Sprintf("admin=%t maintain=%t: the %s token must not hold admin or maintain on %s (a token of the repository owner always does; use a separate machine account)", p.Admin, p.Maintain, label, r.repo))
-	}
-	for _, ep := range []struct{ name, path string }{
-		{"branch-protection", r.repo.path("/branches/" + branchPath(r.branch) + "/protection")},
-		{"hooks", r.repo.path("/hooks")},
-	} {
-		res, err := r.c.do(ctx, token, http.MethodGet, ep.path, nil, "")
-		name := label + "-denied-" + ep.name
 		switch {
-		case err != nil:
-			st.assert(name, false, err.Error())
-		case res.ok():
-			st.assert(name, false, fmt.Sprintf("the %s token can read the admin-only %s endpoint (HTTP %d): it holds administration rights", label, ep.name, res.Status))
-		case deniedStatus(res.Status):
-			st.assert(name, true, fmt.Sprintf("admin-only %s endpoint refused (HTTP %d)", ep.name, res.Status))
+		case p.Push == wantPush:
+			add(label+"-push", true, fmt.Sprintf("push=%t, expected %t", p.Push, wantPush))
+		case !wantPush && fine:
+			// The role says push (the owner's account); the capability proof decides what the token can do.
+			a, denied := r.c.writeDenied(ctx, r.repo, token, label)
+			add(label+"-push", denied, fmt.Sprintf("role push=%t (%s); %s", p.Push, ownerRoleNote, a.Detail))
 		default:
-			st.assert(name, false, fmt.Sprintf("admin-only %s endpoint answered HTTP %d, which does not prove the token is denied", ep.name, res.Status))
+			add(label+"-push", false, fmt.Sprintf("push=%t, expected %t", p.Push, wantPush))
+		}
+		switch {
+		case !p.Admin && !p.Maintain:
+			add(label+"-not-admin", true, "admin=false maintain=false")
+		case fine && f.adminDenied:
+			add(label+"-not-admin", true, fmt.Sprintf("admin=%t maintain=%t: %s", p.Admin, p.Maintain, ownerRoleNote))
+		case fine:
+			add(label+"-not-admin", false, fmt.Sprintf("admin=%t maintain=%t and the token can read admin-only endpoints: remove its Administration permission", p.Admin, p.Maintain))
+		default:
+			add(label+"-not-admin", false, fmt.Sprintf("admin=%t maintain=%t: a classic token cannot be limited, so the %s token must come from an account without admin or maintain on %s (or be a fine-grained token)", p.Admin, p.Maintain, label, r.repo))
 		}
 	}
+	return f
 }

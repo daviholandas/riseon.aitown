@@ -69,13 +69,17 @@ type hkiServer struct {
 	mu         sync.Mutex
 	updates    []map[string]any
 	ackOffsets []int64
-	perms      map[string]map[string]bool // forge token -> permissions
+	sent       []string // chat_id of every sendMessage
+	perms      map[string]map[string]bool // forge token -> permissions (the ACCOUNT role, as GitHub reports it)
+	adminAPI   map[string]bool            // forge token -> can read /hooks and branch protection (holds Administration)
+	refStatus  map[string]int             // forge token -> POST /git/refs answer override (default: 422 with push role, else 403)
+	probes     []string                   // "METHOD path" of every capability probe
 	botToken   string
 }
 
 func newHKIServer(t *testing.T) *hkiServer {
 	t.Helper()
-	s := &hkiServer{botToken: hkiBotToken, perms: map[string]map[string]bool{
+	s := &hkiServer{botToken: hkiBotToken, adminAPI: map[string]bool{}, refStatus: map[string]int{}, perms: map[string]map[string]bool{
 		hkiPushToken: {"admin": false, "maintain": false, "push": true, "pull": true},
 		hkiReadToken: {"admin": false, "maintain": false, "push": false, "pull": true},
 	}}
@@ -105,6 +109,9 @@ func newHKIServer(t *testing.T) *hkiServer {
 					s.updates = kept
 				}
 				_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "result": append([]map[string]any{}, s.updates...)})
+			case "sendMessage":
+				s.sent = append(s.sent, r.URL.Query().Get("chat_id"))
+				_, _ = io.WriteString(w, `{"ok":true,"result":{"message_id":1}}`)
 			default:
 				http.NotFound(w, r)
 			}
@@ -115,7 +122,33 @@ func newHKIServer(t *testing.T) *hkiServer {
 				w.WriteHeader(http.StatusUnauthorized)
 				return
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"full_name": hkiRepo, "permissions": p})
+			_ = json.NewEncoder(w).Encode(map[string]any{"full_name": hkiRepo, "default_branch": "main", "permissions": p})
+		case r.URL.Path == "/repos/"+hkiRepo+"/hooks" || r.URL.Path == "/repos/"+hkiRepo+"/branches/main/protection":
+			tok := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+			s.probes = append(s.probes, r.Method+" "+r.URL.Path)
+			if s.adminAPI[tok] {
+				_, _ = io.WriteString(w, `[]`)
+				return
+			}
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = io.WriteString(w, `{"message":"Resource not accessible by personal access token"}`)
+		case r.URL.Path == "/repos/"+hkiRepo+"/git/refs" && r.Method == http.MethodPost:
+			tok := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+			s.probes = append(s.probes, r.Method+" "+r.URL.Path)
+			status, ok := s.refStatus[tok]
+			if !ok {
+				status = http.StatusForbidden
+				if s.perms[tok]["push"] {
+					status = http.StatusUnprocessableEntity
+				}
+			}
+			var body struct{ Ref, SHA string }
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body.Ref != "refs/heads/aitown-probe-nowrite" || body.SHA != strings.Repeat("0", 40) {
+				status = http.StatusBadRequest // anything but the exact bogus probe must never be sent
+			}
+			w.WriteHeader(status)
+			_, _ = io.WriteString(w, `{"message":"probe"}`)
 		default:
 			http.NotFound(w, r)
 		}
@@ -353,6 +386,9 @@ func TestHousekeeperInitFirstRunPromptedThenIdempotentReuse(t *testing.T) {
 	if len(e.srv.updates) != 0 || len(e.srv.ackOffsets) == 0 || e.srv.ackOffsets[len(e.srv.ackOffsets)-1] != 11 {
 		t.Fatalf("the observed update was not acknowledged: %v", e.srv.ackOffsets)
 	}
+	if len(e.srv.sent) != 1 || e.srv.sent[0] != "1001" {
+		t.Fatalf("the operator chat did not get the confirmation message: %v", e.srv.sent)
+	}
 	js, _ := json.Marshal(rep)
 	assertNoSecrets(t, "report", string(js), prompt.out.String())
 	for _, digest := range []string{api["HOUSEKEEPER_AGENT_TOKEN_SHA256"], tok["agent"], tok["poller"], tok["writer"]} {
@@ -484,9 +520,11 @@ func TestHousekeeperInitRefusesForgeTokensWithTooMuchPower(t *testing.T) {
 		"maintain": {"maintain": true, "push": true},
 	}
 	for name, perm := range cases {
+		// An owner's fine-grained token that can still read the admin-only endpoints holds Administration.
 		t.Run(name, func(t *testing.T) {
 			e := newHKIEnv(t)
 			e.srv.perms[hkiPushToken] = perm
+			e.srv.adminAPI[hkiPushToken] = true
 			_, err := RunHousekeeperInit(context.Background(), e.flags())
 			if err == nil || !strings.Contains(err.Error(), name) || !strings.Contains(err.Error(), "refusing") {
 				t.Fatalf("a %s-capable token must be refused with the reason: %v", name, err)
@@ -510,14 +548,37 @@ func TestHousekeeperInitRefusesForgeTokensWithTooMuchPower(t *testing.T) {
 			t.Fatalf("got %v", err)
 		}
 	})
-	t.Run("read token that can push", func(t *testing.T) {
+	t.Run("classic token of an admin account", func(t *testing.T) {
+		e := newHKIEnv(t)
+		o := e.flags()
+		o.ForgeToken = "gho_classic_admin_secret"
+		e.srv.perms[o.ForgeToken] = map[string]bool{"admin": true, "maintain": true, "push": true}
+		_, err := RunHousekeeperInit(context.Background(), o)
+		if err == nil || !strings.Contains(err.Error(), "refusing") || !strings.Contains(err.Error(), "classic") || strings.Contains(err.Error(), "gho_classic") {
+			t.Fatalf("a classic admin token cannot be limited and must be refused: %v", err)
+		}
+		if len(e.srv.probes) != 0 {
+			t.Fatalf("a classic token is refused by role without probing: %v", e.srv.probes)
+		}
+	})
+	t.Run("read token that can write is refused when the bogus ref reaches validation", func(t *testing.T) {
 		e := newHKIEnv(t)
 		e.srv.perms[hkiReadToken] = map[string]bool{"push": true, "pull": true}
 		_, err := RunHousekeeperInit(context.Background(), e.flags())
-		if err == nil || !strings.Contains(err.Error(), "read-only") {
+		if err == nil || !strings.Contains(err.Error(), "read-only") || !strings.Contains(err.Error(), "422") {
 			t.Fatalf("got %v", err)
 		}
 		assertNoSecrets(t, "error", err.Error())
+	})
+	t.Run("classic read token that can push", func(t *testing.T) {
+		e := newHKIEnv(t)
+		o := e.flags()
+		o.ForgeReadToken = "gho_classic_read_secret"
+		e.srv.perms[o.ForgeReadToken] = map[string]bool{"push": true, "pull": true}
+		_, err := RunHousekeeperInit(context.Background(), o)
+		if err == nil || !strings.Contains(err.Error(), "read-only") || strings.Contains(err.Error(), "gho_classic") {
+			t.Fatalf("got %v", err)
+		}
 	})
 	t.Run("same token for read and push", func(t *testing.T) {
 		e := newHKIEnv(t)
@@ -545,6 +606,57 @@ func TestHousekeeperInitRefusesForgeTokensWithTooMuchPower(t *testing.T) {
 			t.Fatalf("got %v", err)
 		}
 	})
+}
+
+func TestHousekeeperInitAcceptsOwnerFineGrainedTokensProvenLimitedByProbes(t *testing.T) {
+	e := newHKIEnv(t)
+	// The owner's account is admin for every token it issues; the fake denies Administration and Contents write for
+	// the read-only token because those scopes were not granted.
+	e.srv.perms[hkiPushToken] = map[string]bool{"admin": true, "maintain": true, "push": true, "pull": true}
+	e.srv.perms[hkiReadToken] = map[string]bool{"admin": true, "maintain": true, "push": true, "pull": true}
+	e.srv.refStatus[hkiReadToken] = http.StatusForbidden
+	o := e.flags()
+	prompt := &hkiPrompt{}
+	o.Prompt = prompt
+	_, err := RunHousekeeperInit(context.Background(), o)
+	if err != nil {
+		t.Fatalf("an owner's fine-grained tokens proven limited by probes must be accepted: %v", err)
+	}
+	if e.plain(HousekeeperAgentProfile)["HOUSEKEEPER_FORGE_TOKEN"] != hkiPushToken {
+		t.Fatal("the accepted push token must be stored")
+	}
+	if e.plain(HousekeeperAPIProfile)["HOUSEKEEPER_FORGE_READ_TOKEN"] != hkiReadToken {
+		t.Fatal("the accepted read-only token must be stored")
+	}
+	if out := prompt.out.String(); !strings.Contains(out, "single-owner") || !strings.Contains(out, "capability probes") {
+		t.Fatalf("the operator must be told why an owner role was accepted: %q", out)
+	}
+	wantProbes := map[string]bool{
+		"GET /repos/acme/factory/hooks": true, "GET /repos/acme/factory/branches/main/protection": true, "POST /repos/acme/factory/git/refs": true,
+	}
+	for _, p := range e.srv.probes {
+		if !wantProbes[p] {
+			t.Fatalf("unexpected probe %q", p)
+		}
+	}
+}
+
+func TestHousekeeperInitOwnerReadTokenThatCanWriteIsRefusedOn422AcceptedOn403(t *testing.T) {
+	owner := map[string]bool{"admin": true, "maintain": true, "push": true, "pull": true}
+	for status, wantRefused := range map[int]bool{http.StatusUnprocessableEntity: true, http.StatusCreated: true, http.StatusForbidden: false, http.StatusNotFound: false} {
+		e := newHKIEnv(t)
+		e.srv.perms[hkiPushToken] = owner
+		e.srv.perms[hkiReadToken] = owner
+		e.srv.refStatus[hkiReadToken] = status
+		// Probes only ever address the read token's bogus ref; the push token is never write-probed.
+		_, err := RunHousekeeperInit(context.Background(), e.flags())
+		if refused := err != nil; refused != wantRefused {
+			t.Fatalf("bogus-ref status %d: refused=%t, want %t (%v)", status, refused, wantRefused, err)
+		}
+		if err != nil && !strings.Contains(err.Error(), "read-only") {
+			t.Fatalf("status %d: %v", status, err)
+		}
+	}
 }
 
 func TestHousekeeperInitSkippedReadTokenOmitsRepoAndWarns(t *testing.T) {
@@ -620,7 +732,7 @@ func TestHousekeeperInitTelegramDiscoveryBoundedAndNeedsTerminal(t *testing.T) {
 	o.Prompt = &hkiPrompt{tty: true}
 	started := time.Now()
 	_, err := RunHousekeeperInit(context.Background(), o)
-	if err == nil || !strings.Contains(err.Error(), "no message reached the bot") || time.Since(started) > 5*time.Second {
+	if err == nil || !strings.Contains(err.Error(), "no usable message reached the bot") || !strings.Contains(err.Error(), "delivered no updates at all") || time.Since(started) > 5*time.Second {
 		t.Fatalf("got %v after %s", err, time.Since(started))
 	}
 	o.Prompt = nil

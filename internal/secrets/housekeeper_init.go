@@ -18,6 +18,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/daviholandas/riseon.aitown/internal/housekeeperprotect"
 	"gopkg.in/yaml.v3"
 )
 
@@ -418,6 +419,7 @@ func (r *hkInit) telegram(ctx context.Context) (token, chatID, pollerUsers, apiU
 		if chat, user, err = normalizeOperator(chat, user); err != nil {
 			return "", "", "", "", err
 		}
+		r.confirmOperator(ctx, tg, chat, username)
 		return token, chat, user, user, nil
 	case poller != nil && poller["TELEGRAM_BOT_TOKEN"] == token:
 		api := r.existing[HousekeeperAPIProfile]["HOUSEKEEPER_OPERATOR_USER_IDS"]
@@ -429,7 +431,14 @@ func (r *hkInit) telegram(ctx context.Context) (token, chatID, pollerUsers, apiU
 	if !r.canPrompt() {
 		return "", "", "", "", errors.New("the operator is unknown: run on a terminal to message the bot, or pass --operator-user-id (and --operator-chat-id)")
 	}
-	r.say("\nSend any message to @%s from your own Telegram account now (waiting up to %s)...\n", username, o.DiscoverTimeout.Round(time.Second))
+	var hook struct {
+		URL                string `json:"url"`
+		PendingUpdateCount int    `json:"pending_update_count"`
+	}
+	if err := tg.call(ctx, "getWebhookInfo", nil, &hook); err == nil && hook.URL != "" {
+		return "", "", "", "", fmt.Errorf("this bot has a webhook set, so Telegram will not deliver updates to getUpdates: remove it (deleteWebhook) or use a fresh bot from BotFather")
+	}
+	r.say("\nSend any message to @%s (https://t.me/%s) from your own Telegram account now, in a private chat, not a group (waiting up to %s)...\n", username, username, o.DiscoverTimeout.Round(time.Second))
 	id, err := tg.discoverOperator(ctx, o.DiscoverTimeout, func(id int64, name string) (bool, error) {
 		r.say("Received a private message from Telegram user id %d (first name %q).\n", id, name)
 		ans, err := o.Prompt.ReadLine("Authorize this account as the Housekeeper operator? Type yes to confirm", "no")
@@ -443,7 +452,21 @@ func (r *hkInit) telegram(ctx context.Context) (token, chatID, pollerUsers, apiU
 	}
 	r.rep.OperatorDiscovered = true
 	s := strconv.FormatInt(id, 10)
+	r.confirmOperator(ctx, tg, s, username)
 	return token, s, s, s, nil
+}
+
+// confirmOperator sends one fixed message to the operator chat. It proves the bot can write there (a user must have
+// started the bot first) and tells the operator that setup, not the running Housekeeper, sent it. A failure only
+// warns: setup does not depend on it, and the bot cannot answer commands until the Hub profile is deployed.
+func (r *hkInit) confirmOperator(ctx context.Context, tg *telegramAPI, chat, username string) {
+	text := "AITown Housekeeper setup: this chat is now the operator. The bot answers commands only after the Hub " +
+		"profile is deployed."
+	if err := tg.call(ctx, "sendMessage", url.Values{"chat_id": {chat}, "text": {text}}, nil); err != nil {
+		r.say("Warning: the bot could not message chat %s (%v). Open @%s in Telegram and press Start, then rerun.\n", chat, err, username)
+		return
+	}
+	r.say("Confirmation message sent to the operator chat.\n")
 }
 
 // normalizeOperator completes the pair: a private chat id equals the user id, so either one implies the other.
@@ -540,6 +563,7 @@ func (t *telegramAPI) discoverOperator(ctx context.Context, timeout time.Duratio
 	defer cancel()
 	deadline, _ := dctx.Deadline()
 	var offset int64
+	ignored := map[string]int{}
 	for {
 		wait := int(time.Until(deadline).Seconds()) + 1
 		if wait > 25 {
@@ -556,7 +580,10 @@ func (t *telegramAPI) discoverOperator(ctx context.Context, timeout time.Duratio
 				return 0, ctx.Err()
 			}
 			if dctx.Err() != nil {
-				return 0, fmt.Errorf("no message reached the bot within %s: send it a message and rerun, or pass --operator-user-id", timeout.Round(time.Second))
+				return 0, fmt.Errorf("no usable message reached the bot within %s (%s): send it a private message and rerun, or pass --operator-user-id", timeout.Round(time.Second), summarizeIgnored(ignored))
+			}
+			if strings.Contains(err.Error(), "HTTP 409") {
+				return 0, fmt.Errorf("%w (another process is reading this bot's updates or a webhook is set: stop whatever else uses this token, or use a fresh bot)", err)
 			}
 			return 0, err
 		}
@@ -565,7 +592,18 @@ func (t *telegramAPI) discoverOperator(ctx context.Context, timeout time.Duratio
 				offset = u.UpdateID + 1
 			}
 			m := u.Message
-			if m == nil || m.From == nil || m.From.IsBot || m.Chat.Type != "private" || m.From.ID <= 0 || m.From.ID != m.Chat.ID {
+			switch {
+			case m == nil || m.From == nil:
+				ignored["update without a sender"]++
+				continue
+			case m.From.IsBot:
+				ignored["message from a bot"]++
+				continue
+			case m.Chat.Type != "private":
+				ignored["message in a "+m.Chat.Type+" chat"]++
+				continue
+			case m.From.ID <= 0 || m.From.ID != m.Chat.ID:
+				ignored["message with an unexpected sender"]++
 				continue
 			}
 			ok, err := confirm(m.From.ID, sanitizeName(m.From.FirstName))
@@ -590,6 +628,18 @@ func (t *telegramAPI) discoverOperator(ctx context.Context, timeout time.Duratio
 	}
 }
 
+func summarizeIgnored(ignored map[string]int) string {
+	if len(ignored) == 0 {
+		return "Telegram delivered no updates at all: check that you wrote to this exact bot, and that nothing else is reading its updates"
+	}
+	var parts []string
+	for reason, n := range ignored {
+		parts = append(parts, fmt.Sprintf("%d %s ignored", n, reason))
+	}
+	sort.Strings(parts)
+	return strings.Join(parts, ", ")
+}
+
 func sanitizeName(s string) string {
 	var b strings.Builder
 	for _, r := range s {
@@ -606,7 +656,10 @@ func sanitizeName(s string) string {
 
 // ---- GitHub forge credentials -----------------------------------------------------------------------------------
 
-type repoAccess struct{ Admin, Maintain, Push bool }
+type repoAccess struct {
+	Admin, Maintain, Push bool
+	DefaultBranch         string
+}
 
 func (r *hkInit) forgeRepo(ctx context.Context) (string, error) {
 	o := &r.opts
@@ -644,7 +697,8 @@ func (r *hkInit) forge(ctx context.Context, repo string) (push, read string, err
 			"  1. Open https://github.com/settings/personal-access-tokens/new\n"+
 			"  2. Resource owner: the owner of %[1]s. Repository access: Only select repositories -> %[1]s.\n"+
 			"  3. Repository permissions: Contents = Read and write, Pull requests = Read and write (Metadata = Read is automatic).\n"+
-			"     Leave Administration, Workflows and every other permission at No access.\n"+
+			"     Administration must be No access (also Workflows and every other permission). If this is your own repository the\n"+
+			"     token reads as owner (single-owner mode): it is accepted only because probes prove it cannot reach administration.\n"+
 			"  4. Choose an expiration you will renew, generate, and paste the token below.\n", repo)
 		if push, err = o.Prompt.ReadSecret("Fine-grained GitHub token (push + pull requests)"); err != nil {
 			return "", "", err
@@ -659,15 +713,34 @@ func (r *hkInit) forge(ctx context.Context, repo string) (push, read string, err
 	if err != nil {
 		return "", "", fmt.Errorf("the forge token was not accepted for %s: %w", repo, err)
 	}
+	fine := housekeeperprotect.FineGrained(push)
 	switch {
-	case acc.Admin:
-		return "", "", fmt.Errorf("refusing the forge token: it has admin access to %s; the runner token must be limited to Contents and Pull requests (read and write) without Administration", repo)
-	case acc.Maintain:
-		return "", "", fmt.Errorf("refusing the forge token: it has maintain access to %s; the runner token must be limited to Contents and Pull requests (read and write)", repo)
+	case acc.Admin || acc.Maintain:
+		role := "admin"
+		if !acc.Admin {
+			role = "maintain"
+		}
+		// The role is the ACCOUNT's: a repository owner's own fine-grained token reads as admin whatever it was granted.
+		// A fine-grained token is accepted when capability probes prove it cannot reach administration; a classic token
+		// cannot be limited at all.
+		if !fine {
+			return "", "", fmt.Errorf("refusing the forge token: its account has %s access to %s and a classic token cannot be limited; create a fine-grained token limited to Contents and Pull requests (read and write) without Administration", role, repo)
+		}
+		if acc.DefaultBranch == "" {
+			return "", "", fmt.Errorf("the forge token was not accepted for %s: GitHub did not report the default branch", repo)
+		}
+		if err := housekeeperprotect.ProbeAdminDenied(ctx, r.gh, repo, acc.DefaultBranch, push); err != nil {
+			return "", "", fmt.Errorf("refusing the forge token: its account has %s access to %s and the token can reach administration endpoints (%v); the runner token must be limited to Contents and Pull requests (read and write) without Administration", role, repo, err)
+		}
+		if !acc.Push {
+			return "", "", fmt.Errorf("the forge token cannot push to %s; grant Contents: Read and write and Pull requests: Read and write on that repository", repo)
+		}
+		r.say("Forge token accepted for %s: account role is %s (single-owner mode); token scope proven limited by capability probes (administration endpoints refused).\n", repo, role)
 	case !acc.Push:
 		return "", "", fmt.Errorf("the forge token cannot push to %s; grant Contents: Read and write and Pull requests: Read and write on that repository", repo)
+	default:
+		r.say("Forge token verified: push access to %s without admin or maintain rights.\n", repo)
 	}
-	r.say("Forge token verified: push access to %s without admin or maintain rights.\n", repo)
 
 	read = strings.TrimSpace(o.ForgeReadToken)
 	existing := r.existing[HousekeeperAPIProfile]["HOUSEKEEPER_FORGE_READ_TOKEN"]
@@ -700,7 +773,23 @@ func (r *hkInit) forge(ctx context.Context, repo string) (push, read string, err
 		return "", "", fmt.Errorf("the read-only forge token was not accepted for %s: %w", repo, err)
 	}
 	if ra.Admin || ra.Maintain || ra.Push {
-		return "", "", fmt.Errorf("refusing the read-only forge token: it can write to %s; limit it to Contents and Pull requests read-only", repo)
+		// Same account-role caveat as the push token: only a fine-grained token can be proven read-only by capability.
+		if !housekeeperprotect.FineGrained(read) {
+			return "", "", fmt.Errorf("refusing the read-only forge token: it can write to %s; limit it to Contents and Pull requests read-only", repo)
+		}
+		if err := housekeeperprotect.ProbeWriteDenied(ctx, r.gh, repo, read); err != nil {
+			return "", "", fmt.Errorf("refusing the read-only forge token: it can write to %s (%v); limit it to Contents and Pull requests read-only", repo, err)
+		}
+		if ra.Admin || ra.Maintain {
+			if ra.DefaultBranch == "" {
+				return "", "", fmt.Errorf("the read-only forge token was not accepted for %s: GitHub did not report the default branch", repo)
+			}
+			if err := housekeeperprotect.ProbeAdminDenied(ctx, r.gh, repo, ra.DefaultBranch, read); err != nil {
+				return "", "", fmt.Errorf("refusing the read-only forge token: its account has admin or maintain access to %s and the token can reach administration endpoints (%v); limit it to Contents and Pull requests read-only", repo, err)
+			}
+		}
+		r.say("Read-only forge token verified for %s: account role is owner; token scope proven read-only by capability probes.\n", repo)
+		return push, read, nil
 	}
 	r.say("Read-only forge token verified for %s.\n", repo)
 	return push, read, nil
@@ -743,7 +832,8 @@ func (g *githubAPI) repoAccess(ctx context.Context, repo, token string) (repoAcc
 		return repoAccess{}, fmt.Errorf("GitHub answered HTTP %d", status)
 	}
 	var doc struct {
-		Permissions *struct {
+		DefaultBranch string `json:"default_branch"`
+		Permissions   *struct {
 			Admin    bool `json:"admin"`
 			Maintain bool `json:"maintain"`
 			Push     bool `json:"push"`
@@ -752,7 +842,7 @@ func (g *githubAPI) repoAccess(ctx context.Context, repo, token string) (repoAcc
 	if json.Unmarshal(body, &doc) != nil || doc.Permissions == nil {
 		return repoAccess{}, errors.New("GitHub did not report the token's permissions")
 	}
-	return repoAccess{Admin: doc.Permissions.Admin, Maintain: doc.Permissions.Maintain, Push: doc.Permissions.Push}, nil
+	return repoAccess{Admin: doc.Permissions.Admin, Maintain: doc.Permissions.Maintain, Push: doc.Permissions.Push, DefaultBranch: doc.DefaultBranch}, nil
 }
 
 // DetectGitHubRepo returns owner/repo of the `origin` remote of repoDir when it points at github.com. The remote URL
