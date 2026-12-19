@@ -7,10 +7,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from . import profile
+
 _SAFE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _REPO = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$")
-_PROVIDER = re.compile(r"^[a-z0-9][a-z0-9-]{0,40}$")
-_MODEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,100}$")
 
 # Paths the operator owns (ADR-0013 §1, CODEOWNERS): a change touching them is never presented as ready.
 DEFAULT_PROTECTED_PATHS = (
@@ -39,7 +39,6 @@ _REQUIRED = (
     "HOUSEKEEPER_DEFECT_ID",
     "HOUSEKEEPER_FORGE_TOKEN",
     "HOUSEKEEPER_FORGE_REPO",
-    "HOUSEKEEPER_LLM_BASE_URL",
     "HOUSEKEEPER_MODEL",
     "HOUSEKEEPER_MAX_TIME_S",
     "HOUSEKEEPER_MAX_COST_USD",
@@ -90,11 +89,12 @@ class Config:
     defect_id: str
     forge_token: str = field(repr=False)
     forge_repo: str
-    llm_base_url: str
-    model: str
+    model: str  # primary `provider/model` (provider is minimax-code or zai)
     max_time_s: int
     max_cost_usd: float
-    llm_provider: str = "anthropic"
+    fallback_model: str = ""  # `provider/model` of the OTHER provider; empty = no failover (single-provider Hub)
+    minimax_base_url: str = ""  # gateway route per provider; empty = that provider has no credential on the Hub
+    zai_base_url: str = ""
     forge_api_url: str = "https://api.github.com"
     forge_git_url: str = "https://github.com"
     base_branch: str = "main"
@@ -111,6 +111,11 @@ class Config:
     pr_recheck_s: int = 3600
     check_allow: tuple[str, ...] = DEFAULT_CHECK_ALLOW
     protected_paths: tuple[str, ...] = DEFAULT_PROTECTED_PATHS
+
+    @property
+    def base_urls(self) -> dict[str, str]:
+        """Gateway base URL per omp provider id, only for providers the Hub holds a key for."""
+        return {p: u for p, u in ((profile.MINIMAX, self.minimax_base_url), (profile.ZAI, self.zai_base_url)) if u}
 
     @property
     def branch(self) -> str:
@@ -157,11 +162,18 @@ class Config:
         if not _REPO.match(repo):
             raise ConfigError("HOUSEKEEPER_FORGE_REPO must be <owner>/<name>")
         model = env["HOUSEKEEPER_MODEL"].strip()
-        provider = env.get("HOUSEKEEPER_LLM_PROVIDER", "").strip() or "anthropic"
-        if "/" in model:  # an explicit `provider/model` wins over the default provider
-            provider, _, model = model.partition("/")
-        if not _PROVIDER.match(provider) or not _MODEL.match(model):
-            raise ConfigError("HOUSEKEEPER_MODEL / HOUSEKEEPER_LLM_PROVIDER are malformed")
+        fallback = env.get("HOUSEKEEPER_FALLBACK_MODEL", "").strip()
+        base_urls = {name: _url(env, f"HOUSEKEEPER_{name}_BASE_URL") if env.get(f"HOUSEKEEPER_{name}_BASE_URL", "").strip()
+                     else "" for name in ("MINIMAX", "ZAI")}
+        try:
+            first, second = profile.check_chain(model, fallback, gateway=True)
+        except profile.ProfileError as exc:
+            raise ConfigError(f"HOUSEKEEPER_MODEL / HOUSEKEEPER_FALLBACK_MODEL: {exc}") from exc
+        if not any(base_urls.values()):
+            raise ConfigError("HOUSEKEEPER_MINIMAX_BASE_URL or HOUSEKEEPER_ZAI_BASE_URL is required")
+        for sel in (first, second):  # a chain may only name providers the Hub holds a key for
+            if sel is not None and not base_urls["MINIMAX" if sel.provider == profile.MINIMAX else "ZAI"]:
+                raise ConfigError(f"{sel} needs the gateway base URL of provider {sel.provider}, which is not configured")
         base = env.get("HOUSEKEEPER_BASE_BRANCH", "").strip() or "main"
         if not re.match(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,80}$", base) or ".." in base:
             raise ConfigError("HOUSEKEEPER_BASE_BRANCH is malformed")
@@ -175,11 +187,12 @@ class Config:
             defect_id=defect_id,
             forge_token=env["HOUSEKEEPER_FORGE_TOKEN"].strip(),
             forge_repo=repo,
-            llm_base_url=_url(env, "HOUSEKEEPER_LLM_BASE_URL"),
-            model=model,
+            model=str(first),
+            fallback_model=str(second) if second else "",
+            minimax_base_url=base_urls["MINIMAX"],
+            zai_base_url=base_urls["ZAI"],
             max_time_s=max_time,
             max_cost_usd=_number(env, "HOUSEKEEPER_MAX_COST_USD", None, 0.01, 1000),
-            llm_provider=provider,
             forge_api_url=_url(env, "HOUSEKEEPER_FORGE_API_URL", "https://api.github.com"),
             forge_git_url=_url(env, "HOUSEKEEPER_FORGE_GIT_URL", "https://github.com", allow_file=True),
             base_branch=base,

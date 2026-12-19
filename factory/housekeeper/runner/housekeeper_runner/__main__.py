@@ -5,6 +5,7 @@ import os
 import signal
 import sys
 
+from . import profile
 from .api import ApiClient
 from .config import Config, ConfigError
 from .forge import ForgeClient
@@ -12,7 +13,23 @@ from .gitops import proxy_env
 from .runner import EXIT_CONFIG, Runner
 
 
-def main() -> int:
+SUBCOMMANDS = ("omp-config", "brief")
+
+
+def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    if argv:
+        # Operator-side helpers (no environment, no network): `omp-config` renders the shared omp profile and `brief`
+        # renders a defect brief; the container itself is always started without arguments.
+        if argv[0] == "omp-config":
+            return profile.cli(argv[1:])
+        if argv[0] == "brief":
+            from .brief import main as brief_main
+
+            return brief_main(argv[1:])
+        print(f"housekeeper-runner: unknown subcommand {argv[0]!r} (expected one of {', '.join(SUBCOMMANDS)})",
+              file=sys.stderr)
+        return 2
     try:
         cfg = Config.from_env(os.environ)
     except ConfigError as exc:

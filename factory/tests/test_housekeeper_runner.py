@@ -82,8 +82,10 @@ def make_env(tmp_path: Path, **over: str) -> dict[str, str]:
         "HOUSEKEEPER_FORGE_TOKEN": FORGE_TOKEN,
         "HOUSEKEEPER_FORGE_REPO": "owner/repo",
         "HOUSEKEEPER_FORGE_GIT_URL": f"file://{tmp_path / 'remote'}",
-        "HOUSEKEEPER_LLM_BASE_URL": "http://housekeeper-gateway.internal:8080/anthropic",
-        "HOUSEKEEPER_MODEL": "claude-sonnet-4-5",
+        "HOUSEKEEPER_MINIMAX_BASE_URL": "http://housekeeper-gateway.internal:8080/minimax",
+        "HOUSEKEEPER_ZAI_BASE_URL": "http://housekeeper-gateway.internal:8080/zai",
+        "HOUSEKEEPER_MODEL": "minimax-code/MiniMax-M4",
+        "HOUSEKEEPER_FALLBACK_MODEL": "zai/glm-5.4",
         "HOUSEKEEPER_MAX_TIME_S": "120",
         "HOUSEKEEPER_MAX_COST_USD": "2.5",
         "HOUSEKEEPER_WORK_DIR": str(tmp_path / "work"),
@@ -201,7 +203,7 @@ def check(code: int = 0) -> dict:
 def test_config_requires_every_setting_and_safe_ids(tmp_path):
     env = make_env(tmp_path)
     assert Config.from_env(env).branch == "housekeeper/DF-42"
-    for name in ("HOUSEKEEPER_API_URL", "HOUSEKEEPER_AGENT_TOKEN", "HOUSEKEEPER_MAX_COST_USD"):
+    for name in ("HOUSEKEEPER_API_URL", "HOUSEKEEPER_AGENT_TOKEN", "HOUSEKEEPER_MAX_COST_USD", "HOUSEKEEPER_MODEL"):
         broken = {k: v for k, v in env.items() if k != name}
         with pytest.raises(ConfigError):
             Config.from_env(broken)
@@ -210,6 +212,37 @@ def test_config_requires_every_setting_and_safe_ids(tmp_path):
     with pytest.raises(ConfigError):
         Config.from_env(make_env(tmp_path, HOUSEKEEPER_API_URL="http://user:pw@host:8080"))
     assert "agent-token" not in repr(Config.from_env(env))
+
+
+def test_config_wires_both_providers_and_rejects_chains_the_hub_cannot_serve(tmp_path):
+    cfg = Config.from_env(make_env(tmp_path))
+    assert (cfg.model, cfg.fallback_model) == ("minimax-code/MiniMax-M4", "zai/glm-5.4")
+    assert cfg.base_urls == {"minimax-code": "http://housekeeper-gateway.internal:8080/minimax",
+                             "zai": "http://housekeeper-gateway.internal:8080/zai"}
+    # one provider only: no fallback, and only that provider gets a gateway override
+    only = Config.from_env(make_env(tmp_path, HOUSEKEEPER_FALLBACK_MODEL="", HOUSEKEEPER_ZAI_BASE_URL=""))
+    assert only.fallback_model == "" and list(only.base_urls) == ["minimax-code"]
+    for over in (
+        {"HOUSEKEEPER_ZAI_BASE_URL": ""},  # fallback names a provider the Hub holds no key for
+        {"HOUSEKEEPER_MINIMAX_BASE_URL": ""},  # so does the primary
+        {"HOUSEKEEPER_MINIMAX_BASE_URL": "", "HOUSEKEEPER_ZAI_BASE_URL": "", "HOUSEKEEPER_FALLBACK_MODEL": ""},
+        {"HOUSEKEEPER_FALLBACK_MODEL": "minimax-code/MiniMax-M3"},  # same provider twice
+        {"HOUSEKEEPER_MODEL": "claude-sonnet-4-5"},  # not provider/model
+        {"HOUSEKEEPER_MODEL": "anthropic/claude-sonnet-4-5"},  # not one of the two providers
+        {"HOUSEKEEPER_MODEL": "zai/glm-5.3-flash", "HOUSEKEEPER_FALLBACK_MODEL": "minimax-code/MiniMax-M4"},
+        {"HOUSEKEEPER_ZAI_BASE_URL": "http://user:pw@gw:8080/zai"},
+    ):
+        with pytest.raises(ConfigError):
+            Config.from_env(make_env(tmp_path, **over))
+    # the old single-provider names are gone: they neither satisfy nor alter the configuration
+    legacy = make_env(tmp_path, HOUSEKEEPER_LLM_BASE_URL="http://x:1", HOUSEKEEPER_LLM_PROVIDER="anthropic")
+    assert Config.from_env(legacy) == Config.from_env(make_env(tmp_path))
+
+
+def test_gateway_hosts_bypass_the_egress_proxy(tmp_path):
+    cfg = Config.from_env(make_env(tmp_path, HOUSEKEEPER_ZAI_BASE_URL="http://zai-gw.internal:8080/zai"))
+    env = hk_omp.build_env(cfg, {"HTTPS_PROXY": "http://proxy.internal:3128"})
+    assert {"housekeeper-gateway.internal", "zai-gw.internal"} <= set(env["NO_PROXY"].split(","))
 
 
 # --- redaction ------------------------------------------------------------------------------------------------
@@ -253,13 +286,15 @@ def test_run_renders_task_from_the_cloned_repos_gate_only(cfg):
 def test_omp_command_is_restricted_and_environment_has_no_credentials(cfg):
     cmd = hk_omp.build_command(cfg)
     for flag in ("-p", "--no-session", "--no-tools", "--no-skills", "--no-extensions", "--no-lsp", "--no-rules",
-                 "--no-context-files", "--offline"):
+                 "--no-context-files", "--no-prewalk"):
         assert flag in cmd
+    # `--offline` would make omp skip every cross-provider fallback candidate, i.e. the whole minimax<->zai chain
+    assert "--offline" not in cmd and "--model" not in cmd
+    assert cmd[cmd.index("--config") + 1] == str(cfg.omp_agent_dir / "config.yml")
     assert cmd[cmd.index("--mode") + 1] == "json"
     assert cmd[cmd.index("--max-time") + 1] == "120" and cmd[cmd.index("--max-cost") + 1] == "2.5"
-    assert cmd[cmd.index("--tools") + 1] == "read,grep,glob,edit,write,bash"
+    assert cmd[cmd.index("--tools") + 1] == "read,grep,glob,edit,write,bash,ast_grep,task"
     assert cmd[cmd.index("--output-schema") + 1] == str(cfg.schema_path)
-    assert cmd[cmd.index("--model") + 1] == "anthropic/claude-sonnet-4-5"
     assert cmd[cmd.index("--cwd") + 1] == str(cfg.repo_dir) and f"@{cfg.task_path}" in cmd
     env = hk_omp.build_env(cfg, {"PATH": "/usr/bin", "HOUSEKEEPER_AGENT_TOKEN": AGENT_TOKEN,
                                  "HOUSEKEEPER_FORGE_TOKEN": FORGE_TOKEN, "ANTHROPIC_API_KEY": "sk-real",
@@ -271,11 +306,17 @@ def test_omp_command_is_restricted_and_environment_has_no_credentials(cfg):
     assert "housekeeper-gateway.internal" in env["NO_PROXY"] and "housekeeper-api.internal" in env["NO_PROXY"]
 
 
-def test_models_yml_points_the_provider_at_the_gateway_with_a_placeholder_key(cfg):
-    path = hk_omp.write_models_yml(cfg)
-    provider = json.loads(path.read_text())["providers"]["anthropic"]
-    assert provider == {"baseUrl": cfg.llm_base_url, "apiKey": hk_omp.PLACEHOLDER_KEY}
-    assert FORGE_TOKEN not in path.read_text() and AGENT_TOKEN not in path.read_text()
+def test_write_profile_writes_gateway_overrides_config_and_explorer_without_secrets(cfg):
+    config_path = hk_omp.write_profile(cfg)
+    assert config_path == cfg.omp_agent_dir / "config.yml"
+    models = json.loads((cfg.omp_agent_dir / "models.yml").read_text())["providers"]
+    assert models == {
+        "minimax-code": {"baseUrl": "http://housekeeper-gateway.internal:8080/minimax", "apiKey": hk_omp.PLACEHOLDER_KEY},
+        "zai": {"baseUrl": "http://housekeeper-gateway.internal:8080/zai", "apiKey": hk_omp.PLACEHOLDER_KEY}}
+    assert (cfg.omp_agent_dir / "agents" / "explorer.md").read_text().startswith("---\nname: explorer\n")
+    for path in cfg.omp_agent_dir.rglob("*"):
+        if path.is_file():
+            assert FORGE_TOKEN not in path.read_text() and AGENT_TOKEN not in path.read_text()
 
 
 FAKE_OMP = textwrap.dedent(

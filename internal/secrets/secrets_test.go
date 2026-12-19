@@ -198,7 +198,7 @@ func TestHubCoreExampleCoversComposeVariables(t *testing.T) {
 	setByHost := map[string]bool{"DOCKER_GID": true, "BROKER_SOCKET_GID": true}
 	// Opt-in Factory Housekeeper settings: compose gives each a default (or leaves the feature disabled when unset),
 	// and the two digests are optional commented keys in the example so a Hub without the housekeeper needs none.
-	for _, v := range []string{"AITOWN_HOUSEKEEPER_DIGEST", "AITOWN_HOUSEKEEPER_HUB_DIGEST", "HOUSEKEEPER_BROKER_SOCKET_GID", "HOUSEKEEPER_MODEL", "HOUSEKEEPER_FORGE_REPO"} {
+	for _, v := range []string{"AITOWN_HOUSEKEEPER_DIGEST", "AITOWN_HOUSEKEEPER_HUB_DIGEST", "HOUSEKEEPER_BROKER_SOCKET_GID", "HOUSEKEEPER_MODEL", "HOUSEKEEPER_FALLBACK_MODEL", "HOUSEKEEPER_FORGE_REPO"} {
 		setByHost[v] = true
 	}
 	for _, m := range regexp.MustCompile(`\$\{([A-Z_][A-Z0-9_]*)`).FindAllStringSubmatch(string(compose), -1) {

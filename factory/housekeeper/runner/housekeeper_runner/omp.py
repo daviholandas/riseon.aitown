@@ -1,9 +1,10 @@
-"""One-shot, non-interactive omp invocation (S0-verified against omp v19.8.2).
+"""One-shot, non-interactive omp invocation (verified against omp v19.8.2).
 
-LLM path: the container holds no provider key. `models.yml` (in a throwaway agent dir under /tmp) overrides the
-provider's `baseUrl` with the credential gateway and pins a placeholder key, so every request goes to the gateway,
-which injects the real, budgeted credential. The built-in catalog still supplies model metadata and prices, which is
-what lets `--max-cost` work.
+LLM path: the container holds no provider key. The throwaway agent dir under /tmp holds `models.yml` (each configured
+provider's `baseUrl` overridden to its credential-gateway route, pinned placeholder key), `config.yml` (the shared
+profile: role routing, thinking levels, cross-provider `retry.fallbackChains`, efficiency settings) and the read-only
+`explorer` agent. The gateway injects the real, budgeted credential. The built-in catalog still supplies model metadata
+and prices, which is what lets `--max-cost` work (every selectable model is priced, see `profile.UNSUPPORTED_FOR_RUNNER`).
 
 Exit codes of omp in print mode: 0 result printed, 1 turn failure or `--max-time`, 2 usage, 3 `--max-cost`, 4 no
 valid structured result.
@@ -20,34 +21,45 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import profile
 from .config import Config
 from .gitops import base_env
 
-PLACEHOLDER_KEY = "housekeeper-gateway-placeholder"
-# The only built-in tools the agent gets (`yield` is added by --output-schema). No eval, task, web, github or memory.
-TOOLS = "read,grep,glob,edit,write,bash"
+PLACEHOLDER_KEY = profile.PLACEHOLDER_KEY
+TOOLS = profile.RUNNER_TOOLS
 
 
-def write_models_yml(cfg: Config) -> Path:
-    path = cfg.omp_agent_dir / "models.yml"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    doc = {"providers": {cfg.llm_provider: {"baseUrl": cfg.llm_base_url, "apiKey": PLACEHOLDER_KEY}}}
-    path.write_text(json.dumps(doc, indent=1) + "\n")  # JSON is valid YAML
-    path.chmod(0o600)
-    return path
+def write_profile(cfg: Config) -> Path:
+    """Write models.yml, config.yml and agents/explorer.md into the agent dir; returns the config.yml path."""
+    agent_dir = cfg.omp_agent_dir
+    (agent_dir / "agents").mkdir(parents=True, exist_ok=True)
+    files = {
+        agent_dir / "models.yml": profile.render_models_yml(cfg.base_urls),
+        agent_dir / "config.yml": profile.render_omp_config(cfg.model, cfg.fallback_model, mode="runner"),
+        agent_dir / "agents" / "explorer.md": profile.render_explorer_agent(),
+    }
+    for path, text in files.items():
+        path.write_text(text)
+        path.chmod(0o600)
+    return agent_dir / "config.yml"
 
 
 def build_command(cfg: Config) -> list[str]:
     return [
         cfg.omp_bin, "-p", "--no-session", "--mode", "json",
         "--max-time", str(cfg.max_time_s),
+        # Works because every selectable model is priced (profile.UNSUPPORTED_FOR_RUNNER); side requests count too.
         "--max-cost", f"{cfg.max_cost_usd:g}",
         "--output-schema", str(cfg.schema_path),
         "--no-tools", "--tools", TOOLS,
         "--no-skills", "--no-extensions", "--no-lsp", "--no-rules", "--no-context-files", "--no-title", "--no-pty",
-        "--no-judge", "--no-spotlight", "--offline",
+        # No `--offline`: it makes omp skip every fallback candidate of another provider (verified), which would
+        # disable the minimax<->zai chain. The container's network policy, not omp, is the network boundary.
+        "--no-judge", "--no-spotlight", "--no-prewalk",
+        # The same file is also the agent dir's config.yml; as an overlay it outranks a repository's own `.omp/config.yml`
+        # (settings precedence: global < project < --config), so the cloned repo cannot reroute models or re-enable tools.
+        "--config", str(cfg.omp_agent_dir / "config.yml"),
         "--approval-mode", "yolo",  # print mode has nobody to approve; the container and the tool list are the boundary
-        "--model", f"{cfg.llm_provider}/{cfg.model}",
         "--cwd", str(cfg.repo_dir),
         f"@{cfg.task_path}",
         "Work the task in the attached file and finish by calling yield with the structured result.",
@@ -108,7 +120,7 @@ def _kill(proc: subprocess.Popen) -> None:
 def run_omp(cfg: Config, stop: threading.Event, environ: Mapping[str, str] | None = None) -> OmpResult:
     """Run omp to completion. `stop` (lease lost) or the hard deadline terminates it; the outcome is never inferred
     from partial output."""
-    write_models_yml(cfg)
+    write_profile(cfg)
     env = build_env(cfg, environ)
     err_path = cfg.events_path.with_suffix(".stderr")
     started = time.monotonic()

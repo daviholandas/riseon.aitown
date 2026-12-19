@@ -90,10 +90,12 @@ func testHousekeeperPolicy() HousekeeperPolicy {
 
 func validHousekeeperEnv() map[string]string {
 	return map[string]string{
-		"HOUSEKEEPER_API_URL":      "http://aitown-housekeeper-api:8080",
-		"HOUSEKEEPER_AGENT_TOKEN":  "agent-token-value",
-		"HOUSEKEEPER_LLM_BASE_URL": "http://aitown-housekeeper-gateway:8080/llm",
-		"HOUSEKEEPER_MODEL":        "model-x",
+		"HOUSEKEEPER_API_URL":          "http://aitown-housekeeper-api:8080",
+		"HOUSEKEEPER_AGENT_TOKEN":      "agent-token-value",
+		"HOUSEKEEPER_MINIMAX_BASE_URL": "http://aitown-housekeeper-gateway:8080/minimax",
+		"HOUSEKEEPER_ZAI_BASE_URL":     "http://aitown-housekeeper-gateway:8080/zai",
+		"HOUSEKEEPER_MODEL":            "minimax-code/MiniMax-M4",
+		"HOUSEKEEPER_FALLBACK_MODEL":   "zai/glm-5.4",
 	}
 }
 
@@ -215,7 +217,7 @@ func TestHousekeeperEnvAllowlist(t *testing.T) {
 		t.Fatalf("allowlisted env refused: %v", err)
 	}
 	for _, name := range []string{
-		"ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GOOGLE_API_KEY", "HOUSEKEEPER_LLM_API_KEY", "KILOCODE_API_KEY",
+		"ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GOOGLE_API_KEY", "HOUSEKEEPER_MINIMAX_API_KEY", "HOUSEKEEPER_ZAI_API_KEY", "MINIMAX_API_KEY", "ZAI_API_KEY", "KILOCODE_API_KEY",
 		"TELEGRAM_BOT_TOKEN", "HOUSEKEEPER_TELEGRAM_BOT_TOKEN", "HOUSEKEEPER_POLLER_TOKEN", "HOUSEKEEPER_WRITER_TOKEN",
 		"AITOWN_WOODPECKER_TOKEN", "DOCKER_HOST", "LD_PRELOAD", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "HOME",
 		"HOUSEKEEPER_RUN_ID", "HOUSEKEEPER_DEFECT_ID", "HOUSEKEEPER_MAX_COST_USD", "HOUSEKEEPER_MAX_TIME_S",
@@ -228,17 +230,21 @@ func TestHousekeeperEnvAllowlist(t *testing.T) {
 	for name, mutate := range map[string]func(map[string]string){
 		"missing agent token": func(env map[string]string) { delete(env, "HOUSEKEEPER_AGENT_TOKEN") },
 		"missing api url":     func(env map[string]string) { delete(env, "HOUSEKEEPER_API_URL") },
-		"missing llm url":     func(env map[string]string) { delete(env, "HOUSEKEEPER_LLM_BASE_URL") },
+		"missing minimax url": func(env map[string]string) { delete(env, "HOUSEKEEPER_MINIMAX_BASE_URL") },
+		"missing zai url":     func(env map[string]string) { delete(env, "HOUSEKEEPER_ZAI_BASE_URL") },
 		"api url outside the housekeeper network": func(env map[string]string) {
 			env["HOUSEKEEPER_API_URL"] = "http://metadata.example:8080"
 		},
 		"api url with credentials": func(env map[string]string) {
 			env["HOUSEKEEPER_API_URL"] = "http://user:pw@aitown-housekeeper-api:8080"
 		},
-		"llm url raw IP":       func(env map[string]string) { env["HOUSEKEEPER_LLM_BASE_URL"] = "http://10.0.0.5/llm" },
-		"llm url wrong scheme": func(env map[string]string) { env["HOUSEKEEPER_LLM_BASE_URL"] = "file://aitown-housekeeper-gateway/x" },
-		"newline in value":     func(env map[string]string) { env["HOUSEKEEPER_MODEL"] = "a\nLD_PRELOAD=/x" },
-		"oversize value":       func(env map[string]string) { env["HOUSEKEEPER_MODEL"] = strings.Repeat("a", 4096) },
+		"minimax url raw IP":        func(env map[string]string) { env["HOUSEKEEPER_MINIMAX_BASE_URL"] = "http://10.0.0.5/minimax" },
+		"zai url raw IP":            func(env map[string]string) { env["HOUSEKEEPER_ZAI_BASE_URL"] = "http://10.0.0.5/zai" },
+		"minimax url provider host": func(env map[string]string) { env["HOUSEKEEPER_MINIMAX_BASE_URL"] = "https://api.minimax.io/anthropic" },
+		"zai url provider host":     func(env map[string]string) { env["HOUSEKEEPER_ZAI_BASE_URL"] = "https://api.z.ai/api/anthropic" },
+		"zai url wrong scheme":      func(env map[string]string) { env["HOUSEKEEPER_ZAI_BASE_URL"] = "file://aitown-housekeeper-gateway/x" },
+		"newline in value":          func(env map[string]string) { env["HOUSEKEEPER_MODEL"] = "a\nLD_PRELOAD=/x" },
+		"oversize value":            func(env map[string]string) { env["HOUSEKEEPER_MODEL"] = strings.Repeat("a", 4096) },
 	} {
 		if err := run(mutate); err == nil {
 			t.Errorf("%s: request was accepted", name)

@@ -23,8 +23,10 @@ const (
 	hkiHermesBot  = "777:hermes-bot-secret"
 	hkiPushToken  = "github_pat_push_secret_aaaa"
 	hkiReadToken  = "github_pat_read_secret_bbbb"
-	hkiLLMKey     = "fixture-llm-credential"
-	hkiModel      = "anthropic/claude-sonnet-4-5"
+	hkiMinimaxKey = "fixture-minimax-credential"
+	hkiZaiKey     = "fixture-zai-credential"
+	hkiModel      = DefaultHousekeeperModel
+	hkiFallback   = DefaultHousekeeperFallbackModel
 	hkiRepo       = "acme/factory"
 	hkiHousekeepD = "sha256:" + "6666666666666666666666666666666666666666666666666666666666666666"
 	hkiHubD       = "sha256:" + "7777777777777777777777777777777777777777777777777777777777777777"
@@ -228,26 +230,40 @@ func (e *hkiEnv) digestRunner() CommandRunner {
 	}
 }
 
+// ompRunner answers `omp models <provider> --json` with a small fixed catalog.
+func ompRunner(_ context.Context, name string, args []string, _ io.Reader) (string, string, error) {
+	if name != "omp" || len(args) != 3 || args[0] != "models" || args[2] != "--json" {
+		return "", "", fmt.Errorf("unexpected command %s %v", name, args)
+	}
+	switch args[1] {
+	case "minimax-code":
+		return `{"models":[{"selector":"minimax-code/MiniMax-M4"},{"selector":"minimax-code/MiniMax-M3"}]}`, "", nil
+	case "zai":
+		return `{"models":[{"selector":"zai/glm-5.4"},{"selector":"zai/glm-5.3"}]}`, "", nil
+	}
+	return "", "", fmt.Errorf("unknown provider %s", args[1])
+}
+
 func (e *hkiEnv) opts() HousekeeperInitOptions {
 	return HousekeeperInitOptions{
 		Repo: e.repo, AgeRecipient: e.recipient, TelegramAPIBase: e.srv.URL, GitHubAPIBase: e.srv.URL,
-		HTTPClient: e.srv.Client(), RunDigests: e.digestRunner(),
+		HTTPClient: e.srv.Client(), RunDigests: e.digestRunner(), RunOmp: ompRunner,
 		RunGit: func(context.Context, string, []string, io.Reader) (string, string, error) {
 			return "git@github.com:" + hkiRepo + ".git\n", "", nil
 		},
-		Model: hkiModel, DiscoverTimeout: 2 * time.Second,
+		DiscoverTimeout: 2 * time.Second,
 	}
 }
 
 // flags returns the non-interactive input: every secret supplied, operator known.
 func (e *hkiEnv) flags() HousekeeperInitOptions {
 	o := e.opts()
-	o.TelegramBotToken, o.ForgeToken, o.ForgeReadToken, o.LLMKey = hkiBotToken, hkiPushToken, hkiReadToken, hkiLLMKey
+	o.TelegramBotToken, o.ForgeToken, o.ForgeReadToken, o.MinimaxKey, o.ZaiKey = hkiBotToken, hkiPushToken, hkiReadToken, hkiMinimaxKey, hkiZaiKey
 	o.OperatorUserID = "1001"
 	return o
 }
 
-var hkiAllSecrets = []string{hkiBotToken, hkiPushToken, hkiReadToken, hkiLLMKey}
+var hkiAllSecrets = []string{hkiBotToken, hkiPushToken, hkiReadToken, hkiMinimaxKey, hkiZaiKey}
 
 func assertNoSecrets(t *testing.T, where string, texts ...string) {
 	t.Helper()
@@ -309,6 +325,15 @@ func TestHousekeeperInitFirstRunPromptedThenIdempotentReuse(t *testing.T) {
 	if len(rep.Profiles) != 5 || rep.HubCore != "updated" {
 		t.Fatalf("profiles=%v hub-core=%s", rep.Profiles, rep.HubCore)
 	}
+	if rep.Model != hkiModel || rep.FallbackModel != hkiFallback {
+		t.Fatalf("model chain: %s -> %s", rep.Model, rep.FallbackModel)
+	}
+	if gw := e.plain(HousekeeperGatewayProfile); len(gw) != 2 || gw[HousekeeperMinimaxKey] != hkiMinimaxKey || gw[HousekeeperZaiKey] != hkiZaiKey {
+		t.Fatalf("gateway profile keys: %d", len(gw))
+	}
+	if len(rep.ManualRemainder) != 2 || !strings.Contains(rep.ManualRemainder[0], "MiniMax") || !strings.Contains(rep.ManualRemainder[1], "Z.ai") {
+		t.Fatalf("one spend-limit reminder per provider expected: %v", rep.ManualRemainder)
+	}
 	tok := e.assertConsistent(t)
 	if tok["agent"] == tok["poller"] || tok["poller"] == tok["writer"] || tok["agent"] == tok["writer"] {
 		t.Fatal("tokens must differ")
@@ -321,7 +346,7 @@ func TestHousekeeperInitFirstRunPromptedThenIdempotentReuse(t *testing.T) {
 		t.Fatalf("read token not stored: %v", api)
 	}
 	core := e.plain("hub-core")
-	if core["COMPOSE_PROFILES"] != "monitoring,housekeeper" || core["HOUSEKEEPER_MODEL"] != hkiModel || core["HOUSEKEEPER_FORGE_REPO"] != hkiRepo ||
+	if core["COMPOSE_PROFILES"] != "monitoring,housekeeper" || core["HOUSEKEEPER_MODEL"] != hkiModel || core["HOUSEKEEPER_FALLBACK_MODEL"] != hkiFallback || core["HOUSEKEEPER_FORGE_REPO"] != hkiRepo ||
 		core[housekeeperDigestKey] != hkiHousekeepD || core[housekeeperHubDigestKey] != hkiHubD || core["DOMAIN"] != "acme.test" {
 		t.Fatalf("hub-core: %v", core)
 	}
@@ -640,7 +665,7 @@ func TestHousekeeperInitRefusesTheHermesBotEarly(t *testing.T) {
 	}
 }
 
-func TestHousekeeperInitRejectsBadTelegramAndSharedLLMKey(t *testing.T) {
+func TestHousekeeperInitRejectsBadTelegramAndSharedProviderKey(t *testing.T) {
 	e := newHKIEnv(t)
 	o := e.flags()
 	o.TelegramBotToken = "4242:wrong-secret"
@@ -653,10 +678,20 @@ func TestHousekeeperInitRejectsBadTelegramAndSharedLLMKey(t *testing.T) {
 	if _, err := RunHousekeeperInit(context.Background(), o); err == nil || strings.Contains(err.Error(), "not-a-token") {
 		t.Fatalf("got %v", err)
 	}
+	for name, set := range map[string]func(*HousekeeperInitOptions){
+		"minimax": func(o *HousekeeperInitOptions) { o.MinimaxKey = "sk-hermes-own-key" },
+		"zai":     func(o *HousekeeperInitOptions) { o.ZaiKey = "sk-hermes-own-key" },
+	} {
+		o = e.flags()
+		set(&o)
+		if _, err := RunHousekeeperInit(context.Background(), o); err == nil || !strings.Contains(err.Error(), "dedicated") || strings.Contains(err.Error(), "sk-hermes-own-key") {
+			t.Fatalf("%s: got %v", name, err)
+		}
+	}
 	o = e.flags()
-	o.LLMKey = "sk-hermes-own-key"
-	if _, err := RunHousekeeperInit(context.Background(), o); err == nil || !strings.Contains(err.Error(), "dedicated") || strings.Contains(err.Error(), "sk-hermes-own-key") {
-		t.Fatalf("got %v", err)
+	o.ZaiKey = hkiMinimaxKey
+	if _, err := RunHousekeeperInit(context.Background(), o); err == nil || !strings.Contains(err.Error(), "different keys") || strings.Contains(err.Error(), hkiMinimaxKey) {
+		t.Fatalf("the two provider keys must differ: %v", err)
 	}
 	o = e.flags()
 	o.Model = "claude"
@@ -679,7 +714,7 @@ func TestHousekeeperInitWithholdsComposeProfileUntilBothDigestsExist(t *testing.
 	if core["COMPOSE_PROFILES"] != "monitoring" || core[housekeeperDigestKey] != "" || core[housekeeperHubDigestKey] != "" {
 		t.Fatalf("the profile must stay disabled without digests: %v", core)
 	}
-	if core["HOUSEKEEPER_MODEL"] != hkiModel || core["HOUSEKEEPER_FORGE_REPO"] != hkiRepo {
+	if core["HOUSEKEEPER_MODEL"] != hkiModel || core["HOUSEKEEPER_FALLBACK_MODEL"] != hkiFallback || core["HOUSEKEEPER_FORGE_REPO"] != hkiRepo {
 		t.Fatalf("the other keys must still be written: %v", core)
 	}
 	e.assertConsistent(t)
@@ -733,10 +768,11 @@ func TestHousekeeperInitFailsClosedWithoutHubCore(t *testing.T) {
 func TestHousekeeperInitRequiresInputWithoutTerminal(t *testing.T) {
 	e := newHKIEnv(t)
 	cases := map[string]func(o *HousekeeperInitOptions){
-		"bot":   func(o *HousekeeperInitOptions) { o.TelegramBotToken = "" },
-		"forge": func(o *HousekeeperInitOptions) { o.ForgeToken = "" },
-		"llm":   func(o *HousekeeperInitOptions) { o.LLMKey = "" },
-		"model": func(o *HousekeeperInitOptions) { o.Model = "" },
+		"bot":     func(o *HousekeeperInitOptions) { o.TelegramBotToken = "" },
+		"forge":   func(o *HousekeeperInitOptions) { o.ForgeToken = "" },
+		"minimax": func(o *HousekeeperInitOptions) { o.MinimaxKey = "" },
+		"zai":     func(o *HousekeeperInitOptions) { o.ZaiKey = "" },
+		"both":    func(o *HousekeeperInitOptions) { o.MinimaxKey, o.ZaiKey = "", "" },
 	}
 	for name, mutate := range cases {
 		o := e.flags()
@@ -745,6 +781,127 @@ func TestHousekeeperInitRequiresInputWithoutTerminal(t *testing.T) {
 		if _, err := RunHousekeeperInit(context.Background(), o); err == nil {
 			t.Fatalf("%s: a missing value without a terminal must fail", name)
 		}
+	}
+}
+
+func TestHousekeeperInitModelChainRules(t *testing.T) {
+	e := newHKIEnv(t)
+	bad := []struct {
+		name, model, fallback, want string
+	}{
+		{"same provider", "minimax-code/MiniMax-M3", "minimax-code/MiniMax-M4", "other provider"},
+		{"unsupported provider", "anthropic/claude-sonnet-4-5", "", "minimax-code or zai"},
+		{"unsupported fallback", "", "openai/gpt-5", "minimax-code or zai"},
+		{"not a selector", "claude", "", "<provider>/<model>"},
+		{"unknown to omp", "minimax-code/MiniMax-M99", "", "not in the omp catalog"},
+		{"unknown fallback to omp", "", "zai/glm-99", "not in the omp catalog"},
+	}
+	for _, c := range bad {
+		o := e.flags()
+		o.Model, o.FallbackModel = c.model, c.fallback
+		if _, err := RunHousekeeperInit(context.Background(), o); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Fatalf("%s: got %v, want %q", c.name, err, c.want)
+		}
+	}
+	for _, n := range housekeeperNames() {
+		if e.bytes(n) != "" {
+			t.Fatalf("%s was written despite a rejected chain", n)
+		}
+	}
+
+	// Only the primary given on the other provider: the fallback is derived from the first provider.
+	o := e.flags()
+	o.Model = "zai/glm-5.3"
+	rep, err := RunHousekeeperInit(context.Background(), o)
+	if err != nil {
+		t.Fatalf("zai primary: %v", err)
+	}
+	if rep.Model != "zai/glm-5.3" || rep.FallbackModel != DefaultHousekeeperModel {
+		t.Fatalf("chain: %s -> %s", rep.Model, rep.FallbackModel)
+	}
+	if core := e.plain("hub-core"); core["HOUSEKEEPER_MODEL"] != "zai/glm-5.3" || core["HOUSEKEEPER_FALLBACK_MODEL"] != DefaultHousekeeperModel {
+		t.Fatalf("hub-core chain: %v", core)
+	}
+	// A rerun without model flags keeps the stored chain.
+	rep, err = RunHousekeeperInit(context.Background(), e.opts())
+	if err != nil || rep.Model != "zai/glm-5.3" || rep.FallbackModel != DefaultHousekeeperModel || rep.HubCore != "unchanged" {
+		t.Fatalf("rerun: %+v %v", rep, err)
+	}
+	// A failing or absent omp never blocks init: the check is best effort.
+	o = e.flags()
+	o.Model, o.FallbackModel = "minimax-code/MiniMax-M99", ""
+	o.RunOmp = func(context.Context, string, []string, io.Reader) (string, string, error) {
+		return "", "", errors.New("omp: command not found")
+	}
+	if _, err := RunHousekeeperInit(context.Background(), o); err != nil {
+		t.Fatalf("an unavailable omp must not block init: %v", err)
+	}
+	o.RunOmp, o.Model = nil, "minimax-code/MiniMax-M98"
+	if _, err := RunHousekeeperInit(context.Background(), o); err != nil {
+		t.Fatalf("a missing omp must not block init: %v", err)
+	}
+}
+
+func TestHousekeeperInitChainNeedsBothProviderKeys(t *testing.T) {
+	e := newHKIEnv(t)
+	for name, c := range map[string]struct {
+		set  func(*HousekeeperInitOptions)
+		want string
+	}{
+		"zai key missing":     {func(o *HousekeeperInitOptions) { o.ZaiKey = "" }, HousekeeperZaiKey},
+		"minimax key missing": {func(o *HousekeeperInitOptions) { o.MinimaxKey = "" }, HousekeeperMinimaxKey},
+	} {
+		o := e.flags()
+		c.set(&o)
+		_, err := RunHousekeeperInit(context.Background(), o)
+		if err == nil || !strings.Contains(err.Error(), c.want) || !strings.Contains(err.Error(), "other provider") {
+			t.Fatalf("%s: got %v", name, err)
+		}
+		assertNoSecrets(t, name, err.Error())
+	}
+	// A provider the operator skipped at the prompt is refused the same way.
+	o := e.opts()
+	o.TelegramBotToken, o.ForgeToken, o.ForgeReadToken, o.OperatorUserID = hkiBotToken, hkiPushToken, hkiReadToken, "1001"
+	p := &hkiPrompt{tty: true, secrets: []string{"", hkiZaiKey}}
+	o.Prompt = p
+	if _, err := RunHousekeeperInit(context.Background(), o); err == nil || !strings.Contains(err.Error(), HousekeeperMinimaxKey) {
+		t.Fatalf("skipped key: got %v", err)
+	}
+	if !strings.Contains(p.out.String(), "MiniMax and Z.ai") {
+		t.Fatalf("the prompt must explain that both keys are needed: %s", p.out.String())
+	}
+	for _, n := range housekeeperNames() {
+		if e.bytes(n) != "" {
+			t.Fatalf("%s was written despite the missing key", n)
+		}
+	}
+}
+
+func TestHousekeeperInitReplacesOneProviderKeyOnly(t *testing.T) {
+	e := newHKIEnv(t)
+	if _, err := RunHousekeeperInit(context.Background(), e.flags()); err != nil {
+		t.Fatal(err)
+	}
+	// Keys come from the existing profile, so a rerun with no secrets leaves it untouched.
+	rep, err := RunHousekeeperInit(context.Background(), e.opts())
+	if err != nil || rep.Profiles[HousekeeperGatewayProfile] != "unchanged" {
+		t.Fatalf("rerun: %+v %v", rep, err)
+	}
+	const rotated = "fixture-minimax-credential-rotated"
+	o := e.opts()
+	o.MinimaxKey, o.ReplaceMinimaxKey = rotated, true
+	rep, err = RunHousekeeperInit(context.Background(), o)
+	if err != nil || rep.Profiles[HousekeeperGatewayProfile] != "updated" {
+		t.Fatalf("replace: %+v %v", rep, err)
+	}
+	if gw := e.plain(HousekeeperGatewayProfile); gw[HousekeeperMinimaxKey] != rotated || gw[HousekeeperZaiKey] != hkiZaiKey {
+		t.Fatal("only the MiniMax key may change")
+	}
+	// --reconfigure without a new value and without a terminal cannot silently keep the old key.
+	o = e.opts()
+	o.ReplaceZaiKey = true
+	if _, err := RunHousekeeperInit(context.Background(), o); err == nil || !strings.Contains(err.Error(), HousekeeperZaiKey) {
+		t.Fatalf("replace without a value: %v", err)
 	}
 }
 

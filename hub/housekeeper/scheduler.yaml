@@ -25,7 +25,10 @@ state_path: /var/lib/housekeeper-scheduler/state.json
 metrics_path: /textfile/housekeeper_scheduler.prom
 
 # Non-secret environment forwarded to each runner through the broker's exact HOUSEKEEPER_* allowlist. The model and the
-# forge repository come from HOUSEKEEPER_MODEL / HOUSEKEEPER_FORGE_REPO in hub/.env (no personal repository here).
+# forge repository come from HOUSEKEEPER_MODEL / HOUSEKEEPER_FALLBACK_MODEL / HOUSEKEEPER_FORGE_REPO in hub/.env (no
+# personal repository here). The two base URLs are the runner's side of the two housekeeper gateway LLM routes; the
+# provider keys are never forwarded (they live only in the gateway's own env file).
 run:
   api_url: http://aitown-housekeeper-api:8080
-  llm_base_url: http://aitown-housekeeper-gateway:8080/llm
+  minimax_base_url: http://aitown-housekeeper-gateway:8080/minimax
+  zai_base_url: http://aitown-housekeeper-gateway:8080/zai

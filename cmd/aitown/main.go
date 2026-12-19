@@ -1027,7 +1027,7 @@ func init() {
 		groupDeploy:  {provisionCmd, setupCmd},
 		groupVerify:  {statusCmd, preflightCmd, smokeCmd, securityCmd},
 		groupAccess:  {sshCmd, tunnelCmd, kubeconfigCmd},
-		groupFactory: {factoryCmd, gitopsCmd, repoCmd},
+		groupFactory: {factoryCmd, gitopsCmd, repoCmd, housekeeperOpsCommand()},
 		groupTools:   {skillsCmd},
 	} {
 		for _, c := range cmds {

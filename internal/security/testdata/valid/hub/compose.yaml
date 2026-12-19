@@ -155,6 +155,8 @@ services:
       - ./housekeeper/agent.env
     environment:
       HOUSEKEEPER_API_URL: http://aitown-housekeeper-api:8080
+      HOUSEKEEPER_MINIMAX_BASE_URL: http://aitown-housekeeper-gateway:8080/minimax
+      HOUSEKEEPER_ZAI_BASE_URL: http://aitown-housekeeper-gateway:8080/zai
     volumes:
       - ./housekeeper/scheduler.yaml:/etc/aitown/housekeeper/scheduler.yaml:ro
       - housekeeper-broker-sock:/run/housekeeper-broker

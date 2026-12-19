@@ -9,29 +9,31 @@ O Factory Housekeeper ([ADR-0013](../adr/ADR-0013-factory-housekeeper.md)) traba
 - Um Hub implantado ([runbook de bootstrap](bootstrap.md)) com o plugin da factory rodando no Hermes e o runtime `runsc` registrado.
 - O repositório da factory no GitHub e o seu próprio token de administrador para ele. O `aitown configure housekeeper protect` usa esse token para aplicar e verificar a proteção de branch da seção 3 e nunca o armazena; a proteção fica ativa **antes** de a credencial do runner chegar ao Hub.
 - Uma execução do workflow `Hub Images` na `main` que construiu e assinou `aitown-housekeeper` (o runner) e `aitown-housekeeper-hub` (API e poller). O `init` lê os dois digests da última execução bem-sucedida na `main`; se ainda não houver nenhuma, informa `pending-images`, grava todo o resto e basta reexecutá-lo depois.
-- As três coisas que só você pode criar, listadas no passo 1 da seção 2: um bot de Telegram dedicado, um token de forge fine-grained de uma conta de máquina e uma chave de LLM dedicada com orçamento rígido definido no provedor. Os três tokens de máquina e seus digests, os ids do operador no Telegram, os cinco perfis SOPS `hub-housekeeper-{api,writer,poller,agent,gateway}` ([§8 do runbook de segredos](secrets.md#8-perfis-do-factory-housekeeper-adr-0013)) e as chaves do `hub-core` são gerados e gravados para você.
+- As três coisas que só você pode criar, listadas no passo 1 da seção 2: um bot de Telegram dedicado, um token de forge fine-grained de uma conta de máquina e chaves de API dedicadas da MiniMax e da Z.ai, cada uma com orçamento rígido definido no respectivo provedor. Os três tokens de máquina e seus digests, os ids do operador no Telegram, os cinco perfis SOPS `hub-housekeeper-{api,writer,poller,agent,gateway}` ([§8 do runbook de segredos](secrets.md#8-perfis-do-factory-housekeeper-adr-0013)) e as chaves do `hub-core` são gerados e gravados para você.
 
 ## 2. Habilitar
 
 1. **Crie à mão o que não dá para automatizar.** Nenhum destes tem API, e os comandos guiam você por eles com prompts:
    - **O bot de Telegram.** No Telegram abra `@BotFather`, envie `/newbot` e dê ao bot o nome **AITown Housekeeper** (qualquer username livre). Use um bot dedicado: nunca reutilize o bot do Hermes nem o do Alertmanager. Guarde o token para o prompt.
    - **O token de forge e a conta dele.** Um token fine-grained do GitHub limitado ao repositório da factory com `Contents: read and write` e `Pull requests: read and write`, e sem `Administration` nem `Workflows`. O GitHub informa que um token da própria conta dona do repositório é `admin` nesse repositório, e o `init` o recusa, então o runner precisa de uma **conta de máquina ou colaboradora separada, com acesso de escrita**. Tokens clássicos são recusados. O token opcional somente leitura (`Contents` e `Pull requests` em leitura) permite que a API verifique merges por fora; sem ele, fechamentos que exigem um pull request mesclado são devolvidos a você.
-   - **Um limite de gasto no provedor de LLM.** Crie uma chave dedicada ao housekeeper e defina o orçamento rígido no provedor.
+   - **Limites de gasto nos dois provedores de LLM.** O Housekeeper usa exatamente dois provedores, MiniMax e Z.ai. Crie uma chave por provedor dedicada ao housekeeper e defina o orçamento rígido em cada provedor. Uma cadeia de modelos é um primário em um provedor e um fallback no outro, então o `init` exige as duas chaves.
 2. **Execute o setup guiado.** Ele roda o `init`, depois o `protect`, e então imprime o checklist do que falta e os próximos comandos exatos. Segredos são aceitos apenas por prompt oculto, por uma flag `--*-stdin` ou por uma variável de ambiente nomeada por uma flag `--*-env`; nunca aparecem em argumento nem na saída:
 
    ```bash
-   ./bin/aitown configure housekeeper setup --model <provedor>/<modelo>
-   ./bin/aitown configure housekeeper setup --model <provedor>/<modelo> --live --apply --dry-run   # depois de novo sem --dry-run
+   ./bin/aitown configure housekeeper setup
+   ./bin/aitown configure housekeeper setup --live --apply --dry-run   # depois de novo sem --dry-run
    ```
+
+   A cadeia de modelos tem como padrão `minimax-code/MiniMax-M4` (primário) e `zai/glm-5.4` (fallback). Substitua com `--model <provedor>/<modelo>` e `--fallback-model <provedor>/<modelo>` (o fallback precisa estar no outro provedor que não o do primário, e os dois provedores são `minimax-code` ou `zai`). Esses padrões **não têm benchmark por trás**; veja a seção 9.
 
    O `init` faz o seguinte:
    - gera os tokens agent, poller e writer e seus digests (reutilizados em uma nova execução, regenerados com `--rotate`);
    - confere o bot com `getMe` e descobre o seu chat id e user id do Telegram a partir de uma mensagem que você envia ao bot (`--discover-timeout`, padrão 1 min 30 s; ou passe `--operator-user-id` e `--operator-chat-id`);
    - valida o token de forge: acesso de push é exigido, `admin` ou `maintain` é recusado, e token clássico também;
-   - coleta a chave de LLM dedicada e o modelo;
+   - coleta as chaves dedicadas da MiniMax e da Z.ai (`--minimax-key-stdin` ou `--minimax-key-env`, `--zai-key-stdin` ou `--zai-key-env`) e a cadeia de modelos, e exige as duas chaves; com o `omp` instalado, também confere se cada modelo está no catálogo do omp;
    - grava os cinco perfis `hub-housekeeper-*` e as chaves do `hub-core` da tabela abaixo.
 
-   Com `--apply`, os perfis são entregues ao Hub (`configure secrets apply --target hub`) somente depois que o `protect` tiver sucesso; `--dry-run` imprime o que seria aplicado sem enviar. Todo passo é idempotente: uma nova execução mantém o que existe, `--reconfigure telegram,forge,forge-read,llm` pergunta de novo valores que um perfil já guarda, `--rotate` regenera os três tokens de máquina e reescreve todo perfil dependente, e `--digests-run <id>` fixa a execução do Hub Images de onde vêm os digests.
+   Com `--apply`, os perfis são entregues ao Hub (`configure secrets apply --target hub`) somente depois que o `protect` tiver sucesso; `--dry-run` imprime o que seria aplicado sem enviar. Todo passo é idempotente: uma nova execução mantém o que existe, `--reconfigure telegram,forge,forge-read,minimax,zai` pergunta de novo valores que um perfil já guarda, `--rotate` regenera os três tokens de máquina e reescreve todo perfil dependente, e `--digests-run <id>` fixa a execução do Hub Images de onde vêm os digests.
 3. **O que o `init` grava no `hub-core`** (`secrets/examples/hub-core.example.yaml` mostra as chaves comentadas). Elas só são necessárias enquanto o perfil estiver habilitado; um Hub sem elas sobe exatamente como antes e mantém desabilitado o perfil housekeeper do broker:
 
    | Chave | Valor |
@@ -39,7 +41,8 @@ O Factory Housekeeper ([ADR-0013](../adr/ADR-0013-factory-housekeeper.md)) traba
    | `AITOWN_HOUSEKEEPER_DIGEST` | o digest de `aitown-housekeeper` da última execução bem-sucedida do Hub Images na `main` |
    | `AITOWN_HOUSEKEEPER_HUB_DIGEST` | o digest de `aitown-housekeeper-hub` da mesma execução |
    | `COMPOSE_PROFILES` | `housekeeper`, gravado somente quando os dois digests existem |
-   | `HOUSEKEEPER_MODEL` | o id do modelo que a chave de LLM dedicada pode chamar (`provedor/modelo`, provedor padrão `anthropic`) |
+   | `HOUSEKEEPER_MODEL` | o modelo primário como `provedor/modelo` em `minimax-code` ou `zai` (padrão `minimax-code/MiniMax-M4`; sem benchmark por trás) |
+   | `HOUSEKEEPER_FALLBACK_MODEL` | o modelo de fallback como `provedor/modelo` no outro provedor que não o do primário (padrão `zai/glm-5.4`; sem benchmark por trás) |
    | `HOUSEKEEPER_FORGE_REPO` | `<dono>/<repo>` do repositório da factory |
    | `HOUSEKEEPER_BROKER_SOCKET_GID` | opcional e não gravado pelo `init`; padrão `10002`; precisa ser diferente de `DOCKER_GID` e `BROKER_SOCKET_GID` |
 
@@ -139,7 +142,7 @@ Fale com o bot **AITown Housekeeper** a partir de uma conta da allowlist (`TELEG
 | `/pause` | persistido na API: nenhum lease novo é concedido e o scheduler adia todo tick com o motivo `paused`, então nenhum container é criado. Uma execução já em andamento **não** é encerrada |
 | `/resume` | remove a pausa |
 
-Para parar uma execução que já está trabalhando: `/handoff <id>` revoga o lease; o runner percebe no próximo heartbeat (a cada um terço do TTL do lease, 500 s com os padrões iniciais) e para sem escrever. Para parar na hora use `docker rm -f aitown-hk-<run-id>` (`docker ps --filter label=aitown.io/managed-by=sandbox-broker-housekeeper` lista as execuções).
+Os mesmos controles existem sem o bot em `aitown housekeeper …` (seção 7). Para parar uma execução que já está trabalhando: `/handoff <id>` revoga o lease; o runner percebe no próximo heartbeat (a cada um terço do TTL do lease, 500 s com os padrões iniciais) e para sem escrever. Para parar na hora use `docker rm -f aitown-hk-<run-id>` (`docker ps --filter label=aitown.io/managed-by=sandbox-broker-housekeeper` lista as execuções).
 
 ## 5. Ler as métricas de execução
 
@@ -152,7 +155,7 @@ Todos os números vêm de componentes confiáveis (o scheduler, a API, o estado 
 | `docker logs aitown-hk-<run-id>` (apenas enquanto o container finalizado ainda existe, no máximo cerca de um tick do scheduler) | os eventos JSON do runner: `leased`, `omp_start` (`context_bytes`, `max_time_s`, `max_cost_usd`), `omp_done` (`exit_code`, `timed_out`, `elapsed_s`), `check` (`command`, `status`), `pr_opened`, `handoff`, `close_requested` |
 | o card do defeito (comentários escritos pelo plugin da factory) e `/defects` | trilha durável por defeito: os marcadores de lease, checkpoint, handoff e pedido de fechamento, o motivo do handoff e o diagnóstico; `/defects` mostra as marcas |
 | `docker image ls` | tamanhos das imagens |
-| a página de uso do provedor para a chave dedicada | tokens e gasto; o runner passa `--max-cost` ao `omp` mas não reporta o gasto |
+| a página de uso de cada provedor para a sua chave dedicada | tokens e gasto; o runner passa `--max-cost` ao `omp` mas não reporta o gasto |
 
 Os motivos de adiamento são `paused`, `api_unavailable`, `snapshot_stale`, `broker_unavailable`, `product_sandbox_active`, `concurrency_limit`, `daily_cap`, `headroom_memory`, `headroom_load`, `headroom_disk`, `headroom_unavailable`, `broker_refused` e `start_failed`. Um adiamento é um resultado normal: nenhum container existe e o defeito recebe um `next_check_after` (inicialmente 300 s depois). Os códigos de saída do próprio runner (`0` resultado registrado, `1` falha inesperada, `2` erro de configuração, `10` sem lease, `11` lease perdido) aparecem todos como `exit_ok` ou `exit_error` nas métricas; o resultado real de um defeito está no card, não no código de saída.
 
@@ -184,18 +187,71 @@ Quando um pull request está aberto, a execução libera o lease com um `next_ch
 
 Os tetos de tentativas são redes de segurança independentes: a API concede no máximo `HOUSEKEEPER_MAX_LEASES_PER_FINGERPRINT` (inicialmente 3, entre gerações) e `HOUSEKEEPER_MAX_LEASES_PER_DAY` (inicialmente 12) leases, e o scheduler aplica por cima `max_starts_per_fingerprint` e `max_starts_per_day` de `hub/housekeeper/scheduler.yaml`. Um defeito que esgotou seu teto fica com você; aumentar um teto é uma mudança deliberada de configuração (o perfil da API, ou `scheduler.yaml`, e depois recriar o container).
 
-## 7. Benchmark: omp contra Hermes
+## 7. Trabalhar um defeito você mesmo, na sua workstation
 
-O ADR (§8) proíbe qualquer afirmação de velocidade, custo ou qualidade até que esta medição exista. Não há harness no repositório; este é o procedimento que o benchmark precisa seguir, em um Hub e repositório de **staging**, nunca em produção.
+Os controles de operador das seções 4 e 6 também existem sem o bot de Telegram, e o `work` inicia o mesmo agente, de forma interativa, na sua própria máquina. Todo comando abre um port-forward SSH de curta duração até a API de defeitos; a API continua sem ser publicada. Este caminho está **implementado, mas ainda não verificado em um Hub real**: ele pressupõe que o host do Hub consegue rotear para a rede Docker `aitown-housekeeper-ops-net`, onde alcança o endereço do container da API.
+
+**O que você precisa na workstation:** `sops` e a chave age que descriptografa os seus perfis, `python3`, acesso SSH ao Hub como nos demais comandos do `aitown`, e o `omp` autenticado na MiniMax e na Z.ai com as suas próprias credenciais (nenhum gateway participa). Os tokens vêm dos perfis SOPS descriptografados `hub-housekeeper-poller` (chamadas de controle) e `hub-housekeeper-agent` (somente o brief de leitura do defeito do `work`) e nunca aparecem em argumento, no ambiente nem em log. O seu user id do Telegram precisa estar na allowlist de operadores exatamente como para o bot; usa-se o primeiro id de `TELEGRAM_OPERATOR_USER_IDS`, a menos que você passe `--operator-user-id`.
+
+| Comando | Efeito |
+|---|---|
+| `aitown housekeeper status` | se o Housekeeper está pausado e quantos defeitos há em cada estado |
+| `aitown housekeeper defects` | os defeitos que o Housekeeper conhece e o estado de cada um |
+| `aitown housekeeper pause` | nenhum lease novo é concedido até retomar; uma execução em andamento não é encerrada |
+| `aitown housekeeper resume` | remove a pausa |
+| `aitown housekeeper handoff <id>` | tira o defeito do runner e revoga um lease ativo |
+| `aitown housekeeper retry <id>` | devolve ao runner um defeito entregue ou adiado |
+| `aitown housekeeper applied <id>` | registra que você aplicou o checklist do operador do defeito |
+| `aitown housekeeper work <defect-id> [--repo-dir DIR] [--no-claim] [--model <provedor>/<modelo>] [--fallback-model <provedor>/<modelo>]` | busca o brief, protege o defeito do runner e inicia o `omp` interativo (abaixo) |
+
+A API registra essas chamadas com `source=workstation`. Elas continuam sendo conferidas contra a allowlist de operadores, os update ids da workstation precisam ser no mínimo 2^40 (os do Telegram nunca usam essa faixa), a origem é gravada junto da entrada do operador e o comentário do card ganha uma linha `[source=workstation]`.
+
+O `work` faz o seguinte, nesta ordem:
+
+1. busca o brief redigido com o token do agente (uma chamada somente leitura) e renderiza o `task.md` com o renderizador do próprio runner, então você recebe a tarefa que o runner em sandbox receberia;
+2. renderiza o seu overlay do omp com `python3 -m housekeeper_runner omp-config --mode workstation`: apenas roteamento de modelos, retry e fallback, prewalk e ajustes de eficiência, enquanto as suas credenciais e URLs base continuam sendo as suas;
+3. entrega primeiro o defeito para que o runner não o pegue (`--no-claim` pula este passo com um aviso e aceita uma execução concorrente);
+4. executa o `omp --config <overlay> @task.md` interativo em `--repo-dir` (padrão: o diretório atual), usando o seu próprio login do omp.
+
+Não há gateway, chave placeholder, restrição de sandbox nem `--max-cost` nesta sessão: você e os seus planos nos provedores são os únicos limites. Depois disso o defeito continua entregue: `aitown housekeeper retry <id>` o devolve ao runner, e `applied <id>` registra uma correção que só você poderia fazer. `--model` e `--fallback-model` têm como padrão `HOUSEKEEPER_MODEL` e `HOUSEKEEPER_FALLBACK_MODEL` do `hub-core`, quando legíveis, e senão os padrões da seção 2.
+
+## 8. O perfil do omp
+
+A configuração do `omp` do runner tem uma única fonte, `factory/housekeeper/runner/housekeeper_runner/profile.py`. Imprima os documentos exatos com `python3 -m housekeeper_runner omp-config --mode runner` ou `--mode workstation` a partir de `factory/housekeeper/runner`. Cada item abaixo foi conferido contra o omp 19.8.2, e **as escolhas de modelo são padrões definidos sem medição**: nenhum benchmark as sustenta (seção 9).
+
+| Ajuste | Valor | Observação |
+|---|---|---|
+| Provedores | somente `minimax-code` (MiniMax) e `zai` (Z.ai) | um primário em um e um fallback no outro; uma cadeia nunca contém o mesmo modelo duas vezes |
+| Modelos padrão | primário `minimax-code/MiniMax-M4`, fallback `zai/glm-5.4` | `HOUSEKEEPER_MODEL` e `HOUSEKEEPER_FALLBACK_MODEL`, ou `--model` e `--fallback-model` de `init`, `setup` e `work` |
+| Papéis | `default` é o primário no nível de raciocínio `high`; `smol` e `tiny` são o modelo flash barato do provedor do primário (`MiniMax-M3.1-Flash` ou `glm-4.7-flashx`) em `low` | níveis explícitos, porque o nível `auto` do omp custa uma requisição extra por prompt |
+| Cadeias de fallback | cada papel cai para o seu equivalente no outro provedor | `maxRetries` 3 e `maxDelayMs` 30000; depois do failover, a execução fica no fallback; os retries da camada do provedor rodam antes (cerca de 49 s sem `Retry-After`) |
+| Prewalk | desligado | o omp não tem modelo juiz nativo para esses provedores |
+| Modo de edição | `replace` | `old_string` exato para `new_string`; uma falha ou uma correspondência ambígua falha de forma explícita |
+| Compactação | ordem `shake`, `soft`; limite de 120000 tokens | evita o serviço spotlight de terceiros e o snapcompact, e limita o contexto de cada requisição |
+| Ferramentas | `read`, `grep`, `glob`, `edit`, `write`, `bash`, `ast_grep`, `task` (mais `yield` vindo de `--output-schema`) | `ast_edit`, `lsp` e `eval` ficam desligados de propósito: o `ast_edit` exige uma ida e volta de prévia e resolução, e a imagem não tem language servers |
+| Subagentes | um `explorer` personalizado somente leitura (`read`, `grep`, `glob`, `ast_grep`) no modelo `smol` | os agentes embutidos ficam desabilitados porque trazem `web_search` |
+| Flags que o runner omite | sem `--offline`, sem `--model` | o `--offline` desabilitaria o fallback entre provedores, e o perfil escolhe os modelos |
+| Modelos que o runner recusa | `minimax-code/MiniMax-M2.1-lightning`, `minimax-code/MiniMax-M2.5-lightning` e `zai/glm-5.3-flash` usam `/chat/completions`, que o gateway não atende; `zai/glm-4.5-flash`, `zai/glm-4.6v-flash` e `zai/glm-4.7-flash` não têm preço no catálogo, então o `--max-cost` não conseguiria contá-los | o runner os rejeita na partida com código de saída `2` |
+| Rotas do gateway | exatamente duas: `minimax` para `api.minimax.io/anthropic` e `zai` para `api.z.ai/api/anthropic` | Bearer injetado, somente `POST`, caminho exato `/v1/messages`; uma rota cuja chave não está configurada responde `503` |
+| Ambiente do runner | `HOUSEKEEPER_MINIMAX_BASE_URL` e `HOUSEKEEPER_ZAI_BASE_URL` apontam para o gateway | o runner guarda uma chave placeholder, nunca uma real |
+
+O `internal/housekeeper/omp_e2e_test.go` executa um `omp` real contra as rotas reais do gateway do housekeeper com um upstream falso local: rotas, injeção de Bearer, o placeholder nunca saindo do runner, o fallback diante de um erro retentável e o `--max-cost` interrompendo a execução com código de saída `3`. Ele é pulado quando o `omp` não está instalado.
+
+Ainda não verificado: se o `--max-cost` conta o gasto dos subagentes `explorer`, se a MiniMax e a Z.ai aceitam os valores de `anthropic-beta` que o omp envia (a rota da MiniMax remove dois deles) e o `ast_grep` dentro do container real.
+
+## 9. Benchmark: omp contra Hermes, e a escolha dos modelos
+
+O ADR (§8) proíbe qualquer afirmação de velocidade, custo ou qualidade até que esta medição exista, e o mesmo vale para as escolhas de modelo da seção 8: são padrões, e um modelo é escolhido para o Housekeeper medindo-o, não por suposição. Não há harness no repositório; este é o procedimento que o benchmark precisa seguir, em um Hub e repositório de **staging**, nunca em produção.
 
 1. **Fixture.** Escolha um defeito cuja causa raiz e correção correta sejam conhecidas, em uma cópia descartável do repositório fixada no commit anterior à correção. Mantenha o diff esperado privado. Renderize a tarefa uma vez (o módulo `render` do runner, a partir do defeito redigido, do playbook da categoria e do quality gate do `AGENTS.md`) e entregue o **mesmo arquivo de tarefa** aos dois braços.
-2. **Igualar.** Mesmo modelo e provedor, mesma superfície de ferramentas (`read`, `grep`, `glob`, `edit`, `write`, `bash`), mesmo orçamento de tempo e custo, mesma allowlist de rede, mesmos limites de container. Para o braço Hermes, use um perfil Hermes de staging com o mesmo conjunto de ferramentas e orçamento. Registre a versão do `omp` (`19.8.2` na data desta escrita) e a do Hermes.
+2. **Igualar.** Mesmo modelo e provedor, mesmo perfil do omp da seção 8 e mesma superfície de ferramentas (o braço Hermes recebe os equivalentes das ferramentas do perfil), mesmo orçamento de tempo e custo, mesma allowlist de rede, mesmos limites de container. Para o braço Hermes, use um perfil Hermes de staging com o mesmo conjunto de ferramentas e orçamento. Registre a versão do `omp` (`19.8.2` na data desta escrita) e a do Hermes.
 3. **Repetir.** Execute cada braço vezes suficientes para reportar mediana e dispersão (mínimo a máximo ou intervalo interquartil); registre N. Aleatorize a ordem e use um workspace novo a cada vez.
 4. **Medir por execução:** tempo até o primeiro diagnóstico, tempo total, tokens de entrada e saída e tokens em cache, custo, chamadas de ferramenta e novas tentativas, sucesso. No braço `omp`, o tempo total vem de `omp_done.elapsed_s` e do evento `run_finished` do scheduler, e tokens e custo dos registros de uso do provedor para a chave dedicada. O tempo até o primeiro diagnóstico e as chamadas de ferramenta precisam do fluxo de eventos JSON do `omp` (`omp-events.jsonl`), que o runner grava no tmpfs `/work` e perde no reaping: capture-o em uma mudança exclusiva de staging, nunca adicionando uma montagem persistente em produção.
 5. **Pontue o sucesso** com uma régua fixa decidida antes das execuções: a mudança produzida faz passar o check focado da fixture e corresponde ao comportamento esperado. Handoffs, resultados não verificados e timeouts contam como falhas, não como dado ausente.
 6. **Reporte** N, versões, modelo, orçamentos, mediana e dispersão por métrica para os dois braços, e a régua. Só então atualize os objetivos do ADR com resultados.
+7. **Escolha modelos do mesmo jeito.** Para comparar primários e fallbacks candidatos nos dois provedores, mantenha constantes as fixtures, o perfil da seção 8 e os orçamentos e varie apenas `HOUSEKEEPER_MODEL` e `HOUSEKEEPER_FALLBACK_MODEL`; aplique a mesma régua e o mesmo relatório. Mude os padrões somente com essa evidência.
 
-## 8. Desabilitar e reverter
+## 10. Desabilitar e reverter
 
 Escolha o menor passo que faz o que você precisa.
 
@@ -211,7 +267,7 @@ Escolha o menor passo que faz o que você precisa.
    ```
 
    Remova qualquer container de execução remanescente que o último comando listar (`docker rm -f`). Recriar o broker sem a imagem fecha o socket housekeeper dele; recriar o Hermes sem `hermes/housekeeper-writer.env` desliga o cliente do plugin, e os cards de defeito voltam ao fluxo normal do operador (os marcadores nos comentários ficam como histórico).
-4. **Revogar o que o housekeeper guardava:** o token do BotFather (`/revoke`), os tokens de forge do runner e somente leitura no GitHub, a chave de LLM dedicada no provedor, e remova os perfis `hub-housekeeper-*` da workstation (`secrets/hub-housekeeper-*.sops.yaml`) se não pretende reabilitar. Feche os pull requests `housekeeper/*` abertos e apague suas branches.
+4. **Revogar o que o housekeeper guardava:** o token do BotFather (`/revoke`), os tokens de forge do runner e somente leitura no GitHub, as chaves dedicadas da MiniMax e da Z.ai nos respectivos provedores, e remova os perfis `hub-housekeeper-*` da workstation (`secrets/hub-housekeeper-*.sops.yaml`) se não pretende reabilitar. Feche os pull requests `housekeeper/*` abertos e apague suas branches.
 5. **Dados:** os volumes `housekeeper-data` (estado dos defeitos, pedidos de fechamento), `housekeeper-poller-state` e `housekeeper-scheduler-state` são mantidos de propósito para auditoria. Apague-os com `docker volume rm` só quando não precisar mais desse histórico; um housekeeper reabilitado então começa com os tetos zerados.
 
 ## Documentação Relacionada

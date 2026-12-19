@@ -574,8 +574,10 @@ services:
     mem_limit: 64m
     cpus: 0.25
 
-  # Second instance of the credential gateway with ONE LLM route (housekeeper/gateway-routes.yaml) and the dedicated,
-  # budgeted provider key (SOPS profile `hub-housekeeper-gateway`). The runner holds only a placeholder key.
+  # Second instance of the credential gateway with exactly TWO LLM routes, minimax and zai (housekeeper/gateway-routes.yaml),
+  # and the dedicated, budgeted provider keys HOUSEKEEPER_MINIMAX_API_KEY / HOUSEKEEPER_ZAI_API_KEY (SOPS profile
+  # `hub-housekeeper-gateway`, gateway.env only). The runner holds only a placeholder key; the providers are reachable
+  # from the runner solely through this gateway (they are not in housekeeper/egress-allowlist.yaml).
   housekeeper-gateway:
     profiles:
       - housekeeper
@@ -649,8 +651,10 @@ services:
       HOUSEKEEPER_SCHEDULER_BROKER_SOCKET: /run/housekeeper-broker/broker.sock
       HOUSEKEEPER_SCHEDULER_METRICS_PATH: /textfile/housekeeper_scheduler.prom
       HOUSEKEEPER_API_URL: http://aitown-housekeeper-api:8080
-      HOUSEKEEPER_LLM_BASE_URL: http://aitown-housekeeper-gateway:8080/llm
+      HOUSEKEEPER_MINIMAX_BASE_URL: http://aitown-housekeeper-gateway:8080/minimax
+      HOUSEKEEPER_ZAI_BASE_URL: http://aitown-housekeeper-gateway:8080/zai
       HOUSEKEEPER_MODEL: ${HOUSEKEEPER_MODEL:-}
+      HOUSEKEEPER_FALLBACK_MODEL: ${HOUSEKEEPER_FALLBACK_MODEL:-}
       HOUSEKEEPER_FORGE_REPO: ${HOUSEKEEPER_FORGE_REPO:-}
     volumes:
       - ./housekeeper/scheduler.yaml:/etc/aitown/housekeeper/scheduler.yaml:ro

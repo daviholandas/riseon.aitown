@@ -7,12 +7,14 @@ import (
 )
 
 var housekeeperEnvAllowlist = map[string]bool{
-	"HOUSEKEEPER_API_URL":      true,
-	"HOUSEKEEPER_AGENT_TOKEN":  true,
-	"HOUSEKEEPER_FORGE_TOKEN":  true,
-	"HOUSEKEEPER_FORGE_REPO":   true,
-	"HOUSEKEEPER_LLM_BASE_URL": true,
-	"HOUSEKEEPER_MODEL":        true,
+	"HOUSEKEEPER_API_URL":          true,
+	"HOUSEKEEPER_AGENT_TOKEN":      true,
+	"HOUSEKEEPER_FORGE_TOKEN":      true,
+	"HOUSEKEEPER_FORGE_REPO":       true,
+	"HOUSEKEEPER_MINIMAX_BASE_URL": true,
+	"HOUSEKEEPER_ZAI_BASE_URL":     true,
+	"HOUSEKEEPER_MODEL":            true,
+	"HOUSEKEEPER_FALLBACK_MODEL":   true,
 }
 
 type HousekeeperPolicy struct {

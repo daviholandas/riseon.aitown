@@ -2,11 +2,13 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"strings"
 	"time"
 
@@ -47,9 +49,12 @@ type hkInitFlags struct {
 	readEnv         string
 	skipRead        bool
 	githubAPI       string
-	llmStdin        bool
-	llmEnv          string
+	minimaxStdin    bool
+	minimaxEnv      string
+	zaiStdin        bool
+	zaiEnv          string
 	model           string
+	fallbackModel   string
 	digestsRun      string
 	age             string
 	apply           bool
@@ -59,7 +64,7 @@ type hkInitFlags struct {
 func (f *hkInitFlags) register(c *cobra.Command) {
 	fl := c.Flags()
 	fl.BoolVar(&f.rotate, "rotate", false, "Regenerate the agent, poller and writer tokens and rewrite every dependent profile (default: reuse the existing tokens)")
-	fl.StringSliceVar(&f.reconfigure, "reconfigure", nil, "Ask again for values an existing profile already holds: telegram, forge, forge-read, llm")
+	fl.StringSliceVar(&f.reconfigure, "reconfigure", nil, "Ask again for values an existing profile already holds: telegram, forge, forge-read, minimax, zai")
 	fl.BoolVar(&f.botStdin, "telegram-bot-token-stdin", false, "Read the AITown Housekeeper bot token (BotFather) from stdin")
 	fl.StringVar(&f.botEnv, "telegram-bot-token-env", "", "Name of an existing environment variable that holds the bot token")
 	fl.StringVar(&f.telegramAPI, "telegram-api", "", "Telegram Bot API base URL (https; plain http only on loopback, for tests)")
@@ -75,9 +80,12 @@ func (f *hkInitFlags) register(c *cobra.Command) {
 	fl.BoolVar(&f.skipRead, "skip-read-token", false, "Do not configure the optional read-only token (closures that need a merged PR are handed off to you)")
 	fl.StringVar(&f.githubAPI, "github-api", "", "GitHub API base URL (https; plain http only on loopback, for tests)")
 	_ = fl.MarkHidden("github-api")
-	fl.BoolVar(&f.llmStdin, "llm-key-stdin", false, "Read the dedicated LLM API key from stdin")
-	fl.StringVar(&f.llmEnv, "llm-key-env", "", "Name of an existing environment variable that holds the dedicated LLM API key")
-	fl.StringVar(&f.model, "model", "", "HOUSEKEEPER_MODEL as <provider>/<model> (default: the value already in hub-core)")
+	fl.BoolVar(&f.minimaxStdin, "minimax-key-stdin", false, "Read the dedicated MiniMax API key from stdin")
+	fl.StringVar(&f.minimaxEnv, "minimax-key-env", "", "Name of an existing environment variable that holds the dedicated MiniMax API key")
+	fl.BoolVar(&f.zaiStdin, "zai-key-stdin", false, "Read the dedicated Z.ai API key from stdin")
+	fl.StringVar(&f.zaiEnv, "zai-key-env", "", "Name of an existing environment variable that holds the dedicated Z.ai API key")
+	fl.StringVar(&f.model, "model", "", "HOUSEKEEPER_MODEL (primary) as <provider>/<model> on minimax-code or zai (default: the value in hub-core, else "+secrets.DefaultHousekeeperModel+"; not benchmark-backed)")
+	fl.StringVar(&f.fallbackModel, "fallback-model", "", "HOUSEKEEPER_FALLBACK_MODEL as <provider>/<model> on the other provider than --model (default: the value in hub-core, else "+secrets.DefaultHousekeeperFallbackModel+"; not benchmark-backed)")
 	fl.StringVar(&f.digestsRun, "digests-run", "", "Hub Images workflow run id to take the housekeeper image digests from (default: latest successful run on main)")
 	fl.StringVar(&f.age, "age", "", "Age public recipient (defaults to $SOPS_AGE_RECIPIENTS or the local age key)")
 	fl.BoolVar(&f.apply, "apply", false, "Also run `aitown configure secrets apply --target hub` afterwards")
@@ -113,13 +121,13 @@ func secretFromSource(label string, fromStdin bool, envName string, stdin io.Rea
 func (f *hkInitFlags) initOptions(cmd *cobra.Command) (secrets.HousekeeperInitOptions, error) {
 	var o secrets.HousekeeperInitOptions
 	stdinUsers := 0
-	for _, b := range []bool{f.botStdin, f.forgeStdin, f.readStdin, f.llmStdin} {
+	for _, b := range []bool{f.botStdin, f.forgeStdin, f.readStdin, f.minimaxStdin, f.zaiStdin} {
 		if b {
 			stdinUsers++
 		}
 	}
 	if stdinUsers > 1 {
-		return o, errors.New("only one of --telegram-bot-token-stdin, --forge-token-stdin, --forge-read-token-stdin and --llm-key-stdin can read stdin; pass the others with their --*-env flag")
+		return o, errors.New("only one of --telegram-bot-token-stdin, --forge-token-stdin, --forge-read-token-stdin, --minimax-key-stdin and --zai-key-stdin can read stdin; pass the others with their --*-env flag")
 	}
 	if f.skipRead && (f.readStdin || f.readEnv != "") {
 		return o, errors.New("--skip-read-token conflicts with a read-only token input")
@@ -132,10 +140,12 @@ func (f *hkInitFlags) initOptions(cmd *cobra.Command) (secrets.HousekeeperInitOp
 			o.ReplaceForgeToken = true
 		case "forge-read":
 			o.ReplaceForgeReadToken = true
-		case "llm":
-			o.ReplaceLLMKey = true
+		case "minimax":
+			o.ReplaceMinimaxKey = true
+		case "zai":
+			o.ReplaceZaiKey = true
 		default:
-			return o, fmt.Errorf("--reconfigure %q: expected telegram, forge, forge-read or llm", r)
+			return o, fmt.Errorf("--reconfigure %q: expected telegram, forge, forge-read, minimax or zai", r)
 		}
 	}
 	env, _, err := setupEnv()
@@ -155,7 +165,10 @@ func (f *hkInitFlags) initOptions(cmd *cobra.Command) (secrets.HousekeeperInitOp
 	if o.ForgeReadToken, err = read("read-only forge token", f.readStdin, f.readEnv); err != nil {
 		return o, err
 	}
-	if o.LLMKey, err = read("LLM key", f.llmStdin, f.llmEnv); err != nil {
+	if o.MinimaxKey, err = read("MiniMax key", f.minimaxStdin, f.minimaxEnv); err != nil {
+		return o, err
+	}
+	if o.ZaiKey, err = read("Z.ai key", f.zaiStdin, f.zaiEnv); err != nil {
 		return o, err
 	}
 	// A missing age key is only an error when a profile actually has to be created; the core reports that.
@@ -168,9 +181,27 @@ func (f *hkInitFlags) initOptions(cmd *cobra.Command) (secrets.HousekeeperInitOp
 	o.Repo, o.AgeRecipient, o.Rotate = env.RepoRoot, rec, f.rotate
 	o.TelegramAPIBase, o.GitHubAPIBase, o.DiscoverTimeout = f.telegramAPI, f.githubAPI, f.discoverTimeout
 	o.OperatorChatID, o.OperatorUserID = f.chatID, f.userID
-	o.ForgeRepo, o.SkipReadToken, o.Model, o.DigestsRunID = f.forgeRepo, f.skipRead, f.model, f.digestsRun
+	o.ForgeRepo, o.SkipReadToken, o.Model, o.FallbackModel, o.DigestsRunID = f.forgeRepo, f.skipRead, f.model, f.fallbackModel, f.digestsRun
+	o.RunOmp = ompCatalogRunner()
 	o.Prompt = prompt
 	return o, nil
+}
+
+// ompCatalogRunner lets init check the model chain against omp's own catalog. It returns nil, which skips the check,
+// when omp is not installed; the catalog is bundled with omp, so the listing needs no network.
+func ompCatalogRunner() secrets.CommandRunner {
+	if _, err := exec.LookPath("omp"); err != nil {
+		return nil
+	}
+	return func(ctx context.Context, name string, args []string, _ io.Reader) (string, string, error) {
+		ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		defer cancel()
+		var stdout, stderr bytes.Buffer
+		c := exec.CommandContext(ctx, name, args...)
+		c.Stdout, c.Stderr = &stdout, &stderr
+		err := c.Run()
+		return stdout.String(), stderr.String(), err
+	}
 }
 
 // hkInitOutput is the machine-readable result; it carries no secret.
@@ -222,7 +253,7 @@ func printInitText(out io.Writer, rep secrets.HousekeeperInitReport) {
 	for _, n := range []string{secrets.HousekeeperAPIProfile, secrets.HousekeeperWriterProfile, secrets.HousekeeperPollerProfile, secrets.HousekeeperAgentProfile, secrets.HousekeeperGatewayProfile} {
 		fmt.Fprintf(out, "  %-26s %s\n", n, rep.Profiles[n])
 	}
-	fmt.Fprintf(out, "  %-26s %s (model %s, repo %s, images %s)\n", "hub-core", rep.HubCore, rep.Model, rep.ForgeRepo, rep.HousekeeperImages)
+	fmt.Fprintf(out, "  %-26s %s (model %s, fallback %s, repo %s, images %s)\n", "hub-core", rep.HubCore, rep.Model, rep.FallbackModel, rep.ForgeRepo, rep.HousekeeperImages)
 }
 
 func printList(out io.Writer, title string, items []string) {
@@ -243,8 +274,9 @@ func housekeeperInitCommand() *cobra.Command {
 		Short: "Create and verify every Housekeeper credential and write the encrypted profiles and hub-core keys",
 		Long: "Generates the agent, poller and writer tokens (reused on rerun, regenerated with --rotate), verifies the dedicated Telegram bot " +
 			"with getMe and discovers the operator by asking them to message it, verifies the fine-grained GitHub token against the factory " +
-			"repository (push access required; admin or maintain refused), collects the dedicated LLM key and model, and writes " +
-			"hub-housekeeper-{api,writer,poller,agent,gateway} plus COMPOSE_PROFILES, HOUSEKEEPER_MODEL, HOUSEKEEPER_FORGE_REPO and the two " +
+			"repository (push access required; admin or maintain refused), collects the dedicated MiniMax and Z.ai keys and the model chain " +
+			"(a primary and a fallback on different providers among minimax-code and zai, each needing its provider's key), and writes " +
+			"hub-housekeeper-{api,writer,poller,agent,gateway} plus COMPOSE_PROFILES, HOUSEKEEPER_MODEL, HOUSEKEEPER_FALLBACK_MODEL, HOUSEKEEPER_FORGE_REPO and the two " +
 			"housekeeper image digests to hub-core. COMPOSE_PROFILES is added only once both digests exist; until a Hub Images run on main " +
 			"publishes the images, everything else is written and the command can simply be rerun.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -291,7 +323,7 @@ func housekeeperSetupCommand() *cobra.Command {
 		Args:  cobra.NoArgs,
 		Short: "Run init, then protect, then print only the steps that cannot be automated",
 		Long: "Runs `init` and then `protect` with the flags of both, delivers the profiles when --apply is given (after the protection is in place), " +
-			"and prints the short checklist of what only the operator can do (a spend limit at the LLM provider, and creating a missing BotFather bot " +
+			"and prints the short checklist of what only the operator can do (a spend limit at each LLM provider, and creating a missing BotFather bot " +
 			"or GitHub token, which the prompts explain) plus the exact next commands.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			opts, err := f.initOptions(cmd)

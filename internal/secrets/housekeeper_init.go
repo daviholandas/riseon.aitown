@@ -23,7 +23,7 @@ import (
 
 // Guided, idempotent setup of the Factory Housekeeper secrets (ADR-0013). RunHousekeeperInit generates the three
 // machine tokens, verifies the dedicated Telegram bot and discovers the operator, verifies the forge credentials
-// against GitHub, collects the dedicated LLM key, writes the five hub-housekeeper-* profiles and the Housekeeper keys
+// against GitHub, collects the dedicated MiniMax and Z.ai keys and the model chain, writes the five hub-housekeeper-* profiles and the Housekeeper keys
 // of hub-core, and reports what only the operator can still do. It never prints a secret, never puts one in an
 // error and never writes plaintext to disk: every profile is encrypted from memory by SOPS.
 
@@ -54,7 +54,8 @@ type HousekeeperInitOptions struct {
 	ReplaceTelegram       bool
 	ReplaceForgeToken     bool
 	ReplaceForgeReadToken bool
-	ReplaceLLMKey         bool
+	ReplaceMinimaxKey     bool
+	ReplaceZaiKey         bool
 
 	TelegramBotToken string
 	TelegramAPIBase  string
@@ -68,8 +69,14 @@ type HousekeeperInitOptions struct {
 	SkipReadToken  bool
 	GitHubAPIBase  string
 
-	LLMKey string
-	Model  string // provider/model
+	// MinimaxKey and ZaiKey are the dedicated provider keys; each may stay empty when the operator has one provider
+	// only, but the model chain then fails validation because a fallback needs the other provider's key.
+	MinimaxKey string
+	ZaiKey     string
+	// Model and FallbackModel are <provider>/<model> selectors on minimax-code and zai, on different providers.
+	// Empty values keep what hub-core holds, or default to DefaultHousekeeperModel / DefaultHousekeeperFallbackModel.
+	Model         string
+	FallbackModel string
 
 	DigestsRunID string
 
@@ -78,6 +85,8 @@ type HousekeeperInitOptions struct {
 	RunSops    CommandRunner
 	RunDigests CommandRunner
 	RunGit     CommandRunner
+	// RunOmp runs `omp models <provider> --json` for the best-effort catalog check; nil skips the check.
+	RunOmp CommandRunner
 }
 
 // HousekeeperInitReport never carries a secret, token digest or identifier of the operator.
@@ -91,14 +100,17 @@ type HousekeeperInitReport struct {
 	ForgeRepo             string            `json:"forge_repo"`
 	ForgeReadToken        string            `json:"forge_read_token"` // configured | skipped
 	Model                 string            `json:"model"`
+	FallbackModel         string            `json:"fallback_model"`
 	HousekeeperImages     string            `json:"housekeeper_images"` // published | pending
 	ComposeProfileEnabled bool              `json:"compose_profile_enabled"`
 	ManualRemainder       []string          `json:"manual_remainder"`
 	Warnings              []string          `json:"warnings"`
 }
 
-// SpendLimitReminder is the one manual step no tool can verify.
-const SpendLimitReminder = "Set a hard spend limit on the dedicated Housekeeper LLM key at the provider (it cannot be verified from here)."
+// SpendLimitReminder is the one manual step no tool can verify; it is reported once per provider key.
+func SpendLimitReminder(providerLabel string) string {
+	return "Set a hard spend limit on the dedicated Housekeeper " + providerLabel + " key at the provider (it cannot be verified from here)."
+}
 
 type hkInit struct {
 	opts     HousekeeperInitOptions
@@ -177,19 +189,24 @@ func (r *hkInit) run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	llmKey, err := r.llmKey()
+	providerKeys, err := r.providerKeys()
 	if err != nil {
 		return err
 	}
-	model, err := r.model()
+	model, fallback, err := r.models(ctx, providerKeys)
 	if err != nil {
 		return err
 	}
-	r.say("Reminder: %s\n", SpendLimitReminder)
-	r.rep.ManualRemainder = append(r.rep.ManualRemainder, SpendLimitReminder)
+	for _, p := range housekeeperProviders {
+		if _, ok := providerKeys[p.keyName]; ok {
+			reminder := SpendLimitReminder(p.label)
+			r.say("Reminder: %s\n", reminder)
+			r.rep.ManualRemainder = append(r.rep.ManualRemainder, reminder)
+		}
+	}
 
 	desired := map[string]map[string]string{
-		HousekeeperGatewayProfile: {HousekeeperLLMKey: llmKey},
+		HousekeeperGatewayProfile: providerKeys,
 		HousekeeperAgentProfile:   {"HOUSEKEEPER_AGENT_TOKEN": tokens["agent"], "HOUSEKEEPER_FORGE_TOKEN": pushToken},
 		HousekeeperPollerProfile: {
 			"TELEGRAM_BOT_TOKEN": botToken, "TELEGRAM_OPERATOR_CHAT_ID": chatID,
@@ -227,17 +244,12 @@ func (r *hkInit) run(ctx context.Context) error {
 	}
 	if r.hermesGW != nil {
 		checked[CredentialGatewayProfile] = r.hermesGW
-		for k, v := range r.hermesGW {
-			if v == llmKey && strings.TrimSpace(v) != "" {
-				return fmt.Errorf("%s must be a dedicated key: it matches %s in %s", HousekeeperLLMKey, k, CredentialGatewayProfile)
-			}
-		}
 	}
 	if err := checkHousekeeperConsistency(checked); err != nil {
 		return err
 	}
 
-	core, err := r.hubCoreKeys(ctx, model, repo)
+	core, err := r.hubCoreKeys(ctx, model, fallback, repo)
 	if err != nil {
 		return err
 	}
@@ -261,7 +273,7 @@ func (r *hkInit) run(ctx context.Context) error {
 	if _, err := decryptHousekeeperProfiles(ctx, o.RunSops, "hub", o.Repo); err != nil {
 		return fmt.Errorf("the written Housekeeper profiles do not validate together: %w", err)
 	}
-	r.rep.ForgeRepo, r.rep.Model = repo, model
+	r.rep.ForgeRepo, r.rep.Model, r.rep.FallbackModel = repo, model, fallback
 	if r.rep.Status == "" {
 		r.rep.Status = "ready"
 	}
@@ -783,57 +795,157 @@ func ParseGitHubRemote(remote string) (string, bool) {
 
 // ---- LLM key, model, hub-core -------------------------------------------------------------------------------------
 
-func (r *hkInit) llmKey() (string, error) {
+// providerKeys returns the gateway profile's key set: a key given by flag, else the one the existing profile holds
+// (unless its Replace option forces a new one), else a hidden prompt that the operator may leave empty. A provider
+// without a key is simply absent; models() then refuses a chain that needs it.
+func (r *hkInit) providerKeys() (map[string]string, error) {
 	o := &r.opts
-	key := strings.TrimSpace(o.LLMKey)
-	if key == "" && !o.ReplaceLLMKey {
-		key = r.existing[HousekeeperGatewayProfile][HousekeeperLLMKey]
+	given := map[string]struct {
+		value   string
+		replace bool
+	}{
+		HousekeeperMinimaxKey: {o.MinimaxKey, o.ReplaceMinimaxKey},
+		HousekeeperZaiKey:     {o.ZaiKey, o.ReplaceZaiKey},
 	}
-	if key == "" {
-		if !r.canPrompt() {
-			return "", errors.New("the dedicated LLM key is required: run on a terminal, or pass --llm-key-stdin or --llm-key-env")
+	keys := map[string]string{}
+	announced := false
+	for _, p := range housekeeperProviders {
+		in := given[p.keyName]
+		key := strings.TrimSpace(in.value)
+		if key == "" && !in.replace {
+			key = r.existing[HousekeeperGatewayProfile][p.keyName]
 		}
-		r.say("\n==> Dedicated LLM key\n" +
-			"  Create a NEW API key at your LLM provider used only by the Housekeeper, and set a hard monthly spend limit on it there.\n")
-		var err error
-		if key, err = o.Prompt.ReadSecret("Dedicated Housekeeper LLM API key"); err != nil {
-			return "", err
+		if key == "" && r.canPrompt() {
+			if !announced {
+				r.say("\n==> Dedicated provider keys (MiniMax and Z.ai)\n" +
+					"  Create a NEW API key per provider used only by the Housekeeper, and set a hard monthly spend limit on it there.\n" +
+					"  The primary model and its fallback are on different providers, so both keys are needed; leave one empty only to skip it.\n")
+				announced = true
+			}
+			var err error
+			if key, err = o.Prompt.ReadSecret("Dedicated Housekeeper " + p.label + " API key (empty to skip)"); err != nil {
+				return nil, err
+			}
+			key = strings.TrimSpace(key)
 		}
-		key = strings.TrimSpace(key)
+		if key != "" {
+			keys[p.keyName] = key
+		}
 	}
-	return key, nil
+	if len(keys) == 0 {
+		return nil, fmt.Errorf("at least one provider key is required: run on a terminal, or pass --minimax-key-stdin|--minimax-key-env and --zai-key-stdin|--zai-key-env")
+	}
+	return keys, nil
 }
 
-func (r *hkInit) model() (string, error) {
+// models resolves and validates the model chain against the available provider keys and, when omp is available, its
+// catalog. An unset side keeps the value hub-core already holds when that is still valid, and otherwise defaults to
+// the default model of the provider the other side does not use.
+func (r *hkInit) models(ctx context.Context, keys map[string]string) (primary, fallback string, err error) {
 	o := &r.opts
-	model := strings.TrimSpace(o.Model)
-	if model == "" {
-		model = strings.TrimSpace(r.core["HOUSEKEEPER_MODEL"])
-	}
-	if model == "" {
-		if !r.canPrompt() {
-			return "", errors.New("the model is required: pass --model <provider/model>")
+	primary, fallback = strings.TrimSpace(o.Model), strings.TrimSpace(o.FallbackModel)
+	corePrimary, coreFallback := strings.TrimSpace(r.core["HOUSEKEEPER_MODEL"]), strings.TrimSpace(r.core["HOUSEKEEPER_FALLBACK_MODEL"])
+	usable := func(m, other string) bool {
+		p, ok := housekeeperProviderOf(m)
+		if !ok || !housekeeperModelRE.MatchString(m) {
+			return false
 		}
-		var err error
-		if model, err = r.opts.Prompt.ReadLine("HOUSEKEEPER_MODEL (provider/model the LLM key can call)", ""); err != nil {
-			return "", err
+		q, known := housekeeperProviderOf(other)
+		return !known || p.id != q.id
+	}
+	otherDefault := func(m string) string {
+		p, ok := housekeeperProviderOf(m)
+		if !ok {
+			return ""
 		}
-		model = strings.TrimSpace(model)
+		for _, q := range housekeeperProviders {
+			if q.id != p.id {
+				return q.defaultModel
+			}
+		}
+		return ""
 	}
-	if !housekeeperModelRE.MatchString(model) {
-		return "", errors.New("the model must look like <provider>/<model>, for example anthropic/claude-sonnet-4-5")
+	if primary == "" {
+		switch {
+		case fallback == "" && usable(corePrimary, ""):
+			primary = corePrimary
+		case fallback != "" && usable(corePrimary, fallback):
+			primary = corePrimary
+		case otherDefault(fallback) != "":
+			primary = otherDefault(fallback)
+		default:
+			primary = DefaultHousekeeperModel
+		}
 	}
-	return model, nil
+	if fallback == "" {
+		switch {
+		case usable(coreFallback, primary):
+			fallback = coreFallback
+		case otherDefault(primary) != "":
+			fallback = otherDefault(primary)
+		default:
+			fallback = DefaultHousekeeperFallbackModel
+		}
+	}
+	if err := ValidateHousekeeperModels(primary, fallback); err != nil {
+		return "", "", err
+	}
+	for _, m := range []string{primary, fallback} {
+		p, _ := housekeeperProviderOf(m)
+		if _, ok := keys[p.keyName]; !ok {
+			return "", "", fmt.Errorf("the model chain %s -> %s needs %s for %s: a fallback must be on the other provider, so both providers' keys are required "+
+				"(pass --%s-key-stdin|--%s-key-env or answer the prompt)", primary, fallback, p.keyName, m, p.flag, p.flag)
+		}
+	}
+	if err := r.checkOmpCatalog(ctx, primary, fallback); err != nil {
+		return "", "", err
+	}
+	return primary, fallback, nil
+}
+
+// checkOmpCatalog confirms, best effort and offline, that each selector exists in the omp catalog. Anything short
+// of a clear answer (omp missing, a failing or empty listing) is not an error: the runner pins the same omp, and the
+// catalog is only a typo guard here.
+func (r *hkInit) checkOmpCatalog(ctx context.Context, models ...string) error {
+	if r.opts.RunOmp == nil {
+		return nil
+	}
+	for _, m := range models {
+		p, _ := housekeeperProviderOf(m)
+		out, _, err := r.opts.RunOmp(ctx, "omp", []string{"models", p.id, "--json"}, nil)
+		if err != nil {
+			return nil
+		}
+		var catalog struct {
+			Models []struct {
+				Selector string `json:"selector"`
+			} `json:"models"`
+		}
+		if json.Unmarshal([]byte(out), &catalog) != nil || len(catalog.Models) == 0 {
+			continue
+		}
+		found := false
+		for _, c := range catalog.Models {
+			if c.Selector == m {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return fmt.Errorf("model %s is not in the omp catalog for provider %s (list them with `omp models %s`)", m, p.id, p.id)
+		}
+	}
+	return nil
 }
 
 // hubCoreKeys returns the desired plaintext of hub-core. COMPOSE_PROFILES gains `housekeeper` only once both image
 // digests are pinned: compose would otherwise fail on a profile without images.
-func (r *hkInit) hubCoreKeys(ctx context.Context, model, repo string) (map[string]string, error) {
+func (r *hkInit) hubCoreKeys(ctx context.Context, model, fallback, repo string) (map[string]string, error) {
 	core := map[string]string{}
 	for k, v := range r.core {
 		core[k] = v
 	}
-	core["HOUSEKEEPER_MODEL"], core["HOUSEKEEPER_FORGE_REPO"] = model, repo
+	core["HOUSEKEEPER_MODEL"], core["HOUSEKEEPER_FALLBACK_MODEL"], core["HOUSEKEEPER_FORGE_REPO"] = model, fallback, repo
 
 	have := func() bool {
 		return validNonZeroDigest(core[housekeeperDigestKey]) && validNonZeroDigest(core[housekeeperHubDigestKey])

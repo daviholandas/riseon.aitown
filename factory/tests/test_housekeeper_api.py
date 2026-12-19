@@ -469,6 +469,23 @@ def test_operator_identity_comes_from_the_allowlist_not_the_body(api):
     assert api.call("POST", "/v1/defects/d1/operator-input", {"update_id": 11, "telegram_user_id": OPERATOR, "action": "retry"}, "agent")[0] == 403
 
 
+def test_workstation_source_is_allowlisted_recorded_and_uses_its_own_update_id_space(api):
+    api.snapshot(card("d1"))
+    ws = 1 << 40
+    assert api.operator("d1", "handoff", ws, source="workstation", user=222)[0] == 403  # same allowlist as Telegram
+    assert api.operator("d1", "handoff", 5, source="workstation")[0] == 422  # below the workstation id space
+    assert api.operator("d1", "handoff", ws + 1)[0] == 422  # telegram source cannot use the workstation id space
+    assert api.operator("d1", "handoff", ws + 1, source="cli")[0] == 422
+    assert api.operator("d1", "handoff", ws + 1, source="workstation")[0] == 200
+    assert api.operator("d1", "retry", 30)[0] == 200
+    sources = {i["update_id"]: i["source"] for i in api.defect("d1")["operator_inputs"]}
+    assert sources == {ws + 1: "workstation", 30: "telegram"}
+    assert any(i.get("text", "").startswith(f"[housekeeper-input={ws + 1}:handoff]\n[source=workstation]") for i in api.intents())
+    control = {"update_id": ws + 2, "telegram_user_id": OPERATOR, "action": "pause", "source": "workstation"}
+    assert api.call("POST", "/v1/control", control, "poller")[0] == 200
+    assert api.call("GET", "/v1/defects")[1]["paused"] is True
+
+
 def test_operator_handoff_and_retry_revoke_the_lease_and_dedupe_update_id(api):
     api.snapshot(card("d1"))
     api.lease("d1", "run-a")

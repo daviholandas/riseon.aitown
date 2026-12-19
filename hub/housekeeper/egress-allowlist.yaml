@@ -7,6 +7,9 @@
 # Never copy these hosts into hub/hermes/egress-allowlist.yaml or hub/sandbox/egress-allowlist.yaml: GitHub is a
 # bidirectional channel (issues, gists, pushes) and is acceptable here ONLY because the runner's forge credential is a
 # branch-push + pull-request token that cannot merge (branch protection, ADR-0013 §1) and everything pushed is redacted.
+# The two LLM providers (api.minimax.io, api.z.ai) are deliberately NOT listed: the runner reaches them only through
+# aitown-housekeeper-gateway (housekeeper/gateway-routes.yaml), which injects the dedicated key. sec-hk-network-egress
+# fails the audit if either host is added here.
 allowed_ports:
   connect: [443]
   http: [80]

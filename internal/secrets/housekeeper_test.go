@@ -41,7 +41,7 @@ func hkValid() map[string]map[string]string {
 			"HOUSEKEEPER_AGENT_TOKEN": agent,
 			"HOUSEKEEPER_FORGE_TOKEN": "forge-push-token-value",
 		},
-		HousekeeperGatewayProfile: {HousekeeperLLMKey: "sk-housekeeper-dedicated-key"},
+		HousekeeperGatewayProfile: {HousekeeperMinimaxKey: "fixture-minimax-credential", HousekeeperZaiKey: "fixture-zai-credential"},
 	}
 }
 
@@ -205,10 +205,15 @@ func TestValidateHousekeeperProfileRejects(t *testing.T) {
 		{"agent llm key", HousekeeperAgentProfile, mut(HousekeeperAgentProfile, func(v map[string]string) { v["OPENAI_API_KEY"] = "sk-12345678901234567" }), "outside its contract"},
 		{"agent telegram", HousekeeperAgentProfile, mut(HousekeeperAgentProfile, func(v map[string]string) { v["TELEGRAM_BOT_TOKEN"] = "1:x" }), "outside its contract"},
 		{"agent age key", HousekeeperAgentProfile, mut(HousekeeperAgentProfile, func(v map[string]string) { v["SOPS_AGE_KEY"] = "AGE-SECRET-KEY-1" }), "outside its contract"},
-		{"gateway short key", HousekeeperGatewayProfile, mut(HousekeeperGatewayProfile, func(v map[string]string) { v[HousekeeperLLMKey] = "short" }), "at least"},
+		{"gateway short key", HousekeeperGatewayProfile, mut(HousekeeperGatewayProfile, func(v map[string]string) { v[HousekeeperMinimaxKey] = "short" }), "at least"},
+		{"gateway short zai key", HousekeeperGatewayProfile, mut(HousekeeperGatewayProfile, func(v map[string]string) { v[HousekeeperZaiKey] = "short" }), "at least"},
+		{"gateway same key twice", HousekeeperGatewayProfile, mut(HousekeeperGatewayProfile, func(v map[string]string) { v[HousekeeperZaiKey] = v[HousekeeperMinimaxKey] }), "different keys"},
+		{"gateway legacy llm key", HousekeeperGatewayProfile, mut(HousekeeperGatewayProfile, func(v map[string]string) { v["HOUSEKEEPER_LLM_API_KEY"] = "fixture-legacy-credential" }), "no longer accepts HOUSEKEEPER_LLM_API_KEY"},
+		{"gateway only legacy llm key", HousekeeperGatewayProfile, hkManifest(HousekeeperGatewayProfile, map[string]string{"HOUSEKEEPER_LLM_API_KEY": "fixture-legacy-credential"}), "HOUSEKEEPER_MINIMAX_API_KEY"},
+		{"gateway without any key", HousekeeperGatewayProfile, hkManifest(HousekeeperGatewayProfile, map[string]string{}), "Secret manifest"},
 		{"gateway second key", HousekeeperGatewayProfile, mut(HousekeeperGatewayProfile, func(v map[string]string) { v["ANTHROPIC_API_KEY"] = "sk-ant-1234567890123456" }), "outside its contract"},
 		{"gateway telegram route", HousekeeperGatewayProfile, mut(HousekeeperGatewayProfile, func(v map[string]string) { v["TELEGRAM_BOT_TOKEN"] = "1:xxxxxxxx" }), "outside its contract"},
-		{"not a manifest", HousekeeperGatewayProfile, "HOUSEKEEPER_LLM_API_KEY=sk-housekeeper-dedicated-key\n", "Secret manifest"},
+		{"not a manifest", HousekeeperGatewayProfile, "HOUSEKEEPER_MINIMAX_API_KEY=fixture-minimax-credential\n", "Secret manifest"},
 	}
 	for _, tc := range cases {
 		_, err := ValidateHousekeeperProfile(tc.profile, tc.plain)
@@ -217,7 +222,7 @@ func TestValidateHousekeeperProfileRejects(t *testing.T) {
 			continue
 		}
 		// Errors name keys, never values.
-		for _, secret := range []string{hkAgentTok, hkPollerTok, hkWriterTok, "sk-housekeeper-dedicated-key", "777:housekeeper-bot-token", "forge-push-token-value"} {
+		for _, secret := range []string{hkAgentTok, hkPollerTok, hkWriterTok, "fixture-minimax-credential", "fixture-zai-credential", "fixture-legacy-credential", "777:housekeeper-bot-token", "forge-push-token-value"} {
 			if strings.Contains(err.Error(), secret) {
 				t.Errorf("%s: error leaks a secret value: %v", tc.name, err)
 			}
@@ -251,9 +256,11 @@ func TestHermesGatewayEnvNeverDerivesFromHousekeeperGateway(t *testing.T) {
 			t.Errorf("setup wizard would prompt for %s", names)
 		}
 	}
-	// The shared gateway profile refuses the housekeeper key outright: it cannot be smuggled into the Hermes path.
-	if _, err := HermesGatewayEnv(hkManifest(CredentialGatewayProfile, map[string]string{HousekeeperLLMKey: "sk-housekeeper-dedicated-key"})); err == nil || !strings.Contains(err.Error(), HousekeeperLLMKey) {
-		t.Fatalf("hub-credential-gateway accepted %s: %v", HousekeeperLLMKey, err)
+	// The shared gateway profile refuses the housekeeper keys outright: they cannot be smuggled into the Hermes path.
+	for _, key := range []string{HousekeeperMinimaxKey, HousekeeperZaiKey, "HOUSEKEEPER_LLM_API_KEY"} {
+		if _, err := HermesGatewayEnv(hkManifest(CredentialGatewayProfile, map[string]string{key: "fixture-housekeeper-credential"})); err == nil || !strings.Contains(err.Error(), key) {
+			t.Fatalf("hub-credential-gateway accepted %s: %v", key, err)
+		}
 	}
 }
 
@@ -377,7 +384,7 @@ func TestApplyStreamsEachHousekeeperProfileToItsOwnFileOnly(t *testing.T) {
 	if !strings.Contains(hermes, "TELEGRAM_BOT_TOKEN=0:"+CredentialPlaceholder) {
 		t.Fatalf("Hermes placeholder file not derived: %q", hermes)
 	}
-	if strings.Contains(hermes, "HOUSEKEEPER") || strings.Contains(hermes, "sk-housekeeper-dedicated-key") {
+	if strings.Contains(hermes, "HOUSEKEEPER") || strings.Contains(hermes, "fixture-minimax-credential") || strings.Contains(hermes, "fixture-zai-credential") {
 		t.Fatalf("Hermes placeholder file mentions the housekeeper: %q", hermes)
 	}
 	// Only the writer token may land in Hermes' directory.
@@ -431,6 +438,9 @@ func TestApplyHousekeeperFailsClosedBeforeStreaming(t *testing.T) {
 		{"stray key in agent profile", "outside its contract", func(v map[string]map[string]string) {
 			v[HousekeeperAgentProfile]["ANTHROPIC_API_KEY"] = "sk-ant-1234567890123456"
 		}},
+		{"gateway keeps the removed single key", "no longer accepts HOUSEKEEPER_LLM_API_KEY", func(v map[string]map[string]string) {
+			v[HousekeeperGatewayProfile] = map[string]string{"HOUSEKEEPER_LLM_API_KEY": "fixture-legacy-credential"}
+		}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -443,6 +453,21 @@ func TestApplyHousekeeperFailsClosedBeforeStreaming(t *testing.T) {
 				t.Fatalf("%d streams happened before validation failed", h.ssh)
 			}
 		})
+	}
+}
+
+func TestApplyRejectsHousekeeperKeyThatHermesAlsoHolds(t *testing.T) {
+	for _, key := range []string{HousekeeperMinimaxKey, HousekeeperZaiKey} {
+		h := newHKHarness(t)
+		h.put(t, HousekeeperGatewayProfile, hkManifest(HousekeeperGatewayProfile, hkValid()[HousekeeperGatewayProfile]))
+		h.put(t, CredentialGatewayProfile, hkManifest(CredentialGatewayProfile, map[string]string{"OPENAI_API_KEY": hkValid()[HousekeeperGatewayProfile][key]}))
+		_, err := Apply(context.Background(), h.runner, h.client, "hub", h.repo, true)
+		if err == nil || !strings.Contains(err.Error(), key) || !strings.Contains(err.Error(), "dedicated") {
+			t.Fatalf("%s shared with the Hermes gateway was accepted: %v", key, err)
+		}
+		if strings.Contains(err.Error(), hkValid()[HousekeeperGatewayProfile][key]) {
+			t.Fatalf("error leaks the key value: %v", err)
+		}
 	}
 }
 
@@ -523,6 +548,15 @@ func TestHousekeeperProfilesAreNeverPrepared(t *testing.T) {
 			if IsHousekeeperProfile(it.Profile) {
 				t.Fatalf("setup wizards must not prompt for %s", it.Profile)
 			}
+		}
+	}
+}
+
+func TestHousekeeperGatewayProfileAcceptsEitherProviderKeyAlone(t *testing.T) {
+	for _, key := range []string{HousekeeperMinimaxKey, HousekeeperZaiKey} {
+		v, err := ValidateHousekeeperProfile(HousekeeperGatewayProfile, hkManifest(HousekeeperGatewayProfile, map[string]string{key: "fixture-single-credential"}))
+		if err != nil || len(v) != 1 {
+			t.Errorf("%s alone: %v %v", key, v, err)
 		}
 	}
 }

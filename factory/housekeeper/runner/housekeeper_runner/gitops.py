@@ -40,7 +40,7 @@ def proxy_env(environ: Mapping[str, str], cfg: Config | None = None) -> dict[str
     if cfg is not None and (out.get("HTTPS_PROXY") or out.get("HTTP_PROXY") or out.get("ALL_PROXY")):
         from urllib.parse import urlsplit
 
-        direct = [h for h in (urlsplit(cfg.api_url).hostname, urlsplit(cfg.llm_base_url).hostname) if h]
+        direct = [h for h in (urlsplit(u).hostname for u in (cfg.api_url, *cfg.base_urls.values())) if h]
         merged = ",".join([*filter(None, [out.get("NO_PROXY", "")]), *direct])
         out["NO_PROXY"] = out["no_proxy"] = merged
     return out

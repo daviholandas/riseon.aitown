@@ -106,7 +106,8 @@ func testConfig() Config {
 	cfg := DefaultConfig()
 	cfg.AgentToken = "agent-token-value"
 	cfg.ForgeToken = "forge-token-value"
-	cfg.Run.Model = "model-x"
+	cfg.Run.Model = "minimax-code/MiniMax-M4"
+	cfg.Run.FallbackModel = "zai/glm-5.4"
 	cfg.Run.ForgeRepo = "owner/repo"
 	return cfg
 }
@@ -217,7 +218,7 @@ func TestAdmissionStartsExactlyOneRunWithTheFixedRequest(t *testing.T) {
 		names = append(names, k)
 	}
 	sort.Strings(names)
-	want := "HOUSEKEEPER_AGENT_TOKEN,HOUSEKEEPER_API_URL,HOUSEKEEPER_FORGE_REPO,HOUSEKEEPER_FORGE_TOKEN,HOUSEKEEPER_LLM_BASE_URL,HOUSEKEEPER_MODEL"
+	want := "HOUSEKEEPER_AGENT_TOKEN,HOUSEKEEPER_API_URL,HOUSEKEEPER_FALLBACK_MODEL,HOUSEKEEPER_FORGE_REPO,HOUSEKEEPER_FORGE_TOKEN,HOUSEKEEPER_MINIMAX_BASE_URL,HOUSEKEEPER_MODEL,HOUSEKEEPER_ZAI_BASE_URL"
 	if strings.Join(names, ",") != want {
 		t.Fatalf("env names = %v", names)
 	}

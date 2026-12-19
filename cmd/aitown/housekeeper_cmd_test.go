@@ -51,9 +51,11 @@ func TestSecretFromSource(t *testing.T) {
 func TestHousekeeperInitFlagValidation(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	cases := map[string]hkInitFlags{
-		"two stdin readers": {botStdin: true, llmStdin: true},
-		"skip with token":   {skipRead: true, readEnv: "X"},
-		"bad reconfigure":   {reconfigure: []string{"everything"}},
+		"two stdin readers":       {botStdin: true, minimaxStdin: true},
+		"two provider stdin":      {minimaxStdin: true, zaiStdin: true},
+		"skip with token":         {skipRead: true, readEnv: "X"},
+		"bad reconfigure":         {reconfigure: []string{"everything"}},
+		"removed llm reconfigure": {reconfigure: []string{"llm"}},
 	}
 	for name, f := range cases {
 		c := &cobra.Command{}
@@ -130,10 +132,11 @@ func TestHousekeeperInitCommandEndToEndJSON(t *testing.T) {
 		}
 	}
 	const (
-		botToken  = "4242:AAH-cmd_bot_secret"
-		pushToken = "github_pat_cmd_push_secret"
-		readToken = "github_pat_cmd_read_secret"
-		llmKey    = "fixture-cmd-llm-credential"
+		botToken   = "4242:AAH-cmd_bot_secret"
+		pushToken  = "github_pat_cmd_push_secret"
+		readToken  = "github_pat_cmd_read_secret"
+		minimaxKey = "fixture-cmd-minimax-credential"
+		zaiKey     = "fixture-cmd-zai-credential"
 	)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -162,6 +165,17 @@ func TestHousekeeperInitCommandEndToEndJSON(t *testing.T) {
 
 	// A `gh` stand-in that reports a Hub Images run which publishes every image.
 	bin := t.TempDir()
+	omp := `#!/bin/sh
+[ "$1" = models ] && [ "$3" = --json ] || exit 2
+case "$2" in
+minimax-code) echo '{"models":[{"selector":"minimax-code/MiniMax-M4"},{"selector":"minimax-code/MiniMax-M3"}]}';;
+zai) echo '{"models":[{"selector":"zai/glm-5.4"},{"selector":"zai/glm-5.3"}]}';;
+*) exit 2;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(bin, "omp"), []byte(omp), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	script := `#!/bin/sh
 if [ "$1 $2" = "run list" ]; then echo '[{"databaseId":42,"url":"https://github.com/acme/factory/actions/runs/42"}]'; exit 0; fi
 if [ "$4" = "--json" ]; then echo '{"url":"https://github.com/acme/factory/actions/runs/42","jobs":[{"databaseId":7,"name":"publish + sign (x)","conclusion":"success"}]}'; exit 0; fi
@@ -190,6 +204,7 @@ done
 	t.Setenv("HK_TEST_BOT", botToken)
 	t.Setenv("HK_TEST_FORGE", pushToken)
 	t.Setenv("HK_TEST_READ", readToken)
+	t.Setenv("HK_TEST_ZAI", zaiKey)
 	oldRepo, oldConfig, oldJSON := flagRepoDir, flagConfig, flagJSON
 	flagRepoDir, flagConfig, flagJSON = repo, filepath.Join(home, "config.yaml"), true
 	defer func() { flagRepoDir, flagConfig, flagJSON = oldRepo, oldConfig, oldJSON }()
@@ -200,11 +215,12 @@ done
 		var out bytes.Buffer
 		root.SetOut(&out)
 		root.SetErr(io.Discard)
-		root.SetIn(strings.NewReader(llmKey + "\n"))
+		root.SetIn(strings.NewReader(minimaxKey + "\n"))
 		root.SetArgs(append([]string{"housekeeper", "init",
-			"--age", recipient, "--forge-repo", "acme/factory", "--model", "anthropic/claude-sonnet-4-5", "--operator-user-id", "1001",
+			"--age", recipient, "--forge-repo", "acme/factory", "--operator-user-id", "1001",
 			"--telegram-api", srv.URL, "--github-api", srv.URL,
-			"--telegram-bot-token-env", "HK_TEST_BOT", "--forge-token-env", "HK_TEST_FORGE", "--forge-read-token-env", "HK_TEST_READ", "--llm-key-stdin",
+			"--telegram-bot-token-env", "HK_TEST_BOT", "--forge-token-env", "HK_TEST_FORGE", "--forge-read-token-env", "HK_TEST_READ",
+			"--minimax-key-stdin", "--zai-key-env", "HK_TEST_ZAI",
 		}, extra...))
 		if err := root.Execute(); err != nil {
 			t.Fatalf("init: %v\n%s", err, out.String())
@@ -217,13 +233,17 @@ done
 	}
 
 	doc, raw := run()
-	for _, secret := range []string{botToken, pushToken, readToken, llmKey} {
+	for _, secret := range []string{botToken, pushToken, readToken, minimaxKey, zaiKey} {
 		if strings.Contains(raw, secret) {
 			t.Fatalf("JSON output leaks a credential: %q", secret)
 		}
 	}
-	if doc["status"] != "ready" || doc["telegram_bot"] != "cmd_hk_bot" || doc["hub_core"] != "updated" {
+	if doc["status"] != "ready" || doc["telegram_bot"] != "cmd_hk_bot" || doc["hub_core"] != "updated" ||
+		doc["model"] != secrets.DefaultHousekeeperModel || doc["fallback_model"] != secrets.DefaultHousekeeperFallbackModel {
 		t.Fatalf("unexpected result: %s", raw)
+	}
+	if rem, _ := doc["manual_remainder"].([]any); len(rem) != 2 {
+		t.Fatalf("expected one spend-limit reminder per provider: %s", raw)
 	}
 	steps, _ := doc["next_steps"].([]any)
 	if len(steps) == 0 {

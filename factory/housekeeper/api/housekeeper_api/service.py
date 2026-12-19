@@ -27,6 +27,11 @@ _MAX_FUTURE_S = 30 * 86400
 _DAY_S = 86400
 _OPERATOR_ACTIONS = ("retry", "handoff", "applied", "note")
 _CONTROL_ACTIONS = ("pause", "resume")
+# Where an operator command came from. `workstation` is the operator's own `aitown housekeeper ...` over an SSH
+# forward; it is still checked against the Telegram-id allowlist. Its update ids live above the Telegram id space
+# (Telegram's are 32-bit) so the two sources can never collide in the shared `updates` dedupe table.
+_SOURCES = ("telegram", "workstation")
+WORKSTATION_UPDATE_ID_MIN = 1 << 40
 _CLOSED_STATUSES = frozenset({"done", "archived"})
 # Closure evidence shapes per defect category: a repository change vs a credential / operational fix.
 _REPO_CATEGORIES = frozenset({"needs_capability", "worker_failure"})
@@ -55,7 +60,7 @@ CREATE TABLE IF NOT EXISTS updates (
   update_id INTEGER PRIMARY KEY, digest TEXT NOT NULL, response TEXT NOT NULL, created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS operator_inputs (
   id INTEGER PRIMARY KEY AUTOINCREMENT, update_id INTEGER NOT NULL, defect_id TEXT, action TEXT NOT NULL,
-  telegram_user_id TEXT NOT NULL, chat_id TEXT, text TEXT, at INTEGER NOT NULL);
+  telegram_user_id TEXT NOT NULL, chat_id TEXT, text TEXT, at INTEGER NOT NULL, source TEXT NOT NULL DEFAULT 'telegram');
 CREATE INDEX IF NOT EXISTS operator_inputs_defect ON operator_inputs (defect_id);
 CREATE TABLE IF NOT EXISTS comments (
   id INTEGER PRIMARY KEY AUTOINCREMENT, defect_id TEXT NOT NULL, run_id TEXT NOT NULL, version INTEGER NOT NULL,
@@ -151,6 +156,8 @@ class Service:
         self._cx.execute("PRAGMA synchronous=FULL")
         self._cx.execute("PRAGMA busy_timeout=5000")
         self._cx.executescript(_SCHEMA)
+        if "source" not in {r["name"] for r in self._cx.execute("PRAGMA table_info(operator_inputs)")}:
+            self._cx.execute("ALTER TABLE operator_inputs ADD COLUMN source TEXT NOT NULL DEFAULT 'telegram'")
         self._routes = self._build_routes()
 
     def close(self) -> None:
@@ -322,7 +329,7 @@ class Service:
         attempts = cx.execute("SELECT COUNT(*) FROM leases WHERE cap_key=?", (cap_key,)).fetchone()[0]
         closure = cx.execute("SELECT * FROM closures WHERE defect_id=? ORDER BY created_at DESC, rowid DESC LIMIT 1", (row["id"],)).fetchone()
         inputs = cx.execute(
-            "SELECT update_id, action, telegram_user_id, at FROM operator_inputs WHERE defect_id=? ORDER BY id DESC LIMIT 20", (row["id"],)
+            "SELECT update_id, action, telegram_user_id, source, at FROM operator_inputs WHERE defect_id=? ORDER BY id DESC LIMIT 20", (row["id"],)
         ).fetchall()
         pending = cx.execute("SELECT 1 FROM intents WHERE defect_id=? AND state='queued' LIMIT 1", (row["id"],)).fetchone()
         affected = json.loads(row["affected"])
@@ -356,7 +363,8 @@ class Service:
                 else None
             ),
             "operator_inputs": [
-                {"update_id": i["update_id"], "action": i["action"], "telegram_user_id": i["telegram_user_id"], "at": i["at"]} for i in inputs
+                {"update_id": i["update_id"], "action": i["action"], "telegram_user_id": i["telegram_user_id"], "source": i["source"], "at": i["at"]}
+                for i in inputs
             ],
             "apply_state": "pending_apply" if pending else "synced",
         }
@@ -610,8 +618,13 @@ class Service:
 
     # ------------------------------------------------------------------ operator channel
 
-    def _check_operator(self, body: dict[str, Any]) -> tuple[int, str, str | None]:
+    def _check_operator(self, body: dict[str, Any]) -> tuple[int, str, str | None, str]:
         update_id = _req_int(body, "update_id")
+        source = body.get("source", "telegram")
+        if source not in _SOURCES:
+            raise ApiError(422, "invalid_field", "source")
+        if (source == "workstation") != (update_id >= WORKSTATION_UPDATE_ID_MIN):
+            raise ApiError(422, "invalid_field", "update_id")
         uid_raw = body.get("telegram_user_id")
         if isinstance(uid_raw, bool) or not isinstance(uid_raw, (int, str)) or not str(uid_raw).isdigit():
             raise ApiError(422, "invalid_field", "telegram_user_id")
@@ -622,7 +635,7 @@ class Service:
         # The id in the body is only what the poller reports: it is never proof by itself, the API's own allowlist decides.
         if uid not in self.config.operator_user_ids:
             raise ApiError(403, "operator_not_allowed")
-        return update_id, uid, str(chat) if chat is not None else None
+        return update_id, uid, str(chat) if chat is not None else None, source
 
     @staticmethod
     def _update_lookup(cx: sqlite3.Connection, update_id: int, digest: str) -> Response | None:
@@ -638,14 +651,14 @@ class Service:
         return 200, response
 
     def _operator_input(self, defect_id: str, body: dict[str, Any]) -> Response:
-        update_id, uid, chat = self._check_operator(body)
+        update_id, uid, chat, source = self._check_operator(body)
         action = body.get("action")
         if action not in _OPERATOR_ACTIONS:
             raise ApiError(422, "invalid_field", "action")
         text = None
         if body.get("text") is not None:
             text = self._clean_text(body["text"], "text")
-        digest = _digest({"defect_id": defect_id, "action": action, "uid": uid, "chat": chat, "text": text})
+        digest = _digest({"defect_id": defect_id, "action": action, "uid": uid, "chat": chat, "text": text, "source": source})
         with self._tx() as cx:
             self._defect_row(cx, defect_id)
             replay = self._update_lookup(cx, update_id, digest)
@@ -654,8 +667,8 @@ class Service:
             now = self.now()
             st = self._state(cx, defect_id)
             cx.execute(
-                "INSERT INTO operator_inputs (update_id, defect_id, action, telegram_user_id, chat_id, text, at) VALUES (?,?,?,?,?,?,?)",
-                (update_id, defect_id, action, uid, chat, text, now),
+                "INSERT INTO operator_inputs (update_id, defect_id, action, telegram_user_id, chat_id, text, at, source) VALUES (?,?,?,?,?,?,?,?)",
+                (update_id, defect_id, action, uid, chat, text, now, source),
             )
             revoked = False
             if action in ("handoff", "retry"):
@@ -669,15 +682,17 @@ class Service:
             elif action == "applied":
                 cx.execute("UPDATE state SET applied_update_id=?, applied_at=? WHERE defect_id=?", (update_id, now, defect_id))
             marker = f"[housekeeper-input={update_id}:{action}]"
+            if source != "telegram":
+                marker += f"\n[source={source}]"
             self._enqueue(cx, "comment", defect_id, actor=f"operator:{uid}", text=marker + (f"\n{text}" if text else ""))
             return self._update_store(cx, update_id, digest, {"recorded": True, "update_id": update_id, "action": action, "lease_revoked": revoked})
 
     def _control(self, body: dict[str, Any]) -> Response:
-        update_id, uid, chat = self._check_operator(body)
+        update_id, uid, chat, source = self._check_operator(body)
         action = body.get("action")
         if action not in _CONTROL_ACTIONS:
             raise ApiError(422, "invalid_field", "action")
-        digest = _digest({"action": action, "uid": uid, "chat": chat})
+        digest = _digest({"action": action, "uid": uid, "chat": chat, "source": source})
         with self._tx() as cx:
             replay = self._update_lookup(cx, update_id, digest)
             if replay:
@@ -685,8 +700,8 @@ class Service:
             paused = action == "pause"
             cx.execute("INSERT INTO meta (key, value) VALUES ('paused', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", ("1" if paused else "0",))
             cx.execute(
-                "INSERT INTO operator_inputs (update_id, defect_id, action, telegram_user_id, chat_id, text, at) VALUES (?,?,?,?,?,?,?)",
-                (update_id, None, action, uid, chat, None, self.now()),
+                "INSERT INTO operator_inputs (update_id, defect_id, action, telegram_user_id, chat_id, text, at, source) VALUES (?,?,?,?,?,?,?,?)",
+                (update_id, None, action, uid, chat, None, self.now(), source),
             )
             return self._update_store(cx, update_id, digest, {"paused": paused, "update_id": update_id})
 

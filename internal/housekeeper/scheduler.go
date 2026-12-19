@@ -352,14 +352,16 @@ func sanitizeKey(s string) string {
 // configuration and secret file, never from the defect or the agent.
 func (s *Scheduler) runEnv() map[string]string {
 	env := map[string]string{
-		"HOUSEKEEPER_API_URL":      s.Cfg.Run.APIURL,
-		"HOUSEKEEPER_AGENT_TOKEN":  s.Cfg.AgentToken,
-		"HOUSEKEEPER_LLM_BASE_URL": s.Cfg.Run.LLMBaseURL,
+		"HOUSEKEEPER_API_URL":          s.Cfg.Run.APIURL,
+		"HOUSEKEEPER_AGENT_TOKEN":      s.Cfg.AgentToken,
+		"HOUSEKEEPER_MINIMAX_BASE_URL": s.Cfg.Run.MinimaxBaseURL,
+		"HOUSEKEEPER_ZAI_BASE_URL":     s.Cfg.Run.ZaiBaseURL,
 	}
 	for k, v := range map[string]string{
-		"HOUSEKEEPER_MODEL":       s.Cfg.Run.Model,
-		"HOUSEKEEPER_FORGE_REPO":  s.Cfg.Run.ForgeRepo,
-		"HOUSEKEEPER_FORGE_TOKEN": s.Cfg.ForgeToken,
+		"HOUSEKEEPER_MODEL":          s.Cfg.Run.Model,
+		"HOUSEKEEPER_FALLBACK_MODEL": s.Cfg.Run.FallbackModel,
+		"HOUSEKEEPER_FORGE_REPO":     s.Cfg.Run.ForgeRepo,
+		"HOUSEKEEPER_FORGE_TOKEN":    s.Cfg.ForgeToken,
 	} {
 		if v != "" {
 			env[k] = v

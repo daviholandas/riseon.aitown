@@ -58,6 +58,25 @@ var hkForbiddenEnvAllowlistRE = regexp.MustCompile(`(?i)(API_KEY|TELEGRAM|ANTHRO
 // hkAllowedEnvTokens are the only credential-shaped names the runner may receive from the scheduler.
 var hkAllowedEnvTokens = map[string]bool{"HOUSEKEEPER_AGENT_TOKEN": true, "HOUSEKEEPER_FORGE_TOKEN": true}
 
+// hkExpectedRunEnv is the exact set of names the broker may accept for a run: the non-LLM runner inputs, the two
+// model names and the two gateway base URLs. A provider key is never a runner input; adding a name here is a
+// reviewed change of this audit.
+var hkExpectedRunEnv = []string{
+	"HOUSEKEEPER_API_URL", "HOUSEKEEPER_AGENT_TOKEN", "HOUSEKEEPER_FORGE_TOKEN", "HOUSEKEEPER_FORGE_REPO",
+	"HOUSEKEEPER_MODEL", "HOUSEKEEPER_FALLBACK_MODEL", "HOUSEKEEPER_MINIMAX_BASE_URL", "HOUSEKEEPER_ZAI_BASE_URL",
+}
+
+// hkGatewayRoutes is the exact housekeeper gateway route table: the only two LLM providers, each with its own
+// dedicated key variable, fixed public https upstream host and runner-facing base URL. Neither host may ever appear
+// in the runner's egress allowlist (the runner reaches the providers only through the gateway).
+var hkGatewayRoutes = map[string]struct{ credentialEnv, host string }{
+	"minimax": {"HOUSEKEEPER_MINIMAX_API_KEY", "api.minimax.io"},
+	"zai":     {"HOUSEKEEPER_ZAI_API_KEY", "api.z.ai"},
+}
+
+// hkGatewayKeys are the only keys of the hub-housekeeper-gateway secret profile.
+var hkGatewayKeys = []string{"HOUSEKEEPER_MINIMAX_API_KEY", "HOUSEKEEPER_ZAI_API_KEY"}
+
 // hkEgressExpected is the exact superset of hosts the runner's egress proxy may reach: the forge over HTTPS, the Go
 // module proxy with its checksum database, and the Python index. Adding a host is a reviewed change to this audit.
 var hkEgressExpected = map[string]bool{
@@ -494,6 +513,9 @@ func checkHousekeeperBrokerProfile(r repo) []string {
 	if !ok || len(keys) == 0 {
 		problems = append(problems, "housekeeperEnvAllowlist missing or not a literal map")
 	}
+	if ok && len(keys) > 0 && !sameSet(keys, hkExpectedRunEnv) {
+		problems = append(problems, fmt.Sprintf("housekeeperEnvAllowlist must be exactly %v (no provider key, no other name), got %v", hkExpectedRunEnv, keys))
+	}
 	for _, k := range keys {
 		switch {
 		case !strings.HasPrefix(k, "HOUSEKEEPER_"):
@@ -712,7 +734,7 @@ func checkHousekeeperSecretScope(r repo, services m) []string {
 				problems = append(problems, name+" carries age/SOPS/session/dashboard secret "+k)
 			case strings.Contains(k, "TELEGRAM") && p != "poller":
 				problems = append(problems, "Telegram secret "+k+" appears outside hub-housekeeper-poller (in "+name+")")
-			case (strings.HasSuffix(k, "_API_KEY") || strings.Contains(k, "LLM")) && p != "gateway":
+			case (strings.HasSuffix(k, "_API_KEY") || strings.Contains(k, "MINIMAX") || strings.Contains(k, "ZAI")) && p != "gateway":
 				problems = append(problems, "LLM credential "+k+" appears outside hub-housekeeper-gateway (in "+name+")")
 			case k == "HOUSEKEEPER_FORGE_TOKEN" && p != "agent":
 				problems = append(problems, "forge push credential "+k+" appears outside hub-housekeeper-agent (in "+name+")")
@@ -723,8 +745,8 @@ func checkHousekeeperSecretScope(r repo, services m) []string {
 		if p == "writer" && !sameSet(keys, []string{"HOUSEKEEPER_WRITER_TOKEN"}) {
 			problems = append(problems, "hub-housekeeper-writer (the only secret Hermes holds) must contain exactly HOUSEKEEPER_WRITER_TOKEN")
 		}
-		if p == "gateway" && !sameSet(keys, []string{"HOUSEKEEPER_LLM_API_KEY"}) {
-			problems = append(problems, "hub-housekeeper-gateway must contain exactly the dedicated HOUSEKEEPER_LLM_API_KEY")
+		if p == "gateway" && !sameSet(keys, hkGatewayKeys) {
+			problems = append(problems, "hub-housekeeper-gateway must contain exactly the dedicated HOUSEKEEPER_MINIMAX_API_KEY and HOUSEKEEPER_ZAI_API_KEY")
 		}
 		if p == "agent" && !sameSet(keys, []string{"HOUSEKEEPER_AGENT_TOKEN", "HOUSEKEEPER_FORGE_TOKEN"}) {
 			problems = append(problems, "hub-housekeeper-agent must contain exactly the agent token and the forge credential")
@@ -879,7 +901,8 @@ func checkHousekeeperNetwork(r repo, cmpDoc m) []string {
 		}
 	}
 
-	// Gateway: one route, fixed https upstream, dedicated key, mounted from its own file.
+	// Gateway: exactly the minimax and zai routes, each with a fixed public https upstream host, its own dedicated key,
+	// POST on the one Anthropic Messages path, mounted from its own file; the runner reaches the providers only here.
 	gw := composeSvc(services, hkGateway)
 	if env := envMap(gw["environment"])["CREDENTIAL_GATEWAY_ROUTES"]; !strings.HasSuffix(env, "housekeeper/gateway-routes.yaml") {
 		problems = append(problems, hkGateway+" must load hub/housekeeper/gateway-routes.yaml, not another route table")
@@ -896,27 +919,61 @@ func checkHousekeeperNetwork(r repo, cmpDoc m) []string {
 	rraw, err := r.read("hub/housekeeper/gateway-routes.yaml")
 	var routes struct {
 		Routes []struct {
-			Name          string `yaml:"name"`
-			Upstream      string `yaml:"upstream"`
-			UpstreamEnv   string `yaml:"upstream_env"`
-			CredentialEnv string `yaml:"credential_env"`
-			Tailnet       bool   `yaml:"tailnet"`
+			Name          string   `yaml:"name"`
+			Upstream      string   `yaml:"upstream"`
+			UpstreamEnv   string   `yaml:"upstream_env"`
+			CredentialEnv string   `yaml:"credential_env"`
+			Tailnet       bool     `yaml:"tailnet"`
+			DirectOAuth   bool     `yaml:"direct_oauth"`
+			Inject        string   `yaml:"inject"`
+			Header        string   `yaml:"header"`
+			Methods       []string `yaml:"methods"`
+			Paths         []string `yaml:"paths"`
+			Hosts         []string `yaml:"hosts"`
 		} `yaml:"routes"`
 	}
 	if err != nil || yaml.Unmarshal([]byte(rraw), &routes) != nil {
 		problems = append(problems, "hub/housekeeper/gateway-routes.yaml missing or invalid")
-	} else if len(routes.Routes) != 1 {
-		problems = append(problems, fmt.Sprintf("housekeeper gateway must expose exactly one LLM route, found %d", len(routes.Routes)))
+	} else {
+		var names []string
+		for _, rt := range routes.Routes {
+			names = append(names, rt.Name)
+		}
+		if want := sortedKeys(hkGatewayRoutes); !sameSet(names, want) {
+			problems = append(problems, fmt.Sprintf("housekeeper gateway must expose exactly the LLM routes %v, got %v", want, names))
+		}
 	}
 	for _, rt := range routes.Routes {
 		u, perr := url.Parse(rt.Upstream)
+		exp, known := hkGatewayRoutes[rt.Name]
 		switch {
 		case perr != nil || u.Scheme != "https" || u.Hostname() == "" || hkPrivateHost(strings.ToLower(u.Hostname())):
 			problems = append(problems, "housekeeper gateway route "+rt.Name+" must have a fixed public https upstream")
-		case rt.UpstreamEnv != "" || rt.Tailnet:
-			problems = append(problems, "housekeeper gateway route "+rt.Name+" must not use a dynamic or Tailnet upstream")
-		case rt.CredentialEnv != "HOUSEKEEPER_LLM_API_KEY":
-			problems = append(problems, "housekeeper gateway route "+rt.Name+" must use the dedicated HOUSEKEEPER_LLM_API_KEY")
+		case rt.UpstreamEnv != "" || rt.Tailnet || rt.DirectOAuth:
+			problems = append(problems, "housekeeper gateway route "+rt.Name+" must not use a dynamic, Tailnet or direct-OAuth upstream")
+		case !known:
+			// reported once by the route-set check above
+		case strings.ToLower(u.Hostname()) != exp.host:
+			problems = append(problems, "housekeeper gateway route "+rt.Name+" must have the upstream host "+exp.host)
+		case rt.CredentialEnv != exp.credentialEnv:
+			problems = append(problems, "housekeeper gateway route "+rt.Name+" must use the dedicated "+exp.credentialEnv)
+		case rt.Inject != "bearer" || rt.Header != "":
+			problems = append(problems, "housekeeper gateway route "+rt.Name+" must inject the key as a bearer token")
+		case !sameSet(rt.Methods, []string{"POST"}):
+			problems = append(problems, "housekeeper gateway route "+rt.Name+" must allow POST only")
+		case !sameSet(rt.Paths, []string{"/v1/messages"}):
+			problems = append(problems, "housekeeper gateway route "+rt.Name+" must allow exactly the path /v1/messages")
+		case len(rt.Hosts) > 0:
+			problems = append(problems, "housekeeper gateway route "+rt.Name+" must not serve a root-path host alias")
+		}
+	}
+	// The runner is pointed at the gateway routes and nowhere else: its provider base URLs name the gateway.
+	if sch := composeSvc(services, hkScheduler); sch != nil {
+		senv := envMap(sch["environment"])
+		for route, name := range map[string]string{"minimax": "HOUSEKEEPER_MINIMAX_BASE_URL", "zai": "HOUSEKEEPER_ZAI_BASE_URL"} {
+			if got, want := senv[name], "http://aitown-housekeeper-gateway:8080/"+route; got != want {
+				problems = append(problems, fmt.Sprintf("%s must set %s to %s (the runner reaches the provider only through the gateway), got %q", hkScheduler, name, want, got))
+			}
 		}
 	}
 	sort.Strings(problems)

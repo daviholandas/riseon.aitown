@@ -60,10 +60,15 @@ type Headroom struct {
 
 // RunEnv is the non-secret runner environment.
 type RunEnv struct {
-	APIURL     string `yaml:"api_url"`
-	LLMBaseURL string `yaml:"llm_base_url"`
-	Model      string `yaml:"model"`
-	ForgeRepo  string `yaml:"forge_repo"`
+	APIURL string `yaml:"api_url"`
+	// MinimaxBaseURL and ZaiBaseURL are the runner's base URLs of the two housekeeper gateway LLM routes.
+	MinimaxBaseURL string `yaml:"minimax_base_url"`
+	ZaiBaseURL     string `yaml:"zai_base_url"`
+	// Model is the primary `provider/model` (provider minimax-code or zai) and FallbackModel a model of the OTHER
+	// provider (empty: no fallback chain). Never a key: the provider keys live only in the gateway's env file.
+	Model         string `yaml:"model"`
+	FallbackModel string `yaml:"fallback_model"`
+	ForgeRepo     string `yaml:"forge_repo"`
 }
 
 // DefaultConfig returns the initial defaults of ADR-0013 / the housekeeper addendum.
@@ -87,8 +92,9 @@ func DefaultConfig() Config {
 		StatePath:         "/var/lib/housekeeper-scheduler/state.json",
 		MetricsPath:       "/textfile/housekeeper_scheduler.prom",
 		Run: RunEnv{
-			APIURL:     "http://aitown-housekeeper-api:8080",
-			LLMBaseURL: "http://aitown-housekeeper-gateway:8080/llm",
+			APIURL:         "http://aitown-housekeeper-api:8080",
+			MinimaxBaseURL: "http://aitown-housekeeper-gateway:8080/minimax",
+			ZaiBaseURL:     "http://aitown-housekeeper-gateway:8080/zai",
 		},
 	}
 }
@@ -133,14 +139,16 @@ func LoadConfig(path string, lookup func(string) string) (Config, error) {
 		}
 	}
 	for dst, k := range map[*string]string{
-		&cfg.APIURL:         "HOUSEKEEPER_SCHEDULER_API_URL",
-		&cfg.BrokerSocket:   "HOUSEKEEPER_SCHEDULER_BROKER_SOCKET",
-		&cfg.StatePath:      "HOUSEKEEPER_SCHEDULER_STATE_PATH",
-		&cfg.MetricsPath:    "HOUSEKEEPER_SCHEDULER_METRICS_PATH",
-		&cfg.Run.APIURL:     "HOUSEKEEPER_API_URL",
-		&cfg.Run.LLMBaseURL: "HOUSEKEEPER_LLM_BASE_URL",
-		&cfg.Run.Model:      "HOUSEKEEPER_MODEL",
-		&cfg.Run.ForgeRepo:  "HOUSEKEEPER_FORGE_REPO",
+		&cfg.APIURL:             "HOUSEKEEPER_SCHEDULER_API_URL",
+		&cfg.BrokerSocket:       "HOUSEKEEPER_SCHEDULER_BROKER_SOCKET",
+		&cfg.StatePath:          "HOUSEKEEPER_SCHEDULER_STATE_PATH",
+		&cfg.MetricsPath:        "HOUSEKEEPER_SCHEDULER_METRICS_PATH",
+		&cfg.Run.APIURL:         "HOUSEKEEPER_API_URL",
+		&cfg.Run.MinimaxBaseURL: "HOUSEKEEPER_MINIMAX_BASE_URL",
+		&cfg.Run.ZaiBaseURL:     "HOUSEKEEPER_ZAI_BASE_URL",
+		&cfg.Run.Model:          "HOUSEKEEPER_MODEL",
+		&cfg.Run.FallbackModel:  "HOUSEKEEPER_FALLBACK_MODEL",
+		&cfg.Run.ForgeRepo:      "HOUSEKEEPER_FORGE_REPO",
 	} {
 		if v := env(k); v != "" {
 			*dst = v
@@ -169,7 +177,10 @@ func (c Config) Validate() error {
 	if c.Headroom.MinAvailableMemoryMB < 0 || c.Headroom.MinFreeDiskMB < 0 || c.Headroom.MaxLoadPerCPU <= 0 || c.Headroom.DiskPath == "" {
 		errs = append(errs, errors.New("headroom needs non-negative minimums, a positive max_load_per_cpu and a disk_path"))
 	}
-	for name, raw := range map[string]string{"api_url": c.APIURL, "run.api_url": c.Run.APIURL, "run.llm_base_url": c.Run.LLMBaseURL} {
+	for name, raw := range map[string]string{
+		"api_url": c.APIURL, "run.api_url": c.Run.APIURL,
+		"run.minimax_base_url": c.Run.MinimaxBaseURL, "run.zai_base_url": c.Run.ZaiBaseURL,
+	} {
 		if u, err := url.Parse(raw); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
 			errs = append(errs, fmt.Errorf("%s must be an http(s) URL", name))
 		}

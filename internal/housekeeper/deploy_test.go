@@ -300,13 +300,25 @@ func TestShippedHousekeeperConfigLoads(t *testing.T) {
 		t.Errorf("scheduler.yaml drifted from the ADR defaults: %+v", cfg)
 	}
 
-	gw, err := credgateway.LoadConfig(repoFile(t, "hub/housekeeper/gateway-routes.yaml"), envLookup(map[string]string{"HOUSEKEEPER_LLM_API_KEY": "dedicated-budgeted-key"}))
+	gw, err := credgateway.LoadConfig(repoFile(t, "hub/housekeeper/gateway-routes.yaml"), envLookup(map[string]string{
+		"HOUSEKEEPER_MINIMAX_API_KEY": "dedicated-minimax-key", "HOUSEKEEPER_ZAI_API_KEY": "dedicated-zai-key",
+	}))
 	if err != nil {
 		t.Fatalf("gateway-routes.yaml: %v", err)
 	}
-	if len(gw.Routes) != 1 || gw.Routes[0].Name != "llm" || gw.Routes[0].CredentialEnv != "HOUSEKEEPER_LLM_API_KEY" ||
-		!strings.HasPrefix(gw.Routes[0].Upstream, "https://") || len(gw.Routes[0].Paths) == 0 {
-		t.Errorf("the housekeeper gateway must have exactly one path-restricted https LLM route: %+v", gw.Routes)
+	wantRoutes := map[string]struct{ env, upstream string }{
+		"minimax": {"HOUSEKEEPER_MINIMAX_API_KEY", "https://api.minimax.io/anthropic"},
+		"zai":     {"HOUSEKEEPER_ZAI_API_KEY", "https://api.z.ai/api/anthropic"},
+	}
+	if len(gw.Routes) != len(wantRoutes) {
+		t.Fatalf("the housekeeper gateway must have exactly the minimax and zai routes: %+v", gw.Routes)
+	}
+	for _, rt := range gw.Routes {
+		want, ok := wantRoutes[rt.Name]
+		if !ok || rt.CredentialEnv != want.env || rt.Upstream != want.upstream || rt.Inject != credgateway.InjectBearer ||
+			strings.Join(rt.Methods, ",") != "POST" || strings.Join(rt.Paths, ",") != "/v1/messages" || len(rt.Hosts) != 0 {
+			t.Errorf("route %q drifted from its exact shape (POST /v1/messages, bearer, fixed upstream): %+v", rt.Name, rt)
+		}
 	}
 
 	al, err := egressproxy.LoadConfig(repoFile(t, "hub/housekeeper/egress-allowlist.yaml"))

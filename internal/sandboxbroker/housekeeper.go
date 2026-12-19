@@ -53,20 +53,26 @@ var (
 // including every LLM key, Telegram token, forge administrator credential and proxy variable. The broker itself adds
 // HOUSEKEEPER_RUN_ID, HOUSEKEEPER_DEFECT_ID, HOUSEKEEPER_MAX_TIME_S and HOUSEKEEPER_MAX_COST_USD, which the caller
 // can therefore never override.
+//
+// The LLM side is exactly two model names (primary and fallback, `provider/model` with provider minimax-code or zai)
+// and the two gateway base URLs. The provider keys live only in the housekeeper gateway's own env file.
 var housekeeperEnvAllowlist = map[string]bool{
-	"HOUSEKEEPER_API_URL":      true,
-	"HOUSEKEEPER_AGENT_TOKEN":  true,
-	"HOUSEKEEPER_FORGE_TOKEN":  true,
-	"HOUSEKEEPER_FORGE_REPO":   true,
-	"HOUSEKEEPER_LLM_BASE_URL": true,
-	"HOUSEKEEPER_MODEL":        true,
+	"HOUSEKEEPER_API_URL":          true,
+	"HOUSEKEEPER_AGENT_TOKEN":      true,
+	"HOUSEKEEPER_FORGE_TOKEN":      true,
+	"HOUSEKEEPER_FORGE_REPO":       true,
+	"HOUSEKEEPER_MINIMAX_BASE_URL": true,
+	"HOUSEKEEPER_ZAI_BASE_URL":     true,
+	"HOUSEKEEPER_MODEL":            true,
+	"HOUSEKEEPER_FALLBACK_MODEL":   true,
 }
 
-// housekeeperEnvRequired are the names a run cannot work without.
-var housekeeperEnvRequired = []string{"HOUSEKEEPER_API_URL", "HOUSEKEEPER_AGENT_TOKEN", "HOUSEKEEPER_LLM_BASE_URL"}
+// housekeeperEnvRequired are the names a run cannot work without. HOUSEKEEPER_FALLBACK_MODEL is optional (a Hub
+// with one provider key has no fallback chain); both base URLs are always sent so the runner profile is static.
+var housekeeperEnvRequired = []string{"HOUSEKEEPER_API_URL", "HOUSEKEEPER_AGENT_TOKEN", "HOUSEKEEPER_MINIMAX_BASE_URL", "HOUSEKEEPER_ZAI_BASE_URL"}
 
 // housekeeperURLEnv are the allowlisted names whose value must be an http(s) URL on a host the policy pins.
-var housekeeperURLEnv = []string{"HOUSEKEEPER_API_URL", "HOUSEKEEPER_LLM_BASE_URL"}
+var housekeeperURLEnv = []string{"HOUSEKEEPER_API_URL", "HOUSEKEEPER_MINIMAX_BASE_URL", "HOUSEKEEPER_ZAI_BASE_URL"}
 
 const maxHousekeeperEnvValue = 2048
 

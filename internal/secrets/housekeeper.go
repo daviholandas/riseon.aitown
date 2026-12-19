@@ -35,9 +35,14 @@ const (
 	// the factory plugin presents to the defect API. It lives next to Hermes' own env files, never under housekeeper/.
 	HousekeeperWriterEnvDest = config.HubStackDir + "/hermes/housekeeper-writer.env"
 
-	// HousekeeperLLMKey is the dedicated, budgeted provider key held only by the housekeeper gateway instance. It is
-	// deliberately not a gatewayBinding: Hermes never derives a placeholder or base URL from it.
-	HousekeeperLLMKey = "HOUSEKEEPER_LLM_API_KEY"
+	// HousekeeperMinimaxKey and HousekeeperZaiKey are the dedicated, budgeted provider keys held only by the
+	// housekeeper gateway instance, one per LLM provider the Housekeeper may use (MiniMax and Z.ai). They are
+	// deliberately not gatewayBindings: Hermes never derives a placeholder or base URL from them.
+	HousekeeperMinimaxKey = "HOUSEKEEPER_MINIMAX_API_KEY"
+	HousekeeperZaiKey     = "HOUSEKEEPER_ZAI_API_KEY"
+
+	// housekeeperLegacyLLMKey is the single-provider key name that the two keys above replaced; the profile refuses it.
+	housekeeperLegacyLLMKey = "HOUSEKEEPER_LLM_API_KEY"
 )
 
 const housekeeperKeyPrefix = "HOUSEKEEPER_"
@@ -100,14 +105,73 @@ var housekeeperSpecs = map[string]housekeeperSpec{
 		},
 	},
 	HousekeeperGatewayProfile: {
-		required: []string{HousekeeperLLMKey},
-		check: func(v map[string]string) error {
-			if k := v[HousekeeperLLMKey]; len(k) < llmKeyMinLen || strings.ContainsAny(k, " \t") {
-				return fmt.Errorf("%s must be a provider key of at least %d characters without whitespace", HousekeeperLLMKey, llmKeyMinLen)
-			}
-			return nil
-		},
+		optional: []string{HousekeeperMinimaxKey, HousekeeperZaiKey},
+		check:    checkHousekeeperGateway,
 	},
+}
+
+// checkHousekeeperGateway requires each provider key present to be well formed and the two keys to differ. At least
+// one key is always present: a profile without any is refused earlier as an empty manifest, and every other key is
+// outside the contract.
+func checkHousekeeperGateway(v map[string]string) error {
+	for _, p := range housekeeperProviders {
+		if k, ok := v[p.keyName]; ok && (len(k) < llmKeyMinLen || strings.ContainsAny(k, " \t")) {
+			return fmt.Errorf("%s must be a provider key of at least %d characters without whitespace", p.keyName, llmKeyMinLen)
+		}
+	}
+	if v[HousekeeperMinimaxKey] != "" && v[HousekeeperMinimaxKey] == v[HousekeeperZaiKey] {
+		return fmt.Errorf("%s and %s must be different keys: each provider needs its own", HousekeeperMinimaxKey, HousekeeperZaiKey)
+	}
+	return nil
+}
+
+// housekeeperProvider is one LLM provider the Housekeeper may use: its omp catalog id, the gateway key that
+// authenticates it, a display label and the default model (initial choices, not benchmark-backed).
+type housekeeperProvider struct {
+	id, keyName, label, flag, defaultModel string
+}
+
+var housekeeperProviders = []housekeeperProvider{
+	{"minimax-code", HousekeeperMinimaxKey, "MiniMax", "minimax", DefaultHousekeeperModel},
+	{"zai", HousekeeperZaiKey, "Z.ai", "zai", DefaultHousekeeperFallbackModel},
+}
+
+const (
+	// DefaultHousekeeperModel and DefaultHousekeeperFallbackModel are the initial, configurable chain. They are not
+	// backed by a benchmark; the fallback is always a model of the other provider.
+	DefaultHousekeeperModel         = "minimax-code/MiniMax-M4"
+	DefaultHousekeeperFallbackModel = "zai/glm-5.4"
+)
+
+// housekeeperProviderOf returns the provider of a <provider>/<model> selector.
+func housekeeperProviderOf(model string) (housekeeperProvider, bool) {
+	id, _, _ := strings.Cut(model, "/")
+	for _, p := range housekeeperProviders {
+		if p.id == id {
+			return p, true
+		}
+	}
+	return housekeeperProvider{}, false
+}
+
+// ValidateHousekeeperModels checks the shape of the model chain: both selectors are <provider>/<model> on the two
+// supported providers, and the fallback belongs to the other provider than the primary.
+func ValidateHousekeeperModels(primary, fallback string) error {
+	var providers [2]housekeeperProvider
+	for i, c := range []struct{ role, model string }{{"HOUSEKEEPER_MODEL", primary}, {"HOUSEKEEPER_FALLBACK_MODEL", fallback}} {
+		if !housekeeperModelRE.MatchString(c.model) {
+			return fmt.Errorf("%s %q must look like <provider>/<model>, for example %s", c.role, c.model, DefaultHousekeeperModel)
+		}
+		p, ok := housekeeperProviderOf(c.model)
+		if !ok {
+			return fmt.Errorf("%s %q: the provider must be minimax-code or zai", c.role, c.model)
+		}
+		providers[i] = p
+	}
+	if providers[0].id == providers[1].id {
+		return fmt.Errorf("HOUSEKEEPER_MODEL and HOUSEKEEPER_FALLBACK_MODEL are both on %s: the fallback must be a model of the other provider", providers[0].id)
+	}
+	return nil
 }
 
 // housekeeperCatalog lists the optional housekeeper profiles; Catalog appends them after the core profiles.
@@ -125,7 +189,7 @@ func housekeeperCatalog(secDir string) []Profile {
 		mk(HousekeeperAgentProfile, "hub-housekeeper-agent.sops.yaml", HousekeeperEnvDir+"/agent.env",
 			"Housekeeper runner agent token and branch-push/PR forge token (read by the scheduler; no LLM key)"),
 		mk(HousekeeperGatewayProfile, "hub-housekeeper-gateway.sops.yaml", HousekeeperEnvDir+"/gateway.env",
-			"Dedicated budgeted LLM key held only by the housekeeper credential-gateway instance"),
+			"Dedicated budgeted MiniMax and/or Z.ai keys held only by the housekeeper credential-gateway instance"),
 	}
 }
 
@@ -148,6 +212,10 @@ func ValidateHousekeeperProfile(name, plaintext string) (map[string]string, erro
 	}
 	if vals == nil {
 		return nil, fmt.Errorf("%s must be a Secret manifest with data/stringData", name)
+	}
+	if _, legacy := vals[housekeeperLegacyLLMKey]; legacy && name == HousekeeperGatewayProfile {
+		return nil, fmt.Errorf("%s no longer accepts %s: use %s and/or %s (one dedicated key per provider)",
+			name, housekeeperLegacyLLMKey, HousekeeperMinimaxKey, HousekeeperZaiKey)
 	}
 	allowed := map[string]bool{}
 	for _, k := range spec.required {
@@ -294,6 +362,19 @@ func checkHousekeeperConsistency(vals map[string]map[string]string) error {
 	if push, ok := vals[HousekeeperAgentProfile]["HOUSEKEEPER_FORGE_TOKEN"]; ok && push == api["HOUSEKEEPER_FORGE_READ_TOKEN"] {
 		return errors.New("HOUSEKEEPER_FORGE_TOKEN (push, runner) and HOUSEKEEPER_FORGE_READ_TOKEN (read-only, API) must be different credentials")
 	}
+	if hermes := vals[CredentialGatewayProfile]; hermes != nil {
+		for _, p := range housekeeperProviders {
+			k, ok := vals[HousekeeperGatewayProfile][p.keyName]
+			if !ok || strings.TrimSpace(k) == "" {
+				continue
+			}
+			for name, v := range hermes {
+				if v == k {
+					return fmt.Errorf("%s must be a dedicated key: it matches %s in %s", p.keyName, name, CredentialGatewayProfile)
+				}
+			}
+		}
+	}
 	return nil
 }
 
@@ -315,7 +396,8 @@ func rejectHousekeeperKeys(profile string, vals map[string]string) error {
 
 // decryptHousekeeperProfiles decrypts and validates every housekeeper profile present for the target, cross-checks
 // them, and returns their plaintext keyed by profile so Apply does not decrypt twice. It also loads the credential
-// gateway profile when the poller is present, to prove the two Telegram bots differ.
+// gateway profile when the poller or the housekeeper gateway is present, to prove the two Telegram bots differ and
+// that no housekeeper provider key is shared with Hermes.
 func decryptHousekeeperProfiles(ctx context.Context, runner CommandRunner, target, repoDir string) (map[string]string, error) {
 	if target == "spoke" {
 		return nil, nil
@@ -342,7 +424,9 @@ func decryptHousekeeperProfiles(ctx context.Context, runner CommandRunner, targe
 	if len(plain) == 0 {
 		return nil, nil
 	}
-	if _, hasPoller := vals[HousekeeperPollerProfile]; hasPoller {
+	_, hasPoller := vals[HousekeeperPollerProfile]
+	_, hasGateway := vals[HousekeeperGatewayProfile]
+	if hasPoller || hasGateway {
 		gw, _ := FindProfile(repoDir, CredentialGatewayProfile)
 		if _, err := os.Stat(gw.FilePath); err == nil {
 			text, err := Decrypt(ctx, runner, gw.FilePath)
