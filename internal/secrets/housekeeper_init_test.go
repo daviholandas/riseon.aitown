@@ -23,7 +23,7 @@ const (
 	hkiHermesBot  = "777:hermes-bot-secret"
 	hkiPushToken  = "github_pat_push_secret_aaaa"
 	hkiReadToken  = "github_pat_read_secret_bbbb"
-	hkiLLMKey     = "sk-hk-dedicated-llm-key-1234"
+	hkiLLMKey     = "fixture-llm-credential"
 	hkiModel      = "anthropic/claude-sonnet-4-5"
 	hkiRepo       = "acme/factory"
 	hkiHousekeepD = "sha256:" + "6666666666666666666666666666666666666666666666666666666666666666"

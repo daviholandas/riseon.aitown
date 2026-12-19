@@ -133,7 +133,7 @@ func TestHousekeeperInitCommandEndToEndJSON(t *testing.T) {
 		botToken  = "4242:AAH-cmd_bot_secret"
 		pushToken = "github_pat_cmd_push_secret"
 		readToken = "github_pat_cmd_read_secret"
-		llmKey    = "sk-cmd-dedicated-llm-key-9876"
+		llmKey    = "fixture-cmd-llm-credential"
 	)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
