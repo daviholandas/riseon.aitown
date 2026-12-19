@@ -1,0 +1,6 @@
+# Focused-check toolchain for the housekeeper runner: what `python -m pytest` on factory/tests needs.
+# Relock: uv pip compile hub/images/housekeeper/requirements.in --generate-hashes --python-version 3.14 \
+#   --python-platform x86_64-manylinux_2_28 --no-header -o hub/images/housekeeper/requirements.txt
+pytest>=8.0,<10
+pyyaml>=6.0,<7.0
+ruamel.yaml>=0.18,<1

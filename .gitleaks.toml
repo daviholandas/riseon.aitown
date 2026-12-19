@@ -11,3 +11,10 @@ condition = "AND"
 paths = ['''^tests/e2e/hub/test_provider_e2e\.py$''']
 regexTarget = "secret"
 regexes = ['''^sentinel-[a-z]+(-[a-z]+)*-[0-9a-f]{4}$''']
+
+[[allowlists]]
+description = "Fake LLM key fixtures in the Housekeeper init tests (earlier revisions of these two files); not credentials."
+condition = "AND"
+paths = ['''^(cmd/aitown/housekeeper_cmd_test|internal/secrets/housekeeper_init_test)\.go$''']
+regexTarget = "secret"
+regexes = ['''^sk-(hk|cmd)-dedicated-llm-key-[0-9]{4}$''']

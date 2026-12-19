@@ -42,6 +42,7 @@ var (
 	routeNameRE = regexp.MustCompile(`^[a-z][a-z0-9-]{1,31}$`)
 	envNameRE   = regexp.MustCompile(`^[A-Z][A-Z0-9_]{1,63}$`)
 	headerRE    = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9-]{0,63}$`)
+	betaTokenRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 )
 
 // Route is one credential-injecting upstream. The route is served at `/<name>/...` and forwards only to its
@@ -68,6 +69,11 @@ type Route struct {
 	CAEnv string `yaml:"ca_env"`
 	// QueryParams, when set, lists the only query parameters forwarded on this route.
 	QueryParams []string `yaml:"query_params"`
+	// StripBetas lists `anthropic-beta` feature tokens this route's upstream rejects; they are removed from the
+	// caller's `anthropic-beta` header before forwarding. MiniMax's Anthropic-compatible endpoint fails tool-use
+	// requests when the fine-grained tool-streaming beta is present, and Hermes only strips it for MiniMax base
+	// URLs it recognizes, never for a gateway URL.
+	StripBetas []string `yaml:"strip_betas"`
 	// DirectOAuth allows dual-mode LLM hosts (e.g. api.anthropic.com, generativelanguage.googleapis.com) to be
 	// reached via hermes-egress-proxy for OAuth subscriptions when API keys are not configured. Never allowed on
 	// provenance, tailnet or telegram routes.
@@ -86,6 +92,7 @@ type Route struct {
 	upstreamURL *url.URL
 	rootCAs     *x509.CertPool
 	query       map[string]bool
+	stripBetas  map[string]bool // lower-cased `anthropic-beta` tokens dropped before forwarding
 	secret      string
 	needles     [][]byte // every form of the route's secrets to redact from responses, logs and errors
 	methods     map[string]bool
@@ -205,6 +212,16 @@ func (c *Config) Resolve(getenv func(string) string) error {
 			}
 		default:
 			return fmt.Errorf("route %q: inject must be %s, %s, %s or %s", r.Name, InjectBearer, InjectToken, InjectHeader, InjectTelegramPath)
+		}
+
+		for _, beta := range r.StripBetas {
+			if !betaTokenRE.MatchString(beta) {
+				return fmt.Errorf("route %q: invalid strip_betas token %q", r.Name, beta)
+			}
+			if r.stripBetas == nil {
+				r.stripBetas = map[string]bool{}
+			}
+			r.stripBetas[strings.ToLower(beta)] = true
 		}
 
 		upstream := r.Upstream

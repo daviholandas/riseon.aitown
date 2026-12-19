@@ -196,6 +196,11 @@ func TestHubCoreExampleCoversComposeVariables(t *testing.T) {
 		t.Fatal(err)
 	}
 	setByHost := map[string]bool{"DOCKER_GID": true, "BROKER_SOCKET_GID": true}
+	// Opt-in Factory Housekeeper settings: compose gives each a default (or leaves the feature disabled when unset),
+	// and the two digests are optional commented keys in the example so a Hub without the housekeeper needs none.
+	for _, v := range []string{"AITOWN_HOUSEKEEPER_DIGEST", "AITOWN_HOUSEKEEPER_HUB_DIGEST", "HOUSEKEEPER_BROKER_SOCKET_GID", "HOUSEKEEPER_MODEL", "HOUSEKEEPER_FALLBACK_MODEL", "HOUSEKEEPER_FORGE_REPO"} {
+		setByHost[v] = true
+	}
 	for _, m := range regexp.MustCompile(`\$\{([A-Z_][A-Z0-9_]*)`).FindAllStringSubmatch(string(compose), -1) {
 		if v := m[1]; !setByHost[v] {
 			if _, ok := doc.StringData[v]; !ok {
@@ -303,7 +308,7 @@ func TestCredentialGatewayProfileDerivesHermesPlaceholdersOnly(t *testing.T) {
 		}
 	}
 	// An empty credential disables its route: Hermes must not believe the provider is configured.
-	if strings.Contains(hermesEnv, "OPENAI_") || strings.Contains(hermesEnv, "KILOCODE_") {
+	if strings.Contains(hermesEnv, "OPENAI_") || strings.Contains(hermesEnv, "MINIMAX_") || strings.Contains(hermesEnv, "GLM_") {
 		t.Errorf("Hermes env advertises an unconfigured provider:\n%s", hermesEnv)
 	}
 }
@@ -312,6 +317,32 @@ func TestCredentialGatewayProfileRejectsUnroutedKeys(t *testing.T) {
 	_, err := HermesGatewayEnv("apiVersion: v1\nkind: Secret\nstringData:\n  ANTHROPIC_API_KEY: x\n  AITOWN_FORGEJO_ENGINEER_TOKEN: y\n")
 	if err == nil || !strings.Contains(err.Error(), "AITOWN_FORGEJO_ENGINEER_TOKEN") {
 		t.Fatalf("expected rejection of an unrouted key, got %v", err)
+	}
+	// The retired Kilo Code gateway has no route: a leftover key must fail the apply, never sit unused.
+	_, err = HermesGatewayEnv("apiVersion: v1\nkind: Secret\nstringData:\n  KILOCODE_API_KEY: x\n")
+	if err == nil || !strings.Contains(err.Error(), "KILOCODE_API_KEY") {
+		t.Fatalf("expected rejection of the retired KILOCODE_API_KEY, got %v", err)
+	}
+}
+
+func TestMiniMaxAndZaiGatewayBindings(t *testing.T) {
+	env, err := HermesGatewayEnv("apiVersion: v1\nkind: Secret\nstringData:\n  MINIMAX_API_KEY: minimax-real-key\n  ZAI_API_KEY: zai-real-key\n")
+	if err != nil {
+		t.Fatalf("HermesGatewayEnv: %v", err)
+	}
+	for _, want := range []string{
+		"MINIMAX_API_KEY=" + CredentialPlaceholder,
+		"MINIMAX_BASE_URL=" + CredentialGatewayURL + "/minimax/anthropic",
+		"ZAI_API_KEY=" + CredentialPlaceholder,
+		"GLM_API_KEY=" + CredentialPlaceholder,
+		"GLM_BASE_URL=" + CredentialGatewayURL + "/zai/api/paas/v4",
+	} {
+		if !strings.Contains(env, want+"\n") {
+			t.Errorf("Hermes env missing %q:\n%s", want, env)
+		}
+	}
+	if strings.Contains(env, "minimax-real-key") || strings.Contains(env, "zai-real-key") {
+		t.Errorf("Hermes env contains a real credential:\n%s", env)
 	}
 }
 

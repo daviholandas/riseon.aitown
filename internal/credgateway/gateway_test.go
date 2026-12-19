@@ -23,6 +23,7 @@ const (
 	anthropicKey  = "sk-ant-api03-real-anthropic-secret-0123456789"
 	openaiKey     = "sk-proj-real-openai-secret-0123456789"
 	telegramToken = "123456789:AAreal-telegram-bot-token-abcdef"
+	minimaxKey    = "sk-api-real-minimax-secret-0123456789"
 	woodpeckerTok = "woodpecker-real-readonly-token-0123"
 )
 
@@ -67,6 +68,8 @@ func newTestGateway(t *testing.T, upstream http.HandlerFunc, env map[string]stri
 		{Name: "anthropic", Upstream: "https://example.com", CredentialEnv: "ANTHROPIC_API_KEY", Inject: InjectHeader, Header: "x-api-key"},
 		{Name: "openai", Upstream: "https://example.com/base", CredentialEnv: "OPENAI_API_KEY", Inject: InjectBearer},
 		{Name: "google", Upstream: "https://example.com", CredentialEnv: "GOOGLE_API_KEY", Inject: InjectHeader, Header: "x-goog-api-key"},
+		{Name: "minimax", Upstream: "https://example.com", CredentialEnv: "MINIMAX_API_KEY", Inject: InjectBearer,
+			StripBetas: []string{"fine-grained-tool-streaming-2025-05-14", "context-1m-2025-08-07"}},
 		{Name: "telegram", Upstream: "https://example.com", CredentialEnv: "TELEGRAM_BOT_TOKEN", Inject: InjectTelegramPath},
 		{Name: "woodpecker", UpstreamEnv: "WP_UPSTREAM", CredentialEnv: "AITOWN_WOODPECKER_TOKEN", Inject: InjectBearer,
 			Methods: []string{http.MethodGet, http.MethodHead}, Tailnet: true},
@@ -96,6 +99,7 @@ func defaultEnv() map[string]string {
 	return map[string]string{
 		"ANTHROPIC_API_KEY":       anthropicKey,
 		"OPENAI_API_KEY":          openaiKey,
+		"MINIMAX_API_KEY":         minimaxKey,
 		"TELEGRAM_BOT_TOKEN":      telegramToken,
 		"AITOWN_WOODPECKER_TOKEN": woodpeckerTok,
 		"WP_UPSTREAM":             "https://example.com",
@@ -152,6 +156,49 @@ func TestHeaderInjection(t *testing.T) {
 	}
 	if got.Host != "example.com" {
 		t.Errorf("host %q", got.Host)
+	}
+}
+
+func TestRouteStripBetas(t *testing.T) {
+	gw, s, _ := newTestGateway(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "ok") }, defaultEnv(), "203.0.113.7")
+	const toolStreaming = "fine-grained-tool-streaming-2025-05-14"
+
+	// The route's upstream gets Bearer and only the betas it accepts: the caller's own key and the rejected
+	// betas never reach it (Hermes sends x-api-key and both betas for a gateway URL it cannot recognize).
+	rec := serve(gw, http.MethodPost, "/minimax/anthropic/v1/messages", strings.NewReader(`{}`), map[string]string{
+		"X-Api-Key":      "aitown-credential-gateway",
+		"Anthropic-Beta": "interleaved-thinking-2025-05-14, " + toolStreaming + ",context-1m-2025-08-07",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d", rec.Code)
+	}
+	got := s.last(t)
+	if got.URL.Path != "/anthropic/v1/messages" {
+		t.Errorf("upstream path %q", got.URL.Path)
+	}
+	if got.Header.Get("Authorization") != "Bearer "+minimaxKey || got.Header.Get("X-Api-Key") != "" {
+		t.Errorf("headers %v", got.Header)
+	}
+	if got.Header.Get("Anthropic-Beta") != "interleaved-thinking-2025-05-14" {
+		t.Errorf("anthropic-beta %q", got.Header.Get("Anthropic-Beta"))
+	}
+
+	// Every token stripped: the header is removed, not forwarded empty.
+	rec = serve(gw, http.MethodPost, "/minimax/anthropic/v1/messages", strings.NewReader(`{}`), map[string]string{"Anthropic-Beta": toolStreaming})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d", rec.Code)
+	}
+	if _, ok := s.last(t).Header["Anthropic-Beta"]; ok {
+		t.Error("empty anthropic-beta forwarded")
+	}
+
+	// Routes without strip_betas forward the caller's betas untouched.
+	rec = serve(gw, http.MethodPost, "/anthropic/v1/messages", strings.NewReader(`{}`), map[string]string{"Anthropic-Beta": toolStreaming})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d", rec.Code)
+	}
+	if got := s.last(t).Header.Get("Anthropic-Beta"); got != toolStreaming {
+		t.Errorf("anthropic-beta %q", got)
 	}
 }
 
@@ -311,6 +358,8 @@ func TestConfigValidation(t *testing.T) {
 		"bad inject":     {Name: "a", Upstream: "https://api.example.com", CredentialEnv: "K", Inject: "query"},
 		"bad name":       {Name: "A/b", Upstream: "https://api.example.com", CredentialEnv: "K", Inject: InjectBearer},
 		"bad method":     {Name: "a", Upstream: "https://api.example.com", CredentialEnv: "K", Inject: InjectBearer, Methods: []string{"CONNECT"}},
+		"bad beta":       {Name: "a", Upstream: "https://api.example.com", CredentialEnv: "K", Inject: InjectBearer, StripBetas: []string{"a,b"}},
+		"empty beta":     {Name: "a", Upstream: "https://api.example.com", CredentialEnv: "K", Inject: InjectBearer, StripBetas: []string{""}},
 	}
 	for name, r := range bad {
 		t.Run(name, func(t *testing.T) {

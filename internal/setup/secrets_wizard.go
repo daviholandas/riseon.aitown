@@ -46,7 +46,7 @@ func wave1Inputs(repoRoot string, cfg config.Config, st State) []Input {
 	} else {
 		// Fall back to showing all wave-1 profiles if secrets/ is not initialized in a fixture.
 		for _, p := range secrets.Catalog(repoRoot) {
-			if p.Name != "hub-core" && !deferredProfile(p.Name) {
+			if p.Name != "hub-core" && !p.Optional && !deferredProfile(p.Name) {
 				missingSet[p.Name] = true
 			}
 		}
@@ -126,9 +126,17 @@ func wave1Inputs(repoRoot string, cfg config.Config, st State) []Input {
 				GroupSummary: gwSummary,
 			},
 			Input{
-				Key:          "gw_kilocode_api_key",
-				Label:        "Kilo Code gateway API key (optional auxiliary fallback)",
-				Help:         "Optional fallback gateway key from https://kilo.ai for auxiliary triage models. Leave empty to skip.",
+				Key:          "gw_minimax_api_key",
+				Label:        "MiniMax API key (optional agent fallback)",
+				Help:         "Optional pay-per-token key from https://platform.minimax.io for the MiniMax fallback models. Leave empty to skip.",
+				Secret:       true,
+				Group:        groupGateway,
+				GroupSummary: gwSummary,
+			},
+			Input{
+				Key:          "gw_zai_api_key",
+				Label:        "Z.AI (GLM) API key (optional agent fallback)",
+				Help:         "Optional pay-per-token key from https://z.ai for the GLM fallback models. Leave empty to skip.",
 				Secret:       true,
 				Group:        groupGateway,
 				GroupSummary: gwSummary,
@@ -502,7 +510,8 @@ func (r *actionRunner) runWave1Secrets(ctx context.Context, cfg config.Config, v
 					"gw_anthropic_api_key":  "ANTHROPIC_API_KEY",
 					"gw_google_api_key":     "GOOGLE_API_KEY",
 					"gw_openai_api_key":     "OPENAI_API_KEY",
-					"gw_kilocode_api_key":   "KILOCODE_API_KEY",
+					"gw_minimax_api_key":    "MINIMAX_API_KEY",
+					"gw_zai_api_key":        "ZAI_API_KEY",
 				}
 				for inputKey, envKey := range mapping {
 					if v := strings.TrimSpace(vals[inputKey]); v != "" {

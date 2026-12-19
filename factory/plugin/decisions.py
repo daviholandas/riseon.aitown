@@ -13,6 +13,7 @@ try:
     from . import budgets
     from . import factory_platform as fp
     from . import gates_and_blockers as gb
+    from . import housekeeper_client
     from . import project_contract as pc
     from .policy import engine as policy_engine
     from .panel_core import (
@@ -25,6 +26,7 @@ except ImportError:  # loaded outside package context (control_panel.py imported
     import budgets  # type: ignore
     import factory_platform as fp  # type: ignore
     import gates_and_blockers as gb  # type: ignore
+    import housekeeper_client  # type: ignore
     import project_contract as pc  # type: ignore
     from policy import engine as policy_engine  # type: ignore
     from panel_core import (  # type: ignore
@@ -235,6 +237,11 @@ def get_attention(ctx: FactoryContext, board: str | None = None) -> dict[str, An
     cards_by_key.update({(gb.FACTORY_BOARD, str(t.get("id"))): t for t in factory_tasks})
 
     in_view_is_factory = primary_board == gb.FACTORY_BOARD
+    # Housekeeper (ADR-0013): defect cards with a live lease are marked `housekeeper: {state, run_id, …}` and
+    # consumers render "Being handled by the Housekeeper" instead of approval buttons. The key only exists when the
+    # writer client is configured, so the payload is unchanged while the feature is off.
+    hk_on = housekeeper_client.enabled()
+    hk_index = housekeeper_client.lease_index() if hk_on else {}
     links = _defect_card_links(rows, [] if in_view_is_factory else product_tasks)
     card_status: dict[str, Any] = {}
     if not in_view_is_factory:
@@ -248,7 +255,7 @@ def get_attention(ctx: FactoryContext, board: str | None = None) -> dict[str, An
         tid = str(t.get("id"))
         body_ids = [] if in_view_is_factory else [cid for card_board, cid in info["affected"] if card_board == primary_board]
         affected = [cid for cid in dict.fromkeys([*links.get(tid, []), *body_ids]) if card_status.get(cid) != "done"]
-        factory_defects.append({
+        defect_entry = {
             "task_id": tid,
             "title": t.get("title"),
             "category": info["category"],
@@ -259,7 +266,10 @@ def get_attention(ctx: FactoryContext, board: str | None = None) -> dict[str, An
             "affected_cards": affected,
             "age_hours": _card_age_hours(t, now),
             "needs_operator": info["owner"] == "operator",
-        })
+        }
+        if hk_on:
+            defect_entry["housekeeper"] = housekeeper_client.housekeeper_state(tid, index=hk_index)
+        factory_defects.append(defect_entry)
     factory_defects.sort(key=lambda d: (not d["needs_operator"], -len(d["affected_cards"])))
     defect_by_id = {d["task_id"]: d for d in factory_defects}
 
@@ -271,7 +281,7 @@ def get_attention(ctx: FactoryContext, board: str | None = None) -> dict[str, An
         if is_defect and not (defect_by_id.get(tid) or {}).get("needs_operator"):
             continue
         card = cards_by_key.get((task_board, tid)) or {}
-        needs_you.append({
+        need_entry = {
             "task_id": tid,
             "board": task_board,
             "title": dr.get("title"),
@@ -284,7 +294,10 @@ def get_attention(ctx: FactoryContext, board: str | None = None) -> dict[str, An
             "age_hours": _card_age_hours(card, now),
             "factory_defect": is_defect,
             "devsecops": card_devsecops_state(card) if card else None,
-        })
+        }
+        if hk_on and is_defect:
+            need_entry["housekeeper"] = housekeeper_client.housekeeper_state(tid, board=task_board, index=hk_index)
+        needs_you.append(need_entry)
     needs_you.sort(key=lambda n: (
         not n["factory_defect"],
         -len(defect_by_id[n["task_id"]]["affected_cards"]) if n["factory_defect"] else 0,
@@ -302,7 +315,7 @@ def get_attention(ctx: FactoryContext, board: str | None = None) -> dict[str, An
         if st not in {"triage", "todo"} and not (st == "ready" and assignee not in gb.WORKER_PROFILES):
             continue
         bp = list(card.get("blocking_parents") or [])
-        parked_queue.append({
+        parked_entry = {
             "task_id": tid,
             "board": primary_board,
             "title": card.get("title"),
@@ -324,7 +337,10 @@ def get_attention(ctx: FactoryContext, board: str | None = None) -> dict[str, An
                 ),
                 "archive": f"/factory archive {tid}",
             },
-        })
+        }
+        if hk_on and in_view_is_factory and gb.is_factory_defect_card(card):
+            parked_entry["housekeeper"] = housekeeper_client.housekeeper_state(tid, board=primary_board, index=hk_index)
+        parked_queue.append(parked_entry)
 
     return {
         "checked_at": dt.datetime.fromtimestamp(now, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),

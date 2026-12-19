@@ -206,7 +206,7 @@ func TestReleaseNextEmitsRunnableCommands(t *testing.T) {
 				t.Helper()
 				for _, p := range secrets.Catalog(repo) {
 					deferred := p.Name == "hub-hermes-env" || p.Name == "spoke-woodpecker" || p.Name == "spoke-renovate"
-					if deferred == wave2 {
+					if deferred == wave2 && !p.Optional {
 						if err := os.WriteFile(p.FilePath, []byte("enc"), 0o600); err != nil {
 							t.Fatal(err)
 						}

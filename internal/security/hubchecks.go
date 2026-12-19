@@ -28,11 +28,18 @@ var (
 // consumed by a digest that the deployer must supply (the `:?` form fails compose when unset).
 var selfBuiltEnvImageRE = regexp.MustCompile(`^(.+)/aitown-([a-z0-9]+(?:-[a-z0-9]+)*)@\$\{([A-Z][A-Z0-9_]*):\?[^}]*\}$`)
 
+// selfBuiltProfileImageRE matches `<prefix>/aitown-<name>@${<VAR>:-sha256:<64 zeros>}`. Compose interpolates every
+// service even when its profile is inactive, so an opt-in (profile-gated) service cannot use the mandatory `:?` form
+// without breaking `compose up` on a Hub that does not run it. The all-zero placeholder can never be pulled and
+// `make hub-images-verify` refuses it, so it stays fail-closed; it is accepted ONLY on profile-gated services.
+var selfBuiltProfileImageRE = regexp.MustCompile(`^(.+)/aitown-([a-z0-9]+(?:-[a-z0-9]+)*)@\$\{([A-Z][A-Z0-9_]*):-sha256:0{64}\}$`)
+
 // checkComposeImageDigests enforces the Hub image pinning policy and returns the problems found:
 //   - no service may carry a `build:` key (images are built, signed and attested in CI);
 //   - self-built images (`.../aitown-<name>`) are referenced either by a literal @sha256 digest or by
 //     `<prefix>/aitown-<name>@${AITOWN_<NAME>_DIGEST:?...}` (mandatory, tag-less), and every such
-//     variable must hold a 64-hex sha256 digest in hub/.env.example;
+//     variable must hold a 64-hex sha256 digest in hub/.env.example; services with a `profiles:` key may instead
+//     default the variable to the all-zero placeholder (selfBuiltProfileImageRE);
 //   - every other image must carry a literal @sha256 digest.
 func checkComposeImageDigests(r repo, services m) []string {
 	var problems []string
@@ -52,6 +59,9 @@ func checkComposeImageDigests(r repo, services m) []string {
 				continue
 			}
 			mt := selfBuiltEnvImageRE.FindStringSubmatch(img)
+			if mt == nil && len(asList(s["profiles"])) > 0 {
+				mt = selfBuiltProfileImageRE.FindStringSubmatch(img)
+			}
 			want := ""
 			if mt != nil {
 				want = "AITOWN_" + strings.ToUpper(strings.ReplaceAll(mt[2], "-", "_")) + "_DIGEST"

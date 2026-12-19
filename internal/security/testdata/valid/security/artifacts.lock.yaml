@@ -36,4 +36,9 @@ artifacts:
     url: "https://dl.gitea.com/tea/0.10.1/tea-0.10.1-linux-amd64"
     sha256: "2d19aa860aa5f97b31f6d880f0b44455874197dc12bc3d48e0ccb2cac8f16469"
 
+  - name: omp
+    version: "19.8.2"
+    url: "https://github.com/can1357/oh-my-pi/releases/download/v19.8.2/omp-linux-x64"
+    sha256: "785fbbe9463831d1e5848def84c1f14d5170698347b7f0bb68900c063fcb3c19"
+
 blocked: []

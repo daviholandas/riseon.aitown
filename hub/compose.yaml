@@ -16,6 +16,18 @@ networks:
     name: aitown-hermes-net
     driver: bridge
     internal: true
+  # Factory Housekeeper (ADR-0013). `housekeeper-net` is the ephemeral runner's only network: the defect API, the
+  # housekeeper credential gateway and the housekeeper egress proxy are attached to it, nothing else. It has no route
+  # to internal-net, hermes-net, edge-net or the host. `housekeeper-ops-net` joins the defect API with the poller and
+  # the scheduler; the runner is never attached to it.
+  housekeeper-net:
+    name: aitown-housekeeper-net
+    driver: bridge
+    internal: true
+  housekeeper-ops-net:
+    name: aitown-housekeeper-ops-net
+    driver: bridge
+    internal: true
 
 volumes:
   headscale-data:
@@ -28,6 +40,11 @@ volumes:
   hermes-workspaces:
   sandbox-toolchains:
   broker-sock:
+  # Socket of the broker's housekeeper profile: shared ONLY by sandbox-broker and housekeeper-scheduler (never Hermes).
+  housekeeper-broker-sock:
+  housekeeper-data:
+  housekeeper-poller-state:
+  housekeeper-scheduler-state:
 
 services:
   headscale:
@@ -229,11 +246,31 @@ services:
       BROKER_MAX_CPUS: "1.5"
       BROKER_MAX_PIDS: "512"
       BROKER_MAX_TTL_SECONDS: "3600"
+      # Housekeeper profile (ADR-0013 §3): a second, fixed policy served on its OWN socket, so Hermes can never reach
+      # it. One-shot runner container: runsc, cap_drop ALL, read-only rootfs, non-root, no mounts, own network, own
+      # ceilings. Limits are policy here, never request fields. Product workers keep priority: a run is refused while
+      # any product sandbox is active.
+      # Empty (digest unset) leaves the housekeeper profile disabled: no socket, no container.
+      BROKER_HOUSEKEEPER_IMAGE: ${AITOWN_HOUSEKEEPER_DIGEST:+${AITOWN_IMAGE_PREFIX:?set AITOWN_IMAGE_PREFIX}/aitown-housekeeper@${AITOWN_HOUSEKEEPER_DIGEST}}
+      BROKER_HOUSEKEEPER_SOCKET: /run/housekeeper-broker/broker.sock
+      BROKER_HOUSEKEEPER_SOCKET_GID: ${HOUSEKEEPER_BROKER_SOCKET_GID:-10002}
+      BROKER_HOUSEKEEPER_NETWORK: aitown-housekeeper-net
+      BROKER_HOUSEKEEPER_EGRESS_PROXY_URL: "http://aitown-housekeeper-egress-proxy:3128"
+      BROKER_HOUSEKEEPER_NO_PROXY: "aitown-housekeeper-api,aitown-housekeeper-gateway,localhost,127.0.0.1"
+      BROKER_HOUSEKEEPER_PIN_HOSTS: "aitown-housekeeper-egress-proxy,aitown-housekeeper-api,aitown-housekeeper-gateway"
+      BROKER_HOUSEKEEPER_MAX_CONCURRENT: "1"
+      BROKER_HOUSEKEEPER_MEMORY_MB: "2048"
+      BROKER_HOUSEKEEPER_CPUS: "1.0"
+      BROKER_HOUSEKEEPER_PIDS: "256"
+      BROKER_HOUSEKEEPER_TTL_SECONDS: "1200"
+      BROKER_HOUSEKEEPER_MAX_TIME_SECONDS: "900"
+      BROKER_HOUSEKEEPER_MAX_COST_USD: "2.0"
     # Only sandbox-broker holds Docker socket access for spawning gVisor sandboxes.
     # Hermes communicates strictly over the restricted Unix socket.
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - broker-sock:/run/sandbox-broker
+      - housekeeper-broker-sock:/run/housekeeper-broker
       - hermes-workspaces:/var/lib/aitown/workspaces
     # Non-root (uid 1000 also owns per-task workspace dirs); reaches docker.sock via the host
     # docker GID (`getent group docker | cut -d: -f3`) and owns the socket group via BROKER_SOCKET_GID.
@@ -241,6 +278,7 @@ services:
     group_add:
       - "${DOCKER_GID:?set DOCKER_GID to the host docker group id (getent group docker | cut -d: -f3)}"
       - "${BROKER_SOCKET_GID:-10001}"
+      - "${HOUSEKEEPER_BROKER_SOCKET_GID:-10002}"
     read_only: true
     cap_drop:
       - ALL
@@ -386,6 +424,10 @@ services:
         required: false
       - path: ./hermes/credential-gateway.env
         required: false
+      #   hermes/housekeeper-writer.env  SOPS profile `hub-housekeeper-writer`: HOUSEKEEPER_WRITER_TOKEN, the only
+      #                                  housekeeper credential Hermes holds (optional: absent keeps the client off).
+      - path: ./hermes/housekeeper-writer.env
+        required: false
     environment:
       HERMES_HOME: /var/lib/aitown/hermes-home
       TOKENECONOMIZER_HOME: /var/lib/aitown/hermes-home/.tokeneconomizer
@@ -397,6 +439,9 @@ services:
       AITOWN_FORGE_PROVIDER: ${AITOWN_FORGE_PROVIDER:-forgejo}
       AITOWN_FORGEJO_URL: ${AITOWN_FORGEJO_URL:-https://forge.internal.example.com}
       AITOWN_INTERNAL_DOMAIN: ${INTERNAL_DOMAIN:-internal.example.com}
+      # Factory Housekeeper defect API (ADR-0013): the factory plugin publishes the defect snapshot and applies queued
+      # intents through it with the writer token (hermes/housekeeper-writer.env, optional: without it the client is off).
+      AITOWN_HOUSEKEEPER_API_URL: http://aitown-housekeeper-api:8080
       # Read-only CI status through the credential gateway (the token is injected there).
       AITOWN_WOODPECKER_URL: http://aitown-credential-gateway:8080/woodpecker
       AITOWN_TELEGRAM_BOT_API_URL: http://aitown-credential-gateway:8080/telegram
@@ -406,8 +451,8 @@ services:
       HTTP_PROXY: http://aitown-hermes-egress-proxy:3128
       https_proxy: http://aitown-hermes-egress-proxy:3128
       http_proxy: http://aitown-hermes-egress-proxy:3128
-      NO_PROXY: aitown-credential-gateway,aitown-firecrawl,localhost,127.0.0.1
-      no_proxy: aitown-credential-gateway,aitown-firecrawl,localhost,127.0.0.1
+      NO_PROXY: aitown-credential-gateway,aitown-firecrawl,aitown-housekeeper-api,localhost,127.0.0.1
+      no_proxy: aitown-credential-gateway,aitown-firecrawl,aitown-housekeeper-api,localhost,127.0.0.1
       # Per-role forge identities (least privilege, see docs/en/runbooks/secrets.md) come from hermes/.env. The
       # plugin picks the acting profile's token; the sandbox provider forwards only that role's token into its
       # sandbox (never LLM, Telegram, Woodpecker or another role's token).
@@ -432,6 +477,202 @@ services:
       - hermes-net
     mem_limit: 1280m
     cpus: 1.00
+
+  # ---------------------------------------------------------------------------
+  # Factory Housekeeper (ADR-0013). Opt-in: every service below is in the `housekeeper` profile, so a Hub without the
+  # housekeeper profiles keeps starting exactly as before. Enable with COMPOSE_PROFILES=housekeeper in hub/.env once
+  # the SOPS profiles hub-housekeeper-{api,poller,agent,gateway} are applied (docs/en/runbooks/secrets.md). None of
+  # these services mounts docker.sock, hermes-home or the age key; the runner container itself is created by
+  # sandbox-broker's housekeeper profile, never by compose.
+  #
+  # Compose interpolates every service, active profile or not, so a mandatory `:?` digest here would stop `compose up`
+  # on a Hub that does not run the housekeeper. The two image digests therefore default to the all-zero placeholder:
+  # it can never be pulled, `make hub-images-verify` refuses it once the profile is enabled, and the housekeeper
+  # profile is the only place the default is allowed (sec-hub-compose-digests).
+  # ---------------------------------------------------------------------------
+
+  # Pulls the runner image by digest (the broker creates containers from it but never pulls). Never runs a workload.
+  housekeeper-runner-image:
+    profiles:
+      - housekeeper
+    image: ${AITOWN_IMAGE_PREFIX:?set AITOWN_IMAGE_PREFIX}/aitown-housekeeper@${AITOWN_HOUSEKEEPER_DIGEST:-sha256:0000000000000000000000000000000000000000000000000000000000000000}
+    container_name: aitown-housekeeper-runner-image
+    restart: "no"
+    entrypoint: ["/bin/true"]
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    network_mode: none
+    mem_limit: 32m
+    cpus: 0.10
+
+  # Defect API: lease + fencing state, intents, caps. Stdlib Python, owns its SQLite volume, never writes the Kanban
+  # database. Reachable only on internal networks: the runner (housekeeper-net), poller/scheduler (housekeeper-ops-net)
+  # and Hermes (internal-net). No published port, nothing on Caddy or the Tailnet.
+  housekeeper-api:
+    profiles:
+      - housekeeper
+    image: ${AITOWN_IMAGE_PREFIX:?set AITOWN_IMAGE_PREFIX}/aitown-housekeeper-hub@${AITOWN_HOUSEKEEPER_HUB_DIGEST:-sha256:0000000000000000000000000000000000000000000000000000000000000000}
+    container_name: aitown-housekeeper-api
+    command: ["api"]
+    restart: unless-stopped
+    read_only: true
+    env_file:
+      # SOPS profile `hub-housekeeper-api`: token SHA-256 digests, operator allowlist, caps, optional read-only forge token.
+      - ./housekeeper/api.env
+    environment:
+      HOUSEKEEPER_DB_PATH: /var/lib/housekeeper/state.db
+      HOUSEKEEPER_LISTEN: "0.0.0.0:8080"
+    volumes:
+      - housekeeper-data:/var/lib/housekeeper
+    tmpfs:
+      - /tmp:size=16777216,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - housekeeper-net
+      - housekeeper-ops-net
+      - internal-net
+    mem_limit: 128m
+    cpus: 0.25
+
+  # AITown Housekeeper Telegram bot: deterministic poller (no LLM), long polling, no inbound port. The only holder of
+  # the bot token. Not reachable from the runner (housekeeper-ops-net) and not from Hermes.
+  housekeeper-poller:
+    profiles:
+      - housekeeper
+    image: ${AITOWN_IMAGE_PREFIX:?set AITOWN_IMAGE_PREFIX}/aitown-housekeeper-hub@${AITOWN_HOUSEKEEPER_HUB_DIGEST:-sha256:0000000000000000000000000000000000000000000000000000000000000000}
+    container_name: aitown-housekeeper-poller
+    command: ["poller"]
+    restart: unless-stopped
+    read_only: true
+    depends_on:
+      - housekeeper-api
+    env_file:
+      # SOPS profile `hub-housekeeper-poller`: TELEGRAM_BOT_TOKEN, TELEGRAM_OPERATOR_CHAT_ID, TELEGRAM_OPERATOR_USER_IDS,
+      # HOUSEKEEPER_POLLER_TOKEN.
+      - ./housekeeper/poller.env
+    environment:
+      HOUSEKEEPER_API_URL: http://aitown-housekeeper-api:8080
+      HOUSEKEEPER_POLLER_STATE_DIR: /var/lib/housekeeper/poller
+    volumes:
+      - housekeeper-poller-state:/var/lib/housekeeper
+    tmpfs:
+      - /tmp:size=16777216,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - housekeeper-ops-net
+      # Telegram long polling goes straight to api.telegram.org.
+      - edge-net
+    mem_limit: 64m
+    cpus: 0.25
+
+  # Second instance of the credential gateway with exactly TWO LLM routes, minimax and zai (housekeeper/gateway-routes.yaml),
+  # and the dedicated, budgeted provider keys HOUSEKEEPER_MINIMAX_API_KEY / HOUSEKEEPER_ZAI_API_KEY (SOPS profile
+  # `hub-housekeeper-gateway`, gateway.env only). The runner holds only a placeholder key; the providers are reachable
+  # from the runner solely through this gateway (they are not in housekeeper/egress-allowlist.yaml).
+  housekeeper-gateway:
+    profiles:
+      - housekeeper
+    image: ${AITOWN_IMAGE_PREFIX:?set AITOWN_IMAGE_PREFIX}/aitown-credential-gateway@${AITOWN_CREDENTIAL_GATEWAY_DIGEST:?set digest}
+    container_name: aitown-housekeeper-gateway
+    restart: unless-stopped
+    read_only: true
+    env_file:
+      - ./housekeeper/gateway.env
+    environment:
+      CREDENTIAL_GATEWAY_LISTEN: ":8080"
+      CREDENTIAL_GATEWAY_ROUTES: /etc/aitown/housekeeper/gateway-routes.yaml
+    volumes:
+      - ./housekeeper/gateway-routes.yaml:/etc/aitown/housekeeper/gateway-routes.yaml:ro
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - housekeeper-net
+      - edge-net
+    mem_limit: 64m
+    cpus: 0.25
+
+  # Allowlisted forward proxy of the runner: the forge and the package registries needed for focused checks, nothing
+  # else (housekeeper/egress-allowlist.yaml). Same signed binary as the sandbox egress proxy, separate allowlist.
+  housekeeper-egress-proxy:
+    profiles:
+      - housekeeper
+    image: ${AITOWN_IMAGE_PREFIX:?set AITOWN_IMAGE_PREFIX}/aitown-sandbox-egress-proxy@${AITOWN_SANDBOX_EGRESS_PROXY_DIGEST:?set digest}
+    container_name: aitown-housekeeper-egress-proxy
+    restart: unless-stopped
+    read_only: true
+    environment:
+      GOMEMLIMIT: "48MiB"
+      EGRESS_PROXY_LISTEN: ":3128"
+      EGRESS_ALLOWLIST_PATH: "/etc/aitown/egress-allowlist.yaml"
+    volumes:
+      - ./housekeeper/egress-allowlist.yaml:/etc/aitown/egress-allowlist.yaml:ro
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - housekeeper-net
+      - edge-net
+    mem_limit: 96m
+    memswap_limit: 96m
+    cpus: 0.25
+
+  # Trusted admission loop (cmd/housekeeper-scheduler, shipped in the sandbox-broker image). NO docker.sock: it only
+  # speaks to the broker's housekeeper socket and reads the defect API with the agent token. It holds the runner's two
+  # secrets (hub-housekeeper-agent) and hands exactly those to the broker's env allowlist; no LLM key, no Telegram token.
+  housekeeper-scheduler:
+    profiles:
+      - housekeeper
+    image: ${AITOWN_IMAGE_PREFIX:?set AITOWN_IMAGE_PREFIX}/aitown-sandbox-broker@${AITOWN_SANDBOX_BROKER_DIGEST:?set digest}
+    container_name: aitown-housekeeper-scheduler
+    entrypoint: ["/usr/local/bin/housekeeper-scheduler"]
+    restart: unless-stopped
+    read_only: true
+    depends_on:
+      - housekeeper-api
+      - sandbox-broker
+    env_file:
+      # SOPS profile `hub-housekeeper-agent`: HOUSEKEEPER_AGENT_TOKEN, HOUSEKEEPER_FORGE_TOKEN.
+      - ./housekeeper/agent.env
+    environment:
+      GOMEMLIMIT: "48MiB"
+      HOUSEKEEPER_SCHEDULER_CONFIG: /etc/aitown/housekeeper/scheduler.yaml
+      HOUSEKEEPER_SCHEDULER_BROKER_SOCKET: /run/housekeeper-broker/broker.sock
+      HOUSEKEEPER_SCHEDULER_METRICS_PATH: /textfile/housekeeper_scheduler.prom
+      HOUSEKEEPER_API_URL: http://aitown-housekeeper-api:8080
+      HOUSEKEEPER_MINIMAX_BASE_URL: http://aitown-housekeeper-gateway:8080/minimax
+      HOUSEKEEPER_ZAI_BASE_URL: http://aitown-housekeeper-gateway:8080/zai
+      HOUSEKEEPER_MODEL: ${HOUSEKEEPER_MODEL:-}
+      HOUSEKEEPER_FALLBACK_MODEL: ${HOUSEKEEPER_FALLBACK_MODEL:-}
+      HOUSEKEEPER_FORGE_REPO: ${HOUSEKEEPER_FORGE_REPO:-}
+    volumes:
+      - ./housekeeper/scheduler.yaml:/etc/aitown/housekeeper/scheduler.yaml:ro
+      - housekeeper-broker-sock:/run/housekeeper-broker
+      - housekeeper-scheduler-state:/var/lib/housekeeper-scheduler
+      # node-exporter textfile directory: run metrics are written by this trusted component, never by the runner.
+      - /var/lib/aitown/textfile:/textfile
+    # Membership in the housekeeper socket group lets uid 1000 connect to the broker's housekeeper socket (mode 0660).
+    group_add:
+      - "${HOUSEKEEPER_BROKER_SOCKET_GID:-10002}"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - housekeeper-ops-net
+    mem_limit: 64m
+    cpus: 0.25
 
   # ---------------------------------------------------------------------------
   # Day-2 operations: Hub metrics (shipped to the Spoke VictoriaMetrics over the Tailnet) and backups.

@@ -1,0 +1,42 @@
+# Code owners for the paths a Factory Housekeeper pull request must never merge without operator review
+# (docs/en/adr/ADR-0013-factory-housekeeper.md, section 1: "Protected merge").
+#
+# One owner is used for every rule: the repository operator. For GitHub to enforce these reviews, the default branch
+# must also require code-owner review (`aitown configure housekeeper protect`, or `aitown repo harden
+# --require-code-owner-reviews`).
+#
+# Later rules win over earlier ones; every rule here has the same owner.
+
+# Housekeeper: runner, API, poller, plugin client, images, scheduler, broker policy and their deployment configuration.
+/factory/housekeeper/**                  @daviholandas
+/factory/plugin/housekeeper_client.py    @daviholandas
+/hub/images/housekeeper/**               @daviholandas
+/hub/images/housekeeper-hub/**           @daviholandas
+/hub/housekeeper/**                      @daviholandas
+/cmd/housekeeper-scheduler/**            @daviholandas
+/internal/housekeeper/**                 @daviholandas
+
+# Sandbox broker (hosts the housekeeper policy profile), credential gateway and egress policy.
+/cmd/sandbox-broker/**                   @daviholandas
+/hub/images/sandbox-broker/**            @daviholandas
+/internal/sandboxbroker/**               @daviholandas
+/hub/credential-gateway/**               @daviholandas
+/internal/credgateway/**                 @daviholandas
+/hub/sandbox/egress-allowlist.yaml       @daviholandas
+/hub/hermes/egress-allowlist.yaml        @daviholandas
+/internal/egressproxy/**                 @daviholandas
+
+# Hub stack definition, host operations and the image supply chain.
+/hub/compose.yaml                        @daviholandas
+/ansible/**                              @daviholandas
+/security/**                             @daviholandas
+/secrets/examples/**                     @daviholandas
+/Makefile                                @daviholandas
+
+# CI, workflows and this file.
+/.github/**                              @daviholandas
+
+# Spoke policy paths a housekeeper change could otherwise widen.
+/spoke/policies/**                       @daviholandas
+/spoke/admission/**                      @daviholandas
+/spoke/clusters/**                       @daviholandas

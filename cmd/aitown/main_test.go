@@ -18,7 +18,7 @@ func TestRootCommandTreeIsFlatDiscoverableAndGrouped(t *testing.T) {
 		"configure": groupSetup, "provision": groupDeploy, "setup": groupDeploy,
 		"release": groupVerify, "status": groupVerify, "preflight": groupVerify, "smoke": groupVerify, "security": groupVerify,
 		"ssh": groupAccess, "tunnel": groupAccess, "kubeconfig": groupAccess,
-		"factory": groupFactory, "gitops": groupFactory, "repo": groupFactory, "skills": groupTools,
+		"factory": groupFactory, "gitops": groupFactory, "repo": groupFactory, "housekeeper": groupFactory, "skills": groupTools,
 	}
 	seen := map[string]bool{}
 	for _, c := range rootCmd.Commands() {

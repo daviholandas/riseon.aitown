@@ -1010,7 +1010,7 @@ func init() {
 	gitopsCmd.AddCommand(gitopsRenderCmd, gitopsRenderHeadscaleCmd)
 	skillsCmd.AddCommand(capabilitiesCmd, skillsInstallCmd)
 	registerReleaseCommands()
-	configureCmd.AddCommand(configCmd, providerCmd, hostKeyCmd, tailnetCmd, secretsCmd)
+	configureCmd.AddCommand(configCmd, providerCmd, hostKeyCmd, tailnetCmd, secretsCmd, housekeeperCommand())
 
 	rootCmd.AddGroup(
 		&cobra.Group{ID: groupSetup, Title: "Set up (start here):"},
@@ -1027,7 +1027,7 @@ func init() {
 		groupDeploy:  {provisionCmd, setupCmd},
 		groupVerify:  {statusCmd, preflightCmd, smokeCmd, securityCmd},
 		groupAccess:  {sshCmd, tunnelCmd, kubeconfigCmd},
-		groupFactory: {factoryCmd, gitopsCmd, repoCmd},
+		groupFactory: {factoryCmd, gitopsCmd, repoCmd, housekeeperOpsCommand()},
 		groupTools:   {skillsCmd},
 	} {
 		for _, c := range cmds {

@@ -138,27 +138,7 @@ func Harden(ctx context.Context, opts Options) (HardenResult, error) {
 		}
 		endpoint := fmt.Sprintf("%s/repos/%s/%s/branches/%s/protection",
 			base, url.PathEscape(opts.Owner), url.PathEscape(opts.Repo), url.PathEscape(opts.Branch))
-		payload := map[string]any{
-			"required_status_checks": map[string]any{
-				"strict":   true,
-				"contexts": opts.RequiredChecks,
-			},
-			"enforce_admins": true,
-			"required_pull_request_reviews": map[string]any{
-				"dismiss_stale_reviews":           true,
-				"required_approving_review_count": opts.RequireReviews,
-			},
-			"restrictions": nil,
-		}
-		var applied []string
-		if opts.RequireCodeOwnerReviews {
-			payload["required_pull_request_reviews"].(map[string]any)["require_code_owner_reviews"] = true
-			applied = append(applied, "require_code_owner_reviews")
-		}
-		if opts.RequireLinearHistory {
-			payload["required_linear_history"] = true
-			applied = append(applied, "required_linear_history")
-		}
+		payload, applied := GitHubProtectionPayload(opts)
 		if err := doRequest(ctx, hc, http.MethodPut, endpoint, "Bearer "+opts.Token, payload); err != nil {
 			return HardenResult{}, err
 		}
@@ -181,6 +161,39 @@ func Harden(ctx context.Context, opts Options) (HardenResult, error) {
 	default:
 		return HardenResult{}, fmt.Errorf("unsupported forge provider %q", opts.Provider)
 	}
+}
+
+// GitHubProtectionPayload builds the body of GitHub's "update branch protection" request for opts (RequiredChecks,
+// RequireReviews and the opt-in controls must already be normalized by the caller). It requires pull-request review
+// and the listed status checks, enforces both for administrators, dismisses stale approvals and explicitly blocks
+// force pushes and branch deletion, so a rule created earlier by hand cannot keep them open. It sets no push
+// restriction and no bypass allowance: PUT replaces the whole rule, which is how a stale bypass entry is removed.
+// applied names the opt-in controls included.
+func GitHubProtectionPayload(opts Options) (payload map[string]any, applied []string) {
+	reviews := map[string]any{
+		"dismiss_stale_reviews":           true,
+		"required_approving_review_count": opts.RequireReviews,
+	}
+	payload = map[string]any{
+		"required_status_checks": map[string]any{
+			"strict":   true,
+			"contexts": opts.RequiredChecks,
+		},
+		"enforce_admins":                true,
+		"required_pull_request_reviews": reviews,
+		"restrictions":                  nil,
+		"allow_force_pushes":            false,
+		"allow_deletions":               false,
+	}
+	if opts.RequireCodeOwnerReviews {
+		reviews["require_code_owner_reviews"] = true
+		applied = append(applied, "require_code_owner_reviews")
+	}
+	if opts.RequireLinearHistory {
+		payload["required_linear_history"] = true
+		applied = append(applied, "required_linear_history")
+	}
+	return payload, applied
 }
 
 func doRequest(ctx context.Context, hc *http.Client, method, endpoint, authHeader string, payload any) error {

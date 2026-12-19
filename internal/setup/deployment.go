@@ -304,7 +304,7 @@ func (r *actionRunner) deploymentPlan(ctx context.Context, repo string, prepare 
 		if _, e := os.Lstat(p.FilePath); os.IsNotExist(e) {
 			if deferredProfile(p.Name) {
 				deferred = append(deferred, p.Name)
-			} else if p.Name != "spoke-cloudflared" {
+			} else if p.Name != "spoke-cloudflared" && !p.Optional {
 				missing = append(missing, p.Name)
 			}
 			continue

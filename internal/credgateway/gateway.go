@@ -27,6 +27,19 @@ import (
 // Redacted replaces any echo of a credential in upstream responses and in logs.
 const Redacted = "[REDACTED]"
 
+// filterBetas drops the listed (lower-cased) feature tokens from a comma-separated `anthropic-beta` value.
+func filterBetas(value string, drop map[string]bool) string {
+	kept := make([]string, 0, 4)
+	for _, token := range strings.Split(value, ",") {
+		token = strings.TrimSpace(token)
+		if token == "" || drop[strings.ToLower(token)] {
+			continue
+		}
+		kept = append(kept, token)
+	}
+	return strings.Join(kept, ",")
+}
+
 // Inbound headers that may carry a caller-side credential, identity or routing hint. They are always dropped:
 // the gateway is the only party that authenticates upstream, with the route's own credential.
 var strippedRequestHeaders = []string{
@@ -385,6 +398,13 @@ func (g *Gateway) rewrite(pr *httputil.ProxyRequest) {
 	pr.Out.Host = route.upstreamURL.Host
 	for _, h := range strippedRequestHeaders {
 		pr.Out.Header.Del(h)
+	}
+	if len(route.stripBetas) > 0 && pr.Out.Header.Get("Anthropic-Beta") != "" {
+		if kept := filterBetas(pr.Out.Header.Get("Anthropic-Beta"), route.stripBetas); kept == "" {
+			pr.Out.Header.Del("Anthropic-Beta")
+		} else {
+			pr.Out.Header.Set("Anthropic-Beta", kept)
+		}
 	}
 	if route.Migration != nil {
 		// Nothing the caller sent is forwarded: Forgejo honours headers such as Sudo or reverse-proxy auth.

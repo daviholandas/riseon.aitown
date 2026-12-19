@@ -1,4 +1,4 @@
-[English](../../en/hub-stack.md) | [Português](hub-stack.md)
+[English](../en/hub-stack.md) | [Português](hub-stack.md)
 
 # Pilha do Hub (Docker Engine + gVisor + Komodo)
 
@@ -35,9 +35,23 @@ Todas as imagens do Hub possuem digest imutável verificado em `security/images.
 O bootstrap e o Hermes compartilham `TOKENECONOMIZER_HOME=/var/lib/aitown/hermes-home/.tokeneconomizer` no volume persistente da home. Um checkout em `/home/aitown` pertence ao container descartável de bootstrap e desaparece quando ele termina.
 
 
+### Serviços do Factory Housekeeper (opt-in, profile `housekeeper`, [ADR-0013](adr/ADR-0013-factory-housekeeper.md))
+
+Nada abaixo sobe sem `COMPOSE_PROFILES=housekeeper` em `hub/.env`; um Hub sem isso sobe exatamente como antes. Nenhum desses serviços monta `docker.sock`, `hermes-home` ou a chave age. Habilite, opere e reverta com o [runbook do Housekeeper](runbooks/housekeeper.md).
+
+| Serviço | Finalidade | Rede / Portas | Privilégios & Isolamento |
+|---|---|---|---|
+| `housekeeper-runner-image` | Baixa a imagem do runner por digest (o broker cria containers a partir dela mas nunca faz pull); nunca executa carga | `network_mode: none` | Rootfs somente leitura, `cap_drop: ALL`, `32m` |
+| `housekeeper-api` | API de defeitos (Python stdlib, volume SQLite `housekeeper-data`): leases, tetos, intenções, pedidos de fechamento | `housekeeper-net` + `housekeeper-ops-net` + `internal-net` (`:8080`, sem porta publicada, fora do Caddy e da Tailnet) | Rootfs somente leitura, `cap_drop: ALL`, `128m`; arquivo env `housekeeper/api.env` (apenas digests de token) |
+| `housekeeper-poller` | Bot de Telegram AITown Housekeeper (sem LLM, long polling) | `housekeeper-ops-net` + `edge-net` | Rootfs somente leitura, `cap_drop: ALL`, `64m`; único detentor do token do bot (`housekeeper/poller.env`) |
+| `housekeeper-gateway` | Segunda instância do `credential-gateway` com exatamente duas rotas de LLM, `minimax` e `zai` (`hub/housekeeper/gateway-routes.yaml`), e uma chave dedicada com orçamento por provedor | `housekeeper-net` + `edge-net` (`:8080`) | Rootfs somente leitura, `cap_drop: ALL`, `64m`; arquivo env `housekeeper/gateway.env` |
+| `housekeeper-egress-proxy` | Segunda instância do `sandbox-egress-proxy` com allowlist própria (`hub/housekeeper/egress-allowlist.yaml`: GitHub e registries Go e Python) | `housekeeper-net` + `edge-net` (`:3128`) | Rootfs somente leitura, `cap_drop: ALL`, `96m` |
+| `housekeeper-scheduler` | Loop de admissão (`cmd/housekeeper-scheduler`, distribuído na imagem do `sandbox-broker`, configuração `hub/housekeeper/scheduler.yaml`); grava métricas de execução no diretório textfile do node-exporter | somente `housekeeper-ops-net`; fala com o socket housekeeper do broker (`housekeeper-broker-sock`) | **Sem `docker.sock`**, rootfs somente leitura, `cap_drop: ALL`, `64m`; guarda apenas o token do agente e o token do forge do runner (`housekeeper/agent.env`) |
+| runner (criado pelo `sandbox-broker`, não pelo compose) | Uma execução efêmera por defeito, a partir de `aitown-housekeeper` | somente `housekeeper-net` (`internal: true`): sem rota para `internal-net`, `hermes-net`, `edge-net` nem host | `runsc`, `cap_drop: ALL`, `no-new-privileges`, rootfs somente leitura, não-root, sem montagens; tetos iniciais 2 GiB, 1 CPU, 256 PIDs, TTL de 1200 s (`BROKER_HOUSEKEEPER_*`) |
+
 ## Cadeia de Suprimentos das Imagens do Hub (build no CI, deploy por digest)
 
-As cinco imagens próprias (`hermes`, `sandbox-base`, `sandbox-broker`, `sandbox-egress-proxy`, `credential-gateway`) **não são construídas no host do Hub**. O workflow `.github/workflows/hub-images.yml` as constrói com buildx e:
+As imagens próprias (`hermes`, `sandbox-base`, `sandbox-broker`, `sandbox-egress-proxy`, `credential-gateway` e, para o Factory Housekeeper opt-in, `housekeeper` e `housekeeper-hub`) **não são construídas no host do Hub**. O workflow `.github/workflows/hub-images.yml` as constrói com buildx e:
 
 - **Pull requests:** build, gate do Trivy (vulnerabilidades `HIGH`/`CRITICAL` com correção disponível e segredos falham o job; exceções somente pelo `.trivyignore.yaml`, com prazo de validade) e artefato SBOM SPDX. Nada é publicado.
 - **`main` e tags `v*`:** push para `ghcr.io/<owner>/aitown-<nome>`, mesmo gate do Trivy sobre o digest publicado e, em seguida, assinatura keyless com cosign (GitHub OIDC), com proveniência de build SLSA e atestado de SBOM. Uma imagem que falha no gate nunca é assinada.
@@ -45,7 +59,7 @@ As cinco imagens próprias (`hermes`, `sandbox-base`, `sandbox-broker`, `sandbox
 O `hub/compose.yaml` as consome como `${AITOWN_IMAGE_PREFIX}/aitown-<nome>@${AITOWN_<NOME>_DIGEST}`. Defina ambos no perfil `hub-core` (`secrets/examples/hub-core.example.yaml`; o `aitown configure secrets apply` substitui o `.env` do Hub por ele), cujos digests zerados são placeholders que nunca podem ser baixados. Copie os digests do resumo do job `publish` da execução do workflow e verifique antes de subir qualquer coisa:
 
 ```bash
-make hub-images-verify AITOWN_REPOSITORY=<owner>/<repo>   # cosign verify + cosign verify-attestation (SLSA) dos cinco digests
+make hub-images-verify AITOWN_REPOSITORY=<owner>/<repo>   # cosign verify + cosign verify-attestation (SLSA) de cada digest configurado
 make hub-images-pull   AITOWN_REPOSITORY=<owner>/<repo>   # verifica, baixa (e as imagens de terceiros por digest), marca a base de sandbox como $SANDBOX_BASE_IMAGE
 docker compose -f hub/compose.yaml up -d
 ```

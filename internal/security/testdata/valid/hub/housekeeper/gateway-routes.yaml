@@ -1,0 +1,14 @@
+routes:
+  - name: minimax
+    upstream: https://api.minimax.io/anthropic
+    credential_env: HOUSEKEEPER_MINIMAX_API_KEY
+    inject: bearer
+    strip_betas: [fine-grained-tool-streaming-2025-05-14, context-1m-2025-08-07]
+    methods: [POST]
+    paths: [/v1/messages]
+  - name: zai
+    upstream: https://api.z.ai/api/anthropic
+    credential_env: HOUSEKEEPER_ZAI_API_KEY
+    inject: bearer
+    methods: [POST]
+    paths: [/v1/messages]

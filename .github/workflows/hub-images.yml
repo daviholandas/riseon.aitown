@@ -1,6 +1,7 @@
 name: Hub Images
 
-# Builds the five self-built Hub images (hermes, sandbox-base, sandbox-broker, sandbox-egress-proxy, credential-gateway).
+# Builds the seven self-built Hub images (hermes, sandbox-base, sandbox-broker, sandbox-egress-proxy, credential-gateway,
+# housekeeper, housekeeper-hub).
 #   * Pull requests: build + Trivy gate + SBOM, nothing is pushed.
 #   * main and v* tags: push to GHCR by digest, Trivy gate on the pushed digest, then keyless cosign
 #     signature + SLSA build provenance + SBOM attestation. An image that fails the gate is never signed
@@ -14,11 +15,14 @@ on:
     paths:
       - "hub/images/**"
       - "cmd/sandbox-broker/**"
+      - "cmd/housekeeper-scheduler/**"
       - "cmd/sandbox-egress-proxy/**"
       - "cmd/credential-gateway/**"
       - "internal/credgateway/**"
       - "internal/sandboxbroker/**"
+      - "internal/housekeeper/**"
       - "internal/egressproxy/**"
+      - "factory/housekeeper/**"
       - "go.mod"
       - "go.sum"
       - "hub/sandbox/mise.toml"
@@ -42,11 +46,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: [hermes, sandbox-base, sandbox-broker, sandbox-egress-proxy, credential-gateway]
+        image: [hermes, sandbox-base, sandbox-broker, sandbox-egress-proxy, credential-gateway, housekeeper, housekeeper-hub]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # The hermes image plus the Trivy DB and image export exhaust the ~14 GB free on a stock runner
+      # ("no space left on device"). Drop preinstalled toolchains no image build uses before building.
+      - name: Free runner disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          df -h /
       - uses: ./.github/actions/setup-registry-mirror
         with:
           buildx: "true"
@@ -85,6 +95,18 @@ jobs:
           if [ -e /opt/hermes-agent/apps/desktop/dist-webapp/node_modules ]; then echo 'unexpected node_modules in dist-webapp' >&2; exit 1; fi
           if find "$store" -maxdepth 2 \( -name 'npm*' -o -name 'pnpm*' \) | grep -q .; then echo 'unexpected npm/pnpm in pm store' >&2; exit 1; fi
           SH
+      # The runner ships omp (a pinned release binary), git and the focused-check toolchain; run them as the scheduler
+      # will: non-root, read-only rootfs, no network, all capabilities dropped.
+      - name: Smoke-test the runner toolchain (housekeeper)
+        if: matrix.image == 'housekeeper'
+        run: |
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+            --tmpfs /tmp --tmpfs /work:uid=1000,gid=1000 --entrypoint sh aitown-housekeeper:scan -c \
+            'test "$(id -u)" = 1000 && omp --version && git --version && python3 -m pytest --version'
+          # No settings at all must fail closed with the configuration exit code.
+          set +e
+          docker run --rm --network none --read-only --cap-drop ALL --tmpfs /tmp --tmpfs /work:uid=1000,gid=1000 aitown-housekeeper:scan
+          test "$?" = 2
       - name: Trivy gate (fixable HIGH/CRITICAL vulnerabilities and secrets fail the build)
         run: |
           trivy image --scanners vuln,secret --severity HIGH,CRITICAL --ignore-unfixed \
@@ -115,7 +137,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: [hermes, sandbox-base, sandbox-broker, sandbox-egress-proxy, credential-gateway]
+        image: [hermes, sandbox-base, sandbox-broker, sandbox-egress-proxy, credential-gateway, housekeeper, housekeeper-hub]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
