@@ -2,12 +2,18 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"regexp"
+	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"text/tabwriter"
@@ -17,27 +23,61 @@ import (
 
 	"github.com/daviholandas/riseon.aitown/internal/housekeeper"
 	"github.com/daviholandas/riseon.aitown/internal/readiness"
+	"github.com/daviholandas/riseon.aitown/internal/secrets"
 	"github.com/daviholandas/riseon.aitown/internal/sshx"
 	"github.com/daviholandas/riseon.aitown/skills"
 )
 
-const ompCaptureTailBytes = 32 * 1024
+const (
+	ompCaptureTailBytes        = 32 * 1024
+	defaultHubHousekeeperHome  = "/var/lib/aitown-housekeeper"
+	hubHousekeeperShellCmd     = "sudo /usr/local/sbin/aitown-housekeeper-shell"
+	envHousekeeperLocal        = "AITOWN_HOUSEKEEPER_LOCAL"
+	envHousekeeperRepoDir      = "AITOWN_HOUSEKEEPER_REPO_DIR"
+	envHousekeeperWorktreeRoot = "AITOWN_HOUSEKEEPER_WORKTREE_ROOT"
+)
 
-// hkOpsDeps holds testable seams for the lean Orca + omp Housekeeper CLI commands.
+var (
+	safeProviderRE   = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+	safeModelArgRE   = regexp.MustCompile(`^[A-Za-z0-9._/:=-]+$`)
+	hubShellBotApply = "sudo -n systemctl daemon-reload && sudo -n systemctl enable --now aitown-housekeeper-bot.service && sudo -n systemctl restart aitown-housekeeper-bot.service"
+)
+
+// hkOpsDeps holds testable seams for the lean Hub-hosted Housekeeper CLI commands.
 type hkOpsDeps struct {
-	loadClient          func() (*sshx.Client, string, error)
-	runDoctor           func(ctx context.Context, client *sshx.Client, target string) readiness.Report
-	fetchDefects        func(ctx context.Context, client *sshx.Client, includeClosed bool) ([]housekeeper.Defect, error)
-	fetchDefect         func(ctx context.Context, client *sshx.Client, id string) (housekeeper.Defect, error)
-	fetchHubPs          func(ctx context.Context, client *sshx.Client) ([]housekeeper.ContainerStatus, error)
-	resolveCreds        func(ctx context.Context, repoDir string) (housekeeper.TelegramCreds, error)
-	resolveAllowedUsers func(creds housekeeper.TelegramCreds) (map[int64]struct{}, error)
-	sendTelegram        func(ctx context.Context, creds housekeeper.TelegramCreds, msg housekeeper.NotifyMessage) error
-	lookPath            func(name string) (string, error)
-	runOMP              func(ctx context.Context, dir, bin string, args []string) error
-	runOMPCapture       func(ctx context.Context, dir, bin string, args []string) (string, error)
-	runBot              func(ctx context.Context, bot *housekeeper.Bot) error
-	readSkillText       func() (string, error)
+	loadClient           func() (*sshx.Client, string, error)
+	runDoctor            func(ctx context.Context, client *sshx.Client, target string) readiness.Report
+	fetchDefects         func(ctx context.Context, client *sshx.Client, includeClosed bool) ([]housekeeper.Defect, error)
+	fetchDefect          func(ctx context.Context, client *sshx.Client, id string) (housekeeper.Defect, error)
+	fetchHubPs           func(ctx context.Context, client *sshx.Client) ([]housekeeper.ContainerStatus, error)
+	fetchHubLogs         func(ctx context.Context, client *sshx.Client, container string, tail int) (string, error)
+	fetchLocalStatus     func(ctx context.Context, sockPath, target string) (readiness.Report, error)
+	fetchLocalDefects    func(ctx context.Context, sockPath string, includeClosed bool) ([]housekeeper.Defect, error)
+	fetchLocalDefect     func(ctx context.Context, sockPath, id string) (housekeeper.Defect, error)
+	fetchLocalContainers func(ctx context.Context, sockPath string) ([]housekeeper.ContainerStatus, error)
+	fetchLocalLogs       func(ctx context.Context, sockPath, container string, tail int) (string, error)
+	resolveCreds         func(ctx context.Context, repoDir string) (housekeeper.TelegramCreds, error)
+	loadHubConfig        func(path string) (housekeeper.HubRuntimeConfig, error)
+	resolveAllowedUsers  func(creds housekeeper.TelegramCreds) (map[int64]struct{}, error)
+	sendTelegram         func(ctx context.Context, creds housekeeper.TelegramCreds, msg housekeeper.NotifyMessage) error
+	lookPath             func(name string) (string, error)
+	runOMP               func(ctx context.Context, dir, bin string, args, env []string) error
+	runOMPCapture        func(ctx context.Context, dir, bin string, args, env []string) (string, error)
+	runBot               func(ctx context.Context, bot *housekeeper.Bot) error
+	readSkillText        func() (string, error)
+	verifyBotToken       func(ctx context.Context, token string) (housekeeper.BotIdentity, error)
+	verifyGHToken        func(ctx context.Context, repoURL, token string) error
+	discoverChat         func(ctx context.Context, token string, wait time.Duration) (housekeeper.DiscoveredChat, error)
+	checkNotHermes       func(ctx context.Context, repoDir, token string) error
+	saveHubSecret        func(ctx context.Context, repoDir, ageRecipient string, in housekeeper.HubSecretInput) (string, error)
+	applyHubSecret       func(ctx context.Context, client *sshx.Client, repoDir string) error
+	registerBotCmds      func(ctx context.Context, token string) error
+	resolveAgeRecip      func(flagAge string) (string, error)
+	readTokenPrompt      func(label string) (string, error)
+	execInteractiveSSH   func(ctx context.Context, client *sshx.Client, remoteCmd string) error
+	streamSSH            func(ctx context.Context, client *sshx.Client, stdout, stderr io.Writer, remoteCmd string) error
+	prepareWorktree      func(ctx context.Context, repoDir, worktreeRoot, repoURL string, childEnv []string) (string, func(), error)
+	getenv               func(string) string
 }
 
 var hkOps = defaultHkOpsDeps()
@@ -48,31 +88,49 @@ func defaultHkOpsDeps() hkOpsDeps {
 			client, _, err := loadClient()
 			return client, "", err
 		},
-		runDoctor:    readiness.Doctor,
-		fetchDefects: housekeeper.FetchDefects,
-		fetchDefect:  housekeeper.FetchDefect,
-		fetchHubPs:   housekeeper.FetchHubContainers,
+		runDoctor:            readiness.Doctor,
+		fetchDefects:         housekeeper.FetchDefects,
+		fetchDefect:          housekeeper.FetchDefect,
+		fetchHubPs:           housekeeper.FetchHubContainers,
+		fetchHubLogs:         housekeeper.FetchHubLogs,
+		fetchLocalStatus:     housekeeper.FetchLocalStatus,
+		fetchLocalDefects:    housekeeper.FetchLocalDefects,
+		fetchLocalDefect:     housekeeper.FetchLocalDefect,
+		fetchLocalContainers: housekeeper.FetchLocalContainers,
+		fetchLocalLogs:       housekeeper.FetchLocalLogs,
 		resolveCreds: func(ctx context.Context, repoDir string) (housekeeper.TelegramCreds, error) {
 			return housekeeper.ResolveTelegramCreds(ctx, repoDir, nil, os.Getenv)
 		},
+		loadHubConfig: housekeeper.LoadHubCredentialFile,
 		resolveAllowedUsers: func(creds housekeeper.TelegramCreds) (map[int64]struct{}, error) {
 			return housekeeper.ResolveAllowedUsers(creds, os.Getenv)
 		},
 		sendTelegram: func(ctx context.Context, creds housekeeper.TelegramCreds, msg housekeeper.NotifyMessage) error {
 			return housekeeper.SendTelegram(ctx, nil, housekeeper.DefaultTelegramAPIBase, creds, msg)
 		},
-		lookPath: exec.LookPath,
-		runOMP: func(_ context.Context, dir, bin string, args []string) error {
+		lookPath: func(name string) (string, error) {
+			if name == "omp" {
+				return resolveOMPBinary()
+			}
+			return exec.LookPath(name)
+		},
+		runOMP: func(_ context.Context, dir, bin string, args, env []string) error {
 			cmd := exec.Command(bin, args...)
 			cmd.Dir = dir
+			if len(env) > 0 {
+				cmd.Env = env
+			}
 			cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 			signal.Ignore(os.Interrupt)
 			defer signal.Reset(os.Interrupt)
 			return cmd.Run()
 		},
-		runOMPCapture: func(ctx context.Context, dir, bin string, args []string) (string, error) {
+		runOMPCapture: func(ctx context.Context, dir, bin string, args, env []string) (string, error) {
 			cmd := exec.CommandContext(ctx, bin, args...)
 			cmd.Dir = dir
+			if len(env) > 0 {
+				cmd.Env = env
+			}
 			cmd.WaitDelay = 5 * time.Second
 			buf := newCappedTailBuffer(ompCaptureTailBytes)
 			cmd.Stdout = buf
@@ -87,7 +145,268 @@ func defaultHkOpsDeps() hkOpsDeps {
 			raw, err := skills.FS.ReadFile("aitown-housekeeper/SKILL.md")
 			return string(raw), err
 		},
+		verifyBotToken: func(ctx context.Context, token string) (housekeeper.BotIdentity, error) {
+			return housekeeper.VerifyBotToken(ctx, nil, housekeeper.DefaultTelegramAPIBase, token)
+		},
+		verifyGHToken: func(ctx context.Context, repoURL, token string) error {
+			return housekeeper.ValidateHousekeeperGHToken(ctx, nil, housekeeper.DefaultGitHubAPIBase, repoURL, token)
+		},
+		discoverChat: func(ctx context.Context, token string, wait time.Duration) (housekeeper.DiscoveredChat, error) {
+			return housekeeper.DiscoverOperatorChat(ctx, nil, housekeeper.DefaultTelegramAPIBase, token, wait)
+		},
+		checkNotHermes: func(ctx context.Context, repoDir, token string) error {
+			return housekeeper.CheckNotHermesBotToken(ctx, repoDir, nil, token)
+		},
+		saveHubSecret: func(ctx context.Context, repoDir, ageRecipient string, in housekeeper.HubSecretInput) (string, error) {
+			return housekeeper.SaveHubSecret(ctx, repoDir, nil, ageRecipient, in)
+		},
+		applyHubSecret: func(ctx context.Context, client *sshx.Client, repoDir string) error {
+			if _, err := secrets.Apply(ctx, nil, client, "hub", repoDir, false); err != nil {
+				return err
+			}
+			if _, err := client.Run(ctx, sshx.TargetHub, hubShellBotApply); err != nil {
+				return fmt.Errorf("enable aitown-housekeeper-bot.service on Hub: %w", err)
+			}
+			return nil
+		},
+		registerBotCmds: func(ctx context.Context, token string) error {
+			return housekeeper.RegisterBotCommands(ctx, nil, housekeeper.DefaultTelegramAPIBase, token)
+		},
+		resolveAgeRecip: resolveAgeRecipient,
+		readTokenPrompt: func(label string) (string, error) {
+			p := newTerminalPromptIO()
+			if !p.IsTTY() {
+				return "", errors.New("interactive TTY required (or pass token via stdin flag)")
+			}
+			return p.ReadSecret(label)
+		},
+		execInteractiveSSH: func(ctx context.Context, client *sshx.Client, remoteCmd string) error {
+			return client.ExecInteractive(ctx, sshx.TargetHub, remoteCmd)
+		},
+		streamSSH: func(ctx context.Context, client *sshx.Client, stdout, stderr io.Writer, remoteCmd string) error {
+			return client.RunStream(ctx, sshx.TargetHub, stdout, stderr, remoteCmd)
+		},
+		prepareWorktree: prepareEphemeralWorktree,
+		getenv:          os.Getenv,
 	}
+}
+
+func isExecutableFile(path string) bool {
+	st, err := os.Stat(path)
+	if err != nil || st.IsDir() {
+		return false
+	}
+	return runtime.GOOS == "windows" || st.Mode()&0o111 != 0
+}
+
+func isMiseShim(path string) bool {
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return false
+	}
+	base := strings.ToLower(filepath.Base(resolved))
+	return base == "mise" || base == "mise.exe"
+}
+
+// resolveOMPBinary prefers a real standalone `omp` binary over an unconfigured mise shim.
+func resolveOMPBinary() (string, error) {
+	if home, err := os.UserHomeDir(); err == nil {
+		cand := filepath.Join(home, ".local", "bin", "omp")
+		if runtime.GOOS == "windows" {
+			cand += ".exe"
+		}
+		if isExecutableFile(cand) && !isMiseShim(cand) {
+			return cand, nil
+		}
+	}
+	binName := "omp"
+	if runtime.GOOS == "windows" {
+		binName = "omp.exe"
+	}
+	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
+		if dir == "" {
+			continue
+		}
+		cand := filepath.Join(dir, binName)
+		if isExecutableFile(cand) && !isMiseShim(cand) {
+			return cand, nil
+		}
+	}
+	return exec.LookPath("omp")
+}
+
+// buildOMPChildEnv constructs a strict allowlist environment for `omp` and git subprocesses.
+// TELEGRAM_BOT_TOKEN, AITOWN_HOUSEKEEPER_TELEGRAM_BOT_TOKEN, CREDENTIALS_DIRECTORY, SOPS_AGE_KEY_FILE,
+// and any unrelated parent secrets are NEVER passed to the agent process.
+func buildOMPChildEnv(cfg housekeeper.HubRuntimeConfig, home, user, pathEnv, sockPath string) []string {
+	if strings.TrimSpace(home) == "" {
+		home = defaultHubHousekeeperHome
+	}
+	if strings.TrimSpace(user) == "" {
+		user = "aitown-hk"
+	}
+	if strings.TrimSpace(pathEnv) == "" {
+		pathEnv = "/usr/local/bin:/usr/bin:/bin"
+	}
+	if strings.TrimSpace(sockPath) == "" {
+		sockPath = housekeeper.DefaultInspectSockPath
+	}
+	env := []string{
+		"HOME=" + home,
+		"USER=" + user,
+		"LOGNAME=" + user,
+		"PATH=" + pathEnv,
+		"LANG=C.UTF-8",
+		"LC_ALL=C.UTF-8",
+		"TERM=xterm-256color",
+		"TMPDIR=/tmp",
+		"GOMAXPROCS=1",
+		"CGO_ENABLED=0",
+		envHousekeeperLocal + "=1",
+		housekeeper.EnvInspectSockPath + "=" + sockPath,
+		"GIT_TERMINAL_PROMPT=0",
+	}
+	if tok := strings.TrimSpace(cfg.GHToken); tok != "" {
+		env = append(env, "GH_TOKEN="+tok)
+	}
+	if name := strings.TrimSpace(cfg.GitAuthorName); name != "" {
+		env = append(env, "GIT_AUTHOR_NAME="+name, "GIT_COMMITTER_NAME="+name)
+	}
+	if email := strings.TrimSpace(cfg.GitAuthorEmail); email != "" {
+		env = append(env, "GIT_AUTHOR_EMAIL="+email, "GIT_COMMITTER_EMAIL="+email)
+	}
+	return env
+}
+
+func runGitEnv(ctx context.Context, env []string, dir string, args ...string) error {
+	cmd := exec.CommandContext(ctx, "git", args...)
+	if dir != "" {
+		cmd.Dir = dir
+	}
+	if len(env) > 0 {
+		cmd.Env = env
+	}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("git %s failed: %w (%s)", strings.Join(args, " "), err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+// prepareEphemeralWorktree clones repoURL (if missing), fetches origin/main, and checks out a fresh
+// detached git worktree under worktreeRoot so `omp` never mutates the shared mirror or another session.
+func prepareEphemeralWorktree(ctx context.Context, repoDir, worktreeRoot, repoURL string, childEnv []string) (string, func(), error) {
+	if _, err := os.Stat(filepath.Join(repoDir, ".git")); errors.Is(err, os.ErrNotExist) {
+		if strings.TrimSpace(repoURL) == "" {
+			return "", nil, errors.New("Housekeeper mirror repo missing and HOUSEKEEPER_REPO_URL is empty")
+		}
+		if err := housekeeper.ValidateRepoURL(repoURL); err != nil {
+			return "", nil, err
+		}
+		if err := os.MkdirAll(filepath.Dir(repoDir), 0o700); err != nil {
+			return "", nil, err
+		}
+		if err := runGitEnv(ctx, childEnv, "", "clone", "--branch", "main", "--single-branch", repoURL, repoDir); err != nil {
+			return "", nil, err
+		}
+	}
+	if err := runGitEnv(ctx, childEnv, repoDir, "fetch", "--prune", "origin", "main"); err != nil {
+		return "", nil, err
+	}
+	if err := os.MkdirAll(worktreeRoot, 0o700); err != nil {
+		return "", nil, fmt.Errorf("create worktree root: %w", err)
+	}
+	var rnd [4]byte
+	_, _ = rand.Read(rnd[:])
+	wtPath := filepath.Join(worktreeRoot, fmt.Sprintf("work-%d-%s", time.Now().UTC().Unix(), hex.EncodeToString(rnd[:])))
+	if err := runGitEnv(ctx, childEnv, repoDir, "worktree", "add", "--detach", wtPath, "origin/main"); err != nil {
+		return "", nil, err
+	}
+	cleanup := func() {
+		cctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		_ = runGitEnv(cctx, childEnv, repoDir, "worktree", "remove", "--force", wtPath)
+		_ = runGitEnv(cctx, childEnv, repoDir, "worktree", "prune")
+		_ = os.RemoveAll(wtPath)
+	}
+	return wtPath, cleanup, nil
+}
+
+func defaultRepoURL(repoDir string) string {
+	out, err := exec.Command("git", "-C", repoDir, "remote", "get-url", "origin").Output()
+	if err != nil {
+		return ""
+	}
+	raw := strings.TrimSpace(string(out))
+	if strings.HasPrefix(raw, "git@github.com:") {
+		raw = "https://github.com/" + strings.TrimPrefix(raw, "git@github.com:")
+	}
+	if housekeeper.ValidateRepoURL(raw) != nil {
+		return ""
+	}
+	return raw
+}
+
+func shQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+func isLocalHubMode(flagLocal bool) bool {
+	if flagLocal {
+		return true
+	}
+	if hkOps.getenv == nil {
+		return false
+	}
+	if strings.TrimSpace(hkOps.getenv(envHousekeeperLocal)) == "1" {
+		return true
+	}
+	return strings.TrimSpace(hkOps.getenv("CREDENTIALS_DIRECTORY")) != ""
+}
+
+func hubPathsFromEnv() (repoDir, worktreeRoot, home, user, sockPath string) {
+	getenv := hkOps.getenv
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+	home = strings.TrimSpace(getenv("HOME"))
+	if home == "" {
+		home = defaultHubHousekeeperHome
+	}
+	user = strings.TrimSpace(getenv("USER"))
+	if user == "" {
+		user = "aitown-hk"
+	}
+	repoDir = strings.TrimSpace(getenv(envHousekeeperRepoDir))
+	if repoDir == "" {
+		repoDir = filepath.Join(home, "repo")
+	}
+	worktreeRoot = strings.TrimSpace(getenv(envHousekeeperWorktreeRoot))
+	if worktreeRoot == "" {
+		worktreeRoot = filepath.Join(home, "worktrees")
+	}
+	sockPath = housekeeper.ResolveInspectSockPath(getenv)
+	return repoDir, worktreeRoot, home, user, sockPath
+}
+
+func loadOptionalHubRuntimeConfig(repoDir string) housekeeper.HubRuntimeConfig {
+	getenv := hkOps.getenv
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+	if credDir := strings.TrimSpace(getenv("CREDENTIALS_DIRECTORY")); credDir != "" {
+		credPath := filepath.Join(credDir, housekeeper.HubCredentialFileName)
+		if cfg, err := hkOps.loadHubConfig(credPath); err == nil {
+			return cfg
+		}
+	}
+	cfg := housekeeper.HubRuntimeConfig{
+		GHToken:        strings.TrimSpace(getenv("GH_TOKEN")),
+		GitAuthorName:  strings.TrimSpace(getenv("GIT_AUTHOR_NAME")),
+		GitAuthorEmail: strings.TrimSpace(getenv("GIT_AUTHOR_EMAIL")),
+	}
+	_ = repoDir
+	return cfg
 }
 
 // cappedTailBuffer safely captures the trailing max bytes across concurrent Stdout/Stderr writes.
@@ -132,56 +451,89 @@ type workSession struct {
 	cleanup func()
 }
 
-func prepareWorkSession(ctx context.Context, repoDir string, req housekeeper.WorkRequest, autoMode, telegramEnabled bool) (workSession, error) {
-	client, _, sshInitErr := hkOps.loadClient()
+func prepareWorkSession(ctx context.Context, overlayBaseDir, sockPath string, req housekeeper.WorkRequest, autoMode, localHub, telegramEnabled bool) (workSession, error) {
 	var (
 		defect          *housekeeper.Defect
 		containers      []housekeeper.ContainerStatus
 		containersError string
 	)
-	if sshInitErr != nil {
-		containersError = sshInitErr.Error()
-	} else {
-		var psErr error
-		containers, psErr = hkOps.fetchHubPs(ctx, client)
-		if psErr != nil {
-			containersError = psErr.Error()
-		}
-	}
 
 	defectID := strings.TrimSpace(req.DefectID)
 	problem := strings.TrimSpace(req.Problem)
-	switch {
-	case defectID != "":
-		if problem != "" {
-			return workSession{}, errors.New("pass either <defect-id> or --problem, not both")
+
+	if localHub {
+		var psErr error
+		containers, psErr = hkOps.fetchLocalContainers(ctx, sockPath)
+		if psErr != nil {
+			containersError = psErr.Error()
 		}
+		switch {
+		case defectID != "":
+			if problem != "" {
+				return workSession{}, errors.New("pass either <defect-id> or --problem, not both")
+			}
+			d, err := hkOps.fetchLocalDefect(ctx, sockPath, defectID)
+			if err != nil {
+				return workSession{}, err
+			}
+			defect = &d
+		case problem != "":
+		default:
+			defs, err := hkOps.fetchLocalDefects(ctx, sockPath, false)
+			if err != nil {
+				return workSession{}, err
+			}
+			if len(defs) == 0 {
+				return workSession{}, errors.New("no open factory defects on Hub; pass --problem \"<description>\" for a live incident")
+			}
+			d, err := hkOps.fetchLocalDefect(ctx, sockPath, defs[0].ID)
+			if err != nil {
+				return workSession{}, err
+			}
+			defect = &d
+		}
+	} else {
+		client, _, sshInitErr := hkOps.loadClient()
 		if sshInitErr != nil {
-			return workSession{}, sshInitErr
+			containersError = sshInitErr.Error()
+		} else {
+			var psErr error
+			containers, psErr = hkOps.fetchHubPs(ctx, client)
+			if psErr != nil {
+				containersError = psErr.Error()
+			}
 		}
-		d, err := hkOps.fetchDefect(ctx, client, defectID)
-		if err != nil {
-			return workSession{}, err
+		switch {
+		case defectID != "":
+			if problem != "" {
+				return workSession{}, errors.New("pass either <defect-id> or --problem, not both")
+			}
+			if sshInitErr != nil {
+				return workSession{}, sshInitErr
+			}
+			d, err := hkOps.fetchDefect(ctx, client, defectID)
+			if err != nil {
+				return workSession{}, err
+			}
+			defect = &d
+		case problem != "":
+		default:
+			if sshInitErr != nil {
+				return workSession{}, fmt.Errorf("cannot pick an open defect without Hub SSH (pass --problem instead): %w", sshInitErr)
+			}
+			defs, err := hkOps.fetchDefects(ctx, client, false)
+			if err != nil {
+				return workSession{}, err
+			}
+			if len(defs) == 0 {
+				return workSession{}, errors.New("no open factory defects on Hub; pass --problem \"<description>\" for a live incident")
+			}
+			d, err := hkOps.fetchDefect(ctx, client, defs[0].ID)
+			if err != nil {
+				return workSession{}, err
+			}
+			defect = &d
 		}
-		defect = &d
-	case problem != "":
-		// Incident mode works even when Hub SSH or Hermes is down.
-	default:
-		if sshInitErr != nil {
-			return workSession{}, fmt.Errorf("cannot pick an open defect without Hub SSH (pass --problem instead): %w", sshInitErr)
-		}
-		defs, err := hkOps.fetchDefects(ctx, client, false)
-		if err != nil {
-			return workSession{}, err
-		}
-		if len(defs) == 0 {
-			return workSession{}, errors.New("no open factory defects on Hub; pass --problem \"<description>\" for a live incident")
-		}
-		d, err := hkOps.fetchDefect(ctx, client, defs[0].ID)
-		if err != nil {
-			return workSession{}, err
-		}
-		defect = &d
 	}
 
 	title := problem
@@ -199,7 +551,8 @@ func prepareWorkSession(ctx context.Context, repoDir string, req housekeeper.Wor
 		Containers:      containers,
 		ContainersError: containersError,
 		Auto:            autoMode,
-		TelegramEnabled: telegramEnabled,
+		LocalHub:        localHub,
+		TelegramEnabled: telegramEnabled && !localHub,
 	})
 
 	tmpDir, err := os.MkdirTemp("", "aitown-housekeeper-*")
@@ -222,24 +575,388 @@ func prepareWorkSession(ctx context.Context, repoDir string, req housekeeper.Wor
 	if autoMode {
 		ompArgs = append(ompArgs, "-p", "--no-session")
 	}
+	cfgPath, _, cfgErr := resolveOMPConfigPath(overlayBaseDir, req.OMPConfig)
+	if cfgErr != nil {
+		cleanup()
+		return workSession{}, cfgErr
+	}
+	if cfgPath != "" {
+		ompArgs = append(ompArgs, "--config", cfgPath)
+	}
 	if m := strings.TrimSpace(req.Model); m != "" {
 		ompArgs = append(ompArgs, "--model", m)
 	}
 	ompArgs = append(ompArgs, "--append-system-prompt", skillPath, "@"+promptPath)
 
-	_ = repoDir
 	return workSession{title: title, ompArgs: ompArgs, cleanup: cleanup}, nil
+}
+
+func resolveOMPConfigPath(repoDir, explicit string) (string, string, error) {
+	if trimmed := strings.TrimSpace(explicit); trimmed != "" {
+		if !filepath.IsAbs(trimmed) {
+			trimmed = filepath.Join(repoDir, trimmed)
+		}
+		if st, err := os.Stat(trimmed); err != nil || st.IsDir() {
+			return "", "", fmt.Errorf("omp config overlay %q not found", explicit)
+		}
+		display := explicit
+		if rel, rerr := filepath.Rel(repoDir, trimmed); rerr == nil && !strings.HasPrefix(rel, "..") {
+			display = filepath.ToSlash(rel)
+		}
+		return trimmed, display, nil
+	}
+	defPath := filepath.Join(repoDir, housekeeper.DefaultOMPConfigRelPath)
+	if st, err := os.Stat(defPath); err == nil && !st.IsDir() {
+		return defPath, housekeeper.DefaultOMPConfigRelPath, nil
+	}
+	return "", "", nil
 }
 
 func housekeeperOpsCommand() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "housekeeper",
-		Short: "Work factory defects and Hub incidents via Orca + omp with Telegram bot and notifications (zero Hub containers)",
-		Long: "Agile outside-in Housekeeper (ADR-0013): reads Hub/Spoke readiness, factory defect cards, and container status " +
-			"directly over SSH (works even when aitown-hermes is down), launches omp locally in your Orca terminal, exposes " +
-			"1:1 commands via a workstation Telegram long-polling bot, and opens PRs without ever approving or merging.",
+		Short: "Operate the Hub-hosted lean Housekeeper (aitown-hk + omp + 24/7 Telegram bot)",
+		Long: "Agile outside-in Housekeeper (ADR-0013): runs 24/7 directly on the Hub VPS under the unprivileged " +
+			"`aitown-hk` system user (no sudo, no docker group, no age key, systemd LoadCredential, socket-activated " +
+			"read-only inspector). Access it from any workstation or mobile terminal via `shell`, `login`, `models`, " +
+			"or the Hub Telegram bot — completely decoupled from your workstation.",
 	}
-	c.AddCommand(hkStatusCommand(), hkDefectsCommand(), hkWorkCommand(), hkNotifyCommand(), hkBotCommand())
+	c.AddCommand(
+		hkSetupCommand(),
+		hkShellCommand(),
+		hkLoginCommand(),
+		hkModelsCommand(),
+		hkStatusCommand(),
+		hkDefectsCommand(),
+		hkLogsCommand(),
+		hkWorkCommand(),
+		hkNotifyCommand(),
+		hkBotCommand(),
+	)
+	return c
+}
+
+func hkSetupCommand() *cobra.Command {
+	var (
+		tokenStdin    bool
+		ghTokenStdin  bool
+		noGHToken     bool
+		chatID        string
+		allowedUsers  string
+		repoURL       string
+		waitTimeout   time.Duration
+		ageRecipient  string
+		noTestMessage bool
+		applyHub      bool
+		dryRun        bool
+	)
+	c := &cobra.Command{
+		Use:   "setup",
+		Short: "Configure and encrypt the Hub-hosted Housekeeper SOPS profile (secrets/hub-housekeeper.sops.yaml)",
+		Long: "Validates a dedicated @BotFather token live against Telegram getMe, rejects reusing the Hermes Factory bot token, " +
+			"validates an optional GitHub fine-grained PAT (rejecting admin permissions), auto-discovers chat_id and operator user ID " +
+			"from a message (unless --chat-id is given), encrypts secrets/hub-housekeeper.sops.yaml in memory using SOPS+age, " +
+			"registers slash commands, and with --apply streams Hub secrets and enables aitown-housekeeper-bot.service on the Hub.",
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			ctx := cmd.Context()
+			repoDir := resolveRepoDir()
+
+			var (
+				token string
+				err   error
+			)
+			if tokenStdin {
+				raw, rerr := io.ReadAll(io.LimitReader(cmd.InOrStdin(), 4096))
+				if rerr != nil {
+					return fmt.Errorf("read bot token from stdin: %w", rerr)
+				}
+				token = strings.TrimSpace(string(raw))
+			} else {
+				token, err = hkOps.readTokenPrompt("Housekeeper Telegram BotFather token")
+				if err != nil {
+					return err
+				}
+			}
+			if err := housekeeper.ValidateBotTokenFormat(token); err != nil {
+				return err
+			}
+			if err := hkOps.checkNotHermes(ctx, repoDir, token); err != nil {
+				return err
+			}
+			ident, err := hkOps.verifyBotToken(ctx, token)
+			if err != nil {
+				return err
+			}
+			if !flagJSON && ident.Username != "" {
+				fmt.Fprintf(cmd.OutOrStdout(), "Validated Telegram bot: @%s\n", ident.Username)
+			}
+
+			rURL := strings.TrimSpace(repoURL)
+			if rURL == "" {
+				rURL = defaultRepoURL(repoDir)
+			}
+			if rURL != "" {
+				if err := housekeeper.ValidateRepoURL(rURL); err != nil {
+					return err
+				}
+			}
+
+			var ghTok string
+			if !noGHToken {
+				if ghTokenStdin {
+					if tokenStdin {
+						return errors.New("cannot combine --token-stdin and --gh-token-stdin")
+					}
+					raw, rerr := io.ReadAll(io.LimitReader(cmd.InOrStdin(), 4096))
+					if rerr != nil {
+						return fmt.Errorf("read GitHub token from stdin: %w", rerr)
+					}
+					ghTok = strings.TrimSpace(string(raw))
+				} else if !tokenStdin {
+					promptVal, perr := hkOps.readTokenPrompt("Optional PR-only GitHub fine-grained PAT (blank to skip)")
+					if perr == nil {
+						ghTok = strings.TrimSpace(promptVal)
+					}
+				}
+			}
+			if ghTok != "" {
+				if err := hkOps.verifyGHToken(ctx, rURL, ghTok); err != nil {
+					return err
+				}
+			}
+
+			cid := strings.TrimSpace(chatID)
+			allowedRaw := strings.TrimSpace(allowedUsers)
+			if cid == "" {
+				if !flagJSON {
+					target := "your bot"
+					if ident.Username != "" {
+						target = "@" + ident.Username
+					}
+					fmt.Fprintf(cmd.OutOrStdout(), "Send /start (or any message) to %s in Telegram now (waiting up to %s)...\n", target, waitTimeout.Round(time.Second))
+				}
+				disc, derr := hkOps.discoverChat(ctx, token, waitTimeout)
+				if derr != nil {
+					return derr
+				}
+				cid = strconv.FormatInt(disc.ChatID, 10)
+				if allowedRaw == "" && disc.UserID > 0 {
+					allowedRaw = strconv.FormatInt(disc.UserID, 10)
+				}
+			}
+
+			allowedMap, err := housekeeper.ResolveAllowedUsers(housekeeper.TelegramCreds{
+				ChatID:          cid,
+				AllowedUsersRaw: allowedRaw,
+			}, nil)
+			if err != nil {
+				return err
+			}
+			parsedCID, _ := strconv.ParseInt(cid, 10, 64)
+			chatType := "private"
+			if parsedCID < 0 {
+				chatType = "group"
+			}
+
+			rec, err := hkOps.resolveAgeRecip(ageRecipient)
+			if err != nil {
+				return err
+			}
+
+			status := "dry-run"
+			testSent := false
+			applied := false
+			profilePath := housekeeper.HubSecretRelPath
+
+			if !dryRun {
+				in := housekeeper.HubSecretInput{
+					BotToken:     token,
+					ChatID:       cid,
+					AllowedUsers: allowedRaw,
+					RepoURL:      rURL,
+					GHToken:      ghTok,
+				}
+				savedPath, serr := hkOps.saveHubSecret(ctx, repoDir, rec, in)
+				if serr != nil {
+					return serr
+				}
+				if rel, rerr := filepath.Rel(repoDir, savedPath); rerr == nil && rel != "" {
+					profilePath = filepath.ToSlash(rel)
+				}
+				if rerr := hkOps.registerBotCmds(ctx, token); rerr != nil {
+					fmt.Fprintf(cmd.ErrOrStderr(), "warning: failed to register Telegram command menu: %v\n", rerr)
+				}
+				if !noTestMessage {
+					creds := housekeeper.TelegramCreds{
+						BotToken:        token,
+						ChatID:          cid,
+						AllowedUsersRaw: allowedRaw,
+						Source:          "hub-housekeeper",
+					}
+					if terr := hkOps.sendTelegram(ctx, creds, housekeeper.NotifyMessage{
+						Event: housekeeper.EventSolution,
+						Title: "Housekeeper Hub configurado",
+						Body:  "Perfil criptografado em secrets/hub-housekeeper.sops.yaml. Comandos ativos: /status, /defects, /work, /cancel, /notify, /help.",
+					}); terr != nil {
+						fmt.Fprintf(cmd.ErrOrStderr(), "warning: failed to send Telegram confirmation message: %v\n", terr)
+					} else {
+						testSent = true
+					}
+				}
+				if applyHub {
+					client, _, cerr := hkOps.loadClient()
+					if cerr != nil {
+						return cerr
+					}
+					if aerr := hkOps.applyHubSecret(ctx, client, repoDir); aerr != nil {
+						return aerr
+					}
+					applied = true
+				}
+				status = "configured"
+			}
+
+			if flagJSON {
+				return printJSON(map[string]any{
+					"status":              status,
+					"bot_username":        ident.Username,
+					"profile_path":        profilePath,
+					"chat_type":           chatType,
+					"allowed_users_count": len(allowedMap),
+					"gh_token_configured": ghTok != "",
+					"test_message_sent":   testSent,
+					"applied_to_hub":      applied,
+				})
+			}
+			fmt.Fprintf(cmd.OutOrStdout(),
+				"Housekeeper Hub profile %s: profile=%s bot=@%s chat_type=%s allowed_users=%d gh_token=%t test_message=%t applied_to_hub=%t\n",
+				status, profilePath, ident.Username, chatType, len(allowedMap), ghTok != "", testSent, applied,
+			)
+			if !dryRun && !applied {
+				fmt.Fprintln(cmd.OutOrStdout(), "Next: ./bin/aitown configure secrets apply --target hub && ./bin/aitown housekeeper login && ./bin/aitown housekeeper shell")
+			}
+			return nil
+		},
+	}
+	c.Flags().BoolVar(&tokenStdin, "token-stdin", false, "Read the @BotFather token from stdin (non-interactive)")
+	c.Flags().BoolVar(&ghTokenStdin, "gh-token-stdin", false, "Read the optional PR-only GitHub PAT from stdin")
+	c.Flags().BoolVar(&noGHToken, "no-gh-token", false, "Skip prompting for a GitHub fine-grained PAT")
+	c.Flags().StringVar(&chatID, "chat-id", "", "Numeric Telegram chat ID (skips getUpdates auto-discovery)")
+	c.Flags().StringVar(&allowedUsers, "allowed-users", "", "Comma-separated positive Telegram operator user IDs (required for group/channel chat_id)")
+	c.Flags().StringVar(&repoURL, "repo-url", "", "Credential-free HTTPS repository URL cloned by aitown-hk on the Hub")
+	c.Flags().DurationVar(&waitTimeout, "wait", 60*time.Second, "Timeout waiting for a Telegram message during auto-discovery")
+	c.Flags().StringVar(&ageRecipient, "age", "", "Age public recipient (defaults to $SOPS_AGE_RECIPIENTS or local age key)")
+	c.Flags().BoolVar(&noTestMessage, "no-test-message", false, "Skip sending the confirmation test message to Telegram")
+	c.Flags().BoolVar(&applyHub, "apply", false, "Stream Hub secrets via SSH and enable/restart aitown-housekeeper-bot.service on Hub")
+	c.Flags().BoolVar(&dryRun, "dry-run", false, "Validate token, GitHub PAT, chat discovery, and age recipient without writing secrets or touching Hub")
+	return c
+}
+
+func hkShellCommand() *cobra.Command {
+	return &cobra.Command{
+		Use:   "shell",
+		Short: "Attach to the Hub-hosted Factory Housekeeper tmux + omp session over SSH",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			client, _, err := hkOps.loadClient()
+			if err != nil {
+				return err
+			}
+			return hkOps.execInteractiveSSH(cmd.Context(), client, hubHousekeeperShellCmd)
+		},
+	}
+}
+
+func hkLoginCommand() *cobra.Command {
+	return &cobra.Command{
+		Use:   "login [provider]",
+		Short: "Authenticate LLM providers inside the isolated aitown-hk omp store on the Hub",
+		Args:  cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			remote := hubHousekeeperShellCmd + " login"
+			if len(args) == 1 {
+				prov := strings.TrimSpace(args[0])
+				if !safeProviderRE.MatchString(prov) {
+					return fmt.Errorf("invalid provider name %q", args[0])
+				}
+				remote += " " + shQuote(prov)
+			}
+			client, _, err := hkOps.loadClient()
+			if err != nil {
+				return err
+			}
+			return hkOps.execInteractiveSSH(cmd.Context(), client, remote)
+		},
+	}
+}
+
+func hkModelsCommand() *cobra.Command {
+	return &cobra.Command{
+		Use:   "models [args...]",
+		Short: "List or search models in the isolated aitown-hk omp store on the Hub",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			remote := hubHousekeeperShellCmd + " models"
+			for _, a := range args {
+				if !safeModelArgRE.MatchString(a) {
+					return fmt.Errorf("invalid models argument %q", a)
+				}
+				remote += " " + shQuote(a)
+			}
+			client, _, err := hkOps.loadClient()
+			if err != nil {
+				return err
+			}
+			return hkOps.streamSSH(cmd.Context(), client, cmd.OutOrStdout(), cmd.ErrOrStderr(), remote)
+		},
+	}
+}
+
+func hkLogsCommand() *cobra.Command {
+	var (
+		tail  int
+		local bool
+	)
+	c := &cobra.Command{
+		Use:   "logs <container>",
+		Short: "Read redacted trailing logs for one managed aitown-* Hub container",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			name := strings.TrimSpace(args[0])
+			if err := housekeeper.ValidateContainerName(name); err != nil {
+				return err
+			}
+			lines, err := housekeeper.ValidateLogLines(tail)
+			if err != nil {
+				return err
+			}
+			ctx := cmd.Context()
+			var logs string
+			if isLocalHubMode(local) {
+				_, _, _, _, sockPath := hubPathsFromEnv()
+				logs, err = hkOps.fetchLocalLogs(ctx, sockPath, name, lines)
+			} else {
+				client, _, cerr := hkOps.loadClient()
+				if cerr != nil {
+					return cerr
+				}
+				logs, err = hkOps.fetchHubLogs(ctx, client, name, lines)
+			}
+			if err != nil {
+				return err
+			}
+			if flagJSON {
+				return printJSON(map[string]any{"container": name, "tail": lines, "logs": logs})
+			}
+			fmt.Fprint(cmd.OutOrStdout(), logs)
+			if logs != "" && !strings.HasSuffix(logs, "\n") {
+				fmt.Fprintln(cmd.OutOrStdout())
+			}
+			return nil
+		},
+	}
+	c.Flags().IntVar(&tail, "tail", 80, "Number of trailing log lines (1-200)")
+	c.Flags().BoolVar(&local, "local", false, "Read logs via the Hub local read-only inspector Unix socket")
 	return c
 }
 
@@ -247,6 +964,7 @@ func hkStatusCommand() *cobra.Command {
 	var (
 		target string
 		strict bool
+		local  bool
 	)
 	c := &cobra.Command{
 		Use:   "status",
@@ -261,22 +979,35 @@ func hkStatusCommand() *cobra.Command {
 				return fmt.Errorf("invalid --target %q (allowed: hub, spoke, all)", target)
 			}
 			ctx := cmd.Context()
-			client, _, err := hkOps.loadClient()
-			if err != nil {
-				return err
-			}
-			rep := hkOps.runDoctor(ctx, client, t)
 			var (
+				rep        readiness.Report
 				containers []housekeeper.ContainerStatus
 				unhealthy  []housekeeper.ContainerStatus
 				psErr      error
 			)
-			if t == "all" || t == "hub" {
-				containers, psErr = hkOps.fetchHubPs(ctx, client)
-				for _, ct := range containers {
-					if ct.State != "running" {
-						unhealthy = append(unhealthy, ct)
-					}
+			if isLocalHubMode(local) {
+				_, _, _, _, sockPath := hubPathsFromEnv()
+				var serr error
+				rep, serr = hkOps.fetchLocalStatus(ctx, sockPath, t)
+				if serr != nil {
+					return serr
+				}
+				if t == "all" || t == "hub" {
+					containers, psErr = hkOps.fetchLocalContainers(ctx, sockPath)
+				}
+			} else {
+				client, _, err := hkOps.loadClient()
+				if err != nil {
+					return err
+				}
+				rep = hkOps.runDoctor(ctx, client, t)
+				if t == "all" || t == "hub" {
+					containers, psErr = hkOps.fetchHubPs(ctx, client)
+				}
+			}
+			for _, ct := range containers {
+				if ct.State != "running" {
+					unhealthy = append(unhealthy, ct)
 				}
 			}
 
@@ -311,26 +1042,45 @@ func hkStatusCommand() *cobra.Command {
 	}
 	c.Flags().StringVar(&target, "target", "all", "Target: hub | spoke | all")
 	c.Flags().BoolVar(&strict, "strict", false, "Exit non-zero when a critical probe is degraded")
+	c.Flags().BoolVar(&local, "local", false, "Read status via the Hub local read-only inspector Unix socket")
 	return c
 }
 
 func hkDefectsCommand() *cobra.Command {
-	var includeAll bool
+	var (
+		includeAll bool
+		local      bool
+	)
 	c := &cobra.Command{
 		Use:   "defects",
 		Short: "List factory defect cards straight from the Hub Kanban DB plus Hub container health",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx := cmd.Context()
-			client, _, err := hkOps.loadClient()
-			if err != nil {
-				return err
+			var (
+				defs       []housekeeper.Defect
+				containers []housekeeper.ContainerStatus
+				err        error
+				psErr      error
+			)
+			if isLocalHubMode(local) {
+				_, _, _, _, sockPath := hubPathsFromEnv()
+				defs, err = hkOps.fetchLocalDefects(ctx, sockPath, includeAll)
+				if err != nil {
+					return err
+				}
+				containers, psErr = hkOps.fetchLocalContainers(ctx, sockPath)
+			} else {
+				client, _, cerr := hkOps.loadClient()
+				if cerr != nil {
+					return cerr
+				}
+				defs, err = hkOps.fetchDefects(ctx, client, includeAll)
+				if err != nil {
+					return err
+				}
+				containers, psErr = hkOps.fetchHubPs(ctx, client)
 			}
-			defs, err := hkOps.fetchDefects(ctx, client, includeAll)
-			if err != nil {
-				return err
-			}
-			containers, psErr := hkOps.fetchHubPs(ctx, client)
 			var unhealthy []housekeeper.ContainerStatus
 			for _, ct := range containers {
 				if ct.State != "running" {
@@ -339,13 +1089,12 @@ func hkDefectsCommand() *cobra.Command {
 			}
 
 			if flagJSON {
-				payload := map[string]any{
+				return printJSON(map[string]any{
 					"defects":              defs,
 					"hub_containers":       containers,
 					"non_running_hub":      unhealthy,
 					"containers_check_err": errString(psErr),
-				}
-				return printJSON(payload)
+				})
 			}
 
 			w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
@@ -369,6 +1118,7 @@ func hkDefectsCommand() *cobra.Command {
 		},
 	}
 	c.Flags().BoolVar(&includeAll, "all", false, "Include done and archived defect cards")
+	c.Flags().BoolVar(&local, "local", false, "Read defects via the Hub local read-only inspector Unix socket")
 	return c
 }
 
@@ -376,60 +1126,86 @@ func hkWorkCommand() *cobra.Command {
 	var (
 		problem    string
 		model      string
+		ompConfig  string
 		autoMode   bool
+		local      bool
 		noTelegram bool
 	)
 	c := &cobra.Command{
 		Use:   "work [defect-id]",
-		Short: "Launch omp in this terminal to diagnose and fix a factory defect or Hub incident",
+		Short: "Diagnose and fix a factory defect or Hub incident using the Hub-hosted aitown-hk omp",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
-			repoDir := resolveRepoDir()
-			ompBin, err := hkOps.lookPath("omp")
-			if err != nil {
-				return errors.New("omp not found on PATH; install oh-my-pi before running `aitown housekeeper work`")
-			}
-
-			req := housekeeper.WorkRequest{Problem: problem, Model: model}
+			req := housekeeper.WorkRequest{Problem: problem, Model: model, OMPConfig: ompConfig}
 			if len(args) == 1 {
 				req.DefectID = args[0]
 			}
-			sess, err := prepareWorkSession(ctx, repoDir, req, autoMode, !noTelegram)
+
+			if !isLocalHubMode(local) {
+				// Delegate to the Hub over SSH so omp never runs on the operator workstation.
+				remote := hubHousekeeperShellCmd + " work"
+				if req.DefectID != "" {
+					if err := housekeeper.ValidateDefectID(req.DefectID); err != nil {
+						return err
+					}
+					remote += " " + shQuote(req.DefectID)
+				}
+				if strings.TrimSpace(req.Problem) != "" {
+					remote += " --problem " + shQuote(strings.TrimSpace(req.Problem))
+				}
+				if strings.TrimSpace(req.Model) != "" {
+					if !safeModelArgRE.MatchString(strings.TrimSpace(req.Model)) {
+						return fmt.Errorf("invalid --model value %q", req.Model)
+					}
+					remote += " --model " + shQuote(strings.TrimSpace(req.Model))
+				}
+				if strings.TrimSpace(req.OMPConfig) != "" {
+					remote += " --omp-config " + shQuote(strings.TrimSpace(req.OMPConfig))
+				}
+				if autoMode {
+					remote += " --auto"
+				}
+				client, _, err := hkOps.loadClient()
+				if err != nil {
+					return err
+				}
+				return hkOps.execInteractiveSSH(ctx, client, remote)
+			}
+
+			// Hub local execution under `aitown-hk` with scrubbed env and ephemeral git worktree.
+			ompBin, err := hkOps.lookPath("omp")
+			if err != nil {
+				return errors.New("omp not found on PATH on Hub")
+			}
+			repoDir, worktreeRoot, home, user, sockPath := hubPathsFromEnv()
+			hubCfg := loadOptionalHubRuntimeConfig(repoDir)
+			childEnv := buildOMPChildEnv(hubCfg, home, user, "/usr/local/bin:/usr/bin:/bin", sockPath)
+
+			workDir, cleanupWT, wtErr := hkOps.prepareWorktree(ctx, repoDir, worktreeRoot, hubCfg.RepoURL, childEnv)
+			if wtErr != nil {
+				return wtErr
+			}
+			defer cleanupWT()
+
+			overlayBase := workDir
+			if _, serr := os.Stat(filepath.Join(workDir, housekeeper.DefaultOMPConfigRelPath)); serr != nil {
+				overlayBase = repoDir
+			}
+			sess, err := prepareWorkSession(ctx, overlayBase, sockPath, req, autoMode, true, false)
 			if err != nil {
 				return err
 			}
 			defer sess.cleanup()
 
-			notifyBestEffort := func(msg housekeeper.NotifyMessage) {
-				if noTelegram {
-					return
+			if err := hkOps.runOMP(ctx, workDir, ompBin, sess.ompArgs, childEnv); err != nil {
+				if !noTelegram && hubCfg.Creds.BotToken != "" {
+					_ = hkOps.sendTelegram(ctx, hubCfg.Creds, housekeeper.NotifyMessage{
+						Event: housekeeper.EventProblem,
+						Title: sess.title,
+						Body:  fmt.Sprintf("Sessão omp no Hub encerrou com erro: %v", err),
+					})
 				}
-				creds, cerr := hkOps.resolveCreds(ctx, repoDir)
-				if cerr != nil {
-					fmt.Fprintf(cmd.ErrOrStderr(), "warning: Telegram notification skipped: %v\n", cerr)
-					return
-				}
-				if serr := hkOps.sendTelegram(ctx, creds, msg); serr != nil {
-					fmt.Fprintf(cmd.ErrOrStderr(), "warning: Telegram notification failed: %v\n", serr)
-				}
-			}
-
-			startBody := "Modo interativo (Orca)"
-			if autoMode {
-				startBody = "Modo automático (--auto, sem mutação ao vivo)"
-			}
-			notifyBestEffort(housekeeper.NotifyMessage{
-				Event: housekeeper.EventStart,
-				Title: sess.title,
-				Body:  startBody,
-			})
-			if err := hkOps.runOMP(ctx, repoDir, ompBin, sess.ompArgs); err != nil {
-				notifyBestEffort(housekeeper.NotifyMessage{
-					Event: housekeeper.EventProblem,
-					Title: sess.title,
-					Body:  fmt.Sprintf("Sessão omp encerrou com erro: %v", err),
-				})
 				return err
 			}
 			return nil
@@ -437,7 +1213,9 @@ func hkWorkCommand() *cobra.Command {
 	}
 	c.Flags().StringVar(&problem, "problem", "", "Describe a live incident or problem (works even when Hermes is down)")
 	c.Flags().StringVar(&model, "model", "", "Optional omp model override (provider/model)")
+	c.Flags().StringVar(&ompConfig, "omp-config", "", "Optional omp config overlay path (defaults to factory/config/housekeeper-omp.yaml when present)")
 	c.Flags().BoolVar(&autoMode, "auto", false, "Run omp non-interactively (-p --no-session); forbids live VPS mutations")
+	c.Flags().BoolVar(&local, "local", false, "Execute omp locally as aitown-hk on the Hub (uses Unix inspector socket + ephemeral worktree)")
 	c.Flags().BoolVar(&noTelegram, "no-telegram", false, "Disable Telegram notifications for this run")
 	return c
 }
@@ -507,27 +1285,63 @@ func hkNotifyCommand() *cobra.Command {
 func hkBotCommand() *cobra.Command {
 	var (
 		model       string
+		ompConfig   string
 		pollTimeout time.Duration
 		workTimeout time.Duration
+		local       bool
 		dryRun      bool
 	)
 	c := &cobra.Command{
 		Use:   "bot",
-		Short: "Run the workstation Telegram long-polling bot with 1:1 Housekeeper CLI commands (zero Hub containers)",
-		Long: "Polls Telegram getUpdates directly from the workstation (reusing secrets/spoke-alertmanager.sops.yaml or " +
-			"AITOWN_HOUSEKEEPER_TELEGRAM_* env overrides). Strictly enforces a fail-closed operator allowlist and runs " +
-			"/work in non-interactive --auto PR-only mode (never mutates live VPSes, never approves/merges PRs).",
+		Short: "Run the 24/7 Hub-hosted Housekeeper Telegram long-polling bot (aitown-hk + LoadCredential)",
+		Long: "Runs directly on the Hub VPS under the unprivileged aitown-hk user (aitown-housekeeper-bot.service). " +
+			"Refuses to start polling outside --local/Hub mode unless --dry-run is passed, preventing accidental workstation coupling.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx := cmd.Context()
 			repoDir := resolveRepoDir()
-			creds, err := hkOps.resolveCreds(ctx, repoDir)
-			if err != nil {
-				return err
+			localMode := isLocalHubMode(local)
+			if !dryRun && !localMode {
+				return errors.New("refusing to poll Telegram on the workstation; deploy the bot on the Hub (`aitown housekeeper setup --apply`) or pass --local on the Hub host")
+			}
+
+			var (
+				hubCfg housekeeper.HubRuntimeConfig
+				creds  housekeeper.TelegramCreds
+				err    error
+			)
+			if getenv := hkOps.getenv; getenv != nil {
+				if credDir := strings.TrimSpace(getenv("CREDENTIALS_DIRECTORY")); credDir != "" {
+					credPath := filepath.Join(credDir, housekeeper.HubCredentialFileName)
+					hubCfg, err = hkOps.loadHubConfig(credPath)
+					if err != nil {
+						return err
+					}
+					creds = hubCfg.Creds
+				}
+			}
+			if creds.BotToken == "" {
+				creds, err = hkOps.resolveCreds(ctx, repoDir)
+				if err != nil {
+					return err
+				}
+				hubCfg.Creds = creds
 			}
 			allowedUsers, err := hkOps.resolveAllowedUsers(creds)
 			if err != nil {
 				return err
+			}
+
+			hkRepoDir, worktreeRoot, home, user, sockPath := hubPathsFromEnv()
+			overlayBase := repoDir
+			if localMode {
+				if _, serr := os.Stat(filepath.Join(hkRepoDir, housekeeper.DefaultOMPConfigRelPath)); serr == nil {
+					overlayBase = hkRepoDir
+				}
+			}
+			_, ompConfigDisplay, cfgErr := resolveOMPConfigPath(overlayBase, ompConfig)
+			if cfgErr != nil {
+				return cfgErr
 			}
 			ompBin, ompErr := hkOps.lookPath("omp")
 			commands := housekeeper.BotMenuCommands()
@@ -538,22 +1352,30 @@ func hkBotCommand() *cobra.Command {
 					names = append(names, "/"+mc.Command)
 				}
 				if flagJSON {
-					return printJSON(map[string]any{
+					payload := map[string]any{
 						"status":              "dry-run",
 						"source":              creds.Source,
+						"local_mode":          localMode,
 						"allowed_users_count": len(allowedUsers),
 						"omp_available":       ompErr == nil,
 						"commands":            commands,
-					})
+					}
+					if ompErr == nil {
+						payload["omp_path"] = ompBin
+					}
+					if ompConfigDisplay != "" {
+						payload["omp_config"] = ompConfigDisplay
+					}
+					return printJSON(payload)
 				}
 				fmt.Fprintf(cmd.OutOrStdout(),
-					"[dry-run] source=%s allowed_users=%d omp_available=%t\ncommands: %s\n",
-					creds.Source, len(allowedUsers), ompErr == nil, strings.Join(names, ", "),
+					"[dry-run] source=%s local=%t allowed_users=%d omp_available=%t omp_path=%s omp_config=%s\ncommands: %s\n",
+					creds.Source, localMode, len(allowedUsers), ompErr == nil, ompBin, ompConfigDisplay, strings.Join(names, ", "),
 				)
 				return nil
 			}
 			if ompErr != nil {
-				return errors.New("omp not found on PATH; install oh-my-pi before running `aitown housekeeper bot`")
+				return errors.New("omp not found on PATH; install oh-my-pi on the Hub via hub_ops Ansible role")
 			}
 
 			bot, err := housekeeper.NewBot(housekeeper.BotConfig{
@@ -567,46 +1389,48 @@ func hkBotCommand() *cobra.Command {
 				},
 				Handlers: housekeeper.BotHandlers{
 					Status: func(sctx context.Context, target string) (housekeeper.StatusSnapshot, error) {
-						client, _, cerr := hkOps.loadClient()
-						if cerr != nil {
-							return housekeeper.StatusSnapshot{}, cerr
+						rep, serr := hkOps.fetchLocalStatus(sctx, sockPath, target)
+						if serr != nil {
+							return housekeeper.StatusSnapshot{}, serr
 						}
-						rep := hkOps.runDoctor(sctx, client, target)
 						snap := housekeeper.StatusSnapshot{Report: rep}
 						if target == "all" || target == "hub" {
-							cts, psErr := hkOps.fetchHubPs(sctx, client)
+							cts, psErr := hkOps.fetchLocalContainers(sctx, sockPath)
 							snap.Containers = cts
 							snap.ContainersErr = errString(psErr)
 						}
 						return snap, nil
 					},
 					Defects: func(dctx context.Context, includeAll bool) ([]housekeeper.Defect, []housekeeper.ContainerStatus, error) {
-						client, _, cerr := hkOps.loadClient()
-						if cerr != nil {
-							return nil, nil, cerr
-						}
-						defs, derr := hkOps.fetchDefects(dctx, client, includeAll)
+						defs, derr := hkOps.fetchLocalDefects(dctx, sockPath, includeAll)
 						if derr != nil {
 							return nil, nil, derr
 						}
-						cts, _ := hkOps.fetchHubPs(dctx, client)
+						cts, _ := hkOps.fetchLocalContainers(dctx, sockPath)
 						return defs, cts, nil
 					},
 					StartWork: func(wctx context.Context, req housekeeper.WorkRequest) (housekeeper.WorkOutcome, error) {
-						sess, serr := prepareWorkSession(wctx, repoDir, req, true, true)
+						if strings.TrimSpace(req.OMPConfig) == "" {
+							req.OMPConfig = ompConfig
+						}
+						childEnv := buildOMPChildEnv(hubCfg, home, user, "/usr/local/bin:/usr/bin:/bin", sockPath)
+						workDir, cleanupWT, wtErr := hkOps.prepareWorktree(wctx, hkRepoDir, worktreeRoot, hubCfg.RepoURL, childEnv)
+						if wtErr != nil {
+							return housekeeper.WorkOutcome{}, wtErr
+						}
+						defer cleanupWT()
+
+						wtOverlayBase := workDir
+						if _, serr := os.Stat(filepath.Join(workDir, housekeeper.DefaultOMPConfigRelPath)); serr != nil {
+							wtOverlayBase = hkRepoDir
+						}
+						sess, serr := prepareWorkSession(wctx, wtOverlayBase, sockPath, req, true, true, false)
 						if serr != nil {
 							return housekeeper.WorkOutcome{}, serr
 						}
 						defer sess.cleanup()
 
-						if nerr := hkOps.sendTelegram(wctx, creds, housekeeper.NotifyMessage{
-							Event: housekeeper.EventStart,
-							Title: sess.title,
-							Body:  "Modo automático via Telegram bot (--auto, sem mutação ao vivo)",
-						}); nerr != nil && wctx.Err() == nil {
-							fmt.Fprintf(cmd.ErrOrStderr(), "housekeeper bot: start notification failed: %v\n", nerr)
-						}
-						out, rerr := hkOps.runOMPCapture(wctx, repoDir, ompBin, sess.ompArgs)
+						out, rerr := hkOps.runOMPCapture(wctx, workDir, ompBin, sess.ompArgs, childEnv)
 						return housekeeper.WorkOutcome{Title: sess.title, OutputSummary: out}, rerr
 					},
 				},
@@ -618,15 +1442,17 @@ func hkBotCommand() *cobra.Command {
 			runCtx, cancel := signalContext()
 			defer cancel()
 			fmt.Fprintf(cmd.ErrOrStderr(),
-				"Housekeeper bot listening (source=%s, allowed_users=%d, poll=%s, work_timeout=%s). Press Ctrl+C to stop.\n",
-				creds.Source, len(allowedUsers), pollTimeout, workTimeout,
+				"Housekeeper bot listening (source=%s, local=%t, allowed_users=%d, omp=%s, omp_config=%s, poll=%s, work_timeout=%s). Press Ctrl+C to stop.\n",
+				creds.Source, localMode, len(allowedUsers), ompBin, ompConfigDisplay, pollTimeout, workTimeout,
 			)
 			return hkOps.runBot(runCtx, bot)
 		},
 	}
 	c.Flags().StringVar(&model, "model", "", "Default omp model override for /work (provider/model)")
+	c.Flags().StringVar(&ompConfig, "omp-config", "", "Optional omp config overlay path (defaults to factory/config/housekeeper-omp.yaml when present)")
 	c.Flags().DurationVar(&pollTimeout, "poll-timeout", 30*time.Second, "Telegram getUpdates long-poll timeout (1s-50s)")
 	c.Flags().DurationVar(&workTimeout, "work-timeout", 30*time.Minute, "Maximum runtime for a single /work omp execution")
+	c.Flags().BoolVar(&local, "local", false, "Run on the Hub host using LoadCredential and the read-only inspector Unix socket")
 	c.Flags().BoolVar(&dryRun, "dry-run", false, "Validate credentials, allowlist, omp availability, and commands without polling")
 	return c
 }

@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Root-owned read-only git pre-push hook for `aitown-hk` (ADR-0013).
+# Permits pushing exclusively to `refs/heads/housekeeper/<slug>`; blocks main/master/tags/deletions.
+set -euo pipefail
+
+ZERO_OID="0000000000000000000000000000000000000000"
+ALLOWED_RE='^refs/heads/housekeeper/[A-Za-z0-9._-]+$'
+
+while read -r _ local_oid remote_ref _; do
+  if [[ "$local_oid" == "$ZERO_OID" ]]; then
+    echo "aitown-hk pre-push: deleting remote refs is forbidden ($remote_ref)" >&2
+    exit 1
+  fi
+  if [[ ! "$remote_ref" =~ $ALLOWED_RE ]]; then
+    echo "aitown-hk pre-push: pushing to $remote_ref is forbidden (allowed: refs/heads/housekeeper/*)" >&2
+    exit 1
+  fi
+done

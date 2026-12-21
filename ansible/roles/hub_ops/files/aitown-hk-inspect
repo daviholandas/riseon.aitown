@@ -1,0 +1,213 @@
+#!/usr/bin/env bash
+# aitown-hk-inspect: strictly read-only Hub/Spoke inspector for the unprivileged `aitown-hk` Housekeeper account.
+# Invoked either via systemd socket activation (`--stdio`) or manually by root with explicit arguments.
+# ZERO mutating container commands are permitted here so `aitown-hk` never needs sudo or docker group access.
+set -euo pipefail
+umask 077
+export PATH="/usr/sbin:/usr/bin:/sbin:/bin"
+
+FACTORY_VOLUME="aitown-hub_hermes-home"
+FACTORY_KANBAN_REL="kanban/boards/factory/kanban.db"
+HUB_ENV_FILE="${AITOWN_HUB_ENV_FILE:-/opt/aitown/hub/.env}"
+
+read_env_value() {
+  local key="$1"
+  [[ -r "$HUB_ENV_FILE" ]] || return 0
+  local line
+  line="$(grep -E "^${key}=" "$HUB_ENV_FILE" 2>/dev/null | tail -n1 || true)"
+  [[ -n "$line" ]] || return 0
+  line="${line#"${key}="}"
+  # Strip matching surrounding quotes without eval.
+  if [[ "$line" == \"*\" && ${#line} -ge 2 ]]; then
+    line="${line:1:${#line}-2}"
+  elif [[ "$line" == \'*\' && ${#line} -ge 2 ]]; then
+    line="${line:1:${#line}-2}"
+  fi
+  printf '%s' "$line"
+}
+
+redact_stream() {
+  sed -E \
+    -e 's/-----BEGIN [A-Z0-9 ]+-----/[REDACTED_PEM_BEGIN]/g' \
+    -e 's/-----END [A-Z0-9 ]+-----/[REDACTED_PEM_END]/g' \
+    -e 's/AGE-SECRET-KEY-[0-9A-Z]+/[REDACTED_AGE_KEY]/g' \
+    -e 's/\b[0-9]{6,}:[A-Za-z0-9_-]{20,}\b/[REDACTED_TELEGRAM_TOKEN]/g' \
+    -e 's/\b(ghp|ghs|gho|ghu|ghr)_[A-Za-z0-9_]{16,}\b/[REDACTED_TOKEN]/g' \
+    -e 's/\bgithub_pat_[A-Za-z0-9_]{20,}\b/[REDACTED_TOKEN]/g' \
+    -e 's/\bsk-[A-Za-z0-9_-]{16,}\b/[REDACTED_TOKEN]/g' \
+    -e 's/([Bb][Ee][Aa][Rr][Ee][Rr])[[:space:]]+[A-Za-z0-9._~+\/=-]{12,}/\1 [REDACTED]/g'
+}
+
+check_bool() {
+  local name="$1"
+  shift
+  if "$@" >/dev/null 2>&1; then
+    printf '%s=true\n' "$name"
+  else
+    printf '%s=false\n' "$name"
+  fi
+}
+
+cmd_ps() {
+  docker ps -a --format '{{.Names}}\t{{.State}}\t{{.Status}}' | sort
+}
+
+cmd_health() {
+  check_bool "docker-engine" systemctl is-active --quiet docker
+  check_bool "gvisor-runsc" runsc --version
+  if tailscale status --json 2>/dev/null | jq -e '.BackendState == "Running" and .Self.Online == true and (.TailscaleIPs | length > 0)' >/dev/null 2>&1; then
+    printf 'tailscale=true\n'
+  else
+    printf 'tailscale=false\n'
+  fi
+  if docker inspect --type container \
+    aitown-headscale aitown-caddy aitown-komodo-mongo aitown-komodo-core aitown-komodo-periphery \
+    aitown-sandbox-egress-proxy aitown-sandbox-broker aitown-credential-gateway aitown-hermes-egress-proxy \
+    aitown-hermes aitown-hub-node-exporter aitown-hub-vmagent 2>/dev/null \
+    | jq -e 'length == 12 and all(.[]; .State.Status == "running" and (.State.Health == null or .State.Health.Status == "healthy"))' >/dev/null 2>&1; then
+    printf 'hub-compose=true\n'
+  else
+    printf 'hub-compose=false\n'
+  fi
+}
+
+cmd_spoke_health() {
+  local spoke_ip domain
+  spoke_ip="$(read_env_value SPOKE_TAILNET_IP)"
+  domain="$(read_env_value DOMAIN)"
+  if [[ -n "$spoke_ip" ]]; then
+    if tailscale status --json 2>/dev/null | jq -e --arg ip "$spoke_ip" \
+      'any(.Peer[]?; (.Online == true) and any(.TailscaleIPs[]?; . == $ip))' >/dev/null 2>&1; then
+      printf 'spoke-tailscale=true\n'
+    else
+      printf 'spoke-tailscale=false\n'
+    fi
+  else
+    if tailscale status --json 2>/dev/null | jq -e \
+      'any(.Peer[]?; (.Online == true) and ((.HostName // "" | ascii_downcase | contains("spoke")) or (.DNSName // "" | ascii_downcase | contains("spoke"))))' >/dev/null 2>&1; then
+      printf 'spoke-tailscale=true\n'
+    else
+      printf 'spoke-tailscale=false\n'
+    fi
+  fi
+
+  if [[ -n "$domain" && "$domain" =~ ^[A-Za-z0-9.-]+$ ]]; then
+    check_bool "spoke-forgejo" curl -fsS --max-time 5 "https://forge.internal.${domain}/api/healthz"
+    check_bool "spoke-argocd" curl -fsS --max-time 5 "https://argocd.internal.${domain}/healthz"
+    check_bool "spoke-grafana" curl -fsS --max-time 5 "https://grafana.internal.${domain}/api/health"
+  else
+    printf 'spoke-forgejo=false\n'
+    printf 'spoke-argocd=false\n'
+    printf 'spoke-grafana=false\n'
+  fi
+}
+
+locate_kanban_db() {
+  local mp
+  mp="$(docker volume inspect "$FACTORY_VOLUME" --format '{{.Mountpoint}}' 2>/dev/null || true)"
+  [[ -n "$mp" ]] || return 1
+  local db="${mp}/${FACTORY_KANBAN_REL}"
+  [[ -f "$db" ]] || return 1
+  printf '%s' "$db"
+}
+
+cmd_defects() {
+  local include_all="${1:-}"
+  local db
+  if ! db="$(locate_kanban_db)"; then
+    printf '[]\n'
+    return 0
+  fi
+  local where="WHERE status NOT IN ('done','archived')"
+  if [[ "$include_all" == "all" ]]; then
+    where=""
+  elif [[ -n "$include_all" ]]; then
+    echo "error: invalid defects argument"
+    exit 2
+  fi
+  local out
+  out="$(sqlite3 -json "file:${db}?mode=ro" "SELECT id, status, priority, title, COALESCE(body,'') AS body, created_at, COALESCE(last_failure_error,'') AS last_failure_error FROM tasks ${where} ORDER BY priority ASC, created_at DESC LIMIT 100;")"
+  if [[ -z "$out" ]]; then
+    printf '[]\n'
+  else
+    printf '%s\n' "$out"
+  fi
+}
+
+cmd_defect() {
+  local id="${1:-}"
+  if [[ ! "$id" =~ ^[A-Za-z0-9_-]{2,64}$ ]]; then
+    echo "error: invalid defect id"
+    exit 2
+  fi
+  local db
+  if ! db="$(locate_kanban_db)"; then
+    printf 'MISSING_DB\n'
+    return 0
+  fi
+  local tasks comments
+  tasks="$(sqlite3 -json "file:${db}?mode=ro" "SELECT id, status, priority, title, COALESCE(body,'') AS body, created_at, COALESCE(last_failure_error,'') AS last_failure_error FROM tasks WHERE id='${id}' LIMIT 1;")"
+  comments="$(sqlite3 -json "file:${db}?mode=ro" "SELECT author, body, created_at FROM (SELECT id, author, body, created_at FROM task_comments WHERE task_id='${id}' ORDER BY created_at DESC, id DESC LIMIT 10) ORDER BY created_at ASC, id ASC;")"
+  printf '%s\n---COMMENTS---\n%s\n' "${tasks:-[]}" "${comments:-[]}"
+}
+
+cmd_logs() {
+  local container="${1:-}"
+  local lines="${2:-80}"
+  if [[ ! "$container" =~ ^aitown-[a-z0-9-]+$ ]]; then
+    echo "error: invalid container name"
+    exit 2
+  fi
+  if [[ ! "$lines" =~ ^[0-9]+$ ]] || (( lines < 1 || lines > 200 )); then
+    echo "error: lines must be an integer between 1 and 200"
+    exit 2
+  fi
+  docker logs --tail "$lines" "$container" 2>&1 | redact_stream
+}
+
+dispatch() {
+  local action="${1:-}"
+  shift || true
+  case "$action" in
+    ps)
+      [[ $# -eq 0 ]] || { echo "error: unexpected arguments"; exit 2; }
+      cmd_ps
+      ;;
+    health)
+      [[ $# -eq 0 ]] || { echo "error: unexpected arguments"; exit 2; }
+      cmd_health
+      ;;
+    spoke-health)
+      [[ $# -eq 0 ]] || { echo "error: unexpected arguments"; exit 2; }
+      cmd_spoke_health
+      ;;
+    defects)
+      [[ $# -le 1 ]] || { echo "error: unexpected arguments"; exit 2; }
+      cmd_defects "${1:-}"
+      ;;
+    defect)
+      [[ $# -eq 1 ]] || { echo "error: defect requires an id"; exit 2; }
+      cmd_defect "$1"
+      ;;
+    logs)
+      [[ $# -ge 1 && $# -le 2 ]] || { echo "error: logs requires <container> [lines]"; exit 2; }
+      cmd_logs "$1" "${2:-80}"
+      ;;
+    *)
+      echo "error: unsupported inspect command"
+      exit 2
+      ;;
+  esac
+}
+
+if [[ "${1:-}" == "--stdio" ]]; then
+  line=""
+  IFS= read -r -t 5 -n 256 line || { echo "error: empty or timed-out request"; exit 2; }
+  line="${line%$'\r'}"
+  [[ -n "$line" ]] || { echo "error: empty request"; exit 2; }
+  read -r -a argv <<< "$line"
+  [[ ${#argv[@]} -ge 1 && ${#argv[@]} -le 4 ]] || { echo "error: invalid request length"; exit 2; }
+  dispatch "${argv[@]}"
+else
+  dispatch "$@"
+fi

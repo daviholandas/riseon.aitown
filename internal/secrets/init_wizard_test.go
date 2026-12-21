@@ -170,7 +170,7 @@ func TestRunInitWizardRealSopsEndToEnd(t *testing.T) {
 	}
 
 	// Prompts match GatewayCredentialNames() sorted order:
-	// AITOWN_WOODPECKER_TOKEN, ANTHROPIC_API_KEY, FIRECRAWL_API_KEY, GOOGLE_API_KEY, MINIMAX_API_KEY, OPENAI_API_KEY, TELEGRAM_BOT_TOKEN, ZAI_API_KEY
+	// AITOWN_WOODPECKER_TOKEN, ANTHROPIC_API_KEY, FIRECRAWL_API_KEY, GOOGLE_API_KEY, KILOCODE_API_KEY, MINIMAX_API_KEY, OPENAI_API_KEY, TELEGRAM_BOT_TOKEN, ZAI_API_KEY
 	prompts := &stubPromptIO{
 		tty: true,
 		secrets: []string{
@@ -180,6 +180,7 @@ func TestRunInitWizardRealSopsEndToEnd(t *testing.T) {
 			"sk-ant-init",     // ANTHROPIC_API_KEY
 			"",                // FIRECRAWL_API_KEY
 			"",                // GOOGLE_API_KEY
+			"",                // KILOCODE_API_KEY
 			"",                // MINIMAX_API_KEY
 			"",                // OPENAI_API_KEY
 			"111:hermes-bot",  // TELEGRAM_BOT_TOKEN
@@ -242,7 +243,7 @@ func TestRunInitWizardRealSopsEndToEnd(t *testing.T) {
 		secrets: []string{
 			"cf-token-init",
 			"",
-			"", "", "", "", "", "", "111:hermes-bot",
+			"", "", "", "", "", "", "", "111:hermes-bot",
 			"", // ZAI_API_KEY
 			"",
 			"ro-pat-secret",

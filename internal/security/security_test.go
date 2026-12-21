@@ -43,8 +43,8 @@ func TestAuditStaticOnRealRepository(t *testing.T) {
 		}
 		t.Fatalf("expected static audit to pass on repo root %s, failed=%d/%d", repoRoot, rep.Failed, rep.ChecksTotal)
 	}
-	if rep.ChecksTotal != 31 {
-		t.Fatalf("expected 31 static checks, got %d", rep.ChecksTotal)
+	if rep.ChecksTotal != 32 {
+		t.Fatalf("expected 32 static checks, got %d", rep.ChecksTotal)
 	}
 }
 
@@ -138,8 +138,8 @@ func TestAuditRuntimeWithFakeSSH(t *testing.T) {
 		return out.String(), "", nil
 	}
 	rep := AuditRuntime(context.Background(), client)
-	if rep.Status != "success" || rep.Failed != 0 || rep.Warnings != 0 || rep.ChecksTotal != 26 {
-		t.Fatalf("expected runtime audit success (26/26), got %+v", rep)
+	if rep.Status != "success" || rep.Failed != 0 || rep.Warnings != 0 || rep.ChecksTotal != 27 {
+		t.Fatalf("expected runtime audit success (27/27), got %+v", rep)
 	}
 }
 

@@ -5,26 +5,139 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/daviholandas/riseon.aitown/internal/housekeeper"
 	"github.com/daviholandas/riseon.aitown/internal/readiness"
 	"github.com/daviholandas/riseon.aitown/internal/sshx"
 )
 
-func TestHousekeeperOpsDefectsWorkAndNotify(t *testing.T) {
+func TestBuildOMPChildEnvScrubsSecrets(t *testing.T) {
+	botTok := "111222333:" + strings.Repeat("b", 24)
+	ghTok := "ghp" + "_" + strings.Repeat("g", 24)
+	t.Setenv("TELEGRAM_BOT_TOKEN", botTok)
+	t.Setenv("AITOWN_HOUSEKEEPER_TELEGRAM_BOT_TOKEN", botTok)
+	t.Setenv("CREDENTIALS_DIRECTORY", "/run/credentials/secret")
+	t.Setenv("SOPS_AGE_KEY_FILE", "/home/op/.config/sops/age/keys.txt")
+	t.Setenv("RANDOM_API_KEY", "should-never-leak")
+
+	env := buildOMPChildEnv(housekeeper.HubRuntimeConfig{
+		Creds:          housekeeper.TelegramCreds{BotToken: botTok, ChatID: "123"},
+		GHToken:        ghTok,
+		GitAuthorName:  "AI Town Housekeeper",
+		GitAuthorEmail: "hk@example.invalid",
+	}, "/var/lib/aitown-housekeeper", "aitown-hk", "/usr/local/bin:/usr/bin:/bin", "/run/aitown-hk-inspect/inspect.sock")
+
+	joined := strings.Join(env, "\n")
+	for _, forbidden := range []string{
+		"TELEGRAM_BOT_TOKEN",
+		"CREDENTIALS_DIRECTORY",
+		"SOPS_AGE_KEY_FILE",
+		"RANDOM_API_KEY",
+		botTok,
+	} {
+		if strings.Contains(joined, forbidden) {
+			t.Fatalf("buildOMPChildEnv leaked %q in:\n%s", forbidden, joined)
+		}
+	}
+	for _, want := range []string{
+		"HOME=/var/lib/aitown-housekeeper",
+		"USER=aitown-hk",
+		"AITOWN_HOUSEKEEPER_LOCAL=1",
+		"GH_TOKEN=" + ghTok,
+		"GIT_TERMINAL_PROMPT=0",
+		"GOMAXPROCS=1",
+		"CGO_ENABLED=0",
+	} {
+		if !slices.Contains(env, want) {
+			t.Errorf("buildOMPChildEnv missing %q in %v", want, env)
+		}
+	}
+}
+
+func TestPrepareEphemeralWorktreeRoundTrip(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git unavailable")
+	}
+	ctx := context.Background()
+	tmp := t.TempDir()
+	origin := filepath.Join(tmp, "origin.git")
+	seed := filepath.Join(tmp, "seed")
+	mirror := filepath.Join(tmp, "mirror")
+	wtRoot := filepath.Join(tmp, "worktrees")
+
+	run := func(dir string, args ...string) {
+		t.Helper()
+		c := exec.Command("git", args...)
+		c.Dir = dir
+		c.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Test", "GIT_AUTHOR_EMAIL=test@example.invalid",
+			"GIT_COMMITTER_NAME=Test", "GIT_COMMITTER_EMAIL=test@example.invalid",
+		)
+		if out, err := c.CombinedOutput(); err != nil {
+			t.Fatalf("git %v failed: %v (%s)", args, err, string(out))
+		}
+	}
+	run(tmp, "init", "--bare", "--initial-branch=main", origin)
+	run(tmp, "clone", origin, seed)
+	if err := os.WriteFile(filepath.Join(seed, "README.md"), []byte("hello\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run(seed, "add", "README.md")
+	run(seed, "commit", "-m", "init")
+	run(seed, "push", "-u", "origin", "main")
+	run(tmp, "clone", "--branch", "main", "--single-branch", origin, mirror)
+
+	wt, cleanup, err := prepareEphemeralWorktree(ctx, mirror, wtRoot, "", nil)
+	if err != nil {
+		t.Fatalf("prepareEphemeralWorktree failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(wt, "README.md")); err != nil {
+		t.Fatalf("expected README.md in worktree: %v", err)
+	}
+	cleanup()
+	if _, err := os.Stat(wt); !os.IsNotExist(err) {
+		t.Fatalf("expected worktree removed after cleanup, got err=%v", err)
+	}
+}
+
+func TestHousekeeperOpsDelegationLogsAndLocalWork(t *testing.T) {
 	orig := hkOps
-	defer func() { hkOps = orig }()
+	origRepo := flagRepoDir
+	origJSON := flagJSON
+	defer func() {
+		hkOps = orig
+		flagRepoDir = origRepo
+		flagJSON = origJSON
+	}()
 
 	var (
-		sentMsgs []housekeeper.NotifyMessage
-		ompArgs  []string
-		ompTask  string
+		interactiveCmds []string
+		streamCmds      []string
+		ompArgs         []string
+		ompEnv          []string
+		ompTask         string
+		ompDir          string
+		sentMsgs        []housekeeper.NotifyMessage
 	)
+	repo := t.TempDir()
+	overlay := filepath.Join(repo, housekeeper.DefaultOMPConfigRelPath)
+	if err := os.MkdirAll(filepath.Dir(overlay), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(overlay, []byte("modelRoles:\n  default: minimax-code/MiniMax-M4:high\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	wtDir := t.TempDir()
+	flagRepoDir = repo
+
 	hkOps = hkOpsDeps{
 		loadClient: func() (*sshx.Client, string, error) { return &sshx.Client{}, "", nil },
 		runDoctor: func(_ context.Context, _ *sshx.Client, _ string) readiness.Report {
@@ -33,17 +146,35 @@ func TestHousekeeperOpsDefectsWorkAndNotify(t *testing.T) {
 		fetchDefects: func(context.Context, *sshx.Client, bool) ([]housekeeper.Defect, error) {
 			return []housekeeper.Defect{{ID: "t_2a5edaea", Status: "triage", Priority: 2, Title: "DF — writable_workspace"}}, nil
 		},
-		fetchDefect: func(_ context.Context, _ *sshx.Client, id string) (housekeeper.Defect, error) {
-			return housekeeper.Defect{ID: id, Status: "triage", Priority: 2, Title: "DF — writable_workspace", Body: "unsafe workdir"}, nil
-		},
 		fetchHubPs: func(context.Context, *sshx.Client) ([]housekeeper.ContainerStatus, error) {
-			return []housekeeper.ContainerStatus{
-				{Name: "aitown-caddy", State: "running", Status: "Up 2h"},
-				{Name: "aitown-hermes", State: "exited", Status: "Exited (1)"},
-			}, nil
+			return []housekeeper.ContainerStatus{{Name: "aitown-hermes", State: "exited", Status: "Exited (1)"}}, nil
+		},
+		fetchHubLogs: func(_ context.Context, _ *sshx.Client, name string, tail int) (string, error) {
+			return "log for " + name + "\n", nil
+		},
+		fetchLocalStatus: func(_ context.Context, _, target string) (readiness.Report, error) {
+			return readiness.Report{Healthy: true, Probes: []readiness.Probe{{Target: target, Name: "hub-compose", Critical: true, OK: true, Detail: "Verified"}}}, nil
+		},
+		fetchLocalContainers: func(context.Context, string) ([]housekeeper.ContainerStatus, error) {
+			return []housekeeper.ContainerStatus{{Name: "aitown-hermes", State: "exited", Status: "Exited (1)"}}, nil
+		},
+		fetchLocalDefects: func(context.Context, string, bool) ([]housekeeper.Defect, error) {
+			return []housekeeper.Defect{{ID: "t_2a5edaea", Status: "triage", Priority: 2, Title: "DF — writable_workspace"}}, nil
+		},
+		fetchLocalDefect: func(_ context.Context, _, id string) (housekeeper.Defect, error) {
+			return housekeeper.Defect{ID: id, Status: "triage", Priority: 2, Title: "DF — writable_workspace"}, nil
+		},
+		fetchLocalLogs: func(_ context.Context, _, name string, _ int) (string, error) {
+			return "local log " + name + "\n", nil
 		},
 		resolveCreds: func(context.Context, string) (housekeeper.TelegramCreds, error) {
-			return housekeeper.TelegramCreds{BotToken: "111222:fakeTokenValueABCDEFGH", ChatID: "-1001", Source: "spoke-alertmanager"}, nil
+			return housekeeper.TelegramCreds{BotToken: "111222:fakeTokenValueABCDEFGH", ChatID: "-1001", Source: "hub-housekeeper"}, nil
+		},
+		loadHubConfig: func(string) (housekeeper.HubRuntimeConfig, error) {
+			return housekeeper.HubRuntimeConfig{
+				Creds:   housekeeper.TelegramCreds{BotToken: "111222:fakeTokenValueABCDEFGH", ChatID: "-1001", Source: "hub-credential"},
+				GHToken: "ghp" + "_" + strings.Repeat("t", 24),
+			}, nil
 		},
 		resolveAllowedUsers: func(housekeeper.TelegramCreds) (map[int64]struct{}, error) {
 			return map[int64]struct{}{424242: {}}, nil
@@ -52,9 +183,11 @@ func TestHousekeeperOpsDefectsWorkAndNotify(t *testing.T) {
 			sentMsgs = append(sentMsgs, msg)
 			return nil
 		},
-		lookPath: func(name string) (string, error) { return "/usr/bin/" + name, nil },
-		runOMP: func(_ context.Context, _ string, _ string, args []string) error {
+		lookPath: func(name string) (string, error) { return "/usr/local/bin/" + name, nil },
+		runOMP: func(_ context.Context, dir, _ string, args, env []string) error {
+			ompDir = dir
 			ompArgs = append([]string(nil), args...)
+			ompEnv = append([]string(nil), env...)
 			for _, a := range args {
 				if strings.HasPrefix(a, "@") {
 					raw, _ := os.ReadFile(strings.TrimPrefix(a, "@"))
@@ -63,61 +196,93 @@ func TestHousekeeperOpsDefectsWorkAndNotify(t *testing.T) {
 			}
 			return nil
 		},
-		runOMPCapture: func(context.Context, string, string, []string) (string, error) {
-			return "ok", nil
-		},
-		runBot: func(context.Context, *housekeeper.Bot) error {
+		readSkillText: func() (string, error) { return "# Skill\nnever approve or merge", nil },
+		execInteractiveSSH: func(_ context.Context, _ *sshx.Client, remote string) error {
+			interactiveCmds = append(interactiveCmds, remote)
 			return nil
 		},
-		readSkillText: func() (string, error) { return "# Skill\nnever approve or merge", nil },
+		streamSSH: func(_ context.Context, _ *sshx.Client, out, _ io.Writer, remote string) error {
+			streamCmds = append(streamCmds, remote)
+			_, _ = io.WriteString(out, "models ok\n")
+			return nil
+		},
+		prepareWorktree: func(context.Context, string, string, string, []string) (string, func(), error) {
+			return wtDir, func() {}, nil
+		},
+		getenv: func(string) string { return "" },
 	}
 
-	// 1. defects table surfaces unhealthy container and defect card.
+	// 1. shell, login, models, and workstation work delegate to Hub over SSH.
 	var buf bytes.Buffer
+	for _, tc := range [][]string{
+		{"shell"},
+		{"login", "anthropic"},
+		{"models", "find", "minimax"},
+		{"work", "t_2a5edaea", "--model", "zai/glm-5.4"},
+	} {
+		cmd := housekeeperOpsCommand()
+		cmd.SetOut(&buf)
+		cmd.SetArgs(tc)
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("%v failed: %v", tc, err)
+		}
+	}
+	if len(interactiveCmds) != 3 || interactiveCmds[0] != hubHousekeeperShellCmd || !strings.Contains(interactiveCmds[1], "login 'anthropic'") || !strings.Contains(interactiveCmds[2], "work 't_2a5edaea' --model 'zai/glm-5.4'") {
+		t.Fatalf("unexpected SSH interactive commands: %v", interactiveCmds)
+	}
+	if len(streamCmds) != 1 || !strings.Contains(streamCmds[0], "models 'find' 'minimax'") {
+		t.Fatalf("unexpected SSH stream commands: %v", streamCmds)
+	}
+
+	// Invalid provider name rejected before SSH.
 	cmd := housekeeperOpsCommand()
-	cmd.SetOut(&buf)
-	cmd.SetArgs([]string{"defects"})
-	if err := cmd.Execute(); err != nil {
-		t.Fatalf("defects failed: %v", err)
-	}
-	if !strings.Contains(buf.String(), "aitown-hermes") || !strings.Contains(buf.String(), "t_2a5edaea") {
-		t.Fatalf("unexpected defects output:\n%s", buf.String())
-	}
-
-	// 2. work --auto launches omp -p --no-session and sends start notification.
-	repo := t.TempDir()
-	origRepo := flagRepoDir
-	flagRepoDir = repo
-	defer func() { flagRepoDir = origRepo }()
-	sentMsgs = nil
-	cmd = housekeeperOpsCommand()
-	cmd.SetArgs([]string{"work", "--problem", "container hermes parou", "--auto", "--model", "zai/glm-5.4"})
-	if err := cmd.Execute(); err != nil {
-		t.Fatalf("work failed: %v", err)
-	}
-	if !slices.Contains(ompArgs, "-p") || !slices.Contains(ompArgs, "--no-session") || !slices.Contains(ompArgs, "--model") {
-		t.Fatalf("unexpected omp args: %v", ompArgs)
-	}
-	if !strings.Contains(ompTask, "container hermes parou") || !strings.Contains(ompTask, "aitown-hermes") {
-		t.Fatalf("task prompt missing context:\n%s", ompTask)
-	}
-	if len(sentMsgs) != 1 || sentMsgs[0].Event != housekeeper.EventStart {
-		t.Fatalf("expected start notification, got %+v", sentMsgs)
-	}
-
-	// 3. work error emits problem notification.
-	sentMsgs = nil
-	hkOps.runOMP = func(context.Context, string, string, []string) error { return errors.New("exit 1") }
-	cmd = housekeeperOpsCommand()
-	cmd.SetArgs([]string{"work"})
+	cmd.SetArgs([]string{"login", "bad;id"})
 	if err := cmd.Execute(); err == nil {
-		t.Fatal("expected omp failure propagated")
-	}
-	if len(sentMsgs) != 2 || sentMsgs[0].Event != housekeeper.EventStart || sentMsgs[1].Event != housekeeper.EventProblem {
-		t.Fatalf("expected start+problem notifications, got %+v", sentMsgs)
+		t.Fatal("expected invalid provider rejected")
 	}
 
-	// 4. notify --dry-run validates creds without sending or leaking tokens.
+	// 2. logs works both remotely and locally.
+	buf.Reset()
+	cmd = housekeeperOpsCommand()
+	cmd.SetOut(&buf)
+	cmd.SetArgs([]string{"logs", "aitown-hermes", "--tail", "40"})
+	if err := cmd.Execute(); err != nil || !strings.Contains(buf.String(), "log for aitown-hermes") {
+		t.Fatalf("logs failed: %q err=%v", buf.String(), err)
+	}
+	buf.Reset()
+	cmd = housekeeperOpsCommand()
+	cmd.SetOut(&buf)
+	cmd.SetArgs([]string{"logs", "aitown-hermes", "--local"})
+	if err := cmd.Execute(); err != nil || !strings.Contains(buf.String(), "local log aitown-hermes") {
+		t.Fatalf("logs --local failed: %q err=%v", buf.String(), err)
+	}
+
+	// 3. work --local runs omp inside ephemeral worktree with scrubbed env and LocalHub prompt.
+	hkOps.getenv = func(k string) string {
+		if k == envHousekeeperRepoDir {
+			return repo
+		}
+		if k == "CREDENTIALS_DIRECTORY" {
+			return "/run/credentials/hk"
+		}
+		return ""
+	}
+	cmd = housekeeperOpsCommand()
+	cmd.SetArgs([]string{"work", "--problem", "container hermes parou", "--auto", "--local", "--model", "zai/glm-5.4"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("work --local failed: %v", err)
+	}
+	if ompDir != wtDir {
+		t.Fatalf("expected omp cwd %q, got %q", wtDir, ompDir)
+	}
+	if !slices.Contains(ompArgs, "--config") || !strings.Contains(ompTask, "Hub-hosted non-interactive") || !strings.Contains(ompTask, "status --local --json") {
+		t.Fatalf("unexpected local work args/task: %v\n%s", ompArgs, ompTask)
+	}
+	if strings.Contains(strings.Join(ompEnv, "\n"), "TELEGRAM_BOT_TOKEN") || strings.Contains(strings.Join(ompEnv, "\n"), "CREDENTIALS_DIRECTORY") {
+		t.Fatalf("omp env leaked secret vars: %v", ompEnv)
+	}
+
+	// 4. notify --dry-run redacts and never sends.
 	sentMsgs = nil
 	buf.Reset()
 	cmd = housekeeperOpsCommand()
@@ -126,161 +291,198 @@ func TestHousekeeperOpsDefectsWorkAndNotify(t *testing.T) {
 	if err := cmd.Execute(); err != nil {
 		t.Fatalf("notify dry-run failed: %v", err)
 	}
-	if len(sentMsgs) != 0 {
-		t.Fatalf("dry-run must not send Telegram message: %+v", sentMsgs)
-	}
-	if strings.Contains(buf.String(), "fakeTokenValue") || strings.Contains(buf.String(), "abcdefghijklmnop") || !strings.Contains(buf.String(), "não aprova nem faz merge") {
-		t.Fatalf("bad notify dry-run output:\n%s", buf.String())
-	}
-
-	// 5. notify --json sends and prints clean JSON.
-	oldJSON := flagJSON
-	flagJSON = true
-	defer func() { flagJSON = oldJSON }()
-	origStdout := os.Stdout
-	r, w, _ := os.Pipe()
-	os.Stdout = w
-	cmd = housekeeperOpsCommand()
-	cmd.SetArgs([]string{"notify", "--event", "solution", "--title", "fixed"})
-	err := cmd.Execute()
-	_ = w.Close()
-	os.Stdout = origStdout
-	if err != nil {
-		t.Fatalf("notify send failed: %v", err)
-	}
-	var out map[string]any
-	if derr := json.NewDecoder(r).Decode(&out); derr != nil || out["status"] != "sent" {
-		t.Fatalf("unexpected notify JSON: %+v err=%v", out, derr)
-	}
-	// Ensure no temp skill/prompt dirs were left behind in repo.
-	if ents, _ := os.ReadDir(repo); len(ents) != 0 {
-		t.Fatalf("unexpected files written in repo %s: %v", filepath.Base(repo), ents)
+	if len(sentMsgs) != 0 || strings.Contains(buf.String(), "fakeTokenValue") || strings.Contains(buf.String(), "abcdefghijklmnop") {
+		t.Fatalf("bad notify dry-run: %q", buf.String())
 	}
 }
 
-func TestHousekeeperOpsStatusAndBotDryRun(t *testing.T) {
+func TestHousekeeperOpsStatusBotGuardsAndSetup(t *testing.T) {
 	orig := hkOps
 	origJSON := flagJSON
+	origRepo := flagRepoDir
 	defer func() {
 		hkOps = orig
 		flagJSON = origJSON
+		flagRepoDir = origRepo
 	}()
+
+	repo := t.TempDir()
+	flagRepoDir = repo
+	tok := "123456789:" + strings.Repeat("s", 24)
+	ghTok := "github" + "_pat_" + strings.Repeat("p", 24)
+	var (
+		saved    bool
+		cmdReg   bool
+		testSent bool
+		applied  bool
+	)
 
 	hkOps = hkOpsDeps{
 		loadClient: func() (*sshx.Client, string, error) { return &sshx.Client{}, "", nil },
 		runDoctor: func(_ context.Context, _ *sshx.Client, _ string) readiness.Report {
-			return readiness.Report{
-				Healthy: false,
-				Probes: []readiness.Probe{
-					{Target: "hub", Name: "hub-compose", Critical: true, OK: false, Detail: "Remote check failed"},
-				},
-			}
+			return readiness.Report{Healthy: false, Probes: []readiness.Probe{{Target: "hub", Name: "hub-compose", Critical: true, OK: false, Detail: "Remote check failed"}}}
 		},
 		fetchHubPs: func(context.Context, *sshx.Client) ([]housekeeper.ContainerStatus, error) {
-			return []housekeeper.ContainerStatus{
-				{Name: "aitown-caddy", State: "exited", Status: "Exited (255)"},
-			}, nil
+			return []housekeeper.ContainerStatus{{Name: "aitown-caddy", State: "exited", Status: "Exited (255)"}}, nil
+		},
+		fetchLocalStatus: func(_ context.Context, _, _ string) (readiness.Report, error) {
+			return readiness.Report{Healthy: true, Probes: []readiness.Probe{{Target: "hub", Name: "hub-compose", Critical: true, OK: true, Detail: "Verified"}}}, nil
+		},
+		fetchLocalContainers: func(context.Context, string) ([]housekeeper.ContainerStatus, error) {
+			return []housekeeper.ContainerStatus{{Name: "aitown-caddy", State: "running", Status: "Up 1h"}}, nil
 		},
 		resolveCreds: func(context.Context, string) (housekeeper.TelegramCreds, error) {
-			return housekeeper.TelegramCreds{BotToken: "999888:secretBotTokenNeverPrint", ChatID: "-1001234567890", Source: "spoke-alertmanager"}, nil
+			return housekeeper.TelegramCreds{BotToken: tok, ChatID: "-1001234567890", Source: "hub-housekeeper"}, nil
 		},
 		resolveAllowedUsers: func(housekeeper.TelegramCreds) (map[int64]struct{}, error) {
 			return map[int64]struct{}{424242: {}}, nil
 		},
-		lookPath: func(name string) (string, error) { return "/usr/bin/" + name, nil },
-		runBot:   func(context.Context, *housekeeper.Bot) error { t.Fatal("dry-run must not call runBot"); return nil },
+		lookPath: func(name string) (string, error) { return "/usr/local/bin/" + name, nil },
+		runBot:   func(context.Context, *housekeeper.Bot) error { t.Fatal("must not start bot"); return nil },
+		checkNotHermes: func(context.Context, string, string) error {
+			return nil
+		},
+		verifyBotToken: func(_ context.Context, got string) (housekeeper.BotIdentity, error) {
+			if got != tok {
+				t.Fatalf("unexpected bot token")
+			}
+			return housekeeper.BotIdentity{ID: 123, Username: "hk_ops_bot"}, nil
+		},
+		verifyGHToken: func(_ context.Context, _, got string) error {
+			if got != ghTok {
+				t.Fatalf("unexpected gh token")
+			}
+			return nil
+		},
+		discoverChat: func(context.Context, string, time.Duration) (housekeeper.DiscoveredChat, error) {
+			return housekeeper.DiscoveredChat{ChatID: 777888, ChatType: "private", UserID: 777888}, nil
+		},
+		resolveAgeRecip: func(string) (string, error) { return "age1" + strings.Repeat("q", 58), nil },
+		saveHubSecret: func(_ context.Context, r, _ string, in housekeeper.HubSecretInput) (string, error) {
+			saved = true
+			if in.BotToken != tok || in.ChatID != "777888" || in.RepoURL != "https://github.com/org/repo.git" {
+				t.Fatalf("unexpected HubSecretInput: %+v", in)
+			}
+			return filepath.Join(r, housekeeper.HubSecretRelPath), nil
+		},
+		applyHubSecret: func(context.Context, *sshx.Client, string) error {
+			applied = true
+			return nil
+		},
+		registerBotCmds: func(context.Context, string) error {
+			cmdReg = true
+			return nil
+		},
+		sendTelegram: func(context.Context, housekeeper.TelegramCreds, housekeeper.NotifyMessage) error {
+			testSent = true
+			return nil
+		},
+		readTokenPrompt: func(label string) (string, error) {
+			if strings.Contains(label, "GitHub") {
+				return ghTok, nil
+			}
+			return tok, nil
+		},
+		getenv: func(string) string { return "" },
 	}
 
-	// 1. status human output + --strict failure when degraded.
-	flagJSON = false
-	var buf bytes.Buffer
+	// 1. bot without --local refuses to poll on workstation.
 	cmd := housekeeperOpsCommand()
-	cmd.SetOut(&buf)
-	cmd.SetArgs([]string{"status", "--target", "hub"})
-	if err := cmd.Execute(); err != nil {
-		t.Fatalf("status failed: %v", err)
-	}
-	if !strings.Contains(buf.String(), "aitown-caddy") || !strings.Contains(buf.String(), "hub-compose") {
-		t.Fatalf("unexpected status output:\n%s", buf.String())
-	}
-
-	cmd = housekeeperOpsCommand()
-	cmd.SetOut(&buf)
-	cmd.SetArgs([]string{"status", "--strict"})
+	cmd.SetArgs([]string{"bot"})
 	if err := cmd.Execute(); err == nil {
-		t.Fatal("expected status --strict to fail when degraded")
+		t.Fatal("expected bot without --local to fail closed on workstation")
 	}
 
-	// 2. status --json output.
+	// 2. bot --dry-run succeeds without leaking secrets.
 	flagJSON = true
 	origStdout := os.Stdout
 	r, w, _ := os.Pipe()
 	os.Stdout = w
 	cmd = housekeeperOpsCommand()
-	cmd.SetArgs([]string{"status", "--target", "hub"})
+	cmd.SetArgs([]string{"bot", "--dry-run"})
 	err := cmd.Execute()
 	_ = w.Close()
 	os.Stdout = origStdout
 	if err != nil {
-		t.Fatalf("status --json failed: %v", err)
+		t.Fatalf("bot --dry-run failed: %v", err)
 	}
-	var stOut map[string]any
-	if derr := json.NewDecoder(r).Decode(&stOut); derr != nil || stOut["healthy"] != false {
-		t.Fatalf("unexpected status JSON: %+v err=%v", stOut, derr)
+	var rawBuf bytes.Buffer
+	_, _ = rawBuf.ReadFrom(r)
+	for _, leak := range []string{tok, "-1001234567890", "424242"} {
+		if strings.Contains(rawBuf.String(), leak) {
+			t.Fatalf("bot --dry-run leaked %q", leak)
+		}
+	}
+	var botOut map[string]any
+	if derr := json.Unmarshal(rawBuf.Bytes(), &botOut); derr != nil || botOut["status"] != "dry-run" {
+		t.Fatalf("unexpected bot --dry-run JSON: %+v err=%v", botOut, derr)
 	}
 
-	// 3. bot --dry-run human output never leaks token, chat_id, or user ID.
+	// 3. status --local succeeds cleanly.
 	flagJSON = false
+	var buf bytes.Buffer
+	cmd = housekeeperOpsCommand()
+	cmd.SetOut(&buf)
+	cmd.SetArgs([]string{"status", "--local"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("status --local failed: %v", err)
+	}
+
+	// 4. status --strict fails when degraded.
+	cmd = housekeeperOpsCommand()
+	cmd.SetOut(&buf)
+	cmd.SetArgs([]string{"status", "--strict"})
+	if err := cmd.Execute(); err == nil {
+		t.Fatal("expected status --strict failure")
+	}
+
+	// 5. setup --dry-run has zero side effects.
 	buf.Reset()
 	cmd = housekeeperOpsCommand()
 	cmd.SetOut(&buf)
-	cmd.SetArgs([]string{"bot", "--dry-run"})
+	cmd.SetIn(strings.NewReader(tok + "\n"))
+	cmd.SetArgs([]string{"setup", "--token-stdin", "--no-gh-token", "--repo-url", "https://github.com/org/repo.git", "--dry-run"})
 	if err := cmd.Execute(); err != nil {
-		t.Fatalf("bot --dry-run failed: %v", err)
+		t.Fatalf("setup --dry-run failed: %v", err)
 	}
-	for _, leak := range []string{"secretBotTokenNeverPrint", "-1001234567890", "424242"} {
-		if strings.Contains(buf.String(), leak) {
-			t.Fatalf("bot --dry-run leaked %q:\n%s", leak, buf.String())
-		}
-	}
-	for _, want := range []string{"allowed_users=1", "omp_available=true", "/status", "/defects", "/work", "/cancel", "/notify", "/help"} {
-		if !strings.Contains(buf.String(), want) {
-			t.Errorf("bot --dry-run missing %q:\n%s", want, buf.String())
-		}
+	if saved || cmdReg || testSent || applied {
+		t.Fatalf("dry-run performed side effects")
 	}
 
-	// 4. bot --dry-run --json output.
+	// 6. setup --apply encrypts, registers, sends test msg, and applies to Hub.
 	flagJSON = true
 	r, w, _ = os.Pipe()
 	os.Stdout = w
 	cmd = housekeeperOpsCommand()
-	cmd.SetArgs([]string{"bot", "--dry-run"})
+	cmd.SetIn(strings.NewReader(tok + "\n"))
+	cmd.SetArgs([]string{"setup", "--token-stdin", "--no-gh-token", "--repo-url", "https://github.com/org/repo.git", "--apply"})
 	err = cmd.Execute()
 	_ = w.Close()
 	os.Stdout = origStdout
 	if err != nil {
-		t.Fatalf("bot --dry-run --json failed: %v", err)
+		t.Fatalf("setup --apply failed: %v", err)
 	}
-	var rawBuf bytes.Buffer
+	rawBuf.Reset()
 	_, _ = rawBuf.ReadFrom(r)
-	for _, leak := range []string{"secretBotTokenNeverPrint", "-1001234567890", "424242"} {
-		if strings.Contains(rawBuf.String(), leak) {
-			t.Fatalf("bot --dry-run --json leaked %q:\n%s", leak, rawBuf.String())
-		}
+	if strings.Contains(rawBuf.String(), tok) || strings.Contains(rawBuf.String(), "777888") {
+		t.Fatalf("setup --apply leaked secret: %s", rawBuf.String())
 	}
-	var botOut map[string]any
-	if derr := json.Unmarshal(rawBuf.Bytes(), &botOut); derr != nil || botOut["status"] != "dry-run" || botOut["allowed_users_count"] != float64(1) {
-		t.Fatalf("unexpected bot --dry-run JSON: %+v err=%v", botOut, derr)
+	var setupOut map[string]any
+	if derr := json.Unmarshal(rawBuf.Bytes(), &setupOut); derr != nil || setupOut["applied_to_hub"] != true || setupOut["status"] != "configured" {
+		t.Fatalf("unexpected setup JSON: %+v err=%v", setupOut, derr)
+	}
+	if !saved || !cmdReg || !testSent || !applied {
+		t.Fatalf("expected all setup actions completed: saved=%t cmdReg=%t testSent=%t applied=%t", saved, cmdReg, testSent, applied)
 	}
 
-	// 5. Fail closed when allowlist resolution fails.
-	hkOps.resolveAllowedUsers = func(housekeeper.TelegramCreds) (map[int64]struct{}, error) {
-		return nil, errors.New("chat_id is a group/channel")
+	// 7. Reusing Hermes bot token fails closed.
+	hkOps.checkNotHermes = func(context.Context, string, string) error {
+		return errors.New("token matches the Hermes Factory bot")
 	}
-	flagJSON = false
 	cmd = housekeeperOpsCommand()
-	cmd.SetArgs([]string{"bot", "--dry-run"})
+	cmd.SetIn(strings.NewReader(tok + "\n"))
+	cmd.SetArgs([]string{"setup", "--token-stdin", "--no-gh-token"})
 	if err := cmd.Execute(); err == nil {
-		t.Fatal("expected bot --dry-run to fail closed without allowlist")
+		t.Fatal("expected Hermes bot token reuse rejected")
 	}
 }

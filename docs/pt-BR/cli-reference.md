@@ -70,11 +70,14 @@ A implantação completa exige todos os perfis criptografados de `configure secr
 | `aitown tunnel [--target hub\|spoke\|all]` | Abre encaminhamentos SSH autenticados (`127.0.0.1` portas `9119`, `9120`, `8080`, `3000`, `8000`, `3001`). |
 | `aitown repo harden <owner/repo> --provider forgejo\|github` | Impõe proteção de branch, aprovações e status checks obrigatórios (veja [`repo harden`](#aitown-repo-harden)). |
 | `aitown factory sync` / `verify` | Aplica os perfis gerenciados da fábrica Hermes e plugins de governança, ou verifica se há drift entre eles. |
-| `aitown housekeeper status [--target hub\|spoke\|all] [--strict]` | Checa probes de saúde do Hub/Spoke e estado dos containers do Hub via SSH (funciona mesmo com o Hermes fora do ar). |
-| `aitown housekeeper defects [--all]` | Lê cards de defeito da fábrica direto do SQLite do Kanban no Hub (read-only) e lista containers parados no Hub (funciona mesmo com o Hermes fora do ar). |
-| `aitown housekeeper work [defect-id] [--problem "..."] [--auto] [--model <m>] [--no-telegram]` | Inicia o `omp` neste terminal Orca com a skill embarcada `aitown-housekeeper` para diagnosticar incidentes ou corrigir defeitos e abrir PRs (nunca aprova/mergeia). |
-| `aitown housekeeper notify --event start\|problem\|solution\|pr --title "<t>" --body "<b>" [--pr <url>] [--dry-run]` | Envia (ou pré-visualiza) notificação HTML redigida no Telegram reutilizando o bot de alertas de `secrets/spoke-alertmanager.sops.yaml`. |
-| `aitown housekeeper bot [--model <m>] [--poll-timeout 30s] [--work-timeout 30m] [--dry-run]` | Executa o bot de long-polling do Telegram na workstation expondo os comandos 1:1 da CLI (`/status`, `/defects`, `/work`, `/cancel`, `/notify`, `/help`) com allowlist fail-closed de operador (zero containers no Hub). |
+| `aitown housekeeper setup [--token-stdin] [--gh-token-stdin\|--no-gh-token] [--repo-url URL] [--chat-id <id>] [--allowed-users <ids>] [--apply] [--dry-run]` | Valida um token dedicado do `@BotFather` (recusando reutilizar o bot do Hermes) e PAT opcional não-admin do GitHub, criptografa `secrets/hub-housekeeper.sops.yaml`, registra comandos `/` e com `--apply` envia ao Hub e habilita `aitown-housekeeper-bot.service`. |
+| `aitown housekeeper shell` / `login [provider]` / `models [args...]` | Entra na sessão isolada `tmux` + `omp` do `aitown-hk` no Hub, autentica providers exclusivos da Factory ou lista modelos via SSH. |
+| `aitown housekeeper status [--target hub\|spoke\|all] [--strict] [--local]` | Checa probes de saúde do Hub/Spoke e estado dos containers via SSH ou socket local somente leitura no Hub (`--local`). |
+| `aitown housekeeper defects [--all] [--local]` | Lê cards de defeito da fábrica direto do SQLite do Kanban no Hub (read-only) e lista containers parados no Hub. |
+| `aitown housekeeper logs <aitown-container> [--tail 80] [--local]` | Lê tail redigido (1–200 linhas) de um container `aitown-*` gerenciado no Hub. |
+| `aitown housekeeper work [defect-id] [--problem "..."] [--auto] [--model <m>] [--local] [--no-telegram]` | Delega via SSH ao `omp` do `aitown-hk` no Hub (ou executa localmente em worktree efêmera no Hub com `--local`); somente PR (`housekeeper/*`), nunca aprova/mergeia. |
+| `aitown housekeeper notify --event start\|problem\|solution\|pr --title "<t>" --body "<b>" [--pr <url>] [--dry-run]` | Envia (ou pré-visualiza) notificação HTML redigida no Telegram. |
+| `aitown housekeeper bot [--local] [--model <m>] [--poll-timeout 30s] [--work-timeout 30m] [--dry-run]` | Executa o bot 24/7 no Telegram sob `aitown-hk` + `LoadCredential` no Hub (recusa polling fora do modo `--local`/Hub, exceto `--dry-run`). |
 | `aitown skills install [dest]` | Exporta skills operacionais embarcadas (`skills/aitown-*`). |
 
 ## `aitown repo harden`

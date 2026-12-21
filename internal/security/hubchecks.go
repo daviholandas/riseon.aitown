@@ -848,3 +848,141 @@ func asListStrings(v any) []string {
 	}
 	return out
 }
+
+// checkHubHousekeeperIsolation enforces the security boundaries of the Hub-hosted lean Housekeeper (ADR-0013):
+// pinned omp/gh binaries, unprivileged nologin aitown-hk user (zero sudo/docker groups), hardened systemd bot unit
+// with LoadCredential, root:aitown-hk 0660 read-only inspector socket, zero mutating Docker verbs in aitown-hk-inspect,
+// and scrubbed child environment in cmd/aitown/housekeeper_ops.go.
+func checkHubHousekeeperIsolation(r repo) []string {
+	var problems []string
+
+	// 1. Pinned omp and gh artifacts.
+	artDoc, err := r.yamlDoc("security/artifacts.lock.yaml")
+	if err != nil {
+		problems = append(problems, "security/artifacts.lock.yaml unreadable")
+	} else {
+		seen := map[string]bool{}
+		for _, it := range asList(artDoc["artifacts"]) {
+			a := asMap(it)
+			name := str(a["name"])
+			if name != "omp" && name != "gh" {
+				continue
+			}
+			if strings.HasPrefix(str(a["url"]), "https://") && sha256HexRE.MatchString(str(a["sha256"])) {
+				seen[name] = true
+			} else {
+				problems = append(problems, "artifact "+name+" must use https:// and 64-hex sha256")
+			}
+		}
+		for _, req := range []string{"omp", "gh"} {
+			if !seen[req] {
+				problems = append(problems, "security/artifacts.lock.yaml missing pinned artifact "+req)
+			}
+		}
+	}
+
+	// 2. Ansible aitown-hk account boundaries.
+	hkRaw, err := r.read("ansible/roles/hub_ops/tasks/housekeeper.yml")
+	if err != nil {
+		problems = append(problems, "ansible/roles/hub_ops/tasks/housekeeper.yml missing")
+	} else {
+		var tasks []map[string]any
+		if uerr := yaml.Unmarshal([]byte(hkRaw), &tasks); uerr != nil || len(tasks) == 0 {
+			problems = append(problems, "housekeeper.yml invalid YAML task list")
+		} else {
+			foundUser := false
+			foundSudoersAbsent := false
+			for _, t := range tasks {
+				if u := asMap(t["ansible.builtin.user"]); u != nil && str(u["name"]) == "aitown-hk" {
+					foundUser = true
+					if str(u["shell"]) != "/usr/sbin/nologin" {
+						problems = append(problems, "aitown-hk must use /usr/sbin/nologin shell")
+					}
+					for _, g := range asListStrings(u["groups"]) {
+						if g == "docker" || g == "sudo" || g == "ops" || g == "root" {
+							problems = append(problems, "aitown-hk must not join privileged group "+g)
+						}
+					}
+				}
+				if f := asMap(t["ansible.builtin.file"]); f != nil && str(f["path"]) == "/etc/sudoers.d/aitown-hk" && str(f["state"]) == "absent" {
+					foundSudoersAbsent = true
+				}
+			}
+			if !foundUser {
+				problems = append(problems, "housekeeper.yml missing aitown-hk user task")
+			}
+			if !foundSudoersAbsent {
+				problems = append(problems, "housekeeper.yml must ensure /etc/sudoers.d/aitown-hk is absent")
+			}
+		}
+	}
+
+	// 3. Systemd bot unit hardening + LoadCredential.
+	svcRaw, err := r.read("ansible/roles/hub_ops/templates/aitown-housekeeper-bot.service.j2")
+	if err != nil {
+		problems = append(problems, "aitown-housekeeper-bot.service.j2 missing")
+	} else {
+		for _, want := range []string{
+			"User=aitown-hk",
+			"NoNewPrivileges=yes",
+			"CapabilityBoundingSet=",
+			"ProtectSystem=strict",
+			"ProtectHome=yes",
+			"PrivateDevices=yes",
+			"PrivateTmp=yes",
+			"ProtectProc=invisible",
+			"RestrictSUIDSGID=yes",
+			"RestrictNamespaces=yes",
+			"LoadCredential=housekeeper.env:/opt/aitown/hub/housekeeper/.env",
+			"MemoryMax=",
+		} {
+			if !strings.Contains(svcRaw, want) {
+				problems = append(problems, "aitown-housekeeper-bot.service.j2 missing "+want)
+			}
+		}
+	}
+
+	// 4. Socket-activated inspector permissions.
+	sockRaw, err := r.read("ansible/roles/hub_ops/templates/aitown-hk-inspect.socket.j2")
+	if err != nil {
+		problems = append(problems, "aitown-hk-inspect.socket.j2 missing")
+	} else {
+		for _, want := range []string{"SocketMode=0660", "SocketUser=root", "SocketGroup=aitown-hk"} {
+			if !strings.Contains(sockRaw, want) {
+				problems = append(problems, "aitown-hk-inspect.socket.j2 missing "+want)
+			}
+		}
+	}
+
+	// 5. Read-only inspector must never run mutating Docker verbs.
+	inspRaw, err := r.read("ansible/roles/hub_ops/files/aitown-hk-inspect")
+	if err != nil {
+		problems = append(problems, "aitown-hk-inspect missing")
+	} else {
+		mutatingRE := regexp.MustCompile(`\bdocker\s+(exec|run|rm|stop|start|restart|compose|kill|cp)\b`)
+		for _, line := range strings.Split(inspRaw, "\n") {
+			trimmed := strings.TrimSpace(line)
+			if strings.HasPrefix(trimmed, "#") {
+				continue
+			}
+			if m := mutatingRE.FindString(trimmed); m != "" {
+				problems = append(problems, "aitown-hk-inspect contains forbidden mutating command: "+m)
+			}
+		}
+	}
+
+	// 6. CLI child env scrubbing.
+	cliRaw, err := r.read("cmd/aitown/housekeeper_ops.go")
+	if err != nil {
+		problems = append(problems, "cmd/aitown/housekeeper_ops.go missing")
+	} else {
+		if !strings.Contains(cliRaw, "func buildOMPChildEnv(") {
+			problems = append(problems, "cmd/aitown/housekeeper_ops.go missing buildOMPChildEnv")
+		}
+		if strings.Contains(cliRaw, "os.Environ()") {
+			problems = append(problems, "cmd/aitown/housekeeper_ops.go must not inherit os.Environ() into omp child processes")
+		}
+	}
+
+	return problems
+}

@@ -97,6 +97,7 @@ As chaves de API de LLM, o token do bot do Telegram, o token do Woodpecker e a c
 |---|---|---|
 | `ANTHROPIC_API_KEY` | `anthropic` → `https://api.anthropic.com` (`x-api-key`) | `ANTHROPIC_API_KEY=aitown-credential-gateway`, `ANTHROPIC_BASE_URL=…/anthropic` |
 | `OPENAI_API_KEY` | `openai` → `https://api.openai.com` (bearer) | placeholder + `OPENAI_BASE_URL=…/openai/v1` |
+| `KILOCODE_API_KEY` | `kilocode` → `https://api.kilo.ai/api/gateway` (bearer) | placeholder + `KILOCODE_BASE_URL=…/kilocode` |
 | `MINIMAX_API_KEY` | `minimax` → `https://api.minimax.io/anthropic` (bearer, `strip_betas`) | placeholder + `MINIMAX_BASE_URL=…/minimax/anthropic` |
 | `ZAI_API_KEY` | `zai` → `https://api.z.ai` (bearer) | placeholder + `GLM_API_KEY` + `GLM_BASE_URL=…/zai/api/paas/v4` |
 | `GOOGLE_API_KEY` | `google` → `https://generativelanguage.googleapis.com` (`x-goog-api-key`) | placeholders `GOOGLE_API_KEY`/`GEMINI_API_KEY` + `GEMINI_BASE_URL=…/google` |
@@ -153,6 +154,9 @@ A chave do App continua sendo segredo de longa duração; rotacione pelo assiste
 
 Um destino existente vazio permanece bloqueado para recuperação separada; reconectar o App nunca o exclui, recria ou preenche implicitamente. O onboarding é uma ação separada após verificação, e os merges continuam sendo decisões humanas.
 
+## Perfil Opcional do Housekeeper no Hub (`hub-housekeeper`)
+
+O Housekeeper endurecido no Hub ([ADR-0013](../adr/ADR-0013-factory-housekeeper.md)) usa o perfil opcional `hub-housekeeper` (`secrets/hub-housekeeper.sops.yaml`, modelo: `secrets/examples/hub-housekeeper.example.yaml`), transmitido para `/opt/aitown/hub/housekeeper/.env` (`0600 root:root`) e lido estritamente via systemd `LoadCredential` dentro de `aitown-housekeeper-bot.service`. Configure e implante com `./bin/aitown housekeeper setup --apply`. O token do bot do Telegram nunca é repassado para subprocessos `omp` ou `git`.
 
 ## Documentação Relacionada
 

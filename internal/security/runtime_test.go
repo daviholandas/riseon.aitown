@@ -76,8 +76,8 @@ func TestRuntimeEvidence(t *testing.T) {
 	if calls != 2 {
 		t.Fatalf("expected 2 batched SSH calls (hub + spoke), got %d", calls)
 	}
-	// 4 failures: gvisor (extra output), psa-forge (duplicate), psa-products (false), netpol-ci (missing).
-	if rep.Status != "failed" || rep.Failed != 4 || rep.Warnings != 1 || strings.Contains(fmt.Sprint(rep), "private-") {
+	// 5 failures: gvisor (extra output), housekeeper (missing), psa-forge (duplicate), psa-products (false), netpol-ci (missing).
+	if rep.Status != "failed" || rep.Failed != 5 || rep.Warnings != 1 || strings.Contains(fmt.Sprint(rep), "private-") {
 		t.Fatalf("expected sanitized failures and idle worker warning: %+v", rep)
 	}
 
@@ -88,7 +88,7 @@ func TestRuntimeEvidence(t *testing.T) {
 		}
 		return strings.Join([]string{
 			"nftables=true", "gvisor=true", "docker-user=true", "networks=true",
-			"hermes-isolation=true", "gateway=true", "broker=true", "workers=true",
+			"hermes-isolation=true", "gateway=true", "broker=true", "workers=true", "housekeeper=true",
 		}, "\n") + "\n", "", nil
 	}
 	rep = AuditRuntime(context.Background(), client)

@@ -123,3 +123,6 @@
     - aitown-hub-backup.timer
     - aitown-hub-restore-drill.timer
     - aitown-hub-container-metrics.timer
+
+- name: Configure isolated Hub-hosted Housekeeper (ADR-0013)
+  ansible.builtin.import_tasks: housekeeper.yml

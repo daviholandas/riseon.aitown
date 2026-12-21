@@ -118,6 +118,30 @@ func FetchHubContainers(ctx context.Context, client *sshx.Client) ([]ContainerSt
 	return parseContainersTSV(out), nil
 }
 
+// FetchHubLogs returns redacted trailing logs for one managed `aitown-*` Hub container over SSH.
+func FetchHubLogs(ctx context.Context, client *sshx.Client, container string, tail int) (string, error) {
+	if client == nil {
+		return "", fmt.Errorf("SSH client is required")
+	}
+	name := strings.TrimSpace(container)
+	if err := ValidateContainerName(name); err != nil {
+		return "", err
+	}
+	lines, err := ValidateLogLines(tail)
+	if err != nil {
+		return "", err
+	}
+	cmd := fmt.Sprintf(
+		`if sudo -n test -x /usr/local/sbin/aitown-hk-inspect; then sudo -n /usr/local/sbin/aitown-hk-inspect logs %s %d; else sudo -n docker logs --tail %d %s 2>&1; fi`,
+		name, lines, lines, name,
+	)
+	out, err := client.Run(ctx, sshx.TargetHub, cmd)
+	if err != nil {
+		return "", fmt.Errorf("fetch hub logs for %s: %w", name, err)
+	}
+	return Redact(out), nil
+}
+
 func parseDefectsJSON(raw string) ([]Defect, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" || trimmed == "[]" {
