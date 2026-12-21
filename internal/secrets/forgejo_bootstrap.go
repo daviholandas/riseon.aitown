@@ -50,7 +50,7 @@ var forgeBotSpecs = []forgeBotSpec{
 		Email:    "renovate-bot@bots.internal",
 		TokenKey: "RENOVATE_TOKEN",
 		Profile:  "spoke-renovate",
-		Scopes:   []string{"read:repository", "write:repository", "write:issue"},
+		Scopes:   []string{"read:user", "read:organization", "read:repository", "write:repository", "write:issue"},
 	},
 }
 

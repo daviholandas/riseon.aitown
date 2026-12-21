@@ -28,6 +28,11 @@ routes:
     upstream: https://api.openai.com
     credential_env: OPENAI_API_KEY
     inject: bearer
+  # Kilo Code gateway (auxiliary fallback chains). Hermes: KILOCODE_BASE_URL.
+  - name: kilocode
+    upstream: https://api.kilo.ai/api/gateway
+    credential_env: KILOCODE_API_KEY
+    inject: bearer
   # MiniMax (API-key provider `minimax`, Anthropic Messages shape at /anthropic/v1/messages; agent fallback chains).
   # Hermes: MINIMAX_BASE_URL=.../minimax/anthropic (the Anthropic SDK appends /v1/messages) and MINIMAX_API_KEY.
   # MiniMax authenticates with `Authorization: Bearer`. Hermes only sends Bearer for MiniMax base URLs it

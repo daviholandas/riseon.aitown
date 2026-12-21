@@ -1,0 +1,47 @@
+---
+# Housekeeper omp overlay (ADR-0013). Reuses the workstation's global omp provider
+# logins (~/.omp/agent via `omp login`) while pinning deterministic roles, fallbacks,
+# and stateless execution for `aitown housekeeper work` and Telegram `/work`.
+modelRoles:
+  default: minimax-code/MiniMax-M4:high
+  plan: minimax-code/MiniMax-M4:high
+  slow: zai/glm-5.4:high
+  task: minimax-code/MiniMax-M4:high
+  reviewer: zai/glm-5.4:high
+  smol: minimax-code/MiniMax-M3.1-Flash:low
+  tiny: minimax-code/MiniMax-M3.1-Flash:low
+  commit: minimax-code/MiniMax-M3.1-Flash:low
+retry:
+  fallbackChains:
+    default:
+      - zai/glm-5.4:high
+      - openai-codex/gpt-6.1-sol:medium
+    plan:
+      - zai/glm-5.4:high
+      - openai-codex/gpt-6.1-sol:high
+    slow:
+      - minimax-code/MiniMax-M4:max
+      - openai-codex/gpt-6.1-sol:high
+    task:
+      - zai/glm-5.4:high
+      - openai-codex/gpt-6.1-terra:high
+    reviewer:
+      - minimax-code/MiniMax-M4:high
+      - openai-codex/gpt-6.1-sol:high
+    smol:
+      - zai/glm-5.3-flash:low
+      - openai-codex/gpt-6-luna:low
+    tiny:
+      - zai/glm-5.3-flash:low
+      - openai-codex/gpt-6-luna:low
+    commit:
+      - zai/glm-5.3-flash:low
+      - openai-codex/gpt-6-luna:low
+prewalk:
+  enabled: false
+memory:
+  backend: "off"
+autolearn:
+  enabled: false
+startup:
+  showSplash: false

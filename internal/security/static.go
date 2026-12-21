@@ -33,7 +33,7 @@ type egressAllowlistDoc struct {
 
 func yamlUnmarshal(raw string, out any) error { return yaml.Unmarshal([]byte(raw), out) }
 
-// AuditStatic verifies 31 static GitSecOps invariants across Hub, Spoke, Ansible, SOPS, DNS, and Factory files.
+// AuditStatic verifies 32 static GitSecOps invariants across Hub, Spoke, Ansible, SOPS, DNS, and Factory files.
 // Structured inputs (YAML, JSON/HuJSON, Compose, Go source) are parsed and asserted semantically
 // rather than grepped, so comments and look-alike strings cannot satisfy a check.
 func AuditStatic(repoDir string) AuditReport {
@@ -308,6 +308,10 @@ func AuditStatic(repoDir string) AuditReport {
 		checkImagesLockUsed(lock, refs), "all lock entries referenced or explicitly marked indirect")
 	addP("sec-artifacts-lock-crossref", "Dockerfile ARG *_VERSION/*_SHA256 pairs match artifacts.lock.yaml", SeverityHigh,
 		checkArtifactsCrossRef(r), "Dockerfile artifact pins match artifacts.lock.yaml")
+
+	// 32. Hub-hosted Housekeeper isolation (ADR-0013)
+	addP("sec-hub-housekeeper-isolation", "Hub Housekeeper runs as unprivileged aitown-hk with LoadCredential, read-only socket inspector, and scrubbed omp env", SeverityCritical,
+		checkHubHousekeeperIsolation(r), "aitown-hk nologin/no-sudo/no-docker, hardened systemd unit, 0660 root:aitown-hk read-only inspector, pinned omp/gh, scrubbed omp env verified")
 
 	return summarize("static", repoDir, findings)
 }

@@ -575,6 +575,7 @@ func buildFieldValidator(in setup.Input, bufByKey map[string]*string) func(strin
 				"gw_anthropic_api_key",
 				"gw_google_api_key",
 				"gw_openai_api_key",
+				"gw_kilocode_api_key",
 				"gw_minimax_api_key",
 				"gw_zai_api_key",
 			}

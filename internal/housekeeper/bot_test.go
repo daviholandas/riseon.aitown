@@ -277,7 +277,7 @@ func TestBotAuthAndCommands(t *testing.T) {
 
 	waitFor(func() bool { return len(sentMessages) >= 5 }, "initial 5 command replies")
 
-	// Start blocking /work, send concurrent /work (expect busy rejection), then /cancel it.
+	// Start blocking /work (emits Iniciando card), send concurrent /work (expect busy rejection), then /cancel it.
 	enqueue(tgUpdate{UpdateID: 10, Message: &tgMessage{From: &tgUser{ID: operatorID}, Chat: tgChat{ID: chatID}, Date: now.Unix(), Text: "/work t_1"}})
 	select {
 	case req := <-workStarted:
@@ -289,12 +289,12 @@ func TestBotAuthAndCommands(t *testing.T) {
 	}
 
 	enqueue(tgUpdate{UpdateID: 11, Message: &tgMessage{From: &tgUser{ID: operatorID}, Chat: tgChat{ID: chatID}, Date: now.Unix(), Text: "/work t_2"}})
-	waitFor(func() bool { return len(sentMessages) >= 6 }, "busy rejection reply")
+	waitFor(func() bool { return len(sentMessages) >= 7 }, "start card and busy rejection reply")
 
 	enqueue(tgUpdate{UpdateID: 12, Message: &tgMessage{From: &tgUser{ID: operatorID}, Chat: tgChat{ID: chatID}, Date: now.Unix(), Text: "/cancel"}})
-	waitFor(func() bool { return len(sentMessages) >= 8 }, "cancel ack and cancelled outcome")
+	waitFor(func() bool { return len(sentMessages) >= 9 }, "cancel ack and cancelled outcome")
 
-	// Now start a second /work and shut down the bot while it would finish cleanly.
+	// Now start a second /work and let it finish cleanly.
 	enqueue(tgUpdate{UpdateID: 13, Message: &tgMessage{From: &tgUser{ID: operatorID}, Chat: tgChat{ID: chatID}, Date: now.Unix(), Text: "/work t_3"}})
 	select {
 	case req := <-workStarted:
@@ -304,7 +304,7 @@ func TestBotAuthAndCommands(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("timed out waiting for second /work")
 	}
-	waitFor(func() bool { return len(sentMessages) >= 9 }, "second /work completion")
+	waitFor(func() bool { return len(sentMessages) >= 11 }, "second /work start card and completion")
 
 	cancel()
 	select {
@@ -457,5 +457,172 @@ func TestBotShutdownCancelsActiveWork(t *testing.T) {
 		if strings.Contains(l, tok) {
 			t.Fatalf("bot log leaked token: %s", l)
 		}
+	}
+}
+
+func TestBotCallbacksAndInlineKeyboards(t *testing.T) {
+	const (
+		tok        = "777888999:callbackSecretTokenValue"
+		operatorID = int64(515151)
+		chatID     = int64(515151)
+	)
+	now := time.Unix(1766000200, 0)
+
+	var (
+		mu             sync.Mutex
+		answered       []string
+		edited         []map[string]any
+		sent           []map[string]any
+		queuedBatches  [][]tgUpdate
+		statusTargets  []string
+		defectsCalls   int
+		workStarted    = make(chan WorkRequest, 2)
+	)
+	enqueue := func(ups ...tgUpdate) {
+		mu.Lock()
+		queuedBatches = append(queuedBatches, ups)
+		mu.Unlock()
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/setMyCommands"):
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		case strings.HasSuffix(r.URL.Path, "/getUpdates"):
+			mu.Lock()
+			var batch []tgUpdate
+			if len(queuedBatches) > 0 {
+				batch = queuedBatches[0]
+				queuedBatches = queuedBatches[1:]
+			}
+			mu.Unlock()
+			if batch == nil {
+				time.Sleep(15 * time.Millisecond)
+				batch = []tgUpdate{}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "result": batch})
+		case strings.HasSuffix(r.URL.Path, "/answerCallbackQuery"):
+			id, _ := body["callback_query_id"].(string)
+			mu.Lock()
+			answered = append(answered, id)
+			mu.Unlock()
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		case strings.HasSuffix(r.URL.Path, "/editMessageText"):
+			mu.Lock()
+			edited = append(edited, body)
+			mu.Unlock()
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		case strings.HasSuffix(r.URL.Path, "/sendMessage"):
+			mu.Lock()
+			sent = append(sent, body)
+			mu.Unlock()
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	// Unauthorized callbacks must never be answered or executed.
+	enqueue(
+		tgUpdate{UpdateID: 1, CallbackQuery: &tgCallbackQuery{ID: "bad1", From: &tgUser{ID: 999}, Message: &tgMessage{MessageID: 10, Chat: tgChat{ID: chatID}}, Data: "hk:v:status:hub"}},
+		tgUpdate{UpdateID: 2, CallbackQuery: &tgCallbackQuery{ID: "bad2", From: &tgUser{ID: operatorID}, Message: &tgMessage{MessageID: 10, Chat: tgChat{ID: -100}}, Data: "hk:v:defects:open"}},
+		tgUpdate{UpdateID: 3, CallbackQuery: &tgCallbackQuery{ID: "bad3", From: &tgUser{ID: operatorID, IsBot: true}, Message: &tgMessage{MessageID: 10, Chat: tgChat{ID: chatID}}, Data: "hk:w:top"}},
+	)
+	enqueue(
+		tgUpdate{UpdateID: 4, CallbackQuery: &tgCallbackQuery{ID: "ok-home", From: &tgUser{ID: operatorID}, Message: &tgMessage{MessageID: 10, Chat: tgChat{ID: chatID}}, Data: "hk:v:home"}},
+		tgUpdate{UpdateID: 5, CallbackQuery: &tgCallbackQuery{ID: "ok-status", From: &tgUser{ID: operatorID}, Message: &tgMessage{MessageID: 10, Chat: tgChat{ID: chatID}}, Data: "hk:v:status:hub"}},
+		tgUpdate{UpdateID: 6, CallbackQuery: &tgCallbackQuery{ID: "ok-defects", From: &tgUser{ID: operatorID}, Message: &tgMessage{MessageID: 10, Chat: tgChat{ID: chatID}}, Data: "hk:v:defects:open"}},
+		tgUpdate{UpdateID: 7, CallbackQuery: &tgCallbackQuery{ID: "ok-invalid", From: &tgUser{ID: operatorID}, Message: &tgMessage{MessageID: 10, Chat: tgChat{ID: chatID}}, Data: "hk:unknown"}},
+		tgUpdate{UpdateID: 8, CallbackQuery: &tgCallbackQuery{ID: "ok-work", From: &tgUser{ID: operatorID}, Message: &tgMessage{MessageID: 10, Chat: tgChat{ID: chatID}}, Data: "hk:w:id:t_42"}},
+	)
+
+	bot, err := NewBot(BotConfig{
+		Creds:        TelegramCreds{BotToken: tok, ChatID: strconv.FormatInt(chatID, 10)},
+		AllowedUsers: map[int64]struct{}{operatorID: {}},
+		APIBase:      srv.URL,
+		HTTPClient:   srv.Client(),
+		PollTimeout:  time.Second,
+		Now:          func() time.Time { return now },
+		Handlers: BotHandlers{
+			Status: func(_ context.Context, target string) (StatusSnapshot, error) {
+				mu.Lock()
+				statusTargets = append(statusTargets, target)
+				mu.Unlock()
+				return StatusSnapshot{Report: readiness.Report{Healthy: true}}, nil
+			},
+			Defects: func(context.Context, bool) ([]Defect, []ContainerStatus, error) {
+				mu.Lock()
+				defectsCalls++
+				mu.Unlock()
+				return []Defect{{ID: "t_42", Status: "triage", Priority: 1, Title: "DF — test"}}, nil, nil
+			},
+			StartWork: func(_ context.Context, req WorkRequest) (WorkOutcome, error) {
+				workStarted <- req
+				return WorkOutcome{Title: req.DefectID, OutputSummary: "PR aberto em https://github.com/org/repo/pull/99"}, nil
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewBot: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- bot.Run(ctx) }()
+
+	select {
+	case req := <-workStarted:
+		if req.DefectID != "t_42" {
+			t.Fatalf("unexpected callback work req: %+v", req)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for callback /work")
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		nSent := len(sent)
+		mu.Unlock()
+		if nSent >= 2 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("Run error: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	for _, id := range answered {
+		if strings.HasPrefix(id, "bad") {
+			t.Fatalf("unauthorized callback was answered: %v", answered)
+		}
+	}
+	if len(answered) != 5 {
+		t.Fatalf("expected 5 authorized callback answers, got %v", answered)
+	}
+	if len(edited) != 3 {
+		t.Fatalf("expected 3 edited messages (home, status, defects), got %d", len(edited))
+	}
+	for _, e := range edited {
+		if _, ok := e["reply_markup"]; !ok {
+			t.Fatalf("edited message missing reply_markup: %+v", e)
+		}
+	}
+	if len(statusTargets) != 1 || statusTargets[0] != "hub" || defectsCalls != 1 {
+		t.Fatalf("unexpected handler counts: status=%v defects=%d", statusTargets, defectsCalls)
+	}
+	if len(sent) < 2 {
+		t.Fatalf("expected start and completion sendMessage calls, got %d", len(sent))
+	}
+	completionRaw, _ := json.Marshal(sent[len(sent)-1])
+	if !strings.Contains(string(completionRaw), "https://github.com/org/repo/pull/99") || !strings.Contains(string(completionRaw), "Abrir Pull Request") {
+		t.Fatalf("completion message missing PR URL button: %s", string(completionRaw))
 	}
 }

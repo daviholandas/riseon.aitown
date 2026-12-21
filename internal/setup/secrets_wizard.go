@@ -126,6 +126,14 @@ func wave1Inputs(repoRoot string, cfg config.Config, st State) []Input {
 				GroupSummary: gwSummary,
 			},
 			Input{
+				Key:          "gw_kilocode_api_key",
+				Label:        "Kilo Code gateway API key (optional auxiliary fallback)",
+				Help:         "Optional fallback gateway key from https://kilo.ai for auxiliary triage models. Leave empty to skip.",
+				Secret:       true,
+				Group:        groupGateway,
+				GroupSummary: gwSummary,
+			},
+			Input{
 				Key:          "gw_minimax_api_key",
 				Label:        "MiniMax API key (optional agent fallback)",
 				Help:         "Optional pay-per-token key from https://platform.minimax.io for the MiniMax fallback models. Leave empty to skip.",
@@ -510,6 +518,7 @@ func (r *actionRunner) runWave1Secrets(ctx context.Context, cfg config.Config, v
 					"gw_anthropic_api_key":  "ANTHROPIC_API_KEY",
 					"gw_google_api_key":     "GOOGLE_API_KEY",
 					"gw_openai_api_key":     "OPENAI_API_KEY",
+					"gw_kilocode_api_key":   "KILOCODE_API_KEY",
 					"gw_minimax_api_key":    "MINIMAX_API_KEY",
 					"gw_zai_api_key":        "ZAI_API_KEY",
 				}

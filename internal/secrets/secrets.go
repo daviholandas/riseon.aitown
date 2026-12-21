@@ -148,6 +148,15 @@ func Catalog(repoDir string) []Profile {
 			Description: "restic repository, password and S3 credentials for Hub backups",
 		},
 		{
+			Name:        "hub-housekeeper",
+			Target:      "hub",
+			FilePath:    filepath.Join(secDir, "hub-housekeeper.sops.yaml"),
+			RemoteDest:  config.HubStackDir + "/housekeeper/.env",
+			Kind:        "hub-env",
+			Optional:    true,
+			Description: "Optional Hub-hosted Housekeeper bot token, allowlist, repo URL, and PR-only GitHub token (ADR-0013)",
+		},
+		{
 			Name:        "spoke-alertmanager",
 			Target:      "spoke",
 			FilePath:    filepath.Join(secDir, "spoke-alertmanager.sops.yaml"),

@@ -104,7 +104,9 @@ func mutations() []mutation {
 	return []mutation{
 		{name: "malformed artifact checksum", id: "sec-artifacts-lock",
 			edits: []edit{{file: "security/artifacts.lock.yaml", old: `sha256: "46177d4c99440b4c0311b67233823a8e8a2fc09693f6c89af1a7161e152fbfad"`, new: `sha256: "nothex"`}}},
-		{name: "artifacts lock without artifacts", id: "sec-artifacts-lock", extra: func(t *testing.T, d string) { writeFile(t, d, "security/artifacts.lock.yaml", "artifacts: []\n") }},
+		{name: "housekeeper aitown-hk joins docker group", id: "sec-hub-housekeeper-isolation",
+			edits: []edit{{file: "ansible/roles/hub_ops/tasks/housekeeper.yml", old: "groups: []", new: "groups: [docker]"}}},
+		{name: "artifacts lock without artifacts", id: "sec-artifacts-lock", also: []string{"sec-hub-housekeeper-isolation"}, extra: func(t *testing.T, d string) { writeFile(t, d, "security/artifacts.lock.yaml", "artifacts: []\n") }},
 		{name: "invalid image digest", id: "sec-images-lock",
 			edits: []edit{{file: "security/images.lock.yaml", old: "sha256:aed7274ed7007d8be144253978807453391d2b8b3a634ef9a6eb4e720f866239", new: "sha256:short"}}},
 		{name: "broken compose yaml", id: "sec-hub-compose-exists", also: composeAll,
@@ -677,5 +679,31 @@ func TestAuditStaticNodeExporterPrivilegedException(t *testing.T) {
 	writeFile(t, dir, "spoke/clusters/main/monitoring-node.yaml", strings.Replace(nodeExporterFiles(nodeExporterLabels, nodeExporterPod), "    - Egress\n---\n", "    - Egress\n  ingress:\n    - {}\n---\n", 1))
 	if ids := failedIDs(AuditStatic(dir)); strings.Join(ids, ",") != "sec-spoke-netpol-deny" {
 		t.Fatalf("exception without default-deny must fail sec-spoke-netpol-deny, got %v", ids)
+	}
+}
+
+func TestAuditStaticHousekeeperIsolationMutations(t *testing.T) {
+	cases := []struct {
+		name string
+		edit edit
+	}{
+		{name: "aitown-hk joins docker group", edit: edit{file: "ansible/roles/hub_ops/tasks/housekeeper.yml", old: "groups: []", new: "groups: [docker]"}},
+		{name: "aitown-hk gets bash shell", edit: edit{file: "ansible/roles/hub_ops/tasks/housekeeper.yml", old: "shell: /usr/sbin/nologin", new: "shell: /bin/bash"}},
+		{name: "sudoers absence check removed", edit: edit{file: "ansible/roles/hub_ops/tasks/housekeeper.yml", old: "state: absent", new: "state: present"}},
+		{name: "bot loses NoNewPrivileges", edit: edit{file: "ansible/roles/hub_ops/templates/aitown-housekeeper-bot.service.j2", old: "NoNewPrivileges=yes", new: "NoNewPrivileges=no"}},
+		{name: "inspector socket world writable", edit: edit{file: "ansible/roles/hub_ops/templates/aitown-hk-inspect.socket.j2", old: "SocketMode=0660", new: "SocketMode=0666"}},
+		{name: "inspector runs docker exec", edit: edit{file: "ansible/roles/hub_ops/files/aitown-hk-inspect", old: "docker ps -a", new: "docker exec aitown-hermes id #"}},
+		{name: "cli inherits os.Environ()", edit: edit{file: "cmd/aitown/housekeeper_ops.go", old: "env := []string{", new: "env := os.Environ() //"}},
+		{name: "omp artifact removed", edit: edit{file: "security/artifacts.lock.yaml", old: "- name: omp", new: "- name: other-tool"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := copyFixture(t)
+			applyEdit(t, dir, tc.edit)
+			ids := failedIDs(AuditStatic(dir))
+			if !strings.Contains(strings.Join(ids, ","), "sec-hub-housekeeper-isolation") {
+				t.Fatalf("expected sec-hub-housekeeper-isolation to fail for %s, got %v", tc.name, ids)
+			}
+		})
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -29,14 +30,18 @@ const (
 	defectsTimeout     = 30 * time.Second
 	maxStaleAge        = 2 * time.Minute
 	maxDefectList      = 20
+	maxDefectButtons   = 5
 	maxTelegramHTML    = 3900
 )
 
+var prURLInTextRE = regexp.MustCompile(`https?://[^\s<>"')]+/(?:pull|pulls)/\d+`)
+
 // WorkRequest describes a Housekeeper `/work` execution requested via CLI or Telegram.
 type WorkRequest struct {
-	DefectID string
-	Problem  string
-	Model    string
+	DefectID  string
+	Problem   string
+	Model     string
+	OMPConfig string
 }
 
 // WorkOutcome carries the title and trailing output captured from an `omp` run.
@@ -61,6 +66,7 @@ type BotMenuCommand struct {
 // BotMenuCommands returns the Telegram slash-command menu mirroring the CLI 1:1.
 func BotMenuCommands() []BotMenuCommand {
 	return []BotMenuCommand{
+		{Command: "start", Description: "Abrir painel interativo do Housekeeper"},
 		{Command: "status", Description: "Saúde do Hub e Spoke (hub|spoke|all)"},
 		{Command: "defects", Description: "Listar defeitos da fábrica e containers parados"},
 		{Command: "work", Description: "Diagnosticar defeito ou incidente (PR-only)"},
@@ -172,8 +178,16 @@ func NewBot(cfg BotConfig) (*Bot, error) {
 }
 
 type tgUpdate struct {
-	UpdateID int64      `json:"update_id"`
-	Message  *tgMessage `json:"message"`
+	UpdateID      int64            `json:"update_id"`
+	Message       *tgMessage       `json:"message"`
+	CallbackQuery *tgCallbackQuery `json:"callback_query"`
+}
+
+type tgCallbackQuery struct {
+	ID      string     `json:"id"`
+	From    *tgUser    `json:"from"`
+	Message *tgMessage `json:"message"`
+	Data    string     `json:"data"`
 }
 
 type tgMessage struct {
@@ -549,6 +563,13 @@ func (b *Bot) Run(ctx context.Context) error {
 			if u.UpdateID >= offset {
 				offset = u.UpdateID + 1
 			}
+			if u.CallbackQuery != nil {
+				if !b.isAuthorizedCallback(u.CallbackQuery) {
+					continue
+				}
+				b.handleCallback(ctx, u.CallbackQuery)
+				continue
+			}
 			if !b.isAuthorized(u.Message) {
 				continue
 			}
@@ -572,7 +593,7 @@ func (b *Bot) getUpdates(ctx context.Context, offset int64) ([]tgUpdate, error) 
 	payload := map[string]any{
 		"offset":          offset,
 		"timeout":         pollSecs,
-		"allowed_updates": []string{"message"},
+		"allowed_updates": []string{"message", "callback_query"},
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {
@@ -625,6 +646,17 @@ func (b *Bot) isAuthorized(msg *tgMessage) bool {
 	return ok
 }
 
+func (b *Bot) isAuthorizedCallback(cb *tgCallbackQuery) bool {
+	if cb == nil || cb.From == nil || cb.From.IsBot || cb.Message == nil {
+		return false
+	}
+	if strconv.FormatInt(cb.Message.Chat.ID, 10) != strings.TrimSpace(b.cfg.Creds.ChatID) {
+		return false
+	}
+	_, ok := b.cfg.AllowedUsers[cb.From.ID]
+	return ok
+}
+
 func (b *Bot) handleMessage(botCtx context.Context, msg *tgMessage) {
 	text := strings.TrimSpace(msg.Text)
 	if text == "" {
@@ -632,49 +664,105 @@ func (b *Bot) handleMessage(botCtx context.Context, msg *tgMessage) {
 	}
 	cmd, args, ok := ParseBotCommand(text)
 	if !ok {
-		b.replyBestEffort(botCtx, "Use <code>/help</code> para listar os comandos do Housekeeper.")
+		activeLabel, activeElapsed := b.activeSummary()
+		body, kb := formatHomeView(activeLabel, activeElapsed)
+		b.replyBestEffortKB(botCtx, body, kb)
 		return
 	}
 
 	switch cmd {
-	case "start", "help":
-		b.replyBestEffort(botCtx, formatHelpHTML())
+	case "start":
+		activeLabel, activeElapsed := b.activeSummary()
+		body, kb := formatHomeView(activeLabel, activeElapsed)
+		b.replyBestEffortKB(botCtx, body, kb)
+	case "help":
+		body, kb := formatHelpView()
+		b.replyBestEffortKB(botCtx, body, kb)
 	case "status":
-		b.handleStatus(botCtx, args)
+		b.handleStatus(botCtx, args, 0)
 	case "defects":
-		b.handleDefects(botCtx, args)
+		b.handleDefects(botCtx, args, 0)
 	case "work":
-		b.handleWork(botCtx, args)
+		req, err := ParseWorkArgs(args)
+		if err != nil {
+			b.replyBestEffortKB(botCtx, fmt.Sprintf("⚠️ %s\n\nUso: <code>/work [defect-id] [--problem \"...\"] [--model m]</code>", safeHTML(err.Error(), 400)), navRowKB())
+			return
+		}
+		b.startWork(botCtx, req)
 	case "cancel":
 		b.handleCancel(botCtx)
 	case "notify":
 		b.handleNotify(botCtx, args)
 	default:
-		b.replyBestEffort(botCtx, fmt.Sprintf("Comando desconhecido: <code>/%s</code>. Envie <code>/help</code>.", html.EscapeString(clip(cmd, 40))))
+		b.replyBestEffortKB(botCtx, fmt.Sprintf("Comando desconhecido: <code>/%s</code>. Envie <code>/help</code>.", html.EscapeString(clip(cmd, 40))), navRowKB())
 	}
 }
 
-func (b *Bot) handleStatus(botCtx context.Context, rawArgs string) {
+func (b *Bot) handleCallback(botCtx context.Context, cb *tgCallbackQuery) {
+	data := strings.TrimSpace(cb.Data)
+	msgID := cb.Message.MessageID
+
+	switch {
+	case data == "hk:v:home":
+		b.answerBestEffort(botCtx, cb.ID, "")
+		activeLabel, activeElapsed := b.activeSummary()
+		body, kb := formatHomeView(activeLabel, activeElapsed)
+		b.editOrReply(botCtx, msgID, body, kb)
+	case data == "hk:v:help":
+		b.answerBestEffort(botCtx, cb.ID, "")
+		body, kb := formatHelpView()
+		b.editOrReply(botCtx, msgID, body, kb)
+	case data == "hk:v:status:all", data == "hk:v:status:hub", data == "hk:v:status:spoke":
+		target := strings.TrimPrefix(data, "hk:v:status:")
+		b.answerBestEffort(botCtx, cb.ID, "Consultando "+target+"…")
+		b.handleStatus(botCtx, target, msgID)
+	case data == "hk:v:defects:open":
+		b.answerBestEffort(botCtx, cb.ID, "Atualizando defeitos…")
+		b.handleDefects(botCtx, "", msgID)
+	case data == "hk:v:defects:all":
+		b.answerBestEffort(botCtx, cb.ID, "Carregando todos…")
+		b.handleDefects(botCtx, "all", msgID)
+	case data == "hk:w:top":
+		b.answerBestEffort(botCtx, cb.ID, "Iniciando /work…")
+		b.startWork(botCtx, WorkRequest{})
+	case strings.HasPrefix(data, "hk:w:id:"):
+		id := strings.TrimPrefix(data, "hk:w:id:")
+		if ValidateDefectID(id) != nil {
+			b.answerBestEffort(botCtx, cb.ID, "ID de defeito inválido.")
+			return
+		}
+		b.answerBestEffort(botCtx, cb.ID, "Iniciando "+id+"…")
+		b.startWork(botCtx, WorkRequest{DefectID: id})
+	case data == "hk:act:cancel":
+		b.answerBestEffort(botCtx, cb.ID, "Cancelando…")
+		b.handleCancel(botCtx)
+	default:
+		b.answerBestEffort(botCtx, cb.ID, "Ação inválida.")
+	}
+}
+
+func (b *Bot) handleStatus(botCtx context.Context, rawArgs string, editMsgID int64) {
 	target := strings.ToLower(strings.TrimSpace(rawArgs))
 	if target == "" {
 		target = "all"
 	}
 	if target != "all" && target != "hub" && target != "spoke" {
-		b.replyBestEffort(botCtx, "Uso: <code>/status [hub|spoke|all]</code>")
+		b.replyBestEffortKB(botCtx, "Uso: <code>/status [hub|spoke|all]</code>", navRowKB())
 		return
 	}
 	ctx, cancel := context.WithTimeout(botCtx, statusTimeout)
 	defer cancel()
 	snap, err := b.cfg.Handlers.Status(ctx, target)
 	if err != nil {
-		b.replyBestEffort(botCtx, fmt.Sprintf("⚠️ <b>Status falhou</b>: %s", safeHTML(err.Error(), 600)))
+		b.editOrReply(botCtx, editMsgID, fmt.Sprintf("⚠️ <b>Status falhou</b>\n%s\n\n%s", tgSeparator, safeHTML(err.Error(), 600)), navRowKB())
 		return
 	}
 	activeLabel, activeElapsed := b.activeSummary()
-	b.replyBestEffort(botCtx, formatStatusHTML(target, snap, activeLabel, activeElapsed))
+	body, kb := formatStatusView(target, snap, activeLabel, activeElapsed)
+	b.editOrReply(botCtx, editMsgID, body, kb)
 }
 
-func (b *Bot) handleDefects(botCtx context.Context, rawArgs string) {
+func (b *Bot) handleDefects(botCtx context.Context, rawArgs string, editMsgID int64) {
 	trimmed := strings.ToLower(strings.TrimSpace(rawArgs))
 	includeAll := false
 	switch trimmed {
@@ -682,25 +770,21 @@ func (b *Bot) handleDefects(botCtx context.Context, rawArgs string) {
 	case "all", "--all":
 		includeAll = true
 	default:
-		b.replyBestEffort(botCtx, "Uso: <code>/defects [all]</code>")
+		b.replyBestEffortKB(botCtx, "Uso: <code>/defects [all]</code>", navRowKB())
 		return
 	}
 	ctx, cancel := context.WithTimeout(botCtx, defectsTimeout)
 	defer cancel()
 	defs, containers, err := b.cfg.Handlers.Defects(ctx, includeAll)
 	if err != nil {
-		b.replyBestEffort(botCtx, fmt.Sprintf("⚠️ <b>Falha ao ler defeitos</b>: %s", safeHTML(err.Error(), 600)))
+		b.editOrReply(botCtx, editMsgID, fmt.Sprintf("⚠️ <b>Falha ao ler defeitos</b>\n%s\n\n%s", tgSeparator, safeHTML(err.Error(), 600)), navRowKB())
 		return
 	}
-	b.replyBestEffort(botCtx, formatDefectsHTML(defs, containers, includeAll))
+	body, kb := formatDefectsView(defs, containers, includeAll)
+	b.editOrReply(botCtx, editMsgID, body, kb)
 }
 
-func (b *Bot) handleWork(botCtx context.Context, rawArgs string) {
-	req, err := ParseWorkArgs(rawArgs)
-	if err != nil {
-		b.replyBestEffort(botCtx, fmt.Sprintf("⚠️ %s\n\nUso: <code>/work [defect-id] [--problem \"...\"] [--model m]</code>", safeHTML(err.Error(), 400)))
-		return
-	}
+func (b *Bot) startWork(botCtx context.Context, req WorkRequest) {
 	if req.Model == "" && strings.TrimSpace(b.cfg.DefaultModel) != "" {
 		req.Model = strings.TrimSpace(b.cfg.DefaultModel)
 	}
@@ -711,10 +795,17 @@ func (b *Bot) handleWork(botCtx context.Context, rawArgs string) {
 		cur := b.active.label
 		elapsed := b.now().Sub(b.active.startedAt).Round(time.Second)
 		b.mu.Unlock()
-		b.replyBestEffort(botCtx, fmt.Sprintf(
+		kb := InlineKeyboard{
+			{
+				{Text: "🛑 Cancelar /work", CallbackData: "hk:act:cancel"},
+				{Text: "🩺 Status", CallbackData: "hk:v:status:all"},
+			},
+			{{Text: "⬅️ Painel", CallbackData: "hk:v:home"}},
+		}
+		b.replyBestEffortKB(botCtx, fmt.Sprintf(
 			"⏳ Já existe uma execução em andamento (%s, %s).\nUse <code>/cancel</code> para interromper.",
 			safeHTML(cur, 140), elapsed,
-		))
+		), kb)
 		return
 	}
 	runCtx, cancel := context.WithTimeout(botCtx, b.cfg.WorkTimeout)
@@ -726,6 +817,17 @@ func (b *Bot) handleWork(botCtx context.Context, rawArgs string) {
 	b.active = job
 	b.wg.Add(1)
 	b.mu.Unlock()
+
+	startKB := InlineKeyboard{
+		{
+			{Text: "🛑 Cancelar", CallbackData: "hk:act:cancel"},
+			{Text: "🩺 Status", CallbackData: "hk:v:status:all"},
+		},
+	}
+	b.replyBestEffortKB(botCtx, fmt.Sprintf(
+		"🚀 <b>Housekeeper · Iniciando</b>\n%s\n\n<b>Alvo:</b> %s\n<b>Modo:</b> PR-only (<code>--auto</code>, sem mutação ao vivo)",
+		tgSeparator, safeHTML(label, 160),
+	), startKB)
 
 	go func() {
 		defer b.wg.Done()
@@ -744,28 +846,40 @@ func (b *Bot) handleWork(botCtx context.Context, rawArgs string) {
 			title = label
 		}
 		summary := strings.TrimSpace(Redact(outcome.OutputSummary))
+		prURL := extractFirstPRURL(outcome.OutputSummary)
 
 		sendCtx, sendCancel := context.WithTimeout(context.Background(), sendTimeout)
 		defer sendCancel()
+
+		var kb InlineKeyboard
+		if prURL != "" {
+			kb = append(kb, []InlineButton{{Text: "🔀 Abrir Pull Request", URL: prURL}})
+		}
+		kb = append(kb, []InlineButton{
+			{Text: "🩺 Status", CallbackData: "hk:v:status:all"},
+			{Text: "📋 Defeitos", CallbackData: "hk:v:defects:open"},
+			{Text: "⬅️ Painel", CallbackData: "hk:v:home"},
+		})
 
 		var htmlMsg string
 		switch {
 		case runErr == nil:
 			var sb strings.Builder
-			sb.WriteString("✅ <b>Housekeeper — Execução concluída</b> · ")
-			sb.WriteString(safeHTML(title, 180))
+			fmt.Fprintf(&sb, "✅ <b>Housekeeper — Execução concluída</b> · %s\n%s", safeHTML(title, 180), tgSeparator)
 			if summary != "" {
 				sb.WriteString("\n\n")
 				sb.WriteString(safeHTML(tailRunes(summary, 1500), 1500))
 			}
+			if prURL != "" {
+				fmt.Fprintf(&sb, "\n\n🔗 <a href=\"%s\">Abrir Pull Request</a>", html.EscapeString(prURL))
+			}
 			sb.WriteString("\n\n<i>O Housekeeper não aprova nem faz merge de PRs; revise antes de aprovar.</i>")
 			htmlMsg = sb.String()
 		case errors.Is(runErr, context.Canceled) && botCtx.Err() == nil:
-			htmlMsg = fmt.Sprintf("🛑 <b>Housekeeper — Cancelado</b> · %s", safeHTML(title, 180))
+			htmlMsg = fmt.Sprintf("🛑 <b>Housekeeper — Cancelado</b> · %s\n%s", safeHTML(title, 180), tgSeparator)
 		case errors.Is(runErr, context.DeadlineExceeded):
 			var sb strings.Builder
-			sb.WriteString("⚠️ <b>Housekeeper — Timeout</b> · ")
-			sb.WriteString(safeHTML(title, 180))
+			fmt.Fprintf(&sb, "⚠️ <b>Housekeeper — Timeout</b> · %s\n%s", safeHTML(title, 180), tgSeparator)
 			if summary != "" {
 				sb.WriteString("\n\n")
 				sb.WriteString(safeHTML(tailRunes(summary, 1000), 1000))
@@ -782,7 +896,7 @@ func (b *Bot) handleWork(botCtx context.Context, rawArgs string) {
 				Body:  body,
 			})
 		}
-		if err := SendTelegramHTML(sendCtx, b.client, b.apiBase, b.cfg.Creds, clip(htmlMsg, maxTelegramHTML)); err != nil {
+		if err := SendTelegramHTMLWithKeyboard(sendCtx, b.client, b.apiBase, b.cfg.Creds, clip(htmlMsg, maxTelegramHTML), kb); err != nil {
 			b.logf("housekeeper bot: failed to send /work result: %v", err)
 		}
 	}()
@@ -793,23 +907,27 @@ func (b *Bot) handleCancel(botCtx context.Context) {
 	job := b.active
 	b.mu.Unlock()
 	if job == nil {
-		b.replyBestEffort(botCtx, "ℹ️ Nenhuma execução <code>/work</code> em andamento.")
+		b.replyBestEffortKB(botCtx, "ℹ️ Nenhuma execução <code>/work</code> em andamento.", navRowKB())
 		return
 	}
 	job.cancel()
-	b.replyBestEffort(botCtx, fmt.Sprintf("🛑 Cancelando execução: %s", safeHTML(job.label, 160)))
+	b.replyBestEffortKB(botCtx, fmt.Sprintf("🛑 Cancelando execução: %s", safeHTML(job.label, 160)), navRowKB())
 }
 
 func (b *Bot) handleNotify(botCtx context.Context, rawArgs string) {
 	msg, err := ParseNotifyArgs(rawArgs)
 	if err != nil {
-		b.replyBestEffort(botCtx, fmt.Sprintf(
+		b.replyBestEffortKB(botCtx, fmt.Sprintf(
 			"⚠️ %s\n\nExemplos:\n<code>/notify problem Hub caiu | aitown-caddy parado</code>\n<code>/notify --event pr --title \"Fix\" --body \"OK\" --pr \"https://...\"</code>",
 			safeHTML(err.Error(), 300),
-		))
+		), navRowKB())
 		return
 	}
-	b.replyBestEffort(botCtx, FormatTelegramHTML(msg))
+	var kb InlineKeyboard
+	if pr := strings.TrimSpace(msg.PRURL); pr != "" && validPRURL(pr) {
+		kb = InlineKeyboard{{{Text: "🔀 Abrir Pull Request", URL: pr}}}
+	}
+	b.replyBestEffortKB(botCtx, FormatTelegramHTML(msg), kb)
 }
 
 func (b *Bot) cancelActive() {
@@ -831,11 +949,35 @@ func (b *Bot) activeSummary() (string, time.Duration) {
 	return job.label, b.now().Sub(job.startedAt).Round(time.Second)
 }
 
-func (b *Bot) replyBestEffort(ctx context.Context, htmlText string) {
+func (b *Bot) replyBestEffortKB(ctx context.Context, htmlText string, kb InlineKeyboard) {
 	rctx, cancel := context.WithTimeout(ctx, sendTimeout)
 	defer cancel()
-	if err := SendTelegramHTML(rctx, b.client, b.apiBase, b.cfg.Creds, clip(htmlText, maxTelegramHTML)); err != nil && ctx.Err() == nil {
+	if err := SendTelegramHTMLWithKeyboard(rctx, b.client, b.apiBase, b.cfg.Creds, clip(htmlText, maxTelegramHTML), kb); err != nil && ctx.Err() == nil {
 		b.logf("housekeeper bot: sendMessage failed: %v", err)
+	}
+}
+
+func (b *Bot) editOrReply(ctx context.Context, editMsgID int64, htmlText string, kb InlineKeyboard) {
+	if editMsgID > 0 {
+		rctx, cancel := context.WithTimeout(ctx, sendTimeout)
+		err := EditTelegramHTMLWithKeyboard(rctx, b.client, b.apiBase, b.cfg.Creds, editMsgID, clip(htmlText, maxTelegramHTML), kb)
+		cancel()
+		if err == nil {
+			return
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		b.logf("housekeeper bot: editMessageText fallback to sendMessage: %v", err)
+	}
+	b.replyBestEffortKB(ctx, htmlText, kb)
+}
+
+func (b *Bot) answerBestEffort(ctx context.Context, callbackID, toast string) {
+	rctx, cancel := context.WithTimeout(ctx, sendTimeout)
+	defer cancel()
+	if err := AnswerCallbackQuery(rctx, b.client, b.apiBase, b.cfg.Creds, callbackID, toast); err != nil && ctx.Err() == nil {
+		b.logf("housekeeper bot: answerCallbackQuery failed: %v", err)
 	}
 }
 
@@ -855,6 +997,14 @@ func tailRunes(s string, maxRunes int) string {
 	return "…" + string(r[len(r)-(maxRunes-1):])
 }
 
+func extractFirstPRURL(text string) string {
+	cand := strings.TrimRight(prURLInTextRE.FindString(text), ".,;:`)]")
+	if cand != "" && validPRURL(cand) {
+		return cand
+	}
+	return ""
+}
+
 func describeWorkRequest(req WorkRequest) string {
 	switch {
 	case req.DefectID != "":
@@ -866,10 +1016,81 @@ func describeWorkRequest(req WorkRequest) string {
 	}
 }
 
-func formatHelpHTML() string {
-	return strings.Join([]string{
+func navRowKB() InlineKeyboard {
+	return InlineKeyboard{{{Text: "⬅️ Painel", CallbackData: "hk:v:home"}}}
+}
+
+func statusBadge(status string) string {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "triage":
+		return "🟡 TRIAGE"
+	case "todo":
+		return "🔵 TODO"
+	case "ready":
+		return "🟣 READY"
+	case "running":
+		return "⚙️ RUNNING"
+	case "review":
+		return "🔎 REVIEW"
+	case "blocked":
+		return "🔒 BLOCKED"
+	case "done":
+		return "✅ DONE"
+	case "archived":
+		return "📦 ARCHIVED"
+	default:
+		return safeHTML(strings.ToUpper(status), 24)
+	}
+}
+
+func formatHomeView(activeLabel string, activeElapsed time.Duration) (string, InlineKeyboard) {
+	lines := []string{
+		"🛠️ <b>AI Town Housekeeper</b>",
+		tgSeparator,
+	}
+	var kb InlineKeyboard
+	if activeLabel != "" {
+		lines = append(lines,
+			fmt.Sprintf("⚡ <b>Worker:</b> ⚙️ Ativo — %s (<code>%s</code>)", safeHTML(activeLabel, 120), activeElapsed),
+			"",
+			"Use os botões abaixo para acompanhar ou interromper a execução atual.",
+		)
+		kb = InlineKeyboard{
+			{
+				{Text: "🩺 Status", CallbackData: "hk:v:status:all"},
+				{Text: "📋 Defeitos", CallbackData: "hk:v:defects:open"},
+			},
+			{
+				{Text: "🛑 Cancelar /work", CallbackData: "hk:act:cancel"},
+				{Text: "🔄 Atualizar", CallbackData: "hk:v:home"},
+			},
+		}
+	} else {
+		lines = append(lines,
+			"⚡ <b>Worker:</b> 💤 Ocioso · <b>Modo:</b> PR-only (<code>--auto</code>)",
+			"",
+			"Escolha uma ação abaixo ou envie um comando (<code>/status</code>, <code>/defects</code>, <code>/work</code>, <code>/help</code>).",
+		)
+		kb = InlineKeyboard{
+			{
+				{Text: "🩺 Status", CallbackData: "hk:v:status:all"},
+				{Text: "📋 Defeitos", CallbackData: "hk:v:defects:open"},
+			},
+			{
+				{Text: "🔧 Trabalhar Top Defeito", CallbackData: "hk:w:top"},
+				{Text: "❓ Ajuda", CallbackData: "hk:v:help"},
+			},
+		}
+	}
+	return strings.Join(lines, "\n"), kb
+}
+
+func formatHelpView() (string, InlineKeyboard) {
+	text := strings.Join([]string{
 		"🔧 <b>Housekeeper Bot (Orca + omp)</b>",
+		tgSeparator,
 		"",
+		"<code>/start</code> — abrir painel interativo com botões",
 		"<code>/status [hub|spoke|all]</code> — saúde do Hub/Spoke e containers",
 		"<code>/defects [all]</code> — defeitos do Kanban da fábrica no Hub",
 		"<code>/work [id | problema] [--model m]</code> — diagnóstico/fix em modo <code>--auto</code> (somente PR)",
@@ -879,15 +1100,25 @@ func formatHelpHTML() string {
 		"",
 		"<i>Nota: /work nunca muta VPS ao vivo e nunca aprova ou faz merge de PRs.</i>",
 	}, "\n")
+	kb := InlineKeyboard{
+		{
+			{Text: "🩺 Status", CallbackData: "hk:v:status:all"},
+			{Text: "📋 Defeitos", CallbackData: "hk:v:defects:open"},
+			{Text: "⬅️ Painel", CallbackData: "hk:v:home"},
+		},
+	}
+	return text, kb
 }
 
-func formatStatusHTML(target string, snap StatusSnapshot, activeLabel string, activeElapsed time.Duration) string {
+func formatStatusView(target string, snap StatusSnapshot, activeLabel string, activeElapsed time.Duration) (string, InlineKeyboard) {
 	var b strings.Builder
 	if snap.Report.Healthy {
 		fmt.Fprintf(&b, "🟢 <b>Housekeeper Status (%s): Saudável</b>", html.EscapeString(target))
 	} else {
 		fmt.Fprintf(&b, "🔴 <b>Housekeeper Status (%s): Degradado</b>", html.EscapeString(target))
 	}
+	b.WriteByte('\n')
+	b.WriteString(tgSeparator)
 
 	type counts struct{ ok, total int }
 	byTarget := map[string]counts{}
@@ -903,10 +1134,10 @@ func formatStatusHTML(target string, snap StatusSnapshot, activeLabel string, ac
 		}
 		byTarget[p.Target] = c
 	}
-	b.WriteString("\n")
+	b.WriteByte('\n')
 	for _, t := range order {
 		if c, ok := byTarget[t]; ok {
-			fmt.Fprintf(&b, "\n• <b>%s</b>: %d/%d probes OK", t, c.ok, c.total)
+			fmt.Fprintf(&b, "\n• <b>%s</b>: <code>%d/%d</code> probes OK", t, c.ok, c.total)
 		}
 	}
 	if len(failed) > 0 {
@@ -930,22 +1161,38 @@ func formatStatusHTML(target string, snap StatusSnapshot, activeLabel string, ac
 			fmt.Fprintf(&b, "\n- <code>%s</code> (%s: %s)", html.EscapeString(ct.Name), safeHTML(ct.State, 30), safeHTML(ct.Status, 80))
 		}
 	} else if len(snap.Containers) > 0 {
-		fmt.Fprintf(&b, "\n• Containers do Hub: %d/%d running", len(snap.Containers), len(snap.Containers))
+		fmt.Fprintf(&b, "\n• Containers do Hub: <code>%d/%d</code> running", len(snap.Containers), len(snap.Containers))
 	}
 
 	if activeLabel != "" {
-		fmt.Fprintf(&b, "\n\n⏳ <b>/work ativo:</b> %s (%s)", safeHTML(activeLabel, 120), activeElapsed)
+		fmt.Fprintf(&b, "\n\n⏳ <b>/work ativo:</b> %s (<code>%s</code>)", safeHTML(activeLabel, 120), activeElapsed)
 	}
-	return clip(b.String(), maxTelegramHTML)
+
+	kb := InlineKeyboard{
+		{
+			{Text: "🖥️ Hub", CallbackData: "hk:v:status:hub"},
+			{Text: "☸️ Spoke", CallbackData: "hk:v:status:spoke"},
+			{Text: "🌐 Tudo", CallbackData: "hk:v:status:all"},
+		},
+		{
+			{Text: "📋 Defeitos", CallbackData: "hk:v:defects:open"},
+			{Text: "🔄 Atualizar", CallbackData: "hk:v:status:" + target},
+			{Text: "⬅️ Painel", CallbackData: "hk:v:home"},
+		},
+	}
+	if activeLabel != "" {
+		kb = append(kb, []InlineButton{{Text: "🛑 Cancelar /work", CallbackData: "hk:act:cancel"}})
+	}
+	return clip(b.String(), maxTelegramHTML), kb
 }
 
-func formatDefectsHTML(defs []Defect, containers []ContainerStatus, includeAll bool) string {
+func formatDefectsView(defs []Defect, containers []ContainerStatus, includeAll bool) (string, InlineKeyboard) {
 	var b strings.Builder
 	scope := "abertos"
 	if includeAll {
 		scope = "todos"
 	}
-	fmt.Fprintf(&b, "📋 <b>Defeitos da fábrica (%s): %d</b>", scope, len(defs))
+	fmt.Fprintf(&b, "📋 <b>Defeitos da fábrica (%s): %d</b>\n%s", scope, len(defs), tgSeparator)
 
 	var unhealthy []ContainerStatus
 	for _, ct := range containers {
@@ -960,29 +1207,58 @@ func formatDefectsHTML(defs []Defect, containers []ContainerStatus, includeAll b
 		}
 	}
 
+	var kb InlineKeyboard
 	if len(defs) == 0 {
-		b.WriteString("\n\nNenhum card de defeito encontrado.")
-		return b.String()
+		b.WriteString("\n\n✅ Nenhum card de defeito encontrado.")
+	} else {
+		limit := len(defs)
+		if limit > maxDefectList {
+			limit = maxDefectList
+		}
+		b.WriteByte('\n')
+		for _, d := range defs[:limit] {
+			fmt.Fprintf(&b, "\n• <b>P%d</b> %s <code>%s</code>\n  %s",
+				d.Priority,
+				statusBadge(d.Status),
+				html.EscapeString(d.ID),
+				safeHTML(d.Title, 140),
+			)
+		}
+		if len(defs) > limit {
+			fmt.Fprintf(&b, "\n\n<i>…e mais %d card(s).</i>", len(defs)-limit)
+		}
+		b.WriteString("\n\nToque em um botão abaixo ou envie <code>/work &lt;id&gt;</code>.")
+
+		// Attach quick-work buttons for up to 5 open defect cards.
+		added := 0
+		for _, d := range defs {
+			if added >= maxDefectButtons {
+				break
+			}
+			st := strings.ToLower(strings.TrimSpace(d.Status))
+			if st == "done" || st == "archived" {
+				continue
+			}
+			if ValidateDefectID(d.ID) != nil || len("hk:w:id:"+d.ID) > 64 {
+				continue
+			}
+			kb = append(kb, []InlineButton{{Text: "🔧 Trabalhar " + d.ID, CallbackData: "hk:w:id:" + d.ID}})
+			added++
+		}
 	}
 
-	limit := len(defs)
-	if limit > maxDefectList {
-		limit = maxDefectList
+	toggleBtn := InlineButton{Text: "📚 Ver Todos", CallbackData: "hk:v:defects:all"}
+	refreshCB := "hk:v:defects:open"
+	if includeAll {
+		toggleBtn = InlineButton{Text: "📌 Só Abertos", CallbackData: "hk:v:defects:open"}
+		refreshCB = "hk:v:defects:all"
 	}
-	b.WriteString("\n")
-	for _, d := range defs[:limit] {
-		fmt.Fprintf(&b, "\n• P%d [%s] <code>%s</code> — %s",
-			d.Priority,
-			safeHTML(d.Status, 24),
-			html.EscapeString(d.ID),
-			safeHTML(d.Title, 140),
-		)
-	}
-	if len(defs) > limit {
-		fmt.Fprintf(&b, "\n\n<i>…e mais %d card(s).</i>", len(defs)-limit)
-	}
-	b.WriteString("\n\nUse: <code>/work &lt;id&gt;</code>")
-	return clip(b.String(), maxTelegramHTML)
+	kb = append(kb, []InlineButton{
+		toggleBtn,
+		{Text: "🔄 Atualizar", CallbackData: refreshCB},
+		{Text: "⬅️ Painel", CallbackData: "hk:v:home"},
+	})
+	return clip(b.String(), maxTelegramHTML), kb
 }
 
 func sleepContext(ctx context.Context, d time.Duration) bool {

@@ -82,7 +82,7 @@ func BuildManifest(skillsFS fs.FS) Manifest {
 			{Command: "aitown tunnel", Target: "all", Mutates: false, PlanGated: false, Description: "Open authenticated SSH port-forwards to private Hub and Spoke dashboards"},
 			{Command: "aitown repo harden", Target: "workstation", Mutates: true, PlanGated: false, Description: "Apply Forgejo or GitHub branch protection rules"},
 			{Command: "aitown factory sync|verify", Target: "workstation", Mutates: true, PlanGated: false, Description: "Apply or verify the managed Software Factory profiles and governance plugins"},
-			{Command: "aitown housekeeper status|defects|work|notify|bot", Target: "all", Mutates: true, PlanGated: false, Description: "Lean workstation Housekeeper (ADR-0013): check Hub/Spoke status and factory defects over SSH, run omp locally or via a fail-closed Telegram long-polling bot with 1:1 CLI commands (zero Hub containers, PR-only)"},
+			{Command: "aitown housekeeper setup|shell|login|models|status|defects|logs|work|notify|bot", Target: "all", Mutates: true, PlanGated: false, Description: "Lean Hub-hosted Housekeeper (ADR-0013): runs 24/7 on the Hub under unprivileged aitown-hk (no sudo/docker group, systemd LoadCredential, socket-activated read-only inspector), with direct SSH/tmux access (`shell`, `login`, `models`), scrubbed ephemeral worktrees, and PR-only `housekeeper/*` enforcement"},
 		},
 	}
 }
