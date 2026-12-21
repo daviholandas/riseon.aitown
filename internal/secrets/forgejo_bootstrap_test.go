@@ -261,6 +261,9 @@ func TestBootstrapForgejoEndToEndMockAPI(t *testing.T) {
 	if !slices.Equal(botScopes["reviewer-bot"], []string{"read:repository", "write:issue"}) {
 		t.Fatalf("unexpected reviewer-bot scopes: %v", botScopes["reviewer-bot"])
 	}
+	if !slices.Equal(botScopes["renovate-bot"], []string{"read:user", "read:organization", "read:repository", "write:repository", "write:issue"}) {
+		t.Fatalf("unexpected renovate-bot scopes: %v", botScopes["renovate-bot"])
+	}
 	if !slices.Equal(botScopes[importBot], []string{"write:repository"}) {
 		t.Fatalf("unexpected importer scopes: %v", botScopes[importBot])
 	}

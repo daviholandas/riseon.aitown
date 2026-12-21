@@ -1,32 +1,33 @@
 [English](ADR-0013-factory-housekeeper.md) | [Português](../../pt-BR/adr/ADR-0013-factory-housekeeper.md)
 
-# ADR-0013: Factory Housekeeper — Agile Orca + `omp` Operator Agent (Zero Hub Containers)
+# ADR-0013: Factory Housekeeper — Hardened Hub-Hosted `aitown-hk` + `omp` Agent (24/7, Zero Workstation Coupling)
 
-- **Status:** Accepted (supersedes the earlier 5-container Hub daemon design)
-- **Scope:** `skills/aitown-housekeeper/SKILL.md`, `internal/housekeeper/{defects,telegram,prompt,bot}.go`, `cmd/aitown/housekeeper_ops.go`, `.github/CODEOWNERS`
+- **Status:** Accepted (supersedes both the 5-container Hub daemon stack and the workstation-only bot)
+- **Scope:** `ansible/roles/hub_ops/{tasks/housekeeper.yml,files/aitown-hk-inspect,files/aitown-housekeeper-shell,files/aitown-hk-pre-push,templates/aitown-hk-inspect.*,templates/aitown-housekeeper-bot.service.j2}`, `security/artifacts.lock.yaml`, `skills/aitown-housekeeper/SKILL.md`, `factory/config/housekeeper-omp.yaml`, `internal/housekeeper/{defects,inspect,telegram,prompt,bot,setup}.go`, `cmd/aitown/housekeeper_ops.go`, `internal/security/{hubchecks,runtime}.go`, `secrets/examples/hub-housekeeper.example.yaml`, `.github/CODEOWNERS`
 
 ## Context
 
-Factory product agents (`architect-lead`, `engineer`, `reviewer`) must never modify their own guardrails, CI workflows, Hub Compose stack, or Spoke policies. When a product card stalls on a structural defect (`DF — …` on the Hub `factory` Kanban board) or a Hub container crashes (for example `aitown-hermes` or `aitown-caddy`), an outside-in fixer is needed.
+Factory product agents (`architect-lead`, `engineer`, `reviewer`) must never modify their own guardrails, CI workflows, Hub Compose stack, or Spoke policies. When a product card stalls on a structural defect (`DF — …` on the Hub `factory` Kanban board) or a Hub container stops (for example `aitown-hermes` or `aitown-caddy`), an outside-in fixer is needed.
 
-An earlier implementation ran five permanent Hub Compose containers (`housekeeper-api`, `housekeeper-poller`, `housekeeper-gateway`, `housekeeper-egress-proxy`, `housekeeper-scheduler`), a second `sandbox-broker` Unix socket, two extra Hub images, five SOPS profiles, and ~23k LOC of glue and audit mirrors. In practice it had severe flaws:
-- It could **not** recover a crashed `aitown-hermes` container (it had no SSH or Docker access and depended on Hermes' plugin writer to publish defects).
-- It rejected the operator's real workflow: launching `omp` quickly in an Orca terminal (workstation or mobile).
-- It carried heavy unverified complexity (`housekeeper-api` had no egress to `api.github.com`, polling burned retry caps, `/retry` never reset counters).
+Two earlier designs proved unsatisfactory:
+- The **5-container Hub Compose stack** (~23k LOC, 2 extra images, 5 SOPS profiles) could not recover a stopped `aitown-hermes`, had unverified egress flaws, and added heavy maintenance burden.
+- Running the **Telegram bot and `omp` on the operator's workstation** removed Hub overhead but coupled factory incident recovery to the operator's laptop being powered on, collided with the personal `~/.omp/agent` store, and mutated the operator's local checkout.
 
 ## Decision
 
-Replace the 5-container Hub daemon stack with a lean **Orca + `omp` Housekeeper** run from the workstation (or any Orca mobile terminal):
+Run a **lean, security-hardened Housekeeper 24/7 directly on the Hub VPS host** under an isolated unprivileged account (`aitown-hk`), with zero Docker containers added to `hub/compose.yaml` and zero workstation coupling:
 
-1. **Zero Hub containers, zero extra SOPS profiles.** No `housekeeper-*` Compose services, images, networks, volumes, broker sockets, or dedicated static-audit mirrors exist.
-2. **Direct read-only Hub inspection (`internal/housekeeper/defects.go`).** `aitown housekeeper status`, `defects`, and `work` query Hub/Spoke readiness probes and the Hub `factory` Kanban SQLite database read-only directly inside the `aitown-hub_hermes-home` Docker volume over pinned SSH, plus `docker ps -a`. It works **even when `aitown-hermes` is down**.
-3. **Interactive Orca + `omp` by default (`cmd/aitown/housekeeper_ops.go`).** `aitown housekeeper work [defect-id]` or `--problem "<incident>"` launches `omp` with the embedded `skills/aitown-housekeeper/SKILL.md` and live Hub container state (`--auto` runs `omp -p --no-session` and forbids live VPS mutations).
-4. **Telegram notifications and 1:1 bot via the existing alerting bot (`internal/housekeeper/{telegram,bot}.go`).** `aitown housekeeper notify --event start|problem|solution|pr` redacts secrets, escapes HTML, and reuses `secrets/spoke-alertmanager.sops.yaml` (or optional `AITOWN_HOUSEKEEPER_TELEGRAM_BOT_TOKEN` / `AITOWN_HOUSEKEEPER_TELEGRAM_CHAT_ID` env overrides). `aitown housekeeper bot` runs long-polling (`getUpdates`) strictly on the workstation with fail-closed operator allowlisting (`AITOWN_HOUSEKEEPER_TELEGRAM_ALLOWED_USERS`, or a positive private DM `chat_id` by default), exposing `/status`, `/defects`, `/work` (always `--auto`, PR-only, single concurrency lock), `/cancel`, `/notify`, and `/help`.
-5. **PR-only boundary.** The Housekeeper branches `housekeeper/<slug>`, runs `make cli-test`, `make factory-test`, and `./bin/aitown security audit --static --json`, and opens a PR with `gh pr create`. It **never approves or merges**; `.github/CODEOWNERS` and branch protection keep merge authority with the operator.
+1. **Unprivileged host account (`aitown-hk`).** System user with `/usr/sbin/nologin`, **zero** `sudo`, **zero** `docker`/`ops`/`root` groups, and no `age` private key. All toolchains (`omp` v19.8.6, `gh` v2.106.1) are checksum-verified from `security/artifacts.lock.yaml`, plus shared read-only `go` and `uv` symlinked into `/usr/local/bin`.
+2. **Socket-activated strictly read-only inspector (`aitown-hk-inspect.socket`).** `aitown-hk` never invokes `sudo` or touches `/var/run/docker.sock`. Read-only probes (`ps`, `health`, `spoke-health`, `defects`, `defect <id>`, `logs <container> [1..200]` with regex secret redaction) cross `/run/aitown-hk-inspect/inspect.sock` (`0660 root:aitown-hk`). Mutating Docker verbs are structurally forbidden and audited by `sec-hub-housekeeper-isolation`.
+3. **Systemd hardening + `LoadCredential`.** `secrets/hub-housekeeper.sops.yaml` (optional Hub profile in `internal/secrets/secrets.go`) streams to `/opt/aitown/hub/housekeeper/.env` (`0600 root:root`). `aitown-housekeeper-bot.service` reads it strictly through `LoadCredential=housekeeper.env:/opt/aitown/hub/housekeeper/.env` under `NoNewPrivileges=yes`, `CapabilityBoundingSet=`, `ProtectSystem=strict`, `ProtectHome=yes`, `PrivateDevices=yes`, `PrivateTmp=yes`, `ProtectProc=invisible`, `RestrictSUIDSGID=yes`, `RestrictNamespaces=yes`, `MemoryMax=2560M`, and `CPUQuota=100%`.
+4. **Scrubbed `omp` env + ephemeral worktrees + `pre-push` hook.** `buildOMPChildEnv` passes an explicit allowlist environment to `omp` and git — `TELEGRAM_BOT_TOKEN`, `CREDENTIALS_DIRECTORY`, `SOPS_AGE_KEY_FILE`, and unrelated parent variables are never exposed. Every `/work` run executes inside a disposable detached git worktree under `/var/lib/aitown-housekeeper/worktrees/` with a root-owned read-only `pre-push` hook rejecting any push outside `refs/heads/housekeeper/*`.
+5. **Direct workstation & mobile access.** From any workstation or Orca mobile terminal (even when the primary laptop is off), operators attach directly to the Hub's isolated `tmux` + `omp` session via `aitown housekeeper shell` (or `sudo /usr/local/sbin/aitown-housekeeper-shell`), manage Factory-only provider logins with `aitown housekeeper login|models`, or drive the 24/7 Telegram bot (`/start`, `/status`, `/defects`, `/work`, `/cancel`, `/notify`, `/help`).
+6. **PR-only boundary.** The GitHub token validator (`ValidateHousekeeperGHToken`) rejects PATs with `permissions.admin == true`. The Housekeeper never approves or merges PRs; `.github/CODEOWNERS` and branch protection retain merge authority with the operator.
+7. **Continuous audit enforcement.** Static check `sec-hub-housekeeper-isolation` (#32) and runtime probe `rt-hub-housekeeper` (#27) verify the `aitown-hk` boundary on every run.
 
 ## Consequences
 
-- Removed 5 Hub containers, 2 CI images, 5 SOPS profiles, 10 `sec-hk-*` audit checks + 14 shadow fixtures, and >22k LOC of maintenance burden.
-- Incident recovery works even when Hermes or Caddy is stopped.
-- The operator keeps a single fast mental model across workstation and Orca mobile with Telegram updates on `start`, `problem`, `solution`, and `pr`.
-- Background unattended execution while the workstation is completely offline is intentionally traded away in favor of simplicity and live reliability.
+- Zero workstation dependency: Telegram `/work` and incident recovery work 24/7 even when every operator laptop is powered off.
+- Complete isolation between the operator's personal `omp` store / local checkout and the Factory Housekeeper.
+- Zero extra Hub containers and no `docker.sock` or `sudo` granted to any agent account.
+- Live Hub/Spoke mutations remain explicit operator SSH commands (the Housekeeper diagnoses read-only, opens PRs on `housekeeper/*`, and prints exact recovery commands for `ops`).

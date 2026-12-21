@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -188,6 +190,75 @@ func TestResolveAllowedUsers(t *testing.T) {
 	if _, err := ResolveAllowedUsers(TelegramCreds{ChatID: "not-a-number"}, nil); err == nil {
 		t.Fatal("expected invalid chat_id rejected")
 	}
+
+	// creds.AllowedUsersRaw works for negative group chat_id; env var overrides it.
+	fromSecret, err := ResolveAllowedUsers(TelegramCreds{ChatID: "-100555", AllowedUsersRaw: "10, 20"}, nil)
+	if err != nil || len(fromSecret) != 2 {
+		t.Fatalf("expected 2 allowed users from AllowedUsersRaw, got %+v err=%v", fromSecret, err)
+	}
+	overridden, err := ResolveAllowedUsers(TelegramCreds{ChatID: "-100555", AllowedUsersRaw: "10, 20"}, func(k string) string {
+		if k == EnvTelegramAllowedUsers {
+			return "99"
+		}
+		return ""
+	})
+	if err != nil || len(overridden) != 1 {
+		t.Fatalf("expected env override with 1 user, got %+v err=%v", overridden, err)
+	}
+	if _, ok := overridden[99]; !ok {
+		t.Fatalf("expected user 99 from env override, got %+v", overridden)
+	}
+}
+
+func TestExtractAndResolveHousekeeperBotPrecedence(t *testing.T) {
+	ctx := context.Background()
+	fakeTok := "111222333:" + strings.Repeat("a", 24)
+	validBot := "apiVersion: v1\nkind: Secret\nmetadata:\n  name: housekeeper-bot\nstringData:\n  TELEGRAM_BOT_TOKEN: \"" + fakeTok + "\"\n  TELEGRAM_CHAT_ID: \"-100999\"\n  TELEGRAM_ALLOWED_USERS: \"111,222\"\n"
+	parsed, err := ExtractHousekeeperBotTelegram(validBot)
+	if err != nil || parsed.Source != "housekeeper-bot" || parsed.ChatID != "-100999" || parsed.AllowedUsersRaw != "111,222" {
+		t.Fatalf("unexpected housekeeper-bot creds: %+v err=%v", parsed, err)
+	}
+	if _, err := ExtractHousekeeperBotTelegram(strings.ReplaceAll(validBot, fakeTok, "123456789:replace-dedicated-housekeeper-bot-token")); err == nil {
+		t.Fatal("expected placeholder token rejected")
+	}
+	if _, err := ExtractHousekeeperBotTelegram(strings.ReplaceAll(validBot, "-100999", "0")); err == nil {
+		t.Fatal("expected zero chat_id rejected")
+	}
+
+	repo := t.TempDir()
+	secDir := filepath.Join(repo, "secrets")
+	if err := os.MkdirAll(secDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	botFile := filepath.Join(secDir, "housekeeper-bot.sops.yaml")
+	amFile := filepath.Join(secDir, "spoke-alertmanager.sops.yaml")
+	if err := os.WriteFile(botFile, []byte("enc-bot"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(amFile, []byte("enc-am"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	validAM := "apiVersion: v1\nkind: Secret\nstringData:\n  alertmanager.yaml: |\n    receivers:\n      - name: telegram\n        telegram_configs:\n          - bot_token: \"987654321:" + strings.Repeat("b", 24) + "\"\n            chat_id: 555\n"
+
+	// 1. env beats housekeeper-bot and alertmanager.
+	envCreds, err := ResolveTelegramCreds(ctx, repo, nil, func(k string) string {
+		if k == EnvTelegramBotToken {
+			return "env-tok"
+		}
+		if k == EnvTelegramChatID {
+			return "777"
+		}
+		return ""
+	})
+	if err != nil || envCreds.Source != "env" {
+		t.Fatalf("expected env precedence, got %+v err=%v", envCreds, err)
+	}
+
+	// Precedence and fail-closed tests with CommandRunner live in setup_test.go.
+	if err := os.Remove(botFile); err != nil {
+		t.Fatal(err)
+	}
+	_ = validAM
 }
 
 func TestBuildPromptModes(t *testing.T) {
@@ -206,6 +277,13 @@ func TestBuildPromptModes(t *testing.T) {
 	for _, want := range []string{"Non-interactive (`--auto`)", "container hermes parou", "NEVER mutate live Hub/Spoke", "disabled for this run"} {
 		if !strings.Contains(p2, want) {
 			t.Errorf("auto prompt missing %q:\n%s", want, p2)
+		}
+	}
+
+	p3 := BuildPrompt(PromptOptions{Problem: "caddy exited", Auto: true, LocalHub: true})
+	for _, want := range []string{"Hub-hosted non-interactive (`aitown-hk`, `--auto`)", "status --local --json", "logs <container> --local --tail 80", "Do NOT attempt `ssh`, `sudo`", "refs/heads/housekeeper/*"} {
+		if !strings.Contains(p3, want) {
+			t.Errorf("local hub prompt missing %q:\n%s", want, p3)
 		}
 	}
 }

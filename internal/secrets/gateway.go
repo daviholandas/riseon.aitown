@@ -39,6 +39,10 @@ var gatewayBindings = map[string][]envPair{
 		{"OPENAI_API_KEY", CredentialPlaceholder},
 		{"OPENAI_BASE_URL", CredentialGatewayURL + "/openai/v1"},
 	},
+	"KILOCODE_API_KEY": {
+		{"KILOCODE_API_KEY", CredentialPlaceholder},
+		{"KILOCODE_BASE_URL", CredentialGatewayURL + "/kilocode"},
+	},
 	// Hermes' Anthropic SDK appends /v1/messages to the base URL (its own MiniMax default ends in /anthropic).
 	"MINIMAX_API_KEY": {
 		{"MINIMAX_API_KEY", CredentialPlaceholder},

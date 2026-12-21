@@ -37,7 +37,7 @@ const (
 		(.Config.Env | type == "array") and
 		(.Config.Env | index("HTTPS_PROXY=http://aitown-hermes-egress-proxy:3128") != null) and
 		all(.Config.Env[];
-			if test("^(ANTHROPIC_API_KEY|OPENAI_API_KEY|MINIMAX_API_KEY|ZAI_API_KEY|GLM_API_KEY|GOOGLE_API_KEY|GEMINI_API_KEY|AITOWN_WOODPECKER_TOKEN|FIRECRAWL_API_KEY)=")
+			if test("^(ANTHROPIC_API_KEY|OPENAI_API_KEY|KILOCODE_API_KEY|MINIMAX_API_KEY|ZAI_API_KEY|GLM_API_KEY|GOOGLE_API_KEY|GEMINI_API_KEY|AITOWN_WOODPECKER_TOKEN|FIRECRAWL_API_KEY)=")
 			then endswith("=aitown-credential-gateway") and (split("=") | length == 2)
 			elif startswith("TELEGRAM_BOT_TOKEN=") then . == "TELEGRAM_BOT_TOKEN=0:aitown-credential-gateway"
 			else true end))`
@@ -190,6 +190,30 @@ func AuditRuntime(ctx context.Context, client *sshx.Client) AuditReport {
 if [ -z "$ids" ]; then echo idle; exit 0; fi
 set -f
 ` + jqProbeBody("sudo -n docker inspect --type container $ids", workerGuard),
+		},
+		{
+			id:    "housekeeper",
+			title: "Hub Housekeeper aitown-hk account, read-only inspector socket, and systemd hardening",
+			body: `id aitown-hk >/dev/null 2>&1 || exit 1
+groups=$(id -nG aitown-hk) || exit 1
+! printf '%s\n' "$groups" | tr ' ' '\n' | grep -Ex '(docker|sudo|ops|root)' >/dev/null || exit 1
+[ "$(getent passwd aitown-hk | cut -d: -f7)" = "/usr/sbin/nologin" ] || exit 1
+[ ! -e /etc/sudoers.d/aitown-hk ] || exit 1
+[ "$(sudo -n stat -c '%a %U:%G' /var/lib/aitown-housekeeper)" = "700 aitown-hk:aitown-hk" ] || exit 1
+if sudo -n test -d /opt/aitown/hub/housekeeper; then
+  [ "$(sudo -n stat -c '%a %U:%G' /opt/aitown/hub/housekeeper)" = "700 root:root" ] || exit 1
+fi
+if sudo -n test -f /opt/aitown/hub/housekeeper/.env; then
+  [ "$(sudo -n stat -c '%a %U:%G' /opt/aitown/hub/housekeeper/.env)" = "600 root:root" ] || exit 1
+fi
+sudo -n systemctl is-active --quiet aitown-hk-inspect.socket || exit 1
+[ "$(sudo -n stat -c '%a %U:%G' /run/aitown-hk-inspect/inspect.sock)" = "660 root:aitown-hk" ] || exit 1
+if sudo -n systemctl is-active --quiet aitown-housekeeper-bot.service; then
+  [ "$(sudo -n systemctl show -p NoNewPrivileges --value aitown-housekeeper-bot.service)" = "yes" ] || exit 1
+  [ "$(sudo -n systemctl show -p ProtectSystem --value aitown-housekeeper-bot.service)" = "strict" ] || exit 1
+  [ "$(sudo -n systemctl show -p User --value aitown-housekeeper-bot.service)" = "aitown-hk" ] || exit 1
+fi
+echo true`,
 		},
 	}
 

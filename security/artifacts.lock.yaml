@@ -61,4 +61,11 @@ artifacts:
     url: "https://downloads.claude.ai/claude-code-releases/2.1.346/linux-x64/claude"
     sha256: "b76dfbed1b73751a5485bb8d44ea15325854909ac82010a77143b6210c220d06"
 
+  # Pinned oh-my-pi (omp) standalone Linux x64 binary installed on the Hub host by hub_ops
+  # for the isolated `aitown-hk` Housekeeper account (ADR-0013).
+  - name: omp
+    version: "19.8.6"
+    url: "https://github.com/can1357/oh-my-pi/releases/download/v19.8.6/omp-linux-x64"
+    sha256: "db61442cb892ff15771242432255121a56adc16f8204dbe0f4fd8dc042e36d14"
+
 blocked: []

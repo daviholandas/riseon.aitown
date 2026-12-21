@@ -1,0 +1,15 @@
+[Unit]
+Description=AI Town read-only Housekeeper inspector (per-connection)
+After=docker.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/aitown-hk-inspect --stdio
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+TimeoutStartSec=30s
+MemoryMax=256M
+ProtectHome=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6

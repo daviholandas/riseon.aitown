@@ -210,6 +210,7 @@ func TestDayTwoProfilesHaveExamples(t *testing.T) {
 	want := map[string]struct{ dest, example string }{
 		"hub-monitoring":         {"/opt/aitown/hub/monitoring/.env", "hub-monitoring.example.yaml"},
 		"hub-backup":             {"/opt/aitown/hub/backup/.env", "hub-backup.example.yaml"},
+		"hub-housekeeper":        {"/opt/aitown/hub/housekeeper/.env", "hub-housekeeper.example.yaml"},
 		"hub-credential-gateway": {"/opt/aitown/hub/credential-gateway/.env", "hub-credential-gateway.example.yaml"},
 		"hub-hermes-env":         {"/opt/aitown/hub/hermes/.env", "hermes-runtime.example.yaml"},
 		"spoke-alertmanager":     {"monitoring/alertmanager-config", "spoke-alertmanager.example.yaml"},
@@ -313,19 +314,16 @@ func TestCredentialGatewayProfileRejectsUnroutedKeys(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "AITOWN_FORGEJO_ENGINEER_TOKEN") {
 		t.Fatalf("expected rejection of an unrouted key, got %v", err)
 	}
-	// The retired Kilo Code gateway has no route: a leftover key must fail the apply, never sit unused.
-	_, err = HermesGatewayEnv("apiVersion: v1\nkind: Secret\nstringData:\n  KILOCODE_API_KEY: x\n")
-	if err == nil || !strings.Contains(err.Error(), "KILOCODE_API_KEY") {
-		t.Fatalf("expected rejection of the retired KILOCODE_API_KEY, got %v", err)
-	}
 }
 
-func TestMiniMaxAndZaiGatewayBindings(t *testing.T) {
-	env, err := HermesGatewayEnv("apiVersion: v1\nkind: Secret\nstringData:\n  MINIMAX_API_KEY: minimax-real-key\n  ZAI_API_KEY: zai-real-key\n")
+func TestMiniMaxZaiAndKiloCodeGatewayBindings(t *testing.T) {
+	env, err := HermesGatewayEnv("apiVersion: v1\nkind: Secret\nstringData:\n  KILOCODE_API_KEY: kilo-real-key\n  MINIMAX_API_KEY: minimax-real-key\n  ZAI_API_KEY: zai-real-key\n")
 	if err != nil {
 		t.Fatalf("HermesGatewayEnv: %v", err)
 	}
 	for _, want := range []string{
+		"KILOCODE_API_KEY=" + CredentialPlaceholder,
+		"KILOCODE_BASE_URL=" + CredentialGatewayURL + "/kilocode",
 		"MINIMAX_API_KEY=" + CredentialPlaceholder,
 		"MINIMAX_BASE_URL=" + CredentialGatewayURL + "/minimax/anthropic",
 		"ZAI_API_KEY=" + CredentialPlaceholder,
@@ -336,7 +334,7 @@ func TestMiniMaxAndZaiGatewayBindings(t *testing.T) {
 			t.Errorf("Hermes env missing %q:\n%s", want, env)
 		}
 	}
-	if strings.Contains(env, "minimax-real-key") || strings.Contains(env, "zai-real-key") {
+	if strings.Contains(env, "kilo-real-key") || strings.Contains(env, "minimax-real-key") || strings.Contains(env, "zai-real-key") {
 		t.Errorf("Hermes env contains a real credential:\n%s", env)
 	}
 }

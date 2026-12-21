@@ -10,6 +10,7 @@
 /cmd/aitown/housekeeper_ops.go           @daviholandas
 /internal/housekeeper/**                 @daviholandas
 /skills/aitown-housekeeper/**            @daviholandas
+/factory/config/housekeeper-omp.yaml     @daviholandas
 
 # Sandbox broker (hosts the housekeeper policy profile), credential gateway and egress policy.
 /cmd/sandbox-broker/**                   @daviholandas
