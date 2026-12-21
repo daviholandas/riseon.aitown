@@ -125,7 +125,8 @@ def test_docker_gvisor_environment_http_lifecycle(monkeypatch):
     assert create_body["task_id"] == "card-42"
     assert create_body["image"] == "aitown/sandbox-base:1.0.0"
     exec_body = requests[1][2]
-    assert exec_body["command"] == ["bash", "-lc", "echo hello"]
+    assert exec_body["command"][:2] == ["bash", "-lc"]
+    assert "echo hello" in exec_body["command"][2]
     assert exec_body["workdir"] == "/workspaces/card-42"
 
 
@@ -175,32 +176,158 @@ def test_exec_timeouts_are_clamped_and_socket_timeout_covers_kill_window(monkeyp
     assert calls[-1]["timeout"] > 1800
 
 
-def test_docker_gvisor_normalizes_root_workdir_without_rewriting_other_paths(monkeypatch):
-    mod = _load_sandbox_module(monkeypatch)
-    calls: list[dict] = []
+TASK_WORKDIR = "/workspaces/card-42"
+HOST_WORKSPACE = "/var/lib/aitown/hermes-home/kanban/workspaces/card-42"
 
+
+def _fake_broker(calls: list[dict], *, stdout: str = "", stderr: str = "", exit_code: int = 0):
     class FakeBroker:
         def is_available(self):
             return True
 
         def request(self, method, path, payload=None, timeout=60.0):
-            calls.append({"method": method, "path": path, "payload": payload})
+            calls.append({"method": method, "path": path, "payload": payload, "timeout": timeout})
             if path == "/v1/sandboxes":
                 return 201, {"id": "sbx-42"}
-            return 200, {"stdout": "", "stderr": "", "exit_code": 0}
+            return 200, {"stdout": stdout, "stderr": stderr, "exit_code": exit_code}
 
-    env = mod.DockerGVisorEnvironment("/workspaces", 60, task_id="card-42", broker=FakeBroker(), env={})
-    assert env.cwd == "/workspaces/card-42"
+    return FakeBroker()
 
-    env.execute("echo hi", cwd="/workspaces")
-    assert calls[-1]["payload"]["workdir"] == "/workspaces/card-42"
 
-    env.execute("echo hi", cwd="/workspaces/")
-    assert calls[-1]["payload"]["workdir"] == "/workspaces/card-42"
+@pytest.mark.parametrize(
+    "raw_cwd,host_cwd,expected",
+    [
+        (None, None, TASK_WORKDIR),
+        ("/workspaces", None, TASK_WORKDIR),
+        ("/workspaces/", None, TASK_WORKDIR),
+        ("/workspaces/.", None, TASK_WORKDIR),
+        ("/workspaces//", None, TASK_WORKDIR),
+        ("repo", None, f"{TASK_WORKDIR}/repo"),
+        (f"{TASK_WORKDIR}/repo", None, f"{TASK_WORKDIR}/repo"),
+        ("..", None, TASK_WORKDIR),
+        ("~", None, TASK_WORKDIR),
+        ("/etc", None, TASK_WORKDIR),
+        ("/workspaces/other-task", None, TASK_WORKDIR),
+        (HOST_WORKSPACE, HOST_WORKSPACE, TASK_WORKDIR),
+        (f"{HOST_WORKSPACE}/repo", HOST_WORKSPACE, f"{TASK_WORKDIR}/repo"),
+        (f"{HOST_WORKSPACE}/repo", None, TASK_WORKDIR),
+    ],
+)
+def test_exec_workdir_is_always_inside_the_task_workspace(monkeypatch, raw_cwd, host_cwd, expected):
+    mod = _load_sandbox_module(monkeypatch)
+    calls: list[dict] = []
+    env = mod.DockerGVisorEnvironment(
+        "/workspaces",
+        60,
+        task_id="card-42",
+        broker=_fake_broker(calls),
+        env={},
+        host_cwd=host_cwd,
+    )
+    env.execute("echo hi", cwd=raw_cwd)
 
-    env.execute("echo hi", cwd="/workspaces/card-42/sub")
-    assert calls[-1]["payload"]["workdir"] == "/workspaces/card-42/sub"
+    workdir = calls[-1]["payload"]["workdir"]
+    assert workdir == expected
+    assert workdir == TASK_WORKDIR or workdir.startswith(TASK_WORKDIR + "/")
+    assert ".." not in workdir.split("/")
 
-    # Cross-task paths must NOT be silently rewritten; the broker rejects them fail-closed.
-    env.execute("echo hi", cwd="/workspaces/other")
-    assert calls[-1]["payload"]["workdir"] == "/workspaces/other"
+
+def test_execute_reports_observed_cwd_and_strips_the_marker_line(monkeypatch):
+    mod = _load_sandbox_module(monkeypatch)
+    calls: list[dict] = []
+    marker = mod._CWD_MARKER
+    observed = f"{TASK_WORKDIR}/repo"
+    stdout = f"hello\n\n{marker}{observed}{marker}\n"
+    env = mod.DockerGVisorEnvironment(
+        "/workspaces",
+        60,
+        task_id="card-42",
+        broker=_fake_broker(calls, stdout=stdout, stderr="warn-err", exit_code=7),
+        env={},
+    )
+
+    res = env.execute("cd repo && echo hello")
+
+    assert res == {
+        "output": "hello\n\nwarn-err",
+        "returncode": 7,
+        "cwd": observed,
+        "cwd_observed": True,
+    }
+    assert marker not in res["output"]
+    assert env.cwd == observed
+
+    script = calls[-1]["payload"]["command"][2]
+    assert calls[-1]["payload"]["command"][:2] == ["bash", "-lc"]
+    assert f"builtin cd -- {TASK_WORKDIR} || exit 126" in script
+    assert "cd repo && echo hello" in script
+    assert marker in script
+
+
+def test_environment_and_providers_expose_and_forward_host_cwd(monkeypatch):
+    mod = _load_sandbox_module(monkeypatch)
+    monkeypatch.setattr(mod, "resolve_sandbox_role", lambda env=None: "")
+    monkeypatch.setattr(mod, "BrokerClient", lambda *args, **kwargs: _fake_broker([]))
+
+    env = mod.DockerGVisorEnvironment(
+        "/workspaces", 60, task_id="card-42", broker=_fake_broker([]), env={}, host_cwd=HOST_WORKSPACE
+    )
+    assert env.host_cwd == HOST_WORKSPACE
+    assert env.host_cwd_mount == TASK_WORKDIR
+
+    plain = mod.DockerGVisorEnvironment("/workspaces", 60, task_id="card-42", broker=_fake_broker([]), env={})
+    assert plain.host_cwd is None
+    assert plain.host_cwd_mount == TASK_WORKDIR
+
+    direct = mod.DockerGVisorProvider().create_environment(
+        cwd=HOST_WORKSPACE, timeout=30, task_id="card-42", host_cwd=HOST_WORKSPACE
+    )
+    assert direct.host_cwd == HOST_WORKSPACE
+
+    container = mod.ContainerSandboxProvider(execution_cfg={"sandbox_mode": "docker-gvisor"}).create_environment(
+        cwd=HOST_WORKSPACE, timeout=30, task_id="card-42", host_cwd=HOST_WORKSPACE
+    )
+    assert container.host_cwd == HOST_WORKSPACE
+
+    seen: dict = {}
+
+    class Delegate:
+        def create_environment(self, **kwargs):
+            seen["kwargs"] = kwargs
+            return "delegated"
+
+    def resolver(name):
+        seen["name"] = name
+        return Delegate()
+
+    delegated = mod.ContainerSandboxProvider(provider_resolver=resolver).create_environment(
+        cwd="/workspaces", timeout=30, task_id="card-42", host_cwd=HOST_WORKSPACE
+    )
+    assert delegated == "delegated"
+    assert seen["name"] == "docker-gvisor"
+    assert seen["kwargs"]["host_cwd"] == HOST_WORKSPACE
+
+
+def test_environment_constructs_without_hermes_terminal_tool(monkeypatch):
+    mod = _load_sandbox_module(monkeypatch)
+    monkeypatch.delitem(sys.modules, "tools", raising=False)
+    monkeypatch.delitem(sys.modules, "tools.terminal_tool", raising=False)
+
+    env = mod.DockerGVisorEnvironment(
+        "/workspaces", 60, task_id="card-42", broker=_fake_broker([]), env={}
+    )
+    assert env.sandbox_id == "sbx-42"
+
+
+def test_session_cwd_is_seeded_when_hermes_terminal_tool_is_available(monkeypatch):
+    mod = _load_sandbox_module(monkeypatch)
+    recorded: list[tuple[str, str]] = []
+    terminal_tool = types.ModuleType("tools.terminal_tool")
+    terminal_tool.session_cwd_key = lambda task_id: f"session:{task_id}"
+    terminal_tool.record_session_cwd = lambda key, cwd: recorded.append((key, cwd))
+    monkeypatch.setitem(sys.modules, "tools", types.ModuleType("tools"))
+    monkeypatch.setitem(sys.modules, "tools.terminal_tool", terminal_tool)
+
+    mod.DockerGVisorEnvironment("/workspaces", 60, task_id="card-42", broker=_fake_broker([]), env={})
+
+    assert recorded == [("session:card-42", TASK_WORKDIR)]
