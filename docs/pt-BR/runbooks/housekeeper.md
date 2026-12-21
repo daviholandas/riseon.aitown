@@ -55,7 +55,7 @@ O Housekeeper do Hub mantém seu **próprio** cofre isolado do `omp` em `/var/li
 ./bin/aitown housekeeper models find minimax
 ```
 
-`factory/config/housekeeper-omp.yaml` fixa papéis determinísticos, fallbacks entre providers (`minimax-code` → `zai` → `openai-codex`) e execução stateless (`prewalk: false`, `memory: off`, `autolearn: false`).
+`factory/config/housekeeper-omp.yaml` fixa papéis determinísticos e fallbacks mútuos exclusivamente entre `minimax-code` e `zai`, execução stateless (`memory.backend: "off"`, `autolearn.enabled: false`, `prewalk.enabled: false`), e limites de segurança e recursos para a VPS do Hub (`browser`/`computer`/`fetch`/`web_search`/`lsp`/`eval.autoProvision`/`telemetry.otlpExportEnabled`/`task.isolation` desligados, `task.maxConcurrency: 2`, `task.workerThreads: 2`, `astGrep`/`astEdit`/`security`/`bash.gitGuard`/`bashInterceptor`/`edit.enforceSeenLines`/`tools.abortOnFabricatedResult` ligados, `compaction.enabled: true`).
 
 ## Acesso Direto (Workstation e Mobile, Mesmo com Notebook Desligado)
 
