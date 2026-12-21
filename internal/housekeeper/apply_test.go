@@ -2,11 +2,13 @@ package housekeeper
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -150,5 +152,161 @@ func TestApplyQuerySocketRoundTrip(t *testing.T) {
 	text := FormatApplyReportText(applied)
 	if !strings.Contains(text, "status: applied") || !strings.Contains(text, "Health OK: true") {
 		t.Fatalf("unexpected formatted report:\n%s", text)
+	}
+}
+
+func TestAitownHKApplyScriptEndToEnd(t *testing.T) {
+	bashBin, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash unavailable")
+	}
+	gitBin, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git unavailable")
+	}
+	if _, err := exec.LookPath("jq"); err != nil {
+		t.Skip("jq unavailable")
+	}
+
+	tmp := t.TempDir()
+	optRepo := filepath.Join(tmp, "opt-aitown")
+	deployRepo := filepath.Join(tmp, "deploy-repo")
+	stateDir := filepath.Join(tmp, "apply-state")
+	hkRepo := filepath.Join(tmp, "hk-repo")
+	origin := filepath.Join(tmp, "origin.git")
+	seed := filepath.Join(tmp, "seed")
+	envFile := filepath.Join(tmp, "housekeeper.env")
+	inspectStub := filepath.Join(tmp, "inspect-stub")
+	scriptCopy := filepath.Join(tmp, "aitown-hk-apply")
+
+	for _, d := range []string{optRepo, stateDir} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(inspectStub, []byte("#!/usr/bin/env bash\nprintf 'docker-engine=true\\ngvisor-runsc=true\\ntailscale=true\\nhub-compose=true\\n'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	raw, err := os.ReadFile(filepath.Join("..", "..", "ansible", "roles", "hub_ops", "files", "aitown-hk-apply"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Redirect only host paths and allow file:// in this scratch copy (real script keeps https:// only).
+	patched := string(raw)
+	for old, nw := range map[string]string{
+		`OPT_REPO="/opt/aitown"`:                       `OPT_REPO="` + optRepo + `"`,
+		`DEPLOY_REPO="/var/lib/aitown/deploy-repo"`:    `DEPLOY_REPO="` + deployRepo + `"`,
+		`STATE_DIR="/var/lib/aitown/apply-state"`:      `STATE_DIR="` + stateDir + `"`,
+		`HK_REPO="/var/lib/aitown-housekeeper/repo"`:   `HK_REPO="` + hkRepo + `"`,
+		`/usr/local/sbin/aitown-hk-inspect`:            inspectStub,
+		`^https://[^@[:space:]]+$`:                     `^(https|file)://[^@[:space:]]+$`,
+		`install -d -m 0700 -o root -g root`:           `install -d -m 0700`,
+		`/usr/bin/git`:                                 gitBin,
+	} {
+		if !strings.Contains(patched, old) {
+			t.Fatalf("expected anchor %q in aitown-hk-apply", old)
+		}
+		patched = strings.ReplaceAll(patched, old, nw)
+	}
+	if err := os.WriteFile(scriptCopy, []byte(patched), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	runGit := func(dir string, args ...string) string {
+		t.Helper()
+		c := exec.Command(gitBin, args...)
+		c.Dir = dir
+		c.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Test", "GIT_AUTHOR_EMAIL=test@example.invalid",
+			"GIT_COMMITTER_NAME=Test", "GIT_COMMITTER_EMAIL=test@example.invalid",
+		)
+		out, err := c.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v failed: %v (%s)", args, err, string(out))
+		}
+		return strings.TrimSpace(string(out))
+	}
+	runGit(tmp, "init", "--bare", "--initial-branch=main", origin)
+	runGit(tmp, "clone", origin, seed)
+	if err := os.WriteFile(filepath.Join(seed, "README.md"), []byte("init\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(seed, "add", "README.md")
+	runGit(seed, "commit", "-m", "init")
+	runGit(seed, "push", "-u", "origin", "main")
+	rev1 := runGit(seed, "rev-parse", "HEAD")
+
+	if err := os.WriteFile(filepath.Join(optRepo, ".aitown-revision"), []byte(rev1+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(envFile, []byte("HOUSEKEEPER_REPO_URL=file://"+origin+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	runScript := func(stdin string, args ...string) (string, string, error) {
+		c := exec.Command(bashBin, append([]string{scriptCopy}, args...)...)
+		c.Env = append(os.Environ(), "AITOWN_HK_ENV_FILE="+envFile)
+		if stdin != "" {
+			c.Stdin = strings.NewReader(stdin)
+		}
+		var stdout, stderr bytes.Buffer
+		c.Stdout = &stdout
+		c.Stderr = &stderr
+		err := c.Run()
+		return stdout.String(), stderr.String(), err
+	}
+
+	// 1. up-to-date via --stdio (guards EXIT trap scope under set -u).
+	stdout, stderr, err := runScript("plan\n", "--stdio")
+	if err != nil || strings.Contains(stderr, "unbound variable") {
+		t.Fatalf("up-to-date --stdio plan failed: err=%v stderr=%s stdout=%s", err, stderr, stdout)
+	}
+	p1, err := parseApplyPlanJSON(stdout)
+	if err != nil || p1.Status != "up-to-date" || !p1.HealthOK {
+		t.Fatalf("unexpected up-to-date response: %+v err=%v raw=%q", p1, err, stdout)
+	}
+
+	// 2. Tier A planned.
+	if err := os.MkdirAll(filepath.Join(seed, "factory", "sandbox"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(seed, "factory", "sandbox", "__init__.py"), []byte("# fix\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(seed, "add", "factory/sandbox/__init__.py")
+	runGit(seed, "commit", "-m", "tier a")
+	runGit(seed, "push", "origin", "main")
+	stdout, stderr, err = runScript("", "plan")
+	if err != nil || strings.Contains(stderr, "unbound variable") {
+		t.Fatalf("tier A plan failed: err=%v stderr=%s stdout=%s", err, stderr, stdout)
+	}
+	p2, err := parseApplyPlanJSON(stdout)
+	if err != nil || p2.Status != "planned" || !p2.FactoryChanged || len(p2.BlockedFiles) != 0 {
+		t.Fatalf("unexpected tier A plan: %+v err=%v raw=%q", p2, err, stdout)
+	}
+
+	// 3. Tier D blocked (mixed with Tier A fails closed).
+	if err := os.MkdirAll(filepath.Join(seed, "hub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(seed, "hub", "compose.yaml"), []byte("services: {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(seed, "add", "hub/compose.yaml")
+	runGit(seed, "commit", "-m", "tier d")
+	runGit(seed, "push", "origin", "main")
+	stdout, stderr, err = runScript("", "plan")
+	if err != nil || strings.Contains(stderr, "unbound variable") {
+		t.Fatalf("tier D plan failed: err=%v stderr=%s stdout=%s", err, stderr, stdout)
+	}
+	p3, err := parseApplyPlanJSON(stdout)
+	if err != nil || p3.Status != "blocked" || !slices.Contains(p3.BlockedFiles, "hub/compose.yaml") {
+		t.Fatalf("unexpected tier D plan: %+v err=%v raw=%q", p3, err, stdout)
+	}
+
+	// 4. Extra argument rejected.
+	if _, _, err := runScript("", "plan", "extra"); err == nil {
+		t.Fatal("expected extra argument rejected")
 	}
 }
