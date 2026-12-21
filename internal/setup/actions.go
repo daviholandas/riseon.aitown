@@ -48,8 +48,6 @@ var digestInputs = []Input{
 	{Key: "digest_egress_proxy", Label: "Egress proxy digest", Required: true, Validate: "digest"},
 	{Key: "digest_sandbox_base", Label: "Sandbox base digest", Required: true, Validate: "digest"},
 	{Key: "digest_credential_gateway", Label: "Credential gateway digest", Required: true, Validate: "digest"},
-	{Key: "digest_housekeeper", Label: "Housekeeper runner digest (optional)", Validate: "digest", Help: "Only for the opt-in Factory Housekeeper (COMPOSE_PROFILES=housekeeper). Leave empty to keep it disabled."},
-	{Key: "digest_housekeeper_hub", Label: "Housekeeper API and poller digest (optional)", Validate: "digest", Help: "Only for the opt-in Factory Housekeeper; set together with the runner digest or not at all."},
 }
 
 var actionSpecs = []Action{

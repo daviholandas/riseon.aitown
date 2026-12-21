@@ -391,11 +391,7 @@ def _format_attention_md(att: dict[str, Any]) -> str:
             lines.append(f"{idx}. #{item.get('task_id')} [{kind}] {one_line(item.get('title'), 80)}" + (f" · {age:.0f}h" if age is not None else "") + loop_txt)
             lines.append(f"   {one_line(item.get('question'), 160)}")
             cmds = item.get("commands") or {}
-            hk = item.get("housekeeper")
-            if isinstance(hk, dict):
-                lines.append(f"   {hk.get('label') or 'Being handled by the Housekeeper'} (override: {cmds.get('approve')})")
-            else:
-                lines.append(f"   {cmds.get('approve')} | {cmds.get('unblock')}")
+            lines.append(f"   {cmds.get('approve')} | {cmds.get('unblock')}")
         if len(needs) > 5:
             lines.append(f"… e mais {len(needs) - 5}. Use /factory gates.")
     else:

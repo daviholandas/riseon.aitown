@@ -4,6 +4,7 @@
 [[server]]
 name = "hub-local"
 config.enabled = true
+config.auto_prune = false
 
 [[stack]]
 name = "aitown-hub"

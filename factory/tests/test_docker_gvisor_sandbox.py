@@ -173,3 +173,34 @@ def test_exec_timeouts_are_clamped_and_socket_timeout_covers_kill_window(monkeyp
     env.execute("sleep 99999", timeout=99999)
     assert calls[-1]["payload"]["timeout_seconds"] == 1800
     assert calls[-1]["timeout"] > 1800
+
+
+def test_docker_gvisor_normalizes_root_workdir_without_rewriting_other_paths(monkeypatch):
+    mod = _load_sandbox_module(monkeypatch)
+    calls: list[dict] = []
+
+    class FakeBroker:
+        def is_available(self):
+            return True
+
+        def request(self, method, path, payload=None, timeout=60.0):
+            calls.append({"method": method, "path": path, "payload": payload})
+            if path == "/v1/sandboxes":
+                return 201, {"id": "sbx-42"}
+            return 200, {"stdout": "", "stderr": "", "exit_code": 0}
+
+    env = mod.DockerGVisorEnvironment("/workspaces", 60, task_id="card-42", broker=FakeBroker(), env={})
+    assert env.cwd == "/workspaces/card-42"
+
+    env.execute("echo hi", cwd="/workspaces")
+    assert calls[-1]["payload"]["workdir"] == "/workspaces/card-42"
+
+    env.execute("echo hi", cwd="/workspaces/")
+    assert calls[-1]["payload"]["workdir"] == "/workspaces/card-42"
+
+    env.execute("echo hi", cwd="/workspaces/card-42/sub")
+    assert calls[-1]["payload"]["workdir"] == "/workspaces/card-42/sub"
+
+    # Cross-task paths must NOT be silently rewritten; the broker rejects them fail-closed.
+    env.execute("echo hi", cwd="/workspaces/other")
+    assert calls[-1]["payload"]["workdir"] == "/workspaces/other"

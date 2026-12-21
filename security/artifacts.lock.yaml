@@ -61,11 +61,4 @@ artifacts:
     url: "https://downloads.claude.ai/claude-code-releases/2.1.346/linux-x64/claude"
     sha256: "b76dfbed1b73751a5485bb8d44ea15325854909ac82010a77143b6210c220d06"
 
-  # Pinned omp release binary baked into the Factory Housekeeper runner image (hub/images/housekeeper/Dockerfile):
-  # one non-interactive `omp -p` run per defect (ADR-0013). Keep ARG OMP_VERSION / OMP_SHA256 in step.
-  - name: omp
-    version: "19.8.2"
-    url: "https://github.com/can1357/oh-my-pi/releases/download/v19.8.2/omp-linux-x64"
-    sha256: "785fbbe9463831d1e5848def84c1f14d5170698347b7f0bb68900c063fcb3c19"
-
 blocked: []

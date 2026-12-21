@@ -98,19 +98,13 @@ type mutation struct {
 }
 
 func mutations() []mutation {
-	return append(coreMutations(), housekeeperMutations()...)
-}
-
-func coreMutations() []mutation {
 	composeAll := []string{"sec-hub-hermes-no-docker-sock", "sec-hub-broker-runsc", "sec-hub-headscale-ports", "sec-hub-sandbox-egress",
-		"sec-hub-compose-digests", "sec-images-lock-used", "sec-hub-hermes-credential-boundary",
-		"sec-hk-broker-profile", "sec-hk-runner-image", "sec-hk-secret-scope", "sec-hk-network-egress", "sec-hk-api-unpublished", "sec-hk-service-hardening",
-		"sec-hk-scheduler-admission", "sec-hk-docker-sock-holders", "sec-hk-hermes-boundary"}
+		"sec-hub-compose-digests", "sec-images-lock-used", "sec-hub-hermes-credential-boundary"}
 	ageKey := "AGE-SECRET-KEY-" + "1" + strings.Repeat("A", 30)
 	return []mutation{
 		{name: "malformed artifact checksum", id: "sec-artifacts-lock",
 			edits: []edit{{file: "security/artifacts.lock.yaml", old: `sha256: "46177d4c99440b4c0311b67233823a8e8a2fc09693f6c89af1a7161e152fbfad"`, new: `sha256: "nothex"`}}},
-		{name: "artifacts lock without artifacts", id: "sec-artifacts-lock", also: []string{"sec-hk-runner-image"}, extra: func(t *testing.T, d string) { writeFile(t, d, "security/artifacts.lock.yaml", "artifacts: []\n") }},
+		{name: "artifacts lock without artifacts", id: "sec-artifacts-lock", extra: func(t *testing.T, d string) { writeFile(t, d, "security/artifacts.lock.yaml", "artifacts: []\n") }},
 		{name: "invalid image digest", id: "sec-images-lock",
 			edits: []edit{{file: "security/images.lock.yaml", old: "sha256:aed7274ed7007d8be144253978807453391d2b8b3a634ef9a6eb4e720f866239", new: "sha256:short"}}},
 		{name: "broken compose yaml", id: "sec-hub-compose-exists", also: composeAll,
@@ -121,8 +115,6 @@ func coreMutations() []mutation {
 			edits: []edit{{file: "hub/compose.yaml", old: "${AITOWN_IMAGE_PREFIX:?set AITOWN_IMAGE_PREFIX}/aitown-hermes@${AITOWN_HERMES_DIGEST:?set digest}", new: "ghcr.io/example-owner/aitown-hermes:1.0.0"}}},
 		{name: "self-built image with an optional env digest", id: "sec-hub-compose-digests",
 			edits: []edit{{file: "hub/compose.yaml", old: "${AITOWN_HERMES_DIGEST:?set digest}", new: "${AITOWN_HERMES_DIGEST:-sha256:0000000000000000000000000000000000000000000000000000000000000000}"}}},
-		{name: "profile-gated self-built image with a non-placeholder default digest", id: "sec-hub-compose-digests", also: []string{"sec-hk-runner-image"},
-			edits: []edit{{file: "hub/compose.yaml", old: "${AITOWN_HOUSEKEEPER_HUB_DIGEST:-sha256:0000000000000000000000000000000000000000000000000000000000000000}", new: "${AITOWN_HOUSEKEEPER_HUB_DIGEST:-sha256:1111111111111111111111111111111111111111111111111111111111111111}"}}},
 		{name: "self-built image using the wrong digest variable", id: "sec-hub-compose-digests",
 			edits: []edit{{file: "hub/compose.yaml", old: "${AITOWN_HERMES_DIGEST:?set digest}", new: "${AITOWN_BROKER_DIGEST:?set digest}"}}},
 		{name: "build key back in compose", id: "sec-hub-compose-digests",
@@ -133,15 +125,15 @@ func coreMutations() []mutation {
 			edits: []edit{{file: "hub/.env.example", old: "AITOWN_HERMES_DIGEST=sha256:0000000000000000000000000000000000000000000000000000000000000000\n", new: ""}}},
 		{name: "Dockerfile FROM not pinned by digest", id: "sec-images-lock-crossref",
 			edits: []edit{{file: "hub/images/sandbox-base/Dockerfile", old: "debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e", new: "debian:bookworm-slim"}}},
-		{name: "hermes mounts docker.sock", id: "sec-hub-hermes-no-docker-sock", also: []string{"sec-hk-docker-sock-holders"},
+		{name: "hermes mounts docker.sock", id: "sec-hub-hermes-no-docker-sock",
 			edits: []edit{{file: "hub/compose.yaml", old: "      - ../factory:/opt/aitown/factory:ro", new: "      - /var/run/docker.sock:/var/run/docker.sock\n      - ../factory:/opt/aitown/factory:ro"}}},
-		{name: "hermes long-form docker.sock bind", id: "sec-hub-hermes-no-docker-sock", also: []string{"sec-hk-docker-sock-holders"},
+		{name: "hermes long-form docker.sock bind", id: "sec-hub-hermes-no-docker-sock",
 			edits: []edit{{file: "hub/compose.yaml", old: "      - ../factory:/opt/aitown/factory:ro", new: "      - type: bind\n        source: /var/run/docker.sock\n        target: /var/run/docker.sock\n      - ../factory:/opt/aitown/factory:ro"}}},
-		{name: "monitoring service mounts docker.sock", id: "sec-hub-hermes-no-docker-sock", also: []string{"sec-images-lock-crossref", "sec-hk-docker-sock-holders"},
+		{name: "monitoring service mounts docker.sock", id: "sec-hub-hermes-no-docker-sock", also: []string{"sec-images-lock-crossref"},
 			edits: []edit{{file: "hub/compose.yaml", old: "  hermes:\n", new: "  vmagent:\n    image: docker.io/victoriametrics/vmagent:v1.120.0@sha256:9061bf157f8541102d4352c963a726cb6a666c947da0d143e02e5d997dfd187f\n    volumes:\n      - /var/run/docker.sock:/var/run/docker.sock:ro\n  hermes:\n"}}},
-		{name: "monitoring service binds the host root", id: "sec-hub-hermes-no-docker-sock", also: []string{"sec-images-lock-crossref", "sec-hk-docker-sock-holders"},
+		{name: "monitoring service binds the host root", id: "sec-hub-hermes-no-docker-sock", also: []string{"sec-images-lock-crossref"},
 			edits: []edit{{file: "hub/compose.yaml", old: "  hermes:\n", new: "  node-exporter:\n    image: quay.io/prometheus/node-exporter:v1.9.1@sha256:d00a542e409ee618a4edc67da14dd48c5da66726bbd5537ab2af9c1dfc442c8a\n    volumes:\n      - /:/host:ro\n  hermes:\n"}}},
-		{name: "backup service gets DOCKER_HOST", id: "sec-hub-hermes-no-docker-sock", also: []string{"sec-images-lock-crossref", "sec-hk-docker-sock-holders"},
+		{name: "backup service gets DOCKER_HOST", id: "sec-hub-hermes-no-docker-sock", also: []string{"sec-images-lock-crossref"},
 			edits: []edit{{file: "hub/compose.yaml", old: "  hermes:\n", new: "  backup:\n    image: docker.io/restic/restic:0.18.1@sha256:39d9072fb5651c80d75c7a811612eb60b4c06b32ffe87c2e9f3c7222e1797e76\n    environment:\n      DOCKER_HOST: tcp://x:2375\n  hermes:\n"}}},
 		{name: "broker runtime runc", id: "sec-hub-broker-runsc",
 			edits: []edit{{file: "hub/compose.yaml", old: "BROKER_RUNTIME: runsc", new: "BROKER_RUNTIME: runc"}}},
@@ -337,9 +329,9 @@ func coreMutations() []mutation {
 					t.Fatal(err)
 				}
 			}},
-		{name: "github added to default sandbox egress", id: "sec-hub-sandbox-egress", also: []string{"sec-hk-hermes-boundary"},
+		{name: "github added to default sandbox egress", id: "sec-hub-sandbox-egress",
 			edits: []edit{{file: "hub/sandbox/egress-allowlist.yaml", old: "  - registry.npmjs.org", new: "  - registry.npmjs.org\n  - github.com"}}},
-		{name: "githubusercontent added to default sandbox egress", id: "sec-hub-sandbox-egress", also: []string{"sec-hk-hermes-boundary"},
+		{name: "githubusercontent added to default sandbox egress", id: "sec-hub-sandbox-egress",
 			edits: []edit{{file: "hub/sandbox/egress-allowlist.yaml", old: "  - registry.npmjs.org", new: "  - registry.npmjs.org\n  - raw.githubusercontent.com"}}},
 		{name: "hermes regains direct egress", id: "sec-hub-hermes-credential-boundary",
 			edits: []edit{{file: "hub/compose.yaml", old: "    networks: [internal-net, hermes-net]", new: "    networks: [internal-net, hermes-net, edge-net]"}}},
@@ -357,7 +349,7 @@ func coreMutations() []mutation {
 			edits: []edit{{file: "hub/compose.yaml", old: "    read_only: true\n    env_file:\n      - path: ./credential-gateway/.env", new: "    env_file:\n      - path: ./credential-gateway/.env"}}},
 		{name: "credential gateway plain-http upstream", id: "sec-hub-hermes-credential-boundary",
 			edits: []edit{{file: "hub/credential-gateway/routes.yaml", old: "upstream: https://api.anthropic.com", new: "upstream: http://api.anthropic.com"}}},
-		{name: "github added to hermes egress", id: "sec-hub-hermes-credential-boundary", also: []string{"sec-hk-hermes-boundary"},
+		{name: "github added to hermes egress", id: "sec-hub-hermes-credential-boundary",
 			edits: []edit{{file: "hub/hermes/egress-allowlist.yaml", old: "  - chatgpt.com", new: "  - chatgpt.com\n  - codeload.github.com"}}},
 		{name: "wildcard in hermes egress", id: "sec-hub-hermes-credential-boundary",
 			edits: []edit{{file: "hub/hermes/egress-allowlist.yaml", old: "  - chatgpt.com", new: "  - \"*.openai.com\""}}},

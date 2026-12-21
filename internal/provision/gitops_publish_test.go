@@ -238,3 +238,99 @@ func TestRenderRealSpokeTree(t *testing.T) {
 		}
 	}
 }
+
+func TestPublishSpokeGitOpsPreservesPrivateProducts(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git unavailable")
+	}
+	ctx := context.Background()
+	repo := setupFakeSpokeRepo(t)
+	appsetSrc := filepath.Join(repo, "spoke", "clusters", "main", "products", "applicationsets.yaml")
+	if err := os.WriteFile(appsetSrc, []byte("kind: ApplicationSet\nmetadata:\n  name: v1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	bareDir := filepath.Join(t.TempDir(), "remote.git")
+	if out, err := exec.Command("git", "init", "--bare", "-b", "main", bareDir).CombinedOutput(); err != nil {
+		t.Fatalf("git init --bare failed: %v (%s)", err, out)
+	}
+
+	opts := GitOpsPublishOptions{
+		RepoDir: repo,
+		Domain:  "acme.test",
+		RepoURL: "ssh://localhost" + filepath.ToSlash(bareDir),
+		Branch:  "main",
+	}
+	bareURL := "file://" + bareDir
+	opts.RunLocal = func(c context.Context, stdin io.Reader, name string, args ...string) (string, error) {
+		rewritten := make([]string, len(args))
+		for i, a := range args {
+			if a == opts.RepoURL {
+				rewritten[i] = bareURL
+			} else {
+				rewritten[i] = a
+			}
+		}
+		return defaultLocalRunner(c, stdin, name, rewritten...)
+	}
+
+	if _, err := PublishSpokeGitOps(ctx, opts); err != nil {
+		t.Fatalf("initial publish failed: %v", err)
+	}
+
+	// Simulate a private product onboarded and promoted directly in the private GitOps repository.
+	seed := filepath.Join(t.TempDir(), "seed")
+	if out, err := exec.Command("git", "clone", bareURL, seed).CombinedOutput(); err != nil {
+		t.Fatalf("clone bare repo failed: %v (%s)", err, out)
+	}
+	const promotedDigest = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	prodManifest := "image: registry.internal.acme.test/acme/demo@" + promotedDigest + "\n"
+	prodRel := "spoke/clusters/main/products/demo-staging/workload/app.yaml"
+	prodPath := filepath.Join(seed, filepath.FromSlash(prodRel))
+	if err := os.MkdirAll(filepath.Dir(prodPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(prodPath, []byte(prodManifest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"-C", seed, "add", "-A"},
+		{"-C", seed, "-c", "user.name=bot", "-c", "user.email=bot@localhost", "commit", "-m", "deploy demo"},
+		{"-C", seed, "push", "origin", "main"},
+	} {
+		if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v failed: %v (%s)", args, err, out)
+		}
+	}
+
+	// Update platform-owned files and republish: private product and digest must survive intact.
+	if err := os.WriteFile(appsetSrc, []byte("kind: ApplicationSet\nmetadata:\n  name: v2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "spoke", "clusters", "main", "products", "_template", "README.md"), []byte("Template v2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := PublishSpokeGitOps(ctx, opts)
+	if err != nil {
+		t.Fatalf("republish failed: %v", err)
+	}
+	if rep.Status != "published" {
+		t.Fatalf("expected published after platform change, got %+v", rep)
+	}
+
+	gotProd, err := exec.Command("git", "-C", bareDir, "show", "HEAD:"+prodRel).CombinedOutput()
+	if err != nil {
+		t.Fatalf("private product disappeared after republish: %v (%s)", err, gotProd)
+	}
+	if string(gotProd) != prodManifest {
+		t.Fatalf("private product manifest changed:\ngot:\n%s\nwant:\n%s", gotProd, prodManifest)
+	}
+	gotAppSet, err := exec.Command("git", "-C", bareDir, "show", "HEAD:spoke/clusters/main/products/applicationsets.yaml").CombinedOutput()
+	if err != nil || !strings.Contains(string(gotAppSet), "name: v2") {
+		t.Fatalf("platform applicationsets.yaml did not update: %v (%s)", err, gotAppSet)
+	}
+	gotTpl, err := exec.Command("git", "-C", bareDir, "show", "HEAD:spoke/clusters/main/products/_template/README.md").CombinedOutput()
+	if err != nil || string(gotTpl) != "Template v2\n" {
+		t.Fatalf("platform _template did not update: %v (%s)", err, gotTpl)
+	}
+}

@@ -2,19 +2,14 @@
 # (docs/en/adr/ADR-0013-factory-housekeeper.md, section 1: "Protected merge").
 #
 # One owner is used for every rule: the repository operator. For GitHub to enforce these reviews, the default branch
-# must also require code-owner review (`aitown configure housekeeper protect`, or `aitown repo harden
-# --require-code-owner-reviews`).
+# must also require code-owner review (`aitown repo harden --require-code-owner-reviews`).
 #
 # Later rules win over earlier ones; every rule here has the same owner.
 
-# Housekeeper: runner, API, poller, plugin client, images, scheduler, broker policy and their deployment configuration.
-/factory/housekeeper/**                  @daviholandas
-/factory/plugin/housekeeper_client.py    @daviholandas
-/hub/images/housekeeper/**               @daviholandas
-/hub/images/housekeeper-hub/**           @daviholandas
-/hub/housekeeper/**                      @daviholandas
-/cmd/housekeeper-scheduler/**            @daviholandas
+# Housekeeper: lean Orca + omp operator CLI, skill, and package (ADR-0013).
+/cmd/aitown/housekeeper_ops.go           @daviholandas
 /internal/housekeeper/**                 @daviholandas
+/skills/aitown-housekeeper/**            @daviholandas
 
 # Sandbox broker (hosts the housekeeper policy profile), credential gateway and egress policy.
 /cmd/sandbox-broker/**                   @daviholandas

@@ -65,6 +65,16 @@ echo "==> restored $files files, $dbs SQLite databases, $failed failed integrity
 [[ -n "$(find "$RESTORE" -path '*headscale-data*' -type f \( -name '*.sqlite' -o -name '*.db' \) -print -quit)" ]] \
   || { echo "DRILL FAILED: headscale database missing from the snapshot" >&2; exit 1; }
 
+mongo_dump="$(find "$RESTORE" -type f -name 'komodo-mongo.archive.gz' -print -quit)"
+if [[ -n "$mongo_dump" ]]; then
+  if gzip -t "$mongo_dump"; then
+    echo "  ok   ${mongo_dump#"$RESTORE"/}"
+  else
+    echo "  FAIL ${mongo_dump#"$RESTORE"/}: corrupt gzip archive" >&2
+    exit 1
+  fi
+fi
+
 now=$(date +%s)
 tmp=$(mktemp "$TEXTFILE/.aitown_backup_drill_hub.XXXXXX")
 printf 'aitown_backup_drill_last_success_timestamp_seconds{backup="hub"} %s\n' "$now" >"$tmp"

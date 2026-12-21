@@ -22,6 +22,49 @@
     name: sqlite3
     state: present
 
+- name: Configure Hub sysctl defaults (non-local bind for Tailnet Caddy and low swappiness)
+  ansible.builtin.copy:
+    dest: /etc/sysctl.d/99-aitown-hub.conf
+    content: |
+      net.ipv4.ip_nonlocal_bind = 1
+      vm.swappiness = 10
+    owner: root
+    group: root
+    mode: "0644"
+  notify: reload sysctl
+
+- name: Check whether /swapfile already exists
+  ansible.builtin.stat:
+    path: /swapfile
+  register: hub_swapfile
+
+- name: Allocate and initialize 2 GiB swapfile on Hub
+  ansible.builtin.command:
+    cmd: "{{ item }}"
+  loop:
+    - fallocate -l 2G /swapfile
+    - chmod 0600 /swapfile
+    - mkswap /swapfile
+  when: not hub_swapfile.stat.exists
+  changed_when: true
+
+- name: Enable /swapfile if not active
+  ansible.builtin.shell: |
+    set -euo pipefail
+    if ! swapon --show=NAME --noheadings | grep -qx '/swapfile'; then
+      swapon /swapfile
+      echo "enabled"
+    fi
+  register: hub_swapon
+  changed_when: "'enabled' in hub_swapon.stdout"
+
+- name: Persist /swapfile in /etc/fstab
+  ansible.builtin.lineinfile:
+    path: /etc/fstab
+    line: "/swapfile none swap sw 0 0"
+    regexp: '^/swapfile\s+'
+    state: present
+
 - name: Create AI Town operations directories
   ansible.builtin.file:
     path: "{{ item.path }}"
@@ -37,20 +80,10 @@
     # Staging holds database copies (Headscale keys): root-only; the restic container reads it with DAC_READ_SEARCH.
     - { path: /var/lib/aitown/backup-staging, mode: "0700" }
     - { path: /var/lib/aitown/restore-drill, mode: "0700" }
+    # Disk-backed vmagent queue (>= 512 MiB enforced minimum, avoids tmpfs pressure on 8 GB Hub).
+    - { path: /var/lib/aitown/vmagent-queue, owner: "65534", group: "65534", mode: "0700" }
     - { path: /opt/aitown/hub/backup, mode: "0700" }
     - { path: /opt/aitown/hub/monitoring, mode: "0700" }
-
-# The Factory Housekeeper scheduler (container user 1000:1000, see hub/images/sandbox-broker/Dockerfile) rewrites this
-# one file in place. Pre-creating it keeps the textfile directory itself root-owned and not writable by that uid.
-- name: Pre-create the Housekeeper scheduler metrics file (directory stays root-owned)
-  ansible.builtin.file:
-    path: /var/lib/aitown/textfile/housekeeper_scheduler.prom
-    state: touch
-    owner: "1000"
-    group: "1000"
-    mode: "0644"
-    access_time: preserve
-    modification_time: preserve
 
 - name: Install Hub operations scripts
   ansible.builtin.copy:

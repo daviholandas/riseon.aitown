@@ -55,14 +55,65 @@ RUN tmpdir="$(mktemp -d)"; \
 COPY --from=cli-builder /out/gh /out/gitleaks /usr/local/bin/
 COPY --from=cli-builder /out/tea /usr/local/libexec/aitown/tea
 
-# tea logs in from GITEA_INSTANCE_URL + GITEA_TOKEN (no config file, nothing written to $HOME). The sandbox provider
-# forwards the acting role's forge identity as AITOWN_FORGEJO_URL + AITOWN_FORGE_TOKEN, so map them per invocation.
+# Git HTTPS credential helper wired through /etc/gitconfig so git reads the per-exec role token directly
+# (AITOWN_FORGE_TOKEN for AITOWN_FORGEJO_URL; GITHUB_TOKEN for github.com) without storing anything on disk.
+RUN cat <<'EOF' > /usr/local/bin/aitown-git-credential
+#!/usr/bin/env bash
+set -euo pipefail
+[[ "${1:-}" == "get" ]] || exit 0
+proto="" host=""
+while IFS='=' read -r k v; do
+  case "$k" in
+    protocol) proto="$v" ;;
+    host) host="$v" ;;
+    "") break ;;
+  esac
+done
+[[ "$proto" == "https" && -n "$host" ]] || exit 0
+host_lc="${host,,}"
+forge_host=""
+if [[ -n "${AITOWN_FORGEJO_URL:-}" ]]; then
+  forge_host="${AITOWN_FORGEJO_URL#*://}"
+  forge_host="${forge_host%%/*}"
+  forge_host="${forge_host,,}"
+fi
+if [[ -n "$forge_host" && "$host_lc" == "$forge_host" && -n "${AITOWN_FORGE_TOKEN:-}" ]]; then
+  printf 'username=x-access-token\npassword=%s\n' "$AITOWN_FORGE_TOKEN"
+elif [[ "$host_lc" == "github.com" && -n "${GITHUB_TOKEN:-}" ]]; then
+  printf 'username=x-access-token\npassword=%s\n' "$GITHUB_TOKEN"
+fi
+EOF
+RUN chmod 0755 /usr/local/bin/aitown-git-credential && \
+    printf '[credential]\n\thelper = /usr/local/bin/aitown-git-credential\n' > /etc/gitconfig && \
+    chmod 0644 /etc/gitconfig
+
+# tea needs a login entry in config.yml for subcommands such as `tea pulls`; generate an ephemeral 0600 config from
+# the forwarded role token when none exists and remove it on exit so no token persists on disk.
 RUN cat <<'EOF' > /usr/local/bin/tea
 #!/usr/bin/env bash
 set -euo pipefail
-export GITEA_INSTANCE_URL="${GITEA_INSTANCE_URL:-${AITOWN_FORGEJO_URL:-}}"
-export GITEA_TOKEN="${GITEA_TOKEN:-${AITOWN_FORGE_TOKEN:-}}"
-exec /usr/local/libexec/aitown/tea "$@"
+inst_url="${GITEA_INSTANCE_URL:-${AITOWN_FORGEJO_URL:-}}"
+inst_tok="${GITEA_TOKEN:-${AITOWN_FORGE_TOKEN:-}}"
+export GITEA_INSTANCE_URL="$inst_url"
+export GITEA_TOKEN="$inst_tok"
+cfg_base="${XDG_CONFIG_HOME:-${HOME:-/tmp}/.config}"
+tmpdir=""
+cleanup() { [[ -n "$tmpdir" ]] && rm -rf -- "$tmpdir"; }
+trap cleanup EXIT
+if [[ -n "$inst_url" && -n "$inst_tok" && ! -f "${cfg_base}/tea/config.yml" ]]; then
+  tmpdir="$(mktemp -d)"
+  mkdir -p "$tmpdir/tea"
+  chmod 0700 "$tmpdir" "$tmpdir/tea"
+  (
+    umask 077
+    printf 'logins:\n  - name: aitown\n    url: "%s"\n    token: "%s"\n    default: true\n' \
+      "${inst_url//\"/}" "${inst_tok//\"/}" > "$tmpdir/tea/config.yml"
+  )
+  export XDG_CONFIG_HOME="$tmpdir"
+fi
+rc=0
+/usr/local/libexec/aitown/tea "$@" || rc=$?
+exit "$rc"
 EOF
 RUN chmod 0755 /usr/local/bin/tea
 

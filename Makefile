@@ -1,4 +1,4 @@
-.PHONY: e2e-hub e2e-spoke preflight validate cli-build cli-test cli-install broker-build egress-proxy-build credential-gateway-build housekeeper-scheduler-build factory-test factory-eval factory-eval-live test security-static lockdown-ssh bootstrap-vps-tools setup-hub-plan setup-hub setup-spoke-plan setup-spoke secrets-apply smoke provision host-key-trust hub-toolchains-sync hub-images-build hub-images-verify hub-images-pull security-scan factory-lock-check hermes-lock plugins-pin hub-env-sync backup-restore-drill
+.PHONY: e2e-hub e2e-spoke preflight validate cli-build cli-test cli-install broker-build egress-proxy-build credential-gateway-build factory-test factory-eval factory-eval-live test security-static lockdown-ssh bootstrap-vps-tools setup-hub-plan setup-hub setup-spoke-plan setup-spoke secrets-apply smoke provision host-key-trust hub-toolchains-sync hub-images-build hub-images-verify hub-images-pull security-scan factory-lock-check hermes-lock plugins-pin hub-env-sync backup-restore-drill
 
 SHELL := /bin/bash
 
@@ -16,9 +16,6 @@ egress-proxy-build:
 
 credential-gateway-build:
 	@mise x go -- go build -o bin/credential-gateway ./cmd/credential-gateway
-
-housekeeper-scheduler-build:
-	@mise x go -- go build -o bin/housekeeper-scheduler ./cmd/housekeeper-scheduler
 
 cli-test:
 	@mise x go -- bash -c "CGO_ENABLED=1 go vet ./... && CGO_ENABLED=1 go test -race ./..."
@@ -93,14 +90,11 @@ hub-toolchains-sync:
 AITOWN_ENV_FILE ?= hub/.env
 AITOWN_REPOSITORY ?=
 AITOWN_HUB_IMAGES := hermes sandbox-broker sandbox-egress-proxy sandbox-base credential-gateway
-# Opt-in Factory Housekeeper images: verified and pulled only while COMPOSE_PROFILES (shell, else $(AITOWN_ENV_FILE))
-# enables the `housekeeper` profile, so a Hub that does not run it needs no digests for them.
-AITOWN_HOUSEKEEPER_IMAGES := housekeeper housekeeper-hub
 COSIGN_OIDC_ISSUER := https://token.actions.githubusercontent.com
 
-# Local development only: build the self-built Hub images from source (never on the production host).
+# Local development only: build the five self-built Hub images from source (never on the production host).
 hub-images-build:
-	@docker compose --env-file hub/.env.example -f hub/compose.yaml -f hub/compose.build.yaml --profile init --profile housekeeper build
+	@docker compose --env-file hub/.env.example -f hub/compose.yaml -f hub/compose.build.yaml --profile init build
 
 # Verify the cosign signature (GitHub OIDC identity of hub-images.yml) and the SLSA provenance attestation of every
 # image digest configured in $(AITOWN_ENV_FILE). Requires only cosign (the Hub gets it from Ansible): the provenance
@@ -117,10 +111,7 @@ hub-images-verify:
 	test -n "$$prefix" || { echo "ERROR: AITOWN_IMAGE_PREFIX missing in $(AITOWN_ENV_FILE)" >&2; exit 1; }; \
 	identity="^https://github\.com/$(AITOWN_REPOSITORY)/\.github/workflows/hub-images\.yml@refs/(heads/main|tags/v.+)$$"; \
 	use_gh=0; if command -v gh >/dev/null && gh auth status >/dev/null 2>&1; then use_gh=1; fi; \
-	images="$(AITOWN_HUB_IMAGES)"; \
-	profiles="$${COMPOSE_PROFILES:-$$(val COMPOSE_PROFILES || true)}"; \
-	case ",$$profiles," in *,housekeeper,*) images="$$images $(AITOWN_HOUSEKEEPER_IMAGES)";; esac; \
-	for img in $$images; do \
+	for img in $(AITOWN_HUB_IMAGES); do \
 	  var="AITOWN_$$(echo "$$img" | tr 'a-z-' 'A-Z_')_DIGEST"; \
 	  digest="$$(val "$$var")"; \
 	  echo "$$digest" | grep -Eq '^sha256:[0-9a-f]{64}$$' || { echo "ERROR: $$var is not a sha256 digest" >&2; exit 1; }; \
@@ -147,10 +138,7 @@ hub-images-pull: hub-images-verify
 	@set -euo pipefail; \
 	val() { grep -E "^$$1=" "$(AITOWN_ENV_FILE)" | tail -n1 | cut -d= -f2- | tr -d "\"'"; }; \
 	prefix="$$(val AITOWN_IMAGE_PREFIX)"; \
-	images="$(AITOWN_HUB_IMAGES)"; \
-	profiles="$${COMPOSE_PROFILES:-$$(val COMPOSE_PROFILES || true)}"; \
-	case ",$$profiles," in *,housekeeper,*) images="$$images $(AITOWN_HOUSEKEEPER_IMAGES)";; esac; \
-	for img in $$images; do \
+	for img in $(AITOWN_HUB_IMAGES); do \
 	  var="AITOWN_$$(echo "$$img" | tr 'a-z-' 'A-Z_')_DIGEST"; \
 	  docker pull "$$prefix/aitown-$$img@$$(val "$$var")"; \
 	done; \

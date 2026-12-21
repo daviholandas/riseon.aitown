@@ -19,8 +19,8 @@ STAGING="${ROOT}/backup-staging"
 STATE="${ROOT}/backup-state"
 TEXTFILE="${ROOT}/textfile"
 # Volumes that hold unrecoverable state. hermes-workspaces / sandbox-toolchains are reproducible and excluded;
-# .env files are secrets that live in SOPS on the workstation and are re-applied with `aitown configure secrets apply`.
-read -ra VOLUMES <<<"${AITOWN_BACKUP_VOLUMES:-headscale-data komodo-db hermes-home caddy-data}"
+# komodo-db is dumped consistently with mongodump below (never raw-tarred live); .env files live in SOPS on the workstation.
+read -ra VOLUMES <<<"${AITOWN_BACKUP_VOLUMES:-headscale-data hermes-home caddy-data}"
 SQLITE_MAGIC="SQLite format 3"
 
 mkdir -p "$STAGING" "$STATE" "$TEXTFILE"
@@ -115,9 +115,26 @@ stage_volume() {
   [[ $rc -le 1 ]] || { echo "file copy of $vol failed (rc=$rc)" >&2; return 1; }
 }
 
+stage_komodo_mongo() {
+  if [[ -n "${AITOWN_VOLUME_ROOT:-}" ]]; then
+    return 0
+  fi
+  if [[ "$(docker inspect -f '{{.State.Running}}' aitown-komodo-mongo 2>/dev/null || true)" != "true" ]]; then
+    echo "komodo-mongo not running; skipping consistent mongodump"
+    return 0
+  fi
+  local dump="$STAGING/komodo-mongo.archive.gz"
+  docker exec aitown-komodo-mongo sh -ec \
+    'mongodump --quiet --username="$MONGO_INITDB_ROOT_USERNAME" --password="$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase=admin --archive --gzip' \
+    >"$dump"
+  [[ -s "$dump" ]] && gzip -t "$dump" || { echo "komodo-mongo mongodump archive missing or corrupt" >&2; return 1; }
+  echo "staged database: komodo-mongo.archive.gz"
+}
+
 clean_staging
 mkdir -p "$STAGING/volumes"
 for vol in "${VOLUMES[@]}"; do stage_volume "$vol"; done
+stage_komodo_mongo
 [[ "$STAGED" -ge 1 ]] || { echo "no SQLite database found: refusing to back up an empty state" >&2; false; }
 date -u +%FT%TZ >"$STAGING/backup-time.txt"
 # The restic container (root with DAC_READ_SEARCH only) reads the staging tree read-only and keeps original owners.

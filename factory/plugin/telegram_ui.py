@@ -24,7 +24,7 @@ import weakref
 from zoneinfo import ZoneInfo
 
 from . import control_panel as cp
-from . import guards, housekeeper_client, panel_core, tools
+from . import guards, panel_core, tools
 
 logger = logging.getLogger(__name__)
 
@@ -365,16 +365,6 @@ def render_home_view(ctx: cp.FactoryContext, *, internal_domain: str | None = No
     return _finish_view(lines, buttons)
 
 
-def _housekeeper_handled_lines(hk: dict[str, Any], task_id: str) -> list[str]:
-    run = f" · run <code>{_esc(_clip(hk.get('run_id'), 40))}</code>" if hk.get("run_id") else ""
-    return [
-        "",
-        f"🧹 <b>{_esc(housekeeper_client.HANDLED_LABEL)}</b>{run}",
-        f"Para assumir: <code>/factory approve {_esc(task_id)}</code>, <code>/factory unblock {_esc(task_id)}</code> "
-        f"ou <code>/factory archive {_esc(task_id)}</code>.",
-    ]
-
-
 def _attention_card_html_and_buttons(
     item: dict[str, Any],
     *,
@@ -409,12 +399,6 @@ def _attention_card_html_and_buttons(
         "",
         f"❓ {_esc(_clip(item.get('question') or 'Decisão necessária.', 500))}",
     ]
-
-    hk = item.get("housekeeper")
-    if isinstance(hk, dict):
-        # A live Housekeeper lease owns the card: no approval buttons. `/factory approve|unblock|archive` stays the override.
-        lines += _housekeeper_handled_lines(hk, tid)
-        return lines, []
 
     status_bits: list[str] = []
     if ci_green is True:
@@ -513,10 +497,9 @@ def render_attention_view(ctx: cp.FactoryContext, *, board: str | None = None, p
         health_details.append(f"• <b>Defeitos da factory abertos ({len(defects)}):</b>")
         for d in defects[:5]:
             owner = f"{d.get('owner')} (você)" if d.get("needs_operator") else str(d.get("owner") or "?")
-            hk_mark = " · 🧹 Housekeeper" if isinstance(d.get("housekeeper"), dict) else ""
             health_details.append(
                 f"  - #{_esc(d.get('task_id'))} {_esc(_clip(d.get('cause'), 70))} · "
-                f"{len(d.get('affected_cards') or [])} afetado(s) · {_esc(owner)}{hk_mark}"
+                f"{len(d.get('affected_cards') or [])} afetado(s) · {_esc(owner)}"
             )
     else:
         health_details.append("• <b>Defeitos da factory:</b> nenhum aberto.")
@@ -610,11 +593,7 @@ def render_queue_view(
             parents_txt = ", ".join(f"#{p.get('id')} ({p.get('status')})" for p in bp[:3])
             lines.append(f"⏳ Aguardando pai(s): <code>{_esc(parents_txt)}</code>")
 
-        hk = housekeeper_client.housekeeper_state(tid, board=c_board)
-        if hk:
-            lines += _housekeeper_handled_lines(hk, tid)
-        else:
-            buttons.extend(_parked_card_buttons(card, src="q", page=idx))
+        buttons.extend(_parked_card_buttons(card, src="q", page=idx))
         if len(ordered) > 1:
             prev_idx = (idx - 1) % len(ordered)
             next_idx = (idx + 1) % len(ordered)
@@ -1295,8 +1274,8 @@ def notify_pending_actions(
 
     for item in needs:
         tid = str(item.get("task_id") or "")
-        if not tid or isinstance(item.get("housekeeper"), dict):
-            continue  # a live Housekeeper lease owns the card: no operator action card until it falls back
+        if not tid:
+            continue
         key = f"need:{target_board}:{tid}:{item.get('status')}:{item.get('decision_kind')}"
         active_keys.add(key)
         lines, btns = _attention_card_html_and_buttons(
@@ -1314,7 +1293,7 @@ def notify_pending_actions(
 
     for item in parked:
         tid = str(item.get("task_id") or "")
-        if not tid or isinstance(item.get("housekeeper"), dict):
+        if not tid:
             continue
         bp = item.get("blocking_parents") or []
         bp_key = ",".join(sorted(str(p.get("id") or "") for p in bp))

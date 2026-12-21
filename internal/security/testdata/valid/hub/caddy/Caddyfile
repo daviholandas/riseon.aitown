@@ -1,7 +1,0 @@
-hermes.{$INTERNAL_DOMAIN} {
-	reverse_proxy aitown-hermes:9119
-}
-
-komodo.{$INTERNAL_DOMAIN} {
-	reverse_proxy aitown-komodo-core:9120
-}

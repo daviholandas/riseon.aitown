@@ -205,6 +205,17 @@ steps:
 
         repo_api = f"/repos/{repo}"
         quoted = urllib.parse.quote(path)
+        pattern = re.compile(r"(image:\s*)" + re.escape(image_repo) + r"(?:@sha256:[0-9a-f]{64}|:[^\s@]+(?:@sha256:[0-9a-f]{64})?)")
+
+        # Skip only when the base branch already carries this exact digest (not merely the promotion branch).
+        _, base_meta = call("GET", f"{repo_api}/contents/{quoted}?ref={urllib.parse.quote(base)}")
+        base_old = base64.b64decode(base_meta["content"]).decode()
+        base_new, base_n = pattern.subn(lambda m: f"{m.group(1)}{image_repo}@{digest}", base_old)
+        if base_n == 0:
+            sys.exit(f"no `image: {image_repo}...` reference found in {path} on {base}; onboard the first image manually")
+        if base_new == base_old:
+            print(f"{path} on {base} already references {digest}; nothing to promote")
+            sys.exit(0)
 
         # Branch off the base branch (a re-run of the same commit finds the branch already there).
         if forge == "github":
@@ -215,25 +226,34 @@ steps:
 
         _, meta = call("GET", f"{repo_api}/contents/{quoted}?ref={urllib.parse.quote(branch)}")
         old = base64.b64decode(meta["content"]).decode()
-        pattern = re.compile(r"(image:\s*)" + re.escape(image_repo) + r"(?:@sha256:[0-9a-f]{64}|:[^\s@]+(?:@sha256:[0-9a-f]{64})?)")
         new, n = pattern.subn(lambda m: f"{m.group(1)}{image_repo}@{digest}", old)
         if n == 0:
-            sys.exit(f"no `image: {image_repo}...` reference found in {path}; onboard the first image manually")
-        if new == old:
-            print(f"{path} already references {digest}; nothing to promote")
-            sys.exit(0)
+            sys.exit(f"no `image: {image_repo}...` reference found in {path} on {branch}; onboard the first image manually")
+        if new != old:
+            call("PUT", f"{repo_api}/contents/{quoted}", {
+                "message": f"deploy({repo.split('/')[-1]}): {stage} {digest[:19]}",
+                "content": base64.b64encode(new.encode()).decode(),
+                "sha": meta["sha"],
+                "branch": branch,
+            })
+        else:
+            print(f"{path} on {branch} already references {digest}; ensuring open PR exists")
 
-        call("PUT", f"{repo_api}/contents/{quoted}", {
-            "message": f"deploy({repo.split('/')[-1]}): {stage} {digest[:19]}",
-            "content": base64.b64encode(new.encode()).decode(),
-            "sha": meta["sha"],
-            "branch": branch,
-        })
+        _, open_prs = call("GET", f"{repo_api}/pulls?state=open&limit=50" if forge == "forgejo" else f"{repo_api}/pulls?state=open&per_page=100")
+        for existing in open_prs if isinstance(open_prs, list) else []:
+            head_info = existing.get("head") or {}
+            base_info = existing.get("base") or {}
+            head_ref = head_info.get("ref") or ""
+            head_label = head_info.get("label") or ""
+            if base_info.get("ref") == base and (head_ref == branch or head_label == branch or head_label.endswith(f":{branch}")):
+                print(f"Found existing {stage} promotion PR: {existing.get('html_url', existing.get('url', ''))}")
+                sys.exit(0)
+
         _, pr = call("POST", f"{repo_api}/pulls", {
             "title": f"deploy: {stage} {image_repo.split('/', 1)[1]} @ {digest[:19]}",
             "head": branch,
             "base": base,
             "body": f"Promotes `{image_repo}@{digest}` to **{stage}**.\n\nSource commit: {env['CI_COMMIT_SHA']}\nPipeline: {env.get('CI_PIPELINE_URL', '')}\n\nThe image is signed and CycloneDX-attested (cosign); cluster admission verifies both.",
-        }, ok=(409, 422))
-        print(f"Opened {stage} promotion PR: {pr.get('html_url', '(already open)')}")
+        })
+        print(f"Opened {stage} promotion PR: {pr.get('html_url', pr.get('url', ''))}")
         PY

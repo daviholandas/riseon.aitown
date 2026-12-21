@@ -20,7 +20,6 @@ from typing import Any
 try:
     from . import factory_platform as fp
     from . import gates_and_blockers as gb
-    from . import housekeeper_client
     from . import project_contract as pc
     from .forge.onboarding import ForgejoOnboarding, verify_onboarding_target
     from .guards import redact
@@ -35,7 +34,6 @@ try:
 except ImportError:  # loaded outside package context (control_panel.py imported by path)
     import factory_platform as fp  # type: ignore
     import gates_and_blockers as gb  # type: ignore
-    import housekeeper_client  # type: ignore
     import project_contract as pc  # type: ignore
     from forge.onboarding import ForgejoOnboarding, verify_onboarding_target  # type: ignore
     from guards import redact  # type: ignore
@@ -2866,11 +2864,6 @@ def transition_card(
             res = _apply(gb.FACTORY_BOARD)
         except (KeyError, FileNotFoundError):
             raise missing from None
-
-    # An operator acting on a defect card retakes it from the Housekeeper (revokes a live lease); never raises.
-    housekeeper_client.notify_operator_override(
-        task_id, board=str(res.get("board") or effective_board or ""), action=action, actor=clean_actor
-    )
 
     if auto_dispatch and _read_dispatcher_config(ctx).get("dispatch_in_gateway"):
         card_status = str(((res.get("card") or {}).get("status")) or "").lower()

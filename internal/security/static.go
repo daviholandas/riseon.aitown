@@ -33,7 +33,7 @@ type egressAllowlistDoc struct {
 
 func yamlUnmarshal(raw string, out any) error { return yaml.Unmarshal([]byte(raw), out) }
 
-// AuditStatic verifies 41 static GitSecOps invariants across Hub, Spoke, Ansible, SOPS, DNS, and Factory files.
+// AuditStatic verifies 31 static GitSecOps invariants across Hub, Spoke, Ansible, SOPS, DNS, and Factory files.
 // Structured inputs (YAML, JSON/HuJSON, Compose, Go source) are parsed and asserted semantically
 // rather than grepped, so comments and look-alike strings cannot satisfy a check.
 func AuditStatic(repoDir string) AuditReport {
@@ -308,34 +308,6 @@ func AuditStatic(repoDir string) AuditReport {
 		checkImagesLockUsed(lock, refs), "all lock entries referenced or explicitly marked indirect")
 	addP("sec-artifacts-lock-crossref", "Dockerfile ARG *_VERSION/*_SHA256 pairs match artifacts.lock.yaml", SeverityHigh,
 		checkArtifactsCrossRef(r), "Dockerfile artifact pins match artifacts.lock.yaml")
-
-	// 32-41. Factory Housekeeper (ADR-0013 §7): opt-in compose profile, always validated statically.
-	addHK := func(id, title string, sev Severity, problems []string, okMsg string) {
-		if !cmpParsed {
-			problems = append(problems, "hub/compose.yaml missing or invalid")
-		}
-		addP(id, title, sev, problems, okMsg)
-	}
-	addHK("sec-hk-broker-profile", "Housekeeper broker profile is one-shot runsc, cap_drop ALL, read-only, non-root, mount-free and credential-free", SeverityCritical,
-		checkHousekeeperBrokerProfile(r), "housekeeper broker policy: runsc, cap_drop ALL, read-only rootfs, non-root, no mounts or docker.sock, env allowlist without LLM/Telegram names")
-	addHK("sec-hk-runner-image", "Housekeeper runner and hub images are digest-pinned, built by the Hub image workflow and consistent with self-built images", SeverityCritical,
-		checkHousekeeperRunnerImage(r, services, lock), "housekeeper images pinned by env digest, broker runs the pulled image, Dockerfiles pinned and non-root, omp matches artifacts.lock.yaml, both in the hub-images matrix")
-	addHK("sec-hk-secret-scope", "Housekeeper secrets stay in their own profile and service (Telegram: poller; forge+agent: scheduler; LLM key: gateway only)", SeverityCritical,
-		checkHousekeeperSecretScope(r, services), "Telegram only in the poller, forge and agent tokens only in the scheduler, LLM key only in the housekeeper gateway, no age/session secret in any housekeeper profile")
-	addHK("sec-hk-network-egress", "Housekeeper networks are internal and the runner egress allowlist holds only the forge and registries (no private, CGNAT, link-local or metadata)", SeverityCritical,
-		checkHousekeeperNetwork(r, cmpDoc), "housekeeper-net/-ops-net internal with exact members, runner on housekeeper-net only, expected-host egress allowlist, single-route gateway")
-	addHK("sec-hk-api-unpublished", "Housekeeper defect API is not published on Caddy, the Tailnet or any host port", SeverityCritical,
-		checkHousekeeperAPIExposure(r, services), "no housekeeper service publishes a port; Caddy, Headscale ACL and Komodo do not reference it")
-	addHK("sec-hk-service-hardening", "Housekeeper services are opt-in, read-only, cap_drop ALL, Docker-free, and the API mounts only its own state volume", SeverityCritical,
-		checkHousekeeperHardening(r, cmpDoc), "housekeeper services hardened; defect API on its own volume, no hermes-home or docker.sock")
-	addHK("sec-hk-scheduler-admission", "Housekeeper scheduler reads no agent-supplied limit and a refused admission creates no container", SeverityHigh,
-		checkHousekeeperScheduler(r, services), "broker run request is run id, defect id and allowlisted env only; scheduler env comes from its own config; start sits behind the admission refusal")
-	addP("sec-hk-no-hermes-profile", "No Hermes profile or plugin exists for the housekeeper", SeverityHigh,
-		checkHousekeeperNoHermesProfile(r), "factory profiles.yaml, plugins.yaml and profile directories reference no housekeeper")
-	addHK("sec-hk-docker-sock-holders", "docker.sock is held only by sandbox-broker and komodo-periphery", SeverityCritical,
-		checkHousekeeperDockerSock(services), "only sandbox-broker and komodo-periphery reach the Docker API")
-	addHK("sec-hk-hermes-boundary", "Hermes holds no housekeeper secret but the writer token and the GitHub-free allowlists stay GitHub-free", SeverityHigh,
-		checkHousekeeperHermesBoundary(r, services), "Hermes has only the writer token, joins no housekeeper network or volume; Hermes and sandbox allowlists are GitHub-free")
 
 	return summarize("static", repoDir, findings)
 }

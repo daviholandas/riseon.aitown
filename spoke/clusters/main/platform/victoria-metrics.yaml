@@ -120,6 +120,8 @@ spec:
           enabled: true
           spec:
             evaluationInterval: 30s
+            extraArgs:
+              external.url: https://grafana.internal.example.com
             resources:
               requests:
                 cpu: 25m
