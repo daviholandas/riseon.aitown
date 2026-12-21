@@ -146,7 +146,7 @@ if need_or_skip yamllint; then
   yamllint -c .yamllint.yml hub/ spoke/ factory/config/ security/
 fi
 if need_or_skip shellcheck; then
-  shellcheck bootstrap/install-vps-tools.sh hub/images/hermes/entrypoint.sh scripts/validate.sh internal/security/lockdown.sh internal/security/worker_proof.sh ansible/roles/hub_ops/files/aitown-hk-inspect ansible/roles/hub_ops/files/aitown-housekeeper-shell ansible/roles/hub_ops/files/aitown-hk-pre-push
+  shellcheck bootstrap/install-vps-tools.sh hub/images/hermes/entrypoint.sh scripts/validate.sh internal/security/lockdown.sh internal/security/worker_proof.sh ansible/roles/hub_ops/files/aitown-hk-inspect ansible/roles/hub_ops/files/aitown-hk-apply ansible/roles/hub_ops/files/aitown-housekeeper-shell ansible/roles/hub_ops/files/aitown-hk-pre-push
 fi
 run_scanners
 

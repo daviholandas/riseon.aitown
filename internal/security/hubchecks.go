@@ -971,13 +971,54 @@ func checkHubHousekeeperIsolation(r repo) []string {
 		}
 	}
 
-	// 6. CLI child env scrubbing.
+	// 6. Fixed-action post-merge applier socket and script boundaries.
+	applySockRaw, err := r.read("ansible/roles/hub_ops/templates/aitown-hk-apply.socket.j2")
+	if err != nil {
+		problems = append(problems, "aitown-hk-apply.socket.j2 missing")
+	} else {
+		for _, want := range []string{"SocketMode=0660", "SocketUser=root", "SocketGroup=aitown-hk"} {
+			if !strings.Contains(applySockRaw, want) {
+				problems = append(problems, "aitown-hk-apply.socket.j2 missing "+want)
+			}
+		}
+	}
+	applyRaw, err := r.read("ansible/roles/hub_ops/files/aitown-hk-apply")
+	if err != nil {
+		problems = append(problems, "aitown-hk-apply missing")
+	} else {
+		for _, want := range []string{
+			`DEPLOY_REPO="/var/lib/aitown/deploy-repo"`,
+			`merge-base --is-ancestor`,
+			`plan|apply)`,
+			`BLOCKED_FILES`,
+		} {
+			if !strings.Contains(applyRaw, want) {
+				problems = append(problems, "aitown-hk-apply missing "+want)
+			}
+		}
+		if strings.Contains(applyRaw, `archive --format=tar "$TARGET_REV"`) && strings.Contains(applyRaw, `-C "$HK_REPO" archive`) {
+			problems = append(problems, "aitown-hk-apply must never archive from aitown-housekeeper repo")
+		}
+		if !strings.Contains(applyRaw, `-C "$DEPLOY_REPO" archive --format=tar "$TARGET_REV"`) {
+			problems = append(problems, "aitown-hk-apply must archive exclusively from /var/lib/aitown/deploy-repo")
+		}
+	}
+
+	// 7. CLI child env scrubbing (never expose secrets or apply socket to omp).
 	cliRaw, err := r.read("cmd/aitown/housekeeper_ops.go")
 	if err != nil {
 		problems = append(problems, "cmd/aitown/housekeeper_ops.go missing")
 	} else {
 		if !strings.Contains(cliRaw, "func buildOMPChildEnv(") {
 			problems = append(problems, "cmd/aitown/housekeeper_ops.go missing buildOMPChildEnv")
+		} else if start := strings.Index(cliRaw, "func buildOMPChildEnv("); start >= 0 {
+			body := cliRaw[start:]
+			if end := strings.Index(body, "\n}\n"); end >= 0 {
+				body = body[:end]
+			}
+			if strings.Contains(body, "EnvApplySockPath") || strings.Contains(body, "AITOWN_HOUSEKEEPER_APPLY_SOCK") {
+				problems = append(problems, "buildOMPChildEnv must not forward AITOWN_HOUSEKEEPER_APPLY_SOCK to omp")
+			}
 		}
 		if strings.Contains(cliRaw, "os.Environ()") {
 			problems = append(problems, "cmd/aitown/housekeeper_ops.go must not inherit os.Environ() into omp child processes")

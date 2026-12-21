@@ -40,6 +40,8 @@
   loop:
     - { path: /var/lib/aitown-housekeeper, owner: aitown-hk, group: aitown-hk, mode: "0700" }
     - { path: /var/lib/aitown-housekeeper/worktrees, owner: aitown-hk, group: aitown-hk, mode: "0700" }
+    - { path: /var/lib/aitown/deploy-repo, owner: root, group: root, mode: "0700" }
+    - { path: /var/lib/aitown/apply-state, owner: root, group: root, mode: "0700" }
     - { path: /opt/aitown/hub/housekeeper, owner: root, group: root, mode: "0700" }
     - { path: /usr/local/lib/aitown-housekeeper, owner: root, group: root, mode: "0755" }
     - { path: /usr/local/lib/aitown-housekeeper/hooks, owner: root, group: root, mode: "0755" }
@@ -169,7 +171,7 @@
     (hk_revisions.results[1].failed | default(false))
   changed_when: true
 
-- name: Install Housekeeper inspector and shell launcher scripts
+- name: Install Housekeeper inspector, applier, and shell launcher scripts
   ansible.builtin.copy:
     src: "{{ item }}"
     dest: "/usr/local/sbin/{{ item }}"
@@ -178,9 +180,10 @@
     mode: "0750"
   loop:
     - aitown-hk-inspect
+    - aitown-hk-apply
     - aitown-housekeeper-shell
 
-- name: Install Housekeeper systemd units and read-only inspector socket
+- name: Install Housekeeper systemd units, inspector socket, and applier socket
   ansible.builtin.template:
     src: "{{ item }}.j2"
     dest: "/etc/systemd/system/{{ item }}"
@@ -190,15 +193,20 @@
   loop:
     - aitown-hk-inspect.socket
     - aitown-hk-inspect@.service
+    - aitown-hk-apply.socket
+    - aitown-hk-apply@.service
     - aitown-housekeeper-bot.service
   register: hk_systemd_units
 
-- name: Enable and start read-only inspector socket
+- name: Enable and start read-only inspector and fixed-action applier sockets
   ansible.builtin.systemd:
-    name: aitown-hk-inspect.socket
+    name: "{{ item }}"
     enabled: true
     state: started
     daemon_reload: "{{ hk_systemd_units is changed }}"
+  loop:
+    - aitown-hk-inspect.socket
+    - aitown-hk-apply.socket
 
 - name: Check whether Housekeeper Hub credential file exists
   ansible.builtin.stat:

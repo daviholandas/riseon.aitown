@@ -1,0 +1,16 @@
+[Unit]
+Description=Socket for AI Town fixed-action Housekeeper post-merge applier
+PartOf=aitown-hk-apply@.service
+
+[Socket]
+ListenStream=/run/aitown-hk-apply/apply.sock
+DirectoryMode=0755
+SocketUser=root
+SocketGroup=aitown-hk
+SocketMode=0660
+Accept=yes
+MaxConnections=2
+MaxConnectionsPerSource=2
+
+[Install]
+WantedBy=sockets.target

@@ -7,12 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -56,6 +58,8 @@ type hkOpsDeps struct {
 	fetchLocalDefect     func(ctx context.Context, sockPath, id string) (housekeeper.Defect, error)
 	fetchLocalContainers func(ctx context.Context, sockPath string) ([]housekeeper.ContainerStatus, error)
 	fetchLocalLogs       func(ctx context.Context, sockPath, container string, tail int) (string, error)
+	fetchRemoteApply     func(ctx context.Context, client *sshx.Client, execute bool) (housekeeper.ApplyPlan, error)
+	fetchLocalApply      func(ctx context.Context, sockPath, action string) (housekeeper.ApplyPlan, error)
 	resolveCreds         func(ctx context.Context, repoDir string) (housekeeper.TelegramCreds, error)
 	loadHubConfig        func(path string) (housekeeper.HubRuntimeConfig, error)
 	resolveAllowedUsers  func(creds housekeeper.TelegramCreds) (map[int64]struct{}, error)
@@ -98,6 +102,8 @@ func defaultHkOpsDeps() hkOpsDeps {
 		fetchLocalDefect:     housekeeper.FetchLocalDefect,
 		fetchLocalContainers: housekeeper.FetchLocalContainers,
 		fetchLocalLogs:       housekeeper.FetchLocalLogs,
+		fetchRemoteApply:     housekeeper.FetchRemoteApply,
+		fetchLocalApply:      housekeeper.ApplyQuery,
 		resolveCreds: func(ctx context.Context, repoDir string) (housekeeper.TelegramCreds, error) {
 			return housekeeper.ResolveTelegramCreds(ctx, repoDir, nil, os.Getenv)
 		},
@@ -586,9 +592,57 @@ func prepareWorkSession(ctx context.Context, overlayBaseDir, sockPath string, re
 	if m := strings.TrimSpace(req.Model); m != "" {
 		ompArgs = append(ompArgs, "--model", m)
 	}
+	skillPaths, sErr := resolveHousekeeperSkillPaths(overlayBaseDir, tmpDir)
+	if sErr != nil {
+		cleanup()
+		return workSession{}, fmt.Errorf("load housekeeper specialist skills: %w", sErr)
+	}
+	ompArgs = append(ompArgs, "--no-skills")
+	for _, sp := range skillPaths {
+		ompArgs = append(ompArgs, "--skill", sp)
+	}
 	ompArgs = append(ompArgs, "--append-system-prompt", skillPath, "@"+promptPath)
 
 	return workSession{title: title, ompArgs: ompArgs, cleanup: cleanup}, nil
+}
+
+// resolveHousekeeperSkillPaths prefers skills/housekeeper/*/SKILL.md from repoBase (so freshly
+// merged skills take effect immediately) and falls back to the embedded HousekeeperSkillsFS.
+func resolveHousekeeperSkillPaths(repoBase, tmpDir string) ([]string, error) {
+	if strings.TrimSpace(repoBase) != "" {
+		matches, err := filepath.Glob(filepath.Join(repoBase, "skills", "housekeeper", "*", "SKILL.md"))
+		if err == nil && len(matches) > 0 {
+			sort.Strings(matches)
+			return matches, nil
+		}
+	}
+	var paths []string
+	err := fs.WalkDir(skills.HousekeeperSkillsFS, ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() || filepath.Base(p) != "SKILL.md" {
+			return nil
+		}
+		data, rerr := skills.HousekeeperSkillsFS.ReadFile(p)
+		if rerr != nil {
+			return rerr
+		}
+		dst := filepath.Join(tmpDir, "skills", filepath.FromSlash(strings.TrimPrefix(p, "housekeeper/")))
+		if mkErr := os.MkdirAll(filepath.Dir(dst), 0o700); mkErr != nil {
+			return mkErr
+		}
+		if wErr := os.WriteFile(dst, data, 0o600); wErr != nil {
+			return wErr
+		}
+		paths = append(paths, dst)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	sort.Strings(paths)
+	return paths, nil
 }
 
 func resolveOMPConfigPath(repoDir, explicit string) (string, string, error) {
@@ -630,6 +684,7 @@ func housekeeperOpsCommand() *cobra.Command {
 		hkDefectsCommand(),
 		hkLogsCommand(),
 		hkWorkCommand(),
+		hkApplyCommand(),
 		hkNotifyCommand(),
 		hkBotCommand(),
 	)
@@ -1220,6 +1275,62 @@ func hkWorkCommand() *cobra.Command {
 	return c
 }
 
+func hkApplyCommand() *cobra.Command {
+	var (
+		dryRun bool
+		plan   bool
+		local  bool
+	)
+	c := &cobra.Command{
+		Use:   "apply",
+		Short: "Apply merged origin/main changes on the Hub (Tiers A/B/C; Tier D fails closed)",
+		Long: "Invokes the root-owned fixed-action applier (`aitown-hk-apply`) on the Hub. Fetches `origin/main` into " +
+			"an isolated root-owned clone, classifies the diff across Tiers A/B/C/0/D, refuses any Tier D change " +
+			"(Hub images, Compose/lockfiles, Spoke GitOps, secrets, host firewall/OS), and verifies Hub health.",
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			ctx := cmd.Context()
+			preview := dryRun || plan
+			action := "apply"
+			if preview {
+				action = "plan"
+			}
+			var (
+				res housekeeper.ApplyPlan
+				err error
+			)
+			if isLocalHubMode(local) {
+				sockPath := housekeeper.ResolveApplySockPath(hkOps.getenv)
+				res, err = hkOps.fetchLocalApply(ctx, sockPath, action)
+			} else {
+				client, _, cerr := hkOps.loadClient()
+				if cerr != nil {
+					return cerr
+				}
+				res, err = hkOps.fetchRemoteApply(ctx, client, !preview)
+			}
+			if err != nil {
+				return err
+			}
+			if flagJSON {
+				if jerr := printJSON(res); jerr != nil {
+					return jerr
+				}
+			} else {
+				fmt.Fprint(cmd.OutOrStdout(), housekeeper.FormatApplyReportText(res))
+			}
+			if !preview && (res.Status == "blocked" || res.Status == "cooldown") {
+				return fmt.Errorf("housekeeper apply %s: %s", res.Status, res.Detail)
+			}
+			return nil
+		},
+	}
+	c.Flags().BoolVar(&dryRun, "dry-run", false, "Plan and classify changes from origin/main without mutating the Hub")
+	c.Flags().BoolVar(&plan, "plan", false, "Alias of --dry-run (preview planned rollout tiers)")
+	c.Flags().BoolVar(&local, "local", false, "Call the Hub local fixed-action apply Unix socket")
+	return c
+}
+
 func hkNotifyCommand() *cobra.Command {
 	var (
 		eventRaw string
@@ -1333,6 +1444,7 @@ func hkBotCommand() *cobra.Command {
 			}
 
 			hkRepoDir, worktreeRoot, home, user, sockPath := hubPathsFromEnv()
+			applySockPath := housekeeper.ResolveApplySockPath(hkOps.getenv)
 			overlayBase := repoDir
 			if localMode {
 				if _, serr := os.Stat(filepath.Join(hkRepoDir, housekeeper.DefaultOMPConfigRelPath)); serr == nil {
@@ -1432,6 +1544,12 @@ func hkBotCommand() *cobra.Command {
 
 						out, rerr := hkOps.runOMPCapture(wctx, workDir, ompBin, sess.ompArgs, childEnv)
 						return housekeeper.WorkOutcome{Title: sess.title, OutputSummary: out}, rerr
+					},
+					ApplyPlan: func(actx context.Context) (housekeeper.ApplyPlan, error) {
+						return hkOps.fetchLocalApply(actx, applySockPath, "plan")
+					},
+					ApplyExec: func(actx context.Context) (housekeeper.ApplyPlan, error) {
+						return hkOps.fetchLocalApply(actx, applySockPath, "apply")
 					},
 				},
 			})

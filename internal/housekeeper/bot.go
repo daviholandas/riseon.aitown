@@ -25,6 +25,7 @@ const (
 	minPollTimeout     = 1 * time.Second
 	maxPollTimeout     = 50 * time.Second
 	defaultWorkTimeout = 30 * time.Minute
+	defaultApplyTimeout = 5 * time.Minute
 	sendTimeout        = 15 * time.Second
 	statusTimeout      = 45 * time.Second
 	defectsTimeout     = 30 * time.Second
@@ -70,6 +71,7 @@ func BotMenuCommands() []BotMenuCommand {
 		{Command: "status", Description: "Saúde do Hub e Spoke (hub|spoke|all)"},
 		{Command: "defects", Description: "Listar defeitos da fábrica e containers parados"},
 		{Command: "work", Description: "Diagnosticar defeito ou incidente (PR-only)"},
+		{Command: "apply", Description: "Aplicar mudanças mergeadas de origin/main no Hub/Factory"},
 		{Command: "cancel", Description: "Cancelar execução /work em andamento"},
 		{Command: "notify", Description: "Enviar notificação redigida ao Telegram"},
 		{Command: "help", Description: "Mostrar comandos e exemplos de uso"},
@@ -81,6 +83,8 @@ type BotHandlers struct {
 	Status    func(ctx context.Context, target string) (StatusSnapshot, error)
 	Defects   func(ctx context.Context, includeAll bool) ([]Defect, []ContainerStatus, error)
 	StartWork func(ctx context.Context, req WorkRequest) (WorkOutcome, error)
+	ApplyPlan func(ctx context.Context) (ApplyPlan, error)
+	ApplyExec func(ctx context.Context) (ApplyPlan, error)
 }
 
 // BotConfig configures the workstation-side Telegram long-polling bot.
@@ -689,6 +693,16 @@ func (b *Bot) handleMessage(botCtx context.Context, msg *tgMessage) {
 			return
 		}
 		b.startWork(botCtx, req)
+	case "apply":
+		trimmed := strings.ToLower(strings.TrimSpace(args))
+		switch trimmed {
+		case "", "plan", "--dry-run", "--plan":
+			b.handleApplyPlan(botCtx, 0)
+		case "--yes", "confirm":
+			b.startApplyExec(botCtx, "")
+		default:
+			b.replyBestEffortKB(botCtx, "Uso: <code>/apply [plan|--yes]</code>", navRowKB())
+		}
 	case "cancel":
 		b.handleCancel(botCtx)
 	case "notify":
@@ -722,6 +736,13 @@ func (b *Bot) handleCallback(botCtx context.Context, cb *tgCallbackQuery) {
 	case data == "hk:v:defects:all":
 		b.answerBestEffort(botCtx, cb.ID, "Carregando todos…")
 		b.handleDefects(botCtx, "all", msgID)
+	case data == "hk:v:apply:plan":
+		b.answerBestEffort(botCtx, cb.ID, "Calculando plano…")
+		b.handleApplyPlan(botCtx, msgID)
+	case strings.HasPrefix(data, "hk:act:apply:"):
+		sha := strings.TrimPrefix(data, "hk:act:apply:")
+		b.answerBestEffort(botCtx, cb.ID, "Aplicando origin/main…")
+		b.startApplyExec(botCtx, sha)
 	case data == "hk:w:top":
 		b.answerBestEffort(botCtx, cb.ID, "Iniciando /work…")
 		b.startWork(botCtx, WorkRequest{})
@@ -854,6 +875,7 @@ func (b *Bot) startWork(botCtx context.Context, req WorkRequest) {
 		var kb InlineKeyboard
 		if prURL != "" {
 			kb = append(kb, []InlineButton{{Text: "🔀 Abrir Pull Request", URL: prURL}})
+			kb = append(kb, []InlineButton{{Text: "🚀 Aplicar após merge", CallbackData: "hk:v:apply:plan"}})
 		}
 		kb = append(kb, []InlineButton{
 			{Text: "🩺 Status", CallbackData: "hk:v:status:all"},
@@ -900,6 +922,181 @@ func (b *Bot) startWork(botCtx context.Context, req WorkRequest) {
 			b.logf("housekeeper bot: failed to send /work result: %v", err)
 		}
 	}()
+}
+
+func (b *Bot) handleApplyPlan(botCtx context.Context, editMsgID int64) {
+	if b.cfg.Handlers.ApplyPlan == nil {
+		b.editOrReply(botCtx, editMsgID, "ℹ️ Recurso <code>/apply</code> não configurado neste processo.", navRowKB())
+		return
+	}
+	ctx, cancel := context.WithTimeout(botCtx, statusTimeout)
+	defer cancel()
+	plan, err := b.cfg.Handlers.ApplyPlan(ctx)
+	if err != nil {
+		b.editOrReply(botCtx, editMsgID, fmt.Sprintf("⚠️ <b>Falha ao calcular plano /apply</b>\n%s\n\n%s", tgSeparator, safeHTML(err.Error(), 600)), navRowKB())
+		return
+	}
+	body, kb := formatApplyPlanView(plan)
+	b.editOrReply(botCtx, editMsgID, body, kb)
+}
+
+func (b *Bot) startApplyExec(botCtx context.Context, expectedShort string) {
+	if b.cfg.Handlers.ApplyExec == nil {
+		b.replyBestEffortKB(botCtx, "ℹ️ Recurso <code>/apply</code> não configurado neste processo.", navRowKB())
+		return
+	}
+	label := "apply origin/main"
+	if expectedShort != "" {
+		label = "apply origin/main (" + expectedShort + ")"
+	}
+	b.mu.Lock()
+	if b.active != nil {
+		cur := b.active.label
+		elapsed := b.now().Sub(b.active.startedAt).Round(time.Second)
+		b.mu.Unlock()
+		b.replyBestEffortKB(botCtx, fmt.Sprintf(
+			"⏳ Já existe uma execução em andamento (%s, %s).\nAguarde finalizar ou use <code>/cancel</code>.",
+			safeHTML(cur, 140), elapsed,
+		), navRowKB())
+		return
+	}
+	runCtx, cancel := context.WithTimeout(botCtx, defaultApplyTimeout)
+	job := &activeJob{label: label, startedAt: b.now(), cancel: cancel}
+	b.active = job
+	b.wg.Add(1)
+	b.mu.Unlock()
+
+	b.replyBestEffortKB(botCtx, fmt.Sprintf(
+		"🚀 <b>Housekeeper · Aplicando origin/main</b>\n%s\n\nVerificando e aplicando mudanças mergeadas no Hub (Faixas A/B/C)...",
+		tgSeparator,
+	), navRowKB())
+
+	go func() {
+		defer b.wg.Done()
+		defer func() {
+			cancel()
+			b.mu.Lock()
+			if b.active == job {
+				b.active = nil
+			}
+			b.mu.Unlock()
+		}()
+		res, runErr := b.cfg.Handlers.ApplyExec(runCtx)
+		sendCtx, sendCancel := context.WithTimeout(context.Background(), sendTimeout)
+		defer sendCancel()
+		var msg string
+		var kb InlineKeyboard
+		if runErr != nil {
+			msg = fmt.Sprintf("⚠️ <b>Housekeeper /apply falhou</b>\n%s\n\n%s", tgSeparator, safeHTML(runErr.Error(), 900))
+			kb = navRowKB()
+		} else {
+			msg, kb = formatApplyResultView(res)
+		}
+		if err := SendTelegramHTMLWithKeyboard(sendCtx, b.client, b.apiBase, b.cfg.Creds, clip(msg, maxTelegramHTML), kb); err != nil {
+			b.logf("housekeeper bot: failed to send /apply result: %v", err)
+		}
+	}()
+}
+
+func formatApplyPlanView(p ApplyPlan) (string, InlineKeyboard) {
+	var b strings.Builder
+	short := shortSHA(p.TargetRevision)
+	switch p.Status {
+	case "up-to-date":
+		fmt.Fprintf(&b, "✅ <b>Hub atualizado</b>\n%s\n\nO Hub já está em <code>origin/main</code> (<code>%s</code>).", tgSeparator, html.EscapeString(short))
+	case "blocked":
+		fmt.Fprintf(&b, "🛑 <b>Apply bloqueado (Faixa D)</b>\n%s\n\n<code>%s</code> → <code>%s</code> (%d arquivo(s))", tgSeparator, html.EscapeString(shortSHA(p.CurrentRevision)), html.EscapeString(short), len(p.ChangedFiles))
+		appendApplyTiersHTML(&b, p)
+		b.WriteString("\n\n<i>Execute na workstation conforme os motivos acima (imagens CI/SOPS/GitOps/compose).</i>")
+	default:
+		fmt.Fprintf(&b, "🚀 <b>Plano de Apply</b>\n%s\n\n<code>%s</code> → <code>%s</code> (%d arquivo(s))", tgSeparator, html.EscapeString(shortSHA(p.CurrentRevision)), html.EscapeString(short), len(p.ChangedFiles))
+		appendApplyTiersHTML(&b, p)
+		if len(p.ActionsPlanned) > 0 {
+			b.WriteString("\n\n<b>Ações planejadas:</b>")
+			for _, a := range p.ActionsPlanned {
+				fmt.Fprintf(&b, "\n• %s", safeHTML(a, 160))
+			}
+		}
+	}
+	var kb InlineKeyboard
+	if p.Status == "planned" && short != "" && len("hk:act:apply:"+short) <= 64 {
+		kb = append(kb, []InlineButton{{Text: "✅ Confirmar Apply (" + short + ")", CallbackData: "hk:act:apply:" + short}})
+	}
+	kb = append(kb, []InlineButton{
+		{Text: "🔄 Recalcular", CallbackData: "hk:v:apply:plan"},
+		{Text: "🩺 Status", CallbackData: "hk:v:status:all"},
+		{Text: "⬅️ Painel", CallbackData: "hk:v:home"},
+	})
+	return clip(b.String(), maxTelegramHTML), kb
+}
+
+func formatApplyResultView(p ApplyPlan) (string, InlineKeyboard) {
+	var b strings.Builder
+	switch p.Status {
+	case "applied":
+		icon := "✅"
+		if !p.HealthOK {
+			icon = "⚠️"
+		}
+		fmt.Fprintf(&b, "%s <b>Apply concluído</b>\n%s\n\n<code>%s</code> → <code>%s</code> · Saúde Hub: <code>%t</code>", icon, tgSeparator, html.EscapeString(shortSHA(p.CurrentRevision)), html.EscapeString(shortSHA(p.TargetRevision)), p.HealthOK)
+		if len(p.ActionsExecuted) > 0 {
+			b.WriteString("\n\n<b>Executado:</b>")
+			for _, a := range p.ActionsExecuted {
+				fmt.Fprintf(&b, "\n• %s", safeHTML(a, 160))
+			}
+		}
+		if p.BotRestartScheduled {
+			b.WriteString("\n\n🔄 Bot reiniciará em ~3s com a nova versão.")
+		}
+	case "up-to-date":
+		fmt.Fprintf(&b, "✅ <b>Hub já atualizado</b>\n%s\n\n<code>%s</code>", tgSeparator, html.EscapeString(shortSHA(p.TargetRevision)))
+	case "cooldown":
+		fmt.Fprintf(&b, "⏳ <b>Cooldown ativo</b>\n%s\n\n%s", tgSeparator, safeHTML(p.Detail, 300))
+	case "blocked":
+		fmt.Fprintf(&b, "🛑 <b>Apply bloqueado (Faixa D)</b>\n%s\n\n%s", tgSeparator, safeHTML(p.Detail, 300))
+		appendApplyTiersHTML(&b, p)
+	default:
+		fmt.Fprintf(&b, "ℹ️ <b>Apply: %s</b>\n%s\n\n%s", safeHTML(p.Status, 40), tgSeparator, safeHTML(p.Detail, 400))
+	}
+	kb := InlineKeyboard{
+		{
+			{Text: "🩺 Status", CallbackData: "hk:v:status:all"},
+			{Text: "📋 Defeitos", CallbackData: "hk:v:defects:open"},
+			{Text: "⬅️ Painel", CallbackData: "hk:v:home"},
+		},
+	}
+	return clip(b.String(), maxTelegramHTML), kb
+}
+
+func appendApplyTiersHTML(b *strings.Builder, p ApplyPlan) {
+	if p.FactoryChanged {
+		b.WriteString("\n• <b>Faixa A:</b> Factory runtime (<code>hermes-bootstrap</code> + <code>hermes</code>)")
+	}
+	if len(p.HubConfigServices) > 0 {
+		fmt.Fprintf(b, "\n• <b>Faixa B:</b> %s", safeHTML(strings.Join(p.HubConfigServices, ", "), 160))
+	}
+	if p.HubOpsChanged {
+		b.WriteString("\n• <b>Faixa C:</b> Hub ops / CLI / Housekeeper (<code>ansible hub_ops</code> + restart do bot)")
+	}
+	if len(p.SyncOnlyFiles) > 0 {
+		fmt.Fprintf(b, "\n• <b>Faixa 0:</b> %d arquivo(s) sync-only", len(p.SyncOnlyFiles))
+	}
+	if len(p.BlockedFiles) > 0 {
+		limit := len(p.BlockedFiles)
+		if limit > 8 {
+			limit = 8
+		}
+		fmt.Fprintf(b, "\n\n<b>Arquivos bloqueados (Faixa D):</b>")
+		for _, f := range p.BlockedFiles[:limit] {
+			fmt.Fprintf(b, "\n- <code>%s</code>", safeHTML(f, 120))
+		}
+		if len(p.BlockedFiles) > limit {
+			fmt.Fprintf(b, "\n- <i>…e mais %d</i>", len(p.BlockedFiles)-limit)
+		}
+		for _, r := range p.BlockedReasons {
+			fmt.Fprintf(b, "\n\n⚠️ %s", safeHTML(r, 240))
+		}
+	}
 }
 
 func (b *Bot) handleCancel(botCtx context.Context) {
@@ -1078,6 +1275,9 @@ func formatHomeView(activeLabel string, activeElapsed time.Duration) (string, In
 			},
 			{
 				{Text: "🔧 Trabalhar Top Defeito", CallbackData: "hk:w:top"},
+				{Text: "🚀 Aplicar main", CallbackData: "hk:v:apply:plan"},
+			},
+			{
 				{Text: "❓ Ajuda", CallbackData: "hk:v:help"},
 			},
 		}
@@ -1094,6 +1294,7 @@ func formatHelpView() (string, InlineKeyboard) {
 		"<code>/status [hub|spoke|all]</code> — saúde do Hub/Spoke e containers",
 		"<code>/defects [all]</code> — defeitos do Kanban da fábrica no Hub",
 		"<code>/work [id | problema] [--model m]</code> — diagnóstico/fix em modo <code>--auto</code> (somente PR)",
+		"<code>/apply [plan|--yes]</code> — aplicar mudanças mergeadas de <code>origin/main</code> no Hub (Faixas A/B/C)",
 		"<code>/cancel</code> — cancelar execução <code>/work</code> em andamento",
 		"<code>/notify &lt;event&gt; &lt;título&gt; [| corpo [| pr_url]]</code> — enviar notificação redigida",
 		"<code>/help</code> — mostrar esta ajuda",
