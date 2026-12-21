@@ -693,6 +693,9 @@ func TestAuditStaticHousekeeperIsolationMutations(t *testing.T) {
 		{name: "bot loses NoNewPrivileges", edit: edit{file: "ansible/roles/hub_ops/templates/aitown-housekeeper-bot.service.j2", old: "NoNewPrivileges=yes", new: "NoNewPrivileges=no"}},
 		{name: "inspector socket world writable", edit: edit{file: "ansible/roles/hub_ops/templates/aitown-hk-inspect.socket.j2", old: "SocketMode=0660", new: "SocketMode=0666"}},
 		{name: "inspector runs docker exec", edit: edit{file: "ansible/roles/hub_ops/files/aitown-hk-inspect", old: "docker ps -a", new: "docker exec aitown-hermes id #"}},
+		{name: "apply socket world writable", edit: edit{file: "ansible/roles/hub_ops/templates/aitown-hk-apply.socket.j2", old: "SocketMode=0660", new: "SocketMode=0666"}},
+		{name: "apply script drops fast-forward ancestry check", edit: edit{file: "ansible/roles/hub_ops/files/aitown-hk-apply", old: "merge-base --is-ancestor", new: "rev-parse --verify"}},
+		{name: "apply script archives from untrusted hk repo", edit: edit{file: "ansible/roles/hub_ops/files/aitown-hk-apply", old: `-C "$DEPLOY_REPO" archive --format=tar "$TARGET_REV"`, new: `-C "$HK_REPO" archive --format=tar "$TARGET_REV"`}},
 		{name: "cli inherits os.Environ()", edit: edit{file: "cmd/aitown/housekeeper_ops.go", old: "env := []string{", new: "env := os.Environ() //"}},
 		{name: "omp artifact removed", edit: edit{file: "security/artifacts.lock.yaml", old: "- name: omp", new: "- name: other-tool"}},
 	}

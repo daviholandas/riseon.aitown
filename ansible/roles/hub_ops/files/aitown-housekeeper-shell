@@ -85,6 +85,13 @@ run_as_hk() {
 
 ensure_repo() {
   if [[ -d "${HK_REPO}/.git" ]]; then
+    local branch dirty
+    branch="$(run_as_hk "$GIT_BIN" -C "$HK_REPO" rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
+    dirty="$(run_as_hk "$GIT_BIN" -C "$HK_REPO" status --porcelain 2>/dev/null || echo dirty)"
+    if [[ "$branch" == "main" && -z "$dirty" ]]; then
+      timeout 10 "$RUNUSER" -u "$HK_USER" -- "$GIT_BIN" -C "$HK_REPO" fetch --prune origin main >/dev/null 2>&1 || true
+      run_as_hk "$GIT_BIN" -C "$HK_REPO" merge --ff-only origin/main >/dev/null 2>&1 || true
+    fi
     return 0
   fi
   if [[ -z "$REPO_URL" ]]; then
@@ -110,6 +117,13 @@ case "$SUBCMD" in
       if [[ -f "${HK_REPO}/factory/config/housekeeper-omp.yaml" ]]; then
         OMP_CMD+=("--config" "factory/config/housekeeper-omp.yaml")
       fi
+      OMP_CMD+=("--no-skills")
+      for sk in "${HK_REPO}"/skills/housekeeper/*/SKILL.md; do
+        if [[ -f "$sk" ]]; then
+          sk_dir="$(basename "$(dirname "$sk")")"
+          OMP_CMD+=("--skill" "skills/housekeeper/${sk_dir}/SKILL.md")
+        fi
+      done
       if [[ -f "${HK_REPO}/skills/aitown-housekeeper/SKILL.md" ]]; then
         OMP_CMD+=("--append-system-prompt" "skills/aitown-housekeeper/SKILL.md")
       fi

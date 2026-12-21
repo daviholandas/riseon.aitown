@@ -26,6 +26,7 @@ func TestBuildOMPChildEnvScrubsSecrets(t *testing.T) {
 	t.Setenv("AITOWN_HOUSEKEEPER_TELEGRAM_BOT_TOKEN", botTok)
 	t.Setenv("CREDENTIALS_DIRECTORY", "/run/credentials/secret")
 	t.Setenv("SOPS_AGE_KEY_FILE", "/home/op/.config/sops/age/keys.txt")
+	t.Setenv("AITOWN_HOUSEKEEPER_APPLY_SOCK", "/run/aitown-hk-apply/apply.sock")
 	t.Setenv("RANDOM_API_KEY", "should-never-leak")
 
 	env := buildOMPChildEnv(housekeeper.HubRuntimeConfig{
@@ -40,6 +41,7 @@ func TestBuildOMPChildEnvScrubsSecrets(t *testing.T) {
 		"TELEGRAM_BOT_TOKEN",
 		"CREDENTIALS_DIRECTORY",
 		"SOPS_AGE_KEY_FILE",
+		"AITOWN_HOUSEKEEPER_APPLY_SOCK",
 		"RANDOM_API_KEY",
 		botTok,
 	} {
@@ -167,6 +169,18 @@ func TestHousekeeperOpsDelegationLogsAndLocalWork(t *testing.T) {
 		fetchLocalLogs: func(_ context.Context, _, name string, _ int) (string, error) {
 			return "local log " + name + "\n", nil
 		},
+		fetchRemoteApply: func(_ context.Context, _ *sshx.Client, execute bool) (housekeeper.ApplyPlan, error) {
+			if !execute {
+				return housekeeper.ApplyPlan{Status: "planned", CurrentRevision: "479f285983cc56ebbf6e0658f7703e3afe04951d", TargetRevision: "32559fce4227c4f78f3c79ad98c6ee625bb3c8b6"}, nil
+			}
+			return housekeeper.ApplyPlan{Status: "blocked", Detail: "Tier D blocked"}, nil
+		},
+		fetchLocalApply: func(_ context.Context, _, action string) (housekeeper.ApplyPlan, error) {
+			if action == "apply" {
+				return housekeeper.ApplyPlan{Status: "applied", HealthOK: true, Detail: "Applied ok"}, nil
+			}
+			return housekeeper.ApplyPlan{Status: "planned"}, nil
+		},
 		resolveCreds: func(context.Context, string) (housekeeper.TelegramCreds, error) {
 			return housekeeper.TelegramCreds{BotToken: "111222:fakeTokenValueABCDEFGH", ChatID: "-1001", Source: "hub-housekeeper"}, nil
 		},
@@ -275,11 +289,41 @@ func TestHousekeeperOpsDelegationLogsAndLocalWork(t *testing.T) {
 	if ompDir != wtDir {
 		t.Fatalf("expected omp cwd %q, got %q", wtDir, ompDir)
 	}
-	if !slices.Contains(ompArgs, "--config") || !strings.Contains(ompTask, "Hub-hosted non-interactive") || !strings.Contains(ompTask, "status --local --json") {
+	if !slices.Contains(ompArgs, "--config") || !slices.Contains(ompArgs, "--no-skills") || !strings.Contains(ompTask, "Hub-hosted non-interactive") || !strings.Contains(ompTask, "status --local --json") {
 		t.Fatalf("unexpected local work args/task: %v\n%s", ompArgs, ompTask)
 	}
-	if strings.Contains(strings.Join(ompEnv, "\n"), "TELEGRAM_BOT_TOKEN") || strings.Contains(strings.Join(ompEnv, "\n"), "CREDENTIALS_DIRECTORY") {
+	joinedArgs := strings.Join(ompArgs, " ")
+	for _, sk := range []string{"factory-triage", "factory-fix-and-verify", "hub-incident-recovery"} {
+		if !strings.Contains(joinedArgs, sk) {
+			t.Fatalf("expected --skill %s in omp args: %v", sk, ompArgs)
+		}
+	}
+	if strings.Contains(strings.Join(ompEnv, "\n"), "TELEGRAM_BOT_TOKEN") || strings.Contains(strings.Join(ompEnv, "\n"), "CREDENTIALS_DIRECTORY") || strings.Contains(strings.Join(ompEnv, "\n"), "AITOWN_HOUSEKEEPER_APPLY_SOCK") {
 		t.Fatalf("omp env leaked secret vars: %v", ompEnv)
+	}
+
+	// 3b. apply command (remote dry-run, remote blocked error, local apply).
+	hkOps.getenv = func(string) string { return "" }
+	buf.Reset()
+	cmd = housekeeperOpsCommand()
+	cmd.SetOut(&buf)
+	cmd.SetArgs([]string{"apply", "--dry-run"})
+	if err := cmd.Execute(); err != nil || !strings.Contains(buf.String(), "status: planned") {
+		t.Fatalf("apply --dry-run failed: %q err=%v", buf.String(), err)
+	}
+	buf.Reset()
+	cmd = housekeeperOpsCommand()
+	cmd.SetOut(&buf)
+	cmd.SetArgs([]string{"apply"})
+	if err := cmd.Execute(); err == nil {
+		t.Fatal("expected blocked apply without --dry-run to exit non-zero")
+	}
+	buf.Reset()
+	cmd = housekeeperOpsCommand()
+	cmd.SetOut(&buf)
+	cmd.SetArgs([]string{"apply", "--local"})
+	if err := cmd.Execute(); err != nil || !strings.Contains(buf.String(), "status: applied") {
+		t.Fatalf("apply --local failed: %q err=%v", buf.String(), err)
 	}
 
 	// 4. notify --dry-run redacts and never sends.

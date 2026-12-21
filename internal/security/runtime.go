@@ -208,6 +208,8 @@ if sudo -n test -f /opt/aitown/hub/housekeeper/.env; then
 fi
 sudo -n systemctl is-active --quiet aitown-hk-inspect.socket || exit 1
 [ "$(sudo -n stat -c '%a %U:%G' /run/aitown-hk-inspect/inspect.sock)" = "660 root:aitown-hk" ] || exit 1
+sudo -n systemctl is-active --quiet aitown-hk-apply.socket || exit 1
+[ "$(sudo -n stat -c '%a %U:%G' /run/aitown-hk-apply/apply.sock)" = "660 root:aitown-hk" ] || exit 1
 if sudo -n systemctl is-active --quiet aitown-housekeeper-bot.service; then
   [ "$(sudo -n systemctl show -p NoNewPrivileges --value aitown-housekeeper-bot.service)" = "yes" ] || exit 1
   [ "$(sudo -n systemctl show -p ProtectSystem --value aitown-housekeeper-bot.service)" = "strict" ] || exit 1

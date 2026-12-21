@@ -622,7 +622,182 @@ func TestBotCallbacksAndInlineKeyboards(t *testing.T) {
 		t.Fatalf("expected start and completion sendMessage calls, got %d", len(sent))
 	}
 	completionRaw, _ := json.Marshal(sent[len(sent)-1])
-	if !strings.Contains(string(completionRaw), "https://github.com/org/repo/pull/99") || !strings.Contains(string(completionRaw), "Abrir Pull Request") {
-		t.Fatalf("completion message missing PR URL button: %s", string(completionRaw))
+	if !strings.Contains(string(completionRaw), "https://github.com/org/repo/pull/99") || !strings.Contains(string(completionRaw), "Abrir Pull Request") || !strings.Contains(string(completionRaw), "hk:v:apply:plan") {
+		t.Fatalf("completion message missing PR URL or apply button: %s", string(completionRaw))
+	}
+}
+
+func TestBotApplyFlow(t *testing.T) {
+	const (
+		tok        = "888999000:applySecretTokenValue"
+		operatorID = int64(616161)
+		chatID     = int64(616161)
+	)
+	now := time.Unix(1766000300, 0)
+
+	var (
+		mu            sync.Mutex
+		sent          []map[string]any
+		edited        []map[string]any
+		queuedBatches [][]tgUpdate
+		planResp      ApplyPlan
+		execCalls     int
+		planCalls     int
+	)
+	enqueue := func(ups ...tgUpdate) {
+		mu.Lock()
+		queuedBatches = append(queuedBatches, ups)
+		mu.Unlock()
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/setMyCommands"):
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		case strings.HasSuffix(r.URL.Path, "/getUpdates"):
+			mu.Lock()
+			var batch []tgUpdate
+			if len(queuedBatches) > 0 {
+				batch = queuedBatches[0]
+				queuedBatches = queuedBatches[1:]
+			}
+			mu.Unlock()
+			if batch == nil {
+				time.Sleep(15 * time.Millisecond)
+				batch = []tgUpdate{}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "result": batch})
+		case strings.HasSuffix(r.URL.Path, "/answerCallbackQuery"):
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		case strings.HasSuffix(r.URL.Path, "/editMessageText"):
+			mu.Lock()
+			edited = append(edited, body)
+			mu.Unlock()
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		case strings.HasSuffix(r.URL.Path, "/sendMessage"):
+			mu.Lock()
+			sent = append(sent, body)
+			mu.Unlock()
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	planResp = ApplyPlan{
+		Status:          "planned",
+		CurrentRevision: "479f285983cc56ebbf6e0658f7703e3afe04951d",
+		TargetRevision:  "32559fce4227c4f78f3c79ad98c6ee625bb3c8b6",
+		ChangedFiles:    []string{"factory/sandbox/__init__.py"},
+		FactoryChanged:  true,
+		ActionsPlanned:  []string{"recreate hermes-bootstrap and hermes"},
+	}
+
+	bot, err := NewBot(BotConfig{
+		Creds:        TelegramCreds{BotToken: tok, ChatID: strconv.FormatInt(chatID, 10)},
+		AllowedUsers: map[int64]struct{}{operatorID: {}},
+		APIBase:      srv.URL,
+		HTTPClient:   srv.Client(),
+		PollTimeout:  time.Second,
+		Now:          func() time.Time { return now },
+		Handlers: BotHandlers{
+			Status:    func(context.Context, string) (StatusSnapshot, error) { return StatusSnapshot{}, nil },
+			Defects:   func(context.Context, bool) ([]Defect, []ContainerStatus, error) { return nil, nil, nil },
+			StartWork: func(context.Context, WorkRequest) (WorkOutcome, error) { return WorkOutcome{}, nil },
+			ApplyPlan: func(context.Context) (ApplyPlan, error) {
+				mu.Lock()
+				planCalls++
+				resp := planResp
+				mu.Unlock()
+				return resp, nil
+			},
+			ApplyExec: func(context.Context) (ApplyPlan, error) {
+				mu.Lock()
+				execCalls++
+				mu.Unlock()
+				return ApplyPlan{
+					Status:              "applied",
+					CurrentRevision:     "479f285983cc56ebbf6e0658f7703e3afe04951d",
+					TargetRevision:      "32559fce4227c4f78f3c79ad98c6ee625bb3c8b6",
+					HealthOK:            true,
+					ActionsExecuted:     []string{"recreated hermes"},
+					BotRestartScheduled: true,
+				}, nil
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewBot: %v", err)
+	}
+
+	enqueue(
+		// Unauthorized /apply ignored.
+		tgUpdate{UpdateID: 1, Message: &tgMessage{From: &tgUser{ID: 999}, Chat: tgChat{ID: chatID}, Date: now.Unix(), Text: "/apply --yes"}},
+		// Authorized /apply plan returns confirmation button.
+		tgUpdate{UpdateID: 2, Message: &tgMessage{From: &tgUser{ID: operatorID}, Chat: tgChat{ID: chatID}, Date: now.Unix(), Text: "/apply"}},
+	)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- bot.Run(ctx) }()
+
+	waitFor := func(cond func() bool, desc string) {
+		t.Helper()
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			mu.Lock()
+			ok := cond()
+			mu.Unlock()
+			if ok {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for %s", desc)
+	}
+
+	waitFor(func() bool { return len(sent) >= 1 }, "apply plan reply")
+	planJSON, _ := json.Marshal(sent[0])
+	if !strings.Contains(string(planJSON), "hk:act:apply:32559fc") || !strings.Contains(string(planJSON), "Confirmar Apply") {
+		t.Fatalf("missing confirm apply button: %s", string(planJSON))
+	}
+
+	// Blocked plan omits confirm button.
+	mu.Lock()
+	planResp = ApplyPlan{
+		Status:          "blocked",
+		CurrentRevision: "479f285983cc56ebbf6e0658f7703e3afe04951d",
+		TargetRevision:  "aaaaaaa000000000000000000000000000000000",
+		ChangedFiles:    []string{"hub/compose.yaml"},
+		BlockedFiles:    []string{"hub/compose.yaml"},
+		BlockedReasons:  []string{"Compose topology requires workstation."},
+	}
+	mu.Unlock()
+	enqueue(tgUpdate{UpdateID: 3, CallbackQuery: &tgCallbackQuery{ID: "cb-plan", From: &tgUser{ID: operatorID}, Message: &tgMessage{MessageID: 1, Chat: tgChat{ID: chatID}}, Data: "hk:v:apply:plan"}})
+	waitFor(func() bool { return len(edited) >= 1 }, "blocked plan edit")
+	blockedJSON, _ := json.Marshal(edited[0])
+	if strings.Contains(string(blockedJSON), "hk:act:apply:") || !strings.Contains(string(blockedJSON), "bloqueado") {
+		t.Fatalf("blocked plan should omit confirm button: %s", string(blockedJSON))
+	}
+
+	// Confirm callback triggers ApplyExec and reports restart notice.
+	enqueue(tgUpdate{UpdateID: 4, CallbackQuery: &tgCallbackQuery{ID: "cb-exec", From: &tgUser{ID: operatorID}, Message: &tgMessage{MessageID: 1, Chat: tgChat{ID: chatID}}, Data: "hk:act:apply:32559fc"}})
+	waitFor(func() bool { return len(sent) >= 3 }, "apply start + completion messages")
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("Run error: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if planCalls != 2 || execCalls != 1 {
+		t.Fatalf("unexpected calls: plan=%d exec=%d", planCalls, execCalls)
+	}
+	execJSON, _ := json.Marshal(sent[len(sent)-1])
+	if !strings.Contains(string(execJSON), "Apply concluído") || !strings.Contains(string(execJSON), "reiniciará") {
+		t.Fatalf("unexpected apply result message: %s", string(execJSON))
 	}
 }

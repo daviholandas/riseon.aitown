@@ -1,0 +1,16 @@
+[Unit]
+Description=AI Town fixed-action Housekeeper post-merge applier (per-connection)
+After=docker.service network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/aitown-hk-apply --stdio
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+TimeoutStartSec=300s
+MemoryMax=1536M
+ProtectHome=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+UMask=0077
