@@ -5,7 +5,9 @@ import http.client
 import json
 import os
 from pathlib import Path
+import posixpath
 import re
+import shlex
 import socket
 import urllib.parse
 
@@ -214,12 +216,61 @@ def _sanitize_task_id(task_id: str) -> str:
     return slug[:64]
 
 
-def _normalize_sandbox_workdir(raw_cwd, task_workdir: str) -> str:
-    """Map the provider-level root (/workspaces) to the task's own subpath; leave all other paths untouched."""
+# Marker emitted by every exec wrapper so the final working directory is observable from stdout.
+# Mirrors Hermes `terminal_backends.environment_session_env._split_cwd_marker`: the observed cwd sits
+# between the LAST marker and the previous marker, which must be within 4096 characters.
+_CWD_MARKER = "__AITOWN_SANDBOX_CWD__"
+_CWD_MARKER_WINDOW = 4096
+
+
+def _normalize_sandbox_workdir(raw_cwd, task_workdir: str, host_cwd=None) -> str:
+    """Resolve any Hermes-side cwd to a path the broker accepts: `task_workdir` or strictly under it.
+
+    The broker mounts only `/workspaces/<task-id>` and rejects everything else fail-closed, so this
+    narrows what the client asks for: the provider root (`/workspaces`), other tasks' directories,
+    Hermes-host paths and traversal attempts all collapse back to the task workspace.
+    """
     cleaned = str(raw_cwd or "").strip()
-    if cleaned in {"", ".", "/workspaces", "/workspaces/"}:
+    if cleaned in {"", ".", "./", "~"} or cleaned.startswith("~"):
         return task_workdir
-    return cleaned
+
+    if cleaned.startswith("/"):
+        candidate = posixpath.normpath(cleaned)
+    else:
+        candidate = posixpath.normpath(posixpath.join(task_workdir, cleaned))
+
+    if isinstance(host_cwd, str) and host_cwd.strip():
+        host_root = posixpath.normpath(host_cwd.strip())
+        if candidate == host_root:
+            return task_workdir
+        host_prefix = host_root.rstrip("/") + "/"
+        if candidate.startswith(host_prefix):
+            candidate = posixpath.normpath(posixpath.join(task_workdir, candidate[len(host_prefix):]))
+
+    if candidate == task_workdir or candidate.startswith(task_workdir + "/"):
+        return candidate
+    return task_workdir
+
+
+def _split_cwd_marker(output: str) -> tuple[str, str | None]:
+    """Return `(output_without_marker, observed_cwd_or_None)` for the injected cwd marker pair."""
+    end = output.rfind(_CWD_MARKER)
+    if end < 0:
+        return output, None
+    start = output.rfind(_CWD_MARKER, max(0, end - _CWD_MARKER_WINDOW), end)
+    if start < 0:
+        return output, None
+    observed = output[start + len(_CWD_MARKER):end].strip()
+    if not observed:
+        return output, None
+    # The injected `printf` adds one newline before and one after the marker line; drop exactly those.
+    prefix = output[:start]
+    suffix = output[end + len(_CWD_MARKER):]
+    if prefix.endswith("\n"):
+        prefix = prefix[:-1]
+    if suffix.startswith("\n"):
+        suffix = suffix[1:]
+    return prefix + suffix, observed
 
 
 class DockerGVisorEnvironment(BaseEnvironment):
@@ -238,10 +289,14 @@ class DockerGVisorEnvironment(BaseEnvironment):
         exec_cfg=None,
         image=None,
         role=None,
+        host_cwd=None,
     ):
         self.task_slug = _sanitize_task_id(task_id)
         self.task_workdir = f"/workspaces/{self.task_slug}"
-        super().__init__(cwd=_normalize_sandbox_workdir(cwd, self.task_workdir), timeout=timeout)
+        # Hermes reads both through `getattr` to translate host workspace paths into sandbox paths.
+        self.host_cwd = host_cwd or None
+        self.host_cwd_mount = self.task_workdir
+        super().__init__(cwd=_normalize_sandbox_workdir(cwd, self.task_workdir, self.host_cwd), timeout=timeout)
         self.env = os.environ if env is None else env
         self.role = role if role in ROLES else resolve_sandbox_role(self.env)  # "" = unknown, token-free
         self.exec_cfg = exec_cfg or {}
@@ -278,19 +333,37 @@ class DockerGVisorEnvironment(BaseEnvironment):
             raise RuntimeError(f"sandbox-broker create failed ({status}): {data.get('error', 'unknown error')}")
         self.sandbox_id = str(data["id"])
 
+        # Best-effort: seed Hermes' session cwd so file tools anchor relative paths inside the task
+        # workspace from the first call. Hermes internals are optional here; this must never raise.
+        try:
+            from tools.terminal_tool import record_session_cwd, session_cwd_key
+            record_session_cwd(session_cwd_key(task_id), self.task_workdir)
+        except Exception:
+            pass
+
     def execute(self, command: str, cwd=None, *, timeout=None, **kwargs):
         if self.closed:
             raise RuntimeError("sandbox environment is closed")
         max_exec = int(self.exec_cfg.get("max_exec_seconds") or DEFAULT_MAX_EXEC_SECONDS)
         eff_timeout = min(int(timeout or self.timeout or DEFAULT_EXEC_TIMEOUT_SECONDS), max_exec)
+        eff_cwd = _normalize_sandbox_workdir(
+            cwd if cwd is not None else getattr(self, "cwd", None), self.task_workdir, self.host_cwd
+        )
+        # `BaseEnvironment.execute()` is fully overridden, so no cwd marker would otherwise be emitted and
+        # Hermes would keep anchoring file tools on the profile root. Wrap the command to observe the final
+        # working directory, and always ask the broker for a path inside the task workspace.
+        script = (
+            f"builtin cd -- {shlex.quote(eff_cwd)} || exit 126\n"
+            f"{str(command)}\n"
+            "__aitown_ec=$?\n"
+            f"printf '\\n{_CWD_MARKER}%s{_CWD_MARKER}\\n' \"$PWD\"\n"
+            "exit $__aitown_ec\n"
+        )
         payload = {
-            "command": ["bash", "-lc", str(command)],
+            "command": ["bash", "-lc", script],
             "timeout_seconds": eff_timeout,
+            "workdir": eff_cwd,
         }
-        if cwd is not None:
-            eff_cwd = _normalize_sandbox_workdir(cwd, self.task_workdir)
-            if eff_cwd:
-                payload["workdir"] = eff_cwd
         exec_env = build_sandbox_env(self.role, self.env)
         if exec_env:
             payload["env"] = exec_env
@@ -304,10 +377,15 @@ class DockerGVisorEnvironment(BaseEnvironment):
         )
         if status >= 300:
             raise RuntimeError(f"sandbox-broker exec failed ({status}): {data.get('error', 'unknown error')}")
-        out = str(data.get("stdout") or "")
+        out, observed = _split_cwd_marker(str(data.get("stdout") or ""))
         err = str(data.get("stderr") or "")
         combined = out + (("\n" + err) if err and out else err)
-        return {"output": combined, "returncode": int(data.get("exit_code", 0))}
+        result = {"output": combined, "returncode": int(data.get("exit_code", 0))}
+        if observed:
+            result["cwd"] = observed
+            result["cwd_observed"] = True
+            self.cwd = observed
+        return result
 
     def cleanup(self):
         if self.closed:
@@ -345,7 +423,9 @@ class DockerGVisorProvider(TerminalEnvironmentProvider):
     def is_available(self):
         return BrokerClient().is_available()
 
-    def create_environment(self, *, cwd, timeout, task_id="default", image=None, container_config=None, **kwargs):
+    def create_environment(
+        self, *, cwd, timeout, task_id="default", image=None, container_config=None, host_cwd=None, **kwargs
+    ):
         cfg = _load_execution_cfg()
         role = resolve_sandbox_role()
         route = resolve_sandbox_route(task_id, env=os.environ, execution_cfg=cfg, role=role)
@@ -356,6 +436,7 @@ class DockerGVisorProvider(TerminalEnvironmentProvider):
             exec_cfg=cfg.get("docker_gvisor") or {},
             image=image,
             role=role,
+            host_cwd=host_cwd,
         )
 
 
@@ -374,7 +455,9 @@ class ContainerSandboxProvider(TerminalEnvironmentProvider):
     def is_available(self):
         return DockerGVisorProvider().is_available()
 
-    def create_environment(self, *, cwd, timeout, task_id="default", image=None, container_config=None, **kwargs):
+    def create_environment(
+        self, *, cwd, timeout, task_id="default", image=None, container_config=None, host_cwd=None, **kwargs
+    ):
         cfg = self.execution_cfg if self.execution_cfg is not None else _load_execution_cfg()
         role = resolve_sandbox_role()
         route = resolve_sandbox_route(task_id, env=os.environ, execution_cfg=cfg, role=role)
@@ -386,6 +469,7 @@ class ContainerSandboxProvider(TerminalEnvironmentProvider):
                 task_id=eff_task_id,
                 image=image,
                 container_config=container_config,
+                host_cwd=host_cwd,
             )
         return DockerGVisorEnvironment(
             cwd,
@@ -394,6 +478,7 @@ class ContainerSandboxProvider(TerminalEnvironmentProvider):
             exec_cfg=cfg.get("docker_gvisor") or {},
             image=image,
             role=role,
+            host_cwd=host_cwd,
         )
 
 
