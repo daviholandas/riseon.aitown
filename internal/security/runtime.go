@@ -52,6 +52,7 @@ const (
 
 	workerGuard = `length > 0 and length <= 3 and all(.[];
 		.Config.Labels["aitown.io/task-id"] as $task |
+		(.HostConfig.Mounts // []) as $hostMounts |
 		` + containerGuard + ` and
 		.Config.User == "1000:1000" and .HostConfig.Runtime == "runsc" and
 		.HostConfig.ReadonlyRootfs == true and .HostConfig.AutoRemove == true and
@@ -62,10 +63,12 @@ const (
 		(.Config.Labels["aitown.io/task-id"] | test("^[a-z0-9][a-z0-9_-]{0,63}$")) and
 		(.Config.Env | index("HTTPS_PROXY=http://aitown-sandbox-egress-proxy:3128") != null) and
 		all(.Config.Env[]; (split("=")[0] | test("_API_KEY$|_TOKEN$|_SECRET$|_PASSWORD$|_PASSWD$|_PRIVATE_KEY$|_CREDENTIAL|_AUTH_|^AWS_|^SOPS_|^RESTIC_|^GITHUB_|^RENOVATE_|^AITOWN_(FORGEJO|GITHUB)_LEAD_TOKEN$|ADMIN|APP_TOKEN|APP_PRIVATE|WOODPECKER|TELEGRAM|DASHBOARD_PASSWORD|DOCKER_HOST|CLOUDFLARE_DNS_API_TOKEN";"i") | not)) and
-		any(.HostConfig.Mounts[]; .Target == ("/workspaces/" + $task) and .VolumeOptions.Subpath == $task) and
+		any($hostMounts[]; .Target == ("/workspaces/" + $task) and .VolumeOptions.Subpath == $task) and
 		any(.Mounts[]; .Destination == ("/workspaces/" + $task)) and
 		all(.Mounts[]; .Type == "volume" and
 			((.Name == "aitown-hub_hermes-workspaces" and .Destination == ("/workspaces/" + $task)) or
+			 (.Name == "aitown-hub_hermes-workspaces" and .Destination == "/cache" and
+			  any($hostMounts[]; .Target == "/cache" and .VolumeOptions.Subpath == ($task + "/.aitown-cache"))) or
 			 (.Name == "aitown-hub_sandbox-toolchains" and .Destination == "/toolchains" and .RW == false))))`
 
 	gatewayListeners = `.metadata.name as $name |

@@ -31,23 +31,9 @@ The Hub VPS (`2 vCPU / 8 GB / 100 GB`) runs every control-plane service in conta
 
 `DOCKER_GID` / `BROKER_SOCKET_GID` are discovered automatically: `aitown setup --role hub` reads the host `docker` group and upserts both into `hub/.env` (`make hub-env-sync` does the same by hand; `aitown configure secrets apply` replaces `.env`, so re-run it afterwards). The same command now runs `make hub-images-pull` (cosign + SLSA verification of every digest, requires `AITOWN_REPOSITORY` in `hub/.env`) and starts the stack with `docker compose up -d --no-build --pull never`. While `HUB_TAILNET_IP` is not assigned on the host (first boot, before `aitown configure tailnet join`), it starts `headscale` alone and reports status `awaiting-tailnet`, because Caddy cannot bind an address the tailnet has not handed out yet. `make hub-images-pull` also pulls the third-party images by the `sha256` digest pinned in `hub/compose.yaml` (those are not signature-verified). Setup force-recreates `headscale` when the rendered `hub/headscale/config.yaml` changed (tracked in `config.yaml.applied`); after editing that file by hand, run `docker compose -f hub/compose.yaml up -d --force-recreate headscale`.
 
-### Factory Housekeeper services (opt-in, profile `housekeeper`, [ADR-0013](adr/ADR-0013-factory-housekeeper.md))
-
-Nothing below starts unless `COMPOSE_PROFILES=housekeeper` is set in `hub/.env`; a Hub without it starts exactly as before. None of these services mounts `docker.sock`, `hermes-home` or the age key. Enable, operate and roll back with the [Housekeeper runbook](runbooks/housekeeper.md).
-
-| Service | Purpose | Network / Ports | Privileges & Isolation |
-|---|---|---|---|
-| `housekeeper-runner-image` | Pulls the runner image by digest (the broker creates containers from it but never pulls); never runs a workload | `network_mode: none` | Read-only rootfs, `cap_drop: ALL`, `32m` |
-| `housekeeper-api` | Defect API (stdlib Python, SQLite volume `housekeeper-data`): leases, caps, intents, closure requests | `housekeeper-net` + `housekeeper-ops-net` + `internal-net` (`:8080`, no published port, not on Caddy or the Tailnet) | Read-only rootfs, `cap_drop: ALL`, `128m`; env file `housekeeper/api.env` (token digests only) |
-| `housekeeper-poller` | AITown Housekeeper Telegram bot (no LLM, long polling) | `housekeeper-ops-net` + `edge-net` | Read-only rootfs, `cap_drop: ALL`, `64m`; the only holder of the bot token (`housekeeper/poller.env`) |
-| `housekeeper-gateway` | Second `credential-gateway` instance with exactly two LLM routes, `minimax` and `zai` (`hub/housekeeper/gateway-routes.yaml`), and one dedicated budgeted key per provider | `housekeeper-net` + `edge-net` (`:8080`) | Read-only rootfs, `cap_drop: ALL`, `64m`; env file `housekeeper/gateway.env` |
-| `housekeeper-egress-proxy` | Second `sandbox-egress-proxy` instance with its own allowlist (`hub/housekeeper/egress-allowlist.yaml`: GitHub, Go and Python registries) | `housekeeper-net` + `edge-net` (`:3128`) | Read-only rootfs, `cap_drop: ALL`, `96m` |
-| `housekeeper-scheduler` | Admission loop (`cmd/housekeeper-scheduler`, shipped in the `sandbox-broker` image, config `hub/housekeeper/scheduler.yaml`); writes run metrics to the node-exporter textfile directory | `housekeeper-ops-net` only; speaks to the broker's housekeeper socket (`housekeeper-broker-sock`) | **No `docker.sock`**, read-only rootfs, `cap_drop: ALL`, `64m`; holds only the runner's agent token and forge token (`housekeeper/agent.env`) |
-| runner (created by `sandbox-broker`, not by compose) | One ephemeral run per defect, from `aitown-housekeeper` | `housekeeper-net` only (`internal: true`): no route to `internal-net`, `hermes-net`, `edge-net` or the host | `runsc`, `cap_drop: ALL`, `no-new-privileges`, read-only rootfs, non-root, no mounts; initial ceilings 2 GiB, 1 CPU, 256 PIDs, 1200 s TTL (`BROKER_HOUSEKEEPER_*`) |
-
 ## Hub Image Supply Chain (build in CI, deploy by digest)
 
-The self-built images (`hermes`, `sandbox-base`, `sandbox-broker`, `sandbox-egress-proxy`, `credential-gateway` and, for the opt-in Factory Housekeeper, `housekeeper` and `housekeeper-hub`) are **not built on the Hub host**. `.github/workflows/hub-images.yml` builds them with buildx and:
+The five self-built images (`hermes`, `sandbox-base`, `sandbox-broker`, `sandbox-egress-proxy`, `credential-gateway`) are **not built on the Hub host**. `.github/workflows/hub-images.yml` builds them with buildx and:
 
 - **Pull requests:** build, Trivy gate (fixable `HIGH`/`CRITICAL` vulnerabilities and secrets fail the job, exceptions only via the time-bounded `.trivyignore.yaml`) and SPDX SBOM artifact. Nothing is pushed.
 - **`main` and `v*` tags:** push to `ghcr.io/<owner>/aitown-<name>`, run the same Trivy gate on the pushed digest, then sign with keyless cosign (GitHub OIDC) and attach SLSA build provenance and an SBOM attestation. An image that fails the gate is never signed.
@@ -55,7 +41,7 @@ The self-built images (`hermes`, `sandbox-base`, `sandbox-broker`, `sandbox-egre
 `hub/compose.yaml` consumes them as `${AITOWN_IMAGE_PREFIX}/aitown-<name>@${AITOWN_<NAME>_DIGEST}`. Set both in the `hub-core` profile (`secrets/examples/hub-core.example.yaml`; `aitown configure secrets apply` replaces the Hub `.env` with it), whose all-zero digests are placeholders that can never be pulled. Copy the digests from the `publish` job summary of the workflow run, then verify before starting anything:
 
 ```bash
-make hub-images-verify AITOWN_REPOSITORY=<owner>/<repo>   # cosign verify + cosign verify-attestation (SLSA) for every configured digest
+make hub-images-verify AITOWN_REPOSITORY=<owner>/<repo>   # cosign verify + cosign verify-attestation (SLSA) for all five digests
 make hub-images-pull   AITOWN_REPOSITORY=<owner>/<repo>   # verify, pull (plus third-party images by digest), tag the sandbox base as $SANDBOX_BASE_IMAGE
 docker compose -f hub/compose.yaml up -d
 ```
@@ -126,17 +112,3 @@ When `hermes` dispatches an `engineer` or `reviewer` worker on Hub (`docker-gvis
 - **Exec timeouts.** The Docker client has no overall timeout (control calls use 30 s, create/start 90 s); exec is bounded by `timeout_seconds` (default `BROKER_DEFAULT_EXEC_SECONDS=600`, ceiling `BROKER_MAX_EXEC_SECONDS=1800`, never above the sandbox TTL; larger requests get `400`). Because Docker has no exec-kill API, the command is wrapped with coreutils `timeout --kill-after=10s <n>s --`, which TERMs then KILLs the process group inside the sandbox (exit `124`/`137`, `timed_out: true` in the response). The Python client waits `timeout + 10 s kill + 15 s drain + 10 s margin`.
 - **Concurrency.** Limit check and creation are serialized by a broker mutex, and `created`/`running`/`restarting`/`paused` containers all count against `BROKER_MAX_CONCURRENT`.
 - **Socket access without root.** The broker runs as uid `1000` with `group_add` for the host Docker socket GID (`DOCKER_GID`, `getent group docker | cut -d: -f3`) and for `BROKER_SOCKET_GID`; it creates `broker.sock` with mode `0660` and group `BROKER_SOCKET_GID` (chgrp to a group it belongs to needs no `CAP_CHOWN`). Hermes joins the same group via `group_add`. Set both variables in the Hub `.env` (see `hub/.env.example`). The broker also runs with `network_mode: none` and a read-only root filesystem; it needs only `broker.sock` and `docker.sock`.
-
-
-## Private Administrative Access
-
-No Hub administrative panel listens on a public interface:
-
-- Via **Headscale MagicDNS**: open the internal domains (`*.internal.example.com`) routed by Caddy with valid TLS directly.
-- Via **`aitown tunnel`**: forward ports locally over key-authenticated SSH (Hermes `:9119`, Komodo `:9120`, plus the Spoke ports).
-
-## Next Steps
-
-- [Spoke Cluster](spoke-cluster.md)
-- [Software Factory](software-factory.md)
-- [ADR-0002: Containerized Hub with Docker + gVisor and Komodo](adr/ADR-0002-containerized-hub-gvisor-komodo.md)

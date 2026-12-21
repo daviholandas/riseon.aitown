@@ -50,8 +50,6 @@ func TestFetchHubImageDigestsParsingAndValidation(t *testing.T) {
 	ep := strings.Repeat("3", 64)
 	base := strings.Repeat("4", 64)
 	gw := strings.Repeat("5", 64)
-	hk := strings.Repeat("6", 64)
-	hkHub := strings.Repeat("7", 64)
 	att := strings.Repeat("f", 64) // attestation digest must NOT override image digest
 
 	fakeGH := func(_ context.Context, name string, args []string, _ io.Reader) (string, string, error) {
@@ -70,9 +68,7 @@ func TestFetchHubImageDigestsParsingAndValidation(t *testing.T) {
 					{"databaseId":2,"name":"publish + sign (sandbox-broker)","conclusion":"success"},
 					{"databaseId":3,"name":"publish + sign (sandbox-egress-proxy)","conclusion":"success"},
 					{"databaseId":4,"name":"publish + sign (sandbox-base)","conclusion":"success"},
-					{"databaseId":5,"name":"publish + sign (credential-gateway)","conclusion":"success"},
-					{"databaseId":6,"name":"publish + sign (housekeeper)","conclusion":"success"},
-					{"databaseId":7,"name":"publish + sign (housekeeper-hub)","conclusion":"success"}
+					{"databaseId":5,"name":"publish + sign (credential-gateway)","conclusion":"success"}
 				]
 			}`, "", nil
 		case strings.Contains(joined, "--job 1 --log"):
@@ -85,10 +81,6 @@ func TestFetchHubImageDigestsParsingAndValidation(t *testing.T) {
 			return "  IMAGE: sandbox-base\n  DIGEST: sha256:" + base, "", nil
 		case strings.Contains(joined, "--job 5 --log"):
 			return "  IMAGE: credential-gateway\n  DIGEST: sha256:" + gw, "", nil
-		case strings.Contains(joined, "--job 6 --log"):
-			return "  IMAGE: housekeeper\n  DIGEST: sha256:" + hk, "", nil
-		case strings.Contains(joined, "--job 7 --log"):
-			return "  IMAGE: housekeeper-hub\n  DIGEST: sha256:" + hkHub, "", nil
 		}
 		return "", "", nil
 	}
@@ -99,9 +91,6 @@ func TestFetchHubImageDigestsParsingAndValidation(t *testing.T) {
 	}
 	if got.ImagePrefix != "ghcr.io/acme" || got.Repository != "acme/aitown" || got.Hermes != "sha256:"+h || got.CredentialGateway != "sha256:"+gw {
 		t.Fatalf("unexpected digests: %+v", got)
-	}
-	if got.Housekeeper != "sha256:"+hk || got.HousekeeperHub != "sha256:"+hkHub {
-		t.Fatalf("housekeeper digests must not be mistaken for each other: %+v", got)
 	}
 
 	// Zeroed digest must be rejected.
@@ -286,38 +275,5 @@ func TestRunInitWizardRealSopsEndToEnd(t *testing.T) {
 	}
 	if !strings.Contains(plainHubBackup, "s3:https://s3.acme.test/backups/hub") || !strings.Contains(plainHubBackup, "AWS_DEFAULT_REGION: eu-central-1") {
 		t.Fatalf("expected S3 hub path and region, got:\n%s", plainHubBackup)
-	}
-}
-
-func TestBuildHubCoreYAMLHousekeeperDigestsAreOptional(t *testing.T) {
-	repo, err := filepath.Abs(filepath.Join("..", ".."))
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg := config.Config{Domain: "acme.test"}
-	cfg.Hub.Host = "198.51.100.10"
-	dg := func(c string) string { return "sha256:" + strings.Repeat(c, 64) }
-	base := HubImageDigests{
-		ImagePrefix: "ghcr.io/acme", Repository: "acme/aitown",
-		Hermes: dg("1"), SandboxBroker: dg("2"), SandboxEgressProxy: dg("3"), SandboxBase: dg("4"), CredentialGateway: dg("5"),
-	}
-
-	out, err := BuildHubCoreYAML(repo, cfg, base, "cf-token", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(out), "HOUSEKEEPER") {
-		t.Fatalf("housekeeper digests must be absent when CI did not produce them:\n%s", out)
-	}
-
-	base.Housekeeper, base.HousekeeperHub = dg("6"), dg("7")
-	out, err = BuildHubCoreYAML(repo, cfg, base, "cf-token", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{"AITOWN_HOUSEKEEPER_DIGEST: " + dg("6"), "AITOWN_HOUSEKEEPER_HUB_DIGEST: " + dg("7")} {
-		if !strings.Contains(string(out), want) {
-			t.Fatalf("missing %q in:\n%s", want, out)
-		}
 	}
 }

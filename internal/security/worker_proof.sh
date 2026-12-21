@@ -29,7 +29,10 @@ cleanup() {
         current=$(owned) || exit 1
         [[ -z $current ]] || exit 1
         # Broker removal intentionally preserves ordinary workspaces. Only
-        # remove this proof's empty directory. Never recursively delete it.
+        # remove this proof's empty directory (and its empty .aitown-cache subdir). Never recursively delete it.
+        if sudo -n docker exec aitown-hermes test -d "/workspaces/$task/.aitown-cache"; then
+            sudo -n docker exec aitown-hermes rmdir -- "/workspaces/$task/.aitown-cache" || exit 1
+        fi
         sudo -n docker exec aitown-hermes rmdir -- "/workspaces/$task" || exit 1
     else
         exit 1

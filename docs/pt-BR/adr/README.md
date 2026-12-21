@@ -18,7 +18,7 @@ Este diretório documenta as decisões arquiteturais centrais do **AI Town** (`r
 | [ADR-0010](ADR-0010-credential-gateway-hermes-egress.md) | Gateway de Credenciais e Bloqueio de Egress do Hermes | Aceito |
 | [ADR-0011](ADR-0011-web-research-provenance.md) | Pesquisa Web via Firecrawl com Proveniência de URL | Aceito |
 | [ADR-0012](ADR-0012-guided-setup-tui.md) | TUI de Setup Guiado (`aitown configure`) e Configuração Derivada Gerada | Aceito |
-| [ADR-0013](ADR-0013-factory-housekeeper.md) | Housekeeper da Factory — Runner omp Efêmero e Isolado no Hub para Defeitos da Factory | Aceito (implementado, opt-in; verificação no Hub real pendente) |
+| [ADR-0013](ADR-0013-factory-housekeeper.md) | Factory Housekeeper — Agente Ágil via Orca + `omp` (Zero Containers no Hub) | Aceito |
 
 ## Convenção & Nomenclatura
 

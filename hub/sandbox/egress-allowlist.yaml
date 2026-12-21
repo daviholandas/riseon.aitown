@@ -35,9 +35,10 @@ allowed_domains:
   - index.crates.io
   - static.crates.io
   # .NET (NuGet v3): api.nuget.org service index + flat container; globalcdn.nuget.org is the package CDN some
-  # clients/regions are redirected to (NOT verified offline: kept to avoid breaking `dotnet restore`).
+  # clients/regions are redirected to; azuresearch-usnc.nuget.org is the NuGet v3 search query endpoint advertised by api.nuget.org/v3/index.json.
   - api.nuget.org
   - globalcdn.nuget.org
+  - azuresearch-usnc.nuget.org
   # Java (Maven Central under both its hostnames, and the Gradle plugin portal for `plugins { id ... }`).
   - repo.maven.apache.org
   - repo1.maven.org

@@ -17,6 +17,17 @@ spec:
           tag: 45.15.6@sha256:6841a6aee9f1ea1a4e63c5464dba9777160dc6e7d1084d3dab65057a4ac593e7
         cronjob:
           schedule: "0 3 * * 1"
+        securityContext:
+          runAsNonRoot: true
+          runAsUser: 1000
+          seccompProfile:
+            type: RuntimeDefault
+        # renovate-env: RENOVATE_TOKEN (Forgejo bot) and RENOVATE_GITHUB_COM_TOKEN (read-only github.com token for
+        # github-releases / github-tags / github-actions lookups and changelogs; secrets/examples/renovate-token.example.yaml).
+        envFrom:
+          - secretRef:
+              name: renovate-env
+        renovate:
           securityContext:
             runAsNonRoot: true
             runAsUser: 1000
@@ -25,12 +36,6 @@ spec:
               drop: ["ALL"]
             seccompProfile:
               type: RuntimeDefault
-        # renovate-env: RENOVATE_TOKEN (Forgejo bot) and RENOVATE_GITHUB_COM_TOKEN (read-only github.com token for
-        # github-releases / github-tags / github-actions lookups and changelogs; secrets/examples/renovate-token.example.yaml).
-        envFrom:
-          - secretRef:
-              name: renovate-env
-        renovate:
           config: |
             {
               "platform": "forgejo",

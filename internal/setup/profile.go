@@ -144,15 +144,6 @@ func (r *actionRunner) initHubCore(ctx context.Context, cfg config.Config, v map
 		"AITOWN_SANDBOX_BASE_DIGEST":         v["digest_sandbox_base"],
 		"AITOWN_CREDENTIAL_GATEWAY_DIGEST":   v["digest_credential_gateway"],
 	}
-	// Optional keys, written only when both are given: the Housekeeper is opt-in, and without them compose keeps its
-	// never-pullable placeholder and the broker's housekeeper profile stays disabled.
-	if (v["digest_housekeeper"] == "") != (v["digest_housekeeper_hub"] == "") {
-		return "", errors.New("set both Housekeeper digests or neither")
-	}
-	if v["digest_housekeeper"] != "" {
-		set["AITOWN_HOUSEKEEPER_DIGEST"] = v["digest_housekeeper"]
-		set["AITOWN_HOUSEKEEPER_HUB_DIGEST"] = v["digest_housekeeper_hub"]
-	}
 	if ip := net.ParseIP(cfg.Hub.Host); ip != nil && ip.To4() != nil {
 		set["HUB_PUBLIC_IP"] = cfg.Hub.Host
 	} else {

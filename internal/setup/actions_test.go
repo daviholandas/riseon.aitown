@@ -393,39 +393,6 @@ func TestHubSecretsInitGeneratesPasswordsAndRefusesOverwrite(t *testing.T) {
 	}
 }
 
-func TestHubSecretsInitHousekeeperDigestsAreOptionalAndPaired(t *testing.T) {
-	base := func() map[string]string {
-		return map[string]string{
-			"cloudflare_dns_token": canary, "image_prefix": "ghcr.io/acme", "repository": "acme/town",
-			"digest_hermes": d('1'), "digest_sandbox_broker": d('2'), "digest_egress_proxy": d('3'),
-			"digest_sandbox_base": d('4'), "digest_credential_gateway": d('5'),
-		}
-	}
-	f := newFixture(t)
-	_, _, err := f.run("hub.secrets-init", base(), "")
-	must(t, err)
-	if strings.Contains(f.sops.encrypted, "HOUSEKEEPER") {
-		t.Fatal("a Hub without the housekeeper must not receive housekeeper digests")
-	}
-
-	f = newFixture(t)
-	vals := base()
-	vals["digest_housekeeper"] = d('6')
-	if _, _, err = f.run("hub.secrets-init", vals, ""); err == nil {
-		t.Fatal("one housekeeper digest without the other must be rejected")
-	}
-
-	f = newFixture(t)
-	vals["digest_housekeeper_hub"] = d('7')
-	_, _, err = f.run("hub.secrets-init", vals, "")
-	must(t, err)
-	for _, want := range []string{"AITOWN_HOUSEKEEPER_DIGEST: " + d('6'), "AITOWN_HOUSEKEEPER_HUB_DIGEST: " + d('7')} {
-		if !strings.Contains(f.sops.encrypted, want) {
-			t.Fatalf("profile missing %q", want)
-		}
-	}
-}
-
 func d(c byte) string { return "sha256:" + strings.Repeat(string(c), 64) }
 
 func TestBringUpIsSinglePassAndResumes(t *testing.T) {

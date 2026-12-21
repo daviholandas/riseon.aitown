@@ -75,6 +75,83 @@ func verifyPublishedTree(workDir string, files []string) error {
 	return nil
 }
 
+func preservePrivateProducts(workDir, preserveDir string) ([]string, error) {
+	productsDir := filepath.Join(workDir, "spoke", "clusters", "main", "products")
+	entries, err := os.ReadDir(productsDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("read existing products directory: %w", err)
+	}
+	var preserved []string
+	for _, entry := range entries {
+		name := entry.Name()
+		if name == "_template" || name == "applicationsets.yaml" {
+			continue
+		}
+		src := filepath.Join(productsDir, name)
+		dst := filepath.Join(preserveDir, name)
+		if err := copyPathVerifyClean(src, dst, filepath.ToSlash(filepath.Join("spoke", "clusters", "main", "products", name))); err != nil {
+			return nil, err
+		}
+		preserved = append(preserved, name)
+	}
+	return preserved, nil
+}
+
+func restorePrivateProducts(preserveDir, workDir string, preserved []string) error {
+	if len(preserved) == 0 {
+		return nil
+	}
+	productsDir := filepath.Join(workDir, "spoke", "clusters", "main", "products")
+	if err := os.MkdirAll(productsDir, 0o755); err != nil {
+		return fmt.Errorf("ensure products directory: %w", err)
+	}
+	for _, name := range preserved {
+		src := filepath.Join(preserveDir, name)
+		dst := filepath.Join(productsDir, name)
+		if err := copyPathVerifyClean(src, dst, filepath.ToSlash(filepath.Join("spoke", "clusters", "main", "products", name))); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func copyPathVerifyClean(src, dst, rel string) error {
+	info, err := os.Lstat(src)
+	if err != nil {
+		return err
+	}
+	if info.IsDir() {
+		if err := os.MkdirAll(dst, 0o755); err != nil {
+			return err
+		}
+		entries, err := os.ReadDir(src)
+		if err != nil {
+			return err
+		}
+		for _, entry := range entries {
+			if err := copyPathVerifyClean(filepath.Join(src, entry.Name()), filepath.Join(dst, entry.Name()), rel+"/"+entry.Name()); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("refusing to preserve non-regular entry %s", rel)
+	}
+	raw, err := os.ReadFile(src)
+	if err != nil {
+		return err
+	}
+	text := string(raw)
+	if strings.Contains(text, "AGE-SECRET-KEY-") || strings.Contains(text, "-----BEGIN ") || strings.Contains(text, "ENC[AES256_GCM,") {
+		return fmt.Errorf("refusing to preserve encrypted or private key material in %s", rel)
+	}
+	return atomicWriteFile(dst, raw, info.Mode().Perm())
+}
+
 // PublishSpokeGitOps renders spoke policies/admission/clusters into an isolated temporary checkout and pushes
 // the result to the private GitOps repository without modifying the local riseon.aitown tree.
 func PublishSpokeGitOps(ctx context.Context, opts GitOpsPublishOptions) (GitOpsPublishReport, error) {
@@ -173,6 +250,14 @@ func PublishSpokeGitOps(ctx context.Context, opts GitOpsPublishOptions) (GitOpsP
 		cloudflared = strings.Contains(string(prev), cloudflaredOn)
 	}
 
+	// Preserve private product manifests (everything under products/ except platform-owned _template and applicationsets.yaml)
+	// before replacing the rendered platform trees.
+	preserveDir := filepath.Join(tmpDir, "preserved-products")
+	preservedProducts, err := preservePrivateProducts(workDir, preserveDir)
+	if err != nil {
+		return GitOpsPublishReport{}, err
+	}
+
 	for _, sub := range []string{
 		filepath.Join(workDir, "spoke", "policies"),
 		filepath.Join(workDir, "spoke", "admission"),
@@ -191,6 +276,9 @@ func PublishSpokeGitOps(ctx context.Context, opts GitOpsPublishOptions) (GitOpsP
 		Cloudflared:    cloudflared,
 	})
 	if err != nil {
+		return GitOpsPublishReport{}, err
+	}
+	if err := restorePrivateProducts(preserveDir, workDir, preservedProducts); err != nil {
 		return GitOpsPublishReport{}, err
 	}
 	if err := verifyPublishedTree(workDir, renderRep.FilesWritten); err != nil {

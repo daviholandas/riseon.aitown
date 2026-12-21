@@ -62,8 +62,7 @@ func MissingProfiles(opts PrepareOptions) ([]Preparation, error) {
 		return nil, errors.New("missing or unsafe secrets directory")
 	}
 	for _, p := range Catalog(opts.Repo) {
-		// Optional profiles (the Factory Housekeeper) are opt-in: never prepared by the wizards, only imported.
-		if p.Optional || p.Name == "hub-core" || (p.Name == "spoke-cloudflared" && !opts.Cloudflared) {
+		if p.Name == "hub-core" || (p.Name == "spoke-cloudflared" && !opts.Cloudflared) {
 			continue
 		}
 		if opts.Bootstrap && (p.Name == "hub-hermes-env" || p.Name == "spoke-woodpecker" || p.Name == "spoke-renovate") {

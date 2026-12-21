@@ -1563,8 +1563,6 @@ function AttentionView({ ctx, data, invalidate, ui }) {
                     const kind = DECISION_KINDS[n.decision_kind] || { label: n.category || "decisão", variant: "outline" };
                     const rec = n.recommendation || {};
                     const loop = n.devsecops || null;
-                    // Housekeeper lease (ADR-0013): the card is owned by the Housekeeper, so no approval buttons.
-                    const hk = n.housekeeper && typeof n.housekeeper === "object" ? n.housekeeper : null;
                     const cached = cardBadgeCache.get(String(n.task_id)) || {};
                     const prUrl = n.pr_url || (n.evidence && n.evidence.pr_url) || cached.pr_url || null;
                     return jsxs(
@@ -1579,8 +1577,7 @@ function AttentionView({ ctx, data, invalidate, ui }) {
                                 style: S.row,
                                 children: [
                                   jsx(Checkbox, {
-                                    checked: Boolean(selected[key]) && !hk,
-                                    disabled: Boolean(hk),
+                                    checked: Boolean(selected[key]),
                                     onCheckedChange: (v) => setSelected({ ...selected, [key]: Boolean(v) }),
                                   }),
                                   ui && ui.openCard
@@ -1597,7 +1594,6 @@ function AttentionView({ ctx, data, invalidate, ui }) {
                                 style: S.row,
                                 children: [
                                   jsx(Badge, { variant: kind.variant, children: kind.label }),
-                                  hk ? jsx(Badge, { variant: "outline", children: hk.label || "Being handled by the Housekeeper" }) : null,
                                   loop && loop.track ? jsx(Badge, { variant: "outline", children: loop.track }) : null,
                                   jsx("span", { style: { ...S.muted, ...S.mono }, children: `${n.board || "—"} · ${n.task_id} · ${fmtAge(n.age_hours)}` }),
                                 ],
@@ -1605,12 +1601,6 @@ function AttentionView({ ctx, data, invalidate, ui }) {
                             ],
                           }),
                           n.question ? jsx("div", { style: { fontSize: "12px", whiteSpace: "pre-wrap" }, children: n.question }) : null,
-                          hk
-                            ? jsx("div", {
-                                style: S.muted,
-                                children: `${hk.label || "Being handled by the Housekeeper"}${hk.run_id ? ` · run ${hk.run_id}` : ""} · assumir: ${(n.commands && n.commands.approve) || `/factory approve ${n.task_id}`}`,
-                              })
-                            : null,
                           loop && (loop.ci_fix_attempts || loop.review_rounds || loop.escalated)
                             ? jsxs("div", {
                                 style: S.row,
@@ -1624,10 +1614,10 @@ function AttentionView({ ctx, data, invalidate, ui }) {
                           jsxs("div", {
                             style: S.row,
                             children: [
-                              rec.action && !hk
+                              rec.action
                                 ? jsx(Button, { size: "sm", disabled: actions.busy, onClick: () => runRecommended(n), children: rec.label || rec.action })
                                 : null,
-                              n.decision_kind === "loop_escalation" && !hk
+                              n.decision_kind === "loop_escalation"
                                 ? jsx(Button, { size: "sm", variant: "outline", disabled: actions.busy, onClick: () => actions.unblockWithNote(n.task_id, n.board || data.board, n.title), children: "Decidir & retomar" })
                                 : null,
                               !n.factory_defect && n.status === "triage"
@@ -1653,7 +1643,7 @@ function AttentionView({ ctx, data, invalidate, ui }) {
                               !n.factory_defect && n.status !== "review" && n.status !== "triage" && rec.action !== "unblock"
                                 ? jsx(Button, { size: "sm", variant: "outline", disabled: actions.busy, onClick: () => actions.unblockWithNote(n.task_id, n.board, n.title), children: "Destravar" })
                                 : null,
-                              n.status === "review" && !hk
+                              n.status === "review"
                                 ? jsx(Button, { size: "sm", variant: "outline", disabled: actions.busy, onClick: () => actions.requestChanges(n.task_id, n.board || data.board), children: "Solicitar ajustes" })
                                 : null,
                               isSafeHttpUrl(prUrl)
@@ -1708,15 +1698,7 @@ function AttentionView({ ctx, data, invalidate, ui }) {
                           ],
                         }),
                         item.parked_reason ? jsx("div", { style: S.muted, children: item.parked_reason }) : null,
-                        item.housekeeper && typeof item.housekeeper === "object"
-                          ? jsxs("div", {
-                              style: S.row,
-                              children: [
-                                jsx(Badge, { variant: "outline", children: item.housekeeper.label || "Being handled by the Housekeeper" }),
-                                ui && ui.openCard ? jsx(Button, { size: "sm", variant: "ghost", onClick: () => ui.openCard(item.task_id, board), children: "Detalhes" }) : null,
-                              ],
-                            })
-                          : jsxs("div", {
+                        jsxs("div", {
                           style: S.row,
                           children: [
                             item.status === "triage"
@@ -1777,16 +1759,13 @@ function AttentionView({ ctx, data, invalidate, ui }) {
                               jsx("td", { style: S.td, children: fmtAge(d.age_hours) }),
                               jsx("td", {
                                 style: S.td,
-                                children:
-                                  d.housekeeper && typeof d.housekeeper === "object"
-                                    ? jsx(Badge, { variant: "outline", children: d.housekeeper.label || "Being handled by the Housekeeper" })
-                                    : jsx(Button, {
-                                        size: "xs",
-                                        variant: "outline",
-                                        disabled: actions.busy,
-                                        onClick: () => actions.concludeDefect(d.task_id, d.cause),
-                                        children: "Concluir",
-                                      }),
+                                children: jsx(Button, {
+                                  size: "xs",
+                                  variant: "outline",
+                                  disabled: actions.busy,
+                                  onClick: () => actions.concludeDefect(d.task_id, d.cause),
+                                  children: "Concluir",
+                                }),
                               }),
                             ],
                           },

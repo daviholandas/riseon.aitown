@@ -39,8 +39,20 @@ fake_docker() {
         exec)
             [[ $2 == aitown-hermes ]] || return 1
             case "$3" in
-                test) [[ $4 == '!' && $5 == -e && $6 == "/workspaces/$task" ]] ;;
-                rmdir) [[ $4 == -- && $5 == "/workspaces/$task" && -e removed ]] && : >cleaned ;;
+                test)
+                    if [[ $4 == -d && $5 == "/workspaces/$task/.aitown-cache" ]]; then
+                        [[ -e created && ! -e cache_cleaned ]]
+                    else
+                        [[ $4 == '!' && $5 == -e && $6 == "/workspaces/$task" ]]
+                    fi
+                    ;;
+                rmdir)
+                    if [[ $4 == -- && $5 == "/workspaces/$task/.aitown-cache" ]]; then
+                        [[ -e removed ]] && : >cache_cleaned
+                    else
+                        [[ $4 == -- && $5 == "/workspaces/$task" && -e removed && -e cache_cleaned ]] && : >cleaned
+                    fi
+                    ;;
                 curl)
                     [[ $* == *'--noproxy * --unix-socket /run/sandbox-broker/broker.sock'* ]] || return 1
                     if [[ $* == *'-X DELETE'* ]]; then

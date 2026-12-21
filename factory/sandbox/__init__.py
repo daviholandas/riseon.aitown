@@ -214,6 +214,14 @@ def _sanitize_task_id(task_id: str) -> str:
     return slug[:64]
 
 
+def _normalize_sandbox_workdir(raw_cwd, task_workdir: str) -> str:
+    """Map the provider-level root (/workspaces) to the task's own subpath; leave all other paths untouched."""
+    cleaned = str(raw_cwd or "").strip()
+    if cleaned in {"", ".", "/workspaces", "/workspaces/"}:
+        return task_workdir
+    return cleaned
+
+
 class DockerGVisorEnvironment(BaseEnvironment):
     """Ephemeral gVisor (runsc) container sandbox managed via Hub sandbox-broker."""
 
@@ -231,7 +239,9 @@ class DockerGVisorEnvironment(BaseEnvironment):
         image=None,
         role=None,
     ):
-        super().__init__(cwd=cwd or "/workspaces", timeout=timeout)
+        self.task_slug = _sanitize_task_id(task_id)
+        self.task_workdir = f"/workspaces/{self.task_slug}"
+        super().__init__(cwd=_normalize_sandbox_workdir(cwd, self.task_workdir), timeout=timeout)
         self.env = os.environ if env is None else env
         self.role = role if role in ROLES else resolve_sandbox_role(self.env)  # "" = unknown, token-free
         self.exec_cfg = exec_cfg or {}
@@ -241,7 +251,6 @@ class DockerGVisorEnvironment(BaseEnvironment):
             or DEFAULT_BROKER_SOCKET
         )
         self.broker = broker or BrokerClient(socket_ep)
-        self.task_slug = _sanitize_task_id(task_id)
         self.sandbox_id = ""
         self.closed = False
 
@@ -278,8 +287,10 @@ class DockerGVisorEnvironment(BaseEnvironment):
             "command": ["bash", "-lc", str(command)],
             "timeout_seconds": eff_timeout,
         }
-        if cwd:
-            payload["workdir"] = str(cwd)
+        if cwd is not None:
+            eff_cwd = _normalize_sandbox_workdir(cwd, self.task_workdir)
+            if eff_cwd:
+                payload["workdir"] = eff_cwd
         exec_env = build_sandbox_env(self.role, self.env)
         if exec_env:
             payload["env"] = exec_env
