@@ -55,7 +55,7 @@ The Hub Housekeeper maintains its **own** isolated `omp` credential store under 
 ./bin/aitown housekeeper models find minimax
 ```
 
-`factory/config/housekeeper-omp.yaml` pins deterministic roles, cross-provider fallbacks (`minimax-code` → `zai` → `openai-codex`), and stateless execution (`prewalk: false`, `memory: off`, `autolearn: false`).
+`factory/config/housekeeper-omp.yaml` pins deterministic roles and mutual cross-provider fallbacks between `minimax-code` and `zai` only, stateless execution (`memory.backend: "off"`, `autolearn.enabled: false`, `prewalk.enabled: false`), and Hub-VPS hardening and resource limits (`browser`/`computer`/`fetch`/`web_search`/`lsp`/`eval.autoProvision`/`telemetry.otlpExportEnabled`/`task.isolation` disabled, `task.maxConcurrency: 2`, `task.workerThreads: 2`, `astGrep`/`astEdit`/`security`/`bash.gitGuard`/`bashInterceptor`/`edit.enforceSeenLines`/`tools.abortOnFabricatedResult` enabled, `compaction.enabled: true`).
 
 ## Direct Access (Workstation & Mobile, Even When Laptop Is Off)
 

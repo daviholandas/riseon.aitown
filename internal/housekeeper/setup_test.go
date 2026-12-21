@@ -278,4 +278,22 @@ func TestSaveHubSecretRealSopsRoundTrip(t *testing.T) {
 	if err != nil || len(allowed) != 2 {
 		t.Fatalf("expected 2 allowed users, got %+v err=%v", allowed, err)
 	}
+
+	// Regression: optional empty GHToken/RepoURL (--no-gh-token) must still encrypt cleanly with real sops.
+	repoNoGH := t.TempDir()
+	noGHPath, err := SaveHubSecret(context.Background(), repoNoGH, nil, recipient, HubSecretInput{
+		BotToken:     fakeTok,
+		ChatID:       "-100123",
+		AllowedUsers: "77",
+	})
+	if err != nil {
+		t.Fatalf("SaveHubSecret without optional fields failed: %v", err)
+	}
+	noGHCipher, err := os.ReadFile(noGHPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(noGHCipher), fakeTok) || strings.Contains(string(noGHCipher), "HOUSEKEEPER_GH_TOKEN") {
+		t.Fatalf("expected no plaintext token or empty HOUSEKEEPER_GH_TOKEN key:\n%s", string(noGHCipher))
+	}
 }

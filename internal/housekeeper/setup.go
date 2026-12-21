@@ -383,22 +383,30 @@ func BuildHubSecretYAML(in HubSecretInput) ([]byte, error) {
 		authorEmail = "housekeeper@users.noreply.github.com"
 	}
 
+	stringData := map[string]string{
+		"TELEGRAM_BOT_TOKEN":           tok,
+		"TELEGRAM_CHAT_ID":             cidStr,
+		"TELEGRAM_ALLOWED_USERS":       strings.Join(idStrs, ","),
+		"HOUSEKEEPER_GIT_AUTHOR_NAME":  authorName,
+		"HOUSEKEEPER_GIT_AUTHOR_EMAIL": authorEmail,
+	}
+	// Omit empty optional keys: sops does not wrap "" in ENC[AES256_GCM,...] and
+	// EncryptYAMLProfile fails closed on unencrypted values under stringData.
+	if repoURL != "" {
+		stringData["HOUSEKEEPER_REPO_URL"] = repoURL
+	}
+	if ghTok != "" {
+		stringData["HOUSEKEEPER_GH_TOKEN"] = ghTok
+	}
+
 	doc := map[string]any{
 		"apiVersion": "v1",
 		"kind":       "Secret",
 		"metadata": map[string]any{
 			"name": "hub-housekeeper",
 		},
-		"type": "Opaque",
-		"stringData": map[string]string{
-			"TELEGRAM_BOT_TOKEN":         tok,
-			"TELEGRAM_CHAT_ID":           cidStr,
-			"TELEGRAM_ALLOWED_USERS":     strings.Join(idStrs, ","),
-			"HOUSEKEEPER_REPO_URL":       repoURL,
-			"HOUSEKEEPER_GH_TOKEN":       ghTok,
-			"HOUSEKEEPER_GIT_AUTHOR_NAME":  authorName,
-			"HOUSEKEEPER_GIT_AUTHOR_EMAIL": authorEmail,
-		},
+		"type":       "Opaque",
+		"stringData": stringData,
 	}
 	return yaml.Marshal(doc)
 }

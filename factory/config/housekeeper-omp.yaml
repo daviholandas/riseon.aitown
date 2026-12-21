@@ -1,7 +1,8 @@
 ---
-# Housekeeper omp overlay (ADR-0013). Reuses the workstation's global omp provider
-# logins (~/.omp/agent via `omp login`) while pinning deterministic roles, fallbacks,
-# and stateless execution for `aitown housekeeper work` and Telegram `/work`.
+# Housekeeper omp overlay (ADR-0013). Uses the isolated Hub-hosted `aitown-hk` store
+# (/var/lib/aitown-housekeeper/.omp/agent via `aitown housekeeper login`) with two providers
+# (`minimax-code` and `zai`), mutual cross-provider fallbacks, stateless execution, and
+# Hub-VPS hardening and resource limits for `aitown housekeeper shell`, `work`, and Telegram `/work`.
 modelRoles:
   default: minimax-code/MiniMax-M4:high
   plan: minimax-code/MiniMax-M4:high
@@ -15,33 +16,63 @@ retry:
   fallbackChains:
     default:
       - zai/glm-5.4:high
-      - openai-codex/gpt-6.1-sol:medium
     plan:
       - zai/glm-5.4:high
-      - openai-codex/gpt-6.1-sol:high
     slow:
       - minimax-code/MiniMax-M4:max
-      - openai-codex/gpt-6.1-sol:high
     task:
       - zai/glm-5.4:high
-      - openai-codex/gpt-6.1-terra:high
     reviewer:
       - minimax-code/MiniMax-M4:high
-      - openai-codex/gpt-6.1-sol:high
     smol:
       - zai/glm-5.3-flash:low
-      - openai-codex/gpt-6-luna:low
     tiny:
       - zai/glm-5.3-flash:low
-      - openai-codex/gpt-6-luna:low
     commit:
       - zai/glm-5.3-flash:low
-      - openai-codex/gpt-6-luna:low
 prewalk:
   enabled: false
+  auto: "off"
 memory:
   backend: "off"
 autolearn:
   enabled: false
+compaction:
+  enabled: true
+browser:
+  enabled: false
+computer:
+  enabled: false
+fetch:
+  enabled: false
+web_search:
+  enabled: false
+lsp:
+  enabled: false
+eval:
+  autoProvision: false
+telemetry:
+  otlpExportEnabled: false
+task:
+  maxConcurrency: 2
+  workerThreads: 2
+  isolation:
+    enabled: false
+astGrep:
+  enabled: true
+astEdit:
+  enabled: true
+security:
+  enabled: true
+bash:
+  gitGuard: true
+bashInterceptor:
+  enabled: true
+edit:
+  enforceSeenLines: true
+tools:
+  abortOnFabricatedResult: true
 startup:
   showSplash: false
+  checkUpdate: false
+  setupWizard: false
