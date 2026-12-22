@@ -3,6 +3,9 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import shlex
+import shutil
+import subprocess
 import sys
 import threading
 import types
@@ -331,3 +334,59 @@ def test_session_cwd_is_seeded_when_hermes_terminal_tool_is_available(monkeypatc
     mod.DockerGVisorEnvironment("/workspaces", 60, task_id="card-42", broker=_fake_broker([]), env={})
 
     assert recorded == [("session:card-42", TASK_WORKDIR)]
+
+
+@pytest.mark.parametrize("stdin_data", [None, ""])
+def test_execute_without_stdin_data_keeps_the_plain_command(monkeypatch, stdin_data):
+    mod = _load_sandbox_module(monkeypatch)
+    calls: list[dict] = []
+    env = mod.DockerGVisorEnvironment("/workspaces", 60, task_id="card-42", broker=_fake_broker(calls), env={})
+
+    env.execute("echo hi", stdin_data=stdin_data)
+
+    script = calls[-1]["payload"]["command"][2]
+    assert "echo hi" in script
+    assert "AITOWN_STDIN_" not in script
+
+
+def test_execute_embeds_stdin_data_in_the_broker_command(monkeypatch):
+    """Hermes' file tools pipe every write through `execute(..., stdin_data=...)`; the broker has no stdin
+    channel, so the payload must reach the sandbox inside the command instead of being dropped."""
+    mod = _load_sandbox_module(monkeypatch)
+    calls: list[dict] = []
+    env = mod.DockerGVisorEnvironment("/workspaces", 60, task_id="card-42", broker=_fake_broker(calls), env={})
+
+    env.execute("cat > out.txt", cwd=f"{TASK_WORKDIR}/repo", stdin_data="payload $HOME `id`\n")
+
+    payload = calls[-1]["payload"]
+    script = payload["command"][2]
+    assert payload["command"][:2] == ["bash", "-lc"]
+    assert payload["workdir"] == f"{TASK_WORKDIR}/repo"
+    assert "cat > out.txt" in script
+    assert "payload $HOME `id`" in script
+    assert script.count("AITOWN_STDIN_") >= 2  # quoted heredoc delimiter, never expanded
+    assert mod._CWD_MARKER in script
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        "hello\n",
+        "hello",
+        "line1\nline2\n\n",
+        "a$(echo b)`c`\"d\"'e'\\n$f\n",
+        "AITOWN_STDIN_0123456789ab\n",
+    ],
+)
+def test_stdin_heredoc_delivers_the_payload_byte_for_byte(monkeypatch, tmp_path, payload):
+    """`write_file` verifies a sha256 of the bytes it sent, so the heredoc must reproduce them exactly:
+    no expansion, and no newline added to (or removed from) a payload that lacks a trailing one."""
+    mod = _load_sandbox_module(monkeypatch)
+    if shutil.which("bash") is None:  # pragma: no cover - the Hub and CI images always ship bash
+        pytest.skip("bash is required to verify the generated wrapper")
+
+    target = tmp_path / "written.bin"
+    script = mod._embed_stdin_heredoc(f"cat > {shlex.quote(str(target))}", payload)
+    subprocess.run(["bash", "-lc", script], check=True, cwd=tmp_path)
+
+    assert target.read_bytes() == payload.encode()

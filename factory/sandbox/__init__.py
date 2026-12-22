@@ -10,6 +10,7 @@ import re
 import shlex
 import socket
 import urllib.parse
+import uuid
 
 from agent.terminal_env_provider import TerminalEnvironmentProvider
 try:
@@ -252,6 +253,25 @@ def _normalize_sandbox_workdir(raw_cwd, task_workdir: str, host_cwd=None) -> str
     return task_workdir
 
 
+def _embed_stdin_heredoc(command: str, stdin_data: str) -> str:
+    """Feed `stdin_data` to `command` through a quoted heredoc, byte for byte.
+
+    The broker exposes no stdin channel (`ExecRequest` is command + workdir + env), so a payload
+    must ride inside the command. This mirrors Hermes' own plugin-backend stdin mode
+    (`BaseEnvironment._stdin_mode = "heredoc"`): the body is quoted, so nothing in it is expanded,
+    and the process substitution re-emits it minus the newline the heredoc always appends, which
+    keeps `write_file`'s byte-exact sha256 verification happy. The delimiter is regenerated until
+    it cannot appear in the payload.
+    """
+    delimiter = f"AITOWN_STDIN_{uuid.uuid4().hex[:12]}"
+    while delimiter in stdin_data:
+        delimiter = f"AITOWN_STDIN_{uuid.uuid4().hex[:12]}"
+    return (
+        f"{{\n{command}\n}} << '{delimiter}' < <(IFS= read -r -d '' s || :; printf '%s' \"${{s%?}}\")\n"
+        f"{stdin_data}\n{delimiter}"
+    )
+
+
 def _split_cwd_marker(output: str) -> tuple[str, str | None]:
     """Return `(output_without_marker, observed_cwd_or_None)` for the injected cwd marker pair."""
     end = output.rfind(_CWD_MARKER)
@@ -341,7 +361,7 @@ class DockerGVisorEnvironment(BaseEnvironment):
         except Exception:
             pass
 
-    def execute(self, command: str, cwd=None, *, timeout=None, **kwargs):
+    def execute(self, command: str, cwd=None, *, timeout=None, stdin_data=None, **kwargs):
         if self.closed:
             raise RuntimeError("sandbox environment is closed")
         max_exec = int(self.exec_cfg.get("max_exec_seconds") or DEFAULT_MAX_EXEC_SECONDS)
@@ -349,12 +369,18 @@ class DockerGVisorEnvironment(BaseEnvironment):
         eff_cwd = _normalize_sandbox_workdir(
             cwd if cwd is not None else getattr(self, "cwd", None), self.task_workdir, self.host_cwd
         )
+        # Hermes' file tools pipe every write through `execute(..., stdin_data=...)` (the broker has no stdin
+        # channel, so the payload must be embedded); dropping it silently truncated files to zero bytes and
+        # made `write_file`/`patch` unusable in the sandbox.
+        body = str(command)
+        if stdin_data:
+            body = _embed_stdin_heredoc(body, str(stdin_data))
         # `BaseEnvironment.execute()` is fully overridden, so no cwd marker would otherwise be emitted and
         # Hermes would keep anchoring file tools on the profile root. Wrap the command to observe the final
         # working directory, and always ask the broker for a path inside the task workspace.
         script = (
             f"builtin cd -- {shlex.quote(eff_cwd)} || exit 126\n"
-            f"{str(command)}\n"
+            f"{body}\n"
             "__aitown_ec=$?\n"
             f"printf '\\n{_CWD_MARKER}%s{_CWD_MARKER}\\n' \"$PWD\"\n"
             "exit $__aitown_ec\n"
