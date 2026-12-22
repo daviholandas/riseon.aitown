@@ -29,21 +29,21 @@ var forgeBotSpecs = []forgeBotSpec{
 		Email:    "lead-bot@bots.internal",
 		TokenKey: "AITOWN_FORGEJO_LEAD_TOKEN",
 		Profile:  "hub-hermes-env",
-		Scopes:   []string{"read:repository", "read:issue", "write:issue", "read:user"},
+		Scopes:   []string{"read:repository", "read:issue", "write:issue", "read:user", "read:organization"},
 	},
 	{
 		Username: "engineer-bot",
 		Email:    "engineer-bot@bots.internal",
 		TokenKey: "AITOWN_FORGEJO_ENGINEER_TOKEN",
 		Profile:  "hub-hermes-env",
-		Scopes:   []string{"read:repository", "write:repository", "write:issue"},
+		Scopes:   []string{"read:repository", "write:repository", "write:issue", "read:user", "read:organization"},
 	},
 	{
 		Username: "reviewer-bot",
 		Email:    "reviewer-bot@bots.internal",
 		TokenKey: "AITOWN_FORGEJO_REVIEWER_TOKEN",
 		Profile:  "hub-hermes-env",
-		Scopes:   []string{"read:repository", "write:issue"},
+		Scopes:   []string{"read:repository", "write:issue", "read:user", "read:organization"},
 	},
 	{
 		Username: "renovate-bot",
@@ -203,6 +203,103 @@ func readForgejoAdminCreds(ctx context.Context, run CommandRunner, repo string) 
 	return user, pass, nil
 }
 
+func readProfileStringData(ctx context.Context, run CommandRunner, repo, name string) (map[string]string, error) {
+	prof, err := FindProfile(repo, name)
+	if err != nil {
+		return nil, err
+	}
+	plain, err := Decrypt(ctx, run, prof.FilePath)
+	if err != nil {
+		return nil, err
+	}
+	var doc struct {
+		StringData map[string]string `yaml:"stringData"`
+	}
+	if yaml.Unmarshal([]byte(plain), &doc) != nil {
+		return nil, fmt.Errorf("parse decrypted %s profile", name)
+	}
+	if doc.StringData == nil {
+		doc.StringData = map[string]string{}
+	}
+	return doc.StringData, nil
+}
+
+// forgeTokenStale reports whether an existing bot token is empty, revoked (401) or missing
+// required scopes (403). A 404 on the organization probe only means the organization has not
+// been reconciled yet; any other unexpected status is an error rather than a silent pass.
+func forgeTokenStale(ctx context.Context, client *http.Client, baseURL, token string) (bool, error) {
+	token = strings.TrimSpace(token)
+	if token == "" {
+		return true, nil
+	}
+	orgRepos := "/api/v1/orgs/" + importOrg + "/repos?limit=1"
+	for _, path := range []string{"/api/v1/user", orgRepos} {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+path, nil)
+		if err != nil {
+			return false, err
+		}
+		req.Header.Set("Accept", "application/json")
+		req.Header.Set("Authorization", "token "+token)
+		resp, err := client.Do(req)
+		if err != nil {
+			return false, err
+		}
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
+		_ = resp.Body.Close()
+		switch {
+		case resp.StatusCode == http.StatusOK:
+		case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
+			return true, nil
+		case resp.StatusCode == http.StatusNotFound && path == orgRepos:
+		default:
+			return false, fmt.Errorf("GET %s returned HTTP %d", path, resp.StatusCode)
+		}
+	}
+	return false, nil
+}
+
+// provisionForgeBot creates the bot (or rotates the password of an existing one) and mints a scoped token.
+func provisionForgeBot(ctx context.Context, client *http.Client, baseURL, adminUser, adminPass, tokenLabel string, bot forgeBotSpec) (string, error) {
+	botPass, err := randomSecretHex(24)
+	if err != nil {
+		return "", err
+	}
+	status, err := forgeDoJSON(ctx, client, http.MethodPost, baseURL+"/api/v1/admin/users", adminUser, adminPass, map[string]any{
+		"username":             bot.Username,
+		"email":                bot.Email,
+		"password":             botPass,
+		"must_change_password": false,
+		"visibility":           "private",
+	}, nil)
+	if err != nil {
+		return "", fmt.Errorf("create Forgejo bot %s: %w", bot.Username, err)
+	}
+	if status == http.StatusUnprocessableEntity {
+		// User already exists; rotate its password in memory to mint a fresh scoped token idempotently.
+		pStatus, pErr := forgeDoJSON(ctx, client, http.MethodPatch, baseURL+"/api/v1/admin/users/"+url.PathEscape(bot.Username), adminUser, adminPass, map[string]any{
+			"password":             botPass,
+			"must_change_password": false,
+		}, nil)
+		if pErr != nil || pStatus < 200 || pStatus >= 300 {
+			return "", fmt.Errorf("update existing Forgejo bot %s (status=%d)", bot.Username, pStatus)
+		}
+	} else if status < 200 || status >= 300 {
+		return "", fmt.Errorf("create Forgejo bot %s failed (status=%d)", bot.Username, status)
+	}
+
+	var tokResp struct {
+		SHA1 string `json:"sha1"`
+	}
+	tStatus, err := forgeDoJSON(ctx, client, http.MethodPost, baseURL+"/api/v1/users/"+url.PathEscape(bot.Username)+"/tokens", bot.Username, botPass, map[string]any{
+		"name":   tokenLabel,
+		"scopes": bot.Scopes,
+	}, &tokResp)
+	if err != nil || tStatus < 200 || tStatus >= 300 || strings.TrimSpace(tokResp.SHA1) == "" {
+		return "", fmt.Errorf("mint Forgejo token for %s failed (status=%d)", bot.Username, tStatus)
+	}
+	return tokResp.SHA1, nil
+}
+
 // BootstrapForgejo creates the role identities, import organization, and Woodpecker OAuth app
 // against the live Forgejo API, then encrypts the wave-2 profiles on the workstation.
 func BootstrapForgejo(ctx context.Context, opts BootstrapForgejoOptions) (BootstrapForgejoReport, error) {
@@ -253,20 +350,21 @@ func BootstrapForgejo(ctx context.Context, opts BootstrapForgejoOptions) (Bootst
 
 	values := ProfileValues{}
 	hubProfile, _ := FindProfile(opts.Repo, "hub-hermes-env")
-	var existingHub struct {
-		StringData map[string]string `yaml:"stringData"`
-	}
-	if missing["hub-hermes-env"] {
-		values["hub-hermes-env"] = map[string]string{}
-	} else {
-		plain, err := Decrypt(ctx, opts.RunSops, hubProfile.FilePath)
+	// existing holds the decrypted stringData of bot-token profiles already on disk.
+	existing := map[string]map[string]string{}
+	for _, name := range []string{"hub-hermes-env", "spoke-renovate"} {
+		if missing[name] {
+			values[name] = map[string]string{}
+			continue
+		}
+		data, err := readProfileStringData(ctx, opts.RunSops, opts.Repo, name)
 		if err != nil {
 			return BootstrapForgejoReport{}, err
 		}
-		if yaml.Unmarshal([]byte(plain), &existingHub) != nil {
-			return BootstrapForgejoReport{}, errors.New("parse decrypted hub-hermes-env profile")
-		}
-		switch existingHub.StringData[importOrgKey] {
+		existing[name] = data
+	}
+	if !missing["hub-hermes-env"] {
+		switch existing["hub-hermes-env"][importOrgKey] {
 		case "", importOrg, "factory-imports":
 		default:
 			return BootstrapForgejoReport{}, fmt.Errorf("hub-hermes-env points to a different import organization; migrate it to %s before rerunning bootstrap-forgejo", importOrg)
@@ -275,73 +373,60 @@ func BootstrapForgejo(ctx context.Context, opts BootstrapForgejoOptions) (Bootst
 	if missing["spoke-woodpecker"] {
 		values["spoke-woodpecker"] = map[string]string{}
 	}
-	if missing["spoke-renovate"] {
-		values["spoke-renovate"] = map[string]string{}
-	}
 
 	var botsDone []string
+	rotated := map[string]bool{}
 	tokenLabel := fmt.Sprintf("aitown-bootstrap-%d", time.Now().Unix())
 	for _, bot := range forgeBotSpecs {
 		if !missing[bot.Profile] {
-			continue
+			stale, err := forgeTokenStale(ctx, httpClient, baseURL, existing[bot.Profile][bot.TokenKey])
+			if err != nil {
+				return BootstrapForgejoReport{}, fmt.Errorf("verify existing Forgejo token for %s: %w", bot.Username, err)
+			}
+			if !stale {
+				continue
+			}
 		}
-		botPass, err := randomSecretHex(24)
+		token, err := provisionForgeBot(ctx, httpClient, baseURL, adminUser, adminPass, tokenLabel, bot)
 		if err != nil {
 			return BootstrapForgejoReport{}, err
 		}
-		status, err := forgeDoJSON(ctx, httpClient, http.MethodPost, baseURL+"/api/v1/admin/users", adminUser, adminPass, map[string]any{
-			"username":             bot.Username,
-			"email":                bot.Email,
-			"password":             botPass,
-			"must_change_password": false,
-			"visibility":           "private",
-		}, nil)
-		if err != nil {
-			return BootstrapForgejoReport{}, fmt.Errorf("create Forgejo bot %s: %w", bot.Username, err)
+		if missing[bot.Profile] {
+			values[bot.Profile][bot.TokenKey] = token
+		} else {
+			existing[bot.Profile][bot.TokenKey] = token
+			rotated[bot.Profile] = true
 		}
-		if status == http.StatusUnprocessableEntity {
-			// User already exists; rotate its password in memory to mint a fresh scoped token idempotently.
-			pStatus, pErr := forgeDoJSON(ctx, httpClient, http.MethodPatch, baseURL+"/api/v1/admin/users/"+url.PathEscape(bot.Username), adminUser, adminPass, map[string]any{
-				"password":             botPass,
-				"must_change_password": false,
-			}, nil)
-			if pErr != nil || pStatus < 200 || pStatus >= 300 {
-				return BootstrapForgejoReport{}, fmt.Errorf("update existing Forgejo bot %s (status=%d)", bot.Username, pStatus)
-			}
-		} else if status < 200 || status >= 300 {
-			return BootstrapForgejoReport{}, fmt.Errorf("create Forgejo bot %s failed (status=%d)", bot.Username, status)
-		}
-
-		var tokResp struct {
-			SHA1 string `json:"sha1"`
-		}
-		tStatus, err := forgeDoJSON(ctx, httpClient, http.MethodPost, baseURL+"/api/v1/users/"+url.PathEscape(bot.Username)+"/tokens", bot.Username, botPass, map[string]any{
-			"name":   tokenLabel,
-			"scopes": bot.Scopes,
-		}, &tokResp)
-		if err != nil || tStatus < 200 || tStatus >= 300 || strings.TrimSpace(tokResp.SHA1) == "" {
-			return BootstrapForgejoReport{}, fmt.Errorf("mint Forgejo token for %s failed (status=%d)", bot.Username, tStatus)
-		}
-		values[bot.Profile][bot.TokenKey] = tokResp.SHA1
 		botsDone = append(botsDone, bot.Username)
 	}
+	// Persist rotated tokens before any later step can fail.
+	profileUpdated := false
+	for _, name := range []string{"hub-hermes-env", "spoke-renovate"} {
+		if !rotated[name] {
+			continue
+		}
+		prof, err := FindProfile(opts.Repo, name)
+		if err != nil {
+			return BootstrapForgejoReport{}, err
+		}
+		if err := updateEncryptedStringData(ctx, opts.RunSops, prof.FilePath, existing[name]); err != nil {
+			return BootstrapForgejoReport{}, err
+		}
+		profileUpdated = true
+	}
 
-	importToken, err := reconcileForgejoImport(ctx, httpClient, baseURL, adminUser, adminPass, existingHub.StringData[importTokenKey])
+	importToken, err := reconcileForgejoImport(ctx, httpClient, baseURL, adminUser, adminPass, existing["hub-hermes-env"][importTokenKey])
 	if err != nil {
 		return BootstrapForgejoReport{}, err
 	}
-	profileUpdated := false
 	if missing["hub-hermes-env"] {
 		values["hub-hermes-env"][importOrgKey] = importOrg
 		values["hub-hermes-env"][importTokenKey] = importToken
 		botsDone = append(botsDone, importBot)
-	} else if existingHub.StringData[importOrgKey] != importOrg || existingHub.StringData[importTokenKey] != importToken {
-		if existingHub.StringData == nil {
-			existingHub.StringData = make(map[string]string)
-		}
-		existingHub.StringData[importOrgKey] = importOrg
-		existingHub.StringData[importTokenKey] = importToken
-		if err := updateEncryptedStringData(ctx, opts.RunSops, hubProfile.FilePath, existingHub.StringData); err != nil {
+	} else if hub := existing["hub-hermes-env"]; hub[importOrgKey] != importOrg || hub[importTokenKey] != importToken {
+		hub[importOrgKey] = importOrg
+		hub[importTokenKey] = importToken
+		if err := updateEncryptedStringData(ctx, opts.RunSops, hubProfile.FilePath, hub); err != nil {
 			return BootstrapForgejoReport{}, err
 		}
 		profileUpdated = true
@@ -351,7 +436,7 @@ func BootstrapForgejo(ctx context.Context, opts BootstrapForgejoOptions) (Bootst
 		if profileUpdated {
 			status = "encrypted"
 		}
-		return BootstrapForgejoReport{Status: status, ImportOrganization: importOrg}, nil
+		return BootstrapForgejoReport{Status: status, BotsProvisioned: botsDone, ImportOrganization: importOrg}, nil
 	}
 
 	oauthDone := false

@@ -504,3 +504,34 @@ def test_forgejo_list_open_prs_matches_renovate_bot_author():
     ]
     prs = client.list_open_prs("o/r")
     assert [p["number"] for p in prs] == [10]
+
+
+def test_collect_monitor_signals_ignores_renovate_unexpected_job_warning(monkeypatch):
+    monkeypatch.setattr(monitor_loop.fp, "kubectl_get", lambda *a, **k: {"items": []})
+    monkeypatch.setattr(monitor_loop, "_cp", lambda: SimpleNamespace(load_panel_config=lambda ctx: {"tracked_repos": []}))
+
+    def fake_events(ns):
+        if ns == "renovate":
+            return [
+                {"type": "Warning", "reason": "UnexpectedJob", "message": "Saw a job that the controller did not create or forgot: renovate-verify", "object": "CronJob/renovate"},
+                {"type": "Warning", "reason": "FailedCreate", "message": "quota exceeded", "object": "Job/renovate-1"},
+            ]
+        if ns == "products":
+            return [
+                {"type": "Warning", "reason": "UnexpectedJob", "message": "unexpected in products", "object": "CronJob/app"},
+            ]
+        return []
+
+    res = monitor_loop.collect_monitor_signals(
+        object(),
+        vm_query_fn=lambda q: [],
+        deploy_status_fn=lambda: [],
+        runtime_events_fn=fake_events,
+        renovate_jobs_fn=lambda: {"failed": [], "cronjobs": []},
+        open_prs_fn=lambda repo: [],
+    )
+    summaries = [f["summary"] for f in res["findings"] if f["kind"] == "warning_event"]
+    assert summaries == [
+        "products UnexpectedJob: unexpected in products",
+        "renovate FailedCreate: quota exceeded",
+    ]

@@ -271,7 +271,7 @@ def test_v2_hero_quicklinks_sandboxes_budgets_monitor_and_svg_charts():
 
     flow_out = _run_node(
         {
-            "overview": base_overview,
+            "overview": {**base_overview, "current_board": "other-board", "selected_board": "prod-app", "boards": [{"slug": "prod-app"}, {"slug": "other-board"}]},
             "flow": {
                 "selected_board": "prod-app",
                 "current_board": "other-board",
@@ -335,7 +335,7 @@ def test_v2_hero_quicklinks_sandboxes_budgets_monitor_and_svg_charts():
         "1 sandbox(es) órfã(s) detectada(s)",
         "Add healthz endpoint",
         "órfão",
-        "Definir como ativo",
+        "Definir como default",
         "+ Board",
         "+ Cartão",
         "2 repo(s) descoberto(s)",
@@ -531,7 +531,9 @@ export const useMutation = ({ mutationFn, onSuccess, onError }) => {
   return { mutate: run, mutateAsync: (vars) => Promise.resolve(run(vars)), isPending: false };
 };
 // fixtures.__query__[name] simulates request state: {isLoading, isError, error}.
-export const useQuery = ({ queryKey, enabled }) => {
+export const useQuery = ({ queryKey, queryFn, enabled }) => {
+  // Opt-in: run queryFn so tests can assert the requested paths.
+  if (globalThis.__FIX__.__record_queries__ && queryFn && enabled !== false) queryFn();
   const st = (globalThis.__FIX__.__query__ || {})[queryKey[1]] || {};
   const hidden = enabled === false || st.isLoading;
   return {
@@ -575,6 +577,8 @@ function collect() {
   const texts = [];
   const clicks = [];
   const inputs = [];
+  const checks = [];
+  const selects = [];
   function walk(node, depth, path) {
     if (depth > 220 || node == null || typeof node === "boolean") return;
     if (typeof node === "string" || typeof node === "number") { texts.push(String(node)); return; }
@@ -591,9 +595,18 @@ function collect() {
       return;
     }
     const props = node.props || {};
+    if (node.type === "label" && Array.isArray(props.children)) {
+      const [box, span] = props.children;
+      if (box && box.props && typeof box.props.onCheckedChange === "function") {
+        checks.push({ label: span.props.children, checked: box.props.checked, onCheckedChange: box.props.onCheckedChange });
+      }
+    }
     if (typeof props.onClick === "function") {
       const lbl = typeof props.children === "string" ? props.children : (Array.isArray(props.children) ? props.children.filter((x) => typeof x === "string").join(" ") : "");
       clicks.push({ label: lbl, onClick: props.onClick, disabled: Boolean(props.disabled) });
+    }
+    if (node.type === "select" && props["aria-label"]) {
+      selects.push({ label: props["aria-label"], onChange: props.onChange });
     }
     if (typeof props.onChange === "function" && props.placeholder) {
       inputs.push({ placeholder: props.placeholder, value: props.value, onChange: props.onChange });
@@ -603,7 +616,7 @@ function collect() {
     }
   }
   walk(pageContrib.render(), 0, "root");
-  return { texts, clicks, inputs };
+  return { texts, clicks, inputs, checks, selects };
 }
 
 // Effects set state while rendering, so settle with one pass before reading.
@@ -618,10 +631,18 @@ for (const [op, a, b] of JSON.parse(process.env.STEPS)) {
     if (!target) throw new Error("Button not found: " + a + " in " + JSON.stringify(snap.clicks.map((c) => c.label)));
     if (target.disabled) throw new Error("Button disabled: " + a);
     target.onClick();
+  } else if (op === "select") {
+    const target = snap.selects.find((s) => s.label === a);
+    if (!target) throw new Error("Select not found: " + a);
+    target.onChange({ target: { value: b } });
   } else if (op === "type") {
     const target = snap.inputs.find((i) => i.placeholder === a);
     if (!target) throw new Error("Input not found: " + a + " in " + JSON.stringify(snap.inputs.map((i) => i.placeholder)));
     target.onChange({ target: { value: b } });
+  } else if (op === "toggle") {
+    const target = snap.checks.find((c) => c.label === a);
+    if (!target) throw new Error("Checkbox not found: " + a + " in " + JSON.stringify(snap.checks.map((c) => c.label)));
+    target.onCheckedChange(!target.checked);
   } else if (op === "snapshot") {
     snapshots[a] = {
       text: snap.texts.join(" | "),
@@ -811,7 +832,7 @@ def test_migration_is_standalone_and_onboarding_needs_an_explicit_launch():
             ["snapshot", "launched"],
         ],
     )
-    migrate_call = {"path": "/workflows/migrate", "method": "POST", "body": {"source_url": _SOURCE_URL, "source_auth": "none"}}
+    migrate_call = {"path": "/workflows/migrate", "method": "POST", "body": {"source_url": _SOURCE_URL, "source_auth": "none", "clean": True}}
 
     assert "Migrar repositório externo" in snaps["initial"]["text"]
     assert {"label": "Migrar repositório", "disabled": True} in snaps["initial"]["buttons"]
@@ -829,6 +850,23 @@ def test_migration_is_standalone_and_onboarding_needs_an_explicit_launch():
     assert launch["path"] == "/workflows/launch"
     assert launch["body"]["template_id"] == "repo-onboarding"
     assert launch["body"]["repo"] == "riseon/project"
+
+
+def test_migration_clean_can_be_toggled_off_and_recreation_is_badged():
+    fixtures = _flow_fixtures()
+    fixtures["__responses__"]["/workflows/migrate"]["recreated"] = True
+    snaps = _drive(
+        fixtures,
+        [
+            ["click", "Fluxo & Sandboxes"],
+            ["toggle", "Recriar limpo no Forgejo se já existir (remove destino anterior antes de migrar)"],
+            ["type", _MIGRATE_INPUT, _SOURCE_URL],
+            ["click", "Migrar repositório"],
+            ["snapshot", "migrated"],
+        ],
+    )
+    assert snaps["migrated"]["calls"][0]["body"] == {"source_url": _SOURCE_URL, "source_auth": "none", "clean": False}
+    assert "Recriado limpo" in snaps["migrated"]["text"]
 
 
 def test_migration_source_auth_defaults_to_public_and_has_no_credential_field():
@@ -1179,7 +1217,7 @@ def test_private_migration_uses_a_searchable_catalog_selector_and_sends_canonica
         {
             "path": "/workflows/migrate",
             "method": "POST",
-            "body": {"source_url": "https://github.com/acme-org/api.git", "source_auth": "github"},
+            "body": {"source_url": "https://github.com/acme-org/api.git", "source_auth": "github", "clean": True},
         }
     ]
     assert "Nenhum cartão foi criado" in migrated["text"]
@@ -1380,3 +1418,33 @@ def test_monitor_distinguishes_unconfigured_empty_and_partial_sources():
     assert "K8s Events | parcial |" in text
     assert "o resultado está incompleto" in text
     assert "Nenhuma anomalia ativa" not in text
+
+
+def test_global_board_selector_scopes_tabs_and_sets_default():
+    overview = {"current_board": "demo", "selected_board": "demo", "boards": [{"slug": "demo"}, {"slug": "sampleapp"}]}
+    fixtures = {
+        "overview": overview,
+        "attention": {"needs_you": []},
+        "metrics": {},
+        "__record_queries__": True,
+    }
+    steps = [
+        ["snapshot", "initial"],
+        ["select", "Selecionar board", "sampleapp"],
+        ["snapshot", "selected"],
+        ["click", "Métricas DORA+Sec"],
+        ["snapshot", "metrics"],
+        ["click", "Definir como default"],
+        ["snapshot", "saved"],
+    ]
+    snaps = _drive(fixtures, steps)
+    assert "demo (default)" in snaps["initial"]["text"]
+    assert "Atenção & Decisões" in snaps["initial"]["text"]
+    assert "Board default" in snaps["initial"]["text"]
+    assert not [b for b in snaps["initial"]["buttons"] if b["label"] == "Definir como default"]
+    assert "Default: demo" in snaps["selected"]["text"]
+    paths = [c["path"] for c in snaps["metrics"]["calls"]]
+    for path in ("/overview?board=sampleapp", "/attention?board=sampleapp", "/metrics?board=sampleapp"):
+        assert path in paths, path
+    assert snaps["saved"]["calls"].count({"path": "/workflows/boards/switch", "method": "POST", "body": {"slug": "sampleapp"}}) == 1
+    assert any("sampleapp" in n["message"] for n in snaps["saved"]["notices"])

@@ -22,7 +22,7 @@ try:
     from .guards import redact
     from .policy import engine as policy_engine
     from .panel_core import (
-        CONFIG_PR_LINKS, FactoryContext, MANAGED_PROFILES, PROFILE_ENV_EXPECTED_KEYS, REPO_RE,
+        BOARD_SLUG_RE, CONFIG_PR_LINKS, FactoryContext, MANAGED_PROFILES, PROFILE_ENV_EXPECTED_KEYS, REPO_RE,
         WORKER_PROFILES, _auth_providers, _detect_profile_oauth_providers, _kubeconfig_jwt_expiry,
         _read_env_keys, _read_yaml_rt, _resolve_github_read_token, _sandbox_mode_from_repo,
         _with_platform_env, build_service_links, discover_tracked_repos, load_panel_config,
@@ -43,7 +43,7 @@ except ImportError:  # loaded outside package context (control_panel.py imported
     from guards import redact  # type: ignore
     from policy import engine as policy_engine  # type: ignore
     from panel_core import (  # type: ignore
-        CONFIG_PR_LINKS, FactoryContext, MANAGED_PROFILES, PROFILE_ENV_EXPECTED_KEYS, REPO_RE,
+        BOARD_SLUG_RE, CONFIG_PR_LINKS, FactoryContext, MANAGED_PROFILES, PROFILE_ENV_EXPECTED_KEYS, REPO_RE,
         WORKER_PROFILES, _auth_providers, _detect_profile_oauth_providers, _kubeconfig_jwt_expiry,
         _read_env_keys, _read_yaml_rt, _resolve_github_read_token, _sandbox_mode_from_repo,
         _with_platform_env, build_service_links, discover_tracked_repos, load_panel_config,
@@ -260,6 +260,25 @@ def run_probes(ctx: FactoryContext) -> dict[str, Any]:
             probes["forge"] = {"ok": st == 200, "provider": "forgejo", "status_code": st}
         except Exception as exc:
             probes["forge"] = {"ok": False, "provider": "forgejo", "detail": redact(str(exc))}
+        # The sandbox roles need tokens whose scopes reach /api/v1/user, not only a reachable server.
+        for role in ("engineer", "reviewer"):
+            if not probes["forge"]["ok"]:
+                break
+            role_tok = fp.resolve_forgejo_token(role)[0]
+            if not role_tok:
+                continue
+            try:
+                st, _ = fp._http_json("GET", forge_url.rstrip("/") + "/api/v1/user", role_tok, timeout=5)
+            except Exception as exc:
+                probes["forge"] = {"ok": False, "provider": "forgejo", "detail": redact(str(exc))}
+                continue
+            if st == 200:
+                continue
+            detail = f"{role} token: HTTP {st} on /api/v1/user"
+            if st == 403:
+                detail += (" (missing read:user/read:organization scopes). Run `aitown configure secrets "
+                           "bootstrap-forgejo`, then `aitown configure secrets apply --target hub`.")
+            probes["forge"] = {"ok": False, "provider": "forgejo", "status_code": st, "detail": detail}
     else:
         tok = _resolve_github_read_token(ctx)
         if tok:
@@ -823,13 +842,15 @@ def _read_tokeneconomizer_status(ctx: FactoryContext) -> dict[str, Any]:
     }
 
 
-def get_metrics(ctx: FactoryContext, *, snap: dict[str, Any] | None = None) -> dict[str, Any]:
+def get_metrics(ctx: FactoryContext, *, board: str | None = None, snap: dict[str, Any] | None = None) -> dict[str, Any]:
+    if board and not BOARD_SLUG_RE.match(board):
+        raise ValueError(f"board slug inválido: {board!r}")
     host = _collect_host_metrics(ctx)
     vm = _collect_victoriametrics(ctx)
     disp = _read_dispatcher_config(ctx)
     if snap is None:
         kb = _kanban(ctx)
-        snap = kb.snapshot()
+        snap = kb.snapshot(board=board)
     counts = {str(k): int(v) for k, v in (snap.get("counts") or {}).items()}
     tasks = [t if isinstance(t.get("devsecops"), dict) else with_devsecops_state(t) for t in snap.get("tasks") or []]
     by_profile: dict[str, int] = {}
@@ -1008,8 +1029,10 @@ def split_delivery_environments(apps: list[dict[str, Any]]) -> dict[str, list[di
 
 # ------------------------------------------------------------------ Overview
 
-def get_overview(ctx: FactoryContext) -> dict[str, Any]:
-    wf = get_workflows(ctx)
+def get_overview(ctx: FactoryContext, *, board: str | None = None) -> dict[str, Any]:
+    if board and not BOARD_SLUG_RE.match(board):
+        raise ValueError(f"board slug inválido: {board!r}")
+    wf = get_workflows(ctx, board=board)
     disp = wf["dispatcher"]
     exec_cfg = _sandbox_mode_from_repo(ctx)
     drift = _compute_drift(ctx)
@@ -1071,7 +1094,9 @@ def get_overview(ctx: FactoryContext) -> dict[str, Any]:
         "service_links": build_service_links(),
         "sandboxes": sandboxes_summary,
         "budgets": budgets_summary,
+        "boards": wf.get("boards") or [],
         "current_board": wf.get("current_board", "default"),
+        "selected_board": wf.get("selected_board", wf.get("current_board", "default")),
         "open_cards": sum(int(counts.get(col, 0)) for col in ("triage", "todo", "ready", "running", "review", "blocked")),
         "running_cards": int(counts.get("running", 0)),
         "blocked_cards": int(counts.get("blocked", 0)),

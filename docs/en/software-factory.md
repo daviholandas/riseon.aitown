@@ -45,6 +45,8 @@ Migration and onboarding are separate actions. In **Flow & Sandboxes → Migrar 
 
 Forgejo creates a private copy, protects its default branch, and checks the Factory identities' access. Migration creates no Kanban cards and dispatches no workers. Retrying reuses a private destination from the same source; a name collision with a different origin requires an operator decision.
 
+**Clean recreation (`clean`).** With `clean` enabled, an existing destination in the import organization is **deleted** (including its branches, pull requests and issues) and migrated again; the result reports `recreated`. The delete happens before the source is fetched, so a failing import can leave no destination at all. If the import fails or produces an empty repository, the empty leftover is removed as well. A request timeout removes nothing, because Forgejo may still be copying; check the destination before retrying, since another `clean` run deletes it. The desktop **Migrar repositório externo** card enables it by default; the API, the `factory_migrate_repository` tool and `/factory migrate <URL> [--github-private] [--clean]` default to off.
+
 After reviewing the destination, explicitly launch **Repo onboarding** with its `owner/repo`:
 
 ```text
@@ -100,6 +102,8 @@ An existing empty destination remains blocked for separate recovery; reconnectin
 
 A failed migration can leave a private, empty destination. A private-source import does not change this rule. Retrying must not delete, recreate or silently populate an existing repository. Keep the incident card blocked with no dispatch. The operator diagnoses the Forgejo server's migration logs and source Git reachability outside the agent container; a denied CONNECT from Hermes does not establish why Forgejo failed.
 
+The rules above apply when `clean` is off. Turning `clean` on is the operator's explicit authorization to delete and recreate that destination.
+
 Record the destination repository ID, visibility, original source and existing refs before recovery. Preserve that identity. Reconcile all source branches and tags by object ID, confirm the default branch exists, then verify protection against direct pushes and the Lead/reviewer read and engineer write permissions. Any deletion or replacement requires separate operator authorization. Start onboarding only after the repository passes the read-only readiness gate. Merge remains a human decision.
 
 Migration errors expose a bounded diagnostic category and recovery instructions rather than echoing untrusted server response bodies or credentials. Unknown failures need operator investigation; retries on an empty destination report recovery required.
@@ -126,6 +130,7 @@ Migration errors expose a bounded diagnostic category and recovery instructions 
 ### Webapp / Desktop Control Panel v2 Frontend (`factory/plugin/desktop/plugin.js`)
 
 - **Seven DevSecOps views (`@hermes/plugin-sdk`, plain ESM, zero build step):** Organizes the Control Tower at `/factory` into **Attention & Decisions**, **Flow & Sandboxes**, **Delivery**, **Monitor**, **Agents & Budgets**, **Integrations**, and **DORA+Sec Metrics**, preceded by a persistent 6-card Hero Strip and Tailnet quick-link buttons (`Kanban`, `Forgejo`, `Woodpecker CI`, `Argo CD`, `Grafana`, `Komodo`).
+- **Global board selector & default board:** A selector in the `/factory` header, visible on all seven tabs, scopes the Hero Strip KPIs (`GET /overview?board=`), Attention, Flow, budgets and DORA+Sec (`GET /metrics?board=`) to one board. Delivery, Monitor and Integrations are not board-scoped. **Definir como default** persists the selection in Hermes Kanban (`POST /workflows/boards/switch`); this is the current board used by every client that does not name one. **+ Board** sits next to the selector.
 - **Native Kanban governance badges (`KANBAN_CARD_AREAS.badges`):** Enriches cards on Hermes's native `/kanban` board synchronously (up to 2 chips per card) with budget kill-switch halts, meso-loop escalations, `CI-fix`/`review` loop meters, pending CI indicators, parent blockers, risk class, and DevSecOps track.
 - **Full card & operational dialogs (zero `window.prompt`/`window.confirm`):** Uses SDK `ConfirmDialog` and Radix `Dialog` modals for Card Detail inspection (`Descrição`, `Comentários`, `Execuções`, `Eventos`, PR/CI status, per-card budget), Board creation/switching, ad-hoc card creation, confirmation-guarded gVisor sandbox termination (`DELETE /sandboxes/{sandbox_id}`), and confirmation-guarded budget kill-switch clearing (`POST /budgets/clear`).
 - **Monitor → Plan, subscriptions & inline SVG charts:** Surfaces Monitor signal sources (`VictoriaMetrics`, `Argo CD`, `K8s Events`, `Renovate`, `Forge PRs`) with dry-run/run triage controls (consolidated `MT — Triagem Monitor -> Plan` cards always route to the `factory` board, while `routine-fix` dispatches stay on the product board), auxiliary model tuning supporting `google-ai-ultra` and `claude-subscription-directsdk-experimental`, and theme-token (`var(--ui-*)`) SVG charts for Kanban distribution and dispatch run history.

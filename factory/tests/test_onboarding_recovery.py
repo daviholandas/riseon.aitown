@@ -30,12 +30,21 @@ class Forge:
         self.branch = {"name": "trunk", "protected": True}
         self.branch_status = 200
         self.engineer_can_push = True
+        self.delete_status = 204
         self.calls = []
 
     def request(self, method, url, headers, *, payload=None, timeout=20, follow_redirects):
         assert follow_redirects is False
         path = url.removeprefix(f"{BASE}/api/v1")
         self.calls.append((method, path, headers["Authorization"]))
+        if method == "DELETE":
+            assert path == f"/repos/{REPO}" and timeout == 30
+            if self.delete_status == 204:
+                self.repository = None
+            return self.delete_status, None
+        if path == f"/repos/{REPO}/branch_protections":
+            return (201 if method == "POST" else 200), (
+                {"rule_name": "trunk", "enable_push": False, "required_approvals": 1} if method == "POST" else [])
         if (method, path) == ("POST", "/repos/migrate"):
             if self.migrate_raises:
                 raise self.migrate_raises
@@ -293,3 +302,69 @@ def test_git_username_prompt_is_classified_without_echoing_the_notice(env):
     with pytest.raises(ValueError, match="source_auth") as exc:
         onboarding.ForgejoOnboarding(ORIGIN).ensure_repository()
     assert "terminal prompts disabled" not in str(exc.value)
+
+
+@pytest.mark.parametrize("empty, delete_status", [(False, 204), (True, 204), (True, 404)])
+def test_clean_migration_deletes_the_destination_and_recreates_it(env, empty, delete_status):
+    env.repository = repo_meta(empty=empty, original_url="https://github.com/other/project.git")
+    env.delete_status = delete_status
+    env.migrate_response = (201, repo_meta())
+    env.migrate_creates_empty = False
+    original = env.request
+
+    def request(method, url, headers, **kwargs):
+        status, body = original(method, url, headers, **kwargs)
+        if method == "POST" and url.endswith("/repos/migrate"):
+            env.repository = repo_meta()
+        return status, body
+
+    result = ForgejoOnboarding(ORIGIN, requester=request, clean=True).ensure_repository()
+    assert result["imported"] is True and result["recreated"] is True
+    assert env.mutations()[:2] == [("DELETE", f"/repos/{REPO}"), ("POST", "/repos/migrate")]
+
+
+def test_clean_migration_stops_when_delete_is_refused(env):
+    env.repository = repo_meta()
+    env.delete_status = 403
+    with pytest.raises(ValueError, match="could not delete .*unauthorized"):
+        ForgejoOnboarding(ORIGIN, clean=True).ensure_repository()
+    assert env.mutations() == [("DELETE", f"/repos/{REPO}")]
+
+
+@pytest.mark.parametrize("response", [(422, {"message": "x"}), (201, {"empty": True})])
+def test_clean_migration_never_leaves_an_empty_carcass(env, response):
+    env.migrate_response = response
+    env.migrate_creates_empty = True
+    with pytest.raises(ValueError, match="could not import"):
+        ForgejoOnboarding(ORIGIN, clean=True).ensure_repository()
+    assert env.mutations() == [("POST", "/repos/migrate"), ("DELETE", f"/repos/{REPO}")]
+    assert env.repository is None
+
+
+def test_clean_migration_timeout_leaves_the_destination_alone(env):
+    env.migrate_raises = TimeoutError()
+    original = env.request
+
+    def request(method, url, headers, **kwargs):
+        if method == "POST" and url.endswith("/repos/migrate"):
+            env.repository = repo_meta(empty=True)  # Forgejo is still cloning
+        return original(method, url, headers, **kwargs)
+
+    with pytest.raises(ValueError, match="reason: timeout"):
+        ForgejoOnboarding(ORIGIN, requester=request, clean=True).ensure_repository()
+    assert env.mutations() == [("POST", "/repos/migrate")]
+    assert env.repository is not None
+
+
+def test_default_migration_never_deletes(env):
+    env.repository = repo_meta(empty=True)
+    with pytest.raises(ValueError, match="Recovery needed"):
+        migrate()
+    assert env.mutations() == []
+
+
+@pytest.mark.parametrize("value", ["true", 1, None])
+def test_clean_must_be_a_boolean(env, value):
+    with pytest.raises(ValueError, match="clean must be a boolean"):
+        ForgejoOnboarding(ORIGIN, clean=value)
+    assert env.calls == []

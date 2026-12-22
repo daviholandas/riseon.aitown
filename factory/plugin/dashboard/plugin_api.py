@@ -185,6 +185,7 @@ class MigrateRepositoryBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     source_url: str
     source_auth: Literal["none", "github"] = "none"
+    clean: StrictBool = False
 
 
 class IntegrationRefreshBody(BaseModel):
@@ -235,8 +236,8 @@ def monitor_run(payload: MonitorRunBody):
 
 @router.get("/overview")
 @_guarded
-def overview():
-    return cp.get_overview(_ctx())
+def overview(board: Optional[str] = Query(None)):
+    return cp.get_overview(_ctx(), board=board)
 
 
 @router.get("/workflows")
@@ -368,7 +369,7 @@ def card_interview(payload: CardActionBody, request: Request):
 @router.post("/workflows/migrate")
 @_guarded
 def migrate_repository(payload: MigrateRepositoryBody):
-    return cp.migrate_repository(_ctx(), source_url=payload.source_url, source_auth=payload.source_auth)
+    return cp.migrate_repository(_ctx(), source_url=payload.source_url, source_auth=payload.source_auth, clean=payload.clean)
 
 
 @router.get("/integrations/github")
@@ -454,8 +455,8 @@ def workspaces():
 
 @router.get("/metrics")
 @_guarded
-def metrics():
-    return cp.get_metrics(_ctx())
+def metrics(board: Optional[str] = Query(None)):
+    return cp.get_metrics(_ctx(), board=board)
 
 
 @router.get("/attention")

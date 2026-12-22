@@ -116,6 +116,9 @@ def build_sandbox_env(role, env=None):
     out = dict(SANDBOX_STATIC_ENV)
     for name in SANDBOX_PLAIN_ENV:
         val = str(source.get(name) or "").strip()
+        if name == "AITOWN_FORGEJO_URL":
+            # aitown-git-credential and tea extract the host from this value; a trailing slash breaks the match.
+            val = val.rstrip("/")
         if val:
             out[name] = val
     for sandbox_name, host_name in ROLE_SANDBOX_TOKEN_SOURCES[role].items():

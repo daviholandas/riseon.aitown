@@ -243,6 +243,36 @@ def test_lead_gets_its_own_sandbox_namespace(monkeypatch):
     assert mod.resolve_sandbox_route("card-9", env={}, execution_cfg=cfg, role="engineer")["task_id"] == "card-9"
 
 
+def test_sandbox_env_strips_trailing_slash_from_forgejo_url(monkeypatch):
+    mod, _ = _load_v0236_sandbox_module(monkeypatch)
+    env = mod.build_sandbox_env("engineer", {"AITOWN_FORGEJO_URL": "https://forge.example.test//"})
+    assert env["AITOWN_FORGEJO_URL"] == "https://forge.example.test"
+
+
+@pytest.mark.parametrize("status", [200, 403])
+def test_forge_probe_checks_sandbox_role_tokens(tmp_path, monkeypatch, status):
+    from plugin import control_panel as cp
+    from test_control_panel import _make_ctx
+
+    monkeypatch.setenv("AITOWN_FORGEJO_URL", "https://forge.example.test")
+    for role in ("LEAD", "ENGINEER", "REVIEWER"):
+        monkeypatch.setenv(f"AITOWN_FORGEJO_{role}_TOKEN", f"tok-{role.lower()}")
+    monkeypatch.setattr(cp.fp, "observer_available", lambda: False)
+    seen = []
+
+    def fake(method, url, token, payload=None, timeout=20):
+        seen.append((url.rsplit("/api/v1", 1)[1], token))
+        return (status if token == "tok-reviewer" and url.endswith("/user") else 200), {}
+
+    monkeypatch.setattr(cp.fp, "_http_json", fake)
+    forge = cp.run_probes(_make_ctx(tmp_path))["probes"]["forge"]
+    assert ("/user", "tok-engineer") in seen and ("/user", "tok-reviewer") in seen
+    assert forge["ok"] is (status == 200)
+    if status == 403:
+        assert "read:organization" in forge["detail"] and "bootstrap-forgejo" in forge["detail"]
+        assert "tok-reviewer" not in forge["detail"]
+
+
 def test_missing_forgejo_url_with_forge_token_logs_warning_without_token(monkeypatch, caplog):
     mod, _ = _load_v0236_sandbox_module(monkeypatch)
     with caplog.at_level(logging.WARNING, logger=mod.logger.name):

@@ -404,3 +404,9 @@ def test_execute_uses_non_login_bash_and_disables_git_terminal_prompt(monkeypatc
     assert "-l" not in payload["command"][:2]
     assert "-lc" not in payload["command"][:2]
     assert payload["env"]["GIT_TERMINAL_PROMPT"] == "0"
+
+
+def test_sandbox_env_normalizes_forgejo_url_trailing_slash(monkeypatch):
+    mod = _load_sandbox_module(monkeypatch)
+    env = mod.build_sandbox_env("reviewer", {"AITOWN_FORGEJO_URL": " https://forge.example.test/ "})
+    assert env["AITOWN_FORGEJO_URL"] == "https://forge.example.test"
