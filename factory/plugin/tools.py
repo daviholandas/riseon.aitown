@@ -196,7 +196,7 @@ def factory_migrate_repository(args: dict, **kwargs) -> str:
     try:
         if not is_lead_profile():
             return _err("operação restrita ao architect-lead")
-        return _ok(cp.migrate_repository(_panel_ctx(kwargs.get("hermes_root")), source_url=str(args.get("source_url") or ""), source_auth=str(args.get("source_auth") or "none")))
+        return _ok(cp.migrate_repository(_panel_ctx(kwargs.get("hermes_root")), source_url=str(args.get("source_url") or ""), source_auth=str(args.get("source_auth") or "none"), clean=args.get("clean", False)))
     except Exception as exc:
         return _err(exc)
 
@@ -607,7 +607,7 @@ def handle_factory_slash_command(raw_args: str = "", session_key: str = "", *, h
             "• `/factory_new_board` (`/factory new-board <slug> [nome]`) — Cria e ativa um novo board\n"
             "• `/factory_card` (`/factory card <engineer|reviewer> | <título> [| <descrição>]`) — Cria cartão\n"
             "• `/factory_launch` (`/factory launch <template> <owner/repo|-> | <resumo> [| <descrição>]`) — Lança workflow\n"
-            "• `/factory migrate https://github.com/owner/repo` — Migra para o Forgejo sem iniciar onboarding\n"
+            "• `/factory migrate https://github.com/owner/repo [--github-private] [--clean]` — Migra para o Forgejo sem iniciar onboarding (`--clean` apaga e recria o destino)\n"
             "• `/factory_approve` (`/factory approve <task_id> [nota]`) — Aprova e conclui gate/cartão como operador\n"
             "• `/factory_unblock` (`/factory unblock <task_id> [nota]`) — Destrava cartão bloqueado\n"
             "• `/factory_promote` (`/factory promote <task_id> [--assignee engineer|reviewer] [--unlink] [nota]`) — Promove cartão para READY\n"
@@ -684,10 +684,13 @@ def handle_factory_slash_command(raw_args: str = "", session_key: str = "", *, h
             return redact(f"🃏 Cartão `#{c['id']}` criado para `{c.get('assignee')}` no board `{c.get('board')}`: **{c['title']}**")
 
         if cmd == "migrate":
-            private = len(rest) == 2 and rest[1] == "--github-private"
-            if len(rest) != 1 and not private:
-                return "Uso: `/factory migrate <URL HTTPS> [--github-private]`"
-            result = cp.migrate_repository(ctx, source_url=rest[0], source_auth="github" if private else "none")
+            flags = rest[1:]
+            if not rest or len(set(flags)) != len(flags) or not set(flags) <= {"--github-private", "--clean"}:
+                return "Uso: `/factory migrate <URL HTTPS> [--github-private] [--clean]`"
+            result = cp.migrate_repository(
+                ctx, source_url=rest[0], source_auth="github" if "--github-private" in flags else "none",
+                clean="--clean" in flags,
+            )
             return redact(f"✅ Repositório `{result['repo']}` disponível no Forgejo. Inicie o onboarding separadamente com `/factory launch repo-onboarding {result['repo']} | Preparar projeto`.")
 
         if cmd == "launch":

@@ -654,6 +654,9 @@ func TestWave2SecretsBootstrapAction(t *testing.T) {
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
+		case r.Method == http.MethodGet && (r.URL.Path == "/api/v1/user" || r.URL.Path == "/api/v1/orgs/riseon/repos") &&
+			strings.HasPrefix(r.Header.Get("Authorization"), "token tok-"):
+			_, _ = w.Write([]byte(`[]`))
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/users/factory-import-bot":
 			_, _ = w.Write([]byte(`{"email":"factory-import-bot@bots.internal"}`))
 		case r.Method == http.MethodPatch && r.URL.Path == "/api/v1/admin/users/factory-import-bot":

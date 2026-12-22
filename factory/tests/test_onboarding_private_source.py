@@ -35,6 +35,9 @@ class Forge:
                 self.repository = self.gateway_response[1]
             return self.gateway_response
         path = url.removeprefix(f"{BASE}/api/v1")
+        if (method, path) == ("DELETE", f"/repos/{REPO}"):
+            self.repository = None
+            return 204, None
         if (method, path) == ("POST", "/repos/migrate"):
             return 422, {"message": "x"}
         if path.endswith("/branch_protections"):
@@ -248,9 +251,22 @@ def test_existing_populated_destination_is_reused_without_gateway_call(env):
     assert env.gateway_calls() == []
 
 
+def test_clean_github_mode_deletes_directly_then_imports_through_the_gateway(env):
+    env.repository = dict(env.gateway_response[1])
+    result = private_clean()
+    assert result["recreated"] is True and result["imported"] is True
+    mutations = [(m, u) for m, u, _, _ in env.calls if m != "GET" and not u.endswith("/branch_protections")]
+    assert mutations == [("DELETE", f"{BASE}/api/v1/repos/{REPO}"), ("POST", f"{GATEWAY}/api/v1/repos/migrate")]
+    assert env.gateway_calls()[0][2] == {}
+
+
+def private_clean():
+    return ForgejoOnboarding(ORIGIN, source_auth="github", clean=True).ensure_repository()
+
+
 def test_no_credential_inputs_exist_on_the_api_surface():
     params = set(inspect.signature(ForgejoOnboarding.__init__).parameters)
-    assert params == {"self", "source", "requester", "source_auth"}
+    assert params == {"self", "source", "requester", "source_auth", "clean"}
     for forbidden in ("token", "password", "username", "auth_token", "auth_username", "auth_password"):
         assert not any(forbidden in p for p in params)
     with pytest.raises(TypeError):
