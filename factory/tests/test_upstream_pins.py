@@ -73,6 +73,22 @@ def test_image_carries_hermes_identity_and_fixed_sqlite():
     assert "v < (3, 51, 3)" in text and "/etc/ld.so.conf.d/" in text
 
 
+def test_webapp_enables_bundled_kanban_plugin_by_default():
+    text = DOCKERFILE.read_text(encoding="utf-8")
+    webapp_stage = "FROM builder AS webapp_builder"
+    assert webapp_stage in text
+    before_webapp = text.split(webapp_stage, 1)[0]
+    assert "apps/desktop/src/plugins/kanban/plugin.tsx" in before_webapp
+    assert r'pattern.subn(r"\1true", src, count=1)' in before_webapp
+    assert "defaultEnabled:\\s*)false\\b" in before_webapp
+
+    workflow = yaml.safe_load((ROOT / ".github" / "workflows" / "hub-images.yml").read_text(encoding="utf-8"))
+    smoke = [s for s in workflow["jobs"]["build-scan"]["steps"] if s.get("if") == "matrix.image == 'hermes'"]
+    assert len(smoke) == 1, "build-scan needs one hermes-only smoke step"
+    assert "plugins/kanban/plugin.tsx" in smoke[0]["run"]
+    assert "source_product_current" in smoke[0]["run"]
+
+
 def test_runtime_stage_loads_pm_tools():
     # PM's node links libatomic.so.1, which the slim base lacks: without libatomic1 node exits 127 before it starts.
     runtime = DOCKERFILE.read_text(encoding="utf-8").rsplit("\nFROM ", 1)[1]
