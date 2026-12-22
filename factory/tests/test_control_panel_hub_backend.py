@@ -522,3 +522,45 @@ def test_plugin_api_new_routes_and_csrf_enforcement(tmp_path, monkeypatch):
         assert clear_ok.json()["halted_count"] == 0
     finally:
         cleanup()
+
+
+def test_plugin_api_scopes_overview_and_metrics_by_board_and_persists_default(tmp_path, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    spec = importlib.util.spec_from_file_location("test_board_scope_plugin_api", PLUGIN_DIR / "dashboard" / "plugin_api.py")
+    assert spec and spec.loader
+    api = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = api
+    spec.loader.exec_module(api)
+
+    kb = FakeKanban()
+    kb.boards.append({"slug": "sampleapp", "name": "SampleApp", "description": ""})
+    kb.cards.extend([
+        {"id": "d1", "title": "Default card", "status": "ready", "assignee": "engineer", "board": "default"},
+        {"id": "s1", "title": "Delivered", "status": "done", "assignee": "engineer", "board": "sampleapp"},
+        {"id": "s2", "title": "Running", "status": "running", "assignee": "reviewer", "board": "sampleapp"},
+    ])
+    ctx = _make_ctx(tmp_path, kanban=kb)
+    monkeypatch.setattr(api, "_ctx", lambda: ctx)
+    app = FastAPI()
+    app.include_router(api.router)
+    client = TestClient(app)
+
+    ov = client.get("/overview?board=sampleapp").json()
+    assert [b["slug"] for b in ov["boards"]] == ["default", "sampleapp"]
+    assert (ov["current_board"], ov["selected_board"]) == ("default", "sampleapp")
+    assert ov["running_cards"] == 1
+
+    m = client.get("/metrics?board=sampleapp").json()
+    assert m["kanban_distribution"]["board"] == "sampleapp"
+    assert m["kanban_distribution"]["total_tasks"] == 2
+    assert m["dora_sec"]["delivered_cards"] == 1
+    assert client.get("/metrics").json()["kanban_distribution"]["total_tasks"] == 1
+
+    for path in ("/overview", "/metrics"):
+        assert client.get(f"{path}?board=Not%20Valid").status_code == 400, path
+
+    assert client.post("/workflows/boards/switch", json={"slug": "sampleapp"}).json() == {"current": "sampleapp"}
+    after = client.get("/overview").json()
+    assert (after["current_board"], after["selected_board"]) == ("sampleapp", "sampleapp")

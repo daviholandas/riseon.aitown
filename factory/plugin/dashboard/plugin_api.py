@@ -235,8 +235,8 @@ def monitor_run(payload: MonitorRunBody):
 
 @router.get("/overview")
 @_guarded
-def overview():
-    return cp.get_overview(_ctx())
+def overview(board: Optional[str] = Query(None)):
+    return cp.get_overview(_ctx(), board=board)
 
 
 @router.get("/workflows")
@@ -454,8 +454,8 @@ def workspaces():
 
 @router.get("/metrics")
 @_guarded
-def metrics():
-    return cp.get_metrics(_ctx())
+def metrics(board: Optional[str] = Query(None)):
+    return cp.get_metrics(_ctx(), board=board)
 
 
 @router.get("/attention")

@@ -2705,9 +2705,8 @@ function StagePipeline({ loops }) {
   });
 }
 
-function FlowView({ ctx, data, boardSlug, onBoardSelect, invalidate, ui, migrationSelection, onMigrationSelectionApplied }) {
+function FlowView({ ctx, data, invalidate, ui, migrationSelection, onMigrationSelectionApplied }) {
   const disp = data.dispatcher || {};
-  const boards = Array.isArray(data.boards) ? data.boards : [];
   const loops = data.devsecops || {};
   const rawTasks = (Array.isArray(data.tasks) ? data.tasks : []).filter((t) => t.status !== "done" && t.status !== "archived");
   const workers = Array.isArray(data.active_workers) ? data.active_workers : [];
@@ -2715,12 +2714,10 @@ function FlowView({ ctx, data, boardSlug, onBoardSelect, invalidate, ui, migrati
   const [searchText, setSearchText] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
   const [assigneeFilter, setAssigneeFilter] = useState("all");
-  const [boardDlgOpen, setBoardDlgOpen] = useState(false);
   const [cardDlgOpen, setCardDlgOpen] = useState(false);
   const [onboardingDraft, setOnboardingDraft] = useState(null);
   const actions = useCardActions(ctx, invalidate, ui);
   const targetBoard = data.selected_board || data.current_board || null;
-  const viewingInactiveBoard = Boolean(targetBoard && data.current_board && targetBoard !== data.current_board);
 
   const filteredTasks = useMemo(() => {
     const q = searchText.trim().toLowerCase();
@@ -2766,29 +2763,9 @@ function FlowView({ ctx, data, boardSlug, onBoardSelect, invalidate, ui, migrati
     );
   }
 
-  function switchActiveBoard() {
-    if (!targetBoard) return;
-    mut.mutate(
-      { path: "/workflows/boards/switch", method: "POST", body: { slug: targetBoard } },
-      {
-        onSuccess: () => {
-          host.notify({ kind: "success", message: `Board '${targetBoard}' definido como ativo.` });
-          invalidate();
-        },
-      },
-    );
-  }
-
   return jsxs("div", {
     style: S.stack,
     children: [
-      jsx(CreateBoardDialog, {
-        open: boardDlgOpen,
-        onClose: () => setBoardDlgOpen(false),
-        ctx,
-        invalidate,
-        onCreated: (newSlug) => onBoardSelect(newSlug),
-      }),
       jsx(CreateCardDialog, {
         open: cardDlgOpen,
         onClose: () => setCardDlgOpen(false),
@@ -2804,16 +2781,6 @@ function FlowView({ ctx, data, boardSlug, onBoardSelect, invalidate, ui, migrati
         right: jsxs("div", {
           style: S.row,
           children: [
-            jsx("select", {
-              style: S.select,
-              value: boardSlug || data.selected_board || "",
-              onChange: (e) => onBoardSelect(e.target.value || null),
-              children: boards.map((b) => jsx("option", { value: b.slug, children: `${b.slug}${b.slug === data.current_board ? " (ativo)" : ""}` }, b.slug)),
-            }),
-            viewingInactiveBoard
-              ? jsx(Button, { size: "sm", variant: "outline", disabled: mut.isPending, onClick: switchActiveBoard, children: "Definir como ativo" })
-              : null,
-            jsx(Button, { size: "sm", variant: "outline", onClick: () => setBoardDlgOpen(true), children: "+ Board" }),
             jsx(Button, { size: "sm", variant: "outline", onClick: () => setCardDlgOpen(true), children: "+ Cartão" }),
             jsx(Button, { size: "sm", variant: "outline", onClick: () => host.navigate("/kanban"), children: "Kanban" }),
             jsx(StatusPill, { ok: Boolean(disp.dispatch_in_gateway), text: disp.dispatch_in_gateway ? "Dispatcher ATIVO" : "Dispatcher PAUSADO" }),
@@ -4338,11 +4305,23 @@ function FactoryDesktopPage({ ctx }) {
   const [cardDetailTarget, setCardDetailTarget] = useState(null);
   // Set by Integrações ("Usar na migração"); only pre-selects the migration card.
   const [migrationSelection, setMigrationSelection] = useState(null);
+  const [boardDlgOpen, setBoardDlgOpen] = useState(false);
 
   const overviewQ = useQuery({
-    queryKey: [ctx.source, "overview"],
-    queryFn: () => ctx.rest("/overview"),
+    queryKey: [ctx.source, "overview", boardSlug || ""],
+    queryFn: () => ctx.rest(boardSlug ? "/overview?board=" + encodeURIComponent(boardSlug) : "/overview"),
     refetchInterval: 15000,
+    // Keep the header and selector on screen while the newly selected board loads.
+    placeholderData: (prev) => prev,
+  });
+
+  const defaultBoardMut = useMutation({
+    mutationFn: (slug) => ctx.rest("/workflows/boards/switch", { method: "POST", body: { slug } }),
+    onSuccess: (_res, slug) => {
+      host.notify({ kind: "success", message: `Board '${slug}' definido como default.` });
+      invalidateAll();
+    },
+    onError: (err) => host.notifyError(err, parseError(err)),
   });
 
   const tabPath = useMemo(() => {
@@ -4353,7 +4332,7 @@ function FactoryDesktopPage({ ctx }) {
     if (tab === "monitor") return "/monitor";
     if (tab === "agents") return "/agents";
     if (tab === "integrations") return "/integrations/github";
-    return "/metrics";
+    return `/metrics${boardQs}`;
   }, [tab, boardSlug]);
 
   const tabQ = useQuery({
@@ -4393,6 +4372,10 @@ function FactoryDesktopPage({ ctx }) {
   const sbxOv = (ov && ov.sandboxes) || {};
   const budgetOv = (ov && ov.budgets) || {};
   const svcLinks = (ov && ov.service_links) || {};
+  const defaultBoard = (ov && ov.current_board) || "default";
+  const effectiveBoard = boardSlug || (ov && (ov.selected_board || ov.current_board)) || "default";
+  const viewedBoard = (ov && (ov.selected_board || ov.current_board)) || "default";
+  const boardOptions = ov && Array.isArray(ov.boards) && ov.boards.length ? ov.boards : [{ slug: defaultBoard }];
 
   const kpis = ov
     ? [
@@ -4400,7 +4383,7 @@ function FactoryDesktopPage({ ctx }) {
         ["Dispatcher", ov.dispatcher_active ? "ATIVO" : "PAUSADO", `workers ${ov.active_workers || 0}/${ov.max_in_progress || 3} · ${ov.sandbox_mode || "gvisor"}`, ov.dispatcher_active ? "good" : "warn"],
         ["Sandboxes gVisor", `${sbxOv.active_count != null ? sbxOv.active_count : (ov.active_workers || 0)}/${sbxOv.max_concurrent != null ? sbxOv.max_concurrent : (ov.max_in_progress || 3)}`, `${sbxOv.runtime || "runsc"} · ${sbxOv.available ? "online" : "offline"}`, sbxOv.available ? "good" : "warn"],
         ["Orçamentos", budgetOv.halted_count ? `${budgetOv.halted_count} parado(s)` : (budgetOv.warn_count ? `${budgetOv.warn_count} alerta(s)` : "Normal"), `${budgetOv.enabled ? "kill-switch ativo" : "desabilitado"}`, budgetOv.halted_count > 0 ? "bad" : budgetOv.warn_count > 0 ? "warn" : "good"],
-        [`Board ${ov.current_board || "default"}`, `${ov.open_cards || 0} aberto(s)`, `${ov.running_cards || 0} exec · ${ov.blocked_cards || 0} bloq`, Number(ov.blocked_cards || 0) > 0 ? "warn" : null],
+        [`Board ${viewedBoard}`, `${ov.open_cards || 0} aberto(s)`, `${ov.running_cards || 0} exec · ${ov.blocked_cards || 0} bloq${viewedBoard === defaultBoard ? " (default)" : ""}`, Number(ov.blocked_cards || 0) > 0 ? "warn" : null],
         ["Zero-Touch & Drift", fmtNum(dora.zero_touch_execution_rate_pct, "%"), `${Number(ov.drifted_count || 0) === 0 ? "GitOps sync" : `${ov.drifted_count} drift(s)`} · ${ov.policy_digest || "—"}`, Number(ov.drifted_count || 0) > 0 ? "warn" : null],
       ]
     : [];
@@ -4426,6 +4409,13 @@ function FactoryDesktopPage({ ctx }) {
         }),
         jsx(ActionInputDialog, { spec: inputSpec, onClose: () => setInputSpec(null) }),
         jsx(CardDetailDialog, { ctx, target: cardDetailTarget, onClose: () => setCardDetailTarget(null), ui, invalidate: invalidateAll }),
+        jsx(CreateBoardDialog, {
+          open: boardDlgOpen,
+          onClose: () => setBoardDlgOpen(false),
+          ctx,
+          invalidate: invalidateAll,
+          onCreated: (newSlug) => setBoardSlug(newSlug),
+        }),
 
         jsxs("div", {
           style: S.between,
@@ -4457,6 +4447,29 @@ function FactoryDesktopPage({ ctx }) {
             }),
           ],
         }),
+
+        // Global board scope: applies to every tab and to the KPI strip.
+        ov
+          ? jsxs("div", {
+              style: S.row,
+              children: [
+                jsx("select", {
+                  "aria-label": "Selecionar board",
+                  style: S.select,
+                  value: effectiveBoard,
+                  onChange: (e) => setBoardSlug(e.target.value || null),
+                  children: boardOptions.map((b) => jsx("option", { value: b.slug, children: `${b.slug}${b.slug === defaultBoard ? " (default)" : ""}` }, b.slug)),
+                }),
+                jsx(Badge, { variant: "outline", children: effectiveBoard === defaultBoard ? "Board default" : `Default: ${defaultBoard}` }),
+                ov.current_board && effectiveBoard !== ov.current_board
+                  ? jsx(Button, { size: "sm", variant: "outline", disabled: defaultBoardMut.isPending, onClick: () => defaultBoardMut.mutate(effectiveBoard), children: "Definir como default" })
+                  : null,
+                jsx(Button, { size: "sm", variant: "outline", onClick: () => setBoardDlgOpen(true), children: "+ Board" }),
+              ],
+            })
+          : boardSlug && overviewQ.isError
+            ? jsx(Button, { size: "sm", variant: "outline", onClick: () => setBoardSlug(null), children: "Voltar ao board default" })
+            : null,
 
         tabQ.isError && tab !== "integrations"
           ? jsx("div", { style: S.bannerErr, children: `Erro ao consultar backend (/api/plugins/${PLUGIN_ID}${tabPath}): ${parseError(tabQ.error)}` })
@@ -4496,8 +4509,6 @@ function FactoryDesktopPage({ ctx }) {
                 ? jsx(FlowView, {
                     ctx,
                     data: d,
-                    boardSlug,
-                    onBoardSelect: setBoardSlug,
                     invalidate: invalidateAll,
                     ui,
                     migrationSelection,
