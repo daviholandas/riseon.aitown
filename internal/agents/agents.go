@@ -82,7 +82,7 @@ func BuildManifest(skillsFS fs.FS) Manifest {
 			{Command: "aitown tunnel", Target: "all", Mutates: false, PlanGated: false, Description: "Open authenticated SSH port-forwards to private Hub and Spoke dashboards"},
 			{Command: "aitown repo harden", Target: "workstation", Mutates: true, PlanGated: false, Description: "Apply Forgejo or GitHub branch protection rules"},
 			{Command: "aitown factory sync|verify", Target: "workstation", Mutates: true, PlanGated: false, Description: "Apply or verify the managed Software Factory profiles and governance plugins"},
-			{Command: "aitown housekeeper setup|shell|login|models|status|defects|logs|work|apply|notify|bot", Target: "all", Mutates: true, PlanGated: false, Description: "Lean Hub-hosted Housekeeper (ADR-0013): runs 24/7 on the Hub under unprivileged aitown-hk (no sudo/docker group, systemd LoadCredential, socket-activated read-only inspector and fixed-action post-merge applier for Tiers A/B/C), with direct SSH/tmux access (`shell`, `login`, `models`), 3 focused specialist skills, scrubbed ephemeral worktrees, and PR-only `housekeeper/*` enforcement"},
+			{Command: "aitown housekeeper setup|shell|omp|login|models|status|defects|logs|inspect|ops|work|apply|notify|bot", Target: "all", Mutates: true, PlanGated: false, Description: "Lean Hub-hosted Housekeeper (ADR-0013): runs 24/7 on the Hub under unprivileged aitown-hk (no sudo/docker group, systemd LoadCredential, socket-activated read-only inspector, fixed-action ops socket and post-merge applier for Tiers A/B/C), with direct SSH access via a persistent hc/herdr terminal or plain omp (`shell`, `omp`, `login`, `models`), 3 focused specialist skills, scrubbed ephemeral worktrees, and PR-only `housekeeper/*` enforcement"},
 		},
 	}
 }

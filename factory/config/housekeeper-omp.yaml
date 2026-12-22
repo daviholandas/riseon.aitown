@@ -44,9 +44,9 @@ browser:
 computer:
   enabled: false
 fetch:
-  enabled: false
+  enabled: true
 web_search:
-  enabled: false
+  enabled: true
 lsp:
   enabled: false
 eval:

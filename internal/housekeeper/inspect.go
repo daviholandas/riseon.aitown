@@ -2,16 +2,19 @@ package housekeeper
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/daviholandas/riseon.aitown/internal/readiness"
+	"github.com/daviholandas/riseon.aitown/internal/sshx"
 )
 
 const (
@@ -19,6 +22,8 @@ const (
 	DefaultInspectSockPath = "/run/aitown-hk-inspect/inspect.sock"
 	// EnvInspectSockPath optionally overrides the Unix socket path used in `--local` mode.
 	EnvInspectSockPath = "AITOWN_HOUSEKEEPER_INSPECT_SOCK"
+	// RemoteInspectCmd invokes the root-owned read-only inspector over SSH.
+	RemoteInspectCmd   = "sudo /usr/local/sbin/aitown-hk-inspect"
 	maxInspectResponse = 2 * 1024 * 1024
 	inspectDialTimeout = 5 * time.Second
 	inspectIOTimeout   = 30 * time.Second
@@ -54,6 +59,185 @@ func ResolveInspectSockPath(getenv func(string) string) string {
 		}
 	}
 	return DefaultInspectSockPath
+}
+
+var (
+	forgeRepoRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}/[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
+
+	spokeNamespaces = map[string]bool{
+		"argocd": true, "forge": true, "ci": true, "monitoring": true, "renovate": true, "products": true,
+	}
+)
+
+// ValidateInspectArgs mirrors the `aitown-hk-inspect` command allowlist. args is the command and its arguments.
+func ValidateInspectArgs(args []string) error {
+	if len(args) == 0 {
+		return errors.New("inspect command is required")
+	}
+	cmd, rest := args[0], args[1:]
+	bad := func(usage string) error { return fmt.Errorf("usage: inspect %s", usage) }
+	switch cmd {
+	case "ps", "health", "spoke-health", "boards", "hermes-status", "spoke-ci":
+		if len(rest) != 0 {
+			return bad(cmd)
+		}
+	case "defects":
+		if len(rest) > 1 || (len(rest) == 1 && rest[0] != "all") {
+			return bad("defects [all]")
+		}
+	case "defect":
+		if len(rest) != 1 {
+			return bad("defect <id>")
+		}
+		return ValidateDefectID(rest[0])
+	case "logs":
+		if len(rest) < 1 || len(rest) > 2 {
+			return bad("logs <container> [lines]")
+		}
+		if err := ValidateContainerName(rest[0]); err != nil {
+			return err
+		}
+		if len(rest) == 2 {
+			n, err := strconv.Atoi(rest[1])
+			if err != nil || n < 1 || n > 200 {
+				return bad("logs <container> [1-200]")
+			}
+		}
+	case "cards":
+		if len(rest) < 1 || len(rest) > 2 || (len(rest) == 2 && rest[1] != "all") {
+			return bad("cards <board> [all]")
+		}
+		return ValidateBoardSlug(rest[0])
+	case "card":
+		if len(rest) != 2 {
+			return bad("card <board> <id>")
+		}
+		if err := ValidateBoardSlug(rest[0]); err != nil {
+			return err
+		}
+		return ValidateDefectID(rest[1])
+	case "spoke-k8s":
+		switch {
+		case len(rest) == 1 && (rest[0] == "apps" || rest[0] == "renovate"):
+		case len(rest) == 2 && (rest[0] == "pods" || rest[0] == "events") && spokeNamespaces[rest[1]]:
+		default:
+			return bad("spoke-k8s apps|renovate | pods|events <argocd|forge|ci|monitoring|renovate|products>")
+		}
+	case "spoke-forge":
+		switch {
+		case len(rest) == 1 && (rest[0] == "repos" || rest[0] == "pulls"):
+		case len(rest) == 2 && rest[0] == "pulls" && forgeRepoRE.MatchString(rest[1]) && !strings.Contains(rest[1], ".."):
+		default:
+			return bad("spoke-forge repos | pulls [owner/repo]")
+		}
+	default:
+		return fmt.Errorf("unsupported inspect command %q", cmd)
+	}
+	return nil
+}
+
+// FetchLocalInspect runs one allowlisted inspector command over the Unix socket.
+func FetchLocalInspect(ctx context.Context, sockPath string, args []string) (string, error) {
+	if err := ValidateInspectArgs(args); err != nil {
+		return "", err
+	}
+	out, err := InspectQuery(ctx, sockPath, strings.Join(args, " "))
+	if err != nil {
+		return "", err
+	}
+	return Redact(out), nil
+}
+
+// FetchRemoteInspect runs one allowlisted inspector command on the Hub over SSH. Every validated argument is
+// made of shell-inert characters, so the command needs no quoting.
+func FetchRemoteInspect(ctx context.Context, client *sshx.Client, args []string) (string, error) {
+	if client == nil {
+		return "", errors.New("SSH client is required")
+	}
+	if err := ValidateInspectArgs(args); err != nil {
+		return "", err
+	}
+	out, err := client.Run(ctx, sshx.TargetHub, RemoteInspectCmd+" "+strings.Join(args, " "))
+	if err != nil {
+		if msg := strings.TrimSpace(out); strings.HasPrefix(msg, "error:") {
+			return "", errors.New(Redact(msg))
+		}
+		return "", fmt.Errorf("remote inspect %s failed: %w", args[0], err)
+	}
+	return Redact(out), nil
+}
+
+func fetchLocalInspectJSON(ctx context.Context, sockPath string, args ...string) (json.RawMessage, error) {
+	out, err := FetchLocalInspect(ctx, sockPath, args)
+	if err != nil {
+		return nil, fmt.Errorf("inspect %s: %w", args[0], err)
+	}
+	if !json.Valid([]byte(out)) {
+		return nil, fmt.Errorf("inspect %s: response is not JSON", args[0])
+	}
+	return json.RawMessage(strings.TrimSpace(out)), nil
+}
+
+// BoardSummary is one Kanban board as reported by `inspect boards`; Counts is nil when the board is unreadable.
+type BoardSummary struct {
+	Slug   string         `json:"slug"`
+	Active bool           `json:"active"`
+	Counts map[string]int `json:"counts"`
+}
+
+// FetchLocalBoards lists all Kanban boards.
+func FetchLocalBoards(ctx context.Context, sockPath string) ([]BoardSummary, error) {
+	raw, err := fetchLocalInspectJSON(ctx, sockPath, "boards")
+	if err != nil {
+		return nil, err
+	}
+	var boards []BoardSummary
+	if err := json.Unmarshal(raw, &boards); err != nil {
+		return nil, fmt.Errorf("parse boards: %w", err)
+	}
+	return boards, nil
+}
+
+// FetchLocalCards lists the cards of one board.
+func FetchLocalCards(ctx context.Context, sockPath, board string, all bool) (json.RawMessage, error) {
+	args := []string{"cards", board}
+	if all {
+		args = append(args, "all")
+	}
+	return fetchLocalInspectJSON(ctx, sockPath, args...)
+}
+
+// FetchLocalCard reads one card with its comments, runs and events.
+func FetchLocalCard(ctx context.Context, sockPath, board, id string) (json.RawMessage, error) {
+	return fetchLocalInspectJSON(ctx, sockPath, "card", board, id)
+}
+
+// FetchLocalHermesStatus reads revision, profiles, active board and workspaces.
+func FetchLocalHermesStatus(ctx context.Context, sockPath string) (json.RawMessage, error) {
+	return fetchLocalInspectJSON(ctx, sockPath, "hermes-status")
+}
+
+// FetchLocalSpokeK8s reads an allowlisted Spoke Kubernetes summary; ns is empty for apps and renovate.
+func FetchLocalSpokeK8s(ctx context.Context, sockPath, resource, ns string) (json.RawMessage, error) {
+	args := []string{"spoke-k8s", resource}
+	if ns != "" {
+		args = append(args, ns)
+	}
+	return fetchLocalInspectJSON(ctx, sockPath, args...)
+}
+
+// FetchLocalSpokeForge reads Forgejo repositories or open pull requests; repo is optional for pulls.
+func FetchLocalSpokeForge(ctx context.Context, sockPath, what, repo string) (json.RawMessage, error) {
+	args := []string{"spoke-forge", what}
+	if repo != "" {
+		args = append(args, repo)
+	}
+	return fetchLocalInspectJSON(ctx, sockPath, args...)
+}
+
+// FetchLocalSpokeCI reads the Woodpecker repository list.
+func FetchLocalSpokeCI(ctx context.Context, sockPath string) (json.RawMessage, error) {
+	return fetchLocalInspectJSON(ctx, sockPath, "spoke-ci")
 }
 
 // InspectQuery sends a single allowlisted command line to the read-only Hub inspector Unix socket.

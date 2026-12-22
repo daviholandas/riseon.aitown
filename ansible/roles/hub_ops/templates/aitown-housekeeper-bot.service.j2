@@ -1,7 +1,7 @@
 [Unit]
 Description=AI Town Housekeeper Telegram Bot (isolated unprivileged Hub service)
-After=network-online.target aitown-hk-inspect.socket aitown-hk-apply.socket
-Wants=network-online.target aitown-hk-inspect.socket aitown-hk-apply.socket
+After=network-online.target aitown-hk-inspect.socket aitown-hk-apply.socket aitown-hk-ops.socket
+Wants=network-online.target aitown-hk-inspect.socket aitown-hk-apply.socket aitown-hk-ops.socket
 ConditionPathExists=/opt/aitown/hub/housekeeper/.env
 
 [Service]
@@ -18,6 +18,7 @@ Environment=CGO_ENABLED=0
 Environment=AITOWN_HOUSEKEEPER_LOCAL=1
 Environment=AITOWN_HOUSEKEEPER_INSPECT_SOCK=/run/aitown-hk-inspect/inspect.sock
 Environment=AITOWN_HOUSEKEEPER_APPLY_SOCK=/run/aitown-hk-apply/apply.sock
+Environment=AITOWN_HOUSEKEEPER_OPS_SOCK=/run/aitown-hk-ops/ops.sock
 Environment=AITOWN_HOUSEKEEPER_REPO_DIR=/var/lib/aitown-housekeeper/repo
 Environment=AITOWN_HOUSEKEEPER_WORKTREE_ROOT=/var/lib/aitown-housekeeper/worktrees
 Environment=GIT_TERMINAL_PROMPT=0

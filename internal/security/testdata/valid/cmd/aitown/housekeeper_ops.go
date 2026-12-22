@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -14,12 +16,14 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"text/tabwriter"
 	"time"
+	"unicode"
 
 	"github.com/spf13/cobra"
 
@@ -82,6 +86,10 @@ type hkOpsDeps struct {
 	streamSSH            func(ctx context.Context, client *sshx.Client, stdout, stderr io.Writer, remoteCmd string) error
 	prepareWorktree      func(ctx context.Context, repoDir, worktreeRoot, repoURL string, childEnv []string) (string, func(), error)
 	getenv               func(string) string
+	fetchLocalInspect    func(ctx context.Context, sockPath string, args []string) (string, error)
+	fetchRemoteInspect   func(ctx context.Context, client *sshx.Client, args []string) (string, error)
+	fetchLocalOps        func(ctx context.Context, sockPath string, args []string) (string, error)
+	fetchRemoteOps       func(ctx context.Context, client *sshx.Client, args []string) (string, error)
 }
 
 var hkOps = defaultHkOpsDeps()
@@ -103,6 +111,10 @@ func defaultHkOpsDeps() hkOpsDeps {
 		fetchLocalContainers: housekeeper.FetchLocalContainers,
 		fetchLocalLogs:       housekeeper.FetchLocalLogs,
 		fetchRemoteApply:     housekeeper.FetchRemoteApply,
+		fetchLocalInspect:    housekeeper.FetchLocalInspect,
+		fetchRemoteInspect:   housekeeper.FetchRemoteInspect,
+		fetchLocalOps:        housekeeper.OpsQuery,
+		fetchRemoteOps:       housekeeper.FetchRemoteOps,
 		fetchLocalApply:      housekeeper.ApplyQuery,
 		resolveCreds: func(ctx context.Context, repoDir string) (housekeeper.TelegramCreds, error) {
 			return housekeeper.ResolveTelegramCreds(ctx, repoDir, nil, os.Getenv)
@@ -270,6 +282,8 @@ func buildOMPChildEnv(cfg housekeeper.HubRuntimeConfig, home, user, pathEnv, soc
 		"CGO_ENABLED=0",
 		envHousekeeperLocal + "=1",
 		housekeeper.EnvInspectSockPath + "=" + sockPath,
+		housekeeper.EnvOpsSockPath + "=" + housekeeper.ResolveOpsSockPath(hkOps.getenv),
+		housekeeper.EnvApplySockPath + "=" + housekeeper.ResolveApplySockPath(hkOps.getenv),
 		"GIT_TERMINAL_PROMPT=0",
 	}
 	if tok := strings.TrimSpace(cfg.GHToken); tok != "" {
@@ -672,12 +686,16 @@ func housekeeperOpsCommand() *cobra.Command {
 		Short: "Operate the Hub-hosted lean Housekeeper (aitown-hk + omp + 24/7 Telegram bot)",
 		Long: "Agile outside-in Housekeeper (ADR-0013): runs 24/7 directly on the Hub VPS under the unprivileged " +
 			"`aitown-hk` system user (no sudo, no docker group, no age key, systemd LoadCredential, socket-activated " +
-			"read-only inspector). Access it from any workstation or mobile terminal via `shell`, `login`, `models`, " +
+			"read-only inspector, fixed-action ops/apply sockets). Access it from any workstation or mobile terminal via " +
+			"`shell`, `omp`, `login`, `models`, " +
 			"or the Hub Telegram bot — completely decoupled from your workstation.",
 	}
 	c.AddCommand(
 		hkSetupCommand(),
 		hkShellCommand(),
+		hkOMPCommand(),
+		hkInspectCommand(),
+		hkOpsCommand(),
 		hkLoginCommand(),
 		hkModelsCommand(),
 		hkStatusCommand(),
@@ -909,18 +927,150 @@ func hkSetupCommand() *cobra.Command {
 }
 
 func hkShellCommand() *cobra.Command {
-	return &cobra.Command{
+	var direct, tui bool
+	c := &cobra.Command{
 		Use:   "shell",
-		Short: "Attach to the Hub-hosted Factory Housekeeper tmux + omp session over SSH",
-		Args:  cobra.NoArgs,
+		Short: "Attach to the Hub-hosted Factory Housekeeper omp session over SSH (persistent hc terminal)",
+		Long: "Attaches to the persistent `hc` terminal running `omp` as `aitown-hk` (detach with ctrl+\\). " +
+			"Use --direct to run `omp` on the SSH terminal with no multiplexer, or --tui for the full Herdr TUI.",
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			remote := hubHousekeeperShellCmd
+			switch {
+			case direct:
+				remote += " omp"
+			case tui:
+				remote += " herdr"
+			}
 			client, _, err := hkOps.loadClient()
 			if err != nil {
 				return err
 			}
-			return hkOps.execInteractiveSSH(cmd.Context(), client, hubHousekeeperShellCmd)
+			return hkOps.execInteractiveSSH(cmd.Context(), client, remote)
 		},
 	}
+	c.Flags().BoolVar(&direct, "direct", false, "Run omp directly on the SSH terminal (no multiplexer)")
+	c.Flags().BoolVar(&tui, "tui", false, "Start or attach the Herdr TUI session (herdr --session housekeeper)")
+	c.MarkFlagsMutuallyExclusive("direct", "tui")
+	return c
+}
+
+func hkOMPCommand() *cobra.Command {
+	return &cobra.Command{
+		Use:   "omp [-- args...]",
+		Short: "Run omp as aitown-hk directly on the SSH terminal (no multiplexer)",
+		Long:  "Runs the Hub-hosted `omp` with the Housekeeper overlay and skills. Pass omp flags after `--`.",
+		Args:  cobra.ArbitraryArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			remote := hubHousekeeperShellCmd + " omp"
+			for _, a := range args {
+				if strings.ContainsFunc(a, unicode.IsControl) {
+					return fmt.Errorf("invalid omp argument %q: control characters are not allowed", a)
+				}
+				remote += " " + shQuote(a)
+			}
+			client, _, err := hkOps.loadClient()
+			if err != nil {
+				return err
+			}
+			return hkOps.execInteractiveSSH(cmd.Context(), client, remote)
+		},
+	}
+}
+
+// writeHubOutput prints a Hub script response; --json wraps the line-oriented inspector outputs.
+func writeHubOutput(cmd *cobra.Command, name, out string) error {
+	if flagJSON {
+		if raw := strings.TrimSpace(out); json.Valid([]byte(raw)) {
+			return printJSON(json.RawMessage(raw))
+		}
+		return printJSON(map[string]any{"command": name, "output": out})
+	}
+	fmt.Fprint(cmd.OutOrStdout(), out)
+	if out != "" && !strings.HasSuffix(out, "\n") {
+		fmt.Fprintln(cmd.OutOrStdout())
+	}
+	return nil
+}
+
+func hkInspectCommand() *cobra.Command {
+	var local bool
+	c := &cobra.Command{
+		Use:   "inspect <cmd> [args...]",
+		Short: "Run one read-only Hub/Spoke inspector command",
+		Long: "Read-only commands of `aitown-hk-inspect`: ps, health, spoke-health, defects [all], defect <id>, " +
+			"logs <container> [lines], boards, cards <board> [all], card <board> <id>, hermes-status, " +
+			"spoke-k8s apps|renovate|pods <ns>|events <ns>, spoke-forge repos|pulls [owner/repo], spoke-ci.",
+		Args: cobra.MinimumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := housekeeper.ValidateInspectArgs(args); err != nil {
+				return err
+			}
+			var (
+				out string
+				err error
+			)
+			if isLocalHubMode(local) {
+				_, _, _, _, sockPath := hubPathsFromEnv()
+				out, err = hkOps.fetchLocalInspect(cmd.Context(), sockPath, args)
+			} else {
+				client, _, cerr := hkOps.loadClient()
+				if cerr != nil {
+					return cerr
+				}
+				out, err = hkOps.fetchRemoteInspect(cmd.Context(), client, args)
+			}
+			if err != nil {
+				return err
+			}
+			return writeHubOutput(cmd, args[0], out)
+		},
+	}
+	c.Flags().BoolVar(&local, "local", false, "Use the Hub local read-only inspector Unix socket")
+	return c
+}
+
+func hkOpsCommand() *cobra.Command {
+	var local bool
+	c := &cobra.Command{
+		Use:   "ops <cmd> [args...]",
+		Short: "Run one fixed-action Factory operation on the Hub",
+		Long: "Fixed actions of `aitown-hk-ops`: restart-hermes, restart-service <service>, " +
+			"kanban-action <board> <task-id> unblock|archive|approve_gate|promote|reopen [note], " +
+			"kanban-switch <board>, sandbox-prune, apply-plan, apply. The note is plain text.",
+		Args: cobra.MinimumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			req := slices.Clone(args)
+			if req[0] == "kanban-action" && len(req) == 5 {
+				if len(req[4]) == 0 || len(req[4]) > housekeeper.MaxOpsNoteBytes {
+					return fmt.Errorf("note must be 1-%d bytes", housekeeper.MaxOpsNoteBytes)
+				}
+				req[4] = base64.StdEncoding.EncodeToString([]byte(req[4]))
+			}
+			if err := housekeeper.ValidateOpsArgs(req); err != nil {
+				return err
+			}
+			var (
+				out string
+				err error
+			)
+			if isLocalHubMode(local) {
+				out, err = hkOps.fetchLocalOps(cmd.Context(), housekeeper.ResolveOpsSockPath(hkOps.getenv), req)
+			} else {
+				client, _, cerr := hkOps.loadClient()
+				if cerr != nil {
+					return cerr
+				}
+				out, err = hkOps.fetchRemoteOps(cmd.Context(), client, req)
+			}
+			if err != nil {
+				return err
+			}
+			return writeHubOutput(cmd, req[0], out)
+		},
+	}
+	c.Flags().BoolVar(&local, "local", false, "Use the Hub local fixed-action ops Unix socket")
+	return c
 }
 
 func hkLoginCommand() *cobra.Command {

@@ -71,7 +71,11 @@ The full deployment needs every encrypted profile in `configure secrets list` ex
 | `aitown repo harden <owner/repo> --provider forgejo\|github` | Enforce branch protection, approvals, and required status checks (see [`repo harden`](#aitown-repo-harden)). |
 | `aitown factory sync` / `verify` | Apply the managed Hermes factory profiles and governance plugins, or check them for drift. |
 | `aitown housekeeper setup [--token-stdin] [--gh-token-stdin\|--no-gh-token] [--repo-url URL] [--chat-id <id>] [--allowed-users <ids>] [--apply] [--dry-run]` | Validate a dedicated `@BotFather` token (refusing Hermes bot reuse) and optional non-admin GitHub PAT, encrypt `secrets/hub-housekeeper.sops.yaml`, register `/` commands, and with `--apply` stream to Hub and enable `aitown-housekeeper-bot.service`. |
-| `aitown housekeeper shell` / `login [provider]` / `models [args...]` | Attach to the Hub-hosted isolated `aitown-hk` `tmux` + `omp` session, authenticate Factory-only providers, or list models over SSH. |
+| `aitown housekeeper shell [--direct\|--tui]` | Attach to `omp` in the persistent `hc` terminal on the Hub as `aitown-hk`; `--direct` runs `omp` with no multiplexer, `--tui` opens the Herdr TUI. |
+| `aitown housekeeper omp [-- args...]` | Run the Hub-hosted `omp` directly on the SSH PTY (no multiplexer); omp flags go after `--`. |
+| `aitown housekeeper login [provider]` / `models [args...]` | Authenticate Factory-only providers or list models over SSH. |
+| `aitown housekeeper inspect <cmd> [args...] [--local]` | Read-only Hub/Spoke inspector: `ps`, `health`, `spoke-health`, `defects`, `defect`, `logs`, `boards`, `cards`, `card`, `hermes-status`, `spoke-k8s`, `spoke-forge`, `spoke-ci`. |
+| `aitown housekeeper ops <cmd> [args...] [--local]` | Fixed actions: `restart-hermes`, `restart-service`, `kanban-action`, `kanban-switch`, `sandbox-prune`, `apply-plan`, `apply`. |
 | `aitown housekeeper status [--target hub\|spoke\|all] [--strict] [--local]` | Check Hub/Spoke readiness probes and Hub container states via SSH or Hub read-only inspector socket (`--local`). |
 | `aitown housekeeper defects [--all] [--local]` | Read factory defect cards straight from the Hub Kanban SQLite DB (read-only) plus non-running Hub containers. |
 | `aitown housekeeper logs <aitown-container> [--tail 80] [--local]` | Read redacted trailing logs (1–200 lines) for one managed `aitown-*` Hub container. |
