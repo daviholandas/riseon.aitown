@@ -666,7 +666,8 @@ func TestWave2SecretsBootstrapAction(t *testing.T) {
 			_, _ = w.Write([]byte(`[
 				{"id": 1, "name": "Owners", "permission": "owner"},
 				{"id": 2, "name": "factory-readers", "permission": "read", "includes_all_repositories": true, "units": ["repo.code","repo.issues","repo.pulls"]},
-				{"id": 3, "name": "factory-engineers", "permission": "write", "includes_all_repositories": true, "units": ["repo.code","repo.issues","repo.pulls"]}
+				{"id": 3, "name": "factory-engineers", "permission": "write", "includes_all_repositories": true, "units": ["repo.code","repo.issues","repo.pulls"]},
+				{"id": 4, "name": "factory-renovate", "permission": "write", "includes_all_repositories": true, "units": ["repo.code","repo.issues","repo.pulls"]}
 			]`))
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/teams/1/members":
 			_, _ = w.Write([]byte(`[{"login":"factory-import-bot"}]`))
@@ -674,6 +675,8 @@ func TestWave2SecretsBootstrapAction(t *testing.T) {
 			_, _ = w.Write([]byte(`[{"login":"lead-bot"},{"login":"reviewer-bot"}]`))
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/teams/3/members":
 			_, _ = w.Write([]byte(`[{"login":"engineer-bot"}]`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/teams/4/members":
+			_, _ = w.Write([]byte(`[{"login":"renovate-bot"}]`))
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/version":
 			_, _ = w.Write([]byte(`{"version":"11.0.2"}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/admin/users":

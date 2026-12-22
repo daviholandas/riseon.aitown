@@ -8,6 +8,7 @@ and `AITOWN_OBSERVER_KUBECONFIG`.
 """
 from __future__ import annotations
 
+import datetime as dt
 import inspect
 import json
 import os
@@ -183,7 +184,7 @@ def ci_status(repo: str, ref: str, *, token: str | None = None, provider: str | 
 def list_open_prs(
     repo: str,
     *,
-    author_filter=("renovate[bot]", "app/renovate", "renovate", "dependabot[bot]"),
+    author_filter=("renovate[bot]", "app/renovate", "renovate-bot", "renovate", "dependabot[bot]"),
     limit: int = 30,
     token: str | None = None,
     provider: str | None = None,
@@ -346,11 +347,66 @@ def runtime_events(namespace: str, limit: int = 30, *, kubeconfig: str | Path | 
     ]
 
 
+def _parse_k8s_timestamp(value: str | None) -> float | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    raw = value.strip()
+    if raw.endswith("Z"):
+        raw = raw[:-1] + "+00:00"
+    try:
+        parsed = dt.datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=dt.timezone.utc)
+    return parsed.timestamp()
+
+
 def renovate_jobs_status(namespace: str = "renovate", *, kubeconfig=None) -> dict:
     """Summarize Renovate schedules and job outcomes using read-only get calls."""
     call = lambda kind: kubectl_get(kind, namespace, kubeconfig=kubeconfig)
     cronjobs = call("cronjobs").get("items", [])
     jobs = call("jobs").get("items", [])
+    success_timestamps = [
+        ts
+        for c in cronjobs
+        if (ts := _parse_k8s_timestamp((c.get("status") or {}).get("lastSuccessfulTime"))) is not None
+    ]
+    for j in jobs:
+        st = j.get("status") or {}
+        if int(st.get("succeeded", 0) or 0) > 0:
+            meta = j.get("metadata") or {}
+            ts = (
+                _parse_k8s_timestamp(st.get("completionTime"))
+                or _parse_k8s_timestamp(st.get("startTime"))
+                or _parse_k8s_timestamp(meta.get("creationTimestamp"))
+            )
+            if ts is not None:
+                success_timestamps.append(ts)
+    latest_success_ts = max(success_timestamps) if success_timestamps else None
+    failed_jobs = []
+    for j in jobs:
+        st = j.get("status") or {}
+        meta = j.get("metadata") or {}
+        succeeded = int(st.get("succeeded", 0) or 0)
+        if succeeded > 0:
+            continue
+        active = int(st.get("active", 0) or 0)
+        failed_count = int(st.get("failed", 0) or 0)
+        conditions = st.get("conditions") or []
+        failed_cond = next(
+            (c for c in conditions if isinstance(c, dict) and c.get("type") == "Failed" and c.get("status") == "True"),
+            None,
+        )
+        if failed_cond is None and not (failed_count > 0 and active == 0):
+            continue
+        job_ts = _parse_k8s_timestamp(st.get("startTime")) or _parse_k8s_timestamp(meta.get("creationTimestamp"))
+        if latest_success_ts is not None and job_ts is not None and job_ts <= latest_success_ts:
+            continue
+        entry = {"name": meta.get("name"), "failed": failed_count}
+        if failed_cond is not None and failed_cond.get("reason"):
+            entry["reason"] = failed_cond.get("reason")
+        failed_jobs.append(entry)
     return {
         "cronjobs": [
             {
@@ -358,15 +414,12 @@ def renovate_jobs_status(namespace: str = "renovate", *, kubeconfig=None) -> dic
                 "schedule": c.get("spec", {}).get("schedule"),
                 "active": c.get("status", {}).get("active", 0),
                 "last_schedule": c.get("status", {}).get("lastScheduleTime"),
+                "last_successful": (c.get("status") or {}).get("lastSuccessfulTime"),
             }
             for c in cronjobs
         ],
         "jobs_total": len(jobs),
         "active": sum(int((j.get("status") or {}).get("active", 0) or 0) for j in jobs),
         "succeeded": sum(int((j.get("status") or {}).get("succeeded", 0) or 0) for j in jobs),
-        "failed": [
-            {"name": j.get("metadata", {}).get("name"), "failed": (j.get("status") or {}).get("failed", 0)}
-            for j in jobs
-            if int((j.get("status") or {}).get("failed", 0) or 0) > 0
-        ],
+        "failed": failed_jobs,
     }

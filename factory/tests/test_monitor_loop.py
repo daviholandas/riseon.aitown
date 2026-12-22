@@ -19,25 +19,84 @@ def _policy(monkeypatch, risk="routine", eligible=True):
     monkeypatch.setattr(monitor_loop.engine.Policy, "load", classmethod(lambda cls, path: Policy()))
 
 
-def _kanban_cp(tasks=None, archived_tasks=None):
-    state = {"tasks": list(tasks or []), "archived": list(archived_tasks or []), "launches": [], "cards": [], "comments": []}
+def _kanban_cp(tasks=None, archived_tasks=None, *, default_board="produtos", board_tasks=None, board_archived=None, board_repos=None, create_board_supported=False):
+    boards = {default_board}
+    tasks_by_board = {default_board: list(tasks or [])}
+    archived_by_board = {default_board: list(archived_tasks or [])}
+    for b, rows in (board_tasks or {}).items():
+        boards.add(b)
+        tasks_by_board[b] = list(rows)
+    for b, rows in (board_archived or {}).items():
+        boards.add(b)
+        archived_by_board[b] = list(rows)
+    state = {
+        "tasks_by_board": tasks_by_board,
+        "archived_by_board": archived_by_board,
+        "boards": boards,
+        "created_boards": [],
+        "launches": [],
+        "cards": [],
+        "comments": [],
+        "alerts": [],
+        "seq": 0,
+    }
+    def _next_id():
+        state["seq"] += 1
+        return str(state["seq"])
     class KB:
+        def list_boards(self):
+            return default_board, [{"slug": b} for b in sorted(state["boards"])]
+        def create_board(self, slug, name=None, description=None, switch=False):
+            state["boards"].add(slug)
+            state["tasks_by_board"].setdefault(slug, [])
+            state["archived_by_board"].setdefault(slug, [])
+            state["created_boards"].append({"slug": slug, "name": name, "switch": switch})
+            return {"slug": slug}
         def snapshot(self, board=None, include_archived=False):
-            combined = list(state["tasks"]) + (list(state["archived"]) if include_archived else [])
-            return {"board": board or "produtos", "tasks": combined}
-        def has_comment(self, **kw): return any(x["marker"] == kw["contains"] for x in state["comments"])
+            target = board or default_board
+            if create_board_supported and target not in state["boards"]:
+                raise FileNotFoundError(target)
+            combined = list(state["tasks_by_board"].get(target, [])) + (
+                list(state["archived_by_board"].get(target, [])) if include_archived else []
+            )
+            return {"board": target, "tasks": combined}
+        def has_comment(self, **kw):
+            return any(
+                x["board"] == kw.get("board")
+                and x["task_id"] == kw.get("task_id")
+                and kw["contains"] in x["body"]
+                for x in state["comments"]
+            )
         def add_comment_once(self, **kw):
             if not self.has_comment(board=kw["board"], task_id=kw["task_id"], contains=kw["marker"]):
                 state["comments"].append(kw)
+                return True
+            return False
+        def emit_queue_wake_alert(self, **kw):
+            state["alerts"].append(kw)
+            return True
+    kb_obj = KB()
+    if not create_board_supported:
+        del KB.list_boards
+        del KB.create_board
     class CP:
-        def _kanban(self, ctx): return KB()
+        def _kanban(self, ctx): return kb_obj
         def load_panel_config(self, ctx): return {"tracked_repos": ["o/r"]}
+        def _infer_board_repo(self, ctx, kb, board=None):
+            return (board_repos or {}).get(board)
         def launch_workflow(self, ctx, **kw):
+            target = kw["board"]
             state["launches"].append(kw)
-            state["tasks"].append({"id": str(len(state["tasks"])+1), "title": kw["summary"], "status": "ready", "body": kw["description"]})
+            state["tasks_by_board"].setdefault(target, []).append(
+                {"id": _next_id(), "title": kw["summary"], "status": "ready", "body": kw["description"]}
+            )
         def create_card(self, ctx, **kw):
+            target = kw["board"]
+            cid = _next_id()
             state["cards"].append(kw)
-            state["tasks"].append({"id": str(len(state["tasks"])+1), "title": kw["title"], "status": "triage", "body": kw["body"]})
+            card = {"id": cid, "title": kw["title"], "status": "triage", "body": kw["body"], "assignee": kw.get("assignee")}
+            state["tasks_by_board"].setdefault(target, []).append(card)
+            return {"card": card}
     return CP(), state
 
 
@@ -108,10 +167,11 @@ def test_empty_and_nonroutine_prs_stay_in_one_triage_card(monkeypatch):
        {"kind":"warning_event","summary":"runtime anomaly","fingerprint":"f2"}]}
     first=monitor_loop.run_monitor_cycle(object(),signals=signals)
     assert first["routine_dispatches"]==[] and len(state["cards"])==1
-    assert state["cards"][0]["board"]=="produtos" and state["cards"][0]["assignee"]=="architect-lead"
+    assert first["triage_board"]=="factory"
+    assert state["cards"][0]["board"]=="factory" and state["cards"][0]["assignee"]=="architect-lead"
     signals["findings"].append({"kind":"warning_event","summary":"new event","fingerprint":"f3"})
     monitor_loop.run_monitor_cycle(object(),signals=signals)
-    assert len(state["cards"])==1 and len(state["comments"])==1 and state["comments"][0]["board"]=="produtos"
+    assert len(state["cards"])==1 and len(state["comments"])==1 and state["comments"][0]["board"]=="factory"
 
 
 def test_monitor_tick_toggle_throttle_and_fail_safe(monkeypatch):
@@ -202,12 +262,13 @@ def test_monitor_cycle_does_not_recreate_archived_card(monkeypatch):
         "status": "archived",
         "body": f"[monitor-fp={digest}]\n- old signal [f_arch]",
     }]
-    cp, state = _kanban_cp(archived_tasks=archived)
+    cp, state = _kanban_cp(board_archived={"factory": archived})
     monkeypatch.setattr(monitor_loop, "_cp", lambda: cp)
     signals = {"findings": [{"kind": "warning_event", "summary": "old signal", "fingerprint": "f_arch"}]}
 
     res = monitor_loop.run_monitor_cycle(object(), board="twomoney", signals=signals)
     assert res["digest"] == digest
+    assert res["triage_board"] == "factory"
     assert state["cards"] == [] and state["comments"] == []
 
 
@@ -311,9 +372,135 @@ def test_monitor_triage_emits_wake_alert_on_real_anomaly_or_sensitive_pr(monkeyp
     res = monitor_loop.run_monitor_cycle(object(), board="twomoney", signals=signals)
     assert len(res["active_anomalies"]) == 2
     assert res["informational_prs"] == []
+    assert res["triage_board"] == "factory"
     assert len(created_cards) == 1
+    assert created_cards[0]["board"] == "factory"
     assert len(alerts) == 1
     assert alerts[0]["task_id"] == "t_mt1"
-    assert alerts[0]["board"] == "twomoney"
+    assert alerts[0]["board"] == "factory"
     assert alerts[0]["queue_status"] == "triage"
     assert alerts[0]["alert_key"].startswith("monitor-triage:")
+
+
+def test_monitor_cycle_creates_factory_board_and_dedups_across_product_boards(monkeypatch):
+    cp, state = _kanban_cp(default_board="sampleapp", board_tasks={"otherapp": []}, create_board_supported=True)
+    monkeypatch.setattr(monitor_loop, "_cp", lambda: cp)
+    shared = {"kind": "renovate_job_failure", "summary": "Renovate job failed: renovate-1", "fingerprint": "f_ren1"}
+
+    first = monitor_loop.run_monitor_cycle(object(), board="sampleapp", signals={"findings": [shared]})
+    assert first["triage_board"] == "factory"
+    assert [b["slug"] for b in state["created_boards"]] == ["factory"]
+    assert state["created_boards"][0]["switch"] is False
+    assert state["tasks_by_board"]["sampleapp"] == []
+    assert len(state["tasks_by_board"]["factory"]) == 1
+    assert len(state["alerts"]) == 1 and state["alerts"][0]["board"] == "factory"
+
+    # Second project board sees the same shared anomaly -> zero duplicate cards or comments.
+    second = monitor_loop.run_monitor_cycle(object(), board="otherapp", signals={"findings": [shared]})
+    assert second["planned_actions"] == []
+    assert len(state["cards"]) == 1 and state["comments"] == [] and len(state["alerts"]) == 1
+
+    # Superset on another board appends only the new finding once.
+    extra = {"kind": "warning_event", "summary": "products BackOff", "fingerprint": "f_warn2"}
+    third = monitor_loop.run_monitor_cycle(object(), board="otherapp", signals={"findings": [shared, extra]})
+    assert third["planned_actions"][0]["action"] == "update_triage"
+    assert third["planned_actions"][0]["board"] == "factory"
+    assert third["planned_actions"][0]["count"] == 1
+    assert len(state["comments"]) == 1
+    assert "[f_warn2]" in state["comments"][0]["body"]
+    assert "[f_ren1]" not in state["comments"][0]["body"]
+
+    # Re-running with only the subset from sampleapp produces zero duplicates.
+    fourth = monitor_loop.run_monitor_cycle(object(), board="sampleapp", signals={"findings": [shared]})
+    assert fourth["planned_actions"] == []
+    assert len(state["comments"]) == 1
+
+
+def test_monitor_cycle_on_factory_board_never_dispatches_routine_fix_to_factory(monkeypatch):
+    _policy(monkeypatch)
+    cp, state = _kanban_cp(default_board="factory", create_board_supported=True)
+    monkeypatch.setattr(monitor_loop, "_cp", lambda: cp)
+    signals = {
+        "findings": [{
+            "kind": "renovate_cve_pr",
+            "summary": "o/r PR #12: routine docs bump",
+            "fingerprint": "f_r12",
+            "risk": "routine",
+            "computed_risk": "routine",
+            "file_count": 1,
+            "repo": "o/r",
+        }]
+    }
+    res = monitor_loop.run_monitor_cycle(object(), board="factory", signals=signals)
+    assert res["routine_dispatches"] == []
+    assert len(res["informational_prs"]) == 1
+    assert state["launches"] == []
+    assert state["tasks_by_board"]["factory"] == []
+
+
+def test_collect_monitor_signals_factory_board_renovate_ok_and_metric_dedup(monkeypatch):
+    seen_repos = []
+    class FakeCP:
+        def load_panel_config(self, ctx):
+            return {"tracked_repos": ["org/a", "org/b"]}
+        def _kanban(self, ctx):
+            raise AssertionError("factory board must monitor all tracked repos without inferring a single board repo")
+    def vm_query(expr):
+        if "kube_job_status_failed" in expr:
+            return [
+                {"metric": {"namespace": "renovate", "job_name": "renovate-29963700", "instance": "10.0.0.1:8080", "pod": "ksm-1", "service": "ksm", "endpoint": "http", "container": "ksm", "job": "ksm", "prometheus": "monitoring/vm"}, "value": [1, "6"]},
+                {"metric": {"namespace": "renovate", "job_name": "renovate-29963700", "reason": "BackoffLimitExceeded", "instance": "10.0.0.1:8080", "pod": "ksm-1", "service": "ksm", "endpoint": "http", "container": "ksm", "job": "ksm", "prometheus": "monitoring/vm"}, "value": [1, "1"]},
+            ]
+        return []
+    monkeypatch.setattr(monitor_loop, "_cp", lambda: FakeCP())
+    res = monitor_loop.collect_monitor_signals(
+        object(),
+        board="factory",
+        vm_query_fn=vm_query,
+        deploy_status_fn=lambda: [],
+        runtime_events_fn=lambda ns: [],
+        renovate_jobs_fn=lambda: {
+            "cronjobs": [{"name": "renovate", "schedule": "0 3 * * 1", "active": 0, "last_schedule": "2026-12-21T03:00:00Z", "last_successful": "2026-12-21T03:52:59Z"}],
+            "jobs_total": 0,
+            "active": 0,
+            "succeeded": 0,
+            "failed": [],
+        },
+        open_prs_fn=lambda repo: seen_repos.append(repo) or [],
+    )
+    assert seen_repos == ["org/a", "org/b"]
+    assert res["sources"]["renovate_jobs"]["status"] == "ok"
+    ren_findings = [f for f in res["findings"] if f["kind"] == "renovate_failed_jobs"]
+    assert len(ren_findings) == 1
+    assert ren_findings[0]["summary"] == "renovate_failed_jobs: renovate-29963700 (BackoffLimitExceeded)"
+    assert ren_findings[0]["metric"] == {"namespace": "renovate", "job_name": "renovate-29963700", "reason": "BackoffLimitExceeded"}
+
+
+def test_renovate_jobs_status_ignores_retried_and_superseded_failures(monkeypatch):
+    from plugin import factory_platform as fp
+
+    cronjobs = {"items": [{"metadata": {"name": "renovate"}, "spec": {"schedule": "0 3 * * 1"}, "status": {"lastScheduleTime": "2026-12-22T03:00:00Z", "lastSuccessfulTime": "2026-12-22T03:10:00Z"}}]}
+    jobs = {"items": [
+        # Old failure superseded by CronJob lastSuccessfulTime.
+        {"metadata": {"name": "renovate-old", "creationTimestamp": "2026-12-21T03:00:00Z"}, "status": {"startTime": "2026-12-21T03:00:00Z", "failed": 6, "succeeded": 0, "active": 0, "conditions": [{"type": "Failed", "status": "True", "reason": "BackoffLimitExceeded"}]}},
+        # Retried once, eventually succeeded.
+        {"metadata": {"name": "renovate-retried", "creationTimestamp": "2026-12-22T03:00:00Z"}, "status": {"startTime": "2026-12-22T03:00:00Z", "completionTime": "2026-12-22T03:10:00Z", "failed": 1, "succeeded": 1, "active": 0}},
+        # Newer unrecovered failure after lastSuccessfulTime.
+        {"metadata": {"name": "renovate-new-fail", "creationTimestamp": "2026-12-23T03:00:00Z"}, "status": {"startTime": "2026-12-23T03:00:00Z", "failed": 2, "succeeded": 0, "active": 0, "conditions": [{"type": "Failed", "status": "True", "reason": "BackoffLimitExceeded"}]}},
+    ]}
+    monkeypatch.setattr(fp, "kubectl_get", lambda kind, ns, kubeconfig=None: cronjobs if kind == "cronjobs" else jobs)
+    status = fp.renovate_jobs_status()
+    assert status["cronjobs"][0]["last_successful"] == "2026-12-22T03:10:00Z"
+    assert status["failed"] == [{"name": "renovate-new-fail", "failed": 2, "reason": "BackoffLimitExceeded"}]
+
+
+def test_forgejo_list_open_prs_matches_renovate_bot_author():
+    from plugin.forge.forgejo import ForgejoClient
+
+    client = ForgejoClient(base_url="https://forge.example.test", token="tok")
+    client._get = lambda path, token=None: [
+        {"number": 10, "title": "Update deps", "body": "", "user": {"login": "renovate-bot"}, "head": {"ref": "deps/custom"}, "html_url": "https://forge.example.test/o/r/pulls/10"},
+        {"number": 11, "title": "Feature", "body": "", "user": {"login": "alice"}, "head": {"ref": "feat/x"}, "html_url": "https://forge.example.test/o/r/pulls/11"},
+    ]
+    prs = client.list_open_prs("o/r")
+    assert [p["number"] for p in prs] == [10]

@@ -15,13 +15,23 @@ spec:
         # Same release as the chart's appVersion, pinned by digest (security/images.lock.yaml).
         image:
           tag: 45.15.6@sha256:6841a6aee9f1ea1a4e63c5464dba9777160dc6e7d1084d3dab65057a4ac593e7
+        automountServiceAccountToken: false
         cronjob:
           schedule: "0 3 * * 1"
+          concurrencyPolicy: Forbid
+          failedJobsHistoryLimit: 1
+          successfulJobsHistoryLimit: 2
+          jobBackoffLimit: 1
+          ttlSecondsAfterFinished: 86400
+          activeDeadlineSeconds: 1800
         securityContext:
           runAsNonRoot: true
           runAsUser: 1000
           seccompProfile:
             type: RuntimeDefault
+        env:
+          LOG_LEVEL: info
+          NODE_OPTIONS: "--max-old-space-size=1024"
         # renovate-env: RENOVATE_TOKEN (Forgejo bot) and RENOVATE_GITHUB_COM_TOKEN (read-only github.com token for
         # github-releases / github-tags / github-actions lookups and changelogs; secrets/examples/renovate-token.example.yaml).
         envFrom:
@@ -40,6 +50,8 @@ spec:
             {
               "platform": "forgejo",
               "endpoint": "http://forgejo-http.forge.svc.cluster.local:3000/api/v1",
+              "gitUrl": "endpoint",
+              "gitAuthor": "Renovate Bot <renovate-bot@bots.internal>",
               "autodiscover": true
             }
         resources:
@@ -47,8 +59,8 @@ spec:
             cpu: 100m
             memory: 256Mi
           limits:
-            cpu: 500m
-            memory: 512Mi
+            cpu: "1"
+            memory: 1536Mi
   destination:
     server: https://kubernetes.default.svc
     namespace: renovate

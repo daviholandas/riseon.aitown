@@ -450,3 +450,33 @@ def test_install_telegram_handlers_with_stub_ptb(monkeypatch):
     assert flt.filter(SimpleNamespace(text="normal chat", from_user=user, chat=chat, reply_to_message=None)) is False
     telegram_ui.register_pending_note(100, 42, task_id="1", prompt_message_id=555)
     assert flt.filter(SimpleNamespace(text="fix typo", from_user=user, chat=chat, reply_to_message=SimpleNamespace(message_id=555))) is True
+
+
+def test_proactive_action_card_dedups_factory_mt_card_across_product_boards(tmp_path: Path, monkeypatch):
+    kb = FakeKanban()
+    kb.create_board("sampleapp", name="SampleApp", switch=True)
+    kb.create_board("otherapp", name="OtherApp", switch=False)
+    kb.create_board("factory", name="Factory", switch=False)
+    kb.create_card(
+        board="factory",
+        title="MT — Triagem Monitor -> Plan",
+        assignee="architect-lead",
+        triage=True,
+        body="- renovate_failed_jobs: renovate-1 (BackoffLimitExceeded) [f1]",
+    )
+    ctx = _make_ctx(tmp_path, kanban=kb)
+    monkeypatch.setattr(telegram_ui.panel_core, "_resolve_telegram_notify_target", lambda _root: ("99887766", "99887766"))
+
+    sent: list[tuple[str, str, list]] = []
+
+    def fake_send(chat_id: str, html_text: str, buttons: list) -> bool:
+        _assert_all_callbacks_valid(buttons)
+        sent.append((chat_id, html_text, buttons))
+        return True
+
+    r1 = telegram_ui.notify_pending_actions(ctx, board="sampleapp", sender=fake_send)
+    r2 = telegram_ui.notify_pending_actions(ctx, board="otherapp", sender=fake_send)
+    assert r1["sent"] == 1 and r2["sent"] == 0
+    assert len(sent) == 1
+    assert "<code>factory</code>" in sent[0][1]
+    assert "sampleapp" not in sent[0][1]

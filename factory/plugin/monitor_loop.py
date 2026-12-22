@@ -7,10 +7,11 @@ import urllib.parse
 import urllib.request
 
 try:
-    from . import factory_platform as fp, guards
+    from . import factory_platform as fp, gates_and_blockers as gb, guards
     from .policy import engine
 except ImportError:
     import factory_platform as fp  # type: ignore
+    import gates_and_blockers as gb  # type: ignore
     import guards  # type: ignore
     from policy import engine  # type: ignore
 
@@ -26,9 +27,76 @@ PROMQL = {
  "oom_killed_containers": 'kube_pod_container_status_last_terminated_reason{namespace=~"products|product-.*-(staging|prod)",reason="OOMKilled"} > 0',
  "unavailable_deployments": 'kube_deployment_status_replicas_unavailable{namespace=~"products|product-.*-(staging|prod)"} > 0',
  "non_running_pods": 'kube_pod_status_phase{namespace=~"products|product-.*-(staging|prod)",phase=~"Failed|Unknown"} > 0',
- "renovate_failed_jobs": 'kube_job_status_failed{namespace="renovate"} > 0',
+ "renovate_failed_jobs": (
+     'max by (namespace, job_name, reason) ('
+     '(kube_job_status_failed{namespace="renovate"} > 0) '
+     'unless on(namespace, job_name) (kube_job_status_succeeded{namespace="renovate"} > 0) '
+     'unless on(namespace, job_name) ('
+     '(kube_job_status_start_time{namespace="renovate"} '
+     '* on(namespace, job_name) group_left(owner_name) '
+     'kube_job_owner{namespace="renovate",owner_kind="CronJob"}) '
+     '<= on(namespace, owner_name) group_left() '
+     'label_replace(kube_cronjob_status_last_successful_time{namespace="renovate"}, '
+     '"owner_name", "$1", "cronjob", "(.*)")))'
+ ),
  "renovate_last_schedule": 'kube_cronjob_status_last_schedule_time{namespace="renovate"}',
 }
+
+_VOLATILE_METRIC_LABELS = frozenset({"__name__", "instance", "endpoint", "service", "prometheus", "job"})
+
+
+def _clean_metric(name: str, metric: dict) -> dict:
+    drop = set(_VOLATILE_METRIC_LABELS)
+    if name == "renovate_failed_jobs" and metric.get("job_name"):
+        drop.update({"container", "pod"})
+    return {k: v for k, v in metric.items() if k not in drop and v not in (None, "")}
+
+
+def _dedupe_renovate_metric_rows(rows: list) -> list:
+    by_job: dict[str, dict] = {}
+    passthrough: list = []
+    order: list[str] = []
+    for r in rows:
+        metric = r.get("metric", {}) if isinstance(r, dict) else {}
+        job_name = str(metric.get("job_name") or "").strip() if isinstance(metric, dict) else ""
+        if not job_name:
+            passthrough.append(r)
+            continue
+        reason = str(metric.get("reason") or "").strip()
+        prev = by_job.get(job_name)
+        if prev is None:
+            by_job[job_name] = r
+            order.append(job_name)
+        else:
+            prev_reason = str((prev.get("metric") or {}).get("reason") or "").strip() if isinstance(prev, dict) else ""
+            if reason and not prev_reason:
+                by_job[job_name] = r
+    return [by_job[j] for j in order] + passthrough
+
+
+def _resolve_routine_board(ctx, kb, repo: str, resolved_board: str, triage_board: str) -> str | None:
+    if resolved_board != triage_board:
+        return resolved_board
+    cp = _cp()
+    list_fn = getattr(kb, "list_boards", None)
+    infer = getattr(cp, "_infer_board_repo", None)
+    if not callable(list_fn) or not callable(infer):
+        return None
+    try:
+        _, boards = list_fn()
+    except Exception:
+        return None
+    for b in boards or ():
+        slug = str((b or {}).get("slug") or "").strip()
+        if not slug or slug in {"default", triage_board}:
+            continue
+        try:
+            b_repo = infer(ctx, kb, board=slug)
+        except Exception:
+            b_repo = None
+        if b_repo and str(b_repo).lower() == str(repo).lower():
+            return slug
+    return None
 
 def _fp(kind, payload):
     raw = json.dumps([kind, payload], sort_keys=True, default=str, separators=(",", ":"))
@@ -67,11 +135,21 @@ def collect_monitor_signals(ctx, *, board=None, vm_query_fn=None, deploy_status_
     vals = {}
     try:
         for name, query in PROMQL.items():
-            rows = vm(query) or []; vals[name] = rows
+            rows = vm(query) or []
+            if name == "renovate_failed_jobs":
+                rows = _dedupe_renovate_metric_rows(rows)
+            vals[name] = rows
             for r in rows:
-                if name == "renovate_last_schedule": continue
-                metric = r.get("metric", {}) if isinstance(r,dict) else {}
-                add(name, f"{name}: {metric}", metric=metric, value=(r.get("value") or [None,None])[1])
+                if name == "renovate_last_schedule":
+                    continue
+                raw_metric = r.get("metric", {}) if isinstance(r, dict) else {}
+                metric = _clean_metric(name, raw_metric) if isinstance(raw_metric, dict) else {}
+                if name == "renovate_failed_jobs" and metric.get("job_name"):
+                    reason = metric.get("reason")
+                    summary = f"{name}: {metric['job_name']} ({reason})" if reason else f"{name}: {metric['job_name']}"
+                else:
+                    summary = f"{name}: {metric}"
+                add(name, summary, metric=metric, value=(r.get("value") or [None, None])[1])
         # No anomaly series is the healthy case; only an empty store (no scrape data at all) is "no data".
         status = "ok" if any(vals.values()) or vm("count(up)") else "no_data"
         sources["victoriametrics"] = {"available": True, "status": status, "signals": vals}
@@ -114,7 +192,12 @@ def collect_monitor_signals(ctx, *, board=None, vm_query_fn=None, deploy_status_
         jobs=(renovate_jobs_fn or fp.renovate_jobs_status)()
         for job in jobs.get("failed",[]): add("renovate_job_failure",f"Renovate job failed: {job.get('name')}",job=job)
         # A CronJob that has not fired yet (weekly schedule) has no Jobs: that is not an outage.
-        status="no_data" if jobs.get("jobs_total")==0 else "ok"
+        # Once TTL cleans up finished jobs, last_schedule / last_successful still proves the CronJob is alive.
+        has_run_history = any(
+            isinstance(cj, dict) and (cj.get("last_schedule") or cj.get("last_successful"))
+            for cj in (jobs.get("cronjobs") or [])
+        )
+        status="ok" if int(jobs.get("jobs_total") or 0) > 0 or has_run_history else "no_data"
         sources["renovate_jobs"]={"available":True,"status":status,"jobs":jobs}
     except Exception as e:sources["renovate_jobs"]=_failed(e)
     prs=[]
@@ -122,7 +205,7 @@ def collect_monitor_signals(ctx, *, board=None, vm_query_fn=None, deploy_status_
         cp=_cp()
         panel=cp.load_panel_config(ctx); repos=list(panel.get("tracked_repos",[]))
         resolved_board=str(board or "").strip()
-        if resolved_board and resolved_board != "default":
+        if resolved_board and resolved_board not in {"default", gb.FACTORY_BOARD}:
             infer=getattr(cp,"_infer_board_repo",None)
             kb_fn=getattr(cp,"_kanban",None)
             if callable(infer) and callable(kb_fn):
@@ -155,14 +238,46 @@ def run_monitor_cycle(ctx, *, board=None, dry_run=False, signals=None) -> dict:
     kb=cp._kanban(ctx)
     snap=kb.snapshot(board)
     resolved_board=str(snap.get("board") or board or "default")
-    tasks=snap.get("tasks",[])
+    tasks=list(snap.get("tasks") or [])
     try:
         snap_all=kb.snapshot(board, include_archived=True)
     except TypeError:
         snap_all=snap
-    all_tasks=snap_all.get("tasks") if isinstance(snap_all,dict) and snap_all.get("tasks") is not None else tasks
-    existing="\n".join(str(t.get("body", "")) for t in all_tasks)
-    triage_card=next((t for t in tasks if t.get("title")=="MT — Triagem Monitor -> Plan" and t.get("status") not in {"done","archived"}),None)
+    all_tasks=list(snap_all.get("tasks")) if isinstance(snap_all,dict) and snap_all.get("tasks") is not None else tasks
+    existing_by_board={resolved_board:"\n".join(str(t.get("body", "")) for t in all_tasks)}
+
+    triage_board=gb.FACTORY_BOARD
+    if resolved_board == triage_board:
+        triage_tasks, triage_all_tasks = tasks, all_tasks
+    else:
+        try:
+            t_snap=kb.snapshot(triage_board)
+            triage_tasks=list((t_snap or {}).get("tasks") or [])
+            try:
+                t_snap_all=kb.snapshot(triage_board, include_archived=True)
+            except TypeError:
+                t_snap_all=t_snap
+            triage_all_tasks=list(t_snap_all.get("tasks")) if isinstance(t_snap_all,dict) and t_snap_all.get("tasks") is not None else triage_tasks
+        except (FileNotFoundError, KeyError):
+            triage_tasks, triage_all_tasks = [], []
+    triage_existing="\n".join(str(t.get("body", "")) for t in triage_all_tasks)
+    triage_card=next((t for t in triage_tasks if t.get("title")=="MT — Triagem Monitor -> Plan" and t.get("status") not in {"done","archived"}),None)
+
+    def _board_existing(target_b: str) -> str:
+        if target_b not in existing_by_board:
+            try:
+                b_snap=kb.snapshot(target_b, include_archived=True)
+            except TypeError:
+                try:
+                    b_snap=kb.snapshot(target_b)
+                except (FileNotFoundError, KeyError):
+                    b_snap={"tasks":[]}
+            except (FileNotFoundError, KeyError):
+                b_snap={"tasks":[]}
+            b_tasks=(b_snap or {}).get("tasks") or []
+            existing_by_board[target_b]="\n".join(str(t.get("body", "")) for t in b_tasks)
+        return existing_by_board[target_b]
+
     routine = []
     active = []
     informational = []
@@ -193,9 +308,11 @@ def run_monitor_cycle(ctx, *, board=None, dry_run=False, signals=None) -> dict:
                 except Exception:
                     allowed = False
                 if allowed:
-                    if marker not in existing:
-                        routine.append({"finding": f, "marker": marker})
-                    dispatched_or_deduped = True
+                    target_routine_board = _resolve_routine_board(ctx, kb, f["repo"], resolved_board, triage_board)
+                    if target_routine_board is not None:
+                        if marker not in _board_existing(target_routine_board):
+                            routine.append({"finding": f, "marker": marker, "board": target_routine_board})
+                        dispatched_or_deduped = True
             if not dispatched_or_deduped:
                 if f.get("risk") in {"sensitive", "infra"} or f.get("computed_risk") in {"sensitive", "infra"}:
                     active.append(f)
@@ -207,36 +324,87 @@ def run_monitor_cycle(ctx, *, board=None, dry_run=False, signals=None) -> dict:
     actions = []
     if routine:
         for item in routine:
-            actions.append({"action": "dispatch_routine_fix", "fingerprint": item["finding"]["fingerprint"], "track": "routine-fix"})
-    if active and digest:
-        actions.append({"action": "update_triage" if triage_card else "consolidated_triage", "fingerprint": digest, "count": len(active), "title": "MT — Triagem Monitor -> Plan"})
+            actions.append({
+                "action": "dispatch_routine_fix",
+                "board": item["board"],
+                "fingerprint": item["finding"]["fingerprint"],
+                "track": "routine-fix",
+            })
+    marker = f"[monitor-fp={digest}]" if digest else None
+    new_active = []
+    should_update = False
+    should_create = False
+    if active and marker:
+        if triage_card:
+            card_id = str(triage_card["id"])
+            card_body = str(triage_card.get("body") or "")
+            new_active = [
+                x for x in active
+                if f"[{x['fingerprint']}]" not in card_body
+                and not kb.has_comment(board=triage_board, task_id=card_id, contains=f"[{x['fingerprint']}]")
+            ]
+            should_update = bool(
+                new_active
+                and marker not in card_body
+                and not kb.has_comment(board=triage_board, task_id=card_id, contains=marker)
+            )
+            if should_update:
+                actions.append({
+                    "action": "update_triage",
+                    "board": triage_board,
+                    "fingerprint": digest,
+                    "count": len(new_active),
+                    "title": "MT — Triagem Monitor -> Plan",
+                })
+        else:
+            should_create = bool(
+                marker not in triage_existing
+                and any(f"[{x['fingerprint']}]" not in triage_existing for x in active)
+            )
+            if should_create:
+                actions.append({
+                    "action": "consolidated_triage",
+                    "board": triage_board,
+                    "fingerprint": digest,
+                    "count": len(active),
+                    "title": "MT — Triagem Monitor -> Plan",
+                })
     if not dry_run:
         for item in routine:
             f = item["finding"]
-            cp.launch_workflow(ctx, template_id="routine-fix", summary=f["summary"], repo=f["repo"], description=f"{f['summary']}\n{item['marker']}", board=resolved_board, auto_dispatch=True)
-        if active:
-            marker = f"[monitor-fp={digest}]"
+            cp.launch_workflow(ctx, template_id="routine-fix", summary=f["summary"], repo=f["repo"], description=f"{f['summary']}\n{item['marker']}", board=item["board"], auto_dispatch=True)
+        if should_update and triage_card and marker:
+            card_id = str(triage_card["id"])
+            body = marker + "\n" + "\n".join(f"- {x['summary']} [{x['fingerprint']}]" for x in new_active)
+            added = kb.add_comment_once(board=triage_board, task_id=card_id, marker=marker, body=body)
+            if added is not False and hasattr(kb, "emit_queue_wake_alert"):
+                first_summary = str((new_active[0] or {}).get("summary") or "")[:90]
+                try:
+                    kb.emit_queue_wake_alert(
+                        board=triage_board,
+                        task_id=card_id,
+                        alert_key=f"monitor-triage:{digest}",
+                        queue_status="triage",
+                        reason=f"Triagem Monitor -> Plan com {len(new_active)} anomalia(s): {first_summary}",
+                    )
+                except Exception:
+                    pass
+        elif should_create and marker:
+            if hasattr(kb, "list_boards") and hasattr(kb, "create_board"):
+                gb._ensure_factory_board(kb)
             body = marker + "\n" + "\n".join(f"- {x['summary']} [{x['fingerprint']}]" for x in active)
+            created = cp.create_card(ctx, title="MT — Triagem Monitor -> Plan", body=body, assignee="architect-lead", triage=True, board=triage_board)
+            card_obj = (created or {}).get("card") if isinstance(created, dict) else None
             card_id = None
-            alert_needed = False
-            if triage_card:
-                card_id = str(triage_card["id"])
-                if marker not in str(triage_card.get("body") or "") and not kb.has_comment(board=resolved_board, task_id=card_id, contains=marker):
-                    added = kb.add_comment_once(board=resolved_board, task_id=card_id, marker=marker, body=body)
-                    alert_needed = added is not False
-            elif marker not in existing:
-                created = cp.create_card(ctx, title="MT — Triagem Monitor -> Plan", body=body, assignee="architect-lead", triage=True, board=resolved_board)
-                card_obj = (created or {}).get("card") if isinstance(created, dict) else None
-                if isinstance(card_obj, dict) and card_obj.get("id"):
-                    card_id = str(card_obj["id"])
-                elif isinstance(created, dict) and created.get("id"):
-                    card_id = str(created["id"])
-                alert_needed = bool(card_id)
-            if alert_needed and card_id and hasattr(kb, "emit_queue_wake_alert"):
+            if isinstance(card_obj, dict) and card_obj.get("id"):
+                card_id = str(card_obj["id"])
+            elif isinstance(created, dict) and created.get("id"):
+                card_id = str(created["id"])
+            if card_id and hasattr(kb, "emit_queue_wake_alert"):
                 first_summary = str((active[0] or {}).get("summary") or "")[:90]
                 try:
                     kb.emit_queue_wake_alert(
-                        board=resolved_board,
+                        board=triage_board,
                         task_id=card_id,
                         alert_key=f"monitor-triage:{digest}",
                         queue_status="triage",
@@ -244,4 +412,4 @@ def run_monitor_cycle(ctx, *, board=None, dry_run=False, signals=None) -> dict:
                     )
                 except Exception:
                     pass
-    return {"signals": signals, "active_anomalies": active, "informational_prs": informational, "routine_dispatches": [x["finding"] for x in routine], "digest": digest, "planned_actions": actions, "dry_run": dry_run}
+    return {"signals": signals, "active_anomalies": active, "informational_prs": informational, "routine_dispatches": [x["finding"] for x in routine], "digest": digest, "triage_board": triage_board, "planned_actions": actions, "dry_run": dry_run}

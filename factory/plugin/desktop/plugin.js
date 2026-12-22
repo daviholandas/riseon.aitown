@@ -3394,7 +3394,7 @@ function MonitorView({ ctx, query, invalidate }) {
                     planned.length === 0
                       ? jsx("div", { children: "Nenhuma ação planejada." })
                       : planned.map((a, i) =>
-                          jsx("div", { children: `• ${MONITOR_ACTION_LABELS[a.action] || a.action}${a.count ? ` (${a.count} sinal(is))` : ""}` }, `${a.action}-${a.fingerprint || i}`),
+                          jsx("div", { children: `• ${MONITOR_ACTION_LABELS[a.action] || a.action}${a.board ? ` · board: ${a.board}` : ""}${a.count ? ` (${a.count} sinal(is))` : ""}` }, `${a.action}-${a.fingerprint || i}`),
                         ),
                   ],
                 })

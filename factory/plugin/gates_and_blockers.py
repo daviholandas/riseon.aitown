@@ -658,7 +658,16 @@ def evaluate_and_apply_policy_gate(
 ) -> dict[str, Any]:
     """Bind gate approval to verified PR head SHA and policy digest."""
     snap = snapshot_fn(ctx, board=board)
+    effective_board = board
     task = next((t for t in (snap.get("tasks") or []) if t.get("id") == task_id), None)
+    if task is None and board != FACTORY_BOARD:
+        try:
+            fac_snap = snapshot_fn(ctx, board=FACTORY_BOARD)
+            task = next((t for t in (fac_snap.get("tasks") or []) if t.get("id") == task_id), None)
+            if task is not None:
+                effective_board = FACTORY_BOARD
+        except (KeyError, FileNotFoundError):
+            task = None
     if task is None:
         raise KeyError(f"cartão {task_id!r} não encontrado")
 
@@ -684,7 +693,7 @@ def evaluate_and_apply_policy_gate(
     base_note = (note or "").strip()
     audit_note = f"{base_note} {' '.join(parts)}".strip() if base_note else " ".join(parts)
 
-    out = transition_fn(ctx, task_id=task_id, action=action, note=audit_note, board=board, actor=actor)
+    out = transition_fn(ctx, task_id=task_id, action=action, note=audit_note, board=effective_board, actor=actor)
     out["policy_digest"] = pol.digest
     out["bound_sha"] = bound_sha
     if ci_res is not None:

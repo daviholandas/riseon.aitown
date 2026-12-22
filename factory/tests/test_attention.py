@@ -506,3 +506,32 @@ def test_attention_surfaces_parked_triage_todo_and_unassignable_ready(tmp_path, 
     assert "Fila estacionada (TRIAGE/TODO)" in out
     assert todo_dep["id"] in out and triage_worker["id"] in out
     assert "**" not in out and "`" not in out
+
+
+def test_attention_surfaces_mt_card_from_factory_board_and_resolves_actions(tmp_path):
+    kb = FakeKanban()
+    kb.create_board("sampleapp", name="SampleApp", switch=True)
+    kb.create_board(gb.FACTORY_BOARD, name="Factory", switch=False)
+    ctx = _make_ctx(tmp_path, kanban=kb)
+    mt = kb.create_card(
+        board=gb.FACTORY_BOARD,
+        title="MT — Triagem Monitor -> Plan",
+        assignee="architect-lead",
+        triage=True,
+        body="- renovate_failed_jobs: renovate-1 (BackoffLimitExceeded) [abc]",
+    )
+
+    att = cp.get_attention(ctx, board="sampleapp")
+    assert att["factory_defects"] == []
+    by_need = {n["task_id"]: n for n in att["needs_you"]}
+    assert mt["id"] in by_need
+    assert by_need[mt["id"]]["board"] == gb.FACTORY_BOARD
+    assert by_need[mt["id"]]["decision_kind"] == "monitor_triage"
+    assert by_need[mt["id"]]["factory_defect"] is False
+
+    detail = cp.get_card_detail(ctx, task_id=mt["id"], board="sampleapp")
+    assert detail["board"] == gb.FACTORY_BOARD
+    assert detail["card"]["id"] == mt["id"]
+
+    approved = cp.approve_policy_gate(ctx, task_id=mt["id"], board="sampleapp", verify_ci=False, note="ok")
+    assert approved["card"]["status"] == "done"
