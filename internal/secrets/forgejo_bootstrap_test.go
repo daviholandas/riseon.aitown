@@ -15,6 +15,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"gopkg.in/yaml.v3"
 )
 
 // importSetupAPI covers the organization, teams and scoped-token probe. The surrounding
@@ -105,8 +107,25 @@ func TestBootstrapForgejoEndToEndMockAPI(t *testing.T) {
 	oauthRedirect := ""
 	versionHits := 0
 
+	forbidden := map[string]bool{} // tokens rejected with 403 (missing scopes)
+	var minted, probed []string
 	var importAPI importSetupAPI
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && (r.URL.Path == "/api/v1/user" || r.URL.Path == "/api/v1/orgs/"+importOrg+"/repos") {
+			tok := strings.TrimPrefix(r.Header.Get("Authorization"), "token ")
+			mu.Lock()
+			defer mu.Unlock()
+			probed = append(probed, r.URL.Path+" "+tok)
+			switch {
+			case !strings.HasPrefix(tok, "tok-for-"):
+				w.WriteHeader(http.StatusUnauthorized)
+			case forbidden[tok] && r.URL.Path != "/api/v1/user":
+				w.WriteHeader(http.StatusForbidden)
+			default:
+				_, _ = w.Write([]byte(`[]`))
+			}
+			return
+		}
 		if importAPI.handle(w, r) {
 			return
 		}
@@ -169,9 +188,14 @@ func TestBootstrapForgejoEndToEndMockAPI(t *testing.T) {
 			_ = json.NewDecoder(r.Body).Decode(&body)
 			mu.Lock()
 			botScopes[botName] = slices.Clone(body.Scopes)
+			minted = append(minted, botName)
+			sha := "tok-for-" + botName
+			if forbidden[sha] {
+				sha += "-rotated"
+			}
 			mu.Unlock()
 			w.WriteHeader(http.StatusCreated)
-			_, _ = w.Write([]byte(`{"sha1":"tok-for-` + botName + `"}`))
+			_, _ = w.Write([]byte(`{"sha1":"` + sha + `"}`))
 			return
 
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/user/applications/oauth2":
@@ -220,6 +244,30 @@ func TestBootstrapForgejoEndToEndMockAPI(t *testing.T) {
 			}
 			return "apiVersion: v1\nkind: Secret\ntype: Opaque\nstringData:\n  k: v\n", "", nil
 		}
+		if len(args) > 0 && args[0] == "set" {
+			var fields map[string]string
+			if err := json.NewDecoder(stdin).Decode(&fields); err != nil {
+				return "", "", err
+			}
+			target := "hub-hermes.sops.yaml"
+			if _, ok := fields["RENOVATE_TOKEN"]; ok {
+				target = "spoke-renovate.sops.yaml"
+			}
+			plain, err := yaml.Marshal(map[string]any{"stringData": fields})
+			if err != nil {
+				return "", "", err
+			}
+			storedPlain[target] = string(plain)
+			enc := map[string]string{}
+			for k := range fields {
+				enc[k] = "ENC[AES256_GCM,data:mock]"
+			}
+			out, err := yaml.Marshal(map[string]any{"stringData": enc})
+			if err != nil {
+				return "", "", err
+			}
+			return "", "", os.WriteFile(args[2], out, 0o600)
+		}
 		raw, _ := io.ReadAll(stdin)
 		var name string
 		for i := 0; i < len(args)-1; i++ {
@@ -252,13 +300,13 @@ func TestBootstrapForgejoEndToEndMockAPI(t *testing.T) {
 	if oauthRedirect != "https://ci.internal.acme.test/authorize" {
 		t.Fatalf("unexpected oauth redirect URI: %q", oauthRedirect)
 	}
-	if !slices.Equal(botScopes["lead-bot"], []string{"read:repository", "read:issue", "write:issue", "read:user"}) {
+	if !slices.Equal(botScopes["lead-bot"], []string{"read:repository", "read:issue", "write:issue", "read:user", "read:organization"}) {
 		t.Fatalf("unexpected lead-bot scopes: %v", botScopes["lead-bot"])
 	}
-	if !slices.Equal(botScopes["engineer-bot"], []string{"read:repository", "write:repository", "write:issue"}) {
+	if !slices.Equal(botScopes["engineer-bot"], []string{"read:repository", "write:repository", "write:issue", "read:user", "read:organization"}) {
 		t.Fatalf("unexpected engineer-bot scopes: %v", botScopes["engineer-bot"])
 	}
-	if !slices.Equal(botScopes["reviewer-bot"], []string{"read:repository", "write:issue"}) {
+	if !slices.Equal(botScopes["reviewer-bot"], []string{"read:repository", "write:issue", "read:user", "read:organization"}) {
 		t.Fatalf("unexpected reviewer-bot scopes: %v", botScopes["reviewer-bot"])
 	}
 	if !slices.Equal(botScopes["renovate-bot"], []string{"read:user", "read:organization", "read:repository", "write:repository", "write:issue"}) {
@@ -297,6 +345,37 @@ func TestBootstrapForgejoEndToEndMockAPI(t *testing.T) {
 	})
 	if err != nil || rep2.Status != "already_configured" {
 		t.Fatalf("expected already_configured on rerun, got rep=%+v err=%v", rep2, err)
+	}
+	if len(probed) != 8 {
+		t.Fatalf("expected both probes for all four bots, got %v", probed)
+	}
+
+	// Regression: 403 on engineer/reviewer tokens rotates only those bots and re-encrypts hub-hermes-env.
+	mu.Lock()
+	forbidden["tok-for-engineer-bot"] = true
+	forbidden["tok-for-reviewer-bot"] = true
+	minted = nil
+	mu.Unlock()
+	renovateBefore := storedPlain["spoke-renovate.sops.yaml"]
+	rep3, err := BootstrapForgejo(ctx, BootstrapForgejoOptions{
+		Repo:          repo,
+		AgeRecipient:  recipient,
+		ForgeURL:      srv.URL,
+		WoodpeckerURL: "https://ci.internal.acme.test",
+		RunSops:       fakeSops,
+	})
+	want := []string{"engineer-bot", "reviewer-bot"}
+	if err != nil || rep3.Status != "encrypted" || !slices.Equal(rep3.BotsProvisioned, want) || !slices.Equal(minted, want) {
+		t.Fatalf("expected rotation of %v only, got rep=%+v minted=%v err=%v", want, rep3, minted, err)
+	}
+	hub := storedPlain["hub-hermes.sops.yaml"]
+	for _, needle := range []string{"tok-for-engineer-bot-rotated", "tok-for-reviewer-bot-rotated", "tok-for-lead-bot", "tok-for-" + importBot} {
+		if !strings.Contains(hub, needle) {
+			t.Fatalf("hub-hermes-env missing %s:\n%s", needle, hub)
+		}
+	}
+	if storedPlain["spoke-renovate.sops.yaml"] != renovateBefore {
+		t.Fatal("spoke-renovate must not be rewritten")
 	}
 }
 

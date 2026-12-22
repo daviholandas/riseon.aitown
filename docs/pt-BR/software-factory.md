@@ -45,6 +45,8 @@ Migração e onboarding são ações separadas. Em **Fluxo & Sandboxes → Migra
 
 O Forgejo cria uma cópia privada, protege a branch padrão e verifica o acesso das identidades da Factory. A migração não cria cartões Kanban nem despacha workers. Uma nova tentativa reutiliza um destino privado da mesma origem; uma colisão de nome com outra origem exige uma decisão do operador.
 
+**Recriação limpa (`clean`).** Com `clean` ativado, um destino existente na organização de importação é **apagado** (incluindo branches, pull requests e issues) e migrado novamente; o resultado informa `recreated`. A exclusão acontece antes de a origem ser lida, portanto uma importação que falha pode não deixar destino algum. Se a importação falhar ou gerar um repositório vazio, o resto vazio também é removido; isso inclui um timeout da requisição enquanto o Forgejo ainda está copiando. O cartão **Migrar repositório externo** do desktop vem com a opção ativada; a API, a ferramenta `factory_migrate_repository` e `/factory migrate <URL> [--github-private] [--clean]` vêm com ela desativada.
+
 Após revisar o destino, inicie explicitamente **Repo onboarding** com seu `owner/repo`:
 
 ```text
@@ -99,6 +101,8 @@ Um destino existente vazio permanece bloqueado para recuperação separada; reco
 ### Recuperar uma migração parcial
 
 Uma migração com falha pode deixar um destino privado e vazio. A importação de origem privada não altera essa regra. Repetir a operação não deve excluir, recriar ou preencher silenciosamente um repositório existente. Mantenha o card do incidente bloqueado, sem dispatch. O operador investiga os logs de migração no servidor Forgejo e seu acesso Git à origem, fora do container do agente; um CONNECT negado no Hermes não determina a causa da falha do Forgejo.
+
+As regras acima valem com `clean` desativado. Ativar `clean` é a autorização explícita do operador para apagar e recriar aquele destino.
 
 Registre o ID do destino, a visibilidade, a origem e as refs existentes antes da recuperação. Preserve essa identidade. Confira todas as branches e tags da origem por ID dos objetos, confirme a branch padrão e então verifique proteção contra push direto e acesso de leitura para Lead/reviewer e escrita para engineer. Qualquer exclusão ou substituição exige autorização separada do operador. Inicie onboarding somente após passar pela verificação somente leitura de prontidão. O merge continua sendo uma decisão humana.
 

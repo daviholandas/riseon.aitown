@@ -2406,6 +2406,7 @@ function MigrateRepoCard({ ctx, invalidate, onPrepareOnboarding, selectionReques
   const [sourceUrl, setSourceUrl] = useState("");
   const [sourceAuth, setSourceAuth] = useState("none");
   const [selectedName, setSelectedName] = useState("");
+  const [clean, setClean] = useState(true);
   const [result, setResult] = useState(null);
   const url = sourceUrl.trim();
   const privateMode = sourceAuth === "github";
@@ -2445,9 +2446,9 @@ function MigrateRepoCard({ ctx, invalidate, onPrepareOnboarding, selectionReques
   function startMigration() {
     setResult(null);
     if (privateMode) {
-      migrate.mutate({ source_url: selectedRepo.clone_url, source_auth: "github" });
+      migrate.mutate({ source_url: selectedRepo.clone_url, source_auth: "github", clean });
     } else {
-      migrate.mutate({ source_url: url, source_auth: sourceAuth });
+      migrate.mutate({ source_url: url, source_auth: sourceAuth, clean });
     }
   }
 
@@ -2521,6 +2522,11 @@ function MigrateRepoCard({ ctx, invalidate, onPrepareOnboarding, selectionReques
                 jsx(Input, { value: sourceUrl, placeholder: "https://github.com/owner/repo", onChange: (e) => setSourceUrl(e.target.value), style: { maxWidth: "420px" } }),
               ],
             }),
+        jsx(CheckOption, {
+          checked: clean,
+          onToggle: setClean,
+          label: "Recriar limpo no Forgejo se já existir (remove destino anterior antes de migrar)",
+        }),
         jsx("div", {
           style: S.row,
           children: jsx(Button, {
@@ -2540,6 +2546,7 @@ function MigrateRepoCard({ ctx, invalidate, onPrepareOnboarding, selectionReques
                   style: S.row,
                   children: [
                     jsx(Badge, { variant: result.imported ? "success" : "outline", children: result.imported ? "Migrado agora" : "Já existia no Forgejo" }),
+                    result.recreated ? jsx(Badge, { variant: "success", children: "Recriado limpo" }) : null,
                     jsx("span", { style: { ...S.mono, fontWeight: 600 }, children: result.repo }),
                   ],
                 }),

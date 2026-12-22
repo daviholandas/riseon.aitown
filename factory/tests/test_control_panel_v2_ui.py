@@ -575,6 +575,7 @@ function collect() {
   const texts = [];
   const clicks = [];
   const inputs = [];
+  const checks = [];
   function walk(node, depth, path) {
     if (depth > 220 || node == null || typeof node === "boolean") return;
     if (typeof node === "string" || typeof node === "number") { texts.push(String(node)); return; }
@@ -591,6 +592,12 @@ function collect() {
       return;
     }
     const props = node.props || {};
+    if (node.type === "label" && Array.isArray(props.children)) {
+      const [box, span] = props.children;
+      if (box && box.props && typeof box.props.onCheckedChange === "function") {
+        checks.push({ label: span.props.children, checked: box.props.checked, onCheckedChange: box.props.onCheckedChange });
+      }
+    }
     if (typeof props.onClick === "function") {
       const lbl = typeof props.children === "string" ? props.children : (Array.isArray(props.children) ? props.children.filter((x) => typeof x === "string").join(" ") : "");
       clicks.push({ label: lbl, onClick: props.onClick, disabled: Boolean(props.disabled) });
@@ -603,7 +610,7 @@ function collect() {
     }
   }
   walk(pageContrib.render(), 0, "root");
-  return { texts, clicks, inputs };
+  return { texts, clicks, inputs, checks };
 }
 
 // Effects set state while rendering, so settle with one pass before reading.
@@ -622,6 +629,10 @@ for (const [op, a, b] of JSON.parse(process.env.STEPS)) {
     const target = snap.inputs.find((i) => i.placeholder === a);
     if (!target) throw new Error("Input not found: " + a + " in " + JSON.stringify(snap.inputs.map((i) => i.placeholder)));
     target.onChange({ target: { value: b } });
+  } else if (op === "toggle") {
+    const target = snap.checks.find((c) => c.label === a);
+    if (!target) throw new Error("Checkbox not found: " + a + " in " + JSON.stringify(snap.checks.map((c) => c.label)));
+    target.onCheckedChange(!target.checked);
   } else if (op === "snapshot") {
     snapshots[a] = {
       text: snap.texts.join(" | "),
@@ -811,7 +822,7 @@ def test_migration_is_standalone_and_onboarding_needs_an_explicit_launch():
             ["snapshot", "launched"],
         ],
     )
-    migrate_call = {"path": "/workflows/migrate", "method": "POST", "body": {"source_url": _SOURCE_URL, "source_auth": "none"}}
+    migrate_call = {"path": "/workflows/migrate", "method": "POST", "body": {"source_url": _SOURCE_URL, "source_auth": "none", "clean": True}}
 
     assert "Migrar repositório externo" in snaps["initial"]["text"]
     assert {"label": "Migrar repositório", "disabled": True} in snaps["initial"]["buttons"]
@@ -829,6 +840,23 @@ def test_migration_is_standalone_and_onboarding_needs_an_explicit_launch():
     assert launch["path"] == "/workflows/launch"
     assert launch["body"]["template_id"] == "repo-onboarding"
     assert launch["body"]["repo"] == "riseon/project"
+
+
+def test_migration_clean_can_be_toggled_off_and_recreation_is_badged():
+    fixtures = _flow_fixtures()
+    fixtures["__responses__"]["/workflows/migrate"]["recreated"] = True
+    snaps = _drive(
+        fixtures,
+        [
+            ["click", "Fluxo & Sandboxes"],
+            ["toggle", "Recriar limpo no Forgejo se já existir (remove destino anterior antes de migrar)"],
+            ["type", _MIGRATE_INPUT, _SOURCE_URL],
+            ["click", "Migrar repositório"],
+            ["snapshot", "migrated"],
+        ],
+    )
+    assert snaps["migrated"]["calls"][0]["body"] == {"source_url": _SOURCE_URL, "source_auth": "none", "clean": False}
+    assert "Recriado limpo" in snaps["migrated"]["text"]
 
 
 def test_migration_source_auth_defaults_to_public_and_has_no_credential_field():
@@ -1179,7 +1207,7 @@ def test_private_migration_uses_a_searchable_catalog_selector_and_sends_canonica
         {
             "path": "/workflows/migrate",
             "method": "POST",
-            "body": {"source_url": "https://github.com/acme-org/api.git", "source_auth": "github"},
+            "body": {"source_url": "https://github.com/acme-org/api.git", "source_auth": "github", "clean": True},
         }
     ]
     assert "Nenhum cartão foi criado" in migrated["text"]

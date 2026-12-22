@@ -136,9 +136,12 @@ class _ForgejoClient:
 
 
 class ForgejoOnboarding(_ForgejoClient):
-    def __init__(self, source: str, *, requester=None, source_auth: str | None = "none"):
+    def __init__(self, source: str, *, requester=None, source_auth: str | None = "none", clean: bool = False):
         if current_role() != LEAD:
             raise PermissionError("Remote repository migration is restricted to the Architect Lead.")
+        if not isinstance(clean, bool):
+            raise ValueError("clean must be a boolean.")
+        self._clean = clean
         mode = "none" if source_auth is None or source_auth == "" else source_auth
         if not isinstance(mode, str) or mode not in SOURCE_AUTH_MODES:
             raise ValueError("source_auth must be 'none' (public source) or 'github' (private GitHub source via the credential gateway).")
@@ -223,6 +226,24 @@ class ForgejoOnboarding(_ForgejoClient):
             return ValueError(f"{error} A destination now exists; re-run migration to verify it before onboarding.")
         return error
 
+    def _delete_destination(self) -> None:
+        """Delete the existing destination so a clean migration can recreate it. Only ever targets ``self._owner``."""
+        try:
+            status, body = self._api("DELETE", f"/repos/{self.repo}", timeout=30)
+        except _Transport as exc:
+            raise self._failure("delete", exc.code) from None
+        if status not in (204, 404):
+            raise self._failure("delete", _classify(status, body), status)
+
+    def _discard_carcass(self) -> None:
+        """Best effort: after a failed clean migration, never leave an empty destination behind."""
+        try:
+            seen, metadata = self._api("GET", f"/repos/{self.repo}")
+            if seen == 200 and isinstance(metadata, dict) and metadata.get("empty") is not False:
+                self._api("DELETE", f"/repos/{self.repo}", timeout=30)
+        except _Transport:
+            pass
+
     def _protect_branch(self, path: str, branch: str) -> None:
         status, rules = self._api("GET", path)
         if status != 200 or not isinstance(rules, list):
@@ -249,6 +270,10 @@ class ForgejoOnboarding(_ForgejoClient):
         except _Transport as exc:
             raise self._failure("read", exc.code) from None
         imported = status == 404
+        recreated = False
+        if status == 200 and self._clean:
+            self._delete_destination()
+            imported = recreated = True
         if imported:
             try:
                 status, metadata = self._migrate({
@@ -271,6 +296,9 @@ class ForgejoOnboarding(_ForgejoClient):
                     code = _classify(status, metadata)
             except _Transport as exc:
                 status, metadata, code = None, None, exc.code
+            if self._clean and (code or metadata.get("empty") is not False):
+                self._discard_carcass()
+                code = code or "unclassified"
             if code:
                 raise self._failed_import(status, code)
         elif status != 200 or not isinstance(metadata, dict):
@@ -281,7 +309,8 @@ class ForgejoOnboarding(_ForgejoClient):
             raise ValueError(f"{self.repo} has no available default branch. Confirm Forgejo finished importing, then retry.")
         self._protect_branch(path + "/branch_protections", branch)
         self._verify_role_access(resolve_forgejo_token)
-        return {"repo": self.repo, "source": self.source, "url": f"{self._base}/{self.repo}", "imported": imported}
+        return {"repo": self.repo, "source": self.source, "url": f"{self._base}/{self.repo}", "imported": imported,
+                "recreated": recreated}
 
 
 def verify_onboarding_target(repo: str, *, requester=None) -> dict:

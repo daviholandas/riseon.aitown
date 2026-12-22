@@ -260,6 +260,25 @@ def run_probes(ctx: FactoryContext) -> dict[str, Any]:
             probes["forge"] = {"ok": st == 200, "provider": "forgejo", "status_code": st}
         except Exception as exc:
             probes["forge"] = {"ok": False, "provider": "forgejo", "detail": redact(str(exc))}
+        # The sandbox roles need tokens whose scopes reach /api/v1/user, not only a reachable server.
+        for role in ("engineer", "reviewer"):
+            if not probes["forge"]["ok"]:
+                break
+            role_tok = fp.resolve_forgejo_token(role)[0]
+            if not role_tok:
+                continue
+            try:
+                st, _ = fp._http_json("GET", forge_url.rstrip("/") + "/api/v1/user", role_tok, timeout=5)
+            except Exception as exc:
+                probes["forge"] = {"ok": False, "provider": "forgejo", "detail": redact(str(exc))}
+                continue
+            if st == 200:
+                continue
+            detail = f"{role} token: HTTP {st} on /api/v1/user"
+            if st == 403:
+                detail += (" (missing read:user/read:organization scopes). Run `aitown configure secrets "
+                           "bootstrap-forgejo`, then `aitown configure secrets apply --target hub`.")
+            probes["forge"] = {"ok": False, "provider": "forgejo", "status_code": st, "detail": detail}
     else:
         tok = _resolve_github_read_token(ctx)
         if tok:

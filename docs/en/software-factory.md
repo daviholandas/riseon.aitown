@@ -45,6 +45,8 @@ Migration and onboarding are separate actions. In **Flow & Sandboxes → Migrar 
 
 Forgejo creates a private copy, protects its default branch, and checks the Factory identities' access. Migration creates no Kanban cards and dispatches no workers. Retrying reuses a private destination from the same source; a name collision with a different origin requires an operator decision.
 
+**Clean recreation (`clean`).** With `clean` enabled, an existing destination in the import organization is **deleted** (including its branches, pull requests and issues) and migrated again; the result reports `recreated`. The delete happens before the source is fetched, so a failing import can leave no destination at all. If the import fails or produces an empty repository, the empty leftover is removed as well; this includes a request timeout while Forgejo is still copying. The desktop **Migrar repositório externo** card enables it by default; the API, the `factory_migrate_repository` tool and `/factory migrate <URL> [--github-private] [--clean]` default to off.
+
 After reviewing the destination, explicitly launch **Repo onboarding** with its `owner/repo`:
 
 ```text
@@ -99,6 +101,8 @@ An existing empty destination remains blocked for separate recovery; reconnectin
 ### Recover a partial migration
 
 A failed migration can leave a private, empty destination. A private-source import does not change this rule. Retrying must not delete, recreate or silently populate an existing repository. Keep the incident card blocked with no dispatch. The operator diagnoses the Forgejo server's migration logs and source Git reachability outside the agent container; a denied CONNECT from Hermes does not establish why Forgejo failed.
+
+The rules above apply when `clean` is off. Turning `clean` on is the operator's explicit authorization to delete and recreate that destination.
 
 Record the destination repository ID, visibility, original source and existing refs before recovery. Preserve that identity. Reconcile all source branches and tags by object ID, confirm the default branch exists, then verify protection against direct pushes and the Lead/reviewer read and engineer write permissions. Any deletion or replacement requires separate operator authorization. Start onboarding only after the repository passes the read-only readiness gate. Merge remains a human decision.
 
