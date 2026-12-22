@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import logging
 import os
 from pathlib import Path
 import posixpath
@@ -17,6 +18,8 @@ try:
     from terminal_backends.environment import BaseEnvironment
 except ImportError:
     from tools.environments.base import BaseEnvironment
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_BROKER_SOCKET = "/run/sandbox-broker/broker.sock"
 DEFAULT_GVISOR_IMAGE = "aitown/sandbox-base:1.0.0"
@@ -52,6 +55,8 @@ LEAD_ROLE = "architect-lead"
 ROLES = (LEAD_ROLE, "engineer", "reviewer")
 # Non-secret routing variables every sandbox may see.
 SANDBOX_PLAIN_ENV = ("AITOWN_FORGE_PROVIDER", "AITOWN_FORGEJO_URL")
+# Static non-secret runtime defaults injected into every sandbox exec.
+SANDBOX_STATIC_ENV: dict[str, str] = {"GIT_TERMINAL_PROMPT": "0"}
 # sandbox variable -> host variable holding the role's token. The architect-lead gets NO token: it reads the
 # forge through in-process plugin tools and its terminal is a credential-free scratch sandbox.
 ROLE_SANDBOX_TOKEN_SOURCES: dict[str, dict[str, str]] = {
@@ -66,7 +71,7 @@ ROLE_SANDBOX_TOKEN_SOURCES: dict[str, dict[str, str]] = {
     },
 }
 # Final allowlist enforced on whatever is sent to the broker (defense in depth against a bad table edit).
-ALLOWED_SANDBOX_ENV_NAMES = frozenset(SANDBOX_PLAIN_ENV) | {
+ALLOWED_SANDBOX_ENV_NAMES = frozenset(SANDBOX_PLAIN_ENV) | frozenset(SANDBOX_STATIC_ENV) | {
     name for mapping in ROLE_SANDBOX_TOKEN_SOURCES.values() for name in mapping
 }
 # Host variables that must never be a source for a sandbox variable (any role).
@@ -108,7 +113,7 @@ def build_sandbox_env(role, env=None):
     source = os.environ if env is None else env
     if role not in ROLE_SANDBOX_TOKEN_SOURCES:
         role = LEAD_ROLE
-    out = {}
+    out = dict(SANDBOX_STATIC_ENV)
     for name in SANDBOX_PLAIN_ENV:
         val = str(source.get(name) or "").strip()
         if val:
@@ -121,6 +126,11 @@ def build_sandbox_env(role, env=None):
         val = str(source.get(host_name) or "").strip()
         if val:
             out[sandbox_name] = val
+    if "AITOWN_FORGE_TOKEN" in out and "AITOWN_FORGEJO_URL" not in out:
+        logger.warning(
+            "AITOWN_FORGE_TOKEN is set for role %r but AITOWN_FORGEJO_URL is missing; Forgejo git/tea auth will fail",
+            role,
+        )
     extra = set(out) - ALLOWED_SANDBOX_ENV_NAMES
     if extra:
         raise RuntimeError(f"sandbox env contains non-allowlisted names: {sorted(extra)}")
@@ -386,7 +396,9 @@ class DockerGVisorEnvironment(BaseEnvironment):
             "exit $__aitown_ec\n"
         )
         payload = {
-            "command": ["bash", "-lc", script],
+            # Non-login bash preserves the container ENV PATH (including /toolchains/shims); a login shell (-l)
+            # sources Debian's /etc/profile, which resets PATH and hides python/python3/dotnet/node/go/cargo/uv/java.
+            "command": ["bash", "-c", script],
             "timeout_seconds": eff_timeout,
             "workdir": eff_cwd,
         }

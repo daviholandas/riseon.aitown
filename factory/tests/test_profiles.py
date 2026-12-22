@@ -489,3 +489,10 @@ def test_home_policy_enables_gateway_webapp_and_bounded_trusted_proxies():
         assert isinstance(entry, str) and entry != "*"
         net = ipaddress.ip_network(entry, strict=False)
         assert net.prefixlen > 0
+
+
+@pytest.mark.parametrize("name", WORKERS)
+def test_worker_profiles_keep_env_passthrough_empty_for_multiplex_safety(name):
+    # Under gateway.multiplex_profiles=true, Hermes resolves terminal.env_passthrough strictly against
+    # profiles/<role>/.env, deleting container-level AITOWN_FORGEJO_URL/AITOWN_FORGE_PROVIDER/MISE_* from workers.
+    assert cfg(name)["terminal"]["env_passthrough"] == [], name

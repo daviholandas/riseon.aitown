@@ -1086,3 +1086,23 @@ def test_route_factory_defects_handles_missing_factory_board_filenotfounderror(t
     assert live["errors"] == [] and len(live["created"]) == 1
     assert [(l["task_id"], l["defect_id"]) for l in live["linked"]] == [(card["id"], live["created"][0]["defect_id"])]
     assert len(_defect_cards(kb)) == 1
+
+
+@pytest.mark.parametrize("reason", [
+    "Incidente de capacidade factory github_write (Forgejo credential helper): git fetch origin master e git ls-remote origin HEAD falham com could not read Username for 'https://forge.internal.example': No such device or address",
+    "forge_auth",
+    "aitown-git-credential declined host",
+])
+def test_forgejo_credential_failures_classify_as_forge_auth(reason):
+    info = gb.classify_blocker({
+        "status": "blocked",
+        "assignee": "engineer",
+        "block_kind": "needs_input",
+        "blocked_reason": reason,
+    })
+    assert info["category"] == "needs_credential"
+    assert info["cause"] == "forge_auth"
+    assert info["fingerprint"] == "needs_credential:forge_auth"
+    assert info["scope"] == "factory"
+    assert "Forgejo" in info["next_action"]
+    assert "GitHub" not in info["next_action"]

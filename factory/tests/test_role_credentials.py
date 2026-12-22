@@ -129,15 +129,20 @@ def test_each_sandbox_gets_only_its_own_forge_token(monkeypatch):
     rev = mod.build_sandbox_env("reviewer", ALL_SECRETS)
     lead = mod.build_sandbox_env("architect-lead", ALL_SECRETS)
     assert eng == {
+        "GIT_TERMINAL_PROMPT": "0",
         "AITOWN_FORGE_PROVIDER": "forgejo", "AITOWN_FORGEJO_URL": "https://forge.example.com",
         "AITOWN_FORGE_TOKEN": "fj-engineer-write", "GITHUB_TOKEN": "gh-engineer-write",
     }
     assert rev == {
+        "GIT_TERMINAL_PROMPT": "0",
         "AITOWN_FORGE_PROVIDER": "forgejo", "AITOWN_FORGEJO_URL": "https://forge.example.com",
         "AITOWN_FORGE_TOKEN": "fj-reviewer-read", "GITHUB_TOKEN": "gh-reviewer-read",
     }
     # The orchestrator's scratch sandbox is credential-free; unknown callers fail closed the same way.
-    assert lead == {"AITOWN_FORGE_PROVIDER": "forgejo", "AITOWN_FORGEJO_URL": "https://forge.example.com"}
+    assert lead == {
+        "GIT_TERMINAL_PROMPT": "0",
+        "AITOWN_FORGE_PROVIDER": "forgejo", "AITOWN_FORGEJO_URL": "https://forge.example.com",
+    }
     assert mod.build_sandbox_env("", ALL_SECRETS) == lead
     assert mod.build_sandbox_env("nope", ALL_SECRETS) == lead
 
@@ -236,3 +241,12 @@ def test_lead_gets_its_own_sandbox_namespace(monkeypatch):
     assert again == "lead-sess-9"
     # Workers keep their card ids untouched.
     assert mod.resolve_sandbox_route("card-9", env={}, execution_cfg=cfg, role="engineer")["task_id"] == "card-9"
+
+
+def test_missing_forgejo_url_with_forge_token_logs_warning_without_token(monkeypatch, caplog):
+    mod, _ = _load_v0236_sandbox_module(monkeypatch)
+    with caplog.at_level(logging.WARNING, logger=mod.logger.name):
+        env = mod.build_sandbox_env("engineer", {"AITOWN_FORGEJO_ENGINEER_TOKEN": "fj-eng"})
+    assert env == {"GIT_TERMINAL_PROMPT": "0", "AITOWN_FORGE_TOKEN": "fj-eng"}
+    assert any("AITOWN_FORGEJO_URL is missing" in r.getMessage() for r in caplog.records)
+    assert all("fj-eng" not in r.getMessage() for r in caplog.records)
