@@ -153,6 +153,20 @@ RUN rm -rf /tmp/pm-build-home /tmp/hermes-commit-date && \
     find /opt/hermes-runtime -name '*.lock' -type f -delete && \
     chmod -R a+rX,go-w /opt/hermes-runtime
 
+# Enable the bundled Kanban desktop plugin by default in the browser-hosted Webapp so `/kanban`
+# and the boards sidebar work out-of-the-box on every browser/device without per-browser localStorage
+# opt-in (users can still explicitly disable it). Patched in `builder` before `webapp_builder` forks
+# so runtime `/opt/hermes-agent` and `dist-webapp/hermes-build.json` keep matching source hashes.
+RUN /opt/venv/bin/python - <<'PY'
+import pathlib, re
+plugin_path = pathlib.Path("/opt/hermes-agent/apps/desktop/src/plugins/kanban/plugin.tsx")
+src = plugin_path.read_text(encoding="utf-8")
+pattern = re.compile(r"(id:\s*'kanban',[\s\S]{0,400}?defaultEnabled:\s*)false\b")
+patched, count = pattern.subn(r"\1true", src, count=1)
+assert count == 1, f"expected 1 kanban defaultEnabled: false in {plugin_path}, found {count}"
+plugin_path.write_text(patched, encoding="utf-8")
+PY
+
 # 5. Browser-hosted Hermes Webapp (apps/desktop/dist-webapp) built in a throwaway stage so pnpm and
 #    node_modules never enter the runtime image (same separation upstream's Dockerfile uses).
 FROM builder AS webapp_builder

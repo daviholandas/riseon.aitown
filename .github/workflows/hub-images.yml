@@ -88,6 +88,26 @@ jobs:
           if ldd /usr/local/bin/claude 2>/dev/null | grep -q 'not found'; then printf 'unresolved shared libraries for claude\n'; ldd /usr/local/bin/claude; exit 1; fi
           /usr/local/bin/claude --version
           test -f /opt/hermes-agent/apps/desktop/dist-webapp/index.html
+          python3 -B - <<'PY'
+          import pathlib, re
+          from hermes_cli.source_build import source_product_current
+
+          plugin_path = pathlib.Path("/opt/hermes-agent/apps/desktop/src/plugins/kanban/plugin.tsx")
+          src = plugin_path.read_text(encoding="utf-8")
+          assert re.search(r"id:\s*'kanban',[\s\S]{0,400}?defaultEnabled:\s*true\b", src), "kanban plugin.tsx not default-enabled"
+          assert not re.search(r"defaultEnabled:\s*false\b", src), "unexpected defaultEnabled: false in kanban plugin.tsx"
+
+          main_js = sorted(pathlib.Path("/opt/hermes-agent/apps/desktop/dist-webapp/assets").glob("main-*.js"))
+          assert main_js, "missing main-*.js in dist-webapp/assets"
+          pattern = re.compile(r"""id:[`'"]kanban[`'"],name:[`'"]Kanban[`'"][^}]{0,300}?defaultEnabled:(?:!0|true)\b""")
+          assert any(pattern.search(p.read_text(encoding="utf-8")) for p in main_js), "compiled kanban plugin is not default-enabled"
+
+          assert source_product_current(
+              pathlib.Path("/opt/hermes-agent"),
+              "webapp",
+              pathlib.Path("/opt/hermes-agent/apps/desktop/dist-webapp"),
+          ) is True, "dist-webapp receipt does not match /opt/hermes-agent source"
+          PY
           if [ -e /opt/hermes-agent/apps/desktop/dist-webapp/node_modules ]; then echo 'unexpected node_modules in dist-webapp' >&2; exit 1; fi
           if find "$store" -maxdepth 2 \( -name 'npm*' -o -name 'pnpm*' \) | grep -q .; then echo 'unexpected npm/pnpm in pm store' >&2; exit 1; fi
           SH
