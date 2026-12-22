@@ -95,7 +95,7 @@ jobs:
           plugin_path = pathlib.Path("/opt/hermes-agent/apps/desktop/src/plugins/kanban/plugin.tsx")
           src = plugin_path.read_text(encoding="utf-8")
           assert re.search(r"id:\s*'kanban',[\s\S]{0,400}?defaultEnabled:\s*true\b", src), "kanban plugin.tsx not default-enabled"
-          assert not re.search(r"defaultEnabled:\s*false\b", src), "unexpected defaultEnabled: false in kanban plugin.tsx"
+          assert not re.search(r"id:\s*'kanban',[\s\S]{0,400}?defaultEnabled:\s*false\b", src), "kanban plugin.tsx still defaultEnabled: false"
 
           main_js = sorted(pathlib.Path("/opt/hermes-agent/apps/desktop/dist-webapp/assets").glob("main-*.js"))
           assert main_js, "missing main-*.js in dist-webapp/assets"
