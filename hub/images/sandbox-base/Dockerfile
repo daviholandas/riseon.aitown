@@ -57,6 +57,10 @@ COPY --from=cli-builder /out/tea /usr/local/libexec/aitown/tea
 
 # Git HTTPS credential helper wired through /etc/gitconfig so git reads the per-exec role token directly
 # (AITOWN_FORGE_TOKEN for AITOWN_FORGEJO_URL; GITHUB_TOKEN for github.com) without storing anything on disk.
+# Every `get` that cannot be answered explains itself on stderr (never the token itself): a silent decline made
+# git fall back to an interactive prompt that no TTY-less sandbox can answer, so the worker only saw
+# "could not read Username for '<host>': No such device or address" with no way to tell a missing token, a
+# remote pointing somewhere else, or a non-https remote apart.
 RUN cat <<'EOF' > /usr/local/bin/aitown-git-credential
 #!/usr/bin/env bash
 set -euo pipefail
@@ -69,18 +73,52 @@ while IFS='=' read -r k v; do
     "") break ;;
   esac
 done
-[[ "$proto" == "https" && -n "$host" ]] || exit 0
+[[ -n "$host" ]] || exit 0
+# git sends `host` with the explicit port when the remote URL carries one, so compare host names only.
+strip_port() {
+  if [[ "$1" =~ ^(\[[^]]+\]|[^:]+):[0-9]+$ ]]; then
+    printf '%s' "${BASH_REMATCH[1]}"
+  else
+    printf '%s' "$1"
+  fi
+}
 host_lc="${host,,}"
+host_name="$(strip_port "$host_lc")"
+if [[ "$proto" != "https" ]]; then
+  printf 'aitown-git-credential: no credential for %s (protocol %s; only https remotes are authenticated)\n' \
+    "$host_lc" "${proto:-unknown}" >&2
+  exit 0
+fi
 forge_host=""
 if [[ -n "${AITOWN_FORGEJO_URL:-}" ]]; then
   forge_host="${AITOWN_FORGEJO_URL#*://}"
   forge_host="${forge_host%%/*}"
-  forge_host="${forge_host,,}"
+  forge_host="$(strip_port "${forge_host,,}")"
 fi
-if [[ -n "$forge_host" && "$host_lc" == "$forge_host" && -n "${AITOWN_FORGE_TOKEN:-}" ]]; then
-  printf 'username=x-access-token\npassword=%s\n' "$AITOWN_FORGE_TOKEN"
-elif [[ "$host_lc" == "github.com" && -n "${GITHUB_TOKEN:-}" ]]; then
-  printf 'username=x-access-token\npassword=%s\n' "$GITHUB_TOKEN"
+if [[ -n "$forge_host" && "$host_name" == "$forge_host" ]]; then
+  if [[ -n "${AITOWN_FORGE_TOKEN:-}" ]]; then
+    printf 'username=x-access-token\npassword=%s\n' "$AITOWN_FORGE_TOKEN"
+  else
+    printf 'aitown-git-credential: no credential for %s (AITOWN_FORGE_TOKEN is empty in this sandbox exec)\n' \
+      "$host_lc" >&2
+  fi
+  exit 0
+fi
+if [[ "$host_name" == "github.com" ]]; then
+  if [[ -n "${GITHUB_TOKEN:-}" ]]; then
+    printf 'username=x-access-token\npassword=%s\n' "$GITHUB_TOKEN"
+  else
+    printf 'aitown-git-credential: no credential for %s (GITHUB_TOKEN is empty in this sandbox exec)\n' \
+      "$host_lc" >&2
+  fi
+  exit 0
+fi
+if [[ -z "$forge_host" ]]; then
+  printf 'aitown-git-credential: no credential for %s (AITOWN_FORGEJO_URL is empty in this sandbox exec)\n' \
+    "$host_lc" >&2
+else
+  printf 'aitown-git-credential: no credential for %s (forge host is %s; only it and github.com are authenticated)\n' \
+    "$host_lc" "$forge_host" >&2
 fi
 EOF
 RUN chmod 0755 /usr/local/bin/aitown-git-credential && \
@@ -153,6 +191,8 @@ RUN groupadd --gid 1000 agent && \
     mkdir -p /workspaces /toolchains /home/agent/.local/share/mise /home/agent/.cache/mise && \
     chown -R 1000:1000 /workspaces /toolchains /home/agent
 
+# GIT_TERMINAL_PROMPT=0: no TTY exists inside a broker exec, so without it git tries to prompt on /dev/tty for
+# every failed credential lookup and dies with "No such device or address", hiding why authentication failed.
 ENV HOME=/home/agent \
     MISE_DATA_DIR=/toolchains \
     MISE_CACHE_DIR=/toolchains/cache/mise \
@@ -164,6 +204,7 @@ ENV HOME=/home/agent \
     CARGO_HOME=/toolchains/cache/cargo \
     RUSTUP_HOME=/toolchains/rustup \
     CARGO_BUILD_JOBS=2 \
+    GIT_TERMINAL_PROMPT=0 \
     DOTNET_EnableWriteXorExecute=0 \
     DOTNET_CLI_TELEMETRY_OPTOUT=1 \
     DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE=true \
