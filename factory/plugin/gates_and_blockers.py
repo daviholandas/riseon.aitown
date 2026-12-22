@@ -50,6 +50,7 @@ _SCOPE_WORD_RE = re.compile(r"(?<![^\W_])(?:scopes?|escopos?)(?![^\W_])", re.IGN
 
 
 _CREDENTIAL_CAUSES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("forge_auth", ("forge_auth", "forge_write", "aitown-git-credential")),
     ("checks_read", ("checks:read", "github_checks_read")),
     (
         "github_workflows_write",
@@ -75,6 +76,9 @@ _TRANSIENT_CAUSES: tuple[tuple[str, tuple[str, ...]], ...] = (
 _HTTP_5XX_RE = re.compile(r"http\s*50[23](?!\d)|bad gateway|service unavailable")
 # 401/403/404 só com contexto GitHub: "expects HTTP 404" numa asserção de teste é defeito de produto.
 _GITHUB_CONTEXT_RE = re.compile(r"api\.github\.com|github|\bgh\b")
+_FORGEJO_CONTEXT_RE = re.compile(r"forgejo|aitown-git-credential|aitown_forge_token|\bgitea\b|\btea\b.*no available login")
+_FORGEJO_AUTH_PHRASE_RE = re.compile(r"could not read username|no available login|credential|authentication|40[13]")
+_EXPLICIT_GITHUB_REMOTE_RE = re.compile(r"api\.github\.com|github\.com|github app")
 _AUTH_STATUS_RE = re.compile(r"(?<!\d)40[134](?!\d)")
 _GITHUB_AUTH_PHRASE_RE = re.compile(r"resource not accessible|gh has no login|authentication|oauth")
 _TOOLCHAIN_REQ_RE = re.compile(r"toolchain:([a-z0-9_.+-]+)@([a-z0-9_.+*^~<>=-]+)")
@@ -151,6 +155,12 @@ def _match_cause(err_l: str, table: tuple[tuple[str, tuple[str, ...]], ...]) -> 
 
 
 def _credential_cause(err_l: str, hold: str) -> str | None:
+    if (
+        _FORGEJO_CONTEXT_RE.search(err_l)
+        and not _EXPLICIT_GITHUB_REMOTE_RE.search(err_l)
+        and _FORGEJO_AUTH_PHRASE_RE.search(err_l)
+    ):
+        return "forge_auth"
     cause = _match_cause(err_l, _CREDENTIAL_CAUSES)
     if cause:
         return cause
@@ -321,13 +331,18 @@ def classify_blocker(task: dict[str, Any]) -> dict[str, Any]:
     # 1. Credential / Auth
     cred_cause = _credential_cause(err_l, hold)
     if cred_cause:
+        next_action = (
+            "Verificar entrega de AITOWN_FORGEJO_URL, token do papel e helper aitown-git-credential no sandbox Forgejo e concluir o cartão de defeito da factory."
+            if cred_cause == "forge_auth"
+            else "Conceder permissão/credencial GitHub exigida e concluir o cartão de defeito da factory."
+        )
         return _blocked_result(
             "needs_credential",
             owner="operator",
             escalate_to_human=True,
             auto_recoverable=False,
             reason=err or hold,
-            next_action="Conceder permissão/credencial GitHub exigida e concluir o cartão de defeito da factory.",
+            next_action=next_action,
             cause=cred_cause,
         )
 

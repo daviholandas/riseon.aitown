@@ -128,7 +128,7 @@ def test_docker_gvisor_environment_http_lifecycle(monkeypatch):
     assert create_body["task_id"] == "card-42"
     assert create_body["image"] == "aitown/sandbox-base:1.0.0"
     exec_body = requests[1][2]
-    assert exec_body["command"][:2] == ["bash", "-lc"]
+    assert exec_body["command"][:2] == ["bash", "-c"]
     assert "echo hello" in exec_body["command"][2]
     assert exec_body["workdir"] == "/workspaces/card-42"
 
@@ -261,7 +261,7 @@ def test_execute_reports_observed_cwd_and_strips_the_marker_line(monkeypatch):
     assert env.cwd == observed
 
     script = calls[-1]["payload"]["command"][2]
-    assert calls[-1]["payload"]["command"][:2] == ["bash", "-lc"]
+    assert calls[-1]["payload"]["command"][:2] == ["bash", "-c"]
     assert f"builtin cd -- {TASK_WORKDIR} || exit 126" in script
     assert "cd repo && echo hello" in script
     assert marker in script
@@ -360,7 +360,7 @@ def test_execute_embeds_stdin_data_in_the_broker_command(monkeypatch):
 
     payload = calls[-1]["payload"]
     script = payload["command"][2]
-    assert payload["command"][:2] == ["bash", "-lc"]
+    assert payload["command"][:2] == ["bash", "-c"]
     assert payload["workdir"] == f"{TASK_WORKDIR}/repo"
     assert "cat > out.txt" in script
     assert "payload $HOME `id`" in script
@@ -387,6 +387,20 @@ def test_stdin_heredoc_delivers_the_payload_byte_for_byte(monkeypatch, tmp_path,
 
     target = tmp_path / "written.bin"
     script = mod._embed_stdin_heredoc(f"cat > {shlex.quote(str(target))}", payload)
-    subprocess.run(["bash", "-lc", script], check=True, cwd=tmp_path)
+    subprocess.run(["bash", "-c", script], check=True, cwd=tmp_path)
 
     assert target.read_bytes() == payload.encode()
+
+
+def test_execute_uses_non_login_bash_and_disables_git_terminal_prompt(monkeypatch):
+    mod = _load_sandbox_module(monkeypatch)
+    calls: list[dict] = []
+    env = mod.DockerGVisorEnvironment("/workspaces", 60, task_id="card-42", broker=_fake_broker(calls), env={})
+
+    env.execute("echo $PATH")
+
+    payload = calls[-1]["payload"]
+    assert payload["command"][:2] == ["bash", "-c"]
+    assert "-l" not in payload["command"][:2]
+    assert "-lc" not in payload["command"][:2]
+    assert payload["env"]["GIT_TERMINAL_PROMPT"] == "0"
