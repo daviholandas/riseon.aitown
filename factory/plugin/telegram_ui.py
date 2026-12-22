@@ -455,9 +455,10 @@ def render_attention_view(ctx: cp.FactoryContext, *, board: str | None = None, p
     if needs:
         idx = max(0, min(page, len(needs) - 1))
         item = needs[idx]
+        item_board = str(item.get("board") or target_board)
         extra = dr_by_id.get(str(item.get("task_id")))
         lines, buttons = _attention_card_html_and_buttons(
-            item, board=target_board, src="att", page=idx, total=len(needs), extra=extra, proactive=False
+            item, board=item_board, src="att", page=idx, total=len(needs), extra=extra, proactive=False
         )
         if len(needs) > 1:
             prev_idx = (idx - 1) % len(needs)
@@ -1276,11 +1277,12 @@ def notify_pending_actions(
         tid = str(item.get("task_id") or "")
         if not tid:
             continue
-        key = f"need:{target_board}:{tid}:{item.get('status')}:{item.get('decision_kind')}"
+        item_board = str(item.get("board") or target_board)
+        key = f"need:{item_board}:{tid}:{item.get('status')}:{item.get('decision_kind')}"
         active_keys.add(key)
         lines, btns = _attention_card_html_and_buttons(
             item,
-            board=target_board,
+            board=item_board,
             src="att",
             page=0,
             total=len(needs),

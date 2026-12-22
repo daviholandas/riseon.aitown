@@ -213,7 +213,7 @@ class ForgejoClient:
             result["missing_required"] = missing_required
         return result
 
-    def list_open_prs(self, repo: str, *, author_filter=("renovate[bot]", "renovate", "dependabot[bot]"), limit: int = 30, token: str | None = None) -> list[dict]:
+    def list_open_prs(self, repo: str, *, author_filter=("renovate[bot]", "renovate-bot", "renovate", "dependabot[bot]"), limit: int = 30, token: str | None = None) -> list[dict]:
         if not valid_repo(repo):
             raise ForgeError("invalid repo")
         take = max(1, min(int(limit), 100))

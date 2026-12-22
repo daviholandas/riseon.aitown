@@ -269,7 +269,9 @@ func TestBootstrapForgejoEndToEndMockAPI(t *testing.T) {
 	}
 	if !slices.Equal(importAPI.members[2], []string{"lead-bot", "reviewer-bot"}) ||
 		!slices.Equal(importAPI.members[3], []string{"engineer-bot"}) ||
-		importAPI.teams[1].Permission != "read" || importAPI.teams[2].Permission != "write" {
+		!slices.Equal(importAPI.members[4], []string{"renovate-bot"}) ||
+		importAPI.teams[1].Permission != "read" || importAPI.teams[2].Permission != "write" ||
+		importAPI.teams[3].Name != "factory-renovate" || importAPI.teams[3].Permission != "write" {
 		t.Fatalf("unexpected import teams: %+v, members: %+v", importAPI.teams, importAPI.members)
 	}
 	if !strings.Contains(storedPlain["hub-hermes.sops.yaml"], "tok-for-engineer-bot") ||
@@ -295,6 +297,25 @@ func TestBootstrapForgejoEndToEndMockAPI(t *testing.T) {
 	})
 	if err != nil || rep2.Status != "already_configured" {
 		t.Fatalf("expected already_configured on rerun, got rep=%+v err=%v", rep2, err)
+	}
+}
+
+func TestReconcileForgejoImportRejectsRenovateBotAdmin(t *testing.T) {
+	importAPI := importSetupAPI{
+		created: true,
+		teams:   []importTeam{{ID: 1, Name: "Owners", Permission: "owner"}},
+		members: map[int64][]string{1: {importBot, "renovate-bot"}},
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !importAPI.handle(w, r) {
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	_, err := reconcileForgejoImport(context.Background(), srv.Client(), srv.URL, "aitown-admin", "admin-secret-pw", "")
+	if err == nil || !strings.Contains(err.Error(), "renovate-bot") || !strings.Contains(err.Error(), "administrative access") {
+		t.Fatalf("expected renovate-bot admin rejection, got %v", err)
 	}
 }
 

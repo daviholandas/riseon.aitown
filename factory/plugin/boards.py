@@ -2582,7 +2582,15 @@ def get_card_detail(
 
     kb = _kanban(ctx)
     if hasattr(kb, "card_detail"):
-        detail = kb.card_detail(task_id=clean_tid, board=board)
+        try:
+            detail = kb.card_detail(task_id=clean_tid, board=board)
+        except KeyError:
+            if board == gb.FACTORY_BOARD:
+                raise
+            try:
+                detail = kb.card_detail(task_id=clean_tid, board=gb.FACTORY_BOARD)
+            except (KeyError, FileNotFoundError):
+                raise KeyError(f"cartão {clean_tid!r} não encontrado") from None
         target_board = str(detail.get("board") or board or "default")
         current_board = str(detail.get("current_board") or target_board)
         card_raw = dict(detail.get("card") or {})
@@ -2594,6 +2602,14 @@ def get_card_detail(
         target_board = str(snap.get("board") or board or "default")
         current_board = str(snap.get("current_board") or target_board)
         matched = next((t for t in (snap.get("tasks") or ()) if str(t.get("id")) == clean_tid), None)
+        if matched is None and board != gb.FACTORY_BOARD:
+            try:
+                fac_snap = kb.snapshot(board=gb.FACTORY_BOARD)
+                matched = next((t for t in (fac_snap.get("tasks") or ()) if str(t.get("id")) == clean_tid), None)
+                if matched is not None:
+                    target_board = str(fac_snap.get("board") or gb.FACTORY_BOARD)
+            except (KeyError, FileNotFoundError):
+                matched = None
         if matched is None:
             raise KeyError(f"cartão {clean_tid!r} não encontrado no board {target_board!r}")
         card_raw = dict(matched)

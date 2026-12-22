@@ -244,6 +244,8 @@ def get_attention(ctx: FactoryContext, board: str | None = None) -> dict[str, An
     for t in factory_tasks:
         if str(t.get("status") or "") in {"done", "archived"}:
             continue
+        if not gb.is_factory_defect_card(t):
+            continue
         info = gb.parse_factory_defect(t)
         tid = str(t.get("id"))
         body_ids = [] if in_view_is_factory else [cid for card_board, cid in info["affected"] if card_board == primary_board]

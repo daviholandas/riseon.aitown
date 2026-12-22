@@ -123,7 +123,7 @@ func reconcileForgejoImport(ctx context.Context, client *http.Client, baseURL, a
 				return "", fmt.Errorf("the dedicated import bot must be an owner of %s", importOrg)
 			}
 			for _, user := range logins {
-				if user == "lead-bot" || user == "reviewer-bot" || user == "engineer-bot" {
+				if user == "lead-bot" || user == "reviewer-bot" || user == "engineer-bot" || user == "renovate-bot" {
 					return "", fmt.Errorf("Forgejo worker identity %s has administrative access to %s", user, importOrg)
 				}
 			}
@@ -139,6 +139,7 @@ func reconcileForgejoImport(ctx context.Context, client *http.Client, baseURL, a
 	}{
 		{"factory-readers", "read", []string{"lead-bot", "reviewer-bot"}},
 		{"factory-engineers", "write", []string{"engineer-bot"}},
+		{"factory-renovate", "write", []string{"renovate-bot"}},
 	} {
 		team, exists := byName[want.name]
 		if !exists {
