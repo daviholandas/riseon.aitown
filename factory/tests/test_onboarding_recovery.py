@@ -341,6 +341,21 @@ def test_clean_migration_never_leaves_an_empty_carcass(env, response):
     assert env.repository is None
 
 
+def test_clean_migration_timeout_leaves_the_destination_alone(env):
+    env.migrate_raises = TimeoutError()
+    original = env.request
+
+    def request(method, url, headers, **kwargs):
+        if method == "POST" and url.endswith("/repos/migrate"):
+            env.repository = repo_meta(empty=True)  # Forgejo is still cloning
+        return original(method, url, headers, **kwargs)
+
+    with pytest.raises(ValueError, match="reason: timeout"):
+        ForgejoOnboarding(ORIGIN, requester=request, clean=True).ensure_repository()
+    assert env.mutations() == [("POST", "/repos/migrate")]
+    assert env.repository is not None
+
+
 def test_default_migration_never_deletes(env):
     env.repository = repo_meta(empty=True)
     with pytest.raises(ValueError, match="Recovery needed"):

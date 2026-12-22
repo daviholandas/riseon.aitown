@@ -296,9 +296,11 @@ class ForgejoOnboarding(_ForgejoClient):
                     code = _classify(status, metadata)
             except _Transport as exc:
                 status, metadata, code = None, None, exc.code
-            if self._clean and (code or metadata.get("empty") is not False):
+            if not code and self._clean and isinstance(metadata, dict) and metadata.get("empty") is not False:
+                code = "unclassified"
+            # A timeout is not a confirmed failure: Forgejo may still be cloning, so leave the destination alone.
+            if code and code != "timeout" and self._clean:
                 self._discard_carcass()
-                code = code or "unclassified"
             if code:
                 raise self._failed_import(status, code)
         elif status != 200 or not isinstance(metadata, dict):
