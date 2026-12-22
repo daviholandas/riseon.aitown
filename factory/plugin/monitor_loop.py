@@ -181,8 +181,11 @@ def collect_monitor_signals(ctx, *, board=None, vm_query_fn=None, deploy_status_
             except Exception as e:
                 failed[ns]=e; continue
             for ev in rows or []:
-                if ev.get("type")=="Warning":
-                    events.append({**ev,"namespace":ns}); add("warning_event",f"{ns} {ev.get('reason')}: {ev.get('message')}",namespace=ns,reason=ev.get("reason"),object=ev.get("object"))
+                if ev.get("type") == "Warning":
+                    if ns == "renovate" and ev.get("reason") == "UnexpectedJob":
+                        continue
+                    events.append({**ev, "namespace": ns})
+                    add("warning_event", f"{ns} {ev.get('reason')}: {ev.get('message')}", namespace=ns, reason=ev.get("reason"), object=ev.get("object"))
         if failed and len(failed)==len(targets): raise next(iter(failed.values()))
         sources["events"]={"available":True,"status":"degraded" if failed else "ok","events":events}
         if failed:
