@@ -19,6 +19,18 @@ LAST_TS_FILE="${STATE_DIR}/last-apply-ts"
 HK_USER="aitown-hk"
 HK_REPO="/var/lib/aitown-housekeeper/repo"
 COOLDOWN_SECONDS=60
+TMP_HOME=""
+TMP_ANSIBLE=""
+
+cleanup_tmp() {
+  if [[ -n "${TMP_HOME:-}" ]]; then
+    rm -rf "$TMP_HOME"
+  fi
+  if [[ -n "${TMP_ANSIBLE:-}" ]]; then
+    rm -rf "$TMP_ANSIBLE"
+  fi
+}
+trap cleanup_tmp EXIT
 
 read_env_value() {
   local key="$1"
@@ -46,13 +58,13 @@ json_array_from_lines() {
 emit_json() {
   local status="$1" cur="$2" tgt="$3" factory_chg="$4" hub_ops_chg="$5" bot_restart="$6" health_ok="$7" detail="$8"
   local changed_json hub_cfg_json sync_json blocked_json blocked_reasons_json planned_json executed_json
-  changed_json="$(json_array_from_lines "${CHANGED_FILES[@]}")"
-  hub_cfg_json="$(json_array_from_lines "${HUB_CONFIG_SERVICES[@]}")"
-  sync_json="$(json_array_from_lines "${SYNC_ONLY_FILES[@]}")"
-  blocked_json="$(json_array_from_lines "${BLOCKED_FILES[@]}")"
-  blocked_reasons_json="$(json_array_from_lines "${BLOCKED_REASONS[@]}")"
-  planned_json="$(json_array_from_lines "${ACTIONS_PLANNED[@]}")"
-  executed_json="$(json_array_from_lines "${ACTIONS_EXECUTED[@]}")"
+  changed_json="$(json_array_from_lines ${CHANGED_FILES[@]+"${CHANGED_FILES[@]}"})"
+  hub_cfg_json="$(json_array_from_lines ${HUB_CONFIG_SERVICES[@]+"${HUB_CONFIG_SERVICES[@]}"})"
+  sync_json="$(json_array_from_lines ${SYNC_ONLY_FILES[@]+"${SYNC_ONLY_FILES[@]}"})"
+  blocked_json="$(json_array_from_lines ${BLOCKED_FILES[@]+"${BLOCKED_FILES[@]}"})"
+  blocked_reasons_json="$(json_array_from_lines ${BLOCKED_REASONS[@]+"${BLOCKED_REASONS[@]}"})"
+  planned_json="$(json_array_from_lines ${ACTIONS_PLANNED[@]+"${ACTIONS_PLANNED[@]}"})"
+  executed_json="$(json_array_from_lines ${ACTIONS_EXECUTED[@]+"${ACTIONS_EXECUTED[@]}"})"
   jq -nc \
     --arg status "$status" \
     --arg current_revision "$cur" \
@@ -92,7 +104,7 @@ add_unique() {
   local arr_name="$1" val="$2"
   local -n arr_ref="$arr_name"
   local item
-  for item in "${arr_ref[@]}"; do
+  for item in ${arr_ref[@]+"${arr_ref[@]}"}; do
     [[ "$item" == "$val" ]] && return 0
   done
   arr_ref+=("$val")
@@ -237,13 +249,9 @@ run_action() {
   HUB_OPS_CHANGED="false"
 
   install -d -m 0700 -o root -g root "$STATE_DIR"
-  local tmp_home="/tmp/aitown-hk-apply-home"
-  local tmp_ansible="/tmp/aitown-hk-apply-ansible"
-  cleanup_tmp() {
-    rm -rf "$tmp_home" "$tmp_ansible"
-  }
-  trap cleanup_tmp EXIT
-  install -d -m 0700 "$tmp_home" "$tmp_ansible"
+  TMP_HOME="$(mktemp -d /tmp/aitown-hk-apply-home.XXXXXX)"
+  TMP_ANSIBLE="$(mktemp -d /tmp/aitown-hk-apply-ansible.XXXXXX)"
+  chmod 0700 "$TMP_HOME" "$TMP_ANSIBLE"
 
   if [[ "$action" == "apply" ]]; then
     exec 9>"$LOCK_FILE"
@@ -257,7 +265,7 @@ run_action() {
     -c "safe.directory=${DEPLOY_REPO}"
     -c "credential.helper=!/usr/local/bin/gh auth git-credential"
   )
-  export HOME="$tmp_home"
+  export HOME="$TMP_HOME"
   export GIT_TERMINAL_PROMPT="0"
   if [[ -n "$GH_TOKEN_VAL" ]]; then
     export GH_TOKEN="$GH_TOKEN_VAL"
@@ -310,7 +318,7 @@ run_action() {
       ACTIONS_PLANNED+=("recreate hermes-bootstrap, recreate hermes, run install_profiles.py check")
     fi
     local svc
-    for svc in "${HUB_CONFIG_SERVICES[@]}"; do
+    for svc in ${HUB_CONFIG_SERVICES[@]+"${HUB_CONFIG_SERVICES[@]}"}; do
       ACTIONS_PLANNED+=("recreate ${svc}")
     done
     if [[ "$HUB_OPS_CHANGED" == "true" ]]; then
@@ -376,7 +384,7 @@ run_action() {
 
   # 3. Tier B: Bind-mounted Hub configs.
   local svc
-  for svc in "${HUB_CONFIG_SERVICES[@]}"; do
+  for svc in ${HUB_CONFIG_SERVICES[@]+"${HUB_CONFIG_SERVICES[@]}"}; do
     /usr/bin/docker compose --env-file "${OPT_REPO}/hub/.env" -f "${OPT_REPO}/hub/compose.yaml" \
       up -d --no-build --pull never --force-recreate --no-deps "$svc" >&2
     ACTIONS_EXECUTED+=("recreated ${svc}")
@@ -385,7 +393,7 @@ run_action() {
   # 4. Tier C: Hub ops / Housekeeper CLI & units.
   local bot_restart="false"
   if [[ "$HUB_OPS_CHANGED" == "true" ]]; then
-    env HOME="$tmp_home" ANSIBLE_LOCAL_TEMP="$tmp_ansible" MISE_DATA_DIR=/usr/local/share/mise \
+    env HOME="$TMP_HOME" ANSIBLE_LOCAL_TEMP="$TMP_ANSIBLE" MISE_DATA_DIR=/usr/local/share/mise \
       /usr/bin/ansible-playbook -i localhost, -c local "${OPT_REPO}/ansible/hub.yml" --tags hub_ops >&2
     ACTIONS_EXECUTED+=("converged ansible hub_ops")
     bot_restart="true"
