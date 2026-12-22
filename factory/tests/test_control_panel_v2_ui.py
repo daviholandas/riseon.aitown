@@ -271,7 +271,7 @@ def test_v2_hero_quicklinks_sandboxes_budgets_monitor_and_svg_charts():
 
     flow_out = _run_node(
         {
-            "overview": base_overview,
+            "overview": {**base_overview, "current_board": "other-board", "selected_board": "prod-app", "boards": [{"slug": "prod-app"}, {"slug": "other-board"}]},
             "flow": {
                 "selected_board": "prod-app",
                 "current_board": "other-board",
@@ -335,7 +335,7 @@ def test_v2_hero_quicklinks_sandboxes_budgets_monitor_and_svg_charts():
         "1 sandbox(es) órfã(s) detectada(s)",
         "Add healthz endpoint",
         "órfão",
-        "Definir como ativo",
+        "Definir como default",
         "+ Board",
         "+ Cartão",
         "2 repo(s) descoberto(s)",
@@ -531,7 +531,9 @@ export const useMutation = ({ mutationFn, onSuccess, onError }) => {
   return { mutate: run, mutateAsync: (vars) => Promise.resolve(run(vars)), isPending: false };
 };
 // fixtures.__query__[name] simulates request state: {isLoading, isError, error}.
-export const useQuery = ({ queryKey, enabled }) => {
+export const useQuery = ({ queryKey, queryFn, enabled }) => {
+  // Opt-in: run queryFn so tests can assert the requested paths.
+  if (globalThis.__FIX__.__record_queries__ && queryFn && enabled !== false) queryFn();
   const st = (globalThis.__FIX__.__query__ || {})[queryKey[1]] || {};
   const hidden = enabled === false || st.isLoading;
   return {
@@ -576,6 +578,7 @@ function collect() {
   const clicks = [];
   const inputs = [];
   const checks = [];
+  const selects = [];
   function walk(node, depth, path) {
     if (depth > 220 || node == null || typeof node === "boolean") return;
     if (typeof node === "string" || typeof node === "number") { texts.push(String(node)); return; }
@@ -602,6 +605,9 @@ function collect() {
       const lbl = typeof props.children === "string" ? props.children : (Array.isArray(props.children) ? props.children.filter((x) => typeof x === "string").join(" ") : "");
       clicks.push({ label: lbl, onClick: props.onClick, disabled: Boolean(props.disabled) });
     }
+    if (node.type === "select" && props["aria-label"]) {
+      selects.push({ label: props["aria-label"], onChange: props.onChange });
+    }
     if (typeof props.onChange === "function" && props.placeholder) {
       inputs.push({ placeholder: props.placeholder, value: props.value, onChange: props.onChange });
     }
@@ -610,7 +616,7 @@ function collect() {
     }
   }
   walk(pageContrib.render(), 0, "root");
-  return { texts, clicks, inputs, checks };
+  return { texts, clicks, inputs, checks, selects };
 }
 
 // Effects set state while rendering, so settle with one pass before reading.
@@ -625,6 +631,10 @@ for (const [op, a, b] of JSON.parse(process.env.STEPS)) {
     if (!target) throw new Error("Button not found: " + a + " in " + JSON.stringify(snap.clicks.map((c) => c.label)));
     if (target.disabled) throw new Error("Button disabled: " + a);
     target.onClick();
+  } else if (op === "select") {
+    const target = snap.selects.find((s) => s.label === a);
+    if (!target) throw new Error("Select not found: " + a);
+    target.onChange({ target: { value: b } });
   } else if (op === "type") {
     const target = snap.inputs.find((i) => i.placeholder === a);
     if (!target) throw new Error("Input not found: " + a + " in " + JSON.stringify(snap.inputs.map((i) => i.placeholder)));
@@ -1408,3 +1418,33 @@ def test_monitor_distinguishes_unconfigured_empty_and_partial_sources():
     assert "K8s Events | parcial |" in text
     assert "o resultado está incompleto" in text
     assert "Nenhuma anomalia ativa" not in text
+
+
+def test_global_board_selector_scopes_tabs_and_sets_default():
+    overview = {"current_board": "demo", "selected_board": "demo", "boards": [{"slug": "demo"}, {"slug": "sampleapp"}]}
+    fixtures = {
+        "overview": overview,
+        "attention": {"needs_you": []},
+        "metrics": {},
+        "__record_queries__": True,
+    }
+    steps = [
+        ["snapshot", "initial"],
+        ["select", "Selecionar board", "sampleapp"],
+        ["snapshot", "selected"],
+        ["click", "Métricas DORA+Sec"],
+        ["snapshot", "metrics"],
+        ["click", "Definir como default"],
+        ["snapshot", "saved"],
+    ]
+    snaps = _drive(fixtures, steps)
+    assert "demo (default)" in snaps["initial"]["text"]
+    assert "Atenção & Decisões" in snaps["initial"]["text"]
+    assert "Board default" in snaps["initial"]["text"]
+    assert not [b for b in snaps["initial"]["buttons"] if b["label"] == "Definir como default"]
+    assert "Default: demo" in snaps["selected"]["text"]
+    paths = [c["path"] for c in snaps["metrics"]["calls"]]
+    for path in ("/overview?board=sampleapp", "/attention?board=sampleapp", "/metrics?board=sampleapp"):
+        assert path in paths, path
+    assert snaps["saved"]["calls"].count({"path": "/workflows/boards/switch", "method": "POST", "body": {"slug": "sampleapp"}}) == 1
+    assert any("sampleapp" in n["message"] for n in snaps["saved"]["notices"])
