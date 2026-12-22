@@ -1,0 +1,197 @@
+#!/usr/bin/env bash
+# aitown-housekeeper-shell: root-side launcher invoked by `ops` over SSH to enter the isolated
+# `aitown-hk` Housekeeper environment (hc/herdr + omp, direct omp, login, models, or work) without exposing
+# TELEGRAM_BOT_TOKEN or Hub `.env` secrets to the agent session or placing secrets on /proc/cmdline.
+set -euo pipefail
+umask 077
+
+if [[ "$(id -u)" -ne 0 ]]; then
+  echo "error: aitown-housekeeper-shell must run as root (via sudo)" >&2
+  exit 1
+fi
+
+HK_USER="aitown-hk"
+HK_HOME="/var/lib/aitown-housekeeper"
+HK_REPO="${HK_HOME}/repo"
+HK_WORKTREES="${HK_HOME}/worktrees"
+HK_ENV_FILE="/opt/aitown/hub/housekeeper/.env"
+INSPECT_SOCK="/run/aitown-hk-inspect/inspect.sock"
+RUNUSER="/usr/sbin/runuser"
+HC_BIN="/usr/local/bin/hc"
+HERDR_BIN="/usr/local/bin/herdr"
+OMP_BIN="/usr/local/bin/omp"
+OPS_SOCK="/run/aitown-hk-ops/ops.sock"
+APPLY_SOCK="/run/aitown-hk-apply/apply.sock"
+HC_SESSION="housekeeper"
+GIT_BIN="/usr/bin/git"
+
+read_env_value() {
+  local key="$1"
+  [[ -r "$HK_ENV_FILE" ]] || return 0
+  local line
+  line="$(grep -E "^${key}=" "$HK_ENV_FILE" 2>/dev/null | tail -n1 || true)"
+  [[ -n "$line" ]] || return 0
+  line="${line#"${key}="}"
+  if [[ "$line" == \"*\" && ${#line} -ge 2 ]]; then
+    line="${line:1:${#line}-2}"
+  elif [[ "$line" == \'*\' && ${#line} -ge 2 ]]; then
+    line="${line:1:${#line}-2}"
+  fi
+  printf '%s' "$line"
+}
+
+TERM_VAL="${TERM:-xterm-256color}"
+REPO_URL="$(read_env_value HOUSEKEEPER_REPO_URL)"
+GH_TOKEN_VAL="$(read_env_value HOUSEKEEPER_GH_TOKEN)"
+GIT_NAME_VAL="$(read_env_value HOUSEKEEPER_GIT_AUTHOR_NAME)"
+GIT_EMAIL_VAL="$(read_env_value HOUSEKEEPER_GIT_AUTHOR_EMAIL)"
+
+# Scrub every inherited exported variable in-process so zero secrets pass through env argv (/proc/<pid>/cmdline).
+while IFS= read -r v; do
+  case "$v" in
+    BASH_*|EUID|UID|PPID|SHELLOPTS|SHLVL) ;;
+    *) unset "$v" 2>/dev/null || true ;;
+  esac
+done < <(compgen -e)
+
+export HOME="$HK_HOME"
+export USER="$HK_USER"
+export LOGNAME="$HK_USER"
+export SHELL="/bin/bash"
+export TERM="$TERM_VAL"
+export LANG="C.UTF-8"
+export LC_ALL="C.UTF-8"
+export PATH="/usr/local/bin:/usr/bin:/bin"
+export GOMAXPROCS="1"
+export CGO_ENABLED="0"
+export AITOWN_HOUSEKEEPER_LOCAL="1"
+export AITOWN_HOUSEKEEPER_INSPECT_SOCK="$INSPECT_SOCK"
+export AITOWN_HOUSEKEEPER_OPS_SOCK="$OPS_SOCK"
+export AITOWN_HOUSEKEEPER_APPLY_SOCK="$APPLY_SOCK"
+export AITOWN_HOUSEKEEPER_REPO_DIR="$HK_REPO"
+export AITOWN_HOUSEKEEPER_WORKTREE_ROOT="$HK_WORKTREES"
+export GIT_TERMINAL_PROMPT="0"
+
+if [[ -n "$GH_TOKEN_VAL" ]]; then
+  export GH_TOKEN="$GH_TOKEN_VAL"
+fi
+if [[ -n "$GIT_NAME_VAL" ]]; then
+  export GIT_AUTHOR_NAME="$GIT_NAME_VAL"
+  export GIT_COMMITTER_NAME="$GIT_NAME_VAL"
+fi
+if [[ -n "$GIT_EMAIL_VAL" ]]; then
+  export GIT_AUTHOR_EMAIL="$GIT_EMAIL_VAL"
+  export GIT_COMMITTER_EMAIL="$GIT_EMAIL_VAL"
+fi
+
+cd "$HK_HOME"
+
+run_as_hk() {
+  "$RUNUSER" -u "$HK_USER" -- "$@"
+}
+
+ensure_repo() {
+  if [[ -d "${HK_REPO}/.git" ]]; then
+    local branch dirty
+    branch="$(run_as_hk "$GIT_BIN" -C "$HK_REPO" rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
+    dirty="$(run_as_hk "$GIT_BIN" -C "$HK_REPO" status --porcelain 2>/dev/null || echo dirty)"
+    if [[ "$branch" == "main" && -z "$dirty" ]]; then
+      timeout 10 "$RUNUSER" -u "$HK_USER" -- "$GIT_BIN" -C "$HK_REPO" fetch --prune origin main >/dev/null 2>&1 || true
+      run_as_hk "$GIT_BIN" -C "$HK_REPO" merge --ff-only origin/main >/dev/null 2>&1 || true
+    fi
+    return 0
+  fi
+  if [[ -z "$REPO_URL" ]]; then
+    return 0
+  fi
+  if [[ ! "$REPO_URL" =~ ^https://[^@[:space:]]+$ ]]; then
+    echo "error: HOUSEKEEPER_REPO_URL must be a credential-free https:// URL" >&2
+    exit 1
+  fi
+  run_as_hk "$GIT_BIN" clone --branch main --single-branch "$REPO_URL" "$HK_REPO"
+}
+
+# Sets START_DIR and OMP_CMD (repo overlay, skills and system prompt when the mirror exists) and enters START_DIR.
+prepare_session() {
+  ensure_repo
+  START_DIR="$HK_HOME"
+  OMP_CMD=("$OMP_BIN")
+  if [[ -d "${HK_REPO}/.git" ]]; then
+    START_DIR="$HK_REPO"
+    if [[ -f "${HK_REPO}/factory/config/housekeeper-omp.yaml" ]]; then
+      OMP_CMD+=("--config" "factory/config/housekeeper-omp.yaml")
+    fi
+    OMP_CMD+=("--no-skills")
+    local sk sk_dir
+    for sk in "${HK_REPO}"/skills/housekeeper/*/SKILL.md; do
+      if [[ -f "$sk" ]]; then
+        sk_dir="$(basename "$(dirname "$sk")")"
+        OMP_CMD+=("--skill" "skills/housekeeper/${sk_dir}/SKILL.md")
+      fi
+    done
+    if [[ -f "${HK_REPO}/skills/aitown-housekeeper/SKILL.md" ]]; then
+      OMP_CMD+=("--append-system-prompt" "skills/aitown-housekeeper/SKILL.md")
+    fi
+  fi
+  cd "$START_DIR"
+}
+
+SUBCMD="${1:-shell}"
+shift || true
+
+case "$SUBCMD" in
+  shell)
+    prepare_session
+    # Terminals inherit the hc server's environment, so it must be started from this scrubbed one.
+    run_as_hk "$HC_BIN" server start >/dev/null 2>&1 || true
+    # `hc get` also succeeds for a finished terminal: only a live one can be reused.
+    state="$(run_as_hk "$HC_BIN" --json get "$HC_SESSION" 2>/dev/null | jq -r '.state // empty' || true)"
+    if [[ "$state" != "live" ]]; then
+      run_as_hk "$HC_BIN" run --bg --keep --name "$HC_SESSION" --cwd "$START_DIR" "${OMP_CMD[@]}" >/dev/null
+    fi
+    exec "$RUNUSER" -u "$HK_USER" -- "$HC_BIN" attach "$HC_SESSION"
+    ;;
+  herdr)
+    [[ $# -eq 0 ]] || { echo "error: herdr accepts no arguments" >&2; exit 2; }
+    prepare_session
+    exec "$RUNUSER" -u "$HK_USER" -- "$HERDR_BIN" --session "$HC_SESSION"
+    ;;
+  omp)
+    for arg in "$@"; do
+      if [[ "$arg" == *[[:cntrl:]]* ]]; then
+        echo "error: omp arguments must not contain control characters" >&2
+        exit 2
+      fi
+    done
+    prepare_session
+    exec "$RUNUSER" -u "$HK_USER" -- "${OMP_CMD[@]}" "$@"
+    ;;
+  login)
+    if [[ $# -gt 1 ]]; then
+      echo "error: login accepts at most one provider argument" >&2
+      exit 2
+    fi
+    if [[ $# -eq 1 && ! "$1" =~ ^[A-Za-z0-9._-]+$ ]]; then
+      echo "error: invalid provider name" >&2
+      exit 2
+    fi
+    exec "$RUNUSER" -u "$HK_USER" -- /usr/local/bin/omp login "$@"
+    ;;
+  models)
+    for arg in "$@"; do
+      if [[ ! "$arg" =~ ^[A-Za-z0-9._/:=-]+$ ]]; then
+        echo "error: invalid argument for models" >&2
+        exit 2
+      fi
+    done
+    exec "$RUNUSER" -u "$HK_USER" -- /usr/local/bin/omp models "$@"
+    ;;
+  work)
+    ensure_repo
+    exec "$RUNUSER" -u "$HK_USER" -- /usr/local/bin/aitown housekeeper work --local --no-telegram "$@"
+    ;;
+  *)
+    echo "error: unknown subcommand (allowed: shell, herdr, omp, login, models, work)" >&2
+    exit 2
+    ;;
+esac

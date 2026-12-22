@@ -19,7 +19,7 @@ const (
 	// DefaultApplySockPath is the systemd socket-activated fixed-action post-merge applier on the Hub.
 	DefaultApplySockPath = "/run/aitown-hk-apply/apply.sock"
 	// EnvApplySockPath optionally overrides the Unix socket path used by `aitown housekeeper apply --local` and the bot.
-	// This variable is NEVER passed into `omp` child processes.
+	// `omp` children inherit it: the applier socket itself only accepts `plan` and `apply` and fails closed on Tier D.
 	EnvApplySockPath = "AITOWN_HOUSEKEEPER_APPLY_SOCK"
 	// RemoteApplyCmd invokes the root-owned fixed-action applier over SSH.
 	RemoteApplyCmd  = "sudo /usr/local/sbin/aitown-hk-apply"

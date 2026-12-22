@@ -1,6 +1,6 @@
 ---
 name: factory-triage
-description: "Read-only diagnosis playbook for riseon.aitown Factory defects and stalls. Maps symptoms across the 4 Factory failure planes (Sandbox/Broker/Egress, Governance/Kanban/Installer, Credential Gateway/Hermes, CI/Delivery/GitOps) using only `aitown housekeeper ... --local`."
+description: "Read-only diagnosis playbook for riseon.aitown Factory defects and stalls. Maps symptoms across the 4 Factory failure planes (Sandbox/Broker/Egress, Governance/Kanban/Installer, Credential Gateway/Hermes, CI/Delivery/GitOps) using the read-only `aitown housekeeper ... --local` commands."
 ---
 
 # Factory Triage (Read-Only)
@@ -9,10 +9,13 @@ Use this skill first whenever investigating a Factory defect card (`DF — …`)
 
 ## Read-Only Evidence Commands
 
-Never invoke `sudo`, `ssh`, `docker`, or the apply socket. Gather evidence strictly through:
+Never invoke `sudo`, `ssh`, or `docker`, and do not mutate anything while triaging. Gather evidence strictly through:
 - `aitown housekeeper status --local --json` — Hub/Spoke probes and non-running containers.
 - `aitown housekeeper defects --local --json` — open Factory Kanban defect cards (pass `--all` for closed cards).
 - `aitown housekeeper logs <aitown-container> --local --tail 80` — redacted logs (`1..200` lines).
+- `aitown housekeeper inspect boards --local`, `inspect cards <board> [all] --local`, `inspect card <board> <id> --local` — any Kanban board, with comments, runs and events.
+- `aitown housekeeper inspect hermes-status --local` — deployed revision, profiles, active board, workspaces.
+- `aitown housekeeper inspect spoke-k8s apps|renovate|pods <ns>|events <ns> --local`, `inspect spoke-forge repos|pulls [owner/repo] --local`, `inspect spoke-ci --local` — Argo CD, Renovate, workloads, Forgejo and Woodpecker.
 
 ## The 4 Factory Failure Planes
 

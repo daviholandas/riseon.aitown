@@ -23,9 +23,9 @@ func BuildPrompt(opts PromptOptions) string {
 	b.WriteString("# Housekeeper Task\n\n")
 	switch {
 	case opts.LocalHub && opts.Auto:
-		b.WriteString("**Mode:** Hub-hosted non-interactive (`aitown-hk`, `--auto`). You run inside an isolated ephemeral git worktree on the Hub with NO `sudo`, NO Docker group, NO Hub `.env` access, and NO Telegram token. Diagnose read-only via `--local` commands, open a PR on `housekeeper/<slug>` if a repo fix is needed, and NEVER mutate live Hub/Spoke state or approve/merge PRs.\n\n")
+		b.WriteString("**Mode:** Hub-hosted non-interactive (`aitown-hk`, `--auto`). You run inside an isolated ephemeral git worktree on the Hub with NO `sudo`, NO Docker group, NO Hub `.env` access, and NO Telegram token. Diagnose read-only via `--local` commands, open a PR on `housekeeper/<slug>` if a repo fix is needed, and NEVER mutate live Hub/Spoke state (no `aitown housekeeper ops` or `apply`; `apply --dry-run` is fine) or approve/merge PRs.\n\n")
 	case opts.LocalHub:
-		b.WriteString("**Mode:** Hub-hosted interactive (`aitown-hk`, tmux + `omp`). You have NO `sudo`, NO Docker group, NO Hub `.env` access, and NO Telegram token. Diagnose read-only via `--local` commands; for live Hub/Spoke mutations print the exact root cause and command for the operator to run over `ops` SSH. Open PRs on `housekeeper/<slug>` without approving or merging.\n\n")
+		b.WriteString("**Mode:** Hub-hosted interactive (`aitown-hk`, `omp`, directly or inside `hc`/`herdr`). You have NO `sudo`, NO Docker group, NO Hub `.env` access, and NO Telegram token. Diagnose read-only via `--local` commands. The only live mutations available are the fixed actions of `aitown housekeeper ops` and `aitown housekeeper apply`: run one only after the operator confirms it in this session. For anything else print the root cause and the exact command for the operator to run over `ops` SSH. Open PRs on `housekeeper/<slug>` without approving or merging.\n\n")
 	case opts.Auto:
 		b.WriteString("**Mode:** Non-interactive (`--auto`). Diagnose read-only, open a PR on a `housekeeper/<slug>` branch if a repo fix is needed, and NEVER mutate live Hub/Spoke VPS state or approve/merge PRs.\n\n")
 	default:
@@ -86,7 +86,7 @@ func BuildPrompt(opts PromptOptions) string {
 
 	b.WriteString("## Expected Deliverable\n")
 	if opts.LocalHub {
-		b.WriteString("1. Confirm the root cause using read-only local commands (`aitown housekeeper status --local --json`, `aitown housekeeper defects --local --json`, `aitown housekeeper logs <container> --local --tail 80`).\n")
+		b.WriteString("1. Confirm the root cause using read-only local commands (`aitown housekeeper status --local --json`, `aitown housekeeper defects --local --json`, `aitown housekeeper logs <container> --local --tail 80`, and `aitown housekeeper inspect boards|cards <board>|card <board> <id>|hermes-status|spoke-k8s ...|spoke-forge ...|spoke-ci --local`).\n")
 		b.WriteString("2. Do NOT attempt `ssh`, `sudo`, or direct Docker calls (they are blocked by isolation).\n")
 		b.WriteString("3. For a repository fix: branch `housekeeper/<short-slug>` (the root-owned `pre-push` hook only permits `refs/heads/housekeeper/*`), make the minimal fix + focused test, verify with `CGO_ENABLED=0 go vet ./...`, `CGO_ENABLED=0 go test ./...` (or targeted packages), `uv --directory factory run --frozen --extra dashboard --extra dev pytest tests` when Factory changed, and `aitown security audit --static --json`, push, and open a PR with `gh pr create` (**never approve or merge**).\n")
 		b.WriteString("4. Print the concise root cause, verification outputs, exact operator command for any live VPS recovery (if applicable), and PR URL (if opened) in your final output.\n")

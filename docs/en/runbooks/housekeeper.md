@@ -7,15 +7,16 @@ The Housekeeper ([ADR-0013](../adr/ADR-0013-factory-housekeeper.md)) runs **24/7
 ## Security Boundaries
 
 - **Account isolation:** `aitown-hk` uses `/usr/sbin/nologin`, belongs to no privileged group (`docker`/`sudo`/`ops`/`root`), and cannot read `/opt/aitown/hub/.env` or `/etc/sudoers.d/`.
-- **Read-only socket inspector:** All container health, Kanban defect reads, and redacted log tails go through `/run/aitown-hk-inspect/inspect.sock` (`0660 root:aitown-hk`), which allows only fixed read-only queries (`ps`, `health`, `spoke-health`, `defects`, `defect <id>`, `logs <container> [1..200]`) — zero mutating Docker verbs.
-- **Credential isolation:** `secrets/hub-housekeeper.sops.yaml` streams to `/opt/aitown/hub/housekeeper/.env` (`0600 root:root`). `aitown-housekeeper-bot.service` reads it via systemd `LoadCredential=housekeeper.env:/opt/aitown/hub/housekeeper/.env`. `buildOMPChildEnv` strips `TELEGRAM_BOT_TOKEN`, `CREDENTIALS_DIRECTORY`, `SOPS_AGE_KEY_FILE`, and `AITOWN_HOUSEKEEPER_APPLY_SOCK` before spawning `omp` or `git`.
+- **Read-only socket inspector:** All container health, Kanban defect reads, and redacted log tails go through `/run/aitown-hk-inspect/inspect.sock` (`0660 root:aitown-hk`), which allows only fixed read-only queries (`ps`, `health`, `spoke-health`, `defects`, `defect <id>`, `logs <container> [1..200]`, `boards`, `cards <board> [all]`, `card <board> <id>`, `hermes-status`, `spoke-k8s`, `spoke-forge`, `spoke-ci`) — zero mutating Docker verbs.
+- **Fixed-action ops socket:** `/run/aitown-hk-ops/ops.sock` (`0660 root:aitown-hk`) accepts only the actions listed under [Controlled operations](#controlled-operations). Operator confirmation before using it is a prompt rule, not a technical control (see [ADR-0013](../adr/ADR-0013-factory-housekeeper.md)).
+- **Credential isolation:** `secrets/hub-housekeeper.sops.yaml` streams to `/opt/aitown/hub/housekeeper/.env` (`0600 root:root`). `aitown-housekeeper-bot.service` reads it via systemd `LoadCredential=housekeeper.env:/opt/aitown/hub/housekeeper/.env`. `buildOMPChildEnv` strips `TELEGRAM_BOT_TOKEN`, `CREDENTIALS_DIRECTORY`, and `SOPS_AGE_KEY_FILE` before spawning `omp` or `git`; only the socket paths are forwarded.
 - **Fixed-action post-merge applier:** `/run/aitown-hk-apply/apply.sock` (`0660 root:aitown-hk`) is separate from the read-only inspector and accepts only zero-argument `plan` or `apply`. It fetches `origin/main` into `/var/lib/aitown/deploy-repo` (`0700 root:root`, never reading the agent repo), enforces fast-forward ancestry, `flock` + 60s cooldown, and fails closed on any Tier D change.
 - **Branch & PR-only enforcement:** A root-owned read-only `pre-push` hook blocks every push outside `refs/heads/housekeeper/*`. `aitown housekeeper setup` rejects GitHub PATs with `permissions.admin == true`. PRs are **never** approved or merged by the Housekeeper.
 - **Systemd sandboxing:** `NoNewPrivileges=yes`, `CapabilityBoundingSet=`, `ProtectSystem=strict`, `ProtectHome=yes`, `PrivateDevices=yes`, `PrivateTmp=yes`, `ProtectProc=invisible`, `RestrictSUIDSGID=yes`, `RestrictNamespaces=yes`, `MemoryMax=2560M`, `CPUQuota=100%`.
 
 ## Prerequisites
 
-- Hub converged with `hub_ops` Ansible role (installs checksum-verified `omp`, `gh`, `tmux`, shared read-only `go`/`uv`, `aitown-hk`, inspector socket, and systemd unit)
+- Hub converged with `hub_ops` Ansible role (installs checksum-verified `omp`, `gh`, `herdr`, `herdr-core`/`hc`, shared read-only `go`/`uv`, `aitown-hk`, inspector/ops/apply sockets, and systemd unit)
 - Dedicated `@BotFather` bot (never reuse the Hermes Factory bot token)
 - Optional fine-grained GitHub PAT scoped strictly to the repository (`Contents: Read/Write`, `Pull requests: Read/Write`, **no** Administration)
 
@@ -56,21 +57,48 @@ The Hub Housekeeper maintains its **own** isolated `omp` credential store under 
 ./bin/aitown housekeeper models find minimax
 ```
 
-`factory/config/housekeeper-omp.yaml` pins deterministic roles and mutual cross-provider fallbacks between `minimax-code` and `zai` only, stateless execution (`memory.backend: "off"`, `autolearn.enabled: false`, `prewalk.enabled: false`), and Hub-VPS hardening and resource limits (`browser`/`computer`/`fetch`/`web_search`/`lsp`/`eval.autoProvision`/`telemetry.otlpExportEnabled`/`task.isolation` disabled, `task.maxConcurrency: 2`, `task.workerThreads: 2`, `astGrep`/`astEdit`/`security`/`bash.gitGuard`/`bashInterceptor`/`edit.enforceSeenLines`/`tools.abortOnFabricatedResult` enabled, `compaction.enabled: true`).
+`factory/config/housekeeper-omp.yaml` pins deterministic roles and mutual cross-provider fallbacks between `minimax-code` and `zai` only, stateless execution (`memory.backend: "off"`, `autolearn.enabled: false`, `prewalk.enabled: false`), and Hub-VPS hardening and resource limits (`fetch`/`web_search` enabled; `browser`/`computer`/`lsp`/`eval.autoProvision`/`telemetry.otlpExportEnabled`/`task.isolation` disabled, `task.maxConcurrency: 2`, `task.workerThreads: 2`, `astGrep`/`astEdit`/`security`/`bash.gitGuard`/`bashInterceptor`/`edit.enforceSeenLines`/`tools.abortOnFabricatedResult` enabled, `compaction.enabled: true`).
 
 ## Direct Access (Workstation & Mobile, Even When Laptop Is Off)
 
 ```bash
-# Workstation: attach to the persistent Hub tmux + omp session
+# Workstation: attach to omp in the persistent hc terminal (detach with ctrl+\; survives SSH drops)
 ./bin/aitown housekeeper shell
+
+# omp directly on the SSH terminal, no multiplexer (omp flags go after `--`)
+./bin/aitown housekeeper omp
+./bin/aitown housekeeper omp -- --model zai/glm-5.4
+
+# Full Herdr TUI session
+./bin/aitown housekeeper shell --tui
 
 # Mobile / Orca SSH directly over Tailscale (no workstation required)
 ssh <hub-tailnet-host> -t "sudo /usr/local/sbin/aitown-housekeeper-shell"
 ```
 
+## Controlled Operations
+
+`inspect` is read-only; `ops` and `apply` mutate. On the workstation they go over SSH; inside `aitown-hk` add `--local`.
+
+```bash
+./bin/aitown housekeeper inspect boards
+./bin/aitown housekeeper inspect card factory <task-id>
+./bin/aitown housekeeper inspect spoke-k8s pods ci
+
+./bin/aitown housekeeper ops restart-hermes
+./bin/aitown housekeeper ops restart-service caddy
+./bin/aitown housekeeper ops kanban-action factory <task-id> unblock "note"
+./bin/aitown housekeeper ops kanban-switch factory
+./bin/aitown housekeeper ops sandbox-prune
+```
+
+`restart-service` accepts `hermes`, `sandbox-broker`, `sandbox-egress-proxy`, `hermes-egress-proxy`, `credential-gateway`, `caddy`, `vmagent`, `komodo-core` and `komodo-periphery`. `kanban-action` accepts `unblock`, `archive`, `approve_gate`, `promote` and `reopen` (sends a card in review back with requested changes). `ops apply-plan|apply` delegate to the applier below.
+
+After a Hub upgrade, a running `hc` terminal keeps its old environment: end it with `hc kill housekeeper` or reboot before the next `shell`.
+
 ## Specialist Skills
 
-Both `aitown housekeeper shell` and `/work` start `omp` with `--no-skills` and load strictly three focused skills from `skills/housekeeper/` (embedded in the CLI binary as fallback):
+`aitown housekeeper shell`, `aitown housekeeper omp` and `/work` all start `omp` with `--no-skills` and load strictly three focused skills from `skills/housekeeper/` (embedded in the CLI binary as fallback):
 - **`factory-triage`:** read-only diagnosis map across the 4 Factory failure planes (Sandbox/Broker/Egress, Governance/Kanban/Installer, Credential Gateway/Hermes, CI/Delivery/GitOps).
 - **`factory-fix-and-verify`:** security invariants, `internal/security/testdata/valid/` shadow fixture rule, low-RAM Hub verification commands, and mandatory Post-Merge Rollout tier in PR descriptions.
 - **`hub-incident-recovery`:** playbooks for stopped containers, missing `aitown/sandbox-base:1.0.0`, disk pressure, and Spoke health probe failures.
@@ -104,7 +132,10 @@ Sending `/start` (or plain text) opens an interactive panel with inline buttons 
 | CLI | Telegram Bot | Notes |
 |---|---|---|
 | `aitown housekeeper setup [--token-stdin] [--gh-token-stdin\|--no-gh-token] [--repo-url URL] [--chat-id ID] [--allowed-users IDS] [--apply] [--dry-run]` | *(configures Hub profile)* | Encrypts `secrets/hub-housekeeper.sops.yaml` and with `--apply` enables `aitown-housekeeper-bot.service` on Hub. |
-| `aitown housekeeper shell` | *(interactive Hub tmux+omp)* | Direct SSH/PTY access to the isolated Hub `omp` session. |
+| `aitown housekeeper shell [--direct\|--tui]` | *(interactive Hub `omp`)* | Persistent `hc` terminal; `--direct` runs plain `omp`, `--tui` opens Herdr. |
+| `aitown housekeeper omp [-- args...]` | *(interactive Hub `omp`)* | `omp` on the SSH PTY with no multiplexer. |
+| `aitown housekeeper inspect <cmd> [args...] [--local]` | *(CLI / omp tool)* | Read-only inspector commands. |
+| `aitown housekeeper ops <cmd> [args...] [--local]` | *(CLI / omp tool)* | Fixed-action Factory operations. |
 | `aitown housekeeper login [provider]` | *(Hub omp auth)* | Authenticates providers in `/var/lib/aitown-housekeeper/.omp/agent`. |
 | `aitown housekeeper models [args...]` | *(Hub omp catalog)* | Lists models available to the Hub Housekeeper. |
 | `aitown housekeeper status [--target hub\|spoke\|all] [--strict] [--local]` | `/status [hub\|spoke\|all]` | Remote SSH probes or local inspector socket probes (`--local` on Hub). |

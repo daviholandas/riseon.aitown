@@ -1,11 +1,11 @@
 ---
 name: hub-incident-recovery
-description: "Live Hub/Spoke operational incident playbook for stopped containers, missing sandbox images, disk pressure, and Spoke health failures. Always read-only inside `aitown-hk`; prints exact `ops` SSH commands for live mutations."
+description: "Live Hub/Spoke operational incident playbook for stopped containers, missing sandbox images, disk pressure, and Spoke health failures. Fixed-action recovery through `aitown housekeeper ops` after operator confirmation; `ops` SSH commands for everything else."
 ---
 
-# Hub Incident Recovery (Read-Only Diagnosis + Operator Commands)
+# Hub Incident Recovery (Diagnosis, Controlled Ops, Operator Commands)
 
-`aitown-hk` has zero `sudo`, zero Docker group, and zero SSH access. Never attempt live mutations or trigger `apply`. Diagnose read-only with `aitown housekeeper status|logs --local`, separate **live recovery** from **permanent repo fixes**, and print exact commands for the operator to run over `ops` SSH.
+`aitown-hk` has zero `sudo`, zero Docker group, and zero SSH access. Diagnose with `aitown housekeeper status|logs|inspect --local`. When a fixed action covers the recovery (`aitown housekeeper ops --local restart-hermes`, `restart-service <svc>`, `sandbox-prune`, or `aitown housekeeper apply --local`), ask the operator to confirm it and then run it; never do so in non-interactive runs. Otherwise print exact commands for the operator to run over `ops` SSH. Keep **live recovery** separate from **permanent repo fixes**.
 
 ## Playbooks
 
@@ -21,7 +21,8 @@ description: "Live Hub/Spoke operational incident playbook for stopped container
 
 ### 2. `aitown-hermes` Down or Stale Factory Plugins
 - Check logs: `aitown housekeeper logs aitown-hermes --local --tail 80`
-- Operator recovery / Factory convergence:
+- Controlled recovery: `aitown housekeeper ops --local restart-hermes`.
+- Operator fallback (`ops` SSH):
   ```bash
   sudo docker compose --env-file /opt/aitown/hub/.env -f /opt/aitown/hub/compose.yaml up -d --no-build --pull never --force-recreate --no-deps hermes-bootstrap
   sudo docker wait aitown-hermes-bootstrap
@@ -46,6 +47,7 @@ description: "Live Hub/Spoke operational incident playbook for stopped container
 - Provide the operator with targeted read-only Spoke checks (`./bin/aitown status --target spoke --json`, `./bin/aitown ssh --target spoke -- "sudo k3s kubectl get pods -A | grep -v Running"`).
 
 ### 6. Disk Pressure / Stale Workspaces
+- `aitown housekeeper ops --local sandbox-prune` removes stopped broker sandboxes.
 - If logs report `ENOSPC` / full cache, ask the operator to check `df -h`, `docker system df`, and prune stale `/var/lib/docker/volumes/aitown-hub_hermes-workspaces/_data/*` directories for closed cards.
 
 ## Output Format

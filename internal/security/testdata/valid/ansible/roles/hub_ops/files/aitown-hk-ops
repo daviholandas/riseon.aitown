@@ -1,0 +1,192 @@
+#!/usr/bin/env bash
+# aitown-hk-ops: fixed-action Factory operations for the unprivileged `aitown-hk` Housekeeper account.
+# Invoked via systemd socket activation (`--stdio`) or by root with explicit arguments.
+# Every action and argument is allowlisted and regex-validated here; there is no free-form command path.
+# stdout is one JSON document; subcommand logs go to stderr (journald).
+set -euo pipefail
+umask 077
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+OPT_REPO="/opt/aitown"
+STATE_DIR="/var/lib/aitown/apply-state"
+LOCK_FILE="${STATE_DIR}/apply.lock"
+APPLY_BIN="/usr/local/sbin/aitown-hk-apply"
+COMPOSE=(/usr/bin/docker compose --env-file "${OPT_REPO}/hub/.env" -f "${OPT_REPO}/hub/compose.yaml")
+BOARD_RE='^[a-z0-9][a-z0-9_-]{0,63}$'
+TASK_ID_RE='^[A-Za-z0-9_-]{2,64}$'
+NOTE_B64_RE='^[A-Za-z0-9+/]{2,2800}={0,2}$'
+REPORTED=0
+
+# Runs inside aitown-hermes. It is a constant: arguments arrive only as JSON on stdin.
+read -r -d '' KANBAN_PY <<'PY' || true
+import base64, json, sys
+sys.path.append("/opt/aitown/factory/plugin")
+import control_panel as cp
+
+req = json.load(sys.stdin)
+try:
+    ctx = cp.FactoryContext()
+    if req["op"] == "switch":
+        res = cp.switch_board(ctx, req["board"])
+    else:
+        note = None
+        if req["note_b64"]:
+            note = base64.b64decode(req["note_b64"], validate=True).decode("utf-8")
+        # The plugin has no `reopen` transition: sending a card back from review is `request_changes`.
+        action = "request_changes" if req["action"] == "reopen" else req["action"]
+        res = cp.transition_card(ctx, task_id=req["task_id"], action=action, note=note,
+                                 board=req["board"], actor="housekeeper")
+    print(json.dumps({"status": "ok", "result": res}, default=str))
+except Exception as exc:
+    print(json.dumps({"status": "error", "detail": f"{type(exc).__name__}: {exc}"}))
+    sys.exit(1)
+PY
+
+on_exit() {
+  local rc=$?
+  if (( rc != 0 && REPORTED == 0 )); then
+    printf '{"status":"error","detail":"ops action failed (see journalctl -u aitown-hk-ops@*)"}\n'
+  fi
+}
+trap on_exit EXIT
+
+die() {
+  REPORTED=1
+  jq -nc --arg detail "$1" '{status: "error", detail: $detail}'
+  exit "${2:-1}"
+}
+
+ok() {
+  jq -nc --arg action "$1" --arg detail "$2" '{status: "ok", action: $action, detail: $detail}'
+}
+
+# Shares the applier's lock so a restart never races a rollout.
+take_lock() {
+  install -d -m 0700 -o root -g root "$STATE_DIR"
+  exec 9>"$LOCK_FILE"
+  flock -n 9 || die "another apply or restart is already running"
+}
+
+cmd_restart_hermes() {
+  take_lock
+  "${COMPOSE[@]}" up -d --no-build --pull never --force-recreate --no-deps hermes-bootstrap >&2
+  local rc
+  rc="$(/usr/bin/docker wait aitown-hermes-bootstrap)"
+  if [[ "$rc" != "0" ]]; then
+    /usr/bin/docker logs --tail 60 aitown-hermes-bootstrap >&2 || true
+    die "hermes-bootstrap exited with status ${rc}"
+  fi
+  "${COMPOSE[@]}" up -d --no-build --pull never --force-recreate --no-deps hermes >&2
+  sleep 3
+  /usr/bin/docker exec aitown-hermes python3 /opt/aitown/factory/scripts/install_profiles.py check --hermes-home /var/lib/aitown/hermes-home >&2
+  ok restart-hermes "recreated hermes-bootstrap and hermes; install_profiles check passed"
+}
+
+cmd_restart_service() {
+  local svc="$1"
+  case "$svc" in
+    hermes|sandbox-broker|sandbox-egress-proxy|hermes-egress-proxy|credential-gateway|caddy|vmagent|komodo-core|komodo-periphery) ;;
+    *) die "service not allowed" 2 ;;
+  esac
+  take_lock
+  "${COMPOSE[@]}" restart --no-deps "$svc" >&2
+  ok restart-service "restarted ${svc}"
+}
+
+run_kanban_python() {
+  local payload="$1" out rc=0
+  out="$(printf '%s' "$payload" | /usr/bin/docker exec -i aitown-hermes python3 -c "$KANBAN_PY")" || rc=$?
+  out="$(tail -n 1 <<<"$out")"
+  jq -e . >/dev/null 2>&1 <<<"$out" || die "kanban helper returned no result"
+  REPORTED=1
+  printf '%s\n' "$out"
+  return "$rc"
+}
+
+cmd_kanban_action() {
+  local board="$1" task="$2" action="$3" note="${4:-}"
+  [[ "$board" =~ $BOARD_RE ]] || die "invalid board slug" 2
+  [[ "$task" =~ $TASK_ID_RE ]] || die "invalid task id" 2
+  case "$action" in
+    unblock|archive|approve_gate|promote|reopen) ;;
+    *) die "kanban action not allowed" 2 ;;
+  esac
+  if [[ -n "$note" ]] && ! [[ "$note" =~ $NOTE_B64_RE ]]; then
+    die "note must be base64 (at most 2800 characters)" 2
+  fi
+  run_kanban_python "$(jq -nc --arg board "$board" --arg task_id "$task" --arg action "$action" --arg note_b64 "$note" \
+    '{op: "action", board: $board, task_id: $task_id, action: $action, note_b64: $note_b64}')"
+}
+
+cmd_kanban_switch() {
+  local board="$1"
+  [[ "$board" =~ $BOARD_RE ]] || die "invalid board slug" 2
+  run_kanban_python "$(jq -nc --arg board "$board" '{op: "switch", board: $board}')"
+}
+
+# Only stopped broker-owned sandboxes; `docker rm` without --force refuses a running container.
+cmd_sandbox_prune() {
+  local -a ids=()
+  local listed
+  listed="$(/usr/bin/docker ps -aq --filter label=aitown.io/managed-by=sandbox-broker --filter status=exited --filter status=dead)"
+  if [[ -n "$listed" ]]; then
+    mapfile -t ids <<<"$listed"
+    /usr/bin/docker rm "${ids[@]}" >&2
+  fi
+  ok sandbox-prune "removed ${#ids[@]} stopped sandbox container(s)"
+}
+
+delegate_apply() {
+  REPORTED=1
+  exec "$APPLY_BIN" "$1"
+}
+
+dispatch() {
+  local action="${1:-}"
+  shift || true
+  case "$action" in
+    restart-hermes)
+      [[ $# -eq 0 ]] || die "unexpected arguments" 2
+      cmd_restart_hermes
+      ;;
+    restart-service)
+      [[ $# -eq 1 ]] || die "restart-service requires <service>" 2
+      cmd_restart_service "$1"
+      ;;
+    kanban-action)
+      [[ $# -ge 3 && $# -le 4 ]] || die "kanban-action requires <board> <task-id> <action> [base64-note]" 2
+      cmd_kanban_action "$@"
+      ;;
+    kanban-switch)
+      [[ $# -eq 1 ]] || die "kanban-switch requires <board>" 2
+      cmd_kanban_switch "$1"
+      ;;
+    sandbox-prune)
+      [[ $# -eq 0 ]] || die "unexpected arguments" 2
+      cmd_sandbox_prune
+      ;;
+    apply-plan)
+      [[ $# -eq 0 ]] || die "unexpected arguments" 2
+      delegate_apply plan
+      ;;
+    apply)
+      [[ $# -eq 0 ]] || die "unexpected arguments" 2
+      delegate_apply apply
+      ;;
+    *)
+      die "unsupported ops command" 2
+      ;;
+  esac
+}
+
+if [[ "${1:-}" == "--stdio" ]]; then
+  line=""
+  IFS= read -r -t 5 -n 4096 line || die "empty or timed-out request" 2
+  line="${line%$'\r'}"
+  [[ -n "$line" ]] || die "empty request" 2
+  read -r -a argv <<< "$line"
+  [[ ${#argv[@]} -ge 1 && ${#argv[@]} -le 5 ]] || die "invalid request length" 2
+  dispatch "${argv[@]}"
+else
+  dispatch "$@"
+fi

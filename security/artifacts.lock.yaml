@@ -68,4 +68,16 @@ artifacts:
     url: "https://github.com/can1357/oh-my-pi/releases/download/v19.8.6/omp-linux-x64"
     sha256: "db61442cb892ff15771242432255121a56adc16f8204dbe0f4fd8dc042e36d14"
 
+  # Terminal tooling for the Hub-hosted Housekeeper (ADR-0013): `herdr` is the full TUI; `herdr-core` (`hc`) keeps
+  # the persistent omp session alive across SSH disconnects.
+  - name: herdr
+    version: "0.9.5"
+    url: "https://github.com/herdrdev/herdr/releases/download/v0.9.5/herdr-linux-x86_64"
+    sha256: "14d9e8bc8b4a9e0118d77c32266f76d461f09b40342eb23752960bd89f59929d"
+
+  - name: herdr-core
+    version: "0.1.23"
+    url: "https://releases.herdr.dev/core/0.1.23/herdr-core-linux-x86_64.tar.gz"
+    sha256: "c2779a183d8dae5183e08a3492b7fcb24e95d5da26386428365a884a9c02066d"
+
 blocked: []

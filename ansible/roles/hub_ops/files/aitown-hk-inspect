@@ -9,12 +9,20 @@ export PATH="/usr/sbin:/usr/bin:/sbin:/bin"
 FACTORY_VOLUME="aitown-hub_hermes-home"
 FACTORY_KANBAN_REL="kanban/boards/factory/kanban.db"
 HUB_ENV_FILE="${AITOWN_HUB_ENV_FILE:-/opt/aitown/hub/.env}"
+HERMES_ENV_FILE="${AITOWN_HERMES_ENV_FILE:-/opt/aitown/hub/hermes/.env}"
+WORKSPACES_VOLUME="aitown-hub_hermes-workspaces"
+REVISION_FILE="/opt/aitown/.aitown-revision"
+GATEWAY_CONTAINER="aitown-credential-gateway"
+GATEWAY_NETWORK="aitown-hermes-net"
+BOARD_RE='^[a-z0-9][a-z0-9_-]{0,63}$'
+TASK_ID_RE='^[A-Za-z0-9_-]{2,64}$'
+REPO_NAME_RE='^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}/[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$'
 
 read_env_value() {
-  local key="$1"
-  [[ -r "$HUB_ENV_FILE" ]] || return 0
+  local key="$1" file="${2:-$HUB_ENV_FILE}"
+  [[ -r "$file" ]] || return 0
   local line
-  line="$(grep -E "^${key}=" "$HUB_ENV_FILE" 2>/dev/null | tail -n1 || true)"
+  line="$(grep -E "^${key}=" "$file" 2>/dev/null | tail -n1 || true)"
   [[ -n "$line" ]] || return 0
   line="${line#"${key}="}"
   # Strip matching surrounding quotes without eval.
@@ -130,7 +138,7 @@ cmd_defects() {
   if [[ -z "$out" ]]; then
     printf '[]\n'
   else
-    printf '%s\n' "$out"
+    printf '%s\n' "$out" | redact_stream
   fi
 }
 
@@ -148,7 +156,7 @@ cmd_defect() {
   local tasks comments
   tasks="$(sqlite3 -json "file:${db}?mode=ro" "SELECT id, status, priority, title, COALESCE(body,'') AS body, created_at, COALESCE(last_failure_error,'') AS last_failure_error FROM tasks WHERE id='${id}' LIMIT 1;")"
   comments="$(sqlite3 -json "file:${db}?mode=ro" "SELECT author, body, created_at FROM (SELECT id, author, body, created_at FROM task_comments WHERE task_id='${id}' ORDER BY created_at DESC, id DESC LIMIT 10) ORDER BY created_at ASC, id ASC;")"
-  printf '%s\n---COMMENTS---\n%s\n' "${tasks:-[]}" "${comments:-[]}"
+  printf '%s\n---COMMENTS---\n%s\n' "${tasks:-[]}" "${comments:-[]}" | redact_stream
 }
 
 cmd_logs() {
@@ -163,6 +171,242 @@ cmd_logs() {
     exit 2
   fi
   docker logs --tail "$lines" "$container" 2>&1 | redact_stream
+}
+
+fail() {
+  echo "error: $1"
+  exit "${2:-1}"
+}
+
+volume_mountpoint() {
+  local mp
+  mp="$(docker volume inspect "$1" --format '{{.Mountpoint}}' 2>/dev/null || true)"
+  [[ -n "$mp" && -d "$mp" ]] || return 1
+  realpath -e -- "$mp"
+}
+
+# Hermes can write inside its volume, so a path is only read when it resolves inside that volume
+# (a planted symlink must not make this root process open a host file).
+contained_file() {
+  local root="$1" path="$2" real
+  real="$(realpath -e -- "$path" 2>/dev/null)" || return 1
+  [[ "$real" == "$root"/* && -f "$real" ]] || return 1
+  printf '%s' "$real"
+}
+
+board_db() {
+  local mp="$1" board="$2"
+  if [[ "$board" == "default" ]]; then
+    contained_file "$mp" "${mp}/kanban.db" || contained_file "$mp" "${mp}/kanban/kanban.db"
+  else
+    contained_file "$mp" "${mp}/kanban/boards/${board}/kanban.db"
+  fi
+}
+
+active_board() {
+  local mp="$1" file board=""
+  if file="$(contained_file "$mp" "${mp}/kanban/current")"; then
+    board="$(head -c 80 -- "$file" | tr -d '[:space:]')"
+  fi
+  [[ "$board" =~ $BOARD_RE ]] || board="default"
+  printf '%s' "$board"
+}
+
+ro_query() {
+  sqlite3 -json "file:${1}?mode=ro" "$2"
+}
+
+require_board_db() {
+  local board="$1" mp
+  [[ "$board" =~ $BOARD_RE ]] || fail "invalid board slug" 2
+  mp="$(volume_mountpoint "$FACTORY_VOLUME")" || fail "factory volume not found"
+  board_db "$mp" "$board" || fail "board database not found"
+}
+
+cmd_boards() {
+  local mp active db slug dir rows
+  mp="$(volume_mountpoint "$FACTORY_VOLUME")" || { printf '[]\n'; return 0; }
+  active="$(active_board "$mp")"
+  {
+    local -a slugs=(default)
+    for dir in "$mp"/kanban/boards/*/; do
+      [[ -d "$dir" ]] || continue
+      slug="$(basename -- "$dir")"
+      [[ "$slug" =~ $BOARD_RE && "$slug" != "default" ]] && slugs+=("$slug")
+    done
+    for slug in "${slugs[@]}"; do
+      db="$(board_db "$mp" "$slug")" || continue
+      # An unreadable board reports `counts: null`, not an empty board.
+      if rows="$(ro_query "$db" "SELECT status, COUNT(*) AS n FROM tasks GROUP BY status;")"; then
+        rows="${rows:-[]}"
+      else
+        rows="null"
+      fi
+      printf '%s' "$rows" | jq -c --arg slug "$slug" --arg active "$active" \
+        '{slug: $slug, active: ($slug == $active), counts: (if . == null then null else (map({(.status): .n}) | add // {}) end)}'
+    done
+  } | jq -s . | redact_stream
+}
+
+cmd_cards() {
+  local board="$1" include_all="${2:-}" db out
+  local where="WHERE status NOT IN ('done','archived')"
+  if [[ "$include_all" == "all" ]]; then
+    where=""
+  elif [[ -n "$include_all" ]]; then
+    fail "invalid cards argument" 2
+  fi
+  db="$(require_board_db "$board")" || { printf '%s\n' "$db"; exit 1; }
+  out="$(ro_query "$db" "SELECT id, status, priority, title, COALESCE(assignee,'') AS assignee, created_at, COALESCE(last_failure_error,'') AS last_failure_error FROM tasks ${where} ORDER BY priority ASC, created_at DESC LIMIT 200;")"
+  printf '%s\n' "${out:-[]}" | redact_stream
+}
+
+# Latest rows of an optional per-task table ([] when this Hermes schema does not have it).
+optional_rows() {
+  local db="$1" table="$2" id="$3" out=""
+  if [[ -n "$(ro_query "$db" "SELECT name FROM sqlite_master WHERE type='table' AND name='${table}';")" ]]; then
+    out="$(ro_query "$db" "SELECT * FROM ${table} WHERE task_id='${id}' ORDER BY rowid DESC LIMIT 20;" 2>/dev/null || true)"
+  fi
+  printf '%s' "${out:-[]}"
+}
+
+cmd_card() {
+  local board="$1" id="$2" db task comments runs events
+  [[ "$id" =~ $TASK_ID_RE ]] || fail "invalid card id" 2
+  db="$(require_board_db "$board")" || { printf '%s\n' "$db"; exit 1; }
+  task="$(ro_query "$db" "SELECT * FROM tasks WHERE id='${id}' LIMIT 1;")"
+  [[ -n "$task" ]] || fail "card not found"
+  comments="$(optional_rows "$db" task_comments "$id")"
+  runs="$(optional_rows "$db" task_runs "$id")"
+  events="$(optional_rows "$db" task_events "$id")"
+  jq -n --arg board "$board" \
+    --slurpfile task <(printf '%s' "$task") --slurpfile comments <(printf '%s' "$comments") \
+    --slurpfile runs <(printf '%s' "$runs") --slurpfile events <(printf '%s' "$events") \
+    '{board: $board, task: $task[0][0], comments: $comments[0], runs: $runs[0], events: $events[0]}' | redact_stream
+}
+
+list_dir_names() {
+  local root="$1"
+  [[ -d "$root" ]] || return 0
+  find "$root" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort | head -n 200
+}
+
+cmd_hermes_status() {
+  local mp="" ws="" revision="" active="default"
+  if [[ -r "$REVISION_FILE" ]]; then
+    revision="$(tr -d '[:space:]' < "$REVISION_FILE" | head -c 64)"
+  fi
+  mp="$(volume_mountpoint "$FACTORY_VOLUME")" || mp=""
+  ws="$(volume_mountpoint "$WORKSPACES_VOLUME")" || ws=""
+  [[ -z "$mp" ]] || active="$(active_board "$mp")"
+  # `${mp:+...}` keeps a missing volume from listing host directories.
+  jq -n --arg revision "$revision" --arg active "$active" \
+    --arg profiles "$(list_dir_names "${mp:+${mp}/profiles}")" \
+    --arg workspaces "$(list_dir_names "$ws")" \
+    '{revision: $revision, active_board: $active,
+      profiles: ($profiles | split("\n") | map(select(length > 0))),
+      workspaces: ($workspaces | split("\n") | map(select(length > 0)))}' | redact_stream
+}
+
+# GET through the credential gateway on its internal container IP (read-only `docker inspect`, no exec). The
+# gateway injects the Spoke credential and enforces its own path and method allowlist.
+gateway_get() {
+  local path="$1" ip
+  ip="$(docker inspect --type container "$GATEWAY_CONTAINER" 2>/dev/null \
+    | jq -r --arg net "$GATEWAY_NETWORK" '.[0].NetworkSettings.Networks[$net].IPAddress // empty' || true)"
+  [[ "$ip" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || return 1
+  curl -fsS --noproxy '*' --max-time 10 --max-filesize 8388608 "http://${ip}:8080${path}"
+}
+
+# Projections keep only summary fields: full Kubernetes objects can carry env values and annotations.
+JQ_APPS='[.items[] | {name: .metadata.name, sync: .status.sync.status, health: .status.health.status, revision: .status.sync.revision, message: .status.operationState.message}]'
+JQ_PODS='[.items[] | {name: .metadata.name, phase: .status.phase, restarts: ([.status.containerStatuses[]?.restartCount] | add // 0), ready: ([.status.containerStatuses[]?.ready] | all), reasons: [.status.containerStatuses[]? | (.state.waiting.reason // .state.terminated.reason // empty)]}]'
+JQ_EVENTS='[.items[] | {type, reason, message, count, object: ((.involvedObject.kind // "") + "/" + (.involvedObject.name // "")), last: (.lastTimestamp // .eventTime // .metadata.creationTimestamp)}] | sort_by(.last) | reverse | .[:100]'
+JQ_CRONJOBS='[.items[] | {name: .metadata.name, schedule: .spec.schedule, suspend: .spec.suspend, last_schedule: .status.lastScheduleTime, last_success: .status.lastSuccessfulTime}]'
+JQ_JOBS='[.items[] | {name: .metadata.name, active: (.status.active // 0), succeeded: (.status.succeeded // 0), failed: (.status.failed // 0), started: .status.startTime, completed: .status.completionTime}]'
+
+kube_list() {
+  local path="$1" filter="$2" raw
+  raw="$(gateway_get "/kube${path}?limit=200")" || return 1
+  printf '%s' "$raw" | jq -c "$filter"
+}
+
+cmd_spoke_k8s() {
+  local resource="$1" ns="${2:-}"
+  case "$resource" in
+    apps)
+      [[ -z "$ns" ]] || fail "apps takes no namespace" 2
+      kube_list /apis/argoproj.io/v1alpha1/namespaces/argocd/applications "$JQ_APPS" | redact_stream \
+        || fail "spoke query failed"
+      ;;
+    renovate)
+      [[ -z "$ns" ]] || fail "renovate takes no namespace" 2
+      local cronjobs jobs pods events
+      cronjobs="$(kube_list /apis/batch/v1/namespaces/renovate/cronjobs "$JQ_CRONJOBS")" || fail "spoke query failed"
+      jobs="$(kube_list /apis/batch/v1/namespaces/renovate/jobs "$JQ_JOBS")" || fail "spoke query failed"
+      pods="$(kube_list /api/v1/namespaces/renovate/pods "$JQ_PODS")" || fail "spoke query failed"
+      events="$(kube_list /api/v1/namespaces/renovate/events "$JQ_EVENTS")" || fail "spoke query failed"
+      jq -n --slurpfile cronjobs <(printf '%s' "$cronjobs") --slurpfile jobs <(printf '%s' "$jobs") \
+        --slurpfile pods <(printf '%s' "$pods") --slurpfile events <(printf '%s' "$events") \
+        '{cronjobs: $cronjobs[0], jobs: $jobs[0], pods: $pods[0], events: $events[0]}' | redact_stream
+      ;;
+    pods|events)
+      [[ "$ns" =~ ^(argocd|forge|ci|monitoring|renovate|products)$ ]] || fail "namespace not allowed" 2
+      local filter="$JQ_PODS"
+      [[ "$resource" == "pods" ]] || filter="$JQ_EVENTS"
+      kube_list "/api/v1/namespaces/${ns}/${resource}" "$filter" | redact_stream || fail "spoke query failed"
+      ;;
+    *)
+      fail "unsupported spoke-k8s resource" 2
+      ;;
+  esac
+}
+
+# The Forgejo token stays root-side: it is passed to curl on stdin, never on argv.
+forge_get() {
+  local path="$1" base token domain
+  token="$(read_env_value AITOWN_FORGEJO_LEAD_TOKEN "$HERMES_ENV_FILE")"
+  [[ "$token" =~ ^[A-Za-z0-9_.-]+$ ]] || return 1
+  base="$(read_env_value AITOWN_FORGEJO_URL)"
+  if [[ -z "$base" ]]; then
+    domain="$(read_env_value INTERNAL_DOMAIN)"
+    [[ -n "$domain" ]] || return 1
+    base="https://forge.${domain}"
+  fi
+  [[ "$base" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?/?$ ]] || return 1
+  printf 'header = "Authorization: token %s"\n' "$token" \
+    | curl --config - -fsS --max-time 10 --max-filesize 8388608 "${base%/}${path}"
+}
+
+cmd_spoke_forge() {
+  local what="$1" repo="${2:-}" raw
+  local jq_pulls='[.[] | {repo: .repository.full_name, number, title, state, author: .user.login, head: .head.ref, updated_at, url: .html_url}]'
+  case "$what" in
+    repos)
+      [[ -z "$repo" ]] || fail "repos takes no repository" 2
+      raw="$(forge_get "/api/v1/repos/search?limit=50")" || fail "forge query failed"
+      printf '%s' "$raw" | jq -c '[.data[] | {name: .full_name, private, default_branch, open_prs: .open_pr_counter, open_issues: .open_issues_count, updated_at}]' | redact_stream
+      ;;
+    pulls)
+      local path="/api/v1/repos/issues/search?type=pulls&state=open&limit=50"
+      if [[ -n "$repo" ]]; then
+        [[ "$repo" =~ $REPO_NAME_RE && "$repo" != *..* ]] || fail "invalid repository" 2
+        path="/api/v1/repos/${repo}/pulls?state=open&limit=50"
+      fi
+      raw="$(forge_get "$path")" || fail "forge query failed"
+      printf '%s' "$raw" | jq -c "$jq_pulls" | redact_stream
+      ;;
+    *)
+      fail "unsupported spoke-forge query" 2
+      ;;
+  esac
+}
+
+cmd_spoke_ci() {
+  local raw
+  # /api/repos needs a Woodpecker admin token; /api/user/repos serves a regular one.
+  raw="$(gateway_get /woodpecker/api/repos 2>/dev/null || gateway_get /woodpecker/api/user/repos)" || fail "ci query failed"
+  printf '%s' "$raw" | jq -c '[.[] | {name: .full_name, active, default_branch}]' | redact_stream
 }
 
 dispatch() {
@@ -192,6 +436,34 @@ dispatch() {
     logs)
       [[ $# -ge 1 && $# -le 2 ]] || { echo "error: logs requires <container> [lines]"; exit 2; }
       cmd_logs "$1" "${2:-80}"
+      ;;
+    boards)
+      [[ $# -eq 0 ]] || { echo "error: unexpected arguments"; exit 2; }
+      cmd_boards
+      ;;
+    cards)
+      [[ $# -ge 1 && $# -le 2 ]] || { echo "error: cards requires <board> [all]"; exit 2; }
+      cmd_cards "$1" "${2:-}"
+      ;;
+    card)
+      [[ $# -eq 2 ]] || { echo "error: card requires <board> <id>"; exit 2; }
+      cmd_card "$1" "$2"
+      ;;
+    hermes-status)
+      [[ $# -eq 0 ]] || { echo "error: unexpected arguments"; exit 2; }
+      cmd_hermes_status
+      ;;
+    spoke-k8s)
+      [[ $# -ge 1 && $# -le 2 ]] || { echo "error: spoke-k8s requires <resource> [namespace]"; exit 2; }
+      cmd_spoke_k8s "$1" "${2:-}"
+      ;;
+    spoke-forge)
+      [[ $# -ge 1 && $# -le 2 ]] || { echo "error: spoke-forge requires <repos|pulls> [repo]"; exit 2; }
+      cmd_spoke_forge "$1" "${2:-}"
+      ;;
+    spoke-ci)
+      [[ $# -eq 0 ]] || { echo "error: unexpected arguments"; exit 2; }
+      cmd_spoke_ci
       ;;
     *)
       echo "error: unsupported inspect command"

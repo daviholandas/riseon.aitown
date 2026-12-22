@@ -41,7 +41,6 @@ func TestBuildOMPChildEnvScrubsSecrets(t *testing.T) {
 		"TELEGRAM_BOT_TOKEN",
 		"CREDENTIALS_DIRECTORY",
 		"SOPS_AGE_KEY_FILE",
-		"AITOWN_HOUSEKEEPER_APPLY_SOCK",
 		"RANDOM_API_KEY",
 		botTok,
 	} {
@@ -51,6 +50,8 @@ func TestBuildOMPChildEnvScrubsSecrets(t *testing.T) {
 	}
 	for _, want := range []string{
 		"HOME=/var/lib/aitown-housekeeper",
+		"AITOWN_HOUSEKEEPER_OPS_SOCK=" + housekeeper.DefaultOpsSockPath,
+		"AITOWN_HOUSEKEEPER_APPLY_SOCK=" + housekeeper.DefaultApplySockPath,
 		"USER=aitown-hk",
 		"AITOWN_HOUSEKEEPER_LOCAL=1",
 		"GH_TOKEN=" + ghTok,
@@ -298,7 +299,7 @@ func TestHousekeeperOpsDelegationLogsAndLocalWork(t *testing.T) {
 			t.Fatalf("expected --skill %s in omp args: %v", sk, ompArgs)
 		}
 	}
-	if strings.Contains(strings.Join(ompEnv, "\n"), "TELEGRAM_BOT_TOKEN") || strings.Contains(strings.Join(ompEnv, "\n"), "CREDENTIALS_DIRECTORY") || strings.Contains(strings.Join(ompEnv, "\n"), "AITOWN_HOUSEKEEPER_APPLY_SOCK") {
+	if strings.Contains(strings.Join(ompEnv, "\n"), "TELEGRAM_BOT_TOKEN") || strings.Contains(strings.Join(ompEnv, "\n"), "CREDENTIALS_DIRECTORY") || strings.Contains(strings.Join(ompEnv, "\n"), "SOPS_AGE_KEY_FILE") {
 		t.Fatalf("omp env leaked secret vars: %v", ompEnv)
 	}
 
@@ -528,5 +529,66 @@ func TestHousekeeperOpsStatusBotGuardsAndSetup(t *testing.T) {
 	cmd.SetArgs([]string{"setup", "--token-stdin", "--no-gh-token"})
 	if err := cmd.Execute(); err == nil {
 		t.Fatal("expected Hermes bot token reuse rejected")
+	}
+}
+
+func TestHousekeeperOMPShellInspectAndOpsCommands(t *testing.T) {
+	saved := hkOps
+	t.Cleanup(func() { hkOps = saved })
+	var interactive []string
+	var remoteOps, remoteInspect [][]string
+	hkOps = hkOpsDeps{
+		loadClient: func() (*sshx.Client, string, error) { return &sshx.Client{}, "", nil },
+		execInteractiveSSH: func(_ context.Context, _ *sshx.Client, remote string) error {
+			interactive = append(interactive, remote)
+			return nil
+		},
+		fetchRemoteOps: func(_ context.Context, _ *sshx.Client, args []string) (string, error) {
+			remoteOps = append(remoteOps, args)
+			return `{"status":"ok"}`, nil
+		},
+		fetchRemoteInspect: func(_ context.Context, _ *sshx.Client, args []string) (string, error) {
+			remoteInspect = append(remoteInspect, args)
+			return "[]", nil
+		},
+		getenv: func(string) string { return "" },
+	}
+	run := func(args ...string) error {
+		cmd := housekeeperOpsCommand()
+		cmd.SetOut(&bytes.Buffer{})
+		cmd.SetErr(&bytes.Buffer{})
+		cmd.SetArgs(args)
+		return cmd.Execute()
+	}
+	for _, args := range [][]string{
+		{"shell"}, {"shell", "--direct"}, {"shell", "--tui"}, {"omp", "--", "-p", "it's broken"},
+		{"ops", "kanban-action", "factory", "t_1", "unblock", "go ahead"}, {"inspect", "cards", "factory"},
+	} {
+		if err := run(args...); err != nil {
+			t.Fatalf("%q: %v", args, err)
+		}
+	}
+	want := []string{
+		hubHousekeeperShellCmd,
+		hubHousekeeperShellCmd + " omp",
+		hubHousekeeperShellCmd + " herdr",
+		hubHousekeeperShellCmd + ` omp '-p' 'it'\''s broken'`,
+	}
+	if strings.Join(interactive, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("interactive commands:\n%q\nwant:\n%q", interactive, want)
+	}
+	if len(remoteOps) != 1 || remoteOps[0][4] != "Z28gYWhlYWQ=" {
+		t.Fatalf("expected base64 note, got %q", remoteOps)
+	}
+	if len(remoteInspect) != 1 {
+		t.Fatalf("unexpected inspect calls %q", remoteInspect)
+	}
+	for _, args := range [][]string{
+		{"shell", "--direct", "--tui"}, {"omp", "--", "a\nb"}, {"ops", "restart-service", "headscale"},
+		{"inspect", "spoke-k8s", "secrets"},
+	} {
+		if err := run(args...); err == nil {
+			t.Errorf("expected %q rejected", args)
+		}
 	}
 }

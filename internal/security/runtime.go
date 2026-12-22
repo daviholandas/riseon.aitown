@@ -193,7 +193,7 @@ set -f
 		},
 		{
 			id:    "housekeeper",
-			title: "Hub Housekeeper aitown-hk account, read-only inspector socket, and systemd hardening",
+			title: "Hub Housekeeper aitown-hk account, inspector and ops sockets, herdr/hc, and systemd hardening",
 			body: `id aitown-hk >/dev/null 2>&1 || exit 1
 groups=$(id -nG aitown-hk) || exit 1
 ! printf '%s\n' "$groups" | tr ' ' '\n' | grep -Ex '(docker|sudo|ops|root)' >/dev/null || exit 1
@@ -210,6 +210,10 @@ sudo -n systemctl is-active --quiet aitown-hk-inspect.socket || exit 1
 [ "$(sudo -n stat -c '%a %U:%G' /run/aitown-hk-inspect/inspect.sock)" = "660 root:aitown-hk" ] || exit 1
 sudo -n systemctl is-active --quiet aitown-hk-apply.socket || exit 1
 [ "$(sudo -n stat -c '%a %U:%G' /run/aitown-hk-apply/apply.sock)" = "660 root:aitown-hk" ] || exit 1
+sudo -n systemctl is-active --quiet aitown-hk-ops.socket || exit 1
+[ "$(sudo -n stat -c '%a %U:%G' /run/aitown-hk-ops/ops.sock)" = "660 root:aitown-hk" ] || exit 1
+[ -x /usr/local/bin/herdr ] || exit 1
+[ -x /usr/local/bin/hc ] || exit 1
 if sudo -n systemctl is-active --quiet aitown-housekeeper-bot.service; then
   [ "$(sudo -n systemctl show -p NoNewPrivileges --value aitown-housekeeper-bot.service)" = "yes" ] || exit 1
   [ "$(sudo -n systemctl show -p ProtectSystem --value aitown-housekeeper-bot.service)" = "strict" ] || exit 1

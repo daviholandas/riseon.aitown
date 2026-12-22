@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -849,6 +850,74 @@ func asListStrings(v any) []string {
 	return out
 }
 
+var (
+	housekeeperArtifacts = []string{"omp", "gh", "herdr", "herdr-core"}
+
+	opsForbiddenREs = []*regexp.Regexp{
+		regexp.MustCompile(`\bdocker\b[^;|&]*\s(run|create)(\s|$)`),
+		regexp.MustCompile(`COMPOSE\[@\]\}"?[^;|&]*\s(run|create|exec)(\s|$)`),
+		regexp.MustCompile(`\beval\b`),
+		regexp.MustCompile(`\b(ba)?sh\s+-c\b`),
+		regexp.MustCompile(`headscale`),
+	}
+)
+
+// shellCode drops comment lines and joins backslash continuations of a shell script.
+func shellCode(raw string) []string {
+	var out []string
+	for _, line := range strings.Split(strings.ReplaceAll(raw, "\\\n", " "), "\n") {
+		if trimmed := strings.TrimSpace(line); trimmed != "" && !strings.HasPrefix(trimmed, "#") {
+			out = append(out, trimmed)
+		}
+	}
+	return out
+}
+
+// checkHousekeeperOps audits the fixed-action ops socket and script and the multiplexer used by the launcher.
+func checkHousekeeperOps(r repo) []string {
+	var problems []string
+	sockRaw, err := r.read("ansible/roles/hub_ops/templates/aitown-hk-ops.socket.j2")
+	if err != nil {
+		problems = append(problems, "aitown-hk-ops.socket.j2 missing")
+	} else {
+		lines := shellCode(sockRaw)
+		for _, want := range []string{"SocketMode=0660", "SocketUser=root", "SocketGroup=aitown-hk", "MaxConnections=2"} {
+			if !slices.Contains(lines, want) {
+				problems = append(problems, "aitown-hk-ops.socket.j2 missing "+want)
+			}
+		}
+	}
+	opsRaw, err := r.read("ansible/roles/hub_ops/files/aitown-hk-ops")
+	if err != nil {
+		problems = append(problems, "aitown-hk-ops missing")
+	} else {
+		lines := shellCode(opsRaw)
+		for _, want := range []string{
+			`hermes|sandbox-broker|sandbox-egress-proxy|hermes-egress-proxy|credential-gateway|caddy|vmagent|komodo-core|komodo-periphery) ;;`,
+			`unblock|archive|approve_gate|promote|reopen) ;;`,
+			`die "unsupported ops command" 2`,
+		} {
+			if !slices.Contains(lines, want) {
+				problems = append(problems, "aitown-hk-ops missing fixed allowlist line "+want)
+			}
+		}
+		for _, line := range lines {
+			for _, re := range opsForbiddenREs {
+				if m := re.FindString(line); m != "" {
+					problems = append(problems, "aitown-hk-ops contains forbidden construct: "+m)
+				}
+			}
+		}
+	}
+	shellRaw, err := r.read("ansible/roles/hub_ops/files/aitown-housekeeper-shell")
+	if err != nil {
+		problems = append(problems, "aitown-housekeeper-shell missing")
+	} else if strings.Contains(strings.Join(shellCode(shellRaw), "\n"), "tmux") {
+		problems = append(problems, "aitown-housekeeper-shell must not use tmux")
+	}
+	return problems
+}
+
 // checkHubHousekeeperIsolation enforces the security boundaries of the Hub-hosted lean Housekeeper (ADR-0013):
 // pinned omp/gh binaries, unprivileged nologin aitown-hk user (zero sudo/docker groups), hardened systemd bot unit
 // with LoadCredential, root:aitown-hk 0660 read-only inspector socket, zero mutating Docker verbs in aitown-hk-inspect,
@@ -856,7 +925,7 @@ func asListStrings(v any) []string {
 func checkHubHousekeeperIsolation(r repo) []string {
 	var problems []string
 
-	// 1. Pinned omp and gh artifacts.
+	// 1. Pinned omp, gh, herdr and herdr-core artifacts.
 	artDoc, err := r.yamlDoc("security/artifacts.lock.yaml")
 	if err != nil {
 		problems = append(problems, "security/artifacts.lock.yaml unreadable")
@@ -865,7 +934,7 @@ func checkHubHousekeeperIsolation(r repo) []string {
 		for _, it := range asList(artDoc["artifacts"]) {
 			a := asMap(it)
 			name := str(a["name"])
-			if name != "omp" && name != "gh" {
+			if !slices.Contains(housekeeperArtifacts, name) {
 				continue
 			}
 			if strings.HasPrefix(str(a["url"]), "https://") && sha256HexRE.MatchString(str(a["sha256"])) {
@@ -874,7 +943,7 @@ func checkHubHousekeeperIsolation(r repo) []string {
 				problems = append(problems, "artifact "+name+" must use https:// and 64-hex sha256")
 			}
 		}
-		for _, req := range []string{"omp", "gh"} {
+		for _, req := range housekeeperArtifacts {
 			if !seen[req] {
 				problems = append(problems, "security/artifacts.lock.yaml missing pinned artifact "+req)
 			}
@@ -890,6 +959,10 @@ func checkHubHousekeeperIsolation(r repo) []string {
 		if uerr := yaml.Unmarshal([]byte(hkRaw), &tasks); uerr != nil || len(tasks) == 0 {
 			problems = append(problems, "housekeeper.yml invalid YAML task list")
 		} else {
+			// Re-marshalled so comments do not count.
+			if rendered, merr := yaml.Marshal(tasks); merr != nil || strings.Contains(string(rendered), "tmux") {
+				problems = append(problems, "housekeeper.yml must not install or use tmux")
+			}
 			foundUser := false
 			foundSudoersAbsent := false
 			for _, t := range tasks {
@@ -1004,7 +1077,10 @@ func checkHubHousekeeperIsolation(r repo) []string {
 		}
 	}
 
-	// 7. CLI child env scrubbing (never expose secrets or apply socket to omp).
+	// 7. Fixed-action Factory operations socket and script boundaries, and a tmux-free launcher.
+	problems = append(problems, checkHousekeeperOps(r)...)
+
+	// 8. CLI child env scrubbing (never expose secrets to omp; the fixed-action socket paths are permitted).
 	cliRaw, err := r.read("cmd/aitown/housekeeper_ops.go")
 	if err != nil {
 		problems = append(problems, "cmd/aitown/housekeeper_ops.go missing")
@@ -1016,8 +1092,10 @@ func checkHubHousekeeperIsolation(r repo) []string {
 			if end := strings.Index(body, "\n}\n"); end >= 0 {
 				body = body[:end]
 			}
-			if strings.Contains(body, "EnvApplySockPath") || strings.Contains(body, "AITOWN_HOUSEKEEPER_APPLY_SOCK") {
-				problems = append(problems, "buildOMPChildEnv must not forward AITOWN_HOUSEKEEPER_APPLY_SOCK to omp")
+			for _, secret := range []string{"TELEGRAM_BOT_TOKEN", "CREDENTIALS_DIRECTORY", "SOPS_AGE_KEY_FILE", "EnvBotToken"} {
+				if strings.Contains(body, secret) {
+					problems = append(problems, "buildOMPChildEnv must not forward "+secret+" to omp")
+				}
 			}
 		}
 		if strings.Contains(cliRaw, "os.Environ()") {

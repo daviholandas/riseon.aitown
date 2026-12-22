@@ -129,3 +129,49 @@ func TestInspectLocalClientRoundTrip(t *testing.T) {
 		t.Fatal("expected invalid container name rejected")
 	}
 }
+
+func TestInspectExpandedCommands(t *testing.T) {
+	sock := startFakeInspectSocket(t, func(cmd string) string {
+		switch cmd {
+		case "boards":
+			return `[{"slug":"default","active":false,"counts":null},{"slug":"factory","active":true,"counts":{"blocked":2}}]`
+		case "cards factory all":
+			return `[{"id":"t_1"}]`
+		case "card factory t_1":
+			return `{"board":"factory"}`
+		case "hermes-status":
+			return `{"active_board":"factory"}`
+		case "spoke-k8s pods ci", "spoke-forge pulls acme/SampleApp", "spoke-ci":
+			return `[]`
+		default:
+			return "error: unsupported inspect command\n"
+		}
+	})
+	ctx := context.Background()
+	boards, err := FetchLocalBoards(ctx, sock)
+	if err != nil || len(boards) != 2 || boards[0].Counts != nil || boards[1].Counts["blocked"] != 2 {
+		t.Fatalf("unexpected boards: %+v err=%v", boards, err)
+	}
+	for name, call := range map[string]func() error{
+		"cards":  func() error { _, err := FetchLocalCards(ctx, sock, "factory", true); return err },
+		"card":   func() error { _, err := FetchLocalCard(ctx, sock, "factory", "t_1"); return err },
+		"hermes": func() error { _, err := FetchLocalHermesStatus(ctx, sock); return err },
+		"k8s":    func() error { _, err := FetchLocalSpokeK8s(ctx, sock, "pods", "ci"); return err },
+		"forge":  func() error { _, err := FetchLocalSpokeForge(ctx, sock, "pulls", "acme/SampleApp"); return err },
+		"ci":     func() error { _, err := FetchLocalSpokeCI(ctx, sock); return err },
+	} {
+		if err := call(); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	for _, bad := range [][]string{
+		nil, {"exec"}, {"cards", "../x"}, {"cards", "factory", "x"}, {"card", "factory", "a'b"},
+		{"spoke-k8s", "secrets", "ci"}, {"spoke-k8s", "pods", "kube-system"},
+		{"spoke-forge", "pulls", "acme/.."}, {"spoke-forge", "repos", "acme/SampleApp"},
+		{"logs", "aitown-hermes", "999"},
+	} {
+		if err := ValidateInspectArgs(bad); err == nil {
+			t.Errorf("expected %q rejected", bad)
+		}
+	}
+}

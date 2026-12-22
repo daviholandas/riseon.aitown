@@ -11,7 +11,8 @@ Use this skill when authoring a minimal root-cause fix on a `housekeeper/<short-
 
 - **Worker sandboxes (`runsc`):** `/toolchains` is mounted read-only; writable caches belong in `/cache`; task workdirs must stay inside `/workspaces/<task-id>`.
 - **Zero `docker.sock` exposure:** Never mount `/var/run/docker.sock` in Hermes, workers, or Housekeeper.
-- **Credential boundaries:** Never place real LLM, Telegram, Woodpecker, or Firecrawl secrets in Hermes or `buildOMPChildEnv`. Never forward `AITOWN_HOUSEKEEPER_APPLY_SOCK` or `CREDENTIALS_DIRECTORY` to `omp`.
+- **Credential boundaries:** Never place real LLM, Telegram, Woodpecker, or Firecrawl secrets in Hermes or `buildOMPChildEnv`. Never forward `TELEGRAM_BOT_TOKEN`, `CREDENTIALS_DIRECTORY`, or `SOPS_AGE_KEY_FILE` to `omp`; `AITOWN_HOUSEKEEPER_OPS_SOCK` and `AITOWN_HOUSEKEEPER_APPLY_SOCK` are socket paths and are allowed.
+- **Controlled sockets:** `aitown-hk-inspect` stays read-only; `aitown-hk-ops` keeps a fixed allowlist (no container creation, no `eval`, no control-plane VPN restart).
 - **Default egress:** Never add `github.com`, `githubusercontent.com`, or wildcards to `hub/sandbox/egress-allowlist.yaml` or `hub/hermes/egress-allowlist.yaml`.
 - **Fetch provenance:** Any fetch-capable route in `hub/credential-gateway/routes.yaml` must keep `provenance` enforced.
 - **Minimal Go dependencies:** Do not introduce new Go modules (Charm stack is restricted to `internal/setup/tui`).
@@ -19,7 +20,7 @@ Use this skill when authoring a minimal root-cause fix on a `housekeeper/<short-
 
 ## Shadow Fixture Rule (`internal/security/testdata/valid/`)
 
-When editing files audited by `internal/security/` (for example `hub/compose.yaml`, `hub/credential-gateway/routes.yaml`, `egress-allowlist.yaml`, `factory/profiles/*/config.yaml`, `ansible/roles/hub_ops/tasks/housekeeper.yml`, `ansible/roles/hub_ops/files/aitown-hk-{inspect,apply}`, `ansible/roles/hub_ops/templates/aitown-hk-*.socket.j2`, `ansible/roles/hub_ops/templates/aitown-housekeeper-bot.service.j2`, or `cmd/aitown/housekeeper_ops.go`):
+When editing files audited by `internal/security/` (for example `hub/compose.yaml`, `hub/credential-gateway/routes.yaml`, `egress-allowlist.yaml`, `factory/profiles/*/config.yaml`, `ansible/roles/hub_ops/tasks/housekeeper.yml`, `ansible/roles/hub_ops/files/aitown-hk-{inspect,apply,ops}`, `ansible/roles/hub_ops/files/aitown-housekeeper-shell`, `ansible/roles/hub_ops/templates/aitown-hk-*.socket.j2`, `ansible/roles/hub_ops/templates/aitown-housekeeper-bot.service.j2`, or `cmd/aitown/housekeeper_ops.go`):
 - Check whether a mirrored file exists under `internal/security/testdata/valid/` and keep it synchronized if the check asserts on the new structure.
 - Always keep `internal/security/` tests and `aitown security audit --static --json` passing.
 

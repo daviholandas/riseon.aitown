@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # aitown-housekeeper-shell: root-side launcher invoked by `ops` over SSH to enter the isolated
-# `aitown-hk` Housekeeper environment (tmux + omp, login, models, or work) without exposing
+# `aitown-hk` Housekeeper environment (hc/herdr + omp, direct omp, login, models, or work) without exposing
 # TELEGRAM_BOT_TOKEN or Hub `.env` secrets to the agent session or placing secrets on /proc/cmdline.
 set -euo pipefail
 umask 077
@@ -17,7 +17,12 @@ HK_WORKTREES="${HK_HOME}/worktrees"
 HK_ENV_FILE="/opt/aitown/hub/housekeeper/.env"
 INSPECT_SOCK="/run/aitown-hk-inspect/inspect.sock"
 RUNUSER="/usr/sbin/runuser"
-TMUX_BIN="/usr/bin/tmux"
+HC_BIN="/usr/local/bin/hc"
+HERDR_BIN="/usr/local/bin/herdr"
+OMP_BIN="/usr/local/bin/omp"
+OPS_SOCK="/run/aitown-hk-ops/ops.sock"
+APPLY_SOCK="/run/aitown-hk-apply/apply.sock"
+HC_SESSION="housekeeper"
 GIT_BIN="/usr/bin/git"
 
 read_env_value() {
@@ -61,6 +66,8 @@ export GOMAXPROCS="1"
 export CGO_ENABLED="0"
 export AITOWN_HOUSEKEEPER_LOCAL="1"
 export AITOWN_HOUSEKEEPER_INSPECT_SOCK="$INSPECT_SOCK"
+export AITOWN_HOUSEKEEPER_OPS_SOCK="$OPS_SOCK"
+export AITOWN_HOUSEKEEPER_APPLY_SOCK="$APPLY_SOCK"
 export AITOWN_HOUSEKEEPER_REPO_DIR="$HK_REPO"
 export AITOWN_HOUSEKEEPER_WORKTREE_ROOT="$HK_WORKTREES"
 export GIT_TERMINAL_PROMPT="0"
@@ -104,31 +111,60 @@ ensure_repo() {
   run_as_hk "$GIT_BIN" clone --branch main --single-branch "$REPO_URL" "$HK_REPO"
 }
 
+# Sets START_DIR and OMP_CMD (repo overlay, skills and system prompt when the mirror exists) and enters START_DIR.
+prepare_session() {
+  ensure_repo
+  START_DIR="$HK_HOME"
+  OMP_CMD=("$OMP_BIN")
+  if [[ -d "${HK_REPO}/.git" ]]; then
+    START_DIR="$HK_REPO"
+    if [[ -f "${HK_REPO}/factory/config/housekeeper-omp.yaml" ]]; then
+      OMP_CMD+=("--config" "factory/config/housekeeper-omp.yaml")
+    fi
+    OMP_CMD+=("--no-skills")
+    local sk sk_dir
+    for sk in "${HK_REPO}"/skills/housekeeper/*/SKILL.md; do
+      if [[ -f "$sk" ]]; then
+        sk_dir="$(basename "$(dirname "$sk")")"
+        OMP_CMD+=("--skill" "skills/housekeeper/${sk_dir}/SKILL.md")
+      fi
+    done
+    if [[ -f "${HK_REPO}/skills/aitown-housekeeper/SKILL.md" ]]; then
+      OMP_CMD+=("--append-system-prompt" "skills/aitown-housekeeper/SKILL.md")
+    fi
+  fi
+  cd "$START_DIR"
+}
+
 SUBCMD="${1:-shell}"
 shift || true
 
 case "$SUBCMD" in
   shell)
-    ensure_repo
-    START_DIR="$HK_HOME"
-    OMP_CMD=("/usr/local/bin/omp")
-    if [[ -d "${HK_REPO}/.git" ]]; then
-      START_DIR="$HK_REPO"
-      if [[ -f "${HK_REPO}/factory/config/housekeeper-omp.yaml" ]]; then
-        OMP_CMD+=("--config" "factory/config/housekeeper-omp.yaml")
-      fi
-      OMP_CMD+=("--no-skills")
-      for sk in "${HK_REPO}"/skills/housekeeper/*/SKILL.md; do
-        if [[ -f "$sk" ]]; then
-          sk_dir="$(basename "$(dirname "$sk")")"
-          OMP_CMD+=("--skill" "skills/housekeeper/${sk_dir}/SKILL.md")
-        fi
-      done
-      if [[ -f "${HK_REPO}/skills/aitown-housekeeper/SKILL.md" ]]; then
-        OMP_CMD+=("--append-system-prompt" "skills/aitown-housekeeper/SKILL.md")
-      fi
+    prepare_session
+    # Terminals inherit the hc server's environment, so it must be started from this scrubbed one.
+    run_as_hk "$HC_BIN" server start >/dev/null 2>&1 || true
+    # `hc get` also succeeds for a finished terminal: only a live one can be reused.
+    state="$(run_as_hk "$HC_BIN" --json get "$HC_SESSION" 2>/dev/null | jq -r '.state // empty' || true)"
+    if [[ "$state" != "live" ]]; then
+      run_as_hk "$HC_BIN" run --bg --keep --name "$HC_SESSION" --cwd "$START_DIR" "${OMP_CMD[@]}" >/dev/null
     fi
-    exec "$RUNUSER" -u "$HK_USER" -- "$TMUX_BIN" new-session -A -s housekeeper -c "$START_DIR" "${OMP_CMD[@]}"
+    exec "$RUNUSER" -u "$HK_USER" -- "$HC_BIN" attach "$HC_SESSION"
+    ;;
+  herdr)
+    [[ $# -eq 0 ]] || { echo "error: herdr accepts no arguments" >&2; exit 2; }
+    prepare_session
+    exec "$RUNUSER" -u "$HK_USER" -- "$HERDR_BIN" --session "$HC_SESSION"
+    ;;
+  omp)
+    for arg in "$@"; do
+      if [[ "$arg" == *[[:cntrl:]]* ]]; then
+        echo "error: omp arguments must not contain control characters" >&2
+        exit 2
+      fi
+    done
+    prepare_session
+    exec "$RUNUSER" -u "$HK_USER" -- "${OMP_CMD[@]}" "$@"
     ;;
   login)
     if [[ $# -gt 1 ]]; then
@@ -155,7 +191,7 @@ case "$SUBCMD" in
     exec "$RUNUSER" -u "$HK_USER" -- /usr/local/bin/aitown housekeeper work --local --no-telegram "$@"
     ;;
   *)
-    echo "error: unknown subcommand (allowed: shell, login, models, work)" >&2
+    echo "error: unknown subcommand (allowed: shell, herdr, omp, login, models, work)" >&2
     exit 2
     ;;
 esac

@@ -1,0 +1,16 @@
+[Unit]
+Description=AI Town fixed-action Housekeeper Factory operations (per-connection)
+After=docker.service network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/aitown-hk-ops --stdio
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+TimeoutStartSec=300s
+MemoryMax=1536M
+ProtectHome=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+UMask=0077

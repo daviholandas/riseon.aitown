@@ -1,12 +1,7 @@
 ---
 # Lean Hub-hosted Housekeeper (ADR-0013): isolated unprivileged `aitown-hk` user running 24/7
-# with zero sudo, zero docker group, zero age key, socket-activated read-only inspector, and
-# checksum-verified `omp` + `gh` binaries from security/artifacts.lock.yaml.
-- name: Install tmux for persistent Housekeeper terminal sessions
-  ansible.builtin.apt:
-    name: tmux
-    state: present
-
+# with zero sudo, zero docker group, zero age key, socket-activated read-only inspector, fixed-action
+# applier and ops sockets, and checksum-verified `omp`, `gh`, `herdr` and `herdr-core` binaries from security/artifacts.lock.yaml.
 - name: Create isolated aitown-hk system group
   ansible.builtin.group:
     name: aitown-hk
@@ -120,6 +115,61 @@
         state: absent
       when: hk_gh_tmp is defined and hk_gh_tmp.path is defined
 
+- name: Install checksum-verified herdr terminal workspace manager
+  ansible.builtin.get_url:
+    url: "{{ (lock_artifacts.artifacts | selectattr('name', 'equalto', 'herdr') | first).url }}"
+    dest: /usr/local/bin/herdr
+    checksum: "sha256:{{ (lock_artifacts.artifacts | selectattr('name', 'equalto', 'herdr') | first).sha256 }}"
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Check currently installed herdr-core version
+  ansible.builtin.command:
+    cmd: /usr/local/bin/herdr-core --version
+  register: hk_hc_current
+  changed_when: false
+  failed_when: false
+
+- name: Install checksum-verified herdr-core for persistent Housekeeper terminal sessions
+  when: >-
+    hk_hc_current.rc != 0 or
+    ((lock_artifacts.artifacts | selectattr('name', 'equalto', 'herdr-core') | first).version not in (hk_hc_current.stdout | default('')))
+  block:
+    - name: Create temporary directory for herdr-core extraction
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: aitown-hc-
+      register: hk_hc_tmp
+
+    - name: Download and verify herdr-core release archive
+      ansible.builtin.get_url:
+        url: "{{ (lock_artifacts.artifacts | selectattr('name', 'equalto', 'herdr-core') | first).url }}"
+        dest: "{{ hk_hc_tmp.path }}/herdr-core.tar.gz"
+        checksum: "sha256:{{ (lock_artifacts.artifacts | selectattr('name', 'equalto', 'herdr-core') | first).sha256 }}"
+        mode: "0600"
+
+    - name: Extract herdr-core binary to /usr/local/bin/herdr-core
+      ansible.builtin.shell:
+        cmd: |
+          set -euo pipefail
+          tar -xzf "{{ hk_hc_tmp.path }}/herdr-core.tar.gz" -C "{{ hk_hc_tmp.path }}" herdr-core
+          install -o root -g root -m 0755 "{{ hk_hc_tmp.path }}/herdr-core" /usr/local/bin/herdr-core
+        executable: /bin/bash
+      changed_when: true
+  always:
+    - name: Clean temporary herdr-core extraction directory
+      ansible.builtin.file:
+        path: "{{ hk_hc_tmp.path }}"
+        state: absent
+      when: hk_hc_tmp is defined and hk_hc_tmp.path is defined
+
+- name: Link hc to herdr-core
+  ansible.builtin.file:
+    src: /usr/local/bin/herdr-core
+    dest: /usr/local/bin/hc
+    state: link
+
 - name: Install shared read-only go and uv toolchains via mise
   ansible.builtin.shell:
     cmd: |
@@ -171,7 +221,7 @@
     (hk_revisions.results[1].failed | default(false))
   changed_when: true
 
-- name: Install Housekeeper inspector, applier, and shell launcher scripts
+- name: Install Housekeeper inspector, applier, ops, and shell launcher scripts
   ansible.builtin.copy:
     src: "{{ item }}"
     dest: "/usr/local/sbin/{{ item }}"
@@ -181,9 +231,10 @@
   loop:
     - aitown-hk-inspect
     - aitown-hk-apply
+    - aitown-hk-ops
     - aitown-housekeeper-shell
 
-- name: Install Housekeeper systemd units, inspector socket, and applier socket
+- name: Install Housekeeper systemd units and inspector, applier, and ops sockets
   ansible.builtin.template:
     src: "{{ item }}.j2"
     dest: "/etc/systemd/system/{{ item }}"
@@ -195,10 +246,12 @@
     - aitown-hk-inspect@.service
     - aitown-hk-apply.socket
     - aitown-hk-apply@.service
+    - aitown-hk-ops.socket
+    - aitown-hk-ops@.service
     - aitown-housekeeper-bot.service
   register: hk_systemd_units
 
-- name: Enable and start read-only inspector and fixed-action applier sockets
+- name: Enable and start read-only inspector and fixed-action applier and ops sockets
   ansible.builtin.systemd:
     name: "{{ item }}"
     enabled: true
@@ -207,6 +260,7 @@
   loop:
     - aitown-hk-inspect.socket
     - aitown-hk-apply.socket
+    - aitown-hk-ops.socket
 
 - name: Check whether Housekeeper Hub credential file exists
   ansible.builtin.stat:
