@@ -31,6 +31,53 @@ type importTeam struct {
 	Units      []string `json:"units"`
 }
 
+// importTokenStale reports whether a stored importer token can no longer serve the gateway's import endpoints.
+// Besides the repository write scope of the migration endpoint, the snapshot import resolves its own login for the
+// Git push (`GET /api/v1/user`, `read:user`) and creates the destination repository in the import organization
+// (`POST /api/v1/orgs/{org}/repos`, `write:organization`). The POST probes send an incomplete body: Forgejo checks
+// the token scopes first and then rejects the request, so nothing is ever created. A 401/403 means the token is
+// revoked or lacks a scope; any other unexpected status is an error instead of a silent pass.
+func importTokenStale(ctx context.Context, client *http.Client, baseURL, token string) (bool, error) {
+	token = strings.TrimSpace(token)
+	if token == "" {
+		return true, nil
+	}
+	for _, probe := range []struct {
+		method, path string
+		accepted     []int
+	}{
+		{http.MethodPost, "/api/v1/repos/migrate", []int{http.StatusBadRequest, http.StatusUnprocessableEntity}},
+		{http.MethodGet, "/api/v1/user", []int{http.StatusOK}},
+		{http.MethodPost, "/api/v1/orgs/" + importOrg + "/repos", []int{http.StatusBadRequest, http.StatusUnprocessableEntity}},
+	} {
+		var body io.Reader
+		if probe.method == http.MethodPost {
+			body = strings.NewReader("{}")
+		}
+		req, err := http.NewRequestWithContext(ctx, probe.method, baseURL+probe.path, body)
+		if err != nil {
+			return false, err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "token "+token)
+		resp, err := client.Do(req)
+		if err != nil {
+			return false, fmt.Errorf("verify Forgejo import token: %w", err)
+		}
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		_ = resp.Body.Close()
+		switch {
+		case slices.Contains(probe.accepted, resp.StatusCode):
+		case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
+			// A restored profile can carry a revoked or under-scoped token.
+			return true, nil
+		default:
+			return false, fmt.Errorf("verify Forgejo import token: HTTP %d", resp.StatusCode)
+		}
+	}
+	return false, nil
+}
+
 func reconcileForgejoImport(ctx context.Context, client *http.Client, baseURL, adminUser, adminPass, currentToken string) (string, error) {
 	call := func(method, path string, payload, output any, accepted ...int) (int, error) {
 		status, err := forgeDoJSON(ctx, client, method, baseURL+"/api/v1"+path, adminUser, adminPass, payload, output)
@@ -171,28 +218,10 @@ func reconcileForgejoImport(ctx context.Context, client *http.Client, baseURL, a
 		}
 	}
 
-	if currentToken != "" {
-		// An incomplete request exercises repository write scope without creating a repository.
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/api/v1/repos/migrate", strings.NewReader("{}"))
-		if err != nil {
-			return "", err
-		}
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Authorization", "token "+currentToken)
-		resp, err := client.Do(req)
-		if err != nil {
-			return "", fmt.Errorf("verify Forgejo import token: %w", err)
-		}
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-		_ = resp.Body.Close()
-		switch resp.StatusCode {
-		case http.StatusBadRequest, http.StatusUnprocessableEntity:
-			return currentToken, nil
-		case http.StatusUnauthorized, http.StatusForbidden:
-			// A restored profile can carry a revoked token.
-		default:
-			return "", fmt.Errorf("verify Forgejo import token: HTTP %d", resp.StatusCode)
-		}
+	if stale, err := importTokenStale(ctx, client, baseURL, currentToken); err != nil {
+		return "", err
+	} else if !stale {
+		return currentToken, nil
 	}
 	if password == "" {
 		password, err = randomSecretHex(24)
@@ -206,9 +235,13 @@ func reconcileForgejoImport(ctx context.Context, client *http.Client, baseURL, a
 		}
 	}
 	var token struct{ SHA1 string }
+	// The snapshot import needs every scope the gateway exercises on this route: repository write (destination
+	// inspection, Git push and read-back), read:user (its own login for Git HTTP basic auth) and
+	// write:organization (creating the destination repository inside the private import organization).
 	status, err = forgeDoJSON(ctx, client, http.MethodPost, baseURL+"/api/v1/users/"+importBot+"/tokens",
 		importBot, password, map[string]any{
-			"name": fmt.Sprintf("aitown-factory-import-%d", time.Now().UnixNano()), "scopes": []string{"write:repository"},
+			"name":   fmt.Sprintf("aitown-factory-import-%d", time.Now().UnixNano()),
+			"scopes": []string{"write:repository", "read:user", "write:organization"},
 		}, &token)
 	if err != nil || status != http.StatusCreated || token.SHA1 == "" {
 		return "", fmt.Errorf("mint Forgejo import token: HTTP %d", status)

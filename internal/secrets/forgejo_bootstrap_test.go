@@ -80,6 +80,10 @@ func (a *importSetupAPI) handle(w http.ResponseWriter, r *http.Request) bool {
 	case path == "/api/v1/repos/migrate" && r.Method == http.MethodPost &&
 		r.Header.Get("Authorization") == "token tok-for-"+importBot:
 		w.WriteHeader(http.StatusUnprocessableEntity)
+	case path == orgPath+"/repos" && r.Method == http.MethodPost &&
+		r.Header.Get("Authorization") == "token tok-for-"+importBot:
+		// Scope probe of the importer token: the incomplete body is rejected after the scope check.
+		w.WriteHeader(http.StatusUnprocessableEntity)
 	default:
 		return false
 	}
@@ -312,7 +316,7 @@ func TestBootstrapForgejoEndToEndMockAPI(t *testing.T) {
 	if !slices.Equal(botScopes["renovate-bot"], []string{"read:user", "read:organization", "read:repository", "write:repository", "write:issue"}) {
 		t.Fatalf("unexpected renovate-bot scopes: %v", botScopes["renovate-bot"])
 	}
-	if !slices.Equal(botScopes[importBot], []string{"write:repository"}) {
+	if !slices.Equal(botScopes[importBot], []string{"write:repository", "read:user", "write:organization"}) {
 		t.Fatalf("unexpected importer scopes: %v", botScopes[importBot])
 	}
 	if !slices.Equal(importAPI.members[2], []string{"lead-bot", "reviewer-bot"}) ||
@@ -346,8 +350,8 @@ func TestBootstrapForgejoEndToEndMockAPI(t *testing.T) {
 	if err != nil || rep2.Status != "already_configured" {
 		t.Fatalf("expected already_configured on rerun, got rep=%+v err=%v", rep2, err)
 	}
-	if len(probed) != 8 {
-		t.Fatalf("expected both probes for all four bots, got %v", probed)
+	if len(probed) != 9 {
+		t.Fatalf("expected both probes for all four bots plus the importer read:user probe, got %v", probed)
 	}
 
 	// Regression: 403 on engineer/reviewer tokens rotates only those bots and re-encrypts hub-hermes-env.
@@ -376,6 +380,80 @@ func TestBootstrapForgejoEndToEndMockAPI(t *testing.T) {
 	}
 	if storedPlain["spoke-renovate.sops.yaml"] != renovateBefore {
 		t.Fatal("spoke-renovate must not be rewritten")
+	}
+}
+
+func TestReconcileForgejoImportTokenScopeReconciliation(t *testing.T) {
+	units := []string{"repo.code", "repo.issues", "repo.pulls"}
+	for _, tc := range []struct {
+		name          string
+		userStatus    int
+		orgRepoStatus int
+		wantToken     string
+		wantMinted    bool
+	}{
+		{"token with every snapshot scope is kept", http.StatusOK, http.StatusUnprocessableEntity, "stored-token", false},
+		{"token without read:user is rotated", http.StatusForbidden, http.StatusUnprocessableEntity, "fresh-token", true},
+		{"token without write:organization is rotated", http.StatusOK, http.StatusForbidden, "fresh-token", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			importAPI := importSetupAPI{
+				created: true,
+				teams: []importTeam{
+					{ID: 1, Name: "Owners", Permission: "owner"},
+					{ID: 2, Name: "factory-readers", Permission: "read", AllRepos: true, Units: units},
+					{ID: 3, Name: "factory-engineers", Permission: "write", AllRepos: true, Units: units},
+					{ID: 4, Name: "factory-renovate", Permission: "write", AllRepos: true, Units: units},
+				},
+				members: map[int64][]string{
+					1: {importBot},
+					2: {"lead-bot", "reviewer-bot"},
+					3: {"engineer-bot"},
+					4: {"renovate-bot"},
+				},
+			}
+			var mintedScopes []string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.Method == http.MethodPost && r.URL.Path == "/api/v1/repos/migrate":
+					w.WriteHeader(http.StatusUnprocessableEntity)
+				case r.Method == http.MethodGet && r.URL.Path == "/api/v1/user":
+					w.WriteHeader(tc.userStatus)
+				case r.Method == http.MethodPost && r.URL.Path == "/api/v1/orgs/"+importOrg+"/repos":
+					w.WriteHeader(tc.orgRepoStatus)
+				case r.Method == http.MethodPatch && r.URL.Path == "/api/v1/admin/users/"+importBot:
+					w.WriteHeader(http.StatusOK)
+				case r.Method == http.MethodPost && r.URL.Path == "/api/v1/users/"+importBot+"/tokens":
+					var body struct {
+						Scopes []string `json:"scopes"`
+					}
+					_ = json.NewDecoder(r.Body).Decode(&body)
+					mintedScopes = body.Scopes
+					w.WriteHeader(http.StatusCreated)
+					_, _ = io.WriteString(w, `{"sha1":"fresh-token"}`)
+				default:
+					if !importAPI.handle(w, r) {
+						w.WriteHeader(http.StatusNotFound)
+					}
+				}
+			}))
+			defer srv.Close()
+
+			token, err := reconcileForgejoImport(context.Background(), srv.Client(), srv.URL, "aitown-admin", "admin-secret-pw", "stored-token")
+			if err != nil {
+				t.Fatalf("reconcileForgejoImport: %v", err)
+			}
+			if token != tc.wantToken {
+				t.Fatalf("token = %q, want %q", token, tc.wantToken)
+			}
+			if tc.wantMinted {
+				if !slices.Equal(mintedScopes, []string{"write:repository", "read:user", "write:organization"}) {
+					t.Fatalf("unexpected minted importer scopes: %v", mintedScopes)
+				}
+			} else if mintedScopes != nil {
+				t.Fatalf("a valid importer token must not be re-minted, got scopes %v", mintedScopes)
+			}
+		})
 	}
 }
 
