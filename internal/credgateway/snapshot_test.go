@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -84,6 +85,8 @@ type snapshotForgejo struct {
 	failPush         bool
 	losePushResponse bool
 	conflictOnCreate bool
+	commitTreeAsSelf bool
+	treeRequests     int
 }
 
 func newSnapshotForgejo(t *testing.T, org, token string) *snapshotForgejo {
@@ -245,8 +248,60 @@ func (s *snapshotForgejo) read(w http.ResponseWriter, r *http.Request) {
 		for _, p := range fields[1:] {
 			parents = append(parents, map[string]string{"sha": p})
 		}
+		if s.commitTreeAsSelf {
+			// Match Forgejo's real /git/commits response: no top-level tree, commit.tree.sha set to the commit SHA.
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"sha": seg[4], "parents": parents,
+				"commit": map[string]any{"tree": map[string]string{"sha": seg[4]}},
+			})
+			return
+		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"sha": seg[4], "parents": parents, "tree": map[string]string{"sha": strings.TrimSpace(string(tree))},
+		})
+	case len(seg) == 5 && seg[2] == "git" && seg[3] == "trees":
+		s.treeRequests++
+		out, err := exec.Command("git", "--git-dir", repo.dir, "ls-tree", "-r", "-t", seg[4]).Output()
+		if err != nil {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		var entries []map[string]any
+		for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+			if line == "" {
+				continue
+			}
+			tab := strings.IndexByte(line, '\t')
+			if tab <= 0 {
+				continue
+			}
+			meta := strings.Fields(line[:tab])
+			if len(meta) != 3 {
+				continue
+			}
+			entries = append(entries, map[string]any{
+				"mode": meta[0], "type": meta[1], "sha": meta[2], "path": line[tab+1:],
+			})
+		}
+		perPage := len(entries)
+		if v, err := strconv.Atoi(r.URL.Query().Get("per_page")); err == nil && v > 0 {
+			perPage = v
+		}
+		page := 1
+		if v, err := strconv.Atoi(r.URL.Query().Get("page")); err == nil && v > 0 {
+			page = v
+		}
+		start := (page - 1) * perPage
+		var slice []map[string]any
+		if start < len(entries) {
+			end := start + perPage
+			if end > len(entries) {
+				end = len(entries)
+			}
+			slice = entries[start:end]
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"sha": seg[4], "tree": slice, "truncated": len(slice) < len(entries), "total_count": len(entries),
 		})
 	default:
 		w.WriteHeader(http.StatusNotFound)
@@ -697,4 +752,104 @@ func mustOut(t *testing.T, dir string, args ...string) []byte {
 		t.Fatalf("git %v: %v", args, err)
 	}
 	return out
+}
+
+func TestSnapshotImportRepeatResumesUnderForgejoCommitSHAQuirk(t *testing.T) {
+	h, fj, _ := newSnapshotHarness(t, defaultSourceFiles())
+	fj.commitTreeAsSelf = true
+	first := postSnapshot(h.gw, snapshotBody("master"))
+	if first.Code != http.StatusCreated {
+		t.Fatalf("first run: %d %s", first.Code, first.Body.String())
+	}
+	rec := postSnapshot(h.gw, snapshotBody("master"))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("second run under Forgejo commit.tree.sha quirk: %d %s", rec.Code, rec.Body.String())
+	}
+	out := decodeSnapshot(t, rec)
+	if out["resumed"] != true || out["commit"] != decodeSnapshot(t, first)["commit"] {
+		t.Fatalf("expected resumed=true with same commit, got %v", out)
+	}
+	if fj.treeRequests != 1 || fj.deletes != 0 || len(fj.creates) != 1 || fj.pushes != 1 {
+		t.Fatalf("unexpected calls: treeRequests=%d creates=%d pushes=%d deletes=%d",
+			fj.treeRequests, len(fj.creates), fj.pushes, fj.deletes)
+	}
+}
+
+func TestSnapshotImportRefusesDifferentTreeUnderForgejoQuirk(t *testing.T) {
+	h, fj, src := newSnapshotHarness(t, defaultSourceFiles())
+	fj.commitTreeAsSelf = true
+	if rec := postSnapshot(h.gw, snapshotBody("master")); rec.Code != http.StatusCreated {
+		t.Fatalf("first run: %d %s", rec.Code, rec.Body.String())
+	}
+	// Replace the source revision with a different file content: resume must refuse with 409.
+	changed := defaultSourceFiles()
+	changed[0].content = []byte("changed\n")
+	*src = *newFakeSnapshot(src.Owner, src.Repo, "master", changed)
+	rec := postSnapshot(h.gw, snapshotBody("master"))
+	if rec.Code != http.StatusConflict || decodeSnapshot(t, rec)["code"] != SnapshotDestinationExistsCode {
+		t.Fatalf("expected 409 destination_exists, got %d %s", rec.Code, rec.Body.String())
+	}
+	if fj.deletes != 0 || len(fj.creates) != 1 || fj.pushes != 1 {
+		t.Fatalf("nothing may be written or deleted: creates=%d pushes=%d deletes=%d",
+			len(fj.creates), fj.pushes, fj.deletes)
+	}
+}
+
+func TestForgejoTreeSHAPaginationAndRefusals(t *testing.T) {
+	blobA := newGitObject(gitTypeBlob, []byte("alpha\n"))
+	blobB := newGitObject(gitTypeBlob, []byte("beta\n"))
+	root := newPathNode()
+	root.insert("a.txt", snapshotFile{path: "a.txt", mode: "100644", sha: blobA.sha})
+	root.insert("dir/b.txt", snapshotFile{path: "dir/b.txt", mode: "100644", sha: blobB.sha})
+	var objs []gitObject
+	want := root.build(&objs)
+
+	validPages := []map[string]any{
+		{
+			"truncated": true, "total_count": 3,
+			"tree": []map[string]any{
+				{"path": "a.txt", "mode": "100644", "type": "blob", "sha": hexObject(blobA.sha)},
+				{"path": "dir", "mode": "040000", "type": "tree", "sha": strings.Repeat("d", 40)},
+			},
+		},
+		{
+			"truncated": true, "total_count": 3,
+			"tree": []map[string]any{
+				{"path": "dir/b.txt", "mode": "100644", "type": "blob", "sha": hexObject(blobB.sha)},
+			},
+		},
+	}
+
+	for _, tc := range []struct {
+		name  string
+		pages []map[string]any
+		want  bool
+	}{
+		{"paginated valid tree", validPages, true},
+		{"uncounted truncated tree refused", []map[string]any{{"truncated": true, "total_count": 0, "tree": []map[string]any{}}}, false},
+		{"submodule refused", []map[string]any{{"truncated": false, "total_count": 1, "tree": []map[string]any{{"path": "sub", "mode": "160000", "type": "commit", "sha": strings.Repeat("c", 40)}}}}, false},
+		{"short page count refused", []map[string]any{{"truncated": true, "total_count": 2, "tree": []map[string]any{{"path": "a.txt", "mode": "100644", "type": "blob", "sha": hexObject(blobA.sha)}}}, {"truncated": false, "total_count": 2, "tree": nil}}, false},
+		{"duplicate path refused", []map[string]any{{"truncated": false, "total_count": 2, "tree": []map[string]any{{"path": "a.txt", "mode": "100644", "type": "blob", "sha": hexObject(blobA.sha)}, {"path": "a.txt", "mode": "100644", "type": "blob", "sha": hexObject(blobA.sha)}}}}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+				if page < 1 || page > len(tc.pages) {
+					_ = json.NewEncoder(w).Encode(map[string]any{"truncated": false, "total_count": 0, "tree": nil})
+					return
+				}
+				_ = json.NewEncoder(w).Encode(tc.pages[page-1])
+			}))
+			defer srv.Close()
+			base, _ := url.Parse(srv.URL)
+			fj := &forgejoClient{base: base, token: "importer", http: srv.Client()}
+			got, ok := fj.treeSHA(context.Background(), "org/widget", strings.Repeat("a", 40), 2)
+			if ok != tc.want {
+				t.Fatalf("ok=%v want=%v", ok, tc.want)
+			}
+			if tc.want && got != want {
+				t.Fatalf("got %s want %s", hexObject(got), hexObject(want))
+			}
+		})
+	}
 }
