@@ -111,7 +111,9 @@ func (s *snapshotForgejo) initBare() string {
 		s.errors = append(s.errors, "mkdir: "+err.Error())
 		return s.root
 	}
-	if out, err := exec.Command("git", "init", "--bare", "--quiet", dir).CombinedOutput(); err != nil {
+	// The destination default branch is fixed, never the machine's init.defaultBranch: HEAD must resolve to the
+	// branch the import pushes, on every machine that runs these tests.
+	if out, err := exec.Command("git", "init", "--bare", "--quiet", "--initial-branch=main", dir).CombinedOutput(); err != nil {
 		s.errors = append(s.errors, "git init: "+err.Error()+" "+string(out))
 	}
 	return dir
@@ -462,8 +464,9 @@ func TestSnapshotImportRefusesADestinationThatIsNotThisSnapshot(t *testing.T) {
 	if rec := postSnapshot(h.gw, snapshotBody("master")); rec.Code != http.StatusCreated {
 		t.Fatalf("first run: %d %s", rec.Code, rec.Body.String())
 	}
-	// One tag is enough: the destination no longer holds exactly this snapshot.
-	fj.git(fj.repos[importOrg+"/widget"].dir, "tag", "v1")
+	// One tag is enough: the destination no longer holds exactly this snapshot. The tag names the imported ref
+	// explicitly so it never depends on which branch HEAD points at.
+	fj.git(fj.repos[importOrg+"/widget"].dir, "tag", "v1", "refs/heads/main")
 	rec := postSnapshot(h.gw, snapshotBody("master"))
 	if rec.Code != http.StatusConflict || decodeSnapshot(t, rec)["code"] != SnapshotDestinationExistsCode {
 		t.Fatalf("second run: %d %s", rec.Code, rec.Body.String())
