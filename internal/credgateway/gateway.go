@@ -117,7 +117,8 @@ func New(cfg *Config, tlsConfig *tls.Config) (*Gateway, error) {
 	}
 	// The GitHub App client shares the SSRF-checked resolver but never a route's Tailnet allowance or custom CA.
 	for i := range cfg.Routes {
-		if m := cfg.Routes[i].Migration; m != nil && m.app != nil {
+		r := &cfg.Routes[i]
+		if m := r.Migration; m != nil && m.app != nil {
 			t := transport.Clone()
 			t.DialContext = g.dialPublic
 			t.TLSClientConfig = tlsConfig.Clone()
@@ -127,6 +128,20 @@ func New(cfg *Config, tlsConfig *tls.Config) (*Gateway, error) {
 				Timeout:       githubRequestTimeout,
 				CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 			})
+			// The snapshot importer writes to the route's own Forgejo upstream with the route's own credential:
+			// it may reach the Tailnet (like the route) and nothing else private.
+			fj := transport.Clone()
+			tailnet := r.Tailnet
+			fj.DialContext = func(ctx context.Context, _, addr string) (net.Conn, error) {
+				return g.dialChecked(ctx, addr, tailnet)
+			}
+			fj.TLSClientConfig = tlsConfig.Clone()
+			fj.ResponseHeaderTimeout = forgejoRequestTimeout
+			m.attachForgejo(&http.Client{
+				Transport:     fj,
+				Timeout:       forgejoRequestTimeout,
+				CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+			}, r.upstreamURL, r.secret)
 		}
 	}
 	g.proxy = &httputil.ReverseProxy{
@@ -208,6 +223,14 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		switch rest {
 		case IntegrationPath, RefreshPath:
 			g.serveIntegration(w, r, start, route, rest) // answered here, never proxied
+			return
+		case SnapshotPath:
+			if r.Method != http.MethodPost {
+				w.Header().Set("Allow", http.MethodPost)
+				g.reject(w, r, start, name, http.StatusMethodNotAllowed, "method not allowed")
+				return
+			}
+			g.serveSnapshot(w, r, start, route, rest) // answered here, never proxied
 			return
 		default: // MigrationPath is the only other path; each path has exactly one method
 			if r.Method != http.MethodPost {

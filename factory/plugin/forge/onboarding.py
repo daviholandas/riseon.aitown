@@ -53,6 +53,24 @@ _REASONS = {
         "GitHub App configuration. An operator must configure it; migration was not attempted anonymously."
     ),
     "source_unreachable": "Forgejo could not reach or read the source repository.",
+    "destination_exists": (
+        "The destination repository already exists in the import organization; nothing was written and nothing was deleted. "
+        "Replacing it requires a separate, explicit operator authorization for a destructive action."
+    ),
+    "snapshot_unsupported": (
+        "The requested source revision contains Git LFS pointers and/or submodules, which snapshot import cannot copy; "
+        "nothing was created."
+    ),
+    "snapshot_too_large": (
+        "The requested source revision is larger than a snapshot import accepts; nothing was created."
+    ),
+    "snapshot_ref_not_found": (
+        "The requested source branch does not exist in the source repository; nothing was created."
+    ),
+    "snapshot_failed": (
+        "The credential gateway could not push the snapshot; a possibly empty destination may exist and nothing was deleted. "
+        "Inspect the destination before any retry."
+    ),
     "blocked_host": "Forgejo refused the source host (instance migration allowlist or local-network policy).",
     "limit": "A Forgejo repository count, quota or size limit was reported.",
     "invalid_request": "Forgejo rejected the request as invalid; check the source URL and destination name.",

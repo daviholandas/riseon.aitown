@@ -186,6 +186,8 @@ class MigrateRepositoryBody(BaseModel):
     source_url: str
     source_auth: Literal["none", "github"] = "none"
     clean: StrictBool = False
+    mode: Literal["history", "snapshot"] = "history"
+    snapshot_ref: str = ""
 
 
 class IntegrationRefreshBody(BaseModel):
@@ -369,7 +371,10 @@ def card_interview(payload: CardActionBody, request: Request):
 @router.post("/workflows/migrate")
 @_guarded
 def migrate_repository(payload: MigrateRepositoryBody):
-    return cp.migrate_repository(_ctx(), source_url=payload.source_url, source_auth=payload.source_auth, clean=payload.clean)
+    return cp.migrate_repository(
+        _ctx(), source_url=payload.source_url, source_auth=payload.source_auth, clean=payload.clean,
+        mode=payload.mode, snapshot_ref=payload.snapshot_ref,
+    )
 
 
 @router.get("/integrations/github")

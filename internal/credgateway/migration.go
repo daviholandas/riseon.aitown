@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"mime"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -17,7 +16,7 @@ import (
 )
 
 // MigrationPath is the only Forgejo endpoint a migration route proxies. A migration route also answers
-// IntegrationPath (GET) and RefreshPath (POST) itself (see integration.go).
+// SnapshotPath (POST), IntegrationPath (GET) and RefreshPath (POST) itself (see snapshot.go and integration.go).
 const MigrationPath = "/api/v1/repos/migrate"
 
 // migrationMaxBody bounds the JSON a caller may send to a migration route.
@@ -54,8 +53,9 @@ type Migration struct {
 	// OrganizationEnv names the variable holding the one Forgejo organization imports are created in.
 	OrganizationEnv string `yaml:"organization_env"`
 
-	app *githubApp
-	org string
+	app     *githubApp
+	org     string
+	forgejo *forgejoClient
 }
 
 var (
@@ -144,7 +144,7 @@ func (r *Route) validateMigrationStatic() error {
 
 var (
 	migrationMethods = []string{http.MethodGet, http.MethodPost}
-	migrationPaths   = []string{MigrationPath, IntegrationPath, RefreshPath}
+	migrationPaths   = []string{MigrationPath, SnapshotPath, IntegrationPath, RefreshPath}
 )
 
 // sameSet reports whether got holds exactly the elements of want (any order, no duplicates, no extras).
@@ -324,13 +324,23 @@ func (m *Migration) parseRequest(body []byte) (owner, repo string, merr *migrati
 	if err != nil {
 		return "", "", badMigration(err.Error())
 	}
+	return m.parseSourceFields(fields, "migration", []string{"clone_addr", "repo_name", "repo_owner", "private", "mirror", "service"})
+}
+
+// parseSourceFields validates the shared source/destination fields of a migration or snapshot request and returns
+// the source repository. `label` names the request kind in the refusal message and `allowed` is the exact field
+// set of that request kind.
+func (m *Migration) parseSourceFields(fields map[string]json.RawMessage, label string, allowed []string) (owner, repo string, merr *migrationError) {
+	allow := map[string]bool{}
+	for _, a := range allowed {
+		allow[a] = true
+	}
 	for name := range fields {
-		switch name {
-		case "clone_addr", "repo_name", "repo_owner", "private", "mirror", "service":
-		case "auth_username", "auth_password", "auth_token":
+		switch {
+		case name == "auth_username" || name == "auth_password" || name == "auth_token":
 			return "", "", deniedMigration("caller-supplied source credentials are not allowed; the gateway injects them")
-		default:
-			return "", "", badMigration("unsupported field in migration request (allowed: clone_addr, repo_name, repo_owner, private, mirror, service)")
+		case !allow[name]:
+			return "", "", badMigration("unsupported field in " + label + " request (allowed: " + strings.Join(allowed, ", ") + ")")
 		}
 	}
 	rawClone, ok := fields["clone_addr"]
@@ -402,30 +412,8 @@ func (m *Migration) encodeUpstream(owner, repo, token string) ([]byte, *migratio
 // the rejection itself.
 func (g *Gateway) checkMigrationRequest(w http.ResponseWriter, r *http.Request, start time.Time, rr *routedRequest) bool {
 	name := rr.route.Name
-	if r.URL.RawQuery != "" || r.URL.ForceQuery {
-		g.reject(w, r, start, name, http.StatusBadRequest, "query parameters are not allowed on this route")
-		return false
-	}
-	if ce := r.Header.Get("Content-Encoding"); ce != "" && !strings.EqualFold(ce, "identity") {
-		g.reject(w, r, start, name, http.StatusBadRequest, "encoded request bodies are not allowed on this route")
-		return false
-	}
-	if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mt != "application/json" {
-		g.reject(w, r, start, name, http.StatusUnsupportedMediaType, "Content-Type must be application/json")
-		return false
-	}
-	if r.ContentLength > migrationMaxBody {
-		g.reject(w, r, start, name, http.StatusRequestEntityTooLarge, "request body too large")
-		return false
-	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, migrationMaxBody))
-	if err != nil {
-		var maxErr *http.MaxBytesError
-		if errors.As(err, &maxErr) {
-			g.reject(w, r, start, name, http.StatusRequestEntityTooLarge, "request body too large")
-		} else {
-			g.reject(w, r, start, name, http.StatusBadRequest, "unreadable request body")
-		}
+	body, ok := g.readMigrationBody(w, r, start, name)
+	if !ok {
 		return false
 	}
 	m := rr.route.Migration
