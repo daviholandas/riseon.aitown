@@ -12,9 +12,17 @@ spec:
     # OCI chart: Argo CD expects a scheme-less repoURL (an `oci://` prefix makes it probe an HTTP Helm repo).
     repoURL: docker.io/envoyproxy
     chart: gateway-helm
-    targetRevision: v1.4.0
+    targetRevision: v1.10.1
     helm:
       valuesObject:
+        # Chart v1.10 renders a ValidatingAdmissionPolicy + Binding for the Gateway API safe-upgrade guard. Those
+        # cluster-scoped kinds are not in the `platform` AppProject whitelist (spoke/clusters/main/projects), and
+        # Argo CD's repo-server renders without cluster access, so the guard is disabled here instead of widening
+        # the project. All Gateway API CRDs are still installed.
+        crds:
+          gatewayAPI:
+            safeUpgradePolicy:
+              enabled: false
         deployment:
           envoyGateway:
             resources:

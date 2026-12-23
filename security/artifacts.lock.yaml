@@ -11,28 +11,28 @@ artifacts:
     sha256: "46177d4c99440b4c0311b67233823a8e8a2fc09693f6c89af1a7161e152fbfad"
 
   - name: mise
-    version: "2026.12.6"
-    url: "https://github.com/jdx/mise/releases/download/v2026.12.6/install.sh"
-    sha256: "33116b1fc946c9d65427016d309d792b383d50fef900f79f149d865e0caabe19"
-    dockerfile_sha256: "073b574ef96a105ce36b0a7cfd714f5f2030b4da6639a5189e08cf95d32377a8"
+    version: "2026.12.16"
+    url: "https://github.com/jdx/mise/releases/download/v2026.12.16/install.sh"
+    sha256: "79dcf160db4d582f6d45d9f0e31cdd92f159c49b4afa81fed881c908352e2ed9"
+    dockerfile_sha256: "93ceecf987ea3d09a4fc609ffca05e1d9ec2e368f2e6615c85003d9cb1bdc041"
 
   - name: argocd
-    version: "v3.5.3"
-    url: "https://raw.githubusercontent.com/argoproj/argo-cd/c9c369efcc5b2a0bd720803f8d14a1c3eaddf579/manifests/install.yaml"
-    sha256: "7efe2d6bbc03f63623640f1e4198f16c84009d510fb810ef71e56df1b7614ba9"
+    version: "v3.6.7"
+    url: "https://raw.githubusercontent.com/argoproj/argo-cd/803c55c4f03d8800ec228b9c24dd302c23df2ec1/manifests/install.yaml"
+    sha256: "d66136c93d0bb5af563e5dc784dfdf1276e13a2e2dbcd559454c84ebebcfbb04"
 
   - name: gh
-    version: "2.106.1"
-    url: "https://github.com/cli/cli/releases/download/v2.106.1/gh_2.106.1_linux_amd64.tar.gz"
-    sha256: "1bbab1a7006c882dcfb729ea48dd592958b0a681b38da26692018f941955266d"
+    version: "2.108.0"
+    url: "https://github.com/cli/cli/releases/download/v2.108.0/gh_2.108.0_linux_amd64.tar.gz"
+    sha256: "09e70fd99387e52be0194131aafbac111d3404970ccc0a936f77654bba5f691e"
 
   # Installed on the Hub by the hub_ops Ansible role: `make hub-images-verify` (run by `aitown setup --role hub`) checks
   # every Hub image signature and SLSA provenance with it before anything is pulled. Keep it in step with the
   # cosign-release of .github/workflows/hub-images.yml.
   - name: cosign
-    version: "v3.1.6"
-    url: "https://github.com/sigstore/cosign/releases/download/v3.1.6/cosign-linux-amd64"
-    sha256: "318a99ade4156a0c4113aa983b46c0a0830fa7896a096c63121ee47b610a94c6"
+    version: "v3.1.7"
+    url: "https://github.com/sigstore/cosign/releases/download/v3.1.7/cosign-linux-amd64"
+    sha256: "51c91de4d1a42872db0067b48518175e8cb08f6c1d53c21bdc8cb1c552f53afe"
 
   - name: gitleaks
     version: "8.30.1"
@@ -41,9 +41,9 @@ artifacts:
 
   # Spoke host backups (K3s datastore). Hub and Spoke Kubernetes jobs use the digest-pinned restic image instead.
   - name: restic
-    version: "0.18.1"
-    url: "https://github.com/restic/restic/releases/download/v0.18.1/restic_0.18.1_linux_amd64.bz2"
-    sha256: "680838f19d67151adba227e1570cdd8af12c19cf1735783ed1ba928bc41f363d"
+    version: "0.20.0"
+    url: "https://github.com/restic/restic/releases/download/v0.20.0/restic_0.20.0_linux_amd64.bz2"
+    sha256: "0ccd9fa7885074a24603b051e01bf9bd8b5e45d6a1791e9d9887e9e9372107f7"
 
   # Built into the Hermes image (hub/images/hermes/Dockerfile): Debian's libsqlite3 has the WAL-reset corruption bug
   # (fixed in 3.51.3). sqlite.org publishes SHA3-256 hashes; this SHA-256 was taken from the tarball after matching
@@ -57,16 +57,16 @@ artifacts:
   # `claude-subscription-directsdk` Hermes plugin (tools disabled; Hermes executes all tools inside gVisor
   # sandboxes via sandbox-broker).
   - name: claude-code
-    version: "2.1.346"
-    url: "https://downloads.claude.ai/claude-code-releases/2.1.346/linux-x64/claude"
-    sha256: "b76dfbed1b73751a5485bb8d44ea15325854909ac82010a77143b6210c220d06"
+    version: "2.1.357"
+    url: "https://downloads.claude.ai/claude-code-releases/2.1.357/linux-x64/claude"
+    sha256: "13a0a73b1ffac5dd027d6ae91715fe2d23f5c64d6a48ddf70b7012f9ece5dc62"
 
   # Pinned oh-my-pi (omp) standalone Linux x64 binary installed on the Hub host by hub_ops
   # for the isolated `aitown-hk` Housekeeper account (ADR-0013).
   - name: omp
-    version: "19.8.6"
-    url: "https://github.com/can1357/oh-my-pi/releases/download/v19.8.6/omp-linux-x64"
-    sha256: "db61442cb892ff15771242432255121a56adc16f8204dbe0f4fd8dc042e36d14"
+    version: "19.8.12"
+    url: "https://github.com/can1357/oh-my-pi/releases/download/v19.8.12/omp-linux-x64"
+    sha256: "061ec1c776ecea3e24ee8b790aee7ee4e1f5280d9a0bacb73bf34ba3e3bb6892"
 
   # Terminal tooling for the Hub-hosted Housekeeper (ADR-0013): `herdr` is the full TUI; `herdr-core` (`hc`) keeps
   # the persistent omp session alive across SSH disconnects.

@@ -11,7 +11,7 @@ plugins:
   advanced-delegation:
     source: advanced-delegation
     # renovate: datasource=git-refs depName=https://github.com/NousResearch/hermes-official-plugins version=main
-    ref: 006253fa6fd766b05461b44b28aa613111be701b
+    ref: 4ee5f2e99f354acd93753763439c268fa40af808
     profiles: [architect-lead, engineer, reviewer]
   # Lead-only on purpose: a repository security-review tool (threat model + parallel subagents) that runs on the
   # Hermes host, downloads osv-scanner and calls external advisory APIs, and whose optional test confirmation
@@ -19,14 +19,14 @@ plugins:
   hermes-security:
     source: hermes-security
     # renovate: datasource=git-refs depName=https://github.com/NousResearch/hermes-official-plugins version=main
-    ref: 006253fa6fd766b05461b44b28aa613111be701b
+    ref: 4ee5f2e99f354acd93753763439c268fa40af808
     profiles: [architect-lead]
   # Long-term memory is Lead-only (ADR-0009): engineer and reviewer run without a memory provider, so the
   # installer removes this plugin from their profiles.
   holographic:
     source: holographic
-    # renovate: datasource=git-tags depName=https://github.com/itpartypattaya/hermes-plugin-holographic version=v0.44.1
-    ref: c52e6a69ef266daf7139f017bc54b2c41a637001  # pinned: v0.44.1
+    # renovate: datasource=git-tags depName=https://github.com/itpartypattaya/hermes-plugin-holographic version=v0.59.4
+    ref: 0f4779585cddcd296806dbd803d17d32497826b5  # pinned: v0.59.4
     profiles: [architect-lead]
   quota:
     source: https://github.com/rarf/hermes-quota-plugin
@@ -43,7 +43,7 @@ plugins:
   tokeneconomizer:
     source: https://github.com/microsoft/TokenEconomizer
     # renovate: datasource=git-refs depName=https://github.com/microsoft/TokenEconomizer version=main
-    ref: 7993da53b42288263e2837c96707a2fc30f90066
+    ref: 7cdeb264383e9600445b1d86a6d5a4304a540ead
     runtime_checkout: ~/.tokeneconomizer
     subdir: plugin/hermes
     dashboard_home: true
@@ -55,19 +55,19 @@ plugins:
   google:
     source: google
     # renovate: datasource=git-refs depName=https://github.com/NousResearch/hermes-official-plugins version=main
-    ref: 006253fa6fd766b05461b44b28aa613111be701b
+    ref: 4ee5f2e99f354acd93753763439c268fa40af808
     dashboard_home: true
     profiles: [architect-lead, engineer, reviewer]
   # Catalog source `claude-subscription-directsdk` installs under manifest name `claude-subscription-directsdk-experimental`.
   claude-subscription-directsdk-experimental:
     source: claude-subscription-directsdk
     # renovate: datasource=git-refs depName=https://github.com/NousResearch/hermes-official-plugins version=main
-    ref: 006253fa6fd766b05461b44b28aa613111be701b
+    ref: 4ee5f2e99f354acd93753763439c268fa40af808
     dashboard_home: true
     profiles: [architect-lead, engineer]
   hermes-mobile-app-connector:
     source: hermes-mobile-app-connector
     # renovate: datasource=git-refs depName=https://github.com/NousResearch/hermes-official-plugins version=main
-    ref: 006253fa6fd766b05461b44b28aa613111be701b
+    ref: 4ee5f2e99f354acd93753763439c268fa40af808
     dashboard_home: true
     profiles: [architect-lead]

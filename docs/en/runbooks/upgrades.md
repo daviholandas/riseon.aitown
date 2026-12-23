@@ -14,6 +14,16 @@ Every upgrade is a reviewed change to a lockfile or a pinned version in Git, fol
 | Hermes Agent | `hub/images/hermes/Dockerfile` (`HERMES_AGENT_VERSION` + `HERMES_AGENT_COMMIT`), `hub/images/hermes/requirements.txt` (`make hermes-lock`) | Hermes image rebuild + `make setup-hub` | Renovate proposes a new `vX.Y.Z` release (reviewed PR) |
 | Hermes plugins | `factory/config/plugins.yaml` (`ref` per plugin, with a `# renovate:` line; `make plugins-pin` for tag-tracked plugins) | `aitown factory sync` | Renovate proposes a new plugin release or source-branch commit (reviewed PR) |
 
+### Dependency freshness check
+
+`make freshness` queries the upstream registries and reports every pin that is not the newest release: the image tags
+in `security/images.lock.yaml`, the GitHub releases in `security/artifacts.lock.yaml`, the Argo CD chart
+`targetRevision`s under `spoke/clusters/main/**` and the Hermes plugin refs in `factory/config/plugins.yaml`. Report
+mode exits 0; `python3 scripts/check-freshness.py --strict` fails on any lag. Pins that are knowingly behind live in
+`security/freshness-exemptions.yaml` with a reason and an expiry date, so an accepted lag can never become invisible.
+K3s-packaged images are skipped (their tags follow the K3s release) and the mise toolchains are covered by
+`mise outdated` instead.
+
 ## 1. Upgrading K3s
 
 1. Read the K3s and Kubernetes release notes for every version between the installed one and the target. **Upgrade one Kubernetes minor version at a time**; the role refuses a downgrade and a skipped minor (override a deliberate skip with `-e k3s_allow_minor_skip=true`).

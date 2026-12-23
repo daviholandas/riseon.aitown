@@ -14,6 +14,16 @@ Todo upgrade é uma mudança revisada em um lockfile ou em uma versão fixada no
 | Hermes Agent | `hub/images/hermes/Dockerfile` (`HERMES_AGENT_VERSION` + `HERMES_AGENT_COMMIT`), `hub/images/hermes/requirements.txt` (`make hermes-lock`) | rebuild da imagem do Hermes + `make setup-hub` | o Renovate propõe uma nova release `vX.Y.Z` (PR revisado) |
 | Plugins Hermes | `factory/config/plugins.yaml` (`ref` por plugin, com uma linha `# renovate:`; `make plugins-pin` para plugins acompanhados por tag) | `aitown factory sync` | o Renovate propõe uma nova release do plugin ou um novo commit da branch de origem (PR revisado) |
 
+### Verificação de atualidade das dependências
+
+`make freshness` consulta os registries upstream e reporta cada pin que não está na última release: as tags de imagem
+em `security/images.lock.yaml`, as releases do GitHub em `security/artifacts.lock.yaml`, os `targetRevision` dos
+charts do Argo CD em `spoke/clusters/main/**` e os refs dos plugins Hermes em `factory/config/plugins.yaml`. O modo de
+relatório sai com 0; `python3 scripts/check-freshness.py --strict` falha em qualquer atraso. Pins que estão
+conscientemente atrás ficam em `security/freshness-exemptions.yaml` com motivo e data de expiração, para que um atraso
+aceito nunca passe despercebido. Imagens empacotadas pelo K3s são ignoradas (as tags seguem a release do K3s) e as
+toolchains do mise são cobertas por `mise outdated`.
+
 ## 1. Atualizando o K3s
 
 1. Leia as notas de versão do K3s e do Kubernetes de todas as versões entre a instalada e a alvo. **Atualize uma versão minor do Kubernetes por vez**; a role recusa um downgrade e um minor pulado (sobrescreva um salto deliberado com `-e k3s_allow_minor_skip=true`).

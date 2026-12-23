@@ -14,7 +14,7 @@ spec:
   source:
     repoURL: https://kyverno.github.io/kyverno/
     chart: kyverno
-    targetRevision: 3.9.2
+    targetRevision: 3.10.0
     helm:
       valuesObject:
         config:
@@ -27,7 +27,7 @@ spec:
         crds:
           migration:
             image:
-              tag: v1.19.2@sha256:322ec5044d600930cb3af0e56dc33154a2d1d1fba58f4cadad3f47be7e78b11c
+              tag: v1.20.0@sha256:bd2b8b7c9d550ecf04e0bacaf351adce2f82ce67fd3f291075edcee7f8ab4ab4
         backgroundController:
           enabled: false
         cleanupController:
@@ -40,7 +40,7 @@ spec:
           replicas: 1
           container:
             image:
-              tag: v1.19.2@sha256:c8c4dd09e720d2cd7fd24ca73ac28e46651001372f988e0cba3f2f612f04b955
+              tag: v1.20.0@sha256:9de49c5416ea536f00a205527197ac048abdf32c5a75d633cd9afff8928f359d
             resources:
               requests:
                 cpu: 100m
@@ -50,7 +50,7 @@ spec:
                 memory: 384Mi
           initContainer:
             image:
-              tag: v1.19.2@sha256:27f3cc52e628559b56d08363b85316819802086c9808606914f7805a244148f4
+              tag: v1.20.0@sha256:339067e083430e0c97007541bef9cfdbac89bee13f7228772c77ae8aead14b8b
             resources:
               requests:
                 cpu: 10m
@@ -69,7 +69,7 @@ spec:
       - CreateNamespace=true
       - ServerSideApply=true
   ignoreDifferences:
-    # Kyverno chart 3.9.2 renders `metadata.labels: {}` on its policies.kyverno.io CRDs, which Kubernetes strips
+    # Kyverno chart 3.10.0 renders `metadata.labels: {}` on its policies.kyverno.io CRDs, which Kubernetes strips
     # on Server-Side Apply, leaving Argo CD's client-side diff permanently OutOfSync without ServerSideDiff and this rule.
     - group: apiextensions.k8s.io
       kind: CustomResourceDefinition

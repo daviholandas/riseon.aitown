@@ -1,0 +1,16 @@
+# Pins that are knowingly behind their upstream latest release (consumed by scripts/check-freshness.py).
+# Every entry needs a reason and an expiry date; re-evaluate (and remove) before it lapses. The pin key is
+# `<kind>:<name>` exactly as the checker prints it.
+exemptions:
+  - pin: "chart:https://victoriametrics.github.io/helm-charts/victoria-metrics-k8s-stack"
+    reason: "0.101.0 stops rendering VMRules (a sync Job fetches them at runtime and needs egress to raw.githubusercontent.com), renames defaultRules.groups.* (apiserver rule groups would silently re-enable) and moves Grafana to 13.3.2-distroless. Needs a values migration plus NetworkPolicy work in a maintenance window."
+    expired_at: 2027-03-31
+  - pin: "image:docker.io/victoriametrics/victoria-metrics"
+    reason: "Tag is dictated by the pinned victoria-metrics-k8s-stack chart (see the chart exemption); bumping the lock alone would misstate what the Spoke runs."
+    expired_at: 2027-03-31
+  - pin: "image:docker.io/grafana/grafana"
+    reason: "Tag is dictated by the pinned victoria-metrics-k8s-stack chart (see the chart exemption)."
+    expired_at: 2027-03-31
+  - pin: "chart:code.forgejo.org/forgejo-helm/forgejo"
+    reason: "Chart 11.0.2 deploys Forgejo 10.0.1; the newest chart (17.3.5) deploys 15.0.14. Forgejo requires sequential major upgrades, so 10 -> 17 must be staged by the operator, not jumped in one Argo CD sync."
+    expired_at: 2027-06-30

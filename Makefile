@@ -1,4 +1,4 @@
-.PHONY: e2e-hub e2e-spoke preflight validate cli-build cli-test cli-install broker-build egress-proxy-build credential-gateway-build factory-test factory-eval factory-eval-live test security-static lockdown-ssh bootstrap-vps-tools setup-hub-plan setup-hub setup-spoke-plan setup-spoke secrets-apply smoke provision host-key-trust hub-toolchains-sync hub-images-build hub-images-verify hub-images-pull security-scan factory-lock-check hermes-lock plugins-pin hub-env-sync backup-restore-drill
+.PHONY: e2e-hub e2e-spoke preflight validate cli-build cli-test cli-install broker-build egress-proxy-build credential-gateway-build factory-test factory-eval factory-eval-live test security-static lockdown-ssh bootstrap-vps-tools setup-hub-plan setup-hub setup-spoke-plan setup-spoke secrets-apply smoke provision host-key-trust hub-toolchains-sync hub-images-build hub-images-verify hub-images-pull security-scan factory-lock-check hermes-lock plugins-pin hub-env-sync backup-restore-drill freshness
 
 SHELL := /bin/bash
 
@@ -156,6 +156,11 @@ security-scan:
 # Fail if factory/uv.lock is out of sync with factory/pyproject.toml.
 factory-lock-check:
 	@cd factory && mise x uv -- uv lock --check
+
+# Report every pin that is not the newest upstream release (needs network access). Knowingly accepted lags live in
+# security/freshness-exemptions.yaml; `python3 scripts/check-freshness.py --strict` turns a lag into a failure.
+freshness:
+	@python3 scripts/check-freshness.py
 
 # Pin HERMES_AGENT_COMMIT to the release tag in HERMES_AGENT_VERSION (hub/images/hermes/Dockerfile) and regenerate the
 # hash-locked hub/images/hermes/requirements.txt (run on a Renovate Hermes PR; see docs/en/hub-stack.md).
