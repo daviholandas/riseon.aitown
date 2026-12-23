@@ -21,20 +21,20 @@ images:
     digest: "sha256:fb4b52961fcce7a31e3776930e422967b6640f653de876f59f26dea243e29beb"
 
   - image: "docker.io/library/mongo:9.0.9"
-    digest: "sha256:0a914fea59146911ea5109112e93a7a2013d8f5c606aae12d86ad3c17b9df4ff"
+    digest: "sha256:798193aa1672bb8afd04afd2d1cca5db88e9f2f4a269215e984fbb9ecebcdee5"
 
   - image: "docker.io/library/debian:trixie-slim"
-    digest: "sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0"
+    digest: "sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979"
 
   # ---- Hub image build bases (hub/images/*/Dockerfile; Renovate updates both files in one PR) ----
   - image: "docker.io/library/python:3.14.11-slim-trixie"
-    digest: "sha256:4f5e968fa5626f4e8cd05b669f930d985d25643c98017d71e4a013f42c5debe0"
+    digest: "sha256:6d1ef73b35eb9aa9e2e268517bc82e2e8ec7a74dbac397b46c70b020331084d0"
 
   - image: "docker.io/library/golang:1.27.5-alpine3.25"
-    digest: "sha256:373193bcdbf03ded14f4fce730caddd5fd877bebf719d7829c50a75589e45c8d"
+    digest: "sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa"
 
-  - image: "docker.io/library/alpine:3.25.0"
-    digest: "sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc"
+  - image: "docker.io/library/alpine:3.25.1"
+    digest: "sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e"
 
   # ---- Spoke Kubernetes Workloads ----
   - image: "quay.io/argoproj/argocd:v3.5.3"

@@ -11,7 +11,7 @@
 ARG HERMES_AGENT_VERSION=v1.0.0
 ARG HERMES_AGENT_COMMIT=2e0157dd930767521e3f9ed1a7f61a7b59a0576d
 
-FROM python:3.14.11-slim-trixie@sha256:4f5e968fa5626f4e8cd05b669f930d985d25643c98017d71e4a013f42c5debe0 AS builder
+FROM python:3.14.11-slim-trixie@sha256:6d1ef73b35eb9aa9e2e268517bc82e2e8ec7a74dbac397b46c70b020331084d0 AS builder
 
 ENV PIP_DISABLE_PIP_VERSION_CHECK=1 \
     PIP_NO_CACHE_DIR=1
@@ -176,7 +176,7 @@ RUN cd /opt/hermes-agent && \
     node apps/desktop/scripts/build-webapp.mjs && \
     rm -rf /opt/hermes-agent/.build /tmp/pm-webapp-home
 
-FROM python:3.14.11-slim-trixie@sha256:4f5e968fa5626f4e8cd05b669f930d985d25643c98017d71e4a013f42c5debe0
+FROM python:3.14.11-slim-trixie@sha256:6d1ef73b35eb9aa9e2e268517bc82e2e8ec7a74dbac397b46c70b020331084d0
 
 ARG HERMES_AGENT_VERSION
 ARG HERMES_AGENT_COMMIT
