@@ -32,8 +32,20 @@ spec:
         env:
           LOG_LEVEL: info
           NODE_OPTIONS: "--max-old-space-size=1024"
-        # renovate-env: RENOVATE_TOKEN (Forgejo bot) and RENOVATE_GITHUB_COM_TOKEN (read-only github.com token for
-        # github-releases / github-tags / github-actions lookups and changelogs; secrets/examples/renovate-token.example.yaml).
+        # The infrastructure repository lives on github.com, so Renovate runs with `platform: github`. That platform
+        # reads RENOVATE_TOKEN, which is mapped here to the github.com token the profile already carries: the Forgejo
+        # bot token in RENOVATE_TOKEN (still written by `aitown configure secrets bootstrap-forgejo`) can therefore
+        # never clobber the token the CronJob actually uses. An `envList` entry wins over the `envFrom` key of the
+        # same name (the chart renders `env` and `envList` into the container `env`, `envFrom` stays separate).
+        envList:
+          - name: RENOVATE_TOKEN
+            valueFrom:
+              secretKeyRef:
+                name: renovate-env
+                key: RENOVATE_GITHUB_COM_TOKEN
+        # renovate-env: RENOVATE_GITHUB_COM_TOKEN (github.com token: pull-request write on the infrastructure
+        # repository, read on every repository autodiscover may touch — keep it scoped to that repository) and
+        # RENOVATE_TOKEN (Forgejo bot, no longer consumed here; secrets/examples/renovate-token.example.yaml).
         envFrom:
           - secretRef:
               name: renovate-env
@@ -48,9 +60,7 @@ spec:
               type: RuntimeDefault
           config: |
             {
-              "platform": "forgejo",
-              "endpoint": "http://forgejo-http.forge.svc.cluster.local:3000/api/v1",
-              "gitUrl": "endpoint",
+              "platform": "github",
               "gitAuthor": "Renovate Bot <renovate-bot@bots.internal>",
               "autodiscover": true
             }
