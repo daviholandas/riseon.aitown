@@ -49,13 +49,13 @@ variables:
 # stay valid. plugin-git only needs a writable HOME for its netrc (the platform admission policy also defaults it).
 clone:
   git:
-    image: woodpeckerci/plugin-git:2.6.3@sha256:b918d4bce61d9ae417498d19ca8b8d560028b9a010b13c46e912ff98f4a0915c
+    image: woodpeckerci/plugin-git:2.12.1@sha256:b8d2401997be68ec25d62bd753fe5d30236e029fe007a5e823177e0e485ae205
     settings:
       home: /tmp
 
 steps:
   - name: build-oci-archive
-    image: quay.io/buildah/stable:v1.39@sha256:4f47edc1eace7a3fcbafb2c4bb784d13225986c1253e321f68c7229a33d628a0
+    image: quay.io/buildah/stable:v1.46.1@sha256:035afe230236e5d49ac407d45e27244320ab053cacd7b1cb1b0721d0cbcc61d2
     environment:
       REGISTRY_HOST: registry.internal.example.com
       STORAGE_DRIVER: vfs
@@ -66,7 +66,7 @@ steps:
       - buildah push "$IMAGE" "oci-archive:image.tar"
 
   - name: sbom-and-image-scan
-    image: aquasec/trivy:0.59.1@sha256:029e990b328d149bf0a9ffe355919041e1f86192db2df47e217f8a36dd42ceac
+    image: aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
     environment:
       TRIVY_CACHE_DIR: /tmp/trivy
     commands:
@@ -74,7 +74,7 @@ steps:
       - trivy image --input image.tar --scanners vuln,secret --severity HIGH,CRITICAL --exit-code 1 --no-progress
 
   - name: push-immutable-digest
-    image: quay.io/buildah/stable:v1.39@sha256:4f47edc1eace7a3fcbafb2c4bb784d13225986c1253e321f68c7229a33d628a0
+    image: quay.io/buildah/stable:v1.46.1@sha256:035afe230236e5d49ac407d45e27244320ab053cacd7b1cb1b0721d0cbcc61d2
     when: *deliver_when
     environment:
       REGISTRY_HOST: registry.internal.example.com
@@ -95,7 +95,7 @@ steps:
   # cosign ships in a shell-less image, so the release binary is fetched at a pinned version and verified against a pinned
   # SHA-256 (taken from the upstream cosign_checksums.txt of v2.5.3). Public HTTPS egress to github.com only.
   - name: install-cosign
-    image: curlimages/curl:8.11.1@sha256:c1fe1679c34d9784c1b0d1e5f62ac0a79fca01fb6377cdd33e90473c6f9f9a69
+    image: curlimages/curl:8.24.0@sha256:7e4453d5b75226300a567e6b7b865d8c0da503d1550bbf5cd57849d69c8d9d4c
     when: *deliver_when
     commands:
       - mkdir -p "$CI_WORKSPACE/.ci-bin"
@@ -110,7 +110,7 @@ steps:
         chmod +x "$CI_WORKSPACE/.ci-bin/cosign"
 
   - name: sign-and-attest
-    image: curlimages/curl:8.11.1@sha256:c1fe1679c34d9784c1b0d1e5f62ac0a79fca01fb6377cdd33e90473c6f9f9a69
+    image: curlimages/curl:8.24.0@sha256:7e4453d5b75226300a567e6b7b865d8c0da503d1550bbf5cd57849d69c8d9d4c
     when: *deliver_when
     environment:
       HOME: /tmp
@@ -133,7 +133,7 @@ steps:
       - cosign public-key --key env://COSIGN_PRIVATE_KEY > cosign.pub
 
   - name: verify-signature
-    image: curlimages/curl:8.11.1@sha256:c1fe1679c34d9784c1b0d1e5f62ac0a79fca01fb6377cdd33e90473c6f9f9a69
+    image: curlimages/curl:8.24.0@sha256:7e4453d5b75226300a567e6b7b865d8c0da503d1550bbf5cd57849d69c8d9d4c
     when: *deliver_when
     environment:
       HOME: /tmp
@@ -156,7 +156,7 @@ steps:
   #   push to main -> GITOPS_STAGING_PATH, tag -> GITOPS_PROD_PATH. Merge policy lives in the GitOps repo: staging PRs may be
   #   merged by the risk policy once checks pass; production PRs stay a human merge. First deployment (placeholder image) is manual.
   - name: promote
-    image: python:3.13-slim-bookworm@sha256:f0fa218d5b06f9b9235024fa061cde2cb141f726de52134471053d2d9b5324a3
+    image: python:3.15-slim-trixie@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a
     when: *deliver_when
     environment:
       GITOPS_FORGE: forgejo
