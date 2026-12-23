@@ -68,8 +68,7 @@ _REASONS = {
         "The requested source branch does not exist in the source repository; nothing was created."
     ),
     "snapshot_failed": (
-        "The credential gateway could not push the snapshot; a possibly empty destination may exist and nothing was deleted. "
-        "Inspect the destination before any retry."
+        "The credential gateway could not complete the snapshot import; nothing was deleted."
     ),
     "blocked_host": "Forgejo refused the source host (instance migration allowlist or local-network policy).",
     "limit": "A Forgejo repository count, quota or size limit was reported.",

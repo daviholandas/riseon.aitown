@@ -2,6 +2,7 @@ package credgateway
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha1"
 	"encoding/hex"
 	"encoding/json"
@@ -9,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"sort"
@@ -80,6 +82,7 @@ type snapshotForgejo struct {
 	deletes          int
 	pushes           int
 	failPush         bool
+	losePushResponse bool
 	conflictOnCreate bool
 }
 
@@ -192,6 +195,11 @@ func (s *snapshotForgejo) push(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	repo.meta["empty"] = false
+	if s.losePushResponse {
+		// The pack was accepted and the response was lost: the gateway must read the destination back.
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
 	w.Header().Set("Content-Type", "application/x-git-receive-pack-result")
 	_, _ = w.Write(out)
 }
@@ -225,12 +233,19 @@ func (s *snapshotForgejo) read(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
+		tree, err := exec.Command("git", "--git-dir", repo.dir, "rev-parse", seg[4]+"^{tree}").Output()
+		if err != nil {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
 		fields := strings.Fields(string(out))
 		parents := make([]map[string]string, 0, len(fields)-1)
 		for _, p := range fields[1:] {
 			parents = append(parents, map[string]string{"sha": p})
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"sha": seg[4], "parents": parents})
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"sha": seg[4], "parents": parents, "tree": map[string]string{"sha": strings.TrimSpace(string(tree))},
+		})
 	default:
 		w.WriteHeader(http.StatusNotFound)
 	}
@@ -423,17 +438,107 @@ func TestSnapshotImportReportsADestinationCreatedConcurrently(t *testing.T) {
 	}
 }
 
-func TestSnapshotImportRepeatNeverDeletes(t *testing.T) {
+func TestSnapshotImportRepeatResumesWithoutWritingOrDeleting(t *testing.T) {
+	h, fj, _ := newSnapshotHarness(t, defaultSourceFiles())
+	first := postSnapshot(h.gw, snapshotBody("master"))
+	if first.Code != http.StatusCreated {
+		t.Fatalf("first run: %d %s", first.Code, first.Body.String())
+	}
+	rec := postSnapshot(h.gw, snapshotBody("master"))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("second run: %d %s", rec.Code, rec.Body.String())
+	}
+	out := decodeSnapshot(t, rec)
+	if out["resumed"] != true || out["commit"] != decodeSnapshot(t, first)["commit"] {
+		t.Fatalf("a destination that already holds the snapshot must be resumed as it is: %v", out)
+	}
+	if fj.deletes != 0 || len(fj.creates) != 1 || fj.pushes != 1 {
+		t.Fatalf("resume must not write or delete: creates=%d pushes=%d deletes=%d", len(fj.creates), fj.pushes, fj.deletes)
+	}
+}
+
+func TestSnapshotImportRefusesADestinationThatIsNotThisSnapshot(t *testing.T) {
 	h, fj, _ := newSnapshotHarness(t, defaultSourceFiles())
 	if rec := postSnapshot(h.gw, snapshotBody("master")); rec.Code != http.StatusCreated {
 		t.Fatalf("first run: %d %s", rec.Code, rec.Body.String())
 	}
+	// One tag is enough: the destination no longer holds exactly this snapshot.
+	fj.git(fj.repos[importOrg+"/widget"].dir, "tag", "v1")
 	rec := postSnapshot(h.gw, snapshotBody("master"))
-	if rec.Code != http.StatusConflict {
+	if rec.Code != http.StatusConflict || decodeSnapshot(t, rec)["code"] != SnapshotDestinationExistsCode {
 		t.Fatalf("second run: %d %s", rec.Code, rec.Body.String())
 	}
 	if fj.deletes != 0 || len(fj.creates) != 1 || fj.pushes != 1 {
-		t.Fatalf("repeat must not write or delete: creates=%d pushes=%d deletes=%d", len(fj.creates), fj.pushes, fj.deletes)
+		t.Fatalf("an existing destination must never be written or deleted: creates=%d pushes=%d deletes=%d",
+			len(fj.creates), fj.pushes, fj.deletes)
+	}
+}
+
+func TestSnapshotImportReportsSuccessWhenThePushLandedAndTheResponseWasLost(t *testing.T) {
+	h, fj, _ := newSnapshotHarness(t, defaultSourceFiles())
+	fj.losePushResponse = true
+	rec := postSnapshot(h.gw, snapshotBody("master"))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("got %d %s", rec.Code, rec.Body.String())
+	}
+	out := decodeSnapshot(t, rec)
+	if out["resumed"] != false {
+		t.Fatalf("body %v", out)
+	}
+	dir := fj.repos[importOrg+"/widget"].dir
+	if got := fj.git(dir, "for-each-ref", "--format=%(refname)", "refs/heads"); got != "refs/heads/main" {
+		t.Fatalf("branches %q", got)
+	}
+	if got := fj.git(dir, "rev-list", "--parents", "-n", "1", "main"); got != out["commit"] {
+		t.Fatalf("main %q vs reported %v", got, out["commit"])
+	}
+	if fj.deletes != 0 || len(fj.creates) != 1 || fj.pushes != 1 {
+		t.Fatalf("nothing may be retried or deleted: creates=%d pushes=%d deletes=%d", len(fj.creates), fj.pushes, fj.deletes)
+	}
+}
+
+func TestDestinationStateAfterTrustsTheRefsAndNotTheEmptyFlag(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		branches int
+		status   int
+		want     string
+	}{
+		{"pushed but the empty flag is still stale", 1, http.StatusOK, destinationPopulated},
+		{"no ref at all", 0, http.StatusOK, destinationEmpty},
+		{"branches unreadable", 1, http.StatusInternalServerError, destinationUnknown},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/v1/repos/org/widget":
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"private": true, "mirror": false, "empty": true, "archived": false, "default_branch": "main",
+					})
+				case "/api/v1/repos/org/widget/branches":
+					if tc.status != http.StatusOK {
+						w.WriteHeader(tc.status)
+						return
+					}
+					list := []map[string]any{}
+					for i := 0; i < tc.branches; i++ {
+						list = append(list, map[string]any{"name": "main", "commit": map[string]string{"id": strings.Repeat("a", 40)}})
+					}
+					_ = json.NewEncoder(w).Encode(list)
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer srv.Close()
+			base, err := url.Parse(srv.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fj := &forgejoClient{base: base, token: "importer", http: srv.Client()}
+			if got := destinationStateAfter(context.Background(), fj, "org/widget"); got != tc.want {
+				t.Fatalf("destination state = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -537,7 +642,7 @@ func TestSnapshotImportFailureLeavesTheDestinationAndNeverDeletes(t *testing.T) 
 		t.Fatalf("got %d %s", rec.Code, rec.Body.String())
 	}
 	out := decodeSnapshot(t, rec)
-	if out["code"] != SnapshotFailedCode || out["destination_state"] != "created_empty" {
+	if out["code"] != SnapshotFailedCode || out["destination_state"] != "created_empty" || out["stage"] != SnapshotStagePush {
 		t.Fatalf("body %v", out)
 	}
 	if fj.deletes != 0 || len(fj.creates) != 1 {
