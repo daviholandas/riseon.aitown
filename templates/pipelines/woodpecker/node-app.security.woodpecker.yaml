@@ -44,7 +44,7 @@ variables:
 # stay valid. plugin-git only needs a writable HOME for its netrc (the platform admission policy also defaults it).
 clone:
   git:
-    image: woodpeckerci/plugin-git:2.6.3@sha256:b918d4bce61d9ae417498d19ca8b8d560028b9a010b13c46e912ff98f4a0915c
+    image: woodpeckerci/plugin-git:2.12.1@sha256:b8d2401997be68ec25d62bd753fe5d30236e029fe007a5e823177e0e485ae205
     settings:
       home: /tmp
     backend_options: *nonroot
@@ -60,7 +60,7 @@ steps:
       - gitleaks git --no-banner --redact --exit-code 1 "$CI_WORKSPACE"
 
   - name: fs-scan
-    image: aquasec/trivy:0.59.1@sha256:029e990b328d149bf0a9ffe355919041e1f86192db2df47e217f8a36dd42ceac
+    image: aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
     backend_options: *nonroot
     environment:
       HOME: /tmp
@@ -69,7 +69,7 @@ steps:
       - trivy fs --scanners vuln,secret,misconfig --severity HIGH,CRITICAL --exit-code 1 --no-progress .
 
   - name: sast
-    image: semgrep/semgrep:1.100.0@sha256:7acf76eaa621465588fdfcc84f46fd7ea1e8337ebb1aa1ed6f4685f6eedaec25
+    image: semgrep/semgrep:1.190.0@sha256:7addb2e70ff1a67e571b3b5ace219c6148b3cb0ba533008a6e1cf5d6ef164402
     backend_options: *nonroot
     environment:
       HOME: /tmp
@@ -84,7 +84,7 @@ steps:
       - semgrep scan --metrics=off --disable-version-check --error --severity ERROR --quiet --config "$SAST_RULES_DIR"/javascript --config "$SAST_RULES_DIR"/typescript --config "$SAST_RULES_DIR"/generic/secrets --config "$SAST_RULES_DIR"/dockerfile .
 
   - name: sca
-    image: ghcr.io/google/osv-scanner:v2.2.2@sha256:fd62daecbaaed24442031574540e8af6dbaf0ab0a3e28c626bec0dd235a28346
+    image: ghcr.io/google/osv-scanner:v2.8.1@sha256:d643fe87a1690564aad3675d994a2b602b03ac8284f54ee832b2222d0c0c2612
     backend_options: *nonroot
     environment:
       HOME: /tmp

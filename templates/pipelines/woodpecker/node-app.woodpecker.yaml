@@ -31,14 +31,14 @@ variables:
 # stay valid. plugin-git only needs a writable HOME for its netrc (the platform admission policy also defaults it).
 clone:
   git:
-    image: woodpeckerci/plugin-git:2.6.3@sha256:b918d4bce61d9ae417498d19ca8b8d560028b9a010b13c46e912ff98f4a0915c
+    image: woodpeckerci/plugin-git:2.12.1@sha256:b8d2401997be68ec25d62bd753fe5d30236e029fe007a5e823177e0e485ae205
     settings:
       home: /tmp
     backend_options: *nonroot
 
 steps:
   - name: test-and-build
-    image: node:24-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f
+    image: node:26-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214
     backend_options: *nonroot
     commands:
       - npm ci
