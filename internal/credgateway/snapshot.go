@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -85,6 +86,10 @@ const (
 	// destination is reported as not matching the snapshot.
 	snapshotVerifyAttempts = 3
 	snapshotVerifyBackoff  = 250 * time.Millisecond
+
+	// Bounds when rebuilding the destination tree from Forgejo's paginated recursive tree listing.
+	forgejoTreePageSize = 1000
+	forgejoTreeMaxPages = 40
 )
 
 var (
@@ -523,6 +528,13 @@ func (c forgejoCommit) treeSHA() string {
 	return c.Commit.Tree.SHA
 }
 
+// forgejoTree is one page of Forgejo's recursive Git tree listing.
+type forgejoTree struct {
+	Tree       []ghTreeEntry `json:"tree"`
+	Truncated  bool          `json:"truncated"`
+	TotalCount int           `json:"total_count"`
+}
+
 // branches reads the branches of the destination. It reports false when the list could not be read.
 func (f *forgejoClient) branches(ctx context.Context, slug string) ([]forgejoBranch, bool) {
 	status, raw, err := f.api(ctx, http.MethodGet, "/api/v1/repos/"+slug+"/branches", nil)
@@ -569,6 +581,79 @@ func (f *forgejoClient) pushed(ctx context.Context, slug string, commit [20]byte
 	return ok && len(branches) == 1 && branches[0].Name == snapshotBranch && branches[0].Commit.ID == hexObject(commit)
 }
 
+// treeSHA rebuilds the root Git tree SHA from Forgejo's recursive tree listing. Forgejo's
+// /api/v1/repos/{owner}/{repo}/git/commits/{sha} reports commit.tree.sha as the commit SHA itself instead of
+// the real tree object id, so comparing the rebuilt Merkle root is the reliable check over the REST API.
+func (f *forgejoClient) treeSHA(ctx context.Context, slug, commitSHA string, pageSize int) ([20]byte, bool) {
+	var zero [20]byte
+	if pageSize <= 0 {
+		pageSize = forgejoTreePageSize
+	}
+	root := newPathNode()
+	seen := 0
+	blobs := 0
+	for page := 1; page <= forgejoTreeMaxPages; page++ {
+		path := fmt.Sprintf("/api/v1/repos/%s/git/trees/%s?recursive=1&per_page=%d&page=%d",
+			slug, commitSHA, pageSize, page)
+		status, raw, err := f.api(ctx, http.MethodGet, path, nil)
+		if err != nil || status != http.StatusOK {
+			return zero, false
+		}
+		var listing forgejoTree
+		if err := json.Unmarshal(raw, &listing); err != nil || listing.TotalCount < 0 {
+			return zero, false
+		}
+		// Forgejo sets truncated=true on any page that does not hold the full tree; refuse when there is no
+		// total count to confirm that pagination can cover the whole tree.
+		if listing.Truncated && listing.TotalCount == 0 {
+			return zero, false
+		}
+		if len(listing.Tree) == 0 {
+			if listing.TotalCount > 0 && seen != listing.TotalCount {
+				return zero, false
+			}
+			break
+		}
+		seen += len(listing.Tree)
+		if listing.TotalCount > 0 && seen > listing.TotalCount {
+			return zero, false
+		}
+		for _, e := range listing.Tree {
+			switch {
+			case e.Type == "tree":
+				// Directories are reconstructed from the validated blob paths below.
+			case e.Type == "blob" && (e.Mode == "100644" || e.Mode == "100755" || e.Mode == "120000"):
+				if !validSnapshotPath(e.Path) || !snapshotSHA40RE.MatchString(e.SHA) {
+					return zero, false
+				}
+				rawSHA, err := hex.DecodeString(e.SHA)
+				if err != nil || len(rawSHA) != 20 {
+					return zero, false
+				}
+				var sha [20]byte
+				copy(sha[:], rawSHA)
+				blobs++
+				if blobs > snapshotMaxFiles || !root.insert(e.Path, snapshotFile{path: e.Path, mode: e.Mode, sha: sha}) {
+					return zero, false
+				}
+			default:
+				return zero, false
+			}
+		}
+		if listing.TotalCount > 0 && seen == listing.TotalCount {
+			break
+		}
+		if listing.TotalCount == 0 && len(listing.Tree) < pageSize {
+			break
+		}
+		if page == forgejoTreeMaxPages {
+			return zero, false
+		}
+	}
+	var treeObjs []gitObject
+	return root.build(&treeObjs), true
+}
+
 // holdsSnapshot reports whether an existing destination already holds exactly this snapshot: a private,
 // non-mirror, non-archived repository whose only branch is `main`, without tags, at a parentless commit whose
 // tree is the captured tree. It returns the commit `main` points at and writes nothing.
@@ -583,11 +668,23 @@ func (f *forgejoClient) holdsSnapshot(ctx context.Context, slug string, meta for
 	if tags, ok := f.tagCount(ctx, slug); !ok || tags != 0 {
 		return "", false
 	}
-	c, ok := f.commit(ctx, slug, branches[0].Commit.ID)
-	if !ok || len(c.Parents) != 0 || c.treeSHA() != hexObject(tree) {
+	commitID := branches[0].Commit.ID
+	c, ok := f.commit(ctx, slug, commitID)
+	if !ok || len(c.Parents) != 0 {
 		return "", false
 	}
-	return branches[0].Commit.ID, true
+	gotTree := c.treeSHA()
+	if gotTree != hexObject(tree) {
+		// Forgejo returns the commit SHA as commit.tree.sha; rebuild the real tree SHA from /git/trees.
+		if gotTree != commitID {
+			return "", false
+		}
+		rebuilt, ok := f.treeSHA(ctx, slug, commitID, forgejoTreePageSize)
+		if !ok || rebuilt != tree {
+			return "", false
+		}
+	}
+	return commitID, true
 }
 
 // verify reads the destination back: exactly one branch `main` at the pushed commit, no tags, and a single
