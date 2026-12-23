@@ -9,12 +9,12 @@ spec:
   source:
     repoURL: https://docs.renovatebot.com/helm-charts
     chart: renovate
-    targetRevision: 47.13.5
+    targetRevision: 47.44.10
     helm:
       valuesObject:
-        # Same release as the chart's appVersion, pinned by digest (security/images.lock.yaml).
+        # Same release as the chart's appVersion (45.49.10), pinned by digest (security/images.lock.yaml).
         image:
-          tag: 45.15.6@sha256:6841a6aee9f1ea1a4e63c5464dba9777160dc6e7d1084d3dab65057a4ac593e7
+          tag: 45.49.10@sha256:74575559cd052a6cf244ec2fe5e09720ed3934b86e289fbf18880feeddc6efe2
         automountServiceAccountToken: false
         cronjob:
           schedule: "0 3 * * 1"

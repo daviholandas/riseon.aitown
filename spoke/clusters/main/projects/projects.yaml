@@ -211,8 +211,9 @@ spec:
       server: https://kubernetes.default.svc
     - namespace: kyverno
       server: https://kubernetes.default.svc
-  # Exactly the cluster-scoped kinds the pinned charts create (cert-manager v1.18.1, gateway-helm v1.4.0,
-  # victoria-metrics-k8s-stack 0.55.0, renovate 43.0.0, kyverno 3.9.2), plus Namespace for CreateNamespace.
+  # Exactly the cluster-scoped kinds the pinned charts create (cert-manager v1.22.0, gateway-helm v1.10.1 with its
+  # safe-upgrade ValidatingAdmissionPolicy disabled in values, victoria-metrics-k8s-stack 0.55.0, renovate 47.44.10,
+  # kyverno 3.10.0), plus Namespace for CreateNamespace.
   # Previously `*/*`: any chart or commit could create arbitrary cluster-scoped objects.
   clusterResourceWhitelist:
     - group: ""
@@ -245,7 +246,7 @@ spec:
       server: https://kubernetes.default.svc
     - namespace: ci
       server: https://kubernetes.default.svc
-  # The pinned charts (woodpecker 3.1.0, forgejo 11.0.2) create no cluster-scoped objects (verified with
+  # The pinned charts (woodpecker 3.7.8, forgejo 11.0.2) create no cluster-scoped objects (verified with
   # `helm template`); the previous ClusterRole/ClusterRoleBinding grant was unused.
   clusterResourceWhitelist: []
 ---

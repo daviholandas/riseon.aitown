@@ -54,8 +54,8 @@ runs:
                 9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883 kubeconform ;;
             syft)
               install_tar syft \
-                "https://github.com/anchore/syft/releases/download/v1.57.2/syft_1.57.2_linux_amd64.tar.gz" \
-                ad92bd3ec1b94a3df01d4d0aec199afa9c42b72e86da436ff5f837914d32706b syft ;;
+                "https://github.com/anchore/syft/releases/download/v1.58.0/syft_1.58.0_linux_amd64.tar.gz" \
+                8bf6b1b9f1cd0b9eaca595f8f4b45f5d2815850a5b0f78d31fac0023772d24e8 syft ;;
             actionlint)
               install_tar actionlint \
                 "https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz" \
@@ -65,11 +65,11 @@ runs:
                 "https://github.com/woodruffw/zizmor/releases/download/v1.33.1/zizmor-x86_64-unknown-linux-gnu.tar.gz" \
                 3e6a301c7a820a2501915f5a9de8c0486da82bdec7965f068477538a98743d43 zizmor ;;
             osv-scanner)
-              fetch "https://github.com/google/osv-scanner/releases/download/v2.7.1/osv-scanner_linux_amd64" \
-                fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8 "${dl_dir}/osv-scanner"
+              fetch "https://github.com/google/osv-scanner/releases/download/v2.8.1/osv-scanner_linux_amd64" \
+                57f5f728d1d2e5fe74c38e9e900d3ce707316b206360cfc3a798eb997d183b1f "${dl_dir}/osv-scanner"
               install -m 0755 "${dl_dir}/osv-scanner" "${bin_dir}/osv-scanner" ;;
             govulncheck)
-              GOBIN="${bin_dir}" go install golang.org/x/vuln/cmd/govulncheck@v1.10.0 ;;
+              GOBIN="${bin_dir}" go install golang.org/x/vuln/cmd/govulncheck@v1.11.0 ;;
             *)
               echo "ERROR: unknown tool '${tool}'" >&2
               exit 1 ;;

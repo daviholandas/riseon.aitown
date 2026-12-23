@@ -31,7 +31,7 @@ volumes:
 
 services:
   headscale:
-    image: ghcr.io/juanfont/headscale:v0.29.8@sha256:f549a444481d7ab0ad8b506a7ee43cadb00001a20fbaec34b56f8ccb136735e0
+    image: ghcr.io/juanfont/headscale:v0.29.9@sha256:283bc78297214ae91da36c90ac0ee71c81a98afc2d47e0f4bd1eecde049ae1c8
     container_name: aitown-headscale
     command: serve
     restart: unless-stopped
@@ -113,7 +113,7 @@ services:
     cpus: 0.50
 
   komodo-core:
-    image: ghcr.io/moghtech/komodo-core:2.3.4@sha256:91b2afd7b3bb2abea0ebd3046d65ec457eb1f3d505868d1d60cb0f8562490ef9
+    image: ghcr.io/moghtech/komodo-core:2.4.0@sha256:696ccc8a657c7ebb1020ef3adfd4c02e360f11bd9f58867b01adc36c6bd871aa
     container_name: aitown-komodo-core
     restart: unless-stopped
     init: true
@@ -147,7 +147,7 @@ services:
     cpus: 0.50
 
   komodo-periphery:
-    image: ghcr.io/moghtech/komodo-periphery:2.3.4@sha256:fb4b52961fcce7a31e3776930e422967b6640f653de876f59f26dea243e29beb
+    image: ghcr.io/moghtech/komodo-periphery:2.4.0@sha256:f7bc1821f469c3e689411467685d210a785e6a76cc51337113dbced26a5ddef3
     container_name: aitown-komodo-periphery
     restart: unless-stopped
     init: true
@@ -462,7 +462,7 @@ services:
     cpus: 0.25
 
   vmagent:
-    image: docker.io/victoriametrics/vmagent:v1.158.0@sha256:3eeb7e7607687d926a2d70379575e0e087715a61a1d779c5e808ab7ca87c69d3
+    image: docker.io/victoriametrics/vmagent:v1.159.0@sha256:0ee1ecd8af77abec18f81a3905ea92f8dca3480bdbc4d85f178bab3ad4ac621e
     container_name: aitown-hub-vmagent
     restart: unless-stopped
     depends_on:

@@ -5,11 +5,11 @@
 # Keep go/python in step with the repo .mise.toml (Go 1.27.5 fixes GO-2026-6859; Python 3.14 is the
 # interpreter line the factory/Hermes supports, see the comment in .mise.toml).
 go = "1.27.5"
-node = "26.15.0"
-pnpm = "12.28.0"
-bun = "1.4.5"
+node = "26.15.1"
+pnpm = "12.30.1"
+bun = "1.5.0"
 python = "3.14.11"
-uv = "0.13.13"
+uv = "0.14.0"
 rust = "1.100.1"
 # Keep .NET 10 available for existing global.json pins; default to the stable .NET 11 SDK.
 dotnet = ["11.0.101", "10.0.405"]

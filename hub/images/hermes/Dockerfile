@@ -8,8 +8,8 @@
 # points to and regenerates requirements.txt, and the factory tests fail until both record the same release
 # (see docs/en/hub-stack.md).
 # renovate: datasource=git-tags depName=https://github.com/NousResearch/hermes-agent
-ARG HERMES_AGENT_VERSION=v1.0.0
-ARG HERMES_AGENT_COMMIT=2e0157dd930767521e3f9ed1a7f61a7b59a0576d
+ARG HERMES_AGENT_VERSION=v1.0.8
+ARG HERMES_AGENT_COMMIT=a6a705983d77be85fa50121eb5f7768f4f6c321d
 
 FROM python:3.14.11-slim-trixie@sha256:4f5e968fa5626f4e8cd05b669f930d985d25643c98017d71e4a013f42c5debe0 AS builder
 
@@ -46,8 +46,8 @@ RUN curl -fsSL --retry 3 -o /tmp/sqlite.tar.gz \
 
 # Official Claude Code standalone binary (verified against security/artifacts.lock.yaml) for
 # `claude-subscription-directsdk` (stateless Claude Pro/Max subscription transport).
-ARG CLAUDE_CODE_VERSION=2.1.346
-ARG CLAUDE_CODE_SHA256=b76dfbed1b73751a5485bb8d44ea15325854909ac82010a77143b6210c220d06
+ARG CLAUDE_CODE_VERSION=2.1.357
+ARG CLAUDE_CODE_SHA256=13a0a73b1ffac5dd027d6ae91715fe2d23f5c64d6a48ddf70b7012f9ece5dc62
 RUN curl -fsSL --retry 3 -o /tmp/claude \
       "https://downloads.claude.ai/claude-code-releases/${CLAUDE_CODE_VERSION}/linux-x64/claude" && \
     echo "${CLAUDE_CODE_SHA256}  /tmp/claude" | sha256sum -c - && \

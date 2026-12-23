@@ -19,8 +19,8 @@ FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af6
 
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 
-ARG MISE_VERSION=2026.12.6
-ARG MISE_SHA256=073b574ef96a105ce36b0a7cfd714f5f2030b4da6639a5189e08cf95d32377a8
+ARG MISE_VERSION=2026.12.16
+ARG MISE_SHA256=93ceecf987ea3d09a4fc609ffca05e1d9ec2e368f2e6615c85003d9cb1bdc041
 
 # `apt-get upgrade` pulls security fixes published after the pinned base digest (the CI image scan gates this).
 RUN DEBIAN_FRONTEND=noninteractive apt-get update && \
