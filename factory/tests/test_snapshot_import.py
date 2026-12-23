@@ -130,7 +130,7 @@ def test_happy_path_imports_verifies_protects_and_reports_provenance(env):
     assert result == {
         "mode": "snapshot", "repo": REPO, "source": "https://github.com/owner/project", "source_ref": "master",
         "source_commit": SOURCE_COMMIT, "commit": COMMIT, "branch": "main", "files": 123, "bytes": 456789,
-        "url": f"{BASE}/{REPO}", "imported": True, "recreated": False,
+        "url": f"{BASE}/{REPO}", "imported": True, "recreated": False, "resumed": False,
     }
     [(method, url, headers, payload)] = env.gateway_calls()
     assert (method, url) == ("POST", f"{GATEWAY}/api/v1/repos/snapshot")
@@ -177,8 +177,10 @@ def test_onboarding_accepts_a_snapshot_created_repository(env, monkeypatch):
 
 # ---- refusals -------------------------------------------------------------------
 
-def test_existing_destination_is_refused_before_any_gateway_call(env):
-    env.repository = {"private": True, "mirror": False, "empty": False, "archived": True, "default_branch": "trunk"}
+def test_existing_destination_is_decided_by_the_gateway_and_never_written(env):
+    destination = {"private": True, "mirror": False, "empty": False, "archived": True, "default_branch": "trunk"}
+    env.repository = destination
+    env.gateway_response = (409, {"code": "destination_exists", "error": HOSTILE, "destination": destination})
     with pytest.raises(ValueError) as caught:
         snapshot()
     message = str(caught.value)
@@ -186,16 +188,17 @@ def test_existing_destination_is_refused_before_any_gateway_call(env):
     assert "default_branch=trunk" in message
     assert "Nothing was written and nothing was deleted" in message
     assert "separate, explicit operator authorization" in message
-    assert env.gateway_calls() == [] and env.methods() == ["GET"]
+    assert len(env.gateway_calls()) == 1
     env.assert_no_delete()
 
 
-def test_repeat_run_after_success_refuses_and_deletes_nothing(env):
+def test_repeat_run_after_success_is_resumed_without_writing_or_deleting(env):
     snapshot()
     env.calls.clear()
-    with pytest.raises(ValueError, match="already exists"):
-        snapshot()
-    assert env.gateway_calls() == [] and env.methods() == ["GET"]
+    env.gateway_response = (201, {**env.gateway_response[1], "resumed": True})
+    result = snapshot()
+    assert result["resumed"] is True and result["recreated"] is False and result["commit"] == COMMIT
+    assert len(env.gateway_calls()) == 1
     env.assert_no_delete()
 
 
@@ -262,12 +265,25 @@ def test_gateway_failures_use_fixed_reasons_without_retry_or_deletion(env, statu
     assert not any(m != "GET" and not u.startswith(GATEWAY) for m, u, *_ in env.calls)
 
 
-def test_snapshot_failed_reports_the_destination_state_without_deleting(env):
-    env.gateway_response = (502, {"code": "snapshot_failed", "error": HOSTILE, "destination_state": "created_empty"})
+def test_snapshot_failed_reports_the_stage_and_destination_state_without_deleting(env):
+    env.gateway_response = (502, {"code": "snapshot_failed", "error": HOSTILE, "stage": "verify",
+                                  "destination_state": "created_populated"})
     with pytest.raises(ValueError) as caught:
         snapshot()
     message = str(caught.value)
-    assert "Destination state: created_empty" in message and "nothing was deleted" in message
+    assert "pushed the snapshot but could not verify the destination" in message
+    assert "Destination state: created_populated" in message and "nothing was deleted" in message
+    assert_clean(message)
+    env.assert_no_delete()
+
+
+def test_snapshot_failed_never_echoes_an_untrusted_stage_or_state(env):
+    env.gateway_response = (502, {"code": "snapshot_failed", "error": HOSTILE, "stage": HOSTILE,
+                                  "destination_state": HOSTILE})
+    with pytest.raises(ValueError) as caught:
+        snapshot()
+    message = str(caught.value)
+    assert "no usable stage" in message and "Destination state: unknown" in message
     assert_clean(message)
     env.assert_no_delete()
 

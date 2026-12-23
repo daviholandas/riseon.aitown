@@ -20,6 +20,24 @@ _GATEWAY_TIMEOUT = 300
 _MAX_PATHS = 10
 _NOT_READY = "The import is NOT ready and onboarding was not started."
 
+# Fixed vocabulary of the gateway's own refusals: neither the stage nor the destination state is ever echoed from
+# an untrusted body, and the state is only ever what the gateway read back.
+_STAGES = {
+    "capture": "The gateway could not capture the source revision.",
+    "inspect": "The gateway could not inspect the Forgejo destination.",
+    "credential": "The gateway could not resolve the importer credential.",
+    "create": "The gateway could not create the destination repository.",
+    "pack": "The gateway could not pack the captured snapshot.",
+    "push": "The gateway could not push the snapshot.",
+    "verify": "The gateway pushed the snapshot but could not verify the destination.",
+}
+_STATES = {
+    "none": "Destination state: none; no destination exists.",
+    "created_empty": "Destination state: created_empty; an empty destination exists and nothing was deleted.",
+    "created_populated": "Destination state: created_populated; the destination holds content and nothing was deleted.",
+    "unknown": "Destination state: unknown; inspect the destination before any retry, nothing was deleted.",
+}
+
 
 def _safe_int(value) -> int:
     return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else 0
@@ -105,22 +123,6 @@ class ForgejoSnapshotImport(ForgejoOnboarding):
         except _Transport as exc:
             raise self._refusal("verify", exc.code) from None
 
-    # ---- destination inspection (read-only, before any write) ---------------------
-    def _inspect_destination(self) -> None:
-        try:
-            status, metadata = self._api("GET", f"/repos/{self.repo}")
-        except _Transport as exc:
-            raise self._refusal("inspect the destination", exc.code) from None
-        if status == 404:
-            return
-        if status == 200 and isinstance(metadata, dict):
-            raise ValueError(
-                f"Snapshot import refused: Forgejo destination {self.repo} already exists ({_state(metadata)}). "
-                "Nothing was written and nothing was deleted. Snapshot mode never replaces or deletes a repository; "
-                f"replacing it requires a separate, explicit operator authorization for a destructive action. {_NOT_READY}"
-            )
-        raise self._refusal("inspect the destination", _classify(status, metadata), status)
-
     # ---- gateway -----------------------------------------------------------------
     def _snapshot(self):
         payload = {
@@ -172,12 +174,13 @@ class ForgejoSnapshotImport(ForgejoOnboarding):
         if status == 502 and code == "source_auth":
             return self._refusal(action, "source_auth", status)
         if status == 502 and code == "snapshot_failed":
+            stage = body.get("stage") if isinstance(body, dict) else None
+            stage = stage if stage in _STAGES else ""
             state = body.get("destination_state") if isinstance(body, dict) else None
-            state = state if state in {"none", "created_empty", "created_populated", "unknown"} else "unknown"
+            state = state if state in _STATES else "unknown"
             return self._refusal(
                 action, "snapshot_failed", status,
-                f" Destination state: {state}; a possibly empty destination may exist and nothing was deleted; "
-                "inspect it before any retry.",
+                f" {_STAGES.get(stage, 'The gateway reported no usable stage.')} {_STATES[state]}",
             )
         if status in (501, 503):
             return self._refusal(action, "source_auth_not_configured", status)
@@ -222,7 +225,9 @@ class ForgejoSnapshotImport(ForgejoOnboarding):
 
     # ---- entry point -------------------------------------------------------------
     def ensure_snapshot(self) -> dict:
-        self._inspect_destination()
+        # The gateway inspects the destination read-only before anything is written and never writes to, replaces
+        # or deletes an existing repository: it refuses a destination that is not this snapshot (409) and resumes
+        # one that already holds exactly this snapshot. Nothing here decides that from a local read.
         try:
             status, body = self._snapshot()
         except _Transport as exc:
@@ -235,6 +240,7 @@ class ForgejoSnapshotImport(ForgejoOnboarding):
         source_commit = source_commit.lower() if isinstance(source_commit, str) else ""
         if not _SHA_RE.fullmatch(commit) or not _SHA_RE.fullmatch(source_commit):
             raise self._not_ready("the gateway reported an unusable commit revision.")
+        resumed = body.get("resumed") is True
         self._verify_created(commit)
         try:
             self._protect_branch(f"/repos/{self.repo}/branch_protections", "main")
@@ -256,4 +262,5 @@ class ForgejoSnapshotImport(ForgejoOnboarding):
             "url": f"{self._base}/{self.repo}",
             "imported": True,
             "recreated": False,
+            "resumed": resumed,
         }

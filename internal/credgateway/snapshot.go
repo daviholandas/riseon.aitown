@@ -41,6 +41,26 @@ const (
 	SnapshotFailedCode = "snapshot_failed"
 )
 
+// Fixed stages of a failed snapshot import: how far the import got, never what the destination holds.
+const (
+	SnapshotStageCapture    = "capture"
+	SnapshotStageInspect    = "inspect"
+	SnapshotStageCredential = "credential"
+	SnapshotStageCreate     = "create"
+	SnapshotStagePack       = "pack"
+	SnapshotStagePush       = "push"
+	SnapshotStageVerify     = "verify"
+)
+
+// Fixed destination states of a refusal. `unknown` is the only honest answer whenever the destination was not
+// read back: it is never reported as absent.
+const (
+	destinationNone      = "none"
+	destinationEmpty     = "created_empty"
+	destinationPopulated = "created_populated"
+	destinationUnknown   = "unknown"
+)
+
 const (
 	// Bounds of one capture: the Hub is small, so an oversized revision is refused instead of buffered.
 	snapshotMaxFiles      = 20000
@@ -59,6 +79,12 @@ const (
 
 	forgejoRequestTimeout = 300 * time.Second
 	forgejoMaxResponse    = 8 << 20
+
+	// Forgejo updates the repository record of a freshly pushed repository asynchronously, so a read-back right
+	// after the first push can still be stale. The verification is repeated a bounded number of times before the
+	// destination is reported as not matching the snapshot.
+	snapshotVerifyAttempts = 3
+	snapshotVerifyBackoff  = 250 * time.Millisecond
 )
 
 var (
@@ -79,8 +105,15 @@ func snapshotRefused(status int, code, msg string, extra map[string]any) *snapsh
 	return &snapshotError{status: status, code: code, msg: msg, extra: extra}
 }
 
-func snapshotFailed(msg string) *snapshotError {
-	return snapshotRefused(http.StatusBadGateway, SnapshotFailedCode, msg, map[string]any{"destination_state": "none"})
+func snapshotFailed(stage, state, msg string) *snapshotError {
+	return snapshotRefused(http.StatusBadGateway, SnapshotFailedCode, msg,
+		map[string]any{"stage": stage, "destination_state": state})
+}
+
+// snapshotCaptureFailed reports a failure of the read-only capture. The destination was never inspected, so its
+// state is unknown instead of being claimed absent.
+func snapshotCaptureFailed(msg string) *snapshotError {
+	return snapshotFailed(SnapshotStageCapture, destinationUnknown, msg)
 }
 
 // snapshotFile is one captured file: its path, its Git mode and the sha of its blob object.
@@ -232,30 +265,30 @@ func (m *Migration) captureSnapshot(ctx context.Context, owner, repo, ref, token
 			return nil, snapshotRefused(http.StatusNotFound, SnapshotRefNotFoundCode,
 				"the source repository has no such branch", nil)
 		}
-		return nil, snapshotFailed("could not resolve the source branch: " + m.app.scrub(err.Error(), token))
+		return nil, snapshotCaptureFailed("could not resolve the source branch: " + m.app.scrub(err.Error(), token))
 	}
 	var branch ghBranch
 	if err := json.Unmarshal(raw, &branch); err != nil || !snapshotSHA40RE.MatchString(branch.Commit.SHA) {
-		return nil, snapshotFailed("GitHub returned an unreadable branch revision")
+		return nil, snapshotCaptureFailed("GitHub returned an unreadable branch revision")
 	}
 	sourceCommit := branch.Commit.SHA
 
 	raw, err = m.app.call(ctx, http.MethodGet, base+"/git/commits/"+sourceCommit, token, nil, http.StatusOK, snapshotMaxMetaBytes)
 	if err != nil {
-		return nil, snapshotFailed("could not read the source commit: " + m.app.scrub(err.Error(), token))
+		return nil, snapshotCaptureFailed("could not read the source commit: " + m.app.scrub(err.Error(), token))
 	}
 	var commit ghCommit
 	if err := json.Unmarshal(raw, &commit); err != nil || !snapshotSHA40RE.MatchString(commit.Tree.SHA) {
-		return nil, snapshotFailed("GitHub returned an unreadable source commit")
+		return nil, snapshotCaptureFailed("GitHub returned an unreadable source commit")
 	}
 
 	raw, err = m.app.call(ctx, http.MethodGet, base+"/git/trees/"+commit.Tree.SHA+"?recursive=1", token, nil, http.StatusOK, snapshotMaxTreeBytes)
 	if err != nil {
-		return nil, snapshotFailed("could not read the source tree: " + m.app.scrub(err.Error(), token))
+		return nil, snapshotCaptureFailed("could not read the source tree: " + m.app.scrub(err.Error(), token))
 	}
 	var tree ghTree
 	if err := json.Unmarshal(raw, &tree); err != nil {
-		return nil, snapshotFailed("GitHub returned an unreadable source tree")
+		return nil, snapshotCaptureFailed("GitHub returned an unreadable source tree")
 	}
 	if tree.Truncated {
 		return nil, snapshotRefused(http.StatusUnprocessableEntity, SnapshotTooLargeCode,
@@ -294,7 +327,7 @@ func (m *Migration) captureSnapshot(ctx context.Context, owner, repo, ref, token
 	for _, e := range blobs {
 		raw, err := m.app.call(ctx, http.MethodGet, base+"/git/blobs/"+e.sha, token, nil, http.StatusOK, snapshotMaxBlobResp)
 		if err != nil {
-			return nil, snapshotFailed("could not read a source file: " + m.app.scrub(err.Error(), token))
+			return nil, snapshotCaptureFailed("could not read a source file: " + m.app.scrub(err.Error(), token))
 		}
 		var blob ghBlob
 		if err := json.Unmarshal(raw, &blob); err != nil || blob.Encoding != "base64" {
@@ -305,7 +338,7 @@ func (m *Migration) captureSnapshot(ctx context.Context, owner, repo, ref, token
 		}
 		data, err := base64.StdEncoding.DecodeString(strings.Join(strings.Fields(blob.Content), ""))
 		if err != nil {
-			return nil, snapshotFailed("GitHub returned an unreadable source file")
+			return nil, snapshotCaptureFailed("GitHub returned an unreadable source file")
 		}
 		if len(data) > snapshotMaxBlobBytes || total+int64(len(data)) > snapshotMaxTotalBytes {
 			return nil, snapshotRefused(http.StatusUnprocessableEntity, SnapshotTooLargeCode,
@@ -462,40 +495,123 @@ func (f *forgejoClient) push(ctx context.Context, slug, login string, commit [20
 	return nil
 }
 
+// forgejoBranch is one branch of the destination.
+type forgejoBranch struct {
+	Name   string `json:"name"`
+	Commit struct {
+		ID string `json:"id"`
+	} `json:"commit"`
+}
+
+// forgejoCommit is one commit of the destination read back: its parents and its tree.
+type forgejoCommit struct {
+	Parents []json.RawMessage `json:"parents"`
+	Tree    struct {
+		SHA string `json:"sha"`
+	} `json:"tree"`
+	Commit struct {
+		Tree struct {
+			SHA string `json:"sha"`
+		} `json:"tree"`
+	} `json:"commit"`
+}
+
+func (c forgejoCommit) treeSHA() string {
+	if c.Tree.SHA != "" {
+		return c.Tree.SHA
+	}
+	return c.Commit.Tree.SHA
+}
+
+// branches reads the branches of the destination. It reports false when the list could not be read.
+func (f *forgejoClient) branches(ctx context.Context, slug string) ([]forgejoBranch, bool) {
+	status, raw, err := f.api(ctx, http.MethodGet, "/api/v1/repos/"+slug+"/branches", nil)
+	if err != nil || status != http.StatusOK {
+		return nil, false
+	}
+	var out []forgejoBranch
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, false
+	}
+	return out, true
+}
+
+// tagCount reads how many tags the destination holds. It reports false when the list could not be read.
+func (f *forgejoClient) tagCount(ctx context.Context, slug string) (int, bool) {
+	status, raw, err := f.api(ctx, http.MethodGet, "/api/v1/repos/"+slug+"/tags", nil)
+	if err != nil || status != http.StatusOK {
+		return 0, false
+	}
+	var tags []json.RawMessage
+	if err := json.Unmarshal(raw, &tags); err != nil {
+		return 0, false
+	}
+	return len(tags), true
+}
+
+// commit reads one commit of the destination. It reports false when the commit could not be read.
+func (f *forgejoClient) commit(ctx context.Context, slug, sha string) (forgejoCommit, bool) {
+	status, raw, err := f.api(ctx, http.MethodGet, "/api/v1/repos/"+slug+"/git/commits/"+sha, nil)
+	if err != nil || status != http.StatusOK {
+		return forgejoCommit{}, false
+	}
+	var out forgejoCommit
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return forgejoCommit{}, false
+	}
+	return out, true
+}
+
+// pushed reports whether the destination already points `main` at the pushed commit: the push landed even when
+// its response was lost, refused after the fact or unreadable.
+func (f *forgejoClient) pushed(ctx context.Context, slug string, commit [20]byte) bool {
+	branches, ok := f.branches(ctx, slug)
+	return ok && len(branches) == 1 && branches[0].Name == snapshotBranch && branches[0].Commit.ID == hexObject(commit)
+}
+
+// holdsSnapshot reports whether an existing destination already holds exactly this snapshot: a private,
+// non-mirror, non-archived repository whose only branch is `main`, without tags, at a parentless commit whose
+// tree is the captured tree. It returns the commit `main` points at and writes nothing.
+func (f *forgejoClient) holdsSnapshot(ctx context.Context, slug string, meta forgejoRepo, tree [20]byte) (string, bool) {
+	if !meta.Private || meta.Mirror || meta.Archived {
+		return "", false
+	}
+	branches, ok := f.branches(ctx, slug)
+	if !ok || len(branches) != 1 || branches[0].Name != snapshotBranch || !snapshotSHA40RE.MatchString(branches[0].Commit.ID) {
+		return "", false
+	}
+	if tags, ok := f.tagCount(ctx, slug); !ok || tags != 0 {
+		return "", false
+	}
+	c, ok := f.commit(ctx, slug, branches[0].Commit.ID)
+	if !ok || len(c.Parents) != 0 || c.treeSHA() != hexObject(tree) {
+		return "", false
+	}
+	return branches[0].Commit.ID, true
+}
+
 // verify reads the destination back: exactly one branch `main` at the pushed commit, no tags, and a single
 // commit without parents.
 func (f *forgejoClient) verify(ctx context.Context, slug string, commit [20]byte) error {
-	status, raw, err := f.api(ctx, http.MethodGet, "/api/v1/repos/"+slug+"/branches", nil)
-	if err != nil || status != http.StatusOK {
-		return errors.New("the destination branches could not be read")
-	}
-	var branches []struct {
-		Name   string `json:"name"`
-		Commit struct {
-			ID string `json:"id"`
-		} `json:"commit"`
-	}
-	if err := json.Unmarshal(raw, &branches); err != nil {
+	branches, ok := f.branches(ctx, slug)
+	if !ok {
 		return errors.New("the destination branches could not be read")
 	}
 	if len(branches) != 1 || branches[0].Name != snapshotBranch || branches[0].Commit.ID != hexObject(commit) {
 		return errors.New("the destination does not hold exactly one branch main at the imported commit")
 	}
-	if status, raw, err = f.api(ctx, http.MethodGet, "/api/v1/repos/"+slug+"/tags", nil); err != nil || status != http.StatusOK {
+	tags, ok := f.tagCount(ctx, slug)
+	if !ok {
 		return errors.New("the destination tags could not be read")
 	}
-	var tags []json.RawMessage
-	if err := json.Unmarshal(raw, &tags); err != nil || len(tags) != 0 {
+	if tags != 0 {
 		return errors.New("the destination holds tags")
 	}
-	status, raw, err = f.api(ctx, http.MethodGet, "/api/v1/repos/"+slug+"/git/commits/"+hexObject(commit), nil)
-	if err != nil || status != http.StatusOK {
+	c, ok := f.commit(ctx, slug, hexObject(commit))
+	if !ok {
 		return errors.New("the imported commit could not be read")
 	}
-	var c struct {
-		Parents []json.RawMessage `json:"parents"`
-	}
-	if err := json.Unmarshal(raw, &c); err != nil || len(c.Parents) != 0 {
+	if len(c.Parents) != 0 {
 		return errors.New("the imported commit has parents")
 	}
 	return nil
@@ -548,23 +664,36 @@ func (g *Gateway) serveSnapshot(w http.ResponseWriter, r *http.Request, start ti
 	// The destination is inspected before anything is written: an existing repository is never replaced.
 	status, meta, ferr := fj.repo(ctx, dest)
 	if ferr != nil {
-		g.snapshotRefuse(w, r, start, route, rest, snapshotFailed("the Forgejo destination could not be inspected"))
+		g.snapshotRefuse(w, r, start, route, rest,
+			snapshotFailed(SnapshotStageInspect, destinationUnknown, "the Forgejo destination could not be inspected"))
 		return
 	}
 	if status == http.StatusOK {
+		// An existing destination is never written to. When it already holds exactly this snapshot — the only
+		// branch is main, at a parentless commit whose tree is the captured tree, without tags — the import is
+		// resumed: the destination is verified and reported as it really is, without recreating anything.
+		if held, ok := fj.holdsSnapshot(ctx, dest, meta, capture.tree); ok {
+			writeJSON(w, http.StatusCreated, snapshotCreated(dest, fj.base, capture, owner, repo, ref, held, true))
+			g.audit(name, r.Method, route.logPath(rest), http.StatusCreated, start,
+				"snapshot "+slug+"@"+ref+" ("+capture.sourceCommit+") already held by "+dest+" at "+held+
+					"; nothing was written and nothing was deleted")
+			return
+		}
 		g.snapshotRefuse(w, r, start, route, rest, snapshotRefused(http.StatusConflict, SnapshotDestinationExistsCode,
 			"the Forgejo destination "+dest+" already exists; nothing was written and nothing was deleted, and replacing it requires a separate explicit authorization",
 			map[string]any{"destination": destinationState(meta, fj.base, dest)}))
 		return
 	}
 	if status != http.StatusNotFound {
-		g.snapshotRefuse(w, r, start, route, rest, snapshotFailed("the Forgejo destination could not be inspected"))
+		g.snapshotRefuse(w, r, start, route, rest,
+			snapshotFailed(SnapshotStageInspect, destinationUnknown, "the Forgejo destination could not be inspected"))
 		return
 	}
 
 	login, lerr := fj.importerLogin(ctx)
 	if lerr != nil {
-		g.snapshotRefuse(w, r, start, route, rest, snapshotFailed("the importer credential could not be resolved"))
+		g.snapshotRefuse(w, r, start, route, rest,
+			snapshotFailed(SnapshotStageCredential, destinationNone, "the importer credential could not be resolved"))
 		return
 	}
 
@@ -576,43 +705,61 @@ func (g *Gateway) serveSnapshot(w http.ResponseWriter, r *http.Request, start ti
 	case status == http.StatusCreated:
 	case status == http.StatusConflict:
 		// Another writer created it between the inspection and the create: read the real state back, write nothing.
-		_, current, _ := fj.repo(ctx, dest)
+		extra := map[string]any{"destination_state": destinationUnknown}
+		if seen, current, cerr := fj.repo(ctx, dest); cerr == nil && seen == http.StatusOK {
+			extra = map[string]any{"destination": destinationState(current, fj.base, dest)}
+		}
 		g.snapshotRefuse(w, r, start, route, rest, snapshotRefused(http.StatusConflict, SnapshotDestinationExistsCode,
 			"the Forgejo destination "+dest+" already exists; nothing was written and nothing was deleted, and replacing it requires a separate explicit authorization",
-			map[string]any{"destination": destinationState(current, fj.base, dest)}))
+			extra))
 		return
 	default:
-		g.snapshotRefuse(w, r, start, route, rest, snapshotRefused(http.StatusBadGateway, SnapshotFailedCode,
-			"the Forgejo destination could not be created",
-			map[string]any{"destination_state": destinationStateAfter(ctx, fj, dest)}))
+		g.snapshotRefuse(w, r, start, route, rest, snapshotFailed(SnapshotStageCreate, destinationStateAfter(ctx, fj, dest),
+			"the Forgejo destination could not be created"))
 		return
 	}
 
 	pack, perr := buildPack(capture.objects)
 	if perr != nil {
-		g.snapshotRefuse(w, r, start, route, rest, snapshotRefused(http.StatusBadGateway, SnapshotFailedCode,
-			"the snapshot could not be packed", map[string]any{"destination_state": destinationStateAfter(ctx, fj, dest)}))
+		g.snapshotRefuse(w, r, start, route, rest, snapshotFailed(SnapshotStagePack, destinationStateAfter(ctx, fj, dest),
+			"the snapshot could not be packed"))
 		return
 	}
-	if err := fj.push(ctx, dest, login, capture.commit, pack); err != nil {
-		g.snapshotRefuse(w, r, start, route, rest, snapshotRefused(http.StatusBadGateway, SnapshotFailedCode,
-			"the snapshot could not be pushed; the destination was left untouched and is never deleted automatically",
-			map[string]any{"destination_state": destinationStateAfter(ctx, fj, dest)}))
+	if err := fj.push(ctx, dest, login, capture.commit, pack); err != nil && !fj.pushed(ctx, dest, capture.commit) {
+		// A lost or unreadable push response is not proof that nothing was written: the destination is read back
+		// before the import is reported as failed.
+		g.snapshotRefuse(w, r, start, route, rest, snapshotFailed(SnapshotStagePush, destinationStateAfter(ctx, fj, dest),
+			"the snapshot could not be pushed; the destination was left untouched and is never deleted automatically"))
 		return
 	}
-	if err := fj.verify(ctx, dest, capture.commit); err != nil {
-		g.snapshotRefuse(w, r, start, route, rest, snapshotRefused(http.StatusBadGateway, SnapshotFailedCode,
-			"the destination does not match the snapshot: "+err.Error(),
-			map[string]any{"destination_state": destinationStateAfter(ctx, fj, dest)}))
+	var verr error
+	for attempt := 1; ; attempt++ {
+		if verr = fj.verify(ctx, dest, capture.commit); verr == nil || attempt == snapshotVerifyAttempts {
+			break
+		}
+		time.Sleep(snapshotVerifyBackoff)
+	}
+	if verr != nil {
+		g.snapshotRefuse(w, r, start, route, rest, snapshotFailed(SnapshotStageVerify, destinationStateAfter(ctx, fj, dest),
+			"the destination does not match the snapshot: "+verr.Error()))
 		return
 	}
 
-	writeJSON(w, http.StatusCreated, map[string]any{
+	writeJSON(w, http.StatusCreated, snapshotCreated(dest, fj.base, capture, owner, repo, ref, hexObject(capture.commit), false))
+	g.audit(name, r.Method, route.logPath(rest), http.StatusCreated, start,
+		"snapshot "+slug+"@"+ref+" ("+capture.sourceCommit+") to "+dest+"; github app token "+
+			map[bool]string{true: "minted", false: "cached"}[minted]+"; files "+fmt.Sprint(capture.files))
+}
+
+// snapshotCreated is the 201 of a destination that holds the snapshot: either imported by this call or already
+// holding exactly this snapshot (`resumed`), in which case nothing was written.
+func snapshotCreated(dest string, base *url.URL, capture *snapshotCapture, owner, repo, ref, commit string, resumed bool) map[string]any {
+	return map[string]any{
 		"mode":          "snapshot",
 		"repo":          dest,
-		"url":           fj.base.String() + "/" + dest,
+		"url":           base.String() + "/" + dest,
 		"branch":        snapshotBranch,
-		"commit":        hexObject(capture.commit),
+		"commit":        commit,
 		"source":        "https://github.com/" + owner + "/" + repo,
 		"source_ref":    ref,
 		"source_commit": capture.sourceCommit,
@@ -620,10 +767,8 @@ func (g *Gateway) serveSnapshot(w http.ResponseWriter, r *http.Request, start ti
 		"bytes":         capture.bytes,
 		"private":       true,
 		"mirror":        false,
-	})
-	g.audit(name, r.Method, route.logPath(rest), http.StatusCreated, start,
-		"snapshot "+slug+"@"+ref+" ("+capture.sourceCommit+") to "+dest+"; github app token "+
-			map[bool]string{true: "minted", false: "cached"}[minted]+"; files "+fmt.Sprint(capture.files))
+		"resumed":       resumed,
+	}
 }
 
 // destinationState is the fixed, sanitized state reported for an existing destination.
@@ -638,22 +783,30 @@ func destinationState(meta forgejoRepo, base *url.URL, slug string) map[string]a
 	}
 }
 
-// destinationStateAfter reads the destination read-only to report whether it exists and is still empty. It never
-// deletes anything.
+// destinationStateAfter reads the destination read-only to report whether it exists and whether it holds any
+// ref. It never deletes anything. The `empty` flag of a freshly pushed repository is updated asynchronously, so
+// the branches decide: a destination whose refs are not readable is reported as unknown, never as empty.
 func destinationStateAfter(ctx context.Context, fj *forgejoClient, slug string) string {
 	status, meta, err := fj.repo(ctx, slug)
 	switch {
 	case err != nil:
-		return "unknown"
+		return destinationUnknown
 	case status == http.StatusNotFound:
-		return "none"
+		return destinationNone
 	case status != http.StatusOK:
-		return "unknown"
+		return destinationUnknown
 	}
-	if meta.Empty {
-		return "created_empty"
+	if !meta.Empty {
+		return destinationPopulated
 	}
-	return "created_populated"
+	branches, ok := fj.branches(ctx, slug)
+	switch {
+	case !ok:
+		return destinationUnknown
+	case len(branches) > 0:
+		return destinationPopulated
+	}
+	return destinationEmpty
 }
 
 // snapshotRefuse writes a refusal and audits it.
