@@ -88,7 +88,7 @@ services:
   # OUT to Core (no listening port) and both sides authenticate with the key pairs they generate in `komodo-keys`
   # (Core trusts periphery.pub, Periphery trusts core.pub). Passkeys are deprecated in v2 and no longer used.
   komodo-mongo:
-    image: docker.io/library/mongo:9.0.9@sha256:0a914fea59146911ea5109112e93a7a2013d8f5c606aae12d86ad3c17b9df4ff
+    image: docker.io/library/mongo:9.0.9@sha256:798193aa1672bb8afd04afd2d1cca5db88e9f2f4a269215e984fbb9ecebcdee5
     container_name: aitown-komodo-mongo
     restart: unless-stopped
     command: ["--quiet", "--wiredTigerCacheSizeGB", "0.25"]

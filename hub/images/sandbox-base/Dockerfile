@@ -1,5 +1,5 @@
 # Multi-stack gVisor (runsc) worker sandbox image for engineer & reviewer tasks.
-FROM golang:1.27.5-alpine3.25@sha256:373193bcdbf03ded14f4fce730caddd5fd877bebf719d7829c50a75589e45c8d AS cli-builder
+FROM golang:1.27.5-alpine3.25@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS cli-builder
 
 ENV CGO_ENABLED=0 GOTOOLCHAIN=local
 WORKDIR /src
@@ -15,7 +15,7 @@ RUN --network=none set -eu; \
     go build -mod=readonly -trimpath -ldflags "-s -w -X github.com/zricethezav/gitleaks/v8/version.Version=${gitleaks_version#v}" -o /out/gitleaks github.com/zricethezav/gitleaks/v8; \
     go build -mod=readonly -trimpath -ldflags "-s -w -X gitea.dev/tea/modules/version.Version=${tea_version#v}" -o /out/tea gitea.dev/tea
 
-FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
 
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 
