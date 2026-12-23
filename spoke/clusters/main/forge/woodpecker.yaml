@@ -38,7 +38,9 @@ spec:
             WOODPECKER_FORGEJO: "true"
             # Server-side API/token calls stay in-cluster ...
             WOODPECKER_FORGEJO_URL: http://forgejo-http.forge.svc.cluster.local:3000
-            # ... while the browser is sent to the public-to-Tailnet Forgejo URL for the OAuth login.
+            # ... while the browser is sent to the public-to-Tailnet Forgejo URL for the OAuth login. Woodpecker 3.x
+            # also exchanges the authorization code there, so the server needs egress to the Envoy `internal-gateway`
+            # proxy Pods on 10443 (`allow-ci-server` in spoke/policies/network-policies.yaml).
             WOODPECKER_EXPERT_FORGE_OAUTH_HOST: https://forge.internal.example.com
           extraSecretNamesForEnvFrom:
             - woodpecker-secrets

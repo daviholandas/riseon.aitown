@@ -185,7 +185,7 @@ spec:
         - protocol: TCP
           port: 9000
   egress:
-    # Forgejo API / OAuth token exchange (in-cluster URL).
+    # Forgejo API and user info (in-cluster URL).
     - to:
         - namespaceSelector:
             matchLabels:
@@ -196,6 +196,20 @@ spec:
       ports:
         - protocol: TCP
           port: 3000
+    # OAuth code exchange: Woodpecker 3.x posts to the OAuth host (`WOODPECKER_EXPERT_FORGE_OAUTH_HOST`), which
+    # `coredns-custom` maps to the Envoy `internal-gateway` Service (Service port 443 -> proxy Pods 10443), exactly
+    # like the step Pods. Without this rule every login fails with `cannot authenticate user` and a refused
+    # connection to :443.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: gateway-system
+          podSelector:
+            matchLabels:
+              gateway.envoyproxy.io/owning-gateway-name: internal-gateway
+      ports:
+        - protocol: TCP
+          port: 10443
 ---
 # Woodpecker agents (both pools run here): gRPC to the server and the Kubernetes API to manage step Pods.
 apiVersion: networking.k8s.io/v1
