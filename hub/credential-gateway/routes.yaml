@@ -74,13 +74,16 @@ routes:
     tailnet: true
   # Private GitHub imports: the exact repository allowlist is operator-approved source provenance.
   # The App key stays in this gateway; a repository-scoped installation token is injected for the Forgejo clone.
+  # /api/v1/repos/snapshot is answered by the gateway itself: it captures one fixed revision with the App token and
+  # creates a NEW Forgejo repository holding a single parentless commit on main (no history, branches, tags or refs);
+  # it never deletes anything.
   - name: forgejo-import
     upstream_env: AITOWN_FORGEJO_IMPORT_UPSTREAM
     credential_env: AITOWN_FORGEJO_IMPORT_TOKEN
     inject: token
     methods: [GET, POST]
     tailnet: true
-    paths: [/api/v1/repos/migrate, /integration, /refresh]
+    paths: [/api/v1/repos/migrate, /api/v1/repos/snapshot, /integration, /refresh]
     migration:
       github_app:
         app_id_env: AITOWN_IMPORT_GITHUB_APP_ID

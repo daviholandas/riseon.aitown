@@ -31,7 +31,7 @@ routes:
     inject: token
     methods: [GET, POST]
     tailnet: true
-    paths: [/api/v1/repos/migrate, /integration, /refresh]
+    paths: [/api/v1/repos/migrate, /api/v1/repos/snapshot, /integration, /refresh]
     migration:
       github_app:
         app_id_env: AITOWN_IMPORT_GITHUB_APP_ID

@@ -2,6 +2,7 @@ package credgateway
 
 import (
 	"crypto/rsa"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -40,6 +41,25 @@ type fakeRepo struct {
 type fakeTokenInfo struct {
 	revoked bool
 	perms   map[string]string
+}
+
+// fakeTreeEntry is one entry of the fake source tree.
+type fakeTreeEntry struct {
+	Path string
+	Mode string
+	Type string
+	SHA  string
+}
+
+// fakeSnapshot is the fixed revision the fake serves to a contents:read installation token (snapshot tests).
+type fakeSnapshot struct {
+	Owner     string
+	Repo      string
+	Branches  map[string]string // branch -> commit sha
+	Trees     map[string]string // commit sha -> tree sha
+	Entries   []fakeTreeEntry
+	Blobs     map[string][]byte // blob sha -> content
+	Truncated bool
 }
 
 // fakeGitHub is a GitHub API stand-in that really verifies the RS256 App JWT against the App public key and
@@ -81,6 +101,7 @@ type fakeGitHub struct {
 	tokens        map[string]*fakeTokenInfo
 	listCalls     int
 	jwts          []string // every App JWT presented to any endpoint
+	snapshot      *fakeSnapshot
 }
 
 func newFakeGitHub(t *testing.T, clock *fakeClock) *fakeGitHub {
@@ -207,6 +228,8 @@ func (f *fakeGitHub) handle(w http.ResponseWriter, r *http.Request) {
 		f.handleMint(w, r, body, bearer)
 	case r.Method == http.MethodGet && r.URL.Path == "/installation/repositories":
 		f.handleList(w, r, bearer)
+	case strings.HasPrefix(r.URL.Path, "/repos/") && f.hasSnapshot():
+		f.handleSnapshot(w, r, bearer)
 	case r.Method == http.MethodDelete && r.URL.Path == "/installation/token":
 		f.mu.Lock()
 		f.revoked = append(f.revoked, bearer)
@@ -426,6 +449,66 @@ func (f *fakeGitHub) handleMint(w http.ResponseWriter, r *http.Request, body []b
 		return
 	}
 	_ = json.NewEncoder(w).Encode(resp)
+}
+
+func (f *fakeGitHub) hasSnapshot() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.snapshot != nil
+}
+
+// handleSnapshot serves one fixed revision to a contents:read installation token: the branch head, the commit
+// tree, the recursive tree and the blobs, exactly as the GitHub API does.
+func (f *fakeGitHub) handleSnapshot(w http.ResponseWriter, r *http.Request, bearer string) {
+	f.mu.Lock()
+	info := f.tokens[bearer]
+	snap := f.snapshot
+	f.mu.Unlock()
+	if snap == nil || info == nil || info.revoked || info.perms["contents"] == "" {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	rest := strings.TrimPrefix(r.URL.Path, "/repos/"+snap.Owner+"/"+snap.Repo+"/")
+	parts := strings.Split(rest, "/")
+	w.Header().Set("Content-Type", "application/json")
+	switch {
+	case len(parts) == 2 && parts[0] == "branches":
+		sha, ok := snap.Branches[parts[1]]
+		if !ok {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"name": parts[1], "commit": map[string]string{"sha": sha}})
+	case len(parts) == 3 && parts[0] == "git" && parts[1] == "commits":
+		tree, ok := snap.Trees[parts[2]]
+		if !ok {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"sha": parts[2], "tree": map[string]string{"sha": tree}})
+	case len(parts) == 3 && parts[0] == "git" && parts[1] == "trees":
+		if r.URL.Query().Get("recursive") != "1" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		entries := make([]map[string]any, 0, len(snap.Entries))
+		for _, e := range snap.Entries {
+			entries = append(entries, map[string]any{"path": e.Path, "mode": e.Mode, "type": e.Type, "sha": e.SHA})
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"sha": parts[2], "tree": entries, "truncated": snap.Truncated})
+	case len(parts) == 3 && parts[0] == "git" && parts[1] == "blobs":
+		content, ok := snap.Blobs[parts[2]]
+		if !ok {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"sha": parts[2], "size": len(content), "encoding": "base64",
+			"content": base64.StdEncoding.EncodeToString(content),
+		})
+	default:
+		w.WriteHeader(http.StatusNotFound)
+	}
 }
 
 // handleList serves the repositories of the installation to a (non-revoked) installation token, paginated.

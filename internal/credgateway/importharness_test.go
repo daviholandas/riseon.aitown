@@ -187,6 +187,8 @@ func newImportHarness(t *testing.T, upstream http.HandlerFunc, env map[string]st
 		h.mu.Lock()
 		h.bodies = append(h.bodies, b)
 		h.mu.Unlock()
+		// The recorded body is handed back to the upstream handler, which may read it too.
+		r.Body = io.NopCloser(bytes.NewReader(b))
 		h.forgejo.add(r.Clone(context.Background()))
 		upstream(w, r)
 	}))

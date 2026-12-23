@@ -22,6 +22,7 @@ try:
     from . import gates_and_blockers as gb
     from . import project_contract as pc
     from .forge.onboarding import ForgejoOnboarding, verify_onboarding_target
+    from .forge.snapshot import ForgejoSnapshotImport
     from .guards import redact
     from .policy import engine as policy_engine
     from .panel_core import (
@@ -36,6 +37,7 @@ except ImportError:  # loaded outside package context (control_panel.py imported
     import gates_and_blockers as gb  # type: ignore
     import project_contract as pc  # type: ignore
     from forge.onboarding import ForgejoOnboarding, verify_onboarding_target  # type: ignore
+    from forge.snapshot import ForgejoSnapshotImport  # type: ignore
     from guards import redact  # type: ignore
     from policy import engine as policy_engine  # type: ignore
     from panel_core import (  # type: ignore
@@ -2949,13 +2951,26 @@ def prepare_project_workspace(ctx: FactoryContext, *, workspace: str, install_to
 
 def migrate_repository(
     ctx: FactoryContext, *, source_url: str, source_auth: str = "none", clean: bool = False,
+    mode: str = "history", snapshot_ref: str = "",
 ) -> dict[str, Any]:
-    """Import Git history without creating cards or dispatching any worker."""
+    """Import a repository without creating cards or dispatching any worker.
+
+    ``mode="history"`` imports the full Git history; ``mode="snapshot"`` creates a NEW repository with a single
+    parentless commit on ``main`` and never deletes or replaces anything.
+    """
     if fp.forge_provider_name() != "forgejo":
         raise ValueError("Remote repository imports require the Forgejo adapter.")
-    result = ForgejoOnboarding(
-        str(source_url or "").strip(), source_auth=source_auth, clean=clean,
-    ).ensure_repository()
+    if not isinstance(mode, str) or mode not in ("history", "snapshot"):
+        raise ValueError("mode must be 'history' or 'snapshot'.")
+    source = str(source_url or "").strip()
+    if mode == "snapshot":
+        result = ForgejoSnapshotImport(
+            source, mode=mode, source_auth=source_auth, clean=clean, snapshot_ref=snapshot_ref,
+        ).ensure_snapshot()
+    else:
+        result = ForgejoOnboarding(
+            source, source_auth=source_auth, clean=clean,
+        ).ensure_repository()
     _clear_repo_cache()
     return result
 

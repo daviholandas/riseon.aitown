@@ -196,7 +196,17 @@ def factory_migrate_repository(args: dict, **kwargs) -> str:
     try:
         if not is_lead_profile():
             return _err("operação restrita ao architect-lead")
-        return _ok(cp.migrate_repository(_panel_ctx(kwargs.get("hermes_root")), source_url=str(args.get("source_url") or ""), source_auth=str(args.get("source_auth") or "none"), clean=args.get("clean", False)))
+        mode = args.get("mode", "history")
+        if not isinstance(mode, str) or mode not in ("history", "snapshot"):
+            return _err("mode must be 'history' or 'snapshot'.")
+        snapshot_ref = args.get("snapshot_ref", "")
+        if not isinstance(snapshot_ref, str):
+            return _err("snapshot_ref must be a string.")
+        return _ok(cp.migrate_repository(
+            _panel_ctx(kwargs.get("hermes_root")), source_url=str(args.get("source_url") or ""),
+            source_auth=str(args.get("source_auth") or "none"), clean=args.get("clean", False),
+            mode=mode, snapshot_ref=snapshot_ref,
+        ))
     except Exception as exc:
         return _err(exc)
 
@@ -608,6 +618,7 @@ def handle_factory_slash_command(raw_args: str = "", session_key: str = "", *, h
             "• `/factory_card` (`/factory card <engineer|reviewer> | <título> [| <descrição>]`) — Cria cartão\n"
             "• `/factory_launch` (`/factory launch <template> <owner/repo|-> | <resumo> [| <descrição>]`) — Lança workflow\n"
             "• `/factory migrate https://github.com/owner/repo [--github-private] [--clean]` — Migra para o Forgejo sem iniciar onboarding (`--clean` apaga e recria o destino)\n"
+            "• `/factory migrate <URL> --github-private --snapshot <branch>` — Snapshot sem histórico: um único commit inicial em `main`; nunca apaga nem substitui o destino\n"
             "• `/factory_approve` (`/factory approve <task_id> [nota]`) — Aprova e conclui gate/cartão como operador\n"
             "• `/factory_unblock` (`/factory unblock <task_id> [nota]`) — Destrava cartão bloqueado\n"
             "• `/factory_promote` (`/factory promote <task_id> [--assignee engineer|reviewer] [--unlink] [nota]`) — Promove cartão para READY\n"
@@ -684,14 +695,35 @@ def handle_factory_slash_command(raw_args: str = "", session_key: str = "", *, h
             return redact(f"🃏 Cartão `#{c['id']}` criado para `{c.get('assignee')}` no board `{c.get('board')}`: **{c['title']}**")
 
         if cmd == "migrate":
-            flags = rest[1:]
-            if not rest or len(set(flags)) != len(flags) or not set(flags) <= {"--github-private", "--clean"}:
-                return "Uso: `/factory migrate <URL HTTPS> [--github-private] [--clean]`"
+            usage = "Uso: `/factory migrate <URL HTTPS> [--github-private] [--clean] [--snapshot <ref>]`"
+            if not rest:
+                return usage
+            flags: set[str] = set()
+            snapshot_ref = ""
+            pending = rest[1:]
+            while pending:
+                token = pending.pop(0)
+                if token == "--snapshot":
+                    if "--snapshot" in flags or not pending:
+                        return usage
+                    snapshot_ref = pending.pop(0)
+                    flags.add(token)
+                elif token in {"--github-private", "--clean"} and token not in flags:
+                    flags.add(token)
+                else:
+                    return usage
+            if "--snapshot" in flags:
+                if "--github-private" not in flags:
+                    return "Uso: `--snapshot <ref>` exige `--github-private` (origem privada via gateway)."
+                if "--clean" in flags:
+                    return "Uso: `--clean` não é permitido com `--snapshot`; o modo snapshot nunca apaga nem substitui o destino."
             result = cp.migrate_repository(
                 ctx, source_url=rest[0], source_auth="github" if "--github-private" in flags else "none",
-                clean="--clean" in flags,
+                clean="--clean" in flags, mode="snapshot" if "--snapshot" in flags else "history",
+                snapshot_ref=snapshot_ref,
             )
-            return redact(f"✅ Repositório `{result['repo']}` disponível no Forgejo. Inicie o onboarding separadamente com `/factory launch repo-onboarding {result['repo']} | Preparar projeto`.")
+            note = " (snapshot: um único commit inicial em `main`, sem histórico)" if result.get("mode") == "snapshot" else ""
+            return redact(f"✅ Repositório `{result['repo']}` disponível no Forgejo{note}. Inicie o onboarding separadamente com `/factory launch repo-onboarding {result['repo']} | Preparar projeto`.")
 
         if cmd == "launch":
             raw_after = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""

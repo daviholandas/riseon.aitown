@@ -90,10 +90,21 @@ FACTORY_GITHUB_INTEGRATION = {
 
 FACTORY_MIGRATE_REPOSITORY = {
     "name": "factory_migrate_repository",
-    "description": "Import a public HTTPS Git repository or a private GitHub source selected in the connected App installation into Forgejo, protect its default branch and verify role access. Creates no Kanban cards and starts no onboarding. Ask the operator before launching repo-onboarding separately with the returned owner/repo.",
+    "description": (
+        "Import a public HTTPS Git repository or a private GitHub source selected in the connected App installation into "
+        "Forgejo, protect its default branch and verify role access. Creates no Kanban cards and starts no onboarding. "
+        "Ask the operator before launching repo-onboarding separately with the returned owner/repo. "
+        "mode='snapshot' imports NO Git history: it creates a NEW repository with a single initial commit without parents "
+        "on branch main, imports no other branches, tags, pull requests or refs, never deletes or replaces anything, and "
+        "requires source_auth='github' plus an explicit snapshot_ref. Snapshot mode inspects the destination read-only "
+        "before writing, refuses when it already exists (replacing it needs a separate explicit operator authorization for "
+        "a destructive action) and stops with a diagnostic when the source revision contains Git LFS pointers or submodules."
+    ),
     "parameters": {"type": "object", "properties": {
         "source_url": {"type": "string", "description": "Canonical HTTPS repository URL on an allowed host, without credentials."},
         "source_auth": {"type": "string", "enum": ["none", "github"], "description": "none for public sources; github for private GitHub sources currently selected in the connected App installation, discovered with factory_github_integration. Never supply keys or tokens in arguments."},
-        "clean": {"type": "boolean", "description": "Default false. true DELETES an existing destination repository (all its branches, PRs and issues) before migrating again. Only set it when the operator explicitly asks."}},
+        "clean": {"type": "boolean", "description": "Default false. true DELETES an existing destination repository (all its branches, PRs and issues) before migrating again. Only set it when the operator explicitly asks. Rejected in snapshot mode, which never deletes."},
+        "mode": {"type": "string", "enum": ["history", "snapshot"], "description": "history (default) imports the full Git history; snapshot creates a new repository with a single parentless commit on main and never deletes."},
+        "snapshot_ref": {"type": "string", "description": "Source branch name for mode='snapshot', such as master. Required in snapshot mode; no refs/ prefix."}},
         "required": ["source_url"]},
 }
