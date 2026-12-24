@@ -469,14 +469,14 @@ func TestBotCallbacksAndInlineKeyboards(t *testing.T) {
 	now := time.Unix(1766000200, 0)
 
 	var (
-		mu             sync.Mutex
-		answered       []string
-		edited         []map[string]any
-		sent           []map[string]any
-		queuedBatches  [][]tgUpdate
-		statusTargets  []string
-		defectsCalls   int
-		workStarted    = make(chan WorkRequest, 2)
+		mu            sync.Mutex
+		answered      []string
+		edited        []map[string]any
+		sent          []map[string]any
+		queuedBatches [][]tgUpdate
+		statusTargets []string
+		defectsCalls  int
+		workStarted   = make(chan WorkRequest, 2)
 	)
 	enqueue := func(ups ...tgUpdate) {
 		mu.Lock()
@@ -714,7 +714,7 @@ func TestBotApplyFlow(t *testing.T) {
 				mu.Unlock()
 				return resp, nil
 			},
-			ApplyExec: func(context.Context) (ApplyPlan, error) {
+			ApplyExec: func(context.Context, string) (ApplyPlan, error) {
 				mu.Lock()
 				execCalls++
 				mu.Unlock()
@@ -799,5 +799,25 @@ func TestBotApplyFlow(t *testing.T) {
 	execJSON, _ := json.Marshal(sent[len(sent)-1])
 	if !strings.Contains(string(execJSON), "Apply concluído") || !strings.Contains(string(execJSON), "reiniciará") {
 		t.Fatalf("unexpected apply result message: %s", string(execJSON))
+	}
+}
+
+func TestApplyViewsForOperatorAndCI(t *testing.T) {
+	rev := "32559fce4227c4f78f3c79ad98c6ee625bb3c8b6"
+	body, kb := formatApplyPlanView(ApplyPlan{Status: "planned", TargetRevision: rev, TierDFiles: []string{"hub/compose.yaml"}, RequiresOperatorApproval: true})
+	raw, _ := json.Marshal(kb)
+	if strings.Contains(string(raw), "hk:act:apply:") || !strings.Contains(body, "Faixa D") || !strings.Contains(body, "aitown housekeeper apply") {
+		t.Fatalf("Tier D plan must show the operator command and no confirm button: %s %s", body, raw)
+	}
+	for _, view := range []func(ApplyPlan) (string, InlineKeyboard){formatApplyPlanView, formatApplyResultView} {
+		body, kb = view(ApplyPlan{Status: "waiting_ci", TargetRevision: rev, MissingImages: []string{"hermes"}})
+		raw, _ = json.Marshal(kb)
+		if !strings.Contains(body, "Aguardando CI") || !strings.Contains(body, "hermes") || !strings.Contains(string(raw), "Verificar CI") {
+			t.Fatalf("unexpected waiting_ci view: %s %s", body, raw)
+		}
+		body, _ = view(ApplyPlan{Status: "approval_required", TargetRevision: rev})
+		if !strings.Contains(body, "Operador necessário") {
+			t.Fatalf("unexpected approval_required view: %s", body)
+		}
 	}
 }

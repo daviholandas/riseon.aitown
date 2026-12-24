@@ -1034,6 +1034,8 @@ func checkHousekeeperSpokeOpsRBAC(r repo) []string {
 // pinned omp/gh binaries, unprivileged nologin aitown-hk user (zero sudo/docker groups), hardened systemd bot unit
 // with LoadCredential, root:aitown-hk 0660 read-only inspector socket, zero mutating Docker verbs in aitown-hk-inspect,
 // and scrubbed child environment in cmd/aitown/housekeeper_ops.go.
+var hkTierBEscalationRE = regexp.MustCompile(`(acl\.hujson|routes\.yaml)\)\s*add_unique HUB_CONFIG_SERVICES`)
+
 func checkHubHousekeeperIsolation(r repo) []string {
 	var problems []string
 
@@ -1125,6 +1127,10 @@ func checkHubHousekeeperIsolation(r repo) []string {
 				problems = append(problems, "aitown-housekeeper-bot.service.j2 missing "+want)
 			}
 		}
+		// Every aitown-hk process (omp included) can read the unit's credentials, so no approval key may live there.
+		if strings.Contains(svcRaw, "apply-approval") {
+			problems = append(problems, "aitown-housekeeper-bot.service.j2 must not load an apply approval key")
+		}
 	}
 
 	// 4. Socket-activated inspector permissions.
@@ -1171,15 +1177,32 @@ func checkHubHousekeeperIsolation(r repo) []string {
 	if err != nil {
 		problems = append(problems, "aitown-hk-apply missing")
 	} else {
+		var code strings.Builder // comments do not count
+		for _, line := range strings.Split(applyRaw, "\n") {
+			if t := strings.TrimSpace(line); !strings.HasPrefix(t, "#") {
+				code.WriteString(t + "\n")
+			}
+		}
 		for _, want := range []string{
 			`DEPLOY_REPO="/var/lib/aitown/deploy-repo"`,
 			`merge-base --is-ancestor`,
 			`plan|apply)`,
 			`BLOCKED_FILES`,
+			// Tier D: operator only (no socket, sudo), refused otherwise, and audited before any mutation.
+			`[[ "$VIA_STDIO" == "false" && -n "${SUDO_USER:-}" && "${SUDO_USER}" != "$HK_USER" ]]`,
+			`VIA_STDIO="true"`,
+			`&& ! tier_d_allowed; then`,
+			`preflight_audit "$TARGET_REV"`,
+			`aitown security audit --static --json`,
+			// Tier E keeps the Headscale ACL and the credential gateway routes fail closed.
+			`hub/headscale/acl.hujson|hub/credential-gateway/routes.yaml|`,
 		} {
-			if !strings.Contains(applyRaw, want) {
+			if !strings.Contains(code.String(), want) {
 				problems = append(problems, "aitown-hk-apply missing "+want)
 			}
+		}
+		if hkTierBEscalationRE.MatchString(code.String()) {
+			problems = append(problems, "aitown-hk-apply must not allow the Headscale ACL or gateway routes in Tier B")
 		}
 		if strings.Contains(applyRaw, `archive --format=tar "$TARGET_REV"`) && strings.Contains(applyRaw, `-C "$HK_REPO" archive`) {
 			problems = append(problems, "aitown-hk-apply must never archive from aitown-housekeeper repo")

@@ -166,6 +166,10 @@ O Housekeeper endurecido no Hub ([ADR-0013](../adr/ADR-0013-factory-housekeeper.
 
 Depois que o Spoke sincronizar `spoke/policies/rbac-housekeeper-ops.yaml`, execute `./bin/aitown configure secrets bootstrap-housekeeper-ops --json` e em seguida `./bin/aitown configure secrets apply --target hub`. O bootstrap emite um token de um ano de `monitoring/housekeeper-ops` por SSH verificado, lê a CA K3s e criptografa `SPOKE_OPS_TOKEN` e `SPOKE_OPS_CA` em `secrets/hub-housekeeper-spoke-ops.sops.yaml` (modelo: `secrets/examples/hub-housekeeper-spoke-ops.example.yaml`). O arquivo é transmitido para `/opt/aitown/hub/housekeeper/spoke-ops.env` (`0600 root:root`) e lido apenas pelo `aitown-hk-ops`: a unit do bot não o carrega, e `aitown-hk`, `omp`, Hermes e o credential gateway não conseguem lê-lo. Reexecute antes da expiração informada (a API pode encurtá-la) ou após reprovisionar o Spoke.
 
+## Perfil Opcional do Publicador GitOps (`hub-gitops-publisher`)
+
+`secrets/hub-gitops-publisher.sops.yaml` (modelo: `secrets/examples/hub-gitops-publisher.example.yaml`) é transmitido para `/opt/aitown/hub/housekeeper/gitops.env` (`0600 root:root`) com `GITOPS_REPO_URL`, `GITOPS_BRANCH` e `GITOPS_GH_TOKEN`. Apenas o apply de Faixa D executado pelo operador o lê, para publicar o overlay GitOps do Spoke ([runbook do Housekeeper](housekeeper.md#apply-pós-merge-aitown-housekeeper-apply--apply)). Limite o token fine-grained a `Contents: Read/Write` somente no repositório privado do overlay, sem permissão de administração.
+
 ## Documentação Relacionada
 
 - [Modelo de Segurança](../security-model.md)

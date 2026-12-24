@@ -35,7 +35,7 @@ Load the relevant skill before acting:
 3. **Controlled recovery (interactive sessions, after operator confirmation):**
    - `aitown housekeeper ops --local restart-hermes` or `restart-service <hermes|sandbox-broker|sandbox-egress-proxy|hermes-egress-proxy|credential-gateway|caddy|vmagent|komodo-core|komodo-periphery>`.
    - `aitown housekeeper ops --local kanban-action <board> <task-id> <unblock|archive|approve_gate|promote|reopen> ["note"]` (`reopen` sends a card in review back with requested changes), `kanban-switch <board>`, `sandbox-prune`.
-   - `aitown housekeeper apply --local --dry-run`, then `aitown housekeeper apply --local` for merged `origin/main` (Tier D fails closed).
+   - `aitown housekeeper apply --local --dry-run`, then `aitown housekeeper apply --local` for merged `origin/main` (Tiers 0/A/B/C only; Tier D answers `approval_required` and needs the operator, Tier E is blocked).
 4. **Open PR (never approve or merge):**
    - Commit cleanly on `housekeeper/<short-slug>`, push, and open a PR via `gh pr create --base main --head housekeeper/<short-slug> --title "fix(housekeeper): <summary>" --body "<root cause, fix, tests, and Post-Merge Rollout tier>"`.
-   - Classify the **Post-Merge Rollout** in your PR body and final response: **Tier A/B/C** (operator runs `/apply` or `aitown housekeeper apply` after merge) vs **Tier D** (workstation/CI digest/SOPS/GitOps step) vs **Tier 0** (sync-only).
+   - Classify the **Post-Merge Rollout** in your PR body and final response: **Tier A/B/C** (operator runs `/apply` or `aitown housekeeper apply` after merge), **Tier D** (only `aitown housekeeper apply` from the workstation), **Tier E** (workstation-only step: secrets, auth, ACL, routes, host) or **Tier 0** (sync-only). Never try to approve or work around Tier D: there is no approval key, and you must not use one if you find it.

@@ -22,15 +22,17 @@ const (
 	// `omp` children inherit it: the applier socket itself only accepts `plan` and `apply` and fails closed on Tier D.
 	EnvApplySockPath = "AITOWN_HOUSEKEEPER_APPLY_SOCK"
 	// RemoteApplyCmd invokes the root-owned fixed-action applier over SSH.
-	RemoteApplyCmd  = "sudo /usr/local/sbin/aitown-hk-apply"
-	maxApplyBytes   = 2 * 1024 * 1024
-	applyDialTime   = 5 * time.Second
-	applyIOTimeout  = 5 * time.Minute
-	reasonTierDImg  = "Hub image/supply-chain change: wait for hub-images.yml signed digest, update hub-core via SOPS on workstation, and run aitown setup --role hub."
-	reasonTierDTopo = "Compose topology or lockfile change: review and apply from workstation with aitown setup --role hub."
-	reasonTierDOps  = "Spoke GitOps, host OS/firewall, or secrets change: apply from workstation (aitown gitops publish / setup / secrets apply)."
-	reasonTierDHub  = "Unallowlisted hub/ file: review and apply manually from workstation with aitown setup --role hub."
-	reasonTierDUnk  = "Unrecognized repository path requires manual review and workstation deployment."
+	RemoteApplyCmd = "sudo /usr/local/sbin/aitown-hk-apply"
+	maxApplyBytes  = 2 * 1024 * 1024
+	applyDialTime  = 5 * time.Second
+	applyIOTimeout = 5 * time.Minute
+	// applyOperatorTimeout covers a Tier D rollout run by the operator (image pulls, toolchains, ansible).
+	applyOperatorTimeout = 30 * time.Minute
+
+	reasonTierESecrets = "Secrets, auth, ACL, routes or access-control change: apply from the workstation only."
+	reasonTierEHost    = "Host OS, firewall, network or cluster bootstrap change (lockout risk): apply from the workstation only."
+	reasonTierEHub     = "Unallowlisted hub/ file: review and apply manually from the workstation."
+	reasonTierEUnk     = "Unrecognized repository path requires manual review and workstation deployment."
 )
 
 // ApplyPlan captures the structured JSON response from `aitown-hk-apply` (`plan` or `apply`).
@@ -50,9 +52,18 @@ type ApplyPlan struct {
 	BotRestartScheduled bool     `json:"bot_restart_scheduled"`
 	HealthOK            bool     `json:"health_ok"`
 	Detail              string   `json:"detail"`
+
+	HubImagesChanged         bool     `json:"hub_images_changed"`
+	ToolchainsChanged        bool     `json:"toolchains_changed"`
+	ComposeOrLocksChanged    bool     `json:"compose_or_locks_changed"`
+	SpokeGitOpsChanged       bool     `json:"spoke_gitops_changed"`
+	TierDFiles               []string `json:"tier_d_files"`
+	MissingImages            []string `json:"missing_images"`
+	RequiresOperatorApproval bool     `json:"requires_operator_approval"`
 }
 
-// ApplyClassification mirrors the Tier A/B/C/0/D rules enforced by `aitown-hk-apply`.
+// ApplyClassification mirrors classify_file in `aitown-hk-apply`: Tiers 0/A/B/C (sockets and operator),
+// Tier D (operator only) and Tier E (BlockedFiles, workstation only).
 type ApplyClassification struct {
 	FactoryChanged    bool
 	HubConfigServices []string
@@ -60,14 +71,20 @@ type ApplyClassification struct {
 	SyncOnlyFiles     []string
 	BlockedFiles      []string
 	BlockedReasons    []string
+
+	HubImagesChanged         bool
+	ToolchainsChanged        bool
+	ComposeOrLocksChanged    bool
+	ArtifactsLockChanged     bool
+	SpokeGitOpsChanged       bool
+	TierDFiles               []string
+	RequiresOperatorApproval bool
 }
 
 var hubBindConfigService = map[string]string{
 	"hub/sandbox/egress-allowlist.yaml": "sandbox-egress-proxy",
 	"hub/hermes/egress-allowlist.yaml":  "hermes-egress-proxy",
-	"hub/credential-gateway/routes.yaml": "credential-gateway",
 	"hub/caddy/Caddyfile":               "caddy",
-	"hub/headscale/acl.hujson":          "headscale",
 	"hub/monitoring/vmagent-scrape.yml": "vmagent",
 	"hub/komodo/resources.toml":         "komodo-core",
 }
@@ -77,6 +94,7 @@ var tier0ExactFiles = map[string]bool{
 	"README.pt-BR.md":    true,
 	"AGENTS.md":          true,
 	"CONTRIBUTING.md":    true,
+	"CHANGELOG.md":       true,
 	"Makefile":           true,
 	".gitignore":         true,
 	".yamllint.yml":      true,
@@ -106,10 +124,40 @@ func appendUniqueSorted(slice []string, val string) []string {
 	return slice
 }
 
-// ClassifyApplyFiles classifies repository-relative paths into Tier A (Factory), Tier B (Hub bind configs),
-// Tier C (Hub ops / CLI), Tier 0 (sync-only), and Tier D (blocked — fails closed).
+func isTierESecrets(f string) bool {
+	if strings.HasPrefix(f, "secrets/examples/") {
+		return false
+	}
+	switch f {
+	case ".sops.yaml", "hub/headscale/config.yaml.tmpl", "hub/headscale/acl.hujson",
+		"hub/credential-gateway/routes.yaml", "spoke/clusters/main/root-application.yaml":
+		return true
+	}
+	if strings.HasPrefix(f, "cmd/aitown/secrets_") && strings.HasSuffix(f, ".go") {
+		return true
+	}
+	return hasAnyPrefix(f, "secrets/", "internal/secrets/", "spoke/admission/", "spoke/policies/rbac",
+		"spoke/policies/psa", "spoke/clusters/main/projects/")
+}
+
+func isTierEHost(f string) bool {
+	return f == "ansible/spoke.yml" || f == "ansible/hub.yml" || hasAnyPrefix(f,
+		"terraform/", "bootstrap/", "ansible/roles/base/", "ansible/roles/nftables/", "ansible/roles/tailscale/",
+		"ansible/roles/docker_gvisor/", "ansible/roles/k3s/", "ansible/roles/spoke_ops/", "ansible/group_vars/")
+}
+
+// ClassifyApplyFiles classifies repository-relative paths, in the same order as the applier: Tier E first
+// (fail closed), Tier 0, Tier D, Tier B, Tier A, Tier C, and anything else is blocked.
 func ClassifyApplyFiles(files []string) ApplyClassification {
 	var out ApplyClassification
+	block := func(f, reason string) {
+		out.BlockedFiles = append(out.BlockedFiles, f)
+		out.BlockedReasons = appendUniqueSorted(out.BlockedReasons, reason)
+	}
+	tierD := func(f string) {
+		out.TierDFiles = append(out.TierDFiles, f)
+		out.RequiresOperatorApproval = true
+	}
 	for _, raw := range files {
 		f := strings.TrimSpace(raw)
 		if f == "" {
@@ -117,66 +165,46 @@ func ClassifyApplyFiles(files []string) ApplyClassification {
 		}
 		f = path.Clean(strings.TrimPrefix(f, "./"))
 		switch {
-		case hasAnyPrefix(f,
-			"hub/images/",
-			"cmd/sandbox-broker/",
-			"cmd/sandbox-egress-proxy/",
-			"cmd/credential-gateway/",
-			"internal/sandboxbroker/",
-			"internal/egressproxy/",
-			"internal/credgateway/",
-		) || f == "hub/sandbox/mise.toml" || f == "go.mod" || f == "go.sum":
-			out.BlockedFiles = append(out.BlockedFiles, f)
-			out.BlockedReasons = appendUniqueSorted(out.BlockedReasons, reasonTierDImg)
+		case isTierESecrets(f):
+			block(f, reasonTierESecrets)
+		case isTierEHost(f):
+			block(f, reasonTierEHost)
 
+		case hasAnyPrefix(f, "docs/", "factory/tests/", "factory/evals/", "tests/", ".github/", "scripts/",
+			"templates/", "secrets/examples/", "spoke/tests/") ||
+			f == "factory/config/housekeeper-omp.yaml" || tier0ExactFiles[f]:
+			out.SyncOnlyFiles = append(out.SyncOnlyFiles, f)
+
+		case hasAnyPrefix(f, "hub/images/", "cmd/sandbox-broker/", "cmd/sandbox-egress-proxy/",
+			"cmd/credential-gateway/", "internal/sandboxbroker/", "internal/egressproxy/", "internal/credgateway/") ||
+			f == "hub/sandbox/mise.toml" || f == "go.mod" || f == "go.sum":
+			tierD(f)
+			out.HubImagesChanged = true
+			if f == "hub/sandbox/mise.toml" || strings.HasPrefix(f, "hub/images/sandbox-base/") {
+				out.ToolchainsChanged = true
+			}
 		case f == "hub/compose.yaml" || f == "hub/.env.example" ||
 			f == "security/images.lock.yaml" || f == "security/artifacts.lock.yaml":
-			out.BlockedFiles = append(out.BlockedFiles, f)
-			out.BlockedReasons = appendUniqueSorted(out.BlockedReasons, reasonTierDTopo)
-
-		case hasAnyPrefix(f,
-			"spoke/",
-			"terraform/",
-			"secrets/",
-			"ansible/roles/k3s/",
-			"ansible/roles/spoke_ops/",
-			"ansible/roles/nftables/",
-			"ansible/roles/tailscale/",
-			"ansible/roles/docker_gvisor/",
-			"ansible/roles/base/",
-			"ansible/group_vars/",
-			"bootstrap/",
-		) || f == "ansible/spoke.yml" || f == "ansible/hub.yml":
-			out.BlockedFiles = append(out.BlockedFiles, f)
-			out.BlockedReasons = appendUniqueSorted(out.BlockedReasons, reasonTierDOps)
+			tierD(f)
+			out.ComposeOrLocksChanged = true
+			if f == "security/artifacts.lock.yaml" {
+				out.ArtifactsLockChanged = true
+				out.HubOpsChanged = true
+			}
+		case strings.HasPrefix(f, "spoke/"):
+			tierD(f)
+			out.SpokeGitOpsChanged = true
 
 		case hubBindConfigService[f] != "":
 			out.HubConfigServices = appendUniqueSorted(out.HubConfigServices, hubBindConfigService[f])
-
 		case strings.HasPrefix(f, "hub/"):
-			out.BlockedFiles = append(out.BlockedFiles, f)
-			out.BlockedReasons = appendUniqueSorted(out.BlockedReasons, reasonTierDHub)
-
-		case hasAnyPrefix(f,
-			"docs/",
-			"factory/tests/",
-			"factory/evals/",
-			"tests/",
-			".github/",
-			"scripts/",
-			"templates/",
-		) || f == "factory/config/housekeeper-omp.yaml" || tier0ExactFiles[f]:
-			out.SyncOnlyFiles = append(out.SyncOnlyFiles, f)
-
+			block(f, reasonTierEHub)
 		case strings.HasPrefix(f, "factory/"):
 			out.FactoryChanged = true
-
 		case hasAnyPrefix(f, "cmd/aitown/", "skills/", "ansible/roles/hub_ops/", "internal/"):
 			out.HubOpsChanged = true
-
 		default:
-			out.BlockedFiles = append(out.BlockedFiles, f)
-			out.BlockedReasons = appendUniqueSorted(out.BlockedReasons, reasonTierDUnk)
+			block(f, reasonTierEUnk)
 		}
 	}
 	return out
@@ -269,7 +297,11 @@ func FetchRemoteApply(ctx context.Context, client *sshx.Client, execute bool) (A
 	if execute {
 		act = "apply"
 	}
-	rctx, cancel := context.WithTimeout(ctx, applyIOTimeout)
+	timeout := applyIOTimeout
+	if execute {
+		timeout = applyOperatorTimeout
+	}
+	rctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	out, err := client.Run(rctx, sshx.TargetHub, RemoteApplyCmd+" "+act)
 	if err != nil {
@@ -309,14 +341,26 @@ func FormatApplyReportText(p ApplyPlan) string {
 	if len(p.SyncOnlyFiles) > 0 {
 		fmt.Fprintf(&b, "  [Tier 0] Sync-only files: %d\n", len(p.SyncOnlyFiles))
 	}
+	if len(p.TierDFiles) > 0 {
+		fmt.Fprintf(&b, "  [Tier D] Infra / supply chain, operator only (%d):\n", len(p.TierDFiles))
+		for _, f := range p.TierDFiles {
+			fmt.Fprintf(&b, "    - %s\n", f)
+		}
+	}
 	if len(p.BlockedFiles) > 0 {
-		fmt.Fprintf(&b, "  [Tier D] BLOCKED files (%d):\n", len(p.BlockedFiles))
+		fmt.Fprintf(&b, "  [Tier E] BLOCKED, workstation only (%d):\n", len(p.BlockedFiles))
 		for _, f := range p.BlockedFiles {
 			fmt.Fprintf(&b, "    - %s\n", f)
 		}
 		for _, r := range p.BlockedReasons {
 			fmt.Fprintf(&b, "    * %s\n", r)
 		}
+	}
+	switch p.Status {
+	case "waiting_ci":
+		fmt.Fprintf(&b, "Waiting for CI (hub-images.yml); missing images: %s\n", strings.Join(p.MissingImages, ", "))
+	case "approval_required":
+		b.WriteString("Operator required: run `aitown housekeeper apply` from the workstation.\n")
 	}
 	if len(p.ActionsPlanned) > 0 && p.Status != "applied" {
 		b.WriteString("Planned actions:\n")

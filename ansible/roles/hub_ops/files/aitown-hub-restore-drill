@@ -31,7 +31,12 @@ run_restic() {
         export DOCKER_GID
       fi
     fi
-    docker compose --project-directory "$HUB_DIR" -f "$HUB_DIR/compose.yaml" --profile backup run --rm -T backup "$@"
+    local -a env_args=(--env-file "$HUB_DIR/.env")
+    local images_env="${AITOWN_IMAGES_ENV_FILE:-/var/lib/aitown/hub-images.env}"
+    if [[ -r "$images_env" ]]; then
+      env_args+=(--env-file "$images_env")
+    fi
+    docker compose "${env_args[@]}" --project-directory "$HUB_DIR" -f "$HUB_DIR/compose.yaml" --profile backup run --rm -T backup "$@"
   fi
 }
 
