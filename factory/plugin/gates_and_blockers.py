@@ -93,8 +93,23 @@ _CAPABILITY_CAUSES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("pr_acceptance_infra", ("pr acceptance infra",)),
     ("busy_resource", ("device or resource busy",)),
 )
+# Solicitação de aprovação de escrita protegida que expirou sem consentimento: pendência de autorização humana, nunca
+# defeito da factory. Uma solicitação não respondida não demonstra políticas contraditórias (a proteção pode estar
+# funcionando corretamente), então `policy_conflict` fabricaria a causa e, com `auto_recoverable`, re-dispatcharia o
+# worker para o mesmo bloqueio. Os tokens cobrem a paráfrase do worker e a mensagem do runtime de aprovação.
+_APPROVAL_CAUSES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    (
+        "approval_expired",
+        (
+            "aprovação expirou",
+            "aprovacao expirou",
+            "approval expired",
+            "approval prompt timed out",
+            "silence is not consent",
+        ),
+    ),
+)
 _POLICY_CAUSES: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("approval_expired", ("aprovação expirou", "aprovacao expirou", "approval expired")),
     ("protection_control", ("controle de proteção", "controle de protecao", "protection control")),
 )
 # `protected` solto aparece em erros de compilação de produto (CS1540 "protected member"): exige contexto de ref/branch/recurso.
@@ -346,6 +361,25 @@ def classify_blocker(task: dict[str, Any]) -> dict[str, Any]:
             cause=cred_cause,
         )
 
+    # 1b. Aprovação de escrita protegida expirada sem consentimento: decisão humana, nunca defeito da factory.
+    # Vem antes de `transient` de propósito ("timed out" numa mensagem de aprovação expirada não é falha transitória:
+    # a retentativa automática re-dispatcharia o worker para o mesmo bloqueio) e antes de `policy_conflict` para não
+    # inventar um conflito de política que nenhuma evidência demonstrou.
+    approval_cause = _match_cause(err_l, _APPROVAL_CAUSES)
+    if approval_cause:
+        return _blocked_result(
+            "needs_decision",
+            owner="operator",
+            escalate_to_human=True,
+            auto_recoverable=False,
+            reason=err,
+            next_action=(
+                "Autorizar explicitamente a escrita protegida pelo fluxo suportado (sessão assistida ou PR humano) "
+                "e destravar o cartão; nunca presumir consentimento nem contornar a proteção."
+            ),
+            cause=approval_cause,
+        )
+
     # 2. Transient (stale lock, network, rate limit); a `needs_input` question is never read as a transient failure.
     if not is_worker_failure and block_kind != "needs_input":
         trans_cause = _match_cause(err_l, _TRANSIENT_CAUSES) or ("http_5xx" if _HTTP_5XX_RE.search(err_l) else None)
@@ -380,7 +414,7 @@ def classify_blocker(task: dict[str, Any]) -> dict[str, Any]:
             cause=cap_cause or _hash_cause(err),
         )
 
-    # 3b. Conflito de política (proteção/aprovação expirada): defeito da factory, dono architect-lead.
+    # 3b. Conflito de proteção demonstrado (controle de proteção, branch/ref/path protegido): defeito da factory.
     policy_cause = _match_cause(err_l, _POLICY_CAUSES) or ("protected_resource" if _PROTECTED_RE.search(err_l) else None)
     if policy_cause:
         return _blocked_result(

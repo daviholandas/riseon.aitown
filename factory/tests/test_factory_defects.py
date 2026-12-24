@@ -100,13 +100,34 @@ def test_false_positives_stay_product_scope():
         assert info["fingerprint"].startswith("product_defect:")
 
 
+def test_expired_approval_is_a_human_decision_never_a_factory_defect():
+    reason = "A escrita protegida de AGENTS.md foi bloqueada: a solicitação de aprovação expirou sem consentimento"
+    info = gb.classify_blocker({"status": "blocked", "assignee": "engineer", "block_kind": "needs_input", "blocked_reason": reason})
+    assert (info["category"], info["scope"], info["owner"]) == ("needs_decision", "product", "operator")
+    assert info["fingerprint"] == "needs_decision:approval_expired"
+    assert info["escalate_to_human"] is True
+    assert info["auto_recoverable"] is False
+
+    # A mensagem do runtime (inglês) não pode virar `transient` (retentativa automática) nem `policy_conflict`.
+    guard = gb.classify_blocker({
+        "status": "blocked",
+        "assignee": "engineer",
+        "block_kind": "worker_failure",
+        "last_failure_error": (
+            "[write_file] BLOCKED: write to protected agent-instruction file(s) (AGENTS.md) approval prompt "
+            "timed out without a user response. Silence is not consent."
+        ),
+    })
+    assert (guard["category"], guard["scope"], guard["auto_recoverable"]) == ("needs_decision", "product", False)
+
+
 def test_policy_conflict_is_factory_scope_but_never_steals_human_cards():
-    reason = "Aprovação expirou: o controle de proteção do branch bloqueou o merge"
+    reason = "O controle de proteção do branch bloqueou o merge"
     info = gb.classify_blocker({"status": "blocked", "assignee": "engineer", "blocked_reason": reason})
     assert info["category"] == "policy_conflict"
     assert info["owner"] == "architect-lead"
     assert info["scope"] == "factory"
-    assert info["fingerprint"] == "policy_conflict:approval_expired"
+    assert info["fingerprint"] == "policy_conflict:protection_control"
     assert info["escalate_to_human"] is False
 
     gate = gb.classify_blocker({"status": "blocked", "assignee": "architect-lead", "title": "G03 — Merge", "blocked_reason": reason})
@@ -134,6 +155,30 @@ def test_scope_and_owner_contract_keys():
     for key in ("blocked", "category", "owner", "escalate_to_human", "auto_recoverable"):
         assert key in free and key in cred
     assert "policy_conflict" in gb.BLOCKER_CATEGORIES
+
+
+def test_expired_approval_routes_no_defect_card_and_is_never_auto_recovered(tmp_path):
+    kb = FakeKanban()
+    ctx = _make_ctx(tmp_path, kanban=kb)
+    card = _blocked(
+        kb,
+        "Onboarding",
+        "A escrita protegida de AGENTS.md foi bloqueada: a solicitação de aprovação expirou sem consentimento.",
+        block_kind="needs_input",
+    )
+
+    routed = cp.route_factory_defects(ctx)
+    assert routed["created"] == [] and routed["linked"] == []
+    assert _defect_cards(kb) == []
+
+    res = _recover(ctx, kb)
+    assert res["recovered"] == []
+    assert [e["task_id"] for e in res["escalated"]] == [card["id"]]
+    assert card["status"] == "blocked"
+
+    dr = gb.build_decision_request(card)
+    assert dr is not None
+    assert (dr["category"], dr["owner"], dr["recommendation"]["action"]) == ("needs_decision", "operator", "unblock")
 
 
 # ------------------------------------------------------------------ routing
