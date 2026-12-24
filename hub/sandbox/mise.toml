@@ -5,7 +5,10 @@
 # Keep go/python in step with the repo .mise.toml (Go 1.27.5 fixes GO-2026-6859; Python 3.14 is the
 # interpreter line the factory/Hermes supports, see the comment in .mise.toml).
 go = "1.27.5"
-node = "26.15.0"
+# Node.js ships the default line plus the Node 22 LTS line. Workers mount /toolchains read-only and the sandbox egress
+# allowlist has no toolchain download host, so a contract that requires `toolchain:node@22` is only satisfiable when the
+# image pre-provisions it; a project mise.toml under /workspaces selects the second entry without installing anything.
+node = ["26.15.0", "22.24.0"]
 pnpm = "12.28.0"
 bun = "1.4.5"
 python = "3.14.11"

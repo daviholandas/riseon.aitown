@@ -54,6 +54,27 @@ def test_mise_scanners_match_the_versions_ci_installs():
         )
 
 
+SANDBOX_MISE = ROOT / "hub" / "sandbox" / "mise.toml"
+
+
+def test_sandbox_toolchains_keep_the_node_22_line_next_to_the_default():
+    """A worker mounts `/toolchains` read-only and cannot install a toolchain on demand, so `toolchain:node@22` is
+    only satisfiable when the sandbox image pre-provisions the Node 22 LTS line (defect
+    needs_capability:toolchain:node@22)."""
+    tools = tomllib.loads(SANDBOX_MISE.read_text(encoding="utf-8"))["tools"]
+    node = tools["node"]
+    versions = node if isinstance(node, list) else [node]
+    assert all(re.fullmatch(r"\d+\.\d+\.\d+", v) for v in versions), (
+        "hub/sandbox/mise.toml must pin exact Node versions so `make hub-toolchains-sync` stays reproducible"
+    )
+    assert [v for v in versions if v.startswith("22.")], (
+        "hub/sandbox/mise.toml must keep a Node 22 LTS entry: a sandbox worker cannot install it on demand"
+    )
+    assert not versions[0].startswith("22."), (
+        "the first entry provides the unversioned `node` command and must stay the default line"
+    )
+
+
 def test_mise_iac_linters_match_the_versions_ci_installs():
     tools = _mise_tools()
     workflow = VALIDATE_WORKFLOW.read_text(encoding="utf-8")
