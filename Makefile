@@ -81,13 +81,16 @@ host-key-trust: cli-build
 	@./bin/aitown configure host-key trust --host "$(HOST)" --fingerprint "$(FINGERPRINT)"
 
 hub-toolchains-sync:
-	@docker compose -f hub/compose.yaml --profile init run --rm sandbox-toolchains-init
+	@docker compose --env-file $(AITOWN_ENV_FILE) $(if $(wildcard $(AITOWN_IMAGES_ENV_FILE)),--env-file $(AITOWN_IMAGES_ENV_FILE)) \
+	  -f hub/compose.yaml --profile init run --rm sandbox-toolchains-init
 
 # ---------------------------------------------------------------------------
 # Hub image supply chain (images are built, scanned, signed and attested by
 # .github/workflows/hub-images.yml and consumed by digest; see docs/en/hub-stack.md)
 # ---------------------------------------------------------------------------
 AITOWN_ENV_FILE ?= hub/.env
+# Verified, non-secret digests written by `aitown setup hub-images-sync`; they win over $(AITOWN_ENV_FILE).
+AITOWN_IMAGES_ENV_FILE ?= /var/lib/aitown/hub-images.env
 AITOWN_REPOSITORY ?=
 AITOWN_HUB_IMAGES := hermes sandbox-broker sandbox-egress-proxy sandbox-base credential-gateway
 COSIGN_OIDC_ISSUER := https://token.actions.githubusercontent.com
@@ -97,7 +100,7 @@ hub-images-build:
 	@docker compose --env-file hub/.env.example -f hub/compose.yaml -f hub/compose.build.yaml --profile init build
 
 # Verify the cosign signature (GitHub OIDC identity of hub-images.yml) and the SLSA provenance attestation of every
-# image digest configured in $(AITOWN_ENV_FILE). Requires only cosign (the Hub gets it from Ansible): the provenance
+# image digest configured in $(AITOWN_IMAGES_ENV_FILE) or else $(AITOWN_ENV_FILE). Requires only cosign (the Hub gets it from Ansible): the provenance
 # bundle that hub-images.yml pushes to the registry is checked with `cosign verify-attestation`, which needs no GitHub
 # login. When gh is installed AND logged in (a workstation), `gh attestation verify` also checks it against GitHub's
 # attestation API; `gh attestation verify` refuses to run without a login, so the Hub never depends on it.
@@ -106,7 +109,13 @@ hub-images-verify:
 	@command -v cosign >/dev/null || { echo "ERROR: cosign is required (installed on the Hub by the hub_ops Ansible role)" >&2; exit 1; }
 	@test -f "$(AITOWN_ENV_FILE)" || { echo "ERROR: $(AITOWN_ENV_FILE) not found (set AITOWN_ENV_FILE)" >&2; exit 1; }
 	@set -euo pipefail; \
-	val() { grep -E "^$$1=" "$(AITOWN_ENV_FILE)" | tail -n1 | cut -d= -f2- | tr -d "\"'"; }; \
+	val() { \
+	  local v=""; \
+	  case "$$1" in AITOWN_*_DIGEST) \
+	    if [ -r "$(AITOWN_IMAGES_ENV_FILE)" ]; then v="$$(grep -E "^$$1=" "$(AITOWN_IMAGES_ENV_FILE)" | tail -n1 | cut -d= -f2- | tr -d "\"'" || true)"; fi;; \
+	  esac; \
+	  if [ -n "$$v" ]; then echo "$$v"; else grep -E "^$$1=" "$(AITOWN_ENV_FILE)" | tail -n1 | cut -d= -f2- | tr -d "\"'"; fi; \
+	}; \
 	prefix="$$(val AITOWN_IMAGE_PREFIX)"; \
 	test -n "$$prefix" || { echo "ERROR: AITOWN_IMAGE_PREFIX missing in $(AITOWN_ENV_FILE)" >&2; exit 1; }; \
 	identity="^https://github\.com/$(AITOWN_REPOSITORY)/\.github/workflows/hub-images\.yml@refs/(heads/main|tags/v.+)$$"; \
@@ -136,7 +145,13 @@ hub-images-verify:
 # under the name the broker allowlists.
 hub-images-pull: hub-images-verify
 	@set -euo pipefail; \
-	val() { grep -E "^$$1=" "$(AITOWN_ENV_FILE)" | tail -n1 | cut -d= -f2- | tr -d "\"'"; }; \
+	val() { \
+	  local v=""; \
+	  case "$$1" in AITOWN_*_DIGEST) \
+	    if [ -r "$(AITOWN_IMAGES_ENV_FILE)" ]; then v="$$(grep -E "^$$1=" "$(AITOWN_IMAGES_ENV_FILE)" | tail -n1 | cut -d= -f2- | tr -d "\"'" || true)"; fi;; \
+	  esac; \
+	  if [ -n "$$v" ]; then echo "$$v"; else grep -E "^$$1=" "$(AITOWN_ENV_FILE)" | tail -n1 | cut -d= -f2- | tr -d "\"'"; fi; \
+	}; \
 	prefix="$$(val AITOWN_IMAGE_PREFIX)"; \
 	for img in $(AITOWN_HUB_IMAGES); do \
 	  var="AITOWN_$$(echo "$$img" | tr 'a-z-' 'A-Z_')_DIGEST"; \

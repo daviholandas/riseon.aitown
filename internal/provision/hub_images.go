@@ -1,0 +1,349 @@
+package provision
+
+// Hub image digest synchronisation: the digests of the five self-built Hub images are not secrets, so they live in
+// a root-owned file (DefaultHubImagesEnvPath) instead of the SOPS-encrypted hub/.env. SyncHubImages resolves the
+// digests CI published for one commit and writes them only after cosign proved who built them and from which commit.
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"regexp"
+	"strings"
+	"time"
+)
+
+const (
+	// DefaultHubImagesEnvPath is the non-secret, root-owned file holding the verified Hub image digests.
+	DefaultHubImagesEnvPath = "/var/lib/aitown/hub-images.env"
+	// HubImagesEnvVar overrides DefaultHubImagesEnvPath (also honoured by the Makefile).
+	HubImagesEnvVar = "AITOWN_IMAGES_ENV_FILE"
+
+	HubImagesStatusSynced    = "synced"
+	HubImagesStatusVerified  = "verified"
+	HubImagesStatusWaitingCI = "waiting_ci"
+
+	cosignOIDCIssuer     = "https://token.actions.githubusercontent.com"
+	slsaProvenanceV1     = "https://slsa.dev/provenance/v1"
+	manifestAcceptHeader = "application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, " +
+		"application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json"
+)
+
+// hubImageNames are the self-built images of .github/workflows/hub-images.yml (same list as the Makefile).
+var hubImageNames = []string{"hermes", "sandbox-broker", "sandbox-egress-proxy", "sandbox-base", "credential-gateway"}
+
+var (
+	commitSHARE   = regexp.MustCompile(`^[0-9a-f]{40}$`)
+	imageDigestRE = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+	repositoryRE  = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
+	imagePrefixRE = regexp.MustCompile(`^[a-z0-9.-]+(:[0-9]+)?(/[a-z0-9]+([._-]+[a-z0-9]+)*)+$`)
+	authParamRE   = regexp.MustCompile(`([a-zA-Z_]+)="([^"]*)"`)
+
+	placeholderDigest = "sha256:" + strings.Repeat("0", 64)
+)
+
+// HubImagesEnvPath returns the images env file path: AITOWN_IMAGES_ENV_FILE when set, else the default.
+func HubImagesEnvPath() string {
+	if p := strings.TrimSpace(os.Getenv(HubImagesEnvVar)); p != "" {
+		return p
+	}
+	return DefaultHubImagesEnvPath
+}
+
+// HubImageDigestVar is the dotenv variable hub/compose.yaml reads for one image.
+func HubImageDigestVar(image string) string {
+	return "AITOWN_" + strings.ToUpper(strings.ReplaceAll(image, "-", "_")) + "_DIGEST"
+}
+
+// HubImagesSettings reads AITOWN_REPOSITORY and AITOWN_IMAGE_PREFIX from the Hub dotenv file (never written), falling
+// back to the process environment.
+func HubImagesSettings(hubEnvPath string) (repository, imagePrefix string, err error) {
+	vals, err := parseDotenvFile(hubEnvPath)
+	if err != nil {
+		return "", "", fmt.Errorf("read %s: %w", hubEnvPath, err)
+	}
+	get := func(key string) string {
+		if v := strings.TrimSpace(vals[key]); v != "" {
+			return v
+		}
+		return strings.TrimSpace(os.Getenv(key))
+	}
+	return get("AITOWN_REPOSITORY"), get("AITOWN_IMAGE_PREFIX"), nil
+}
+
+// HubImagesSyncOptions configures SyncHubImages.
+type HubImagesSyncOptions struct {
+	Repository    string // GitHub <owner>/<repo> that built the images
+	ImagePrefix   string // registry namespace, e.g. ghcr.io/<owner>
+	TargetRev     string // 40-hex commit SHA
+	ImagesEnvPath string // default HubImagesEnvPath()
+	RegistryToken string // optional, private registries; never logged
+	CheckOnly     bool   // verify without writing
+	// HTTPClient is a test seam for the registry API.
+	HTTPClient *http.Client
+	// Cosign is a test seam: runs cosign with args and returns its stdout.
+	Cosign func(ctx context.Context, args ...string) ([]byte, error)
+}
+
+// HubImagesSyncReport is the outcome of SyncHubImages.
+type HubImagesSyncReport struct {
+	Status   string            `json:"status"` // synced | verified | waiting_ci
+	Revision string            `json:"revision"`
+	Path     string            `json:"path"`
+	Digests  map[string]string `json:"digests,omitempty"` // AITOWN_*_DIGEST -> sha256:...
+	Missing  []string          `json:"missing,omitempty"` // images CI has not published yet
+}
+
+var errManifestNotFound = errors.New("manifest not found")
+
+// SyncHubImages resolves the sha-<TargetRev> tag of every Hub image, verifies the cosign signature and the SLSA
+// provenance (including the source commit) of each digest, and only then writes ImagesEnvPath. An image CI has not
+// published yet is reported as waiting_ci, not as an error, and nothing is written.
+func SyncHubImages(ctx context.Context, opts HubImagesSyncOptions) (HubImagesSyncReport, error) {
+	if !repositoryRE.MatchString(opts.Repository) {
+		return HubImagesSyncReport{}, fmt.Errorf("repository %q must look like <owner>/<repo>", opts.Repository)
+	}
+	if !imagePrefixRE.MatchString(opts.ImagePrefix) {
+		return HubImagesSyncReport{}, fmt.Errorf("image prefix %q must look like <registry>/<namespace> in lower case", opts.ImagePrefix)
+	}
+	if !commitSHARE.MatchString(opts.TargetRev) {
+		return HubImagesSyncReport{}, fmt.Errorf("target revision %q must be a full 40-hex lowercase commit SHA", opts.TargetRev)
+	}
+	if opts.ImagesEnvPath == "" {
+		opts.ImagesEnvPath = HubImagesEnvPath()
+	}
+	if opts.HTTPClient == nil {
+		opts.HTTPClient = &http.Client{Timeout: 30 * time.Second}
+	}
+	if opts.Cosign == nil {
+		opts.Cosign = runCosign
+	}
+	report := HubImagesSyncReport{Revision: opts.TargetRev, Path: opts.ImagesEnvPath}
+
+	host, namespace, _ := strings.Cut(opts.ImagePrefix, "/")
+	digests := map[string]string{}
+	for _, image := range hubImageNames {
+		digest, err := resolveDigest(ctx, opts, host, namespace+"/aitown-"+image)
+		if errors.Is(err, errManifestNotFound) {
+			report.Missing = append(report.Missing, image)
+			continue
+		}
+		if err != nil {
+			return HubImagesSyncReport{}, fmt.Errorf("resolve %s: %w", image, err)
+		}
+		digests[image] = digest
+	}
+	if len(report.Missing) > 0 {
+		report.Status = HubImagesStatusWaitingCI
+		return report, nil
+	}
+
+	identity := `^https://github\.com/` + regexp.QuoteMeta(opts.Repository) +
+		`/\.github/workflows/hub-images\.yml@refs/(heads/main|tags/v.+)$`
+	pin := []string{"--certificate-oidc-issuer", cosignOIDCIssuer, "--certificate-identity-regexp", identity}
+	report.Digests = map[string]string{}
+	for _, image := range hubImageNames {
+		ref := opts.ImagePrefix + "/aitown-" + image + "@" + digests[image]
+		if _, err := opts.Cosign(ctx, append(append([]string{"verify"}, pin...), ref)...); err != nil {
+			return HubImagesSyncReport{}, fmt.Errorf("verify signature of %s: %w", ref, err)
+		}
+		out, err := opts.Cosign(ctx, append(append([]string{"verify-attestation", "--type", "slsaprovenance1"}, pin...), ref)...)
+		if err != nil {
+			return HubImagesSyncReport{}, fmt.Errorf("verify provenance of %s: %w", ref, err)
+		}
+		if err := checkProvenanceCommit(out, opts.TargetRev); err != nil {
+			return HubImagesSyncReport{}, fmt.Errorf("provenance of %s: %w", ref, err)
+		}
+		report.Digests[HubImageDigestVar(image)] = digests[image]
+	}
+
+	if opts.CheckOnly {
+		report.Status = HubImagesStatusVerified
+		return report, nil
+	}
+	var body strings.Builder
+	body.WriteString("# Verified Hub image digests (not secret). Written by `aitown setup hub-images-sync`; do not edit.\n")
+	body.WriteString("AITOWN_IMAGES_REVISION=" + opts.TargetRev + "\n")
+	for _, image := range hubImageNames {
+		body.WriteString(HubImageDigestVar(image) + "=" + digests[image] + "\n")
+	}
+	if err := atomicWriteFile(opts.ImagesEnvPath, []byte(body.String()), 0o644); err != nil {
+		return HubImagesSyncReport{}, fmt.Errorf("write %s: %w", opts.ImagesEnvPath, err)
+	}
+	report.Status = HubImagesStatusSynced
+	return report, nil
+}
+
+func runCosign(ctx context.Context, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, "cosign", args...)
+	var stdout, stderr strings.Builder
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil {
+		return nil, fmt.Errorf("cosign %s failed: %w (%s)", args[0], err, strings.TrimSpace(stderr.String()))
+	}
+	return []byte(stdout.String()), nil
+}
+
+// resolveDigest returns the Docker-Content-Digest of <repoPath>:sha-<TargetRev> (OCI Distribution v2 HEAD).
+func resolveDigest(ctx context.Context, opts HubImagesSyncOptions, host, repoPath string) (string, error) {
+	manifestURL := "https://" + host + "/v2/" + repoPath + "/manifests/sha-" + opts.TargetRev
+	head := func(token string) (*http.Response, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodHead, manifestURL, nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Accept", manifestAcceptHeader)
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		resp, err := opts.HTTPClient.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		_ = resp.Body.Close()
+		return resp, nil
+	}
+	resp, err := head("")
+	if err != nil {
+		return "", err
+	}
+	if resp.StatusCode == http.StatusUnauthorized {
+		token, err := registryBearerToken(ctx, opts, host, repoPath, resp.Header.Get("WWW-Authenticate"))
+		if err != nil {
+			return "", err
+		}
+		if resp, err = head(token); err != nil {
+			return "", err
+		}
+	}
+	switch resp.StatusCode {
+	case http.StatusOK:
+	case http.StatusNotFound:
+		return "", errManifestNotFound
+	default:
+		return "", fmt.Errorf("HEAD %s: %s", manifestURL, resp.Status)
+	}
+	digest := resp.Header.Get("Docker-Content-Digest")
+	if !imageDigestRE.MatchString(digest) {
+		return "", fmt.Errorf("registry returned an invalid digest %q", digest)
+	}
+	if digest == placeholderDigest {
+		return "", errors.New("registry returned the all-zero placeholder digest")
+	}
+	return digest, nil
+}
+
+// registryBearerToken performs the `WWW-Authenticate: Bearer` token exchange. The registry token is only ever sent to
+// the registry's own host over https.
+func registryBearerToken(ctx context.Context, opts HubImagesSyncOptions, host, repoPath, challenge string) (string, error) {
+	scheme, rest, _ := strings.Cut(challenge, " ")
+	if !strings.EqualFold(scheme, "Bearer") {
+		return "", fmt.Errorf("registry %s requires unsupported authentication %q", host, scheme)
+	}
+	params := map[string]string{}
+	for _, m := range authParamRE.FindAllStringSubmatch(rest, -1) {
+		params[strings.ToLower(m[1])] = m[2]
+	}
+	realm, err := url.Parse(params["realm"])
+	if err != nil || realm.Scheme != "https" || realm.Host == "" {
+		return "", fmt.Errorf("registry %s sent an unusable token realm %q", host, params["realm"])
+	}
+	q := realm.Query()
+	if params["service"] != "" {
+		q.Set("service", params["service"])
+	}
+	scope := params["scope"]
+	if scope == "" {
+		scope = "repository:" + repoPath + ":pull"
+	}
+	q.Set("scope", scope)
+	realm.RawQuery = q.Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, realm.String(), nil)
+	if err != nil {
+		return "", err
+	}
+	if opts.RegistryToken != "" && realm.Host == host {
+		req.SetBasicAuth("token", opts.RegistryToken)
+	}
+	resp, err := opts.HTTPClient.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("token request to %s: %s", realm.Host, resp.Status)
+	}
+	var out struct {
+		Token       string `json:"token"`
+		AccessToken string `json:"access_token"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&out); err != nil {
+		return "", fmt.Errorf("decode token response: %w", err)
+	}
+	if out.Token == "" {
+		out.Token = out.AccessToken
+	}
+	if out.Token == "" {
+		return "", fmt.Errorf("token request to %s returned no token", realm.Host)
+	}
+	return out.Token, nil
+}
+
+// checkProvenanceCommit parses the DSSE envelopes printed by `cosign verify-attestation` (one JSON document per
+// attestation) and requires at least one SLSA v1 statement built from commit rev. A digest can carry several
+// attestations when unchanged content was rebuilt at another commit, so the others are not an error.
+func checkProvenanceCommit(output []byte, rev string) error {
+	dec := json.NewDecoder(strings.NewReader(string(output)))
+	var seen []string
+	for {
+		var envelope struct {
+			Payload string `json:"payload"`
+		}
+		if err := dec.Decode(&envelope); err == io.EOF {
+			break
+		} else if err != nil {
+			return fmt.Errorf("parse attestation: %w", err)
+		}
+		raw, err := base64.StdEncoding.DecodeString(envelope.Payload)
+		if err != nil {
+			return fmt.Errorf("decode attestation payload: %w", err)
+		}
+		var statement struct {
+			PredicateType string `json:"predicateType"`
+			Predicate     struct {
+				BuildDefinition struct {
+					ResolvedDependencies []struct {
+						Digest map[string]string `json:"digest"`
+					} `json:"resolvedDependencies"`
+				} `json:"buildDefinition"`
+			} `json:"predicate"`
+		}
+		if err := json.Unmarshal(raw, &statement); err != nil {
+			return fmt.Errorf("parse in-toto statement: %w", err)
+		}
+		if statement.PredicateType != slsaProvenanceV1 {
+			continue
+		}
+		for _, dep := range statement.Predicate.BuildDefinition.ResolvedDependencies {
+			for _, key := range []string{"gitCommit", "sha1"} {
+				if commit := dep.Digest[key]; commit != "" {
+					if commit == rev {
+						return nil
+					}
+					seen = append(seen, commit)
+				}
+			}
+		}
+	}
+	if len(seen) == 0 {
+		return errors.New("no SLSA v1 provenance with a source commit digest")
+	}
+	return fmt.Errorf("built from commit %s, not %s", strings.Join(seen, ", "), rev)
+}

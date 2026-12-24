@@ -61,11 +61,11 @@ Rollback: restaure a entrada anterior do lock e reexecute `make setup-spoke`; o 
 
 ## 3. Atualizando os containers do Hub
 
-1. Mescle a mudança que atualiza as imagens; o CI (`hub-images.yml`) constrói, escaneia, assina e atesta as imagens próprias e imprime seus digests. Atualize os valores `AITOWN_*_DIGEST` em `hub/.env` (e os placeholders de `hub/.env.example` somente se o conjunto de variáveis mudar); digests de terceiros mudam em `hub/compose.yaml` **e** em `security/images.lock.yaml`.
+1. Mescle a mudança que atualiza as imagens; o CI (`hub-images.yml`) constrói, escaneia, assina e atesta as imagens próprias e imprime seus digests. Quando o workflow terminar, atualize os digests com `sudo aitown setup hub-images-sync --rev <SHA do commit mesclado>` no Hub, que os verifica e grava `/var/lib/aitown/hub-images.env` (ele vence o `hub/.env`; veja [stack do Hub](../hub-stack.md#digests-das-imagens-fora-do-sops-varlibaitownhub-imagesenv)). Editar os valores `AITOWN_*_DIGEST` em `hub/.env` continua funcionando quando esse arquivo não existe (e os placeholders de `hub/.env.example` somente se o conjunto de variáveis mudar); digests de terceiros mudam em `hub/compose.yaml` **e** em `security/images.lock.yaml`.
 2. Confira que métricas e backups estão verdes e então execute `make setup-hub-plan` / `make setup-hub`. O `aitown setup --role hub` grava o GID do docker do host em `hub/.env`, executa `make hub-images-pull` (verificação da assinatura cosign e da proveniência SLSA das cinco imagens do projeto, depois o pull delas e o das imagens de terceiros pelo digest fixado em `hub/compose.yaml`, que não têm a assinatura verificada) e só então `docker compose up -d --no-build --pull never`. Uma falha de assinatura aborta antes de qualquer coisa ser substituída. O Compose monta `acl.hujson`, `Caddyfile`, as allowlists de egress, `routes.yaml` e `vmagent-scrape.yml` como arquivos únicos, e um container em execução não enxerga a substituição feita pelo `provision sync`: quando algum deles mudar, execute `docker compose -f hub/compose.yaml up -d --no-build --pull never --force-recreate <serviço>` para o serviço correspondente (`headscale`, `caddy`, `sandbox-egress-proxy`, `hermes-egress-proxy`, `credential-gateway`, `vmagent`).
 3. Verifique: `docker compose ps`, nenhum alerta `HubContainer*`, `aitown smoke`.
 
-Rollback: defina os digests anteriores em `hub/.env` e reexecute `make setup-hub`. Rollbacks de dados usam o backup do Hub ([runbook de recuperação](recovery.md#61-restaurando-o-hub)).
+Rollback: execute `aitown setup hub-images-sync --rev <SHA do commit anterior>` (ou, sem `hub-images.env`, defina os digests anteriores em `hub/.env`) e reexecute `make setup-hub`. Rollbacks de dados usam o backup do Hub ([runbook de recuperação](recovery.md#61-restaurando-o-hub)).
 
 ### 3.1 Migração única: Komodo v2, gateway de credenciais e Debian trixie
 
@@ -78,7 +78,7 @@ A release que introduz o gateway de credenciais ([ADR-0010](../adr/ADR-0010-cred
 
 ## 4. Toolchains dos sandboxes do Hub
 
-`hub/sandbox/mise.toml` acompanha as decisões de toolchain do repositório (`.mise.toml`: Go `1.27.5`, Python `3.14.x`, uv). O gerenciador mise do Renovate propõe novas versões; runtimes com política de suporte ficam na linha LTS (.NET 10, Temurin 25) e o Python fica abaixo do 3.15 porque o Hermes exige `<3.15`. Após uma mudança, reconstrua a imagem `aitown-sandbox-base` (CI), atualize o digest como acima e execute `make hub-toolchains-sync` para renovar o volume `/toolchains`.
+`hub/sandbox/mise.toml` acompanha as decisões de toolchain do repositório (`.mise.toml`: Go `1.27.5`, Python `3.14.x`, uv). O gerenciador mise do Renovate propõe novas versões; runtimes com política de suporte ficam na linha LTS (.NET 10, Temurin 25) e o Python fica abaixo do 3.15 porque o Hermes exige `<3.15`. Após uma mudança, reconstrua a imagem `aitown-sandbox-base` (CI), atualize o digest como acima e execute `make setup-hub`: ele roda `make hub-toolchains-sync` para renovar o volume `/toolchains` e refaz a sondagem de capacidades do executor sempre que o digest da base de sandbox ou o `mise.toml` mudam.
 
 ## 5. Hermes Agent e plugins Hermes
 

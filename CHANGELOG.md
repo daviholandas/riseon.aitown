@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (Hub image digests outside SOPS)
+- **`aitown setup hub-images-sync --rev <sha>`** resolves the CI-signed digests of a commit, verifies signature, SLSA provenance and source commit, and writes the non-secret `/var/lib/aitown/hub-images.env`, which takes precedence over `hub/.env` in the Hub Makefile targets and `aitown setup --role hub`. Setup now also refreshes the sandbox toolchains and reprobes executor capabilities when the sandbox base digest or `mise.toml` changes (new plan step, so the setup plan hash changes).
+
 ### Fixed (Factory toolchain capability)
 - **Node 22 in the worker toolchains:** `hub/sandbox/mise.toml` now provisions the Node 22 LTS line next to the default Node line (`node = ["26.15.0", "22.24.0"]`). A worker mounts `/toolchains` read-only and the sandbox egress allowlist has no toolchain download host, so a contract or CI gate that requires `toolchain:node@22` could not be exercised and blocked onboarding cards as a `needs_capability` factory defect. The first entry still provides the unversioned `node`; a project `mise.toml` selects Node 22 without installing anything. After the image digest rolls, run `make hub-toolchains-sync` on the Hub and revalidate the executor capability matrix.
 

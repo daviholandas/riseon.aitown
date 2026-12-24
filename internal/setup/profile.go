@@ -130,6 +130,8 @@ func (r *actionRunner) initHubCore(ctx context.Context, cfg config.Config, v map
 	} else {
 		gen["KOMODO_INIT_ADMIN_PASSWORD"] = v["komodo_admin_password"]
 	}
+	// The digests set here are initial ones: /var/lib/aitown/hub-images.env (aitown setup hub-images-sync) overrides
+	// them on the Hub.
 	set := map[string]string{
 		"DOMAIN":                             cfg.Domain,
 		"INTERNAL_DOMAIN":                    cfg.InternalDomain,

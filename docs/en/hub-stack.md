@@ -43,10 +43,24 @@ The five self-built images (`hermes`, `sandbox-base`, `sandbox-broker`, `sandbox
 ```bash
 make hub-images-verify AITOWN_REPOSITORY=<owner>/<repo>   # cosign verify + cosign verify-attestation (SLSA) for all five digests
 make hub-images-pull   AITOWN_REPOSITORY=<owner>/<repo>   # verify, pull (plus third-party images by digest), tag the sandbox base as $SANDBOX_BASE_IMAGE
-docker compose -f hub/compose.yaml up -d
+docker compose --env-file hub/.env --env-file /var/lib/aitown/hub-images.env -f hub/compose.yaml up -d   # drop the second file if it does not exist
 ```
 
 The verification identity is `https://github.com/<owner>/<repo>/.github/workflows/hub-images.yml@refs/heads/main` (or `refs/tags/v*`) with issuer `https://token.actions.githubusercontent.com`. Only `cosign` is required, and the `hub_ops` Ansible role installs it on the Hub from `security/artifacts.lock.yaml`: the provenance bundle `hub-images.yml` pushes to the registry is read by `cosign verify-attestation --type slsaprovenance1`, which needs no GitHub login. Where `gh` is installed and logged in (a workstation), the target also runs `gh attestation verify` against GitHub's attestation API; `gh` refuses that command without a login, so the Hub does not use it. The broker allowlist and factory keep requesting the local alias `aitown/sandbox-base:1.0.0`; `make hub-images-pull` tags the **verified** digest under that name.
+
+### Image digests outside SOPS (`/var/lib/aitown/hub-images.env`)
+
+The `AITOWN_*_DIGEST` values are not secrets. They can live in a root-owned file, `/var/lib/aitown/hub-images.env` (mode `0644`; override the path with `AITOWN_IMAGES_ENV_FILE`), so that rolling an image needs no SOPS edit on the workstation. Write it on the Hub for the commit you deploy (normally the checkout of `/opt/aitown`):
+
+```bash
+sudo aitown setup hub-images-sync --rev <40-hex commit SHA>                # add --check-only to verify without writing
+```
+
+The command reads `AITOWN_REPOSITORY` and `AITOWN_IMAGE_PREFIX` from `--hub-env` (default `/opt/aitown/hub/.env`, never written), resolves the `sha-<commit>` tag of the five images in the registry, and for each digest runs `cosign verify` and `cosign verify-attestation --type slsaprovenance1` with the identity above, also requiring the provenance to name that exact commit. Only then is the file replaced atomically, together with `AITOWN_IMAGES_REVISION`. While CI has not published an image yet, it reports `waiting_ci` with the missing names, writes nothing and exits `0`. For a private registry, run `docker login` (cosign uses those credentials) and set `AITOWN_REGISTRY_TOKEN` in the environment for the digest lookup.
+
+**Precedence:** a digest in `hub-images.env` wins over the same variable in `hub/.env`; a variable missing from it falls back to `hub/.env`, so existing installations keep working unchanged. `make hub-images-verify`, `make hub-images-pull`, `make hub-toolchains-sync` and `aitown setup --role hub` apply this order. Other compose commands, including the backup timer and the Housekeeper apply step, still read only `hub/.env`, so keep the digest variables there (the variables must exist for compose to parse the file). When you run `docker compose` by hand to start services, pass both files: `docker compose --env-file hub/.env --env-file /var/lib/aitown/hub-images.env -f hub/compose.yaml …`, otherwise the older `hub/.env` digests are used.
+
+**Toolchains:** after `up`, `aitown setup --role hub` compares the sandbox base digest and `hub/sandbox/mise.toml` with `/var/lib/aitown/sandbox-toolchains.applied`. When either changed it runs `make hub-toolchains-sync` (a failure fails the setup), then reprobes the Factory executor capabilities inside `aitown-hermes` (best effort; a skipped reprobe is reported in the setup detail).
 
 **Local development:** `hub/compose.build.yaml` is an override that builds the images from source (`make hub-images-build`, or `docker compose --env-file hub/.env.example -f hub/compose.yaml -f hub/compose.build.yaml build`). Never use it on the production host. `make hub-toolchains-sync` runs the `sandbox-toolchains-init` profile with the verified, digest-pinned `aitown-sandbox-base` image.
 

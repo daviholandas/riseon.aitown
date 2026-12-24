@@ -61,11 +61,11 @@ Rollback: restore the previous lock entry and re-run `make setup-spoke`; server-
 
 ## 3. Upgrading Hub containers
 
-1. Merge the change that bumps the images; CI (`hub-images.yml`) builds, scans, signs and attests the self-built images and prints their digests. Update the `AITOWN_*_DIGEST` values in `hub/.env` (and `hub/.env.example` placeholders only if the variable set changes); third-party digests change in `hub/compose.yaml` **and** `security/images.lock.yaml`.
+1. Merge the change that bumps the images; CI (`hub-images.yml`) builds, scans, signs and attests the self-built images and prints their digests. Once the workflow finished, update the digests with `sudo aitown setup hub-images-sync --rev <merged commit SHA>` on the Hub, which verifies them and writes `/var/lib/aitown/hub-images.env` (it wins over `hub/.env`; see [Hub stack](../hub-stack.md#image-digests-outside-sops-varlibaitownhub-imagesenv)). Editing the `AITOWN_*_DIGEST` values in `hub/.env` still works when that file does not exist (and `hub/.env.example` placeholders only if the variable set changes); third-party digests change in `hub/compose.yaml` **and** `security/images.lock.yaml`.
 2. Check the metrics and backups are green, then run `make setup-hub-plan` / `make setup-hub`. `aitown setup --role hub` writes the host docker GID into `hub/.env`, runs `make hub-images-pull` (cosign signature and SLSA provenance verification of the five project images, then their pull and the pull of the third-party images by the digest pinned in `hub/compose.yaml`, which are not signature-verified) and only then `docker compose up -d --no-build --pull never`. A signature failure aborts before anything is replaced. Compose mounts `acl.hujson`, `Caddyfile`, the egress allowlists, `routes.yaml` and `vmagent-scrape.yml` as single files, which a running container does not see replaced by `provision sync`: when one of them changed, run `docker compose -f hub/compose.yaml up -d --no-build --pull never --force-recreate <service>` for its service (`headscale`, `caddy`, `sandbox-egress-proxy`, `hermes-egress-proxy`, `credential-gateway`, `vmagent`).
 3. Verify: `docker compose ps`, no `HubContainer*` alert, `aitown smoke`.
 
-Rollback: set the previous digests in `hub/.env` and re-run `make setup-hub`. Data rollbacks use the Hub backup ([recovery runbook](recovery.md#61-restoring-the-hub)).
+Rollback: run `aitown setup hub-images-sync --rev <previous commit SHA>` (or, without `hub-images.env`, set the previous digests in `hub/.env`) and re-run `make setup-hub`. Data rollbacks use the Hub backup ([recovery runbook](recovery.md#61-restoring-the-hub)).
 
 ### 3.1 One-time migration: Komodo v2, credential gateway and Debian trixie
 
@@ -78,7 +78,7 @@ The release that introduces the credential gateway ([ADR-0010](../adr/ADR-0010-c
 
 ## 4. Hub sandbox toolchains
 
-`hub/sandbox/mise.toml` follows the repository toolchain decisions (`.mise.toml`: Go `1.27.5`, Python `3.14.x`, uv). Renovate's mise manager proposes new versions; runtimes with a support policy stay on their LTS line (.NET 10, Temurin 25) and Python stays below 3.15 because Hermes requires `<3.15`. After a change, rebuild the `aitown-sandbox-base` image (CI), roll the digest as above and run `make hub-toolchains-sync` to refresh the `/toolchains` volume.
+`hub/sandbox/mise.toml` follows the repository toolchain decisions (`.mise.toml`: Go `1.27.5`, Python `3.14.x`, uv). Renovate's mise manager proposes new versions; runtimes with a support policy stay on their LTS line (.NET 10, Temurin 25) and Python stays below 3.15 because Hermes requires `<3.15`. After a change, rebuild the `aitown-sandbox-base` image (CI), roll the digest as above and run `make setup-hub`: it runs `make hub-toolchains-sync` to refresh the `/toolchains` volume and reprobes the executor capabilities whenever the sandbox base digest or `mise.toml` changed.
 
 ## 5. Hermes Agent and Hermes plugins
 
