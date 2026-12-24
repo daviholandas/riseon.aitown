@@ -1128,8 +1128,8 @@ func checkHubHousekeeperIsolation(r repo) []string {
 			}
 		}
 		// Every aitown-hk process (omp included) can read the unit's credentials, so no approval key may live there.
-		if strings.Contains(svcRaw, "apply-approval") {
-			problems = append(problems, "aitown-housekeeper-bot.service.j2 must not load an apply approval key")
+		if strings.Contains(svcRaw, "apply-approval") || strings.Contains(svcRaw, "approver.env") {
+			problems = append(problems, "aitown-housekeeper-bot.service.j2 must not load an approval key or approver.env")
 		}
 	}
 
@@ -1196,6 +1196,15 @@ func checkHubHousekeeperIsolation(r repo) []string {
 			`aitown security audit --static --json`,
 			// Tier E keeps the Headscale ACL and the credential gateway routes fail closed.
 			`hub/headscale/acl.hujson|hub/credential-gateway/routes.yaml|`,
+			// Phone approval: root's own bot with a distinct root-only token, explicit users, constant-time nonce.
+			`apply-with-approval)`,
+			`approver.env}"`,
+			`APPROVER_TELEGRAM_BOT_TOKEN`,
+			`if token == env_file(hk_env).get("TELEGRAM_BOT_TOKEN"):`,
+			`cfg.get("APPROVER_TELEGRAM_ALLOWED_USERS", "")`,
+			`if sender not in allowed or where != chat`,
+			`hmac.compare_digest(`,
+			`[[ "$APPROVER_APPROVED" == "true" ]] || return 0`,
 		} {
 			if !strings.Contains(code.String(), want) {
 				problems = append(problems, "aitown-hk-apply missing "+want)

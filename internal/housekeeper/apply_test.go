@@ -8,11 +8,16 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -222,6 +227,9 @@ func TestApplyQuerySocketRoundTrip(t *testing.T) {
 	plan, err := ApplyQuery(ctx, sock, "plan")
 	if err != nil || plan.Status != "planned" || !plan.FactoryChanged {
 		t.Fatalf("unexpected plan: %+v err=%v", plan, err)
+	}
+	if _, err := ApplyWithApproval(ctx, sock, "main"); err == nil {
+		t.Fatal("expected a non-SHA revision rejected client-side")
 	}
 	applied, err := ApplyQuery(ctx, sock, "apply")
 	if err != nil || applied.Status != "applied" || !applied.HealthOK {
@@ -512,7 +520,175 @@ esac`,
 	}
 	sudoUser = ""
 
-	// 5. Extra argument rejected.
+	// 5. Phone approval: root asks through its own approver bot and reads the tap itself.
+	var tg struct {
+		sync.Mutex
+		updates []map[string]any
+		nonces  []string
+		cleared int
+		react   func(nonce string) // what the phone does when the buttons arrive
+	}
+	updateID := 0
+	tap := func(user int, data string) { // callers hold tg's lock
+		updateID++
+		tg.updates = append(tg.updates, map[string]any{"update_id": updateID, "callback_query": map[string]any{
+			"id": "cb", "data": data,
+			"from": map[string]any{"id": user}, "message": map[string]any{"chat": map[string]any{"id": 4242}},
+		}})
+	}
+	nonceRE := regexp.MustCompile(`^approve:([0-9a-f]{24})$`)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Offset      int `json:"offset"`
+			ReplyMarkup struct {
+				Keyboard [][]InlineButton `json:"inline_keyboard"`
+			} `json:"reply_markup"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		tg.Lock()
+		defer tg.Unlock()
+		if !strings.HasPrefix(r.URL.Path, "/bot999:approver-token/") {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		result := any(true)
+		switch path.Base(r.URL.Path) {
+		case "sendMessage":
+			m := nonceRE.FindStringSubmatch(body.ReplyMarkup.Keyboard[0][0].CallbackData)
+			if m == nil || body.ReplyMarkup.Keyboard[1][0].CallbackData != "deny:"+m[1] {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			tg.nonces = append(tg.nonces, m[1])
+			if tg.react != nil {
+				tg.react(m[1])
+			}
+			result = map[string]any{"message_id": 7}
+		case "editMessageReplyMarkup":
+			tg.cleared++
+		case "getUpdates":
+			pending := []map[string]any{}
+			for _, u := range tg.updates {
+				if body.Offset >= 0 && u["update_id"].(int) >= body.Offset {
+					pending = append(pending, u)
+				}
+			}
+			if body.Offset < 0 && len(tg.updates) > 0 {
+				pending = tg.updates[len(tg.updates)-1:]
+			}
+			result = pending
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "result": result})
+	}))
+	defer srv.Close()
+	t.Setenv("AITOWN_TELEGRAM_API_BASE", srv.URL)
+	t.Setenv("AITOWN_APPROVAL_TIMEOUT_SECONDS", "3")
+
+	commit := func(content string) string {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(seed, "hub", "compose.yaml"), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		runGit(seed, "commit", "-am", "compose <"+content+">")
+		runGit(seed, "push", "origin", "main")
+		return runGit(seed, "rev-parse", "HEAD")
+	}
+	target := commit("services: {a: {}}")
+	request := func(rev string, react func(string)) (ApplyPlan, string) {
+		t.Helper()
+		_ = os.Remove(calls)
+		tg.Lock()
+		tg.react = react
+		tg.Unlock()
+		stdout, stderr, err := runScript("apply-with-approval "+rev+"\n", "--stdio")
+		p, perr := parseApplyPlanJSON(stdout)
+		if err != nil || perr != nil {
+			t.Fatalf("apply-with-approval: %v %v %s %s", err, perr, stdout, stderr)
+		}
+		tg.Lock()
+		defer tg.Unlock()
+		for _, n := range tg.nonces {
+			if strings.Contains(stdout+stderr, n) {
+				t.Fatalf("nonce leaked: %s %s", stdout, stderr)
+			}
+		}
+		logged, _ := os.ReadFile(calls)
+		return p, string(logged)
+	}
+	untouched := func(step string, p ApplyPlan, logged, want string) {
+		t.Helper()
+		if p.Status != want || revision() != head || strings.Contains(logged, "make ") || strings.Contains(logged, "docker ") {
+			t.Fatalf("%s: want %s without mutation, got %+v calls=%s", step, want, p, logged)
+		}
+	}
+	resetCooldown := func() {
+		_ = os.Remove(filepath.Join(stateDir, "last-challenge-ts"))
+		_ = os.Remove(filepath.Join(stateDir, "last-apply-ts"))
+	}
+	approverEnv := filepath.Join(optRepo, "hub", "housekeeper", "approver.env")
+	writeApprover := func(token, users string) {
+		t.Helper()
+		body := "APPROVER_TELEGRAM_BOT_TOKEN=\"" + token + "\"\nAPPROVER_TELEGRAM_CHAT_ID=\"4242\"\nAPPROVER_TELEGRAM_ALLOWED_USERS=\"" + users + "\"\n"
+		if err := os.WriteFile(approverEnv, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	approve := func(nonce string) { tap(4242, "approve:"+nonce) }
+	resetCooldown()
+
+	p, logged = request(target, approve)
+	untouched("no approver.env", p, logged, "approval_required")
+	writeApprover("999:approver-token", "")
+	p, logged = request(target, approve)
+	untouched("no allowed users", p, logged, "approval_required")
+	hkEnv, err := os.ReadFile(envFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(envFile, append(slices.Clone(hkEnv), "TELEGRAM_BOT_TOKEN=999:approver-token\n"...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeApprover("999:approver-token", "4242")
+	p, logged = request(target, approve)
+	untouched("reused housekeeper token", p, logged, "approval_required")
+	if err := os.WriteFile(envFile, hkEnv, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p, logged = request(head, approve)
+	untouched("stale revision", p, logged, "approval_required")
+	if len(tg.nonces) != 0 {
+		t.Fatalf("no message may be sent on refusals: %d", len(tg.nonces))
+	}
+
+	p, logged = request(target, func(n string) { tap(4242, "deny:"+n) })
+	untouched("deny", p, logged, "denied")
+	p, logged = request(target, approve)
+	untouched("second request within 60s", p, logged, "cooldown")
+	resetCooldown()
+	p, logged = request(target, func(n string) {
+		tap(1, "approve:"+n) // not an allowed user
+		tap(4242, "approve:"+strings.Repeat("0", 24))
+	})
+	untouched("unauthorized or wrong tap", p, logged, "approval_expired")
+	if tg.cleared != 2 {
+		t.Fatalf("buttons must be cleared on deny and timeout, got %d", tg.cleared)
+	}
+
+	resetCooldown()
+	var moved string
+	p, logged = request(target, func(n string) {
+		moved = commit("services: {b: {}}")
+		tap(4242, "approve:"+n)
+	})
+	untouched("origin/main moved during the wait", p, logged, "approval_required")
+
+	resetCooldown()
+	p, logged = request(moved, approve)
+	if p.Status != "applied" || revision() != moved || !strings.Contains(logged, "aitown security audit") || !strings.Contains(logged, "hub-images-pull") {
+		t.Fatalf("approved rollout failed: %+v calls=%s", p, logged)
+	}
+
+	// 6. Extra argument rejected.
 	if _, _, err := runScript("", "plan", "extra"); err == nil {
 		t.Fatal("expected extra argument rejected")
 	}

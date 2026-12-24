@@ -11,6 +11,7 @@ import (
 	"log"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -26,13 +27,15 @@ const (
 	maxPollTimeout      = 50 * time.Second
 	defaultWorkTimeout  = 30 * time.Minute
 	defaultApplyTimeout = 5 * time.Minute
-	sendTimeout         = 15 * time.Second
-	statusTimeout       = 45 * time.Second
-	defectsTimeout      = 30 * time.Second
-	maxStaleAge         = 2 * time.Minute
-	maxDefectList       = 20
-	maxDefectButtons    = 5
-	maxTelegramHTML     = 3900
+	// applyApprovalTimeout covers the 2 minute human window plus a Tier D rollout.
+	applyApprovalTimeout = 30 * time.Minute
+	sendTimeout          = 15 * time.Second
+	statusTimeout        = 45 * time.Second
+	defectsTimeout       = 30 * time.Second
+	maxStaleAge          = 2 * time.Minute
+	maxDefectList        = 20
+	maxDefectButtons     = 5
+	maxTelegramHTML      = 3900
 )
 
 var prURLInTextRE = regexp.MustCompile(`https?://[^\s<>"')]+/(?:pull|pulls)/\d+`)
@@ -86,6 +89,8 @@ type BotHandlers struct {
 	ApplyPlan func(ctx context.Context) (ApplyPlan, error)
 	// ApplyExec receives the short SHA the operator confirmed ("" for /apply --yes).
 	ApplyExec func(ctx context.Context, expectedShort string) (ApplyPlan, error)
+	// ApplyWithApproval has root ask for the operator's tap (approver bot) and apply the confirmed commit.
+	ApplyWithApproval func(ctx context.Context, expectedShort string) (ApplyPlan, error)
 }
 
 // BotConfig configures the workstation-side Telegram long-polling bot.
@@ -740,6 +745,12 @@ func (b *Bot) handleCallback(botCtx context.Context, cb *tgCallbackQuery) {
 	case data == "hk:v:apply:plan":
 		b.answerBestEffort(botCtx, cb.ID, "Calculando plano…")
 		b.handleApplyPlan(botCtx, msgID)
+	case strings.HasPrefix(data, "hk:act:apply-d:"):
+		sha := strings.TrimPrefix(data, "hk:act:apply-d:")
+		b.answerBestEffort(botCtx, cb.ID, "Pedindo aprovação…")
+		b.startApplyJob(botCtx, "apply Faixa D ("+sha+")",
+			"🔐 <b>Aprovação Faixa D</b>\n"+tgSeparator+"\n\nEnviando o botão de confirmação ao chat do <b>bot aprovador</b>. Você tem 2 minutos para autorizar ou recusar lá.",
+			sha, applyApprovalTimeout, b.cfg.Handlers.ApplyWithApproval)
 	case strings.HasPrefix(data, "hk:act:apply:"):
 		sha := strings.TrimPrefix(data, "hk:act:apply:")
 		b.answerBestEffort(botCtx, cb.ID, "Aplicando origin/main…")
@@ -942,13 +953,23 @@ func (b *Bot) handleApplyPlan(botCtx context.Context, editMsgID int64) {
 }
 
 func (b *Bot) startApplyExec(botCtx context.Context, expectedShort string) {
-	if b.cfg.Handlers.ApplyExec == nil {
-		b.replyBestEffortKB(botCtx, "ℹ️ Recurso <code>/apply</code> não configurado neste processo.", navRowKB())
-		return
-	}
 	label := "apply origin/main"
 	if expectedShort != "" {
 		label = "apply origin/main (" + expectedShort + ")"
+	}
+	b.startApplyJob(botCtx, label, fmt.Sprintf(
+		"🚀 <b>Housekeeper · Aplicando origin/main</b>\n%s\n\nVerificando e aplicando mudanças mergeadas no Hub (Faixas 0/A/B/C)...",
+		tgSeparator,
+	), expectedShort, defaultApplyTimeout, b.cfg.Handlers.ApplyExec)
+}
+
+// startApplyJob runs one apply-related handler under the single active-job lock.
+func (b *Bot) startApplyJob(botCtx context.Context, label, intro, expectedShort string,
+	timeout time.Duration, run func(context.Context, string) (ApplyPlan, error),
+) {
+	if run == nil {
+		b.replyBestEffortKB(botCtx, "ℹ️ Recurso <code>/apply</code> não configurado neste processo.", navRowKB())
+		return
 	}
 	b.mu.Lock()
 	if b.active != nil {
@@ -961,16 +982,13 @@ func (b *Bot) startApplyExec(botCtx context.Context, expectedShort string) {
 		), navRowKB())
 		return
 	}
-	runCtx, cancel := context.WithTimeout(botCtx, defaultApplyTimeout)
+	runCtx, cancel := context.WithTimeout(botCtx, timeout)
 	job := &activeJob{label: label, startedAt: b.now(), cancel: cancel}
 	b.active = job
 	b.wg.Add(1)
 	b.mu.Unlock()
 
-	b.replyBestEffortKB(botCtx, fmt.Sprintf(
-		"🚀 <b>Housekeeper · Aplicando origin/main</b>\n%s\n\nVerificando e aplicando mudanças mergeadas no Hub (Faixas 0/A/B/C)...",
-		tgSeparator,
-	), navRowKB())
+	b.replyBestEffortKB(botCtx, intro, navRowKB())
 
 	go func() {
 		defer b.wg.Done()
@@ -982,7 +1000,7 @@ func (b *Bot) startApplyExec(botCtx context.Context, expectedShort string) {
 			}
 			b.mu.Unlock()
 		}()
-		res, runErr := b.cfg.Handlers.ApplyExec(runCtx, expectedShort)
+		res, runErr := run(runCtx, expectedShort)
 		sendCtx, sendCancel := context.WithTimeout(context.Background(), sendTimeout)
 		defer sendCancel()
 		var msg string
@@ -1030,6 +1048,9 @@ func formatApplyPlanView(p ApplyPlan) (string, InlineKeyboard) {
 	if p.Status == "planned" && !p.RequiresOperatorApproval && short != "" && len("hk:act:apply:"+short) <= 64 {
 		kb = append(kb, []InlineButton{{Text: "✅ Confirmar Apply (" + short + ")", CallbackData: "hk:act:apply:" + short}})
 	}
+	if p.Status == "planned" && len(p.TierDFiles) > 0 && short != "" {
+		kb = append(kb, requestApprovalRow(short))
+	}
 	if p.Status == "waiting_ci" {
 		kb = append(kb, waitingCIRow)
 	}
@@ -1070,6 +1091,10 @@ func formatApplyResultView(p ApplyPlan) (string, InlineKeyboard) {
 		appendWaitingCIHTML(&b, p)
 	case "approval_required":
 		appendApprovalRequiredHTML(&b, p)
+	case "denied":
+		fmt.Fprintf(&b, "❌ <b>Faixa D recusada</b>\n%s\n\nNada foi modificado.", tgSeparator)
+	case "approval_expired":
+		fmt.Fprintf(&b, "⌛ <b>Aprovação expirada</b>\n%s\n\nNinguém respondeu no bot aprovador em 2 minutos. Nada foi modificado.", tgSeparator)
 	default:
 		fmt.Fprintf(&b, "ℹ️ <b>Apply: %s</b>\n%s\n\n%s", safeHTML(p.Status, 40), tgSeparator, safeHTML(p.Detail, 400))
 	}
@@ -1080,13 +1105,20 @@ func formatApplyResultView(p ApplyPlan) (string, InlineKeyboard) {
 			{Text: "⬅️ Painel", CallbackData: "hk:v:home"},
 		},
 	}
+	if slices.Contains([]string{"approval_required", "approval_expired", "denied"}, p.Status) && len(p.TierDFiles) > 0 {
+		kb = append(InlineKeyboard{requestApprovalRow(shortSHA(p.TargetRevision))}, kb...)
+	}
 	if p.Status == "waiting_ci" {
 		kb = append(InlineKeyboard{waitingCIRow}, kb...)
 	}
 	return clip(b.String(), maxTelegramHTML), kb
 }
 
-const operatorCommandHTML = "🔐 A Faixa D exige o operador: rode <code>aitown housekeeper apply</code> na workstation."
+const operatorCommandHTML = "🔐 A Faixa D exige o operador: peça aprovação pelo telefone ou rode <code>aitown housekeeper apply</code> na workstation."
+
+func requestApprovalRow(short string) []InlineButton {
+	return []InlineButton{{Text: "🔐 Aprovar Faixa D (" + short + ")", CallbackData: "hk:act:apply-d:" + short}}
+}
 
 var waitingCIRow = []InlineButton{{Text: "🔄 Verificar CI", CallbackData: "hk:v:apply:plan"}}
 

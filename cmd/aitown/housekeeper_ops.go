@@ -1439,8 +1439,9 @@ func hkApplyCommand() *cobra.Command {
 		Short: "Apply merged origin/main changes on the Hub (Tiers 0/A/B/C; Tier D operator only; Tier E blocked)",
 		Long: "Invokes the root-owned fixed-action applier (`aitown-hk-apply`) on the Hub. It fetches `origin/main` into " +
 			"an isolated root-owned clone, classifies the diff and verifies Hub health. Tiers 0/A/B/C apply from anywhere. " +
-			"Tier D (Hub images, Compose/lockfiles, Spoke GitOps) applies only when an operator runs this command from the " +
-			"workstation (sudo over SSH); the Hub sockets and the Telegram bot answer approval_required. Tier E " +
+			"Tier D (Hub images, Compose/lockfiles, Spoke GitOps) applies when an operator runs this command from the " +
+			"workstation (sudo over SSH) or approves it in the dedicated approver bot (requested from the " +
+			"Telegram bot); plain socket applies answer approval_required. Tier E " +
 			"(secrets, auth, ACL, routes, host OS/firewall, unknown paths) is always blocked. waiting_ci means CI has " +
 			"not published the signed Hub images yet; nothing was modified.",
 		Args: cobra.NoArgs,
@@ -1475,7 +1476,7 @@ func hkApplyCommand() *cobra.Command {
 			} else {
 				fmt.Fprint(cmd.OutOrStdout(), housekeeper.FormatApplyReportText(res))
 			}
-			if !preview && slices.Contains([]string{"blocked", "cooldown", "waiting_ci", "approval_required"}, res.Status) {
+			if !preview && slices.Contains([]string{"blocked", "cooldown", "waiting_ci", "approval_required", "approval_expired", "denied"}, res.Status) {
 				return fmt.Errorf("housekeeper apply %s: %s", res.Status, res.Detail)
 			}
 			return nil
@@ -1707,6 +1708,9 @@ func hkBotCommand() *cobra.Command {
 					ApplyExec: func(actx context.Context, expectedShort string) (housekeeper.ApplyPlan, error) {
 						return botApplyExec(actx, applySockPath, expectedShort)
 					},
+					ApplyWithApproval: func(actx context.Context, expectedShort string) (housekeeper.ApplyPlan, error) {
+						return botApplyWithApproval(actx, applySockPath, expectedShort)
+					},
 				},
 			})
 			if err != nil {
@@ -1746,6 +1750,24 @@ func botApplyExec(ctx context.Context, sockPath, expectedShort string) (housekee
 		return plan, nil
 	}
 	return hkOps.fetchLocalApply(ctx, sockPath, "apply")
+}
+
+// applyWithApproval is a test seam.
+var applyWithApproval = housekeeper.ApplyWithApproval
+
+// botApplyWithApproval re-plans so root is only asked about the commit the operator saw.
+func botApplyWithApproval(ctx context.Context, sockPath, expectedShort string) (housekeeper.ApplyPlan, error) {
+	plan, err := hkOps.fetchLocalApply(ctx, sockPath, "plan")
+	if err != nil {
+		return plan, err
+	}
+	if expectedShort == "" || !strings.HasPrefix(plan.TargetRevision, expectedShort) {
+		return plan, fmt.Errorf("origin/main changed since the plan (%s); run /apply again", expectedShort)
+	}
+	if plan.Status != "planned" || !plan.RequiresOperatorApproval {
+		return plan, nil
+	}
+	return applyWithApproval(ctx, sockPath, plan.TargetRevision)
 }
 
 func errString(err error) string {

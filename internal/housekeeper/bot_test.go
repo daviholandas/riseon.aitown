@@ -806,7 +806,7 @@ func TestApplyViewsForOperatorAndCI(t *testing.T) {
 	rev := "32559fce4227c4f78f3c79ad98c6ee625bb3c8b6"
 	body, kb := formatApplyPlanView(ApplyPlan{Status: "planned", TargetRevision: rev, TierDFiles: []string{"hub/compose.yaml"}, RequiresOperatorApproval: true})
 	raw, _ := json.Marshal(kb)
-	if strings.Contains(string(raw), "hk:act:apply:") || !strings.Contains(body, "Faixa D") || !strings.Contains(body, "aitown housekeeper apply") {
+	if strings.Contains(string(raw), "hk:act:apply:") || !strings.Contains(string(raw), "hk:act:apply-d:") || !strings.Contains(body, "Faixa D") || !strings.Contains(body, "aitown housekeeper apply") {
 		t.Fatalf("Tier D plan must show the operator command and no confirm button: %s %s", body, raw)
 	}
 	for _, view := range []func(ApplyPlan) (string, InlineKeyboard){formatApplyPlanView, formatApplyResultView} {
@@ -818,6 +818,47 @@ func TestApplyViewsForOperatorAndCI(t *testing.T) {
 		body, _ = view(ApplyPlan{Status: "approval_required", TargetRevision: rev})
 		if !strings.Contains(body, "Operador necessário") {
 			t.Fatalf("unexpected approval_required view: %s", body)
+		}
+	}
+}
+
+func TestPhoneApprovalButtonAndCallback(t *testing.T) {
+	rev := "32559fce4227c4f78f3c79ad98c6ee625bb3c8b6"
+	_, kb := formatApplyPlanView(ApplyPlan{Status: "planned", TargetRevision: rev, TierDFiles: []string{"hub/compose.yaml"}, RequiresOperatorApproval: true})
+	if raw, _ := json.Marshal(kb); !strings.Contains(string(raw), "hk:act:apply-d:32559fc") {
+		t.Fatalf("Tier D plan must offer the approval request: %s", raw)
+	}
+	got := make(chan string, 1)
+	bot, err := NewBot(BotConfig{
+		Creds:        TelegramCreds{BotToken: "111222:fakeTokenValueABCDEFGH", ChatID: "1"},
+		AllowedUsers: map[int64]struct{}{1: {}},
+		APIBase:      "http://127.0.0.1:0",
+		Handlers: BotHandlers{
+			Status:    func(context.Context, string) (StatusSnapshot, error) { return StatusSnapshot{}, nil },
+			Defects:   func(context.Context, bool) ([]Defect, []ContainerStatus, error) { return nil, nil, nil },
+			StartWork: func(context.Context, WorkRequest) (WorkOutcome, error) { return WorkOutcome{}, nil },
+			ApplyWithApproval: func(_ context.Context, short string) (ApplyPlan, error) {
+				got <- short
+				return ApplyPlan{Status: "denied", TargetRevision: rev}, nil
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bot.handleCallback(context.Background(), &tgCallbackQuery{ID: "c", Message: &tgMessage{MessageID: 1}, Data: "hk:act:apply-d:32559fc"})
+	bot.wg.Wait()
+	select {
+	case short := <-got:
+		if short != "32559fc" {
+			t.Fatalf("unexpected short SHA %q", short)
+		}
+	default:
+		t.Fatal("ApplyWithApproval not called")
+	}
+	for status, want := range map[string]string{"denied": "recusada", "approval_expired": "expirada"} {
+		if body, _ := formatApplyResultView(ApplyPlan{Status: status, TargetRevision: rev}); !strings.Contains(body, want) {
+			t.Fatalf("unexpected %s view: %s", status, body)
 		}
 	}
 }

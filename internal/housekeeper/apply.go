@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"path"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -247,12 +248,28 @@ func parseApplyPlanJSON(raw string) (ApplyPlan, error) {
 	return p, nil
 }
 
+var applyRevRE = regexp.MustCompile(`^[0-9a-f]{40}$`)
+
+// ApplyWithApproval asks the applier to get the operator's tap through the dedicated approver bot and then
+// apply targetRev. Root sends and reads the approval itself; it never passes through this process.
+func ApplyWithApproval(ctx context.Context, sockPath, targetRev string) (ApplyPlan, error) {
+	if !applyRevRE.MatchString(targetRev) {
+		return ApplyPlan{}, fmt.Errorf("target revision %q must be a full 40-hex commit SHA", targetRev)
+	}
+	// The human wait plus a Tier D rollout needs far more than a plain socket query.
+	return applyExchange(ctx, sockPath, "apply-with-approval "+targetRev, applyOperatorTimeout)
+}
+
 // ApplyQuery sends a single fixed action ("plan" or "apply") to the Hub apply Unix socket.
 func ApplyQuery(ctx context.Context, sockPath, action string) (ApplyPlan, error) {
 	act, err := ValidateApplyAction(action)
 	if err != nil {
 		return ApplyPlan{}, err
 	}
+	return applyExchange(ctx, sockPath, act, applyIOTimeout)
+}
+
+func applyExchange(ctx context.Context, sockPath, request string, timeout time.Duration) (ApplyPlan, error) {
 	sock := strings.TrimSpace(sockPath)
 	if sock == "" {
 		sock = DefaultApplySockPath
@@ -265,13 +282,13 @@ func ApplyQuery(ctx context.Context, sockPath, action string) (ApplyPlan, error)
 	}
 	defer conn.Close()
 
-	deadline := time.Now().Add(applyIOTimeout)
+	deadline := time.Now().Add(timeout)
 	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
 		deadline = ctxDeadline
 	}
 	_ = conn.SetDeadline(deadline)
 
-	if _, err := io.WriteString(conn, act+"\n"); err != nil {
+	if _, err := io.WriteString(conn, request+"\n"); err != nil {
 		return ApplyPlan{}, fmt.Errorf("write apply request: %w", err)
 	}
 	if cw, ok := conn.(interface{ CloseWrite() error }); ok {
@@ -359,6 +376,10 @@ func FormatApplyReportText(p ApplyPlan) string {
 	switch p.Status {
 	case "waiting_ci":
 		fmt.Fprintf(&b, "Waiting for CI (hub-images.yml); missing images: %s\n", strings.Join(p.MissingImages, ", "))
+	case "denied":
+		b.WriteString("Denied by the operator in the approver bot. Nothing was modified.\n")
+	case "approval_expired":
+		b.WriteString("Approval window expired. Nothing was modified.\n")
 	case "approval_required":
 		b.WriteString("Operator required: run `aitown housekeeper apply` from the workstation.\n")
 	}

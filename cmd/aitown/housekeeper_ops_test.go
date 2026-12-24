@@ -617,3 +617,24 @@ func TestBotApplyExecReplans(t *testing.T) {
 		t.Fatalf("Tier D must not be applied by the bot: %+v err=%v actions=%v", res, err, actions)
 	}
 }
+
+func TestBotApplyWithApprovalReplans(t *testing.T) {
+	prevPlan, prevReq := hkOps.fetchLocalApply, applyWithApproval
+	t.Cleanup(func() { hkOps.fetchLocalApply, applyWithApproval = prevPlan, prevReq })
+	rev := "32559fce4227c4f78f3c79ad98c6ee625bb3c8b6"
+	hkOps.fetchLocalApply = func(context.Context, string, string) (housekeeper.ApplyPlan, error) {
+		return housekeeper.ApplyPlan{Status: "planned", TargetRevision: rev, RequiresOperatorApproval: true}, nil
+	}
+	var asked []string
+	applyWithApproval = func(_ context.Context, _, target string) (housekeeper.ApplyPlan, error) {
+		asked = append(asked, target)
+		return housekeeper.ApplyPlan{Status: "applied"}, nil
+	}
+	if _, err := botApplyWithApproval(context.Background(), "sock", "aaaaaaa"); err == nil || len(asked) != 0 {
+		t.Fatalf("moved origin/main must not be requested: err=%v asked=%v", err, asked)
+	}
+	res, err := botApplyWithApproval(context.Background(), "sock", "32559fc")
+	if err != nil || res.Status != "applied" || !slices.Equal(asked, []string{rev}) {
+		t.Fatalf("unexpected request: %+v err=%v asked=%v", res, err, asked)
+	}
+}

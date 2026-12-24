@@ -209,6 +209,12 @@ fi
 if sudo -n test -f /opt/aitown/hub/housekeeper/spoke-ops.env; then
   [ "$(sudo -n stat -c '%a %U:%G' /opt/aitown/hub/housekeeper/spoke-ops.env)" = "600 root:root" ] || exit 1
 fi
+if sudo -n test -d /var/lib/aitown/apply-state; then
+  [ "$(sudo -n stat -c '%a %U:%G' /var/lib/aitown/apply-state)" = "700 root:root" ] || exit 1
+fi
+if sudo -n test -f /opt/aitown/hub/housekeeper/approver.env; then
+  [ "$(sudo -n stat -c '%a %U:%G' /opt/aitown/hub/housekeeper/approver.env)" = "600 root:root" ] || exit 1
+fi
 if sudo -n test -f /opt/aitown/hub/housekeeper/gitops.env; then
   [ "$(sudo -n stat -c '%a %U:%G' /opt/aitown/hub/housekeeper/gitops.env)" = "600 root:root" ] || exit 1
 fi

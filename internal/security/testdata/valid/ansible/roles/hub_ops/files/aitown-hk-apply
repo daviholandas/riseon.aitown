@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 # aitown-hk-apply: narrow fixed-action post-merge applier for the Hub (ADR-0013).
-# Accepts ONLY two zero-argument actions: `plan` and `apply`.
+# Accepts `plan`, `apply` and `apply-with-approval <40-hex-rev>`.
 # Always fetches `origin/main` directly into a root-owned clone (/var/lib/aitown/deploy-repo),
 # NEVER from /var/lib/aitown-housekeeper/repo, enforces fast-forward ancestry, and classifies the diff:
 #   Tiers 0/A/B/C: allowed from the apply/ops sockets and from the operator.
 #   Tier D (infra / supply chain): ONLY from an operator running `sudo aitown-hk-apply apply` (not --stdio,
 #     SUDO_USER set). Sockets and systemd units (including aitown-hk-ops, which execs this script as root)
-#     are refused with status approval_required. There is deliberately no approval key on the bot: any
-#     process of aitown-hk (omp included) can read the bot's LoadCredential files.
+#     are refused with status approval_required. The one other way in is `apply-with-approval`: root sends the
+#     buttons through a dedicated approver bot (approver.env, 0600 root) and reads the tap itself. The
+#     Housekeeper bot cannot be used: every aitown-hk process (omp included) can read its token, and a token
+#     holder can read back the messages the bot sent.
 #   Tier E (secrets, auth, ACL, routes, lockout, unknown paths): always blocked (workstation only).
 # All subcommand logs go to stderr (journald); stdout is strictly one JSON object.
 set -euo pipefail
@@ -26,6 +28,9 @@ HK_REPO="/var/lib/aitown-housekeeper/repo"
 COOLDOWN_SECONDS=60
 GITOPS_ENV_FILE="${OPT_REPO}/hub/housekeeper/gitops.env"
 IMAGES_ENV_FILE="${AITOWN_IMAGES_ENV_FILE:-/var/lib/aitown/hub-images.env}"
+APPROVER_ENV_FILE="${AITOWN_APPROVER_ENV_FILE:-${OPT_REPO}/hub/housekeeper/approver.env}"
+LAST_CHALLENGE_FILE="${STATE_DIR}/last-challenge-ts"
+APPROVER_APPROVED="false"
 TMP_HOME=""
 TMP_ANSIBLE=""
 TMP_STAGE=""
@@ -284,6 +289,7 @@ sync_hk_mirror_best_effort() {
 # Tier D is for a human operator only: not a socket request, and reached through sudo. systemd units
 # (aitown-hk-ops execs this script as root) never carry SUDO_USER, and aitown-hk has no sudo.
 tier_d_allowed() {
+  [[ "$APPROVER_APPROVED" == "true" ]] && return 0 # set only by request_approval after a verified tap
   [[ "$VIA_STDIO" == "false" && -n "${SUDO_USER:-}" && "${SUDO_USER}" != "$HK_USER" ]]
 }
 
@@ -363,8 +369,196 @@ check_health() {
   fi
 }
 
+# Uses run_action's gitops_* and domain locals. Returns 1 when the publisher is not configured.
+load_gitops_env() {
+  gitops_url="$(read_env_value GITOPS_REPO_URL "$GITOPS_ENV_FILE")"
+  gitops_branch="$(read_env_value GITOPS_BRANCH "$GITOPS_ENV_FILE")"
+  gitops_branch="${gitops_branch:-main}"
+  gitops_token="$(read_env_value GITOPS_GH_TOKEN "$GITOPS_ENV_FILE")"
+  domain="$(read_env_value DOMAIN "${OPT_REPO}/hub/.env")"
+  internal_domain="$(read_env_value INTERNAL_DOMAIN "${OPT_REPO}/hub/.env")"
+  [[ -n "$gitops_url" && -n "$gitops_token" && -n "$domain" ]]
+}
+
+# Root's own conversation with the approver bot: drain, send, wait for the tap. The token travels to curl on
+# stdin; token and nonce never reach argv, stdout (only the verdict is printed) or stderr.
+# Exit: 0 verdict printed (approve|deny|expired), 3 approver not usable, 1 Telegram failure.
+APPROVER_PY='
+import hmac, html, json, os, re, subprocess, sys, time
+
+def fail(code, msg):
+    print(msg, file=sys.stderr)
+    sys.exit(code)
+
+def env_file(path):
+    out = {}
+    try:
+        with open(path) as fh:
+            for line in fh:
+                key, sep, val = line.strip().partition("=")
+                if sep and not key.startswith("#"):
+                    if len(val) >= 2 and val[0] == val[-1] and val[0] in "\"\x27":
+                        val = val[1:-1]
+                    out[key] = val
+    except OSError:
+        pass
+    return out
+
+mode, approver_env, hk_env, stamp = sys.argv[1:5]
+cfg = env_file(approver_env)
+token = cfg.get("APPROVER_TELEGRAM_BOT_TOKEN", "")
+chat = cfg.get("APPROVER_TELEGRAM_CHAT_ID", "")
+allowed = {u.strip() for u in cfg.get("APPROVER_TELEGRAM_ALLOWED_USERS", "").split(",") if u.strip().isdigit()}
+if not re.fullmatch(r"[0-9]+:[A-Za-z0-9_-]+", token) or not re.fullmatch(r"-?[0-9]+", chat) or not allowed:
+    fail(3, "approver bot not configured")
+if token == env_file(hk_env).get("TELEGRAM_BOT_TOKEN"):
+    fail(3, "approver bot token must differ from the Housekeeper bot token")
+if mode == "check":
+    sys.exit(0)
+
+base = os.environ.get("AITOWN_TELEGRAM_API_BASE", "https://api.telegram.org")
+
+def quoted(value):
+    return "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+
+def api(method, payload, max_time=15):
+    config = "\n".join(["url = " + quoted(base + "/bot" + token + "/" + method),
+                        "header = \"Content-Type: application/json\"",
+                        "data = " + quoted(json.dumps(payload)), ""])
+    proc = subprocess.run(["curl", "-sS", "--max-time", str(max_time), "--config", "-"],
+                          input=config, capture_output=True, text=True)
+    try:
+        body = json.loads(proc.stdout)
+    except ValueError:
+        fail(1, "telegram " + method + " failed (curl exit " + str(proc.returncode) + ")")
+    if not body.get("ok"):
+        fail(1, "telegram " + method + " was rejected")
+    return body.get("result")
+
+rev, subject = sys.argv[5], sys.argv[6]
+files = sys.stdin.read().splitlines()
+try:
+    timeout = int(os.environ.get("AITOWN_APPROVAL_TIMEOUT_SECONDS", "120"))
+except ValueError:
+    timeout = 120
+
+last = api("getUpdates", {"offset": -1, "timeout": 0})
+offset = last[-1]["update_id"] + 1 if last else 0
+nonce = subprocess.run(["openssl", "rand", "-hex", "12"], capture_output=True, text=True, check=True).stdout.strip()
+if not re.fullmatch(r"[0-9a-f]{24}", nonce):
+    fail(1, "nonce generation failed")
+
+listed = "\n".join("- <code>" + html.escape(f[:120]) + "</code>" for f in files[:20])
+if len(files) > 20:
+    listed += "\n- e mais " + str(len(files) - 20)
+text = ("\U0001F510 <b>Aprovar Faixa D no Hub?</b>\n<code>" + rev[:7] + "</code> " + html.escape(subject[:200])
+        + "\n\n" + listed + "\n\nExpira em " + str(timeout) + " segundos.")
+keyboard = [[{"text": "\u2705 Autorizar Faixa D (" + rev[:7] + ")", "callback_data": "approve:" + nonce}],
+            [{"text": "\u274C Recusar", "callback_data": "deny:" + nonce}]]
+message = api("sendMessage", {"chat_id": chat, "text": text, "parse_mode": "HTML",
+                              "reply_markup": {"inline_keyboard": keyboard}})
+with open(stamp, "w") as fh:
+    fh.write(str(int(time.time())) + "\n")
+
+def clear_buttons():
+    api("editMessageReplyMarkup", {"chat_id": chat, "message_id": message["message_id"],
+                                   "reply_markup": {"inline_keyboard": []}})
+
+deadline = time.monotonic() + timeout
+while True:
+    left = deadline - time.monotonic()
+    if left <= 0:
+        break
+    poll = min(15, max(1, int(left)))
+    updates = api("getUpdates", {"offset": offset, "timeout": poll, "allowed_updates": ["callback_query"]}, poll + 10)
+    if not updates:
+        time.sleep(min(1, left))
+    for upd in updates:
+        offset = upd["update_id"] + 1
+        cb = upd.get("callback_query") or {}
+        sender = str((cb.get("from") or {}).get("id"))
+        where = str(((cb.get("message") or {}).get("chat") or {}).get("id"))
+        if sender not in allowed or where != chat or time.monotonic() > deadline:
+            continue
+        data = str(cb.get("data", "")).encode()
+        for verdict in ("approve", "deny"):
+            if hmac.compare_digest(data, (verdict + ":" + nonce).encode()):
+                api("answerCallbackQuery", {"callback_query_id": cb["id"]})
+                clear_buttons()
+                api("getUpdates", {"offset": offset, "timeout": 0})  # consume the tap
+                print(verdict)
+                sys.exit(0)
+clear_buttons()
+print("expired")
+'
+
+approver_bot() {
+  local mode="$1"
+  shift
+  python3 -I -c "$APPROVER_PY" "$mode" "$APPROVER_ENV_FILE" "$HK_ENV_FILE" "$LAST_CHALLENGE_FILE" "$@"
+}
+
+seconds_since() {
+  local ts
+  ts="$(tr -d '[:space:]' < "$1" 2>/dev/null || true)"
+  [[ "$ts" =~ ^[0-9]+$ ]] && (($(date +%s) >= ts)) && echo $(($(date +%s) - ts))
+}
+
+# Called by run_action (lock held, diff classified, Tier D present, no Tier E). Sets APPROVER_APPROVED on a
+# verified tap for this exact revision; otherwise emits the JSON outcome and nothing is modified.
+request_approval() {
+  local rev="$1" cur="$2" age subject verdict
+  answer() {
+    emit_json "$1" "$cur" "$rev" "$FACTORY_CHANGED" "$HUB_OPS_CHANGED" false false "$2"
+  }
+  if ! approver_bot check 2>/dev/null; then
+    answer "approval_required" "Phone approval is not usable: ${APPROVER_ENV_FILE} needs its own bot token, chat id and allowed users. Use aitown housekeeper apply from the workstation."
+    return 0
+  fi
+  local file
+  for file in "$LAST_CHALLENGE_FILE" "$LAST_TS_FILE"; do
+    age="$(seconds_since "$file" || true)"
+    if [[ -n "$age" ]] && ((age < COOLDOWN_SECONDS)); then
+      answer "cooldown" "Cooldown active: wait $((COOLDOWN_SECONDS - age))s before requesting approval."
+      return 0
+    fi
+  done
+  if [[ "$HUB_IMAGES_CHANGED" == "true" ]]; then
+    sync_hub_images "$rev" --check-only
+    if [[ ${#MISSING_IMAGES[@]} -gt 0 ]]; then
+      emit_waiting_ci "$cur" "$rev"
+      return 0
+    fi
+  fi
+  if [[ "$SPOKE_GITOPS_CHANGED" == "true" ]] && ! load_gitops_env; then
+    answer "blocked" "Spoke GitOps publish needs ${GITOPS_ENV_FILE} and DOMAIN in hub/.env. Nothing was modified."
+    return 0
+  fi
+  subject="$(/usr/bin/git -c "safe.directory=${DEPLOY_REPO}" -C "$DEPLOY_REPO" log -1 --format=%s "$rev")"
+  verdict="$(printf '%s\n' "${TIER_D_FILES[@]}" | approver_bot request "$rev" "$subject")" ||
+    die "could not request approval through the approver bot (see journal); nothing was modified"
+  case "$verdict" in
+    approve) ;;
+    deny)
+      answer "denied" "The operator denied the Tier D rollout. Nothing was modified."
+      return 0
+      ;;
+    *)
+      answer "approval_expired" "No approval within the window. Nothing was modified."
+      return 0
+      ;;
+  esac
+  /usr/bin/git "${git_auth[@]}" -C "$DEPLOY_REPO" fetch --prune origin main >&2
+  if [[ "$(/usr/bin/git -c "safe.directory=${DEPLOY_REPO}" -C "$DEPLOY_REPO" rev-parse origin/main)" != "$rev" ]]; then
+    answer "approval_required" "origin/main moved while waiting for approval; plan again. Nothing was modified."
+    return 0
+  fi
+  APPROVER_APPROVED="true"
+}
+
 run_action() {
-  local action="$1"
+  local action="$1" requested_rev="${2:-}"
+  local repo_slug="" gitops_url="" gitops_branch="" gitops_token="" domain="" internal_domain=""
   local REPO_URL GH_TOKEN_VAL CURRENT_REV TARGET_REV
   REPO_URL="$(read_env_value HOUSEKEEPER_REPO_URL)"
   GH_TOKEN_VAL="$(read_env_value HOUSEKEEPER_GH_TOKEN)"
@@ -390,7 +584,7 @@ run_action() {
   TMP_ANSIBLE="$(mktemp -d /tmp/aitown-hk-apply-ansible.XXXXXX)"
   chmod 0700 "$TMP_HOME" "$TMP_ANSIBLE"
 
-  if [[ "$action" == "apply" ]]; then
+  if [[ "$action" == "apply" || "$action" == "apply-with-approval" ]]; then
     exec 9>"$LOCK_FILE"
     if ! flock -n 9; then
       echo "error: another apply is already running"
@@ -424,6 +618,12 @@ run_action() {
   if [[ ! "$TARGET_REV" =~ ^[0-9a-f]{40}$ ]]; then
     echo "error: failed to resolve origin/main commit SHA"
     exit 1
+  fi
+
+  if [[ -n "$requested_rev" && "$requested_rev" != "$TARGET_REV" ]]; then
+    emit_json "approval_required" "$CURRENT_REV" "$TARGET_REV" false false false false \
+      "origin/main is no longer ${requested_rev:0:7}; plan again. Nothing was modified."
+    return 0
   fi
 
   if [[ "$CURRENT_REV" == "$TARGET_REV" ]]; then
@@ -496,6 +696,16 @@ run_action() {
     return 0
   fi
 
+  if [[ "$action" == "apply-with-approval" ]]; then
+    if [[ ${#TIER_D_FILES[@]} -eq 0 ]]; then
+      emit_json "planned" "$CURRENT_REV" "$TARGET_REV" "$FACTORY_CHANGED" "$HUB_OPS_CHANGED" false false \
+        "No Tier D change: apply needs no approval."
+      return 0
+    fi
+    request_approval "$TARGET_REV" "$CURRENT_REV"
+    [[ "$APPROVER_APPROVED" == "true" ]] || return 0
+  fi
+
   if [[ ${#TIER_D_FILES[@]} -gt 0 ]] && ! tier_d_allowed; then
     emit_json "approval_required" "$CURRENT_REV" "$TARGET_REV" "$FACTORY_CHANGED" "$HUB_OPS_CHANGED" false false \
       "Tier D change: nothing was modified. An operator must run it: aitown housekeeper apply from the workstation, or sudo aitown-hk-apply apply over SSH."
@@ -517,17 +727,10 @@ run_action() {
     fi
   fi
 
-  local repo_slug="" gitops_url="" gitops_branch="" gitops_token="" domain="" internal_domain=""
   if [[ ${#TIER_D_FILES[@]} -gt 0 ]]; then
     # Every Tier D precondition is checked before /opt/aitown is touched.
     if [[ "$SPOKE_GITOPS_CHANGED" == "true" ]]; then
-      gitops_url="$(read_env_value GITOPS_REPO_URL "$GITOPS_ENV_FILE")"
-      gitops_branch="$(read_env_value GITOPS_BRANCH "$GITOPS_ENV_FILE")"
-      gitops_branch="${gitops_branch:-main}"
-      gitops_token="$(read_env_value GITOPS_GH_TOKEN "$GITOPS_ENV_FILE")"
-      domain="$(read_env_value DOMAIN "${OPT_REPO}/hub/.env")"
-      internal_domain="$(read_env_value INTERNAL_DOMAIN "${OPT_REPO}/hub/.env")"
-      if [[ -z "$gitops_url" || -z "$gitops_token" || -z "$domain" ]]; then
+      if ! load_gitops_env; then
         emit_json "blocked" "$CURRENT_REV" "$TARGET_REV" "$FACTORY_CHANGED" "$HUB_OPS_CHANGED" false false \
           "Spoke GitOps publish needs ${GITOPS_ENV_FILE} (GITOPS_REPO_URL, GITOPS_GH_TOKEN) and DOMAIN in hub/.env. Run aitown secrets apply for hub-gitops-publisher, or aitown gitops publish from the workstation. Nothing was modified."
         return 0
@@ -662,16 +865,17 @@ run_action() {
 dispatch() {
   local action="${1:-}"
   shift || true
-  if [[ $# -ne 0 ]]; then
-    echo "error: apply accepts no extra arguments"
-    exit 2
-  fi
   case "$action" in
     plan|apply)
+      [[ $# -eq 0 ]] || { echo "error: apply accepts no extra arguments"; exit 2; }
       run_action "$action"
       ;;
+    apply-with-approval)
+      [[ $# -eq 1 && "$1" =~ ^[0-9a-f]{40}$ ]] || { echo "error: apply-with-approval requires a 40-hex revision"; exit 2; }
+      run_action apply-with-approval "$1"
+      ;;
     *)
-      echo "error: unsupported apply command (allowed: plan, apply)"
+      echo "error: unsupported apply command (allowed: plan, apply, apply-with-approval <rev>)"
       exit 2
       ;;
   esac
@@ -685,11 +889,11 @@ fi
 if [[ "${1:-}" == "--stdio" ]]; then
   VIA_STDIO="true"
   line=""
-  IFS= read -r -t 5 -n 64 line || { echo "error: empty or timed-out request"; exit 2; }
+  IFS= read -r -t 5 -n 256 line || { echo "error: empty or timed-out request"; exit 2; }
   line="${line%$'\r'}"
   [[ -n "$line" ]] || { echo "error: empty request"; exit 2; }
   read -r -a argv <<< "$line"
-  if [[ ${#argv[@]} -ne 1 ]]; then
+  if [[ ${#argv[@]} -lt 1 || ${#argv[@]} -gt 2 ]]; then
     echo "error: invalid request length"
     exit 2
   fi

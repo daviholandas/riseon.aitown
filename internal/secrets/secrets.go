@@ -175,6 +175,15 @@ func Catalog(repoDir string) []Profile {
 			Description: "Optional root-only GitOps overlay URL and write token for operator-run Tier D Spoke publishes (ADR-0013)",
 		},
 		{
+			Name:        "hub-apply-approver",
+			Target:      "hub",
+			FilePath:    filepath.Join(secDir, "hub-apply-approver.sops.yaml"),
+			RemoteDest:  config.HubStackDir + "/housekeeper/approver.env",
+			Kind:        "hub-env",
+			Optional:    true,
+			Description: "Optional root-only approver bot (never the Housekeeper or Hermes bot) for phone approval of Tier D (ADR-0013)",
+		},
+		{
 			Name:        "spoke-alertmanager",
 			Target:      "spoke",
 			FilePath:    filepath.Join(secDir, "spoke-alertmanager.sops.yaml"),
