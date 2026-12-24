@@ -11,7 +11,13 @@ OPT_REPO="/opt/aitown"
 STATE_DIR="/var/lib/aitown/apply-state"
 LOCK_FILE="${STATE_DIR}/apply.lock"
 APPLY_BIN="/usr/local/sbin/aitown-hk-apply"
-COMPOSE=(/usr/bin/docker compose --env-file "${OPT_REPO}/hub/.env" -f "${OPT_REPO}/hub/compose.yaml")
+# Non-secret verified image digests; layered after hub/.env so they win.
+IMAGES_ENV_FILE="${AITOWN_IMAGES_ENV_FILE:-/var/lib/aitown/hub-images.env}"
+COMPOSE=(/usr/bin/docker compose --env-file "${OPT_REPO}/hub/.env")
+if [[ -r "$IMAGES_ENV_FILE" ]]; then
+  COMPOSE+=(--env-file "$IMAGES_ENV_FILE")
+fi
+COMPOSE+=(-f "${OPT_REPO}/hub/compose.yaml")
 BOARD_RE='^[a-z0-9][a-z0-9_-]{0,63}$'
 TASK_ID_RE='^[A-Za-z0-9_-]{2,64}$'
 NOTE_B64_RE='^[A-Za-z0-9+/]{2,2800}={0,2}$'
@@ -161,7 +167,9 @@ cmd_sandbox_prune() {
 
 cmd_toolchains_sync() {
   take_lock
-  /usr/bin/make -C "$OPT_REPO" hub-toolchains-sync >&2
+  local -a vars=("AITOWN_ENV_FILE=${OPT_REPO}/hub/.env")
+  [[ ! -r "$IMAGES_ENV_FILE" ]] || vars+=("AITOWN_IMAGES_ENV_FILE=${IMAGES_ENV_FILE}")
+  /usr/bin/make -C "$OPT_REPO" hub-toolchains-sync "${vars[@]}" >&2
   ok toolchains-sync "synchronized the shared worker toolchains"
 }
 
