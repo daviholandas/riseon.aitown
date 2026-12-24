@@ -120,6 +120,20 @@ Os CronJobs de backup rodam **dentro do `restricted`** (não-root com o uid dono
 
 O Hermes (no Hub) nunca recebe credenciais `cluster-admin` irrestritas nem permissão de criar ou executar Pods no Spoke. O Spoke provisiona a conta de serviço e RBAC **`hermes-observer`** no namespace `monitoring`, concedendo acesso estritamente somente leitura (`get`/`list`/`watch`) a pods, deployments, eventos e logs necessários para diagnóstico e verificação pela fábrica.
 
+## Ações Fixas do Housekeeper (`housekeeper-ops`)
+
+`spoke/policies/rbac-housekeeper-ops.yaml` define um segundo ServiceAccount, `monitoring/housekeeper-ops`, usado apenas pelo script `aitown-hk-ops` (propriedade do root) no Hub. Ele tem `Role`s por namespace (sem `ClusterRole` nem `ClusterRoleBinding`), auditadas por `sec-hub-housekeeper-isolation`:
+
+| Namespace | Permissões |
+|---|---|
+| `forge`, `ci`, `products` | `pods` get/list/delete; `deployments`/`statefulsets` get/list/patch |
+| `ci-build` | `pods` get/list/delete |
+| `renovate` | `pods` get/list/delete; `cronjobs` get/list; `jobs` get/list/create |
+| `monitoring` | `deployments`/`statefulsets` get/list/patch |
+| `argocd` | `applications.argoproj.io` get/list/patch |
+
+Ele não tem acesso direto a Secrets, ConfigMaps, RBAC, nós nem a exec/attach/port-forward/logs de pods. **Risco residual:** o RBAC não restringe quais campos um `patch` ou `create` altera; portanto, quem tiver o token bruto poderia editar um template de pod ou criar um Job que monte um Secret daquele namespace, ou redirecionar uma Application do Argo CD dentro do seu AppProject. A barreira contra isso é o token exclusivo do root (`0600 root:root` no Hub) e os corpos de requisição fixos do script. Provisione com `aitown configure secrets bootstrap-housekeeper-ops` ([runbook de segredos](runbooks/secrets.md)).
+
 ## Acesso aos Painéis Internos
 
 Via Tailnet (`internal-gateway` + Caddy/Envoy) ou via `aitown tunnel`:

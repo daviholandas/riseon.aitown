@@ -109,3 +109,17 @@ The backup CronJobs run **within `restricted`** (non-root with the volume owner'
 ## Read-Only Hermes Access
 
 `spoke/policies/rbac-hermes.yaml` places the `hermes-observer` ServiceAccount in `monitoring` and grants strict read-only `get`/`list`/`watch` access to `applications.argoproj.io`, deployments, pods, jobs, and events — Hermes holds zero Pod-create or Pod-exec permissions and can never mutate cluster workloads directly.
+
+## Housekeeper Fixed Actions (`housekeeper-ops`)
+
+`spoke/policies/rbac-housekeeper-ops.yaml` defines a second ServiceAccount, `monitoring/housekeeper-ops`, used only by the root-owned `aitown-hk-ops` script on the Hub. It has per-namespace `Role`s (no `ClusterRole` or `ClusterRoleBinding`), audited by `sec-hub-housekeeper-isolation`:
+
+| Namespace | Grants |
+|---|---|
+| `forge`, `ci`, `products` | `pods` get/list/delete; `deployments`/`statefulsets` get/list/patch |
+| `ci-build` | `pods` get/list/delete |
+| `renovate` | `pods` get/list/delete; `cronjobs` get/list; `jobs` get/list/create |
+| `monitoring` | `deployments`/`statefulsets` get/list/patch |
+| `argocd` | `applications.argoproj.io` get/list/patch |
+
+It has no direct access to Secrets, ConfigMaps, RBAC, nodes or pod exec/attach/port-forward/logs. **Residual risk:** RBAC cannot restrict which fields a `patch` or `create` changes, so whoever holds the raw token could edit a pod template or create a Job that mounts a Secret of that namespace, or repoint an Argo CD Application within its AppProject. The boundary against that is the root-only token (`0600 root:root` on the Hub) and the fixed request bodies of the script. Provision it with `aitown configure secrets bootstrap-housekeeper-ops` ([secrets runbook](runbooks/secrets.md)).

@@ -11,11 +11,24 @@ OPT_REPO="/opt/aitown"
 STATE_DIR="/var/lib/aitown/apply-state"
 LOCK_FILE="${STATE_DIR}/apply.lock"
 APPLY_BIN="/usr/local/sbin/aitown-hk-apply"
-COMPOSE=(/usr/bin/docker compose --env-file "${OPT_REPO}/hub/.env" -f "${OPT_REPO}/hub/compose.yaml")
+# Non-secret verified image digests; layered after hub/.env so they win.
+IMAGES_ENV_FILE="${AITOWN_IMAGES_ENV_FILE:-/var/lib/aitown/hub-images.env}"
+COMPOSE=(/usr/bin/docker compose --env-file "${OPT_REPO}/hub/.env")
+if [[ -r "$IMAGES_ENV_FILE" ]]; then
+  COMPOSE+=(--env-file "$IMAGES_ENV_FILE")
+fi
+COMPOSE+=(-f "${OPT_REPO}/hub/compose.yaml")
 BOARD_RE='^[a-z0-9][a-z0-9_-]{0,63}$'
 TASK_ID_RE='^[A-Za-z0-9_-]{2,64}$'
 NOTE_B64_RE='^[A-Za-z0-9+/]{2,2800}={0,2}$'
+SPOKE_OPS_ENV="${OPT_REPO}/hub/housekeeper/spoke-ops.env"
+HUB_ENV="${OPT_REPO}/hub/.env"
+K8S_NAME_RE='^[a-z0-9][a-z0-9-]{0,62}$'
+IPV4_RE='^((25[0-5]|(2[0-4]|1[0-9]|[1-9]?)[0-9])\.){3}(25[0-5]|(2[0-4]|1[0-9]|[1-9]?)[0-9])$'
 REPORTED=0
+SPOKE_CA_FILE=""
+SPOKE_IP=""
+SPOKE_TOKEN=""
 
 # Runs inside aitown-hermes. It is a constant: arguments arrive only as JSON on stdin.
 read -r -d '' KANBAN_PY <<'PY' || true
@@ -42,8 +55,24 @@ except Exception as exc:
     sys.exit(1)
 PY
 
+# Runs inside aitown-hermes. Constant, takes no input.
+read -r -d '' REPROBE_PY <<'PY' || true
+import json, sys
+sys.path.append("/opt/aitown/factory/plugin")
+import boards, project_contract
+
+try:
+    report = project_contract.probe_executor_capabilities(boards.FactoryContext())
+    print(json.dumps({"status": "ok", "action": "reprobe-capabilities",
+                      "all_ready": bool(report["all_ready"]), "valid_until": report["valid_until"]}))
+except Exception as exc:
+    print(json.dumps({"status": "error", "detail": f"{type(exc).__name__}: {exc}"}))
+    sys.exit(1)
+PY
+
 on_exit() {
   local rc=$?
+  [[ -z "$SPOKE_CA_FILE" ]] || rm -f -- "$SPOKE_CA_FILE"
   if (( rc != 0 && REPORTED == 0 )); then
     printf '{"status":"error","detail":"ops action failed (see journalctl -u aitown-hk-ops@*)"}\n'
   fi
@@ -136,6 +165,136 @@ cmd_sandbox_prune() {
   ok sandbox-prune "removed ${#ids[@]} stopped sandbox container(s)"
 }
 
+cmd_toolchains_sync() {
+  take_lock
+  local -a vars=("AITOWN_ENV_FILE=${OPT_REPO}/hub/.env")
+  [[ ! -r "$IMAGES_ENV_FILE" ]] || vars+=("AITOWN_IMAGES_ENV_FILE=${IMAGES_ENV_FILE}")
+  /usr/bin/make -C "$OPT_REPO" hub-toolchains-sync "${vars[@]}" >&2
+  ok toolchains-sync "synchronized the shared worker toolchains"
+}
+
+cmd_reprobe_capabilities() {
+  local out rc=0
+  out="$(/usr/bin/docker exec -i aitown-hermes python3 -c "$REPROBE_PY" </dev/null)" || rc=$?
+  out="$(tail -n 1 <<<"$out")"
+  jq -e . >/dev/null 2>&1 <<<"$out" || die "capability probe returned no result"
+  REPORTED=1
+  printf '%s\n' "$out"
+  return "$rc"
+}
+
+# Last KEY=VALUE of a root-owned env file, without sourcing it.
+env_value() {
+  local key="$1" file="$2" value
+  value="$(sed -n "s/^${key}=//p" "$file" 2>/dev/null | tail -n 1)"
+  value="${value%$'\r'}"
+  value="${value#[\"\']}"
+  printf '%s' "${value%[\"\']}"
+}
+
+# Loads the root-only Spoke credential; fails closed when it is absent or malformed.
+spoke_init() {
+  local ca_b64
+  [[ -f "$SPOKE_OPS_ENV" ]] || die "spoke-ops.env is missing (run: aitown configure secrets bootstrap-housekeeper-ops, then secrets apply --target hub)"
+  SPOKE_TOKEN="$(env_value SPOKE_OPS_TOKEN "$SPOKE_OPS_ENV")"
+  ca_b64="$(env_value SPOKE_OPS_CA "$SPOKE_OPS_ENV")"
+  SPOKE_IP="$(env_value SPOKE_TAILNET_IP "$HUB_ENV")"
+  [[ "$SPOKE_TOKEN" =~ ^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$ && "$ca_b64" =~ ^[A-Za-z0-9+/]+={0,2}$ ]] ||
+    die "spoke-ops.env is incomplete (SPOKE_OPS_TOKEN and SPOKE_OPS_CA are required)"
+  [[ "$SPOKE_IP" =~ $IPV4_RE ]] || die "SPOKE_TAILNET_IP is missing or invalid in hub/.env"
+  SPOKE_CA_FILE="$(mktemp)"
+  base64 -d <<<"$ca_b64" >"$SPOKE_CA_FILE" || die "SPOKE_OPS_CA is not valid base64"
+}
+
+# kube <method> <path> [content-type body]. The bearer header goes to curl on stdin, never argv.
+kube() {
+  local method="$1" path="$2" ctype="${3:-}" body="${4:-}"
+  local -a args=(--config - -fsS --noproxy '*' --max-time 30 --max-filesize 8388608
+    --cacert "$SPOKE_CA_FILE" --resolve "aitown-spoke:6443:${SPOKE_IP}" -X "$method")
+  [[ -z "$ctype" ]] || args+=(-H "Content-Type: ${ctype}" --data-binary "$body")
+  printf 'header = "Authorization: Bearer %s"\n' "$SPOKE_TOKEN" |
+    curl "${args[@]}" "https://aitown-spoke:6443${path}"
+}
+
+# Failed/evicted pods and pods stuck in a crash or image-pull loop. A past OOMKill only counts while the pod is
+# still not ready.
+# shellcheck disable=SC2016 # jq variables, not shell expansions.
+JQ_BROKEN_PODS='
+  def stuck: ["CrashLoopBackOff","ImagePullBackOff","ErrImagePull","CreateContainerConfigError","OOMKilled"];
+  .items[]
+  | ([.status.initContainerStatuses[]?, .status.containerStatuses[]?]) as $cs
+  | ([.status.conditions[]? | select(.type == "Ready" and .status == "True")] | length > 0) as $ready
+  | select(.status.phase == "Failed" or .status.reason == "Evicted"
+      or any($cs[]; (.state.waiting.reason // "") as $r | any(stuck[]; . == $r))
+      or (($ready | not) and .status.phase != "Succeeded"
+          and any($cs[]; .lastState.terminated.reason == "OOMKilled" and (.ready | not))))
+  | .metadata.name'
+
+cmd_spoke_prune_failed_pods() {
+  local ns="$1" raw names name
+  local -a deleted=()
+  case "$ns" in
+    forge|ci|ci-build|renovate|products) ;;
+    *) die "namespace not allowed" 2 ;;
+  esac
+  spoke_init
+  raw="$(kube GET "/api/v1/namespaces/${ns}/pods")" || die "could not list pods on the Spoke"
+  names="$(jq -r "$JQ_BROKEN_PODS" <<<"$raw")" || die "unexpected pod list from the Spoke"
+  while IFS= read -r name; do
+    [[ -n "$name" ]] || continue
+    [[ "$name" =~ ^[a-z0-9][a-z0-9.-]{0,252}$ ]] || die "unexpected pod name from the Spoke"
+    kube DELETE "/api/v1/namespaces/${ns}/pods/${name}" >/dev/null || die "failed to delete pod ${name} (${#deleted[@]} deleted before it)"
+    deleted+=("$name")
+  done <<<"$names"
+  jq -nc --arg ns "$ns" '{status: "ok", action: "spoke-prune-failed-pods", namespace: $ns,
+    count: ($ARGS.positional | length), deleted: $ARGS.positional}' --args "${deleted[@]}"
+}
+
+cmd_spoke_rollout_restart() {
+  local ns="$1" kind="$2" name="$3" body
+  case "$ns" in
+    forge|ci|monitoring|products) ;;
+    *) die "namespace not allowed" 2 ;;
+  esac
+  case "$kind" in
+    deployments|statefulsets) ;;
+    *) die "workload kind not allowed" 2 ;;
+  esac
+  [[ "$name" =~ $K8S_NAME_RE ]] || die "invalid workload name" 2
+  spoke_init
+  body="$(jq -nc --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    '{spec: {template: {metadata: {annotations: {"kubectl.kubernetes.io/restartedAt": $now}}}}}')"
+  kube PATCH "/apis/apps/v1/namespaces/${ns}/${kind}/${name}" application/strategic-merge-patch+json "$body" >/dev/null ||
+    die "rollout restart was rejected by the Spoke"
+  ok spoke-rollout-restart "restarted ${kind}/${name} in ${ns}"
+}
+
+cmd_spoke_argocd_refresh() {
+  local app="$1"
+  [[ "$app" =~ $K8S_NAME_RE ]] || die "invalid application name" 2
+  spoke_init
+  kube PATCH "/apis/argoproj.io/v1alpha1/namespaces/argocd/applications/${app}" application/merge-patch+json \
+    '{"metadata":{"annotations":{"argocd.argoproj.io/refresh":"hard"}}}' >/dev/null ||
+    die "application refresh was rejected by the Spoke"
+  ok spoke-argocd-refresh "requested a hard refresh of ${app}"
+}
+
+cmd_spoke_trigger_renovate() {
+  local list job name
+  spoke_init
+  list="$(kube GET /apis/batch/v1/namespaces/renovate/cronjobs)" || die "could not list CronJobs on the Spoke"
+  name="renovate-manual-$(date -u +%s)"
+  job="$(jq -ce --arg name "$name" '
+    (if (.items | length) == 1 then .items else [.items[] | select(.metadata.name | contains("renovate"))] end)
+    | select(length == 1) | .[0].spec.jobTemplate
+    | {apiVersion: "batch/v1", kind: "Job",
+       metadata: (((.metadata // {}) | del(.creationTimestamp)) + {name: $name, namespace: "renovate"}),
+       spec: .spec}' <<<"$list")" || die "the Renovate CronJob is missing or ambiguous"
+  kube POST /apis/batch/v1/namespaces/renovate/jobs application/json "$job" >/dev/null ||
+    die "job creation was rejected by the Spoke"
+  jq -nc --arg job "$name" '{status: "ok", action: "spoke-trigger-renovate", job: $job}'
+}
+
 delegate_apply() {
   REPORTED=1
   exec "$APPLY_BIN" "$1"
@@ -164,6 +323,30 @@ dispatch() {
     sandbox-prune)
       [[ $# -eq 0 ]] || die "unexpected arguments" 2
       cmd_sandbox_prune
+      ;;
+    toolchains-sync)
+      [[ $# -eq 0 ]] || die "unexpected arguments" 2
+      cmd_toolchains_sync
+      ;;
+    reprobe-capabilities)
+      [[ $# -eq 0 ]] || die "unexpected arguments" 2
+      cmd_reprobe_capabilities
+      ;;
+    spoke-prune-failed-pods)
+      [[ $# -eq 1 ]] || die "spoke-prune-failed-pods requires <namespace>" 2
+      cmd_spoke_prune_failed_pods "$1"
+      ;;
+    spoke-rollout-restart)
+      [[ $# -eq 3 ]] || die "spoke-rollout-restart requires <namespace> <kind> <name>" 2
+      cmd_spoke_rollout_restart "$@"
+      ;;
+    spoke-argocd-refresh)
+      [[ $# -eq 1 ]] || die "spoke-argocd-refresh requires <application>" 2
+      cmd_spoke_argocd_refresh "$1"
+      ;;
+    spoke-trigger-renovate)
+      [[ $# -eq 0 ]] || die "unexpected arguments" 2
+      cmd_spoke_trigger_renovate
       ;;
     apply-plan)
       [[ $# -eq 0 ]] || die "unexpected arguments" 2
