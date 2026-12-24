@@ -594,3 +594,47 @@ func TestHousekeeperOMPShellInspectAndOpsCommands(t *testing.T) {
 		}
 	}
 }
+
+func TestBotApplyExecReplans(t *testing.T) {
+	prev := hkOps.fetchLocalApply
+	t.Cleanup(func() { hkOps.fetchLocalApply = prev })
+	var actions []string
+	plan := housekeeper.ApplyPlan{Status: "planned", TargetRevision: "32559fce4227c4f78f3c79ad98c6ee625bb3c8b6"}
+	hkOps.fetchLocalApply = func(_ context.Context, _, action string) (housekeeper.ApplyPlan, error) {
+		actions = append(actions, action)
+		return plan, nil
+	}
+	if _, err := botApplyExec(context.Background(), "sock", "aaaaaaa"); err == nil || !slices.Equal(actions, []string{"plan"}) {
+		t.Fatalf("a moved origin/main must not be applied: err=%v actions=%v", err, actions)
+	}
+	actions = nil
+	if _, err := botApplyExec(context.Background(), "sock", "32559fc"); err != nil || !slices.Equal(actions, []string{"plan", "apply"}) {
+		t.Fatalf("confirmed commit must apply: err=%v actions=%v", err, actions)
+	}
+	actions, plan.RequiresOperatorApproval = nil, true
+	res, err := botApplyExec(context.Background(), "sock", "32559fc")
+	if err != nil || res.Status != "approval_required" || !slices.Equal(actions, []string{"plan"}) {
+		t.Fatalf("Tier D must not be applied by the bot: %+v err=%v actions=%v", res, err, actions)
+	}
+}
+
+func TestBotApplyWithApprovalReplans(t *testing.T) {
+	prevPlan, prevReq := hkOps.fetchLocalApply, applyWithApproval
+	t.Cleanup(func() { hkOps.fetchLocalApply, applyWithApproval = prevPlan, prevReq })
+	rev := "32559fce4227c4f78f3c79ad98c6ee625bb3c8b6"
+	hkOps.fetchLocalApply = func(context.Context, string, string) (housekeeper.ApplyPlan, error) {
+		return housekeeper.ApplyPlan{Status: "planned", TargetRevision: rev, RequiresOperatorApproval: true}, nil
+	}
+	var asked []string
+	applyWithApproval = func(_ context.Context, _, target string) (housekeeper.ApplyPlan, error) {
+		asked = append(asked, target)
+		return housekeeper.ApplyPlan{Status: "applied"}, nil
+	}
+	if _, err := botApplyWithApproval(context.Background(), "sock", "aaaaaaa"); err == nil || len(asked) != 0 {
+		t.Fatalf("moved origin/main must not be requested: err=%v asked=%v", err, asked)
+	}
+	res, err := botApplyWithApproval(context.Background(), "sock", "32559fc")
+	if err != nil || res.Status != "applied" || !slices.Equal(asked, []string{rev}) {
+		t.Fatalf("unexpected request: %+v err=%v asked=%v", res, err, asked)
+	}
+}

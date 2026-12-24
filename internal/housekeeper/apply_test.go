@@ -5,13 +5,19 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -69,10 +75,10 @@ func TestClassifyApplyFiles(t *testing.T) {
 	t.Run("tier B bind-mounted hub configs", func(t *testing.T) {
 		c := ClassifyApplyFiles([]string{
 			"hub/sandbox/egress-allowlist.yaml",
-			"hub/credential-gateway/routes.yaml",
+			"hub/hermes/egress-allowlist.yaml",
 			"hub/caddy/Caddyfile",
 		})
-		want := []string{"caddy", "credential-gateway", "sandbox-egress-proxy"}
+		want := []string{"caddy", "hermes-egress-proxy", "sandbox-egress-proxy"}
 		if !slices.Equal(c.HubConfigServices, want) || len(c.BlockedFiles) != 0 || c.FactoryChanged || c.HubOpsChanged {
 			t.Fatalf("unexpected tier B classification: got=%+v want=%v", c, want)
 		}
@@ -90,19 +96,96 @@ func TestClassifyApplyFiles(t *testing.T) {
 		}
 	})
 
-	t.Run("tier D mixed with tier A fails closed", func(t *testing.T) {
-		c := ClassifyApplyFiles([]string{
-			"factory/sandbox/__init__.py",
-			"internal/sandboxbroker/policy.go",
-			"hub/compose.yaml",
-			"spoke/clusters/main/root-application.yaml",
-			"hub/unknown/file.yaml",
-			"mystery/path.txt",
-		})
-		if !c.FactoryChanged || len(c.BlockedFiles) != 5 || len(c.BlockedReasons) < 4 {
-			t.Fatalf("expected fail-closed Tier D classification, got %+v", c)
+	t.Run("tier D sets its categories", func(t *testing.T) {
+		c := ClassifyApplyFiles([]string{"hub/sandbox/mise.toml", "security/artifacts.lock.yaml", "spoke/policies/namespaces.yaml"})
+		if !c.RequiresOperatorApproval || !c.HubImagesChanged || !c.ToolchainsChanged || !c.ComposeOrLocksChanged ||
+			!c.ArtifactsLockChanged || !c.SpokeGitOpsChanged || !c.HubOpsChanged || len(c.TierDFiles) != 3 || len(c.BlockedFiles) != 0 {
+			t.Fatalf("unexpected tier D classification: %+v", c)
+		}
+		if c := ClassifyApplyFiles([]string{"internal/egressproxy/policy.go"}); !c.HubImagesChanged || c.ToolchainsChanged {
+			t.Fatalf("image source must not sync toolchains: %+v", c)
 		}
 	})
+
+	t.Run("tier E mixed with tier A fails closed", func(t *testing.T) {
+		files := []string{
+			"secrets/hub-core.sops.yaml", ".sops.yaml", "internal/secrets/secrets.go", "cmd/aitown/secrets_init.go",
+			"hub/headscale/acl.hujson", "hub/credential-gateway/routes.yaml", "spoke/policies/rbac-hermes.yaml",
+			"spoke/clusters/main/root-application.yaml", "terraform/main.tf", "ansible/hub.yml", "hub/unknown/file.yaml",
+			"mystery/path.txt",
+		}
+		c := ClassifyApplyFiles(append([]string{"factory/sandbox/__init__.py"}, files...))
+		if !c.FactoryChanged || !slices.Equal(c.BlockedFiles, files) || c.RequiresOperatorApproval || len(c.HubConfigServices) != 0 {
+			t.Fatalf("expected fail-closed Tier E classification, got %+v", c)
+		}
+	})
+}
+
+// TestClassifyParityWithApplyScript runs classify_file from the real applier over paths of every tier.
+func TestClassifyParityWithApplyScript(t *testing.T) {
+	bashBin, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash unavailable")
+	}
+	paths := []string{
+		// E
+		"secrets/hub-core.sops.yaml", ".sops.yaml", "internal/secrets/secrets.go", "cmd/aitown/secrets_init.go",
+		"hub/headscale/config.yaml.tmpl", "hub/headscale/acl.hujson", "hub/credential-gateway/routes.yaml",
+		"spoke/admission/image-policy.yaml", "spoke/policies/rbac-hermes.yaml", "spoke/policies/psa-labels.yaml",
+		"spoke/clusters/main/projects/projects.yaml", "spoke/clusters/main/root-application.yaml",
+		"terraform/dns/main.tf", "bootstrap/cloud-init.yaml", "ansible/spoke.yml", "ansible/hub.yml",
+		"ansible/roles/base/tasks/main.yml", "ansible/roles/nftables/tasks/main.yml", "ansible/roles/tailscale/tasks/main.yml",
+		"ansible/roles/docker_gvisor/tasks/main.yml", "ansible/roles/k3s/tasks/main.yml",
+		"ansible/roles/spoke_ops/tasks/main.yml", "ansible/group_vars/all.yml", "hub/compose.build.yaml", "mystery/path.txt",
+		"ansible/ansible.cfg",
+		// 0
+		"docs/en/README.md", "factory/tests/test_x.py", "factory/evals/live.py", "factory/config/housekeeper-omp.yaml",
+		"tests/x.sh", ".github/workflows/ci.yml", "scripts/validate.sh", "templates/pipelines/github/ci.yml",
+		"secrets/examples/hub-core.example.yaml", "spoke/tests/policy.yaml", "README.md", "README.pt-BR.md", "AGENTS.md",
+		"CONTRIBUTING.md", "CHANGELOG.md", "Makefile", ".gitignore", ".yamllint.yml", ".trivyignore.yaml", ".mise.toml",
+		".sops.yaml.example", "LICENSE",
+		// D
+		"hub/images/hermes/Dockerfile", "hub/images/sandbox-base/Dockerfile", "cmd/sandbox-broker/main.go",
+		"cmd/sandbox-egress-proxy/main.go", "cmd/credential-gateway/main.go", "internal/sandboxbroker/policy.go",
+		"internal/egressproxy/policy.go", "internal/credgateway/server.go", "hub/sandbox/mise.toml", "go.mod", "go.sum",
+		"hub/compose.yaml", "hub/.env.example", "security/images.lock.yaml", "security/artifacts.lock.yaml",
+		"spoke/policies/namespaces.yaml", "spoke/clusters/main/platform/policies.yaml",
+		// B
+		"hub/sandbox/egress-allowlist.yaml", "hub/hermes/egress-allowlist.yaml", "hub/caddy/Caddyfile",
+		"hub/monitoring/vmagent-scrape.yml", "hub/komodo/resources.toml",
+		// A, C
+		"factory/plugin/boards.py", "factory/config/execution.yaml", "cmd/aitown/main.go", "skills/x/SKILL.md",
+		"ansible/roles/hub_ops/files/aitown-hk-apply", "internal/housekeeper/apply.go",
+	}
+	const harness = `set -e
+script="$1"; shift
+source "$script"
+for f in "$@"; do
+  reset_classification
+  classify_file "$f"
+  printf '%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\n' "$f" "$FACTORY_CHANGED" "$HUB_OPS_CHANGED" "${HUB_CONFIG_SERVICES[*]}" \
+    "${#SYNC_ONLY_FILES[@]}" "${#BLOCKED_FILES[@]}" "${#TIER_D_FILES[@]}" "$HUB_IMAGES_CHANGED $TOOLCHAINS_CHANGED" \
+    "$COMPOSE_OR_LOCKS_CHANGED $SPOKE_GITOPS_CHANGED" "${BLOCKED_REASONS[*]}"
+done`
+	script := filepath.Join("..", "..", "ansible", "roles", "hub_ops", "files", "aitown-hk-apply")
+	out, err := exec.Command(bashBin, append([]string{"-c", harness, "bash", script}, paths...)...).Output()
+	if err != nil {
+		t.Fatalf("classify_file harness: %v", err)
+	}
+	lines := strings.Split(strings.TrimRight(string(out), "\n"), "\n")
+	if len(lines) != len(paths) {
+		t.Fatalf("expected %d lines, got %d", len(paths), len(lines))
+	}
+	for i, p := range paths {
+		c := ClassifyApplyFiles([]string{p})
+		want := fmt.Sprintf("%s|%t|%t|%s|%d|%d|%d|%t %t|%t %t|%s", p, c.FactoryChanged, c.HubOpsChanged,
+			strings.Join(c.HubConfigServices, " "), len(c.SyncOnlyFiles), len(c.BlockedFiles), len(c.TierDFiles),
+			c.HubImagesChanged, c.ToolchainsChanged, c.ComposeOrLocksChanged, c.SpokeGitOpsChanged,
+			strings.Join(c.BlockedReasons, " "))
+		if lines[i] != want {
+			t.Errorf("Go and Bash disagree for %s:\n bash %s\n go   %s", p, lines[i], want)
+		}
+	}
 }
 
 func TestApplyQuerySocketRoundTrip(t *testing.T) {
@@ -144,6 +227,9 @@ func TestApplyQuerySocketRoundTrip(t *testing.T) {
 	plan, err := ApplyQuery(ctx, sock, "plan")
 	if err != nil || plan.Status != "planned" || !plan.FactoryChanged {
 		t.Fatalf("unexpected plan: %+v err=%v", plan, err)
+	}
+	if _, err := ApplyWithApproval(ctx, sock, "main"); err == nil {
+		t.Fatal("expected a non-SHA revision rejected client-side")
 	}
 	applied, err := ApplyQuery(ctx, sock, "apply")
 	if err != nil || applied.Status != "applied" || !applied.HealthOK {
@@ -244,9 +330,10 @@ func TestAitownHKApplyScriptEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	sudoUser := ""
 	runScript := func(stdin string, args ...string) (string, string, error) {
 		c := exec.Command(bashBin, append([]string{scriptCopy}, args...)...)
-		c.Env = append(os.Environ(), "AITOWN_HK_ENV_FILE="+envFile)
+		c.Env = append(os.Environ(), "AITOWN_HK_ENV_FILE="+envFile, "SUDO_USER="+sudoUser)
 		if stdin != "" {
 			c.Stdin = strings.NewReader(stdin)
 		}
@@ -286,7 +373,7 @@ func TestAitownHKApplyScriptEndToEnd(t *testing.T) {
 		t.Fatalf("unexpected tier A plan: %+v err=%v raw=%q", p2, err, stdout)
 	}
 
-	// 3. Tier D blocked (mixed with Tier A fails closed).
+	// 3. Tier D plans, but applies only for an operator (sudo, not a socket).
 	if err := os.MkdirAll(filepath.Join(seed, "hub"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -301,11 +388,307 @@ func TestAitownHKApplyScriptEndToEnd(t *testing.T) {
 		t.Fatalf("tier D plan failed: err=%v stderr=%s stdout=%s", err, stderr, stdout)
 	}
 	p3, err := parseApplyPlanJSON(stdout)
-	if err != nil || p3.Status != "blocked" || !slices.Contains(p3.BlockedFiles, "hub/compose.yaml") {
+	if err != nil || p3.Status != "planned" || !p3.RequiresOperatorApproval || !slices.Contains(p3.TierDFiles, "hub/compose.yaml") {
 		t.Fatalf("unexpected tier D plan: %+v err=%v raw=%q", p3, err, stdout)
 	}
+	// Refused: the apply socket (even if SUDO_USER leaked into its environment), and a direct root call without
+	// sudo, which is how aitown-hk-ops execs the applier for omp.
+	for _, tc := range []struct {
+		sudo, stdin string
+		args        []string
+	}{
+		{"operator", "apply\n", []string{"--stdio"}},
+		{"", "", []string{"apply"}},
+		{"aitown-hk", "", []string{"apply"}},
+	} {
+		sudoUser = tc.sudo
+		stdout, stderr, err = runScript(tc.stdin, tc.args...)
+		p, perr := parseApplyPlanJSON(stdout)
+		if err != nil || perr != nil || p.Status != "approval_required" {
+			t.Fatalf("sudo=%q args=%v: want approval_required, got %+v err=%v/%v stderr=%s", tc.sudo, tc.args, p, err, perr, stderr)
+		}
+	}
+	if rev, _ := os.ReadFile(filepath.Join(optRepo, ".aitown-revision")); strings.TrimSpace(string(rev)) != rev1 {
+		t.Fatalf("refused apply must not mutate the Hub, revision is %q", rev)
+	}
+	sudoUser = ""
 
-	// 4. Extra argument rejected.
+	// 4. Operator Tier D rollout with stubbed aitown, make and docker.
+	sudoUser = "operator"
+	calls := filepath.Join(tmp, "calls.log")
+	ctl := filepath.Join(tmp, "ctl")
+	stubs := map[string]string{
+		"aitown-stub": `echo "aitown $*" >>"$CALLS"
+case "$1 $2" in
+  "security audit") echo '{"status":"success","failed":0}' ;;
+  "setup hub-images-sync")
+    if [[ -e "$CTL/waiting" ]]; then echo '{"status":"waiting_ci","missing":["hermes"]}'; else echo '{"status":"synced"}'; fi ;;
+  "gitops publish") [[ "$GH_TOKEN" == "gitops-token" ]] || exit 1; echo '{"status":"published"}' ;;
+esac`,
+		"make-stub":   `echo "make $*" >>"$CALLS"; [[ ! -e "$CTL/make-fails" ]]`,
+		"docker-stub": `echo "docker $*" >>"$CALLS"; if [[ "$1" == "wait" ]]; then echo 0; fi`,
+	}
+	for name, body := range stubs {
+		content := "#!/usr/bin/env bash\nCALLS=" + calls + "\nCTL=" + ctl + "\n" + body + "\n"
+		if err := os.WriteFile(filepath.Join(tmp, name), []byte(content), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for old, stub := range map[string]string{
+		"/usr/local/bin/aitown ": "aitown-stub ",
+		"/usr/bin/make ":         "make-stub ",
+		"/usr/bin/docker ":       "docker-stub ",
+	} {
+		patched = strings.ReplaceAll(patched, old, filepath.Join(tmp, stub))
+	}
+	if err := os.WriteFile(scriptCopy, []byte(patched), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for rel, body := range map[string]string{"hub/images/sandbox-base/Dockerfile": "FROM x\n", "spoke/policies/namespaces.yaml": "a: 1\n"} {
+		if err := os.MkdirAll(filepath.Join(seed, filepath.Dir(rel)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(seed, rel), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		runGit(seed, "add", rel)
+	}
+	runGit(seed, "commit", "-m", "tier d images and spoke")
+	runGit(seed, "push", "origin", "main")
+	head := runGit(seed, "rev-parse", "HEAD")
+	for _, d := range []string{ctl, filepath.Join(optRepo, "hub", "housekeeper")} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(optRepo, "hub", ".env"), []byte("AITOWN_REPOSITORY=example-owner/example-repo\nDOMAIN=apps.test\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	applyD := func() (ApplyPlan, string, error) {
+		t.Helper()
+		_ = os.Remove(calls)
+		stdout, stderr, err := runScript("", "apply")
+		logged, _ := os.ReadFile(calls)
+		if err != nil {
+			return ApplyPlan{}, string(logged), fmt.Errorf("%w: %s %s", err, stdout, stderr)
+		}
+		p, err := parseApplyPlanJSON(stdout)
+		return p, string(logged), err
+	}
+	revision := func() string {
+		b, _ := os.ReadFile(filepath.Join(optRepo, ".aitown-revision"))
+		return strings.TrimSpace(string(b))
+	}
+
+	p, logged, err := applyD()
+	if err != nil || p.Status != "blocked" || revision() != rev1 || strings.Contains(logged, "make ") {
+		t.Fatalf("missing gitops.env must block before mutating: %+v err=%v calls=%s", p, err, logged)
+	}
+	if err := os.WriteFile(filepath.Join(optRepo, "hub", "housekeeper", "gitops.env"),
+		[]byte("GITOPS_REPO_URL=\"https://github.com/example-owner/example-gitops.git\"\nGITOPS_GH_TOKEN=\"gitops-token\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ctl, "waiting"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p, logged, err = applyD()
+	if err != nil || p.Status != "waiting_ci" || !slices.Equal(p.MissingImages, []string{"hermes"}) || revision() != rev1 || strings.Contains(logged, "make ") {
+		t.Fatalf("waiting_ci must not mutate: %+v err=%v calls=%s", p, err, logged)
+	}
+	_ = os.Remove(filepath.Join(ctl, "waiting"))
+	if err := os.WriteFile(filepath.Join(ctl, "make-fails"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = applyD(); err == nil || revision() != rev1 {
+		t.Fatalf("a failed rollout must keep the old revision: err=%v revision=%s", err, revision())
+	}
+	_ = os.Remove(filepath.Join(ctl, "make-fails"))
+	p, logged, err = applyD()
+	if err != nil || p.Status != "applied" || revision() != head {
+		t.Fatalf("operator tier D apply failed: %+v err=%v calls=%s", p, err, logged)
+	}
+	last := -1
+	for _, want := range []string{"aitown security audit", "aitown setup hub-images-sync", "hub-images-pull", "up -d --no-build --pull never\n", "hub-toolchains-sync", "aitown gitops publish"} {
+		at := strings.Index(logged, want)
+		if at <= last {
+			t.Fatalf("expected %q in order in:\n%s", want, logged)
+		}
+		last = at
+	}
+	if strings.Contains(logged, "gitops-token") {
+		t.Fatalf("token leaked on argv: %s", logged)
+	}
+	sudoUser = ""
+
+	// 5. Phone approval: root asks through its own approver bot and reads the tap itself.
+	var tg struct {
+		sync.Mutex
+		updates []map[string]any
+		nonces  []string
+		cleared int
+		react   func(nonce string) // what the phone does when the buttons arrive
+	}
+	updateID := 0
+	tap := func(user int, data string) { // callers hold tg's lock
+		updateID++
+		tg.updates = append(tg.updates, map[string]any{"update_id": updateID, "callback_query": map[string]any{
+			"id": "cb", "data": data,
+			"from": map[string]any{"id": user}, "message": map[string]any{"chat": map[string]any{"id": 4242}},
+		}})
+	}
+	nonceRE := regexp.MustCompile(`^approve:([0-9a-f]{24})$`)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Offset      int `json:"offset"`
+			ReplyMarkup struct {
+				Keyboard [][]InlineButton `json:"inline_keyboard"`
+			} `json:"reply_markup"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		tg.Lock()
+		defer tg.Unlock()
+		if !strings.HasPrefix(r.URL.Path, "/bot999:approver-token/") {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		result := any(true)
+		switch path.Base(r.URL.Path) {
+		case "sendMessage":
+			m := nonceRE.FindStringSubmatch(body.ReplyMarkup.Keyboard[0][0].CallbackData)
+			if m == nil || body.ReplyMarkup.Keyboard[1][0].CallbackData != "deny:"+m[1] {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			tg.nonces = append(tg.nonces, m[1])
+			if tg.react != nil {
+				tg.react(m[1])
+			}
+			result = map[string]any{"message_id": 7}
+		case "editMessageReplyMarkup":
+			tg.cleared++
+		case "getUpdates":
+			pending := []map[string]any{}
+			for _, u := range tg.updates {
+				if body.Offset >= 0 && u["update_id"].(int) >= body.Offset {
+					pending = append(pending, u)
+				}
+			}
+			if body.Offset < 0 && len(tg.updates) > 0 {
+				pending = tg.updates[len(tg.updates)-1:]
+			}
+			result = pending
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "result": result})
+	}))
+	defer srv.Close()
+	t.Setenv("AITOWN_TELEGRAM_API_BASE", srv.URL)
+	t.Setenv("AITOWN_APPROVAL_TIMEOUT_SECONDS", "3")
+
+	commit := func(content string) string {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(seed, "hub", "compose.yaml"), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		runGit(seed, "commit", "-am", "compose <"+content+">")
+		runGit(seed, "push", "origin", "main")
+		return runGit(seed, "rev-parse", "HEAD")
+	}
+	target := commit("services: {a: {}}")
+	request := func(rev string, react func(string)) (ApplyPlan, string) {
+		t.Helper()
+		_ = os.Remove(calls)
+		tg.Lock()
+		tg.react = react
+		tg.Unlock()
+		stdout, stderr, err := runScript("apply-with-approval "+rev+"\n", "--stdio")
+		p, perr := parseApplyPlanJSON(stdout)
+		if err != nil || perr != nil {
+			t.Fatalf("apply-with-approval: %v %v %s %s", err, perr, stdout, stderr)
+		}
+		tg.Lock()
+		defer tg.Unlock()
+		for _, n := range tg.nonces {
+			if strings.Contains(stdout+stderr, n) {
+				t.Fatalf("nonce leaked: %s %s", stdout, stderr)
+			}
+		}
+		logged, _ := os.ReadFile(calls)
+		return p, string(logged)
+	}
+	untouched := func(step string, p ApplyPlan, logged, want string) {
+		t.Helper()
+		if p.Status != want || revision() != head || strings.Contains(logged, "make ") || strings.Contains(logged, "docker ") {
+			t.Fatalf("%s: want %s without mutation, got %+v calls=%s", step, want, p, logged)
+		}
+	}
+	resetCooldown := func() {
+		_ = os.Remove(filepath.Join(stateDir, "last-challenge-ts"))
+		_ = os.Remove(filepath.Join(stateDir, "last-apply-ts"))
+	}
+	approverEnv := filepath.Join(optRepo, "hub", "housekeeper", "approver.env")
+	writeApprover := func(token, users string) {
+		t.Helper()
+		body := "APPROVER_TELEGRAM_BOT_TOKEN=\"" + token + "\"\nAPPROVER_TELEGRAM_CHAT_ID=\"4242\"\nAPPROVER_TELEGRAM_ALLOWED_USERS=\"" + users + "\"\n"
+		if err := os.WriteFile(approverEnv, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	approve := func(nonce string) { tap(4242, "approve:"+nonce) }
+	resetCooldown()
+
+	p, logged = request(target, approve)
+	untouched("no approver.env", p, logged, "approval_required")
+	writeApprover("999:approver-token", "")
+	p, logged = request(target, approve)
+	untouched("no allowed users", p, logged, "approval_required")
+	hkEnv, err := os.ReadFile(envFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(envFile, append(slices.Clone(hkEnv), "TELEGRAM_BOT_TOKEN=999:approver-token\n"...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeApprover("999:approver-token", "4242")
+	p, logged = request(target, approve)
+	untouched("reused housekeeper token", p, logged, "approval_required")
+	if err := os.WriteFile(envFile, hkEnv, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p, logged = request(head, approve)
+	untouched("stale revision", p, logged, "approval_required")
+	if len(tg.nonces) != 0 {
+		t.Fatalf("no message may be sent on refusals: %d", len(tg.nonces))
+	}
+
+	p, logged = request(target, func(n string) { tap(4242, "deny:"+n) })
+	untouched("deny", p, logged, "denied")
+	p, logged = request(target, approve)
+	untouched("second request within 60s", p, logged, "cooldown")
+	resetCooldown()
+	p, logged = request(target, func(n string) {
+		tap(1, "approve:"+n) // not an allowed user
+		tap(4242, "approve:"+strings.Repeat("0", 24))
+	})
+	untouched("unauthorized or wrong tap", p, logged, "approval_expired")
+	if tg.cleared != 2 {
+		t.Fatalf("buttons must be cleared on deny and timeout, got %d", tg.cleared)
+	}
+
+	resetCooldown()
+	var moved string
+	p, logged = request(target, func(n string) {
+		moved = commit("services: {b: {}}")
+		tap(4242, "approve:"+n)
+	})
+	untouched("origin/main moved during the wait", p, logged, "approval_required")
+
+	resetCooldown()
+	p, logged = request(moved, approve)
+	if p.Status != "applied" || revision() != moved || !strings.Contains(logged, "aitown security audit") || !strings.Contains(logged, "hub-images-pull") {
+		t.Fatalf("approved rollout failed: %+v calls=%s", p, logged)
+	}
+
+	// 6. Extra argument rejected.
 	if _, _, err := runScript("", "plan", "extra"); err == nil {
 		t.Fatal("expected extra argument rejected")
 	}

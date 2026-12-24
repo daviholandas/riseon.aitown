@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (Housekeeper post-merge apply tiers, ADR-0013)
+- **Tiers 0/A/B/C/D/E.** Tier D (Hub images and toolchains, Compose and lockfiles, Spoke GitOps) now applies when the operator runs `aitown housekeeper apply` or approves it in an optional dedicated approver bot (`hub-apply-approver`); plain socket applies answer `approval_required`, and `waiting_ci` waits for signed images. The Headscale ACL and gateway routes moved from Tier B to the workstation-only Tier E.
+- **Optional `hub-gitops-publisher` SOPS profile** for operator-run Spoke GitOps publishes; backup and restore drill also read the verified image digests env file.
+
 ### Added (Hub image digests outside SOPS)
 - **`aitown setup hub-images-sync --rev <sha>`** resolves the CI-signed digests of a commit, verifies signature, SLSA provenance and source commit, and writes the non-secret `/var/lib/aitown/hub-images.env`, which takes precedence over `hub/.env` in the Hub Makefile targets and `aitown setup --role hub`. Setup now also refreshes the sandbox toolchains and reprobes executor capabilities when the sandbox base digest or `mise.toml` changes (new plan step, so the setup plan hash changes).
 

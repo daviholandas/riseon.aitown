@@ -1,9 +1,16 @@
 #!/usr/bin/env bash
 # aitown-hk-apply: narrow fixed-action post-merge applier for the Hub (ADR-0013).
-# Accepts ONLY two zero-argument actions: `plan` and `apply`.
+# Accepts `plan`, `apply` and `apply-with-approval <40-hex-rev>`.
 # Always fetches `origin/main` directly into a root-owned clone (/var/lib/aitown/deploy-repo),
-# NEVER from /var/lib/aitown-housekeeper/repo, enforces fast-forward ancestry, and fails closed
-# on any Tier D change (Hub images, Compose/lockfiles, Spoke GitOps, secrets, host firewall/OS).
+# NEVER from /var/lib/aitown-housekeeper/repo, enforces fast-forward ancestry, and classifies the diff:
+#   Tiers 0/A/B/C: allowed from the apply/ops sockets and from the operator.
+#   Tier D (infra / supply chain): ONLY from an operator running `sudo aitown-hk-apply apply` (not --stdio,
+#     SUDO_USER set). Sockets and systemd units (including aitown-hk-ops, which execs this script as root)
+#     are refused with status approval_required. The one other way in is `apply-with-approval`: root sends the
+#     buttons through a dedicated approver bot (approver.env, 0600 root) and reads the tap itself. The
+#     Housekeeper bot cannot be used: every aitown-hk process (omp included) can read its token, and a token
+#     holder can read back the messages the bot sent.
+#   Tier E (secrets, auth, ACL, routes, lockout, unknown paths): always blocked (workstation only).
 # All subcommand logs go to stderr (journald); stdout is strictly one JSON object.
 set -euo pipefail
 umask 077
@@ -19,10 +26,25 @@ LAST_TS_FILE="${STATE_DIR}/last-apply-ts"
 HK_USER="aitown-hk"
 HK_REPO="/var/lib/aitown-housekeeper/repo"
 COOLDOWN_SECONDS=60
+GITOPS_ENV_FILE="${OPT_REPO}/hub/housekeeper/gitops.env"
+IMAGES_ENV_FILE="${AITOWN_IMAGES_ENV_FILE:-/var/lib/aitown/hub-images.env}"
+APPROVER_ENV_FILE="${AITOWN_APPROVER_ENV_FILE:-${OPT_REPO}/hub/housekeeper/approver.env}"
+LAST_CHALLENGE_FILE="${STATE_DIR}/last-challenge-ts"
+APPROVER_APPROVED="false"
 TMP_HOME=""
 TMP_ANSIBLE=""
+TMP_STAGE=""
+REVERT_REV=""
+VIA_STDIO="false"
 
 cleanup_tmp() {
+  # A failed Tier D rollout must stay pending: restore the previous revision so `apply` can be retried.
+  if [[ -n "${REVERT_REV:-}" ]]; then
+    printf '%s\n' "$REVERT_REV" > "$REV_FILE" || true
+  fi
+  if [[ -n "${TMP_STAGE:-}" ]]; then
+    rm -rf "$TMP_STAGE"
+  fi
   if [[ -n "${TMP_HOME:-}" ]]; then
     rm -rf "$TMP_HOME"
   fi
@@ -32,11 +54,16 @@ cleanup_tmp() {
 }
 trap cleanup_tmp EXIT
 
+die() {
+  echo "error: $*"
+  exit 1
+}
+
 read_env_value() {
-  local key="$1"
-  [[ -r "$HK_ENV_FILE" ]] || return 0
+  local key="$1" file="${2:-$HK_ENV_FILE}"
+  [[ -r "$file" ]] || return 0
   local line
-  line="$(grep -E "^${key}=" "$HK_ENV_FILE" 2>/dev/null | tail -n1 || true)"
+  line="$(grep -E "^${key}=" "$file" 2>/dev/null | tail -n1 || true)"
   [[ -n "$line" ]] || return 0
   line="${line#"${key}="}"
   if [[ "$line" == \"*\" && ${#line} -ge 2 ]]; then
@@ -65,6 +92,9 @@ emit_json() {
   blocked_reasons_json="$(json_array_from_lines ${BLOCKED_REASONS[@]+"${BLOCKED_REASONS[@]}"})"
   planned_json="$(json_array_from_lines ${ACTIONS_PLANNED[@]+"${ACTIONS_PLANNED[@]}"})"
   executed_json="$(json_array_from_lines ${ACTIONS_EXECUTED[@]+"${ACTIONS_EXECUTED[@]}"})"
+  local tier_d_json missing_json
+  tier_d_json="$(json_array_from_lines ${TIER_D_FILES[@]+"${TIER_D_FILES[@]}"})"
+  missing_json="$(json_array_from_lines ${MISSING_IMAGES[@]+"${MISSING_IMAGES[@]}"})"
   jq -nc \
     --arg status "$status" \
     --arg current_revision "$cur" \
@@ -80,6 +110,12 @@ emit_json() {
     --argjson actions_executed "$executed_json" \
     --argjson bot_restart_scheduled "$bot_restart" \
     --argjson health_ok "$health_ok" \
+    --argjson hub_images_changed "$HUB_IMAGES_CHANGED" \
+    --argjson toolchains_changed "$TOOLCHAINS_CHANGED" \
+    --argjson compose_or_locks_changed "$COMPOSE_OR_LOCKS_CHANGED" \
+    --argjson spoke_gitops_changed "$SPOKE_GITOPS_CHANGED" \
+    --argjson tier_d_files "$tier_d_json" \
+    --argjson missing_images "$missing_json" \
     --arg detail "$detail" \
     '{
       status: $status,
@@ -96,6 +132,13 @@ emit_json() {
       actions_executed: $actions_executed,
       bot_restart_scheduled: $bot_restart_scheduled,
       health_ok: $health_ok,
+      hub_images_changed: $hub_images_changed,
+      toolchains_changed: $toolchains_changed,
+      compose_or_locks_changed: $compose_or_locks_changed,
+      spoke_gitops_changed: $spoke_gitops_changed,
+      tier_d_files: $tier_d_files,
+      missing_images: $missing_images,
+      requires_operator_approval: (($tier_d_files | length) > 0),
       detail: $detail
     }'
 }
@@ -110,68 +153,107 @@ add_unique() {
   arr_ref+=("$val")
 }
 
+reset_classification() {
+  CHANGED_FILES=()
+  HUB_CONFIG_SERVICES=()
+  SYNC_ONLY_FILES=()
+  BLOCKED_FILES=()
+  BLOCKED_REASONS=()
+  TIER_D_FILES=()
+  MISSING_IMAGES=()
+  ACTIONS_PLANNED=()
+  ACTIONS_EXECUTED=()
+  FACTORY_CHANGED="false"
+  HUB_OPS_CHANGED="false"
+  HUB_IMAGES_CHANGED="false"
+  TOOLCHAINS_CHANGED="false"
+  COMPOSE_OR_LOCKS_CHANGED="false"
+  SPOKE_GITOPS_CHANGED="false"
+}
+
+block_file() {
+  BLOCKED_FILES+=("$1")
+  add_unique BLOCKED_REASONS "$2"
+}
+
+# Mirrored 1:1 by ClassifyApplyFiles in internal/housekeeper/apply.go (parity test).
 classify_file() {
   local f="$1"
-  # 1. Explicit Tier D rules (fail closed: Hub images, Compose/lockfiles, Spoke/OS/secrets).
+  # 1. Tier E first, so fail-closed wins.
   case "$f" in
-    hub/images/*|cmd/sandbox-broker/*|cmd/sandbox-egress-proxy/*|cmd/credential-gateway/*|\
-    internal/sandboxbroker/*|internal/egressproxy/*|internal/credgateway/*|\
-    hub/sandbox/mise.toml|go.mod|go.sum)
-      BLOCKED_FILES+=("$f")
-      add_unique BLOCKED_REASONS "Hub image/supply-chain change: wait for hub-images.yml signed digest, update hub-core via SOPS on workstation, and run aitown setup --role hub."
+    secrets/examples/*) ;;
+    secrets/*|.sops.yaml|internal/secrets/*|cmd/aitown/secrets_*.go|\
+    hub/headscale/config.yaml.tmpl|hub/headscale/acl.hujson|hub/credential-gateway/routes.yaml|\
+    spoke/admission/*|spoke/policies/rbac*|spoke/policies/psa*|\
+    spoke/clusters/main/projects/*|spoke/clusters/main/root-application.yaml)
+      block_file "$f" "Secrets, auth, ACL, routes or access-control change: apply from the workstation only."
       return 0
       ;;
-    hub/compose.yaml|hub/.env.example|security/images.lock.yaml|security/artifacts.lock.yaml)
-      BLOCKED_FILES+=("$f")
-      add_unique BLOCKED_REASONS "Compose topology or lockfile change: review and apply from workstation with aitown setup --role hub."
-      return 0
-      ;;
-    spoke/*|terraform/*|secrets/*|ansible/spoke.yml|ansible/roles/k3s/*|ansible/roles/spoke_ops/*|\
-    ansible/roles/nftables/*|ansible/roles/tailscale/*|ansible/roles/docker_gvisor/*|\
-    ansible/roles/base/*|ansible/hub.yml|ansible/group_vars/*|bootstrap/*)
-      BLOCKED_FILES+=("$f")
-      add_unique BLOCKED_REASONS "Spoke GitOps, host OS/firewall, or secrets change: apply from workstation (aitown gitops publish / setup / secrets apply)."
+    terraform/*|bootstrap/*|ansible/spoke.yml|ansible/hub.yml|ansible/roles/base/*|ansible/roles/nftables/*|\
+    ansible/roles/tailscale/*|ansible/roles/docker_gvisor/*|ansible/roles/k3s/*|ansible/roles/spoke_ops/*|\
+    ansible/group_vars/*)
+      block_file "$f" "Host OS, firewall, network or cluster bootstrap change (lockout risk): apply from the workstation only."
       return 0
       ;;
   esac
 
-  # 2. Tier B explicit allowlist for bind-mounted Hub configs.
-  case "$f" in
-    hub/sandbox/egress-allowlist.yaml) add_unique HUB_CONFIG_SERVICES "sandbox-egress-proxy"; return 0 ;;
-    hub/hermes/egress-allowlist.yaml) add_unique HUB_CONFIG_SERVICES "hermes-egress-proxy"; return 0 ;;
-    hub/credential-gateway/routes.yaml) add_unique HUB_CONFIG_SERVICES "credential-gateway"; return 0 ;;
-    hub/caddy/Caddyfile) add_unique HUB_CONFIG_SERVICES "caddy"; return 0 ;;
-    hub/headscale/acl.hujson) add_unique HUB_CONFIG_SERVICES "headscale"; return 0 ;;
-    hub/monitoring/vmagent-scrape.yml) add_unique HUB_CONFIG_SERVICES "vmagent"; return 0 ;;
-    hub/komodo/resources.toml) add_unique HUB_CONFIG_SERVICES "komodo-core"; return 0 ;;
-    hub/*)
-      BLOCKED_FILES+=("$f")
-      add_unique BLOCKED_REASONS "Unallowlisted hub/ file: review and apply manually from workstation with aitown setup --role hub."
-      return 0
-      ;;
-  esac
-
-  # 3. Tier 0 sync-only paths (must precede factory/* so tests/evals/omp overlay do not restart Hermes).
+  # 2. Tier 0 sync-only paths (precede factory/* and spoke/*).
   case "$f" in
     docs/*|factory/tests/*|factory/evals/*|factory/config/housekeeper-omp.yaml|\
-    tests/*|.github/*|scripts/*|templates/*|\
-    README.md|README.pt-BR.md|AGENTS.md|CONTRIBUTING.md|Makefile|\
+    tests/*|.github/*|scripts/*|templates/*|secrets/examples/*|spoke/tests/*|\
+    README.md|README.pt-BR.md|AGENTS.md|CONTRIBUTING.md|CHANGELOG.md|Makefile|\
     .gitignore|.yamllint.yml|.trivyignore.yaml|.mise.toml|.sops.yaml.example|LICENSE)
       SYNC_ONLY_FILES+=("$f")
       return 0
       ;;
   esac
 
-  # 4. Tier A Factory runtime (converged via hermes-bootstrap + hermes recreate).
+  # 3. Tier D: infra and supply chain, operator only.
+  case "$f" in
+    hub/images/*|cmd/sandbox-broker/*|cmd/sandbox-egress-proxy/*|cmd/credential-gateway/*|\
+    internal/sandboxbroker/*|internal/egressproxy/*|internal/credgateway/*|\
+    hub/sandbox/mise.toml|go.mod|go.sum)
+      TIER_D_FILES+=("$f")
+      HUB_IMAGES_CHANGED="true"
+      case "$f" in
+        hub/sandbox/mise.toml|hub/images/sandbox-base/*) TOOLCHAINS_CHANGED="true" ;;
+      esac
+      return 0
+      ;;
+    hub/compose.yaml|hub/.env.example|security/images.lock.yaml|security/artifacts.lock.yaml)
+      TIER_D_FILES+=("$f")
+      COMPOSE_OR_LOCKS_CHANGED="true"
+      if [[ "$f" == "security/artifacts.lock.yaml" ]]; then
+        HUB_OPS_CHANGED="true" # the pinned host binaries are installed by ansible hub_ops
+      fi
+      return 0
+      ;;
+    spoke/*)
+      TIER_D_FILES+=("$f")
+      SPOKE_GITOPS_CHANGED="true"
+      return 0
+      ;;
+  esac
+
+  # 4. Tier B explicit allowlist for bind-mounted Hub configs; any other hub/ file is blocked.
+  case "$f" in
+    hub/sandbox/egress-allowlist.yaml) add_unique HUB_CONFIG_SERVICES "sandbox-egress-proxy"; return 0 ;;
+    hub/hermes/egress-allowlist.yaml) add_unique HUB_CONFIG_SERVICES "hermes-egress-proxy"; return 0 ;;
+    hub/caddy/Caddyfile) add_unique HUB_CONFIG_SERVICES "caddy"; return 0 ;;
+    hub/monitoring/vmagent-scrape.yml) add_unique HUB_CONFIG_SERVICES "vmagent"; return 0 ;;
+    hub/komodo/resources.toml) add_unique HUB_CONFIG_SERVICES "komodo-core"; return 0 ;;
+    hub/*)
+      block_file "$f" "Unallowlisted hub/ file: review and apply manually from the workstation."
+      return 0
+      ;;
+  esac
+
+  # 5. Tier A Factory runtime, then Tier C Hub ops / CLI.
   case "$f" in
     factory/*)
       FACTORY_CHANGED="true"
       return 0
       ;;
-  esac
-
-  # 5. Tier C Hub ops / Housekeeper CLI & units (internal/* excludes Tier D packages already caught above).
-  case "$f" in
     cmd/aitown/*|skills/*|ansible/roles/hub_ops/*|internal/*)
       HUB_OPS_CHANGED="true"
       return 0
@@ -179,8 +261,7 @@ classify_file() {
   esac
 
   # 6. Catch-all fail closed for unrecognized paths.
-  BLOCKED_FILES+=("$f")
-  add_unique BLOCKED_REASONS "Unrecognized repository path requires manual review and workstation deployment."
+  block_file "$f" "Unrecognized repository path requires manual review and workstation deployment."
 }
 
 sync_hk_mirror_best_effort() {
@@ -205,6 +286,76 @@ sync_hk_mirror_best_effort() {
   ) || echo "warning: failed to fast-forward aitown-hk mirror" >&2
 }
 
+# Tier D is for a human operator only: not a socket request, and reached through sudo. systemd units
+# (aitown-hk-ops execs this script as root) never carry SUDO_USER, and aitown-hk has no sudo.
+tier_d_allowed() {
+  [[ "$APPROVER_APPROVED" == "true" ]] && return 0 # set only by request_approval after a verified tap
+  [[ "$VIA_STDIO" == "false" && -n "${SUDO_USER:-}" && "${SUDO_USER}" != "$HK_USER" ]]
+}
+
+emit_waiting_ci() {
+  emit_json "waiting_ci" "$1" "$2" "$FACTORY_CHANGED" "$HUB_OPS_CHANGED" false false \
+    "Waiting for hub-images.yml to publish the signed images of ${2:0:7}. Nothing was modified."
+}
+
+# Fills MISSING_IMAGES when CI has not published every image yet; any other failure is fatal.
+sync_hub_images() {
+  local rev="$1" out status
+  shift
+  out="$(/usr/local/bin/aitown setup hub-images-sync --rev "$rev" --hub-env "${OPT_REPO}/hub/.env" \
+    --images-env "$IMAGES_ENV_FILE" "$@" --json)" ||
+    die "hub image verification failed for ${rev:0:7} (registry or cosign error, see journal); nothing was modified"
+  status="$(jq -r '.status' <<<"$out")"
+  case "$status" in
+    synced|verified) ;;
+    waiting_ci)
+      mapfile -t MISSING_IMAGES < <(jq -r '.missing[]?' <<<"$out")
+      [[ ${#MISSING_IMAGES[@]} -gt 0 ]] || die "hub-images-sync reported waiting_ci without missing images"
+      ;;
+    *) die "unexpected hub-images-sync status: ${status}" ;;
+  esac
+}
+
+# Extracts the target commit into TMP_STAGE and requires a clean static audit of it.
+preflight_audit() {
+  local rev="$1" out
+  TMP_STAGE="$(mktemp -d /tmp/aitown-hk-apply-stage.XXXXXX)"
+  /usr/bin/git -c "safe.directory=${DEPLOY_REPO}" -c "tar.umask=0022" -C "$DEPLOY_REPO" archive --format=tar "$rev" \
+    | tar -x --no-same-owner -C "$TMP_STAGE" >&2
+  out="$(cd "$TMP_STAGE" && /usr/local/bin/aitown security audit --static --json)" || true
+  if ! jq -e '.status == "success" and .failed == 0' >/dev/null 2>&1 <<<"$out"; then
+    printf '%s\n' "$out" >&2
+    die "pre-flight security audit --static failed for ${rev:0:7}; nothing was modified"
+  fi
+}
+
+reprobe_capabilities() {
+  if /usr/bin/docker exec -i aitown-hermes python3 -c '
+import sys
+sys.path.append("/opt/aitown/factory/plugin")
+import boards, project_contract
+project_contract.probe_executor_capabilities(boards.FactoryContext())
+' >&2; then
+    ACTIONS_EXECUTED+=("reprobed executor capabilities")
+  else
+    echo "warning: capability reprobe skipped (Hermes not ready)" >&2
+    ACTIONS_EXECUTED+=("capability reprobe skipped (Hermes not ready)")
+  fi
+}
+
+# The token travels only through the environment and a gh credential helper, never argv or stdout.
+publish_spoke_gitops() {
+  local url="$1" branch="$2" token="$3" domain="$4" internal_domain="$5" out
+  printf '[credential "https://github.com"]\n\thelper = !/usr/local/bin/gh auth git-credential\n' >"${TMP_HOME}/.gitconfig"
+  out="$(
+    cd "$TMP_STAGE" || exit 1
+    export HOME="$TMP_HOME" GH_TOKEN="$token" GIT_TERMINAL_PROMPT=0
+    /usr/local/bin/aitown gitops publish --repo-url "$url" --branch "$branch" \
+      --domain "$domain" --internal-domain "$internal_domain" --json
+  )" || die "Spoke GitOps publish failed (see journal)"
+  printf '%s\n' "$out" >&2
+}
+
 check_health() {
   local out
   out="$(/usr/local/sbin/aitown-hk-inspect health 2>&2 || true)"
@@ -218,8 +369,196 @@ check_health() {
   fi
 }
 
+# Uses run_action's gitops_* and domain locals. Returns 1 when the publisher is not configured.
+load_gitops_env() {
+  gitops_url="$(read_env_value GITOPS_REPO_URL "$GITOPS_ENV_FILE")"
+  gitops_branch="$(read_env_value GITOPS_BRANCH "$GITOPS_ENV_FILE")"
+  gitops_branch="${gitops_branch:-main}"
+  gitops_token="$(read_env_value GITOPS_GH_TOKEN "$GITOPS_ENV_FILE")"
+  domain="$(read_env_value DOMAIN "${OPT_REPO}/hub/.env")"
+  internal_domain="$(read_env_value INTERNAL_DOMAIN "${OPT_REPO}/hub/.env")"
+  [[ -n "$gitops_url" && -n "$gitops_token" && -n "$domain" ]]
+}
+
+# Root's own conversation with the approver bot: drain, send, wait for the tap. The token travels to curl on
+# stdin; token and nonce never reach argv, stdout (only the verdict is printed) or stderr.
+# Exit: 0 verdict printed (approve|deny|expired), 3 approver not usable, 1 Telegram failure.
+APPROVER_PY='
+import hmac, html, json, os, re, subprocess, sys, time
+
+def fail(code, msg):
+    print(msg, file=sys.stderr)
+    sys.exit(code)
+
+def env_file(path):
+    out = {}
+    try:
+        with open(path) as fh:
+            for line in fh:
+                key, sep, val = line.strip().partition("=")
+                if sep and not key.startswith("#"):
+                    if len(val) >= 2 and val[0] == val[-1] and val[0] in "\"\x27":
+                        val = val[1:-1]
+                    out[key] = val
+    except OSError:
+        pass
+    return out
+
+mode, approver_env, hk_env, stamp = sys.argv[1:5]
+cfg = env_file(approver_env)
+token = cfg.get("APPROVER_TELEGRAM_BOT_TOKEN", "")
+chat = cfg.get("APPROVER_TELEGRAM_CHAT_ID", "")
+allowed = {u.strip() for u in cfg.get("APPROVER_TELEGRAM_ALLOWED_USERS", "").split(",") if u.strip().isdigit()}
+if not re.fullmatch(r"[0-9]+:[A-Za-z0-9_-]+", token) or not re.fullmatch(r"-?[0-9]+", chat) or not allowed:
+    fail(3, "approver bot not configured")
+if token == env_file(hk_env).get("TELEGRAM_BOT_TOKEN"):
+    fail(3, "approver bot token must differ from the Housekeeper bot token")
+if mode == "check":
+    sys.exit(0)
+
+base = os.environ.get("AITOWN_TELEGRAM_API_BASE", "https://api.telegram.org")
+
+def quoted(value):
+    return "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+
+def api(method, payload, max_time=15):
+    config = "\n".join(["url = " + quoted(base + "/bot" + token + "/" + method),
+                        "header = \"Content-Type: application/json\"",
+                        "data = " + quoted(json.dumps(payload)), ""])
+    proc = subprocess.run(["curl", "-sS", "--max-time", str(max_time), "--config", "-"],
+                          input=config, capture_output=True, text=True)
+    try:
+        body = json.loads(proc.stdout)
+    except ValueError:
+        fail(1, "telegram " + method + " failed (curl exit " + str(proc.returncode) + ")")
+    if not body.get("ok"):
+        fail(1, "telegram " + method + " was rejected")
+    return body.get("result")
+
+rev, subject = sys.argv[5], sys.argv[6]
+files = sys.stdin.read().splitlines()
+try:
+    timeout = int(os.environ.get("AITOWN_APPROVAL_TIMEOUT_SECONDS", "120"))
+except ValueError:
+    timeout = 120
+
+last = api("getUpdates", {"offset": -1, "timeout": 0})
+offset = last[-1]["update_id"] + 1 if last else 0
+nonce = subprocess.run(["openssl", "rand", "-hex", "12"], capture_output=True, text=True, check=True).stdout.strip()
+if not re.fullmatch(r"[0-9a-f]{24}", nonce):
+    fail(1, "nonce generation failed")
+
+listed = "\n".join("- <code>" + html.escape(f[:120]) + "</code>" for f in files[:20])
+if len(files) > 20:
+    listed += "\n- e mais " + str(len(files) - 20)
+text = ("\U0001F510 <b>Aprovar Faixa D no Hub?</b>\n<code>" + rev[:7] + "</code> " + html.escape(subject[:200])
+        + "\n\n" + listed + "\n\nExpira em " + str(timeout) + " segundos.")
+keyboard = [[{"text": "\u2705 Autorizar Faixa D (" + rev[:7] + ")", "callback_data": "approve:" + nonce}],
+            [{"text": "\u274C Recusar", "callback_data": "deny:" + nonce}]]
+message = api("sendMessage", {"chat_id": chat, "text": text, "parse_mode": "HTML",
+                              "reply_markup": {"inline_keyboard": keyboard}})
+with open(stamp, "w") as fh:
+    fh.write(str(int(time.time())) + "\n")
+
+def clear_buttons():
+    api("editMessageReplyMarkup", {"chat_id": chat, "message_id": message["message_id"],
+                                   "reply_markup": {"inline_keyboard": []}})
+
+deadline = time.monotonic() + timeout
+while True:
+    left = deadline - time.monotonic()
+    if left <= 0:
+        break
+    poll = min(15, max(1, int(left)))
+    updates = api("getUpdates", {"offset": offset, "timeout": poll, "allowed_updates": ["callback_query"]}, poll + 10)
+    if not updates:
+        time.sleep(min(1, left))
+    for upd in updates:
+        offset = upd["update_id"] + 1
+        cb = upd.get("callback_query") or {}
+        sender = str((cb.get("from") or {}).get("id"))
+        where = str(((cb.get("message") or {}).get("chat") or {}).get("id"))
+        if sender not in allowed or where != chat or time.monotonic() > deadline:
+            continue
+        data = str(cb.get("data", "")).encode()
+        for verdict in ("approve", "deny"):
+            if hmac.compare_digest(data, (verdict + ":" + nonce).encode()):
+                api("answerCallbackQuery", {"callback_query_id": cb["id"]})
+                clear_buttons()
+                api("getUpdates", {"offset": offset, "timeout": 0})  # consume the tap
+                print(verdict)
+                sys.exit(0)
+clear_buttons()
+print("expired")
+'
+
+approver_bot() {
+  local mode="$1"
+  shift
+  python3 -I -c "$APPROVER_PY" "$mode" "$APPROVER_ENV_FILE" "$HK_ENV_FILE" "$LAST_CHALLENGE_FILE" "$@"
+}
+
+seconds_since() {
+  local ts
+  ts="$(tr -d '[:space:]' < "$1" 2>/dev/null || true)"
+  [[ "$ts" =~ ^[0-9]+$ ]] && (($(date +%s) >= ts)) && echo $(($(date +%s) - ts))
+}
+
+# Called by run_action (lock held, diff classified, Tier D present, no Tier E). Sets APPROVER_APPROVED on a
+# verified tap for this exact revision; otherwise emits the JSON outcome and nothing is modified.
+request_approval() {
+  local rev="$1" cur="$2" age subject verdict
+  answer() {
+    emit_json "$1" "$cur" "$rev" "$FACTORY_CHANGED" "$HUB_OPS_CHANGED" false false "$2"
+  }
+  if ! approver_bot check 2>/dev/null; then
+    answer "approval_required" "Phone approval is not usable: ${APPROVER_ENV_FILE} needs its own bot token, chat id and allowed users. Use aitown housekeeper apply from the workstation."
+    return 0
+  fi
+  local file
+  for file in "$LAST_CHALLENGE_FILE" "$LAST_TS_FILE"; do
+    age="$(seconds_since "$file" || true)"
+    if [[ -n "$age" ]] && ((age < COOLDOWN_SECONDS)); then
+      answer "cooldown" "Cooldown active: wait $((COOLDOWN_SECONDS - age))s before requesting approval."
+      return 0
+    fi
+  done
+  if [[ "$HUB_IMAGES_CHANGED" == "true" ]]; then
+    sync_hub_images "$rev" --check-only
+    if [[ ${#MISSING_IMAGES[@]} -gt 0 ]]; then
+      emit_waiting_ci "$cur" "$rev"
+      return 0
+    fi
+  fi
+  if [[ "$SPOKE_GITOPS_CHANGED" == "true" ]] && ! load_gitops_env; then
+    answer "blocked" "Spoke GitOps publish needs ${GITOPS_ENV_FILE} and DOMAIN in hub/.env. Nothing was modified."
+    return 0
+  fi
+  subject="$(/usr/bin/git -c "safe.directory=${DEPLOY_REPO}" -C "$DEPLOY_REPO" log -1 --format=%s "$rev")"
+  verdict="$(printf '%s\n' "${TIER_D_FILES[@]}" | approver_bot request "$rev" "$subject")" ||
+    die "could not request approval through the approver bot (see journal); nothing was modified"
+  case "$verdict" in
+    approve) ;;
+    deny)
+      answer "denied" "The operator denied the Tier D rollout. Nothing was modified."
+      return 0
+      ;;
+    *)
+      answer "approval_expired" "No approval within the window. Nothing was modified."
+      return 0
+      ;;
+  esac
+  /usr/bin/git "${git_auth[@]}" -C "$DEPLOY_REPO" fetch --prune origin main >&2
+  if [[ "$(/usr/bin/git -c "safe.directory=${DEPLOY_REPO}" -C "$DEPLOY_REPO" rev-parse origin/main)" != "$rev" ]]; then
+    answer "approval_required" "origin/main moved while waiting for approval; plan again. Nothing was modified."
+    return 0
+  fi
+  APPROVER_APPROVED="true"
+}
+
 run_action() {
-  local action="$1"
+  local action="$1" requested_rev="${2:-}"
+  local repo_slug="" gitops_url="" gitops_branch="" gitops_token="" domain="" internal_domain=""
   local REPO_URL GH_TOKEN_VAL CURRENT_REV TARGET_REV
   REPO_URL="$(read_env_value HOUSEKEEPER_REPO_URL)"
   GH_TOKEN_VAL="$(read_env_value HOUSEKEEPER_GH_TOKEN)"
@@ -238,22 +577,14 @@ run_action() {
     exit 1
   fi
 
-  CHANGED_FILES=()
-  HUB_CONFIG_SERVICES=()
-  SYNC_ONLY_FILES=()
-  BLOCKED_FILES=()
-  BLOCKED_REASONS=()
-  ACTIONS_PLANNED=()
-  ACTIONS_EXECUTED=()
-  FACTORY_CHANGED="false"
-  HUB_OPS_CHANGED="false"
+  reset_classification
 
   install -d -m 0700 -o root -g root "$STATE_DIR"
   TMP_HOME="$(mktemp -d /tmp/aitown-hk-apply-home.XXXXXX)"
   TMP_ANSIBLE="$(mktemp -d /tmp/aitown-hk-apply-ansible.XXXXXX)"
   chmod 0700 "$TMP_HOME" "$TMP_ANSIBLE"
 
-  if [[ "$action" == "apply" ]]; then
+  if [[ "$action" == "apply" || "$action" == "apply-with-approval" ]]; then
     exec 9>"$LOCK_FILE"
     if ! flock -n 9; then
       echo "error: another apply is already running"
@@ -289,6 +620,12 @@ run_action() {
     exit 1
   fi
 
+  if [[ -n "$requested_rev" && "$requested_rev" != "$TARGET_REV" ]]; then
+    emit_json "approval_required" "$CURRENT_REV" "$TARGET_REV" false false false false \
+      "origin/main is no longer ${requested_rev:0:7}; plan again. Nothing was modified."
+    return 0
+  fi
+
   if [[ "$CURRENT_REV" == "$TARGET_REV" ]]; then
     if [[ "$action" == "apply" ]]; then
       sync_hk_mirror_best_effort
@@ -312,30 +649,66 @@ run_action() {
     classify_file "$f"
   done <<< "$diff_out"
 
-  if [[ ${#BLOCKED_FILES[@]} -eq 0 ]]; then
-    ACTIONS_PLANNED+=("sync /opt/aitown to ${TARGET_REV:0:7}")
-    if [[ "$FACTORY_CHANGED" == "true" ]]; then
-      ACTIONS_PLANNED+=("recreate hermes-bootstrap, recreate hermes, run install_profiles.py check")
-    fi
-    local svc
-    for svc in ${HUB_CONFIG_SERVICES[@]+"${HUB_CONFIG_SERVICES[@]}"}; do
-      ACTIONS_PLANNED+=("recreate ${svc}")
-    done
-    if [[ "$HUB_OPS_CHANGED" == "true" ]]; then
-      ACTIONS_PLANNED+=("run ansible hub_ops and schedule delayed bot restart")
-    fi
-    ACTIONS_PLANNED+=("fast-forward aitown-hk mirror and verify Hub health")
-  fi
-
   if [[ ${#BLOCKED_FILES[@]} -gt 0 ]]; then
     emit_json "blocked" "$CURRENT_REV" "$TARGET_REV" "$FACTORY_CHANGED" "$HUB_OPS_CHANGED" false false \
-      "Blocked: change includes Tier D files requiring workstation/CI deployment (see blocked_reasons)."
+      "Blocked: change includes Tier E files that are workstation-only (see blocked_reasons)."
     return 0
   fi
 
+  ACTIONS_PLANNED+=("sync /opt/aitown to ${TARGET_REV:0:7}")
+  if [[ ${#TIER_D_FILES[@]} -gt 0 ]]; then
+    ACTIONS_PLANNED+=("pre-flight static security audit of the target tree")
+  fi
+  if [[ "$HUB_IMAGES_CHANGED" == "true" || "$COMPOSE_OR_LOCKS_CHANGED" == "true" ]]; then
+    ACTIONS_PLANNED+=("pull verified Hub images and run docker compose up -d")
+  fi
+  if [[ "$TOOLCHAINS_CHANGED" == "true" ]]; then
+    ACTIONS_PLANNED+=("sync sandbox toolchains and reprobe executor capabilities")
+  fi
+  if [[ "$FACTORY_CHANGED" == "true" ]]; then
+    ACTIONS_PLANNED+=("recreate hermes-bootstrap, recreate hermes, run install_profiles.py check")
+  fi
+  local svc
+  for svc in ${HUB_CONFIG_SERVICES[@]+"${HUB_CONFIG_SERVICES[@]}"}; do
+    ACTIONS_PLANNED+=("recreate ${svc}")
+  done
+  if [[ "$HUB_OPS_CHANGED" == "true" ]]; then
+    ACTIONS_PLANNED+=("run ansible hub_ops and schedule delayed bot restart")
+  fi
+  if [[ "$SPOKE_GITOPS_CHANGED" == "true" ]]; then
+    ACTIONS_PLANNED+=("publish the private Spoke GitOps overlay and check spoke-health")
+  fi
+  ACTIONS_PLANNED+=("fast-forward aitown-hk mirror and verify Hub health")
+
   if [[ "$action" == "plan" ]]; then
-    emit_json "planned" "$CURRENT_REV" "$TARGET_REV" "$FACTORY_CHANGED" "$HUB_OPS_CHANGED" false false \
-      "Ready to apply ${#CHANGED_FILES[@]} changed file(s) from ${CURRENT_REV:0:7} to ${TARGET_REV:0:7}."
+    if [[ "$HUB_IMAGES_CHANGED" == "true" ]]; then
+      sync_hub_images "$TARGET_REV" --check-only
+      if [[ ${#MISSING_IMAGES[@]} -gt 0 ]]; then
+        emit_waiting_ci "$CURRENT_REV" "$TARGET_REV"
+        return 0
+      fi
+    fi
+    local plan_detail="Ready to apply ${#CHANGED_FILES[@]} changed file(s) from ${CURRENT_REV:0:7} to ${TARGET_REV:0:7}."
+    if [[ ${#TIER_D_FILES[@]} -gt 0 ]]; then
+      plan_detail="${plan_detail} Tier D: only an operator can apply it (aitown housekeeper apply from the workstation, or sudo aitown-hk-apply apply over SSH)."
+    fi
+    emit_json "planned" "$CURRENT_REV" "$TARGET_REV" "$FACTORY_CHANGED" "$HUB_OPS_CHANGED" false false "$plan_detail"
+    return 0
+  fi
+
+  if [[ "$action" == "apply-with-approval" ]]; then
+    if [[ ${#TIER_D_FILES[@]} -eq 0 ]]; then
+      emit_json "planned" "$CURRENT_REV" "$TARGET_REV" "$FACTORY_CHANGED" "$HUB_OPS_CHANGED" false false \
+        "No Tier D change: apply needs no approval."
+      return 0
+    fi
+    request_approval "$TARGET_REV" "$CURRENT_REV"
+    [[ "$APPROVER_APPROVED" == "true" ]] || return 0
+  fi
+
+  if [[ ${#TIER_D_FILES[@]} -gt 0 ]] && ! tier_d_allowed; then
+    emit_json "approval_required" "$CURRENT_REV" "$TARGET_REV" "$FACTORY_CHANGED" "$HUB_OPS_CHANGED" false false \
+      "Tier D change: nothing was modified. An operator must run it: aitown housekeeper apply from the workstation, or sudo aitown-hk-apply apply over SSH."
     return 0
   fi
 
@@ -354,6 +727,27 @@ run_action() {
     fi
   fi
 
+  if [[ ${#TIER_D_FILES[@]} -gt 0 ]]; then
+    # Every Tier D precondition is checked before /opt/aitown is touched.
+    if [[ "$SPOKE_GITOPS_CHANGED" == "true" ]]; then
+      if ! load_gitops_env; then
+        emit_json "blocked" "$CURRENT_REV" "$TARGET_REV" "$FACTORY_CHANGED" "$HUB_OPS_CHANGED" false false \
+          "Spoke GitOps publish needs ${GITOPS_ENV_FILE} (GITOPS_REPO_URL, GITOPS_GH_TOKEN) and DOMAIN in hub/.env. Run aitown secrets apply for hub-gitops-publisher, or aitown gitops publish from the workstation. Nothing was modified."
+        return 0
+      fi
+    fi
+    preflight_audit "$TARGET_REV"
+    if [[ "$HUB_IMAGES_CHANGED" == "true" ]]; then
+      sync_hub_images "$TARGET_REV"
+      if [[ ${#MISSING_IMAGES[@]} -gt 0 ]]; then
+        emit_waiting_ci "$CURRENT_REV" "$TARGET_REV"
+        return 0
+      fi
+      ACTIONS_EXECUTED+=("verified and recorded Hub image digests")
+    fi
+    REVERT_REV="$CURRENT_REV"
+  fi
+
   # 1. Sync /opt/aitown from the verified root-owned clone (committed tree only).
   /usr/bin/git -c "safe.directory=${DEPLOY_REPO}" -c "tar.umask=0022" -C "$DEPLOY_REPO" archive --format=tar "$TARGET_REV" \
     | tar -x --no-same-owner --no-overwrite-dir -C "$OPT_REPO" >&2
@@ -364,9 +758,34 @@ run_action() {
   mv -f "$rev_tmp" "$REV_FILE"
   ACTIONS_EXECUTED+=("synced /opt/aitown to ${TARGET_REV:0:7}")
 
+  local -a COMPOSE_ENV_ARGS=(--env-file "${OPT_REPO}/hub/.env")
+  if [[ -r "$IMAGES_ENV_FILE" ]]; then
+    COMPOSE_ENV_ARGS+=(--env-file "$IMAGES_ENV_FILE")
+  fi
+  local -a make_env=(
+    "AITOWN_ENV_FILE=${OPT_REPO}/hub/.env"
+    "AITOWN_IMAGES_ENV_FILE=${IMAGES_ENV_FILE}"
+  )
+
+  # Tier D: Hub images, Compose and lockfiles.
+  if [[ "$HUB_IMAGES_CHANGED" == "true" || "$COMPOSE_OR_LOCKS_CHANGED" == "true" ]]; then
+    repo_slug="$(read_env_value AITOWN_REPOSITORY "${OPT_REPO}/hub/.env")"
+    [[ -n "$repo_slug" ]] || die "AITOWN_REPOSITORY missing in ${OPT_REPO}/hub/.env"
+    DOCKER_CONFIG="${DOCKER_CONFIG:-/root/.docker}" /usr/bin/make -C "$OPT_REPO" hub-images-pull \
+      "AITOWN_REPOSITORY=${repo_slug}" "${make_env[@]}" >&2 || die "hub-images-pull failed (see journal)"
+    /usr/bin/docker compose "${COMPOSE_ENV_ARGS[@]}" -f "${OPT_REPO}/hub/compose.yaml" \
+      up -d --no-build --pull never >&2 || die "docker compose up failed (see journal)"
+    ACTIONS_EXECUTED+=("pulled verified Hub images and ran docker compose up -d")
+  fi
+  if [[ "$TOOLCHAINS_CHANGED" == "true" ]]; then
+    /usr/bin/make -C "$OPT_REPO" hub-toolchains-sync "${make_env[@]}" >&2 || die "hub-toolchains-sync failed (see journal)"
+    ACTIONS_EXECUTED+=("synced sandbox toolchains")
+    reprobe_capabilities
+  fi
+
   # 2. Tier A: Factory runtime convergence.
   if [[ "$FACTORY_CHANGED" == "true" ]]; then
-    /usr/bin/docker compose --env-file "${OPT_REPO}/hub/.env" -f "${OPT_REPO}/hub/compose.yaml" \
+    /usr/bin/docker compose "${COMPOSE_ENV_ARGS[@]}" -f "${OPT_REPO}/hub/compose.yaml" \
       up -d --no-build --pull never --force-recreate --no-deps hermes-bootstrap >&2
     local rc
     rc="$(/usr/bin/docker wait aitown-hermes-bootstrap)"
@@ -375,7 +794,7 @@ run_action() {
       echo "error: hermes-bootstrap exited with status ${rc}"
       exit 1
     fi
-    /usr/bin/docker compose --env-file "${OPT_REPO}/hub/.env" -f "${OPT_REPO}/hub/compose.yaml" \
+    /usr/bin/docker compose "${COMPOSE_ENV_ARGS[@]}" -f "${OPT_REPO}/hub/compose.yaml" \
       up -d --no-build --pull never --force-recreate --no-deps hermes >&2
     sleep 3
     /usr/bin/docker exec aitown-hermes python3 /opt/aitown/factory/scripts/install_profiles.py check --hermes-home /var/lib/aitown/hermes-home >&2
@@ -385,7 +804,7 @@ run_action() {
   # 3. Tier B: Bind-mounted Hub configs.
   local svc
   for svc in ${HUB_CONFIG_SERVICES[@]+"${HUB_CONFIG_SERVICES[@]}"}; do
-    /usr/bin/docker compose --env-file "${OPT_REPO}/hub/.env" -f "${OPT_REPO}/hub/compose.yaml" \
+    /usr/bin/docker compose "${COMPOSE_ENV_ARGS[@]}" -f "${OPT_REPO}/hub/compose.yaml" \
       up -d --no-build --pull never --force-recreate --no-deps "$svc" >&2
     ACTIONS_EXECUTED+=("recreated ${svc}")
   done
@@ -399,6 +818,22 @@ run_action() {
     bot_restart="true"
   fi
 
+  # Tier D: Spoke GitOps overlay, rendered from the exact target tree (never /opt/aitown leftovers).
+  local spoke_ok="true"
+  if [[ "$SPOKE_GITOPS_CHANGED" == "true" ]]; then
+    publish_spoke_gitops "$gitops_url" "$gitops_branch" "$gitops_token" "$domain" "$internal_domain"
+    ACTIONS_EXECUTED+=("published Spoke GitOps overlay")
+    local spoke_out
+    spoke_out="$(/usr/local/sbin/aitown-hk-inspect spoke-health 2>&2 || echo spoke-probe=false)"
+    if grep -q '=false$' <<<"$spoke_out"; then
+      spoke_ok="false"
+      ACTIONS_EXECUTED+=("spoke-health reported a failing probe")
+    else
+      ACTIONS_EXECUTED+=("checked spoke-health")
+    fi
+  fi
+  REVERT_REV=""
+
   # 5. Best-effort fast-forward of the aitown-hk mirror so interactive shell sees new skills/overlay.
   sync_hk_mirror_best_effort
   ACTIONS_EXECUTED+=("checked aitown-hk mirror fast-forward")
@@ -406,6 +841,9 @@ run_action() {
   # 6. Post-apply health verification and cooldown timestamp.
   local health_ok
   health_ok="$(check_health)"
+  if [[ "$spoke_ok" != "true" ]]; then
+    health_ok="false"
+  fi
   printf '%s\n' "$(date +%s)" > "$LAST_TS_FILE"
 
   local detail="Applied ${CURRENT_REV:0:7} -> ${TARGET_REV:0:7} (${#CHANGED_FILES[@]} file(s), health_ok=${health_ok})."
@@ -427,28 +865,35 @@ run_action() {
 dispatch() {
   local action="${1:-}"
   shift || true
-  if [[ $# -ne 0 ]]; then
-    echo "error: apply accepts no extra arguments"
-    exit 2
-  fi
   case "$action" in
     plan|apply)
+      [[ $# -eq 0 ]] || { echo "error: apply accepts no extra arguments"; exit 2; }
       run_action "$action"
       ;;
+    apply-with-approval)
+      [[ $# -eq 1 && "$1" =~ ^[0-9a-f]{40}$ ]] || { echo "error: apply-with-approval requires a 40-hex revision"; exit 2; }
+      run_action apply-with-approval "$1"
+      ;;
     *)
-      echo "error: unsupported apply command (allowed: plan, apply)"
+      echo "error: unsupported apply command (allowed: plan, apply, apply-with-approval <rev>)"
       exit 2
       ;;
   esac
 }
 
+# Sourced by tests to exercise classify_file.
+if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then
+  return 0
+fi
+
 if [[ "${1:-}" == "--stdio" ]]; then
+  VIA_STDIO="true"
   line=""
-  IFS= read -r -t 5 -n 64 line || { echo "error: empty or timed-out request"; exit 2; }
+  IFS= read -r -t 5 -n 256 line || { echo "error: empty or timed-out request"; exit 2; }
   line="${line%$'\r'}"
   [[ -n "$line" ]] || { echo "error: empty request"; exit 2; }
   read -r -a argv <<< "$line"
-  if [[ ${#argv[@]} -ne 1 ]]; then
+  if [[ ${#argv[@]} -lt 1 || ${#argv[@]} -gt 2 ]]; then
     echo "error: invalid request length"
     exit 2
   fi

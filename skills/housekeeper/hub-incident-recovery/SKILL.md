@@ -28,7 +28,7 @@ description: "Live Hub/Spoke operational incident playbook for stopped container
   sudo docker wait aitown-hermes-bootstrap
   sudo docker compose --env-file /opt/aitown/hub/.env -f /opt/aitown/hub/compose.yaml up -d --no-build --pull never --force-recreate --no-deps hermes
   ```
-- Prefer `/apply` (Telegram) or `aitown housekeeper apply` when the fix is already merged on `origin/main` (Tier A/B/C).
+- Prefer `/apply` (Telegram) or `aitown housekeeper apply` when the fix is already merged on `origin/main` (Tier A/B/C; Tier D needs the operator from the workstation).
 
 ### 3. `aitown-sandbox-broker` Fails Spawns (Missing `aitown/sandbox-base:1.0.0`)
 - Check logs: `aitown housekeeper logs aitown-sandbox-broker --local --tail 80`
@@ -40,7 +40,7 @@ description: "Live Hub/Spoke operational incident playbook for stopped container
 
 ### 4. `aitown-credential-gateway` or Egress Proxy Errors / OOM
 - Check logs: `aitown housekeeper logs aitown-credential-gateway --local --tail 80`, `aitown-sandbox-egress-proxy`, `aitown-hermes-egress-proxy`.
-- If allowlist or routes need updating (Tier B), open a PR on `housekeeper/<slug>` and remind the operator to run `/apply` after merge. Never widen allowlists with wildcards or GitHub domains.
+- If an allowlist (Tier B) or gateway routes (Tier E) need updating, open a PR on `housekeeper/<slug>` and remind the operator to run `/apply` (allowlists) or apply from the workstation (routes) after merge. Never widen allowlists with wildcards or GitHub domains.
 
 ### 5. Spoke Probe Degraded (`spoke-tailscale`, `spoke-forgejo`, `spoke-argocd`, `spoke-grafana`)
 - Confirm from `aitown housekeeper status --local --json` which probe failed.

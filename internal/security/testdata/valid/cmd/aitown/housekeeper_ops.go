@@ -1436,10 +1436,14 @@ func hkApplyCommand() *cobra.Command {
 	)
 	c := &cobra.Command{
 		Use:   "apply",
-		Short: "Apply merged origin/main changes on the Hub (Tiers A/B/C; Tier D fails closed)",
-		Long: "Invokes the root-owned fixed-action applier (`aitown-hk-apply`) on the Hub. Fetches `origin/main` into " +
-			"an isolated root-owned clone, classifies the diff across Tiers A/B/C/0/D, refuses any Tier D change " +
-			"(Hub images, Compose/lockfiles, Spoke GitOps, secrets, host firewall/OS), and verifies Hub health.",
+		Short: "Apply merged origin/main changes on the Hub (Tiers 0/A/B/C; Tier D operator only; Tier E blocked)",
+		Long: "Invokes the root-owned fixed-action applier (`aitown-hk-apply`) on the Hub. It fetches `origin/main` into " +
+			"an isolated root-owned clone, classifies the diff and verifies Hub health. Tiers 0/A/B/C apply from anywhere. " +
+			"Tier D (Hub images, Compose/lockfiles, Spoke GitOps) applies when an operator runs this command from the " +
+			"workstation (sudo over SSH) or approves it in the dedicated approver bot (requested from the " +
+			"Telegram bot); plain socket applies answer approval_required. Tier E " +
+			"(secrets, auth, ACL, routes, host OS/firewall, unknown paths) is always blocked. waiting_ci means CI has " +
+			"not published the signed Hub images yet; nothing was modified.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx := cmd.Context()
@@ -1472,7 +1476,7 @@ func hkApplyCommand() *cobra.Command {
 			} else {
 				fmt.Fprint(cmd.OutOrStdout(), housekeeper.FormatApplyReportText(res))
 			}
-			if !preview && (res.Status == "blocked" || res.Status == "cooldown") {
+			if !preview && slices.Contains([]string{"blocked", "cooldown", "waiting_ci", "approval_required", "approval_expired", "denied"}, res.Status) {
 				return fmt.Errorf("housekeeper apply %s: %s", res.Status, res.Detail)
 			}
 			return nil
@@ -1701,8 +1705,11 @@ func hkBotCommand() *cobra.Command {
 					ApplyPlan: func(actx context.Context) (housekeeper.ApplyPlan, error) {
 						return hkOps.fetchLocalApply(actx, applySockPath, "plan")
 					},
-					ApplyExec: func(actx context.Context) (housekeeper.ApplyPlan, error) {
-						return hkOps.fetchLocalApply(actx, applySockPath, "apply")
+					ApplyExec: func(actx context.Context, expectedShort string) (housekeeper.ApplyPlan, error) {
+						return botApplyExec(actx, applySockPath, expectedShort)
+					},
+					ApplyWithApproval: func(actx context.Context, expectedShort string) (housekeeper.ApplyPlan, error) {
+						return botApplyWithApproval(actx, applySockPath, expectedShort)
 					},
 				},
 			})
@@ -1726,6 +1733,41 @@ func hkBotCommand() *cobra.Command {
 	c.Flags().BoolVar(&local, "local", false, "Run on the Hub host using LoadCredential and the read-only inspector Unix socket")
 	c.Flags().BoolVar(&dryRun, "dry-run", false, "Validate credentials, allowlist, omp availability, and commands without polling")
 	return c
+}
+
+// botApplyExec re-plans before applying: origin/main must still be the commit the operator confirmed, and a
+// Tier D change is reported without calling apply (the socket would refuse it anyway).
+func botApplyExec(ctx context.Context, sockPath, expectedShort string) (housekeeper.ApplyPlan, error) {
+	plan, err := hkOps.fetchLocalApply(ctx, sockPath, "plan")
+	if err != nil {
+		return plan, err
+	}
+	if expectedShort != "" && !strings.HasPrefix(plan.TargetRevision, expectedShort) {
+		return plan, fmt.Errorf("origin/main changed since the confirmation (%s); run /apply again", expectedShort)
+	}
+	if plan.RequiresOperatorApproval && plan.Status == "planned" {
+		plan.Status = "approval_required"
+		return plan, nil
+	}
+	return hkOps.fetchLocalApply(ctx, sockPath, "apply")
+}
+
+// applyWithApproval is a test seam.
+var applyWithApproval = housekeeper.ApplyWithApproval
+
+// botApplyWithApproval re-plans so root is only asked about the commit the operator saw.
+func botApplyWithApproval(ctx context.Context, sockPath, expectedShort string) (housekeeper.ApplyPlan, error) {
+	plan, err := hkOps.fetchLocalApply(ctx, sockPath, "plan")
+	if err != nil {
+		return plan, err
+	}
+	if expectedShort == "" || !strings.HasPrefix(plan.TargetRevision, expectedShort) {
+		return plan, fmt.Errorf("origin/main changed since the plan (%s); run /apply again", expectedShort)
+	}
+	if plan.Status != "planned" || !plan.RequiresOperatorApproval {
+		return plan, nil
+	}
+	return applyWithApproval(ctx, sockPath, plan.TargetRevision)
 }
 
 func errString(err error) string {

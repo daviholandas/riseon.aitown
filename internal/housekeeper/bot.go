@@ -11,6 +11,7 @@ import (
 	"log"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -21,18 +22,20 @@ import (
 )
 
 const (
-	defaultPollTimeout = 30 * time.Second
-	minPollTimeout     = 1 * time.Second
-	maxPollTimeout     = 50 * time.Second
-	defaultWorkTimeout = 30 * time.Minute
+	defaultPollTimeout  = 30 * time.Second
+	minPollTimeout      = 1 * time.Second
+	maxPollTimeout      = 50 * time.Second
+	defaultWorkTimeout  = 30 * time.Minute
 	defaultApplyTimeout = 5 * time.Minute
-	sendTimeout        = 15 * time.Second
-	statusTimeout      = 45 * time.Second
-	defectsTimeout     = 30 * time.Second
-	maxStaleAge        = 2 * time.Minute
-	maxDefectList      = 20
-	maxDefectButtons   = 5
-	maxTelegramHTML    = 3900
+	// applyApprovalTimeout covers the 2 minute human window plus a Tier D rollout.
+	applyApprovalTimeout = 30 * time.Minute
+	sendTimeout          = 15 * time.Second
+	statusTimeout        = 45 * time.Second
+	defectsTimeout       = 30 * time.Second
+	maxStaleAge          = 2 * time.Minute
+	maxDefectList        = 20
+	maxDefectButtons     = 5
+	maxTelegramHTML      = 3900
 )
 
 var prURLInTextRE = regexp.MustCompile(`https?://[^\s<>"')]+/(?:pull|pulls)/\d+`)
@@ -84,7 +87,10 @@ type BotHandlers struct {
 	Defects   func(ctx context.Context, includeAll bool) ([]Defect, []ContainerStatus, error)
 	StartWork func(ctx context.Context, req WorkRequest) (WorkOutcome, error)
 	ApplyPlan func(ctx context.Context) (ApplyPlan, error)
-	ApplyExec func(ctx context.Context) (ApplyPlan, error)
+	// ApplyExec receives the short SHA the operator confirmed ("" for /apply --yes).
+	ApplyExec func(ctx context.Context, expectedShort string) (ApplyPlan, error)
+	// ApplyWithApproval has root ask for the operator's tap (approver bot) and apply the confirmed commit.
+	ApplyWithApproval func(ctx context.Context, expectedShort string) (ApplyPlan, error)
 }
 
 // BotConfig configures the workstation-side Telegram long-polling bot.
@@ -739,6 +745,12 @@ func (b *Bot) handleCallback(botCtx context.Context, cb *tgCallbackQuery) {
 	case data == "hk:v:apply:plan":
 		b.answerBestEffort(botCtx, cb.ID, "Calculando plano…")
 		b.handleApplyPlan(botCtx, msgID)
+	case strings.HasPrefix(data, "hk:act:apply-d:"):
+		sha := strings.TrimPrefix(data, "hk:act:apply-d:")
+		b.answerBestEffort(botCtx, cb.ID, "Pedindo aprovação…")
+		b.startApplyJob(botCtx, "apply Faixa D ("+sha+")",
+			"🔐 <b>Aprovação Faixa D</b>\n"+tgSeparator+"\n\nEnviando o botão de confirmação ao chat do <b>bot aprovador</b>. Você tem 2 minutos para autorizar ou recusar lá.",
+			sha, applyApprovalTimeout, b.cfg.Handlers.ApplyWithApproval)
 	case strings.HasPrefix(data, "hk:act:apply:"):
 		sha := strings.TrimPrefix(data, "hk:act:apply:")
 		b.answerBestEffort(botCtx, cb.ID, "Aplicando origin/main…")
@@ -929,7 +941,7 @@ func (b *Bot) handleApplyPlan(botCtx context.Context, editMsgID int64) {
 		b.editOrReply(botCtx, editMsgID, "ℹ️ Recurso <code>/apply</code> não configurado neste processo.", navRowKB())
 		return
 	}
-	ctx, cancel := context.WithTimeout(botCtx, statusTimeout)
+	ctx, cancel := context.WithTimeout(botCtx, defaultApplyTimeout)
 	defer cancel()
 	plan, err := b.cfg.Handlers.ApplyPlan(ctx)
 	if err != nil {
@@ -941,13 +953,23 @@ func (b *Bot) handleApplyPlan(botCtx context.Context, editMsgID int64) {
 }
 
 func (b *Bot) startApplyExec(botCtx context.Context, expectedShort string) {
-	if b.cfg.Handlers.ApplyExec == nil {
-		b.replyBestEffortKB(botCtx, "ℹ️ Recurso <code>/apply</code> não configurado neste processo.", navRowKB())
-		return
-	}
 	label := "apply origin/main"
 	if expectedShort != "" {
 		label = "apply origin/main (" + expectedShort + ")"
+	}
+	b.startApplyJob(botCtx, label, fmt.Sprintf(
+		"🚀 <b>Housekeeper · Aplicando origin/main</b>\n%s\n\nVerificando e aplicando mudanças mergeadas no Hub (Faixas 0/A/B/C)...",
+		tgSeparator,
+	), expectedShort, defaultApplyTimeout, b.cfg.Handlers.ApplyExec)
+}
+
+// startApplyJob runs one apply-related handler under the single active-job lock.
+func (b *Bot) startApplyJob(botCtx context.Context, label, intro, expectedShort string,
+	timeout time.Duration, run func(context.Context, string) (ApplyPlan, error),
+) {
+	if run == nil {
+		b.replyBestEffortKB(botCtx, "ℹ️ Recurso <code>/apply</code> não configurado neste processo.", navRowKB())
+		return
 	}
 	b.mu.Lock()
 	if b.active != nil {
@@ -960,16 +982,13 @@ func (b *Bot) startApplyExec(botCtx context.Context, expectedShort string) {
 		), navRowKB())
 		return
 	}
-	runCtx, cancel := context.WithTimeout(botCtx, defaultApplyTimeout)
+	runCtx, cancel := context.WithTimeout(botCtx, timeout)
 	job := &activeJob{label: label, startedAt: b.now(), cancel: cancel}
 	b.active = job
 	b.wg.Add(1)
 	b.mu.Unlock()
 
-	b.replyBestEffortKB(botCtx, fmt.Sprintf(
-		"🚀 <b>Housekeeper · Aplicando origin/main</b>\n%s\n\nVerificando e aplicando mudanças mergeadas no Hub (Faixas A/B/C)...",
-		tgSeparator,
-	), navRowKB())
+	b.replyBestEffortKB(botCtx, intro, navRowKB())
 
 	go func() {
 		defer b.wg.Done()
@@ -981,7 +1000,7 @@ func (b *Bot) startApplyExec(botCtx context.Context, expectedShort string) {
 			}
 			b.mu.Unlock()
 		}()
-		res, runErr := b.cfg.Handlers.ApplyExec(runCtx)
+		res, runErr := run(runCtx, expectedShort)
 		sendCtx, sendCancel := context.WithTimeout(context.Background(), sendTimeout)
 		defer sendCancel()
 		var msg string
@@ -1004,10 +1023,14 @@ func formatApplyPlanView(p ApplyPlan) (string, InlineKeyboard) {
 	switch p.Status {
 	case "up-to-date":
 		fmt.Fprintf(&b, "✅ <b>Hub atualizado</b>\n%s\n\nO Hub já está em <code>origin/main</code> (<code>%s</code>).", tgSeparator, html.EscapeString(short))
+	case "waiting_ci":
+		appendWaitingCIHTML(&b, p)
+	case "approval_required":
+		appendApprovalRequiredHTML(&b, p)
 	case "blocked":
-		fmt.Fprintf(&b, "🛑 <b>Apply bloqueado (Faixa D)</b>\n%s\n\n<code>%s</code> → <code>%s</code> (%d arquivo(s))", tgSeparator, html.EscapeString(shortSHA(p.CurrentRevision)), html.EscapeString(short), len(p.ChangedFiles))
+		fmt.Fprintf(&b, "🛑 <b>Apply bloqueado (Faixa E · Secrets/Auth/Workstation)</b>\n%s\n\n<code>%s</code> → <code>%s</code> (%d arquivo(s))", tgSeparator, html.EscapeString(shortSHA(p.CurrentRevision)), html.EscapeString(short), len(p.ChangedFiles))
 		appendApplyTiersHTML(&b, p)
-		b.WriteString("\n\n<i>Execute na workstation conforme os motivos acima (imagens CI/SOPS/GitOps/compose).</i>")
+		b.WriteString("\n\n<i>Execute na workstation conforme os motivos acima (SOPS/secrets/setup).</i>")
 	default:
 		fmt.Fprintf(&b, "🚀 <b>Plano de Apply</b>\n%s\n\n<code>%s</code> → <code>%s</code> (%d arquivo(s))", tgSeparator, html.EscapeString(shortSHA(p.CurrentRevision)), html.EscapeString(short), len(p.ChangedFiles))
 		appendApplyTiersHTML(&b, p)
@@ -1019,8 +1042,17 @@ func formatApplyPlanView(p ApplyPlan) (string, InlineKeyboard) {
 		}
 	}
 	var kb InlineKeyboard
-	if p.Status == "planned" && short != "" && len("hk:act:apply:"+short) <= 64 {
+	if p.Status == "planned" && p.RequiresOperatorApproval {
+		b.WriteString("\n\n" + operatorCommandHTML)
+	}
+	if p.Status == "planned" && !p.RequiresOperatorApproval && short != "" && len("hk:act:apply:"+short) <= 64 {
 		kb = append(kb, []InlineButton{{Text: "✅ Confirmar Apply (" + short + ")", CallbackData: "hk:act:apply:" + short}})
+	}
+	if p.Status == "planned" && len(p.TierDFiles) > 0 && short != "" {
+		kb = append(kb, requestApprovalRow(short))
+	}
+	if p.Status == "waiting_ci" {
+		kb = append(kb, waitingCIRow)
 	}
 	kb = append(kb, []InlineButton{
 		{Text: "🔄 Recalcular", CallbackData: "hk:v:apply:plan"},
@@ -1053,8 +1085,16 @@ func formatApplyResultView(p ApplyPlan) (string, InlineKeyboard) {
 	case "cooldown":
 		fmt.Fprintf(&b, "⏳ <b>Cooldown ativo</b>\n%s\n\n%s", tgSeparator, safeHTML(p.Detail, 300))
 	case "blocked":
-		fmt.Fprintf(&b, "🛑 <b>Apply bloqueado (Faixa D)</b>\n%s\n\n%s", tgSeparator, safeHTML(p.Detail, 300))
+		fmt.Fprintf(&b, "🛑 <b>Apply bloqueado (Faixa E · Secrets/Auth/Workstation)</b>\n%s\n\n%s", tgSeparator, safeHTML(p.Detail, 300))
 		appendApplyTiersHTML(&b, p)
+	case "waiting_ci":
+		appendWaitingCIHTML(&b, p)
+	case "approval_required":
+		appendApprovalRequiredHTML(&b, p)
+	case "denied":
+		fmt.Fprintf(&b, "❌ <b>Faixa D recusada</b>\n%s\n\nNada foi modificado.", tgSeparator)
+	case "approval_expired":
+		fmt.Fprintf(&b, "⌛ <b>Aprovação expirada</b>\n%s\n\nNinguém respondeu no bot aprovador em 2 minutos. Nada foi modificado.", tgSeparator)
 	default:
 		fmt.Fprintf(&b, "ℹ️ <b>Apply: %s</b>\n%s\n\n%s", safeHTML(p.Status, 40), tgSeparator, safeHTML(p.Detail, 400))
 	}
@@ -1065,7 +1105,34 @@ func formatApplyResultView(p ApplyPlan) (string, InlineKeyboard) {
 			{Text: "⬅️ Painel", CallbackData: "hk:v:home"},
 		},
 	}
+	if slices.Contains([]string{"approval_required", "approval_expired", "denied"}, p.Status) && len(p.TierDFiles) > 0 {
+		kb = append(InlineKeyboard{requestApprovalRow(shortSHA(p.TargetRevision))}, kb...)
+	}
+	if p.Status == "waiting_ci" {
+		kb = append(InlineKeyboard{waitingCIRow}, kb...)
+	}
 	return clip(b.String(), maxTelegramHTML), kb
+}
+
+const operatorCommandHTML = "🔐 A Faixa D exige o operador: peça aprovação pelo telefone ou rode <code>aitown housekeeper apply</code> na workstation."
+
+func requestApprovalRow(short string) []InlineButton {
+	return []InlineButton{{Text: "🔐 Aprovar Faixa D (" + short + ")", CallbackData: "hk:act:apply-d:" + short}}
+}
+
+var waitingCIRow = []InlineButton{{Text: "🔄 Verificar CI", CallbackData: "hk:v:apply:plan"}}
+
+func appendWaitingCIHTML(b *strings.Builder, p ApplyPlan) {
+	fmt.Fprintf(b, "⏳ <b>Aguardando CI (hub-images.yml)</b>\n%s\n\n<code>%s</code> · imagens ainda não publicadas:", tgSeparator, html.EscapeString(shortSHA(p.TargetRevision)))
+	for _, m := range p.MissingImages {
+		fmt.Fprintf(b, "\n• <code>%s</code>", safeHTML(m, 80))
+	}
+}
+
+func appendApprovalRequiredHTML(b *strings.Builder, p ApplyPlan) {
+	fmt.Fprintf(b, "🔐 <b>Operador necessário</b>\n%s\n\nNada foi modificado em <code>%s</code>.", tgSeparator, html.EscapeString(shortSHA(p.TargetRevision)))
+	appendApplyTiersHTML(b, p)
+	b.WriteString("\n\n" + operatorCommandHTML)
 }
 
 func appendApplyTiersHTML(b *strings.Builder, p ApplyPlan) {
@@ -1081,21 +1148,24 @@ func appendApplyTiersHTML(b *strings.Builder, p ApplyPlan) {
 	if len(p.SyncOnlyFiles) > 0 {
 		fmt.Fprintf(b, "\n• <b>Faixa 0:</b> %d arquivo(s) sync-only", len(p.SyncOnlyFiles))
 	}
-	if len(p.BlockedFiles) > 0 {
-		limit := len(p.BlockedFiles)
-		if limit > 8 {
-			limit = 8
-		}
-		fmt.Fprintf(b, "\n\n<b>Arquivos bloqueados (Faixa D):</b>")
-		for _, f := range p.BlockedFiles[:limit] {
-			fmt.Fprintf(b, "\n- <code>%s</code>", safeHTML(f, 120))
-		}
-		if len(p.BlockedFiles) > limit {
-			fmt.Fprintf(b, "\n- <i>…e mais %d</i>", len(p.BlockedFiles)-limit)
-		}
-		for _, r := range p.BlockedReasons {
-			fmt.Fprintf(b, "\n\n⚠️ %s", safeHTML(r, 240))
-		}
+	appendFileListHTML(b, "Faixa D (Infra / Supply-chain · requer operador)", p.TierDFiles)
+	appendFileListHTML(b, "Faixa E (Bloqueado · Secrets/Auth/Workstation)", p.BlockedFiles)
+	for _, r := range p.BlockedReasons {
+		fmt.Fprintf(b, "\n\n⚠️ %s", safeHTML(r, 240))
+	}
+}
+
+func appendFileListHTML(b *strings.Builder, title string, files []string) {
+	if len(files) == 0 {
+		return
+	}
+	const limit = 8
+	fmt.Fprintf(b, "\n\n<b>%s:</b>", title)
+	for _, f := range files[:min(len(files), limit)] {
+		fmt.Fprintf(b, "\n- <code>%s</code>", safeHTML(f, 120))
+	}
+	if len(files) > limit {
+		fmt.Fprintf(b, "\n- <i>…e mais %d</i>", len(files)-limit)
 	}
 }
 
@@ -1294,7 +1364,7 @@ func formatHelpView() (string, InlineKeyboard) {
 		"<code>/status [hub|spoke|all]</code> — saúde do Hub/Spoke e containers",
 		"<code>/defects [all]</code> — defeitos do Kanban da fábrica no Hub",
 		"<code>/work [id | problema] [--model m]</code> — diagnóstico/fix em modo <code>--auto</code> (somente PR)",
-		"<code>/apply [plan|--yes]</code> — aplicar mudanças mergeadas de <code>origin/main</code> no Hub (Faixas A/B/C)",
+		"<code>/apply [plan|--yes]</code> — aplicar mudanças mergeadas de <code>origin/main</code> no Hub (Faixas 0/A/B/C; D pelo operador)",
 		"<code>/cancel</code> — cancelar execução <code>/work</code> em andamento",
 		"<code>/notify &lt;event&gt; &lt;título&gt; [| corpo [| pr_url]]</code> — enviar notificação redigida",
 		"<code>/help</code> — mostrar esta ajuda",

@@ -75,7 +75,12 @@ run_restic() {
         export DOCKER_GID
       fi
     fi
-    docker compose --project-directory "$HUB_DIR" -f "$HUB_DIR/compose.yaml" --profile backup run --rm -T backup "$@"
+    local -a env_args=(--env-file "$HUB_DIR/.env")
+    local images_env="${AITOWN_IMAGES_ENV_FILE:-/var/lib/aitown/hub-images.env}"
+    if [[ -r "$images_env" ]]; then
+      env_args+=(--env-file "$images_env")
+    fi
+    docker compose "${env_args[@]}" --project-directory "$HUB_DIR" -f "$HUB_DIR/compose.yaml" --profile backup run --rm -T backup "$@"
   fi
 }
 
@@ -127,7 +132,10 @@ stage_komodo_mongo() {
   docker exec aitown-komodo-mongo sh -ec \
     'mongodump --quiet --username="$MONGO_INITDB_ROOT_USERNAME" --password="$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase=admin --archive --gzip' \
     >"$dump"
-  [[ -s "$dump" ]] && gzip -t "$dump" || { echo "komodo-mongo mongodump archive missing or corrupt" >&2; return 1; }
+  if [[ ! -s "$dump" ]] || ! gzip -t "$dump"; then
+    echo "komodo-mongo mongodump archive missing or corrupt" >&2
+    return 1
+  fi
   echo "staged database: komodo-mongo.archive.gz"
 }
 
