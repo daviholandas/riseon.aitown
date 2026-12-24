@@ -162,6 +162,10 @@ Um destino existente vazio permanece bloqueado para recuperação separada; reco
 
 O Housekeeper endurecido no Hub ([ADR-0013](../adr/ADR-0013-factory-housekeeper.md)) usa o perfil opcional `hub-housekeeper` (`secrets/hub-housekeeper.sops.yaml`, modelo: `secrets/examples/hub-housekeeper.example.yaml`), transmitido para `/opt/aitown/hub/housekeeper/.env` (`0600 root:root`) e lido estritamente via systemd `LoadCredential` dentro de `aitown-housekeeper-bot.service`. Configure e implante com `./bin/aitown housekeeper setup --apply`. O token do bot do Telegram nunca é repassado para subprocessos `omp` ou `git`.
 
+## Credencial Opcional do Spoke para as Ações Fixas do Housekeeper (`hub-housekeeper-spoke-ops`)
+
+Depois que o Spoke sincronizar `spoke/policies/rbac-housekeeper-ops.yaml`, execute `./bin/aitown configure secrets bootstrap-housekeeper-ops --json` e em seguida `./bin/aitown configure secrets apply --target hub`. O bootstrap emite um token de um ano de `monitoring/housekeeper-ops` por SSH verificado, lê a CA K3s e criptografa `SPOKE_OPS_TOKEN` e `SPOKE_OPS_CA` em `secrets/hub-housekeeper-spoke-ops.sops.yaml` (modelo: `secrets/examples/hub-housekeeper-spoke-ops.example.yaml`). O arquivo é transmitido para `/opt/aitown/hub/housekeeper/spoke-ops.env` (`0600 root:root`) e lido apenas pelo `aitown-hk-ops`: a unit do bot não o carrega, e `aitown-hk`, `omp`, Hermes e o credential gateway não conseguem lê-lo. Reexecute antes da expiração informada (a API pode encurtá-la) ou após reprovisionar o Spoke.
+
 ## Documentação Relacionada
 
 - [Modelo de Segurança](../security-model.md)

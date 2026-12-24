@@ -11,6 +11,9 @@ func TestValidateOpsArgs(t *testing.T) {
 		{"restart-hermes"}, {"restart-service", "caddy"}, {"sandbox-prune"}, {"apply-plan"}, {"apply"},
 		{"kanban-switch", "factory"}, {"kanban-action", "factory", "t_1", "unblock"},
 		{"kanban-action", "factory", "t_1", "approve_gate", "b2s="},
+		{"toolchains-sync"}, {"reprobe-capabilities"}, {"spoke-trigger-renovate"},
+		{"spoke-prune-failed-pods", "ci-build"}, {"spoke-rollout-restart", "monitoring", "statefulsets", "vmsingle-vm"},
+		{"spoke-argocd-refresh", "platform-policies"},
 	} {
 		if err := ValidateOpsArgs(ok); err != nil {
 			t.Errorf("expected %q valid, got %v", ok, err)
@@ -18,7 +21,12 @@ func TestValidateOpsArgs(t *testing.T) {
 	}
 	for _, bad := range [][]string{
 		nil, {"docker"}, {"apply", "--force"}, {"restart-service", "headscale"}, {"restart-service", "caddy;id"},
-		{"kanban-switch", "../x"}, {"kanban-action", "factory", "t_1", "delete"},
+		{"kanban-switch", "../x"},
+		{"toolchains-sync", "x"}, {"reprobe-capabilities", "x"}, {"spoke-trigger-renovate", "x"},
+		{"spoke-prune-failed-pods"}, {"spoke-prune-failed-pods", "argocd"}, {"spoke-prune-failed-pods", "monitoring"},
+		{"spoke-rollout-restart", "argocd", "deployments", "x"}, {"spoke-rollout-restart", "ci", "daemonsets", "x"},
+		{"spoke-rollout-restart", "ci", "deployments", "../x"}, {"spoke-rollout-restart", "ci", "deployments"},
+		{"spoke-argocd-refresh", "A"}, {"spoke-argocd-refresh", "a/b"}, {"spoke-argocd-refresh", strings.Repeat("a", 64)}, {"kanban-action", "factory", "t_1", "delete"},
 		{"kanban-action", "factory", "t 1", "unblock"}, {"kanban-action", "factory", "t_1", "unblock", "$(id)"},
 		{"kanban-action", "factory", "t_1", "unblock", strings.Repeat("A", 2900)},
 	} {

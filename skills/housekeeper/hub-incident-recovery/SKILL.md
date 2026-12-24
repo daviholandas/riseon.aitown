@@ -5,7 +5,7 @@ description: "Live Hub/Spoke operational incident playbook for stopped container
 
 # Hub Incident Recovery (Diagnosis, Controlled Ops, Operator Commands)
 
-`aitown-hk` has zero `sudo`, zero Docker group, and zero SSH access. Diagnose with `aitown housekeeper status|logs|inspect --local`. When a fixed action covers the recovery (`aitown housekeeper ops --local restart-hermes`, `restart-service <svc>`, `sandbox-prune`, or `aitown housekeeper apply --local`), ask the operator to confirm it and then run it; never do so in non-interactive runs. Otherwise print exact commands for the operator to run over `ops` SSH. Keep **live recovery** separate from **permanent repo fixes**.
+`aitown-hk` has zero `sudo`, zero Docker group, and zero SSH access. Diagnose with `aitown housekeeper status|logs|inspect --local`. When a fixed action covers the recovery (`aitown housekeeper ops --local restart-hermes`, `restart-service <svc>`, `sandbox-prune`, `toolchains-sync`, `reprobe-capabilities`, the `spoke-*` actions below, or `aitown housekeeper apply --local`), ask the operator to confirm it and then run it; never do so in non-interactive runs. Otherwise print exact commands for the operator to run over `ops` SSH. Keep **live recovery** separate from **permanent repo fixes**.
 
 ## Playbooks
 
@@ -45,8 +45,18 @@ description: "Live Hub/Spoke operational incident playbook for stopped container
 ### 5. Spoke Probe Degraded (`spoke-tailscale`, `spoke-forgejo`, `spoke-argocd`, `spoke-grafana`)
 - Confirm from `aitown housekeeper status --local --json` which probe failed.
 - Provide the operator with targeted read-only Spoke checks (`./bin/aitown status --target spoke --json`, `./bin/aitown ssh --target spoke -- "sudo k3s kubectl get pods -A | grep -v Running"`).
+- Controlled Spoke recovery (after operator confirmation; diagnose first with `aitown housekeeper inspect --local spoke-k8s ...`):
+  - `aitown housekeeper ops --local spoke-prune-failed-pods <forge|ci|ci-build|renovate|products>` deletes only Failed/Evicted pods and pods in crash, image-pull, config or OOM failure states.
+  - `aitown housekeeper ops --local spoke-rollout-restart <forge|ci|monitoring|products> <deployments|statefulsets> <name>` sets only the `restartedAt` annotation.
+  - `aitown housekeeper ops --local spoke-argocd-refresh <app>` requests a hard refresh.
+  - `aitown housekeeper ops --local spoke-trigger-renovate` creates a one-shot Job from the Renovate CronJob.
+- These use the `monitoring/housekeeper-ops` ServiceAccount (per-namespace RBAC, no Secrets or pod exec). If the action reports a missing `spoke-ops.env`, ask the operator to run `aitown configure secrets bootstrap-housekeeper-ops` and `aitown configure secrets apply --target hub`.
 
-### 6. Disk Pressure / Stale Workspaces
+### 6. Stale Worker Toolchains or Capability Cache
+- `aitown housekeeper ops --local toolchains-sync` refreshes the shared worker toolchains (a long sync can outlive the client timeout; check `journalctl -u 'aitown-hk-ops@*'`).
+- `aitown housekeeper ops --local reprobe-capabilities` re-runs the executor capability probes and reports `all_ready` and `valid_until`.
+
+### 7. Disk Pressure / Stale Workspaces
 - `aitown housekeeper ops --local sandbox-prune` removes stopped broker sandboxes.
 - If logs report `ENOSPC` / full cache, ask the operator to check `df -h`, `docker system df`, and prune stale `/var/lib/docker/volumes/aitown-hub_hermes-workspaces/_data/*` directories for closed cards.
 

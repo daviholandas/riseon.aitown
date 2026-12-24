@@ -66,7 +66,7 @@ func TestRemovedCommandsStayRemoved(t *testing.T) {
 	}
 	for _, path := range [][]string{{"configure", "config", "set"}, {"configure", "provider", "sync"}, {"configure", "host-key", "trust"},
 		{"configure", "tailnet", "join"}, {"configure", "secrets", "apply"}, {"configure", "secrets", "prepare"},
-		{"configure", "secrets", "init"}, {"configure", "secrets", "bootstrap-forgejo"},
+		{"configure", "secrets", "init"}, {"configure", "secrets", "bootstrap-forgejo"}, {"configure", "secrets", "bootstrap-housekeeper-ops"},
 		{"configure", "plan"}, {"configure", "apply"}, {"configure", "resume"}, {"configure", "verify"},
 		{"gitops", "publish"}, {"release", "check"}, {"release", "next"}, {"release", "drill"},
 		{"provision", "init"}, {"provision", "sync"}, {"skills", "capabilities"}} {

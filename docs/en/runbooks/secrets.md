@@ -162,6 +162,10 @@ An existing empty destination remains blocked for separate recovery; reconnectin
 
 The hardened Hub-hosted Housekeeper ([ADR-0013](../adr/ADR-0013-factory-housekeeper.md)) uses the optional Hub profile `hub-housekeeper` (`secrets/hub-housekeeper.sops.yaml`, template: `secrets/examples/hub-housekeeper.example.yaml`), streamed to `/opt/aitown/hub/housekeeper/.env` (`0600 root:root`) and read strictly via systemd `LoadCredential` inside `aitown-housekeeper-bot.service`. Configure and deploy it with `./bin/aitown housekeeper setup --apply`. The Telegram bot token is never passed to `omp` or git subprocesses.
 
+## Optional Spoke Credential for Housekeeper Fixed Actions (`hub-housekeeper-spoke-ops`)
+
+After the Spoke has synced `spoke/policies/rbac-housekeeper-ops.yaml`, run `./bin/aitown configure secrets bootstrap-housekeeper-ops --json`, then `./bin/aitown configure secrets apply --target hub`. The bootstrap mints a one-year `monitoring/housekeeper-ops` token over verified SSH, reads the K3s CA and encrypts `SPOKE_OPS_TOKEN` and `SPOKE_OPS_CA` into `secrets/hub-housekeeper-spoke-ops.sops.yaml` (template: `secrets/examples/hub-housekeeper-spoke-ops.example.yaml`). The file is streamed to `/opt/aitown/hub/housekeeper/spoke-ops.env` (`0600 root:root`) and read only by `aitown-hk-ops`: the bot unit does not load it, and `aitown-hk`, `omp`, Hermes and the credential gateway cannot read it. Rerun before the reported expiry (the API server may shorten it) or after reprovisioning the Spoke.
+
 ## Related Documentation
 
 - [Security Model](../security-model.md)
