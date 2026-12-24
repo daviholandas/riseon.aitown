@@ -13,6 +13,8 @@ import (
 	"slices"
 	"sort"
 	"strings"
+
+	"gopkg.in/yaml.v3"
 )
 
 // SetupOptions configures root-executed local VPS convergence for Hub or Spoke.
@@ -29,6 +31,8 @@ type SetupOptions struct {
 	LookupDockerGID func() (string, error)
 	// HostHasIP reports whether an IP is configured on this host (default: HostHasIP). Test seam.
 	HostHasIP func(ip string) bool
+	// StateDir holds Hub convergence markers (default /var/lib/aitown). Test seam.
+	StateDir string
 }
 
 // StatusAwaitingTailnet is the Hub setup status when HUB_TAILNET_IP is not on this host yet: only Headscale runs,
@@ -103,6 +107,12 @@ func PlanSetup(role, repoDir string) (Plan, error) {
 				Target:      "hub",
 				Description: "Bring up the Hub compose stack from the verified, pre-pulled images (no local builds, no registry pulls)",
 				Command:     "docker compose -f hub/compose.yaml up -d --no-build --pull never",
+			},
+			PlanStep{
+				ID:          "hub-toolchains-sync",
+				Target:      "hub",
+				Description: "When the sandbox base digest or hub/sandbox/mise.toml changed, refresh the /toolchains volume and reprobe the executor capabilities",
+				Command:     "make hub-toolchains-sync",
 			})
 	} else {
 		p.Steps = append(p.Steps, PlanStep{
@@ -176,6 +186,122 @@ func caddyConfigState(configPath string) (stale bool, markApplied func() error, 
 	return configFileAppliedState(configPath, caddyAppliedFile)
 }
 
+// defaultStateDir is where the Hub keeps its convergence markers.
+const defaultStateDir = "/var/lib/aitown"
+
+// toolchainsAppliedFile records the SHA-256 of the sandbox base digest and hub/sandbox/mise.toml last synced into
+// the /toolchains volume.
+const toolchainsAppliedFile = "sandbox-toolchains.applied"
+
+const toolchainsInitService = "sandbox-toolchains-init"
+
+const reprobeCapabilitiesPy = "import sys; sys.path.insert(0, '/opt/aitown/factory/plugin'); " +
+	"import boards, project_contract; project_contract.probe_executor_capabilities(boards.FactoryContext())"
+
+// existingImagesEnvPath returns the images env file when it exists, "" when it does not.
+func existingImagesEnvPath() (string, error) {
+	path := HubImagesEnvPath()
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	} else if err != nil {
+		return "", fmt.Errorf("stat %s: %w", path, err)
+	}
+	return path, nil
+}
+
+// composeEnvFileArgs returns the layered `--env-file` flags of every Hub compose command: hub/.env, then the verified
+// image digests (the later file wins). Compose stops loading .env implicitly once any --env-file is given.
+func composeEnvFileArgs(repoDir string) ([]string, error) {
+	args := []string{"--env-file", filepath.Join(repoDir, "hub", ".env")}
+	images, err := existingImagesEnvPath()
+	if err != nil {
+		return nil, err
+	}
+	if images != "" {
+		args = append(args, "--env-file", images)
+	}
+	return args, nil
+}
+
+func composeDefinesService(composePath, service string) (bool, error) {
+	raw, err := os.ReadFile(composePath)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read %s: %w", composePath, err)
+	}
+	var compose struct {
+		Services map[string]yaml.Node `yaml:"services"`
+	}
+	if err := yaml.Unmarshal(raw, &compose); err != nil {
+		return false, fmt.Errorf("parse %s: %w", composePath, err)
+	}
+	_, ok := compose.Services[service]
+	return ok, nil
+}
+
+// syncHubToolchains refreshes the /toolchains volume when the sandbox base digest or mise.toml changed. A failed sync
+// is an error and leaves the marker stale; the capability reprobe is best-effort and only reported in note.
+func syncHubToolchains(ctx context.Context, opts SetupOptions, execFn func(context.Context, string, string, ...string) error) (note string, err error) {
+	defined, err := composeDefinesService(filepath.Join(opts.RepoDir, "hub", "compose.yaml"), toolchainsInitService)
+	if err != nil || !defined {
+		return "", err
+	}
+	envPath := filepath.Join(opts.RepoDir, "hub", ".env")
+	vals, err := parseDotenvFile(envPath)
+	if err != nil {
+		return "", err
+	}
+	images, err := existingImagesEnvPath()
+	if err != nil {
+		return "", err
+	}
+	digestVar := HubImageDigestVar("sandbox-base")
+	digest := vals[digestVar]
+	if images != "" {
+		overrides, err := parseDotenvFile(images)
+		if err != nil {
+			return "", err
+		}
+		if v := overrides[digestVar]; v != "" {
+			digest = v
+		}
+	}
+	misePath := filepath.Join(opts.RepoDir, "hub", "sandbox", "mise.toml")
+	mise, err := os.ReadFile(misePath)
+	if err != nil {
+		return "", fmt.Errorf("read %s: %w", misePath, err)
+	}
+	want := fmt.Sprintf("%x\n", sha256.Sum256(append([]byte(digest+"\n"), mise...)))
+	stateDir := opts.StateDir
+	if stateDir == "" {
+		stateDir = defaultStateDir
+	}
+	marker := filepath.Join(stateDir, toolchainsAppliedFile)
+	applied, err := os.ReadFile(marker)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("read %s: %w", marker, err)
+	}
+	if string(applied) == want {
+		return "", nil
+	}
+	args := []string{"hub-toolchains-sync", "AITOWN_ENV_FILE=" + envPath}
+	if images != "" {
+		args = append(args, HubImagesEnvVar+"="+images)
+	}
+	if err := execFn(ctx, opts.RepoDir, "make", args...); err != nil {
+		return "", fmt.Errorf("sync sandbox toolchains: %w", err)
+	}
+	if err := execFn(ctx, opts.RepoDir, "docker", "exec", "aitown-hermes", "python3", "-c", reprobeCapabilitiesPy); err != nil {
+		note = "sandbox toolchains synced; executor capability reprobe skipped (Hermes not ready): " + err.Error()
+	}
+	if err := atomicWriteFile(marker, []byte(want), 0o644); err != nil {
+		return "", fmt.Errorf("write %s: %w", marker, err)
+	}
+	return note, nil
+}
+
 func defaultLocalExec(ctx context.Context, dir, name string, args ...string) error {
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Dir = dir
@@ -220,6 +346,7 @@ func ApplySetup(ctx context.Context, opts SetupOptions) (ExecutionReport, error)
 	if err := execFn(ctx, opts.RepoDir, "ansible-playbook", ansibleArgs...); err != nil {
 		return ExecutionReport{}, err
 	}
+	var detail string
 	if opts.Role == "hub" {
 		tmplPath := filepath.Join(opts.RepoDir, "hub", "headscale", "config.yaml.tmpl")
 		recreateHeadscale, markHeadscaleApplied := false, func() error { return nil }
@@ -244,7 +371,8 @@ func ApplySetup(ctx context.Context, opts SetupOptions) (ExecutionReport, error)
 		// `make hub-images-pull` depends on `hub-images-verify`.
 		if err := execFn(ctx, opts.RepoDir, "make", "hub-images-pull",
 			"AITOWN_REPOSITORY="+imagesRepo,
-			"AITOWN_ENV_FILE="+filepath.Join(opts.RepoDir, "hub", ".env")); err != nil {
+			"AITOWN_ENV_FILE="+filepath.Join(opts.RepoDir, "hub", ".env"),
+			HubImagesEnvVar+"="+HubImagesEnvPath()); err != nil {
 			return ExecutionReport{}, err
 		}
 		composePath := filepath.Join(opts.RepoDir, "hub", "compose.yaml")
@@ -256,7 +384,11 @@ func ApplySetup(ctx context.Context, opts SetupOptions) (ExecutionReport, error)
 		if err != nil {
 			return ExecutionReport{}, err
 		}
-		up := []string{"compose", "-f", composePath, "up", "-d", "--no-build", "--pull", "never"}
+		envFileArgs, err := composeEnvFileArgs(opts.RepoDir)
+		if err != nil {
+			return ExecutionReport{}, err
+		}
+		up := append(append([]string{"compose"}, envFileArgs...), "-f", composePath, "up", "-d", "--no-build", "--pull", "never")
 		startHeadscale := func() error {
 			args := slices.Clone(up)
 			if recreateHeadscale {
@@ -310,6 +442,9 @@ func ApplySetup(ctx context.Context, opts SetupOptions) (ExecutionReport, error)
 		if err := execFn(ctx, opts.RepoDir, "docker", up...); err != nil {
 			return ExecutionReport{}, err
 		}
+		if detail, err = syncHubToolchains(ctx, opts, execFn); err != nil {
+			return ExecutionReport{}, err
+		}
 	} else {
 		policiesDir := filepath.Join(opts.RepoDir, "spoke", "policies")
 		seed, err := seedPolicyManifests(policiesDir)
@@ -360,5 +495,6 @@ func ApplySetup(ctx context.Context, opts SetupOptions) (ExecutionReport, error)
 		Plan:    plan,
 		Applied: []bool{true},
 		Status:  "applied",
+		Detail:  detail,
 	}, nil
 }
