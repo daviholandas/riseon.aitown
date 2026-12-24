@@ -896,6 +896,15 @@ func checkHousekeeperOps(r repo) []string {
 			`hermes|sandbox-broker|sandbox-egress-proxy|hermes-egress-proxy|credential-gateway|caddy|vmagent|komodo-core|komodo-periphery) ;;`,
 			`unblock|archive|approve_gate|promote|reopen) ;;`,
 			`die "unsupported ops command" 2`,
+			`toolchains-sync)`,
+			`reprobe-capabilities)`,
+			`spoke-prune-failed-pods)`,
+			`spoke-rollout-restart)`,
+			`spoke-argocd-refresh)`,
+			`spoke-trigger-renovate)`,
+			`forge|ci|ci-build|renovate|products) ;;`,
+			`forge|ci|monitoring|products) ;;`,
+			`deployments|statefulsets) ;;`,
 		} {
 			if !slices.Contains(lines, want) {
 				problems = append(problems, "aitown-hk-ops missing fixed allowlist line "+want)
@@ -914,6 +923,109 @@ func checkHousekeeperOps(r repo) []string {
 		problems = append(problems, "aitown-housekeeper-shell missing")
 	} else if strings.Contains(strings.Join(shellCode(shellRaw), "\n"), "tmux") {
 		problems = append(problems, "aitown-housekeeper-shell must not use tmux")
+	}
+	return problems
+}
+
+const housekeeperSpokeOpsRBACPath = "spoke/policies/rbac-housekeeper-ops.yaml"
+
+var (
+	spokeOpsNamespaces       = []string{"forge", "ci", "ci-build", "renovate", "products", "monitoring", "argocd"}
+	spokeOpsForbiddenTargets = []string{
+		"*", "secrets", "configmaps", "serviceaccounts", "roles", "clusterroles", "rolebindings",
+		"clusterrolebindings", "pods/exec", "pods/attach", "pods/portforward", "pods/log", "nodes",
+	}
+)
+
+// spokeOpsVerbAllowed is the complete grant table of the housekeeper-ops ServiceAccount.
+func spokeOpsVerbAllowed(ns, group, resource, verb string) bool {
+	in := func(names ...string) bool { return slices.Contains(names, ns) }
+	read := verb == "get" || verb == "list"
+	switch group + "/" + resource {
+	case "/pods":
+		return in("forge", "ci", "ci-build", "renovate", "products") && (read || verb == "delete")
+	case "apps/deployments", "apps/statefulsets":
+		return in("forge", "ci", "monitoring", "products") && (read || verb == "patch")
+	case "batch/cronjobs":
+		return ns == "renovate" && read
+	case "batch/jobs":
+		return ns == "renovate" && (read || verb == "create")
+	case "argoproj.io/applications":
+		return ns == "argocd" && (read || verb == "patch")
+	}
+	return false
+}
+
+// checkHousekeeperSpokeOpsRBAC verifies the Spoke identity behind the `aitown-hk-ops spoke-*` actions: a single
+// ServiceAccount with per-namespace Roles limited to the grant table above.
+func checkHousekeeperSpokeOpsRBAC(r repo) []string {
+	docs, err := r.yamlDocs(housekeeperSpokeOpsRBACPath)
+	if err != nil {
+		return []string{housekeeperSpokeOpsRBACPath + " missing or unparseable"}
+	}
+	var problems []string
+	bad := func(format string, args ...any) {
+		problems = append(problems, "housekeeper-ops RBAC: "+fmt.Sprintf(format, args...))
+	}
+	serviceAccount := false
+	for _, doc := range docs {
+		kind, meta := str(doc["kind"]), asMap(doc["metadata"])
+		name, ns := str(meta["name"]), str(meta["namespace"])
+		switch kind {
+		case "ServiceAccount":
+			if name != "housekeeper-ops" || ns != "monitoring" || doc["automountServiceAccountToken"] != false {
+				bad("only monitoring/housekeeper-ops with automountServiceAccountToken: false is allowed")
+				continue
+			}
+			serviceAccount = true
+		case "Role":
+			if !slices.Contains(spokeOpsNamespaces, ns) {
+				bad("Role in namespace %q is not allowed", ns)
+			}
+			for _, raw := range asList(doc["rules"]) {
+				rule := asMap(raw)
+				groups, resources, verbs := asListStrings(rule["apiGroups"]), asListStrings(rule["resources"]), asListStrings(rule["verbs"])
+				if len(groups) == 0 || len(resources) == 0 || len(verbs) == 0 || rule["nonResourceURLs"] != nil {
+					bad("rule in %s must list apiGroups, resources and verbs", ns)
+				}
+				for _, res := range resources {
+					if slices.Contains(spokeOpsForbiddenTargets, res) {
+						bad("forbidden resource %q in %s", res, ns)
+						continue
+					}
+					for _, g := range groups {
+						for _, v := range verbs {
+							if !spokeOpsVerbAllowed(ns, g, res, v) {
+								bad("verb %q on %s/%s is not allowed in %s", v, g, res, ns)
+							}
+						}
+					}
+				}
+			}
+		case "RoleBinding":
+			if !slices.Contains(spokeOpsNamespaces, ns) {
+				bad("RoleBinding in namespace %q is not allowed", ns)
+			}
+			ref := asMap(doc["roleRef"])
+			if str(ref["kind"]) != "Role" || str(ref["name"]) != "housekeeper-ops" {
+				bad("RoleBinding in %s must reference Role/housekeeper-ops", ns)
+			}
+			subjects := asList(doc["subjects"])
+			if len(subjects) != 1 {
+				bad("RoleBinding in %s must have exactly one subject", ns)
+			}
+			for _, raw := range subjects {
+				s := asMap(raw)
+				if str(s["kind"]) != "ServiceAccount" || str(s["name"]) != "housekeeper-ops" || str(s["namespace"]) != "monitoring" {
+					bad("RoleBinding in %s must bind only ServiceAccount monitoring/housekeeper-ops", ns)
+				}
+			}
+		default:
+			bad("kind %q is not allowed", kind)
+		}
+	}
+	if !serviceAccount {
+		bad("ServiceAccount monitoring/housekeeper-ops is missing")
 	}
 	return problems
 }
@@ -1079,6 +1191,7 @@ func checkHubHousekeeperIsolation(r repo) []string {
 
 	// 7. Fixed-action Factory operations socket and script boundaries, and a tmux-free launcher.
 	problems = append(problems, checkHousekeeperOps(r)...)
+	problems = append(problems, checkHousekeeperSpokeOpsRBAC(r)...)
 
 	// 8. CLI child env scrubbing (never expose secrets to omp; the fixed-action socket paths are permitted).
 	cliRaw, err := r.read("cmd/aitown/housekeeper_ops.go")

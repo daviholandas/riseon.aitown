@@ -36,6 +36,12 @@ var (
 		"hermes": true, "sandbox-broker": true, "sandbox-egress-proxy": true, "hermes-egress-proxy": true,
 		"credential-gateway": true, "caddy": true, "vmagent": true, "komodo-core": true, "komodo-periphery": true,
 	}
+	k8sNameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
+
+	opsPruneNamespaces   = map[string]bool{"forge": true, "ci": true, "ci-build": true, "renovate": true, "products": true}
+	opsRestartNamespaces = map[string]bool{"forge": true, "ci": true, "monitoring": true, "products": true}
+	opsRestartKinds      = map[string]bool{"deployments": true, "statefulsets": true}
+
 	opsKanbanActions = map[string]bool{
 		"unblock": true, "archive": true, "approve_gate": true, "promote": true, "reopen": true,
 	}
@@ -63,8 +69,36 @@ func ValidateOpsArgs(args []string) error {
 		return nil
 	}
 	switch action {
-	case "restart-hermes", "sandbox-prune", "apply-plan", "apply":
+	case "restart-hermes", "sandbox-prune", "apply-plan", "apply",
+		"toolchains-sync", "reprobe-capabilities", "spoke-trigger-renovate":
 		return want(0, action)
+	case "spoke-prune-failed-pods":
+		if err := want(1, "spoke-prune-failed-pods <namespace>"); err != nil {
+			return err
+		}
+		if !opsPruneNamespaces[rest[0]] {
+			return fmt.Errorf("namespace %q is not allowed", rest[0])
+		}
+	case "spoke-rollout-restart":
+		if err := want(3, "spoke-rollout-restart <namespace> <deployments|statefulsets> <name>"); err != nil {
+			return err
+		}
+		if !opsRestartNamespaces[rest[0]] {
+			return fmt.Errorf("namespace %q is not allowed", rest[0])
+		}
+		if !opsRestartKinds[rest[1]] {
+			return fmt.Errorf("workload kind %q is not allowed", rest[1])
+		}
+		if !k8sNameRE.MatchString(rest[2]) {
+			return fmt.Errorf("invalid workload name %q", rest[2])
+		}
+	case "spoke-argocd-refresh":
+		if err := want(1, "spoke-argocd-refresh <application>"); err != nil {
+			return err
+		}
+		if !k8sNameRE.MatchString(rest[0]) {
+			return fmt.Errorf("invalid application name %q", rest[0])
+		}
 	case "restart-service":
 		if err := want(1, "restart-service <service>"); err != nil {
 			return err

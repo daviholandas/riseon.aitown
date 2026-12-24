@@ -157,6 +157,15 @@ func Catalog(repoDir string) []Profile {
 			Description: "Optional Hub-hosted Housekeeper bot token, allowlist, repo URL, and PR-only GitHub token (ADR-0013)",
 		},
 		{
+			Name:        HousekeeperSpokeOpsProfile,
+			Target:      "hub",
+			FilePath:    filepath.Join(secDir, "hub-housekeeper-spoke-ops.sops.yaml"),
+			RemoteDest:  config.HubStackDir + "/housekeeper/spoke-ops.env",
+			Kind:        "hub-env",
+			Optional:    true,
+			Description: "Optional root-only Spoke token and CA for the Housekeeper fixed actions (never read by aitown-hk, omp or Hermes)",
+		},
+		{
 			Name:        "spoke-alertmanager",
 			Target:      "spoke",
 			FilePath:    filepath.Join(secDir, "spoke-alertmanager.sops.yaml"),

@@ -563,6 +563,7 @@ func TestHousekeeperOMPShellInspectAndOpsCommands(t *testing.T) {
 	for _, args := range [][]string{
 		{"shell"}, {"shell", "--direct"}, {"shell", "--tui"}, {"omp", "--", "-p", "it's broken"},
 		{"ops", "kanban-action", "factory", "t_1", "unblock", "go ahead"}, {"inspect", "cards", "factory"},
+		{"ops", "spoke-rollout-restart", "ci", "deployments", "woodpecker-server"},
 	} {
 		if err := run(args...); err != nil {
 			t.Fatalf("%q: %v", args, err)
@@ -577,7 +578,7 @@ func TestHousekeeperOMPShellInspectAndOpsCommands(t *testing.T) {
 	if strings.Join(interactive, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("interactive commands:\n%q\nwant:\n%q", interactive, want)
 	}
-	if len(remoteOps) != 1 || remoteOps[0][4] != "Z28gYWhlYWQ=" {
+	if len(remoteOps) != 2 || remoteOps[1][0] != "spoke-rollout-restart" || remoteOps[0][4] != "Z28gYWhlYWQ=" {
 		t.Fatalf("expected base64 note, got %q", remoteOps)
 	}
 	if len(remoteInspect) != 1 {
@@ -586,6 +587,7 @@ func TestHousekeeperOMPShellInspectAndOpsCommands(t *testing.T) {
 	for _, args := range [][]string{
 		{"shell", "--direct", "--tui"}, {"omp", "--", "a\nb"}, {"ops", "restart-service", "headscale"},
 		{"inspect", "spoke-k8s", "secrets"},
+		{"ops", "spoke-prune-failed-pods", "kube-system"},
 	} {
 		if err := run(args...); err == nil {
 			t.Errorf("expected %q rejected", args)

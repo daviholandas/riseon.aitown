@@ -1037,7 +1037,10 @@ func hkOpsCommand() *cobra.Command {
 		Short: "Run one fixed-action Factory operation on the Hub",
 		Long: "Fixed actions of `aitown-hk-ops`: restart-hermes, restart-service <service>, " +
 			"kanban-action <board> <task-id> unblock|archive|approve_gate|promote|reopen [note], " +
-			"kanban-switch <board>, sandbox-prune, apply-plan, apply. The note is plain text.",
+			"kanban-switch <board>, sandbox-prune, toolchains-sync, reprobe-capabilities, " +
+			"spoke-prune-failed-pods <forge|ci|ci-build|renovate|products>, " +
+			"spoke-rollout-restart <forge|ci|monitoring|products> <deployments|statefulsets> <name>, " +
+			"spoke-argocd-refresh <application>, spoke-trigger-renovate, apply-plan, apply. The note is plain text.",
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			req := slices.Clone(args)

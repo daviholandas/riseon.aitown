@@ -710,6 +710,18 @@ func TestAuditStaticHousekeeperIsolationMutations(t *testing.T) {
 		{name: "herdr-core removed", edit: edit{file: "security/artifacts.lock.yaml", old: "- name: herdr-core", new: "- name: other-tool"}},
 		{name: "omp env forwards telegram token", edit: edit{file: "cmd/aitown/housekeeper_ops.go", old: "env := []string{", new: "env := []string{\n\t\t\"TELEGRAM_BOT_TOKEN=x\","}},
 		{name: "cli inherits os.Environ()", edit: edit{file: "cmd/aitown/housekeeper_ops.go", old: "env := []string{", new: "env := os.Environ() //"}},
+		{name: "ops token reads secrets", edit: edit{file: "spoke/policies/rbac-housekeeper-ops.yaml", old: `resources: ["pods"]`, new: `resources: ["pods", "secrets"]`}},
+		{name: "ops token execs into pods", edit: edit{file: "spoke/policies/rbac-housekeeper-ops.yaml", old: `resources: ["pods"]`, new: `resources: ["pods", "pods/exec"]`}},
+		{name: "ops token gets a ClusterRoleBinding", edit: edit{file: "spoke/policies/rbac-housekeeper-ops.yaml", old: `kind: RoleBinding`, new: `kind: ClusterRoleBinding`}},
+		{name: "ops token gets a ClusterRole", edit: edit{file: "spoke/policies/rbac-housekeeper-ops.yaml", old: "kind: Role\n", new: "kind: ClusterRole\n"}},
+		{name: "ops token wildcard resource", edit: edit{file: "spoke/policies/rbac-housekeeper-ops.yaml", old: `resources: ["pods"]`, new: `resources: ["*"]`}},
+		{name: "ops token wildcard verb", edit: edit{file: "spoke/policies/rbac-housekeeper-ops.yaml", old: `verbs: ["get", "list", "delete"]`, new: `verbs: ["*"]`}},
+		{name: "ops token creates pods outside renovate jobs", edit: edit{file: "spoke/policies/rbac-housekeeper-ops.yaml", old: `verbs: ["get", "list", "delete"]`, new: `verbs: ["get", "list", "delete", "create"]`}},
+		{name: "ops token creates outside renovate", edit: edit{file: "spoke/policies/rbac-housekeeper-ops.yaml", old: "namespace: renovate\nrules:", new: "namespace: ci\nrules:"}},
+		{name: "ops token role in kube-system", edit: edit{file: "spoke/policies/rbac-housekeeper-ops.yaml", old: "namespace: forge\nrules:", new: "namespace: kube-system\nrules:"}},
+		{name: "ops token bound to another subject", edit: edit{file: "spoke/policies/rbac-housekeeper-ops.yaml", old: "kind: ServiceAccount\n    name: housekeeper-ops", new: "kind: ServiceAccount\n    name: default"}},
+		{name: "ops token automounted", edit: edit{file: "spoke/policies/rbac-housekeeper-ops.yaml", old: `automountServiceAccountToken: false`, new: `automountServiceAccountToken: true`}},
+		{name: "ops drops a spoke namespace allowlist", edit: edit{file: "ansible/roles/hub_ops/files/aitown-hk-ops", old: "forge|ci|monitoring|products) ;;", new: "*) ;;"}},
 		{name: "omp artifact removed", edit: edit{file: "security/artifacts.lock.yaml", old: "- name: omp", new: "- name: other-tool"}},
 	}
 	for _, tc := range cases {
