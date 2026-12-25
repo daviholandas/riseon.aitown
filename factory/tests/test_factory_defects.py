@@ -126,6 +126,19 @@ def test_policy_conflict_is_factory_scope_but_never_steals_human_cards():
         assert (ask["category"], ask["scope"]) == expected, reason
 
 
+def test_unauthorized_instruction_guard_block_routes_to_operator_decision_not_policy_conflict():
+    from plugin import instruction_guard as ig
+
+    block_msg = ig._block_unauthorized("agents.md")["message"]
+    info = gb.classify_blocker(
+        {"status": "blocked", "assignee": "engineer", "block_kind": "needs_input", "blocked_reason": block_msg}
+    )
+    assert info["category"] == "needs_decision"
+    assert info["scope"] == "product"
+    assert info["owner"] == "operator"
+    assert info["escalate_to_human"] is True
+
+
 def test_scope_and_owner_contract_keys():
     cred = gb.classify_blocker({"status": "blocked", "assignee": "reviewer", "last_failure_error": "gh: HTTP 401"})
     assert (cred["category"], cred["owner"], cred["scope"]) == ("needs_credential", "operator", "factory")

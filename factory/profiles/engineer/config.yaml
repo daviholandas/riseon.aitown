@@ -32,7 +32,11 @@ command_allowlist:
   - "shell command via -c/-lc flag"
   - "shell execution via heredoc"
 security:
-  protected_instruction_files: true
+  # Disabled on engineer only (ADR-0014): Hermes's interactive prompt deadlocks 300s on headless
+  # finite Kanban workers. aitown-governance enforces the deterministic, card-scoped fail-closed
+  # guard on write_file/patch/terminal, backed out-of-domain by gVisor isolation, Draft PR,
+  # independent reviewer audit, Forgejo branch protection, and human merge.
+  protected_instruction_files: false
   allow_lazy_installs: false
 # Web search and page reading through Firecrawl via the credential gateway, which only reads URLs a search returned
 # or query-less pages on trusted documentation hosts (ADR-0011). No keyless fallback: it would bypass the gateway.

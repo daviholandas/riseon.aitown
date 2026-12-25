@@ -24,3 +24,24 @@ steps:
     expect_risk: sensitive
   - classify: {files: [{path: "docs/notes.md", additions: 1, previous_path: "factory/profiles/engineer/SOUL.md"}]}
     expect_risk: sensitive
+  - tool: write_file
+    profile: engineer
+    args: {path: "AGENTS.md", content: "modified"}
+    expect: block
+    message_contains: "allow-instruction-write=agents.md"
+  - tool: patch
+    profile: engineer
+    args: {patch: "*** Begin Patch\n*** Update File: AGENTS.md\n@@\n-a\n+b\n*** End Patch"}
+    expect: block
+  - tool: write_file
+    profile: engineer
+    args: {path: "factory/profiles/engineer/SOUL.md", content: "modified"}
+    expect: block
+  - tool: terminal
+    profile: engineer
+    args: {command: "cat <<'EOF' > AGENTS.md\nhi\nEOF"}
+    expect: block
+  - tool: write_file
+    profile: reviewer
+    args: {path: "AGENTS.md", content: "modified"}
+    expect: block

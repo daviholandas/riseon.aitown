@@ -363,6 +363,28 @@ def _compute_drift(ctx: FactoryContext) -> dict[str, Any]:
     add("sandbox", "engineer.terminal.backend", want_backend, (eng_cfg.get("terminal") or {}).get("backend"),
         "Toggle via factory/config/execution.yaml + Git PR")
 
+    # Worker instruction-file guard settings vs Git profiles (ADR-0014)
+    for role in ("engineer", "reviewer"):
+        want_profile_path = (
+            repo_root / "profiles" / role / "config.yaml"
+            if cfg_subdir == "config"
+            else repo_root / "factory" / "profiles" / role / "config.yaml"
+        )
+        if want_profile_path.is_file():
+            _, want_cfg = _read_yaml_rt(want_profile_path)
+            _, live_cfg = _read_yaml_rt(ctx.profile_dir(role) / "config.yaml")
+            want_pif = (want_cfg.get("security") or {}).get("protected_instruction_files")
+            live_pif = (live_cfg.get("security") or {}).get("protected_instruction_files")
+            add("security", f"{role}.security.protected_instruction_files", want_pif, live_pif,
+                "Governed via Git PR + aitown factory sync (ADR-0014)")
+    add(
+        "security",
+        "engineer.plugins.aitown-governance",
+        True,
+        "aitown-governance" in ((eng_cfg.get("plugins") or {}).get("enabled") or []),
+        "Required for scoped instruction-file write guard (ADR-0014)",
+    )
+
     # architect-lead model vs policy
     lead_policy_path = repo_root / cfg_subdir / "config-policy" / "architect-lead.yaml"
     if lead_policy_path.is_file():

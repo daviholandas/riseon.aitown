@@ -276,6 +276,17 @@ def check_tool_call(tool_name: str, args: dict | None, *, profile: str | None = 
     halted = _budget_halted(tool_name, profile, task_key)
     if halted:
         return halted
+    acting = _acting_profile(profile)
+    if acting in WORKER_PROFILES and tool_name in {"write_file", "patch", "terminal"}:
+        try:
+            from . import instruction_guard
+        except ImportError:
+            import instruction_guard  # type: ignore
+        directive = instruction_guard.check_instruction_file_write(
+            tool_name, args, profile=acting, task_key=task_key
+        )
+        if directive:
+            return directive
     if tool_name in OUTBOUND_TOOLS:
         found = sorted({s for text in _strings(args) for s in find_secrets(text)})
         if found:
