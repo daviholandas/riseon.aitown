@@ -32,9 +32,19 @@ SPOKE_TOKEN=""
 
 # Runs inside aitown-hermes. It is a constant: arguments arrive only as JSON on stdin.
 read -r -d '' KANBAN_PY <<'PY' || true
-import base64, json, sys
-sys.path.append("/opt/aitown/factory/plugin")
-import control_panel as cp
+import base64, importlib, importlib.machinery, json, sys, types
+
+_pkg_name = "_aitown_ops_governance"
+_pkg_dir = "/opt/aitown/factory/plugin"
+_pkg_spec = importlib.machinery.ModuleSpec(_pkg_name, loader=None, is_package=True)
+_pkg_spec.submodule_search_locations = [_pkg_dir]
+_pkg = types.ModuleType(_pkg_name)
+_pkg.__spec__ = _pkg_spec
+_pkg.__path__ = [_pkg_dir]
+_pkg.__package__ = _pkg_name
+_pkg.__file__ = f"{_pkg_dir}/__init__.py"
+sys.modules[_pkg_name] = _pkg
+cp = importlib.import_module(f"{_pkg_name}.control_panel")
 
 req = json.load(sys.stdin)
 try:
@@ -57,9 +67,20 @@ PY
 
 # Runs inside aitown-hermes. Constant, takes no input.
 read -r -d '' REPROBE_PY <<'PY' || true
-import json, sys
-sys.path.append("/opt/aitown/factory/plugin")
-import boards, project_contract
+import importlib, importlib.machinery, json, sys, types
+
+_pkg_name = "_aitown_ops_governance"
+_pkg_dir = "/opt/aitown/factory/plugin"
+_pkg_spec = importlib.machinery.ModuleSpec(_pkg_name, loader=None, is_package=True)
+_pkg_spec.submodule_search_locations = [_pkg_dir]
+_pkg = types.ModuleType(_pkg_name)
+_pkg.__spec__ = _pkg_spec
+_pkg.__path__ = [_pkg_dir]
+_pkg.__package__ = _pkg_name
+_pkg.__file__ = f"{_pkg_dir}/__init__.py"
+sys.modules[_pkg_name] = _pkg
+boards = importlib.import_module(f"{_pkg_name}.boards")
+project_contract = importlib.import_module(f"{_pkg_name}.project_contract")
 
 try:
     report = project_contract.probe_executor_capabilities(boards.FactoryContext())

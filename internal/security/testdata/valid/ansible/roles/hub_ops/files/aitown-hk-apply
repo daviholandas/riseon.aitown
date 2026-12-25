@@ -331,9 +331,20 @@ preflight_audit() {
 
 reprobe_capabilities() {
   if /usr/bin/docker exec -i aitown-hermes python3 -c '
-import sys
-sys.path.append("/opt/aitown/factory/plugin")
-import boards, project_contract
+import importlib, importlib.machinery, sys, types
+
+_pkg_name = "_aitown_apply_governance"
+_pkg_dir = "/opt/aitown/factory/plugin"
+_pkg_spec = importlib.machinery.ModuleSpec(_pkg_name, loader=None, is_package=True)
+_pkg_spec.submodule_search_locations = [_pkg_dir]
+_pkg = types.ModuleType(_pkg_name)
+_pkg.__spec__ = _pkg_spec
+_pkg.__path__ = [_pkg_dir]
+_pkg.__package__ = _pkg_name
+_pkg.__file__ = f"{_pkg_dir}/__init__.py"
+sys.modules[_pkg_name] = _pkg
+boards = importlib.import_module(f"{_pkg_name}.boards")
+project_contract = importlib.import_module(f"{_pkg_name}.project_contract")
 project_contract.probe_executor_capabilities(boards.FactoryContext())
 ' >&2; then
     ACTIONS_EXECUTED+=("reprobed executor capabilities")
