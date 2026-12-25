@@ -24,6 +24,29 @@ FACTORY_CI_STATUS = {
         "required": ["repo", "ref"]},
 }
 
+FACTORY_PIPELINE_TEMPLATE = {
+    "name": "factory_pipeline_template",
+    "description": (
+        "Read-only access to the approved, digest-pinned Woodpecker CI templates bundled with aitown-governance. "
+        "Omit `ecosystem` to list available ecosystems and pinned images; pass `ecosystem` (e.g. dotnet-app, go-cli, "
+        "node-app, python-app, container-delivery) to fetch verbatim YAML files to install under `.woodpecker/`."
+    ),
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "ecosystem": {
+                "type": "string",
+                "description": "Optional ecosystem template name (e.g. dotnet-app, go-cli, node-app, python-app, container-delivery).",
+            },
+            "include_delivery": {
+                "type": "boolean",
+                "description": "When true, also include `.woodpecker/container-delivery.yaml` alongside ci.yaml and security.yaml.",
+            },
+        },
+        "additionalProperties": False,
+    },
+}
+
 FACTORY_DEPLOY_STATUS = {
     "name": "factory_deploy_status",
     "description": "Read-only Argo CD Application status (sync, health, revision, images) via the hermes-observer SA.",

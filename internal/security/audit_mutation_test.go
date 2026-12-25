@@ -628,6 +628,53 @@ func TestFixturePipelinesMatchTemplates(t *testing.T) {
 	}
 }
 
+// The bundled templates served by factory_pipeline_template must match templates/pipelines/woodpecker/ 1:1.
+func TestFactoryPluginPipelineTemplatesMatchCanonical(t *testing.T) {
+	canonicalDir := filepath.Join("..", "..", "templates", "pipelines", "woodpecker")
+	bundledDir := filepath.Join("..", "..", "factory", "plugin", "pipeline_templates", "woodpecker")
+	wantFiles := map[string][]byte{}
+	entries, err := os.ReadDir(canonicalDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		data, rerr := os.ReadFile(filepath.Join(canonicalDir, e.Name()))
+		if rerr != nil {
+			t.Fatal(rerr)
+		}
+		wantFiles[e.Name()] = data
+	}
+	gotEntries, err := os.ReadDir(bundledDir)
+	if err != nil {
+		t.Fatalf("read bundled pipeline templates %s: %v", bundledDir, err)
+	}
+	seen := map[string]bool{}
+	for _, e := range gotEntries {
+		if e.IsDir() {
+			t.Errorf("unexpected directory in bundled pipeline templates: %s", e.Name())
+			continue
+		}
+		want, ok := wantFiles[e.Name()]
+		if !ok {
+			t.Errorf("extra bundled pipeline template %s not present in templates/pipelines/woodpecker/", e.Name())
+			continue
+		}
+		got, rerr := os.ReadFile(filepath.Join(bundledDir, e.Name()))
+		if rerr != nil || string(got) != string(want) {
+			t.Errorf("bundled pipeline template %s differs from templates/pipelines/woodpecker/%s", e.Name(), e.Name())
+		}
+		seen[e.Name()] = true
+	}
+	for name := range wantFiles {
+		if !seen[name] {
+			t.Errorf("missing bundled pipeline template %s in factory/plugin/pipeline_templates/woodpecker/", name)
+		}
+	}
+}
+
 // nodeExporterFiles returns a compliant `monitoring-node` privileged exception (node-exporter, hostPath read-only):
 // the knobs in `podSpec` / `labels` may be tweaked by the caller to break it.
 func nodeExporterFiles(labels, podSpec string) string {

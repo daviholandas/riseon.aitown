@@ -1,0 +1,93 @@
+# MANDATORY (Python) GitSecOps security gates (Woodpecker). Install as `.woodpecker/security.yaml`: the workflow name `security`
+# yields the status contexts `ci/woodpecker/pr/security` and `ci/woodpecker/push/security`, which
+# `aitown repo harden` requires on the protected branch. Do not rename the file or add `when` filters to its steps.
+#
+# Gates (all fail the pipeline; none is `|| true`-able, the static audit `sec-gitsecops-pipeline` checks this):
+#   1. secret-scan : gitleaks over the full git history of the checkout (PR head or pushed branch).
+#   2. fs-scan     : trivy fs `--scanners vuln,secret,misconfig` (dependencies, secrets, Dockerfile/K8s/Terraform IaC), HIGH+CRITICAL.
+#   3. sast        : semgrep OSS engine (pinned by digest) with the opengrep-rules ruleset pinned by commit; ERROR findings fail.
+#   4. sca         : osv-scanner over lockfiles; any known vulnerability fails (suppress with a reasoned osv-scanner.toml entry).
+#
+# Why semgrep OSS + opengrep-rules: no account, no `semgrep login`, telemetry off (`--metrics=off`), LGPL rules that can be
+# pinned to an immutable commit. (The opengrep engine image is not anonymously pullable from ghcr.io, so the semgrep OSS
+# engine runs the opengrep rules.) Egress at scan time (steps pool allows public HTTPS only): github.com (rules at the
+# pinned commit), ghcr.io/mirror.gcr.io (Trivy DB), api.osv.dev (OSV advisories). For an air-gapped setup vendor the rules
+# into the repo (set `SAST_RULES_DIR` to the vendored directory, which skips the fetch) and mirror the Trivy DB (`TRIVY_DB_REPOSITORY`).
+# Every image is pinned by digest (`<name>:<tag>@sha256:<digest>`; Renovate updates tag and digest together).
+when:
+  - event: pull_request
+  - event: push
+    branch: main
+  - event: tag
+
+# Runs on the `steps` agent pool: Pods land in namespace `ci` (Pod Security `restricted`).
+# Woodpecker's Kubernetes backend cannot set container-level securityContext; the platform's
+# MutatingAdmissionPolicy `aitown-ci-steps-hardening` adds `allowPrivilegeEscalation: false` and drops ALL
+# capabilities. The Pod-level options below make steps run as an unprivileged non-root user.
+# See docs/en/adr/ADR-0007-ci-pod-security-and-registry-path.md.
+labels:
+  pool: steps
+
+variables:
+  - &nonroot
+    kubernetes:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+
+# Clone with the unmodified Forgejo clone URL: CoreDNS maps forge.internal.<domain> to the Envoy internal-gateway
+# inside the cluster (spoke/clusters/main/platform/coredns-custom/), so TLS and the netrc host Woodpecker injects
+# stay valid. plugin-git only needs a writable HOME for its netrc (the platform admission policy also defaults it).
+clone:
+  git:
+    image: woodpeckerci/plugin-git:2.6.3@sha256:b918d4bce61d9ae417498d19ca8b8d560028b9a010b13c46e912ff98f4a0915c
+    settings:
+      home: /tmp
+    backend_options: *nonroot
+
+steps:
+  - name: secret-scan
+    image: zricethezav/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
+    backend_options: *nonroot
+    environment:
+      HOME: /tmp
+    commands:
+      - git config --global --add safe.directory "$CI_WORKSPACE"
+      - gitleaks git --no-banner --redact --exit-code 1 "$CI_WORKSPACE"
+
+  - name: fs-scan
+    image: aquasec/trivy:0.59.1@sha256:029e990b328d149bf0a9ffe355919041e1f86192db2df47e217f8a36dd42ceac
+    backend_options: *nonroot
+    environment:
+      HOME: /tmp
+      TRIVY_CACHE_DIR: /tmp/trivy
+    commands:
+      - trivy fs --scanners vuln,secret,misconfig --severity HIGH,CRITICAL --exit-code 1 --no-progress .
+
+  - name: sast
+    image: semgrep/semgrep:1.100.0@sha256:7acf76eaa621465588fdfcc84f46fd7ea1e8337ebb1aa1ed6f4685f6eedaec25
+    backend_options: *nonroot
+    environment:
+      HOME: /tmp
+      SEMGREP_ENABLE_VERSION_CHECK: "0"
+      SEMGREP_SEND_METRICS: "off"
+      # opengrep-rules commit (40 hex). Bump deliberately (Renovate or a reviewed PR), never use a branch name.
+      SAST_RULES_SHA: f1d2b562b414783763fd02a6ed2736eaed622efa
+      SAST_RULES_DIR: /tmp/sast-rules
+    commands:
+      - git config --global --add safe.directory "$CI_WORKSPACE"
+      - if [ ! -d "$SAST_RULES_DIR" ]; then git init -q "$SAST_RULES_DIR" && git -C "$SAST_RULES_DIR" fetch -q --depth 1 https://github.com/opengrep/opengrep-rules.git "$SAST_RULES_SHA" && git -C "$SAST_RULES_DIR" checkout -q --detach FETCH_HEAD; fi
+      - semgrep scan --metrics=off --disable-version-check --error --severity ERROR --quiet --config "$SAST_RULES_DIR"/python --config "$SAST_RULES_DIR"/generic/secrets --config "$SAST_RULES_DIR"/dockerfile .
+
+  - name: sca
+    image: ghcr.io/google/osv-scanner:v2.2.2@sha256:fd62daecbaaed24442031574540e8af6dbaf0ab0a3e28c626bec0dd235a28346
+    backend_options: *nonroot
+    environment:
+      HOME: /tmp
+      XDG_CACHE_HOME: /tmp/cache
+    commands:
+      - osv-scanner scan source --recursive .

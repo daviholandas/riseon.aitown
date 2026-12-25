@@ -52,6 +52,8 @@ Product repositories get their CI from `templates/pipelines/woodpecker/` (defaul
 | `<kind>.woodpecker.yaml` | `.woodpecker/ci.yaml` | `steps` | `ci/woodpecker/pr/ci`, `ci/woodpecker/push/ci` |
 | `container-delivery.woodpecker.yaml` | `.woodpecker/container-delivery.yaml` | `build` (`ci-build`, [ADR-0007](adr/ADR-0007-ci-pod-security-and-registry-path.md)) | `ci/woodpecker/pr/container-delivery`, `ci/woodpecker/push/container-delivery` |
 
+Factory workers and reviewers read these approved Woodpecker templates read-only via `factory_pipeline_template`, and `repo-onboarding` cards embed the template catalog directly.
+
 Woodpecker 3.x names a commit status `{{ .context }}/{{ .event }}/{{ .workflow }}` (`WOODPECKER_STATUS_CONTEXT_FORMAT`, default prefix `ci/woodpecker`, event `pr` for pull requests, workflow = file name without extension; verified against Woodpecker v3.5.2). Keep the file name `security.yaml`, or the required check stops matching.
 
 **Security gates** (`security` workflow; every pull request, every push to `main`, every tag; none may be filtered or swallowed, enforced by the static audit):
