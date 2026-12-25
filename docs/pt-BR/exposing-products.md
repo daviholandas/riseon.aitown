@@ -58,7 +58,7 @@ Todos os certificados (internos e de produtos públicos) são emitidos via desaf
 
 ## 6. Entregando a Imagem de um Produto: Portões Obrigatórios, Assinatura e Promoção
 
-Os repositórios de produto recebem o CI de `templates/pipelines/woodpecker/` (padrão: Forgejo + Woodpecker; GitHub opcional em `templates/pipelines/github/`). Instale os arquivos do seu ecossistema (`go-cli`, `node-app`, `python-app`) com estes nomes, para que os contextos de status sejam estáveis:
+Os repositórios de produto recebem o CI de `templates/pipelines/woodpecker/` (padrão: Forgejo + Woodpecker; GitHub opcional em `templates/pipelines/github/`). Instale os arquivos do seu ecossistema (`go-cli`, `node-app`, `python-app`, `dotnet-app`) com estes nomes, para que os contextos de status sejam estáveis:
 
 | Template | Instalar como | Pool | Contexto de status (PR / push) |
 |---|---|---|---|

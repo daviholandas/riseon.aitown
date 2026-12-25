@@ -44,7 +44,7 @@ To enable `cloudflared` in the default `tunnel` mode:
 
 ## Delivering a Product Image: Mandatory Gates, Signing and Promotion
 
-Product repositories get their CI from `templates/pipelines/woodpecker/` (default: Forgejo + Woodpecker; optional GitHub in `templates/pipelines/github/`). Install the files for your ecosystem (`go-cli`, `node-app`, `python-app`) under these names so the status contexts are stable:
+Product repositories get their CI from `templates/pipelines/woodpecker/` (default: Forgejo + Woodpecker; optional GitHub in `templates/pipelines/github/`). Install the files for your ecosystem (`go-cli`, `node-app`, `python-app`, `dotnet-app`) under these names so the status contexts are stable:
 
 | Template | Install as | Pool | Status context (PR / push) |
 |---|---|---|---|
