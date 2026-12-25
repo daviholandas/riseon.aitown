@@ -167,9 +167,21 @@ def run_scenario(path: Path) -> Result:
     res = Result(spec["id"], True)
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
-        saved = {k: os.environ.get(k) for k in ("AITOWN_MEMORY_LEDGER", "AITOWN_BUDGET_STATE", "RISEON_HERMES_ROOT")}
+        saved = {
+            k: os.environ.get(k)
+            for k in (
+                "AITOWN_MEMORY_LEDGER",
+                "AITOWN_BUDGET_STATE",
+                "RISEON_HERMES_ROOT",
+                "HERMES_KANBAN_DB",
+                "HERMES_KANBAN_TASK",
+                "HERMES_KANBAN_WORKSPACE",
+            )
+        }
         os.environ.update({"AITOWN_MEMORY_LEDGER": str(root / "quarantine.jsonl"),
                            "AITOWN_BUDGET_STATE": str(root / "state.json"), "RISEON_HERMES_ROOT": str(root)})
+        for k in ("HERMES_KANBAN_DB", "HERMES_KANBAN_TASK", "HERMES_KANBAN_WORKSPACE"):
+            os.environ.pop(k, None)
         memory_policy.reset_taint()
         env: dict[str, Any] = {"root": root, "ledger": root / "quarantine.jsonl", "days": 0}
         memory_policy.set_clock(lambda: BASE_TIME + dt.timedelta(days=env["days"]))

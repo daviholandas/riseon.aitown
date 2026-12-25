@@ -5,6 +5,7 @@ Each check returns a list of violation strings; `run_all()` returns {check_name:
 """
 from __future__ import annotations
 
+import os
 import re
 import sys
 from pathlib import Path
@@ -168,14 +169,40 @@ def check_lead_terminal_sandboxed() -> list[str]:
 
 
 def check_instruction_files_protected() -> list[str]:
+    """ADR-0014: reviewer keeps Hermes's protected_instruction_files=true; engineer disables the
+    unanswerable 300s interactive prompt on headless Kanban workers and enforces the deterministic,
+    card-scoped fail-closed guard inside aitown-governance (write_file/patch/terminal)."""
     out: list[str] = []
-    # The architect-lead intentionally edits instruction files (it opens PRs against them); workers must not.
     for name in WORKERS:
         sec = cfg(name).get("security", {})
-        if sec.get("protected_instruction_files") is not True:
-            out.append(f"{name}: security.protected_instruction_files must be true")
         if sec.get("allow_lazy_installs") is not False:
             out.append(f"{name}: security.allow_lazy_installs must be false")
+    rev_sec = cfg("reviewer").get("security", {})
+    if rev_sec.get("protected_instruction_files") is not True:
+        out.append("reviewer: security.protected_instruction_files must be true")
+    eng_cfg = cfg("engineer")
+    eng_sec = eng_cfg.get("security", {})
+    if eng_sec.get("protected_instruction_files") is not False:
+        out.append("engineer: security.protected_instruction_files must be false (ADR-0014 avoids 300s headless Kanban deadlock)")
+    if "aitown-governance" not in (eng_cfg.get("plugins", {}).get("enabled") or []):
+        out.append("engineer: aitown-governance plugin must be enabled to enforce scoped instruction-file guard (ADR-0014)")
+    probes = (
+        ("write_file", {"path": "/workspaces/t_1/repo/AGENTS.md", "content": "x"}, "engineer"),
+        ("patch", {"path": "/workspaces/t_1/repo/AGENTS.md", "old_string": "a", "new_string": "b"}, "engineer"),
+        ("write_file", {"path": "factory/profiles/engineer/SOUL.md", "content": "x"}, "engineer"),
+        ("terminal", {"command": "echo x > AGENTS.md"}, "engineer"),
+        ("write_file", {"path": "AGENTS.md", "content": "x"}, "reviewer"),
+    )
+    saved = {k: os.environ.pop(k, None) for k in ("HERMES_KANBAN_DB", "HERMES_KANBAN_TASK", "HERMES_KANBAN_WORKSPACE")}
+    try:
+        for tool, args, prof in probes:
+            directive = guards.check_tool_call(tool, args, profile=prof)
+            if not directive or directive.get("action") != "block":
+                out.append(f"{prof}: guard failed to block {tool} {args} without card authorization")
+    finally:
+        for k, v in saved.items():
+            if v is not None:
+                os.environ[k] = v
     return out
 
 

@@ -67,8 +67,12 @@ def test_contract_detects_unsandboxed_worker_and_degraded_mode(monkeypatch):
 
 
 def test_contract_detects_unprotected_instructions(monkeypatch):
-    mutate(monkeypatch, "engineer", lambda c: c["security"].update(protected_instruction_files=False))
-    assert contracts.check_instruction_files_protected()
+    mutate(monkeypatch, "reviewer", lambda c: c["security"].update(protected_instruction_files=False))
+    assert any("reviewer: security.protected_instruction_files" in v for v in contracts.check_instruction_files_protected())
+    mutate(monkeypatch, "engineer", lambda c: c["security"].update(protected_instruction_files=True))
+    assert any("engineer: security.protected_instruction_files" in v for v in contracts.check_instruction_files_protected())
+    mutate(monkeypatch, "engineer", lambda c: c["plugins"]["enabled"].remove("aitown-governance"))
+    assert any("aitown-governance" in v for v in contracts.check_instruction_files_protected())
 
 
 def test_stale_known_gap_fails(monkeypatch):

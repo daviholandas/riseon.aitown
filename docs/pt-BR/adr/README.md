@@ -19,6 +19,7 @@ Este diretório documenta as decisões arquiteturais centrais do **AI Town** (`r
 | [ADR-0011](ADR-0011-web-research-provenance.md) | Pesquisa Web via Firecrawl com Proveniência de URL | Aceito |
 | [ADR-0012](ADR-0012-guided-setup-tui.md) | TUI de Setup Guiado (`aitown configure`) e Configuração Derivada Gerada | Aceito |
 | [ADR-0013](ADR-0013-factory-housekeeper.md) | Factory Housekeeper — Agente Ágil via Orca + `omp` (Zero Containers no Hub) | Aceito |
+| [ADR-0014](ADR-0014-scoped-instruction-file-write-guard.md) | Guarda Determinística com Escopo para Escrita em Arquivos de Instrução por Workers Headless | Aceito |
 
 ## Convenção & Nomenclatura
 

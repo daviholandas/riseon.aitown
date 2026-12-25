@@ -263,11 +263,20 @@ def _make_ctx(tmp_path: Path, *, kanban=None, runner=None) -> cp.FactoryContext:
         encoding="utf-8",
     )
     (home / "profiles" / "engineer" / "config.yaml").write_text(
-        yaml.safe_dump({"model": {"provider": "openai-codex", "default": "gpt-6.1-sol"}, "terminal": {"backend": "aitown-sandbox"}}, sort_keys=False),
+        yaml.safe_dump({
+            "model": {"provider": "openai-codex", "default": "gpt-6.1-sol"},
+            "terminal": {"backend": "aitown-sandbox"},
+            "security": {"protected_instruction_files": False},
+            "plugins": {"enabled": ["aitown-governance"]},
+        }, sort_keys=False),
         encoding="utf-8",
     )
     (home / "profiles" / "reviewer" / "config.yaml").write_text(
-        yaml.safe_dump({"model": {"provider": "openai-codex", "default": "gpt-6.1-sol"}, "terminal": {"backend": "aitown-sandbox"}}, sort_keys=False),
+        yaml.safe_dump({
+            "model": {"provider": "openai-codex", "default": "gpt-6.1-sol"},
+            "terminal": {"backend": "aitown-sandbox"},
+            "security": {"protected_instruction_files": True},
+        }, sort_keys=False),
         encoding="utf-8",
     )
     kube_dir = tmp_path / "kube"
@@ -422,6 +431,10 @@ def test_governance_classify_and_drift(tmp_path):
     gov1 = cp.get_governance(ctx)
     assert gov1["drift"]["drifted_count"] >= 1
     assert any(i["key"] == "architect-lead.model.default" and i["drifted"] for i in gov1["drift"]["items"])
+    eng["security"] = {"protected_instruction_files": True}
+    eng_path.write_text(yaml.safe_dump(eng), encoding="utf-8")
+    gov2 = cp.get_governance(ctx)
+    assert any(i["key"] == "engineer.security.protected_instruction_files" and i["drifted"] for i in gov2["drift"]["items"])
     assert gov1["effective_digest"] == policy_engine.Policy.load(ctx.policy_dir).digest
     assert "policy_overrides" not in gov1 and "overrides_path" not in gov1
 
