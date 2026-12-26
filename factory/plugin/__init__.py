@@ -14,7 +14,7 @@ import time
 from . import control_panel as cp
 from . import factory_platform as fp
 from . import gates_and_blockers as gb
-from . import budgets, guards, meso_loop, schemas, telegram_ui, tools, monitor_loop
+from . import budgets, gateway_env, guards, meso_loop, schemas, telegram_ui, tools, monitor_loop
 from .guards import check_tool_call
 
 logger = logging.getLogger(__name__)
@@ -127,7 +127,29 @@ def _on_kanban_dispatch_tick(board: str | None = None, dry_run: bool = False, ou
     return None
 
 
+_gateway_env_lock = threading.Lock()
+_gateway_env_synced = False
+
+
+def _ensure_gateway_env_synced() -> None:
+    """Mirror validated gateway placeholders into profile .env files once per gateway startup."""
+    global _gateway_env_synced
+    if guards._is_worker_context():
+        return
+    with _gateway_env_lock:
+        if _gateway_env_synced:
+            return
+        _gateway_env_synced = True
+        try:
+            changes = gateway_env.sync_gateway_env_to_profiles(cp.resolve_hermes_root())
+            if changes:
+                logger.info("riseon-governance: %s", "; ".join(changes))
+        except Exception:
+            logger.exception("riseon-governance: gateway placeholder sync failed")
+
+
 def register(ctx):
+    _ensure_gateway_env_synced()
     ctx.register_tool(name="governance_classify", toolset=TOOLSET, schema=schemas.GOVERNANCE_CLASSIFY,
                       handler=tools.governance_classify, emoji="⚖️")
     ctx.register_tool(name="factory_ci_status", toolset=TOOLSET, schema=schemas.FACTORY_CI_STATUS,

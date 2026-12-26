@@ -1544,6 +1544,197 @@ def _upsert_dotenv_keys(env_path: Path, updates: dict[str, str]) -> None:
     os.chmod(env_path, 0o600)
 
 
+def _load_gateway_env():
+    """Load pure-stdlib plugin/gateway_env.py without importing the full governance plugin."""
+    import importlib.util
+
+    for mod_name in ("plugin.gateway_env", "gateway_env", "aitown_gateway_env"):
+        mod = sys.modules.get(mod_name)
+        if mod is not None:
+            return mod
+    path = REPO / "plugin" / "gateway_env.py"
+    spec = importlib.util.spec_from_file_location("aitown_gateway_env", path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"unable to load {path}")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["aitown_gateway_env"] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _has_codex_oauth(home: Path, pdir: Path) -> bool:
+    """Return True when profile or root auth.json contains an openai-codex OAuth entry."""
+    for base in (pdir, home):
+        af = base / "auth.json"
+        if not af.is_file():
+            continue
+        try:
+            data = json.loads(af.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        providers = data.get("providers")
+        if isinstance(providers, dict):
+            entry = providers.get("openai-codex")
+            if isinstance(entry, dict) and any(bool(v) for v in entry.values()):
+                return True
+        pool = data.get("credential_pool")
+        if isinstance(pool, dict):
+            entries = pool.get("openai-codex")
+            if isinstance(entries, list):
+                for item in entries:
+                    if not isinstance(item, dict):
+                        continue
+                    if str(item.get("auth_type") or "").lower() == "oauth":
+                        return True
+                    if item.get("access_token") or item.get("refresh_token"):
+                        return True
+    return False
+
+
+def check_runtime(home: Path, names: list[str]) -> dict[str, object]:
+    """Read-only verification of multiplexed profile gateway env and route resolution."""
+    gw_env = _load_gateway_env()
+    env = os.environ
+    all_profiles = list(dict.fromkeys(["default", *names]))
+    gw_drift = gw_env.gateway_env_drift(home, environ=env, profiles=all_profiles)
+    desired_gw = gw_env.extract_gateway_env(env)
+    active_gw_providers = sorted(
+        prov
+        for prov, keys in gw_env.GATEWAY_PROVIDER_ENV_MAP.items()
+        if any(k in desired_gw for k in keys)
+    )
+    firecrawl_expected = "FIRECRAWL_API_KEY" in desired_gw
+
+    try:
+        from agent import secret_scope
+        from hermes_cli.runtime_provider import resolve_runtime_provider
+    except ImportError:
+        profile_results: list[dict[str, object]] = []
+        for name in names:
+            pdir = _profile_path(home, name)
+            cfg_ok = pdir.is_dir() and (pdir / "config.yaml").is_file()
+            profile_results.append({
+                "name": name,
+                "ok": cfg_ok,
+                "routes": [],
+                "firecrawl_ok": None,
+                "error": None if cfg_ok else "missing_profile_or_config",
+            })
+        overall_ok = (
+            len(gw_drift) == 0
+            and len(profile_results) == len(names)
+            and all(bool(p["ok"]) for p in profile_results)
+        )
+        return {
+            "ok": overall_ok,
+            "runtime_probe": "skipped_no_hermes_runtime",
+            "gateway_env_drift": gw_drift,
+            "active_gateway_providers": active_gw_providers,
+            "profiles": profile_results,
+        }
+
+    prev_multiplex = secret_scope.is_multiplex_active()
+    prev_hermes_home = os.environ.get("HERMES_HOME")
+    profile_results = []
+    secret_scope.set_multiplex_active(True)
+    try:
+        for name in names:
+            pdir = _profile_path(home, name)
+            cfg_path = pdir / "config.yaml"
+            if not pdir.is_dir() or not cfg_path.is_file():
+                profile_results.append({
+                    "name": name,
+                    "ok": False,
+                    "routes": [],
+                    "firecrawl_ok": False if firecrawl_expected else None,
+                    "error": "missing_profile_or_config",
+                })
+                continue
+            cfg = load_yaml(cfg_path) or {}
+            routes: list[tuple[str, str, str]] = []
+            model_cfg = cfg.get("model") if isinstance(cfg.get("model"), dict) else {}
+            if model_cfg.get("provider") and model_cfg.get("default"):
+                routes.append(("primary", str(model_cfg["provider"]), str(model_cfg["default"])))
+            for idx, fb in enumerate(cfg.get("fallback_providers") or []):
+                if isinstance(fb, dict) and fb.get("provider") and fb.get("model"):
+                    routes.append((f"fallback[{idx}]", str(fb["provider"]), str(fb["model"])))
+
+            os.environ["HERMES_HOME"] = str(pdir)
+            scope = secret_scope.build_profile_secret_scope(pdir)
+            tok = secret_scope.set_secret_scope(scope, profile_home=str(pdir))
+            route_results: list[dict[str, object]] = []
+            firecrawl_ok: bool | None = None
+            try:
+                for role, prov, mod in routes:
+                    try:
+                        resolve_runtime_provider(requested=prov, target_model=mod)
+                        route_results.append({
+                            "role": role,
+                            "provider": prov,
+                            "model": mod,
+                            "ok": True,
+                            "error_type": None,
+                        })
+                    except Exception as exc:
+                        route_results.append({
+                            "role": role,
+                            "provider": prov,
+                            "model": mod,
+                            "ok": False,
+                            "error_type": type(exc).__name__,
+                        })
+                if firecrawl_expected:
+                    firecrawl_ok = (
+                        secret_scope.get_secret("FIRECRAWL_API_KEY") == gw_env.GATEWAY_PLACEHOLDER
+                        and secret_scope.get_secret("FIRECRAWL_API_URL") == gw_env.FIRECRAWL_GATEWAY_URL
+                    )
+            finally:
+                secret_scope.reset_secret_scope(tok)
+
+            any_route_ok = any(bool(r["ok"]) for r in route_results)
+            primary_entry = next((r for r in route_results if r["role"] == "primary"), None)
+            primary_required = bool(
+                primary_entry
+                and (
+                    primary_entry["provider"] in active_gw_providers
+                    or (primary_entry["provider"] == "openai-codex" and _has_codex_oauth(home, pdir))
+                )
+            )
+            primary_ok = (not primary_required) or bool(primary_entry and primary_entry["ok"])
+            active_gw_routes_ok = all(
+                bool(r["ok"]) for r in route_results if r["provider"] in active_gw_providers
+            )
+            prof_ok = any_route_ok and primary_ok and active_gw_routes_ok and (firecrawl_ok is not False)
+            profile_results.append({
+                "name": name,
+                "ok": prof_ok,
+                "routes": route_results,
+                "firecrawl_ok": firecrawl_ok,
+                "error": None if prof_ok else "route_resolution_failed",
+            })
+    finally:
+        if prev_hermes_home is None:
+            os.environ.pop("HERMES_HOME", None)
+        else:
+            os.environ["HERMES_HOME"] = prev_hermes_home
+        secret_scope.set_multiplex_active(prev_multiplex)
+
+    overall_ok = (
+        len(gw_drift) == 0
+        and len(profile_results) == len(names)
+        and all(bool(p["ok"]) for p in profile_results)
+    )
+    return {
+        "ok": overall_ok,
+        "runtime_probe": "multiplex",
+        "gateway_env_drift": gw_drift,
+        "active_gateway_providers": active_gw_providers,
+        "profiles": profile_results,
+    }
+
+
 def sync_profile_credentials(home: Path) -> list[str]:
     """Propagate non-empty shared API env keys & OAuth/pool entries without printing secrets."""
     changes: list[str] = []
@@ -1694,6 +1885,7 @@ def sync_profile_credentials(home: Path) -> list[str]:
             af.write_text(json.dumps(cur, indent=2) + "\n", encoding="utf-8")
             os.chmod(af, 0o600)
             changes.append(f"{target}: synced auth.json ({', '.join(added)})")
+    changes += _load_gateway_env().sync_gateway_env_to_profiles(home)
     return changes
 
 
@@ -1701,6 +1893,7 @@ def sync_profile_credentials(home: Path) -> list[str]:
 
 def drift_report(h: Hermes, names: list[str], skip_plugins: bool) -> list[str]:
     drift = [f"default: {k} differs from factory/home.yaml" for k in home_drift_keys(h)]
+    drift += _load_gateway_env().gateway_env_drift(h.home, profiles=list(dict.fromkeys(["default", *names])))
     drift += [f"{name}: retired profile present" for name in retired_profiles()
               if h.profile_dir(name).exists() or h.profile_dir(name).is_symlink()]
     for name in names:
@@ -1904,7 +2097,8 @@ def main(argv: list[str] | None = None) -> int:
         return rotate_github_tokens.main(raw_argv[1:])
 
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("action", choices=["apply", "check", "paths", "desktop-install", "rotate-github-tokens"])
+    ap.add_argument("action", choices=["apply", "check", "paths", "desktop-install", "rotate-github-tokens", "sync-gateway-env", "check-runtime"])
+    ap.add_argument("--json", action="store_true", help="emit JSON output for sync-gateway-env or check-runtime")
     ap.add_argument("--link", action="store_true", help="desktop-install: symlink instead of copying plugin.js")
     ap.add_argument("--profiles", default="", help="comma-separated (default: every profile in factory/profiles.yaml)")
     ap.add_argument("--adopt", default="", help="comma-separated existing non-distribution profiles to take over")
@@ -1920,11 +2114,37 @@ def main(argv: list[str] | None = None) -> int:
     if args.action == "desktop-install":
         print(json.dumps(install_desktop_plugin(home, link=bool(args.link)), indent=2))
         return 0
+    if args.action == "sync-gateway-env":
+        if args.profiles:
+            selected = [n for n in args.profiles.split(",") if n]
+        else:
+            selected = list(_load_gateway_env().DEFAULT_PROFILES)
+        changes = _load_gateway_env().sync_gateway_env_to_profiles(home, profiles=selected)
+        if args.json:
+            print(json.dumps({"ok": True, "changes": changes}, indent=2))
+        else:
+            for line in changes:
+                print(f"CHANGED {line}")
+            if not changes:
+                print("OK: no gateway env changes")
+        return 0
 
     names = [n for n in args.profiles.split(",") if n] or list(registry())
     unknown = [n for n in names if n not in registry() or not (PROFILES_DIR / n / "distribution.yaml").is_file()]
     if unknown:
         ap.error(f"unknown profiles: {unknown}")
+    if args.action == "check-runtime":
+        report = check_runtime(home, names)
+        if args.json:
+            print(json.dumps(report, indent=2))
+        else:
+            for item in report["gateway_env_drift"]:
+                print(f"DRIFT {item}")
+            for prof in report["profiles"]:
+                status = "OK" if prof["ok"] else "FAIL"
+                print(f"{status} {prof['name']} ({len(prof['routes'])} route(s))")
+            print("OK: runtime routes ready" if report["ok"] else "FAIL: runtime routes not ready")
+        return 0 if report["ok"] else 1
     h = Hermes(args.hermes, home)
 
     if args.action == "apply":

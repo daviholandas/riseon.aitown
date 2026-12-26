@@ -508,16 +508,32 @@ def _auth_providers(auth_path: Path) -> list[str]:
         data = json.loads(auth_path.read_text(encoding="utf-8"))
         if not isinstance(data, dict):
             return []
-        providers = []
+        providers: set[str] = set()
         # Hermes auth.json may hold {"providers": {...}} or top-level provider dicts
         src = data.get("providers") if isinstance(data.get("providers"), dict) else data
         for k, v in src.items():
-            if k in {"version", "_meta", "active_provider"}:
+            if k in {"version", "_meta", "active_provider", "credential_pool", "updated_at"}:
                 continue
             if isinstance(v, dict) and any(bool(val) for val in v.values()):
-                providers.append(str(k))
+                providers.add(str(k))
             elif v:
-                providers.append(str(k))
+                providers.add(str(k))
+        # Hermes v1.0+ stores OAuth sessions inside credential_pool entries with auth_type == "oauth".
+        pool = data.get("credential_pool")
+        if isinstance(pool, dict):
+            for k, entries in pool.items():
+                if not isinstance(entries, list):
+                    continue
+                for entry in entries:
+                    if not isinstance(entry, dict):
+                        continue
+                    if (
+                        str(entry.get("auth_type") or "").lower() == "oauth"
+                        or bool(entry.get("access_token"))
+                        or bool(entry.get("refresh_token"))
+                    ):
+                        providers.add(str(k))
+                        break
         return sorted(providers)
     except Exception:
         return []

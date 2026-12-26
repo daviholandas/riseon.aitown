@@ -85,6 +85,10 @@ func TestReadinessPredicates(t *testing.T) {
 		{"incorrect runtime", brokerReady, `{"ok":true,"runtime":"runc","max_concurrent":3}`, false},
 		{"excess workers", brokerReady, `{"ok":true,"runtime":"runsc","max_concurrent":4}`, false},
 		{"offline tailnet", tailnetReady, `{"BackendState":"Running","Self":{"Online":false},"TailscaleIPs":["fixture"]}`, false},
+		{"profile routes ready", profileRoutesReady, `{"ok":true,"profiles":[{"name":"architect-lead","ok":true},{"name":"engineer","ok":true},{"name":"reviewer","ok":true}]}`, true},
+		{"profile routes top-level false", profileRoutesReady, `{"ok":false,"profiles":[{"name":"architect-lead","ok":true},{"name":"engineer","ok":true},{"name":"reviewer","ok":true}]}`, false},
+		{"profile route failing", profileRoutesReady, `{"ok":true,"profiles":[{"name":"architect-lead","ok":true},{"name":"engineer","ok":true},{"name":"reviewer","ok":false}]}`, false},
+		{"profile routes missing profile", profileRoutesReady, `{"ok":true,"profiles":[{"name":"architect-lead","ok":true},{"name":"engineer","ok":true}]}`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cmd := exec.Command("bash", "-c", checkJSON("cat", tc.filter))

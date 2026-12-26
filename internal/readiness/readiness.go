@@ -86,7 +86,8 @@ const (
 		all(.items[]; .metadata.deletionTimestamp == null and
 			.status.sync.status == "Synced" and .status.health.status == "Healthy" and
 			(.status.operationState.phase == null or .status.operationState.phase == "Succeeded"))`
-	brokerReady = `.ok == true and .runtime == "runsc" and (.max_concurrent > 0 and .max_concurrent <= 3)`
+	brokerReady        = `.ok == true and .runtime == "runsc" and (.max_concurrent > 0 and .max_concurrent <= 3)`
+	profileRoutesReady = `.ok == true and (.profiles | length >= 3) and all(.profiles[]; .ok == true)`
 )
 
 // Doctor inspects Hub and Spoke services and core runtime health over SSH.
@@ -134,6 +135,10 @@ func Smoke(ctx context.Context, client *sshx.Client, target string) Report {
 			runProbe(ctx, client, hub, "headscale-health", checkJSON("sudo -n docker exec aitown-headscale headscale nodes list -o json", `type == "array" and length >= 2`)),
 			runProbe(ctx, client, hub, "sandbox-broker-sock", checkJSON(hermesCurl+"--unix-socket /run/sandbox-broker/broker.sock http://localhost/healthz", brokerReady)),
 			runProbe(ctx, client, hub, "credential-gateway", checkJSON(hermesCurl+"http://aitown-credential-gateway:8080/healthz", `.ok == true`)),
+			runProbe(ctx, client, hub, "factory-profile-routes", checkJSON(
+				"sudo -n docker exec aitown-hermes python3 /opt/aitown/factory/scripts/install_profiles.py check-runtime --hermes-home /var/lib/aitown/hermes-home --json",
+				profileRoutesReady,
+			)),
 		)
 	}
 	if target == "" || target == "all" || target == "spoke" {
