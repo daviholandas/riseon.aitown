@@ -734,7 +734,15 @@ def handle_factory_slash_command(raw_args: str = "", session_key: str = "", *, h
                 snapshot_ref=snapshot_ref,
             )
             note = " (snapshot: um único commit inicial em `main`, sem histórico)" if result.get("mode") == "snapshot" else ""
-            return redact(f"✅ Repositório `{result['repo']}` disponível no Forgejo{note}. Inicie o onboarding separadamente com `/factory launch repo-onboarding {result['repo']} | Preparar projeto`.")
+            ci = ""
+            woodpecker = result.get("woodpecker")
+            if isinstance(woodpecker, dict):
+                if woodpecker.get("activated") is True:
+                    ci = (" Woodpecker CI já estava ativo." if woodpecker.get("already_active") is True
+                          else " Woodpecker CI ativado automaticamente.")
+                elif woodpecker.get("status") != "unconfigured":
+                    ci = f" Woodpecker CI pendente (status: {woodpecker.get('status')})."
+            return redact(f"✅ Repositório `{result['repo']}` disponível no Forgejo{note}. Inicie o onboarding separadamente com `/factory launch repo-onboarding {result['repo']} | Preparar projeto`.{ci}")
 
         if cmd == "launch":
             raw_after = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
