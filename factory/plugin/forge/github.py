@@ -255,6 +255,25 @@ class GitHubClient:
             raise ForgeError(f"GitHub {status}: {(body or {}).get('message', '')}")
         return body
 
+    def pr_info(self, repo: str, pr: int, *, token: str | None = None) -> dict:
+        if not valid_repo(repo):
+            raise ForgeError("invalid repo")
+        pull = self._get(f"/repos/{repo}/pulls/{int(pr)}", token=token)
+        return {
+            "provider": self.provider_name,
+            "repo": repo,
+            "number": int(pr),
+            "state": pull.get("state"),
+            "merged": bool(pull.get("merged") or pull.get("merged_at")),
+            "merged_at": pull.get("merged_at"),
+            "merged_commit_sha": pull.get("merge_commit_sha"),
+            "draft": bool(pull.get("draft")),
+            "head_sha": str((pull.get("head") or {}).get("sha") or ""),
+            "base_ref": (pull.get("base") or {}).get("ref"),
+            "title": pull.get("title"),
+            "html_url": pull.get("html_url"),
+        }
+
     def pr_files(self, repo: str, pr: int, *, token: str | None = None) -> list[dict]:
         if not valid_repo(repo):
             raise ForgeError("invalid repo")
@@ -300,6 +319,9 @@ class GitHubClient:
                 "state": pull["state"],
                 "title": pull["title"],
                 "mergeable_state": pull.get("mergeable_state"),
+                "merged": bool(pull.get("merged") or pull.get("merged_at")),
+                "merged_commit_sha": pull.get("merge_commit_sha"),
+                "draft": bool(pull.get("draft")),
             }
             base_branch = (pull.get("base") or {}).get("ref")
         else:

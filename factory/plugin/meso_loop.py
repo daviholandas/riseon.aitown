@@ -233,7 +233,7 @@ def _default_ci_checker(ctx: Any, repo: str, head_sha: str, *, pr_number: int | 
         status = "success"
     else:
         status = "pending"
-    return {
+    info = {
         "status": status,
         "head_sha": res.get("sha") or head_sha,
         "failing": list(res.get("failing") or []),
@@ -241,6 +241,62 @@ def _default_ci_checker(ctx: Any, repo: str, head_sha: str, *, pr_number: int | 
         "checks": list(res.get("checks") or []),
         "jobs": list(res.get("jobs") or []),
         "summary": res.get("summary") or "",
+    }
+    if "woodpecker_active" in res:
+        info["woodpecker_active"] = res["woodpecker_active"]
+    return info
+
+
+def _default_pr_checker(ctx: Any, repo: str, pr_number: int) -> dict[str, Any] | None:
+    with cp._with_platform_env(ctx):
+        if not fp.github_available():
+            return None
+        return fp.pr_info(repo, pr_number)
+
+
+def _explicit_pr_link(task: dict[str, Any], meso: dict[str, Any] | None) -> tuple[str, int] | None:
+    """PR link from `pr_url` or the meso marker only; PR mentions in the card body do not count."""
+    url = task.get("pr_url")
+    match = _PR_URL_RE.search(url) if isinstance(url, str) else None
+    if match:
+        return match.group(1), int(match.group(2))
+    repo = str((meso or {}).get("repo") or "").strip()
+    number = str((meso or {}).get("pr_number") or "")
+    if repo and number.isdigit() and int(number) > 0:
+        return repo, int(number)
+    return None
+
+
+def _complete_merged_card(
+    ctx: Any,
+    kb: Any,
+    board: str,
+    task: dict[str, Any],
+    *,
+    repo: str,
+    pr_number: int,
+    merge_sha: str | None,
+    meso: dict[str, Any] | None,
+) -> dict[str, Any]:
+    tid = str(task.get("id") or "")
+    state = {**(meso or {}), "state": "ready_for_merge", "repo": repo, "pr_number": pr_number}
+    note = format_meso_comment(
+        state,
+        f"PR #{pr_number} ({repo}) mesclado no Forge (commit {merge_sha or '?'}). "
+        "Concluindo cartão automaticamente e promovendo dependentes.",
+    )
+    res = None
+    if hasattr(kb, "transition_card"):
+        res = cp.transition_card(ctx, task_id=tid, action="complete", note=note, board=board, actor=MESO_COMMENT_AUTHOR)
+    else:
+        _append_comment(kb, board, task, note)
+        task["status"] = "done"
+    return {
+        "task_id": tid,
+        "repo": repo,
+        "pr_number": pr_number,
+        "merged_commit_sha": merge_sha,
+        "promoted_dependents": int((res or {}).get("promoted_dependents") or 0),
     }
 
 
@@ -455,9 +511,10 @@ def process_meso_loop(
     *,
     board: str | None = None,
     ci_checker: Callable[..., Any] | None = None,
+    pr_checker: Callable[[str, int], Any] | None = None,
     policy: policy_engine.Policy | None = None,
 ) -> dict[str, Any]:
-    """Process async `ci_pending` checks and `kanban_request_changes` round caps on a board."""
+    """Auto-complete merged PR cards, poll `ci_pending` checks and enforce review-round caps on a board."""
     summary: dict[str, Any] = {
         "enabled": is_enabled(),
         "board": board,
@@ -466,6 +523,7 @@ def process_meso_loop(
         "ci_fix_dispatched": [],
         "sent_to_review": [],
         "escalated": [],
+        "auto_completed_merged": [],
         "errors": [],
     }
     if not summary["enabled"]:
@@ -485,12 +543,39 @@ def process_meso_loop(
         tid = str(task.get("id") or "")
         status = str(task.get("status") or "").lower()
         assignee = str(task.get("assignee") or "").lower()
-        if status in {"done", "archived", "blocked"} or assignee == "architect-lead" or gb.is_factory_defect_card(task):
+        if status in {"done", "archived"} or assignee == "architect-lead" or gb.is_factory_defect_card(task):
             continue
 
         comments = _read_card_comments(kb, target_board, task)
         meso = parse_meso_state(comments)
-        if meso and meso.get("state") == "escalated":
+
+        # A merged PR closes its card, including blocked or escalated ones.
+        if status in {"blocked", "review", "ready"}:
+            link = _explicit_pr_link(task, meso)
+            if link and (pr_checker is not None or status in {"blocked", "review"} or meso is not None):
+                repo, pr_number = link
+                try:
+                    pr_meta = (
+                        pr_checker(repo, pr_number)
+                        if pr_checker is not None
+                        else _default_pr_checker(ctx, repo, pr_number)
+                    )
+                    if isinstance(pr_meta, dict) and pr_meta.get("merged") is True:
+                        summary["auto_completed_merged"].append(_complete_merged_card(
+                            ctx,
+                            kb,
+                            target_board,
+                            task,
+                            repo=repo,
+                            pr_number=pr_number,
+                            merge_sha=pr_meta.get("merged_commit_sha"),
+                            meso=meso,
+                        ))
+                        continue
+                except Exception as exc:
+                    summary["errors"].append({"task_id": tid, "error": guards.redact(str(exc))[:200]})
+
+        if status == "blocked" or (meso and meso.get("state") == "escalated"):
             continue
 
         events = _read_card_events(kb, target_board, task, raw_events)
@@ -547,6 +632,39 @@ def process_meso_loop(
         verified_sha = ci_info["head_sha"]
 
         if ci_status == "pending":
+            if not (ci_info.get("checks") or []) and ci_info.get("woodpecker_active") is False:
+                # Stays `ci_pending`: the block alone stops polling, so unblocking the card resumes CI checks.
+                wait_state = {
+                    "state": "ci_pending",
+                    "repo": repo,
+                    "pr_number": pr_number,
+                    "head_sha": verified_sha,
+                    "ci_fix_attempts": int(meso.get("ci_fix_attempts") or 0),
+                    "review_rounds": review_rounds,
+                    "fresh_context_retries": int(meso.get("fresh_context_retries") or 0),
+                    "risk_class": _resolve_risk_class(ctx, task, meso),
+                }
+                note = format_meso_comment(
+                    wait_state,
+                    f"O repositório `{repo}` não está ativado no Woodpecker CI, então o PR #{pr_number or '?'} "
+                    "não receberá checks. Ative o repositório para destravar o CI.",
+                )
+                _block_card(
+                    ctx,
+                    kb,
+                    target_board,
+                    task,
+                    reason=(
+                        f"Defeito de provisionamento CI (ci_repo_not_activated): repositório {repo} não está ativado "
+                        f"no Woodpecker CI; nenhum check reportado em {verified_sha[:12]}."
+                    ),
+                    note=note,
+                    kind="needs_input",
+                )
+                summary["escalated"].append(
+                    {"task_id": tid, "repo": repo, "head_sha": verified_sha, "reason": "ci_repo_not_activated"}
+                )
+                continue
             summary["pending"].append({"task_id": tid, "repo": repo, "head_sha": verified_sha})
             continue
 

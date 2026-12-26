@@ -1119,3 +1119,27 @@ def test_forgejo_credential_failures_classify_as_forge_auth(reason):
     assert info["scope"] == "factory"
     assert "Forgejo" in info["next_action"]
     assert "GitHub" not in info["next_action"]
+
+
+@pytest.mark.parametrize("token", ["ci_repo_not_activated", "woodpecker_repo_not_activated"])
+def test_ci_repo_not_activated_escalates_to_operator(token):
+    info = gb.classify_blocker(
+        {"status": "blocked", "assignee": "engineer", "block_kind": "needs_input", "blocked_reason": f"CI: {token}"}
+    )
+    assert info["category"] == "needs_capability"
+    assert info["owner"] == "operator"
+    assert info["escalate_to_human"] is True
+    assert info["auto_recoverable"] is False
+    assert info["scope"] == "factory"
+    assert info["fingerprint"] == "needs_capability:ci_repo_not_activated"
+
+
+def test_ci_repo_not_activated_routes_one_defect_card(tmp_path):
+    kb = FakeKanban()
+    ctx = _make_ctx(tmp_path, kanban=kb)
+    _blocked(kb, "Onboarding", "Defeito de provisionamento CI (ci_repo_not_activated)", block_kind="needs_input")
+
+    res = cp.route_factory_defects(ctx)
+    assert len(res["created"]) == 1
+    (defect,) = _defect_cards(kb)
+    assert defect["title"].startswith("DF — ci_repo_not_activated")

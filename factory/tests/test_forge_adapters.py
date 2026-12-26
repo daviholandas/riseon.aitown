@@ -155,3 +155,131 @@ def test_github_client_direct_requester_and_auth_modes(monkeypatch):
     assert ci["provider"] == "github"
     assert ci["all_green"] is True
     assert ci["failing"] == []
+
+
+def _forgejo(requester, **overrides):
+    kwargs = {
+        "base_url": "https://forge.internal.example",
+        "token": "fj_test_tok",
+        "woodpecker_url": "https://ci.internal.example",
+        "woodpecker_token": "wp_test_tok",
+        **overrides,
+    }
+    return ForgejoClient(requester=requester, **kwargs)
+
+
+@pytest.mark.parametrize("merged", [True, False])
+def test_forgejo_client_pr_info(merged):
+    head_sha = "a" * 40
+    merge_sha = "b" * 40 if merged else None
+
+    def requester(method, url, headers):
+        assert url.endswith("/api/v1/repos/example-org/app/pulls/5")
+        return 200, {
+            "state": "closed",
+            "merged": merged,
+            "merged_at": "2026-12-01T00:00:00Z" if merged else None,
+            "merged_commit_sha": merge_sha,
+            "title": "feat: x",
+            "html_url": "https://forge.internal.example/example-org/app/pulls/5",
+            "head": {"sha": head_sha},
+            "base": {"ref": "main"},
+        }
+
+    info = _forgejo(requester).pr_info("example-org/app", 5)
+    assert info["provider"] == "forgejo"
+    assert (info["number"], info["merged"], info["merged_commit_sha"]) == (5, merged, merge_sha)
+    assert (info["head_sha"], info["base_ref"], info["draft"]) == (head_sha, "main", False)
+
+
+def test_forgejo_client_pr_info_rejects_invalid_repo():
+    with pytest.raises(ForgeError, match="invalid repo"):
+        _forgejo(lambda *_a: pytest.fail("no request expected")).pr_info("../bad", 1)
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "expected"),
+    [
+        (200, {"id": 7, "active": True}, True),
+        (200, {"id": 7, "active": False}, False),
+        (200, {"id": 7}, True),
+        (404, None, False),
+        (401, None, None),
+        (503, None, None),
+    ],
+)
+def test_forgejo_client_woodpecker_repo_active(status, body, expected):
+    client = _forgejo(lambda *_a: (status, body))
+    assert client.woodpecker_repo_active("example-org/app") is expected
+
+
+def test_forgejo_client_woodpecker_repo_active_unknown_cases(monkeypatch):
+    monkeypatch.delenv("AITOWN_WOODPECKER_URL", raising=False)
+    monkeypatch.delenv("AITOWN_WOODPECKER_TOKEN", raising=False)
+
+    def boom(*_a):
+        raise OSError("connection refused")
+
+    assert _forgejo(boom).woodpecker_repo_active("example-org/app") is None
+    assert _forgejo(boom).woodpecker_repo_active("../bad") is None
+    unconfigured = _forgejo(boom, woodpecker_url="", woodpecker_token="")
+    assert unconfigured.woodpecker_repo_active("example-org/app") is None
+
+
+def test_forgejo_client_ci_status_reports_merge_fields_and_inactive_woodpecker():
+    head_sha = "c" * 40
+
+    def requester(method, url, headers):
+        if url.endswith("/api/v1/repos/example-org/app/pulls/8"):
+            return 200, {
+                "state": "closed",
+                "merged": True,
+                "merged_commit_sha": "d" * 40,
+                "draft": False,
+                "head": {"sha": head_sha},
+                "base": {},
+            }
+        if url.endswith(f"/commits/{head_sha}/statuses"):
+            return 200, []
+        if url.endswith("/api/repos/lookup/example-org/app"):
+            return 404, None
+        raise AssertionError(f"unexpected URL requested: {method} {url}")
+
+    ci = _forgejo(requester).ci_status("example-org/app", "8")
+    assert ci["pr"]["merged"] is True
+    assert ci["pr"]["merged_commit_sha"] == "d" * 40
+    assert ci["pr"]["draft"] is False
+    assert ci["checks"] == []
+    assert ci["woodpecker_active"] is False
+
+
+def test_github_client_pr_info_and_ci_status_expose_merge_fields(monkeypatch):
+    monkeypatch.setenv("AITOWN_GITHUB_READ_TOKEN", "github_pat_unit_test_123")
+    head_sha = "e" * 40
+
+    def requester(method, url, headers):
+        if url.endswith("/repos/example-org/app/pulls/3"):
+            return 200, {
+                "state": "closed",
+                "title": "feat: y",
+                "merged_at": "2026-12-01T00:00:00Z",
+                "merge_commit_sha": "f" * 40,
+                "draft": True,
+                "head": {"sha": head_sha},
+                "base": {},
+            }
+        if url.endswith(f"/commits/{head_sha}/check-runs?per_page=100"):
+            return 200, {"check_runs": []}
+        if url.endswith(f"/commits/{head_sha}/status"):
+            return 200, {"statuses": []}
+        raise AssertionError(f"unexpected URL: {url}")
+
+    gh = GitHubClient(requester=requester)
+    info = gh.pr_info("example-org/app", 3)
+    ci = gh.ci_status("example-org/app", "3")
+    for data in (info, ci["pr"]):
+        assert data["merged"] is True
+        assert data["merged_commit_sha"] == "f" * 40
+        assert data["draft"] is True
+    assert info["provider"] == "github"
+    assert info["head_sha"] == head_sha

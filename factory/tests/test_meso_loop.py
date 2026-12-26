@@ -13,6 +13,7 @@ if str(REPO) not in sys.path:
 
 import plugin as governance_plugin  # noqa: E402
 from plugin import control_panel as cp  # noqa: E402
+from plugin import gates_and_blockers as gb  # noqa: E402
 from plugin import meso_loop  # noqa: E402
 from test_control_panel import FakeKanban, _make_ctx  # noqa: E402
 
@@ -390,3 +391,115 @@ def test_plugin_hooks_invoke_meso_loop_safely_in_order(tmp_path, monkeypatch):
     governance_plugin._on_kanban_dispatch_tick(board="demo", outcome="ok")
     assert ("route", "demo:None") in call_order
     assert ("meso", "demo") in call_order
+
+
+def test_meso_loop_auto_completes_blocked_card_on_merged_pr_and_promotes_child(tmp_path):
+    kb = FakeKanban()
+    ctx = _make_ctx(tmp_path, kanban=kb)
+    parent = kb.create_card(title="Onboarding", assignee="engineer", repo=REPO_SLUG, blocked=True)
+    parent["pr_url"] = f"https://github.com/{REPO_SLUG}/pull/7"
+    child = kb.create_card(title="Next slice", assignee="engineer", parents=[parent["id"]])
+    child["status"] = "todo"
+    seen: list[tuple[str, int]] = []
+
+    def merged(repo, number):
+        seen.append((repo, number))
+        return {"state": "closed", "merged": True, "merged_commit_sha": SHA2}
+
+    res = meso_loop.process_meso_loop(ctx, pr_checker=merged)
+    assert seen == [(REPO_SLUG, 7)]
+    assert res["errors"] == []
+    assert res["auto_completed_merged"] == [
+        {"task_id": parent["id"], "repo": REPO_SLUG, "pr_number": 7, "merged_commit_sha": SHA2, "promoted_dependents": 1}
+    ]
+    assert parent["status"] == "done"
+    assert child["status"] == "ready"
+    assert meso_loop.parse_meso_state(parent["comments"])["state"] == "ready_for_merge"
+
+
+@pytest.mark.parametrize("state", ["closed", "open"])
+def test_meso_loop_keeps_card_when_pr_is_not_merged(tmp_path, state):
+    kb = FakeKanban()
+    ctx = _make_ctx(tmp_path, kanban=kb)
+    card = kb.create_card(title="Onboarding", assignee="engineer", repo=REPO_SLUG, blocked=True)
+    card["pr_url"] = f"https://github.com/{REPO_SLUG}/pull/7"
+
+    res = meso_loop.process_meso_loop(ctx, pr_checker=lambda repo, number: {"state": state, "merged": False})
+    assert res["auto_completed_merged"] == []
+    assert res["errors"] == []
+    assert card["status"] == "blocked"
+    assert not card.get("comments")
+
+
+def test_meso_loop_pr_checker_error_is_collected(tmp_path):
+    kb = FakeKanban()
+    ctx = _make_ctx(tmp_path, kanban=kb)
+    card = _seed_ci_pending_card(kb)
+
+    def boom(repo, number):
+        raise RuntimeError("forge down")
+
+    res = meso_loop.process_meso_loop(
+        ctx, pr_checker=boom, ci_checker=lambda repo, sha: {"status": "pending", "head_sha": sha}
+    )
+    assert res["errors"] == [{"task_id": card["id"], "error": "forge down"}]
+    assert len(res["pending"]) == 1
+
+
+def test_meso_loop_escalates_when_woodpecker_repo_is_not_activated(tmp_path):
+    kb = FakeKanban()
+    ctx = _make_ctx(tmp_path, kanban=kb)
+    card = _seed_ci_pending_card(kb)
+
+    res = meso_loop.process_meso_loop(
+        ctx,
+        pr_checker=lambda repo, number: {"merged": False},
+        ci_checker=lambda repo, sha: {"status": "pending", "head_sha": sha, "checks": [], "woodpecker_active": False},
+    )
+    assert res["escalated"] == [
+        {"task_id": card["id"], "repo": REPO_SLUG, "head_sha": SHA1, "reason": "ci_repo_not_activated"}
+    ]
+    assert res["pending"] == []
+    assert card["status"] == "blocked"
+    assert card["block_kind"] == "needs_input"
+    assert meso_loop.parse_meso_state(card["comments"])["state"] == "ci_pending"
+    assert gb.classify_blocker(card)["fingerprint"] == "needs_capability:ci_repo_not_activated"
+
+    # While blocked, CI is not polled again.
+    blocked = meso_loop.process_meso_loop(
+        ctx,
+        pr_checker=lambda repo, number: {"merged": False},
+        ci_checker=lambda repo, sha: pytest.fail("must not poll CI while blocked"),
+    )
+    assert blocked["checked"] == 0
+    assert blocked["escalated"] == []
+
+    # Repo activated and card unblocked: polling resumes and green CI advances the card.
+    cp.transition_card(ctx, task_id=card["id"], action="unblock", board=card["board"])
+    assert card["status"] == "ready"
+    resumed = meso_loop.process_meso_loop(
+        ctx,
+        pr_checker=lambda repo, number: {"merged": False},
+        ci_checker=lambda repo, sha: {"status": "success", "head_sha": sha, "woodpecker_active": True},
+    )
+    assert resumed["checked"] == 1
+    assert [item["task_id"] for item in resumed["sent_to_review"]] == [card["id"]]
+    assert card["status"] == "review"
+    assert card["assignee"] == "reviewer"
+    assert meso_loop.parse_meso_state(card["comments"])["state"] == "review_pending"
+
+
+@pytest.mark.parametrize("extra", [{}, {"woodpecker_active": True}])
+def test_meso_loop_empty_checks_stay_pending_when_woodpecker_not_known_inactive(tmp_path, extra):
+    kb = FakeKanban()
+    ctx = _make_ctx(tmp_path, kanban=kb)
+    card = _seed_ci_pending_card(kb)
+
+    res = meso_loop.process_meso_loop(
+        ctx,
+        pr_checker=lambda repo, number: None,
+        ci_checker=lambda repo, sha: {"status": "pending", "head_sha": sha, "checks": [], **extra},
+    )
+    assert len(res["pending"]) == 1
+    assert res["escalated"] == []
+    assert card["status"] == "ready"
