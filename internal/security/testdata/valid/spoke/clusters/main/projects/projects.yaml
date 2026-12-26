@@ -242,7 +242,7 @@ spec:
       server: https://kubernetes.default.svc
     - namespace: ci
       server: https://kubernetes.default.svc
-  # The pinned charts (woodpecker 3.1.0, forgejo 11.0.2) create no cluster-scoped objects (verified with
+  # The pinned charts (woodpecker 3.7.8, forgejo 11.0.2) create no cluster-scoped objects (verified with
   # `helm template`); the previous ClusterRole/ClusterRoleBinding grant was unused.
   clusterResourceWhitelist: []
 ---

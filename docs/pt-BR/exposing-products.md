@@ -81,7 +81,7 @@ Os `services:` rodam no mesmo namespace PSA `restricted` dos passos, portanto s�
 
 Não há Docker-in-Docker, então o `Testcontainers` não consegue subir containers no CI. Use o **padrão dual-mode**: a fixture de teste lê uma string de conexão opcional do ambiente (ex.: `TEST_POSTGRES_CONNECTION_STRING`) e usa o serviço do Woodpecker; sem ela, a fixture recorre ao `Testcontainers` em uma estação com Docker.
 
-O Woodpecker 3.x nomeia um status de commit como `{{ .context }}/{{ .event }}/{{ .workflow }}` (`WOODPECKER_STATUS_CONTEXT_FORMAT`, prefixo padrão `ci/woodpecker`, evento `pr` para pull requests, workflow = nome do arquivo sem extensão; verificado no Woodpecker v3.5.2). Mantenha o nome `security.yaml`, ou o check obrigatório deixa de casar.
+O Woodpecker 3.x nomeia um status de commit como `{{ .context }}/{{ .event }}/{{ .workflow }}` (`WOODPECKER_STATUS_CONTEXT_FORMAT`, prefixo padrão `ci/woodpecker`, evento `pr` para pull requests, workflow = nome do arquivo sem extensão; verificado no Woodpecker v3.21.0). Mantenha o nome `security.yaml`, ou o check obrigatório deixa de casar.
 
 **Portões de segurança** (workflow `security`; todo pull request, todo push em `main`, toda tag; nenhum pode ser filtrado ou engolido, garantido pela auditoria estática):
 

@@ -1,6 +1,6 @@
 ---
-# Woodpecker's Kubernetes backend (v3.5.x) never sets container-level `securityContext` for
-# non-privileged steps, so its Pods can never satisfy Pod Security `restricted` on their own
+# Woodpecker's Kubernetes backend (v3.21.0) does not set a complete container-level `securityContext`
+# for non-privileged steps, so its Pods cannot satisfy Pod Security `restricted` on their own
 # (`allowPrivilegeEscalation: false` and `capabilities.drop: [ALL]` are mandatory). These
 # MutatingAdmissionPolicies (GA in Kubernetes 1.36, the K3s version pinned by this repository) run
 # BEFORE Pod Security Admission and add the missing platform-owned fields to Pods created by the
@@ -9,6 +9,13 @@
 #
 # Selected Pods: only those carrying the `woodpecker-ci.org/step` label, which the agent sets on
 # every step Pod it creates. Woodpecker server/agent Pods are not touched.
+#
+# Since Woodpecker v3.14.0 a non-root step Pod also carries an init container (`init-<step>`,
+# `mkdir -p <workingDir>`) that pre-creates the workspace directory as the step user. Both policies
+# therefore match Pods WITH or WITHOUT init containers and pin the container security context of the
+# step container and of the first init container (Woodpecker adds at most one). The init container
+# inherits the Pod-level `runAsNonRoot`/`runAsUser`/`seccompProfile` pinned below, which is what
+# `restricted` validates for it.
 #
 # 1. `ci` (pool=steps, PSA restricted): ordinary steps run as an unprivileged non-root user.
 apiVersion: admissionregistration.k8s.io/v1
@@ -26,7 +33,7 @@ spec:
         resources: ["pods"]
   matchConditions:
     - name: woodpecker-step-pod
-      expression: "has(object.metadata.labels) && 'woodpecker-ci.org/step' in object.metadata.labels && object.spec.containers.size() == 1 && !has(object.spec.initContainers)"
+      expression: "has(object.metadata.labels) && 'woodpecker-ci.org/step' in object.metadata.labels && object.spec.containers.size() == 1"
   mutations:
     - patchType: ApplyConfiguration
       applyConfiguration:
@@ -56,10 +63,35 @@ spec:
             }
           }
     # `capabilities.drop` is an atomic list, so the container securityContext is replaced with JSONPatch.
+    # The workspace-permission init container (Woodpecker >= 3.14.0) is pinned the same way; the patch
+    # only touches `/spec/initContainers/0` when the Pod actually has one.
     - patchType: JSONPatch
       jsonPatch:
         expression: |
-          [
+          (has(object.spec.initContainers) && object.spec.initContainers.size() > 0) ? [
+            JSONPatch{
+              op: "add",
+              path: "/spec/containers/0/securityContext",
+              value: Object.spec.containers.securityContext{
+                allowPrivilegeEscalation: false,
+                privileged: false,
+                capabilities: Object.spec.containers.securityContext.capabilities{
+                  drop: ["ALL"]
+                }
+              }
+            },
+            JSONPatch{
+              op: "add",
+              path: "/spec/initContainers/0/securityContext",
+              value: Object.spec.containers.securityContext{
+                allowPrivilegeEscalation: false,
+                privileged: false,
+                capabilities: Object.spec.containers.securityContext.capabilities{
+                  drop: ["ALL"]
+                }
+              }
+            }
+          ] : [
             JSONPatch{
               op: "add",
               path: "/spec/containers/0/securityContext",
@@ -106,7 +138,7 @@ spec:
         resources: ["pods"]
   matchConditions:
     - name: woodpecker-step-pod
-      expression: "has(object.metadata.labels) && 'woodpecker-ci.org/step' in object.metadata.labels && object.spec.containers.size() == 1 && !has(object.spec.initContainers)"
+      expression: "has(object.metadata.labels) && 'woodpecker-ci.org/step' in object.metadata.labels && object.spec.containers.size() == 1"
   mutations:
     - patchType: ApplyConfiguration
       applyConfiguration:
@@ -128,7 +160,32 @@ spec:
     - patchType: JSONPatch
       jsonPatch:
         expression: |
-          [
+          (has(object.spec.initContainers) && object.spec.initContainers.size() > 0) ? [
+            JSONPatch{
+              op: "add",
+              path: "/spec/containers/0/securityContext",
+              value: Object.spec.containers.securityContext{
+                allowPrivilegeEscalation: false,
+                privileged: false,
+                capabilities: Object.spec.containers.securityContext.capabilities{
+                  drop: ["ALL"],
+                  add: ["CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID", "KILL", "SETFCAP", "SETGID", "SETPCAP", "SETUID", "SYS_CHROOT"]
+                }
+              }
+            },
+            JSONPatch{
+              op: "add",
+              path: "/spec/initContainers/0/securityContext",
+              value: Object.spec.containers.securityContext{
+                allowPrivilegeEscalation: false,
+                privileged: false,
+                capabilities: Object.spec.containers.securityContext.capabilities{
+                  drop: ["ALL"],
+                  add: ["CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID", "KILL", "SETFCAP", "SETGID", "SETPCAP", "SETUID", "SYS_CHROOT"]
+                }
+              }
+            }
+          ] : [
             JSONPatch{
               op: "add",
               path: "/spec/containers/0/securityContext",
