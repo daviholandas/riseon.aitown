@@ -502,6 +502,74 @@ def parse_factory_defect(task: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+_REPO_SHAPE_RE = re.compile(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+")
+_REPO_LINE_RE = re.compile(r"(?im)^[\s>*_-]*repo\s*:\s*`?([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)`?")
+_FOLLOWUP_LABEL_RE = re.compile(
+    r"(?im)^[ \t>*_-]*(?:primeira\s+tarefa\s+de\s+produto\s+ap[óo]s\s+(?:o\s+)?onboarding|"
+    r"pr[óo]ximo\s+objetivo|next\s+product\s+objective)[*_]*[ \t]*:[*_]*[ \t]*"
+)
+_FOLLOWUP_HEADING_RE = re.compile(r"(?im)^##[ \t]+(?:next\s+product\s+objective|pr[óo]ximo\s+objetivo)[ \t]*:?[ \t]*$")
+# A inline label ends at the first blank line, heading or numbered step; a heading section at the next `## `.
+# Both stop before the text `launch_workflow` appends to the onboarding description.
+_FOLLOWUP_INLINE_END_RE = re.compile(r"\n[ \t]*(?:\n|#|\d+\.[ \t]|Treat repository files)")
+_FOLLOWUP_SECTION_END_RE = re.compile(r"(?m)^(?:##[ \t]|Treat repository files)")
+_FOLLOWUP_BOILERPLATE_RE = re.compile(r"(?i)registrar\s+(?:o\s+)?pr[óo]ximo\s+objetivo\s+sem\s+iniciar\s+trabalho\s+paralelo\.?")
+# Control tags read from card bodies must not be smuggled in by the objective text (e.g. to downgrade risk).
+_FOLLOWUP_TAG_RE = re.compile(r"(?i)\[(?:risk|followup-of|followup-launched)=[^\]]*\]")
+
+
+def _followup_text(text: str) -> str:
+    heading = _FOLLOWUP_HEADING_RE.search(text)
+    if heading:
+        rest = text[heading.end():].lstrip("\n")
+        end = _FOLLOWUP_SECTION_END_RE.search(rest)
+    else:
+        label = _FOLLOWUP_LABEL_RE.search(text)
+        if not label:
+            return ""
+        rest = text[label.end():].lstrip()
+        end = _FOLLOWUP_INLINE_END_RE.search(rest)
+    raw = rest[: end.start()] if end else rest
+    clean = _FOLLOWUP_TAG_RE.sub("", _FOLLOWUP_BOILERPLATE_RE.sub("", guards.redact(raw)))
+    return clean.strip()
+
+
+def extract_post_onboarding_followup(task: dict[str, Any]) -> dict[str, str] | None:
+    """Next product objective explicitly declared on a `repo-onboarding` card, ready to launch as a `feature-slice`."""
+    if str(task.get("workflow_template_id") or "").strip().lower() != "repo-onboarding":
+        return None
+
+    repo = ""
+    for field in ("completion_contract", "repo"):
+        candidate = str(task.get(field) or "").strip()
+        if _REPO_SHAPE_RE.fullmatch(candidate):
+            repo = candidate
+            break
+    if not repo:
+        match = _PR_URL_RE.search(str(task.get("pr_url") or "")) or _REPO_LINE_RE.search(str(task.get("body") or ""))
+        repo = match.group(1) if match else ""
+    if not _REPO_SHAPE_RE.fullmatch(repo):
+        return None
+
+    comments = task.get("recent_comments") or task.get("comments") or ()
+    sources = [
+        task.get("body"),
+        task.get("last_run_summary"),
+        *(c.get("body") for c in comments if isinstance(c, dict)),
+    ]
+    for source in sources:
+        description = _followup_text(str(source or ""))[:800].rstrip()
+        if len(description) < 8:
+            continue
+        summary = " ".join(description.split("\n", 1)[0].lstrip("-*#> ").split()).rstrip(".")
+        if len(summary) > 90:
+            summary = summary[:89].rstrip() + "…"
+        if not summary:
+            continue
+        return {"template_id": "feature-slice", "repo": repo, "summary": summary, "description": description}
+    return None
+
+
 def build_decision_request(
     task: dict[str, Any],
     *,
@@ -634,6 +702,9 @@ def build_decision_request(
             {"text": "✏️ Ajustes", "callback_data": f"factory:changes:{tid}"},
         ]],
     }
+
+    if followup := extract_post_onboarding_followup(task):
+        request["followup_objective"] = followup
 
     if is_defect_card:
         fp_match = _DEFECT_FINGERPRINT_RE.search(str(task.get("body") or ""))

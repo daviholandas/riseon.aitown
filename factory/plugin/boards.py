@@ -12,6 +12,7 @@ import re
 import shutil
 import sqlite3
 import tempfile
+import threading
 import time
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
@@ -63,7 +64,7 @@ __all__ = [
     "GOAL_UPDATE_START", "GOAL_UPDATE_END", "sync_goal_directive_in_body", "transition_card",
     "specify_card", "QUEUE_COLUMNS", "enrich_task_queue_state", "get_queue", "get_card_detail",
     "alert_parked_queue_cards", "get_executor_capabilities", "inspect_project_contract",
-    "prepare_project_workspace", "migrate_repository", "launch_workflow", "DEVSECOPS_TRACKS", "DEVSECOPS_STAGES",
+    "prepare_project_workspace", "migrate_repository", "launch_workflow", "launch_post_onboarding_followup", "DEVSECOPS_TRACKS", "DEVSECOPS_STAGES",
     "MESO_CI_FIX_MAX", "MESO_REVIEW_ROUNDS_MAX", "_meso_state_of", "card_devsecops_state",
     "with_devsecops_state", "summarize_devsecops_loops",
 ]
@@ -2661,6 +2662,9 @@ def get_card_detail(
     dr = gb.build_decision_request(card)
     if dr is not None:
         card["decision_request"] = dr
+    # Also set on `done` cards (no decision request), so a merged onboarding can still launch its next slice.
+    if followup := gb.extract_post_onboarding_followup(card):
+        card["followup_objective"] = followup
 
     card_budget: dict[str, Any] | None = None
     try:
@@ -3158,6 +3162,75 @@ def launch_workflow(
     if lint_warnings:
         result["warnings"] = lint_warnings
     return result
+
+
+_FOLLOWUP_LOCK = threading.Lock()
+
+
+def launch_post_onboarding_followup(
+    ctx: FactoryContext,
+    *,
+    task_id: str,
+    board: str | None = None,
+    actor: str = "operator",
+    auto_dispatch: bool = True,
+) -> dict[str, Any]:
+    """Launch the next `feature-slice` declared on a `repo-onboarding` card; idempotent per source card."""
+    if board and not BOARD_SLUG_RE.match(board):
+        raise ValueError(f"board slug inválido: {board!r}")
+    # Serializes double taps within this process: the duplicate check and the creation must not interleave.
+    with _FOLLOWUP_LOCK:
+        kb = _kanban(ctx)
+        snap = kb.snapshot(board=board)
+        tasks = snap.get("tasks") or []
+        card = next((t for t in tasks if str(t.get("id")) == str(task_id)), None)
+        if card is None:
+            raise KeyError(f"cartão {task_id!r} não encontrado")
+        if str(card.get("workflow_template_id") or "").strip().lower() != "repo-onboarding":
+            raise ValueError("apenas cartões de onboarding (repo-onboarding) têm próximo card")
+        target_board = str(snap.get("board") or board or "default")
+        followup = gb.extract_post_onboarding_followup(card)
+        if followup is None and hasattr(kb, "card_detail"):
+            # Snapshot bodies are truncated; the detail view (which offers the button) reads more of the card.
+            detail = kb.card_detail(task_id=str(task_id), board=target_board)
+            followup = gb.extract_post_onboarding_followup(
+                {**(detail.get("card") or {}), "comments": detail.get("comments") or []}
+            )
+        if followup is None:
+            raise ValueError("cartão de onboarding não possui próximo objetivo registrado")
+
+        marker = f"[followup-of={task_id}]"
+        existing = next(
+            (t for t in tasks if str(t.get("status") or "") != "archived" and marker in str(t.get("body") or "")),
+            None,
+        )
+        if existing is not None:
+            return {"already_exists": True, "source_task_id": task_id, "card": existing, "followup": followup}
+
+        desc = followup["description"]
+        if not has_spec_reference(desc):
+            desc += "\n\nSpec inicial: .spec/post-onboarding-next.md"
+        result = launch_workflow(
+            ctx,
+            template_id="feature-slice",
+            summary=followup["summary"],
+            repo=followup["repo"],
+            description=f"{desc}\n{marker}",
+            board=target_board,
+            auto_dispatch=auto_dispatch,
+        )
+
+    new_id = str((result.get("cards") or [{}])[0].get("id") or "")
+    try:
+        kb.add_comment(
+            board=target_board,
+            task_id=str(task_id),
+            author="factory-control-panel",
+            body=f"[followup-launched={new_id}] Próximo card iniciado por {_normalize_actor(actor)}.",
+        )
+    except Exception:
+        pass  # audit note only; the card was already created
+    return {"already_exists": False, "source_task_id": task_id, "followup": followup, "launched": result}
 
 
 # ------------------------------------------------------------------ DevSecOps stage & Meso-Loop state
