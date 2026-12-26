@@ -107,18 +107,86 @@ func TestClassifyApplyFiles(t *testing.T) {
 		}
 	})
 
+	t.Run("tier D spoke gitops and secrets code", func(t *testing.T) {
+		for _, f := range []string{
+			"spoke/clusters/main/projects/projects.yaml", "spoke/clusters/main/root-application.yaml",
+			"spoke/admission/image-policy.yaml", "spoke/policies/rbac-hermes.yaml", "spoke/policies/psa-labels.yaml",
+		} {
+			c := ClassifyApplyFiles([]string{f})
+			if !c.RequiresOperatorApproval || !c.SpokeGitOpsChanged || c.HubOpsChanged ||
+				!slices.Equal(c.TierDFiles, []string{f}) || len(c.BlockedFiles) != 0 {
+				t.Fatalf("unexpected spoke classification for %s: %+v", f, c)
+			}
+		}
+		for _, f := range []string{"internal/secrets/secrets.go", "cmd/aitown/secrets_init.go"} {
+			c := ClassifyApplyFiles([]string{f})
+			if !c.RequiresOperatorApproval || !c.HubOpsChanged || c.SpokeGitOpsChanged ||
+				!slices.Equal(c.TierDFiles, []string{f}) || len(c.BlockedFiles) != 0 {
+				t.Fatalf("unexpected secrets code classification for %s: %+v", f, c)
+			}
+		}
+	})
+
 	t.Run("tier E mixed with tier A fails closed", func(t *testing.T) {
 		files := []string{
-			"secrets/hub-core.sops.yaml", ".sops.yaml", "internal/secrets/secrets.go", "cmd/aitown/secrets_init.go",
-			"hub/headscale/acl.hujson", "hub/credential-gateway/routes.yaml", "spoke/policies/rbac-hermes.yaml",
-			"spoke/clusters/main/root-application.yaml", "terraform/main.tf", "ansible/hub.yml", "hub/unknown/file.yaml",
-			"mystery/path.txt",
+			"secrets/hub-core.sops.yaml", ".sops.yaml", "hub/headscale/config.yaml.tmpl", "hub/headscale/acl.hujson",
+			"hub/credential-gateway/routes.yaml", "terraform/dns/main.tf", "bootstrap/cloud-init.yaml", "ansible/hub.yml",
+			"ansible/spoke.yml", "ansible/roles/base/tasks/main.yml", "ansible/roles/nftables/tasks/main.yml",
+			"ansible/roles/tailscale/tasks/main.yml", "ansible/roles/docker_gvisor/tasks/main.yml",
+			"ansible/roles/k3s/tasks/main.yml", "ansible/roles/spoke_ops/tasks/main.yml", "ansible/group_vars/all.yml",
+			"hub/unknown/file.yaml", "mystery/path.txt",
 		}
 		c := ClassifyApplyFiles(append([]string{"factory/sandbox/__init__.py"}, files...))
 		if !c.FactoryChanged || !slices.Equal(c.BlockedFiles, files) || c.RequiresOperatorApproval || len(c.HubConfigServices) != 0 {
 			t.Fatalf("expected fail-closed Tier E classification, got %+v", c)
 		}
 	})
+}
+
+// TestRefreshSpokeArgoCD sources the real applier and refreshes against a stub aitown-hk-ops.
+func TestRefreshSpokeArgoCD(t *testing.T) {
+	bashBin, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash unavailable")
+	}
+	tmp := t.TempDir()
+	calls := filepath.Join(tmp, "calls.log")
+	opsStub := filepath.Join(tmp, "ops-stub")
+	spokeEnv := filepath.Join(tmp, "spoke-ops.env")
+	if err := os.WriteFile(opsStub, []byte("#!/usr/bin/env bash\necho \"$*\" >>\""+calls+"\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(spokeEnv, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	const harness = `source "$1"
+reset_classification
+CHANGED_FILES=(spoke/clusters/main/forge/woodpecker.yaml spoke/policies/ci-pod-hardening.yaml)
+refresh_spoke_argocd
+printf '%s\n' "${ACTIONS_EXECUTED[@]}"`
+	script := filepath.Join("..", "..", "ansible", "roles", "hub_ops", "files", "aitown-hk-apply")
+	c := exec.Command(bashBin, "-c", harness, "bash", script)
+	c.Env = append(os.Environ(), "AITOWN_HK_OPS_BIN="+opsStub, "AITOWN_SPOKE_OPS_ENV="+spokeEnv)
+	out, err := c.Output()
+	if err != nil {
+		t.Fatalf("refresh_spoke_argocd harness: %v", err)
+	}
+	logged, err := os.ReadFile(calls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	apps := []string{"aitown-spoke-root", "woodpecker", "woodpecker-build", "platform-policies", "admission-policy"}
+	var want strings.Builder
+	for _, app := range apps {
+		fmt.Fprintf(&want, "spoke-argocd-refresh %s\n", app)
+	}
+	if string(logged) != want.String() {
+		t.Fatalf("unexpected ops calls:\n%s\nwant:\n%s", logged, want.String())
+	}
+	if got, want := strings.TrimSpace(string(out)), "triggered Argo CD hard refresh ("+strings.Join(apps, ",")+")"; got != want {
+		t.Fatalf("ACTIONS_EXECUTED = %q, want %q", got, want)
+	}
 }
 
 // TestClassifyParityWithApplyScript runs classify_file from the real applier over paths of every tier.
@@ -129,10 +197,8 @@ func TestClassifyParityWithApplyScript(t *testing.T) {
 	}
 	paths := []string{
 		// E
-		"secrets/hub-core.sops.yaml", ".sops.yaml", "internal/secrets/secrets.go", "cmd/aitown/secrets_init.go",
+		"secrets/hub-core.sops.yaml", ".sops.yaml",
 		"hub/headscale/config.yaml.tmpl", "hub/headscale/acl.hujson", "hub/credential-gateway/routes.yaml",
-		"spoke/admission/image-policy.yaml", "spoke/policies/rbac-hermes.yaml", "spoke/policies/psa-labels.yaml",
-		"spoke/clusters/main/projects/projects.yaml", "spoke/clusters/main/root-application.yaml",
 		"terraform/dns/main.tf", "bootstrap/cloud-init.yaml", "ansible/spoke.yml", "ansible/hub.yml",
 		"ansible/roles/base/tasks/main.yml", "ansible/roles/nftables/tasks/main.yml", "ansible/roles/tailscale/tasks/main.yml",
 		"ansible/roles/docker_gvisor/tasks/main.yml", "ansible/roles/k3s/tasks/main.yml",
@@ -150,6 +216,9 @@ func TestClassifyParityWithApplyScript(t *testing.T) {
 		"internal/egressproxy/policy.go", "internal/credgateway/server.go", "hub/sandbox/mise.toml", "go.mod", "go.sum",
 		"hub/compose.yaml", "hub/.env.example", "security/images.lock.yaml", "security/artifacts.lock.yaml",
 		"spoke/policies/namespaces.yaml", "spoke/clusters/main/platform/policies.yaml",
+		"internal/secrets/secrets.go", "cmd/aitown/secrets_init.go",
+		"spoke/admission/image-policy.yaml", "spoke/policies/rbac-hermes.yaml", "spoke/policies/psa-labels.yaml",
+		"spoke/clusters/main/projects/projects.yaml", "spoke/clusters/main/root-application.yaml",
 		// B
 		"hub/sandbox/egress-allowlist.yaml", "hub/hermes/egress-allowlist.yaml", "hub/caddy/Caddyfile",
 		"hub/monitoring/vmagent-scrape.yml", "hub/komodo/resources.toml",

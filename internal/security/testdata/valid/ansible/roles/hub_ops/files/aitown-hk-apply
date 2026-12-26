@@ -4,13 +4,14 @@
 # Always fetches `origin/main` directly into a root-owned clone (/var/lib/aitown/deploy-repo),
 # NEVER from /var/lib/aitown-housekeeper/repo, enforces fast-forward ancestry, and classifies the diff:
 #   Tiers 0/A/B/C: allowed from the apply/ops sockets and from the operator.
-#   Tier D (infra / supply chain): ONLY from an operator running `sudo aitown-hk-apply apply` (not --stdio,
+#   Tier D (infra / supply chain, Spoke GitOps, secrets code): ONLY from an operator running `sudo aitown-hk-apply apply` (not --stdio,
 #     SUDO_USER set). Sockets and systemd units (including aitown-hk-ops, which execs this script as root)
 #     are refused with status approval_required. The one other way in is `apply-with-approval`: root sends the
 #     buttons through a dedicated approver bot (approver.env, 0600 root) and reads the tap itself. The
 #     Housekeeper bot cannot be used: every aitown-hk process (omp included) can read its token, and a token
 #     holder can read back the messages the bot sent.
-#   Tier E (secrets, auth, ACL, routes, lockout, unknown paths): always blocked (workstation only).
+#   Tier E (secret material, Headscale config/ACL, gateway routes, host lockout, unknown paths): always blocked
+#     (workstation only).
 # All subcommand logs go to stderr (journald); stdout is strictly one JSON object.
 set -euo pipefail
 umask 077
@@ -31,6 +32,9 @@ IMAGES_ENV_FILE="${AITOWN_IMAGES_ENV_FILE:-/var/lib/aitown/hub-images.env}"
 APPROVER_ENV_FILE="${AITOWN_APPROVER_ENV_FILE:-${OPT_REPO}/hub/housekeeper/approver.env}"
 LAST_CHALLENGE_FILE="${STATE_DIR}/last-challenge-ts"
 APPROVER_APPROVED="false"
+OPS_BIN="${AITOWN_HK_OPS_BIN:-/usr/local/sbin/aitown-hk-ops}"
+SPOKE_OPS_ENV="${AITOWN_SPOKE_OPS_ENV:-${OPT_REPO}/hub/housekeeper/spoke-ops.env}"
+SPOKE_SYNC_WAIT_SECONDS="${AITOWN_SPOKE_SYNC_WAIT_SECONDS:-20}"
 TMP_HOME=""
 TMP_ANSIBLE=""
 TMP_STAGE=""
@@ -182,10 +186,7 @@ classify_file() {
   # 1. Tier E first, so fail-closed wins.
   case "$f" in
     secrets/examples/*) ;;
-    secrets/*|.sops.yaml|internal/secrets/*|cmd/aitown/secrets_*.go|\
-    hub/headscale/config.yaml.tmpl|hub/headscale/acl.hujson|hub/credential-gateway/routes.yaml|\
-    spoke/admission/*|spoke/policies/rbac*|spoke/policies/psa*|\
-    spoke/clusters/main/projects/*|spoke/clusters/main/root-application.yaml)
+    hub/headscale/config.yaml.tmpl|hub/headscale/acl.hujson|hub/credential-gateway/routes.yaml|secrets/*|.sops.yaml)
       block_file "$f" "Secrets, auth, ACL, routes or access-control change: apply from the workstation only."
       return 0
       ;;
@@ -208,7 +209,7 @@ classify_file() {
       ;;
   esac
 
-  # 3. Tier D: infra and supply chain, operator only.
+  # 3. Tier D: infra, supply chain, secrets code and Spoke GitOps, operator only.
   case "$f" in
     hub/images/*|cmd/sandbox-broker/*|cmd/sandbox-egress-proxy/*|cmd/credential-gateway/*|\
     internal/sandboxbroker/*|internal/egressproxy/*|internal/credgateway/*|\
@@ -226,6 +227,11 @@ classify_file() {
       if [[ "$f" == "security/artifacts.lock.yaml" ]]; then
         HUB_OPS_CHANGED="true" # the pinned host binaries are installed by ansible hub_ops
       fi
+      return 0
+      ;;
+    internal/secrets/*|cmd/aitown/secrets_*.go)
+      TIER_D_FILES+=("$f")
+      HUB_OPS_CHANGED="true" # the Hub CLI is rebuilt by ansible hub_ops
       return 0
       ;;
     spoke/*)
@@ -365,6 +371,36 @@ publish_spoke_gitops() {
       --domain "$domain" --internal-domain "$internal_domain" --json
   )" || die "Spoke GitOps publish failed (see journal)"
   printf '%s\n' "$out" >&2
+}
+
+# Best effort: Argo CD would otherwise pick up the published overlay only on its next poll.
+refresh_spoke_argocd() {
+  [[ -x "$OPS_BIN" && -r "$SPOKE_OPS_ENV" ]] || return 0
+  local -a argo_apps=("aitown-spoke-root")
+  local f app apps_csv
+  for f in ${CHANGED_FILES[@]+"${CHANGED_FILES[@]}"}; do
+    case "$f" in
+      spoke/policies/*)
+        add_unique argo_apps "platform-policies"
+        add_unique argo_apps "admission-policy"
+        ;;
+      spoke/admission/*) add_unique argo_apps "admission-policy" ;;
+      spoke/clusters/main/forge/woodpecker.yaml)
+        add_unique argo_apps "woodpecker"
+        add_unique argo_apps "woodpecker-build"
+        ;;
+      spoke/clusters/main/forge/forgejo.yaml) add_unique argo_apps "forgejo" ;;
+      spoke/clusters/main/platform/*)
+        add_unique argo_apps "platform-config"
+        add_unique argo_apps "platform-gateway-policy"
+        ;;
+    esac
+  done
+  for app in "${argo_apps[@]}"; do
+    "$OPS_BIN" spoke-argocd-refresh "$app" >&2 || echo "warning: argocd refresh failed for ${app}" >&2
+  done
+  apps_csv="$(IFS=,; printf '%s' "${argo_apps[*]}")"
+  ACTIONS_EXECUTED+=("triggered Argo CD hard refresh (${apps_csv})")
 }
 
 check_health() {
@@ -687,7 +723,7 @@ run_action() {
     ACTIONS_PLANNED+=("run ansible hub_ops and schedule delayed bot restart")
   fi
   if [[ "$SPOKE_GITOPS_CHANGED" == "true" ]]; then
-    ACTIONS_PLANNED+=("publish the private Spoke GitOps overlay and check spoke-health")
+    ACTIONS_PLANNED+=("publish the private Spoke GitOps overlay, refresh Argo CD and check spoke-health")
   fi
   ACTIONS_PLANNED+=("fast-forward aitown-hk mirror and verify Hub health")
 
@@ -834,8 +870,20 @@ run_action() {
   if [[ "$SPOKE_GITOPS_CHANGED" == "true" ]]; then
     publish_spoke_gitops "$gitops_url" "$gitops_branch" "$gitops_token" "$domain" "$internal_domain"
     ACTIONS_EXECUTED+=("published Spoke GitOps overlay")
-    local spoke_out
-    spoke_out="$(/usr/local/sbin/aitown-hk-inspect spoke-health 2>&2 || echo spoke-probe=false)"
+    refresh_spoke_argocd
+    local spoke_out wait_left=0 pause
+    if [[ "$SPOKE_SYNC_WAIT_SECONDS" =~ ^[0-9]+$ ]]; then
+      wait_left=$((10#$SPOKE_SYNC_WAIT_SECONDS))
+    fi
+    while true; do
+      spoke_out="$(/usr/local/sbin/aitown-hk-inspect spoke-health 2>&2 || echo spoke-probe=false)"
+      if ((wait_left <= 0)) || ! grep -q '=false$' <<<"$spoke_out"; then
+        break
+      fi
+      pause=$((wait_left < 5 ? wait_left : 5))
+      sleep "$pause"
+      wait_left=$((wait_left - pause))
+    done
     if grep -q '=false$' <<<"$spoke_out"; then
       spoke_ok="false"
       ACTIONS_EXECUTED+=("spoke-health reported a failing probe")
