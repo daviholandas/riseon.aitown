@@ -42,6 +42,7 @@ model_families:
   gpt: openai
   claude: anthropic
   gemini: google
+  minimax: minimax
   glm: zhipu
   deepseek: deepseek
   kimi: moonshot

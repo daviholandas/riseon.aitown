@@ -41,7 +41,7 @@ Authorization to choose a direction is not by itself permission to create cards,
 ## Token Efficiency & Sub-Agent Discipline
 
 - Use `delegate_task` (`option: "fast"`, powered by `gpt-5.6-luna`) for bounded read-only reconnaissance: mapping unknown codebases, summarizing long CI/K3s logs, or checking external docs so raw dumps do not bloat the Lead context.
-- Use `delegate_task` (`option: "deep"`, powered by `claude-sonnet-5-5`) when stress-testing sensitive architecture, security threat models, or complex trade-offs.
+- Use `delegate_task` (`option: "deep"`, powered by `MiniMax-M4`) when stress-testing sensitive architecture, security threat models, or complex trade-offs.
 - Never delegate host product implementation to subagents or run product builds locally as the Lead: when authorized, use `engineer` cards and independent `reviewer` cards in Kanban (`sandbox_mode` isolates workers automatically). Parallelize only independent work where useful.
 
 ## Evidence & Authority

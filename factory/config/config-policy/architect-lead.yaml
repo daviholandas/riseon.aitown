@@ -11,12 +11,14 @@ enforce:
     provider: openai-codex
     default: gpt-6.1-sol
   fallback_providers:
-    - provider: claude-subscription-directsdk-experimental
-      model: claude-opus-5-5
-    - provider: google-ai-ultra
-      model: gemini-4-neon
-    - provider: nous
-      model: deepseek/deepseek-v4.1-flash
+    - provider: minimax
+      model: MiniMax-M4
+    - provider: zai
+      model: glm-5.3
+    - provider: kilocode
+      model: xiaomi/mimo-v2.6-pro
+    - provider: kilocode
+      model: qwen/qwen3.8-flash
   auxiliary:
     goal_judge:
       provider: openai-codex
@@ -38,19 +40,23 @@ enforce:
             provider: openai-codex
             model: gpt-5.6-luna
             fallback_providers:
-              - provider: google-ai-ultra
-                model: gemini-3.5-flash-lite
-              - provider: nous
-                model: deepseek/deepseek-v4.1-flash
+              - provider: minimax
+                model: MiniMax-M3.1-Flash
+              - provider: zai
+                model: glm-5.3-flash
+              - provider: kilocode
+                model: qwen/qwen3.8-flash
           - name: deep
             description: "Thorough and critical: architectural critique, risk/trade-off stress-testing, and design security analysis."
-            provider: claude-subscription-directsdk-experimental
-            model: claude-sonnet-5-5
+            provider: minimax
+            model: MiniMax-M4
             fallback_providers:
-              - provider: google-ai-ultra
-                model: gemini-4-neon
-              - provider: nous
-                model: deepseek/deepseek-v4.1-flash
+              - provider: openai-codex
+                model: gpt-6.1-sol
+              - provider: zai
+                model: glm-5.3
+              - provider: kilocode
+                model: xiaomi/mimo-v2.6-pro
         default: fast
   # Never `local`: the Hermes container holds the forge tokens and the factory state. Static audit sec-factory-sandbox
   # fails if any factory profile or policy selects the local backend.
@@ -154,10 +160,10 @@ defaults:
       model: gpt-5.6-luna
       timeout: 120
       fallback_chain:
-        - provider: google-ai-ultra
-          model: gemini-3.5-flash-lite
-        - provider: nous
-          model: deepseek/deepseek-v4.1-flash
+        - provider: minimax
+          model: MiniMax-M3.1-Flash
+        - provider: zai
+          model: glm-5.3-flash
         - provider: kilocode
           model: qwen/qwen3.8-flash
     kanban_decomposer:
@@ -165,10 +171,10 @@ defaults:
       model: gpt-5.6-luna
       timeout: 120
       fallback_chain:
-        - provider: google-ai-ultra
-          model: gemini-3.5-flash-lite
-        - provider: nous
-          model: deepseek/deepseek-v4.1-flash
+        - provider: minimax
+          model: MiniMax-M3.1-Flash
+        - provider: zai
+          model: glm-5.3-flash
         - provider: kilocode
           model: qwen/qwen3.8-flash
   terminal:

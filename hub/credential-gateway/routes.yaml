@@ -44,8 +44,8 @@ routes:
     credential_env: MINIMAX_API_KEY
     inject: bearer
     strip_betas: [fine-grained-tool-streaming-2025-05-14, context-1m-2025-08-07]
-  # Z.AI / GLM (API-key provider `zai`, OpenAI-compatible at /api/paas/v4/chat/completions; agent fallback chains).
-  # Hermes: GLM_BASE_URL=.../zai/api/paas/v4 and ZAI_API_KEY (also written as GLM_API_KEY, both names Hermes reads).
+  # Z.AI / GLM (API-key provider `zai`, Z.AI Coding Plan OpenAI-compatible at /api/coding/paas/v4/chat/completions; agent fallback chains).
+  # Hermes: GLM_BASE_URL=.../zai/api/coding/paas/v4 and ZAI_API_KEY (also written as GLM_API_KEY, both names Hermes reads).
   - name: zai
     upstream: https://api.z.ai
     credential_env: ZAI_API_KEY

@@ -1926,26 +1926,31 @@ _AUXILIARY_TASK_META = {
     "kanban_decomposer": {"label": "Kanban Decomposer (Decompor cartões)"},
 }
 _AUXILIARY_DEFAULT_FALLBACKS = [
+    {"provider": "minimax", "model": "MiniMax-M3.1-Flash"},
+    {"provider": "zai", "model": "glm-5.3-flash"},
     {"provider": "kilocode", "model": "qwen/qwen3.8-flash"},
-    {"provider": "nous", "model": "deepseek/deepseek-v4.1-flash"},
-    {"provider": "nous", "model": "google/gemini-4-argon"},
 ]
 _AUXILIARY_SUGGESTED_ROUTES = [
     {"provider": "openai-codex", "model": "gpt-5.6-luna"},
+    {"provider": "minimax", "model": "MiniMax-M3.1-Flash"},
+    {"provider": "minimax", "model": "MiniMax-M4"},
+    {"provider": "zai", "model": "glm-5.3-flash"},
+    {"provider": "zai", "model": "glm-5.3"},
+    {"provider": "kilocode", "model": "qwen/qwen3.8-flash"},
+    {"provider": "kilocode", "model": "xiaomi/mimo-v2.6-pro"},
     {"provider": "google-ai-ultra", "model": "gemini-3.5-flash-lite"},
     {"provider": "google-ai-ultra", "model": "gemini-4-neon"},
     {"provider": "claude-subscription-directsdk-experimental", "model": "claude-sonnet-5-5"},
-    {"provider": "kilocode", "model": "qwen/qwen3.8-flash"},
     {"provider": "nous", "model": "deepseek/deepseek-v4.1-flash"},
-    {"provider": "nous", "model": "google/gemini-4-argon"},
     {"provider": "anthropic", "model": "claude-sonnet-5-5"},
-    {"provider": "kilocode", "model": "xiaomi/mimo-v2.6-pro"},
-    {"provider": "nous", "model": "z-ai/glm-5.3"},
 ]
 _PROVIDER_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}$")
 _MODEL_ID_RE = re.compile(r"^[A-Za-z0-9._:/-]{1,120}$")
 _AUX_STALE_ROUTE_KEYS = ("base_url", "api_mode", "api_key", "key_env", "api_key_env")
 _AUX_ENV_PROVIDER_MAP = {
+    "MINIMAX_API_KEY": "minimax",
+    "ZAI_API_KEY": "zai",
+    "GLM_API_KEY": "zai",
     "KILOCODE_API_KEY": "kilocode",
     "ANTHROPIC_API_KEY": "anthropic",
     "OPENROUTER_API_KEY": "openrouter",

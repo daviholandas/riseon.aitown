@@ -19,8 +19,8 @@ metadata:
    - **`baseline-remediation` PR (Ratchet — human merge only):** independently verify via `factory_ci_status(include_logs=true)` that `gitleaks` passes, zero checks that were green on `base` regressed, the slice's targeted failure class turned green or has measurably fewer HIGH/CRITICAL findings, and zero advisories/scanners/tests were suppressed or weakened. Then issue `kanban_complete` with `"approve-recommendation (baseline-remediation ratchet, human merge required)"`, or, when `ci` and `security` are now 100% green, the standard `"approve-recommendation"` noting readiness for `aitown repo harden`. Never waive PR-introduced regressions or `gitleaks` failures.
    Woodpecker `services:` in PSA-`restricted` pods satisfies `ci_integration` without DinD.
 4. **Token efficiency with sub-agents (`delegate_task`):**
-   - For multi-file PRs, use `delegate_task` on route `fast` (`gemini-3.8-flash`) to index changed files, map callers/callees, and summarize CI check logs so your main context focuses on high-signal logic and security analysis.
-   - Use route `deep` (`gemini-4-neon`) when tracing complex auth, concurrency, or infra blast-radius paths.
+   - For multi-file PRs, use `delegate_task` on route `fast` (`glm-5.3-flash`) to index changed files, map callers/callees, and summarize CI check logs so your main context focuses on high-signal logic and security analysis.
+   - Use route `deep` (`glm-5.3`) when tracing complex auth, concurrency, or infra blast-radius paths.
 5. **Apply uncorrelated review lenses:** never trust the author's PR summary as proof. Audit through three distinct lenses:
    - *Cold diff & surrounding context:* read the diff alongside adjacent callers, invariants, and `.spec/` acceptance criteria.
    - *Executable evidence:* verify that unit, integration, lint, and secret-scan checks actually ran on the exact `head SHA` and meaningfully test the changed paths; never dismiss failures or weaken checks.

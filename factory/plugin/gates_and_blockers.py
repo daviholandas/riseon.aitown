@@ -343,8 +343,9 @@ def classify_blocker(task: dict[str, Any]) -> dict[str, Any]:
             )
         elif cred_cause == "llm_provider_auth":
             next_action = (
-                "Autenticar o provedor LLM do perfil (ex.: hermes auth add google-ai-ultra) ou configurar "
-                "fallback com credencial ativa no Hub e concluir o cartão de defeito da factory."
+                "Autenticar o provedor LLM do perfil (ex.: ZAI_API_KEY/MINIMAX_API_KEY/KILOCODE_API_KEY em "
+                "hub-credential-gateway ou hermes auth add openai-codex) ou configurar fallback com credencial "
+                "ativa no Hub e concluir o cartão de defeito da factory."
             )
         else:
             next_action = "Conceder permissão/credencial GitHub exigida e concluir o cartão de defeito da factory."

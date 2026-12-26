@@ -145,10 +145,12 @@ const SCOPED_INSTRUCTION_OPTIONS = [
 const RISKS = ["routine", "feature", "sensitive", "infra"];
 
 const AUX_PROVIDERS = [
+  "openai-codex",
+  "minimax",
+  "zai",
+  "kilocode",
   "google-ai-ultra",
   "claude-subscription-directsdk-experimental",
-  "openai-codex",
-  "kilocode",
   "nous",
   "anthropic",
   "openrouter",
@@ -3563,8 +3565,8 @@ function AuxiliaryModelsCard({ ctx, auxiliary, invalidate }) {
   const serverTask = tasksMap[activeKey] || {
     task: activeKey,
     label: activeKey === "kanban_decomposer" ? "Kanban Decomposer (Decompor cartões)" : "Triage Specifier (Especificar cartões)",
-    provider: "google-ai-ultra",
-    model: "gemini-3.5-flash-lite",
+    provider: "openai-codex",
+    model: "gpt-5.6-luna",
     timeout: 120,
     fallback_chain: [],
     in_sync: true,
@@ -3589,7 +3591,7 @@ function AuxiliaryModelsCard({ ctx, auxiliary, invalidate }) {
     setDrafts((prev) => ({
       ...prev,
       [activeKey]: {
-        provider: form.provider || "google-ai-ultra",
+        provider: form.provider || "openai-codex",
         model: form.model || "",
         timeout: Number(form.timeout || 120),
         fallback_chain: chain.map((r) => ({ provider: r.provider || "kilocode", model: r.model || "" })),
@@ -3623,8 +3625,8 @@ function AuxiliaryModelsCard({ ctx, auxiliary, invalidate }) {
     used.add(`${form.provider}/${form.model}`);
     const nextCandidate =
       suggestedRoutes.find((r) => r && r.provider !== "auto" && !used.has(`${r.provider}/${r.model}`)) || {
-        provider: "claude-subscription-directsdk-experimental",
-        model: "claude-haiku-4-5",
+        provider: "minimax",
+        model: "MiniMax-M3.1-Flash",
       };
     updateForm({ fallback_chain: [...chain, { provider: nextCandidate.provider, model: nextCandidate.model }] });
   }
@@ -3705,7 +3707,7 @@ function AuxiliaryModelsCard({ ctx, auxiliary, invalidate }) {
                 jsx("label", { style: S.label, children: "Provider primário" }),
                 jsx("select", {
                   style: { ...S.select, width: "100%" },
-                  value: form.provider || "google-ai-ultra",
+                  value: form.provider || "openai-codex",
                   onChange: (e) => updateForm({ provider: e.target.value }),
                   children: primaryProviders.map((p) => jsx("option", { value: p, children: p }, p)),
                 }),
@@ -3717,7 +3719,7 @@ function AuxiliaryModelsCard({ ctx, auxiliary, invalidate }) {
                 jsx(Input, {
                   value: form.model || "",
                   list: "riseon-aux-models",
-                  placeholder: form.provider === "auto" ? "auto (opcional)" : "gemini-3.5-flash-lite",
+                  placeholder: form.provider === "auto" ? "auto (opcional)" : "gpt-5.6-luna",
                   onChange: (e) => updateForm({ model: e.target.value }),
                 }),
               ],
@@ -3772,7 +3774,7 @@ function AuxiliaryModelsCard({ ctx, auxiliary, invalidate }) {
                           children: jsx(Input, {
                             value: fb.model || "",
                             list: "riseon-aux-models",
-                            placeholder: "claude-haiku-4-5",
+                            placeholder: "MiniMax-M3.1-Flash",
                             onChange: (e) => updateFallbackRow(idx, { model: e.target.value }),
                           }),
                         }),
@@ -3803,8 +3805,8 @@ function AuxiliaryModelsCard({ ctx, auxiliary, invalidate }) {
                       disabled: saveMut.isPending,
                       onClick: () =>
                         updateForm({
-                          provider: defaultEntry.provider || "google-ai-ultra",
-                          model: defaultEntry.model || "gemini-3.5-flash-lite",
+                          provider: defaultEntry.provider || "openai-codex",
+                          model: defaultEntry.model || "gpt-5.6-luna",
                           timeout: Number(defaultEntry.timeout || 120),
                           fallback_chain: Array.isArray(defaultEntry.fallback_chain)
                             ? defaultEntry.fallback_chain.map((r) => ({ provider: r.provider, model: r.model }))

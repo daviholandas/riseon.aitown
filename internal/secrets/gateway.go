@@ -48,11 +48,11 @@ var gatewayBindings = map[string][]envPair{
 		{"MINIMAX_API_KEY", CredentialPlaceholder},
 		{"MINIMAX_BASE_URL", CredentialGatewayURL + "/minimax/anthropic"},
 	},
-	// The `zai` provider reads GLM_BASE_URL and any of GLM_API_KEY / ZAI_API_KEY / Z_AI_API_KEY.
+	// The `zai` provider reads GLM_BASE_URL and any of GLM_API_KEY / ZAI_API_KEY / Z_AI_API_KEY (Z.AI Coding Plan).
 	"ZAI_API_KEY": {
 		{"ZAI_API_KEY", CredentialPlaceholder},
 		{"GLM_API_KEY", CredentialPlaceholder},
-		{"GLM_BASE_URL", CredentialGatewayURL + "/zai/api/paas/v4"},
+		{"GLM_BASE_URL", CredentialGatewayURL + "/zai/api/coding/paas/v4"},
 	},
 	"GOOGLE_API_KEY": {
 		{"GOOGLE_API_KEY", CredentialPlaceholder},

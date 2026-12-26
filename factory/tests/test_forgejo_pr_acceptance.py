@@ -634,7 +634,8 @@ def test_blocker_taxonomy_llm_provider_auth_and_pr_acceptance_contract():
     assert auth_tax["category"] == "needs_credential"
     assert auth_tax["cause"] == "llm_provider_auth"
     assert auth_tax["scope"] == "factory"
-    assert "hermes auth add google-ai-ultra" in auth_tax["next_action"]
+    assert "hub-credential-gateway" in auth_tax["next_action"]
+    assert "openai-codex" in auth_tax["next_action"]
 
     pr_tax = gb.classify_blocker({
         "status": "blocked",
