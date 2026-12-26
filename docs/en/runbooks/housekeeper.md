@@ -148,6 +148,23 @@ Optional. Without it, Tier D is applied from the workstation or over SSH.
 
 The applier (root) sends the message and polls `getUpdates` itself for the length of that request, so there is no extra daemon. The buttons carry a single-use 96-bit nonce that is never stored or printed. Only the listed user IDs in that chat count, at most one request per 60s is sent, and the approval covers only the commit shown: if `origin/main` moved, nothing is applied. Tier E stays blocked, and a configured token equal to the Housekeeper's is refused. The rollout runs inside the apply socket unit (`ProtectHome=yes`), so images in a private registry need the workstation path.
 
+## Proactive Defect Watch and `/autowork`
+
+The Hub bot watches the `factory` board and the Hub containers through the read-only inspector, so you learn about a problem without asking.
+
+- **Interval:** `--watch-interval`. With `--local` (the Hub service) it defaults to `AITOWN_HOUSEKEEPER_WATCH_INTERVAL` or `2m`; `0` disables it. Without `--local` it stays off unless the flag is passed.
+- **Alerts:** one per new open defect (with `🔧 Corrigir agora`, `📋 Ver defeitos` and the Auto-work toggle) and one per newly stopped container. A resolved defect or recovered container alerts again if it recurs. Successful init containers (`aitown-hermes-bootstrap`, `aitown-sandbox-toolchains-init` with `Exited (0)`) are ignored.
+- **Restarts:** seen defect IDs (up to 200) persist in `autowork.json` (`0600`) and are pruned once resolved, so a bot restart (including the one `/apply` schedules) neither alerts nor starts them again. A `/work` interrupted by the restart is not relaunched: use `/work <id>`. Stopped containers are remembered in memory only, so one still stopped is alerted again after a restart.
+
+`/autowork on|off|status` (or the inline button) controls whether a new defect also starts `/work`. It is **off** by default; `--auto-work` or `AITOWN_HOUSEKEEPER_AUTO_WORK=1` changes the initial state. The toggle is saved in `/var/lib/aitown-housekeeper/autowork.json` (`0600`) and the saved value wins over the flag and variable.
+
+Safety limits, also with Auto-work on:
+
+- PR-only on `housekeeper/*`; the Housekeeper never approves or merges.
+- Never auto-starts a defect with `Responsável: operator` (such as `ci_repo_not_activated`) or `Categoria: needs_credential`, nor a card that lacks either line (such as a manually written one).
+- At most one job at a time (`/work` or `/apply`). Defects first seen while a job runs, and extra ones found in the same tick, are alerted but **not queued**: start them with the button or `/work <id>`.
+- `/autowork off` does not stop a running job; use `/cancel`.
+
 ## CLI ↔ Telegram Bot Parity
 
 Sending `/start` (or plain text) opens an interactive panel with inline buttons (`callback_query`) matching the Factory bot template.
@@ -166,6 +183,7 @@ Sending `/start` (or plain text) opens an interactive panel with inline buttons 
 | `aitown housekeeper logs <aitown-container> [--tail 80] [--local]` | *(CLI / omp tool)* | Returns redacted trailing logs (1–200 lines) for one managed container. |
 | `aitown housekeeper work [defect-id] [--problem "..."] [--auto] [--model <m>] [--local]` | `/work [defect-id \| --problem <desc> \| <text>] [--model <m>]` | From workstation, delegates over SSH to Hub `aitown-hk`; bot always runs `omp -p --no-session` inside an ephemeral git worktree. |
 | `aitown housekeeper apply [--dry-run\|--plan] [--local]` | `/apply [plan\|--yes]` | Plans or applies merged `origin/main` changes on the Hub (Tiers 0/A/B/C; Tier D operator only, from the workstation; Tier E blocked). Telegram `/apply` shows the plan with a 2-step confirmation button, replaced for Tier D by the approval button. |
+| `aitown housekeeper bot [--watch-interval 2m] [--auto-work]` | `/autowork [on\|off\|status]` | Toggles the automatic PR-only `/work` for new eligible defects. |
 | *(job control)* | `/cancel` | Cancels an active `/work` execution cleanly. |
 | `aitown housekeeper notify --event start\|problem\|solution\|pr --title "<t>" [--body "<b>"] [--pr <url>] [--dry-run]` | `/notify <event> <title> [\| <body> [\| <pr_url>]]` or flag style | Redacts secrets and escapes HTML before sending. |
 | `aitown housekeeper bot [--local] [--dry-run]` | *(Hub systemd service)* | Refuses to poll outside `--local`/Hub mode (unless `--dry-run`) to prevent workstation coupling. |

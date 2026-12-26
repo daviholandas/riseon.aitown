@@ -9,7 +9,10 @@ import (
 	"html"
 	"io"
 	"log"
+	"maps"
 	"net/http"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -36,7 +39,14 @@ const (
 	maxDefectList        = 20
 	maxDefectButtons     = 5
 	maxTelegramHTML      = 3900
+	maxPersistedDefects  = 200
 )
+
+// oneShotContainers are compose init jobs whose successful exit is their normal state.
+var oneShotContainers = map[string]bool{
+	"aitown-hermes-bootstrap":        true,
+	"aitown-sandbox-toolchains-init": true,
+}
 
 var prURLInTextRE = regexp.MustCompile(`https?://[^\s<>"')]+/(?:pull|pulls)/\d+`)
 
@@ -76,6 +86,7 @@ func BotMenuCommands() []BotMenuCommand {
 		{Command: "work", Description: "Diagnosticar defeito ou incidente (PR-only)"},
 		{Command: "apply", Description: "Aplicar mudanças mergeadas de origin/main no Hub/Factory"},
 		{Command: "cancel", Description: "Cancelar execução /work em andamento"},
+		{Command: "autowork", Description: "Auto-correção PR-only de defeitos (on|off|status)"},
 		{Command: "notify", Description: "Enviar notificação redigida ao Telegram"},
 		{Command: "help", Description: "Mostrar comandos e exemplos de uso"},
 	}
@@ -105,6 +116,17 @@ type BotConfig struct {
 	Handlers     BotHandlers
 	Logf         func(format string, args ...any)
 	Now          func() time.Time
+	// WatchInterval polls for new defects and stopped containers; 0 disables the watcher.
+	WatchInterval time.Duration
+	// AutoWork is the initial /autowork state when AutoWorkStatePath holds no readable state.
+	AutoWork bool
+	// AutoWorkStatePath optionally persists the /autowork toggle as JSON (0600).
+	AutoWorkStatePath string
+}
+
+type autoWorkState struct {
+	Enabled     *bool    `json:"enabled"`
+	SeenDefects []string `json:"seen_defects,omitempty"`
 }
 
 type activeJob struct {
@@ -121,9 +143,17 @@ type Bot struct {
 	logf    func(format string, args ...any)
 	now     func() time.Time
 
-	mu     sync.Mutex
-	active *activeJob
-	wg     sync.WaitGroup
+	mu            sync.Mutex
+	active        *activeJob
+	autoWork      bool // guarded by mu
+	autoWorkSaved bool // guarded by mu; the toggle came from the operator, not the flag/env default
+	wg            sync.WaitGroup
+
+	persistMu sync.Mutex // serializes writes to AutoWorkStatePath
+
+	watchMu     sync.Mutex
+	seenDefects map[string]bool // guarded by watchMu
+	seenStopped map[string]bool // guarded by watchMu
 }
 
 // NewBot validates config fail-closed and constructs a ready Bot instance.
@@ -178,12 +208,21 @@ func NewBot(cfg BotConfig) (*Bot, error) {
 		return nil, errors.New("allowed Telegram operator user IDs must be positive")
 	}
 	cfg.AllowedUsers = allowed
+	saved := loadAutoWorkState(cfg.AutoWorkStatePath)
+	autoWork := cfg.AutoWork
+	if saved.Enabled != nil {
+		autoWork = *saved.Enabled
+	}
 	return &Bot{
-		cfg:     cfg,
-		apiBase: base,
-		client:  client,
-		logf:    logf,
-		now:     now,
+		cfg:           cfg,
+		apiBase:       base,
+		client:        client,
+		logf:          logf,
+		now:           now,
+		autoWork:      autoWork,
+		autoWorkSaved: saved.Enabled != nil,
+		seenDefects:   seenDefectSet(saved.SeenDefects),
+		seenStopped:   map[string]bool{},
 	}, nil
 }
 
@@ -539,6 +578,14 @@ func (b *Bot) Run(ctx context.Context) error {
 		b.logf("housekeeper bot: warning: setMyCommands failed: %v", err)
 	}
 
+	if b.cfg.WatchInterval > 0 {
+		b.wg.Add(1)
+		go func() {
+			defer b.wg.Done()
+			b.watchDefectsLoop(ctx)
+		}()
+	}
+
 	var (
 		offset  int64
 		backoff = 2 * time.Second
@@ -593,6 +640,332 @@ func (b *Bot) Run(ctx context.Context) error {
 	b.cancelActive()
 	b.wg.Wait()
 	return nil
+}
+
+// loadAutoWorkState returns the persisted state; a missing or unreadable file yields the zero state.
+func loadAutoWorkState(path string) autoWorkState {
+	var st autoWorkState
+	if path == "" {
+		return st
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil || json.Unmarshal(raw, &st) != nil {
+		return autoWorkState{}
+	}
+	return st
+}
+
+// seenDefectSet keeps the valid IDs of a persisted list, deduplicated and capped.
+func seenDefectSet(ids []string) map[string]bool {
+	seen := map[string]bool{}
+	for _, id := range ids {
+		id = strings.TrimSpace(id)
+		if len(seen) < maxPersistedDefects && ValidateDefectID(id) == nil {
+			seen[id] = true
+		}
+	}
+	return seen
+}
+
+func (b *Bot) isAutoWorkEnabled() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.autoWork
+}
+
+// setAutoWork changes the toggle in memory first, so it takes effect even if persisting fails.
+func (b *Bot) setAutoWork(enabled bool) error {
+	b.mu.Lock()
+	b.autoWork, b.autoWorkSaved = enabled, true
+	b.mu.Unlock()
+	return b.persistState()
+}
+
+// persistState atomically writes the toggle and the seen defect IDs. persistMu serializes writers;
+// mu and watchMu are only taken one at a time to snapshot.
+func (b *Bot) persistState() error {
+	b.persistMu.Lock()
+	defer b.persistMu.Unlock()
+	path := b.cfg.AutoWorkStatePath
+	if path == "" {
+		return nil
+	}
+
+	var st autoWorkState
+	b.mu.Lock()
+	// The toggle is saved only once the operator sets it, so the flag/env default keeps applying until then.
+	if enabled := b.autoWork; b.autoWorkSaved {
+		st.Enabled = &enabled
+	}
+	b.mu.Unlock()
+	b.watchMu.Lock()
+	st.SeenDefects = slices.Sorted(maps.Keys(b.seenDefects))
+	b.watchMu.Unlock()
+	st.SeenDefects = st.SeenDefects[:min(len(st.SeenDefects), maxPersistedDefects)]
+
+	raw, err := json.Marshal(st)
+	if err != nil {
+		return fmt.Errorf("encode auto-work state: %w", err)
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".autowork-*.json")
+	if err != nil {
+		return fmt.Errorf("create auto-work state: %w", err)
+	}
+	defer os.Remove(tmp.Name()) // no-op after a successful rename
+	err = errors.Join(tmp.Chmod(0o600), writeAll(tmp, raw), tmp.Sync(), tmp.Close())
+	if err == nil {
+		err = os.Rename(tmp.Name(), path)
+	}
+	if err != nil {
+		return fmt.Errorf("write auto-work state: %w", err)
+	}
+	return nil
+}
+
+func writeAll(w io.Writer, p []byte) error {
+	_, err := w.Write(p)
+	return err
+}
+
+func (b *Bot) hasActiveJob() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.active != nil
+}
+
+func autoWorkToggleButton(enabled bool) InlineButton {
+	if enabled {
+		return InlineButton{Text: "🛑 Desligar Auto-work", CallbackData: "hk:act:autowork:off"}
+	}
+	return InlineButton{Text: "🤖 Ligar Auto-work", CallbackData: "hk:act:autowork:on"}
+}
+
+func autoWorkLabel(enabled bool) string {
+	if enabled {
+		return "ON"
+	}
+	return "OFF"
+}
+
+func (b *Bot) handleAutoWork(botCtx context.Context, rawArgs string, editMsgID int64) {
+	var persistErr error
+	switch strings.ToLower(strings.TrimSpace(rawArgs)) {
+	case "", "status":
+	case "on":
+		persistErr = b.setAutoWork(true)
+	case "off":
+		persistErr = b.setAutoWork(false)
+	default:
+		b.replyBestEffortKB(botCtx, "Uso: <code>/autowork [on|off|status]</code>", navRowKB())
+		return
+	}
+	enabled := b.isAutoWorkEnabled()
+	lines := []string{
+		"🤖 <b>Housekeeper · Auto-work: " + autoWorkLabel(enabled) + "</b>",
+		tgSeparator,
+		"",
+		"• Somente PR em <code>housekeeper/*</code>; nunca aprova nem faz merge",
+		"• Pula defeitos <code>owner=operator</code> ou <code>needs_credential</code>, e cards sem responsável/categoria",
+		"• No máximo 1 job por vez; defeitos vistos com job ativo não entram em fila",
+	}
+	if b.cfg.WatchInterval > 0 {
+		lines = append(lines, "", fmt.Sprintf("Vigia de defeitos: a cada <code>%s</code>.", b.cfg.WatchInterval))
+	} else {
+		lines = append(lines, "", "⚠️ Vigia de defeitos desligado neste processo: nada será iniciado automaticamente.")
+	}
+	if persistErr != nil {
+		b.logf("housekeeper bot: failed to persist auto-work state: %s", Redact(persistErr.Error()))
+		lines = append(lines, "", "⚠️ Não foi possível salvar o estado; ele vale só até o bot reiniciar.")
+	}
+	kb := InlineKeyboard{
+		{autoWorkToggleButton(enabled)},
+		{
+			{Text: "📋 Defeitos", CallbackData: "hk:v:defects:open"},
+			{Text: "⬅️ Painel", CallbackData: "hk:v:home"},
+		},
+	}
+	b.editOrReply(botCtx, editMsgID, strings.Join(lines, "\n"), kb)
+}
+
+func (b *Bot) homeView() (string, InlineKeyboard) {
+	label, elapsed := b.activeSummary()
+	body, kb := formatHomeView(label, elapsed)
+	return body + "\n\n<i>Auto-work: " + autoWorkLabel(b.isAutoWorkEnabled()) + " (<code>/autowork</code>)</i>", kb
+}
+
+func (b *Bot) watchDefectsLoop(ctx context.Context) {
+	ticker := time.NewTicker(b.cfg.WatchInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			b.pollDefectsOnce(ctx)
+		}
+	}
+}
+
+// defectCardMeta reads the `Responsável:` and `Categoria:` header lines written by the factory plugin.
+// Only the header is read, so the free-text evidence sections cannot supply either value.
+func defectCardMeta(body string) (owner, category string) {
+	for _, line := range strings.Split(body, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "## ") {
+			break
+		}
+		key, val, found := strings.Cut(line, ":")
+		if !found {
+			continue
+		}
+		switch key {
+		case "Responsável":
+			if owner == "" {
+				owner = strings.ToLower(strings.TrimSpace(val))
+			}
+		case "Categoria":
+			if category == "" {
+				category = strings.ToLower(strings.TrimSpace(val))
+			}
+		}
+	}
+	return owner, category
+}
+
+// autoWorkEligible fails closed: a card without a known owner and category is never auto-started.
+func autoWorkEligible(id, owner, category string) bool {
+	return owner != "" && category != "" &&
+		owner != "operator" && category != "needs_credential" &&
+		ValidateDefectID(id) == nil
+}
+
+func affectedCardCount(body string) int {
+	_, section, found := strings.Cut(body, "## Cartões afetados\n")
+	if !found {
+		return 0
+	}
+	n := 0
+	for _, line := range strings.Split(section, "\n") {
+		if strings.HasPrefix(line, "## ") {
+			break
+		}
+		if strings.HasPrefix(line, "- `") {
+			n++
+		}
+	}
+	return n
+}
+
+// pollDefectsOnce is one read-only watcher tick: it alerts once per newly seen defect or stopped
+// container and, with auto-work on, starts at most one PR-only /work job.
+func (b *Bot) pollDefectsOnce(ctx context.Context) {
+	tickCtx, cancel := context.WithTimeout(ctx, defectsTimeout)
+	defs, containers, err := b.cfg.Handlers.Defects(tickCtx, false)
+	cancel()
+	if err != nil {
+		if ctx.Err() == nil {
+			b.logf("housekeeper bot: defect watch failed: %s", Redact(b.redactToken(err.Error())))
+		}
+		return
+	}
+	newDefects, newStopped, defectsChanged := b.recordSeen(defs, containers)
+	// Persist before alerting or starting /work, so a restart does not launch the same defect again.
+	if defectsChanged {
+		if err := b.persistState(); err != nil {
+			b.logf("housekeeper bot: failed to persist seen defects: %s", Redact(err.Error()))
+		}
+	}
+	for _, d := range newDefects {
+		if ctx.Err() != nil {
+			return
+		}
+		b.alertNewDefect(ctx, d)
+	}
+	for _, ct := range newStopped {
+		if ctx.Err() != nil {
+			return
+		}
+		b.replyBestEffortKB(ctx, fmt.Sprintf("⚠️ <b>Container parado:</b> <code>%s</code> (%s)",
+			safeHTML(ct.Name, 80), safeHTML(ct.State, 30),
+		), InlineKeyboard{{{Text: "🩺 Ver status", CallbackData: "hk:v:status:hub"}}})
+	}
+}
+
+// recordSeen forgets resolved entries (so a recurrence alerts again) and returns what is new.
+func (b *Bot) recordSeen(defs []Defect, containers []ContainerStatus) (newDefects []Defect, newStopped []ContainerStatus, defectsChanged bool) {
+	b.watchMu.Lock()
+	defer b.watchMu.Unlock()
+
+	curDefects := make(map[string]bool, len(defs))
+	for _, d := range defs {
+		curDefects[d.ID] = true
+		if !b.seenDefects[d.ID] {
+			b.seenDefects[d.ID] = true
+			newDefects = append(newDefects, d)
+			defectsChanged = true
+		}
+	}
+	for id := range b.seenDefects {
+		if !curDefects[id] {
+			delete(b.seenDefects, id)
+			defectsChanged = true
+		}
+	}
+
+	// The Hub always has containers: an empty list means the listing failed, not that all recovered.
+	if len(containers) == 0 {
+		return newDefects, nil, defectsChanged
+	}
+	curStopped := map[string]bool{}
+	for _, ct := range containers {
+		if ct.State == "running" || (oneShotContainers[ct.Name] && strings.HasPrefix(ct.Status, "Exited (0)")) {
+			continue
+		}
+		curStopped[ct.Name] = true
+		if !b.seenStopped[ct.Name] {
+			b.seenStopped[ct.Name] = true
+			newStopped = append(newStopped, ct)
+		}
+	}
+	for name := range b.seenStopped {
+		if !curStopped[name] {
+			delete(b.seenStopped, name)
+		}
+	}
+	return newDefects, newStopped, defectsChanged
+}
+
+func (b *Bot) alertNewDefect(ctx context.Context, d Defect) {
+	owner, category := defectCardMeta(d.Body)
+	enabled := b.isAutoWorkEnabled()
+	viewBtn := InlineButton{Text: "📋 Ver defeitos", CallbackData: "hk:v:defects:open"}
+
+	if enabled && autoWorkEligible(d.ID, owner, category) && !b.hasActiveJob() {
+		b.replyBestEffortKB(ctx, fmt.Sprintf("🤖 <b>Auto-work iniciado (PR-only)</b> para defeito <code>%s</code> — %s",
+			safeHTML(d.ID, 64), safeHTML(d.Title, 180),
+		), InlineKeyboard{{viewBtn, autoWorkToggleButton(true)}})
+		// The toggle may have been switched off while the alert was in flight.
+		if b.isAutoWorkEnabled() {
+			b.startWork(ctx, WorkRequest{DefectID: d.ID})
+		}
+		return
+	}
+
+	if owner == "" {
+		owner = "desconhecido"
+	}
+	if category == "" {
+		category = "desconhecida"
+	}
+	var kb InlineKeyboard
+	if ValidateDefectID(d.ID) == nil && len("hk:w:id:"+d.ID) <= 64 {
+		kb = append(kb, []InlineButton{{Text: "🔧 Corrigir agora", CallbackData: "hk:w:id:" + d.ID}})
+	}
+	kb = append(kb, []InlineButton{viewBtn}, []InlineButton{autoWorkToggleButton(enabled)})
+	b.replyBestEffortKB(ctx, fmt.Sprintf(
+		"🚨 <b>Novo defeito da factory:</b> <code>%s</code> — %s\nResponsável: <code>%s</code> · Categoria: <code>%s</code> · Cartões afetados: <code>%d</code>",
+		safeHTML(d.ID, 64), safeHTML(d.Title, 180), safeHTML(owner, 40), safeHTML(category, 40), affectedCardCount(d.Body),
+	), kb)
 }
 
 func (b *Bot) getUpdates(ctx context.Context, offset int64) ([]tgUpdate, error) {
@@ -674,16 +1047,14 @@ func (b *Bot) handleMessage(botCtx context.Context, msg *tgMessage) {
 	}
 	cmd, args, ok := ParseBotCommand(text)
 	if !ok {
-		activeLabel, activeElapsed := b.activeSummary()
-		body, kb := formatHomeView(activeLabel, activeElapsed)
+		body, kb := b.homeView()
 		b.replyBestEffortKB(botCtx, body, kb)
 		return
 	}
 
 	switch cmd {
 	case "start":
-		activeLabel, activeElapsed := b.activeSummary()
-		body, kb := formatHomeView(activeLabel, activeElapsed)
+		body, kb := b.homeView()
 		b.replyBestEffortKB(botCtx, body, kb)
 	case "help":
 		body, kb := formatHelpView()
@@ -711,6 +1082,8 @@ func (b *Bot) handleMessage(botCtx context.Context, msg *tgMessage) {
 		}
 	case "cancel":
 		b.handleCancel(botCtx)
+	case "autowork":
+		b.handleAutoWork(botCtx, args, 0)
 	case "notify":
 		b.handleNotify(botCtx, args)
 	default:
@@ -725,8 +1098,7 @@ func (b *Bot) handleCallback(botCtx context.Context, cb *tgCallbackQuery) {
 	switch {
 	case data == "hk:v:home":
 		b.answerBestEffort(botCtx, cb.ID, "")
-		activeLabel, activeElapsed := b.activeSummary()
-		body, kb := formatHomeView(activeLabel, activeElapsed)
+		body, kb := b.homeView()
 		b.editOrReply(botCtx, msgID, body, kb)
 	case data == "hk:v:help":
 		b.answerBestEffort(botCtx, cb.ID, "")
@@ -766,6 +1138,10 @@ func (b *Bot) handleCallback(botCtx context.Context, cb *tgCallbackQuery) {
 		}
 		b.answerBestEffort(botCtx, cb.ID, "Iniciando "+id+"…")
 		b.startWork(botCtx, WorkRequest{DefectID: id})
+	case data == "hk:act:autowork:on", data == "hk:act:autowork:off":
+		mode := strings.TrimPrefix(data, "hk:act:autowork:")
+		b.answerBestEffort(botCtx, cb.ID, "Auto-work: "+strings.ToUpper(mode))
+		b.handleAutoWork(botCtx, mode, msgID)
 	case data == "hk:act:cancel":
 		b.answerBestEffort(botCtx, cb.ID, "Cancelando…")
 		b.handleCancel(botCtx)
@@ -1366,6 +1742,7 @@ func formatHelpView() (string, InlineKeyboard) {
 		"<code>/work [id | problema] [--model m]</code> — diagnóstico/fix em modo <code>--auto</code> (somente PR)",
 		"<code>/apply [plan|--yes]</code> — aplicar mudanças mergeadas de <code>origin/main</code> no Hub (Faixas 0/A/B/C; D pelo operador)",
 		"<code>/cancel</code> — cancelar execução <code>/work</code> em andamento",
+		"<code>/autowork [on|off|status]</code> — iniciar <code>/work</code> (PR-only) sozinho para novos defeitos",
 		"<code>/notify &lt;event&gt; &lt;título&gt; [| corpo [| pr_url]]</code> — enviar notificação redigida",
 		"<code>/help</code> — mostrar esta ajuda",
 		"",

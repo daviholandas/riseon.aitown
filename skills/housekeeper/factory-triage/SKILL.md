@@ -26,6 +26,14 @@ Never invoke `sudo`, `ssh`, or `docker`, and do not mutate anything while triagi
 | **3. Credential Gateway / Hermes Egress** | `hub/credential-gateway/routes.yaml`, `internal/credgateway/`, `hub/hermes/egress-allowlist.yaml`, `internal/secrets/gateway.go` | `aitown-credential-gateway`, `aitown-hermes-egress-proxy`, `aitown-hermes` | HTTP 401/403/502 on LLM/Telegram/Woodpecker/Firecrawl, `provenance` rejections, blocked OAuth hosts, `tea` login failures |
 | **4. CI / Delivery / GitOps** | `templates/pipelines/woodpecker/`, `internal/provision/gitops_publish.go`, `spoke/clusters/main/` | `aitown-hermes` + `status --local` (`spoke-forgejo`, `spoke-argocd`, `spoke-grafana`) | Promotion PR skipped on retry, GitOps republish wiping private product overlays, Kyverno image-signing denials, Renovate PSA rejections |
 
+## Repository Not Activated (`ci_repo_not_activated`)
+
+A PR carrying `.woodpecker/*.yaml` that returns `checks: []` means the repository is not activated in Woodpecker. The plugin records it as a `DF — ` card with `Categoria: needs_capability` and `Responsável: operator`. It is not a code bug: do not open a PR for it. The operator activates the repository (or uses the `woodpecker-activate` credential-gateway route where it is deployed) and then concludes the defect card.
+
+## 24/7 Defect Watcher
+
+The Hub bot polls open defects and containers (read-only, every `2m` by default) and alerts once per new defect or stopped container. With `/autowork on` it also starts one PR-only `/work` for an eligible new defect, so a `housekeeper/*` branch or PR may already exist for the card: check before opening another. Cards with `Responsável: operator`, `Categoria: needs_credential`, or without either line are never auto-started.
+
 ## Triage Checklist
 
 1. Correlate the defect card (`last_failure_error` + recent comments) with the failing container logs.

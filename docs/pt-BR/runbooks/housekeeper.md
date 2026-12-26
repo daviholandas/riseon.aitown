@@ -148,6 +148,23 @@ Opcional. Sem ela, a Faixa D é aplicada pela workstation ou por SSH.
 
 O próprio aplicador (root) envia a mensagem e faz polling com `getUpdates` durante esse pedido, sem daemon extra. Os botões levam um nonce de 96 bits e uso único, nunca armazenado nem impresso. Só contam os IDs de usuário listados, naquele chat; envia-se no máximo um pedido a cada 60s; e a aprovação vale apenas para o commit mostrado: se a `origin/main` mudou, nada é aplicado. A Faixa E continua bloqueada, e um token configurado igual ao do Housekeeper é recusado. O rollout roda dentro da unit do socket de apply (`ProtectHome=yes`), então imagens em registry privado exigem a via da workstation.
 
+## Vigia Proativo de Defeitos e `/autowork`
+
+O bot do Hub vigia o board `factory` e os containers do Hub pelo inspetor somente leitura, para você saber do problema sem precisar perguntar.
+
+- **Intervalo:** `--watch-interval`. Com `--local` (o serviço no Hub) o padrão é `AITOWN_HOUSEKEEPER_WATCH_INTERVAL` ou `2m`; `0` desliga. Sem `--local` fica desligado, a menos que a flag seja passada.
+- **Alertas:** um por novo defeito aberto (com `🔧 Corrigir agora`, `📋 Ver defeitos` e o botão do Auto-work) e um por container que parou. Um defeito resolvido ou container recuperado volta a alertar se o problema reaparecer. Containers de inicialização concluídos com sucesso (`aitown-hermes-bootstrap`, `aitown-sandbox-toolchains-init` com `Exited (0)`) são ignorados.
+- **Reinícios:** os IDs de defeitos já vistos (até 200) persistem em `autowork.json` (`0600`) e são removidos quando resolvidos, então um restart do bot (inclusive o que o `/apply` agenda) não os alerta nem os inicia de novo. Um `/work` interrompido pelo restart não é relançado: use `/work <id>`. Os containers parados ficam só em memória, então um que continue parado é alertado de novo após o restart.
+
+`/autowork on|off|status` (ou o botão inline) define se um novo defeito também inicia o `/work`. O padrão é **desligado**; `--auto-work` ou `AITOWN_HOUSEKEEPER_AUTO_WORK=1` muda o estado inicial. A escolha é salva em `/var/lib/aitown-housekeeper/autowork.json` (`0600`) e o valor salvo prevalece sobre a flag e a variável.
+
+Limites de segurança, também com o Auto-work ligado:
+
+- Somente PR em `housekeeper/*`; o Housekeeper nunca aprova nem faz merge.
+- Nunca inicia sozinho um defeito com `Responsável: operator` (como `ci_repo_not_activated`) ou `Categoria: needs_credential`, nem um card sem alguma dessas linhas (como um escrito à mão).
+- No máximo um job por vez (`/work` ou `/apply`). Defeitos vistos pela primeira vez com um job em andamento, e os excedentes do mesmo ciclo, são alertados mas **não entram em fila**: inicie pelo botão ou com `/work <id>`.
+- `/autowork off` não interrompe um job em execução; use `/cancel`.
+
 ## Paridade CLI ↔ Bot do Telegram
 
 Enviar `/start` (ou texto livre) abre um painel interativo com botões inline (`callback_query`) no mesmo padrão visual do bot da Factory.
@@ -166,6 +183,7 @@ Enviar `/start` (ou texto livre) abre um painel interativo com botões inline (`
 | `aitown housekeeper logs <aitown-container> [--tail 80] [--local]` | *(CLI / ferramenta omp)* | Retorna tail redigido (1–200 linhas) de um container gerenciado. |
 | `aitown housekeeper work [defect-id] [--problem "..."] [--auto] [--model <m>] [--local]` | `/work [defect-id \| --problem <desc> \| <texto>] [--model <m>]` | Na workstation delega via SSH ao `aitown-hk` no Hub; o bot roda `omp -p --no-session` em git worktree efêmera. |
 | `aitown housekeeper apply [--dry-run\|--plan] [--local]` | `/apply [plan\|--yes]` | Planeja ou aplica mudanças mergeadas de `origin/main` no Hub (Faixas 0/A/B/C; Faixa D só pelo operador, na workstation; Faixa E bloqueada). `/apply` no Telegram exibe plano com confirmação em 2 etapas, substituída, na Faixa D, pelo botão de aprovação. |
+| `aitown housekeeper bot [--watch-interval 2m] [--auto-work]` | `/autowork [on\|off\|status]` | Liga ou desliga o `/work` automático (somente PR) para novos defeitos elegíveis. |
 | *(controle de job)* | `/cancel` | Cancela uma execução `/work` em andamento de forma limpa. |
 | `aitown housekeeper notify --event start\|problem\|solution\|pr --title "<t>" [--body "<b>"] [--pr <url>] [--dry-run]` | `/notify <event> <title> [\| <body> [\| <pr_url>]]` ou estilo flags | Mascara segredos e escapa HTML antes do envio. |
 | `aitown housekeeper bot [--local] [--dry-run]` | *(serviço systemd no Hub)* | Recusa fazer polling fora do modo `--local`/Hub (exceto `--dry-run`) para impedir acoplamento à workstation. |
