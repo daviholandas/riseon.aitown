@@ -68,6 +68,19 @@ Os repositórios de produto recebem o CI de `templates/pipelines/woodpecker/` (p
 
 Workers e reviewers da factory leem esses templates Woodpecker aprovados em modo somente leitura via `factory_pipeline_template`, e os cartões `repo-onboarding` já trazem o catálogo de templates diretamente.
 
+### Composição multi-stack, serviços de CI e testes de integração
+
+`templates/pipelines/woodpecker/catalog.yaml`, lido com `factory_pipeline_template(ecosystem="catalog")`, é o conjunto de blocos aprovados e fixados por digest para repositórios que precisam de mais de um template de ecossistema. Componha o `.woodpecker/ci.yaml` com os templates de ecossistema mais o catálogo (por exemplo uma segunda stack, Node 22 ao lado do Node 24, checks de docs e cobertura, ou `services:`) e adicione o ruleset SAST de cada linguagem ao `.woodpecker/security.yaml`. Mantenha `labels: {pool: steps}`, o `securityContext` não-root, o `clone.git` fixado e os quatro portões de segurança, e use somente imagens fixadas por digest nesses templates.
+
+Os `services:` rodam no mesmo namespace PSA `restricted` dos passos, portanto são não-root:
+
+| Serviço | Imagem | UID | Observação |
+|---|---|---|---|
+| `postgres-17` | `postgres:17-alpine` | 70 | `PGDATA=/tmp/pgdata` |
+| `redis-7` | `redis:7-alpine` | 999 | |
+
+Não há Docker-in-Docker, então o `Testcontainers` não consegue subir containers no CI. Use o **padrão dual-mode**: a fixture de teste lê uma string de conexão opcional do ambiente (ex.: `TEST_POSTGRES_CONNECTION_STRING`) e usa o serviço do Woodpecker; sem ela, a fixture recorre ao `Testcontainers` em uma estação com Docker.
+
 O Woodpecker 3.x nomeia um status de commit como `{{ .context }}/{{ .event }}/{{ .workflow }}` (`WOODPECKER_STATUS_CONTEXT_FORMAT`, prefixo padrão `ci/woodpecker`, evento `pr` para pull requests, workflow = nome do arquivo sem extensão; verificado no Woodpecker v3.5.2). Mantenha o nome `security.yaml`, ou o check obrigatório deixa de casar.
 
 **Portões de segurança** (workflow `security`; todo pull request, todo push em `main`, toda tag; nenhum pode ser filtrado ou engolido, garantido pela auditoria estática):
