@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import re
+from http.client import HTTPException
 from urllib.parse import quote, urlsplit
 
 from .base import ForgeError, http_json, valid_ref, valid_repo
@@ -39,6 +40,8 @@ SOURCE_AUTH_MODES = ("none", "github")
 # The only accepted private-source import endpoint: the Hub-internal credential gateway route, which holds the
 # source read token and the importer credential. Never configurable beyond this exact value.
 IMPORT_GATEWAY_URL = "http://aitown-credential-gateway:8080/forgejo-import"
+# Same rule for CI activation: the gateway holds the Woodpecker admin token; Hermes sends no credential.
+WOODPECKER_ACTIVATE_GATEWAY_URL = "http://aitown-credential-gateway:8080/woodpecker-activate"
 
 # Fixed vocabulary only: untrusted Forgejo text is classified and never echoed.
 _REASONS = {
@@ -111,6 +114,40 @@ def _classify(status, body) -> str:
         if any(n in text for n in needles):
             return code
     return "not_found" if status == 404 else "unclassified"
+
+
+def activate_woodpecker_repository(repo: str, *, requester=None) -> dict:
+    """Ask the credential gateway to activate ``repo`` in Woodpecker CI.
+
+    Returns a fixed-vocabulary result and never raises for an activation failure: CI activation must not fail
+    a migration. Server bodies are never echoed.
+    """
+    if current_role() != LEAD:
+        raise PermissionError("Woodpecker repository activation is restricted to the Architect Lead.")
+    if not isinstance(repo, str) or not valid_repo(repo) or repo.count("/") != 1:
+        return {"activated": False, "status": "invalid_repo"}
+    gw = os.environ.get("AITOWN_WOODPECKER_ACTIVATE_GATEWAY_URL", "").strip().rstrip("/")
+    if not gw:
+        return {"activated": False, "status": "unconfigured"}
+    if gw != WOODPECKER_ACTIVATE_GATEWAY_URL:
+        return {"activated": False, "status": "invalid_gateway_url"}
+    try:
+        status, body = (requester or http_json)(
+            "POST", f"{gw}/activate", {}, payload={"repo": repo}, timeout=30, follow_redirects=False,
+        )
+    except (ForgeError, HTTPException, OSError, ValueError):
+        return {"activated": False, "status": "failed"}
+    if status in (200, 201) and isinstance(body, dict) and body.get("active") is True:
+        repo_id = body.get("id")
+        return {
+            "activated": True,
+            "already_active": body.get("already_active") is True,
+            "status": "active",
+            # Only an integer id is passed on; any other value is untrusted text.
+            "woodpecker_repo_id": repo_id if type(repo_id) is int else None,
+        }
+    failure = {503: "unconfigured", 403: "org_not_allowed", 404: "repo_not_found"}.get(status, "failed")
+    return {"activated": False, "status": failure}
 
 
 class _ForgejoClient:
@@ -328,8 +365,9 @@ class ForgejoOnboarding(_ForgejoClient):
             raise ValueError(f"{self.repo} has no available default branch. Confirm Forgejo finished importing, then retry.")
         self._protect_branch(path + "/branch_protections", branch)
         self._verify_role_access(resolve_forgejo_token)
+        woodpecker = activate_woodpecker_repository(self.repo, requester=self._request)
         return {"repo": self.repo, "source": self.source, "url": f"{self._base}/{self.repo}", "imported": imported,
-                "recreated": recreated}
+                "recreated": recreated, "woodpecker": woodpecker}
 
 
 def verify_onboarding_target(repo: str, *, requester=None) -> dict:
@@ -337,6 +375,8 @@ def verify_onboarding_target(repo: str, *, requester=None) -> dict:
 
     Uses only the per-role read tokens (never the import token), disables redirects and mutates nothing.
     Returns ``{"repo", "default_branch", "url"}`` or raises ``ValueError`` (``PermissionError`` for non-leads).
+    When the Woodpecker activation gateway is configured, the checks are followed by a CI activation request
+    and the result also carries ``"woodpecker"``.
     """
     if current_role() != LEAD:
         raise PermissionError("Repository onboarding is restricted to the Architect Lead.")
@@ -373,4 +413,7 @@ def verify_onboarding_target(repo: str, *, requester=None) -> dict:
         client._verify_role_access()
     except _Transport as exc:
         raise client._failure("verify", exc.code) from None
-    return {"repo": repo, "default_branch": branch, "url": f"{base}/{repo}"}
+    result = {"repo": repo, "default_branch": branch, "url": f"{base}/{repo}"}
+    if os.environ.get("AITOWN_WOODPECKER_ACTIVATE_GATEWAY_URL", "").strip():
+        result["woodpecker"] = activate_woodpecker_repository(repo, requester=requester)
+    return result

@@ -115,6 +115,17 @@ LLM API keys, the Telegram bot token, the Woodpecker token and the Firecrawl key
 
 OAuth subscriptions (`openai-codex`, `claude-subscription-directsdk`, `google-ai-ultra`, and `nous`) are logged in inside Hermes (`claude auth login` or `hermes auth add <provider>`) and refreshed by Hermes itself, so they are not gateway credentials; their tokens live in the `hermes-home` volume (`/var/lib/aitown/hermes-home/claude` for Claude) and can only reach their own allowlisted hosts (`hub/hermes/egress-allowlist.yaml`).
 
+### Automatic Woodpecker repository activation (optional)
+
+Two keys of profile `hub-credential-gateway` (`secrets/hub-credential-gateway.sops.yaml`) enable the `woodpecker-activate` route ([ADR-0010](../adr/ADR-0010-credential-gateway-hermes-egress.md)). The pair is all-or-nothing: set both or neither.
+
+| Variable | Gateway route | Hermes receives |
+|---|---|---|
+| `AITOWN_WOODPECKER_ADMIN_TOKEN` | `woodpecker-activate` (`POST /woodpecker-activate/activate`) | `AITOWN_WOODPECKER_ACTIVATE_GATEWAY_URL=…/woodpecker-activate` (no token) |
+| `AITOWN_WOODPECKER_ACTIVATE_ORG` | The only organization whose repositories the route may activate | Nothing |
+
+After configuring the pair, re-apply the Hub secrets (`aitown configure secrets apply --target hub`) and recreate both containers: `docker compose -f hub/compose.yaml up -d --force-recreate credential-gateway hermes`. Without the pair, migrations still succeed and the repository is activated in Woodpecker by hand.
+
 ### Factory observation credentials
 
 After the Spoke RBAC has synced and the `hub-credential-gateway` and `spoke-vmauth` profiles exist, run `./bin/aitown configure secrets bootstrap-observer --json`. It requests a one-year ServiceAccount token over verified SSH, reads the K3s CA, and reuses or adds a distinct query-only `hub-reader` token. Only encrypted SOPS files are written; unrelated keys and the metrics writer are preserved. The report shows the actual token expiry, which the API server may shorten. Rerun before that expiry or after reprovisioning the Spoke.

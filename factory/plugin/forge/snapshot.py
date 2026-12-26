@@ -6,6 +6,7 @@ import ready. Source credentials stay in the Hub credential gateway; Hermes send
 """
 from __future__ import annotations
 
+import os
 import re
 
 from . import onboarding as _ob
@@ -249,7 +250,7 @@ class ForgejoSnapshotImport(ForgejoOnboarding):
             raise self._refusal("protect and verify", exc.code) from None
         except ValueError as exc:
             raise ValueError(f"{exc} {_NOT_READY}") from None
-        return {
+        result = {
             "mode": "snapshot",
             "repo": self.repo,
             "source": self.source.removesuffix(".git"),
@@ -264,3 +265,6 @@ class ForgejoSnapshotImport(ForgejoOnboarding):
             "recreated": False,
             "resumed": resumed,
         }
+        if os.environ.get("AITOWN_WOODPECKER_ACTIVATE_GATEWAY_URL", "").strip():
+            result["woodpecker"] = _ob.activate_woodpecker_repository(self.repo, requester=self._request)
+        return result

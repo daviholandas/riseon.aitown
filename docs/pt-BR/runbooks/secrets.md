@@ -115,6 +115,17 @@ As chaves de API de LLM, o token do bot do Telegram, o token do Woodpecker e a c
 
 Assinaturas OAuth (`openai-codex`, `claude-subscription-directsdk`, `google-ai-ultra` e `nous`) são logadas dentro do Hermes (`claude auth login` ou `hermes auth add <provedor>`) e renovadas pelo próprio Hermes, então não são credenciais do gateway; os tokens delas ficam no volume `hermes-home` (`/var/lib/aitown/hermes-home/claude` para o Claude) e só alcançam os próprios hosts na allowlist (`hub/hermes/egress-allowlist.yaml`).
 
+### Ativação automática de repositório no Woodpecker (opcional)
+
+Duas chaves do perfil `hub-credential-gateway` (`secrets/hub-credential-gateway.sops.yaml`) habilitam a rota `woodpecker-activate` ([ADR-0010](../adr/ADR-0010-credential-gateway-hermes-egress.md)). O par é tudo ou nada: defina as duas ou nenhuma.
+
+| Variável | Rota do gateway | O Hermes recebe |
+|---|---|---|
+| `AITOWN_WOODPECKER_ADMIN_TOKEN` | `woodpecker-activate` (`POST /woodpecker-activate/activate`) | `AITOWN_WOODPECKER_ACTIVATE_GATEWAY_URL=…/woodpecker-activate` (sem token) |
+| `AITOWN_WOODPECKER_ACTIVATE_ORG` | A única organização cujos repositórios a rota pode ativar | Nada |
+
+Depois de configurar o par, aplique de novo os segredos do Hub (`aitown configure secrets apply --target hub`) e recrie os dois containers: `docker compose -f hub/compose.yaml up -d --force-recreate credential-gateway hermes`. Sem o par, as migrações continuam funcionando e o repositório é ativado manualmente no Woodpecker.
+
 ### Credenciais de observação da Factory
 
 Após sincronizar o RBAC do Spoke e criar os perfis `hub-credential-gateway` e `spoke-vmauth`, execute `./bin/aitown configure secrets bootstrap-observer --json`. O comando solicita um token de ServiceAccount de um ano por SSH verificado, lê a CA K3s e reutiliza ou adiciona um token distinto do usuário `hub-reader`, limitado a consultas. Somente arquivos SOPS criptografados são gravados; outras chaves e o escritor de métricas são preservados. O relatório mostra a expiração real, que pode ser encurtada pela API. Reexecute antes dela ou após reprovisionar o Spoke.
