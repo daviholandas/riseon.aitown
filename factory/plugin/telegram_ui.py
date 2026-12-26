@@ -544,6 +544,8 @@ def _parked_card_buttons(item: dict[str, Any], *, src: str, page: int) -> list[l
     st = str(item.get("status") or "").lower()
     bp = item.get("blocking_parents") or []
     rows: list[list[dict[str, str]]] = []
+    if "request_review" in (item.get("available_actions") or ()):
+        rows.append([{"text": "🔍 Enviar p/ Review", "callback_data": _cb("aitown", "do", "rev", tok, src, page)}])
     if st in {"triage", "todo", "ready"}:
         if bp:
             rows.append([

@@ -279,3 +279,149 @@ def test_adapter_request_review_from_blocked_and_triage(tmp_path, monkeypatch, s
 
     res = boards._HermesKanbanAdapter(tmp_path).transition_card(task_id="t1", action="request_review")
     assert (res["card"]["status"], res["card"]["assignee"]) == ("review", "reviewer")
+
+
+def _install_sqlite_kanban_stub(monkeypatch, conn):
+    @contextmanager
+    def _context(*_args, **_kwargs):
+        yield conn
+
+    def _row_to_ns(row):
+        return types.SimpleNamespace(**dict(row)) if row is not None else None
+
+    kanban_db = types.ModuleType("hermes_cli.kanban_db")
+    kanban_db.DEFAULT_BOARD = "default"
+    kanban_db.get_current_board = lambda: "default"
+    kanban_db.board_exists = lambda slug: True
+    kanban_db.init_db = lambda board=None: None
+    kanban_db.write_txn = _context
+    kanban_db.list_tasks = lambda c, include_archived=False: [
+        _row_to_ns(r) for r in c.execute("SELECT * FROM tasks").fetchall()
+    ]
+    kanban_db.get_task = lambda c, tid: _row_to_ns(
+        c.execute("SELECT * FROM tasks WHERE id = ?", (tid,)).fetchone()
+    )
+    kanban_db.board_stats = lambda c: {"by_status": {}}
+
+    connect = types.ModuleType("hermes_cli.kanban_db_connect")
+    connect.connect_closing = _context
+    package = types.ModuleType("hermes_cli")
+    package.kanban_db = kanban_db
+    package.kanban_db_connect = connect
+    for name, module in (
+        ("hermes_cli", package),
+        ("hermes_cli.kanban_db", kanban_db),
+        ("hermes_cli.kanban_db_connect", connect),
+    ):
+        monkeypatch.setitem(sys.modules, name, module)
+
+
+def test_adapter_recovers_pr_url_from_older_runs_and_comments(tmp_path, monkeypatch):
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    conn.executescript(
+        """
+        CREATE TABLE tasks (
+            id TEXT PRIMARY KEY, title TEXT, body TEXT, status TEXT, assignee TEXT, priority INTEGER,
+            parents TEXT, block_kind TEXT, block_recurrences INTEGER, blocked_reason TEXT,
+            last_failure_error TEXT, created_at INTEGER, updated_at INTEGER, branch_name TEXT,
+            workspace_path TEXT, completion_contract TEXT, goal_mode INTEGER, goal_max_turns INTEGER,
+            workflow_template_id TEXT, current_step_key TEXT, completed_at INTEGER
+        );
+        CREATE TABLE task_links (parent_id TEXT, child_id TEXT);
+        CREATE TABLE task_runs (
+            id INTEGER PRIMARY KEY, task_id TEXT, profile TEXT, step_key TEXT, status TEXT,
+            outcome TEXT, summary TEXT, error TEXT, started_at INTEGER, ended_at INTEGER,
+            worker_pid INTEGER, metadata TEXT
+        );
+        CREATE TABLE task_events (
+            id INTEGER PRIMARY KEY, task_id TEXT, run_id INTEGER, kind TEXT, payload TEXT, created_at INTEGER
+        );
+        CREATE TABLE task_comments (
+            id INTEGER PRIMARY KEY, task_id TEXT, author TEXT, body TEXT, created_at INTEGER
+        );
+        """
+    )
+    # Card 1: PR URL exists only in an older run (#1); newest run (#2) only mentions "Draft PR #42".
+    conn.execute(
+        "INSERT INTO tasks (id, title, body, status, assignee, priority, block_kind, block_recurrences, "
+        "created_at, workflow_template_id, current_step_key, goal_mode) "
+        "VALUES ('t_run', 'Onboard run', 'Repo: example-org/demo-app', 'triage', 'engineer', 2, "
+        "'needs_input', 2, 100, 'repo-onboarding', 'onboard', 1)"
+    )
+    conn.execute(
+        "INSERT INTO task_runs (id, task_id, profile, status, outcome, summary, started_at, ended_at) "
+        "VALUES (1, 't_run', 'engineer', 'blocked', 'blocked', ?, 100, 110)",
+        (f"Draft PR {PR_URL} waiting.",),
+    )
+    conn.execute(
+        "INSERT INTO task_runs (id, task_id, profile, status, outcome, summary, started_at, ended_at) "
+        "VALUES (2, 't_run', 'engineer', 'blocked', 'blocked', 'Draft PR #42 blocked by judge.', 200, 210)"
+    )
+
+    # Card 2: PR URL exists only in an older comment (>5 comments ago, past char 500).
+    conn.execute(
+        "INSERT INTO tasks (id, title, body, status, assignee, priority, block_kind, block_recurrences, "
+        "created_at, workflow_template_id, current_step_key, goal_mode) "
+        "VALUES ('t_cmt', 'Onboard cmt', 'Repo: example-org/demo-app', 'triage', 'engineer', 2, "
+        "'needs_input', 2, 100, 'repo-onboarding', 'onboard', 1)"
+    )
+    conn.execute(
+        "INSERT INTO task_comments (id, task_id, author, body, created_at) VALUES (1, 't_cmt', 'engineer', ?, 100)",
+        ("x" * 600 + f" {PR_URL} ",),
+    )
+    for i in range(2, 9):
+        conn.execute(
+            "INSERT INTO task_comments (id, task_id, author, body, created_at) VALUES (?, 't_cmt', 'engineer', ?, ?)",
+            (i, f"Follow-up note {i} mentioning Draft PR #42 only.", 100 + i),
+        )
+
+    _install_sqlite_kanban_stub(monkeypatch, conn)
+    adapter = boards._HermesKanbanAdapter(tmp_path)
+
+    snap = adapter.snapshot(board="default")
+    by_id = {t["id"]: t for t in snap["tasks"]}
+    for tid in ("t_run", "t_cmt"):
+        row = by_id[tid]
+        assert row["pr_url"] == PR_URL
+        assert row["decision_request"]["can_request_review"] is True
+        enriched = boards.enrich_task_queue_state([row])[0]
+        assert "request_review" in enriched["available_actions"]
+        detail = adapter.card_detail(task_id=tid, board="default")
+        assert detail["card"]["pr_url"] == PR_URL
+
+    # Attention and Telegram queue both expose the 1-tap review action.
+    ctx = _make_ctx(tmp_path, kanban=adapter)
+    att = cp.get_attention(ctx, board="default")
+    needs_by_id = {n["task_id"]: n for n in att["needs_you"]}
+    assert needs_by_id["t_run"]["can_request_review"] is True
+    assert needs_by_id["t_cmt"]["can_request_review"] is True
+
+    # Merged PR auto-close in meso_loop also finds the recovered pr_url on triage cards.
+    merged_seen: list[tuple[str, int]] = []
+    kb_fake = FakeKanban()
+    ctx_fake = _make_ctx(tmp_path / "fake", kanban=kb_fake)
+    t_card = kb_fake.create_card(
+        title="Onboard", body="Repo: example-org/demo-app", assignee="engineer",
+        repo=REPO_SLUG, workflow_template_id="repo-onboarding",
+    )
+    t_card["status"] = "triage"
+    t_card["pr_url"] = by_id["t_run"]["pr_url"]
+    res = meso_loop.process_meso_loop(
+        ctx_fake,
+        pr_checker=lambda repo, number: merged_seen.append((repo, number)) or {"merged": True},
+    )
+    assert merged_seen == [(REPO_SLUG, 42)]
+    assert len(res["auto_completed_merged"]) == 1 and t_card["status"] == "done"
+
+
+def test_telegram_queue_view_renders_send_to_review_button(tmp_path):
+    kb = FakeKanban()
+    ctx = _make_ctx(tmp_path, kanban=kb)
+    card = _card(kb, "repo-onboarding", status="triage")
+    _html, buttons = telegram_ui.render_queue_view(ctx, board=card["board"])
+    review_btn = next(b for row in buttons for b in row if b["text"] == "🔍 Enviar p/ Review")
+    assert review_btn["callback_data"].startswith("aitown:do:rev:")
+    outcome = telegram_ui.handle_callback_data(ctx, review_btn["callback_data"])
+    assert "enviado para review" in outcome.toast
+    assert (card["status"], card["assignee"]) == ("review", "reviewer")

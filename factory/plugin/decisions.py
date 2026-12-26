@@ -273,7 +273,7 @@ def get_attention(ctx: FactoryContext, board: str | None = None) -> dict[str, An
         if is_defect and not (defect_by_id.get(tid) or {}).get("needs_operator"):
             continue
         card = cards_by_key.get((task_board, tid)) or {}
-        needs_you.append({
+        item = {
             "task_id": tid,
             "board": task_board,
             "title": dr.get("title"),
@@ -288,7 +288,10 @@ def get_attention(ctx: FactoryContext, board: str | None = None) -> dict[str, An
             "factory_defect": is_defect,
             "devsecops": card_devsecops_state(card) if card else None,
             "followup_objective": dr.get("followup_objective"),
-        })
+        }
+        if dr.get("can_request_review"):
+            item["can_request_review"] = True
+        needs_you.append(item)
     needs_you.sort(key=lambda n: (
         not n["factory_defect"],
         -len(defect_by_id[n["task_id"]]["affected_cards"]) if n["factory_defect"] else 0,
