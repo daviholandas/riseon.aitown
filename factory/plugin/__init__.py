@@ -125,6 +125,8 @@ def register(ctx):
                       handler=tools.governance_classify, emoji="⚖️")
     ctx.register_tool(name="factory_ci_status", toolset=TOOLSET, schema=schemas.FACTORY_CI_STATUS,
                       handler=tools.factory_ci_status, check_fn=fp.github_available, emoji="🧪")
+    ctx.register_tool(name="factory_pipeline_template", toolset=TOOLSET, schema=schemas.FACTORY_PIPELINE_TEMPLATE,
+                      handler=tools.factory_pipeline_template, emoji="🧱")
     ctx.register_tool(name="factory_deploy_status", toolset=TOOLSET, schema=schemas.FACTORY_DEPLOY_STATUS,
                       handler=tools.factory_deploy_status, check_fn=fp.observer_available, emoji="🚀")
     ctx.register_tool(name="factory_runtime_events", toolset=TOOLSET, schema=schemas.FACTORY_RUNTIME_EVENTS,

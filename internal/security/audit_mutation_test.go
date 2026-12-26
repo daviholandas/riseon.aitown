@@ -439,6 +439,10 @@ func mutations() []mutation {
 			edits: []edit{{file: "templates/pipelines/woodpecker/container-delivery.woodpecker.yaml", old: "woodpeckerci/plugin-git:2.6.3@sha256:b918d4bce61d9ae417498d19ca8b8d560028b9a010b13c46e912ff98f4a0915c", new: "woodpeckerci/plugin-git:2.6.3"}}},
 		{name: "security workflow missing for an ecosystem", id: "sec-gitsecops-pipeline",
 			edits: []edit{{file: "templates/pipelines/woodpecker/node-app.security.woodpecker.yaml", old: "steps:", new: "stepz:"}}},
+		{name: "dotnet workflow image tag-pinned", id: "sec-gitsecops-pipeline",
+			edits: []edit{{file: "templates/pipelines/woodpecker/dotnet-app.woodpecker.yaml", old: "mcr.microsoft.com/dotnet/sdk:10.0-noble@sha256:20ea3ff66cb468380b277c332b64cf816a385e44179a11f43fbd9385de4b0f60", new: "mcr.microsoft.com/dotnet/sdk:10.0-noble"}}},
+		{name: "dotnet security workflow missing gates", id: "sec-gitsecops-pipeline",
+			edits: []edit{{file: "templates/pipelines/woodpecker/dotnet-app.security.woodpecker.yaml", old: "steps:", new: "stepz:"}}},
 		{name: "delivery not gated on the security workflow", id: "sec-gitsecops-pipeline",
 			edits: []edit{{file: "templates/pipelines/woodpecker/container-delivery.woodpecker.yaml", old: "depends_on:\n  - security\n", new: ""}}},
 		{name: "delivery no longer runs on PRs", id: "sec-gitsecops-pipeline",
@@ -621,6 +625,53 @@ func TestFixturePipelinesMatchTemplates(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The bundled templates served by factory_pipeline_template must match templates/pipelines/woodpecker/ 1:1.
+func TestFactoryPluginPipelineTemplatesMatchCanonical(t *testing.T) {
+	canonicalDir := filepath.Join("..", "..", "templates", "pipelines", "woodpecker")
+	bundledDir := filepath.Join("..", "..", "factory", "plugin", "pipeline_templates", "woodpecker")
+	wantFiles := map[string][]byte{}
+	entries, err := os.ReadDir(canonicalDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		data, rerr := os.ReadFile(filepath.Join(canonicalDir, e.Name()))
+		if rerr != nil {
+			t.Fatal(rerr)
+		}
+		wantFiles[e.Name()] = data
+	}
+	gotEntries, err := os.ReadDir(bundledDir)
+	if err != nil {
+		t.Fatalf("read bundled pipeline templates %s: %v", bundledDir, err)
+	}
+	seen := map[string]bool{}
+	for _, e := range gotEntries {
+		if e.IsDir() {
+			t.Errorf("unexpected directory in bundled pipeline templates: %s", e.Name())
+			continue
+		}
+		want, ok := wantFiles[e.Name()]
+		if !ok {
+			t.Errorf("extra bundled pipeline template %s not present in templates/pipelines/woodpecker/", e.Name())
+			continue
+		}
+		got, rerr := os.ReadFile(filepath.Join(bundledDir, e.Name()))
+		if rerr != nil || string(got) != string(want) {
+			t.Errorf("bundled pipeline template %s differs from templates/pipelines/woodpecker/%s", e.Name(), e.Name())
+		}
+		seen[e.Name()] = true
+	}
+	for name := range wantFiles {
+		if !seen[name] {
+			t.Errorf("missing bundled pipeline template %s in factory/plugin/pipeline_templates/woodpecker/", name)
+		}
 	}
 }
 

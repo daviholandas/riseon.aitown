@@ -9,6 +9,7 @@ tags: [governance, factory]
 provides_tools:
   - governance_classify
   - factory_ci_status
+  - factory_pipeline_template
   - factory_deploy_status
   - factory_runtime_events
   - factory_status

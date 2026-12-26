@@ -11,6 +11,7 @@ from typing import Any
 from . import control_panel as cp
 from . import factory_platform as fp
 from . import monitor_loop
+from . import pipeline_templates as pt
 from .guards import redact
 from .policy import engine
 
@@ -78,6 +79,16 @@ def factory_ci_status(args: dict, **kwargs) -> str:
     try:
         with _tool_platform_env(kwargs.get("hermes_root")):
             return _ok(fp.ci_status(str(args.get("repo", "")), str(args.get("ref", ""))))
+    except Exception as exc:
+        return _err(exc)
+
+
+def factory_pipeline_template(args: dict, **kwargs) -> str:
+    try:
+        ecosystem = str((args or {}).get("ecosystem") or "").strip()
+        if not ecosystem:
+            return _ok(pt.list_templates_payload())
+        return _ok(pt.get_template_bundle(ecosystem, include_delivery=bool((args or {}).get("include_delivery"))))
     except Exception as exc:
         return _err(exc)
 

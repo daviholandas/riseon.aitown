@@ -58,13 +58,15 @@ Todos os certificados (internos e de produtos públicos) são emitidos via desaf
 
 ## 6. Entregando a Imagem de um Produto: Portões Obrigatórios, Assinatura e Promoção
 
-Os repositórios de produto recebem o CI de `templates/pipelines/woodpecker/` (padrão: Forgejo + Woodpecker; GitHub opcional em `templates/pipelines/github/`). Instale os arquivos do seu ecossistema (`go-cli`, `node-app`, `python-app`) com estes nomes, para que os contextos de status sejam estáveis:
+Os repositórios de produto recebem o CI de `templates/pipelines/woodpecker/` (padrão: Forgejo + Woodpecker; GitHub opcional em `templates/pipelines/github/`). Instale os arquivos do seu ecossistema (`go-cli`, `node-app`, `python-app`, `dotnet-app`) com estes nomes, para que os contextos de status sejam estáveis:
 
 | Template | Instalar como | Pool | Contexto de status (PR / push) |
 |---|---|---|---|
 | `<kind>.security.woodpecker.yaml` | `.woodpecker/security.yaml` | `steps` (`ci`, restricted) | `ci/woodpecker/pr/security`, `ci/woodpecker/push/security` |
 | `<kind>.woodpecker.yaml` | `.woodpecker/ci.yaml` | `steps` | `ci/woodpecker/pr/ci`, `ci/woodpecker/push/ci` |
 | `container-delivery.woodpecker.yaml` | `.woodpecker/container-delivery.yaml` | `build` (`ci-build`, [ADR-0007](adr/ADR-0007-ci-pod-security-and-registry-path.md)) | `ci/woodpecker/pr/container-delivery`, `ci/woodpecker/push/container-delivery` |
+
+Workers e reviewers da factory leem esses templates Woodpecker aprovados em modo somente leitura via `factory_pipeline_template`, e os cartões `repo-onboarding` já trazem o catálogo de templates diretamente.
 
 O Woodpecker 3.x nomeia um status de commit como `{{ .context }}/{{ .event }}/{{ .workflow }}` (`WOODPECKER_STATUS_CONTEXT_FORMAT`, prefixo padrão `ci/woodpecker`, evento `pr` para pull requests, workflow = nome do arquivo sem extensão; verificado no Woodpecker v3.5.2). Mantenha o nome `security.yaml`, ou o check obrigatório deixa de casar.
 

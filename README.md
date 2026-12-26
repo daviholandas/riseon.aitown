@@ -85,7 +85,7 @@ flowchart LR
 | `hub/` | Hardened Docker Compose control plane (`headscale`, `caddy`, `komodo` + `komodo-mongo`, `hermes` + `hermes-bootstrap`, `credential-gateway`, `hermes-egress-proxy`, `sandbox-broker`, `sandbox-egress-proxy`), Headscale ACLs, Caddyfile, Dockerfiles |
 | `spoke/` | Spoke K3s policies (`namespaces.yaml` PSA, default-deny `network-policies.yaml`, `gateway-policy.yaml`, `rbac-hermes.yaml`) and Argo CD App-of-Apps (`platform/`, `forge/`, `products/_template/`) |
 | `factory/` | Absorbed Software Factory (`config/`, `profiles/`, `plugin/` governance & `forge/` adapters, `sandbox/` Hub Docker+gVisor provider, `scripts/install_profiles.py`, pytest suite) |
-| `templates/pipelines/` | Woodpecker CI templates (`go-cli`, `node-app`, `python-app`, `container-delivery`) and optional GitHub Actions CI template |
+| `templates/pipelines/` | Woodpecker CI templates (`go-cli`, `node-app`, `python-app`, `dotnet-app`, `container-delivery`) and optional GitHub Actions CI template |
 | `security/` | Pin lockfiles (`artifacts.lock.yaml`, `images.lock.yaml`) validated by `aitown security audit --static` |
 | `docs/en/` & `docs/pt-BR/` | Complete 1:1 bilingual documentation, runbooks, and Architecture Decision Records (ADRs) |
 

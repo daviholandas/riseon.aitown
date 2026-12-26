@@ -299,6 +299,7 @@ def test_classify_tool_with_paths_and_registration():
     assert sorted(ctx.tools) == sorted([
         "governance_classify",
         "factory_ci_status",
+        "factory_pipeline_template",
         "factory_deploy_status",
         "factory_runtime_events",
         "factory_status",
