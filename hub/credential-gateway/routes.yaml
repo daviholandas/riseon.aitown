@@ -193,3 +193,15 @@ routes:
         - www.rfc-editor.org
         - cheatsheetseries.owasp.org
         - owasp.org
+  # Woodpecker repository activation, answered by the gateway itself (never proxied): POST /activate {"repo":"owner/name"}
+  # activates one repository of the configured organization with the admin token. Hermes only learns
+  # AITOWN_WOODPECKER_ACTIVATE_GATEWAY_URL.
+  - name: woodpecker-activate
+    upstream_env: AITOWN_WOODPECKER_UPSTREAM
+    credential_env: AITOWN_WOODPECKER_ADMIN_TOKEN
+    inject: bearer
+    methods: [POST]
+    tailnet: true
+    paths: [/activate]
+    woodpecker_activate:
+      organization_env: AITOWN_WOODPECKER_ACTIVATE_ORG

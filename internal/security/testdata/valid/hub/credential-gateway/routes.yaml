@@ -38,3 +38,12 @@ routes:
         installation_id_env: AITOWN_IMPORT_GITHUB_INSTALLATION_ID
         private_key_env: AITOWN_IMPORT_GITHUB_APP_PRIVATE_KEY
       organization_env: AITOWN_FORGEJO_IMPORT_ORG
+  - name: woodpecker-activate
+    upstream_env: AITOWN_WOODPECKER_UPSTREAM
+    credential_env: AITOWN_WOODPECKER_ADMIN_TOKEN
+    inject: bearer
+    methods: [POST]
+    tailnet: true
+    paths: [/activate]
+    woodpecker_activate:
+      organization_env: AITOWN_WOODPECKER_ACTIVATE_ORG

@@ -89,6 +89,9 @@ func (r *Route) secretEnvNames() []string {
 		names = append(names, m.GitHubApp.envNames()...)
 		names = append(names, m.OrganizationEnv)
 	}
+	if wa := r.WoodpeckerActivate; wa != nil {
+		names = append(names, wa.OrganizationEnv)
+	}
 	return names
 }
 

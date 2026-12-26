@@ -755,6 +755,9 @@ func checkHermesCredentialBoundary(r repo, cmpDoc m) []string {
 				Repositories string `yaml:"repositories_env"`
 				Organization string `yaml:"organization_env"`
 			} `yaml:"migration"`
+			WoodpeckerActivate *struct {
+				Organization string `yaml:"organization_env"`
+			} `yaml:"woodpecker_activate"`
 			Provenance *struct {
 				FetchPaths    []string            `yaml:"fetch_paths"`
 				RecordPaths   []string            `yaml:"record_paths"`
@@ -782,6 +785,15 @@ func checkHermesCredentialBoundary(r repo, cmpDoc m) []string {
 			if m == nil || m.LegacyToken != "" || m.GitHubApp == nil || m.GitHubApp.AppID != "AITOWN_IMPORT_GITHUB_APP_ID" || m.GitHubApp.InstallationID != "AITOWN_IMPORT_GITHUB_INSTALLATION_ID" || m.GitHubApp.PrivateKey != "AITOWN_IMPORT_GITHUB_APP_PRIVATE_KEY" || m.Repositories != "" || m.Organization != "AITOWN_FORGEJO_IMPORT_ORG" || rt.Inject != "token" || rt.CredentialEnv != "AITOWN_FORGEJO_IMPORT_TOKEN" || rt.UpstreamEnv != "AITOWN_FORGEJO_IMPORT_UPSTREAM" || rt.Upstream != "" || !rt.Tailnet || len(rt.Methods) != 2 || rt.Methods[0] != "GET" || rt.Methods[1] != "POST" || len(rt.Paths) != 4 || rt.Paths[0] != "/api/v1/repos/migrate" || rt.Paths[1] != "/api/v1/repos/snapshot" || rt.Paths[2] != "/integration" || rt.Paths[3] != "/refresh" || len(rt.Hosts) != 0 || rt.DirectOAuth {
 				problems = append(problems, "private imports must enforce the fixed Forgejo migration route and exact source repository provenance")
 			}
+		}
+		// The Woodpecker admin token is only usable through the gateway's own activation handler, never a proxy.
+		if rt.Name == "woodpecker-activate" {
+			wa := rt.WoodpeckerActivate
+			if wa == nil || wa.Organization != "AITOWN_WOODPECKER_ACTIVATE_ORG" || rt.CredentialEnv != "AITOWN_WOODPECKER_ADMIN_TOKEN" || rt.UpstreamEnv != "AITOWN_WOODPECKER_UPSTREAM" || rt.Upstream != "" || rt.Inject != "bearer" || !rt.Tailnet || len(rt.Methods) != 1 || rt.Methods[0] != "POST" || len(rt.Paths) != 1 || rt.Paths[0] != "/activate" || len(rt.Hosts) != 0 || rt.DirectOAuth {
+				problems = append(problems, "Woodpecker activation must be the fixed Tailnet POST /activate route restricted to AITOWN_WOODPECKER_ACTIVATE_ORG")
+			}
+		} else if rt.WoodpeckerActivate != nil {
+			problems = append(problems, "credential gateway route "+rt.Name+" must not set woodpecker_activate (only woodpecker-activate may)")
 		}
 		if rt.DirectOAuth {
 			if !directOAuthCapableUpstreams[host] {
