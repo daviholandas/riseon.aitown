@@ -18,9 +18,17 @@ GOVERNANCE_CLASSIFY = {
 
 FACTORY_CI_STATUS = {
     "name": "factory_ci_status",
-    "description": "Read-only CI status (check runs + commit statuses) for a commit SHA, branch or PR number.",
+    "description": (
+        "Read-only CI status (check runs, commit statuses, and Woodpecker workflow/step statuses plus redacted "
+        "failure log tails via the credential gateway) for a commit SHA, branch or PR number."
+    ),
     "parameters": {"type": "object", "properties": {
-        "repo": _REPO, "ref": {"type": "string", "description": "SHA, branch, or PR number"}},
+        "repo": _REPO,
+        "ref": {"type": "string", "description": "SHA, branch, or PR number"},
+        "include_logs": {
+            "type": "boolean",
+            "description": "When true, include full workflow/step summaries and longer redacted log tails for failing steps.",
+        }},
         "required": ["repo", "ref"]},
 }
 

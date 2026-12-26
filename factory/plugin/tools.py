@@ -78,7 +78,8 @@ def governance_classify(args: dict, **kwargs) -> str:
 def factory_ci_status(args: dict, **kwargs) -> str:
     try:
         with _tool_platform_env(kwargs.get("hermes_root")):
-            return _ok(fp.ci_status(str(args.get("repo", "")), str(args.get("ref", ""))))
+            include_logs = bool((args or {}).get("include_logs"))
+            return _ok(fp.ci_status(str(args.get("repo", "")), str(args.get("ref", "")), include_logs=include_logs))
     except Exception as exc:
         return _err(exc)
 
