@@ -274,8 +274,10 @@ class _HermesKanbanAdapter:
                 parent_details_by_child: dict[str, list[dict[str, Any]]] = {}
                 children_by_parent: dict[str, list[dict[str, Any]]] = {}
                 latest_run_by_task: dict[str, dict[str, Any]] = {}
+                run_pr_url_by_task: dict[str, str] = {}
                 recent_run_timestamps: list[Any] = []
                 comments_by_task: dict[str, list[dict[str, Any]]] = {}
+                comment_pr_url_by_task: dict[str, str] = {}
                 try:
                     link_rows = conn.execute("SELECT parent_id, child_id FROM task_links").fetchall()
                     parent_meta: dict[str, dict[str, Any]] = dict(task_meta)
@@ -328,6 +330,12 @@ class _HermesKanbanAdapter:
                                 "error": rr["error"],
                                 "ended_at": rr["ended_at"],
                             }
+                        if tid not in run_pr_url_by_task:
+                            for raw_field in (rr["summary"], rr["error"]):
+                                parsed_pr = fp.parse_pr_url(raw_field)
+                                if parsed_pr:
+                                    run_pr_url_by_task[tid] = parsed_pr[0]
+                                    break
                 except sqlite3.Error:
                     raw_run_rows = []
                 try:
@@ -356,6 +364,10 @@ class _HermesKanbanAdapter:
                         if _is_plugin_comment(cr["author"], cr["body"]):
                             continue
                         tid = str(cr["task_id"])
+                        if tid not in comment_pr_url_by_task:
+                            parsed_pr = fp.parse_pr_url(cr["body"])
+                            if parsed_pr:
+                                comment_pr_url_by_task[tid] = parsed_pr[0]
                         bucket = comments_by_task.setdefault(tid, [])
                         if len(bucket) < 3:
                             bucket.append({
@@ -379,15 +391,13 @@ class _HermesKanbanAdapter:
                         if raw_summary:
                             last_run_summary = redact(raw_summary)[:600]
                     recent_comments = comments_by_task.get(t.id, [])
-                    pr_url: str | None = None
-                    for candidate_text in (
-                        [c.get("body") or "" for c in recent_comments]
-                        + [last_run_summary or "", body_text, last_fail or ""]
-                    ):
-                        parsed_pr = fp.parse_pr_url(candidate_text)
-                        if parsed_pr:
-                            pr_url = parsed_pr[0]
-                            break
+                    pr_url: str | None = comment_pr_url_by_task.get(t.id) or run_pr_url_by_task.get(t.id)
+                    if not pr_url:
+                        for candidate_text in (body_text, last_fail or ""):
+                            parsed_pr = fp.parse_pr_url(candidate_text)
+                            if parsed_pr:
+                                pr_url = parsed_pr[0]
+                                break
                     dispatch_hold_reason: str | None = None
                     if t.status == "ready" and (t.assignee or "") not in {"", "architect-lead"} and kanban_db_dispatch is not None:
                         try:
@@ -534,6 +544,7 @@ class _HermesKanbanAdapter:
                     pass
 
                 comments: list[dict[str, Any]] = []
+                comment_pr_url: str | None = None
                 try:
                     for cr in conn.execute(
                         "SELECT id, author, body, created_at FROM task_comments "
@@ -541,6 +552,10 @@ class _HermesKanbanAdapter:
                         (task_id,),
                     ).fetchall():
                         is_plugin = _is_plugin_comment(cr["author"], cr["body"])
+                        if not is_plugin and comment_pr_url is None:
+                            parsed_pr = fp.parse_pr_url(cr["body"])
+                            if parsed_pr:
+                                comment_pr_url = parsed_pr[0]
                         comments.append({
                             "id": cr["id"],
                             "author": cr["author"],
@@ -552,12 +567,19 @@ class _HermesKanbanAdapter:
                     pass
 
                 runs: list[dict[str, Any]] = []
+                run_pr_url: str | None = None
                 try:
                     for rr_raw in conn.execute(
                         "SELECT * FROM task_runs WHERE task_id = ? ORDER BY id DESC LIMIT 30",
                         (task_id,),
                     ).fetchall():
                         rr = dict(rr_raw)
+                        if run_pr_url is None:
+                            for raw_field in (rr.get("summary"), rr.get("error")):
+                                parsed_pr = fp.parse_pr_url(raw_field)
+                                if parsed_pr:
+                                    run_pr_url = parsed_pr[0]
+                                    break
                         meta_obj: dict[str, Any] = {}
                         if isinstance(rr.get("metadata"), str) and rr["metadata"].strip():
                             try:
@@ -616,15 +638,13 @@ class _HermesKanbanAdapter:
                     else None
                 ) or None
                 non_plugin_comments = [c for c in comments if not c["is_plugin"]]
-                pr_url: str | None = None
-                for candidate_text in (
-                    [c.get("body") or "" for c in non_plugin_comments[:5]]
-                    + [last_run_summary or "", body_text, last_fail or ""]
-                ):
-                    parsed_pr = fp.parse_pr_url(candidate_text)
-                    if parsed_pr:
-                        pr_url = parsed_pr[0]
-                        break
+                pr_url: str | None = comment_pr_url or run_pr_url
+                if not pr_url:
+                    for candidate_text in (body_text, last_fail or ""):
+                        parsed_pr = fp.parse_pr_url(candidate_text)
+                        if parsed_pr:
+                            pr_url = parsed_pr[0]
+                            break
 
                 dispatch_hold_reason: str | None = None
                 if t.status == "ready" and (t.assignee or "") not in {"", "architect-lead"} and kanban_db_dispatch is not None:
