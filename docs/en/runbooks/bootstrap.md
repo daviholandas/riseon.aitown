@@ -111,7 +111,7 @@ If a connection fails, stop and verify each node independently. Allow 120 second
 
 ## Model logins and Telegram after deployment
 
-The factory's primary models use your personal subscriptions rather than pay-per-token API keys: `architect-lead` and `engineer` use `openai-codex` + `claude-subscription-directsdk-experimental`, and `reviewer` uses `google-ai-ultra` (`gemini-4-neon`, keeping model families strictly disjoint from `engineer`, with `nous` as auxiliary fallback). Open a shell on the Hub with `./bin/aitown ssh --target hub` and sign in, then re-run the factory installer so the role profiles receive the sessions:
+The factory's primary models use your personal subscriptions rather than pay-per-token API keys: `architect-lead` and `engineer` use `openai-codex` + `claude-subscription-directsdk-experimental`, and `reviewer` uses `google-ai-ultra` (`gemini-4-neon`, keeping model families strictly disjoint from `engineer`, with `nous` and `kilocode` — `xiaomi/mimo-v2.6-pro` / `qwen/qwen3.8-flash` — as resilient disjoint-family fallbacks if `google-ai-ultra` OAuth has not been signed in yet). Open a shell on the Hub with `./bin/aitown ssh --target hub` and sign in, then re-run the factory installer so the role profiles receive the sessions:
 
 ```bash
 sudo docker exec -it aitown-hermes hermes auth add openai-codex

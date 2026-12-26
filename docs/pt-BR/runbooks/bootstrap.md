@@ -111,7 +111,7 @@ Se a conexão falhar, pare e confira cada nó de forma independente. Aguarde 120
 
 ## Logins de modelos e Telegram após a implantação
 
-Os modelos primários da factory usam suas assinaturas pessoais em vez de chaves de API cobradas por token: `architect-lead` e `engineer` usam `openai-codex` + `claude-subscription-directsdk-experimental`, e `reviewer` usa `google-ai-ultra` (`gemini-4-neon`, mantendo as famílias de modelos estritamente disjuntas em relação ao `engineer`, com `nous` como fallback auxiliar). Abra um shell no Hub com `./bin/aitown ssh --target hub`, faça login e reexecute o instalador da factory para os perfis de papel receberem as sessões:
+Os modelos primários da factory usam suas assinaturas pessoais em vez de chaves de API cobradas por token: `architect-lead` e `engineer` usam `openai-codex` + `claude-subscription-directsdk-experimental`, e `reviewer` usa `google-ai-ultra` (`gemini-4-neon`, mantendo as famílias de modelos estritamente disjuntas em relação ao `engineer`, com `nous` e `kilocode` — `xiaomi/mimo-v2.6-pro` / `qwen/qwen3.8-flash` — como fallbacks resilientes de famílias disjuntas caso o OAuth de `google-ai-ultra` ainda não tenha sido autenticado). Abra um shell no Hub com `./bin/aitown ssh --target hub`, faça login e reexecute o instalador da factory para os perfis de papel receberem as sessões:
 
 ```bash
 sudo docker exec -it aitown-hermes hermes auth add openai-codex

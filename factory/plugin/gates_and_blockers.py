@@ -65,6 +65,7 @@ _CREDENTIAL_CAUSES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ),
     ("github_write", ("github_write",)),
     ("network_github", ("network_github",)),
+    ("llm_provider_auth", ("providernotconfigurederror", "no usable credentials", "no credentials were found", "init-time provider resolution failed")),
     ("credential", ("credential",)),
 )
 _TRANSIENT_CAUSES: tuple[tuple[str, tuple[str, ...]], ...] = (
@@ -94,6 +95,7 @@ _CAPABILITY_CAUSES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("netsdk", ("netsdk",)),
     ("read_only_fs", ("read-only file system",)),
     ("pr_acceptance_infra", ("pr acceptance infra",)),
+    ("pr_acceptance_contract", ("pr acceptance missing", "supply metadata.published_pr")),
     ("busy_resource", ("device or resource busy",)),
 )
 _POLICY_CAUSES: tuple[tuple[str, tuple[str, ...]], ...] = (
@@ -334,11 +336,18 @@ def classify_blocker(task: dict[str, Any]) -> dict[str, Any]:
     # 1. Credential / Auth
     cred_cause = _credential_cause(err_l, hold)
     if cred_cause:
-        next_action = (
-            "Verificar entrega de AITOWN_FORGEJO_URL, token do papel e helper aitown-git-credential no sandbox Forgejo e concluir o cartão de defeito da factory."
-            if cred_cause == "forge_auth"
-            else "Conceder permissão/credencial GitHub exigida e concluir o cartão de defeito da factory."
-        )
+        if cred_cause == "forge_auth":
+            next_action = (
+                "Verificar entrega de AITOWN_FORGEJO_URL, token do papel e helper aitown-git-credential "
+                "no sandbox Forgejo e concluir o cartão de defeito da factory."
+            )
+        elif cred_cause == "llm_provider_auth":
+            next_action = (
+                "Autenticar o provedor LLM do perfil (ex.: hermes auth add google-ai-ultra) ou configurar "
+                "fallback com credencial ativa no Hub e concluir o cartão de defeito da factory."
+            )
+        else:
+            next_action = "Conceder permissão/credencial GitHub exigida e concluir o cartão de defeito da factory."
         return _blocked_result(
             "needs_credential",
             owner="operator",
@@ -1256,11 +1265,13 @@ def _readiness_missing(
     """Requirements from the card body/repo that the executor still cannot prove (live repo probe included)."""
     root = getattr(ctx, "hermes_root", None)
     assignee = str(task.get("assignee") or "")
+    cc = str(task.get("completion_contract") or "").strip()
+    resolved_repo = (cc if _REPO_SHAPE_RE.fullmatch(cc) else "") or str(task.get("repo") or "").strip() or None
     res = evaluate_fn(
         title=task.get("title"),
         body=task.get("body"),
         assignee=assignee,
-        repo=str(task.get("completion_contract") or task.get("repo") or "").strip() or None,
+        repo=resolved_repo,
         profile_config=pc.load_profile_config(assignee, root),
         capabilities=caps if caps is not None else pc.load_cached_capabilities(root),
         hermes_root=root,

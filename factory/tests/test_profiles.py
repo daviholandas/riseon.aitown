@@ -550,3 +550,20 @@ def test_baseline_quarantine_and_ratchet_contracts_in_souls_and_skills():
         text = read("architect-lead", "skills", name, "SKILL.md")
         for needle in ("baseline-remediation", "aitown repo harden"):
             assert needle in text, (name, needle)
+
+
+def test_reviewer_has_resilient_kilocode_fallbacks_with_disjoint_families():
+    rev = cfg("reviewer")
+    root_fbs = {(fb["provider"], fb["model"]) for fb in rev.get("fallback_providers") or []}
+    assert ("kilocode", "xiaomi/mimo-v2.6-pro") in root_fbs
+    assert ("kilocode", "qwen/qwen3.8-flash") in root_fbs
+
+    opts = {opt["name"]: opt for opt in rev["delegation"]["backends"]["model_map"]["options"]}
+    fast_fbs = {(fb["provider"], fb["model"]) for fb in opts["fast"]["fallback_providers"]}
+    deep_fbs = {(fb["provider"], fb["model"]) for fb in opts["deep"]["fallback_providers"]}
+    assert ("kilocode", "qwen/qwen3.8-flash") in fast_fbs
+    assert ("kilocode", "xiaomi/mimo-v2.6-pro") in deep_fbs
+
+    engineer_families = {family(model) for _, model in all_routes(cfg("engineer"))}
+    reviewer_families = {family(model) for _, model in all_routes(rev)}
+    assert engineer_families.isdisjoint(reviewer_families)

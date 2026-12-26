@@ -16,7 +16,7 @@ import threading
 import time
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 
 try:
     from . import factory_platform as fp
@@ -70,6 +70,51 @@ __all__ = [
 ]
 
 _CARD_ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+_REPO_LINE_RE = re.compile(r"(?im)^[\s>*_-]*repo\s*:\s*`?([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)`?")
+
+
+def _ensure_repo_line(body: str | None, repo: str | None) -> str:
+    """Ensure `body` contains a `Repo: owner/repo` line when `repo` is valid."""
+    clean_body = str(body or "")
+    clean_repo = str(repo or "").strip()
+    if not clean_repo or not REPO_RE.fullmatch(clean_repo):
+        return clean_body
+    if _REPO_LINE_RE.search(clean_body):
+        return clean_body
+    return f"Repo: {clean_repo}\n{clean_body}" if clean_body else f"Repo: {clean_repo}"
+
+
+def _valid_contract_repo(value: Any) -> str | None:
+    """Extract `owner/repo` from a slug or PR URL; None for empty or `local-only`."""
+    raw = str(value or "").strip()
+    if not raw or raw.lower() == "local-only":
+        return None
+    if REPO_RE.fullmatch(raw):
+        return raw
+    m = fp.PR_URL_RE.search(raw)
+    if m and REPO_RE.fullmatch(m.group(1)):
+        return m.group(1)
+    return None
+
+
+def _resolve_task_repo(
+    completion_contract: Any,
+    repo: Any,
+    body: Any,
+    pr_url: Any = None,
+) -> str | None:
+    """Resolve `owner/repo` from contract, explicit repo, `Repo:` body line, or PR URL."""
+    for candidate in (completion_contract, repo):
+        found = _valid_contract_repo(candidate)
+        if found:
+            return found
+    m_body = _REPO_LINE_RE.search(str(body or ""))
+    if m_body and REPO_RE.fullmatch(m_body.group(1)):
+        return m_body.group(1)
+    m_pr = fp.PR_URL_RE.search(str(pr_url or ""))
+    if m_pr and REPO_RE.fullmatch(m_pr.group(1)):
+        return m_pr.group(1)
+    return None
 
 GOAL_UPDATE_START = "<!-- riseon-goal-update:start -->"
 GOAL_UPDATE_END = "<!-- riseon-goal-update:end -->"
@@ -465,6 +510,7 @@ class _HermesKanbanAdapter:
                         "branch_name": getattr(t, "branch_name", None),
                         "workspace_path": getattr(t, "workspace_path", None),
                         "completion_contract": getattr(t, "completion_contract", None),
+                        "repo": _resolve_task_repo(getattr(t, "completion_contract", None), None, t.body, pr_url),
                         "goal_mode": bool(getattr(t, "goal_mode", False)),
                         "goal_max_turns": getattr(t, "goal_max_turns", None),
                         "workflow_template_id": getattr(t, "workflow_template_id", None),
@@ -716,6 +762,7 @@ class _HermesKanbanAdapter:
                     "branch_name": getattr(t, "branch_name", None),
                     "workspace_path": getattr(t, "workspace_path", None),
                     "completion_contract": getattr(t, "completion_contract", None),
+                    "repo": _resolve_task_repo(getattr(t, "completion_contract", None), None, t.body, pr_url),
                     "goal_mode": bool(getattr(t, "goal_mode", False)),
                     "goal_max_turns": getattr(t, "goal_max_turns", None),
                     "workflow_template_id": getattr(t, "workflow_template_id", None),
@@ -836,10 +883,15 @@ class _HermesKanbanAdapter:
             "parents": tuple(parents),
             "triage": bool(triage),
         }
+        is_forgejo = fp.is_forgejo_runtime()
+        if is_forgejo and repo:
+            create_kwargs["body"] = _ensure_repo_line(create_kwargs.get("body"), repo)
         if idempotency_key:
             create_kwargs.update(idempotency_key=idempotency_key, workspace_kind="scratch")
-            if repo and assignee in WORKER_PROFILES and "completion_contract" in create_task_params:
+            if not is_forgejo and repo and assignee in WORKER_PROFILES and "completion_contract" in create_task_params:
                 create_kwargs["completion_contract"] = repo
+        if is_forgejo and assignee in WORKER_PROFILES and "completion_contract" in create_task_params:
+            create_kwargs["completion_contract"] = "local-only"
         fallback_updates: dict[str, Any] = {}
         for key, val in meta_values.items():
             if key in create_task_params:
@@ -855,7 +907,13 @@ class _HermesKanbanAdapter:
                 # Hold the writer lock across that check and the insert.
                 with kanban_db.write_txn(conn) if idempotency_key else nullcontext():
                     tid = kanban_db.create_task(conn, board=target, **create_kwargs)
-                if repo and assignee in WORKER_PROFILES and "completion_contract" not in create_kwargs:
+                if is_forgejo and assignee in WORKER_PROFILES and "completion_contract" not in create_kwargs:
+                    try:
+                        with kanban_db.write_txn(conn):
+                            conn.execute("UPDATE tasks SET completion_contract = 'local-only' WHERE id = ?", (tid,))
+                    except Exception:
+                        pass
+                elif not is_forgejo and repo and assignee in WORKER_PROFILES and "completion_contract" not in create_kwargs:
                     try:
                         with kanban_db.write_txn(conn):
                             conn.execute("UPDATE tasks SET completion_contract = ? WHERE id = ?", (repo, tid))
@@ -901,6 +959,8 @@ class _HermesKanbanAdapter:
                     "parents": list(parents),
                     "board": target,
                 }
+                if repo:
+                    result["repo"] = repo
                 if task is not None:
                     for attr in ("goal_mode", "goal_max_turns", "workflow_template_id", "current_step_key"):
                         if hasattr(task, attr):
@@ -1152,6 +1212,80 @@ class _HermesKanbanAdapter:
                     },
                 }
 
+    def _normalize_forgejo_contract_row(
+        self,
+        conn: Any,
+        kanban_db: Any,
+        task_id: str,
+        task_row: Any = None,
+    ) -> bool:
+        """Normalize legacy non-`local-only` completion_contract on Forgejo while preserving `Repo:` in body."""
+        if not fp.is_forgejo_runtime():
+            return False
+        cc: Any = None
+        body: Any = None
+        if task_row is not None:
+            if isinstance(task_row, Mapping):
+                cc = task_row.get("completion_contract")
+                body = task_row.get("body")
+            elif isinstance(task_row, sqlite3.Row):
+                keys = set(task_row.keys())
+                cc = task_row["completion_contract"] if "completion_contract" in keys else None
+                body = task_row["body"] if "body" in keys else None
+            else:
+                cc = getattr(task_row, "completion_contract", None)
+                body = getattr(task_row, "body", None)
+        if cc is None:
+            row = conn.execute("SELECT completion_contract, body FROM tasks WHERE id = ?", (task_id,)).fetchone()
+            if row is None:
+                return False
+            cc = row["completion_contract"] if isinstance(row, sqlite3.Row) else row[0]
+            body = row["body"] if isinstance(row, sqlite3.Row) else row[1]
+        if not cc or str(cc).strip().lower() == "local-only":
+            return False
+        repo = _valid_contract_repo(cc)
+        orig_body = str(body or "")
+        updated_body = _ensure_repo_line(orig_body, repo) if repo else orig_body
+        with kanban_db.write_txn(conn):
+            if updated_body != orig_body:
+                conn.execute(
+                    "UPDATE tasks SET completion_contract = 'local-only', body = ? WHERE id = ?",
+                    (updated_body, task_id),
+                )
+            else:
+                conn.execute(
+                    "UPDATE tasks SET completion_contract = 'local-only' WHERE id = ?",
+                    (task_id,),
+                )
+        return True
+
+    def normalize_forgejo_contracts(self, board: str | None = None) -> int:
+        """Heal open legacy Forgejo cards whose completion_contract would trigger Hermes's GitHub-only gate."""
+        if not fp.is_forgejo_runtime():
+            return 0
+        from hermes_cli import kanban_db, kanban_db_connect  # type: ignore
+
+        with self._root_env():
+            target = board or kanban_db.get_current_board()
+            if target == gb.FACTORY_BOARD:
+                return 0
+            if target != kanban_db.DEFAULT_BOARD and not kanban_db.board_exists(target):
+                return 0
+            kanban_db.init_db(board=target)
+            updated = 0
+            with kanban_db_connect.connect_closing(board=target) as conn:
+                rows = conn.execute(
+                    "SELECT id, body, completion_contract FROM tasks "
+                    "WHERE status NOT IN ('done', 'archived') "
+                    "AND completion_contract IS NOT NULL AND completion_contract <> '' "
+                    "AND lower(completion_contract) <> 'local-only'"
+                ).fetchall()
+                for row in rows:
+                    tid = str(row["id"] if isinstance(row, sqlite3.Row) else row[0])
+                    if self._normalize_forgejo_contract_row(conn, kanban_db, tid, row):
+                        updated += 1
+            return updated
+
     def transition_card(
         self,
         *,
@@ -1207,6 +1341,7 @@ class _HermesKanbanAdapter:
                                 conn.execute("UPDATE tasks SET status = 'ready' WHERE id = ? AND status = 'triage'", (task_id,))
                     if clean_note:
                         kanban_db.add_comment(conn, task_id, actor_name, clean_note)
+                    self._normalize_forgejo_contract_row(conn, kanban_db, task_id, task)
                     ok = kanban_db.complete_task(
                         conn,
                         task_id,
@@ -1245,6 +1380,7 @@ class _HermesKanbanAdapter:
 
                     if clean_note:
                         kanban_db.add_comment(conn, task_id, actor_name, clean_note)
+                    self._normalize_forgejo_contract_row(conn, kanban_db, task_id, task)
                     if task.status in {"ready", "triage"}:
                         parents = conn.execute(
                             "SELECT t.id, t.status FROM tasks t "
@@ -1327,7 +1463,15 @@ class _HermesKanbanAdapter:
                             )
                     if assignee and assignee != getattr(task, "assignee", None):
                         kanban_db.assign_task(conn, task_id, assignee)
-                    if repo and not getattr(task, "completion_contract", None):
+                    if fp.is_forgejo_runtime():
+                        if repo:
+                            orig_body = str(getattr(task, "body", None) or "")
+                            new_body = _ensure_repo_line(orig_body, repo)
+                            if new_body != orig_body:
+                                with kanban_db.write_txn(conn):
+                                    conn.execute("UPDATE tasks SET body = ? WHERE id = ?", (new_body, task_id))
+                        self._normalize_forgejo_contract_row(conn, kanban_db, task_id, task)
+                    elif repo and not getattr(task, "completion_contract", None):
                         with kanban_db.write_txn(conn):
                             conn.execute(
                                 "UPDATE tasks SET completion_contract = ? WHERE id = ?",
@@ -1453,6 +1597,7 @@ class _HermesKanbanAdapter:
                 elif action == "request_review":
                     if clean_note:
                         kanban_db.add_comment(conn, task_id, actor_name, clean_note)
+                    self._normalize_forgejo_contract_row(conn, kanban_db, task_id, task)
                     if task.status == "blocked":
                         if not kanban_db.unblock_task(conn, task_id):
                             raise ValueError(f"falha ao desbloquear {task_id} antes do review")
@@ -2901,11 +3046,12 @@ def transition_card(
                 f"para promover para 'ready', atribua um worker executável ({', '.join(sorted(workers))}); "
                 f"'{effective_assignee or 'sem dono'}' não é despachável"
             )
-        resolved_repo = str(card.get("completion_contract") or card.get("repo") or "").strip() or None
-        if not resolved_repo:
-            m_body = re.search(r"(?:^|\n)Repo:\s*([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)", str(card.get("body") or ""))
-            if m_body and REPO_RE.match(m_body.group(1)):
-                resolved_repo = m_body.group(1)
+        resolved_repo = _resolve_task_repo(
+            card.get("completion_contract"),
+            card.get("repo"),
+            card.get("body"),
+            card.get("pr_url"),
+        )
         if not resolved_repo:
             resolved_repo = _infer_board_repo(ctx, kb, board=checked_board)
         _enforce_card_readiness(

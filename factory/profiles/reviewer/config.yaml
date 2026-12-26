@@ -8,6 +8,10 @@ fallback_providers:
     model: gemini-4-hydrogen
   - provider: nous
     model: deepseek/deepseek-v4.1-flash
+  - provider: kilocode
+    model: xiaomi/mimo-v2.6-pro
+  - provider: kilocode
+    model: qwen/qwen3.8-flash
 terminal:
   backend: aitown-sandbox
   degraded_mode: fail
@@ -63,6 +67,8 @@ delegation:
           fallback_providers:
             - provider: nous
               model: deepseek/deepseek-v4.1-flash
+            - provider: kilocode
+              model: qwen/qwen3.8-flash
         - name: deep
           description: "Thorough audit: trace auth flows, concurrency hazards, and infrastructure blast radius."
           provider: google-ai-ultra
@@ -70,6 +76,8 @@ delegation:
           fallback_providers:
             - provider: nous
               model: deepseek/deepseek-v4.1-flash
+            - provider: kilocode
+              model: xiaomi/mimo-v2.6-pro
       default: fast
 kanban:
   dispatch_in_gateway: false

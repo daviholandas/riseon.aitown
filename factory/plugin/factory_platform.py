@@ -93,6 +93,16 @@ def forge_provider_name(provider: str | None = None) -> str:
         return "forgejo"
 
 
+def is_forgejo_runtime() -> bool:
+    """True when Forgejo is explicitly active (AITOWN_FORGE_PROVIDER=forgejo or AITOWN_FORGEJO_URL set without github override)."""
+    prov = os.environ.get("AITOWN_FORGE_PROVIDER", "").strip().lower()
+    if prov == "github":
+        return False
+    if prov == "forgejo":
+        return True
+    return bool(os.environ.get("AITOWN_FORGEJO_URL", "").strip())
+
+
 def forge_available(provider: str | None = None) -> bool:
     try:
         return get_forge_client(provider).is_available()
