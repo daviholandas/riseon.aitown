@@ -141,7 +141,29 @@ func checkPool(file string, doc m, want string) []string {
 	return nil
 }
 
-// checkSecurityWorkflow verifies a Woodpecker `security` workflow: PR+push, four gates, no step filters.
+// isStatusOnlyContinueWhen reports whether when is exactly `status: [success, failure]` (map or 1-element list): it only
+// keeps a step running after an earlier one failed and can never filter the step out by event, branch or path.
+func isStatusOnlyContinueWhen(when any) bool {
+	if l, ok := when.([]any); ok {
+		if len(l) != 1 {
+			return false
+		}
+		when = l[0]
+	}
+	w, ok := when.(map[string]any)
+	if !ok || len(w) != 1 {
+		return false
+	}
+	status, ok := w["status"].([]any)
+	if !ok || len(status) != 2 {
+		return false
+	}
+	a, b := str(status[0]), str(status[1])
+	return (a == "success" && b == "failure") || (a == "failure" && b == "success")
+}
+
+// checkSecurityWorkflow verifies a Woodpecker `security` workflow: PR+push, four gates, no step filters other than
+// `status: [success, failure]`.
 func checkSecurityWorkflow(file string, doc m) []string {
 	problems := checkWoodpeckerImages(file, doc)
 	problems = append(problems, checkPool(file, doc, "steps")...)
@@ -190,8 +212,8 @@ func checkSecurityWorkflow(file string, doc m) []string {
 			}
 		}
 		if isGate {
-			if st.Raw["when"] != nil {
-				problems = append(problems, fmt.Sprintf("%s: gate step %q must not carry a `when` filter", file, st.Name))
+			if st.Raw["when"] != nil && !isStatusOnlyContinueWhen(st.Raw["when"]) {
+				problems = append(problems, fmt.Sprintf("%s: gate step %q may only carry `when: status: [success, failure]` (no event/branch/path/ref/evaluate filters, no single-status filter)", file, st.Name))
 			}
 			if f := str(st.Raw["failure"]); f == "ignore" {
 				problems = append(problems, fmt.Sprintf("%s: gate step %q must not use failure: ignore", file, st.Name))

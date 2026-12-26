@@ -1,6 +1,6 @@
 # MANDATORY (Python) GitSecOps security gates (Woodpecker). Install as `.woodpecker/security.yaml`: the workflow name `security`
 # yields the status contexts `ci/woodpecker/pr/security` and `ci/woodpecker/push/security`, which
-# `aitown repo harden` requires on the protected branch. Do not rename the file or add `when` filters to its steps.
+# `aitown repo harden` requires on the protected branch. Do not rename the file or add event/branch/path when filters to its steps (only status: [success, failure] is permitted so every gate still reports findings on baseline-red PRs).
 #
 # Gates (all fail the pipeline; none is `|| true`-able, the static audit `sec-gitsecops-pipeline` checks this):
 #   1. secret-scan : gitleaks over the full git history of the checkout (PR head or pushed branch).
@@ -62,6 +62,8 @@ steps:
   - name: fs-scan
     image: aquasec/trivy:0.59.1@sha256:029e990b328d149bf0a9ffe355919041e1f86192db2df47e217f8a36dd42ceac
     backend_options: *nonroot
+    when:
+      status: [success, failure]
     environment:
       HOME: /tmp
       TRIVY_CACHE_DIR: /tmp/trivy
@@ -71,6 +73,8 @@ steps:
   - name: sast
     image: semgrep/semgrep:1.100.0@sha256:7acf76eaa621465588fdfcc84f46fd7ea1e8337ebb1aa1ed6f4685f6eedaec25
     backend_options: *nonroot
+    when:
+      status: [success, failure]
     environment:
       HOME: /tmp
       SEMGREP_ENABLE_VERSION_CHECK: "0"
@@ -86,6 +90,8 @@ steps:
   - name: sca
     image: ghcr.io/google/osv-scanner:v2.2.2@sha256:fd62daecbaaed24442031574540e8af6dbaf0ab0a3e28c626bec0dd235a28346
     backend_options: *nonroot
+    when:
+      status: [success, failure]
     environment:
       HOME: /tmp
       XDG_CACHE_HOME: /tmp/cache

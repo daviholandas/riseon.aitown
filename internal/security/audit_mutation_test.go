@@ -98,6 +98,11 @@ type mutation struct {
 }
 
 func mutations() []mutation {
+	// scaStep anchors the `when` mutations on the SCA gate (every gate after the first carries the same `when` block).
+	const scaStep = "  - name: sca\n" +
+		"    image: ghcr.io/google/osv-scanner:v2.2.2@sha256:fd62daecbaaed24442031574540e8af6dbaf0ab0a3e28c626bec0dd235a28346\n" +
+		"    backend_options: *nonroot\n"
+	const scaWhen = scaStep + "    when:\n      status: [success, failure]"
 	composeAll := []string{"sec-hub-hermes-no-docker-sock", "sec-hub-broker-runsc", "sec-hub-headscale-ports", "sec-hub-sandbox-egress",
 		"sec-hub-compose-digests", "sec-images-lock-used", "sec-hub-hermes-credential-boundary"}
 	ageKey := "AGE-SECRET-KEY-" + "1" + strings.Repeat("A", 30)
@@ -430,7 +435,11 @@ func mutations() []mutation {
 		{name: "security gate removed from PR events", id: "sec-gitsecops-pipeline",
 			edits: []edit{{file: "templates/pipelines/woodpecker/go-cli.security.woodpecker.yaml", old: "  - event: pull_request\n  - event: push\n    branch: main", new: "  - event: push\n    branch: main"}}},
 		{name: "security gate step filtered away from PRs", id: "sec-gitsecops-pipeline",
-			edits: []edit{{file: "templates/pipelines/woodpecker/go-cli.security.woodpecker.yaml", old: "  - name: sca\n    image:", new: "  - name: sca\n    when:\n      event: push\n    image:"}}},
+			edits: []edit{{file: "templates/pipelines/woodpecker/go-cli.security.woodpecker.yaml", old: scaWhen, new: scaStep + "    when:\n      event: push"}}},
+		{name: "security gate step only runs after a failure", id: "sec-gitsecops-pipeline",
+			edits: []edit{{file: "templates/pipelines/woodpecker/go-cli.security.woodpecker.yaml", old: scaWhen, new: scaStep + "    when:\n      status: [failure]"}}},
+		{name: "security gate step combines status with an event filter", id: "sec-gitsecops-pipeline",
+			edits: []edit{{file: "templates/pipelines/woodpecker/go-cli.security.woodpecker.yaml", old: scaWhen, new: scaStep + "    when:\n      status: [success, failure]\n      event: push"}}},
 		{name: "security workflow image tag-pinned", id: "sec-gitsecops-pipeline",
 			edits: []edit{{file: "templates/pipelines/woodpecker/go-cli.security.woodpecker.yaml", old: "aquasec/trivy:0.59.1@sha256:029e990b328d149bf0a9ffe355919041e1f86192db2df47e217f8a36dd42ceac", new: "aquasec/trivy:0.59.1"}}},
 		{name: "ordinary workflow image tag-pinned", id: "sec-gitsecops-pipeline",

@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 func TestWoodpeckerCatalog(t *testing.T) {
@@ -57,5 +59,38 @@ func TestWoodpeckerCatalog(t *testing.T) {
 				t.Fatalf("expected a %q problem, got %v", tc.want, problems)
 			}
 		})
+	}
+}
+
+func TestIsStatusOnlyContinueWhen(t *testing.T) {
+	for _, tc := range []struct {
+		when string
+		want bool
+	}{
+		{"status: [success, failure]", true},
+		{"status: [failure, success]", true},
+		{"- status: [success, failure]", true},
+		{"- status: [failure, success]", true},
+		{"event: push", false},
+		{"branch: main", false},
+		{"path: src/**", false},
+		{"status: [failure]", false},
+		{"status: [success]", false},
+		{"status: [success, success]", false},
+		{"status: [success, failure, changed]", false},
+		{"status: success", false},
+		{"{}", false},
+		{"[]", false},
+		{"{status: [success, failure], event: push}", false},
+		{"{status: [success, failure], evaluate: 'false'}", false},
+		{"[{status: [success, failure]}, {event: push}]", false},
+	} {
+		var when any
+		if err := yaml.Unmarshal([]byte(tc.when), &when); err != nil {
+			t.Fatalf("%q: %v", tc.when, err)
+		}
+		if got := isStatusOnlyContinueWhen(when); got != tc.want {
+			t.Errorf("isStatusOnlyContinueWhen(%q) = %v, want %v", tc.when, got, tc.want)
+		}
 	}
 }
