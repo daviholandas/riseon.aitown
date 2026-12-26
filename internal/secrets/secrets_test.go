@@ -380,12 +380,12 @@ func TestGatewayBindingsMatchRoutesFile(t *testing.T) {
 		aliases[r.Name] = r.Hosts
 	}
 	bindings := map[string][]envPair{}
-	for _, m := range []map[string][]envPair{gatewayBindings, observerBindings, importBindings} {
+	for _, m := range []map[string][]envPair{gatewayBindings, observerBindings, importBindings, woodpeckerActivateBindings} {
 		for k, v := range m {
 			bindings[k] = v
 		}
 	}
-	for _, name := range sortedKeys(gatewayBindings, observerBindings, importBindings) {
+	for _, name := range sortedKeys(gatewayBindings, observerBindings, importBindings, woodpeckerActivateBindings) {
 		if bindings[name] == nil {
 			continue // gateway-only input (the observer CA)
 		}

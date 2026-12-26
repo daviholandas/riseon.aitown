@@ -144,6 +144,27 @@ func New(cfg *Config, tlsConfig *tls.Config) (*Gateway, error) {
 			}, r.upstreamURL, r.secret)
 		}
 	}
+	// The activation client may reach the Tailnet (like its route) and nothing else private, and never follows redirects.
+	for i := range cfg.Routes {
+		r := &cfg.Routes[i]
+		wa := r.WoodpeckerActivate
+		if wa == nil || !r.Enabled() {
+			continue
+		}
+		t := transport.Clone()
+		tailnet := r.Tailnet
+		t.DialContext = func(ctx context.Context, _, addr string) (net.Conn, error) {
+			return g.dialChecked(ctx, addr, tailnet)
+		}
+		t.TLSClientConfig = tlsConfig.Clone()
+		t.ResponseHeaderTimeout = woodpeckerAPITimeout
+		wa.client = &http.Client{
+			Transport:     t,
+			Timeout:       woodpeckerAPITimeout,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		}
+		wa.upstream = r.upstreamURL
+	}
 	g.proxy = &httputil.ReverseProxy{
 		Rewrite:        g.rewrite,
 		Transport:      &routeTransport{fallback: transport, byRoute: byRoute},
@@ -204,6 +225,19 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		g.reject(w, r, start, name, http.StatusServiceUnavailable, route.disabledMessage())
+		return
+	}
+	if route.WoodpeckerActivate != nil { // answered here, never proxied
+		if r.Method != http.MethodPost {
+			w.Header().Set("Allow", http.MethodPost)
+			g.reject(w, r, start, name, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		if rest != WoodpeckerActivatePath {
+			g.reject(w, r, start, name, http.StatusNotFound, "path not allowed")
+			return
+		}
+		g.serveWoodpeckerActivate(w, r, start, route)
 		return
 	}
 	if !route.methods[r.Method] {

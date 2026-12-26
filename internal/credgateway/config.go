@@ -88,6 +88,8 @@ type Route struct {
 	Provenance *Provenance `yaml:"provenance"`
 	// Migration turns the route into the fixed GitHub-to-Forgejo private repository import endpoint (see Migration).
 	Migration *Migration `yaml:"migration"`
+	// WoodpeckerActivate turns the route into the fixed repository activation endpoint (see WoodpeckerActivate).
+	WoodpeckerActivate *WoodpeckerActivate `yaml:"woodpecker_activate"`
 
 	upstreamURL *url.URL
 	rootCAs     *x509.CertPool
@@ -242,6 +244,11 @@ func (c *Config) Resolve(getenv func(string) string) error {
 				return err
 			}
 		}
+		if r.WoodpeckerActivate != nil {
+			if err := r.validateWoodpeckerActivateStatic(); err != nil {
+				return err
+			}
+		}
 		if err := r.resolvePaths(); err != nil {
 			return err
 		}
@@ -282,6 +289,12 @@ func (c *Config) Resolve(getenv func(string) string) error {
 			}
 			migrationOn = on
 		}
+		if r.WoodpeckerActivate != nil {
+			// A half-configured activation fails here; an unconfigured one has no secret and is skipped below.
+			if _, err := r.resolveWoodpeckerActivateEnv(getenv, secret); err != nil {
+				return err
+			}
+		}
 		if secret == "" {
 			continue // disabled route: answered with 503, never forwarded
 		}
@@ -306,6 +319,9 @@ func (c *Config) Resolve(getenv func(string) string) error {
 		if r.Migration != nil && u.Path != "" {
 			return fmt.Errorf("route %q: a migration upstream must not carry a path", r.Name)
 		}
+		if r.WoodpeckerActivate != nil && u.Path != "" {
+			return fmt.Errorf("route %q: a woodpecker_activate upstream must not carry a path", r.Name)
+		}
 		r.upstreamURL = u
 		r.secret = secret
 		secrets := []string{secret}
@@ -314,7 +330,10 @@ func (c *Config) Resolve(getenv func(string) string) error {
 		}
 		r.needles = redactionNeedles(secrets...)
 	}
-	return checkMigrationIsolation(c.Routes)
+	if err := checkMigrationIsolation(c.Routes); err != nil {
+		return err
+	}
+	return checkWoodpeckerActivateIsolation(c.Routes)
 }
 
 var (
