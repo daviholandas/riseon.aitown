@@ -111,18 +111,19 @@ If a connection fails, stop and verify each node independently. Allow 120 second
 
 ## Model logins and Telegram after deployment
 
-The factory's primary models use your personal subscriptions rather than pay-per-token API keys: `architect-lead` and `engineer` use `openai-codex` + `claude-subscription-directsdk-experimental`, and `reviewer` uses `google-ai-ultra` (`gemini-4-neon`, keeping model families strictly disjoint from `engineer`, with `nous` as auxiliary fallback). Open a shell on the Hub with `./bin/aitown ssh --target hub` and sign in, then re-run the factory installer so the role profiles receive the sessions:
+The factory's active Hub setup uses 4 providers: `openai-codex` (ChatGPT OAuth) plus `MINIMAX_API_KEY`, `ZAI_API_KEY` (Z.AI Coding Plan `/api/coding/paas/v4`), and `KILOCODE_API_KEY` injected by `hub-credential-gateway`. `architect-lead` uses `openai-codex` → `minimax` → `zai` → `kilocode`; `engineer` uses `openai-codex` → `minimax`; and `reviewer` uses `zai` → `kilocode` (`xiaomi/mimo-v2.6-pro` / `qwen/qwen3.8-flash`), keeping model families strictly disjoint. The `google` and `claude-subscription-directsdk-experimental` connectors stay installed for optional use later. Open a shell on the Hub with `./bin/aitown ssh --target hub` and sign in to `openai-codex` (and optionally Claude/Google/Nous if re-enabling them later), then re-run the factory installer so the role profiles receive the sessions:
 
 ```bash
 sudo docker exec -it aitown-hermes hermes auth add openai-codex
-sudo docker exec -it aitown-hermes claude auth login
-sudo docker exec -it aitown-hermes hermes auth add google-ai-ultra
-sudo docker exec -it aitown-hermes hermes auth add nous
+# Optional connectors (kept installed, not in active fallback chains):
+# sudo docker exec -it aitown-hermes claude auth login
+# sudo docker exec -it aitown-hermes hermes auth add google-ai-ultra
+# sudo docker exec -it aitown-hermes hermes auth add nous
 cd /opt/aitown && sudo docker compose -f hub/compose.yaml run --rm hermes-bootstrap
 sudo docker restart aitown-hermes
 ```
 
-Leave `ANTHROPIC_API_KEY` and `GOOGLE_API_KEY` unset in `hub-credential-gateway` when using your Claude Pro/Max and Google AI Ultra subscriptions (`KILOCODE_API_KEY` remains an optional auxiliary fallback). Note that if `secrets/hub-core.sops.yaml` was generated before `aitown-hermes` included `/usr/local/bin/claude`, commit and push so `Hub Images` builds and signs the updated image, then refresh `AITOWN_HERMES_DIGEST` in `hub-core` before deploying. These interactive OAuth steps were not exercised against a live Hub: confirm that each role answers a task.
+Configure `MINIMAX_API_KEY`, `ZAI_API_KEY`, and `KILOCODE_API_KEY` in `hub-credential-gateway` (`./bin/aitown configure secrets apply --target hub`); leave `ANTHROPIC_API_KEY` and `GOOGLE_API_KEY` unset if using direct Claude Pro/Max or Google AI Ultra subscriptions later. Note that if `secrets/hub-core.sops.yaml` was generated before `aitown-hermes` included `/usr/local/bin/claude`, commit and push so `Hub Images` builds and signs the updated image, then refresh `AITOWN_HERMES_DIGEST` in `hub-core` before deploying. These interactive OAuth steps were not exercised against a live Hub: confirm that each role answers a task.
 
 **Telegram.** Allow your account before expecting replies. Add `TELEGRAM_ALLOWED_USERS` (comma-separated numeric user ids) under `stringData` with `sops secrets/hub-hermes.sops.yaml` (created by `bootstrap-forgejo`) and run `./bin/aitown configure secrets apply --target hub`. Then, on the Hub, restore the generated variables and recreate Hermes:
 

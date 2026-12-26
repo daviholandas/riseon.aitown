@@ -9,7 +9,12 @@ from __future__ import annotations
 
 import os
 import re
+import sqlite3
 from pathlib import Path
+
+_REPO_LINE_RE = re.compile(r"(?im)^[\s>*_-]*repo\s*:\s*`?([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)`?")
+_HEX_SHA_RE = re.compile(r"^[0-9a-f]{40}$", re.IGNORECASE)
+_SECRET_SCAN_NAME_RE = re.compile(r"secret-scan|gitleaks", re.IGNORECASE)
 
 SECRET_PATTERNS = [
     ("github_token", re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,})\b")),
@@ -257,6 +262,258 @@ def _memory_policy_directive(tool_name: str, args: dict, profile: str | None, se
     return mp.check_memory_write(tool_name, args, profile=profile, session_key=session_key, policy=policy)
 
 
+def _rewrite_forgejo_create_contract(args: dict) -> dict | None:
+    """On Forgejo, keep `Repo: owner/repo` in body and store `local-only` in Hermes's GitHub-only completion_contract."""
+    try:
+        from . import factory_platform as fp
+        from . import project_contract as pc
+    except ImportError:
+        import factory_platform as fp  # type: ignore
+        import project_contract as pc  # type: ignore
+    if not fp.is_forgejo_runtime():
+        return None
+    cc = args.get("completion_contract")
+    if cc is None or not str(cc).strip() or str(cc).strip().lower() == "local-only":
+        return None
+    repo = pc.normalize_repo_ref(args.get("repo")) or pc.normalize_repo_ref(cc)
+    body = str(args.get("body") or "")
+    if repo and not _REPO_LINE_RE.search(body):
+        body = f"Repo: {repo}\n{body}" if body else f"Repo: {repo}"
+    return {"action": "modify", "args": {**args, "body": body, "completion_contract": "local-only"}}
+
+
+def _secret_scan_confirmed_green(ci_res: dict) -> bool:
+    for key in ("checks", "jobs"):
+        for item in ci_res.get(key) or ():
+            if not isinstance(item, dict):
+                continue
+            names = [str(item.get(k) or "") for k in ("name", "workflow", "step")]
+            state = str(item.get("conclusion") or item.get("state") or "").lower()
+            if state == "success" and any(_SECRET_SCAN_NAME_RE.search(n) for n in names):
+                return True
+            for wf in item.get("workflows") or ():
+                if not isinstance(wf, dict):
+                    continue
+                for step in wf.get("steps") or ():
+                    if not isinstance(step, dict):
+                        continue
+                    step_name = str(step.get("name") or "")
+                    step_state = str(step.get("state") or "").lower()
+                    if step_state == "success" and _SECRET_SCAN_NAME_RE.search(step_name):
+                        return True
+    return False
+
+
+def _extract_matching_pr(texts, repo: str, pr_url_re: re.Pattern) -> tuple[str, int] | None:
+    target = repo.lower()
+    for text in texts:
+        if not isinstance(text, str) or not text:
+            continue
+        for match in pr_url_re.finditer(text):
+            if match.group(1).lower() == target:
+                return repo, int(match.group(2))
+    return None
+
+
+def _check_forgejo_pr_acceptance(args: dict, *, profile: str, task_key: str | None) -> dict | None:
+    """Deterministic Forgejo/Woodpecker PR acceptance gate for worker `kanban_complete` calls."""
+    try:
+        from . import factory_platform as fp
+        from . import gates_and_blockers as gb
+        from . import instruction_guard
+        from . import project_contract as pc
+    except ImportError:
+        import factory_platform as fp  # type: ignore
+        import gates_and_blockers as gb  # type: ignore
+        import instruction_guard  # type: ignore
+        import project_contract as pc  # type: ignore
+    if not fp.is_forgejo_runtime() or profile not in WORKER_PROFILES:
+        return None
+    db_path = os.environ.get("HERMES_KANBAN_DB", "").strip()
+    tid = str(args.get("task_id") or "").strip() or instruction_guard._effective_task_id(task_key, os.environ)
+    if not db_path or not tid:
+        return None
+    db_file = Path(db_path)
+    if not db_file.is_file() or db_file.parent.name == "factory":
+        return None
+
+    comment_bodies: list[str] = []
+    run_texts: list[str] = []
+    try:
+        conn = sqlite3.connect(f"{db_file.resolve().as_uri()}?mode=ro", uri=True, timeout=2.0)
+        try:
+            conn.row_factory = sqlite3.Row
+            task_row = conn.execute(
+                "SELECT id, body, workflow_template_id, completion_contract, status, assignee FROM tasks WHERE id = ?",
+                (tid,),
+            ).fetchone()
+            if task_row is None:
+                return None
+            try:
+                for row in conn.execute(
+                    "SELECT body FROM task_comments WHERE task_id = ? ORDER BY created_at DESC, id DESC LIMIT 100",
+                    (tid,),
+                ).fetchall():
+                    if row["body"]:
+                        comment_bodies.append(str(row["body"]))
+            except sqlite3.Error:
+                pass
+            try:
+                for row in conn.execute(
+                    "SELECT summary, metadata FROM task_runs WHERE task_id = ? ORDER BY id DESC LIMIT 30",
+                    (tid,),
+                ).fetchall():
+                    if row["summary"]:
+                        run_texts.append(str(row["summary"]))
+                    if row["metadata"]:
+                        run_texts.append(str(row["metadata"]))
+            except sqlite3.Error:
+                pass
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return None
+
+    repo = pc.normalize_repo_ref(task_row["completion_contract"])
+    if not repo:
+        m_repo = _REPO_LINE_RE.search(str(task_row["body"] or ""))
+        if m_repo:
+            repo = pc.normalize_repo_ref(m_repo.group(1))
+    if not repo:
+        return None
+
+    meta = args.get("metadata") if isinstance(args.get("metadata"), dict) else {}
+    candidate_texts = [
+        meta.get("published_pr"),
+        args.get("summary"),
+        args.get("result"),
+        task_row["body"],
+        *comment_bodies,
+        *run_texts,
+    ]
+    found_pr = _extract_matching_pr(candidate_texts, repo, fp.PR_URL_RE)
+    if found_pr is None:
+        return {
+            "action": "block",
+            "message": (
+                f"riseon-governance (Forgejo PR acceptance): nenhum PR publicado encontrado para {repo}. "
+                "Publique o PR no Forgejo e informe a URL em summary ou metadata.published_pr antes de concluir."
+            ),
+        }
+    pr_repo, pr_number = found_pr
+    try:
+        pr = fp.pr_info(pr_repo, pr_number)
+    except Exception as exc:
+        return {
+            "action": "block",
+            "message": (
+                f"riseon-governance (pr acceptance infra): falha ao consultar PR #{pr_number} de {pr_repo} "
+                f"no Forgejo ({redact(str(exc))[:160]}). Use kanban_block para preservar o cartão e o workspace."
+            ),
+        }
+    if bool(pr.get("merged")):
+        return None
+    if str(pr.get("state") or "").lower() != "open":
+        return {
+            "action": "block",
+            "message": f"riseon-governance (Forgejo PR acceptance): PR #{pr_number} ({pr_repo}) está fechado sem merge.",
+        }
+    head_sha = str(pr.get("head_sha") or "").strip()
+    if not _HEX_SHA_RE.fullmatch(head_sha):
+        return {
+            "action": "block",
+            "message": (
+                f"riseon-governance (pr acceptance infra): head SHA ausente ou inválido no PR #{pr_number} "
+                f"de {pr_repo}. Use kanban_block para preservar o cartão e o workspace."
+            ),
+        }
+    try:
+        ci = fp.ci_status(pr_repo, head_sha, include_logs=True)
+    except Exception as exc:
+        return {
+            "action": "block",
+            "message": (
+                f"riseon-governance (pr acceptance infra): falha ao consultar CI do head SHA {head_sha[:12]} "
+                f"do PR #{pr_number} ({pr_repo}): {redact(str(exc))[:160]}. "
+                "Use kanban_block para preservar o cartão e o workspace."
+            ),
+        }
+    if gb._has_secret_scan_failure(ci):
+        return {
+            "action": "block",
+            "message": (
+                f"riseon-governance (Forgejo PR acceptance): secret-scan/gitleaks falhou ou não pôde ser "
+                f"comprovado no head SHA {head_sha[:12]} do PR #{pr_number} ({pr_repo}). "
+                "Nunca concluir com falha de secret-scan."
+            ),
+        }
+    template_id = str(task_row["workflow_template_id"] or "").strip().lower()
+    is_baseline_track = template_id in gb._BASELINE_RED_TEMPLATES
+    if is_baseline_track:
+        if ci.get("pending") and not _secret_scan_confirmed_green(ci):
+            pending_list = ", ".join(str(x) for x in ci.get("pending") or () if x)
+            return {
+                "action": "block",
+                "message": (
+                    f"riseon-governance (Forgejo PR acceptance): checks ainda pendentes no head SHA "
+                    f"{head_sha[:12]} do PR #{pr_number} ({pr_repo}) (secret-scan ainda não concluído): "
+                    f"{pending_list}."
+                ),
+            }
+        if not (ci.get("checks") or []):
+            if ci.get("woodpecker_active") is False:
+                return {
+                    "action": "block",
+                    "message": (
+                        f"riseon-governance (Forgejo PR acceptance): repositório {pr_repo} não está ativado "
+                        f"no Woodpecker CI (ci_repo_not_activated); nenhum check reportado em {head_sha[:12]}."
+                    ),
+                }
+            return {
+                "action": "block",
+                "message": (
+                    f"riseon-governance (Forgejo PR acceptance): nenhum check de CI reportado para o head SHA "
+                    f"{head_sha[:12]} do PR #{pr_number} ({pr_repo})."
+                ),
+            }
+        return None
+    if ci.get("all_green"):
+        return None
+    if ci.get("pending"):
+        pending_list = ", ".join(str(x) for x in ci.get("pending") or () if x)
+        return {
+            "action": "block",
+            "message": (
+                f"riseon-governance (Forgejo PR acceptance): checks pendentes no head SHA {head_sha[:12]} "
+                f"do PR #{pr_number} ({pr_repo}): {pending_list}."
+            ),
+        }
+    if ci.get("failing"):
+        failing_list = ", ".join(str(x) for x in ci.get("failing") or () if x)
+        return {
+            "action": "block",
+            "message": (
+                f"riseon-governance (Forgejo PR acceptance): checks falhando no head SHA {head_sha[:12]} "
+                f"do PR #{pr_number} ({pr_repo}): {failing_list}."
+            ),
+        }
+    if ci.get("woodpecker_active") is False:
+        return {
+            "action": "block",
+            "message": (
+                f"riseon-governance (Forgejo PR acceptance): repositório {pr_repo} não está ativado "
+                f"no Woodpecker CI (ci_repo_not_activated); nenhum check reportado em {head_sha[:12]}."
+            ),
+        }
+    return {
+        "action": "block",
+        "message": (
+            f"riseon-governance (Forgejo PR acceptance): evidência de CI verde ausente no head SHA "
+            f"{head_sha[:12]} do PR #{pr_number} ({pr_repo})."
+        ),
+    }
+
+
 def check_tool_call(tool_name: str, args: dict | None, *, profile: str | None = None,
                     session_key: str | None = None, task_key: str | None = None) -> dict | None:
     """Return a pre_tool_call directive or None."""
@@ -299,6 +556,13 @@ def check_tool_call(tool_name: str, args: dict | None, *, profile: str | None = 
             return {"action": "modify", "args": {**args, "reviewer": "reviewer"}}
     if tool_name == "kanban_create":
         directive = _check_card_creation(args)
+        if directive:
+            return directive
+        rewrite = _rewrite_forgejo_create_contract(args)
+        if rewrite:
+            return rewrite
+    if tool_name == "kanban_complete":
+        directive = _check_forgejo_pr_acceptance(args, profile=acting, task_key=task_key)
         if directive:
             return directive
     if tool_name == "terminal":

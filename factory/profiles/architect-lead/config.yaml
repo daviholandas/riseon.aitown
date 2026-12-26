@@ -4,12 +4,14 @@ model:
   default: gpt-6.1-sol
 # Primary subscription tier (operator-configured provider/model).
 fallback_providers:
-  - provider: claude-subscription-directsdk-experimental  # Tier 2 (Claude Pro/Max subscription)
-    model: claude-opus-5-5
-  - provider: google-ai-ultra                      # Tier 3 (Google AI Ultra subscription)
-    model: gemini-4-neon
-  - provider: nous                                 # Tier 4 (Nous subscription/API)
-    model: deepseek/deepseek-v4.1-flash
+  - provider: minimax
+    model: MiniMax-M4
+  - provider: zai
+    model: glm-5.3
+  - provider: kilocode
+    model: xiaomi/mimo-v2.6-pro
+  - provider: kilocode
+    model: qwen/qwen3.8-flash
 auxiliary:
   goal_judge:
     provider: openai-codex
@@ -20,10 +22,10 @@ auxiliary:
     model: gpt-5.6-luna
     timeout: 120
     fallback_chain:
-      - provider: google-ai-ultra
-        model: gemini-3.5-flash-lite
-      - provider: nous
-        model: deepseek/deepseek-v4.1-flash
+      - provider: minimax
+        model: MiniMax-M3.1-Flash
+      - provider: zai
+        model: glm-5.3-flash
       - provider: kilocode
         model: qwen/qwen3.8-flash
   kanban_decomposer:
@@ -31,10 +33,10 @@ auxiliary:
     model: gpt-5.6-luna
     timeout: 120
     fallback_chain:
-      - provider: google-ai-ultra
-        model: gemini-3.5-flash-lite
-      - provider: nous
-        model: deepseek/deepseek-v4.1-flash
+      - provider: minimax
+        model: MiniMax-M3.1-Flash
+      - provider: zai
+        model: glm-5.3-flash
       - provider: kilocode
         model: qwen/qwen3.8-flash
 # The orchestrator never executes on the Hermes host: that container holds every secret, has open egress and
@@ -65,19 +67,23 @@ delegation:
           provider: openai-codex
           model: gpt-5.6-luna
           fallback_providers:
-            - provider: google-ai-ultra
-              model: gemini-3.5-flash-lite
-            - provider: nous
-              model: deepseek/deepseek-v4.1-flash
+            - provider: minimax
+              model: MiniMax-M3.1-Flash
+            - provider: zai
+              model: glm-5.3-flash
+            - provider: kilocode
+              model: qwen/qwen3.8-flash
         - name: deep
           description: "Thorough and critical: architectural critique, risk/trade-off stress-testing, and design security analysis."
-          provider: claude-subscription-directsdk-experimental
-          model: claude-sonnet-5-5
+          provider: minimax
+          model: MiniMax-M4
           fallback_providers:
-            - provider: google-ai-ultra
-              model: gemini-4-neon
-            - provider: nous
-              model: deepseek/deepseek-v4.1-flash
+            - provider: openai-codex
+              model: gpt-6.1-sol
+            - provider: zai
+              model: glm-5.3
+            - provider: kilocode
+              model: xiaomi/mimo-v2.6-pro
       default: fast
 # Human response language is defined by SOUL; skills.auto_load is native in v0.22.7.
 agent:

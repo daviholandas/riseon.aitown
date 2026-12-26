@@ -22,10 +22,10 @@ auxiliary:
     model: gpt-5.6-luna
     timeout: 120
     fallback_chain:
-      - provider: google-ai-ultra
-        model: gemini-3.5-flash-lite
-      - provider: nous
-        model: deepseek/deepseek-v4.1-flash
+      - provider: minimax
+        model: MiniMax-M3.1-Flash
+      - provider: zai
+        model: glm-5.3-flash
       - provider: kilocode
         model: qwen/qwen3.8-flash
   kanban_decomposer:
@@ -33,10 +33,10 @@ auxiliary:
     model: gpt-5.6-luna
     timeout: 120
     fallback_chain:
-      - provider: google-ai-ultra
-        model: gemini-3.5-flash-lite
-      - provider: nous
-        model: deepseek/deepseek-v4.1-flash
+      - provider: minimax
+        model: MiniMax-M3.1-Flash
+      - provider: zai
+        model: glm-5.3-flash
       - provider: kilocode
         model: qwen/qwen3.8-flash
 kanban:

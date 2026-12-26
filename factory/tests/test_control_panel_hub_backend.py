@@ -428,19 +428,23 @@ def test_card_detail_returns_forgejo_pr_runs_and_budget(tmp_path):
         cp.get_card_detail(ctx, task_id="..")
 
 
-def test_auxiliary_config_reads_home_yaml_and_supports_subscriptions(tmp_path):
+def test_auxiliary_config_reads_home_yaml_and_supports_subscriptions(tmp_path, monkeypatch):
     ctx = _make_ctx(tmp_path)
+    monkeypatch.setenv("MINIMAX_API_KEY", "placeholder")
+    monkeypatch.setenv("ZAI_API_KEY", "placeholder")
     claude_dir = ctx.hermes_root / "claude"
     claude_dir.mkdir(parents=True)
     (claude_dir / ".credentials.json").write_text(json.dumps({"oauth": {"token": "claude-tok"}}), encoding="utf-8")
 
     aux = cp.get_auxiliary_config(ctx)
+    assert "minimax" in aux["available_providers"]
+    assert "zai" in aux["available_providers"]
     assert "claude-subscription-directsdk-experimental" in aux["available_providers"]
     assert any(r["provider"] == "google-ai-ultra" for r in aux["suggested_routes"])
     assert any(r["provider"] == "claude-subscription-directsdk-experimental" for r in aux["suggested_routes"])
     # Verifies fallback_chain from config/home.yaml is loaded properly
     triage_default_fb = aux["defaults"]["triage_specifier"]["fallback_chain"]
-    assert any(item["provider"] == "google-ai-ultra" for item in triage_default_fb)
+    assert {"minimax", "zai", "kilocode"} <= {item["provider"] for item in triage_default_fb}
 
     updated = cp.set_auxiliary_config(
         ctx,

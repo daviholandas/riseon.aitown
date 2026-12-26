@@ -300,7 +300,7 @@ class ForgejoClient:
                 check["started"] = pipe["started"]
             if pipe.get("finished"):
                 check["finished"] = pipe["finished"]
-            should_inspect = include_logs or conclusion not in {"success", "skipped", "neutral", None}
+            should_inspect = include_logs or raw_status == "killed" or conclusion not in {"success", "skipped", "neutral", None}
             if should_inspect and inspected < _MAX_LOG_PIPELINES:
                 inspected += 1
                 workflows_summary, pipe_failed = self._woodpecker_pipeline_details(

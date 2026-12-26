@@ -101,7 +101,7 @@ LLM API keys, the Telegram bot token, the Woodpecker token and the Firecrawl key
 | `OPENAI_API_KEY` | `openai` → `https://api.openai.com` (bearer) | placeholder + `OPENAI_BASE_URL=…/openai/v1` |
 | `KILOCODE_API_KEY` | `kilocode` → `https://api.kilo.ai/api/gateway` (bearer) | placeholder + `KILOCODE_BASE_URL=…/kilocode` |
 | `MINIMAX_API_KEY` | `minimax` → `https://api.minimax.io/anthropic` (bearer, `strip_betas`) | placeholder + `MINIMAX_BASE_URL=…/minimax/anthropic` |
-| `ZAI_API_KEY` | `zai` → `https://api.z.ai` (bearer) | placeholder + `GLM_API_KEY` + `GLM_BASE_URL=…/zai/api/paas/v4` |
+| `ZAI_API_KEY` | `zai` → `https://api.z.ai` (bearer, Z.AI Coding Plan) | placeholder + `GLM_API_KEY` + `GLM_BASE_URL=…/zai/api/coding/paas/v4` |
 | `GOOGLE_API_KEY` | `google` → `https://generativelanguage.googleapis.com` (`x-goog-api-key`) | `GOOGLE_API_KEY`/`GEMINI_API_KEY` placeholders + `GEMINI_BASE_URL=…/google` |
 | `TELEGRAM_BOT_TOKEN` | `telegram` → `https://api.telegram.org` (token in the `/bot<token>/` path) | `TELEGRAM_BOT_TOKEN=0:aitown-credential-gateway`; the installer sets `platforms.telegram.extra.base_url` |
 | `AITOWN_WOODPECKER_TOKEN` | `woodpecker` → `AITOWN_WOODPECKER_URL` on the Tailnet (bearer, `GET`/`HEAD`) | `AITOWN_WOODPECKER_URL=…/woodpecker` (no token) |

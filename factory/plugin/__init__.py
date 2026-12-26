@@ -95,6 +95,13 @@ def _on_kanban_dispatch_tick(board: str | None = None, dry_run: bool = False, ou
             budgets.enforce(ctx, cp._kanban(ctx), board=slug)
         except Exception:
             logger.exception("riseon-governance: budget enforcement failed (board %s)", board)
+        if fp.is_forgejo_runtime() and slug != gb.FACTORY_BOARD:
+            try:
+                kb = cp._kanban(ctx)
+                if hasattr(kb, "normalize_forgejo_contracts"):
+                    kb.normalize_forgejo_contracts(board=slug)
+            except Exception:
+                logger.exception("riseon-governance: normalização de completion_contract Forgejo falhou (board %s)", board)
         try:
             meso_loop.process_meso_loop(ctx, board=slug)
         except Exception:

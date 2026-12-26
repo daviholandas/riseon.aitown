@@ -4,10 +4,10 @@ model:
   default: gpt-6.1-terra
 # Every engineer model family must differ from every reviewer model family.
 fallback_providers:
-  - provider: claude-subscription-directsdk-experimental
-    model: claude-sonnet-5-5
-  - provider: nous
-    model: z-ai/glm-5.3
+  - provider: minimax
+    model: MiniMax-M4
+  - provider: minimax
+    model: MiniMax-M3.1-Flash
 auxiliary:
   goal_judge:
     provider: openai-codex
@@ -70,15 +70,15 @@ delegation:
           provider: openai-codex
           model: gpt-5.6-luna
           fallback_providers:
-            - provider: nous
-              model: z-ai/glm-5.3
+            - provider: minimax
+              model: MiniMax-M3.1-Flash
         - name: deep
           description: "Thorough: root-cause investigation, complex bugs, and structural diagnosis."
-          provider: claude-subscription-directsdk-experimental
-          model: claude-sonnet-5-5
+          provider: minimax
+          model: MiniMax-M4
           fallback_providers:
-            - provider: nous
-              model: z-ai/glm-5.3
+            - provider: openai-codex
+              model: gpt-6.1-terra
       default: fast
 kanban:
   dispatch_in_gateway: false

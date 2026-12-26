@@ -236,7 +236,7 @@ def test_plugins_pinned_to_full_sha_and_known_profiles():
         assert "claude-subscription-directsdk" not in entries, prof_name
         assert entries["claude-subscription-directsdk-experimental"]["settings"] == expected_claude_settings, prof_name
     reviewer_provider = cfg("reviewer")["model"]["provider"]
-    native_providers = {"nous", "openai-codex", "anthropic", "kilocode", "openrouter"}
+    native_providers = {"nous", "openai-codex", "anthropic", "kilocode", "openrouter", "zai", "minimax"}
     plugin_providers = {
         "google": {"gemini", "google-ai-ultra"},
         "claude-subscription-directsdk-experimental": {"claude-subscription-directsdk-experimental"},
@@ -309,8 +309,8 @@ def test_auxiliary_triage_specifier_and_decomposer_configured():
     lead_policy = yaml.safe_load((REPO / "config" / "config-policy" / "architect-lead.yaml").read_text(encoding="utf-8"))
     lead_cfg = cfg("architect-lead")
     expected_chain = [
-        {"provider": "google-ai-ultra", "model": "gemini-3.5-flash-lite"},
-        {"provider": "nous", "model": "deepseek/deepseek-v4.1-flash"},
+        {"provider": "minimax", "model": "MiniMax-M3.1-Flash"},
+        {"provider": "zai", "model": "glm-5.3-flash"},
         {"provider": "kilocode", "model": "qwen/qwen3.8-flash"},
     ]
     expected_slot = {
@@ -332,7 +332,7 @@ def test_auxiliary_triage_specifier_and_decomposer_configured():
         assert lead_policy["defaults"]["auxiliary"][aux_key] == expected_slot
         assert lead_cfg["auxiliary"][aux_key] == expected_slot
         providers = {fb["provider"] for fb in expected_slot["fallback_chain"]}
-        assert {"google-ai-ultra", "kilocode", "nous"} <= providers
+        assert {"minimax", "zai", "kilocode"} <= providers
         assert expected_slot["provider"] not in providers
         assert not any(str(fb["provider"]).startswith("antigravity-") or str(fb["model"]).startswith("kilo-auto/") for fb in expected_slot["fallback_chain"])
 
@@ -550,3 +550,35 @@ def test_baseline_quarantine_and_ratchet_contracts_in_souls_and_skills():
         text = read("architect-lead", "skills", name, "SKILL.md")
         for needle in ("baseline-remediation", "aitown repo harden"):
             assert needle in text, (name, needle)
+
+
+def test_reviewer_has_resilient_kilocode_fallbacks_with_disjoint_families():
+    allowed_active_providers = {"openai-codex", "minimax", "zai", "kilocode"}
+    for name in ALL:
+        for provider, model in all_routes(cfg(name)):
+            assert provider in allowed_active_providers, (name, provider, model)
+
+    rev = cfg("reviewer")
+    assert (rev["model"]["provider"], rev["model"]["default"]) == ("zai", "glm-5.3")
+    root_fbs = {(fb["provider"], fb["model"]) for fb in rev.get("fallback_providers") or []}
+    assert ("zai", "glm-5.3-flash") in root_fbs
+    assert ("kilocode", "xiaomi/mimo-v2.6-pro") in root_fbs
+    assert ("kilocode", "qwen/qwen3.8-flash") in root_fbs
+
+    opts = {opt["name"]: opt for opt in rev["delegation"]["backends"]["model_map"]["options"]}
+    fast_fbs = {(fb["provider"], fb["model"]) for fb in opts["fast"]["fallback_providers"]}
+    deep_fbs = {(fb["provider"], fb["model"]) for fb in opts["deep"]["fallback_providers"]}
+    assert ("kilocode", "qwen/qwen3.8-flash") in fast_fbs
+    assert ("kilocode", "xiaomi/mimo-v2.6-pro") in deep_fbs
+
+    engineer_families = {family(model) for _, model in all_routes(cfg("engineer"))}
+    reviewer_families = {family(model) for _, model in all_routes(rev)}
+    assert engineer_families == {"openai", "minimax"}
+    assert reviewer_families == {"zhipu", "xiaomi", "qwen"}
+    assert engineer_families.isdisjoint(reviewer_families)
+
+    # Optional connectors stay installed/enabled even while out of active fallback chains.
+    for name in ALL:
+        assert "google" in cfg(name)["plugins"]["enabled"], name
+    for name in ("architect-lead", "engineer"):
+        assert "claude-subscription-directsdk-experimental" in cfg(name)["plugins"]["enabled"], name

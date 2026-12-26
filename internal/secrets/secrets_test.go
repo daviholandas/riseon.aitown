@@ -328,7 +328,7 @@ func TestMiniMaxZaiAndKiloCodeGatewayBindings(t *testing.T) {
 		"MINIMAX_BASE_URL=" + CredentialGatewayURL + "/minimax/anthropic",
 		"ZAI_API_KEY=" + CredentialPlaceholder,
 		"GLM_API_KEY=" + CredentialPlaceholder,
-		"GLM_BASE_URL=" + CredentialGatewayURL + "/zai/api/paas/v4",
+		"GLM_BASE_URL=" + CredentialGatewayURL + "/zai/api/coding/paas/v4",
 	} {
 		if !strings.Contains(env, want+"\n") {
 			t.Errorf("Hermes env missing %q:\n%s", want, env)
