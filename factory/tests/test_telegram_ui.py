@@ -480,3 +480,57 @@ def test_proactive_action_card_dedups_factory_mt_card_across_product_boards(tmp_
     assert len(sent) == 1
     assert "<code>factory</code>" in sent[0][1]
     assert "sampleapp" not in sent[0][1]
+
+
+def test_instruction_write_approval_one_tap_telegram_flow(tmp_path: Path, monkeypatch):
+    kb = _RichKanban()
+    card = kb.create_card(
+        title="Onboarding: App",
+        assignee="engineer",
+        blocked=True,
+        body="Repo: acme/app",
+    )
+    card["block_kind"] = "needs_input"
+    card["blocked_reason"] = (
+        "Escrita protegida de AGENTS.md bloqueada pelo controle determinístico de escrita; "
+        "solicito [allow-instruction-write=AGENTS.md]."
+    )
+    ctx = _make_ctx(tmp_path, kanban=kb)
+    monkeypatch.setattr(telegram_ui.panel_core, "_resolve_telegram_notify_target", lambda _root: ("99887766", "99887766"))
+
+    # Attention view exposes one-tap authorization button instead of approve-and-complete.
+    html_att, btns_att = telegram_ui.render_attention_view(ctx)
+    _assert_all_callbacks_valid(btns_att)
+    flat_att = _flatten_buttons(btns_att)
+    assert "Autorização de Instrução" in html_att
+    auth_btn = next(b for b in flat_att if "Autorizar AGENTS.md" in b["text"])
+    assert auth_btn["callback_data"] == f"aitown:ask:aiw:{card['id']}:att:0:ag"
+    assert any("Destravar (sem autorizar)" in b["text"] for b in flat_att)
+    assert not any(b["text"] == "✅ Aprovar" for b in flat_att)
+
+    # Proactive Action Card also carries the same button.
+    sent: list[tuple[str, str, list]] = []
+    res_n = telegram_ui.notify_pending_actions(ctx, sender=lambda c, h, b: (sent.append((c, h, b)) or True))
+    assert res_n["sent"] == 1
+    _assert_all_callbacks_valid(sent[0][2])
+    assert any(b["callback_data"] == f"aitown:ask:aiw:{card['id']}:att:0:ag" for b in _flatten_buttons(sent[0][2]))
+
+    # Step 1: confirmation screen clarifies scope and human-merge boundary.
+    out_ask = telegram_ui.handle_callback_data(ctx, f"aitown:ask:aiw:{card['id']}:att:0:ag")
+    assert "AGENTS.md" in out_ask.html_text and "Draft PR" in out_ask.html_text and "merge humano" in out_ask.html_text
+    assert any(b["callback_data"] == f"aitown:do:aiw:{card['id']}:att:0:ag" for b in _flatten_buttons(out_ask.buttons))
+
+    # Tampered/unknown target codes fail closed without mutating the card.
+    out_bad_ask = telegram_ui.handle_callback_data(ctx, f"aitown:ask:aiw:{card['id']}:att:0:zz")
+    assert "inválido" in out_bad_ask.toast and card["status"] == "blocked"
+    out_bad_do = telegram_ui.handle_callback_data(ctx, f"aitown:do:aiw:{card['id']}:att:0:soul")
+    assert "inválido" in out_bad_do.toast and card["status"] == "blocked"
+
+    # Step 2: confirm executes transition_card with allow_instruction_write=['AGENTS.md'].
+    out_do = telegram_ui.handle_callback_data(ctx, f"aitown:do:aiw:{card['id']}:att:0:ag")
+    assert "autorizado (AGENTS.md)" in out_do.toast
+    assert card["status"] == "ready"
+    assert any(
+        "[allow-instruction-write=AGENTS.md]" in c["body"] and c["author"] == "operator (telegram)"
+        for c in card["comments"]
+    )

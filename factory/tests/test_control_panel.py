@@ -2700,3 +2700,125 @@ def test_hermes_kanban_adapter_unblock_and_gate_sync_goal_directive_only_for_goa
     assert child_body.startswith(plugin_boards.GOAL_UPDATE_START)
     assert "Gate t_gate (G01 — Spec) aprovado: Spec aprovada para implementação." in child_body
     conn.close()
+
+
+def test_dynamic_instruction_write_approval_classification_and_transition(tmp_path, monkeypatch):
+    import sqlite3
+    from plugin import instruction_guard as ig
+    from plugin import tools
+
+    kb = FakeKanban()
+    ctx = _make_ctx(tmp_path, kanban=kb)
+    reason = (
+        "A escrita protegida de AGENTS.md foi bloqueada pelo controle determinístico de escrita; "
+        "solicito [allow-instruction-write=AGENTS.md]."
+    )
+    card = kb.create_card(
+        title="Atualizar guia de repositório",
+        assignee="engineer",
+        blocked=True,
+        body="Repo: acme/app\nAtualizar AGENTS.md",
+    )
+    card["block_kind"] = "needs_input"
+    card["blocked_reason"] = reason
+
+    pr_card = kb.create_card(
+        title="Draft PR pronto",
+        assignee="engineer",
+        blocked=True,
+        body="Repo: acme/app",
+    )
+    pr_card["block_kind"] = "needs_input"
+    pr_card["blocked_reason"] = "Draft PR #1 pronto para revisão/merge humano; altera AGENTS.md e .woodpecker/ci.yaml."
+
+    dr_list = cp.get_decision_requests(ctx)["decision_requests"]
+    dr_by_id = {d["task_id"]: d for d in dr_list}
+    dr = dr_by_id[card["id"]]
+    assert dr["decision_kind"] == "instruction_write_approval"
+    assert dr["requested_instruction_targets"] == ["AGENTS.md"]
+    assert dr["recommendation"]["action"] == "unblock"
+    assert dr["recommendation"]["allow_instruction_write"] == ["AGENTS.md"]
+    assert dr["commands"]["authorize_instruction"] == f"/factory unblock {card['id']} --allow-instruction AGENTS.md"
+    assert dr_by_id[pr_card["id"]]["decision_kind"] == "blocked"
+    assert dr_by_id[pr_card["id"]]["requested_instruction_targets"] == []
+
+    att = cp.get_attention(ctx)
+    att_item = next(n for n in att["needs_you"] if n["task_id"] == card["id"])
+    assert att_item["decision_kind"] == "instruction_write_approval"
+    assert att_item["requested_instruction_targets"] == ["AGENTS.md"]
+
+    # Reject forbidden target, untrusted actor, and non-unblock action.
+    with pytest.raises(ValueError):
+        cp.transition_card(ctx, task_id=card["id"], action="unblock", allow_instruction_write=["SOUL.md"], actor="operator")
+    with pytest.raises(ValueError):
+        cp.transition_card(ctx, task_id=card["id"], action="unblock", allow_instruction_write=["AGENTS.md"], actor="engineer")
+    with pytest.raises(ValueError):
+        cp.transition_card(ctx, task_id=card["id"], action="approve_gate", allow_instruction_write=["AGENTS.md"], actor="operator")
+
+    # Happy path via transition_card injects canonical marker and authorizes target.
+    res = cp.transition_card(
+        ctx,
+        task_id=card["id"],
+        action="unblock",
+        allow_instruction_write=["AGENTS.md"],
+        actor="operator (telegram)",
+    )
+    assert res["authorized_instruction_targets"] == ["AGENTS.md"]
+    assert card["status"] == "ready"
+    assert any("[allow-instruction-write=AGENTS.md]" in c["body"] and c["author"] == "operator (telegram)" for c in card["comments"])
+
+    # Slash command variants: --allow-instruction and allow-instruction alias.
+    card2 = kb.create_card(title="Card 2", assignee="engineer", blocked=True)
+    monkeypatch.setattr(cp.boards, "_kanban", lambda _ctx: kb)
+    monkeypatch.setattr(tools.cp, "resolve_hermes_root", lambda: tmp_path)
+    out1 = tools.handle_factory_slash_command(f"unblock {card2['id']} --allow-instruction CLAUDE.md Pode ajustar", hermes_root=tmp_path)
+    assert "CLAUDE.md" in out1
+    assert any("[allow-instruction-write=CLAUDE.md]" in c["body"] for c in card2["comments"])
+
+    card3 = kb.create_card(title="Card 3", assignee="engineer", blocked=True)
+    out2 = tools.handle_factory_slash_command(f"allow-instruction {card3['id']} AGENTS.md Liberado", hermes_root=tmp_path)
+    assert "AGENTS.md" in out2
+    assert any("[allow-instruction-write=AGENTS.md]" in c["body"] for c in card3["comments"])
+
+    # End-to-end SQLite check: server-injected comment from transition_card unlocks instruction_guard.
+    db_path = tmp_path / "kanban.db"
+    conn = sqlite3.connect(db_path)
+    conn.execute("CREATE TABLE tasks (id TEXT PRIMARY KEY, body TEXT, assignee TEXT, created_by TEXT, workflow_template_id TEXT)")
+    conn.execute("CREATE TABLE task_comments (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT, author TEXT, body TEXT)")
+    conn.execute("INSERT INTO tasks VALUES ('t_sql', 'body', 'engineer', 'operator', 'feature-slice')")
+    conn.execute(
+        "INSERT INTO task_comments (task_id, author, body) VALUES ('t_sql', 'operator (telegram)', ?)",
+        (card["comments"][-1]["body"],),
+    )
+    conn.commit()
+    conn.close()
+    assert "agents.md" in ig.load_authorized_targets("t_sql", env={"HERMES_KANBAN_TASK": "t_sql", "HERMES_KANBAN_DB": str(db_path)})
+
+
+def test_plugin_api_card_action_forwards_allow_instruction_write(tmp_path, monkeypatch):
+    fastapi = pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+
+    mod_name = "plugin_api_aiw_test"
+    spec = importlib.util.spec_from_file_location(mod_name, PLUGIN_DIR / "dashboard" / "plugin_api.py")
+    assert spec and spec.loader
+    api_mod = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, mod_name, api_mod)
+    spec.loader.exec_module(api_mod)
+
+    fake_kb = FakeKanban()
+    ctx = _make_ctx(tmp_path, kanban=fake_kb)
+    monkeypatch.setattr(api_mod, "_ctx", lambda: ctx)
+    app = fastapi.FastAPI()
+    app.include_router(api_mod.router)
+    client = TestClient(app)
+
+    card = fake_kb.create_card(title="Autorizar instruções", assignee="engineer", blocked=True)
+    res = client.post(
+        "/workflows/cards/action",
+        json={"task_id": card["id"], "action": "unblock", "allow_instruction_write": ["AGENTS.md"], "auto_dispatch": True},
+        headers={"Origin": "http://127.0.0.1:9119", "X-Aitown-Actor": "operator (desktop)"},
+    )
+    assert res.status_code == 200, res.text
+    assert res.json()["authorized_instruction_targets"] == ["AGENTS.md"]
+    assert any("[allow-instruction-write=AGENTS.md]" in c["body"] for c in card["comments"])

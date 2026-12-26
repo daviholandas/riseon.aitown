@@ -631,7 +631,7 @@ def handle_factory_slash_command(raw_args: str = "", session_key: str = "", *, h
             "• `/factory migrate https://github.com/owner/repo [--github-private] [--clean]` — Migra para o Forgejo sem iniciar onboarding (`--clean` apaga e recria o destino)\n"
             "• `/factory migrate <URL> --github-private --snapshot <branch>` — Snapshot sem histórico: um único commit inicial em `main`; nunca apaga nem substitui o destino\n"
             "• `/factory_approve` (`/factory approve <task_id> [nota]`) — Aprova e conclui gate/cartão como operador\n"
-            "• `/factory_unblock` (`/factory unblock <task_id> [nota]`) — Destrava cartão bloqueado\n"
+            "• `/factory_unblock` (`/factory unblock <task_id> [--allow-instruction <arquivo>] [nota]`) — Destrava cartão bloqueado\n"
             "• `/factory_promote` (`/factory promote <task_id> [--assignee engineer|reviewer] [--unlink] [nota]`) — Promove cartão para READY\n"
             "• `/factory_archive` (`/factory archive <task_id> [nota]`) — Arquiva cartão obsoleto/descartado\n"
             "• `/factory reassign <task_id> <assignee> [nota]` | `/factory specify <task_id> [--assignee w]` — Reatribui ou especifica cartão\n"
@@ -753,11 +753,51 @@ def handle_factory_slash_command(raw_args: str = "", session_key: str = "", *, h
             destination = f" em `{res['repository']['repo']}`" if res.get("repository") else ""
             return redact(f"🚀 Workflow `{tpl_id}` lançado{destination}: {ids}")
 
+        if cmd in {"allow-instruction", "allow_instruction"}:
+            if len(rest) < 2:
+                return "Uso: `/factory allow-instruction <task_id> <AGENTS.md|CLAUDE.md|...|repo-instructions> [nota]`"
+            task_id = rest[0]
+            target = rest[1]
+            note = " ".join(rest[2:]).strip() or None
+            res = cp.transition_card(
+                ctx,
+                task_id=task_id,
+                action="unblock",
+                note=note,
+                allow_instruction_write=[target],
+                auto_dispatch=True,
+                actor="operator (telegram)",
+            )
+            c = res.get("card") or {}
+            authorized = ", ".join(res.get("authorized_instruction_targets") or [target])
+            return redact(
+                f"🔐 Cartão `#{c.get('id', task_id)}` autorizado (`{authorized}`) → `{c.get('status')}` "
+                f"(`unblock` por `{res.get('actor', 'operator (telegram)')}`)"
+            )
+
         if cmd in {"approve", "unblock", "review", "changes"}:
             if not rest:
-                return f"Uso: `/factory {cmd} <task_id> [nota]`"
+                hint = " [--allow-instruction <arquivo>]" if cmd == "unblock" else ""
+                return f"Uso: `/factory {cmd} <task_id>{hint} [nota]`"
             task_id = rest[0]
-            note = " ".join(rest[1:]).strip() or None
+            allow_targets: list[str] = []
+            if cmd == "unblock":
+                note_parts: list[str] = []
+                idx = 1
+                while idx < len(rest):
+                    tok = rest[idx]
+                    if tok == "--allow-instruction" and idx + 1 < len(rest):
+                        allow_targets.append(rest[idx + 1])
+                        idx += 2
+                    elif tok.startswith("--allow-instruction="):
+                        allow_targets.append(tok.split("=", 1)[1])
+                        idx += 1
+                    else:
+                        note_parts.append(tok)
+                        idx += 1
+                note = " ".join(note_parts).strip() or None
+            else:
+                note = " ".join(rest[1:]).strip() or None
             action_map = {
                 "approve": "approve_gate",
                 "unblock": "unblock",
@@ -766,16 +806,22 @@ def handle_factory_slash_command(raw_args: str = "", session_key: str = "", *, h
             }
             if cmd == "changes" and not note:
                 return "Uso: `/factory changes <task_id> <motivo>`"
-            res = cp.transition_card(
-                ctx,
-                task_id=task_id,
-                action=action_map[cmd],
-                note=note,
-                actor="operator (telegram)",
-            )
+            transition_kwargs: dict = {
+                "task_id": task_id,
+                "action": action_map[cmd],
+                "note": note,
+                "actor": "operator (telegram)",
+            }
+            if allow_targets:
+                transition_kwargs["allow_instruction_write"] = allow_targets
+                transition_kwargs["auto_dispatch"] = True
+            res = cp.transition_card(ctx, **transition_kwargs)
             c = res.get("card") or {}
             promoted = int(res.get("promoted_dependents") or 0)
             extra = f" · `{promoted}` dependente(s) promovido(s)" if promoted else ""
+            authorized_list = res.get("authorized_instruction_targets") or []
+            if authorized_list:
+                extra += f" · autorizado: `{', '.join(authorized_list)}`"
             return redact(
                 f"✅ Cartão `#{c.get('id', task_id)}` → `{c.get('status')}` (`{action_map[cmd]}` por `{res.get('actor', 'operator (telegram)')}`){extra}"
             )

@@ -121,11 +121,24 @@ const MONITOR_GROUP_PREVIEW = 5;
 const DECISION_KINDS = {
   merge_approval: { label: "Aprovar merge", variant: "default" },
   spec_approval: { label: "Aprovar spec/plano", variant: "default" },
+  instruction_write_approval: { label: "Autorizar instrução", variant: "warn" },
   monitor_triage: { label: "Triagem Monitor", variant: "warn" },
   loop_escalation: { label: "Loop no limite", variant: "warn" },
   factory_defect: { label: "Defeito factory", variant: "destructive" },
   blocked: { label: "Bloqueio", variant: "outline" },
 };
+
+const SCOPED_INSTRUCTION_OPTIONS = [
+  { value: "", label: "Não autorizar arquivo de instrução" },
+  { value: "AGENTS.md", label: "Autorizar AGENTS.md neste cartão" },
+  { value: "CLAUDE.md", label: "Autorizar CLAUDE.md neste cartão" },
+  { value: "GEMINI.md", label: "Autorizar GEMINI.md neste cartão" },
+  { value: ".cursorrules", label: "Autorizar .cursorrules neste cartão" },
+  { value: ".cursor", label: "Autorizar .cursor/ neste cartão" },
+  { value: ".claude", label: "Autorizar .claude/ neste cartão" },
+  { value: ".agents", label: "Autorizar .agents/ neste cartão" },
+  { value: "repo-instructions", label: "Autorizar todos os arquivos de instrução do repo" },
+];
 
 const RISKS = ["routine", "feature", "sensitive", "infra"];
 
@@ -656,6 +669,9 @@ function useCardActions(ctx, invalidate, ui) {
       const prom = Number((res && res.promoted_dependents) || 0);
       const unlinked = Array.isArray(res && res.unlinked_parents) ? res.unlinked_parents.length : 0;
       const parts = [`Ação '${action}' aplicada (${taskId})`];
+      if (Array.isArray(res && res.authorized_instruction_targets) && res.authorized_instruction_targets.length > 0) {
+        parts.push(`autorizado: ${res.authorized_instruction_targets.join(", ")}`);
+      }
       if (unlinked > 0) parts.push(`${unlinked} dependência(s) desvinculada(s)`);
       if (prom > 0) parts.push(`${prom} dependente(s) liberado(s)`);
       host.notify({ kind: "success", message: `${parts.join(" · ")}.` });
@@ -759,7 +775,7 @@ function useCardActions(ctx, invalidate, ui) {
     });
   }
 
-  function unblockWithNote(taskId, board, title) {
+  function unblockWithNote(taskId, board, title, defaultInstructionTarget) {
     if (!askInput) return act(taskId, "unblock", board, null);
     askInput({
       title: `Decidir e retomar ${taskId}`,
@@ -767,8 +783,34 @@ function useCardActions(ctx, invalidate, ui) {
       mode: "textarea",
       required: false,
       placeholder: "Nota ou decisão operacional (opcional)...",
+      extraSelect: {
+        label: "Autorização de escrita em arquivo de instrução (opcional)",
+        options: SCOPED_INSTRUCTION_OPTIONS,
+        defaultValue: defaultInstructionTarget || "",
+      },
       confirmLabel: "Destravar e retomar",
-      onSubmit: (note) => act(taskId, "unblock", board, String(note || "").trim() || null),
+      onSubmit: (note, instructionTarget) => {
+        const cleanNote = String(note || "").trim() || null;
+        const cleanTarget = String(instructionTarget || "").trim();
+        const extra = cleanTarget ? { allow_instruction_write: [cleanTarget], auto_dispatch: true } : undefined;
+        return act(taskId, "unblock", board, cleanNote, extra);
+      },
+    });
+  }
+
+  function authorizeInstructionWrite(taskId, board, targets, title) {
+    const cleanTargets = Array.isArray(targets) ? targets.filter(Boolean) : [];
+    if (cleanTargets.length === 0) return unblockWithNote(taskId, board, title);
+    const label = cleanTargets.length === 1 ? cleanTargets[0] : "instruções do repositório";
+    const doAuth = () =>
+      act(taskId, "unblock", board, null, { allow_instruction_write: cleanTargets, auto_dispatch: true });
+    if (!askConfirm) return doAuth();
+    askConfirm({
+      title: `Autorizar edição de ${label} em ${taskId}?`,
+      description: `${title ? `Cartão "${title}". ` : ""}A permissão vale apenas no workspace deste cartão. A mudança continua exigindo Draft PR, revisão independente e merge humano.`,
+      confirmLabel: "Autorizar e retomar",
+      destructive: false,
+      onConfirm: doAuth,
     });
   }
 
@@ -792,6 +834,7 @@ function useCardActions(ctx, invalidate, ui) {
     promoteUnlink,
     requestChanges,
     unblockWithNote,
+    authorizeInstructionWrite,
     concludeDefect,
     batch,
     call,
@@ -801,12 +844,14 @@ function useCardActions(ctx, invalidate, ui) {
 
 function ActionInputDialog({ spec, onClose }) {
   const [val, setVal] = useState("");
+  const [extraVal, setExtraVal] = useState("");
   const [busy, setBusy] = useState(false);
   const [errMsg, setErrMsg] = useState(null);
 
   useEffect(() => {
     if (spec) {
       setVal(spec.defaultValue != null ? String(spec.defaultValue) : "");
+      setExtraVal(spec.extraSelect ? String(spec.extraSelect.defaultValue || "") : "");
       setBusy(false);
       setErrMsg(null);
     }
@@ -824,7 +869,7 @@ function ActionInputDialog({ spec, onClose }) {
     setBusy(true);
     setErrMsg(null);
     try {
-      await spec.onSubmit(spec.mode === "select" ? String(val || "") : trimmed);
+      await spec.onSubmit(spec.mode === "select" ? String(val || "") : trimmed, String(extraVal || "").trim());
       onClose();
     } catch (err) {
       setErrMsg(parseError(err));
@@ -871,6 +916,24 @@ function ActionInputDialog({ spec, onClose }) {
                     placeholder: spec.placeholder || "",
                     onChange: (e) => setVal(e.target.value),
                   }),
+            spec.extraSelect
+              ? jsxs("div", {
+                  style: S.stackTight,
+                  children: [
+                    spec.extraSelect.label
+                      ? jsx("label", { style: S.muted, children: spec.extraSelect.label })
+                      : null,
+                    jsx("select", {
+                      style: { ...S.select, width: "100%" },
+                      value: extraVal,
+                      onChange: (e) => setExtraVal(e.target.value),
+                      children: (spec.extraSelect.options || []).map((opt) =>
+                        jsx("option", { value: opt.value, children: opt.label }, opt.value),
+                      ),
+                    }),
+                  ],
+                })
+              : null,
             errMsg ? jsx("div", { style: S.bannerErr, children: errMsg }) : null,
             jsxs(DialogFooter, {
               children: [
@@ -1521,6 +1584,9 @@ function AttentionView({ ctx, data, invalidate, ui }) {
     if (n.factory_defect && rec.action === "approve_gate") {
       return actions.concludeDefect(n.task_id, n.cause);
     }
+    if (n.decision_kind === "instruction_write_approval" && Array.isArray(n.requested_instruction_targets) && n.requested_instruction_targets.length > 0) {
+      return actions.authorizeInstructionWrite(n.task_id, board, n.requested_instruction_targets, n.title);
+    }
     if (rec.action === "request_changes") return actions.requestChanges(n.task_id, board);
     if (rec.action === "unblock") return actions.unblockWithNote(n.task_id, board, n.title);
     return actions.act(n.task_id, rec.action, board);
@@ -1616,6 +1682,9 @@ function AttentionView({ ctx, data, invalidate, ui }) {
                             children: [
                               rec.action
                                 ? jsx(Button, { size: "sm", disabled: actions.busy, onClick: () => runRecommended(n), children: rec.label || rec.action })
+                                : null,
+                              n.decision_kind === "instruction_write_approval"
+                                ? jsx(Button, { size: "sm", variant: "outline", disabled: actions.busy, onClick: () => actions.unblockWithNote(n.task_id, n.board || data.board, n.title), children: "Destravar sem autorizar" })
                                 : null,
                               n.decision_kind === "loop_escalation"
                                 ? jsx(Button, { size: "sm", variant: "outline", disabled: actions.busy, onClick: () => actions.unblockWithNote(n.task_id, n.board || data.board, n.title), children: "Decidir & retomar" })

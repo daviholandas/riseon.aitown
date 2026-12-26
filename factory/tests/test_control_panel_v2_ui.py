@@ -1448,3 +1448,37 @@ def test_global_board_selector_scopes_tabs_and_sets_default():
         assert path in paths, path
     assert snaps["saved"]["calls"].count({"path": "/workflows/boards/switch", "method": "POST", "body": {"slug": "sampleapp"}}) == 1
     assert any("sampleapp" in n["message"] for n in snaps["saved"]["notices"])
+
+
+def test_attention_renders_instruction_write_approval_actions():
+    fixtures = {
+        "overview": {"current_board": "demo", "selected_board": "demo", "boards": [{"slug": "demo"}]},
+        "attention": {
+            "board": "demo",
+            "needs_you": [
+                {
+                    "task_id": "t_inst",
+                    "board": "demo",
+                    "title": "Onboarding: App",
+                    "status": "blocked",
+                    "category": "needs_decision",
+                    "decision_kind": "instruction_write_approval",
+                    "question": "Solicito autorização para editar AGENTS.md.",
+                    "requested_instruction_targets": ["AGENTS.md"],
+                    "recommendation": {
+                        "action": "unblock",
+                        "label": "Autorizar AGENTS.md & retomar",
+                        "allow_instruction_write": ["AGENTS.md"],
+                    },
+                }
+            ],
+            "parked_queue": [],
+            "factory_defects": [],
+            "line_health": {},
+        },
+    }
+    res = _run_node(fixtures)
+    joined = "\n".join(res["texts"])
+    assert "Autorizar instrução" in joined
+    assert "Autorizar AGENTS.md & retomar" in joined
+    assert "Destravar sem autorizar" in joined

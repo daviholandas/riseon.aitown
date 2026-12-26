@@ -281,6 +281,7 @@ def get_attention(ctx: FactoryContext, board: str | None = None) -> dict[str, An
             "category": dr.get("category"),
             "decision_kind": dr.get("decision_kind"),
             "question": dr.get("question"),
+            "requested_instruction_targets": list(dr.get("requested_instruction_targets") or []),
             "recommendation": dr.get("recommendation"),
             "commands": dr.get("commands"),
             "age_hours": _card_age_hours(card, now),
