@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
+import yaml
 
 from plugin import boards, tools
 
@@ -103,7 +105,10 @@ def test_repo_onboarding_launch_embeds_woodpecker_template_catalog(monkeypatch, 
     )
     assert len(captured) == 1
     body = captured[0]["body"]
-    for needle in ("dotnet-app", "factory_pipeline_template", ".woodpecker/ci.yaml", ".woodpecker/security.yaml"):
+    for needle in (
+        "dotnet-app", "factory_pipeline_template", ".woodpecker/ci.yaml", ".woodpecker/security.yaml",
+        'ecosystem="catalog"', "services:",
+    ):
         assert needle in body, needle
 
 
@@ -115,3 +120,50 @@ def test_worker_and_reviewer_skills_reference_pipeline_template_tool() -> None:
     ]
     for path in skill_paths:
         assert "factory_pipeline_template" in path.read_text(encoding="utf-8"), path
+
+
+_PINNED_RE = re.compile(r"@sha256:[0-9a-f]{64}$")
+
+
+def test_fetch_catalog_bundle_returns_parsed_yaml_and_pinned_images() -> None:
+    bundle = json.loads(tools.factory_pipeline_template({"ecosystem": "catalog"}))
+    assert bundle["ecosystem"] == "catalog"
+    assert bundle["raw_yaml"] == (CANONICAL_DIR / "catalog.yaml").read_text(encoding="utf-8")
+    catalog = bundle["catalog"]
+    assert catalog == yaml.safe_load(bundle["raw_yaml"])
+    entries = {**catalog["runtimes"], **catalog["services"]}
+    for name in ("node-22", "dotnet-10", "postgres-17", "redis-7"):
+        assert _PINNED_RE.search(entries[name]["image"]), name
+        assert entries[name]["image"] in bundle["pinned_images"], name
+    assert bundle["pinned_images"] == sorted(set(bundle["pinned_images"]))
+    assert all(_PINNED_RE.search(img) for img in bundle["pinned_images"])
+
+
+def test_catalog_services_are_restricted_non_root() -> None:
+    services = json.loads(tools.factory_pipeline_template({"ecosystem": "catalog"}))["catalog"]["services"]
+    assert services
+    for name, service in services.items():
+        context = service["backend_options"]["kubernetes"]["securityContext"]
+        assert context["runAsNonRoot"] is True, name
+        assert context["runAsUser"] > 0, name
+        assert context["seccompProfile"]["type"] == "RuntimeDefault", name
+
+
+@pytest.mark.parametrize("recipe", ["full_stack_composition", "postgres_service_restricted", "redis_service_restricted"])
+def test_catalog_recipes_use_only_catalog_images(recipe: str) -> None:
+    bundle = json.loads(tools.factory_pipeline_template({"ecosystem": "catalog"}))
+    doc = yaml.safe_load(bundle["catalog"]["recipes"][recipe])
+    blocks = [*doc.get("services", []), *doc["steps"]]
+    for block in blocks:
+        assert block["image"] in bundle["pinned_images"], block["name"]
+    for service in doc.get("services", []):
+        assert service["ports"], service["name"]
+
+
+def test_list_templates_payload_includes_catalog_summary() -> None:
+    summary = json.loads(tools.factory_pipeline_template({}))["catalog"]
+    assert {"node-22", "dotnet-10"} <= set(summary["runtimes"])
+    assert summary["services"] == ["postgres-17", "redis-7"]
+    assert "postgres_service_restricted" in summary["recipes"]
+    assert summary["pinned_image_count"] > 0
+    assert 'ecosystem="catalog"' in summary["usage"]

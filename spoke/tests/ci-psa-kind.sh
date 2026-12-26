@@ -86,6 +86,52 @@ expect_match "1c privileged request must end with an empty effective capability 
 [[ "$($K -n ci get pod priv-step -o jsonpath='{.spec.containers[0].securityContext.privileged}')" == "false" ]] \
   || fail "1c MAP must force privileged=false"
 
+echo "### 1d. PostgreSQL service Pod (UID 70) in ci: expect ADMITTED, hardened and serving queries"
+cat <<'YAML' | $K apply -f - 2>&1 | tail -3
+apiVersion: v1
+kind: Pod
+metadata:
+  name: postgres-service
+  namespace: ci
+  labels:
+    aitown.io/ci-role: step
+    woodpecker-ci.org/step: postgres
+spec:
+  restartPolicy: Never
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 70
+    runAsGroup: 70
+    fsGroup: 70
+    seccompProfile: {type: RuntimeDefault}
+  containers:
+    - name: postgres
+      image: postgres:17-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
+      env:
+        - {name: PGDATA, value: /tmp/pgdata}
+        - {name: POSTGRES_USER, value: test}
+        - {name: POSTGRES_PASSWORD, value: test}
+        - {name: POSTGRES_DB, value: test}
+      command: ["/bin/sh", "-c"]
+      args:
+        - |
+          set -e
+          docker-entrypoint.sh postgres >/tmp/pg.log 2>&1 & pid=$!
+          timeout 90 sh -c 'until pg_isready -h 127.0.0.1 -U test; do sleep 1; done' || { cat /tmp/pg.log; exit 1; }
+          PGPASSWORD=test psql -h 127.0.0.1 -U test -d test -c "SELECT 1;"
+          kill "$pid"
+          wait "$pid"
+          echo POSTGRES_RESTRICTED_OK
+YAML
+$K -n ci wait --for=jsonpath='{.status.phase}'=Succeeded pod/postgres-service --timeout=180s >/dev/null || { $K -n ci logs postgres-service | tail -20; exit 1; }
+out="$($K -n ci logs postgres-service)"
+echo "$out" | tail -6
+expect_match "1d postgres must serve a query as a restricted non-root Pod" 'POSTGRES_RESTRICTED_OK' "$out"
+[[ "$($K -n ci get pod postgres-service -o jsonpath='{.spec.containers[0].securityContext.allowPrivilegeEscalation}')" == "false" ]] \
+  || fail "1d MAP must set allowPrivilegeEscalation=false"
+[[ "$($K -n ci get pod postgres-service -o jsonpath='{.spec.containers[0].securityContext.privileged}')" == "false" ]] \
+  || fail "1d MAP must force privileged=false"
+
 echo "### 2a. Buildah step in ci-build (baseline): expect ADMITTED and build with RUN to succeed"
 cat <<'YAML' | $K apply -f - 2>&1 | tail -3
 apiVersion: v1
