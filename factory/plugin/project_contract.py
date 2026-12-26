@@ -973,7 +973,7 @@ CARD_GUIDANCE = (
     "em vez de criar este cartão."
 )
 CARD_ASSIGNEES = frozenset({"engineer", "reviewer"})
-DEVSECOPS_TRACKS = ("routine-fix", "feature-slice", "architecture-initiative", "repo-onboarding")
+DEVSECOPS_TRACKS = ("routine-fix", "feature-slice", "architecture-initiative", "repo-onboarding", "baseline-remediation")
 RISK_CLASSES = ("routine", "feature", "sensitive", "infra")
 
 _REQ_HEADER_RE = re.compile(r"^[#>*_\s-]*requisitos\s+de\s+execu[cç][aã]o[*_\s]*:[*_\s]*(.*)$", re.IGNORECASE)

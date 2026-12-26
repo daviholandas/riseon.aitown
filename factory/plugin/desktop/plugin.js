@@ -60,6 +60,7 @@ const TRACKS = [
   { id: "feature-slice", label: "Feature slice", hint: "fatia vertical com .spec/ · risco feature" },
   { id: "architecture-initiative", label: "Architecture initiative", hint: "mudança sensível com spec aprovada" },
   { id: "repo-onboarding", label: "Repo onboarding", hint: "mise.toml + Makefile + AGENTS.md + CI (Draft PR, merge humano)" },
+  { id: "baseline-remediation", label: "Baseline remediation", hint: "quarentena/ratchet para zerar CVEs e baseline-red · merge humano" },
 ];
 
 const TRACK_SHORT = {
@@ -67,6 +68,7 @@ const TRACK_SHORT = {
   "feature-slice": "feature",
   "architecture-initiative": "arch",
   "repo-onboarding": "onboard",
+  "baseline-remediation": "remed",
 };
 
 const STAGES = [
@@ -831,7 +833,7 @@ function useCardActions(ctx, invalidate, ui) {
     if (!askConfirm) return doLaunch();
     askConfirm({
       title: `Iniciar próximo card a partir de ${taskId}?`,
-      description: `${followup && followup.summary ? `Objetivo: "${followup.summary}". ` : ""}Um feature-slice será criado${followup && followup.repo ? ` em ${followup.repo}` : ""} e despachado. Spec e merge continuam humanos.`,
+      description: `${followup && followup.summary ? `Objetivo: "${followup.summary}". ` : ""}Um ${(followup && followup.template_id) || "feature-slice"} será criado${followup && followup.repo ? ` em ${followup.repo}` : ""} e despachado. Spec e merge continuam humanos.`,
       confirmLabel: "Iniciar próximo card",
       destructive: false,
       onConfirm: doLaunch,
@@ -1416,6 +1418,9 @@ function CardDetailDialog({ ctx, target, onClose, ui, invalidate }) {
                       status === "blocked"
                         ? jsx(Button, { size: "xs", disabled: actions.busy, onClick: () => actions.unblockWithNote(taskId, resolvedBoard, card.title), children: "Destravar" })
                         : null,
+                      (card.available_actions || []).includes("request_review")
+                        ? jsx(Button, { size: "xs", variant: "outline", disabled: actions.busy, onClick: () => actions.act(taskId, "request_review", resolvedBoard, null, { auto_dispatch: true }), children: "Enviar p/ Review" })
+                        : null,
                       status === "review"
                         ? jsxs(Fragment, {
                             children: [
@@ -1713,6 +1718,9 @@ function AttentionView({ ctx, data, invalidate, ui }) {
                                 : null,
                               n.followup_objective
                                 ? jsx(Button, { size: "sm", variant: "outline", disabled: actions.busy, onClick: () => actions.launchFollowup(n.task_id, n.board || data.board, n.followup_objective), children: "Iniciar próximo card" })
+                                : null,
+                              n.can_request_review || (n.commands && n.commands.request_review)
+                                ? jsx(Button, { size: "sm", variant: "outline", disabled: actions.busy, onClick: () => actions.act(n.task_id, "request_review", n.board || data.board, null, { auto_dispatch: true }), children: "Enviar p/ Review" })
                                 : null,
                               n.decision_kind === "instruction_write_approval"
                                 ? jsx(Button, { size: "sm", variant: "outline", disabled: actions.busy, onClick: () => actions.unblockWithNote(n.task_id, n.board || data.board, n.title), children: "Destravar sem autorizar" })

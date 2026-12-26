@@ -37,6 +37,8 @@ MAX_CI_SUMMARY_CHARS = 1500
 MARKER_PREFIX = "<!-- riseon-meso-loop"
 MESO_COMMENT_AUTHOR = "meso-loop"
 MESO_STATES = frozenset({"ci_pending", "review_pending", "ready_for_merge", "escalated"})
+BASELINE_RED_TRACKS = frozenset({"repo-onboarding", "baseline-remediation"})
+_has_secret_scan_failure = gb._has_secret_scan_failure
 
 _DISABLED_VALUES = frozenset({"0", "false", "no", "off"})
 _MARKER_RE = re.compile(r"<!--\s*riseon-meso-loop\s+(\{.*?\})\s*-->", re.DOTALL)
@@ -580,9 +582,9 @@ def process_meso_loop(
         meso = parse_meso_state(comments)
 
         # A merged PR closes its card, including blocked or escalated ones.
-        if status in {"blocked", "review", "ready"}:
+        if status in {"blocked", "review", "ready", "triage"}:
             link = _explicit_pr_link(task, meso)
-            if link and (pr_checker is not None or status in {"blocked", "review"} or meso is not None):
+            if link and (pr_checker is not None or status in {"blocked", "review", "triage"} or meso is not None):
                 repo, pr_number = link
                 try:
                     pr_meta = (
@@ -704,6 +706,39 @@ def process_meso_loop(
 
         if ci_status == "failed":
             sanitized = sanitize_ci_failure_summary(ci_info, max_chars=MAX_CI_SUMMARY_CHARS)
+            template_id = str(task.get("workflow_template_id") or "").strip().lower()
+            if template_id in BASELINE_RED_TRACKS and not _has_secret_scan_failure(ci_info):
+                if ci_info.get("pending"):
+                    # The secret scan may still be running.
+                    summary["pending"].append({"task_id": tid, "repo": repo, "head_sha": verified_sha})
+                    continue
+                next_state = {
+                    "state": "review_pending",
+                    "repo": repo,
+                    "pr_number": pr_number,
+                    "head_sha": verified_sha,
+                    "ci_fix_attempts": attempts,
+                    "review_rounds": review_rounds,
+                    "fresh_context_retries": fresh_retries,
+                    "risk_class": risk_class,
+                }
+                note = format_meso_comment(
+                    next_state,
+                    f"CI reportou falhas no head SHA `{verified_sha}` (`{repo}` PR #{pr_number or '?'}) na trilha "
+                    f"`{template_id}` (modo `baseline-red` / ratchet; `secret-scan`/`gitleaks` sem falha). "
+                    "Encaminhando para o `reviewer` independente separar `baseline-red` de regressões do PR. "
+                    f"Sem auto-merge: merge manual humano.\n\n{sanitized}",
+                )
+                _send_to_review(ctx, kb, target_board, task, note=note)
+                summary["sent_to_review"].append({
+                    "task_id": tid,
+                    "repo": repo,
+                    "head_sha": verified_sha,
+                    "risk_class": risk_class,
+                    "merge_requirement": "human",
+                    "baseline_red_forwarded": True,
+                })
+                continue
             if attempts < MAX_CI_FIX_ATTEMPTS:
                 next_attempt = attempts + 1
                 next_state = {

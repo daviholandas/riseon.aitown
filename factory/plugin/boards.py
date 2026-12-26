@@ -1436,6 +1436,15 @@ class _HermesKanbanAdapter:
                     if task.status == "blocked":
                         if not kanban_db.unblock_task(conn, task_id):
                             raise ValueError(f"falha ao desbloquear {task_id} antes do review")
+                    elif task.status == "triage":
+                        with kanban_db.write_txn(conn):
+                            conn.execute(
+                                "UPDATE tasks SET status = 'ready', current_run_id = NULL, claim_lock = NULL, "
+                                "claim_expires = NULL, worker_pid = NULL, consecutive_failures = 0, "
+                                "last_failure_error = NULL, block_kind = NULL, block_recurrences = 0 "
+                                "WHERE id = ? AND status = 'triage'",
+                                (task_id,),
+                            )
                     res = kanban_db.request_review(
                         conn,
                         task_id,
@@ -2209,7 +2218,9 @@ def _mirror_card_metadata(
 
 
 MAX_CARD_BODY_BYTES = 4096
-SPEC_REQUIRED_TEMPLATES = frozenset({"feature-slice", "architecture-initiative"})
+SPEC_REQUIRED_TEMPLATES = frozenset({"feature-slice", "architecture-initiative", "baseline-remediation"})
+# Baseline tracks run without the goal judge: a legacy red baseline would otherwise loop forever.
+NON_GOAL_TEMPLATES = frozenset({"repo-onboarding", "baseline-remediation"})
 _SPEC_REF_RE = re.compile(
     r"(?:^|[\s`(\"'\[,:])(?:\.?\.?/)?(?:\.spec|specs)/[A-Za-z0-9_][A-Za-z0-9._/-]*",
     re.IGNORECASE,
@@ -2310,11 +2321,11 @@ def create_card(
 
     resolved_goal_mode: bool | None = goal_mode
     resolved_goal_max_turns: int | None = int(goal_max_turns) if goal_max_turns is not None else None
-    if (assignee or "") == "engineer" and resolved_goal_mode is None:
-        resolved_goal_mode = True
-        if resolved_goal_max_turns is None:
-            resolved_goal_max_turns = 12
     clean_template_id = str(workflow_template_id).strip() or None if workflow_template_id is not None else None
+    if (assignee or "") == "engineer" and resolved_goal_mode is None:
+        resolved_goal_mode = clean_template_id not in NON_GOAL_TEMPLATES
+        if resolved_goal_mode and resolved_goal_max_turns is None:
+            resolved_goal_max_turns = 12
     clean_step_key = str(current_step_key).strip() or None if current_step_key is not None else None
 
     kb = _kanban(ctx)
@@ -2322,7 +2333,7 @@ def create_card(
         clean_repo = _infer_board_repo(ctx, kb, board=board)
 
     final_body = (body or "").strip()
-    track_risk = clean_risk_class or {"routine-fix":"routine", "feature-slice":"feature", "architecture-initiative":"sensitive", "repo-onboarding":"feature"}.get(clean_template_id or "")
+    track_risk = clean_risk_class or {"routine-fix":"routine", "feature-slice":"feature", "architecture-initiative":"sensitive", "repo-onboarding":"feature", "baseline-remediation":"feature"}.get(clean_template_id or "")
     if (assignee or "") == "engineer" and track_risk and not re.search(r"\[risk=(routine|feature|sensitive|infra)\]", final_body, re.I):
         final_body = (final_body + f"\n[risk={track_risk}]").strip()
     if clean_repo and (assignee or "") in {"engineer", "reviewer"}:
@@ -2506,6 +2517,12 @@ def enrich_task_queue_state(tasks: list[dict[str, Any]], *, now: float | None = 
             actions = ["unblock", "approve_gate", "archive"]
         elif st == "review":
             actions = ["approve_gate", "request_changes", "archive"]
+        if (
+            st in {"blocked", "triage"}
+            and str(t.get("workflow_template_id") or "").strip().lower() in NON_GOAL_TEMPLATES
+            and t.get("pr_url")
+        ):
+            actions.append("request_review")
 
         out.append({
             **t,
@@ -2916,7 +2933,8 @@ def transition_card(
 
     if auto_dispatch and _read_dispatcher_config(ctx).get("dispatch_in_gateway"):
         card_status = str(((res.get("card") or {}).get("status")) or "").lower()
-        if card_status == "ready" or int(res.get("promoted_dependents") or 0) > 0:
+        wants_reviewer = action == "request_review" and card_status in {"ready", "review"}
+        if wants_reviewer or card_status == "ready" or int(res.get("promoted_dependents") or 0) > 0:
             try:
                 res["dispatch"] = nudge_dispatcher(ctx, board=res.get("board"), dry_run=False).get("dispatch")
             except Exception as exc:
@@ -3060,13 +3078,15 @@ def launch_workflow(
         step_id = str(step.get("id") or "").strip() or None
         step_goal_mode = step.get("goal_mode")
         step_goal_max_turns = step.get("goal_max_turns")
+        if assignee == "engineer" and step_goal_mode is None and template_id in NON_GOAL_TEMPLATES:
+            step_goal_mode = False
         if assignee == "engineer" and step_goal_mode is None:
             step_goal_mode = True
             step_goal_max_turns = int(step_goal_max_turns) if step_goal_max_turns is not None else 12
         elif step_goal_max_turns is not None:
             step_goal_max_turns = int(step_goal_max_turns)
         step_risk_class = step.get("risk_class") or tpl.get("risk_class") or {
-            "routine-fix":"routine", "feature-slice":"feature", "architecture-initiative":"sensitive", "repo-onboarding":"feature"
+            "routine-fix":"routine", "feature-slice":"feature", "architecture-initiative":"sensitive", "repo-onboarding":"feature", "baseline-remediation": "feature"
         }.get(template_id)
         if assignee == "engineer" and step_risk_class and not re.search(r"\[risk=(routine|feature|sensitive|infra)\]", body, re.I):
             body = (body + f"\n[risk={step_risk_class}]").strip()
@@ -3175,7 +3195,7 @@ def launch_post_onboarding_followup(
     actor: str = "operator",
     auto_dispatch: bool = True,
 ) -> dict[str, Any]:
-    """Launch the next `feature-slice` declared on a `repo-onboarding` card; idempotent per source card."""
+    """Launch the next slice (`feature-slice` or `baseline-remediation`) declared on a `repo-onboarding` card; idempotent per source card."""
     if board and not BOARD_SLUG_RE.match(board):
         raise ValueError(f"board slug inválido: {board!r}")
     # Serializes double taps within this process: the duplicate check and the creation must not interleave.
@@ -3207,12 +3227,14 @@ def launch_post_onboarding_followup(
         if existing is not None:
             return {"already_exists": True, "source_task_id": task_id, "card": existing, "followup": followup}
 
+        next_template = followup.get("template_id") or "feature-slice"
         desc = followup["description"]
         if not has_spec_reference(desc):
-            desc += "\n\nSpec inicial: .spec/post-onboarding-next.md"
+            spec_name = "onboarding-baseline" if next_template == "baseline-remediation" else "post-onboarding-next"
+            desc += f"\n\nSpec inicial: .spec/{spec_name}.md"
         result = launch_workflow(
             ctx,
-            template_id="feature-slice",
+            template_id=next_template,
             summary=followup["summary"],
             repo=followup["repo"],
             description=f"{desc}\n{marker}",
@@ -3235,7 +3257,7 @@ def launch_post_onboarding_followup(
 
 # ------------------------------------------------------------------ DevSecOps stage & Meso-Loop state
 
-DEVSECOPS_TRACKS = ("routine-fix", "feature-slice", "architecture-initiative", "repo-onboarding")
+DEVSECOPS_TRACKS = ("routine-fix", "feature-slice", "architecture-initiative", "repo-onboarding", "baseline-remediation")
 DEVSECOPS_STAGES = ("plan", "code", "build", "test", "release", "deploy", "operate", "monitor")
 MESO_CI_FIX_MAX = 3
 MESO_REVIEW_ROUNDS_MAX = 3

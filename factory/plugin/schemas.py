@@ -97,11 +97,11 @@ FACTORY_DISPATCH_CONTROL = {
 
 FACTORY_LAUNCH_WORKFLOW = {
     "name": "factory_launch_workflow",
-    "description": ("Create a workflow chain of Kanban cards from a template (routine-fix, feature-slice, architecture-initiative, repo-onboarding) "
+    "description": ("Create a workflow chain of Kanban cards from a template (routine-fix, feature-slice, architecture-initiative, repo-onboarding, baseline-remediation) "
                     "or a single quick card (with template_id='card'), automatically subscribing Telegram notifications. "
                     "Use an existing owner/repo. Migrate external repositories separately with factory_migrate_repository first."),
     "parameters": {"type": "object", "properties": {
-        "template_id": {"type": "string", "description": "Template slug (routine-fix, feature-slice, architecture-initiative, repo-onboarding) or 'card'."},
+        "template_id": {"type": "string", "description": "Template slug (routine-fix, feature-slice, architecture-initiative, repo-onboarding, baseline-remediation) or 'card'."},
         "summary": {"type": "string", "description": "Short task/workflow summary or card title."},
         "repo": {"type": "string", "description": "Existing target repository owner/repo. External URLs must be migrated separately."},
         "description": {"type": "string", "description": "Detailed scope and acceptance criteria."},
