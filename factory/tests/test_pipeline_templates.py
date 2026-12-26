@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -158,6 +160,55 @@ def test_catalog_recipes_use_only_catalog_images(recipe: str) -> None:
         assert block["image"] in bundle["pinned_images"], block["name"]
     for service in doc.get("services", []):
         assert service["ports"], service["name"]
+
+
+_TOP_LEVEL_PYYAML_RE = re.compile(r"^(?:import yaml\b|from yaml\b)", re.M)
+
+# Hermes' Python environment ships `ruamel.yaml` only; the plugin must import and serve the catalog without PyYAML.
+_RUAMEL_ONLY_SCRIPT = """
+import importlib.abc
+import json
+import sys
+
+
+class _BlockPyYAML(importlib.abc.MetaPathFinder):
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname == "yaml" or fullname.startswith("yaml."):
+            raise ModuleNotFoundError("No module named 'yaml'", name=fullname)
+        return None
+
+
+sys.meta_path.insert(0, _BlockPyYAML())
+sys.modules.pop("yaml", None)
+sys.path.insert(0, sys.argv[1])
+
+from plugin import tools
+
+bundle = json.loads(tools.factory_pipeline_template({"ecosystem": "catalog"}))
+assert bundle.get("ecosystem") == "catalog", bundle
+assert bundle.get("pinned_images"), bundle
+assert all("@sha256:" in image for image in bundle["pinned_images"]), bundle["pinned_images"]
+print("ruamel-only-ok")
+"""
+
+
+def test_no_plugin_module_imports_pyyaml_at_top_level() -> None:
+    offenders = [
+        str(path.relative_to(FACTORY_ROOT))
+        for path in sorted((FACTORY_ROOT / "plugin").rglob("*.py"))
+        if _TOP_LEVEL_PYYAML_RE.search(path.read_text(encoding="utf-8"))
+    ]
+    assert offenders == [], offenders
+
+
+def test_plugin_tools_serve_catalog_without_pyyaml() -> None:
+    pytest.importorskip("ruamel.yaml")
+    proc = subprocess.run(
+        [sys.executable, "-c", _RUAMEL_ONLY_SCRIPT, str(FACTORY_ROOT)],
+        capture_output=True, text=True, cwd=str(FACTORY_ROOT),
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "ruamel-only-ok" in proc.stdout
 
 
 def test_list_templates_payload_includes_catalog_summary() -> None:

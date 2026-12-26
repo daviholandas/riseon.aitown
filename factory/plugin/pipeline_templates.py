@@ -9,8 +9,6 @@ import re
 from pathlib import Path
 from typing import Any
 
-import yaml
-
 TEMPLATES_DIR = Path(__file__).resolve().parent / "pipeline_templates" / "woodpecker"
 _ECOSYSTEM_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
 _IMAGE_RE = re.compile(r"^\s*image:\s*(\S+)\s*$", re.MULTILINE)
@@ -42,11 +40,29 @@ def _extract_images(content: str) -> list[str]:
     return sorted({match.group(1) for match in _IMAGE_RE.finditer(content)})
 
 
+def _load_yaml(text: str) -> Any:
+    """Parse YAML with PyYAML when importable, otherwise with `ruamel.yaml`.
+
+    Hermes' own Python environment ships `ruamel.yaml` only, and `boards`/`tools`/`control_panel` import this
+    module eagerly: a top-level `import yaml` makes the whole `aitown-governance` plugin fail to load, so every
+    `factory_*` tool (including `factory_pipeline_template`, `factory_ci_status` and `factory_dispatch_control`)
+    disappears from the runtime. Never import PyYAML at module level here.
+    """
+    try:
+        import yaml  # type: ignore
+    except ImportError:
+        from ruamel.yaml import YAML  # type: ignore
+
+        return YAML(typ="safe", pure=True).load(text)
+    return yaml.safe_load(text)
+
+
 def load_catalog() -> dict[str, Any]:
     """Parse the bundled catalog; a missing or malformed file raises ValueError."""
+    raw = _read_template(_CATALOG_FILE)
     try:
-        catalog = yaml.safe_load(_read_template(_CATALOG_FILE))
-    except yaml.YAMLError as exc:
+        catalog = _load_yaml(raw)
+    except Exception as exc:  # malformed YAML from PyYAML or ruamel.yaml
         raise ValueError(f"invalid {_CATALOG_FILE}: {exc}") from exc
     if not isinstance(catalog, dict):
         raise ValueError(f"invalid {_CATALOG_FILE}: expected a mapping")
