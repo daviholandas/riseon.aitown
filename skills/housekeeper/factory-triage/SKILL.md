@@ -34,8 +34,14 @@ A PR carrying `.woodpecker/*.yaml` that returns `checks: []` means the repositor
 
 The Hub bot polls open defects and containers (read-only, every `2m` by default) and alerts once per new defect or stopped container. With `/autowork on` it also starts one PR-only `/work` for an eligible new defect, so a `housekeeper/*` branch or PR may already exist for the card: check before opening another. Cards with `Responsável: operator`, `Categoria: needs_credential`, or without either line are never auto-started.
 
+## Release Delivery and Tiers
+
+After a PR is merged, the Hub bot delivers `origin/main` by itself (`/autoapply`, on by default on the Hub): Tiers 0/A/B/C auto-apply, and Tier D automatically sends the 1-tap Approver Bot prompt. Each commit is handled once, so a merged but undelivered change may already have been denied, expired or failed: check `/apply` before assuming the watcher will retry.
+- **Tier D (1 tap):** includes all `spoke/**` except `spoke/tests/*`, plus `internal/secrets/*` and `cmd/aitown/secrets_*.go`. Spoke changes are published through GitOps and Argo CD is hard refreshed immediately.
+- **Tier E (workstation only):** `secrets/*` except `examples/`, `.sops.yaml`, Headscale config/ACL, `hub/credential-gateway/routes.yaml`, `terraform/*`, `bootstrap/*`, host Ansible, unallowlisted `hub/*` and unrecognized paths.
+
 ## Triage Checklist
 
 1. Correlate the defect card (`last_failure_error` + recent comments) with the failing container logs.
 2. Check if the root cause is a **repository bug** (code/config fix -> `factory-fix-and-verify`) or a **live operational incident** (stopped container, missing image, disk full -> `hub-incident-recovery`).
-3. Narrow down to the minimal root-cause file(s) before editing anything; avoid sweeping refactors.
+3. Narrow down to the minimal root-cause file(s) before editing anything; avoid sweeping refactors. Do not add cosmetic or unrelated comment edits to Tier E files unless the fix strictly requires them: one such line blocks delivery of the whole release.

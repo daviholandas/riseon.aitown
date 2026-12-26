@@ -436,3 +436,284 @@ func TestBotStateLoadIsBackwardCompatible(t *testing.T) {
 		t.Fatalf("saved state: %+v", st)
 	}
 }
+
+// releaseHarness wires the three apply handlers to a scripted plan.
+type releaseHarness struct {
+	*watchHarness
+	plan     ApplyPlan // guarded by mu
+	planErr  error     // guarded by mu
+	applied  []string  // guarded by mu
+	approved []string  // guarded by mu
+}
+
+var (
+	releaseRev = strings.Repeat("a1", 20)
+	currentRev = strings.Repeat("b2", 20)
+)
+
+func newReleaseHarness(t *testing.T, path string, autoApply bool) *releaseHarness {
+	t.Helper()
+	h := &releaseHarness{}
+	h.watchHarness = newWatchHarness(t, func(c *BotConfig) {
+		c.AutoWorkStatePath, c.AutoApply = path, autoApply
+		c.Handlers.ApplyPlan = func(context.Context) (ApplyPlan, error) {
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			return h.plan, h.planErr
+		}
+		record := func(list *[]string) func(context.Context, string) (ApplyPlan, error) {
+			return func(_ context.Context, short string) (ApplyPlan, error) {
+				h.mu.Lock()
+				defer h.mu.Unlock()
+				*list = append(*list, short)
+				return ApplyPlan{Status: "applied", TargetRevision: releaseRev, HealthOK: true}, nil
+			}
+		}
+		c.Handlers.ApplyExec = record(&h.applied)
+		c.Handlers.ApplyWithApproval = record(&h.approved)
+	})
+	return h
+}
+
+func (h *releaseHarness) setPlan(status string, mutate func(*ApplyPlan)) {
+	p := ApplyPlan{Status: status, CurrentRevision: currentRev, TargetRevision: releaseRev}
+	if mutate != nil {
+		mutate(&p)
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.plan = p
+}
+
+// run ticks once, joins any started job and returns what was sent and called.
+func (h *releaseHarness) run() (out string, buttons []string, n int, applied, approved string) {
+	h.tick()
+	h.bot.wg.Wait()
+	out, buttons, n = h.drain()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return out, buttons, n, strings.Join(h.applied, ","), strings.Join(h.approved, ",")
+}
+
+func savedState(t *testing.T, path string) autoWorkState {
+	t.Helper()
+	info, err := os.Stat(path)
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("state file mode: %v err=%v", info, err)
+	}
+	return loadAutoWorkState(path)
+}
+
+func TestBotReleaseWatchAutoApply(t *testing.T) {
+	short := shortSHA(releaseRev)
+	path := filepath.Join(t.TempDir(), "autowork.json")
+	first := newReleaseHarness(t, path, true)
+	first.setPlan("planned", nil)
+	if _, _, _, applied, approved := first.run(); applied != short || approved != "" {
+		t.Fatalf("applied=%q approved=%q", applied, approved)
+	}
+	if st := savedState(t, path); st.HandledReleaseRev != releaseRev || st.AutoApply != nil || st.Enabled != nil {
+		t.Fatalf("saved state: %+v", st)
+	}
+	if _, _, n, applied, _ := first.run(); n != 0 || applied != short {
+		t.Fatalf("repeat tick: n=%d applied=%q", n, applied)
+	}
+
+	second := newReleaseHarness(t, path, true)
+	second.setPlan("planned", nil)
+	if out, _, n, applied, _ := second.run(); n != 0 || applied != "" {
+		t.Fatalf("restart re-applied: n=%d applied=%q %s", n, applied, out)
+	}
+}
+
+func TestBotReleaseWatchAutoApplyOffAlerts(t *testing.T) {
+	short := shortSHA(releaseRev)
+	for _, tc := range []struct {
+		name, button string
+		tierD        bool
+	}{
+		{"tiers 0ABC", "hk:act:apply:" + short, false},
+		{"tier D", "hk:act:apply-d:" + short, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newReleaseHarness(t, "", false)
+			h.setPlan("planned", func(p *ApplyPlan) { p.RequiresOperatorApproval = tc.tierD })
+			out, buttons, n, applied, approved := h.run()
+			if n != 1 || applied != "" || approved != "" || !strings.Contains(out, short) {
+				t.Fatalf("n=%d applied=%q approved=%q %s", n, applied, approved, out)
+			}
+			want := tc.button + " hk:v:apply:plan hk:act:autoapply:on"
+			if got := strings.Join(buttons, " "); got != want {
+				t.Fatalf("buttons %q, want %q", got, want)
+			}
+			if _, _, n, _, _ := h.run(); n != 0 {
+				t.Fatalf("alerted twice: n=%d", n)
+			}
+		})
+	}
+}
+
+func TestBotReleaseWatchTierDWaitsForCI(t *testing.T) {
+	short := shortSHA(releaseRev)
+	path := filepath.Join(t.TempDir(), "autowork.json")
+	first := newReleaseHarness(t, path, true)
+	first.setPlan("waiting_ci", func(p *ApplyPlan) { p.RequiresOperatorApproval = true })
+	if out, _, n, applied, approved := first.run(); n != 0 || applied+approved != "" {
+		t.Fatalf("waiting_ci must be silent: n=%d %s", n, out)
+	}
+	if rev := first.bot.getHandledReleaseRev(); rev != "" {
+		t.Fatalf("waiting_ci marked %q handled", rev)
+	}
+	first.setPlan("planned", func(p *ApplyPlan) { p.RequiresOperatorApproval = true })
+	if out, _, _, applied, approved := first.run(); approved != short || applied != "" || !strings.Contains(out, "bot aprovador") {
+		t.Fatalf("applied=%q approved=%q %s", applied, approved, out)
+	}
+	if st := savedState(t, path); st.HandledReleaseRev != releaseRev {
+		t.Fatalf("saved state: %+v", st)
+	}
+
+	second := newReleaseHarness(t, path, true)
+	second.setPlan("planned", func(p *ApplyPlan) { p.RequiresOperatorApproval = true })
+	if out, _, n, _, approved := second.run(); n != 0 || approved != "" {
+		t.Fatalf("restart re-prompted: n=%d approved=%q %s", n, approved, out)
+	}
+}
+
+func TestBotReleaseWatchBlockedAlertsOnce(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "autowork.json")
+	h := newReleaseHarness(t, path, true)
+	h.setPlan("blocked", func(p *ApplyPlan) {
+		p.BlockedFiles = []string{"terraform/main.tf"}
+		for i := range 11 {
+			p.BlockedFiles = append(p.BlockedFiles, fmt.Sprintf("bootstrap/f%02d", i))
+		}
+	})
+	out, buttons, n, applied, approved := h.run()
+	if n != 1 || applied+approved != "" || !strings.Contains(out, "terraform/main.tf") ||
+		!strings.Contains(out, "bootstrap/f08") || strings.Contains(out, "bootstrap/f09") || !strings.Contains(out, "e mais 2") {
+		t.Fatalf("n=%d %s", n, out)
+	}
+	if strings.Join(buttons, " ") != "hk:v:apply:plan" {
+		t.Fatalf("buttons: %v", buttons)
+	}
+	if st := savedState(t, path); st.HandledReleaseRev != releaseRev {
+		t.Fatalf("saved state: %+v", st)
+	}
+	if _, _, n, _, _ := h.run(); n != 0 {
+		t.Fatalf("alerted twice: n=%d", n)
+	}
+}
+
+func TestBotReleaseWatchUpToDateClearsHandled(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "autowork.json")
+	if err := os.WriteFile(path, []byte(`{"handled_release_rev":"`+releaseRev+`"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h := newReleaseHarness(t, path, true)
+	h.setPlan("up-to-date", func(p *ApplyPlan) { p.CurrentRevision = releaseRev })
+	if _, _, n, applied, approved := h.run(); n != 0 || applied+approved != "" {
+		t.Fatalf("up-to-date acted: n=%d", n)
+	}
+	if st := savedState(t, path); st.HandledReleaseRev != "" {
+		t.Fatalf("not cleared: %+v", st)
+	}
+}
+
+func TestBotReleaseWatchDeferredAndRetried(t *testing.T) {
+	h := newReleaseHarness(t, "", true)
+	for _, status := range []string{"cooldown", "approval_required"} {
+		h.setPlan(status, nil)
+		if _, _, n, applied, _ := h.run(); n != 0 || applied != "" || h.bot.getHandledReleaseRev() != "" {
+			t.Fatalf("%s must not consume the commit: n=%d applied=%q", status, n, applied)
+		}
+	}
+	h.setPlan("planned", nil)
+	h.mu.Lock()
+	h.planErr = errors.New("socket down")
+	h.mu.Unlock()
+	if _, _, n, applied, _ := h.run(); n != 0 || applied != "" {
+		t.Fatalf("plan error: n=%d applied=%q", n, applied)
+	}
+
+	// A failed defect read must not block the release check.
+	h.mu.Lock()
+	h.planErr, h.defectsErr = nil, errors.New("inspector down")
+	h.mu.Unlock()
+
+	// An active job defers the release to a later tick.
+	h.bot.startWork(context.Background(), WorkRequest{Problem: "busy"})
+	h.drain()
+	h.tick()
+	if rev := h.bot.getHandledReleaseRev(); rev != "" {
+		t.Fatalf("busy bot consumed %q", rev)
+	}
+	h.finishJobs()
+	h.drain()
+	if _, _, _, applied, _ := h.run(); applied != shortSHA(releaseRev) {
+		t.Fatalf("applied=%q", applied)
+	}
+}
+
+func TestBotAutoApplyCommandAndCallbacks(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "autowork.json")
+	h := newReleaseHarness(t, path, true)
+	ctx := context.Background()
+	send := func(text string) string {
+		h.bot.handleMessage(ctx, &tgMessage{Text: text})
+		out, _, _ := h.drain()
+		return out
+	}
+
+	if out := send("/autoapply"); !strings.Contains(out, "Auto-apply: ON") {
+		t.Fatalf("default status: %s", out)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("status must not write state: %v", err)
+	}
+	if out := send("/autoapply off"); !strings.Contains(out, "Auto-apply: OFF") || h.bot.isAutoApplyEnabled() {
+		t.Fatalf("off: %s", out)
+	}
+	if st := savedState(t, path); st.AutoApply == nil || *st.AutoApply || st.Enabled != nil {
+		t.Fatalf("saved state: %+v", st)
+	}
+	if newReleaseHarness(t, path, true).bot.isAutoApplyEnabled() {
+		t.Fatal("persisted OFF must win over the configured default")
+	}
+	if out := send("/autoapply maybe"); !strings.Contains(out, "Uso:") || h.bot.isAutoApplyEnabled() {
+		t.Fatalf("invalid arg must not change state: %s", out)
+	}
+	if out := send("/autoapply on"); !strings.Contains(out, "Auto-apply: ON") {
+		t.Fatalf("on: %s", out)
+	}
+	for _, mode := range []string{"off", "on"} {
+		h.bot.handleCallback(ctx, &tgCallbackQuery{ID: "c", Data: "hk:act:autoapply:" + mode, Message: &tgMessage{MessageID: 1}})
+		restarted := newReleaseHarness(t, path, mode != "on")
+		if restarted.bot.isAutoApplyEnabled() != (mode == "on") {
+			t.Fatalf("callback %s was not persisted", mode)
+		}
+	}
+	if out := send("/help"); !strings.Contains(out, "/autoapply") {
+		t.Fatalf("help: %s", out)
+	}
+	if out := send("/start"); !strings.Contains(out, "Auto-apply: ON") {
+		t.Fatalf("home: %s", out)
+	}
+}
+
+func TestBotReleaseStateIsBackwardCompatible(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "autowork.json")
+	for _, content := range []string{
+		`{"enabled":true,"seen_defects":["d_1"]}`,
+		`{"enabled":true,"seen_defects":["d_1"],"handled_release_rev":"not-a-sha"}`,
+		`{"enabled":true,"seen_defects":["d_1"],"handled_release_rev":"` + strings.ToUpper(releaseRev) + `"}`,
+	} {
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		h := newReleaseHarness(t, path, true)
+		if !h.bot.isAutoWorkEnabled() || !h.bot.isAutoApplyEnabled() || h.bot.getHandledReleaseRev() != "" || !h.bot.seenDefects["d_1"] {
+			t.Fatalf("%s: autowork=%t autoapply=%t handled=%q", content,
+				h.bot.isAutoWorkEnabled(), h.bot.isAutoApplyEnabled(), h.bot.getHandledReleaseRev())
+		}
+	}
+}

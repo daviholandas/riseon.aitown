@@ -122,12 +122,13 @@ After reviewing and merging a PR to `main`, apply it on the Hub without touching
 |---|---|---|
 | **A — Factory runtime** | `factory/*` (except `tests/`, `evals/`, `housekeeper-omp.yaml`) | Sync `/opt/aitown`, recreate `hermes-bootstrap` (wait for exit 0), recreate `hermes`, run `install_profiles.py check`. |
 | **B — Hub bind configs** | `hub/sandbox/egress-allowlist.yaml`, `hub/hermes/egress-allowlist.yaml`, `hub/caddy/Caddyfile`, `hub/monitoring/vmagent-scrape.yml`, `hub/komodo/resources.toml` | Sync `/opt/aitown`, recreate only the affected service(s). |
-| **C — Hub ops / CLI** | `cmd/aitown/*`, `skills/*`, `ansible/roles/hub_ops/*`, `internal/*` (excluding image packages) | Sync `/opt/aitown`, run `ansible-playbook --tags hub_ops`, schedule delayed bot restart (~3s). |
+| **C — Hub ops / CLI** | `cmd/aitown/*`, `skills/*`, `ansible/roles/hub_ops/*`, `internal/*` (excluding image packages and secrets code) | Sync `/opt/aitown`, run `ansible-playbook --tags hub_ops`, schedule delayed bot restart (~3s). |
 | **0 — Sync-only** | `docs/*`, `factory/tests/*`, `factory/evals/*`, `factory/config/housekeeper-omp.yaml`, `tests/*`, `.github/*`, `scripts/*`, `templates/*`, `secrets/examples/*`, `spoke/tests/*`, root config/doc files | Sync `/opt/aitown`, zero container restarts. |
 | **D — Images / toolchains** (operator only) | `hub/images/*`, `cmd/{sandbox-broker,sandbox-egress-proxy,credential-gateway}/*`, `internal/{sandboxbroker,egressproxy,credgateway}/*`, `hub/sandbox/mise.toml`, `go.mod`, `go.sum` | `aitown setup hub-images-sync` (or `waiting_ci`), `make hub-images-pull`, `docker compose up -d`; `mise.toml` and `sandbox-base` also run `hub-toolchains-sync` and reprobe capabilities. |
 | **D — Compose / lockfiles** (operator only) | `hub/compose.yaml`, `hub/.env.example`, `security/images.lock.yaml`, `security/artifacts.lock.yaml` | `make hub-images-pull`, `docker compose up -d`; `artifacts.lock.yaml` also converges `hub_ops`. |
-| **D — Spoke GitOps** (operator only) | other `spoke/*` | `aitown gitops publish` with `gitops.env`, then `spoke-health`. |
-| **E — Workstation only** | `secrets/*` (except `secrets/examples/*`), `.sops.yaml`, `internal/secrets/*`, `cmd/aitown/secrets_*.go`, `hub/headscale/{config.yaml.tmpl,acl.hujson}`, `hub/credential-gateway/routes.yaml`, `spoke/admission/*`, `spoke/policies/{rbac,psa}*`, `spoke/clusters/main/{projects/*,root-application.yaml}`, `terraform/*`, `bootstrap/*`, `ansible/{hub,spoke}.yml`, `ansible/group_vars/*`, `ansible/roles/{base,nftables,tailscale,docker_gvisor,k3s,spoke_ops}/*`, any unrecognized path | **Blocked** everywhere. |
+| **D — Spoke GitOps** (operator only) | all `spoke/*` except `spoke/tests/*` | `aitown gitops publish` with `gitops.env`, immediate Argo CD hard refresh (best effort, needs `spoke-ops.env`), then `spoke-health`. |
+| **D — Secrets code** (operator only) | `internal/secrets/*`, `cmd/aitown/secrets_*.go` | Sync `/opt/aitown`, run `ansible-playbook --tags hub_ops` (rebuilds the Hub CLI), schedule delayed bot restart. |
+| **E — Workstation only** | `secrets/*` (except `secrets/examples/*`), `.sops.yaml`, `hub/headscale/{config.yaml.tmpl,acl.hujson}`, `hub/credential-gateway/routes.yaml`, other unallowlisted `hub/*`, `terraform/*`, `bootstrap/*`, `ansible/{hub,spoke}.yml`, `ansible/group_vars/*`, `ansible/roles/{base,nftables,tailscale,docker_gvisor,k3s,spoke_ops}/*`, any unrecognized path | **Blocked** everywhere. |
 
 Before any Tier D mutation the applier extracts the target commit and requires `aitown security audit --static` to pass on it. A failed rollout keeps the previous `/opt/aitown/.aitown-revision`, so `apply` can be retried.
 
@@ -143,7 +144,7 @@ Optional. Without it, Tier D is applied from the workstation or over SSH.
 
 1. Create a third bot with `@BotFather`, used only to approve (never the Hermes or Housekeeper bot), and send it `/start`.
 2. Encrypt `secrets/hub-apply-approver.sops.yaml` from `secrets/examples/hub-apply-approver.example.yaml` (`APPROVER_TELEGRAM_BOT_TOKEN`, `APPROVER_TELEGRAM_CHAT_ID`, `APPROVER_TELEGRAM_ALLOWED_USERS`) and run `aitown secrets apply`. It lands in `/opt/aitown/hub/housekeeper/approver.env` (`0600 root:root`) and is never a `LoadCredential`.
-3. In the Housekeeper bot, send `/apply` and tap **Aprovar Faixa D**.
+3. With auto-apply on, the request is sent by itself after a Tier D merge. Otherwise tap **Aprovar Faixa D** on the release alert, or send `/apply` in the Housekeeper bot and tap it.
 4. The approver bot shows the commit, its subject and the Tier D files. Tap **Autorizar** or **Recusar** within 2 minutes; the Housekeeper bot reports the result.
 
 The applier (root) sends the message and polls `getUpdates` itself for the length of that request, so there is no extra daemon. The buttons carry a single-use 96-bit nonce that is never stored or printed. Only the listed user IDs in that chat count, at most one request per 60s is sent, and the approval covers only the commit shown: if `origin/main` moved, nothing is applied. Tier E stays blocked, and a configured token equal to the Housekeeper's is refused. The rollout runs inside the apply socket unit (`ProtectHome=yes`), so images in a private registry need the workstation path.
@@ -165,6 +166,23 @@ Safety limits, also with Auto-work on:
 - At most one job at a time (`/work` or `/apply`). Defects first seen while a job runs, and extra ones found in the same tick, are alerted but **not queued**: start them with the button or `/work <id>`.
 - `/autowork off` does not stop a running job; use `/cancel`.
 
+## Proactive Post-Merge Delivery and `/autoapply`
+
+On every watcher tick (same interval as the defect watch; a failed defect read does not stop it) the bot asks the applier for the plan of `origin/main`, so a merge is delivered without you running anything.
+
+| Plan | Auto-apply ON | Auto-apply OFF |
+|---|---|---|
+| Tiers 0/A/B/C | Applies it and reports the result | One alert with `🚀 Aplicar agora`, `📋 Ver plano` and the toggle |
+| Tier D | Sends the 1-tap prompt to the [approver bot](#phone-approval-for-tier-d) | One alert with `🔐 Aprovar Faixa D`, `📋 Ver plano` and the toggle |
+| Tier E (`blocked`) | One alert listing up to 10 blocked files | Same |
+| `waiting_ci` | Silent; checked again on the next tick | Same |
+
+`/autoapply on|off|status` (or the inline button) changes the mode. With `--local` (the Hub service) it is **on** by default; `--auto-apply=false` or `AITOWN_HOUSEKEEPER_AUTO_APPLY=0|false` changes the initial state (`1|true` turns it on elsewhere; any other value is an error). The toggle is saved in `autowork.json` (`0600`) and the saved value wins over the flag and variable.
+
+- **Once per commit:** `handled_release_rev` is saved in `autowork.json` before anything is applied, requested or alerted, so restarts, refusals, expirations and failures never loop. To retry the same commit, use `/apply`. Turning auto-apply on does not revisit a commit already alerted: use its button. The record is cleared once the Hub is up to date.
+- **One job at a time:** while a `/work` or `/apply` runs, the release waits for a later tick.
+- A Tier D prompt needs the approver bot; without it the result is `approval_required` and you apply from the workstation.
+
 ## CLI ↔ Telegram Bot Parity
 
 Sending `/start` (or plain text) opens an interactive panel with inline buttons (`callback_query`) matching the Factory bot template.
@@ -183,6 +201,7 @@ Sending `/start` (or plain text) opens an interactive panel with inline buttons 
 | `aitown housekeeper logs <aitown-container> [--tail 80] [--local]` | *(CLI / omp tool)* | Returns redacted trailing logs (1–200 lines) for one managed container. |
 | `aitown housekeeper work [defect-id] [--problem "..."] [--auto] [--model <m>] [--local]` | `/work [defect-id \| --problem <desc> \| <text>] [--model <m>]` | From workstation, delegates over SSH to Hub `aitown-hk`; bot always runs `omp -p --no-session` inside an ephemeral git worktree. |
 | `aitown housekeeper apply [--dry-run\|--plan] [--local]` | `/apply [plan\|--yes]` | Plans or applies merged `origin/main` changes on the Hub (Tiers 0/A/B/C; Tier D operator only, from the workstation; Tier E blocked). Telegram `/apply` shows the plan with a 2-step confirmation button, replaced for Tier D by the approval button. |
+| `aitown housekeeper bot [--auto-apply]` | `/autoapply [on\|off\|status]` | Toggles proactive delivery of merged releases (default ON with `--local`). |
 | `aitown housekeeper bot [--watch-interval 2m] [--auto-work]` | `/autowork [on\|off\|status]` | Toggles the automatic PR-only `/work` for new eligible defects. |
 | *(job control)* | `/cancel` | Cancels an active `/work` execution cleanly. |
 | `aitown housekeeper notify --event start\|problem\|solution\|pr --title "<t>" [--body "<b>"] [--pr <url>] [--dry-run]` | `/notify <event> <title> [\| <body> [\| <pr_url>]]` or flag style | Redacts secrets and escapes HTML before sending. |

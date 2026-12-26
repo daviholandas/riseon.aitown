@@ -64,7 +64,8 @@ type ApplyPlan struct {
 }
 
 // ApplyClassification mirrors classify_file in `aitown-hk-apply`: Tiers 0/A/B/C (sockets and operator),
-// Tier D (operator only) and Tier E (BlockedFiles, workstation only).
+// Tier D (operator only; includes Spoke GitOps and secrets code) and Tier E (BlockedFiles, workstation only:
+// secret material, Headscale config/ACL, gateway routes, host lockout and unknown paths).
 type ApplyClassification struct {
 	FactoryChanged    bool
 	HubConfigServices []string
@@ -131,14 +132,18 @@ func isTierESecrets(f string) bool {
 	}
 	switch f {
 	case ".sops.yaml", "hub/headscale/config.yaml.tmpl", "hub/headscale/acl.hujson",
-		"hub/credential-gateway/routes.yaml", "spoke/clusters/main/root-application.yaml":
+		"hub/credential-gateway/routes.yaml":
 		return true
 	}
+	return strings.HasPrefix(f, "secrets/")
+}
+
+// isSecretsCode matches the secrets-handling Go code: Tier D, and it ships in the Hub CLI.
+func isSecretsCode(f string) bool {
 	if strings.HasPrefix(f, "cmd/aitown/secrets_") && strings.HasSuffix(f, ".go") {
 		return true
 	}
-	return hasAnyPrefix(f, "secrets/", "internal/secrets/", "spoke/admission/", "spoke/policies/rbac",
-		"spoke/policies/psa", "spoke/clusters/main/projects/")
+	return strings.HasPrefix(f, "internal/secrets/")
 }
 
 func isTierEHost(f string) bool {
@@ -192,6 +197,9 @@ func ClassifyApplyFiles(files []string) ApplyClassification {
 				out.ArtifactsLockChanged = true
 				out.HubOpsChanged = true
 			}
+		case isSecretsCode(f):
+			tierD(f)
+			out.HubOpsChanged = true
 		case strings.HasPrefix(f, "spoke/"):
 			tierD(f)
 			out.SpokeGitOpsChanged = true
