@@ -503,3 +503,27 @@ def test_meso_loop_empty_checks_stay_pending_when_woodpecker_not_known_inactive(
     assert len(res["pending"]) == 1
     assert res["escalated"] == []
     assert card["status"] == "ready"
+
+
+def test_sanitize_ci_failure_summary_formats_and_redacts_failed_steps():
+    gh_secret = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6"
+    sk_secret = "sk-" + "proj-A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
+    summary = meso_loop.sanitize_ci_failure_summary({
+        "failing": ["woodpecker/#2"],
+        "failed_steps": [
+            {
+                "workflow": "ci",
+                "step": "git",
+                "state": "failure",
+                "exit_code": 1,
+                "error": f"clone denied {gh_secret}",
+                "log_tail": f"OPENAI={sk_secret}\nPermission denied",
+            }
+        ],
+    })
+    assert "Jobs com falha: woodpecker/#2" in summary
+    assert "- ci/git (exit=1): clone denied [REDACTED:github_token]" in summary
+    assert "Permission denied" in summary
+    assert gh_secret not in summary
+    assert sk_secret not in summary
+    assert "[REDACTED:openai_key]" in summary

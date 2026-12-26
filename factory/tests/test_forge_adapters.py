@@ -1,6 +1,8 @@
 """Unit tests for pluggable Forge adapters (`ForgejoClient` + Woodpecker CI & `GitHubClient`)."""
 from __future__ import annotations
 
+import base64
+import json
 import sys
 from pathlib import Path
 
@@ -283,3 +285,145 @@ def test_github_client_pr_info_and_ci_status_expose_merge_fields(monkeypatch):
         assert data["draft"] is True
     assert info["provider"] == "github"
     assert info["head_sha"] == head_sha
+
+
+def test_forgejo_client_ci_status_decodes_redacts_woodpecker_logs_and_includes_workflows():
+    head_sha = "1234abcd" * 5
+    gh_secret = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6"
+    sk_secret = "sk-" + "proj-A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
+    log_lines = [f"line-{i}" for i in range(1, 75)]
+    log_lines[-2] = f"GH={gh_secret}"
+    log_lines[-1] = f"OPENAI={sk_secret} boom"
+    b64_chunk = base64.b64encode(("\n".join(log_lines) + "\n").encode("utf-8")).decode("ascii")
+    log_calls: list[str] = []
+
+    def requester(method, url, headers):
+        if url.endswith(f"/commits/{head_sha}/statuses"):
+            return 200, []
+        if url.endswith("/api/repos/lookup/example-org/app"):
+            return 200, {"id": 3}
+        if url.endswith("/api/repos/3/pipelines?perPage=20"):
+            return 200, [
+                {"number": 9, "commit": head_sha, "status": "failure", "event": "pull_request", "started": 1700000100, "finished": 1700000120},
+                {"number": 8, "commit": head_sha, "status": "success", "event": "pull_request", "started": 1700000000, "finished": 1700000010},
+            ]
+        if url.endswith("/api/repos/3/pipelines/9"):
+            return 200, {
+                "workflows": [
+                    {
+                        "name": "ci",
+                        "state": "failure",
+                        "children": [
+                            {"id": 101, "name": "clone", "state": "failure", "exit_code": 1, "error": f"bad token {gh_secret}"},
+                            {"id": 102, "name": "test", "state": "skipped", "exit_code": 0},
+                        ],
+                    }
+                ]
+            }
+        if url.endswith("/api/repos/3/pipelines/8"):
+            return 200, {
+                "workflows": [
+                    {
+                        "name": "security",
+                        "state": "success",
+                        "children": [{"id": 201, "name": "gitleaks", "state": "success", "exit_code": 0}],
+                    }
+                ]
+            }
+        if url.endswith("/api/repos/3/logs/9/101"):
+            log_calls.append(url)
+            return 200, [
+                {"data": None, "type": 1},
+                {"data": "!!!not-base64!!!"},
+                {"data": b64_chunk},
+                {"data": None, "type": 2},
+            ]
+        raise AssertionError(f"unexpected URL requested: {method} {url}")
+
+    client = _forgejo(requester)
+    default_ci = client.ci_status("example-org/app", head_sha)
+    assert default_ci["failing"] == ["woodpecker/#9"]
+    p9 = next(c for c in default_ci["checks"] if c["name"] == "woodpecker/#9")
+    assert p9["started"] == 1700000100
+    assert p9["finished"] == 1700000120
+    assert p9["workflows"][0]["name"] == "ci"
+    assert "workflows" not in next(c for c in default_ci["checks"] if c["name"] == "woodpecker/#8")
+    assert len(default_ci["failed_steps"]) == 1
+    fs = default_ci["failed_steps"][0]
+    assert (fs["pipeline"], fs["workflow"], fs["step"], fs["exit_code"]) == (9, "ci", "clone", 1)
+    assert gh_secret not in fs["error"]
+    assert "[REDACTED:github_token]" in fs["error"]
+    assert gh_secret not in fs["log_tail"]
+    assert sk_secret not in fs["log_tail"]
+    assert "[REDACTED:github_token]" in fs["log_tail"]
+    assert "[REDACTED:openai_key]" in fs["log_tail"]
+    assert len(fs["log_tail"].splitlines()) == 25
+
+    verbose_ci = client.ci_status("example-org/app", head_sha, include_logs=True)
+    p8 = next(c for c in verbose_ci["checks"] if c["name"] == "woodpecker/#8")
+    assert p8["workflows"][0]["steps"][0]["name"] == "gitleaks"
+    assert len(verbose_ci["failed_steps"][0]["log_tail"].splitlines()) == 60
+    assert len(log_calls) == 2
+
+
+def test_tools_factory_ci_status_forwards_include_logs(monkeypatch):
+    from plugin import tools as factory_tools
+
+    captured: dict = {}
+
+    def fake_ci_status(repo, ref, *, include_logs=False):
+        captured["repo"] = repo
+        captured["ref"] = ref
+        captured["include_logs"] = include_logs
+        return {"ok": True, "failed_steps": []}
+
+    monkeypatch.setattr(factory_tools.fp, "ci_status", fake_ci_status)
+    raw = factory_tools.factory_ci_status({"repo": "example-org/app", "ref": "12", "include_logs": True})
+    assert json.loads(raw) == {"ok": True, "failed_steps": []}
+    assert captured == {"repo": "example-org/app", "ref": "12", "include_logs": True}
+
+
+def test_github_client_ci_status_extracts_redacted_failed_steps(monkeypatch):
+    monkeypatch.setenv("AITOWN_GITHUB_READ_TOKEN", "github_pat_unit_test_123")
+    head_sha = "f00dbabe" * 5
+    gh_secret = "ghp_" + "Z9y8X7w6V5u4T3s2R1q0P9o8N7m6L5k4"
+
+    def requester(method, url, headers):
+        if url.endswith(f"/commits/{head_sha}/check-runs?per_page=100"):
+            return 200, {
+                "check_runs": [
+                    {
+                        "name": "build",
+                        "status": "completed",
+                        "conclusion": "failure",
+                        "html_url": "https://github.com/check/1",
+                        "output": {
+                            "title": "Build failed",
+                            "summary": "compile error",
+                            "text": ("x" * 2500) + f"\ntoken={gh_secret}",
+                        },
+                    },
+                    {
+                        "name": "lint",
+                        "status": "completed",
+                        "conclusion": "success",
+                        "html_url": "https://github.com/check/2",
+                        "output": {"title": "OK", "summary": "all good"},
+                    },
+                ]
+            }
+        if url.endswith(f"/commits/{head_sha}/status"):
+            return 200, {"statuses": []}
+        raise AssertionError(f"unexpected URL: {url}")
+
+    ci = GitHubClient(requester=requester).ci_status("example-org/app", head_sha, include_logs=True)
+    assert ci["failing"] == ["build"]
+    assert len(ci["failed_steps"]) == 1
+    fs = ci["failed_steps"][0]
+    assert fs["workflow"] == "build"
+    assert fs["step"] == "build"
+    assert fs["state"] == "failure"
+    assert gh_secret not in fs["log_tail"]
+    assert "[REDACTED:github_token]" in fs["log_tail"]
+    assert fs["log_tail"].startswith("...\n")
+    assert len(fs["log_tail"]) <= 2000

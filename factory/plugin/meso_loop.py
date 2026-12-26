@@ -205,6 +205,20 @@ def sanitize_ci_failure_summary(ci_result: Any, *, max_chars: int = MAX_CI_SUMMA
             val = ci_result.get(key)
             if isinstance(val, str) and val.strip():
                 parts.append(val.strip())
+        for fs in ci_result.get("failed_steps") or []:
+            if not isinstance(fs, dict):
+                continue
+            wf = str(fs.get("workflow") or "workflow")
+            step = str(fs.get("step") or "step")
+            exit_code = fs.get("exit_code")
+            label = f"exit={exit_code}" if exit_code is not None else str(fs.get("state") or "failure")
+            detail_bits: list[str] = []
+            if isinstance(fs.get("error"), str) and fs["error"].strip():
+                detail_bits.append(fs["error"].strip())
+            if isinstance(fs.get("log_tail"), str) and fs["log_tail"].strip():
+                detail_bits.append(fs["log_tail"].strip())
+            detail = " ".join(detail_bits)
+            parts.append(f"- {wf}/{step} ({label})" + (f": {detail}" if detail else ""))
         for item in ci_result.get("jobs") or ci_result.get("checks") or []:
             if not isinstance(item, dict):
                 continue
@@ -243,6 +257,7 @@ def _default_ci_checker(ctx: Any, repo: str, head_sha: str, *, pr_number: int | 
         "pending": list(res.get("pending") or []),
         "checks": list(res.get("checks") or []),
         "jobs": list(res.get("jobs") or []),
+        "failed_steps": list(res.get("failed_steps") or []),
         "summary": res.get("summary") or "",
     }
     if "woodpecker_active" in res:

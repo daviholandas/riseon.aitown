@@ -17,6 +17,13 @@ from pathlib import Path
 from .base import ForgeError, extract_valid_repos, valid_ref, valid_repo, http_json
 from .credentials import resolve_github_role_token
 
+try:
+    from ..guards import redact as _redact
+except ImportError:
+    from guards import redact as _redact  # type: ignore
+
+_MAX_CHECK_RUN_OUTPUT_CHARS = 2000
+
 _APP_TOKEN_CACHE: dict[str, object] = {"token": "", "expires_epoch": 0.0, "cache_key": ""}
 
 
@@ -306,7 +313,7 @@ class GitHubClient:
                     contexts.append(ctx_name)
         return contexts
 
-    def ci_status(self, repo: str, ref: str, *, token: str | None = None) -> dict:
+    def ci_status(self, repo: str, ref: str, *, token: str | None = None, include_logs: bool = False) -> dict:
         if not valid_repo(repo) or not valid_ref(ref):
             raise ForgeError("invalid repo or ref")
         _, token_source = resolve_github_token_with_source(token)
@@ -331,10 +338,36 @@ class GitHubClient:
         degraded_check_runs = False
         check_runs_error: str | None = None
         jobs_list: list[dict] = []
+        failed_steps: list[dict] = []
         try:
             runs = self._get(f"/repos/{repo}/commits/{q}/check-runs?per_page=100", token=token).get("check_runs", [])
             statuses = self._get(f"/repos/{repo}/commits/{q}/status", token=token).get("statuses", [])
             checks = [{"name": r["name"], "status": r["status"], "conclusion": r.get("conclusion"), "url": r.get("html_url")} for r in runs]
+            for r in runs:
+                conc = r.get("conclusion")
+                is_failing = r.get("status") == "completed" and conc not in ("success", "skipped", "neutral", None)
+                if not is_failing:
+                    continue
+                out = r.get("output") if isinstance(r.get("output"), dict) else {}
+                out_parts = [
+                    str(out.get(k)).strip()
+                    for k in ("title", "summary", "text")
+                    if isinstance(out.get(k), str) and out.get(k).strip()
+                ]
+                if not out_parts and not include_logs:
+                    continue
+                step_entry: dict = {
+                    "workflow": r["name"],
+                    "step": r["name"],
+                    "state": str(conc or "failure"),
+                    "exit_code": None,
+                }
+                if out_parts:
+                    redacted_out = _redact("\n".join(out_parts)).strip()
+                    if len(redacted_out) > _MAX_CHECK_RUN_OUTPUT_CHARS:
+                        redacted_out = "...\n" + redacted_out[-(_MAX_CHECK_RUN_OUTPUT_CHARS - 4):]
+                    step_entry["log_tail"] = redacted_out
+                failed_steps.append(step_entry)
             checks += [{"name": s["context"], "status": "completed", "conclusion": s["state"], "description": s.get("description")} for s in statuses]
         except ForgeError as exc:
             if "GitHub 403" not in str(exc):
@@ -413,6 +446,8 @@ class GitHubClient:
             result["missing_required"] = missing_required
         if jobs_list:
             result["jobs"] = jobs_list
+        if failed_steps:
+            result["failed_steps"] = failed_steps
         return result
 
     def list_open_prs(self, repo: str, *, author_filter=("renovate[bot]", "app/renovate", "dependabot[bot]"), limit: int = 30, token: str | None = None) -> list[dict]:

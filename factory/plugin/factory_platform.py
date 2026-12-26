@@ -174,9 +174,9 @@ def pr_files(repo: str, pr: int, *, token: str | None = None, provider: str | No
         raise PlatformError(str(exc)) from exc
 
 
-def ci_status(repo: str, ref: str, *, token: str | None = None, provider: str | None = None) -> dict:
+def ci_status(repo: str, ref: str, *, token: str | None = None, provider: str | None = None, include_logs: bool = False) -> dict:
     try:
-        return _select_client(provider).ci_status(repo, ref, token=token)
+        return _select_client(provider).ci_status(repo, ref, token=token, include_logs=include_logs)
     except ForgeError as exc:
         raise PlatformError(str(exc)) from exc
 
