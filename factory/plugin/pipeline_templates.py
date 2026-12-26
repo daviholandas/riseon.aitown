@@ -9,8 +9,6 @@ import re
 from pathlib import Path
 from typing import Any
 
-import yaml
-
 TEMPLATES_DIR = Path(__file__).resolve().parent / "pipeline_templates" / "woodpecker"
 _ECOSYSTEM_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
 _IMAGE_RE = re.compile(r"^\s*image:\s*(\S+)\s*$", re.MULTILINE)
@@ -42,12 +40,26 @@ def _extract_images(content: str) -> list[str]:
     return sorted({match.group(1) for match in _IMAGE_RE.finditer(content)})
 
 
+def _yaml_safe_load(text: str) -> Any:
+    try:
+        from ruamel.yaml import YAML
+        from ruamel.yaml.error import YAMLError
+    except ImportError:
+        import yaml  # type: ignore
+
+        try:
+            return yaml.safe_load(text)
+        except yaml.YAMLError as exc:
+            raise ValueError(f"invalid {_CATALOG_FILE}: {exc}") from exc
+    try:
+        return YAML(typ="safe", pure=True).load(text)
+    except YAMLError as exc:
+        raise ValueError(f"invalid {_CATALOG_FILE}: {exc}") from exc
+
+
 def load_catalog() -> dict[str, Any]:
     """Parse the bundled catalog; a missing or malformed file raises ValueError."""
-    try:
-        catalog = yaml.safe_load(_read_template(_CATALOG_FILE))
-    except yaml.YAMLError as exc:
-        raise ValueError(f"invalid {_CATALOG_FILE}: {exc}") from exc
+    catalog = _yaml_safe_load(_read_template(_CATALOG_FILE))
     if not isinstance(catalog, dict):
         raise ValueError(f"invalid {_CATALOG_FILE}: expected a mapping")
     return catalog

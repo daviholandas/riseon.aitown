@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -167,3 +169,52 @@ def test_list_templates_payload_includes_catalog_summary() -> None:
     assert "postgres_service_restricted" in summary["recipes"]
     assert summary["pinned_image_count"] > 0
     assert 'ecosystem="catalog"' in summary["usage"]
+
+
+def test_plugin_and_control_panel_import_without_pyyaml() -> None:
+    """Reproduce Hermes's compat finder blocking PyYAML (`import yaml`)."""
+    script = """
+import importlib.util
+import sys
+
+class _BlockPyYAML:
+    def find_spec(self, fullname, path, target=None):
+        if fullname == "yaml" or fullname.startswith("yaml."):
+            raise ModuleNotFoundError("No module named 'yaml'")
+        return None
+
+sys.meta_path.insert(0, _BlockPyYAML())
+sys.modules.pop("yaml", None)
+
+import plugin
+from plugin import pipeline_templates as pt
+
+cat = pt.load_catalog()
+assert isinstance(cat, dict)
+assert {"runtimes", "services", "recipes"} <= set(cat)
+assert pt.list_templates_payload()["catalog"]["pinned_image_count"] > 0
+assert pt.get_template_bundle("catalog")["ecosystem"] == "catalog"
+
+try:
+    pt._yaml_safe_load(":\\n  - [bad")
+except ValueError:
+    pass
+else:
+    raise AssertionError("expected ValueError for invalid YAML")
+
+api_path = "plugin/dashboard/plugin_api.py"
+spec = importlib.util.spec_from_file_location("hermes_dashboard_plugin_aitown_governance", api_path)
+assert spec is not None and spec.loader is not None
+mod = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = mod
+spec.loader.exec_module(mod)
+assert len(mod.router.routes) > 0
+"""
+    proc = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=str(FACTORY_ROOT),
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, f"stdout={proc.stdout}\nstderr={proc.stderr}"
