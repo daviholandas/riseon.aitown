@@ -1553,6 +1553,7 @@ func hkNotifyCommand() *cobra.Command {
 const (
 	envHousekeeperWatchInterval = "AITOWN_HOUSEKEEPER_WATCH_INTERVAL"
 	envHousekeeperAutoWork      = "AITOWN_HOUSEKEEPER_AUTO_WORK"
+	envHousekeeperAutoApply     = "AITOWN_HOUSEKEEPER_AUTO_APPLY"
 	defaultHubWatchInterval     = 2 * time.Minute
 )
 
@@ -1567,6 +1568,7 @@ func hkBotCommand() *cobra.Command {
 
 		watchInterval time.Duration
 		autoWork      bool
+		autoApplyFlag bool
 	)
 	c := &cobra.Command{
 		Use:   "bot",
@@ -1606,6 +1608,19 @@ func hkBotCommand() *cobra.Command {
 			if !cmd.Flags().Changed("auto-work") {
 				v := envValue(envHousekeeperAutoWork)
 				auto = v == "1" || strings.EqualFold(v, "true")
+			}
+			autoApply := autoApplyFlag
+			if !cmd.Flags().Changed("auto-apply") {
+				switch v := envValue(envHousekeeperAutoApply); strings.ToLower(v) {
+				case "":
+					autoApply = localMode
+				case "1", "true":
+					autoApply = true
+				case "0", "false":
+					autoApply = false
+				default:
+					return fmt.Errorf("invalid %s %q (use 1, true, 0 or false)", envHousekeeperAutoApply, v)
+				}
 			}
 
 			var (
@@ -1665,6 +1680,7 @@ func hkBotCommand() *cobra.Command {
 						"commands":            commands,
 						"watch_interval":      watch.String(),
 						"auto_work":           auto,
+						"auto_apply":          autoApply,
 					}
 					if ompErr == nil {
 						payload["omp_path"] = ompBin
@@ -1698,6 +1714,7 @@ func hkBotCommand() *cobra.Command {
 
 				WatchInterval:     watch,
 				AutoWork:          auto,
+				AutoApply:         autoApply,
 				AutoWorkStatePath: autoWorkStatePath,
 				Logf: func(format string, args ...any) {
 					fmt.Fprintf(cmd.ErrOrStderr(), format+"\n", args...)
@@ -1780,6 +1797,7 @@ func hkBotCommand() *cobra.Command {
 	c.Flags().BoolVar(&dryRun, "dry-run", false, "Validate credentials, allowlist, omp availability, and commands without polling")
 	c.Flags().DurationVar(&watchInterval, "watch-interval", 0, "Defect watch interval (0 disables; with --local defaults to "+envHousekeeperWatchInterval+" or 2m)")
 	c.Flags().BoolVar(&autoWork, "auto-work", false, "Initial /autowork state without a saved one (default from "+envHousekeeperAutoWork+")")
+	c.Flags().BoolVar(&autoApplyFlag, "auto-apply", false, "Initial /autoapply state without a saved one (with --local defaults to true unless --auto-apply=false or "+envHousekeeperAutoApply+"=0|false)")
 	return c
 }
 

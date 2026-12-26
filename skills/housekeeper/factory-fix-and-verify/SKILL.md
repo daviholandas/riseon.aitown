@@ -38,12 +38,20 @@ Run targeted checks first, then required suites:
 4. Documentation changes:
    - Keep `docs/en/` and `docs/pt-BR/` 1:1 synchronized (`diff -u <(cd docs/en && find . -type f | sort) <(cd docs/pt-BR && find . -type f | sort)`).
 
+## Keep Tier E Out of the Diff
+
+Never make cosmetic or unrelated comment edits in Tier E files unless the fix strictly requires them. A single Tier E path blocks the whole release, which then needs the workstation.
+
+## CI Covers the Spoke E2E
+
+GitHub Actions runs `spoke/tests/ci-psa-kind.sh` (job `spoke (CI path on kind)` of the `E2E` workflow) automatically on PRs that touch `spoke/**`. Once CI is green, do not ask the operator to run `kind` manually on a workstation.
+
 ## Mandatory Post-Merge Rollout Section in Every PR Body
 
-Include a **Post-Merge Rollout** section classifying every changed file:
-- **Tier A (`factory/**` except `tests/`, `evals/`, `housekeeper-omp.yaml`):** Operator runs `/apply` (Telegram) or `aitown housekeeper apply` after merge (`hermes-bootstrap` + `hermes` recreate + `install_profiles.py check`).
-- **Tier B (allowlisted bind-mounted `hub/` configs):** Operator runs `/apply` or `aitown housekeeper apply` (recreates only the affected service).
-- **Tier C (`cmd/aitown/`, `internal/` non-image packages, `skills/`, `ansible/roles/hub_ops/`):** Operator runs `/apply` or `aitown housekeeper apply` (converges `hub_ops` + schedules delayed bot restart).
-- **Tier D (Hub images and toolchains, `hub/compose.yaml`, `hub/.env.example`, lockfiles, `spoke/` except the Tier E paths and `spoke/tests/`):** Only the operator can release it: `aitown housekeeper apply` from the workstation, or the button root sends through the separate approver bot (started from `/apply`). Plain socket applies answer `approval_required`; `waiting_ci` means the signed images are not published yet.
-- **Tier E (`secrets/` except `examples/`, `.sops.yaml`, secrets code, Headscale config and ACL, gateway `routes.yaml`, Spoke admission/RBAC/PSA/projects/root application, `terraform/`, `bootstrap/`, host Ansible, unrecognized paths):** Blocked everywhere; state the exact workstation step.
+Include a **Post-Merge Rollout** section classifying every changed file. Delivery is proactive: after the merge the Hub bot picks up the release (`/autoapply`, default ON on the Hub), auto-applies Tiers 0/A/B/C and sends the 1-tap Approver Bot prompt for Tier D. `/apply` or `aitown housekeeper apply` are the manual path (when auto-apply is off, or to retry).
+- **Tier A (`factory/**` except `tests/`, `evals/`, `housekeeper-omp.yaml`):** Auto-applied (`hermes-bootstrap` + `hermes` recreate + `install_profiles.py check`).
+- **Tier B (allowlisted bind-mounted `hub/` configs):** Auto-applied (recreates only the affected service).
+- **Tier C (`cmd/aitown/`, `internal/` non-image packages, `skills/`, `ansible/roles/hub_ops/`, excluding secrets code):** Auto-applied (converges `hub_ops` + schedules delayed bot restart).
+- **Tier D (Hub images and toolchains, `hub/compose.yaml`, `hub/.env.example`, lockfiles, all `spoke/**` except `spoke/tests/`, `internal/secrets/`, `cmd/aitown/secrets_*.go`):** One operator tap in the Approver Bot (sent automatically), or `aitown housekeeper apply` from the workstation. Spoke changes are published through GitOps with an immediate Argo CD hard refresh. Plain socket applies answer `approval_required`; `waiting_ci` means the signed images are not published yet and the bot keeps waiting silently.
+- **Tier E (`secrets/` except `examples/`, `.sops.yaml`, Headscale config and ACL, gateway `routes.yaml`, `terraform/`, `bootstrap/`, host Ansible, unallowlisted `hub/`, unrecognized paths):** Blocked on the Hub; state the exact workstation step.
 - **Tier 0 (docs, `factory/tests/`, `factory/evals/`, `housekeeper-omp.yaml`, `secrets/examples/`, `spoke/tests/`, `CHANGELOG.md`):** Sync-only; zero container restarts.

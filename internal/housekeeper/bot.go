@@ -35,6 +35,8 @@ const (
 	sendTimeout          = 15 * time.Second
 	statusTimeout        = 45 * time.Second
 	defectsTimeout       = 30 * time.Second
+	releasePlanTimeout   = 30 * time.Second
+	maxReleaseFiles      = 10
 	maxStaleAge          = 2 * time.Minute
 	maxDefectList        = 20
 	maxDefectButtons     = 5
@@ -87,6 +89,7 @@ func BotMenuCommands() []BotMenuCommand {
 		{Command: "apply", Description: "Aplicar mudanças mergeadas de origin/main no Hub/Factory"},
 		{Command: "cancel", Description: "Cancelar execução /work em andamento"},
 		{Command: "autowork", Description: "Auto-correção PR-only de defeitos (on|off|status)"},
+		{Command: "autoapply", Description: "Aplicar releases mergeadas sozinho (on|off|status)"},
 		{Command: "notify", Description: "Enviar notificação redigida ao Telegram"},
 		{Command: "help", Description: "Mostrar comandos e exemplos de uso"},
 	}
@@ -120,13 +123,17 @@ type BotConfig struct {
 	WatchInterval time.Duration
 	// AutoWork is the initial /autowork state when AutoWorkStatePath holds no readable state.
 	AutoWork bool
-	// AutoWorkStatePath optionally persists the /autowork toggle as JSON (0600).
+	// AutoApply is the initial /autoapply state when AutoWorkStatePath holds no saved toggle.
+	AutoApply bool
+	// AutoWorkStatePath optionally persists the /autowork and /autoapply toggles as JSON (0600).
 	AutoWorkStatePath string
 }
 
 type autoWorkState struct {
-	Enabled     *bool    `json:"enabled"`
-	SeenDefects []string `json:"seen_defects,omitempty"`
+	Enabled           *bool    `json:"enabled"`
+	AutoApply         *bool    `json:"auto_apply,omitempty"`
+	SeenDefects       []string `json:"seen_defects,omitempty"`
+	HandledReleaseRev string   `json:"handled_release_rev,omitempty"`
 }
 
 type activeJob struct {
@@ -143,17 +150,21 @@ type Bot struct {
 	logf    func(format string, args ...any)
 	now     func() time.Time
 
-	mu            sync.Mutex
-	active        *activeJob
-	autoWork      bool // guarded by mu
-	autoWorkSaved bool // guarded by mu; the toggle came from the operator, not the flag/env default
-	wg            sync.WaitGroup
+	mu             sync.Mutex
+	active         *activeJob
+	autoWork       bool // guarded by mu
+	autoWorkSaved  bool // guarded by mu; the toggle came from the operator, not the flag/env default
+	autoApply      bool // guarded by mu
+	autoApplySaved bool // guarded by mu; same meaning as autoWorkSaved
+	wg             sync.WaitGroup
 
 	persistMu sync.Mutex // serializes writes to AutoWorkStatePath
 
 	watchMu     sync.Mutex
 	seenDefects map[string]bool // guarded by watchMu
 	seenStopped map[string]bool // guarded by watchMu
+	// handledReleaseRev is the origin/main commit already applied, prompted or alerted; guarded by watchMu.
+	handledReleaseRev string
 }
 
 // NewBot validates config fail-closed and constructs a ready Bot instance.
@@ -213,16 +224,27 @@ func NewBot(cfg BotConfig) (*Bot, error) {
 	if saved.Enabled != nil {
 		autoWork = *saved.Enabled
 	}
+	autoApply := cfg.AutoApply
+	if saved.AutoApply != nil {
+		autoApply = *saved.AutoApply
+	}
+	handledRev := strings.TrimSpace(saved.HandledReleaseRev)
+	if !applyRevRE.MatchString(handledRev) {
+		handledRev = ""
+	}
 	return &Bot{
-		cfg:           cfg,
-		apiBase:       base,
-		client:        client,
-		logf:          logf,
-		now:           now,
-		autoWork:      autoWork,
-		autoWorkSaved: saved.Enabled != nil,
-		seenDefects:   seenDefectSet(saved.SeenDefects),
-		seenStopped:   map[string]bool{},
+		cfg:               cfg,
+		apiBase:           base,
+		client:            client,
+		logf:              logf,
+		now:               now,
+		autoWork:          autoWork,
+		autoWorkSaved:     saved.Enabled != nil,
+		autoApply:         autoApply,
+		autoApplySaved:    saved.AutoApply != nil,
+		seenDefects:       seenDefectSet(saved.SeenDefects),
+		seenStopped:       map[string]bool{},
+		handledReleaseRev: handledRev,
 	}, nil
 }
 
@@ -681,7 +703,32 @@ func (b *Bot) setAutoWork(enabled bool) error {
 	return b.persistState()
 }
 
-// persistState atomically writes the toggle and the seen defect IDs. persistMu serializes writers;
+func (b *Bot) isAutoApplyEnabled() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.autoApply
+}
+
+func (b *Bot) setAutoApply(enabled bool) error {
+	b.mu.Lock()
+	b.autoApply, b.autoApplySaved = enabled, true
+	b.mu.Unlock()
+	return b.persistState()
+}
+
+func (b *Bot) getHandledReleaseRev() string {
+	b.watchMu.Lock()
+	defer b.watchMu.Unlock()
+	return b.handledReleaseRev
+}
+
+func (b *Bot) setHandledReleaseRev(rev string) {
+	b.watchMu.Lock()
+	defer b.watchMu.Unlock()
+	b.handledReleaseRev = rev
+}
+
+// persistState atomically writes the toggles, the seen defect IDs and the handled release. persistMu serializes writers;
 // mu and watchMu are only taken one at a time to snapshot.
 func (b *Bot) persistState() error {
 	b.persistMu.Lock()
@@ -693,13 +740,17 @@ func (b *Bot) persistState() error {
 
 	var st autoWorkState
 	b.mu.Lock()
-	// The toggle is saved only once the operator sets it, so the flag/env default keeps applying until then.
+	// A toggle is saved only once the operator sets it, so the flag/env default keeps applying until then.
 	if enabled := b.autoWork; b.autoWorkSaved {
 		st.Enabled = &enabled
+	}
+	if apply := b.autoApply; b.autoApplySaved {
+		st.AutoApply = &apply
 	}
 	b.mu.Unlock()
 	b.watchMu.Lock()
 	st.SeenDefects = slices.Sorted(maps.Keys(b.seenDefects))
+	st.HandledReleaseRev = b.handledReleaseRev
 	b.watchMu.Unlock()
 	st.SeenDefects = st.SeenDefects[:min(len(st.SeenDefects), maxPersistedDefects)]
 
@@ -787,10 +838,59 @@ func (b *Bot) handleAutoWork(botCtx context.Context, rawArgs string, editMsgID i
 	b.editOrReply(botCtx, editMsgID, strings.Join(lines, "\n"), kb)
 }
 
+func autoApplyToggleButton(enabled bool) InlineButton {
+	if enabled {
+		return InlineButton{Text: "🛑 Desligar Auto-apply", CallbackData: "hk:act:autoapply:off"}
+	}
+	return InlineButton{Text: "🚀 Ligar Auto-apply", CallbackData: "hk:act:autoapply:on"}
+}
+
+func (b *Bot) handleAutoApply(botCtx context.Context, rawArgs string, editMsgID int64) {
+	var persistErr error
+	switch strings.ToLower(strings.TrimSpace(rawArgs)) {
+	case "", "status":
+	case "on":
+		persistErr = b.setAutoApply(true)
+	case "off":
+		persistErr = b.setAutoApply(false)
+	default:
+		b.replyBestEffortKB(botCtx, "Uso: <code>/autoapply [on|off|status]</code>", navRowKB())
+		return
+	}
+	enabled := b.isAutoApplyEnabled()
+	lines := []string{
+		"🚀 <b>Housekeeper · Auto-apply: " + autoWorkLabel(enabled) + "</b>",
+		tgSeparator,
+		"",
+		"• Ligado: releases das Faixas 0/A/B/C em <code>origin/main</code> são aplicadas sozinhas",
+		"• Faixa D: o pedido de 1 toque vai sozinho ao <b>bot aprovador</b>",
+		"• Faixa E nunca é aplicada: só pela workstation",
+		"• Desligado: apenas avisa, com botões; cada commit é tratado uma única vez",
+	}
+	if b.cfg.WatchInterval > 0 {
+		lines = append(lines, "", fmt.Sprintf("Vigia de releases: a cada <code>%s</code>.", b.cfg.WatchInterval))
+	} else {
+		lines = append(lines, "", "⚠️ Vigia desligado neste processo: nada será aplicado automaticamente.")
+	}
+	if persistErr != nil {
+		b.logf("housekeeper bot: failed to persist auto-apply state: %s", Redact(persistErr.Error()))
+		lines = append(lines, "", "⚠️ Não foi possível salvar o estado; ele vale só até o bot reiniciar.")
+	}
+	kb := InlineKeyboard{
+		{autoApplyToggleButton(enabled)},
+		{
+			{Text: "📋 Ver plano", CallbackData: "hk:v:apply:plan"},
+			{Text: "⬅️ Painel", CallbackData: "hk:v:home"},
+		},
+	}
+	b.editOrReply(botCtx, editMsgID, strings.Join(lines, "\n"), kb)
+}
+
 func (b *Bot) homeView() (string, InlineKeyboard) {
 	label, elapsed := b.activeSummary()
 	body, kb := formatHomeView(label, elapsed)
-	return body + "\n\n<i>Auto-work: " + autoWorkLabel(b.isAutoWorkEnabled()) + " (<code>/autowork</code>)</i>", kb
+	return body + "\n\n<i>Auto-work: " + autoWorkLabel(b.isAutoWorkEnabled()) + " (<code>/autowork</code>) · " +
+		"Auto-apply: " + autoWorkLabel(b.isAutoApplyEnabled()) + " (<code>/autoapply</code>)</i>", kb
 }
 
 func (b *Bot) watchDefectsLoop(ctx context.Context) {
@@ -856,9 +956,102 @@ func affectedCardCount(body string) int {
 	return n
 }
 
-// pollDefectsOnce is one read-only watcher tick: it alerts once per newly seen defect or stopped
-// container and, with auto-work on, starts at most one PR-only /work job.
+// pollDefectsOnce is one watcher tick: defects and containers first, then the post-merge release check,
+// which runs even when the defect read failed. An active job defers the release to a later tick.
 func (b *Bot) pollDefectsOnce(ctx context.Context) {
+	b.watchDefects(ctx)
+	if b.cfg.Handlers.ApplyPlan != nil && !b.hasActiveJob() && ctx.Err() == nil {
+		b.pollReleaseOnce(ctx)
+	}
+}
+
+// pollReleaseOnce acts at most once per origin/main commit: auto-apply, approval prompt or alert.
+func (b *Bot) pollReleaseOnce(ctx context.Context) {
+	tickCtx, cancel := context.WithTimeout(ctx, releasePlanTimeout)
+	plan, err := b.cfg.Handlers.ApplyPlan(tickCtx)
+	cancel()
+	if err != nil {
+		if ctx.Err() == nil {
+			b.logf("housekeeper bot: release watch failed: %s", Redact(b.redactToken(err.Error())))
+		}
+		return
+	}
+	rev := plan.TargetRevision
+	if plan.Status == "up-to-date" || rev == "" || rev == plan.CurrentRevision {
+		if b.getHandledReleaseRev() != "" {
+			b.markReleaseHandled("")
+		}
+		return
+	}
+	// Only actionable plans consume the commit: waiting_ci and transient statuses are retried later.
+	if plan.Status != "planned" && plan.Status != "blocked" {
+		return
+	}
+	// A job started while planning would make the apply bounce, so leave the commit for a later tick.
+	if rev == b.getHandledReleaseRev() || b.hasActiveJob() || ctx.Err() != nil {
+		return
+	}
+	// Persist before acting, so a restart, denial or expiry never repeats the same commit.
+	b.markReleaseHandled(rev)
+
+	short := shortSHA(rev)
+	enabled := b.isAutoApplyEnabled()
+	planBtn := InlineButton{Text: "📋 Ver plano", CallbackData: "hk:v:apply:plan"}
+	switch {
+	case plan.Status == "blocked":
+		var msg strings.Builder
+		fmt.Fprintf(&msg, "🛑 <b>Nova release bloqueada (Faixa E) em origin/main (<code>%s</code>)</b>\n%s", safeHTML(short, 40), tgSeparator)
+		msg.WriteString("\n\n<b>Arquivos bloqueados:</b>")
+		for _, f := range plan.BlockedFiles[:min(len(plan.BlockedFiles), maxReleaseFiles)] {
+			fmt.Fprintf(&msg, "\n- <code>%s</code>", safeHTML(f, 120))
+		}
+		if extra := len(plan.BlockedFiles) - maxReleaseFiles; extra > 0 {
+			fmt.Fprintf(&msg, "\n- <i>…e mais %d</i>", extra)
+		}
+		msg.WriteString("\n\nA Faixa E só é aplicada na workstation: <code>aitown provision sync --target hub</code> / <code>aitown configure secrets apply --target hub</code>.")
+		b.replyBestEffortKB(ctx, msg.String(), InlineKeyboard{{planBtn}})
+	case !plan.RequiresOperatorApproval:
+		if enabled && b.cfg.Handlers.ApplyExec != nil {
+			b.startApplyExec(ctx, short)
+			return
+		}
+		b.replyBestEffortKB(ctx, fmt.Sprintf(
+			"📦 <b>Nova release em origin/main (<code>%s</code>)</b>\n%s\n\n%d arquivo(s) mergeado(s), Faixas 0/A/B/C.",
+			safeHTML(short, 40), tgSeparator, len(plan.ChangedFiles),
+		), InlineKeyboard{
+			{{Text: "🚀 Aplicar agora", CallbackData: "hk:act:apply:" + short}},
+			{planBtn},
+			{autoApplyToggleButton(false)},
+		})
+	default:
+		if enabled && b.cfg.Handlers.ApplyWithApproval != nil {
+			b.startApplyJob(ctx, "apply Faixa D ("+short+")",
+				"🔐 <b>Nova release Faixa D em origin/main (<code>"+safeHTML(short, 40)+"</code>)</b>\n"+tgSeparator+
+					"\n\nEnviando botão de 1 toque ao <b>bot aprovador</b> (2 min para autorizar Hub + Spoke).",
+				short, applyApprovalTimeout, b.cfg.Handlers.ApplyWithApproval)
+			return
+		}
+		b.replyBestEffortKB(ctx, fmt.Sprintf(
+			"🔐 <b>Nova release Faixa D em origin/main (<code>%s</code>)</b>\n%s\n\nRequer aprovação do operador.",
+			safeHTML(short, 40), tgSeparator,
+		), InlineKeyboard{
+			{{Text: "🔐 Aprovar Faixa D", CallbackData: "hk:act:apply-d:" + short}},
+			{planBtn},
+			{autoApplyToggleButton(false)},
+		})
+	}
+}
+
+func (b *Bot) markReleaseHandled(rev string) {
+	b.setHandledReleaseRev(rev)
+	if err := b.persistState(); err != nil {
+		b.logf("housekeeper bot: failed to persist handled release: %s", Redact(err.Error()))
+	}
+}
+
+// watchDefects alerts once per newly seen defect or stopped container and, with auto-work on, starts at
+// most one PR-only /work job.
+func (b *Bot) watchDefects(ctx context.Context) {
 	tickCtx, cancel := context.WithTimeout(ctx, defectsTimeout)
 	defs, containers, err := b.cfg.Handlers.Defects(tickCtx, false)
 	cancel()
@@ -1084,6 +1277,8 @@ func (b *Bot) handleMessage(botCtx context.Context, msg *tgMessage) {
 		b.handleCancel(botCtx)
 	case "autowork":
 		b.handleAutoWork(botCtx, args, 0)
+	case "autoapply":
+		b.handleAutoApply(botCtx, args, 0)
 	case "notify":
 		b.handleNotify(botCtx, args)
 	default:
@@ -1142,6 +1337,10 @@ func (b *Bot) handleCallback(botCtx context.Context, cb *tgCallbackQuery) {
 		mode := strings.TrimPrefix(data, "hk:act:autowork:")
 		b.answerBestEffort(botCtx, cb.ID, "Auto-work: "+strings.ToUpper(mode))
 		b.handleAutoWork(botCtx, mode, msgID)
+	case data == "hk:act:autoapply:on", data == "hk:act:autoapply:off":
+		mode := strings.TrimPrefix(data, "hk:act:autoapply:")
+		b.answerBestEffort(botCtx, cb.ID, "Auto-apply: "+strings.ToUpper(mode))
+		b.handleAutoApply(botCtx, mode, msgID)
 	case data == "hk:act:cancel":
 		b.answerBestEffort(botCtx, cb.ID, "Cancelando…")
 		b.handleCancel(botCtx)
@@ -1743,6 +1942,7 @@ func formatHelpView() (string, InlineKeyboard) {
 		"<code>/apply [plan|--yes]</code> — aplicar mudanças mergeadas de <code>origin/main</code> no Hub (Faixas 0/A/B/C; D pelo operador)",
 		"<code>/cancel</code> — cancelar execução <code>/work</code> em andamento",
 		"<code>/autowork [on|off|status]</code> — iniciar <code>/work</code> (PR-only) sozinho para novos defeitos",
+		"<code>/autoapply [on|off|status]</code> — aplicar releases mergeadas sozinho (Faixa D pede 1 toque no aprovador)",
 		"<code>/notify &lt;event&gt; &lt;título&gt; [| corpo [| pr_url]]</code> — enviar notificação redigida",
 		"<code>/help</code> — mostrar esta ajuda",
 		"",
