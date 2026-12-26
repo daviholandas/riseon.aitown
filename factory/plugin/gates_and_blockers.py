@@ -85,6 +85,7 @@ _AUTH_STATUS_RE = re.compile(r"(?<!\d)40[134](?!\d)")
 _GITHUB_AUTH_PHRASE_RE = re.compile(r"resource not accessible|gh has no login|authentication|oauth")
 _TOOLCHAIN_REQ_RE = re.compile(r"toolchain:([a-z0-9_.+-]+)@([a-z0-9_.+*^~<>=-]+)")
 _CAPABILITY_CAUSES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("ci_repo_not_activated", ("ci_repo_not_activated", "woodpecker_repo_not_activated")),
     ("unsafe_control_permissions", ("unsafe_control_permissions",)),
     ("publication_journal", ("cannot recover dependency publication", "publication.json", "hermes pm repair")),
     ("docker", ("docker.sock", "dockerunavailableexception", "cannot connect to the docker daemon")),
@@ -371,6 +372,16 @@ def classify_blocker(task: dict[str, Any]) -> dict[str, Any]:
         or _match_cause(err_l, _CAPABILITY_CAUSES)
         or ("docker" if _TESTCONTAINERS_DOCKER_RE.search(err_l) else None)
     )
+    if cap_cause == "ci_repo_not_activated":
+        return _blocked_result(
+            "needs_capability",
+            owner="operator",
+            escalate_to_human=True,
+            auto_recoverable=False,
+            reason=err or block_kind,
+            next_action="Ativar o repositório no Woodpecker CI e concluir o cartão de defeito da factory.",
+            cause="ci_repo_not_activated",
+        )
     if block_kind == "capability" or cap_cause:
         return _blocked_result(
             "needs_capability",

@@ -54,6 +54,19 @@ Product repositories get their CI from `templates/pipelines/woodpecker/` (defaul
 
 Factory workers and reviewers read these approved Woodpecker templates read-only via `factory_pipeline_template`, and `repo-onboarding` cards embed the template catalog directly.
 
+### Multi-stack composition, CI services and integration tests
+
+`templates/pipelines/woodpecker/catalog.yaml`, read with `factory_pipeline_template(ecosystem="catalog")`, is the set of approved digest-pinned building blocks for repositories that need more than one ecosystem template. Compose `.woodpecker/ci.yaml` from the ecosystem templates plus the catalog (for example a second stack, Node 22 next to Node 24, docs and coverage checks, or `services:`), and add each language's SAST ruleset to `.woodpecker/security.yaml`. Keep `labels: {pool: steps}`, the non-root `securityContext`, the pinned `clone.git` and all four security gates, and use only images pinned by digest in those templates.
+
+`services:` run in the same PSA-`restricted` namespace as the steps, so they are non-root:
+
+| Service | Image | UID | Note |
+|---|---|---|---|
+| `postgres-17` | `postgres:17-alpine` | 70 | `PGDATA=/tmp/pgdata` |
+| `redis-7` | `redis:7-alpine` | 999 | |
+
+There is no Docker-in-Docker, so `Testcontainers` cannot start containers in CI. Use the **dual-mode pattern**: the test fixture reads an optional connection string from the environment (e.g. `TEST_POSTGRES_CONNECTION_STRING`) and uses the Woodpecker service; without it, the fixture falls back to `Testcontainers` on a workstation with Docker.
+
 Woodpecker 3.x names a commit status `{{ .context }}/{{ .event }}/{{ .workflow }}` (`WOODPECKER_STATUS_CONTEXT_FORMAT`, default prefix `ci/woodpecker`, event `pr` for pull requests, workflow = file name without extension; verified against Woodpecker v3.5.2). Keep the file name `security.yaml`, or the required check stops matching.
 
 **Security gates** (`security` workflow; every pull request, every push to `main`, every tag; none may be filtered or swallowed, enforced by the static audit):

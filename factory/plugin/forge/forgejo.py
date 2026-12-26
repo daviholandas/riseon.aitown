@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import urllib.parse
+from typing import Any
 
 from .base import ForgeError, extract_valid_repos, valid_ref, valid_repo, http_json
 from .credentials import resolve_forgejo_token
@@ -65,15 +66,54 @@ class ForgejoClient:
             raise ForgeError(f"Forgejo {status}: {msg}")
         return body
 
-    def _wp_get(self, path: str):
+    def _wp_get_status(self, path: str) -> tuple[int | None, Any]:
         wp_url = self._effective_wp_url()
         wp_tok = self._effective_wp_token()
         if not (wp_url and wp_tok):
+            return None, None
+        try:
+            status, body = self._request("GET", f"{wp_url}/api{path}", {"Authorization": f"Bearer {wp_tok}"})
+        except Exception:
+            return None, None
+        return status, body
+
+    def _wp_get(self, path: str):
+        status, body = self._wp_get_status(path)
+        return body if status == 200 else None
+
+    def woodpecker_repo_active(self, repo: str) -> bool | None:
+        """True/False when Woodpecker answers definitively; None when unknown (transient/auth/unconfigured)."""
+        if not valid_repo(repo):
             return None
-        status, body = self._request("GET", f"{wp_url}/api{path}", {"Authorization": f"Bearer {wp_tok}"})
-        if status != 200:
+        if not (self._effective_wp_url() and self._effective_wp_token()):
             return None
-        return body
+        status, body = self._wp_get_status(f"/repos/lookup/{repo}")
+        if status == 404:
+            return False
+        if status == 200 and isinstance(body, dict):
+            if "active" in body:
+                return bool(body["active"])
+            return bool(body.get("id"))
+        return None
+
+    def pr_info(self, repo: str, pr: int, *, token: str | None = None) -> dict:
+        if not valid_repo(repo):
+            raise ForgeError("invalid repo")
+        pull = self._get(f"/repos/{repo}/pulls/{int(pr)}", token=token)
+        return {
+            "provider": self.provider_name,
+            "repo": repo,
+            "number": int(pr),
+            "state": pull.get("state"),
+            "merged": bool(pull.get("merged")),
+            "merged_at": pull.get("merged_at"),
+            "merged_commit_sha": pull.get("merged_commit_sha"),
+            "draft": bool(pull.get("draft")),
+            "head_sha": str((pull.get("head") or {}).get("sha") or ""),
+            "base_ref": (pull.get("base") or {}).get("ref"),
+            "title": pull.get("title"),
+            "html_url": pull.get("html_url"),
+        }
 
     def pr_files(self, repo: str, pr: int, *, token: str | None = None) -> list[dict]:
         if not valid_repo(repo):
@@ -151,6 +191,9 @@ class ForgejoClient:
                 "state": pull.get("state"),
                 "title": pull.get("title"),
                 "mergeable_state": "clean" if pull.get("mergeable") else "blocked",
+                "merged": bool(pull.get("merged")),
+                "merged_commit_sha": pull.get("merged_commit_sha"),
+                "draft": bool(pull.get("draft")),
             }
         else:
             sha, pr = ref, None
@@ -211,6 +254,10 @@ class ForgejoClient:
         if required_contexts:
             result["required_contexts"] = required_contexts
             result["missing_required"] = missing_required
+        if not checks:
+            wp_active = self.woodpecker_repo_active(repo)
+            if wp_active is not None:
+                result["woodpecker_active"] = wp_active
         return result
 
     def list_open_prs(self, repo: str, *, author_filter=("renovate[bot]", "renovate-bot", "renovate", "dependabot[bot]"), limit: int = 30, token: str | None = None) -> list[dict]:

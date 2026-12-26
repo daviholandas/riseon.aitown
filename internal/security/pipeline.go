@@ -439,6 +439,86 @@ func checkGitHubTemplates(r repo) []string {
 	return problems
 }
 
+const catalogFile = pipelineDir + "/woodpecker/catalog.yaml"
+
+// privilegedRE also catches `privileged: true` inside the recipe text blocks, which parse as plain strings.
+var privilegedRE = regexp.MustCompile(`(?i)\bprivileged["']?\s*:\s*["']?(true|yes|on)\b`)
+
+func hasPrivileged(v any) bool {
+	switch t := v.(type) {
+	case map[string]any:
+		for k, x := range t {
+			if (k == "privileged" && x != false) || hasPrivileged(x) {
+				return true
+			}
+		}
+	case []any:
+		for _, x := range t {
+			if hasPrivileged(x) {
+				return true
+			}
+		}
+	case string:
+		return privilegedRE.MatchString(t)
+	}
+	return false
+}
+
+func positiveInt(v any) bool {
+	switch n := v.(type) {
+	case int:
+		return n > 0
+	case int64:
+		return n > 0
+	case uint64:
+		return n > 0
+	}
+	return false
+}
+
+// checkWoodpeckerCatalog verifies the composition catalog: pinned images, non-root services, nothing privileged.
+func checkWoodpeckerCatalog(r repo) []string {
+	docs, err := r.yamlDocs(catalogFile)
+	if err != nil {
+		return []string{catalogFile + " missing or invalid: " + err.Error()}
+	}
+	if len(docs) != 1 {
+		return []string{catalogFile + ": must contain exactly one YAML document"}
+	}
+	doc := docs[0]
+	var problems []string
+	for _, section := range []string{"runtimes", "security_scanners", "services"} {
+		entries := asMap(doc[section])
+		if len(entries) == 0 {
+			problems = append(problems, fmt.Sprintf("%s: %s must be a non-empty map", catalogFile, section))
+		}
+		for name, v := range entries {
+			entry := asMap(v)
+			if !digestPinnedRE.MatchString(str(entry["image"])) {
+				problems = append(problems, fmt.Sprintf("%s: %s.%s image %q is not pinned by sha256 digest", catalogFile, section, name, str(entry["image"])))
+			}
+			if section != "services" {
+				continue
+			}
+			sc := asMap(asMap(asMap(entry["backend_options"])["kubernetes"])["securityContext"])
+			if sc["runAsNonRoot"] != true {
+				problems = append(problems, fmt.Sprintf("%s: service %s must set securityContext.runAsNonRoot: true", catalogFile, name))
+			}
+			if !positiveInt(sc["runAsUser"]) {
+				problems = append(problems, fmt.Sprintf("%s: service %s must set a non-root integer securityContext.runAsUser", catalogFile, name))
+			}
+			if str(asMap(sc["seccompProfile"])["type"]) != "RuntimeDefault" {
+				problems = append(problems, fmt.Sprintf("%s: service %s must set seccompProfile.type: RuntimeDefault", catalogFile, name))
+			}
+		}
+	}
+	if hasPrivileged(doc) {
+		problems = append(problems, catalogFile+": privileged: true is forbidden")
+	}
+	sort.Strings(problems)
+	return problems
+}
+
 // checkPipelineTemplates is the whole `sec-gitsecops-pipeline` check.
 func checkPipelineTemplates(r repo) []string {
 	var problems []string
@@ -478,5 +558,6 @@ func checkPipelineTemplates(r repo) []string {
 	} else {
 		problems = append(problems, checkDeliveryWorkflow(delivery, doc)...)
 	}
+	problems = append(problems, checkWoodpeckerCatalog(r)...)
 	return append(problems, checkGitHubTemplates(r)...)
 }

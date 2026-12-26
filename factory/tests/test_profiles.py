@@ -478,6 +478,30 @@ def test_engineer_and_onboarding_texts_require_human_merge_for_infra_and_instruc
     assert "Draft PR" in onboarding and "merge humano" in onboarding and "nunca automerge" in onboarding
 
 
+def test_onboarding_and_role_texts_carry_the_wave1_contract():
+    def skill(profile: str, name: str) -> str:
+        return (REPO / "profiles" / profile / "skills" / name / "SKILL.md").read_text(encoding="utf-8")
+
+    panel = yaml.safe_load((REPO / "plugin" / "panel.yaml").read_text(encoding="utf-8"))
+    onboarding = next(t for t in panel["workflow_templates"] if t["id"] == "repo-onboarding")["steps"][0]["instructions"]
+    for needle in ('factory_pipeline_template', 'ecosystem="catalog"', "services:", "ci_repo_not_activated",
+                   "kanban_request_review", "baseline-red"):
+        assert needle in onboarding, needle
+
+    eng = skill("engineer", "factory-engineer")
+    for needle in ('ecosystem="catalog"', "ci_repo_not_activated", "services:", "dual-mode"):
+        assert needle in eng, needle
+    devops = skill("engineer", "factory-devops")
+    assert 'ecosystem="catalog"' in devops and "services:" in devops
+    reviewer = skill("reviewer", "factory-reviewer")
+    for needle in ("baseline-red onboarding, human merge required", 'ecosystem="catalog"', "services:"):
+        assert needle in reviewer, needle
+    for name in ("factory-architect-lead", "factory-planning"):
+        text = skill("architect-lead", name)
+        for needle in ("ci_repo_not_activated", "services:", "meso-loop"):
+            assert needle in text, (name, needle)
+
+
 def test_home_policy_enables_gateway_webapp_and_bounded_trusted_proxies():
     import ipaddress
 

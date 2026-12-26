@@ -9,6 +9,8 @@ import re
 from pathlib import Path
 from typing import Any
 
+import yaml
+
 TEMPLATES_DIR = Path(__file__).resolve().parent / "pipeline_templates" / "woodpecker"
 _ECOSYSTEM_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
 _IMAGE_RE = re.compile(r"^\s*image:\s*(\S+)\s*$", re.MULTILINE)
@@ -16,6 +18,16 @@ _DELIVERY_NAME = "container-delivery"
 _DELIVERY_FILE = f"{_DELIVERY_NAME}.woodpecker.yaml"
 _DELIVERY_TARGET = ".woodpecker/container-delivery.yaml"
 _REQUIRED_CONTEXT = "ci/woodpecker/pr/security"
+_CATALOG_NAME = "catalog"
+_CATALOG_FILE = "catalog.yaml"
+_CATALOG_IMAGE_SECTIONS = ("runtimes", "security_scanners", "services")
+_CATALOG_NOTES = (
+    "Compose `.woodpecker/*.yaml` from `catalog.recipes` using only the digest-pinned images listed here. "
+    "Keep `labels.pool: steps`, a non-root `securityContext` on every step and service, `ports:` on every "
+    "service, and all four mandatory security gates. Never use DinD or `privileged`. "
+    "Paths under `.woodpecker/**` are classified as `infra`: open a Draft PR and call "
+    "`kanban_block(kind=\"needs_input\")` for human merge."
+)
 
 
 def _read_template(filename: str) -> str:
@@ -28,6 +40,27 @@ def _read_template(filename: str) -> str:
 
 def _extract_images(content: str) -> list[str]:
     return sorted({match.group(1) for match in _IMAGE_RE.finditer(content)})
+
+
+def load_catalog() -> dict[str, Any]:
+    """Parse the bundled catalog; a missing or malformed file raises ValueError."""
+    try:
+        catalog = yaml.safe_load(_read_template(_CATALOG_FILE))
+    except yaml.YAMLError as exc:
+        raise ValueError(f"invalid {_CATALOG_FILE}: {exc}") from exc
+    if not isinstance(catalog, dict):
+        raise ValueError(f"invalid {_CATALOG_FILE}: expected a mapping")
+    return catalog
+
+
+def _extract_catalog_images(catalog: dict[str, Any]) -> list[str]:
+    images: set[str] = set()
+    for section in _CATALOG_IMAGE_SECTIONS:
+        for entry in (catalog.get(section) or {}).values():
+            image = entry.get("image") if isinstance(entry, dict) else None
+            if isinstance(image, str):
+                images.add(image)
+    return sorted(images)
 
 
 def list_ecosystems() -> list[dict[str, Any]]:
@@ -61,9 +94,21 @@ def list_templates_payload() -> dict[str, Any]:
             "target_path": _DELIVERY_TARGET,
             "pinned_images": _extract_images(_read_template(_DELIVERY_FILE)),
         }
+    catalog_summary: dict[str, Any] | None = None
+    if (TEMPLATES_DIR / _CATALOG_FILE).is_file():
+        catalog = load_catalog()
+        catalog_summary = {
+            "name": _CATALOG_NAME,
+            "runtimes": sorted(catalog.get("runtimes") or {}),
+            "services": sorted(catalog.get("services") or {}),
+            "recipes": sorted(catalog.get("recipes") or {}),
+            "pinned_image_count": len(_extract_catalog_images(catalog)),
+            "usage": f'factory_pipeline_template(ecosystem="{_CATALOG_NAME}")',
+        }
     return {
         "forge": "woodpecker",
         "ecosystems": list_ecosystems(),
+        "catalog": catalog_summary,
         "delivery_template": delivery,
         "usage": (
             "Call factory_pipeline_template(ecosystem='<name>') to fetch verbatim digest-pinned YAML files "
@@ -77,10 +122,23 @@ def get_template_bundle(ecosystem: str, *, include_delivery: bool = False) -> di
     available = [item["ecosystem"] for item in list_ecosystems()]
     if (TEMPLATES_DIR / _DELIVERY_FILE).is_file():
         available.append(_DELIVERY_NAME)
+    if (TEMPLATES_DIR / _CATALOG_FILE).is_file():
+        available.append(_CATALOG_NAME)
     if not _ECOSYSTEM_RE.fullmatch(eco):
         raise ValueError(f"invalid ecosystem {ecosystem!r}; available: {', '.join(available)}")
     if eco not in available:
         raise ValueError(f"unknown ecosystem {eco!r}; available: {', '.join(available)}")
+
+    if eco == _CATALOG_NAME:
+        catalog = load_catalog()
+        return {
+            "forge": "woodpecker",
+            "ecosystem": eco,
+            "catalog": catalog,
+            "raw_yaml": _read_template(_CATALOG_FILE),
+            "pinned_images": _extract_catalog_images(catalog),
+            "notes": _CATALOG_NOTES,
+        }
 
     notes = (
         "Paths under `.woodpecker/**` are classified as `infra`: open a Draft PR and call "
@@ -128,5 +186,7 @@ def format_onboarding_template_note() -> str:
         f"(e opcional `{_DELIVERY_TARGET}`).\n"
         "- Chame `factory_pipeline_template(ecosystem=\"<nome>\")` para obter os YAMLs literais fixados por digest "
         "e instalá-los diretamente no Draft PR (em repos `.NET` com frontend JS/TS, consulte também `node-app` "
-        "para combinar o passo frontend e as regras `javascript`/`typescript` sem remover nenhum gate)."
+        "para combinar o passo frontend e as regras `javascript`/`typescript` sem remover nenhum gate).\n"
+        f"- Para compor workflows multi-stack (ex.: Node 22 + .NET + docs/coverage) e `services:` PSA-`restricted` "
+        f"(`postgres-17`, `redis-7`, zero DinD), chame `factory_pipeline_template(ecosystem=\"{_CATALOG_NAME}\")`."
     )

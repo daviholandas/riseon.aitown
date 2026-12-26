@@ -29,14 +29,14 @@ FACTORY_PIPELINE_TEMPLATE = {
     "description": (
         "Read-only access to the approved, digest-pinned Woodpecker CI templates bundled with aitown-governance. "
         "Omit `ecosystem` to list available ecosystems and pinned images; pass `ecosystem` (e.g. dotnet-app, go-cli, "
-        "node-app, python-app, container-delivery) to fetch verbatim YAML files to install under `.woodpecker/`."
+        "node-app, python-app, container-delivery) to fetch verbatim YAML files to install under `.woodpecker/`, or `catalog` for digest-pinned runtimes, PSA-restricted services and composition recipes."
     ),
     "parameters": {
         "type": "object",
         "properties": {
             "ecosystem": {
                 "type": "string",
-                "description": "Optional ecosystem template name (e.g. dotnet-app, go-cli, node-app, python-app, container-delivery).",
+                "description": "Optional ecosystem template name (e.g. dotnet-app, go-cli, node-app, python-app, container-delivery, catalog).",
             },
             "include_delivery": {
                 "type": "boolean",

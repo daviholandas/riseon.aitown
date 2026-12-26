@@ -181,6 +181,22 @@ def ci_status(repo: str, ref: str, *, token: str | None = None, provider: str | 
         raise PlatformError(str(exc)) from exc
 
 
+def pr_info(repo: str, pr: int, *, token: str | None = None, provider: str | None = None) -> dict:
+    try:
+        return _select_client(provider).pr_info(repo, pr, token=token)
+    except ForgeError as exc:
+        raise PlatformError(str(exc)) from exc
+
+
+def woodpecker_repo_active(repo: str, *, provider: str | None = None) -> bool | None:
+    """Woodpecker activation state for `repo`; None when the Forge has no such notion or it cannot be determined."""
+    try:
+        probe = getattr(_select_client(provider), "woodpecker_repo_active", None)
+        return probe(repo) if probe else None
+    except Exception:
+        return None
+
+
 def list_open_prs(
     repo: str,
     *,
