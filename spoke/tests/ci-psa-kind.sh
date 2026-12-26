@@ -4,6 +4,9 @@
 #      and admitted (and mutated) with it in namespace `ci`.
 #   2. A Woodpecker-shaped Buildah Pod is admitted in PSA `baseline` namespace `ci-build` and builds an
 #      image with a `RUN` step; a non-Woodpecker privileged Pod is rejected there.
+#   3. A step Pod with the workspace-permission init container (Woodpecker >= 3.14.0) is admitted in `ci`
+#      and its `workingDir` is writable by the non-root step; without that init container the same Pod
+#      cannot write there (kubelet pre-creates `workingDir` as root:root 0755).
 # Requires: docker, kind, kubectl. Usage: spoke/tests/ci-psa-kind.sh [--keep]
 set -euo pipefail
 
@@ -27,8 +30,10 @@ docker cp "$ROOT_DIR/spoke/policies/seccomp/aitown-buildah.json" "${CLUSTER}-con
 
 $K apply -f "$ROOT_DIR/spoke/policies/namespaces.yaml" >/dev/null
 
-# Step Pod exactly as the Woodpecker 3.5 Kubernetes backend builds it with WOODPECKER_BACKEND_K8S_SECCTX_NONROOT=true
-# and a step `backend_options.kubernetes.securityContext` (no container-level securityContext is ever set).
+# Step Pod exactly as the Woodpecker 3.21 Kubernetes backend builds it with WOODPECKER_BACKEND_K8S_SECCTX_NONROOT=true
+# and a step `backend_options.kubernetes.securityContext` (no container-level securityContext is set for
+# non-privileged steps). Pods whose pod-level `runAsUser` is non-zero additionally get the workspace-permission
+# init container (case 1e).
 woodpecker_pod() { # name namespace image command [with-step-label]
   local label=""
   [[ "${5:-yes}" == "yes" ]] && label='woodpecker-ci.org/step: "'"$1"'"'
@@ -131,6 +136,99 @@ expect_match "1d postgres must serve a query as a restricted non-root Pod" 'POST
   || fail "1d MAP must set allowPrivilegeEscalation=false"
 [[ "$($K -n ci get pod postgres-service -o jsonpath='{.spec.containers[0].securityContext.privileged}')" == "false" ]] \
   || fail "1d MAP must force privileged=false"
+
+# The `ci`/`ci-build` LimitRanges must admit the init container's 5m CPU / 12Mi memory (resource-quotas.yaml).
+$K apply -f "$ROOT_DIR/spoke/policies/resource-quotas.yaml" >/dev/null 2>&1 || true # namespaces other than ci/ci-build may not exist here
+$K -n ci get limitrange ci-limits >/dev/null || fail "1e the ci LimitRange must be applied"
+$K -n ci-build get limitrange ci-build-limits >/dev/null || fail "1e the ci-build LimitRange must be applied"
+
+echo "### 1e. step Pod with the Woodpecker >= 3.14.0 workspace-permission init container: expect ADMITTED and writable workingDir"
+cat <<'YAML' | $K apply -f - 2>&1 | tail -3
+apiVersion: v1
+kind: Pod
+metadata:
+  name: workdir-step
+  namespace: ci
+  labels:
+    aitown.io/ci-role: step
+    woodpecker-ci.org/step: workdir-step
+spec:
+  restartPolicy: Never
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    runAsGroup: 1000
+    fsGroup: 1000
+    seccompProfile: {type: RuntimeDefault}
+  volumes:
+    - name: workspace
+      emptyDir: {}
+  initContainers:
+    - name: init-workdir-step
+      image: busybox:1.37
+      args: ["mkdir", "-p", "/woodpecker/src/forge.internal.example.com/acme/sample-app"]
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities: {drop: ["ALL"]}
+      resources:
+        requests: {cpu: 5m, memory: 12Mi}
+        limits: {cpu: 5m, memory: 12Mi}
+      volumeMounts:
+        - {name: workspace, mountPath: /woodpecker}
+  containers:
+    - name: step
+      image: busybox:1.37
+      workingDir: /woodpecker/src/forge.internal.example.com/acme/sample-app
+      command: ["/bin/sh", "-c", "id; touch .git-probe && echo WORKDIR_WRITABLE"]
+      volumeMounts:
+        - {name: workspace, mountPath: /woodpecker}
+YAML
+$K -n ci wait --for=jsonpath='{.status.phase}'=Succeeded pod/workdir-step --timeout=120s >/dev/null || { $K -n ci logs workdir-step | tail -20; $K -n ci logs workdir-step -c init-workdir-step | tail -20; exit 1; }
+out="$($K -n ci logs workdir-step)"
+echo "$out"
+expect_match "1e step must run as uid 1000" 'uid=1000' "$out"
+expect_match "1e workingDir pre-created by the init container must be writable" 'WORKDIR_WRITABLE' "$out"
+[[ "$($K -n ci get pod workdir-step -o jsonpath='{.spec.initContainers[0].securityContext.allowPrivilegeEscalation}')" == "false" ]] \
+  || fail "1e MAP must pin allowPrivilegeEscalation=false on the init container"
+[[ "$($K -n ci get pod workdir-step -o jsonpath='{.spec.initContainers[0].securityContext.capabilities.drop[0]}')" == "ALL" ]] \
+  || fail "1e MAP must pin capabilities.drop=[ALL] on the init container"
+
+echo "### 1f. same Pod WITHOUT the init container: expect the step to fail writing into the root-owned workingDir"
+cat <<'YAML' | $K apply -f - 2>&1 | tail -3
+apiVersion: v1
+kind: Pod
+metadata:
+  name: no-init-step
+  namespace: ci
+  labels:
+    aitown.io/ci-role: step
+    woodpecker-ci.org/step: no-init-step
+spec:
+  restartPolicy: Never
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    runAsGroup: 1000
+    fsGroup: 1000
+    seccompProfile: {type: RuntimeDefault}
+  volumes:
+    - name: workspace
+      emptyDir: {}
+  containers:
+    - name: step
+      image: busybox:1.37
+      workingDir: /woodpecker/src/forge.internal.example.com/acme/sample-app
+      command: ["/bin/sh", "-c", "touch .git-probe && echo WORKDIR_WRITABLE"]
+      volumeMounts:
+        - {name: workspace, mountPath: /woodpecker}
+YAML
+$K -n ci wait --for=jsonpath='{.status.phase}'=Failed pod/no-init-step --timeout=120s >/dev/null || true
+out="$($K -n ci logs no-init-step 2>&1 || true)"
+echo "$out" | tail -3
+if grep -q 'WORKDIR_WRITABLE' <<<"$out"; then
+  fail "1f without the init container the kubelet-precreated workingDir must NOT be writable by a non-root step"
+fi
+expect_match "1f the pre-3.14.0 failure mode must be a permission error" 'Permission denied|Read-only file system' "$out"
 
 echo "### 2a. Buildah step in ci-build (baseline): expect ADMITTED and build with RUN to succeed"
 cat <<'YAML' | $K apply -f - 2>&1 | tail -3

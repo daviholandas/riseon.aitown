@@ -38,7 +38,7 @@ Cada desenho abaixo foi exercitado em clusters kind descartáveis com Kubernetes
 | `forge` | charts Forgejo, Woodpecker | `code.forgejo.org/forgejo-helm`, `ghcr.io/woodpecker-ci/helm` | nenhum (antes `ClusterRole`/`ClusterRoleBinding`, sem uso) |
 | `product-onboarding`, `products` | desenho inalterado do ADR-0007 | o repositório GitOps | somente `Namespace` / nenhum |
 
-**Enumeração dos kinds cluster-scoped de `platform`**, a partir de `helm template --include-crds` de cada chart/versão nos manifestos (cert-manager `v1.18.1`, `gateway-helm` `v1.4.0`, `victoria-metrics-k8s-stack` `0.55.0` com os values do repositório, `renovate` `43.0.0`, `kyverno` `3.9.2` com os values do repositório; Woodpecker `3.1.0` e Forgejo `11.0.2` não criam objetos cluster-scoped):
+**Enumeração dos kinds cluster-scoped de `platform`**, a partir de `helm template --include-crds` de cada chart/versão nos manifestos (cert-manager `v1.18.1`, `gateway-helm` `v1.4.0`, `victoria-metrics-k8s-stack` `0.55.0` com os values do repositório, `renovate` `43.0.0`, `kyverno` `3.9.2` com os values do repositório; Woodpecker `3.7.8` e Forgejo `11.0.2` não criam objetos cluster-scoped — para o Woodpecker `3.7.8` reverificado nos templates do chart: o subchart do agente renderiza `ClusterRole`/`ClusterRoleBinding` somente quando `WOODPECKER_BACKEND_K8S_NAMESPACE_PER_ORGANIZATION` é `true`, o que nenhum manifesto define):
 
 | Kind | Charts |
 |---|---|

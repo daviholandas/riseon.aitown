@@ -67,7 +67,7 @@ Factory workers and reviewers read these approved Woodpecker templates read-only
 
 There is no Docker-in-Docker, so `Testcontainers` cannot start containers in CI. Use the **dual-mode pattern**: the test fixture reads an optional connection string from the environment (e.g. `TEST_POSTGRES_CONNECTION_STRING`) and uses the Woodpecker service; without it, the fixture falls back to `Testcontainers` on a workstation with Docker.
 
-Woodpecker 3.x names a commit status `{{ .context }}/{{ .event }}/{{ .workflow }}` (`WOODPECKER_STATUS_CONTEXT_FORMAT`, default prefix `ci/woodpecker`, event `pr` for pull requests, workflow = file name without extension; verified against Woodpecker v3.5.2). Keep the file name `security.yaml`, or the required check stops matching.
+Woodpecker 3.x names a commit status `{{ .context }}/{{ .event }}/{{ .workflow }}` (`WOODPECKER_STATUS_CONTEXT_FORMAT`, default prefix `ci/woodpecker`, event `pr` for pull requests, workflow = file name without extension; verified against Woodpecker v3.21.0). Keep the file name `security.yaml`, or the required check stops matching.
 
 **Security gates** (`security` workflow; every pull request, every push to `main`, every tag; none may be filtered or swallowed, enforced by the static audit):
 

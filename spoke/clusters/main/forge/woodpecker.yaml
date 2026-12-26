@@ -5,6 +5,13 @@
 #   - `woodpecker-build` : `build` agent only. Step Pods run in `ci-build` (PSA baseline + Localhost seccomp).
 # Charts are published as OCI artifacts only (https://woodpecker-ci.org/helm is not a Helm repository),
 # which Argo CD expects as a scheme-less `repoURL` plus `chart`.
+#
+# Woodpecker v3.21.0 (chart 3.7.8). Since v3.14.0 the Kubernetes backend adds a `mkdir -p <workingDir>` init
+# container to every step Pod that declares a non-root pod-level `runAsUser`, so the workspace directory is
+# created by the step user instead of by kubelet as `root:root 0755` (which made non-root clone steps fail with
+# `Permission denied`). Steps MUST therefore declare `backend_options.kubernetes.securityContext.runAsUser`
+# (every platform template and the factory catalog do): the backend adds no init container when `runAsUser`
+# is unset, and `WOODPECKER_BACKEND_K8S_SECCTX_NONROOT` alone only sets `runAsNonRoot`.
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
@@ -15,7 +22,7 @@ spec:
   source:
     repoURL: ghcr.io/woodpecker-ci/helm
     chart: woodpecker
-    targetRevision: 3.1.0
+    targetRevision: 3.7.8
     helm:
       valuesObject:
         server:
@@ -69,6 +76,9 @@ spec:
             WOODPECKER_BACKEND: kubernetes
             WOODPECKER_BACKEND_K8S_NAMESPACE: ci
             WOODPECKER_BACKEND_K8S_SECCTX_NONROOT: "true"
+            # Workspace-permission init container (Woodpecker >= 3.14.0). Upstream defaults to the mutable tag
+            # `busybox:stable-musl`; the platform pins it by digest (security/images.lock.yaml).
+            WOODPECKER_BACKEND_K8S_PERMISSION_INIT_IMAGE: docker.io/library/busybox:1.37.0-musl@sha256:ab3c17bffe320906cb217e1ef8d840a2c188a4a133b53216f6f10acb6360981d
             # K3s ships local-path (ReadWriteOnce only); the RWX default would leave workspace PVCs Pending.
             WOODPECKER_BACKEND_K8S_STORAGE_RWX: "false"
             WOODPECKER_BACKEND_K8S_VOLUME_SIZE: 5G
@@ -122,7 +132,7 @@ spec:
   source:
     repoURL: ghcr.io/woodpecker-ci/helm
     chart: woodpecker
-    targetRevision: 3.1.0
+    targetRevision: 3.7.8
     helm:
       releaseName: woodpecker-build
       valuesObject:
@@ -140,6 +150,8 @@ spec:
             # Build Pods run as root inside the container (Buildah needs a nested user namespace and
             # newuidmap-free single mapping); the MutatingAdmissionPolicy `aitown-ci-build-hardening`
             # pins the rest of the security context, so SECCTX_NONROOT is intentionally NOT set here.
+            # Same digest-pinned init image as the `steps` agent; root build Pods get no init container.
+            WOODPECKER_BACKEND_K8S_PERMISSION_INIT_IMAGE: docker.io/library/busybox:1.37.0-musl@sha256:ab3c17bffe320906cb217e1ef8d840a2c188a4a133b53216f6f10acb6360981d
             WOODPECKER_BACKEND_K8S_STORAGE_RWX: "false"
             WOODPECKER_BACKEND_K8S_VOLUME_SIZE: 5G
             WOODPECKER_BACKEND_K8S_POD_LABELS: '{"aitown.io/ci-role": "build"}'

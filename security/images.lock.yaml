@@ -57,15 +57,20 @@ images:
     indirect: true
     via: "forgejo Helm chart"
 
-  - image: "docker.io/woodpeckerci/woodpecker-server:v3.7.0"
-    digest: "sha256:910944e4c60ce3989a5fe4af05567db501e7b60af4d2078fe0dc7c3a3772b8e5"
+  - image: "docker.io/woodpeckerci/woodpecker-server:v3.21.0"
+    digest: "sha256:54000bd06b022dcac0b8fd987072c43766ed10b7643cf25ad9ff70af51196f08"
     indirect: true
-    via: "woodpecker Helm chart"
+    via: "woodpecker Helm chart 3.7.8"
 
-  - image: "docker.io/woodpeckerci/woodpecker-agent:v3.7.0"
-    digest: "sha256:cecdb533a72a38254e134974cc3841c55422dab0d33d5ba63ab0c2dc31361b34"
+  - image: "docker.io/woodpeckerci/woodpecker-agent:v3.21.0"
+    digest: "sha256:9cf65859a977c20b44f27d4a1d69a5d1fcb2dfae21d2f6a08711f2b3cfac4e72"
     indirect: true
-    via: "woodpecker Helm chart"
+    via: "woodpecker Helm chart 3.7.8"
+
+  - image: "docker.io/library/busybox:1.37.0-musl"
+    digest: "sha256:ab3c17bffe320906cb217e1ef8d840a2c188a4a133b53216f6f10acb6360981d"
+    indirect: true
+    via: "woodpecker agent workspace-permission init container (WOODPECKER_BACKEND_K8S_PERMISSION_INIT_IMAGE)"
 
   - image: "docker.io/victoriametrics/victoria-metrics:v1.120.0"
     digest: "sha256:a1cb2f3dfd45775700846b5c15c028a6993708b4af32c78d36ad20b9a3a31797"

@@ -67,9 +67,11 @@ spec:
       max:
         cpu: "2"
         memory: "3Gi"
+      # Woodpecker >= v3.14.0 adds a workspace-permission init container that declares 5m CPU / 12Mi memory
+      # (requests and limits); a `min` above that rejects every non-root step Pod.
       min:
-        cpu: "50m"
-        memory: "64Mi"
+        cpu: "1m"
+        memory: "8Mi"
 ---
 apiVersion: v1
 kind: ResourceQuota
@@ -101,9 +103,11 @@ spec:
       max:
         cpu: "3"
         memory: "4Gi"
+      # Same floor as `ci-limits`: a build step that declares a non-root `runAsUser` also gets the
+      # Woodpecker workspace-permission init container (5m CPU / 12Mi memory).
       min:
-        cpu: "50m"
-        memory: "64Mi"
+        cpu: "1m"
+        memory: "8Mi"
 ---
 apiVersion: v1
 kind: ResourceQuota
