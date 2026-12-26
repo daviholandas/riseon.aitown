@@ -76,6 +76,10 @@ Woodpecker 3.x names a commit status `{{ .context }}/{{ .event }}/{{ .workflow }
 3. SAST with the semgrep OSS engine (pinned by digest) and the [opengrep-rules](https://github.com/opengrep/opengrep-rules) ruleset pinned by commit (`SAST_RULES_SHA`); `ERROR` findings fail. Chosen over `semgrep --config p/...` because it needs no account or login, sends no telemetry and the rules are an immutable commit; the opengrep engine image is not anonymously pullable from `ghcr.io`.
 4. SCA with `osv-scanner scan source --recursive` (any known vulnerability in a lockfile fails; suppress with a reasoned `osv-scanner.toml` entry).
 
+The `fs-scan`, `sast` and `sca` steps carry `when: {status: [success, failure]}`: a failing gate does not skip the next ones, so all four report findings, and the workflow still fails. This is a status condition only; `event`, `branch` or `path` filters on steps and `failure: ignore` stay forbidden.
+
+**Legacy repositories (`baseline-red`)** follow a two-stage quarantine: `repo-onboarding` (`goal_mode: false`) records the baseline, `baseline-remediation` ratchet slices then reduce it one failure class at a time (human merge, nothing suppressed), and `aitown repo harden` graduates the repository once `main` is green. One-tap **Enviar p/ Review** sends the card to review; when onboarding records `baseline-red`, **Iniciar próximo card** automatically selects `baseline-remediation`. See [Software Factory](software-factory.md).
+
 Egress at scan time (the `steps` pool allows public HTTPS only): `github.com` (rules), `ghcr.io`/`mirror.gcr.io` (Trivy DB), `api.osv.dev`. Air-gapped: vendor the rules in the repo (`SAST_RULES_DIR`) and mirror the Trivy DB (`TRIVY_DB_REPOSITORY`).
 
 Every image in every template is pinned as `<name>:<tag>@sha256:<digest>` (Renovate updates both); digests were resolved with `docker buildx imagetools inspect`.
