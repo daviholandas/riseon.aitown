@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import inspect
 import json
+import logging
 import os
 import re
 import subprocess
@@ -26,6 +27,8 @@ except ImportError:  # standalone import outside package context
     import gates_and_blockers as gb  # type: ignore
     import guards  # type: ignore
     from policy import engine as policy_engine  # type: ignore
+
+logger = logging.getLogger(__name__)
 
 MAX_CI_FIX_ATTEMPTS = 3
 MAX_REVIEW_ROUNDS = 3
@@ -291,13 +294,25 @@ def _complete_merged_card(
     else:
         _append_comment(kb, board, task, note)
         task["status"] = "done"
-    return {
+    item = {
         "task_id": tid,
         "repo": repo,
         "pr_number": pr_number,
         "merged_commit_sha": merge_sha,
         "promoted_dependents": int((res or {}).get("promoted_dependents") or 0),
     }
+    if str(task.get("workflow_template_id") or "").strip().lower() == "repo-onboarding":
+        item["is_onboarding"] = True
+        item["followup_available"] = bool(gb.extract_post_onboarding_followup(task))
+    try:
+        try:
+            from . import telegram_ui
+        except ImportError:
+            import telegram_ui  # type: ignore
+        telegram_ui.notify_merged_card_completed(ctx, board=board, task=task, merged_info=item)
+    except Exception:
+        logger.warning("meso-loop: notificação de PR mesclado falhou (cartão %s)", tid, exc_info=True)
+    return item
 
 
 def _invoke_ci_checker(

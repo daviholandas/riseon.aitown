@@ -814,6 +814,30 @@ function useCardActions(ctx, invalidate, ui) {
     });
   }
 
+  function launchFollowup(taskId, board, followup) {
+    const doLaunch = () =>
+      mut.mutateAsync({
+        path: `/workflows/cards/${encodeURIComponent(taskId)}/launch-followup`,
+        body: { board: board || null, auto_dispatch: true },
+      }).then((res) => {
+        const created = res && res.launched && Array.isArray(res.launched.cards) ? res.launched.cards[0] : null;
+        const message = res && res.already_exists
+          ? `Próximo card já existe (${(res.card && res.card.id) || "—"}).`
+          : `Próximo card criado (${(created && created.id) || "—"}).`;
+        host.notify({ kind: "success", message });
+        invalidate();
+        return res;
+      });
+    if (!askConfirm) return doLaunch();
+    askConfirm({
+      title: `Iniciar próximo card a partir de ${taskId}?`,
+      description: `${followup && followup.summary ? `Objetivo: "${followup.summary}". ` : ""}Um feature-slice será criado${followup && followup.repo ? ` em ${followup.repo}` : ""} e despachado. Spec e merge continuam humanos.`,
+      confirmLabel: "Iniciar próximo card",
+      destructive: false,
+      onConfirm: doLaunch,
+    });
+  }
+
   function concludeDefect(taskId, cause) {
     const doConclude = () => act(taskId, "approve_gate", "factory", "Defeito reverificado e concluído via Torre de Controle");
     if (!askConfirm) return doConclude();
@@ -835,6 +859,7 @@ function useCardActions(ctx, invalidate, ui) {
     requestChanges,
     unblockWithNote,
     authorizeInstructionWrite,
+    launchFollowup,
     concludeDefect,
     batch,
     call,
@@ -1385,6 +1410,9 @@ function CardDetailDialog({ ctx, target, onClose, ui, invalidate }) {
                           ? jsx(Button, { size: "xs", variant: "outline", disabled: actions.busy, onClick: () => actions.promoteUnlink(taskId, bp, resolvedBoard, card.assignee), children: "Desvincular pai & Promover" })
                           : jsx(Button, { size: "xs", disabled: actions.busy, onClick: () => actions.act(taskId, "promote", resolvedBoard, null, { assignee: workerTarget, auto_dispatch: true }), children: `Promover → ${workerTarget}` })
                         : null,
+                      card.followup_objective
+                        ? jsx(Button, { size: "xs", disabled: actions.busy, onClick: () => actions.launchFollowup(taskId, resolvedBoard, card.followup_objective), children: "Iniciar próximo card" })
+                        : null,
                       status === "blocked"
                         ? jsx(Button, { size: "xs", disabled: actions.busy, onClick: () => actions.unblockWithNote(taskId, resolvedBoard, card.title), children: "Destravar" })
                         : null,
@@ -1682,6 +1710,9 @@ function AttentionView({ ctx, data, invalidate, ui }) {
                             children: [
                               rec.action
                                 ? jsx(Button, { size: "sm", disabled: actions.busy, onClick: () => runRecommended(n), children: rec.label || rec.action })
+                                : null,
+                              n.followup_objective
+                                ? jsx(Button, { size: "sm", variant: "outline", disabled: actions.busy, onClick: () => actions.launchFollowup(n.task_id, n.board || data.board, n.followup_objective), children: "Iniciar próximo card" })
                                 : null,
                               n.decision_kind === "instruction_write_approval"
                                 ? jsx(Button, { size: "sm", variant: "outline", disabled: actions.busy, onClick: () => actions.unblockWithNote(n.task_id, n.board || data.board, n.title), children: "Destravar sem autorizar" })

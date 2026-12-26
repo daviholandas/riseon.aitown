@@ -246,6 +246,7 @@ def test_attention_payload_shape_and_needs_you(tmp_path):
         assert set(entry) == {
             "task_id", "board", "title", "status", "category", "question", "requested_instruction_targets",
             "recommendation", "commands", "age_hours", "factory_defect", "decision_kind", "devsecops",
+            "followup_objective",
         }
         assert entry["recommendation"]["action"] and entry["commands"]["approve"].startswith("/factory approve ")
         assert entry["age_hours"] is None or entry["age_hours"] >= 0

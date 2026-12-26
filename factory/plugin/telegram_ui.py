@@ -24,6 +24,7 @@ import weakref
 from zoneinfo import ZoneInfo
 
 from . import control_panel as cp
+from . import gates_and_blockers as gb
 from . import guards, instruction_guard as ig, panel_core, tools
 
 logger = logging.getLogger(__name__)
@@ -33,6 +34,7 @@ TELEGRAM_HTML_LIMIT = 3900
 CALLBACK_BYTES_LIMIT = 64
 PENDING_NOTE_TTL_SECONDS = 600.0
 MAX_PROACTIVE_PER_TICK = 3
+MAX_MERGED_NOTIFY_KEYS = 200
 NOTIFY_STATE_FILENAME = "aitown_telegram_notified.json"
 _DOMAIN_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$")
 _LINE = "━━━━━━━━━━━━━━━━━━━━━━"
@@ -450,6 +452,8 @@ def _attention_card_html_and_buttons(
                 {"text": "✏️ Ajustes", "callback_data": _cb("aitown", "note", "chg", tok, src, page)},
             ]
         ]
+    if item.get("followup_objective"):
+        buttons.append([{"text": "🚀 Iniciar próximo card", "callback_data": _cb("aitown", "ask", "fup", tok, src, page)}])
     if pr_btn := _safe_url_btn("🔗 Abrir PR", pr_url):
         buttons.append([pr_btn])
     return lines, buttons
@@ -874,6 +878,20 @@ def render_confirm_view(
         ]]
         return _finish_view(lines, buttons)
 
+    if action_kind == "fup":
+        lines = [
+            "🚀 <b>Confirmar próximo card</b>",
+            _LINE,
+            f"Criar um <b>feature-slice</b> a partir do onboarding <b>#{_esc(task_id)}</b> e despachar?",
+        ]
+        if title:
+            lines.append(f"<i>{_esc(_clip(title, 120))}</i>")
+        buttons = [[
+            {"text": "🚀 Confirmar próximo card", "callback_data": _cb("aitown", "do", "fup", tok, src, page)},
+            {"text": "↩️ Cancelar", "callback_data": cancel_cb},
+        ]]
+        return _finish_view(lines, buttons)
+
     is_approve = action_kind == "app"
     verb = "Aprovar e concluir" if is_approve else "Arquivar"
     emoji = "✅" if is_approve else "🗄️"
@@ -1050,6 +1068,46 @@ def _find_card_title(ctx: cp.FactoryContext, task_id: str) -> str:
     return ""
 
 
+def _find_onboarding_card(ctx: cp.FactoryContext, task_id: str) -> tuple[str | None, dict[str, Any]]:
+    """Locate an onboarding card on any board (current first): callbacks carry no board and the card may be `done`."""
+    try:
+        listing = cp.list_boards(ctx)
+        current = str(listing.get("current") or "")
+        slugs = [str(b.get("slug") or "") for b in listing.get("boards") or []]
+        for slug in sorted((s for s in slugs if s), key=lambda s: s != current):
+            for card in cp._kanban(ctx).snapshot(board=slug).get("tasks") or []:
+                if (
+                    str(card.get("id") or "") == task_id
+                    and str(card.get("workflow_template_id") or "").strip().lower() == "repo-onboarding"
+                ):
+                    return slug, card
+    except Exception:
+        logger.warning("lookup do cartão de onboarding %s falhou", task_id, exc_info=True)
+    return None, {}
+
+
+def _launch_followup_outcome(ctx: cp.FactoryContext, task_id: str, src: str, page: int) -> CallbackOutcome:
+    try:
+        board, _card = _find_onboarding_card(ctx, task_id)
+        res = cp.boards.launch_post_onboarding_followup(
+            ctx, task_id=task_id, board=board, actor="operator (telegram)", auto_dispatch=True
+        )
+        if res.get("already_exists"):
+            existing = res.get("card") or {}
+            toast = f"ℹ️ Próximo card já existe: #{existing.get('id')}"
+            text = f"{toast} ({existing.get('status')}).\nNenhum cartão novo foi criado."
+        else:
+            created = ((res.get("launched") or {}).get("cards") or [{}])[0]
+            toast = f"🚀 Próximo card criado: #{created.get('id')}"
+            text = f"{toast}\n{res['followup']['summary']}\nRepo: {res['followup']['repo']}"
+    except Exception as exc:
+        toast = f"⚠️ {_clip(exc, 110)}"
+        text = f"⚠️ Não foi possível iniciar o próximo card.\n{_clip(exc, 600)}"
+    html_text, buttons = render_text_result_card("Próximo card", text)
+    buttons.insert(0, [{"text": "↩️ Voltar", "callback_data": _cb("aitown", "v", src, page)}])
+    return CallbackOutcome(html_text, buttons, toast=guards.redact(toast))
+
+
 def handle_callback_data(
     ctx: cp.FactoryContext,
     data: str,
@@ -1114,7 +1172,11 @@ def handle_callback_data(
                     *render_home_view(ctx, internal_domain=internal_domain),
                     toast="⚠️ Alvo de instrução inválido",
                 )
-        title = _find_card_title(ctx, task_id)
+        if op == "fup":
+            followup = gb.extract_post_onboarding_followup(_find_onboarding_card(ctx, task_id)[1])
+            title = followup["summary"] if followup else ""
+        else:
+            title = _find_card_title(ctx, task_id)
         return CallbackOutcome(*render_confirm_view(op, task_id, src, page, title=title, target_code=target_code))
 
     if kind == "note" and len(parts) >= 5 and parts[2] == "chg":
@@ -1141,6 +1203,8 @@ def handle_callback_data(
         op, tok, src = parts[2], parts[3], parts[4]
         page = int(parts[5]) if len(parts) > 5 and parts[5].isdigit() else 0
         task_id = _decode_ref(tok)
+        if op == "fup":
+            return _launch_followup_outcome(ctx, task_id, src, page)
         try:
             if op == "app":
                 res = cp.transition_card(ctx, task_id=task_id, action="approve_gate", actor="operator (telegram)")
@@ -1385,7 +1449,8 @@ def notify_pending_actions(
     sent_keys: list[str] = []
     with _NOTIFY_LOCK:
         state = _load_notify_state(state_path)
-        pruned = {k: v for k, v in state.items() if k in active_keys}
+        # `merged:` keys are one-shot events owned by `notify_merged_card_completed`, never "active" cards.
+        pruned = {k: v for k, v in state.items() if k in active_keys or k.startswith("merged:")}
         changed = len(pruned) != len(state)
         state = pruned
 
@@ -1408,6 +1473,62 @@ def notify_pending_actions(
                 logger.exception("failed persisting %s", state_path)
 
     return {"sent": len(sent_keys), "keys": sent_keys, "active": len(active_cards)}
+
+
+def notify_merged_card_completed(
+    ctx: cp.FactoryContext,
+    *,
+    board: str | None,
+    task: dict[str, Any],
+    merged_info: dict[str, Any],
+    sender: Callable[[str, str, list[list[dict[str, str]]]], bool] | None = None,
+) -> bool:
+    """Send one card per merged PR, offering the next slice when the onboarding card declares one."""
+    if os.environ.get("AITOWN_TELEGRAM_ACTION_CARDS", "1").strip().lower() in {"0", "false", "no", "off"}:
+        return False
+    send_fn = sender
+    if send_fn is None:
+        if get_live_telegram_runtime() is None:
+            return False
+        send_fn = _default_proactive_send
+    target = panel_core._resolve_telegram_notify_target(ctx.hermes_root)
+    if target is None:
+        return False
+    chat_id, _ = target
+
+    tid = str(merged_info.get("task_id") or task.get("id") or "")
+    board_slug = str(board or "default")
+    pr_number = merged_info.get("pr_number")
+    sha = str(merged_info.get("merged_commit_sha") or "")
+    lines = [
+        f"✅ <b>PR #{_esc(pr_number)} mesclado — cartão concluído</b>",
+        _LINE,
+        f"📦 <code>{_esc(merged_info.get('repo'))}</code> · <code>{_esc(board_slug)}</code>",
+        f"🏷️ <b>#{_esc(tid)}</b> {_esc(_clip(task.get('title') or tid, 140))}",
+        f"🔖 Commit: <code>{_esc(sha[:10] or '?')}</code>",
+        f"🔗 Dependentes promovidos: {int(merged_info.get('promoted_dependents') or 0)}",
+    ]
+    buttons: list[list[dict[str, str]]] = []
+    if followup := gb.extract_post_onboarding_followup(task):
+        lines += ["", f"➡️ <b>Próximo objetivo:</b> {_esc(followup['summary'])}"]
+        buttons.append([
+            {"text": "🚀 Iniciar próximo card", "callback_data": _cb("aitown", "ask", "fup", _encode_ref(tid), "att", 0)}
+        ])
+    buttons.append([{"text": "🏭 Abrir Painel", "callback_data": _cb("aitown", "v", "home")}])
+    html_text, clean_btns = _finish_view(lines, buttons)
+
+    key = f"merged:{board_slug}:{tid}:{pr_number}"
+    state_path = ctx.hermes_root / NOTIFY_STATE_FILENAME
+    with _NOTIFY_LOCK:
+        state = _load_notify_state(state_path)
+        if key in state or not send_fn(chat_id, html_text, clean_btns):
+            return False
+        state[key] = time.time()
+        merged_keys = sorted((k for k in state if k.startswith("merged:")), key=state.__getitem__, reverse=True)
+        for stale in merged_keys[MAX_MERGED_NOTIFY_KEYS:]:
+            del state[stale]
+        _save_notify_state(state_path, state)
+    return True
 
 
 # ------------------------------------------------------------------ Lazy PTB wiring (gateway runtime)

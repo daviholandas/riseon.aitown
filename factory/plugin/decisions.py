@@ -287,6 +287,7 @@ def get_attention(ctx: FactoryContext, board: str | None = None) -> dict[str, An
             "age_hours": _card_age_hours(card, now),
             "factory_defect": is_defect,
             "devsecops": card_devsecops_state(card) if card else None,
+            "followup_objective": dr.get("followup_objective"),
         })
     needs_you.sort(key=lambda n: (
         not n["factory_defect"],

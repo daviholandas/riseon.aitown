@@ -1550,6 +1550,12 @@ func hkNotifyCommand() *cobra.Command {
 	return c
 }
 
+const (
+	envHousekeeperWatchInterval = "AITOWN_HOUSEKEEPER_WATCH_INTERVAL"
+	envHousekeeperAutoWork      = "AITOWN_HOUSEKEEPER_AUTO_WORK"
+	defaultHubWatchInterval     = 2 * time.Minute
+)
+
 func hkBotCommand() *cobra.Command {
 	var (
 		model       string
@@ -1558,6 +1564,9 @@ func hkBotCommand() *cobra.Command {
 		workTimeout time.Duration
 		local       bool
 		dryRun      bool
+
+		watchInterval time.Duration
+		autoWork      bool
 	)
 	c := &cobra.Command{
 		Use:   "bot",
@@ -1571,6 +1580,32 @@ func hkBotCommand() *cobra.Command {
 			localMode := isLocalHubMode(local)
 			if !dryRun && !localMode {
 				return errors.New("refusing to poll Telegram on the workstation; deploy the bot on the Hub (`aitown housekeeper setup --apply`) or pass --local on the Hub host")
+			}
+
+			envValue := func(key string) string {
+				if hkOps.getenv == nil {
+					return ""
+				}
+				return strings.TrimSpace(hkOps.getenv(key))
+			}
+			// Flag variables outlive one execution, so resolve into locals.
+			watch, auto := watchInterval, autoWork
+			if !cmd.Flags().Changed("watch-interval") && localMode {
+				watch = defaultHubWatchInterval
+				if v := envValue(envHousekeeperWatchInterval); v != "" {
+					d, perr := time.ParseDuration(v)
+					if perr != nil {
+						return fmt.Errorf("invalid %s %q: %w", envHousekeeperWatchInterval, v, perr)
+					}
+					watch = d
+				}
+			}
+			if watch < 0 {
+				return errors.New("defect watch interval must not be negative (0 disables)")
+			}
+			if !cmd.Flags().Changed("auto-work") {
+				v := envValue(envHousekeeperAutoWork)
+				auto = v == "1" || strings.EqualFold(v, "true")
 			}
 
 			var (
@@ -1628,6 +1663,8 @@ func hkBotCommand() *cobra.Command {
 						"allowed_users_count": len(allowedUsers),
 						"omp_available":       ompErr == nil,
 						"commands":            commands,
+						"watch_interval":      watch.String(),
+						"auto_work":           auto,
 					}
 					if ompErr == nil {
 						payload["omp_path"] = ompBin
@@ -1647,12 +1684,21 @@ func hkBotCommand() *cobra.Command {
 				return errors.New("omp not found on PATH; install oh-my-pi on the Hub via hub_ops Ansible role")
 			}
 
+			var autoWorkStatePath string
+			if localMode && home != "" {
+				autoWorkStatePath = filepath.Join(home, "autowork.json")
+			}
+
 			bot, err := housekeeper.NewBot(housekeeper.BotConfig{
 				Creds:        creds,
 				AllowedUsers: allowedUsers,
 				PollTimeout:  pollTimeout,
 				WorkTimeout:  workTimeout,
 				DefaultModel: model,
+
+				WatchInterval:     watch,
+				AutoWork:          auto,
+				AutoWorkStatePath: autoWorkStatePath,
 				Logf: func(format string, args ...any) {
 					fmt.Fprintf(cmd.ErrOrStderr(), format+"\n", args...)
 				},
@@ -1732,6 +1778,8 @@ func hkBotCommand() *cobra.Command {
 	c.Flags().DurationVar(&workTimeout, "work-timeout", 30*time.Minute, "Maximum runtime for a single /work omp execution")
 	c.Flags().BoolVar(&local, "local", false, "Run on the Hub host using LoadCredential and the read-only inspector Unix socket")
 	c.Flags().BoolVar(&dryRun, "dry-run", false, "Validate credentials, allowlist, omp availability, and commands without polling")
+	c.Flags().DurationVar(&watchInterval, "watch-interval", 0, "Defect watch interval (0 disables; with --local defaults to "+envHousekeeperWatchInterval+" or 2m)")
+	c.Flags().BoolVar(&autoWork, "auto-work", false, "Initial /autowork state without a saved one (default from "+envHousekeeperAutoWork+")")
 	return c
 }
 

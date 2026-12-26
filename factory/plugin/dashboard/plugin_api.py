@@ -109,6 +109,12 @@ class AuxiliaryConfigPatchBody(BaseModel):
     fallback_chain: list[AuxiliaryRouteBody] = Field(default_factory=list, max_length=8)
 
 
+class LaunchFollowupBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    board: Optional[str] = None
+    auto_dispatch: StrictBool = True
+
+
 class DispatchNudgeBody(BaseModel):
     board: Optional[str] = None
     dry_run: bool = False
@@ -506,6 +512,16 @@ def card_detail(
     include_ci: bool = Query(False),
 ):
     return cp.get_card_detail(_ctx(), task_id=task_id, board=board, include_ci=include_ci)
+
+
+@router.post("/workflows/cards/{task_id}/launch-followup")
+@_guarded
+def launch_followup(task_id: str, request: Request, payload: Optional[LaunchFollowupBody] = None):
+    body = payload or LaunchFollowupBody()
+    actor = (request.headers.get("X-Aitown-Actor") or "operator").strip() or "operator"
+    return cp.boards.launch_post_onboarding_followup(
+        _ctx(), task_id=task_id, board=body.board, actor=actor, auto_dispatch=body.auto_dispatch
+    )
 
 
 @router.post("/workflows/recover")
