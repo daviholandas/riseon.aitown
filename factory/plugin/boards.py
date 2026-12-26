@@ -20,6 +20,7 @@ from typing import Any
 try:
     from . import factory_platform as fp
     from . import gates_and_blockers as gb
+    from . import instruction_guard as ig
     from . import pipeline_templates as pt
     from . import project_contract as pc
     from .forge.onboarding import ForgejoOnboarding, verify_onboarding_target
@@ -36,6 +37,7 @@ try:
 except ImportError:  # loaded outside package context (control_panel.py imported by path)
     import factory_platform as fp  # type: ignore
     import gates_and_blockers as gb  # type: ignore
+    import instruction_guard as ig  # type: ignore
     import pipeline_templates as pt  # type: ignore
     import project_contract as pc  # type: ignore
     from forge.onboarding import ForgejoOnboarding, verify_onboarding_target  # type: ignore
@@ -2783,6 +2785,7 @@ def transition_card(
     assignee: str | None = None,
     unlink_parents: bool = False,
     auto_dispatch: bool = False,
+    allow_instruction_write: list[str] | tuple[str, ...] | str | None = None,
 ) -> dict[str, Any]:
     task_id = str(task_id or "").strip()
     action = str(action or "").strip().lower()
@@ -2807,6 +2810,25 @@ def transition_card(
 
     kb = _kanban(ctx)
     clean_actor = _normalize_actor(actor)
+    effective_note = note
+    authorized_targets: list[str] = []
+    if allow_instruction_write:
+        if action != "unblock":
+            raise ValueError("allow_instruction_write só é permitido na ação 'unblock'")
+        if not ig._is_trusted_author(clean_actor):
+            raise ValueError(f"ator não confiável para autorizar escrita em arquivo de instrução: {clean_actor!r}")
+        authorized_targets = ig.normalize_scoped_instruction_targets(allow_instruction_write)
+        if authorized_targets:
+            markers = [ig.format_allow_instruction_marker(t) for t in authorized_targets]
+            clean_note = str(note or "").strip()
+            if clean_note:
+                missing = [m for m in markers if m.lower() not in clean_note.lower()]
+                effective_note = f"{' '.join(missing)}\n{clean_note}" if missing else clean_note
+            else:
+                effective_note = (
+                    f"{' '.join(markers)} Autorizada edição de {', '.join(authorized_targets)} neste cartão "
+                    "(Draft PR + revisão independente + merge humano). Tente write_file/patch diretamente."
+                )
 
     resolved_repo: str | None = None
     effective_board = board
@@ -2862,7 +2884,7 @@ def transition_card(
         call_kwargs: dict[str, Any] = {
             "task_id": task_id,
             "action": action,
-            "note": note,
+            "note": effective_note,
             "board": target,
             "actor": clean_actor,
         }
@@ -2884,6 +2906,9 @@ def transition_card(
             res = _apply(gb.FACTORY_BOARD)
         except (KeyError, FileNotFoundError):
             raise missing from None
+
+    if authorized_targets:
+        res["authorized_instruction_targets"] = authorized_targets
 
     if auto_dispatch and _read_dispatcher_config(ctx).get("dispatch_in_gateway"):
         card_status = str(((res.get("card") or {}).get("status")) or "").lower()

@@ -243,7 +243,10 @@ def test_attention_payload_shape_and_needs_you(tmp_path):
     assert ("factory", defects["unsafe_control_permissions"]["task_id"]) not in ids
     assert len(att["needs_you"]) == 4
     for entry in att["needs_you"]:
-        assert set(entry) == {"task_id", "board", "title", "status", "category", "question", "recommendation", "commands", "age_hours", "factory_defect", "decision_kind", "devsecops"}
+        assert set(entry) == {
+            "task_id", "board", "title", "status", "category", "question", "requested_instruction_targets",
+            "recommendation", "commands", "age_hours", "factory_defect", "decision_kind", "devsecops",
+        }
         assert entry["recommendation"]["action"] and entry["commands"]["approve"].startswith("/factory approve ")
         assert entry["age_hours"] is None or entry["age_hours"] >= 0
         assert entry["factory_defect"] is (entry["board"] == "factory")

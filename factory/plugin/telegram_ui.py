@@ -24,7 +24,7 @@ import weakref
 from zoneinfo import ZoneInfo
 
 from . import control_panel as cp
-from . import guards, panel_core, tools
+from . import guards, instruction_guard as ig, panel_core, tools
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +40,7 @@ _LINE = "━━━━━━━━━━━━━━━━━━━━━━"
 _KIND_BADGES: dict[str, str] = {
     "merge_approval": "🔀 Aprovação de Merge",
     "spec_approval": "📝 Aprovação de Spec",
+    "instruction_write_approval": "🔐 Autorização de Instrução",
     "monitor_triage": "🔎 Triagem Monitor → Plan",
     "loop_escalation": "⚠️ Loop no Limite",
     "factory_defect": "🛠️ Defeito da Factory",
@@ -423,13 +424,32 @@ def _attention_card_html_and_buttons(
             f"<blockquote expandable><b>Resumo da última execução</b>\n{_esc(_clip(last_summary, 700))}</blockquote>",
         ]
 
-    buttons: list[list[dict[str, str]]] = [
-        [
-            {"text": "✅ Aprovar", "callback_data": _cb("aitown", "ask", "app", tok, src, page)},
-            {"text": "🔓 Destravar", "callback_data": _cb("aitown", "do", "unb", tok, src, page)},
-            {"text": "✏️ Ajustes", "callback_data": _cb("aitown", "note", "chg", tok, src, page)},
-        ]
+    req_targets = [
+        t
+        for raw in (item.get("requested_instruction_targets") or (extra or {}).get("requested_instruction_targets") or [])
+        if (t := ig.normalize_scoped_instruction_target(raw))
     ]
+    if kind_key == "instruction_write_approval" and req_targets:
+        auth_target = req_targets[0] if len(req_targets) == 1 else "repo-instructions"
+        tgt_code = ig.scoped_target_code(auth_target)
+        auth_btn_label = (
+            f"🔐 Autorizar {auth_target}" if auth_target != "repo-instructions" else "🔐 Autorizar instruções"
+        )
+        buttons: list[list[dict[str, str]]] = [
+            [{"text": auth_btn_label, "callback_data": _cb("aitown", "ask", "aiw", tok, src, page, tgt_code)}],
+            [
+                {"text": "🔓 Destravar (sem autorizar)", "callback_data": _cb("aitown", "do", "unb", tok, src, page)},
+                {"text": "✏️ Ajustes", "callback_data": _cb("aitown", "note", "chg", tok, src, page)},
+            ],
+        ]
+    else:
+        buttons = [
+            [
+                {"text": "✅ Aprovar", "callback_data": _cb("aitown", "ask", "app", tok, src, page)},
+                {"text": "🔓 Destravar", "callback_data": _cb("aitown", "do", "unb", tok, src, page)},
+                {"text": "✏️ Ajustes", "callback_data": _cb("aitown", "note", "chg", tok, src, page)},
+            ]
+        ]
     if pr_btn := _safe_url_btn("🔗 Abrir PR", pr_url):
         buttons.append([pr_btn])
     return lines, buttons
@@ -832,11 +852,31 @@ def render_confirm_view(
     page: int,
     *,
     title: str = "",
+    target_code: str | None = None,
 ) -> tuple[str, list[list[dict[str, str]]]]:
+    tok = _encode_ref(task_id)
+    cancel_cb = _cb("aitown", "v", src, page) if src in {"att", "q"} else _cb("aitown", "v", "home")
+    if action_kind == "aiw":
+        target = ig.resolve_scoped_target_code(target_code)
+        if target is None:
+            raise ValueError("alvo de instrução inválido")
+        lines = [
+            "🔐 <b>Confirmar autorização de escrita?</b>",
+            _LINE,
+            f"Autorizar edição de <code>{_esc(target)}</code> exclusivamente no workspace do cartão <b>#{_esc(task_id)}</b>?",
+        ]
+        if title:
+            lines.append(f"<i>{_esc(_clip(title, 120))}</i>")
+        lines.append("A mudança continua passando por <b>Draft PR</b>, revisão independente e <b>merge humano</b>.")
+        buttons = [[
+            {"text": "🔐 Confirmar e retomar", "callback_data": _cb("aitown", "do", "aiw", tok, src, page, target_code)},
+            {"text": "↩️ Cancelar", "callback_data": cancel_cb},
+        ]]
+        return _finish_view(lines, buttons)
+
     is_approve = action_kind == "app"
     verb = "Aprovar e concluir" if is_approve else "Arquivar"
     emoji = "✅" if is_approve else "🗄️"
-    tok = _encode_ref(task_id)
     lines = [
         f"{emoji} <b>Confirmar ação?</b>",
         _LINE,
@@ -844,7 +884,6 @@ def render_confirm_view(
     ]
     if title:
         lines.append(f"<i>{_esc(_clip(title, 120))}</i>")
-    cancel_cb = _cb("aitown", "v", src, page) if src in {"att", "q"} else _cb("aitown", "v", "home")
     buttons = [[
         {"text": f"{emoji} Confirmar", "callback_data": _cb("aitown", "do", action_kind, tok, src, page)},
         {"text": "↩️ Cancelar", "callback_data": cancel_cb},
@@ -1067,8 +1106,16 @@ def handle_callback_data(
         op, tok, src = parts[2], parts[3], parts[4]
         page = int(parts[5]) if len(parts) > 5 and parts[5].isdigit() else 0
         task_id = _decode_ref(tok)
+        target_code: str | None = None
+        if op == "aiw":
+            target_code = parts[6] if len(parts) >= 7 else None
+            if ig.resolve_scoped_target_code(target_code) is None:
+                return CallbackOutcome(
+                    *render_home_view(ctx, internal_domain=internal_domain),
+                    toast="⚠️ Alvo de instrução inválido",
+                )
         title = _find_card_title(ctx, task_id)
-        return CallbackOutcome(*render_confirm_view(op, task_id, src, page, title=title))
+        return CallbackOutcome(*render_confirm_view(op, task_id, src, page, title=title, target_code=target_code))
 
     if kind == "note" and len(parts) >= 5 and parts[2] == "chg":
         tok, src = parts[3], parts[4]
@@ -1101,6 +1148,20 @@ def handle_callback_data(
             elif op == "unb":
                 res = cp.transition_card(ctx, task_id=task_id, action="unblock", actor="operator (telegram)")
                 toast = f"🔓 #{task_id} destravado → {(res.get('card') or {}).get('status', 'ready')}"
+            elif op == "aiw":
+                target = ig.resolve_scoped_target_code(parts[6] if len(parts) >= 7 else None)
+                if target is None:
+                    toast = "⚠️ Alvo de instrução inválido"
+                else:
+                    res = cp.transition_card(
+                        ctx,
+                        task_id=task_id,
+                        action="unblock",
+                        allow_instruction_write=[target],
+                        auto_dispatch=True,
+                        actor="operator (telegram)",
+                    )
+                    toast = f"🔐 #{task_id} autorizado ({target}) → {(res.get('card') or {}).get('status', 'ready')}"
             elif op == "arc":
                 cp.transition_card(
                     ctx, task_id=task_id, action="archive", note="Arquivado via Telegram", actor="operator (telegram)"

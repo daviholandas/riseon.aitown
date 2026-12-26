@@ -34,7 +34,53 @@ SCOPED_REPO_INSTRUCTION_DIRS = frozenset({".cursor", ".claude", ".agents"})
 # `repo-onboarding` authorizes strictly AGENTS.md (not CLAUDE.md, .cursorrules, etc.).
 ONBOARDING_ALLOWED_BASENAMES = frozenset({"agents.md"})
 
+# Canonical display names and stateless 2-char Telegram callback codes for scoped targets only.
+# Unconditional agent-control files (SOUL.md, SKILL.md, HERMES.md, etc.) must NEVER appear here.
+SCOPED_TARGET_DISPLAY: dict[str, str] = {
+    "agents.md": "AGENTS.md",
+    "claude.md": "CLAUDE.md",
+    "gemini.md": "GEMINI.md",
+    ".cursorrules": ".cursorrules",
+    ".cursor": ".cursor",
+    ".claude": ".claude",
+    ".agents": ".agents",
+    "repo-instructions": "repo-instructions",
+}
+SCOPED_TARGET_CODES: dict[str, str] = {
+    "AGENTS.md": "ag",
+    "CLAUDE.md": "cl",
+    "GEMINI.md": "gm",
+    ".cursorrules": "cr",
+    ".cursor": "cd",
+    ".claude": "ld",
+    ".agents": "ad",
+    "repo-instructions": "ri",
+}
+_CODE_TO_SCOPED_TARGET: dict[str, str] = {v: k for k, v in SCOPED_TARGET_CODES.items()}
+
 ALLOW_MARKER_RE = re.compile(r"\[allow-instruction-write=([A-Za-z0-9._/-]{1,64})\]", re.IGNORECASE)
+
+# Explicit write-block / authorization-request signals (never match generic Draft PR merge notices).
+_INSTRUCTION_WRITE_REQUEST_RE = re.compile(
+    r"(?:"
+    r"allow-instruction-write"
+    r"|escrita\s+em\s+arquivo\s+de\s+instru[çc]"
+    r"|escrita\s+protegida"
+    r"|controle\s+determin[ií]stico\s+de\s+escrita"
+    r"|controle\s+de\s+escrita"
+    r"|protected\s+instruction"
+    r"|instruction[- ]file\s+write"
+    r"|autoriza[çc][ãa]o.{0,40}(?:editar|edi[çc][ãa]o|escrita)"
+    r")",
+    re.IGNORECASE,
+)
+_SCOPED_TARGET_MENTION_RE = re.compile(
+    r"(?<![A-Za-z0-9_./-])("
+    r"agent[sſ]\.md|claude\.md|gemini\.md|\.cursorrules|repo-instructions"
+    r"|\.(?:cursor|claude|agents)(?=/|$|[\s'\"`()\[\]{},;=<>|:])"
+    r")",
+    re.IGNORECASE,
+)
 
 # Hermes V4A patch header forms (tools/file_tools.py).
 _V4A_SINGLE_HEADER_RE = re.compile(r"^\*\*\*\s*(?:Update|Add|Delete)\s+File:\s*(.+)$", re.MULTILINE)
@@ -192,6 +238,80 @@ def _expand_marker_tokens(text: str) -> set[str]:
         elif tok in SCOPED_REPO_INSTRUCTION_BASENAMES or tok in SCOPED_REPO_INSTRUCTION_DIRS:
             allowed.add(tok)
     return allowed
+
+
+def normalize_scoped_instruction_target(raw: str | None) -> str | None:
+    """Return canonical display name for a scoped repo-instruction target, or `None` if forbidden/invalid."""
+    if not isinstance(raw, str):
+        return None
+    cleaned = raw.strip()
+    if not cleaned or "\x00" in cleaned:
+        return None
+    slash = cleaned.replace("\\", "/")
+    if slash.startswith("~") or ".." in slash.split("/"):
+        return None
+    stripped = slash.strip("/")
+    if not stripped or "/" in stripped:
+        return None
+    return SCOPED_TARGET_DISPLAY.get(_name_key(stripped))
+
+
+def normalize_scoped_instruction_targets(targets: str | list[str] | tuple[str, ...] | None) -> list[str]:
+    """Validate and deduplicate one or more scoped instruction targets, raising `ValueError` on invalid input."""
+    if targets is None:
+        return []
+    raw_items = [targets] if isinstance(targets, str) else list(targets)
+    normalized: list[str] = []
+    for item in raw_items:
+        canonical = normalize_scoped_instruction_target(item)
+        if canonical is None:
+            raise ValueError(f"alvo de instrução inválido ou proibido: {item!r}")
+        if canonical not in normalized:
+            normalized.append(canonical)
+    return normalized
+
+
+def format_allow_instruction_marker(target: str) -> str:
+    """Build `[allow-instruction-write=<canonical>]` for a validated scoped instruction target."""
+    canonical = normalize_scoped_instruction_target(target)
+    if canonical is None:
+        raise ValueError(f"alvo de instrução inválido ou proibido: {target!r}")
+    return f"[allow-instruction-write={canonical}]"
+
+
+def scoped_target_code(target: str) -> str | None:
+    """Stateless 2-char callback code for a scoped instruction target (for Telegram inline keyboards)."""
+    canonical = normalize_scoped_instruction_target(target)
+    return SCOPED_TARGET_CODES.get(canonical) if canonical else None
+
+
+def resolve_scoped_target_code(code: str | None) -> str | None:
+    """Decode a stateless 2-char Telegram callback code back to its canonical scoped instruction target."""
+    if not isinstance(code, str):
+        return None
+    return _CODE_TO_SCOPED_TARGET.get(code.strip().lower())
+
+
+def extract_requested_instruction_targets(reason_text: str | None) -> list[str]:
+    """Extract canonical scoped targets ONLY when `reason_text` explicitly requests write authorization.
+
+    Avoids false positives on finished Draft PR notices that merely mention `AGENTS.md` for human merge.
+    Never returns unconditional control files (`SOUL.md`, `SKILL.md`, `.hermes`, `prompts`, `.factory`).
+    """
+    text = str(reason_text or "")
+    if not text.strip():
+        return []
+    found: list[str] = []
+    for m in ALLOW_MARKER_RE.finditer(text):
+        canonical = normalize_scoped_instruction_target(m.group(1))
+        if canonical and canonical not in found:
+            found.append(canonical)
+    if _INSTRUCTION_WRITE_REQUEST_RE.search(text):
+        for m in _SCOPED_TARGET_MENTION_RE.finditer(text):
+            canonical = normalize_scoped_instruction_target(m.group(1))
+            if canonical and canonical not in found:
+                found.append(canonical)
+    return found
 
 
 def load_authorized_targets(

@@ -14,11 +14,13 @@ from typing import Any, Callable
 try:
     from . import factory_platform as fp
     from . import guards
+    from . import instruction_guard as ig
     from . import project_contract as pc
     from .policy import engine as policy_engine
 except ImportError:
     import factory_platform as fp  # type: ignore
     import guards  # type: ignore
+    import instruction_guard as ig  # type: ignore
     import project_contract as pc  # type: ignore
     from policy import engine as policy_engine  # type: ignore
 
@@ -526,6 +528,8 @@ def build_decision_request(
     head_sha = (ci_info or {}).get("sha") or _extract_head_sha(task)
     blocks_children = list(task.get("children") or [])
 
+    requested_instruction_targets: list[str] = []
+    primary_instruction_target: str | None = None
     if status == "review":
         decision_kind = "merge_approval"
         question = f"Aprovar conclusão técnica e avançar entrega de '{title}'?"
@@ -552,17 +556,43 @@ def build_decision_request(
         rec_action = "unblock"
         rec_label = "Decidir e retomar o loop"
     else:
-        decision_kind = "spec_approval" if assignee == "architect-lead" else "blocked"
         raw_reason = str(blocker.get("reason") or "").strip()
-        question = raw_reason if raw_reason and not raw_reason.lower().startswith("aguardando decisão") else f"Decisão necessária para '{title}'."
-        rec_action = "approve_gate" if assignee == "architect-lead" else "unblock"
-        rec_label = "Aprovar plano/spec" if rec_action == "approve_gate" else "Responder & destravar cartão"
+        if assignee != "architect-lead":
+            requested_instruction_targets = ig.extract_requested_instruction_targets(reason_text or raw_reason)
+        if requested_instruction_targets:
+            decision_kind = "instruction_write_approval"
+            primary_instruction_target = (
+                requested_instruction_targets[0] if len(requested_instruction_targets) == 1 else "repo-instructions"
+            )
+            question = raw_reason if raw_reason and not raw_reason.lower().startswith("aguardando decisão") else f"Decisão necessária para '{title}'."
+            rec_action = "unblock"
+            rec_label = (
+                f"Autorizar {primary_instruction_target} & retomar"
+                if primary_instruction_target != "repo-instructions"
+                else "Autorizar instruções & retomar"
+            )
+        else:
+            decision_kind = "spec_approval" if assignee == "architect-lead" else "blocked"
+            question = raw_reason if raw_reason and not raw_reason.lower().startswith("aguardando decisão") else f"Decisão necessária para '{title}'."
+            rec_action = "approve_gate" if assignee == "architect-lead" else "unblock"
+            rec_label = "Aprovar plano/spec" if rec_action == "approve_gate" else "Responder & destravar cartão"
 
     options = [
         {"id": "approve_gate", "label": "Aprovar / Concluir Gate", "command": f"/factory approve {tid}"},
         {"id": "unblock", "label": "Destravar / Retomar", "command": f"/factory unblock {tid}"},
         {"id": "request_changes", "label": "Solicitar Ajustes", "command": f"/factory changes {tid} Ajustar conforme revisão"},
     ]
+
+    recommendation: dict[str, Any] = {"action": rec_action, "label": rec_label}
+    commands: dict[str, str] = {
+        "approve": f"/factory approve {tid}",
+        "unblock": f"/factory unblock {tid}",
+        "changes": f"/factory changes {tid} <motivo>",
+        "archive": f"/factory archive {tid}",
+    }
+    if requested_instruction_targets and primary_instruction_target:
+        recommendation["allow_instruction_write"] = requested_instruction_targets
+        commands["authorize_instruction"] = f"/factory unblock {tid} --allow-instruction {primary_instruction_target}"
 
     request = {
         "task_id": tid,
@@ -574,9 +604,10 @@ def build_decision_request(
         "risk": (policy_info or {}).get("risk") or ("human_gate" if assignee == "architect-lead" else "feature"),
         "decision_kind": decision_kind,
         "question": question,
+        "requested_instruction_targets": requested_instruction_targets,
         "blocks_children": blocks_children,
         "options": options,
-        "recommendation": {"action": rec_action, "label": rec_label},
+        "recommendation": recommendation,
         "evidence": {
             "pr_url": pr_url,
             "head_sha": head_sha,
@@ -585,12 +616,7 @@ def build_decision_request(
             "degraded_check_runs": (ci_info or {}).get("degraded_check_runs"),
             "last_run_summary": task.get("last_run_summary"),
         },
-        "commands": {
-            "approve": f"/factory approve {tid}",
-            "unblock": f"/factory unblock {tid}",
-            "changes": f"/factory changes {tid} <motivo>",
-            "archive": f"/factory archive {tid}",
-        },
+        "commands": commands,
         "telegram_inline_keyboard": [[
             {"text": "✅ Aprovar", "callback_data": f"factory:approve:{tid}"},
             {"text": "🔓 Destravar", "callback_data": f"factory:unblock:{tid}"},

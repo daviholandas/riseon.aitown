@@ -401,6 +401,8 @@ def test_architect_lead_skill_documents_canonical_defect_card_contract():
     assert "version: 1.3.0" in lead_skill
     assert "factory-defect:<fingerprint>" in lead_skill
     assert "Fingerprint:" in lead_skill
+    assert "--allow-instruction" in lead_skill
+    assert "[allow-instruction-write=<target>]" in lead_skill
 
 
 def test_lazy_plugin_installs_and_auto_apply_are_disabled_everywhere():
@@ -469,6 +471,8 @@ def test_engineer_and_onboarding_texts_require_human_merge_for_infra_and_instruc
     eng = (REPO / "profiles" / "engineer" / "skills" / "factory-engineer" / "SKILL.md").read_text(encoding="utf-8")
     for needle in ("AGENTS.md", "mise.toml", ".woodpecker/**", "compose", "Draft PR", 'kanban_block(kind="needs_input")', "human merge"):
         assert needle in eng, needle
+    assert "workflow_template_id" in eng
+    assert "attempt `write_file`/`patch` directly instead of pre-emptively blocking" in eng
     panel = (REPO / "plugin" / "panel.yaml").read_text(encoding="utf-8")
     onboarding = panel[panel.index("id: repo-onboarding"):]
     assert "Draft PR" in onboarding and "merge humano" in onboarding and "nunca automerge" in onboarding

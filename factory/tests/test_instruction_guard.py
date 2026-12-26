@@ -338,3 +338,68 @@ def test_hermes_kanban_task_env_overrides_hook_task_key(tmp_path, monkeypatch):
 def test_architect_lead_unaffected_by_worker_instruction_guard(tmp_path, monkeypatch):
     _bind_env(monkeypatch, None, "lead-task")
     assert guards.check_tool_call("write_file", {"path": "AGENTS.md", "content": "x"}, profile="architect-lead") is None
+
+
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        ("AGENTS.md", "AGENTS.md"),
+        ("agents.md", "AGENTS.md"),
+        ("AGENT\u017f.md", "AGENTS.md"),
+        ("CLAUDE.md", "CLAUDE.md"),
+        ("GEMINI.md", "GEMINI.md"),
+        (".cursorrules", ".cursorrules"),
+        (".cursor/", ".cursor"),
+        ("/.claude/", ".claude"),
+        (".agents", ".agents"),
+        ("repo-instructions", "repo-instructions"),
+    ],
+)
+def test_normalize_scoped_instruction_target_and_codes(raw, expected):
+    assert ig.normalize_scoped_instruction_target(raw) == expected
+    assert ig.normalize_scoped_instruction_targets([raw, expected]) == [expected]
+    assert ig.format_allow_instruction_marker(raw) == f"[allow-instruction-write={expected}]"
+    code = ig.scoped_target_code(raw)
+    assert code and len(code) == 2
+    assert ig.resolve_scoped_target_code(code) == expected
+
+
+@pytest.mark.parametrize(
+    "forbidden",
+    ["", "SOUL.md", "SKILL.md", "HERMES.md", ".hermes.md", ".hermes", "prompts", ".factory", "foo/AGENTS.md", "../AGENTS.md", "~/.cursor", "README.md", "foo\x00AGENTS.md"],
+)
+def test_normalize_scoped_instruction_target_rejects_forbidden_and_invalid(forbidden):
+    assert ig.normalize_scoped_instruction_target(forbidden) is None
+    assert ig.scoped_target_code(forbidden) is None
+    with pytest.raises(ValueError):
+        ig.normalize_scoped_instruction_targets([forbidden])
+    with pytest.raises(ValueError):
+        ig.format_allow_instruction_marker(forbidden)
+
+
+def test_resolve_scoped_target_code_rejects_unknown_codes():
+    assert ig.resolve_scoped_target_code("zz") is None
+    assert ig.resolve_scoped_target_code("soul") is None
+    assert ig.resolve_scoped_target_code(None) is None
+
+
+def test_extract_requested_instruction_targets_matches_explicit_requests_only():
+    guard_msg = ig._block_unauthorized("agents.md")["message"]
+    assert ig.extract_requested_instruction_targets(guard_msg) == ["AGENTS.md"]
+
+    worker_marker = (
+        "Para o controle determinístico de escrita protegida, falta o comentário literal de operator/Lead "
+        "[allow-instruction-write=AGENTS.md]."
+    )
+    assert ig.extract_requested_instruction_targets(worker_marker) == ["AGENTS.md"]
+
+    natural_pt = "Solicito autorização explícita para edição de CLAUDE.md e .cursor/ neste cartão."
+    assert ig.extract_requested_instruction_targets(natural_pt) == ["CLAUDE.md", ".cursor"]
+
+    # Unconditional control files must never become approvable targets.
+    assert ig.extract_requested_instruction_targets("[allow-instruction-write=SOUL.md] escrita protegida de SKILL.md") == []
+
+    # Finished Draft PR merge notices that merely mention AGENTS.md must NOT be misclassified.
+    draft_pr_notice = "Draft PR #1 pronto para revisão/merge humano; altera AGENTS.md e .woodpecker/ci.yaml."
+    assert ig.extract_requested_instruction_targets(draft_pr_notice) == []
+    assert ig.extract_requested_instruction_targets("Falha de lint no backend; AGENTS.md não foi tocado.") == []

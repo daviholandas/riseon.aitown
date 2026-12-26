@@ -153,6 +153,7 @@ class CardActionBody(BaseModel):
     assignee: Optional[str] = None
     unlink_parents: bool = False
     auto_dispatch: bool = False
+    allow_instruction_write: Optional[list[str]] = None
 
 
 class CardSpecifyBody(BaseModel):
@@ -335,6 +336,7 @@ def card_action(payload: CardActionBody, request: Request):
         assignee=payload.assignee,
         unlink_parents=payload.unlink_parents,
         auto_dispatch=payload.auto_dispatch,
+        allow_instruction_write=payload.allow_instruction_write,
     )
 
 
