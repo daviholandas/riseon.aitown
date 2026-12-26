@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from plugin import boards, pipeline_templates as pt, tools
+from plugin import boards, tools
 
 FACTORY_ROOT = Path(__file__).resolve().parents[1]
 REPO_ROOT = FACTORY_ROOT.parent
@@ -77,29 +77,11 @@ def test_invalid_or_traversal_ecosystem_returns_error_json(bad: str) -> None:
 def test_repo_onboarding_launch_embeds_woodpecker_template_catalog(monkeypatch, tmp_path: Path) -> None:
     captured: list[dict] = []
 
-    class FakeTask:
-        def __init__(self, task_id: str, title: str, body: str, assignee: str):
-            self.id = task_id
-            self.title = title
-            self.body = body
-            self.assignee = assignee
-            self.status = "ready"
-            self.priority = 2
-
-    class FakeConn:
-        def close(self) -> None:
-            pass
-
     class FakeKB:
-        def open_db(self, *args, **kwargs):
-            return FakeConn()
-
-        def create_task(self, conn, *, title: str, body: str, assignee: str, **kwargs):
-            captured.append({"title": title, "body": body, "assignee": assignee})
-            return FakeTask("t_onboard", title, body, assignee)
-
-        def recompute_ready(self, conn):
-            return 0
+        def create_card(self, *, title: str, body: str, assignee: str, **kwargs):
+            card = {"id": "t_onboard", "title": title, "body": body, "assignee": assignee, "status": "ready", "priority": 2}
+            captured.append(card)
+            return card
 
     monkeypatch.setattr(boards.fp, "forge_provider_name", lambda: "forgejo")
     monkeypatch.setattr(boards, "verify_onboarding_target", lambda repo: None)
