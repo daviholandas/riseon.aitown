@@ -524,3 +524,29 @@ def test_worker_profiles_keep_env_passthrough_empty_for_multiplex_safety(name):
     # Under gateway.multiplex_profiles=true, Hermes resolves terminal.env_passthrough strictly against
     # profiles/<role>/.env, deleting container-level AITOWN_FORGEJO_URL/AITOWN_FORGE_PROVIDER/MISE_* from workers.
     assert cfg(name)["terminal"]["env_passthrough"] == [], name
+
+
+def test_baseline_quarantine_and_ratchet_contracts_in_souls_and_skills():
+    def read(*parts: str) -> str:
+        return PROFILES.joinpath(*parts).read_text(encoding="utf-8")
+
+    for profile in WORKERS:
+        soul = read(profile, "SOUL.md")
+        for needle in ("baseline-red", "baseline-remediation"):
+            assert needle in soul, (profile, needle)
+
+    eng = read("engineer", "skills", "factory-engineer", "SKILL.md")
+    for needle in ("baseline-remediation", "aitown repo harden", "status: [success, failure]"):
+        assert needle in eng, needle
+    reviewer = read("reviewer", "skills", "factory-reviewer", "SKILL.md")
+    for needle in (
+        "baseline-remediation",
+        "approve-recommendation (baseline-remediation ratchet, human merge required)",
+        "aitown repo harden",
+        "status: [success, failure]",
+    ):
+        assert needle in reviewer, needle
+    for name in ("factory-planning", "factory-architect-lead"):
+        text = read("architect-lead", "skills", name, "SKILL.md")
+        for needle in ("baseline-remediation", "aitown repo harden"):
+            assert needle in text, (name, needle)

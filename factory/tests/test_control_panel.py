@@ -339,7 +339,7 @@ def test_panel_config_validation_and_links(tmp_path, monkeypatch):
     monkeypatch.setattr(cp.fp, "observer_available", lambda: False)
     config = cp.load_panel_config(ctx)
     assert [t["id"] for t in config["workflow_templates"]] == [
-        "routine-fix", "feature-slice", "architecture-initiative", "repo-onboarding"
+        "routine-fix", "feature-slice", "architecture-initiative", "repo-onboarding", "baseline-remediation"
     ]
     assert config["tracked_repos"] == []
     for result in (cp.get_workflows(ctx), cp.get_agents(ctx), cp.get_governance(ctx), cp.get_delivery(ctx)):
@@ -545,7 +545,7 @@ def test_desktop_plugin_defines_devsecops_control_tower_views():
         "Métricas DORA+Sec",
     ):
         assert label in tabs_block
-    for track in ("routine-fix", "feature-slice", "architecture-initiative", "repo-onboarding"):
+    for track in ("routine-fix", "feature-slice", "architecture-initiative", "repo-onboarding", "baseline-remediation"):
         assert f'"{track}"' in desk_js
     for field in (
         "ci_fix_attempts",
@@ -2195,6 +2195,7 @@ def test_launch_workflow_single_card_review_and_sdlc_metadata(tmp_path, monkeypa
         ("feature-slice", "implement"),
         ("architecture-initiative", "implement"),
         ("repo-onboarding", "onboard"),
+        ("baseline-remediation", "remediate"),
     ):
         launched = cp.launch_workflow(
             ctx,
@@ -2207,8 +2208,9 @@ def test_launch_workflow_single_card_review_and_sdlc_metadata(tmp_path, monkeypa
         assert len(launched["cards"]) == 1, tpl_id
         card = launched["cards"][0]
         assert card["assignee"] == "engineer"
-        assert card["goal_mode"] is True
-        assert card["goal_max_turns"] == 12
+        goal = tpl_id not in {"repo-onboarding", "baseline-remediation"}
+        assert card["goal_mode"] is goal
+        assert card.get("goal_max_turns") == (12 if goal else None)
         assert card["workflow_template_id"] == tpl_id
         assert card["current_step_key"] == expected_step
         assert card["completion_contract"] == "example-org/demo-app"
@@ -2477,7 +2479,7 @@ def test_plugin_api_http_routes_keep_csrf_actor_and_interview_shim(tmp_path, mon
     assert "Somente API" in child["comments"][0]["body"]
 
     wf = client.get("/workflows").json()
-    assert wf["tracks"] == ["routine-fix", "feature-slice", "architecture-initiative", "repo-onboarding"]
+    assert wf["tracks"] == ["routine-fix", "feature-slice", "architecture-initiative", "repo-onboarding", "baseline-remediation"]
     assert "by_stage" in wf["devsecops"] and all("devsecops" in t for t in wf["tasks"])
     metrics = client.get("/metrics").json()
     assert "zero_touch_execution_rate_pct" in metrics["dora_sec"] and "devsecops" in metrics

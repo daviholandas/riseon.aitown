@@ -518,6 +518,45 @@ _FOLLOWUP_BOILERPLATE_RE = re.compile(r"(?i)registrar\s+(?:o\s+)?pr[óo]ximo\s+o
 _FOLLOWUP_TAG_RE = re.compile(r"(?i)\[(?:risk|followup-of|followup-launched)=[^\]]*\]")
 
 
+_BASELINE_RED_TEMPLATES = frozenset({"repo-onboarding", "baseline-remediation"})
+_BASELINE_RED_SIGNAL_RE = re.compile(
+    r"baseline-red|onboarding-baseline\.md|NU190[234]|pre-existing cve|"
+    r"vulnerabilidades pré-existentes|advisories no base",
+    re.IGNORECASE,
+)
+# The `repo-onboarding` instructions rendered into every card body name those signals; they are not evidence.
+_ONBOARDING_STEPS_RE = re.compile(
+    r"(?m)^\d\. (?:Leia o contrato executável|Gere `AGENTS\.md`|Execute `mise run verify`).*$"
+)
+_SECRET_SCAN_RE = re.compile(r"secret-scan|gitleaks", re.IGNORECASE)
+_PASSING_CONCLUSIONS = frozenset({"", "success", "skipped", "neutral", "pending"})
+
+
+def _has_secret_scan_failure(ci_res: dict[str, Any]) -> bool:
+    """True when the secret scan failed, or when a red security workflow has no step detail to clear it."""
+    failing = [str(x) for x in (ci_res.get("failing") or []) if x]
+    steps = [s for s in (ci_res.get("failed_steps") or []) if isinstance(s, dict)]
+    names = list(failing)
+    for item in steps:
+        names += [str(item.get(k) or "") for k in ("workflow", "step", "name")]
+    for key in ("checks", "jobs"):
+        for item in ci_res.get(key) or []:
+            if not isinstance(item, dict):
+                continue
+            conclusion = str(item.get("conclusion") or item.get("state") or "").lower()
+            if conclusion not in _PASSING_CONCLUSIONS:
+                names += [str(item.get(k) or "") for k in ("name", "workflow", "step")]
+    if any(_SECRET_SCAN_RE.search(name) for name in names):
+        return True
+    detailed = {str(s.get("workflow") or "").lower() for s in steps}
+    for name in failing:
+        if name.rsplit("/", 1)[-1].split(" ")[0].lower() == "security" and "security" not in detailed:
+            return True
+        if name.startswith("woodpecker/#") and not steps:
+            return True
+    return False
+
+
 def _followup_text(text: str) -> str:
     heading = _FOLLOWUP_HEADING_RE.search(text)
     if heading:
@@ -535,7 +574,7 @@ def _followup_text(text: str) -> str:
 
 
 def extract_post_onboarding_followup(task: dict[str, Any]) -> dict[str, str] | None:
-    """Next product objective explicitly declared on a `repo-onboarding` card, ready to launch as a `feature-slice`."""
+    """Next objective declared on a `repo-onboarding` card, to launch as `feature-slice` or `baseline-remediation`."""
     if str(task.get("workflow_template_id") or "").strip().lower() != "repo-onboarding":
         return None
 
@@ -566,7 +605,10 @@ def extract_post_onboarding_followup(task: dict[str, Any]) -> dict[str, str] | N
             summary = summary[:89].rstrip() + "…"
         if not summary:
             continue
-        return {"template_id": "feature-slice", "repo": repo, "summary": summary, "description": description}
+        evidence = [_ONBOARDING_STEPS_RE.sub("", str(sources[0] or "")), *(str(s or "") for s in sources[1:])]
+        red = any(_BASELINE_RED_SIGNAL_RE.search(text) for text in evidence)
+        template_id = "baseline-remediation" if red else "feature-slice"
+        return {"template_id": template_id, "repo": repo, "summary": summary, "description": description}
     return None
 
 
@@ -592,8 +634,14 @@ def build_decision_request(
     title = str(task.get("title") or task.get("id") or "")
     reason_text = str(task.get("blocked_reason") or task.get("last_failure_error") or "")
     is_loop_escalation = reason_text.lower().startswith("meso-loop")
+    can_request_review = bool(
+        str(task.get("workflow_template_id") or "").strip().lower() in _BASELINE_RED_TEMPLATES
+        and status in {"blocked", "triage"}
+        and task.get("pr_url")
+    )
     is_human_gate = (
         status == "review"
+        or can_request_review
         or blocker.get("escalate_to_human")
         or assignee == "architect-lead"
         or is_loop_escalation
@@ -703,6 +751,10 @@ def build_decision_request(
         ]],
     }
 
+    if can_request_review:
+        commands["request_review"] = f"/factory review {tid}"
+        request["can_request_review"] = True
+
     if followup := extract_post_onboarding_followup(task):
         request["followup_objective"] = followup
 
@@ -784,12 +836,22 @@ def evaluate_and_apply_policy_gate(
     m = _PR_URL_RE.match(pr_url)
     bound_sha = _extract_head_sha(task)
     ci_res: dict[str, Any] | None = None
+    baseline_accepted = False
 
     if m and verify_ci and fp.github_available():
         repo, pr_num = m.group(1), m.group(2)
         ci_res = fp.ci_status(repo, pr_num)
         bound_sha = ci_res.get("sha") or bound_sha
-        if action in {"approve_gate", "complete"} and not ci_res.get("all_green"):
+        red = action in {"approve_gate", "complete"} and not ci_res.get("all_green")
+        # Only a finished red run can be accepted: pending or absent checks prove nothing about the secret scan.
+        baseline_accepted = bool(
+            red
+            and str(task.get("workflow_template_id") or "").strip().lower() in _BASELINE_RED_TEMPLATES
+            and ci_res.get("failing")
+            and not ci_res.get("pending")
+            and not _has_secret_scan_failure(ci_res)
+        )
+        if red and not baseline_accepted:
             raise ValueError(
                 f"CI não está verde no head SHA {bound_sha or '?'} do PR #{pr_num} "
                 f"(failing={ci_res.get('failing')}, pending={ci_res.get('pending')}, missing_required={ci_res.get('missing_required')})"
@@ -798,6 +860,8 @@ def evaluate_and_apply_policy_gate(
     parts = [f"[actor={actor}]", f"[policy={pol.digest[:12]}]"]
     if bound_sha:
         parts.append(f"[sha={bound_sha}]")
+    if baseline_accepted:
+        parts.append("[baseline-red-accepted]")
     base_note = (note or "").strip()
     audit_note = f"{base_note} {' '.join(parts)}".strip() if base_note else " ".join(parts)
 

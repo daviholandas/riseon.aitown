@@ -452,6 +452,8 @@ def _attention_card_html_and_buttons(
                 {"text": "✏️ Ajustes", "callback_data": _cb("aitown", "note", "chg", tok, src, page)},
             ]
         ]
+    if item.get("can_request_review") or (extra or {}).get("can_request_review"):
+        buttons.append([{"text": "🔍 Enviar p/ Review", "callback_data": _cb("aitown", "do", "rev", tok, src, page)}])
     if item.get("followup_objective"):
         buttons.append([{"text": "🚀 Iniciar próximo card", "callback_data": _cb("aitown", "ask", "fup", tok, src, page)}])
     if pr_btn := _safe_url_btn("🔗 Abrir PR", pr_url):
@@ -857,6 +859,7 @@ def render_confirm_view(
     *,
     title: str = "",
     target_code: str | None = None,
+    tpl_label: str = "feature-slice",
 ) -> tuple[str, list[list[dict[str, str]]]]:
     tok = _encode_ref(task_id)
     cancel_cb = _cb("aitown", "v", src, page) if src in {"att", "q"} else _cb("aitown", "v", "home")
@@ -882,7 +885,7 @@ def render_confirm_view(
         lines = [
             "🚀 <b>Confirmar próximo card</b>",
             _LINE,
-            f"Criar um <b>feature-slice</b> a partir do onboarding <b>#{_esc(task_id)}</b> e despachar?",
+            f"Criar um <b>{_esc(tpl_label)}</b> a partir do onboarding <b>#{_esc(task_id)}</b> e despachar?",
         ]
         if title:
             lines.append(f"<i>{_esc(_clip(title, 120))}</i>")
@@ -1172,12 +1175,14 @@ def handle_callback_data(
                     *render_home_view(ctx, internal_domain=internal_domain),
                     toast="⚠️ Alvo de instrução inválido",
                 )
+        tpl_label = "feature-slice"
         if op == "fup":
             followup = gb.extract_post_onboarding_followup(_find_onboarding_card(ctx, task_id)[1])
+            tpl_label = (followup or {}).get("template_id") or tpl_label
             title = followup["summary"] if followup else ""
         else:
             title = _find_card_title(ctx, task_id)
-        return CallbackOutcome(*render_confirm_view(op, task_id, src, page, title=title, target_code=target_code))
+        return CallbackOutcome(*render_confirm_view(op, task_id, src, page, title=title, target_code=target_code, tpl_label=tpl_label))
 
     if kind == "note" and len(parts) >= 5 and parts[2] == "chg":
         tok, src = parts[3], parts[4]
@@ -1212,6 +1217,11 @@ def handle_callback_data(
             elif op == "unb":
                 res = cp.transition_card(ctx, task_id=task_id, action="unblock", actor="operator (telegram)")
                 toast = f"🔓 #{task_id} destravado → {(res.get('card') or {}).get('status', 'ready')}"
+            elif op == "rev":
+                cp.transition_card(
+                    ctx, task_id=task_id, action="request_review", auto_dispatch=True, actor="operator (telegram)"
+                )
+                toast = f"🔍 #{task_id} enviado para review"
             elif op == "aiw":
                 target = ig.resolve_scoped_target_code(parts[6] if len(parts) >= 7 else None)
                 if target is None:
