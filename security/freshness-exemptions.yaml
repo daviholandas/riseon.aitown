@@ -2,28 +2,4 @@
 # Pins that `scripts/check-freshness.py` may report as behind, each with a reason and an expiry date.
 # After `expired_at` the entry stops exempting its pin and `--strict` fails: do the upgrade or re-justify it.
 # `pin` is `<kind>:<name>` exactly as the report prints them.
-exemptions:
-  - pin: "chart:https://kyverno.github.io/kyverno//kyverno"
-    reason: "Wave 2: v1.20 removes legacy ClusterPolicy; migrate spoke/admission/image-policy.yaml to policies.kyverno.io"
-    expired_at: 2027-03-31
-  - pin: "image:reg.kyverno.io/kyverno/kyverno"
-    reason: "Wave 2: moves with the Kyverno chart (ClusterPolicy migration)"
-    expired_at: 2027-03-31
-  - pin: "image:reg.kyverno.io/kyverno/kyverno-cli"
-    reason: "Wave 2: moves with the Kyverno chart (ClusterPolicy migration)"
-    expired_at: 2027-03-31
-  - pin: "image:reg.kyverno.io/kyverno/kyvernopre"
-    reason: "Wave 2: moves with the Kyverno chart (ClusterPolicy migration)"
-    expired_at: 2027-03-31
-  - pin: "chart:https://victoriametrics.github.io/helm-charts/victoria-metrics-k8s-stack"
-    reason: "Wave 2: 0.102.0 needs the VMRules sync Job, renamed defaultRules.groups.* and a Grafana 13.4.1 values migration"
-    expired_at: 2027-03-31
-  - pin: "image:docker.io/victoriametrics/victoria-metrics"
-    reason: "Wave 2: moves with the victoria-metrics-k8s-stack chart"
-    expired_at: 2027-03-31
-  - pin: "image:docker.io/grafana/grafana"
-    reason: "Wave 2: moves with the victoria-metrics-k8s-stack chart"
-    expired_at: 2027-03-31
-  - pin: "chart:code.forgejo.org/forgejo-helm/forgejo"
-    reason: "Wave 2: sequential major database upgrades 10 -> 17"
-    expired_at: 2027-03-31
+exemptions: []
