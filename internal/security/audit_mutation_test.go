@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"testing"
@@ -16,11 +17,18 @@ const fixtureDir = "testdata/valid"
 func copyFixture(t *testing.T) string {
 	t.Helper()
 	dst := t.TempDir()
-	err := filepath.WalkDir(fixtureDir, func(p string, d fs.DirEntry, err error) error {
+	copyDir(t, fixtureDir, dst)
+	copyDir(t, filepath.Join("..", "..", "templates", "pipelines"), filepath.Join(dst, "templates", "pipelines"))
+	return dst
+}
+
+func copyDir(t *testing.T, src, dst string) {
+	t.Helper()
+	err := filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		rel, _ := filepath.Rel(fixtureDir, p)
+		rel, _ := filepath.Rel(src, p)
 		target := filepath.Join(dst, rel)
 		if d.IsDir() {
 			return os.MkdirAll(target, 0o750)
@@ -34,12 +42,12 @@ func copyFixture(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return dst
 }
 
 type edit struct {
 	file, old, new string
 	all            bool
+	regex          bool
 }
 
 func applyEdit(t *testing.T, dir string, e edit) {
@@ -50,6 +58,18 @@ func applyEdit(t *testing.T, dir string, e edit) {
 		t.Fatal(err)
 	}
 	s := string(b)
+	if e.regex {
+		re := regexp.MustCompile(e.old)
+		loc := re.FindStringIndex(s)
+		if loc == nil {
+			t.Fatalf("mutation regex %q not found in %s", e.old, e.file)
+		}
+		s = s[:loc[0]] + re.ReplaceAllString(s[loc[0]:loc[1]], e.new) + s[loc[1]:]
+		if err := os.WriteFile(p, []byte(s), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
 	if !strings.Contains(s, e.old) {
 		t.Fatalf("mutation anchor %q not found in %s", e.old, e.file)
 	}
@@ -98,13 +118,14 @@ type mutation struct {
 }
 
 func mutations() []mutation {
-	// scaStep anchors the `when` mutations on the SCA gate (every gate after the first carries the same `when` block).
-	const scaStep = "  - name: sca\n" +
-		"    image: ghcr.io/google/osv-scanner:v2.2.2@sha256:fd62daecbaaed24442031574540e8af6dbaf0ab0a3e28c626bec0dd235a28346\n" +
-		"    backend_options: *nonroot\n"
-	const scaWhen = scaStep + "    when:\n      status: [success, failure]"
-	composeAll := []string{"sec-hub-hermes-no-docker-sock", "sec-hub-broker-runsc", "sec-hub-headscale-ports", "sec-hub-sandbox-egress",
-		"sec-hub-compose-digests", "sec-images-lock-used", "sec-hub-hermes-credential-boundary"}
+	// Match the SCA step independently of scanner version and digest.
+	const scaWhen = `(  - name: sca
+    image: [^\n]+
+    backend_options: \*nonroot
+    when:
+)      status: \[success, failure\]`
+
+	composeAll := []string{"sec-hub-hermes-no-docker-sock", "sec-hub-broker-runsc", "sec-hub-headscale-ports", "sec-hub-sandbox-egress", "sec-hub-compose-digests", "sec-images-lock-used", "sec-hub-hermes-credential-boundary"}
 	ageKey := "AGE-SECRET-KEY-" + "1" + strings.Repeat("A", 30)
 	return []mutation{
 		{name: "malformed artifact checksum", id: "sec-artifacts-lock",
@@ -435,21 +456,21 @@ func mutations() []mutation {
 		{name: "security gate removed from PR events", id: "sec-gitsecops-pipeline",
 			edits: []edit{{file: "templates/pipelines/woodpecker/go-cli.security.woodpecker.yaml", old: "  - event: pull_request\n  - event: push\n    branch: main", new: "  - event: push\n    branch: main"}}},
 		{name: "security gate step filtered away from PRs", id: "sec-gitsecops-pipeline",
-			edits: []edit{{file: "templates/pipelines/woodpecker/go-cli.security.woodpecker.yaml", old: scaWhen, new: scaStep + "    when:\n      event: push"}}},
+			edits: []edit{{file: "templates/pipelines/woodpecker/go-cli.security.woodpecker.yaml", old: scaWhen, new: "${1}      event: push", regex: true}}},
 		{name: "security gate step only runs after a failure", id: "sec-gitsecops-pipeline",
-			edits: []edit{{file: "templates/pipelines/woodpecker/go-cli.security.woodpecker.yaml", old: scaWhen, new: scaStep + "    when:\n      status: [failure]"}}},
+			edits: []edit{{file: "templates/pipelines/woodpecker/go-cli.security.woodpecker.yaml", old: scaWhen, new: "${1}      status: [failure]", regex: true}}},
 		{name: "security gate step combines status with an event filter", id: "sec-gitsecops-pipeline",
-			edits: []edit{{file: "templates/pipelines/woodpecker/go-cli.security.woodpecker.yaml", old: scaWhen, new: scaStep + "    when:\n      status: [success, failure]\n      event: push"}}},
+			edits: []edit{{file: "templates/pipelines/woodpecker/go-cli.security.woodpecker.yaml", old: scaWhen, new: "${1}      status: [success, failure]\n      event: push", regex: true}}},
 		{name: "security workflow image tag-pinned", id: "sec-gitsecops-pipeline",
-			edits: []edit{{file: "templates/pipelines/woodpecker/go-cli.security.woodpecker.yaml", old: "aquasec/trivy:0.59.1@sha256:029e990b328d149bf0a9ffe355919041e1f86192db2df47e217f8a36dd42ceac", new: "aquasec/trivy:0.59.1"}}},
+			edits: []edit{{file: "templates/pipelines/woodpecker/go-cli.security.woodpecker.yaml", old: `(aquasec/trivy:[^@\s]+)@sha256:[0-9a-f]{64}`, new: `${1}`, regex: true}}},
 		{name: "ordinary workflow image tag-pinned", id: "sec-gitsecops-pipeline",
-			edits: []edit{{file: "templates/pipelines/woodpecker/node-app.woodpecker.yaml", old: "node:24-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f", new: "node:24-bookworm-slim"}}},
+			edits: []edit{{file: "templates/pipelines/woodpecker/node-app.woodpecker.yaml", old: `(node:[^@\s]+)@sha256:[0-9a-f]{64}`, new: `${1}`, regex: true}}},
 		{name: "clone image tag-pinned", id: "sec-gitsecops-pipeline",
-			edits: []edit{{file: "templates/pipelines/woodpecker/container-delivery.woodpecker.yaml", old: "woodpeckerci/plugin-git:2.6.3@sha256:b918d4bce61d9ae417498d19ca8b8d560028b9a010b13c46e912ff98f4a0915c", new: "woodpeckerci/plugin-git:2.6.3"}}},
+			edits: []edit{{file: "templates/pipelines/woodpecker/container-delivery.woodpecker.yaml", old: `(woodpeckerci/plugin-git:[^@\s]+)@sha256:[0-9a-f]{64}`, new: `${1}`, regex: true}}},
 		{name: "security workflow missing for an ecosystem", id: "sec-gitsecops-pipeline",
 			edits: []edit{{file: "templates/pipelines/woodpecker/node-app.security.woodpecker.yaml", old: "steps:", new: "stepz:"}}},
 		{name: "dotnet workflow image tag-pinned", id: "sec-gitsecops-pipeline",
-			edits: []edit{{file: "templates/pipelines/woodpecker/dotnet-app.woodpecker.yaml", old: "mcr.microsoft.com/dotnet/sdk:10.0-noble@sha256:20ea3ff66cb468380b277c332b64cf816a385e44179a11f43fbd9385de4b0f60", new: "mcr.microsoft.com/dotnet/sdk:10.0-noble"}}},
+			edits: []edit{{file: "templates/pipelines/woodpecker/dotnet-app.woodpecker.yaml", old: `(mcr\.microsoft\.com/dotnet/sdk:[^@\s]+)@sha256:[0-9a-f]{64}`, new: `${1}`, regex: true}}},
 		{name: "dotnet security workflow missing gates", id: "sec-gitsecops-pipeline",
 			edits: []edit{{file: "templates/pipelines/woodpecker/dotnet-app.security.woodpecker.yaml", old: "steps:", new: "stepz:"}}},
 		{name: "delivery not gated on the security workflow", id: "sec-gitsecops-pipeline",
@@ -469,13 +490,13 @@ func mutations() []mutation {
 		{name: "promotion step without bot token", id: "sec-gitsecops-pipeline",
 			edits: []edit{{file: "templates/pipelines/woodpecker/container-delivery.woodpecker.yaml", old: "from_secret: gitops_bot_token", new: "from_secret: forgejo_registry_token"}}},
 		{name: "github action not pinned by SHA", id: "sec-gitsecops-pipeline",
-			edits: []edit{{file: "templates/pipelines/github/ci.yml", old: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1", new: "actions/checkout@v7"}}},
+			edits: []edit{{file: "templates/pipelines/github/ci.yml", old: `actions/checkout@[0-9a-f]{40}( # v\S+)?`, new: "actions/checkout@v7", regex: true}}},
 		{name: "github checkout persists credentials", id: "sec-gitsecops-pipeline",
 			edits: []edit{{file: "templates/pipelines/github/security.yml", old: "          persist-credentials: false\n", new: ""}}},
 		{name: "github workflow permissions write-all", id: "sec-gitsecops-pipeline",
 			edits: []edit{{file: "templates/pipelines/github/security.yml", old: "permissions:\n  contents: read\n\nenv:", new: "permissions: write-all\n\nenv:"}}},
 		{name: "github scanner image tag-pinned", id: "sec-gitsecops-pipeline",
-			edits: []edit{{file: "templates/pipelines/github/security.yml", old: "aquasec/trivy:0.59.1@sha256:029e990b328d149bf0a9ffe355919041e1f86192db2df47e217f8a36dd42ceac", new: "aquasec/trivy:0.59.1"}}},
+			edits: []edit{{file: "templates/pipelines/github/security.yml", old: `(aquasec/trivy:[^@\s]+)@sha256:[0-9a-f]{64}`, new: `${1}`, regex: true}}},
 		{name: "github security gate lacks misconfig", id: "sec-gitsecops-pipeline",
 			edits: []edit{{file: "templates/pipelines/github/security.yml", old: "--scanners vuln,secret,misconfig", new: "--scanners vuln,secret"}}},
 		{name: "github security not run on PRs", id: "sec-gitsecops-pipeline",
@@ -614,26 +635,6 @@ func TestStripHuJSON(t *testing.T) {
 	}
 	if doc["a"] != "x//y" || len(asList(doc["l"])) != 2 {
 		t.Fatalf("unexpected parse: %v", doc)
-	}
-}
-
-// The fixture must not drift from the real pipeline templates, otherwise the audit would be tested against a stale copy.
-func TestFixturePipelinesMatchTemplates(t *testing.T) {
-	root := filepath.Join("..", "..", "templates", "pipelines")
-	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return err
-		}
-		rel, _ := filepath.Rel(root, p)
-		want, _ := os.ReadFile(p)
-		got, rerr := os.ReadFile(filepath.Join(fixtureDir, "templates", "pipelines", rel))
-		if rerr != nil || string(got) != string(want) {
-			t.Errorf("fixture templates/pipelines/%s differs from the real template; run: cp -r templates/pipelines internal/security/testdata/valid/templates/", rel)
-		}
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
 	}
 }
 

@@ -3,6 +3,7 @@ package security
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -40,7 +41,7 @@ func TestWoodpeckerCatalog(t *testing.T) {
 
 	// Each case replaces the first occurrence of old, which belongs to the postgres service or the first runtime.
 	for _, tc := range []struct{ name, old, new, want string }{
-		{"unpinned image", "sdk:10.0-noble@sha256:20ea3ff66cb468380b277c332b64cf816a385e44179a11f43fbd9385de4b0f60", "sdk:10.0-noble", "not pinned"},
+		{"unpinned image", `(mcr\.microsoft\.com/dotnet/sdk:[^@\s]+)@sha256:[0-9a-f]{64}`, `${1}`, "not pinned"},
 		{"runAsUser zero", "runAsUser: 70", "runAsUser: 0", "runAsUser"},
 		{"runAsUser string", "runAsUser: 70", `runAsUser: "70"`, "runAsUser"},
 		{"runAsNonRoot false", "runAsNonRoot: true", "runAsNonRoot: false", "runAsNonRoot"},
@@ -51,6 +52,17 @@ func TestWoodpeckerCatalog(t *testing.T) {
 		{"second document", "schema_version: 1", "schema_version: 1\n---\nprivileged: true", "one YAML document"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.name == "unpinned image" {
+				re := regexp.MustCompile(tc.old)
+				if !re.MatchString(valid) {
+					t.Fatalf("mutation regex %q not found", tc.old)
+				}
+				problems := check(t, re.ReplaceAllString(valid, tc.new))
+				if !strings.Contains(strings.Join(problems, "\n"), tc.want) {
+					t.Fatalf("expected a %q problem, got %v", tc.want, problems)
+				}
+				return
+			}
 			if !strings.Contains(valid, tc.old) {
 				t.Fatalf("mutation anchor %q not found", tc.old)
 			}
