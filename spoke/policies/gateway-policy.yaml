@@ -21,6 +21,19 @@ spec:
       name: public-gateway
   tls:
     minVersion: "1.3"
+  # Enforce response security headers on every public route natively in Envoy without enabling Lua execution
+  # (`EnvoyExtensionPolicy` Lua is disabled by default in Envoy Gateway >= 1.10).
+  headers:
+    lateResponseHeaders:
+      set:
+        - name: Strict-Transport-Security
+          value: "max-age=31536000; includeSubDomains"
+        - name: X-Content-Type-Options
+          value: nosniff
+        - name: X-Frame-Options
+          value: DENY
+        - name: Referrer-Policy
+          value: strict-origin-when-cross-origin
 ---
 apiVersion: gateway.envoyproxy.io/v1alpha1
 kind: BackendTrafficPolicy
@@ -39,28 +52,3 @@ spec:
         - limit:
             requests: 120
             unit: Minute
----
-# Response security headers on every public route. Envoy Gateway v1.4 has no gateway-wide "add response
-# header" field in SecurityPolicy (it has no `responseHeaders`); HTTPRoute `ResponseHeaderModifier` filters are
-# per-route and product-owned, so they cannot be enforced centrally. The documented gateway-level mechanism is an
-# EnvoyExtensionPolicy with an inline Lua filter targeting the Gateway.
-apiVersion: gateway.envoyproxy.io/v1alpha1
-kind: EnvoyExtensionPolicy
-metadata:
-  name: public-security-headers
-  namespace: gateway-system
-spec:
-  targetRefs:
-    - group: gateway.networking.k8s.io
-      kind: Gateway
-      name: public-gateway
-  lua:
-    - type: Inline
-      inline: |
-        function envoy_on_response(response_handle)
-          local headers = response_handle:headers()
-          headers:replace("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
-          headers:replace("X-Content-Type-Options", "nosniff")
-          headers:replace("X-Frame-Options", "DENY")
-          headers:replace("Referrer-Policy", "strict-origin-when-cross-origin")
-        end

@@ -308,6 +308,23 @@ if probe ci "$STEP" "$CURL_IMAGE" 45 "$(fwd forge.internal.${ROUTES_DOMAIN}) | g
 PUB="$($K -n gateway-system get svc -l gateway.envoyproxy.io/owning-gateway-name=public-gateway -o jsonpath='{.items[0].spec.clusterIP}' 2>/dev/null || true)"
 if [[ -n "$PUB" ]]; then
   $K -n gateway-system wait pod -l gateway.envoyproxy.io/owning-gateway-name=public-gateway --for=condition=Ready --timeout=240s >/dev/null || true
+  for pol in clienttrafficpolicy/public-tls-policy backendtrafficpolicy/public-ratelimit-policy; do
+    pol_ok=0
+    for _ in $(seq 1 15); do
+      pol_status="$($K -n gateway-system get "$pol" -o jsonpath='{range .status.ancestors[*].conditions[*]}{.type}={.status}{"\n"}{end}' 2>/dev/null || true)"
+      if grep -qx 'Accepted=True' <<<"$pol_status"; then
+        pol_ok=1
+        break
+      fi
+      sleep 2
+    done
+    if [[ "$pol_ok" == "1" ]]; then
+      ok "Envoy Gateway accepted ${pol}"
+    else
+      $K -n gateway-system get "$pol" -o jsonpath='{.status}' 2>&1 | sed 's/^/        /' || true
+      bad "Envoy Gateway did not accept ${pol}"
+    fi
+  done
   if probe gateway-system "app.kubernetes.io/name=cloudflared" "$CURL_IMAGE" 45 "curl -sSk -m 10 -o /dev/null --resolve app.${ROUTES_DOMAIN}:443:${PUB} https://app.${ROUTES_DOMAIN}/"; then
     ok "cloudflared-labelled Pod reaches the public-gateway proxy (Service 443 -> container 10443)"; else bad "cloudflared cannot reach the public-gateway proxy"; fi
   if probe gateway-system "app.kubernetes.io/name=other" "$CURL_IMAGE" 30 "sleep 6; curl -sSk -m 6 -o /dev/null --resolve app.${ROUTES_DOMAIN}:443:${PUB} https://app.${ROUTES_DOMAIN}/"; then
