@@ -28,7 +28,7 @@ def _arg(name: str) -> str:
 
 def _renovate_manager(pattern: str) -> dict:
     managers = [m for m in json.loads(RENOVATE.read_text(encoding="utf-8"))["customManagers"]
-                if any(pattern in p for p in m["managerFilePatterns"])]
+                if any(pattern in p.replace("\\", "") for p in m["managerFilePatterns"])]
     assert len(managers) == 1, f"expected one Renovate custom manager for {pattern}"
     return managers[0]
 
@@ -194,3 +194,61 @@ def test_plugin_pin_script_matches_renovate_annotations():
     text = PLUGINS.read_text(encoding="utf-8")
     tagged = [m["version"] for m in mod.ANNOTATED.finditer(text)]
     assert tagged and len(tagged) == text.count("datasource=git-tags ")
+
+
+def _matches(manager: dict, path: str) -> list[dict]:
+    text = (ROOT / path).read_text(encoding="utf-8")
+    assert any(re.search(p.strip("/"), path) for p in manager["managerFilePatterns"]), path
+    return [m.groupdict() for rx in manager["matchStrings"] for m in _py_regex(rx).finditer(text)]
+
+
+def test_renovate_scans_daily_and_raises_security_updates():
+    config = json.loads(RENOVATE.read_text(encoding="utf-8"))
+    assert config["osvVulnerabilityAlerts"] is True
+    assert config["vulnerabilityAlerts"]["enabled"] is True
+    assert config["schedule"] == ["before 6am every day"]
+    assert "schedule:weekly" not in config["extends"]
+    patterns = " ".join(p for key in ("docker-compose", "github-actions", "woodpecker")
+                        for p in config[key]["managerFilePatterns"]).replace("\\", "")
+    for expected in ("compose.e2e", "templates/pipelines/github", "factory/plugin/pipeline_templates"):
+        assert expected in patterns, expected
+
+
+def test_renovate_tracks_spoke_renovate_image():
+    path = "spoke/clusters/main/platform/renovate.yaml"
+    matches = _matches(_renovate_manager("spoke/clusters/main/platform/renovate"), path)
+    assert len(matches) == 1
+    assert matches[0]["depName"] == "ghcr.io/renovatebot/renovate" and matches[0]["datasource"] == "docker"
+    assert f"{matches[0]['currentValue']}@{matches[0]['currentDigest']}" in (ROOT / path).read_text(encoding="utf-8")
+
+
+def test_renovate_tracks_pipeline_template_images():
+    github = _matches(_renovate_manager("templates/pipelines/github"), "templates/pipelines/github/security.yml")
+    text = (ROOT / "templates/pipelines/github/security.yml").read_text(encoding="utf-8")
+    assert github and len(github) == len(re.findall(r"^\s+[A-Z0-9_]+_IMAGE:", text, re.MULTILINE))
+    path = "templates/pipelines/woodpecker/catalog.yaml"
+    catalog = _matches(_renovate_manager("templates/pipelines/woodpecker/catalog"), path)
+    assert catalog and len(catalog) == len(re.findall(r"^\s+image:", (ROOT / path).read_text(encoding="utf-8"), re.MULTILINE))
+
+
+def test_renovate_artifact_annotation_format():
+    manager = _renovate_manager("security/artifacts")
+    sample = '  # renovate: datasource=github-releases depName=jdx/mise\n    version: "2026.12.19"\n'
+    matches = [m.groupdict() for rx in manager["matchStrings"] for m in _py_regex(rx).finditer(sample)]
+    assert matches == [{"datasource": "github-releases", "depName": "jdx/mise", "currentValue": "2026.12.19"}]
+
+    real = _matches(manager, "security/artifacts.lock.yaml")
+    deps = [m["depName"] for m in real]
+    expected = [
+        "k3s-io/k3s",
+        "jdx/mise",
+        "argoproj/argo-cd",
+        "cli/cli",
+        "sigstore/cosign",
+        "gitleaks/gitleaks",
+        "restic/restic",
+        "can1357/oh-my-pi",
+        "herdrdev/herdr",
+    ]
+    assert deps == expected, f"unexpected annotated artifacts: {deps}"
+    assert all(m["datasource"] == "github-releases" and m["currentValue"] for m in real)

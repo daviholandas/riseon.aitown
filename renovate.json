@@ -5,9 +5,25 @@
   ],
   "extends": [
     "config:recommended",
-    "schedule:weekly",
     "helpers:pinGitHubActionDigests"
   ],
+  "schedule": [
+    "before 6am every day"
+  ],
+  "dependencyDashboard": true,
+  "osvVulnerabilityAlerts": true,
+  "prConcurrentLimit": 12,
+  "prHourlyLimit": 4,
+  "vulnerabilityAlerts": {
+    "enabled": true,
+    "schedule": [
+      "at any time"
+    ],
+    "labels": [
+      "security"
+    ],
+    "automerge": false
+  },
   "packageRules": [
     {
       "description": "Always pin container digests for supply-chain integrity",
@@ -17,7 +33,7 @@
       "pinDigests": true
     },
     {
-      "description": "Automerge patch/minor toolchain bumps in .mise.toml",
+      "description": "Never automerge .mise.toml: CI-coupled tools (gitleaks, trivy, kubeconform, osv-scanner, actionlint, govulncheck, ansible-core, ansible-lint, uv, python, go) move together with other pins",
       "matchFileNames": [
         ".mise.toml"
       ],
@@ -25,7 +41,7 @@
         "patch",
         "minor"
       ],
-      "automerge": true
+      "automerge": false
     },
     {
       "description": "Require human review for critical infrastructure & control plane packages",
@@ -54,6 +70,26 @@
       "enabled": false
     },
     {
+      "description": "Keep every Docker image tag/digest pair synchronized across Compose, Dockerfiles, Spoke manifests, and security/images.lock.yaml",
+      "matchManagers": [
+        "docker-compose",
+        "custom.regex",
+        "kubernetes",
+        "dockerfile"
+      ],
+      "matchFileNames": [
+        "hub/compose*.yaml",
+        "hub/images/**/Dockerfile",
+        "spoke/clusters/main/**",
+        "security/images.lock.yaml"
+      ],
+      "matchDatasources": [
+        "docker"
+      ],
+      "groupName": "docker-{{depName}}",
+      "pinDigests": true
+    },
+    {
       "description": "Hermes Agent runtime is Python >=3.11,<3.15; keep the Hermes base image and the mise toolchain inside that range (hub/images/hermes/Dockerfile + .mise.toml move together)",
       "matchPackageNames": [
         "python",
@@ -62,7 +98,9 @@
       "matchFileNames": [
         ".mise.toml",
         "hub/images/hermes/Dockerfile",
-        "security/images.lock.yaml"
+        "security/images.lock.yaml",
+        "spoke/clusters/main/**",
+        "hub/compose*.yaml"
       ],
       "allowedVersions": "<3.15",
       "groupName": "python runtime (mise + Hermes image)",
@@ -135,11 +173,31 @@
         ".github/workflows/hub-images.yml"
       ],
       "automerge": false
+    },
+    {
+      "description": "Product CI pipeline template images are reviewed, one PR per image",
+      "matchFileNames": [
+        "templates/pipelines/**",
+        "factory/plugin/pipeline_templates/**"
+      ],
+      "groupName": "pipeline-templates-{{depName}}",
+      "automerge": false
+    },
+    {
+      "description": "security/artifacts.lock.yaml versions are checksum-locked: always reviewed",
+      "matchFileNames": [
+        "security/artifacts.lock.yaml"
+      ],
+      "automerge": false,
+      "prBodyNotes": [
+        "Renovate moves only `version` (keep the entry's existing `v` prefix style). Refresh the `url` and SHA-256 checksums in security/artifacts.lock.yaml (and the matching Dockerfile/workflow pins), then run `make validate` before merging."
+      ]
     }
   ],
   "docker-compose": {
     "managerFilePatterns": [
-      "/^hub/compose\\.ya?ml$/"
+      "/^hub/compose\\.ya?ml$/",
+      "/^hub/compose\\.e2e\\.ya?ml$/"
     ]
   },
   "kubernetes": {
@@ -160,19 +218,21 @@
   },
   "woodpecker": {
     "managerFilePatterns": [
-      "/^templates/pipelines/woodpecker/.+\\.ya?ml$/"
+      "/^templates/pipelines/woodpecker/.+\\.ya?ml$/",
+      "/^factory/plugin/pipeline_templates/woodpecker/.+\\.ya?ml$/"
     ]
   },
   "github-actions": {
     "managerFilePatterns": [
       "/^\\.github/workflows/.+\\.ya?ml$/",
-      "/^\\.github/actions/.+/action\\.ya?ml$/"
+      "/^\\.github/actions/.+/action\\.ya?ml$/",
+      "/^templates/pipelines/github/.+\\.ya?ml$/"
     ]
   },
   "lockFileMaintenance": {
     "enabled": true,
     "schedule": [
-      "before 6am on the first day of the month"
+      "before 6am on Monday"
     ]
   },
   "customManagers": [
@@ -207,6 +267,49 @@
       "matchStrings": [
         "#\\s*renovate:\\s*datasource=(?<datasource>git-refs)\\s+depName=(?<depName>\\S+)\\s+version=(?<currentValue>\\S+)\\s*\\n\\s*ref:\\s*(?<currentDigest>[0-9a-f]{40})",
         "#\\s*renovate:\\s*datasource=(?<datasource>git-tags)\\s+depName=(?<depName>\\S+)\\s+version=(?<currentValue>\\S+)\\s*\\n"
+      ]
+    },
+    {
+      "description": "*_IMAGE env pins in the GitHub pipeline templates",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^templates/pipelines/github/.+\\.ya?ml$/"
+      ],
+      "matchStrings": [
+        "[A-Z0-9_]+_IMAGE:\\s*(?<depName>[^\\s:@]+):(?<currentValue>[^\\s@]+)@(?<currentDigest>sha256:[a-f0-9]{64})"
+      ],
+      "datasourceTemplate": "docker"
+    },
+    {
+      "description": "image pins in the Woodpecker template catalogs",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^templates/pipelines/woodpecker/catalog\\.yaml$/",
+        "/^factory/plugin/pipeline_templates/woodpecker/catalog\\.yaml$/"
+      ],
+      "matchStrings": [
+        "image:\\s*(?<depName>[^\\s:@\"']+):(?<currentValue>[^\\s@\"']+)@(?<currentDigest>sha256:[a-f0-9]{64})"
+      ],
+      "datasourceTemplate": "docker"
+    },
+    {
+      "description": "Spoke Renovate image tag + digest (`# renovate:` line above `tag:`)",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^spoke/clusters/main/platform/renovate\\.yaml$/"
+      ],
+      "matchStrings": [
+        "#\\s*renovate:\\s*datasource=(?<datasource>docker)\\s+depName=(?<depName>\\S+)\\s*\\n\\s*tag:\\s*(?<currentValue>[^@\\s]+)@(?<currentDigest>sha256:[a-f0-9]{64})"
+      ]
+    },
+    {
+      "description": "Release versions in security/artifacts.lock.yaml (`# renovate:` line above `version:`)",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^security/artifacts\\.lock\\.yaml$/"
+      ],
+      "matchStrings": [
+        "#\\s*renovate:\\s*datasource=(?<datasource>github-releases)\\s+depName=(?<depName>\\S+)\\s*\\n\\s*version:\\s*\"(?<currentValue>[^\"]+)\""
       ]
     }
   ]

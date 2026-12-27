@@ -90,3 +90,12 @@ O Hub roda a última release do Hermes e os refs mais recentes dos plugins; o Re
 4. **Extras novos:** se uma release mover para um extra opcional um provedor, plataforma ou ferramenta que a factory usa, adicione-o a `extras` em `hub/images/hermes/lock.sh` e rode `make hermes-lock` de novo; caso contrário ele falha em runtime, porque o Hermes não consegue instalá-lo.
 
 Rollback: reverta o PR, reconstrua (ou volte ao `AITOWN_HERMES_DIGEST` anterior) e rode `aitown factory sync` de novo; o estado em `hermes-home` só é restaurado do backup do Hub se uma release o tiver migrado ([runbook de recuperação](recovery.md#61-restaurando-o-hub)).
+
+## 6. Atualizações de dependências e freshness
+
+Duas instâncias do Renovate, com escopos separados, propõem atualizações, e uma verificação de freshness pega o que nenhuma das duas propôs.
+
+- **GitHub App Mend Renovate** gerencia o `riseon.aitown` com o `renovate.json`: agendamento diário, mais atualizações de segurança imediatas via `osvVulnerabilityAlerts` e `vulnerabilityAlerts`. Nenhum PAT do GitHub com escrita fica no Spoke, e o App tem `workflows: write` nativo para os pins de workflows.
+- **CronJob do Renovate no Spoke** (`spoke/clusters/main/platform/renovate.yaml`) roda duas vezes ao dia (`0 3,15 * * *`) estritamente para os repositórios de produto no Forgejo, com `osvVulnerabilityAlerts` e um `onboardingConfig` que dá a cada repositório novo os mesmos padrões de segurança.
+- **Verificação de freshness:** `make freshness` imprime cada pin ao lado da release mais nova do upstream. O workflow diário `.github/workflows/freshness.yml` roda `scripts/check-freshness.py --strict`, que falha com um pin atrasado ou uma isenção expirada. Defina `GH_TOKEN` para evitar o limite de requisições anônimas da API do GitHub.
+- **Isenções:** `security/freshness-exemptions.yaml` lista as retenções deliberadas (hoje os upgrades com quebra da "Wave 2": Kyverno, victoria-metrics-k8s-stack e Forgejo). Cada entrada precisa de `pin`, `reason` e `expired_at`; depois dessa data ela deixa de isentar o pin, então atualize ou justifique de novo.

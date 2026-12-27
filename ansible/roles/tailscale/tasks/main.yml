@@ -30,9 +30,9 @@
     signed_by: /usr/share/keyrings/tailscale-archive-keyring.gpg
     state: present
 
-- name: Install tailscale package
+- name: Install tailscale package (pinned to tailscale_version)
   ansible.builtin.apt:
-    name: tailscale
+    name: "tailscale={{ tailscale_version }}"
     state: present
     update_cache: true
 

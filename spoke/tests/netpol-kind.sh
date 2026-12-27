@@ -51,6 +51,30 @@ bad()  { echo "FAIL  $1"; FAILED=1; }
 yaml_values() { # file -> Helm values (valuesObject) on stdout
   awk '/valuesObject:/{f=1;next} /^  destination:/{f=0} f' "$1" | sed 's/^        //' | sed '/^---/,$d'
 }
+chart_version() { # file -> spec.source.targetRevision on stdout
+  awk '/targetRevision:/{gsub(/"/,"",$2); print $2; exit}' "$1"
+}
+wait_argocd_rollout() {
+  local res p ready
+  for res in deploy/argocd-redis deploy/argocd-repo-server deploy/argocd-server statefulset/argocd-application-controller; do
+    if ! $K -n argocd rollout status "$res" --timeout=300s; then
+      echo "FAIL  rollout status timed out for argocd/${res}" >&2
+      $K -n argocd get pods -o wide >&2 || true
+      $K -n argocd get events --sort-by=.lastTimestamp 2>&1 | tail -n 40 >&2 || true
+      while IFS= read -r p; do
+        [[ -z "$p" ]] && continue
+        ready="$($K -n argocd get pod "$p" -o jsonpath='{range .status.containerStatuses[*]}{.ready}{" "}{end}' 2>/dev/null || true)"
+        if [[ -z "$ready" || "$ready" == *"false"* ]]; then
+          echo "--- describe argocd/${p} ---" >&2
+          $K -n argocd describe pod "$p" 2>&1 | tail -n 60 >&2 || true
+          echo "--- logs argocd/${p} ---" >&2
+          $K -n argocd logs "$p" --all-containers --tail=40 >&2 || true
+        fi
+      done < <($K -n argocd get pods -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' 2>/dev/null || true)
+      return 1
+    fi
+  done
+}
 
 # probe <namespace> <labels k=v,k=v> <image> <timeout-seconds> <command...>: runs a restricted-compliant Pod to
 # completion; returns 0 when the command succeeded.
@@ -112,7 +136,7 @@ echo "${ARGO_SHA}  $WORK/argocd-install.yaml" | sha256sum -c - >/dev/null
 $K apply --server-side --force-conflicts -n argocd -f "$WORK/argocd-install.yaml" >/dev/null
 $K -n argocd patch configmap argocd-cmd-params-cm --type merge -p '{"data":{"server.insecure":"true"}}' >/dev/null
 $K -n argocd rollout restart deploy/argocd-server >/dev/null
-$K -n argocd rollout status deploy/argocd-server deploy/argocd-repo-server deploy/argocd-redis statefulset/argocd-application-controller --timeout=300s >/dev/null
+wait_argocd_rollout
 
 # Control: prove the CNI enforces NetworkPolicy at all before trusting any PASS below.
 $K create namespace netpol-control >/dev/null
@@ -133,7 +157,8 @@ $K apply -f "$POLICIES/network-policies.yaml" >/dev/null
 sleep 5
 
 echo "### argocd: render and sync still work under default-deny"
-cat <<'YAML' | $K apply -f - >/dev/null
+CM_VERSION="$(chart_version "$ROOT_DIR/spoke/clusters/main/platform/cert-manager.yaml")"
+cat <<YAML | $K apply -f - >/dev/null
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata: {name: render-helm, namespace: argocd}
@@ -142,7 +167,7 @@ spec:
   source:
     repoURL: https://charts.jetstack.io
     chart: cert-manager
-    targetRevision: v1.18.1
+    targetRevision: ${CM_VERSION}
     helm: {valuesObject: {crds: {enabled: true}}}
   destination: {server: "https://kubernetes.default.svc", namespace: default}
 ---
@@ -181,9 +206,14 @@ echo "### cert-manager: install, issue and reach Cloudflare/ACME only from the c
 $H repo add jetstack https://charts.jetstack.io >/dev/null 2>&1 || true
 $H repo update jetstack >/dev/null
 yaml_values "$ROOT_DIR/spoke/clusters/main/platform/cert-manager.yaml" > "$WORK/cm-values.yaml"
-if $H upgrade --install cert-manager jetstack/cert-manager --version v1.18.1 -n cert-manager -f "$WORK/cm-values.yaml" --wait --timeout 300s >/dev/null 2>&1; then
+if $H upgrade --install cert-manager jetstack/cert-manager --version "$CM_VERSION" -n cert-manager -f "$WORK/cm-values.yaml" --wait --timeout 300s >"$WORK/cm-helm.log" 2>&1; then
   ok "cert-manager installs (kube-apiserver, webhook 10250, startupapicheck hook) under default-deny"
-else bad "cert-manager install failed under default-deny"; fi
+else
+  tail -n 30 "$WORK/cm-helm.log" 2>&1 | sed 's/^/        /' || true
+  $K -n cert-manager get pods -o wide 2>&1 | sed 's/^/        /' || true
+  $K -n cert-manager get events --sort-by=.lastTimestamp 2>&1 | tail -n 20 | sed 's/^/        /' || true
+  bad "cert-manager install failed under default-deny"
+fi
 $K apply -f - >/dev/null <<'YAML' || bad "applying issuer/certificate through the cert-manager webhook failed"
 apiVersion: cert-manager.io/v1
 kind: ClusterIssuer
@@ -214,11 +244,16 @@ done
 yaml_values "$ROOT_DIR/spoke/clusters/main/platform/envoy-gateway.yaml" > "$WORK/eg-values.yaml"
 # Helm pulls the chart itself (no daemon or containerd mirror applies): in CI (KIND_CONFIG selects the mirror) try
 # Google's Docker Hub cache first; Docker Hub is the default and the fallback.
-eg_chart() { $H pull "oci://$1/envoyproxy/gateway-helm" --version v1.4.0 -d "$WORK" >/dev/null 2>&1; }
+EG_VERSION="$(chart_version "$ROOT_DIR/spoke/clusters/main/platform/envoy-gateway.yaml")"
+eg_chart() { $H pull "oci://$1/envoyproxy/gateway-helm" --version "$EG_VERSION" -d "$WORK" >/dev/null 2>&1; }
 if { { [[ -n "${KIND_CONFIG:-}" ]] && eg_chart mirror.gcr.io; } || eg_chart docker.io; } \
-  && $H upgrade --install eg "$WORK/gateway-helm-v1.4.0.tgz" -n gateway-system -f "$WORK/eg-values.yaml" --wait --timeout 300s >/dev/null 2>&1; then
+  && $H upgrade --install eg "$WORK/gateway-helm-${EG_VERSION}.tgz" -n gateway-system -f "$WORK/eg-values.yaml" --wait --timeout 300s >"$WORK/eg-helm.log" 2>&1; then
   ok "Envoy Gateway installs (certgen hook, controller -> kube-apiserver, webhook 9443) under default-deny"
-else bad "Envoy Gateway install failed under default-deny"; fi
+else
+  tail -n 30 "$WORK/eg-helm.log" 2>&1 | sed 's/^/        /' || true
+  $K -n gateway-system get pods -o wide 2>&1 | sed 's/^/        /' || true
+  bad "Envoy Gateway install failed under default-deny"
+fi
 $K apply -f "$POLICIES/gateway-policy.yaml" >/dev/null
 sed "s/internal\.example\.com/internal.${ROUTES_DOMAIN}/g; s/example\.com/${ROUTES_DOMAIN}/g" \
   "$ROOT_DIR/spoke/clusters/main/platform/envoy-routes/internal-routes.yaml" | $K apply -f - >/dev/null

@@ -17,23 +17,29 @@ runtimes:
   node-22:
     image: node:22-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e
     notes: "Node.js 22 with npm. Set `npm_config_cache: /tmp/.npm`."
+  node-26:
+    image: node:26-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214
+    notes: "Node.js 26 with npm. Set `npm_config_cache: /tmp/.npm`."
   node-24:
-    image: node:24-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f
+    image: node:24-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202
     notes: "Node.js 24 with npm. Set `npm_config_cache: /tmp/.npm`."
   go-1.27:
-    image: golang:1.27-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f
+    image: golang:1.27.5-bookworm@sha256:d545147393d9f53226bb60624f0f53a6173493c9d3eb456ec800e15b9152036e
     notes: "Go 1.27. Set GOCACHE and GOPATH under /tmp."
-  python-3.13-uv:
-    image: ghcr.io/astral-sh/uv:python3.13-bookworm-slim@sha256:531f855bda2c73cd6ef67d56b733b357cea384185b3022bd09f05e002cd144ca
-    notes: "Python 3.13 with uv. Set `UV_CACHE_DIR: /tmp/uv`."
+  python-3.14-uv:
+    image: ghcr.io/astral-sh/uv:python3.14-bookworm-slim@sha256:7cf77f594be8042dab6daa9fe326f90962252268b4f120a7f5dccce4d947e6c1
+    notes: "Python 3.14 with uv. Set `UV_CACHE_DIR: /tmp/uv`."
   python-3.13-slim:
-    image: python:3.13-slim-bookworm@sha256:f0fa218d5b06f9b9235024fa061cde2cb141f726de52134471053d2d9b5324a3
+    image: python:3.13-slim-bookworm@sha256:e7eb637a371cde6969075753238611dfda78dc9eeea4b5790708ebf4f1addee7
     notes: "Plain Python 3.13. Create virtual environments under /tmp or the workspace."
+  python-3.15-slim:
+    image: python:3.15-slim-trixie@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a
+    notes: "Plain Python 3.15. Create virtual environments under /tmp or the workspace."
   alpine-tools:
-    image: alpine:3.21@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab
+    image: alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
     notes: "BusyBox shell utilities for small guards. Non-root steps cannot `apk add` packages."
   git-clone:
-    image: woodpeckerci/plugin-git:2.6.3@sha256:b918d4bce61d9ae417498d19ca8b8d560028b9a010b13c46e912ff98f4a0915c
+    image: woodpeckerci/plugin-git:2.12.1@sha256:b8d2401997be68ec25d62bd753fe5d30236e029fe007a5e823177e0e485ae205
     notes: "Use under `clone.git` with `settings.home: /tmp`."
 
 security_scanners:
@@ -41,14 +47,14 @@ security_scanners:
     image: zricethezav/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
     notes: "Secret scan over the full git history."
   trivy:
-    image: aquasec/trivy:0.59.1@sha256:029e990b328d149bf0a9ffe355919041e1f86192db2df47e217f8a36dd42ceac
+    image: aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
     notes: "Filesystem scan: vuln, secret and misconfig at HIGH,CRITICAL."
   semgrep:
-    image: semgrep/semgrep:1.100.0@sha256:7acf76eaa621465588fdfcc84f46fd7ea1e8337ebb1aa1ed6f4685f6eedaec25
+    image: semgrep/semgrep:1.190.0@sha256:7addb2e70ff1a67e571b3b5ace219c6148b3cb0ba533008a6e1cf5d6ef164402
     sast_rules_sha: f1d2b562b414783763fd02a6ed2736eaed622efa
     notes: "SAST with opengrep-rules pinned by `sast_rules_sha`."
   osv-scanner:
-    image: ghcr.io/google/osv-scanner:v2.2.2@sha256:fd62daecbaaed24442031574540e8af6dbaf0ab0a3e28c626bec0dd235a28346
+    image: ghcr.io/google/osv-scanner:v2.8.1@sha256:d643fe87a1690564aad3675d994a2b602b03ac8284f54ee832b2222d0c0c2612
     notes: "Dependency (SCA) scan over lockfiles."
 
 # Integration service definitions. In a workflow, `services:` is a list, the service `name` is its hostname,
@@ -120,13 +126,13 @@ recipes:
               type: RuntimeDefault
     clone:
       git:
-        image: woodpeckerci/plugin-git:2.6.3@sha256:b918d4bce61d9ae417498d19ca8b8d560028b9a010b13c46e912ff98f4a0915c
+        image: woodpeckerci/plugin-git:2.12.1@sha256:b8d2401997be68ec25d62bd753fe5d30236e029fe007a5e823177e0e485ae205
         settings:
           home: /tmp
         backend_options: *nonroot
     steps:
       - name: docs-guard
-        image: alpine:3.21@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab
+        image: alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
         backend_options: *nonroot
         commands:
           - test -s README.md
@@ -153,7 +159,7 @@ recipes:
           - npm test -- --coverage
           - npm run build
       - name: coverage
-        image: alpine:3.21@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab
+        image: alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
         backend_options: *nonroot
         commands:
           # Fails when the .NET run produced no report.

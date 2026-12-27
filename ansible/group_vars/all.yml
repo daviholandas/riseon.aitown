@@ -7,8 +7,13 @@ admin_user: ops
 # Optional numeric UID; leave empty to avoid colliding with Ubuntu 26.04 default UID 1000 (`ubuntu`)
 admin_uid: ""
 
-# Tailscale client
-tailscale_version: "1.102.4"
+# Tailscale client (apt pin applied by the tailscale role; newest version published in pkgs.tailscale.com)
+tailscale_version: "1.106.6"
+
+# Docker Engine (apt pin applied by the docker_gvisor role; the release suffix is built from the host release,
+# e.g. 5:29.10.2-1~ubuntu.26.04~resolute). containerd.io, buildx and compose stay unpinned: their versions are
+# independent of the engine and the Docker repository keeps every engine build.
+docker_ce_version: "29.10.2"
 
 # K3s (Spoke cluster)
 k3s_version: "v1.36.4+k3s1"

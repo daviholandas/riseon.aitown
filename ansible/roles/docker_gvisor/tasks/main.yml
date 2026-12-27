@@ -71,11 +71,14 @@
 - name: Install Docker Engine, Compose plugin, and gVisor runsc
   ansible.builtin.apt:
     name:
-      - docker-ce
-      - docker-ce-cli
+      # Engine and CLI are pinned to docker_ce_version so a converge cannot silently move the Hub runtime.
+      - "docker-ce=5:{{ docker_ce_version }}-1~ubuntu.{{ ansible_distribution_version }}~{{ ansible_distribution_release }}"
+      - "docker-ce-cli=5:{{ docker_ce_version }}-1~ubuntu.{{ ansible_distribution_version }}~{{ ansible_distribution_release }}"
       - containerd.io
       - docker-buildx-plugin
       - docker-compose-plugin
+      # runsc is intentionally unpinned: the gVisor APT repository publishes only its newest release, so a pin
+      # would break the next converge instead of holding the runtime.
       - runsc
     state: present
     update_cache: true

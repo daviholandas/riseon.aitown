@@ -6,7 +6,7 @@
 # Charts are published as OCI artifacts only (https://woodpecker-ci.org/helm is not a Helm repository),
 # which Argo CD expects as a scheme-less `repoURL` plus `chart`.
 #
-# Woodpecker v3.21.0 (chart 3.7.8). Since v3.14.0 the Kubernetes backend adds a `mkdir -p <workingDir>` init
+# Woodpecker v3.21.0 (chart 4.0.0). Since v3.14.0 the Kubernetes backend adds a `mkdir -p <workingDir>` init
 # container to every step Pod that declares a non-root pod-level `runAsUser`, so the workspace directory is
 # created by the step user instead of by kubelet as `root:root 0755` (which made non-root clone steps fail with
 # `Permission denied`). Steps MUST therefore declare `backend_options.kubernetes.securityContext.runAsUser`
@@ -22,10 +22,23 @@ spec:
   source:
     repoURL: ghcr.io/woodpecker-ci/helm
     chart: woodpecker
-    targetRevision: 3.7.8
+    targetRevision: 4.0.0
     helm:
       valuesObject:
         server:
+          # Chart 4.0.0 leaves probes off by default; these are the chart 3.7.8 defaults.
+          livenessProbe:
+            httpGet: {path: /healthz, port: 8000}
+            timeoutSeconds: 10
+            periodSeconds: 10
+            successThreshold: 1
+            failureThreshold: 3
+          readinessProbe:
+            httpGet: {path: /healthz, port: 8000}
+            timeoutSeconds: 10
+            periodSeconds: 10
+            successThreshold: 1
+            failureThreshold: 3
           service:
             type: ClusterIP
           # Prometheus endpoint (container port 9001) scraped by VictoriaMetrics for the CI failure-rate alert
@@ -132,7 +145,7 @@ spec:
   source:
     repoURL: ghcr.io/woodpecker-ci/helm
     chart: woodpecker
-    targetRevision: 3.7.8
+    targetRevision: 4.0.0
     helm:
       releaseName: woodpecker-build
       valuesObject:
