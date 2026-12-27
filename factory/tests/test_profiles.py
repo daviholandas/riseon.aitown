@@ -559,13 +559,14 @@ def test_reviewer_has_resilient_kilocode_fallbacks_with_disjoint_families():
             assert provider in allowed_active_providers, (name, provider, model)
 
     rev = cfg("reviewer")
-    assert (rev["model"]["provider"], rev["model"]["default"]) == ("zai", "glm-5.3")
+    assert (rev["model"]["provider"], rev["model"]["default"]) == ("zai", "glm-5.4")
     root_fbs = {(fb["provider"], fb["model"]) for fb in rev.get("fallback_providers") or []}
     assert ("zai", "glm-5.3-flash") in root_fbs
     assert ("kilocode", "xiaomi/mimo-v2.6-pro") in root_fbs
     assert ("kilocode", "qwen/qwen3.8-flash") in root_fbs
 
     opts = {opt["name"]: opt for opt in rev["delegation"]["backends"]["model_map"]["options"]}
+    assert opts["deep"]["model"] == "glm-5.4"
     fast_fbs = {(fb["provider"], fb["model"]) for fb in opts["fast"]["fallback_providers"]}
     deep_fbs = {(fb["provider"], fb["model"]) for fb in opts["deep"]["fallback_providers"]}
     assert ("kilocode", "qwen/qwen3.8-flash") in fast_fbs

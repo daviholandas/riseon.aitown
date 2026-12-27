@@ -2,7 +2,7 @@
 # Every reviewer model family must differ from every engineer model family.
 model:
   provider: zai
-  default: glm-5.3
+  default: glm-5.4
 fallback_providers:
   - provider: zai
     model: glm-5.3-flash
@@ -68,7 +68,7 @@ delegation:
         - name: deep
           description: "Thorough audit: trace auth flows, concurrency hazards, and infrastructure blast radius."
           provider: zai
-          model: glm-5.3
+          model: glm-5.4
           fallback_providers:
             - provider: kilocode
               model: xiaomi/mimo-v2.6-pro

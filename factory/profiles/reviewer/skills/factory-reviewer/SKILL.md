@@ -20,7 +20,7 @@ metadata:
    Woodpecker `services:` in PSA-`restricted` pods satisfies `ci_integration` without DinD.
 4. **Token efficiency with sub-agents (`delegate_task`):**
    - For multi-file PRs, use `delegate_task` on route `fast` (`glm-5.3-flash`) to index changed files, map callers/callees, and summarize CI check logs so your main context focuses on high-signal logic and security analysis.
-   - Use route `deep` (`glm-5.3`) when tracing complex auth, concurrency, or infra blast-radius paths.
+   - Use route `deep` (`glm-5.4`) when tracing complex auth, concurrency, or infra blast-radius paths.
 5. **Apply uncorrelated review lenses:** never trust the author's PR summary as proof. Audit through three distinct lenses:
    - *Cold diff & surrounding context:* read the diff alongside adjacent callers, invariants, and `.spec/` acceptance criteria.
    - *Executable evidence:* verify that unit, integration, lint, and secret-scan checks actually ran on the exact `head SHA` and meaningfully test the changed paths; never dismiss failures or weaken checks.

@@ -6,6 +6,8 @@ mkdir -p "${HERMES_HOME}/memory"
 
 if [[ "${AITOWN_SKIP_FACTORY_BOOTSTRAP:-0}" != "1" && -f /opt/aitown/factory/scripts/install_profiles.py ]]; then
   python3 /opt/aitown/factory/scripts/install_profiles.py apply --hermes-home "${HERMES_HOME}"
+elif [[ -f /opt/aitown/factory/scripts/install_profiles.py ]]; then
+  python3 /opt/aitown/factory/scripts/install_profiles.py sync-gateway-env --hermes-home "${HERMES_HOME}"
 fi
 
 if [[ -n "${HERMES_DASHBOARD_PASSWORD:-}" && -z "${HERMES_DASHBOARD_BASIC_AUTH_PASSWORD:-}" && -z "${HERMES_DASHBOARD_BASIC_AUTH_PASSWORD_HASH:-}" ]]; then
