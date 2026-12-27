@@ -10,6 +10,7 @@ import types
 from pathlib import Path
 
 import pytest
+import yaml
 
 REPO = Path(__file__).resolve().parents[1]
 if str(REPO) not in sys.path:
@@ -257,6 +258,11 @@ def test_install_profiles_cli_sync_gateway_env_and_check_runtime(tmp_path, monke
             "model:\n  provider: zai\n  default: glm-5.3\n",
             encoding="utf-8",
         )
+    # engineer and reviewer must route through disjoint model families (check_runtime enforces it).
+    (home / "profiles" / "engineer" / "config.yaml").write_text(
+        "model:\n  provider: openai-codex\n  default: gpt-6.1-terra\n",
+        encoding="utf-8",
+    )
     env = {
         "PATH": "/usr/bin:/bin",
         "GLM_API_KEY": "aitown-credential-gateway",
@@ -373,6 +379,7 @@ def test_check_runtime_with_mocked_hermes_multiplex_scope(tmp_path, monkeypatch)
     ok_report = installer.check_runtime(home, ["architect-lead", "engineer", "reviewer"])
     assert ok_report["ok"] is True
     assert ok_report["runtime_probe"] == "multiplex"
+    assert ok_report["model_family_independence"]["ok"] is True
     assert all(p["ok"] and p["firecrawl_ok"] is True for p in ok_report["profiles"])
 
     # Removing GLM_API_KEY from reviewer/.env must fail check_runtime without leaking error text
@@ -517,3 +524,110 @@ def test_check_runtime_verifies_required_skills(tmp_path, monkeypatch):
     assert rev["skills_ok"] is False
     assert rev["missing_skills"] == ["sdlc-review"]
     assert rev["error"] == "missing_required_skills"
+
+
+# ------------------------------------------------------------------ deterministic model-family independence
+
+class _StubGatewayEnv:
+    """No gateway drift and no active gateway providers, so only the family report decides `ok`."""
+
+    GATEWAY_PROVIDER_ENV_MAP: dict = {}
+    GATEWAY_PLACEHOLDER = "aitown-credential-gateway"
+    FIRECRAWL_GATEWAY_URL = "http://aitown-firecrawl:8080"
+
+    @staticmethod
+    def gateway_env_drift(home, environ=None, profiles=None):
+        return []
+
+    @staticmethod
+    def extract_gateway_env(environ):
+        return {}
+
+
+def _force_skipped_runtime(monkeypatch) -> None:
+    """Make `from agent import secret_scope` fail so check_runtime takes the deterministic no-Hermes path."""
+    monkeypatch.setattr(installer, "_load_gateway_env", lambda: _StubGatewayEnv())
+    monkeypatch.setitem(sys.modules, "agent", None)
+
+
+def _write_family_configs(home: Path, engineer: str, reviewer: str) -> None:
+    for name, body in (("architect-lead", "model:\n  provider: openai-codex\n  default: gpt-6.1-sol\n"),
+                       ("engineer", engineer),
+                       ("reviewer", reviewer)):
+        (home / "profiles" / name).mkdir(parents=True, exist_ok=True)
+        (home / "profiles" / name / "config.yaml").write_text(body, encoding="utf-8")
+
+
+DISJOINT_ENGINEER = (
+    "model:\n  provider: openai-codex\n  default: gpt-6.1-terra\n"
+    "fallback_providers:\n  - provider: minimax\n    model: MiniMax-M4\n"
+)
+DISJOINT_REVIEWER = (
+    "model:\n  provider: zai\n  default: glm-5.4\n"
+    "fallback_providers:\n  - provider: kilocode\n    model: qwen/qwen3.8-flash\n"
+    "delegation:\n  backends:\n    model_map:\n      options:\n"
+    "        - provider: zai\n          model: glm-5.4-air\n"
+)
+
+
+def test_model_family_map_matches_contracts_yaml():
+    contracts_yaml = yaml.safe_load((REPO / "evals" / "contracts.yaml").read_text(encoding="utf-8"))
+    assert installer.MODEL_FAMILY_PREFIXES == contracts_yaml["model_families"]
+
+
+def test_model_family_independence_disjoint_configs_pass(tmp_path, monkeypatch):
+    home = _make_home(tmp_path)
+    _write_family_configs(home, DISJOINT_ENGINEER, DISJOINT_REVIEWER)
+    _force_skipped_runtime(monkeypatch)
+
+    report = installer.check_runtime(home, ["architect-lead", "engineer", "reviewer"])
+    mfi = report["model_family_independence"]
+    assert mfi["ok"] is True and mfi["skipped"] is False
+    assert mfi["engineer_families"] == ["minimax", "openai"]
+    assert mfi["reviewer_families"] == ["qwen", "zhipu"]
+    assert mfi["shared_families"] == []
+    assert mfi["unknown_models"] == []
+    assert report["runtime_probe"] == "skipped_no_hermes_runtime"
+    assert report["ok"] is True
+
+
+@pytest.mark.parametrize(
+    "engineer_extra",
+    [
+        "fallback_providers:\n  - provider: zai\n    model: glm-5.4\n",
+        "delegation:\n  backends:\n    model_map:\n      options:\n        - provider: zai\n          model: glm-5.4\n",
+        "auxiliary:\n  compressor:\n    provider: zai\n    model: glm-5.4\n",
+        "auxiliary:\n  vision:\n    provider: openai\n    model: gpt-5\n    fallback_chain:\n      - provider: zai\n        model: glm-5.4\n",
+    ],
+)
+def test_model_family_independence_fails_on_shared_family(tmp_path, monkeypatch, engineer_extra):
+    home = _make_home(tmp_path)
+    engineer = "model:\n  provider: openai-codex\n  default: gpt-6.1-terra\n" + engineer_extra
+    _write_family_configs(home, engineer, DISJOINT_REVIEWER)
+    _force_skipped_runtime(monkeypatch)
+
+    report = installer.check_runtime(home, ["architect-lead", "engineer", "reviewer"])
+    mfi = report["model_family_independence"]
+    assert mfi["ok"] is False
+    assert mfi["shared_families"] == ["zhipu"]
+    assert report["ok"] is False
+
+
+def test_model_family_independence_fails_on_unknown_model_prefix(tmp_path, monkeypatch):
+    home = _make_home(tmp_path)
+    reviewer = DISJOINT_REVIEWER + "auxiliary:\n  judge:\n    provider: mistral\n    model: mistral-large\n"
+    _write_family_configs(home, DISJOINT_ENGINEER, reviewer)
+    _force_skipped_runtime(monkeypatch)
+
+    report = installer.check_runtime(home, ["architect-lead", "engineer", "reviewer"])
+    mfi = report["model_family_independence"]
+    assert mfi["ok"] is False
+    assert mfi["unknown_models"] == ["mistral-large"]
+    assert report["ok"] is False
+
+
+def test_model_family_independence_skipped_when_roles_not_selected(tmp_path):
+    home = _make_home(tmp_path)
+    _write_family_configs(home, DISJOINT_ENGINEER, "model:\n  provider: zai\n  default: glm-5.4\n")
+    mfi = installer.model_family_independence(home, ["architect-lead", "engineer"])
+    assert mfi["ok"] is True and mfi["skipped"] is True

@@ -1,9 +1,18 @@
-"""Deterministic, card-scoped write guard for agent instruction files (ADR-0014).
+"""Deterministic write guard for agent instruction files (ADR-0014, Option A refinement).
 
 Replaces Hermes's unanswerable 300s interactive ``security.protected_instruction_files``
-prompt on headless ``engineer`` Kanban workers with a fail-closed ``pre_tool_call`` guard
-backed by read-only Kanban SQLite verification and out-of-domain Draft PR + independent
-reviewer audit + Forgejo branch protection + human merge.
+prompt on headless ``engineer`` Kanban workers with a fail-closed ``pre_tool_call`` guard.
+
+- Factory/agent control files (SOUL.md, SKILL.md, HERMES.md, .hermes.md, *.prompt.md,
+  .hermes/**, prompts/**, .factory/**, factory/profiles/**) are unconditionally blocked.
+- ``reviewer`` is unconditionally blocked on every instruction file.
+- ``engineer`` may write product-repository instruction files (AGENTS.md, CLAUDE.md,
+  GEMINI.md, .cursorrules, .cursor/**, .claude/**, .agents/**) on any product card, but only
+  strictly inside its own task workspace. No per-card marker or Kanban lookup is required.
+
+Draft PR + independent reviewer audit + Forgejo branch protection + human merge remain the
+authoritative review path. The marker and repo-onboarding helpers below are kept for
+compatibility with existing cards and UI, but the write guard no longer consults them.
 """
 from __future__ import annotations
 
@@ -26,8 +35,8 @@ UNCONDITIONAL_FORBIDDEN_BASENAMES = frozenset({"soul.md", "skill.md", "hermes.md
 UNCONDITIONAL_FORBIDDEN_SUFFIXES = (".prompt.md",)
 UNCONDITIONAL_FORBIDDEN_DIRS = frozenset({".hermes", "prompts", ".factory"})
 
-# Product-repository instruction files: fail-closed by default; writable by `engineer` ONLY inside
-# the card's own workspace AND when backed by verifiable server-persisted card authorization.
+# Product-repository instruction files: writable by `engineer` on product cards, ONLY strictly inside
+# the card's own workspace (Option A). `reviewer` is always blocked.
 SCOPED_REPO_INSTRUCTION_BASENAMES = frozenset({"agents.md", "claude.md", "gemini.md", ".cursorrules"})
 SCOPED_REPO_INSTRUCTION_DIRS = frozenset({".cursor", ".claude", ".agents"})
 
@@ -416,21 +425,17 @@ def _check_paths(
     profile: str,
     task_id: str,
     env: Mapping[str, str],
-    db_path: str | Path | None,
+    db_path: str | Path | None = None,  # Accepted for compatibility; Option A needs no card lookup.
 ) -> dict[str, str] | None:
-    authorized: frozenset[str] | None = None
     for raw_path in paths:
         tier, target = classify_instruction_path(raw_path)
         if tier is None or target is None:
             continue
         if profile == "reviewer" or tier == "unconditional":
             return _block_unconditional(target, profile)
+        # Scoped product-repo instruction file, engineer: allowed strictly inside the task workspace.
         if not _within_task_workspace(raw_path, task_id, env):
             return _block_outside_workspace(target)
-        if authorized is None:
-            authorized = load_authorized_targets(task_id, env=env, db_path=db_path)
-        if target not in authorized:
-            return _block_unauthorized(target)
     return None
 
 
