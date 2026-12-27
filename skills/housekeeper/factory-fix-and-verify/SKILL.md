@@ -46,6 +46,19 @@ Never make cosmetic or unrelated comment edits in Tier E files unless the fix st
 
 GitHub Actions runs `spoke/tests/ci-psa-kind.sh` (job `spoke (CI path on kind)` of the `E2E` workflow) automatically on PRs that touch `spoke/**`. Once CI is green, do not ask the operator to run `kind` manually on a workstation.
 
+## Closing a Fixed Defect Card
+
+A `DF — …` card is concluded only when it reaches `done`. Conclude it with
+`aitown housekeeper ops --local kanban-action factory <defect-id> approve_gate "<root cause, fix, verification>"`:
+`approve_gate` promotes a `triage` card and completes it (`complete_task(force=True)`).
+
+Never close a fixed defect with `archive`:
+
+- `recover_blocked_cards` (`factory/plugin/gates_and_blockers.py`) resumes an affected product card only when its defect card is `done` — plus, for `needs_capability`/`policy_conflict`, a ready capability probe and a live re-check of the card's own requirements. An archived defect resumes nothing.
+- `route_factory_defects` deduplicates only against **non-archived** defect cards (`find_card_by_key` and `_load_factory_defect_cards` filter `status != 'archived'`), so the still-blocked product card immediately raises a **duplicate** defect card carrying the same `factory-defect:<fingerprint>` idempotency key.
+
+In non-interactive runs (`--auto`, Telegram `/work`) no mutation is allowed: report the exact `approve_gate` command for the operator instead of closing the card yourself.
+
 ## Mandatory Post-Merge Rollout Section in Every PR Body
 
 Include a **Post-Merge Rollout** section classifying every changed file. Delivery is proactive: after the merge the Hub bot picks up the release (`/autoapply`, default ON on the Hub), auto-applies Tiers 0/A/B/C and sends the 1-tap Approver Bot prompt for Tier D. `/apply` or `aitown housekeeper apply` are the manual path (when auto-apply is off, or to retry).

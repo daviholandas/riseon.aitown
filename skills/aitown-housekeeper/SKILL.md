@@ -35,6 +35,7 @@ Load the relevant skill before acting:
 3. **Controlled recovery (interactive sessions, after operator confirmation):**
    - `aitown housekeeper ops --local restart-hermes` or `restart-service <hermes|sandbox-broker|sandbox-egress-proxy|hermes-egress-proxy|credential-gateway|caddy|vmagent|komodo-core|komodo-periphery>`.
    - `aitown housekeeper ops --local kanban-action <board> <task-id> <unblock|archive|approve_gate|promote|reopen> ["note"]` (`reopen` sends a card in review back with requested changes), `kanban-switch <board>`, `sandbox-prune`.
+   - **Close a fixed `DF — …` card with `approve_gate`, never `archive`.** `approve_gate` concludes the card (`done`), which is the only state auto-recovery accepts to resume the affected product cards; an archived defect is invisible to routing and recovery, so the same blocker raises a duplicate defect card with the same `factory-defect:<fingerprint>` idempotency key and the product card stays blocked.
    - `aitown housekeeper apply --local --dry-run`, then `aitown housekeeper apply --local` for merged `origin/main` (Tiers 0/A/B/C only; Tier D answers `approval_required` and needs the operator, Tier E is blocked).
 4. **Open PR (never approve or merge):**
    - Commit cleanly on `housekeeper/<short-slug>`, push, and open a PR via `gh pr create --base main --head housekeeper/<short-slug> --title "fix(housekeeper): <summary>" --body "<root cause, fix, tests, and Post-Merge Rollout tier>"`.
