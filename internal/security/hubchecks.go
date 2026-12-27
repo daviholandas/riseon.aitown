@@ -906,7 +906,7 @@ func checkHousekeeperOps(r repo) []string {
 		lines := shellCode(opsRaw)
 		for _, want := range []string{
 			`hermes|sandbox-broker|sandbox-egress-proxy|hermes-egress-proxy|credential-gateway|caddy|vmagent|komodo-core|komodo-periphery) ;;`,
-			`unblock|archive|approve_gate|promote|reopen) ;;`,
+			`unblock|archive|approve_gate|promote|reopen|conclude) ;;`,
 			`die "unsupported ops command" 2`,
 			`toolchains-sync)`,
 			`reprobe-capabilities)`,

@@ -145,3 +145,79 @@ print(json.dumps({
     assert result["contract_package"] == "_aitown_apply_governance"
     assert result["has_factory_context"] is True
     assert result["has_probe"] is True
+
+# ------------------------------------------------------------------ kanban-action conclude / archive guard
+
+_DEFECT_CARD = {
+    "id": "t_9",
+    "title": "DF — toolchain:dotnet@11.0.101 (needs_capability)",
+    "assignee": "architect-lead",
+    "status": "triage",
+}
+_TRIAGE_CARD = {"id": "t_8", "title": "MT — Triagem Monitor -> Plan", "assignee": "architect-lead", "status": "triage"}
+
+
+def _run_kanban_helper(req: dict, card: dict) -> tuple[int, dict, list[dict]]:
+    """Run the real KANBAN_PY with only the kanban (card detail, transitions) and FactoryContext stubbed."""
+    kanban_src = _extract_heredoc(HK_OPS_PATH.read_text(encoding="utf-8"), "KANBAN_PY")
+    head, tail = kanban_src.split("\nreq = json.load(sys.stdin)", 1)
+    head = head.replace('"/opt/aitown/factory/plugin"', repr(str(PLUGIN_DIR)))
+    stub = f"""
+import types
+boards_stub = types.ModuleType("_aitown_ops_governance.boards")
+boards_stub.get_card_detail = lambda _ctx, *, task_id, board=None, include_ci=False: {{"card": {card!r}}}
+sys.modules["_aitown_ops_governance.boards"] = boards_stub
+def _transition(_ctx, *, task_id, action, note=None, board=None, actor="operator"):
+    print("CALL " + json.dumps({{"action": action, "note": note, "board": board}}), file=sys.stderr)
+    return {{"card": {{"id": task_id, "status": "done" if action == "complete" else "kept"}}}}
+cp.transition_card = _transition
+cp.FactoryContext = lambda *a, **k: object()
+req = {req!r}
+"""
+    proc = subprocess.run([sys.executable, "-c", head + stub + tail], capture_output=True, text=True, check=False)
+    assert proc.stdout.strip(), f"stderr={proc.stderr!r}"
+    calls = [json.loads(line[len("CALL "):]) for line in proc.stderr.splitlines() if line.startswith("CALL ")]
+    return proc.returncode, json.loads(proc.stdout), calls
+
+
+def test_conclude_completes_a_factory_defect_card_with_its_proof_note() -> None:
+    rc, out, calls = _run_kanban_helper(
+        {"op": "action", "board": "factory", "task_id": "t_9", "action": "conclude", "note_b64": "cHJvb2Y="},
+        _DEFECT_CARD,
+    )
+    assert (rc, out["status"]) == (0, "ok")
+    assert calls == [{"action": "complete", "note": "proof", "board": "factory"}]
+
+
+def test_conclude_needs_a_proof_note_and_a_defect_card() -> None:
+    rc, out, calls = _run_kanban_helper(
+        {"op": "action", "board": "factory", "task_id": "t_9", "action": "conclude", "note_b64": ""}, _DEFECT_CARD
+    )
+    assert (rc, out["status"]) == (1, "error") and calls == []
+    assert "nota de prova" in out["detail"]
+
+    rc, out, calls = _run_kanban_helper(
+        {"op": "action", "board": "factory", "task_id": "t_8", "action": "conclude", "note_b64": "cHJvb2Y="}, _TRIAGE_CARD
+    )
+    assert (rc, out["status"]) == (1, "error") and calls == []
+    assert "defeito da factory" in out["detail"]
+
+    rc, out, calls = _run_kanban_helper(
+        {"op": "action", "board": "twomoney", "task_id": "t_9", "action": "conclude", "note_b64": "cHJvb2Y="}, _DEFECT_CARD
+    )
+    assert (rc, out["status"]) == (1, "error") and calls == []
+
+
+def test_archive_refuses_a_defect_card_but_still_archives_other_factory_cards() -> None:
+    # Recovery only proves a `done` defect closed: archiving one orphans the product cards it tracks.
+    rc, out, calls = _run_kanban_helper(
+        {"op": "action", "board": "factory", "task_id": "t_9", "action": "archive", "note_b64": ""}, _DEFECT_CARD
+    )
+    assert (rc, out["status"]) == (1, "error") and calls == []
+    assert "conclude" in out["detail"]
+
+    rc, out, calls = _run_kanban_helper(
+        {"op": "action", "board": "factory", "task_id": "t_8", "action": "archive", "note_b64": ""}, _TRIAGE_CARD
+    )
+    assert (rc, out["status"]) == (0, "ok")
+    assert calls == [{"action": "archive", "note": None, "board": "factory"}]

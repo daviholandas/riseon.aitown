@@ -11,6 +11,7 @@ func TestValidateOpsArgs(t *testing.T) {
 		{"restart-hermes"}, {"restart-service", "caddy"}, {"sandbox-prune"}, {"apply-plan"}, {"apply"},
 		{"kanban-switch", "factory"}, {"kanban-action", "factory", "t_1", "unblock"},
 		{"kanban-action", "factory", "t_1", "approve_gate", "b2s="},
+		{"kanban-action", "factory", "t_1", "conclude", "b2s="},
 		{"toolchains-sync"}, {"reprobe-capabilities"}, {"spoke-trigger-renovate"},
 		{"spoke-prune-failed-pods", "ci-build"}, {"spoke-rollout-restart", "monitoring", "statefulsets", "vmsingle-vm"},
 		{"spoke-argocd-refresh", "platform-policies"},
