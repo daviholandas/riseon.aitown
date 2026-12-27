@@ -141,6 +141,20 @@ def test_fetch_catalog_bundle_returns_parsed_yaml_and_pinned_images() -> None:
     assert all(_PINNED_RE.search(img) for img in bundle["pinned_images"])
 
 
+def test_catalog_offers_approved_dotnet_11_runtime() -> None:
+    """A .NET 11 migration must be validatable in CI: approved catalog runtime, no placeholder digest."""
+    bundle = json.loads(tools.factory_pipeline_template({"ecosystem": "catalog"}))
+    image = bundle["catalog"]["runtimes"]["dotnet-11"]["image"]
+    assert _PINNED_RE.search(image), image
+    assert image in bundle["pinned_images"], image
+    lock = yaml.safe_load((REPO_ROOT / "security/images.lock.yaml").read_text(encoding="utf-8"))
+    name, digest = image.split("@")
+    assert any(e["image"] == name and e["digest"] == digest for e in lock["images"]), image
+    ci = (CANONICAL_DIR / "dotnet-app.woodpecker.yaml").read_text(encoding="utf-8")
+    assert "dotnet-11" in ci
+    assert "11.0-resolute@sha256:<digest>" not in ci
+
+
 def test_catalog_services_are_restricted_non_root() -> None:
     services = json.loads(tools.factory_pipeline_template({"ecosystem": "catalog"}))["catalog"]["services"]
     assert services
