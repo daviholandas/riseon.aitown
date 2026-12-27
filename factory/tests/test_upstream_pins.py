@@ -236,3 +236,19 @@ def test_renovate_artifact_annotation_format():
     sample = '  # renovate: datasource=github-releases depName=jdx/mise\n    version: "2026.12.19"\n'
     matches = [m.groupdict() for rx in manager["matchStrings"] for m in _py_regex(rx).finditer(sample)]
     assert matches == [{"datasource": "github-releases", "depName": "jdx/mise", "currentValue": "2026.12.19"}]
+
+    real = _matches(manager, "security/artifacts.lock.yaml")
+    deps = [m["depName"] for m in real]
+    expected = [
+        "k3s-io/k3s",
+        "jdx/mise",
+        "argoproj/argo-cd",
+        "cli/cli",
+        "sigstore/cosign",
+        "gitleaks/gitleaks",
+        "restic/restic",
+        "can1357/oh-my-pi",
+        "herdrdev/herdr",
+    ]
+    assert deps == expected, f"unexpected annotated artifacts: {deps}"
+    assert all(m["datasource"] == "github-releases" and m["currentValue"] for m in real)
