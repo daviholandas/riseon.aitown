@@ -39,7 +39,7 @@ To enable `cloudflared` in the default `tunnel` mode:
    ```
 3. Attach an `HTTPRoute` to `public-gateway` (`namespace: gateway-system`) for `app-<name>.<domain>`.
 4. The ingress `NetworkPolicy` from `gateway-system` pods to your container port lives in `onboarding/` (platform-owned); adjust the port there — product workloads cannot ship `NetworkPolicy` objects.
-5. `public-tls-policy`, `public-ratelimit-policy` (120 req/min default), and `public-security-headers` (HSTS, `X-Frame-Options: DENY`, `nosniff`) in `spoke/policies/gateway-policy.yaml` automatically protect every public route.
+5. `public-tls-policy` (TLS 1.3 minimum and HSTS, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy` via `ClientTrafficPolicy` `headers.lateResponseHeaders`) and `public-ratelimit-policy` (120 req/min default) in `spoke/policies/gateway-policy.yaml` automatically protect every public route.
 6. **Admin UIs (`argocd`, `forgejo`, `woodpecker`, `grafana`, `hermes`, `komodo`) MUST NEVER carry `aitown.io/public-ingress: "allowed"`.**
 
 ## Delivering a Product Image: Mandatory Gates, Signing and Promotion
