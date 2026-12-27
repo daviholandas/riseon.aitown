@@ -662,3 +662,60 @@ def test_readiness_missing_ignores_local_only_contract(tmp_path):
         evaluate_fn=fake_eval,
     )
     assert seen == [REPO_SLUG]
+
+
+def test_guard_infers_baseline_track_when_template_id_null_and_blocks_worker_created(monkeypatch, tmp_path):
+    monkeypatch.setenv("AITOWN_FORGE_PROVIDER", "forgejo")
+    monkeypatch.setattr(fp, "pr_info", lambda r, n: {"state": "open", "merged": False, "head_sha": HEAD_SHA})
+    monkeypatch.setattr(fp, "ci_status", lambda r, ref, include_logs=False: _ci_baseline_red_secret_green())
+
+    def _make_rich_db(subdir: str, *, title: str, body: str, created_by: str) -> Path:
+        db_path = tmp_path / subdir / "boards" / "demo" / "kanban.db"
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(str(db_path))
+        conn.executescript(
+            """
+            CREATE TABLE tasks (
+                id TEXT PRIMARY KEY, title TEXT, body TEXT, created_by TEXT,
+                workflow_template_id TEXT, completion_contract TEXT, status TEXT, assignee TEXT
+            );
+            CREATE TABLE task_comments (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT, body TEXT, created_at INTEGER);
+            CREATE TABLE task_runs (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT, summary TEXT, metadata TEXT);
+            """
+        )
+        conn.execute(
+            "INSERT INTO tasks VALUES ('t_card', ?, ?, ?, NULL, 'local-only', 'review', 'reviewer')",
+            (title, body, created_by),
+        )
+        conn.execute("INSERT INTO task_comments (task_id, body, created_at) VALUES ('t_card', ?, 1)", (f"Draft {PR_URL}",))
+        conn.commit()
+        conn.close()
+        return db_path
+
+    # Lead-created Track: repo-onboarding -> baseline-red accepted (secret-scan green)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("HERMES_KANBAN_TASK", "t_card")
+    monkeypatch.setenv("HERMES_KANBAN_DB", str(_make_rich_db(
+        "lead_track", title="Setup", body=f"Repo: {REPO_SLUG}\nTrack: repo-onboarding", created_by="architect-lead"
+    )))
+    assert guards.check_tool_call("kanban_complete", {"summary": "approve-recommendation"}, profile="reviewer") is None
+
+    # Lead-created Baseline Remediation title -> baseline-red accepted
+    monkeypatch.setenv("HERMES_KANBAN_DB", str(_make_rich_db(
+        "lead_title", title="Baseline Remediation: update packages", body=f"Repo: {REPO_SLUG}", created_by="operator"
+    )))
+    assert guards.check_tool_call("kanban_complete", {"summary": "approve-recommendation"}, profile="reviewer") is None
+
+    # Worker-created card declaring Track: repo-onboarding -> NOT exempted
+    monkeypatch.setenv("HERMES_KANBAN_DB", str(_make_rich_db(
+        "worker_spoof", title="Onboarding: spoof", body=f"Repo: {REPO_SLUG}\nTrack: repo-onboarding", created_by="engineer"
+    )))
+    res = guards.check_tool_call("kanban_complete", {"summary": "approve"}, profile="reviewer")
+    assert res and res["action"] == "block" and "falhando" in res["message"]
+
+    # Non-baseline Lead card -> NOT exempted
+    monkeypatch.setenv("HERMES_KANBAN_DB", str(_make_rich_db(
+        "non_baseline", title="Feature: add button", body=f"Repo: {REPO_SLUG}\nTrack: feature-slice", created_by="architect-lead"
+    )))
+    res = guards.check_tool_call("kanban_complete", {"summary": "approve"}, profile="reviewer")
+    assert res and res["action"] == "block" and "falhando" in res["message"]

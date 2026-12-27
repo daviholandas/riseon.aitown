@@ -206,7 +206,15 @@ func checkSecurityWorkflow(file string, doc m) []string {
 					}
 					sast, isGate = true, true
 				}
-			case toks[0] == "osv-scanner" && toks[1] == "scan", toks[0] == "govulncheck", toks[0] == "pip-audit",
+			case toks[0] == "/osv-scanner" && toks[1] == "scan":
+				sca, isGate = true, true
+			case toks[0] == "osv-scanner" && toks[1] == "scan":
+				if strings.Contains(st.Image, "osv-scanner") {
+					problems = append(problems, fmt.Sprintf("%s: step %q must invoke /osv-scanner (binary lives at / outside $PATH in ghcr.io/google/osv-scanner)", file, st.Name))
+				} else {
+					sca, isGate = true, true
+				}
+			case toks[0] == "govulncheck", toks[0] == "pip-audit",
 				toks[0] == "npm" && toks[1] == "audit":
 				sca, isGate = true, true
 			}

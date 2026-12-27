@@ -1143,3 +1143,42 @@ def test_ci_repo_not_activated_routes_one_defect_card(tmp_path):
     assert len(res["created"]) == 1
     (defect,) = _defect_cards(kb)
     assert defect["title"].startswith("DF — ci_repo_not_activated")
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "A aprovação e o merge do PR #1 exigem ação humana: o perfil engineer não pode aprovar, remover Draft ou realizar merge.",
+        "Approval and merge of PR #4 require human action: engineer cannot approve or mark ready.",
+        "Draft PR ready for review; human merge required before closing.",
+    ],
+)
+def test_human_merge_capability_block_routes_as_needs_decision_not_defect(tmp_path, reason):
+    info = gb.classify_blocker({"status": "blocked", "assignee": "engineer", "block_kind": "capability", "blocked_reason": reason})
+    assert info["category"] == "needs_decision"
+    assert info["scope"] == "product"
+    assert info["owner"] == "operator"
+    assert info["escalate_to_human"] is True
+    assert info["auto_recoverable"] is False
+
+    kb = FakeKanban()
+    ctx = _make_ctx(tmp_path, kanban=kb)
+    _blocked(kb, "Onboarding", reason, block_kind="capability")
+    res = cp.route_factory_defects(ctx)
+    assert res["created"] == []
+    assert _defect_cards(kb) == []
+
+
+@pytest.mark.parametrize(
+    "reason,want_cause",
+    [
+        ("ci_repo_not_activated: PR aguardando merge humano", "ci_repo_not_activated"),
+        ("toolchain:dotnet@10 missing; human merge required", "toolchain:dotnet@10"),
+        ("Cannot connect to /var/run/docker.sock; human merge required", "docker"),
+    ],
+)
+def test_real_capability_token_still_beats_human_merge_prose(reason, want_cause):
+    info = gb.classify_blocker({"status": "blocked", "assignee": "engineer", "block_kind": "capability", "blocked_reason": reason})
+    assert info["category"] == "needs_capability"
+    assert info["scope"] == "factory"
+    assert info["cause"] == want_cause

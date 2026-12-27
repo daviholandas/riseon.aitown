@@ -20,3 +20,6 @@ provides_tools:
   - factory_github_integration
 provides_hooks:
   - pre_tool_call
+  - post_tool_call
+  - on_kanban_worker_exited
+  - on_kanban_dispatch_tick

@@ -8,13 +8,14 @@ from __future__ import annotations
 
 import logging
 import os
+from pathlib import Path
 import threading
 import time
 
 from . import control_panel as cp
 from . import factory_platform as fp
 from . import gates_and_blockers as gb
-from . import budgets, gateway_env, guards, meso_loop, schemas, telegram_ui, tools, monitor_loop
+from . import budgets, gateway_env, guards, instruction_guard, meso_loop, schemas, telegram_ui, tools, monitor_loop
 from .guards import check_tool_call
 
 logger = logging.getLogger(__name__)
@@ -32,6 +33,52 @@ def _pre_tool_call(tool_name: str = "", args: dict | None = None, task_id: str =
     if directive:
         logger.warning("riseon-governance blocked %s (task %s)", tool_name, task_id)
     return directive
+
+
+def _resolve_post_tool_board(args: dict | None) -> str | None:
+    explicit = str((args or {}).get("board") or "").strip()
+    if explicit:
+        return explicit
+    env_board = os.environ.get("HERMES_KANBAN_BOARD", "").strip()
+    if env_board:
+        return env_board
+    env_db = os.environ.get("HERMES_KANBAN_DB", "").strip()
+    if env_db:
+        p = Path(env_db)
+        return p.parent.name if p.parent.parent.name == "boards" else "default"
+    return None
+
+
+def _post_tool_call(
+    tool_name: str = "",
+    args: dict | None = None,
+    result=None,
+    task_id: str = "",
+    status: str | None = None,
+    **kwargs,
+):
+    """Observer (cannot veto): close the ci_pending dispatch race and backfill task tracks on creation."""
+    try:
+        if str(status or "").strip().lower() == "error":
+            return None
+        if tool_name == "kanban_request_review":
+            tid = str((args or {}).get("task_id") or "").strip() or instruction_guard._effective_task_id(
+                str(task_id or "") or None, os.environ
+            )
+            board = _resolve_post_tool_board(args)
+            if tid and board != gb.FACTORY_BOARD:
+                ctx = cp.FactoryContext(hermes_root=cp.resolve_hermes_root())
+                meso_loop.enter_ci_pending_if_needed(ctx, task_id=str(tid), board=board)
+        elif tool_name == "kanban_create" and not guards._is_worker_context():
+            board = _resolve_post_tool_board(args)
+            if board != gb.FACTORY_BOARD:
+                ctx = cp.FactoryContext(hermes_root=cp.resolve_hermes_root())
+                kb = cp._kanban(ctx)
+                if hasattr(kb, "normalize_task_tracks"):
+                    kb.normalize_task_tracks(board=board)
+    except Exception:
+        logger.exception("riseon-governance: post_tool_call falhou (%s)", tool_name)
+    return None
 
 
 def _on_kanban_worker_exited(task_id: str = "", board: str | None = None, **kwargs):
@@ -106,6 +153,13 @@ def _on_kanban_dispatch_tick(board: str | None = None, dry_run: bool = False, ou
                     kb.normalize_forgejo_contracts(board=slug)
             except Exception:
                 logger.exception("riseon-governance: normalização de completion_contract Forgejo falhou (board %s)", board)
+        if slug != gb.FACTORY_BOARD:
+            try:
+                kb = cp._kanban(ctx)
+                if hasattr(kb, "normalize_task_tracks"):
+                    kb.normalize_task_tracks(board=slug)
+            except Exception:
+                logger.exception("riseon-governance: normalização de workflow_template_id falhou (board %s)", board)
         try:
             meso_loop.process_meso_loop(ctx, board=slug)
         except Exception:
@@ -190,5 +244,6 @@ def register(ctx):
     if hasattr(ctx, "register_telegram_handler") and tools.is_lead_profile():
         ctx.register_telegram_handler(telegram_ui.install_telegram_handlers)
     ctx.register_hook("pre_tool_call", _pre_tool_call)
+    ctx.register_hook("post_tool_call", _post_tool_call)
     ctx.register_hook("on_kanban_worker_exited", _on_kanban_worker_exited)
     ctx.register_hook("on_kanban_dispatch_tick", _on_kanban_dispatch_tick)

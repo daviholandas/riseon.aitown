@@ -40,7 +40,7 @@ Verifique os perfis gerenciados e plugins de governança pela CLI (o modo de exe
 Toda trilha executa o mesmo loop no mesmo cartão, sem marcadores manuais e sem as cerimônias de aprovação aposentadas:
 
 1. O `engineer` implementa em `feat/<task-id>-<slug>` ou `fix/<task-id>-<slug>`, executa os verificadores e o `gitleaks`, e submete com `kanban_request_review`. O PR permanece Draft em `repo-onboarding`, em fatia `baseline-remediation` ainda vermelha e em diffs `infra`/`sensitive`.
-2. O `meso-loop` consulta o `ci_pending` no head SHA exato do PR e devolve as falhas de CI ao `engineer`, por até 3 ciclos de correção.
+2. O `meso-loop` consulta o `ci_pending` no head SHA exato do PR e devolve as falhas de CI ao `engineer`, por até 3 ciclos de correção. Um hook `post_tool_call` em `kanban_request_review` entra em `ci_pending` imediatamente antes de o dispatcher capturar o cartão.
 3. O `reviewer` audita o PR de forma fria assim que o CI estiver verde (em um `baseline-red` comprovado, assim que o `secret-scan` estiver verde). Achados bloqueantes voltam ao `engineer` por `kanban_request_changes`, por até 3 rodadas antes da escalação ao operador.
 4. O `reviewer` chama `kanban_complete` com um veredito de aprovação, e um humano faz o merge do PR (em todas as trilhas, incluindo `routine-fix`, durante a Wave A).
 5. O `meso-loop` conclui o cartão automaticamente e promove suas dependências.
@@ -49,7 +49,7 @@ Toda trilha executa o mesmo loop no mesmo cartão, sem marcadores manuais e sem 
 - **`goal_mode` desativado por padrão** em todas as trilhas. Um opt-in explícito do operador continua suportado.
 - **A independência de família de modelos é imposta pela governança da plataforma, não pelo reviewer.** `install_profiles.py check-runtime` (executado por `aitown smoke`) verifica que as rotas de modelo de engineer e reviewer são disjuntas. O reviewer nunca inspeciona nem bloqueia com base na família de modelos do autor.
 - **Opção A para arquivos de instrução de repositórios de produto.** O engineer pode editar o `AGENTS.md` de um repositório de produto dentro do workspace da tarefa, sem marcadores por cartão. A mudança ainda passa por Draft PR, revisão independente e merge humano. Arquivos de controle de fábrica e de agentes (`SOUL.md`, `SKILL.md`, `HERMES.md`, `.hermes/**`, `prompts/**`, `.factory/**`, `factory/profiles/**`) continuam bloqueados incondicionalmente.
-- **Perfis enxutos.** Cada SOUL e skill de worker traz um único procedimento, sem burocracia duplicada ou contraditória. Os limites de bytes das skills de engineer, reviewer e Lead são impostos por `factory/tests/test_profiles.py`.
+- **Metadados de trilha e fronteira de merge humano.** Lance cartões de fluxo de produto via `factory_launch_workflow(template_id=...)`; o `aitown-governance` também preenche `workflow_template_id` em cartões criados pelo Lead/operador que declarem `Track:` / `Trilha:` / `[track=...]` ou título `Onboarding:` / `Baseline Remediation:` (nunca em cartões criados por workers). Quando um worker bloqueia porque aprovar, tirar de Draft ou mesclar um PR exige ação humana, o bloqueio classifica como `needs_decision` de produto em vez de abrir um cartão de defeito `DF` na factory.
 
 ### Migração e onboarding de um repositório Git remoto
 
