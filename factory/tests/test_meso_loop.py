@@ -61,6 +61,114 @@ def _seed_ci_pending_card(
     return card
 
 
+def _seed_review_card(kb: FakeKanban, *, template_id="routine-fix") -> dict:
+    card = kb.create_card(
+        title="Review card", body=f"Repo: {REPO_SLUG}\nSpec: .spec/change.md\nHead {SHA1}",
+        assignee="reviewer", repo=REPO_SLUG, workflow_template_id=template_id,
+    )
+    card["status"] = "review"
+    card["pr_url"] = f"https://github.com/{REPO_SLUG}/pull/42"
+    return card
+
+
+def test_enter_ci_pending_parks_then_scheduled_green_returns_to_reviewer(tmp_path):
+    kb = FakeKanban()
+    ctx = _make_ctx(tmp_path, kanban=kb)
+    card = _seed_review_card(kb)
+    pending = meso_loop.enter_ci_pending_if_needed(
+        ctx, task_id=card["id"], ci_checker=lambda repo, sha, pr_number=None: {"status": "pending", "head_sha": sha},
+        pr_checker=lambda repo, number: {"head_sha": SHA1},
+    )
+    assert pending["parked"]
+    assert card["status"] == "scheduled"
+    assert meso_loop.parse_meso_state(card["comments"])["state"] == "ci_pending"
+
+    green = meso_loop.process_meso_loop(
+        ctx, ci_checker=lambda repo, sha, pr_number=None: {"status": "success", "head_sha": sha},
+        pr_checker=lambda repo, number: {"head_sha": SHA1},
+    )
+    assert green["sent_to_review"]
+    assert card["status"] == "review"
+    assert card["assignee"] == "reviewer"
+    assert meso_loop.parse_meso_state(card["comments"])["state"] == "review_pending"
+
+
+def test_enter_ci_pending_failure_dispatches_sanitized_ci_fix(tmp_path):
+    kb = FakeKanban()
+    ctx = _make_ctx(tmp_path, kanban=kb)
+    card = _seed_review_card(kb)
+    secret = "ghp_" + "SecretTokenValueForMesoLoopTest12"
+    result = meso_loop.enter_ci_pending_if_needed(
+        ctx, task_id=card["id"],
+        ci_checker=lambda repo, sha, pr_number=None: {"status": "failed", "head_sha": sha, "logs": secret},
+        pr_checker=lambda repo, number: {"head_sha": SHA1},
+    )
+    assert result["ci_fix_dispatched"]
+    assert card["status"] == "ready" and card["assignee"] == "engineer"
+    assert secret not in card["comments"][-1]["body"]
+    assert "[REDACTED:github_token]" in card["comments"][-1]["body"]
+
+
+def test_enter_ci_pending_baseline_red_waits_for_checks_or_routes_to_review(tmp_path):
+    kb = FakeKanban()
+    ctx = _make_ctx(tmp_path, kanban=kb)
+    card = _seed_review_card(kb, template_id="baseline-remediation")
+    wait = meso_loop.enter_ci_pending_if_needed(
+        ctx, task_id=card["id"],
+        ci_checker=lambda repo, sha, pr_number=None: {"status": "failed", "head_sha": sha, "pending": ["secret-scan"]},
+        pr_checker=lambda repo, number: {"head_sha": SHA1},
+    )
+    assert wait["parked"] and card["status"] == "scheduled"
+
+    card["status"] = "review"
+    card["comments"] = []
+    green_secret_scan = meso_loop.enter_ci_pending_if_needed(
+        ctx, task_id=card["id"],
+        ci_checker=lambda repo, sha, pr_number=None: {
+            "status": "failed", "head_sha": sha, "failing": ["unit-tests"],
+            "failed_steps": [{"workflow": "ci", "step": "unit-tests", "state": "failure"}],
+            "checks": [{"name": "secret-scan", "conclusion": "success"}],
+        },
+        pr_checker=lambda repo, number: {"head_sha": SHA1},
+    )
+    assert green_secret_scan["ready_for_review"]
+    assert card["status"] == "review"
+    assert meso_loop.parse_meso_state(card["comments"])["state"] == "review_pending"
+
+
+def test_enter_ci_pending_unactivated_repo_blocks_with_explicit_reason(tmp_path):
+    kb = FakeKanban()
+    ctx = _make_ctx(tmp_path, kanban=kb)
+    card = _seed_review_card(kb)
+    result = meso_loop.enter_ci_pending_if_needed(
+        ctx, task_id=card["id"],
+        ci_checker=lambda repo, sha, pr_number=None: {
+            "status": "pending", "head_sha": sha, "woodpecker_active": False, "checks": [],
+        },
+        pr_checker=lambda repo, number: {"head_sha": SHA1},
+    )
+    assert result["escalated"][0]["reason"] == "ci_repo_not_activated"
+    assert card["status"] == "blocked"
+    assert "ci_repo_not_activated" in card["comments"][-1]["body"]
+
+
+def test_scheduled_ci_pending_card_with_merged_pr_auto_completes(tmp_path):
+    kb = FakeKanban()
+    ctx = _make_ctx(tmp_path, kanban=kb)
+    card = _seed_review_card(kb)
+    meso_loop._park_ci_pending(
+        ctx, kb, card["board"], card,
+        note=meso_loop.format_meso_comment({"state": "ci_pending", "repo": REPO_SLUG, "pr_number": 42, "head_sha": SHA1}),
+    )
+    result = meso_loop.process_meso_loop(
+        ctx,
+        ci_checker=lambda repo, sha, pr_number=None: pytest.fail("merged PR should not poll CI"),
+        pr_checker=lambda repo, number: {"merged": True, "merged_commit_sha": SHA2},
+    )
+    assert result["auto_completed_merged"]
+    assert card["status"] == "done"
+
+
 def test_meso_loop_ci_pending_makes_no_mutations(tmp_path):
     kb = FakeKanban()
     ctx = _make_ctx(tmp_path, kanban=kb)
@@ -527,3 +635,134 @@ def test_sanitize_ci_failure_summary_formats_and_redacts_failed_steps():
     assert gh_secret not in summary
     assert sk_secret not in summary
     assert "[REDACTED:openai_key]" in summary
+
+
+def test_process_meso_loop_review_card_green_ci_maps_to_sent_to_review_without_keyerror(tmp_path):
+    kb = FakeKanban()
+    ctx = _make_ctx(tmp_path, kanban=kb)
+    card = kb.create_card(
+        title="Feature card",
+        body=f"Repo: {REPO_SLUG}\nImplement .spec/feat.md",
+        assignee="reviewer",
+        repo=REPO_SLUG,
+        workflow_template_id="feature-slice",
+    )
+    card["status"] = "review"
+    card["pr_url"] = f"https://github.com/{REPO_SLUG}/pull/77"
+
+    res = meso_loop.process_meso_loop(
+        ctx,
+        pr_checker=lambda repo, number: {"merged": False, "head_sha": SHA2},
+        ci_checker=lambda repo, sha, pr_number=None: {"status": "success", "head_sha": sha},
+    )
+    assert res["errors"] == []
+    assert [item["task_id"] for item in res["sent_to_review"]] == [card["id"]]
+    assert card["status"] == "review"
+    assert meso_loop.parse_meso_state(card["comments"])["state"] == "review_pending"
+
+
+def test_enter_ci_pending_discovers_pr_url_from_comment(tmp_path):
+    kb = FakeKanban()
+    ctx = _make_ctx(tmp_path, kanban=kb)
+    card = kb.create_card(
+        title="Feature card",
+        body=f"Repo: {REPO_SLUG}\nImplement .spec/feat.md",
+        assignee="reviewer",
+        repo=REPO_SLUG,
+        workflow_template_id="feature-slice",
+    )
+    card["status"] = "review"
+    kb.add_comment(
+        board=card["board"],
+        task_id=card["id"],
+        author="engineer",
+        body=f"Draft PR aberto: https://github.com/{REPO_SLUG}/pull/88 (head {SHA3})",
+    )
+
+    res = meso_loop.enter_ci_pending_if_needed(
+        ctx,
+        task_id=card["id"],
+        board=card["board"],
+        pr_checker=lambda repo, number: {"merged": False, "head_sha": SHA3} if (repo, number) == (REPO_SLUG, 88) else None,
+        ci_checker=lambda repo, sha, pr_number=None: {"status": "pending", "head_sha": sha, "checks": [{"name": "ci", "status": "in_progress"}]},
+    )
+    assert res["errors"] == []
+    assert res["parked"] == [{"task_id": card["id"], "repo": REPO_SLUG, "head_sha": SHA3}]
+    assert card["status"] == "scheduled"
+    assert card["assignee"] == "engineer"
+
+
+def test_hermes_adapter_park_ci_pending_no_nested_txn_and_skips_comment_when_no_row_updated(tmp_path, monkeypatch):
+    import sqlite3
+    import types
+    from contextlib import contextmanager
+    from plugin import boards
+
+    db_path = tmp_path / "kanban.db"
+    conn = sqlite3.connect(db_path)
+    conn.row_factory = sqlite3.Row
+    conn.execute(
+        "CREATE TABLE tasks (id TEXT PRIMARY KEY, status TEXT, scheduled_until INTEGER, "
+        "assignee TEXT, claim_lock TEXT, claim_expires INTEGER, worker_pid INTEGER)"
+    )
+    conn.execute(
+        "INSERT INTO tasks (id, status, scheduled_until, assignee, claim_lock, claim_expires, worker_pid) "
+        "VALUES ('t_1', 'review', 999, 'reviewer', 'lock', 123, 456)"
+    )
+    conn.execute(
+        "INSERT INTO tasks (id, status, scheduled_until, assignee, claim_lock, claim_expires, worker_pid) "
+        "VALUES ('t_2', 'blocked', NULL, 'reviewer', NULL, NULL, NULL)"
+    )
+    conn.commit()
+    conn.close()
+
+    in_txn = {"active": False}
+    comments: list[tuple[str, str, str]] = []
+
+    @contextmanager
+    def write_txn(c):
+        assert not in_txn["active"], "nested write_txn detected"
+        in_txn["active"] = True
+        try:
+            yield c
+            c.commit()
+        finally:
+            in_txn["active"] = False
+
+    def add_comment(c, task_id, author, body):
+        with write_txn(c):
+            comments.append((task_id, author, body))
+
+    @contextmanager
+    def connect_closing(board=None):
+        c = sqlite3.connect(db_path)
+        c.row_factory = sqlite3.Row
+        try:
+            yield c
+        finally:
+            c.close()
+
+    fake_kb_mod = types.SimpleNamespace(
+        init_db=lambda board=None: None,
+        write_txn=write_txn,
+        add_comment=add_comment,
+    )
+    fake_conn_mod = types.SimpleNamespace(connect_closing=connect_closing)
+    fake_pkg = types.ModuleType("hermes_cli")
+    fake_pkg.kanban_db = fake_kb_mod
+    fake_pkg.kanban_db_connect = fake_conn_mod
+    monkeypatch.setitem(sys.modules, "hermes_cli", fake_pkg)
+    monkeypatch.setitem(sys.modules, "hermes_cli.kanban_db", fake_kb_mod)
+    monkeypatch.setitem(sys.modules, "hermes_cli.kanban_db_connect", fake_conn_mod)
+
+    adapter = boards._HermesKanbanAdapter(tmp_path)
+    monkeypatch.setattr(adapter, "_require_board", lambda kb, board: None)
+
+    assert adapter.park_ci_pending(board="demo", task_id="t_1", note="waiting ci") is True
+    assert adapter.park_ci_pending(board="demo", task_id="t_2", note="should not write") is False
+    assert comments == [("t_1", "meso-loop", "waiting ci")]
+
+    verify = sqlite3.connect(db_path)
+    row = verify.execute("SELECT status, scheduled_until, assignee, claim_lock, claim_expires, worker_pid FROM tasks WHERE id = 't_1'").fetchone()
+    verify.close()
+    assert row == ("scheduled", None, "engineer", None, None, None)

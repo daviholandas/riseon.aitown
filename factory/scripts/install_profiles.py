@@ -1597,6 +1597,113 @@ REQUIRED_KANBAN_SKILLS: dict[str, tuple[str, ...]] = {
     "reviewer": ("sdlc-review",),
 }
 
+# Model-family prefixes, matching `model_families` in factory/evals/contracts.yaml. A model id belongs to the
+# family of the first prefix its last `/` segment starts with (case-insensitive). Unknown prefixes fail closed.
+MODEL_FAMILY_PREFIXES: dict[str, str] = {
+    "gpt": "openai",
+    "claude": "anthropic",
+    "gemini": "google",
+    "minimax": "minimax",
+    "glm": "zhipu",
+    "deepseek": "deepseek",
+    "kimi": "moonshot",
+    "mimo": "xiaomi",
+    "qwen": "qwen",
+}
+INDEPENDENCE_ROLES: tuple[str, str] = ("engineer", "reviewer")
+
+
+def model_family(model: str) -> str | None:
+    """Model family for a model id, or None when no known prefix matches."""
+    base = str(model).split("/")[-1].lower()
+    for prefix, family in MODEL_FAMILY_PREFIXES.items():
+        if base.startswith(prefix):
+            return family
+    return None
+
+
+def profile_model_routes(cfg: dict) -> list[str]:
+    """Every model id a profile config can route to: primary, fallbacks, delegation options and auxiliaries."""
+    models: list[str] = []
+
+    def add_fallbacks(chain: object) -> None:
+        for fb in chain if isinstance(chain, list) else []:
+            if isinstance(fb, dict) and fb.get("model"):
+                models.append(str(fb["model"]))
+
+    model_cfg = cfg.get("model")
+    if isinstance(model_cfg, dict) and model_cfg.get("default"):
+        models.append(str(model_cfg["default"]))
+    add_fallbacks(cfg.get("fallback_providers"))
+
+    delegation = cfg.get("delegation")
+    backends = delegation.get("backends") if isinstance(delegation, dict) else None
+    model_map = backends.get("model_map") if isinstance(backends, dict) else None
+    options = model_map.get("options") if isinstance(model_map, dict) else None
+    for opt in options if isinstance(options, list) else []:
+        if isinstance(opt, dict):
+            if opt.get("model"):
+                models.append(str(opt["model"]))
+            add_fallbacks(opt.get("fallback_providers"))
+
+    auxiliary = cfg.get("auxiliary")
+    for aux in auxiliary.values() if isinstance(auxiliary, dict) else []:
+        if isinstance(aux, dict):
+            if aux.get("model"):
+                models.append(str(aux["model"]))
+            add_fallbacks(aux.get("fallback_chain"))
+    return models
+
+
+def model_family_independence(home: Path, names: list[str]) -> dict[str, object]:
+    """Deterministic check that engineer and reviewer route through disjoint model families.
+
+    `ok` is True only when both configs are readable and non-empty, no family is shared, and every routed model
+    maps to a known family. When either role is not among `names`, the check is skipped and reports `ok: True`.
+    """
+    report: dict[str, object] = {
+        "ok": True,
+        "skipped": True,
+        "engineer_families": [],
+        "reviewer_families": [],
+        "shared_families": [],
+        "unknown_models": [],
+    }
+    if not set(INDEPENDENCE_ROLES) <= set(names):
+        return report
+
+    families: dict[str, set[str]] = {}
+    unknown: set[str] = set()
+    readable = True
+    for role in INDEPENDENCE_ROLES:
+        try:
+            cfg = load_yaml(_profile_path(home, role) / "config.yaml") or {}
+        except (OSError, yaml.YAMLError):
+            cfg = None
+        if not isinstance(cfg, dict):
+            readable = False
+            cfg = {}
+        families[role] = set()
+        for model in profile_model_routes(cfg):
+            family = model_family(model)
+            if family is None:
+                unknown.add(model)
+            else:
+                families[role].add(family)
+
+    engineer, reviewer = families["engineer"], families["reviewer"]
+    shared = engineer & reviewer
+    ok = readable and bool(engineer) and bool(reviewer) and not shared and not unknown
+    report.update({
+        "ok": ok,
+        "skipped": False,
+        "engineer_families": sorted(engineer),
+        "reviewer_families": sorted(reviewer),
+        "shared_families": sorted(shared),
+        "unknown_models": sorted(unknown),
+    })
+    return report
+
 
 def check_runtime(home: Path, names: list[str]) -> dict[str, object]:
     """Read-only verification of multiplexed profile gateway env and route resolution."""
@@ -1611,6 +1718,7 @@ def check_runtime(home: Path, names: list[str]) -> dict[str, object]:
         if any(k in desired_gw for k in keys)
     )
     firecrawl_expected = "FIRECRAWL_API_KEY" in desired_gw
+    independence = model_family_independence(home, names)
 
     try:
         from agent import secret_scope
@@ -1633,12 +1741,14 @@ def check_runtime(home: Path, names: list[str]) -> dict[str, object]:
             len(gw_drift) == 0
             and len(profile_results) == len(names)
             and all(bool(p["ok"]) for p in profile_results)
+            and bool(independence["ok"])
         )
         return {
             "ok": overall_ok,
             "runtime_probe": "skipped_no_hermes_runtime",
             "gateway_env_drift": gw_drift,
             "active_gateway_providers": active_gw_providers,
+            "model_family_independence": independence,
             "profiles": profile_results,
         }
 
@@ -1762,12 +1872,14 @@ def check_runtime(home: Path, names: list[str]) -> dict[str, object]:
         len(gw_drift) == 0
         and len(profile_results) == len(names)
         and all(bool(p["ok"]) for p in profile_results)
+        and bool(independence["ok"])
     )
     return {
         "ok": overall_ok,
         "runtime_probe": "multiplex",
         "gateway_env_drift": gw_drift,
         "active_gateway_providers": active_gw_providers,
+        "model_family_independence": independence,
         "profiles": profile_results,
     }
 
@@ -2180,6 +2292,12 @@ def main(argv: list[str] | None = None) -> int:
             for prof in report["profiles"]:
                 status = "OK" if prof["ok"] else "FAIL"
                 print(f"{status} {prof['name']} ({len(prof['routes'])} route(s))")
+            mfi = report["model_family_independence"]
+            if not mfi["ok"]:
+                print(
+                    "FAIL model-family independence: "
+                    f"shared={mfi['shared_families']} unknown={mfi['unknown_models']}"
+                )
             print("OK: runtime routes ready" if report["ok"] else "FAIL: runtime routes not ready")
         return 0 if report["ok"] else 1
     h = Hermes(args.hermes, home)

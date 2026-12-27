@@ -67,7 +67,7 @@ def test_launch_goal_mode_and_spec_requirement(tmp_path):
             ctx, template_id=template_id, summary=template_id, repo=REPO_SLUG,
             description="Change tests/test_app.py per .spec/onboarding-baseline.md", auto_dispatch=False,
         )["cards"][0]
-        assert card["goal_mode"] is (template_id not in BASELINE_TRACKS), template_id
+        assert card["goal_mode"] is False, template_id
 
     template = next(t for t in cp.load_panel_config(ctx)["workflow_templates"] if t["id"] == "baseline-remediation")
     assert template["requires_spec"] is True

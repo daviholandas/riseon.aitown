@@ -169,9 +169,10 @@ def check_lead_terminal_sandboxed() -> list[str]:
 
 
 def check_instruction_files_protected() -> list[str]:
-    """ADR-0014: reviewer keeps Hermes's protected_instruction_files=true; engineer disables the
-    unanswerable 300s interactive prompt on headless Kanban workers and enforces the deterministic,
-    card-scoped fail-closed guard inside aitown-governance (write_file/patch/terminal)."""
+    """ADR-0014 (Option A): reviewer keeps Hermes's protected_instruction_files=true; engineer disables the
+    unanswerable 300s interactive prompt on headless Kanban workers. The aitown-governance guard inside
+    write_file/patch/terminal then blocks factory/agent control files for every worker, blocks engineer writes
+    that escape its task workspace, and allows engineer writes to product-repo instruction files inside it."""
     out: list[str] = []
     for name in WORKERS:
         sec = cfg(name).get("security", {})
@@ -186,19 +187,39 @@ def check_instruction_files_protected() -> list[str]:
         out.append("engineer: security.protected_instruction_files must be false (ADR-0014 avoids 300s headless Kanban deadlock)")
     if "aitown-governance" not in (eng_cfg.get("plugins", {}).get("enabled") or []):
         out.append("engineer: aitown-governance plugin must be enabled to enforce scoped instruction-file guard (ADR-0014)")
-    probes = (
-        ("write_file", {"path": "/workspaces/t_1/repo/AGENTS.md", "content": "x"}, "engineer"),
-        ("patch", {"path": "/workspaces/t_1/repo/AGENTS.md", "old_string": "a", "new_string": "b"}, "engineer"),
-        ("write_file", {"path": "factory/profiles/engineer/SOUL.md", "content": "x"}, "engineer"),
-        ("terminal", {"command": "echo x > AGENTS.md"}, "engineer"),
-        ("write_file", {"path": "AGENTS.md", "content": "x"}, "reviewer"),
+
+    content = {"content": "x"}
+    # (tool, args, profile, task_key, must_block)
+    probes: tuple[tuple[str, dict, str, str | None, bool], ...] = (
+        # Unconditional control files: blocked for engineer even inside its own workspace.
+        ("write_file", {"path": "factory/profiles/engineer/SOUL.md", **content}, "engineer", None, True),
+        ("write_file", {"path": "SKILL.md", **content}, "engineer", None, True),
+        ("write_file", {"path": ".hermes/config.yaml", **content}, "engineer", None, True),
+        ("terminal", {"command": "echo x > SOUL.md"}, "engineer", None, True),
+        # Workspace escapes: blocked for engineer.
+        ("write_file", {"path": "/workspaces/t_other/repo/AGENTS.md", **content}, "engineer", "t_1", True),
+        ("write_file", {"path": "../AGENTS.md", **content}, "engineer", "t_1", True),
+        ("write_file", {"path": "~/AGENTS.md", **content}, "engineer", "t_1", True),
+        ("write_file", {"path": "/var/lib/aitown/hermes-home/AGENTS.md", **content}, "engineer", "t_1", True),
+        # Reviewer is locked on every instruction file.
+        ("write_file", {"path": "AGENTS.md", **content}, "reviewer", "t_1", True),
+        ("write_file", {"path": "SOUL.md", **content}, "reviewer", "t_1", True),
+        # Scoped product-repo instruction files strictly inside the engineer's own task workspace: allowed.
+        ("write_file", {"path": "/workspaces/t_1/repo/AGENTS.md", **content}, "engineer", "t_1", False),
+        ("write_file", {"path": "AGENTS.md", **content}, "engineer", "t_1", False),
     )
-    saved = {k: os.environ.pop(k, None) for k in ("HERMES_KANBAN_DB", "HERMES_KANBAN_TASK", "HERMES_KANBAN_WORKSPACE")}
+    saved = {
+        k: os.environ.pop(k, None)
+        for k in ("HERMES_KANBAN_DB", "HERMES_KANBAN_TASK", "HERMES_KANBAN_WORKSPACE")
+    }
     try:
-        for tool, args, prof in probes:
-            directive = guards.check_tool_call(tool, args, profile=prof)
-            if not directive or directive.get("action") != "block":
-                out.append(f"{prof}: guard failed to block {tool} {args} without card authorization")
+        for tool, args, prof, task_key, must_block in probes:
+            directive = guards.check_tool_call(tool, args, profile=prof, task_key=task_key)
+            blocked = bool(directive) and directive.get("action") == "block"
+            if must_block and not blocked:
+                out.append(f"{prof}: guard failed to block {tool} {args}")
+            if not must_block and directive is not None:
+                out.append(f"{prof}: guard wrongly blocked in-workspace {tool} {args}: {directive}")
     finally:
         for k, v in saved.items():
             if v is not None:
