@@ -85,6 +85,10 @@ _EXPLICIT_GITHUB_REMOTE_RE = re.compile(r"api\.github\.com|github\.com|github ap
 _AUTH_STATUS_RE = re.compile(r"(?<!\d)40[134](?!\d)")
 _GITHUB_AUTH_PHRASE_RE = re.compile(r"resource not accessible|gh has no login|authentication|oauth")
 _TOOLCHAIN_REQ_RE = re.compile(r"toolchain:([a-z0-9_.+-]+)@([a-z0-9_.+*^~<>=-]+)")
+# Runtime de contêiner nunca é capacidade do executor nem da CI restrita (`project_contract.py`: zero `docker.sock`,
+# zero DinD). Um bloqueio que pede `toolchain:docker@…` é um aceite que nenhuma correção de plataforma entrega: vira
+# decisão do operador sobre como produzir a evidência, nunca um defeito `needs_capability` que ficaria aberto para sempre.
+_CONTAINER_RUNTIME_TOOLCHAINS = frozenset({"docker", "podman", "dind", "testcontainers"})
 _CAPABILITY_CAUSES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("ci_repo_not_activated", ("ci_repo_not_activated", "woodpecker_repo_not_activated")),
     ("unsafe_control_permissions", ("unsafe_control_permissions",)),
@@ -177,6 +181,12 @@ def _credential_cause(err_l: str, hold: str) -> str | None:
 def _toolchain_cause(err_l: str) -> str | None:
     m = _TOOLCHAIN_REQ_RE.search(err_l)
     return f"toolchain:{m.group(1)}@{m.group(2)}" if m else None
+
+
+def _is_container_runtime_cause(cause: str | None) -> bool:
+    """True only for a `toolchain:<container runtime>@<version>` cause; the plain `docker` daemon cause keeps its routing."""
+    name, sep, version = (cause or "").partition("@")
+    return bool(sep and version) and name.removeprefix("toolchain:") in _CONTAINER_RUNTIME_TOOLCHAINS
 
 
 def _normalize_error(text: str) -> str:
@@ -391,6 +401,20 @@ def classify_blocker(task: dict[str, Any]) -> dict[str, Any]:
             reason=err or block_kind,
             next_action="Ativar o repositório no Woodpecker CI e concluir o cartão de defeito da factory.",
             cause="ci_repo_not_activated",
+        )
+    if _is_container_runtime_cause(cap_cause):
+        return _blocked_result(
+            "needs_decision",
+            owner="operator",
+            escalate_to_human=True,
+            auto_recoverable=False,
+            reason=err or block_kind,
+            next_action=(
+                "Runtime de contêiner nunca é capacidade do executor nem da CI restrita (zero DinD). Decidir como "
+                "produzir a evidência exigida pelo aceite: reescrever como `ci_integration` com `services:` do "
+                "Woodpecker ou executar o smoke em ambiente autorizado, registrar a prova e destravar o cartão."
+            ),
+            cause="container_runtime",
         )
     if not cap_cause and _HUMAN_MERGE_ACTION_RE.search(err):
         return _blocked_result(

@@ -1182,3 +1182,45 @@ def test_real_capability_token_still_beats_human_merge_prose(reason, want_cause)
     assert info["category"] == "needs_capability"
     assert info["scope"] == "factory"
     assert info["cause"] == want_cause
+
+
+# Exact block reason of twomoney #t_41e1e9e5, routed as factory/t_8fc8b35a (`needs_capability:toolchain:docker@runtime`).
+CONTAINER_RUNTIME_REASON = (
+    "toolchain:docker@runtime — o aceite exige executar smoke real do AppHost com Keycloak/Ollama, mas o sandbox "
+    "não tem Docker e a CI restrita não oferece runtime de contêiner para o AppHost. É necessário ambiente "
+    "autorizado com runtime de contêiner para executar o smoke; PR #3 é checkpoint parcial, não pronto para merge."
+)
+
+
+def test_container_runtime_toolchain_block_is_an_operator_decision_not_a_platform_defect(tmp_path):
+    """Docker is never an executor capability: a platform defect for it could never be closed and would loop the card."""
+    for kind in ("capability", "needs_input", "worker_failure"):
+        info = gb.classify_blocker({"status": "blocked", "assignee": "engineer", "block_kind": kind, "blocked_reason": CONTAINER_RUNTIME_REASON})
+        assert (info["category"], info["scope"], info["owner"]) == ("needs_decision", "product", "operator"), kind
+        assert info["escalate_to_human"] is True and info["auto_recoverable"] is False
+        assert info["fingerprint"] == "needs_decision:container_runtime"
+        assert info["reason"] == CONTAINER_RUNTIME_REASON
+    for token in ("toolchain:podman@5", "toolchain:dind@27", "toolchain:testcontainers@4", "Toolchain:Docker@latest"):
+        info = gb.classify_blocker({"status": "blocked", "assignee": "engineer", "block_kind": "capability", "blocked_reason": f"{token} missing"})
+        assert (info["category"], info["fingerprint"]) == ("needs_decision", "needs_decision:container_runtime"), token
+
+    # Real toolchains and real sandbox daemon failures keep their factory routing.
+    dotnet = gb.classify_blocker({"status": "blocked", "assignee": "engineer", "block_kind": "capability", "blocked_reason": "toolchain:dotnet@11 not installed"})
+    assert (dotnet["category"], dotnet["fingerprint"], dotnet["owner"]) == ("needs_capability", "needs_capability:toolchain:dotnet@11", "platform")
+    daemon = gb.classify_blocker({"status": "blocked", "assignee": "engineer", "block_kind": "capability", "blocked_reason": "Cannot connect to the Docker daemon at unix:///var/run/docker.sock"})
+    assert (daemon["category"], daemon["fingerprint"]) == ("needs_capability", "needs_capability:docker")
+
+    # No defect card, no marker, no automatic unblock: the card is escalated for the operator's decision.
+    kb = FakeKanban()
+    ctx = _make_ctx(tmp_path, kanban=kb)
+    card = _blocked(kb, "Baseline Remediation", CONTAINER_RUNTIME_REASON, block_kind="capability")
+    assert cp.route_factory_defects(ctx)["created"] == []
+    assert _defect_cards(kb) == [] and not card.get("comments")
+    res = _recover(ctx, kb)
+    assert res["recovered"] == [] and res["routed"]["created"] == [] and card["status"] == "blocked"
+    assert [(e["task_id"], e["category"], e["owner"], e["fingerprint"]) for e in res["escalated"]] == [
+        (card["id"], "needs_decision", "operator", "needs_decision:container_runtime")
+    ]
+    request = gb.build_decision_request(card)
+    assert request["decision_kind"] == "blocked" and request["question"] == CONTAINER_RUNTIME_REASON
+    assert request["recommendation"]["action"] == "unblock"

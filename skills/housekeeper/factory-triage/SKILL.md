@@ -30,6 +30,10 @@ Never invoke `sudo`, `ssh`, or `docker`, and do not mutate anything while triagi
 
 A PR carrying `.woodpecker/*.yaml` that returns `checks: []` means the repository is not activated in Woodpecker. The plugin records it as a `DF — ` card with `Categoria: needs_capability` and `Responsável: operator`. It is not a code bug: do not open a PR for it. The operator activates the repository (or uses the `woodpecker-activate` credential-gateway route where it is deployed) and then concludes the defect card.
 
+## Container Runtime Requirement (`toolchain:docker@…`)
+
+An engineer block naming `toolchain:docker@…` (or `podman`, `dind`, `testcontainers`) means an acceptance criterion needs a container runtime, for example an Aspire AppHost smoke with Keycloak/Ollama containers. Docker is never installed in the sandbox and the `ci` namespace runs zero DinD, so this is not a platform capability gap: the plugin escalates the card as an operator decision (`needs_decision:container_runtime`) and opens no defect card. A `DF — ` card with that cause, created before this routing existed, can be concluded without side effects: the product card stays blocked until the operator decides how the evidence is produced (`ci_integration` with Woodpecker `services:`, or a smoke run in an authorized environment). Do not open a PR for it.
+
 ## 24/7 Defect Watcher
 
 The Hub bot polls open defects and containers (read-only, every `2m` by default) and alerts once per new defect or stopped container. With `/autowork on` it also starts one PR-only `/work` for an eligible new defect, so a `housekeeper/*` branch or PR may already exist for the card: check before opening another. Cards with `Responsável: operator`, `Categoria: needs_credential`, or without either line are never auto-started.
