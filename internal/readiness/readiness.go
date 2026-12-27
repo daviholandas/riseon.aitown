@@ -35,11 +35,15 @@ func checkJSON(command, filter string) string {
 }
 
 func runProbe(ctx context.Context, client *sshx.Client, target sshx.Target, name, cmd string) Probe {
+	return runProbeTimeout(ctx, client, target, name, cmd, 30*time.Second)
+}
+
+func runProbeTimeout(ctx context.Context, client *sshx.Client, target sshx.Target, name, cmd string, timeout time.Duration) Probe {
 	p := Probe{Target: string(target), Name: name, Critical: true, Detail: "SSH client unavailable"}
 	if client == nil {
 		return p
 	}
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	out, err := client.Run(ctx, target, cmd)
 	switch {
@@ -135,10 +139,10 @@ func Smoke(ctx context.Context, client *sshx.Client, target string) Report {
 			runProbe(ctx, client, hub, "headscale-health", checkJSON("sudo -n docker exec aitown-headscale headscale nodes list -o json", `type == "array" and length >= 2`)),
 			runProbe(ctx, client, hub, "sandbox-broker-sock", checkJSON(hermesCurl+"--unix-socket /run/sandbox-broker/broker.sock http://localhost/healthz", brokerReady)),
 			runProbe(ctx, client, hub, "credential-gateway", checkJSON(hermesCurl+"http://aitown-credential-gateway:8080/healthz", `.ok == true`)),
-			runProbe(ctx, client, hub, "factory-profile-routes", checkJSON(
+			runProbeTimeout(ctx, client, hub, "factory-profile-routes", checkJSON(
 				"sudo -n docker exec aitown-hermes python3 /opt/aitown/factory/scripts/install_profiles.py check-runtime --hermes-home /var/lib/aitown/hermes-home --json",
 				profileRoutesReady,
-			)),
+			), 60*time.Second),
 		)
 	}
 	if target == "" || target == "all" || target == "spoke" {

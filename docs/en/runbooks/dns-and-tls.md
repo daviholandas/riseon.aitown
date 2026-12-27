@@ -34,9 +34,8 @@ The Spoke cluster separates traffic at the Envoy Gateway layer (`spoke/clusters/
    - In the default `tunnel` mode (`spoke_public_ingress_mode: "tunnel"`), reachable strictly via outbound `cloudflared` (`spoke/clusters/main/platform/cloudflare-tunnel/deployment.yaml`) with **zero open HTTP/HTTPS ports** on the Spoke firewall (`443/tcp` opens only when `direct` mode is opted in). `direct` mode is not supported by the shipped manifests (`public-gateway` is `ClusterIP`), and host `nftables` does not block the port 443 that K3s ServiceLB publishes for `internal-gateway`: keep it closed in the provider firewall.
    - **Default-closed by namespace policy**: rejects routes unless the workload namespace explicitly sets the label `aitown.io/public-ingress: "allowed"` and provides a dedicated NetworkPolicy allowing traffic from Envoy Gateway.
    - Protected by Envoy Gateway policies in `spoke/policies/gateway-policy.yaml`:
-     - `ClientTrafficPolicy`: TLS `1.3` minimum version.
+     - `ClientTrafficPolicy`: TLS `1.3` minimum version and native security headers (`HSTS`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`) via `headers.lateResponseHeaders`.
      - `BackendTrafficPolicy`: `120 req/min` rate limiting.
-     - `EnvoyExtensionPolicy` (Lua): `HSTS`, `X-Content-Type-Options: nosniff`, and `X-Frame-Options: DENY`.
 
 3. **`cert-manager` DNS-01**
    - All Spoke TLS certificates are issued via Cloudflare DNS-01 ACME challenges, keeping HTTP-01 (`80/tcp`) permanently unnecessary and blocked.

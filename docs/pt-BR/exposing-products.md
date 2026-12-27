@@ -40,9 +40,8 @@ Em `spoke/clusters/main/platform/envoy-routes/internal-routes.yaml`:
 
 Definidas em `spoke/policies/gateway-policy.yaml`:
 
-- **`ClientTrafficPolicy`**: Exige versão mínima **TLS 1.3**.
+- **`ClientTrafficPolicy`**: Exige versão mínima **TLS 1.3** e injeta nativamente os cabeçalhos de segurança (`HSTS`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`) via `headers.lateResponseHeaders` (sem Lua).
 - **`BackendTrafficPolicy`**: Limitação de taxa (`120 req/min`) contra abuso básico.
-- **`EnvoyExtensionPolicy` (Lua)**: Injeta cabeçalhos `HSTS`, `X-Content-Type-Options: nosniff` e `X-Frame-Options: DENY`.
 
 ## 4. Emissão de Certificados TLS via `cert-manager` (DNS-01)
 

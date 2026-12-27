@@ -33,7 +33,7 @@ need_or_skip() {
 # kubeconform: CRD schemas come from the datree CRDs-catalog, pinned to a commit.
 CRDS_CATALOG_REF="b47880ea17febcd167ee477066b2dee882a5c37a"
 CRDS_SCHEMA_LOCATION="https://raw.githubusercontent.com/datreeio/CRDs-catalog/${CRDS_CATALOG_REF}/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json"
-# The former SecurityPolicy skip is gone: `public-security-headers` is now an EnvoyExtensionPolicy (ADR-0007).
+# The former SecurityPolicy skip is gone: public security headers are enforced natively by ClientTrafficPolicy/public-tls-policy (`headers.lateResponseHeaders`).
 # Set KUBECONFORM_SKIP only for an explicitly tracked defect. The seccomp JSON profile is not a manifest.
 KUBECONFORM_SKIP="${KUBECONFORM_SKIP:-}"
 TRIVY_SKIP_DIRS=".git,bin,**/.venv,**/.pytest_cache,**/__pycache__,**/node_modules"
