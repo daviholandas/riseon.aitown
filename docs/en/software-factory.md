@@ -40,7 +40,7 @@ Verify the managed profiles and governance plugins from the CLI (the execution m
 Every track runs the same same-card loop, with no manual markers and no retired approval ceremonies:
 
 1. `engineer` implements on `feat/<task-id>-<slug>` or `fix/<task-id>-<slug>`, runs the verifiers and `gitleaks`, and submits with `kanban_request_review`. The PR stays a Draft for `repo-onboarding`, a red `baseline-remediation` slice, and `infra`/`sensitive` diffs.
-2. `meso-loop` polls `ci_pending` on the exact PR head SHA and returns CI failures to `engineer` for up to 3 fix cycles.
+2. `meso-loop` polls `ci_pending` on the exact PR head SHA and returns CI failures to `engineer` for up to 3 fix cycles. A `post_tool_call` hook on `kanban_request_review` enters `ci_pending` immediately before the dispatcher can claim the card.
 3. `reviewer` audits the PR cold once CI is green (on a proven `baseline-red`, once `secret-scan` is green). Blocking findings go back to `engineer` through `kanban_request_changes`, for up to 3 rounds before escalation to the operator.
 4. `reviewer` calls `kanban_complete` with an approval verdict, and a human merges the PR (on every track, including `routine-fix`, during Wave A).
 5. `meso-loop` auto-completes the card and promotes its dependents.
@@ -49,7 +49,7 @@ Every track runs the same same-card loop, with no manual markers and no retired 
 - **`goal_mode` is disabled by default** on every track. An explicit operator opt-in is still supported.
 - **Model-family independence is enforced by platform governance, not by the reviewer.** `install_profiles.py check-runtime` (run by `aitown smoke`) verifies that engineer and reviewer model routes are disjoint. The reviewer never inspects or blocks on the author's model family.
 - **Option A for product-repo instruction files.** The engineer may edit a product repository's `AGENTS.md` inside its task workspace without per-card markers. The change still goes through a Draft PR, independent review and a human merge. Factory and agent control files (`SOUL.md`, `SKILL.md`, `HERMES.md`, `.hermes/**`, `prompts/**`, `.factory/**`, `factory/profiles/**`) stay unconditionally blocked.
-- **Lean profiles.** Each worker SOUL and skill carries one procedure without duplicate or contradictory bureaucracy. Byte ceilings for the engineer, reviewer and Lead skills are enforced by `factory/tests/test_profiles.py`.
+- **Track metadata and human-merge boundary.** Launch product workflow cards via `factory_launch_workflow(template_id=...)`; `aitown-governance` also backfills `workflow_template_id` on Lead/operator-created cards that declare `Track:` / `Trilha:` / `[track=...]` or an `Onboarding:` / `Baseline Remediation:` title (never for worker-created cards). When a worker blocks because approving, undrafting, or merging a PR requires a human, it classifies as product `needs_decision` rather than opening a `DF` factory defect card.
 
 ### Migrate and onboard a remote Git repository
 

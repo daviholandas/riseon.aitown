@@ -766,3 +766,62 @@ def test_hermes_adapter_park_ci_pending_no_nested_txn_and_skips_comment_when_no_
     row = verify.execute("SELECT status, scheduled_until, assignee, claim_lock, claim_expires, worker_pid FROM tasks WHERE id = 't_1'").fetchone()
     verify.close()
     assert row == ("scheduled", None, "engineer", None, None, None)
+
+
+def test_post_tool_call_registers_and_parks_pending_ci_and_normalizes_tracks(tmp_path, monkeypatch):
+    import plugin as governance_plugin
+
+    hooks: dict[str, object] = {}
+
+    class FakePluginCtx:
+        def register_tool(self, *args, **kwargs):
+            pass
+
+        def register_hook(self, name, fn):
+            hooks[name] = fn
+
+    governance_plugin.register(FakePluginCtx())
+    assert hooks["post_tool_call"] is governance_plugin._post_tool_call
+
+    kb = FakeKanban()
+    norm_calls: list[str | None] = []
+    kb.normalize_task_tracks = lambda board=None: norm_calls.append(board) or 0
+    ctx = _make_ctx(tmp_path, kanban=kb)
+    monkeypatch.setattr(governance_plugin.cp, "FactoryContext", lambda **kw: ctx)
+
+    card = _seed_review_card(kb)
+    card["pr_url"] = f"https://github.com/{REPO_SLUG}/pull/91"
+    monkeypatch.setenv("HERMES_KANBAN_BOARD", card["board"])
+    monkeypatch.setattr(
+        governance_plugin.meso_loop,
+        "_default_pr_checker",
+        lambda _c, repo, number: {"merged": False, "head_sha": SHA1},
+    )
+    monkeypatch.setattr(
+        governance_plugin.meso_loop,
+        "_default_ci_checker",
+        lambda _c, repo, sha, pr_number=None: {"status": "pending", "head_sha": sha, "checks": [{"name": "ci", "status": "in_progress"}]},
+    )
+    monkeypatch.setattr(governance_plugin.meso_loop, "_forge_available", lambda _c: True)
+
+    # Error results and factory board calls are skipped.
+    governance_plugin._post_tool_call(tool_name="kanban_request_review", args={"task_id": card["id"]}, status="error")
+    assert card["status"] == "review"
+    governance_plugin._post_tool_call(tool_name="kanban_request_review", args={"task_id": card["id"], "board": "factory"})
+    assert card["status"] == "review"
+
+    # Successful kanban_request_review immediately parks pending CI into `scheduled`.
+    governance_plugin._post_tool_call(tool_name="kanban_request_review", args={"task_id": card["id"], "board": card["board"]})
+    assert card["status"] == "scheduled"
+    assert card["assignee"] == "engineer"
+
+    # kanban_create calls normalize_task_tracks only for non-worker profiles and non-factory boards.
+    monkeypatch.delenv("HERMES_PROFILE", raising=False)
+    monkeypatch.delenv("HERMES_HOME", raising=False)
+    governance_plugin._post_tool_call(tool_name="kanban_create", args={"board": "factory"})
+    assert norm_calls == []
+    governance_plugin._post_tool_call(tool_name="kanban_create", args={"board": "demo"})
+    assert norm_calls == ["demo"]
+    monkeypatch.setenv("HERMES_PROFILE", "engineer")
+    governance_plugin._post_tool_call(tool_name="kanban_create", args={"board": "demo"})
+    assert norm_calls == ["demo"]

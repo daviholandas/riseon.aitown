@@ -55,7 +55,7 @@ security_scanners:
     notes: "SAST with opengrep-rules pinned by `sast_rules_sha`."
   osv-scanner:
     image: ghcr.io/google/osv-scanner:v2.8.1@sha256:d643fe87a1690564aad3675d994a2b602b03ac8284f54ee832b2222d0c0c2612
-    notes: "Dependency (SCA) scan over lockfiles."
+    notes: "Dependency (SCA) scan over lockfiles. Invoke as /osv-scanner (binary lives at / outside $PATH)."
 
 # Integration service definitions. In a workflow, `services:` is a list, the service `name` is its hostname,
 # and `ports:` must list `port`: the Kubernetes backend builds the Service from it.

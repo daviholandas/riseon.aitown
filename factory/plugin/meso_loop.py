@@ -323,7 +323,7 @@ def _complete_merged_card(
         "merged_commit_sha": merge_sha,
         "promoted_dependents": int((res or {}).get("promoted_dependents") or 0),
     }
-    if str(task.get("workflow_template_id") or "").strip().lower() == "repo-onboarding":
+    if (gb.resolve_workflow_template_id(task) or "") == "repo-onboarding":
         item["is_onboarding"] = True
         item["followup_available"] = bool(gb.extract_post_onboarding_followup(task))
     try:
@@ -636,7 +636,7 @@ def enter_ci_pending_if_needed(
                 _park_ci_pending(ctx, kb, target, task, note=note)
                 result["parked"].append({"task_id": tid, "repo": repo, "head_sha": head_sha})
                 continue
-            template_id = str(task.get("workflow_template_id") or "").strip().lower()
+            template_id = gb.resolve_workflow_template_id(task) or ""
             if ci_status == "failed" and template_id in BASELINE_RED_TRACKS and not _has_secret_scan_failure(ci_info):
                 if ci_info.get("pending"):
                     note = format_meso_comment({**state_base, "state": "ci_pending"}, "Aguardando secret-scan e demais checks pendentes.")
@@ -866,7 +866,7 @@ def process_meso_loop(
 
         if ci_status == "failed":
             sanitized = sanitize_ci_failure_summary(ci_info, max_chars=MAX_CI_SUMMARY_CHARS)
-            template_id = str(task.get("workflow_template_id") or "").strip().lower()
+            template_id = gb.resolve_workflow_template_id(task) or ""
             if template_id in BASELINE_RED_TRACKS and not _has_secret_scan_failure(ci_info):
                 if ci_info.get("pending"):
                     # The secret scan may still be running.

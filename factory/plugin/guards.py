@@ -344,7 +344,7 @@ def _check_forgejo_pr_acceptance(args: dict, *, profile: str, task_key: str | No
         try:
             conn.row_factory = sqlite3.Row
             task_row = conn.execute(
-                "SELECT id, body, workflow_template_id, completion_contract, status, assignee FROM tasks WHERE id = ?",
+                "SELECT * FROM tasks WHERE id = ?",
                 (tid,),
             ).fetchone()
             if task_row is None:
@@ -447,7 +447,7 @@ def _check_forgejo_pr_acceptance(args: dict, *, profile: str, task_key: str | No
                 "Nunca concluir com falha de secret-scan."
             ),
         }
-    template_id = str(task_row["workflow_template_id"] or "").strip().lower()
+    template_id = gb.resolve_workflow_template_id(dict(task_row)) or ""
     is_baseline_track = template_id in gb._BASELINE_RED_TEMPLATES
     if is_baseline_track:
         if ci.get("pending") and not _secret_scan_confirmed_green(ci):

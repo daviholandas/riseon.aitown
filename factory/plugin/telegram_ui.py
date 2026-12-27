@@ -1083,7 +1083,7 @@ def _find_onboarding_card(ctx: cp.FactoryContext, task_id: str) -> tuple[str | N
             for card in cp._kanban(ctx).snapshot(board=slug).get("tasks") or []:
                 if (
                     str(card.get("id") or "") == task_id
-                    and str(card.get("workflow_template_id") or "").strip().lower() == "repo-onboarding"
+                    and (gb.resolve_workflow_template_id(card) or "") == "repo-onboarding"
                 ):
                     return slug, card
     except Exception:

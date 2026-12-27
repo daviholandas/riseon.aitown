@@ -392,6 +392,15 @@ def classify_blocker(task: dict[str, Any]) -> dict[str, Any]:
             next_action="Ativar o repositório no Woodpecker CI e concluir o cartão de defeito da factory.",
             cause="ci_repo_not_activated",
         )
+    if not cap_cause and _HUMAN_MERGE_ACTION_RE.search(err):
+        return _blocked_result(
+            "needs_decision",
+            owner="operator",
+            escalate_to_human=True,
+            auto_recoverable=False,
+            reason=err,
+            next_action="Revisar o PR no forge, remover Draft e realizar o merge humano (agentes não aprovam nem mesclam PRs).",
+        )
     if block_kind == "capability" or cap_cause:
         return _blocked_result(
             "needs_capability",
@@ -528,7 +537,68 @@ _FOLLOWUP_BOILERPLATE_RE = re.compile(r"(?i)registrar\s+(?:o\s+)?pr[óo]ximo\s+o
 _FOLLOWUP_TAG_RE = re.compile(r"(?i)\[(?:risk|followup-of|followup-launched)=[^\]]*\]")
 
 
+_HUMAN_MERGE_ACTION_RE = re.compile(
+    r"(?:"
+    r"(?:aprova[çc][ãa]o|merge|mescl\w*|remover\s+draft|tirar\s+(?:de\s+)?draft|mark\s+ready)"
+    r".{0,60}(?:exig\w*\s+a[çc][ãa]o\s+humana|merge\s+humano|human\s+(?:merge|action|approval|operator)|apenas\s+humano|somente\s+humano)"
+    r"|(?:perfil\s+)?(?:engineer|reviewer|agente|worker)\s+(?:n[ãa]o\s+pode|cannot|can't|must\s+not)"
+    r".{0,50}(?:aprovar|mesclar|merge|remover\s+draft|approve|mark\s+ready)"
+    r"|(?:human\s+merge\s+(?:required|only)|merge\s+humano\s+obrigat[óo]rio)"
+    r")",
+    re.IGNORECASE | re.DOTALL,
+)
+KNOWN_WORKFLOW_TEMPLATES = frozenset({
+    "routine-fix",
+    "feature-slice",
+    "architecture-initiative",
+    "repo-onboarding",
+    "baseline-remediation",
+})
+_TRACK_LINE_RE = re.compile(
+    r"(?im)^[\s>*_-]*(?:track|trilha)\s*:\s*`?(repo-onboarding|baseline-remediation|routine-fix|feature-slice|architecture-initiative)`?(?=$|[\s.,;:|)\]])"
+)
+_TRACK_TAG_RE = re.compile(
+    r"(?i)\[track=(repo-onboarding|baseline-remediation|routine-fix|feature-slice|architecture-initiative)\]"
+)
+_ONBOARDING_TITLE_RE = re.compile(r"(?i)^(?:onboarding|repo-onboarding)\s*:")
+_REMEDIATION_TITLE_RE = re.compile(r"(?i)^baseline[\s_-]+remediation\s*:")
 _BASELINE_RED_TEMPLATES = frozenset({"repo-onboarding", "baseline-remediation"})
+_WORKER_CREATORS = frozenset({"engineer", "reviewer"})
+
+
+def resolve_workflow_template_id(
+    task: dict[str, Any] | None = None,
+    *,
+    workflow_template_id: Any = None,
+    title: Any = None,
+    body: Any = None,
+    created_by: Any = None,
+) -> str | None:
+    """Resolve the canonical workflow template ID without trusting worker-created cards or comments."""
+    src = task if isinstance(task, dict) else {}
+    raw_tid = workflow_template_id if workflow_template_id is not None else src.get("workflow_template_id")
+    explicit = str(raw_tid or "").strip().lower()
+    if explicit:
+        return explicit
+
+    raw_creator = created_by if created_by is not None else src.get("created_by")
+    if str(raw_creator or "").strip().lower() in _WORKER_CREATORS:
+        return None
+
+    raw_body = body if body is not None else src.get("body")
+    body_text = str(raw_body or "")
+    for pattern in (_TRACK_LINE_RE, _TRACK_TAG_RE):
+        match = pattern.search(body_text)
+        if match:
+            return match.group(1).lower()
+
+    raw_title = title if title is not None else src.get("title")
+    title_text = str(raw_title or "").strip()
+    if _ONBOARDING_TITLE_RE.search(title_text):
+        return "repo-onboarding"
+    if _REMEDIATION_TITLE_RE.search(title_text):
+        return "baseline-remediation"
+    return None
 _BASELINE_RED_SIGNAL_RE = re.compile(
     r"baseline-red|onboarding-baseline\.md|NU190[234]|pre-existing cve|"
     r"vulnerabilidades pré-existentes|advisories no base",
@@ -585,7 +655,7 @@ def _followup_text(text: str) -> str:
 
 def extract_post_onboarding_followup(task: dict[str, Any]) -> dict[str, str] | None:
     """Next objective declared on a `repo-onboarding` card, to launch as `feature-slice` or `baseline-remediation`."""
-    if str(task.get("workflow_template_id") or "").strip().lower() != "repo-onboarding":
+    if resolve_workflow_template_id(task) != "repo-onboarding":
         return None
 
     repo = ""
@@ -645,7 +715,7 @@ def build_decision_request(
     reason_text = str(task.get("blocked_reason") or task.get("last_failure_error") or "")
     is_loop_escalation = reason_text.lower().startswith("meso-loop")
     can_request_review = bool(
-        str(task.get("workflow_template_id") or "").strip().lower() in _BASELINE_RED_TEMPLATES
+        (resolve_workflow_template_id(task) or "") in _BASELINE_RED_TEMPLATES
         and status in {"blocked", "triage"}
         and task.get("pr_url")
     )
@@ -856,7 +926,7 @@ def evaluate_and_apply_policy_gate(
         # Only a finished red run can be accepted: pending or absent checks prove nothing about the secret scan.
         baseline_accepted = bool(
             red
-            and str(task.get("workflow_template_id") or "").strip().lower() in _BASELINE_RED_TEMPLATES
+            and (resolve_workflow_template_id(task) or "") in _BASELINE_RED_TEMPLATES
             and ci_res.get("failing")
             and not ci_res.get("pending")
             and not _has_secret_scan_failure(ci_res)

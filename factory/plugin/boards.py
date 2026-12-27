@@ -1306,6 +1306,47 @@ class _HermesKanbanAdapter:
                         updated += 1
             return updated
 
+    def normalize_task_tracks(self, board: str | None = None) -> int:
+        """Backfill missing `workflow_template_id` on open non-factory cards from explicit Lead/operator cues."""
+        from hermes_cli import kanban_db, kanban_db_connect  # type: ignore
+
+        with self._root_env():
+            target = board or kanban_db.get_current_board()
+            if target == gb.FACTORY_BOARD:
+                return 0
+            if target != kanban_db.DEFAULT_BOARD and not kanban_db.board_exists(target):
+                return 0
+            kanban_db.init_db(board=target)
+            updated = 0
+            with kanban_db_connect.connect_closing(board=target) as conn:
+                cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(tasks)").fetchall()}
+                if "workflow_template_id" not in cols:
+                    return 0
+                rows = conn.execute(
+                    "SELECT * FROM tasks "
+                    "WHERE status NOT IN ('done', 'archived') "
+                    "AND (workflow_template_id IS NULL OR trim(workflow_template_id) = '')"
+                ).fetchall()
+                for row in rows:
+                    row_dict = dict(row) if isinstance(row, sqlite3.Row) else {}
+                    if not row_dict:
+                        continue
+                    resolved = gb.resolve_workflow_template_id(row_dict)
+                    if resolved not in gb.KNOWN_WORKFLOW_TEMPLATES:
+                        continue
+                    tid = str(row_dict.get("id") or "")
+                    if not tid:
+                        continue
+                    with kanban_db.write_txn(conn):
+                        cur = conn.execute(
+                            "UPDATE tasks SET workflow_template_id = ? "
+                            "WHERE id = ? AND (workflow_template_id IS NULL OR trim(workflow_template_id) = '')",
+                            (resolved, tid),
+                        )
+                        if cur.rowcount == 1:
+                            updated += 1
+            return updated
+
     def transition_card(
         self,
         *,
@@ -2721,7 +2762,7 @@ def enrich_task_queue_state(tasks: list[dict[str, Any]], *, now: float | None = 
             actions = ["approve_gate", "request_changes", "archive"]
         if (
             st in {"blocked", "triage"}
-            and str(t.get("workflow_template_id") or "").strip().lower() in NON_GOAL_TEMPLATES
+            and (gb.resolve_workflow_template_id(t) or "") in NON_GOAL_TEMPLATES
             and t.get("pr_url")
         ):
             actions.append("request_review")
@@ -3409,7 +3450,7 @@ def launch_post_onboarding_followup(
         card = next((t for t in tasks if str(t.get("id")) == str(task_id)), None)
         if card is None:
             raise KeyError(f"cartão {task_id!r} não encontrado")
-        if str(card.get("workflow_template_id") or "").strip().lower() != "repo-onboarding":
+        if (gb.resolve_workflow_template_id(card) or "") != "repo-onboarding":
             raise ValueError("apenas cartões de onboarding (repo-onboarding) têm próximo card")
         target_board = str(snap.get("board") or board or "default")
         followup = gb.extract_post_onboarding_followup(card)

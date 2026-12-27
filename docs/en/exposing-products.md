@@ -74,7 +74,7 @@ Woodpecker 3.x names a commit status `{{ .context }}/{{ .event }}/{{ .workflow }
 1. `gitleaks git` over the full history of the checkout.
 2. `trivy fs --scanners vuln,secret,misconfig --severity HIGH,CRITICAL --exit-code 1` (dependencies, secrets and IaC: Dockerfile, Kubernetes, Terraform).
 3. SAST with the semgrep OSS engine (pinned by digest) and the [opengrep-rules](https://github.com/opengrep/opengrep-rules) ruleset pinned by commit (`SAST_RULES_SHA`); `ERROR` findings fail. Chosen over `semgrep --config p/...` because it needs no account or login, sends no telemetry and the rules are an immutable commit; the opengrep engine image is not anonymously pullable from `ghcr.io`.
-4. SCA with `osv-scanner scan source --recursive` (any known vulnerability in a lockfile fails; suppress with a reasoned `osv-scanner.toml` entry).
+4. SCA with `/osv-scanner scan source --recursive` (the official image installs the binary at `/` outside `$PATH`; any known vulnerability in a lockfile fails; suppress with a reasoned `osv-scanner.toml` entry).
 
 The `fs-scan`, `sast` and `sca` steps carry `when: {status: [success, failure]}`: a failing gate does not skip the next ones, so all four report findings, and the workflow still fails. This is a status condition only; `event`, `branch` or `path` filters on steps and `failure: ignore` stay forbidden.
 

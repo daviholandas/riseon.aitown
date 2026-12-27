@@ -44,11 +44,12 @@ spec:
   hard:
     requests.cpu: "2"
     requests.memory: "3Gi"
-    # Control plane (server + 2 agents = 1.1 CPU / 768Mi limits) plus 2 concurrent workflows whose step Pods
-    # default to the LimitRange limit (1 CPU / 1Gi): 3 CPU was already exhausted by one extra Pod.
-    limits.cpu: "5"
-    limits.memory: "6Gi"
-    pods: "12"
+    # Control plane (server + 2 agents = 1.1 CPU / 768Mi limits) + backup (0.5 CPU / 512Mi) plus concurrent
+    # `security` and `ci` workflows with PSA-`restricted` `services:` (e.g. postgres + redis + build step = 4 Pods),
+    # each defaulting to 1 CPU / 1Gi under `ci-limits`. 5 CPU was exhausted before scheduling the build step.
+    limits.cpu: "8"
+    limits.memory: "8Gi"
+    pods: "16"
 ---
 apiVersion: v1
 kind: LimitRange

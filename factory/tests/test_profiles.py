@@ -666,3 +666,18 @@ def test_prompt_bloat_ceilings():
     assert size("reviewer", "skills", "factory-reviewer", "SKILL.md") <= 7500
     assert size("architect-lead", "skills", "factory-architect-lead", "SKILL.md") <= 8000
     assert size("architect-lead", "skills", "factory-planning", "SKILL.md") <= 7000
+
+
+def test_skills_direct_workflow_launcher_and_needs_input_for_human_merge():
+    lead = (PROFILES / "architect-lead" / "skills" / "factory-architect-lead" / "SKILL.md").read_text(encoding="utf-8")
+    assert "factory_launch_workflow(template_id=...)" in lead
+    assert "rather than raw `kanban_create`" in lead
+
+    planning = (PROFILES / "architect-lead" / "skills" / "factory-planning" / "SKILL.md").read_text(encoding="utf-8")
+    assert "factory_launch_workflow(template_id=...)" in planning
+    assert "rather than raw `kanban_create`" in planning
+
+    eng = (PROFILES / "engineer" / "skills" / "factory-engineer" / "SKILL.md").read_text(encoding="utf-8")
+    assert 'kanban_block(kind="needs_input")' in eng
+    assert 'never `kind="capability"`' in eng
+    assert "human merge is required" in eng

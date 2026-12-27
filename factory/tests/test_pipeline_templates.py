@@ -218,3 +218,16 @@ assert len(mod.router.routes) > 0
         text=True,
     )
     assert proc.returncode == 0, f"stdout={proc.stdout}\nstderr={proc.stderr}"
+
+
+def test_security_templates_invoke_absolute_osv_scanner_path() -> None:
+    sec_files = sorted(CANONICAL_DIR.glob("*.security.woodpecker.yaml"))
+    assert sec_files, "expected security templates"
+    for path in sec_files:
+        doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+        osv_steps = [s for s in doc["steps"] if "ghcr.io/google/osv-scanner" in str(s.get("image") or "")]
+        assert osv_steps, f"{path.name}: missing osv-scanner step"
+        for step in osv_steps:
+            cmds = [str(c).strip() for c in step.get("commands") or []]
+            assert "/osv-scanner scan source --recursive ." in cmds, (path.name, cmds)
+            assert not any(c.startswith("osv-scanner scan") for c in cmds), (path.name, cmds)

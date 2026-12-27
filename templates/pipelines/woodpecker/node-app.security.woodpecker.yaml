@@ -96,4 +96,4 @@ steps:
       HOME: /tmp
       XDG_CACHE_HOME: /tmp/cache
     commands:
-      - osv-scanner scan source --recursive .
+      - /osv-scanner scan source --recursive .

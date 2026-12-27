@@ -425,3 +425,53 @@ def test_telegram_queue_view_renders_send_to_review_button(tmp_path):
     outcome = telegram_ui.handle_callback_data(ctx, review_btn["callback_data"])
     assert "enviado para review" in outcome.toast
     assert (card["status"], card["assignee"]) == ("review", "reviewer")
+
+
+@pytest.mark.parametrize(
+    "task,want",
+    [
+        ({"workflow_template_id": "feature-slice", "title": "Onboarding: app", "body": "Track: repo-onboarding"}, "feature-slice"),
+        ({"workflow_template_id": None, "created_by": "architect-lead", "body": "Repo: org/app\nTrack: repo-onboarding"}, "repo-onboarding"),
+        ({"workflow_template_id": "", "created_by": "operator", "body": "Trilha: `baseline-remediation`."}, "baseline-remediation"),
+        ({"created_by": "architect-lead", "body": "Notes [track=repo-onboarding]"}, "repo-onboarding"),
+        ({"created_by": "architect-lead", "title": "Onboarding: Example — baseline-red", "body": "Plain"}, "repo-onboarding"),
+        ({"created_by": "architect-lead", "title": "Baseline Remediation: fix CVEs", "body": "Plain"}, "baseline-remediation"),
+        ({"created_by": "engineer", "title": "Onboarding: self", "body": "Track: repo-onboarding"}, None),
+        ({"created_by": "reviewer", "title": "Baseline Remediation: self", "body": "[track=baseline-remediation]"}, None),
+        ({"created_by": "architect-lead", "title": "Regular task", "body": "No track", "comments": [{"body": "Track: repo-onboarding"}]}, None),
+    ],
+)
+def test_resolve_workflow_template_id(task, want):
+    assert gb.resolve_workflow_template_id(task) == want
+
+
+def test_adapter_normalize_task_tracks_heals_only_eligible_open_cards(tmp_path, monkeypatch):
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    conn.executescript(
+        """
+        CREATE TABLE tasks (
+            id TEXT PRIMARY KEY, title TEXT, body TEXT, status TEXT, assignee TEXT,
+            created_by TEXT, workflow_template_id TEXT
+        );
+        INSERT INTO tasks VALUES ('t_lead', 'Onboarding: App', 'Repo: o/r', 'ready', 'engineer', 'architect-lead', NULL);
+        INSERT INTO tasks VALUES ('t_tag', 'Fix CVEs', 'Trilha: baseline-remediation', 'todo', 'engineer', 'operator', '');
+        INSERT INTO tasks VALUES ('t_worker', 'Onboarding: Spoof', 'Track: repo-onboarding', 'ready', 'engineer', 'engineer', NULL);
+        INSERT INTO tasks VALUES ('t_set', 'Onboarding: Explicit', 'Track: repo-onboarding', 'ready', 'engineer', 'architect-lead', 'feature-slice');
+        INSERT INTO tasks VALUES ('t_done', 'Onboarding: Old', 'Track: repo-onboarding', 'done', 'engineer', 'architect-lead', NULL);
+        """
+    )
+    _install_sqlite_kanban_stub(monkeypatch, conn)
+    adapter = boards._HermesKanbanAdapter(tmp_path)
+
+    assert adapter.normalize_task_tracks(board="factory") == 0
+    assert adapter.normalize_task_tracks(board="default") == 2
+
+    rows = {r["id"]: r["workflow_template_id"] for r in conn.execute("SELECT id, workflow_template_id FROM tasks").fetchall()}
+    assert rows == {
+        "t_lead": "repo-onboarding",
+        "t_tag": "baseline-remediation",
+        "t_worker": None,
+        "t_set": "feature-slice",
+        "t_done": None,
+    }
