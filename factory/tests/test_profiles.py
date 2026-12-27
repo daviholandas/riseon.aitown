@@ -362,17 +362,19 @@ def test_engineer_and_reviewer_skills_github_app_git_and_goal_mode_block_guidanc
     assert "/etc/gitconfig" in eng_lower
     assert "permissions.push=false" in eng_lower
     assert "github_write" in eng_lower
-    assert "needs_input" in eng_lower and "goal_mode" in eng_lower
+    assert "needs_input" in eng_lower
+    assert "goal_mode" not in eng_lower
 
     rev_skill = (PROFILES / "reviewer" / "skills" / "factory-reviewer" / "SKILL.md").read_text(encoding="utf-8")
     rev_lower = rev_skill.lower()
     assert "github_checks_read" in rev_lower
+    assert "goal_mode" not in rev_lower
 
 
 def test_engineer_and_reviewer_skills_workflow_write_and_audit_guardrails():
     eng_skill = (PROFILES / "engineer" / "skills" / "factory-engineer" / "SKILL.md").read_text(encoding="utf-8")
     eng_lower = eng_skill.lower()
-    assert "version: 1.7.0" in eng_lower
+    assert "version: 1.8.0" in eng_lower
     assert "github_workflows_write" in eng_lower
     assert "pull_request_target" in eng_lower
     assert "gitleaks" in eng_lower and "trivy" in eng_lower and "opengrep" not in eng_lower
@@ -382,7 +384,7 @@ def test_engineer_and_reviewer_skills_workflow_write_and_audit_guardrails():
 
     rev_skill = (PROFILES / "reviewer" / "skills" / "factory-reviewer" / "SKILL.md").read_text(encoding="utf-8")
     rev_lower = rev_skill.lower()
-    assert "version: 1.7.0" in rev_lower
+    assert "version: 1.8.0" in rev_lower
     assert ".github/workflows/**" in rev_lower
     for audited in (".woodpecker/**", ".woodpecker.y*ml", ".forgejo/workflows/**", "agents.md", "skill.md", "soul.md"):
         assert audited in rev_lower, audited
@@ -391,18 +393,18 @@ def test_engineer_and_reviewer_skills_workflow_write_and_audit_guardrails():
     assert "pull_request_target" in rev_lower
     assert "gitleaks" in rev_lower and "trivy" in rev_lower
     assert "kanban_request_changes" in rev_lower
-    assert "needs_input" in rev_lower and "goal_mode" in rev_lower
+    assert "goal_mode" not in rev_lower
 
 
 def test_architect_lead_skill_documents_canonical_defect_card_contract():
     lead_skill = (PROFILES / "architect-lead" / "skills" / "factory-architect-lead" / "SKILL.md").read_text(
         encoding="utf-8"
     )
-    assert "version: 1.3.0" in lead_skill
+    assert "version: 1.4.0" in lead_skill
     assert "factory-defect:<fingerprint>" in lead_skill
     assert "Fingerprint:" in lead_skill
-    assert "--allow-instruction" in lead_skill
-    assert "[allow-instruction-write=<target>]" in lead_skill
+    assert "--allow-instruction" not in lead_skill
+    assert "[allow-instruction-write=<target>]" not in lead_skill
 
 
 def test_lazy_plugin_installs_and_auto_apply_are_disabled_everywhere():
@@ -469,10 +471,11 @@ def test_no_stale_adr_reference_or_auto_edit_assumptions_in_agent_texts():
 
 def test_engineer_and_onboarding_texts_require_human_merge_for_infra_and_instruction_files():
     eng = (REPO / "profiles" / "engineer" / "skills" / "factory-engineer" / "SKILL.md").read_text(encoding="utf-8")
-    for needle in ("AGENTS.md", "mise.toml", ".woodpecker/**", "compose", "Draft PR", 'kanban_block(kind="needs_input")', "human merge"):
+    for needle in ("AGENTS.md", "mise.toml", ".woodpecker/**", "compose", "Draft PR", "kanban_request_review", "human merge"):
         assert needle in eng, needle
-    assert "workflow_template_id" in eng
-    assert "attempt `write_file`/`patch` directly instead of pre-emptively blocking" in eng
+    # Infra/sensitive PRs go to review as Draft, not to a pre-review block or a direct-write probe.
+    assert "attempt `write_file`/`patch` directly" not in eng
+    assert "workflow_template_id" not in eng
     panel = (REPO / "plugin" / "panel.yaml").read_text(encoding="utf-8")
     onboarding = panel[panel.index("id: repo-onboarding"):]
     assert "Draft PR" in onboarding and "merge humano" in onboarding and "nunca automerge" in onboarding
@@ -597,3 +600,69 @@ def test_reviewer_ships_sdlc_review_skill_for_kanban_review_lane():
     assert "sdlc-review" in shipped
     for needle in ("read-only", "kanban_show", "kanban_complete", "kanban_request_changes", "kanban_block", "factory-reviewer"):
         assert needle in raw, needle
+
+
+# --- Anti-bureaucracy regression tests (Wave A) -------------------------------------------------
+
+REVIEWER_GOVERNANCE_LINE = (
+    "model-family independence is enforced deterministically by platform governance outside the sandbox; "
+    "do not inspect or block on author model config."
+)
+
+
+def _reviewer_texts() -> dict[Path, str]:
+    paths = [
+        PROFILES / "reviewer" / "SOUL.md",
+        PROFILES / "reviewer" / "skills" / "factory-reviewer" / "SKILL.md",
+        PROFILES / "reviewer" / "skills" / "sdlc-review" / "SKILL.md",
+    ]
+    return {path: path.read_text(encoding="utf-8") for path in paths}
+
+
+def test_reviewer_never_verifies_or_blocks_on_author_model_family():
+    # The only sanctioned mention of model family is the platform-governance line; every other
+    # sentence about families or model config is bureaucracy that guarantees blocked reviews.
+    for path, text in _reviewer_texts().items():
+        assert REVIEWER_GOVERNANCE_LINE in text.lower(), path
+        for line in text.lower().splitlines():
+            if "famil" in line or "model config" in line:
+                assert REVIEWER_GOVERNANCE_LINE in line, (path, line)
+            if "kanban_block" in line:
+                assert "model" not in line and "famil" not in line, (path, line)
+            if re.search(r"(verify|confirm|check|inspect)[^.\n]*\bauthor\b[^.\n]*\bmodel\b", line):
+                assert REVIEWER_GOVERNANCE_LINE in line, (path, line)
+
+
+def test_repo_onboarding_is_never_stopped_at_kanban_block_before_review():
+    # Draft PR -> kanban_request_review is the only path; ci_repo_not_activated is the one capability stop.
+    for rel in (
+        ("engineer", "skills", "factory-engineer"),
+        ("architect-lead", "skills", "factory-architecture"),
+        ("architect-lead", "skills", "factory-discovery"),
+        ("architect-lead", "skills", "factory-planning"),
+    ):
+        path = PROFILES.joinpath(*rel, "SKILL.md")
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if "repo-onboarding" in line and "kanban_block" in line:
+                assert "ci_repo_not_activated" in line, (path, line)
+
+
+def test_retired_bureaucracy_is_absent_from_every_profile_text():
+    for name in ALL:
+        for path in [PROFILES / name / "SOUL.md", *(PROFILES / name / "skills").rglob("*.md")]:
+            text = path.read_text(encoding="utf-8")
+            assert "allow-instruction" not in text, path
+            assert "goal_mode: true" not in text, path
+            assert "goal_max_turns" not in text, path
+            assert "ADR-0010" not in text and "opengrep" not in text.lower(), path
+            assert "without blocking for scope permission" not in text, path
+
+
+def test_prompt_bloat_ceilings():
+    def size(*parts: str) -> int:
+        return len(PROFILES.joinpath(*parts).read_bytes())
+
+    assert size("engineer", "skills", "factory-engineer", "SKILL.md") <= 9000
+    assert size("reviewer", "skills", "factory-reviewer", "SKILL.md") <= 7500
+    assert size("architect-lead", "skills", "factory-architect-lead", "SKILL.md") <= 8000
+    assert size("architect-lead", "skills", "factory-planning", "SKILL.md") <= 7000
