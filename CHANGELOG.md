@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (Monitor -> Plan Argo drift noise)
+- **Argo drift must persist before it escalates:** `factory/plugin/monitor_loop.py` no longer turns the first non-`Synced`/non-`Healthy` Argo CD sample into a P1 `MT — Triagem Monitor -> Plan` card plus a `notify+wake` alert. Every GitOps publish makes applications flap `Synced -> OutOfSync/Progressing -> Synced` for minutes, so a single rollout produced a card and one alert per state change for anomalies that healed themselves. An `argocd_drift` fingerprint now escalates only after it has been observed for `RISEON_MONITOR_ARGO_SOAK_SECONDS` (default `600`, `0` disables); held-back drift is returned as `pending_anomalies`. Applications in `Degraded`/`Missing`/`Suspended` health escalate immediately, and nothing is held back when the Argo source, the application row or the soak state (`<hermes-home>/aitown-monitor-soak.json`, override `AITOWN_MONITOR_SOAK_STATE`) is unavailable.
+
 ### Changed (Housekeeper post-merge apply tiers, ADR-0013)
 - **Tiers 0/A/B/C/D/E.** Tier D (Hub images and toolchains, Compose and lockfiles, Spoke GitOps) now applies when the operator runs `aitown housekeeper apply` or approves it in an optional dedicated approver bot (`hub-apply-approver`); plain socket applies answer `approval_required`, and `waiting_ci` waits for signed images. The Headscale ACL and gateway routes moved from Tier B to the workstation-only Tier E.
 - **Optional `hub-gitops-publisher` SOPS profile** for operator-run Spoke GitOps publishes; backup and restore drill also read the verified image digests env file.

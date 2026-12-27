@@ -654,12 +654,17 @@ def handle_factory_slash_command(raw_args: str = "", session_key: str = "", *, h
         if cmd == "monitor":
             result = json.loads(factory_monitor_triage({"dry_run": "--dry-run" in rest}, hermes_root=hermes_root))
             anomalies = result.get("active_anomalies") or []
+            pending = result.get("pending_anomalies") or []
             info_prs = result.get("informational_prs") or []
             lines = ["🔎 **Monitor → Plan**"]
             if anomalies:
                 lines.extend(f"• {x.get('summary')}" for x in anomalies)
             else:
                 lines.append("• Nenhuma anomalia ativa para triagem (`MT —`).")
+            if pending:
+                lines.append("")
+                lines.append(f"**Drift Argo em observação (sem cartão MT até persistir) ({len(pending)}):**")
+                lines.extend(f"• {x.get('summary')}" for x in pending[:8])
             if info_prs:
                 lines.append("")
                 lines.append(f"**PRs em acompanhamento (sem cartão MT) ({len(info_prs)}):**")

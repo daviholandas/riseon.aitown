@@ -3,8 +3,10 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import time
 import urllib.parse
 import urllib.request
+from pathlib import Path
 
 try:
     from . import factory_platform as fp, gates_and_blockers as gb, guards
@@ -235,8 +237,105 @@ def collect_monitor_signals(ctx, *, board=None, vm_query_fn=None, deploy_status_
     except Exception as e:sources["github"]=_failed(e)
     return _sanitize({"sources":sources,"findings":findings})
 
+SOAK_STATE_FILE = "aitown-monitor-soak.json"
+ARGO_DRIFT_SOAK_SECONDS = 600.0
+# Argo health states that are incidents on their own: never held back by the soak window.
+ARGO_HARD_FAILURE_HEALTH = frozenset({"Degraded", "Missing", "Suspended"})
+
+
+def _argo_soak_seconds() -> float:
+    raw = os.environ.get("RISEON_MONITOR_ARGO_SOAK_SECONDS", "").strip()
+    if not raw:
+        return ARGO_DRIFT_SOAK_SECONDS
+    try:
+        return max(0.0, float(raw))
+    except ValueError:
+        return ARGO_DRIFT_SOAK_SECONDS
+
+
+def _soak_state_path(ctx):
+    override = os.environ.get("AITOWN_MONITOR_SOAK_STATE", "").strip()
+    if override:
+        return Path(override)
+    root = getattr(ctx, "hermes_root", None)
+    return Path(root) / SOAK_STATE_FILE if root else None
+
+
+def _load_soak_entries(path: Path):
+    """First-seen timestamp per drift fingerprint, or None when the state cannot be trusted."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError):
+        return None
+    entries = data.get("argo_drift") if isinstance(data, dict) else None
+    if not isinstance(entries, dict):
+        return None
+    return {
+        str(fp): float(first_seen)
+        for fp, first_seen in entries.items()
+        if isinstance(first_seen, (int, float)) and not isinstance(first_seen, bool)
+    }
+
+
+def _save_soak_entries(path: Path, entries: dict) -> bool:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"argo_drift": entries}, sort_keys=True), encoding="utf-8")
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    except OSError:
+        return False
+    return True
+
+
+def _debounce_argo_drift(ctx, signals: dict) -> tuple[list, list]:
+    """Split findings into (actionable, pending): Argo drift must persist before it escalates.
+
+    Every GitOps publish makes applications flap `Synced -> OutOfSync/Progressing -> Synced` for minutes, so
+    escalating the first sample turns each release rollout into a P1 `MT —` card plus repeated `notify+wake`
+    alerts for anomalies that heal themselves. A drift fingerprint becomes actionable only once the same
+    fingerprint has been observed for `_argo_soak_seconds()`; apps in a hard-failure health state escalate
+    immediately. Fails safe: nothing is held back when the Argo source, the application row or the soak state
+    is unavailable.
+    """
+    findings = list(signals.get("findings") or [])
+    soak = _argo_soak_seconds()
+    argocd = (signals.get("sources") or {}).get("argocd") or {}
+    path = _soak_state_path(ctx)
+    if soak <= 0 or path is None or not argocd.get("available"):
+        return findings, []
+    health_by_app = {
+        str(app.get("name") or ""): str(app.get("health") or "")
+        for app in (argocd.get("applications") or [])
+        if isinstance(app, dict)
+    }
+    first_seen = _load_soak_entries(path)
+    if first_seen is None:
+        return findings, []
+    now = time.time()
+    seen: dict[str, float] = {}
+    actionable: list = []
+    pending: list = []
+    for f in findings:
+        health = health_by_app.get(str(f.get("application") or ""))
+        if f.get("kind") != "argocd_drift" or health is None or health in ARGO_HARD_FAILURE_HEALTH:
+            actionable.append(f)
+            continue
+        fp = str(f.get("fingerprint") or "")
+        first = first_seen.get(fp, now)
+        seen[fp] = first
+        (actionable if now - first >= soak else pending).append(f)
+    if not _save_soak_entries(path, seen):
+        return findings, []
+    return actionable, pending
+
+
 def run_monitor_cycle(ctx, *, board=None, dry_run=False, signals=None) -> dict:
     signals=signals if signals is not None else collect_monitor_signals(ctx, board=board)
+    findings, pending = _debounce_argo_drift(ctx, signals)
     cp=_cp()
     kb=cp._kanban(ctx)
     snap=kb.snapshot(board)
@@ -284,7 +383,7 @@ def run_monitor_cycle(ctx, *, board=None, dry_run=False, signals=None) -> dict:
     routine = []
     active = []
     informational = []
-    for f in signals.get("findings", []):
+    for f in findings:
         if f.get("kind") == "renovate_cve_pr":
             marker = f"[monitor-fp={f['fingerprint']}]"
             is_routine_candidate = (
@@ -415,4 +514,4 @@ def run_monitor_cycle(ctx, *, board=None, dry_run=False, signals=None) -> dict:
                     )
                 except Exception:
                     pass
-    return {"signals": signals, "active_anomalies": active, "informational_prs": informational, "routine_dispatches": [x["finding"] for x in routine], "digest": digest, "triage_board": triage_board, "planned_actions": actions, "dry_run": dry_run}
+    return {"signals": signals, "active_anomalies": active, "pending_anomalies": pending, "informational_prs": informational, "routine_dispatches": [x["finding"] for x in routine], "digest": digest, "triage_board": triage_board, "planned_actions": actions, "dry_run": dry_run}

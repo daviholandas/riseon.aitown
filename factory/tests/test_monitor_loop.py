@@ -506,6 +506,114 @@ def test_forgejo_list_open_prs_matches_renovate_bot_author():
     assert [p["number"] for p in prs] == [10]
 
 
+def _argo_signals(findings, applications):
+    return {
+        "sources": {"argocd": {"available": True, "status": "ok", "applications": applications, "anomalies": findings}},
+        "findings": findings,
+    }
+
+
+def _argo_drift(application="forgejo", fingerprint="f_argo", summary="Argo forgejo: OutOfSync/Progressing"):
+    return {"kind": "argocd_drift", "summary": summary, "fingerprint": fingerprint,
+            "application": application, "environment": "production"}
+
+
+def test_argo_drift_must_persist_before_it_escalates(monkeypatch, tmp_path):
+    cp, state = _kanban_cp()
+    monkeypatch.setattr(monitor_loop, "_cp", lambda: cp)
+    monkeypatch.setenv("RISEON_MONITOR_ARGO_SOAK_SECONDS", "600")
+    clock = [1000.0]
+    monkeypatch.setattr(monitor_loop, "time", SimpleNamespace(time=lambda: clock[0]))
+    ctx = SimpleNamespace(hermes_root=tmp_path)
+    signals = _argo_signals([_argo_drift()], [{"name": "forgejo", "sync": "OutOfSync", "health": "Progressing"}])
+
+    first = monitor_loop.run_monitor_cycle(ctx, board="twomoney", signals=signals)
+    assert first["active_anomalies"] == []
+    assert [f["fingerprint"] for f in first["pending_anomalies"]] == ["f_argo"]
+    assert state["cards"] == [] and state["alerts"] == []
+
+    clock[0] = 1500.0
+    second = monitor_loop.run_monitor_cycle(ctx, board="twomoney", signals=signals)
+    assert second["active_anomalies"] == [] and len(second["pending_anomalies"]) == 1
+    assert state["cards"] == [] and state["alerts"] == []
+
+    clock[0] = 1600.0
+    third = monitor_loop.run_monitor_cycle(ctx, board="twomoney", signals=signals)
+    assert len(third["active_anomalies"]) == 1 and third["pending_anomalies"] == []
+    assert len(state["cards"]) == 1 and len(state["alerts"]) == 1
+
+
+def test_argo_drift_soak_restarts_after_a_healthy_sample(monkeypatch, tmp_path):
+    cp, state = _kanban_cp()
+    monkeypatch.setattr(monitor_loop, "_cp", lambda: cp)
+    monkeypatch.setenv("RISEON_MONITOR_ARGO_SOAK_SECONDS", "600")
+    clock = [1000.0]
+    monkeypatch.setattr(monitor_loop, "time", SimpleNamespace(time=lambda: clock[0]))
+    ctx = SimpleNamespace(hermes_root=tmp_path)
+    drift = _argo_drift()
+    signals = _argo_signals([drift], [{"name": "forgejo", "sync": "OutOfSync", "health": "Progressing"}])
+    healthy = _argo_signals([], [{"name": "forgejo", "sync": "Synced", "health": "Healthy"}])
+
+    monitor_loop.run_monitor_cycle(ctx, board="twomoney", signals=signals)
+    clock[0] = 1400.0
+    monitor_loop.run_monitor_cycle(ctx, board="twomoney", signals=healthy)
+    clock[0] = 1600.0
+    res = monitor_loop.run_monitor_cycle(ctx, board="twomoney", signals=signals)
+
+    assert res["active_anomalies"] == [] and len(res["pending_anomalies"]) == 1
+    assert state["cards"] == [] and state["alerts"] == []
+
+
+def test_argo_drift_degraded_health_escalates_without_soak(monkeypatch, tmp_path):
+    cp, state = _kanban_cp()
+    monkeypatch.setattr(monitor_loop, "_cp", lambda: cp)
+    monkeypatch.setenv("RISEON_MONITOR_ARGO_SOAK_SECONDS", "600")
+    monkeypatch.setattr(monitor_loop, "time", SimpleNamespace(time=lambda: 1000.0))
+    ctx = SimpleNamespace(hermes_root=tmp_path)
+    drift = _argo_drift(application="platform-gateway-policy", fingerprint="f_deg",
+                        summary="Argo platform-gateway-policy: Synced/Degraded")
+    signals = _argo_signals([drift], [{"name": "platform-gateway-policy", "sync": "Synced", "health": "Degraded"}])
+
+    res = monitor_loop.run_monitor_cycle(ctx, board="twomoney", signals=signals)
+    assert len(res["active_anomalies"]) == 1 and res["pending_anomalies"] == []
+    assert len(state["cards"]) == 1 and len(state["alerts"]) == 1
+
+
+def test_argo_drift_escalates_when_soak_state_is_unavailable(monkeypatch):
+    cp, state = _kanban_cp()
+    monkeypatch.setattr(monitor_loop, "_cp", lambda: cp)
+    monkeypatch.setenv("RISEON_MONITOR_ARGO_SOAK_SECONDS", "600")
+    signals = _argo_signals([_argo_drift()], [{"name": "forgejo", "sync": "OutOfSync", "health": "Progressing"}])
+
+    res = monitor_loop.run_monitor_cycle(object(), board="twomoney", signals=signals)
+    assert len(res["active_anomalies"]) == 1 and res["pending_anomalies"] == []
+    assert len(state["cards"]) == 1 and len(state["alerts"]) == 1
+
+
+def test_argo_drift_escalates_when_the_application_row_is_missing(monkeypatch, tmp_path):
+    cp, state = _kanban_cp()
+    monkeypatch.setattr(monitor_loop, "_cp", lambda: cp)
+    monkeypatch.setenv("RISEON_MONITOR_ARGO_SOAK_SECONDS", "600")
+    ctx = SimpleNamespace(hermes_root=tmp_path)
+    signals = _argo_signals([_argo_drift()], [{"name": "aitown-spoke-root", "sync": "Synced", "health": "Healthy"}])
+
+    res = monitor_loop.run_monitor_cycle(ctx, board="twomoney", signals=signals)
+    assert len(res["active_anomalies"]) == 1 and res["pending_anomalies"] == []
+    assert len(state["cards"]) == 1 and len(state["alerts"]) == 1
+
+
+def test_argo_drift_escalates_when_the_argo_source_is_unavailable(monkeypatch, tmp_path):
+    cp, state = _kanban_cp()
+    monkeypatch.setattr(monitor_loop, "_cp", lambda: cp)
+    monkeypatch.setenv("RISEON_MONITOR_ARGO_SOAK_SECONDS", "600")
+    ctx = SimpleNamespace(hermes_root=tmp_path)
+    signals = {"sources": {"argocd": {"available": False, "status": "unavailable"}}, "findings": [_argo_drift()]}
+
+    res = monitor_loop.run_monitor_cycle(ctx, board="twomoney", signals=signals)
+    assert len(res["active_anomalies"]) == 1 and res["pending_anomalies"] == []
+    assert len(state["cards"]) == 1 and len(state["alerts"]) == 1
+
+
 def test_collect_monitor_signals_ignores_renovate_unexpected_job_warning(monkeypatch):
     monkeypatch.setattr(monitor_loop.fp, "kubectl_get", lambda *a, **k: {"items": []})
     monkeypatch.setattr(monitor_loop, "_cp", lambda: SimpleNamespace(load_panel_config=lambda ctx: {"tracked_repos": []}))
