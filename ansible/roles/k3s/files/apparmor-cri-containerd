@@ -1,4 +1,4 @@
-# AppArmor profile for containerd/CRI in K3s v1.36.4+k3s1 (stacked peer fix).
+# AppArmor profile for containerd/CRI in K3s v1.37.4+k3s1 (stacked peer fix + containerd v2.3.8 deny rules).
 abi <abi/3.0>,
 
 #include <tunables/global>
@@ -7,6 +7,8 @@ profile cri-containerd.apparmor.d flags=(attach_disconnected,mediate_deleted) {
   #include <abstractions/base>
 
   network,
+  deny network alg,
+  deny network vsock,
   capability,
   file,
   umount,

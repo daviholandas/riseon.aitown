@@ -16,7 +16,7 @@ tailscale_version: "1.106.6"
 docker_ce_version: "29.10.2"
 
 # K3s (Spoke cluster)
-k3s_version: "v1.36.4+k3s1"
+k3s_version: "v1.37.4+k3s1"
 k3s_node_name: "aitown-spoke"
 
 # Tailnet address of the Hub (set per environment, e.g. -e hub_tailnet_ip=<address>; never commit a real one).

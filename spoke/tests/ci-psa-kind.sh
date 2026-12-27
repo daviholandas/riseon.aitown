@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Proves the Spoke CI Pod Security design on a throwaway kind cluster (Kubernetes v1.36, same minor as K3s):
+# Proves the Spoke CI Pod Security design on a throwaway kind cluster (Kubernetes v1.37, same minor as K3s):
 #   1. Woodpecker-shaped step Pods are rejected by PSA `restricted` without the MutatingAdmissionPolicy
 #      and admitted (and mutated) with it in namespace `ci`.
 #   2. A Woodpecker-shaped Buildah Pod is admitted in PSA `baseline` namespace `ci-build` and builds an
@@ -12,7 +12,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 CLUSTER="${KIND_CLUSTER_NAME:-aitown-ci-psa}"
-NODE_IMAGE="${KIND_NODE_IMAGE:-kindest/node:v1.36.4}"
+NODE_IMAGE="${KIND_NODE_IMAGE:-kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5}"
 KEEP=0
 [[ "${1:-}" == "--keep" ]] && KEEP=1
 K="kubectl --context kind-${CLUSTER}"
