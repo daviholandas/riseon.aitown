@@ -56,7 +56,20 @@ try:
         if req["note_b64"]:
             note = base64.b64decode(req["note_b64"], validate=True).decode("utf-8")
         # The plugin has no `reopen` transition: sending a card back from review is `request_changes`.
-        action = "request_changes" if req["action"] == "reopen" else req["action"]
+        # `conclude` is the plugin's `complete`: only a factory defect card, always with a proof note.
+        action = {"reopen": "request_changes", "conclude": "complete"}.get(req["action"], req["action"])
+        if action == "complete" and req["board"] != "factory":
+            raise ValueError("conclude só se aplica ao board 'factory'")
+        if req["board"] == "factory" and action in {"archive", "complete"}:
+            boards = importlib.import_module(f"{_pkg_name}.boards")
+            gates = importlib.import_module(f"{_pkg_name}.gates_and_blockers")
+            card = boards.get_card_detail(ctx, task_id=req["task_id"], board="factory").get("card") or {}
+            defect = gates.is_factory_defect_card(card)
+            # Archiving a defect card orphans the cards it tracks: recovery only proves a `done` defect closed.
+            if action == "archive" and defect:
+                raise ValueError("arquivar um cartão de defeito da factory deixa os cartões afetados órfãos; use conclude")
+            if action == "complete" and not (defect and note):
+                raise ValueError("conclude exige um cartão de defeito da factory (DF — …) e uma nota de prova")
         res = cp.transition_card(ctx, task_id=req["task_id"], action=action, note=note,
                                  board=req["board"], actor="housekeeper")
     print(json.dumps({"status": "ok", "result": res}, default=str))
@@ -158,7 +171,7 @@ cmd_kanban_action() {
   [[ "$board" =~ $BOARD_RE ]] || die "invalid board slug" 2
   [[ "$task" =~ $TASK_ID_RE ]] || die "invalid task id" 2
   case "$action" in
-    unblock|archive|approve_gate|promote|reopen) ;;
+    unblock|archive|approve_gate|promote|reopen|conclude) ;;
     *) die "kanban action not allowed" 2 ;;
   esac
   if [[ -n "$note" ]] && ! [[ "$note" =~ $NOTE_B64_RE ]]; then
