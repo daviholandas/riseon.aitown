@@ -1182,8 +1182,10 @@ class _HermesKanbanAdapter:
                         "WHERE id = ? AND status IN ('review', 'ready')",
                         (task_id,),
                     )
+                    parked = bool(cur.rowcount == 1)
+                if parked and note:
                     kanban_db.add_comment(conn, task_id, actor, redact(str(note)))
-                return bool(cur.rowcount == 1)
+                return parked
 
     def requeue_to_engineer(
         self,

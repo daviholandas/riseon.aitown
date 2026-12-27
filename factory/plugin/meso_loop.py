@@ -241,11 +241,16 @@ def sanitize_ci_failure_summary(ci_result: Any, *, max_chars: int = MAX_CI_SUMMA
     return redacted[: max_chars - 3].rstrip() + "..."
 
 
+def _forge_available(ctx: Any) -> bool:
+    with cp._with_platform_env(ctx):
+        return bool(fp.github_available())
+
+
 def _default_ci_checker(ctx: Any, repo: str, head_sha: str, *, pr_number: int | None = None) -> dict[str, Any]:
     with cp._with_platform_env(ctx):
         if not fp.github_available():
             return {"status": "pending", "head_sha": head_sha, "summary": "GitHub read token unavailable"}
-        res = fp.ci_status(repo, head_sha)
+        res = fp.ci_status(repo, head_sha, include_logs=True)
     if res.get("failing"):
         status = "failed"
     elif res.get("all_green"):
@@ -558,7 +563,7 @@ def enter_ci_pending_if_needed(
     result["board"] = target
     if target == gb.FACTORY_BOARD:
         return result
-    if pr_checker is None and ci_checker is None and not fp.github_available():
+    if pr_checker is None and ci_checker is None and not _forge_available(ctx):
         return result
     pol = _load_policy(ctx, policy)
     tasks = snap.get("tasks") or []
@@ -577,6 +582,17 @@ def enter_ci_pending_if_needed(
                 value for value in (task.get("last_run_summary"), task.get("body")) if isinstance(value, str)
             ])
         link = _explicit_pr_link(task, meso)
+        if not link:
+            epochs = [ep for ep in (_comment_epoch(c) for c in comments) if ep is not None]
+            is_desc = len(epochs) >= 2 and epochs[0] > epochs[-1]
+            ordered_comments = comments if is_desc else reversed(comments)
+            for comment in ordered_comments:
+                cbody = comment.get("body") if isinstance(comment, dict) else comment
+                if isinstance(cbody, str):
+                    m_pr = _PR_URL_RE.search(cbody)
+                    if m_pr:
+                        link = (m_pr.group(1), int(m_pr.group(2)))
+                        break
         if not link:
             repo = _infer_repo(task)
             pr_number = _extract_pr_number(task)
@@ -771,13 +787,14 @@ def process_meso_loop(
             continue
 
         if status == "review" and (
-            ci_checker is not None or pr_checker is not None or fp.github_available()
+            ci_checker is not None or pr_checker is not None or _forge_available(ctx)
         ):
             entered = enter_ci_pending_if_needed(
                 ctx, task_id=tid, board=target_board, ci_checker=ci_checker, pr_checker=pr_checker, policy=pol,
             )
-            for key in ("ci_fix_dispatched", "ready_for_review", "auto_completed_merged", "escalated", "errors"):
+            for key in ("ci_fix_dispatched", "auto_completed_merged", "escalated", "errors"):
                 summary[key].extend(entered.get(key) or [])
+            summary["sent_to_review"].extend(entered.get("ready_for_review") or [])
             summary["pending"].extend(entered.get("parked") or [])
             summary["checked"] += int(entered.get("checked") or 0)
             continue
