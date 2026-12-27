@@ -8,9 +8,11 @@
     "helpers:pinGitHubActionDigests"
   ],
   "schedule": [
-    "before 6am every day"
+    "before 6am"
   ],
-  "dependencyDashboard": true,
+  "dependencyDashboard": {
+    "enabled": true
+  },
   "osvVulnerabilityAlerts": true,
   "prConcurrentLimit": 12,
   "prHourlyLimit": 4,
