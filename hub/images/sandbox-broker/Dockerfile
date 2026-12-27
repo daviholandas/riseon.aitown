@@ -1,4 +1,4 @@
-FROM golang:1.27.5-alpine3.25@sha256:373193bcdbf03ded14f4fce730caddd5fd877bebf719d7829c50a75589e45c8d AS builder
+FROM golang:1.27.5-alpine3.25@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS builder
 
 WORKDIR /src
 COPY go.mod go.sum ./
@@ -7,7 +7,7 @@ COPY cmd/sandbox-broker ./cmd/sandbox-broker
 COPY internal/sandboxbroker ./internal/sandboxbroker
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -buildvcs=false -ldflags="-s -w" -o /out/sandbox-broker ./cmd/sandbox-broker
 
-FROM alpine:3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
+FROM alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 # `apk upgrade` pulls security fixes published after the pinned base digest (the CI image scan gates this).
 RUN apk upgrade --no-cache && apk add --no-cache ca-certificates
 COPY --from=builder /out/sandbox-broker /usr/local/bin/sandbox-broker
