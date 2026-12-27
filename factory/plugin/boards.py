@@ -1168,6 +1168,23 @@ class _HermesKanbanAdapter:
                     },
                 }
 
+    def park_ci_pending(self, *, board: str, task_id: str, note: str, actor: str = "meso-loop") -> bool:
+        from hermes_cli import kanban_db, kanban_db_connect  # type: ignore
+
+        with self._root_env():
+            self._require_board(kanban_db, board)
+            kanban_db.init_db(board=board)
+            with kanban_db_connect.connect_closing(board=board) as conn:
+                with kanban_db.write_txn(conn):
+                    cur = conn.execute(
+                        "UPDATE tasks SET status = 'scheduled', scheduled_until = NULL, assignee = 'engineer', "
+                        "claim_lock = NULL, claim_expires = NULL, worker_pid = NULL "
+                        "WHERE id = ? AND status IN ('review', 'ready')",
+                        (task_id,),
+                    )
+                    kanban_db.add_comment(conn, task_id, actor, redact(str(note)))
+                return bool(cur.rowcount == 1)
+
     def requeue_to_engineer(
         self,
         *,
@@ -1195,10 +1212,11 @@ class _HermesKanbanAdapter:
                         pass
                 with kanban_db.write_txn(conn):
                     conn.execute(
-                        "UPDATE tasks SET status = 'ready', assignee = 'engineer', "
+                        "UPDATE tasks SET status = 'ready', scheduled_until = NULL, assignee = 'engineer', "
                         "current_run_id = NULL, claim_lock = NULL, claim_expires = NULL, "
                         "worker_pid = NULL, consecutive_failures = 0, last_failure_error = NULL, "
-                        "block_kind = NULL, block_recurrences = 0 WHERE id = ?",
+                        "block_kind = NULL, block_recurrences = 0 WHERE id = ? "
+                        "AND status IN ('review', 'scheduled', 'blocked', 'ready', 'triage')",
                         (task_id,),
                     )
                 normalize_workspace_permissions(getattr(task, "workspace_path", None))
@@ -1610,6 +1628,15 @@ class _HermesKanbanAdapter:
                                 "WHERE id = ? AND status = 'triage'",
                                 (task_id,),
                             )
+                    elif task.status == "scheduled":
+                        with kanban_db.write_txn(conn):
+                            conn.execute(
+                                "UPDATE tasks SET status = 'ready', scheduled_until = NULL, assignee = 'engineer', "
+                                "current_run_id = NULL, claim_lock = NULL, claim_expires = NULL, worker_pid = NULL, "
+                                "consecutive_failures = 0, last_failure_error = NULL, block_kind = NULL, block_recurrences = 0 "
+                                "WHERE id = ? AND status = 'scheduled'",
+                                (task_id,),
+                            )
                     res = kanban_db.request_review(
                         conn,
                         task_id,
@@ -1851,6 +1878,9 @@ class _NoopKanbanAdapter:
 
     def requeue_to_engineer(self, **kwargs) -> dict[str, Any]:
         raise RuntimeError("hermes_cli.kanban_db indisponível neste ambiente")
+
+    def park_ci_pending(self, **kwargs) -> bool:
+        return False
 
     def dispatch_once(self, **kwargs) -> dict[str, Any]:
         raise RuntimeError("hermes_cli.kanban_db indisponível neste ambiente")
@@ -2493,9 +2523,9 @@ def create_card(
     resolved_goal_max_turns: int | None = int(goal_max_turns) if goal_max_turns is not None else None
     clean_template_id = str(workflow_template_id).strip() or None if workflow_template_id is not None else None
     if (assignee or "") == "engineer" and resolved_goal_mode is None:
-        resolved_goal_mode = clean_template_id not in NON_GOAL_TEMPLATES
-        if resolved_goal_mode and resolved_goal_max_turns is None:
-            resolved_goal_max_turns = 12
+        resolved_goal_mode = False
+    if (assignee or "") == "engineer" and resolved_goal_mode is True and resolved_goal_max_turns is None:
+        resolved_goal_max_turns = 12
     clean_step_key = str(current_step_key).strip() or None if current_step_key is not None else None
 
     kb = _kanban(ctx)
@@ -2510,7 +2540,7 @@ def create_card(
         if f"repo: {clean_repo}".lower() not in final_body.lower() and clean_repo not in final_body:
             prefix = (
                 f"Repo: {clean_repo}\n"
-                "Autonomia técnica autorizada no PR: código, testes e manifestos/lockfiles. AGENTS.md/SOUL.md/SKILL.md/prompts (sensitive) e CI/pipeline, compose, Dockerfile* e mise (infra) exigem merge humano: abra Draft PR e use kanban_block(kind=needs_input).\n\n"
+                "Autonomia técnica autorizada no PR: código, testes e manifestos/lockfiles. AGENTS.md, CI/pipeline, compose, Dockerfile* e mise changes use a Draft PR submitted via kanban_request_review for independent review and human merge; never auto-merge.\n\n"
             )
             final_body = (prefix + final_body).strip()
 
@@ -3249,11 +3279,11 @@ def launch_workflow(
         step_id = str(step.get("id") or "").strip() or None
         step_goal_mode = step.get("goal_mode")
         step_goal_max_turns = step.get("goal_max_turns")
-        if assignee == "engineer" and step_goal_mode is None and template_id in NON_GOAL_TEMPLATES:
-            step_goal_mode = False
         if assignee == "engineer" and step_goal_mode is None:
-            step_goal_mode = True
-            step_goal_max_turns = int(step_goal_max_turns) if step_goal_max_turns is not None else 12
+            step_goal_mode = False
+            step_goal_max_turns = None
+        elif assignee == "engineer" and step_goal_mode is True and step_goal_max_turns is None:
+            step_goal_max_turns = 12
         elif step_goal_max_turns is not None:
             step_goal_max_turns = int(step_goal_max_turns)
         step_risk_class = step.get("risk_class") or tpl.get("risk_class") or {

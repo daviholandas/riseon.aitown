@@ -522,6 +522,137 @@ def _send_to_review(ctx: Any, kb: Any, board: str, task: dict[str, Any], *, note
         task["assignee"] = "reviewer"
 
 
+def _park_ci_pending(ctx: Any, kb: Any, board: str, task: dict[str, Any], *, note: str) -> None:
+    tid = str(task.get("id") or "")
+    clean_note = guards.redact(str(note))
+    parker = getattr(kb, "park_ci_pending", None)
+    if callable(parker):
+        parker(board=board, task_id=tid, note=clean_note, actor=MESO_COMMENT_AUTHOR)
+        return
+    _append_comment(kb, board, task, clean_note)
+    if isinstance(task, dict):
+        task["status"] = "scheduled"
+        task["assignee"] = "engineer"
+
+
+def enter_ci_pending_if_needed(
+    ctx: Any,
+    *,
+    task_id: str | None = None,
+    board: str | None = None,
+    ci_checker: Callable[..., Any] | None = None,
+    pr_checker: Callable[[str, int], Any] | None = None,
+    policy: policy_engine.Policy | None = None,
+) -> dict[str, Any]:
+    """Gate review cards on current PR CI before allowing reviewer dispatch."""
+    result: dict[str, Any] = {
+        "enabled": is_enabled(), "board": board, "checked": 0, "parked": [],
+        "ci_fix_dispatched": [], "ready_for_review": [], "auto_completed_merged": [],
+        "escalated": [], "errors": [],
+    }
+    if not result["enabled"]:
+        return result
+    kb = cp._kanban(ctx)
+    snap = kb.snapshot(board=board)
+    target = str(snap.get("board") or board or "default")
+    result["board"] = target
+    if target == gb.FACTORY_BOARD:
+        return result
+    if pr_checker is None and ci_checker is None and not fp.github_available():
+        return result
+    pol = _load_policy(ctx, policy)
+    tasks = snap.get("tasks") or []
+    for task in tasks:
+        tid = str(task.get("id") or "")
+        if task_id and tid != str(task_id):
+            continue
+        if str(task.get("status") or "").lower() != "review":
+            continue
+        if str(task.get("assignee") or "").lower() == "architect-lead" or gb.is_factory_defect_card(task):
+            continue
+        comments = _read_card_comments(kb, target, task)
+        meso = parse_meso_state(comments)
+        if meso is None:
+            meso = parse_meso_state([
+                value for value in (task.get("last_run_summary"), task.get("body")) if isinstance(value, str)
+            ])
+        link = _explicit_pr_link(task, meso)
+        if not link:
+            repo = _infer_repo(task)
+            pr_number = _extract_pr_number(task)
+            if repo and pr_number:
+                link = (repo, pr_number)
+        if not link:
+            continue
+        repo, pr_number = link
+        try:
+            pr_info = pr_checker(repo, pr_number) if pr_checker is not None else _default_pr_checker(ctx, repo, pr_number)
+            if isinstance(pr_info, dict) and pr_info.get("merged") is True:
+                result["auto_completed_merged"].append(_complete_merged_card(
+                    ctx, kb, target, task, repo=repo, pr_number=pr_number,
+                    merge_sha=pr_info.get("merged_commit_sha"), meso=meso,
+                ))
+                continue
+            head_sha = str((pr_info or {}).get("head_sha") or _extract_sha(task) or "") if isinstance(pr_info, dict) else str(_extract_sha(task) or "")
+            if not head_sha:
+                result["errors"].append({"task_id": tid, "error": "PR head_sha unavailable"})
+                continue
+            if meso and meso.get("state") == "review_pending" and meso.get("head_sha") == head_sha:
+                continue
+            result["checked"] += 1
+            ci_info = _normalize_ci_result(_invoke_ci_checker(ci_checker, ctx, repo, head_sha, pr_number=pr_number), head_sha)
+            head_sha = ci_info["head_sha"]
+            state_base = {
+                "repo": repo, "pr_number": pr_number, "head_sha": head_sha,
+                "ci_fix_attempts": int((meso or {}).get("ci_fix_attempts") or 0),
+                "review_rounds": int((meso or {}).get("review_rounds") or 0),
+                "fresh_context_retries": int((meso or {}).get("fresh_context_retries") or 0),
+                "risk_class": _resolve_risk_class(ctx, task, meso),
+            }
+            ci_status = ci_info["status"]
+            if ci_status == "pending":
+                if ci_info.get("woodpecker_active") is False and not (ci_info.get("checks") or []):
+                    note = format_meso_comment({**state_base, "state": "ci_pending"}, f"ci_repo_not_activated: `{repo}` não está ativado no Woodpecker CI.")
+                    _block_card(ctx, kb, target, task, reason=f"ci_repo_not_activated: {repo}", note=note, kind="needs_input")
+                    result["escalated"].append({"task_id": tid, "reason": "ci_repo_not_activated"})
+                    continue
+                note = format_meso_comment({**state_base, "state": "ci_pending"}, f"Aguardando CI no head SHA `{head_sha}`.")
+                _park_ci_pending(ctx, kb, target, task, note=note)
+                result["parked"].append({"task_id": tid, "repo": repo, "head_sha": head_sha})
+                continue
+            template_id = str(task.get("workflow_template_id") or "").strip().lower()
+            if ci_status == "failed" and template_id in BASELINE_RED_TRACKS and not _has_secret_scan_failure(ci_info):
+                if ci_info.get("pending"):
+                    note = format_meso_comment({**state_base, "state": "ci_pending"}, "Aguardando secret-scan e demais checks pendentes.")
+                    _park_ci_pending(ctx, kb, target, task, note=note)
+                    result["parked"].append({"task_id": tid, "repo": repo, "head_sha": head_sha})
+                else:
+                    note = format_meso_comment({**state_base, "state": "review_pending"}, "Baseline-red sem falha de secret-scan; encaminhando ao reviewer independente.")
+                    _append_comment(kb, target, task, note)
+                    result["ready_for_review"].append({"task_id": tid, "repo": repo, "head_sha": head_sha})
+                continue
+            if ci_status == "failed":
+                attempts = int(state_base["ci_fix_attempts"])
+                if attempts >= MAX_CI_FIX_ATTEMPTS:
+                    note = format_meso_comment({**state_base, "state": "escalated", "last_failed_sha": head_sha}, "Limite de ciclos CI-fix atingido; decisão humana necessária.")
+                    _block_card(ctx, kb, target, task, reason="Meso-loop: limite de ciclos CI-fix atingido.", note=note)
+                    result["escalated"].append({"task_id": tid, "reason": "max_ci_fix_attempts"})
+                else:
+                    sanitized = sanitize_ci_failure_summary(ci_info)
+                    note = format_meso_comment({**state_base, "state": "ci_pending", "ci_fix_attempts": attempts + 1, "last_failed_sha": head_sha}, f"CI falhou; devolvendo ao engineer para corrigir no mesmo PR.\n\n{sanitized}")
+                    _requeue_to_engineer(ctx, kb, target, task, note=note)
+                    result["ci_fix_dispatched"].append({"task_id": tid, "repo": repo, "head_sha": head_sha, "ci_fix_attempts": attempts + 1})
+                continue
+            has_spec = cp.has_spec_reference(task.get("title"), task.get("body"))
+            gate = pol.evaluate_gates(repo, risk=state_base["risk_class"], has_spec=has_spec, ci_green=True, review_approved=False, independent_reviewer=False)
+            note = format_meso_comment({**state_base, "state": "review_pending", "risk_class": gate.risk}, f"CI verde validado no head SHA `{head_sha}`; encaminhando ao reviewer independente.")
+            _append_comment(kb, target, task, note)
+            result["ready_for_review"].append({"task_id": tid, "repo": repo, "head_sha": head_sha})
+        except Exception as exc:
+            result["errors"].append({"task_id": tid, "error": guards.redact(str(exc))[:200]})
+    return result
+
+
 def _collect_previous_ci_failures(comments: Iterable[Any]) -> list[str]:
     snippets: list[str] = []
     for item in comments:
@@ -582,7 +713,7 @@ def process_meso_loop(
         meso = parse_meso_state(comments)
 
         # A merged PR closes its card, including blocked or escalated ones.
-        if status in {"blocked", "review", "ready", "triage"}:
+        if status in {"blocked", "review", "ready", "triage", "scheduled"}:
             link = _explicit_pr_link(task, meso)
             if link and (pr_checker is not None or status in {"blocked", "review", "triage"} or meso is not None):
                 repo, pr_number = link
@@ -637,6 +768,18 @@ def process_meso_loop(
                 kind="needs_input",
             )
             summary["escalated"].append({"task_id": tid, "reason": "max_review_rounds", "review_rounds": review_rounds})
+            continue
+
+        if status == "review" and (
+            ci_checker is not None or pr_checker is not None or fp.github_available()
+        ):
+            entered = enter_ci_pending_if_needed(
+                ctx, task_id=tid, board=target_board, ci_checker=ci_checker, pr_checker=pr_checker, policy=pol,
+            )
+            for key in ("ci_fix_dispatched", "ready_for_review", "auto_completed_merged", "escalated", "errors"):
+                summary[key].extend(entered.get(key) or [])
+            summary["pending"].extend(entered.get("parked") or [])
+            summary["checked"] += int(entered.get("checked") or 0)
             continue
 
         if not meso or meso.get("state") != "ci_pending":

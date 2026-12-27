@@ -61,6 +61,114 @@ def _seed_ci_pending_card(
     return card
 
 
+def _seed_review_card(kb: FakeKanban, *, template_id="routine-fix") -> dict:
+    card = kb.create_card(
+        title="Review card", body=f"Repo: {REPO_SLUG}\nSpec: .spec/change.md\nHead {SHA1}",
+        assignee="reviewer", repo=REPO_SLUG, workflow_template_id=template_id,
+    )
+    card["status"] = "review"
+    card["pr_url"] = f"https://github.com/{REPO_SLUG}/pull/42"
+    return card
+
+
+def test_enter_ci_pending_parks_then_scheduled_green_returns_to_reviewer(tmp_path):
+    kb = FakeKanban()
+    ctx = _make_ctx(tmp_path, kanban=kb)
+    card = _seed_review_card(kb)
+    pending = meso_loop.enter_ci_pending_if_needed(
+        ctx, task_id=card["id"], ci_checker=lambda repo, sha, pr_number=None: {"status": "pending", "head_sha": sha},
+        pr_checker=lambda repo, number: {"head_sha": SHA1},
+    )
+    assert pending["parked"]
+    assert card["status"] == "scheduled"
+    assert meso_loop.parse_meso_state(card["comments"])["state"] == "ci_pending"
+
+    green = meso_loop.process_meso_loop(
+        ctx, ci_checker=lambda repo, sha, pr_number=None: {"status": "success", "head_sha": sha},
+        pr_checker=lambda repo, number: {"head_sha": SHA1},
+    )
+    assert green["sent_to_review"]
+    assert card["status"] == "review"
+    assert card["assignee"] == "reviewer"
+    assert meso_loop.parse_meso_state(card["comments"])["state"] == "review_pending"
+
+
+def test_enter_ci_pending_failure_dispatches_sanitized_ci_fix(tmp_path):
+    kb = FakeKanban()
+    ctx = _make_ctx(tmp_path, kanban=kb)
+    card = _seed_review_card(kb)
+    secret = "ghp_" + "SecretTokenValueForMesoLoopTest12"
+    result = meso_loop.enter_ci_pending_if_needed(
+        ctx, task_id=card["id"],
+        ci_checker=lambda repo, sha, pr_number=None: {"status": "failed", "head_sha": sha, "logs": secret},
+        pr_checker=lambda repo, number: {"head_sha": SHA1},
+    )
+    assert result["ci_fix_dispatched"]
+    assert card["status"] == "ready" and card["assignee"] == "engineer"
+    assert secret not in card["comments"][-1]["body"]
+    assert "[REDACTED:github_token]" in card["comments"][-1]["body"]
+
+
+def test_enter_ci_pending_baseline_red_waits_for_checks_or_routes_to_review(tmp_path):
+    kb = FakeKanban()
+    ctx = _make_ctx(tmp_path, kanban=kb)
+    card = _seed_review_card(kb, template_id="baseline-remediation")
+    wait = meso_loop.enter_ci_pending_if_needed(
+        ctx, task_id=card["id"],
+        ci_checker=lambda repo, sha, pr_number=None: {"status": "failed", "head_sha": sha, "pending": ["secret-scan"]},
+        pr_checker=lambda repo, number: {"head_sha": SHA1},
+    )
+    assert wait["parked"] and card["status"] == "scheduled"
+
+    card["status"] = "review"
+    card["comments"] = []
+    green_secret_scan = meso_loop.enter_ci_pending_if_needed(
+        ctx, task_id=card["id"],
+        ci_checker=lambda repo, sha, pr_number=None: {
+            "status": "failed", "head_sha": sha, "failing": ["unit-tests"],
+            "failed_steps": [{"workflow": "ci", "step": "unit-tests", "state": "failure"}],
+            "checks": [{"name": "secret-scan", "conclusion": "success"}],
+        },
+        pr_checker=lambda repo, number: {"head_sha": SHA1},
+    )
+    assert green_secret_scan["ready_for_review"]
+    assert card["status"] == "review"
+    assert meso_loop.parse_meso_state(card["comments"])["state"] == "review_pending"
+
+
+def test_enter_ci_pending_unactivated_repo_blocks_with_explicit_reason(tmp_path):
+    kb = FakeKanban()
+    ctx = _make_ctx(tmp_path, kanban=kb)
+    card = _seed_review_card(kb)
+    result = meso_loop.enter_ci_pending_if_needed(
+        ctx, task_id=card["id"],
+        ci_checker=lambda repo, sha, pr_number=None: {
+            "status": "pending", "head_sha": sha, "woodpecker_active": False, "checks": [],
+        },
+        pr_checker=lambda repo, number: {"head_sha": SHA1},
+    )
+    assert result["escalated"][0]["reason"] == "ci_repo_not_activated"
+    assert card["status"] == "blocked"
+    assert "ci_repo_not_activated" in card["comments"][-1]["body"]
+
+
+def test_scheduled_ci_pending_card_with_merged_pr_auto_completes(tmp_path):
+    kb = FakeKanban()
+    ctx = _make_ctx(tmp_path, kanban=kb)
+    card = _seed_review_card(kb)
+    meso_loop._park_ci_pending(
+        ctx, kb, card["board"], card,
+        note=meso_loop.format_meso_comment({"state": "ci_pending", "repo": REPO_SLUG, "pr_number": 42, "head_sha": SHA1}),
+    )
+    result = meso_loop.process_meso_loop(
+        ctx,
+        ci_checker=lambda repo, sha, pr_number=None: pytest.fail("merged PR should not poll CI"),
+        pr_checker=lambda repo, number: {"merged": True, "merged_commit_sha": SHA2},
+    )
+    assert result["auto_completed_merged"]
+    assert card["status"] == "done"
+
+
 def test_meso_loop_ci_pending_makes_no_mutations(tmp_path):
     kb = FakeKanban()
     ctx = _make_ctx(tmp_path, kanban=kb)

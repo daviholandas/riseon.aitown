@@ -213,6 +213,15 @@ class FakeKanban:
         card["last_failure_error"] = None
         return {"board": target, "card": card}
 
+    def park_ci_pending(self, *, board=None, task_id, note, actor="meso-loop"):
+        target = board or self.current
+        card = self._card(target, task_id)
+        card.setdefault("comments", []).append({"author": actor, "body": note})
+        card["status"] = "scheduled"
+        card["scheduled_until"] = None
+        card["assignee"] = "engineer"
+        return True
+
     def dispatch_once(self, *, dry_run=False, board=None, kanban_cfg=None):
         call = {"dry_run": dry_run, "board": board or self.current, "kanban_cfg": kanban_cfg}
         self.dispatch_calls.append(call)
@@ -2142,8 +2151,8 @@ def test_create_card_goal_mode_defaults_and_overrides(tmp_path):
         assignee="engineer",
         repo="example-org/demo-app",
     )["card"]
-    assert eng_default["goal_mode"] is True
-    assert eng_default["goal_max_turns"] == 12
+    assert eng_default["goal_mode"] is False
+    assert eng_default.get("goal_max_turns") is None
 
     eng_override_off = cp.create_card(
         ctx,
@@ -2162,6 +2171,7 @@ def test_create_card_goal_mode_defaults_and_overrides(tmp_path):
         body="Implementar ajuste focado conforme .spec/focused-slice.md",
         assignee="engineer",
         repo="example-org/demo-app",
+        goal_mode=True,
         goal_max_turns=6,
         workflow_template_id="feature-slice",
         current_step_key="implement",
@@ -2208,9 +2218,8 @@ def test_launch_workflow_single_card_review_and_sdlc_metadata(tmp_path, monkeypa
         assert len(launched["cards"]) == 1, tpl_id
         card = launched["cards"][0]
         assert card["assignee"] == "engineer"
-        goal = tpl_id not in {"repo-onboarding", "baseline-remediation"}
-        assert card["goal_mode"] is goal
-        assert card.get("goal_max_turns") == (12 if goal else None)
+        assert card["goal_mode"] is False
+        assert card.get("goal_max_turns") is None
         assert card["workflow_template_id"] == tpl_id
         assert card["current_step_key"] == expected_step
         assert card["completion_contract"] == "example-org/demo-app"

@@ -48,6 +48,10 @@ def _on_kanban_worker_exited(task_id: str = "", board: str | None = None, **kwar
             meso_loop.handle_worker_exit_checkpoint(ctx, task_id=str(task_id), board=slug, **kwargs)
         except Exception:
             logger.exception("riseon-governance: checkpoint do meso-loop falhou (task %s)", task_id)
+        try:
+            meso_loop.enter_ci_pending_if_needed(ctx, task_id=str(task_id), board=slug)
+        except Exception:
+            logger.exception("riseon-governance: entrada ci_pending do meso-loop falhou (task %s)", task_id)
         cp.route_factory_defects(ctx, board=slug, task_ids=[str(task_id)])
         try:
             cp.alert_parked_queue_cards(ctx, board=slug, task_ids=[str(task_id)])
