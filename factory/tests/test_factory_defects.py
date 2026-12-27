@@ -126,6 +126,45 @@ def test_policy_conflict_is_factory_scope_but_never_steals_human_cards():
         assert (ask["category"], ask["scope"]) == expected, reason
 
 
+def test_human_governance_action_block_is_an_operator_decision_not_a_factory_defect(tmp_path):
+    reason = (
+        "A aprovação e o merge do PR #1 exigem ação humana: o perfil engineer não pode aprovar, remover Draft ou "
+        "realizar merge. A revisão independente recomendou aprovação, mas registrou CI vermelho, SCA exit 127 e "
+        "build não agendado por cota."
+    )
+    info = gb.classify_blocker(
+        {"status": "blocked", "assignee": "engineer", "block_kind": "capability", "blocked_reason": reason}
+    )
+    assert (info["category"], info["scope"], info["owner"]) == ("needs_decision", "product", "operator")
+    assert info["escalate_to_human"] is True
+    assert info["fingerprint"] == "needs_decision:human_governance_action"
+
+    # A known capability cause still wins over the human-action wording.
+    docker = gb.classify_blocker({
+        "status": "blocked",
+        "assignee": "engineer",
+        "block_kind": "capability",
+        "blocked_reason": "não pode aprovar: DockerUnavailableException: /var/run/docker.sock",
+    })
+    assert docker["fingerprint"] == "needs_capability:docker"
+    # An unknown capability cause without human-action wording keeps the platform defect.
+    unknown = gb.classify_blocker({
+        "status": "blocked",
+        "assignee": "engineer",
+        "block_kind": "capability",
+        "blocked_reason": "sandbox spawn falhou sem detalhe",
+    })
+    assert (unknown["category"], unknown["scope"], unknown["owner"]) == ("needs_capability", "factory", "platform")
+
+    # The blocked product card must reach the operator as a decision and must not open a factory defect card.
+    kb = FakeKanban()
+    ctx = _make_ctx(tmp_path, kanban=kb)
+    card = _blocked(kb, "Onboarding", reason, block_kind="capability")
+    assert cp.route_factory_defects(ctx)["created"] == []
+    assert _defect_cards(kb) == []
+    assert card["id"] in {d["task_id"] for d in cp.get_decision_requests(ctx)["decision_requests"]}
+
+
 def test_unauthorized_instruction_guard_block_routes_to_operator_decision_not_policy_conflict():
     from plugin import instruction_guard as ig
 

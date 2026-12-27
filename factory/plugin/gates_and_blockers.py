@@ -119,6 +119,17 @@ _TESTCONTAINERS_DOCKER_RE = re.compile(
     r"\btestcontainers\b.{0,80}\b(?:docker|daemon|socket|unavailable|could not find|failed to connect|not found|not running)\b"
     r"|\b(?:docker|daemon|socket)\b.{0,80}\btestcontainers\b"
 )
+# Governance boundaries are not capability gaps: `guards.FORBIDDEN_COMMANDS` withholds PR approval and merge from
+# every profile on purpose (humans merge). A worker that blocks because the human has to approve/merge is asking for a
+# decision, not reporting a platform defect: routing it to `needs_capability` opens a factory defect card whose cause is
+# an opaque hash no platform change can close, and parks the product card behind it until the operator concludes it.
+_HUMAN_GOVERNANCE_ACTION_RE = re.compile(
+    r"(?:a[çc][ãa]o|execu[çc][ãa]o|aprova[çc][ãa]o|merge|approval|action)\s+humana\b"
+    r"|human\s+(?:action|approval|merge|execution)\b"
+    r"|(?:n[ãa]o\s+pode|n[aã]o\s+consegue|cannot|can\s?not|can'?t|unable\s+to)\s+"
+    r"(?:aprovar|approve|mesclar|merge|realizar\s+(?:o\s+)?merge|undraft|remover\s+(?:o\s+)?draft)",
+    re.IGNORECASE,
+)
 _GOAL_JUDGE_UNACHIEVABLE_RE = re.compile(
     r"goal-mode\s+judge\s+ruled\s+the\s+goal\s+unachievable\s*:",
     re.IGNORECASE,
@@ -393,6 +404,18 @@ def classify_blocker(task: dict[str, Any]) -> dict[str, Any]:
             cause="ci_repo_not_activated",
         )
     if block_kind == "capability" or cap_cause:
+        if not cap_cause and _HUMAN_GOVERNANCE_ACTION_RE.search(err):
+            return _blocked_result(
+                "needs_decision",
+                owner="operator",
+                escalate_to_human=True,
+                auto_recoverable=False,
+                reason=err or block_kind,
+                next_action=(
+                    "Executar a ação humana exigida (aprovar e mesclar o PR) ou decidir o próximo passo e destravar o cartão."
+                ),
+                cause="human_governance_action",
+            )
         return _blocked_result(
             "needs_capability",
             owner="platform",
