@@ -98,4 +98,51 @@ Two Renovate instances with separate scopes propose updates, and a freshness che
 - **Mend Renovate GitHub App** manages `riseon.aitown` with `renovate.json`: a daily schedule, plus immediate security updates from `osvVulnerabilityAlerts` and `vulnerabilityAlerts`. No GitHub write PAT lives on the Spoke, and the App has native `workflows: write` for workflow pins.
 - **Spoke Renovate CronJob** (`spoke/clusters/main/platform/renovate.yaml`) runs twice a day (`0 3,15 * * *`) strictly for the product repositories on Forgejo, with `osvVulnerabilityAlerts` and an `onboardingConfig` that gives each new repository the same security defaults.
 - **Freshness check:** `make freshness` prints every pin next to its newest upstream release. The daily workflow `.github/workflows/freshness.yml` runs `scripts/check-freshness.py --strict`, which fails on a lagging pin or an expired exemption. Set `GH_TOKEN` to avoid the anonymous GitHub API rate limit.
-- **Exemptions:** `security/freshness-exemptions.yaml` lists the deliberate holds (today the breaking "Wave 2" upgrades: Kyverno, victoria-metrics-k8s-stack and Forgejo). Each entry needs `pin`, `reason` and `expired_at`; after that date it stops exempting the pin, so either upgrade or re-justify it.
+- **Exemptions:** `security/freshness-exemptions.yaml` lists the deliberate holds (none today: `exemptions: []`, the "Wave 2" holds were removed; see [section 7](#7-wave-2-breaking-upgrades)). Each entry needs `pin`, `reason` and `expired_at`; after that date it stops exempting the pin, so either upgrade or re-justify it.
+
+## 7. Wave 2 breaking upgrades
+
+These upgrades are not safe to apply blindly. Argo CD auto-syncs the tracked branch, so **merging is the rollout**: read this section and do the preparation before merging. `security/freshness-exemptions.yaml` is now empty (`exemptions: []`).
+
+### 7.1 Kyverno 3.10.0 (v1.20.0) cutover
+
+Chart `3.10.0` runs a `check-legacy-policies` pre-upgrade hook that stops the upgrade while legacy `kyverno.io` policies exist. Chart `3.9.2` already ships the `policies.kyverno.io` CRDs, so migrate the policy first:
+
+1. Make sure the `platform-policies` AppProject has synced (it must allow `ImageValidatingPolicy`).
+2. Sync `admission-policy` **first**: it creates the `ImageValidatingPolicy` and Argo CD prunes the legacy `ClusterPolicy`. Check with `kubectl get imagevalidatingpolicy verify-product-images` (ready) and `kubectl get clusterpolicy` (empty).
+3. Then sync `kyverno`. If it ran before step 2 and the hook failed, sync it again once the `ClusterPolicy` is gone.
+4. Prove admission with `spoke/tests/admission-kind.sh` and a signed and an unsigned image in a product namespace.
+
+### 7.2 Forgejo: sequential major upgrades (SQLite)
+
+The database migrations are one-way. **Never jump from `10` to `15` directly on live data.** The target revision in Git is already `17.3.5`, so on a Forgejo that holds data, walk the steps below **before** merging it: each step is its own reviewed commit on the tracked branch (the root app self-heals manual edits). A fresh install with no data goes straight to `17.3.5`.
+
+1. Take a restic backup and a copy of the `gitea-shared-storage` PVC, and check that they restore ([recovery runbook](recovery.md#5-backups)).
+2. Stop writes (pause CI and pushes) or flush the queues: `kubectl -n forge exec deploy/forgejo -c forgejo -- forgejo manager flush-queues`.
+3. Step **one major version at a time**. After each step wait for the Pod to be ready, read the migration log and run `kubectl -n forge exec deploy/forgejo -c forgejo -- forgejo doctor check --all` before continuing.
+
+| Step | Chart `targetRevision` | Forgejo | Extra value needed at this step |
+|---|---|---|---|
+| 1 | `12.5.4` + `image.tag: 11.0.16` | `11.0.16` | `redis-cluster.enabled: false` |
+| 2 | `13.0.0` | `12.0.0` | `valkey-cluster.enabled: false` |
+| 3 | `14.0.0` | `12.0.1` | — |
+| 4 | `15.0.4` | `13.0.4` | — |
+| 5 | `16.2.2` | `14.0.4` | — |
+| 6 | `17.3.5` | `15.0.14` | — |
+
+Charts `12.x` and `13.x` deploy a Redis/Valkey cluster by default, which is why those steps need the extra value; chart `17.3.5` no longer has these keys. Rollback: restore the PVC or restic backup taken before the failing step together with the previous `targetRevision`; downgrading only the chart does not work.
+
+### 7.3 VictoriaMetrics 0.102.0 (v1.159.0) and Grafana 13.4
+
+Chart `victoria-metrics-k8s-stack 0.102.0` installs the default rules through a `syncJob` and changes the `defaultRules` value layout, so migrate the `defaultRules` overrides together with the version. It renders `grafana:13.4.0-distroless`, which has no shell. After syncing, check that the `vm-sync-job` Job succeeded, that the rules disabled for a single-node K3s are still absent, that alerts evaluate and that the Grafana dashboards load.
+
+### 7.4 K3s v1.37.4+k3s1
+
+Follow [section 1](#1-upgrading-k3s). This release ships containerd `v2.3.8`; the reviewed AppArmor profile adds `deny network alg,` and `deny network vsock,`.
+
+### 7.5 cosign v3.1.7 offline signing
+
+cosign v3 defaults to the signing config and the new bundle format. Offline, key-based signing needs:
+
+- `cosign sign` and `cosign attest`: `--use-signing-config=false --new-bundle-format=false --tlog-upload=false`
+- `cosign verify` and `cosign verify-attestation`: `--insecure-ignore-tlog=true --new-bundle-format=false`

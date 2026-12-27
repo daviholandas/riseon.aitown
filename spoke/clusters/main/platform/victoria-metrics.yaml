@@ -9,7 +9,7 @@ spec:
   source:
     repoURL: https://victoriametrics.github.io/helm-charts
     chart: victoria-metrics-k8s-stack
-    targetRevision: 0.55.0
+    targetRevision: 0.102.0
     helm:
       valuesObject:
         fullnameOverride: vm
@@ -39,6 +39,9 @@ spec:
         vmsingle:
           spec:
             retentionPeriod: 7d
+            # Keep the pre-0.102 port: the chart/operator default moved to 8428, but the vmauth ingest Secret, the
+            # allow-vmauth-ingest NetworkPolicy and the runbooks target vmsingle-vm:8429.
+            port: "8429"
             resources:
               requests:
                 cpu: 150m
@@ -76,46 +79,77 @@ spec:
           service:
             type: ClusterIP
         # ---- Alerting (curated) ------------------------------------------------------------------------
+        # Since chart 0.9x the default VMRules and dashboards are no longer rendered by Helm: `syncJob` (an Argo CD
+        # PostSync hook) fetches them from the upstream repositories and writes them with the Kubernetes API.
         # Default rules: only the groups whose scrape targets exist on this single-node K3s Spoke. etcd,
         # controller-manager, scheduler and kube-proxy are not scraped (K3s embeds them), so their groups would
         # alert "down" forever. API-server SLO burn-rate recordings are skipped (expensive, no SLO consumer).
         # AI Town rules (disk, memory, certificates, Argo CD, Forgejo/Woodpecker, CI, Hub, backups) live in
         # spoke/clusters/main/platform/monitoring/rules/aitown-alerts.yaml.
         defaultRules:
-          create: true
+          enabled: true
+          sources:
+            # The chart ties node-exporter rules to its bundled DaemonSet (off here); ours runs in monitoring-node.
+            node-exporter:
+              enabled: true
           groups:
             etcd:
-              create: false
-            kubernetesSystemControllerManager:
-              create: false
-            kubeScheduler:
-              create: false
-            kubernetesSystemScheduler:
-              create: false
-            kubeApiserverAvailability:
-              create: false
-            kubeApiserverBurnrate:
-              create: false
-            kubeApiserverHistogram:
-              create: false
-            kubeApiserverSlos:
-              create: false
+              enabled: false
+            kubernetes-system-controller-manager:
+              enabled: false
+            kube-scheduler.rules:
+              enabled: false
+            kubernetes-system-scheduler:
+              enabled: false
+            kube-apiserver-availability.rules:
+              enabled: false
+            kube-apiserver-burnrate.rules:
+              enabled: false
+            kube-apiserver-histogram.rules:
+              enabled: false
+            kube-apiserver-slos:
+              enabled: false
             vmcluster:
-              create: false
+              enabled: false
           rules:
             # Single node: overcommit alerts ("cannot survive the loss of a node") would fire permanently.
             KubeCPUOvercommit:
-              create: false
+              enabled: false
             KubeMemoryOvercommit:
-              create: false
+              enabled: false
             # Single node: per-namespace ResourceQuota burst caps intentionally sum > 1.5x of 4 vCPU / 16 GB.
             KubeCPUQuotaOvercommit:
-              create: false
+              enabled: false
             KubeMemoryQuotaOvercommit:
-              create: false
+              enabled: false
             # Replaced by the AI Town specific, higher-signal rules below.
             CPUThrottlingHigh:
-              create: false
+              enabled: false
+        defaultDashboards:
+          sources:
+            # Same reason as defaultRules.sources.node-exporter.
+            node-exporter-full:
+              enabled: true
+        syncJob:
+          resources:
+            requests:
+              cpu: 50m
+              memory: 96Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          # The image declares no user (root), so a numeric non-root UID is required by runAsNonRoot.
+          podSecurityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            seccompProfile:
+              type: RuntimeDefault
+          containerSecurityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
         vmalert:
           enabled: true
           spec:

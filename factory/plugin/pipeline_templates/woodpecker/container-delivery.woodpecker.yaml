@@ -18,7 +18,7 @@
 # Signing convention (shared with the cluster admission policy):
 #   - Org-level Woodpecker secrets `cosign_private_key` + `cosign_password` (cosign key pair; keyless is impossible on-prem).
 #   - Signature and attestation are pushed next to the image in the Forgejo registry (cosign tag scheme `sha256-<digest>.sig|.att`).
-#   - Key-based signing without a public transparency log (`--tlog-upload=false`; verify with `--insecure-ignore-tlog=true`):
+#   - Key-based signing without a public transparency log (`--use-signing-config=false --new-bundle-format=false --tlog-upload=false`; verify with `--insecure-ignore-tlog=true --new-bundle-format=false`):
 #     nothing leaves the cluster, the trust anchor is the public key in Secret `cosign-public-key` (`cosign.pub`).
 #   - The in-pipeline verification uses the public key derived from the signing key, so it proves the artefacts are well formed
 #     and signed; the cluster's own `cosign-public-key` remains the authority at admission time.
@@ -93,7 +93,7 @@ steps:
       - echo "Pushed $REGISTRY_HOST/$REPO@$(cat image.digest)"
 
   # cosign ships in a shell-less image, so the release binary is fetched at a pinned version and verified against a pinned
-  # SHA-256 (taken from the upstream cosign_checksums.txt of v2.5.3). Public HTTPS egress to github.com only.
+  # SHA-256 (taken from the upstream cosign_checksums.txt of v3.1.7). Public HTTPS egress to github.com only.
   - name: install-cosign
     image: curlimages/curl:8.24.0@sha256:7e4453d5b75226300a567e6b7b865d8c0da503d1550bbf5cd57849d69c8d9d4c
     when: *deliver_when
@@ -101,11 +101,11 @@ steps:
       - mkdir -p "$CI_WORKSPACE/.ci-bin"
       - |
         case "$(uname -m)" in
-          x86_64)  A=amd64; SUM=783b5d6c74105401c63946c68d9b2a4e1aab3c8abce043e06b8510b02b623ec9 ;;
-          aarch64) A=arm64; SUM=bffabe4cf183122b7de3111257a863c99e7dc6cf1093bfd7bf961de1795589b8 ;;
+          x86_64)  A=amd64; SUM=51c91de4d1a42872db0067b48518175e8cb08f6c1d53c21bdc8cb1c552f53afe ;;
+          aarch64) A=arm64; SUM=c84ae4e7cf6e53144927a255cc74f160d737d916332d2e78eec681ec33b90977 ;;
           *) echo "unsupported architecture"; exit 1 ;;
         esac
-        curl -fsSL -o "$CI_WORKSPACE/.ci-bin/cosign" "https://github.com/sigstore/cosign/releases/download/v2.5.3/cosign-linux-$A"
+        curl -fsSL -o "$CI_WORKSPACE/.ci-bin/cosign" "https://github.com/sigstore/cosign/releases/download/v3.1.7/cosign-linux-$A"
         echo "$SUM  $CI_WORKSPACE/.ci-bin/cosign" | sha256sum -c -
         chmod +x "$CI_WORKSPACE/.ci-bin/cosign"
 
@@ -128,8 +128,8 @@ steps:
       - export PATH="$CI_WORKSPACE/.ci-bin:$PATH"
       - REF="$REGISTRY_HOST/$(echo "$CI_REPO" | tr 'A-Z' 'a-z')@$(cat image.digest)"
       - echo "$REGISTRY_PASS" | cosign login -u "$REGISTRY_USER" --password-stdin "$REGISTRY_HOST"
-      - cosign sign --yes --key env://COSIGN_PRIVATE_KEY --tlog-upload=false "$REF"
-      - cosign attest --yes --key env://COSIGN_PRIVATE_KEY --tlog-upload=false --type cyclonedx --predicate sbom.cdx.json "$REF"
+      - cosign sign --yes --key env://COSIGN_PRIVATE_KEY --use-signing-config=false --new-bundle-format=false --tlog-upload=false "$REF"
+      - cosign attest --yes --key env://COSIGN_PRIVATE_KEY --use-signing-config=false --new-bundle-format=false --tlog-upload=false --type cyclonedx --predicate sbom.cdx.json "$REF"
       - cosign public-key --key env://COSIGN_PRIVATE_KEY > cosign.pub
 
   - name: verify-signature
@@ -147,8 +147,8 @@ steps:
       - export PATH="$CI_WORKSPACE/.ci-bin:$PATH"
       - REF="$REGISTRY_HOST/$(echo "$CI_REPO" | tr 'A-Z' 'a-z')@$(cat image.digest)"
       - echo "$REGISTRY_PASS" | cosign login -u "$REGISTRY_USER" --password-stdin "$REGISTRY_HOST"
-      - cosign verify --key cosign.pub --insecure-ignore-tlog=true "$REF" > /dev/null
-      - cosign verify-attestation --key cosign.pub --insecure-ignore-tlog=true --type cyclonedx "$REF" > /dev/null
+      - cosign verify --key cosign.pub --insecure-ignore-tlog=true --new-bundle-format=false "$REF" > /dev/null
+      - cosign verify-attestation --key cosign.pub --insecure-ignore-tlog=true --new-bundle-format=false --type cyclonedx "$REF" > /dev/null
       - echo "$REF" > image.ref
       - echo "Published immutable digest $REF (signed, CycloneDX attested, verified)"
 

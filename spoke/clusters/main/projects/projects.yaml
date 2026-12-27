@@ -102,8 +102,14 @@ spec:
       kind: MutatingAdmissionPolicyBinding
     - group: gateway.networking.k8s.io
       kind: GatewayClass
+    # Kept for the Wave 2 rollout only: Argo CD needs it to prune the live legacy ClusterPolicy once
+    # spoke/admission ships the ImageValidatingPolicy that replaces it.
     - group: kyverno.io
       kind: ClusterPolicy
+    - group: policies.kyverno.io
+      kind: ImageValidatingPolicy
+    - group: policies.kyverno.io
+      kind: ValidatingPolicy
   namespaceResourceWhitelist:
     - group: networking.k8s.io
       kind: NetworkPolicy
@@ -212,7 +218,7 @@ spec:
     - namespace: kyverno
       server: https://kubernetes.default.svc
   # Exactly the cluster-scoped kinds the pinned charts create (cert-manager v1.22.0, gateway-helm v1.10.1 with its safe-upgrade VAP disabled,
-  # victoria-metrics-k8s-stack 0.55.0, renovate 47.48.3, kyverno 3.9.2), plus Namespace for CreateNamespace.
+  # victoria-metrics-k8s-stack 0.102.0, renovate 47.48.3, kyverno 3.10.0), plus Namespace for CreateNamespace.
   # Previously `*/*`: any chart or commit could create arbitrary cluster-scoped objects.
   clusterResourceWhitelist:
     - group: ""
@@ -245,7 +251,7 @@ spec:
       server: https://kubernetes.default.svc
     - namespace: ci
       server: https://kubernetes.default.svc
-  # The pinned charts (woodpecker 4.0.0, forgejo 11.0.2) create no cluster-scoped objects (woodpecker 4.0.0
+  # The pinned charts (woodpecker 4.0.0, forgejo 17.3.5) create no cluster-scoped objects (woodpecker 4.0.0
   # verified on the chart templates: the agent renders ClusterRole/ClusterRoleBinding only when
   # WOODPECKER_BACKEND_K8S_NAMESPACE_PER_ORGANIZATION is "true", which no manifest sets);
   # the previous ClusterRole/ClusterRoleBinding grant was unused.

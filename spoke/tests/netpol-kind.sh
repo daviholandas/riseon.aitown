@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Proves the control-plane default-deny NetworkPolicies (ADR-0008) on a throwaway kind cluster (Kubernetes v1.36):
+# Proves the control-plane default-deny NetworkPolicies (ADR-0008) on a throwaway kind cluster (Kubernetes v1.37):
 # `argocd`, `gateway-system` and `cert-manager` are default-deny, yet
 #   - Argo CD still renders (repo-server -> Git and Helm hosts on 443) and syncs (controller -> kube-apiserver);
 #     a control run without the repo-server egress rule shows the policy is really enforced;
@@ -14,7 +14,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 CLUSTER="${KIND_CLUSTER_NAME:-aitown-netpol}"
-NODE_IMAGE="${KIND_NODE_IMAGE:-kindest/node:v1.36.4}"
+NODE_IMAGE="${KIND_NODE_IMAGE:-kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5}"
 CURL_IMAGE="docker.io/curlimages/curl:8.11.1@sha256:c1fe1679c34d9784c1b0d1e5f62ac0a79fca01fb6377cdd33e90473c6f9f9a69"
 BUSYBOX_IMAGE="docker.io/library/busybox:1.37@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec"
 KEEP=0

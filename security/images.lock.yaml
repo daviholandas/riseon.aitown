@@ -52,10 +52,10 @@ images:
     indirect: true
     via: "cert-manager Helm chart"
 
-  - image: "code.forgejo.org/forgejo/forgejo:10.0.1-rootless"
-    digest: "sha256:20a12bd39d49554964e059c501d88a021a0ac04c1d3128c24921045013bd16f7"
+  - image: "code.forgejo.org/forgejo/forgejo:15.0.14-rootless"
+    digest: "sha256:76676e68161612c8e55fea0e85a6e7977ffd8896b997702e48b523f7a0eb4c51"
     indirect: true
-    via: "forgejo Helm chart 11.0.2 (appVersion 10.0.1)"
+    via: "forgejo Helm chart 17.3.5 (appVersion 15.0.14)"
 
   - image: "docker.io/woodpeckerci/woodpecker-server:v3.21.0"
     digest: "sha256:54000bd06b022dcac0b8fd987072c43766ed10b7643cf25ad9ff70af51196f08"
@@ -72,13 +72,13 @@ images:
     indirect: true
     via: "woodpecker agent workspace-permission init container (WOODPECKER_BACKEND_K8S_PERMISSION_INIT_IMAGE)"
 
-  - image: "docker.io/victoriametrics/victoria-metrics:v1.120.0"
-    digest: "sha256:a1cb2f3dfd45775700846b5c15c028a6993708b4af32c78d36ad20b9a3a31797"
+  - image: "docker.io/victoriametrics/victoria-metrics:v1.159.0"
+    digest: "sha256:96d3d5b7f49e031b9fab57f4972ac792486fa0efa562bcc3b3113dffb6e1ea14"
     indirect: true
     via: "victoria-metrics Helm chart"
 
-  - image: "docker.io/grafana/grafana:12.0.2"
-    digest: "sha256:b5b59bfc7561634c2d7b136c4543d702ebcc94a3da477f21ff26f89ffd4214fa"
+  - image: "docker.io/grafana/grafana:13.4.0-distroless"
+    digest: "sha256:c8375d4bd9cdcf5c1fb69c501ed108a775df732778a7e1926f8570ab2b64b88c"
     indirect: true
     via: "victoria-metrics-k8s-stack Helm chart"
 
@@ -87,18 +87,18 @@ images:
     indirect: true
     via: "renovate Helm chart 47.48.3"
 
-  - image: "docker.io/rancher/mirrored-coredns-coredns:1.14.6"
-    digest: "sha256:900f9c109f7a33545d3c811516e8376df9019147b750f5ce3e254468769176ea"
+  - image: "docker.io/rancher/mirrored-coredns-coredns:1.15.0"
+    digest: "sha256:0a9d8c8ddf34347eb59aad9a8784f0710de88d6d112726d11d271f9bc6daca26"
     indirect: true
     via: "K3s packaged component"
 
-  - image: "docker.io/rancher/local-path-provisioner:v0.0.37"
-    digest: "sha256:e757967a5ec338f6a9b371c5a9688bedaa8c3578ea3dd4db329ea0084be0a86f"
+  - image: "docker.io/rancher/local-path-provisioner:v0.0.38"
+    digest: "sha256:fda898fc822433e0e6372c66eca1959c135d666a1677123782b6ce5364a2769c"
     indirect: true
     via: "K3s packaged component"
 
-  - image: "docker.io/rancher/mirrored-metrics-server:v0.9.0"
-    digest: "sha256:d9862115e7c7881280d3d75ca26bda8ffc0fc213315979575bf23ce9826205c0"
+  - image: "docker.io/rancher/mirrored-metrics-server:v0.9.1"
+    digest: "sha256:9b0ba1926e1d3089673f45461c3c1416109dea33b3ba3434048defd380df329b"
     indirect: true
     via: "K3s packaged component"
 
@@ -118,19 +118,19 @@ images:
   - image: "docker.io/restic/restic:0.20.0"
     digest: "sha256:93999df80d4ac6cb148e82d2ef1fe6a81996f17ff535e772723538211b31555a"
 
-  # ---- Spoke admission controller (Kyverno Helm chart 3.9.2; images set by digest in platform/kyverno.yaml) ----
-  - image: "reg.kyverno.io/kyverno/kyverno:v1.19.2"
-    digest: "sha256:c8c4dd09e720d2cd7fd24ca73ac28e46651001372f988e0cba3f2f612f04b955"
+  # ---- Spoke admission controller (Kyverno Helm chart 3.10.0; images set by digest in platform/kyverno.yaml) ----
+  - image: "reg.kyverno.io/kyverno/kyverno:v1.20.0"
+    digest: "sha256:9de49c5416ea536f00a205527197ac048abdf32c5a75d633cd9afff8928f359d"
     indirect: true
     via: "kyverno Helm chart (admission controller)"
 
-  - image: "reg.kyverno.io/kyverno/kyvernopre:v1.19.2"
-    digest: "sha256:27f3cc52e628559b56d08363b85316819802086c9808606914f7805a244148f4"
+  - image: "reg.kyverno.io/kyverno/kyvernopre:v1.20.0"
+    digest: "sha256:339067e083430e0c97007541bef9cfdbac89bee13f7228772c77ae8aead14b8b"
     indirect: true
     via: "kyverno Helm chart (init container)"
 
-  - image: "reg.kyverno.io/kyverno/kyverno-cli:v1.19.2"
-    digest: "sha256:322ec5044d600930cb3af0e56dc33154a2d1d1fba58f4cadad3f47be7e78b11c"
+  - image: "reg.kyverno.io/kyverno/kyverno-cli:v1.20.0"
+    digest: "sha256:bd2b8b7c9d550ecf04e0bacaf351adce2f82ce67fd3f291075edcee7f8ab4ab4"
     indirect: true
     via: "kyverno Helm chart (CRD migration hook)"
 

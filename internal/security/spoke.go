@@ -691,74 +691,83 @@ func imageAdmissionNamespace(ns string) bool {
 }
 
 // checkImageAdmission requires the Kyverno admission controller (digest-pinned images, webhooks scoped by label) and
-// a fail-closed ClusterPolicy that enforces registry, digest and cosign signature in product namespaces, and the
+// a fail-closed ImageValidatingPolicy that enforces registry, digest and cosign signature in product namespaces, and the
 // namespace label that scopes the webhook on every product namespace.
 func checkImageAdmission(sm spokeModel) []string {
 	var problems []string
 	var policy m
-	for _, p := range sm.ofKind("ClusterPolicy") {
-		if docName(p.Doc) == admissionPolicyName {
+	for _, p := range sm.ofKind("ImageValidatingPolicy") {
+		if docName(p.Doc) == admissionPolicyName && str(get(p.Doc, "apiVersion")) == "policies.kyverno.io/v1" {
 			policy = p.Doc
 		}
 	}
 	if policy == nil {
-		return append(problems, "ClusterPolicy "+admissionPolicyName+" (signed-image admission) not found")
-	}
-	if str(get(policy, "spec", "validationFailureAction")) != "Enforce" {
-		problems = append(problems, admissionPolicyName+": validationFailureAction must be Enforce")
+		return append(problems, "ImageValidatingPolicy "+admissionPolicyName+" (signed-image admission) not found")
 	}
 	if str(get(policy, "spec", "failurePolicy")) != "Fail" {
 		problems = append(problems, admissionPolicyName+": failurePolicy must be Fail (fail closed)")
 	}
-	var registryOK, signatureOK bool
-	for _, r := range asList(get(policy, "spec", "rules")) {
-		rm := asMap(r)
-		nsMatch := false
-		walk(rm["match"], func(k string, v any) {
-			if k == "namespaces" {
-				got := stringList(v)
-				sort.Strings(got)
-				nsMatch = strings.Join(got, ",") == "product-*,products"
-			}
-		})
-		if !nsMatch {
-			problems = append(problems, fmt.Sprintf("%s: rule %s must match namespaces product-* and products", admissionPolicyName, str(rm["name"])))
-		}
-		if v := asMap(rm["validate"]); v != nil {
-			// Only the deny conditions count (not the human-readable message).
-			var conds strings.Builder
-			walk(v, func(k string, val any) {
-				if t, ok := val.(string); ok && k == "key" {
-					conds.WriteString(t + "\n")
-				}
-			})
-			registryOK = strings.Contains(conds.String(), "starts_with(element.image, 'registry.internal.") && strings.Contains(conds.String(), "@sha256:")
-		}
-		for _, vi := range asList(rm["verifyImages"]) {
-			vm := asMap(vi)
-			secret := get(vm, "attestors")
-			var secretName, secretNS string
-			walk(secret, func(k string, v any) {
-				if k == "secret" {
-					secretName, secretNS = str(get(v, "name")), str(get(v, "namespace"))
-				}
-			})
-			refs := stringList(vm["imageReferences"])
-			internalOnly := len(refs) > 0
-			for _, ref := range refs {
-				if !strings.HasPrefix(ref, "registry.internal.") {
-					internalOnly = false
-				}
-			}
-			signatureOK = str(vm["type"]) == "Cosign" && secretName == "cosign-public-key" && secretNS == "kyverno" &&
-				str(vm["required"]) == "true" && str(vm["verifyDigest"]) == "true" && str(vm["mutateDigest"]) == "false" && internalOnly
+	if !strings.Contains(","+strings.Join(stringList(get(policy, "spec", "validationActions")), ",")+",", ",Deny,") {
+		problems = append(problems, admissionPolicyName+": validationActions must include Deny")
+	}
+	if str(get(policy, "spec", "matchConstraints", "namespaceSelector", "matchLabels", labelImageAdmission)) != "enforced" {
+		problems = append(problems, admissionPolicyName+": namespace selector must require image-admission=enforced")
+	}
+	controllers := stringList(get(policy, "spec", "autogen", "podControllers", "controllers"))
+	for _, controller := range []string{"deployments", "daemonsets", "statefulsets", "jobs", "cronjobs"} {
+		if !strings.Contains(","+strings.Join(controllers, ",")+",", ","+controller+",") && !strings.Contains(","+strings.Join(controllers, ",")+",", ",*,") {
+			problems = append(problems, admissionPolicyName+": autogen missing "+controller)
 		}
 	}
-	if !registryOK {
-		problems = append(problems, admissionPolicyName+": must reject images that are not registry.internal.<domain>/...@sha256:<digest>")
+	refs := asList(get(policy, "spec", "matchImageReferences"))
+	if len(refs) != 1 || str(get(refs[0], "glob")) != "*" {
+		problems = append(problems, admissionPolicyName+": image references must match all images")
 	}
-	if !signatureOK {
-		problems = append(problems, admissionPolicyName+": must verify a Cosign signature (required, verifyDigest) with the key in Secret kyverno/cosign-public-key for registry.internal.* images")
+	var rulesText strings.Builder
+	walk(get(policy, "spec", "matchConstraints", "resourceRules"), func(_ string, v any) {
+		if text, ok := v.(string); ok {
+			rulesText.WriteString("," + text + ",")
+		}
+	})
+	for _, required := range []string{"pods", "pods/ephemeralcontainers", "CREATE", "UPDATE"} {
+		if !strings.Contains(rulesText.String(), ","+required+",") {
+			problems = append(problems, admissionPolicyName+": resource rules missing "+required)
+		}
+	}
+	var conditions, variables, validations strings.Builder
+	walk(get(policy, "spec", "matchConditions"), func(k string, v any) {
+		if k == "expression" {
+			conditions.WriteString(str(v))
+		}
+	})
+	walk(get(policy, "spec", "variables"), func(k string, v any) {
+		if k == "expression" {
+			variables.WriteString(str(v))
+		}
+	})
+	walk(get(policy, "spec", "validations"), func(k string, v any) {
+		if k == "expression" {
+			validations.WriteString(str(v))
+		}
+	})
+	if !strings.Contains(conditions.String(), "request.namespace == 'products'") || !strings.Contains(conditions.String(), "request.namespace.startsWith('product-')") {
+		problems = append(problems, admissionPolicyName+": must match product-* and products namespaces")
+	}
+	cfg := get(policy, "spec", "validationConfigurations")
+	if str(get(cfg, "required")) != "true" || str(get(cfg, "verifyDigest")) != "true" || str(get(cfg, "mutateDigest")) != "false" {
+		problems = append(problems, admissionPolicyName+": signature and digest must be required without mutation")
+	}
+	if !strings.Contains(variables.String(), `resource.get("v1", "secrets", "kyverno", "cosign-public-key")`) {
+		problems = append(problems, admissionPolicyName+": must read Secret kyverno/cosign-public-key")
+	}
+	attestors := asList(get(policy, "spec", "attestors"))
+	if len(attestors) != 1 || str(get(attestors[0], "name")) != "platform" || !strings.Contains(str(get(attestors[0], "cosign", "key", "expression")), "variables.signingKey") || str(get(attestors[0], "cosign", "ctlog", "insecureIgnoreTlog")) != "true" {
+		problems = append(problems, admissionPolicyName+": must verify using the platform cosign key")
+	}
+	for _, required := range []string{"registry.internal.", "@sha256:", "verifyImageSignatures(image, [attestors.platform]) > 0", "images.containers", "images.initContainers", "images.ephemeralContainers"} {
+		if !strings.Contains(validations.String(), required) {
+			problems = append(problems, admissionPolicyName+": validation missing "+required)
+		}
 	}
 
 	// Kyverno itself: digest-pinned images and webhooks scoped by the platform-owned namespace label.
@@ -774,8 +783,8 @@ func checkImageAdmission(sm spokeModel) []string {
 				text.WriteString(str(v) + "\n")
 			}
 		})
-		if strings.Count(text.String(), "@sha256:") < 3 {
-			problems = append(problems, fmt.Sprintf("%s: kyverno images (admission controller, init container, CRD migration) must be pinned by digest", a.File))
+		if strings.Count(text.String(), "@sha256:") < 5 {
+			problems = append(problems, fmt.Sprintf("%s: kyverno images (admission controller, init container, CRD migration, upgrade check and test) must be pinned by digest", a.File))
 		}
 		sel := get(a.Doc, "spec", "source", "helm", "valuesObject", "config", "webhooks", "namespaceSelector", "matchLabels", labelImageAdmission)
 		if str(sel) != "enforced" {

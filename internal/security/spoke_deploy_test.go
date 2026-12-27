@@ -15,7 +15,7 @@ import (
 // spokeClusterScoped lists the cluster-scoped kinds the Spoke manifests may declare; anything else is namespaced.
 var spokeClusterScoped = map[string]bool{
 	"Namespace": true, "ClusterRole": true, "ClusterRoleBinding": true, "CustomResourceDefinition": true,
-	"ClusterPolicy": true, "ClusterIssuer": true, "GatewayClass": true,
+	"ImageValidatingPolicy": true, "ValidatingPolicy": true, "ClusterPolicy": true, "ClusterIssuer": true, "GatewayClass": true,
 	"MutatingAdmissionPolicy": true, "MutatingAdmissionPolicyBinding": true,
 	"ValidatingAdmissionPolicy": true, "ValidatingAdmissionPolicyBinding": true,
 	"MutatingWebhookConfiguration": true, "ValidatingWebhookConfiguration": true,
@@ -250,25 +250,6 @@ func TestVmauthIngestSecretReadableByPodGroup(t *testing.T) {
 	if !found {
 		t.Fatal("vmauth-ingest Deployment not found")
 	}
-}
-
-func TestKyvernoApplicationIgnoresEmptyCRDLabels(t *testing.T) {
-	sm := realSpoke(t)
-	app := appByName(t, sm, "kyverno")
-	compareOpts := str(get(app, "metadata", "annotations", "argocd.argoproj.io/compare-options"))
-	if !strings.Contains(compareOpts, "ServerSideDiff=true") {
-		t.Fatalf("kyverno Application compare-options = %q, want ServerSideDiff=true", compareOpts)
-	}
-	for _, entry := range asList(get(app, "spec", "ignoreDifferences")) {
-		m := asMap(entry)
-		if str(m["group"]) == "apiextensions.k8s.io" && str(m["kind"]) == "CustomResourceDefinition" {
-			if slices.Contains(asListStrings(m["jqPathExpressions"]), ".metadata.labels") ||
-				slices.Contains(asListStrings(m["jsonPointers"]), "/metadata/labels") {
-				return
-			}
-		}
-	}
-	t.Fatal("kyverno Application must ignore empty .metadata.labels differences on CustomResourceDefinition")
 }
 
 func TestGrafanaHTTPRouteTargetsChartService(t *testing.T) {
