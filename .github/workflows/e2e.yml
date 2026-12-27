@@ -31,7 +31,7 @@ env:
   # take the checksum from the publisher's `gvisor.tar.bz2.sha512` next to the tarball and cross-check it.
   GVISOR_RELEASE: "20261226.0"
   GVISOR_SHA512: "931dbcbdd7ec8f9d1da8560add77c9ad96aed98e089d8931d7d058e084aaf77cf2e492bdd156b5e809c9eae29fea231fca26947f013f38540f2023f619997e7b"
-  # kind v0.33.0 (kind-linux-amd64) and kubectl v1.37.2, pinned by SHA-256 from the publishers' checksum files.
+  # kind v0.33.0 (kind-linux-amd64) and kubectl v1.37.4, pinned by SHA-256 from the publishers' checksum files.
   KIND_VERSION: "v0.33.0"
   KIND_SHA256: "aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d"
   KUBECTL_VERSION: "v1.37.4"
