@@ -583,3 +583,17 @@ def test_reviewer_has_resilient_kilocode_fallbacks_with_disjoint_families():
         assert "google" in cfg(name)["plugins"]["enabled"], name
     for name in ("architect-lead", "engineer"):
         assert "claude-subscription-directsdk-experimental" in cfg(name)["plugins"]["enabled"], name
+
+
+def test_reviewer_ships_sdlc_review_skill_for_kanban_review_lane():
+    skill_path = PROFILES / "reviewer" / "skills" / "sdlc-review" / "SKILL.md"
+    assert skill_path.is_file()
+    raw = skill_path.read_text(encoding="utf-8")
+    front = yaml.safe_load(raw.split("---")[1])
+    assert front["name"] == "sdlc-review"
+    assert len(front["description"]) <= 80
+    shipped = installer.shipped_skill_dirs("reviewer")
+    assert "factory-reviewer" in shipped
+    assert "sdlc-review" in shipped
+    for needle in ("read-only", "kanban_show", "kanban_complete", "kanban_request_changes", "kanban_block", "factory-reviewer"):
+        assert needle in raw, needle

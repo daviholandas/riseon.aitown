@@ -436,3 +436,84 @@ def test_auth_providers_detects_credential_pool_oauth_only(tmp_path):
         encoding="utf-8",
     )
     assert panel_core._auth_providers(af) == ["openai-codex"]
+
+
+def test_check_runtime_verifies_required_skills(tmp_path, monkeypatch):
+    home = _make_home(tmp_path)
+    (home / "auth.json").write_text(
+        json.dumps({"credential_pool": {"openai-codex": [{"auth_type": "oauth", "access_token": "tok"}]}}),
+        encoding="utf-8",
+    )
+    (home / "profiles" / "architect-lead" / "config.yaml").write_text(
+        "model:\n  provider: openai-codex\n  default: gpt-6.1-sol\n"
+        "skills:\n  auto_load: [factory-architect-lead]\n",
+        encoding="utf-8",
+    )
+    (home / "profiles" / "engineer" / "config.yaml").write_text(
+        "model:\n  provider: openai-codex\n  default: gpt-6.1-terra\n"
+        "skills:\n  auto_load: [factory-engineer]\n",
+        encoding="utf-8",
+    )
+    (home / "profiles" / "reviewer" / "config.yaml").write_text(
+        "model:\n  provider: zai\n  default: glm-5.4\n"
+        "skills:\n  auto_load: [factory-reviewer]\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("GLM_API_KEY", "aitown-credential-gateway")
+    monkeypatch.setenv("GLM_BASE_URL", "http://aitown-credential-gateway:8080/zai/api/coding/paas/v4")
+    gateway_env.sync_gateway_env_to_profiles(home)
+
+    state = {"multiplex": False, "scope": {}, "skills": {}}
+    fake_secret_scope = types.ModuleType("agent.secret_scope")
+    fake_secret_scope.is_multiplex_active = lambda: state["multiplex"]
+    fake_secret_scope.set_multiplex_active = lambda flag: state.__setitem__("multiplex", bool(flag))
+    fake_secret_scope.build_profile_secret_scope = lambda pdir: gateway_env._parse_dotenv_lines(Path(pdir) / ".env")
+    fake_secret_scope.set_secret_scope = lambda sc, profile_home=None: state.__setitem__("scope", dict(sc)) or "tok"
+    fake_secret_scope.reset_secret_scope = lambda _tok: state.__setitem__("scope", {})
+    fake_secret_scope.get_secret = lambda k: state["scope"].get(k)
+
+    def _preload(names, task_id=None):
+        prof = Path(installer.os.environ["HERMES_HOME"]).name
+        avail = set(state["skills"].get(prof, ()))
+        loaded = [n for n in names if n in avail]
+        missing = [n for n in names if n not in avail]
+        return "", loaded, missing
+
+    fake_skill_commands = types.ModuleType("agent.skill_commands")
+    fake_skill_commands.reload_skills = lambda: {}
+    fake_skill_commands.build_preloaded_skills_prompt = _preload
+
+    fake_agent = types.ModuleType("agent")
+    fake_agent.secret_scope = fake_secret_scope
+    fake_agent.skill_commands = fake_skill_commands
+
+    fake_rp = types.ModuleType("hermes_cli.runtime_provider")
+    fake_rp.resolve_runtime_provider = lambda requested=None, target_model=None: {"base_url": "http://ok"}
+    fake_hcli = types.ModuleType("hermes_cli")
+    fake_hcli.runtime_provider = fake_rp
+
+    monkeypatch.setitem(sys.modules, "agent", fake_agent)
+    monkeypatch.setitem(sys.modules, "agent.secret_scope", fake_secret_scope)
+    monkeypatch.setitem(sys.modules, "agent.skill_commands", fake_skill_commands)
+    monkeypatch.setitem(sys.modules, "hermes_cli", fake_hcli)
+    monkeypatch.setitem(sys.modules, "hermes_cli.runtime_provider", fake_rp)
+
+    # All required skills present (including sdlc-review on reviewer)
+    state["skills"] = {
+        "architect-lead": ["factory-architect-lead"],
+        "engineer": ["factory-engineer"],
+        "reviewer": ["factory-reviewer", "sdlc-review"],
+    }
+    ok_report = installer.check_runtime(home, ["architect-lead", "engineer", "reviewer"])
+    assert ok_report["ok"] is True
+    assert all(p["ok"] and p["skills_ok"] is True and p["missing_skills"] == [] for p in ok_report["profiles"])
+
+    # Missing sdlc-review on reviewer must fail check_runtime
+    state["skills"]["reviewer"] = ["factory-reviewer"]
+    bad_report = installer.check_runtime(home, ["architect-lead", "engineer", "reviewer"])
+    assert bad_report["ok"] is False
+    rev = next(p for p in bad_report["profiles"] if p["name"] == "reviewer")
+    assert rev["ok"] is False
+    assert rev["skills_ok"] is False
+    assert rev["missing_skills"] == ["sdlc-review"]
+    assert rev["error"] == "missing_required_skills"

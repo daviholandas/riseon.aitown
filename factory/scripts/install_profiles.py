@@ -1593,6 +1593,11 @@ def _has_codex_oauth(home: Path, pdir: Path) -> bool:
     return False
 
 
+REQUIRED_KANBAN_SKILLS: dict[str, tuple[str, ...]] = {
+    "reviewer": ("sdlc-review",),
+}
+
+
 def check_runtime(home: Path, names: list[str]) -> dict[str, object]:
     """Read-only verification of multiplexed profile gateway env and route resolution."""
     gw_env = _load_gateway_env()
@@ -1620,6 +1625,8 @@ def check_runtime(home: Path, names: list[str]) -> dict[str, object]:
                 "ok": cfg_ok,
                 "routes": [],
                 "firecrawl_ok": None,
+                "skills_ok": None,
+                "missing_skills": [],
                 "error": None if cfg_ok else "missing_profile_or_config",
             })
         overall_ok = (
@@ -1635,6 +1642,12 @@ def check_runtime(home: Path, names: list[str]) -> dict[str, object]:
             "profiles": profile_results,
         }
 
+    try:
+        from agent.skill_commands import build_preloaded_skills_prompt, reload_skills
+    except ImportError:
+        build_preloaded_skills_prompt = None
+        reload_skills = None
+
     prev_multiplex = secret_scope.is_multiplex_active()
     prev_hermes_home = os.environ.get("HERMES_HOME")
     profile_results = []
@@ -1649,6 +1662,8 @@ def check_runtime(home: Path, names: list[str]) -> dict[str, object]:
                     "ok": False,
                     "routes": [],
                     "firecrawl_ok": False if firecrawl_expected else None,
+                    "skills_ok": False,
+                    "missing_skills": list(REQUIRED_KANBAN_SKILLS.get(name, ())),
                     "error": "missing_profile_or_config",
                 })
                 continue
@@ -1661,11 +1676,20 @@ def check_runtime(home: Path, names: list[str]) -> dict[str, object]:
                 if isinstance(fb, dict) and fb.get("provider") and fb.get("model"):
                     routes.append((f"fallback[{idx}]", str(fb["provider"]), str(fb["model"])))
 
+            auto_load = [
+                str(s)
+                for s in ((cfg.get("skills") or {}).get("auto_load") or [])
+                if str(s).strip()
+            ]
+            required_skills = list(dict.fromkeys([*auto_load, *REQUIRED_KANBAN_SKILLS.get(name, ())]))
+
             os.environ["HERMES_HOME"] = str(pdir)
             scope = secret_scope.build_profile_secret_scope(pdir)
             tok = secret_scope.set_secret_scope(scope, profile_home=str(pdir))
             route_results: list[dict[str, object]] = []
             firecrawl_ok: bool | None = None
+            skills_ok: bool | None = None
+            missing_skills: list[str] = []
             try:
                 for role, prov, mod in routes:
                     try:
@@ -1690,6 +1714,15 @@ def check_runtime(home: Path, names: list[str]) -> dict[str, object]:
                         secret_scope.get_secret("FIRECRAWL_API_KEY") == gw_env.GATEWAY_PLACEHOLDER
                         and secret_scope.get_secret("FIRECRAWL_API_URL") == gw_env.FIRECRAWL_GATEWAY_URL
                     )
+                if build_preloaded_skills_prompt is not None and required_skills:
+                    if reload_skills is not None:
+                        reload_skills()
+                    _prompt, loaded, missing = build_preloaded_skills_prompt(
+                        required_skills,
+                        task_id="check-runtime",
+                    )
+                    missing_skills = list(missing)
+                    skills_ok = (len(missing_skills) == 0) and all(s in loaded for s in required_skills)
             finally:
                 secret_scope.reset_secret_scope(tok)
 
@@ -1706,13 +1739,17 @@ def check_runtime(home: Path, names: list[str]) -> dict[str, object]:
             active_gw_routes_ok = all(
                 bool(r["ok"]) for r in route_results if r["provider"] in active_gw_providers
             )
-            prof_ok = any_route_ok and primary_ok and active_gw_routes_ok and (firecrawl_ok is not False)
+            routes_ok = any_route_ok and primary_ok and active_gw_routes_ok and (firecrawl_ok is not False)
+            prof_ok = routes_ok and (skills_ok is not False)
+            err_code = None if prof_ok else ("route_resolution_failed" if not routes_ok else "missing_required_skills")
             profile_results.append({
                 "name": name,
                 "ok": prof_ok,
                 "routes": route_results,
                 "firecrawl_ok": firecrawl_ok,
-                "error": None if prof_ok else "route_resolution_failed",
+                "skills_ok": skills_ok,
+                "missing_skills": missing_skills,
+                "error": err_code,
             })
     finally:
         if prev_hermes_home is None:
