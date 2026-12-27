@@ -44,7 +44,7 @@ sudo cp -a /var/lib/aitown/k3s-pre-upgrade/state-<antiga>-<timestamp>.db /var/li
 sudo rm -f /var/lib/rancher/k3s/server/db/state.db-wal /var/lib/rancher/k3s/server/db/state.db-shm
 # 2. reinstale a versão antiga com o instalador que já foi baixado e teve o checksum verificado
 sudo INSTALL_K3S_VERSION=<versao-antiga> INSTALL_K3S_SKIP_START=true /var/tmp/k3s-install.sh server \
-  --disable traefik --write-kubeconfig-mode 0640 --secrets-encryption \
+  --disable traefik --disable gateway-api-crd --write-kubeconfig-mode 0640 --secrets-encryption \
   --kube-apiserver-arg=admission-control-config-file=/etc/rancher/k3s/psa-config.yaml --node-name aitown-spoke
 sudo systemctl start k3s
 ```
@@ -138,7 +138,7 @@ O chart `victoria-metrics-k8s-stack 0.102.0` instala as regras padrão por meio 
 
 ### 7.4 K3s v1.37.4+k3s1
 
-Siga a [seção 1](#1-atualizando-o-k3s). Essa release traz o containerd `v2.3.8`; o perfil AppArmor revisado acrescenta `deny network alg,` e `deny network vsock,`.
+Siga a [seção 1](#1-atualizando-o-k3s). Essa release traz o containerd `v2.3.8`; o perfil AppArmor revisado acrescenta `deny network alg,` e `deny network vsock,`. Ela também embute o chart `gateway-api-crd` (canal standard); a role Ansible `k3s` passa `--disable gateway-api-crd` para que o Envoy Gateway mantenha a posse dos CRDs da Gateway API.
 
 ### 7.5 Assinatura offline com cosign v3.1.7
 

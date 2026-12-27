@@ -59,6 +59,7 @@
     - { path: /var/lib/aitown/backup-state, mode: "0700" }
     - { path: /var/lib/aitown/backup-staging, mode: "0700" }
     - { path: /var/lib/aitown/restore-drill, mode: "0700" }
+    - { path: /var/lib/aitown/restic-cache, mode: "0700" }
     - { path: /etc/aitown, mode: "0700" }
 
 - name: Install Spoke operations scripts
