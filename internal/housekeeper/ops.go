@@ -43,7 +43,7 @@ var (
 	opsRestartKinds      = map[string]bool{"deployments": true, "statefulsets": true}
 
 	opsKanbanActions = map[string]bool{
-		"unblock": true, "archive": true, "approve_gate": true, "promote": true, "reopen": true,
+		"unblock": true, "archive": true, "approve_gate": true, "promote": true, "reopen": true, "conclude": true,
 	}
 )
 

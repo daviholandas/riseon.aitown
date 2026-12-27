@@ -1036,7 +1036,7 @@ func hkOpsCommand() *cobra.Command {
 		Use:   "ops <cmd> [args...]",
 		Short: "Run one fixed-action Factory operation on the Hub",
 		Long: "Fixed actions of `aitown-hk-ops`: restart-hermes, restart-service <service>, " +
-			"kanban-action <board> <task-id> unblock|archive|approve_gate|promote|reopen [note], " +
+			"kanban-action <board> <task-id> unblock|archive|approve_gate|promote|reopen|conclude [note], " +
 			"kanban-switch <board>, sandbox-prune, toolchains-sync, reprobe-capabilities, " +
 			"spoke-prune-failed-pods <forge|ci|ci-build|renovate|products>, " +
 			"spoke-rollout-restart <forge|ci|monitoring|products> <deployments|statefulsets> <name>, " +

@@ -93,7 +93,7 @@ ssh <hub-tailnet-host> -t "sudo /usr/local/sbin/aitown-housekeeper-shell"
 ./bin/aitown housekeeper ops sandbox-prune
 ```
 
-`restart-service` aceita `hermes`, `sandbox-broker`, `sandbox-egress-proxy`, `hermes-egress-proxy`, `credential-gateway`, `caddy`, `vmagent`, `komodo-core` e `komodo-periphery`. `kanban-action` aceita `unblock`, `archive`, `approve_gate`, `promote` e `reopen` (devolve um card em revisão com ajustes solicitados). `ops apply-plan|apply` delegam ao aplicador abaixo.
+`restart-service` aceita `hermes`, `sandbox-broker`, `sandbox-egress-proxy`, `hermes-egress-proxy`, `credential-gateway`, `caddy`, `vmagent`, `komodo-core` e `komodo-periphery`. `kanban-action` aceita `unblock`, `archive`, `approve_gate`, `promote`, `reopen` (devolve um card em revisão com ajustes solicitados) e `conclude` (marca um cartão de defeito da factory como `done`, para a recuperação retomar os cartões que ele acompanha; exige nota de prova e nunca conclui cartões de produto). `archive` recusa cartões de defeito da factory: um defeito arquivado os deixaria órfãos. `ops apply-plan|apply` delegam ao aplicador abaixo.
 
 Após um upgrade do Hub, um terminal `hc` em execução mantém o ambiente antigo: encerre-o com `hc kill housekeeper` ou reinicie antes do próximo `shell`.
 

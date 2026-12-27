@@ -210,6 +210,11 @@ images:
     indirect: true
     via: "templates/pipelines/**"
 
+  - image: "mcr.microsoft.com/dotnet/sdk:11.0-resolute"
+    digest: "sha256:d50f6bd1a60bcc7a16eb0ea542e5663a7ddba5308a35f106c53e5c4465873831"
+    indirect: true
+    via: "templates/pipelines/**"
+
   - image: "docker.io/library/postgres:17-alpine"
     digest: "sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325"
     indirect: true

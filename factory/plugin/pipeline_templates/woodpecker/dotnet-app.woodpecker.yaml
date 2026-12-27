@@ -2,8 +2,9 @@
 # Install as `.woodpecker/ci.yaml`. The mandatory security gates live in the sibling `dotnet-app.security.woodpecker.yaml`
 # (install as `.woodpecker/security.yaml`); they are deliberately NOT part of this workflow so they keep a stable status context.
 # Default image pins the .NET 10 LTS SDK (multi-arch linux/amd64, linux/arm64, linux/arm/v7, resolved via
-# `docker buildx imagetools inspect`). Repositories targeting .NET 11 can swap to a digest-pinned
-# `mcr.microsoft.com/dotnet/sdk:11.0-resolute@sha256:<digest>`.
+# `docker buildx imagetools inspect`). Repositories targeting .NET 11 swap the step image to the approved
+# `dotnet-11` runtime of `catalog.yaml` (`factory_pipeline_template(ecosystem="catalog")`); never resolve a
+# digest outside the catalog.
 # Aspire / Testcontainers integration tests require Docker and cannot run in PSA-`restricted` `ci` step Pods;
 # filter unit tests with `--filter` or target unit test projects explicitly.
 # Full-stack .NET + Node/TypeScript repositories can add a frontend step using the pinned Node image from `node-app.woodpecker.yaml`.
