@@ -22,7 +22,9 @@ RESTIC_BIN="${AITOWN_RESTIC_BIN:-/usr/local/bin/restic}"
 STAGING="$ROOT/backup-staging"
 STATE="$ROOT/backup-state"
 TEXTFILE="$ROOT/textfile"
+export RESTIC_CACHE_DIR="${RESTIC_CACHE_DIR:-$ROOT/restic-cache}"
 mkdir -p "$STAGING" "$STATE" "$TEXTFILE"
+install -d -m 0700 "$RESTIC_CACHE_DIR"
 
 exec 9>"$STATE/k3s-backup.lock"
 flock -n 9 || { echo "another k3s backup is running" >&2; exit 0; }

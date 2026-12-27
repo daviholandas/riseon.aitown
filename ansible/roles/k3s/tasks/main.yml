@@ -33,9 +33,18 @@
   ansible.builtin.set_fact:
     k3s_installed_semver: "{{ (k3s_installed_version.stdout | default('')) | regex_search('v[0-9]+\\.[0-9]+\\.[0-9]+\\+k3s[0-9]+') | default('', true) }}"
 
+- name: Check whether K3s already disables bundled gateway-api-crd
+  ansible.builtin.command:
+    cmd: grep -q -- gateway-api-crd /etc/systemd/system/k3s.service
+  register: k3s_gateway_crd_disabled
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: k3s_installed_bin.stat.exists
+
 - name: Decide whether K3s must be installed or upgraded
   ansible.builtin.set_fact:
-    k3s_needs_install: "{{ (not k3s_installed_bin.stat.exists) or (k3s_installed_semver != k3s_version) }}"
+    k3s_needs_install: "{{ (not k3s_installed_bin.stat.exists) or (k3s_installed_semver != k3s_version) or ((k3s_gateway_crd_disabled.rc | default(1)) != 0) }}"
 
 - name: Refuse unsafe K3s version jumps (downgrades or skipped minor versions)
   ansible.builtin.assert:
@@ -132,11 +141,14 @@
     group: root
     mode: "0755"
 
+# Disable K3s v1.37's bundled gateway-api-crd chart: Envoy Gateway owns the Gateway API CRDs, and the bundled
+# standard-channel chart installs ValidatingAdmissionPolicy safe-upgrades.gateway.networking.k8s.io which blocks it.
 - name: Install, upgrade and (re)start K3s server {{ k3s_version }}
   ansible.builtin.command:
     cmd: >-
       /var/tmp/k3s-install.sh server
       --disable traefik
+      --disable gateway-api-crd
       --write-kubeconfig-mode 0640
       --secrets-encryption
       --kube-apiserver-arg=admission-control-config-file=/etc/rancher/k3s/psa-config.yaml

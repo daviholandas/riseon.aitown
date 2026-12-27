@@ -17,12 +17,13 @@ ENV_CACHE="${AITOWN_BACKUP_ENV:-/etc/aitown/backup.env}"
 RESTIC_BIN="${AITOWN_RESTIC_BIN:-/usr/local/bin/restic}"
 RESTORE="$ROOT/restore-drill"
 TEXTFILE="$ROOT/textfile"
+export RESTIC_CACHE_DIR="${RESTIC_CACHE_DIR:-$ROOT/restic-cache}"
 KEEP="${KEEP:-0}"
 read -ra TARGETS <<<"${AITOWN_DRILL_TARGETS:-k3s forgejo ci}"
 MAX_AGE=$((26 * 3600))
 MAGIC="SQLite format 3"
 mkdir -p "$TEXTFILE"
-install -d -m 0700 "$RESTORE"
+install -d -m 0700 "$RESTORE" "$RESTIC_CACHE_DIR"
 find "$RESTORE" -mindepth 1 -delete
 
 # Load KEY=VALUE credentials without evaluating them as shell. $1 = file, $2 = repository variable to use.
