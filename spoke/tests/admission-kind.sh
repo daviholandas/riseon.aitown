@@ -41,6 +41,13 @@ keep_kube_proxy_alive() {
   KEEPER_PID=$!
 }
 
+dump_kyverno_diag() {
+  echo "### kyverno diagnostics"
+  $K get imagevalidatingpolicy.policies.kyverno.io/verify-product-images -o yaml 2>&1 || true
+  $K get validatingwebhookconfiguration -o wide 2>&1 || true
+  $K -n kyverno logs -l app.kubernetes.io/component=admission-controller --tail=120 2>&1 || true
+}
+
 cleanup() {
   [[ -n "${KEEPER_PID:-}" ]] && kill "$KEEPER_PID" 2>/dev/null
   rm -rf "$WORK"
@@ -122,7 +129,10 @@ for attempt in $(seq 1 18); do
   [[ "$attempt" == "18" ]] && { cat "$WORK/apply.err"; exit 1; }
   sleep 10
 done
-$K wait imagevalidatingpolicy.policies.kyverno.io/verify-product-images --for=condition=Ready --timeout=120s >/dev/null
+if ! $K wait imagevalidatingpolicy.policies.kyverno.io/verify-product-images --for=jsonpath='{.status.conditionStatus.ready}'=true --timeout=120s >/dev/null; then
+  dump_kyverno_diag
+  exit 1
+fi
 sleep 5 # let the generated webhook configuration settle
 
 echo "### cases"
@@ -159,7 +169,7 @@ for _ in $(seq 1 30); do
   grep -q 'ivpol.validate.kyverno.svc' < <($K get validatingwebhookconfiguration kyverno-resource-validating-webhook-cfg -o json) && break
   sleep 2
 done
-grep -q 'ivpol.validate.kyverno.svc' < <($K get validatingwebhookconfiguration kyverno-resource-validating-webhook-cfg -o json) || { echo 'IVP webhook missing'; exit 1; }
+grep -q 'ivpol.validate.kyverno.svc' < <($K get validatingwebhookconfiguration kyverno-resource-validating-webhook-cfg -o json) || { echo 'IVP webhook missing'; dump_kyverno_diag; exit 1; }
 $K -n kyverno patch svc kyverno-svc --type=json -p '[{"op":"add","path":"/spec/selector/aitown-test","value":"unreachable"}]' >/dev/null
 # The apiserver keeps its HTTP/2 connection to the old Pod alive, so also delete the Pod (a crash): the replacement
 # is not selected by the Service, hence no endpoints and no webhook reachability.
@@ -174,4 +184,4 @@ pod signed-again product-demo-prod "${REG_HOST}/test/signed@${SIGNED_DIGEST}" | 
 echo "### footprint"
 $K top pod -n kyverno 2>/dev/null || echo "(metrics-server not installed in kind; see ADR-0008 for requests/limits)"
 
-if [[ ! -e "$WORK/failed" ]]; then echo "ALL ADMISSION CASES PASSED"; else echo "SOME ADMISSION CASES FAILED"; exit 1; fi
+if [[ ! -e "$WORK/failed" ]]; then echo "ALL ADMISSION CASES PASSED"; else dump_kyverno_diag; echo "SOME ADMISSION CASES FAILED"; exit 1; fi
