@@ -320,7 +320,7 @@ def test_check_runtime_with_mocked_hermes_multiplex_scope(tmp_path, monkeypatch)
         encoding="utf-8",
     )
     (home / "profiles" / "reviewer" / "config.yaml").write_text(
-        "model:\n  provider: zai\n  default: glm-5.3\n"
+        "model:\n  provider: zai\n  default: glm-5.4\n"
         "fallback_providers:\n  - provider: kilocode\n    model: qwen/qwen3.8-flash\n",
         encoding="utf-8",
     )

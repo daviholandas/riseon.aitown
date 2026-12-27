@@ -1935,7 +1935,7 @@ _AUXILIARY_SUGGESTED_ROUTES = [
     {"provider": "minimax", "model": "MiniMax-M3.1-Flash"},
     {"provider": "minimax", "model": "MiniMax-M4"},
     {"provider": "zai", "model": "glm-5.3-flash"},
-    {"provider": "zai", "model": "glm-5.3"},
+    {"provider": "zai", "model": "glm-5.4"},
     {"provider": "kilocode", "model": "qwen/qwen3.8-flash"},
     {"provider": "kilocode", "model": "xiaomi/mimo-v2.6-pro"},
     {"provider": "google-ai-ultra", "model": "gemini-3.5-flash-lite"},
