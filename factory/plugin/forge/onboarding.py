@@ -417,3 +417,194 @@ def verify_onboarding_target(repo: str, *, requester=None) -> dict:
     if os.environ.get("AITOWN_WOODPECKER_ACTIVATE_GATEWAY_URL", "").strip():
         result["woodpecker"] = activate_woodpecker_repository(repo, requester=requester)
     return result
+
+
+# ---------------------------------------------------------------- read-only import verification
+# The credential gateway answers this path itself with a repository-scoped GitHub App token (contents:read); the
+# caller sends no credential, the gateway writes nothing anywhere and no personal token is ever involved.
+SOURCE_REFS_GATEWAY_PATH = "/source-refs"
+_REF_NAME_RE = re.compile(r"[A-Za-z0-9._/@+-]{1,255}")
+_SHA_RE = re.compile(r"[0-9a-f]{40}")
+_MAX_REPORTED = 20
+_DESTINATION_PAGE = 100
+_MAX_DESTINATION_PAGES = 20
+
+# Fixed vocabulary of the verification refusals: no untrusted text is ever echoed.
+_VERIFY_REASONS = {
+    "source_denied": _REASONS["source_denied"],
+    "source_auth": "The credential gateway could not obtain GitHub App access for this repository; an operator must check the installation, permissions and gateway availability.",
+    "source_refs_failed": "The credential gateway could not read the refs of the source repository; nothing was compared.",
+    "not_configured": _REASONS["source_auth_not_configured"],
+    "unreachable": "The credential gateway import route could not be reached; nothing was compared.",
+    "unusable": "The credential gateway reported an unusable source listing; nothing was compared.",
+}
+
+
+def _usable_ref_name(value) -> bool:
+    return (
+        isinstance(value, str) and _REF_NAME_RE.fullmatch(value) and ".." not in value
+        and not value.startswith("/") and not value.endswith("/") and "//" not in value
+    )
+
+
+def _usable_sha(value) -> bool:
+    return isinstance(value, str) and _SHA_RE.fullmatch(value)
+
+
+def _source_refs(source: str, name: str, *, requester=None) -> dict:
+    """Read the branches and tags of a private GitHub source through the credential gateway (read-only)."""
+    gateway = os.environ.get("AITOWN_FORGEJO_IMPORT_GATEWAY_URL", "").strip().rstrip("/")
+    if gateway != IMPORT_GATEWAY_URL:
+        raise ValueError(_VERIFY_REASONS["not_configured"])
+    try:
+        status, body = (requester or http_json)(
+            "POST", f"{gateway}{SOURCE_REFS_GATEWAY_PATH}", {},
+            payload={"clone_addr": source, "repo_name": name}, timeout=60, follow_redirects=False,
+        )
+    except TimeoutError:
+        raise ValueError(_VERIFY_REASONS["unreachable"]) from None
+    except (ForgeError, HTTPException, OSError, ValueError):
+        raise ValueError(_VERIFY_REASONS["unreachable"]) from None
+    code = body.get("code") if isinstance(body, dict) else None
+    if status == 403 and code == "source_denied":
+        raise ValueError(_VERIFY_REASONS["source_denied"])
+    if status == 502 and code == "source_auth":
+        raise ValueError(_VERIFY_REASONS["source_auth"])
+    if status in (501, 503):
+        raise ValueError(_VERIFY_REASONS["not_configured"])
+    if status != 200 or not isinstance(body, dict):
+        raise ValueError(_VERIFY_REASONS["source_refs_failed"])
+    default_branch = body.get("default_branch")
+    rows_branches, rows_tags = body.get("branches"), body.get("tags")
+    if not _usable_ref_name(default_branch) or not isinstance(rows_branches, list) or not isinstance(rows_tags, list):
+        raise ValueError(_VERIFY_REASONS["unusable"])
+    branches: dict[str, dict] = {}
+    for row in rows_branches:
+        if not isinstance(row, dict) or not _usable_ref_name(row.get("name")) or not _usable_sha(row.get("sha")):
+            raise ValueError(_VERIFY_REASONS["unusable"])
+        branches[row["name"]] = {"sha": row["sha"], "protected": row.get("protected") is True}
+    tags: dict[str, dict] = {}
+    for row in rows_tags:
+        if not isinstance(row, dict) or not _usable_ref_name(row.get("name")) or not _usable_sha(row.get("sha")):
+            raise ValueError(_VERIFY_REASONS["unusable"])
+        tags[row["name"]] = {"sha": row["sha"], "protected": False}
+    return {
+        "default_branch": default_branch,
+        "private": body.get("private") is True,
+        "branches": branches,
+        "tags": tags,
+        "truncated": body.get("truncated") is True,
+    }
+
+
+def _destination_listing(client: "_ForgejoClient", path: str) -> tuple[dict[str, dict], bool]:
+    """Read one paginated Forgejo ref listing; a listing that keeps growing past the bound is reported truncated."""
+    out: dict[str, dict] = {}
+    for page in range(1, _MAX_DESTINATION_PAGES + 1):
+        status, rows = client._api("GET", f"{path}?page={page}&limit={_DESTINATION_PAGE}")
+        if status != 200 or not isinstance(rows, list):
+            raise client._failure("read the refs of", _classify(status, rows), status)
+        added = 0
+        for row in rows:
+            if not isinstance(row, dict):
+                raise ValueError("Forgejo returned an unusable ref listing; nothing was compared.")
+            name = row.get("name")
+            commit = row.get("commit") if isinstance(row.get("commit"), dict) else {}
+            sha = commit.get("id") if isinstance(commit.get("id"), str) else commit.get("sha")
+            if not _usable_ref_name(name) or not _usable_sha(sha):
+                raise ValueError("Forgejo returned an unusable ref listing; nothing was compared.")
+            if name in out:
+                continue
+            out[name] = {"sha": sha, "protected": row.get("protected") is True}
+            added += 1
+        if len(rows) < _DESTINATION_PAGE or added == 0:
+            return out, False
+    return out, True
+
+
+def _compare_refs(source: dict[str, dict], destination: dict[str, dict]) -> dict:
+    missing = sorted(name for name in source if name not in destination)
+    different = sorted(name for name in source if name in destination and destination[name]["sha"] != source[name]["sha"])
+    extra = sorted(name for name in destination if name not in source)
+    return {
+        "source": len(source),
+        "destination": len(destination),
+        "missing_in_destination": missing[:_MAX_REPORTED],
+        "different_sha": different[:_MAX_REPORTED],
+        "only_in_destination": extra[:_MAX_REPORTED],
+        "missing_in_destination_count": len(missing),
+        "different_sha_count": len(different),
+        "only_in_destination_count": len(extra),
+    }
+
+
+def verify_import_equivalence(source: str, repo: str, *, requester=None) -> dict:
+    """Read-only proof of a private import: compare the refs of the GitHub source with the Forgejo destination.
+
+    The source side is read by the credential gateway with the GitHub App installation token (no personal token,
+    no ``gh``, no anonymous clone); the destination side is read with the per-role Lead read token. Nothing is
+    written, deleted, reimported or protected here, and no gate is bypassed: the report is evidence only.
+    Returns the sanitized comparison, or raises ``ValueError`` (``PermissionError`` for non-leads).
+    """
+    if current_role() != LEAD:
+        raise PermissionError("Import verification is restricted to the Architect Lead.")
+    repo = str(repo or "").strip()
+    base = os.environ.get("AITOWN_FORGEJO_URL", "").strip().rstrip("/")
+    if not valid_repo(repo) or repo.count("/") != 1 or not base.startswith("https://"):
+        raise ValueError("Use an existing owner/repo and configure AITOWN_FORGEJO_URL before verifying an import.")
+    source_url, name = _source_url(str(source or "").strip(), {"github.com"})
+    lead, _ = resolve_forgejo_token(LEAD)
+    if not lead:
+        raise ValueError("Configure the architect-lead Forgejo token before verifying an import.")
+
+    src = _source_refs(source_url, name, requester=requester)
+    client = _ForgejoClient(repo, base, lead, requester)
+    try:
+        status, metadata = client._api("GET", f"/repos/{repo}")
+    except _Transport as exc:
+        raise client._failure("read", exc.code) from None
+    if status != 200 or not isinstance(metadata, dict):
+        raise client._failure("read", _classify(status, metadata), status)
+    dest_default = metadata.get("default_branch")
+    if not _usable_ref_name(dest_default):
+        raise ValueError(f"{repo} has no usable default branch; nothing was compared.")
+    try:
+        dest_branches, branches_truncated = _destination_listing(client, f"/repos/{repo}/branches")
+        dest_tags, tags_truncated = _destination_listing(client, f"/repos/{repo}/tags")
+    except _Transport as exc:
+        raise client._failure("read the refs of", exc.code) from None
+
+    branches = _compare_refs(src["branches"], dest_branches)
+    tags = _compare_refs(src["tags"], dest_tags)
+    source_default = src["branches"].get(src["default_branch"], {}).get("sha", "")
+    destination_default = dest_branches.get(dest_default, {}).get("sha", "")
+    default_match = bool(source_default) and source_default == destination_default
+    truncated = src["truncated"] or branches_truncated or tags_truncated
+    equivalent = (
+        default_match
+        and not truncated
+        and branches["missing_in_destination_count"] == 0
+        and branches["different_sha_count"] == 0
+        and branches["only_in_destination_count"] == 0
+        and tags["missing_in_destination_count"] == 0
+        and tags["different_sha_count"] == 0
+        and tags["only_in_destination_count"] == 0
+    )
+    return {
+        "source": source_url.removesuffix(".git"),
+        "destination": repo,
+        "url": f"{base}/{repo}",
+        "source_private": src["private"],
+        "destination_private": metadata.get("private") is True,
+        "source_default_branch": src["default_branch"],
+        "destination_default_branch": dest_default,
+        "source_default_sha": source_default,
+        "destination_default_sha": destination_default,
+        "default_branch_match": default_match,
+        "source_default_branch_protected": src["branches"].get(src["default_branch"], {}).get("protected", False),
+        "destination_default_branch_protected": dest_branches.get(dest_default, {}).get("protected", False),
+        "branches": branches,
+        "tags": tags,
+        "truncated": truncated,
+        "equivalent": equivalent,
+    }

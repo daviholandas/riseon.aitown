@@ -18,5 +18,6 @@ provides_tools:
   - factory_launch_workflow
   - factory_migrate_repository
   - factory_github_integration
+  - factory_verify_import
 provides_hooks:
   - pre_tool_call

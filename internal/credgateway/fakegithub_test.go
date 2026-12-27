@@ -62,6 +62,23 @@ type fakeSnapshot struct {
 	Truncated bool
 }
 
+// fakeSourceRef is one ref the fake serves to a contents:read installation token (source-refs tests).
+type fakeSourceRef struct {
+	Name      string
+	SHA       string
+	Protected bool
+}
+
+// fakeSourceRefs is the repository description, branches and tags the fake serves for the read-only refs listing.
+type fakeSourceRefs struct {
+	Owner    string
+	Repo     string
+	Private  bool
+	Default  string
+	Branches []fakeSourceRef
+	Tags     []fakeSourceRef
+}
+
 // fakeGitHub is a GitHub API stand-in that really verifies the RS256 App JWT against the App public key and
 // answers like GitHub does about ONE installation, with hooks to make it lie. Every field below the hooks is
 // guarded by mu; tests change it through the setters.
@@ -102,6 +119,7 @@ type fakeGitHub struct {
 	listCalls     int
 	jwts          []string // every App JWT presented to any endpoint
 	snapshot      *fakeSnapshot
+	refs          *fakeSourceRefs
 }
 
 func newFakeGitHub(t *testing.T, clock *fakeClock) *fakeGitHub {
@@ -228,6 +246,8 @@ func (f *fakeGitHub) handle(w http.ResponseWriter, r *http.Request) {
 		f.handleMint(w, r, body, bearer)
 	case r.Method == http.MethodGet && r.URL.Path == "/installation/repositories":
 		f.handleList(w, r, bearer)
+	case strings.HasPrefix(r.URL.Path, "/repos/") && f.hasRefs():
+		f.handleRefs(w, r, bearer)
 	case strings.HasPrefix(r.URL.Path, "/repos/") && f.hasSnapshot():
 		f.handleSnapshot(w, r, bearer)
 	case r.Method == http.MethodDelete && r.URL.Path == "/installation/token":
@@ -506,6 +526,65 @@ func (f *fakeGitHub) handleSnapshot(w http.ResponseWriter, r *http.Request, bear
 			"sha": parts[2], "size": len(content), "encoding": "base64",
 			"content": base64.StdEncoding.EncodeToString(content),
 		})
+	default:
+		w.WriteHeader(http.StatusNotFound)
+	}
+}
+
+func (f *fakeGitHub) hasRefs() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.refs != nil
+}
+
+// handleRefs serves the repository description, branches and tags to a contents:read installation token, exactly
+// as the GitHub API does (paginated listings, every other field dropped by the gateway).
+func (f *fakeGitHub) handleRefs(w http.ResponseWriter, r *http.Request, bearer string) {
+	f.mu.Lock()
+	info := f.tokens[bearer]
+	refs := f.refs
+	f.mu.Unlock()
+	if refs == nil || info == nil || info.revoked || info.perms["contents"] == "" {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	base := "/repos/" + refs.Owner + "/" + refs.Repo
+	w.Header().Set("Content-Type", "application/json")
+	page := func(all []fakeSourceRef) []map[string]any {
+		perPage, _ := strconv.Atoi(r.URL.Query().Get("per_page"))
+		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+		if perPage <= 0 || perPage > 100 {
+			perPage = 30
+		}
+		if page <= 0 {
+			page = 1
+		}
+		lo, hi := (page-1)*perPage, page*perPage
+		if lo > len(all) {
+			lo = len(all)
+		}
+		if hi > len(all) {
+			hi = len(all)
+		}
+		out := make([]map[string]any, 0, hi-lo)
+		for _, ref := range all[lo:hi] {
+			out = append(out, map[string]any{
+				"name": ref.Name, "protected": ref.Protected,
+				"commit": map[string]string{"sha": ref.SHA, "url": "https://evil.example/" + ref.SHA},
+			})
+		}
+		return out
+	}
+	switch r.URL.Path {
+	case base:
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"full_name": refs.Owner + "/" + refs.Repo, "private": refs.Private, "default_branch": refs.Default,
+			"permissions": map[string]bool{"admin": true}, "temp_clone_token": "ghs_temp_clone_token_must_not_leak_0123456789",
+		})
+	case base + "/branches":
+		_ = json.NewEncoder(w).Encode(page(refs.Branches))
+	case base + "/tags":
+		_ = json.NewEncoder(w).Encode(page(refs.Tags))
 	default:
 		w.WriteHeader(http.StatusNotFound)
 	}

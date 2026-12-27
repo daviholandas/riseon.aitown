@@ -174,6 +174,8 @@ def register(ctx):
                       handler=tools.factory_migrate_repository, check_fn=tools.is_lead_profile, emoji="📥")
     ctx.register_tool(name="factory_github_integration", toolset=TOOLSET, schema=schemas.FACTORY_GITHUB_INTEGRATION,
                       handler=tools.factory_github_integration, check_fn=tools.is_lead_profile, emoji="🔗")
+    ctx.register_tool(name="factory_verify_import", toolset=TOOLSET, schema=schemas.FACTORY_VERIFY_IMPORT,
+                      handler=tools.factory_verify_import, check_fn=tools.is_lead_profile, emoji="🔍")
     ctx.register_tool(name="factory_launch_workflow", toolset=TOOLSET, schema=schemas.FACTORY_LAUNCH_WORKFLOW,
                       handler=tools.factory_launch_workflow, check_fn=tools.is_lead_profile, emoji="🏭")
     if hasattr(ctx, "register_command"):

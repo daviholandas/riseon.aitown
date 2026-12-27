@@ -16,7 +16,8 @@ import (
 )
 
 // MigrationPath is the only Forgejo endpoint a migration route proxies. A migration route also answers
-// SnapshotPath (POST), IntegrationPath (GET) and RefreshPath (POST) itself (see snapshot.go and integration.go).
+// SnapshotPath (POST), SourceRefsPath (POST), IntegrationPath (GET) and RefreshPath (POST) itself (see
+// snapshot.go, sourcerefs.go and integration.go).
 const MigrationPath = "/api/v1/repos/migrate"
 
 // migrationMaxBody bounds the JSON a caller may send to a migration route.
@@ -41,11 +42,13 @@ const MigrationSourceDeniedCode = "source_denied"
 // For an authorised repository it mints a GitHub App installation token scoped to exactly that repository (by id)
 // with contents:read and injects it as the clone password into the Forgejo request body. The key, the JWT and the
 // installation token never reach the caller (ADR-0010), and there is no personal-access-token alternative.
-// The route also serves GET IntegrationPath and POST RefreshPath: the sanitised App status and repository catalog.
+// The route also serves GET IntegrationPath and POST RefreshPath (the sanitised App status and repository
+// catalog) and POST SourceRefsPath (the sanitised, read-only refs of one authorised source repository).
 //
 // A route with a Migration block is constrained at load time and the constraints cannot be loosened by other
-// settings: inject must be `token`, only methods GET and POST on exactly MigrationPath, IntegrationPath and
-// RefreshPath, no provenance, direct_oauth, query_params, hosts or ca_env, an upstream without a path, and none
+// settings: inject must be `token`, only methods GET and POST on exactly MigrationPath, SnapshotPath,
+// SourceRefsPath, IntegrationPath and RefreshPath, no provenance, direct_oauth, query_params, hosts or ca_env, an
+// upstream without a path, and none
 // of its environment variables may be referenced by another route.
 type Migration struct {
 	// GitHubApp names the variables of the GitHub App whose installation tokens authorise the clones.
@@ -147,7 +150,7 @@ func (r *Route) validateMigrationStatic() error {
 
 var (
 	migrationMethods = []string{http.MethodGet, http.MethodPost}
-	migrationPaths   = []string{MigrationPath, SnapshotPath, IntegrationPath, RefreshPath}
+	migrationPaths   = []string{MigrationPath, SnapshotPath, SourceRefsPath, IntegrationPath, RefreshPath}
 )
 
 // sameSet reports whether got holds exactly the elements of want (any order, no duplicates, no extras).

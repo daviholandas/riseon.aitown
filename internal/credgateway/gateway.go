@@ -266,6 +266,14 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			g.serveSnapshot(w, r, start, route, rest) // answered here, never proxied
 			return
+		case SourceRefsPath:
+			if r.Method != http.MethodPost {
+				w.Header().Set("Allow", http.MethodPost)
+				g.reject(w, r, start, name, http.StatusMethodNotAllowed, "method not allowed")
+				return
+			}
+			g.serveSourceRefs(w, r, start, route, rest) // answered here, never proxied
+			return
 		default: // MigrationPath is the only other path; each path has exactly one method
 			if r.Method != http.MethodPost {
 				w.Header().Set("Allow", http.MethodPost)

@@ -24,7 +24,7 @@ try:
     from . import instruction_guard as ig
     from . import pipeline_templates as pt
     from . import project_contract as pc
-    from .forge.onboarding import ForgejoOnboarding, verify_onboarding_target
+    from .forge.onboarding import ForgejoOnboarding, verify_import_equivalence, verify_onboarding_target
     from .forge.snapshot import ForgejoSnapshotImport
     from .guards import redact
     from .policy import engine as policy_engine
@@ -41,7 +41,7 @@ except ImportError:  # loaded outside package context (control_panel.py imported
     import instruction_guard as ig  # type: ignore
     import pipeline_templates as pt  # type: ignore
     import project_contract as pc  # type: ignore
-    from forge.onboarding import ForgejoOnboarding, verify_onboarding_target  # type: ignore
+    from forge.onboarding import ForgejoOnboarding, verify_import_equivalence, verify_onboarding_target  # type: ignore
     from forge.snapshot import ForgejoSnapshotImport  # type: ignore
     from guards import redact  # type: ignore
     from policy import engine as policy_engine  # type: ignore
@@ -64,7 +64,7 @@ __all__ = [
     "GOAL_UPDATE_START", "GOAL_UPDATE_END", "sync_goal_directive_in_body", "transition_card",
     "specify_card", "QUEUE_COLUMNS", "enrich_task_queue_state", "get_queue", "get_card_detail",
     "alert_parked_queue_cards", "get_executor_capabilities", "inspect_project_contract",
-    "prepare_project_workspace", "migrate_repository", "launch_workflow", "launch_post_onboarding_followup", "DEVSECOPS_TRACKS", "DEVSECOPS_STAGES",
+    "prepare_project_workspace", "migrate_repository", "verify_import_equivalence", "launch_workflow", "launch_post_onboarding_followup", "DEVSECOPS_TRACKS", "DEVSECOPS_STAGES",
     "MESO_CI_FIX_MAX", "MESO_REVIEW_ROUNDS_MAX", "_meso_state_of", "card_devsecops_state",
     "with_devsecops_state", "summarize_devsecops_loops",
 ]

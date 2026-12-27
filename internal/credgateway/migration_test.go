@@ -434,8 +434,9 @@ func TestMigrationConfigRules(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := cfg.Routes[0]
-	if len(r.methods) != 2 || !r.methods[http.MethodPost] || !r.methods[http.MethodGet] || len(r.paths) != 4 ||
-		!r.paths[MigrationPath] || !r.paths[SnapshotPath] || !r.paths[IntegrationPath] || !r.paths[RefreshPath] || !r.Enabled() {
+	if len(r.methods) != 2 || !r.methods[http.MethodPost] || !r.methods[http.MethodGet] || len(r.paths) != 5 ||
+		!r.paths[MigrationPath] || !r.paths[SnapshotPath] || !r.paths[SourceRefsPath] || !r.paths[IntegrationPath] ||
+		!r.paths[RefreshPath] || !r.Enabled() {
 		t.Fatalf("methods %v paths %v", r.methods, r.paths)
 	}
 	// Five variables: the importer credential, the three GitHub App values and the Forgejo organization. There is
@@ -451,9 +452,9 @@ func TestMigrationConfigRules(t *testing.T) {
 	// The explicit table (any order) is accepted and normalised to exactly the same route.
 	explicit := migrationRoute()
 	explicit.Methods = []string{http.MethodPost, http.MethodGet}
-	explicit.Paths = []string{RefreshPath, MigrationPath, SnapshotPath, IntegrationPath}
+	explicit.Paths = []string{RefreshPath, MigrationPath, SnapshotPath, SourceRefsPath, IntegrationPath}
 	ecfg := &Config{Routes: []Route{explicit}}
-	if err := ecfg.Resolve(env); err != nil || len(ecfg.Routes[0].paths) != 4 || len(ecfg.Routes[0].methods) != 2 {
+	if err := ecfg.Resolve(env); err != nil || len(ecfg.Routes[0].paths) != 5 || len(ecfg.Routes[0].methods) != 2 {
 		t.Fatalf("explicit table: %v", err)
 	}
 }
@@ -545,7 +546,7 @@ routes:
     inject: token
     tailnet: true
     methods: [GET, POST]
-    paths: [/api/v1/repos/migrate, /api/v1/repos/snapshot, /integration, /refresh]
+    paths: [/api/v1/repos/migrate, /api/v1/repos/snapshot, /source-refs, /integration, /refresh]
     migration:
       github_app:
         app_id_env: AITOWN_IMPORT_GITHUB_APP_ID

@@ -119,6 +119,22 @@ FACTORY_GITHUB_INTEGRATION = {
 }
 
 
+FACTORY_VERIFY_IMPORT = {
+    "name": "factory_verify_import",
+    "description": (
+        "Read-only proof of a private GitHub import: the credential gateway reads the branches and tags of the source "
+        "with the App installation token, the destination is read with the Lead Forgejo token, and the tool reports "
+        "whether every ref matches (default branch head SHA, branches, tags). Use it to answer 'is the destination "
+        "equivalent to its private source?' without a personal token, without gh and without reimporting anything. "
+        "It writes nothing, deletes nothing, protects nothing and bypasses no gate; never supply credentials."
+    ),
+    "parameters": {"type": "object", "properties": {
+        "source_url": {"type": "string", "description": "Canonical https://github.com/owner/repo source of the import, without credentials."},
+        "repo": _REPO},
+        "required": ["source_url", "repo"], "additionalProperties": False},
+}
+
+
 FACTORY_MIGRATE_REPOSITORY = {
     "name": "factory_migrate_repository",
     "description": (

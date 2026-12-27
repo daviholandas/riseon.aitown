@@ -204,6 +204,17 @@ def factory_github_integration(args: dict, **kwargs) -> str:
         return _err("GitHub integration is unavailable.")
 
 
+def factory_verify_import(args: dict, **kwargs) -> str:
+    try:
+        if not is_lead_profile():
+            return _err("operação restrita ao architect-lead")
+        if set(args) - {"source_url", "repo"}:
+            return _err("Supply only source_url and repo; never supply credentials or a token.")
+        return _ok(cp.verify_import_equivalence(str(args.get("source_url") or ""), str(args.get("repo") or "")))
+    except Exception as exc:
+        return _err(exc)
+
+
 def factory_migrate_repository(args: dict, **kwargs) -> str:
     try:
         if not is_lead_profile():
