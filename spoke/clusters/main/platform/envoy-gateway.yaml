@@ -12,9 +12,13 @@ spec:
     # OCI chart: Argo CD expects a scheme-less repoURL (an `oci://` prefix makes it probe an HTTP Helm repo).
     repoURL: docker.io/envoyproxy
     chart: gateway-helm
-    targetRevision: v1.4.0
+    targetRevision: v1.10.1
     helm:
       valuesObject:
+        crds:
+          gatewayAPI:
+            safeUpgradePolicy:
+              enabled: false
         deployment:
           envoyGateway:
             resources:

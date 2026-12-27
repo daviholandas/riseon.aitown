@@ -1,4 +1,6 @@
 ---
+# This CronJob serves the Forgejo product repositories only. `riseon.aitown` on GitHub is managed by the Mend
+# Renovate GitHub App: no write PAT on the Spoke, and the App has native `workflows: write`.
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
@@ -9,15 +11,16 @@ spec:
   source:
     repoURL: https://docs.renovatebot.com/helm-charts
     chart: renovate
-    targetRevision: 47.13.5
+    targetRevision: 47.48.3
     helm:
       valuesObject:
         # Same release as the chart's appVersion, pinned by digest (security/images.lock.yaml).
         image:
-          tag: 45.15.6@sha256:6841a6aee9f1ea1a4e63c5464dba9777160dc6e7d1084d3dab65057a4ac593e7
+          # renovate: datasource=docker depName=ghcr.io/renovatebot/renovate
+          tag: 45.54.6@sha256:44438e260bfb273a4cadea167296ab6fb58c0ce9803c11bd908332c1791a3edd
         automountServiceAccountToken: false
         cronjob:
-          schedule: "0 3 * * 1"
+          schedule: "0 3,15 * * *"
           concurrencyPolicy: Forbid
           failedJobsHistoryLimit: 1
           successfulJobsHistoryLimit: 2
@@ -52,7 +55,19 @@ spec:
               "endpoint": "http://forgejo-http.forge.svc.cluster.local:3000/api/v1",
               "gitUrl": "endpoint",
               "gitAuthor": "Renovate Bot <renovate-bot@bots.internal>",
-              "autodiscover": true
+              "autodiscover": true,
+              "osvVulnerabilityAlerts": true,
+              "prConcurrentLimit": 10,
+              "prHourlyLimit": 4,
+              "onboardingConfig": {
+                "extends": ["config:recommended"],
+                "osvVulnerabilityAlerts": true,
+                "vulnerabilityAlerts": {
+                  "enabled": true,
+                  "labels": ["security"],
+                  "schedule": ["at any time"]
+                }
+              }
             }
         resources:
           requests:

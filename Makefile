@@ -1,4 +1,4 @@
-.PHONY: e2e-hub e2e-spoke preflight validate cli-build cli-test cli-install broker-build egress-proxy-build credential-gateway-build factory-test factory-eval factory-eval-live test security-static lockdown-ssh bootstrap-vps-tools setup-hub-plan setup-hub setup-spoke-plan setup-spoke secrets-apply smoke provision host-key-trust hub-toolchains-sync hub-images-build hub-images-verify hub-images-pull security-scan factory-lock-check hermes-lock plugins-pin hub-env-sync backup-restore-drill
+.PHONY: e2e-hub e2e-spoke preflight validate cli-build cli-test cli-install broker-build egress-proxy-build credential-gateway-build factory-test factory-eval factory-eval-live test security-static lockdown-ssh bootstrap-vps-tools setup-hub-plan setup-hub setup-spoke-plan setup-spoke secrets-apply smoke provision host-key-trust hub-toolchains-sync hub-images-build hub-images-verify hub-images-pull security-scan factory-lock-check hermes-lock plugins-pin hub-env-sync backup-restore-drill freshness
 
 SHELL := /bin/bash
 
@@ -181,6 +181,10 @@ hermes-lock:
 # Renovate bumps a plugin's version). PLUGINS_PIN_ARGS=--check only reports.
 plugins-pin:
 	@python3 factory/scripts/pin_plugins.py $(PLUGINS_PIN_ARGS)
+
+# Report pins that lag behind their latest upstream release (security/freshness-exemptions.yaml lists the accepted ones).
+freshness:
+	@if [ -x factory/.venv/bin/python ]; then factory/.venv/bin/python scripts/check-freshness.py; else python3 scripts/check-freshness.py; fi
 
 # ---------------------------------------------------------------------------
 # Day-2 operations (docs/en/runbooks/recovery.md, docs/en/runbooks/upgrades.md)

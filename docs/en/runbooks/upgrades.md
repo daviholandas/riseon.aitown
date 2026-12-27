@@ -90,3 +90,12 @@ The Hub runs the latest Hermes release and the latest plugin refs; Renovate open
 4. **New extras:** if a release moves a provider, platform or tool the factory uses into an optional extra, add it to `extras` in `hub/images/hermes/lock.sh` and re-run `make hermes-lock`; otherwise it fails at runtime because Hermes cannot install it.
 
 Rollback: revert the PR, rebuild (or re-pin the previous `AITOWN_HERMES_DIGEST`) and run `aitown factory sync` again; state in `hermes-home` is restored from the Hub backup only if a release migrated it ([recovery runbook](recovery.md#61-restoring-the-hub)).
+
+## 6. Dependency updates and freshness
+
+Two Renovate instances with separate scopes propose updates, and a freshness check catches what neither proposed.
+
+- **Mend Renovate GitHub App** manages `riseon.aitown` with `renovate.json`: a daily schedule, plus immediate security updates from `osvVulnerabilityAlerts` and `vulnerabilityAlerts`. No GitHub write PAT lives on the Spoke, and the App has native `workflows: write` for workflow pins.
+- **Spoke Renovate CronJob** (`spoke/clusters/main/platform/renovate.yaml`) runs twice a day (`0 3,15 * * *`) strictly for the product repositories on Forgejo, with `osvVulnerabilityAlerts` and an `onboardingConfig` that gives each new repository the same security defaults.
+- **Freshness check:** `make freshness` prints every pin next to its newest upstream release. The daily workflow `.github/workflows/freshness.yml` runs `scripts/check-freshness.py --strict`, which fails on a lagging pin or an expired exemption. Set `GH_TOKEN` to avoid the anonymous GitHub API rate limit.
+- **Exemptions:** `security/freshness-exemptions.yaml` lists the deliberate holds (today the breaking "Wave 2" upgrades: Kyverno, victoria-metrics-k8s-stack and Forgejo). Each entry needs `pin`, `reason` and `expired_at`; after that date it stops exempting the pin, so either upgrade or re-justify it.
