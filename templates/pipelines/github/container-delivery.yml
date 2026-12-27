@@ -67,7 +67,7 @@ jobs:
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         if: github.event_name != 'pull_request'
         with:
-          cosign-release: v2.5.3
+          cosign-release: v3.1.7
 
       - name: sign-attest-verify
         if: github.event_name != 'pull_request'

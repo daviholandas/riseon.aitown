@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Proves the signed-image admission design (ADR-0008) on a throwaway kind cluster (Kubernetes v1.36, same minor as K3s):
+# Proves the signed-image admission design (ADR-0008) on a throwaway kind cluster (Kubernetes v1.37):
 #   - a signed digest from the platform registry is ADMITTED in a product namespace;
 #   - an unsigned digest, a tag-only reference (even of a signed image) and an image from another registry are REJECTED;
 #   - a Deployment with an unsigned image is rejected too (policy autogen);
@@ -14,16 +14,15 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 CLUSTER="${KIND_CLUSTER_NAME:-aitown-admission}"
-NODE_IMAGE="${KIND_NODE_IMAGE:-kindest/node:v1.36.4}"
+NODE_IMAGE="${KIND_NODE_IMAGE:-kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5}"
 REGISTRY_IMAGE="registry:3@sha256:82f6ff4a7f982960c8aa51617fea3aabc485df6e55cce80d22deb1de36f1bc3c"
-COSIGN_IMAGE="gcr.io/projectsigstore/cosign@sha256:f1946d0f30fc8e3777b02f2201e02efdba9fe38f4918162f937052fac98e083f" # v2.5.3
+COSIGN_IMAGE="gcr.io/projectsigstore/cosign@sha256:14c59b6bf8c81a92558aef3628978860e0ca4997797cff8d1bb363d61266134d" # v3.1.7
 REG_NAME="${CLUSTER}-registry"
 REG_HOST="${REG_NAME}:5000"
 KEEP=0
 [[ "${1:-}" == "--keep" ]] && KEEP=1
 K="kubectl --context kind-${CLUSTER}"
 WORK="$(mktemp -d)"
-FAILED=0
 
 # Hosts with a low fs.inotify.max_user_instances (several kind clusters at once) crash-loop kube-proxy with
 # "too many open files": retry until it stays up, so a transient shortage does not fail the test spuriously.
@@ -37,7 +36,7 @@ ensure_kube_proxy() {
 # ...and keep restarting it during the run if the shortage comes back (killed by the cleanup trap).
 keep_kube_proxy_alive() {
   ( while sleep 10; do
-      $K -n kube-system get pod -l k8s-app=kube-proxy --no-headers 2>/dev/null | grep -Eq 'Error|CrashLoopBackOff' && $K -n kube-system delete pod -l k8s-app=kube-proxy >/dev/null 2>&1
+      grep -Eq 'Error|CrashLoopBackOff' < <($K -n kube-system get pod -l k8s-app=kube-proxy --no-headers 2>/dev/null) && $K -n kube-system delete pod -l k8s-app=kube-proxy >/dev/null 2>&1
     done ) &
   KEEPER_PID=$!
 }
@@ -58,7 +57,7 @@ expect() { # description, expected (admit|reject), manifest on stdin
     echo "PASS  $desc ($want)"
     if [[ "$want" == "reject" ]]; then echo "        $(echo "$out" | tr '\n' ' ' | cut -c1-230)"; fi
   else
-    echo "FAIL  $desc: expected $want, got rc=$rc"; echo "$out" | sed 's/^/        /'
+    echo "FAIL  $desc: expected $want, got rc=$rc"; printf '        %s\n' "${out//$'\n'/$'\n        '}"
     touch "$WORK/failed"   # expect runs in a pipeline subshell: a variable would be lost
   fi
   return 0
@@ -101,7 +100,7 @@ docker push -q "localhost:${REG_PORT}/test/unsigned:v1" >/dev/null
 digest_of() { docker inspect --format '{{index .RepoDigests 0}}' "localhost:${REG_PORT}/test/$1:v1" | sed 's/.*@//'; }
 SIGNED_DIGEST="$(digest_of signed)"
 UNSIGNED_DIGEST="$(digest_of unsigned)"
-cosign sign --yes --key cosign.key --allow-http-registry --tlog-upload=false "${REG_HOST}/test/signed@${SIGNED_DIGEST}" >/dev/null
+cosign sign --yes --key cosign.key --allow-http-registry --use-signing-config=false --new-bundle-format=false --tlog-upload=false "${REG_HOST}/test/signed@${SIGNED_DIGEST}" >/dev/null
 echo "signed=${SIGNED_DIGEST} unsigned=${UNSIGNED_DIGEST}"
 
 echo "### setup: namespaces, public key Secret, Kyverno (values from platform/kyverno.yaml) and the real policy"
@@ -112,7 +111,8 @@ $K create secret generic cosign-public-key -n kyverno --from-file=cosign.pub="$W
 awk '/valuesObject:/{f=1;next} /^  destination:/{f=0} f' "$ROOT_DIR/spoke/clusters/main/platform/kyverno.yaml" | sed 's/^        //' | sed '/^---/,$d' > "$WORK/kyverno-values.yaml"
 helm repo add kyverno https://kyverno.github.io/kyverno/ >/dev/null 2>&1 || true
 helm repo update kyverno >/dev/null
-helm upgrade --install kyverno kyverno/kyverno --version 3.9.2 -n kyverno --kube-context "kind-${CLUSTER}" \
+KYVERNO_VERSION="$(awk '/targetRevision:/ {print $2; exit}' "$ROOT_DIR/spoke/clusters/main/platform/kyverno.yaml")"
+helm upgrade --install kyverno kyverno/kyverno --version "$KYVERNO_VERSION" -n kyverno --kube-context "kind-${CLUSTER}" \
   -f "$WORK/kyverno-values.yaml" --set admissionController.container.extraArgs.allowInsecureRegistry=true --wait --timeout 300s >/dev/null
 sed "s#registry.internal.example.com#${REG_HOST}#g" \
   "$ROOT_DIR/spoke/admission/image-policy.yaml" > "$WORK/policy.yaml"
@@ -122,7 +122,7 @@ for attempt in $(seq 1 18); do
   [[ "$attempt" == "18" ]] && { cat "$WORK/apply.err"; exit 1; }
   sleep 10
 done
-$K wait clusterpolicy/verify-product-images --for=condition=Ready --timeout=120s >/dev/null
+$K wait imagevalidatingpolicy.policies.kyverno.io/verify-product-images --for=condition=Ready --timeout=120s >/dev/null
 sleep 5 # let the generated webhook configuration settle
 
 echo "### cases"
@@ -155,8 +155,11 @@ echo "### fail closed: Kyverno unreachable (webhooks registered, no endpoints)"
 # Scaling the Deployment to 0 is NOT a valid simulation: Kyverno deletes its own webhook configurations on graceful
 # shutdown, which fails open. A crash or network partition leaves them in place, so empty the Service endpoints instead.
 $K -n kyverno wait --for=condition=Ready pod -l app.kubernetes.io/component=admission-controller --timeout=180s >/dev/null
-for _ in $(seq 1 30); do $K get validatingwebhookconfiguration kyverno-resource-validating-webhook-cfg >/dev/null 2>&1 && break; sleep 2; done
-ORIG_SELECTOR="$($K -n kyverno get svc kyverno-svc -o jsonpath='{.spec.selector}')"
+for _ in $(seq 1 30); do
+  grep -q 'ivpol.validate.kyverno.svc' < <($K get validatingwebhookconfiguration kyverno-resource-validating-webhook-cfg -o json) && break
+  sleep 2
+done
+grep -q 'ivpol.validate.kyverno.svc' < <($K get validatingwebhookconfiguration kyverno-resource-validating-webhook-cfg -o json) || { echo 'IVP webhook missing'; exit 1; }
 $K -n kyverno patch svc kyverno-svc --type=json -p '[{"op":"add","path":"/spec/selector/aitown-test","value":"unreachable"}]' >/dev/null
 # The apiserver keeps its HTTP/2 connection to the old Pod alive, so also delete the Pod (a crash): the replacement
 # is not selected by the Service, hence no endpoints and no webhook reachability.

@@ -99,6 +99,10 @@ spec:
       kind: MutatingAdmissionPolicyBinding
     - group: gateway.networking.k8s.io
       kind: GatewayClass
+    - group: policies.kyverno.io
+      kind: ImageValidatingPolicy
+    - group: policies.kyverno.io
+      kind: ValidatingPolicy
     - group: kyverno.io
       kind: ClusterPolicy
   namespaceResourceWhitelist:
@@ -209,7 +213,7 @@ spec:
     - namespace: kyverno
       server: https://kubernetes.default.svc
   # Exactly the cluster-scoped kinds the pinned charts create (cert-manager v1.18.1, gateway-helm v1.4.0,
-  # victoria-metrics-k8s-stack 0.55.0, renovate 43.0.0, kyverno 3.9.2), plus Namespace for CreateNamespace.
+  # victoria-metrics-k8s-stack 0.55.0, renovate 43.0.0, kyverno 3.10.0), plus Namespace for CreateNamespace.
   # Previously `*/*`: any chart or commit could create arbitrary cluster-scoped objects.
   clusterResourceWhitelist:
     - group: ""
