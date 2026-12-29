@@ -11,7 +11,7 @@ plugins:
   advanced-delegation:
     source: advanced-delegation
     # renovate: datasource=git-refs depName=https://github.com/NousResearch/hermes-official-plugins version=main
-    ref: 4ee5f2e99f354acd93753763439c268fa40af808
+    ref: 8fc7b928c80c1401b52ff7b0228e80e0437b05c0
     profiles: [architect-lead, engineer, reviewer]
   # Lead-only on purpose: a repository security-review tool (threat model + parallel subagents) that runs on the
   # Hermes host, downloads osv-scanner and calls external advisory APIs, and whose optional test confirmation
@@ -19,7 +19,7 @@ plugins:
   hermes-security:
     source: hermes-security
     # renovate: datasource=git-refs depName=https://github.com/NousResearch/hermes-official-plugins version=main
-    ref: 4ee5f2e99f354acd93753763439c268fa40af808
+    ref: 8fc7b928c80c1401b52ff7b0228e80e0437b05c0
     profiles: [architect-lead]
   # Long-term memory is Lead-only (ADR-0009): engineer and reviewer run without a memory provider, so the
   # installer removes this plugin from their profiles.
@@ -55,19 +55,19 @@ plugins:
   google:
     source: google
     # renovate: datasource=git-refs depName=https://github.com/NousResearch/hermes-official-plugins version=main
-    ref: 4ee5f2e99f354acd93753763439c268fa40af808
+    ref: 8fc7b928c80c1401b52ff7b0228e80e0437b05c0
     dashboard_home: true
     profiles: [architect-lead, engineer, reviewer]
   # Catalog source `claude-subscription-directsdk` installs under manifest name `claude-subscription-directsdk-experimental`.
   claude-subscription-directsdk-experimental:
     source: claude-subscription-directsdk
     # renovate: datasource=git-refs depName=https://github.com/NousResearch/hermes-official-plugins version=main
-    ref: 4ee5f2e99f354acd93753763439c268fa40af808
+    ref: 8fc7b928c80c1401b52ff7b0228e80e0437b05c0
     dashboard_home: true
     profiles: [architect-lead, engineer]
   hermes-mobile-app-connector:
     source: hermes-mobile-app-connector
     # renovate: datasource=git-refs depName=https://github.com/NousResearch/hermes-official-plugins version=main
-    ref: 4ee5f2e99f354acd93753763439c268fa40af808
+    ref: 8fc7b928c80c1401b52ff7b0228e80e0437b05c0
     dashboard_home: true
     profiles: [architect-lead]
