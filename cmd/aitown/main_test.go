@@ -46,12 +46,12 @@ func TestNoCommandIsHiddenAndEveryCommandIsDescribed(t *testing.T) {
 
 // Commands that were merged away must stay gone, so there is one canonical path per task.
 func TestRemovedCommandsStayRemoved(t *testing.T) {
-	for _, path := range [][]string{{"configure"}, {"security"}, {"kubeconfig"}, {"tunnel"}, {"factory"}, {"gitops"}, {"release"}} {
+	for _, path := range [][]string{{"configure"}, {"provision", "init"}, {"provision", "sync"}, {"provision", "preflight"}, {"provision", "tailnet", "join"}, {"security"}, {"kubeconfig"}, {"tunnel"}, {"factory"}, {"gitops"}, {"release"}} {
 		if c, _, err := rootCmd.Find(path); err == nil && c != rootCmd && c.CommandPath() == "aitown "+strings.Join(path, " ") {
 			t.Errorf("%s must not exist", strings.Join(path, " "))
 		}
 	}
-	for _, path := range [][]string{{"provision", "config", "set"}, {"provision", "host-key", "trust"}, {"provision", "tailnet", "join"}, {"secrets", "apply"}, {"provision", "init"}, {"provision", "sync"}, {"setup", "bright-images-sync"}} {
+	for _, path := range [][]string{{"provision", "config", "set"}, {"provision", "host-key", "trust"}, {"provision", "tailnet", "switch"}, {"secrets", "apply"}, {"setup", "bright-images-sync"}} {
 		if c, _, err := rootCmd.Find(path); err != nil || c.CommandPath() != "aitown "+strings.Join(path, " ") {
 			t.Errorf("%s is missing", strings.Join(path, " "))
 		}

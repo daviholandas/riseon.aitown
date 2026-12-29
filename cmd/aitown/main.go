@@ -16,36 +16,27 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/daviholandas/riseon.aitown/internal/config"
-	"github.com/daviholandas/riseon.aitown/internal/provision"
 	"github.com/daviholandas/riseon.aitown/internal/readiness"
 	"github.com/daviholandas/riseon.aitown/internal/secrets"
 	"github.com/daviholandas/riseon.aitown/internal/sshx"
 )
 
 var (
-	flagConfig          string
-	flagJSON            bool
-	flagRepoDir         string
-	flagTarget          string
-	flagProvisionTarget string
-	flagSecretsTarget   string
-	flagStatusTarget    string
-	flagInitTarget      string
-	flagRole            string
-	flagDryRun          bool
-	flagApprovePlan     string
-	flagStrict          bool
-	flagWatch           bool
-	flagInterval        time.Duration
-	flagAdminUser       string
-	flagPubKeyFile      string
-	flagHost            string
-	flagPort            int
-	flagFingerprint     string
-	flagSourceFile      string
-	flagAgeRecip        string
-	flagProvisionRepo   string
-	flagSetupAdminUser  string
+	flagConfig        string
+	flagJSON          bool
+	flagRepoDir       string
+	flagTarget        string
+	flagSecretsTarget string
+	flagStatusTarget  string
+	flagDryRun        bool
+	flagStrict        bool
+	flagWatch         bool
+	flagInterval      time.Duration
+	flagHost          string
+	flagPort          int
+	flagFingerprint   string
+	flagSourceFile    string
+	flagAgeRecip      string
 )
 
 var rootCmd = &cobra.Command{
@@ -85,210 +76,9 @@ func signalContext() (context.Context, context.CancelFunc) {
 	return signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 }
 
-var preflightCmd = &cobra.Command{
-	Use:   "preflight",
-	Short: "Validate workstation tools, SSH key permissions, and Bright/Handover configuration",
-	RunE: func(cmd *cobra.Command, args []string) error {
-		rep := provision.Preflight(context.Background(), flagConfig, nil)
-		if flagJSON {
-			if err := printJSON(rep); err != nil {
-				return err
-			}
-		} else {
-			for _, c := range rep.Checks {
-				state := "PASS"
-				if !c.OK {
-					if c.Required {
-						state = "FAIL"
-					} else {
-						state = "WARN"
-					}
-				}
-				fmt.Printf("[%s] %-18s %s\n", state, c.Name, c.Detail)
-			}
-		}
-		if !rep.Ready {
-			return errors.New("preflight checks failed")
-		}
-		return nil
-	},
-}
-
-var hostInitCmd = &cobra.Command{
-	Use:   "init",
-	Short: "Bootstrap non-root admin user and hardened SSH on a fresh VPS",
-	RunE: func(cmd *cobra.Command, args []string) error {
-		client, _, err := loadClient()
-		if err != nil {
-			return err
-		}
-		if flagInitTarget != "bright" && flagInitTarget != "handover" {
-			return fmt.Errorf("--target must be bright or handover")
-		}
-		pubPath := flagPubKeyFile
-		if pubPath == "" {
-			cfg, _ := config.Load(flagConfig)
-			pubPath = cfg.SSH.KeyPath + ".pub"
-		}
-		pubBytes, err := os.ReadFile(config.ExpandTilde(pubPath))
-		if err != nil {
-			return fmt.Errorf("read public key %s: %w", pubPath, err)
-		}
-		ctx, cancel := signalContext()
-		defer cancel()
-		out, err := provision.HostInit(ctx, provision.HostInitOptions{
-			Target: sshx.Target(flagInitTarget),
-			Admin:  flagAdminUser,
-			PubKey: string(pubBytes),
-			DryRun: flagDryRun,
-			SSH:    client,
-		})
-		if err != nil {
-			return err
-		}
-		// From here on the node only accepts the admin user, so the config must stop pointing at the provider's user.
-		var updated []string
-		var updateErr error
-		if !flagDryRun {
-			updated, updateErr = recordConfig(func(c *config.Config) []string {
-				node, name := nodeConfig(c, flagInitTarget)
-				if node.SSHUser == flagAdminUser {
-					return nil
-				}
-				node.SSHUser = flagAdminUser
-				return []string{name + ".ssh_user"}
-			})
-		}
-		if updateErr != nil {
-			return fmt.Errorf("record admin login: %w", updateErr)
-		}
-		if flagJSON {
-			return printJSON(map[string]any{"target": flagInitTarget, "dry_run": flagDryRun, "output": out, "config_updated": updated})
-		}
-		fmt.Println(out)
-		for _, key := range updated {
-			fmt.Printf("config: %s is now %s\n", key, flagAdminUser)
-		}
-		if updateErr != nil {
-			fmt.Fprintf(os.Stderr, "warning: the node is ready but the config was not updated (%v): run `aitown provision config set %s.ssh_user=%s`\n", updateErr, flagInitTarget, flagAdminUser)
-		}
-		return nil
-	},
-}
-
-var (
-	flagSyncTarget    string
-	flagSyncRef       string
-	flagSyncRemoteDir string
-	flagTailnetTarget string
-	flagTailnetExpiry string
-	flagTailnetDryRun bool
-)
-
-var hostSyncCmd = &cobra.Command{
-	Use:   "sync",
-	Short: "Ship the committed tree to the Bright",
-	RunE: func(cmd *cobra.Command, args []string) error {
-		if flagSyncTarget != "bright" {
-			return fmt.Errorf("invalid sync target %q (allowed: bright)", flagSyncTarget)
-		}
-		var client *sshx.Client
-		if !flagDryRun {
-			c, _, err := loadClient()
-			if err != nil {
-				return err
-			}
-			client = c
-		}
-		ctx, cancel := signalContext()
-		defer cancel()
-		res, err := provision.HostSync(ctx, provision.HostSyncOptions{
-			Targets:   []sshx.Target{sshx.TargetBright},
-			RepoDir:   resolveRepoDir(),
-			Ref:       flagSyncRef,
-			RemoteDir: flagSyncRemoteDir,
-			DryRun:    flagDryRun,
-			SSH:       client,
-		})
-		if err != nil {
-			return err
-		}
-		if flagJSON {
-			return printJSON(res)
-		}
-		for _, r := range res {
-			fmt.Printf("%-6s %-8s commit=%s -> %s (%d bytes)\n", r.Target, r.Status, r.Commit[:12], r.RemoteDir, r.Bytes)
-		}
-		return nil
-	},
-}
-
 var tailnetCmd = &cobra.Command{
 	Use:   "tailnet",
-	Short: "Manage Headscale tailnet membership of the Bright, the Handover and the workstation",
-}
-
-var tailnetJoinCmd = &cobra.Command{
-	Use:   "join",
-	Short: "Enroll a node with a single-use pre-auth key tagged tag:<target> (key passed on stdin, never printed)",
-	RunE: func(cmd *cobra.Command, args []string) error {
-		client, cfg, err := loadClient()
-		if err != nil {
-			return err
-		}
-		ctx, cancel := signalContext()
-		defer cancel()
-		res, err := provision.TailnetJoin(ctx, provision.TailnetJoinOptions{
-			Target:     flagTailnetTarget,
-			Domain:     cfg.Domain,
-			Expiration: flagTailnetExpiry,
-			DryRun:     flagTailnetDryRun,
-			SSH:        client,
-		})
-		if err != nil {
-			return err
-		}
-		var updateErr error
-		if res.Status == "joined" && (res.Target == "bright" || res.Target == "handover") {
-			// `tailnet switch` needs the node's tailnet address; record it so nobody types it.
-			res.ConfigUpdated, updateErr = recordConfig(func(c *config.Config) []string {
-				node, name := nodeConfig(c, res.Target)
-				if node.TailscaleIP == res.TailnetIP {
-					return nil
-				}
-				node.TailscaleIP = res.TailnetIP
-				return []string{name + ".tailscale_ip"}
-			})
-		}
-		if updateErr != nil {
-			return fmt.Errorf("record tailnet address: %w", updateErr)
-		}
-		if flagJSON {
-			return printJSON(res)
-		}
-		if res.Status == "planned" {
-			for _, c := range res.Commands {
-				fmt.Println("  " + c)
-			}
-			return nil
-		}
-		fmt.Printf("%s joined the tailnet as %s with IPv4 %s\n", res.Target, res.Tag, res.TailnetIP)
-		for _, key := range res.ConfigUpdated {
-			fmt.Printf("config: %s = %s\n", key, res.TailnetIP)
-		}
-		if updateErr != nil {
-			fmt.Fprintf(os.Stderr, "warning: the node joined but the config was not updated (%v): run `aitown provision config set %s.tailscale_ip=%s`\n", updateErr, res.Target, res.TailnetIP)
-		}
-		switch res.Target {
-		case "bright":
-			fmt.Printf("Next: set BRIGHT_TAILNET_IP=%s in the bright-core profile.\n", res.TailnetIP)
-		case "handover":
-			fmt.Printf("Next: set HANDOVER_TAILNET_IP=%s in the bright-core profile.\n", res.TailnetIP)
-		case "workstation":
-			fmt.Println("Next, once the Bright and the Handover have joined too: aitown provision tailnet switch")
-		}
-		return nil
-	},
+	Short: "Point the workstation config at the tailnet names",
 }
 
 var hostKeyCmd = &cobra.Command{
@@ -323,70 +113,12 @@ var hostKeyTrustCmd = &cobra.Command{
 
 var setupCmd = &cobra.Command{
 	Use:   "setup",
-	Short: "Converge the local Bright with deterministic SHA-256 plan approval",
-	RunE: func(cmd *cobra.Command, args []string) error {
-		ctx, cancel := signalContext()
-		defer cancel()
-		rep, err := provision.ApplySetup(ctx, provision.SetupOptions{
-			Role:        flagRole,
-			RepoDir:     resolveRepoDir(),
-			AdminUser:   flagSetupAdminUser,
-			DryRun:      flagDryRun,
-			ApprovePlan: flagApprovePlan,
-		})
-		if err != nil {
-			return err
-		}
-		if flagJSON {
-			return printJSON(rep)
-		}
-		fmt.Printf("Setup %s (%s) plan=%s status=%s\n", rep.Plan.Target, rep.Plan.Action, rep.Plan.Hash, rep.Status)
-		for _, s := range rep.Plan.Steps {
-			fmt.Printf("  - [%s] %s\n", s.ID, s.Description)
-		}
-		if rep.Detail != "" {
-			fmt.Printf("Next: %s\n", rep.Detail)
-		}
-		return nil
-	},
+	Short: "Bright image digests for the factory services",
 }
 
 var provisionCmd = &cobra.Command{
 	Use:   "provision",
-	Short: "Provision the Bright over SSH: init (first login), sync (ship the repo), then the approved plan",
-	RunE: func(cmd *cobra.Command, args []string) error {
-		client, cfg, err := loadClient()
-		if err != nil {
-			return err
-		}
-		ctx, cancel := signalContext()
-		defer cancel()
-		rep, err := provision.Run(ctx, provision.ProvisionOptions{
-			Target:        flagProvisionTarget,
-			RepoDir:       resolveRepoDir(),
-			RemoteRepoDir: flagProvisionRepo,
-			Config:        cfg,
-			DryRun:        flagDryRun,
-			ApprovePlan:   flagApprovePlan,
-			SSH:           client,
-		})
-		if err != nil {
-			return err
-		}
-		if flagJSON {
-			return printJSON(rep)
-		}
-		fmt.Printf("Provision %s plan=%s status=%s\n", rep.Plan.Target, rep.Plan.Hash, rep.Status)
-		for _, target := range []string{"bright", "handover"} {
-			if out, ok := rep.RemoteOutput[target]; ok && strings.TrimSpace(out) != "" {
-				fmt.Printf("--- %s (last lines)\n%s\n", target, out)
-			}
-		}
-		if rep.Detail != "" {
-			fmt.Printf("Next: %s\n", rep.Detail)
-		}
-		return nil
-	},
+	Short: "Workstation settings: config, SSH host keys and tailnet host names",
 }
 
 var secretsCmd = &cobra.Command{
@@ -521,24 +253,9 @@ func init() {
 	rootCmd.PersistentFlags().BoolVar(&flagJSON, "json", false, "Emit structured JSON output")
 	rootCmd.PersistentFlags().StringVar(&flagRepoDir, "repo", "", "Repository root directory (defaults to CWD)")
 
-	hostInitCmd.Flags().StringVar(&flagInitTarget, "target", "bright", "Target node: bright | handover")
-	hostInitCmd.Flags().StringVar(&flagAdminUser, "admin-user", "ops", "Non-root sudo username to create")
-	hostInitCmd.Flags().StringVar(&flagPubKeyFile, "pubkey", "", "SSH public key path")
-	hostInitCmd.Flags().BoolVar(&flagDryRun, "dry-run", false, "Print generated bootstrap script without executing")
-
 	hostKeyTrustCmd.Flags().StringVar(&flagHost, "host", "", "Remote hostname or IP")
 	hostKeyTrustCmd.Flags().IntVar(&flagPort, "port", 22, "Remote SSH port")
 	hostKeyTrustCmd.Flags().StringVar(&flagFingerprint, "fingerprint", "", "Expected out-of-band SHA256:... fingerprint")
-
-	setupCmd.Flags().StringVar(&flagRole, "role", "bright", "Node role: bright")
-	setupCmd.Flags().StringVar(&flagSetupAdminUser, "admin-user", "", "Override Ansible admin_user during setup")
-	setupCmd.Flags().BoolVar(&flagDryRun, "dry-run", false, "Compute deterministic SHA-256 setup plan without mutating host")
-	setupCmd.Flags().StringVar(&flagApprovePlan, "approve-plan", "", "Expected SHA-256 plan approval hash")
-
-	provisionCmd.Flags().StringVar(&flagProvisionTarget, "target", "bright", "Provision target: bright")
-	provisionCmd.Flags().StringVar(&flagProvisionRepo, "remote-repo", config.RemoteRepoDir, "Repository path on the Bright (its nodes/bright/ must be where secrets apply writes)")
-	provisionCmd.Flags().BoolVar(&flagDryRun, "dry-run", false, "Plan workstation -> Bright provisioning without mutating")
-	provisionCmd.Flags().StringVar(&flagApprovePlan, "approve-plan", "", "Expected SHA-256 plan approval hash")
 
 	secretsImportCmd.Flags().StringVar(&flagSourceFile, "source", "", "Plaintext source file to encrypt")
 	secretsImportCmd.Flags().StringVar(&flagAgeRecip, "age", "", "Age public recipient (defaults to $SOPS_AGE_RECIPIENTS)")
@@ -553,17 +270,9 @@ func init() {
 	statusCmd.Flags().DurationVar(&flagInterval, "interval", 5*time.Second, "Refresh interval for --watch")
 
 	sshCmd.Flags().StringVar(&flagTarget, "target", "bright", "SSH target: bright | handover")
-	hostSyncCmd.Flags().StringVar(&flagSyncTarget, "target", "bright", "Sync target: bright")
-	hostSyncCmd.Flags().StringVar(&flagSyncRef, "ref", "HEAD", "Git ref whose committed tree is shipped")
-	hostSyncCmd.Flags().StringVar(&flagSyncRemoteDir, "remote-dir", config.RemoteRepoDir, "Repository directory on the VPS (must match provision --remote-repo)")
-	hostSyncCmd.Flags().BoolVar(&flagDryRun, "dry-run", false, "Build the archive and print the plan without connecting")
-	tailnetJoinCmd.Flags().StringVar(&flagTailnetTarget, "target", "", "Node to enroll: bright | handover | workstation")
-	tailnetJoinCmd.Flags().StringVar(&flagTailnetExpiry, "expiration", "15m", "Pre-auth key lifetime (single use)")
-	tailnetJoinCmd.Flags().BoolVar(&flagTailnetDryRun, "dry-run", false, "Print the commands without creating a key")
-	tailnetCmd.AddCommand(tailnetJoinCmd)
 
 	hostKeyCmd.AddCommand(hostKeyTrustCmd)
-	provisionCmd.AddCommand(hostInitCmd, hostSyncCmd, configCmd, hostKeyCmd, tailnetCmd, preflightCmd)
+	provisionCmd.AddCommand(configCmd, hostKeyCmd, tailnetCmd)
 	secretsCmd.AddCommand(secretsListCmd, secretsImportCmd, secretsApplyCmd)
 	rootCmd.AddCommand(provisionCmd, setupCmd, secretsCmd, statusCmd, sshCmd)
 }

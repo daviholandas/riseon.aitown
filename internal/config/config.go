@@ -18,8 +18,8 @@ import (
 // SchemaVersion is the current configuration schema revision.
 const SchemaVersion = 3
 
-// RemoteRepoDir is where the repository lives on the Bright and the Handover (`aitown provision sync` writes it there, and
-// `aitown provision` runs from it). It is chosen so that its `nodes/bright/` directory is
+// RemoteRepoDir is where the repository lives on the Bright and the Handover (the node playbooks
+// write it there). It is chosen so that its `nodes/bright/` directory is
 // BrightStackDir: the Bright compose stack reads its `.env` files from the same directory `aitown secrets apply` writes.
 const RemoteRepoDir = "/opt/aitown"
 

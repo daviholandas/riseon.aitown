@@ -1,8 +1,7 @@
-.PHONY: e2e-bright preflight validate cli-build cli-test cli-install broker-build egress-proxy-build credential-gateway-build test bootstrap-vps-tools setup-bright-plan setup-bright secrets-apply provision host-key-trust bright-toolchains-sync bright-images-build bright-images-verify bright-images-pull security-scan hermes-lock bright-env-sync backup-restore-drill freshness
+.PHONY: e2e-bright validate cli-build cli-test cli-install broker-build egress-proxy-build credential-gateway-build test bootstrap-vps-tools secrets-apply host-key-trust bright-toolchains-sync bright-images-build bright-images-verify bright-images-pull security-scan hermes-lock bright-env-sync backup-restore-drill freshness
 
 SHELL := /bin/bash
 
-APPROVE_PLAN ?=
 TARGET ?= bright
 
 cli-build:
@@ -28,21 +27,8 @@ test: cli-test
 validate:
 	@bash scripts/validate.sh
 
-preflight: cli-build
-	@./bin/aitown provision preflight
-
 bootstrap-vps-tools:
 	@bash bootstrap/install-vps-tools.sh
-
-setup-bright-plan:
-	@aitown setup --role bright --dry-run --json
-
-setup-bright:
-	@test -n "$(APPROVE_PLAN)" || { echo "ERROR: APPROVE_PLAN=<hash> is required (run: sudo aitown setup --role bright --dry-run --json)" >&2; exit 1; }
-	@aitown setup --role bright --approve-plan "$(APPROVE_PLAN)" --json
-
-provision: cli-build
-	@./bin/aitown provision --target "$(TARGET)" --approve-plan "$(APPROVE_PLAN)"
 
 secrets-apply: cli-build
 	@./bin/aitown secrets apply --target "$(TARGET)" --json
@@ -158,8 +144,8 @@ backup-restore-drill:
 	[ -x "$$run" ] || run=ansible/roles/bright_ops/files/aitown-bright-restore-drill; \
 	if [ "$$(id -u)" -eq 0 ]; then KEEP="$(KEEP)" "$$run"; else sudo env KEEP="$(KEEP)" "$$run"; fi
 # ---------------------------------------------------------------------------
-# Write the host-derived Bright variables (DOCKER_GID, BROKER_SOCKET_GID) into $(AITOWN_ENV_FILE). `aitown setup --role bright`
-# does this automatically; re-run after `aitown secrets apply` replaced the file. Other lines are preserved.
+# Write the host-derived Bright variables (DOCKER_GID, BROKER_SOCKET_GID) into $(AITOWN_ENV_FILE). Phase 2 only:
+# run it after `aitown secrets apply` replaced the file. Other lines are preserved.
 bright-env-sync:
 	@set -euo pipefail; \
 	f="$(AITOWN_ENV_FILE)"; \

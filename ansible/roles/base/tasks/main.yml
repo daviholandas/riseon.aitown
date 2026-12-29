@@ -97,7 +97,7 @@
   register: admin_account
 
 # The operator CLI runs `cd /opt/aitown && sudo ...` over SSH as the admin: its primary group may traverse and read the
-# repository root (host init and `provision sync` set the same). Nothing below it changes; secrets stay root 0600.
+# repository root (the node playbooks keep it). Nothing below it changes; secrets stay root 0600.
 - name: Ensure the repository root is traversable by the administrative group
   ansible.builtin.file:
     path: /opt/aitown

@@ -155,7 +155,7 @@ placeholder defaults and creates it.`,
 var tailnetSwitchCmd = &cobra.Command{
 	Use:   "switch",
 	Short: "Point bright.host and handover.host at their Headscale names once both nodes and this workstation are on the tailnet",
-	Long: `After 'tailnet join' for the Bright, the Handover and this workstation, move bright.host and handover.host from the
+	Long: `Once the Bright, the Handover and this workstation are on the tailnet, move bright.host and handover.host from the
 bootstrap addresses to bright.<internal_domain> and handover.<internal_domain>. Nothing changes unless both nodes have a
 recorded tailnet IPv4 and each name resolves from this workstation to exactly that address.
 

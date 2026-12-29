@@ -1,11 +1,11 @@
 ---
 name: aitown-bootstrap
-description: Bootstrap the Bright through verified SSH and a plan-approved provision.
+description: Install the Bright from the workstation with its Ansible playbook, restoring Headscale.
 ---
 
 # Bright bootstrap
 
-- Follow the [bootstrap runbook](../../docs/en/runbooks/bootstrap.md). Run `aitown provision preflight` and verify the Bright host key from its console with `aitown provision host-key trust`.
-- Initialize the operator account with `aitown provision init --target bright`. Prepare the VPS tools and sync a reviewed Git revision with `aitown provision sync --target bright`.
-- Apply the encrypted Bright profiles, then use `aitown provision --dry-run --json` and approve the displayed hash to converge the Bright.
-- Complete Tailnet enrollment and verify an independent Tailnet SSH session before closing public SSH from the Bright console.
+- Follow the [installation runbook](../../docs/v2/bright-install.md). Verify the Bright host key from its console with `aitown provision host-key trust`.
+- Keep the inventory and the SOPS secrets outside the repository, and check the checksum of the Headscale state archive before installing.
+- Run `ansible-playbook nodes/bright/ansible/playbook.yml` from a reviewed revision. It refuses to start an empty Headscale.
+- The run closes public SSH after proving Tailnet SSH: keep the provider console at hand.
