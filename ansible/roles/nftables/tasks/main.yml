@@ -67,6 +67,28 @@
     validate: "nft -c -f %s"
   notify: reload nftables
 
+# The distribution unit runs `nft flush ruleset` on stop, so a restart (a package upgrade does one) would also drop
+# Docker's tables and leave containers without networking. Stopping leaves the ruleset loaded (fail closed).
+- name: Ensure the nftables drop-in directory exists
+  ansible.builtin.file:
+    path: /etc/systemd/system/nftables.service.d
+    state: directory
+    mode: "0755"
+
+- name: Keep nftables from flushing other rulesets on stop
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/nftables.service.d/aitown.conf
+    content: |
+      [Service]
+      ExecStop=
+    mode: "0644"
+  register: aitown_nftables_dropin
+
+- name: Load the nftables drop-in
+  ansible.builtin.systemd:
+    daemon_reload: true
+  when: aitown_nftables_dropin is changed
+
 - name: Enable and start nftables service
   ansible.builtin.systemd:
     name: nftables
