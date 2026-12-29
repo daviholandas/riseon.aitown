@@ -71,6 +71,10 @@ app_deploy() {
 
 app_rollback() {
   local good staging start
+  # This step alone runs with the production deadlines (RetrySeconds stays short).
+  vm "cp -p $CFG /root/deployer.json.rehearsal
+      jq '.WaitSeconds = 180 | .StabilitySeconds = 120' /root/deployer.json.rehearsal >$CFG"
+  echo "note: deployer timings $(vm "jq -c '{WaitSeconds, StabilitySeconds, RetrySeconds}' $CFG")"
   good=$(state production-hello Applied)
   staging=$(cid staging-hello)
   release "sed -i 's#\"/www\"\\]#\"/nowhere\"]#' production/hello/compose.yaml" 'bad release'
@@ -90,7 +94,30 @@ app_rollback() {
   release "sed -i 's#\"/nowhere\"\\]#\"/www\"]#' production/hello/compose.yaml" 'fix'
   deploy
   [[ $(state production-hello Status) == ok ]] || { echo "FAIL: fixed release status=$(state production-hello Status)"; return 1; }
-  echo "ok: the rejected content is not retried; the fixed release is accepted"
+  echo "ok: the rejected content is not retried; going back to the accepted content is ok"
+
+  # Healthy at first, dead after a minute: --wait accepts it, only the stability window can catch it.
+  good=$(state production-hello Applied)
+  release "sed -i 's#^    command: .*#    command: [\"sh\", \"-c\", \"httpd -p 8080 -h /www; sleep 60; exit 1\"]#' production/hello/compose.yaml" 'late crash'
+  start=$SECONDS
+  deploy || true
+  took=$((SECONDS - start))
+  [[ $(state production-hello Status) == rolled_back && $(state production-hello Applied) == "$good" ]] ||
+    { echo "FAIL: late crash status=$(state production-hello Status)"; return 1; }
+  ((took >= 55)) || { echo "FAIL: late crash rejected after ${took}s, before it happened"; return 1; }
+  wait_for 60 pages_up || { echo "FAIL: previous version not served"; return 1; }
+  echo "ok: release that dies after 60s caught by the stability window and rolled back in ${took}s"
+
+  release "git show HEAD~1:production/hello/compose.yaml >production/hello/compose.yaml &&
+    sed -i 's#^    pids_limit: 64#&\\n    environment: {RELEASE: \"2\"}#' production/hello/compose.yaml" 'new release'
+  start=$SECONDS
+  deploy
+  took=$((SECONDS - start))
+  [[ $(state production-hello Status) == ok && $(state production-hello Applied) != "$good" ]] ||
+    { echo "FAIL: new release status=$(state production-hello Status)"; return 1; }
+  ((took >= 120)) || { echo "FAIL: new release accepted after ${took}s, inside the window"; return 1; }
+  echo "ok: a good new release is accepted only after the whole window (${took}s)"
+  vm "cp -p /root/deployer.json.rehearsal $CFG"
 }
 
 # refused <label> <edit of production/hello/compose.yaml>

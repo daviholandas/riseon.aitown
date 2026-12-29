@@ -20,7 +20,7 @@ all:
           deployer_apps:
             production/hello: {Ports: [18080]}
             staging/hello: {Ports: [18081]}
-          # Shorter than production (180s, 120s, 60s) only to keep the rehearsal short.
+          # Shorter than production (180s, 120s, 60s) only to keep the rehearsal short; h-rollback uses 180s and 120s.
           deployer_overrides: {WaitSeconds: 60, StabilitySeconds: 20, RetrySeconds: 10}
           deployer_cosign_keys:
             rehearsal: |
