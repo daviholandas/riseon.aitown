@@ -9,10 +9,10 @@ inputs:
     required: true
 outputs:
   image:
-    description: Single signed GHCR reference for one-image delivery
+    description: Single GHCR reference for one-image delivery
     value: ${{ steps.collect.outputs.image }}
   images:
-    description: JSON map of image names to signed GHCR references
+    description: JSON map of image names to GHCR references
     value: ${{ steps.collect.outputs.images }}
 runs:
   using: composite

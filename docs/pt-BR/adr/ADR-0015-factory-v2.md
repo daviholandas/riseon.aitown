@@ -6,4 +6,6 @@ O GitHub é a fonte de verdade para issues, código, pull requests e CI. A fábr
 
 A segunda VPS roda produtos em Docker com Caddy. O fluxo previsto passa por issue no GitHub, execução em sandbox, pull request, CI, homologação e aprovação do dono para produção. Um repositório privado de deploy lido pelo doco-cd vai controlar as implantações. Aprovação em produção, rollback por digest e segredos de deploy fazem parte dessa implementação posterior.
 
+O kit de projetos publica digests das imagens e guarda os SBOMs CycloneDX como artefatos privados. A assinatura keyless pública depende de ativação explícita, pois expõe metadados do repositório e da execução. Consulte o [contrato de projeto da Fábrica V2](../../v2/project-contract.md).
+
 Esta decisão substitui as escolhas de implantação e governança dos ADRs 0002–0005, 0007–0008 e 0012–0014 que dependem de componentes removidos. Os ADRs anteriores documentam a V1.

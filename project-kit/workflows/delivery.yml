@@ -2,6 +2,10 @@ name: delivery
 on:
   workflow_call:
     inputs:
+      sign:
+        description: Sign images and attest SBOMs using public Sigstore transparency services
+        default: false
+        type: boolean
       delivery:
         description: Validated output from verify.yml for this revision
         required: true
@@ -12,7 +16,6 @@ on:
         type: string
       signer:
         description: Owner, path and SHA of this reusable workflow for Cosign identity verification
-        required: true
         type: string
       runner:
         description: GitHub-hosted runner label for bundle
@@ -20,10 +23,10 @@ on:
         default: ubuntu-latest
     outputs:
       image:
-        description: Signed GHCR image reference when compose delivers a single image
+        description: GHCR image reference when compose delivers a single image
         value: ${{ jobs.collect.outputs.image }}
       images:
-        description: JSON object mapping image names to signed GHCR references by digest
+        description: JSON object mapping image names to GHCR references by digest
         value: ${{ jobs.collect.outputs.images }}
 
 permissions:
@@ -66,16 +69,22 @@ jobs:
           docker run --rm -v "$RUNNER_TEMP:/work" "$TRIVY_IMAGE" image --input /work/image.tar \
             --format cyclonedx --output /work/sbom.cdx.json
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        if: inputs.sign
         with:
           cosign-release: v3.1.7
-      - name: Push, sign and verify digest
+      - name: Publish digest and optionally sign
         shell: bash
         env:
           REGISTRY_TOKEN: ${{ github.token }}
+          SIGN: ${{ inputs.sign }}
           SIGNER: ${{ inputs.signer }}
           REPOSITORY_SUFFIX: ${{ matrix.repository_suffix }}
           IMAGE_NAME: ${{ matrix.name }}
         run: |
+          if [[ "$SIGN" == true && -z "$SIGNER" ]]; then
+            echo "::error::A signer identity is required when signing is enabled."
+            exit 1
+          fi
           export DOCKER_CONFIG
           DOCKER_CONFIG="$(mktemp -d)"
           trap 'rm -rf "$DOCKER_CONFIG"' EXIT
@@ -88,21 +97,28 @@ jobs:
           digest="$(sed -nE 's/^.*digest: (sha256:[0-9a-f]{64}) size: [0-9]+$/\1/p' "$RUNNER_TEMP/docker-push.log")"
           [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
           image="$repo@$digest"
-          identity="https://github.com/$SIGNER"
-          issuer=https://token.actions.githubusercontent.com
-          cosign sign --yes "$image"
-          cosign attest --yes --type cyclonedx --predicate "$RUNNER_TEMP/sbom.cdx.json" "$image"
-          verification=(--certificate-identity "$identity" --certificate-oidc-issuer "$issuer"
-            --certificate-github-workflow-repository "$GITHUB_REPOSITORY"
-            --certificate-github-workflow-ref "$GITHUB_REF")
-          cosign verify "${verification[@]}" "$image" > /dev/null
-          cosign verify-attestation --type cyclonedx "${verification[@]}" "$image" > /dev/null
+          if [[ "$SIGN" == true ]]; then
+            cosign sign --yes "$image"
+            cosign attest --yes --type cyclonedx --predicate "$RUNNER_TEMP/sbom.cdx.json" "$image"
+            verification=(--certificate-identity "https://github.com/$SIGNER"
+              --certificate-oidc-issuer "https://token.actions.githubusercontent.com"
+              --certificate-github-workflow-repository "$GITHUB_REPOSITORY"
+              --certificate-github-workflow-ref "$GITHUB_REF")
+            cosign verify "${verification[@]}" "$image" > /dev/null
+            cosign verify-attestation --type cyclonedx "${verification[@]}" "$image" > /dev/null
+          fi
           printf '%s\n' "$image" > "$RUNNER_TEMP/factory-image-$IMAGE_NAME.txt"
           printf 'Published %s\n' "$image" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: factory-image-${{ matrix.name }}
           path: ${{ runner.temp }}/factory-image-${{ matrix.name }}.txt
+          if-no-files-found: error
+          overwrite: true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: factory-sbom-${{ matrix.name }}
+          path: ${{ runner.temp }}/sbom.cdx.json
           if-no-files-found: error
           overwrite: true
 

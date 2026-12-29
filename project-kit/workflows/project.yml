@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   verify:
     uses: YOUR-ORG/factory-ci/.github/workflows/verify.yml@0000000000000000000000000000000000000000
@@ -24,4 +28,3 @@ jobs:
     with:
       delivery: ${{ needs.verify.outputs.delivery }}
       images: ${{ needs.verify.outputs.images }}
-      signer: YOUR-ORG/factory-ci/.github/workflows/delivery.yml@0000000000000000000000000000000000000000
