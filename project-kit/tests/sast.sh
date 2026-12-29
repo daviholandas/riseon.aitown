@@ -16,5 +16,5 @@ status=0
 bash "$kit/security/sast.sh" "$fixture/source" > "$fixture/result" 2>&1 || status=$?
 cat "$fixture/result"
 [[ "$status" == 1 ]]
-rg -q 'use_deprecated_cipher_algorithm' "$fixture/result"
+grep -q 'use_deprecated_cipher_algorithm' "$fixture/result"
 printf 'C# finding rejected with scanner exit %s\n' "$status"

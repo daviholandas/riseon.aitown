@@ -82,7 +82,7 @@ if [[ "${1:-}" == "scan" ]]; then
   exit 0
 fi
 
-echo "==> 1/6 Terraform fmt + init + validate"
+echo "==> 1/7 Terraform fmt + init + validate"
 # Check source formatting independently of private, ignored operator inputs.
 validate_terraform() (
   cd "$ROOT_DIR/terraform"
@@ -99,26 +99,35 @@ if command -v mise >/dev/null 2>&1 || need_or_skip terraform; then
   validate_terraform
 fi
 
-echo "==> 2/6 Ansible syntax check (Hub)"
+echo "==> 2/7 Ansible syntax check (Hub)"
 if command -v mise >/dev/null 2>&1; then
   mise x ansible-core -- ansible-playbook --syntax-check -i 'localhost,' ansible/hub.yml
 elif need_or_skip ansible-playbook; then
   ansible-playbook --syntax-check -i 'localhost,' ansible/hub.yml
 fi
 
-echo "==> 3/6 Docker Compose Hub validation"
+echo "==> 3/7 Docker Compose Hub validation"
 if need_or_skip docker; then
   docker compose --env-file hub/.env.example -f hub/compose.yaml config --quiet
 fi
 
-echo "==> 4/6 Go CLI + sandbox-broker + egress-proxy + credential-gateway vet, race tests and build"
+echo "==> 4/7 Go CLI + sandbox-broker + egress-proxy + credential-gateway vet, race tests and build"
 make cli-test cli-build broker-build egress-proxy-build credential-gateway-build
 
-echo "==> 5/6 Bilingual EN/PT-BR documentation parity check"
+echo "==> 5/7 Bilingual EN/PT-BR documentation parity check"
 diff -u <(cd docs/en && find . -type f | sort) <(cd docs/pt-BR && find . -type f | sort)
 echo "Documentation EN/PT-BR file tree parity verified."
 
-echo "==> 6/6 Optional CI linters & security scanners (gitleaks history, govulncheck, trivy fs,, osv-scanner)"
+echo "==> 6/7 Project kit tests"
+if command -v mise >/dev/null 2>&1; then mise x python -- python3 -I project-kit/tests/approved_delivery.py; else python3 -I project-kit/tests/approved_delivery.py; fi
+if need_or_skip uv && need_or_skip mise && need_or_skip docker; then
+  uv run --no-project python project-kit/tests/examples.py
+fi
+if need_or_skip docker; then
+  bash project-kit/tests/sast.sh
+fi
+
+echo "==> 7/7 Optional CI linters & security scanners (gitleaks history, govulncheck, trivy fs,, osv-scanner)"
 if need_or_skip ansible-lint; then
   # ansible-core 2.22 prints "[DEPRECATION WARNING]: oneline/tree has been deprecated" for its own bundled callback plugins
   # whenever ansible-lint runs `ansible-config dump` (upstream noise; our ansible.cfg uses neither). Scoped to this one
