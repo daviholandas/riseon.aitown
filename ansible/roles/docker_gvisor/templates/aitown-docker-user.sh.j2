@@ -7,26 +7,30 @@ if ! command -v iptables >/dev/null 2>&1; then
   exit 0
 fi
 
-# Ensure DOCKER-USER chain exists (Docker creates it on startup).
-iptables -N DOCKER-USER 2>/dev/null || true
-iptables -F DOCKER-USER
+# Docker keeps one DOCKER-USER chain per address family: guard both.
+for ipt in iptables ip6tables; do
+  # Ensure DOCKER-USER chain exists (Docker creates it on startup).
+  "$ipt" -N DOCKER-USER 2>/dev/null || true
+  "$ipt" -F DOCKER-USER
 
-# Allow established/related return traffic
-iptables -A DOCKER-USER -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
+  # Allow established/related return traffic
+  "$ipt" -A DOCKER-USER -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
 
-# Allow loopback, Docker bridges, and private Tailscale interface
-iptables -A DOCKER-USER -i lo -j RETURN
-iptables -A DOCKER-USER -i docker0 -j RETURN
-iptables -A DOCKER-USER -i br-+ -j RETURN
-iptables -A DOCKER-USER -i tailscale0 -j RETURN
+  # Allow loopback, Docker bridges, and private Tailscale interface
+  "$ipt" -A DOCKER-USER -i lo -j RETURN
+  "$ipt" -A DOCKER-USER -i docker0 -j RETURN
+  "$ipt" -A DOCKER-USER -i br-+ -j RETURN
+  "$ipt" -A DOCKER-USER -i tailscale0 -j RETURN
 
-# Allow ONLY this node's public ports from external interfaces
+  # Allow ONLY this node's public ports from external interfaces. This chain runs after DNAT, so match the port the
+  # client asked for: `--dport` would also open any host port published to container port 443.
 {% for port in public_tcp_ports | default([]) %}
-iptables -A DOCKER-USER -p tcp --dport {{ port }} -j RETURN
+  "$ipt" -A DOCKER-USER -p tcp -m conntrack --ctorigdstport {{ port }} -j RETURN
 {% endfor %}
 {% for port in public_udp_ports | default([]) %}
-iptables -A DOCKER-USER -p udp --dport {{ port }} -j RETURN
+  "$ipt" -A DOCKER-USER -p udp -m conntrack --ctorigdstport {{ port }} -j RETURN
 {% endfor %}
 
-# Drop all other unsolicited external ingress into published container ports
-iptables -A DOCKER-USER -j DROP
+  # Drop all other unsolicited external ingress into published container ports
+  "$ipt" -A DOCKER-USER -j DROP
+done
