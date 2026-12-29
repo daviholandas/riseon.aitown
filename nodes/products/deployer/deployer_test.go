@@ -77,6 +77,9 @@ func TestPolicy(t *testing.T) {
 		"bind outside":          {compose: swap("./www:/www:ro", "/etc:/host:ro"), want: "outside the app directory"},
 		"bind parent":           {compose: swap("./www:/www:ro", "../other:/other"), want: "outside the app directory"},
 		"bind interpolated":     {compose: swap("./www:/www:ro", "${SRC}:/host"), env: "SRC=/etc\n", want: "outside the app directory"},
+		"writable bind":         {compose: swap("./www:/www:ro", "./www:/www"), want: "must set read_only: true"},
+		"writable bind long":    {compose: swap(`"./www:/www:ro"`, "{type: bind, source: ./www, target: /www}"), want: "must set read_only: true"},
+		"writable app dir":      {compose: swap("./www:/www:ro", "./:/app:rw"), want: "must set read_only: true"},
 		"docker socket":         {compose: swap("./www:/www:ro", "/var/run/docker.sock:/var/run/docker.sock"), want: "outside the app directory"},
 		"network host":          {compose: add("network_mode: host"), want: "network_mode is not allowed"},
 		"pid host":              {compose: add("pid: host"), want: "pid is not allowed"},
@@ -143,6 +146,11 @@ func TestHostExceptions(t *testing.T) {
 	file := strings.Replace(good, `user: "65534:65534"`, "user: root\n    cap_add: [CHOWN]", 1)
 	if err := check(t, c, map[string]string{"compose.yaml": file}); err != nil {
 		t.Fatal(err)
+	}
+	// No exception buys a writable bind mount, least of all root.
+	var no refusal
+	if err := check(t, c, map[string]string{"compose.yaml": strings.Replace(file, "./www:/www:ro", "./www:/www", 1)}); !errors.As(err, &no) {
+		t.Fatalf("writable bind for a root service: %v", err)
 	}
 }
 

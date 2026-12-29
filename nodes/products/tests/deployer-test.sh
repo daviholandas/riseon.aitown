@@ -173,8 +173,10 @@ group_sig() {
   rm -rf "$D/repo/staging"
   local signed unsigned other compose="$D/repo/production/hello/compose.yaml"
   signed=$(push signed) unsigned=$(push unsigned) other=$(push other)
-  sign() { (cd "$T" && DOCKER_CONFIG="$T/docker" COSIGN_PASSWORD="" cosign sign --yes --key "$1.key" --use-signing-config=false \
-    --tlog-upload=false "$REG/own/app@$2") >>"$D/run.log" 2>&1 || fail "sign with $1"; }
+  # Signed exactly as project-kit/workflows/sign-images.yml does it: a signing configuration with no public service.
+  (cd "$T" && cosign signing-config create --out "$D/signing-config.json")
+  sign() { (cd "$T" && DOCKER_CONFIG="$T/docker" COSIGN_PASSWORD="" cosign sign --yes --key "$1.key" \
+    --signing-config "$D/signing-config.json" "$REG/own/app@$2") >>"$D/run.log" 2>&1 || fail "sign with $1"; }
   (cd "$T" && COSIGN_PASSWORD="" cosign generate-key-pair --output-key-prefix other >/dev/null 2>&1)
   sign cosign "$signed"
   sign other "$other"
