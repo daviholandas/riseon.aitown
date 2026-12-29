@@ -131,7 +131,7 @@ if need_or_skip yamllint; then
 fi
 if need_or_skip shellcheck; then
   shellcheck bootstrap/install-vps-tools.sh hub/images/hermes/entrypoint.sh scripts/validate.sh
-  shellcheck -x -P SCRIPTDIR nodes/products/guard/aitown-rollback-guard nodes/products/backup/aitown-products-backup nodes/products/tests/*.sh
+  shellcheck -x -P SCRIPTDIR nodes/products/backup/aitown-products-backup nodes/products/tests/*.sh
 fi
 run_scanners
 

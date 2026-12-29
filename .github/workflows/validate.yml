@@ -65,7 +65,7 @@ jobs:
           (cd nodes/products/ansible && ansible-playbook --syntax-check -i inventory.example.yml playbook.yml && ansible-lint -c ../../../.ansible-lint playbook.yml)
           yamllint -c .yamllint.yml hub/ ansible/ factory/config/ security/ secrets/examples/ templates/pipelines/github/ nodes/
           shellcheck bootstrap/install-vps-tools.sh hub/images/hermes/entrypoint.sh scripts/validate.sh
-          shellcheck -x -P SCRIPTDIR nodes/products/guard/aitown-rollback-guard nodes/products/backup/aitown-products-backup nodes/products/tests/*.sh
+          shellcheck -x -P SCRIPTDIR nodes/products/backup/aitown-products-backup nodes/products/tests/*.sh
           docker compose --env-file hub/.env.example -f hub/compose.yaml config --quiet
           docker compose --env-file hub/.env.example -f hub/compose.yaml -f hub/compose.build.yaml config --quiet
           diff -u <(cd docs/en && find . -type f | sort) <(cd docs/pt-BR && find . -type f | sort)

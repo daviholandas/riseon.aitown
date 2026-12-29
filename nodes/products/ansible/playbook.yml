@@ -1,5 +1,5 @@
 ---
-# Products node: fresh Ubuntu 26.04 -> hardened host, tailnet-only SSH, Docker, Caddy, doco-cd. No K3s, no factory.
+# Products node: fresh Ubuntu 26.04 -> hardened host, tailnet-only SSH, Docker, Caddy, the deployer. No K3s, no factory.
 # Order matters: join the tailnet, PROVE SSH works over it, only then close public SSH, with an automatic revert.
 - name: Products node
   hosts: products
@@ -76,6 +76,10 @@
         name: ssh_lockdown
       tags: [lockdown]
 
-    - name: Platform services, rollback guard and backup
+    - name: Platform services and backup
       ansible.builtin.import_tasks: tasks/platform.yml
       tags: [platform]
+
+    - name: Application deployer
+      ansible.builtin.import_tasks: tasks/deployer.yml
+      tags: [platform, deployer]

@@ -1,105 +1,8 @@
-# Products node platform: Caddy, doco-cd (behind a Docker socket proxy) and minimal metrics.
-# Applications are NOT declared here; doco-cd deploys them from the `deploy` repository.
+# Products node platform: Caddy and minimal metrics. Applications are NOT declared here: the deployer
+# (../deployer) runs them from the `deploy` repository.
 name: aitown-products
 
-networks:
-  # doco-cd <-> socket proxy only. No route out; application containers never join it.
-  docker-api:
-    internal: true
-  # doco-cd's way to the Git host and image registries, and the tailnet-published read API.
-  egress: {}
-
 services:
-  # doco-cd never sees /var/run/docker.sock. The proxy removes exec, build, plugins, swarm, secrets, configs, auth and
-  # system endpoints. It does NOT make the access harmless: POST /containers/create is still root-equivalent.
-  docker-proxy:
-    image: docker.io/tecnativa/docker-socket-proxy:3.4@sha256:4b1720d61e834edd1045a6ea10ed1695d86a61b9e84ea4a4fd07069298cc8fd2
-    restart: unless-stopped
-    environment:
-      CONTAINERS: "1"
-      IMAGES: "1"
-      NETWORKS: "1"
-      VOLUMES: "1"
-      DISTRIBUTION: "1"
-      INFO: "1"
-      EVENTS: "1"
-      PING: "1"
-      VERSION: "1"
-      POST: "1"
-      DELETE: "1"
-      ALLOW_START: "1"
-      ALLOW_STOP: "1"
-      ALLOW_RESTARTS: "1"
-    volumes:
-      - /var/run/docker.sock:/var/run/docker.sock:ro
-    networks: [docker-api]
-    healthcheck:
-      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:2375/_ping"]
-      interval: 10s
-      timeout: 3s
-      retries: 3
-      start_period: 10s
-      start_interval: 1s
-    cap_drop: [ALL]
-    security_opt: ["no-new-privileges:true"]
-    read_only: true
-    tmpfs:
-      - /run
-      - /tmp
-      - /var/lib/haproxy
-    mem_limit: 64m
-    cpus: 0.25
-    pids_limit: 64
-
-  doco-cd:
-    image: ghcr.io/kimdre/doco-cd:0.145.1@sha256:33a8660fdc6670fcbdb101020d80b4a852b0ee86febc0ba9bba2ba0dcfd21173
-    restart: unless-stopped
-    depends_on:
-      docker-proxy:
-        condition: service_healthy
-    user: "${DOCO_UID:-65532}:${DOCO_UID:-65532}"
-    environment:
-      DOCKER_HOST: tcp://docker-proxy:2375
-      DOCKER_CONFIG: /tmp/docker
-      HOME: /tmp
-      # Same path inside and outside: bind mounts of deployed stacks resolve, and the rollback guard reads it.
-      DATA_MOUNT_PATH: ${DOCO_DATA_DIR:-/var/lib/aitown/doco-cd}
-      DATA_HOST_PATH: ${DOCO_DATA_DIR:-/var/lib/aitown/doco-cd}
-      SOPS_AGE_KEY_FILE: /run/secrets/sops_age_key
-      GIT_ACCESS_TOKEN_FILE: /run/secrets/git_access_token
-      GIT_AUTH_DOMAINS: "- domains: [github.com]"
-      # Read role only: deployment runs. It cannot trigger, control or inspect projects.
-      API_KEYS_FILE: /run/secrets/api_keys
-      HTTP_PORT: "8080"
-      # No WEBHOOK_SECRET: webhooks stay disabled. Polling only.
-      POLL_CONFIG: |
-        - url: ${DEPLOY_REPO_URL:?set DEPLOY_REPO_URL}
-          reference: main
-          interval: ${POLL_INTERVAL:-60s}
-          target: staging
-        - url: ${DEPLOY_REPO_URL:?set DEPLOY_REPO_URL}
-          reference: main
-          interval: ${POLL_INTERVAL:-60s}
-          target: production
-    volumes:
-      - ${DOCO_DATA_DIR:-/var/lib/aitown/doco-cd}:${DOCO_DATA_DIR:-/var/lib/aitown/doco-cd}
-    secrets: [sops_age_key, git_access_token, api_keys]
-    networks: [docker-api, egress]
-    # API (read key) on the tailnet address only; metrics on loopback for vmagent.
-    ports:
-      - "${TAILNET_IP:?set TAILNET_IP}:${DOCO_API_PORT:-9080}:8080"
-      - "127.0.0.1:${DOCO_METRICS_PORT:-9120}:9120"
-    # Unprivileged port: the process has no capabilities.
-    expose: ["8080"]
-    cap_drop: [ALL]
-    security_opt: ["no-new-privileges:true"]
-    read_only: true
-    tmpfs:
-      - /tmp:mode=1777,size=256m
-    mem_limit: 512m
-    cpus: 1.0
-    pids_limit: 256
-
   caddy:
     image: ghcr.io/caddybuilds/caddy-cloudflare:2.11.9-alpine@sha256:17505a5e55432764957953787b065f400a1f1a0c280c3b4da2c99ce4746708d6
     restart: unless-stopped
@@ -167,12 +70,6 @@ volumes:
   caddy-config:
 
 secrets:
-  sops_age_key:
-    file: ${SECRETS_DIR:-/etc/aitown-products/secrets}/sops_age_key
-  git_access_token:
-    file: ${SECRETS_DIR:-/etc/aitown-products/secrets}/git_access_token
-  api_keys:
-    file: ${SECRETS_DIR:-/etc/aitown-products/secrets}/api_keys
   metrics_token:
     file: ${SECRETS_DIR:-/etc/aitown-products/secrets}/metrics_token
   cloudflare_token:
