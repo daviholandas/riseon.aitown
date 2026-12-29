@@ -21,7 +21,7 @@ SANDBOX_NET="aitown-e2e-sandbox-net"
 
 compose() {
   docker compose -p "$E2E_PROJECT" --env-file nodes/bright/.env.example \
-    -f nodes/bright/compose.yaml -f nodes/bright/compose.build.yaml -f nodes/bright/compose.e2e.yaml "$@"
+    -f nodes/bright/compose.yaml -f nodes/bright/compose.factory.yaml -f nodes/bright/compose.build.yaml -f nodes/bright/compose.e2e.yaml "$@"
 }
 
 teardown() {

@@ -54,7 +54,7 @@ host-key-trust: cli-build
 
 bright-toolchains-sync:
 	@docker compose --env-file $(AITOWN_ENV_FILE) $(if $(wildcard $(AITOWN_IMAGES_ENV_FILE)),--env-file $(AITOWN_IMAGES_ENV_FILE)) \
-	  -f nodes/bright/compose.yaml --profile init run --rm sandbox-toolchains-init
+	  -f nodes/bright/compose.yaml -f nodes/bright/compose.factory.yaml --profile init run --rm sandbox-toolchains-init
 
 # ---------------------------------------------------------------------------
 # Bright image supply chain (images are built, scanned, signed and attested by
@@ -69,7 +69,7 @@ COSIGN_OIDC_ISSUER := https://token.actions.githubusercontent.com
 
 # Local development only: build the five self-built Bright images from source (never on the production host).
 bright-images-build:
-	@docker compose --env-file nodes/bright/.env.example -f nodes/bright/compose.yaml -f nodes/bright/compose.build.yaml --profile init build
+	@docker compose --env-file nodes/bright/.env.example -f nodes/bright/compose.yaml -f nodes/bright/compose.factory.yaml -f nodes/bright/compose.build.yaml --profile init build
 
 # Verify the cosign signature (GitHub OIDC identity of bright-images.yml) and the SLSA provenance attestation of every
 # image digest configured in $(AITOWN_IMAGES_ENV_FILE) or else $(AITOWN_ENV_FILE). Requires only cosign (the Bright gets it from Ansible): the provenance
@@ -112,7 +112,7 @@ bright-images-verify:
 	done; \
 	echo "All Bright images verified."
 
-# Pull everything nodes/bright/compose.yaml runs (`up` uses --pull never): the verified project digests, then the third-party
+# Pull everything the two Bright compose files run (`up` uses --pull never): the verified project digests, then the third-party
 # images, which this repository does not sign, by the literal sha256 digest pinned there. Also tags the sandbox base
 # under the name the broker allowlists.
 bright-images-pull: bright-images-verify
@@ -129,8 +129,8 @@ bright-images-pull: bright-images-verify
 	  var="AITOWN_$$(echo "$$img" | tr 'a-z-' 'A-Z_')_DIGEST"; \
 	  docker pull "$$prefix/aitown-$$img@$$(val "$$var")"; \
 	done; \
-	third_party="$$(sed -nE 's/^[[:space:]]+image:[[:space:]]+([^$$[:space:]]+@sha256:[0-9a-f]{64})[[:space:]]*$$/\1/p' nodes/bright/compose.yaml | sort -u)"; \
-	test -n "$$third_party" || { echo "ERROR: no digest-pinned third-party image found in nodes/bright/compose.yaml" >&2; exit 1; }; \
+	third_party="$$(sed -nE 's/^[[:space:]]+image:[[:space:]]+([^$$[:space:]]+@sha256:[0-9a-f]{64})[[:space:]]*$$/\1/p' nodes/bright/compose.yaml nodes/bright/compose.factory.yaml | sort -u)"; \
+	test -n "$$third_party" || { echo "ERROR: no digest-pinned third-party image found in nodes/bright/compose*.yaml" >&2; exit 1; }; \
 	for ref in $$third_party; do docker pull "$$ref"; done; \
 	alias="$$(val SANDBOX_BASE_IMAGE)"; alias="$${alias:-aitown/sandbox-base:1.0.0}"; \
 	docker tag "$$prefix/aitown-sandbox-base@$$(val AITOWN_SANDBOX_BASE_DIGEST)" "$$alias"; \

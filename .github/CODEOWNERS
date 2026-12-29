@@ -11,6 +11,7 @@
 
 # Bright stack definition, host operations and the image supply chain.
 /nodes/bright/compose.yaml                        @daviholandas
+/nodes/bright/compose.factory.yaml                @daviholandas
 /ansible/**                              @daviholandas
 /security/**                             @daviholandas
 /secrets/examples/**                     @daviholandas

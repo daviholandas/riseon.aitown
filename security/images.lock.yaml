@@ -2,7 +2,7 @@
 # Container image supply-chain lockfile (Bright).
 # Renovate pins SHA-256 digests on upstream updates.
 #
-# Every entry must be referenced (with the same digest) by nodes/bright/compose.yaml, a nodes/bright/images/**/Dockerfile
+# Every entry must be referenced (with the same digest) by nodes/bright/compose*.yaml, a nodes/bright/images/**/Dockerfile
 # FROM line, or an indirect consumer documented by `via:`.
 images:
   # ---- Bright Containers ----

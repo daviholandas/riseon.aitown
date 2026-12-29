@@ -86,7 +86,8 @@ all:
           ansible_ssh_common_args: "$HOSTS_ARG"
           headscale_url: http://$ID-hs:8080
 CF
-printf 'brights:\n  hosts:\n    bright:\n      ansible_host: %s-bright\n      ansible_user: root\n      ansible_ssh_common_args: "%s"\n      headscale_url: http://%s-hs:8080\n' \
+# headscale_allow_empty: this test only converges the host and locks it down; there is no state to restore.
+printf 'bright:\n  hosts:\n    bright:\n      ansible_host: %s-bright\n      ansible_user: root\n      ansible_ssh_common_args: "%s"\n      headscale_url: http://%s-hs:8080\n      headscale_allow_empty: true\n' \
   "$ID" "$HOSTS_ARG" "$ID" >"$T/bright.yml"
 in_ctl sh -c 'cat >/repo/inv.yml' <"$T/inv.yml"
 in_ctl sh -c 'cat >/repo/bright-inv.yml' <"$T/bright.yml"
@@ -151,12 +152,12 @@ grep -E "^node +:" "$T/play.log"
 ssh_to "ops@$ID-node" && fail "a later run reopened public SSH"
 echo "ok 5 - a later run over the tailnet keeps the lockdown"
 
-# Bright: join by hand (as `aitown provision tailnet join` does), then the same role, opted in.
-play ansible/bright.yml bright-inv.yml --tags base,nftables,tailscale || { tail -30 "$T/play.log"; fail "bright bootstrap"; }
+# Bright: join by hand, then the same role, opted in.
+play nodes/bright/ansible/playbook.yml bright-inv.yml --tags base,nftables,tailscale || { tail -30 "$T/play.log"; fail "bright bootstrap"; }
 key bright | podman exec -i "$ID-bright" tailscale up --login-server="http://$ID-hs:8080" --auth-key=file:/dev/stdin --accept-dns=false
 HTS=$(podman exec "$ID-bright" tailscale ip -4)
 ssh_to "ops@$ID-bright" || fail "bright public SSH should be open"
-play ansible/bright.yml bright-inv.yml --tags lockdown -e ansible_user=ops -e ssh_lockdown=true ||
+play nodes/bright/ansible/playbook.yml bright-inv.yml --tags lockdown -e ansible_user=ops ||
   { tail -30 "$T/play.log"; fail "bright lockdown"; }
 ssh_to "ops@$ID-bright" && fail "bright public SSH still open"
 ssh_to "ops@$HTS" || fail "bright tailnet SSH closed"

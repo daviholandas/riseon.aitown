@@ -1,0 +1,88 @@
+---
+# Bright node: fresh Ubuntu 26.04 -> hardened host, the restored Headscale, Caddy, metrics, backup, tailnet-only SSH.
+# The bright hosts the network it is managed through, so the order matters: validate the Headscale archive before
+# anything changes, restore it, join, PROVE SSH over the tailnet, only then close public SSH (with automatic revert).
+- name: Bright node
+  hosts: bright
+  become: true
+  vars:
+    node_role: bright
+    # Headscale (TLS-ALPN-01) and its DERP relay. SSH is bootstrap-only until the lockdown; 8428 is the metrics ingest.
+    public_tcp_ports: [443]
+    public_udp_ports: [3478]
+    tailnet_tcp_ports: [22, 443, 8428]
+    bright_stack_dir: /opt/aitown/nodes/bright
+    bright_compose: docker compose --project-directory /opt/aitown/nodes/bright
+    headscale_state_dir: /var/lib/docker/volumes/aitown-bright_headscale-data/_data
+    # Play variables win over the inventory, so what the operator may set has no value here, only a default at use.
+    headscale_records: >-
+      {{ [{'name': 'bright.' ~ internal_domain, 'value': bright_tailnet_ip},
+          {'name': 'handover.' ~ internal_domain, 'value': handover_tailnet_ip},
+          {'name': 'hermes.' ~ internal_domain, 'value': bright_tailnet_ip}]
+         + (headscale_extra_records | default([])) }}
+  pre_tasks:
+    - name: Load the version pins shared with the other hosts
+      ansible.builtin.include_vars:
+        file: ../../../ansible/group_vars/all.yml
+        name: shared
+      tags: [always]
+
+    - name: Apply them unless the inventory overrides
+      ansible.builtin.set_fact:
+        admin_user: "{{ admin_user | default(shared.admin_user) }}"
+        tailscale_version: "{{ tailscale_version | default(shared.tailscale_version) }}"
+        docker_ce_version: "{{ docker_ce_version | default(shared.docker_ce_version) }}"
+      tags: [always]
+
+    - name: Look for Headscale state on the node
+      ansible.builtin.stat:
+        path: "{{ headscale_state_dir }}/db.sqlite"
+      register: headscale_db
+      tags: [always]
+
+    # Before the host is touched: a missing or damaged archive must never end in an empty Headscale, whose new keys
+    # would cut off every node.
+    - name: Validate the Headscale archive
+      ansible.builtin.include_tasks:
+        file: tasks/verify-state.yml
+        apply:
+          tags: [always]
+      when: not headscale_db.stat.exists
+      tags: [always]
+
+    # The provider image ships the Monarx agent; the owner does not want it.
+    - name: List the installed packages
+      ansible.builtin.package_facts:
+      tags: [base]
+
+    - name: Remove the Monarx agent
+      ansible.builtin.apt:
+        name: "{{ ansible_facts['packages'] | select('match', '^monarx-') | list }}"
+        state: absent
+        purge: true
+      when: ansible_facts['packages'] | select('match', '^monarx-') | list | length > 0
+      tags: [base]
+  roles:
+    - role: base
+      tags: [base]
+    - role: nftables
+      tags: [nftables]
+    - role: tailscale
+      tags: [tailscale]
+    - role: docker_gvisor
+      tags: [docker]
+    - role: bright_ops
+      tags: [platform]
+  tasks:
+    - name: Apply pending firewall, sshd, sysctl and Docker changes
+      ansible.builtin.meta: flush_handlers
+      tags: [always]
+
+    - name: Headscale, the node's own membership and the platform
+      ansible.builtin.import_tasks: tasks/platform.yml
+      tags: [platform]
+
+    - name: Close public SSH once the tailnet path is proven
+      ansible.builtin.import_role:
+        name: ssh_lockdown
+      tags: [lockdown]

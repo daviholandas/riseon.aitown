@@ -60,14 +60,17 @@ jobs:
         run: |
           export PATH="${RUNNER_TEMP}/iac-venv/bin:${PATH}"
           cd terraform && terraform fmt -check -recursive && terraform init -backend=false -input=false && terraform validate && cd ..
-          ansible-playbook --syntax-check -i 'localhost,' ansible/bright.yml
-          ansible-lint ansible/bright.yml
+          for node in bright handover; do
+            (cd "nodes/$node/ansible" && ansible-playbook --syntax-check -i inventory.example.yml playbook.yml)
+          done
+          ANSIBLE_ROLES_PATH=ansible/roles ansible-lint nodes/bright/ansible/playbook.yml
           (cd nodes/handover/ansible && ansible-playbook --syntax-check -i inventory.example.yml playbook.yml && ansible-lint -c ../../../.ansible-lint playbook.yml)
           yamllint -c .yamllint.yml nodes/bright/ ansible/ factory/config/ security/ secrets/examples/ project-kit/workflows/ nodes/
           shellcheck bootstrap/install-vps-tools.sh nodes/bright/images/hermes/entrypoint.sh scripts/validate.sh
           shellcheck -x -P SCRIPTDIR nodes/handover/backup/aitown-handover-backup nodes/handover/tests/*.sh
           docker compose --env-file nodes/bright/.env.example -f nodes/bright/compose.yaml config --quiet
-          docker compose --env-file nodes/bright/.env.example -f nodes/bright/compose.yaml -f nodes/bright/compose.build.yaml config --quiet
+          docker compose --env-file nodes/bright/.env.example -f nodes/bright/compose.yaml -f nodes/bright/compose.factory.yaml config --quiet
+          docker compose --env-file nodes/bright/.env.example -f nodes/bright/compose.yaml -f nodes/bright/compose.factory.yaml -f nodes/bright/compose.build.yaml config --quiet
           diff -u <(cd docs/en && find . -type f | sort) <(cd docs/pt-BR && find . -type f | sort)
 
   # The reusable workflows and examples the factory hands to product repositories.

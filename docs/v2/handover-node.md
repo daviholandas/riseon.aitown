@@ -48,8 +48,8 @@ The `ssh_lockdown` role is the only thing that closes public SSH, on both nodes.
 5. A second new connection over the tailnet must work; only then is the timer cancelled.
 
 A later run keeps the lockdown. Each node lists its own ports (`public_tcp_ports`, `public_udp_ports`,
-`tailnet_tcp_ports`): the handover node opens `443/tcp` to the internet, the bright `443/tcp` and `3478/udp`. On the bright
-the lockdown is opt-in: `ansible/bright.yml --tags lockdown -e ssh_lockdown=true`.
+`tailnet_tcp_ports`): the handover node opens `443/tcp` to the internet, the bright `443/tcp` and `3478/udp`. A full playbook run
+includes it on both nodes ([bright runbook](bright-install.md)).
 Security updates are installed by `unattended-upgrades`, rebooting at 04:30 when needed. Docker and Tailscale stay
 pinned by their roles.
 

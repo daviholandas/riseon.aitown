@@ -101,14 +101,17 @@ fi
 
 echo "==> 2/7 Ansible syntax check (Bright)"
 if command -v mise >/dev/null 2>&1; then
-  mise x ansible-core -- ansible-playbook --syntax-check -i 'localhost,' ansible/bright.yml
+  (cd nodes/bright/ansible && mise x ansible-core -- ansible-playbook --syntax-check -i inventory.example.yml playbook.yml)
+  (cd nodes/handover/ansible && mise x ansible-core -- ansible-playbook --syntax-check -i inventory.example.yml playbook.yml)
 elif need_or_skip ansible-playbook; then
-  ansible-playbook --syntax-check -i 'localhost,' ansible/bright.yml
+  (cd nodes/bright/ansible && ansible-playbook --syntax-check -i inventory.example.yml playbook.yml)
+  (cd nodes/handover/ansible && ansible-playbook --syntax-check -i inventory.example.yml playbook.yml)
 fi
 
 echo "==> 3/7 Docker Compose Bright validation"
 if need_or_skip docker; then
   docker compose --env-file nodes/bright/.env.example -f nodes/bright/compose.yaml config --quiet
+  docker compose --env-file nodes/bright/.env.example -f nodes/bright/compose.yaml -f nodes/bright/compose.factory.yaml config --quiet
 fi
 
 echo "==> 4/7 Go CLI + sandbox-broker + egress-proxy + credential-gateway vet, race tests and build"
@@ -132,7 +135,7 @@ if need_or_skip ansible-lint; then
   # ansible-core 2.22 prints "[DEPRECATION WARNING]: oneline/tree has been deprecated" for its own bundled callback plugins
   # whenever ansible-lint runs `ansible-config dump` (upstream noise; our ansible.cfg uses neither). Scoped to this one
   # command; ansible-lint rules still flag deprecated content in our playbooks. Remove when ansible-core 2.23 drops them.
-  ANSIBLE_DEPRECATION_WARNINGS=false ansible-lint ansible/bright.yml
+  ANSIBLE_DEPRECATION_WARNINGS=false ANSIBLE_ROLES_PATH=ansible/roles ansible-lint nodes/bright/ansible/playbook.yml
   (cd nodes/handover/ansible && ANSIBLE_DEPRECATION_WARNINGS=false ansible-lint -c "$ROOT_DIR/.ansible-lint" playbook.yml)
 fi
 if need_or_skip yamllint; then

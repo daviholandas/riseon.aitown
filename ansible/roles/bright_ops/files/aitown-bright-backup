@@ -20,7 +20,7 @@ STATE="${ROOT}/backup-state"
 TEXTFILE="${ROOT}/textfile"
 # Volumes that hold unrecoverable state. hermes-workspaces / sandbox-toolchains are reproducible and excluded;
 # Env files live in SOPS on the workstation.
-read -ra VOLUMES <<<"${AITOWN_BACKUP_VOLUMES:-headscale-data hermes-home caddy-data}"
+read -ra VOLUMES <<<"${AITOWN_BACKUP_VOLUMES:-headscale-data caddy-data hermes-home}"
 SQLITE_MAGIC="SQLite format 3"
 
 mkdir -p "$STAGING" "$STATE" "$TEXTFILE"
@@ -122,8 +122,19 @@ stage_volume() {
 
 clean_staging
 mkdir -p "$STAGING/volumes"
-for vol in "${VOLUMES[@]}"; do stage_volume "$vol"; done
+for vol in "${VOLUMES[@]}"; do
+  # hermes-home only exists once phase 2 (compose.factory.yaml) runs.
+  if [[ "$vol" == hermes-home && -z "${AITOWN_VOLUME_ROOT:-}" ]] && ! docker volume inspect "${PROJECT}_${vol}" >/dev/null 2>&1; then
+    continue
+  fi
+  stage_volume "$vol"
+done
 [[ "$STAGED" -ge 1 ]] || { echo "no SQLite database found: refusing to back up an empty state" >&2; false; }
+# The configuration and ACL Headscale runs with: the playbook checks them when it rebuilds the node from this snapshot.
+if [[ -f "$BRIGHT_DIR/headscale/config.yaml" ]]; then
+  mkdir -p "$STAGING/config"
+  cp "$BRIGHT_DIR/headscale/config.yaml" "$BRIGHT_DIR/headscale/acl.hujson" "$STAGING/config/"
+fi
 date -u +%FT%TZ >"$STAGING/backup-time.txt"
 # The restic container (root with DAC_READ_SEARCH only) reads the staging tree read-only and keeps original owners.
 

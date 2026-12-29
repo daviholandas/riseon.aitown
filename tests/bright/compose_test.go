@@ -29,12 +29,16 @@ func TestComposeSecurityBoundaries(t *testing.T) {
 			CapDrop     []string `yaml:"cap_drop"`
 		}
 	}
-	raw, err := os.ReadFile("../../nodes/bright/compose.yaml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := yaml.Unmarshal(raw, &compose); err != nil {
-		t.Fatal(err)
+	// Both phases must hold the same boundaries; unmarshalling the second file adds to the same maps.
+	var raw []byte
+	var err error
+	for _, file := range []string{"compose.yaml", "compose.factory.yaml"} {
+		if raw, err = os.ReadFile("../../nodes/bright/" + file); err != nil {
+			t.Fatal(err)
+		}
+		if err := yaml.Unmarshal(raw, &compose); err != nil {
+			t.Fatal(err)
+		}
 	}
 	var lock struct {
 		Images []struct{ Image, Digest string }
@@ -104,6 +108,20 @@ func TestComposeSecurityBoundaries(t *testing.T) {
 		svc, exists := compose.Services[name]
 		if !exists || len(svc.Ports) != 0 || !svc.ReadOnly || !slices.Contains(svc.CapDrop, "ALL") {
 			t.Errorf("%s must have a read-only root and no published ports or capabilities", name)
+		}
+	}
+}
+
+// Phase 1 (the private network, metrics and backup) starts without any image of ours or any LLM or Telegram credential.
+func TestPhaseOneNeedsNoFactoryVariable(t *testing.T) {
+	raw, err := os.ReadFile("../../nodes/bright/compose.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	allowed := []string{"BRIGHT_PUBLIC_IP", "BRIGHT_TAILNET_IP", "INTERNAL_DOMAIN", "CLOUDFLARE_DNS_API_TOKEN", "METRICS_INGEST_TOKEN"}
+	for _, m := range regexp.MustCompile(`\$\{([A-Z_][A-Z0-9_]*)`).FindAllStringSubmatch(string(raw), -1) {
+		if !slices.Contains(allowed, m[1]) {
+			t.Errorf("phase 1 compose file requires ${%s}", m[1])
 		}
 	}
 }

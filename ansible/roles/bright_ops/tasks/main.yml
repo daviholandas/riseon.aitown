@@ -3,10 +3,10 @@
 # Everything here runs on the host so that no monitoring/backup container needs docker.sock.
 - name: Load artifacts.lock.yaml
   ansible.builtin.include_vars:
-    file: "{{ playbook_dir }}/../security/artifacts.lock.yaml"
+    file: "{{ role_path }}/../../../security/artifacts.lock.yaml"
     name: lock_artifacts
 
-# `aitown setup --role bright` runs `make bright-images-verify`, which refuses to pull or start any Bright image whose cosign
+# `make bright-images-pull` runs `make bright-images-verify`, which refuses to pull or start any Bright image whose cosign
 # signature and SLSA provenance (identity of .github/workflows/bright-images.yml) it cannot verify.
 - name: Install checksum-verified cosign (Bright image signature and provenance verification)
   ansible.builtin.get_url:

@@ -1,7 +1,7 @@
 # Local-development override: build the five self-built Bright images from source instead of pulling
 # the signed, digest-pinned images from the registry. NEVER use this on the production Bright host.
 #
-#   docker compose --env-file nodes/bright/.env.example -f nodes/bright/compose.yaml -f nodes/bright/compose.build.yaml build
+#   docker compose --env-file nodes/bright/.env.example -f nodes/bright/compose.yaml -f nodes/bright/compose.factory.yaml -f nodes/bright/compose.build.yaml build
 #   make bright-images-build
 #
 # The base file still requires AITOWN_IMAGE_PREFIX / AITOWN_*_DIGEST to be set (the placeholders in

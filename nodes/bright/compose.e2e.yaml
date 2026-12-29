@@ -1,9 +1,9 @@
 # End-to-end test override (tests/e2e/bright, `make e2e-bright`). NEVER use on a production Bright host.
 #
-#   docker compose -p aitown-e2e --env-file nodes/bright/.env.example -f nodes/bright/compose.yaml -f nodes/bright/compose.build.yaml \
+#   docker compose -p aitown-e2e --env-file nodes/bright/.env.example -f nodes/bright/compose.yaml -f nodes/bright/compose.factory.yaml -f nodes/bright/compose.build.yaml \
 #     -f nodes/bright/compose.e2e.yaml up -d sandbox-egress-proxy sandbox-broker
 #
-# It layers on top of nodes/bright/compose.yaml + nodes/bright/compose.build.yaml and changes only what is needed to run the real
+# It layers on top of nodes/bright/compose.yaml + compose.factory.yaml + compose.build.yaml and changes only what is needed to run the real
 # Bright sandbox path next to an existing Bright or a developer's containers:
 #   - every container, network and volume gets an `aitown-e2e` name (no clash with a real `aitown-bright` stack);
 #   - the toolchains-init profile installs a MINIMAL toolchain set (Go only) from tests/e2e/bright/mise.e2e.toml,

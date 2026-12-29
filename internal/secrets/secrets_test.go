@@ -147,9 +147,13 @@ func TestBrightSecretsLandInTheComposeProjectDir(t *testing.T) {
 
 func TestBrightCoreExampleCoversComposeVariables(t *testing.T) {
 	root := filepath.Join("..", "..")
-	compose, err := os.ReadFile(filepath.Join(root, "nodes", "bright", "compose.yaml"))
-	if err != nil {
-		t.Fatal(err)
+	var compose []byte
+	for _, file := range []string{"compose.yaml", "compose.factory.yaml"} {
+		part, err := os.ReadFile(filepath.Join(root, "nodes", "bright", file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		compose = append(compose, part...)
 	}
 	raw, err := os.ReadFile(filepath.Join(root, "secrets", "examples", "bright-core.example.yaml"))
 	if err != nil {
@@ -165,7 +169,7 @@ func TestBrightCoreExampleCoversComposeVariables(t *testing.T) {
 	for _, m := range regexp.MustCompile(`\$\{([A-Z_][A-Z0-9_]*)`).FindAllStringSubmatch(string(compose), -1) {
 		if v := m[1]; !setByHost[v] {
 			if _, ok := doc.StringData[v]; !ok {
-				t.Errorf("nodes/bright/compose.yaml uses ${%s} but bright-core.example.yaml does not define it", v)
+				t.Errorf("a Bright compose file uses ${%s} but bright-core.example.yaml does not define it", v)
 			}
 		}
 	}
