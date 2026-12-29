@@ -216,6 +216,7 @@ check_reboot() {
   vm <<'SH'
 failed=$(systemctl --failed --no-legend --plain | awk '{print $1}')
 [ -z "$failed" ] || { echo "FAIL: failed units: $failed"; exit 1; }
+[ "$(docker info -f '{{.LiveRestoreEnabled}}')" = false ] || { echo "FAIL: live-restore is on"; exit 1; }
 for u in ssh nftables docker tailscaled unattended-upgrades fail2ban chrony aitown-deployer.timer; do
   [ "$u" = ssh ] && u=ssh.socket && systemctl is-active --quiet ssh && continue
   systemctl is-active --quiet "$u" || { echo "FAIL: $u not active"; exit 1; }

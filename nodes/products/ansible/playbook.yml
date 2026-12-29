@@ -11,6 +11,8 @@
     public_udp_ports: []
     tailnet_tcp_ports: [22, 443]
     docker_gvisor_enabled: false
+    # Containers stop with the daemon: with live-restore a reboot waits for systemd's final kill (~110s against ~30s).
+    docker_live_restore: false
     hub_stack_dir: /opt/aitown/products
   pre_tasks:
     - name: Load the version pins shared with the factory hosts

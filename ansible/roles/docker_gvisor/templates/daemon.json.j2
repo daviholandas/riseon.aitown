@@ -1,5 +1,5 @@
 {
-  "live-restore": true,
+  "live-restore": {{ docker_live_restore | default(true) | bool | lower }},
   "no-new-privileges": true,
   "exec-opts": ["native.cgroupdriver=systemd"],
   "log-driver": "json-file",
