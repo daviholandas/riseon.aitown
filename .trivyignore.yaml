@@ -19,3 +19,12 @@ secrets:
     paths:
       - "**/agent/redact_secret_sources.py"
     statement: "Source code describing PEM redaction, not a credential."
+misconfigurations:
+  # Test-only images of the VM rehearsal, never published or deployed. They run inside rootless podman (root maps to the
+  # developer's own user) and need root there: tailscaled, and the bridge and tap device in front of the virtual machine.
+  - id: DS-0002
+    paths:
+      - "nodes/products/tests/vm/Containerfile.ctl"
+      - "nodes/products/tests/vm/Containerfile.qemu"
+    statement: "Local test harness under rootless podman; root is required for tailscaled and tap/bridge setup."
+    expired_at: 2027-06-30
