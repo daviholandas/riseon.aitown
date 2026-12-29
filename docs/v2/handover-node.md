@@ -14,6 +14,8 @@ Code lives in `nodes/handover/`.
 
 ## Provisioning
 
+For the real installation, step by step with the way back from each step, see [handover-install.md](handover-install.md).
+
 Reinstalling the VPS destroys its data: warn the owner first. Keep the provider's console available.
 
 Before the first run:
@@ -68,7 +70,7 @@ Commits that do not touch an app change nothing. A one-shot service that another
 
 Each app publishes on a loopback port and Caddy (`handover_sites` in the inventory) routes a host name to it. Public
 sites use ACME TLS-ALPN-01 on 443 (port 80 stays closed). Private sites listen on the tailnet address and get their
-certificates through DNS-01 with a Cloudflare token restricted to `Zone.DNS:Edit` on that zone; their names need an
+certificates through DNS-01 with a Cloudflare token with `Zone:Read` and `DNS:Edit`, limited to that zone; their names need an
 `A` record with the tailnet address. Apps do not share networks.
 
 The configuration is `/etc/aitown-handover/deployer.json`, written from the inventory (`deployer_*`). It holds what the
