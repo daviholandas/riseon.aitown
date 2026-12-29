@@ -2,20 +2,20 @@ output "node_ids" {
   value = { for k, v in hostinger_vps.nodes : k => v.id }
 }
 
-output "hub_ipv4" {
-  value = try(hostinger_vps.nodes["hub"].ipv4_address, "")
+output "bright_ipv4" {
+  value = try(hostinger_vps.nodes["bright"].ipv4_address, "")
 }
 
-output "hub_ipv6" {
-  value = try(hostinger_vps.nodes["hub"].ipv6_address, "")
+output "bright_ipv6" {
+  value = try(hostinger_vps.nodes["bright"].ipv6_address, "")
 }
 
-output "spoke_ipv4" {
-  value = try(hostinger_vps.nodes["spoke"].ipv4_address, "")
+output "handover_ipv4" {
+  value = try(hostinger_vps.nodes["handover"].ipv4_address, "")
 }
 
-output "spoke_ipv6" {
-  value = try(hostinger_vps.nodes["spoke"].ipv6_address, "")
+output "handover_ipv6" {
+  value = try(hostinger_vps.nodes["handover"].ipv6_address, "")
 }
 
 output "ssh_key_id" {

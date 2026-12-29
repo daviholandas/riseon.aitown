@@ -2,6 +2,8 @@
 
 # ADR-0012: TUI de Setup Guiado (`aitown configure`) e Configuração Derivada Gerada
 
+> **Nota (V2):** os nós agora se chamam `bright` (VPS 1, antes "Hub") e `handover` (VPS 2, antes "Spoke" ou "nó de produtos"). Este registro mantém os nomes da época.
+
 - **Status:** Aceito
 - **Escopo:** Experiência do operador no primeiro uso, política de dependências Go, arquivos de configuração gerados
 - **Substitui:** a decisão 2 da [ADR-0005](ADR-0005-absorbed-factory-governance.md) (apenas a restrição de dependências, e só para `aitown configure`)

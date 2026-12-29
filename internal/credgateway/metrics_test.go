@@ -18,10 +18,10 @@ import (
 
 const metricsToken = "metrics-test-token-0123"
 
-// shippedRoute returns the named route exactly as deployed (hub/credential-gateway/routes.yaml).
+// shippedRoute returns the named route exactly as deployed (nodes/bright/credential-gateway/routes.yaml).
 func shippedRoute(t *testing.T, name string) Route {
 	t.Helper()
-	raw, err := os.ReadFile("../../hub/credential-gateway/routes.yaml")
+	raw, err := os.ReadFile("../../nodes/bright/credential-gateway/routes.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}

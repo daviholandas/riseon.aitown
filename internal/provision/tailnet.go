@@ -18,9 +18,9 @@ import (
 )
 
 const (
-	// HeadscaleContainer is the Headscale container name in hub/compose.yaml.
+	// HeadscaleContainer is the Headscale container name in nodes/bright/compose.yaml.
 	HeadscaleContainer = "aitown-headscale"
-	// HeadscaleUser owns every tag in hub/headscale/acl.hujson (tagOwners: "aitown@").
+	// HeadscaleUser owns every tag in nodes/bright/headscale/acl.hujson (tagOwners: "aitown@").
 	HeadscaleUser = "aitown"
 )
 
@@ -28,7 +28,7 @@ var (
 	domainRE     = config.DomainRE
 	expirationRE = regexp.MustCompile(`^[1-9][0-9]{0,2}[mh]$`)
 	authKeyRE    = regexp.MustCompile(`^[A-Za-z0-9_-]{16,256}$`)
-	// tailnetPrefix is Headscale's IPv4 range (hub/headscale/config.yaml.tmpl prefixes.v4).
+	// tailnetPrefix is Headscale's IPv4 range (nodes/bright/headscale/config.yaml.tmpl prefixes.v4).
 	tailnetPrefix = netip.MustParsePrefix("100.64.0.0/10")
 
 	headscaleReadyAttempts = 10
@@ -53,7 +53,7 @@ type LocalRunner func(ctx context.Context, stdin io.Reader, name string, args ..
 
 // TailnetJoinOptions configures `aitown provision tailnet join`.
 type TailnetJoinOptions struct {
-	Target     string // hub | products | workstation (also the ACL tag: tag:<target>)
+	Target     string // bright | handover | workstation (also the ACL tag: tag:<target>)
 	Domain     string // Headscale is https://headscale.<domain>
 	Expiration string // pre-auth key lifetime, default 15m
 	DryRun     bool
@@ -87,8 +87,8 @@ func tailscaleUpArgs(loginServer, hostname string) []string {
 
 func tailnetIdentity(opts TailnetJoinOptions) (string, string, error) {
 	target := strings.TrimSpace(opts.Target)
-	if target != "hub" && target != "products" && target != "workstation" {
-		return "", "", fmt.Errorf("invalid target %q (allowed: hub, products, workstation)", opts.Target)
+	if target != "bright" && target != "handover" && target != "workstation" {
+		return "", "", fmt.Errorf("invalid target %q (allowed: bright, handover, workstation)", opts.Target)
 	}
 	domain := strings.ToLower(strings.TrimSpace(opts.Domain))
 	if !domainRE.MatchString(domain) || domain == "example.com" {
@@ -173,7 +173,7 @@ func CheckTailnetMembership(ctx context.Context, opts TailnetJoinOptions) (strin
 }
 
 // TailnetJoin enrolls one node in the Headscale tailnet with a single-use pre-auth key tagged tag:<target>. The key
-// is created on the Hub, read by this process and handed to `tailscale up` on stdin (--auth-key=file:/dev/stdin), so
+// is created on the Bright, read by this process and handed to `tailscale up` on stdin (--auth-key=file:/dev/stdin), so
 // it never appears in a command line, a shell history or the output. Without the tag the ACL drops all traffic.
 func TailnetJoin(ctx context.Context, opts TailnetJoinOptions) (TailnetJoinResult, error) {
 	target, loginServer, err := tailnetIdentity(opts)
@@ -197,8 +197,8 @@ func TailnetJoin(ctx context.Context, opts TailnetJoinOptions) (TailnetJoinResul
 		Target: target,
 		Tag:    tag,
 		Commands: []string{
-			"hub: " + headscaleCmd("users list --name "+HeadscaleUser+" -o json") + " (create the user when absent)",
-			"hub: " + headscaleCmd("preauthkeys create --user <id> --tags "+tag+" --expiration "+expiration+" -o json"),
+			"bright: " + headscaleCmd("users list --name "+HeadscaleUser+" -o json") + " (create the user when absent)",
+			"bright: " + headscaleCmd("preauthkeys create --user <id> --tags "+tag+" --expiration "+expiration+" -o json"),
 			target + ": sudo -n " + up + " (key on stdin)",
 		},
 	}
@@ -225,7 +225,7 @@ func TailnetJoin(ctx context.Context, opts TailnetJoinOptions) (TailnetJoinResul
 	if err != nil {
 		return res, err
 	}
-	out, err := opts.SSH.Run(ctx, sshx.TargetHub, headscaleCmd(fmt.Sprintf("preauthkeys create --user %d --tags %s --expiration %s -o json", userID, tag, expiration)))
+	out, err := opts.SSH.Run(ctx, sshx.TargetBright, headscaleCmd(fmt.Sprintf("preauthkeys create --user %d --tags %s --expiration %s -o json", userID, tag, expiration)))
 	if err != nil {
 		return res, fmt.Errorf("create pre-auth key: %w", err)
 	}
@@ -238,7 +238,7 @@ func TailnetJoin(ctx context.Context, opts TailnetJoinOptions) (TailnetJoinResul
 	key := strings.NewReader(created.Key)
 
 	switch target {
-	case "hub", "products":
+	case "bright", "handover":
 		_, err = opts.SSH.RunWithInput(ctx, sshx.Target(target), key, "sudo -n "+up)
 	case "workstation":
 		run := opts.RunLocal
@@ -267,7 +267,7 @@ func ensureHeadscaleUser(ctx context.Context, ssh *sshx.Client) (uint64, error) 
 	var out string
 	var err error
 	for attempt := 0; attempt < headscaleReadyAttempts; attempt++ {
-		out, err = ssh.Run(ctx, sshx.TargetHub, headscaleCmd("users list --name "+HeadscaleUser+" -o json"))
+		out, err = ssh.Run(ctx, sshx.TargetBright, headscaleCmd("users list --name "+HeadscaleUser+" -o json"))
 		if err == nil {
 			break
 		}
@@ -293,7 +293,7 @@ func ensureHeadscaleUser(ctx context.Context, ssh *sshx.Client) (uint64, error) 
 			return headscaleID(u["id"])
 		}
 	}
-	out, err = ssh.Run(ctx, sshx.TargetHub, headscaleCmd("users create "+HeadscaleUser+" -o json"))
+	out, err = ssh.Run(ctx, sshx.TargetBright, headscaleCmd("users create "+HeadscaleUser+" -o json"))
 	if err != nil {
 		return 0, fmt.Errorf("create headscale user %s: %w", HeadscaleUser, err)
 	}
@@ -334,8 +334,8 @@ func defaultLocalRunner(ctx context.Context, stdin io.Reader, name string, args 
 // LookupFunc resolves a host name to addresses (net.DefaultResolver.LookupHost in production).
 type LookupFunc func(ctx context.Context, host string) ([]string, error)
 
-// TailnetSwitch moves hub.host and products.host from their bootstrap addresses to the Headscale names
-// (hub.<internal_domain>, products.<internal_domain>) once both nodes joined and the workstation can resolve them. It
+// TailnetSwitch moves bright.host and handover.host from their bootstrap addresses to the Headscale names
+// (bright.<internal_domain>, handover.<internal_domain>) once both nodes joined and the workstation can resolve them. It
 // changes cfg only when every check passes, and returns the keys it changed. A nil lookup skips the DNS check.
 func TailnetSwitch(ctx context.Context, cfg *config.Config, lookup LookupFunc) ([]string, error) {
 	internal := strings.ToLower(strings.TrimSpace(cfg.InternalDomain))
@@ -346,7 +346,7 @@ func TailnetSwitch(ctx context.Context, cfg *config.Config, lookup LookupFunc) (
 		target string
 		host   *config.HostConfig
 	}
-	nodes := []node{{"hub", &cfg.Hub}, {"products", &cfg.Products}}
+	nodes := []node{{"bright", &cfg.Bright}, {"handover", &cfg.Handover}}
 	names := make([]string, len(nodes))
 	for i, n := range nodes {
 		ip := strings.TrimSpace(n.host.TailscaleIP)

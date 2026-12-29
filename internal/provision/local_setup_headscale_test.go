@@ -12,7 +12,7 @@ import (
 // config.yaml is a single-file bind mount replaced by rename and headscale reads dns.extra_records only at startup, so
 // a running container keeps the config it was created with until it is recreated: `compose up` alone does not, because
 // the service definition did not change. The fake runner below behaves that way.
-func TestApplySetupHubRecreatesHeadscaleOnlyWhenRenderedConfigChanges(t *testing.T) {
+func TestApplySetupBrightRecreatesHeadscaleOnlyWhenRenderedConfigChanges(t *testing.T) {
 	repoDir := t.TempDir()
 	write := func(rel, body string) {
 		t.Helper()
@@ -24,9 +24,9 @@ func TestApplySetupHubRecreatesHeadscaleOnlyWhenRenderedConfigChanges(t *testing
 			t.Fatal(err)
 		}
 	}
-	write("ansible/hub.yml", "- hosts: localhost\n")
-	write("hub/headscale/config.yaml.tmpl", "hub: ${HUB_TAILNET_IP}\nforge: ${PRODUCTS_TAILNET_IP}\n")
-	plan, err := PlanSetup("hub", repoDir)
+	write("ansible/bright.yml", "- hosts: localhost\n")
+	write("nodes/bright/headscale/config.yaml.tmpl", "bright: ${BRIGHT_TAILNET_IP}\nforge: ${HANDOVER_TAILNET_IP}\n")
+	plan, err := PlanSetup("bright", repoDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +58,7 @@ func TestApplySetupHubRecreatesHeadscaleOnlyWhenRenderedConfigChanges(t *testing
 			return nil
 		}
 		if created == 0 || force {
-			raw, err := os.ReadFile(filepath.Join(repoDir, "hub", "headscale", "config.yaml"))
+			raw, err := os.ReadFile(filepath.Join(repoDir, "nodes", "bright", "headscale", "config.yaml"))
 			if err != nil {
 				return err
 			}
@@ -66,12 +66,12 @@ func TestApplySetupHubRecreatesHeadscaleOnlyWhenRenderedConfigChanges(t *testing
 		}
 		return nil
 	}
-	// apply replaces hub/.env like `aitown secrets apply` does, then runs setup.
-	apply := func(hubIP, productsIP string, onHost bool) error {
+	// apply replaces nodes/bright/.env like `aitown secrets apply` does, then runs setup.
+	apply := func(brightIP, handoverIP string, onHost bool) error {
 		t.Helper()
-		write("hub/.env", "AITOWN_REPOSITORY=example-owner/example-repo\nHUB_TAILNET_IP="+hubIP+"\nPRODUCTS_TAILNET_IP="+productsIP+"\n")
+		write("nodes/bright/.env", "AITOWN_REPOSITORY=example-owner/example-repo\nBRIGHT_TAILNET_IP="+brightIP+"\nHANDOVER_TAILNET_IP="+handoverIP+"\n")
 		_, err := ApplySetup(context.Background(), SetupOptions{
-			Role:            "hub",
+			Role:            "bright",
 			RepoDir:         repoDir,
 			ApprovePlan:     plan.Hash,
 			LookupDockerGID: func() (string, error) { return "989", nil },
@@ -90,17 +90,17 @@ func TestApplySetupHubRecreatesHeadscaleOnlyWhenRenderedConfigChanges(t *testing
 	if err := apply("100.64.0.10", "100.64.0.20", false); err != nil {
 		t.Fatal(err)
 	}
-	check("first boot, placeholder addresses", "hub: 100.64.0.10\nforge: 100.64.0.20\n", 1)
+	check("first boot, placeholder addresses", "bright: 100.64.0.10\nforge: 100.64.0.20\n", 1)
 
 	if err := apply("100.64.0.1", "100.64.0.2", true); err != nil {
 		t.Fatal(err)
 	}
-	check("after the nodes joined", "hub: 100.64.0.1\nforge: 100.64.0.2\n", 2)
+	check("after the nodes joined", "bright: 100.64.0.1\nforge: 100.64.0.2\n", 2)
 
 	if err := apply("100.64.0.1", "100.64.0.2", true); err != nil {
 		t.Fatal(err)
 	}
-	check("unchanged config", "hub: 100.64.0.1\nforge: 100.64.0.2\n", 2)
+	check("unchanged config", "bright: 100.64.0.1\nforge: 100.64.0.2\n", 2)
 
 	// A run that rendered the new config but failed before headscale was recreated is completed by the next one.
 	failUp = true
@@ -111,11 +111,11 @@ func TestApplySetupHubRecreatesHeadscaleOnlyWhenRenderedConfigChanges(t *testing
 	if err := apply("100.64.0.1", "100.64.0.3", true); err != nil {
 		t.Fatal(err)
 	}
-	check("retry after a failed up", "hub: 100.64.0.1\nforge: 100.64.0.3\n", 3)
+	check("retry after a failed up", "bright: 100.64.0.1\nforge: 100.64.0.3\n", 3)
 
-	// Same for the headscale-only path while the Hub is not on the tailnet.
+	// Same for the headscale-only path while the Bright is not on the tailnet.
 	if err := apply("100.64.0.9", "100.64.0.3", false); err != nil {
 		t.Fatal(err)
 	}
-	check("awaiting tailnet, changed config", "hub: 100.64.0.9\nforge: 100.64.0.3\n", 4)
+	check("awaiting tailnet, changed config", "bright: 100.64.0.9\nforge: 100.64.0.3\n", 4)
 }

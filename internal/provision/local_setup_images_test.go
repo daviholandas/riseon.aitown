@@ -13,10 +13,10 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// `aitown setup --role hub` starts the stack with `--pull never`, so `make hub-images-pull` (the only pull it runs) must
-// fetch every image hub/compose.yaml references: the signed project images after verification, and the third-party
+// `aitown setup --role bright` starts the stack with `--pull never`, so `make bright-images-pull` (the only pull it runs) must
+// fetch every image nodes/bright/compose.yaml references: the signed project images after verification, and the third-party
 // ones by their pinned digest.
-func TestHubImagesPullFetchesEveryComposeImage(t *testing.T) {
+func TestBrightImagesPullFetchesEveryComposeImage(t *testing.T) {
 	makeBin, err := exec.LookPath("make")
 	if err != nil {
 		t.Skip("make not installed")
@@ -51,7 +51,7 @@ func TestHubImagesPullFetchesEveryComposeImage(t *testing.T) {
 	run := func(cosignExit string) ([]string, error) {
 		t.Helper()
 		logPath := filepath.Join(t.TempDir(), "calls.log")
-		cmd := exec.Command(makeBin, "-C", repoRoot, "--no-print-directory", "hub-images-pull",
+		cmd := exec.Command(makeBin, "-C", repoRoot, "--no-print-directory", "bright-images-pull",
 			"AITOWN_REPOSITORY=example-owner/example-repo", "AITOWN_ENV_FILE="+envPath,
 			"AITOWN_IMAGES_ENV_FILE="+filepath.Join(dir, "absent.env"))
 		cmd.Env = []string{"PATH=" + dir + ":/usr/bin:/bin", "HOME=" + dir, "LOG=" + logPath, "COSIGN_EXIT=" + cosignExit}
@@ -68,7 +68,7 @@ func TestHubImagesPullFetchesEveryComposeImage(t *testing.T) {
 
 	calls, err := run("0")
 	if err != nil {
-		t.Fatalf("hub-images-pull failed: %v", err)
+		t.Fatalf("bright-images-pull failed: %v", err)
 	}
 	pulled := map[string]bool{}
 	lastVerify, firstPull := -1, -1
@@ -87,7 +87,7 @@ func TestHubImagesPullFetchesEveryComposeImage(t *testing.T) {
 		t.Fatalf("every signature must be verified before the first pull:\n%s", strings.Join(calls, "\n"))
 	}
 
-	raw, err := os.ReadFile(filepath.Join(repoRoot, "hub", "compose.yaml"))
+	raw, err := os.ReadFile(filepath.Join(repoRoot, "nodes", "bright", "compose.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,14 +114,14 @@ func TestHubImagesPullFetchesEveryComposeImage(t *testing.T) {
 	}
 	for ref := range pulled {
 		if !wanted[ref] {
-			t.Errorf("pulled %s, which no Hub service uses", ref)
+			t.Errorf("pulled %s, which no Bright service uses", ref)
 		}
 	}
 
 	// A failed signature check still stops everything, third-party images included.
 	calls, err = run("1")
 	if err == nil {
-		t.Fatal("expected a verification failure to fail hub-images-pull")
+		t.Fatal("expected a verification failure to fail bright-images-pull")
 	}
 	for _, c := range calls {
 		if strings.HasPrefix(c, "docker ") {
@@ -130,8 +130,8 @@ func TestHubImagesPullFetchesEveryComposeImage(t *testing.T) {
 	}
 }
 
-// Digests in AITOWN_IMAGES_ENV_FILE override the stale ones left in hub/.env; variables it lacks fall back to hub/.env.
-func TestHubImagesPullPrefersImagesEnvFile(t *testing.T) {
+// Digests in AITOWN_IMAGES_ENV_FILE override the stale ones left in nodes/bright/.env; variables it lacks fall back to nodes/bright/.env.
+func TestBrightImagesPullPrefersImagesEnvFile(t *testing.T) {
 	makeBin, err := exec.LookPath("make")
 	if err != nil {
 		t.Skip("make not installed")
@@ -142,10 +142,10 @@ func TestHubImagesPullPrefersImagesEnvFile(t *testing.T) {
 	}
 	stale, fresh := "sha256:"+strings.Repeat("a", 64), "sha256:"+strings.Repeat("b", 64)
 	envFile, images := "AITOWN_IMAGE_PREFIX=ghcr.io/example-owner\nSANDBOX_BASE_IMAGE=aitown/sandbox-base:1.0.0\n", ""
-	for _, image := range hubImageNames {
-		envFile += HubImageDigestVar(image) + "=" + stale + "\n"
+	for _, image := range brightImageNames {
+		envFile += BrightImageDigestVar(image) + "=" + stale + "\n"
 		if image != "hermes" {
-			images += HubImageDigestVar(image) + "=" + fresh + "\n"
+			images += BrightImageDigestVar(image) + "=" + fresh + "\n"
 		}
 	}
 	dir := t.TempDir()
@@ -154,29 +154,29 @@ func TestHubImagesPullPrefersImagesEnvFile(t *testing.T) {
 		body string
 		mode os.FileMode
 	}{
-		".env":           {envFile, 0o600},
-		"hub-images.env": {images, 0o644},
-		"docker":         {"#!/bin/sh\necho \"docker $*\" >> \"$LOG\"\n", 0o700},
-		"cosign":         {"#!/bin/sh\nexit 0\n", 0o700},
-		"gh":             {"#!/bin/sh\nexit 1\n", 0o700},
+		".env":              {envFile, 0o600},
+		"bright-images.env": {images, 0o644},
+		"docker":            {"#!/bin/sh\necho \"docker $*\" >> \"$LOG\"\n", 0o700},
+		"cosign":            {"#!/bin/sh\nexit 0\n", 0o700},
+		"gh":                {"#!/bin/sh\nexit 1\n", 0o700},
 	} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(f.body), f.mode); err != nil {
 			t.Fatal(err)
 		}
 	}
-	cmd := exec.Command(makeBin, "-C", repoRoot, "--no-print-directory", "hub-images-pull",
+	cmd := exec.Command(makeBin, "-C", repoRoot, "--no-print-directory", "bright-images-pull",
 		"AITOWN_REPOSITORY=example-owner/example-repo", "AITOWN_ENV_FILE="+filepath.Join(dir, ".env"))
 	cmd.Env = []string{"PATH=" + dir + ":/usr/bin:/bin", "HOME=" + dir, "LOG=" + logPath,
-		"AITOWN_IMAGES_ENV_FILE=" + filepath.Join(dir, "hub-images.env")}
+		"AITOWN_IMAGES_ENV_FILE=" + filepath.Join(dir, "bright-images.env")}
 	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("hub-images-pull: %v\n%s", err, out)
+		t.Fatalf("bright-images-pull: %v\n%s", err, out)
 	}
 	raw, err := os.ReadFile(logPath)
 	if err != nil {
 		t.Fatal(err)
 	}
 	log := string(raw)
-	for _, image := range hubImageNames {
+	for _, image := range brightImageNames {
 		want := fresh
 		if image == "hermes" {
 			want = stale
@@ -190,7 +190,7 @@ func TestHubImagesPullPrefersImagesEnvFile(t *testing.T) {
 	}
 }
 
-func TestApplySetupHubSyncsToolchainsOnlyWhenStale(t *testing.T) {
+func TestApplySetupBrightSyncsToolchainsOnlyWhenStale(t *testing.T) {
 	repoDir, stateDir := t.TempDir(), t.TempDir()
 	write := func(path, body string) {
 		t.Helper()
@@ -202,13 +202,13 @@ func TestApplySetupHubSyncsToolchainsOnlyWhenStale(t *testing.T) {
 		}
 	}
 	in := func(rel string) string { return filepath.Join(repoDir, rel) }
-	write(in("ansible/hub.yml"), "- hosts: localhost\n")
-	write(in("hub/.env"), "AITOWN_REPOSITORY=example-owner/example-repo\nHUB_TAILNET_IP=100.64.0.1\nAITOWN_SANDBOX_BASE_DIGEST=sha256:old\n")
-	write(in("hub/compose.yaml"), "services:\n  sandbox-toolchains-init:\n    profiles: [init]\n")
-	write(in("hub/sandbox/mise.toml"), "[tools]\ngo = \"1\"\n")
-	images := filepath.Join(t.TempDir(), "hub-images.env")
-	t.Setenv(HubImagesEnvVar, images)
-	plan, err := PlanSetup("hub", repoDir)
+	write(in("ansible/bright.yml"), "- hosts: localhost\n")
+	write(in("nodes/bright/.env"), "AITOWN_REPOSITORY=example-owner/example-repo\nBRIGHT_TAILNET_IP=100.64.0.1\nAITOWN_SANDBOX_BASE_DIGEST=sha256:old\n")
+	write(in("nodes/bright/compose.yaml"), "services:\n  sandbox-toolchains-init:\n    profiles: [init]\n")
+	write(in("nodes/bright/sandbox/mise.toml"), "[tools]\ngo = \"1\"\n")
+	images := filepath.Join(t.TempDir(), "bright-images.env")
+	t.Setenv(BrightImagesEnvVar, images)
+	plan, err := PlanSetup("bright", repoDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -219,13 +219,13 @@ func TestApplySetupHubSyncsToolchainsOnlyWhenStale(t *testing.T) {
 	apply := func() (ExecutionReport, error) {
 		ran = nil
 		return ApplySetup(context.Background(), SetupOptions{
-			Role: "hub", RepoDir: repoDir, ApprovePlan: plan.Hash, StateDir: stateDir,
+			Role: "bright", RepoDir: repoDir, ApprovePlan: plan.Hash, StateDir: stateDir,
 			LookupDockerGID: func() (string, error) { return "989", nil },
 			HostHasIP:       func(string) bool { return true },
 			RunLocal: func(_ context.Context, _ string, name string, args ...string) error {
 				call := name + " " + strings.Join(args, " ")
 				ran = append(ran, call)
-				if failSync && strings.HasPrefix(call, "make hub-toolchains-sync") {
+				if failSync && strings.HasPrefix(call, "make bright-toolchains-sync") {
 					return errors.New("sync failed")
 				}
 
@@ -251,19 +251,19 @@ func TestApplySetupHubSyncsToolchainsOnlyWhenStale(t *testing.T) {
 		t.Fatalf("marker written after a failed sync: %v", err)
 	}
 
-	// Success: compose up uses only hub/.env (no images file yet), then sync, write the marker.
+	// Success: compose up uses only nodes/bright/.env (no images file yet), then sync, write the marker.
 	failSync = false
 	if _, err := apply(); err != nil {
 		t.Fatal(err)
 	}
 	up := find("docker compose")
-	if !strings.HasPrefix(up, "docker compose --env-file "+in("hub/.env")+" -f ") {
+	if !strings.HasPrefix(up, "docker compose --env-file "+in("nodes/bright/.env")+" -f ") {
 		t.Fatalf("unexpected compose call %q", up)
 	}
-	if !strings.Contains(find("make hub-images-pull"), HubImagesEnvVar+"="+images) {
+	if !strings.Contains(find("make bright-images-pull"), BrightImagesEnvVar+"="+images) {
 		t.Fatalf("images env path not passed to the pull: %v", ran)
 	}
-	if strings.Contains(find("make hub-toolchains-sync"), HubImagesEnvVar) {
+	if strings.Contains(find("make bright-toolchains-sync"), BrightImagesEnvVar) {
 		t.Fatalf("unexpected calls %v", ran)
 	}
 	if _, err := os.Stat(marker); err != nil {
@@ -271,25 +271,25 @@ func TestApplySetupHubSyncsToolchainsOnlyWhenStale(t *testing.T) {
 	}
 
 	// Unchanged inputs: nothing to do.
-	if _, err := apply(); err != nil || find("make hub-toolchains-sync") != "" || find("docker exec") != "" {
+	if _, err := apply(); err != nil || find("make bright-toolchains-sync") != "" || find("docker exec") != "" {
 		t.Fatalf("unexpected resync err=%v ran=%v", err, ran)
 	}
 
-	// A new verified digest is layered over hub/.env and triggers a sync.
+	// A new verified digest is layered over nodes/bright/.env and triggers a sync.
 	write(images, "AITOWN_SANDBOX_BASE_DIGEST=sha256:new\n")
 	report, err := apply()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(find("docker compose"), "--env-file "+in("hub/.env")+" --env-file "+images+" -f ") ||
-		!strings.Contains(find("make hub-toolchains-sync"), HubImagesEnvVar+"="+images) ||
+	if !strings.Contains(find("docker compose"), "--env-file "+in("nodes/bright/.env")+" --env-file "+images+" -f ") ||
+		!strings.Contains(find("make bright-toolchains-sync"), BrightImagesEnvVar+"="+images) ||
 		!strings.Contains(report.Detail, "sandbox toolchains synced") {
 		t.Fatalf("unexpected run %v report=%+v", ran, report)
 	}
 
 	// A mise.toml change alone also triggers it.
-	write(in("hub/sandbox/mise.toml"), "[tools]\ngo = \"2\"\n")
-	if _, err := apply(); err != nil || find("make hub-toolchains-sync") == "" {
+	write(in("nodes/bright/sandbox/mise.toml"), "[tools]\ngo = \"2\"\n")
+	if _, err := apply(); err != nil || find("make bright-toolchains-sync") == "" {
 		t.Fatalf("mise.toml change ignored err=%v ran=%v", err, ran)
 	}
 }

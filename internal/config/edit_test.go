@@ -32,11 +32,11 @@ func TestApplyDomainDerivesDependentFields(t *testing.T) {
 func TestSetAndGetByDottedKey(t *testing.T) {
 	cfg := ExampleConfig()
 	for key, value := range map[string]string{
-		"hub.host":            "hub.internal.town.example.org",
-		"products.ssh_user":   "root",
-		"ssh.port":            "2222",
-		"dns.proxied":         "true",
-		"provider.hub_vps_id": "vps-1",
+		"bright.host":            "bright.internal.town.example.org",
+		"handover.ssh_user":      "root",
+		"ssh.port":               "2222",
+		"dns.proxied":            "true",
+		"provider.bright_vps_id": "vps-1",
 	} {
 		if err := cfg.Set(key, " "+value+" "); err != nil {
 			t.Fatalf("Set(%s): %v", key, err)
@@ -52,12 +52,12 @@ func TestSetAndGetByDottedKey(t *testing.T) {
 
 func TestSetRejectsUnknownAndReadOnlyKeys(t *testing.T) {
 	cfg := ExampleConfig()
-	for _, key := range []string{"version", "hub", "hub.nope", "nope", "hub.host.extra", ""} {
+	for _, key := range []string{"version", "bright", "bright.nope", "nope", "bright.host.extra", ""} {
 		err := cfg.Set(key, "x")
 		if err == nil {
 			t.Fatalf("Set(%q) should fail", key)
 		}
-		if !strings.Contains(err.Error(), "hub.host") {
+		if !strings.Contains(err.Error(), "bright.host") {
 			t.Fatalf("error for %q should list the valid keys, got %v", key, err)
 		}
 	}
@@ -68,8 +68,8 @@ func TestSetRejectsUnknownAndReadOnlyKeys(t *testing.T) {
 
 func TestKeysCoverEveryLeafExceptVersion(t *testing.T) {
 	keys := strings.Join(Keys(), " ")
-	for _, want := range []string{"domain", "hub.host", "hub.ssh_user", "hub.tailscale_ip", "products.host", "ssh.key_path",
-		"dns.zone_id", "provider.products_vps_id", "ssh.port"} {
+	for _, want := range []string{"domain", "bright.host", "bright.ssh_user", "bright.tailscale_ip", "handover.host", "ssh.key_path",
+		"dns.zone_id", "provider.handover_vps_id", "ssh.port"} {
 		if !strings.Contains(" "+keys+" ", " "+want+" ") {
 			t.Fatalf("Keys() is missing %q: %s", want, keys)
 		}
@@ -89,26 +89,26 @@ func TestSetThenSavePersistsAndValidates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := loaded.Set("hub.tailscale_ip", "100.64.0.1"); err != nil {
+	if err := loaded.Set("bright.tailscale_ip", "100.64.0.1"); err != nil {
 		t.Fatal(err)
 	}
 	if err := Save(path, loaded); err != nil {
 		t.Fatal(err)
 	}
 	again, err := Load(path)
-	if err != nil || again.Hub.TailscaleIP != "100.64.0.1" {
-		t.Fatalf("tailscale_ip not persisted: %+v err=%v", again.Hub, err)
+	if err != nil || again.Bright.TailscaleIP != "100.64.0.1" {
+		t.Fatalf("tailscale_ip not persisted: %+v err=%v", again.Bright, err)
 	}
 
 	// A value that breaks validation never reaches the file.
-	if err := again.Set("products.host", again.Hub.Host); err != nil {
+	if err := again.Set("handover.host", again.Bright.Host); err != nil {
 		t.Fatal(err)
 	}
 	if err := Save(path, again); err == nil {
-		t.Fatal("Save must refuse hub and products with the same host")
+		t.Fatal("Save must refuse bright and handover with the same host")
 	}
 	kept, err := Load(path)
-	if err != nil || kept.Products.Host == kept.Hub.Host {
-		t.Fatalf("the invalid edit must not be written: %+v err=%v", kept.Products, err)
+	if err != nil || kept.Handover.Host == kept.Bright.Host {
+		t.Fatalf("the invalid edit must not be written: %+v err=%v", kept.Handover, err)
 	}
 }

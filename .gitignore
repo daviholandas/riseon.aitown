@@ -7,7 +7,7 @@ secrets/*.sops.yaml
 secrets/local/
 .sops.yaml
 !.sops.yaml.example
-hub/headscale/config.yaml
+nodes/bright/headscale/config.yaml
 *.agekey
 *age-*.key
 *.key

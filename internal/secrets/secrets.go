@@ -21,13 +21,13 @@ import (
 	"github.com/daviholandas/riseon.aitown/internal/sshx"
 )
 
-// Profile defines one encrypted secret artifact for the Hub.
+// Profile defines one encrypted secret artifact for the Bright.
 type Profile struct {
 	Name        string `json:"name"`
-	Target      string `json:"target"` // hub
+	Target      string `json:"target"` // bright
 	FilePath    string `json:"file_path"`
-	RemoteDest  string `json:"remote_dest"`        // Hub env path
-	Kind        string `json:"kind"`               // hub-env
+	RemoteDest  string `json:"remote_dest"`        // Bright env path
+	Kind        string `json:"kind"`               // bright-env
 	Optional    bool   `json:"optional,omitempty"` // opt-in feature: absent locally is normal, never prompted by setup wizards
 	Description string `json:"description"`
 }
@@ -47,41 +47,41 @@ func defaultRunner(ctx context.Context, name string, args []string, stdin io.Rea
 	return outBuf.String(), errBuf.String(), err
 }
 
-// Catalog returns the canonical SOPS+age secret profiles for the Hub.
+// Catalog returns the canonical SOPS+age secret profiles for the Bright.
 func Catalog(repoDir string) []Profile {
 	secDir := filepath.Join(repoDir, "secrets")
 	return []Profile{
 		{
-			Name:        "hub-core",
-			Target:      "hub",
-			FilePath:    filepath.Join(secDir, "hub-core.sops.yaml"),
-			RemoteDest:  config.HubStackDir + "/.env",
-			Kind:        "hub-env",
-			Description: "Headscale, Cloudflare DNS-01 and Hub core environment",
+			Name:        "bright-core",
+			Target:      "bright",
+			FilePath:    filepath.Join(secDir, "bright-core.sops.yaml"),
+			RemoteDest:  config.BrightStackDir + "/.env",
+			Kind:        "bright-env",
+			Description: "Headscale, Cloudflare DNS-01 and Bright core environment",
 		},
 		{
-			Name:        "hub-hermes-env",
-			Target:      "hub",
-			FilePath:    filepath.Join(secDir, "hub-hermes.sops.yaml"),
-			RemoteDest:  config.HubStackDir + "/hermes/.env",
-			Kind:        "hub-env",
+			Name:        "bright-hermes-env",
+			Target:      "bright",
+			FilePath:    filepath.Join(secDir, "bright-hermes.sops.yaml"),
+			RemoteDest:  config.BrightStackDir + "/hermes/.env",
+			Kind:        "bright-env",
 			Description: "Hermes dashboard settings",
 		},
 		{
 			Name:        CredentialGatewayProfile,
-			Target:      "hub",
-			FilePath:    filepath.Join(secDir, "hub-credential-gateway.sops.yaml"),
-			RemoteDest:  config.HubStackDir + "/credential-gateway/.env",
-			Kind:        "hub-env",
+			Target:      "bright",
+			FilePath:    filepath.Join(secDir, "bright-credential-gateway.sops.yaml"),
+			RemoteDest:  config.BrightStackDir + "/credential-gateway/.env",
+			Kind:        "bright-env",
 			Description: "LLM API keys, Telegram bot and Firecrawl tokens held only by the credential gateway",
 		},
 		{
-			Name:        "hub-backup",
-			Target:      "hub",
-			FilePath:    filepath.Join(secDir, "hub-backup.sops.yaml"),
-			RemoteDest:  config.HubStackDir + "/backup/.env",
-			Kind:        "hub-env",
-			Description: "restic repository, password and S3 credentials for Hub backups",
+			Name:        "bright-backup",
+			Target:      "bright",
+			FilePath:    filepath.Join(secDir, "bright-backup.sops.yaml"),
+			RemoteDest:  config.BrightStackDir + "/backup/.env",
+			Kind:        "bright-env",
+			Description: "restic repository, password and S3 credentials for Bright backups",
 		},
 	}
 }
@@ -109,9 +109,9 @@ func formatDotenvValue(v string) string {
 	return v
 }
 
-// hubEnvMap returns the key/values of a Kubernetes-style Secret manifest (data is base64-decoded, stringData wins),
+// brightEnvMap returns the key/values of a Kubernetes-style Secret manifest (data is base64-decoded, stringData wins),
 // or nil when plaintext is not such a manifest (already KEY=VALUE).
-func hubEnvMap(plaintext string) (map[string]string, error) {
+func brightEnvMap(plaintext string) (map[string]string, error) {
 	var doc struct {
 		Data       map[string]string `yaml:"data"`
 		StringData map[string]string `yaml:"stringData"`
@@ -132,7 +132,7 @@ func hubEnvMap(plaintext string) (map[string]string, error) {
 	}
 	for k, v := range merged {
 		if !safeEnvKeyRE.MatchString(k) {
-			return nil, fmt.Errorf("invalid env key %q in hub secret", k)
+			return nil, fmt.Errorf("invalid env key %q in bright secret", k)
 		}
 		if strings.ContainsAny(v, "\r\n") {
 			return nil, fmt.Errorf("env value for %s contains newline", k)
@@ -141,8 +141,8 @@ func hubEnvMap(plaintext string) (map[string]string, error) {
 	return merged, nil
 }
 
-func formatHubEnv(plaintext string) (string, error) {
-	merged, err := hubEnvMap(plaintext)
+func formatBrightEnv(plaintext string) (string, error) {
+	merged, err := brightEnvMap(plaintext)
 	if err != nil {
 		return "", err
 	}
@@ -218,7 +218,7 @@ type ApplyResult struct {
 	Detail  string `json:"detail"`
 }
 
-// Apply streams decrypted Hub secrets over SSH as restricted env files.
+// Apply streams decrypted Bright secrets over SSH as restricted env files.
 // The age private key never leaves the operator workstation.
 func Apply(
 	ctx context.Context,
@@ -229,10 +229,10 @@ func Apply(
 	dryRun bool,
 ) ([]ApplyResult, error) {
 	if target == "" {
-		target = "hub"
+		target = "bright"
 	}
-	if target != "hub" {
-		return nil, fmt.Errorf("invalid target %q (allowed: hub)", target)
+	if target != "bright" {
+		return nil, fmt.Errorf("invalid target %q (allowed: bright)", target)
 	}
 	var results []ApplyResult
 	for _, prof := range Catalog(repoDir) {
@@ -262,8 +262,8 @@ func Apply(
 			}
 			derived = append(derived, derivedEnv{dest: HermesGatewayEnvDest, content: hermesEnv})
 		}
-		if prof.Kind == "hub-env" {
-			plaintext, err = formatHubEnv(plaintext)
+		if prof.Kind == "bright-env" {
+			plaintext, err = formatBrightEnv(plaintext)
 			if err != nil {
 				return results, fmt.Errorf("format %s: %w", prof.Name, err)
 			}
@@ -287,8 +287,8 @@ func Apply(
 			return results, errors.New("ssh client is required to stream secrets")
 		}
 		var remoteCmd string
-		if prof.Name == "hub-core" {
-			// Preserve host-derived DOCKER_GID / BROKER_SOCKET_GID across hub/.env re-applies.
+		if prof.Name == "bright-core" {
+			// Preserve host-derived DOCKER_GID / BROKER_SOCKET_GID across nodes/bright/.env re-applies.
 			remoteCmd = fmt.Sprintf(
 				"sudo install -d -m 0700 %q && sudo sh -c 'set -eu; umask 077; f=%q; broker=\"\"; if [ -f \"$f\" ]; then broker=\"$(grep -E \"^BROKER_SOCKET_GID=\" \"$f\" | tail -n1 | cut -d= -f2- || true)\"; fi; cat > \"$f\"; chmod 0600 \"$f\"; gid=\"$(getent group docker 2>/dev/null | cut -d: -f3 || true)\"; if [ -n \"$gid\" ]; then broker=\"${broker:-10001}\"; if [ \"$broker\" != \"$gid\" ]; then grep -q \"^DOCKER_GID=\" \"$f\" || printf \"DOCKER_GID=%%s\\n\" \"$gid\" >> \"$f\"; grep -q \"^BROKER_SOCKET_GID=\" \"$f\" || printf \"BROKER_SOCKET_GID=%%s\\n\" \"$broker\" >> \"$f\"; fi; fi'",
 				filepath.Dir(prof.RemoteDest),
@@ -301,8 +301,8 @@ func Apply(
 				prof.RemoteDest,
 			)
 		}
-		if _, err := sshClient.RunWithInput(ctx, sshx.TargetHub, strings.NewReader(plaintext), remoteCmd); err != nil {
-			return results, fmt.Errorf("stream %s to hub: %w", prof.Name, err)
+		if _, err := sshClient.RunWithInput(ctx, sshx.TargetBright, strings.NewReader(plaintext), remoteCmd); err != nil {
+			return results, fmt.Errorf("stream %s to bright: %w", prof.Name, err)
 		}
 		for _, d := range derived {
 			derivedCmd := fmt.Sprintf(
@@ -310,8 +310,8 @@ func Apply(
 				filepath.Dir(d.dest),
 				d.dest,
 			)
-			if _, err := sshClient.RunWithInput(ctx, sshx.TargetHub, strings.NewReader(d.content), derivedCmd); err != nil {
-				return results, fmt.Errorf("stream %s placeholders to hub: %w", prof.Name, err)
+			if _, err := sshClient.RunWithInput(ctx, sshx.TargetBright, strings.NewReader(d.content), derivedCmd); err != nil {
+				return results, fmt.Errorf("stream %s placeholders to bright: %w", prof.Name, err)
 			}
 		}
 		results = append(results, ApplyResult{

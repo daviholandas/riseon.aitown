@@ -48,7 +48,7 @@ scan_trivy() {
     --ignorefile .trivyignore.yaml --skip-dirs "$TRIVY_SKIP_DIRS" --exit-code 1 --quiet "$ROOT_DIR"
 }
 scan_osv_scanner() {
-  osv-scanner scan source --lockfile go.mod --lockfile hub/images/sandbox-base/tools/go.mod
+  osv-scanner scan source --lockfile go.mod --lockfile nodes/bright/images/sandbox-base/tools/go.mod
 }
 
 run_scan() {
@@ -99,16 +99,16 @@ if command -v mise >/dev/null 2>&1 || need_or_skip terraform; then
   validate_terraform
 fi
 
-echo "==> 2/7 Ansible syntax check (Hub)"
+echo "==> 2/7 Ansible syntax check (Bright)"
 if command -v mise >/dev/null 2>&1; then
-  mise x ansible-core -- ansible-playbook --syntax-check -i 'localhost,' ansible/hub.yml
+  mise x ansible-core -- ansible-playbook --syntax-check -i 'localhost,' ansible/bright.yml
 elif need_or_skip ansible-playbook; then
-  ansible-playbook --syntax-check -i 'localhost,' ansible/hub.yml
+  ansible-playbook --syntax-check -i 'localhost,' ansible/bright.yml
 fi
 
-echo "==> 3/7 Docker Compose Hub validation"
+echo "==> 3/7 Docker Compose Bright validation"
 if need_or_skip docker; then
-  docker compose --env-file hub/.env.example -f hub/compose.yaml config --quiet
+  docker compose --env-file nodes/bright/.env.example -f nodes/bright/compose.yaml config --quiet
 fi
 
 echo "==> 4/7 Go CLI + sandbox-broker + egress-proxy + credential-gateway vet, race tests and build"
@@ -132,15 +132,15 @@ if need_or_skip ansible-lint; then
   # ansible-core 2.22 prints "[DEPRECATION WARNING]: oneline/tree has been deprecated" for its own bundled callback plugins
   # whenever ansible-lint runs `ansible-config dump` (upstream noise; our ansible.cfg uses neither). Scoped to this one
   # command; ansible-lint rules still flag deprecated content in our playbooks. Remove when ansible-core 2.23 drops them.
-  ANSIBLE_DEPRECATION_WARNINGS=false ansible-lint ansible/hub.yml
-  (cd nodes/products/ansible && ANSIBLE_DEPRECATION_WARNINGS=false ansible-lint -c "$ROOT_DIR/.ansible-lint" playbook.yml)
+  ANSIBLE_DEPRECATION_WARNINGS=false ansible-lint ansible/bright.yml
+  (cd nodes/handover/ansible && ANSIBLE_DEPRECATION_WARNINGS=false ansible-lint -c "$ROOT_DIR/.ansible-lint" playbook.yml)
 fi
 if need_or_skip yamllint; then
-  yamllint -c .yamllint.yml hub/ ansible/ factory/config/ security/ secrets/examples/ project-kit/workflows/ nodes/
+  yamllint -c .yamllint.yml nodes/bright/ ansible/ factory/config/ security/ secrets/examples/ project-kit/workflows/ nodes/
 fi
 if need_or_skip shellcheck; then
-  shellcheck bootstrap/install-vps-tools.sh hub/images/hermes/entrypoint.sh scripts/validate.sh
-  shellcheck -x -P SCRIPTDIR nodes/products/backup/aitown-products-backup nodes/products/tests/*.sh
+  shellcheck bootstrap/install-vps-tools.sh nodes/bright/images/hermes/entrypoint.sh scripts/validate.sh
+  shellcheck -x -P SCRIPTDIR nodes/handover/backup/aitown-handover-backup nodes/handover/tests/*.sh
 fi
 run_scanners
 

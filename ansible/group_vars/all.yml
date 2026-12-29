@@ -15,6 +15,6 @@ tailscale_version: "1.106.6"
 # independent of the engine and the Docker repository keeps every engine build.
 docker_ce_version: "29.10.2"
 
-# Docker + gVisor (Hub host)
+# Docker + gVisor (Bright host)
 docker_gvisor_enabled: true
-hub_stack_dir: "/opt/aitown/hub"
+bright_stack_dir: "/opt/aitown/nodes/bright"

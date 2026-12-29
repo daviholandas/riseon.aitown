@@ -2,6 +2,8 @@
 
 # ADR-0006: Zero-Trust Private Mesh via Headscale & Workstation-Only SOPS/age
 
+> **Note (V2):** the nodes are now named `bright` (VPS 1, formerly "Hub") and `handover` (VPS 2, formerly "Spoke" or "products node"). This record keeps the names of its time.
+
 - **Status:** Accepted
 - **Scope:** Inter-node networking, SSH identity, and secret management
 

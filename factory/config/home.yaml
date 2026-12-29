@@ -1,4 +1,4 @@
-# Root Hermes home (profile `default`) policy for Hub gateway & Kanban dispatcher.
+# Root Hermes home (profile `default`) policy for Bright gateway & Kanban dispatcher.
 operator_name: operator
 locale: en
 forge_provider: forgejo

@@ -2,6 +2,8 @@
 
 # ADR-0007: CI Pod Security, Build Pool & In-Cluster Delivery Path
 
+> **Note (V2):** the nodes are now named `bright` (VPS 1, formerly "Hub") and `handover` (VPS 2, formerly "Spoke" or "products node"). This record keeps the names of its time.
+
 - **Status:** Accepted
 - **Scope:** Spoke CI (`ci`, `ci-build`), Forgejo → Woodpecker webhooks, OCI registry path, product onboarding
 

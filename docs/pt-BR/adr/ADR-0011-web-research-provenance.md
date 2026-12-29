@@ -2,6 +2,8 @@
 
 # ADR-0011: Pesquisa Web via Firecrawl com Proveniência de URL
 
+> **Nota (V2):** os nós agora se chamam `bright` (VPS 1, antes "Hub") e `handover` (VPS 2, antes "Spoke" ou "nó de produtos"). Este registro mantém os nomes da época.
+
 - **Status:** Aceito
 - **Escopo:** `hub/credential-gateway/routes.yaml` (rota `firecrawl`), `internal/credgateway/{config.go,gateway.go,provenance.go}`, `hub/compose.yaml` (alias `aitown-firecrawl`), `internal/secrets/gateway.go`, `internal/security/hubchecks.go` (`sec-hub-hermes-credential-boundary`), `hub/images/hermes/lock.sh`, o bloco `web:` de todo perfil da factory
 - **Baseia-se em:** [ADR-0010](ADR-0010-credential-gateway-hermes-egress.md)

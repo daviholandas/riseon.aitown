@@ -1,4 +1,4 @@
-// Package credgateway implements the Hub credential gateway: a reverse proxy that holds the provider and
+// Package credgateway implements the Bright credential gateway: a reverse proxy that holds the provider and
 // platform credentials (LLM API keys, Telegram bot token and web research token) outside the Hermes container and
 // injects them on fixed, allowlisted upstream routes. Hermes only ever sees opaque placeholders, so a
 // compromised agent process, plugin or dependency can use a credential through the gateway while it runs but
@@ -130,7 +130,7 @@ type Provenance struct {
 // Enabled reports whether the route has a credential.
 func (r *Route) Enabled() bool { return r.secret != "" }
 
-// Config is the gateway route table (hub/credential-gateway/routes.yaml).
+// Config is the gateway route table (nodes/bright/credential-gateway/routes.yaml).
 type Config struct {
 	MaxRequestBodyMB             int     `yaml:"max_request_body_mb"`
 	MaxConcurrent                int     `yaml:"max_concurrent"`

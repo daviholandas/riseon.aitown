@@ -1,8 +1,9 @@
-// Package config loads, validates, and persists the AI Town Hub & Products configuration.
+// Package config loads, validates, and persists the AI Town Bright & Handover configuration.
 package config
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -17,16 +18,16 @@ import (
 // SchemaVersion is the current configuration schema revision.
 const SchemaVersion = 3
 
-// RemoteRepoDir is where the repository lives on the Hub and the Products (`aitown provision sync` writes it there, and
-// `aitown provision` runs from it). It is chosen so that its `hub/` directory is
-// HubStackDir: the Hub compose stack reads its `.env` files from the same directory `aitown secrets apply` writes.
+// RemoteRepoDir is where the repository lives on the Bright and the Handover (`aitown provision sync` writes it there, and
+// `aitown provision` runs from it). It is chosen so that its `nodes/bright/` directory is
+// BrightStackDir: the Bright compose stack reads its `.env` files from the same directory `aitown secrets apply` writes.
 const RemoteRepoDir = "/opt/aitown"
 
-// HubStackDir is the Hub compose project directory on the Hub (`RemoteRepoDir/hub`). Secrets streamed to the Hub,
-// The backup scripts and Ansible's `hub_stack_dir` all use this path.
-const HubStackDir = RemoteRepoDir + "/hub"
+// BrightStackDir is the Bright compose project directory on the Bright (`RemoteRepoDir/nodes/bright`). Secrets streamed to the Bright,
+// The backup scripts and Ansible's `bright_stack_dir` all use this path.
+const BrightStackDir = RemoteRepoDir + "/nodes/bright"
 
-// HostConfig identifies a single VPS node (Hub or Products).
+// HostConfig identifies a single VPS node (Bright or Handover).
 type HostConfig struct {
 	Name        string `yaml:"name"`
 	Host        string `yaml:"host"`
@@ -45,11 +46,14 @@ type SSHConfig struct {
 
 // ProviderConfig selects the infrastructure provider adapter.
 type ProviderConfig struct {
-	Name             string `yaml:"name"` // hostinger | generic
-	TokenEnv         string `yaml:"token_env,omitempty"`
-	HubVPSID         string `yaml:"hub_vps_id,omitempty"`
-	ProductsVPSID    string `yaml:"products_vps_id,omitempty"`
-	LegacySpokeVPSID string `yaml:"spoke_vps_id,omitempty"`
+	Name          string `yaml:"name"` // hostinger | generic
+	TokenEnv      string `yaml:"token_env,omitempty"`
+	BrightVPSID   string `yaml:"bright_vps_id,omitempty"`
+	HandoverVPSID string `yaml:"handover_vps_id,omitempty"`
+	// Former names, read from existing files and never written back.
+	LegacyHubVPSID      string `yaml:"hub_vps_id,omitempty"`
+	LegacyProductsVPSID string `yaml:"products_vps_id,omitempty"`
+	LegacySpokeVPSID    string `yaml:"spoke_vps_id,omitempty"`
 }
 
 // DNSConfig configures public and internal DNS automation.
@@ -60,7 +64,7 @@ type DNSConfig struct {
 	Proxied  bool   `yaml:"proxied"`
 }
 
-// HeadscaleConfig describes the Hub coordination control plane.
+// HeadscaleConfig describes the Bright coordination control plane.
 type HeadscaleConfig struct {
 	URL        string `yaml:"url"`
 	BaseDomain string `yaml:"base_domain"`
@@ -74,8 +78,8 @@ type Config struct {
 	Provider       ProviderConfig  `yaml:"provider"`
 	DNS            DNSConfig       `yaml:"dns"`
 	Headscale      HeadscaleConfig `yaml:"headscale"`
-	Hub            HostConfig      `yaml:"hub"`
-	Products       HostConfig      `yaml:"products"`
+	Bright         HostConfig      `yaml:"bright"`
+	Handover       HostConfig      `yaml:"handover"`
 	SSH            SSHConfig       `yaml:"ssh"`
 }
 
@@ -135,15 +139,15 @@ func ExampleConfig() Config {
 			URL:        "https://headscale.example.com",
 			BaseDomain: "internal.example.com",
 		},
-		Hub: HostConfig{
-			Name:    "aitown-hub",
-			Host:    "hub.internal.example.com",
+		Bright: HostConfig{
+			Name:    "aitown-bright",
+			Host:    "bright.internal.example.com",
 			SSHUser: "ops",
 			Port:    22,
 		},
-		Products: HostConfig{
-			Name:    "aitown-products",
-			Host:    "products.internal.example.com",
+		Handover: HostConfig{
+			Name:    "aitown-handover",
+			Host:    "handover.internal.example.com",
 			SSHUser: "ops",
 			Port:    22,
 		},
@@ -171,17 +175,17 @@ func (c *Config) applyDefaults() {
 	if c.SSH.Port == 0 {
 		c.SSH.Port = 22
 	}
-	if c.Hub.Port == 0 {
-		c.Hub.Port = c.SSH.Port
+	if c.Bright.Port == 0 {
+		c.Bright.Port = c.SSH.Port
 	}
-	if c.Products.Port == 0 {
-		c.Products.Port = c.SSH.Port
+	if c.Handover.Port == 0 {
+		c.Handover.Port = c.SSH.Port
 	}
-	if c.Hub.SSHUser == "" {
-		c.Hub.SSHUser = "ops"
+	if c.Bright.SSHUser == "" {
+		c.Bright.SSHUser = "ops"
 	}
-	if c.Products.SSHUser == "" {
-		c.Products.SSHUser = "ops"
+	if c.Handover.SSHUser == "" {
+		c.Handover.SSHUser = "ops"
 	}
 	c.SSH.KeyPath = ExpandTilde(c.SSH.KeyPath)
 	c.SSH.KnownHostsPath = ExpandTilde(c.SSH.KnownHostsPath)
@@ -209,7 +213,7 @@ func (c Config) Validate() error {
 	if c.SSH.Port < 1 || c.SSH.Port > 65535 {
 		return fmt.Errorf("invalid ssh.port %d", c.SSH.Port)
 	}
-	for label, host := range map[string]HostConfig{"hub": c.Hub, "products": c.Products} {
+	for label, host := range map[string]HostConfig{"bright": c.Bright, "handover": c.Handover} {
 		if host.UseTailnet {
 			ip, err := netip.ParseAddr(host.TailscaleIP)
 			if err != nil || !netip.MustParsePrefix("100.64.0.0/10").Contains(ip) {
@@ -226,8 +230,8 @@ func (c Config) Validate() error {
 			return fmt.Errorf("%s.ssh_user is required", label)
 		}
 	}
-	if c.Hub.Host != "" && c.Products.Host != "" && strings.EqualFold(strings.TrimSpace(c.Hub.Host), strings.TrimSpace(c.Products.Host)) {
-		return errors.New("hub.host and products.host must refer to distinct nodes")
+	if c.Bright.Host != "" && c.Handover.Host != "" && strings.EqualFold(strings.TrimSpace(c.Bright.Host), strings.TrimSpace(c.Handover.Host)) {
+		return errors.New("bright.host and handover.host must refer to distinct nodes")
 	}
 	return nil
 }
@@ -239,13 +243,16 @@ func Load(path string) (Config, error) {
 	if err != nil {
 		return Config{}, fmt.Errorf("read config %s: %w", resolved, err)
 	}
-	// Accept the retired sections from existing schema v3 files while still rejecting unknown keys.
+	// Accept the retired sections and the former node names from existing schema v3 files while still rejecting unknown
+	// keys. The current name wins when a file has both.
 	var file struct {
 		Config `yaml:",inline"`
 		Forge  yaml.Node `yaml:"forge"`
 		Ports  yaml.Node `yaml:"ports"`
-		// Former name of the products node.
-		Spoke *HostConfig `yaml:"spoke"`
+		// Former names: the bright node was "hub"; the handover node was "products", and "spoke" before that.
+		Hub      *HostConfig `yaml:"hub"`
+		Products *HostConfig `yaml:"products"`
+		Spoke    *HostConfig `yaml:"spoke"`
 	}
 	dec := yaml.NewDecoder(bytes.NewReader(raw))
 	dec.KnownFields(true)
@@ -253,13 +260,19 @@ func Load(path string) (Config, error) {
 		return Config{}, fmt.Errorf("parse config %s: %w", resolved, err)
 	}
 	cfg := file.Config
-	if file.Spoke != nil && cfg.Products == (HostConfig{}) {
-		cfg.Products = *file.Spoke
+	former := func(current *HostConfig, old ...*HostConfig) {
+		for _, host := range old {
+			if host != nil && *current == (HostConfig{}) {
+				*current = *host
+			}
+		}
 	}
-	if cfg.Provider.ProductsVPSID == "" {
-		cfg.Provider.ProductsVPSID = cfg.Provider.LegacySpokeVPSID
-	}
-	cfg.Provider.LegacySpokeVPSID = ""
+	former(&cfg.Bright, file.Hub)
+	former(&cfg.Handover, file.Products, file.Spoke)
+	p := &cfg.Provider
+	p.BrightVPSID = cmp.Or(p.BrightVPSID, p.LegacyHubVPSID)
+	p.HandoverVPSID = cmp.Or(p.HandoverVPSID, p.LegacyProductsVPSID, p.LegacySpokeVPSID)
+	p.LegacyHubVPSID, p.LegacyProductsVPSID, p.LegacySpokeVPSID = "", "", ""
 	cfg.applyDefaults()
 	if err := cfg.Validate(); err != nil {
 		return Config{}, fmt.Errorf("validate config %s: %w", resolved, err)

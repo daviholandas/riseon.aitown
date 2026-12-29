@@ -1,4 +1,4 @@
-// Package readiness implements remote Hub & Products health diagnostics (doctor) and end-to-end runtime proofs (smoke).
+// Package readiness implements remote Bright & Handover health diagnostics (doctor) and end-to-end runtime proofs (smoke).
 package readiness
 
 import (
@@ -9,16 +9,16 @@ import (
 	"github.com/daviholandas/riseon.aitown/internal/sshx"
 )
 
-// Probe records the outcome of one Hub or Products runtime health check.
+// Probe records the outcome of one Bright or Handover runtime health check.
 type Probe struct {
-	Target   string `json:"target"` // hub | products
+	Target   string `json:"target"` // bright | handover
 	Name     string `json:"name"`
 	Critical bool   `json:"critical"`
 	OK       bool   `json:"ok"`
 	Detail   string `json:"detail"`
 }
 
-// Report aggregates Hub and Products readiness state.
+// Report aggregates Bright and Handover readiness state.
 type Report struct {
 	Mode      string  `json:"mode"` // doctor | smoke | status
 	Timestamp string  `json:"timestamp"`
@@ -75,44 +75,44 @@ const (
 	brokerReady  = `.ok == true and .runtime == "runsc" and (.max_concurrent > 0 and .max_concurrent <= 3)`
 )
 
-// Doctor inspects Hub and Products services and core runtime health over SSH.
+// Doctor inspects Bright and Handover services and core runtime health over SSH.
 func Doctor(ctx context.Context, client *sshx.Client, target string) Report {
 	var probes []Probe
 	probe := func(host sshx.Target, name, cmd string) {
 		probes = append(probes, runProbe(ctx, client, host, name, cmd))
 	}
 	tailnet := checkJSON("tailscale status --json", tailnetReady)
-	if target == "" || target == "all" || target == "hub" {
-		const hub = sshx.TargetHub
-		probe(hub, "docker-engine", "sudo -n systemctl is-active --quiet docker && echo true")
-		probe(hub, "gvisor-runsc", "sudo -n runsc --version >/dev/null && echo true")
-		probe(hub, "tailscale", tailnet)
-		probe(hub, "hub-compose", checkJSON("sudo -n docker inspect --type container "+
+	if target == "" || target == "all" || target == "bright" {
+		const bright = sshx.TargetBright
+		probe(bright, "docker-engine", "sudo -n systemctl is-active --quiet docker && echo true")
+		probe(bright, "gvisor-runsc", "sudo -n runsc --version >/dev/null && echo true")
+		probe(bright, "tailscale", tailnet)
+		probe(bright, "bright-compose", checkJSON("sudo -n docker inspect --type container "+
 			"aitown-headscale aitown-caddy "+
 			"aitown-sandbox-egress-proxy aitown-sandbox-broker aitown-credential-gateway aitown-hermes-egress-proxy "+
-			"aitown-hermes aitown-hub-node-exporter aitown-hub-vmagent aitown-hub-victoriametrics",
+			"aitown-hermes aitown-bright-node-exporter aitown-bright-vmagent aitown-bright-victoriametrics",
 			`length == 10 and all(.[]; .State.Status == "running" and
 				(.State.Health == null or .State.Health.Status == "healthy"))`))
 	}
-	if target == "" || target == "all" || target == "products" {
-		const products = sshx.TargetProducts
-		probe(products, "docker-engine", "sudo -n systemctl is-active --quiet docker && echo true")
-		probe(products, "tailscale", tailnet)
+	if target == "" || target == "all" || target == "handover" {
+		const handover = sshx.TargetHandover
+		probe(handover, "docker-engine", "sudo -n systemctl is-active --quiet docker && echo true")
+		probe(handover, "tailscale", tailnet)
 
 	}
 	return buildReport("doctor", probes)
 }
 
-// Smoke performs read-only functional probes across Hub containers and products VPS host services.
+// Smoke performs read-only functional probes across Bright containers and handover VPS host services.
 func Smoke(ctx context.Context, client *sshx.Client, target string) Report {
 	probes := Doctor(ctx, client, target).Probes
-	if target == "" || target == "all" || target == "hub" {
-		const hub = sshx.TargetHub
+	if target == "" || target == "all" || target == "bright" {
+		const bright = sshx.TargetBright
 		const hermesCurl = "sudo -n docker exec aitown-hermes curl -fsS --max-time 10 --noproxy '*' "
 		probes = append(probes,
-			runProbe(ctx, client, hub, "headscale-health", checkJSON("sudo -n docker exec aitown-headscale headscale nodes list -o json", `type == "array" and length >= 2`)),
-			runProbe(ctx, client, hub, "sandbox-broker-sock", checkJSON(hermesCurl+"--unix-socket /run/sandbox-broker/broker.sock http://localhost/healthz", brokerReady)),
-			runProbe(ctx, client, hub, "credential-gateway", checkJSON(hermesCurl+"http://aitown-credential-gateway:8080/healthz", `.ok == true`)),
+			runProbe(ctx, client, bright, "headscale-health", checkJSON("sudo -n docker exec aitown-headscale headscale nodes list -o json", `type == "array" and length >= 2`)),
+			runProbe(ctx, client, bright, "sandbox-broker-sock", checkJSON(hermesCurl+"--unix-socket /run/sandbox-broker/broker.sock http://localhost/healthz", brokerReady)),
+			runProbe(ctx, client, bright, "credential-gateway", checkJSON(hermesCurl+"http://aitown-credential-gateway:8080/healthz", `.ok == true`)),
 		)
 	}
 	return buildReport("smoke", probes)

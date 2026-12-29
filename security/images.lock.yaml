@@ -1,11 +1,11 @@
 ---
-# Container image supply-chain lockfile (Hub).
+# Container image supply-chain lockfile (Bright).
 # Renovate pins SHA-256 digests on upstream updates.
 #
-# Every entry must be referenced (with the same digest) by hub/compose.yaml, a hub/images/**/Dockerfile
+# Every entry must be referenced (with the same digest) by nodes/bright/compose.yaml, a nodes/bright/images/**/Dockerfile
 # FROM line, or an indirect consumer documented by `via:`.
 images:
-  # ---- Hub Containers ----
+  # ---- Bright Containers ----
   - image: "ghcr.io/juanfont/headscale:v0.29.9"
     digest: "sha256:283bc78297214ae91da36c90ac0ee71c81a98afc2d47e0f4bd1eecde049ae1c8"
 
@@ -15,7 +15,7 @@ images:
   - image: "docker.io/library/debian:trixie-slim"
     digest: "sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979"
 
-  # ---- Hub image build bases (hub/images/*/Dockerfile; Renovate updates both files in one PR) ----
+  # ---- Bright image build bases (nodes/bright/images/*/Dockerfile; Renovate updates both files in one PR) ----
   - image: "docker.io/library/python:3.14.11-slim-trixie"
     digest: "sha256:6d1ef73b35eb9aa9e2e268517bc82e2e8ec7a74dbac397b46c70b020331084d0"
 
@@ -25,7 +25,7 @@ images:
   - image: "docker.io/library/alpine:3.25.1"
     digest: "sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e"
 
-  # ---- Hub metrics and backups ----
+  # ---- Bright metrics and backups ----
   - image: "docker.io/victoriametrics/victoria-metrics:v1.159.0"
     digest: "sha256:96d3d5b7f49e031b9fab57f4972ac792486fa0efa562bcc3b3113dffb6e1ea14"
 
@@ -41,7 +41,7 @@ images:
   - image: "docker.io/restic/restic:0.20.0"
     digest: "sha256:93999df80d4ac6cb148e82d2ef1fe6a81996f17ff535e772723538211b31555a"
 
-  # ---- Project kit and examples (pinned outside the Hub compose) ----
+  # ---- Project kit and examples (pinned outside the Bright compose) ----
   - image: "docker.io/aquasec/trivy:0.77.0"
     digest: "sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36"
     indirect: true
@@ -65,6 +65,6 @@ images:
   - image: "docker.io/library/postgres:17-alpine"
     digest: "sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325"
     indirect: true
-    via: "nodes/products/deploy-example/**"
+    via: "nodes/handover/deploy-example/**"
 
 blocked: []

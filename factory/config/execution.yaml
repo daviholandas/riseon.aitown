@@ -1,6 +1,6 @@
-# Declarative sandbox execution policy for factory workers (Hub Docker + gVisor).
+# Declarative sandbox execution policy for factory workers (Bright Docker + gVisor).
 # All worker execution (`engineer`, `reviewer`) runs exclusively in ephemeral gVisor (`runsc`)
-# containers managed by the Hub `sandbox-broker` over `/run/sandbox-broker/broker.sock`.
+# containers managed by the Bright `sandbox-broker` over `/run/sandbox-broker/broker.sock`.
 sandbox_mode: docker-gvisor
 docker_gvisor:
   broker_socket: /run/sandbox-broker/broker.sock

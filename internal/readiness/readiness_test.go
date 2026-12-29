@@ -32,7 +32,7 @@ func TestDoctorSmokeAndFormatTable(t *testing.T) {
 	client.RunCmd = func(_ context.Context, _ string, _ []string, _ io.Reader) (string, string, error) {
 		return "", "connection refused", errors.New("exit 255")
 	}
-	bad := Doctor(context.Background(), client, "hub")
+	bad := Doctor(context.Background(), client, "bright")
 	if bad.Healthy {
 		t.Fatal("expected unhealthy report on SSH error")
 	}
@@ -49,7 +49,7 @@ func TestReadinessMissingEvidence(t *testing.T) {
 	client.RunCmd = func(_ context.Context, _ string, _ []string, _ io.Reader) (string, string, error) {
 		return "NotReady\nRunning\nprivate-data", "", nil
 	}
-	for _, target := range []string{"all", "hub", "products", "invalid"} {
+	for _, target := range []string{"all", "bright", "handover", "invalid"} {
 		rep := Smoke(context.Background(), client, target)
 		if rep.Healthy || strings.Contains(FormatTable(rep), "private-data") {
 			t.Fatalf("unverified %s probe passed or leaked raw output", target)

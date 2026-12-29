@@ -380,9 +380,9 @@ func TestConfigValidation(t *testing.T) {
 }
 
 func TestRepoRoutesFileLoads(t *testing.T) {
-	cfg, err := LoadConfig(filepath.Join("..", "..", "hub", "credential-gateway", "routes.yaml"), func(string) string { return "" })
+	cfg, err := LoadConfig(filepath.Join("..", "..", "nodes", "bright", "credential-gateway", "routes.yaml"), func(string) string { return "" })
 	if err != nil {
-		t.Fatalf("hub/credential-gateway/routes.yaml: %v", err)
+		t.Fatalf("nodes/bright/credential-gateway/routes.yaml: %v", err)
 	}
 	if len(cfg.Routes) == 0 {
 		t.Fatal("no routes")

@@ -2,6 +2,8 @@
 
 # ADR-0004: Envoy Gateway Isolation & cert-manager DNS-01 TLS
 
+> **Note (V2):** the nodes are now named `bright` (VPS 1, formerly "Hub") and `handover` (VPS 2, formerly "Spoke" or "products node"). This record keeps the names of its time.
+
 - **Status:** Accepted
 - **Scope:** Spoke cluster ingress, TLS automation, and product publication
 

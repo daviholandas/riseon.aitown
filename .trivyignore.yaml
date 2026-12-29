@@ -24,7 +24,7 @@ misconfigurations:
   # developer's own user) and need root there: tailscaled, and the bridge and tap device in front of the virtual machine.
   - id: DS-0002
     paths:
-      - "nodes/products/tests/vm/Containerfile.ctl"
-      - "nodes/products/tests/vm/Containerfile.qemu"
+      - "nodes/handover/tests/vm/Containerfile.ctl"
+      - "nodes/handover/tests/vm/Containerfile.qemu"
     statement: "Local test harness under rootless podman; root is required for tailscaled and tap/bridge setup."
     expired_at: 2027-06-30

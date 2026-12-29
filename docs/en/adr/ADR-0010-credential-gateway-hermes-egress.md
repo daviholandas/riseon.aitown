@@ -2,6 +2,8 @@
 
 # ADR-0010: Credential Gateway and Hermes Egress Lockdown
 
+> **Note (V2):** the nodes are now named `bright` (VPS 1, formerly "Hub") and `handover` (VPS 2, formerly "Spoke" or "products node"). This record keeps the names of its time.
+
 - **Status:** Accepted
 - **Scope:** `cmd/credential-gateway`, `internal/credgateway`, `hub/credential-gateway/routes.yaml`, `hub/hermes/egress-allowlist.yaml`, `hub/compose.yaml` (`hermes`, `hermes-bootstrap`, `credential-gateway`, `hermes-egress-proxy`, `hermes-net`), `internal/secrets/{secrets.go,gateway.go}`, `internal/security/hubchecks.go` (`sec-hub-hermes-credential-boundary`), `hub/images/hermes/lock.sh`
 

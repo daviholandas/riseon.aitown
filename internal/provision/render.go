@@ -109,17 +109,17 @@ func atomicWriteFile(dest string, data []byte, mode os.FileMode) error {
 	return nil
 }
 
-// RenderHubHeadscaleConfig materializes hub/headscale/config.yaml from config.yaml.tmpl and hub/.env.
-func RenderHubHeadscaleConfig(repoDir string) (string, error) {
-	tmplPath := filepath.Join(repoDir, "hub", "headscale", "config.yaml.tmpl")
+// RenderBrightHeadscaleConfig materializes nodes/bright/headscale/config.yaml from config.yaml.tmpl and nodes/bright/.env.
+func RenderBrightHeadscaleConfig(repoDir string) (string, error) {
+	tmplPath := filepath.Join(repoDir, "nodes", "bright", "headscale", "config.yaml.tmpl")
 	rawTmpl, err := os.ReadFile(tmplPath)
 	if err != nil {
 		return "", fmt.Errorf("read headscale template %s: %w", tmplPath, err)
 	}
 
-	envFileVals, err := parseDotenvFile(filepath.Join(repoDir, "hub", ".env"))
+	envFileVals, err := parseDotenvFile(filepath.Join(repoDir, "nodes", "bright", ".env"))
 	if err != nil {
-		return "", fmt.Errorf("read hub/.env: %w", err)
+		return "", fmt.Errorf("read nodes/bright/.env: %w", err)
 	}
 	lookup := func(key, fallback string) string {
 		if v := strings.TrimSpace(envFileVals[key]); v != "" {
@@ -133,14 +133,15 @@ func RenderHubHeadscaleConfig(repoDir string) (string, error) {
 
 	domain := lookup("DOMAIN", "example.com")
 	internalDomain := lookup("INTERNAL_DOMAIN", "internal."+domain)
-	hubTailnetIP := lookup("HUB_TAILNET_IP", "127.0.0.1")
-	productsTailnetIP := lookup("PRODUCTS_TAILNET_IP", lookup("SPOKE_TAILNET_IP", "127.0.0.1")) // former name
+	brightTailnetIP := lookup("BRIGHT_TAILNET_IP", lookup("HUB_TAILNET_IP", "127.0.0.1")) // former name
+	handoverTailnetIP := lookup("HANDOVER_TAILNET_IP",
+		lookup("PRODUCTS_TAILNET_IP", lookup("SPOKE_TAILNET_IP", "127.0.0.1"))) // former names
 
 	for name, val := range map[string]string{
 		"DOMAIN":              domain,
 		"INTERNAL_DOMAIN":     internalDomain,
-		"HUB_TAILNET_IP":      hubTailnetIP,
-		"PRODUCTS_TAILNET_IP": productsTailnetIP,
+		"BRIGHT_TAILNET_IP":   brightTailnetIP,
+		"HANDOVER_TAILNET_IP": handoverTailnetIP,
 	} {
 		if err := validateTemplateValue(name, val); err != nil {
 			return "", err
@@ -150,15 +151,15 @@ func RenderHubHeadscaleConfig(repoDir string) (string, error) {
 	repl := strings.NewReplacer(
 		"${DOMAIN}", domain,
 		"${INTERNAL_DOMAIN}", internalDomain,
-		"${HUB_TAILNET_IP}", hubTailnetIP,
-		"${PRODUCTS_TAILNET_IP}", productsTailnetIP,
+		"${BRIGHT_TAILNET_IP}", brightTailnetIP,
+		"${HANDOVER_TAILNET_IP}", handoverTailnetIP,
 	)
 	rendered := repl.Replace(string(rawTmpl))
 	if strings.Contains(rendered, "${") {
 		return "", fmt.Errorf("unexpanded variable placeholder left in rendered %s", tmplPath)
 	}
 
-	dest := filepath.Join(repoDir, "hub", "headscale", "config.yaml")
+	dest := filepath.Join(repoDir, "nodes", "bright", "headscale", "config.yaml")
 	if err := atomicWriteFile(dest, []byte(rendered), 0o644); err != nil {
 		return "", fmt.Errorf("write %s: %w", dest, err)
 	}

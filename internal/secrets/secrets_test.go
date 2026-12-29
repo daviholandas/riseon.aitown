@@ -21,8 +21,8 @@ func TestApplyStreamsWithoutWritingAgeKeyToVPS(t *testing.T) {
 	if err := os.MkdirAll(secDir, 0o750); err != nil {
 		t.Fatal(err)
 	}
-	hubFile := filepath.Join(secDir, "hub-core.sops.yaml")
-	if err := os.WriteFile(hubFile, []byte("sops-encrypted-hub"), 0o600); err != nil {
+	brightFile := filepath.Join(secDir, "bright-core.sops.yaml")
+	if err := os.WriteFile(brightFile, []byte("sops-encrypted-bright"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -30,7 +30,7 @@ func TestApplyStreamsWithoutWritingAgeKeyToVPS(t *testing.T) {
 		if name != "sops" || len(args) < 2 || args[0] != "-d" {
 			t.Fatalf("unexpected sops call: %s %v", name, args)
 		}
-		if strings.HasSuffix(args[1], "hub-core.sops.yaml") {
+		if strings.HasSuffix(args[1], "bright-core.sops.yaml") {
 			return "HEADSCALE_KEY=secret\n", "", nil
 		}
 		t.Fatalf("unexpected secret profile %s", filepath.Base(args[1]))
@@ -45,14 +45,14 @@ func TestApplyStreamsWithoutWritingAgeKeyToVPS(t *testing.T) {
 		return "", "", nil
 	}
 
-	results, err := Apply(context.Background(), sopsStub, client, "hub", repoDir, false)
+	results, err := Apply(context.Background(), sopsStub, client, "bright", repoDir, false)
 	if err != nil {
 		t.Fatalf("Apply failed: %v", err)
 	}
 	if len(streamed) != 1 {
 		t.Fatalf("expected 1 SSH secret stream, got %d (%v)", len(streamed), streamed)
 	}
-	if !strings.Contains(streamed[0], "/opt/aitown/hub/.env") {
+	if !strings.Contains(streamed[0], "/opt/aitown/nodes/bright/.env") {
 		t.Fatalf("unexpected streamed commands: %v", streamed)
 	}
 	applied := 0
@@ -66,24 +66,24 @@ func TestApplyStreamsWithoutWritingAgeKeyToVPS(t *testing.T) {
 	}
 }
 
-func TestApplyConvertsHubYAMLSecretToDotenv(t *testing.T) {
+func TestApplyConvertsBrightYAMLSecretToDotenv(t *testing.T) {
 	repoDir := t.TempDir()
 	secDir := filepath.Join(repoDir, "secrets")
 	if err := os.MkdirAll(secDir, 0o750); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(secDir, "hub-core.sops.yaml"), []byte("encrypted"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(secDir, "bright-core.sops.yaml"), []byte("encrypted"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
 	yamlPayload := `apiVersion: v1
 kind: Secret
 metadata:
-  name: hub-core
+  name: bright-core
 type: Opaque
 stringData:
   DOMAIN: demo.invalid
-  HUB_PUBLIC_IP: 203.0.113.10
+  BRIGHT_PUBLIC_IP: 203.0.113.10
   TEST_SPECIAL_VALUE: secret$with#chars
 `
 	sopsStub := func(_ context.Context, _ string, _ []string, _ io.Reader) (string, string, error) {
@@ -97,14 +97,14 @@ stringData:
 		return "", "", nil
 	}
 
-	results, err := Apply(context.Background(), sopsStub, client, "hub", repoDir, false)
+	results, err := Apply(context.Background(), sopsStub, client, "bright", repoDir, false)
 	if err != nil {
 		t.Fatalf("Apply failed: %v", err)
 	}
 	if len(results) == 0 || results[0].Status != "applied" {
 		t.Fatalf("unexpected results: %+v", results)
 	}
-	expected := "DOMAIN=demo.invalid\nHUB_PUBLIC_IP=203.0.113.10\nTEST_SPECIAL_VALUE='secret$with#chars'\n"
+	expected := "BRIGHT_PUBLIC_IP=203.0.113.10\nDOMAIN=demo.invalid\nTEST_SPECIAL_VALUE='secret$with#chars'\n"
 	if streamed != expected {
 		t.Fatalf("expected dotenv output:\n%s\ngot:\n%s", expected, streamed)
 	}
@@ -112,22 +112,22 @@ stringData:
 
 // Every day-2 operations secret profile must ship a matching, parseable example under secrets/examples/ and
 // target the namespace/secret it documents (a drift here silently breaks alerting or backups).
-// The Hub compose stack reads its env files from <remote repo>/hub. Every Hub destination must sit there, and
-// Ansible's hub_stack_dir must agree, or secrets land in a directory the stack never reads.
-func TestHubSecretsLandInTheComposeProjectDir(t *testing.T) {
-	if config.HubStackDir != config.RemoteRepoDir+"/hub" {
-		t.Fatalf("HubStackDir %q is not RemoteRepoDir/hub (%q)", config.HubStackDir, config.RemoteRepoDir)
+// The Bright compose stack reads its env files from <remote repo>/nodes/bright. Every Bright destination must sit there, and
+// Ansible's bright_stack_dir must agree, or secrets land in a directory the stack never reads.
+func TestBrightSecretsLandInTheComposeProjectDir(t *testing.T) {
+	if config.BrightStackDir != config.RemoteRepoDir+"/nodes/bright" {
+		t.Fatalf("BrightStackDir %q is not RemoteRepoDir/nodes/bright (%q)", config.BrightStackDir, config.RemoteRepoDir)
 	}
 	root := filepath.Join("..", "..")
 	dests := []string{HermesGatewayEnvDest}
 	for _, p := range Catalog(root) {
-		if p.Target == "hub" {
+		if p.Target == "bright" {
 			dests = append(dests, p.RemoteDest)
 		}
 	}
 	for _, d := range dests {
-		if !strings.HasPrefix(d, config.HubStackDir+"/") {
-			t.Errorf("hub destination %s is outside %s", d, config.HubStackDir)
+		if !strings.HasPrefix(d, config.BrightStackDir+"/") {
+			t.Errorf("bright destination %s is outside %s", d, config.BrightStackDir)
 		}
 	}
 	raw, err := os.ReadFile(filepath.Join(root, "ansible", "group_vars", "all.yml"))
@@ -135,23 +135,23 @@ func TestHubSecretsLandInTheComposeProjectDir(t *testing.T) {
 		t.Fatal(err)
 	}
 	var vars struct {
-		HubStackDir string `yaml:"hub_stack_dir"`
+		BrightStackDir string `yaml:"bright_stack_dir"`
 	}
 	if err := yaml.Unmarshal(raw, &vars); err != nil {
 		t.Fatal(err)
 	}
-	if vars.HubStackDir != config.HubStackDir {
-		t.Errorf("ansible hub_stack_dir = %q, want %q", vars.HubStackDir, config.HubStackDir)
+	if vars.BrightStackDir != config.BrightStackDir {
+		t.Errorf("ansible bright_stack_dir = %q, want %q", vars.BrightStackDir, config.BrightStackDir)
 	}
 }
 
-func TestHubCoreExampleCoversComposeVariables(t *testing.T) {
+func TestBrightCoreExampleCoversComposeVariables(t *testing.T) {
 	root := filepath.Join("..", "..")
-	compose, err := os.ReadFile(filepath.Join(root, "hub", "compose.yaml"))
+	compose, err := os.ReadFile(filepath.Join(root, "nodes", "bright", "compose.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw, err := os.ReadFile(filepath.Join(root, "secrets", "examples", "hub-core.example.yaml"))
+	raw, err := os.ReadFile(filepath.Join(root, "secrets", "examples", "bright-core.example.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +165,7 @@ func TestHubCoreExampleCoversComposeVariables(t *testing.T) {
 	for _, m := range regexp.MustCompile(`\$\{([A-Z_][A-Z0-9_]*)`).FindAllStringSubmatch(string(compose), -1) {
 		if v := m[1]; !setByHost[v] {
 			if _, ok := doc.StringData[v]; !ok {
-				t.Errorf("hub/compose.yaml uses ${%s} but hub-core.example.yaml does not define it", v)
+				t.Errorf("nodes/bright/compose.yaml uses ${%s} but bright-core.example.yaml does not define it", v)
 			}
 		}
 	}
@@ -174,9 +174,9 @@ func TestHubCoreExampleCoversComposeVariables(t *testing.T) {
 func TestDayTwoProfilesHaveExamples(t *testing.T) {
 	root := filepath.Join("..", "..")
 	want := map[string]struct{ dest, example string }{
-		"hub-backup":             {"/opt/aitown/hub/backup/.env", "hub-backup.example.yaml"},
-		"hub-credential-gateway": {"/opt/aitown/hub/credential-gateway/.env", "hub-credential-gateway.example.yaml"},
-		"hub-hermes-env":         {"/opt/aitown/hub/hermes/.env", "hermes-runtime.example.yaml"},
+		"bright-backup":             {"/opt/aitown/nodes/bright/backup/.env", "bright-backup.example.yaml"},
+		"bright-credential-gateway": {"/opt/aitown/nodes/bright/credential-gateway/.env", "bright-credential-gateway.example.yaml"},
+		"bright-hermes-env":         {"/opt/aitown/nodes/bright/hermes/.env", "hermes-runtime.example.yaml"},
 	}
 	for name, w := range want {
 		prof, err := FindProfile(root, name)
@@ -203,8 +203,8 @@ func TestDayTwoProfilesHaveExamples(t *testing.T) {
 		if prof.Kind == "k8s-manifest" && doc.Metadata.Namespace+"/"+doc.Metadata.Name != prof.RemoteDest {
 			t.Errorf("%s: example is %s/%s, profile says %s", name, doc.Metadata.Namespace, doc.Metadata.Name, prof.RemoteDest)
 		}
-		if prof.Kind == "hub-env" {
-			if _, err := formatHubEnv(string(raw)); err != nil {
+		if prof.Kind == "bright-env" {
+			if _, err := formatBrightEnv(string(raw)); err != nil {
 				t.Errorf("%s: example does not format as an env file: %v", name, err)
 			}
 		}
@@ -217,12 +217,12 @@ func TestCredentialGatewayProfileDerivesHermesPlaceholdersOnly(t *testing.T) {
 	if err := os.MkdirAll(secDir, 0o750); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(secDir, "hub-credential-gateway.sops.yaml"), []byte("encrypted"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(secDir, "bright-credential-gateway.sops.yaml"), []byte("encrypted"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	const realAnthropic = "sk-ant-api03-real-value-0123456789"
 	const realTelegram = "123456:real-telegram-token-value"
-	payload := "apiVersion: v1\nkind: Secret\nmetadata:\n  name: hub-credential-gateway\nstringData:\n" +
+	payload := "apiVersion: v1\nkind: Secret\nmetadata:\n  name: bright-credential-gateway\nstringData:\n" +
 		"  ANTHROPIC_API_KEY: " + realAnthropic + "\n  TELEGRAM_BOT_TOKEN: \"" + realTelegram + "\"\n  OPENAI_API_KEY: \"\"\n"
 	sopsStub := func(_ context.Context, _ string, _ []string, _ io.Reader) (string, string, error) {
 		return payload, "", nil
@@ -235,13 +235,13 @@ func TestCredentialGatewayProfileDerivesHermesPlaceholdersOnly(t *testing.T) {
 		streams[args[len(args)-1]] = string(raw)
 		return "", "", nil
 	}
-	if _, err := Apply(context.Background(), sopsStub, client, "hub", repoDir, false); err != nil {
+	if _, err := Apply(context.Background(), sopsStub, client, "bright", repoDir, false); err != nil {
 		t.Fatalf("Apply: %v", err)
 	}
 	var gatewayEnv, hermesEnv string
 	for cmd, body := range streams {
 		switch {
-		case strings.Contains(cmd, "/opt/aitown/hub/credential-gateway/.env"):
+		case strings.Contains(cmd, "/opt/aitown/nodes/bright/credential-gateway/.env"):
 			gatewayEnv = body
 		case strings.Contains(cmd, HermesGatewayEnvDest):
 			hermesEnv = body
@@ -299,7 +299,7 @@ func TestMiniMaxZaiAndKiloCodeGatewayBindings(t *testing.T) {
 }
 
 func TestGatewayBindingsMatchRoutesFile(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join("..", "..", "hub", "credential-gateway", "routes.yaml"))
+	raw, err := os.ReadFile(filepath.Join("..", "..", "nodes", "bright", "credential-gateway", "routes.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -352,13 +352,13 @@ func TestGatewayBindingsMatchRoutesFile(t *testing.T) {
 func TestEncryptFilePassesFilenameOverride(t *testing.T) {
 	tmpDir := t.TempDir()
 	src := filepath.Join(tmpDir, "plain.yaml")
-	if err := os.WriteFile(src, []byte("apiVersion: v1\nkind: Secret\nstringData:\n  HUB_TAILNET_IP: 100.64.0.1\n"), 0o600); err != nil {
+	if err := os.WriteFile(src, []byte("apiVersion: v1\nkind: Secret\nstringData:\n  BRIGHT_TAILNET_IP: 100.64.0.1\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	repo := t.TempDir()
 	prof := Profile{
-		Name:     "hub-core",
-		FilePath: filepath.Join(repo, "secrets", "hub-core.sops.yaml"),
+		Name:     "bright-core",
+		FilePath: filepath.Join(repo, "secrets", "bright-core.sops.yaml"),
 	}
 	const recip = "age1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq"
 	var gotName string
@@ -431,13 +431,13 @@ func TestEncryptFileRealSopsMatchesCreationRuleFromTempSource(t *testing.T) {
 
 	srcDir := t.TempDir()
 	src := filepath.Join(srcDir, "plain.yaml")
-	if err := os.WriteFile(src, []byte("apiVersion: v1\nkind: Secret\nstringData:\n  HUB_TAILNET_IP: \"100.64.0.1\"\n"), 0o600); err != nil {
+	if err := os.WriteFile(src, []byte("apiVersion: v1\nkind: Secret\nstringData:\n  BRIGHT_TAILNET_IP: \"100.64.0.1\"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
 	prof := Profile{
-		Name:     "hub-core",
-		FilePath: filepath.Join(repo, "secrets", "hub-core.sops.yaml"),
+		Name:     "bright-core",
+		FilePath: filepath.Join(repo, "secrets", "bright-core.sops.yaml"),
 	}
 	if err := EncryptFile(context.Background(), runner, prof, src, rec); err != nil {
 		t.Fatalf("real sops EncryptFile failed from outside-repo source: %v", err)
@@ -454,27 +454,27 @@ func TestEncryptFileRealSopsMatchesCreationRuleFromTempSource(t *testing.T) {
 		t.Fatalf("real sops Decrypt failed: %v", err)
 	}
 	if !strings.Contains(plain, "100.64.0.1") {
-		t.Fatalf("decrypted profile missing HUB_TAILNET_IP 100.64.0.1:\n%s", plain)
+		t.Fatalf("decrypted profile missing BRIGHT_TAILNET_IP 100.64.0.1:\n%s", plain)
 	}
 }
 
-func TestApplyHubCorePreservesHostGIDsWhileOtherProfilesStayPlain(t *testing.T) {
+func TestApplyBrightCorePreservesHostGIDsWhileOtherProfilesStayPlain(t *testing.T) {
 	repoDir := t.TempDir()
 	secDir := filepath.Join(repoDir, "secrets")
 	if err := os.MkdirAll(secDir, 0o750); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"hub-core.sops.yaml", "hub-backup.sops.yaml"} {
+	for _, name := range []string{"bright-core.sops.yaml", "bright-backup.sops.yaml"} {
 		if err := os.WriteFile(filepath.Join(secDir, name), []byte("enc"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
 
 	sopsStub := func(_ context.Context, _ string, args []string, _ io.Reader) (string, string, error) {
-		if strings.HasSuffix(args[1], "hub-core.sops.yaml") {
+		if strings.HasSuffix(args[1], "bright-core.sops.yaml") {
 			return "DOMAIN=demo.invalid\n", "", nil
 		}
-		return "RESTIC_REPOSITORY=s3:https://s3.invalid/hub\n", "", nil
+		return "RESTIC_REPOSITORY=s3:https://s3.invalid/bright\n", "", nil
 	}
 
 	cmds := map[string]string{}
@@ -483,24 +483,24 @@ func TestApplyHubCorePreservesHostGIDsWhileOtherProfilesStayPlain(t *testing.T) 
 		b, _ := io.ReadAll(stdin)
 		cmd := args[len(args)-1]
 		if strings.Contains(string(b), "DOMAIN=demo.invalid") {
-			cmds["hub-core"] = cmd
+			cmds["bright-core"] = cmd
 		} else {
-			cmds["hub-backup"] = cmd
+			cmds["bright-backup"] = cmd
 		}
 		return "", "", nil
 	}
 
-	if _, err := Apply(context.Background(), sopsStub, client, "hub", repoDir, false); err != nil {
+	if _, err := Apply(context.Background(), sopsStub, client, "bright", repoDir, false); err != nil {
 		t.Fatalf("Apply failed: %v", err)
 	}
-	coreCmd := cmds["hub-core"]
+	coreCmd := cmds["bright-core"]
 	for _, needle := range []string{"getent group docker", "DOCKER_GID=", "BROKER_SOCKET_GID="} {
 		if !strings.Contains(coreCmd, needle) {
-			t.Fatalf("expected %q in hub-core remote command:\n%s", needle, coreCmd)
+			t.Fatalf("expected %q in bright-core remote command:\n%s", needle, coreCmd)
 		}
 	}
-	if strings.Contains(cmds["hub-backup"], "DOCKER_GID") || !strings.Contains(cmds["hub-backup"], "umask 077 && cat >") {
-		t.Fatalf("unexpected hub-backup remote command:\n%s", cmds["hub-backup"])
+	if strings.Contains(cmds["bright-backup"], "DOCKER_GID") || !strings.Contains(cmds["bright-backup"], "umask 077 && cat >") {
+		t.Fatalf("unexpected bright-backup remote command:\n%s", cmds["bright-backup"])
 	}
 
 	// Execute the generated `sh -c '...'` snippet against a fake getent and temp .env file.
@@ -524,12 +524,12 @@ func TestApplyHubCorePreservesHostGIDsWhileOtherProfilesStayPlain(t *testing.T) 
 		t.Fatal(err)
 	}
 
-	rewritten := strings.ReplaceAll(script, `"/opt/aitown/hub/.env"`, `"`+fakeEnv+`"`)
+	rewritten := strings.ReplaceAll(script, `"/opt/aitown/nodes/bright/.env"`, `"`+fakeEnv+`"`)
 	cmd := exec.Command("sh", "-c", rewritten)
 	cmd.Env = []string{"PATH=" + binDir + ":" + os.Getenv("PATH")}
 	cmd.Stdin = strings.NewReader("DOMAIN=demo.invalid\n")
 	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("hub-core script failed with existing .env: %v\n%s", err, out)
+		t.Fatalf("bright-core script failed with existing .env: %v\n%s", err, out)
 	}
 	got, err := os.ReadFile(fakeEnv)
 	if err != nil {
@@ -548,7 +548,7 @@ func TestApplyHubCorePreservesHostGIDsWhileOtherProfilesStayPlain(t *testing.T) 
 	cmd2.Env = []string{"PATH=" + binDir + ":" + os.Getenv("PATH")}
 	cmd2.Stdin = strings.NewReader("DOMAIN=demo.invalid\n")
 	if out, err := cmd2.CombinedOutput(); err != nil {
-		t.Fatalf("hub-core script failed without prior .env: %v\n%s", err, out)
+		t.Fatalf("bright-core script failed without prior .env: %v\n%s", err, out)
 	}
 	got2, err := os.ReadFile(fakeEnv)
 	if err != nil {

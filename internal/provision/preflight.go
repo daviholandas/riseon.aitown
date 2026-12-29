@@ -12,7 +12,7 @@ import (
 // LookPathFunc resolves binaries on PATH; injectable for testing.
 type LookPathFunc func(file string) (string, error)
 
-// Preflight verifies workstation tooling, SSH key availability, and strict Hub/Products configuration.
+// Preflight verifies workstation tooling, SSH key availability, and strict Bright/Handover configuration.
 func Preflight(_ context.Context, cfgPath string, lookPath LookPathFunc) PreflightReport {
 	if lookPath == nil {
 		lookPath = exec.LookPath

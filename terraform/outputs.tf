@@ -8,21 +8,21 @@ output "headscale_fqdn" {
   value       = "headscale.${var.domain}"
 }
 
-output "hub_endpoints" {
-  description = "Effective Hub VPS addresses"
+output "bright_endpoints" {
+  description = "Effective Bright VPS addresses"
   value = {
-    ipv4         = local.effective_hub_ipv4
-    ipv6         = local.effective_hub_ipv6
-    private_fqdn = "hub.internal.${var.domain}"
+    ipv4         = local.effective_bright_ipv4
+    ipv6         = local.effective_bright_ipv6
+    private_fqdn = "bright.internal.${var.domain}"
   }
 }
 
-output "spoke_endpoints" {
-  description = "Effective Spoke VPS addresses"
+output "handover_endpoints" {
+  description = "Effective Handover VPS addresses"
   value = {
-    ipv4                = local.effective_spoke_ipv4
-    ipv6                = local.effective_spoke_ipv6
-    private_fqdn        = "spoke.internal.${var.domain}"
+    ipv4                = local.effective_handover_ipv4
+    ipv6                = local.effective_handover_ipv6
+    private_fqdn        = "handover.internal.${var.domain}"
     public_app_pattern  = "app-<name>.${var.domain}"
     public_apps         = [for s in var.public_app_subdomains : "${s}.${var.domain}"]
     public_ingress_mode = var.public_ingress_mode

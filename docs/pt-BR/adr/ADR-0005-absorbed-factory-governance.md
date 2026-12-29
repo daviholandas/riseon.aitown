@@ -2,6 +2,8 @@
 
 # ADR-0005: Absorção da Governance Factory no `riseon.aitown` & Remoção da TUI
 
+> **Nota (V2):** os nós agora se chamam `bright` (VPS 1, antes "Hub") e `handover` (VPS 2, antes "Spoke" ou "nó de produtos"). Este registro mantém os nomes da época.
+
 - **Status:** Aceito
 - **Escopo:** Ciclo de vida da Software Factory, ergonomia da CLI e empacotamento open-source
 

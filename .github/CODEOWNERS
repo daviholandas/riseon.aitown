@@ -1,16 +1,16 @@
 # Owner review for infrastructure, credentials and workflows.
 # Sandbox broker, credential gateway and egress policy.
 /cmd/sandbox-broker/**                   @daviholandas
-/hub/images/sandbox-broker/**            @daviholandas
+/nodes/bright/images/sandbox-broker/**            @daviholandas
 /internal/sandboxbroker/**               @daviholandas
-/hub/credential-gateway/**               @daviholandas
+/nodes/bright/credential-gateway/**               @daviholandas
 /internal/credgateway/**                 @daviholandas
-/hub/sandbox/egress-allowlist.yaml       @daviholandas
-/hub/hermes/egress-allowlist.yaml        @daviholandas
+/nodes/bright/sandbox/egress-allowlist.yaml       @daviholandas
+/nodes/bright/hermes/egress-allowlist.yaml        @daviholandas
 /internal/egressproxy/**                 @daviholandas
 
-# Hub stack definition, host operations and the image supply chain.
-/hub/compose.yaml                        @daviholandas
+# Bright stack definition, host operations and the image supply chain.
+/nodes/bright/compose.yaml                        @daviholandas
 /ansible/**                              @daviholandas
 /security/**                             @daviholandas
 /secrets/examples/**                     @daviholandas

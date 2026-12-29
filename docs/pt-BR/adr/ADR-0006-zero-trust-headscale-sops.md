@@ -2,6 +2,8 @@
 
 # ADR-0006: Malha Privada Zero-Trust via Headscale & SOPS/age Somente na Workstation
 
+> **Nota (V2):** os nós agora se chamam `bright` (VPS 1, antes "Hub") e `handover` (VPS 2, antes "Spoke" ou "nó de produtos"). Este registro mantém os nomes da época.
+
 - **Status:** Aceito
 - **Escopo:** Rede entre nós, identidade SSH e gerenciamento de segredos
 

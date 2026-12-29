@@ -1,4 +1,4 @@
-# Architect Lead config policy (merge mode) for Hub Hermes container.
+# Architect Lead config policy (merge mode) for Bright Hermes container.
 #
 # enforce:  deep-merged over the live config; scalars and lists replaced.
 # union:    dotted path -> items that must be present in that list.

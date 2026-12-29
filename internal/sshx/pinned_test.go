@@ -49,47 +49,47 @@ func TestPinTailnetValidation(t *testing.T) {
 	}
 
 	t.Run("rejects non-tailnet IPs", func(t *testing.T) {
-		cfg := baseCfg(t, config.ExampleConfig().Hub.Host+" "+string(ssh.MarshalAuthorizedKey(key1)))
+		cfg := baseCfg(t, config.ExampleConfig().Bright.Host+" "+string(ssh.MarshalAuthorizedKey(key1)))
 		c := NewClient(cfg)
 		for _, raw := range []string{"192.0.2.10", "100.63.255.255", "100.128.0.1"} {
-			if _, err := c.PinTailnet(TargetHub, netip.MustParseAddr(raw)); err == nil {
+			if _, err := c.PinTailnet(TargetBright, netip.MustParseAddr(raw)); err == nil {
 				t.Errorf("expected non-tailnet IP %s to fail", raw)
 			}
 		}
 	})
 
 	t.Run("rejects non-22 port, root and unsafe user", func(t *testing.T) {
-		known := config.ExampleConfig().Hub.Host + " " + string(ssh.MarshalAuthorizedKey(key1))
+		known := config.ExampleConfig().Bright.Host + " " + string(ssh.MarshalAuthorizedKey(key1))
 		for _, mutate := range []func(*config.Config){
-			func(c *config.Config) { c.Hub.Port = 2222 },
-			func(c *config.Config) { c.Hub.SSHUser = "root" },
-			func(c *config.Config) { c.Hub.SSHUser = "ops;id" },
+			func(c *config.Config) { c.Bright.Port = 2222 },
+			func(c *config.Config) { c.Bright.SSHUser = "root" },
+			func(c *config.Config) { c.Bright.SSHUser = "ops;id" },
 		} {
 			cfg := baseCfg(t, known)
 			mutate(&cfg)
 			c := NewClient(cfg)
-			if _, err := c.PinTailnet(TargetHub, validIP); err == nil {
-				t.Fatalf("expected invalid endpoint to fail: %+v", cfg.Hub)
+			if _, err := c.PinTailnet(TargetBright, validIP); err == nil {
+				t.Fatalf("expected invalid endpoint to fail: %+v", cfg.Bright)
 			}
 		}
 	})
 
 	t.Run("rejects missing, unmarked or ambiguous known_hosts", func(t *testing.T) {
 		cfgMissing := baseCfg(t, "")
-		if _, err := NewClient(cfgMissing).PinTailnet(TargetHub, validIP); err == nil {
+		if _, err := NewClient(cfgMissing).PinTailnet(TargetBright, validIP); err == nil {
 			t.Fatal("expected missing known_hosts to fail")
 		}
-		host := config.ExampleConfig().Hub.Host
+		host := config.ExampleConfig().Bright.Host
 		cfgNoMatch := baseCfg(t, "other.host "+string(ssh.MarshalAuthorizedKey(key1)))
-		if _, err := NewClient(cfgNoMatch).PinTailnet(TargetHub, validIP); err == nil {
+		if _, err := NewClient(cfgNoMatch).PinTailnet(TargetBright, validIP); err == nil {
 			t.Fatal("expected missing host entry to fail")
 		}
 		cfgMarker := baseCfg(t, "@cert-authority "+host+" "+string(ssh.MarshalAuthorizedKey(key1)))
-		if _, err := NewClient(cfgMarker).PinTailnet(TargetHub, validIP); err == nil {
+		if _, err := NewClient(cfgMarker).PinTailnet(TargetBright, validIP); err == nil {
 			t.Fatal("expected marker entry to fail")
 		}
 		cfgDup := baseCfg(t, host+" "+string(ssh.MarshalAuthorizedKey(key1))+host+" "+string(ssh.MarshalAuthorizedKey(key2)))
-		if _, err := NewClient(cfgDup).PinTailnet(TargetHub, validIP); err == nil {
+		if _, err := NewClient(cfgDup).PinTailnet(TargetBright, validIP); err == nil {
 			t.Fatal("expected conflicting keys for host to fail")
 		}
 	})
@@ -100,7 +100,7 @@ func TestPinnedSessionRunIsolationAndSaveTailnetPin(t *testing.T) {
 	key2 := genSSHKey(t)
 	cfg := config.ExampleConfig()
 	kh := filepath.Join(t.TempDir(), "known_hosts")
-	if err := os.WriteFile(kh, []byte(cfg.Hub.Host+" "+string(ssh.MarshalAuthorizedKey(key1))), 0o600); err != nil {
+	if err := os.WriteFile(kh, []byte(cfg.Bright.Host+" "+string(ssh.MarshalAuthorizedKey(key1))), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	cfg.SSH.KnownHostsPath = kh
@@ -130,7 +130,7 @@ func TestPinnedSessionRunIsolationAndSaveTailnetPin(t *testing.T) {
 	}
 
 	ip := netip.MustParseAddr("100.64.0.10")
-	sess, err := client.PinTailnet(TargetHub, ip)
+	sess, err := client.PinTailnet(TargetBright, ip)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -181,7 +181,7 @@ func TestPinnedSessionRunIsolationAndSaveTailnetPin(t *testing.T) {
 	sess.client.RunCmd = func(_ context.Context, _ string, _ []string, _ io.Reader) (string, string, error) {
 		return "", "ssh stderr", errors.New("exit status 255")
 	}
-	if _, err := sess.Run(context.Background(), nil, "id"); err == nil || !strings.Contains(err.Error(), "fresh hub Tailnet SSH session failed") {
+	if _, err := sess.Run(context.Background(), nil, "id"); err == nil || !strings.Contains(err.Error(), "fresh bright Tailnet SSH session failed") {
 		t.Fatalf("unexpected Run error: %v", err)
 	}
 

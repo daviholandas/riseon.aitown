@@ -1,4 +1,4 @@
-// Command credential-gateway holds the Hub's provider and platform credentials outside the Hermes container
+// Command credential-gateway holds the Bright's provider and platform credentials outside the Hermes container
 // and injects them on fixed upstream routes (see internal/credgateway and docs/en/adr/0010-credential-gateway.md).
 package main
 

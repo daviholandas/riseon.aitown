@@ -1,0 +1,135 @@
+# Credential gateway route table (cmd/credential-gateway, ADR-0010). Mounted read-only into aitown-credential-gateway.
+#
+# Hermes holds only placeholders. Each route is served at http://aitown-credential-gateway:8080/<name>/... (or at the
+# root of a `hosts` alias), forwards to its FIXED https upstream (the caller never picks the host), drops every
+# caller-side credential header/query parameter and injects the real secret read from the gateway's own environment
+# (/opt/aitown/nodes/bright/credential-gateway/.env, SOPS profile `bright-credential-gateway`). A route whose credential is unset
+# answers 503 and forwards nothing. Upstream addresses are resolved by the gateway and private, loopback, link-local
+# and metadata ranges are refused (Tailnet only where `tailnet: true`). Responses are streamed unbuffered and any
+# echo of the credential is replaced with [REDACTED].
+#
+# Keep the Hermes side in sync: internal/secrets/gateway.go maps each credential to the placeholder and *_BASE_URL
+# Hermes receives (nodes/bright/hermes/credential-gateway.env, written by `aitown secrets apply --target bright`).
+max_request_body_mb: 64           # Telegram uploads (Bot API limit 50 MB) and long LLM contexts
+max_concurrent: 64
+dial_timeout_seconds: 10
+response_header_timeout_seconds: 600  # non-streaming reasoning responses can take minutes
+routes:
+  # Anthropic Messages API (API-key provider `anthropic`). Dual-mode host: `direct_oauth: true` allows
+  # `claude-subscription-directsdk` to reach api.anthropic.com via hermes-egress-proxy when ANTHROPIC_API_KEY is unset.
+  - name: anthropic
+    upstream: https://api.anthropic.com
+    credential_env: ANTHROPIC_API_KEY
+    inject: header
+    header: x-api-key
+    direct_oauth: true
+  # OpenAI API (API-key provider `openai-api`; Codex OAuth does not use it). Hermes: OPENAI_BASE_URL.
+  - name: openai
+    upstream: https://api.openai.com
+    credential_env: OPENAI_API_KEY
+    inject: bearer
+  # Kilo Code gateway (auxiliary fallback chains). Hermes: KILOCODE_BASE_URL.
+  - name: kilocode
+    upstream: https://api.kilo.ai/api/gateway
+    credential_env: KILOCODE_API_KEY
+    inject: bearer
+  # MiniMax (API-key provider `minimax`, Anthropic Messages shape at /anthropic/v1/messages; agent fallback chains).
+  # Hermes: MINIMAX_BASE_URL=.../minimax/anthropic (the Anthropic SDK appends /v1/messages) and MINIMAX_API_KEY.
+  # MiniMax authenticates with `Authorization: Bearer`. Hermes only sends Bearer for MiniMax base URLs it
+  # recognizes, so the gateway drops whatever credential the caller sent and injects Bearer. MiniMax also fails
+  # tool-use requests when the fine-grained tool-streaming beta is present (and rejects the 1M-context beta);
+  # Hermes only strips those for its own MiniMax URLs, so strip_betas removes them from the forwarded header.
+  - name: minimax
+    upstream: https://api.minimax.io
+    credential_env: MINIMAX_API_KEY
+    inject: bearer
+    strip_betas: [fine-grained-tool-streaming-2025-05-14, context-1m-2025-08-07]
+  # Z.AI / GLM (API-key provider `zai`, Z.AI Coding Plan OpenAI-compatible at /api/coding/paas/v4/chat/completions; agent fallback chains).
+  # Hermes: GLM_BASE_URL=.../zai/api/coding/paas/v4 and ZAI_API_KEY (also written as GLM_API_KEY, both names Hermes reads).
+  - name: zai
+    upstream: https://api.z.ai
+    credential_env: ZAI_API_KEY
+    inject: bearer
+  # Google Gemini API (API-key provider `gemini`). Dual-mode host: `direct_oauth: true` allows `google-ai-ultra`
+  # OAuth subscription inference via hermes-egress-proxy when GOOGLE_API_KEY is unset.
+  - name: google
+    upstream: https://generativelanguage.googleapis.com
+    credential_env: GOOGLE_API_KEY
+    inject: header
+    header: x-goog-api-key
+    direct_oauth: true
+  # Telegram Bot API: the token travels in the URL path (/bot<token>/<method>, /file/bot<token>/<path>).
+  # Hermes: platforms.telegram.extra.base_url / base_file_url (Hermes image entrypoint).
+  - name: telegram
+    upstream: https://api.telegram.org
+    credential_env: TELEGRAM_BOT_TOKEN
+    inject: telegram_path
+    methods: [GET, POST]
+  # Read-only PromQL instant queries: operator-configured Tailnet HTTPS upstream (`/api/v1/query` only). Hermes: AITOWN_VICTORIAMETRICS_URL.
+  - name: victoriametrics
+    upstream_env: AITOWN_VICTORIAMETRICS_UPSTREAM
+    credential_env: AITOWN_VM_READ_TOKEN
+    inject: bearer
+    methods: [GET]
+    tailnet: true
+    paths: [/api/v1/query]
+    query_params: [query, time]
+  # Firecrawl web search + page reading for every factory profile (web_search / web_extract, ADR-0011).
+  # firecrawl-py drops the path of FIRECRAWL_API_URL, so Hermes calls the gateway's network alias
+  # http://aitown-firecrawl:8080 (nodes/bright/compose.yaml) and the route is served at its root.
+  # Firecrawl fetches whatever URL it is given, so the route enforces URL provenance: /v2/scrape only reads a URL that
+  # a /v2/search on this route returned (its result `url`), or a query-less URL on a trusted documentation host.
+  # Only the fields firecrawl-py sends are accepted: `actions` (browser JavaScript), `headers`, `scrapeOptions`,
+  # webhooks and every other endpoint (crawl, map, batch, extract, v1) are refused.
+  - name: firecrawl
+    upstream: https://api.firecrawl.dev
+    credential_env: FIRECRAWL_API_KEY
+    inject: bearer
+    methods: [POST]
+    hosts: [aitown-firecrawl]
+    paths: [/v2/search, /v2/scrape]
+    provenance:
+      record_paths: [/v2/search]
+      # Arrays of the search response whose items (object `url` or bare URL string) become readable.
+      result_arrays: [web, news, images]
+      fetch_paths: [/v2/scrape]
+      request_fields:
+        /v2/search: [query, limit, origin]
+        /v2/scrape:
+          [url, formats, timeout, origin, onlyMainContent, skipTlsVerification, removeBase64Images, fastMode, blockAds,
+           storeInCache, maxAge, mobile]
+      max_urls: 100000
+      ttl_hours: 72
+      # Official documentation hosts readable without a prior search (exact hostnames, query-less URLs only).
+      # Only hosts whose operator, not a user, controls the content and access logs; never user-content sites.
+      trusted_hosts:
+        - docs.python.org
+        - peps.python.org
+        - packaging.python.org
+        - docs.astral.sh
+        - go.dev
+        - pkg.go.dev
+        - developer.mozilla.org
+        - nodejs.org
+        - www.typescriptlang.org
+        - react.dev
+        - docs.npmjs.com
+        - pnpm.io
+        - doc.rust-lang.org
+        - docs.rs
+        - learn.microsoft.com
+        - docs.oracle.com
+        - kubernetes.io
+        - docs.docker.com
+        - helm.sh
+        - cert-manager.io
+        - docs.victoriametrics.com
+        - docs.renovatebot.com
+        - docs.sigstore.dev
+        - tailscale.com
+        - headscale.net
+        - docs.github.com
+        - datatracker.ietf.org
+        - www.rfc-editor.org
+        - cheatsheetseries.owasp.org
+        - owasp.org

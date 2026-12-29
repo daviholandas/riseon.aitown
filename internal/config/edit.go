@@ -26,7 +26,7 @@ func (c *Config) ApplyDomain(domain string) error {
 	return nil
 }
 
-// Keys lists every settable key as a dotted YAML path (for example "hub.host"). `version` is not settable.
+// Keys lists every settable key as a dotted YAML path (for example "bright.host"). `version` is not settable.
 func Keys() []string {
 	var keys []string
 	collectKeys(reflect.TypeOf(Config{}), "", &keys)
@@ -89,7 +89,7 @@ func unknownKey(key string) error {
 	return fmt.Errorf("unknown or read-only key %q (valid keys: %s)", key, strings.Join(Keys(), ", "))
 }
 
-// Get returns the value at a dotted YAML path such as "hub.host".
+// Get returns the value at a dotted YAML path such as "bright.host".
 func (c Config) Get(key string) (string, error) {
 	f, err := field(reflect.ValueOf(&c).Elem(), key)
 	if err != nil {

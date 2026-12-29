@@ -2,6 +2,8 @@
 
 # ADR-0009: Lead-only Long-Term Memory (Holographic) and Memory-less Workers
 
+> **Note (V2):** the nodes are now named `bright` (VPS 1, formerly "Hub") and `handover` (VPS 2, formerly "Spoke" or "products node"). This record keeps the names of its time.
+
 - **Status:** Accepted
 - **Scope:** `factory/profiles/*/config.yaml`, `factory/config/{plugins.yaml,config-policy/architect-lead.yaml}`, `factory/plugin/{guards.py,memory_policy.py}`, `factory/evals/contracts.*`, `factory/scripts/{install_profiles.py,memory_export.py}`, factory skills
 

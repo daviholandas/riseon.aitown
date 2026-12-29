@@ -16,9 +16,9 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// SetupOptions configures root-executed local VPS convergence for the Hub.
+// SetupOptions configures root-executed local VPS convergence for the Bright.
 type SetupOptions struct {
-	Role        string // hub
+	Role        string // bright
 	RepoDir     string
 	AdminUser   string
 	DryRun      bool
@@ -28,17 +28,17 @@ type SetupOptions struct {
 	LookupDockerGID func() (string, error)
 	// HostHasIP reports whether an IP is configured on this host (default: HostHasIP). Test seam.
 	HostHasIP func(ip string) bool
-	// StateDir holds Hub convergence markers (default /var/lib/aitown). Test seam.
+	// StateDir holds Bright convergence markers (default /var/lib/aitown). Test seam.
 	StateDir string
 }
 
-// StatusAwaitingTailnet is the Hub setup status when HUB_TAILNET_IP is not on this host yet: only Headscale runs,
-// because Caddy binds HUB_TAILNET_IP:443 and the tailnet only exists once Headscale is up and the nodes joined.
+// StatusAwaitingTailnet is the Bright setup status when BRIGHT_TAILNET_IP is not on this host yet: only Headscale runs,
+// because Caddy binds BRIGHT_TAILNET_IP:443 and the tailnet only exists once Headscale is up and the nodes joined.
 const StatusAwaitingTailnet = "awaiting-tailnet"
 
 // AwaitingTailnetNext is what the operator does after a setup that ended in StatusAwaitingTailnet.
-const AwaitingTailnetNext = "Join the nodes (aitown provision tailnet join --target hub, then products and workstation), put the " +
-	"reported IPs in HUB_TAILNET_IP and PRODUCTS_TAILNET_IP of the hub-core profile, run aitown secrets apply --target hub, " +
+const AwaitingTailnetNext = "Join the nodes (aitown provision tailnet join --target bright, then handover and workstation), put the " +
+	"reported IPs in BRIGHT_TAILNET_IP and HANDOVER_TAILNET_IP of the bright-core profile, run aitown secrets apply --target bright, " +
 	"then re-run the same provision or setup command"
 
 // HostHasIP reports whether ip is assigned to one of this host's network interfaces.
@@ -59,13 +59,13 @@ func HostHasIP(ip string) bool {
 	return false
 }
 
-// PlanSetup computes the deterministic SHA-256 plan for local Hub convergence.
+// PlanSetup computes the deterministic SHA-256 plan for local Bright convergence.
 // Commands use canonical repo-relative paths so the plan hash matches across workstation and VPS.
 func PlanSetup(role, repoDir string) (Plan, error) {
 	_ = repoDir
 	role = strings.ToLower(strings.TrimSpace(role))
-	if role != "hub" {
-		return Plan{}, fmt.Errorf("invalid role %q (allowed: hub)", role)
+	if role != "bright" {
+		return Plan{}, fmt.Errorf("invalid role %q (allowed: bright)", role)
 	}
 	p := Plan{
 		Action: "setup-" + role,
@@ -87,28 +87,28 @@ func PlanSetup(role, repoDir string) (Plan, error) {
 	}
 	p.Steps = append(p.Steps,
 		PlanStep{
-			ID:          "hub-env",
-			Target:      "hub",
-			Description: "Render hub/headscale/config.yaml and write the host docker GID (DOCKER_GID, BROKER_SOCKET_GID) into hub/.env",
-			Command:     "hub/.env (discover `getent group docker`, upsert DOCKER_GID/BROKER_SOCKET_GID in hub/.env)",
+			ID:          "bright-env",
+			Target:      "bright",
+			Description: "Render nodes/bright/headscale/config.yaml and write the host docker GID (DOCKER_GID, BROKER_SOCKET_GID) into nodes/bright/.env",
+			Command:     "nodes/bright/.env (discover `getent group docker`, upsert DOCKER_GID/BROKER_SOCKET_GID in nodes/bright/.env)",
 		},
 		PlanStep{
-			ID:          "hub-images-verify-pull",
-			Target:      "hub",
-			Description: "Verify the cosign signature and SLSA provenance of the project Hub images, then pull them and the digest-pinned third-party images",
-			Command:     "make hub-images-pull AITOWN_REPOSITORY=<owner>/<repo>",
+			ID:          "bright-images-verify-pull",
+			Target:      "bright",
+			Description: "Verify the cosign signature and SLSA provenance of the project Bright images, then pull them and the digest-pinned third-party images",
+			Command:     "make bright-images-pull AITOWN_REPOSITORY=<owner>/<repo>",
 		},
 		PlanStep{
-			ID:          "hub-compose",
-			Target:      "hub",
-			Description: "Bring up the Hub compose stack from the verified, pre-pulled images (no local builds, no registry pulls)",
-			Command:     "docker compose -f hub/compose.yaml up -d --no-build --pull never",
+			ID:          "bright-compose",
+			Target:      "bright",
+			Description: "Bring up the Bright compose stack from the verified, pre-pulled images (no local builds, no registry pulls)",
+			Command:     "docker compose -f nodes/bright/compose.yaml up -d --no-build --pull never",
 		},
 		PlanStep{
-			ID:          "hub-toolchains-sync",
-			Target:      "hub",
-			Description: "When the sandbox base digest or hub/sandbox/mise.toml changed, refresh the /toolchains volume",
-			Command:     "make hub-toolchains-sync",
+			ID:          "bright-toolchains-sync",
+			Target:      "bright",
+			Description: "When the sandbox base digest or nodes/bright/sandbox/mise.toml changed, refresh the /toolchains volume",
+			Command:     "make bright-toolchains-sync",
 		})
 	p.ComputeHash()
 	return p, nil
@@ -145,10 +145,10 @@ func caddyConfigState(configPath string) (stale bool, markApplied func() error, 
 	return configFileAppliedState(configPath, caddyAppliedFile)
 }
 
-// defaultStateDir is where the Hub keeps its convergence markers.
+// defaultStateDir is where the Bright keeps its convergence markers.
 const defaultStateDir = "/var/lib/aitown"
 
-// toolchainsAppliedFile records the SHA-256 of the sandbox base digest and hub/sandbox/mise.toml last synced into
+// toolchainsAppliedFile records the SHA-256 of the sandbox base digest and nodes/bright/sandbox/mise.toml last synced into
 // the /toolchains volume.
 const toolchainsAppliedFile = "sandbox-toolchains.applied"
 
@@ -156,7 +156,7 @@ const toolchainsInitService = "sandbox-toolchains-init"
 
 // existingImagesEnvPath returns the images env file when it exists, "" when it does not.
 func existingImagesEnvPath() (string, error) {
-	path := HubImagesEnvPath()
+	path := BrightImagesEnvPath()
 	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
 		return "", nil
 	} else if err != nil {
@@ -165,10 +165,10 @@ func existingImagesEnvPath() (string, error) {
 	return path, nil
 }
 
-// composeEnvFileArgs returns the layered `--env-file` flags of every Hub compose command: hub/.env, then the verified
+// composeEnvFileArgs returns the layered `--env-file` flags of every Bright compose command: nodes/bright/.env, then the verified
 // image digests (the later file wins). Compose stops loading .env implicitly once any --env-file is given.
 func composeEnvFileArgs(repoDir string) ([]string, error) {
-	args := []string{"--env-file", filepath.Join(repoDir, "hub", ".env")}
+	args := []string{"--env-file", filepath.Join(repoDir, "nodes", "bright", ".env")}
 	images, err := existingImagesEnvPath()
 	if err != nil {
 		return nil, err
@@ -197,14 +197,14 @@ func composeDefinesService(composePath, service string) (bool, error) {
 	return ok, nil
 }
 
-// syncHubToolchains refreshes the /toolchains volume when the sandbox base digest or mise.toml changed. A failed sync
+// syncBrightToolchains refreshes the /toolchains volume when the sandbox base digest or mise.toml changed. A failed sync
 // leaves the marker stale.
-func syncHubToolchains(ctx context.Context, opts SetupOptions, execFn func(context.Context, string, string, ...string) error) (string, error) {
-	defined, err := composeDefinesService(filepath.Join(opts.RepoDir, "hub", "compose.yaml"), toolchainsInitService)
+func syncBrightToolchains(ctx context.Context, opts SetupOptions, execFn func(context.Context, string, string, ...string) error) (string, error) {
+	defined, err := composeDefinesService(filepath.Join(opts.RepoDir, "nodes", "bright", "compose.yaml"), toolchainsInitService)
 	if err != nil || !defined {
 		return "", err
 	}
-	envPath := filepath.Join(opts.RepoDir, "hub", ".env")
+	envPath := filepath.Join(opts.RepoDir, "nodes", "bright", ".env")
 	vals, err := parseDotenvFile(envPath)
 	if err != nil {
 		return "", err
@@ -213,7 +213,7 @@ func syncHubToolchains(ctx context.Context, opts SetupOptions, execFn func(conte
 	if err != nil {
 		return "", err
 	}
-	digestVar := HubImageDigestVar("sandbox-base")
+	digestVar := BrightImageDigestVar("sandbox-base")
 	digest := vals[digestVar]
 	if images != "" {
 		overrides, err := parseDotenvFile(images)
@@ -224,7 +224,7 @@ func syncHubToolchains(ctx context.Context, opts SetupOptions, execFn func(conte
 			digest = v
 		}
 	}
-	misePath := filepath.Join(opts.RepoDir, "hub", "sandbox", "mise.toml")
+	misePath := filepath.Join(opts.RepoDir, "nodes", "bright", "sandbox", "mise.toml")
 	mise, err := os.ReadFile(misePath)
 	if err != nil {
 		return "", fmt.Errorf("read %s: %w", misePath, err)
@@ -242,9 +242,9 @@ func syncHubToolchains(ctx context.Context, opts SetupOptions, execFn func(conte
 	if string(applied) == want {
 		return "", nil
 	}
-	args := []string{"hub-toolchains-sync", "AITOWN_ENV_FILE=" + envPath}
+	args := []string{"bright-toolchains-sync", "AITOWN_ENV_FILE=" + envPath}
 	if images != "" {
-		args = append(args, HubImagesEnvVar+"="+images)
+		args = append(args, BrightImagesEnvVar+"="+images)
 	}
 	if err := execFn(ctx, opts.RepoDir, "make", args...); err != nil {
 		return "", fmt.Errorf("sync sandbox toolchains: %w", err)
@@ -267,7 +267,7 @@ func defaultLocalExec(ctx context.Context, dir, name string, args ...string) err
 	return nil
 }
 
-// ApplySetup executes local Hub setup after validating the explicit SHA-256 plan approval hash.
+// ApplySetup executes local Bright setup after validating the explicit SHA-256 plan approval hash.
 func ApplySetup(ctx context.Context, opts SetupOptions) (ExecutionReport, error) {
 	plan, err := PlanSetup(opts.Role, opts.RepoDir)
 	if err != nil {
@@ -300,10 +300,10 @@ func ApplySetup(ctx context.Context, opts SetupOptions) (ExecutionReport, error)
 		return ExecutionReport{}, err
 	}
 	var detail string
-	tmplPath := filepath.Join(opts.RepoDir, "hub", "headscale", "config.yaml.tmpl")
+	tmplPath := filepath.Join(opts.RepoDir, "nodes", "bright", "headscale", "config.yaml.tmpl")
 	recreateHeadscale, markHeadscaleApplied := false, func() error { return nil }
 	if _, statErr := os.Stat(tmplPath); statErr == nil {
-		rendered, err := RenderHubHeadscaleConfig(opts.RepoDir)
+		rendered, err := RenderBrightHeadscaleConfig(opts.RepoDir)
 		if err != nil {
 			return ExecutionReport{}, err
 		}
@@ -311,28 +311,28 @@ func ApplySetup(ctx context.Context, opts SetupOptions) (ExecutionReport, error)
 			return ExecutionReport{}, err
 		}
 	}
-	if _, err := EnsureHubRuntimeEnv(opts.RepoDir, opts.LookupDockerGID); err != nil {
+	if _, err := EnsureBrightRuntimeEnv(opts.RepoDir, opts.LookupDockerGID); err != nil {
 		return ExecutionReport{}, err
 	}
-	imagesRepo, err := hubImagesRepository(opts.RepoDir)
+	imagesRepo, err := brightImagesRepository(opts.RepoDir)
 	if err != nil {
 		return ExecutionReport{}, err
 	}
 	// Fail closed: verify signatures/provenance, then pull the verified digests (and tag the sandbox
 	// base) and the digest-pinned third-party images BEFORE anything starts, since `up` never pulls.
-	// `make hub-images-pull` depends on `hub-images-verify`.
-	if err := execFn(ctx, opts.RepoDir, "make", "hub-images-pull",
+	// `make bright-images-pull` depends on `bright-images-verify`.
+	if err := execFn(ctx, opts.RepoDir, "make", "bright-images-pull",
 		"AITOWN_REPOSITORY="+imagesRepo,
-		"AITOWN_ENV_FILE="+filepath.Join(opts.RepoDir, "hub", ".env"),
-		HubImagesEnvVar+"="+HubImagesEnvPath()); err != nil {
+		"AITOWN_ENV_FILE="+filepath.Join(opts.RepoDir, "nodes", "bright", ".env"),
+		BrightImagesEnvVar+"="+BrightImagesEnvPath()); err != nil {
 		return ExecutionReport{}, err
 	}
-	composePath := filepath.Join(opts.RepoDir, "hub", "compose.yaml")
+	composePath := filepath.Join(opts.RepoDir, "nodes", "bright", "compose.yaml")
 	hostHasIP := opts.HostHasIP
 	if hostHasIP == nil {
 		hostHasIP = HostHasIP
 	}
-	envVals, err := parseDotenvFile(filepath.Join(opts.RepoDir, "hub", ".env"))
+	envVals, err := parseDotenvFile(filepath.Join(opts.RepoDir, "nodes", "bright", ".env"))
 	if err != nil {
 		return ExecutionReport{}, err
 	}
@@ -351,7 +351,7 @@ func ApplySetup(ctx context.Context, opts SetupOptions) (ExecutionReport, error)
 		}
 		return markHeadscaleApplied()
 	}
-	if tailnetIP := strings.TrimSpace(envVals["HUB_TAILNET_IP"]); tailnetIP == "" || !hostHasIP(tailnetIP) {
+	if tailnetIP := strings.TrimSpace(envVals["BRIGHT_TAILNET_IP"]); tailnetIP == "" || !hostHasIP(tailnetIP) {
 		// First boot: the tailnet does not exist yet. Start Headscale alone instead of failing on Caddy.
 		if err := startHeadscale(); err != nil {
 			return ExecutionReport{}, err
@@ -364,7 +364,7 @@ func ApplySetup(ctx context.Context, opts SetupOptions) (ExecutionReport, error)
 			Plan:    plan,
 			Applied: []bool{true},
 			Status:  StatusAwaitingTailnet,
-			Detail:  fmt.Sprintf("only headscale started: HUB_TAILNET_IP %s is not on this host. %s", shown, AwaitingTailnetNext),
+			Detail:  fmt.Sprintf("only headscale started: BRIGHT_TAILNET_IP %s is not on this host. %s", shown, AwaitingTailnetNext),
 		}, nil
 	}
 	// `up` does not recreate a service whose definition is unchanged, so a re-rendered config needs its own step.
@@ -373,7 +373,7 @@ func ApplySetup(ctx context.Context, opts SetupOptions) (ExecutionReport, error)
 			return ExecutionReport{}, err
 		}
 	}
-	caddyfilePath := filepath.Join(opts.RepoDir, "hub", "caddy", "Caddyfile")
+	caddyfilePath := filepath.Join(opts.RepoDir, "nodes", "bright", "caddy", "Caddyfile")
 	if _, statErr := os.Stat(caddyfilePath); statErr == nil {
 		recreateCaddy, markCaddyApplied, err := caddyConfigState(caddyfilePath)
 		if err != nil {
@@ -394,11 +394,11 @@ func ApplySetup(ctx context.Context, opts SetupOptions) (ExecutionReport, error)
 	if err := execFn(ctx, opts.RepoDir, "docker", up...); err != nil {
 		return ExecutionReport{}, err
 	}
-	if detail, err = syncHubToolchains(ctx, opts, execFn); err != nil {
+	if detail, err = syncBrightToolchains(ctx, opts, execFn); err != nil {
 		return ExecutionReport{}, err
 	}
 
-	if os.Geteuid() == 0 && opts.Role == "hub" {
+	if os.Geteuid() == 0 && opts.Role == "bright" {
 		_ = os.MkdirAll("/var/lib/aitown", 0o750)
 		_ = os.WriteFile(fmt.Sprintf("/var/lib/aitown/%s-ready", opts.Role), []byte(plan.Hash+"\n"), 0o600)
 	}

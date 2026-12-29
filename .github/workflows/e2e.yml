@@ -1,6 +1,6 @@
 name: E2E
 
-# End-to-end proof of the Hub sandbox path (real broker + egress proxy + gVisor runsc) and the Products CI path
+# End-to-end proof of the Bright sandbox path (real broker + egress proxy + gVisor runsc) and the Products CI path
 # (kind). Unit tests use fakes; these do not. See CONTRIBUTING.md ("End-to-end tests").
 on:
   workflow_call:
@@ -12,7 +12,7 @@ on:
       - "cmd/sandbox-*/**"
       - "internal/sandboxbroker/**"
       - "internal/egressproxy/**"
-      - "hub/**"
+      - "nodes/bright/**"
       - "tests/e2e/**"
       - ".github/workflows/e2e.yml"
       - ".github/actions/setup-registry-mirror/**"
@@ -30,8 +30,8 @@ env:
   GVISOR_RELEASE: "20261226.0"
   GVISOR_SHA512: "931dbcbdd7ec8f9d1da8560add77c9ad96aed98e089d8931d7d058e084aaf77cf2e492bdd156b5e809c9eae29fea231fca26947f013f38540f2023f619997e7b"
 jobs:
-  hub:
-    name: hub (broker + egress proxy on gVisor)
+  bright:
+    name: bright (broker + egress proxy on gVisor)
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -62,8 +62,8 @@ jobs:
           runtimes="$(docker info --format '{{json .Runtimes}}')"
           [[ "${runtimes}" == *'"runsc"'* ]]
           docker run --rm --runtime runsc busybox:1.37 sh -c 'echo gVisor smoke ok; dmesg 2>/dev/null | head -n 3 || true'
-      - name: Hub e2e (build images from hub/compose.build.yaml, run the harness)
-        run: make e2e-hub
+      - name: Bright e2e (build images from nodes/bright/compose.build.yaml, run the harness)
+        run: make e2e-bright
       - name: Diagnostics on failure
         if: failure()
         run: |

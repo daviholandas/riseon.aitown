@@ -51,7 +51,7 @@ var configShowCmd = &cobra.Command{
 
 var configGetCmd = &cobra.Command{
 	Use:   "get <key>",
-	Short: "Print one value by its dotted key (for example hub.host)",
+	Short: "Print one value by its dotted key (for example bright.host)",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		cfg, err := config.Load(flagConfig)
@@ -79,14 +79,14 @@ type configChange struct {
 var configSetCmd = &cobra.Command{
 	Use:   "set key=value [key=value ...]",
 	Short: "Change one or more values; the file is only written when the result validates",
-	Long: `Set values by dotted key, for example hub.host, products.ssh_user, ssh.key_path, dns.zone_id or
-provider.hub_vps_id. Several pairs apply together. 'aitown provision config set' with an unknown key lists every valid key.
+	Long: `Set values by dotted key, for example bright.host, handover.ssh_user, ssh.key_path, dns.zone_id or
+provider.bright_vps_id. Several pairs apply together. 'aitown provision config set' with an unknown key lists every valid key.
 It changes exactly the keys named: setting domain does not rewrite internal_domain or the Headscale URL (use the
 --derive flag for that). When config.yaml does not exist yet, set starts from the documented
 placeholder defaults and creates it.`,
-	Example: `  aitown provision config set --derive domain=town.example.org hub.host=203.0.113.10 products.host=203.0.113.20
-  aitown provision config set provider.hub_vps_id=12345 provider.products_vps_id=12346 dns.zone_id=abc123
-  aitown provision config set hub.ssh_user=ops products.ssh_user=ops`,
+	Example: `  aitown provision config set --derive domain=town.example.org bright.host=203.0.113.10 handover.host=203.0.113.20
+  aitown provision config set provider.bright_vps_id=12345 provider.handover_vps_id=12346 dns.zone_id=abc123
+  aitown provision config set bright.ssh_user=ops handover.ssh_user=ops`,
 	Args: cobra.MinimumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		cfg, err := config.Load(flagConfig)
@@ -154,9 +154,9 @@ placeholder defaults and creates it.`,
 
 var tailnetSwitchCmd = &cobra.Command{
 	Use:   "switch",
-	Short: "Point hub.host and products.host at their Headscale names once both nodes and this workstation are on the tailnet",
-	Long: `After 'tailnet join' for the Hub, the Products and this workstation, move hub.host and products.host from the
-bootstrap addresses to hub.<internal_domain> and products.<internal_domain>. Nothing changes unless both nodes have a
+	Short: "Point bright.host and handover.host at their Headscale names once both nodes and this workstation are on the tailnet",
+	Long: `After 'tailnet join' for the Bright, the Handover and this workstation, move bright.host and handover.host from the
+bootstrap addresses to bright.<internal_domain> and handover.<internal_domain>. Nothing changes unless both nodes have a
 recorded tailnet IPv4 and each name resolves from this workstation to exactly that address.
 
 This does not trust any SSH host key: pin the new names with 'aitown provision host-key trust' before, because every SSH command uses them afterwards.`,
@@ -183,11 +183,11 @@ This does not trust any SSH host key: pin the new names with 'aitown provision h
 			}
 		}
 		if flagJSON {
-			return printJSON(map[string]any{"status": "switched", "changed": changed, "hub_host": cfg.Hub.Host, "products_host": cfg.Products.Host})
+			return printJSON(map[string]any{"status": "switched", "changed": changed, "bright_host": cfg.Bright.Host, "handover_host": cfg.Handover.Host})
 		}
-		fmt.Printf("hub.host   = %s\nproducts.host = %s\n", cfg.Hub.Host, cfg.Products.Host)
+		fmt.Printf("bright.host   = %s\nhandover.host = %s\n", cfg.Bright.Host, cfg.Handover.Host)
 		fmt.Println("SSH now goes to these names, so their host keys must be pinned (fingerprints from the VPS console; skip what is already pinned):")
-		fmt.Printf("  aitown provision host-key trust --host %s --fingerprint SHA256:...\n  aitown provision host-key trust --host %s --fingerprint SHA256:...\n", cfg.Hub.Host, cfg.Products.Host)
+		fmt.Printf("  aitown provision host-key trust --host %s --fingerprint SHA256:...\n  aitown provision host-key trust --host %s --fingerprint SHA256:...\n", cfg.Bright.Host, cfg.Handover.Host)
 		return nil
 	},
 }
@@ -211,10 +211,10 @@ func recordConfig(mutate func(*config.Config) []string) ([]string, error) {
 }
 
 func nodeConfig(cfg *config.Config, target string) (*config.HostConfig, string) {
-	if target == "products" {
-		return &cfg.Products, "products"
+	if target == "handover" {
+		return &cfg.Handover, "handover"
 	}
-	return &cfg.Hub, "hub"
+	return &cfg.Bright, "bright"
 }
 
 func init() {

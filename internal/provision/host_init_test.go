@@ -21,7 +21,7 @@ func TestHostInitScriptLetsAdminEnterRepoRoot(t *testing.T) {
 		t.Skip("bash not installed")
 	}
 	script, err := HostInit(context.Background(), HostInitOptions{
-		Target: sshx.TargetHub, Admin: "ops", PubKey: "ssh-ed25519 AAAAC3Nza test", DryRun: true,
+		Target: sshx.TargetBright, Admin: "ops", PubKey: "ssh-ed25519 AAAAC3Nza test", DryRun: true,
 	})
 	if err != nil {
 		t.Fatal(err)

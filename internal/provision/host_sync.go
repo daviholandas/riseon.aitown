@@ -46,7 +46,7 @@ type HostSyncResult struct {
 	Command   string `json:"command"`
 }
 
-// DefaultGitArchiver runs `git archive` on the committed tree only: untracked and gitignored files (hub/.env,
+// DefaultGitArchiver runs `git archive` on the committed tree only: untracked and gitignored files (nodes/bright/.env,
 // terraform.tfvars, decrypted secrets) can never reach a VPS this way. tar.umask=0022 keeps files 0644/0755.
 func DefaultGitArchiver(ctx context.Context, repoDir, ref string) ([]byte, string, error) {
 	rev, err := exec.CommandContext(ctx, "git", "-C", repoDir, "rev-parse", "--verify", ref+"^{commit}").Output()

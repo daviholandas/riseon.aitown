@@ -421,7 +421,7 @@ func (g *Gateway) errorHandler(w http.ResponseWriter, r *http.Request, err error
 }
 
 // dialUpstream resolves the upstream host itself and refuses private, loopback, link-local and metadata
-// addresses (and the Tailnet range unless the route allows it), so DNS rebinding cannot reach the Hub.
+// addresses (and the Tailnet range unless the route allows it), so DNS rebinding cannot reach the Bright.
 func (g *Gateway) dialUpstream(ctx context.Context, _, addr string) (net.Conn, error) {
 	allowTailnet := false
 	if rr, _ := ctx.Value(routeCtxKey{}).(*routedRequest); rr != nil {

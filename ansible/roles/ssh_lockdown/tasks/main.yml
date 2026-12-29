@@ -1,5 +1,5 @@
 ---
-# Closes public SSH, only after proving the tailnet path, with an automatic revert. Shared by hub and products.
+# Closes public SSH, only after proving the tailnet path, with an automatic revert. Shared by bright and handover.
 # Run it from a workstation that is on the tailnet and allowed by the ACL to reach this node on tcp/22.
 - name: Refuse to run from the node itself (a local connection proves nothing)
   ansible.builtin.assert:

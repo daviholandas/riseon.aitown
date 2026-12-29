@@ -105,9 +105,9 @@
     enabled: true
     state: started
 
-- name: Ensure Hub stack directory exists
+- name: Ensure Bright stack directory exists
   ansible.builtin.file:
-    path: "{{ hub_stack_dir | default('/opt/aitown/hub') }}"
+    path: "{{ bright_stack_dir | default('/opt/aitown/nodes/bright') }}"
     state: directory
     owner: root
     group: root

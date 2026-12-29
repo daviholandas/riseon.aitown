@@ -1,0 +1,426 @@
+name: aitown-bright
+
+networks:
+  edge-net:
+    driver: bridge
+  internal-net:
+    driver: bridge
+    internal: true
+  sandbox-net:
+    name: aitown-sandbox-net
+    driver: bridge
+    internal: true
+  # Hermes' only way out (ADR-0010): no route to the internet or the host. Shared exclusively with the credential
+  # gateway (provider/platform APIs, credentials injected there) and the Hermes egress proxy (allowlisted hosts).
+  hermes-net:
+    name: aitown-hermes-net
+    driver: bridge
+    internal: true
+
+volumes:
+  headscale-data:
+  caddy-data:
+  caddy-config:
+  hermes-home:
+  hermes-workspaces:
+  sandbox-toolchains:
+  broker-sock:
+
+services:
+  headscale:
+    image: ghcr.io/juanfont/headscale:v0.29.9@sha256:283bc78297214ae91da36c90ac0ee71c81a98afc2d47e0f4bd1eecde049ae1c8
+    container_name: aitown-headscale
+    command: serve
+    restart: unless-stopped
+    ports:
+      - "${BRIGHT_PUBLIC_IP:-203.0.113.10}:443:443/tcp"
+      - "${BRIGHT_PUBLIC_IP:-203.0.113.10}:3478:3478/udp"
+    volumes:
+      - ./headscale/config.yaml:/etc/headscale/config.yaml:ro
+      - ./headscale/acl.hujson:/etc/headscale/acl.hujson:ro
+      - headscale-data:/var/lib/headscale
+    # Headscale v0.29+ ko distroless image ships /var/run with mode 0555; with cap_drop: ALL (no CAP_DAC_OVERRIDE),
+    # mount a small tmpfs at /var/run/headscale so headscale can create its Unix socket without adding capabilities.
+    tmpfs:
+      - /var/run/headscale:size=1048576,uid=0,gid=0,mode=0755
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - edge-net
+      - internal-net
+    mem_limit: 256m
+    cpus: 0.50
+
+  caddy:
+    image: ghcr.io/caddybuilds/caddy-cloudflare:2.11.9-alpine@sha256:17505a5e55432764957953787b065f400a1f1a0c280c3b4da2c99ce4746708d6
+    container_name: aitown-caddy
+    restart: unless-stopped
+    # Bound strictly to the Bright Tailnet IP; never exposed on the public interface.
+    ports:
+      - "${BRIGHT_TAILNET_IP:-127.0.0.1}:443:443/tcp"
+    environment:
+      INTERNAL_DOMAIN: ${INTERNAL_DOMAIN:-internal.example.com}
+      CLOUDFLARE_DNS_API_TOKEN: ${CLOUDFLARE_DNS_API_TOKEN:-}
+    volumes:
+      - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - edge-net
+      - internal-net
+    mem_limit: 128m
+    cpus: 0.25
+
+  sandbox-egress-proxy:
+    # Prebuilt, signed and attested in CI (.github/workflows/bright-images.yml); pulled by digest.
+    # Verify with `make bright-images-verify` before `docker compose up`. Local source builds: nodes/bright/compose.build.yaml.
+    image: ${AITOWN_IMAGE_PREFIX:?set AITOWN_IMAGE_PREFIX}/aitown-sandbox-egress-proxy@${AITOWN_SANDBOX_EGRESS_PROXY_DIGEST:?set digest}
+    container_name: aitown-sandbox-egress-proxy
+    restart: unless-stopped
+    read_only: true
+    environment:
+      GOMEMLIMIT: "64MiB"
+      EGRESS_PROXY_LISTEN: ":3128"
+      EGRESS_ALLOWLIST_PATH: "/etc/aitown/egress-allowlist.yaml"
+    volumes:
+      - ./sandbox/egress-allowlist.yaml:/etc/aitown/egress-allowlist.yaml:ro
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - sandbox-net
+      - edge-net
+    # TCP socket buffers are charged to the cgroup in addition to Go memory.
+    mem_limit: 128m
+    memswap_limit: 128m
+    cpus: 0.25
+
+  sandbox-broker:
+    # Prebuilt, signed and attested in CI (.github/workflows/bright-images.yml); pulled by digest.
+    # Verify with `make bright-images-verify` before `docker compose up`. Local source builds: nodes/bright/compose.build.yaml.
+    image: ${AITOWN_IMAGE_PREFIX:?set AITOWN_IMAGE_PREFIX}/aitown-sandbox-broker@${AITOWN_SANDBOX_BROKER_DIGEST:?set digest}
+    container_name: aitown-sandbox-broker
+    restart: unless-stopped
+    depends_on:
+      - sandbox-egress-proxy
+    environment:
+      BROKER_SOCKET: /run/sandbox-broker/broker.sock
+      BROKER_ALLOWED_IMAGES: ${SANDBOX_BASE_IMAGE:-aitown/sandbox-base:1.0.0}
+      BROKER_RUNTIME: runsc
+      BROKER_SANDBOX_NETWORK: aitown-sandbox-net
+      BROKER_WORKSPACES_VOLUME: aitown-bright_hermes-workspaces
+      BROKER_TOOLCHAINS_VOLUME: aitown-bright_sandbox-toolchains
+      # The broker mounts the workspaces volume itself to create the per-task subdirectory that
+      # sandboxes mount via volume Subpath.
+      BROKER_WORKSPACES_ROOT: /var/lib/aitown/workspaces
+      # Dedicated shared group for the broker socket (mode 0660); Hermes joins it via group_add.
+      BROKER_SOCKET_GID: ${BROKER_SOCKET_GID:-10001}
+      BROKER_DEFAULT_EXEC_SECONDS: "600"
+      BROKER_MAX_EXEC_SECONDS: "1800"
+      BROKER_EGRESS_PROXY_URL: "http://aitown-sandbox-egress-proxy:3128"
+      BROKER_NO_PROXY: "localhost,127.0.0.1"
+      BROKER_MAX_CONCURRENT: "3"
+      BROKER_MAX_MEMORY_MB: "2048"
+      BROKER_MAX_CPUS: "1.5"
+      BROKER_MAX_PIDS: "512"
+      BROKER_MAX_TTL_SECONDS: "3600"
+    # Only sandbox-broker holds Docker socket access for spawning gVisor sandboxes.
+    # Hermes communicates strictly over the restricted Unix socket.
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - broker-sock:/run/sandbox-broker
+      - hermes-workspaces:/var/lib/aitown/workspaces
+    # Non-root (uid 1000 also owns per-task workspace dirs); reaches docker.sock via the host
+    # docker GID (`getent group docker | cut -d: -f3`) and owns the socket group via BROKER_SOCKET_GID.
+    user: "1000:1000"
+    group_add:
+      - "${DOCKER_GID:?set DOCKER_GID to the host docker group id (getent group docker | cut -d: -f3)}"
+      - "${BROKER_SOCKET_GID:-10001}"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    # The broker only needs broker.sock and docker.sock; keep it off the untrusted sandbox network.
+    network_mode: none
+    mem_limit: 128m
+    cpus: 0.25
+
+  sandbox-toolchains-init:
+    profiles:
+      - init
+    # Prebuilt, signed and attested in CI (.github/workflows/bright-images.yml); pulled by digest.
+    # Verify with `make bright-images-verify` before `docker compose up`. Local source builds: nodes/bright/compose.build.yaml.
+    image: ${AITOWN_IMAGE_PREFIX:?set AITOWN_IMAGE_PREFIX}/aitown-sandbox-base@${AITOWN_SANDBOX_BASE_DIGEST:?set digest}
+    container_name: aitown-sandbox-toolchains-init
+    command: ["/usr/local/bin/aitown-toolchains-sync"]
+    volumes:
+      - sandbox-toolchains:/toolchains
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - edge-net
+    mem_limit: 2048m
+    cpus: 1.50
+
+  # Credential gateway (ADR-0010): the ONLY holder of the LLM API keys, the Telegram bot token and the Firecrawl
+  # token. Hermes gets placeholders plus *_BASE_URL values pointing here (hermes/credential-gateway.env, written by
+  # `aitown secrets apply --target bright`); the gateway injects the real credential on fixed upstream routes
+  # (credential-gateway/routes.yaml) and redacts any echo of it.
+  credential-gateway:
+    # Prebuilt, signed and attested in CI (.github/workflows/bright-images.yml); pulled by digest.
+    # Verify with `make bright-images-verify` before `docker compose up`. Local source builds: nodes/bright/compose.build.yaml.
+    image: ${AITOWN_IMAGE_PREFIX:?set AITOWN_IMAGE_PREFIX}/aitown-credential-gateway@${AITOWN_CREDENTIAL_GATEWAY_DIGEST:?set digest}
+    container_name: aitown-credential-gateway
+    restart: unless-stopped
+    read_only: true
+    env_file:
+      # SOPS profile `bright-credential-gateway`: ANTHROPIC_API_KEY, OPENAI_API_KEY, KILOCODE_API_KEY, GOOGLE_API_KEY,
+      # TELEGRAM_BOT_TOKEN, FIRECRAWL_API_KEY (each optional; an unset one disables its route).
+      - path: ./credential-gateway/.env
+        required: false
+    environment:
+      CREDENTIAL_GATEWAY_LISTEN: ":8080"
+      CREDENTIAL_GATEWAY_ROUTES: /etc/aitown/credential-gateway/routes.yaml
+    volumes:
+      - ./credential-gateway/routes.yaml:/etc/aitown/credential-gateway/routes.yaml:ro
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      # `aitown-firecrawl` serves the firecrawl route at the root path (firecrawl-py drops a base path; ADR-0011).
+      hermes-net:
+        aliases: [aitown-firecrawl]
+      edge-net: {}
+    mem_limit: 64m
+    cpus: 0.25
+
+  # Hermes' allowlisted forward proxy for the hosts that cannot go through the credential gateway: OAuth providers
+  # whose tokens Hermes refreshes itself (Codex, Nous Portal), and explicitly allowed remote MCP servers.
+  # Same signed binary as sandbox-egress-proxy, with its own allowlist (nodes/bright/hermes/egress-allowlist.yaml).
+  hermes-egress-proxy:
+    image: ${AITOWN_IMAGE_PREFIX:?set AITOWN_IMAGE_PREFIX}/aitown-sandbox-egress-proxy@${AITOWN_SANDBOX_EGRESS_PROXY_DIGEST:?set digest}
+    container_name: aitown-hermes-egress-proxy
+    restart: unless-stopped
+    read_only: true
+    environment:
+      EGRESS_PROXY_LISTEN: ":3128"
+      EGRESS_ALLOWLIST_PATH: "/etc/aitown/egress-allowlist.yaml"
+    volumes:
+      - ./hermes/egress-allowlist.yaml:/etc/aitown/egress-allowlist.yaml:ro
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - hermes-net
+      - edge-net
+    mem_limit: 64m
+    cpus: 0.25
+
+  hermes:
+    # Prebuilt, signed and attested in CI (.github/workflows/bright-images.yml); pulled by digest.
+    # Verify with `make bright-images-verify` before `docker compose up`. Local source builds: nodes/bright/compose.build.yaml.
+    image: ${AITOWN_IMAGE_PREFIX:?set AITOWN_IMAGE_PREFIX}/aitown-hermes@${AITOWN_HERMES_DIGEST:?set digest}
+    container_name: aitown-hermes
+    restart: unless-stopped
+    depends_on:
+      sandbox-broker:
+        condition: service_started
+      credential-gateway:
+        condition: service_started
+      hermes-egress-proxy:
+        condition: service_started
+    # Secrets reach Hermes ONLY through these files, never through compose interpolation of the Bright .env:
+    #   hermes/.env                    SOPS profile `bright-hermes-env`: dashboard settings.
+    #   hermes/credential-gateway.env  written by `aitown secrets apply`: a placeholder + *_BASE_URL for every
+    #                                  credential the gateway holds (no real LLM, Telegram or Firecrawl secret).
+    env_file:
+      - path: ./hermes/.env
+        required: false
+      - path: ./hermes/credential-gateway.env
+        required: false
+    environment:
+      HERMES_HOME: /var/lib/aitown/hermes-home
+      HERMES_DISABLE_LAZY_INSTALLS: "1"
+      AITOWN_SANDBOX_BROKER_SOCKET: /run/sandbox-broker/broker.sock
+      # No direct route out (hermes-net is internal): everything that is not the gateway goes through the
+      # allowlisted proxy, which refuses any other host and every private/metadata address.
+      HTTPS_PROXY: http://aitown-hermes-egress-proxy:3128
+      HTTP_PROXY: http://aitown-hermes-egress-proxy:3128
+      https_proxy: http://aitown-hermes-egress-proxy:3128
+      http_proxy: http://aitown-hermes-egress-proxy:3128
+      NO_PROXY: aitown-credential-gateway,aitown-firecrawl,localhost,127.0.0.1
+      no_proxy: aitown-credential-gateway,aitown-firecrawl,localhost,127.0.0.1
+      # Persistent config directory for `claude-subscription-directsdk` (`claude auth login`) inside hermes-home.
+      CLAUDE_CONFIG_DIR: /var/lib/aitown/hermes-home/claude
+    # The broker socket is the only container-management endpoint available to Hermes.
+    volumes:
+      - broker-sock:/run/sandbox-broker
+      - hermes-home:/var/lib/aitown/hermes-home
+      - hermes-workspaces:/workspaces
+    # Membership in the broker socket group lets uid 1000 connect to broker.sock (mode 0660).
+    group_add:
+      - "${BROKER_SOCKET_GID:-10001}"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    # internal-net: Caddy reaches the dashboard. hermes-net: gateway + egress proxy. No edge-net.
+    networks:
+      - internal-net
+      - hermes-net
+    mem_limit: 1280m
+    cpus: 1.00
+
+  # ---------------------------------------------------------------------------
+  # Day-2 operations: Bright metrics (stored in the Bright VictoriaMetrics instance) and backups.
+  # ---------------------------------------------------------------------------
+  node-exporter:
+    image: quay.io/prometheus/node-exporter:v1.13.1@sha256:011e2d12c5bff759b90804bda642664775d7b4b127bf5148539bb82d3f590bb7
+    container_name: aitown-bright-node-exporter
+    restart: unless-stopped
+    command:
+      - --web.listen-address=127.0.0.1:9100
+      - --collector.textfile.directory=/textfile
+      - --collector.filesystem.mount-points-exclude=^/(dev|proc|sys|run|var/lib/docker/.+)($|/)
+      - --no-collector.wifi
+      - --no-collector.hwmon
+    # Host network: real host interface/connection metrics. It listens on loopback only, so nothing is exposed.
+    # Disk usage is read from the bind mount below, which lives on the host root filesystem (no `/` mount, hence
+    # no path to docker.sock). The container sees the host-wide /proc counters (memory, CPU, load, PSI).
+    network_mode: host
+    user: "65534:65534"
+    read_only: true
+    volumes:
+      - /var/lib/aitown/textfile:/textfile:ro
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 96m
+    cpus: 0.25
+
+  vmagent:
+    image: docker.io/victoriametrics/vmagent:v1.159.0@sha256:0ee1ecd8af77abec18f81a3905ea92f8dca3480bdbc4d85f178bab3ad4ac621e
+    container_name: aitown-bright-vmagent
+    restart: unless-stopped
+    depends_on:
+      - node-exporter
+      - victoriametrics
+    command:
+      - -envflag.enable
+      - -promscrape.config=/etc/vmagent/scrape.yml
+      - -remoteWrite.url=http://127.0.0.1:8428/api/v1/write
+      - -remoteWrite.label=node_role=bright
+      - -remoteWrite.tmpDataPath=/vmagent-queue
+      - -remoteWrite.maxDiskUsagePerURL=536871040
+      - -httpListenAddr=127.0.0.1:8429
+      - -loggerFormat=json
+    network_mode: host
+    user: "65534:65534"
+    read_only: true
+    volumes:
+      - ./monitoring/vmagent-scrape.yml:/etc/vmagent/scrape.yml:ro
+      - /var/lib/aitown/vmagent-queue:/vmagent-queue
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 256m
+    cpus: 0.25
+
+  # Only way in for the handover node: vmagent remote write, bearer token, over the tailnet. No query endpoints.
+  vmauth:
+    image: docker.io/victoriametrics/vmauth:v1.159.0@sha256:67f64c6321c1703cb9c0f80e65c5ba337ff620c2b995c9feb3ccf75281ae3666
+    container_name: aitown-bright-vmauth
+    restart: unless-stopped
+    command:
+      - -auth.config=/etc/vmauth/auth.yml
+      - -httpListenAddr=${BRIGHT_TAILNET_IP:-127.0.0.2}:8428
+    environment:
+      METRICS_INGEST_TOKEN: ${METRICS_INGEST_TOKEN:?set METRICS_INGEST_TOKEN}
+    network_mode: host
+    user: "65534:65534"
+    read_only: true
+    volumes:
+      - ./monitoring/vmauth.yml:/etc/vmauth/auth.yml:ro
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 64m
+    cpus: 0.25
+
+  victoriametrics:
+    image: docker.io/victoriametrics/victoria-metrics:v1.159.0@sha256:96d3d5b7f49e031b9fab57f4972ac792486fa0efa562bcc3b3113dffb6e1ea14
+    container_name: aitown-bright-victoriametrics
+    restart: unless-stopped
+    command:
+      - -httpListenAddr=127.0.0.1:8428
+      - -storageDataPath=/storage
+      - -retentionPeriod=14d
+      - -memory.allowedBytes=128MiB
+    network_mode: host
+    user: "65534:65534"
+    read_only: true
+    volumes:
+      - /var/lib/aitown/victoriametrics:/storage
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 384m
+    cpus: 0.50
+
+  # restic client for the daily backup. Never started by `up`: the host timer `aitown-bright-backup.timer`
+  # (ansible role bright_ops) stages consistent SQLite copies and runs `docker compose --profile backup run --rm backup ...`.
+  # The staging directory (root-only database copies with their original owners) is mounted read-only; the
+  # restore-drill directory is the only writable host path. The container runs as root so that snapshots keep file
+  # ownership, but with every capability dropped except what that needs: DAC_READ_SEARCH (read the staged files),
+  # CHOWN and FOWNER (restore ownership/mode). No network namespace sharing, no docker.sock, read-only rootfs.
+  backup:
+    profiles:
+      - backup
+    image: docker.io/restic/restic:0.20.0@sha256:93999df80d4ac6cb148e82d2ef1fe6a81996f17ff535e772723538211b31555a
+    container_name: aitown-bright-backup
+    entrypoint: ["restic"]
+    env_file:
+      - path: ./backup/.env
+        required: false
+    environment:
+      RESTIC_CACHE_DIR: /cache
+    user: "0:0"
+    read_only: true
+    volumes:
+      - /var/lib/aitown/backup-staging:/staging:ro
+      - /var/lib/aitown/restore-drill:/restore
+    tmpfs:
+      - /cache:size=268435456,mode=0700
+      - /tmp:size=67108864,mode=1777
+    cap_drop:
+      - ALL
+    cap_add:
+      - DAC_READ_SEARCH
+      - CHOWN
+      - FOWNER
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - edge-net
+    mem_limit: 512m
+    cpus: 1.00

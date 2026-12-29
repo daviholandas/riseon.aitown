@@ -10,8 +10,8 @@ public_app_subdomains   = []
 expose_node_dns_records = false
 
 # Supply VPS IPs directly when using any Ubuntu provider (enable_hostinger = false):
-hub_ipv4   = "203.0.113.10"
-spoke_ipv4 = "203.0.113.20"
+bright_ipv4   = "203.0.113.10"
+handover_ipv4 = "203.0.113.20"
 
 ssh_public_key = "ssh-ed25519 AAAA... aitown-admin"
 admin_user     = "ops"

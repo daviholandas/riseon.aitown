@@ -1,0 +1,72 @@
+# End-to-end test override (tests/e2e/bright, `make e2e-bright`). NEVER use on a production Bright host.
+#
+#   docker compose -p aitown-e2e --env-file nodes/bright/.env.example -f nodes/bright/compose.yaml -f nodes/bright/compose.build.yaml \
+#     -f nodes/bright/compose.e2e.yaml up -d sandbox-egress-proxy sandbox-broker
+#
+# It layers on top of nodes/bright/compose.yaml + nodes/bright/compose.build.yaml and changes only what is needed to run the real
+# Bright sandbox path next to an existing Bright or a developer's containers:
+#   - every container, network and volume gets an `aitown-e2e` name (no clash with a real `aitown-bright` stack);
+#   - the toolchains-init profile installs a MINIMAL toolchain set (Go only) from tests/e2e/bright/mise.e2e.toml,
+#     mounted over /etc/aitown/sandbox-mise.toml, so CI does not download the full production set;
+#   - `e2e-runner` replays Hermes' view of the broker: uid 1000 plus the broker socket group, no network, no
+#     docker.sock, only the broker socket volume.
+# Broker policy is NOT changed: runtime stays `runsc`, limits and allowlist stay as in nodes/bright/compose.yaml.
+networks:
+  sandbox-net:
+    name: aitown-e2e-sandbox-net
+
+services:
+  sandbox-egress-proxy:
+    container_name: aitown-e2e-egress-proxy
+    restart: "no"
+
+  sandbox-broker:
+    container_name: aitown-e2e-broker
+    restart: "no"
+    environment:
+      BROKER_SANDBOX_NETWORK: aitown-e2e-sandbox-net
+      BROKER_WORKSPACES_VOLUME: ${E2E_PROJECT:-aitown-e2e}_hermes-workspaces
+      BROKER_TOOLCHAINS_VOLUME: ${E2E_PROJECT:-aitown-e2e}_sandbox-toolchains
+      BROKER_EGRESS_PROXY_URL: http://aitown-e2e-egress-proxy:3128
+
+  sandbox-toolchains-init:
+    container_name: aitown-e2e-toolchains-init
+    volumes:
+      - ../../tests/e2e/bright/mise.e2e.toml:/etc/aitown/sandbox-mise.toml:ro
+
+  e2e-runner:
+    profiles:
+      - e2e
+    # Same python image (pinned by digest) as nodes/bright/images/hermes/Dockerfile.
+    image: python:3.14.11-slim-trixie@sha256:6d1ef73b35eb9aa9e2e268517bc82e2e8ec7a74dbac397b46c70b020331084d0
+    container_name: aitown-e2e-runner
+    user: "1000:1000"
+    group_add:
+      - "${BROKER_SOCKET_GID:-10001}"
+    working_dir: /e2e
+    environment:
+      E2E_BROKER_SOCKET: /run/sandbox-broker/broker.sock
+      E2E_SANDBOX_IMAGE: ${SANDBOX_BASE_IMAGE:-aitown/sandbox-base:dev}
+      E2E_PROXY_CONTAINER: aitown-e2e-egress-proxy
+      E2E_BROKER_CONTAINER: aitown-e2e-broker
+      E2E_MAX_CONCURRENT: "3"
+      E2E_MISE_TOML: /e2e/mise.e2e.toml
+      E2E_PROD_MISE_TOML: /prod-mise.toml
+    entrypoint: ["/bin/bash", "-euo", "pipefail", "-c"]
+    command:
+      - |
+        exec /e2e-bin/bright.test -test.v -test.timeout=25m
+    read_only: true
+    tmpfs:
+      - /tmp
+    network_mode: none
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - broker-sock:/run/sandbox-broker
+      - ../../tests/e2e/bright:/e2e:ro
+      - ../../bin/e2e:/e2e-bin:ro
+      - ./sandbox/mise.toml:/prod-mise.toml:ro
+    mem_limit: 256m

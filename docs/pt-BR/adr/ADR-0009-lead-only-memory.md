@@ -2,6 +2,8 @@
 
 # ADR-0009: Memória de Longo Prazo só do Lead (Holographic) e Workers sem Memória
 
+> **Nota (V2):** os nós agora se chamam `bright` (VPS 1, antes "Hub") e `handover` (VPS 2, antes "Spoke" ou "nó de produtos"). Este registro mantém os nomes da época.
+
 - **Status:** Aceito
 - **Escopo:** `factory/profiles/*/config.yaml`, `factory/config/{plugins.yaml,config-policy/architect-lead.yaml}`, `factory/plugin/{guards.py,memory_policy.py}`, `factory/evals/contracts.*`, `factory/scripts/{install_profiles.py,memory_export.py}`, skills da factory
 

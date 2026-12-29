@@ -51,7 +51,7 @@ func TestRemovedCommandsStayRemoved(t *testing.T) {
 			t.Errorf("%s must not exist", strings.Join(path, " "))
 		}
 	}
-	for _, path := range [][]string{{"provision", "config", "set"}, {"provision", "host-key", "trust"}, {"provision", "tailnet", "join"}, {"secrets", "apply"}, {"provision", "init"}, {"provision", "sync"}, {"setup", "hub-images-sync"}} {
+	for _, path := range [][]string{{"provision", "config", "set"}, {"provision", "host-key", "trust"}, {"provision", "tailnet", "join"}, {"secrets", "apply"}, {"provision", "init"}, {"provision", "sync"}, {"setup", "bright-images-sync"}} {
 		if c, _, err := rootCmd.Find(path); err != nil || c.CommandPath() != "aitown "+strings.Join(path, " ") {
 			t.Errorf("%s is missing", strings.Join(path, " "))
 		}

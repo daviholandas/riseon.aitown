@@ -36,7 +36,7 @@ func TestHostSyncStreamsArchiveToEachTarget(t *testing.T) {
 	}
 	payload := []byte("tar-bytes")
 	res, err := HostSync(context.Background(), HostSyncOptions{
-		Targets: []sshx.Target{sshx.TargetHub, sshx.TargetProducts},
+		Targets: []sshx.Target{sshx.TargetBright, sshx.TargetHandover},
 		SSH:     client,
 		Archive: stubArchive(payload, fakeCommit),
 	})
@@ -66,7 +66,7 @@ func TestHostSyncStreamsArchiveToEachTarget(t *testing.T) {
 
 func TestHostSyncDryRunAndValidation(t *testing.T) {
 	res, err := HostSync(context.Background(), HostSyncOptions{
-		Targets: []sshx.Target{sshx.TargetHub},
+		Targets: []sshx.Target{sshx.TargetBright},
 		DryRun:  true,
 		Archive: stubArchive([]byte("x"), fakeCommit),
 	})
@@ -74,11 +74,11 @@ func TestHostSyncDryRunAndValidation(t *testing.T) {
 		t.Fatalf("dry run: res=%+v err=%v", res, err)
 	}
 	bad := []HostSyncOptions{
-		{Targets: []sshx.Target{sshx.TargetHub}, Ref: "main; rm -rf /"},
-		{Targets: []sshx.Target{sshx.TargetHub}, Ref: "a..b"},
-		{Targets: []sshx.Target{sshx.TargetHub}, RemoteDir: "relative/dir"},
-		{Targets: []sshx.Target{sshx.TargetHub}, RemoteDir: "/"},
-		{Targets: []sshx.Target{sshx.TargetHub}, RemoteDir: "/opt/ait*wn"},
+		{Targets: []sshx.Target{sshx.TargetBright}, Ref: "main; rm -rf /"},
+		{Targets: []sshx.Target{sshx.TargetBright}, Ref: "a..b"},
+		{Targets: []sshx.Target{sshx.TargetBright}, RemoteDir: "relative/dir"},
+		{Targets: []sshx.Target{sshx.TargetBright}, RemoteDir: "/"},
+		{Targets: []sshx.Target{sshx.TargetBright}, RemoteDir: "/opt/ait*wn"},
 		{Targets: nil},
 	}
 	for i, o := range bad {
@@ -89,17 +89,17 @@ func TestHostSyncDryRunAndValidation(t *testing.T) {
 		}
 	}
 	if _, err := HostSync(context.Background(), HostSyncOptions{
-		Targets: []sshx.Target{sshx.TargetHub}, DryRun: true, Archive: stubArchive([]byte("x"), "not-a-commit"),
+		Targets: []sshx.Target{sshx.TargetBright}, DryRun: true, Archive: stubArchive([]byte("x"), "not-a-commit"),
 	}); err == nil {
 		t.Error("expected a non-commit id to be rejected")
 	}
 	failing := func(context.Context, string, string) ([]byte, string, error) { return nil, "", errors.New("boom") }
-	if _, err := HostSync(context.Background(), HostSyncOptions{Targets: []sshx.Target{sshx.TargetHub}, Archive: failing}); err == nil {
+	if _, err := HostSync(context.Background(), HostSyncOptions{Targets: []sshx.Target{sshx.TargetBright}, Archive: failing}); err == nil {
 		t.Error("expected archive failure to propagate")
 	}
 }
 
-// The real archiver must ship committed files only: never untracked or gitignored ones such as hub/.env.
+// The real archiver must ship committed files only: never untracked or gitignored ones such as nodes/bright/.env.
 func TestDefaultGitArchiverShipsCommittedTreeOnly(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
@@ -123,11 +123,11 @@ func TestDefaultGitArchiverShipsCommittedTreeOnly(t *testing.T) {
 		}
 	}
 	git("init", "-q")
-	write(".gitignore", "hub/.env\n")
-	write("hub/compose.yaml", "services: {}\n")
+	write(".gitignore", "nodes/bright/.env\n")
+	write("nodes/bright/compose.yaml", "services: {}\n")
 	git("add", ".")
 	git("commit", "-q", "-m", "init")
-	write("hub/.env", "SECRET=1\n")
+	write("nodes/bright/.env", "SECRET=1\n")
 	write("untracked.txt", "x\n")
 
 	tarball, commit, err := DefaultGitArchiver(context.Background(), dir, "HEAD")
@@ -149,13 +149,13 @@ func TestDefaultGitArchiverShipsCommittedTreeOnly(t *testing.T) {
 		}
 		names[h.Name] = h.Mode
 	}
-	if _, ok := names["hub/compose.yaml"]; !ok {
+	if _, ok := names["nodes/bright/compose.yaml"]; !ok {
 		t.Fatalf("committed file missing from archive: %v", names)
 	}
-	if names["hub/compose.yaml"]&0o022 != 0 {
-		t.Errorf("archive file mode %o is group/world writable", names["hub/compose.yaml"])
+	if names["nodes/bright/compose.yaml"]&0o022 != 0 {
+		t.Errorf("archive file mode %o is group/world writable", names["nodes/bright/compose.yaml"])
 	}
-	for _, leaked := range []string{"hub/.env", "untracked.txt"} {
+	for _, leaked := range []string{"nodes/bright/.env", "untracked.txt"} {
 		if _, ok := names[leaked]; ok {
 			t.Errorf("%s must never be shipped", leaked)
 		}

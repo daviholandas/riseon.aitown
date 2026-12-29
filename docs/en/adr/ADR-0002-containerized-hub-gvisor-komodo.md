@@ -2,6 +2,8 @@
 
 # ADR-0002: 100% Containerized Hub with Docker + gVisor & Komodo
 
+> **Note (V2):** the nodes are now named `bright` (VPS 1, formerly "Hub") and `handover` (VPS 2, formerly "Spoke" or "products node"). This record keeps the names of its time.
+
 - **Status:** Accepted
 - **Scope:** Hub runtime, container orchestration, and AI agent sandboxing
 

@@ -16,7 +16,7 @@ body:
       label: Component
       options:
         - Go CLI (aitown)
-        - Hub Containers / Sandbox Broker
+        - Bright Containers / Sandbox Broker
         - Terraform / Ansible
         - Documentation
     validations:

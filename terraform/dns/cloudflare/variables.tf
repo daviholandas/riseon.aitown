@@ -8,30 +8,30 @@ variable "domain" {
   type        = string
 }
 
-variable "hub_ipv4" {
-  description = "Hub VPS public IPv4"
+variable "bright_ipv4" {
+  description = "Bright VPS public IPv4"
   type        = string
 }
 
-variable "hub_ipv6" {
-  description = "Optional Hub VPS public IPv6"
+variable "bright_ipv6" {
+  description = "Optional Bright VPS public IPv6"
   type        = string
   default     = ""
 }
 
-variable "spoke_ipv4" {
-  description = "Spoke VPS public IPv4"
+variable "handover_ipv4" {
+  description = "Handover VPS public IPv4"
   type        = string
 }
 
-variable "spoke_ipv6" {
-  description = "Optional Spoke VPS public IPv6"
+variable "handover_ipv6" {
+  description = "Optional Handover VPS public IPv6"
   type        = string
   default     = ""
 }
 
 variable "public_ingress_mode" {
-  description = "Spoke 1st-level <app>.<domain> ingress mode: tunnel (Cloudflare Tunnel CNAME) or direct (A/AAAA)"
+  description = "Handover 1st-level <app>.<domain> ingress mode: tunnel (Cloudflare Tunnel CNAME) or direct (A/AAAA)"
   type        = string
   default     = "tunnel"
 }
@@ -49,7 +49,7 @@ variable "public_app_subdomains" {
 }
 
 variable "expose_node_dns_records" {
-  description = "Publish bootstrap-only hub.<domain> and spoke.<domain> A/AAAA records publicly"
+  description = "Publish bootstrap-only bright.<domain> and handover.<domain> A/AAAA records publicly"
   type        = bool
   default     = false
 }

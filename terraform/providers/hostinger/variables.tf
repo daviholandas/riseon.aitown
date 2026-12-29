@@ -14,7 +14,7 @@ variable "admin_uid" {
 }
 
 variable "nodes" {
-  description = "Hostinger VPS definitions keyed by role (hub, spoke)"
+  description = "Hostinger VPS definitions keyed by role (bright, handover)"
   type = map(object({
     plan           = string
     data_center_id = number

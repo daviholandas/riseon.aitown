@@ -3,8 +3,8 @@
 variables {
   enable_hostinger   = false
   cloudflare_zone_id = "0123456789abcdef0123456789abcdef"
-  hub_ipv4           = "203.0.113.10"
-  spoke_ipv4         = "203.0.113.20"
+  bright_ipv4        = "203.0.113.10"
+  handover_ipv4      = "203.0.113.20"
   ssh_public_key     = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDUMMY test"
 }
 

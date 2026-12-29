@@ -9,10 +9,10 @@ exempts its pin and fails `--strict`.
 
 Covered pins:
   * security/images.lock.yaml          image tags (Docker Hub, GHCR, Quay)
-  * hub/images/hermes/Dockerfile         HERMES_AGENT_VERSION against the newest vX.Y.Z Hermes Agent release
+  * nodes/bright/images/hermes/Dockerfile         HERMES_AGENT_VERSION against the newest vX.Y.Z Hermes Agent release
   * security/artifacts.lock.yaml        GitHub release assets (entries whose URL is a github.com release download)
 
-Not covered (deliberately): `.mise.toml` and `hub/sandbox/mise.toml` (heterogeneous tool registries - `mise outdated`
+Not covered (deliberately): `.mise.toml` and `nodes/bright/sandbox/mise.toml` (heterogeneous tool registries - `mise outdated`
 covers them) and non-GitHub artifact URLs (sqlite.org, downloads.claude.ai).
 
 Usage: python3 scripts/check-freshness.py [--strict] [--json]
@@ -158,7 +158,7 @@ def artifact_pins() -> list[dict]:
 
 
 def hermes_pins() -> list[dict]:
-    match = re.search(r"^ARG HERMES_AGENT_VERSION=(\S+)$", read("hub/images/hermes/Dockerfile"), re.M)
+    match = re.search(r"^ARG HERMES_AGENT_VERSION=(\S+)$", read("nodes/bright/images/hermes/Dockerfile"), re.M)
     return [{"kind": "hermes", "name": "NousResearch/hermes-agent", "pinned": match.group(1)}] if match else []
 
 

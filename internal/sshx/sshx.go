@@ -1,4 +1,4 @@
-// Package sshx wraps SSH execution and strict out-of-band host-key trust for Hub & Products nodes.
+// Package sshx wraps SSH execution and strict out-of-band host-key trust for Bright & Handover nodes.
 package sshx
 
 import (
@@ -22,8 +22,8 @@ import (
 type Target string
 
 const (
-	TargetHub      Target = "hub"
-	TargetProducts Target = "products"
+	TargetBright   Target = "bright"
+	TargetHandover Target = "handover"
 )
 
 // Endpoint describes an SSH destination.
@@ -37,7 +37,7 @@ type Endpoint struct {
 // CommandRunner executes a local subprocess and can be stubbed in unit tests.
 type CommandRunner func(ctx context.Context, name string, args []string, stdin io.Reader) (stdout string, stderr string, err error)
 
-// Client manages hardened SSH invocations against Hub and Products nodes.
+// Client manages hardened SSH invocations against Bright and Handover nodes.
 type Client struct {
 	Endpoints      map[Target]Endpoint
 	KeyPath        string
@@ -47,27 +47,27 @@ type Client struct {
 
 // NewClient constructs a hardened SSH client from Config.
 func NewClient(cfg config.Config) *Client {
-	hubPort := cfg.Hub.Port
-	if hubPort == 0 {
-		hubPort = cfg.SSH.Port
+	brightPort := cfg.Bright.Port
+	if brightPort == 0 {
+		brightPort = cfg.SSH.Port
 	}
-	productsPort := cfg.Products.Port
-	if productsPort == 0 {
-		productsPort = cfg.SSH.Port
+	handoverPort := cfg.Handover.Port
+	if handoverPort == 0 {
+		handoverPort = cfg.SSH.Port
 	}
 	return &Client{
 		Endpoints: map[Target]Endpoint{
-			TargetHub: {
-				Target: TargetHub,
-				Host:   cfg.Hub.EffectiveHost(),
-				User:   cfg.Hub.SSHUser,
-				Port:   hubPort,
+			TargetBright: {
+				Target: TargetBright,
+				Host:   cfg.Bright.EffectiveHost(),
+				User:   cfg.Bright.SSHUser,
+				Port:   brightPort,
 			},
-			TargetProducts: {
-				Target: TargetProducts,
-				Host:   cfg.Products.EffectiveHost(),
-				User:   cfg.Products.SSHUser,
-				Port:   productsPort,
+			TargetHandover: {
+				Target: TargetHandover,
+				Host:   cfg.Handover.EffectiveHost(),
+				User:   cfg.Handover.SSHUser,
+				Port:   handoverPort,
 			},
 		},
 		KeyPath:        config.ExpandTilde(cfg.SSH.KeyPath),

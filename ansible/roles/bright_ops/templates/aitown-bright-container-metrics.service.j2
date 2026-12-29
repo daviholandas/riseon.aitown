@@ -1,0 +1,7 @@
+[Unit]
+Description=AI Town Bright container health textfile metrics
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/aitown-bright-container-metrics
