@@ -1,5 +1,5 @@
 ---
-# Docker Engine + Compose plugin + gVisor (runsc) + fail-closed DOCKER-USER guard.
+# Docker Engine + Compose plugin + gVisor (runsc). Ingress to published ports is filtered by the nftables role.
 - name: Install prerequisite packages for Docker and gVisor repositories
   ansible.builtin.apt:
     name:
@@ -99,36 +99,11 @@
     mode: "0644"
   notify: restart docker
 
-- name: Install fail-closed DOCKER-USER firewall script
-  ansible.builtin.template:
-    src: aitown-docker-user.sh.j2
-    dest: /usr/local/sbin/aitown-docker-user.sh
-    owner: root
-    group: root
-    mode: "0755"
-  notify: restart aitown-docker-user
-
-- name: Install aitown-docker-user systemd unit
-  ansible.builtin.copy:
-    src: aitown-docker-user.service
-    dest: /etc/systemd/system/aitown-docker-user.service
-    owner: root
-    group: root
-    mode: "0644"
-  notify: restart aitown-docker-user
-
 - name: Enable and start Docker service
   ansible.builtin.systemd:
     name: docker
     enabled: true
     state: started
-
-- name: Enable and start aitown-docker-user firewall guard
-  ansible.builtin.systemd:
-    name: aitown-docker-user
-    enabled: true
-    state: started
-    daemon_reload: true
 
 - name: Ensure Hub stack directory exists
   ansible.builtin.file:

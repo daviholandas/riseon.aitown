@@ -70,14 +70,19 @@ step() {
 . "$HERE/vm/apps.sh"
 
 # STEPS in order. The order matters: the reboot proof comes after the applications are running.
-STEPS=(playbook a-lockdown e-updates f-second-run b-ingress c-docker-nftables
+STEPS=(playbook a-lockdown e-updates f-second-run legacy-guard b-ingress
+  boot-window c-docker-nftables
   d-reboot-bare g-apps g-signed
   h-rollback i-policy g-removed g-drift j-backup
   d-reboot b-ingress-after-reboot c-after-reboot)
+# ONLY="playbook boot-window" runs a subset on a new lab (debugging).
+[[ -z ${ONLY:-} ]] || read -ra STEPS <<<"$ONLY"
 fn_of() {
   case $1 in
     playbook) echo check_playbook ;;
     a-lockdown) echo check_lockdown ;;
+    legacy-guard) echo check_legacy_guard ;;
+    boot-window) echo check_boot_window ;;
     b-ingress*) echo check_ingress ;;
     c-*) echo check_docker ;;
     d-reboot*) echo check_reboot ;;

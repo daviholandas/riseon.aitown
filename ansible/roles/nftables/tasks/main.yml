@@ -94,3 +94,41 @@
     name: nftables
     enabled: true
     state: started
+
+# Hosts converged before the guard moved into the forward chain still carry the DOCKER-USER one.
+- name: Look for the retired DOCKER-USER guard
+  ansible.builtin.stat:
+    path: /usr/local/sbin/aitown-docker-user.sh
+  register: aitown_legacy_guard
+
+- name: Retire the DOCKER-USER guard
+  when: aitown_legacy_guard.stat.exists
+  block:
+    - name: Load the new forward chain before removing the old guard
+      ansible.builtin.systemd:
+        name: nftables
+        state: reloaded
+
+    - name: Stop and disable the guard unit
+      ansible.builtin.systemd:
+        name: aitown-docker-user
+        enabled: false
+        state: stopped
+      failed_when: false
+
+    - name: Empty the DOCKER-USER chains it filled
+      ansible.builtin.shell: |
+        for ipt in iptables ip6tables; do "$ipt" -F DOCKER-USER 2>/dev/null || true; done
+      changed_when: true
+
+    - name: Delete the guard files
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /usr/local/sbin/aitown-docker-user.sh
+        - /etc/systemd/system/aitown-docker-user.service
+
+    - name: Forget the guard unit
+      ansible.builtin.systemd:
+        daemon_reload: true

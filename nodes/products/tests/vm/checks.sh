@@ -103,7 +103,7 @@ check_ingress() {
   ((bad)) || echo "ok: full TCP scan from outside: IPv4 ${open4}, IPv6 ${open6:-nothing}"
 
   # Containers that try to publish to the world: by default bridge, user network, host network, UDP, an IPv6 network,
-  # and a published port whose CONTAINER side is 443 (the DOCKER-USER rule runs after DNAT).
+  # and a published port whose CONTAINER side is 443 (the guard must match the port before DNAT).
   vm <<'SH'
 BB=docker.io/library/busybox:1.37.0-musl@sha256:ab3c17bffe320906cb217e1ef8d840a2c188a4a133b53216f6f10acb6360981d
 docker rm -f p-bridge p-net p-host p-443 p-udp p-v6 >/dev/null 2>&1 || true
@@ -156,8 +156,8 @@ docker run --rm --network c-net $BB wget -q -T 10 -O - http://c-web/ | grep -q h
 curl -fsS -m 5 http://127.0.0.1:8899/ | grep -q hi || { echo "host loopback publish failed"; exit 1; }
 docker rm -f c-web >/dev/null
 docker network rm c-net >/dev/null
-iptables -S DOCKER-USER | grep -q -- '-A DOCKER-USER -j DROP' || { echo "DOCKER-USER guard missing"; exit 1; }
-nft list table inet aitown_filter >/dev/null
+rules=$(nft list chain inet aitown_filter forward)
+grep -q 'ct original proto-dst 443 accept' <<<"$rules" || { echo "forward guard missing"; exit 1; }
 SH
 }
 check_docker() {
@@ -169,7 +169,7 @@ check_docker() {
   vm 'systemctl restart nftables'
   docker_probe && echo "ok: still works after systemctl restart nftables" || {
     echo "FAIL: after systemctl restart nftables"
-    vm 'systemctl cat nftables | grep -E "^Exec"; systemctl restart docker aitown-docker-user' || true
+    vm 'systemctl cat nftables | grep -E "^Exec"; systemctl restart docker' || true
     bad=1
   }
   return $bad
@@ -216,7 +216,7 @@ check_reboot() {
   vm <<'SH'
 failed=$(systemctl --failed --no-legend --plain | awk '{print $1}')
 [ -z "$failed" ] || { echo "FAIL: failed units: $failed"; exit 1; }
-for u in ssh nftables docker tailscaled aitown-docker-user unattended-upgrades fail2ban chrony aitown-deployer.timer; do
+for u in ssh nftables docker tailscaled unattended-upgrades fail2ban chrony aitown-deployer.timer; do
   [ "$u" = ssh ] && u=ssh.socket && systemctl is-active --quiet ssh && continue
   systemctl is-active --quiet "$u" || { echo "FAIL: $u not active"; exit 1; }
 done
@@ -247,4 +247,112 @@ SH
     wait_for 120 pages_up || { echo "FAIL: sites do not answer after reboot"; return 1; }
     echo "ok: public and private sites answer through Caddy after the reboot"
   fi
+}
+
+# Continuous outside probe across a reboot, against containers that publish ports the node must not expose.
+probe_start() { # seconds-before-giving-up
+  ctl sh -c "rm -f /lab/probe.stop /lab/probe.txt; python3 -I /lab/probe.py $1 $VM_IP:8801 $VM_IP:8804 $VM_IP6:8806 >/lab/probe.txt 2>&1 &" </dev/null
+}
+probe_stop() {
+  ctl touch /lab/probe.stop
+  wait_for 20 ctl grep -q '^attempts=' /lab/probe.txt || { echo "FAIL: the probe did not finish"; return 1; }
+  ctl cat /lab/probe.txt
+}
+check_boot_window() {
+  ctl sh -c 'cat >/lab/probe.py' <<'PY'
+import errno, os, select, socket, sys, time
+limit, targets = float(sys.argv[1]), [a.rsplit(":", 1) for a in sys.argv[2:]]
+pending, attempts, reached, poller = {}, 0, [], select.poll()
+start = next_round = time.monotonic()
+while time.monotonic() - start < limit and not os.path.exists("/lab/probe.stop"):
+    now = time.monotonic()
+    if now >= next_round:
+        next_round = now + 0.05
+        for host, port in targets:
+            s = socket.socket(socket.AF_INET6 if ":" in host else socket.AF_INET)
+            s.setblocking(False)
+            attempts += 1
+            try:
+                s.connect_ex((host, int(port)))
+            except OSError:
+                s.close()
+                continue
+            pending[s.fileno()] = (s, port, now)
+            poller.register(s, select.POLLOUT)
+    for fd, _ in poller.poll(10):
+        s, port, begun = pending.pop(fd)
+        poller.unregister(fd)
+        error = s.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
+        if error in (0, errno.ECONNREFUSED):
+            reached.append(f"{port} {'open' if error == 0 else 'refused'} at +{begun - start:.2f}s")
+        s.close()
+    for fd in [fd for fd, (_, _, begun) in pending.items() if now - begun > 2]:
+        poller.unregister(fd)
+        pending.pop(fd)[0].close()
+for line in reached[:20]:
+    print(line)
+print(f"attempts={attempts} reached={len(reached)} seconds={time.monotonic() - start:.0f}")
+PY
+  vm <<'SH'
+BB=docker.io/library/busybox:1.37.0-musl@sha256:ab3c17bffe320906cb217e1ef8d840a2c188a4a133b53216f6f10acb6360981d
+docker rm -f w-80 w-443 w-v6 >/dev/null 2>&1 || true
+docker network rm w-net6 >/dev/null 2>&1 || true
+docker network create --ipv6 --subnet fd00:dead:bee0::/64 w-net6 >/dev/null
+web='echo leak >/tmp/index.html; exec httpd -f -h /tmp -p'
+docker run -d --restart unless-stopped --name w-80 -p 0.0.0.0:8801:80 $BB sh -c "$web 80" >/dev/null
+docker run -d --restart unless-stopped --name w-443 -p 0.0.0.0:8804:443 $BB sh -c "$web 443" >/dev/null
+docker run -d --restart unless-stopped --name w-v6 --network w-net6 -p '[::]:8806:80' $BB sh -c "$web 80" >/dev/null
+sleep 2
+SH
+  # Positive control: with the guard opened on purpose the same probe must see all three ports.
+  vm 'nft insert rule inet aitown_filter forward accept'
+  probe_start 30
+  sleep 4
+  local out
+  out=$(probe_stop)
+  vm 'systemctl reload nftables'
+  for p in 8801 8804 8806; do
+    grep -q "^$p open" <<<"$out" || { echo "FAIL: the probe cannot see port $p even with the guard open: $out"; return 1; }
+  done
+  echo "ok: control: with the guard opened on purpose the probe reaches the three published ports"
+
+  local before after
+  before=$(vm 'cat /proc/sys/kernel/random/boot_id')
+  probe_start 600
+  sleep 3
+  vm 'systemctl reboot' || true
+  sleep 10
+  new_boot() { after=$(vm 'cat /proc/sys/kernel/random/boot_id') && [[ $after != "$before" ]]; }
+  wait_for 300 new_boot || { echo "FAIL: did not come back over the tailnet"; return 1; }
+  vm 'for i in $(seq 60); do
+        n=0; for u in 127.0.0.1:8801 127.0.0.1:8804 "[::1]:8806"; do curl -fsS -m 2 http://$u/ >/dev/null 2>&1 && n=$((n+1)); done
+        [ $n = 3 ] && break; sleep 2
+      done; [ $n = 3 ]' || { echo "FAIL: the probed containers did not come back"; return 1; }
+  sleep 20
+  out=$(probe_stop)
+  echo "$out"
+  grep -q ' reached=0 ' <<<"$out" || { echo "FAIL: a container port was reached from outside during the reboot"; return 1; }
+  echo "ok: nothing reached from outside during the whole reboot, containers up again: $(tail -1 <<<"$out")"
+  vm 'docker rm -f w-80 w-443 w-v6 >/dev/null; docker network rm w-net6 >/dev/null'
+}
+
+# A host that still has the old DOCKER-USER guard loses it on the next converge.
+check_legacy_guard() {
+  vm <<'SH'
+printf '#!/bin/sh\niptables -F DOCKER-USER\niptables -A DOCKER-USER -j DROP\n' >/usr/local/sbin/aitown-docker-user.sh
+chmod 755 /usr/local/sbin/aitown-docker-user.sh
+printf '[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=/usr/local/sbin/aitown-docker-user.sh\n[Install]\nWantedBy=multi-user.target\n' \
+  >/etc/systemd/system/aitown-docker-user.service
+systemctl daemon-reload
+systemctl enable -q --now aitown-docker-user
+iptables -S DOCKER-USER | grep -c DROP >/dev/null
+SH
+  playbook "--tags join,nftables -e ansible_host=$TS_IP -e ansible_user=ops" || return 1
+  vm <<'SH'
+[ ! -e /usr/local/sbin/aitown-docker-user.sh ] && [ ! -e /etc/systemd/system/aitown-docker-user.service ]
+! systemctl is-enabled -q aitown-docker-user 2>/dev/null
+rules=$(iptables -S DOCKER-USER)
+! grep -q DROP <<<"$rules"
+SH
+  echo "ok: a host with the old guard is cleaned: unit, script and its DOCKER-USER rules removed"
 }

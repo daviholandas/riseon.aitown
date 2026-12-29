@@ -53,13 +53,20 @@ table inet aitown_filter {
         type filter hook forward priority filter; policy drop;
 
         ct state established,related accept
+        ct state invalid drop
 
+        # Containers and the tailnet may open connections. From any other interface only a published port that this
+        # node makes public gets through, matched on the port the client asked for (before DNAT), IPv4 and IPv6.
+        # This chain is loaded before Docker starts, so published ports are never exposed during boot.
         iifname "docker0" accept
-        oifname "docker0" accept
         iifname "br-*" accept
-        oifname "br-*" accept
         iifname "tailscale0" accept
-        oifname "tailscale0" accept
+{% for port in public_tcp_ports %}
+        meta l4proto tcp ct status dnat ct original proto-dst {{ port }} accept
+{% endfor %}
+{% for port in public_udp_ports %}
+        meta l4proto udp ct status dnat ct original proto-dst {{ port }} accept
+{% endfor %}
     }
 
     chain output {
