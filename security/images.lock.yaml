@@ -41,91 +41,30 @@ images:
   - image: "docker.io/restic/restic:0.20.0"
     digest: "sha256:93999df80d4ac6cb148e82d2ef1fe6a81996f17ff535e772723538211b31555a"
 
-  # ---- Products node (nodes/products/platform/compose.yaml) ----
-  # ---- Product CI pipeline template images (templates/pipelines/**) ----
+  # ---- Project kit and examples (pinned outside the Hub compose) ----
   - image: "docker.io/aquasec/trivy:0.77.0"
     digest: "sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36"
     indirect: true
-    via: "templates/pipelines/**"
+    via: "project-kit/workflows/**"
 
   - image: "ghcr.io/google/osv-scanner:v2.8.1"
     digest: "sha256:d643fe87a1690564aad3675d994a2b602b03ac8284f54ee832b2222d0c0c2612"
     indirect: true
-    via: "templates/pipelines/**"
+    via: "project-kit/workflows/**"
 
   - image: "docker.io/semgrep/semgrep:1.190.0"
     digest: "sha256:7addb2e70ff1a67e571b3b5ace219c6148b3cb0ba533008a6e1cf5d6ef164402"
     indirect: true
-    via: "templates/pipelines/**"
+    via: "project-kit/security/sast.sh"
 
   - image: "docker.io/zricethezav/gitleaks:v8.30.1"
     digest: "sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f"
     indirect: true
-    via: "templates/pipelines/**"
-
-  - image: "quay.io/buildah/stable:v1.46.1"
-    digest: "sha256:50124839f55e07941d6561c5461889ab6d6509abb941fdee3224d53d56c0c92d"
-    indirect: true
-    via: "templates/pipelines/**"
-
-  - image: "docker.io/curlimages/curl:8.24.0"
-    digest: "sha256:7e4453d5b75226300a567e6b7b865d8c0da503d1550bbf5cd57849d69c8d9d4c"
-    indirect: true
-    via: "templates/pipelines/**"
-
-  - image: "docker.io/library/golang:1.27.5-bookworm"
-    digest: "sha256:d545147393d9f53226bb60624f0f53a6173493c9d3eb456ec800e15b9152036e"
-    indirect: true
-    via: "templates/pipelines/**"
-
-  - image: "docker.io/library/node:22-bookworm-slim"
-    digest: "sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e"
-    indirect: true
-    via: "templates/pipelines/**"
-
-  - image: "docker.io/library/node:24-bookworm-slim"
-    digest: "sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202"
-    indirect: true
-    via: "templates/pipelines/**"
-
-  - image: "docker.io/library/node:26-bookworm-slim"
-    digest: "sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214"
-    indirect: true
-    via: "templates/pipelines/**"
-
-  - image: "docker.io/library/python:3.13-slim-bookworm"
-    digest: "sha256:e7eb637a371cde6969075753238611dfda78dc9eeea4b5790708ebf4f1addee7"
-    indirect: true
-    via: "templates/pipelines/**"
-
-  - image: "docker.io/library/python:3.15-slim-trixie"
-    digest: "sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a"
-    indirect: true
-    via: "templates/pipelines/**"
-
-  - image: "ghcr.io/astral-sh/uv:python3.14-bookworm-slim"
-    digest: "sha256:7cf77f594be8042dab6daa9fe326f90962252268b4f120a7f5dccce4d947e6c1"
-    indirect: true
-    via: "templates/pipelines/**"
-
-  - image: "mcr.microsoft.com/dotnet/sdk:10.0-noble"
-    digest: "sha256:20ea3ff66cb468380b277c332b64cf816a385e44179a11f43fbd9385de4b0f60"
-    indirect: true
-    via: "templates/pipelines/**"
-
-  - image: "mcr.microsoft.com/dotnet/sdk:11.0-resolute"
-    digest: "sha256:d50f6bd1a60bcc7a16eb0ea542e5663a7ddba5308a35f106c53e5c4465873831"
-    indirect: true
-    via: "templates/pipelines/**"
+    via: "project-kit/workflows/**"
 
   - image: "docker.io/library/postgres:17-alpine"
     digest: "sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325"
     indirect: true
-    via: "templates/pipelines/**"
-
-  - image: "docker.io/library/redis:7-alpine"
-    digest: "sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe"
-    indirect: true
-    via: "templates/pipelines/**"
+    via: "nodes/products/deploy-example/**"
 
 blocked: []

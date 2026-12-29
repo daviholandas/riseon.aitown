@@ -147,11 +147,18 @@
       "automerge": false
     },
     {
-      "description": "Product CI pipeline template images are reviewed, one PR per image",
+      "description": "Images and actions of the project-kit workflows are reviewed, one PR per image",
       "matchFileNames": [
-        "templates/pipelines/**"
+        "project-kit/**",
+        "security/images.lock.yaml"
       ],
-      "groupName": "pipeline-templates-{{depName}}",
+      "matchPackageNames": [
+        "/trivy/",
+        "/osv-scanner/",
+        "/gitleaks/",
+        "/semgrep/"
+      ],
+      "groupName": "project-kit-{{depName}}",
       "automerge": false
     },
     {
@@ -181,7 +188,7 @@
     "managerFilePatterns": [
       "/^\\.github/workflows/.+\\.ya?ml$/",
       "/^\\.github/actions/.+/action\\.ya?ml$/",
-      "/^templates/pipelines/github/.+\\.ya?ml$/"
+      "/^project-kit/workflows/.+\\.ya?ml$/"
     ]
   },
   "lockFileMaintenance": {
@@ -214,13 +221,24 @@
       ]
     },
     {
-      "description": "*_IMAGE env pins in the GitHub pipeline templates",
+      "description": "*_IMAGE env pins in the project-kit workflows",
       "customType": "regex",
       "managerFilePatterns": [
-        "/^templates/pipelines/github/.+\\.ya?ml$/"
+        "/^project-kit/workflows/.+\\.ya?ml$/"
       ],
       "matchStrings": [
         "[A-Z0-9_]+_IMAGE:\\s*(?<depName>[^\\s:@]+):(?<currentValue>[^\\s@]+)@(?<currentDigest>sha256:[a-f0-9]{64})"
+      ],
+      "datasourceTemplate": "docker"
+    },
+    {
+      "description": "Semgrep image pinned inside the project-kit SAST script",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^project-kit/security/sast\\.sh$/"
+      ],
+      "matchStrings": [
+        "image=(?<depName>[^\\s:@]+):(?<currentValue>[^\\s@]+)@(?<currentDigest>sha256:[a-f0-9]{64})"
       ],
       "datasourceTemplate": "docker"
     },

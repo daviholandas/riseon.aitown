@@ -136,7 +136,7 @@ if need_or_skip ansible-lint; then
   (cd nodes/products/ansible && ANSIBLE_DEPRECATION_WARNINGS=false ansible-lint -c "$ROOT_DIR/.ansible-lint" playbook.yml)
 fi
 if need_or_skip yamllint; then
-  yamllint -c .yamllint.yml hub/ ansible/ factory/config/ security/ secrets/examples/ templates/pipelines/github/ nodes/
+  yamllint -c .yamllint.yml hub/ ansible/ factory/config/ security/ secrets/examples/ project-kit/workflows/ nodes/
 fi
 if need_or_skip shellcheck; then
   shellcheck bootstrap/install-vps-tools.sh hub/images/hermes/entrypoint.sh scripts/validate.sh

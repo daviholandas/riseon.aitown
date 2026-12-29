@@ -6,6 +6,7 @@
 | `factory/config`, `factory/profiles` | Keep | Inputs for the forthcoming rewrite. Their V1 references are inactive. |
 | `spoke`, `templates/pipelines/woodpecker`, Ansible `k3s` and `spoke_ops` | Remove | GitHub replaces the forge and CI. The products VPS no longer runs Kubernetes. |
 | `templates/pipelines/github/container-delivery.yml` | Remove | It signed project images keyless and opened GitOps PRs. `project-kit` delivery and central signing replace it. |
+| `templates/pipelines/github/{ci,security}.yml` | Remove | `project-kit/workflows` replaces them; nothing in the repository used them. |
 | `hub/komodo`, Compose Komodo and Mongo, and their configuration and backup hooks | Remove | Products are deployed by our own deployer (`nodes/products/deployer`). Hub restic backups remain. |
 | `internal/housekeeper`, Housekeeper systemd, scripts and secrets | Remove | The replacement is outside this cleanup. |
 | `internal/setup`, `internal/security`, CLI consumers and orphan packages | Remove | Drop the wizard and V1 audit command. Keep host bootstrap, image verification, broker and gateway controls, targeted CI checks, and external scanners. The legacy SSH confirmation command is removed. Ansible preserves an already-closed port and requires an active Tailnet address before closing it. |

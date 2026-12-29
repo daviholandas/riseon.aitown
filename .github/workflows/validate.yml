@@ -63,7 +63,7 @@ jobs:
           ansible-playbook --syntax-check -i 'localhost,' ansible/hub.yml
           ansible-lint ansible/hub.yml
           (cd nodes/products/ansible && ansible-playbook --syntax-check -i inventory.example.yml playbook.yml && ansible-lint -c ../../../.ansible-lint playbook.yml)
-          yamllint -c .yamllint.yml hub/ ansible/ factory/config/ security/ secrets/examples/ templates/pipelines/github/ nodes/
+          yamllint -c .yamllint.yml hub/ ansible/ factory/config/ security/ secrets/examples/ project-kit/workflows/ nodes/
           shellcheck bootstrap/install-vps-tools.sh hub/images/hermes/entrypoint.sh scripts/validate.sh
           shellcheck -x -P SCRIPTDIR nodes/products/backup/aitown-products-backup nodes/products/tests/*.sh
           docker compose --env-file hub/.env.example -f hub/compose.yaml config --quiet
