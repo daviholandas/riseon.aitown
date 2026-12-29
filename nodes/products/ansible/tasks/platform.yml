@@ -80,7 +80,9 @@
 
 - name: Start the platform
   ansible.builtin.command: docker compose --project-directory /opt/aitown/products up -d --wait
-  changed_when: true
+  register: platform_up
+  # Compose reports what it did on stderr; "Running"/"Healthy" alone means nothing changed.
+  changed_when: platform_up.stderr is search('(Created|Recreated|Started)')
 
 - name: Reload Caddy when its configuration changed
   ansible.builtin.command: docker compose --project-directory /opt/aitown/products restart caddy
