@@ -1,0 +1,87 @@
+name: verify
+on:
+  workflow_call:
+    inputs:
+      runner:
+        description: GitHub-hosted runner label for the project toolchain
+        type: string
+        default: ubuntu-latest
+    outputs:
+      delivery:
+        description: Delivery mode validated from factory.yaml
+        value: ${{ jobs.contract.outputs.delivery }}
+      images:
+        description: Validated compose image matrix for this revision
+        value: ${{ jobs.contract.outputs.images }}
+
+permissions:
+  contents: read
+
+jobs:
+  contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      delivery: ${{ steps.contract.outputs.delivery }}
+      images: ${{ steps.contract.outputs.images }}
+      integration: ${{ steps.contract.outputs.integration }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: contract
+        uses: $/schema
+
+  unit:
+    needs: contract
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 30
+    env:
+      MISE_OVERRIDE_CONFIG_FILENAMES: mise.toml
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@a5ec3d509d64a7ab52a24d42140b1d69468bb72d # v5.7.1
+        with:
+          version: "2026.12.19"
+          cache: false
+      - run: mise run verify
+
+  integration:
+    needs: [contract, unit]
+    if: needs.contract.outputs.integration == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      MISE_OVERRIDE_CONFIG_FILENAMES: mise.toml
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@a5ec3d509d64a7ab52a24d42140b1d69468bb72d # v5.7.1
+        with:
+          version: "2026.12.19"
+          cache: false
+      - run: mise run verify:integration
+
+  verify:
+    needs: [contract, unit, integration]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require all applicable verification jobs
+        shell: bash
+        env:
+          CONTRACT: ${{ needs.contract.result }}
+          UNIT: ${{ needs.unit.result }}
+          INTEGRATION: ${{ needs.integration.result }}
+          HAS_INTEGRATION: ${{ needs.contract.outputs.integration }}
+        run: |
+          [[ "$CONTRACT" == success && "$UNIT" == success ]]
+          if [[ "$HAS_INTEGRATION" == true ]]; then
+            [[ "$INTEGRATION" == success ]]
+          else
+            [[ "$HAS_INTEGRATION" == false && "$INTEGRATION" == skipped ]]
+          fi

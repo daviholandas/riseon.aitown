@@ -1,0 +1,6 @@
+# Write-only ingest for the products node.
+users:
+  - bearer_token: "%{METRICS_INGEST_TOKEN}"
+    url_map:
+      - src_paths: ["/api/v1/write"]
+        url_prefix: "http://127.0.0.1:8428"

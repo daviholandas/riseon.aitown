@@ -33,15 +33,13 @@ func TestSaveLoadAndStrictValidation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load failed: %v", err)
 	}
-	if loaded.Domain != "example.com" || loaded.Forge.Provider != "forgejo" {
+	if loaded.Domain != "example.com" {
 		t.Fatalf("unexpected loaded config: %+v", loaded)
 	}
-	if loaded.Ports.Woodpecker != 8000 || loaded.Ports.HermesDashboard != 9119 {
-		t.Fatalf("unexpected default ports: %+v", loaded.Ports)
-	}
+
 }
 
-func TestLoadRejectsUnknownFieldsAndDuplicateHubSpokeHosts(t *testing.T) {
+func TestLoadRejectsUnknownFieldsAndDuplicateHubProductsHosts(t *testing.T) {
 	tmp := t.TempDir()
 	unknownPath := filepath.Join(tmp, "unknown.yaml")
 	if err := os.WriteFile(unknownPath, []byte("version: 3\ndomain: example.com\nextra_field: bad\n"), 0o600); err != nil {
@@ -52,16 +50,11 @@ func TestLoadRejectsUnknownFieldsAndDuplicateHubSpokeHosts(t *testing.T) {
 	}
 
 	dupCfg := ExampleConfig()
-	dupCfg.Spoke.Host = dupCfg.Hub.Host
+	dupCfg.Products.Host = dupCfg.Hub.Host
 	if err := dupCfg.Validate(); err == nil {
-		t.Fatal("expected error when hub.host == spoke.host")
+		t.Fatal("expected error when hub.host == products.host")
 	}
 
-	badForge := ExampleConfig()
-	badForge.Forge.Provider = "bitbucket"
-	if err := badForge.Validate(); err == nil {
-		t.Fatal("expected unsupported forge error")
-	}
 }
 
 func TestResolvePathUsesEnvOverride(t *testing.T) {
@@ -86,7 +79,22 @@ func TestPrivateSSHRoutePreservesDNSHost(t *testing.T) {
 	if err := c.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	if c.Hub.EffectiveHost() != c.Hub.TailscaleIP || c.Hub.Host != host || c.Spoke.EffectiveHost() != c.Spoke.Host {
+	if c.Hub.EffectiveHost() != c.Hub.TailscaleIP || c.Hub.Host != host || c.Products.EffectiveHost() != c.Products.Host {
 		t.Fatalf("unexpected SSH route %+v", c.Hub)
+	}
+}
+
+func TestLoadAcceptsFormerSpokeKeys(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	raw := "version: 3\ndomain: example.com\nprovider:\n  name: generic\n  spoke_vps_id: \"7\"\nhub:\n  host: hub.example.com\nspoke:\n  host: node.example.com\n"
+	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Products.Host != "node.example.com" || cfg.Provider.ProductsVPSID != "7" {
+		t.Fatalf("legacy keys ignored: %+v %+v", cfg.Products, cfg.Provider)
 	}
 }

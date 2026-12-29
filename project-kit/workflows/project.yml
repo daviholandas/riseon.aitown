@@ -1,0 +1,27 @@
+name: project
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    uses: YOUR-ORG/factory-ci/.github/workflows/verify.yml@0000000000000000000000000000000000000000
+  security:
+    uses: YOUR-ORG/factory-ci/.github/workflows/security.yml@0000000000000000000000000000000000000000
+  delivery:
+    if: github.event_name == 'push' && needs.verify.outputs.delivery != 'none'
+    needs: [verify, security]
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+    uses: YOUR-ORG/factory-ci/.github/workflows/delivery.yml@0000000000000000000000000000000000000000
+    with:
+      delivery: ${{ needs.verify.outputs.delivery }}
+      images: ${{ needs.verify.outputs.images }}
+      signer: YOUR-ORG/factory-ci/.github/workflows/delivery.yml@0000000000000000000000000000000000000000

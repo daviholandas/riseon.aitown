@@ -1,5 +1,5 @@
 // Package sandboxbroker implements a restricted container lifecycle broker for AI Town Hub.
-// It is the only component besides Komodo that accesses the Docker socket, enforcing gVisor (runsc),
+// It is the only service that accesses the Docker socket, enforcing gVisor (runsc),
 // pinned allowlisted images, capability drops, read-only rootfs, and isolated networking.
 package sandboxbroker
 
@@ -288,7 +288,7 @@ func sanitizeWorkspaceSubpath(taskID, raw string) (string, error) {
 }
 
 // secretEnvRegexp rejects credential-shaped names that only the Hermes process may hold: any *_API_KEY, lead,
-// admin and GitHub App credentials, and Woodpecker/Telegram/dashboard secrets. The engineer and reviewer
+// admin and GitHub App credentials, and legacy CI, Telegram and dashboard secrets. The engineer and reviewer
 // role tokens (AITOWN_FORGE_TOKEN, GITHUB_TOKEN) intentionally do not match.
 var secretEnvRegexp = regexp.MustCompile(`(?i)(_API_KEY$|^AITOWN_(FORGEJO|GITHUB)_LEAD_TOKEN$|ADMIN|APP_TOKEN|APP_PRIVATE|WOODPECKER|TELEGRAM|DASHBOARD_PASSWORD)`)
 

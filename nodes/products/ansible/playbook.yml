@@ -1,0 +1,81 @@
+---
+# Products node: fresh Ubuntu 26.04 -> hardened host, tailnet-only SSH, Docker, Caddy, doco-cd. No K3s, no factory.
+# Order matters: join the tailnet, PROVE SSH works over it, only then close public SSH, with an automatic revert.
+- name: Products node
+  hosts: products
+  become: true
+  vars:
+    node_role: products
+    # Public ingress: HTTPS for product sites only. SSH is bootstrap-only until the lockdown.
+    public_tcp_ports: [443]
+    public_udp_ports: []
+    tailnet_tcp_ports: [22, 443]
+    docker_gvisor_enabled: false
+    hub_stack_dir: /opt/aitown/products
+  pre_tasks:
+    - name: Load the version pins shared with the factory hosts
+      ansible.builtin.include_vars:
+        file: ../../../ansible/group_vars/all.yml
+        name: shared
+      tags: [always]
+
+    - name: Apply them unless the inventory overrides
+      ansible.builtin.set_fact:
+        admin_user: "{{ admin_user | default(shared.admin_user) }}"
+        tailscale_version: "{{ tailscale_version | default(shared.tailscale_version) }}"
+        docker_ce_version: "{{ docker_ce_version | default(shared.docker_ce_version) }}"
+      tags: [always]
+  roles:
+    - role: base
+      tags: [base]
+    - role: nftables
+      tags: [nftables]
+    - role: tailscale
+      tags: [tailscale]
+    - role: docker_gvisor
+      tags: [docker]
+  tasks:
+    - name: Apply pending firewall, sshd and Docker changes
+      ansible.builtin.meta: flush_handlers
+      tags: [always]
+
+    - name: Read the tailnet address
+      tags: [join]
+      ansible.builtin.command: tailscale ip -4
+      register: ts_ip
+      changed_when: false
+      failed_when: false
+
+    - name: Join the tailnet (key passed on stdin)
+      tags: [join]
+      ansible.builtin.command:
+        argv:
+          - tailscale
+          - up
+          - "--login-server={{ headscale_url }}"
+          - --auth-key=file:/dev/stdin
+          - --accept-dns=false
+        stdin: "{{ tailscale_authkey }}"
+      no_log: true
+      changed_when: true
+      when: ts_ip.rc != 0
+
+    - name: Read the tailnet address after joining
+      ansible.builtin.command: tailscale ip -4
+      register: ts_ip
+      changed_when: false
+      tags: [join]
+
+    - name: Remember the tailnet address
+      ansible.builtin.set_fact:
+        tailnet_ip: "{{ ts_ip.stdout_lines[0] }}"
+      tags: [join]
+
+    - name: Close public SSH once the tailnet path is proven
+      ansible.builtin.import_role:
+        name: ssh_lockdown
+      tags: [lockdown]
+
+    - name: Platform services, rollback guard and backup
+      ansible.builtin.import_tasks: tasks/platform.yml
+      tags: [platform]

@@ -83,7 +83,7 @@
     # Disk-backed vmagent queue (>= 512 MiB enforced minimum, avoids tmpfs pressure on 8 GB Hub).
     - { path: /var/lib/aitown/vmagent-queue, owner: "65534", group: "65534", mode: "0700" }
     - { path: /opt/aitown/hub/backup, mode: "0700" }
-    - { path: /opt/aitown/hub/monitoring, mode: "0700" }
+    - { path: /var/lib/aitown/victoriametrics, owner: "65534", group: "65534", mode: "0700" }
 
 - name: Install Hub operations scripts
   ansible.builtin.copy:
@@ -123,6 +123,3 @@
     - aitown-hub-backup.timer
     - aitown-hub-restore-drill.timer
     - aitown-hub-container-metrics.timer
-
-- name: Configure isolated Hub-hosted Housekeeper (ADR-0013)
-  ansible.builtin.import_tasks: housekeeper.yml

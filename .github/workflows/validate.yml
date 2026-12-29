@@ -57,14 +57,14 @@ jobs:
         run: |
           export PATH="${RUNNER_TEMP}/iac-venv/bin:${PATH}"
           cd terraform && terraform fmt -check -recursive && terraform init -backend=false -input=false && terraform validate && cd ..
-          ansible-playbook --syntax-check -i 'localhost,' ansible/hub.yml ansible/spoke.yml
-          ansible-lint ansible/hub.yml ansible/spoke.yml
-          yamllint -c .yamllint.yml hub/ spoke/ factory/config/ security/
-          shellcheck bootstrap/install-vps-tools.sh hub/images/hermes/entrypoint.sh scripts/validate.sh internal/security/lockdown.sh internal/security/worker_proof.sh
+          ansible-playbook --syntax-check -i 'localhost,' ansible/hub.yml
+          ansible-lint ansible/hub.yml
+          (cd nodes/products/ansible && ansible-playbook --syntax-check -i inventory.example.yml playbook.yml && ansible-lint -c ../../../.ansible-lint playbook.yml)
+          yamllint -c .yamllint.yml hub/ ansible/ factory/config/ security/ secrets/examples/ templates/pipelines/github/ nodes/
+          shellcheck bootstrap/install-vps-tools.sh hub/images/hermes/entrypoint.sh scripts/validate.sh
+          shellcheck -x -P SCRIPTDIR nodes/products/guard/aitown-rollback-guard nodes/products/backup/aitown-products-backup nodes/products/tests/*.sh
           docker compose --env-file hub/.env.example -f hub/compose.yaml config --quiet
           docker compose --env-file hub/.env.example -f hub/compose.yaml -f hub/compose.build.yaml config --quiet
-          go build -o bin/aitown ./cmd/aitown
-          ./bin/aitown security audit --static --repo . --json
           diff -u <(cd docs/en && find . -type f | sort) <(cd docs/pt-BR && find . -type f | sort)
 
   # Security scanners run through scripts/validate.sh so CI and `make validate` use identical tools and
@@ -81,14 +81,12 @@ jobs:
       - uses: ./.github/actions/setup-go-mise
       - uses: ./.github/actions/setup-scanners
         with:
-          tools: gitleaks govulncheck trivy kubeconform osv-scanner
+          tools: gitleaks govulncheck trivy osv-scanner
       - name: gitleaks (full history)
         run: bash scripts/validate.sh scan gitleaks
       - name: govulncheck (Go module)
         run: bash scripts/validate.sh scan govulncheck
       - name: trivy fs (vuln, secret, misconfig)
         run: bash scripts/validate.sh scan trivy
-      - name: kubeconform (spoke/)
-        run: bash scripts/validate.sh scan kubeconform
-      - name: osv-scanner (Go modules and Factory lockfile)
+      - name: osv-scanner (Go modules)
         run: bash scripts/validate.sh scan osv-scanner

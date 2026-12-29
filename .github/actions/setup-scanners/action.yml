@@ -7,7 +7,7 @@ description: >-
 
 inputs:
   tools:
-    description: Space-separated tools to install (gitleaks trivy kubeconform osv-scanner syft actionlint zizmor govulncheck).
+    description: Space-separated tools to install (gitleaks trivy osv-scanner syft actionlint zizmor govulncheck).
     required: true
 
 runs:
@@ -48,22 +48,6 @@ runs:
               install_tar trivy \
                 "https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz" \
                 c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6 trivy ;;
-            kubeconform)
-              install_tar kubeconform \
-                "https://github.com/yannh/kubeconform/releases/download/v0.8.0/kubeconform-linux-amd64.tar.gz" \
-                9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883 kubeconform ;;
-            syft)
-              install_tar syft \
-                "https://github.com/anchore/syft/releases/download/v1.58.0/syft_1.58.0_linux_amd64.tar.gz" \
-                8bf6b1b9f1cd0b9eaca595f8f4b45f5d2815850a5b0f78d31fac0023772d24e8 syft ;;
-            actionlint)
-              install_tar actionlint \
-                "https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz" \
-                8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8 actionlint ;;
-            zizmor)
-              install_tar zizmor \
-                "https://github.com/woodruffw/zizmor/releases/download/v1.33.1/zizmor-x86_64-unknown-linux-gnu.tar.gz" \
-                3e6a301c7a820a2501915f5a9de8c0486da82bdec7965f068477538a98743d43 zizmor ;;
             osv-scanner)
               fetch "https://github.com/google/osv-scanner/releases/download/v2.8.1/osv-scanner_linux_amd64" \
                 57f5f728d1d2e5fe74c38e9e900d3ce707316b206360cfc3a798eb997d183b1f "${dl_dir}/osv-scanner"

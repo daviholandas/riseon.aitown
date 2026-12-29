@@ -49,30 +49,12 @@ dns:
     - name: hub.${INTERNAL_DOMAIN}
       type: A
       value: ${HUB_TAILNET_IP}
-    - name: spoke.${INTERNAL_DOMAIN}
+    - name: products.${INTERNAL_DOMAIN}
       type: A
-      value: ${SPOKE_TAILNET_IP}
+      value: ${PRODUCTS_TAILNET_IP}
     - name: hermes.${INTERNAL_DOMAIN}
       type: A
       value: ${HUB_TAILNET_IP}
-    - name: komodo.${INTERNAL_DOMAIN}
-      type: A
-      value: ${HUB_TAILNET_IP}
-    - name: forge.${INTERNAL_DOMAIN}
-      type: A
-      value: ${SPOKE_TAILNET_IP}
-    - name: registry.${INTERNAL_DOMAIN}
-      type: A
-      value: ${SPOKE_TAILNET_IP}
-    - name: ci.${INTERNAL_DOMAIN}
-      type: A
-      value: ${SPOKE_TAILNET_IP}
-    - name: argocd.${INTERNAL_DOMAIN}
-      type: A
-      value: ${SPOKE_TAILNET_IP}
-    - name: grafana.${INTERNAL_DOMAIN}
-      type: A
-      value: ${SPOKE_TAILNET_IP}
 
 acme_url: https://acme-v02.api.letsencrypt.org/directory
 acme_email: ""

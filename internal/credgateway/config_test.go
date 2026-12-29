@@ -63,9 +63,9 @@ routes:
 			name: "tailnet",
 			yaml: `
 routes:
-  - name: woodpecker
-    upstream_env: AITOWN_WOODPECKER_UPSTREAM
-    credential_env: AITOWN_WOODPECKER_TOKEN
+  - name: metrics
+    upstream_env: METRICS_UPSTREAM
+    credential_env: METRICS_TOKEN
     inject: bearer
     tailnet: true
     direct_oauth: true
@@ -92,5 +92,23 @@ routes:
 				t.Fatalf("expected direct_oauth error for %s, got: %v", tc.name, err)
 			}
 		})
+	}
+}
+
+func TestShippedFirecrawlRouteRequiresProvenance(t *testing.T) {
+	route := shippedRoute(t, "firecrawl")
+	if route.Provenance == nil {
+		t.Fatal("the Firecrawl upstream can fetch URLs and requires provenance")
+	}
+	if len(route.Provenance.RecordPaths) == 0 || len(route.Provenance.FetchPaths) == 0 {
+		t.Fatal("provenance must cover search and fetch")
+	}
+	for _, paths := range route.Provenance.RequestFields {
+		for _, field := range paths {
+			switch field {
+			case "actions", "headers", "scrapeOptions", "webhook", "jsonOptions", "includePaths", "excludePaths", "crawlEntireDomain", "allowExternalLinks":
+				t.Errorf("Firecrawl must not accept %q from the caller", field)
+			}
+		}
 	}
 }

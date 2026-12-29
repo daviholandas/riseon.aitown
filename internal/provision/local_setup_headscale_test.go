@@ -25,7 +25,7 @@ func TestApplySetupHubRecreatesHeadscaleOnlyWhenRenderedConfigChanges(t *testing
 		}
 	}
 	write("ansible/hub.yml", "- hosts: localhost\n")
-	write("hub/headscale/config.yaml.tmpl", "hub: ${HUB_TAILNET_IP}\nforge: ${SPOKE_TAILNET_IP}\n")
+	write("hub/headscale/config.yaml.tmpl", "hub: ${HUB_TAILNET_IP}\nforge: ${PRODUCTS_TAILNET_IP}\n")
 	plan, err := PlanSetup("hub", repoDir)
 	if err != nil {
 		t.Fatal(err)
@@ -66,10 +66,10 @@ func TestApplySetupHubRecreatesHeadscaleOnlyWhenRenderedConfigChanges(t *testing
 		}
 		return nil
 	}
-	// apply replaces hub/.env like `aitown configure secrets apply` does, then runs setup.
-	apply := func(hubIP, spokeIP string, onHost bool) error {
+	// apply replaces hub/.env like `aitown secrets apply` does, then runs setup.
+	apply := func(hubIP, productsIP string, onHost bool) error {
 		t.Helper()
-		write("hub/.env", "AITOWN_REPOSITORY=example-owner/example-repo\nHUB_TAILNET_IP="+hubIP+"\nSPOKE_TAILNET_IP="+spokeIP+"\n")
+		write("hub/.env", "AITOWN_REPOSITORY=example-owner/example-repo\nHUB_TAILNET_IP="+hubIP+"\nPRODUCTS_TAILNET_IP="+productsIP+"\n")
 		_, err := ApplySetup(context.Background(), SetupOptions{
 			Role:            "hub",
 			RepoDir:         repoDir,

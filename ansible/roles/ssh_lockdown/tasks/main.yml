@@ -1,0 +1,96 @@
+---
+# Closes public SSH, only after proving the tailnet path, with an automatic revert. Shared by hub and products.
+# Run it from a workstation that is on the tailnet and allowed by the ACL to reach this node on tcp/22.
+- name: Refuse to run from the node itself (a local connection proves nothing)
+  ansible.builtin.assert:
+    that: ansible_connection | default('ssh') != 'local'
+    fail_msg: "Run the lockdown over SSH from a workstation on the tailnet."
+
+- name: Read the tailnet address
+  ansible.builtin.command: tailscale ip -4
+  register: lockdown_tailnet
+  changed_when: false
+
+- name: Build the SSH probe over the tailnet (same host key as the already trusted address)
+  ansible.builtin.set_fact:
+    tailnet_probe: >-
+      {{ ['ssh', '-o', 'BatchMode=yes', '-o', 'ControlMaster=no', '-o', 'ControlPath=none', '-o', 'ConnectTimeout=10',
+          '-o', 'StrictHostKeyChecking=yes', '-o', 'HostKeyAlias=' ~ hostvars[inventory_hostname].ansible_host]
+         + (['-i', ansible_ssh_private_key_file] if ansible_ssh_private_key_file is defined else [])
+         + [admin_user ~ '@' ~ lockdown_tailnet.stdout_lines[0], 'sudo -n true'] }}
+
+- name: Prove that the admin user can log in and sudo over the tailnet
+  ansible.builtin.command:
+    argv: "{{ tailnet_probe }}"
+  delegate_to: localhost
+  become: false
+  changed_when: false
+  register: probe
+  until: probe.rc == 0
+  retries: 5
+  delay: 5
+
+- name: Check whether public SSH is already closed
+  ansible.builtin.command: grep -q aitown-ssh-tailnet /etc/nftables.conf
+  register: locked
+  changed_when: false
+  failed_when: locked.rc not in [0, 1]
+
+- name: Stage the tailnet-only ruleset (validated, not loaded)
+  ansible.builtin.template:
+    src: "{{ role_path }}/../nftables/templates/nftables.conf.j2"
+    dest: /etc/aitown-nftables-tailnet.conf
+    mode: "0644"
+    validate: "nft -c -f %s"
+  vars:
+    aitown_stage_lockdown: true
+    aitown_ssh_locked: false
+  when: locked.rc == 1
+
+- name: Close public SSH
+  when: locked.rc == 1
+  block:
+    - name: Keep the current ruleset
+      ansible.builtin.copy:
+        src: /etc/nftables.conf
+        dest: /etc/nftables.conf.pre-lockdown
+        remote_src: true
+        mode: "0644"
+
+    - name: Arm the automatic revert (3 minutes)
+      ansible.builtin.command: >-
+        systemd-run --unit=aitown-ssh-revert --on-active=180 --timer-property=AccuracySec=1s
+        /bin/sh -c 'cp /etc/nftables.conf.pre-lockdown /etc/nftables.conf && nft -f /etc/nftables.conf;
+        rm -f /run/aitown-ssh-pending'
+      changed_when: true
+
+    - name: Mark the verification window
+      ansible.builtin.file:
+        path: /run/aitown-ssh-pending
+        state: touch
+        mode: "0600"
+
+    - name: Load the staged tailnet-only ruleset
+      ansible.builtin.shell: cp /etc/aitown-nftables-tailnet.conf /etc/nftables.conf && nft -f /etc/nftables.conf
+      changed_when: true
+
+    - name: Prove SSH still works over the tailnet with the new rules
+      ansible.builtin.command:
+        argv: "{{ tailnet_probe }}"
+      delegate_to: localhost
+      become: false
+      changed_when: false
+
+    - name: Cancel the automatic revert
+      ansible.builtin.command: systemctl stop aitown-ssh-revert.timer
+      changed_when: true
+
+    - name: Close the verification window
+      ansible.builtin.file:
+        path: /run/aitown-ssh-pending
+        state: absent
+
+- name: Remove root authorized_keys (admin access over the tailnet is proven)
+  ansible.builtin.file:
+    path: /root/.ssh/authorized_keys
+    state: absent

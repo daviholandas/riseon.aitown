@@ -1,0 +1,11 @@
+[Unit]
+Description=Deploy changed applications from the deploy repository
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/aitown-deployer
+UMask=0077
+TimeoutStartSec=30min

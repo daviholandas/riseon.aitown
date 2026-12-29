@@ -45,6 +45,7 @@
     state: present
 
 - name: Download gVisor official GPG key
+  when: docker_gvisor_enabled | default(true) | bool
   ansible.builtin.get_url:
     url: https://gvisor.dev/archive.key
     dest: /etc/apt/keyrings/gvisor.asc
@@ -53,6 +54,7 @@
     mode: "0644"
 
 - name: Configure gVisor official APT repository
+  when: docker_gvisor_enabled | default(true) | bool
   ansible.builtin.deb822_repository:
     name: gvisor
     types:
@@ -68,18 +70,15 @@
     signed_by: /etc/apt/keyrings/gvisor.asc
     state: present
 
-- name: Install Docker Engine, Compose plugin, and gVisor runsc
+- name: Install Docker Engine, Compose plugin, and (unless disabled) gVisor runsc
   ansible.builtin.apt:
-    name:
-      # Engine and CLI are pinned to docker_ce_version so a converge cannot silently move the Hub runtime.
-      - "docker-ce=5:{{ docker_ce_version }}-1~ubuntu.{{ ansible_distribution_version }}~{{ ansible_distribution_release }}"
-      - "docker-ce-cli=5:{{ docker_ce_version }}-1~ubuntu.{{ ansible_distribution_version }}~{{ ansible_distribution_release }}"
-      - containerd.io
-      - docker-buildx-plugin
-      - docker-compose-plugin
-      # runsc is intentionally unpinned: the gVisor APT repository publishes only its newest release, so a pin
-      # would break the next converge instead of holding the runtime.
-      - runsc
+    # Engine and CLI are pinned to docker_ce_version so a converge cannot silently move the runtime.
+    # runsc is intentionally unpinned: the gVisor APT repository publishes only its newest release.
+    name: >-
+      {{ ['docker-ce=5:' ~ docker_ce_version ~ '-1~ubuntu.' ~ ansible_distribution_version ~ '~' ~ ansible_distribution_release,
+          'docker-ce-cli=5:' ~ docker_ce_version ~ '-1~ubuntu.' ~ ansible_distribution_version ~ '~' ~ ansible_distribution_release,
+          'containerd.io', 'docker-buildx-plugin', 'docker-compose-plugin']
+         + (['runsc'] if docker_gvisor_enabled | default(true) | bool else []) }}
     state: present
     update_cache: true
 
@@ -101,8 +100,8 @@
   notify: restart docker
 
 - name: Install fail-closed DOCKER-USER firewall script
-  ansible.builtin.copy:
-    src: aitown-docker-user.sh
+  ansible.builtin.template:
+    src: aitown-docker-user.sh.j2
     dest: /usr/local/sbin/aitown-docker-user.sh
     owner: root
     group: root

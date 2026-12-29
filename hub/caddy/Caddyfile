@@ -12,10 +12,3 @@ hermes.{$INTERNAL_DOMAIN} {
 	}
 	reverse_proxy aitown-hermes:9119
 }
-
-komodo.{$INTERNAL_DOMAIN} {
-	tls {
-		resolvers 1.1.1.1 9.9.9.9
-	}
-	reverse_proxy aitown-komodo-core:9120
-}

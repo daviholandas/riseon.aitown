@@ -1,5 +1,5 @@
 ---
-# Base OS hardening common to both Hub and Spoke Ubuntu 26.04 LTS hosts.
+# Base OS hardening common to both Hub and Products Ubuntu 26.04 LTS hosts.
 - name: Update apt cache
   ansible.builtin.apt:
     update_cache: true

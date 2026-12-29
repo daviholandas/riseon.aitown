@@ -1,0 +1,16 @@
+# Copy outside the repository and fill in. Never commit real addresses.
+# First run: connect as root to the public address of the fresh install.
+# Every later run: -e ansible_host=<tailnet name or address> -e ansible_user=ops
+all:
+  children:
+    products:
+      hosts:
+        products-node:
+          ansible_host: 192.0.2.10
+          ansible_user: root
+          hub_tailnet_ip: ""   # factory node on the tailnet (metrics ingest)
+          headscale_url: https://headscale.example.com
+          deploy_repo_url: https://github.com/example-org/deploy.git
+          products_sites:
+            - {host: hello.example.com, port: 18080, public: true}
+            - {host: hello-staging.internal.example.com, port: 18081, public: false}

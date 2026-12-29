@@ -39,7 +39,7 @@ func TestConfigSetChangesOnlyTheNamedKeysAndOnlyWhenTheResultIsValid(t *testing.
 		t.Fatalf("config set: %v", err)
 	}
 	cfg, _ := config.Load(path)
-	if cfg.Hub.Host != "203.0.113.9" || cfg.Provider.HubVPSID != "77" || cfg.Spoke.Host != example.Spoke.Host {
+	if cfg.Hub.Host != "203.0.113.9" || cfg.Provider.HubVPSID != "77" || cfg.Products.Host != example.Products.Host {
 		t.Fatalf("unexpected config after set: %+v", cfg)
 	}
 
@@ -48,8 +48,8 @@ func TestConfigSetChangesOnlyTheNamedKeysAndOnlyWhenTheResultIsValid(t *testing.
 		"unknown key":      {"hub.nope=1"},
 		"no equals":        {"hub.host"},
 		"read-only":        {"version=9"},
-		"breaks the rules": {"spoke.host=203.0.113.9"}, // same node as the hub
-		"half applied":     {"spoke.ssh_user=root", "ssh.port=abc"},
+		"breaks the rules": {"products.host=203.0.113.9"}, // same node as the hub
+		"half applied":     {"products.ssh_user=root", "ssh.port=abc"},
 	} {
 		if err := configSetCmd.RunE(configSetCmd, args); err == nil {
 			t.Errorf("%s: config set should fail", name)
@@ -65,15 +65,15 @@ func TestRecordConfigWritesOnlyRealChanges(t *testing.T) {
 	path := withConfigPath(t, &example)
 
 	keys, err := recordConfig(func(c *config.Config) []string {
-		node, name := nodeConfig(c, "spoke")
+		node, name := nodeConfig(c, "products")
 		node.TailscaleIP = "100.64.0.2"
 		return []string{name + ".tailscale_ip"}
 	})
-	if err != nil || len(keys) != 1 || keys[0] != "spoke.tailscale_ip" {
+	if err != nil || len(keys) != 1 || keys[0] != "products.tailscale_ip" {
 		t.Fatalf("recordConfig: keys=%v err=%v", keys, err)
 	}
-	if cfg, _ := config.Load(path); cfg.Spoke.TailscaleIP != "100.64.0.2" || cfg.Hub.TailscaleIP != "" {
-		t.Fatalf("the spoke address must be recorded and the hub left alone: %+v", cfg)
+	if cfg, _ := config.Load(path); cfg.Products.TailscaleIP != "100.64.0.2" || cfg.Hub.TailscaleIP != "" {
+		t.Fatalf("the products address must be recorded and the hub left alone: %+v", cfg)
 	}
 	if keys, err := recordConfig(func(*config.Config) []string { return nil }); err != nil || keys != nil {
 		t.Fatalf("an unchanged config must not be rewritten: keys=%v err=%v", keys, err)
@@ -86,8 +86,8 @@ func TestRecordConfigWritesOnlyRealChanges(t *testing.T) {
 }
 
 func TestConfigCommandsAreRegistered(t *testing.T) {
-	if c, _, err := rootCmd.Find([]string{"configure", "config"}); err != nil || c != configCmd {
-		t.Fatal("aitown configure lacks the config command")
+	if c, _, err := rootCmd.Find([]string{"provision", "config"}); err != nil || c != configCmd {
+		t.Fatal("aitown provision lacks the config command")
 	}
 	sub := map[string]bool{}
 	for _, c := range configCmd.Commands() {
@@ -111,7 +111,7 @@ func TestConfigSetCreatesTheFileAndDerivesFromTheDomain(t *testing.T) {
 	path := withConfigPath(t, nil)
 	flagConfigDerive = true
 	t.Cleanup(func() { flagConfigDerive = false })
-	if err := configSetCmd.RunE(configSetCmd, []string{"domain=Town.Example.org", "hub.host=203.0.113.10", "spoke.host=203.0.113.20"}); err != nil {
+	if err := configSetCmd.RunE(configSetCmd, []string{"domain=Town.Example.org", "hub.host=203.0.113.10", "products.host=203.0.113.20"}); err != nil {
 		t.Fatalf("set on a missing file: %v", err)
 	}
 	cfg, err := config.Load(path)

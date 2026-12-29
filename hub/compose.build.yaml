@@ -31,9 +31,6 @@ services:
       dockerfile: hub/images/hermes/Dockerfile
     image: aitown/hermes:dev
 
-  hermes-bootstrap:
-    image: aitown/hermes:dev
-
   hermes-egress-proxy:
     image: aitown/sandbox-egress-proxy:dev
 

@@ -1,0 +1,6 @@
+[tools]
+dotnet = "11.0.101"
+
+[tasks]
+verify = "dotnet run --project tests/Slug.Tests.csproj"
+bundle = "dotnet pack src/Slug.csproj --output dist"

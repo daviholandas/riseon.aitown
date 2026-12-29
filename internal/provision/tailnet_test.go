@@ -16,12 +16,12 @@ const (
 	hsUsersEmpty      = "null\n"
 	hsUserCreated     = `{"id": 1, "name": "aitown", "created_at": {"seconds": 1796926388}}`
 	hsUsersOne        = `[{"id": 1, "name": "aitown"}]`
-	hsKeyCreated      = `{"user": {"id": 1, "name": "aitown"}, "id": 1, "key": "hskey-auth-test-only-not-a-real-key", "acl_tags": ["tag:spoke"]}`
+	hsKeyCreated      = `{"user": {"id": 1, "name": "aitown"}, "id": 1, "key": "hskey-auth-test-only-not-a-real-key", "acl_tags": ["tag:products"]}`
 	testPreAuthKey    = "hskey-auth-test-only-not-a-real-key"
 	prefsExpected     = `{"ControlURL":"https://headscale.corp.test/"}`
 	statusUnused      = `{"BackendState":"NeedsLogin"}`
 	statusWorkstation = `{"BackendState":"Running","Self":{"Online":true,"Tags":["tag:workstation"]},"TailscaleIPs":["100.64.0.3","fd7a:115c:a1e0::3"]}`
-	statusSpoke       = `{"BackendState":"Running","Self":{"Online":true,"Tags":["tag:spoke"]},"TailscaleIPs":["100.64.0.2","fd7a:115c:a1e0::2"]}`
+	statusProducts    = `{"BackendState":"Running","Self":{"Online":true,"Tags":["tag:products"]},"TailscaleIPs":["100.64.0.2","fd7a:115c:a1e0::2"]}`
 )
 
 type sshCall struct {
@@ -33,7 +33,7 @@ type sshCall struct {
 func fakeTailnetSSH(t *testing.T, users string, calls *[]sshCall) *sshx.Client {
 	t.Helper()
 	cfg := config.ExampleConfig()
-	cfg.Hub.Host, cfg.Spoke.Host = "hub.test", "spoke.test"
+	cfg.Hub.Host, cfg.Products.Host = "hub.test", "products.test"
 	client := sshx.NewClient(cfg)
 	joined := false
 	client.RunCmd = func(_ context.Context, _ string, args []string, stdin io.Reader) (string, string, error) {
@@ -53,7 +53,7 @@ func fakeTailnetSSH(t *testing.T, users string, calls *[]sshCall) *sshx.Client {
 			return `{"ControlURL":""}`, "", nil
 		case cmd == "tailscale status --json --peers=false":
 			if joined {
-				return statusSpoke, "", nil
+				return statusProducts, "", nil
 			}
 			return statusUnused, "", nil
 		case strings.Contains(cmd, "users list"):
@@ -71,28 +71,28 @@ func fakeTailnetSSH(t *testing.T, users string, calls *[]sshCall) *sshx.Client {
 	return client
 }
 
-func TestTailnetJoinSpokeCreatesUserAndPassesKeyOnStdin(t *testing.T) {
+func TestTailnetJoinProductsCreatesUserAndPassesKeyOnStdin(t *testing.T) {
 	var calls []sshCall
 	res, err := TailnetJoin(context.Background(), TailnetJoinOptions{
-		Target: "spoke", Domain: "corp.test", SSH: fakeTailnetSSH(t, hsUsersEmpty, &calls),
+		Target: "products", Domain: "corp.test", SSH: fakeTailnetSSH(t, hsUsersEmpty, &calls),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Status != "joined" || res.TailnetIP != "100.64.0.2" || res.Tag != "tag:spoke" {
+	if res.Status != "joined" || res.TailnetIP != "100.64.0.2" || res.Tag != "tag:products" {
 		t.Fatalf("unexpected result %+v", res)
 	}
 	if len(calls) != 8 {
 		t.Fatalf("want preflight, list, create user, create key, join, verification; got %+v", calls)
 	}
-	if !strings.Contains(calls[4].cmd, "preauthkeys create --user 1 --tags tag:spoke --expiration 15m -o json") || !strings.Contains(calls[4].host, "hub.test") {
+	if !strings.Contains(calls[4].cmd, "preauthkeys create --user 1 --tags tag:products --expiration 15m -o json") || !strings.Contains(calls[4].host, "hub.test") {
 		t.Fatalf("key must be created on the hub with the target tag: %+v", calls[4])
 	}
 	join := calls[5]
-	if !strings.Contains(join.host, "spoke.test") || join.stdin != testPreAuthKey {
-		t.Fatalf("join must run on the spoke with the key on stdin: %+v", join)
+	if !strings.Contains(join.host, "products.test") || join.stdin != testPreAuthKey {
+		t.Fatalf("join must run on the products with the key on stdin: %+v", join)
 	}
-	for _, want := range []string{"--login-server=https://headscale.corp.test", "--auth-key=file:/dev/stdin", "--hostname=spoke"} {
+	for _, want := range []string{"--login-server=https://headscale.corp.test", "--auth-key=file:/dev/stdin", "--hostname=products"} {
 		if !strings.Contains(join.cmd, want) {
 			t.Errorf("join command %q missing %q", join.cmd, want)
 		}
@@ -152,7 +152,7 @@ func TestTailnetJoinWorkstationRunsLocally(t *testing.T) {
 
 func TestTailnetResumeSkipsUserAndKeyCreation(t *testing.T) {
 	var calls []sshCall
-	opts := TailnetJoinOptions{Target: "spoke", Domain: "corp.test", SSH: fakeTailnetSSH(t, hsUsersOne, &calls)}
+	opts := TailnetJoinOptions{Target: "products", Domain: "corp.test", SSH: fakeTailnetSSH(t, hsUsersOne, &calls)}
 	if _, err := TailnetJoin(context.Background(), opts); err != nil {
 		t.Fatal(err)
 	}
@@ -162,7 +162,7 @@ func TestTailnetResumeSkipsUserAndKeyCreation(t *testing.T) {
 		t.Fatalf("resume result %+v, err=%v calls=%+v", got, err, calls)
 	}
 	for _, c := range calls {
-		if !strings.Contains(c.host, "spoke.test") || c.stdin != "" || (c.cmd != "tailscale debug prefs" && c.cmd != "tailscale status --json --peers=false") {
+		if !strings.Contains(c.host, "products.test") || c.stdin != "" || (c.cmd != "tailscale debug prefs" && c.cmd != "tailscale status --json --peers=false") {
 			t.Fatal("unexpected mutating call during resume")
 		}
 	}
@@ -182,7 +182,7 @@ func TestTailnetJoinProtectsWorkstationProfile(t *testing.T) {
 		{"invalid status", prefsExpected, "SENSITIVE", false},
 		{"stopped", prefsExpected, strings.Replace(statusWorkstation, "Running", "Stopped", 1), false},
 		{"offline", prefsExpected, strings.Replace(statusWorkstation, "true", "false", 1), false},
-		{"wrong tag", prefsExpected, statusSpoke, false},
+		{"wrong tag", prefsExpected, statusProducts, false},
 		{"public IP", prefsExpected, strings.Replace(statusWorkstation, "100.64.0.3", "203.0.113.3", 1), false},
 		{"multiple addresses", prefsExpected, strings.Replace(statusWorkstation, "fd7a:115c:a1e0::3", "100.64.0.4", 1), false},
 	} {
@@ -251,8 +251,8 @@ func TestHeadscaleID(t *testing.T) {
 func switchConfig() config.Config {
 	cfg := config.ExampleConfig()
 	_ = cfg.ApplyDomain("town.example.org")
-	cfg.Hub.Host, cfg.Spoke.Host = "203.0.113.10", "203.0.113.20"
-	cfg.Hub.TailscaleIP, cfg.Spoke.TailscaleIP = "100.64.0.1", "100.64.0.2"
+	cfg.Hub.Host, cfg.Products.Host = "203.0.113.10", "203.0.113.20"
+	cfg.Hub.TailscaleIP, cfg.Products.TailscaleIP = "100.64.0.1", "100.64.0.2"
 	return cfg
 }
 
@@ -268,17 +268,17 @@ func fakeLookup(addrs map[string][]string) LookupFunc {
 func TestTailnetSwitchMovesBothHostsOnceTheyResolveToTheTailnetIPs(t *testing.T) {
 	cfg := switchConfig()
 	lookup := fakeLookup(map[string][]string{
-		"hub.internal.town.example.org":   {"100.64.0.1"},
-		"spoke.internal.town.example.org": {"100.64.0.2"},
+		"hub.internal.town.example.org":      {"100.64.0.1"},
+		"products.internal.town.example.org": {"100.64.0.2"},
 	})
 	changed, err := TailnetSwitch(context.Background(), &cfg, lookup)
 	if err != nil {
 		t.Fatalf("TailnetSwitch: %v", err)
 	}
-	if cfg.Hub.Host != "hub.internal.town.example.org" || cfg.Spoke.Host != "spoke.internal.town.example.org" {
-		t.Fatalf("hosts not switched: hub=%q spoke=%q", cfg.Hub.Host, cfg.Spoke.Host)
+	if cfg.Hub.Host != "hub.internal.town.example.org" || cfg.Products.Host != "products.internal.town.example.org" {
+		t.Fatalf("hosts not switched: hub=%q products=%q", cfg.Hub.Host, cfg.Products.Host)
 	}
-	if strings.Join(changed, ",") != "hub.host,spoke.host" {
+	if strings.Join(changed, ",") != "hub.host,products.host" {
 		t.Fatalf("unexpected changed keys %v", changed)
 	}
 	if again, err := TailnetSwitch(context.Background(), &cfg, lookup); err != nil || len(again) != 0 {
@@ -288,8 +288,8 @@ func TestTailnetSwitchMovesBothHostsOnceTheyResolveToTheTailnetIPs(t *testing.T)
 
 func TestTailnetSwitchRefusesAndLeavesConfigUntouched(t *testing.T) {
 	good := map[string][]string{
-		"hub.internal.town.example.org":   {"100.64.0.1"},
-		"spoke.internal.town.example.org": {"100.64.0.2"},
+		"hub.internal.town.example.org":      {"100.64.0.1"},
+		"products.internal.town.example.org": {"100.64.0.2"},
 	}
 	cases := map[string]struct {
 		mutate func(*config.Config)
@@ -297,24 +297,24 @@ func TestTailnetSwitchRefusesAndLeavesConfigUntouched(t *testing.T) {
 		want   string
 	}{
 		"hub never joined":            {func(c *config.Config) { c.Hub.TailscaleIP = "" }, fakeLookup(good), "tailnet join --target hub"},
-		"spoke never joined":          {func(c *config.Config) { c.Spoke.TailscaleIP = "" }, fakeLookup(good), "tailnet join --target spoke"},
+		"products never joined":       {func(c *config.Config) { c.Products.TailscaleIP = "" }, fakeLookup(good), "tailnet join --target products"},
 		"placeholder domain":          {func(c *config.Config) { _ = c.ApplyDomain("example.com") }, fakeLookup(good), "set a real domain"},
 		"workstation off the tailnet": {func(*config.Config) {}, fakeLookup(nil), "--target workstation"},
 		"name points elsewhere": {func(*config.Config) {}, fakeLookup(map[string][]string{
-			"hub.internal.town.example.org":   {"100.64.0.9"},
-			"spoke.internal.town.example.org": {"100.64.0.2"},
+			"hub.internal.town.example.org":      {"100.64.0.9"},
+			"products.internal.town.example.org": {"100.64.0.2"},
 		}), "check `tailscale status`"},
 	}
 	for name, tc := range cases {
 		cfg := switchConfig()
 		tc.mutate(&cfg)
-		hub, spoke := cfg.Hub.Host, cfg.Spoke.Host
+		hub, products := cfg.Hub.Host, cfg.Products.Host
 		_, err := TailnetSwitch(context.Background(), &cfg, tc.lookup)
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Fatalf("%s: want an error containing %q, got %v", name, tc.want, err)
 		}
-		if cfg.Hub.Host != hub || cfg.Spoke.Host != spoke {
-			t.Fatalf("%s: config changed on a refused switch: hub=%q spoke=%q", name, cfg.Hub.Host, cfg.Spoke.Host)
+		if cfg.Hub.Host != hub || cfg.Products.Host != products {
+			t.Fatalf("%s: config changed on a refused switch: hub=%q products=%q", name, cfg.Hub.Host, cfg.Products.Host)
 		}
 	}
 }
@@ -341,7 +341,7 @@ func TestEnsureHeadscaleUserRetriesWhileStarting(t *testing.T) {
 
 	newSSH := func(fn func(attempt int) (string, error), count *int) *sshx.Client {
 		cfg := config.ExampleConfig()
-		cfg.Hub.Host, cfg.Spoke.Host = "hub.test", "spoke.test"
+		cfg.Hub.Host, cfg.Products.Host = "hub.test", "products.test"
 		c := sshx.NewClient(cfg)
 		c.RunCmd = func(_ context.Context, _ string, _ []string, _ io.Reader) (string, string, error) {
 			*count++

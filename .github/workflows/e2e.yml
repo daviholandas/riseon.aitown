@@ -1,6 +1,6 @@
 name: E2E
 
-# End-to-end proof of the Hub sandbox path (real broker + egress proxy + gVisor runsc) and the Spoke CI path
+# End-to-end proof of the Hub sandbox path (real broker + egress proxy + gVisor runsc) and the Products CI path
 # (kind). Unit tests use fakes; these do not. See CONTRIBUTING.md ("End-to-end tests").
 on:
   workflow_call:
@@ -13,8 +13,6 @@ on:
       - "internal/sandboxbroker/**"
       - "internal/egressproxy/**"
       - "hub/**"
-      - "factory/sandbox/**"
-      - "spoke/**"
       - "tests/e2e/**"
       - ".github/workflows/e2e.yml"
       - ".github/actions/setup-registry-mirror/**"
@@ -31,14 +29,6 @@ env:
   # take the checksum from the publisher's `gvisor.tar.bz2.sha512` next to the tarball and cross-check it.
   GVISOR_RELEASE: "20261226.0"
   GVISOR_SHA512: "931dbcbdd7ec8f9d1da8560add77c9ad96aed98e089d8931d7d058e084aaf77cf2e492bdd156b5e809c9eae29fea231fca26947f013f38540f2023f619997e7b"
-  # kind v0.33.0 (kind-linux-amd64) and kubectl v1.37.4, pinned by SHA-256 from the publishers' checksum files.
-  KIND_VERSION: "v0.33.0"
-  KIND_SHA256: "aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d"
-  KUBECTL_VERSION: "v1.37.4"
-  KUBECTL_SHA256: "dbb78632a3ce9f64c5dbe98bf4200d3063ef67f806745cdf95caf0e1497f4ca8"
-  # Node image pinned by digest (same minor as the K3s on the Spoke).
-  KIND_NODE_IMAGE: "kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5"
-
 jobs:
   hub:
     name: hub (broker + egress proxy on gVisor)
@@ -80,28 +70,3 @@ jobs:
           docker ps -a || true
           docker logs aitown-e2e-broker 2>&1 | tail -n 100 || true
           docker logs aitown-e2e-egress-proxy 2>&1 | tail -n 100 || true
-
-  spoke:
-    name: spoke (CI path on kind)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/setup-registry-mirror
-      - name: Install kind and kubectl (pinned, SHA-256 verified)
-        run: |
-          set -euo pipefail
-          tmp="$(mktemp -d)"
-          curl -fsSL --retry 3 --max-time 120 -o "${tmp}/kind" "https://github.com/kubernetes-sigs/kind/releases/download/${KIND_VERSION}/kind-linux-amd64"
-          echo "${KIND_SHA256}  ${tmp}/kind" | sha256sum -c -
-          curl -fsSL --retry 3 --max-time 120 -o "${tmp}/kubectl" "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl"
-          echo "${KUBECTL_SHA256}  ${tmp}/kubectl" | sha256sum -c -
-          sudo install -m 0755 "${tmp}/kind" "${tmp}/kubectl" /usr/local/bin/
-          kind version
-          kubectl version --client
-      - name: Spoke e2e (every spoke/tests/*.sh on kind)
-        env:
-          KIND_CONFIG: .github/actions/setup-registry-mirror/kind.yaml
-        run: make e2e-spoke

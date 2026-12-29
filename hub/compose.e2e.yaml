@@ -50,16 +50,12 @@ services:
       E2E_PROXY_CONTAINER: aitown-e2e-egress-proxy
       E2E_BROKER_CONTAINER: aitown-e2e-broker
       E2E_MAX_CONCURRENT: "3"
-      E2E_FACTORY_SANDBOX: /factory-sandbox/__init__.py
       E2E_MISE_TOML: /e2e/mise.e2e.toml
       E2E_PROD_MISE_TOML: /prod-mise.toml
     entrypoint: ["/bin/bash", "-euo", "pipefail", "-c"]
     command:
       - |
-        rc=0
-        /e2e-bin/hub.test -test.v -test.timeout=25m || rc=1
-        python3 -I /e2e/test_provider_e2e.py -v || rc=1
-        exit "$$rc"
+        exec /e2e-bin/hub.test -test.v -test.timeout=25m
     read_only: true
     tmpfs:
       - /tmp
@@ -72,6 +68,5 @@ services:
       - broker-sock:/run/sandbox-broker
       - ../tests/e2e/hub:/e2e:ro
       - ../bin/e2e:/e2e-bin:ro
-      - ../factory/sandbox:/factory-sandbox:ro
       - ./sandbox/mise.toml:/prod-mise.toml:ro
     mem_limit: 256m

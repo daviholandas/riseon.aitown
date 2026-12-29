@@ -1,0 +1,13 @@
+# Replace this placeholder with the repository owner or a visible team with write access.
+# Put project-specific rules above this block. GitHub uses the last matching rule.
+/.github/ @example-org/factory-owners
+/factory.yaml @example-org/factory-owners
+.gitleaks.toml @example-org/factory-owners
+.gitleaksignore @example-org/factory-owners
+.semgrepignore @example-org/factory-owners
+.trivyignore @example-org/factory-owners
+.trivyignore.yaml @example-org/factory-owners
+trivy.yaml @example-org/factory-owners
+osv-scanner.toml @example-org/factory-owners
+# Add one /path rule per sensitive_paths entry using the same owner.
+/services/api @example-org/factory-owners

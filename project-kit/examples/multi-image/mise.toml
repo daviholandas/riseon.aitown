@@ -1,0 +1,6 @@
+[tools]
+python = "3.14.11"
+
+[tasks]
+verify = "python -m unittest -v"
+"verify:integration" = "bash integration.sh"

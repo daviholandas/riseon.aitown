@@ -5,6 +5,12 @@
   gather_facts: true
   vars:
     node_role: hub
+    # Headscale HTTPS (TLS-ALPN-01) and its DERP relay; the metrics ingest is tailnet only.
+    public_tcp_ports: [443]
+    public_udp_ports: [3478]
+    tailnet_tcp_ports: [22, 443, 8428]
+    # Opt in from the workstation once both are on the tailnet: --tags lockdown -e ssh_lockdown=true
+    ssh_lockdown: false
   roles:
     - role: base
       tags: [base]
@@ -16,6 +22,9 @@
       tags: [docker_gvisor]
     - role: hub_ops
       tags: [hub_ops]
+    - role: ssh_lockdown
+      tags: [lockdown]
+      when: ssh_lockdown | bool
   tasks:
     - name: Flush pending handlers before final validation
       ansible.builtin.meta: flush_handlers
@@ -61,8 +70,3 @@
         owner: root
         group: root
         mode: "0644"
-
-    - name: Remove root authorized_keys after admin verification
-      ansible.builtin.file:
-        path: /root/.ssh/authorized_keys
-        state: absent

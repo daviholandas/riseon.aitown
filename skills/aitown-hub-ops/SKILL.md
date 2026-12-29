@@ -1,11 +1,12 @@
 ---
 name: aitown-hub-ops
-description: Operate the containerized Hub VPS (Docker, gVisor, Headscale, Komodo, Hermes, sandbox-broker).
+description: Inspect the Hub services and operate its image, metrics and backup paths.
 ---
 
-# Hub Operations
+# Hub operations
 
-- Control plane runtime runs 100% in Docker Compose (`hub/compose.yaml`) over Ubuntu 26.04 LTS + `nftables` (`:443/tcp` + `:3478/udp` public only).
-- Hermes Agent containers never receive `/var/run/docker.sock`; ephemeral sandboxes spawn exclusively through `sandbox-broker` using gVisor (`runsc`).
-- Access Hermes Dashboard (`:9119`) and Komodo (`:9120`) via Tailnet HTTPS or `aitown tunnel --target hub`. The Architect Lead's Holographic SQLite memory (Lead-only; workers have none, ADR-0009) lives locally inside Hermes at `/var/lib/aitown/hermes-home/memory/factory_memory.db`; export it with `factory/scripts/memory_export.py`.
-- Verify health with `aitown status --strict --target hub --json`.
+- Run `aitown status --target hub --strict --json` to check the Hub containers, broker and credential gateway. Inspect individual logs through Compose on the Hub.
+- Reach the Hermes webapp through Caddy on the Tailnet. Keep Hermes on internal networks and send worker execution through the gVisor broker.
+- Validate Compose before convergence and verify project image signatures and provenance with `make hub-images-verify`.
+- Query VictoriaMetrics on the Hub loopback. Run `make backup-restore-drill` on the Hub to check the latest restic snapshot.
+- Use the [Hub stack](../../docs/en/hub-stack.md) and [recovery runbook](../../docs/en/runbooks/recovery.md) for operator procedures.

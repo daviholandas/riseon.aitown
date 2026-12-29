@@ -3,8 +3,7 @@ description: >-
   Makes an ephemeral GitHub runner pull Docker Hub images through Google's official public cache, mirror.gcr.io
   (https://cloud.google.com/artifact-registry/docs/pull-cached-dockerhub-images). Image references and digest pins
   are unchanged, and Docker, BuildKit and containerd fall back to Docker Hub when the mirror cannot serve a pull.
-  It rewrites the Docker daemon config and restarts the daemon: never run it on a workstation, Hub or Spoke.
-  kind nodes do not inherit the daemon mirror; pass them kind.yaml (in this directory) as KIND_CONFIG.
+  It rewrites the Docker daemon config and restarts the daemon: never run it on a workstation, Hub or Products.
 
 inputs:
   buildx:

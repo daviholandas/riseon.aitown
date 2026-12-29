@@ -1,0 +1,43 @@
+name: security
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  security:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GITLEAKS_IMAGE: zricethezav/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
+      TRIVY_IMAGE: aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
+      OSV_IMAGE: ghcr.io/google/osv-scanner:v2.8.1@sha256:d643fe87a1690564aad3675d994a2b602b03ac8284f54ee832b2222d0c0c2612
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Secret scan
+        shell: bash
+        run: |
+          docker run --rm --network none -v "$PWD:/src:ro" -w /src \
+            -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/src \
+            "$GITLEAKS_IMAGE" git --no-banner --redact --exit-code 1 /src
+      - name: Filesystem scan
+        shell: bash
+        run: |
+          docker run --rm -v "$PWD:/src:ro" -w /src "$TRIVY_IMAGE" \
+            fs --scanners vuln,secret,misconfig --severity HIGH,CRITICAL --exit-code 1 --no-progress .
+      - name: SAST
+        uses: $/security
+      - name: Dependency scan
+        shell: bash
+        run: |
+          status=0
+          docker run --rm -v "$PWD:/src:ro" -w /src "$OSV_IMAGE" scan source --recursive . || status=$?
+          if [[ "$status" == 128 ]]; then
+            echo "::notice::OSV found no packages. Check that the project's dependency inputs are supported."
+            exit 0
+          fi
+          exit "$status"

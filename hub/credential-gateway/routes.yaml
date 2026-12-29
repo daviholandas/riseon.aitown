@@ -9,7 +9,7 @@
 # echo of the credential is replaced with [REDACTED].
 #
 # Keep the Hermes side in sync: internal/secrets/gateway.go maps each credential to the placeholder and *_BASE_URL
-# Hermes receives (hub/hermes/credential-gateway.env, written by `aitown configure secrets apply --target hub`).
+# Hermes receives (hub/hermes/credential-gateway.env, written by `aitown secrets apply --target hub`).
 max_request_body_mb: 64           # Telegram uploads (Bot API limit 50 MB) and long LLM contexts
 max_concurrent: 64
 dial_timeout_seconds: 10
@@ -59,66 +59,13 @@ routes:
     header: x-goog-api-key
     direct_oauth: true
   # Telegram Bot API: the token travels in the URL path (/bot<token>/<method>, /file/bot<token>/<path>).
-  # Hermes: platforms.telegram.extra.base_url / base_file_url (factory installer, AITOWN_TELEGRAM_BOT_API_URL).
+  # Hermes: platforms.telegram.extra.base_url / base_file_url (Hermes image entrypoint).
   - name: telegram
     upstream: https://api.telegram.org
     credential_env: TELEGRAM_BOT_TOKEN
     inject: telegram_path
     methods: [GET, POST]
-  # Woodpecker CI status for the factory plugin: read-only, on the Tailnet. Hermes: AITOWN_WOODPECKER_URL.
-  - name: woodpecker
-    upstream_env: AITOWN_WOODPECKER_UPSTREAM
-    credential_env: AITOWN_WOODPECKER_TOKEN
-    inject: bearer
-    methods: [GET, HEAD]
-    tailnet: true
-  # Private GitHub imports: the exact repository allowlist is operator-approved source provenance.
-  # The App key stays in this gateway; a repository-scoped installation token is injected for the Forgejo clone.
-  # /api/v1/repos/snapshot is answered by the gateway itself: it captures one fixed revision with the App token and
-  # creates a NEW Forgejo repository holding a single parentless commit on main (no history, branches, tags or refs);
-  # it never deletes anything.
-  - name: forgejo-import
-    upstream_env: AITOWN_FORGEJO_IMPORT_UPSTREAM
-    credential_env: AITOWN_FORGEJO_IMPORT_TOKEN
-    inject: token
-    methods: [GET, POST]
-    tailnet: true
-    paths: [/api/v1/repos/migrate, /api/v1/repos/snapshot, /integration, /refresh]
-    migration:
-      github_app:
-        app_id_env: AITOWN_IMPORT_GITHUB_APP_ID
-        installation_id_env: AITOWN_IMPORT_GITHUB_INSTALLATION_ID
-        private_key_env: AITOWN_IMPORT_GITHUB_APP_PRIVATE_KEY
-      organization_env: AITOWN_FORGEJO_IMPORT_ORG
-  # Read-only Spoke observation for the factory Monitor/Delivery views: the K3s API on the Tailnet with the
-  # `hermes-observer` ServiceAccount token (spoke/policies/rbac-hermes.yaml). Hermes never holds the token or a
-  # kubeconfig. Exact list paths only (no watch, logs, exec, secrets or other namespaces). Hermes: AITOWN_OBSERVER_URL.
-  - name: kube
-    upstream_env: AITOWN_KUBE_UPSTREAM
-    credential_env: AITOWN_OBSERVER_TOKEN
-    ca_env: AITOWN_OBSERVER_CA
-    inject: bearer
-    methods: [GET]
-    tailnet: true
-    query_params: [limit]
-    paths:
-      - /apis/argoproj.io/v1alpha1/namespaces/argocd/applications
-      - /api/v1/namespaces/argocd/pods
-      - /api/v1/namespaces/argocd/events
-      - /api/v1/namespaces/forge/pods
-      - /api/v1/namespaces/forge/events
-      - /api/v1/namespaces/ci/pods
-      - /api/v1/namespaces/ci/events
-      - /api/v1/namespaces/monitoring/pods
-      - /api/v1/namespaces/monitoring/events
-      - /api/v1/namespaces/renovate/pods
-      - /api/v1/namespaces/renovate/events
-      - /api/v1/namespaces/products/pods
-      - /api/v1/namespaces/products/events
-      - /apis/batch/v1/namespaces/renovate/cronjobs
-      - /apis/batch/v1/namespaces/renovate/jobs
-  # Read-only PromQL instant queries: vmauth on the Spoke (read user, `/api/v1/query` only) published by the internal
-  # gateway. Hermes: AITOWN_VICTORIAMETRICS_URL.
+  # Read-only PromQL instant queries: operator-configured Tailnet HTTPS upstream (`/api/v1/query` only). Hermes: AITOWN_VICTORIAMETRICS_URL.
   - name: victoriametrics
     upstream_env: AITOWN_VICTORIAMETRICS_UPSTREAM
     credential_env: AITOWN_VM_READ_TOKEN
@@ -175,16 +122,9 @@ routes:
         - kubernetes.io
         - docs.docker.com
         - helm.sh
-        - argo-cd.readthedocs.io
         - cert-manager.io
-        - gateway.envoyproxy.io
-        - docs.k3s.io
-        - forgejo.org
-        - woodpecker-ci.org
         - docs.victoriametrics.com
-        - grafana.com
         - docs.renovatebot.com
-        - kyverno.io
         - docs.sigstore.dev
         - tailscale.com
         - headscale.net
@@ -193,15 +133,3 @@ routes:
         - www.rfc-editor.org
         - cheatsheetseries.owasp.org
         - owasp.org
-  # Woodpecker repository activation, answered by the gateway itself (never proxied): POST /activate {"repo":"owner/name"}
-  # activates one repository of the configured organization with the admin token. Hermes only learns
-  # AITOWN_WOODPECKER_ACTIVATE_GATEWAY_URL.
-  - name: woodpecker-activate
-    upstream_env: AITOWN_WOODPECKER_UPSTREAM
-    credential_env: AITOWN_WOODPECKER_ADMIN_TOKEN
-    inject: bearer
-    methods: [POST]
-    tailnet: true
-    paths: [/activate]
-    woodpecker_activate:
-      organization_env: AITOWN_WOODPECKER_ACTIVATE_ORG

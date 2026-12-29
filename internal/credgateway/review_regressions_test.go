@@ -2,12 +2,11 @@ package credgateway
 
 import (
 	"context"
-	"net/http"
 	"testing"
 )
 
-func TestCancelledCallerDoesNotPoisonOtherImportsOrCatalog(t *testing.T) {
-	h := newImportHarness(t, noopUpstream, migrationEnv(), "203.0.113.7", nil)
+func TestCancelledCallerDoesNotPoisonOtherRepositoryRequests(t *testing.T) {
+	h := newGitHubAppHarness(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	if _, _, err := h.app.token(ctx, "acme", "widget"); err == nil {
@@ -16,20 +15,12 @@ func TestCancelledCallerDoesNotPoisonOtherImportsOrCatalog(t *testing.T) {
 	if err := h.app.backoffError(); err != nil {
 		t.Fatal("caller cancellation caused a global outage backoff")
 	}
-	h.app.integration(ctx, true)
-	if h.app.snap != nil {
-		t.Fatal("caller cancellation was cached as an integration outage")
-	}
-	if rec := h.importRepo("acme", "widget"); rec.Code != http.StatusOK {
-		t.Fatalf("independent caller was blocked: %d", rec.Code)
-	}
+	h.mustToken(t, "acme", "widget")
 }
 
 func TestBusyRetiredSlotIsRevokedByItsLockHolder(t *testing.T) {
-	h := newImportHarness(t, noopUpstream, migrationEnv(), "203.0.113.7", nil)
-	if rec := h.importRepo("acme", "widget"); rec.Code != http.StatusOK {
-		t.Fatalf("initial import: %d", rec.Code)
-	}
+	h := newGitHubAppHarness(t)
+	h.mustToken(t, "acme", "widget")
 	slot := h.app.slots["acme/widget"]
 	slot.mu.Lock()
 	token := slot.token

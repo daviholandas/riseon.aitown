@@ -1,8 +1,12 @@
 package credgateway
 
 import (
+	"bytes"
 	"context"
 	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/base64"
@@ -15,6 +19,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 	"time"
 )
 
@@ -24,8 +29,6 @@ const keyKind = "PRIVATE KEY"
 func pemText(kind, body string) string {
 	return "-----" + "BEGIN " + kind + "-----\n" + body + "-----" + "END " + kind + "-----\n"
 }
-
-func noopUpstream(http.ResponseWriter, *http.Request) {}
 
 func newTestApp(t *testing.T, key *rsa.PrivateKey) *githubApp {
 	t.Helper()
@@ -84,7 +87,14 @@ func TestParseAppPrivateKey(t *testing.T) {
 		}
 		return b.String() + s
 	}
+	ec, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pem := pkcs1PEM(k)
 	good := map[string]string{
+		"64 KiB boundary":  b64str(pem + strings.Repeat(" ", githubMaxPEMBytes-len(pem))),
+		"padded PEM":       b64str("\n  " + pem + "\n\n"),
 		"pkcs1":            b64str(pkcs1PEM(k)),
 		"pkcs8":            b64str(pkcs8PEM(k)),
 		"wrapped":          wrapped(b64str(pkcs1PEM(k))),
@@ -109,6 +119,8 @@ func TestParseAppPrivateKey(t *testing.T) {
 		"trailing garbage": b64str(pkcs1PEM(k) + "garbage"),
 		"encrypted pkcs8":  b64str(pemText("ENCRYPTED "+keyKind, "AAAA\n")),
 		"legacy encrypted": b64str(pemText("RSA "+keyKind, "Proc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,00\n\nAAAA\n")),
+		"non-RSA PKCS#8":   b64str(pkcs8PEM(ec)),
+		"certificate":      b64str(pemText("CERTIFICATE", "AAAA\n")),
 		"public key":       b64str(pemText("PUBLIC KEY", "AAAA\n")),
 		"corrupt der":      b64str(pemText("RSA "+keyKind, "AAAA\n")),
 		"oversized":        b64str(strings.Repeat("A", githubMaxPEMBytes+1)),
@@ -137,11 +149,114 @@ func TestGitHubAppRejectsWeakAndOversizedKeys(t *testing.T) {
 	}
 }
 
-func TestMigrationMintsRepositoryScopedReadOnlyToken(t *testing.T) {
-	h := newImportHarness(t, noopUpstream, migrationEnv(), "203.0.113.7", nil)
-	if rec := h.importRepo("acme", "widget"); rec.Code != http.StatusOK {
-		t.Fatalf("status %d %s", rec.Code, rec.Body)
+func TestGitHubAppTokenIsCachedPerRepositoryAndRefreshedBeforeExpiry(t *testing.T) {
+	h := newGitHubAppHarness(t)
+	mustToken := func(owner, repo string) string {
+		t.Helper()
+		return h.mustToken(t, owner, repo)
 	}
+	first := mustToken("acme", "widget")
+	// The token is reused, but authorization is checked live again (one more single-use check mint).
+	if again := mustToken("acme", "widget"); again != first || h.github.contentsCount() != 1 || h.github.kindCount("metadata") != 2 {
+		t.Fatalf("token not reused or not re-authorised: %d contents, %d checks", h.github.contentsCount(), h.github.kindCount("metadata"))
+	}
+	// A different repository gets its own token, scoped to that repository only.
+	gadget := mustToken("acme", "gadget.v2")
+	if gadget == first || h.github.contentsCount() != 2 {
+		t.Fatalf("repository tokens are shared: %d mints", h.github.contentsCount())
+	}
+	repo1 := mustToken("acme", "Repo_1")
+	if repo1 == first || repo1 == gadget || h.github.contentsCount() != 3 {
+		t.Fatalf("repository tokens are shared: %d mints", h.github.contentsCount())
+	}
+	for _, c := range h.github.mintsOf("contents") {
+		if ids := c.RepoIDs; len(ids) != 1 {
+			t.Fatalf("token request not scoped to one repository id: %v", c.Body)
+		}
+	}
+	if !strings.Contains(first, "widget") || strings.Contains(gadget, "widget") {
+		t.Fatalf("token for one repository carried over to another: %q %q", first, gadget)
+	}
+
+	// 29 minutes in, 31 minutes remain: still safely valid.
+	h.clock.Advance(29 * time.Minute)
+	if got := mustToken("acme", "widget"); got != first || h.github.contentsCount() != 3 {
+		t.Fatalf("token refreshed too early: %d mints", h.github.contentsCount())
+	}
+	// Two minutes later less than the safety margin remains: refreshed before it could expire during a worker operation.
+	h.clock.Advance(2 * time.Minute)
+	refreshed := mustToken("acme", "widget")
+	if refreshed == first || h.github.contentsCount() != 4 {
+		t.Fatalf("token not refreshed inside the margin: %d mints", h.github.contentsCount())
+	}
+	// Other repositories refresh independently, and only on their own schedule.
+	if got := mustToken("acme", "gadget.v2"); got == gadget || h.github.contentsCount() != 5 {
+		t.Fatalf("gadget not refreshed: %d mints", h.github.contentsCount())
+	}
+	// Past the original expiry the old token is never handed out again.
+	h.clock.Advance(time.Hour)
+	for _, repo := range [][2]string{{"acme", "widget"}, {"acme", "gadget.v2"}, {"acme", "Repo_1"}} {
+		if got := mustToken(repo[0], repo[1]); got == first || got == gadget || got == repo1 || got == refreshed {
+			t.Fatalf("expired token reused for %v", repo)
+		}
+	}
+	for _, c := range h.github.mints() {
+		if c.JWTErr != "" {
+			t.Fatalf("JWT rejected: %s", c.JWTErr)
+		}
+	}
+}
+
+func onlyContents(f func(m map[string]any)) func(m map[string]any, c *mintCall) {
+	return func(m map[string]any, c *mintCall) {
+		if c.Kind == "contents" {
+			f(m)
+		}
+	}
+}
+
+func TestGitHubAppOnlyMintsForRepositoriesOfTheLiveInstallation(t *testing.T) {
+	h := newGitHubAppHarness(t)
+	var az *authzError
+	if _, _, err := h.app.token(context.Background(), "acme", "other-repo"); !errors.As(err, &az) || az.global {
+		t.Fatalf("repository outside the installation: %v", err)
+	}
+	if _, _, err := h.app.token(context.Background(), "evil", "widget"); !errors.As(err, &az) || !strings.Contains(err.Error(), "owner") {
+		t.Fatalf("foreign owner: %v", err)
+	}
+	if h.github.contentsCount() != 0 {
+		t.Fatal("GitHub was asked for a contents token outside the installation")
+	}
+	// Owner and repository case is not significant for GitHub identity.
+	if tok, _, err := h.app.token(context.Background(), "ACME", "Widget"); err != nil || tok == "" {
+		t.Fatalf("case-insensitive identity: %v", err)
+	}
+}
+
+func TestGitHubAppScrubRemovesKeyJWTAndTokenInEveryForm(t *testing.T) {
+	app := newTestApp(t, testKey(0))
+	jwt, err := app.signJWT(time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pemText := pkcs1PEM(testKey(0))
+	token := "ghs_tok/with+chars=0123456789"
+	jsonPEM, _ := json.Marshal(pemText)
+	forms := []string{
+		jwt, strings.Split(jwt, ".")[2], b64str(pemText), pemText, string(jsonPEM), url.QueryEscape(pemText),
+		token, url.QueryEscape(token), b64str("x-access-token:" + token),
+	}
+	for _, f := range forms {
+		got := app.scrub("before "+f+" after", jwt, token)
+		if strings.Contains(got, f) || !strings.Contains(got, Redacted) {
+			t.Errorf("form %.20q… not scrubbed: %q", f, got)
+		}
+	}
+}
+
+func TestGitHubAppMintsRepositoryScopedWorkerToken(t *testing.T) {
+	h := newGitHubAppHarness(t)
+	tok := h.mustToken(t, "acme", "widget")
 	// Live authorization (a metadata-only token scoped to the repository, revoked at once), then the contents token.
 	calls := h.github.mints()
 	if len(calls) != 2 || calls[0].Kind != "metadata" || calls[1].Kind != "contents" {
@@ -164,187 +279,28 @@ func TestMigrationMintsRepositoryScopedReadOnlyToken(t *testing.T) {
 				t.Errorf("unexpected header %s sent to GitHub", k)
 			}
 		}
-		if strings.Contains(c.Header.Get("Authorization"), importerToken) {
-			t.Fatal("Forgejo importer token sent to GitHub")
-		}
+
 	}
 	check, contents := calls[0], calls[1]
 	wantJSON := func(v any) string { b, _ := json.Marshal(v); return string(b) }
 	if got, want := wantJSON(check.Body), wantJSON(map[string]any{"repositories": []any{"widget"}, "permissions": map[string]any{"metadata": "read"}}); got != want {
 		t.Fatalf("check request %s, want exactly %s", got, want)
 	}
-	// The clone token is bound to the repository id GitHub just reported, never to a name that could move.
-	if got, want := wantJSON(contents.Body), wantJSON(map[string]any{"repository_ids": []any{101}, "permissions": map[string]any{"contents": "read"}}); got != want {
+	// The worker token is bound to the repository id GitHub just reported, never to a name that could move.
+	if got, want := wantJSON(contents.Body), wantJSON(map[string]any{"repository_ids": []any{101}, "permissions": map[string]any{"contents": "write", "pull_requests": "write", "issues": "read"}}); got != want {
 		t.Fatalf("token request %s, want exactly %s", got, want)
 	}
 	if rv := h.github.revokes(); len(rv) != 1 || rv[0] != check.Token {
 		t.Fatalf("the single-use check token was not revoked: %v", rv)
 	}
-	if tok := h.lastToken(); tok != contents.Token || tok == check.Token {
-		t.Fatalf("Forgejo received %q, GitHub issued contents token %q", tok, contents.Token)
-	}
-	if got := h.forgejo.last(t).Header.Get("Authorization"); strings.Contains(got, contents.JWT) || strings.Contains(got, testKeyB64()) {
-		t.Fatalf("App JWT or key reached Forgejo: %q", got)
+	if tok != contents.Token || tok == check.Token {
+		t.Fatal("caller did not receive the verified repository token")
 	}
 	if h.app.apiBase != "https://api.github.com" || GitHubAPIBase != "https://api.github.com" {
 		t.Fatalf("API base %q is not the fixed GitHub origin", h.app.apiBase)
 	}
 	if o := h.github.otherRequests(); len(o) != 0 {
 		t.Fatalf("unexpected GitHub requests: %v", o)
-	}
-}
-
-func TestGitHubAppTokenIsCachedPerRepositoryAndRefreshedBeforeExpiry(t *testing.T) {
-	h := newImportHarness(t, noopUpstream, migrationEnv(), "203.0.113.7", nil)
-	mustImport := func(owner, repo string) string {
-		t.Helper()
-		if rec := h.importRepo(owner, repo); rec.Code != http.StatusOK {
-			t.Fatalf("%s/%s: %d %s", owner, repo, rec.Code, rec.Body)
-		}
-		return h.lastToken()
-	}
-	first := mustImport("acme", "widget")
-	// The token is reused, but authorization is checked live again (one more single-use check mint).
-	if again := mustImport("acme", "widget"); again != first || h.github.contentsCount() != 1 || h.github.kindCount("metadata") != 2 {
-		t.Fatalf("token not reused or not re-authorised: %d contents, %d checks", h.github.contentsCount(), h.github.kindCount("metadata"))
-	}
-	// A different repository gets its own token, scoped to that repository only.
-	gadget := mustImport("acme", "gadget.v2")
-	if gadget == first || h.github.contentsCount() != 2 {
-		t.Fatalf("repository tokens are shared: %d mints", h.github.contentsCount())
-	}
-	repo1 := mustImport("acme", "Repo_1")
-	if repo1 == first || repo1 == gadget || h.github.contentsCount() != 3 {
-		t.Fatalf("repository tokens are shared: %d mints", h.github.contentsCount())
-	}
-	for _, c := range h.github.mintsOf("contents") {
-		if ids := c.RepoIDs; len(ids) != 1 {
-			t.Fatalf("token request not scoped to one repository id: %v", c.Body)
-		}
-	}
-	if !strings.Contains(first, "widget") || strings.Contains(gadget, "widget") {
-		t.Fatalf("token for one repository carried over to another: %q %q", first, gadget)
-	}
-
-	// 29 minutes in, 31 minutes remain: still safely valid.
-	h.clock.Advance(29 * time.Minute)
-	if got := mustImport("acme", "widget"); got != first || h.github.contentsCount() != 3 {
-		t.Fatalf("token refreshed too early: %d mints", h.github.contentsCount())
-	}
-	// Two minutes later less than the safety margin remains: refreshed before it could expire mid-clone.
-	h.clock.Advance(2 * time.Minute)
-	refreshed := mustImport("acme", "widget")
-	if refreshed == first || h.github.contentsCount() != 4 {
-		t.Fatalf("token not refreshed inside the margin: %d mints", h.github.contentsCount())
-	}
-	// Other repositories refresh independently, and only on their own schedule.
-	if got := mustImport("acme", "gadget.v2"); got == gadget || h.github.contentsCount() != 5 {
-		t.Fatalf("gadget not refreshed: %d mints", h.github.contentsCount())
-	}
-	// Past the original expiry the old token is never handed out again.
-	h.clock.Advance(time.Hour)
-	for _, repo := range [][2]string{{"acme", "widget"}, {"acme", "gadget.v2"}, {"acme", "Repo_1"}} {
-		if got := mustImport(repo[0], repo[1]); got == first || got == gadget || got == repo1 || got == refreshed {
-			t.Fatalf("expired token reused for %v", repo)
-		}
-	}
-	for _, c := range h.github.mints() {
-		if c.JWTErr != "" {
-			t.Fatalf("JWT rejected: %s", c.JWTErr)
-		}
-	}
-}
-
-func TestGitHubAppConcurrentRequestsShareOneContentsMintPerRepository(t *testing.T) {
-	h := newImportHarness(t, noopUpstream, migrationEnv(), "203.0.113.7", nil)
-	h.github.delay = 40 * time.Millisecond // keep the first mint in flight while the others arrive
-	repos := [][2]string{{"acme", "widget"}, {"acme", "gadget.v2"}, {"acme", "Repo_1"}}
-	const perRepo = 12
-	var wg sync.WaitGroup
-	codes := make(chan int, perRepo*len(repos))
-	for _, rp := range repos {
-		for i := 0; i < perRepo; i++ {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				codes <- h.importRepo(rp[0], rp[1]).Code
-			}()
-		}
-	}
-	wg.Wait()
-	close(codes)
-	for c := range codes {
-		if c != http.StatusOK {
-			t.Fatalf("status %d", c)
-		}
-	}
-	// Every import is authorised on its own; only the long-lived contents token is shared.
-	if n := h.github.contentsCount(); n != len(repos) {
-		t.Fatalf("%d contents mints for %d repositories", n, len(repos))
-	}
-	if n := h.github.kindCount("metadata"); n != perRepo*len(repos) {
-		t.Fatalf("%d live authorizations for %d imports", n, perRepo*len(repos))
-	}
-	tokens := map[string]map[string]bool{}
-	for _, b := range h.sentBodies() {
-		var sent migrationRequest
-		if err := json.Unmarshal(b, &sent); err != nil {
-			t.Fatal(err)
-		}
-		if tokens[sent.RepoName] == nil {
-			tokens[sent.RepoName] = map[string]bool{}
-		}
-		tokens[sent.RepoName][sent.AuthPassword] = true
-	}
-	seenTokens := map[string]string{}
-	for repo, set := range tokens {
-		if len(set) != 1 {
-			t.Fatalf("%s used %d different tokens", repo, len(set))
-		}
-		for tok := range set {
-			if other, dup := seenTokens[tok]; dup {
-				t.Fatalf("one token served %s and %s", repo, other)
-			}
-			seenTokens[tok] = repo
-		}
-	}
-}
-
-func TestGitHubAppRefreshUnderConcurrencyNeverHandsOutAnExpiringToken(t *testing.T) {
-	h := newImportHarness(t, noopUpstream, migrationEnv(), "203.0.113.7", nil)
-	if rec := h.importRepo("acme", "widget"); rec.Code != http.StatusOK {
-		t.Fatal(rec.Code)
-	}
-	first := h.lastToken()
-	h.clock.Advance(55 * time.Minute) // 5 minutes left: inside the margin
-	h.github.delay = 30 * time.Millisecond
-	var wg sync.WaitGroup
-	for i := 0; i < 16; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			h.importRepo("acme", "widget")
-		}()
-	}
-	wg.Wait()
-	if h.github.contentsCount() != 2 {
-		t.Fatalf("%d contents mints, want 1 initial + 1 refresh", h.github.contentsCount())
-	}
-	for _, b := range h.sentBodies()[1:] {
-		var sent migrationRequest
-		_ = json.Unmarshal(b, &sent)
-		if sent.AuthPassword == first {
-			t.Fatal("an about-to-expire token was handed to Forgejo")
-		}
-	}
-}
-
-// onlyContents applies a response mutation to contents mints only (the live check mint stays valid).
-func onlyContents(f func(m map[string]any)) func(m map[string]any, c *mintCall) {
-	return func(m map[string]any, c *mintCall) {
-		if c.Kind == "contents" {
-			f(m)
-		}
 	}
 }
 
@@ -358,12 +314,15 @@ func TestGitHubAppRejectsOverbroadOrMismatchedTokens(t *testing.T) {
 		wantRevoke bool
 	}{
 		{"extra write permission", func(m map[string]any) {
-			m["permissions"] = map[string]string{"contents": "read", "metadata": "read", "administration": "write"}
+			m["permissions"].(map[string]string)["administration"] = "write"
 		}, true},
 		{"extra read permission", func(m map[string]any) {
-			m["permissions"] = map[string]string{"contents": "read", "pull_requests": "read"}
+			m["permissions"].(map[string]string)["checks"] = "read"
 		}, true},
-		{"contents write", func(m map[string]any) { m["permissions"] = map[string]string{"contents": "write"} }, true},
+		{"workflows", func(m map[string]any) { m["permissions"].(map[string]string)["workflows"] = "write" }, true},
+		{"excess issue access", func(m map[string]any) { m["permissions"].(map[string]string)["issues"] = "write" }, true},
+		{"under-scoped contents", func(m map[string]any) { m["permissions"].(map[string]string)["contents"] = "read" }, true},
+		{"missing PR access", func(m map[string]any) { delete(m["permissions"].(map[string]string), "pull_requests") }, true},
 		{"no contents", func(m map[string]any) { m["permissions"] = map[string]string{"metadata": "read"} }, true},
 		{"no permissions", func(m map[string]any) { delete(m, "permissions") }, true},
 		{"all repositories", func(m map[string]any) { m["repository_selection"] = "all" }, true},
@@ -379,7 +338,9 @@ func TestGitHubAppRejectsOverbroadOrMismatchedTokens(t *testing.T) {
 		{"no id", func(m map[string]any) {
 			m["repositories"] = []map[string]any{{"name": "widget", "full_name": "acme/widget"}}
 		}, true},
-		{"infrastructure repository", func(m map[string]any) { m["repositories"] = repo(104, "riseon.aitown", "acme/riseon.aitown") }, true},
+		{"infrastructure repository", func(m map[string]any) {
+			m["repositories"] = repo(104, deniedRepoFixture(), "acme/"+deniedRepoFixture())
+		}, true},
 		{"expired", func(m map[string]any) { m["expires_at"] = "2026-12-17T11:59:00Z" }, true},
 		{"expires inside the margin", func(m map[string]any) { m["expires_at"] = "2026-12-17T12:05:00Z" }, true},
 		{"expires far away", func(m map[string]any) { m["expires_at"] = "2026-12-19T12:00:00Z" }, true},
@@ -395,20 +356,13 @@ func TestGitHubAppRejectsOverbroadOrMismatchedTokens(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			h := newImportHarness(t, noopUpstream, migrationEnv(), "203.0.113.7", nil)
+			h := newGitHubAppHarness(t)
 			h.github.mutate = onlyContents(tc.mutate)
-			rec := h.importRepo("acme", "widget")
-			if rec.Code != http.StatusBadGateway {
-				t.Fatalf("status %d %s", rec.Code, rec.Body)
+			tok, err := h.token("acme", "widget")
+			if err == nil || tok != "" {
+				t.Fatal("unverified token accepted")
 			}
-			var failure map[string]string
-			if err := json.Unmarshal(rec.Body.Bytes(), &failure); err != nil || failure["code"] != MigrationSourceAuthCode ||
-				!strings.Contains(failure["error"], "acme/widget") {
-				t.Fatalf("failure body %q", rec.Body)
-			}
-			if h.forgejo.count() != 0 {
-				t.Fatal("Forgejo was contacted with an unverified token")
-			}
+			h.assertNoAppSecrets(t, err.Error())
 			check, issued := h.github.mintsOf("metadata")[0].Token, h.github.mintsOf("contents")[0].Token
 			rv := h.github.revokes()
 			want := []string{check}
@@ -417,14 +371,6 @@ func TestGitHubAppRejectsOverbroadOrMismatchedTokens(t *testing.T) {
 			}
 			if fmt.Sprint(rv) != fmt.Sprint(want) {
 				t.Fatalf("revoked %v, want %v (the check token and, when it is verifiable, the refused token)", rv, want)
-			}
-			for _, secret := range []string{issued, h.github.mintsOf("contents")[0].JWT, testKeyB64(), pkcs1PEM(testKey(0))} {
-				if secret != "" && (strings.Contains(rec.Body.String(), secret) || strings.Contains(h.audit.String(), secret)) {
-					t.Fatalf("a secret leaked through the failure: %s | %s", rec.Body, h.audit)
-				}
-			}
-			if !strings.Contains(h.audit.String(), `"status":502`) || !strings.Contains(h.audit.String(), "github app token for acme/widget") {
-				t.Fatalf("failure not audited: %s", h.audit)
 			}
 			if h.app.cachedTokens() != 0 {
 				t.Fatal("a refused token was cached")
@@ -448,21 +394,22 @@ func TestGitHubAppRejectsOverbroadLiveAuthorizationTokens(t *testing.T) {
 		},
 		"no repositories": func(m map[string]any) { delete(m, "repositories") },
 		"infrastructure repository": func(m map[string]any) {
-			m["repositories"] = []map[string]any{{"id": 104, "name": "riseon.aitown", "full_name": "acme/riseon.aitown"}}
+			m["repositories"] = []map[string]any{{"id": 104, "name": deniedRepoFixture(), "full_name": "acme/" + deniedRepoFixture()}}
 		},
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
-			h := newImportHarness(t, noopUpstream, migrationEnv(), "203.0.113.7", nil)
+			h := newGitHubAppHarness(t)
 			h.github.mutate = func(m map[string]any, c *mintCall) {
 				if c.Kind == "metadata" {
 					mutate(m)
 				}
 			}
-			rec := h.importRepo("acme", "widget")
-			if rec.Code != http.StatusBadGateway || h.forgejo.count() != 0 || h.github.contentsCount() != 0 {
-				t.Fatalf("status %d, forgejo %d, contents mints %d", rec.Code, h.forgejo.count(), h.github.contentsCount())
+			tok, err := h.token("acme", "widget")
+			if err == nil || tok != "" || h.github.contentsCount() != 0 {
+				t.Fatalf("overbroad live authorization accepted: %v", err)
 			}
+			h.assertNoAppSecrets(t, err.Error())
 			if rv := h.github.revokes(); len(rv) != 1 || rv[0] != h.github.mints()[0].Token {
 				t.Fatalf("the refused check token was not revoked: %v", rv)
 			}
@@ -495,23 +442,17 @@ func TestGitHubAppFailuresFailClosedWithoutLeaks(t *testing.T) {
 	for _, kind := range []string{"metadata", "contents"} { // the live check and the contents mint fail alike
 		for _, tc := range cases {
 			t.Run(kind+" "+tc.name, func(t *testing.T) {
-				h := newImportHarness(t, noopUpstream, migrationEnv(), "203.0.113.7", nil)
+				h := newGitHubAppHarness(t)
 				h.github.onlyKind = kind
 				h.github.status, h.github.raw, h.github.location = tc.status, &tc.raw, tc.location
 				if tc.location != "" {
 					h.github.raw = nil
 				}
-				rec := h.importRepo("acme", "widget")
-				if rec.Code != http.StatusBadGateway || h.forgejo.count() != 0 {
-					t.Fatalf("status %d, forgejo requests %d", rec.Code, h.forgejo.count())
+				tok, err := h.token("acme", "widget")
+				if err == nil || tok != "" || !strings.Contains(err.Error(), tc.want) {
+					t.Fatalf("unexpected result: %v, wanted %q", err, tc.want)
 				}
-				if !strings.Contains(h.audit.String(), tc.want) {
-					t.Fatalf("audit %s lacks %q", h.audit, tc.want)
-				}
-				if strings.Contains(rec.Body.String(), "ghs_unexpected") || strings.Contains(h.audit.String(), "ghs_unexpected") ||
-					strings.Contains(h.audit.String(), "evil.example") {
-					t.Fatalf("upstream error text leaked: %s | %s", rec.Body, h.audit)
-				}
+				h.assertNoAppSecrets(t, err.Error(), "ghs_unexpected", "evil.example")
 				if o := h.github.otherRequests(); len(o) != 0 {
 					t.Fatalf("unexpected GitHub requests: %v", o)
 				}
@@ -528,297 +469,218 @@ func TestGitHubAppEndpointFailuresFailClosed(t *testing.T) {
 	}
 	for name, set := range cases {
 		t.Run(name, func(t *testing.T) {
-			h := newImportHarness(t, noopUpstream, migrationEnv(), "203.0.113.7", nil)
+			h := newGitHubAppHarness(t)
 			h.github.with(set)
-			rec := h.importRepo("acme", "widget")
-			if rec.Code != http.StatusBadGateway || h.forgejo.count() != 0 || h.github.count() != 0 {
-				t.Fatalf("status %d, forgejo %d, mints %d", rec.Code, h.forgejo.count(), h.github.count())
+
+			token, err := h.token("acme", "widget")
+			var status *githubHTTPError
+			if token != "" || !errors.As(err, &status) || h.github.count() != 0 {
+				t.Fatalf("failed installation lookup did not fail closed: %v", err)
 			}
-			var failure map[string]string
-			if err := json.Unmarshal(rec.Body.Bytes(), &failure); err != nil || failure["code"] != MigrationSourceAuthCode {
-				t.Fatalf("failure body %q", rec.Body)
+			h.assertNoAppSecrets(t, err.Error())
+		})
+	}
+}
+
+func TestGitHubAppConcurrentRequestsShareOneContentsMintPerRepository(t *testing.T) {
+	h := newGitHubAppHarness(t)
+	h.github.delay = 40 * time.Millisecond
+	repos := []string{"widget", "gadget.v2", "Repo_1"}
+	const perRepo = 12
+	type result struct {
+		repo, token string
+		err         error
+	}
+	results := make(chan result, perRepo*len(repos))
+	var wg sync.WaitGroup
+	for _, repo := range repos {
+		for range perRepo {
+			wg.Go(func() {
+				token, err := h.token("acme", repo)
+				results <- result{repo, token, err}
+			})
+		}
+	}
+	wg.Wait()
+	close(results)
+	byRepo := map[string]string{}
+	byToken := map[string]string{}
+	for got := range results {
+		if got.err != nil || got.token == "" {
+			t.Fatalf("missing token for %s: %v", got.repo, got.err)
+		}
+		if old := byRepo[got.repo]; old != "" && old != got.token {
+			t.Fatalf("multiple tokens for %s", got.repo)
+		}
+		if old := byToken[got.token]; old != "" && old != got.repo {
+			t.Fatalf("one token for %s and %s", old, got.repo)
+		}
+		byRepo[got.repo], byToken[got.token] = got.token, got.repo
+	}
+	if h.github.contentsCount() != len(repos) || h.github.kindCount("metadata") != perRepo*len(repos) {
+		t.Fatalf("%d worker mints, %d repository checks", h.github.contentsCount(), h.github.kindCount("metadata"))
+	}
+}
+
+func TestGitHubAppRefreshUnderConcurrencyNeverHandsOutAnExpiringToken(t *testing.T) {
+	h := newGitHubAppHarness(t)
+	initial := h.mustToken(t, "acme", "widget")
+	h.clock.Advance(55 * time.Minute)
+	h.github.delay = 30 * time.Millisecond
+	var wg sync.WaitGroup
+	for range 16 {
+		wg.Go(func() {
+			token, err := h.token("acme", "widget")
+			if err != nil || token == "" || token == initial {
+				t.Errorf("failed to obtain a fresh token: %v", err)
 			}
 		})
+	}
+	wg.Wait()
+	if h.github.contentsCount() != 2 {
+		t.Fatalf("%d mints, want initial plus one refresh", h.github.contentsCount())
 	}
 }
 
 func TestGitHubAppFailedMintBacksOffAndRecovers(t *testing.T) {
-	h := newImportHarness(t, noopUpstream, migrationEnv(), "203.0.113.7", nil)
+	h := newGitHubAppHarness(t)
 	h.github.status = http.StatusInternalServerError
-	if rec := h.importRepo("acme", "widget"); rec.Code != http.StatusBadGateway {
-		t.Fatalf("status %d", rec.Code)
+	if tok, err := h.token("acme", "widget"); tok != "" || err == nil {
+		t.Fatal("failed mint accepted")
 	}
 	h.github.status = 0
 	hits := h.github.hits()
-	for i := 0; i < 10; i++ {
-		if rec := h.importRepo("acme", "widget"); rec.Code != http.StatusBadGateway {
-			t.Fatal("failed authentication retried before the backoff expired")
+	for range 10 {
+		if tok, err := h.token("acme", "widget"); tok != "" || err == nil {
+			t.Fatal("retried before the backoff expired")
 		}
 	}
 	if h.github.hits() != hits {
-		t.Fatal("a looping caller caused repeated GitHub requests")
+		t.Fatal("caller repeatedly reached GitHub during backoff")
 	}
 	h.clock.Advance(githubFailureBackoff)
-	rec := h.importRepo("acme", "widget")
-	if rec.Code != http.StatusOK || h.github.contentsCount() != 1 {
-		t.Fatalf("no recovery after a failed mint: %d, %d contents mints", rec.Code, h.github.contentsCount())
+	first := h.mustToken(t, "acme", "widget")
+	if h.github.contentsCount() != 1 {
+		t.Fatal("unexpected worker mint count")
 	}
-	// A refresh that fails must not fall back to the token that is about to expire.
 	h.clock.Advance(55 * time.Minute)
-	old := h.lastToken()
 	h.github.onlyKind, h.github.status = "contents", http.StatusBadGateway
-	if rec := h.importRepo("acme", "widget"); rec.Code != http.StatusBadGateway {
-		t.Fatalf("expiring token reused after a failed refresh: %d", rec.Code)
-	}
-	if got := len(h.sentBodies()); got != 1 {
-		t.Fatalf("Forgejo saw %d requests", got)
+	if tok, err := h.token("acme", "widget"); tok != "" || err == nil {
+		t.Fatal("used an expiring token after failed refresh")
 	}
 	h.github.status = 0
 	h.clock.Advance(githubFailureBackoff)
-	if rec := h.importRepo("acme", "widget"); rec.Code != http.StatusOK || h.lastToken() == old {
-		t.Fatalf("refresh did not recover: %d", rec.Code)
+	if h.mustToken(t, "acme", "widget") == first {
+		t.Fatal("refresh reused the original token")
 	}
 }
 
 func TestGitHubAppWrongKeyIsRejectedByGitHubAndNeverLeaks(t *testing.T) {
-	env := migrationEnv()
-	env["AITOWN_IMPORT_GITHUB_APP_PRIVATE_KEY"] = b64str(pkcs1PEM(testKey(1))) // a valid key, but not the App's
-	h := newImportHarness(t, noopUpstream, env, "203.0.113.7", nil)
-	rec := h.importRepo("acme", "widget")
-	if rec.Code != http.StatusBadGateway || h.forgejo.count() != 0 {
-		t.Fatalf("status %d", rec.Code)
+	wrongPEM := pkcs1PEM(testKey(1))
+	h := newGitHubAppHarnessWithKey(t, b64str(wrongPEM))
+	token, err := h.token("acme", "widget")
+	if token != "" || err == nil || !strings.Contains(err.Error(), "rejected the App JWT") {
+		t.Fatal("the wrong key was not rejected by GitHub")
 	}
 	jwts := h.github.jwtsSeen()
 	if len(jwts) == 0 || h.github.verifyJWT(jwts[0]) == "" {
-		t.Fatal("the fake GitHub accepted a JWT signed by the wrong key")
+		t.Fatal("fake GitHub accepted the wrong key")
 	}
-	// The fake GitHub echoes the JWT, and both key encodings, in its 401 message; none may come back out.
-	jwt := jwts[0]
-	forbidden := []string{jwt, strings.Split(jwt, ".")[2], strings.Split(jwt, ".")[1], b64str(pkcs1PEM(testKey(0))),
-		b64str(pkcs1PEM(testKey(1))), pkcs1PEM(testKey(1))}
-	for _, f := range forbidden {
-		if strings.Contains(rec.Body.String(), f) || strings.Contains(h.audit.String(), f) {
-			t.Fatalf("secret %.12q… leaked: %s | %s", f, rec.Body, h.audit)
-		}
-	}
-	if !strings.Contains(h.audit.String(), "rejected the App JWT") {
-		t.Fatalf("audit %s", h.audit)
-	}
-}
-
-func TestGitHubAppScrubRemovesKeyJWTAndTokenInEveryForm(t *testing.T) {
-	app := newTestApp(t, testKey(0))
-	jwt, err := app.signJWT(time.Now())
-	if err != nil {
-		t.Fatal(err)
-	}
-	pemText := pkcs1PEM(testKey(0))
-	token := "ghs_tok/with+chars=0123456789"
-	jsonPEM, _ := json.Marshal(pemText)
-	forms := []string{
-		jwt, strings.Split(jwt, ".")[2], b64str(pemText), pemText, string(jsonPEM), url.QueryEscape(pemText),
-		token, url.QueryEscape(token), b64str("x-access-token:" + token),
-	}
-	for _, f := range forms {
-		got := app.scrub("before "+f+" after", jwt, token)
-		if strings.Contains(got, f) || !strings.Contains(got, Redacted) {
-			t.Errorf("form %.20q… not scrubbed: %q", f, got)
-		}
-	}
-}
-
-func TestMigrationStaticRedactionCoversTheAppKey(t *testing.T) {
-	h := newImportHarness(t, func(w http.ResponseWriter, _ *http.Request) {
-		// A misbehaving Forgejo reflecting configuration it should never have.
-		_, _ = io.WriteString(w, fmt.Sprintf("%q %q", pkcs1PEM(testKey(0)), testKeyB64()))
-	}, migrationEnv(), "203.0.113.7", nil)
-	rec := h.importRepo("acme", "widget")
-	for _, f := range []string{testKeyB64(), pemText("RSA "+keyKind, "")[:20]} {
-		if strings.Contains(rec.Body.String(), f) {
-			t.Fatalf("key material reflected: %s", rec.Body)
-		}
-	}
+	segments := strings.Split(jwts[0], ".")
+	h.assertNoAppSecrets(t, err.Error(), wrongPEM, b64str(wrongPEM), segments[1], segments[2])
 }
 
 func TestGitHubAppAcceptsLongStatelessTokensAndRedactsAcrossChunks(t *testing.T) {
-	// Stateless installation tokens (ghs_<app id>_<JWT>) are variable length and far above the PAT shape.
-	long := func(repo string, n int) string {
+	h := newGitHubAppHarness(t)
+	h.github.token = func(repo string, n int) string {
 		seg := strings.Repeat(fmt.Sprintf("eyJ%s%d", repo, n), 150)
-		return "ghs_" + testAppID + "_" + seg + "." + seg + "." + seg
+		return "ghs_" + testAppID + "_" + seg + "." + seg + "." + seg + "/+"
 	}
-	var h *importHarness
-	h = newImportHarness(t, func(w http.ResponseWriter, _ *http.Request) {
-		tok := h.lastToken()
-		w.WriteHeader(http.StatusUnprocessableEntity)
-		for i := 0; i < len(tok); i += 777 { // split the secret over many flushed chunks
-			end := i + 777
-			if end > len(tok) {
-				end = len(tok)
+	token := h.mustToken(t, "acme", "widget")
+	if len(token) <= 512 || len(token) >= githubMaxTokenLen || token != h.github.mintsOf("contents")[0].Token {
+		t.Fatal("long stateless token was not accepted")
+	}
+	for _, form := range []string{token, url.QueryEscape(token)} {
+		raw := []byte(form)
+		body := io.NopCloser(iotest.OneByteReader(bytes.NewReader(raw)))
+		for _, needle := range redactionNeedles(token) {
+			body = newRedactingBody(body, needle, []byte(Redacted))
+		}
+		got, err := io.ReadAll(body)
+		if err != nil || string(got) != Redacted {
+			t.Fatal("long token was not redacted across chunks")
+		}
+	}
+}
+
+func deniedRepoFixture() string {
+	for repo := range mandatoryDenyRepos {
+		return repo
+	}
+	panic("mandatory repository denylist is empty")
+}
+
+func TestGitHubAppDeniesInfrastructureRepositories(t *testing.T) {
+	h := newGitHubAppHarness(t)
+	if len(mandatoryDenyRepos) != 3 {
+		t.Fatal("mandatory repository denylist changed")
+	}
+	for repo := range mandatoryDenyRepos {
+		h.github.addRepo(fakeRepo{ID: 104, Owner: "acme", Name: repo})
+		for _, owner := range []string{"acme", "Acme", "other", "unlisted"} {
+			for _, name := range []string{repo, strings.ToUpper(repo)} {
+				tok, err := h.token(owner, name)
+				var denial *authzError
+				if tok != "" || !errors.As(err, &denial) || !strings.Contains(err.Error(), "denylist") {
+					t.Fatal("infrastructure repository was not denied")
+				}
 			}
-			_, _ = io.WriteString(w, tok[i:end])
-			w.(http.Flusher).Flush()
 		}
-		_, _ = io.WriteString(w, " tail "+url.QueryEscape(tok))
-	}, migrationEnv(), "203.0.113.7", nil)
-	h.github.token = long
-	tok := long("widget", 2) // the first mint is the single-use authorization check, the second the contents token
-	if len(tok) <= 512 || len(tok) >= githubMaxTokenLen {
-		t.Fatalf("test token length %d must exceed the old 512 limit and stay below the new bound", len(tok))
 	}
-	rec := h.importRepo("acme", "widget")
-	if rec.Code != http.StatusUnprocessableEntity || h.lastToken() != tok {
-		t.Fatalf("long token not accepted and injected: %d (%d bytes sent)", rec.Code, len(h.lastToken()))
+	if h.github.hits() != 0 {
+		t.Fatal("denied repository reached GitHub")
 	}
-	if strings.Contains(rec.Body.String(), tok[:200]) || strings.Contains(rec.Body.String(), url.QueryEscape(tok)[:200]) ||
-		!strings.Contains(rec.Body.String(), Redacted+" tail "+Redacted) {
-		t.Fatalf("long token echo not redacted: %.300s", rec.Body)
+	h.mustToken(t, "acme", "widget")
+}
+
+func TestGitHubAppRejectsGitSuffixAndMalformedRepositoryNames(t *testing.T) {
+	h := newGitHubAppHarness(t)
+	for _, repo := range []string{"widget.git", "widget.GIT", "../widget", "widget/other", ".", ".."} {
+		if tok, err := h.token("acme", repo); tok != "" || err == nil {
+			t.Fatalf("accepted invalid repository name %q", repo)
+		}
 	}
-	if strings.Contains(h.audit.String(), tok[:100]) {
-		t.Fatal("audit leaks the long token")
+	if h.github.hits() != 0 {
+		t.Fatal("invalid repository reached GitHub")
 	}
 }
 
-func TestMigrationDeniesInfrastructureRepositories(t *testing.T) {
-	h := newImportHarness(t, noopUpstream, migrationEnv(), "203.0.113.7", nil)
-	// The installation itself selects the infrastructure repositories: the deny list still wins, with no GitHub call.
-	h.github.addRepo(fakeRepo{ID: 104, Owner: "acme", Name: "riseon.aitown", Private: true})
-	h.github.addRepo(fakeRepo{ID: 105, Owner: "acme", Name: "riseon.aitownvps", Private: true})
-	h.github.addRepo(fakeRepo{ID: 106, Owner: "acme", Name: "riseon.governance-hermes-plugin", Private: true})
-	for _, repo := range [][2]string{
-		{"acme", "riseon.aitownvps"}, {"Acme", "Riseon.AitownVps"}, {"other", "riseon.aitown"}, {"other", "RISEON.AITOWN"},
-		{"acme", "riseon.governance-hermes-plugin"}, {"acme", "RISEON.GOVERNANCE-HERMES-PLUGIN"},
-		{"unlisted", "riseon.aitown"}, {"unlisted", "Riseon.AitownVPS"},
-	} {
-		rec := h.importRepo(repo[0], repo[1])
-		if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "deny list") {
-			t.Fatalf("%v: status %d %s", repo, rec.Code, rec.Body)
-		}
-	}
-	if h.github.hits() != 0 || h.forgejo.count() != 0 {
-		t.Fatalf("a denied repository reached GitHub (%d) or Forgejo (%d)", h.github.hits(), h.forgejo.count())
-	}
-	if rec := h.importRepo("acme", "widget"); rec.Code != http.StatusOK {
-		t.Fatalf("allowed repository: %d %s", rec.Code, rec.Body)
-	}
-	// The token source refuses them as well, whatever the installation selects.
-	hitsBefore := h.github.hits()
-	app := newTestApp(t, testKey(0))
-	app.attach(h.gw.routes["forgejo-import"].Migration.app.client)
-	for _, repo := range [][2]string{{"acme", "riseon.aitown"}, {"acme", "RISEON.AITOWNVPS"}, {"x", "Riseon.Governance-Hermes-Plugin"}} {
-		if _, _, err := app.token(context.Background(), repo[0], repo[1]); err == nil || !strings.Contains(err.Error(), "denylist") {
-			t.Fatalf("%v: %v", repo, err)
-		}
-	}
-	if h.github.hits() != hitsBefore {
-		t.Fatalf("token source reached GitHub for a denied repository")
-	}
-}
-
-func TestMigrationGitSuffixCaseCannotBypassRepositoryPolicy(t *testing.T) {
-	for _, source := range []string{"https://github.com/acme/widget.git", "https://github.com/acme/widget.GIT"} {
-		_, repo, ok := splitMigrationRepo(migrationCloneRE, source, true)
-		if !ok || repo != "widget" {
-			t.Fatal("Git suffix was not normalized consistently")
-		}
-	}
-	if _, _, ok := splitMigrationRepo(migrationSlugRE, "acme/widget.GIT", false); ok {
-		t.Fatal("repository slug accepted a Git suffix that bootstrap rejects")
-	}
-}
-
-func TestGitHubAppOnlyMintsForRepositoriesOfTheLiveInstallation(t *testing.T) {
-	h := newImportHarness(t, noopUpstream, migrationEnv(), "203.0.113.7", nil)
-	var az *authzError
-	if _, _, err := h.app.token(context.Background(), "acme", "other-repo"); !errors.As(err, &az) || az.global {
-		t.Fatalf("repository outside the installation: %v", err)
-	}
-	if _, _, err := h.app.token(context.Background(), "evil", "widget"); !errors.As(err, &az) || !strings.Contains(err.Error(), "owner") {
-		t.Fatalf("foreign owner: %v", err)
-	}
-	if h.github.contentsCount() != 0 {
-		t.Fatal("GitHub was asked for a contents token outside the installation")
-	}
-	// Owner and repository case is not significant for GitHub identity.
-	if tok, _, err := h.app.token(context.Background(), "ACME", "Widget"); err != nil || tok == "" {
-		t.Fatalf("case-insensitive identity: %v", err)
-	}
-}
-
-func TestGitHubAppClientUsesSSRFCheckedDialerEvenOnTailnetRoutes(t *testing.T) {
+func TestGitHubAppClientUsesPublicOnlyDialer(t *testing.T) {
 	for _, ip := range []string{"127.0.0.1", "10.0.0.5", "192.168.1.5", "169.254.169.254", "100.64.1.2", "::1"} {
 		t.Run(ip, func(t *testing.T) {
-			h := newImportHarness(t, noopUpstream, migrationEnv(), "100.64.9.9", func(r *Route) { r.Tailnet = true })
-			h.githubIP = ip
-			rec := h.importRepo("acme", "widget")
-			if rec.Code != http.StatusBadGateway || h.github.hits() != 0 || h.forgejo.count() != 0 {
-				t.Fatalf("status %d, github %d, forgejo %d", rec.Code, h.github.hits(), h.forgejo.count())
-			}
-			if !strings.Contains(h.audit.String(), "blocked address") {
-				t.Fatalf("audit %s", h.audit)
+			h := newGitHubAppHarness(t)
+			h.lookupIP = ip
+			tok, err := h.token("acme", "widget")
+			if tok != "" || err == nil || !strings.Contains(err.Error(), "blocked address") || h.github.hits() != 0 {
+				t.Fatalf("invalid result from public-only client: %v", err)
 			}
 		})
 	}
-	// The Tailnet Forgejo upstream stays reachable on the opted-in route while GitHub does not widen.
-	h := newImportHarness(t, noopUpstream, migrationEnv(), "100.64.9.9", func(r *Route) { r.Tailnet = true })
-	if rec := h.importRepo("acme", "widget"); rec.Code != http.StatusOK {
-		t.Fatalf("tailnet Forgejo with public GitHub: %d %s", rec.Code, rec.Body)
-	}
+	newGitHubAppHarness(t).mustToken(t, "acme", "widget")
 }
 
-func TestMigrationHasNoPersonalAccessTokenFallback(t *testing.T) {
-	// A leftover PAT in the environment neither enables the route nor ever reaches Forgejo.
-	env := map[string]string{"AITOWN_IMPORT_GITHUB_TOKEN": "github_pat_legacy_0123456789", "FORGEJO_UP": "https://forgejo.example.com"}
-	cfg := &Config{Routes: []Route{migrationRoute()}}
-	if err := cfg.Resolve(func(k string) string { return env[k] }); err != nil || cfg.Routes[0].Enabled() {
-		t.Fatalf("a PAT alone enabled the route: %v", err)
+func TestGitHubAppDoesNotUsePATFallback(t *testing.T) {
+	t.Setenv("AITOWN_IMPORT_GITHUB_TOKEN", "fixture-legacy-pat")
+	if app, err := newGitHubApp(testAppID, testInstallationID, ""); app != nil || err == nil {
+		t.Fatal("legacy PAT bypassed the App key requirement")
 	}
-	full := migrationEnv()
-	full["AITOWN_IMPORT_GITHUB_TOKEN"] = "github_pat_legacy_0123456789"
-	h := newImportHarness(t, noopUpstream, full, "203.0.113.7", nil)
-	if rec := h.importRepo("acme", "widget"); rec.Code != http.StatusOK {
-		t.Fatalf("status %d", rec.Code)
+	h := newGitHubAppHarness(t)
+	if tok := h.mustToken(t, "acme", "widget"); tok != h.github.mintsOf("contents")[0].Token || tok == "fixture-legacy-pat" {
+		t.Fatal("caller did not receive the repository-scoped installation token")
 	}
-	if tok := h.lastToken(); tok == "github_pat_legacy_0123456789" || tok != h.github.mintsOf("contents")[0].Token {
-		t.Fatalf("clone password %q is not the minted installation token", tok)
-	}
-	// And with the GitHub App failing, there is no silent downgrade to the PAT.
-	h2 := newImportHarness(t, noopUpstream, full, "203.0.113.7", nil)
-	h2.github.status = http.StatusInternalServerError
-	if rec := h2.importRepo("acme", "widget"); rec.Code != http.StatusBadGateway || h2.forgejo.count() != 0 {
-		t.Fatalf("PAT fallback happened: %d", rec.Code)
-	}
-}
-
-func TestMigrationRouteVendsNoTokensToCallers(t *testing.T) {
-	h := newImportHarness(t, noopUpstream, migrationEnv(), "203.0.113.7", nil)
-	for _, tc := range []struct{ method, target string }{
-		{http.MethodPost, "/forgejo-import/app/installations/" + testInstallationID + "/access_tokens"},
-		{http.MethodPost, "/forgejo-import/installation/token"},
-		{http.MethodGet, "/forgejo-import/installation/repositories"},
-		{http.MethodGet, "/forgejo-import/app"},
-		{http.MethodPost, "/forgejo-import/token"},
-		{http.MethodGet, "/forgejo-import/healthz"},
-	} {
-		rec := serve(h.gw, tc.method, tc.target, strings.NewReader(`{"repositories":["widget"]}`), jsonHdr)
-		if rec.Code < 400 || strings.Contains(rec.Body.String(), "ghs_") {
-			t.Fatalf("%s %s: %d %s", tc.method, tc.target, rec.Code, rec.Body)
-		}
-	}
-	rec := serve(h.gw, http.MethodGet, "/healthz", nil, nil)
-	if strings.Contains(rec.Body.String(), "ghs_") || strings.Contains(rec.Body.String(), testKeyB64()) {
-		t.Fatalf("healthz leaks: %s", rec.Body)
-	}
-	if h.github.hits() != 0 || h.forgejo.count() != 0 {
-		t.Fatal("non-import requests reached an upstream")
-	}
-	// Only the import response reaches the caller, and it holds no GitHub token.
-	rec = h.importRepo("acme", "widget")
-	if rec.Code != http.StatusOK {
-		t.Fatalf("import response: %d %s", rec.Code, rec.Body)
-	}
-	for _, tok := range h.github.issuedTokens() {
-		if strings.Contains(rec.Body.String(), tok) {
-			t.Fatalf("import response holds a GitHub token: %s", rec.Body)
-		}
+	h = newGitHubAppHarness(t)
+	h.github.status = http.StatusInternalServerError
+	if tok, err := h.token("acme", "widget"); tok != "" || err == nil {
+		t.Fatal("failed App authorization fell back to a credential")
 	}
 }

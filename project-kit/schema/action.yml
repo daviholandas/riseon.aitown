@@ -1,0 +1,26 @@
+name: Validate Factory project
+description: Check the root project contract and return the declared delivery mode
+outputs:
+  delivery:
+    description: Validated delivery mode
+    value: ${{ steps.contract.outputs.delivery }}
+  images:
+    description: Validated JSON matrix entries for compose delivery
+    value: ${{ steps.contract.outputs.images }}
+  integration:
+    description: Whether the project declares tasks.verify:integration
+    value: ${{ steps.contract.outputs.integration }}
+runs:
+  using: composite
+  steps:
+    - uses: astral-sh/setup-uv@11f9893b081a58869d3b5fccaea48c9e9e46f990 # v8.3.2
+      with:
+        version: "0.14.0"
+        enable-cache: false
+    - id: contract
+      shell: bash
+      working-directory: ${{ github.workspace }}
+      run: |
+        contract="$(uv run --no-config --no-project --python 3.14.11 --script "$GITHUB_ACTION_PATH/validate.py" --json .)"
+        jq -r 'to_entries[] | "\(.key)=\(.value | if type == "string" then . else tojson end)"' \
+          <<< "$contract" >> "$GITHUB_OUTPUT"

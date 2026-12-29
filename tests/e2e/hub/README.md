@@ -4,7 +4,7 @@ Drive the **real** Hub sandbox path: `sandbox-broker` and `sandbox-egress-proxy`
 gVisor (`runsc`). Unit tests use fakes; these do not.
 
 ```bash
-make e2e-hub          # builds images, starts the stack, syncs Go into /toolchains, runs both suites, tears down
+make e2e-hub          # builds images, starts the stack, syncs Go into /toolchains, runs the suite, tears down
 E2E_KEEP=1 make e2e-hub   # keep the stack for debugging; E2E_DOWN=1 tests/e2e/hub/run.sh removes it
 ```
 
@@ -13,12 +13,11 @@ and never touches the daemon), Go (or mise) and outbound internet.
 
 How it runs (`run.sh`, `hub/compose.e2e.yaml`): everything lives in the `aitown-e2e` compose project with its own
 containers, network and volumes. The `e2e-runner` container mirrors Hermes: uid 1000, the broker socket group, no
-network, no docker socket. It runs `hub.test` (Go, build tag `e2e`, stdlib only) and `test_provider_e2e.py`
-(the real `factory/sandbox` provider, Hermes base classes stubbed).
+network, no docker socket. It runs `hub.test` (Go, build tag `e2e`, stdlib only).
 
 | Scenario | Where |
 | --- | --- |
-| exec > 90 s succeeds (regression: 60 s death) | `TestLongExecSucceedsPast90Seconds`, `test_exec_past_the_old_60s_client_timeout` |
+| exec > 90 s succeeds (regression: 60 s death) | `TestLongExecSucceedsPast90Seconds` |
 | timeout kills the process tree (TERM, and KILL after the grace) | `TestExecTimeoutKillsProcessTree` |
 | per-task workspace isolation | `TestWorkspaceIsolationBetweenTasks` |
 | `/toolchains` read-only, `/cache` isolated task disk directory with capacity above 1 GiB | `TestToolchainsReadOnlyAndCachePrivate` |
@@ -26,4 +25,4 @@ network, no docker socket. It runs `hub.test` (Go, build tag `e2e`, stdlib only)
 | egress allowlist, metadata IP, RFC1918, no bypass | `TestEgressThroughProxy` |
 | non-managed containers answer 404 | `TestNonManagedContainersAreInvisible` |
 | 5 parallel creates, `MaxConcurrent=3` | `TestConcurrencyLimitYieldsExactlyThree` |
-| Hub secrets rejected, role token delivered | `TestExecEnvRejectsHubSecrets`, `ProviderE2E` |
+| Hub secrets rejected | `TestExecEnvRejectsHubSecrets` |

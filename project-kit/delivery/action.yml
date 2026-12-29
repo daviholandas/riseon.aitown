@@ -1,0 +1,29 @@
+name: Collect Factory image digests
+description: Validate and combine per-image delivery artifacts
+inputs:
+  images:
+    description: Validated compose image matrix
+    required: true
+  artifacts:
+    description: Path to downloaded per-image artifacts
+    required: true
+outputs:
+  image:
+    description: Single signed GHCR reference for one-image delivery
+    value: ${{ steps.collect.outputs.image }}
+  images:
+    description: JSON map of image names to signed GHCR references
+    value: ${{ steps.collect.outputs.images }}
+runs:
+  using: composite
+  steps:
+    - id: collect
+      shell: bash
+      env:
+        IMAGES: ${{ inputs.images }}
+        ARTIFACTS: ${{ inputs.artifacts }}
+      run: |
+        images="$(python3 "$GITHUB_ACTION_PATH/collect.py" "$ARTIFACTS" \
+          "$GITHUB_REPOSITORY" "$IMAGES" "$RUNNER_TEMP/images.json")"
+        printf 'images=%s\n' "$images" >> "$GITHUB_OUTPUT"
+        printf 'image=%s\n' "$(jq -r 'if length == 1 then .[] else "" end' <<< "$images")" >> "$GITHUB_OUTPUT"

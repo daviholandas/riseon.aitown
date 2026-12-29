@@ -38,7 +38,7 @@ func Watch(ctx context.Context, client *sshx.Client, target string, interval tim
 		interval = 5 * time.Second
 	}
 	emit := func() {
-		rep := Doctor(ctx, client, target)
+		rep := Smoke(ctx, client, target)
 		if onTick != nil {
 			onTick(rep)
 			return

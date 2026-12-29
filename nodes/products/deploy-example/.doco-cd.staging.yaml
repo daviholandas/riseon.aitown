@@ -1,0 +1,15 @@
+# Stacks of the staging environment. One document per application; `name` must be unique on the node.
+name: staging-hello
+working_dir: staging/hello
+reference: main
+# Never retry a failed revision automatically: the rollback guard restores the last good release.
+retry:
+  limit: 0
+reconciliation: false
+---
+name: staging-orders
+working_dir: staging/orders
+reference: main
+retry:
+  limit: 0
+reconciliation: false

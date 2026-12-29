@@ -22,11 +22,7 @@ func TestApplyStreamsWithoutWritingAgeKeyToVPS(t *testing.T) {
 		t.Fatal(err)
 	}
 	hubFile := filepath.Join(secDir, "hub-core.sops.yaml")
-	spokeFile := filepath.Join(secDir, "spoke-cloudflare.sops.yaml")
 	if err := os.WriteFile(hubFile, []byte("sops-encrypted-hub"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(spokeFile, []byte("sops-encrypted-spoke"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -37,7 +33,8 @@ func TestApplyStreamsWithoutWritingAgeKeyToVPS(t *testing.T) {
 		if strings.HasSuffix(args[1], "hub-core.sops.yaml") {
 			return "HEADSCALE_KEY=secret\n", "", nil
 		}
-		return "apiVersion: v1\nkind: Secret\nmetadata:\n  name: cloudflare-api-token\n", "", nil
+		t.Fatalf("unexpected secret profile %s", filepath.Base(args[1]))
+		return "", "", nil
 	}
 
 	var streamed []string
@@ -48,14 +45,14 @@ func TestApplyStreamsWithoutWritingAgeKeyToVPS(t *testing.T) {
 		return "", "", nil
 	}
 
-	results, err := Apply(context.Background(), sopsStub, client, "all", repoDir, false)
+	results, err := Apply(context.Background(), sopsStub, client, "hub", repoDir, false)
 	if err != nil {
 		t.Fatalf("Apply failed: %v", err)
 	}
-	if len(streamed) != 2 {
-		t.Fatalf("expected 2 SSH secret streams, got %d (%v)", len(streamed), streamed)
+	if len(streamed) != 1 {
+		t.Fatalf("expected 1 SSH secret stream, got %d (%v)", len(streamed), streamed)
 	}
-	if !strings.Contains(streamed[0], "/opt/aitown/hub/.env") || !strings.Contains(streamed[1], "kubectl apply -f -") {
+	if !strings.Contains(streamed[0], "/opt/aitown/hub/.env") {
 		t.Fatalf("unexpected streamed commands: %v", streamed)
 	}
 	applied := 0
@@ -64,8 +61,8 @@ func TestApplyStreamsWithoutWritingAgeKeyToVPS(t *testing.T) {
 			applied++
 		}
 	}
-	if applied != 2 {
-		t.Fatalf("expected 2 applied profiles, got %+v", results)
+	if applied != 1 {
+		t.Fatalf("expected 1 applied profile, got %+v", results)
 	}
 }
 
@@ -87,7 +84,7 @@ type: Opaque
 stringData:
   DOMAIN: demo.invalid
   HUB_PUBLIC_IP: 203.0.113.10
-  KOMODO_PASSKEY: secret$with#chars
+  TEST_SPECIAL_VALUE: secret$with#chars
 `
 	sopsStub := func(_ context.Context, _ string, _ []string, _ io.Reader) (string, string, error) {
 		return yamlPayload, "", nil
@@ -107,7 +104,7 @@ stringData:
 	if len(results) == 0 || results[0].Status != "applied" {
 		t.Fatalf("unexpected results: %+v", results)
 	}
-	expected := "DOMAIN=demo.invalid\nHUB_PUBLIC_IP=203.0.113.10\nKOMODO_PASSKEY='secret$with#chars'\n"
+	expected := "DOMAIN=demo.invalid\nHUB_PUBLIC_IP=203.0.113.10\nTEST_SPECIAL_VALUE='secret$with#chars'\n"
 	if streamed != expected {
 		t.Fatalf("expected dotenv output:\n%s\ngot:\n%s", expected, streamed)
 	}
@@ -148,37 +145,6 @@ func TestHubSecretsLandInTheComposeProjectDir(t *testing.T) {
 	}
 }
 
-// Argo CD only reads a repository Secret that carries its label, and argocd-repo-server may reach Git hosts on 443
-// only (spoke/policies/network-policies.yaml), so the overlay credential must be an HTTPS one.
-func TestArgoCDRepoExampleIsAnHTTPSRepositorySecret(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join("..", "..", "secrets", "examples", "spoke-argocd-repo.example.yaml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var doc struct {
-		Metadata struct {
-			Labels map[string]string `yaml:"labels"`
-		} `yaml:"metadata"`
-		StringData map[string]string `yaml:"stringData"`
-	}
-	if err := yaml.Unmarshal(raw, &doc); err != nil {
-		t.Fatal(err)
-	}
-	if doc.Metadata.Labels["argocd.argoproj.io/secret-type"] != "repository" {
-		t.Error("missing label argocd.argoproj.io/secret-type: repository")
-	}
-	for _, k := range []string{"type", "url", "username", "password"} {
-		if doc.StringData[k] == "" {
-			t.Errorf("stringData.%s is empty", k)
-		}
-	}
-	if !strings.HasPrefix(doc.StringData["url"], "https://") {
-		t.Errorf("url %q must be HTTPS", doc.StringData["url"])
-	}
-}
-
-// `secrets apply` replaces hub/.env with the hub-core profile, so its template must carry every variable
-// hub/compose.yaml interpolates, except the two `aitown setup --role hub` writes from the host.
 func TestHubCoreExampleCoversComposeVariables(t *testing.T) {
 	root := filepath.Join("..", "..")
 	compose, err := os.ReadFile(filepath.Join(root, "hub", "compose.yaml"))
@@ -208,16 +174,9 @@ func TestHubCoreExampleCoversComposeVariables(t *testing.T) {
 func TestDayTwoProfilesHaveExamples(t *testing.T) {
 	root := filepath.Join("..", "..")
 	want := map[string]struct{ dest, example string }{
-		"hub-monitoring":         {"/opt/aitown/hub/monitoring/.env", "hub-monitoring.example.yaml"},
 		"hub-backup":             {"/opt/aitown/hub/backup/.env", "hub-backup.example.yaml"},
-		"hub-housekeeper":        {"/opt/aitown/hub/housekeeper/.env", "hub-housekeeper.example.yaml"},
 		"hub-credential-gateway": {"/opt/aitown/hub/credential-gateway/.env", "hub-credential-gateway.example.yaml"},
 		"hub-hermes-env":         {"/opt/aitown/hub/hermes/.env", "hermes-runtime.example.yaml"},
-		"spoke-alertmanager":     {"monitoring/alertmanager-config", "spoke-alertmanager.example.yaml"},
-		"spoke-vmauth":           {"monitoring/vmauth-ingest-config", "spoke-vmauth.example.yaml"},
-		"spoke-backup-forge":     {"forge/backup-restic", "spoke-backup-forge.example.yaml"},
-		"spoke-backup-ci":        {"ci/backup-restic", "spoke-backup-ci.example.yaml"},
-		"spoke-argocd-repo":      {"argocd/aitown-gitops-repo", "spoke-argocd-repo.example.yaml"},
 	}
 	for name, w := range want {
 		prof, err := FindProfile(root, name)
@@ -310,8 +269,8 @@ func TestCredentialGatewayProfileDerivesHermesPlaceholdersOnly(t *testing.T) {
 }
 
 func TestCredentialGatewayProfileRejectsUnroutedKeys(t *testing.T) {
-	_, err := HermesGatewayEnv("apiVersion: v1\nkind: Secret\nstringData:\n  ANTHROPIC_API_KEY: x\n  AITOWN_FORGEJO_ENGINEER_TOKEN: y\n")
-	if err == nil || !strings.Contains(err.Error(), "AITOWN_FORGEJO_ENGINEER_TOKEN") {
+	_, err := HermesGatewayEnv("apiVersion: v1\nkind: Secret\nstringData:\n  ANTHROPIC_API_KEY: x\n  UNROUTED_TOKEN: y\n")
+	if err == nil || !strings.Contains(err.Error(), "UNROUTED_TOKEN") {
 		t.Fatalf("expected rejection of an unrouted key, got %v", err)
 	}
 }
@@ -339,21 +298,6 @@ func TestMiniMaxZaiAndKiloCodeGatewayBindings(t *testing.T) {
 	}
 }
 
-// migrationEnvNames collects every string leaf of a route's migration policy, however it is nested.
-func migrationEnvNames(node any) []string {
-	switch v := node.(type) {
-	case string:
-		return []string{v}
-	case map[string]any:
-		var out []string
-		for _, child := range v {
-			out = append(out, migrationEnvNames(child)...)
-		}
-		return out
-	}
-	return nil
-}
-
 func TestGatewayBindingsMatchRoutesFile(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("..", "..", "hub", "credential-gateway", "routes.yaml"))
 	if err != nil {
@@ -361,10 +305,9 @@ func TestGatewayBindingsMatchRoutesFile(t *testing.T) {
 	}
 	var doc struct {
 		Routes []struct {
-			Name          string         `yaml:"name"`
-			CredentialEnv string         `yaml:"credential_env"`
-			Hosts         []string       `yaml:"hosts"`
-			Migration     map[string]any `yaml:"migration"`
+			Name          string   `yaml:"name"`
+			CredentialEnv string   `yaml:"credential_env"`
+			Hosts         []string `yaml:"hosts"`
 		} `yaml:"routes"`
 	}
 	if err := yaml.Unmarshal(raw, &doc); err != nil {
@@ -374,20 +317,12 @@ func TestGatewayBindingsMatchRoutesFile(t *testing.T) {
 	aliases := map[string][]string{}
 	for _, r := range doc.Routes {
 		routed[r.CredentialEnv] = r.Name
-		for _, env := range migrationEnvNames(r.Migration) { // every env named by the migration policy belongs to this route
-			routed[env] = r.Name
-		}
 		aliases[r.Name] = r.Hosts
 	}
-	bindings := map[string][]envPair{}
-	for _, m := range []map[string][]envPair{gatewayBindings, observerBindings, importBindings, woodpeckerActivateBindings} {
-		for k, v := range m {
-			bindings[k] = v
-		}
-	}
-	for _, name := range sortedKeys(gatewayBindings, observerBindings, importBindings, woodpeckerActivateBindings) {
+	bindings := gatewayBindings
+	for _, name := range GatewayCredentialNames() {
 		if bindings[name] == nil {
-			continue // gateway-only input (the observer CA)
+			continue // gateway-only input (the metrics upstream URL)
 		}
 		route, ok := routed[name]
 		if !ok {
@@ -458,15 +393,15 @@ func TestEncryptFilePassesFilenameOverride(t *testing.T) {
 }
 
 func TestEncryptFileRealSopsMatchesCreationRuleFromTempSource(t *testing.T) {
-	if _, err := exec.LookPath("sops"); err != nil {
-		t.Skip("sops unavailable")
-	}
-	if _, err := exec.LookPath("age-keygen"); err != nil {
-		t.Skip("age-keygen unavailable")
+	// Resolve the tools before changing into the independent SOPS configuration directory.
+	sops := resolveSecretTestTool(t, "sops")
+	ageKeygen := resolveSecretTestTool(t, "age-keygen")
+	runner := func(ctx context.Context, _ string, args []string, stdin io.Reader) (string, string, error) {
+		return defaultRunner(ctx, sops, args, stdin)
 	}
 	keyDir := t.TempDir()
 	keyFile := filepath.Join(keyDir, "keys.txt")
-	if out, err := exec.Command("age-keygen", "-o", keyFile).CombinedOutput(); err != nil {
+	if out, err := exec.Command(ageKeygen, "-o", keyFile).CombinedOutput(); err != nil {
 		t.Fatalf("age-keygen failed: %v (%s)", err, string(out))
 	}
 	rawKey, err := os.ReadFile(keyFile)
@@ -480,7 +415,7 @@ func TestEncryptFileRealSopsMatchesCreationRuleFromTempSource(t *testing.T) {
 		}
 	}
 	if !strings.HasPrefix(rec, "age1") {
-		t.Fatalf("missing age public key in %q", string(rawKey))
+		t.Fatalf("missing age public key")
 	}
 	t.Setenv("SOPS_AGE_KEY_FILE", keyFile)
 
@@ -504,7 +439,7 @@ func TestEncryptFileRealSopsMatchesCreationRuleFromTempSource(t *testing.T) {
 		Name:     "hub-core",
 		FilePath: filepath.Join(repo, "secrets", "hub-core.sops.yaml"),
 	}
-	if err := EncryptFile(context.Background(), nil, prof, src, rec); err != nil {
+	if err := EncryptFile(context.Background(), runner, prof, src, rec); err != nil {
 		t.Fatalf("real sops EncryptFile failed from outside-repo source: %v", err)
 	}
 	encRaw, err := os.ReadFile(prof.FilePath)
@@ -514,123 +449,12 @@ func TestEncryptFileRealSopsMatchesCreationRuleFromTempSource(t *testing.T) {
 	if !strings.Contains(string(encRaw), "ENC[AES256_GCM,") || strings.Contains(string(encRaw), "100.64.0.1") {
 		t.Fatalf("expected encrypted payload in %s, got:\n%s", prof.FilePath, string(encRaw))
 	}
-	plain, err := Decrypt(context.Background(), nil, prof.FilePath)
+	plain, err := Decrypt(context.Background(), runner, prof.FilePath)
 	if err != nil {
 		t.Fatalf("real sops Decrypt failed: %v", err)
 	}
 	if !strings.Contains(plain, "100.64.0.1") {
 		t.Fatalf("decrypted profile missing HUB_TAILNET_IP 100.64.0.1:\n%s", plain)
-	}
-}
-
-func TestApplyBatchesMultipleSpokeProfilesIntoSingleSSHCall(t *testing.T) {
-	repoDir := t.TempDir()
-	secDir := filepath.Join(repoDir, "secrets")
-	if err := os.MkdirAll(secDir, 0o750); err != nil {
-		t.Fatal(err)
-	}
-	files := []string{"spoke-cloudflare.sops.yaml", "spoke-forgejo.sops.yaml", "spoke-backup-ci.sops.yaml"}
-	for _, f := range files {
-		if err := os.WriteFile(filepath.Join(secDir, f), []byte("encrypted"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	manifests := map[string]string{
-		"spoke-cloudflare.sops.yaml": "---\r\napiVersion: v1\r\nkind: Secret\r\nmetadata:\r\n  name: cloudflare-api-token\r\n  namespace: cert-manager\r\nstringData:\r\n  api-token: tok\r\n",
-		"spoke-forgejo.sops.yaml":    "apiVersion: v1\nkind: Secret\nmetadata:\n  name: forgejo-admin\n  namespace: forge\nstringData:\n  username: admin\n\n---\n",
-		"spoke-backup-ci.sops.yaml":  "apiVersion: v1\nkind: Secret\nmetadata:\n  name: backup-restic\n  namespace: ci\nstringData:\n  RESTIC_PASSWORD: pw\n",
-	}
-	sopsStub := func(_ context.Context, name string, args []string, _ io.Reader) (string, string, error) {
-		if name != "sops" || len(args) < 2 || args[0] != "-d" {
-			t.Fatalf("unexpected sops call: %s %v", name, args)
-		}
-		base := filepath.Base(args[1])
-		body, ok := manifests[base]
-		if !ok {
-			t.Fatalf("unexpected secret file %s", base)
-		}
-		return body, "", nil
-	}
-
-	var calls int
-	var streamed string
-	var remoteCmd string
-	client := sshx.NewClient(config.ExampleConfig())
-	client.RunCmd = func(_ context.Context, _ string, args []string, stdin io.Reader) (string, string, error) {
-		calls++
-		b, err := io.ReadAll(stdin)
-		if err != nil {
-			t.Fatal(err)
-		}
-		streamed = string(b)
-		remoteCmd = args[len(args)-1]
-		return "", "", nil
-	}
-
-	results, err := Apply(context.Background(), sopsStub, client, "spoke", repoDir, false)
-	if err != nil {
-		t.Fatalf("Apply failed: %v", err)
-	}
-	if calls != 1 {
-		t.Fatalf("expected 1 batched SSH call, got %d", calls)
-	}
-	if remoteCmd != "sudo k3s kubectl apply -f -" {
-		t.Fatalf("unexpected remote command %q", remoteCmd)
-	}
-
-	type k8sDoc struct {
-		Kind     string `yaml:"kind"`
-		Metadata struct {
-			Name      string `yaml:"name"`
-			Namespace string `yaml:"namespace"`
-		} `yaml:"metadata"`
-	}
-	var docs []k8sDoc
-	dec := yaml.NewDecoder(strings.NewReader(streamed))
-	for {
-		var doc k8sDoc
-		err := dec.Decode(&doc)
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			t.Fatalf("decode batched YAML: %v\npayload:\n%s", err, streamed)
-		}
-		docs = append(docs, doc)
-	}
-	if len(docs) != 3 {
-		t.Fatalf("expected 3 YAML documents, got %d:\n%s", len(docs), streamed)
-	}
-	wantNames := map[string]bool{"cloudflare-api-token": false, "forgejo-admin": false, "backup-restic": false}
-	for _, d := range docs {
-		if d.Kind != "Secret" {
-			t.Fatalf("unexpected Kind %q", d.Kind)
-		}
-		if _, ok := wantNames[d.Metadata.Name]; !ok {
-			t.Fatalf("unexpected Secret name %q", d.Metadata.Name)
-		}
-		wantNames[d.Metadata.Name] = true
-	}
-	for name, seen := range wantNames {
-		if !seen {
-			t.Fatalf("missing Secret %q in batched YAML", name)
-		}
-	}
-
-	wantProfiles := map[string]bool{"spoke-cloudflare": false, "spoke-forgejo": false, "spoke-backup-ci": false}
-	for _, r := range results {
-		if _, ok := wantProfiles[r.Profile]; ok {
-			if r.Status != "applied" {
-				t.Fatalf("profile %s status = %q, want applied", r.Profile, r.Status)
-			}
-			wantProfiles[r.Profile] = true
-		}
-	}
-	for prof, applied := range wantProfiles {
-		if !applied {
-			t.Fatalf("missing applied result for %s: %+v", prof, results)
-		}
 	}
 }
 
@@ -733,5 +557,40 @@ func TestApplyHubCorePreservesHostGIDsWhileOtherProfilesStayPlain(t *testing.T) 
 	want2 := "DOMAIN=demo.invalid\nDOCKER_GID=998\nBROKER_SOCKET_GID=10001\n"
 	if string(got2) != want2 {
 		t.Fatalf("fresh .env default mismatch:\ngot:\n%s\nwant:\n%s", got2, want2)
+	}
+}
+
+// resolveSecretTestTool turns a mise shim into its executable while the test still has the repository tool config.
+func resolveSecretTestTool(t *testing.T, name string) string {
+	t.Helper()
+	path, err := exec.LookPath(name)
+	if err != nil {
+		t.Fatalf("%s is required for the SOPS round trip: %v", name, err)
+	}
+	if filepath.Base(filepath.Dir(path)) != "shims" {
+		return path
+	}
+	out, err := exec.Command("mise", "which", name).Output()
+	resolved := strings.TrimSpace(string(out))
+	if err != nil || !filepath.IsAbs(resolved) {
+		t.Fatalf("resolve mise executable for %s: %v", name, err)
+	}
+	return resolved
+}
+
+func TestHermesGatewayEnvKeepsMetricsSecretsInTheGateway(t *testing.T) {
+	const token = "secret-read-token"
+	const upstream = "https://metrics.internal.example.com"
+	env, err := HermesGatewayEnv("stringData:\n  AITOWN_VM_READ_TOKEN: " + token + "\n  AITOWN_VICTORIAMETRICS_UPSTREAM: " + upstream + "\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(env, "AITOWN_VICTORIAMETRICS_URL="+CredentialGatewayURL+"/victoriametrics") {
+		t.Fatal("Hermes lacks its gateway metrics endpoint")
+	}
+	for _, secret := range []string{token, upstream, "_TOKEN="} {
+		if strings.Contains(env, secret) {
+			t.Fatal("Hermes env exposes gateway-only metrics configuration")
+		}
 	}
 }

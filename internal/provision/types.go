@@ -1,4 +1,4 @@
-// Package provision implements preflight checks, SHA-256 plan-gated Hub/Spoke setup, and workstation orchestration.
+// Package provision implements preflight checks, SHA-256 plan-gated Hub setup, and workstation orchestration.
 package provision
 
 import (
@@ -24,7 +24,7 @@ type PreflightReport struct {
 // PlanStep describes one planned convergence action.
 type PlanStep struct {
 	ID          string `json:"id"`
-	Target      string `json:"target"` // workstation | hub | spoke
+	Target      string `json:"target"` // workstation | hub | products
 	Description string `json:"description"`
 	Command     string `json:"command"`
 }
@@ -32,7 +32,7 @@ type PlanStep struct {
 // Plan represents a deterministic execution plan with an immutable SHA-256 approval hash.
 type Plan struct {
 	Inputs string     `json:"inputs_sha256,omitempty"`
-	Action string     `json:"action"` // setup-hub | setup-spoke | provision
+	Action string     `json:"action"` // setup-hub | setup-products | provision
 	Target string     `json:"target"`
 	Hash   string     `json:"hash"`
 	Steps  []PlanStep `json:"steps"`

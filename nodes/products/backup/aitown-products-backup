@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# Product data backup to an encrypted restic repository:
+#   * containers labelled `aitown.backup.dump: "<command>"`: the command runs INSIDE the container, stdout is saved
+#     (the only consistent way to back up a live database);
+#   * volumes labelled `aitown.backup: "true"`: copied as files (for uploads and other plain files).
+# Env: RESTIC_ENV_FILE, STAGING_DIR, TEXTFILE_DIR, STACK_PREFIX and RESTIC_DOCKER_ARGS (tests).
+set -euo pipefail
+umask 077
+
+RESTIC_IMAGE=docker.io/restic/restic:0.20.0@sha256:93999df80d4ac6cb148e82d2ef1fe6a81996f17ff535e772723538211b31555a
+RESTIC_ENV_FILE=${RESTIC_ENV_FILE:-/etc/aitown-products/restic.env}
+STAGING_DIR=${STAGING_DIR:-/var/lib/aitown/backup-staging}
+TEXTFILE_DIR=${TEXTFILE_DIR:-/var/lib/aitown/textfile}
+STACK_PREFIX=${STACK_PREFIX:-}
+read -ra EXTRA <<<"${RESTIC_DOCKER_ARGS:-}"
+
+# shellcheck disable=SC2329 # called from the EXIT trap
+metric() { # 1 success, 0 failure
+  mkdir -p "$TEXTFILE_DIR"
+  local tmp
+  tmp=$(mktemp "$TEXTFILE_DIR/.backup.XXXXXX")
+  {
+    echo "aitown_backup_last_run_timestamp_seconds{backup=\"products\"} $(date +%s)"
+    echo "aitown_backup_last_run_success{backup=\"products\"} $1"
+  } >"$tmp"
+  chmod 0644 "$tmp"
+  mv -f "$tmp" "$TEXTFILE_DIR/aitown_backup_products.prom"
+}
+# shellcheck disable=SC2329 # EXIT trap
+finish() {
+  local rc=$?
+  find "$STAGING_DIR" -mindepth 1 -delete 2>/dev/null || true
+  metric $((rc == 0 ? 1 : 0)) || true
+}
+
+mkdir -p "$STAGING_DIR/dumps"
+trap finish EXIT
+
+mounts=(-v "$STAGING_DIR/dumps:/backup/dumps:ro")
+failed=0
+for id in $(docker ps -q --filter label=aitown.backup.dump); do
+  project=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$id")
+  [[ $project == "$STACK_PREFIX"* ]] || continue
+  service=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.service"}}' "$id")
+  command=$(docker inspect -f '{{index .Config.Labels "aitown.backup.dump"}}' "$id")
+  # One broken app must not stop the backup of the others; the run still ends as failed.
+  if ! docker exec "$id" sh -c "$command" >"$STAGING_DIR/dumps/${project}_$service.dump"; then
+    echo "dump failed: $project/$service" >&2
+    rm -f "$STAGING_DIR/dumps/${project}_$service.dump"
+    failed=1
+  fi
+done
+for volume in $(docker volume ls -q --filter label=aitown.backup=true); do
+  [[ $volume == "$STACK_PREFIX"* ]] || continue
+  mounts+=(-v "$volume:/backup/volumes/$volume:ro")
+done
+
+restic() {
+  docker run --rm --env-file "$RESTIC_ENV_FILE" --hostname products-node --read-only \
+    --tmpfs /tmp --tmpfs /cache -e RESTIC_CACHE_DIR=/cache \
+    --cap-drop ALL --cap-add DAC_READ_SEARCH --security-opt no-new-privileges \
+    "${mounts[@]}" "${EXTRA[@]}" "$RESTIC_IMAGE" "$@"
+}
+
+rc=0
+restic cat config >/dev/null 2>&1 || rc=$?
+# 10 = repository does not exist. Any other failure (credentials, network) must not trigger `init`.
+if ((rc == 10)); then restic init; elif ((rc != 0)); then exit "$rc"; fi
+restic backup --tag products /backup
+restic forget --tag products --keep-daily 7 --keep-weekly 4 --keep-monthly 6 --prune
+restic check
+exit "$failed"

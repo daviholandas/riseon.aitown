@@ -1,11 +1,11 @@
-# Hardened non-root Hermes Agent + absorbed AI Town Factory governance image.
+# Hardened non-root Hermes Agent image.
 # Python 3.14 is the interpreter Hermes Agent targets (requires-python >=3.11,<3.15; its core
-# dependency set is gated on python_version >= 3.14) and is the version CI exercises for factory/.
+# dependency set is gated on python_version >= 3.14) and is the image runtime.
 # Every FROM is pinned by digest; Renovate updates tag + digest together.
 
 # hermes-agent release, pinned by the immutable commit its tag points to (tags are mutable). Renovate proposes new
 # release tags (HERMES_AGENT_VERSION only); `make hermes-lock` then re-pins HERMES_AGENT_COMMIT to the commit the tag
-# points to and regenerates requirements.txt, and the factory tests fail until both record the same release
+# points to and regenerates requirements.txt
 # (see docs/en/hub-stack.md).
 # renovate: datasource=git-tags depName=https://github.com/NousResearch/hermes-agent
 ARG HERMES_AGENT_VERSION=v1.1.1
@@ -235,10 +235,11 @@ RUN mkdir -p /etc/hermes && \
 
 RUN groupadd --gid 1000 aitown && \
     useradd --uid 1000 --gid 1000 --create-home --home-dir /home/aitown --shell /bin/bash aitown && \
-    mkdir -p /var/lib/aitown/hermes-home/memory /var/lib/aitown/hermes-home/claude /workspaces /opt/aitown/factory && \
+    mkdir -p /var/lib/aitown/hermes-home/memory /var/lib/aitown/hermes-home/claude /workspaces && \
     chown -R 1000:1000 /var/lib/aitown /workspaces /home/aitown
 
 COPY hub/images/hermes/entrypoint.sh /usr/local/bin/aitown-hermes-entrypoint
+COPY hub/images/hermes/configure-runtime.py /usr/local/lib/aitown/configure-runtime.py
 RUN chmod 0755 /usr/local/bin/aitown-hermes-entrypoint
 
 USER 1000:1000

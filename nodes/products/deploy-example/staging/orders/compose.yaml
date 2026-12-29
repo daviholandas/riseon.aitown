@@ -1,0 +1,60 @@
+# orders (staging): a worker with a PostgreSQL database. Its networks are private to this app and environment.
+services:
+  worker:
+    image: docker.io/library/busybox:1.37.0-musl@sha256:ab3c17bffe320906cb217e1ef8d840a2c188a4a133b53216f6f10acb6360981d
+    restart: unless-stopped
+    user: "65534:65534"
+    command: ["sh", "-c", "while true; do date > /tmp/heartbeat; sleep 5; done"]
+    healthcheck:
+      test: ["CMD-SHELL", "test $$(($$(date +%s) - $$(date -r /tmp/heartbeat +%s))) -lt 30"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+    depends_on:
+      db:
+        condition: service_healthy
+    read_only: true
+    tmpfs: ["/tmp:mode=1777,size=16m"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 64m
+    cpus: 0.25
+    pids_limit: 64
+    networks: [data]
+
+  db:
+    image: docker.io/library/postgres:17-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
+    restart: unless-stopped
+    user: "70:70"
+    environment:
+      # POSTGRES_PASSWORD comes from the SOPS-encrypted .env next to this file.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?missing from .env}
+    volumes:
+      - db:/var/lib/postgresql/data
+    labels:
+      # Run by the backup job inside this container; the output is stored with the snapshot.
+      aitown.backup.dump: "pg_dumpall -U postgres"
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 20s
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /var/run/postgresql:mode=1777
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 384m
+    cpus: 0.5
+    pids_limit: 128
+    networks: [data]
+
+networks:
+  data:
+    internal: true
+
+volumes:
+  db:

@@ -74,7 +74,7 @@ compose up -d sandbox-egress-proxy sandbox-broker
 echo "==> syncing the minimal toolchain set (Go only) into the read-only /toolchains volume"
 compose --profile init run --rm sandbox-toolchains-init
 
-echo "==> running the Go and Python e2e suites as uid 1000 in the broker socket group"
+echo "==> running the Go e2e suite as uid 1000 in the broker socket group"
 status=0
 compose --profile e2e run --rm -T e2e-runner || status=$?
 if [[ "$status" -ne 0 ]]; then

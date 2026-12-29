@@ -16,7 +16,6 @@ func TestApplyDomainDerivesDependentFields(t *testing.T) {
 		"internal_domain":       "internal.town.example.org",
 		"headscale.url":         "https://headscale.town.example.org",
 		"headscale.base_domain": "internal.town.example.org",
-		"forge.url":             "https://forge.internal.town.example.org",
 	}
 	for key, value := range want {
 		if got, err := cfg.Get(key); err != nil || got != value {
@@ -34,11 +33,10 @@ func TestSetAndGetByDottedKey(t *testing.T) {
 	cfg := ExampleConfig()
 	for key, value := range map[string]string{
 		"hub.host":            "hub.internal.town.example.org",
-		"spoke.ssh_user":      "root",
+		"products.ssh_user":   "root",
 		"ssh.port":            "2222",
 		"dns.proxied":         "true",
 		"provider.hub_vps_id": "vps-1",
-		"ports.grafana":       "4001",
 	} {
 		if err := cfg.Set(key, " "+value+" "); err != nil {
 			t.Fatalf("Set(%s): %v", key, err)
@@ -70,8 +68,8 @@ func TestSetRejectsUnknownAndReadOnlyKeys(t *testing.T) {
 
 func TestKeysCoverEveryLeafExceptVersion(t *testing.T) {
 	keys := strings.Join(Keys(), " ")
-	for _, want := range []string{"domain", "hub.host", "hub.ssh_user", "hub.tailscale_ip", "spoke.host", "ssh.key_path",
-		"forge.org", "dns.zone_id", "provider.spoke_vps_id", "ports.komodo"} {
+	for _, want := range []string{"domain", "hub.host", "hub.ssh_user", "hub.tailscale_ip", "products.host", "ssh.key_path",
+		"dns.zone_id", "provider.products_vps_id", "ssh.port"} {
 		if !strings.Contains(" "+keys+" ", " "+want+" ") {
 			t.Fatalf("Keys() is missing %q: %s", want, keys)
 		}
@@ -103,14 +101,14 @@ func TestSetThenSavePersistsAndValidates(t *testing.T) {
 	}
 
 	// A value that breaks validation never reaches the file.
-	if err := again.Set("spoke.host", again.Hub.Host); err != nil {
+	if err := again.Set("products.host", again.Hub.Host); err != nil {
 		t.Fatal(err)
 	}
 	if err := Save(path, again); err == nil {
-		t.Fatal("Save must refuse hub and spoke with the same host")
+		t.Fatal("Save must refuse hub and products with the same host")
 	}
 	kept, err := Load(path)
-	if err != nil || kept.Spoke.Host == kept.Hub.Host {
-		t.Fatalf("the invalid edit must not be written: %+v err=%v", kept.Spoke, err)
+	if err != nil || kept.Products.Host == kept.Hub.Host {
+		t.Fatalf("the invalid edit must not be written: %+v err=%v", kept.Products, err)
 	}
 }

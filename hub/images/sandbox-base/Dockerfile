@@ -10,10 +10,8 @@ RUN go mod download && go mod verify
 RUN --network=none set -eu; \
     gh_version="$(go list -mod=readonly -m -f '{{.Version}}' github.com/cli/cli/v2)"; \
     gitleaks_version="$(go list -mod=readonly -m -f '{{.Version}}' github.com/zricethezav/gitleaks/v8)"; \
-    tea_version="$(go list -mod=readonly -m -f '{{.Version}}' gitea.dev/tea)"; \
     go build -mod=readonly -trimpath -ldflags "-s -w -X github.com/cli/cli/v2/internal/build.Version=${gh_version#v}" -o /out/gh github.com/cli/cli/v2/cmd/gh; \
-    go build -mod=readonly -trimpath -ldflags "-s -w -X github.com/zricethezav/gitleaks/v8/version.Version=${gitleaks_version#v}" -o /out/gitleaks github.com/zricethezav/gitleaks/v8; \
-    go build -mod=readonly -trimpath -ldflags "-s -w -X gitea.dev/tea/modules/version.Version=${tea_version#v}" -o /out/tea gitea.dev/tea
+    go build -mod=readonly -trimpath -ldflags "-s -w -X github.com/zricethezav/gitleaks/v8/version.Version=${gitleaks_version#v}" -o /out/gitleaks github.com/zricethezav/gitleaks/v8
 
 FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
 
@@ -53,10 +51,9 @@ RUN tmpdir="$(mktemp -d)"; \
     install -m 0755 "${tmpdir}/mise/mise/bin/mise" /usr/local/bin/mise
 
 COPY --from=cli-builder /out/gh /out/gitleaks /usr/local/bin/
-COPY --from=cli-builder /out/tea /usr/local/libexec/aitown/tea
 
 # Git HTTPS credential helper wired through /etc/gitconfig so git reads the per-exec role token directly
-# (AITOWN_FORGE_TOKEN for AITOWN_FORGEJO_URL; GITHUB_TOKEN for github.com) without storing anything on disk.
+# (GITHUB_TOKEN for github.com) without storing anything on disk.
 RUN cat <<'EOF' > /usr/local/bin/aitown-git-credential
 #!/usr/bin/env bash
 set -euo pipefail
@@ -71,51 +68,13 @@ while IFS='=' read -r k v; do
 done
 [[ "$proto" == "https" && -n "$host" ]] || exit 0
 host_lc="${host,,}"
-forge_host=""
-if [[ -n "${AITOWN_FORGEJO_URL:-}" ]]; then
-  forge_host="${AITOWN_FORGEJO_URL#*://}"
-  forge_host="${forge_host%%/*}"
-  forge_host="${forge_host,,}"
-fi
-if [[ -n "$forge_host" && "$host_lc" == "$forge_host" && -n "${AITOWN_FORGE_TOKEN:-}" ]]; then
-  printf 'username=x-access-token\npassword=%s\n' "$AITOWN_FORGE_TOKEN"
-elif [[ "$host_lc" == "github.com" && -n "${GITHUB_TOKEN:-}" ]]; then
+if [[ "$host_lc" == "github.com" && -n "${GITHUB_TOKEN:-}" ]]; then
   printf 'username=x-access-token\npassword=%s\n' "$GITHUB_TOKEN"
 fi
 EOF
 RUN chmod 0755 /usr/local/bin/aitown-git-credential && \
     printf '[credential]\n\thelper = /usr/local/bin/aitown-git-credential\n' > /etc/gitconfig && \
     chmod 0644 /etc/gitconfig
-
-# tea needs a login entry in config.yml for subcommands such as `tea pulls`; generate an ephemeral 0600 config from
-# the forwarded role token when none exists and remove it on exit so no token persists on disk.
-RUN cat <<'EOF' > /usr/local/bin/tea
-#!/usr/bin/env bash
-set -euo pipefail
-inst_url="${GITEA_INSTANCE_URL:-${AITOWN_FORGEJO_URL:-}}"
-inst_tok="${GITEA_TOKEN:-${AITOWN_FORGE_TOKEN:-}}"
-export GITEA_INSTANCE_URL="$inst_url"
-export GITEA_TOKEN="$inst_tok"
-cfg_base="${XDG_CONFIG_HOME:-${HOME:-/tmp}/.config}"
-tmpdir=""
-cleanup() { [[ -n "$tmpdir" ]] && rm -rf -- "$tmpdir"; }
-trap cleanup EXIT
-if [[ -n "$inst_url" && -n "$inst_tok" && ! -f "${cfg_base}/tea/config.yml" ]]; then
-  tmpdir="$(mktemp -d)"
-  mkdir -p "$tmpdir/tea"
-  chmod 0700 "$tmpdir" "$tmpdir/tea"
-  (
-    umask 077
-    printf 'logins:\n  - name: aitown\n    url: "%s"\n    token: "%s"\n    default: true\n' \
-      "${inst_url//\"/}" "${inst_tok//\"/}" > "$tmpdir/tea/config.yml"
-  )
-  export XDG_CONFIG_HOME="$tmpdir"
-fi
-rc=0
-/usr/local/libexec/aitown/tea "$@" || rc=$?
-exit "$rc"
-EOF
-RUN chmod 0755 /usr/local/bin/tea
 
 COPY hub/sandbox/mise.toml /etc/aitown/sandbox-mise.toml
 RUN chmod 0644 /etc/aitown/sandbox-mise.toml

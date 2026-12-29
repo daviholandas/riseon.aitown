@@ -24,8 +24,6 @@ jobs:
   # Re-run every gate at the tagged commit, independently of main and PR checks.
   validation:
     uses: ./.github/workflows/validate.yml
-  factory:
-    uses: ./.github/workflows/factory.yml
   e2e:
     uses: ./.github/workflows/e2e.yml
 
@@ -40,6 +38,7 @@ jobs:
       - uses: ./.github/actions/setup-go-mise
         with:
           cache: "false"
+          sops-test-tools: "true"
       - name: Verify before release
         env:
           CGO_ENABLED: "1" # Linux race detection requires cgo.
@@ -58,7 +57,7 @@ jobs:
           echo "linux_sha256=$(sha256sum "${RUNNER_TEMP}/repro-a" | cut -d' ' -f1)" >> "${GITHUB_OUTPUT}"
 
   release:
-    needs: [verify, validation, factory, e2e]
+    needs: [verify, validation, e2e]
     runs-on: ubuntu-24.04
     permissions:
       contents: write # create the GitHub release and upload assets

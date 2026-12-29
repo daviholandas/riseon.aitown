@@ -24,7 +24,7 @@ func TestClientUsesStrictHostKeyCheckingAndRoutesTargets(t *testing.T) {
 		return "ok\n", "", nil
 	}
 
-	out, err := client.Run(context.Background(), TargetSpoke, "uname -a")
+	out, err := client.Run(context.Background(), TargetProducts, "uname -a")
 	if err != nil {
 		t.Fatalf("Run failed: %v", err)
 	}
@@ -35,8 +35,8 @@ func TestClientUsesStrictHostKeyCheckingAndRoutesTargets(t *testing.T) {
 	if !strings.Contains(joined, "StrictHostKeyChecking=yes") {
 		t.Fatalf("missing StrictHostKeyChecking=yes in args: %v", captured)
 	}
-	if !strings.Contains(joined, "ops@spoke.internal.example.com") {
-		t.Fatalf("expected spoke endpoint in args: %v", captured)
+	if !strings.Contains(joined, "ops@products.internal.example.com") {
+		t.Fatalf("expected products endpoint in args: %v", captured)
 	}
 }
 

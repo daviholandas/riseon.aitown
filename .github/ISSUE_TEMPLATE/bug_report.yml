@@ -1,5 +1,5 @@
 name: Bug Report
-description: Report a defect in the AI Town CLI, infrastructure, or factory governance.
+description: Report a defect in the AI Town CLI, infrastructure, or factory runtime.
 title: "[Bug]: "
 labels: ["bug"]
 body:
@@ -17,8 +17,6 @@ body:
       options:
         - Go CLI (aitown)
         - Hub Containers / Sandbox Broker
-        - Spoke K3s / GitOps
-        - Factory Governance (factory/)
         - Terraform / Ansible
         - Documentation
     validations:

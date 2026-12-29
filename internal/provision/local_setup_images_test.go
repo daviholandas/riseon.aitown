@@ -215,7 +215,7 @@ func TestApplySetupHubSyncsToolchainsOnlyWhenStale(t *testing.T) {
 	marker := filepath.Join(stateDir, toolchainsAppliedFile)
 
 	var ran []string
-	var failSync, failProbe bool
+	var failSync bool
 	apply := func() (ExecutionReport, error) {
 		ran = nil
 		return ApplySetup(context.Background(), SetupOptions{
@@ -228,9 +228,7 @@ func TestApplySetupHubSyncsToolchainsOnlyWhenStale(t *testing.T) {
 				if failSync && strings.HasPrefix(call, "make hub-toolchains-sync") {
 					return errors.New("sync failed")
 				}
-				if failProbe && strings.HasPrefix(call, "docker exec aitown-hermes") {
-					return errors.New("no such container")
-				}
+
 				return nil
 			},
 		})
@@ -253,7 +251,7 @@ func TestApplySetupHubSyncsToolchainsOnlyWhenStale(t *testing.T) {
 		t.Fatalf("marker written after a failed sync: %v", err)
 	}
 
-	// Success: compose up uses only hub/.env (no images file yet), then sync, reprobe and mark.
+	// Success: compose up uses only hub/.env (no images file yet), then sync, write the marker.
 	failSync = false
 	if _, err := apply(); err != nil {
 		t.Fatal(err)
@@ -265,7 +263,7 @@ func TestApplySetupHubSyncsToolchainsOnlyWhenStale(t *testing.T) {
 	if !strings.Contains(find("make hub-images-pull"), HubImagesEnvVar+"="+images) {
 		t.Fatalf("images env path not passed to the pull: %v", ran)
 	}
-	if strings.Contains(find("make hub-toolchains-sync"), HubImagesEnvVar) || !strings.Contains(find("docker exec"), "probe_executor_capabilities") {
+	if strings.Contains(find("make hub-toolchains-sync"), HubImagesEnvVar) {
 		t.Fatalf("unexpected calls %v", ran)
 	}
 	if _, err := os.Stat(marker); err != nil {
@@ -277,21 +275,19 @@ func TestApplySetupHubSyncsToolchainsOnlyWhenStale(t *testing.T) {
 		t.Fatalf("unexpected resync err=%v ran=%v", err, ran)
 	}
 
-	// A new verified digest is layered over hub/.env and triggers a sync; an unready Hermes does not fail setup.
+	// A new verified digest is layered over hub/.env and triggers a sync.
 	write(images, "AITOWN_SANDBOX_BASE_DIGEST=sha256:new\n")
-	failProbe = true
 	report, err := apply()
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(find("docker compose"), "--env-file "+in("hub/.env")+" --env-file "+images+" -f ") ||
 		!strings.Contains(find("make hub-toolchains-sync"), HubImagesEnvVar+"="+images) ||
-		!strings.Contains(report.Detail, "reprobe skipped") {
+		!strings.Contains(report.Detail, "sandbox toolchains synced") {
 		t.Fatalf("unexpected run %v report=%+v", ran, report)
 	}
 
 	// A mise.toml change alone also triggers it.
-	failProbe = false
 	write(in("hub/sandbox/mise.toml"), "[tools]\ngo = \"2\"\n")
 	if _, err := apply(); err != nil || find("make hub-toolchains-sync") == "" {
 		t.Fatalf("mise.toml change ignored err=%v ran=%v", err, ran)

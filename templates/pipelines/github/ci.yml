@@ -1,4 +1,4 @@
-# Optional GitHub Actions CI template when hosting product repositories on GitHub (default forge is Forgejo + Woodpecker).
+# GitHub Actions CI template for product repositories.
 # The mandatory security gates live in security.yml (required status check `security`); delivery in container-delivery.yml.
 # Every third-party action is pinned by commit SHA (the `# vX.Y.Z` comment lets Renovate bump it).
 name: ci

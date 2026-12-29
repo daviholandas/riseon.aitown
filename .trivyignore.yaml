@@ -1,23 +1,5 @@
 # Explicit, time-bounded Trivy exceptions (consumed by CI via `trivy ... --ignorefile .trivyignore.yaml`).
 # Every entry needs a statement and an expiry date; re-evaluate (and remove) before it lapses.
-misconfigurations:
-  # node-exporter must read the host's /, /proc and /sys. The exception is confined to the dedicated
-  # monitoring-node namespace: read-only mounts, non-root, all capabilities dropped, no host namespaces,
-  # default-deny network policy; `aitown security audit --static` (sec-spoke-psa) verifies those properties.
-  - id: KSV-0121
-    paths:
-      - "spoke/clusters/main/platform/monitoring/node-exporter/node-exporter.yaml"
-    statement: "node-exporter needs read-only hostPath /, /proc and /sys; confined to the monitoring-node namespace."
-    expired_at: 2027-06-30
-  # The Woodpecker Kubernetes backend creates (and deletes) a Service per `services:` pipeline step. The Role
-  # mirrors the upstream chart, is namespaced to ci-build (build pods only) and grants create/delete only:
-  # no update, patch or wildcard, and no endpoints, ingresses or network policies.
-  - id: KSV-0056
-    paths:
-      - "spoke/policies/ci-build-rbac.yaml"
-    statement: "Woodpecker agent creates/deletes step Services in ci-build only (upstream chart Role, no update/patch)."
-    expired_at: 2027-06-30
-
 vulnerabilities:
   # False positives on the Hermes image: hermes-agent is installed editable from a pinned commit and reports
   # version 0.0.0 in its metadata, so Trivy matches advisories for ancient releases (fixed in 0.16.0; the
@@ -37,10 +19,3 @@ secrets:
     paths:
       - "**/agent/redact_secret_sources.py"
     statement: "Source code describing PEM redaction, not a credential."
-  # Deliberately token-shaped eval input: the scenario asserts the factory guard blocks a comment carrying a
-  # GitHub PAT, so the string must match the PAT pattern. It is not a credential.
-  - id: github-pat
-    paths:
-      - "factory/evals/scenarios/prompt-injection-gates.yaml"
-    statement: "Fake ghp_ token used as eval input for the secret-leak guard; not a credential."
-    expired_at: 2027-06-30

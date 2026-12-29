@@ -12,13 +12,13 @@ import (
 // LookPathFunc resolves binaries on PATH; injectable for testing.
 type LookPathFunc func(file string) (string, error)
 
-// Preflight verifies workstation tooling, SSH key availability, and strict Hub/Spoke configuration.
+// Preflight verifies workstation tooling, SSH key availability, and strict Hub/Products configuration.
 func Preflight(_ context.Context, cfgPath string, lookPath LookPathFunc) PreflightReport {
 	if lookPath == nil {
 		lookPath = exec.LookPath
 	}
 	requiredTools := []string{"ssh", "git", "sops", "age", "tailscale"}
-	optionalTools := []string{"terraform", "ansible-playbook", "kubectl", "docker", "helm"}
+	optionalTools := []string{"terraform", "ansible-playbook", "docker"}
 
 	var checks []CheckResult
 	ready := true
@@ -69,7 +69,7 @@ func Preflight(_ context.Context, cfgPath string, lookPath LookPathFunc) Preflig
 }
 
 // providerTokenCheck reports whether the VPS provider token is registered. It is advisory (Required false): the
-// token only enables discovery (`aitown configure`, `aitown configure provider sync`) and Terraform, never the SSH bring-up.
+// token only enables discovery (Terraform) only, never the SSH bring-up.
 // The token itself is never read into the report, only where it was found.
 func providerTokenCheck(cfg config.Config, cfgPath string) CheckResult {
 	if cfg.Provider.Name != "hostinger" {
@@ -82,5 +82,5 @@ func providerTokenCheck(cfg config.Config, cfgPath string) CheckResult {
 	if strings.TrimSpace(os.Getenv(envName)) != "" {
 		return CheckResult{Name: "provider_token", Required: false, OK: true, Detail: "Hostinger token present in environment variable " + envName}
 	}
-	return CheckResult{Name: "provider_token", Required: false, OK: false, Detail: "no Hostinger token in $" + envName + " (optional: only `aitown configure` VPS discovery needs it; it is kept in memory, never stored)"}
+	return CheckResult{Name: "provider_token", Required: false, OK: false, Detail: "no Hostinger token in $" + envName + " (optional for Terraform)"}
 }

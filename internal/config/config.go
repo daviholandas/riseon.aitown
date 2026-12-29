@@ -1,4 +1,4 @@
-// Package config loads, validates, and persists the AI Town Hub & Spoke configuration.
+// Package config loads, validates, and persists the AI Town Hub & Products configuration.
 package config
 
 import (
@@ -17,16 +17,16 @@ import (
 // SchemaVersion is the current configuration schema revision.
 const SchemaVersion = 3
 
-// RemoteRepoDir is where the repository lives on the Hub and the Spoke (`aitown provision sync` writes it there, and
+// RemoteRepoDir is where the repository lives on the Hub and the Products (`aitown provision sync` writes it there, and
 // `aitown provision` runs from it). It is chosen so that its `hub/` directory is
-// HubStackDir: the Hub compose stack reads its `.env` files from the same directory `aitown configure secrets apply` writes.
+// HubStackDir: the Hub compose stack reads its `.env` files from the same directory `aitown secrets apply` writes.
 const RemoteRepoDir = "/opt/aitown"
 
 // HubStackDir is the Hub compose project directory on the Hub (`RemoteRepoDir/hub`). Secrets streamed to the Hub,
-// Komodo Periphery, the backup scripts and Ansible's `hub_stack_dir` all use this path.
+// The backup scripts and Ansible's `hub_stack_dir` all use this path.
 const HubStackDir = RemoteRepoDir + "/hub"
 
-// HostConfig identifies a single VPS node (Hub or Spoke).
+// HostConfig identifies a single VPS node (Hub or Products).
 type HostConfig struct {
 	Name        string `yaml:"name"`
 	Host        string `yaml:"host"`
@@ -45,10 +45,11 @@ type SSHConfig struct {
 
 // ProviderConfig selects the infrastructure provider adapter.
 type ProviderConfig struct {
-	Name       string `yaml:"name"` // hostinger | generic
-	TokenEnv   string `yaml:"token_env,omitempty"`
-	HubVPSID   string `yaml:"hub_vps_id,omitempty"`
-	SpokeVPSID string `yaml:"spoke_vps_id,omitempty"`
+	Name             string `yaml:"name"` // hostinger | generic
+	TokenEnv         string `yaml:"token_env,omitempty"`
+	HubVPSID         string `yaml:"hub_vps_id,omitempty"`
+	ProductsVPSID    string `yaml:"products_vps_id,omitempty"`
+	LegacySpokeVPSID string `yaml:"spoke_vps_id,omitempty"`
 }
 
 // DNSConfig configures public and internal DNS automation.
@@ -59,28 +60,10 @@ type DNSConfig struct {
 	Proxied  bool   `yaml:"proxied"`
 }
 
-// ForgeConfig selects the default Git forge and CI coordinator.
-type ForgeConfig struct {
-	Provider string `yaml:"provider"` // forgejo | github
-	URL      string `yaml:"url,omitempty"`
-	Org      string `yaml:"org,omitempty"`
-	TokenEnv string `yaml:"token_env,omitempty"`
-}
-
 // HeadscaleConfig describes the Hub coordination control plane.
 type HeadscaleConfig struct {
 	URL        string `yaml:"url"`
 	BaseDomain string `yaml:"base_domain"`
-}
-
-// PortsConfig defines local tunnel forward ports for private Hub & Spoke UIs.
-type PortsConfig struct {
-	HermesDashboard int `yaml:"hermes_dashboard,omitempty"`
-	Komodo          int `yaml:"komodo,omitempty"`
-	ArgoCD          int `yaml:"argocd,omitempty"`
-	Forgejo         int `yaml:"forgejo,omitempty"`
-	Woodpecker      int `yaml:"woodpecker,omitempty"`
-	Grafana         int `yaml:"grafana,omitempty"`
 }
 
 // Config is the root configuration persisted on the operator workstation.
@@ -90,12 +73,10 @@ type Config struct {
 	InternalDomain string          `yaml:"internal_domain"`
 	Provider       ProviderConfig  `yaml:"provider"`
 	DNS            DNSConfig       `yaml:"dns"`
-	Forge          ForgeConfig     `yaml:"forge"`
 	Headscale      HeadscaleConfig `yaml:"headscale"`
 	Hub            HostConfig      `yaml:"hub"`
-	Spoke          HostConfig      `yaml:"spoke"`
+	Products       HostConfig      `yaml:"products"`
 	SSH            SSHConfig       `yaml:"ssh"`
-	Ports          PortsConfig     `yaml:"ports,omitempty"`
 }
 
 // DefaultPath returns ~/.config/aitown/config.yaml.
@@ -150,12 +131,6 @@ func ExampleConfig() Config {
 			TokenEnv: "CLOUDFLARE_API_TOKEN",
 			Proxied:  false,
 		},
-		Forge: ForgeConfig{
-			Provider: "forgejo",
-			URL:      "https://forge.internal.example.com",
-			Org:      "example-org",
-			TokenEnv: "AITOWN_FORGEJO_TOKEN",
-		},
 		Headscale: HeadscaleConfig{
 			URL:        "https://headscale.example.com",
 			BaseDomain: "internal.example.com",
@@ -166,9 +141,9 @@ func ExampleConfig() Config {
 			SSHUser: "ops",
 			Port:    22,
 		},
-		Spoke: HostConfig{
-			Name:    "aitown-spoke",
-			Host:    "spoke.internal.example.com",
+		Products: HostConfig{
+			Name:    "aitown-products",
+			Host:    "products.internal.example.com",
 			SSHUser: "ops",
 			Port:    22,
 		},
@@ -176,14 +151,6 @@ func ExampleConfig() Config {
 			KeyPath:        "~/.ssh/aitown_ed25519",
 			KnownHostsPath: "~/.config/aitown/known_hosts",
 			Port:           22,
-		},
-		Ports: PortsConfig{
-			HermesDashboard: 9119,
-			Komodo:          9120,
-			ArgoCD:          8080,
-			Forgejo:         3000,
-			Woodpecker:      8000,
-			Grafana:         3001,
 		},
 	}
 }
@@ -201,45 +168,24 @@ func (c *Config) applyDefaults() {
 	if c.DNS.Provider == "" {
 		c.DNS.Provider = "cloudflare"
 	}
-	if c.Forge.Provider == "" {
-		c.Forge.Provider = "forgejo"
-	}
 	if c.SSH.Port == 0 {
 		c.SSH.Port = 22
 	}
 	if c.Hub.Port == 0 {
 		c.Hub.Port = c.SSH.Port
 	}
-	if c.Spoke.Port == 0 {
-		c.Spoke.Port = c.SSH.Port
+	if c.Products.Port == 0 {
+		c.Products.Port = c.SSH.Port
 	}
 	if c.Hub.SSHUser == "" {
 		c.Hub.SSHUser = "ops"
 	}
-	if c.Spoke.SSHUser == "" {
-		c.Spoke.SSHUser = "ops"
+	if c.Products.SSHUser == "" {
+		c.Products.SSHUser = "ops"
 	}
 	c.SSH.KeyPath = ExpandTilde(c.SSH.KeyPath)
 	c.SSH.KnownHostsPath = ExpandTilde(c.SSH.KnownHostsPath)
 
-	if c.Ports.HermesDashboard == 0 {
-		c.Ports.HermesDashboard = 9119
-	}
-	if c.Ports.Komodo == 0 {
-		c.Ports.Komodo = 9120
-	}
-	if c.Ports.ArgoCD == 0 {
-		c.Ports.ArgoCD = 8080
-	}
-	if c.Ports.Forgejo == 0 {
-		c.Ports.Forgejo = 3000
-	}
-	if c.Ports.Woodpecker == 0 {
-		c.Ports.Woodpecker = 8000
-	}
-	if c.Ports.Grafana == 0 {
-		c.Ports.Grafana = 3001
-	}
 }
 
 // Validate checks required fields, allowed enum values, and non-overlapping endpoints.
@@ -260,15 +206,10 @@ func (c Config) Validate() error {
 	default:
 		return fmt.Errorf("unsupported dns.provider %q (allowed: cloudflare, hostinger, manual)", c.DNS.Provider)
 	}
-	switch strings.ToLower(strings.TrimSpace(c.Forge.Provider)) {
-	case "forgejo", "github":
-	default:
-		return fmt.Errorf("unsupported forge.provider %q (allowed: forgejo, github)", c.Forge.Provider)
-	}
 	if c.SSH.Port < 1 || c.SSH.Port > 65535 {
 		return fmt.Errorf("invalid ssh.port %d", c.SSH.Port)
 	}
-	for label, host := range map[string]HostConfig{"hub": c.Hub, "spoke": c.Spoke} {
+	for label, host := range map[string]HostConfig{"hub": c.Hub, "products": c.Products} {
 		if host.UseTailnet {
 			ip, err := netip.ParseAddr(host.TailscaleIP)
 			if err != nil || !netip.MustParsePrefix("100.64.0.0/10").Contains(ip) {
@@ -285,8 +226,8 @@ func (c Config) Validate() error {
 			return fmt.Errorf("%s.ssh_user is required", label)
 		}
 	}
-	if c.Hub.Host != "" && c.Spoke.Host != "" && strings.EqualFold(strings.TrimSpace(c.Hub.Host), strings.TrimSpace(c.Spoke.Host)) {
-		return errors.New("hub.host and spoke.host must refer to distinct nodes")
+	if c.Hub.Host != "" && c.Products.Host != "" && strings.EqualFold(strings.TrimSpace(c.Hub.Host), strings.TrimSpace(c.Products.Host)) {
+		return errors.New("hub.host and products.host must refer to distinct nodes")
 	}
 	return nil
 }
@@ -298,12 +239,27 @@ func Load(path string) (Config, error) {
 	if err != nil {
 		return Config{}, fmt.Errorf("read config %s: %w", resolved, err)
 	}
-	var cfg Config
+	// Accept the retired sections from existing schema v3 files while still rejecting unknown keys.
+	var file struct {
+		Config `yaml:",inline"`
+		Forge  yaml.Node `yaml:"forge"`
+		Ports  yaml.Node `yaml:"ports"`
+		// Former name of the products node.
+		Spoke *HostConfig `yaml:"spoke"`
+	}
 	dec := yaml.NewDecoder(bytes.NewReader(raw))
 	dec.KnownFields(true)
-	if err := dec.Decode(&cfg); err != nil {
+	if err := dec.Decode(&file); err != nil {
 		return Config{}, fmt.Errorf("parse config %s: %w", resolved, err)
 	}
+	cfg := file.Config
+	if file.Spoke != nil && cfg.Products == (HostConfig{}) {
+		cfg.Products = *file.Spoke
+	}
+	if cfg.Provider.ProductsVPSID == "" {
+		cfg.Provider.ProductsVPSID = cfg.Provider.LegacySpokeVPSID
+	}
+	cfg.Provider.LegacySpokeVPSID = ""
 	cfg.applyDefaults()
 	if err := cfg.Validate(); err != nil {
 		return Config{}, fmt.Errorf("validate config %s: %w", resolved, err)

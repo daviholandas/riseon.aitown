@@ -36,7 +36,7 @@ func TestHostSyncStreamsArchiveToEachTarget(t *testing.T) {
 	}
 	payload := []byte("tar-bytes")
 	res, err := HostSync(context.Background(), HostSyncOptions{
-		Targets: []sshx.Target{sshx.TargetHub, sshx.TargetSpoke},
+		Targets: []sshx.Target{sshx.TargetHub, sshx.TargetProducts},
 		SSH:     client,
 		Archive: stubArchive(payload, fakeCommit),
 	})
