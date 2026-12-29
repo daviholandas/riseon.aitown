@@ -142,18 +142,27 @@ def check_collection(root, matrix):
         sys.executable, str(KIT / "delivery/collect.py"), str(artifacts), repository,
         json.dumps(matrix), str(output),
     )
+    def write_artifact(name, ref):
+        directory = artifacts / f"factory-image-{name}"
+        directory.mkdir(exist_ok=True)
+        (directory / f"{directory.name}.txt").write_text(ref + "\n")
+
     for name, ref in expected.items():
-        (artifacts / f"factory-image-{name}.txt").write_text(ref + "\n")
+        write_artifact(name, ref)
     collected = run(root, *command)
     require(collected)
     if json.loads(collected.stdout) != expected or json.loads(output.read_text()) != expected:
         raise RuntimeError("compose image collection lost a digest")
-    artifact = artifacts / "factory-image-worker.txt"
-    artifact.write_text(expected["api"] + "\n")
+    write_artifact("worker", expected["api"])
     require(run(root, *command), 1, "does not contain a valid digest")
-    artifact.unlink()
-    require(run(root, *command), 1, "missing: factory-image-worker.txt")
-    (artifacts / "factory-image-api.txt").unlink()
+    impostor = artifacts / "factory-image-impostor"
+    impostor.mkdir()
+    (impostor / "factory-image-worker.txt").write_text(expected["worker"] + "\n")
+    require(run(root, *command), 1, "extra: factory-image-impostor")
+    shutil.rmtree(impostor)
+    shutil.rmtree(artifacts / "factory-image-worker")
+    require(run(root, *command), 1, "missing: factory-image-worker")
+    shutil.rmtree(artifacts / "factory-image-api")
     default_ref = f"ghcr.io/{repository}@sha256:" + "c" * 64
     (artifacts / "factory-image-app.txt").write_text(default_ref + "\n")
     single = [{"name": "app", "repository_suffix": ""}]

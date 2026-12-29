@@ -11,8 +11,8 @@
     {
       "Prefix": "ghcr.io/example-org/",
       "VerifyArgs": [
-        "--certificate-identity-regexp", "^https://github.com/example-org/factory-ci/\\.github/workflows/delivery\\.yml@",
-        "--certificate-oidc-issuer", "https://token.actions.githubusercontent.com"
+        "--key", "/etc/aitown-products/factory-ci.pub",
+        "--rekor-threshold=0"
       ]
     }
   ],

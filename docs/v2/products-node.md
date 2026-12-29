@@ -161,5 +161,5 @@ What the prototype does worse:
 - only a subset of Compose is accepted (no `secrets`, `configs`, `profiles`, `deploy`), by design;
 - no API and no notifications, only per-app JSON state and textfile metrics.
 
-Not proven: keyless signature verification against the GitHub workflow identity (tested with key pairs), HTTPS clone
-with a token, and installation by Ansible (not written).
+The deployer can verify project images with the Factory CI public key. HTTPS
+cloning with a token and installation by Ansible remain unverified for the prototype.

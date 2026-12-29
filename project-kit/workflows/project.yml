@@ -23,7 +23,6 @@ jobs:
     permissions:
       contents: write
       packages: write
-      id-token: write
     uses: YOUR-ORG/factory-ci/.github/workflows/delivery.yml@0000000000000000000000000000000000000000
     with:
       delivery: ${{ needs.verify.outputs.delivery }}
