@@ -183,6 +183,7 @@ to `vmauth` on the factory node (port 8428, bearer token, write path only), whic
 nodes/products/tests/deployer-test.sh             # local Docker and private registry, 28 scenarios
 nodes/products/tests/backup-test.sh               # dump + volume, restic backup and restore
 nodes/products/tests/lockdown-test.sh             # podman: real roles, Headscale, Tailscale; lockdown and automatic revert
+nodes/products/tests/vm-test.sh                   # KVM guest: whole playbook from scratch, ingress, reboot, deployer, backup
 ```
 
 Not proven by these: a real VPS (reboot, unattended upgrades, Docker with nftables) and an HTTPS clone with a token.
