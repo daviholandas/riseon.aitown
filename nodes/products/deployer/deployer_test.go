@@ -1,12 +1,14 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 const bb = "docker.io/library/busybox:1.37.0-musl@sha256:ab3c17bffe320906cb217e1ef8d840a2c188a4a133b53216f6f10acb6360981d"
@@ -167,5 +169,83 @@ func TestExtractRefusesSymlinks(t *testing.T) {
 	var no refusal
 	if err := c.extract("deploy:production/hello", t.TempDir()); !errors.As(err, &no) {
 		t.Fatalf("symlink accepted: %v", err)
+	}
+}
+
+// Only a failure that is clearly the application's own rejects content for good.
+func TestCrashed(t *testing.T) {
+	const started = "2026-01-01T00:00:00Z"
+	for title, tc := range map[string]struct {
+		json string
+		want bool
+	}{
+		"unhealthy":                {`{"State":{"Status":"running","StartedAt":"` + started + `","Health":{"Status":"unhealthy"}}}`, true},
+		"crash loop":               {`{"RestartCount":2,"State":{"Status":"restarting","StartedAt":"` + started + `"}}`, true},
+		"exit code":                {`{"State":{"Status":"exited","ExitCode":1,"StartedAt":"` + started + `"}}`, true},
+		"out of its own memory":    {`{"State":{"Status":"exited","ExitCode":137,"OOMKilled":true,"StartedAt":"` + started + `"}}`, true},
+		"killed from outside":      {`{"State":{"Status":"exited","ExitCode":137,"StartedAt":"` + started + `"}}`, false},
+		"still starting":           {`{"State":{"Status":"running","StartedAt":"` + started + `","Health":{"Status":"starting"}}}`, false},
+		"old restart, fine now":    {`{"RestartCount":1,"State":{"Status":"running","StartedAt":"` + started + `","Health":{"Status":"healthy"}}}`, false},
+		"port taken":               {`{"State":{"Status":"created","Error":"port is already allocated","ExitCode":128,"StartedAt":"0001-01-01T00:00:00Z"}}`, false},
+		"never started":            {`{"State":{"Status":"created","StartedAt":"0001-01-01T00:00:00Z"}}`, false},
+		"healthy next to a victim": {`{"State":{"Status":"running","StartedAt":"` + started + `","Health":{"Status":"healthy"}}}`, false},
+	} {
+		var x container
+		if err := json.Unmarshal([]byte(tc.json), &x); err != nil {
+			t.Fatal(err)
+		}
+		if x.crashed() != tc.want {
+			t.Errorf("%s: crashed() = %v", title, !tc.want)
+		}
+	}
+}
+
+func TestDelayGrowsAndIsCapped(t *testing.T) {
+	c := Config{RetrySeconds: 60}
+	for count, want := range map[int]time.Duration{1: time.Minute, 2: 2 * time.Minute, 4: 8 * time.Minute, 40: time.Hour} {
+		if got := time.Until(c.delay(count)); got > want || got < want-time.Second {
+			t.Errorf("delay(%d) = %v, want %v", count, got, want)
+		}
+	}
+}
+
+func TestDefaults(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "c.json")
+	if err := os.WriteFile(path, []byte(`{"Repo":"x","StabilitySeconds":5}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := load(path)
+	if err != nil || c.StabilitySeconds != 5 || c.MaxAttempts != 8 || c.RetrySeconds != 60 || c.MaxRemovals != 2 {
+		t.Fatal(c, err)
+	}
+	if c, _ = load(filepath.Join(t.TempDir(), "missing")); c.StabilitySeconds != 120 {
+		t.Fatal(c.StabilitySeconds)
+	}
+}
+
+// The messages below are what cosign 3.1.7 prints.
+func TestBadSignature(t *testing.T) {
+	for message, want := range map[string]bool{
+		"cosign: exit status 10: error during command execution: no signatures found":                                                 true,
+		"cosign: exit status 1: no matching attestations: failed to verify signature: could not verify envelope":                      true,
+		`cosign: exit status 1: Get "https://127.0.0.1:1/v2/": dial tcp 127.0.0.1:1: connect: connection refused`:                     false,
+		"cosign: exit status 1: loading verifier from key opts: loading public key: open /nonexistent.pub: no such file or directory": false,
+		"cosign: exit status 1: GET https://ghcr.io/token: UNAUTHORIZED: authentication required":                                     false,
+	} {
+		if badSignature(errors.New(message)) != want {
+			t.Errorf("badSignature(%q) = %v", message, !want)
+		}
+	}
+}
+
+// An own image with no key, and third-party images, never reach cosign.
+func TestVerifyWithoutKey(t *testing.T) {
+	c := Config{Signed: []Signed{{Prefix: "ghcr.io/example-org/"}}}
+	var no refusal
+	if err := c.verify("ghcr.io/example-org/app@sha256:x"); !errors.As(err, &no) {
+		t.Fatalf("own image without a key: %v", err)
+	}
+	if err := c.verify("docker.io/library/busybox@sha256:x"); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -1,5 +1,5 @@
 [Unit]
-Description=Deploy changed applications from the deploy repository
+Description=Deploy the applications of the deploy repository
 Requires=docker.service
 After=docker.service network-online.target
 Wants=network-online.target
@@ -7,5 +7,29 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 ExecStart=/usr/local/sbin/aitown-deployer
-UMask=0077
+# Somewhere for the tools to look for a home: /root is not accessible.
+Environment=HOME=/var/lib/aitown/deployer
 TimeoutStartSec=30min
+
+# Containment of the program itself. It does not limit what the Docker socket can do: that is root on the node.
+NoNewPrivileges=true
+CapabilityBoundingSet=
+ProtectSystem=strict
+ReadWritePaths=/var/lib/aitown/deployer /var/lib/aitown/textfile
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
