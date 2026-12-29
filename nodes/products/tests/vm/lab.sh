@@ -24,10 +24,19 @@ build_images() {
   wait "$q"
 }
 
+# Binaries for the controller. cosign is the release pinned in security/artifacts.lock.yaml, the one the node installs.
 build_tools() {
-  mkdir -p "$LAB/tools"
-  (cd "$NODE/deployer" && CGO_ENABLED=0 go build -o "$LAB/tools/aitown-deployer" .)
+  mkdir -p "$LAB/tools" "$CACHE/tools"
   cp "$(tool sops)" "$(tool age-keygen)" "$LAB/tools/"
+  local url sha
+  url=$(sed -n '/- name: cosign$/,/sha256:/s/.*url: "\(.*\)"/\1/p' "$REPO/security/artifacts.lock.yaml")
+  sha=$(sed -n '/- name: cosign$/,/sha256:/s/.*sha256: "\(.*\)"/\1/p' "$REPO/security/artifacts.lock.yaml")
+  if [[ ! -f $CACHE/tools/$sha ]]; then
+    curl -fsSL --retry 3 -o "$CACHE/tools/$sha.part" "$url"
+    echo "$sha  $CACHE/tools/$sha.part" | sha256sum -c --quiet
+    mv "$CACHE/tools/$sha.part" "$CACHE/tools/$sha"
+  fi
+  install -m 0755 "$CACHE/tools/$sha" "$LAB/tools/cosign"
 }
 
 # State shared with later `run` invocations.
@@ -93,7 +102,10 @@ hs() { podman exec "$ID-hs" headscale "$@"; }
 tskey() { hs preauthkeys create --user 1 --tags "tag:$1" --expiration 2h | tail -1; }
 
 controller_up() {
+  # The playbook builds the deployer on the control machine: lend it this machine's Go and module cache, read-only.
   podman run -d --name "$ID-ctl" --hostname workstation --network "$ID" --ip "$CTL_IP" \
+    -v "$(go env GOROOT):/usr/local/go:ro" -v "$(go env GOMODCACHE):/root/go/pkg/mod:ro" \
+    -e GOTOOLCHAIN=local -e GOPROXY=off \
     --cap-add NET_ADMIN,NET_RAW --device /dev/net/tun "localhost/$ID-ctl" sleep infinity >/dev/null
   podman exec -d "$ID-ctl" sh -c 'tailscaled >/var/log/tailscaled.log 2>&1'
   local _
@@ -101,6 +113,7 @@ controller_up() {
   tskey workstation | ctl tailscale up --login-server="http://$HS_IP:8080" --auth-key=file:/dev/stdin --accept-dns=false
   CTL_TS_IP=$(ctl tailscale ip -4)
   save_state
+  ctl ln -s /usr/local/go/bin/go /usr/local/bin/go
   ctl sh -c 'mkdir -p /lab /root/.ssh && ssh-keygen -q -t ed25519 -N "" -f /root/.ssh/id_ed25519'
   lab_sync
   deploy_repo_create
@@ -109,7 +122,7 @@ controller_up() {
 # Copy the code under test into the controller.
 lab_sync() {
   ctl rm -rf /lab/src
-  tar -C "$REPO" -cf - ansible nodes | ctl sh -c 'mkdir -p /lab/src && tar --no-same-owner -C /lab/src -xf -'
+  tar -C "$REPO" -cf - ansible nodes security go.mod go.sum | ctl sh -c 'mkdir -p /lab/src && tar --no-same-owner -C /lab/src -xf -'
   tar -C "$LAB/tools" -cf - . | ctl sh -c 'tar --no-same-owner -C /usr/local/bin -xf -'
   # The only test-specific change: certificates from Caddy's internal CA (no public DNS or ACME here).
   ctl sed -i '/^\ttls {$/,/^\t}$/c\\ttls internal' /lab/src/nodes/products/ansible/templates/site.caddy.j2
@@ -119,6 +132,8 @@ lab_sync() {
 deploy_repo_create() {
   ctl bash -euo pipefail <<'SH'
 age-keygen -o /lab/age.key 2>/dev/null
+# Throwaway signing keys: "cosign" is installed on the node, "other" is not.
+(cd /lab && COSIGN_PASSWORD= cosign generate-key-pair && COSIGN_PASSWORD= cosign generate-key-pair --output-key-prefix other) >/dev/null 2>&1
 pub=$(age-keygen -y /lab/age.key)
 cp -a /lab/src/nodes/products/deploy-example /lab/deploy
 rm -f /lab/deploy/.sops.yaml

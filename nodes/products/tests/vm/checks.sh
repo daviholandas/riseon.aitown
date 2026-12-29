@@ -15,6 +15,16 @@ all:
           hub_tailnet_ip: "$CTL_TS_IP"
           headscale_url: http://$HS_IP:8080
           deploy_repo_url: git://$CTL_IP/deploy
+          deployer_third_party: ["docker.io/library/"]
+          deployer_own_images: ["127.0.0.1:5000/own/"]
+          deployer_apps:
+            production/hello: {Ports: [18080]}
+            staging/hello: {Ports: [18081]}
+          # Shorter than production (180s, 120s, 60s) only to keep the rehearsal short.
+          deployer_overrides: {WaitSeconds: 60, StabilitySeconds: 20, RetrySeconds: 10}
+          deployer_cosign_keys:
+            rehearsal: |
+$(ctl sed 's/^/              /' /lab/cosign.pub)
           products_sites:
             - {host: hello.example.com, port: 18080, public: true}
             - {host: hello-staging.internal.example.com, port: 18081, public: false}
@@ -25,7 +35,8 @@ r() { head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n'; }
 cat >/lab/secrets.yml <<CF
 products_sops_age_key: "$(grep AGE-SECRET-KEY /lab/age.key)"
 products_git_access_token: ""
-products_doco_read_key: "test-$(r)"
+products_registry_user: ""
+products_registry_token: ""
 products_metrics_token: "test-$(r)"
 products_cloudflare_dns_token: "$(r | head -c 40)"
 products_restic_env: |
@@ -199,20 +210,17 @@ check_reboot() {
   sleep 10
   new_boot() { after=$(vm 'cat /proc/sys/kernel/random/boot_id') && [[ $after != "$before" ]]; }
   wait_for 300 new_boot || { echo "FAIL: did not come back over the tailnet"; return 1; }
-  echo "ok: back on the tailnet $((SECONDS - start))s after the reboot"
+  echo "ok: back on the tailnet $((SECONDS - start))s after the reboot"  # includes the shutdown
   ssh_ok "ops@$VM_IP" && { echo "FAIL: public SSH open after reboot"; return 1; }
   vm 'timeout 300 systemctl is-system-running --wait || true' >/dev/null
   vm <<'SH'
 failed=$(systemctl --failed --no-legend --plain | awk '{print $1}')
 [ -z "$failed" ] || { echo "FAIL: failed units: $failed"; exit 1; }
-for u in ssh nftables docker tailscaled aitown-docker-user unattended-upgrades fail2ban chrony; do
+for u in ssh nftables docker tailscaled aitown-docker-user unattended-upgrades fail2ban chrony aitown-deployer.timer; do
   [ "$u" = ssh ] && u=ssh.socket && systemctl is-active --quiet ssh && continue
   systemctl is-active --quiet "$u" || { echo "FAIL: $u not active"; exit 1; }
 done
-# Services the test itself stopped (and `unless-stopped` therefore keeps down) are not expected back.
-services=$(docker compose --project-directory /opt/aitown/products config --services)
-[ ! -e /var/lib/aitown-test.doco-stopped ] || { services=$(grep -vx doco-cd <<<"$services"); echo "note: doco-cd stays stopped by the test"; }
-want=$(wc -l <<<"$services")
+want=$(docker compose --project-directory /opt/aitown/products config --services | wc -l)
 for i in $(seq 40); do
   got=$(docker compose --project-directory /opt/aitown/products ps --status running --services | wc -l)
   [ "$got" -eq "$want" ] && break
@@ -230,6 +238,12 @@ echo "note: running containers: $(docker ps -q | wc -l); timers: $(systemctl lis
 SH
   echo "ok: no failed units, services active, platform and application containers running"
   if [[ -f $LAB/apps.deployed ]]; then
+    # Were the databases stopped cleanly by the reboot, or killed?
+    local killed
+    killed=$(vm 'for c in $(docker ps -q --filter name=orders-db); do
+        docker logs --since "$(uptime -s | tr " " T)" $c 2>&1 | grep -c "was not properly shut down" || true; done' | awk '{s+=$1} END {print s+0}')
+    [[ $killed == 0 ]] || { echo "FAIL: $killed database(s) were killed by the reboot (crash recovery on start)"; return 1; }
+    echo "ok: databases were shut down cleanly by the reboot"
     wait_for 120 pages_up || { echo "FAIL: sites do not answer after reboot"; return 1; }
     echo "ok: public and private sites answer through Caddy after the reboot"
   fi

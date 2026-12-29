@@ -12,7 +12,7 @@
 #         KEEP=1 vm-test.sh     keep the lab for debugging
 #         vm-test.sh run <lab> <step...>   run steps again against a kept lab (see STEPS below)
 #         vm-test.sh down <lab>            remove a kept lab
-# Needs: podman, /dev/kvm, /dev/net/tun, go, sops, age-keygen (the last three through mise or PATH).
+# Needs: podman, /dev/kvm, /dev/net/tun, curl, jq, go (with this module downloaded), sops, age-keygen.
 # SC2016,SC2029: remote commands expand on the far side. SC2034: the sourced vm/*.sh files use these variables.
 # shellcheck disable=SC2016,SC2029,SC2034
 set -euo pipefail
@@ -71,7 +71,8 @@ step() {
 
 # STEPS in order. The order matters: the reboot proof comes after the applications are running.
 STEPS=(playbook a-lockdown e-updates f-second-run b-ingress c-docker-nftables
-  d-reboot-bare g-apps h-rollback i-policy j-backup
+  d-reboot-bare g-apps g-signed
+  h-rollback i-policy g-removed g-drift j-backup
   d-reboot b-ingress-after-reboot c-after-reboot)
 fn_of() {
   case $1 in
@@ -83,6 +84,9 @@ fn_of() {
     e-updates) echo check_updates ;;
     f-second-run) echo check_idempotent ;;
     g-apps) echo app_deploy ;;
+    g-signed) echo app_signed ;;
+    g-removed) echo app_removed ;;
+    g-drift) echo app_drift ;;
     h-rollback) echo app_rollback ;;
     i-policy) echo app_policy ;;
     j-backup) echo app_backup ;;
