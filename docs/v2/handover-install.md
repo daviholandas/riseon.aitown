@@ -55,7 +55,8 @@ Undo: delete the directory and revoke the tokens.
 
 ### 2. Point DNS at the node
 
-Public sites: `A` record to the public address. Private sites: `A` record to the tailnet address (known after step 5).
+Public sites: `A` record to the public address. Private sites: a name that resolves to the tailnet address (known after
+step 5): an `extra_records` entry in Headscale keeps it out of public DNS; a public `A` record also works.
 
 Undo: restore the previous records (write them down first).
 
@@ -87,7 +88,8 @@ Undo: put `acl.hujson.bak` back and restart the container.
 ### 4. Reinstall the VPS
 
 Operator, in the provider panel: fresh Ubuntu 26.04 with the operator's SSH **public** key for `root`. Read the host key
-fingerprint on the console, compare it with what `ssh root@<public-ip>` shows and only then accept it. In Headscale,
+fingerprint on the console, compare it with what `ssh root@<public-ip>` shows and only then accept it. If the panel did
+not install the key, add it to `/root/.ssh/authorized_keys` from the console. In Headscale,
 remove the old VPS 2 node (`headscale nodes delete`).
 
 Undo: restore the snapshot (and re-add the node to Headscale). Without one there is no way back.
@@ -106,7 +108,7 @@ sops exec-file "$dir/secrets.enc.yml" "ansible-playbook -i $dir/inventory.yml pl
 
 The playbook hardens SSH (root login ends), joins the tailnet, proves SSH over it and only then closes public SSH. A
 firewall change that cuts the tailnet path reverts itself after 3 minutes. Set `bright_tailnet_ip` to VPS 1's tailnet
-address.
+address. To keep host keys in a separate file, set `ansible_ssh_common_args: -o UserKnownHostsFile=<file>` in the inventory.
 
 If it stops half way: fix the cause and run it again, adding `-e ansible_user=ops` if the run had passed the `base`
 role. A used or expired key only matters if the node has not joined yet.

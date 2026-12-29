@@ -61,13 +61,15 @@ for n in ctl node bright; do
   for _ in $(seq 60); do podman exec "$ID-$n" systemctl is-active --quiet ssh && break; sleep 1; done
 done
 
-# Controller = the operator's workstation: SSH key, known_hosts, the repository, and a tag:workstation tailnet client.
+# Controller = the operator's workstation: SSH key, the repository, and a tag:workstation tailnet client. The host keys are
+# only in a private file named by the inventory, so the lockdown probe must use the inventory's SSH options.
+HOSTS_ARG="-o UserKnownHostsFile=/root/inventory_hosts"
 in_ctl sh -c 'ssh-keygen -q -t ed25519 -N "" -f /root/.ssh/id_ed25519'
 pub=$(in_ctl cat /root/.ssh/id_ed25519.pub)
 for n in node bright; do
   podman exec "$ID-$n" sh -c "mkdir -p /root/.ssh && echo '$pub' >/root/.ssh/authorized_keys && chmod 600 /root/.ssh/authorized_keys"
   for _ in $(seq 30); do
-    in_ctl sh -c "ssh-keyscan -t ed25519 $ID-$n 2>/dev/null | grep . >>/root/.ssh/known_hosts" && break
+    in_ctl sh -c "ssh-keyscan -t ed25519 $ID-$n 2>/dev/null | grep . >>/root/inventory_hosts" && break
     sleep 1
   done
 done
@@ -81,10 +83,11 @@ all:
         node:
           ansible_host: $ID-node
           ansible_user: root
+          ansible_ssh_common_args: "$HOSTS_ARG"
           headscale_url: http://$ID-hs:8080
 CF
-printf 'brights:\n  hosts:\n    bright:\n      ansible_host: %s-bright\n      ansible_user: root\n      headscale_url: http://%s-hs:8080\n' \
-  "$ID" "$ID" >"$T/bright.yml"
+printf 'brights:\n  hosts:\n    bright:\n      ansible_host: %s-bright\n      ansible_user: root\n      ansible_ssh_common_args: "%s"\n      headscale_url: http://%s-hs:8080\n' \
+  "$ID" "$HOSTS_ARG" "$ID" >"$T/bright.yml"
 in_ctl sh -c 'cat >/repo/inv.yml' <"$T/inv.yml"
 in_ctl sh -c 'cat >/repo/bright-inv.yml' <"$T/bright.yml"
 
@@ -142,7 +145,7 @@ echo "ok 4 - lockdown: public 22 closed, tailnet 22 open, only 443/tcp public"
 
 sed -i "s/ansible_host: $ID-node/ansible_host: $TS/; s/ansible_user: root/ansible_user: ops/" "$T/inv.yml"
 in_ctl sh -c 'cat >/repo/inv.yml' <"$T/inv.yml"
-in_ctl sh -c "ssh-keyscan -t ed25519 $TS >>/root/.ssh/known_hosts 2>/dev/null"
+in_ctl sh -c "ssh-keyscan -t ed25519 $TS >>/root/inventory_hosts 2>/dev/null"
 play "$HANDOVER" inv.yml --skip-tags docker,platform || { tail -30 "$T/play.log"; fail "second full run"; }
 grep -E "^node +:" "$T/play.log"
 ssh_to "ops@$ID-node" && fail "a later run reopened public SSH"

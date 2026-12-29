@@ -11,12 +11,13 @@
   register: lockdown_tailnet
   changed_when: false
 
-- name: Build the SSH probe over the tailnet (same host key as the already trusted address)
+- name: Build the SSH probe over the tailnet (same host key and SSH options as the already trusted address)
   ansible.builtin.set_fact:
     tailnet_probe: >-
       {{ ['ssh', '-o', 'BatchMode=yes', '-o', 'ControlMaster=no', '-o', 'ControlPath=none', '-o', 'ConnectTimeout=10',
           '-o', 'StrictHostKeyChecking=yes', '-o', 'HostKeyAlias=' ~ hostvars[inventory_hostname].ansible_host]
          + (['-i', ansible_ssh_private_key_file] if ansible_ssh_private_key_file is defined else [])
+         + (ansible_ssh_common_args | default('') | split)
          + [admin_user ~ '@' ~ lockdown_tailnet.stdout_lines[0], 'sudo -n true'] }}
 
 - name: Prove that the admin user can log in and sudo over the tailnet
