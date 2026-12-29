@@ -21,9 +21,12 @@ jobs:
       - name: Secret scan
         shell: bash
         run: |
+          # Check the candidate's full ancestry, including merged commits.
+          # Other refs can contain unrelated work and are checked in their own runs.
           docker run --rm --network none -v "$PWD:/src:ro" -w /src \
             -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/src \
-            "$GITLEAKS_IMAGE" git --no-banner --redact --exit-code 1 /src
+            "$GITLEAKS_IMAGE" git --no-banner --redact --exit-code 1 \
+            --log-opts="--diff-merges=first-parent HEAD" /src
       - name: Filesystem scan
         shell: bash
         run: |

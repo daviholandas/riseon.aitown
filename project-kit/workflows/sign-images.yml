@@ -1,0 +1,86 @@
+name: Sign approved images
+
+on:
+  workflow_dispatch:
+    inputs:
+      repository:
+        description: Approved project repository (owner/name)
+        required: true
+        type: string
+      run_id:
+        description: Successful delivery run ID on the project default branch
+        required: true
+        type: string
+      verify_only:
+        description: Verify and list digests without signing
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  verify-source:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      images: ${{ steps.approve.outputs.images }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify approved delivery run
+        id: approve
+        env:
+          GH_TOKEN: ${{ secrets.FACTORY_SOURCE_READ_TOKEN || github.token }}
+          SOURCE_REPO: ${{ inputs.repository }}
+          SOURCE_RUN: ${{ inputs.run_id }}
+        shell: bash
+        run: |
+          images="$(python3 signer/approved_delivery.py "$SOURCE_REPO" "$SOURCE_RUN")"
+          printf 'images=%s\n' "$images" >> "$GITHUB_OUTPUT"
+          jq -r '.[]' <<< "$images" >> "$GITHUB_STEP_SUMMARY"
+
+  sign:
+    needs: verify-source
+    if: ${{ !inputs.verify_only }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: image-signing
+    permissions:
+      packages: write
+    steps:
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.7
+      - name: Sign and verify each approved digest
+        shell: bash
+        env:
+          IMAGES: ${{ needs.verify-source.outputs.images }}
+          REGISTRY_TOKEN: ${{ github.token }}
+          PRIVATE_KEY: ${{ secrets.FACTORY_COSIGN_KEY }}
+          COSIGN_PASSWORD: ${{ secrets.FACTORY_COSIGN_PASSWORD }}
+        run: |
+          : "${PRIVATE_KEY:?Configure the private key in the image-signing environment}"
+          : "${COSIGN_PASSWORD:?Configure the key password in the image-signing environment}"
+          umask 077
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          export DOCKER_CONFIG="$work/docker"
+          printf '%s\n' "$REGISTRY_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          unset REGISTRY_TOKEN
+          printf '%s\n' "$PRIVATE_KEY" > "$work/cosign.key"
+          unset PRIVATE_KEY
+          cosign public-key --key "$work/cosign.key" > "$work/cosign.pub"
+          cosign signing-config create --out "$work/signing-config.json"
+          jq -er '.[]' <<< "$IMAGES" > "$work/images"
+          while IFS= read -r image; do
+            cosign sign --yes --key "$work/cosign.key" --signing-config "$work/signing-config.json" "$image"
+            cosign verify --key "$work/cosign.pub" --rekor-threshold=0 "$image" > /dev/null
+            printf 'Signed and verified %s\n' "$image" >> "$GITHUB_STEP_SUMMARY"
+          done < "$work/images"
