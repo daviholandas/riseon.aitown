@@ -2,6 +2,7 @@ import base64
 import hashlib
 import importlib.util
 import json
+import subprocess
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -51,6 +52,18 @@ class ApprovedDeliveryTest(unittest.TestCase):
             "id": 45, "name": "delivery / collect", "head_sha": self.sha, "conclusion": "success",
             "steps": [{"name": "Record delivery receipt", "conclusion": "success"}],
         }
+        self.jobs = [
+            {"name": name, "conclusion": "success"}
+            for name in ("verify / contract", "verify / unit", "verify / verify", "security / security",
+                         "delivery / compose (api, Dockerfile, ., /api)")
+        ] + [{"name": name, "conclusion": "skipped"} for name in signer.OPTIONAL_JOBS]
+        self.rules = [
+            {"type": "pull_request", "parameters": {}},
+            {"type": "required_status_checks", "parameters": {"required_status_checks": [
+                {"context": name} for name in signer.REQUIRED_CHECKS
+            ]}},
+        ]
+        self.pulls = None
         self.prefix = "2026-01-02T01:02:03.1234567Z FACTORY_DELIVERY_RECEIPT_V1="
         self.log = self.prefix + json.dumps({"api": self.image}) + "\n"
 
@@ -63,12 +76,20 @@ class ApprovedDeliveryTest(unittest.TestCase):
             f"{base}/contents/{signer.CALLER}?ref={self.sha}": json.dumps({
                 "content": base64.b64encode(self.caller).decode(),
             }),
-            f"{base}/commits/{self.sha}/pulls?per_page=100": json.dumps([[self.pull]]),
+            f"{base}/commits/{self.sha}/pulls?per_page=100": json.dumps(
+                [[self.pull] if self.pulls is None else self.pulls]),
+            f"{base}/rules/branches/main?per_page=100": None if self.rules is None else json.dumps([self.rules]),
             f"{base}/pulls/21/reviews?per_page=100": json.dumps([[self.review]]),
-            f"{run}/attempts/1/jobs?per_page=100": json.dumps({"total_count": 1, "jobs": [self.job]}),
+            f"{run}/attempts/1/jobs?per_page=100": json.dumps(
+                {"total_count": len(self.jobs) + 1, "jobs": [self.job, *self.jobs]}),
             f"{base}/actions/jobs/45/logs": self.log,
         }
-        with patch.object(signer, "gh", side_effect=lambda endpoint, *options: responses[endpoint]):
+        def gh(endpoint, *options):
+            if responses[endpoint] is None:
+                raise subprocess.CalledProcessError(1, "gh api")
+            return responses[endpoint]
+
+        with patch.object(signer, "gh", side_effect=gh):
             return signer.verified_images(repo or self.repo, "123", self.factory, self.policy)
 
     def test_approved_digest(self):
@@ -111,6 +132,85 @@ class ApprovedDeliveryTest(unittest.TestCase):
         self.run["run_attempt"] = 2
         with self.assertRaisesRegex(ValueError, "first-attempt"):
             self.approve()
+
+    def refused(self, message, repo=None):
+        with self.assertRaisesRegex(ValueError, message):
+            self.approve(repo)
+
+    def without_reviewer(self):
+        del self.policy[self.repo]["reviewer"]
+        self.review["state"] = "DISMISSED"  # nothing about reviews counts on this path
+
+    def test_without_reviewer(self):
+        self.without_reviewer()
+        self.assertEqual(self.approve(), [self.image])
+
+    def test_direct_push(self):
+        self.without_reviewer()
+        self.pulls = []
+        self.refused("does not come from a pull request")
+
+    def test_pull_request_not_merged_as_this_commit(self):
+        self.without_reviewer()
+        for change in ({"merged_at": None}, {"merge_commit_sha": self.pr_head},
+                       {"base": {"ref": "dev", "repo": {"full_name": self.repo}}},
+                       {"base": {"ref": "main", "repo": {"full_name": "someone/fork"}}}):
+            with self.subTest(change=change):
+                self.pulls = [{**self.pull, **change}]
+                self.refused("does not come from a pull request")
+
+    def test_unprotected_branch(self):
+        self.without_reviewer()
+        rules = self.rules
+        self.rules = []
+        self.refused("requires a pull request")
+        self.rules = rules[1:]
+        self.refused("requires a pull request")
+        self.rules = rules[:1]
+        self.refused("requires the status checks: verify / verify, security / security")
+        rules[1]["parameters"]["required_status_checks"].pop()
+        self.rules = rules
+        self.refused("requires the status checks: security / security")
+
+    def test_rules_unreadable(self):
+        self.without_reviewer()
+        self.rules = None
+        self.refused("protection is unproven")
+
+    def test_empty_reviewer_is_not_no_reviewer(self):
+        for value in ("", None):
+            with self.subTest(value=value):
+                self.policy[self.repo]["reviewer"] = value
+                self.refused("invalid reviewer")
+
+    def test_failed_or_skipped_jobs(self):
+        for name in ("verify / verify", "security / security", "delivery / compose (api, Dockerfile, ., /api)"):
+            for conclusion in ("failure", "cancelled", "skipped", None):
+                with self.subTest(name=name, conclusion=conclusion):
+                    job = next(job for job in self.jobs if job["name"] == name)
+                    job["conclusion"] = conclusion
+                    self.refused("did not succeed")
+                    job["conclusion"] = "success"
+
+    def test_missing_jobs(self):
+        jobs = self.jobs
+        for prefix, message in (("verify / verify", "no 'verify / verify' job"),
+                                ("security / security", "no 'security / security' job"),
+                                ("delivery / compose", "no image delivery job")):
+            with self.subTest(prefix=prefix):
+                self.jobs = [job for job in jobs if not job["name"].startswith(prefix)]
+                self.refused(message)
+
+    def test_public_source(self):
+        self.metadata["private"] = False
+        for value in (None, False, "true"):
+            with self.subTest(value=value):
+                self.policy[self.repo]["public"] = value
+                self.refused("does not declare it")
+        self.policy[self.repo]["public"] = True
+        self.assertEqual(self.approve(), [self.image])
+        self.without_reviewer()
+        self.assertEqual(self.approve(), [self.image])
 
 
 if __name__ == "__main__":

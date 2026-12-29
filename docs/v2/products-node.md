@@ -79,7 +79,7 @@ limits (`deployer_overrides`).
 
 A rejection is **final** for that content only when the fault is clearly the application's:
 
-- the policy refuses it, or an own image has no accepted signature;
+- the policy refuses it (including a writable bind mount of repository files), or an own image has no accepted signature;
 - a container that did start is unhealthy, restarting, restarted and not yet healthy, exited with its own error, or was
   killed for exceeding its memory limit.
 
@@ -122,15 +122,18 @@ public keys (`deployer_cosign_keys`, installed to `/etc/aitown-products/keys/`) 
 image under an own prefix is never accepted without a valid signature; with no key configured it is refused. Third-party
 images (`deployer_third_party`) are accepted by digest.
 
-Create the key on the workstation and keep the private half out of the repository and off every node:
+Create the key on the workstation with `cosign generate-key-pair`. The private half and its password go only to the
+`image-signing` environment of Factory CI, never to the repository or a node. Projects do not sign: the central
+`sign-images.yml` workflow does, after checking the delivery run (see the
+[project contract](project-contract.md#sign-images)).
 
-```sh
-cosign generate-key-pair   # cosign.key (password protected) and cosign.pub
-cosign sign --yes --key cosign.key --use-signing-config=false --tlog-upload=false <image>@<digest>
-```
+Rotation: add the new public key next to the old one and run the playbook; switch the central signing key; sign the
+digests still in use (including the ones you may roll back to) with it; then remove the old entry and run the playbook
+again.
 
-Rotation: add the new public key next to the old one and run the playbook; sign with the new key; once every image in
-`deploy` is signed with it, remove the old entry and run the playbook again.
+**Revoking a key stops new deploys, not what is already running.** A release accepted earlier keeps running, and drift
+repair or a failed rollback re-applies it without verifying the signature again. After a compromise, also change or
+remove the affected apps in `deploy`.
 
 ## Registry credential
 
@@ -145,7 +148,7 @@ its account can see, so prefer a separate account that only has read access to t
 The deployer runs as root and uses the Docker socket: **it is root on the node**, and it is our own code, reviewed only
 by us. The unit restricts the program itself (read-only file system, no capabilities, system call filter), not what the
 socket allows. What protects the node from the `deploy` repository is the policy: an allowlist that refuses privileged
-mode, host paths, host namespaces, added capabilities, public ports and unpinned or unknown images, for both
+mode, host paths, writable bind mounts, host namespaces, added capabilities, public ports and unpinned or unknown images, for both
 environments. Still protect `main` in `deploy` (pull requests only, `CODEOWNERS` review for production): a writer can
 change what our apps run within that policy, including their data.
 
