@@ -23,7 +23,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-scanners
         with:
-          tools: actionlint zizmor
+          tools: actionlint zizmor shellcheck # actionlint runs shellcheck on every run: block
       - name: actionlint
         run: actionlint -color
       - name: zizmor (fails on any finding, including online impostor-commit and known-vulnerable-action audits)
@@ -41,6 +41,9 @@ jobs:
         with:
           terraform_wrapper: false
       - uses: ./.github/actions/setup-go-mise
+      - uses: ./.github/actions/setup-scanners
+        with:
+          tools: shellcheck
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.14.0"
@@ -50,7 +53,7 @@ jobs:
       - name: Install IaC linters
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends shellcheck yamllint
+          sudo apt-get install -y --no-install-recommends yamllint
           uv venv --python 3.14 "${RUNNER_TEMP}/iac-venv"
           uv pip install --python "${RUNNER_TEMP}/iac-venv/bin/python" ansible-core==2.22.1 ansible-lint==26.11.1
       - name: Run Terraform, Ansible, Compose, Go & EN/PT-BR checks

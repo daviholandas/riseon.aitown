@@ -36,7 +36,8 @@ runs:
     - name: Install SOPS and age-keygen for tests
       if: inputs.sops-test-tools == 'true'
       shell: bash
-      run: |
+      # GOBIN is a constant directory under RUNNER_TEMP, not attacker-controlled input.
+      run: | # zizmor: ignore[github-env]
         set -euo pipefail
         sops_version="$(sed -n 's/^sops = "\([0-9.]*\)".*/\1/p' .mise.toml)"
         age_version="$(sed -n 's/^age = "\([0-9.]*\)".*/\1/p' .mise.toml)"
