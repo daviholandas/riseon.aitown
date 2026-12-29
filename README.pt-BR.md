@@ -4,7 +4,7 @@
 
 AI Town é uma fábrica de software AI-native para aplicações em qualquer stack. A VPS da fábrica roda Headscale, Caddy, Hermes, o gateway de credenciais, sandboxes gVisor e VictoriaMetrics. A VPS de produtos é reservada a aplicações Docker.
 
-O GitHub concentra issues, código, pull requests e CI. O fluxo previsto para a V2 passa por homologação e aprovação do dono para produção. O despachante e a automação de deploy dos produtos são trabalhos separados.
+O GitHub concentra issues, código, pull requests e CI. O fluxo previsto para a V2 passa por homologação e aprovação do dono para produção. Os produtos são publicados pelo [nosso próprio deployer](docs/v2/products-node.md); o despachante é um trabalho separado.
 
 - [Início rápido](docs/pt-BR/quickstart.md) e [referência do CLI](docs/pt-BR/cli-reference.md)
 - [Stack do Hub](docs/pt-BR/hub-stack.md) e [modelo de segurança](docs/pt-BR/security-model.md)

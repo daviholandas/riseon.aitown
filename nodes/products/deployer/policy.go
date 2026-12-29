@@ -116,7 +116,10 @@ type service struct {
 		HostIP    string `json:"host_ip"`
 		Published string
 	}
-	Volumes     []struct{ Type, Source string }
+	Volumes []struct {
+		Type, Source string
+		ReadOnly     bool `json:"read_only"`
+	}
 	Healthcheck *struct {
 		Test    []string
 		Disable bool
@@ -194,6 +197,12 @@ func (c Config) checkRendered(key, dir string, rendered []byte) (images []string
 			case "bind":
 				if rel, err := filepath.Rel(dir, v.Source); err != nil || !filepath.IsLocal(rel) {
 					return nil, no("bind mount %s is outside the app directory", v.Source)
+				}
+				// A writable one lets the service swap a subdirectory for a symlink pointing outside, which a later
+				// restore of this release would then mount.
+				if !v.ReadOnly {
+					rel, _ := filepath.Rel(dir, v.Source)
+					return nil, no("bind mount ./%s must set read_only: true (write to a named volume or tmpfs instead)", rel)
 				}
 			default:
 				return nil, no("volume type %s is not allowed", v.Type)

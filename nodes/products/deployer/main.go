@@ -1,11 +1,11 @@
-// Command deployer is a PROTOTYPE alternative to doco-cd + socket proxy + rollback guard: one run (systemd timer)
-// deploys every changed <environment>/<app> directory of the deploy repository, after a policy check.
+// Command deployer keeps the products node on what the deploy repository says: one run (systemd timer) deploys every
+// changed <environment>/<app> directory after a policy check, reverts what does not stay healthy, repairs drift and
+// stops removed apps.
 package main
 
 import (
 	"archive/tar"
 	"bytes"
-	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -14,8 +14,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -25,28 +23,26 @@ import (
 type Config struct {
 	Repo, Branch, TokenFile, AgeKeyFile, StateDir, MetricsFile, StackPrefix string
 	Environments                                                            []string
-	WaitSeconds                                                             int
+	DockerConfig                                                            string   // directory with the registry login (config.json, 0600)
+	WaitSeconds                                                             int      // up --wait timeout
+	StabilitySeconds                                                        int      // healthy and not restarted this long, after --wait
+	RetrySeconds, MaxAttempts                                               int      // server-side failures: doubling delay, then rejection
+	MaxRemovals                                                             int      // apps of one environment that one run may stop
+	MinFreeMB                                                               uint64   // below this, no failure is blamed on the app
 	ThirdParty                                                              []string // allowed image repository prefixes, pinned by digest only
-	Signed                                                                  []Signed // own images: cosign must accept them
+	Signed                                                                  []Signed // own images: one of the keys must have signed them
 	Apps                                                                    map[string]App
 }
 
 type Signed struct {
-	Prefix     string
-	VerifyArgs []string // passed to `cosign verify`, e.g. the workflow identity and OIDC issuer
+	Prefix string
+	Keys   []string // cosign public key files; several allow rotation, none refuses every image under the prefix
 }
 
 // App holds what one "<environment>/<app>" may do beyond the defaults.
 type App struct {
 	Ports []int               // loopback ports it may publish
 	Allow map[string][]string // service -> "root", "cap:NAME"
-}
-
-type State struct {
-	Applied, Deploying, Status, Cause, Seen string
-	Release                                 string // directory of the applied release
-	Rejected                                []string
-	Time                                    time.Time
 }
 
 func run(dir string, stdin []byte, env []string, name string, args ...string) ([]byte, error) {
@@ -124,7 +120,7 @@ func (c Config) extract(tree, dir string) error {
 			err = os.MkdirAll(filepath.Dir(p), 0o755) // readable by non-root containers through the bind mount only
 		}
 		if err == nil {
-			err = os.WriteFile(p, data, 0o644)
+			err = os.WriteFile(p, data, os.FileMode(h.Mode)&0o755)
 		}
 		if err != nil {
 			return err
@@ -132,18 +128,28 @@ func (c Config) extract(tree, dir string) error {
 	}
 }
 
+// docker runs the docker CLI (and, through registryEnv, cosign) with the registry login: a file, never argv.
+func (c Config) docker(dir string, args ...string) ([]byte, error) {
+	return run(dir, nil, c.registryEnv(), "docker", args...)
+}
+
+func (c Config) registryEnv() []string {
+	if c.DockerConfig == "" {
+		return nil
+	}
+	return []string{"DOCKER_CONFIG=" + c.DockerConfig}
+}
+
 func (c Config) compose(stack, dir string, args ...string) ([]byte, error) {
-	base := []string{"compose", "-p", stack, "--project-directory", dir}
-	return run(dir, nil, nil, "docker", append(base, args...)...)
+	return c.docker(dir, append([]string{"compose", "-p", stack, "--project-directory", dir}, args...)...)
 }
 
-func (c Config) up(stack, dir string) error {
-	_, err := c.compose(stack, dir, "--env-file", "/dev/null", "-f", filepath.Join(dir, "compose.json"),
-		"up", "-d", "--remove-orphans", "--wait", "--wait-timeout", strconv.Itoa(c.WaitSeconds))
-	return err
+// release runs a compose command on the checked, rendered file of a release directory.
+func (c Config) release(stack, dir string, args ...string) ([]byte, error) {
+	return c.compose(stack, dir, append([]string{"--env-file", "/dev/null", "-f", filepath.Join(dir, "compose.json")}, args...)...)
 }
 
-// prepare builds the checked, rendered release in dir. A refusal is final for this content; other errors are retried.
+// prepare builds the checked, rendered release in dir. A refusal is final for this content; other errors are retried with backoff.
 func (c Config) prepare(key, stack, tree, dir string) error {
 	if err := c.extract(tree, dir); err != nil {
 		return err
@@ -161,6 +167,9 @@ func (c Config) prepare(key, stack, tree, dir string) error {
 			return err
 		}
 	}
+	if err := os.Chmod(filepath.Join(dir, ".env"), 0o600); err != nil && !os.IsNotExist(err) {
+		return err
+	}
 	if err := checkEnvFile(filepath.Join(dir, ".env")); err != nil {
 		return err
 	}
@@ -173,97 +182,26 @@ func (c Config) prepare(key, stack, tree, dir string) error {
 		return err
 	}
 	for _, image := range images {
-		for _, s := range c.Signed {
-			if strings.HasPrefix(image, s.Prefix) {
-				if _, err := run("", nil, nil, "cosign", append(append([]string{"verify"}, s.VerifyArgs...), image)...); err != nil {
-					return fmt.Errorf("signature of %s not verified: %w", image, err)
-				}
-			}
+		if err := c.verify(image); err != nil {
+			return err
 		}
 	}
 	if err := os.WriteFile(filepath.Join(dir, "compose.json"), out, 0o600); err != nil {
 		return err
 	}
-	_, err = c.compose(stack, dir, "--env-file", "/dev/null", "-f", filepath.Join(dir, "compose.json"), "pull", "-q", "--policy", "missing")
+	_, err = c.release(stack, dir, "pull", "-q", "--policy", "missing")
 	return err
 }
 
-func (c Config) deploy(key string) error {
-	stack := c.StackPrefix + strings.ReplaceAll(key, "/", "-")
-	home := filepath.Join(c.StateDir, "apps", stack)
-	if err := os.MkdirAll(home, 0o700); err != nil {
-		return err
-	}
-	var st State
-	if raw, err := os.ReadFile(filepath.Join(home, "state.json")); err == nil {
-		if err := json.Unmarshal(raw, &st); err != nil {
-			return err
+// apps lists the application directories of an environment in the fetched revision.
+func (c Config) apps(env string) (apps []string, err error) {
+	out, err := c.git("ls-tree", "-d", "--name-only", "deploy", env+"/")
+	for _, path := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		if app := strings.TrimPrefix(path, env+"/"); app != "" {
+			apps = append(apps, app)
 		}
 	}
-	save := func(status, cause string) error {
-		if st.Status != status || st.Cause != cause {
-			st.Status, st.Cause, st.Time = status, cause, time.Now().UTC()
-		}
-		raw, _ := json.MarshalIndent(st, "", "  ")
-		tmp := filepath.Join(home, "state.tmp")
-		if err := os.WriteFile(tmp, raw, 0o600); err != nil {
-			return err
-		}
-		return os.Rename(tmp, filepath.Join(home, "state.json"))
-	}
-	// The tree hash of the app directory: commits that do not touch it change nothing.
-	out, err := c.git("rev-parse", "deploy:"+key)
-	if err != nil {
-		return err
-	}
-	tree := strings.TrimSpace(string(out))
-	st.Seen = tree
-	if st.Applied == tree && st.Deploying == "" {
-		return save("ok", "")
-	}
-	// A rejection holds for this content under this host policy; changing the policy re-evaluates it.
-	policy, _ := json.Marshal([]any{c.ThirdParty, c.Signed, c.Apps[key]})
-	rejection := fmt.Sprintf("%s+%x", tree, sha256.Sum256(policy))
-	if slices.Contains(st.Rejected, rejection) {
-		return save(st.Status, st.Cause)
-	}
-	// Every attempt gets its own directory: a container may still be bind-mounted to an earlier one, and recreating
-	// that path would leave it looking at a deleted directory.
-	dir := filepath.Join(home, fmt.Sprintf("%.12s-%d", tree, time.Now().UnixNano()))
-	if err := c.prepare(key, stack, tree, dir); err != nil {
-		_ = os.RemoveAll(dir)
-		var no refusal
-		if errors.As(err, &no) {
-			st.Rejected = append(st.Rejected, rejection)
-			return save("refused", err.Error())
-		}
-		return errors.Join(err, save("error", err.Error()))
-	}
-	st.Deploying = tree
-	if err := save("deploying", ""); err != nil {
-		return err
-	}
-	if err := c.up(stack, dir); err != nil {
-		st.Rejected, st.Deploying = append(st.Rejected, rejection), ""
-		cause := err.Error()
-		if st.Applied == "" {
-			_, downErr := c.compose(stack, dir, "--env-file", "/dev/null", "-f", filepath.Join(dir, "compose.json"), "down")
-			return errors.Join(downErr, save("failed", cause))
-		}
-		if back := c.up(stack, filepath.Join(home, st.Release)); back != nil {
-			return errors.Join(back, save("broken", cause+"; rollback failed: "+back.Error()))
-		}
-		_ = os.RemoveAll(dir)
-		return save("rolled_back", cause)
-	}
-	st.Applied, st.Release, st.Deploying = tree, filepath.Base(dir), ""
-	entries, _ := os.ReadDir(home)
-	for _, e := range entries {
-		if e.IsDir() && e.Name() != st.Release {
-			_ = os.RemoveAll(filepath.Join(home, e.Name()))
-		}
-	}
-	return save("ok", "")
+	return apps, err
 }
 
 func (c Config) Run() error {
@@ -278,61 +216,76 @@ func (c Config) Run() error {
 	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		return nil // another run is deploying
 	}
-	// A failed fetch changes nothing: what runs stays running.
+	// A failed fetch changes nothing: the last fetched revision stays the desired one and nothing is removed.
 	fetchErr := c.fetch()
-	var errs []error
-	var metrics strings.Builder
-	fmt.Fprintf(&metrics, "aitown_deployer_fetch_success %d\naitown_deployer_last_run_timestamp_seconds %d\n",
-		map[bool]int{true: 1}[fetchErr == nil], time.Now().Unix())
+	errs := []error{fetchErr}
+	// Without a daemon no attempt is spent: nothing that could be tried would say anything about the content.
+	_, dockerErr := c.docker("", "version", "--format", "{{.Server.Version}}")
+	errs = append(errs, dockerErr)
+	_, noRevision := c.git("rev-parse", "--verify", "-q", "deploy")
 	for _, env := range c.Environments {
-		if fetchErr != nil {
+		if dockerErr != nil || noRevision != nil {
 			break
 		}
-		// An environment that does not exist in the repository is just empty.
-		out, err := c.git("ls-tree", "-d", "--name-only", "deploy", env+"/")
+		apps, err := c.apps(env)
 		if err != nil {
 			errs = append(errs, err)
 			continue
 		}
-		for _, path := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-			app := strings.TrimPrefix(path, env+"/")
-			if app == "" {
-				continue
-			}
+		for _, app := range apps {
 			if !name.MatchString(app) {
 				errs = append(errs, fmt.Errorf("invalid app directory name %q", app))
 				continue
 			}
 			errs = append(errs, c.deploy(env+"/"+app))
 		}
-	}
-	states, _ := filepath.Glob(filepath.Join(c.StateDir, "apps", "*", "state.json"))
-	for _, p := range states {
-		var st State
-		raw, err := os.ReadFile(p)
-		if err == nil && json.Unmarshal(raw, &st) == nil {
-			fmt.Fprintf(&metrics, "aitown_deploy_ok{stack=%q,status=%q} %d\n", filepath.Base(filepath.Dir(p)), st.Status,
-				map[bool]int{true: 1}[st.Status == "ok"])
+		if fetchErr == nil {
+			errs = append(errs, c.removeMissing(env, apps))
 		}
 	}
 	if c.MetricsFile != "" {
-		errs = append(errs, os.WriteFile(c.MetricsFile, []byte(metrics.String()), 0o644))
+		metrics := fmt.Sprintf("aitown_deployer_fetch_success %d\naitown_deployer_docker_success %d\n"+
+			"aitown_deployer_last_run_timestamp_seconds %d\n", bit(fetchErr == nil), bit(dockerErr == nil), time.Now().Unix())
+		for stack, st := range c.states() {
+			if st.Status == removed {
+				metrics += fmt.Sprintf("aitown_deploy_removed{stack=%q} 1\n", stack)
+			} else {
+				metrics += fmt.Sprintf("aitown_deploy_ok{stack=%q,status=%q} %d\n", stack, st.Status, bit(st.Status == "ok"))
+			}
+		}
+		errs = append(errs, os.WriteFile(c.MetricsFile, []byte(metrics), 0o644))
 	}
-	return errors.Join(append(errs, fetchErr)...)
+	return errors.Join(errs...)
+}
+
+func bit(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// load reads the node configuration over the defaults.
+func load(path string) (Config, error) {
+	c := Config{Branch: "main", WaitSeconds: 180, StabilitySeconds: 120, RetrySeconds: 60, MaxAttempts: 8,
+		MaxRemovals: 2, MinFreeMB: 1024}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return c, err
+	}
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.DisallowUnknownFields()
+	return c, d.Decode(&c)
 }
 
 func main() {
+	// Release files are read by non-root containers through bind mounts; the 0700 state directory keeps the host out.
+	syscall.Umask(0o022)
 	path := "/etc/aitown-products/deployer.json"
 	if len(os.Args) > 1 {
 		path = os.Args[1]
 	}
-	raw, err := os.ReadFile(path)
-	c := Config{Branch: "main", WaitSeconds: 180}
-	if err == nil {
-		d := json.NewDecoder(bytes.NewReader(raw))
-		d.DisallowUnknownFields()
-		err = d.Decode(&c)
-	}
+	c, err := load(path)
 	if err == nil {
 		err = c.Run()
 	}

@@ -1,5 +1,5 @@
 # GitHub Actions CI template for product repositories.
-# The mandatory security gates live in security.yml (required status check `security`); delivery in container-delivery.yml.
+# The mandatory security gates live in security.yml (required status check `security`); image delivery and signing are in project-kit.
 # Every third-party action is pinned by commit SHA (the `# vX.Y.Z` comment lets Renovate bump it).
 name: ci
 on:

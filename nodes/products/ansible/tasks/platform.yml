@@ -37,7 +37,6 @@
   loop:
     - {path: /var/lib/aitown, mode: "0755"}
     - {path: /var/lib/aitown/textfile, mode: "0755"}
-    - {path: /var/lib/aitown/doco-cd, owner: "65532", mode: "0700"}
     - {path: /etc/aitown-products, mode: "0755"}
     - {path: /etc/aitown-products/secrets, mode: "0711"}
     - {path: /etc/aitown-products/sites, mode: "0755"}
@@ -51,9 +50,6 @@
     mode: "0400"
   no_log: true
   loop:
-    - {path: secrets/sops_age_key, owner: "65532", content: "{{ products_sops_age_key }}\n"}
-    - {path: secrets/git_access_token, owner: "65532", content: "{{ products_git_access_token }}"}
-    - {path: secrets/api_keys, owner: "65532", content: "- key: {{ products_doco_read_key | to_json }}\n  role: read\n"}
     - {path: secrets/metrics_token, owner: "65534", content: "{{ products_metrics_token }}"}
     - {path: secrets/cloudflare_token, owner: "0", content: "{{ products_cloudflare_dns_token }}"}
     - {path: restic.env, owner: "0", content: "{{ products_restic_env }}"}
@@ -80,7 +76,6 @@
     content: |
       TAILNET_IP={{ tailnet_ip }}
       HUB_TAILNET_IP={{ hub_tailnet_ip }}
-      DEPLOY_REPO_URL={{ deploy_repo_url }}
     mode: "0600"
 
 - name: Start the platform
@@ -92,28 +87,22 @@
   changed_when: true
   when: sites is changed or platform_files is changed
 
-- name: Install the guard and backup scripts
+- name: Install the backup script
   ansible.builtin.copy:
-    src: "{{ playbook_dir }}/../{{ item }}"
-    dest: "/usr/local/sbin/{{ item | basename }}"
+    src: "{{ playbook_dir }}/../backup/aitown-products-backup"
+    dest: /usr/local/sbin/aitown-products-backup
     mode: "0755"
-  loop: [guard/aitown-rollback-guard, backup/aitown-products-backup]
 
-- name: Install the systemd units
+- name: Install the backup units
   ansible.builtin.copy:
-    src: "{{ playbook_dir }}/../{{ item }}"
-    dest: "/etc/systemd/system/{{ item | basename }}"
+    src: "{{ playbook_dir }}/../backup/{{ item }}"
+    dest: "/etc/systemd/system/{{ item }}"
     mode: "0644"
-  loop:
-    - guard/aitown-rollback-guard.service
-    - guard/aitown-rollback-guard.timer
-    - backup/aitown-products-backup.service
-    - backup/aitown-products-backup.timer
+  loop: [aitown-products-backup.service, aitown-products-backup.timer]
 
-- name: Enable the timers
+- name: Enable the backup timer
   ansible.builtin.systemd:
-    name: "{{ item }}"
+    name: aitown-products-backup.timer
     enabled: true
     state: started
     daemon_reload: true
-  loop: [aitown-rollback-guard.timer, aitown-products-backup.timer]

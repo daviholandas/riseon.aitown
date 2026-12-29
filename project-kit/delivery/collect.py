@@ -7,16 +7,19 @@ from pathlib import Path
 def collect(artifacts, repository, images):
     if not images:
         raise ValueError("the image matrix is empty")
-    expected = {f"factory-image-{image['name']}.txt": image for image in images}
+    expected = {f"factory-image-{image['name']}": image for image in images}
     actual = {item.name for item in artifacts.iterdir()}
-    if actual != expected.keys():
+    # download-artifact extracts a single match directly into the target path.
+    flat = len(expected) == 1 and actual == {f"{artifact}.txt" for artifact in expected}
+    if not flat and actual != expected.keys():
         missing = ", ".join(sorted(expected.keys() - actual)) or "none"
         extra = ", ".join(sorted(actual - expected.keys())) or "none"
         raise ValueError(f"image artifacts do not match the matrix (missing: {missing}; extra: {extra})")
 
     result = {}
     for artifact, image in expected.items():
-        ref = (artifacts / artifact).read_text(encoding="utf-8").strip()
+        directory = artifacts if flat else artifacts / artifact
+        ref = (directory / f"{artifact}.txt").read_text(encoding="utf-8").strip()
         prefix = "ghcr.io/" + repository.lower() + image["repository_suffix"]
         if not re.fullmatch(re.escape(prefix) + r"@sha256:[0-9a-f]{64}", ref):
             raise ValueError(f"{artifact} does not contain a valid digest for {prefix}")

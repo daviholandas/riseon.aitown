@@ -42,16 +42,6 @@ images:
     digest: "sha256:93999df80d4ac6cb148e82d2ef1fe6a81996f17ff535e772723538211b31555a"
 
   # ---- Products node (nodes/products/platform/compose.yaml) ----
-  - image: "ghcr.io/kimdre/doco-cd:0.145.1"
-    digest: "sha256:33a8660fdc6670fcbdb101020d80b4a852b0ee86febc0ba9bba2ba0dcfd21173"
-    indirect: true
-    via: "nodes/products/platform/compose.yaml"
-
-  - image: "docker.io/tecnativa/docker-socket-proxy:3.4"
-    digest: "sha256:4b1720d61e834edd1045a6ea10ed1695d86a61b9e84ea4a4fd07069298cc8fd2"
-    indirect: true
-    via: "nodes/products/platform/compose.yaml"
-
   # ---- Product CI pipeline template images (templates/pipelines/**) ----
   - image: "docker.io/aquasec/trivy:0.77.0"
     digest: "sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36"

@@ -1,17 +1,16 @@
 # Products node (VPS 2)
 
-The products node runs only products: Docker, Caddy, doco-cd and minimal metrics. No K3s, nothing from the factory.
+The products node runs only products: Docker, Caddy, the deployer and minimal metrics. No K3s, nothing from the factory.
 Code lives in `nodes/products/`.
 
 | Path | Content |
 |---|---|
 | `ansible/` | Playbook for a fresh Ubuntu 26.04, reusing the `base`, `nftables`, `tailscale`, `docker_gvisor` and `ssh_lockdown` roles |
-| `platform/` | Compose project: socket proxy, doco-cd, Caddy, node-exporter, vmagent |
+| `platform/` | Compose project: Caddy, node-exporter, vmagent |
+| `deployer/` | Go program that applies the `deploy` repository, with its service and timer |
 | `deploy-example/` | Layout of the private `deploy` repository |
-| `guard/` | Rollback guard and its timer |
 | `backup/` | restic backup and its timer |
-| `deployer/` | **Prototype** replacing doco-cd, the socket proxy and the guard (not installed by the playbook) |
-| `tests/` | Local end-to-end tests (rollback, backup, lockdown, deployer) |
+| `tests/` | Local end-to-end tests (deployer, backup, lockdown) |
 
 ## Provisioning
 
@@ -20,18 +19,20 @@ Reinstalling the VPS destroys its data: warn the owner first. Keep the provider'
 Before the first run:
 
 1. On the factory node: apply the current Headscale ACL (it has `tag:products`), set `METRICS_INGEST_TOKEN`, and
-   create a single-use pre-auth key for `tag:products`. To use the doco-cd API from the workstation, also add port
-   9080 to the `tag:workstation` rule.
+   create a single-use pre-auth key for `tag:products`.
 2. Create an age key for this node only (`age-keygen`). Its public key and the operator's are the recipients in the
-   `deploy` repository. Never copy the operator key to a server.
+   `deploy` repository. Never copy the operator key to a server. Create the image signing key (see Signatures).
 3. Fill copies of `inventory.example.yml` and `secrets.example.yml` (encrypted with SOPS, outside this repository).
-4. Put the fresh install's SSH host key in `known_hosts`, and run from a workstation that is already on the tailnet.
+4. Put the fresh install's SSH host key in `known_hosts`, and run from a workstation that is already on the tailnet and
+   has Go (the playbook builds the deployer there, for the node's architecture, and copies it).
 
 ```sh
 cd nodes/products/ansible
 sops exec-file /path/products-secrets.enc.yml 'ansible-playbook -i /path/inventory.yml playbook.yml -e @{}'
 # later runs
 ... -e ansible_host=<tailnet name> -e ansible_user=ops
+# only the deployer, its configuration, keys and credentials
+... --tags deployer
 ```
 
 ### SSH lockdown order
@@ -52,52 +53,104 @@ pinned by their roles.
 
 ## Deployments
 
-doco-cd v0.145.1 polls the `deploy` repository every 60 s, once per environment (`.doco-cd.staging.yaml`,
-`.doco-cd.production.yaml`). Webhooks are off (no secret configured). The API is published on the tailnet address only,
-port 9080, with one key of role `read` (deployment runs; it cannot trigger or inspect anything). Files encrypted with
-SOPS are decrypted on the node with its own age key.
+A systemd timer runs `aitown-deployer` 60 s after the previous run ends. It fetches `main` of the `deploy` repository
+with a read-only token and, for each `<environment>/<app>` directory whose Git tree hash changed:
+
+1. checks the source and the rendered Compose file against an allowlist policy;
+2. decrypts `.env` with the node's age key;
+3. verifies the signature of our own images and pulls;
+4. runs `docker compose up --wait`;
+5. watches the stack for `StabilitySeconds` (default 120): every container must stay running and healthy, with no
+   restart. Only then is the release accepted. Otherwise the last accepted release returns in the same run.
+
+Commits that do not touch an app change nothing. A one-shot service that another waits for with
+`service_completed_successfully` may end with status 0.
 
 Each app publishes on a loopback port and Caddy (`products_sites` in the inventory) routes a host name to it. Public
 sites use ACME TLS-ALPN-01 on 443 (port 80 stays closed). Private sites listen on the tailnet address and get their
 certificates through DNS-01 with a Cloudflare token restricted to `Zone.DNS:Edit` on that zone; their names need an
 `A` record with the tailnet address. Apps do not share networks.
 
-## Rollback
+The configuration is `/etc/aitown-products/deployer.json`, written from the inventory (`deployer_*`). It holds what the
+repository cannot change: allowed image repositories, ports per app, exceptions (`deployer_apps.<key>.Allow`), keys and
+limits (`deployer_overrides`).
 
-What doco-cd does when a healthcheck fails (documentation, source of v0.145.1 and local test): the deployment is marked
-failed, **the broken containers stay**, and there is **no rollback**. By default it retries the same revision without
-limit. With `retry.limit: 0` it stops retrying until the revision changes.
+### Failures: final or retried
 
-`guard/aitown-rollback-guard` adds the missing step. Every 30 s, per doco-cd stack:
+A rejection is **final** for that content only when the fault is clearly the application's:
 
-- all containers healthy for 120 s: copy the release (rendered compose, files, doco-cd labels) as last good;
-- a failing revision different from the last good one, seen twice: `docker compose up --wait` from that copy.
+- the policy refuses it (including a writable bind mount of repository files), or an own image has no accepted signature;
+- a container that did start is unhealthy, restarting, restarted and not yet healthy, exited with its own error, or was
+  killed for exceeding its memory limit.
 
-Every stack must set `retry.limit: 0` and `reconciliation: false`, pin images by digest, and use only `compose.yaml`
-plus `.env`. Expect roughly 1 to 3 minutes of outage for a bad release.
+Everything else is **retried**: registry, network or Git errors, SOPS failure, a port already taken, a container that
+never started, still "starting" at the timeout, killed from outside (exit 137/143), or any failure while the disk has
+less than `MinFreeMB` (1024) free. When in doubt it retries, then rejects: the delay doubles from `RetrySeconds` (60)
+up to 1 hour, and after `MaxAttempts` (8, about two hours in total) the content is rejected. While the Docker daemon
+does not answer, no attempt is spent. A retry that fails at `up` or in the stability window causes a short outage of
+that app before the previous release returns.
+
+A rejection is cleared by a new commit to the app, or by a change in the node's policy or key files. To retry the same
+content, empty `Rejected` and `Attempt` in `/var/lib/aitown/deployer/apps/<stack>/state.json`.
+
+### Rollback, drift and removal
+
+- If the rollback itself fails the app is `broken`: every run tries to restore the accepted release and fails until it
+  works.
+- **Drift**: a service of the accepted release that is stopped or gone is re-applied, with the same delays; after
+  `MaxAttempts` the app is reported `drifted` and left alone. A running but unhealthy container is not touched. To keep
+  an app stopped on purpose, stop the timer or remove it from the repository.
+- **Removal**: an app whose directory left the repository is stopped (`compose down`), its volumes are kept, and
+  `aitown_deploy_removed` is exported. Nothing is stopped when the fetch failed, when the environment would be left
+  absent or empty, or when more than `MaxRemovals` (2) of its apps left at once; the run then fails. To remove the
+  last app of an environment, or many at once, stop them by hand (`docker compose -p <stack> down`) or raise the limit.
 
 Limits:
 
 - **Database migrations and volume data are not reverted.** Migrations must be backward compatible.
-- A release that breaks after the 120 s window is considered good.
+- A release that breaks after the stability window is considered good.
 - The first release of an app has nothing to return to.
-- While the broken revision is still in `deploy`, **every new commit there re-applies it** (and so does a doco-cd
-  restart); the guard reverts it again. Each time is a short outage: revert the commit promptly.
-  `aitown_rollback_active` stays 1 until a newer good release exists.
+- Apps deploy one at a time, and each new release holds the run for the whole window. The unit is killed after 30
+  minutes; the next run resumes.
+- Only a subset of Compose is accepted (no `secrets`, `configs`, `profiles`, `deploy`), by design.
+- No API and no notifications: per-app JSON state, the journal and textfile metrics.
 
-## Docker socket exposure
+## Signatures
 
-doco-cd does not mount the socket. It talks to a socket proxy on an internal network, runs as uid 65532, read-only,
-without capabilities. The proxy denies exec, build, swarm, secrets, configs, plugins, auth and system endpoints.
+Our own images (`deployer_own_images`) are signed with our own cosign key, without Fulcio or Rekor. The node holds only
+public keys (`deployer_cosign_keys`, installed to `/etc/aitown-products/keys/`) and consults no transparency log. An
+image under an own prefix is never accepted without a valid signature; with no key configured it is refused. Third-party
+images (`deployer_third_party`) are accepted by digest.
 
-**Remaining risk: this is still root on the node.** doco-cd must create containers, so whoever controls the doco-cd
-process or can merge to the branch it polls can start a privileged container or mount `/`. That includes **staging**
-files: staging write access is production access. Controls that matter:
+Create the key on the workstation with `cosign generate-key-pair`. The private half and its password go only to the
+`image-signing` environment of Factory CI, never to the repository or a node. Projects do not sign: the central
+`sign-images.yml` workflow does, after checking the delivery run (see the
+[project contract](project-contract.md#sign-images)).
 
-- protect `main` in `deploy`: pull requests only, required review for production (`CODEOWNERS`);
-- recommended, not built: a required CI check in `deploy` that rejects `privileged`, host paths, host networking,
-  added capabilities, the Docker socket and images without digest, for both environments;
-- the Git token on the node is read-only.
+Rotation: add the new public key next to the old one and run the playbook; switch the central signing key; sign the
+digests still in use (including the ones you may roll back to) with it; then remove the old entry and run the playbook
+again.
+
+**Revoking a key stops new deploys, not what is already running.** A release accepted earlier keeps running, and drift
+repair or a failed rollback re-applies it without verifying the signature again. After a compromise, also change or
+remove the affected apps in `deploy`.
+
+## Registry credential
+
+Private images need a read-only login for ghcr.io, stored in `/etc/aitown-products/docker/config.json` (root, 0600) and
+given to `docker` and `cosign` through `DOCKER_CONFIG`, never on a command line. GitHub Packages accepts only a
+**personal access token (classic)**; the minimum is the single scope **`read:packages`**. That scope reads every package
+its account can see, so prefer a separate account that only has read access to the product packages. Set
+`products_registry_user` and `products_registry_token`; leave both empty if all images are public.
+
+## Docker socket
+
+The deployer runs as root and uses the Docker socket: **it is root on the node**, and it is our own code, reviewed only
+by us. The unit restricts the program itself (read-only file system, no capabilities, system call filter), not what the
+socket allows. What protects the node from the `deploy` repository is the policy: an allowlist that refuses privileged
+mode, host paths, writable bind mounts, host namespaces, added capabilities, public ports and unpinned or unknown images, for both
+environments. Still protect `main` in `deploy` (pull requests only, `CODEOWNERS` review for production): a writer can
+change what our apps run within that policy, including their data.
 
 ## Backup
 
@@ -119,47 +172,17 @@ to the database (`psql` for `pg_dumpall`). The restic password must also be kept
 
 ## Metrics
 
-node-exporter and doco-cd metrics, plus backup and rollback textfile metrics, are pushed by vmagent over the tailnet
+node-exporter metrics, plus backup and deployer textfile metrics (`aitown_deploy_ok`, `aitown_deploy_removed`,
+`aitown_deployer_fetch_success`, `aitown_deployer_docker_success`, `aitown_deployer_last_run_timestamp_seconds`), are pushed by vmagent over the tailnet
 to `vmauth` on the factory node (port 8428, bearer token, write path only), which feeds VictoriaMetrics. Per-container metrics and alert rules are not included.
 
 ## Tests
 
 ```sh
-nodes/products/tests/rollback-test.sh   # local Docker: good deploy, bad deploy, last good release returns
-nodes/products/tests/backup-test.sh     # dump + volume, restic backup and restore
-nodes/products/tests/lockdown-test.sh   # podman: real roles, Headscale, Tailscale; lockdown and automatic revert
-nodes/products/tests/deployer-test.sh   # prototype: rollback, signatures, restart in mid-deploy
+(cd nodes/products/deployer && go test -race .)   # policy, classification, delays
+nodes/products/tests/deployer-test.sh             # local Docker and private registry, 28 scenarios
+nodes/products/tests/backup-test.sh               # dump + volume, restic backup and restore
+nodes/products/tests/lockdown-test.sh             # podman: real roles, Headscale, Tailscale; lockdown and automatic revert
 ```
 
-## Prototype: own deployer (decision pending)
-
-`nodes/products/deployer/` replaces doco-cd, the socket proxy and the guard with one Go program run by a timer. It
-deploys `<environment>/<app>` when the directory's Git tree hash changes, after an allowlist policy check of the
-source and of the rendered compose file, and `cosign verify` for own images. Ports and exceptions live in
-`/etc/aitown-products/deployer.json`, on the node. It reads the same repository layout; `.doco-cd.*.yaml` are ignored.
-
-| | doco-cd + proxy + guard | deployer |
-|---|---|---|
-| Own code | 139 lines (bash) | about 550 lines (Go) plus tests |
-| Third-party parts on the node | 2 images | `git`, `sops`, `cosign` binaries |
-| Resident memory when idle | about 51 MiB | none |
-| Each tick | guard every 30 s, 0.3 s CPU, 28 MB peak | every 60 s, 0.02 s, 12 MB peak |
-| Bad release | restored after 1 to 3 minutes | restored in the same run |
-| Unrelated commit with a broken app in Git | applied again, then reverted | ignored |
-| Staging writer can become root | yes | not through anything the policy accepts |
-| Image signatures | no | yes |
-
-What the prototype does worse:
-
-- it is security-critical code that only we review and maintain, running as root with the Docker socket;
-- a release is accepted at the first successful `--wait`; the guard also required 120 s of stability;
-- a failure of `up` caused by the node (port taken, disk full) rejects that content until a new change in Git or in
-  the node's policy;
-- no drift reconciliation: a removed container stays removed until the app changes;
-- an app removed from Git keeps running;
-- apps deploy one at a time, so a slow one delays the others;
-- only a subset of Compose is accepted (no `secrets`, `configs`, `profiles`, `deploy`), by design;
-- no API and no notifications, only per-app JSON state and textfile metrics.
-
-Not proven: keyless signature verification against the GitHub workflow identity (tested with key pairs), HTTPS clone
-with a token, and installation by Ansible (not written).
+Not proven by these: a real VPS (reboot, unattended upgrades, Docker with nftables) and an HTTPS clone with a token.

@@ -4,7 +4,7 @@
 
 AI Town is an AI-native software factory for any application stack. The factory VPS runs Headscale, Caddy, Hermes, the credential gateway, gVisor sandboxes and VictoriaMetrics. The products VPS is reserved for Docker applications.
 
-GitHub owns issues, source, pull requests and CI. V2 targets a staging deployment followed by owner approval for production. The dispatcher and product deployment automation are separate work.
+GitHub owns issues, source, pull requests and CI. V2 targets a staging deployment followed by owner approval for production. Products are deployed by [our own deployer](docs/v2/products-node.md); the dispatcher is separate work.
 
 - [Quickstart](docs/en/quickstart.md) and [CLI reference](docs/en/cli-reference.md)
 - [Hub stack](docs/en/hub-stack.md) and [security model](docs/en/security-model.md)

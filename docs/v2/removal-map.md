@@ -5,7 +5,8 @@
 | `factory/plugin`, `factory/tests`, `factory/evals`, `factory/scripts`, `factory/sandbox` | Remove | V1 governance, installer and Python broker adapter. Retain the Hermes gateway configuration and broker-native integration checks. The Python manifest and lock served the removed tooling. |
 | `factory/config`, `factory/profiles` | Keep | Inputs for the forthcoming rewrite. Their V1 references are inactive. |
 | `spoke`, `templates/pipelines/woodpecker`, Ansible `k3s` and `spoke_ops` | Remove | GitHub replaces the forge and CI. The products VPS no longer runs Kubernetes. |
-| `hub/komodo`, Compose Komodo and Mongo, and their configuration and backup hooks | Remove | The product deployment design uses doco-cd. Hub restic backups remain. |
+| `templates/pipelines/github/container-delivery.yml` | Remove | It signed project images keyless and opened GitOps PRs. `project-kit` delivery and central signing replace it. |
+| `hub/komodo`, Compose Komodo and Mongo, and their configuration and backup hooks | Remove | Products are deployed by our own deployer (`nodes/products/deployer`). Hub restic backups remain. |
 | `internal/housekeeper`, Housekeeper systemd, scripts and secrets | Remove | The replacement is outside this cleanup. |
 | `internal/setup`, `internal/security`, CLI consumers and orphan packages | Remove | Drop the wizard and V1 audit command. Keep host bootstrap, image verification, broker and gateway controls, targeted CI checks, and external scanners. The legacy SSH confirmation command is removed. Ansible preserves an already-closed port and requires an active Tailnet address before closing it. |
 | `internal/credgateway` | Keep | Retain LLM, Telegram, VictoriaMetrics, Firecrawl provenance and generic transport validation. Remove forge imports, CI activation and Kubernetes observation. |

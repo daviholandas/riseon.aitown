@@ -10,20 +10,16 @@ on:
         description: Validated JSON image matrix from verify.yml for this revision
         required: true
         type: string
-      signer:
-        description: Owner, path and SHA of this reusable workflow for Cosign identity verification
-        required: true
-        type: string
       runner:
         description: GitHub-hosted runner label for bundle
         type: string
         default: ubuntu-latest
     outputs:
       image:
-        description: Signed GHCR image reference when compose delivers a single image
+        description: GHCR image reference when compose delivers a single image
         value: ${{ jobs.collect.outputs.image }}
       images:
-        description: JSON object mapping image names to signed GHCR references by digest
+        description: JSON object mapping image names to GHCR references by digest
         value: ${{ jobs.collect.outputs.images }}
 
 permissions:
@@ -41,7 +37,6 @@ jobs:
     permissions:
       contents: read
       packages: write
-      id-token: write
     env:
       TRIVY_IMAGE: aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
     steps:
@@ -65,14 +60,10 @@ jobs:
             --scanners vuln,secret --severity HIGH,CRITICAL --exit-code 1 --no-progress
           docker run --rm -v "$RUNNER_TEMP:/work" "$TRIVY_IMAGE" image --input /work/image.tar \
             --format cyclonedx --output /work/sbom.cdx.json
-      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
-        with:
-          cosign-release: v3.1.7
-      - name: Push, sign and verify digest
+      - name: Publish image by digest
         shell: bash
         env:
           REGISTRY_TOKEN: ${{ github.token }}
-          SIGNER: ${{ inputs.signer }}
           REPOSITORY_SUFFIX: ${{ matrix.repository_suffix }}
           IMAGE_NAME: ${{ matrix.name }}
         run: |
@@ -88,21 +79,18 @@ jobs:
           digest="$(sed -nE 's/^.*digest: (sha256:[0-9a-f]{64}) size: [0-9]+$/\1/p' "$RUNNER_TEMP/docker-push.log")"
           [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
           image="$repo@$digest"
-          identity="https://github.com/$SIGNER"
-          issuer=https://token.actions.githubusercontent.com
-          cosign sign --yes "$image"
-          cosign attest --yes --type cyclonedx --predicate "$RUNNER_TEMP/sbom.cdx.json" "$image"
-          verification=(--certificate-identity "$identity" --certificate-oidc-issuer "$issuer"
-            --certificate-github-workflow-repository "$GITHUB_REPOSITORY"
-            --certificate-github-workflow-ref "$GITHUB_REF")
-          cosign verify "${verification[@]}" "$image" > /dev/null
-          cosign verify-attestation --type cyclonedx "${verification[@]}" "$image" > /dev/null
           printf '%s\n' "$image" > "$RUNNER_TEMP/factory-image-$IMAGE_NAME.txt"
           printf 'Published %s\n' "$image" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: factory-image-${{ matrix.name }}
           path: ${{ runner.temp }}/factory-image-${{ matrix.name }}.txt
+          if-no-files-found: error
+          overwrite: true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: factory-sbom-${{ matrix.name }}
+          path: ${{ runner.temp }}/sbom.cdx.json
           if-no-files-found: error
           overwrite: true
 
@@ -118,7 +106,6 @@ jobs:
         with:
           pattern: factory-image-*
           path: ${{ runner.temp }}/factory-image-digests
-          merge-multiple: true
       - id: collect
         uses: $/delivery
         with:
@@ -130,6 +117,9 @@ jobs:
           path: ${{ runner.temp }}/images.json
           if-no-files-found: error
           overwrite: true
+      - name: Record delivery receipt
+        shell: bash
+        run: printf 'FACTORY_DELIVERY_RECEIPT_V1=%s\n' "$(jq -c . "$RUNNER_TEMP/images.json")"
 
   bundle:
     if: github.event_name == 'push' && ((inputs.delivery == 'package' && github.ref == 'refs/heads/main') || ((inputs.delivery == 'package' || inputs.delivery == 'release') && startsWith(github.ref, 'refs/tags/v')))
