@@ -55,7 +55,7 @@ clone:
 
 steps:
   - name: build-oci-archive
-    image: quay.io/buildah/stable:v1.46.1@sha256:50124839f55e07941d6561c5461889ab6d6509abb941fdee3224d53d56c0c92d
+    image: quay.io/buildah/stable:v1.46.1@sha256:ce6eee45ced4e05ae00cd39edbf1763caf4184b68e595c8a3c2b22265f0c2652
     environment:
       REGISTRY_HOST: registry.internal.example.com
       STORAGE_DRIVER: vfs
@@ -74,7 +74,7 @@ steps:
       - trivy image --input image.tar --scanners vuln,secret --severity HIGH,CRITICAL --exit-code 1 --no-progress
 
   - name: push-immutable-digest
-    image: quay.io/buildah/stable:v1.46.1@sha256:50124839f55e07941d6561c5461889ab6d6509abb941fdee3224d53d56c0c92d
+    image: quay.io/buildah/stable:v1.46.1@sha256:ce6eee45ced4e05ae00cd39edbf1763caf4184b68e595c8a3c2b22265f0c2652
     when: *deliver_when
     environment:
       REGISTRY_HOST: registry.internal.example.com
