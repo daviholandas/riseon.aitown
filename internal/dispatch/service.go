@@ -91,10 +91,10 @@ func ValidateConfig(cfg *Config) error {
 		cfg.DailyRuns = 12
 	}
 	if cfg.DailyTokens == 0 {
-		cfg.DailyTokens = 2000000
+		cfg.DailyTokens = 60000000
 	}
 	if cfg.RunTokenReserve == 0 {
-		cfg.RunTokenReserve = 500000
+		cfg.RunTokenReserve = 10000000
 	}
 	if cfg.Concurrent < 1 || cfg.Concurrent > 16 || cfg.DailyRuns < 1 || cfg.DailyTokens < cfg.RunTokenReserve || cfg.RunTokenReserve < 1 {
 		return errors.New("invalid dispatcher limit")

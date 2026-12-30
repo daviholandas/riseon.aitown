@@ -13,8 +13,8 @@ app_bot: example-factory[bot]
 authors: [another-allowed-author]
 concurrent: 1
 daily_runs: 12
-daily_tokens: 2000000
-run_token_reserve: 500000
+daily_tokens: 60000000
+run_token_reserve: 10000000
 metrics_url: https://metrics.example.com
 projects:
   - repo: octo-org/example

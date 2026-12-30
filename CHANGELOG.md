@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (factory defaults)
 - **Runner timeout and sandbox TTL:** `AITOWN_RUNNER_TIMEOUT` defaults to `3600` seconds (maximum `7200`) and is set explicitly on Hermes; `BROKER_MAX_TTL_SECONDS` and the broker default TTL are `3900` seconds so sandboxes outlive the runner timeout plus its 150-second stop grace.
+- **Dispatcher token defaults:** `run_token_reserve` defaults to `10000000` and `daily_tokens` to `60000000` (`daily_runs` stays `12`). Runs exceeding `run_token_reserve` are still discarded, and the owner-facing message names `run_token_reserve`.
 
 ### Removed
 - `make bright-toolchains-sync`: the playbook is the only way to sync the toolchains, because it checks for running sandboxes.

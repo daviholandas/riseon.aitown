@@ -228,6 +228,36 @@ func TestTokenBudgetAndStop(t *testing.T) {
 	}
 }
 
+func TestTokenDefaultsAndReserveDiscardMessage(t *testing.T) {
+	cfg := Config{
+		Owner:    testOwner,
+		AppBot:   testBot,
+		Origin:   "https://factory.example.com",
+		Projects: []Project{{Repo: testRepo}},
+	}
+	if err := ValidateConfig(&cfg); err != nil {
+		t.Fatalf("ValidateConfig: %v", err)
+	}
+	if cfg.DailyRuns != 12 || cfg.DailyTokens != 60_000_000 || cfg.RunTokenReserve != 10_000_000 {
+		t.Fatalf("unexpected defaults: daily_runs=%d daily_tokens=%d run_token_reserve=%d",
+			cfg.DailyRuns, cfg.DailyTokens, cfg.RunTokenReserve)
+	}
+
+	f := newFixture(t)
+	f.s.cfg.RunTokenReserve = 100
+	f.s.cfg.DailyTokens = 1000
+	ready(f, "bug", testOwner)
+	f.worker.extraInput = 101
+	f.until(t, f.blocked)
+	if f.f.prCreated != 0 || f.f.head() != "" {
+		t.Fatal("run above run_token_reserve published code")
+	}
+	reason := f.record12().BlockedReason
+	if !strings.Contains(reason, "run_token_reserve") {
+		t.Fatalf("discard reason must name run_token_reserve, got %q", reason)
+	}
+}
+
 func httpFixture(f *fixture, method, path, body string, cookie *http.Cookie, validOrigin bool) *httptest.ResponseRecorder {
 	r := httptest.NewRequest(method, f.cfg.Origin+path, strings.NewReader(body))
 	if validOrigin {
