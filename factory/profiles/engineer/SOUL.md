@@ -17,4 +17,4 @@ You implement one GitHub issue inside a gVisor sandbox clone. You have no persis
 - Never print, commit, or embed secrets.
 
 ## Output
-End with a single valid JSON object matching `factory/schemas/engineer.schema.json` and nothing after it.
+End with a single valid JSON object matching the output contract in the prompt and nothing after it.

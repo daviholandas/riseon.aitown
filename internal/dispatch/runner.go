@@ -13,9 +13,10 @@ import (
 
 type runner struct{ client *http.Client }
 type runRequest struct {
-	Role   string `json:"role"`
-	ID     string `json:"id"`
-	Prompt string `json:"prompt"`
+	Role   string       `json:"role"`
+	ID     string       `json:"id"`
+	Prompt string       `json:"prompt"`
+	Models []ModelEntry `json:"models,omitempty"`
 }
 type result struct {
 	State      string `json:"state"`
@@ -78,4 +79,30 @@ func (r runner) call(ctx context.Context, method, id string, body *runRequest) (
 		return result{}, errors.New("invalid runner token counts")
 	}
 	return output, nil
+}
+
+func (r runner) trace(ctx context.Context, id string) (runnerTracePayload, error) {
+	var out runnerTracePayload
+	tctx, cancel := context.WithTimeout(ctx, traceFetchTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(tctx, http.MethodGet, "http://runner/runs/"+id+"/trace", nil)
+	if err != nil {
+		return out, err
+	}
+	resp, err := r.client.Do(req)
+	if err != nil {
+		return out, errors.New("runner trace unavailable")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return out, errRunnerMissing
+	}
+	if resp.StatusCode != http.StatusOK {
+		return out, errors.New("runner trace rejected")
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, traceMaxRunBytes+1))
+	if err != nil || len(data) > traceMaxRunBytes || json.Unmarshal(data, &out) != nil {
+		return runnerTracePayload{}, errors.New("invalid runner trace")
+	}
+	return out, nil
 }

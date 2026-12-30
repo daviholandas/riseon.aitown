@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"syscall"
 	"time"
 
@@ -31,6 +32,7 @@ type record struct {
 	OwnerReview      int64
 	BlockedReason    string
 	BlockPending     bool
+	FormatCorrection *formatCorrection
 	LeadDone         bool
 	ReadyDigest      string
 	ReadyAt          time.Time
@@ -66,19 +68,32 @@ func (r *record) acknowledge(keys []string) {
 	}
 }
 
+type formatCorrection struct {
+	Role       string
+	Base       string
+	Parent     string
+	Digest     string
+	Previous   string
+	Problems   []board.RunProblem
+	CheckoutID string // Non-empty for Engineer: kept local checkout handed to the correction run.
+}
+
 type execution struct {
-	ID             string
-	Role           string
-	Phase          string
-	Base           string
-	Parent         string
-	Digest         string
-	Prompt         string
-	Commit         string
-	Result         result
-	Stopped        bool
-	Sensitive      bool
-	SensitiveEvent string
+	ID               string
+	Role             string
+	Phase            string
+	Base             string
+	Parent           string
+	Digest           string
+	Prompt           string
+	Commit           string
+	Result           result
+	Stopped          bool
+	Sensitive        bool
+	SensitiveEvent   string
+	IsCorrection     bool
+	SourceCheckoutID string       // Non-empty while handing a kept Engineer checkout to ID.
+	Models           []ModelEntry `json:"models,omitempty"`
 }
 
 type budget struct {
@@ -91,9 +106,10 @@ type diskState struct {
 }
 
 type stateFile struct {
-	dir  string
-	lock *os.File
-	data diskState
+	dir     string
+	lock    *os.File
+	traceMu sync.Mutex
+	data    diskState
 }
 
 func openState(dir string) (*stateFile, error) {

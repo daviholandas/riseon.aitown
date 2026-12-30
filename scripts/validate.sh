@@ -124,6 +124,10 @@ echo "Documentation EN/PT-BR file tree parity verified."
 echo "==> 6/7 Project kit and factory tests"
 if need_or_skip uv; then
   uv run --no-project --script factory/tests/validate_factory.py
+  make hermes-test
+fi
+if need_or_skip node; then
+  make dashboard-test
 fi
 if command -v mise >/dev/null 2>&1; then mise x python -- python3 -I project-kit/tests/approved_delivery.py; else python3 -I project-kit/tests/approved_delivery.py; fi
 if need_or_skip uv && need_or_skip mise && need_or_skip docker; then

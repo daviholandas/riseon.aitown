@@ -56,6 +56,9 @@ placeholder key. Every scenario that injects a 401 therefore removes the file wh
 | Restart | the watchdog's ten-second restart and explicit SIGKILL interrupt live reviews; each yields a factory error, keeps the item and PR, and permits retry on the same head |
 | Provider failures | with no fallback left, HTTP 503, 429, 401 and 404 from the primary each end the run with the fixed pt-BR action, the provider name and a validated quota reset; no provider text reaches the board |
 | Provider fallback | the primary answers 429 or 401 and the next provider of the role's chain completes the run: Reviewer on Kilo (same PR, read-only sandbox), Engineer and Lead on MiniMax; the board shows the provider and model that worked |
+| Contract correction | a Lead or Engineer answer outside the contract is corrected once by a second run; the history names the field, and the Engineer's work is kept and published |
+| Run history | the history of a real run holds its commands, the rejected field and the provider switch with its reason, and a secret printed by a command is redacted |
+| Chosen model | the owner's model for a role replaces the profile's chain in the next run; a provider the role may not use and a stale version are refused |
 | Isolation | Hermes and a sandbox cannot reach the dispatcher API by address and see no GitHub credential |
 | Cleanup | no sandbox container, no run home and no run gateway left behind |
 

@@ -27,7 +27,40 @@ const VIEWS = [
   { name: 'metrics', hash: '#metrics', ready: `document.querySelector('.hero-metric-num')` },
 ];
 
+const TRACE_VIEWS = [
+  {
+    name: 'problem-panel',
+    hash: '#item/octo-org/example/401',
+    ready: `document.querySelector('#problem-panel-heading') && document.querySelector('.step-timeline')`,
+  },
+  {
+    name: 'open-history',
+    hash: '#item/octo-org/example/403',
+    ready: `document.querySelector('[data-step-key="run-403-1:3"] .step-toggle-btn')`,
+    after: `document.querySelector('[data-step-key="run-403-1:3"] .step-toggle-btn')?.click()`,
+  },
+  {
+    name: 'quota-switch',
+    hash: '#item/octo-org/example/402',
+    ready: `document.querySelector('.step-row-switch')`,
+  },
+  {
+    name: 'live-run',
+    hash: '#item/octo-org/example/405',
+    ready: `document.querySelector('.live-run-bar')`,
+  },
+];
+
+async function setScenario(baseUrl, scenario) {
+  await fetch(`${baseUrl}/__dev/scenario`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ scenario }),
+  });
+}
+
 async function main() {
+  const mode = process.argv[3] || 'all';
   const mock = createMockServer({ scenario: 'default', autoAuth: false });
   await new Promise((resolve) => mock.server.listen(0, '127.0.0.1', resolve));
   const { port } = mock.server.address();
@@ -35,39 +68,49 @@ async function main() {
   const browser = await launchBrowser();
 
   try {
-    // 1. Capture Login screen in dark & light at 390 and 1440
     await browser.goto(`${baseUrl}/#overview`);
     await browser.waitFor(`document.querySelector('#login-password')`);
-    for (const theme of THEMES) {
-      await browser.evalJs(`document.documentElement.setAttribute('data-theme', '${theme}')`);
-      for (const vp of [VIEWPORTS[0], VIEWPORTS[2]]) {
-        await browser.setViewport(vp.width, vp.height, vp.mobile);
-        await new Promise((r) => setTimeout(r, 120));
-        await browser.screenshot(path.join(OUT_DIR, `login-${vp.name}-${theme}.png`), false);
-      }
-    }
-
-    // 2. Log in
     await browser.evalJs(`
       document.querySelector('#login-password').value = 'factory-dev';
       document.querySelector('form button[type="submit"]').click();
     `);
     await browser.waitFor(`document.querySelector('#owner-turn-heading')`);
 
-    // 3. Capture all main views across 390, 768, 1440 in dark & light
+    if (mode === 'all') {
+      for (const theme of THEMES) {
+        await browser.evalJs(`
+          localStorage.setItem('factory_dashboard_theme', '${theme}');
+          document.documentElement.setAttribute('data-theme', '${theme}');
+        `);
+        for (const vp of VIEWPORTS) {
+          await browser.setViewport(vp.width, vp.height, vp.mobile);
+          for (const v of VIEWS) {
+            await browser.evalJs(`window.location.hash = '${v.hash}'`);
+            await browser.waitFor(v.ready);
+            await new Promise((r) => setTimeout(r, 150));
+            await browser.screenshot(path.join(OUT_DIR, `${v.name}-${vp.name}-${theme}.png`), true);
+          }
+        }
+      }
+    }
+
+    // Trace views: desktop (1440) and phone (390), light and dark
+    await setScenario(baseUrl, 'traces');
     for (const theme of THEMES) {
       await browser.evalJs(`
         localStorage.setItem('factory_dashboard_theme', '${theme}');
         document.documentElement.setAttribute('data-theme', '${theme}');
       `);
-      for (const vp of VIEWPORTS) {
+      for (const vp of [VIEWPORTS[0], VIEWPORTS[2]]) {
         await browser.setViewport(vp.width, vp.height, vp.mobile);
-        for (const v of VIEWS) {
+        for (const v of TRACE_VIEWS) {
           await browser.evalJs(`window.location.hash = '${v.hash}'`);
           await browser.waitFor(v.ready);
-          await new Promise((r) => setTimeout(r, 150));
-          const shotPath = path.join(OUT_DIR, `${v.name}-${vp.name}-${theme}.png`);
-          await browser.screenshot(shotPath, true);
+          if (v.after) {
+            await browser.evalJs(v.after);
+          }
+          await new Promise((r) => setTimeout(r, 180));
+          await browser.screenshot(path.join(OUT_DIR, `${v.name}-${vp.name}-${theme}.png`), true);
         }
       }
     }

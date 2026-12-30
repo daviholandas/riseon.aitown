@@ -84,7 +84,7 @@ class SandboxEnvironment(BaseEnvironment):
 
         result = broker_request(socket_path, "POST", "/v1/sandboxes", {
             "task_id": task_id,
-            "workspace_read_only": role == "reviewer",
+            "workspace_read_only": role in {"architect-lead", "reviewer"},
         }, timeout=100)
         sandbox_id = result.get("id")
         if not isinstance(sandbox_id, str) or not re.fullmatch(r"[a-f0-9]{64}", sandbox_id):

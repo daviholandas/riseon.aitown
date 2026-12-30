@@ -24,6 +24,7 @@ Available `--scenario` values:
 - `malicious`: XSS payloads in titles, Markdown, links, summaries, errors, and events.
 - `conflict`: triggers HTTP `409` on item moves to test conflict recovery.
 - `history`: an item with `owner_action: accept_history` (the retry only clears it with `{"accept_history":true}`) and a removed issue (`removed: true`).
+- `traces`: detailed run history examples covering rejected format (`run.problems`), quota provider switch with `retry_at`, failed command with truncated output, timeout with stderr diagnostics, live polling run, old run (`available: false`), and trace endpoint error recovery.
 
 ## Automated tests
 

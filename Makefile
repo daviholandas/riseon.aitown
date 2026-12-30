@@ -94,3 +94,13 @@ backup-restore-drill:
 # Needs docker with the `runsc` runtime registered (exits 3 otherwise), outbound internet, ~6 GB RAM.
 e2e-bright:
 	@bash tests/e2e/bright/run.sh
+
+.PHONY: hermes-test dashboard-test
+hermes-test: ## Runner, run history and model selection of the Hermes image (needs uv)
+	uv run --no-project --with pyyaml==6.0.3 python nodes/bright/images/hermes/test_model_control.py
+	python3 nodes/bright/images/hermes/test_run_trace.py
+	python3 nodes/bright/images/hermes/test_dispatcher_runner.py
+
+dashboard-test: ## Dashboard unit and headless Chrome tests (needs node and Chrome)
+	node --test web/dashboard/dev/test-unit.mjs
+	node --test web/dashboard/dev/test-browser.mjs

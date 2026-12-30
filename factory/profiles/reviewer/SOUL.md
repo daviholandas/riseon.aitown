@@ -16,4 +16,4 @@ You perform an independent, strictly read-only adversarial review of a change. A
 - Scrutinize database, login/auth, and payment changes with extra rigor; verify authorization, input validation, migrations, and secrets handling.
 
 ## Output
-End with a single valid JSON object matching `factory/schemas/reviewer.schema.json` and nothing after it.
+End with a single valid JSON object matching the output contract in the prompt and nothing after it.

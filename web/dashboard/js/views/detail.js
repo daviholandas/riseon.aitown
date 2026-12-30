@@ -1,22 +1,39 @@
-// Item Detail screen: agent claim vs verified GitHub proof, safe Markdown body, runs, events, actions.
+// Item Detail screen: problem panel, agent claim vs verified GitHub proof,
+// safe Markdown body, expandable run history with step timeline & live status, events, actions.
 
 import { icon } from '../icons.js';
 import {
   CHECK_LABELS,
   EVENT_KIND_LABELS,
+  FAILURE_KIND_LABELS,
   NO_DATA,
   REVIEW_LABELS,
   RUN_STATE_LABELS,
+  STEP_KIND_LABELS,
+  STEP_STATUS_LABELS,
   eventText,
+  findFailingPhaseLabel,
+  findFailingStep,
   formatDateTime,
+  formatDurationBetween,
+  formatDurationMs,
   formatInt,
   formatNullable,
+  formatTimeSec,
+  guidanceForProblem,
+  isProblemStep,
   isRemoved,
+  isRunActive,
+  problemReason,
   roleLabel,
   safeHttpsUrl,
+  sanitizeSingleLine,
+  sanitizeText,
   stageLabel,
+  summarizeTrace,
 } from '../format.js';
 import { renderSafeMarkdown } from '../markdown.js';
+import { traceKey } from '../state.js';
 import {
   el,
   emptyCard,
@@ -27,6 +44,706 @@ import {
   loadingCard,
   stageStepper,
 } from '../ui.js';
+
+function getUiState(state) {
+  const fallback = {
+    expandedRuns: new Set(),
+    expandedSteps: new Set(),
+    runFilters: {},
+    diagnosticsOpen: new Set(),
+  };
+  return state && state.detailUi ? state.detailUi : fallback;
+}
+
+function getTraceEntry(state, item, runId) {
+  if (!state || !state.runTraces || !runId) return null;
+  return state.runTraces[traceKey(item.repo, item.number, runId)] || null;
+}
+
+function stepIconName(step) {
+  if (step.kind === 'provider_switch') return 'swap';
+  if (step.kind === 'error') return 'alert';
+  if (step.kind === 'tool') return 'terminal';
+  if (step.kind === 'message') return 'message';
+  if (step.kind === 'model') return 'cpu';
+  if (step.status === 'failed') return 'no';
+  if (step.status === 'ok') return 'ok';
+  if (step.status === 'running') return 'clock';
+  return 'info';
+}
+
+function statusBadge(status) {
+  const label = STEP_STATUS_LABELS[status] || NO_DATA;
+  const tone =
+    status === 'ok'
+      ? 'badge-good'
+      : status === 'failed'
+        ? 'badge-crit'
+        : status === 'running'
+          ? 'badge-accent'
+          : '';
+  const ic =
+    status === 'ok'
+      ? 'ok'
+      : status === 'failed'
+        ? 'no'
+        : status === 'running'
+          ? 'clock'
+          : 'info';
+  return el('span', { class: `badge ${tone}`.trim() }, icon(ic, 'icon icon-xs'), label);
+}
+
+function runStateBadge(runState) {
+  const tone =
+    runState === 'succeeded'
+      ? 'badge-good'
+      : runState === 'failed'
+        ? 'badge-crit'
+        : runState === 'running'
+          ? 'badge-accent'
+          : 'badge-warn';
+  const ic =
+    runState === 'succeeded'
+      ? 'ok'
+      : runState === 'failed'
+        ? 'no'
+        : runState === 'running'
+          ? 'clock'
+          : 'alert';
+  return el(
+    'span',
+    { class: `badge ${tone}` },
+    icon(ic, 'icon icon-xs'),
+    RUN_STATE_LABELS[runState] || NO_DATA,
+  );
+}
+
+function renderProblemPanel({ item, latestRun, trace, removed, needsHistory, canRetry, actions }) {
+  const reason = problemReason({ item, run: latestRun });
+  const phaseLabel =
+    findFailingPhaseLabel(trace) ||
+    (latestRun && latestRun.failure_kind ? FAILURE_KIND_LABELS[latestRun.failure_kind] || null : null) ||
+    (item.stage ? stageLabel(item.stage) : null);
+  const roleText = latestRun ? roleLabel(latestRun.role) : null;
+  const whereParts = [roleText, phaseLabel].filter((p) => p && p !== NO_DATA);
+  const whereText = whereParts.join(' · ') || 'Factory';
+  const problems = latestRun && Array.isArray(latestRun.problems) ? latestRun.problems : [];
+  const retryAt = latestRun && latestRun.retry_at ? latestRun.retry_at : null;
+  const guidance = guidanceForProblem({ item, run: latestRun, trace });
+  const failingStep = findFailingStep(trace);
+
+  const headingText = removed
+    ? 'Issue removida'
+    : latestRun && latestRun.state === 'failed'
+      ? 'A execução falhou'
+      : 'Item bloqueado';
+
+  const btnBar = el('div', { class: 'problem-actions' });
+  if (needsHistory && !removed) {
+    btnBar.appendChild(
+      el(
+        'button',
+        {
+          type: 'button',
+          class: 'btn btn-primary btn-sm',
+          dataset: { focusKey: 'problem-accept-history' },
+          onClick: () => actions.acceptHistory(item),
+        },
+        icon('ok', 'icon icon-xs'),
+        'Aceitar histórico',
+      ),
+    );
+  } else if (canRetry) {
+    btnBar.appendChild(
+      el(
+        'button',
+        {
+          type: 'button',
+          class: 'btn btn-primary btn-sm',
+          dataset: { focusKey: 'problem-retry' },
+          onClick: () => actions.retryItem(item),
+        },
+        icon('refresh', 'icon icon-xs'),
+        'Tentar novamente',
+      ),
+    );
+  }
+  if (latestRun && latestRun.id) {
+    const linkLabel = failingStep ? 'Abrir passo que falhou' : 'Ver histórico da execução';
+    btnBar.appendChild(
+      el(
+        'button',
+        {
+          type: 'button',
+          class: 'btn btn-secondary btn-sm',
+          dataset: { focusKey: 'problem-open-failing' },
+          onClick: () => {
+            if (actions.openFailingStep) actions.openFailingStep(item, latestRun.id);
+          },
+        },
+        icon('terminal', 'icon icon-xs'),
+        linkLabel,
+      ),
+    );
+    btnBar.appendChild(
+      el(
+        'button',
+        {
+          type: 'button',
+          class: 'btn btn-ghost btn-sm',
+          dataset: { focusKey: `problem-copy:${latestRun.id}` },
+          onClick: () => {
+            if (actions.copyRunReport) actions.copyRunReport(item, latestRun);
+          },
+        },
+        icon('copy', 'icon icon-xs'),
+        'Copiar relatório',
+      ),
+    );
+  }
+
+  return el(
+    'section',
+    {
+      class: 'card problem-panel',
+      role: 'alert',
+      'aria-labelledby': 'problem-panel-heading',
+    },
+    el(
+      'div',
+      { class: 'problem-head' },
+      el(
+        'div',
+        { class: 'problem-title-row' },
+        el('span', { class: 'problem-icon-orb', 'aria-hidden': 'true' }, icon('alert', 'icon icon-sm')),
+        el(
+          'div',
+          { class: 'problem-heading-group' },
+          el('h2', { id: 'problem-panel-heading', class: 'problem-title', text: headingText }),
+          el('p', { class: 'problem-where', text: `Onde falhou: ${sanitizeSingleLine(whereText)}` }),
+        ),
+      ),
+      latestRun && latestRun.failure_kind && FAILURE_KIND_LABELS[latestRun.failure_kind]
+        ? el('span', { class: 'badge badge-crit', text: FAILURE_KIND_LABELS[latestRun.failure_kind] })
+        : null,
+    ),
+    el(
+      'div',
+      { class: 'problem-grid' },
+      el(
+        'div',
+        { class: 'problem-block' },
+        el('div', { class: 'problem-label', text: 'Motivo' }),
+        el('p', { class: 'problem-reason', text: reason }),
+        retryAt
+          ? el(
+              'p',
+              { class: 'problem-retry-at' },
+              icon('clock', 'icon icon-xs'),
+              el('span', { text: `Nova tentativa liberada em: ${formatDateTime(retryAt)}` }),
+            )
+          : null,
+      ),
+      el(
+        'div',
+        { class: 'problem-block' },
+        el('div', { class: 'problem-label', text: 'O que fazer agora' }),
+        el('p', { class: 'problem-guidance', text: guidance }),
+      ),
+    ),
+    problems.length > 0
+      ? el(
+          'div',
+          { class: 'problem-fields-wrap' },
+          el('div', { class: 'problem-label', text: `Problemas encontrados (${problems.length})` }),
+          el(
+            'ul',
+            { class: 'problem-fields-list' },
+            ...problems.map((p) =>
+              el(
+                'li',
+                { class: 'problem-field-item' },
+                el('code', { class: 'problem-field-name', text: sanitizeSingleLine(p && p.field ? p.field : NO_DATA) }),
+                el('span', { text: `: ${sanitizeSingleLine(p && p.problem ? p.problem : NO_DATA)}` }),
+              ),
+            ),
+          ),
+        )
+      : null,
+    btnBar,
+  );
+}
+
+function renderRunSummaryLine(run, summary, active) {
+  const modelText =
+    `${formatNullable(summary.activeProvider || run.provider)} / ${formatNullable(summary.activeModel || run.model)}`;
+  const durationText = formatDurationBetween(run.started_at, run.finished_at);
+  const tokensText = summary.totalTokens !== null ? `${formatInt(summary.totalTokens)} tokens` : `Tokens: ${NO_DATA}`;
+
+  const chips = [
+    el('span', { class: 'run-summary-item', text: roleLabel(run.role) }),
+    el('span', { class: 'run-summary-item', text: sanitizeSingleLine(modelText) }),
+    el(
+      'span',
+      {
+        class: 'run-summary-item',
+        dataset: active ? { liveElapsed: run.id, startedAt: run.started_at || '' } : null,
+        text: active ? `Em andamento há ${durationText}` : durationText,
+      },
+    ),
+    el('span', { class: 'run-summary-item', text: tokensText }),
+  ];
+
+  if (summary.available) {
+    chips.push(
+      el('span', {
+        class: 'run-summary-item',
+        text: `${summary.commands} ${summary.commands === 1 ? 'comando' : 'comandos'}`,
+      }),
+    );
+    if (summary.failedCommands > 0) {
+      chips.push(
+        el(
+          'span',
+          { class: 'run-summary-item run-summary-bad' },
+          icon('no', 'icon icon-xs'),
+          `${summary.failedCommands} ${summary.failedCommands === 1 ? 'falha' : 'falhas'}`,
+        ),
+      );
+    }
+    if (summary.switches > 0) {
+      chips.push(
+        el(
+          'span',
+          { class: 'run-summary-item run-summary-warn' },
+          icon('swap', 'icon icon-xs'),
+          `${summary.switches} ${summary.switches === 1 ? 'troca de modelo' : 'trocas de modelo'}`,
+        ),
+      );
+    }
+  }
+
+  return el('div', { class: 'run-summary-line' }, ...chips);
+}
+
+function renderLiveBar(run, summary) {
+  const modelText =
+    `${formatNullable(summary.activeProvider || run.provider)} / ${formatNullable(summary.activeModel || run.model)}`;
+  const currentTitle = summary.currentStep
+    ? sanitizeSingleLine(summary.currentStep.title || STEP_KIND_LABELS[summary.currentStep.kind] || NO_DATA)
+    : 'Aguardando próximo passo…';
+  const elapsed = formatDurationBetween(run.started_at, null);
+  const tokensText = summary.totalTokens !== null ? formatInt(summary.totalTokens) : NO_DATA;
+
+  return el(
+    'div',
+    { class: 'live-run-bar', role: 'status', 'aria-live': 'off' },
+    el(
+      'div',
+      { class: 'live-run-pill' },
+      el('span', { class: 'status-dot status-dot-live live-pulse', 'aria-hidden': 'true' }),
+      el('strong', { text: 'Ao vivo (atualiza a cada 3 s)' }),
+    ),
+    el(
+      'div',
+      { class: 'live-run-stats' },
+      el(
+        'span',
+        { class: 'live-stat' },
+        el('span', { class: 'muted-text', text: 'Tempo: ' }),
+        el('strong', {
+          dataset: { liveElapsedValue: run.id, startedAt: run.started_at || '' },
+          text: elapsed,
+        }),
+      ),
+      el(
+        'span',
+        { class: 'live-stat' },
+        el('span', { class: 'muted-text', text: 'Passo atual: ' }),
+        el('strong', { text: currentTitle }),
+      ),
+      el(
+        'span',
+        { class: 'live-stat' },
+        el('span', { class: 'muted-text', text: 'Modelo: ' }),
+        el('strong', { text: sanitizeSingleLine(modelText) }),
+      ),
+      el(
+        'span',
+        { class: 'live-stat' },
+        el('span', { class: 'muted-text', text: 'Tokens até agora: ' }),
+        el('strong', { text: tokensText }),
+      ),
+    ),
+  );
+}
+
+function renderStepItem(step, runId, ui, actions) {
+  const stepKey = `${runId}:${step.seq}`;
+  const isSwitch = step.kind === 'provider_switch';
+  const isError = step.kind === 'error' || step.status === 'failed';
+  const isTool = step.kind === 'tool';
+  const isMessage = step.kind === 'message';
+  const hasOutput = typeof step.output === 'string' && step.output.length > 0;
+  const hasCommand = typeof step.command === 'string' && step.command.length > 0;
+  const hasExitCode = typeof step.exit_code === 'number';
+  const isCollapsible = isTool && (hasCommand || hasOutput || hasExitCode);
+  const expanded = ui.expandedSteps.has(stepKey);
+  const panelId = `step-panel-${String(runId).replace(/[^a-zA-Z0-9_-]/g, '_')}-${step.seq}`;
+
+  const rowClasses = ['step-row'];
+  if (isSwitch) rowClasses.push('step-row-switch');
+  else if (isError) rowClasses.push('step-row-error');
+  else if (step.status === 'running') rowClasses.push('step-row-running');
+
+  const metaParts = [];
+  if (step.provider || step.model) {
+    metaParts.push(`${formatNullable(step.provider)} / ${formatNullable(step.model)}`);
+  }
+  if (typeof step.duration_ms === 'number') {
+    metaParts.push(formatDurationMs(step.duration_ms));
+  }
+  if (typeof step.input_tokens === 'number' || typeof step.output_tokens === 'number') {
+    const inp = typeof step.input_tokens === 'number' ? formatInt(step.input_tokens) : NO_DATA;
+    const out = typeof step.output_tokens === 'number' ? formatInt(step.output_tokens) : NO_DATA;
+    metaParts.push(`Tokens: ${inp} entrada / ${out} saída`);
+  }
+
+  const headTop = el(
+    'div',
+    { class: 'step-head-top' },
+    el(
+      'div',
+      { class: 'step-title-wrap' },
+      el('span', { class: `step-kind-badge step-kind-${step.kind}` }, icon(stepIconName(step), 'icon icon-xs'), STEP_KIND_LABELS[step.kind] || step.kind),
+      el('strong', { class: 'step-title', text: sanitizeSingleLine(step.title || STEP_KIND_LABELS[step.kind] || NO_DATA) }),
+    ),
+    el(
+      'div',
+      { class: 'step-badges' },
+      step.truncated ? el('span', { class: 'badge badge-warn', text: 'cortado' }) : null,
+      hasExitCode
+        ? el('span', {
+            class: `badge ${step.exit_code === 0 ? 'badge-good' : 'badge-crit'}`,
+            text: `exit ${step.exit_code}`,
+          })
+        : null,
+      statusBadge(step.status),
+    ),
+  );
+
+  const headSub = metaParts.length > 0
+    ? el('div', { class: 'step-meta', text: sanitizeSingleLine(metaParts.join(' · ')) })
+    : null;
+
+  const content = el('div', { class: 'step-body-col' });
+  content.appendChild(headTop);
+  if (headSub) content.appendChild(headSub);
+
+  if (isCollapsible) {
+    const cmdPreview = hasCommand ? sanitizeSingleLine(step.command, 140) : (step.tool ? sanitizeSingleLine(step.tool) : 'Ver detalhes');
+    content.appendChild(
+      el(
+        'button',
+        {
+          type: 'button',
+          class: 'step-toggle-btn',
+          dataset: { focusKey: `step-toggle:${stepKey}` },
+          'aria-expanded': String(expanded),
+          'aria-controls': panelId,
+          onClick: () => {
+            if (actions.toggleStep) actions.toggleStep(runId, step.seq);
+          },
+        },
+        icon(expanded ? 'chevronDown' : 'chevronRight', 'icon icon-xs'),
+        el('code', { class: 'step-cmd-preview', text: cmdPreview }),
+        el('span', { class: 'step-toggle-label', text: expanded ? 'Ocultar saída' : 'Ver saída' }),
+      ),
+    );
+    if (expanded) {
+      const panel = el('div', { id: panelId, class: 'step-detail-panel' });
+      if (hasCommand) {
+        panel.appendChild(
+          el(
+            'div',
+            { class: 'step-detail-block' },
+            el('div', { class: 'step-detail-label', text: 'Comando' }),
+            el('pre', {
+              class: 'step-mono',
+              tabIndex: 0,
+              dataset: { scrollKey: `cmd:${stepKey}` },
+              text: sanitizeText(step.command),
+            }),
+          ),
+        );
+      }
+      if (hasExitCode) {
+        panel.appendChild(
+          el('div', { class: 'kv-row' }, el('span', { text: `Código de saída: ${step.exit_code}` })),
+        );
+      }
+      if (hasOutput) {
+        panel.appendChild(
+          el(
+            'div',
+            { class: 'step-detail-block' },
+            el('div', { class: 'step-detail-label', text: 'Saída' }),
+            el('pre', {
+              class: 'step-mono step-output',
+              tabIndex: 0,
+              dataset: { scrollKey: `out:${stepKey}` },
+              text: sanitizeText(step.output),
+            }),
+          ),
+        );
+      } else {
+        panel.appendChild(el('p', { class: 'muted-text', text: 'Sem saída registrada para este comando.' }));
+      }
+      content.appendChild(panel);
+    }
+  } else {
+    if (isSwitch && hasOutput) {
+      content.appendChild(
+        el(
+          'div',
+          { class: 'step-switch-reason' },
+          el('strong', { text: 'Motivo da troca: ' }),
+          el('span', { text: sanitizeText(step.output) }),
+        ),
+      );
+    } else if (isMessage && hasOutput) {
+      content.appendChild(
+        el('pre', {
+          class: 'step-mono step-message',
+          tabIndex: 0,
+          dataset: { scrollKey: `msg:${stepKey}` },
+          text: sanitizeText(step.output),
+        }),
+      );
+    } else if (hasOutput) {
+      content.appendChild(
+        el('pre', {
+          class: `step-mono ${isError ? 'step-error-output' : 'step-output'}`.trim(),
+          tabIndex: 0,
+          dataset: { scrollKey: `out:${stepKey}` },
+          text: sanitizeText(step.output),
+        }),
+      );
+    }
+    if (hasCommand && !isTool) {
+      content.appendChild(
+        el('pre', {
+          class: 'step-mono',
+          tabIndex: 0,
+          dataset: { scrollKey: `cmd:${stepKey}` },
+          text: sanitizeText(step.command),
+        }),
+      );
+    }
+  }
+
+  return el(
+    'li',
+    {
+      class: rowClasses.join(' '),
+      dataset: { stepKey, stepKind: step.kind, stepStatus: step.status },
+    },
+    el(
+      'div',
+      { class: 'step-time-col' },
+      el('time', { class: 'step-time', dateTime: step.at || '', text: formatTimeSec(step.at) }),
+      el('span', { class: 'step-seq muted-text', text: `#${step.seq}` }),
+    ),
+    content,
+  );
+}
+
+function renderRunTraceBody({ item, run, traceEntry, ui, actions, hasPanelCopy = false }) {
+  const wrap = el('div', { class: 'run-trace-body' });
+
+  if (!traceEntry || (traceEntry.loading && !traceEntry.data)) {
+    wrap.appendChild(loadingCard('Carregando histórico detalhado da execução…'));
+    return wrap;
+  }
+
+  if (traceEntry.error && !traceEntry.data) {
+    wrap.appendChild(
+      errorCard(traceEntry.error, () => {
+        if (actions.loadRunTrace) actions.loadRunTrace(item.repo, item.number, run.id, false);
+      }),
+    );
+    return wrap;
+  }
+
+  const trace = traceEntry.data;
+  if (!trace || trace.available === false) {
+    wrap.appendChild(
+      el(
+        'div',
+        { class: 'inline-note inline-note-info' },
+        icon('info', 'icon icon-sm'),
+        el('span', { text: 'Esta execução é anterior ao histórico detalhado.' }),
+      ),
+    );
+    return wrap;
+  }
+
+  const summary = summarizeTrace(trace, run);
+  const active = isRunActive(run, trace);
+  const allSteps = Array.isArray(trace.steps) ? trace.steps : [];
+  const filter = ui.runFilters[run.id] || 'all';
+  const problemSteps = allSteps.filter(isProblemStep);
+  const visibleSteps = filter === 'problems' ? problemSteps : allSteps;
+
+  if (active) {
+    wrap.appendChild(renderLiveBar(run, summary));
+  }
+
+  if (traceEntry.error) {
+    wrap.appendChild(
+      el(
+        'div',
+        { class: 'inline-note inline-note-warn' },
+        icon('alert', 'icon icon-xs'),
+        el('span', { text: `Falha ao atualizar histórico: ${traceEntry.error}` }),
+        el(
+          'button',
+          {
+            type: 'button',
+            class: 'btn btn-secondary btn-sm',
+            onClick: () => {
+              if (actions.loadRunTrace) actions.loadRunTrace(item.repo, item.number, run.id, false);
+            },
+          },
+          'Tentar novamente',
+        ),
+      ),
+    );
+  }
+
+  // Toolbar: filters + Copy Report
+  wrap.appendChild(
+    el(
+      'div',
+      { class: 'trace-toolbar' },
+      el(
+        'div',
+        { class: 'filter-segmented', role: 'group', 'aria-label': 'Filtrar passos da execução' },
+        el(
+          'button',
+          {
+            type: 'button',
+            class: 'seg-btn',
+            dataset: { focusKey: `filter-all:${run.id}` },
+            'aria-pressed': String(filter === 'all'),
+            onClick: () => {
+              if (actions.setRunFilter) actions.setRunFilter(run.id, 'all');
+            },
+          },
+          `Tudo (${allSteps.length})`,
+        ),
+        el(
+          'button',
+          {
+            type: 'button',
+            class: 'seg-btn',
+            dataset: { focusKey: `filter-problems:${run.id}` },
+            'aria-pressed': String(filter === 'problems'),
+            onClick: () => {
+              if (actions.setRunFilter) actions.setRunFilter(run.id, 'problems');
+            },
+          },
+          `Só problemas (${problemSteps.length})`,
+        ),
+      ),
+      hasPanelCopy
+        ? null
+        : el(
+            'button',
+            {
+              type: 'button',
+              class: 'btn btn-secondary btn-sm',
+              dataset: { focusKey: `copy-report:${run.id}` },
+              onClick: () => {
+                if (actions.copyRunReport) actions.copyRunReport(item, run);
+              },
+            },
+            icon('copy', 'icon icon-xs'),
+            'Copiar relatório',
+          ),
+    ),
+  );
+
+  if (trace.truncated) {
+    wrap.appendChild(
+      el(
+        'div',
+        { class: 'inline-note inline-note-warn' },
+        icon('alert', 'icon icon-xs'),
+        el('span', { text: 'Histórico cortado: alguns passos intermediários foram omitidos para respeitar o limite.' }),
+      ),
+    );
+  }
+
+  if (visibleSteps.length === 0) {
+    wrap.appendChild(
+      el(
+        'p',
+        { class: 'muted-text trace-empty-msg' },
+        filter === 'problems'
+          ? 'Nenhum erro, falha ou troca de provedor registrado nesta execução.'
+          : 'Nenhum passo registrado até o momento.',
+      ),
+    );
+  } else {
+    const timeline = el('ol', {
+      class: 'step-timeline',
+      dataset: { timelineRun: run.id },
+      'aria-label': `Passos da execução ${run.id}`,
+    });
+    for (const step of visibleSteps) {
+      timeline.appendChild(renderStepItem(step, run.id, ui, actions));
+    }
+    wrap.appendChild(timeline);
+  }
+
+  if (trace.diagnostics && String(trace.diagnostics).trim()) {
+    const diagOpen = ui.diagnosticsOpen.has(run.id);
+    const diagId = `diag-${String(run.id).replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+    wrap.appendChild(
+      el(
+        'div',
+        { class: 'diag-wrap' },
+        el(
+          'button',
+          {
+            type: 'button',
+            class: 'btn btn-ghost btn-sm',
+            dataset: { focusKey: `diag-toggle:${run.id}` },
+            'aria-expanded': String(diagOpen),
+            'aria-controls': diagId,
+            onClick: () => {
+              if (actions.toggleDiagnostics) actions.toggleDiagnostics(run.id);
+            },
+          },
+          icon(diagOpen ? 'chevronDown' : 'chevronRight', 'icon icon-xs'),
+          diagOpen ? 'Ocultar diagnóstico técnico (stderr)' : 'Ver diagnóstico técnico (stderr)',
+        ),
+        diagOpen
+          ? el('pre', {
+              id: diagId,
+              class: 'step-mono step-output diag-pre',
+              tabIndex: 0,
+              dataset: { scrollKey: `diag:${run.id}` },
+              text: sanitizeText(trace.diagnostics),
+            })
+          : null,
+      ),
+    );
+  }
+
+  return wrap;
+}
 
 export function renderDetailView(state, actions) {
   const wrap = el('div', { class: 'view-stack' });
@@ -65,12 +782,15 @@ export function renderDetailView(state, actions) {
     return wrap;
   }
 
-  // Header card
+  const ui = getUiState(state);
   const allowed = Array.isArray(item.allowed_moves) ? item.allowed_moves : [];
   const latestRun =
     item.run || (Array.isArray(item.runs) && item.runs.length > 0 ? item.runs[item.runs.length - 1] : null);
+  const latestTraceEntry = latestRun && latestRun.id ? getTraceEntry(state, item, latestRun.id) : null;
+  const latestTrace = latestTraceEntry ? latestTraceEntry.data : null;
   const needsHistory = item.owner_action === 'accept_history';
   const removed = isRemoved(item);
+  const showProblemPanel = Boolean(item.blocked || (latestRun && latestRun.state === 'failed'));
   const canRetry =
     !removed &&
     !needsHistory &&
@@ -93,7 +813,8 @@ export function renderDetailView(state, actions) {
       ),
     );
   }
-  if (needsHistory) {
+  // Avoid duplicating Retry / Accept history buttons when the problem panel already renders them.
+  if (needsHistory && !showProblemPanel) {
     actionBar.appendChild(
       el(
         'button',
@@ -107,7 +828,7 @@ export function renderDetailView(state, actions) {
       ),
     );
   }
-  if (canRetry) {
+  if (canRetry && !showProblemPanel) {
     actionBar.appendChild(
       el(
         'button',
@@ -152,6 +873,7 @@ export function renderDetailView(state, actions) {
     );
   }
 
+  // Header card (compact; problem panel immediately follows so the owner sees it in 10 seconds)
   wrap.appendChild(
     el(
       'section',
@@ -162,25 +884,17 @@ export function renderDetailView(state, actions) {
         el('span', { class: 'badge badge-accent', text: stageLabel(item.stage) }),
         removed ? null : externalLink(item.url, `${item.repo} #${item.number} no GitHub`),
       ),
-      el('h1', { id: 'detail-title', class: 'detail-title', text: item.title }),
+      el('h1', { id: 'detail-title', class: 'detail-title', text: sanitizeSingleLine(item.title) }),
       itemBadges(item),
       el(
         'div',
         { class: 'kv-row' },
-        el('span', { text: `Autor: ${formatNullable(item.author)}` }),
+        el('span', { text: `Autor: ${sanitizeSingleLine(formatNullable(item.author))}` }),
         el('span', { text: `Criado: ${formatDateTime(item.created_at)}` }),
         el('span', { text: `Atualizado: ${formatDateTime(item.updated_at)}` }),
         el('span', { text: `Na etapa desde: ${formatDateTime(item.stage_since)}` }),
       ),
       stageStepper(item),
-      item.blocked && item.blocked_reason
-        ? el(
-            'div',
-            { class: 'inline-note inline-note-warn' },
-            icon('alert', 'icon icon-sm'),
-            el('span', { text: `Bloqueado: ${item.blocked_reason}` }),
-          )
-        : null,
       removed
         ? el(
             'div',
@@ -195,10 +909,127 @@ export function renderDetailView(state, actions) {
     ),
   );
 
-  // Critical: What the agent SAID vs what was PROVEN
-  const claimText = latestRun && latestRun.summary ? latestRun.summary : NO_DATA;
+  // 1. Problem panel right at the top when blocked or latest run failed
+  if (showProblemPanel) {
+    wrap.appendChild(
+      renderProblemPanel({
+        item,
+        latestRun,
+        trace: latestTrace,
+        removed,
+        needsHistory,
+        canRetry,
+        actions,
+      }),
+    );
+  }
+
+  // 2. Run history ("Execuções")
+  const runs = Array.isArray(item.runs) ? item.runs : [];
+  const panelReasonNorm = showProblemPanel ? sanitizeSingleLine(problemReason({ item, run: latestRun })) : '';
+  const runsSection = el(
+    'section',
+    { class: 'card', 'aria-labelledby': 'runs-heading' },
+    el(
+      'div',
+      { class: 'section-head' },
+      el('h2', { id: 'runs-heading', class: 'section-title', text: 'Execuções' }),
+      el('span', { class: 'muted-text', text: `${runs.length} ${runs.length === 1 ? 'registrada' : 'registradas'}` }),
+    ),
+  );
+
+  if (runs.length === 0) {
+    runsSection.appendChild(el('p', { class: 'muted-text', text: 'Nenhuma execução registrada para este item.' }));
+  } else {
+    const runList = el('div', { class: 'run-list' });
+    for (const run of runs) {
+      const traceEntry = run.id ? getTraceEntry(state, item, run.id) : null;
+      const trace = traceEntry ? traceEntry.data : null;
+      const summary = summarizeTrace(trace, run);
+      const active = isRunActive(run, trace);
+      const expanded = run.id ? ui.expandedRuns.has(run.id) : false;
+      const detailsId = `run-details-${String(run.id || run.attempt || 0).replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+      const isLatestRun = Boolean(latestRun && run.id && latestRun.id === run.id);
+      const runErrorNorm = run.error ? sanitizeSingleLine(run.error) : '';
+      const hideDupError = isLatestRun && showProblemPanel && runErrorNorm && runErrorNorm === panelReasonNorm;
+
+      const cardClasses = ['run-card'];
+      if (run.state === 'failed') cardClasses.push('run-card-failed');
+      else if (active) cardClasses.push('run-card-live');
+
+      runList.appendChild(
+        el(
+          'article',
+          {
+            class: cardClasses.join(' '),
+            dataset: { runId: run.id || '' },
+          },
+          el(
+            'div',
+            { class: 'run-head' },
+            el(
+              'div',
+              { class: 'run-head-left' },
+              el('strong', { text: `${roleLabel(run.role)} · tentativa #${formatNullable(run.attempt)}` }),
+              runStateBadge(run.state),
+              active ? el('span', { class: 'badge badge-accent', text: 'Ao vivo' }) : null,
+            ),
+            run.id
+              ? el(
+                  'button',
+                  {
+                    type: 'button',
+                    class: 'btn btn-secondary btn-sm',
+                    dataset: { focusKey: `run-toggle:${run.id}` },
+                    'aria-expanded': String(expanded),
+                    'aria-controls': detailsId,
+                    onClick: () => {
+                      if (actions.toggleRun) actions.toggleRun(item, run.id);
+                    },
+                  },
+                  icon(expanded ? 'chevronDown' : 'chevronRight', 'icon icon-xs'),
+                  expanded ? 'Ocultar passos' : 'Ver passos',
+                )
+              : null,
+          ),
+          renderRunSummaryLine(run, summary, active),
+          el(
+            'div',
+            { class: 'kv-row' },
+            el('span', { text: `Início: ${formatDateTime(run.started_at)}` }),
+            el('span', { text: `Fim: ${formatDateTime(run.finished_at)}` }),
+            el('span', { text: `Entrada: ${formatInt(summary.inputTokens)} tokens` }),
+            el('span', { text: `Saída: ${formatInt(summary.outputTokens)} tokens` }),
+          ),
+          run.summary ? el('p', { class: 'run-summary-text', text: `Resumo do agente: ${sanitizeText(run.summary)}` }) : null,
+          run.error && !hideDupError
+            ? el('div', { class: 'inline-note' }, icon('alert', 'icon icon-xs'), el('span', { text: `Erro: ${sanitizeText(run.error)}` }))
+            : null,
+          run.id && expanded
+            ? el(
+                'div',
+                { id: detailsId, class: 'run-details-inline' },
+                renderRunTraceBody({
+                  item,
+                  run,
+                  traceEntry,
+                  ui,
+                  actions,
+                  hasPanelCopy: showProblemPanel && isLatestRun,
+                }),
+              )
+            : null,
+        ),
+      );
+    }
+    runsSection.appendChild(runList);
+  }
+  wrap.appendChild(runsSection);
+
+  // 3. Critical: What the agent SAID vs what was PROVEN
+  const claimText = latestRun && latestRun.summary ? sanitizeText(latestRun.summary) : NO_DATA;
   const claimMeta = latestRun
-    ? `${roleLabel(latestRun.role)} · ${formatNullable(latestRun.provider)} / ${formatNullable(latestRun.model)}`
+    ? `${roleLabel(latestRun.role)} · ${sanitizeSingleLine(formatNullable(latestRun.provider))} / ${sanitizeSingleLine(formatNullable(latestRun.model))}`
     : 'Nenhuma execução registrada';
 
   const pr = item.pr;
@@ -272,10 +1103,10 @@ export function renderDetailView(state, actions) {
   }
   wrap.appendChild(vsSection);
 
-  // Description (safe Markdown)
+  // 4. Description (safe Markdown)
   const mdContainer = el('div', { class: 'markdown-body' });
   if (item.body_markdown && item.body_markdown.trim()) {
-    mdContainer.appendChild(renderSafeMarkdown(item.body_markdown));
+    mdContainer.appendChild(renderSafeMarkdown(sanitizeText(item.body_markdown)));
   } else {
     mdContainer.appendChild(el('p', { class: 'muted-text', text: NO_DATA }));
   }
@@ -289,64 +1120,7 @@ export function renderDetailView(state, actions) {
     ),
   );
 
-  // Runs
-  const runs = Array.isArray(item.runs) ? item.runs : [];
-  const runsSection = el(
-    'section',
-    { class: 'card', 'aria-labelledby': 'runs-heading' },
-    el(
-      'div',
-      { class: 'section-head' },
-      el('h2', { id: 'runs-heading', class: 'section-title', text: 'Execuções dos agentes' }),
-      el('span', { class: 'muted-text', text: `${runs.length} registradas` }),
-    ),
-  );
-
-  if (runs.length === 0) {
-    runsSection.appendChild(el('p', { class: 'muted-text', text: 'Nenhuma execução registrada para este item.' }));
-  } else {
-    const runList = el('div', { class: 'run-list' });
-    for (const run of runs) {
-      const stateTone =
-        run.state === 'succeeded'
-          ? 'badge-good'
-          : run.state === 'failed'
-            ? 'badge-crit'
-            : run.state === 'running'
-              ? 'badge-accent'
-              : 'badge-warn';
-      runList.appendChild(
-        el(
-          'article',
-          { class: 'run-card' },
-          el(
-            'div',
-            { class: 'run-head' },
-            el('strong', { text: `${roleLabel(run.role)} · tentativa #${formatNullable(run.attempt)}` }),
-            el('span', { class: `badge ${stateTone}`, text: RUN_STATE_LABELS[run.state] || NO_DATA }),
-          ),
-          el(
-            'div',
-            { class: 'kv-row' },
-            el('span', { text: `Provedor: ${formatNullable(run.provider)}` }),
-            el('span', { text: `Modelo: ${formatNullable(run.model)}` }),
-            el('span', { text: `Início: ${formatDateTime(run.started_at)}` }),
-            el('span', { text: `Fim: ${formatDateTime(run.finished_at)}` }),
-            el('span', { text: `Tokens entrada: ${formatInt(run.input_tokens)}` }),
-            el('span', { text: `Tokens saída: ${formatInt(run.output_tokens)}` }),
-          ),
-          run.summary ? el('p', { text: `Resumo do agente: ${run.summary}` }) : null,
-          run.error
-            ? el('div', { class: 'inline-note' }, icon('alert', 'icon icon-xs'), el('span', { text: `Erro: ${run.error}` }))
-            : null,
-        ),
-      );
-    }
-    runsSection.appendChild(runList);
-  }
-  wrap.appendChild(runsSection);
-
-  // Events timeline
+  // 5. Events timeline
   const events = Array.isArray(item.events) ? item.events : [];
   const eventsSection = el(
     'section',
@@ -364,7 +1138,7 @@ export function renderDetailView(state, actions) {
   } else {
     const tl = el('ol', { class: 'timeline' });
     for (const ev of events) {
-      const kindLabel = EVENT_KIND_LABELS[ev.kind] || formatNullable(ev.kind);
+      const kindLabel = EVENT_KIND_LABELS[ev.kind] || sanitizeSingleLine(formatNullable(ev.kind));
       tl.appendChild(
         el(
           'li',
@@ -374,7 +1148,7 @@ export function renderDetailView(state, actions) {
             'div',
             null,
             el('div', { class: 'badge-row' }, el('span', { class: 'badge', text: kindLabel })),
-            el('p', { text: eventText(ev) }),
+            el('p', { text: sanitizeText(eventText(ev)) }),
             ev.url ? externalLink(ev.url, 'Ver referência') : null,
           ),
         ),

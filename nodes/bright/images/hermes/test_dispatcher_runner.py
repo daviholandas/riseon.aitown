@@ -92,6 +92,11 @@ class BrokerHandler(BaseHTTPRequestHandler):
         self.reply(200, {})
 
     def do_POST(self):
+        # Drain the request body before closing the Unix socket so the client
+        # never hits BrokenPipeError / ConnectionResetError during the write.
+        length = int(self.headers.get("Content-Length", "0"))
+        if length > 0:
+            self.rfile.read(length)
         self.server.calls.append(("POST", self.path))
         if self.path == "/v1/sandboxes":
             self.reply(201, {"id": "a" * 64, "runtime": self.server.runtime})
@@ -220,25 +225,33 @@ class TestRoleLauncher(RunnerCase):
         self.assertTrue((self.home / "auth.json").is_file())
         self.assertTrue((self.home / "claude" / "login").is_file())
 
-    def test_engineer_sandbox_is_removed_before_the_receipt(self):
-        run_id = "b" * 26
-        self.assertEqual(self.start(run_id, "engineer")[0], 202)
-        self.assertEqual(self.settle(run_id)["state"], "succeeded")
-        self.assertIn(("DELETE", "/v1/sandboxes/aitown-sbx-" + run_id), self.calls)
+    def test_lead_and_engineer_sandbox_removal_before_receipt(self):
+        for role, ch in (("lead", "n"), ("engineer", "b")):
+            with self.subTest(role=role):
+                self.calls.clear()
+                run_id = ch * 26
+                self.assertEqual(self.start(run_id, role)[0], 202)
+                self.assertEqual(self.settle(run_id)["state"], "succeeded")
+                self.assertIn(("DELETE", "/v1/sandboxes/aitown-sbx-" + run_id), self.calls)
+                if role == "lead":
+                    self.assertIn(("DELETE", "/v1/sandboxes/aitown-sbx-" + run_id + "-ro"), self.calls)
 
 
 class TestReviewerRuntime(RunnerCase):
     sandbox_runtime = "runc"
     runner_env = {"AITOWN_SANDBOX_RUNTIME": "runc"}
 
-    def test_runner_rejects_runc_even_when_environment_requests_it(self):
-        run_id = "r" * 26
-        self.assertEqual(self.start(run_id, "reviewer")[0], 202)
-        receipt = self.settle(run_id)
-        self.assertEqual((receipt["state"], receipt["exit_code"]), ("failed", 4))
-        self.assertIn(("POST", "/v1/sandboxes"), self.calls)
-        self.assertIn(("DELETE", "/v1/sandboxes/aitown-sbx-" + run_id + "-ro"), self.calls)
-        self.assertEqual(self.entries(), [])
+    def test_runner_rejects_runc_for_readonly_roles_even_when_environment_requests_it(self):
+        for idx, role in enumerate(("lead", "reviewer")):
+            with self.subTest(role=role):
+                self.calls.clear()
+                run_id = chr(ord("r") + idx) * 26
+                self.assertEqual(self.start(run_id, role)[0], 202)
+                receipt = self.settle(run_id)
+                self.assertEqual((receipt["state"], receipt["exit_code"]), ("failed", 4))
+                self.assertIn(("POST", "/v1/sandboxes"), self.calls)
+                self.assertIn(("DELETE", "/v1/sandboxes/aitown-sbx-" + run_id + "-ro"), self.calls)
+                self.assertEqual(self.entries(), [])
 
 
 class TestSandboxRemovalBudget(RunnerCase):
@@ -461,23 +474,26 @@ class TestStartupCleanupRetry(RunnerCase):
 
 class TestReviewerProbeCleanup(RunnerCase):
     def test_run_finally_retries_ro_probe_removal_after_transient_error(self):
-        run_id = "t" * 26
-        self.module.SANDBOX_REMOVAL_SECONDS = 1.0
-        probe_calls = []
+        for role, ch in (("lead", "u"), ("reviewer", "t")):
+            with self.subTest(role=role):
+                self.calls.clear()
+                run_id = ch * 26
+                self.module.SANDBOX_REMOVAL_SECONDS = 1.0
+                probe_calls = []
 
-        def flaky_remove(name):
-            if name == run_id + "-ro":
-                probe_calls.append(name)
-                if len(probe_calls) == 1:
-                    raise RuntimeError("transient broker error")
-            self.calls.append(("DELETE", "/v1/sandboxes/aitown-sbx-" + name))
+                def flaky_remove(name):
+                    if name == run_id + "-ro":
+                        probe_calls.append(name)
+                        if len(probe_calls) == 1:
+                            raise RuntimeError("transient broker error")
+                    self.calls.append(("DELETE", "/v1/sandboxes/aitown-sbx-" + name))
 
-        with patch.object(self.module, "remove_sandbox", side_effect=flaky_remove):
-            self.assertEqual(self.start(run_id, "reviewer")[0], 202)
-            receipt = self.settle(run_id)
-        self.assertEqual((receipt["state"], receipt["exit_code"]), ("failed", 4))
-        self.assertGreaterEqual(len(probe_calls), 2, "run() finally must retry removing the -ro probe sandbox")
-        self.assertIn(("DELETE", "/v1/sandboxes/aitown-sbx-" + run_id + "-ro"), self.calls)
+                with patch.object(self.module, "remove_sandbox", side_effect=flaky_remove):
+                    self.assertEqual(self.start(run_id, role)[0], 202)
+                    receipt = self.settle(run_id)
+                self.assertEqual((receipt["state"], receipt["exit_code"]), ("failed", 4))
+                self.assertGreaterEqual(len(probe_calls), 2, f"run() finally must retry removing the -ro probe sandbox for {role}")
+                self.assertIn(("DELETE", "/v1/sandboxes/aitown-sbx-" + run_id + "-ro"), self.calls)
 
 
 class TestTimeoutLimits(unittest.TestCase):

@@ -29,6 +29,18 @@ const PATHS = {
   close: ['M6 6l12 12', 'M18 6l-12 12'],
   filter: ['M4 6h16', 'M7 12h10', 'M10 18h4'],
   spark: ['M12 3l2.2 6.8L21 12l-6.8 2.2L12 21l-2.2-6.8L3 12l6.8-2.2z'],
+  chevronDown: ['M6 9l6 6 6-6'],
+  chevronRight: ['M9 6l6 6-6 6'],
+  terminal: ['M4 5h16v14H4z', 'M8 10l3 2.5L8 15', 'M13 15h3'],
+  message: ['M4 5h16v11H9l-5 4V5z'],
+  swap: ['M7 7h11l-3-3', 'M17 17H6l3 3'],
+  copy: ['M9 9h11v11H9z', 'M5 15H4V4h11v1'],
+  info: ['M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16z', 'M12 11v5', 'M12 8h.01'],
+  cpu: ['M7 7h10v10H7z', 'M9 4v3', 'M15 4v3', 'M9 17v3', 'M15 17v3', 'M4 9h3', 'M4 15h3', 'M17 9h3', 'M17 15h3'],
+  edit: ['M12 20h9', 'M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z'],
+  up: ['M12 19V5', 'M6 11l6-6 6 6'],
+  down: ['M12 5v14', 'M6 13l6 6 6-6'],
+  trash: ['M3 6h18', 'M8 6V4h8v2', 'M6 6l1 14h10l1-14'],
 };
 
 export function icon(name, className = 'icon') {

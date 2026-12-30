@@ -151,6 +151,9 @@ func confirmSpec(t *testing.T, n int, oldVersion string) {
 		!strings.Contains(str(conflict, "error"), "Leia a versão atual") {
 		t.Fatalf("the rejected approval did not refresh the item: %v", conflict)
 	}
+	if !llm.saw("lead", str(detail, "title"), "E2E_LEAD_READONLY") {
+		t.Fatal("the Lead did not read the repository in a read-only workspace")
+	}
 	body := str(detail, "body_markdown")
 	for _, expected := range []string{"## Specification", "Deliver the change.", "## Acceptance criteria", "The repository test passes"} {
 		if !strings.Contains(body, expected) {
@@ -169,6 +172,42 @@ func checkReview(t *testing.T, n int, title string) {
 	run := item["run"].(map[string]any)
 	if str(run, "provider") != "zai" || !llm.saw("reviewer", title, "E2E_REVIEWER_READONLY") {
 		t.Fatalf("missing evidence of independent review on a read-only workspace: %v", run)
+	}
+}
+
+// runHistory reads a run's steps from the API and checks that no secret is in them.
+func runHistory(t *testing.T, n int, id string) []any {
+	t.Helper()
+	trace := api.json(t, "GET", api.itemPath(n)+"/runs/"+id, nil, 200)
+	raw, _ := json.Marshal(trace)
+	if strings.Contains(string(raw), tracedSecret) {
+		t.Fatalf("the run history holds a secret: %s", raw)
+	}
+	steps, _ := trace["steps"].([]any)
+	if trace["available"] != true || len(steps) == 0 {
+		t.Fatalf("the run has no history: %s", raw)
+	}
+	return steps
+}
+
+func findStep(steps []any, kind, title string) map[string]any {
+	for _, value := range steps {
+		if step, ok := value.(map[string]any); ok && str(step, "kind") == kind && strings.HasPrefix(str(step, "title"), title) {
+			return step
+		}
+	}
+	return nil
+}
+
+// assertProviderSwitch checks that the history says which provider was left and why.
+func assertProviderSwitch(t *testing.T, n int, id, from, to string) {
+	t.Helper()
+	steps := runHistory(t, n, id)
+	step := findStep(steps, "provider_switch", "Troca de provedor")
+	text := fmt.Sprint(step)
+	if step == nil || !strings.Contains(text, from) || !strings.Contains(text, to) || str(step, "output") == "" {
+		raw, _ := json.MarshalIndent(steps, "", " ")
+		t.Errorf("the history does not explain the switch from %s to %s: %s", from, to, raw)
 	}
 }
 
@@ -393,6 +432,73 @@ func TestDispatchFlow(t *testing.T) {
 		}
 	})
 
+	t.Run("answer outside the contract is corrected once", func(t *testing.T) {
+		for _, scenario := range []struct{ role, title, kind, to, field string }{
+			{"lead", leadFormatTitle, "feature", "refining", "acceptance_criteria[0]"},
+			{"engineer", engineerFormatTitle, "bug", "ready", "blocked"},
+		} {
+			t.Run(scenario.role, func(t *testing.T) {
+				before := pullCount()
+				n := api.create(t, scenario.kind, scenario.title, "Complete the work after a malformed answer.")
+				api.move(t, n, "backlog", scenario.to)
+				awaitItem(t, n, "corrected answer", func(item map[string]any) bool {
+					return runRole(item) == scenario.role && runState(item) == "succeeded" &&
+						(scenario.role == "lead" || prNumber(item) != 0)
+				})
+				runs, _ := api.detail(t, n)["runs"].([]any)
+				if len(runs) != 2 {
+					t.Fatalf("expected the rejected run and one correction: %v", runs)
+				}
+				rejected, _ := runs[0].(map[string]any)
+				corrected, _ := runs[1].(map[string]any)
+				if str(rejected, "state") != "failed" {
+					rejected, corrected = corrected, rejected
+				}
+				if str(rejected, "state") != "failed" || !strings.Contains(fmt.Sprint(rejected["problems"]), scenario.field) {
+					t.Fatalf("the rejected run does not name the field: %v", rejected)
+				}
+				history := runHistory(t, n, str(rejected, "id"))
+				if step := findStep(history, "error", ""); !strings.Contains(str(step, "output"), scenario.field) {
+					t.Fatalf("the history does not explain the rejection: %v", history)
+				}
+				if findStep(history, "command", "") == nil && findStep(history, "tool", "") == nil {
+					t.Fatalf("the history has no command: %v", history)
+				}
+				if findStep(runHistory(t, n, str(corrected, "id")), "phase", "Correção automática") == nil {
+					t.Fatal("the history does not mark the automatic correction")
+				}
+				if scenario.role == "lead" {
+					assertNoPublication(t, n, before)
+				} else if got := branchFile(t, "factory/"+strconv.Itoa(n), "src/format.txt"); got != "hello\n" ||
+					pullCount() != before+1 || !llm.saw("engineer", scenario.title, "E2E_ENGINEER_KEPT") {
+					t.Fatalf("the correction lost the engineer's work: %q", got)
+				}
+				assertClean(t)
+			})
+		}
+	})
+
+	t.Run("model chosen in the dashboard", func(t *testing.T) {
+		const path = "/api/v1/models/engineer"
+		chosen := []map[string]string{{"provider": "minimax", "model": "MiniMax-M4"}}
+		api.json(t, "PUT", path, map[string]any{"version": 0, "models": []map[string]string{{"provider": "zai", "model": "glm-5.4"}}}, 400)
+		api.json(t, "PUT", path, map[string]any{"version": 0, "models": chosen}, 200)
+		api.json(t, "PUT", path, map[string]any{"version": 0, "models": chosen}, 409)
+		t.Cleanup(func() { api.json(t, "DELETE", path, map[string]any{"version": 1}, 200) })
+		n := api.create(t, "bug", chosenModelTitle, "Complete the work on the chosen model.")
+		api.move(t, n, "backlog", "ready")
+		item := awaitItem(t, n, "run on the chosen model", func(item map[string]any) bool {
+			return runRole(item) == "engineer" && runState(item) == "succeeded" && prNumber(item) != 0
+		})
+		run, _ := item["run"].(map[string]any)
+		requests := modelRequests("engineer", chosenModelTitle)
+		if len(requests) == 0 || slices.ContainsFunc(requests, func(g generation) bool { return g != (generation{"minimax", 200}) }) ||
+			str(run, "provider") != "minimax" || str(run, "model") != "MiniMax-M4" {
+			t.Fatalf("the run did not use the chosen model alone: requests=%v run=%v", requests, run)
+		}
+		assertClean(t)
+	})
+
 	t.Run("reviewer provider fallback", func(t *testing.T) {
 		for _, scenario := range []struct {
 			title  string
@@ -423,6 +529,7 @@ func TestDispatchFlow(t *testing.T) {
 					!llm.saw("reviewer", scenario.title, "E2E_REVIEWER_READONLY") {
 					t.Fatalf("expected a successful native fallback on the same PR: requests=%v run=%v", requests, run)
 				}
+				assertProviderSwitch(t, n, runID(reviewed), "zai", "kilo")
 				assertClean(t)
 			})
 		}
@@ -459,6 +566,7 @@ func TestDispatchFlow(t *testing.T) {
 					str(run, "provider") != "minimax" || str(run, "model") != "MiniMax-M4" {
 					t.Fatalf("expected the run to complete on the configured fallback: requests=%v run=%v", requests, run)
 				}
+				assertProviderSwitch(t, n, runID(item), "anthropic", "minimax")
 				if scenario.role == "lead" {
 					// The chain has no Codex login in the fixture: MiniMax answers next. The
 					// approval is only offered once the poll reads the published specification.

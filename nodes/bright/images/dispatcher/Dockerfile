@@ -4,6 +4,7 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY cmd/dispatcher ./cmd/dispatcher
+COPY factory/schemas ./factory/schemas
 COPY internal/dispatch ./internal/dispatch
 COPY internal/board ./internal/board
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -buildvcs=false -ldflags="-s -w" -o /out/dispatcher ./cmd/dispatcher

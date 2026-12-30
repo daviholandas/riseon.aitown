@@ -174,7 +174,29 @@ def sweep_abandoned(root):
     return 0
 
 
-def prepare_home(root, role, run_id):
+def _load_model_control():
+    import importlib.util
+    for candidate in (Path(__file__).resolve().parent / "model_control.py",
+                      Path("/usr/local/lib/aitown/model_control.py")):
+        if candidate.is_file():
+            spec = importlib.util.spec_from_file_location("model_control", candidate)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            return mod
+    raise Refused("model_control helper is missing")
+
+
+def extract_models_file(argv):
+    """Strip an optional --models-file <path> argument from argv without altering parse()'s contract."""
+    if "--models-file" not in argv:
+        return argv, None
+    index = argv.index("--models-file")
+    if index + 1 >= len(argv) or "--models-file" in argv[index + 2:]:
+        raise Refused("--models-file takes exactly one path")
+    return argv[:index] + argv[index + 2:], argv[index + 1]
+
+
+def prepare_home(root, role, run_id, models=None):
     """A fresh profile home for this run: read-only links to the image's profile, plus the Lead's memory."""
     home = root / "profiles" / run_id
     if home.is_symlink():
@@ -189,7 +211,14 @@ def prepare_home(root, role, run_id):
     for name in ("config.yaml", "SOUL.md", "skills"):
         if not (PROFILES / role / name).exists():
             raise Refused(f"the image profile {role} has no {name}")
-        (home / name).symlink_to(PROFILES / role / name)
+        if name == "config.yaml" and models is not None:
+            mc = _load_model_control()
+            try:
+                mc.write_run_config(PROFILES / role / name, home / name, role, models)
+            except ValueError as exc:
+                raise Refused(f"invalid model selection: {exc}") from exc
+        else:
+            (home / name).symlink_to(PROFILES / role / name)
     if role == "architect-lead":
         (root / "memory").mkdir(mode=0o700, exist_ok=True)
         (home / "memory").symlink_to(root / "memory")
@@ -293,16 +322,42 @@ def report_failure(home):
             print(f"aitown-hermes-role: {name} (last lines):\n" + "\n".join(lines), file=sys.stderr)
 
 
+def _load_run_trace():
+    for candidate in (Path(__file__).resolve().parent, Path("/usr/local/lib/aitown")):
+        if (candidate / "run_trace.py").is_file():
+            text = str(candidate)
+            if text not in sys.path:
+                sys.path.insert(0, text)
+            break
+    import run_trace
+    return run_trace
+
+
+def save_final_trace(home, trace_dir, run_id):
+    """Snapshot state.db and logs before the run home is deleted. Never raises or alters exit code."""
+    try:
+        run_trace = _load_run_trace()
+        run_trace.snapshot_home_to_file(home, trace_dir, run_id)
+    except Exception:
+        pass
+
+
 def main(argv):
     if argv == ["--sweep-abandoned"]:
         return sweep_abandoned(Path(os.environ.get("HERMES_HOME") or DEFAULT_ROOT))
     try:
+        argv, models_path = extract_models_file(argv)
         role, run_id, usage, prompt = parse(argv)
-    except Refused as exc:
+        models = None
+        if models_path is not None:
+            mc = _load_model_control()
+            models = mc.read_models_file(Path(models_path), role)
+    except (Refused, OSError, ValueError) as exc:
         print(f"aitown-hermes-role: {exc}", file=sys.stderr)
         return REFUSED
     signal.signal(signal.SIGTERM, lambda signum, _frame: sys.exit(128 + signum))
     root = Path(os.environ.get("HERMES_HOME") or DEFAULT_ROOT)
+    trace_dir = Path(os.environ.get("AITOWN_RUNNER_STATE") or str(root / "dispatcher-runs"))
     home = root / "profiles" / run_id
     try:
         lock = acquire_run_lock(root, run_id)
@@ -310,6 +365,7 @@ def main(argv):
         print(f"aitown-hermes-role: {exc}", file=sys.stderr)
         return REFUSED
     env = run_environment(os.environ, root, home, role, run_id)
+    env.pop("AITOWN_RUNNER_STATE", None)
     os.environ.clear()
     os.environ.update(env)
     from hermes_cli.gateway_runtime_start import DAEMON_STRIPPED_ENV
@@ -319,7 +375,7 @@ def main(argv):
     code = REFUSED
     try:
         try:
-            prepare_home(root, role, run_id)
+            prepare_home(root, role, run_id, models=models)
             require_sandbox_plugin(env)
             code = run_turn(home, env, usage, prompt)
         finally:
@@ -329,6 +385,8 @@ def main(argv):
         print(f"aitown-hermes-role: {exc}", file=sys.stderr)
         code = REFUSED
     finally:
+        if home.is_dir():
+            save_final_trace(home, trace_dir, run_id)
         if code != 0 and home.is_dir():
             report_failure(home)
         shutil.rmtree(home, ignore_errors=True)

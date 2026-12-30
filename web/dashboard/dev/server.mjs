@@ -227,6 +227,73 @@ export function createMockServer({ scenario = 'default', autoAuth = false } = {}
       return;
     }
 
+    // Dev-only: append a step or finish a live run trace
+    if (req.method === 'POST' && pathname === '/__dev/advance-live-trace') {
+      try {
+        const body = await readJsonBody(req);
+        const key = String(body.key || '');
+        const trace = db.traces && db.traces[key];
+        if (!trace) {
+          sendJson(res, 404, { error: 'Trace não encontrado.' });
+          return;
+        }
+        const [itemRef, runId] = key.split(':');
+        const [repo, numStr] = itemRef.split('#');
+        const item = db.items.find((it) => it.repo === repo && it.number === Number(numStr));
+        const run = item && Array.isArray(item.runs) ? item.runs.find((r) => r.id === runId) : null;
+        if (body.step) {
+          for (const st of trace.steps) {
+            if (st.status === 'running') st.status = 'ok';
+          }
+          trace.steps.push(body.step);
+          if (run && typeof body.step.input_tokens === 'number') {
+            run.input_tokens = (run.input_tokens || 0) + body.step.input_tokens;
+          }
+          if (run && typeof body.step.output_tokens === 'number') {
+            run.output_tokens = (run.output_tokens || 0) + body.step.output_tokens;
+          }
+        }
+        if (body.finish === true) {
+          trace.live = false;
+          for (const st of trace.steps) {
+            if (st.status === 'running') st.status = 'ok';
+          }
+          if (run) {
+            run.state = body.finalState || 'succeeded';
+            run.finished_at = new Date().toISOString();
+          }
+          if (item && item.run && item.run.id === runId && run) {
+            item.run = { ...run };
+          }
+        }
+        sendJson(res, 200, { ok: true, live: trace.live, steps: trace.steps.length });
+      } catch {
+        sendJson(res, 400, { error: 'Requisição inválida.' });
+      }
+      return;
+    }
+
+    // Dev-only: clear or set a simulated HTTP error on a run trace endpoint
+    if (req.method === 'POST' && pathname === '/__dev/set-trace-error') {
+      try {
+        const body = await readJsonBody(req);
+        const key = String(body.key || '');
+        db.traceErrors = db.traceErrors || {};
+        if (body.clear) {
+          delete db.traceErrors[key];
+        } else {
+          db.traceErrors[key] = {
+            status: Number(body.status) || 502,
+            error: String(body.error || 'Erro temporário no histórico.'),
+          };
+        }
+        sendJson(res, 200, { ok: true });
+      } catch {
+        sendJson(res, 400, { error: 'Requisição inválida.' });
+      }
+      return;
+    }
+
     // Login (unauthenticated)
     if (req.method === 'POST' && pathname === '/api/v1/login') {
       if (!checkWriteHeaders(req)) {
@@ -329,6 +396,134 @@ export function createMockServer({ scenario = 'default', autoAuth = false } = {}
         return;
       }
 
+      if (req.method === 'GET' && pathname === '/api/v1/models') {
+        sendJson(res, 200, db.models || { warning: '', slot_busy: false, kilo_allowed_owners: [], roles: [], catalog: { providers: [] } });
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/v1/models/refresh') {
+        if (!checkWriteHeaders(req)) {
+          sendJson(res, 403, { error: 'Cabeçalhos inválidos.' });
+          return;
+        }
+        if (db.models?.catalog) {
+          db.models.catalog.fetched_at = new Date().toISOString();
+          db.models.catalog.cached = false;
+        }
+        sendJson(res, 200, db.models);
+        return;
+      }
+
+      const modelTestMatch = pathname.match(/^\/api\/v1\/models\/([^/]+)\/test$/);
+      if (req.method === 'POST' && modelTestMatch) {
+        if (!checkWriteHeaders(req)) {
+          sendJson(res, 403, { error: 'Cabeçalhos inválidos.' });
+          return;
+        }
+        const roleId = decodeURIComponent(modelTestMatch[1]);
+        const roleCfg = db.models?.roles?.find((r) => r.role === roleId);
+        if (!roleCfg) {
+          sendJson(res, 404, { error: 'Papel não encontrado.' });
+          return;
+        }
+        if (db.models.slot_busy) {
+          sendJson(res, 409, { error: 'Há uma execução em andamento ocupando a única vaga. Aguarde ela terminar para testar os modelos.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const entries = Array.isArray(body.models) ? body.models : [];
+        if (entries.length < 1 || entries.length > 4) {
+          sendJson(res, 400, { error: 'Escolha entre 1 e 4 modelos.' });
+          return;
+        }
+        const nowMs = Date.now();
+        const results = entries.map((entry, idx) => {
+          if (entry.model.includes('quota')) {
+            return { provider: entry.provider, model: entry.model, status: 'quota', label: 'cota esgotada', latency_ms: 410, retry_at: new Date(nowMs + 3600_000).toISOString() };
+          }
+          if (entry.model.includes('login')) {
+            return { provider: entry.provider, model: entry.model, status: 'login', label: 'login vencido', latency_ms: 290, retry_at: null };
+          }
+          if (entry.model.includes('missing')) {
+            return { provider: entry.provider, model: entry.model, status: 'unknown_model', label: 'modelo inexistente ou sem acesso', latency_ms: 330, retry_at: null };
+          }
+          if (entry.provider === 'minimax') {
+            return { provider: entry.provider, model: entry.model, status: 'quota', label: 'cota esgotada', latency_ms: 460, retry_at: new Date(nowMs + 7200_000).toISOString() };
+          }
+          return { provider: entry.provider, model: entry.model, status: 'ok', label: 'respondeu', latency_ms: 380 + idx * 140, retry_at: null };
+        });
+        sendJson(res, 200, {
+          role: roleId,
+          tested_at: new Date().toISOString(),
+          all_ok: results.every((r) => r.status === 'ok'),
+          results,
+        });
+        return;
+      }
+
+      const modelRoleMatch = pathname.match(/^\/api\/v1\/models\/([^/]+)$/);
+      if (modelRoleMatch && (req.method === 'PUT' || req.method === 'DELETE')) {
+        if (!checkWriteHeaders(req)) {
+          sendJson(res, 403, { error: 'Cabeçalhos inválidos.' });
+          return;
+        }
+        const roleId = decodeURIComponent(modelRoleMatch[1]);
+        const roleCfg = db.models?.roles?.find((r) => r.role === roleId);
+        if (!roleCfg) {
+          sendJson(res, 404, { error: 'Papel não encontrado.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        if (req.method === 'DELETE') {
+          if (body.version !== undefined && body.version !== roleCfg.version) {
+            sendJson(res, 409, { error: 'Os modelos deste papel foram alterados em outra aba ou sessão. Atualize a tela antes de restaurar.' });
+            return;
+          }
+          roleCfg.current = roleCfg.default.map((e) => ({ ...e }));
+          roleCfg.customized = false;
+          roleCfg.version += 1;
+          roleCfg.changed_at = new Date().toISOString();
+          sendJson(res, 200, db.models);
+          return;
+        }
+        if (typeof body.version !== 'number') {
+          sendJson(res, 400, { error: 'Informe a versão atual da configuração para salvar.' });
+          return;
+        }
+        if (body.version !== roleCfg.version) {
+          sendJson(res, 409, { error: 'Os modelos deste papel foram alterados em outra aba ou sessão. Atualize a tela antes de salvar.' });
+          return;
+        }
+        const entries = Array.isArray(body.models) ? body.models : [];
+        if (entries.length < 1 || entries.length > 4) {
+          sendJson(res, 400, { error: 'Escolha entre 1 e 4 modelos.' });
+          return;
+        }
+        for (const entry of entries) {
+          if (!roleCfg.allowed_providers.includes(entry.provider)) {
+            sendJson(res, 400, { error: roleId === 'reviewer' ? 'Para manter o Reviewer independente do Lead e do Engineer, apenas Z.AI e Kilo são permitidos.' : 'Provedor não permitido para este papel.' });
+            return;
+          }
+          if (entry.provider === 'kilo') {
+            const [owner, name] = String(entry.model).toLowerCase().split('/');
+            if (!name || !db.models.kilo_allowed_owners.includes(owner)) {
+              sendJson(res, 400, { error: `Modelo fora da lista permitida do Kilo (${db.models.kilo_allowed_owners.join(', ')}).` });
+              return;
+            }
+          }
+          if (entry.provider === 'zai' && !String(entry.model).toLowerCase().startsWith('glm-')) {
+            sendJson(res, 400, { error: 'Para Z.AI, o modelo precisa começar com "glm-".' });
+            return;
+          }
+        }
+        roleCfg.current = entries.map((e) => ({ provider: e.provider, model: e.model }));
+        roleCfg.customized = true;
+        roleCfg.version += 1;
+        roleCfg.changed_at = new Date().toISOString();
+        sendJson(res, 200, db.models);
+        return;
+      }
+
       if (req.method === 'GET' && pathname === '/api/v1/metrics') {
         if (db.forceEndpointError) {
           sendJson(res, 503, { error: 'Falha ao consultar VictoriaMetrics.' });
@@ -383,6 +578,53 @@ export function createMockServer({ scenario = 'default', autoAuth = false } = {}
         } catch {
           sendJson(res, 400, { error: 'JSON inválido.' });
         }
+        return;
+      }
+
+      // Run trace endpoint: GET /api/v1/items/{owner}/{repo}/{number}/runs/{run_id}
+      const traceMatch = pathname.match(/^\/api\/v1\/items\/([^/]+)\/([^/]+)\/(\d+)\/runs\/([^/]+)$/);
+      if (traceMatch && req.method === 'GET') {
+        const repo = `${decodeURIComponent(traceMatch[1])}/${decodeURIComponent(traceMatch[2])}`;
+        const number = Number(traceMatch[3]);
+        const runId = decodeURIComponent(traceMatch[4]);
+        const item = db.items.find((it) => it.repo === repo && it.number === number);
+        if (!item) {
+          sendJson(res, 404, { error: 'Item não encontrado.' });
+          return;
+        }
+        const run =
+          (Array.isArray(item.runs) && item.runs.find((r) => r.id === runId)) ||
+          (item.run && item.run.id === runId ? item.run : null);
+        if (!run) {
+          sendJson(res, 404, { error: 'Execução não encontrada para este item.' });
+          return;
+        }
+        const tKey = `${repo}#${number}:${runId}`;
+        if (db.traceErrors && db.traceErrors[tKey]) {
+          const simErr = db.traceErrors[tKey];
+          sendJson(res, simErr.status || 502, { error: simErr.error || 'Erro ao carregar histórico.' });
+          return;
+        }
+        const trace = db.traces && db.traces[tKey];
+        if (!trace) {
+          sendJson(res, 200, {
+            run,
+            live: false,
+            available: false,
+            truncated: false,
+            steps: [],
+            diagnostics: '',
+          });
+          return;
+        }
+        sendJson(res, 200, {
+          run,
+          live: Boolean(trace.live),
+          available: trace.available !== false,
+          truncated: Boolean(trace.truncated),
+          steps: trace.available === false ? [] : (trace.steps || []),
+          diagnostics: trace.diagnostics || '',
+        });
         return;
       }
 

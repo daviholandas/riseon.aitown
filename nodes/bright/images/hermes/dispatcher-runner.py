@@ -20,27 +20,40 @@ import socket
 import socketserver
 import stat
 import subprocess
+import sys
 import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
+for _candidate in (Path(__file__).resolve().parent, Path("/usr/local/lib/aitown")):
+    if (_candidate / "run_trace.py").is_file():
+        if str(_candidate) not in sys.path:
+            sys.path.insert(0, str(_candidate))
+        break
+import model_control  # noqa: E402
+import run_trace  # noqa: E402
+
 HOME = Path(os.environ["HERMES_HOME"])
 STATE = Path(os.getenv("AITOWN_RUNNER_STATE", str(HOME / "dispatcher-runs")))
 SOCKET = Path(os.getenv("AITOWN_RUNNER_SOCKET", "/run/hermes-runner/runner.sock"))
 BROKER = os.getenv("AITOWN_SANDBOX_BROKER_SOCKET", "/run/sandbox-broker/broker.sock")
 ROLE_COMMAND = os.getenv("AITOWN_HERMES_ROLE_COMMAND", "/usr/local/bin/aitown-hermes-role")
+PROFILES = Path(os.getenv("AITOWN_PROFILES_DIR", "/opt/aitown/factory/profiles"))
 TIMEOUT = int(os.getenv("AITOWN_RUNNER_TIMEOUT", "3600"))
 CONCURRENCY = int(os.getenv("AITOWN_RUNNER_CONCURRENCY", "1"))
 # The dispatcher speaks "lead"; the image-owned profile is the Architect Lead.
 ROLES = {"lead": "architect-lead", "engineer": "engineer", "reviewer": "reviewer"}
+READ_ONLY_ROLES = {"lead", "reviewer"}
 RUN_ID = re.compile(r"[a-z0-9]{26}")
 SANDBOX_ID = re.compile(r"[0-9a-f]{64}")
 MAX_PROMPT_BYTES = 120 * 1024
 MAX_INPUT = 6 * MAX_PROMPT_BYTES + 1024  # JSON can expand a byte to a six-byte escape.
 MAX_OUTPUT = 128 * 1024
 MAX_STDERR = 16 * 1024
+# Read a small overlap past MAX_STDERR so a secret split by the cap is redacted in full before trimming.
+STDERR_CAPTURE_MARGIN = 4096
 # The launcher can spend 40 seconds on the client and gateway and up to
 # 102 seconds on broker retries and backoff.
 STOP_GRACE = 150
@@ -54,6 +67,10 @@ ACTIVE = {}
 PENDING_CLEANUP = {}
 LOCK = threading.Lock()
 DRAINING = threading.Event()
+CATALOG_CACHE = model_control.CatalogCache()
+LAST_TEST_AT = 0.0
+TEST_ACTIVE = False
+TEST_COOLDOWN_SECONDS = float(os.getenv("AITOWN_MODEL_TEST_COOLDOWN", "3"))
 
 
 class UnixConnection(http.client.HTTPConnection):
@@ -84,7 +101,7 @@ def broker(method, suffix, body=None):
 
 def require_readonly(run_id):
     # Fail closed with a broker version that accepts the request field but
-    # ignores it. Probe a scratch mount before giving the reviewer its checkout.
+    # ignores it. Probe a scratch mount before giving a read-only role its checkout.
     probe = run_id + "-ro"
     try:
         spec = {"task_id": probe, "ttl_seconds": 60, "workspace_read_only": True}
@@ -159,12 +176,14 @@ def environment():
     }
     env = {key: value for key, value in os.environ.items() if key in allowed or key in prefixes}
     # The launcher uses the root for logins and Lead memory and owns profiles/<run-id>.
-    env.update(HERMES_HOME=str(HOME), PYTHONUNBUFFERED="1")
+    # AITOWN_RUNNER_STATE tells the launcher where to snapshot the run trace before deleting the profile.
+    env.update(HERMES_HOME=str(HOME), AITOWN_RUNNER_STATE=str(STATE), PYTHONUNBUFFERED="1")
     return env
 
 
 def capture(child, deadline, stopped, diagnostics):
     output = bytearray()
+    stderr_limit = MAX_STDERR + STDERR_CAPTURE_MARGIN
     stop_at = None
     with selectors.DefaultSelector() as selector:
         selector.register(child.stdout, selectors.EVENT_READ)
@@ -182,15 +201,17 @@ def capture(child, deadline, stopped, diagnostics):
                 code = child.wait()
             events = selector.select(timeout=0 if code is not None else 0.2)
             if code is not None and not events:
+                raw_output = output.decode("utf-8", errors="replace").strip()
                 if stop_at is not None or len(output) > MAX_OUTPUT:
-                    return 130, ""
-                return code, output.decode("utf-8").strip() if code == 0 else ""
+                    return 130, "", raw_output
+                return code, output.decode("utf-8").strip() if code == 0 else "", raw_output
             for key, _ in events:
                 data = os.read(key.fd, 8192)
                 if not data:
                     selector.unregister(key.fileobj)
                 elif key.fileobj is child.stderr:
-                    diagnostics.extend(data[:MAX_STDERR - len(diagnostics)])
+                    if len(diagnostics) < stderr_limit:
+                        diagnostics.extend(data[:stderr_limit - len(diagnostics)])
                 elif len(output) <= MAX_OUTPUT:
                     output.extend(data)
 
@@ -209,21 +230,11 @@ def usage_result(ledger, code, output):
     success = code == 0 and report.get("completed") is True and not report.get("failed") and known
     metadata = {}
     if code == 2 and report.get("failed") is True:
-        reason = report.get("failure_reason")
-        category = "other"
-        if reason in ("rate_limit", "upstream_rate_limit", "billing"):
-            category = "quota"
-        elif reason in ("auth", "auth_permanent", "claude_code_refresh_blocked", "launch_credentials_unavailable"):
-            category = "login"
-        elif reason in ("overloaded", "server_error", "timeout", "local_runtime_unavailable"):
-            category = "unavailable"
-        elif reason in ("model_not_found", "model_entitlement"):
-            category = "unknown_model"
+        category = model_control.classify_failure_reason(report.get("failure_reason"))
         metadata["failure_kind"] = category
-        reset = report.get("failure_resets_at")
-        now = time.time()
-        if category == "quota" and type(reset) in (int, float) and now <= reset <= now + 366 * 86400:
-            metadata["retry_at"] = int(reset)
+        reset = model_control.valid_retry_at(report.get("failure_resets_at"))
+        if category == "quota" and reset is not None:
+            metadata["retry_at"] = reset
     return receipt("succeeded" if success else "failed",
                    exit_code=code,
                    provider=report.get("provider") or "",
@@ -258,9 +269,18 @@ def retry_cleanup():
         delay = min(delay * 2, CLEANUP_MAX_BACKOFF)
 
 
-def run(run_id, role, prompt, fingerprint, stopped):
+def read_stderr(run_id):
+    try:
+        raw = (STATE / (run_id + ".stderr")).read_bytes()
+    except OSError:
+        return ""
+    return run_trace.sanitize_stderr(raw, MAX_STDERR)
+
+
+def run(run_id, role, prompt, fingerprint, stopped, models=None):
     result = receipt("failed", exit_code=4)
     diagnostics = bytearray()
+    raw_output = ""
     deadline = time.monotonic() + TIMEOUT
     try:
         with tempfile.TemporaryDirectory(prefix="aitown-turn-") as directory:
@@ -268,51 +288,59 @@ def run(run_id, role, prompt, fingerprint, stopped):
             ledger = cwd / "usage.json"
             if DRAINING.is_set() or stopped.is_set():
                 raise RuntimeError("stopped")
-            if role == "reviewer":
+            if role in READ_ONLY_ROLES:
                 require_readonly(run_id)
             if DRAINING.is_set() or stopped.is_set():
                 raise RuntimeError("stopped")
             argv = [ROLE_COMMAND, ROLES[role], run_id, "--usage-file", str(ledger), "-z", prompt]
+            if models is not None:
+                models_file = model_control.write_models_file(cwd, models)
+                argv.extend(["--models-file", str(models_file)])
             with subprocess.Popen(argv, cwd=cwd, env=environment(), start_new_session=True,
                                   stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
-                code, output = capture(child, deadline, stopped, diagnostics)
+                code, output, raw_output = capture(child, deadline, stopped, diagnostics)
             result["exit_code"] = code
             result = usage_result(ledger, code, output)
     except (OSError, ValueError, KeyError, TypeError, RuntimeError,
             http.client.HTTPException, subprocess.SubprocessError):
         pass
     finally:
-        if role == "lead":
-            # The Lead never has a checkout to hand back.
-            with contextlib.suppress(OSError, ValueError, RuntimeError, http.client.HTTPException):
-                remove_sandbox(run_id)
-        else:
-            # Do not hand files back while a sandbox may still be writing.
-            # Include the reviewer's read-only probe so a transient DELETE error
-            # in require_readonly cannot leave the single slot occupied until TTL.
-            remaining = [run_id, run_id + "-ro"] if role == "reviewer" else [run_id]
-            budget = DRAIN_REMOVAL_SECONDS if (DRAINING.is_set() or stopped.is_set()) else SANDBOX_REMOVAL_SECONDS
-            deadline = time.monotonic() + budget
-            while remaining:
-                for target in list(remaining):
-                    try:
-                        remove_sandbox(target)
-                        remaining.remove(target)
-                    except (OSError, ValueError, RuntimeError, http.client.HTTPException):
-                        pass
-                if remaining:
-                    left = deadline - time.monotonic()
-                    if left <= 0:
-                        # Unconfirmed: nothing may be published from this checkout.
-                        result = receipt("failed", exit_code=4)
-                        break
-                    time.sleep(min(5, left))
-        if diagnostics:
+        # Do not hand files back or release the slot while a sandbox may still exist.
+        # Include the read-only probe so a transient DELETE error in require_readonly
+        # cannot leave the single slot occupied until TTL.
+        remaining = [run_id, run_id + "-ro"] if role in READ_ONLY_ROLES else [run_id]
+        budget = DRAIN_REMOVAL_SECONDS if (DRAINING.is_set() or stopped.is_set()) else SANDBOX_REMOVAL_SECONDS
+        deadline = time.monotonic() + budget
+        while remaining:
+            for target in list(remaining):
+                try:
+                    remove_sandbox(target)
+                    remaining.remove(target)
+                except (OSError, ValueError, RuntimeError, http.client.HTTPException):
+                    pass
+            if remaining:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    # Unconfirmed: nothing may be published from this checkout.
+                    result = receipt("failed", exit_code=4)
+                    break
+                time.sleep(min(5, left))
+        diagnostics_text = run_trace.sanitize_stderr(bytes(diagnostics), MAX_STDERR) if diagnostics else ""
+        if diagnostics_text:
             with contextlib.suppress(OSError):
                 path = STATE / (run_id + ".stderr")
                 fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
                 with os.fdopen(fd, "wb") as f:
-                    f.write(diagnostics)
+                    f.write(diagnostics_text.encode("utf-8"))
+        # Persist the final trace (from the launcher snapshot or live profile if launcher died)
+        # together with the final answer (even on failure) and redacted stderr.
+        with contextlib.suppress(Exception):
+            saved = run_trace.load_trace(STATE, run_id)
+            if saved is None and (HOME / "profiles" / run_id).is_dir():
+                saved = run_trace.build_trace(HOME / "profiles" / run_id, live=False)
+            final_trace = run_trace.append_final_output(saved or {}, raw_output, diagnostics_text)
+            if final_trace.get("available") or diagnostics_text:
+                run_trace.save_trace(STATE, run_id, final_trace)
         if stopped.is_set():
             result.update(state="stopped", summary="")
         elif DRAINING.is_set() and result["state"] != "succeeded":
@@ -339,6 +367,13 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_POST(self):
+        if self.path == "/models/refresh":
+            catalog, limited = CATALOG_CACHE.get(HOME, environment(), refresh=True)
+            self.reply(429 if limited else 200, {**catalog, "rate_limited": limited})
+            return
+        if self.path == "/models/test" and self.headers.get_content_type() == "application/json":
+            self.test_models()
+            return
         if self.path != "/runs" or self.headers.get_content_type() != "application/json":
             self.reply(404)
             return
@@ -347,15 +382,18 @@ class Handler(BaseHTTPRequestHandler):
             if not 0 < size <= MAX_INPUT:
                 raise ValueError()
             args = json.loads(self.rfile.read(size))
-            if (type(args) is not dict or set(args) != {"id", "role", "prompt"} or
-                    any(type(v) is not str for v in args.values())):
+            if type(args) is not dict or set(args) not in ({"id", "role", "prompt"}, {"id", "role", "prompt", "models"}):
+                raise ValueError()
+            if any(type(args[k]) is not str for k in ("id", "role", "prompt")):
                 raise ValueError()
             run_id, role, prompt = args["id"], args["role"], args["prompt"]
             if not RUN_ID.fullmatch(run_id) or role not in ROLES or not prompt.strip() or "\0" in prompt:
                 raise ValueError()
             if len(prompt.encode("utf-8")) > MAX_PROMPT_BYTES:
                 raise ValueError()
-            fingerprint = hashlib.sha256(json.dumps([role, prompt]).encode()).hexdigest()
+            models = model_control.validate_models(role, args["models"]) if "models" in args else None
+            fp_payload = [role, prompt] if models is None else [role, prompt, model_control.fingerprint_models(models)]
+            fingerprint = hashlib.sha256(json.dumps(fp_payload).encode()).hexdigest()
         except (ValueError, OSError):
             self.reply(400)
             return
@@ -370,21 +408,98 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     self.reply(409)
                 return
-            if len(ACTIVE) >= CONCURRENCY:
+            if len(ACTIVE) >= CONCURRENCY or TEST_ACTIVE:
                 self.reply(429)
                 return
             stopped = threading.Event()
             queued = receipt("running")
             store(run_id, fingerprint, queued)
             ACTIVE[run_id] = stopped
-            threading.Thread(target=run, args=(run_id, role, prompt, fingerprint, stopped), daemon=True).start()
+            threading.Thread(target=run, args=(run_id, role, prompt, fingerprint, stopped, models), daemon=True).start()
         self.reply(202, queued)
 
+    def test_models(self):
+        global LAST_TEST_AT, TEST_ACTIVE
+        try:
+            size = int(self.headers.get("Content-Length", "0"))
+            if not 0 < size <= 8192:
+                raise ValueError("invalid body size")
+            args = json.loads(self.rfile.read(size))
+            if type(args) is not dict or set(args) != {"role", "models"} or type(args["role"]) is not str:
+                raise ValueError("invalid request body")
+            role = args["role"]
+            if role not in ROLES:
+                raise ValueError("unknown role")
+            models = model_control.validate_models(role, args["models"])
+        except (ValueError, OSError) as exc:
+            self.reply(400, {"error": str(exc)})
+            return
+        with LOCK:
+            if DRAINING.is_set() or PENDING_CLEANUP:
+                self.reply(503, {"error_kind": "unavailable"})
+                return
+            if len(ACTIVE) >= CONCURRENCY:
+                self.reply(409, {"error_kind": "busy"})
+                return
+            now = time.monotonic()
+            if TEST_ACTIVE:
+                self.reply(409, {"error_kind": "busy"})
+                return
+            if LAST_TEST_AT > 0 and (now - LAST_TEST_AT) < TEST_COOLDOWN_SECONDS:
+                self.reply(429, {"error_kind": "rate_limited"})
+                return
+            TEST_ACTIVE = True
+            LAST_TEST_AT = now
+        try:
+            report = model_control.test_models(role, models, HOME, environment(), PROFILES)
+            self.reply(200, report)
+        finally:
+            with LOCK:
+                TEST_ACTIVE = False
+
     def do_GET(self):
+        if self.path.startswith("/runs/") and self.path.endswith("/trace"):
+            self.trace()
+            return
+        if self.path == "/models":
+            catalog, _ = CATALOG_CACHE.get(HOME, environment(), refresh=False)
+            self.reply(200, catalog)
+            return
         self.item(False)
 
     def do_DELETE(self):
         self.item(True)
+
+    def trace(self):
+        run_id = self.path.removeprefix("/runs/").removesuffix("/trace")
+        if not RUN_ID.fullmatch(run_id):
+            self.reply(404)
+            return
+        with LOCK:
+            is_active = run_id in ACTIVE
+            old = load(run_id)
+        saved = run_trace.load_trace(STATE, run_id)
+        if not is_active and old is None and saved is None:
+            self.reply(404)
+            return
+        diag = read_stderr(run_id)
+        if is_active:
+            payload = run_trace.build_trace(HOME / "profiles" / run_id, live=True, diagnostics=diag)
+            self.reply(200, payload)
+            return
+        if saved is not None:
+            saved["live"] = False
+            if diag and not saved.get("diagnostics"):
+                saved["diagnostics"] = diag
+            self.reply(200, saved)
+            return
+        self.reply(200, {
+            "live": False,
+            "available": bool(diag),
+            "truncated": False,
+            "steps": [],
+            "diagnostics": diag,
+        })
 
     def item(self, stop):
         run_id = self.path.removeprefix("/runs/")

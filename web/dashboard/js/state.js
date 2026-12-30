@@ -24,8 +24,11 @@ export const state = {
   board: { loading: true, error: null, data: null },
   projects: { loading: true, error: null, data: null },
   agents: { loading: true, error: null, data: null },
+  models: { loading: true, error: null, data: null, refreshing: false },
   metrics: { loading: true, error: null, data: null },
   detail: { loading: false, error: null, data: null, key: null },
+  runTraces: {}, // `${repo}#${number}:${runId}` -> { loading, error, data }
+  detailUi: createDetailUiState(),
 
   filters: {
     repo: 'all',
@@ -37,12 +40,38 @@ export const state = {
   selectOpen: false,
 };
 
+export function createDetailUiState() {
+  return {
+    itemKey: null,
+    expandedRuns: new Set(),
+    expandedSteps: new Set(),
+    runFilters: {}, // runId -> 'all' | 'problems'
+    autoOpenedRuns: new Set(),
+    autoOpenedSteps: new Set(),
+    diagnosticsOpen: new Set(),
+    scrollToStep: null, // { runId, seq }
+    lastAnnounced: {},
+  };
+}
+
+export function resetDetailUi(itemKey = null) {
+  state.detailUi = createDetailUiState();
+  state.detailUi.itemKey = itemKey;
+}
+
+export function traceKey(repo, number, runId) {
+  return `${repo}#${number}:${runId}`;
+}
+
 export function clearSessionData() {
   state.board = { loading: false, error: null, data: null };
   state.projects = { loading: false, error: null, data: null };
   state.agents = { loading: false, error: null, data: null };
+  state.models = { loading: false, error: null, data: null, refreshing: false };
   state.metrics = { loading: false, error: null, data: null };
   state.detail = { loading: false, error: null, data: null, key: null };
+  state.runTraces = {};
+  state.detailUi = createDetailUiState();
   state.isDragging = false;
   state.selectOpen = false;
 }

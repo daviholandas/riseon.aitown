@@ -243,6 +243,8 @@ COPY nodes/bright/images/hermes/configure-runtime.py /usr/local/lib/aitown/confi
 COPY nodes/bright/images/hermes/healthcheck.py /usr/local/lib/aitown/healthcheck.py
 RUN chmod 0755 /usr/local/bin/aitown-hermes-entrypoint
 
+COPY --chmod=0444 nodes/bright/images/hermes/run_trace.py /usr/local/lib/aitown/run_trace.py
+COPY nodes/bright/images/hermes/model_control.py /usr/local/lib/aitown/model_control.py
 COPY nodes/bright/images/hermes/dispatcher-runner.py /usr/local/lib/aitown/dispatcher-runner.py
 RUN install -d -o 1000 -g 1000 -m 0700 /run/hermes-runner
 

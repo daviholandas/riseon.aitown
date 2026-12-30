@@ -590,6 +590,14 @@ var primaryRefusals = []struct {
 	{"reviewer", "Review with expired primary login", 401},
 }
 
+const (
+	leadFormatTitle     = "Lead answer outside the contract"
+	engineerFormatTitle = "Engineer answer outside the contract"
+	chosenModelTitle    = "Engineer on the model chosen in the dashboard"
+	// tracedSecret is printed by the Lead's command and must not reach the history.
+	tracedSecret = "e2e-traced-value-0123456789"
+)
+
 func (l *fakeLLM) record(role, title, text string) {
 	l.mu.Lock()
 	l.toolResults[role+":"+title] = append(l.toolResults[role+":"+title], text)
@@ -725,24 +733,56 @@ func assistantTurns(messages []struct {
 }
 
 // script returns the next step for a role: a tool call or the final answer.
-func (l *fakeLLM) script(r, title string, step int, results []string) (tool string, input map[string]any, final string) {
+func (l *fakeLLM) script(r, title, prompt string, step int, results []string) (tool string, input map[string]any, final string) {
 	repo := `set -eu; case "$PWD" in /workspaces/*/repo) ;; *) exit 2;; esac; `
 	file := l.file()
 	if title == bugTitle {
 		file = "src/receipt.txt"
 	}
+	corrected := strings.Contains(prompt, "\nProblems found:\n")
 	switch title {
+	case engineerFormatTitle:
+		file = "src/format.txt"
+	case chosenModelTitle:
+		file = "src/chosen.txt"
 	case "Review with primary quota exhausted":
 		file = "src/quota-review.txt"
 	case "Review with expired primary login":
 		file = "src/auth-review.txt"
+	case "Engineer with primary quota exhausted":
+		file = "src/quota-engineer.txt"
+	case "Engineer with expired primary login":
+		file = "src/auth-engineer.txt"
 	}
 	switch r {
 	case "lead":
+		if step == 0 {
+			return "terminal", map[string]any{"command": repo + "test -f tests/run.sh; echo API_TOKEN=" + tracedSecret +
+				"; if error=$( (printf 'x' > e2e-lead.txt) 2>&1); then echo E2E_LEAD_WROTE; exit 1; fi; " +
+				"case \"$error\" in *'Read-only file system'*) ;; *) printf '%s\\n' \"$error\"; exit 3;; esac; echo E2E_LEAD_READONLY"}, ""
+		}
+		if !hasToolOutput(results, "E2E_LEAD_READONLY") {
+			return "", nil, ""
+		}
+		criterion := "The file exists with the expected content"
+		if title == leadFormatTitle && !corrected {
+			criterion = strings.Repeat("too long ", 120)
+		}
 		return "", nil, `{"role":"architect-lead","summary":"Spec for the authorized issue.","spec_path":"specs/issue.md",` +
-			`"spec_markdown":"## Goal\nDeliver the change.\n\n## Behaviour\n- The file holds the expected content.","acceptance_criteria":["The file exists with the expected content","The repository test passes"],` +
+			`"spec_markdown":"## Goal\nDeliver the change.\n\n## Behaviour\n- The file holds the expected content.","acceptance_criteria":["` + criterion + `","The repository test passes"],` +
 			`"owner_questions":[],"sensitive":false,"sensitive_reasons":[]}`
 	case "engineer":
+		if corrected {
+			// The first run's work must still be there: this run only answers.
+			if step == 0 {
+				return "terminal", map[string]any{"command": repo + "git status --short; grep -x hello " + file + "; echo E2E_ENGINEER_KEPT"}, ""
+			}
+			if !hasToolOutput(results, "E2E_ENGINEER_KEPT") {
+				return "", nil, ""
+			}
+			step = 2
+			results = append(results, `{"output":"E2E_TEST_PASSED","exit_code":0}`)
+		}
 		switch step {
 		case 0:
 			return "terminal", map[string]any{"command": repo + "mkdir -p $(dirname " + file + "); printf 'hello\\n' > " + file +
@@ -755,6 +795,9 @@ func (l *fakeLLM) script(r, title string, step int, results []string) (tool stri
 		case 2:
 			if !hasToolOutput(results, "E2E_TEST_PASSED") {
 				return "", nil, ""
+			}
+			if title == engineerFormatTitle && !corrected {
+				return "", nil, `{"role":"engineer","summary":"Implemented the change."}`
 			}
 			return "", nil, `{"role":"engineer","summary":"Implemented the change and ran the repository test.","blocked":false,"blocked_reason":null,` +
 				`"tests_run":[{"command":"sh tests/run.sh","passed":true,"details":"repository test passed in the sandbox"}],"risks":[]}`
@@ -834,7 +877,7 @@ func (l *fakeLLM) messages(w http.ResponseWriter, request *http.Request, body []
 		}
 	}
 	step := assistantTurns(req.Messages)
-	tool, input, final := l.script(r, title, step, results)
+	tool, input, final := l.script(r, title, prompt, step, results)
 	if tool == "" && final == "" {
 		fmt.Fprintf(os.Stderr, "fixture rejected %s tool output at step %d: %q\n", r, step, results)
 		http.Error(w, "engineer terminal evidence missing", http.StatusBadRequest)
@@ -930,7 +973,7 @@ func (l *fakeLLM) completions(w http.ResponseWriter, request *http.Request, body
 		}
 	}
 	step := assistantTurns(req.Messages)
-	tool, input, final := l.script(r, title, step, results)
+	tool, input, final := l.script(r, title, prompt, step, results)
 	if tool == "" && final == "" {
 		fmt.Fprintf(os.Stderr, "fixture rejected %s tool output at step %d: %q\n", r, step, results)
 		http.Error(w, "reviewer terminal evidence missing", http.StatusBadRequest)
