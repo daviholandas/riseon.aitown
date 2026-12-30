@@ -5,7 +5,7 @@
 #   toolchains-guest.sh proof [stack ...]    one broker sandbox per stack: restore, build and test
 #   toolchains-guest.sh report               print the measurements recorded so far
 #
-# Every sandbox is created by the real broker with the production limits (1536 MiB, 1.5 vCPU, gVisor) and reaches
+# Every sandbox is created by the real broker with the production limits (2048 MiB, 1.5 vCPU, gVisor) and reaches
 # the package registries through the real egress proxy and its production allowlist. Each stage is a separate
 # broker exec, so a stage can be repeated on its own; results live in /opt/aitown/toolchains-proof, never in /tmp.
 set -euo pipefail
@@ -13,7 +13,7 @@ set -euo pipefail
 REPO=/opt/aitown/repo
 OUT=/opt/aitown/toolchains-proof
 PROJECT=aitown-bright
-MEMORY_MB=1536
+MEMORY_MB=2048
 CPUS=1.5
 STAGE_TIMEOUT=600
 
@@ -52,7 +52,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# The high-water mark of the sandbox container's cgroup: what the 1536 MiB limit is actually compared against.
+# The high-water mark of the sandbox container's cgroup: what the 2048 MiB limit is actually compared against.
 memory_peak() { # sandbox id
   local cid path
   cid=$(docker inspect -f '{{.Id}}' "$1")
