@@ -392,6 +392,7 @@ type fakeRunner struct {
 	provider       string
 	reviewApproves bool
 	badOutput      bool
+	extraInput     int64
 }
 
 const specOutput = `{"role":"architect-lead","summary":"Spec ready","spec_path":"specs/spec.md","spec_markdown":"Plan the change","acceptance_criteria":["Exercise the behavior"],"owner_questions":[],"sensitive":false,"sensitive_reasons":[]}`
@@ -419,7 +420,7 @@ func (f *fakeRunner) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		f.req = append(f.req, req)
-		out := result{State: "succeeded", Model: "fixture", UsageKnown: true, Input: 300, Output: 50}
+		out := result{State: "succeeded", Model: "fixture", UsageKnown: true, Input: 300 + f.extraInput, Output: 50}
 		switch req.Role {
 		case "lead":
 			out.Provider, out.Summary = "anthropic", specOutput

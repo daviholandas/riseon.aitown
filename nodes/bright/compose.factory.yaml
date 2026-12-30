@@ -198,10 +198,10 @@ services:
       BROKER_EGRESS_PROXY_URL: "http://aitown-sandbox-egress-proxy:3128"
       BROKER_NO_PROXY: "localhost,127.0.0.1"
       BROKER_MAX_CONCURRENT: "1"
-      BROKER_MAX_MEMORY_MB: "1536"
+      BROKER_MAX_MEMORY_MB: "2048"
       BROKER_MAX_CPUS: "1.5"
       BROKER_MAX_PIDS: "512"
-      BROKER_MAX_TTL_SECONDS: "3600"
+      BROKER_MAX_TTL_SECONDS: "3900"
     # Only sandbox-broker holds Docker socket access for spawning gVisor sandboxes.
     # Hermes communicates strictly over the restricted Unix socket.
     volumes:
@@ -344,6 +344,8 @@ services:
       AITOWN_RUNNER_SOCKET: /run/hermes-runner/runner.sock
       # The Hermes image starts the dispatcher runner (and creates its socket) only with this flag.
       AITOWN_DISPATCH_RUNNER: "1"
+      # Must leave room below BROKER_MAX_TTL_SECONDS for STOP_GRACE (150 s).
+      AITOWN_RUNNER_TIMEOUT: "3600"
       # No direct route out (hermes-net is internal): everything that is not the gateway goes through the
       # allowlisted proxy, which refuses any other host and every private/metadata address.
       HTTPS_PROXY: http://aitown-hermes-egress-proxy:3128

@@ -150,10 +150,10 @@ services:
       BROKER_EGRESS_PROXY_URL: "http://aitown-e2e-dispatch-sandbox-egress:3128"
       BROKER_NO_PROXY: "localhost,127.0.0.1"
       BROKER_MAX_CONCURRENT: "1"
-      BROKER_MAX_MEMORY_MB: "1536"
+      BROKER_MAX_MEMORY_MB: "2048"
       BROKER_MAX_CPUS: "1.5"
       BROKER_MAX_PIDS: "512"
-      BROKER_MAX_TTL_SECONDS: "3600"
+      BROKER_MAX_TTL_SECONDS: "3900"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - broker-sock:/run/sandbox-broker

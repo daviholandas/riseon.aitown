@@ -218,6 +218,27 @@ func TestComposeSecurityBoundaries(t *testing.T) {
 		t.Errorf("Bright needs 768 MiB free: service caps=%d MiB, plus sandboxes=%d x %d MiB or the toolchain sync=%d MiB",
 			totalMiB, maxSandboxes, maxSandboxMemory, syncMiB)
 	}
+	// A long run must end at the runner's deadline with its clear message, never because the sandbox TTL expired.
+	runnerSrc, err := os.ReadFile("../../nodes/bright/images/hermes/dispatcher-runner.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	graceMatch := regexp.MustCompile(`(?m)^STOP_GRACE\s*=\s*(\d+)\s*$`).FindSubmatch(runnerSrc)
+	if len(graceMatch) != 2 {
+		t.Fatal("could not read STOP_GRACE from dispatcher-runner.py")
+	}
+	stopGrace, _ := strconv.Atoi(string(graceMatch[1]))
+	runnerTimeoutValue, _ := compose.Services["hermes"].Environment["AITOWN_RUNNER_TIMEOUT"].(string)
+	runnerTimeout, err := strconv.Atoi(runnerTimeoutValue)
+	if err != nil || runnerTimeout <= 0 {
+		t.Errorf("hermes must set AITOWN_RUNNER_TIMEOUT explicitly, got %q", runnerTimeoutValue)
+	}
+	ttlValue, _ := brokerEnv["BROKER_MAX_TTL_SECONDS"].(string)
+	brokerTTL, err := strconv.Atoi(ttlValue)
+	if err != nil || brokerTTL < runnerTimeout+stopGrace {
+		t.Errorf("effective sandbox TTL (%q) must be at least AITOWN_RUNNER_TIMEOUT (%d) + STOP_GRACE (%d) = %d",
+			ttlValue, runnerTimeout, stopGrace, runnerTimeout+stopGrace)
+	}
 
 	// The dispatcher: Caddy and its own egress proxy only, no host path for the front-end, no extra environment.
 	dispatcher := compose.Services["dispatcher"]

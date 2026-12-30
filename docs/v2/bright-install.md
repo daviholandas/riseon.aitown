@@ -235,8 +235,9 @@ expecting `changed=0` and no container restarted. For a lab rehearsal, use `node
 workstation. It signs local images and runs `make e2e-bright` in the gVisor guest.
 
 The running containers have a combined cap of 3,536 MiB, 1,536 MiB of it for Hermes. One gVisor sandbox can use up to
-1,536 MiB and the backup job 512 MiB, which leaves 2,608 MiB on an 8 GiB node for the system and the page cache. The
-2,048 MiB toolchain sync never runs beside a sandbox; with the backup job it leaves 2,096 MiB. The dispatcher's 320 MiB and its `GOMEMLIMIT` of 128 MiB come from measuring the real publish path
+2,048 MiB and the backup job 512 MiB, which leaves 2,096 MiB on an 8 GiB node for the system and the page cache. The
+2,048 MiB toolchain sync never runs beside a sandbox, so the worst case stays 2,048 MiB above the running containers.
+The dispatcher's 320 MiB and its `GOMEMLIMIT` of 128 MiB come from measuring the real publish path
 on a repository at the code's own limits (128 MiB of tree, 16 MiB per file): 190 MiB of cgroup peak.
 
 ### Sandbox toolchains

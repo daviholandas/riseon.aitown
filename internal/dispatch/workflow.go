@@ -601,7 +601,7 @@ func (s *Service) applyResult(ctx context.Context, c card, r *record, ck checkou
 		return s.finish(ctx, c, r, "failed", runFailure(x.Result))
 	}
 	if x.Result.Input+x.Result.Output > s.cfg.RunTokenReserve {
-		return s.finish(ctx, c, r, "failed", "A execução excedeu a reserva de tokens.")
+		return s.finish(ctx, c, r, "failed", "A execução excedeu a reserva de tokens (limite run_token_reserve na configuração).")
 	}
 	if len(x.Result.Summary) > 128<<10 {
 		return s.finish(ctx, c, r, "failed", reasonRun)

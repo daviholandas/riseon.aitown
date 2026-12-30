@@ -13,8 +13,8 @@ app_bot: example-factory[bot]
 authors: [another-allowed-author]
 concurrent: 1
 daily_runs: 12
-daily_tokens: 2000000
-run_token_reserve: 500000
+daily_tokens: 60000000
+run_token_reserve: 10000000
 metrics_url: https://metrics.example.com
 projects:
   - repo: octo-org/example
@@ -25,6 +25,8 @@ projects:
     production_url: https://app.example.com
 ```
 
+Project `repo` and `deploy_repo` names are normalized to lowercase during validation; duplicates that differ only by case are refused.
+
 Add the board labels to each project before starting. The Owner and the dispatcher App can create issues the dispatcher accepts at once. Only the issue author, the Owner and the dispatcher App can edit actionable issue contents, and approval must follow the current specification or edit. A sensitive diff is blocked before push and can be approved by moving it to Pronto.
 
 The item and its detail include `content_version`, a digest of the displayed title and issue body. The approval dialog shows that snapshot. A dashboard move that records approval sends `content_version` with `from` and `to`, including for sensitive and blocked items. Missing or stale versions return HTTP 409 before any approval or label change and refresh the board and detail. The Owner must read the current version before approving again.
@@ -33,7 +35,7 @@ Only the Owner and the dispatcher change `type:`, `stage:` or remove `sensitive`
 
 Keep the App PEM and `DISPATCHER_APP_ID`, `DISPATCHER_INSTALLATION_ID`, `DISPATCHER_PASSWORD_HASH` and optional `DISPATCHER_METRICS_TOKEN` in the dispatcher only. Use a bcrypt hash with cost 10–14. The default PEM path is `/run/secrets/dispatcher-app.pem` and can be changed with `DISPATCHER_APP_KEY`. The App installs on selected product repositories only and needs **Issues read/write**, **Contents read/write**, **Pull requests read/write**, **Checks read**, and **Deployments read**, plus implicit **Metadata read**. Never install it on the factory's own repositories — this one, the deploy repository, or any repository holding the workflows and images the factory depends on — because the dispatcher can push branches and open pull requests there. Restrict the default branch to human merge with its required checks and owner review. [GitHub App permissions](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/choosing-permissions-for-a-github-app) · [Installation tokens](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/authenticating-as-a-github-app-installation)
 
-Run both services as UID 1000. Enable `AITOWN_DISPATCH_RUNNER=1` on Hermes and give both services a private socket mount at `/run/hermes-runner` and the sandbox workspace volume at `/workspaces`. The dispatcher mounts the socket directory read-only and keeps private Git objects and its journal on a separate volume at `/var/lib/aitown/dispatcher`. Only Hermes mounts the broker socket. Hermes persists receipts under `$HERMES_HOME/dispatcher-runs`. Remove `AITOWN_RUNNER_HOMES` from phase 2 configuration. Match `AITOWN_RUNNER_CONCURRENCY` to `concurrent`. The runner defaults to a 20-minute limit `AITOWN_RUNNER_TIMEOUT`, in seconds.
+Run both services as UID 1000. Enable `AITOWN_DISPATCH_RUNNER=1` on Hermes and give both services a private socket mount at `/run/hermes-runner` and the sandbox workspace volume at `/workspaces`. The dispatcher mounts the socket directory read-only and keeps private Git objects and its journal on a separate volume at `/var/lib/aitown/dispatcher`. Only Hermes mounts the broker socket. Hermes persists receipts under `$HERMES_HOME/dispatcher-runs`. Remove `AITOWN_RUNNER_HOMES` from phase 2 configuration. Match `AITOWN_RUNNER_CONCURRENCY` to `concurrent`. The runner defaults to a 60-minute limit `AITOWN_RUNNER_TIMEOUT` (3600 seconds; maximum 7200). The sandbox broker sets `BROKER_MAX_TTL_SECONDS` to 3900 seconds so a sandbox outlives the runner timeout plus its 150-second stop grace.
 
 Every run goes through the image's launcher, `aitown-hermes-role <architect-lead|engineer|reviewer> <run-id> --usage-file <ledger> -z <prompt>` (`AITOWN_HERMES_ROLE_COMMAND` overrides the path). The runner passes the real `$HERMES_HOME` and supplies `-z` and the prompt as separate arguments. The launcher manages `$HERMES_HOME/profiles/<run-id>` and the container entrypoint sweeps abandoned profiles on startup. The Lead keeps its memory in `$HERMES_HOME/memory`. Sign in once inside the Hermes container so Codex and Claude can use `$HERMES_HOME/auth.json` and `$HERMES_HOME/claude`. MiniMax, Z.AI and Kilo use the credential gateway routes, and Hermes uses each role's native ordered fallback chain. The Reviewer uses a broker-enforced read-only workspace, and the runner refuses review if a sandbox mount probe cannot verify that protection.
 
