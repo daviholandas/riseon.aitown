@@ -13,6 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Sandbox toolchains for any stack** (.NET, Node, Python, Go, Rust, Java), synced by the playbook from a locked list, with additions from the inventory.
 - **Watchdog with an external Telegram alert** (`docs/v2/bright-watchdog.md`) and **onboarding of existing repositories** in the project kit (`docs/v2/onboarding-existing-repositories.md`).
 
+### Changed (factory defaults)
+- **Runner timeout and sandbox TTL:** `AITOWN_RUNNER_TIMEOUT` defaults to `3600` seconds (maximum `7200`) and is set explicitly on Hermes; `BROKER_MAX_TTL_SECONDS` and the broker default TTL are `3900` seconds so sandboxes outlive the runner timeout plus its 150-second stop grace.
+
 ### Removed
 - `make bright-toolchains-sync`: the playbook is the only way to sync the toolchains, because it checks for running sandboxes.
 

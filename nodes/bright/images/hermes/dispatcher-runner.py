@@ -31,7 +31,7 @@ STATE = Path(os.getenv("AITOWN_RUNNER_STATE", str(HOME / "dispatcher-runs")))
 SOCKET = Path(os.getenv("AITOWN_RUNNER_SOCKET", "/run/hermes-runner/runner.sock"))
 BROKER = os.getenv("AITOWN_SANDBOX_BROKER_SOCKET", "/run/sandbox-broker/broker.sock")
 ROLE_COMMAND = os.getenv("AITOWN_HERMES_ROLE_COMMAND", "/usr/local/bin/aitown-hermes-role")
-TIMEOUT = int(os.getenv("AITOWN_RUNNER_TIMEOUT", "1200"))
+TIMEOUT = int(os.getenv("AITOWN_RUNNER_TIMEOUT", "3600"))
 CONCURRENCY = int(os.getenv("AITOWN_RUNNER_CONCURRENCY", "1"))
 # The dispatcher speaks "lead"; the image-owned profile is the Architect Lead.
 ROLES = {"lead": "architect-lead", "engineer": "engineer", "reviewer": "reviewer"}
@@ -407,7 +407,7 @@ class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
 
 
 def main():
-    if not 30 <= TIMEOUT <= 1800 or not 1 <= CONCURRENCY <= 16:
+    if not 30 <= TIMEOUT <= 7200 or not 1 <= CONCURRENCY <= 16:
         raise SystemExit("invalid Hermes runner limits")
     signal.signal(signal.SIGTERM, lambda *_: DRAINING.set())
     signal.signal(signal.SIGINT, lambda *_: DRAINING.set())

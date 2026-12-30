@@ -71,7 +71,7 @@ func DefaultPolicy() Policy {
 		MaxMemoryBytes:   2048 * 1024 * 1024, // 2 GiB
 		MaxNanoCPUs:      1_500_000_000,      // 1.5 vCPU
 		MaxPids:          512,
-		MaxTTLSeconds:    3600,
+		MaxTTLSeconds:    3900,
 		WorkspacesRoot:   "/var/lib/aitown/workspaces",
 
 		DefaultExecSeconds: 600,

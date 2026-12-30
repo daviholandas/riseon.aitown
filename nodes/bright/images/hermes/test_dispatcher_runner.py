@@ -480,6 +480,34 @@ class TestReviewerProbeCleanup(RunnerCase):
         self.assertIn(("DELETE", "/v1/sandboxes/aitown-sbx-" + run_id + "-ro"), self.calls)
 
 
+class TestTimeoutLimits(unittest.TestCase):
+    def _load(self, env):
+        clean = {k: v for k, v in os.environ.items() if k != "AITOWN_RUNNER_TIMEOUT"}
+        clean.update(HERMES_HOME=tempfile.gettempdir(), **env)
+        with patch.dict(os.environ, clean, clear=True):
+            spec = importlib.util.spec_from_file_location("runner_limits_" + str(time.monotonic_ns()), RUNNER)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            return mod
+
+    def test_default_timeout_is_3600_seconds(self):
+        self.assertEqual(self._load({}).TIMEOUT, 3600)
+
+    def test_accepts_7200_and_rejects_out_of_range(self):
+        mod = self._load({"AITOWN_RUNNER_TIMEOUT": "7200"})
+        self.assertEqual(mod.TIMEOUT, 7200)
+        with patch.object(mod.signal, "signal"), \
+             patch.object(mod.Path, "mkdir"), \
+             patch.object(mod.Path, "open", side_effect=RuntimeError("past-check")):
+            with self.assertRaisesRegex(RuntimeError, "past-check"):
+                mod.main()
+        for bad in ("29", "7201"):
+            with self.subTest(timeout=bad):
+                mod = self._load({"AITOWN_RUNNER_TIMEOUT": bad})
+                with self.assertRaises(SystemExit):
+                    mod.main()
+
+
 if __name__ == "__main__":
     if not RUNNER.exists():
         sys.exit(f"runner not found: {RUNNER}")

@@ -121,6 +121,17 @@ func TestPolicyEnforcesGVisorAndIsolation(t *testing.T) {
 	if spec.Runtime != "runsc" {
 		t.Fatalf("expected runsc runtime, got %q", spec.Runtime)
 	}
+	// Omitting MemoryMB and TTLSeconds grants the full policy defaults (2048 MiB, >= 3600s + 150s grace).
+	defSpec, err := p.ValidateAndBuild(CreateRequest{TaskID: "task_defaults"})
+	if err != nil {
+		t.Fatalf("default spec: %v", err)
+	}
+	if defSpec.MemoryBytes != 2048*1024*1024 {
+		t.Fatalf("expected default MemoryBytes 2048 MiB, got %d", defSpec.MemoryBytes)
+	}
+	if defSpec.TTLSeconds < 3600+150 {
+		t.Fatalf("expected default TTLSeconds >= 3750, got %d", defSpec.TTLSeconds)
+	}
 	if spec.Workdir != "/workspaces/task_123/repo" {
 		t.Fatalf("unexpected workdir: %q", spec.Workdir)
 	}
@@ -835,4 +846,40 @@ func TestCreatePinsEgressProxyAddressForGVisor(t *testing.T) {
 			t.Fatalf("an address on another network must not be pinned: %v", hc["ExtraHosts"])
 		}
 	})
+}
+
+func TestCreateSendsDefaultMemoryAndTTLToDocker(t *testing.T) {
+	var created map[string]any
+	mux := http.NewServeMux()
+	mux.HandleFunc("/v1.45/containers/aitown-sandbox-egress-proxy/json", func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, `{"message":"No such container"}`, http.StatusNotFound)
+	})
+	mux.HandleFunc("/v1.45/containers/create", func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&created); err != nil {
+			t.Errorf("decode create: %v", err)
+		}
+		_, _ = w.Write([]byte(`{"Id":"sbx1"}`))
+	})
+	mux.HandleFunc("/v1.45/containers/sbx1/start", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	// Matches factory/sandbox/__init__.py: neither memory_mb nor ttl_seconds is requested.
+	spec, err := DefaultPolicy().ValidateAndBuild(CreateRequest{TaskID: "task_factory_default"})
+	if err != nil {
+		t.Fatalf("validate: %v", err)
+	}
+	if _, err := NewDockerClient(ts.URL).CreateAndStart(context.Background(), spec); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	hc, _ := created["HostConfig"].(map[string]any)
+	if got, _ := hc["Memory"].(float64); int64(got) != 2048*1024*1024 {
+		t.Fatalf("HostConfig.Memory = %v, want %d", hc["Memory"], int64(2048*1024*1024))
+	}
+	cmd, _ := created["Cmd"].([]any)
+	if len(cmd) != 2 || cmd[0] != "sleep" || cmd[1] != "3900" {
+		t.Fatalf("Cmd = %v, want [sleep 3900]", created["Cmd"])
+	}
 }
