@@ -258,6 +258,57 @@ func TestTokenDefaultsAndReserveDiscardMessage(t *testing.T) {
 	}
 }
 
+func TestValidateConfigProjectNormalizationAndErrors(t *testing.T) {
+	base := func(projects ...Project) Config {
+		return Config{
+			Owner:    testOwner,
+			AppBot:   testBot,
+			Origin:   "https://factory.example.com",
+			Projects: projects,
+		}
+	}
+
+	// Mixed case is accepted and normalized to lowercase for both repo and deploy_repo.
+	cfg := base(Project{Repo: "Octo-Org/Example", DeployRepo: "Octo-Org/Deploy"})
+	if err := ValidateConfig(&cfg); err != nil {
+		t.Fatalf("mixed case project rejected: %v", err)
+	}
+	if cfg.Projects[0].Repo != "octo-org/example" || cfg.Projects[0].DeployRepo != "octo-org/deploy" {
+		t.Fatalf("projects not normalized: %+v", cfg.Projects[0])
+	}
+
+	// Duplicates that differ only by case are refused with the name and field.
+	dup := base(Project{Repo: "Octo-Org/Example"}, Project{Repo: "octo-org/example"})
+	if err := ValidateConfig(&dup); err == nil || !strings.Contains(err.Error(), "octo-org/example") || !strings.Contains(err.Error(), "repo") {
+		t.Fatalf("expected case-insensitive duplicate error naming project and field, got %v", err)
+	}
+
+	// Invalid repo, deploy_repo and deploy_actor errors name the project and the wrong field.
+	cases := []struct {
+		name    string
+		project Project
+		want    []string
+	}{
+		{"invalid repo", Project{Repo: "Octo-Org/Bad!"}, []string{"Octo-Org/Bad!", "repo"}},
+		{"invalid deploy_repo", Project{Repo: "Octo-Org/Example", DeployRepo: "Bad/Deploy!"}, []string{"Octo-Org/Example", "deploy_repo", "Bad/Deploy!"}},
+		{"invalid deploy_actor", Project{Repo: "Octo-Org/Example", DeployActor: "bad actor!"}, []string{"Octo-Org/Example", "deploy_actor"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := base(tc.project)
+			err := ValidateConfig(&c)
+			if err == nil {
+				t.Fatalf("expected error for %s", tc.name)
+			}
+			for _, needle := range tc.want {
+				if !strings.Contains(err.Error(), needle) {
+					t.Errorf("error %q missing %q", err.Error(), needle)
+				}
+			}
+		})
+	}
+}
+
 func httpFixture(f *fixture, method, path, body string, cookie *http.Cookie, validOrigin bool) *httptest.ResponseRecorder {
 	r := httptest.NewRequest(method, f.cfg.Origin+path, strings.NewReader(body))
 	if validOrigin {

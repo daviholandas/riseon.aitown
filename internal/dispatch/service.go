@@ -109,10 +109,23 @@ func ValidateConfig(cfg *Config) error {
 		}
 	}
 	seen := map[string]bool{}
-	for _, p := range cfg.Projects {
-		if !validRepo(p.Repo) || seen[p.Repo] || (p.DeployRepo != "" && !validRepo(p.DeployRepo)) ||
-			(p.DeployActor != "" && !loginPattern.MatchString(p.DeployActor) && !botPattern.MatchString(p.DeployActor)) {
-			return errors.New("invalid dispatcher project")
+	for i := range cfg.Projects {
+		p := &cfg.Projects[i]
+		rawRepo := p.Repo
+		rawDeployRepo := p.DeployRepo
+		p.Repo = strings.ToLower(rawRepo)
+		p.DeployRepo = strings.ToLower(rawDeployRepo)
+		if !validRepo(p.Repo) {
+			return fmt.Errorf("invalid dispatcher project %q: invalid repo", rawRepo)
+		}
+		if seen[p.Repo] {
+			return fmt.Errorf("invalid dispatcher project %q: duplicate repo", p.Repo)
+		}
+		if p.DeployRepo != "" && !validRepo(p.DeployRepo) {
+			return fmt.Errorf("invalid dispatcher project %q: invalid deploy_repo %q", rawRepo, rawDeployRepo)
+		}
+		if p.DeployActor != "" && !loginPattern.MatchString(p.DeployActor) && !botPattern.MatchString(p.DeployActor) {
+			return fmt.Errorf("invalid dispatcher project %q: invalid deploy_actor %q", rawRepo, p.DeployActor)
 		}
 		seen[p.Repo] = true
 	}

@@ -25,6 +25,8 @@ projects:
     production_url: https://app.example.com
 ```
 
+Project `repo` and `deploy_repo` names are normalized to lowercase during validation; duplicates that differ only by case are refused.
+
 Add the board labels to each project before starting. The Owner and the dispatcher App can create issues the dispatcher accepts at once. Only the issue author, the Owner and the dispatcher App can edit actionable issue contents, and approval must follow the current specification or edit. A sensitive diff is blocked before push and can be approved by moving it to Pronto.
 
 The item and its detail include `content_version`, a digest of the displayed title and issue body. The approval dialog shows that snapshot. A dashboard move that records approval sends `content_version` with `from` and `to`, including for sensitive and blocked items. Missing or stale versions return HTTP 409 before any approval or label change and refresh the board and detail. The Owner must read the current version before approving again.

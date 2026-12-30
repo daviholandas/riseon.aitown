@@ -51,6 +51,41 @@ YAML
 run_check "$T/no-owner.yaml"
 [[ $rc -ne 0 ]] && ok "check-config recusa uma configuração sem owner" || no "check-config recusa uma configuração sem owner"
 
+cat >"$T/mixed-case.yaml" <<'YAML'
+owner: octocat
+app_bot: example-factory[bot]
+origin: https://factory.internal.example.com
+projects:
+  - repo: Octo-Org/Example
+    deploy_repo: Octo-Org/Deploy
+YAML
+run_check "$T/mixed-case.yaml"
+equals "check-config aceita nomes com maiúsculas" 0 "$rc"
+
+cat >"$T/dup-case.yaml" <<'YAML'
+owner: octocat
+app_bot: example-factory[bot]
+origin: https://factory.internal.example.com
+projects:
+  - repo: Octo-Org/Example
+  - repo: octo-org/example
+YAML
+run_check "$T/dup-case.yaml"
+[[ $rc -ne 0 ]] && ok "check-config recusa projetos duplicados por caixa" || no "check-config recusa projetos duplicados por caixa"
+contains "a recusa de duplicado nomeia o projeto" "octo-org/example" "$out"
+
+cat >"$T/bad-repo.yaml" <<'YAML'
+owner: octocat
+app_bot: example-factory[bot]
+origin: https://factory.internal.example.com
+projects:
+  - repo: Octo-Org/Bad!
+YAML
+run_check "$T/bad-repo.yaml"
+[[ $rc -ne 0 ]] && ok "check-config recusa repo inválido" || no "check-config recusa repo inválido"
+contains "a recusa de repo inválido nomeia o projeto" "Octo-Org/Bad!" "$out"
+contains "a recusa de repo inválido nomeia o campo" "repo" "$out"
+
 run_check "$T/does-not-exist.yaml"
 [[ $rc -ne 0 ]] && ok "check-config falha quando o arquivo não existe" || no "check-config falha quando o arquivo não existe"
 
