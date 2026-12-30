@@ -15,11 +15,18 @@
     mode: "0644"
   loop:
     - compose.yaml
-    - headscale/acl.hujson
     - caddy/Caddyfile
     - monitoring/vmagent-scrape.yml
     - monitoring/vmauth.yml
   register: platform_files
+
+# Headscale restarts for its own files only: this ACL and the rendered configuration.
+- name: Install the Headscale ACL
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../headscale/acl.hujson"
+    dest: "{{ bright_stack_dir }}/headscale/acl.hujson"
+    mode: "0644"
+  register: headscale_acl
 
 - name: Render the Headscale configuration
   ansible.builtin.template:
@@ -28,20 +35,16 @@
     mode: "0644"
   register: headscale_config
 
-# Phase 1 environment. Phase 2 (compose.factory.yaml) adds image digests to this file.
+# With the factory enabled tasks/factory.yml writes this file (it also holds the factory digests): one writer at a
+# time, the same template, so a rotated metrics token always reaches vmauth and the backup environment.
 - name: Write the platform environment
-  ansible.builtin.copy:
+  ansible.builtin.template:
+    src: bright.env.j2
     dest: "{{ bright_stack_dir }}/.env"
-    content: |
-      DOMAIN={{ domain }}
-      INTERNAL_DOMAIN={{ internal_domain }}
-      BRIGHT_PUBLIC_IP={{ bright_public_ip }}
-      BRIGHT_TAILNET_IP={{ bright_tailnet_ip }}
-      CLOUDFLARE_DNS_API_TOKEN={{ bright_cloudflare_dns_token }}
-      METRICS_INGEST_TOKEN={{ metrics_token }}
     mode: "0600"
   no_log: true
   register: platform_env
+  when: not (bright_factory_enabled | default(false) | bool)
 
 - name: Write the backup repository settings (root only)
   ansible.builtin.copy:
@@ -103,7 +106,7 @@
   changed_when: true
   when:
     - headscale_running.stdout | length > 0
-    - headscale_config is changed or platform_files is changed
+    - headscale_config is changed or headscale_acl is changed
 
 - name: Read the registered nodes
   ansible.builtin.command: docker exec aitown-headscale headscale nodes list -o json
@@ -214,7 +217,7 @@
           + (tagged | selectattr('tags', 'contains', 'tag:spoke') | list)) | map(attribute='given_name') | list }}
 
 - name: Start the rest of the platform
-  ansible.builtin.command: "{{ bright_compose }} up -d --wait"
+  ansible.builtin.command: "{{ bright_compose }} up -d --wait {{ bright_platform_services }}"
   register: platform_up
   # Compose reports what it did on stderr; "Running"/"Healthy" alone means nothing changed.
   changed_when: platform_up.stderr is search('(Created|Recreated|Started)')
@@ -223,7 +226,9 @@
 - name: Restart the services whose files changed
   ansible.builtin.command: "{{ bright_compose }} restart caddy vmagent vmauth"
   changed_when: true
-  when: platform_files is changed or platform_env is changed
+  when: >-
+    platform_env is changed or
+    platform_files.results | rejectattr('item', 'equalto', 'compose.yaml') | selectattr('changed') | list | length > 0
 
 - name: Wait until the workstation reaches this node over the tailnet
   ansible.builtin.wait_for:

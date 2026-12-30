@@ -1,4 +1,4 @@
-# Local-development override: build the five self-built Bright images from source instead of pulling
+# Local-development override: build the sandbox and Hermes images from source instead of pulling
 # the signed, digest-pinned images from the registry. NEVER use this on the production Bright host.
 #
 #   docker compose --env-file nodes/bright/.env.example -f nodes/bright/compose.yaml -f nodes/bright/compose.factory.yaml -f nodes/bright/compose.build.yaml build
@@ -39,3 +39,12 @@ services:
       context: ../..
       dockerfile: nodes/bright/images/credential-gateway/Dockerfile
     image: aitown/credential-gateway:dev
+
+  dispatcher-egress-proxy:
+    image: aitown/sandbox-egress-proxy:dev
+
+  dispatcher:
+    build:
+      context: ../..
+      dockerfile: nodes/bright/images/dispatcher/Dockerfile
+    image: aitown/dispatcher:dev

@@ -23,6 +23,7 @@ var (
 )
 
 // PortPolicy defines permitted destination ports for CONNECT tunnels and plain HTTP requests.
+// A nil list means "not configured" (the default applies); an empty, non-nil list means "none".
 type PortPolicy struct {
 	Connect []int `yaml:"connect"`
 	HTTP    []int `yaml:"http"`
@@ -55,14 +56,16 @@ func LoadConfig(path string) (Config, error) {
 }
 
 // ValidateConfig applies defaults and rejects unsafe wildcard catch-alls, raw IPs, and invalid ports.
+// A port list that is omitted (nil) gets the default; a list written as empty (`http: []`) is a deliberate
+// "no plain HTTP" and stays empty, so an allowlist can close port 80 without silently reopening it.
 func ValidateConfig(cfg *Config) error {
 	if cfg == nil {
 		return errors.New("egress config cannot be nil")
 	}
-	if len(cfg.AllowedPorts.Connect) == 0 {
+	if cfg.AllowedPorts.Connect == nil {
 		cfg.AllowedPorts.Connect = append([]int(nil), defaultPorts.Connect...)
 	}
-	if len(cfg.AllowedPorts.HTTP) == 0 {
+	if cfg.AllowedPorts.HTTP == nil {
 		cfg.AllowedPorts.HTTP = append([]int(nil), defaultPorts.HTTP...)
 	}
 	if cfg.MaxConcurrentTunnels <= 0 {

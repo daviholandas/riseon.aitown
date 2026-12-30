@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
@@ -167,6 +168,36 @@ func TestPolicyRejectsUnsafeInputs(t *testing.T) {
 				t.Fatalf("expected policy rejection for %s, got nil", tc.name)
 			}
 		})
+	}
+}
+
+func TestReviewerWorkspaceHasNoWritableVolumeAlias(t *testing.T) {
+	p := DefaultPolicy()
+	p.WorkspacesRoot = t.TempDir()
+	rt := newFakeRuntime()
+	srv := NewServer(p, rt)
+	req := httptest.NewRequest(http.MethodPost, "/v1/sandboxes",
+		strings.NewReader(`{"task_id":"review","workspace_read_only":true}`))
+	response := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(response, req)
+	if response.Code != http.StatusCreated || len(rt.created) != 1 {
+		t.Fatalf("create read-only workspace: %d %s", response.Code, response.Body)
+	}
+	spec := rt.created[0]
+	mounts := dockerMounts(spec.Mounts)
+	if len(mounts) != 2 || mounts[0]["Target"] != "/workspaces/review" {
+		t.Fatalf("expected workspace and toolchains only, got %v", mounts)
+	}
+	for _, mount := range mounts {
+		if mount["ReadOnly"] != true {
+			t.Fatalf("reviewer has a writable volume: %v", mount)
+		}
+	}
+	if !strings.HasPrefix(spec.Tmpfs[CacheDir], "rw,") {
+		t.Fatalf("expected a scratch cache, got %v", spec.Tmpfs)
+	}
+	if _, err := os.Lstat(filepath.Join(p.WorkspacesRoot, "review", ".aitown-cache")); !os.IsNotExist(err) {
+		t.Fatalf("reviewer must not create a persistent cache directory, got %v", err)
 	}
 }
 

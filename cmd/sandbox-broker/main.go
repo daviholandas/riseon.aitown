@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -17,11 +18,17 @@ import (
 )
 
 func main() {
+	socketPath := envOr("BROKER_SOCKET", "/run/sandbox-broker/broker.sock")
+	if len(os.Args) == 2 && os.Args[1] == "healthcheck" {
+		if err := checkHealth(socketPath); err != nil {
+			log.Fatalf("sandbox-broker healthcheck: %v", err)
+		}
+		return
+	}
 	policy := loadPolicyFromEnv()
 	runtime := sandboxbroker.NewDockerClient(os.Getenv("DOCKER_HOST"))
 	srv := sandboxbroker.NewServer(policy, runtime)
 
-	socketPath := envOr("BROKER_SOCKET", "/run/sandbox-broker/broker.sock")
 	if err := os.MkdirAll(filepath.Dir(socketPath), 0o755); err != nil {
 		log.Fatalf("create socket directory: %v", err)
 	}
@@ -73,6 +80,31 @@ func main() {
 	if err := httpSrv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatalf("serve error: %v", err)
 	}
+}
+
+func checkHealth(socketPath string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	dialer := net.Dialer{}
+	transport := &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return dialer.DialContext(ctx, "unix", socketPath)
+		},
+		DisableKeepAlives: true,
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://localhost/healthz", nil)
+	if err != nil {
+		return err
+	}
+	resp, err := transport.RoundTrip(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return errors.New(resp.Status)
+	}
+	return nil
 }
 
 func loadPolicyFromEnv() sandboxbroker.Policy {

@@ -1,0 +1,92 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Reviewer stage output",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "role",
+    "approved",
+    "summary",
+    "findings"
+  ],
+  "properties": {
+    "role": {
+      "const": "reviewer"
+    },
+    "approved": {
+      "type": "boolean"
+    },
+    "summary": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1500
+    },
+    "findings": {
+      "type": "array",
+      "maxItems": 50,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "file",
+          "line",
+          "severity",
+          "message",
+          "fix"
+        ],
+        "properties": {
+          "file": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300
+          },
+          "line": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "severity": {
+            "enum": [
+              "critical",
+              "high",
+              "medium",
+              "low"
+            ]
+          },
+          "message": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1000
+          },
+          "fix": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1000
+          }
+        }
+      }
+    }
+  },
+  "if": {
+    "properties": {
+      "approved": {
+        "const": true
+      }
+    }
+  },
+  "then": {
+    "properties": {
+      "findings": {
+        "items": {
+          "properties": {
+            "severity": {
+              "enum": [
+                "medium",
+                "low"
+              ]
+            }
+          }
+        }
+      }
+    }
+  }
+}

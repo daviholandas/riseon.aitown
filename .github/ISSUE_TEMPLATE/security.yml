@@ -1,0 +1,28 @@
+name: Security
+description: Vulnerability fix, dependency patch, or hardening task.
+title: "[Security]: "
+labels: ["stage:backlog", "type:security"]
+body:
+  - type: textarea
+    id: vulnerability
+    attributes:
+      label: Vulnerability or Hardening Target
+      description: Describe the risk, affected component, or advisory (never paste real secrets or exploit tokens).
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance Criteria
+      description: Required fix, negative security test, and verification evidence.
+    validations:
+      required: true
+  - type: checkboxes
+    id: sensitive
+    attributes:
+      label: Sensitive Areas
+      description: Security fixes touching these areas still require owner approval (`sensitive` label).
+      options:
+        - label: Touches database schema, migrations, or data access
+        - label: Touches login, authentication, or authorization
+        - label: Touches payments or billing

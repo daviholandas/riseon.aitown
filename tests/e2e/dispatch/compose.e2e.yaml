@@ -1,0 +1,323 @@
+# End-to-end topology of the dispatcher flow (tests/e2e/dispatch/run.sh).
+#
+# It mirrors nodes/bright/compose.factory.yaml for the seven services the flow
+# needs — dispatcher, dispatcher-egress-proxy, sandbox-broker,
+# sandbox-egress-proxy, credential-gateway, hermes-egress-proxy and hermes —
+# with the same networks, volumes, sockets, uids, limits and the production
+# egress allowlists, and changes only what a test host needs:
+#   - every container, network and volume carries the aitown-e2e-dispatch name;
+#   - the images are the local builds from nodes/bright/compose.build.yaml;
+#   - api.github.com and github.com resolve, inside the dispatcher egress proxy
+#     only, to the fake GitHub of the test container (192.0.2.10, TEST-NET-1,
+#     which the proxy's SSRF policy does not block);
+#   - Hermes reaches the fake LLM of the same container on hermes-net;
+#   - the broker uses runsc, as in production.
+# Caddy, Headscale and the metrics route are not part of this proof.
+name: aitown-e2e-dispatch
+
+networks:
+  sandbox-net:
+    name: aitown-e2e-dispatch-sandbox-net
+    driver: bridge
+    internal: true
+  hermes-net:
+    name: aitown-e2e-dispatch-hermes-net
+    driver: bridge
+    internal: true
+  dispatcher-web:
+    name: aitown-e2e-dispatch-web
+    internal: true
+  dispatcher-egress:
+    name: aitown-e2e-dispatch-egress
+    internal: true
+  dispatcher-uplink:
+    name: aitown-e2e-dispatch-uplink
+    driver: bridge
+  e2e-fake:
+    name: aitown-e2e-dispatch-fake
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 192.0.2.0/24
+
+volumes:
+  hermes-home:
+  hermes-workspaces:
+  sandbox-toolchains:
+  broker-sock:
+  dispatcher-state:
+  e2e-git:
+
+services:
+  dispatcher:
+    image: aitown/dispatcher:dev
+    container_name: aitown-e2e-dispatch-dispatcher
+    restart: "no"
+    depends_on:
+      - dispatcher-egress-proxy
+    read_only: true
+    environment:
+      HTTP_PROXY: http://dispatcher-egress-proxy:3128
+      HTTPS_PROXY: http://dispatcher-egress-proxy:3128
+      DISPATCHER_LISTEN: ":8080"
+      DISPATCHER_RUNNER_SOCKET: /run/hermes-runner/runner.sock
+      DISPATCHER_STATE: /var/lib/aitown/dispatcher
+      DISPATCHER_APP_KEY: /run/secrets/github-app.pem
+      DISPATCHER_APP_ID: "1"
+      DISPATCHER_INSTALLATION_ID: "2"
+      DISPATCHER_PASSWORD_HASH: ${E2E_PASSWORD_HASH:?set E2E_PASSWORD_HASH}
+    volumes:
+      - ${E2E_DIR:?set E2E_DIR}/runner:/run/hermes-runner:ro
+      - dispatcher-state:/var/lib/aitown/dispatcher
+      - hermes-workspaces:/workspaces
+      - ${E2E_DIR}/dispatcher.yaml:/etc/aitown/dispatcher.yaml:ro
+      - ${E2E_DIR}/github-app.pem:/run/secrets/github-app.pem:ro
+      # Go and its Git subprocess share the disposable CA as their only trust anchor.
+      - ${E2E_DIR}/tls/ca.crt:/etc/ssl/certs/ca-certificates.crt:ro
+    networks:
+      - dispatcher-web
+      - dispatcher-egress
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 256m
+    cpus: 0.50
+
+  dispatcher-egress-proxy:
+    image: aitown/sandbox-egress-proxy:dev
+    container_name: aitown-e2e-dispatch-egress
+    restart: "no"
+    read_only: true
+    environment:
+      GOMEMLIMIT: "32MiB"
+      EGRESS_PROXY_LISTEN: ":3128"
+      EGRESS_ALLOWLIST_PATH: /etc/aitown/egress-allowlist.yaml
+    volumes:
+      - ../../../nodes/bright/dispatcher/egress-allowlist.yaml:/etc/aitown/egress-allowlist.yaml:ro
+    extra_hosts:
+      - "api.github.com:192.0.2.10"
+      - "github.com:192.0.2.10"
+    networks:
+      - dispatcher-egress
+      - dispatcher-uplink
+      - e2e-fake
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 64m
+    cpus: 0.25
+
+  sandbox-egress-proxy:
+    image: aitown/sandbox-egress-proxy:dev
+    container_name: aitown-e2e-dispatch-sandbox-egress
+    restart: "no"
+    read_only: true
+    environment:
+      GOMEMLIMIT: "64MiB"
+      EGRESS_PROXY_LISTEN: ":3128"
+      EGRESS_ALLOWLIST_PATH: /etc/aitown/egress-allowlist.yaml
+    volumes:
+      - ../../../nodes/bright/sandbox/egress-allowlist.yaml:/etc/aitown/egress-allowlist.yaml:ro
+    networks:
+      - sandbox-net
+      - dispatcher-uplink
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 128m
+    cpus: 0.25
+
+  sandbox-broker:
+    image: aitown/sandbox-broker:dev
+    container_name: aitown-e2e-dispatch-broker
+    restart: "no"
+    depends_on:
+      - sandbox-egress-proxy
+    environment:
+      BROKER_SOCKET: /run/sandbox-broker/broker.sock
+      BROKER_ALLOWED_IMAGES: ${E2E_SANDBOX_IMAGE:-aitown/sandbox-base:dev}
+      BROKER_RUNTIME: runsc
+      BROKER_SANDBOX_NETWORK: aitown-e2e-dispatch-sandbox-net
+      BROKER_WORKSPACES_VOLUME: aitown-e2e-dispatch_hermes-workspaces
+      BROKER_TOOLCHAINS_VOLUME: aitown-e2e-dispatch_sandbox-toolchains
+      BROKER_WORKSPACES_ROOT: /var/lib/aitown/workspaces
+      BROKER_SOCKET_GID: "10001"
+      BROKER_DEFAULT_EXEC_SECONDS: "600"
+      BROKER_MAX_EXEC_SECONDS: "1800"
+      BROKER_EGRESS_PROXY_URL: "http://aitown-e2e-dispatch-sandbox-egress:3128"
+      BROKER_NO_PROXY: "localhost,127.0.0.1"
+      BROKER_MAX_CONCURRENT: "1"
+      BROKER_MAX_MEMORY_MB: "1536"
+      BROKER_MAX_CPUS: "1.5"
+      BROKER_MAX_PIDS: "512"
+      BROKER_MAX_TTL_SECONDS: "3600"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - broker-sock:/run/sandbox-broker
+      - hermes-workspaces:/var/lib/aitown/workspaces
+    user: "1000:1000"
+    group_add:
+      - "${DOCKER_GID:?set DOCKER_GID}"
+      - "10001"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    network_mode: none
+    mem_limit: 128m
+    cpus: 0.25
+
+  credential-gateway:
+    image: aitown/credential-gateway:dev
+    container_name: aitown-e2e-dispatch-credential-gateway
+    restart: "no"
+    read_only: true
+    environment:
+      CREDENTIAL_GATEWAY_LISTEN: ":8080"
+      CREDENTIAL_GATEWAY_ROUTES: /etc/aitown/credential-gateway/routes.yaml
+    volumes:
+      - ../../../nodes/bright/credential-gateway/routes.yaml:/etc/aitown/credential-gateway/routes.yaml:ro
+    networks:
+      hermes-net:
+        aliases: [aitown-credential-gateway, aitown-firecrawl]
+      dispatcher-uplink: {}
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 64m
+    cpus: 0.25
+
+  hermes-egress-proxy:
+    image: aitown/sandbox-egress-proxy:dev
+    container_name: aitown-e2e-dispatch-hermes-egress
+    restart: "no"
+    read_only: true
+    environment:
+      EGRESS_PROXY_LISTEN: ":3128"
+      EGRESS_ALLOWLIST_PATH: /etc/aitown/egress-allowlist.yaml
+    volumes:
+      - ../../../nodes/bright/hermes/egress-allowlist.yaml:/etc/aitown/egress-allowlist.yaml:ro
+    networks:
+      - hermes-net
+      - dispatcher-uplink
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 64m
+    cpus: 0.25
+
+  hermes:
+    image: aitown/hermes:dev
+    container_name: aitown-e2e-dispatch-hermes
+    restart: "no"
+    # The runner gives the role launcher 150s to stop its gateway and sandbox.
+    stop_grace_period: 180s
+    healthcheck:
+      test: ["CMD", "/opt/venv/bin/python3", "/usr/local/lib/aitown/healthcheck.py"]
+      interval: 30s
+      timeout: 3s
+      start_period: 30s
+      retries: 2
+    depends_on:
+      sandbox-broker:
+        condition: service_started
+      credential-gateway:
+        condition: service_started
+      hermes-egress-proxy:
+        condition: service_started
+    environment:
+      HERMES_HOME: /var/lib/aitown/hermes-home
+      HERMES_DISABLE_LAZY_INSTALLS: "1"
+      AITOWN_SANDBOX_BROKER_SOCKET: /run/sandbox-broker/broker.sock
+      AITOWN_RUNNER_SOCKET: /run/hermes-runner/runner.sock
+      AITOWN_DISPATCH_RUNNER: "1"
+      HTTPS_PROXY: http://aitown-e2e-dispatch-hermes-egress:3128
+      HTTP_PROXY: http://aitown-e2e-dispatch-hermes-egress:3128
+      https_proxy: http://aitown-e2e-dispatch-hermes-egress:3128
+      http_proxy: http://aitown-e2e-dispatch-hermes-egress:3128
+      NO_PROXY: aitown-credential-gateway,aitown-firecrawl,localhost,127.0.0.1,aitown-e2e-dispatch-fake
+      no_proxy: aitown-credential-gateway,aitown-firecrawl,localhost,127.0.0.1,aitown-e2e-dispatch-fake
+      CLAUDE_CONFIG_DIR: /var/lib/aitown/hermes-home/claude
+      # The e2e providers: the profiles select anthropic (lead, engineer) and
+      # zai (reviewer); every fallback (minimax, kilo) points at the same fake LLM.
+      ANTHROPIC_API_KEY: e2e-placeholder
+      ANTHROPIC_BASE_URL: http://aitown-e2e-dispatch-fake:8080
+      MINIMAX_API_KEY: e2e-minimax
+      # Hermes speaks Anthropic Messages to MiniMax only under an /anthropic path, as in production.
+      MINIMAX_BASE_URL: http://aitown-e2e-dispatch-fake:8080/minimax/anthropic
+      GLM_API_KEY: e2e-placeholder
+      GLM_BASE_URL: http://aitown-e2e-dispatch-fake:8080/api/paas/v4
+      KILOCODE_API_KEY: e2e-kilo
+      KILOCODE_BASE_URL: http://aitown-e2e-dispatch-fake:8080/kilo/api/gateway
+    volumes:
+      - broker-sock:/run/sandbox-broker
+      - ${E2E_DIR}/runner:/run/hermes-runner
+      - hermes-home:/var/lib/aitown/hermes-home
+      - hermes-workspaces:/workspaces
+      - ${E2E_DIR}/profiles:/opt/aitown/factory/profiles:ro
+    group_add:
+      - "10001"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - hermes-net
+    mem_limit: 1536m
+    cpus: 1.00
+
+  # The test itself: fake GitHub (API + git over HTTPS), fake LLM and the flow
+  # driver. It is the only container on all three networks it needs.
+  fake:
+    build:
+      context: ../../..
+      dockerfile: tests/e2e/dispatch/Dockerfile
+    image: aitown/e2e-dispatch:dev
+    container_name: aitown-e2e-dispatch-fake
+    restart: "no"
+    working_dir: /e2e
+    group_add:
+      - "${DOCKER_GID:?set DOCKER_GID}"
+      - "10001"
+    environment:
+      E2E_DISPATCH_URL: http://dispatcher:8080
+      E2E_ORIGIN: https://localhost
+      E2E_HOST: localhost
+      E2E_PASSWORD: e2e-dispatcher-password
+      E2E_REPO: octo-org/example
+      E2E_APP_BOT: factory-bot[bot]
+      E2E_OWNER: owner
+      E2E_GIT_ROOT: /srv/git
+      E2E_TLS_CERT: /tls/server.crt
+      E2E_TLS_KEY: /tls/server.key
+      E2E_BROKER_SOCKET: /run/sandbox-broker/broker.sock
+      E2E_HERMES_CONTAINER: aitown-e2e-dispatch-hermes
+      E2E_DISPATCHER_CONTAINER: aitown-e2e-dispatch-dispatcher
+      E2E_TEST_RUN: ${E2E_TEST_RUN:-.}
+    volumes:
+      - ${E2E_DIR}/tls/server.crt:/tls/server.crt:ro
+      - ${E2E_DIR}/tls/server.key:/tls/server.key:ro
+      - e2e-git:/srv/git
+      - broker-sock:/run/sandbox-broker
+      - ../../../bin/e2e:/e2e-bin:ro
+      # Only the test harness talks to Docker: it restarts Hermes and the
+      # dispatcher and inspects what is left behind. Hermes never sees it.
+      - /var/run/docker.sock:/var/run/docker.sock
+      # The role profiles, read-write: a scenario removes a role's fallback
+      # providers so a refused primary ends the run. Hermes mounts them read-only.
+      - ${E2E_DIR}/profiles:/e2e/profiles
+    networks:
+      e2e-fake:
+        ipv4_address: 192.0.2.10
+      hermes-net:
+        aliases: [aitown-e2e-dispatch-fake]
+      dispatcher-web: {}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - exec /e2e-bin/dispatch.test -test.v -test.timeout=75m -test.run "$$E2E_TEST_RUN"

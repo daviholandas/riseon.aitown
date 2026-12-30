@@ -3,13 +3,13 @@
 # Hermes holds only placeholders. Each route is served at http://aitown-credential-gateway:8080/<name>/... (or at the
 # root of a `hosts` alias), forwards to its FIXED https upstream (the caller never picks the host), drops every
 # caller-side credential header/query parameter and injects the real secret read from the gateway's own environment
-# (/opt/aitown/nodes/bright/credential-gateway/.env, SOPS profile `bright-credential-gateway`). A route whose credential is unset
+# (/opt/aitown/nodes/bright/credential-gateway/.env, managed by Ansible). A route whose credential is unset
 # answers 503 and forwards nothing. Upstream addresses are resolved by the gateway and private, loopback, link-local
 # and metadata ranges are refused (Tailnet only where `tailnet: true`). Responses are streamed unbuffered and any
 # echo of the credential is replaced with [REDACTED].
 #
-# Keep the Hermes side in sync: internal/secrets/gateway.go maps each credential to the placeholder and *_BASE_URL
-# Hermes receives (nodes/bright/hermes/credential-gateway.env, written by `aitown secrets apply --target bright`).
+# Keep the playbook bindings in nodes/bright/ansible/vars/factory.yml in sync with these routes.
+# Ansible derives hermes/credential-gateway.env from the configured gateway credentials.
 max_request_body_mb: 64           # Telegram uploads (Bot API limit 50 MB) and long LLM contexts
 max_concurrent: 64
 dial_timeout_seconds: 10
@@ -50,14 +50,13 @@ routes:
     upstream: https://api.z.ai
     credential_env: ZAI_API_KEY
     inject: bearer
-  # Google Gemini API (API-key provider `gemini`). Dual-mode host: `direct_oauth: true` allows `google-ai-ultra`
-  # OAuth subscription inference via hermes-egress-proxy when GOOGLE_API_KEY is unset.
+  # Google Gemini API (API-key provider `gemini`), through this gateway only: no Google account is ever signed in to
+  # Hermes, so its egress allowlist has no Google host.
   - name: google
     upstream: https://generativelanguage.googleapis.com
     credential_env: GOOGLE_API_KEY
     inject: header
     header: x-goog-api-key
-    direct_oauth: true
   # Telegram Bot API: the token travels in the URL path (/bot<token>/<method>, /file/bot<token>/<path>).
   # Hermes: platforms.telegram.extra.base_url / base_file_url (Hermes image entrypoint).
   - name: telegram

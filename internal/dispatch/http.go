@@ -1,0 +1,555 @@
+package dispatch
+
+import (
+	"bytes"
+	"crypto/rand"
+	"encoding/json"
+	"fmt"
+	"io"
+	"mime"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"golang.org/x/crypto/bcrypt"
+
+	"github.com/daviholandas/riseon.aitown/internal/board"
+)
+
+const sessionCookie = "factory_session"
+const sessionTTL = 8 * time.Hour
+
+type attempts struct {
+	count int
+	until time.Time
+}
+type auth struct {
+	origin, host string
+	hash         []byte
+	mu           sync.Mutex
+	sessions     map[string]time.Time
+	limits       map[string]attempts
+	global       attempts
+}
+
+func newAuth(origin, hash string) (*auth, error) {
+	u, err := url.Parse(origin)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.Path != "" || u.Fragment != "" || u.RawQuery != "" || u.ForceQuery {
+		return nil, fmt.Errorf("dashboard origin must be an HTTPS origin")
+	}
+	cost, err := bcrypt.Cost([]byte(hash))
+	if err != nil || cost < 10 || cost > 14 {
+		return nil, fmt.Errorf("dashboard bcrypt cost must be 10 to 14")
+	}
+	return &auth{origin: origin, host: u.Host, hash: []byte(hash), sessions: map[string]time.Time{}, limits: map[string]attempts{}}, nil
+}
+
+func (a *auth) session(r *http.Request) (string, time.Time) {
+	c, err := r.Cookie(sessionCookie)
+	if err != nil || len(c.Value) > 128 {
+		return "", time.Time{}
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	exp := a.sessions[c.Value]
+	if !exp.After(utcNow()) {
+		delete(a.sessions, c.Value)
+		return "", time.Time{}
+	}
+	return c.Value, exp
+}
+
+func (a *auth) login(w http.ResponseWriter, r *http.Request) {
+	ip, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		ip = r.RemoteAddr
+	}
+	var req struct {
+		Password string `json:"password"`
+	}
+	if !readJSON(w, r, &req) {
+		return
+	}
+	now := utcNow()
+	a.mu.Lock()
+	for address, v := range a.limits {
+		if !v.until.After(now) {
+			delete(a.limits, address)
+		}
+	}
+	for token, until := range a.sessions {
+		if !until.After(now) {
+			delete(a.sessions, token)
+		}
+	}
+	if !a.global.until.After(now) {
+		a.global = attempts{until: now.Add(time.Minute)}
+	}
+	limit := a.limits[ip]
+	if limit.until.IsZero() {
+		limit.until = now.Add(time.Minute)
+	}
+	if limit.count >= 8 || a.global.count >= 24 || len(a.sessions) >= 256 {
+		a.mu.Unlock()
+		fail(w, 429, "Muitas tentativas. Aguarde um minuto.")
+		return
+	}
+	limit.count++
+	a.limits[ip] = limit
+	a.global.count++
+	a.mu.Unlock()
+	if bcrypt.CompareHashAndPassword(a.hash, []byte(req.Password)) != nil {
+		fail(w, 401, "Senha incorreta.")
+		return
+	}
+	token := rand.Text()
+	cookie, err := r.Cookie(sessionCookie)
+	a.mu.Lock()
+	if err == nil {
+		delete(a.sessions, cookie.Value)
+	}
+	a.sessions[token] = now.Add(sessionTTL)
+	delete(a.limits, ip)
+	a.mu.Unlock()
+	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: token, Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: int(sessionTTL.Seconds()), Expires: now.Add(sessionTTL)})
+	w.WriteHeader(204)
+}
+
+func (s *Service) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+		// The polling loop may be waiting on an upstream. Health reflects the HTTP process.
+		reply(w, 200, map[string]bool{"ok": true})
+	})
+	mux.HandleFunc("POST /api/v1/login", s.auth.login)
+	mux.HandleFunc("POST /api/v1/logout", func(w http.ResponseWriter, r *http.Request) {
+		token, _ := s.auth.session(r)
+		s.auth.mu.Lock()
+		delete(s.auth.sessions, token)
+		s.auth.mu.Unlock()
+		http.SetCookie(w, &http.Cookie{Name: sessionCookie, Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: -1})
+		w.WriteHeader(204)
+	})
+	mux.HandleFunc("GET /api/v1/board", func(w http.ResponseWriter, _ *http.Request) {
+		s.viewMu.RLock()
+		defer s.viewMu.RUnlock()
+		reply(w, 200, s.view)
+	})
+	mux.HandleFunc("GET /api/v1/items/{owner}/{repo}/{number}", s.detail)
+	mux.HandleFunc("POST /api/v1/items", s.create)
+	mux.HandleFunc("POST /api/v1/items/{owner}/{repo}/{number}/move", s.move)
+	mux.HandleFunc("POST /api/v1/items/{owner}/{repo}/{number}/retry", s.retry)
+	mux.HandleFunc("POST /api/v1/items/{owner}/{repo}/{number}/stop", s.stop)
+	mux.HandleFunc("GET /api/v1/agents", s.agents)
+	mux.HandleFunc("GET /api/v1/projects", s.projectList)
+	mux.HandleFunc("GET /api/v1/stream", s.stream)
+	mux.HandleFunc("GET /api/v1/metrics", s.metrics)
+	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) { fail(w, 404, "Rota não encontrada.") })
+	mux.Handle("/", http.FileServerFS(os.DirFS(s.cfg.StaticDir)))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'")
+		if r.URL.Path == "/api" || strings.HasPrefix(r.URL.Path, "/api/") {
+			w.Header().Set("Cache-Control", "no-store")
+			if r.Method != "GET" && r.Method != "HEAD" {
+				media, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+				if media != "application/json" || r.Header.Get("Origin") != s.auth.origin || !strings.EqualFold(r.Host, s.auth.host) {
+					fail(w, 403, "Origem ou tipo de conteúdo inválido.")
+					return
+				}
+			}
+			if r.Method != "POST" || r.URL.Path != "/api/v1/login" {
+				if token, _ := s.auth.session(r); token == "" {
+					fail(w, 401, "Faça login para continuar.")
+					return
+				}
+			}
+		}
+		mux.ServeHTTP(w, r)
+	})
+}
+
+func reply(w http.ResponseWriter, status int, body any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(body)
+}
+func fail(w http.ResponseWriter, status int, message string) {
+	reply(w, status, map[string]string{"error": message})
+}
+func readJSON(w http.ResponseWriter, r *http.Request, out any) bool {
+	body := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
+	body.DisallowUnknownFields()
+	if body.Decode(out) != nil || body.Decode(new(any)) != io.EOF {
+		fail(w, 400, "JSON inválido.")
+		return false
+	}
+	return true
+}
+
+func readOptionalJSON(w http.ResponseWriter, r *http.Request, out any) bool {
+	if r.Body == nil || r.ContentLength == 0 {
+		return true
+	}
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64<<10))
+	if err != nil {
+		fail(w, 400, "JSON inválido.")
+		return false
+	}
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return true
+	}
+	body := json.NewDecoder(bytes.NewReader(raw))
+	body.DisallowUnknownFields()
+	if body.Decode(out) != nil || body.Decode(new(any)) != io.EOF {
+		fail(w, 400, "JSON inválido.")
+		return false
+	}
+	return true
+}
+
+func (s *Service) reference(w http.ResponseWriter, r *http.Request) (string, int, bool) {
+	repo := strings.ToLower(r.PathValue("owner") + "/" + r.PathValue("repo"))
+	n, err := strconv.Atoi(r.PathValue("number"))
+	if err != nil || n < 1 || s.projects[repo].Repo == "" {
+		fail(w, 404, "Issue não encontrada.")
+		return "", 0, false
+	}
+	return repo, n, true
+}
+
+func (s *Service) detail(w http.ResponseWriter, r *http.Request) {
+	repo, n, ok := s.reference(w, r)
+	if !ok {
+		return
+	}
+	s.viewMu.RLock()
+	d, ok := s.details[key(repo, n)]
+	s.viewMu.RUnlock()
+	if !ok {
+		fail(w, 404, "Issue não encontrada.")
+		return
+	}
+	reply(w, 200, d)
+}
+
+func (s *Service) create(w http.ResponseWriter, r *http.Request) {
+	var req struct{ Repo, Title, Body, Type, Priority string }
+	if !readJSON(w, r, &req) {
+		return
+	}
+	repo := strings.ToLower(req.Repo)
+	if s.projects[repo].Repo == "" {
+		fail(w, 403, "Repositório fora da lista permitida.")
+		return
+	}
+	if strings.TrimSpace(req.Title) == "" || len(req.Title) > 256 || len(req.Body) > 48000 || strings.Contains(req.Body, specMarker) ||
+		!slices.Contains(types, req.Type) || !slices.Contains(priorities, req.Priority) {
+		fail(w, 400, "Preencha título, tipo e prioridade válidos.")
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.fatal != nil {
+		fail(w, 503, "Despachante indisponível.")
+		return
+	}
+	var i issue
+	err := s.g.call(r.Context(), repo, "POST", "/issues", map[string]any{"title": req.Title, "body": req.Body,
+		"labels": []string{"stage:backlog", "type:" + req.Type, "priority:" + req.Priority}}, &i)
+	if err != nil || i.Number < 1 || !s.app(i.User.Login) {
+		fail(w, 502, "O GitHub não confirmou a criação da issue.")
+		return
+	}
+	c := card{repo: repo, issue: i, valid: true, item: board.Item{Repo: repo, Number: i.Number, Title: i.Title,
+		URL: "https://github.com/" + repo + issuePath(i.Number), Type: &req.Type, Priority: &req.Priority, Stage: "backlog",
+		CreatedAt: i.Created.UTC(), UpdatedAt: i.Updated.UTC(), StageSince: i.Created.UTC(), Author: i.User.Login}}
+	c.item.AllowedMoves = moves(c, nil)
+	reply(w, 201, s.refreshItem(r.Context(), repo, i.Number, c))
+}
+
+func (s *Service) edit(w http.ResponseWriter, r *http.Request, work func(card, *record)) {
+	repo, n, ok := s.reference(w, r)
+	if !ok {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.fatal != nil {
+		fail(w, 503, "Despachante indisponível.")
+		return
+	}
+	c, err := s.readCard(r.Context(), repo, n)
+	if err != nil {
+		if err == statusError(404) {
+			fail(w, 404, "Issue não encontrada.")
+		} else {
+			fail(w, 502, "Não foi possível ler a issue no GitHub.")
+		}
+		return
+	}
+	rec := s.record(repo, n)
+	c.item.AllowedMoves = moves(c, rec)
+	work(c, rec)
+}
+
+func (s *Service) move(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		To, From       string
+		ContentVersion string `json:"content_version"`
+	}
+	if !readJSON(w, r, &req) {
+		return
+	}
+	s.edit(w, r, func(c card, rec *record) {
+		ctx := r.Context()
+		approving := req.To == "ready" && recordsApproval(c, rec)
+		if approving && req.ContentVersion != contentVersion(c.issue) {
+			item := s.publishItem(c)
+			reply(w, 409, map[string]any{"error": "O texto do item mudou ou ainda precisa ser lido. Leia a versão atual antes de aprovar.", "item": item})
+			return
+		}
+		if c.item.Stage != req.From || !slices.Contains(c.item.AllowedMoves, req.To) {
+			item, _ := s.entry(c)
+			reply(w, 409, map[string]any{"error": "A etapa mudou ou o movimento não é permitido.", "item": item})
+			return
+		}
+		if req.To == "ready" {
+			digest, _, err := s.instructions(ctx, c)
+			if err != nil {
+				fail(w, 409, "A autoria das instruções precisa ser confirmada.")
+				return
+			}
+			// The approval is tied to the content and to the sensitive control,
+			// not to a comparison of clocks.
+			if approving {
+				rec.ReadyDigest, rec.ReadyAt = approvalDigest(digest, c), utcNow()
+				if s.save() != nil {
+					fail(w, 503, "A aprovação não foi registrada.")
+					return
+				}
+			}
+		}
+		var remove []string
+		if c.item.Blocked && (req.To == "ready" || req.To == "refining") {
+			remove = []string{"blocked"}
+		}
+		if err := s.labels(ctx, c, req.To, nil, remove); err != nil {
+			fail(w, 502, "O GitHub não confirmou o movimento.")
+			return
+		}
+		if req.To == "backlog" || req.To == "refining" {
+			// An approval only covers what the owner saw in Pronto.
+			rec.ReadyDigest, rec.ReadyAt = "", time.Time{}
+		}
+		if req.To == "refining" {
+			// Back in Refinamento the three revision rounds start over.
+			rec.Revision, rec.RevisionHead, rec.Feedback, rec.OwnerReview = 0, "", "", 0
+			rec.RevisionRefunded = false
+		}
+		if len(remove) > 0 {
+			rec.BlockPending, rec.BlockedReason = false, ""
+		}
+		if s.save() != nil {
+			fail(w, 503, "Despachante indisponível.")
+			return
+		}
+		c.item.Stage = req.To
+		c.item.StageSince = utcNow()
+		c.item.Blocked = false
+		c.item.AllowedMoves = moves(c, rec)
+		reply(w, 200, s.refreshItem(ctx, c.repo, c.issue.Number, c))
+	})
+}
+
+func (s *Service) retry(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		AcceptHistory bool `json:"accept_history"`
+	}
+	if !readOptionalJSON(w, r, &req) {
+		return
+	}
+	s.edit(w, r, func(c card, rec *record) {
+		if len(c.undetermined) > 0 {
+			// The label history cannot be attributed. The owner vouches for it
+			// explicitly; nothing else is decided on it.
+			if !req.AcceptHistory || rec.Active != nil || c.issue.State != "open" {
+				fail(w, 409, "O histórico de labels desta issue não pôde ser determinado. Confirme com accept_history.")
+				return
+			}
+			rec.HistoryAck = append(rec.HistoryAck, c.undetermined...)
+			if s.save() != nil {
+				fail(w, 503, "Despachante indisponível.")
+				return
+			}
+			c.undetermined = nil
+			s.refreshItem(r.Context(), c.repo, c.issue.Number, c)
+			w.WriteHeader(202)
+			return
+		}
+		failed := len(rec.Runs) > 0 && slices.Contains([]string{"failed", "stopped"}, rec.Runs[len(rec.Runs)-1].State)
+		if rec.Active != nil || !c.valid || c.issue.State != "open" || (!c.item.Blocked && !failed) {
+			fail(w, 409, "Esta issue não pode ser retomada.")
+			return
+		}
+		if len(unackedTampers(c.tampers, rec.TamperAcks)) > 0 && len(rec.TamperReported) == 0 {
+			fail(w, 409, "O controle desta issue mudou. Atualize o quadro antes de tentar novamente.")
+			return
+		}
+		if c.item.Blocked && rec.BlockedReason == reasonRevisions {
+			fail(w, 409, "As três voltas de CI ou revisão já foram usadas. Mova a issue para Refinamento para começar de novo.")
+			return
+		}
+		if needsApproval(c) && (rec.BlockedReason == reasonSensitive || rec.BlockedReason == reasonApproval) {
+			if _, err := s.authorizedReady(r.Context(), c, rec); err != nil {
+				fail(w, 409, "Mova a issue para Pronto e confirme a aprovação.")
+				return
+			}
+		}
+		if c.item.Blocked {
+			if err := s.labels(r.Context(), c, "", nil, []string{"blocked"}); err != nil {
+				fail(w, 502, "O GitHub não confirmou o desbloqueio.")
+				return
+			}
+		}
+		rec.BlockedReason = ""
+		rec.BlockPending = false
+		rec.acknowledge(rec.TamperReported)
+		rec.TamperReported = nil
+		c.item.Blocked = false
+		if s.save() != nil {
+			fail(w, 503, "Despachante indisponível.")
+			return
+		}
+		s.refreshItem(r.Context(), c.repo, c.issue.Number, c)
+		w.WriteHeader(202)
+	})
+}
+
+func (s *Service) stop(w http.ResponseWriter, r *http.Request) {
+	s.edit(w, r, func(c card, rec *record) {
+		if rec.Active == nil || rec.Active.Phase == "publish" || rec.Active.Phase == "returned" {
+			fail(w, 409, "Não há execução em curso para parar.")
+			return
+		}
+		if err := s.stopRun(r.Context(), rec); err != nil && s.fatal != nil {
+			fail(w, 503, "Não foi possível registrar a parada.")
+			return
+		}
+		s.refreshItem(r.Context(), c.repo, c.issue.Number, c)
+		w.WriteHeader(202)
+	})
+}
+
+func (s *Service) agents(w http.ResponseWriter, _ *http.Request) {
+	s.viewMu.RLock()
+	defer s.viewMu.RUnlock()
+	type agent struct {
+		Role     string    `json:"role"`
+		State    string    `json:"state"`
+		Item     any       `json:"item"`
+		Provider string    `json:"provider"`
+		Model    string    `json:"model"`
+		Since    time.Time `json:"since"`
+	}
+	out := []agent{}
+	for _, role := range roles {
+		seen := false
+		for _, i := range s.view.Items {
+			if run := i.Run; run != nil && run.Role == role && slices.Contains([]string{"running", "queued"}, run.State) {
+				out = append(out, agent{role, "running", map[string]any{"repo": i.Repo, "number": i.Number}, run.Provider, run.Model, run.StartedAt})
+				seen = true
+			}
+		}
+		if !seen {
+			state := "idle"
+			if s.view.Stale {
+				state = "unavailable"
+			}
+			out = append(out, agent{Role: role, State: state, Since: s.view.GeneratedAt})
+		}
+	}
+	reply(w, 200, map[string]any{"agents": out})
+}
+
+func (s *Service) projectList(w http.ResponseWriter, _ *http.Request) {
+	s.viewMu.RLock()
+	defer s.viewMu.RUnlock()
+	type project struct {
+		Repo          string  `json:"repo"`
+		Open          int     `json:"open"`
+		InProgress    int     `json:"in_progress"`
+		ProductionURL *string `json:"production_url"`
+	}
+	out := []project{}
+	for _, p := range s.cfg.Projects {
+		entry := project{Repo: p.Repo}
+		if u, e := url.Parse(p.ProductionURL); e == nil && u.Scheme == "https" && u.Host != "" && u.User == nil {
+			entry.ProductionURL = &p.ProductionURL
+		}
+		for _, i := range s.view.Items {
+			if i.Repo != p.Repo {
+				continue
+			}
+			if i.Stage != "done" {
+				entry.Open++
+			}
+			if i.Stage == "in-progress" {
+				entry.InProgress++
+			}
+		}
+		out = append(out, entry)
+	}
+	reply(w, 200, map[string]any{"projects": out})
+}
+
+func (s *Service) stream(w http.ResponseWriter, r *http.Request) {
+	token, exp := s.auth.session(r)
+	expiry := time.NewTimer(time.Until(exp))
+	defer expiry.Stop()
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("X-Accel-Buffering", "no")
+	controller := http.NewResponseController(w)
+	keepalive := time.NewTicker(25 * time.Second)
+	defer keepalive.Stop()
+	send := true
+	for {
+		if current, _ := s.auth.session(r); current != token {
+			return
+		}
+		s.viewMu.RLock()
+		changed, at := s.changed, s.view.GeneratedAt
+		s.viewMu.RUnlock()
+		_ = controller.SetWriteDeadline(time.Now().Add(10 * time.Second))
+		if send {
+			b, _ := json.Marshal(map[string]time.Time{"generated_at": at})
+			if _, err := fmt.Fprintf(w, "event: board\ndata: %s\n\n", b); err != nil {
+				return
+			}
+			if controller.Flush() != nil {
+				return
+			}
+			send = false
+		}
+		select {
+		case <-r.Context().Done():
+			return
+		case <-expiry.C:
+			return
+		case <-changed:
+			send = true
+		case <-keepalive.C:
+			_ = controller.SetWriteDeadline(time.Now().Add(10 * time.Second))
+			if _, err := io.WriteString(w, ": keepalive\n\n"); err != nil || controller.Flush() != nil {
+				return
+			}
+		}
+	}
+}

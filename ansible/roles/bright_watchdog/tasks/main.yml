@@ -1,0 +1,8 @@
+---
+- name: Install the Bright watchdog
+  ansible.builtin.include_tasks: install.yml
+  when: bright_watchdog_enabled | bool
+
+- name: Remove the Bright watchdog installation
+  ansible.builtin.include_tasks: remove.yml
+  when: not (bright_watchdog_enabled | bool)

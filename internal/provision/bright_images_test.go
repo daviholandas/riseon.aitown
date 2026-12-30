@@ -9,7 +9,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -61,6 +60,7 @@ func newFakeRegistry(t *testing.T) *fakeRegistry {
 
 func (r *fakeRegistry) options(t *testing.T, cosign func(context.Context, ...string) ([]byte, error)) BrightImagesSyncOptions {
 	return BrightImagesSyncOptions{
+		KeyPath:       "trusted.pub",
 		Repository:    "example-owner/example.repo",
 		ImagePrefix:   strings.TrimPrefix(r.URL, "https://") + "/example-owner",
 		TargetRev:     testRev,
@@ -75,19 +75,24 @@ func dsse(predicate string) string {
 	return `{"payloadType":"application/vnd.in-toto+json","payload":"` + base64.StdEncoding.EncodeToString([]byte(statement)) + `"}` + "\n"
 }
 
-func provenance(key, commit string) string {
-	return dsse(`{"buildDefinition":{"resolvedDependencies":[{"digest":{"` + key + `":"` + commit + `"}}]}}`)
+// provenance is the SLSA statement CI attests for one image of one commit.
+func provenance(image, key, commit string) string {
+	return dsse(`{"buildDefinition":{"externalParameters":{"image":"` + image + `"},"resolvedDependencies":[{"uri":"git+https://github.com/example-owner/example.repo","digest":{"` + key +
+		`":"` + commit + `"}}]},"runDetails":{"builder":{"id":"https://github.com/example-owner/example.repo/.github/workflows/bright-images.yml"}}}`)
 }
 
-func cosignReturning(attestation string, calls *[][]string) func(context.Context, ...string) ([]byte, error) {
+// cosignReturning answers `verify-attestation` with the attestation of the image named in the verified reference.
+func cosignReturning(attestation func(image string) string, calls *[][]string) func(context.Context, ...string) ([]byte, error) {
 	return func(_ context.Context, args ...string) ([]byte, error) {
 		if calls != nil {
 			*calls = append(*calls, args)
 		}
-		if args[0] == "verify-attestation" {
-			return []byte(attestation), nil
+		if args[0] != "verify-attestation" {
+			return nil, nil
 		}
-		return nil, nil
+		ref := args[len(args)-1]
+		name := ref[strings.LastIndex(ref, "/")+1 : strings.Index(ref, "@")]
+		return []byte(attestation(strings.TrimPrefix(name, "aitown-"))), nil
 	}
 }
 
@@ -95,7 +100,9 @@ func TestSyncBrightImagesHappyPath(t *testing.T) {
 	reg := newFakeRegistry(t)
 	var calls [][]string
 	// Newline-delimited: an unrelated older build of the same digest, then the one for the target commit.
-	att := provenance("gitCommit", strings.Repeat("f", 40)) + provenance("gitCommit", testRev)
+	att := func(image string) string {
+		return provenance(image, "gitCommit", strings.Repeat("f", 40)) + provenance(image, "gitCommit", testRev)
+	}
 	opts := reg.options(t, cosignReturning(att, &calls))
 	opts.RegistryToken = "registry-secret"
 
@@ -103,23 +110,15 @@ func TestSyncBrightImagesHappyPath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if report.Status != BrightImagesStatusSynced || len(report.Digests) != 5 {
+	if report.Status != BrightImagesStatusSynced || len(report.Digests) != 6 {
 		t.Fatalf("unexpected report %+v", report)
 	}
-	if len(calls) != 10 {
+	if len(calls) != 12 {
 		t.Fatalf("expected verify + verify-attestation per image, got %d calls", len(calls))
 	}
 	for _, c := range calls {
-		i := slices.Index(c, "--certificate-identity-regexp")
-		if i < 0 || !slices.Contains(c, cosignOIDCIssuer) || !strings.HasSuffix(c[len(c)-1], "@"+reg.digest) {
+		if !slices.Contains(c, opts.KeyPath) || !slices.Contains(c, "--rekor-threshold=0") || !strings.HasSuffix(c[len(c)-1], "@"+reg.digest) {
 			t.Fatalf("cosign call not pinned: %v", c)
-		}
-		identity := regexp.MustCompile(c[i+1])
-		if !identity.MatchString("https://github.com/example-owner/example.repo/.github/workflows/bright-images.yml@refs/heads/main") {
-			t.Fatalf("identity %q rejects main", c[i+1])
-		}
-		if identity.MatchString("https://github.com/example-owner/exampleXrepo/.github/workflows/bright-images.yml@refs/heads/main") {
-			t.Fatalf("identity %q does not escape the repository", c[i+1])
 		}
 	}
 	if len(reg.basicUsers) == 0 || reg.basicUsers[0] != "token:registry-secret" {
@@ -133,7 +132,7 @@ func TestSyncBrightImagesHappyPath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(vals) != 6 || vals["AITOWN_IMAGES_REVISION"] != testRev || vals["AITOWN_SANDBOX_EGRESS_PROXY_DIGEST"] != reg.digest {
+	if len(vals) != 7 || vals["AITOWN_IMAGES_REVISION"] != testRev || vals["AITOWN_SANDBOX_EGRESS_PROXY_DIGEST"] != reg.digest {
 		t.Fatalf("unexpected file:\n%s", raw)
 	}
 	if st, _ := os.Stat(opts.ImagesEnvPath); st.Mode().Perm() != 0o644 {
@@ -156,7 +155,7 @@ func TestSyncBrightImagesWaitingCI(t *testing.T) {
 	reg.missing["hermes"] = true
 	reg.missing["sandbox-base"] = true
 	var calls [][]string
-	opts := reg.options(t, cosignReturning(provenance("sha1", testRev), &calls))
+	opts := reg.options(t, cosignReturning(func(image string) string { return provenance(image, "sha1", testRev) }, &calls))
 	report, err := SyncBrightImages(context.Background(), opts)
 	if err != nil {
 		t.Fatal(err)
@@ -171,18 +170,24 @@ func TestSyncBrightImagesWaitingCI(t *testing.T) {
 
 func TestSyncBrightImagesFailsClosed(t *testing.T) {
 	failSignature := func(context.Context, ...string) ([]byte, error) { return nil, errors.New("no matching signatures") }
+	same := func(image string) string { return provenance(image, "sha1", testRev) }
 	cases := map[string]struct {
 		cosign func(context.Context, ...string) ([]byte, error)
 		digest string
 		want   string
 	}{
-		"signature":       {cosign: failSignature, want: "no matching signatures"},
-		"commit mismatch": {cosign: cosignReturning(provenance("gitCommit", strings.Repeat("b", 40)), nil), want: "not " + testRev},
-		"missing commit":  {cosign: cosignReturning(dsse(`{"buildDefinition":{}}`), nil), want: "no SLSA v1 provenance"},
-		"no attestation":  {cosign: cosignReturning("", nil), want: "no SLSA v1 provenance"},
-		"invalid digest":  {cosign: cosignReturning(provenance("sha1", testRev), nil), digest: "sha256:abc", want: "invalid digest"},
-		"placeholder": {cosign: cosignReturning(provenance("sha1", testRev), nil), digest: placeholderDigest,
-			want: "placeholder"},
+		"signature": {cosign: failSignature, want: "no matching signatures"},
+		"commit mismatch": {cosign: cosignReturning(func(image string) string {
+			return provenance(image, "gitCommit", strings.Repeat("b", 40))
+		}, nil), want: "not " + testRev},
+		"missing commit": {cosign: cosignReturning(func(string) string { return dsse(`{"buildDefinition":{}}`) }, nil),
+			want: "no SLSA v1 provenance"},
+		"no attestation": {cosign: cosignReturning(func(string) string { return "" }, nil), want: "no SLSA v1 provenance"},
+		"invalid digest": {cosign: cosignReturning(same, nil), digest: "sha256:abc", want: "invalid digest"},
+		"placeholder":    {cosign: cosignReturning(same, nil), digest: placeholderDigest, want: "placeholder"},
+		// The signature and the commit of another image of the same commit: the image name must match too.
+		"swapped image": {cosign: cosignReturning(func(string) string { return provenance("sandbox-base", "gitCommit", testRev) }, nil),
+			want: "attested as aitown-sandbox-base, not aitown-hermes"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -204,13 +209,13 @@ func TestSyncBrightImagesFailsClosed(t *testing.T) {
 
 func TestSyncBrightImagesCheckOnlyDoesNotWrite(t *testing.T) {
 	reg := newFakeRegistry(t)
-	opts := reg.options(t, cosignReturning(provenance("sha1", testRev), nil))
+	opts := reg.options(t, cosignReturning(func(image string) string { return provenance(image, "sha1", testRev) }, nil))
 	opts.CheckOnly = true
 	report, err := SyncBrightImages(context.Background(), opts)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if report.Status != BrightImagesStatusVerified || len(report.Digests) != 5 {
+	if report.Status != BrightImagesStatusVerified || len(report.Digests) != 6 {
 		t.Fatalf("unexpected report %+v", report)
 	}
 	if _, err := os.Stat(opts.ImagesEnvPath); !errors.Is(err, os.ErrNotExist) {

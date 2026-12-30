@@ -102,7 +102,14 @@ def validate(root):
     schema = Path(__file__).with_name("factory.schema.json")
     manifest = yaml.load((root / "factory.yaml").read_text(encoding="utf-8"), Loader=ManifestLoader)
     Draft202012Validator(json.loads(schema.read_text(encoding="utf-8"))).validate(manifest)
-    check_codeowners(root, manifest.get("sensitive_paths", []))
+    sensitive_paths = manifest.get("sensitive_paths", [])
+    check_codeowners(root, sensitive_paths)
+    if "mise.toml" not in sensitive_paths:
+        print(
+            "Warning: mise.toml is not listed in sensitive_paths; add it to protect verify from weakening without owner review.",
+            file=sys.stderr,
+            flush=True,
+        )
 
     with (root / "mise.toml").open("rb") as config:
         mise = tomllib.load(config)

@@ -1,0 +1,136 @@
+#!/usr/bin/env bash
+# Reads and writes the [tools] table of the sandbox toolchain lists.
+#
+#   aitown-toolchains-list declared <file>                 one "tool<TAB>version" line per declared version, in order
+#   aitown-toolchains-list merge <default> <extra>         the two lists as one [tools] table, default order first,
+#                                                          additions of a tool that already exists appended to it
+#   aitown-toolchains-list effective <merged> <installed.json>   the merged list restricted to what is installed,
+#                                                          in the declared order
+#
+# The input syntax is the one this repository writes: inside [tools], one tool per line, a bare or quoted key and
+# a version string or a single-line array of version strings. Anything else is refused instead of guessed.
+set -euo pipefail
+
+fail() { printf 'aitown-toolchains-list: %s\n' "$*" >&2; exit 1; }
+
+# Emits "key<TAB>version[,version...]" for every tool of the [tools] table, in file order.
+read_tools() {
+  awk '
+    function fail(message) { printf "aitown-toolchains-list: %s: %s\n", FILENAME, message > "/dev/stderr"; exit 1 }
+    /^[ \t]*\[/ { in_tools = ($0 ~ /^[ \t]*\[tools\][ \t]*$/); next }
+    !in_tools { next }
+    {
+      line = $0
+      sub(/^[ \t]+/, "", line); sub(/[ \t]+$/, "", line)
+      if (line == "" || line ~ /^#/) next
+      eq = index(line, "=")
+      if (eq == 0) fail("unsupported line (expected key = version): " line)
+      key = substr(line, 1, eq - 1); value = substr(line, eq + 1)
+      sub(/^[ \t]+/, "", key); sub(/[ \t]+$/, "", key)
+      sub(/^[ \t]+/, "", value); sub(/[ \t]+$/, "", value)
+      if (key ~ /^".*"$/) key = substr(key, 2, length(key) - 2)
+      else if (key !~ /^[A-Za-z0-9_.-]+$/) fail("unsupported tool name: " key)
+      if (key == "") fail("empty tool name")
+      if (value ~ /^".*"$/) { print key "\t" substr(value, 2, length(value) - 2); next }
+      if (value !~ /^\[.*\]$/) fail("unsupported version (expected a string or a single-line array): " value)
+      inner = substr(value, 2, length(value) - 2)
+      n = split(inner, parts, ",")
+      out = ""
+      for (i = 1; i <= n; i++) {
+        p = parts[i]
+        sub(/^[ \t]+/, "", p); sub(/[ \t]+$/, "", p)
+        if (p !~ /^".*"$/) fail("unsupported version in array: " p)
+        p = substr(p, 2, length(p) - 2)
+        out = (out == "" ? p : out "," p)
+      }
+      if (out == "") fail("empty version list for " key)
+      print key "\t" out
+    }
+  ' "$1"
+}
+
+# Writes a key the way TOML needs it: bare when it is a bare key, quoted otherwise (mise backends such as
+# "aqua:owner/project" or "npm:pnpm").
+emit_key() {
+  if [[ $1 =~ ^[A-Za-z0-9_-]+$ ]]; then printf '%s' "$1"; else printf '"%s"' "$1"; fi
+}
+
+emit_value() { # comma separated versions
+  local -a versions
+  IFS=',' read -r -a versions <<<"$1"
+  if ((${#versions[@]} == 1)); then
+    printf '"%s"' "${versions[0]}"
+  else
+    printf '['
+    local first=1 v
+    for v in "${versions[@]}"; do
+      [[ $first -eq 1 ]] || printf ', '
+      printf '"%s"' "$v"
+      first=0
+    done
+    printf ']'
+  fi
+}
+
+case ${1:-} in
+  declared)
+    [[ $# -eq 2 ]] || fail "usage: declared <file>"
+    read_tools "$2" | awk -F'\t' '{ n = split($2, v, ","); for (i = 1; i <= n; i++) print $1 "\t" v[i] }'
+    ;;
+  merge)
+    [[ $# -eq 3 ]] || fail "usage: merge <default> <extra>"
+    declare -A seen=()
+    declare -A versions=()
+    order=()
+    while IFS=$'\t' read -r tool list; do
+      [[ -n $tool ]] || continue
+      if [[ -z ${seen[$tool]:-} ]]; then
+        seen[$tool]=1
+        order+=("$tool")
+        versions[$tool]=$list
+        continue
+      fi
+      IFS=',' read -r -a current <<<"${versions[$tool]}"
+      IFS=',' read -r -a extra <<<"$list"
+      for v in "${extra[@]}"; do
+        [[ " ${current[*]} " == *" $v "* ]] && continue
+        current+=("$v")
+      done
+      versions[$tool]=$(IFS=','; printf '%s' "${current[*]}")
+    done < <(read_tools "$2"; [[ -f $3 ]] && read_tools "$3")
+    printf '[tools]\n'
+    for tool in "${order[@]}"; do
+      emit_key "$tool"
+      printf ' = '
+      emit_value "${versions[$tool]}"
+      printf '\n'
+    done
+    ;;
+  effective)
+    [[ $# -eq 3 ]] || fail "usage: effective <merged> <installed.json>"
+    installed=$(jq -r 'to_entries[] | .key as $tool | .value[] | select(.installed == true) | "\($tool)\t\(.version)"' "$3")
+    declare -A kept=()
+    declare -A seen=()
+    order=()
+    while IFS=$'\t' read -r tool version; do
+      [[ -n $tool ]] || continue
+      grep -qxF "$tool"$'\t'"$version" <<<"$installed" || continue
+      if [[ -z ${seen[$tool]:-} ]]; then
+        seen[$tool]=1
+        order+=("$tool")
+        kept[$tool]=$version
+      else
+        kept[$tool]="${kept[$tool]},$version"
+      fi
+    done < <(read_tools "$2" | awk -F'\t' '{ n = split($2, v, ","); for (i = 1; i <= n; i++) print $1 "\t" v[i] }')
+    printf '# Generated by aitown-toolchains-sync from the declared list and what is installed. Do not edit.\n'
+    printf '[tools]\n'
+    for tool in "${order[@]}"; do
+      emit_key "$tool"
+      printf ' = '
+      emit_value "${kept[$tool]}"
+      printf '\n'
+    done
+    ;;
+  *) fail "usage: declared <file> | merge <default> <extra> | effective <merged> <installed.json>" ;;
+esac

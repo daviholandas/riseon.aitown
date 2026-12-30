@@ -121,7 +121,10 @@ echo "==> 5/7 Bilingual EN/PT-BR documentation parity check"
 diff -u <(cd docs/en && find . -type f | sort) <(cd docs/pt-BR && find . -type f | sort)
 echo "Documentation EN/PT-BR file tree parity verified."
 
-echo "==> 6/7 Project kit tests"
+echo "==> 6/7 Project kit and factory tests"
+if need_or_skip uv; then
+  uv run --no-project --script factory/tests/validate_factory.py
+fi
 if command -v mise >/dev/null 2>&1; then mise x python -- python3 -I project-kit/tests/approved_delivery.py; else python3 -I project-kit/tests/approved_delivery.py; fi
 if need_or_skip uv && need_or_skip mise && need_or_skip docker; then
   uv run --no-project python project-kit/tests/examples.py

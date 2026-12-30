@@ -1,0 +1,16 @@
+{
+  "role": "architect-lead",
+  "summary": "Drafted spec for webhook signature verification and flagged auth-adjacent secret handling as sensitive.",
+  "spec_path": "specs/webhook-signature-verification.md",
+  "spec_markdown": "# Webhook Signature Verification\n\n## Problem\nInbound webhooks from example.com are accepted without HMAC verification.\n\n## Scope\nVerify X-Signature-256 using constant-time comparison before parsing JSON.\n\n## Acceptance Criteria\n- Given a valid HMAC-SHA256 header, when POST /webhooks is called, then the request is processed and returns 200.\n- Given a missing or invalid signature, when POST /webhooks is called, then the request is rejected with 401 before payload decoding.\n",
+  "acceptance_criteria": [
+    "Given a valid X-Signature-256 header, when POST /webhooks is called, then the handler returns 200.",
+    "Given a missing or invalid X-Signature-256 header, when POST /webhooks is called, then the handler returns 401 without parsing the body.",
+    "Signature comparison uses constant-time equality and rejects bodies over 1 MiB."
+  ],
+  "owner_questions": [],
+  "sensitive": true,
+  "sensitive_reasons": [
+    "Modifies inbound authentication middleware in src/auth/webhook.go."
+  ]
+}

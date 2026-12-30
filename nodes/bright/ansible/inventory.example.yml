@@ -13,7 +13,8 @@ all:
           internal_domain: internal.example.com
           bright_tailnet_ip: 100.64.0.1  # what the handover node sends metrics to
           handover_tailnet_ip: 100.64.0.2
-          # Records to keep from the old Headscale configuration (dns.extra_records) beyond bright, handover and hermes.
+          # Records to keep from the old Headscale configuration (dns.extra_records) beyond bright, handover and factory.
+          # hermes is retired by the playbook (no Hermes site any more) and never needs to be listed as dropped.
           headscale_extra_records: []
           #   - {name: app.internal.example.com, value: 100.64.0.2}
           headscale_dropped_records: []  # old records that are dead, for example forge.internal.example.com
@@ -21,3 +22,23 @@ all:
           # Only needed while the node has no Headscale state (first run).
           headscale_state_archive: ""    # /path/headscale-state.tar.gz with headscale-data/ and config/
           headscale_state_sha256: ""
+          # Phase 2 only. Run phase 1 first, then connect as ops over the tailnet.
+          bright_factory_enabled: false
+          bright_image_prefix: ghcr.io/octo-org
+          bright_image_repository: octo-org/example
+          bright_image_revision: ""  # Full commit SHA from the successful Bright Images run
+          bright_image_public_key: ""  # Trusted Cosign public PEM, as a YAML block scalar
+          bright_image_digests: {}
+          # hermes, dispatcher, sandbox-broker, sandbox-egress-proxy, sandbox-base, credential-gateway
+          bright_dispatcher_config:
+            owner: octocat
+            app_bot: 'example-factory[bot]'
+            projects:
+              - repo: octo-org/example
+          # Tools added to the sandbox toolchains without rebuilding the sandbox image. The playbook syncs them
+          # into /toolchains before the dispatcher accepts work; they are not in nodes/bright/sandbox/mise.lock,
+          # so mise verifies no checksum for them.
+          bright_sandbox_tools: {}
+          #   maven: 3.10.3
+          # Free space the playbook requires on /var/lib/docker before syncing the toolchains (MiB).
+          bright_toolchains_min_free_mb: 8192

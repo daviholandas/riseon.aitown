@@ -1,0 +1,8 @@
+destroy table inet aitown_watchdog_report
+table inet aitown_watchdog_report {
+    chain output {
+        type filter hook output priority filter; policy accept;
+        meta skuid "aitown-watchdog-report" tcp dport 443 ct direction original accept
+        meta skuid "aitown-watchdog-report" reject
+    }
+}

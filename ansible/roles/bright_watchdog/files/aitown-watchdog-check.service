@@ -1,0 +1,37 @@
+[Unit]
+Description=Check and recover known AI Town Bright failures offline
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/aitown-watchdog check
+EnvironmentFile=/etc/aitown-watchdog/check.env
+TimeoutStartSec=150s
+StateDirectory=aitown-watchdog
+StateDirectoryMode=0755
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+SocketBindDeny=any
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+InaccessiblePaths=-/etc/aitown-watchdog/send-key
+ProtectClock=yes
+ProtectHostname=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectProc=invisible
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service

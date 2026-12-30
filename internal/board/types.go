@@ -1,0 +1,73 @@
+package board
+
+import "time"
+
+type Item struct {
+	Repo            string    `json:"repo"`
+	Number          int       `json:"number"`
+	Title           string    `json:"title"`
+	ContentVersion  string    `json:"content_version"`
+	Removed         bool      `json:"removed"`
+	URL             string    `json:"url"`
+	Type            *string   `json:"type"`
+	Stage           string    `json:"stage"`
+	Priority        *string   `json:"priority"`
+	Blocked         bool      `json:"blocked"`
+	BlockedReason   *string   `json:"blocked_reason"`
+	Sensitive       bool      `json:"sensitive"`
+	NeedsOwner      bool      `json:"needs_owner"`
+	OwnerAction     *string   `json:"owner_action"`
+	CreatedAt       time.Time `json:"created_at"`
+	UpdatedAt       time.Time `json:"updated_at"`
+	StageSince      time.Time `json:"stage_since"`
+	Author          string    `json:"author"`
+	PR              *PR       `json:"pr"`
+	ProductionPRURL *string   `json:"production_pr_url"`
+	Run             *Run      `json:"run"`
+	AllowedMoves    []string  `json:"allowed_moves"`
+}
+
+type PR struct {
+	Number int    `json:"number"`
+	URL    string `json:"url"`
+	Checks string `json:"checks"`
+	Review string `json:"review"`
+}
+
+type Run struct {
+	ID           string     `json:"id"`
+	Role         string     `json:"role"`
+	State        string     `json:"state"`
+	Provider     string     `json:"provider"`
+	Model        string     `json:"model"`
+	Attempt      int        `json:"attempt"`
+	StartedAt    time.Time  `json:"started_at"`
+	FinishedAt   *time.Time `json:"finished_at"`
+	InputTokens  int64      `json:"input_tokens"`
+	OutputTokens int64      `json:"output_tokens"`
+	Summary      *string    `json:"summary"`
+	Error        *string    `json:"error"`
+	FailureKind  string     `json:"failure_kind,omitempty"`
+	RetryAt      *time.Time `json:"retry_at,omitempty"`
+}
+
+type Event struct {
+	At   time.Time `json:"at"`
+	Kind string    `json:"kind"`
+	Text string    `json:"text"`
+	URL  *string   `json:"url"`
+}
+
+type Detail struct {
+	Item
+	Body   string  `json:"body_markdown"`
+	Runs   []Run   `json:"runs"`
+	Events []Event `json:"events"`
+}
+
+type Board struct {
+	GeneratedAt time.Time `json:"generated_at"`
+	GitHubOK    bool      `json:"github_ok"`
+	Stale       bool      `json:"stale"`
+	Items       []Item    `json:"items"`
+}

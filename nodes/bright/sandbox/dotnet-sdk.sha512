@@ -1,0 +1,5 @@
+# SHA-512 of the .NET SDK tarballs, copied from the "hash" field of the linux-x64 file in Microsoft's
+# releases.json (https://builds.dotnet.microsoft.com/dotnet/release-metadata/<channel>/releases.json).
+# aitown-toolchains-sync downloads the tarball and refuses it unless it matches, before extracting anything.
+295c0ef8402bc44557afca3ec502aae5cff0fd3b0311e3aa617b15b04d5346bec039012c109fc27f116ab4db2b96f3af0846d72b38dfc5fd7d1aa2c0fc2d6c06  https://builds.dotnet.microsoft.com/dotnet/Sdk/11.0.101/dotnet-sdk-11.0.101-linux-x64.tar.gz
+04194d97c08e371b9a91fa0617ad23dc6b228d3f7c776201c01af1433d569f95f3f30c88c6617c3bbc70f54eb8b4c4333a8b02bdb3ec80fb684dce54e2a37da5  https://builds.dotnet.microsoft.com/dotnet/Sdk/10.0.405/dotnet-sdk-10.0.405-linux-x64.tar.gz

@@ -79,10 +79,13 @@
               Records in the old configuration and not in the new one: {{ lost | join(', ') }}. Add them to
               headscale_extra_records, or to headscale_dropped_records if they are dead.
           vars:
+            # hermes is retired on purpose (there is no Hermes site any more, factory replaced it), so it never counts
+            # as a record that disappeared unnoticed.
             lost: >-
               {{ (old_headscale.dns.extra_records | default([]) | map(attribute='name') | list)
                  | difference(headscale_records | map(attribute='name') | list)
-                 | difference(headscale_dropped_records | default([])) }}
+                 | difference(headscale_dropped_records | default([]))
+                 | difference(headscale_retired_records | default(['hermes.' ~ internal_domain])) }}
       always:
         - name: Remove the unpacked archive
           ansible.builtin.file:

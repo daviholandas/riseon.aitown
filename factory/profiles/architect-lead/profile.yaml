@@ -1,7 +1,3 @@
----
 display_name: Architect Lead
-description: "AI Town Architect Lead: discovery, risk-proportionate specification, Kanban planning and supervision."
+description: "AI Town v2 Architect Lead: refines issues, writes specs and acceptance criteria, flags sensitive areas."
 description_auto: false
-ui_meta:
-  hermes-bots:
-    title: Architect Lead

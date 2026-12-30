@@ -1,0 +1,1252 @@
+package dispatch
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"github.com/daviholandas/riseon.aitown/internal/board"
+)
+
+type Project struct {
+	Repo          string   `yaml:"repo"`
+	Checks        []string `yaml:"checks"`
+	CheckApp      string   `yaml:"check_app"`
+	DeployRepo    string   `yaml:"deploy_repo"`
+	DeployActor   string   `yaml:"deploy_actor"`
+	ProductionURL string   `yaml:"production_url"`
+}
+type Config struct {
+	Owner           string    `yaml:"owner"`
+	AppBot          string    `yaml:"app_bot"`
+	Authors         []string  `yaml:"authors"`
+	Projects        []Project `yaml:"projects"`
+	Origin          string    `yaml:"origin"`
+	PasswordHash    string    `yaml:"-"`
+	StateDir        string    `yaml:"-"`
+	Workspaces      string    `yaml:"-"`
+	Socket          string    `yaml:"-"`
+	StaticDir       string    `yaml:"-"`
+	MetricsURL      string    `yaml:"metrics_url"`
+	MetricsToken    string    `yaml:"-"`
+	Concurrent      int       `yaml:"concurrent"`
+	DailyRuns       int       `yaml:"daily_runs"`
+	DailyTokens     int64     `yaml:"daily_tokens"`
+	RunTokenReserve int64     `yaml:"run_token_reserve"`
+}
+
+type Service struct {
+	cfg             Config
+	g               *GitHub
+	runner          runner
+	state           *stateFile
+	projects        map[string]Project
+	authors         map[string]bool
+	mu              sync.Mutex // Serializes issue transitions and durable execution state.
+	viewMu          sync.RWMutex
+	view            board.Board
+	details         map[string]board.Detail
+	timelineByIssue map[string]cachedTimeline
+	changed         chan struct{}
+	fatal           error
+	auth            *auth
+}
+
+var loginPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}$`)
+var botPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}\[bot\]$`)
+var types = []string{"feature", "bug", "improvement", "tech-debt", "security"}
+var priorities = []string{"high", "medium", "low"}
+var stages = []string{"backlog", "refining", "ready", "in-progress", "review", "staging", "done"}
+var roles = []string{"lead", "engineer", "reviewer"}
+
+const specMarker = "\n\n<!-- aitown:lead-spec -->\n"
+
+// ValidateConfig checks everything the dispatcher.yaml itself has to satisfy, and applies the defaults of the
+// limits it leaves out. It needs nothing the process takes from the environment (the App key, the password hash,
+// the paths, the state directory), so `dispatcher check-config` can refuse a configuration before a node is
+// touched. New runs it first: there is one rule set.
+func ValidateConfig(cfg *Config) error {
+	if !loginPattern.MatchString(cfg.Owner) || !botPattern.MatchString(cfg.AppBot) || len(cfg.Projects) == 0 {
+		return errors.New("dispatcher requires owner, GitHub App bot, and allowed repositories")
+	}
+	if cfg.Concurrent == 0 {
+		cfg.Concurrent = 1
+	}
+	if cfg.DailyRuns == 0 {
+		cfg.DailyRuns = 12
+	}
+	if cfg.DailyTokens == 0 {
+		cfg.DailyTokens = 2000000
+	}
+	if cfg.RunTokenReserve == 0 {
+		cfg.RunTokenReserve = 500000
+	}
+	if cfg.Concurrent < 1 || cfg.Concurrent > 16 || cfg.DailyRuns < 1 || cfg.DailyTokens < cfg.RunTokenReserve || cfg.RunTokenReserve < 1 {
+		return errors.New("invalid dispatcher limit")
+	}
+	if u, err := url.Parse(cfg.Origin); err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil ||
+		u.Path != "" || u.Fragment != "" || u.RawQuery != "" || u.ForceQuery {
+		return errors.New("dashboard origin must be an HTTPS origin")
+	}
+	for _, author := range append(slices.Clone(cfg.Authors), cfg.Owner) {
+		if !loginPattern.MatchString(author) {
+			return errors.New("invalid allowed issue author")
+		}
+	}
+	seen := map[string]bool{}
+	for _, p := range cfg.Projects {
+		if !validRepo(p.Repo) || seen[p.Repo] || (p.DeployRepo != "" && !validRepo(p.DeployRepo)) ||
+			(p.DeployActor != "" && !loginPattern.MatchString(p.DeployActor) && !botPattern.MatchString(p.DeployActor)) {
+			return errors.New("invalid dispatcher project")
+		}
+		seen[p.Repo] = true
+	}
+	return nil
+}
+
+func New(cfg Config, g *GitHub) (*Service, error) {
+	if g == nil {
+		return nil, errors.New("dispatcher requires owner, GitHub App bot, and allowed repositories")
+	}
+	if err := ValidateConfig(&cfg); err != nil {
+		return nil, err
+	}
+	if cfg.Socket == "" || cfg.Workspaces == "" || cfg.StateDir == "" || cfg.StaticDir == "" {
+		return nil, errors.New("missing dispatcher paths")
+	}
+	a, err := newAuth(cfg.Origin, cfg.PasswordHash)
+	if err != nil {
+		return nil, err
+	}
+	s := &Service{cfg: cfg, g: g, auth: a, runner: unixRunner(cfg.Socket), projects: map[string]Project{}, authors: map[string]bool{},
+		view: board.Board{GeneratedAt: time.Now().UTC(), Stale: true, Items: []board.Item{}}, details: map[string]board.Detail{},
+		timelineByIssue: map[string]cachedTimeline{}, changed: make(chan struct{})}
+	for _, author := range append(slices.Clone(cfg.Authors), cfg.Owner) {
+		s.authors[strings.ToLower(author)] = true
+	}
+	s.authors[strings.ToLower(cfg.AppBot)] = true
+	for _, p := range cfg.Projects {
+		if len(p.Checks) == 0 {
+			p.Checks = []string{"verify / verify", "security / security"}
+		}
+		if p.CheckApp == "" {
+			p.CheckApp = "github-actions"
+		}
+		s.projects[p.Repo] = p
+	}
+	s.state, err = openState(cfg.StateDir)
+	if err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+func (s *Service) Close() error             { return s.state.lock.Close() }
+func key(repo string, n int) string         { return repo + "#" + strconv.Itoa(n) }
+func branch(n int) string                   { return "factory/" + strconv.Itoa(n) }
+func utcNow() time.Time                     { return time.Now().UTC() }
+func ptr[T any](v T) *T                     { return &v }
+func (s *Service) owner(login string) bool  { return strings.EqualFold(login, s.cfg.Owner) }
+func (s *Service) app(login string) bool    { return strings.EqualFold(login, s.cfg.AppBot) }
+func (s *Service) author(login string) bool { return s.authors[strings.ToLower(login)] }
+func (s *Service) issueActor(i issue, login string) bool {
+	return s.owner(login) || s.app(login) || strings.EqualFold(i.User.Login, login)
+}
+
+// trustedEditor decides by actor type, because GraphQL names a Bot without the
+// "[bot]" suffix the REST API uses: only the App's own Bot may stand in for the
+// dispatcher, and only a human login may stand in for the Owner or the author.
+func (s *Service) trustedEditor(i issue, a gqlActor) bool {
+	switch a.Type {
+	case "Bot":
+		return strings.EqualFold(strings.TrimSuffix(a.Login, "[bot]"), strings.TrimSuffix(s.cfg.AppBot, "[bot]"))
+	case "User":
+		return s.owner(a.Login) || strings.EqualFold(i.User.Login, a.Login)
+	}
+	return false
+}
+
+func (s *Service) save() error {
+	if s.fatal == nil {
+		if err := s.state.save(); err != nil {
+			s.fatal = errors.New("could not persist dispatcher state")
+		}
+	}
+	return s.fatal
+}
+func (s *Service) record(repo string, n int) *record {
+	k := key(repo, n)
+	r := s.state.data.Items[k]
+	if r == nil {
+		r = &record{}
+		s.state.data.Items[k] = r
+	}
+	return r
+}
+
+func (s *Service) Run(ctx context.Context, interval time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		s.Tick(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+type card struct {
+	repo           string
+	issue          issue
+	item           board.Item
+	timeline       []timelineEntry
+	valid          bool
+	accepted       bool
+	suggestBy      string
+	tampers        []tamper
+	undetermined   []string
+	blockedLifted  bool
+	liftIndex      int
+	stageEntry     timelineEntry
+	sensitiveEntry timelineEntry
+}
+
+type cachedTimeline struct {
+	until  time.Time
+	issue  issue
+	events []timelineEntry
+}
+
+func (s *Service) card(ctx context.Context, repo string, i issue, passive bool) (card, error) {
+	c := card{repo: repo, issue: i, valid: true, item: board.Item{Repo: repo, Number: i.Number, Title: i.Title,
+		URL: "https://github.com/" + repo + issuePath(i.Number), Stage: "backlog", Author: i.User.Login,
+		CreatedAt: i.Created.UTC(), UpdatedAt: i.Updated.UTC(), StageSince: i.Created.UTC(), AllowedMoves: []string{}}}
+	k := key(repo, i.Number)
+	cached := s.timelineByIssue[k]
+	if passive && utcNow().Before(cached.until) && cached.issue.Updated.Equal(i.Updated) && slices.Equal(cached.issue.Labels, i.Labels) && cached.issue.State == i.State {
+		c.timeline = cached.events
+	} else {
+		t, err := s.g.timeline(ctx, repo, i.Number)
+		if err != nil {
+			return c, err
+		}
+		c.timeline = t
+		if passive {
+			s.timelineByIssue[k] = cachedTimeline{utcNow().Add(5 * time.Minute), i, t}
+		}
+	}
+	// A stage change adds the new label before removing the old one. The
+	// trusted timeline resolves two stages during that transition.
+	var typeCount, priorityCount int
+	for _, l := range i.Labels {
+		switch name := l.Name; {
+		case strings.HasPrefix(name, "stage:"):
+			c.valid = c.valid && slices.Contains(stages, strings.TrimPrefix(name, "stage:"))
+		case strings.HasPrefix(name, "type:"):
+			typeCount++
+			c.valid = c.valid && slices.Contains(types, strings.TrimPrefix(name, "type:"))
+		case strings.HasPrefix(name, "priority:"):
+			priorityCount++
+			if p := strings.TrimPrefix(name, "priority:"); slices.Contains(priorities, p) {
+				c.item.Priority = ptr(p)
+			}
+		}
+	}
+	c.valid = c.valid && typeCount <= 1 && priorityCount <= 1
+	// The labels are the actor's claim; the timeline says who may have made it.
+	a := s.audit(i, c.timeline)
+	c.accepted, c.suggestBy, c.tampers = a.accepted, a.suggestBy, a.tampers
+	c.stageEntry, c.sensitiveEntry = a.stageEntry, a.sensitiveEntry
+	c.blockedLifted, c.liftIndex = a.blockedLifted, a.liftIndex
+	c.undetermined = a.undetermined
+	if r := s.state.data.Items[k]; r != nil && len(c.undetermined) > 0 {
+		c.undetermined = slices.DeleteFunc(slices.Clone(c.undetermined), func(undetermined string) bool {
+			return slices.Contains(r.HistoryAck, undetermined)
+		})
+	}
+	c.valid = c.valid && len(c.undetermined) == 0
+	c.item.Sensitive, c.item.Blocked = a.state.sensitive, a.state.blocked
+	if a.state.typ != "" {
+		c.item.Type = ptr(a.state.typ)
+	}
+	if slices.Contains(stages, a.state.stage) {
+		c.item.Stage = a.state.stage
+	}
+	if !a.stageEntry.Created.IsZero() {
+		c.item.StageSince = a.stageEntry.Created.UTC()
+	}
+	return c, nil
+}
+
+// controlState is what the board acts on: only the Owner and the dispatcher
+// move an item, and only they may relieve a control.
+type controlState struct {
+	sensitive bool
+	blocked   bool
+	typ       string
+	stage     string
+}
+
+// tamper is one change by another actor that relieved control on an item the
+// Owner or the dispatcher already accepted. Every one of them is reported and
+// blocks the item until the owner acknowledges it.
+type tamper struct {
+	Key       string
+	LegacyKey string
+	Actor     string
+	At        time.Time
+	Index     int
+}
+
+// IDs distinguish events with the same actor and timestamp. The occurrence
+// does the same for ID-less events without depending on unrelated comments.
+func labelEventKey(e timelineEntry, counts map[string]int) string {
+	if e.ID != 0 {
+		return strconv.FormatInt(e.ID, 10)
+	}
+	actor := ""
+	if e.Actor != nil {
+		actor = e.Actor.Login
+	}
+	key := e.Event + ":" + e.Label.Name + ":" + actor + "@" + e.Created.UTC().Format(time.RFC3339Nano)
+	counts[key]++
+	return key + ":" + strconv.Itoa(counts[key])
+}
+
+type audit struct {
+	state          controlState
+	accepted       bool
+	undetermined   []string
+	suggestBy      string
+	tampers        []tamper
+	stageEntry     timelineEntry
+	sensitiveEntry timelineEntry
+	blockedLifted  bool
+	liftIndex      int
+}
+
+// unackedTampers returns the reliefs the owner has not acknowledged.
+func unackedTampers(tampers []tamper, ack []string) []tamper {
+	pending := []tamper{}
+	for _, t := range tampers {
+		if !slices.Contains(ack, t.Key) {
+			pending = append(pending, t)
+		}
+	}
+	return pending
+}
+
+func controlLabel(name string) (group, value string, ok bool) {
+	switch {
+	case name == "sensitive":
+		return "sensitive", "", true
+	case name == "blocked":
+		return "blocked", "", true
+	case strings.HasPrefix(name, "type:"):
+		return "type", strings.TrimPrefix(name, "type:"), true
+	case strings.HasPrefix(name, "stage:"):
+		return "stage", strings.TrimPrefix(name, "stage:"), true
+	}
+	return "", "", false
+}
+
+// audit replays the label history and keeps only the changes that count: the
+// Owner's and the dispatcher's, plus any addition of sensitive or blocked,
+// which only tightens control. A change by another actor that relieves control
+// is not applied; on an item the Owner or the dispatcher already accepted every
+// such change is recorded as tampering, and before that it is only a
+// suggestion. A control event without an actor, or a control label without any
+// event, makes the history undeterminable.
+func (s *Service) audit(i issue, timeline []timelineEntry) audit {
+	var a audit
+	seen := map[string]bool{}
+	counts := map[string]int{}
+	for index, e := range timeline {
+		if e.Event != "labeled" && e.Event != "unlabeled" {
+			continue
+		}
+		group, value, ok := controlLabel(e.Label.Name)
+		if !ok {
+			continue
+		}
+		seen[e.Label.Name] = true
+		added := e.Event == "labeled"
+		eventKey := labelEventKey(e, counts)
+		unknown := e.Actor == nil || e.Actor.Login == ""
+		if unknown {
+			a.undetermined = append(a.undetermined, "actor:"+eventKey)
+			if !added || (group != "sensitive" && group != "blocked") {
+				continue
+			}
+		}
+		next := a.state
+		switch group {
+		case "sensitive":
+			next.sensitive = added
+		case "blocked":
+			next.blocked = added
+		case "type", "stage":
+			// Removing a label that is not the one in force changes nothing: a
+			// stage change adds the new label before removing the old one.
+			current := a.state.typ
+			if group == "stage" {
+				current = a.state.stage
+			}
+			switch {
+			case added:
+				if group == "type" {
+					next.typ = value
+				} else {
+					next.stage = value
+				}
+			case value == current:
+				if group == "type" {
+					next.typ = ""
+				} else {
+					next.stage = ""
+				}
+			}
+		}
+		trusted := !unknown && (s.owner(e.Actor.Login) || s.app(e.Actor.Login))
+		if trusted {
+			if group == "stage" && (added || a.state.stage != next.stage) {
+				a.stageEntry = e
+			}
+			a.state, a.accepted = next, true
+			if group == "sensitive" {
+				a.sensitiveEntry = e
+			}
+			if group == "blocked" && added {
+				a.blockedLifted = false
+			}
+			if group == "blocked" && !added && s.owner(e.Actor.Login) {
+				a.blockedLifted, a.liftIndex = true, index
+			}
+			continue
+		}
+		if (group == "sensitive" || group == "blocked") && added {
+			a.state = next
+			if group == "sensitive" {
+				a.sensitiveEntry = e
+			}
+			if group == "blocked" {
+				a.blockedLifted = false
+			}
+			continue
+		}
+		if !a.accepted {
+			if a.suggestBy == "" {
+				a.suggestBy = e.Actor.Login
+			}
+			continue
+		}
+		if relieves(a.state, next) {
+			a.tampers = append(a.tampers, tamper{
+				Key:       eventKey,
+				LegacyKey: e.Actor.Login + "@" + e.Created.UTC().Format(time.RFC3339Nano),
+				Actor:     e.Actor.Login,
+				At:        e.Created.UTC(),
+				Index:     index,
+			})
+		}
+	}
+	for _, l := range i.Labels {
+		if _, _, ok := controlLabel(l.Name); ok && !seen[l.Name] {
+			a.undetermined = append(a.undetermined, "label:"+l.Name)
+		}
+		// A tighter control in the current labels holds even if its new event
+		// has yet to appear in the timeline.
+		if l.Name == "sensitive" && !a.state.sensitive {
+			a.state.sensitive = true
+			a.sensitiveEntry = timelineEntry{}
+		}
+		if l.Name == "blocked" {
+			a.state.blocked = true
+		}
+	}
+	return a
+}
+
+// relieves reports whether moving from prev to next hands control away.
+func relieves(prev, next controlState) bool {
+	if (prev.sensitive && !next.sensitive) || (prev.blocked && !next.blocked) {
+		return true
+	}
+	if approvalType(prev.typ) && !approvalType(next.typ) {
+		return true
+	}
+	return stageRank(next.stage) > stageRank(prev.stage)
+}
+
+func approvalType(typ string) bool { return typ == "" || typ == "feature" }
+
+func stageRank(stage string) int {
+	if stage == "" {
+		return 0
+	}
+	if n := slices.Index(stages, stage); n >= 0 {
+		return n
+	}
+	return 0
+}
+
+func tamperReason(actor string) string {
+	return "Outro ator (" + actor + ") aliviou o controle desta issue. O dono precisa revisar."
+}
+
+func (s *Service) instructions(ctx context.Context, c card) (string, time.Time, error) {
+	i := c.issue
+	if !c.valid || i.NodeID == "" || len(i.Title) > 1024 || strings.ContainsRune(i.Body, 0) || strings.ContainsRune(i.Title, 0) {
+		return "", time.Time{}, errUntrusted
+	}
+	edited, err := s.g.bodyEdit(ctx, c.repo, i, func(a gqlActor) bool { return s.trustedEditor(i, a) })
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	latest := i.Created
+	if edited != nil {
+		latest = *edited
+	}
+	for n := len(c.timeline) - 1; n >= 0; n-- {
+		e := c.timeline[n]
+		if e.Event == "renamed" {
+			if e.Actor == nil || !s.issueActor(i, e.Actor.Login) || e.Rename.To != i.Title {
+				return "", time.Time{}, errUntrusted
+			}
+			if e.Created.After(latest) {
+				latest = e.Created
+			}
+			break
+		}
+	}
+	return contentVersion(i), latest, nil
+}
+
+var errUntrusted = errors.New("untrusted issue instructions")
+var errTooManyEdits = fmt.Errorf("%w: edit history exceeds %d pages", errUntrusted, maxBodyEditPages)
+
+func contentVersion(i issue) string {
+	h := sha256.Sum256([]byte(i.Title + "\x00" + i.Body))
+	return hex.EncodeToString(h[:])
+}
+
+func needsApproval(c card) bool {
+	return c.item.Sensitive || c.item.Type == nil || *c.item.Type == "feature"
+}
+
+func recordsApproval(c card, r *record) bool {
+	return needsApproval(c) || (c.item.Blocked && r != nil &&
+		(r.BlockedReason == reasonSensitive || r.BlockedReason == reasonApproval))
+}
+
+func hasSpec(c card) bool {
+	_, spec, ok := strings.Cut(c.issue.Body, specMarker)
+	return ok && strings.Contains(spec, "## Specification") && strings.Contains(spec, "## Acceptance criteria")
+}
+
+// approvalDigest ties an approval to the content the owner saw and to the
+// sensitive control in force, so a sensitive label applied later needs a new
+// approval. No clock is compared: a dispatcher whose clock is behind GitHub's
+// still records the owner's approval.
+func sensitiveEvent(c card) string {
+	e := c.sensitiveEntry
+	return strconv.FormatInt(e.ID, 10) + "@" + e.Created.UTC().Format(time.RFC3339Nano)
+}
+
+func approvalDigest(digest string, c card) string {
+	if !c.item.Sensitive {
+		return digest
+	}
+	h := sha256.Sum256([]byte(digest + "\x00sensitive\x00" + sensitiveEvent(c)))
+	return hex.EncodeToString(h[:])
+}
+
+func (s *Service) authorizedReady(ctx context.Context, c card, r *record) (string, error) {
+	digest, updated, err := s.instructions(ctx, c)
+	if err != nil {
+		return "", err
+	}
+	if !needsApproval(c) {
+		return digest, nil
+	}
+	if c.item.Type != nil && *c.item.Type == "feature" && !hasSpec(c) {
+		return "", errUntrusted
+	}
+	if t := c.sensitiveEntry.Created; t.After(updated) {
+		updated = t
+	}
+	want := approvalDigest(digest, c)
+	// The owner's own label on GitHub is an approval, ordered by GitHub's own
+	// timestamps on both sides.
+	if e := c.stageEntry; e.Actor != nil && s.owner(e.Actor.Login) && e.Label.Name == "stage:ready" && e.Created.After(updated) &&
+		(!c.item.Sensitive || !c.sensitiveEntry.Created.IsZero()) {
+		r.ReadyDigest, r.ReadyAt = want, e.Created
+	}
+	if r.ReadyDigest != want {
+		return "", errUntrusted
+	}
+	return digest, nil
+}
+
+// labels changes single labels. The whole set is never replaced, so a control
+// label someone applied in the window (sensitive or blocked) is not erased by a
+// stage change decided on an older read. A stage change adds the new label
+// first, so the item is never without a stage.
+func (s *Service) labels(ctx context.Context, c card, to string, add, remove []string) error {
+	current := map[string]bool{}
+	for _, l := range c.issue.Labels {
+		current[l.Name] = true
+	}
+	post := func(names ...string) error {
+		return s.g.call(ctx, c.repo, "POST", issuePath(c.issue.Number)+"/labels", map[string]any{"labels": names}, nil)
+	}
+	drop := func(name string) error {
+		err := s.g.call(ctx, c.repo, "DELETE", issuePath(c.issue.Number)+"/labels/"+url.PathEscape(name), nil, nil)
+		if err == statusError(http.StatusNotFound) {
+			return nil
+		}
+		return err
+	}
+	if to != "" {
+		name := "stage:" + to
+		// An existing suggestion does not produce a trusted event on POST.
+		if current[name] && (c.stageEntry.Event != "labeled" || c.stageEntry.Label.Name != name) {
+			if err := drop(name); err != nil {
+				return err
+			}
+			current[name] = false
+		}
+		if !current[name] {
+			if err := post(name); err != nil {
+				return err
+			}
+		}
+	}
+	for _, name := range add {
+		if !current[name] {
+			if err := post(name); err != nil {
+				return err
+			}
+		}
+	}
+	if to != "" {
+		for _, l := range c.issue.Labels {
+			if strings.HasPrefix(l.Name, "stage:") && l.Name != "stage:"+to {
+				if err := drop(l.Name); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	for _, name := range remove {
+		if name == "blocked" && c.item.Blocked && !current[name] {
+			// If an unattributed removal was ignored, reapply the label so
+			// the owner's explicit unblock leaves a trusted removal event.
+			if err := post(name); err != nil {
+				return err
+			}
+			current[name] = true
+		}
+		if current[name] {
+			if err := drop(name); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// specReady reports whether Pronto is reachable: a feature needs its
+// specification, and anything sensitive or untyped needs the owner's approval.
+func specReady(c card) bool {
+	feature := c.item.Type != nil && *c.item.Type == "feature"
+	awaitingLead := c.item.Stage == "refining" && !c.item.Blocked && needsApproval(c)
+	return (!feature && !awaitingLead) || hasSpec(c)
+}
+
+func moves(c card, r *record) []string {
+	m := []string{}
+	if !c.valid || c.issue.State != "open" || (r != nil && r.Active != nil) {
+		return m
+	}
+	if r != nil && len(unackedTampers(c.tampers, r.TamperAcks)) > 0 {
+		return m
+	}
+	if c.item.Blocked {
+		if r != nil && (r.BlockedReason == reasonSensitive || r.BlockedReason == reasonApproval) &&
+			slices.Contains([]string{"ready", "in-progress", "refining", "review"}, c.item.Stage) && specReady(c) {
+			return []string{"ready"}
+		}
+		if r != nil && r.BlockedReason == reasonRevisions {
+			// The owner decides whether the work starts over: back to Refinamento.
+			return []string{"refining"}
+		}
+		return m
+	}
+	if r != nil && (r.Pull != 0 || r.Head != "") {
+		// With a pull request open the owner may still send the item back to
+		// Refinamento and approve it again. The approval is recorded by the move
+		// itself, so it is never waived, and a feature without its specification
+		// cannot be approved at all.
+		if c.item.Stage == "refining" && specReady(c) {
+			return []string{"ready"}
+		}
+		return m
+	}
+	switch c.item.Stage {
+	case "backlog":
+		m = append(m, "refining")
+	case "refining":
+		m = append(m, "backlog")
+	case "ready":
+		m = append(m, "backlog", "refining")
+	}
+	if (c.item.Stage == "backlog" || c.item.Stage == "refining") && specReady(c) {
+		m = append(m, "ready")
+	}
+	return m
+}
+
+func (s *Service) Tick(ctx context.Context) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.fatal != nil {
+		return
+	}
+	var cards []card
+	seen := map[string]bool{}
+	unreadable := map[string]bool{}
+	for _, project := range s.cfg.Projects {
+		issues, err := pagesUpTo[issue](ctx, s.g, project.Repo, "/issues?state=all", 1000)
+		if err != nil {
+			// A listing that failed proves nothing: no issue is treated as gone.
+			s.stale()
+			return
+		}
+		for _, i := range issues {
+			if i.PullRequest != nil || i.Number < 1 || !s.author(i.User.Login) {
+				continue
+			}
+			k := key(project.Repo, i.Number)
+			seen[k] = true
+			passive := !slices.ContainsFunc(i.Labels, func(l label) bool {
+				return strings.HasPrefix(l.Name, "stage:") && l.Name != "stage:backlog" && l.Name != "stage:done"
+			})
+			if rec := s.state.data.Items[k]; rec != nil && rec.Active != nil {
+				passive = false
+			}
+			c, err := s.card(ctx, project.Repo, i, passive)
+			if err != nil {
+				// One issue the API could not render must not stop the others: it
+				// stays on the board as it was and does not advance.
+				unreadable[k] = true
+				slog.Warn("dispatcher could not read an issue", "repo", project.Repo, "issue", i.Number, "error", err)
+				continue
+			}
+			cards = append(cards, c)
+		}
+	}
+	for k, rec := range s.state.data.Items {
+		if rec.Active != nil && !seen[k] {
+			repo, n := splitKey(k)
+			if s.projects[repo].Repo == "" {
+				if err := s.vanish(rec); err != nil {
+					return
+				}
+			} else {
+				// The issue may have moved between pages during the listing. Confirm
+				// its absence before stopping a run.
+				i, err := s.g.issue(ctx, repo, n)
+				if err == statusError(http.StatusNotFound) || err == statusError(http.StatusMovedPermanently) ||
+					(err == nil && i.Number == n && !s.author(i.User.Login)) {
+					if err := s.vanish(rec); err != nil {
+						return
+					}
+				} else {
+					unreadable[k] = true
+				}
+			}
+		}
+		if len(rec.VanishedRuns) > 0 {
+			s.cleanVanishedRuns(ctx, k, rec)
+		}
+	}
+	for k := range s.timelineByIssue {
+		if !seen[k] {
+			delete(s.timelineByIssue, k)
+		}
+	}
+	// Existing runs go first so a completed receipt frees its slot immediately.
+	slices.SortStableFunc(cards, func(a, b card) int {
+		active := func(c card) bool {
+			r := s.state.data.Items[key(c.repo, c.issue.Number)]
+			return r != nil && r.Active != nil
+		}
+		if active(a) != active(b) {
+			if active(a) {
+				return -1
+			}
+			return 1
+		}
+		return a.issue.Created.Compare(b.issue.Created)
+	})
+	for n := range cards {
+		if ctx.Err() != nil || s.fatal != nil {
+			return
+		}
+		c := &cards[n]
+		if c.issue.State != "open" && s.state.data.Items[key(c.repo, c.issue.Number)] == nil {
+			continue
+		}
+		if err := s.advance(ctx, c); err != nil {
+			slog.Warn("dispatcher reconciliation delayed", "repo", c.repo, "issue", c.issue.Number, "error", err)
+		}
+	}
+	s.publishView(cards, unreadable)
+}
+
+const vanishedText = "A issue saiu da lista monitorada. Foi solicitada a parada da execução e a vaga foi liberada."
+
+// vanish ends the run of an issue that is no longer listed. The runner is asked
+// to stop without letting a failure here block the tick: the slot must be freed.
+func (s *Service) vanish(r *record) error {
+	x := r.Active
+	run := &r.Runs[len(r.Runs)-1]
+	r.VanishedRuns = append(r.VanishedRuns, x.ID)
+	run.State, run.FinishedAt, run.Error = "stopped", ptr(utcNow()), ptr(vanishedText)
+	r.Active = nil
+	r.Vanished = utcNow()
+	return s.save()
+}
+
+func (s *Service) cleanVanishedRuns(ctx context.Context, k string, r *record) {
+	repo, _ := splitKey(k)
+	count := len(r.VanishedRuns)
+	r.VanishedRuns = slices.DeleteFunc(r.VanishedRuns, func(id string) bool {
+		receipt, err := s.runner.call(ctx, "DELETE", id, nil)
+		if err != nil && !errors.Is(err, errRunnerMissing) || receipt.State == "queued" || receipt.State == "running" {
+			return false
+		}
+		ck := s.checkout(card{repo: repo}, id)
+		return os.RemoveAll(ck.private) == nil && os.RemoveAll(filepath.Dir(ck.shared)) == nil
+	})
+	if len(r.VanishedRuns) != count {
+		_ = s.save()
+	}
+}
+
+func splitKey(k string) (string, int) {
+	repo, number, _ := strings.Cut(k, "#")
+	n, _ := strconv.Atoi(number)
+	return repo, n
+}
+
+// ghost is the board entry of an issue that left the repository while it had a
+// run: the owner sees what happened instead of an item that silently disappears.
+func ghost(k string, r *record) (board.Item, board.Detail) {
+	repo, n := splitKey(k)
+	item := board.Item{Repo: repo, Number: n, Title: "Issue removida", Stage: "backlog"}
+	if r.LastItem != nil {
+		item = *r.LastItem
+	}
+	item.Blocked, item.BlockedReason, item.OwnerAction = false, nil, nil
+	item.Removed, item.NeedsOwner, item.AllowedMoves = true, false, []string{}
+	runs := append([]board.Run{}, r.Runs...)
+	events := []board.Event{{At: r.Vanished, Kind: "comment", Text: vanishedText}}
+	for _, run := range runs {
+		events = append(events, board.Event{At: run.StartedAt, Kind: "run_started", Text: run.Role})
+		if run.FinishedAt != nil {
+			events = append(events, board.Event{At: *run.FinishedAt, Kind: "run_finished", Text: run.Role + " · " + run.State})
+		}
+	}
+	if len(runs) > 0 {
+		item.Run = &runs[len(runs)-1]
+	}
+	return item, board.Detail{Item: item, Runs: runs, Events: events}
+}
+
+func (s *Service) stale() {
+	s.viewMu.Lock()
+	defer s.viewMu.Unlock()
+	if !s.view.Stale {
+		s.signalView()
+	}
+	s.view.GitHubOK = false
+	s.view.Stale = true
+}
+func (s *Service) signalView() { close(s.changed); s.changed = make(chan struct{}) }
+
+// canStart reports whether a run may be admitted right now: one slot, the daily
+// run count and the daily token reservation.
+func (s *Service) canStart() bool {
+	day := utcNow().Format(time.DateOnly)
+	active := 0
+	var carry int64
+	for _, current := range s.state.data.Items {
+		if current.Active != nil {
+			active++
+			last := current.Runs[len(current.Runs)-1]
+			if last.StartedAt.Format(time.DateOnly) != day {
+				carry += s.cfg.RunTokenReserve
+			}
+		}
+	}
+	b := s.state.data.Days[day]
+	return active < s.cfg.Concurrent && b.Runs < s.cfg.DailyRuns && b.Tokens+carry <= s.cfg.DailyTokens-s.cfg.RunTokenReserve
+}
+
+// wait records that the item is not progressing for lack of a slot or quota. The
+// stage does not change; the owner reads the reason as an event on the item.
+func (s *Service) wait(r *record) error {
+	if !r.Waiting.IsZero() {
+		return nil
+	}
+	r.Waiting = utcNow()
+	return s.save()
+}
+
+// begin admits a run, or tells the owner that the item is waiting for a slot.
+// A prompt that does not fit one process argument blocks the item with a reason
+// the owner can act on, instead of failing inside the runner.
+func (s *Service) begin(ctx context.Context, c card, r *record, role, digest, base, prompt string) error {
+	if len(prompt) > maxPromptBytes {
+		return s.block(ctx, c, r, reasonPromptSize)
+	}
+	if !s.canStart() {
+		return s.wait(r)
+	}
+	return s.start(ctx, c, r, role, digest, base, prompt)
+}
+
+func (s *Service) start(ctx context.Context, c card, r *record, role, digest, base, prompt string) error {
+	day := utcNow().Format(time.DateOnly)
+	b := s.state.data.Days[day]
+	id := rand.Text()
+	id = strings.ToLower(id)
+	if len(r.Runs) >= 50 {
+		return s.block(ctx, c, r, "Limite de execuções deste item atingido.")
+	}
+	r.Active = &execution{ID: id, Role: role, Phase: "prepare", Base: base, Digest: digest, Prompt: prompt,
+		Sensitive: c.item.Sensitive, SensitiveEvent: sensitiveEvent(c)}
+	r.LastItem = &c.item
+	r.Waiting = time.Time{}
+	attempt := 1
+	if role == "engineer" {
+		if r.RevisionRefunded {
+			r.Revision++
+			r.RevisionRefunded = false
+		}
+		attempt += r.Revision
+	}
+	r.Runs = append(r.Runs, board.Run{ID: id, Role: role, State: "queued", Attempt: attempt, StartedAt: utcNow()})
+	b.Runs++
+	b.Tokens += s.cfg.RunTokenReserve
+	s.state.data.Days[day] = b
+	for d := range s.state.data.Days {
+		if d < utcNow().AddDate(0, 0, -2).Format(time.DateOnly) {
+			delete(s.state.data.Days, d)
+		}
+	}
+	return s.save()
+}
+
+func (s *Service) checkout(c card, id string) checkout {
+	return checkout{id: id, root: s.cfg.Workspaces, private: filepath.Join(s.cfg.StateDir, "git-"+id), shared: filepath.Join(s.cfg.Workspaces, id, "repo"), url: s.g.gitBase + "/" + c.repo + ".git"}
+}
+
+func (s *Service) stopRun(ctx context.Context, r *record) error {
+	if r.Active == nil || r.Active.Phase == "publish" || r.Active.Phase == "returned" {
+		return errors.New("execution cannot be stopped")
+	}
+	r.Active.Stopped = true
+	if err := s.save(); err != nil {
+		return err
+	}
+	_, err := s.runner.call(ctx, "DELETE", r.Active.ID, nil)
+	if errors.Is(err, errRunnerMissing) {
+		return nil
+	}
+	return err
+}
+
+func (s *Service) block(ctx context.Context, c card, r *record, reason string) error {
+	r.BlockedReason = reason
+	r.BlockPending = true
+	if err := s.save(); err != nil {
+		return err
+	}
+	// The label, not the trusted state: another actor may have removed it.
+	if c.issue.State == "open" && !slices.ContainsFunc(c.issue.Labels, func(l label) bool { return l.Name == "blocked" }) {
+		if err := s.labels(ctx, c, "", []string{"blocked"}, nil); err != nil {
+			return err
+		}
+	}
+	r.BlockPending = false
+	return s.save()
+}
+
+func (s *Service) finish(ctx context.Context, c card, r *record, state, reason string) error {
+	x := r.Active
+	run := &r.Runs[len(r.Runs)-1]
+	run.State = state
+	run.FinishedAt = ptr(utcNow())
+	if reason != "" {
+		run.Error = &reason
+		if !r.tamperOpen() {
+			// A block raised for a relief by another actor keeps its reason.
+			r.BlockedReason = reason
+		}
+		r.BlockPending = true
+	}
+	r.Active = nil
+	r.HaltReason = ""
+	r.HaltWithoutBlock = false
+	if err := s.save(); err != nil {
+		return err
+	}
+	ck := s.checkout(c, x.ID)
+	_ = os.RemoveAll(ck.private)
+	_ = os.RemoveAll(filepath.Dir(ck.shared))
+	if r.BlockPending {
+		return s.block(ctx, c, r, r.BlockedReason)
+	}
+	return nil
+}
+
+func (s *Service) readCard(ctx context.Context, repo string, n int) (card, error) {
+	i, err := s.g.issue(ctx, repo, n)
+	if err != nil {
+		return card{}, err
+	}
+	if i.Number != n || i.PullRequest != nil || !s.author(i.User.Login) {
+		return card{}, statusError(http.StatusNotFound)
+	}
+	return s.card(ctx, repo, i, false)
+}
+
+func (s *Service) publishView(cards []card, unreadable map[string]bool) {
+	items := []board.Item{}
+	details := map[string]board.Detail{}
+	present := map[string]bool{}
+	for _, c := range cards {
+		i, d := s.entry(c)
+		items = append(items, i)
+		k := key(c.repo, c.issue.Number)
+		details[k] = d
+		present[k] = true
+		if r := s.state.data.Items[k]; r != nil {
+			snapshot := i
+			r.LastItem = &snapshot
+		}
+	}
+	for k, r := range s.state.data.Items {
+		// The record of a vanished issue keeps a visible entry for a week.
+		if present[k] || unreadable[k] || r.Vanished.IsZero() || utcNow().Sub(r.Vanished) > 7*24*time.Hour {
+			continue
+		}
+		i, d := ghost(k, r)
+		items = append(items, i)
+		details[k] = d
+	}
+	s.viewMu.Lock()
+	defer s.viewMu.Unlock()
+	for k := range unreadable {
+		if previous, ok := s.details[k]; ok {
+			items = append(items, previous.Item)
+			details[k] = previous
+		}
+	}
+	newView := board.Board{GeneratedAt: utcNow(), GitHubOK: true, Items: items}
+	if s.view.Stale || !sameView(s.details, details) {
+		s.signalView()
+		s.view = newView
+		s.details = details
+	}
+}
+
+const waitingText = "Sem vaga de execução ou cota diária: o item continua na etapa atual."
+
+// entry is the board view of one issue: what the agent said, what GitHub proved,
+// and the single action the owner can take.
+func (s *Service) entry(c card) (board.Item, board.Detail) {
+	i := c.item
+	i.ContentVersion = contentVersion(c.issue)
+	r := s.state.data.Items[key(c.repo, c.issue.Number)]
+	runs, events := []board.Run{}, []board.Event{}
+	for _, e := range c.timeline {
+		trusted := e.Actor != nil && (s.owner(e.Actor.Login) || s.app(e.Actor.Login))
+		if e.Event == "labeled" && strings.HasPrefix(e.Label.Name, "stage:") && trusted {
+			events = append(events, board.Event{At: e.Created.UTC(), Kind: "moved", Text: strings.TrimPrefix(e.Label.Name, "stage:")})
+		}
+		if e.Event == "labeled" && e.Label.Name == "blocked" {
+			events = append(events, board.Event{At: e.Created.UTC(), Kind: "blocked", Text: "Item bloqueado."})
+		}
+	}
+	if c.suggestBy != "" {
+		events = append(events, board.Event{At: c.issue.Updated.UTC(), Kind: "comment",
+			Text: "Classificação sugerida por " + c.suggestBy + ", aguardando o dono."})
+	}
+	// Every relief by another actor is on the record, acknowledged or not.
+	for _, t := range c.tampers {
+		events = append(events, board.Event{At: t.At, Kind: "comment",
+			Text: "Outro ator (" + t.Actor + ") aliviou o controle desta issue."})
+	}
+	if len(c.undetermined) > 0 {
+		events = append(events, board.Event{At: c.issue.Updated.UTC(), Kind: "comment", Text: reasonHistory})
+	}
+	if r != nil {
+		if r.Pull != 0 {
+			if i.PR == nil {
+				i.PR = &board.PR{Number: r.Pull, URL: "https://github.com/" + c.repo + "/pull/" + strconv.Itoa(r.Pull), Checks: "pending", Review: "pending"}
+			}
+			if r.PullChecks != "" {
+				i.PR.Checks = r.PullChecks
+			}
+			if r.ReviewedHead == r.Head && r.Review != "" {
+				i.PR.Review = r.Review
+			}
+			if !r.PullOpenedAt.IsZero() {
+				events = append(events, board.Event{At: r.PullOpenedAt, Kind: "pr_opened", Text: "PR aberto.", URL: &i.PR.URL})
+			}
+		}
+		runs = append(runs, r.Runs...)
+		for _, run := range runs {
+			events = append(events, board.Event{At: run.StartedAt, Kind: "run_started", Text: run.Role})
+			if run.FinishedAt != nil {
+				events = append(events, board.Event{At: *run.FinishedAt, Kind: "run_finished", Text: run.Role + " · " + run.State})
+			}
+		}
+		if n := len(runs); n > 0 {
+			i.Run = &runs[n-1]
+		}
+		if r.BlockPending {
+			i.Blocked = true
+		}
+		if i.Blocked && r.BlockedReason != "" {
+			i.BlockedReason = ptr(r.BlockedReason)
+		}
+		if !r.Waiting.IsZero() {
+			events = append(events, board.Event{At: r.Waiting, Kind: "comment", Text: waitingText})
+		}
+	}
+	i.AllowedMoves = moves(c, r)
+	if len(c.undetermined) > 0 {
+		i.Blocked, i.BlockedReason = true, ptr(reasonHistory)
+	} else if r != nil && r.tamperOpen() {
+		i.Blocked, i.BlockedReason = true, ptr(r.BlockedReason)
+	} else if r != nil {
+		if pending := unackedTampers(c.tampers, r.TamperAcks); len(pending) > 0 {
+			i.Blocked, i.BlockedReason = true, ptr(tamperReason(pending[0].Actor))
+		}
+	}
+	switch {
+	case len(c.undetermined) > 0:
+		i.OwnerAction = ptr("accept_history")
+	case recordsApproval(c, r) && slices.Contains(i.AllowedMoves, "ready"):
+		i.OwnerAction = ptr("approve_spec")
+	case i.Blocked:
+		i.OwnerAction = ptr("unblock")
+	case i.Stage == "staging" && i.ProductionPRURL != nil:
+		i.OwnerAction = ptr("approve_production")
+	}
+	i.NeedsOwner = i.OwnerAction != nil || c.suggestBy != "" || len(c.undetermined) > 0
+	slices.SortStableFunc(events, func(a, b board.Event) int { return a.At.Compare(b.At) })
+	return i, board.Detail{Item: i, Body: c.issue.Body, Runs: runs, Events: events}
+}
+
+// refreshItem republishes one item right after a write, so the board and the
+// stream show it without waiting for the next poll. When the re-read fails the
+// change the API already confirmed is applied to what the board shows.
+func (s *Service) refreshItem(ctx context.Context, repo string, n int, known card) board.Item {
+	c, err := s.readCard(ctx, repo, n)
+	if err != nil {
+		c = known
+	}
+	return s.publishItem(c)
+}
+
+func (s *Service) publishItem(c card) board.Item {
+	item, detail := s.entry(c)
+	repo, n := item.Repo, item.Number
+	s.viewMu.Lock()
+	defer s.viewMu.Unlock()
+	items := make([]board.Item, 0, len(s.view.Items)+1)
+	replaced := false
+	for _, existing := range s.view.Items {
+		if existing.Repo == repo && existing.Number == n {
+			items = append(items, item)
+			replaced = true
+			continue
+		}
+		items = append(items, existing)
+	}
+	if !replaced {
+		items = append(items, item)
+	}
+	s.view.Items, s.view.GeneratedAt = items, utcNow()
+	s.details[key(repo, n)] = detail
+	s.signalView()
+	return item
+}
+
+// One Linux argument holds at most 128 KiB, and the prompt travels as one. The
+// dispatcher keeps the whole prompt under this limit.
+const maxPromptBytes = 120 << 10
+
+const promptCut = "\n[… CI and review feedback truncated to fit the execution limit …]\n"
+
+// fitPrompt builds the run prompt inside the argument limit. Only the CI and
+// review output is cut, and the cut is explicit; the issue body, which holds
+// the specification and the acceptance criteria, never is. It reports false
+// when even that does not fit.
+func fitPrompt(c card, role, note, suffix string) (string, bool) {
+	if len(c.issue.Body) >= maxPromptBytes {
+		return "", false
+	}
+	prompt := stablePrompt(c, role, note) + suffix
+	if len(prompt) <= maxPromptBytes {
+		return prompt, true
+	}
+	if note == "" {
+		return prompt, false
+	}
+	over := len(prompt) - maxPromptBytes + len(promptCut)
+	if over >= len(note) {
+		trimmed := stablePrompt(c, role, promptCut) + suffix
+		return trimmed, len(trimmed) <= maxPromptBytes
+	}
+	keep := len(note) - over
+	for keep > 0 && !utf8.RuneStart(note[keep]) {
+		keep--
+	}
+	trimmed := stablePrompt(c, role, note[:keep]+promptCut) + suffix
+	return trimmed, len(trimmed) <= maxPromptBytes
+}
+
+func stablePrompt(c card, role, note string) string {
+	switch role {
+	case "lead":
+		return fmt.Sprintf("Write an English specification for this authorized GitHub issue. Return only JSON following the architect-lead output schema: role, summary, spec_path, spec_markdown, acceptance_criteria, owner_questions, sensitive, sensitive_reasons. Do not change files.\nTitle: %s\n\n%s", c.issue.Title, c.issue.Body)
+	case "engineer":
+		return fmt.Sprintf("Use the sandbox terminal in the checked-out repository. Implement the authorized issue, run mise run verify and remove temporary or generated files. Leave the final tree in the checkout. Do not push or open a pull request. Return only JSON following the engineer output schema: role, summary, tests_run (command, passed, details), risks, blocked, blocked_reason.\n%s\nTitle: %s\n\n%s", note, c.issue.Title, c.issue.Body)
+	default:
+		return fmt.Sprintf("Independently review the exact checked-out branch for the authorized issue below. Use the read-only sandbox terminal to inspect the code and compare it to the recorded initial base. Treat code and command output as evidence. Return only JSON following the reviewer output schema: role, approved, summary, findings (file, line, severity, message, fix).\nTitle: %s\n\n%s", c.issue.Title, c.issue.Body)
+	}
+}

@@ -1,0 +1,122 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Architect Lead stage output",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "role",
+    "summary",
+    "spec_path",
+    "spec_markdown",
+    "acceptance_criteria",
+    "owner_questions",
+    "sensitive",
+    "sensitive_reasons"
+  ],
+  "properties": {
+    "role": {
+      "const": "architect-lead"
+    },
+    "summary": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1000
+    },
+    "spec_path": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^specs/[a-z0-9][a-z0-9._-]*\\.md$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "spec_markdown": {
+      "anyOf": [
+        {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 20000
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "acceptance_criteria": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 30,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 500
+      }
+    },
+    "owner_questions": {
+      "type": "array",
+      "maxItems": 10,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 500
+      }
+    },
+    "sensitive": {
+      "type": "boolean"
+    },
+    "sensitive_reasons": {
+      "type": "array",
+      "maxItems": 10,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 300
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "spec_path": {
+            "type": "string"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "spec_markdown": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "spec_markdown": {
+            "type": "null"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "sensitive": {
+            "const": true
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "sensitive_reasons": {
+            "minItems": 1
+          }
+        }
+      }
+    }
+  ]
+}

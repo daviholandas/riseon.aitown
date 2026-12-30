@@ -1,0 +1,160 @@
+---
+# /toolchains is provisioned here and nowhere else: the sandboxes mount it read-only and no other task writes it.
+# It runs before the dispatcher accepts work, so a project never finds an empty toolchain volume, and it runs
+# again only when the toolchain list, its lockfile, the pinned artifacts, the inventory additions or the sandbox
+# base image changed. The stamp that says "provisioned" lives inside the volume, so a wiped volume or a restored
+# server is never mistaken for a provisioned one.
+# A node that never synced has no volume at all: that is "not provisioned", not an error.
+- name: Read where the toolchain volume is mounted
+  ansible.builtin.command:
+    argv: [docker, volume, inspect, -f, "{{ '{{.Mountpoint}}' }}", "{{ bright_toolchains_volume | default('aitown-bright_sandbox-toolchains') }}"]
+  register: toolchains_volume
+  changed_when: false
+  failed_when: false
+
+- name: Look for the stamp the last sync left in the volume
+  ansible.builtin.stat:
+    path: "{{ toolchains_volume.stdout }}/.aitown-stamp"
+  register: toolchains_stamp
+  when: toolchains_volume.rc == 0 and toolchains_volume.stdout | length > 0
+
+- name: Read the stamp of the provisioned toolchains
+  ansible.builtin.slurp:
+    src: "{{ toolchains_volume.stdout }}/.aitown-stamp"
+  register: toolchains_stamp_content
+  when: toolchains_stamp.stat.exists | default(false)
+
+- name: Hash the toolchain inputs and the sandbox base image
+  ansible.builtin.command:
+    argv:
+      - sha256sum
+      - "{{ bright_stack_dir }}/sandbox/mise.toml"
+      - "{{ bright_stack_dir }}/sandbox/mise.lock"
+      - "{{ bright_stack_dir }}/sandbox/toolchains-extra.toml"
+      - "{{ bright_stack_dir }}/sandbox/dotnet-sdk.sha512"
+      - "{{ bright_stack_dir }}/sandbox/rust.sha256"
+  register: toolchains_inputs
+  changed_when: false
+
+- name: Fingerprint the toolchain inputs and the sandbox base image
+  ansible.builtin.set_fact:
+    toolchains_fingerprint: "{{ (toolchains_inputs.stdout ~ bright_image_digests['sandbox-base']) | hash('sha256') }}"
+
+- name: Decide whether the toolchains must be synced again
+  ansible.builtin.set_fact:
+    toolchains_sync_needed: >-
+      {{ toolchains_volume.rc != 0
+         or not (toolchains_stamp.stat.exists | default(false))
+         or (toolchains_stamp_content.content | default('') | b64decode | trim) != toolchains_fingerprint }}
+
+- name: Report the toolchain state
+  ansible.builtin.debug:
+    msg: >-
+      {{ 'syncing the sandbox toolchains' if toolchains_sync_needed
+         else 'sandbox toolchains are already provisioned for these inputs' }}
+
+- name: Check the free space of the Docker volume area
+  ansible.builtin.command:
+    argv: [df, --output=avail, --block-size=1M, /var/lib/docker]
+  register: toolchains_free
+  changed_when: false
+  when: toolchains_sync_needed
+
+- name: Require room for the toolchain set
+  ansible.builtin.assert:
+    that:
+      - (toolchains_free.stdout_lines | last | int) >= (bright_toolchains_min_free_mb | default(8192) | int)
+    fail_msg: >-
+      /var/lib/docker has {{ toolchains_free.stdout_lines | last }} MiB free and the sandbox toolchains need
+      {{ bright_toolchains_min_free_mb | default(8192) }} MiB. Free space and run the playbook again.
+  when: toolchains_sync_needed
+
+# The dispatcher is not the only client of the broker: the Lead gateway creates sandboxes too, so both go down
+# while /toolchains changes, and both come back exactly as they were: `start`, never `up`, because `up` recreates a
+# container whose configuration changed, which would cut a build that is still running.
+- name: Look for the factory services that create sandboxes
+  ansible.builtin.command: "{{ bright_factory_compose }} ps -q {{ item }}"
+  loop: [dispatcher, sandbox-broker]
+  register: toolchains_services
+  changed_when: false
+  when: toolchains_sync_needed
+
+- name: Remember the services that are running
+  ansible.builtin.set_fact:
+    toolchains_running_services: >-
+      {{ toolchains_services.results | selectattr('stdout') | map(attribute='item') | list }}
+  when: toolchains_sync_needed
+
+- name: Refuse to sync toolchains while a sandbox is running
+  when: toolchains_sync_needed
+  block:
+    - name: List the sandboxes the broker is running
+      ansible.builtin.command:
+        argv: [docker, ps, -q, --filter, "label=aitown.io/managed-by=sandbox-broker"]
+      register: toolchains_sandboxes_before
+      changed_when: false
+
+    - name: Stop when a sandbox is already running
+      ansible.builtin.fail:
+        msg: >-
+          {{ toolchains_sandboxes_before.stdout_lines | length }} sandbox(es) are running. /toolchains must not
+          change under a build: wait for the run to finish (or stop it) and run the playbook again.
+      when: toolchains_sandboxes_before.stdout | length > 0
+
+    - name: Stop the services that could create a sandbox during the sync
+      ansible.builtin.command: "{{ bright_factory_compose }} stop {{ item }}"
+      loop: "{{ toolchains_running_services }}"
+      changed_when: true
+
+    - name: List the sandboxes again, now that nothing can create one
+      ansible.builtin.command:
+        argv: [docker, ps, -q, --filter, "label=aitown.io/managed-by=sandbox-broker"]
+      register: toolchains_sandboxes_after
+      changed_when: false
+
+    - name: Stop when a sandbox appeared while the services were stopping
+      ansible.builtin.fail:
+        msg: >-
+          a sandbox was created while the services were stopping. /toolchains must not change under a build:
+          wait for the run to finish and run the playbook again.
+      when: toolchains_sandboxes_after.stdout | length > 0
+  rescue:
+    - name: Start again exactly the services that were running
+      ansible.builtin.command: "{{ bright_factory_compose }} start {{ item }}"
+      loop: "{{ toolchains_running_services }}"
+      changed_when: true
+
+    - name: Report that nothing was synced
+      ansible.builtin.fail:
+        msg: >-
+          {{ ansible_failed_result.msg | default('the services could not be stopped', true) }}
+          The services that were up are up again and /toolchains was left untouched.
+          Run the playbook again; do not run `docker compose up` manually because `.env` already carries the new image digests.
+
+- name: Sync the sandbox toolchains
+  when: toolchains_sync_needed
+  block:
+    - name: Run the toolchain sync
+      ansible.builtin.command: >-
+        {{ bright_factory_compose }} --profile init run --pull never --rm
+        -e AITOWN_TOOLCHAINS_FINGERPRINT={{ toolchains_fingerprint }} sandbox-toolchains-init
+      register: toolchains_sync
+      changed_when: true
+
+    - name: Start again exactly the services that were running
+      ansible.builtin.command: "{{ bright_factory_compose }} start {{ item }}"
+      loop: "{{ toolchains_running_services }}"
+      changed_when: true
+  rescue:
+    - name: Start again exactly the services that were running
+      ansible.builtin.command: "{{ bright_factory_compose }} start {{ item }}"
+      loop: "{{ toolchains_running_services }}"
+      changed_when: true
+
+    - name: Report why the sync failed
+      ansible.builtin.fail:
+        msg: >-
+          the sandbox toolchain sync failed
+          ({{ toolchains_sync.stderr | default('') | trim | default('see the log above') }}); the services that
+          were running are up again and /toolchains was left as it was.
+          Fix the cause and run the playbook again; do not run `docker compose up` manually because `.env` already carries the new image digests.

@@ -1,7 +1,7 @@
 name: engineer
-version: 1.0.0
-description: "AI Town Engineer: implements one Kanban card inside a gVisor or K8s sandbox and opens PRs; never merges."
-hermes_requires: ">=0.23.0"
+version: 2.0.0
+description: "AI Town v2 Engineer: implements one issue in tested slices inside a gVisor sandbox and runs mise run verify."
+hermes_requires: ">=1.0.0"
 author: "AI Town Contributors"
 license: "Apache-2.0"
 distribution_owned:

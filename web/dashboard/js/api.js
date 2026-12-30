@@ -1,0 +1,197 @@
+// API client and SSE stream manager following BOARD-CONTRACT.md.
+
+export class ApiError extends Error {
+  constructor(status, message, data = null) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.data = data;
+  }
+}
+
+async function request(method, path, body) {
+  const opts = {
+    method,
+    credentials: 'same-origin',
+    cache: 'no-store',
+    headers: { Accept: 'application/json' },
+  };
+  if (body !== undefined) {
+    opts.headers['Content-Type'] = 'application/json';
+    opts.body = JSON.stringify(body);
+  }
+
+  let res;
+  try {
+    res = await fetch(path, opts);
+  } catch {
+    throw new ApiError(0, 'Sem conexão com o servidor da Factory.');
+  }
+
+  if (res.status === 204) {
+    return null;
+  }
+
+  let payload = null;
+  const contentType = res.headers.get('content-type') || '';
+  if (contentType.includes('application/json')) {
+    try {
+      payload = await res.json();
+    } catch {
+      payload = null;
+    }
+  }
+
+  if (!res.ok) {
+    const fallback =
+      res.status === 401
+        ? 'Sessão expirada ou senha incorreta.'
+        : res.status === 429
+          ? 'Muitas tentativas. Aguarde alguns minutos.'
+          : res.status === 409
+            ? 'Conflito de estado: o item foi alterado por outro processo.'
+            : `Erro no servidor (${res.status}).`;
+    const msg = payload && typeof payload.error === 'string' && payload.error.trim()
+      ? payload.error
+      : fallback;
+    throw new ApiError(res.status, msg, payload);
+  }
+
+  return payload;
+}
+
+function encodeItemPath(repo, number) {
+  const idx = String(repo).indexOf('/');
+  const owner = encodeURIComponent(repo.slice(0, idx));
+  const name = encodeURIComponent(repo.slice(idx + 1));
+  return `/api/v1/items/${owner}/${name}/${encodeURIComponent(String(number))}`;
+}
+
+export const api = {
+  login(password) {
+    return request('POST', '/api/v1/login', { password });
+  },
+  logout() {
+    return request('POST', '/api/v1/logout', {});
+  },
+  getBoard() {
+    return request('GET', '/api/v1/board');
+  },
+  getItem(repo, number) {
+    return request('GET', encodeItemPath(repo, number));
+  },
+  createItem(payload) {
+    return request('POST', '/api/v1/items', payload);
+  },
+  moveItem(repo, number, { from, to, contentVersion }) {
+    return request('POST', `${encodeItemPath(repo, number)}/move`, { from, to, content_version: contentVersion });
+  },
+  retryItem(repo, number, { acceptHistory = false } = {}) {
+    return request('POST', `${encodeItemPath(repo, number)}/retry`, { accept_history: acceptHistory });
+  },
+  stopItem(repo, number) {
+    return request('POST', `${encodeItemPath(repo, number)}/stop`, {});
+  },
+  getAgents() {
+    return request('GET', '/api/v1/agents');
+  },
+  getMetrics() {
+    return request('GET', '/api/v1/metrics');
+  },
+  getProjects() {
+    return request('GET', '/api/v1/projects');
+  },
+};
+
+/**
+ * SSE stream controller with automatic exponential-backoff reconnection.
+ */
+export function createBoardStream({ onBoardEvent, onStatusChange, onReconnect, onDisconnect }) {
+  let es = null;
+  let stopped = false;
+  let retryTimer = null;
+  let attempt = 0;
+  let hasConnectedOnce = false;
+
+  function setStatus(status) {
+    if (onStatusChange) onStatusChange(status);
+  }
+
+  function connect() {
+    if (stopped) return;
+    cleanupSource();
+    setStatus(attempt === 0 ? 'connecting' : 'reconnecting');
+
+    try {
+      es = new EventSource('/api/v1/stream');
+    } catch {
+      scheduleReconnect();
+      return;
+    }
+
+    es.onopen = () => {
+      const isReconnect = hasConnectedOnce;
+      hasConnectedOnce = true;
+      attempt = 0;
+      setStatus('live');
+      if (isReconnect && onReconnect) {
+        onReconnect();
+      }
+    };
+
+    es.addEventListener('board', (ev) => {
+      let data = null;
+      try {
+        data = ev.data ? JSON.parse(ev.data) : null;
+      } catch {
+        data = null;
+      }
+      if (onBoardEvent) onBoardEvent(data);
+    });
+
+    es.onerror = () => {
+      cleanupSource();
+      if (!stopped) {
+        setStatus('reconnecting');
+        if (onDisconnect) onDisconnect();
+        if (!stopped) scheduleReconnect();
+      }
+    };
+  }
+
+  function scheduleReconnect() {
+    if (stopped || retryTimer) return;
+    const delay = Math.min(30000, 1500 * Math.pow(2, attempt));
+    attempt += 1;
+    retryTimer = setTimeout(() => {
+      retryTimer = null;
+      connect();
+    }, delay);
+  }
+
+  function cleanupSource() {
+    if (es) {
+      es.close();
+      es = null;
+    }
+  }
+
+  return {
+    start() {
+      stopped = false;
+      attempt = 0;
+      hasConnectedOnce = false;
+      connect();
+    },
+    stop() {
+      stopped = true;
+      hasConnectedOnce = false;
+      if (retryTimer) {
+        clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+      cleanupSource();
+      setStatus('offline');
+    },
+  };
+}

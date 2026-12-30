@@ -27,7 +27,7 @@ permissions:
 
 jobs:
   compose:
-    if: inputs.delivery == 'compose' && github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    if: inputs.delivery == 'compose' && github.event_name == 'push' && (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || startsWith(github.ref, 'refs/tags/v'))
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
@@ -122,7 +122,7 @@ jobs:
         run: printf 'FACTORY_DELIVERY_RECEIPT_V1=%s\n' "$(jq -c . "$RUNNER_TEMP/images.json")"
 
   bundle:
-    if: github.event_name == 'push' && ((inputs.delivery == 'package' && github.ref == 'refs/heads/main') || ((inputs.delivery == 'package' || inputs.delivery == 'release') && startsWith(github.ref, 'refs/tags/v')))
+    if: github.event_name == 'push' && ((inputs.delivery == 'package' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) || ((inputs.delivery == 'package' || inputs.delivery == 'release') && startsWith(github.ref, 'refs/tags/v')))
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 30
     env:

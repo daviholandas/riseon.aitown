@@ -1,0 +1,5 @@
+---
+bright_watchdog_enabled: false
+bright_watchdog_origin: bright
+bright_watchdog_endpoint: ""
+bright_watchdog_send_key: ""

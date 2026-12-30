@@ -1,5 +1,3 @@
 # Bright upgrades
 
-Put the reviewed repository revision on the Bright and use `aitown setup bright-images-sync --rev <sha>` on the Bright to verify the published image digests. For phase 1, run `nodes/bright/ansible/playbook.yml` again from the reviewed revision and check `aitown status --target bright`.
-
-The V1 transition requires a maintenance window to retire old containers and host units. Preserve volumes and backups until their data is accounted for. The repository cleanup performs no remote migration.
+Run the Bright playbook from the reviewed revision. For phase 2, use the six signed digests published for that revision and the operator's Cosign public key. Verify the platform with `aitown status --target bright`. See the [Bright installation runbook](../../v2/bright-install.md) for inventory, activation and rollback.

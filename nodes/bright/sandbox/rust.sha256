@@ -1,0 +1,8 @@
+# SHA-256 of the artifacts the Rust install depends on, from static.rust-lang.org:
+#   rustup-init        the installer the sync executes, verified before it runs. The URL names a version: the
+#                      rustup/dist one changes content at every rustup release
+#   channel-rust-<v>.toml  the manifest rustup verifies every component against
+# What is not covered: the components themselves are verified by rustup against that manifest, which is served
+# by the same origin, so this pins the bootstrap and the manifest, not the origin.
+dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13  https://static.rust-lang.org/rustup/archive/1.29.4/x86_64-unknown-linux-gnu/rustup-init
+b750ac42a1da37e4f7cb272b27926dccfd7832a5c502ec5706a4bb9c6e1f441f  https://static.rust-lang.org/dist/channel-rust-1.101.0.toml

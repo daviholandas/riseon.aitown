@@ -1,5 +1,3 @@
-# Atualizações do Bright
+# Atualizações da Bright
 
-Coloque a revisão aprovada no Bright e use `aitown setup bright-images-sync --rev <sha>` no Bright para verificar os digests publicados. Na fase 1, rode de novo `nodes/bright/ansible/playbook.yml` a partir da revisão aprovada e confira `aitown status --target bright`.
-
-A transição da V1 exige uma janela de manutenção para desativar contêineres e unidades antigas. Preserve volumes e backups até conferir os dados. A limpeza do repositório não executa migração remota.
+Rode o playbook da Bright a partir da revisão aprovada. Para a fase 2, use os seis digests assinados publicados para essa revisão e a chave pública Cosign do operador. Confira a plataforma com `aitown status --target bright`. O [guia de instalação da Bright](../../v2/bright-install.md) explica inventário, ativação e reversão.

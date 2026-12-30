@@ -161,7 +161,10 @@ bright_lab_up() {
 # The code under test, with the two lab-CA changes to the bright files.
 lab_sync_bright() {
   lab_sync
-  ctl sed -i '/acme_dns/d; /^\ttls {$/,/^\t}$/c\\ttls internal' /lab/src/nodes/bright/caddy/Caddyfile
+  ctl mkdir -p /lab/src/scripts
+  ctl sh -c 'cat >/lab/src/scripts/verify-bright-image.py' <"$REPO/scripts/verify-bright-image.py"
+  ctl sed -i '/acme_dns/d; /^\ttls {$/,/^\t}$/c\\ttls internal' \
+    /lab/src/nodes/bright/caddy/Caddyfile /lab/src/nodes/bright/caddy/Caddyfile.factory
   ctl sed -i '/^acme_url:/,/^tls_letsencrypt_challenge_type:/c\tls_cert_path: /var/lib/headscale/lab.crt\ntls_key_path: /var/lib/headscale/lab.key' \
     /lab/src/nodes/bright/headscale/config.yaml.j2
 }

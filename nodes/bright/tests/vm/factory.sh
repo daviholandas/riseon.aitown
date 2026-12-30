@@ -1,0 +1,230 @@
+# shellcheck shell=bash
+# shellcheck disable=SC2016,SC2029,SC2154
+# Builds and signs local images inside the Bright VM with its disposable registry and lab key.
+# FACTORY_VM_LOAD_IMAGES=1 reuses the local Compose builds of every image.
+factory_source() {
+  br 'install -d /opt/factory-lab /opt/factory-go'
+  tar -C "$REPO" --exclude=.env --exclude='*.sops.yaml' -cf - Makefile go.mod go.sum cmd internal nodes/bright tests/e2e/bright |
+    ctl ssh "${SSH_OPTS[@]}" "ops@$BR_TS" sudo tar -C /opt/factory-lab -xf -
+}
+
+check_factory_images() {
+  factory_source
+  if [[ ${FACTORY_VM_LOAD_IMAGES:-0} == 1 ]]; then
+    docker save aitown/sandbox-egress-proxy:dev aitown/sandbox-broker:dev aitown/sandbox-base:dev aitown/credential-gateway:dev \
+      aitown/hermes:dev aitown/dispatcher:dev |
+      ctl ssh "${SSH_OPTS[@]}" "ops@$BR_TS" sudo docker load
+  fi
+  {
+    printf 'FACTORY_VM_LOAD_IMAGES=%s\n' "${FACTORY_VM_LOAD_IMAGES:-0}"
+    cat <<'SH'
+cd /opt/factory-lab
+exec 3>&1
+exec 1>&2
+registry=docker.io/library/registry:3@sha256:b16f50434f3fc0f545c4b340b166b0d80f229c027859729bff1407396d006586
+docker inspect aitown-factory-lab-registry >/dev/null 2>&1 ||
+  docker run -d --name aitown-factory-lab-registry -p 127.0.0.1:5050:5000 "$registry"
+export COSIGN_PASSWORD=
+test -e lab.key || cosign generate-key-pair --output-key-prefix lab
+test -e wrong.key || cosign generate-key-pair --output-key-prefix wrong
+cosign signing-config create --out signing.json
+rev=0123456789abcdef0123456789abcdef01234567
+repo=octo-org/example
+prefix=127.0.0.1:5050/lab
+flags=(--key lab.key --signing-config signing.json --yes)
+# The attestation names the image it was built for: the installer refuses a statement made for another image.
+provenance() {
+  jq -n --arg src "https://github.com/$repo" --arg rev "$rev" --arg image "$1" '{
+    buildDefinition: {
+      externalParameters: {image: $image},
+      resolvedDependencies: [{uri: ("git+" + $src), digest: {gitCommit: $rev}}]
+    },
+    runDetails: {builder: {id: ($src + "/.github/workflows/bright-images.yml")}}
+  }' >"provenance-$1.json"
+}
+if [[ $FACTORY_VM_LOAD_IMAGES != 1 ]]; then
+  docker compose --env-file nodes/bright/.env.example -f nodes/bright/compose.yaml -f nodes/bright/compose.factory.yaml \
+    -f nodes/bright/compose.build.yaml --profile init build sandbox-egress-proxy sandbox-broker sandbox-toolchains-init credential-gateway hermes dispatcher
+fi
+printf 'bright_factory_enabled: true\nbright_image_prefix: %s\nbright_image_repository: %s\nbright_image_revision: %s\n' "$prefix" "$repo" "$rev" >&3
+printf 'bright_image_public_key: |\n' >&3
+sed 's/^/  /' lab.pub >&3
+printf 'bright_image_digests:\n' >&3
+for image in sandbox-egress-proxy sandbox-broker sandbox-base credential-gateway hermes dispatcher; do
+  src=aitown/$image:dev
+  tagged=$prefix/aitown-$image:sha-$rev
+  docker tag "$src" "$tagged"
+  digest=$(docker push "$tagged" | sed -nE 's/.*digest: (sha256:[a-f0-9]{64}).*/\1/p')
+  test -n "$digest"
+  ref=$prefix/aitown-$image@$digest
+  provenance "$image"
+  cosign sign "${flags[@]}" "$ref"
+  cosign attest "${flags[@]}" --type slsaprovenance1 --predicate "provenance-$image.json" "$ref"
+  printf '  %s: %s\n' "$image" "$digest" >&3
+done
+# Confused-deputy fixture: the sandbox-base image republished under the dispatcher's name, signed with the same key
+# and attested as sandbox-base. It must never pass verification for aitown-dispatcher.
+docker tag aitown/sandbox-base:dev "$prefix/aitown-dispatcher:sha-swapped"
+swapped=$(docker push "$prefix/aitown-dispatcher:sha-swapped" | sed -nE 's/.*digest: (sha256:[a-f0-9]{64}).*/\1/p')
+test -n "$swapped"
+provenance sandbox-base
+cosign sign "${flags[@]}" "$prefix/aitown-dispatcher@$swapped"
+cosign attest "${flags[@]}" --type slsaprovenance1 --predicate provenance-sandbox-base.json "$prefix/aitown-dispatcher@$swapped"
+echo "$swapped" >/opt/factory-lab/swapped-digest
+SH
+  } | br >"$LAB/phase2-vars.yml"
+  ctl sh -c 'cat >/lab/factory.yml' <"$LAB/phase2-vars.yml"
+  {
+    echo 'bright_image_public_key: |'
+    br 'sed "s/^/  /" /opt/factory-lab/wrong.pub'
+  } | ctl sh -c 'cat >/lab/factory-wrong-key.yml'
+  ctl sh -c 'cat >/lab/factory-secrets.yml' <<'YAML'
+bright_gateway_env:
+  ANTHROPIC_API_KEY: fixture-anthropic-key
+  OPENAI_API_KEY: fixture-openai-key
+  KILOCODE_API_KEY: fixture-kilocode-key
+  MINIMAX_API_KEY: fixture-minimax-key
+  ZAI_API_KEY: fixture-zai-key
+  GOOGLE_API_KEY: fixture-google-key
+  TELEGRAM_BOT_TOKEN: "1:fixture-telegram-token"
+  FIRECRAWL_API_KEY: fixture-firecrawl-key
+bright_dispatcher_env:
+  DISPATCHER_APP_ID: "1"
+  DISPATCHER_INSTALLATION_ID: "1"
+  DISPATCHER_PASSWORD_HASH: '$2b$12$aAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'
+  DISPATCHER_METRICS_TOKEN: fixture-metrics-token-0123456789abcdef
+bright_dispatcher_config:
+  owner: octocat
+  app_bot: 'example-factory[bot]'
+  projects:
+    - repo: octo-org/example
+YAML
+  {
+    echo 'bright_dispatcher_github_app_key: |'
+    openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 2>/dev/null | sed 's/^/  /'
+  } | ctl sh -c 'cat >>/lab/factory-secrets.yml'
+  echo "ok: local images are signed and have source provenance from a disposable key"
+}
+
+factory_headscale() {
+  br "docker inspect --format '{{.Id}} {{.State.StartedAt}} {{.RestartCount}}' aitown-headscale"
+}
+
+# Name, id, start time and restart count of every running container: equal before and after means nothing was
+# recreated or restarted.
+factory_state() {
+  br 'docker inspect -f "{{.Name}} {{.Id}} {{.State.StartedAt}} {{.RestartCount}}" $(docker ps -q --filter label=com.docker.compose.project=aitown-bright) | sort'
+}
+
+factory_playbook() {
+  br_playbook "-e ansible_host=$BR_TS -e ansible_user=ops -e @/lab/factory.yml -e @/lab/factory-secrets.yml $*"
+}
+
+check_factory_rollback() {
+  factory_playbook "-e bright_factory_enabled=false" >"$LAB/logs/factory-rollback.log" 2>&1 ||
+    { tail -60 "$LAB/logs/factory-rollback.log"; return 1; }
+}
+
+# Phase 1 converges with phase 2 enabled: a rotated metrics token and a rotated restic password reach vmauth and the
+# backup environment, and the run that restores them proves the backup still works.
+check_factory_rotation() {
+  local log=$LAB/logs/factory-rotation.log
+  ctl bash -euo pipefail <<'SH'
+r() { head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n'; }
+cp /lab/br-secrets.yml /lab/br-secrets.orig.yml
+sed -e "s|^metrics_token: .*|metrics_token: \"rotated-$(r)\"|" \
+    -e "s|^  RESTIC_PASSWORD=.*|  RESTIC_PASSWORD=rotated-$(r)|" /lab/br-secrets.orig.yml >/lab/br-secrets.yml
+SH
+  factory_playbook >"$log" 2>&1 || { tail -60 "$log"; return 1; }
+  br 'docker inspect -f "{{range .Config.Env}}{{println .}}{{end}}" aitown-bright-vmauth | grep -q "^METRICS_INGEST_TOKEN=rotated-"' ||
+    { echo 'FAIL: vmauth still serves the revoked metrics token'; return 1; }
+  br 'grep -q "^RESTIC_PASSWORD=rotated-" /opt/aitown/nodes/bright/backup/.env' ||
+    { echo 'FAIL: the backup environment kept the revoked restic password'; return 1; }
+  ctl cp /lab/br-secrets.orig.yml /lab/br-secrets.yml
+  factory_playbook >"$log" 2>&1 || { tail -60 "$log"; return 1; }
+  br 'docker inspect -f "{{range .Config.Env}}{{println .}}{{end}}" aitown-bright-vmauth | grep -q "^METRICS_INGEST_TOKEN=test-"' ||
+    { echo 'FAIL: vmauth did not take the restored metrics token'; return 1; }
+  br 'systemctl start aitown-bright-backup.service' ||
+    { br 'journalctl -u aitown-bright-backup -n 30 --no-pager'; return 1; }
+  br 'grep -q "aitown_backup_last_run_success{backup=\"bright\"} 1" /var/lib/aitown/textfile/aitown_backup_bright.prom'
+  echo "ok: rotated phase 1 secrets reached vmauth and the backup while the factory was enabled"
+}
+
+check_factory() {
+  local before phase1_env factory_env state log=$LAB/logs/factory-apply.log proof=$LAB/logs/factory-proof.log
+  before=$(factory_headscale)
+  phase1_env=$(br 'sha256sum /opt/aitown/nodes/bright/.env')
+  ctl sh -c 'printf "bright_image_digests: {}\n" >/lab/factory-no-digests.yml'
+  if factory_playbook "-e @/lab/factory-no-digests.yml" >"$log" 2>&1; then
+    fail "factory accepted a missing digest"
+  fi
+  grep -q 'Set bright_image_digests.hermes' "$log"
+  if factory_playbook '-e @/lab/factory-wrong-key.yml' >"$log" 2>&1; then
+    fail "factory accepted the wrong signing key"
+  fi
+  grep -q 'Verify factory images before changing the host' "$log"
+  [[ $(factory_headscale) == "$before" && $(br 'sha256sum /opt/aitown/nodes/bright/.env') == "$phase1_env" ]]
+  br 'test ! -e /opt/aitown/nodes/bright/compose.factory.yaml'
+  factory_playbook >"$log" 2>&1 || { tail -60 "$log"; return 1; }
+  [[ $(factory_headscale) == "$before" ]]
+  ssh_ok "ops@$BR_TS"
+  if ssh_ok "ops@$BR_IP"; then fail 'factory reopened public SSH'; fi
+  ctl curl -fsS -m 5 https://headscale.example.test/health >/dev/null
+  # The read-only metrics route is reachable from containers only: closed on the public and on the Tailnet address.
+  tcp "$BR_IP" 8431 && { echo 'FAIL: the metrics route answers on the public address'; return 1; }
+  tcp "$BR_TS" 8431 && { echo 'FAIL: the metrics route answers on the Tailnet address'; return 1; }
+  br <"$BHERE/vm/factory-check.sh" >"$proof" 2>&1 || { cat "$proof"; return 1; }
+  wait_for 30 ctl curl -kfsS -m 5 --resolve "factory.internal.example.test:443:$BR_TS" https://factory.internal.example.test/ >/dev/null
+  ctl curl -ksSI -m 5 --resolve "factory.internal.example.test:443:$BR_TS" https://factory.internal.example.test/ |
+    grep -qi '^strict-transport-security: max-age=31536000' || { echo 'FAIL: the factory site sends no HSTS'; return 1; }
+
+  # Second run with phase 2 on: nothing changed, nothing restarted.
+  state=$(factory_state)
+  factory_env=$(br 'sha256sum /opt/aitown/nodes/bright/.env')
+  factory_playbook >"$LAB/logs/factory-second.log" 2>&1 || { tail -60 "$LAB/logs/factory-second.log"; return 1; }
+  grep -E '^bright-node[[:space:]]+: .*changed=0[[:space:]]' "$LAB/logs/factory-second.log"
+  [[ $(factory_state) == "$state" ]] || { echo 'FAIL: the second run restarted a container'; br 'docker ps --format "{{.Names}} {{.Status}}"'; return 1; }
+  [[ $(factory_headscale) == "$before" && $(br 'sha256sum /opt/aitown/nodes/bright/.env') == "$factory_env" ]]
+
+  # Verification failures while phase 2 is running: the wrong key, an image signed for another image of the same
+  # commit, and another revision. Each one stops before the host changes and leaves every container as it was.
+  swapped=$(br 'cat /opt/factory-lab/swapped-digest')
+  sed "s|^  dispatcher: sha256:[0-9a-f]*|  dispatcher: $swapped|" "$LAB/phase2-vars.yml" >"$LAB/phase2-vars-swapped.yml"
+  ctl sh -c 'cat >/lab/factory-swapped.yml' <"$LAB/phase2-vars-swapped.yml"
+  local case args
+  for case in wrong-key swapped revision; do
+    case $case in
+      wrong-key) args='-e @/lab/factory-wrong-key.yml' ;;
+      swapped) args='-e @/lab/factory-swapped.yml' ;;
+      revision) args="-e bright_image_revision=$(printf 'f%.0s' {1..40})" ;;
+    esac
+    if factory_playbook "$args" >"$log" 2>&1; then
+      fail "factory accepted the $case case while running"
+    fi
+    grep -q 'Verify factory images before changing the host' "$log"
+    [[ $(factory_state) == "$state" && $(br 'sha256sum /opt/aitown/nodes/bright/.env') == "$factory_env" ]] ||
+      { echo "FAIL: the $case run changed the running containers or the environment"; return 1; }
+  done
+
+  check_factory_rotation
+  [[ $(factory_headscale) == "$before" ]]
+
+  check_factory_rollback
+  [[ $(factory_headscale) == "$before" && $(br 'sha256sum /opt/aitown/nodes/bright/.env') == "$phase1_env" ]]
+  br 'test ! -e /opt/aitown/nodes/bright/dispatcher/.env; docker volume inspect aitown-bright_dispatcher-state >/dev/null'
+  # The six phase 1 containers of the project, and nothing else (the lab registry is not part of the project).
+  [[ $(br 'docker ps -q --filter label=com.docker.compose.project=aitown-bright | wc -l') == 6 ]] ||
+    { echo 'FAIL: phase 2 containers survived the rollback'; br 'docker ps --format "{{.Names}}"'; return 1; }
+  if ctl curl -kfsS -m 5 --resolve "factory.internal.example.test:443:$BR_TS" https://factory.internal.example.test/ >/dev/null 2>&1; then
+    echo 'FAIL: the factory site still answers after the rollback'
+    return 1
+  fi
+  echo "ok: missing digest, wrong key, swapped image and wrong revision rejected, unchanged Headscale and containers, SSH, runsc, network and secret isolation, changed=0, secret rotation, rollback"
+}
+
+check_factory_e2e() {
+  br 'command -v make >/dev/null || apt-get install -y make'
+  tar -C "$(go env GOROOT)" -czf - . |
+    ctl ssh "${SSH_OPTS[@]}" "ops@$BR_TS" sudo tar -C /opt/factory-go -xzf -
+  br 'cd /opt/factory-lab; PATH=/opt/factory-go/bin:$PATH E2E_SKIP_BUILD=1 make e2e-bright'
+}

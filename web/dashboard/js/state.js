@@ -1,0 +1,76 @@
+// Lightweight client state store for the Factory dashboard.
+
+const THEME_STORAGE_KEY = 'factory_dashboard_theme';
+
+function initialTheme() {
+  try {
+    const saved = localStorage.getItem(THEME_STORAGE_KEY);
+    if (saved === 'light' || saved === 'dark') return saved;
+  } catch {
+    // ignore storage access issues
+  }
+  if (typeof window !== 'undefined' && window.matchMedia) {
+    return window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+  }
+  return 'dark';
+}
+
+export const state = {
+  auth: 'checking', // checking | unauthenticated | authenticated
+  theme: initialTheme(),
+  route: { view: 'overview', repo: null, number: null },
+  sseStatus: 'offline', // offline | connecting | live | reconnecting
+
+  board: { loading: true, error: null, data: null },
+  projects: { loading: true, error: null, data: null },
+  agents: { loading: true, error: null, data: null },
+  metrics: { loading: true, error: null, data: null },
+  detail: { loading: false, error: null, data: null, key: null },
+
+  filters: {
+    repo: 'all',
+    type: 'all',
+    priority: 'all',
+  },
+  activeMobileStage: 'backlog',
+  isDragging: false,
+  selectOpen: false,
+};
+
+export function clearSessionData() {
+  state.board = { loading: false, error: null, data: null };
+  state.projects = { loading: false, error: null, data: null };
+  state.agents = { loading: false, error: null, data: null };
+  state.metrics = { loading: false, error: null, data: null };
+  state.detail = { loading: false, error: null, data: null, key: null };
+  state.isDragging = false;
+  state.selectOpen = false;
+}
+
+const listeners = new Set();
+
+export function subscribe(fn) {
+  listeners.add(fn);
+  return () => listeners.delete(fn);
+}
+
+export function notify(opts = null) {
+  for (const fn of listeners) {
+    fn(state, opts);
+  }
+}
+
+export function applyTheme(theme) {
+  state.theme = theme === 'light' ? 'light' : 'dark';
+  document.documentElement.setAttribute('data-theme', state.theme);
+  try {
+    localStorage.setItem(THEME_STORAGE_KEY, state.theme);
+  } catch {
+    // ignore
+  }
+  notify({ userAction: true });
+}
+
+export function toggleTheme() {
+  applyTheme(state.theme === 'dark' ? 'light' : 'dark');
+}

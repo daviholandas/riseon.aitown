@@ -1,0 +1,29 @@
+---
+# The owner's additions to the sandbox toolchains. A tool name may be a mise backend (aqua:owner/project, npm:,
+# pipx:, core:), so the key is always written quoted; the validation refuses anything that is not a tool name and
+# an exact version, which is what keeps a name from injecting TOML.
+- name: Check the toolchain additions the owner asked for
+  ansible.builtin.assert:
+    that:
+      - item.key is string and item.key is match('^[a-z0-9][a-z0-9_-]*(:[A-Za-z0-9._/-]+)?$')
+      - (item.value is string and item.value is match('^[A-Za-z0-9][A-Za-z0-9._+-]*$'))
+        or (item.value is sequence and item.value is not string and item.value | length > 0
+            and item.value | select('match', '^[A-Za-z0-9][A-Za-z0-9._+-]*$') | length == item.value | length)
+    fail_msg: >-
+      bright_sandbox_tools takes a mise tool name (a backend such as aqua:owner/project is allowed) and an exact
+      version, or a list of exact versions.
+  loop: "{{ bright_sandbox_tools | default({}) | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+
+- name: Write the sandbox toolchain additions from the inventory
+  ansible.builtin.copy:
+    dest: "{{ bright_stack_dir }}/sandbox/toolchains-extra.toml"
+    content: |
+      # Generated from bright_sandbox_tools in the inventory. These tools are not in sandbox/mise.lock, so mise
+      # verifies no checksum for them.
+      [tools]
+      {% for tool, version in (bright_sandbox_tools | default({})).items() %}
+      {{ tool | to_json }} = {{ version | to_json }}
+      {% endfor %}
+    mode: "0644"

@@ -2,28 +2,37 @@
 set -euo pipefail
 
 HERMES_HOME="${HERMES_HOME:-/var/lib/aitown/hermes-home}"
+export HERMES_HOME
 mkdir -p "${HERMES_HOME}/memory"
 
-if [[ -n "${HERMES_DASHBOARD_PASSWORD:-}" && -z "${HERMES_DASHBOARD_BASIC_AUTH_PASSWORD:-}" && -z "${HERMES_DASHBOARD_BASIC_AUTH_PASSWORD_HASH:-}" ]]; then
-  export HERMES_DASHBOARD_BASIC_AUTH_USERNAME="${HERMES_DASHBOARD_BASIC_AUTH_USERNAME:-${HERMES_DASHBOARD_USERNAME:-admin}}"
-  export HERMES_DASHBOARD_BASIC_AUTH_PASSWORD="${HERMES_DASHBOARD_PASSWORD}"
-fi
-
-if [[ -z "${HERMES_DASHBOARD_BASIC_AUTH_SECRET:-}" && ( -n "${HERMES_DASHBOARD_BASIC_AUTH_PASSWORD:-}" || -n "${HERMES_DASHBOARD_BASIC_AUTH_PASSWORD_HASH:-}" ) ]]; then
-  auth_dir="${HERMES_HOME}/dashboard_auth"
-  secret_file="${auth_dir}/basic-signing-secret"
-  mkdir -p "${auth_dir}"
-  chmod 0700 "${auth_dir}"
-  if [[ ! -s "${secret_file}" ]]; then
-    (umask 077 && openssl rand -base64 32 > "${secret_file}")
-  fi
-  chmod 0600 "${secret_file}"
-  HERMES_DASHBOARD_BASIC_AUTH_SECRET="$(tr -d '\r\n' < "${secret_file}")"
-  export HERMES_DASHBOARD_BASIC_AUTH_SECRET
-fi
-
 if [[ "${1:-}" == hermes && "${2:-}" == gateway && "${3:-}" == run ]]; then
+  # Clear profiles abandoned by a previous container before starting either service.
+  /opt/venv/bin/python3 /usr/local/bin/aitown-hermes-role --sweep-abandoned \
+    || echo "aitown-hermes-entrypoint: could not sweep abandoned run homes" >&2
+  # The Lead's gateway. Its tools run in the sandbox through the plugin (terminal.backend in the
+  # image's Lead config); without a task ID each session gets its own scratch workspace.
   python3 /usr/local/lib/aitown/configure-runtime.py "${HERMES_HOME}"
+  export AITOWN_SANDBOX_ROLE=architect-lead HERMES_ENABLE_PROJECT_PLUGINS=0
+  unset AITOWN_SANDBOX_TASK_ID
+  cd /
+  if [[ "${AITOWN_DISPATCH_RUNNER:-0}" == 1 ]]; then
+    python3 /usr/local/lib/aitown/dispatcher-runner.py &
+    runner=$!
+    "$@" &
+    gateway=$!
+    # Invoked by the EXIT trap.
+    # shellcheck disable=SC2329
+    shutdown() {
+      trap '' INT TERM
+      kill "$runner" "$gateway" 2>/dev/null || true
+      wait "$runner" "$gateway" 2>/dev/null || true
+    }
+    trap shutdown EXIT
+    trap 'exit 143' INT TERM
+    result=0
+    wait -n "$runner" "$gateway" || result=$?
+    exit "$result"
+  fi
 fi
 
 exec "$@"

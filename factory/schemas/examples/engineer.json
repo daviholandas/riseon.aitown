@@ -1,0 +1,16 @@
+{
+  "role": "engineer",
+  "summary": "Implemented HMAC-SHA256 verification and 1 MiB body cap in src/auth/webhook.go with unit tests for valid, missing, tampered, and oversized payloads.",
+  "tests_run": [
+    {
+      "command": "mise run verify",
+      "passed": true,
+      "details": "All unit tests, linter checks, and build succeeded."
+    }
+  ],
+  "risks": [
+    "Touches inbound authentication path (src/auth/webhook.go); verify secret rotation behavior in staging."
+  ],
+  "blocked": false,
+  "blocked_reason": null
+}

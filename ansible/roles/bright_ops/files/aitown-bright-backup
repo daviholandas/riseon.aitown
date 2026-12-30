@@ -20,7 +20,7 @@ STATE="${ROOT}/backup-state"
 TEXTFILE="${ROOT}/textfile"
 # Volumes that hold unrecoverable state. hermes-workspaces / sandbox-toolchains are reproducible and excluded;
 # Env files live in SOPS on the workstation.
-read -ra VOLUMES <<<"${AITOWN_BACKUP_VOLUMES:-headscale-data caddy-data hermes-home}"
+read -ra VOLUMES <<<"${AITOWN_BACKUP_VOLUMES:-headscale-data caddy-data hermes-home dispatcher-state}"
 SQLITE_MAGIC="SQLite format 3"
 
 mkdir -p "$STAGING" "$STATE" "$TEXTFILE"
@@ -123,8 +123,9 @@ stage_volume() {
 clean_staging
 mkdir -p "$STAGING/volumes"
 for vol in "${VOLUMES[@]}"; do
-  # hermes-home only exists once phase 2 (compose.factory.yaml) runs.
-  if [[ "$vol" == hermes-home && -z "${AITOWN_VOLUME_ROOT:-}" ]] && ! docker volume inspect "${PROJECT}_${vol}" >/dev/null 2>&1; then
+  # hermes-home and dispatcher-state (approvals, run history, daily budget) only exist once phase 2 runs.
+  if [[ "$vol" == hermes-home || "$vol" == dispatcher-state ]] && [[ -z "${AITOWN_VOLUME_ROOT:-}" ]] &&
+    ! docker volume inspect "${PROJECT}_${vol}" >/dev/null 2>&1; then
     continue
   fi
   stage_volume "$vol"

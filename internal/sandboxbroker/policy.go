@@ -81,13 +81,14 @@ func DefaultPolicy() Policy {
 
 // CreateRequest describes a sandbox creation request from Hermes.
 type CreateRequest struct {
-	TaskID     string            `json:"task_id"`
-	Image      string            `json:"image,omitempty"`
-	MemoryMB   int64             `json:"memory_mb,omitempty"`
-	CPUs       float64           `json:"cpus,omitempty"`
-	TTLSeconds int               `json:"ttl_seconds,omitempty"`
-	Env        map[string]string `json:"env,omitempty"`
-	Workdir    string            `json:"workdir,omitempty"`
+	TaskID            string            `json:"task_id"`
+	Image             string            `json:"image,omitempty"`
+	MemoryMB          int64             `json:"memory_mb,omitempty"`
+	CPUs              float64           `json:"cpus,omitempty"`
+	TTLSeconds        int               `json:"ttl_seconds,omitempty"`
+	Env               map[string]string `json:"env,omitempty"`
+	Workdir           string            `json:"workdir,omitempty"`
+	WorkspaceReadOnly bool              `json:"workspace_read_only,omitempty"`
 }
 
 // ExecRequest describes a command execution inside an existing sandbox.
@@ -188,7 +189,8 @@ func (p Policy) ValidateAndBuild(req CreateRequest) (ValidatedSpec, error) {
 	if err != nil {
 		return ValidatedSpec{}, err
 	}
-	if proxyURL := strings.TrimSpace(p.EgressProxyURL); proxyURL != "" {
+	proxyURL := strings.TrimSpace(p.EgressProxyURL)
+	if proxyURL != "" {
 		envList = append(envList,
 			"HTTP_PROXY="+proxyURL,
 			"HTTPS_PROXY="+proxyURL,
@@ -196,31 +198,43 @@ func (p Policy) ValidateAndBuild(req CreateRequest) (ValidatedSpec, error) {
 			"https_proxy="+proxyURL,
 		)
 	}
-	if noProxy := strings.TrimSpace(p.NoProxy); noProxy != "" {
+	noProxy := strings.TrimSpace(p.NoProxy)
+	if noProxy != "" {
 		envList = append(envList,
 			"NO_PROXY="+noProxy,
 			"no_proxy="+noProxy,
 		)
 	}
+	// The JVM ignores HTTP_PROXY: every JVM reads JAVA_TOOL_OPTIONS, so any JVM build tool (Maven, Gradle, sbt,
+	// kotlin, a bare java) reaches the registries through the sandbox proxy without a wrapper of its own.
+	envList = append(envList, "JAVA_TOOL_OPTIONS="+javaToolOptions(proxyURL, noProxy))
 
 	mounts := []MountSpec{{
-		Type:    "volume",
-		Source:  p.WorkspacesVolume,
-		Target:  "/workspaces/" + taskID,
-		Subpath: taskID,
+		Type:     "volume",
+		Source:   p.WorkspacesVolume,
+		Target:   "/workspaces/" + taskID,
+		Subpath:  taskID,
+		ReadOnly: req.WorkspaceReadOnly,
 	}}
 	if p.ToolchainsVolume != "" {
 		// Read-only: the init profile is the only writer, so a sandbox can never poison shims for others.
 		mounts = append(mounts, MountSpec{Type: "volume", Source: p.ToolchainsVolume, Target: "/toolchains", ReadOnly: true})
 	}
-	// Disk-backed caches avoid consuming the worker's memory limit during large restores.
-	// Docker resolves this subpath within the volume; no other task's cache is mounted.
-	mounts = append(mounts, MountSpec{Type: "volume", Source: p.WorkspacesVolume,
-		Target: CacheDir, Subpath: taskID + "/.aitown-cache"})
+	// Every tmpfs is noexec: the build temporaries and the Maven repository live on the disk cache, which is an
+	// executable mount like the workspace and /toolchains.
 	tmpfs := map[string]string{
 		"/tmp":        "rw,noexec,nosuid,nodev,size=512m",
 		"/var/tmp":    "rw,noexec,nosuid,nodev,size=128m",
-		"/home/agent": "rw,nosuid,nodev,size=256m,uid=1000,gid=1000",
+		"/home/agent": "rw,noexec,nosuid,nodev,size=256m,uid=1000,gid=1000",
+	}
+	if req.WorkspaceReadOnly {
+		// Keep test output and build caches in this container. A second writable mount of
+		// .aitown-cache would otherwise grant writes to part of the read-only workspace.
+		tmpfs[CacheDir] = "rw,exec,nosuid,nodev,size=512m,uid=1000,gid=1000,mode=0700"
+	} else {
+		// Disk-backed caches avoid consuming the worker's memory limit during large restores.
+		mounts = append(mounts, MountSpec{Type: "volume", Source: p.WorkspacesVolume,
+			Target: CacheDir, Subpath: taskID + "/.aitown-cache"})
 	}
 	envList = append(envList, cacheEnv()...)
 
@@ -331,11 +345,35 @@ func validateEnv(env map[string]string) ([]string, error) {
 	return out, nil
 }
 
+// javaToolOptions builds the JVM options every sandbox gets: the heap share of the sandbox memory limit and, when
+// the sandbox has an egress proxy, the proxy properties. The JVM ignores HTTP_PROXY, so without this no JVM build
+// tool reaches a registry.
+func javaToolOptions(proxyURL, noProxy string) string {
+	options := []string{"-XX:MaxRAMPercentage=65.0"}
+	if proxyURL != "" {
+		if u, err := url.Parse(proxyURL); err == nil && u.Hostname() != "" {
+			port := u.Port()
+			if port == "" {
+				port = "3128"
+			}
+			options = append(options,
+				"-Dhttp.proxyHost="+u.Hostname(), "-Dhttp.proxyPort="+port,
+				"-Dhttps.proxyHost="+u.Hostname(), "-Dhttps.proxyPort="+port)
+		}
+	}
+	if noProxy != "" {
+		options = append(options, "-Dhttp.nonProxyHosts="+strings.ReplaceAll(noProxy, ",", "|"))
+	}
+	return strings.Join(options, " ")
+}
+
 // cacheEnv redirects every writable build cache to the per-task disk cache at CacheDir.
 // /toolchains (mise installs, shims, rustup) is read-only inside sandboxes.
 func cacheEnv() []string {
 	return []string{
 		"MISE_CACHE_DIR=" + CacheDir + "/mise",
+		// Build temporaries belong on the disk cache too: /home/agent is a 256 MiB tmpfs charged to the sandbox.
+		"GOTMPDIR=" + CacheDir,
 		"GOPATH=" + CacheDir + "/go",
 		"GOCACHE=" + CacheDir + "/go-build",
 		"CARGO_HOME=" + CacheDir + "/cargo",
@@ -397,7 +435,7 @@ func WrapWithTimeout(cmd []string, seconds int) []string {
 // EnsureWorkspace creates the task workspace and its private disk cache if missing.
 // It refuses non-directories (including symlinks). No-op when WorkspacesRoot is empty.
 func (p Policy) EnsureWorkspace(taskID string) error {
-	_, err := p.ensureWorkspace(taskID)
+	_, err := p.ensureWorkspace(taskID, false)
 	return err
 }
 
@@ -413,7 +451,7 @@ func (p Policy) removeNewWorkspace(taskID string) {
 }
 
 // ensureWorkspace is EnsureWorkspace that also reports whether this call created the directory.
-func (p Policy) ensureWorkspace(taskID string) (created bool, err error) {
+func (p Policy) ensureWorkspace(taskID string, readOnly bool) (created bool, err error) {
 	if p.WorkspacesRoot == "" {
 		return false, nil
 	}
@@ -422,8 +460,8 @@ func (p Policy) ensureWorkspace(taskID string) (created bool, err error) {
 	}
 	dir := filepath.Join(p.WorkspacesRoot, taskID)
 	created, err = ensurePrivateDirectory(dir, 0o750)
-	if err != nil {
-		return false, err
+	if err != nil || readOnly {
+		return created, err
 	}
 	if _, err := ensurePrivateDirectory(filepath.Join(dir, ".aitown-cache"), 0o700); err != nil {
 		if created {

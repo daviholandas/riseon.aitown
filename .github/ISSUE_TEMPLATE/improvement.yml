@@ -1,0 +1,28 @@
+name: Improvement
+description: Small enhancement to an existing capability (uses issue acceptance criteria; skips specs/).
+title: "[Improvement]: "
+labels: ["stage:backlog", "type:improvement"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Desired Improvement
+      description: What existing behavior should be improved and why?
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance Criteria
+      description: Concrete, testable criteria for done.
+    validations:
+      required: true
+  - type: checkboxes
+    id: sensitive
+    attributes:
+      label: Sensitive Areas
+      description: If any apply, add the `sensitive` label (owner approval required before ready).
+      options:
+        - label: Touches database schema, migrations, or data access
+        - label: Touches login, authentication, or authorization
+        - label: Touches payments or billing

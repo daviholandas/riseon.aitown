@@ -5,6 +5,7 @@
 # installed with its real playbook and serves a public site. The V1 state is exported, V1 is destroyed, and a fresh
 # Ubuntu guest takes its address and is installed with the bright playbook. Everything is disposable and rootless.
 #
+# Phase 2 uses locally signed images and runs the Bright broker e2e suite inside the runsc-enabled guest.
 # Deviations from production: a lab CA instead of ACME (Headscale and Caddy), public DNS replaced by /etc/hosts and a
 # restic REST server instead of S3.
 #
@@ -12,7 +13,7 @@
 #         KEEP=1 vm-test.sh     keep the lab for debugging
 #         vm-test.sh run <lab> <step...>   run steps again against a kept lab
 #         vm-test.sh down <lab>            remove a kept lab
-# Needs: podman, /dev/kvm, /dev/net/tun, curl, jq, go (with this module downloaded), sops, age-keygen; ~14 GB of RAM.
+# Needs: podman, /dev/kvm, /dev/net/tun, curl, jq, openssl, go (with this module downloaded), sops, age-keygen; ~14 GB of RAM.
 # shellcheck disable=SC2016,SC2029,SC2034
 set -euo pipefail
 BHERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -66,15 +67,21 @@ step() {
 . "$BHERE/vm/lab.sh"
 # shellcheck source=vm/checks.sh
 . "$BHERE/vm/checks.sh"
+# shellcheck source=vm/factory.sh
+. "$BHERE/vm/factory.sh"
 
 # The order matters: each step builds on the state the previous ones left.
-STEPS=(v1 export outage handover-reboot bad-archive install reconnect metrics backup reboot second-run disaster final)
+STEPS=(v1 export outage handover-reboot bad-archive install reconnect metrics backup reboot second-run factory-images factory factory-e2e disaster final)
 
 if [[ $MODE == run ]]; then
   [[ -d $LAB ]] || fail "no kept lab $ID"
   load_lab
   lab_sync_bright
-  for s in "$@"; do step "$s" "check_${s//-/_}"; load_lab; done
+  for s in "$@"; do
+    step "$s" "check_${s//-/_}"
+    load_lab
+    [[ $(tail -n 1 "$LAB/results.tsv" | cut -f2) == PASS ]] || exit 1
+  done
   exit 0
 fi
 
@@ -89,7 +96,7 @@ for s in "${STEPS[@]}"; do
   step "$s" "check_${s//-/_}"
   load_lab
   # Without the V1 fixture or an installed bright nothing after can be judged.
-  case $s in v1 | export | install) grep -q "^$s"$'\tFAIL' "$LAB/results.tsv" && break ;; esac
+  case $s in v1 | export | install | factory-images) grep -q "^$s"$'\tFAIL' "$LAB/results.tsv" && break ;; esac
 done
 echo
 echo "== summary (total $((SECONDS - T0))s)"

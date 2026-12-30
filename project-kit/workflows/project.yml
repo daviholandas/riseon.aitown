@@ -2,7 +2,7 @@ name: project
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main] # Replace with the repository's default branch if not main
     tags: ["v*"]
 
 permissions:

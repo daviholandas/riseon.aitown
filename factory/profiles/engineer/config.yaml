@@ -1,104 +1,115 @@
-# AI Town Engineer worker. Managed by factory/scripts/install_profiles.py.
+# AI Town v2 Engineer profile (Hermes v1.1.1). Never store credentials here.
+_config_version: 61
+# Providers: Codex -> MiniMax -> Claude. Stateless: no persistent memory.
 model:
   provider: openai-codex
-  default: gpt-6.1-terra
-# Every engineer model family must differ from every reviewer model family.
+  default: gpt-6.2-sol
 fallback_providers:
   - provider: minimax
     model: MiniMax-M4
-  - provider: minimax
-    model: MiniMax-M3.1-Flash
-auxiliary:
-  goal_judge:
-    provider: openai-codex
-    model: gpt-5.6-luna
-    timeout: 60
+  - provider: claude-subscription-directsdk-experimental
+    model: claude-sonnet-5-6
+platform_toolsets:
+  cli: &factory_tools [file, terminal]
+  telegram: *factory_tools
+agent:
+  coding_context: "off"
+  # A runaway loop stops here; the dispatcher also enforces its own time and token limits.
+  max_turns: 150
+  disabled_toolsets:
+    - skills
+    - web
+    - search
+    - session_search
+    - memory
+    - browser
+    - computer_use
+    - cronjob
+    - code_execution
+    - image_gen
+    - video_gen
+    - tts
+    - connections
+    - catalog
+    - project
+    - desktop_ui
+    - kanban
+    - delegation
+    - clarify
+    - todo
+    - x_search
+    - discord
+    - discord_admin
+    - bot_room
+    - onboarding
+    - vision
+    - video
 terminal:
   backend: aitown-sandbox
-  degraded_mode: fail
   cwd: /workspaces
-  # Keep terminal.env_passthrough empty: Hermes never hands it to aitown-sandbox, and under gateway.multiplex_profiles=true
-  # Hermes resolves listed keys strictly against profiles/<role>/.env, deleting container-level AITOWN_FORGEJO_URL and
-  # AITOWN_FORGE_PROVIDER from managed worker subprocesses. factory/sandbox/__init__.py forwards only this role's forge env.
+  container_persistent: false
   env_passthrough: []
+gateway:
+  # A dispatcher run gets its own sessions-only gateway (aitown-hermes-role), never another home's.
+  standalone: true
+tools:
+  # No tool_search bridge: the model sees exactly this profile's tools, nothing is surfaced on demand.
+  tool_search:
+    enabled: "off"
+auxiliary:
+  # No model call after the one-shot answered: the launcher stops the gateway when the client returns.
+  title_generation:
+    enabled: false
+  background_review:
+    enabled: false
+memory:
+  memory_enabled: false
+  user_profile_enabled: false
+security:
+  allow_lazy_installs: false
+  allow_private_urls: false
+  redact_secrets: true
+  # Hermes' own protected-file gate asks a human, and a one-shot has none: it would detach the
+  # client. The approvals.tools rules below refuse the same files instantly instead.
+  protected_instruction_files: false
 approvals:
   mode: manual
   single_query_mode: deny
   cron_mode: deny
   unattended_mode: deny
-command_allowlist:
-  - "script execution via -e/-c flag"
-  - "script execution via heredoc"
-  - "shell command via -c/-lc flag"
-  - "shell execution via heredoc"
-security:
-  # Disabled on engineer only (ADR-0014): Hermes's interactive prompt deadlocks 300s on headless
-  # finite Kanban workers. aitown-governance enforces the deterministic, card-scoped fail-closed
-  # guard on write_file/patch/terminal, backed out-of-domain by gVisor isolation, Draft PR,
-  # independent reviewer audit, Forgejo branch protection, and human merge.
-  protected_instruction_files: false
-  allow_lazy_installs: false
-# Web search and page reading through Firecrawl via the credential gateway, which only reads URLs a search returned
-# or query-less pages on trusted documentation hosts (ADR-0011). No keyless fallback: it would bypass the gateway.
-web:
-  backend: firecrawl
-  search_backend: firecrawl
-  extract_backend: firecrawl
-  keyless_fallback: false
-agent:
-  disabled_toolsets: [cronjob, code_execution, browser, computer_use, image_gen, video_gen, tts, connections, catalog, project, desktop_ui, memory, session_search]
-# Workers have no long-term memory (ADR-0009): no provider, no built-in MEMORY.md/USER.md, no session search.
-# Context comes from the Kanban card, AGENTS.md, .spec/ and ADRs; only architect-lead keeps memory.
-memory:
-  memory_enabled: false
-  user_profile_enabled: false
+  deny:
+    - "git push*"
+    - "gh *"
+    - "git remote set-url*"
+  tools:
+    process_manage: deny
+    "write_file(path=*.github/*)": deny
+    "patch(path=*.github/*)": deny
+    "write_file(path=*factory.yaml)": deny
+    "patch(path=*factory.yaml)": deny
+    "write_file(path=*CODEOWNERS)": deny
+    "patch(path=*CODEOWNERS)": deny
+    # Instruction files (agents.md, claude.md, soul.md, .cursorrules) and project-local .hermes
+    # config: an agent never rewrites the rules later runs read.
+    "write_file(path=*agents.md)": deny
+    "patch(path=*agents.md)": deny
+    "write_file(path=*claude.md)": deny
+    "patch(path=*claude.md)": deny
+    "write_file(path=*soul.md)": deny
+    "patch(path=*soul.md)": deny
+    "write_file(path=*.cursorrules)": deny
+    "patch(path=*.cursorrules)": deny
+    "write_file(path=*.hermes/*)": deny
+    "patch(path=*.hermes/*)": deny
 skills:
-  auto_load: [factory-engineer]
-delegation:
-  max_iterations: 15
-  child_timeout_seconds: 300
-  max_concurrent_children: 2
-  max_spawn_depth: 1
-  orchestrator_enabled: false
-  subagent_auto_approve: false
-  backend: model_map
-  backends:
-    model_map:
-      options:
-        - name: fast
-          description: "Fast and cheap: map repository structure, locate symbols, and summarize build/test logs."
-          provider: openai-codex
-          model: gpt-5.6-luna
-          fallback_providers:
-            - provider: minimax
-              model: MiniMax-M3.1-Flash
-        - name: deep
-          description: "Thorough: root-cause investigation, complex bugs, and structural diagnosis."
-          provider: minimax
-          model: MiniMax-M4
-          fallback_providers:
-            - provider: openai-codex
-              model: gpt-6.1-terra
-      default: fast
-kanban:
-  dispatch_in_gateway: false
-  auto_decompose: false
-  dispatch_profiles: []
+  auto_load:
+    - implement-slice
+    - debug-root-cause
+    - context-engineering
+  project_discovery: false
+  template_vars: false
+  inline_shell: false
 plugins:
   auto_apply: false
-  enabled:
-    - advanced-delegation
-    - aitown-sandbox
-    - aitown-governance
-    - security-guidance
-    - tokeneconomizer
-    - google
-    - claude-subscription-directsdk-experimental
-  disabled: []
-  entries:
-    claude-subscription-directsdk-experimental:
-      settings:
-        claude_config_dir: /var/lib/aitown/hermes-home/claude
-        max_concurrent: 2
-        extra_usage: stop
-        claude_code_telemetry: false
+  enabled: [aitown-sandbox, claude-subscription-directsdk-experimental]
+mcp_servers: {}

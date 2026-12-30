@@ -1,6 +1,7 @@
-"""Configure the Bright gateway without installing the factory profiles."""
+"""Apply the image's Lead policy and configure the Bright gateway."""
 
 import os
+import shutil
 import sys
 import tempfile
 from pathlib import Path
@@ -15,10 +16,23 @@ if config is None:
     config = {}
 
 before = yaml.safe_dump(config)
+# The Lead's rules come from the image, read-only: an older copy on the volume never shadows them.
+lead = Path("/opt/aitown/factory/profiles/architect-lead")
+for name in ("skills", "SOUL.md"):
+    target = home / name
+    if not (target.is_symlink() and target.readlink() == lead / name):
+        if target.is_dir() and not target.is_symlink():
+            shutil.rmtree(target)
+        else:
+            target.unlink(missing_ok=True)
+        target.symlink_to(lead / name)
+policy = yaml.safe_load((lead / "config.yaml").read_text(encoding="utf-8"))
+policy.pop("gateway", None)  # gateway.standalone is for the per-run homes aitown-hermes-role creates
+config.update(policy)
 config.setdefault("security", {})["allow_lazy_installs"] = False
 config.setdefault("plugins", {})["auto_apply"] = False
-config.setdefault("webapp", {}).update(enabled=True, host="0.0.0.0", port=9119)
-config.setdefault("dashboard", {})["trusted_proxies"] = ["172.16.0.0/12", "10.0.0.0/8"]
+# Hermes has no web page: the owner reaches the Lead through Telegram only.
+config.setdefault("webapp", {}).update(enabled=False)
 if os.environ.get("TELEGRAM_BOT_TOKEN"):
     extra = config.setdefault("platforms", {}).setdefault("telegram", {}).setdefault("extra", {})
     base = "http://aitown-credential-gateway:8080/telegram"

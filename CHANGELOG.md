@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (factory v2, phase 2 on `bright`)
+- **Factory services with one inventory flag** (`bright_factory_enabled`): sandbox broker, egress proxies, credential gateway, Hermes, dispatcher and dashboard, installed from images verified by signature and provenance, with rollback to phase 1. See `docs/v2/bright-install.md`.
+- **Dispatcher and dashboard:** GitHub issues are the source of truth. The dispatcher is the only holder of the GitHub App credential and drives Lead, Engineer and Reviewer. Features and anything touching login, payment or database wait for the owner, whose approval is bound to the text they read. See `docs/v2/dispatcher.md`.
+- **Sandbox toolchains for any stack** (.NET, Node, Python, Go, Rust, Java), synced by the playbook from a locked list, with additions from the inventory.
+- **Watchdog with an external Telegram alert** (`docs/v2/bright-watchdog.md`) and **onboarding of existing repositories** in the project kit (`docs/v2/onboarding-existing-repositories.md`).
+
+### Removed
+- `make bright-toolchains-sync`: the playbook is the only way to sync the toolchains, because it checks for running sandboxes.
+
 ### Changed (node names)
 - **`hub` is now `bright` and `products`/`spoke` is now `handover`** in directories (`nodes/bright`, `nodes/handover`), CLI values (`--target`, `--role`), env keys, secret profile names, image names, systemd units, metrics, Ansible and the Headscale tags (`tag:bright`, `tag:handover`). The CLI still reads a config with the former keys, and Terraform uses `moved` blocks. Rename private SOPS files and env keys to the new names. Older entries below keep the former names.
 

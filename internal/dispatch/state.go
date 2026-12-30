@@ -1,0 +1,152 @@
+package dispatch
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"syscall"
+	"time"
+
+	"github.com/daviholandas/riseon.aitown/internal/board"
+)
+
+type record struct {
+	Runs             []board.Run
+	Active           *execution
+	Provider         string
+	Head             string
+	UnpublishedHead  string
+	InitialBase      string
+	Pull             int
+	PullOpenedAt     time.Time
+	PullChecks       string
+	ReviewedHead     string
+	Review           string
+	Revision         int
+	RevisionHead     string
+	RevisionRefunded bool
+	Feedback         string
+	OwnerReview      int64
+	BlockedReason    string
+	BlockPending     bool
+	LeadDone         bool
+	ReadyDigest      string
+	ReadyAt          time.Time
+	Waiting          time.Time
+	TamperKey        string
+	TamperAck        string // First acknowledged actor and timestamp in the previous journal format.
+	TamperAcks       []string
+	TamperReported   []string
+	HistoryAck       []string
+	HaltReason       string
+	HaltWithoutBlock bool
+	Vanished         time.Time
+	VanishedRuns     []string
+	LastItem         *board.Item
+	ProductionPR     string
+}
+
+// tamperOpen reports a block the dispatcher raised for a relief by another
+// actor that the owner has not acknowledged yet. Such a block keeps its reason
+// when the run it stopped is finalized.
+func (r *record) tamperOpen() bool {
+	return r.TamperKey != "" && !slices.Contains(r.TamperAcks, r.TamperKey)
+}
+
+func (r *record) acknowledge(keys []string) {
+	for _, key := range keys {
+		if !slices.Contains(r.TamperAcks, key) {
+			r.TamperAcks = append(r.TamperAcks, key)
+		}
+	}
+	if !r.tamperOpen() {
+		r.TamperKey = ""
+	}
+}
+
+type execution struct {
+	ID             string
+	Role           string
+	Phase          string
+	Base           string
+	Parent         string
+	Digest         string
+	Prompt         string
+	Commit         string
+	Result         result
+	Stopped        bool
+	Sensitive      bool
+	SensitiveEvent string
+}
+
+type budget struct {
+	Runs   int
+	Tokens int64
+}
+type diskState struct {
+	Items map[string]*record
+	Days  map[string]budget
+}
+
+type stateFile struct {
+	dir  string
+	lock *os.File
+	data diskState
+}
+
+func openState(dir string) (*stateFile, error) {
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(filepath.Join(dir, "dispatcher.lock"), os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return nil, err
+	}
+	if err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		f.Close()
+		return nil, errors.New("dispatcher state is already locked")
+	}
+	s := &stateFile{dir: dir, lock: f, data: diskState{Items: map[string]*record{}, Days: map[string]budget{}}}
+	b, err := os.ReadFile(filepath.Join(dir, "dispatcher.json"))
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return s, nil
+	case err != nil:
+		f.Close()
+		return nil, err
+	case json.Unmarshal(b, &s.data) != nil || s.data.Items == nil || s.data.Days == nil:
+		f.Close()
+		return nil, errors.New("invalid dispatcher state")
+	default:
+		return s, nil
+	}
+}
+
+func (s *stateFile) save() error {
+	f, err := os.CreateTemp(s.dir, ".dispatcher-")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	defer f.Close()
+	if err = json.NewEncoder(f).Encode(s.data); err != nil {
+		return err
+	}
+	if err = f.Sync(); err != nil {
+		return err
+	}
+	if err = f.Close(); err != nil {
+		return err
+	}
+	if err = os.Rename(f.Name(), filepath.Join(s.dir, "dispatcher.json")); err != nil {
+		return err
+	}
+	d, err := os.Open(s.dir)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
+}

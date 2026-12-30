@@ -1,0 +1,48 @@
+---
+- name: Find factory containers, including an interrupted installation
+  ansible.builtin.command:
+    argv:
+      - docker
+      - ps
+      - -aq
+      - --filter
+      - label=com.docker.compose.project=aitown-bright
+      - --filter
+      - label=com.docker.compose.service={{ item }}
+  loop: [hermes, dispatcher, dispatcher-egress-proxy, hermes-egress-proxy, credential-gateway, metrics-query, sandbox-broker, sandbox-egress-proxy]
+  register: factory_existing
+  changed_when: false
+
+- name: Remove factory containers while retaining their volumes
+  ansible.builtin.command:
+    argv: "{{ ['docker', 'rm', '-f'] + factory_existing.results | map(attribute='stdout_lines') | flatten }}"
+  when: factory_existing.results | map(attribute='stdout') | select | list | length > 0
+  changed_when: true
+
+- name: Find remaining broker-managed sandboxes
+  ansible.builtin.command: >-
+    docker ps -aq --filter label=aitown.io/managed-by=sandbox-broker --filter network=aitown-sandbox-net
+  register: factory_sandboxes
+  changed_when: false
+
+- name: Remove remaining sandboxes
+  ansible.builtin.command:
+    argv: "{{ ['docker', 'rm', '-f'] + factory_sandboxes.stdout_lines }}"
+  when: factory_sandboxes.stdout | length > 0
+  changed_when: true
+
+- name: Restore the phase 1 Caddy service
+  ansible.builtin.command: "{{ bright_compose }} up -d --no-deps --pull never --wait caddy"
+  register: factory_caddy
+  changed_when: factory_caddy.stderr is search('(Created|Recreated|Started)')
+
+- name: Remove the phase 2 service environments
+  ansible.builtin.file:
+    path: "{{ bright_stack_dir }}/{{ item }}"
+    state: absent
+  loop: [credential-gateway/.env, dispatcher/.env, dispatcher/github-app.pem, hermes/credential-gateway.env]
+
+- name: Remove the unused factory overlay
+  ansible.builtin.file:
+    path: "{{ bright_stack_dir }}/compose.factory.yaml"
+    state: absent
