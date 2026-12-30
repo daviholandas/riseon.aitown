@@ -2,6 +2,8 @@
 
 # ADR-0004: Isolamento com Envoy Gateway & cert-manager DNS-01 TLS
 
+> **Nota (V2):** os nós agora se chamam `bright` (VPS 1, antes "Hub") e `handover` (VPS 2, antes "Spoke" ou "nó de produtos"). Este registro mantém os nomes da época.
+
 - **Status:** Aceito
 - **Escopo:** Ingress do cluster Spoke, automação de TLS e publicação de produtos
 

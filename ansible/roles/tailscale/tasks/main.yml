@@ -1,5 +1,5 @@
 ---
-# Official Tailscale WireGuard client (connects to Hub Headscale control plane).
+# Official Tailscale WireGuard client (connects to Bright Headscale control plane).
 - name: Ensure /usr/share/keyrings directory exists
   ansible.builtin.file:
     path: /usr/share/keyrings

@@ -1,0 +1,76 @@
+# Handover node platform: Caddy and minimal metrics. Applications are NOT declared here: the deployer
+# (../deployer) runs them from the `deploy` repository.
+name: aitown-handover
+
+services:
+  caddy:
+    image: ghcr.io/caddybuilds/caddy-cloudflare:2.11.9-alpine@sha256:17505a5e55432764957953787b065f400a1f1a0c280c3b4da2c99ce4746708d6
+    restart: unless-stopped
+    # Host network: apps publish on 127.0.0.1 only, so they need no shared network with Caddy or with each other.
+    network_mode: host
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ${CADDY_SITES_DIR:-/etc/aitown-handover/sites}:/etc/caddy/sites:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    secrets: [cloudflare_token]
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    tmpfs: [/tmp]
+    mem_limit: 256m
+    cpus: 0.5
+    pids_limit: 256
+
+  node-exporter:
+    image: quay.io/prometheus/node-exporter:v1.13.1@sha256:011e2d12c5bff759b90804bda642664775d7b4b127bf5148539bb82d3f590bb7
+    restart: unless-stopped
+    command:
+      - --web.listen-address=127.0.0.1:9100
+      - --collector.textfile.directory=/textfile
+      - --no-collector.wifi
+      - --no-collector.hwmon
+    network_mode: host
+    user: "65534:65534"
+    read_only: true
+    volumes:
+      - /var/lib/aitown/textfile:/textfile:ro
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 96m
+    cpus: 0.25
+
+  vmagent:
+    image: docker.io/victoriametrics/vmagent:v1.159.0@sha256:0ee1ecd8af77abec18f81a3905ea92f8dca3480bdbc4d85f178bab3ad4ac621e
+    restart: unless-stopped
+    command:
+      - -promscrape.config=/etc/vmagent/scrape.yml
+      - -remoteWrite.url=http://${BRIGHT_TAILNET_IP:?set BRIGHT_TAILNET_IP}:8428/api/v1/write
+      - -remoteWrite.bearerTokenFile=/run/secrets/metrics_token
+      - -remoteWrite.label=node_role=handover
+      - -remoteWrite.tmpDataPath=/tmp/vmagent-queue
+      - -remoteWrite.maxDiskUsagePerURL=134217728
+      - -httpListenAddr=127.0.0.1:8429
+    network_mode: host
+    user: "65534:65534"
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777,size=160m
+    volumes:
+      - ./vmagent-scrape.yml:/etc/vmagent/scrape.yml:ro
+    secrets: [metrics_token]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    cpus: 0.25
+
+volumes:
+  caddy-data:
+  caddy-config:
+
+secrets:
+  metrics_token:
+    file: ${SECRETS_DIR:-/etc/aitown-handover/secrets}/metrics_token
+  cloudflare_token:
+    file: ${SECRETS_DIR:-/etc/aitown-handover/secrets}/cloudflare_token

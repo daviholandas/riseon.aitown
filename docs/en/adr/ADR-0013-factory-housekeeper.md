@@ -2,6 +2,8 @@
 
 # ADR-0013: Factory Housekeeper — Hardened Hub-Hosted `aitown-hk` + `omp` Agent (24/7, Zero Workstation Coupling)
 
+> **Note (V2):** the nodes are now named `bright` (VPS 1, formerly "Hub") and `handover` (VPS 2, formerly "Spoke" or "products node"). This record keeps the names of its time.
+
 - **Status:** Accepted (supersedes both the 5-container Hub daemon stack and the workstation-only bot)
 - **Scope:** `ansible/roles/hub_ops/{tasks/housekeeper.yml,files/aitown-hk-inspect,files/aitown-hk-apply,files/aitown-hk-ops,files/aitown-housekeeper-shell,files/aitown-hk-pre-push,templates/aitown-hk-inspect.*,templates/aitown-hk-apply.*,templates/aitown-hk-ops*,templates/aitown-housekeeper-bot.service.j2}`, `security/artifacts.lock.yaml`, `skills/aitown-housekeeper/SKILL.md`, `skills/housekeeper/{factory-triage,factory-fix-and-verify,hub-incident-recovery}/SKILL.md`, `factory/config/housekeeper-omp.yaml`, `internal/housekeeper/{defects,inspect,ops,apply,telegram,prompt,bot,setup}.go`, `cmd/aitown/housekeeper_ops.go`, `internal/security/{hubchecks,runtime}.go`, `secrets/examples/hub-housekeeper.example.yaml`, `.github/CODEOWNERS`
 

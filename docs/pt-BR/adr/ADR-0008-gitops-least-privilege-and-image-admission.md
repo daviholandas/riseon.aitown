@@ -2,6 +2,8 @@
 
 # ADR-0008: Privilégio Mínimo no GitOps, Políticas de Segurança Reconciliadas, Default-Deny do Plano de Controle & Admissão de Imagens Assinadas
 
+> **Nota (V2):** os nós agora se chamam `bright` (VPS 1, antes "Hub") e `handover` (VPS 2, antes "Spoke" ou "nó de produtos"). Este registro mantém os nomes da época.
+
 - **Status:** Aceito
 - **Escopo:** Argo CD do Spoke (`spoke/clusters/main/**`), `spoke/policies/**`, `spoke/admission/**`, NetworkPolicies do plano de controle, Kyverno, ordem de bootstrap do `aitown setup`
 

@@ -1,5 +1,5 @@
-// Package sandboxbroker implements a restricted container lifecycle broker for AI Town Hub.
-// It is the only component besides Komodo that accesses the Docker socket, enforcing gVisor (runsc),
+// Package sandboxbroker implements a restricted container lifecycle broker for AI Town Bright.
+// It is the only service that accesses the Docker socket, enforcing gVisor (runsc),
 // pinned allowlisted images, capability drops, read-only rootfs, and isolated networking.
 package sandboxbroker
 
@@ -57,14 +57,14 @@ const (
 	ExecStreamGraceSeconds = 15
 )
 
-// DefaultPolicy returns safe production defaults for an 8 GB Hub VPS.
+// DefaultPolicy returns safe production defaults for an 8 GB Bright VPS.
 func DefaultPolicy() Policy {
 	return Policy{
 		AllowedImages:    []string{"aitown/sandbox-base:1.0.0"},
 		Runtime:          "runsc",
 		SandboxNetwork:   "aitown-sandbox-net",
-		WorkspacesVolume: "aitown-hub_hermes-workspaces",
-		ToolchainsVolume: "aitown-hub_sandbox-toolchains",
+		WorkspacesVolume: "aitown-bright_hermes-workspaces",
+		ToolchainsVolume: "aitown-bright_sandbox-toolchains",
 		EgressProxyURL:   "http://aitown-sandbox-egress-proxy:3128",
 		NoProxy:          "localhost,127.0.0.1",
 		MaxConcurrent:    3,
@@ -288,7 +288,7 @@ func sanitizeWorkspaceSubpath(taskID, raw string) (string, error) {
 }
 
 // secretEnvRegexp rejects credential-shaped names that only the Hermes process may hold: any *_API_KEY, lead,
-// admin and GitHub App credentials, and Woodpecker/Telegram/dashboard secrets. The engineer and reviewer
+// admin and GitHub App credentials, and legacy CI, Telegram and dashboard secrets. The engineer and reviewer
 // role tokens (AITOWN_FORGE_TOKEN, GITHUB_TOKEN) intentionally do not match.
 var secretEnvRegexp = regexp.MustCompile(`(?i)(_API_KEY$|^AITOWN_(FORGEJO|GITHUB)_LEAD_TOKEN$|ADMIN|APP_TOKEN|APP_PRIVATE|WOODPECKER|TELEGRAM|DASHBOARD_PASSWORD)`)
 
@@ -308,7 +308,7 @@ func validateEnv(env map[string]string) ([]string, error) {
 		"HTTPS_PROXY":              true,
 		"NO_PROXY":                 true,
 		"ALL_PROXY":                true,
-		// Hub/runtime secrets that must never enter a sandbox, whatever the caller asks for.
+		// Bright/runtime secrets that must never enter a sandbox, whatever the caller asks for.
 		"OPENAI_API_KEY":            true,
 		"ANTHROPIC_API_KEY":         true,
 		"GOOGLE_API_KEY":            true,

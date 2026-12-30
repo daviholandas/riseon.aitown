@@ -2,6 +2,8 @@
 
 # ADR-0011: Web Research through Firecrawl with URL Provenance
 
+> **Note (V2):** the nodes are now named `bright` (VPS 1, formerly "Hub") and `handover` (VPS 2, formerly "Spoke" or "products node"). This record keeps the names of its time.
+
 - **Status:** Accepted
 - **Scope:** `hub/credential-gateway/routes.yaml` (`firecrawl` route), `internal/credgateway/{config.go,gateway.go,provenance.go}`, `hub/compose.yaml` (`aitown-firecrawl` alias), `internal/secrets/gateway.go`, `internal/security/hubchecks.go` (`sec-hub-hermes-credential-boundary`), `hub/images/hermes/lock.sh`, the `web:` block of every factory profile
 - **Builds on:** [ADR-0010](ADR-0010-credential-gateway-hermes-egress.md)

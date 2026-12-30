@@ -1,8 +1,9 @@
-// Package config loads, validates, and persists the AI Town Hub & Spoke configuration.
+// Package config loads, validates, and persists the AI Town Bright & Handover configuration.
 package config
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -17,16 +18,16 @@ import (
 // SchemaVersion is the current configuration schema revision.
 const SchemaVersion = 3
 
-// RemoteRepoDir is where the repository lives on the Hub and the Spoke (`aitown provision sync` writes it there, and
-// `aitown provision` runs from it). It is chosen so that its `hub/` directory is
-// HubStackDir: the Hub compose stack reads its `.env` files from the same directory `aitown configure secrets apply` writes.
+// RemoteRepoDir is where the repository lives on the Bright and the Handover (the node playbooks
+// write it there). It is chosen so that its `nodes/bright/` directory is
+// BrightStackDir: the Bright compose stack reads its `.env` files from the same directory `aitown secrets apply` writes.
 const RemoteRepoDir = "/opt/aitown"
 
-// HubStackDir is the Hub compose project directory on the Hub (`RemoteRepoDir/hub`). Secrets streamed to the Hub,
-// Komodo Periphery, the backup scripts and Ansible's `hub_stack_dir` all use this path.
-const HubStackDir = RemoteRepoDir + "/hub"
+// BrightStackDir is the Bright compose project directory on the Bright (`RemoteRepoDir/nodes/bright`). Secrets streamed to the Bright,
+// The backup scripts and Ansible's `bright_stack_dir` all use this path.
+const BrightStackDir = RemoteRepoDir + "/nodes/bright"
 
-// HostConfig identifies a single VPS node (Hub or Spoke).
+// HostConfig identifies a single VPS node (Bright or Handover).
 type HostConfig struct {
 	Name        string `yaml:"name"`
 	Host        string `yaml:"host"`
@@ -45,10 +46,14 @@ type SSHConfig struct {
 
 // ProviderConfig selects the infrastructure provider adapter.
 type ProviderConfig struct {
-	Name       string `yaml:"name"` // hostinger | generic
-	TokenEnv   string `yaml:"token_env,omitempty"`
-	HubVPSID   string `yaml:"hub_vps_id,omitempty"`
-	SpokeVPSID string `yaml:"spoke_vps_id,omitempty"`
+	Name          string `yaml:"name"` // hostinger | generic
+	TokenEnv      string `yaml:"token_env,omitempty"`
+	BrightVPSID   string `yaml:"bright_vps_id,omitempty"`
+	HandoverVPSID string `yaml:"handover_vps_id,omitempty"`
+	// Former names, read from existing files and never written back.
+	LegacyHubVPSID      string `yaml:"hub_vps_id,omitempty"`
+	LegacyProductsVPSID string `yaml:"products_vps_id,omitempty"`
+	LegacySpokeVPSID    string `yaml:"spoke_vps_id,omitempty"`
 }
 
 // DNSConfig configures public and internal DNS automation.
@@ -59,28 +64,10 @@ type DNSConfig struct {
 	Proxied  bool   `yaml:"proxied"`
 }
 
-// ForgeConfig selects the default Git forge and CI coordinator.
-type ForgeConfig struct {
-	Provider string `yaml:"provider"` // forgejo | github
-	URL      string `yaml:"url,omitempty"`
-	Org      string `yaml:"org,omitempty"`
-	TokenEnv string `yaml:"token_env,omitempty"`
-}
-
-// HeadscaleConfig describes the Hub coordination control plane.
+// HeadscaleConfig describes the Bright coordination control plane.
 type HeadscaleConfig struct {
 	URL        string `yaml:"url"`
 	BaseDomain string `yaml:"base_domain"`
-}
-
-// PortsConfig defines local tunnel forward ports for private Hub & Spoke UIs.
-type PortsConfig struct {
-	HermesDashboard int `yaml:"hermes_dashboard,omitempty"`
-	Komodo          int `yaml:"komodo,omitempty"`
-	ArgoCD          int `yaml:"argocd,omitempty"`
-	Forgejo         int `yaml:"forgejo,omitempty"`
-	Woodpecker      int `yaml:"woodpecker,omitempty"`
-	Grafana         int `yaml:"grafana,omitempty"`
 }
 
 // Config is the root configuration persisted on the operator workstation.
@@ -90,12 +77,10 @@ type Config struct {
 	InternalDomain string          `yaml:"internal_domain"`
 	Provider       ProviderConfig  `yaml:"provider"`
 	DNS            DNSConfig       `yaml:"dns"`
-	Forge          ForgeConfig     `yaml:"forge"`
 	Headscale      HeadscaleConfig `yaml:"headscale"`
-	Hub            HostConfig      `yaml:"hub"`
-	Spoke          HostConfig      `yaml:"spoke"`
+	Bright         HostConfig      `yaml:"bright"`
+	Handover       HostConfig      `yaml:"handover"`
 	SSH            SSHConfig       `yaml:"ssh"`
-	Ports          PortsConfig     `yaml:"ports,omitempty"`
 }
 
 // DefaultPath returns ~/.config/aitown/config.yaml.
@@ -150,25 +135,19 @@ func ExampleConfig() Config {
 			TokenEnv: "CLOUDFLARE_API_TOKEN",
 			Proxied:  false,
 		},
-		Forge: ForgeConfig{
-			Provider: "forgejo",
-			URL:      "https://forge.internal.example.com",
-			Org:      "example-org",
-			TokenEnv: "AITOWN_FORGEJO_TOKEN",
-		},
 		Headscale: HeadscaleConfig{
 			URL:        "https://headscale.example.com",
 			BaseDomain: "internal.example.com",
 		},
-		Hub: HostConfig{
-			Name:    "aitown-hub",
-			Host:    "hub.internal.example.com",
+		Bright: HostConfig{
+			Name:    "aitown-bright",
+			Host:    "bright.internal.example.com",
 			SSHUser: "ops",
 			Port:    22,
 		},
-		Spoke: HostConfig{
-			Name:    "aitown-spoke",
-			Host:    "spoke.internal.example.com",
+		Handover: HostConfig{
+			Name:    "aitown-handover",
+			Host:    "handover.internal.example.com",
 			SSHUser: "ops",
 			Port:    22,
 		},
@@ -176,14 +155,6 @@ func ExampleConfig() Config {
 			KeyPath:        "~/.ssh/aitown_ed25519",
 			KnownHostsPath: "~/.config/aitown/known_hosts",
 			Port:           22,
-		},
-		Ports: PortsConfig{
-			HermesDashboard: 9119,
-			Komodo:          9120,
-			ArgoCD:          8080,
-			Forgejo:         3000,
-			Woodpecker:      8000,
-			Grafana:         3001,
 		},
 	}
 }
@@ -201,45 +172,24 @@ func (c *Config) applyDefaults() {
 	if c.DNS.Provider == "" {
 		c.DNS.Provider = "cloudflare"
 	}
-	if c.Forge.Provider == "" {
-		c.Forge.Provider = "forgejo"
-	}
 	if c.SSH.Port == 0 {
 		c.SSH.Port = 22
 	}
-	if c.Hub.Port == 0 {
-		c.Hub.Port = c.SSH.Port
+	if c.Bright.Port == 0 {
+		c.Bright.Port = c.SSH.Port
 	}
-	if c.Spoke.Port == 0 {
-		c.Spoke.Port = c.SSH.Port
+	if c.Handover.Port == 0 {
+		c.Handover.Port = c.SSH.Port
 	}
-	if c.Hub.SSHUser == "" {
-		c.Hub.SSHUser = "ops"
+	if c.Bright.SSHUser == "" {
+		c.Bright.SSHUser = "ops"
 	}
-	if c.Spoke.SSHUser == "" {
-		c.Spoke.SSHUser = "ops"
+	if c.Handover.SSHUser == "" {
+		c.Handover.SSHUser = "ops"
 	}
 	c.SSH.KeyPath = ExpandTilde(c.SSH.KeyPath)
 	c.SSH.KnownHostsPath = ExpandTilde(c.SSH.KnownHostsPath)
 
-	if c.Ports.HermesDashboard == 0 {
-		c.Ports.HermesDashboard = 9119
-	}
-	if c.Ports.Komodo == 0 {
-		c.Ports.Komodo = 9120
-	}
-	if c.Ports.ArgoCD == 0 {
-		c.Ports.ArgoCD = 8080
-	}
-	if c.Ports.Forgejo == 0 {
-		c.Ports.Forgejo = 3000
-	}
-	if c.Ports.Woodpecker == 0 {
-		c.Ports.Woodpecker = 8000
-	}
-	if c.Ports.Grafana == 0 {
-		c.Ports.Grafana = 3001
-	}
 }
 
 // Validate checks required fields, allowed enum values, and non-overlapping endpoints.
@@ -260,15 +210,10 @@ func (c Config) Validate() error {
 	default:
 		return fmt.Errorf("unsupported dns.provider %q (allowed: cloudflare, hostinger, manual)", c.DNS.Provider)
 	}
-	switch strings.ToLower(strings.TrimSpace(c.Forge.Provider)) {
-	case "forgejo", "github":
-	default:
-		return fmt.Errorf("unsupported forge.provider %q (allowed: forgejo, github)", c.Forge.Provider)
-	}
 	if c.SSH.Port < 1 || c.SSH.Port > 65535 {
 		return fmt.Errorf("invalid ssh.port %d", c.SSH.Port)
 	}
-	for label, host := range map[string]HostConfig{"hub": c.Hub, "spoke": c.Spoke} {
+	for label, host := range map[string]HostConfig{"bright": c.Bright, "handover": c.Handover} {
 		if host.UseTailnet {
 			ip, err := netip.ParseAddr(host.TailscaleIP)
 			if err != nil || !netip.MustParsePrefix("100.64.0.0/10").Contains(ip) {
@@ -285,8 +230,8 @@ func (c Config) Validate() error {
 			return fmt.Errorf("%s.ssh_user is required", label)
 		}
 	}
-	if c.Hub.Host != "" && c.Spoke.Host != "" && strings.EqualFold(strings.TrimSpace(c.Hub.Host), strings.TrimSpace(c.Spoke.Host)) {
-		return errors.New("hub.host and spoke.host must refer to distinct nodes")
+	if c.Bright.Host != "" && c.Handover.Host != "" && strings.EqualFold(strings.TrimSpace(c.Bright.Host), strings.TrimSpace(c.Handover.Host)) {
+		return errors.New("bright.host and handover.host must refer to distinct nodes")
 	}
 	return nil
 }
@@ -298,12 +243,36 @@ func Load(path string) (Config, error) {
 	if err != nil {
 		return Config{}, fmt.Errorf("read config %s: %w", resolved, err)
 	}
-	var cfg Config
+	// Accept the retired sections and the former node names from existing schema v3 files while still rejecting unknown
+	// keys. The current name wins when a file has both.
+	var file struct {
+		Config `yaml:",inline"`
+		Forge  yaml.Node `yaml:"forge"`
+		Ports  yaml.Node `yaml:"ports"`
+		// Former names: the bright node was "hub"; the handover node was "products", and "spoke" before that.
+		Hub      *HostConfig `yaml:"hub"`
+		Products *HostConfig `yaml:"products"`
+		Spoke    *HostConfig `yaml:"spoke"`
+	}
 	dec := yaml.NewDecoder(bytes.NewReader(raw))
 	dec.KnownFields(true)
-	if err := dec.Decode(&cfg); err != nil {
+	if err := dec.Decode(&file); err != nil {
 		return Config{}, fmt.Errorf("parse config %s: %w", resolved, err)
 	}
+	cfg := file.Config
+	former := func(current *HostConfig, old ...*HostConfig) {
+		for _, host := range old {
+			if host != nil && *current == (HostConfig{}) {
+				*current = *host
+			}
+		}
+	}
+	former(&cfg.Bright, file.Hub)
+	former(&cfg.Handover, file.Products, file.Spoke)
+	p := &cfg.Provider
+	p.BrightVPSID = cmp.Or(p.BrightVPSID, p.LegacyHubVPSID)
+	p.HandoverVPSID = cmp.Or(p.HandoverVPSID, p.LegacyProductsVPSID, p.LegacySpokeVPSID)
+	p.LegacyHubVPSID, p.LegacyProductsVPSID, p.LegacySpokeVPSID = "", "", ""
 	cfg.applyDefaults()
 	if err := cfg.Validate(); err != nil {
 		return Config{}, fmt.Errorf("validate config %s: %w", resolved, err)

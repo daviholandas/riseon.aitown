@@ -1,0 +1,30 @@
+# Copy outside the repository and fill in. Never commit real addresses.
+# First run: connect as root to the public address of the fresh install.
+# Every later run: -e ansible_host=<tailnet name or address> -e ansible_user=ops
+all:
+  children:
+    handover:
+      hosts:
+        handover-node:
+          ansible_host: 192.0.2.10
+          ansible_user: root
+          bright_tailnet_ip: ""   # factory node on the tailnet (metrics ingest)
+          headscale_url: https://headscale.example.com
+          deploy_repo_url: https://github.com/example-org/deploy.git
+          # What the deploy repository may do on this node; it cannot change these.
+          deployer_third_party: ["docker.io/library/"]   # images accepted by digest only
+          deployer_own_images: [ghcr.io/example-org/]   # our images: signed with one of the keys below
+          # cosign PUBLIC keys by name (the private key never comes here). Two entries while rotating. With none, every
+          # own image is refused.
+          deployer_cosign_keys: {}
+          #   "2027": |
+          #     -----BEGIN PUBLIC KEY-----
+          #     ...
+          #     -----END PUBLIC KEY-----
+          deployer_apps:                                 # loopback ports each <environment>/<app> may publish
+            production/hello: {Ports: [18080]}
+            staging/hello: {Ports: [18081]}
+          # deployer_overrides: {StabilitySeconds: 120, MaxAttempts: 8, MaxRemovals: 2}
+          handover_sites:
+            - {host: hello.example.com, port: 18080, public: true}
+            - {host: hello-staging.internal.example.com, port: 18081, public: false}

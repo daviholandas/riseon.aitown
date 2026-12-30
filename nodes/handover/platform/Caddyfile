@@ -1,0 +1,8 @@
+{
+	admin off
+	# Port 80 is never opened: certificates use TLS-ALPN-01 on 443 and there is no HTTP redirect listener.
+	auto_https disable_redirects
+}
+
+# One file per site, rendered by Ansible from `handover_sites`.
+import /etc/caddy/sites/*.caddy

@@ -1,0 +1,19 @@
+# {{ ansible_managed }}
+{{ item.host }} {
+{% if item.public %}
+	bind {{ ansible_facts['default_ipv4']['address'] }}
+	tls {
+		issuer acme {
+			disable_http_challenge
+		}
+	}
+{% else %}
+	# Tailnet only; publicly trusted certificate through DNS-01.
+	bind {{ tailnet_ip }}
+	tls {
+		dns cloudflare {file./run/secrets/cloudflare_token}
+		resolvers 1.1.1.1 9.9.9.9
+	}
+{% endif %}
+	reverse_proxy 127.0.0.1:{{ item.port }}
+}

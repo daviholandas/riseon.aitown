@@ -2,6 +2,8 @@
 
 # ADR-0010: Gateway de Credenciais e Bloqueio de Egress do Hermes
 
+> **Nota (V2):** os nós agora se chamam `bright` (VPS 1, antes "Hub") e `handover` (VPS 2, antes "Spoke" ou "nó de produtos"). Este registro mantém os nomes da época.
+
 - **Status:** Aceito
 - **Escopo:** `cmd/credential-gateway`, `internal/credgateway`, `hub/credential-gateway/routes.yaml`, `hub/hermes/egress-allowlist.yaml`, `hub/compose.yaml` (`hermes`, `hermes-bootstrap`, `credential-gateway`, `hermes-egress-proxy`, `hermes-net`), `internal/secrets/{secrets.go,gateway.go}`, `internal/security/hubchecks.go` (`sec-hub-hermes-credential-boundary`), `hub/images/hermes/lock.sh`
 

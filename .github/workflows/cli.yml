@@ -20,13 +20,15 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-go-mise
+        with:
+          sops-test-tools: "true"
       - name: Vet and race tests
         env:
           CGO_ENABLED: "1"
         run: |
           go vet ./...
           go test -race -count=1 ./...
-      - name: Build CLI, sandbox-broker and sandbox-egress-proxy matrix
+      - name: Build CLI, broker, egress proxy and credential gateway matrix
         run: |
           mkdir -p dist
           build() { # build <goos> <goarch> <name> <package> <ext>
@@ -41,9 +43,6 @@ jobs:
             if [ "$goos" = "linux" ]; then
               build "$goos" "$goarch" sandbox-broker sandbox-broker ""
               build "$goos" "$goarch" sandbox-egress-proxy sandbox-egress-proxy ""
+              build "$goos" "$goarch" credential-gateway credential-gateway ""
             fi
           done
-      - name: Run static security audit
-        run: |
-          go build -o bin/aitown ./cmd/aitown
-          ./bin/aitown security audit --static --repo . --json

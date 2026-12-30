@@ -1,0 +1,13 @@
+[Unit]
+Description=AI Town Bright backup (consistent SQLite snapshots, restic offsite)
+Wants=network-online.target
+After=network-online.target docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+Environment=BRIGHT_STACK_DIR={{ bright_stack_dir | default('/opt/aitown/nodes/bright') }}
+ExecStart=/usr/local/sbin/aitown-bright-backup
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=4h

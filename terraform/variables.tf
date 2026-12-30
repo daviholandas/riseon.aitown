@@ -23,7 +23,7 @@ variable "cloudflare_zone_id" {
 }
 
 variable "public_ingress_mode" {
-  description = "Spoke public <app>.<domain> ingress mode: tunnel (Cloudflare Tunnel, zero open ports) or direct (443/tcp direct)"
+  description = "Handover public <app>.<domain> ingress mode: tunnel (Cloudflare Tunnel, zero open ports) or direct (443/tcp direct)"
   type        = string
   default     = "tunnel"
 
@@ -48,38 +48,38 @@ variable "public_app_subdomains" {
     condition = alltrue([
       for s in var.public_app_subdomains :
       can(regex("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$", s)) &&
-      !contains(["headscale", "internal", "hub", "spoke"], s)
+      !contains(["headscale", "internal", "bright", "handover", "hub", "spoke"], s)
     ])
-    error_message = "Each public_app_subdomains entry must be a valid 1st-level DNS label and must not use reserved names (headscale, internal, hub, spoke)."
+    error_message = "Each public_app_subdomains entry must be a valid 1st-level DNS label and must not use reserved names (headscale, internal, bright, handover, hub, spoke)."
   }
 }
 
 variable "expose_node_dns_records" {
-  description = "Optional bootstrap-only toggle to publish hub.<domain> and spoke.<domain> A/AAAA records publicly"
+  description = "Optional bootstrap-only toggle to publish bright.<domain> and handover.<domain> A/AAAA records publicly"
   type        = bool
   default     = false
 }
 
-variable "hub_ipv4" {
-  description = "Public IPv4 address of the Hub VPS (used when enable_hostinger = false)"
+variable "bright_ipv4" {
+  description = "Public IPv4 address of the Bright VPS (used when enable_hostinger = false)"
   type        = string
   default     = ""
 }
 
-variable "hub_ipv6" {
-  description = "Optional public IPv6 address of the Hub VPS"
+variable "bright_ipv6" {
+  description = "Optional public IPv6 address of the Bright VPS"
   type        = string
   default     = ""
 }
 
-variable "spoke_ipv4" {
-  description = "Public IPv4 address of the Spoke VPS (used when enable_hostinger = false)"
+variable "handover_ipv4" {
+  description = "Public IPv4 address of the Handover VPS (used when enable_hostinger = false)"
   type        = string
   default     = ""
 }
 
-variable "spoke_ipv6" {
-  description = "Optional public IPv6 address of the Spoke VPS"
+variable "handover_ipv6" {
+  description = "Optional public IPv6 address of the Handover VPS"
   type        = string
   default     = ""
 }
@@ -117,7 +117,7 @@ variable "admin_uid" {
 }
 
 variable "hostinger_nodes" {
-  description = "Optional map of Hostinger VPS definitions keyed by role (hub, spoke)"
+  description = "Optional map of Hostinger VPS definitions keyed by role (bright, handover)"
   type = map(object({
     plan           = string
     data_center_id = number
@@ -125,17 +125,41 @@ variable "hostinger_nodes" {
     hostname       = string
   }))
   default = {
-    hub = {
+    bright = {
       plan           = "KVM 2"
       data_center_id = 24
       template_id    = 1214
-      hostname       = "aitown-hub"
+      hostname       = "aitown-bright"
     }
-    spoke = {
+    handover = {
       plan           = "KVM 4"
       data_center_id = 24
       template_id    = 1214
-      hostname       = "aitown-spoke"
+      hostname       = "aitown-handover"
     }
   }
+}
+
+variable "hub_ipv4" {
+  description = "Deprecated: former name of bright_ipv4"
+  type        = string
+  default     = ""
+}
+
+variable "hub_ipv6" {
+  description = "Deprecated: former name of bright_ipv6"
+  type        = string
+  default     = ""
+}
+
+variable "spoke_ipv4" {
+  description = "Deprecated: former name of handover_ipv4"
+  type        = string
+  default     = ""
+}
+
+variable "spoke_ipv6" {
+  description = "Deprecated: former name of handover_ipv6"
+  type        = string
+  default     = ""
 }

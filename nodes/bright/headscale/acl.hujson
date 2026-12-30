@@ -1,0 +1,32 @@
+// Zero-Trust Tailnet ACL policy: factory node (bright) and handover node.
+// Enforced by Headscale container at /etc/headscale/acl.hujson.
+{
+  "tagOwners": {
+    "tag:workstation": ["aitown@"],
+    "tag:bright": ["aitown@"],
+    "tag:handover": ["aitown@"]
+  },
+
+  "acls": [
+    // Operator workstation -> Bright internal management (SSH + Caddy HTTPS)
+    {
+      "action": "accept",
+      "src": ["tag:workstation"],
+      "dst": ["tag:bright:22,443"]
+    },
+
+    // Operator workstation -> handover node (SSH and private sites)
+    {
+      "action": "accept",
+      "src": ["tag:workstation"],
+      "dst": ["tag:handover:22,443"]
+    },
+
+    // Handover node -> metrics ingest on the bright (vmauth, write path only, bearer token). Nothing else.
+    {
+      "action": "accept",
+      "src": ["tag:handover"],
+      "dst": ["tag:bright:8428"]
+    }
+  ]
+}

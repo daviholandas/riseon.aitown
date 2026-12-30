@@ -1,0 +1,19 @@
+# Declarative multi-stack toolchains for Bright gVisor worker sandboxes.
+# Installed into the persistent `/toolchains` volume via `make bright-toolchains-sync`.
+
+[tools]
+# Keep go/python in step with the repo .mise.toml (Go 1.27.5 fixes GO-2026-6859; Python 3.14 is the
+# interpreter line the factory/Hermes supports, see the comment in .mise.toml).
+go = "1.27.5"
+# Node.js ships the default line plus the Node 22 LTS line. Workers mount /toolchains read-only and the sandbox egress
+# allowlist has no toolchain download host, so a contract that requires `toolchain:node@22` is only satisfiable when the
+# image pre-provisions it; a project mise.toml under /workspaces selects the second entry without installing anything.
+node = ["26.15.1", "22.24.0"]
+pnpm = "12.31.0"
+bun = "1.5.0"
+python = "3.14.11"
+uv = "0.14.0"
+rust = "1.101.0"
+# Keep .NET 10 available for existing global.json pins; default to the stable .NET 11 SDK.
+dotnet = ["11.0.101", "10.0.405"]
+java = "temurin-25.0.5.1+2.0.LTS"

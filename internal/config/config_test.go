@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -33,15 +34,13 @@ func TestSaveLoadAndStrictValidation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load failed: %v", err)
 	}
-	if loaded.Domain != "example.com" || loaded.Forge.Provider != "forgejo" {
+	if loaded.Domain != "example.com" {
 		t.Fatalf("unexpected loaded config: %+v", loaded)
 	}
-	if loaded.Ports.Woodpecker != 8000 || loaded.Ports.HermesDashboard != 9119 {
-		t.Fatalf("unexpected default ports: %+v", loaded.Ports)
-	}
+
 }
 
-func TestLoadRejectsUnknownFieldsAndDuplicateHubSpokeHosts(t *testing.T) {
+func TestLoadRejectsUnknownFieldsAndDuplicateBrightHandoverHosts(t *testing.T) {
 	tmp := t.TempDir()
 	unknownPath := filepath.Join(tmp, "unknown.yaml")
 	if err := os.WriteFile(unknownPath, []byte("version: 3\ndomain: example.com\nextra_field: bad\n"), 0o600); err != nil {
@@ -52,16 +51,11 @@ func TestLoadRejectsUnknownFieldsAndDuplicateHubSpokeHosts(t *testing.T) {
 	}
 
 	dupCfg := ExampleConfig()
-	dupCfg.Spoke.Host = dupCfg.Hub.Host
+	dupCfg.Handover.Host = dupCfg.Bright.Host
 	if err := dupCfg.Validate(); err == nil {
-		t.Fatal("expected error when hub.host == spoke.host")
+		t.Fatal("expected error when bright.host == handover.host")
 	}
 
-	badForge := ExampleConfig()
-	badForge.Forge.Provider = "bitbucket"
-	if err := badForge.Validate(); err == nil {
-		t.Fatal("expected unsupported forge error")
-	}
 }
 
 func TestResolvePathUsesEnvOverride(t *testing.T) {
@@ -74,19 +68,58 @@ func TestResolvePathUsesEnvOverride(t *testing.T) {
 
 func TestPrivateSSHRoutePreservesDNSHost(t *testing.T) {
 	c := ExampleConfig()
-	host := c.Hub.Host
-	c.Hub.UseTailnet = true
+	host := c.Bright.Host
+	c.Bright.UseTailnet = true
 	for _, addr := range []string{"", "100.63.0.1", "100.128.0.1"} {
-		c.Hub.TailscaleIP = addr
+		c.Bright.TailscaleIP = addr
 		if c.Validate() == nil {
 			t.Errorf("accepted invalid Tailnet address %q", addr)
 		}
 	}
-	c.Hub.TailscaleIP = "100.64.0.1"
+	c.Bright.TailscaleIP = "100.64.0.1"
 	if err := c.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	if c.Hub.EffectiveHost() != c.Hub.TailscaleIP || c.Hub.Host != host || c.Spoke.EffectiveHost() != c.Spoke.Host {
-		t.Fatalf("unexpected SSH route %+v", c.Hub)
+	if c.Bright.EffectiveHost() != c.Bright.TailscaleIP || c.Bright.Host != host || c.Handover.EffectiveHost() != c.Handover.Host {
+		t.Fatalf("unexpected SSH route %+v", c.Bright)
+	}
+}
+
+func TestLoadAcceptsFormerNodeNames(t *testing.T) {
+	for name, raw := range map[string]string{
+		"hub and products": "provider:\n  name: generic\n  hub_vps_id: \"6\"\n  products_vps_id: \"7\"\n" +
+			"hub:\n  host: hub.example.com\nproducts:\n  host: node.example.com\n",
+		"hub and spoke": "provider:\n  name: generic\n  hub_vps_id: \"6\"\n  spoke_vps_id: \"7\"\n" +
+			"hub:\n  host: hub.example.com\nspoke:\n  host: node.example.com\n",
+		"current names win": "provider:\n  name: generic\n  hub_vps_id: \"1\"\n  bright_vps_id: \"6\"\n  handover_vps_id: \"7\"\n" +
+			"hub:\n  host: old.example.com\nbright:\n  host: hub.example.com\nhandover:\n  host: node.example.com\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			if err := os.WriteFile(path, []byte("version: 3\ndomain: example.com\n"+raw), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := Load(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.Bright.Host != "hub.example.com" || cfg.Handover.Host != "node.example.com" ||
+				cfg.Provider.BrightVPSID != "6" || cfg.Provider.HandoverVPSID != "7" {
+				t.Fatalf("former names ignored: %+v %+v %+v", cfg.Bright, cfg.Handover, cfg.Provider)
+			}
+			// Saving writes only the current names.
+			if err := Save(path, cfg); err != nil {
+				t.Fatal(err)
+			}
+			saved, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, old := range []string{"\nhub:", "\nproducts:", "\nspoke:", "hub_vps_id", "products_vps_id", "spoke_vps_id"} {
+				if strings.Contains("\n"+string(saved), old) {
+					t.Fatalf("saved file keeps %q:\n%s", old, saved)
+				}
+			}
+		})
 	}
 }

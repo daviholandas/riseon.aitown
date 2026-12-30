@@ -7,15 +7,13 @@ secrets/*.sops.yaml
 secrets/local/
 .sops.yaml
 !.sops.yaml.example
-hub/headscale/config.yaml
+nodes/bright/headscale/config.yaml
 *.agekey
 *age-*.key
 *.key
 *.pem
 auth.json
 *.auth
-kubeconfig*
-*.kubeconfig
 
 # Terraform local state and sensitive vars
 terraform/.terraform/
@@ -37,7 +35,6 @@ ansible/group_vars/all/vault.yml
 *.local.md
 logs/
 tmp/
-rendered-charts/
 security/sbom/
 security/*.json
 
@@ -59,4 +56,3 @@ __pycache__/
 # Compiled binaries
 /aitown
 bin/
-factory/evals/reports/

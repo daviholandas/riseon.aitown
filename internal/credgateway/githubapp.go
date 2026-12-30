@@ -31,7 +31,7 @@ const (
 	githubAPIVersion     = "2022-11-28"
 	githubMaxResponse    = 1 << 20
 	githubRequestTimeout = 20 * time.Second
-	// githubRefreshMargin is how long a cached token must still be valid to be handed to Forgejo: the clone it
+	// githubRefreshMargin is how long a cached token must still be valid to be handed to a worker: the repository operation it
 	// authorises runs after the token is injected, so a token about to expire is replaced first.
 	githubRefreshMargin    = 30 * time.Minute
 	githubMinTokenLifetime = 10 * time.Minute
@@ -53,7 +53,7 @@ const (
 )
 
 // mandatoryDenyRepos are infrastructure and governance repositories that never receive an installation token,
-// whatever the installation, the catalog or the caller say (lower-case repository names, any owner). It mirrors
+// whatever the installation or the caller says (lower-case repository names, any owner). It mirrors
 // the deny list of the toolbox GitHub App refresh helper so the two token sources stay aligned.
 var mandatoryDenyRepos = map[string]bool{
 	"riseon.aitown":                   true,
@@ -70,24 +70,7 @@ var (
 	githubIDRE = regexp.MustCompile(`^[1-9][0-9]{0,19}$`)
 )
 
-// GitHubApp names the environment variables of the GitHub App that mints the repository-scoped, read-only
-// installation tokens used to clone private repositories. There is no personal-access-token alternative, and the
-// set of importable repositories is the live repository membership of the installation (never configuration).
-type GitHubApp struct {
-	// AppIDEnv names the variable holding the numeric GitHub App id (the JWT `iss`).
-	AppIDEnv string `yaml:"app_id_env"`
-	// InstallationIDEnv names the variable holding the numeric installation id.
-	InstallationIDEnv string `yaml:"installation_id_env"`
-	// PrivateKeyEnv names the variable holding the App private key PEM, base64-encoded so it fits a dotenv line.
-	PrivateKeyEnv string `yaml:"private_key_env"`
-}
-
-func (a GitHubApp) envNames() []string {
-	return []string{a.AppIDEnv, a.InstallationIDEnv, a.PrivateKeyEnv}
-}
-
-// githubApp authorises imports against the live installation, mints, verifies and caches installation tokens and
-// serves the integration status/catalog. It is safe for concurrent use.
+// githubApp authorises a repository against the live installation, then mints, verifies and caches installation tokens. It is safe for concurrent use.
 type githubApp struct {
 	appID             string
 	installationID    string
@@ -98,21 +81,15 @@ type githubApp struct {
 
 	now     func() time.Time
 	apiBase string
-	client  *http.Client // attached by New (SSRF-checked dialer); nil until then
+	client  *http.Client // attached by the gateway with a public-only dialer
 
 	mu           sync.Mutex
-	slots        map[string]*tokenSlot // lower-case owner/repo -> contents:read token, only for authorised repositories
+	slots        map[string]*tokenSlot // lower-case owner/repo -> worker token, only for authorised repositories
 	backoffUntil time.Time
 	backoffErr   error
-
-	fetchMu sync.Mutex // serialises integration fetches
-	snapMu  sync.Mutex // guards the cached integration snapshot
-	snap    *IntegrationStatus
-	snapAt  time.Time
-	snapGen uint64 // bumped when authorization is removed so an in-flight fetch cannot store a stale snapshot
 }
 
-// tokenSlot caches the contents:read token of one repository. The slot lock is held while minting, so concurrent
+// tokenSlot caches the worker token of one repository. The slot lock is held while minting, so concurrent
 // requests for one repository share one mint.
 type tokenSlot struct {
 	mu      sync.Mutex
@@ -122,7 +99,7 @@ type tokenSlot struct {
 	dead    atomic.Bool // authorization was removed: nothing minted into this slot may be used
 }
 
-// authzError reports that GitHub no longer authorises the import (repository removed from the installation, owner
+// authzError reports that GitHub no longer authorises the repository (repository removed from the installation, owner
 // mismatch, installation suspended, ...). It is a denial, not an outage: callers get a 403 and cached tokens go.
 type authzError struct {
 	reason string
@@ -132,7 +109,7 @@ type authzError struct {
 func (e *authzError) Error() string { return e.reason }
 
 // githubTransportError is a failure to talk to GitHub at all (dial refused by the SSRF check, timeout, TLS, an
-// unreadable or oversized response): an outage as far as the integration status is concerned.
+// unreadable or oversized response): a transient upstream failure.
 type githubTransportError struct{ msg string }
 
 func (e *githubTransportError) Error() string { return e.msg }
@@ -193,8 +170,9 @@ func parseAppPrivateKey(raw string) (*rsa.PrivateKey, string, error) {
 	if len(der) > githubMaxPEMBytes {
 		return nil, "", fmt.Errorf("private key PEM is larger than %d bytes", githubMaxPEMBytes)
 	}
-	block, rest := pem.Decode(der)
-	if block == nil || len(bytes.TrimSpace(rest)) != 0 {
+	trimmed := bytes.TrimSpace(der)
+	block, rest := pem.Decode(trimmed)
+	if block == nil || !bytes.HasPrefix(trimmed, []byte("-----"+"BEGIN ")) || len(bytes.TrimSpace(rest)) != 0 {
 		return nil, "", errors.New("private key must hold exactly one PEM block")
 	}
 	if len(block.Headers) != 0 {
@@ -256,7 +234,7 @@ func (a *githubApp) signJWT(now time.Time) (string, error) {
 func (a *githubApp) scrub(s string, dynamic ...string) string {
 	secrets := append([]string{}, a.static...)
 	for _, d := range dynamic {
-		secrets = append(secrets, d)
+		secrets = append(secrets, d, "x-access-token:"+d)
 		secrets = append(secrets, strings.Split(d, ".")...) // JWT segments echoed on their own
 	}
 	for _, n := range redactionNeedles(secrets...) {
@@ -386,20 +364,35 @@ func (a *githubApp) installation(ctx context.Context) (*installationResponse, er
 	return &inst, nil
 }
 
-var githubOwnerRE = regexp.MustCompile(`^` + migrationOwnerRE + `$`)
+var (
+	githubOwnerRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,38}$`)
+	githubRepoRE  = regexp.MustCompile(`^[A-Za-z0-9._-]{1,100}$`)
+)
 
-// problem reports what makes the installation unusable for imports: "suspended" or "permissions_missing"
-// (including the unsupported all-repositories selection), with a fixed reason; empty when it is usable.
-func (i *installationResponse) problem() (status, reason string) {
-	switch {
-	case i.SuspendedAt != nil && strings.TrimSpace(*i.SuspendedAt) != "":
-		return statusSuspended, "GitHub App installation is suspended"
-	case i.RepositorySelection != "selected":
-		return statusPermissionsMissing, "GitHub App installation must be limited to selected repositories (all repositories is not allowed)"
-	case i.Permissions["contents"] != "read" && i.Permissions["contents"] != "write":
-		return statusPermissionsMissing, "GitHub App installation lacks the contents:read permission"
+// workerGitHubPermissions is the complete grant for push, PR creation and reading the source issue.
+func workerGitHubPermissions() map[string]string {
+	return map[string]string{"contents": "write", "pull_requests": "write", "issues": "read"}
+}
+
+// problem reports why the live installation cannot grant a worker token.
+func (i *installationResponse) problem() string {
+	if i.SuspendedAt != nil && strings.TrimSpace(*i.SuspendedAt) != "" {
+		return "GitHub App installation is suspended"
 	}
-	return "", ""
+	if i.RepositorySelection != "selected" {
+		return "GitHub App installation must be limited to selected repositories (all repositories is not allowed)"
+	}
+	for _, name := range []string{"workflows", "administration"} {
+		if level := i.Permissions[name]; level != "" && level != "none" {
+			return fmt.Sprintf("GitHub App installation grants prohibited %s permission", name)
+		}
+	}
+	for name, want := range workerGitHubPermissions() {
+		if level := i.Permissions[name]; level != want && !(want == "read" && level == "write") {
+			return fmt.Sprintf("GitHub App installation lacks the %s:%s permission", name, want)
+		}
+	}
+	return ""
 }
 
 // installationTokenResponse is the part of `POST /app/installations/{id}/access_tokens` the gateway relies on.
@@ -417,7 +410,7 @@ type installationTokenResponse struct {
 
 // tokenRequest is the body of the token request. Exactly one of Repositories / RepositoryIDs scopes it to one
 // repository (IDs when the repository was already resolved, so a rename or re-creation cannot move the scope);
-// neither means every repository the installation selected (catalog discovery, metadata only).
+// both authorization and worker mint requests specify a repository.
 type tokenRequest struct {
 	Repositories  []string          `json:"repositories,omitempty"`
 	RepositoryIDs []int64           `json:"repository_ids,omitempty"`
@@ -436,24 +429,29 @@ func validTokenValue(s string) bool {
 	return true
 }
 
-// verifyTokenPermissions checks the permissions GitHub granted: the wanted one exactly, and nothing beyond it
+// verifyTokenPermissions checks the permissions GitHub granted: the wanted one exactly, and nothing beyond the request
 // (metadata:read is implicit on every installation token and always allowed).
-func verifyTokenPermissions(got map[string]string, want string) error {
-	if got[want] != "read" {
-		return fmt.Errorf("GitHub returned a token without %s:read", want)
+func verifyTokenPermissions(got, want map[string]string) error {
+	for name, level := range want {
+		if got[name] != level {
+			return fmt.Errorf("GitHub returned a token without %s:%s", name, level)
+		}
 	}
 	for name, level := range got {
-		if level != "read" || (name != want && name != "metadata") {
-			return fmt.Errorf("GitHub returned a token with permissions beyond %s:read", want)
+		if name == "metadata" && level == "read" {
+			continue
+		}
+		if want[name] != level || level == "" {
+			return errors.New("GitHub returned a token with permissions beyond the request")
 		}
 	}
 	return nil
 }
 
 // verifyScopedToken checks a minted token against what was asked for: exactly one repository (the requested one,
-// bound by id when it is known), only the wanted read permission, and a plausible expiry. It never trusts the
+// bound by id when it is known), exactly the requested permissions, and a plausible expiry. It never trusts the
 // request. It returns the id of the repository the token is scoped to.
-func verifyScopedToken(resp *installationTokenResponse, owner, repo string, wantID int64, permission string, now time.Time) (int64, time.Time, error) {
+func verifyScopedToken(resp *installationTokenResponse, owner, repo string, wantID int64, permissions map[string]string, now time.Time) (int64, time.Time, error) {
 	if !validTokenValue(resp.Token) {
 		return 0, time.Time{}, errors.New("GitHub returned a missing or malformed token")
 	}
@@ -471,7 +469,7 @@ func verifyScopedToken(resp *installationTokenResponse, owner, repo string, want
 	if isDeniedRepo(got.Name) {
 		return 0, time.Time{}, errors.New("GitHub returned a token for a repository on the mandatory infrastructure denylist")
 	}
-	if err := verifyTokenPermissions(resp.Permissions, permission); err != nil {
+	if err := verifyTokenPermissions(resp.Permissions, permissions); err != nil {
 		return 0, time.Time{}, err
 	}
 	expires, err := verifyExpiry(resp.ExpiresAt, now)
@@ -506,7 +504,7 @@ func (a *githubApp) mintToken(ctx context.Context, req tokenRequest, maxResp int
 	return &out, nil
 }
 
-// authorize is the live authorization of one import: the installation is read now, and a repository-scoped,
+// authorize is the live authorization of one repository: the installation is read now, and a repository-scoped,
 // metadata-only token is minted now (then revoked) so GitHub itself answers whether the repository is currently
 // part of the installation. It returns the repository id. A cached token never substitutes for this check.
 func (a *githubApp) authorize(ctx context.Context, owner, repo string) (int64, error) {
@@ -514,7 +512,7 @@ func (a *githubApp) authorize(ctx context.Context, owner, repo string) (int64, e
 	if err != nil {
 		return 0, err
 	}
-	if _, reason := inst.problem(); reason != "" {
+	if reason := inst.problem(); reason != "" {
 		return 0, &authzError{reason: reason, global: true}
 	}
 	if !strings.EqualFold(inst.Account.Login, owner) {
@@ -529,19 +527,23 @@ func (a *githubApp) authorize(ctx context.Context, owner, repo string) (int64, e
 		return 0, err
 	}
 	defer a.revoke(ctx, resp.Token) // the discovery token is single use
-	id, _, verr := verifyScopedToken(resp, owner, repo, 0, "metadata", a.now())
+	id, _, verr := verifyScopedToken(resp, owner, repo, 0, map[string]string{"metadata": "read"}, a.now())
 	if verr != nil {
 		return 0, errors.New(a.scrub(verr.Error(), resp.Token))
 	}
 	return id, nil
 }
 
-// token returns an installation token scoped to exactly owner/repo (by repository id) with contents:read. The
-// import is authorised live first, on every call: a repository removed from the installation, an owner mismatch,
+// token returns an installation token scoped to exactly owner/repo (by repository id) with the worker permissions.
+// Authorization is checked live on every call. A repository removed from the installation, an owner mismatch,
 // a suspended installation or an all-repositories installation fails closed here, before any token is handed out,
 // and the cached token of a repository whose authorization is gone is revoked and dropped. minted reports whether
 // the contents token was minted by this call.
 func (a *githubApp) token(ctx context.Context, owner, repo string) (tok string, minted bool, err error) {
+	if !githubOwnerRE.MatchString(owner) || !githubRepoRE.MatchString(repo) ||
+		repo == "." || repo == ".." || strings.HasSuffix(strings.ToLower(repo), ".git") {
+		return "", false, &authzError{reason: "invalid GitHub repository owner or name"}
+	}
 	if isDeniedRepo(repo) {
 		return "", false, &authzError{reason: "repository is on the mandatory infrastructure denylist"}
 	}
@@ -579,8 +581,9 @@ func (a *githubApp) token(ctx context.Context, owner, repo string) (tok string, 
 	if slot.token != "" && slot.expires.Sub(a.now()) > githubRefreshMargin {
 		return slot.token, false, nil
 	}
-	slot.token, slot.expires = "", time.Time{} // an expiring token is replaced, not revoked: a clone may still use it
-	resp, err := a.mintToken(ctx, tokenRequest{RepositoryIDs: []int64{id}, Permissions: map[string]string{"contents": "read"}}, githubMaxResponse)
+	slot.token, slot.expires = "", time.Time{} // an expiring token is replaced, not revoked: a worker may still use it
+	permissions := workerGitHubPermissions()
+	resp, err := a.mintToken(ctx, tokenRequest{RepositoryIDs: []int64{id}, Permissions: permissions}, githubMaxResponse)
 	if err != nil {
 		var he *githubHTTPError
 		if errors.As(err, &he) && he.status == http.StatusUnprocessableEntity {
@@ -589,7 +592,7 @@ func (a *githubApp) token(ctx context.Context, owner, repo string) (tok string, 
 		a.recordFailure(ctx, slug, err)
 		return "", true, err
 	}
-	_, expires, verr := verifyScopedToken(resp, owner, repo, id, "contents", a.now())
+	_, expires, verr := verifyScopedToken(resp, owner, repo, id, permissions, a.now())
 	if verr != nil {
 		a.revoke(ctx, resp.Token) // never leave a token we refuse to use alive
 		verr = errors.New(a.scrub(verr.Error(), resp.Token))
@@ -614,8 +617,7 @@ func (a *githubApp) backoffError() error {
 	return nil
 }
 
-// recordFailure reacts to a failed authorization or mint: a denial invalidates the cached token (and the cached
-// status) so nothing stale keeps allowing the import; an outage backs every request off for a moment so a looping
+// recordFailure reacts to a failed authorization or mint: a denial invalidates the cached token; an outage backs every request off for a moment so a looping
 // caller cannot hammer GitHub.
 func (a *githubApp) recordFailure(ctx context.Context, slug string, err error) {
 	var az *authzError
@@ -625,7 +627,6 @@ func (a *githubApp) recordFailure(ctx context.Context, slug string, err error) {
 		} else {
 			a.dropToken(ctx, slug)
 		}
-		a.dropSnapshot()
 		return
 	}
 	if ctx.Err() != nil {

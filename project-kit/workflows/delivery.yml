@@ -1,0 +1,173 @@
+name: delivery
+on:
+  workflow_call:
+    inputs:
+      delivery:
+        description: Validated output from verify.yml for this revision
+        required: true
+        type: string
+      images:
+        description: Validated JSON image matrix from verify.yml for this revision
+        required: true
+        type: string
+      runner:
+        description: GitHub-hosted runner label for bundle
+        type: string
+        default: ubuntu-latest
+    outputs:
+      image:
+        description: GHCR image reference when compose delivers a single image
+        value: ${{ jobs.collect.outputs.image }}
+      images:
+        description: JSON object mapping image names to GHCR references by digest
+        value: ${{ jobs.collect.outputs.images }}
+
+permissions:
+  contents: read
+
+jobs:
+  compose:
+    if: inputs.delivery == 'compose' && github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      max-parallel: 3
+      matrix:
+        include: ${{ fromJSON(inputs.images) }}
+    permissions:
+      contents: read
+      packages: write
+    env:
+      TRIVY_IMAGE: aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ./${{ matrix.context }}
+          file: ./${{ matrix.dockerfile }}
+          load: true
+          push: false
+          provenance: false
+          tags: local/app:ci
+      - name: Scan image and build SBOM
+        shell: bash
+        run: |
+          docker save local/app:ci -o "$RUNNER_TEMP/image.tar"
+          docker run --rm -v "$RUNNER_TEMP:/work" "$TRIVY_IMAGE" image --input /work/image.tar \
+            --scanners vuln,secret --severity HIGH,CRITICAL --exit-code 1 --no-progress
+          docker run --rm -v "$RUNNER_TEMP:/work" "$TRIVY_IMAGE" image --input /work/image.tar \
+            --format cyclonedx --output /work/sbom.cdx.json
+      - name: Publish image by digest
+        shell: bash
+        env:
+          REGISTRY_TOKEN: ${{ github.token }}
+          REPOSITORY_SUFFIX: ${{ matrix.repository_suffix }}
+          IMAGE_NAME: ${{ matrix.name }}
+        run: |
+          export DOCKER_CONFIG
+          DOCKER_CONFIG="$(mktemp -d)"
+          trap 'rm -rf "$DOCKER_CONFIG"' EXIT
+          repo="ghcr.io/${GITHUB_REPOSITORY,,}$REPOSITORY_SUFFIX"
+          tag="$repo:$GITHUB_SHA"
+          printf '%s\n' "$REGISTRY_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          unset REGISTRY_TOKEN
+          docker tag local/app:ci "$tag"
+          docker push "$tag" | tee "$RUNNER_TEMP/docker-push.log"
+          digest="$(sed -nE 's/^.*digest: (sha256:[0-9a-f]{64}) size: [0-9]+$/\1/p' "$RUNNER_TEMP/docker-push.log")"
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          image="$repo@$digest"
+          printf '%s\n' "$image" > "$RUNNER_TEMP/factory-image-$IMAGE_NAME.txt"
+          printf 'Published %s\n' "$image" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: factory-image-${{ matrix.name }}
+          path: ${{ runner.temp }}/factory-image-${{ matrix.name }}.txt
+          if-no-files-found: error
+          overwrite: true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: factory-sbom-${{ matrix.name }}
+          path: ${{ runner.temp }}/sbom.cdx.json
+          if-no-files-found: error
+          overwrite: true
+
+  collect:
+    needs: compose
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      image: ${{ steps.collect.outputs.image }}
+      images: ${{ steps.collect.outputs.images }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: factory-image-*
+          path: ${{ runner.temp }}/factory-image-digests
+      - id: collect
+        uses: $/delivery
+        with:
+          images: ${{ inputs.images }}
+          artifacts: ${{ runner.temp }}/factory-image-digests
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: factory-images
+          path: ${{ runner.temp }}/images.json
+          if-no-files-found: error
+          overwrite: true
+      - name: Record delivery receipt
+        shell: bash
+        run: printf 'FACTORY_DELIVERY_RECEIPT_V1=%s\n' "$(jq -c . "$RUNNER_TEMP/images.json")"
+
+  bundle:
+    if: github.event_name == 'push' && ((inputs.delivery == 'package' && github.ref == 'refs/heads/main') || ((inputs.delivery == 'package' || inputs.delivery == 'release') && startsWith(github.ref, 'refs/tags/v')))
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 30
+    env:
+      MISE_OVERRIDE_CONFIG_FILENAMES: mise.toml
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@a5ec3d509d64a7ab52a24d42140b1d69468bb72d # v5.7.1
+        with:
+          version: "2026.12.19"
+          cache: false
+      - name: Build and check bundle
+        shell: bash
+        run: |
+          rm -rf dist
+          mise run bundle
+          [[ -d dist && ! -L dist ]]
+          shopt -s nullglob dotglob
+          files=(dist/*)
+          [[ "${#files[@]}" -gt 0 ]]
+          for file in "${files[@]}"; do
+            [[ -f "$file" && ! -L "$file" && "${file#dist/}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || exit 1
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: factory-bundle
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    if: inputs.delivery == 'release' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: bundle
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: factory-bundle
+          path: dist
+      - name: Publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes dist/*

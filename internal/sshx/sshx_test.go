@@ -24,7 +24,7 @@ func TestClientUsesStrictHostKeyCheckingAndRoutesTargets(t *testing.T) {
 		return "ok\n", "", nil
 	}
 
-	out, err := client.Run(context.Background(), TargetSpoke, "uname -a")
+	out, err := client.Run(context.Background(), TargetHandover, "uname -a")
 	if err != nil {
 		t.Fatalf("Run failed: %v", err)
 	}
@@ -35,8 +35,8 @@ func TestClientUsesStrictHostKeyCheckingAndRoutesTargets(t *testing.T) {
 	if !strings.Contains(joined, "StrictHostKeyChecking=yes") {
 		t.Fatalf("missing StrictHostKeyChecking=yes in args: %v", captured)
 	}
-	if !strings.Contains(joined, "ops@spoke.internal.example.com") {
-		t.Fatalf("expected spoke endpoint in args: %v", captured)
+	if !strings.Contains(joined, "ops@handover.internal.example.com") {
+		t.Fatalf("expected handover endpoint in args: %v", captured)
 	}
 }
 
@@ -50,21 +50,21 @@ func TestVerifyAndTrustHostKeyFailClosedOnMismatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	fp := ssh.FingerprintSHA256(sshPub)
-	keyLine := "hub.example.com " + strings.TrimSpace(string(ssh.MarshalAuthorizedKey(sshPub))) + "\n"
+	keyLine := "bright.example.com " + strings.TrimSpace(string(ssh.MarshalAuthorizedKey(sshPub))) + "\n"
 
 	knownHosts := filepath.Join(t.TempDir(), "known_hosts")
 	runner := func(_ context.Context, _ string, _ []string, _ io.Reader) (string, string, error) {
 		return keyLine, "", nil
 	}
 
-	if err := VerifyAndTrustHostKey(context.Background(), "hub.example.com", 22, "SHA256:WrongFingerprint123456789", knownHosts, runner); err == nil {
+	if err := VerifyAndTrustHostKey(context.Background(), "bright.example.com", 22, "SHA256:WrongFingerprint123456789", knownHosts, runner); err == nil {
 		t.Fatal("expected mismatch error, got nil")
 	}
 	if _, statErr := os.Stat(knownHosts); !os.IsNotExist(statErr) {
 		t.Fatal("known_hosts should not exist after mismatch")
 	}
 
-	if err := VerifyAndTrustHostKey(context.Background(), "hub.example.com", 22, fp, knownHosts, runner); err != nil {
+	if err := VerifyAndTrustHostKey(context.Background(), "bright.example.com", 22, fp, knownHosts, runner); err != nil {
 		t.Fatalf("VerifyAndTrustHostKey failed on valid fp: %v", err)
 	}
 	info, err := os.Stat(knownHosts)
@@ -78,7 +78,7 @@ func TestVerifyAndTrustHostKeyFailClosedOnMismatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(raw), "hub.example.com ssh-ed25519") {
+	if !strings.Contains(string(raw), "bright.example.com ssh-ed25519") {
 		t.Fatalf("unexpected known_hosts contents: %s", string(raw))
 	}
 }

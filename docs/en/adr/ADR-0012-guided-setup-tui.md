@@ -2,6 +2,8 @@
 
 # ADR-0012: Guided Setup TUI (`aitown configure`) and Generated Derived Config
 
+> **Note (V2):** the nodes are now named `bright` (VPS 1, formerly "Hub") and `handover` (VPS 2, formerly "Spoke" or "products node"). This record keeps the names of its time.
+
 - **Status:** Accepted
 - **Scope:** Operator first-run experience, Go dependency policy, generated configuration files
 - **Supersedes:** decision 2 of [ADR-0005](ADR-0005-absorbed-factory-governance.md) (only the dependency restriction, and only for `aitown configure`)

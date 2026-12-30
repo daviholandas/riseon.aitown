@@ -2,6 +2,8 @@
 
 # ADR-0002: Hub 100% Containerizado com Docker + gVisor & Komodo
 
+> **Nota (V2):** os nós agora se chamam `bright` (VPS 1, antes "Hub") e `handover` (VPS 2, antes "Spoke" ou "nó de produtos"). Este registro mantém os nomes da época.
+
 - **Status:** Aceito
 - **Escopo:** Runtime do Hub, orquestração de containers e sandboxing de agentes de IA
 

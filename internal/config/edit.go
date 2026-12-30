@@ -13,7 +13,7 @@ import (
 var DomainRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
 
 // ApplyDomain sets the base domain and every field that follows from it, so the operator names the domain once:
-// internal_domain (internal.<domain>), the Headscale URL and base domain, and the Forgejo URL.
+// internal_domain (internal.<domain>), the Headscale URL and base domain.
 func (c *Config) ApplyDomain(domain string) error {
 	domain = strings.ToLower(strings.TrimSpace(domain))
 	if !DomainRE.MatchString(domain) {
@@ -23,13 +23,10 @@ func (c *Config) ApplyDomain(domain string) error {
 	c.InternalDomain = "internal." + domain
 	c.Headscale.URL = "https://headscale." + domain
 	c.Headscale.BaseDomain = c.InternalDomain
-	if strings.EqualFold(c.Forge.Provider, "forgejo") {
-		c.Forge.URL = "https://forge." + c.InternalDomain
-	}
 	return nil
 }
 
-// Keys lists every settable key as a dotted YAML path (for example "hub.host"). `version` is not settable.
+// Keys lists every settable key as a dotted YAML path (for example "bright.host"). `version` is not settable.
 func Keys() []string {
 	var keys []string
 	collectKeys(reflect.TypeOf(Config{}), "", &keys)
@@ -92,7 +89,7 @@ func unknownKey(key string) error {
 	return fmt.Errorf("unknown or read-only key %q (valid keys: %s)", key, strings.Join(Keys(), ", "))
 }
 
-// Get returns the value at a dotted YAML path such as "hub.host".
+// Get returns the value at a dotted YAML path such as "bright.host".
 func (c Config) Get(key string) (string, error) {
 	f, err := field(reflect.ValueOf(&c).Elem(), key)
 	if err != nil {
@@ -102,7 +99,7 @@ func (c Config) Get(key string) (string, error) {
 }
 
 // Set assigns one value by dotted YAML path. It only edits the named key (set `domain` does not rewrite
-// `internal_domain`: use ApplyDomain, which `aitown configure` calls, for that); Save validates the result.
+// `internal_domain`: use ApplyDomain, which `aitown provision config set --derive` calls, for that); Save validates the result.
 func (c *Config) Set(key, value string) error {
 	f, err := field(reflect.ValueOf(c).Elem(), key)
 	if err != nil {

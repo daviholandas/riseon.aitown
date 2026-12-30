@@ -2,6 +2,8 @@
 
 # ADR-0003: Forgejo & Woodpecker CI On-Premise (Backend Kubernetes)
 
+> **Nota (V2):** os nós agora se chamam `bright` (VPS 1, antes "Hub") e `handover` (VPS 2, antes "Spoke" ou "nó de produtos"). Este registro mantém os nomes da época.
+
 - **Status:** Aceito
 - **Escopo:** Forja de código no Spoke, registry OCI e integração contínua
 

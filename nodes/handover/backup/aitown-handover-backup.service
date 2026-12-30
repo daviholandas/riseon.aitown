@@ -1,0 +1,10 @@
+[Unit]
+Description=Back up product volumes and database dumps with restic
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/aitown-handover-backup
+UMask=0077
+TimeoutStartSec=2h

@@ -1,8 +1,8 @@
 ---
-# Housekeeper omp overlay (ADR-0013). Uses the isolated Hub-hosted `aitown-hk` store
+# Housekeeper omp overlay (ADR-0013). Uses the isolated Bright-hosted `aitown-hk` store
 # (/var/lib/aitown-housekeeper/.omp/agent via `aitown housekeeper login`) with two providers
 # (`minimax-code` and `zai`), mutual cross-provider fallbacks, stateless execution, and
-# Hub-VPS hardening and resource limits for `aitown housekeeper shell`, `work`, and Telegram `/work`.
+# Bright-VPS hardening and resource limits for `aitown housekeeper shell`, `work`, and Telegram `/work`.
 modelRoles:
   default: minimax-code/MiniMax-M4:high
   plan: minimax-code/MiniMax-M4:high

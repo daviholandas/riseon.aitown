@@ -6,9 +6,10 @@
 useDefault = true
 
 [[allowlists]]
-description = "Fake sentinel-* values the Hub e2e test asserts never reach a sandbox; they are not credentials."
+description = "Fake sentinel-* values the Bright e2e test asserts never reach a sandbox; they are not credentials."
 condition = "AND"
-paths = ['''^tests/e2e/hub/test_provider_e2e\.py$''']
+# The path was tests/e2e/hub/ before the node rename; history keeps it.
+paths = ['''^tests/e2e/(bright|hub)/test_provider_e2e\.py$''']
 regexTarget = "secret"
 regexes = ['''^sentinel-[a-z]+(-[a-z]+)*-[0-9a-f]{4}$''']
 

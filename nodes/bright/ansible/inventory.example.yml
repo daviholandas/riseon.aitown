@@ -1,0 +1,23 @@
+# Copy outside the repository and fill in. Never commit real addresses.
+# First run: connect as root to the public address of the fresh install.
+# Every later run: -e ansible_host=<tailnet name or address> -e ansible_user=ops
+all:
+  children:
+    bright:
+      hosts:
+        bright-node:
+          ansible_host: 192.0.2.10
+          ansible_user: root
+          bright_public_ip: 192.0.2.10   # the public address itself; unchanged by later runs over the tailnet
+          domain: example.com            # Headscale answers on headscale.<domain>
+          internal_domain: internal.example.com
+          bright_tailnet_ip: 100.64.0.1  # what the handover node sends metrics to
+          handover_tailnet_ip: 100.64.0.2
+          # Records to keep from the old Headscale configuration (dns.extra_records) beyond bright, handover and hermes.
+          headscale_extra_records: []
+          #   - {name: app.internal.example.com, value: 100.64.0.2}
+          headscale_dropped_records: []  # old records that are dead, for example forge.internal.example.com
+          headscale_retired_nodes: [hub]
+          # Only needed while the node has no Headscale state (first run).
+          headscale_state_archive: ""    # /path/headscale-state.tar.gz with headscale-data/ and config/
+          headscale_state_sha256: ""

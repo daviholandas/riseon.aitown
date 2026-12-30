@@ -9,6 +9,11 @@ inputs:
     required: false
     default: "true"
 
+  sops-test-tools:
+    description: Install the pinned SOPS and age tools for the integration test.
+    required: false
+    default: "false"
+
 runs:
   using: composite
   steps:
@@ -27,3 +32,16 @@ runs:
       with:
         go-version: ${{ steps.goversion.outputs.version }}
         cache: ${{ inputs.cache }}
+
+    - name: Install SOPS and age-keygen for tests
+      if: inputs.sops-test-tools == 'true'
+      shell: bash
+      # GOBIN is a constant directory under RUNNER_TEMP, not attacker-controlled input.
+      run: | # zizmor: ignore[github-env]
+        set -euo pipefail
+        sops_version="$(sed -n 's/^sops = "\([0-9.]*\)".*/\1/p' .mise.toml)"
+        age_version="$(sed -n 's/^age = "\([0-9.]*\)".*/\1/p' .mise.toml)"
+        export GOBIN="${RUNNER_TEMP}/aitown-sops-test"
+        go install "github.com/getsops/sops/v3/cmd/sops@v${sops_version}"
+        go install "filippo.io/age/cmd/age-keygen@v${age_version}"
+        echo "${GOBIN}" >> "${GITHUB_PATH}"

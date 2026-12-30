@@ -2,6 +2,8 @@
 
 # ADR-0008: GitOps Least Privilege, Reconciled Security Policies, Control-Plane Default-Deny & Signed-Image Admission
 
+> **Note (V2):** the nodes are now named `bright` (VPS 1, formerly "Hub") and `handover` (VPS 2, formerly "Spoke" or "products node"). This record keeps the names of its time.
+
 - **Status:** Accepted
 - **Scope:** Spoke Argo CD (`spoke/clusters/main/**`), `spoke/policies/**`, `spoke/admission/**`, control-plane NetworkPolicies, Kyverno, `aitown setup` bootstrap order
 

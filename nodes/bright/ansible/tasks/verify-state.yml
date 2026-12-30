@@ -1,0 +1,90 @@
+---
+# Runs on the control machine. The archive holds private keys: it is unpacked in a 0700 directory and removed.
+- name: Require the Headscale archive and its checksum
+  ansible.builtin.assert:
+    that:
+      - (headscale_state_archive | default('')) | length > 0
+      - (headscale_state_sha256 | default('')) | length == 64
+    fail_msg: >-
+      This node has no Headscale state. Set headscale_state_archive and headscale_state_sha256 (or
+      headscale_allow_empty=true to start a new tailnet on purpose).
+  when: not (headscale_allow_empty | default(false) | bool)
+
+- name: Validate the archive
+  when: (headscale_state_archive | default('')) | length > 0
+  delegate_to: localhost
+  become: false
+  block:
+    - name: Checksum the archive
+      ansible.builtin.stat:
+        path: "{{ headscale_state_archive }}"
+        checksum_algorithm: sha256
+      register: state_archive
+
+    - name: Compare with the checksum taken when it was exported
+      ansible.builtin.assert:
+        that:
+          - state_archive.stat.exists
+          - state_archive.stat.checksum == headscale_state_sha256
+        fail_msg: "The Headscale archive is missing or is not the one that was exported."
+
+    - name: Create a private directory on the control machine
+      ansible.builtin.tempfile:
+        state: directory
+      register: state_check
+
+    - name: Unpack and inspect
+      block:
+        - name: Unpack the archive
+          ansible.builtin.command:
+            argv: [tar, -xf, "{{ headscale_state_archive }}", -C, "{{ state_check.path }}"]
+          changed_when: false
+
+        - name: Check the keys and the database
+          ansible.builtin.command:
+            argv:
+              - python3
+              - -I
+              - -c
+              - |
+                import os, sqlite3, sys
+                state = os.path.join(sys.argv[1], "headscale-data")
+                for name in ("noise_private.key", "derp_server_private.key", "db.sqlite"):
+                    assert os.path.getsize(os.path.join(state, name)) > 0, name
+                db = sqlite3.connect(os.path.join(state, "db.sqlite"))
+                assert db.execute("pragma integrity_check").fetchall() == [("ok",)], "integrity"
+                assert db.execute("select count(*) from nodes").fetchone()[0] > 0, "no nodes"
+              - "{{ state_check.path }}"
+          changed_when: false
+
+        - name: Read the configuration the archive ran with
+          ansible.builtin.set_fact:
+            old_headscale: "{{ lookup('ansible.builtin.file', state_check.path ~ '/config/config.yaml') | from_yaml }}"
+
+        - name: The new configuration must keep what the registered nodes depend on
+          ansible.builtin.assert:
+            that:
+              - old_headscale.server_url == 'https://headscale.' ~ domain
+              - old_headscale.noise.private_key_path == '/var/lib/headscale/noise_private.key'
+              - old_headscale.prefixes.v4 == '100.64.0.0/10'
+              - old_headscale.prefixes.v6 == 'fd7a:115c:a1e0::/48'
+              - old_headscale.dns.base_domain == 'aitown.internal'
+              - old_headscale.derp.server.region_id == 999
+            fail_msg: "The archived configuration differs from the template: review headscale/config.yaml.j2."
+
+        - name: No DNS record may disappear unnoticed
+          ansible.builtin.assert:
+            that: lost | length == 0
+            fail_msg: >-
+              Records in the old configuration and not in the new one: {{ lost | join(', ') }}. Add them to
+              headscale_extra_records, or to headscale_dropped_records if they are dead.
+          vars:
+            lost: >-
+              {{ (old_headscale.dns.extra_records | default([]) | map(attribute='name') | list)
+                 | difference(headscale_records | map(attribute='name') | list)
+                 | difference(headscale_dropped_records | default([])) }}
+      always:
+        - name: Remove the unpacked archive
+          ansible.builtin.file:
+            path: "{{ state_check.path }}"
+            state: absent

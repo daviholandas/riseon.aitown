@@ -4,18 +4,6 @@
     name: nftables
     state: present
 
-- name: Refuse legacy ssh_public_enabled override outside lockdown-ssh
-  ansible.builtin.assert:
-    that:
-      - ssh_public_enabled | default(true) | bool
-    fail_msg: "Close public SSH only through aitown security lockdown-ssh."
-
-- name: Validate optional hub_tailnet_ip is inside CGNAT 100.64.0.0/10
-  ansible.builtin.assert:
-    that:
-      - hub_tailnet_ip | default('') == '' or (hub_tailnet_ip is match('^100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\.(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])$'))
-    fail_msg: "hub_tailnet_ip must be empty or a valid 100.64.0.0/10 Tailnet IPv4 address."
-
 # The confirmed ruleset is the durable source of truth, even if the repo is re-synced.
 - name: Detect confirmed Tailnet-only policy in the boot ruleset
   ansible.builtin.command:
@@ -42,7 +30,7 @@
   changed_when: false
   failed_when: false
   when:
-    - aitown_ssh_locked or not (ssh_public_enabled | default(true) | bool)
+    - aitown_ssh_locked
     - not ansible_check_mode
 
 - name: Abort public SSH lockdown if Tailscale interface has no active Tailnet IPv4
@@ -53,7 +41,7 @@
       - (tailscale_ipv4_check.stdout | trim) is match('^100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.')
     fail_msg: "Refusing to close public port 22/tcp because tailscale0 does not have an active 100.64.0.0/10 Tailnet IPv4 address."
   when:
-    - aitown_ssh_locked or not (ssh_public_enabled | default(true) | bool)
+    - aitown_ssh_locked
     - not ansible_check_mode
 
 - name: Check for an active SSH lockdown verification window
@@ -69,18 +57,6 @@
     fail_msg: "Cannot reload nftables while /run/aitown-ssh-pending is active."
   when: not ansible_check_mode
 
-# The CLI approves this exact digest. Staging must never reload the live firewall.
-- name: Stage validated Tailnet-only rules for an independently approved SSH lockdown
-  ansible.builtin.template:
-    src: nftables.conf.j2
-    dest: /etc/aitown-nftables-tailnet.conf
-    owner: root
-    group: root
-    mode: "0644"
-    validate: "nft -c -f %s"
-  vars:
-    aitown_stage_lockdown: true
-
 - name: Render role-aware /etc/nftables.conf ({{ node_role }})
   ansible.builtin.template:
     src: nftables.conf.j2
@@ -91,8 +67,68 @@
     validate: "nft -c -f %s"
   notify: reload nftables
 
+# The distribution unit runs `nft flush ruleset` on stop, so a restart (a package upgrade does one) would also drop
+# Docker's tables and leave containers without networking. Stopping leaves the ruleset loaded (fail closed).
+- name: Ensure the nftables drop-in directory exists
+  ansible.builtin.file:
+    path: /etc/systemd/system/nftables.service.d
+    state: directory
+    mode: "0755"
+
+- name: Keep nftables from flushing other rulesets on stop
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/nftables.service.d/aitown.conf
+    content: |
+      [Service]
+      ExecStop=
+    mode: "0644"
+  register: aitown_nftables_dropin
+
+- name: Load the nftables drop-in
+  ansible.builtin.systemd:
+    daemon_reload: true
+  when: aitown_nftables_dropin is changed
+
 - name: Enable and start nftables service
   ansible.builtin.systemd:
     name: nftables
     enabled: true
     state: started
+
+# Hosts converged before the guard moved into the forward chain still carry the DOCKER-USER one.
+- name: Look for the retired DOCKER-USER guard
+  ansible.builtin.stat:
+    path: /usr/local/sbin/aitown-docker-user.sh
+  register: aitown_legacy_guard
+
+- name: Retire the DOCKER-USER guard
+  when: aitown_legacy_guard.stat.exists
+  block:
+    - name: Load the new forward chain before removing the old guard
+      ansible.builtin.systemd:
+        name: nftables
+        state: reloaded
+
+    - name: Stop and disable the guard unit
+      ansible.builtin.systemd:
+        name: aitown-docker-user
+        enabled: false
+        state: stopped
+      failed_when: false
+
+    - name: Empty the DOCKER-USER chains it filled
+      ansible.builtin.shell: |
+        for ipt in iptables ip6tables; do "$ipt" -F DOCKER-USER 2>/dev/null || true; done
+      changed_when: true
+
+    - name: Delete the guard files
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /usr/local/sbin/aitown-docker-user.sh
+        - /etc/systemd/system/aitown-docker-user.service
+
+    - name: Forget the guard unit
+      ansible.builtin.systemd:
+        daemon_reload: true

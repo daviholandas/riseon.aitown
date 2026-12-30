@@ -1,0 +1,5 @@
+[tools]
+node = "26.15.1"
+
+[tasks]
+verify = "node --test label.test.ts"

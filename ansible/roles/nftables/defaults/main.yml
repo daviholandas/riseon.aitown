@@ -1,0 +1,5 @@
+---
+# Fail closed: every node lists its own ingress. TCP 22 is not listed here; bootstrap SSH and the ssh_lockdown role own it.
+public_tcp_ports: []
+public_udp_ports: []
+tailnet_tcp_ports: [22, 443]

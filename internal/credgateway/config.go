@@ -1,5 +1,5 @@
-// Package credgateway implements the Hub credential gateway: a reverse proxy that holds the provider and
-// platform credentials (LLM API keys, Telegram bot token, Woodpecker token) outside the Hermes container and
+// Package credgateway implements the Bright credential gateway: a reverse proxy that holds the provider and
+// platform credentials (LLM API keys, Telegram bot token and web research token) outside the Hermes container and
 // injects them on fixed, allowlisted upstream routes. Hermes only ever sees opaque placeholders, so a
 // compromised agent process, plugin or dependency can use a credential through the gateway while it runs but
 // can never read or exfiltrate it (docs/en/adr/ADR-0010-credential-gateway-hermes-egress.md). Routes to fetch-capable
@@ -28,8 +28,6 @@ const (
 	InjectBearer = "bearer"
 	// InjectHeader sets `<header>: <secret>` (e.g. Anthropic `x-api-key`, Gemini `x-goog-api-key`).
 	InjectHeader = "header"
-	// InjectToken sets `Authorization: token <secret>` (Forgejo/Gitea API tokens).
-	InjectToken = "token"
 	// InjectTelegramPath rewrites the Bot API path `/bot<placeholder>/<method>` (and `/file/bot<placeholder>/...`)
 	// to carry the real token, which Telegram expects in the URL path.
 	InjectTelegramPath = "telegram_path"
@@ -52,7 +50,7 @@ type Route struct {
 	// Upstream is a fixed https:// URL (scheme, host and optional base path).
 	Upstream string `yaml:"upstream"`
 	// UpstreamEnv names an environment variable holding the https:// upstream instead (deployment-specific
-	// hosts such as the Tailnet Woodpecker URL). Exactly one of Upstream / UpstreamEnv is set.
+	// hosts such as the Tailnet metrics URL). Exactly one of Upstream / UpstreamEnv is set.
 	UpstreamEnv string `yaml:"upstream_env"`
 	// CredentialEnv names the environment variable holding the secret. An empty value disables the route
 	// (requests get 503), so only configured providers are reachable.
@@ -64,8 +62,8 @@ type Route struct {
 	// Tailnet permits upstream addresses in the Tailnet CGNAT range (100.64.0.0/10); everything private,
 	// loopback, link-local and metadata stays blocked.
 	Tailnet bool `yaml:"tailnet"`
-	// CAEnv names an environment variable holding the base64 PEM bundle (kubeconfig `certificate-authority-data`)
-	// that replaces the system roots for this route's upstream, e.g. the K3s API server. Empty keeps system roots.
+	// CAEnv names an environment variable holding the base64 PEM bundle
+	// that replaces the system roots for this route's upstream. Empty keeps system roots.
 	CAEnv string `yaml:"ca_env"`
 	// QueryParams, when set, lists the only query parameters forwarded on this route.
 	QueryParams []string `yaml:"query_params"`
@@ -86,10 +84,6 @@ type Route struct {
 	Paths []string `yaml:"paths"`
 	// Provenance makes a fetch-capable upstream read only approved URLs (see Provenance).
 	Provenance *Provenance `yaml:"provenance"`
-	// Migration turns the route into the fixed GitHub-to-Forgejo private repository import endpoint (see Migration).
-	Migration *Migration `yaml:"migration"`
-	// WoodpeckerActivate turns the route into the fixed repository activation endpoint (see WoodpeckerActivate).
-	WoodpeckerActivate *WoodpeckerActivate `yaml:"woodpecker_activate"`
 
 	upstreamURL *url.URL
 	rootCAs     *x509.CertPool
@@ -136,7 +130,7 @@ type Provenance struct {
 // Enabled reports whether the route has a credential.
 func (r *Route) Enabled() bool { return r.secret != "" }
 
-// Config is the gateway route table (hub/credential-gateway/routes.yaml).
+// Config is the gateway route table (nodes/bright/credential-gateway/routes.yaml).
 type Config struct {
 	MaxRequestBodyMB             int     `yaml:"max_request_body_mb"`
 	MaxConcurrent                int     `yaml:"max_concurrent"`
@@ -204,7 +198,7 @@ func (c *Config) Resolve(getenv func(string) string) error {
 			return fmt.Errorf("route %q: credential_env %q is not a valid env name", r.Name, r.CredentialEnv)
 		}
 		switch r.Inject {
-		case InjectBearer, InjectToken, InjectTelegramPath:
+		case InjectBearer, InjectTelegramPath:
 			if r.Header != "" {
 				return fmt.Errorf("route %q: header is only valid with inject: header", r.Name)
 			}
@@ -213,7 +207,7 @@ func (c *Config) Resolve(getenv func(string) string) error {
 				return fmt.Errorf("route %q: invalid header %q", r.Name, r.Header)
 			}
 		default:
-			return fmt.Errorf("route %q: inject must be %s, %s, %s or %s", r.Name, InjectBearer, InjectToken, InjectHeader, InjectTelegramPath)
+			return fmt.Errorf("route %q: inject must be %s, %s or %s", r.Name, InjectBearer, InjectHeader, InjectTelegramPath)
 		}
 
 		for _, beta := range r.StripBetas {
@@ -239,16 +233,6 @@ func (c *Config) Resolve(getenv func(string) string) error {
 			return fmt.Errorf("route %q: upstream is required", r.Name)
 		}
 
-		if r.Migration != nil {
-			if err := r.validateMigrationStatic(); err != nil {
-				return err
-			}
-		}
-		if r.WoodpeckerActivate != nil {
-			if err := r.validateWoodpeckerActivateStatic(); err != nil {
-				return err
-			}
-		}
 		if err := r.resolvePaths(); err != nil {
 			return err
 		}
@@ -281,20 +265,6 @@ func (c *Config) Resolve(getenv func(string) string) error {
 		}
 
 		secret := strings.TrimSpace(getenv(r.CredentialEnv))
-		migrationOn := false
-		if r.Migration != nil {
-			on, err := r.resolveMigrationEnv(getenv, secret)
-			if err != nil {
-				return err
-			}
-			migrationOn = on
-		}
-		if r.WoodpeckerActivate != nil {
-			// A half-configured activation fails here; an unconfigured one has no secret and is skipped below.
-			if _, err := r.resolveWoodpeckerActivateEnv(getenv, secret); err != nil {
-				return err
-			}
-		}
 		if secret == "" {
 			continue // disabled route: answered with 503, never forwarded
 		}
@@ -316,24 +286,12 @@ func (c *Config) Resolve(getenv func(string) string) error {
 				return fmt.Errorf("route %q: %s %w", r.Name, r.CAEnv, err)
 			}
 		}
-		if r.Migration != nil && u.Path != "" {
-			return fmt.Errorf("route %q: a migration upstream must not carry a path", r.Name)
-		}
-		if r.WoodpeckerActivate != nil && u.Path != "" {
-			return fmt.Errorf("route %q: a woodpecker_activate upstream must not carry a path", r.Name)
-		}
 		r.upstreamURL = u
 		r.secret = secret
-		secrets := []string{secret}
-		if migrationOn {
-			secrets = append(secrets, r.Migration.app.static...)
-		}
-		r.needles = redactionNeedles(secrets...)
+		r.needles = redactionNeedles(secret)
 	}
-	if err := checkMigrationIsolation(c.Routes); err != nil {
-		return err
-	}
-	return checkWoodpeckerActivateIsolation(c.Routes)
+	return nil
+
 }
 
 var (

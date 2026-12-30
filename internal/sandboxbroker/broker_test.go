@@ -593,7 +593,7 @@ func TestListenUnixModeAndGroup(t *testing.T) {
 	}
 }
 
-func TestValidateEnvRejectsHubSecretsOnCreateAndExecPaths(t *testing.T) {
+func TestValidateEnvRejectsBrightSecretsOnCreateAndExecPaths(t *testing.T) {
 	forbidden := []string{
 		"OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GOOGLE_API_KEY", "TELEGRAM_BOT_TOKEN", "HERMES_DASHBOARD_PASSWORD",
 		"AITOWN_WOODPECKER_TOKEN", "AITOWN_FORGEJO_LEAD_TOKEN", "AITOWN_FORGEJO_TOKEN", "AITOWN_GITHUB_LEAD_TOKEN",

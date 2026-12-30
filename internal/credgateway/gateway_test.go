@@ -20,11 +20,11 @@ import (
 )
 
 const (
-	anthropicKey  = "sk-ant-api03-real-anthropic-secret-0123456789"
-	openaiKey     = "sk-proj-real-openai-secret-0123456789"
-	telegramToken = "123456789:AAreal-telegram-bot-token-abcdef"
-	minimaxKey    = "sk-api-real-minimax-secret-0123456789"
-	woodpeckerTok = "woodpecker-real-readonly-token-0123"
+	anthropicKey       = "sk-ant-api03-real-anthropic-secret-0123456789"
+	openaiKey          = "sk-proj-real-openai-secret-0123456789"
+	telegramToken      = "123456789:AAreal-telegram-bot-token-abcdef"
+	minimaxKey         = "sk-api-real-minimax-secret-0123456789"
+	victoriametricsTok = "victoriametrics-real-readonly-token-0123"
 )
 
 type seen struct {
@@ -71,7 +71,7 @@ func newTestGateway(t *testing.T, upstream http.HandlerFunc, env map[string]stri
 		{Name: "minimax", Upstream: "https://example.com", CredentialEnv: "MINIMAX_API_KEY", Inject: InjectBearer,
 			StripBetas: []string{"fine-grained-tool-streaming-2025-05-14", "context-1m-2025-08-07"}},
 		{Name: "telegram", Upstream: "https://example.com", CredentialEnv: "TELEGRAM_BOT_TOKEN", Inject: InjectTelegramPath},
-		{Name: "woodpecker", UpstreamEnv: "WP_UPSTREAM", CredentialEnv: "AITOWN_WOODPECKER_TOKEN", Inject: InjectBearer,
+		{Name: "victoriametrics", UpstreamEnv: "AITOWN_VICTORIAMETRICS_UPSTREAM", CredentialEnv: "AITOWN_VM_READ_TOKEN", Inject: InjectBearer,
 			Methods: []string{http.MethodGet, http.MethodHead}, Tailnet: true},
 	}}
 	if err := cfg.Resolve(func(k string) string { return env[k] }); err != nil {
@@ -97,12 +97,12 @@ func newTestGateway(t *testing.T, upstream http.HandlerFunc, env map[string]stri
 
 func defaultEnv() map[string]string {
 	return map[string]string{
-		"ANTHROPIC_API_KEY":       anthropicKey,
-		"OPENAI_API_KEY":          openaiKey,
-		"MINIMAX_API_KEY":         minimaxKey,
-		"TELEGRAM_BOT_TOKEN":      telegramToken,
-		"AITOWN_WOODPECKER_TOKEN": woodpeckerTok,
-		"WP_UPSTREAM":             "https://example.com",
+		"ANTHROPIC_API_KEY":               anthropicKey,
+		"OPENAI_API_KEY":                  openaiKey,
+		"MINIMAX_API_KEY":                 minimaxKey,
+		"TELEGRAM_BOT_TOKEN":              telegramToken,
+		"AITOWN_VM_READ_TOKEN":            victoriametricsTok,
+		"AITOWN_VICTORIAMETRICS_UPSTREAM": "https://example.com",
 	}
 }
 
@@ -235,7 +235,7 @@ func TestRejections(t *testing.T) {
 	}{
 		{"unknown route", http.MethodGet, "/evil/x", nil, http.StatusNotFound},
 		{"route without credential", http.MethodPost, "/google/v1beta/models", nil, http.StatusServiceUnavailable},
-		{"read-only route", http.MethodPost, "/woodpecker/api/repos", nil, http.StatusMethodNotAllowed},
+		{"read-only route", http.MethodPost, "/victoriametrics/api/repos", nil, http.StatusMethodNotAllowed},
 		{"method not allowed", http.MethodDelete, "/openai/v1/files/x", nil, http.StatusMethodNotAllowed},
 		{"connect", http.MethodConnect, "example.com:443", nil, http.StatusBadRequest},
 		{"absolute form", http.MethodGet, "http://example.com/openai/v1/models", nil, http.StatusBadRequest},
@@ -320,13 +320,13 @@ func TestUpstreamResolvingToPrivateAddressIsRefused(t *testing.T) {
 			}
 		})
 	}
-	// Tailnet addresses are allowed only for routes that opt in (Woodpecker on the Tailnet).
+	// Tailnet addresses are allowed only for routes that opt in (metrics on the Tailnet).
 	gw, s, _ := newTestGateway(t, func(w http.ResponseWriter, _ *http.Request) {}, defaultEnv(), "100.64.1.2")
-	if rec := serve(gw, http.MethodGet, "/woodpecker/api/repos/1/pipelines", nil, nil); rec.Code != http.StatusOK {
+	if rec := serve(gw, http.MethodGet, "/victoriametrics/api/repos/1/pipelines", nil, nil); rec.Code != http.StatusOK {
 		t.Fatalf("tailnet route: status %d", rec.Code)
 	}
-	if got := s.last(t).Header.Get("Authorization"); got != "Bearer "+woodpeckerTok {
-		t.Fatalf("woodpecker auth %q", got)
+	if got := s.last(t).Header.Get("Authorization"); got != "Bearer "+victoriametricsTok {
+		t.Fatalf("victoriametrics auth %q", got)
 	}
 }
 
@@ -380,9 +380,9 @@ func TestConfigValidation(t *testing.T) {
 }
 
 func TestRepoRoutesFileLoads(t *testing.T) {
-	cfg, err := LoadConfig(filepath.Join("..", "..", "hub", "credential-gateway", "routes.yaml"), func(string) string { return "" })
+	cfg, err := LoadConfig(filepath.Join("..", "..", "nodes", "bright", "credential-gateway", "routes.yaml"), func(string) string { return "" })
 	if err != nil {
-		t.Fatalf("hub/credential-gateway/routes.yaml: %v", err)
+		t.Fatalf("nodes/bright/credential-gateway/routes.yaml: %v", err)
 	}
 	if len(cfg.Routes) == 0 {
 		t.Fatal("no routes")

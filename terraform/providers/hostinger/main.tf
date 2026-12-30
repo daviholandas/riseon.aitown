@@ -6,7 +6,7 @@ resource "hostinger_vps_post_install_script" "bootstrap" {
     set -euo pipefail
 
     mkdir -p /var/lib/aitown
-    rm -f /var/lib/aitown/postinstall-ready /var/lib/aitown/hub-bootstrap-ready /var/lib/aitown/spoke-bootstrap-ready /var/lib/aitown/setup-ready
+    rm -f /var/lib/aitown/postinstall-ready /var/lib/aitown/bright-bootstrap-ready /var/lib/aitown/handover-bootstrap-ready /var/lib/aitown/setup-ready
 
     export DEBIAN_FRONTEND=noninteractive
     apt-get update -y
@@ -108,5 +108,17 @@ resource "hostinger_vps" "nodes" {
 
   lifecycle {
     prevent_destroy = true
+    # The hostname is set when the server is created; renaming a role never touches a running one.
+    ignore_changes = [hostname]
   }
+}
+
+moved {
+  from = hostinger_vps.nodes["hub"]
+  to   = hostinger_vps.nodes["bright"]
+}
+
+moved {
+  from = hostinger_vps.nodes["spoke"]
+  to   = hostinger_vps.nodes["handover"]
 }

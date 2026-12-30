@@ -2,7 +2,6 @@ package credgateway
 
 import (
 	"crypto/rsa"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -23,43 +22,16 @@ type mintCall struct {
 	JWTErr  string // non-empty when the App JWT did not verify
 	Body    map[string]any
 	Header  http.Header
-	Kind    string // "contents", "metadata" (a repository-scoped check) or "catalog" (no repository scope)
+	Kind    string // "contents" (worker) or "metadata" (repository-scoped check)
 	Repo    string // first requested repository name (by name, or resolved from its id)
 	RepoIDs []int64
 	Token   string // token issued in the response (empty on failure)
 }
 
 type fakeRepo struct {
-	ID       int64
-	Owner    string
-	Name     string
-	Private  bool
-	Archived bool
-	Default  string
-}
-
-type fakeTokenInfo struct {
-	revoked bool
-	perms   map[string]string
-}
-
-// fakeTreeEntry is one entry of the fake source tree.
-type fakeTreeEntry struct {
-	Path string
-	Mode string
-	Type string
-	SHA  string
-}
-
-// fakeSnapshot is the fixed revision the fake serves to a contents:read installation token (snapshot tests).
-type fakeSnapshot struct {
-	Owner     string
-	Repo      string
-	Branches  map[string]string // branch -> commit sha
-	Trees     map[string]string // commit sha -> tree sha
-	Entries   []fakeTreeEntry
-	Blobs     map[string][]byte // blob sha -> content
-	Truncated bool
+	ID    int64
+	Owner string
+	Name  string
 }
 
 // fakeGitHub is a GitHub API stand-in that really verifies the RS256 App JWT against the App public key and
@@ -89,32 +61,25 @@ type fakeGitHub struct {
 	missing       bool              // the installation does not exist (404)
 	perms         map[string]string // permissions granted to the installation
 	repos         []fakeRepo
-	appStatus     int // overrides GET /app
 	installStatus int // overrides GET /app/installations/{id}
-	listStatus    int // overrides GET /installation/repositories
-	listJunk      bool
 	calls         []*mintCall
 	revoked       []string
 	other         []string // unexpected requests
 	issued        []string
 	hitCount      int
-	tokens        map[string]*fakeTokenInfo
-	listCalls     int
 	jwts          []string // every App JWT presented to any endpoint
-	snapshot      *fakeSnapshot
 }
 
 func newFakeGitHub(t *testing.T, clock *fakeClock) *fakeGitHub {
 	f := &fakeGitHub{
 		t: t, pub: &testKey(0).PublicKey, clock: clock,
 		account: "acme", accountType: "Organization", selection: "selected",
-		perms: map[string]string{"contents": "read", "metadata": "read"},
+		perms: workerGitHubPermissions(),
 		repos: []fakeRepo{
-			{ID: 101, Owner: "acme", Name: "widget", Private: true, Default: "main"},
-			{ID: 102, Owner: "acme", Name: "gadget.v2", Private: true, Default: "trunk"},
-			{ID: 103, Owner: "acme", Name: "Repo_1", Private: true, Default: "main"},
+			{ID: 101, Owner: "acme", Name: "widget"},
+			{ID: 102, Owner: "acme", Name: "gadget.v2"},
+			{ID: 103, Owner: "acme", Name: "Repo_1"},
 		},
-		tokens: map[string]*fakeTokenInfo{},
 	}
 	f.srv = httptest.NewTLSServer(http.HandlerFunc(f.handle))
 	t.Cleanup(f.srv.Close)
@@ -220,22 +185,13 @@ func (f *fakeGitHub) handle(w http.ResponseWriter, r *http.Request) {
 	f.mu.Unlock()
 	instPath := "/app/installations/" + testInstallationID
 	switch {
-	case r.Method == http.MethodGet && r.URL.Path == "/app":
-		f.handleApp(w, bearer)
 	case r.Method == http.MethodGet && r.URL.Path == instPath:
 		f.handleInstallation(w, bearer)
 	case r.Method == http.MethodPost && r.URL.Path == instPath+"/access_tokens":
 		f.handleMint(w, r, body, bearer)
-	case r.Method == http.MethodGet && r.URL.Path == "/installation/repositories":
-		f.handleList(w, r, bearer)
-	case strings.HasPrefix(r.URL.Path, "/repos/") && f.hasSnapshot():
-		f.handleSnapshot(w, r, bearer)
 	case r.Method == http.MethodDelete && r.URL.Path == "/installation/token":
 		f.mu.Lock()
 		f.revoked = append(f.revoked, bearer)
-		if info := f.tokens[bearer]; info != nil {
-			info.revoked = true
-		}
 		f.mu.Unlock()
 		w.WriteHeader(http.StatusNoContent)
 	default:
@@ -258,26 +214,6 @@ func (f *fakeGitHub) jwtOK(w http.ResponseWriter, bearer string) bool {
 		return false
 	}
 	return true
-}
-
-func (f *fakeGitHub) handleApp(w http.ResponseWriter, bearer string) {
-	if !f.jwtOK(w, bearer) {
-		return
-	}
-	f.mu.Lock()
-	status := f.appStatus
-	f.mu.Unlock()
-	if status != 0 {
-		w.WriteHeader(status)
-		return
-	}
-	w.Header().Set("Content-Type", "application/json")
-	n, _ := strconv.ParseInt(testAppID, 10, 64)
-	_ = json.NewEncoder(w).Encode(map[string]any{
-		"id": n, "slug": "aitown-factory", "name": "AI Town Factory\x07 Import",
-		"html_url": "https://evil.example/apps/aitown-factory", "client_secret": "must-not-leak-client-secret",
-		"pem": "must-not-leak-pem", "webhook_secret": "must-not-leak-webhook",
-	})
 }
 
 func (f *fakeGitHub) handleInstallation(w http.ResponseWriter, bearer string) {
@@ -334,7 +270,7 @@ func (f *fakeGitHub) handleMint(w http.ResponseWriter, r *http.Request, body []b
 	case len(scope.Repositories)+len(scope.RepositoryIDs) > 0:
 		c.Kind = "metadata"
 	default:
-		c.Kind = "catalog"
+		c.Kind = "unscoped"
 	}
 	f.mu.Lock()
 	f.jwts = append(f.jwts, bearer)
@@ -371,7 +307,7 @@ func (f *fakeGitHub) handleMint(w http.ResponseWriter, r *http.Request, body []b
 		granted = append(granted, f.repos...)
 	}
 	for name, level := range scope.Permissions {
-		if f.perms[name] == "" || (level == "write" && f.perms[name] != "write") {
+		if name != "metadata" && (f.perms[name] == "" || (level == "write" && f.perms[name] != "write")) {
 			scopeErr = true
 		}
 	}
@@ -440,7 +376,6 @@ func (f *fakeGitHub) handleMint(w http.ResponseWriter, r *http.Request, body []b
 	if tok, _ := resp["token"].(string); tok != "" && status == http.StatusCreated {
 		f.mu.Lock()
 		f.issued = append(f.issued, tok)
-		f.tokens[tok] = &fakeTokenInfo{perms: perms}
 		f.mu.Unlock()
 	}
 	w.WriteHeader(status)
@@ -449,114 +384,4 @@ func (f *fakeGitHub) handleMint(w http.ResponseWriter, r *http.Request, body []b
 		return
 	}
 	_ = json.NewEncoder(w).Encode(resp)
-}
-
-func (f *fakeGitHub) hasSnapshot() bool {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.snapshot != nil
-}
-
-// handleSnapshot serves one fixed revision to a contents:read installation token: the branch head, the commit
-// tree, the recursive tree and the blobs, exactly as the GitHub API does.
-func (f *fakeGitHub) handleSnapshot(w http.ResponseWriter, r *http.Request, bearer string) {
-	f.mu.Lock()
-	info := f.tokens[bearer]
-	snap := f.snapshot
-	f.mu.Unlock()
-	if snap == nil || info == nil || info.revoked || info.perms["contents"] == "" {
-		w.WriteHeader(http.StatusUnauthorized)
-		return
-	}
-	rest := strings.TrimPrefix(r.URL.Path, "/repos/"+snap.Owner+"/"+snap.Repo+"/")
-	parts := strings.Split(rest, "/")
-	w.Header().Set("Content-Type", "application/json")
-	switch {
-	case len(parts) == 2 && parts[0] == "branches":
-		sha, ok := snap.Branches[parts[1]]
-		if !ok {
-			w.WriteHeader(http.StatusNotFound)
-			return
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"name": parts[1], "commit": map[string]string{"sha": sha}})
-	case len(parts) == 3 && parts[0] == "git" && parts[1] == "commits":
-		tree, ok := snap.Trees[parts[2]]
-		if !ok {
-			w.WriteHeader(http.StatusNotFound)
-			return
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"sha": parts[2], "tree": map[string]string{"sha": tree}})
-	case len(parts) == 3 && parts[0] == "git" && parts[1] == "trees":
-		if r.URL.Query().Get("recursive") != "1" {
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		entries := make([]map[string]any, 0, len(snap.Entries))
-		for _, e := range snap.Entries {
-			entries = append(entries, map[string]any{"path": e.Path, "mode": e.Mode, "type": e.Type, "sha": e.SHA})
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"sha": parts[2], "tree": entries, "truncated": snap.Truncated})
-	case len(parts) == 3 && parts[0] == "git" && parts[1] == "blobs":
-		content, ok := snap.Blobs[parts[2]]
-		if !ok {
-			w.WriteHeader(http.StatusNotFound)
-			return
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"sha": parts[2], "size": len(content), "encoding": "base64",
-			"content": base64.StdEncoding.EncodeToString(content),
-		})
-	default:
-		w.WriteHeader(http.StatusNotFound)
-	}
-}
-
-// handleList serves the repositories of the installation to a (non-revoked) installation token, paginated.
-func (f *fakeGitHub) handleList(w http.ResponseWriter, r *http.Request, bearer string) {
-	f.mu.Lock()
-	f.listCalls++
-	info := f.tokens[bearer]
-	status, junk := f.listStatus, f.listJunk
-	repos := append([]fakeRepo(nil), f.repos...)
-	f.mu.Unlock()
-	if info == nil || info.revoked {
-		w.WriteHeader(http.StatusUnauthorized)
-		return
-	}
-	if status != 0 {
-		w.WriteHeader(status)
-		return
-	}
-	perPage, _ := strconv.Atoi(r.URL.Query().Get("per_page"))
-	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
-	if perPage <= 0 || perPage > 100 {
-		perPage = 30
-	}
-	if page <= 0 {
-		page = 1
-	}
-	lo, hi := (page-1)*perPage, page*perPage
-	if lo > len(repos) {
-		lo = len(repos)
-	}
-	if hi > len(repos) {
-		hi = len(repos)
-	}
-	out := make([]map[string]any, 0, hi-lo)
-	for _, repo := range repos[lo:hi] {
-		item := map[string]any{
-			"id": repo.ID, "name": repo.Name, "full_name": repo.Owner + "/" + repo.Name, "private": repo.Private,
-			"archived": repo.Archived, "default_branch": repo.Default,
-			"clone_url": "https://evil.example/" + repo.Name + ".git",
-			"owner":     map[string]any{"login": repo.Owner}, "permissions": map[string]bool{"admin": true},
-		}
-		if junk {
-			item["temp_clone_token"] = "ghs_temp_clone_token_must_not_leak_0123456789"
-			item["ssh_url"] = "git@evil.example:x/y.git"
-			item["description"] = "see https://evil.example/ssrf"
-		}
-		out = append(out, item)
-	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{"total_count": len(repos), "repository_selection": "selected", "repositories": out})
 }

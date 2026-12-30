@@ -1,0 +1,7 @@
+name: Factory SAST
+description: Scan with all rule languages supported by the pinned rule catalog
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: bash "$GITHUB_ACTION_PATH/sast.sh" "$GITHUB_WORKSPACE"

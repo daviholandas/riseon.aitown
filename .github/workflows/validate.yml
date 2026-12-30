@@ -23,7 +23,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-scanners
         with:
-          tools: actionlint zizmor
+          tools: actionlint zizmor shellcheck # actionlint runs shellcheck on every run: block
       - name: actionlint
         run: actionlint -color
       - name: zizmor (fails on any finding, including online impostor-commit and known-vulnerable-action audits)
@@ -41,6 +41,9 @@ jobs:
         with:
           terraform_wrapper: false
       - uses: ./.github/actions/setup-go-mise
+      - uses: ./.github/actions/setup-scanners
+        with:
+          tools: shellcheck
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.14.0"
@@ -50,22 +53,49 @@ jobs:
       - name: Install IaC linters
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends shellcheck yamllint
+          sudo apt-get install -y --no-install-recommends yamllint
           uv venv --python 3.14 "${RUNNER_TEMP}/iac-venv"
           uv pip install --python "${RUNNER_TEMP}/iac-venv/bin/python" ansible-core==2.22.1 ansible-lint==26.11.1
       - name: Run Terraform, Ansible, Compose, Go & EN/PT-BR checks
         run: |
           export PATH="${RUNNER_TEMP}/iac-venv/bin:${PATH}"
           cd terraform && terraform fmt -check -recursive && terraform init -backend=false -input=false && terraform validate && cd ..
-          ansible-playbook --syntax-check -i 'localhost,' ansible/hub.yml ansible/spoke.yml
-          ansible-lint ansible/hub.yml ansible/spoke.yml
-          yamllint -c .yamllint.yml hub/ spoke/ factory/config/ security/
-          shellcheck bootstrap/install-vps-tools.sh hub/images/hermes/entrypoint.sh scripts/validate.sh internal/security/lockdown.sh internal/security/worker_proof.sh
-          docker compose --env-file hub/.env.example -f hub/compose.yaml config --quiet
-          docker compose --env-file hub/.env.example -f hub/compose.yaml -f hub/compose.build.yaml config --quiet
-          go build -o bin/aitown ./cmd/aitown
-          ./bin/aitown security audit --static --repo . --json
+          for node in bright handover; do
+            (cd "nodes/$node/ansible" && ansible-playbook --syntax-check -i inventory.example.yml playbook.yml)
+          done
+          ANSIBLE_ROLES_PATH=ansible/roles ansible-lint nodes/bright/ansible/playbook.yml
+          (cd nodes/handover/ansible && ansible-playbook --syntax-check -i inventory.example.yml playbook.yml && ansible-lint -c ../../../.ansible-lint playbook.yml)
+          yamllint -c .yamllint.yml nodes/bright/ ansible/ factory/config/ security/ secrets/examples/ project-kit/workflows/ nodes/
+          shellcheck bootstrap/install-vps-tools.sh nodes/bright/images/hermes/entrypoint.sh scripts/validate.sh
+          shellcheck -x -P SCRIPTDIR nodes/handover/backup/aitown-handover-backup nodes/handover/tests/*.sh
+          docker compose --env-file nodes/bright/.env.example -f nodes/bright/compose.yaml config --quiet
+          docker compose --env-file nodes/bright/.env.example -f nodes/bright/compose.yaml -f nodes/bright/compose.factory.yaml config --quiet
+          docker compose --env-file nodes/bright/.env.example -f nodes/bright/compose.yaml -f nodes/bright/compose.factory.yaml -f nodes/bright/compose.build.yaml config --quiet
           diff -u <(cd docs/en && find . -type f | sort) <(cd docs/pt-BR && find . -type f | sort)
+
+  # The reusable workflows and examples the factory hands to product repositories.
+  project-kit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@a5ec3d509d64a7ab52a24d42140b1d69468bb72d # v5.7.1
+        with:
+          version: "2026.12.19"
+          install: false
+          cache: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.14.0"
+          enable-cache: false
+      - name: Central signer
+        run: python3 -I project-kit/tests/approved_delivery.py
+      - name: Examples, contract and integration gate
+        run: uv run --no-project python project-kit/tests/examples.py
+      - name: SAST rules reject a known weakness
+        run: bash project-kit/tests/sast.sh
 
   # Security scanners run through scripts/validate.sh so CI and `make validate` use identical tools and
   # flags. REQUIRE_ALL_TOOLS=1 turns a missing scanner into a failure instead of a silent skip.
@@ -81,14 +111,12 @@ jobs:
       - uses: ./.github/actions/setup-go-mise
       - uses: ./.github/actions/setup-scanners
         with:
-          tools: gitleaks govulncheck trivy kubeconform osv-scanner
+          tools: gitleaks govulncheck trivy osv-scanner
       - name: gitleaks (full history)
         run: bash scripts/validate.sh scan gitleaks
       - name: govulncheck (Go module)
         run: bash scripts/validate.sh scan govulncheck
       - name: trivy fs (vuln, secret, misconfig)
         run: bash scripts/validate.sh scan trivy
-      - name: kubeconform (spoke/)
-        run: bash scripts/validate.sh scan kubeconform
-      - name: osv-scanner (Go modules and Factory lockfile)
+      - name: osv-scanner (Go modules)
         run: bash scripts/validate.sh scan osv-scanner

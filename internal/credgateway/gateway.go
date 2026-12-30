@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -115,56 +116,6 @@ func New(cfg *Config, tlsConfig *tls.Config) (*Gateway, error) {
 			byRoute[name] = t
 		}
 	}
-	// The GitHub App client shares the SSRF-checked resolver but never a route's Tailnet allowance or custom CA.
-	for i := range cfg.Routes {
-		r := &cfg.Routes[i]
-		if m := r.Migration; m != nil && m.app != nil {
-			t := transport.Clone()
-			t.DialContext = g.dialPublic
-			t.TLSClientConfig = tlsConfig.Clone()
-			t.ResponseHeaderTimeout = githubRequestTimeout
-			m.app.attach(&http.Client{
-				Transport:     t,
-				Timeout:       githubRequestTimeout,
-				CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-			})
-			// The snapshot importer writes to the route's own Forgejo upstream with the route's own credential:
-			// it may reach the Tailnet (like the route) and nothing else private.
-			fj := transport.Clone()
-			tailnet := r.Tailnet
-			fj.DialContext = func(ctx context.Context, _, addr string) (net.Conn, error) {
-				return g.dialChecked(ctx, addr, tailnet)
-			}
-			fj.TLSClientConfig = tlsConfig.Clone()
-			fj.ResponseHeaderTimeout = forgejoRequestTimeout
-			m.attachForgejo(&http.Client{
-				Transport:     fj,
-				Timeout:       forgejoRequestTimeout,
-				CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-			}, r.upstreamURL, r.secret)
-		}
-	}
-	// The activation client may reach the Tailnet (like its route) and nothing else private, and never follows redirects.
-	for i := range cfg.Routes {
-		r := &cfg.Routes[i]
-		wa := r.WoodpeckerActivate
-		if wa == nil || !r.Enabled() {
-			continue
-		}
-		t := transport.Clone()
-		tailnet := r.Tailnet
-		t.DialContext = func(ctx context.Context, _, addr string) (net.Conn, error) {
-			return g.dialChecked(ctx, addr, tailnet)
-		}
-		t.TLSClientConfig = tlsConfig.Clone()
-		t.ResponseHeaderTimeout = woodpeckerAPITimeout
-		wa.client = &http.Client{
-			Transport:     t,
-			Timeout:       woodpeckerAPITimeout,
-			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-		}
-		wa.upstream = r.upstreamURL
-	}
 	g.proxy = &httputil.ReverseProxy{
 		Rewrite:        g.rewrite,
 		Transport:      &routeTransport{fallback: transport, byRoute: byRoute},
@@ -219,25 +170,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !route.Enabled() {
-		if route.Migration != nil && (rest == IntegrationPath || rest == RefreshPath) {
-			// An unconfigured integration is a status, not an outage: the UI shows it instead of an error.
-			g.serveIntegration(w, r, start, route, rest)
-			return
-		}
-		g.reject(w, r, start, name, http.StatusServiceUnavailable, route.disabledMessage())
-		return
-	}
-	if route.WoodpeckerActivate != nil { // answered here, never proxied
-		if r.Method != http.MethodPost {
-			w.Header().Set("Allow", http.MethodPost)
-			g.reject(w, r, start, name, http.StatusMethodNotAllowed, "method not allowed")
-			return
-		}
-		if rest != WoodpeckerActivatePath {
-			g.reject(w, r, start, name, http.StatusNotFound, "path not allowed")
-			return
-		}
-		g.serveWoodpeckerActivate(w, r, start, route)
+		g.reject(w, r, start, name, http.StatusServiceUnavailable, "credential not configured")
 		return
 	}
 	if !route.methods[r.Method] {
@@ -253,27 +186,6 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		g.reject(w, r, start, name, http.StatusNotFound, "path not allowed")
 		return
 	}
-	if route.Migration != nil {
-		switch rest {
-		case IntegrationPath, RefreshPath:
-			g.serveIntegration(w, r, start, route, rest) // answered here, never proxied
-			return
-		case SnapshotPath:
-			if r.Method != http.MethodPost {
-				w.Header().Set("Allow", http.MethodPost)
-				g.reject(w, r, start, name, http.StatusMethodNotAllowed, "method not allowed")
-				return
-			}
-			g.serveSnapshot(w, r, start, route, rest) // answered here, never proxied
-			return
-		default: // MigrationPath is the only other path; each path has exactly one method
-			if r.Method != http.MethodPost {
-				w.Header().Set("Allow", http.MethodPost)
-				g.reject(w, r, start, name, http.StatusMethodNotAllowed, "method not allowed")
-				return
-			}
-		}
-	}
 	select {
 	case g.sem <- struct{}{}:
 		defer func() { <-g.sem }()
@@ -288,11 +200,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, g.maxBody)
 
 	rr := &routedRequest{route: route, path: upstreamPath, rest: rest}
-	if route.Migration != nil {
-		if !g.checkMigrationRequest(w, r, start, rr) {
-			return
-		}
-	} else if pv := route.Provenance; pv != nil {
+	if pv := route.Provenance; pv != nil {
 		if !g.checkProvenanceRequest(w, r, start, rr, pv) {
 			return
 		}
@@ -312,25 +220,7 @@ type routedRequest struct {
 	path  string
 	rest  string
 	note  string // audit detail: hosts read, results recorded (never full URLs or bodies)
-	// dynamic holds the redaction needles of per-request secrets (the minted GitHub installation token), applied
-	// on top of the route's static needles to everything echoed back or logged for this request.
-	dynamic [][]byte
-}
 
-func (rr *routedRequest) redact(s string) string {
-	s = rr.route.redact(s)
-	for _, n := range rr.dynamic {
-		s = strings.ReplaceAll(s, string(n), Redacted)
-	}
-	return s
-}
-
-func (rr *routedRequest) redactBody(body io.ReadCloser) io.ReadCloser {
-	body = rr.route.redactBody(body)
-	for _, n := range rr.dynamic {
-		body = newRedactingBody(body, n, []byte(Redacted))
-	}
-	return body
 }
 
 // checkProvenanceRequest buffers and validates the JSON body of a request on a provenance route: only the
@@ -375,14 +265,6 @@ func (g *Gateway) checkProvenanceRequest(w http.ResponseWriter, r *http.Request,
 	r.ContentLength = int64(len(body))
 	r.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(body)), nil }
 	return true
-}
-
-// disabledMessage is the 503 reason of a route without credential; it names variables, never values.
-func (r *Route) disabledMessage() string {
-	if r.Migration != nil {
-		return "credential not configured: the migration route needs " + strings.Join(r.secretEnvNames(), ", ")
-	}
-	return "credential not configured"
 }
 
 // routeFor selects the route: by Host alias (whole path), else by the first path segment.
@@ -463,19 +345,8 @@ func (g *Gateway) rewrite(pr *httputil.ProxyRequest) {
 			pr.Out.Header.Set("Anthropic-Beta", kept)
 		}
 	}
-	if route.Migration != nil {
-		// Nothing the caller sent is forwarded: Forgejo honours headers such as Sudo or reverse-proxy auth.
-		pr.Out.Header = http.Header{
-			"Content-Type": {"application/json"},
-			"Accept":       {"application/json"},
-			"User-Agent":   {"aitown-credential-gateway"},
-		}
-		pr.Out.URL.RawQuery = ""
-	}
 	pr.Out.Header.Set("Accept-Encoding", "identity")
 	switch route.Inject {
-	case InjectToken:
-		pr.Out.Header.Set("Authorization", "token "+route.secret)
 	case InjectBearer:
 		pr.Out.Header.Set("Authorization", "Bearer "+route.secret)
 	case InjectHeader:
@@ -488,12 +359,9 @@ func (g *Gateway) modifyResponse(resp *http.Response) error {
 	if rr == nil {
 		return errors.New("response without route context")
 	}
-	if rr.route.Migration != nil && resp.StatusCode >= 300 && resp.StatusCode < 400 {
-		return errors.New("upstream redirect refused")
-	}
 	for k, vals := range resp.Header {
 		for i, v := range vals {
-			resp.Header[k][i] = rr.redact(v)
+			resp.Header[k][i] = rr.route.redact(v)
 		}
 	}
 	resp.Header.Del("Set-Cookie")
@@ -502,7 +370,7 @@ func (g *Gateway) modifyResponse(resp *http.Response) error {
 			return err
 		}
 	}
-	resp.Body = rr.redactBody(resp.Body)
+	resp.Body = rr.route.redactBody(resp.Body)
 	// Redaction may change the length; let the server re-frame the body.
 	resp.Header.Del("Content-Length")
 	resp.ContentLength = -1
@@ -545,7 +413,7 @@ func (g *Gateway) errorHandler(w http.ResponseWriter, r *http.Request, err error
 	if rec, ok := w.(*statusRecorder); ok {
 		text := err.Error()
 		if rr, _ := r.Context().Value(routeCtxKey{}).(*routedRequest); rr != nil {
-			text = rr.redact(text)
+			text = rr.route.redact(text)
 		}
 		rec.errText = text
 	}
@@ -553,19 +421,13 @@ func (g *Gateway) errorHandler(w http.ResponseWriter, r *http.Request, err error
 }
 
 // dialUpstream resolves the upstream host itself and refuses private, loopback, link-local and metadata
-// addresses (and the Tailnet range unless the route allows it), so DNS rebinding cannot reach the Hub.
+// addresses (and the Tailnet range unless the route allows it), so DNS rebinding cannot reach the Bright.
 func (g *Gateway) dialUpstream(ctx context.Context, _, addr string) (net.Conn, error) {
 	allowTailnet := false
 	if rr, _ := ctx.Value(routeCtxKey{}).(*routedRequest); rr != nil {
 		allowTailnet = rr.route.Tailnet
 	}
 	return g.dialChecked(ctx, addr, allowTailnet)
-}
-
-// dialPublic is the dialer of the GitHub API client: public addresses only, whatever the route being served
-// allows (a Tailnet route never widens what the App key and the installation tokens can reach).
-func (g *Gateway) dialPublic(ctx context.Context, _, addr string) (net.Conn, error) {
-	return g.dialChecked(ctx, addr, false)
 }
 
 func (g *Gateway) dialChecked(ctx context.Context, addr string, allowTailnet bool) (net.Conn, error) {
@@ -735,4 +597,78 @@ func heldSuffix(data, secret []byte) int {
 		}
 	}
 	return 0
+}
+
+func redactionNeedles(secrets ...string) [][]byte {
+	seen := map[string]bool{}
+	var out [][]byte
+	add := func(s string) {
+		if len(s) >= MinSecretLength && !seen[s] {
+			seen[s] = true
+			out = append(out, []byte(s))
+		}
+	}
+	for _, s := range secrets {
+		if s == "" {
+			continue
+		}
+		add(s)
+		if b, err := json.Marshal(s); err == nil && len(b) > 2 {
+			add(string(b[1 : len(b)-1]))
+			add(strings.ReplaceAll(string(b[1:len(b)-1]), "/", `\/`)) // PHP-style escaped slashes
+		}
+		var buf bytes.Buffer
+		enc := json.NewEncoder(&buf)
+		enc.SetEscapeHTML(false)
+		if enc.Encode(s) == nil {
+			if b := bytes.TrimSpace(buf.Bytes()); len(b) > 2 {
+				add(string(b[1 : len(b)-1]))
+			}
+		}
+		add(url.QueryEscape(s))
+		add(url.PathEscape(s))
+		add(base64.StdEncoding.EncodeToString([]byte(s)))
+	}
+	// Longest first so a variant that contains a shorter one is replaced whole.
+	sort.SliceStable(out, func(i, j int) bool { return len(out[i]) > len(out[j]) })
+	return out
+}
+
+// redact replaces every echo of the route's secrets in s.
+func (r *Route) redact(s string) string {
+	for _, n := range r.needles {
+		s = strings.ReplaceAll(s, string(n), Redacted)
+	}
+	return s
+}
+
+// redactBody wraps a response body so no secret echo reaches the caller.
+func (r *Route) redactBody(body io.ReadCloser) io.ReadCloser {
+	for _, n := range r.needles {
+		body = newRedactingBody(body, n, []byte(Redacted))
+	}
+	return body
+}
+
+// githubAppClient uses independent TLS trust and a public-only dialer. It never
+// uses route-specific network exceptions, environment proxies or redirects.
+func (g *Gateway) githubAppClient(tlsConfig *tls.Config) *http.Client {
+	if tlsConfig == nil {
+		tlsConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+	}
+	return &http.Client{
+		Transport: &http.Transport{
+			DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
+				return g.dialChecked(ctx, addr, false)
+			},
+			TLSClientConfig:       tlsConfig.Clone(),
+			ResponseHeaderTimeout: githubRequestTimeout,
+			TLSHandshakeTimeout:   g.dialTO,
+			IdleConnTimeout:       90 * time.Second,
+		},
+		Timeout: githubRequestTimeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 }

@@ -1,0 +1,4 @@
+kind: service
+delivery: compose
+sensitive_paths:
+  - Dockerfile

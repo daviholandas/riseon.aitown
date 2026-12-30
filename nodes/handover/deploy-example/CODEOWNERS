@@ -1,0 +1,4 @@
+# Require code-owner review on `main`: production changes only with the owner's approval.
+# Replace @owner with the owner's login.
+/production/                  @owner
+/CODEOWNERS                   @owner

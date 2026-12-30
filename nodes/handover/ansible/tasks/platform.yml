@@ -1,0 +1,110 @@
+---
+- name: Enable automatic security updates
+  ansible.builtin.copy:
+    dest: /etc/apt/apt.conf.d/{{ item.name }}
+    content: "{{ item.content }}"
+    mode: "0644"
+  loop:
+    - name: 20auto-upgrades
+      content: |
+        APT::Periodic::Update-Package-Lists "1";
+        APT::Periodic::Unattended-Upgrade "1";
+    # The distribution default already limits origins to security pockets; this only adds the reboot window.
+    - name: 52aitown-unattended
+      content: |
+        Unattended-Upgrade::Automatic-Reboot "true";
+        Unattended-Upgrade::Automatic-Reboot-Time "04:30";
+
+- name: Allow binding the tailnet address before tailscale0 has it (boot order)
+  ansible.builtin.copy:
+    dest: /etc/sysctl.d/99-aitown-handover.conf
+    content: "net.ipv4.ip_nonlocal_bind = 1\n"
+    mode: "0644"
+  register: nonlocal
+
+- name: Apply sysctl
+  ansible.builtin.command: sysctl -p /etc/sysctl.d/99-aitown-handover.conf
+  changed_when: true
+  when: nonlocal is changed
+
+- name: Create directories
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ item.owner | default('root') }}"
+    group: "{{ item.owner | default('root') }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - {path: /var/lib/aitown, mode: "0755"}
+    - {path: /var/lib/aitown/textfile, mode: "0755"}
+    - {path: /etc/aitown-handover, mode: "0755"}
+    - {path: /etc/aitown-handover/secrets, mode: "0711"}
+    - {path: /etc/aitown-handover/sites, mode: "0755"}
+
+- name: Install the runtime secrets (each readable only by the user that needs it)
+  ansible.builtin.copy:
+    dest: "/etc/aitown-handover/{{ item.path }}"
+    content: "{{ item.content }}"
+    owner: "{{ item.owner }}"
+    group: "{{ item.owner }}"
+    mode: "0400"
+  no_log: true
+  loop:
+    - {path: secrets/metrics_token, owner: "65534", content: "{{ handover_metrics_token }}"}
+    - {path: secrets/cloudflare_token, owner: "0", content: "{{ handover_cloudflare_dns_token }}"}
+    - {path: restic.env, owner: "0", content: "{{ handover_restic_env }}"}
+
+- name: Render the Caddy sites
+  ansible.builtin.template:
+    src: site.caddy.j2
+    dest: "/etc/aitown-handover/sites/{{ item.host }}.caddy"
+    mode: "0644"
+  loop: "{{ handover_sites }}"
+  register: sites
+
+- name: Install the platform files
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../platform/{{ item }}"
+    dest: "/opt/aitown/handover/{{ item }}"
+    mode: "0644"
+  loop: [compose.yaml, Caddyfile, vmagent-scrape.yml]
+  register: platform_files
+
+- name: Write the platform environment
+  ansible.builtin.copy:
+    dest: /opt/aitown/handover/.env
+    content: |
+      TAILNET_IP={{ tailnet_ip }}
+      BRIGHT_TAILNET_IP={{ bright_tailnet_ip }}
+    mode: "0600"
+
+- name: Start the platform
+  ansible.builtin.command: docker compose --project-directory /opt/aitown/handover up -d --wait
+  register: platform_up
+  # Compose reports what it did on stderr; "Running"/"Healthy" alone means nothing changed.
+  changed_when: platform_up.stderr is search('(Created|Recreated|Started)')
+
+- name: Reload Caddy when its configuration changed
+  ansible.builtin.command: docker compose --project-directory /opt/aitown/handover restart caddy
+  changed_when: true
+  when: sites is changed or platform_files is changed
+
+- name: Install the backup script
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../backup/aitown-handover-backup"
+    dest: /usr/local/sbin/aitown-handover-backup
+    mode: "0755"
+
+- name: Install the backup units
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../backup/{{ item }}"
+    dest: "/etc/systemd/system/{{ item }}"
+    mode: "0644"
+  loop: [aitown-handover-backup.service, aitown-handover-backup.timer]
+
+- name: Enable the backup timer
+  ansible.builtin.systemd:
+    name: aitown-handover-backup.timer
+    enabled: true
+    state: started
+    daemon_reload: true

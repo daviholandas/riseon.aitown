@@ -1,0 +1,11 @@
+kind: service
+delivery: compose
+images:
+  - name: api
+    dockerfile: services/api/Dockerfile
+    context: services/api
+  - name: worker
+    dockerfile: services/worker/Dockerfile
+    context: services/worker
+sensitive_paths:
+  - services/api

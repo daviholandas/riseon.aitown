@@ -1,0 +1,5 @@
+[tools]
+java = "27.0.1.1+4"
+
+[tasks]
+verify = "mkdir -p build && javac -d build Batch.java BatchTest.java && java -cp build BatchTest"

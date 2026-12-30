@@ -1,5 +1,5 @@
 {
-  "live-restore": true,
+  "live-restore": {{ docker_live_restore | default(true) | bool | lower }},
   "no-new-privileges": true,
   "exec-opts": ["native.cgroupdriver=systemd"],
   "log-driver": "json-file",
@@ -12,11 +12,12 @@
       "base": "172.24.0.0/16",
       "size": 24
     }
-  ],
+  ]{% if docker_gvisor_enabled | default(true) | bool %},
   "runtimes": {
     "runsc": {
       "path": "/usr/bin/runsc",
       "runtimeArgs": ["--systemd-cgroup"]
     }
   }
+{% endif %}
 }

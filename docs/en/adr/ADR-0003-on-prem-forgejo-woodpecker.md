@@ -2,6 +2,8 @@
 
 # ADR-0003: On-Premise Forgejo & Woodpecker CI (Kubernetes Backend)
 
+> **Note (V2):** the nodes are now named `bright` (VPS 1, formerly "Hub") and `handover` (VPS 2, formerly "Spoke" or "products node"). This record keeps the names of its time.
+
 - **Status:** Accepted
 - **Scope:** Spoke source forge, OCI registry, and continuous integration
 

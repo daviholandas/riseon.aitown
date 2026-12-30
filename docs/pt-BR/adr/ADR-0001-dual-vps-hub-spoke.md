@@ -2,6 +2,8 @@
 
 # ADR-0001: Separação Dual-VPS Hub & Spoke
 
+> **Nota (V2):** os nós agora se chamam `bright` (VPS 1, antes "Hub") e `handover` (VPS 2, antes "Spoke" ou "nó de produtos"). Este registro mantém os nomes da época.
+
 - **Status:** Aceito
 - **Escopo:** Topologia geral de infraestrutura
 

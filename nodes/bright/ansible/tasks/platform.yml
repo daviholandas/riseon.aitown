@@ -1,0 +1,234 @@
+---
+- name: Create the stack directories
+  ansible.builtin.file:
+    path: "{{ bright_stack_dir }}/{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0750"
+  loop: [headscale, caddy, monitoring]
+
+- name: Install the platform files
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../{{ item }}"
+    dest: "{{ bright_stack_dir }}/{{ item }}"
+    mode: "0644"
+  loop:
+    - compose.yaml
+    - headscale/acl.hujson
+    - caddy/Caddyfile
+    - monitoring/vmagent-scrape.yml
+    - monitoring/vmauth.yml
+  register: platform_files
+
+- name: Render the Headscale configuration
+  ansible.builtin.template:
+    src: "{{ playbook_dir }}/../headscale/config.yaml.j2"
+    dest: "{{ bright_stack_dir }}/headscale/config.yaml"
+    mode: "0644"
+  register: headscale_config
+
+# Phase 1 environment. Phase 2 (compose.factory.yaml) adds image digests to this file.
+- name: Write the platform environment
+  ansible.builtin.copy:
+    dest: "{{ bright_stack_dir }}/.env"
+    content: |
+      DOMAIN={{ domain }}
+      INTERNAL_DOMAIN={{ internal_domain }}
+      BRIGHT_PUBLIC_IP={{ bright_public_ip }}
+      BRIGHT_TAILNET_IP={{ bright_tailnet_ip }}
+      CLOUDFLARE_DNS_API_TOKEN={{ bright_cloudflare_dns_token }}
+      METRICS_INGEST_TOKEN={{ metrics_token }}
+    mode: "0600"
+  no_log: true
+  register: platform_env
+
+- name: Write the backup repository settings (root only)
+  ansible.builtin.copy:
+    dest: "{{ bright_stack_dir }}/backup/.env"
+    content: "{{ bright_restic_env }}"
+    mode: "0600"
+  no_log: true
+
+- name: Check whether Headscale is already running
+  ansible.builtin.command: docker ps -q --filter name=^aitown-headscale$ --filter status=running
+  register: headscale_running
+  changed_when: false
+
+- name: Restore the Headscale state
+  when: not headscale_db.stat.exists and (headscale_state_archive | default('')) | length > 0
+  block:
+    - name: Create the Headscale volume without starting anything
+      ansible.builtin.command: "{{ bright_compose }} up --no-start headscale"
+      changed_when: true
+
+    - name: Create a private directory for the archive
+      ansible.builtin.tempfile:
+        state: directory
+      register: restore_dir
+
+    - name: Unpack and install the state
+      block:
+        - name: Send the archive
+          ansible.builtin.unarchive:
+            src: "{{ headscale_state_archive }}"
+            dest: "{{ restore_dir.path }}"
+
+        # The database goes in last and by rename: an interrupted restore leaves no db.sqlite and runs again.
+        - name: Copy the state into the volume
+          ansible.builtin.shell: |
+            set -e
+            src={{ restore_dir.path }}/headscale-data
+            dst={{ headscale_state_dir }}
+            mv "$src/db.sqlite" {{ restore_dir.path }}/db.sqlite
+            cp -a "$src/." "$dst/"
+            cp {{ restore_dir.path }}/db.sqlite "$dst/db.sqlite.partial"
+            chown -R root:root "$dst"
+            chmod 0600 "$dst"/*.key "$dst"/db.sqlite*
+            mv "$dst/db.sqlite.partial" "$dst/db.sqlite"
+          changed_when: true
+      always:
+        - name: Remove the unpacked archive
+          ansible.builtin.file:
+            path: "{{ restore_dir.path }}"
+            state: absent
+
+- name: Start Headscale
+  ansible.builtin.command: "{{ bright_compose }} up -d --wait headscale"
+  register: headscale_up
+  changed_when: headscale_up.stderr is search('(Created|Recreated|Started)')
+
+- name: Restart Headscale when its configuration or ACL changed
+  ansible.builtin.command: "{{ bright_compose }} restart headscale"
+  changed_when: true
+  when:
+    - headscale_running.stdout | length > 0
+    - headscale_config is changed or platform_files is changed
+
+- name: Read the registered nodes
+  ansible.builtin.command: docker exec aitown-headscale headscale nodes list -o json
+  register: nodes_json
+  changed_when: false
+  retries: 15
+  delay: 2
+  until: nodes_json.rc == 0
+
+- name: A restored Headscale must know its nodes
+  ansible.builtin.assert:
+    that: (nodes_json.stdout | from_json | default([], true)) | length > 0
+    fail_msg: "Headscale has no registered node: stop and check the restored state."
+  when: not (headscale_allow_empty | default(false) | bool)
+
+- name: Read this node's tailnet address
+  ansible.builtin.command: tailscale ip -4
+  register: ts_ip
+  changed_when: false
+  failed_when: false
+
+- name: Join the restored tailnet
+  when: ts_ip.rc != 0
+  block:
+    # The previous installation's own entry holds the address the other nodes send metrics to.
+    - name: Remove the retired nodes
+      ansible.builtin.command: docker exec aitown-headscale headscale nodes delete --force -i {{ item.id }}
+      loop: >-
+        {{ (nodes_json.stdout | from_json | default([], true))
+           | selectattr('given_name', 'in', headscale_retired_nodes | default(['hub'])) | list }}
+      loop_control:
+        label: "{{ item.given_name }}"
+      register: retired
+      changed_when: true
+
+    # The address allocator starts over, so the lowest free address (the retired node's) is handed out next.
+    - name: Restart Headscale after removing nodes
+      ansible.builtin.command: "{{ bright_compose }} restart headscale"
+      changed_when: true
+      when: retired is changed
+
+    - name: Find the Headscale user
+      ansible.builtin.command: docker exec aitown-headscale headscale users list -o json
+      register: users_json
+      changed_when: false
+      retries: 15
+      delay: 2
+      until: users_json.rc == 0
+
+    - name: Create the user of a new tailnet
+      ansible.builtin.command: docker exec aitown-headscale headscale users create {{ headscale_user | default('aitown') }}
+      changed_when: true
+      when: (users_json.stdout | from_json | default([], true)) | selectattr('name', 'equalto', headscale_user | default('aitown')) | list | length == 0
+
+    - name: Read the user id
+      ansible.builtin.command: docker exec aitown-headscale headscale users list -o json
+      register: users_json
+      changed_when: false
+
+    - name: Create a single-use key for this node
+      ansible.builtin.command: >-
+        docker exec aitown-headscale headscale preauthkeys create
+        --user {{ (users_json.stdout | from_json | selectattr('name', 'equalto', headscale_user | default('aitown')) | first).id }}
+        --tags tag:bright --expiration 10m
+      register: preauth
+      changed_when: true
+      no_log: true
+
+    - name: Join (key passed on stdin)
+      ansible.builtin.command:
+        argv:
+          - tailscale
+          - up
+          - "--login-server=https://headscale.{{ domain }}"
+          - --auth-key=file:/dev/stdin
+          - --accept-dns=false
+          - --hostname=bright
+          - --timeout=90s
+        stdin: "{{ preauth.stdout_lines[-1] }}"
+      changed_when: true
+      no_log: true
+
+- name: Read the tailnet address after joining
+  ansible.builtin.command: tailscale ip -4
+  register: ts_ip
+  changed_when: false
+
+- name: The bright must hold the address the other nodes use
+  ansible.builtin.assert:
+    that: ts_ip.stdout_lines[0] == bright_tailnet_ip
+    fail_msg: >-
+      This node got {{ ts_ip.stdout_lines[0] }} instead of {{ bright_tailnet_ip }}. Remove the node holding that
+      address (headscale nodes list) and rejoin, or change bright_tailnet_ip here and BRIGHT_TAILNET_IP on the handover.
+
+- name: Read the tags in use
+  ansible.builtin.command: docker exec aitown-headscale headscale nodes list -o json
+  register: nodes_json
+  changed_when: false
+
+- name: No node may keep a tag the ACL no longer knows
+  ansible.builtin.assert:
+    that: stale | length == 0
+    fail_msg: "Nodes with retired tags: {{ stale | join(', ') }}. Add them to headscale_retired_nodes or re-tag them."
+  vars:
+    tagged: "{{ nodes_json.stdout | from_json | default([], true) | selectattr('tags', 'defined') | list }}"
+    stale: >-
+      {{ ((tagged | selectattr('tags', 'contains', 'tag:hub') | list)
+          + (tagged | selectattr('tags', 'contains', 'tag:spoke') | list)) | map(attribute='given_name') | list }}
+
+- name: Start the rest of the platform
+  ansible.builtin.command: "{{ bright_compose }} up -d --wait"
+  register: platform_up
+  # Compose reports what it did on stderr; "Running"/"Healthy" alone means nothing changed.
+  changed_when: platform_up.stderr is search('(Created|Recreated|Started)')
+
+# `up` does not notice a change inside a mounted file.
+- name: Restart the services whose files changed
+  ansible.builtin.command: "{{ bright_compose }} restart caddy vmagent vmauth"
+  changed_when: true
+  when: platform_files is changed or platform_env is changed
+
+- name: Wait until the workstation reaches this node over the tailnet
+  ansible.builtin.wait_for:
+    host: "{{ ts_ip.stdout_lines[0] }}"
+    port: 22
+    timeout: 240
+  delegate_to: localhost
+  become: false
