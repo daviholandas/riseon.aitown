@@ -1,6 +1,6 @@
 package provision
 
-// Bright image digest synchronisation: the digests of the five self-built Bright images are not secrets, so they live in
+// Bright image digest synchronisation: the digests of the six self-built Bright images are not secrets, so they live in
 // a root-owned file (DefaultBrightImagesEnvPath) instead of the SOPS-encrypted nodes/bright/.env. SyncBrightImages resolves the
 // digests CI published for one commit and writes them only after cosign proved who built them and from which commit.
 
@@ -30,14 +30,13 @@ const (
 	BrightImagesStatusVerified  = "verified"
 	BrightImagesStatusWaitingCI = "waiting_ci"
 
-	cosignOIDCIssuer     = "https://token.actions.githubusercontent.com"
 	slsaProvenanceV1     = "https://slsa.dev/provenance/v1"
 	manifestAcceptHeader = "application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, " +
 		"application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json"
 )
 
 // brightImageNames are the self-built images of .github/workflows/bright-images.yml (same list as the Makefile).
-var brightImageNames = []string{"hermes", "sandbox-broker", "sandbox-egress-proxy", "sandbox-base", "credential-gateway"}
+var brightImageNames = []string{"hermes", "sandbox-broker", "sandbox-egress-proxy", "sandbox-base", "credential-gateway", "dispatcher"}
 
 var (
 	commitSHARE   = regexp.MustCompile(`^[0-9a-f]{40}$`)
@@ -80,6 +79,7 @@ func BrightImagesSettings(brightEnvPath string) (repository, imagePrefix string,
 
 // BrightImagesSyncOptions configures SyncBrightImages.
 type BrightImagesSyncOptions struct {
+	KeyPath       string // trusted Bright Cosign public key file
 	Repository    string // GitHub <owner>/<repo> that built the images
 	ImagePrefix   string // registry namespace, e.g. ghcr.io/<owner>
 	TargetRev     string // 40-hex commit SHA
@@ -145,9 +145,10 @@ func SyncBrightImages(ctx context.Context, opts BrightImagesSyncOptions) (Bright
 		return report, nil
 	}
 
-	identity := `^https://github\.com/` + regexp.QuoteMeta(opts.Repository) +
-		`/\.github/workflows/bright-images\.yml@refs/(heads/main|tags/v.+)$`
-	pin := []string{"--certificate-oidc-issuer", cosignOIDCIssuer, "--certificate-identity-regexp", identity}
+	if opts.KeyPath == "" {
+		return BrightImagesSyncReport{}, errors.New("set AITOWN_SIGNING_PUBLIC_KEY_FILE to the trusted Bright Cosign public key")
+	}
+	pin := []string{"--key", opts.KeyPath, "--rekor-threshold=0", "--timestamp-threshold=0"}
 	report.Digests = map[string]string{}
 	for _, image := range brightImageNames {
 		ref := opts.ImagePrefix + "/aitown-" + image + "@" + digests[image]
@@ -158,7 +159,7 @@ func SyncBrightImages(ctx context.Context, opts BrightImagesSyncOptions) (Bright
 		if err != nil {
 			return BrightImagesSyncReport{}, fmt.Errorf("verify provenance of %s: %w", ref, err)
 		}
-		if err := checkProvenanceCommit(out, opts.TargetRev); err != nil {
+		if err := checkProvenanceCommit(out, opts.Repository, opts.TargetRev, image); err != nil {
 			return BrightImagesSyncReport{}, fmt.Errorf("provenance of %s: %w", ref, err)
 		}
 		report.Digests[BrightImageDigestVar(image)] = digests[image]
@@ -297,11 +298,15 @@ func registryBearerToken(ctx context.Context, opts BrightImagesSyncOptions, host
 }
 
 // checkProvenanceCommit parses the DSSE envelopes printed by `cosign verify-attestation` (one JSON document per
-// attestation) and requires at least one SLSA v1 statement built from commit rev. A digest can carry several
-// attestations when unchanged content was rebuilt at another commit, so the others are not an error.
-func checkProvenanceCommit(output []byte, rev string) error {
+// attestation) and requires at least one SLSA v1 statement built from commit rev for image. A digest can carry
+// several attestations when unchanged content was rebuilt at another commit, so the others are not an error.
+// The statement must also name the image it was built for: all images of one commit share the signing key, the
+// builder and the commit, so without that name anyone able to write to the registry could republish a less
+// privileged image of the same commit under a more privileged name.
+func checkProvenanceCommit(output []byte, repository, rev, image string) error {
+	source := "https://github.com/" + repository
 	dec := json.NewDecoder(strings.NewReader(string(output)))
-	var seen []string
+	var commits, builtAs []string
 	for {
 		var envelope struct {
 			Payload string `json:"payload"`
@@ -319,31 +324,51 @@ func checkProvenanceCommit(output []byte, rev string) error {
 			PredicateType string `json:"predicateType"`
 			Predicate     struct {
 				BuildDefinition struct {
+					ExternalParameters struct {
+						Image string `json:"image"`
+					} `json:"externalParameters"`
 					ResolvedDependencies []struct {
+						URI    string            `json:"uri"`
 						Digest map[string]string `json:"digest"`
 					} `json:"resolvedDependencies"`
 				} `json:"buildDefinition"`
+				RunDetails struct {
+					Builder struct {
+						ID string `json:"id"`
+					} `json:"builder"`
+				} `json:"runDetails"`
 			} `json:"predicate"`
 		}
 		if err := json.Unmarshal(raw, &statement); err != nil {
 			return fmt.Errorf("parse in-toto statement: %w", err)
 		}
-		if statement.PredicateType != slsaProvenanceV1 {
+		if statement.PredicateType != slsaProvenanceV1 || statement.Predicate.RunDetails.Builder.ID != source+"/.github/workflows/bright-images.yml" {
+			continue
+		}
+		if statement.Predicate.BuildDefinition.ExternalParameters.Image != image {
+			builtAs = append(builtAs, "aitown-"+statement.Predicate.BuildDefinition.ExternalParameters.Image)
 			continue
 		}
 		for _, dep := range statement.Predicate.BuildDefinition.ResolvedDependencies {
+			if dep.URI != "git+"+source {
+				continue
+			}
 			for _, key := range []string{"gitCommit", "sha1"} {
 				if commit := dep.Digest[key]; commit != "" {
 					if commit == rev {
 						return nil
 					}
-					seen = append(seen, commit)
+					commits = append(commits, commit)
 				}
 			}
 		}
 	}
-	if len(seen) == 0 {
+	switch {
+	case len(commits) == 0 && len(builtAs) == 0:
 		return errors.New("no SLSA v1 provenance with a source commit digest")
+	case len(builtAs) > 0:
+		return fmt.Errorf("attested as %s, not aitown-%s", strings.Join(builtAs, ", "), image)
+	default:
+		return fmt.Errorf("built from commit %s, not %s", strings.Join(commits, ", "), rev)
 	}
-	return fmt.Errorf("built from commit %s, not %s", strings.Join(seen, ", "), rev)
 }

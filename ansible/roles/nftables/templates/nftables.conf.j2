@@ -28,6 +28,13 @@ table inet aitown_filter {
         # 4. Tailnet private access (SSH plus the node's private services)
         iifname "tailscale0" tcp dport { {{ tailnet_tcp_ports | join(', ') }} } accept
 
+{% if node_role == 'bright' and (bright_factory_enabled | default(false) | bool) %}
+        # 5. Phase 2: the read-only metrics route of the dispatcher answers on the host (VictoriaMetrics is on the
+        # loopback) and only containers may reach it. It is on no Tailnet and no public address, and it needs the
+        # dispatcher's own token.
+        iifname "br-*" tcp dport {{ factory_metrics_port | default(8431) }} accept
+{% endif %}
+
 {% if not tailnet_only %}
         # Bootstrap-only public SSH (dual-stack IPv4/IPv6) with per-source concurrency cap and rate-limiting.
         # Burst headroom accommodates sequential `aitown` automation probes (secrets apply) during bootstrap.

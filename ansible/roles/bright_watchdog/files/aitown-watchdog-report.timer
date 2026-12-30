@@ -1,0 +1,11 @@
+[Unit]
+Description=Send the AI Town Bright heartbeat every minute
+
+[Timer]
+Unit=aitown-watchdog-report@report.service
+OnBootSec=45s
+OnUnitInactiveSec=60s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

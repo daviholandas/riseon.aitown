@@ -1,0 +1,22 @@
+---
+# Docker Engine and gVisor for the disposable toolchain-proof guest (nodes/bright/tests/vm/toolchains-lab.sh).
+# It converges the same role the bright playbook converges, with a local connection and no other node role.
+- name: Docker and gVisor for the toolchain proof guest
+  hosts: localhost
+  connection: local
+  become: true
+  vars:
+    bright_stack_dir: /opt/aitown/nodes/bright
+  tasks:
+    - name: Load the version pins shared with the other hosts
+      ansible.builtin.include_vars:
+        file: ../../../../ansible/group_vars/all.yml
+        name: shared
+
+    - name: Apply them
+      ansible.builtin.set_fact:
+        docker_ce_version: "{{ shared.docker_ce_version }}"
+
+    - name: Converge the docker_gvisor role
+      ansible.builtin.import_role:
+        name: docker_gvisor

@@ -2,6 +2,10 @@
 # Bright node: fresh Ubuntu 26.04 -> hardened host, the restored Headscale, Caddy, metrics, backup, tailnet-only SSH.
 # The bright hosts the network it is managed through, so the order matters: validate the Headscale archive before
 # anything changes, restore it, join, PROVE SSH over the tailnet, only then close public SSH (with automatic revert).
+#
+# One command converges phase 1 and, when the inventory enables it, phase 2 on top of it. What protects the running
+# network is idempotence, not a maintenance switch: without a change nothing is restarted, and Headscale restarts only
+# when its own configuration or ACL changed.
 - name: Bright node
   hosts: bright
   become: true
@@ -13,12 +17,23 @@
     tailnet_tcp_ports: [22, 443, 8428]
     bright_stack_dir: /opt/aitown/nodes/bright
     bright_compose: docker compose --project-directory /opt/aitown/nodes/bright
+    bright_factory_compose: >-
+      env -i HOME=/root PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+      {{ bright_compose }} -f {{ bright_stack_dir }}/compose.yaml -f {{ bright_stack_dir }}/compose.factory.yaml
+    # Read-only metrics route of the dispatcher (compose.factory.yaml: metrics-query): Docker bridges only, never the
+    # Tailnet or the public address.
+    factory_metrics_port: 8431
+    # Caddy is started by the phase 1 run only while no factory overlay exists: with the overlay the running container
+    # serves the factory Caddyfile, and starting it from compose.yaml alone would recreate it with the phase 1 one.
+    bright_platform_services: >-
+      {{ (['node-exporter', 'vmagent', 'vmauth', 'victoriametrics']
+          + ([] if factory_overlay.stat.exists else ['caddy'])) | join(' ') }}
     headscale_state_dir: /var/lib/docker/volumes/aitown-bright_headscale-data/_data
     # Play variables win over the inventory, so what the operator may set has no value here, only a default at use.
     headscale_records: >-
       {{ [{'name': 'bright.' ~ internal_domain, 'value': bright_tailnet_ip},
           {'name': 'handover.' ~ internal_domain, 'value': handover_tailnet_ip},
-          {'name': 'hermes.' ~ internal_domain, 'value': bright_tailnet_ip}]
+          {'name': 'factory.' ~ internal_domain, 'value': bright_tailnet_ip}]
          + (headscale_extra_records | default([])) }}
   pre_tasks:
     - name: Load the version pins shared with the other hosts
@@ -40,6 +55,12 @@
       register: headscale_db
       tags: [always]
 
+    - name: Look for a previously installed factory overlay
+      ansible.builtin.stat:
+        path: "{{ bright_stack_dir }}/compose.factory.yaml"
+      register: factory_overlay
+      tags: [always]
+
     # Before the host is touched: a missing or damaged archive must never end in an empty Headscale, whose new keys
     # would cut off every node.
     - name: Validate the Headscale archive
@@ -50,39 +71,98 @@
       when: not headscale_db.stat.exists
       tags: [always]
 
-    # The provider image ships the Monarx agent; the owner does not want it.
-    - name: List the installed packages
-      ansible.builtin.package_facts:
-      tags: [base]
-
-    - name: Remove the Monarx agent
-      ansible.builtin.apt:
-        name: "{{ ansible_facts['packages'] | select('match', '^monarx-') | list }}"
-        state: absent
-        purge: true
-      when: ansible_facts['packages'] | select('match', '^monarx-') | list | length > 0
-      tags: [base]
-  roles:
-    - role: base
-      tags: [base]
-    - role: nftables
-      tags: [nftables]
-    - role: tailscale
-      tags: [tailscale]
-    - role: docker_gvisor
-      tags: [docker]
-    - role: bright_ops
-      tags: [platform]
   tasks:
-    - name: Apply pending firewall, sshd, sysctl and Docker changes
-      ansible.builtin.meta: flush_handlers
-      tags: [always]
+    - name: Read, pause and converge the Bright installation
+      block:
+        - name: Look for an installed watchdog before any changes
+          ansible.builtin.stat:
+            path: /usr/local/sbin/aitown-watchdog
+          register: watchdog_before
+          tags: [always]
 
-    - name: Headscale, the node's own membership and the platform
-      ansible.builtin.import_tasks: tasks/platform.yml
-      tags: [platform]
+        - name: Pause watchdog repairs for the installer
+          ansible.builtin.command:
+            argv: [/usr/local/sbin/aitown-watchdog, pause, 4h, installer]
+          when: watchdog_before.stat.exists
+          changed_when: false
+          tags: [always]
 
-    - name: Close public SSH once the tailnet path is proven
-      ansible.builtin.import_role:
-        name: ssh_lockdown
-      tags: [lockdown]
+        # The provider image ships the Monarx agent; the owner does not want it.
+        - name: List the installed packages
+          ansible.builtin.package_facts:
+          tags: [base]
+
+        - name: Remove the Monarx agent
+          ansible.builtin.apt:
+            name: "{{ ansible_facts['packages'] | select('match', '^monarx-') | list }}"
+            state: absent
+            purge: true
+          when: ansible_facts['packages'] | select('match', '^monarx-') | list | length > 0
+          tags: [base]
+        - name: Converge the base role
+          ansible.builtin.import_role:
+            name: base
+          tags: [base]
+        - name: Converge the nftables role
+          ansible.builtin.import_role:
+            name: nftables
+          tags: [nftables]
+        - name: Converge the tailscale role
+          ansible.builtin.import_role:
+            name: tailscale
+          tags: [tailscale]
+        - name: Converge the docker_gvisor role
+          ansible.builtin.import_role:
+            name: docker_gvisor
+          tags: [docker]
+        - name: Converge the bright_ops role
+          ansible.builtin.import_role:
+            name: bright_ops
+          tags: [platform]
+        - name: Apply pending firewall, sshd, sysctl and Docker changes
+          ansible.builtin.meta: flush_handlers
+          tags: [always]
+
+        - name: Headscale, the node's own membership and the platform
+          ansible.builtin.import_tasks: tasks/platform.yml
+          tags: [platform]
+
+        - name: Close public SSH once the tailnet path is proven
+          ansible.builtin.import_role:
+            name: ssh_lockdown
+          tags: [lockdown]
+
+        - name: Enable factory services on the running platform
+          ansible.builtin.include_tasks:
+            file: tasks/factory.yml
+            apply:
+              tags: [factory]
+          when: bright_factory_enabled | default(false) | bool
+          tags: [factory]
+
+        - name: Return to the phase 1 service set
+          ansible.builtin.include_tasks:
+            file: tasks/factory-disable.yml
+            apply:
+              tags: [factory]
+          when: not (bright_factory_enabled | default(false) | bool) and factory_overlay.stat.exists
+          tags: [factory]
+
+        - name: Converge the Bright watchdog
+          ansible.builtin.import_role:
+            name: bright_watchdog
+          tags: [watchdog]
+
+      always:
+        - name: Look for the watchdog after convergence
+          ansible.builtin.stat:
+            path: /usr/local/sbin/aitown-watchdog
+          register: watchdog_after
+          tags: [always]
+
+        - name: Resume watchdog repairs even when convergence failed
+          ansible.builtin.command:
+            argv: [/usr/local/sbin/aitown-watchdog, resume, installer]
+          when: watchdog_after.stat.exists
+          changed_when: false
+          tags: [always]

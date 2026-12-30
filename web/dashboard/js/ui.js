@@ -1,0 +1,357 @@
+// Shared DOM builders, accessible dialogs, toasts, and reusable visual components.
+// Strict CSP compliant: no innerHTML, no inline styles.
+
+import { icon } from './icons.js';
+import {
+  CHECK_LABELS,
+  NO_DATA,
+  STAGES,
+  priorityLabel,
+  safeHttpsUrl,
+  stageLabel,
+  typeLabel,
+} from './format.js';
+
+export function el(tag, attrs = null, ...children) {
+  const node = document.createElement(tag);
+  if (attrs) {
+    for (const [k, v] of Object.entries(attrs)) {
+      if (v === null || v === undefined || v === false) continue;
+      if (k === 'class') {
+        node.className = v;
+      } else if (k === 'text') {
+        node.textContent = v;
+      } else if (k.startsWith('on') && typeof v === 'function') {
+        node.addEventListener(k.slice(2).toLowerCase(), v);
+      } else if (k === 'dataset' && typeof v === 'object') {
+        for (const [dk, dv] of Object.entries(v)) {
+          if (dv !== null && dv !== undefined) node.dataset[dk] = String(dv);
+        }
+      } else if (v === true) {
+        node.setAttribute(k, '');
+      } else {
+        node.setAttribute(k, String(v));
+      }
+    }
+  }
+  for (const child of children) {
+    if (child === null || child === undefined || child === false) continue;
+    if (typeof child === 'string' || typeof child === 'number') {
+      node.appendChild(document.createTextNode(String(child)));
+    } else {
+      node.appendChild(child);
+    }
+  }
+  return node;
+}
+
+export function clearNode(node) {
+  while (node.firstChild) node.removeChild(node.firstChild);
+}
+
+export function showToast(message, tone = 'info') {
+  const region = document.getElementById('toast-region');
+  if (!region) return;
+  const toast = el(
+    'div',
+    { class: `toast toast-${tone}` },
+    icon(tone === 'error' ? 'no' : tone === 'warn' ? 'alert' : 'ok', 'icon icon-sm'),
+    el('span', { text: message }),
+  );
+  region.appendChild(toast);
+  setTimeout(() => {
+    toast.classList.add('toast-leave');
+    setTimeout(() => toast.remove(), 220);
+  }, 4500);
+}
+
+export function externalLink(rawUrl, label, className = 'ext-link') {
+  const safe = safeHttpsUrl(rawUrl);
+  if (!safe) {
+    return el('span', { class: 'muted-text', text: `${label} (${NO_DATA})` });
+  }
+  return el(
+    'a',
+    {
+      href: safe,
+      target: '_blank',
+      rel: 'noopener noreferrer',
+      class: className,
+    },
+    el('span', { text: label }),
+    icon('external', 'icon icon-xs'),
+  );
+}
+
+export function makeBadge(text, variant = 'neutral') {
+  return el('span', { class: `badge badge-${variant}`, text });
+}
+
+export function itemBadges(item) {
+  const wrap = el('div', { class: 'badge-row' });
+  if (item.type) {
+    wrap.appendChild(makeBadge(typeLabel(item.type), `type-${item.type}`));
+  }
+  if (item.priority) {
+    wrap.appendChild(makeBadge(priorityLabel(item.priority), `prio-${item.priority}`));
+  }
+  if (item.sensitive) {
+    wrap.appendChild(el('span', { class: 'badge badge-sensitive' }, icon('shield', 'icon icon-xs'), 'Sensível'));
+  }
+  if (item.blocked) {
+    wrap.appendChild(el('span', { class: 'badge badge-crit' }, icon('alert', 'icon icon-xs'), 'Bloqueado'));
+  }
+  if (item.removed) {
+    wrap.appendChild(el('span', { class: 'badge badge-crit' }, icon('alert', 'icon icon-xs'), 'Issue removida'));
+  }
+  return wrap;
+}
+
+export function prCheckChip(pr) {
+  if (!pr) return null;
+  const tone =
+    pr.checks === 'passing' ? 'good' : pr.checks === 'failing' ? 'crit' : 'warn';
+  const icName =
+    pr.checks === 'passing' ? 'ok' : pr.checks === 'failing' ? 'no' : 'clock';
+  return el(
+    'span',
+    { class: `chip chip-${tone}` },
+    icon(icName, 'icon icon-xs'),
+    el('span', { text: `PR #${pr.number} · ${CHECK_LABELS[pr.checks] || NO_DATA}` }),
+  );
+}
+
+export function hasClaimConflict(item) {
+  if (!item || !item.run || !item.run.summary) return false;
+  if (!item.pr) return false;
+  return item.pr.checks === 'failing';
+}
+
+export function stageStepper(item) {
+  const steps = STAGES.slice(1, 6); // refining -> staging (5 key active milestones)
+  const order = STAGES.map((s) => s.id);
+  const currentIdx = order.indexOf(item.stage);
+  const list = el('div', { class: 'stepper', role: 'list', 'aria-label': 'Etapas do item' });
+
+  for (const st of steps) {
+    const idx = order.indexOf(st.id);
+    let status = 'wait';
+    let ariaStatus = 'pendente';
+    if (idx < currentIdx) {
+      status = 'done';
+      ariaStatus = 'concluída';
+    } else if (idx === currentIdx) {
+      const failed = item.blocked || (item.pr && item.pr.checks === 'failing') || (item.run && item.run.state === 'failed');
+      status = failed ? 'bad' : 'now';
+      ariaStatus = failed ? 'com falha' : 'em andamento';
+    }
+    const dot = el('span', { class: 'step-dot', 'aria-hidden': 'true' });
+    if (status === 'done') dot.appendChild(icon('ok', 'icon icon-xs'));
+    if (status === 'bad') dot.appendChild(icon('no', 'icon icon-xs'));
+    list.appendChild(
+      el(
+        'div',
+        {
+          class: `step step-${status}`,
+          role: 'listitem',
+          'aria-label': `${st.label}: ${ariaStatus}`,
+        },
+        dot,
+        el('span', { class: 'step-label', text: st.label }),
+      ),
+    );
+  }
+  return list;
+}
+
+export function loadingCard(message = 'Carregando dados…') {
+  return el(
+    'div',
+    { class: 'state-panel', role: 'status', 'aria-live': 'polite' },
+    el('div', { class: 'spinner', 'aria-hidden': 'true' }),
+    el('p', { text: message }),
+  );
+}
+
+export function emptyCard(title, description, actionNode = null) {
+  return el(
+    'div',
+    { class: 'state-panel state-empty' },
+    icon('spark', 'icon icon-lg'),
+    el('h3', { text: title }),
+    el('p', { class: 'muted-text', text: description }),
+    actionNode,
+  );
+}
+
+export function errorCard(message, onRetry) {
+  return el(
+    'div',
+    { class: 'state-panel state-error', role: 'alert' },
+    icon('alert', 'icon icon-lg'),
+    el('h3', { text: 'Não foi possível carregar' }),
+    el('p', { class: 'muted-text', text: message }),
+    onRetry
+      ? el('button', { type: 'button', class: 'btn btn-secondary', onClick: onRetry }, icon('refresh', 'icon icon-sm'), 'Tentar novamente')
+      : null,
+  );
+}
+
+/**
+ * Accessible confirmation dialog rendered in #modal-root.
+ * Returns a Promise<boolean>.
+ */
+export function confirmDialog({ title, body, preview = null, confirmLabel = 'Confirmar', danger = false }) {
+  return new Promise((resolve) => {
+    const root = document.getElementById('modal-root');
+    if (!root) {
+      resolve(false);
+      return;
+    }
+
+    const prevFocus = document.activeElement;
+    const dialog = el('dialog', {
+      class: 'modal-dialog',
+      'aria-labelledby': 'confirm-title',
+      'aria-describedby': 'confirm-desc',
+    });
+
+    const close = (result) => {
+      dialog.close();
+      dialog.remove();
+      if (prevFocus && typeof prevFocus.focus === 'function') prevFocus.focus();
+      resolve(result);
+    };
+
+    dialog.addEventListener('cancel', (ev) => {
+      ev.preventDefault();
+      close(false);
+    });
+
+    dialog.addEventListener('click', (ev) => {
+      if (ev.target === dialog) close(false);
+    });
+
+    const cancelBtn = el('button', {
+      type: 'button',
+      class: 'btn btn-secondary',
+      text: 'Cancelar',
+      onClick: () => close(false),
+    });
+    const okBtn = el('button', {
+      type: 'button',
+      class: danger ? 'btn btn-danger' : 'btn btn-primary',
+      text: confirmLabel,
+      onClick: () => close(true),
+    });
+
+    dialog.appendChild(
+      el(
+        'div',
+        { class: 'modal-card' },
+        el(
+          'div',
+          { class: 'modal-head' },
+          el('h2', { id: 'confirm-title', text: title }),
+          el(
+            'button',
+            {
+              type: 'button',
+              class: 'icon-btn',
+              'aria-label': 'Fechar',
+              onClick: () => close(false),
+            },
+            icon('close', 'icon icon-sm'),
+          ),
+        ),
+        el('p', { id: 'confirm-desc', class: 'modal-body', text: body }),
+        preview,
+        el('div', { class: 'modal-actions' }, cancelBtn, okBtn),
+      ),
+    );
+
+    root.appendChild(dialog);
+    dialog.showModal();
+    (preview ? cancelBtn : okBtn).focus();
+  });
+}
+
+/**
+ * Accessible move-stage picker dialog for mobile & keyboard users.
+ */
+export function movePickerDialog({ item, onSelect }) {
+  const root = document.getElementById('modal-root');
+  if (!root) return;
+  const prevFocus = document.activeElement;
+  const allowed = Array.isArray(item.allowed_moves) ? item.allowed_moves : [];
+
+  const dialog = el('dialog', {
+    class: 'modal-dialog',
+    'aria-labelledby': 'move-picker-title',
+  });
+
+  const close = () => {
+    dialog.close();
+    dialog.remove();
+    if (prevFocus && typeof prevFocus.focus === 'function') prevFocus.focus();
+  };
+
+  dialog.addEventListener('cancel', (ev) => {
+    ev.preventDefault();
+    close();
+  });
+  dialog.addEventListener('click', (ev) => {
+    if (ev.target === dialog) close();
+  });
+
+  const list = el('div', { class: 'move-picker-list' });
+  if (allowed.length === 0) {
+    list.appendChild(el('p', { class: 'muted-text', text: 'Nenhuma movimentação permitida neste momento.' }));
+  } else {
+    for (const targetStage of allowed) {
+      const btn = el(
+        'button',
+        {
+          type: 'button',
+          class: 'move-option-btn',
+          onClick: () => {
+            close();
+            onSelect(targetStage);
+          },
+        },
+        icon('move', 'icon icon-sm'),
+        el('span', { text: stageLabel(targetStage) }),
+      );
+      list.appendChild(btn);
+    }
+  }
+
+  dialog.appendChild(
+    el(
+      'div',
+      { class: 'modal-card' },
+      el(
+        'div',
+        { class: 'modal-head' },
+        el('h2', { id: 'move-picker-title', text: `Mover #${item.number}` }),
+        el(
+          'button',
+          {
+            type: 'button',
+            class: 'icon-btn',
+            'aria-label': 'Fechar',
+            onClick: close,
+          },
+          icon('close', 'icon icon-sm'),
+        ),
+      ),
+      el('p', { class: 'muted-text', text: `Etapa atual: ${stageLabel(item.stage)}` }),
+      list,
+    ),
+  );
+
+  root.appendChild(dialog);
+  dialog.showModal();
+  const firstBtn = list.querySelector('button');
+  if (firstBtn) firstBtn.focus();
+}

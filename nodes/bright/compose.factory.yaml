@@ -2,6 +2,16 @@
 # compose.yaml (`-f compose.yaml -f compose.factory.yaml`). Images are pulled by digest and verified first.
 name: aitown-bright
 
+x-healthcheck: &healthcheck
+  interval: 30s
+  timeout: 3s
+  start_period: 30s
+  retries: 2
+
+x-egress-healthcheck: &egress-healthcheck
+  <<: *healthcheck
+  test: ["CMD", "wget", "-Y", "off", "-q", "-O", "/dev/null", "http://127.0.0.1:3128/healthz"]
+
 networks:
   sandbox-net:
     name: aitown-sandbox-net
@@ -13,14 +23,124 @@ networks:
     name: aitown-hermes-net
     driver: bridge
     internal: true
+  dispatcher-web:
+    internal: true
+  dispatcher-egress:
+    internal: true
+  dispatcher-uplink:
+    driver: bridge
 
 volumes:
   hermes-home:
   hermes-workspaces:
   sandbox-toolchains:
   broker-sock:
+  dispatcher-state:
 
 services:
+  caddy:
+    command: ["caddy", "run", "--config", "/etc/caddy/Caddyfile.factory", "--adapter", "caddyfile"]
+    environment:
+      FACTORY_EDGE_GATEWAY: ${FACTORY_EDGE_GATEWAY:?set the edge-net gateway}
+    volumes:
+      - ./caddy/Caddyfile.factory:/etc/caddy/Caddyfile.factory:ro
+    networks:
+      edge-net:
+        gw_priority: 1
+      internal-net: {}
+      dispatcher-web: {}
+
+  dispatcher:
+    image: ${AITOWN_IMAGE_PREFIX:?set AITOWN_IMAGE_PREFIX}/aitown-dispatcher@${AITOWN_DISPATCHER_DIGEST:?set digest}
+    restart: unless-stopped
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD", "wget", "-Y", "off", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+    depends_on:
+      dispatcher-egress-proxy:
+        condition: service_healthy
+    read_only: true
+    env_file:
+      - path: ./dispatcher/.env
+        format: raw
+        required: false
+    environment:
+      HTTP_PROXY: http://dispatcher-egress-proxy:3128
+      HTTPS_PROXY: http://dispatcher-egress-proxy:3128
+      DISPATCHER_LISTEN: ":8080"
+      DISPATCHER_RUNNER_SOCKET: /run/hermes-runner/runner.sock
+      DISPATCHER_STATE: /var/lib/aitown/dispatcher
+      DISPATCHER_APP_KEY: /run/secrets/github-app.pem
+      # Bounds the Go heap: the measured peak is 46 MiB while importing a 128 MiB tree.
+      GOMEMLIMIT: "128MiB"
+    # The dashboard front-end is part of the dispatcher image (/srv/dashboard): it is never mounted from the host.
+    volumes:
+      - ./dispatcher/runner:/run/hermes-runner:ro
+      - dispatcher-state:/var/lib/aitown/dispatcher
+      - hermes-workspaces:/workspaces
+      - ./dispatcher/config.yml:/etc/aitown/dispatcher.yaml:ro
+      - ./dispatcher/github-app.pem:/run/secrets/github-app.pem:ro
+    networks:
+      - dispatcher-web
+      - dispatcher-egress
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    # Measured with the real publish path on a repository at the code's own limits (128 MiB of tree, 16 MiB per
+    # file): 190 MiB of cgroup peak, of which 46 MiB Go heap and 49 MiB for the largest git child. 320 MiB leaves
+    # room for a heavier history and for the page cache git fills; GOMEMLIMIT keeps the Go heap well below it.
+    mem_limit: 320m
+    cpus: 0.50
+
+  dispatcher-egress-proxy:
+    image: ${AITOWN_IMAGE_PREFIX:?set AITOWN_IMAGE_PREFIX}/aitown-sandbox-egress-proxy@${AITOWN_SANDBOX_EGRESS_PROXY_DIGEST:?set digest}
+    restart: unless-stopped
+    healthcheck: *egress-healthcheck
+    read_only: true
+    environment:
+      GOMEMLIMIT: "32MiB"
+      EGRESS_PROXY_LISTEN: ":3128"
+      EGRESS_ALLOWLIST_PATH: /etc/aitown/egress-allowlist.yaml
+    volumes:
+      - ./dispatcher/egress-allowlist.yaml:/etc/aitown/egress-allowlist.yaml:ro
+    networks:
+      - dispatcher-egress
+      - dispatcher-uplink
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 64m
+    cpus: 0.25
+
+  # Read-only VictoriaMetrics route for the dispatcher (the node panel of the dashboard): one bearer token and
+  # `/api/v1/query` only (nodes/bright/monitoring/vmauth-query.yml). VictoriaMetrics listens on the host loopback, so
+  # this vmauth shares the host network; the firewall lets only Docker bridges reach 8431, which keeps the endpoint
+  # invisible from the Tailnet and from the public address and opens no new port there.
+  metrics-query:
+    image: docker.io/victoriametrics/vmauth:v1.159.0@sha256:67f64c6321c1703cb9c0f80e65c5ba337ff620c2b995c9feb3ccf75281ae3666
+    container_name: aitown-bright-metrics-query
+    restart: unless-stopped
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD", "wget", "-Y", "off", "-q", "-O", "/dev/null", "http://127.0.0.1:8431/health"]
+    network_mode: host
+    read_only: true
+    command:
+      - -auth.config=/etc/vmauth/query.yml
+      - -httpListenAddr=0.0.0.0:8431
+    environment:
+      DISPATCHER_METRICS_TOKEN: ${DISPATCHER_METRICS_TOKEN:?set DISPATCHER_METRICS_TOKEN}
+    volumes:
+      - ./monitoring/vmauth-query.yml:/etc/vmauth/query.yml:ro
+    user: "65534:65534"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 48m
+    cpus: 0.10
 
   sandbox-egress-proxy:
     # Prebuilt, signed and attested in CI (.github/workflows/bright-images.yml); pulled by digest.
@@ -28,6 +148,7 @@ services:
     image: ${AITOWN_IMAGE_PREFIX:?set AITOWN_IMAGE_PREFIX}/aitown-sandbox-egress-proxy@${AITOWN_SANDBOX_EGRESS_PROXY_DIGEST:?set digest}
     container_name: aitown-sandbox-egress-proxy
     restart: unless-stopped
+    healthcheck: *egress-healthcheck
     read_only: true
     environment:
       GOMEMLIMIT: "64MiB"
@@ -54,11 +175,15 @@ services:
     image: ${AITOWN_IMAGE_PREFIX:?set AITOWN_IMAGE_PREFIX}/aitown-sandbox-broker@${AITOWN_SANDBOX_BROKER_DIGEST:?set digest}
     container_name: aitown-sandbox-broker
     restart: unless-stopped
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD", "/usr/local/bin/sandbox-broker", "healthcheck"]
     depends_on:
-      - sandbox-egress-proxy
+      sandbox-egress-proxy:
+        condition: service_healthy
     environment:
       BROKER_SOCKET: /run/sandbox-broker/broker.sock
-      BROKER_ALLOWED_IMAGES: ${SANDBOX_BASE_IMAGE:-aitown/sandbox-base:1.0.0}
+      BROKER_ALLOWED_IMAGES: ${SANDBOX_BASE_IMAGE:-${AITOWN_IMAGE_PREFIX:?set AITOWN_IMAGE_PREFIX}/aitown-sandbox-base@${AITOWN_SANDBOX_BASE_DIGEST:?set digest}}
       BROKER_RUNTIME: runsc
       BROKER_SANDBOX_NETWORK: aitown-sandbox-net
       BROKER_WORKSPACES_VOLUME: aitown-bright_hermes-workspaces
@@ -72,8 +197,8 @@ services:
       BROKER_MAX_EXEC_SECONDS: "1800"
       BROKER_EGRESS_PROXY_URL: "http://aitown-sandbox-egress-proxy:3128"
       BROKER_NO_PROXY: "localhost,127.0.0.1"
-      BROKER_MAX_CONCURRENT: "3"
-      BROKER_MAX_MEMORY_MB: "2048"
+      BROKER_MAX_CONCURRENT: "1"
+      BROKER_MAX_MEMORY_MB: "1536"
       BROKER_MAX_CPUS: "1.5"
       BROKER_MAX_PIDS: "512"
       BROKER_MAX_TTL_SECONDS: "3600"
@@ -110,6 +235,14 @@ services:
     command: ["/usr/local/bin/aitown-toolchains-sync"]
     volumes:
       - sandbox-toolchains:/toolchains
+      # The toolchain list, its lockfile and the inventory additions are the node's files, installed by the
+      # playbook: a tool added to the inventory needs no new sandbox image.
+      - ./sandbox/mise.toml:/etc/aitown/sandbox-mise.toml:ro
+      - ./sandbox/mise.lock:/etc/aitown/sandbox-mise.lock:ro
+      - ./sandbox/toolchains-extra.toml:/etc/aitown/toolchains-extra.toml:ro
+      # Digests of the artifacts mise cannot verify (.NET SDK tarballs, rustup-init and the Rust channel manifest).
+      - ./sandbox/dotnet-sdk.sha512:/etc/aitown/dotnet-sdk.sha512:ro
+      - ./sandbox/rust.sha256:/etc/aitown/rust.sha256:ro
     cap_drop:
       - ALL
     security_opt:
@@ -121,8 +254,7 @@ services:
 
 
   # Credential gateway (ADR-0010): the ONLY holder of the LLM API keys, the Telegram bot token and the Firecrawl
-  # token. Hermes gets placeholders plus *_BASE_URL values pointing here (hermes/credential-gateway.env, written by
-  # `aitown secrets apply --target bright`); the gateway injects the real credential on fixed upstream routes
+  # token. The playbook gives Hermes placeholders and gateway URLs. The gateway injects credentials on fixed routes
   # (credential-gateway/routes.yaml) and redacts any echo of it.
   credential-gateway:
     # Prebuilt, signed and attested in CI (.github/workflows/bright-images.yml); pulled by digest.
@@ -130,11 +262,13 @@ services:
     image: ${AITOWN_IMAGE_PREFIX:?set AITOWN_IMAGE_PREFIX}/aitown-credential-gateway@${AITOWN_CREDENTIAL_GATEWAY_DIGEST:?set digest}
     container_name: aitown-credential-gateway
     restart: unless-stopped
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD", "wget", "-Y", "off", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
     read_only: true
     env_file:
-      # SOPS profile `bright-credential-gateway`: ANTHROPIC_API_KEY, OPENAI_API_KEY, KILOCODE_API_KEY, GOOGLE_API_KEY,
-      # TELEGRAM_BOT_TOKEN, FIRECRAWL_API_KEY (each optional; an unset one disables its route).
       - path: ./credential-gateway/.env
+        format: raw
         required: false
     environment:
       CREDENTIAL_GATEWAY_LISTEN: ":8080"
@@ -161,6 +295,7 @@ services:
     image: ${AITOWN_IMAGE_PREFIX:?set AITOWN_IMAGE_PREFIX}/aitown-sandbox-egress-proxy@${AITOWN_SANDBOX_EGRESS_PROXY_DIGEST:?set digest}
     container_name: aitown-hermes-egress-proxy
     restart: unless-stopped
+    healthcheck: *egress-healthcheck
     read_only: true
     environment:
       EGRESS_PROXY_LISTEN: ":3128"
@@ -184,26 +319,31 @@ services:
     image: ${AITOWN_IMAGE_PREFIX:?set AITOWN_IMAGE_PREFIX}/aitown-hermes@${AITOWN_HERMES_DIGEST:?set digest}
     container_name: aitown-hermes
     restart: unless-stopped
+    # The runner gives the role launcher 150s to stop its gateway and sandbox.
+    stop_grace_period: 180s
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD", "/opt/venv/bin/python3", "/usr/local/lib/aitown/healthcheck.py"]
+      start_period: 90s
     depends_on:
       sandbox-broker:
-        condition: service_started
+        condition: service_healthy
       credential-gateway:
-        condition: service_started
+        condition: service_healthy
       hermes-egress-proxy:
-        condition: service_started
-    # Secrets reach Hermes ONLY through these files, never through compose interpolation of the Bright .env:
-    #   hermes/.env                    SOPS profile `bright-hermes-env`: dashboard settings.
-    #   hermes/credential-gateway.env  written by `aitown secrets apply`: a placeholder + *_BASE_URL for every
-    #                                  credential the gateway holds (no real LLM, Telegram or Firecrawl secret).
+        condition: service_healthy
+    # Hermes has no web page: the owner works through Telegram and the factory dashboard, so there is no dashboard
+    # password and no Hermes environment beyond the gateway placeholders the playbook derives from the routes.
     env_file:
-      - path: ./hermes/.env
-        required: false
       - path: ./hermes/credential-gateway.env
         required: false
     environment:
       HERMES_HOME: /var/lib/aitown/hermes-home
       HERMES_DISABLE_LAZY_INSTALLS: "1"
       AITOWN_SANDBOX_BROKER_SOCKET: /run/sandbox-broker/broker.sock
+      AITOWN_RUNNER_SOCKET: /run/hermes-runner/runner.sock
+      # The Hermes image starts the dispatcher runner (and creates its socket) only with this flag.
+      AITOWN_DISPATCH_RUNNER: "1"
       # No direct route out (hermes-net is internal): everything that is not the gateway goes through the
       # allowlisted proxy, which refuses any other host and every private/metadata address.
       HTTPS_PROXY: http://aitown-hermes-egress-proxy:3128
@@ -217,6 +357,7 @@ services:
     # The broker socket is the only container-management endpoint available to Hermes.
     volumes:
       - broker-sock:/run/sandbox-broker
+      - ./dispatcher/runner:/run/hermes-runner
       - hermes-home:/var/lib/aitown/hermes-home
       - hermes-workspaces:/workspaces
     # Membership in the broker socket group lets uid 1000 connect to broker.sock (mode 0660).
@@ -226,9 +367,10 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
-    # internal-net: Caddy reaches the dashboard. hermes-net: gateway + egress proxy. No edge-net.
+    # hermes-net only: the credential gateway and the allowlisted egress proxy. No edge-net and no internal-net, since
+    # Caddy no longer proxies a Hermes site: nothing reaches Hermes but the gateway, the proxy and the runner socket.
     networks:
-      - internal-net
       - hermes-net
-    mem_limit: 1280m
+    # Measured: about 1,000 MiB of anonymous memory at peak with a fake model behind real runs.
+    mem_limit: 1536m
     cpus: 1.00

@@ -6,8 +6,7 @@
     file: "{{ role_path }}/../../../security/artifacts.lock.yaml"
     name: lock_artifacts
 
-# `make bright-images-pull` runs `make bright-images-verify`, which refuses to pull or start any Bright image whose cosign
-# signature and SLSA provenance (identity of .github/workflows/bright-images.yml) it cannot verify.
+# The phase 2 playbook uses Cosign to verify the operator key and build provenance before touching the stack.
 - name: Install checksum-verified cosign (Bright image signature and provenance verification)
   ansible.builtin.get_url:
     url: "{{ (lock_artifacts.artifacts | selectattr('name', 'equalto', 'cosign') | first).url }}"

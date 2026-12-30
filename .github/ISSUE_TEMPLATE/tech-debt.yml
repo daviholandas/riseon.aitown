@@ -1,0 +1,28 @@
+name: Tech Debt
+description: Refactoring, test hardening, or maintenance without changing external behavior.
+title: "[Tech Debt]: "
+labels: ["stage:backlog", "type:tech-debt"]
+body:
+  - type: textarea
+    id: context
+    attributes:
+      label: Problem & Motivation
+      description: What maintainability, reliability, or performance debt should be removed?
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance Criteria
+      description: Verifiable boundaries (behavior preserved, tests/checks passing).
+    validations:
+      required: true
+  - type: checkboxes
+    id: sensitive
+    attributes:
+      label: Sensitive Areas
+      description: If any apply, add the `sensitive` label (owner approval required before ready).
+      options:
+        - label: Touches database schema, migrations, or data access
+        - label: Touches login, authentication, or authorization
+        - label: Touches payments or billing

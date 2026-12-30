@@ -1,8 +1,8 @@
 name: Bright Images
 
-# Builds the five self-built Bright images (hermes, sandbox-base, sandbox-broker, sandbox-egress-proxy, credential-gateway).
+# Builds the six project-owned Bright images.
 #   * Pull requests: build + Trivy gate + SBOM, nothing is pushed.
-#   * main and v* tags: push to GHCR by digest, Trivy gate on the pushed digest, then keyless cosign
+#   * main and v* tags: push to GHCR by digest, Trivy gate on the pushed digest, then keyed Cosign
 #     signature + SLSA build provenance + SBOM attestation. An image that fails the gate is never signed
 #     and `make bright-images-verify` refuses it at deploy time.
 
@@ -13,15 +13,22 @@ on:
   pull_request:
     paths:
       - "nodes/bright/images/**"
+      - "cmd/dispatcher/**"
+      - "internal/dispatch/**"
+      - "internal/board/**"
+      - "web/dashboard/**"
       - "cmd/sandbox-broker/**"
       - "cmd/sandbox-egress-proxy/**"
       - "cmd/credential-gateway/**"
+      - "cmd/dispatcher/**"
+      - "internal/board/**"
+      - "internal/dispatch/**"
       - "internal/credgateway/**"
       - "internal/sandboxbroker/**"
       - "internal/egressproxy/**"
       - "go.mod"
       - "go.sum"
-      - "nodes/bright/sandbox/mise.toml"
+      - "nodes/bright/sandbox/**"
       - ".trivyignore.yaml"
       - ".github/workflows/bright-images.yml"
       - ".github/actions/setup-scanners/**"
@@ -42,7 +49,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: [hermes, sandbox-base, sandbox-broker, sandbox-egress-proxy, credential-gateway]
+        image: [hermes, sandbox-base, sandbox-broker, sandbox-egress-proxy, credential-gateway, dispatcher]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -128,24 +135,34 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+  # Only `main` and `v*` tags reach this job: a pull request (fork or not) never does, and a fork cannot read the
+  # `image-signing` environment or its secrets in any case. The signing key lives in that environment, not in the
+  # repository secrets, so no branch other than the ones the environment is configured for can sign.
   publish:
     name: publish + sign (${{ matrix.image }})
     needs: build-scan
     if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
     runs-on: ubuntu-24.04
+    environment: image-signing # deployment environment: BRIGHT_COSIGN_KEY / BRIGHT_COSIGN_PASSWORD, branches limited to main
     permissions:
       contents: read
       packages: write # push images and attestations to GHCR
-      id-token: write # keyless cosign signing and build-provenance attestations (OIDC)
-      attestations: write # store provenance / SBOM attestations
     strategy:
       fail-fast: false
       matrix:
-        image: [hermes, sandbox-base, sandbox-broker, sandbox-egress-proxy, credential-gateway]
+        image: [hermes, sandbox-base, sandbox-broker, sandbox-egress-proxy, credential-gateway, dispatcher]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Before anything is pushed: without the signing key the run stops here instead of leaving an unsigned image in
+      # the registry (the installer refuses unsigned images, but an unsigned tag in a public package is still noise).
+      - name: Refuse to publish without the signing key
+        env:
+          BRIGHT_COSIGN_KEY: ${{ secrets.BRIGHT_COSIGN_KEY }}
+        run: |
+          set -euo pipefail
+          test -n "${BRIGHT_COSIGN_KEY}"
       - uses: ./.github/actions/setup-registry-mirror
         with:
           buildx: "true"
@@ -186,23 +203,33 @@ jobs:
         env:
           REF: ${{ steps.ref.outputs.name }}@${{ steps.build.outputs.digest }}
         run: syft scan "registry:${REF}" -o spdx-json=sbom.spdx.json
-      - name: Sign image (keyless cosign)
+      - name: Sign image and attest provenance and SBOM with the Bright key
         env:
+          IMAGE: ${{ matrix.image }}
           REF: ${{ steps.ref.outputs.name }}@${{ steps.build.outputs.digest }}
-        run: cosign sign --yes "${REF}"
-      - name: Attest SLSA build provenance
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-name: ${{ steps.ref.outputs.name }}
-          subject-digest: ${{ steps.build.outputs.digest }}
-          push-to-registry: true
-      - name: Attest SBOM
-        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
-        with:
-          subject-name: ${{ steps.ref.outputs.name }}
-          subject-digest: ${{ steps.build.outputs.digest }}
-          sbom-path: sbom.spdx.json
-          push-to-registry: true
+          BRIGHT_COSIGN_KEY: ${{ secrets.BRIGHT_COSIGN_KEY }}
+          COSIGN_PASSWORD: ${{ secrets.BRIGHT_COSIGN_PASSWORD }}
+        run: |
+          set -euo pipefail
+          test -n "${BRIGHT_COSIGN_KEY}"
+          cosign signing-config create --out signing-config.json
+          jq -n --arg source "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" --arg rev "${GITHUB_SHA}" \
+            --arg invocation "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/attempts/${GITHUB_RUN_ATTEMPT}" \
+            --arg image "${IMAGE}" '{
+              buildDefinition: {
+                buildType: ($source + "/.github/workflows/bright-images.yml"),
+                externalParameters: {image: $image},
+                resolvedDependencies: [{uri: ("git+" + $source), digest: {gitCommit: $rev}}]
+              },
+              runDetails: {
+                builder: {id: ($source + "/.github/workflows/bright-images.yml")},
+                metadata: {invocationId: $invocation}
+              }
+            }' > provenance.json
+          flags=(--yes --key env://BRIGHT_COSIGN_KEY --signing-config signing-config.json)
+          cosign sign "${flags[@]}" "${REF}"
+          cosign attest "${flags[@]}" --predicate provenance.json --type slsaprovenance1 "${REF}"
+          cosign attest "${flags[@]}" --predicate sbom.spdx.json --type spdxjson "${REF}"
       - name: Publish digest to the job summary
         env:
           IMAGE: ${{ matrix.image }}

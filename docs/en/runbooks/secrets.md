@@ -1,5 +1,3 @@
 # Bright secrets
 
-Create a local SOPS configuration from `.sops.yaml.example` and keep the age private key on the workstation. Use `aitown secrets list` to find profiles. Import using `aitown secrets import-file <profile> --source <file>` and stream with `aitown secrets apply --target bright`.
-
-Use the templates in `secrets/examples/`. Put LLM API, Telegram and Firecrawl credentials in `bright-credential-gateway`; its derived Hermes env contains placeholders and endpoints. Use `bright-hermes-env` for dashboard settings and `bright-backup` for restic credentials. Rebuild preexisting V1 profiles from the current templates and refresh the Bright env files before starting V2.
+Keep the operator age private key on the workstation. Copy [the Bright secrets example](../../../nodes/bright/ansible/secrets.example.yml) outside the repository, fill the values and encrypt it with SOPS for the operator. Use `sops exec-file` to pass the decrypted extra-vars to the Bright playbook. Secret scopes and the activation and rotation procedure are in the [Bright installation runbook](../../v2/bright-install.md).

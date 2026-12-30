@@ -1,14 +1,11 @@
 # Tailnet-only internal reverse proxy with real Let's Encrypt certs via Cloudflare DNS-01.
 # Bound strictly to the Bright Tailscale IP; port 80 is closed and HTTP->HTTPS redirect is disabled.
 # Use public resolvers for DNS-01 SOA/TXT checks because the Bright's Tailnet MagicDNS returns NOTIMP for SOA on *.internal.
+#
+# Phase 1 publishes no site of its own: Hermes has no web page (the owner works through Telegram and the factory
+# dashboard), so the only site is factory.<internal-domain>, served by the phase 2 configuration
+# (Caddyfile.factory) once the factory overlay is installed.
 {
 	auto_https disable_redirects
 	acme_dns cloudflare {$CLOUDFLARE_DNS_API_TOKEN}
-}
-
-hermes.{$INTERNAL_DOMAIN} {
-	tls {
-		resolvers 1.1.1.1 9.9.9.9
-	}
-	reverse_proxy aitown-hermes:9119
 }

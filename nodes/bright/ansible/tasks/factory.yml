@@ -1,0 +1,346 @@
+---
+- name: Load the factory image and credential lists
+  ansible.builtin.include_vars: vars/factory.yml
+
+- name: Require phase 1 and explicit image settings
+  ansible.builtin.assert:
+    that:
+      - headscale_db.stat.exists
+      - bright_image_prefix | default('') is match('^[a-z0-9.-]+(:[0-9]+)?(/[a-z0-9._-]+)+$')
+      - bright_image_repository | default('') is match('^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$')
+      - bright_image_public_key | default('') is search('-----BEGIN PUBLIC KEY-----')
+      - bright_image_revision | default('') is match('^[0-9a-f]{40}$')
+    fail_msg: Install phase 1 first and supply the image namespace, revision and trusted Cosign public key.
+
+- name: Require a real digest for every factory image
+  ansible.builtin.assert:
+    that:
+      - digest is match('^sha256:[0-9a-f]{64}$')
+      - digest != 'sha256:' ~ ('0' * 64)
+    fail_msg: "Set bright_image_digests.{{ image }} to the published digest."
+  vars:
+    digest: "{{ (bright_image_digests | default({})).get(image, '') }}"
+  loop: "{{ bright_factory_images }}"
+  loop_control:
+    loop_var: image
+
+- name: Verify factory images before changing the host
+  ansible.builtin.command:
+    argv:
+      - "{{ ansible_facts['python']['executable'] }}"
+      - -c
+      - "{{ lookup('ansible.builtin.file', playbook_dir ~ '/../../../scripts/verify-bright-image.py') }}"
+      - "{{ bright_image_repository }}"
+      - "{{ bright_image_revision }}"
+      - "{{ bright_image_prefix }}/aitown-{{ image }}@{{ bright_image_digests[image] }}"
+  environment:
+    AITOWN_SIGNING_PUBLIC_KEY: "{{ bright_image_public_key }}"
+  loop: "{{ bright_factory_images }}"
+  loop_control:
+    loop_var: image
+  changed_when: false
+
+- name: Confirm Headscale is running
+  ansible.builtin.command: docker ps -q --filter name=^aitown-headscale$ --filter status=running
+  register: factory_headscale
+  changed_when: false
+  failed_when: factory_headscale.rc != 0 or not factory_headscale.stdout
+
+- name: Read the edge gateway used by Docker's Tailnet port publisher
+  ansible.builtin.command:
+    argv:
+      - docker
+      - network
+      - inspect
+      - aitown-bright_edge-net
+      - --format
+      - "{{ '{{(index .IPAM.Config 0).Gateway}}' }}"
+  register: factory_edge_gateway
+  changed_when: false
+  failed_when: factory_edge_gateway.rc != 0 or factory_edge_gateway.stdout is not match('^([0-9]{1,3}\.){3}[0-9]{1,3}$')
+
+- name: Read the Docker socket group
+  ansible.builtin.stat:
+    path: /var/run/docker.sock
+  register: docker_socket
+
+- name: Keep the broker socket group separate
+  ansible.builtin.assert:
+    that:
+      - docker_socket.stat.issock | default(false)
+      - docker_socket.stat.gid != (bright_broker_socket_gid | default(10001) | int)
+      - bright_broker_socket_gid | default(10001) | string is match('^[1-9][0-9]*$')
+
+# Not secret: outside no_log, so a typo names the setting that failed instead of a censored assertion.
+- name: Check the dispatcher settings that are not secret
+  ansible.builtin.assert:
+    that:
+      - bright_dispatcher_config.owner | default('') is match('^[A-Za-z0-9][A-Za-z0-9-]{0,38}$')
+      - bright_dispatcher_config.app_bot | default('') is match('^[A-Za-z0-9][A-Za-z0-9-]{0,38}\[bot\]$')
+      - bright_dispatcher_config.projects | default([]) | length > 0
+      - bright_dispatcher_config.concurrent | default(1) | int == 1
+    fail_msg: >-
+      bright_dispatcher_config needs owner (GitHub login), app_bot (<name>[bot]) and at least one project; concurrent
+      stays 1 (one sandbox at a time on this node).
+
+# Names only: a missing value must be actionable without printing anything secret.
+- name: Name the dispatcher credentials that are missing
+  ansible.builtin.assert:
+    that:
+      - bright_dispatcher_keys | difference((bright_dispatcher_env | default({})).keys() | list) | length == 0
+    fail_msg: >-
+      bright_dispatcher_env is missing
+      {{ bright_dispatcher_keys | difference((bright_dispatcher_env | default({})).keys() | list) | join(', ') }}.
+
+- name: Check that credentials are assigned only to their intended services
+  ansible.builtin.assert:
+    that:
+      - (bright_gateway_env | default({})).keys() | difference(bright_gateway_bindings.keys()) | length == 0
+      - (bright_dispatcher_env | default({})).keys() | difference(bright_dispatcher_keys) | length == 0
+      - bright_dispatcher_github_app_key | default('') is search('-----BEGIN (RSA )?PRIVATE KEY-----')
+      - (bright_dispatcher_env | default({})).get('DISPATCHER_APP_ID', '') is match('^[1-9][0-9]*$')
+      - (bright_dispatcher_env | default({})).get('DISPATCHER_INSTALLATION_ID', '') is match('^[1-9][0-9]*$')
+      - (bright_dispatcher_env | default({})).get('DISPATCHER_PASSWORD_HASH', '') is match('^[$]2[aby][$]1[0-4][$][./A-Za-z0-9]{53}$')
+      - (bright_dispatcher_env | default({})).get('DISPATCHER_METRICS_TOKEN', '') is match('^[A-Za-z0-9_-]{32,}$')
+    quiet: true
+  no_log: true
+
+- name: Check that service environment values are single-line strings
+  ansible.builtin.assert:
+    that:
+      - item is string
+      - item is not search('[\r\n\x00]')
+    quiet: true
+  loop: >-
+    {{ (bright_gateway_env | default({})).values() | list
+      + bright_dispatcher_env.values() | list }}
+  no_log: true
+
+- name: Pull verified factory images
+  ansible.builtin.command:
+    argv: [docker, pull, "{{ bright_image_prefix }}/aitown-{{ image }}@{{ bright_image_digests[image] }}"]
+  loop: "{{ bright_factory_images }}"
+  loop_control:
+    loop_var: image
+  register: factory_pull
+  changed_when: "'Downloaded newer image' in factory_pull.stdout"
+
+- name: Run a temporary sandbox using the verified base and gVisor
+  ansible.builtin.command:
+    argv:
+      - docker
+      - run
+      - --rm
+      - --pull=never
+      - --runtime=runsc
+      - --network=none
+      - --cap-drop=ALL
+      - --read-only
+      - --entrypoint=/bin/true
+      - "{{ bright_image_prefix }}/aitown-sandbox-base@{{ bright_image_digests['sandbox-base'] }}"
+  changed_when: false
+
+- name: Create factory configuration directories
+  ansible.builtin.file:
+    path: "{{ bright_stack_dir }}/{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0750"
+  loop: [credential-gateway, dispatcher, hermes, sandbox]
+
+- name: Create the shared runner socket directory for the application user
+  ansible.builtin.file:
+    path: "{{ bright_stack_dir }}/dispatcher/runner"
+    state: directory
+    owner: "1000"
+    group: "1000"
+    mode: "0770"
+
+- name: Install the GitHub App key for the dispatcher only
+  ansible.builtin.copy:
+    dest: "{{ bright_stack_dir }}/dispatcher/github-app.pem"
+    content: "{{ bright_dispatcher_github_app_key }}"
+    owner: "1000"
+    group: "1000"
+    mode: "0400"
+  register: dispatcher_key
+  no_log: true
+
+- name: Install factory Compose and service configuration
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../{{ item }}"
+    dest: "{{ bright_stack_dir }}/{{ item }}"
+    mode: "0644"
+  loop:
+    - compose.factory.yaml
+    - caddy/Caddyfile.factory
+    - credential-gateway/routes.yaml
+    - dispatcher/egress-allowlist.yaml
+    - hermes/egress-allowlist.yaml
+    - monitoring/vmauth-query.yml
+    - sandbox/egress-allowlist.yaml
+    - sandbox/mise.toml
+    - sandbox/mise.lock
+    - sandbox/dotnet-sdk.sha512
+    - sandbox/rust.sha256
+  register: factory_files
+
+# Owner additions to the sandbox toolchains: validated and written with quoted keys, installed by the sync without
+# lockfile verification.
+- name: Write the sandbox toolchain additions from the inventory
+  ansible.builtin.include_tasks:
+    file: toolchains-extra.yml
+
+- name: Write restricted service environments
+  ansible.builtin.template:
+    src: service.env.j2
+    dest: "{{ bright_stack_dir }}/{{ item.service }}/.env"
+    mode: "0600"
+  loop:
+    - {service: credential-gateway, values: "{{ bright_gateway_env | default({}) }}"}
+    - {service: dispatcher, values: "{{ bright_dispatcher_env }}"}
+  no_log: true
+
+- name: Write only gateway placeholders and URLs for Hermes
+  ansible.builtin.template:
+    src: hermes-gateway.env.j2
+    dest: "{{ bright_stack_dir }}/hermes/credential-gateway.env"
+    mode: "0600"
+  no_log: true
+
+# The single writer of .env while the factory is enabled: platform.yml skips it. A rotated metrics token therefore
+# lands here before vmauth is started below.
+- name: Write the platform environment with the verified digests
+  ansible.builtin.template:
+    src: bright.env.j2
+    dest: "{{ bright_stack_dir }}/.env"
+    mode: "0600"
+  no_log: true
+
+- name: Check factory Compose configuration
+  ansible.builtin.command: "{{ bright_factory_compose }} config --quiet"
+  changed_when: false
+
+# Before anything is started or recreated: the toolchains the sandboxes mount read-only, and the dispatcher
+# configuration checked by the image's own binary (it refuses an unknown key and a missing owner, bot or project).
+- name: Provision the sandbox toolchains
+  ansible.builtin.include_tasks:
+    file: toolchains.yml
+
+- name: Write the dispatcher configuration the inventory asks for
+  ansible.builtin.copy:
+    dest: "{{ bright_stack_dir }}/dispatcher/candidate.yml"
+    content: >-
+      {{ bright_dispatcher_config | combine({'origin': 'https://factory.' ~ internal_domain}) | to_nice_yaml }}
+    owner: root
+    group: root
+    mode: "0644"
+
+# The binary is the rule set: no key list is duplicated here. `dispatcher check-config` reads the configuration and
+# nothing else (no App key, no password hash, no network, no state) and exits 0 or with its own message, so the
+# check costs a container start instead of twenty seconds and never mounts the App key.
+- name: Check the dispatcher configuration with the verified image
+  ansible.builtin.command:
+    argv:
+      - docker
+      - run
+      - --rm
+      - --pull=never
+      - --network=none
+      - --read-only
+      - --user=1000:1000
+      - -v
+      - "{{ bright_stack_dir }}/dispatcher/candidate.yml:/etc/aitown/dispatcher.yaml:ro"
+      - -e
+      - DISPATCHER_CONFIG=/etc/aitown/dispatcher.yaml
+      - "{{ bright_image_prefix }}/aitown-dispatcher@{{ bright_image_digests['dispatcher'] }}"
+      - check-config
+  register: dispatcher_config_check
+  changed_when: false
+  failed_when: false
+
+- name: Require a dispatcher configuration the image accepts
+  ansible.builtin.assert:
+    that:
+      - dispatcher_config_check.rc == 0
+    fail_msg: >-
+      The dispatcher image refused bright_dispatcher_config:
+      {{ dispatcher_config_check.stderr | default('') | trim }}
+
+# A changed bind-mounted file needs a new mount. Only recreate consumers of changed files that already exist.
+- name: Check for running services with updated mounted configuration
+  ansible.builtin.command: "{{ bright_factory_compose }} ps -q {{ factory_mount_consumers[item.item] }}"
+  loop: "{{ factory_files.results | selectattr('changed') | selectattr('item', 'in', factory_mount_consumers) | list }}"
+  loop_control:
+    label: "{{ item.item }}"
+  register: factory_mount_running
+  changed_when: false
+
+- name: Recreate existing factory services with updated mounted configuration
+  ansible.builtin.command: >-
+    {{ bright_factory_compose }} up -d --pull never --wait --no-deps --force-recreate
+    {{ factory_mount_consumers[item.item.item] }}
+  loop: "{{ factory_mount_running.results | selectattr('stdout') | list }}"
+  loop_control:
+    label: "{{ item.item.item }}"
+  changed_when: true
+
+# The dispatcher starts last, once its configuration is complete: it needs the address of the metrics route, which
+# exists only after Compose created the dispatcher network.
+- name: Start factory services and update Caddy
+  ansible.builtin.command: >-
+    {{ bright_factory_compose }} up -d --pull never --wait
+    sandbox-broker credential-gateway hermes dispatcher-egress-proxy metrics-query caddy vmauth
+  register: factory_up
+  changed_when: factory_up.stderr is search('(Created|Recreated|Started)')
+
+- name: Read the gateway of the dispatcher's private link
+  ansible.builtin.command:
+    argv:
+      - docker
+      - network
+      - inspect
+      - aitown-bright_dispatcher-web
+      - --format
+      - "{{ '{{(index .IPAM.Config 0).Gateway}}' }}"
+  register: factory_metrics_gateway
+  changed_when: false
+  failed_when: factory_metrics_gateway.rc != 0 or factory_metrics_gateway.stdout is not match('^([0-9]{1,3}\.){3}[0-9]{1,3}$')
+
+- name: Configure the dashboard origin, the metrics route and permitted projects
+  ansible.builtin.copy:
+    dest: "{{ bright_stack_dir }}/dispatcher/config.yml"
+    content: >-
+      {{ bright_dispatcher_config | combine({
+           'origin': 'https://factory.' ~ internal_domain,
+           'metrics_url': 'http://' ~ factory_metrics_gateway.stdout ~ ':' ~ factory_metrics_port }) | to_nice_yaml }}
+    owner: root
+    group: root
+    mode: "0644"
+  register: dispatcher_config
+
+- name: Look for a dispatcher that is already running
+  ansible.builtin.command: "{{ bright_factory_compose }} ps -q dispatcher"
+  register: dispatcher_running
+  changed_when: false
+
+- name: Start the dispatcher
+  ansible.builtin.command: "{{ bright_factory_compose }} up -d --pull never --wait --no-deps dispatcher"
+  register: dispatcher_up
+  changed_when: dispatcher_up.stderr is search('(Created|Recreated|Started)')
+
+- name: Recreate the dispatcher when its key or configuration changed
+  ansible.builtin.command: "{{ bright_factory_compose }} up -d --pull never --wait --no-deps --force-recreate dispatcher"
+  when:
+    - dispatcher_running.stdout | length > 0
+    - dispatcher_key is changed or dispatcher_config is changed
+  changed_when: true
+
+- name: Wait for the dispatcher to answer on Caddy's private network
+  ansible.builtin.command: docker exec aitown-caddy wget -q -O /dev/null http://dispatcher:8080/healthz
+  register: dispatcher_health
+  changed_when: false
+  retries: 15
+  delay: 2
+  until: dispatcher_health.rc == 0

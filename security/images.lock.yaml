@@ -41,6 +41,11 @@ images:
   - image: "docker.io/restic/restic:0.20.0"
     digest: "sha256:93999df80d4ac6cb148e82d2ef1fe6a81996f17ff535e772723538211b31555a"
 
+  - image: "docker.io/library/registry:3"
+    digest: "sha256:b16f50434f3fc0f545c4b340b166b0d80f229c027859729bff1407396d006586"
+    indirect: true
+    via: "nodes/bright/tests/vm/factory.sh"
+
   # ---- Project kit and examples (pinned outside the Bright compose) ----
   - image: "docker.io/aquasec/trivy:0.77.0"
     digest: "sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36"

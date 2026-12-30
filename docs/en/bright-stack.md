@@ -1,7 +1,5 @@
 # Bright stack
 
-`nodes/bright/compose.yaml` defines Headscale, Caddy, Hermes, the sandbox broker and proxies, the credential gateway, VictoriaMetrics and the restic backup profile. Caddy serves the Hermes webapp over the Tailnet. Container health and the broker and gateway endpoints are checked by `aitown status --target bright`.
+`nodes/bright/compose.yaml` defines phase 1 with Headscale, Caddy, VictoriaMetrics and the restic backup profile. Phase 2 adds Hermes, the credential gateway, gVisor sandboxes, egress proxies and the factory dispatcher through `nodes/bright/compose.factory.yaml`. Caddy serves the private sites on Bright's tailnet address.
 
-GitHub Actions signs and attests the project images. `make bright-images-verify` checks both before bootstrap. The Compose build override is for local testing. After a Hermes release bump, run `make hermes-lock` to update its immutable revision and dependency hashes.
-
-The Hermes entrypoint sets the Telegram Bot API base paths to the credential gateway and enables the internal webapp. The profiles and policies in `factory/` are retained as V1 reference material for the rewrite.
+GitHub Actions signs and attests the project images with the Bright Cosign key. Ansible verifies both before deploying the factory. See the [Bright installation runbook](../v2/bright-install.md) for the inventory, credentials and lab tests. Run `aitown status --target bright` to check the node. After a Hermes release bump, run `make hermes-lock` to update its immutable revision and dependency hashes.

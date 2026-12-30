@@ -1,0 +1,21 @@
+{
+  "role": "reviewer",
+  "approved": false,
+  "summary": "Rejected due to non-constant-time signature comparison and missing body size cap before reading the request stream.",
+  "findings": [
+    {
+      "file": "src/auth/webhook.go",
+      "line": 42,
+      "severity": "high",
+      "message": "Signature header is compared with == instead of hmac.Equal, leaking timing information.",
+      "fix": "Decode the hex digest and compare with hmac.Equal."
+    },
+    {
+      "file": "src/auth/webhook.go",
+      "line": 28,
+      "severity": "medium",
+      "message": "io.ReadAll reads the request body without a size limit, allowing memory exhaustion on oversized payloads.",
+      "fix": "Wrap r.Body with http.MaxBytesReader capped at 1 MiB before reading."
+    }
+  ]
+}

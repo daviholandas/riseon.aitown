@@ -1,0 +1,46 @@
+---
+bright_factory_images: [hermes, sandbox-broker, sandbox-egress-proxy, sandbox-base, credential-gateway, dispatcher]
+# Keep in sync with credential-gateway/routes.yaml and the Hermes entrypoint.
+bright_gateway_placeholder: &gateway_placeholder aitown-credential-gateway
+bright_gateway_url: "http://{{ bright_gateway_placeholder }}:8080"
+bright_gateway_bindings:
+  ANTHROPIC_API_KEY:
+    ANTHROPIC_API_KEY: *gateway_placeholder
+    ANTHROPIC_BASE_URL: "{{ bright_gateway_url }}/anthropic"
+  OPENAI_API_KEY:
+    OPENAI_API_KEY: *gateway_placeholder
+    OPENAI_BASE_URL: "{{ bright_gateway_url }}/openai/v1"
+  KILOCODE_API_KEY:
+    KILOCODE_API_KEY: *gateway_placeholder
+    KILOCODE_BASE_URL: "{{ bright_gateway_url }}/kilocode"
+  MINIMAX_API_KEY:
+    MINIMAX_API_KEY: *gateway_placeholder
+    MINIMAX_BASE_URL: "{{ bright_gateway_url }}/minimax/anthropic"
+  ZAI_API_KEY:
+    ZAI_API_KEY: *gateway_placeholder
+    GLM_API_KEY: *gateway_placeholder
+    GLM_BASE_URL: "{{ bright_gateway_url }}/zai/api/coding/paas/v4"
+  GOOGLE_API_KEY:
+    GOOGLE_API_KEY: *gateway_placeholder
+    GEMINI_API_KEY: *gateway_placeholder
+    GEMINI_BASE_URL: "{{ bright_gateway_url }}/google"
+  TELEGRAM_BOT_TOKEN:
+    TELEGRAM_BOT_TOKEN: 0:aitown-credential-gateway
+  FIRECRAWL_API_KEY:
+    FIRECRAWL_API_KEY: *gateway_placeholder
+    FIRECRAWL_API_URL: http://aitown-firecrawl:8080
+  AITOWN_VM_READ_TOKEN:
+    AITOWN_VICTORIAMETRICS_URL: "{{ bright_gateway_url }}/victoriametrics"
+  AITOWN_VICTORIAMETRICS_UPSTREAM: {}
+bright_dispatcher_keys:
+  - DISPATCHER_APP_ID
+  - DISPATCHER_INSTALLATION_ID
+  - DISPATCHER_PASSWORD_HASH
+  - DISPATCHER_METRICS_TOKEN # read-only /api/v1/query token of the metrics-query route
+factory_mount_consumers:
+  caddy/Caddyfile.factory: caddy
+  credential-gateway/routes.yaml: credential-gateway
+  dispatcher/egress-allowlist.yaml: dispatcher-egress-proxy
+  hermes/egress-allowlist.yaml: hermes-egress-proxy
+  monitoring/vmauth-query.yml: metrics-query
+  sandbox/egress-allowlist.yaml: sandbox-egress-proxy

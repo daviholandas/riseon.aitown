@@ -1,188 +1,113 @@
-# AI Town Architect Lead. Never store credentials in this file.
+# AI Town v2 Architect Lead profile (Hermes v1.1.1). Never store credentials here.
+_config_version: 61
+# Providers: Claude -> Codex -> MiniMax. Only profile with persistent memory.
 model:
-  provider: openai-codex
-  default: gpt-6.1-sol
-# Primary subscription tier (operator-configured provider/model).
+  provider: claude-subscription-directsdk-experimental
+  default: claude-sonnet-5-6
 fallback_providers:
+  - provider: openai-codex
+    model: gpt-6.2-sol
   - provider: minimax
     model: MiniMax-M4
-  - provider: zai
-    model: glm-5.3
-  - provider: kilocode
-    model: xiaomi/mimo-v2.6-pro
-  - provider: kilocode
-    model: qwen/qwen3.8-flash
-auxiliary:
-  goal_judge:
-    provider: openai-codex
-    model: gpt-5.6-luna
-    timeout: 60
-  triage_specifier:
-    provider: openai-codex
-    model: gpt-5.6-luna
-    timeout: 120
-    fallback_chain:
-      - provider: minimax
-        model: MiniMax-M3.1-Flash
-      - provider: zai
-        model: glm-5.3-flash
-      - provider: kilocode
-        model: qwen/qwen3.8-flash
-  kanban_decomposer:
-    provider: openai-codex
-    model: gpt-5.6-luna
-    timeout: 120
-    fallback_chain:
-      - provider: minimax
-        model: MiniMax-M3.1-Flash
-      - provider: zai
-        model: glm-5.3-flash
-      - provider: kilocode
-        model: qwen/qwen3.8-flash
-# The orchestrator never executes on the Hermes host: that container holds every secret, has open egress and
-# ingests untrusted content. Its terminal/file tools run in a credential-free gVisor scratch sandbox
-# (own task namespace `architect-lead`); forge reads go through the in-process plugin tools.
+platform_toolsets:
+  cli: &factory_tools [file, terminal, memory]
+  telegram: *factory_tools
+agent:
+  coding_context: "off"
+  # A runaway loop stops here; the dispatcher also enforces its own time and token limits.
+  max_turns: 150
+  disabled_toolsets:
+    - skills
+    - web
+    - search
+    - session_search
+    - browser
+    - computer_use
+    - cronjob
+    - code_execution
+    - image_gen
+    - video_gen
+    - tts
+    - connections
+    - catalog
+    - project
+    - desktop_ui
+    - kanban
+    - delegation
+    - clarify
+    - todo
+    - x_search
+    - discord
+    - discord_admin
+    - bot_room
+    - onboarding
+    - vision
+    - video
 terminal:
   backend: aitown-sandbox
-  degraded_mode: fail
   cwd: /workspaces
+  container_persistent: false
+  env_passthrough: []
+gateway:
+  # A dispatcher run gets its own sessions-only gateway (aitown-hermes-role), never another home's.
+  standalone: true
+tools:
+  # No tool_search bridge: the model sees exactly this profile's tools, nothing is surfaced on demand.
+  tool_search:
+    enabled: "off"
+auxiliary:
+  # No model call after the one-shot answered: the launcher stops the gateway when the client returns.
+  title_generation:
+    enabled: false
+  background_review:
+    enabled: false
+memory:
+  memory_enabled: true
+  user_profile_enabled: false
 security:
   allow_lazy_installs: false
+  allow_private_urls: false
+  redact_secrets: true
+  # Hermes' own protected-file gate asks a human, and a one-shot has none: it would detach the
+  # client. The approvals.tools rules below refuse the same files instantly instead.
+  protected_instruction_files: false
 approvals:
   mode: manual
-# advanced-delegation (pinned catalog commit) routes via Codex/Anthropic/Nous/Kilo Code.
-delegation:
-  max_iterations: 25
-  child_timeout_seconds: 600
-  max_concurrent_children: 2
-  max_spawn_depth: 1
-  orchestrator_enabled: false
-  subagent_auto_approve: false
-  backend: model_map
-  backends:
-    model_map:
-      options:
-        - name: fast
-          description: "Fast and cheap: web search, docs reading, summaries, and reconnaissance."
-          provider: openai-codex
-          model: gpt-5.6-luna
-          fallback_providers:
-            - provider: minimax
-              model: MiniMax-M3.1-Flash
-            - provider: zai
-              model: glm-5.3-flash
-            - provider: kilocode
-              model: qwen/qwen3.8-flash
-        - name: deep
-          description: "Thorough and critical: architectural critique, risk/trade-off stress-testing, and design security analysis."
-          provider: minimax
-          model: MiniMax-M4
-          fallback_providers:
-            - provider: openai-codex
-              model: gpt-6.1-sol
-            - provider: zai
-              model: glm-5.3
-            - provider: kilocode
-              model: xiaomi/mimo-v2.6-pro
-      default: fast
-# Human response language is defined by SOUL; skills.auto_load is native in v0.22.7.
-agent:
-  coding_context: auto
-  disabled_toolsets: [cronjob, code_execution]
+  single_query_mode: deny
+  cron_mode: deny
+  unattended_mode: deny
+  deny:
+    - "git push*"
+    - "gh *"
+    - "git remote set-url*"
+  tools:
+    process_manage: deny
+    "write_file(path=*.github/*)": deny
+    "patch(path=*.github/*)": deny
+    "write_file(path=*factory.yaml)": deny
+    "patch(path=*factory.yaml)": deny
+    "write_file(path=*CODEOWNERS)": deny
+    "patch(path=*CODEOWNERS)": deny
+    # Instruction files (agents.md, claude.md, soul.md, .cursorrules) and project-local .hermes
+    # config: an agent never rewrites the rules later runs read.
+    "write_file(path=*agents.md)": deny
+    "patch(path=*agents.md)": deny
+    "write_file(path=*claude.md)": deny
+    "patch(path=*claude.md)": deny
+    "write_file(path=*soul.md)": deny
+    "patch(path=*soul.md)": deny
+    "write_file(path=*.cursorrules)": deny
+    "patch(path=*.cursorrules)": deny
+    "write_file(path=*.hermes/*)": deny
+    "patch(path=*.hermes/*)": deny
 skills:
-  disabled: [factory-onboarding, git-workflow, kanban-coordination, omp-synergy, paperclip-dispatch, subagent-specialization, claude-code, codex, computer-use]
-  auto_load: [factory-architect-lead]
-memory:
-  provider: holographic
-# Web search and page reading through Firecrawl via the credential gateway, which only reads URLs a search returned
-# or query-less pages on trusted documentation hosts (ADR-0011). No keyless fallback: it would bypass the gateway.
-web:
-  backend: firecrawl
-  search_backend: firecrawl
-  extract_backend: firecrawl
-  keyless_fallback: false
-kanban:
-  dispatch_in_gateway: false
-  auto_decompose: false
-# Preserve Lead session history without the 90-day purge.
-sessions:
-  auto_prune: false
-mcp_servers:
-  microsoft_docs:
-    url: "https://learn.microsoft.com/api/mcp"
-    enabled: true
-dashboard:
-  public_url: "http://127.0.0.1:9119"
-# Architect Lead runs as gateway `--profile architect-lead` with profile multiplexing enabled.
-gateway:
-  multiplex_profiles: true
-platforms:
-  telegram:
-    extra:
-      command_menu:
-        max_commands: 60
-        priority_mode: prepend
-        priority:
-          - factory
-          - factory_atencao
-          - factory_fila
-          - factory_fluxo
-          - factory_entrega
-          - factory_metricas
-          - factory_launch
-          - factory_help
-          - factory_status
-          - factory_dispatch
-          - factory_probe
-          - factory_board
-          - factory_new_board
-          - factory_card
-          - factory_approve
-          - factory_unblock
-          - factory_promote
-          - factory_archive
-          - factory_monitor
-          - factory_pause
-          - factory_resume
-          - factory_model
-          - kanban
-          - te
-          - quota
-          - delegation
-          - security
+  auto_load:
+    - refine-spec
+    - context-engineering
+  project_discovery: false
+  template_vars: false
+  inline_shell: false
 plugins:
   auto_apply: false
-  enabled:
-    - aitown-governance
-    - advanced-delegation
-    - hermes-security
-    - quota
-    - tokeneconomizer
-    - google
-    - claude-subscription-directsdk-experimental
-    - hermes-mobile-app-connector
-    - holographic
-    - aitown-sandbox
-  entries:
-    hermes-security:
-      allow_gateway_injection: false
-    claude-subscription-directsdk-experimental:
-      settings:
-        claude_config_dir: /var/lib/aitown/hermes-home/claude
-        max_concurrent: 2
-        extra_usage: stop
-        claude_code_telemetry: false
-  hermes-memory-store:
-    db_path: /var/lib/aitown/hermes-home/memory/factory_memory.db
-    scope: profile
-    auto_extract: false
-    mirror_memory_writes: false
-    cron_writes: false
-    recall_indicator: false
-    embeddings: "off"
-    rerank: "off"
-    # Local task-outcome journal (fact_experience): measures whether recalled facts helped; no network or model calls.
-    experience: "on"
-    experience_trace: "off"
-    # One-hop entity graph: experimental upstream, kept off until measured on the real store (ADR-0009).
-    graph_expansion: "off"
+  enabled: [aitown-sandbox, claude-subscription-directsdk-experimental]
+mcp_servers: {}

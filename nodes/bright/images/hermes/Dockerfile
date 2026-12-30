@@ -240,10 +240,47 @@ RUN groupadd --gid 1000 aitown && \
 
 COPY nodes/bright/images/hermes/entrypoint.sh /usr/local/bin/aitown-hermes-entrypoint
 COPY nodes/bright/images/hermes/configure-runtime.py /usr/local/lib/aitown/configure-runtime.py
+COPY nodes/bright/images/hermes/healthcheck.py /usr/local/lib/aitown/healthcheck.py
 RUN chmod 0755 /usr/local/bin/aitown-hermes-entrypoint
+
+COPY nodes/bright/images/hermes/dispatcher-runner.py /usr/local/lib/aitown/dispatcher-runner.py
+RUN install -d -o 1000 -g 1000 -m 0700 /run/hermes-runner
 
 USER 1000:1000
 WORKDIR /workspaces
 
 ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/aitown-hermes-entrypoint"]
 CMD ["hermes", "gateway", "run"]
+
+# Factory role isolation. Every dispatcher run gets its own profile home and gateway through
+# aitown-hermes-role; the profiles, the sandbox plugin and the Claude subscription plugin are baked
+# in read-only. The dispatcher runner can layer its own files independently.
+USER root
+COPY factory/profiles/ /opt/aitown/factory/profiles/
+COPY factory/sandbox/__init__.py factory/sandbox/plugin.yaml /opt/hermes-agent/plugins/aitown-sandbox/
+COPY --chmod=0555 nodes/bright/images/hermes/aitown-hermes-role.py /usr/local/bin/aitown-hermes-role
+COPY nodes/bright/images/hermes/harden-factory-tools.py /tmp/harden-factory-tools.py
+# renovate: datasource=git-refs depName=https://github.com/NousResearch/hermes-official-plugins version=main
+ARG CLAUDE_SUBSCRIPTION_COMMIT=4ee5f2e99f354acd93753763439c268fa40af808
+# The Claude Code binary above is pinned and verified, so its own updater stays off (the plugin
+# honours the same switch). Files are read-only for the unprivileged user; directories keep the
+# owner write bit because Hermes copies a provider plugin into the home and renames the copy.
+ENV DISABLE_AUTOUPDATER=1
+RUN --mount=type=tmpfs,target=/tmp/factory-plugins \
+    git init /tmp/factory-plugins && \
+    git -C /tmp/factory-plugins fetch --no-tags --depth 1 https://github.com/NousResearch/hermes-official-plugins.git "${CLAUDE_SUBSCRIPTION_COMMIT}" && \
+    test "$(git -C /tmp/factory-plugins rev-parse FETCH_HEAD)" = "${CLAUDE_SUBSCRIPTION_COMMIT}" && \
+    git -C /tmp/factory-plugins checkout --detach FETCH_HEAD && \
+    install -d -m 0755 /opt/hermes-agent/plugins/model-providers/claude-subscription-directsdk-experimental && \
+    install -m 0444 /tmp/factory-plugins/claude-subscription-directsdk/*.py \
+      /tmp/factory-plugins/claude-subscription-directsdk/plugin.yaml \
+      /tmp/factory-plugins/claude-subscription-directsdk/LICENSE \
+      /opt/hermes-agent/plugins/model-providers/claude-subscription-directsdk-experimental/ && \
+    rm /opt/hermes-agent/plugins/model-providers/claude-subscription-directsdk-experimental/conftest.py && \
+    python3 /tmp/harden-factory-tools.py && rm /tmp/harden-factory-tools.py && \
+    find /opt/aitown/factory/profiles /opt/hermes-agent/plugins/aitown-sandbox \
+      /opt/hermes-agent/plugins/model-providers/claude-subscription-directsdk-experimental \
+      -type d -exec chmod 0755 {} + -o -type f -exec chmod 0444 {} +
+COPY nodes/bright/images/hermes/export-turn-failure.py /tmp/export-turn-failure.py
+RUN python3 /tmp/export-turn-failure.py && rm /tmp/export-turn-failure.py
+USER 1000:1000

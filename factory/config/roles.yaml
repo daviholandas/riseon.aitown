@@ -1,0 +1,31 @@
+# Factory v2 role registry.
+# The dispatcher invokes `hermes -z` once per stage with one of these profiles and runs its tools inside a gVisor sandbox.
+# Agents hold no GitHub credentials and never push, open PRs, or move board cards.
+version: 2
+roles:
+  architect-lead:
+    profile_dir: factory/profiles/architect-lead
+    output_schema: factory/schemas/architect-lead.schema.json
+    memory: true
+    read_only: false
+    providers:
+      - claude-subscription-directsdk-experimental
+      - openai-codex
+      - minimax
+  engineer:
+    profile_dir: factory/profiles/engineer
+    output_schema: factory/schemas/engineer.schema.json
+    memory: false
+    read_only: false
+    providers:
+      - openai-codex
+      - minimax
+      - claude-subscription-directsdk-experimental
+  reviewer:
+    profile_dir: factory/profiles/reviewer
+    output_schema: factory/schemas/reviewer.schema.json
+    memory: false
+    read_only: true
+    providers:
+      - zai
+      - kilo

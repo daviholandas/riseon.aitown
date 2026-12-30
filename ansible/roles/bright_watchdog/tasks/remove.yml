@@ -1,0 +1,61 @@
+---
+- name: Look for an existing watchdog installation
+  ansible.builtin.stat:
+    path: /etc/aitown-watchdog
+  register: bright_watchdog_existing
+
+- name: Stop and remove an installed watchdog
+  when: bright_watchdog_existing.stat.exists
+  block:
+    - name: Check which watchdog units were installed
+      ansible.builtin.stat:
+        path: "/etc/systemd/system/{{ item.file }}"
+      loop:
+        - { file: aitown-watchdog-report.timer, unit: aitown-watchdog-report.timer }
+        - { file: aitown-watchdog-check.timer, unit: aitown-watchdog-check.timer }
+        - { file: aitown-watchdog-report@.service, unit: aitown-watchdog-report@report.service }
+        - { file: aitown-watchdog-report@.service, unit: aitown-watchdog-report@test.service }
+        - { file: aitown-watchdog-check.service, unit: aitown-watchdog-check.service }
+        - { file: aitown-watchdog-egress.service, unit: aitown-watchdog-egress.service }
+      register: bright_watchdog_installed_units
+
+    - name: Stop the timers and watchdog work before removing the egress filter
+      ansible.builtin.systemd_service:
+        name: "{{ item.item.unit }}"
+        enabled: "{{ false if item.item.unit.endswith('.timer') else omit }}"
+        state: stopped
+      loop: "{{ bright_watchdog_installed_units.results }}"
+      loop_control:
+        label: "{{ item.item.unit }}"
+      when: item.stat.exists
+
+    - name: Remove watchdog units and local reporter state
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/systemd/system/aitown-watchdog-check.service
+        - /etc/systemd/system/aitown-watchdog-check.timer
+        - /etc/systemd/system/aitown-watchdog-report@.service
+        - /etc/systemd/system/aitown-watchdog-report.timer
+        - /etc/systemd/system/aitown-watchdog-egress.service
+        - /var/lib/aitown-watchdog-report
+      register: bright_watchdog_removed
+
+    - name: Reload systemd after removing watchdog units
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+      when: bright_watchdog_removed.changed
+
+    - name: Remove the reporter account
+      ansible.builtin.user:
+        name: aitown-watchdog-report
+        state: absent
+
+    - name: Remove the watchdog binary and settings
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /usr/local/sbin/aitown-watchdog
+        - /etc/aitown-watchdog

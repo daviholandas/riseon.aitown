@@ -1,0 +1,42 @@
+[Unit]
+Description=Send the AI Town Bright heartbeat over HTTPS
+Requires=aitown-watchdog-egress.service
+After=aitown-watchdog-egress.service network-online.target systemd-resolved.service
+Wants=network-online.target systemd-resolved.service
+
+[Service]
+Type=oneshot
+User=aitown-watchdog-report
+Group=aitown-watchdog-report
+ExecStart=/usr/local/sbin/aitown-watchdog %i
+EnvironmentFile=/etc/aitown-watchdog/report.env
+LoadCredential=send-key:/etc/aitown-watchdog/send-key
+TimeoutStartSec=20s
+StateDirectory=aitown-watchdog-report
+StateDirectoryMode=0755
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SocketBindDeny=any
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+InaccessiblePaths=-/run/docker.sock -/run/containerd -/var/lib/docker -/var/lib/containerd -/opt/aitown -/etc/aitown-watchdog
+ProtectClock=yes
+ProtectHostname=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RemoveIPC=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service

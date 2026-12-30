@@ -1,49 +1,165 @@
 package bright
 
 import (
+	"fmt"
 	"os"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
 	"gopkg.in/yaml.v3"
 )
 
+type composeService struct {
+	Image       string
+	Build       any
+	Environment map[string]any
+	Volumes     []string
+	EnvFile     []struct {
+		Path string `yaml:"path"`
+	} `yaml:"env_file"`
+	Networks    yaml.Node
+	NetworkMode string `yaml:"network_mode"`
+	Ports       []any
+	MemLimit    string `yaml:"mem_limit"`
+	Privileged  bool
+	ReadOnly    bool     `yaml:"read_only"`
+	CapDrop     []string `yaml:"cap_drop"`
+}
+
+type composeFile struct {
+	Networks map[string]struct{ Internal bool }
+	Services map[string]composeService
+}
+
+// appendOnlyFields are the Compose keys an overlay adds to instead of replacing.
+var appendOnlyFields = []string{"volumes", "ports", "env_file", "cap_drop", "security_opt", "tmpfs", "depends_on"}
+
+func sequence(v any) []any {
+	if items, ok := v.([]any); ok {
+		return items
+	}
+	if v == nil {
+		return nil
+	}
+	return []any{v}
+}
+
+// volumeTarget is the container path a mount lands on: two mounts with the same target are the same mount.
+func volumeTarget(v any) string {
+	parts := strings.Split(fmt.Sprint(v), ":")
+	if len(parts) >= 2 {
+		return parts[1]
+	}
+	return parts[0]
+}
+
+func environmentMap(v any) map[string]any {
+	out := map[string]any{}
+	switch typed := v.(type) {
+	case map[string]any:
+		for key, value := range typed {
+			out[key] = value
+		}
+	case []any:
+		for _, item := range typed {
+			key, value, _ := strings.Cut(fmt.Sprint(item), "=")
+			out[key] = value
+		}
+	}
+	return out
+}
+
+// mergeServices merges Compose files the way Compose does for the fields that decide the security boundaries: an
+// overlay that omits volumes, ports, capabilities or the privileged flag must not erase what the base file declared.
+func mergeServices(base, overlay map[string]any) map[string]any {
+	merged := map[string]any{}
+	for key, value := range base {
+		merged[key] = value
+	}
+	for key, value := range overlay {
+		if !slices.Contains(appendOnlyFields, key) {
+			merged[key] = value
+			continue
+		}
+		kept := []any{}
+		for _, item := range sequence(merged[key]) {
+			replaced := false
+			for _, added := range sequence(value) {
+				if key == "volumes" && volumeTarget(item) == volumeTarget(added) {
+					replaced = true
+				}
+				if key != "volumes" && fmt.Sprint(item) == fmt.Sprint(added) {
+					replaced = true
+				}
+			}
+			if !replaced {
+				kept = append(kept, item)
+			}
+		}
+		merged[key] = append(kept, sequence(value)...)
+	}
+	if _, ok := overlay["environment"]; ok {
+		merged["environment"] = environmentMap(environmentMap(base["environment"]))
+		for key, value := range environmentMap(overlay["environment"]) {
+			merged["environment"].(map[string]any)[key] = value
+		}
+	}
+	return merged
+}
+
+func loadCompose(t *testing.T, files ...string) composeFile {
+	t.Helper()
+	services := map[string]any{}
+	networks := map[string]any{}
+	for _, file := range files {
+		raw, err := os.ReadFile("../../nodes/bright/" + file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var layer struct {
+			Networks map[string]any
+			Services map[string]map[string]any
+		}
+		if err := yaml.Unmarshal(raw, &layer); err != nil {
+			t.Fatal(err)
+		}
+		for name, service := range layer.Services {
+			base, _ := services[name].(map[string]any)
+			services[name] = mergeServices(base, service)
+		}
+		for name, network := range layer.Networks {
+			networks[name] = network
+		}
+	}
+	raw, err := yaml.Marshal(map[string]any{"services": services, "networks": networks})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var compose composeFile
+	if err := yaml.Unmarshal(raw, &compose); err != nil {
+		t.Fatal(err)
+	}
+	return compose
+}
+
+func decodeNetworks(t *testing.T, service composeService) []string {
+	t.Helper()
+	var networks []string
+	if err := service.Networks.Decode(&networks); err != nil {
+		t.Fatalf("networks of %s: %v", service.Image, err)
+	}
+	return networks
+}
+
 func TestComposeSecurityBoundaries(t *testing.T) {
-	var compose struct {
-		Networks map[string]struct {
-			Internal bool
-		}
-		Services map[string]struct {
-			Image       string
-			Build       any
-			Environment map[string]any
-			Volumes     []string
-			EnvFile     []struct{ Path string } `yaml:"env_file"`
-			Networks    yaml.Node
-			NetworkMode string `yaml:"network_mode"`
-			Ports       []any
-			Privileged  bool
-			ReadOnly    bool     `yaml:"read_only"`
-			CapDrop     []string `yaml:"cap_drop"`
-		}
-	}
-	// Both phases must hold the same boundaries; unmarshalling the second file adds to the same maps.
-	var raw []byte
-	var err error
-	for _, file := range []string{"compose.yaml", "compose.factory.yaml"} {
-		if raw, err = os.ReadFile("../../nodes/bright/" + file); err != nil {
-			t.Fatal(err)
-		}
-		if err := yaml.Unmarshal(raw, &compose); err != nil {
-			t.Fatal(err)
-		}
-	}
+	compose := loadCompose(t, "compose.yaml", "compose.factory.yaml")
 	var lock struct {
 		Images []struct{ Image, Digest string }
 	}
-	raw, err = os.ReadFile("../../security/images.lock.yaml")
+	raw, err := os.ReadFile("../../security/images.lock.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,7 +172,27 @@ func TestComposeSecurityBoundaries(t *testing.T) {
 	}
 
 	pins := regexp.MustCompile(`@(?:sha256:[a-f0-9]{64}|\$\{AITOWN_[A-Z_]+_DIGEST:\?[^}]+\})$`)
+	// The playbook refuses to sync the toolchains while a sandbox runs and stops the broker during the sync, so the
+	// node holds one or the other. That only stands while the playbook is the single caller of the sync.
+	const syncService = "sandbox-toolchains-init"
+	makefile, err := os.ReadFile("../../Makefile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(makefile), "run --rm "+syncService) {
+		t.Errorf("the Makefile runs %s without the playbook's check for running sandboxes", syncService)
+	}
+	totalMiB, syncMiB := 0, 0
 	for name, svc := range compose.Services {
+		limit, err := strconv.Atoi(strings.TrimSuffix(svc.MemLimit, "m"))
+		if err != nil || limit <= 0 {
+			t.Errorf("%s needs a memory limit in MiB", name)
+		}
+		if name == syncService {
+			syncMiB = limit
+		} else {
+			totalMiB += limit
+		}
 		if !pins.MatchString(svc.Image) || svc.Build != nil {
 			t.Errorf("%s must use a digest-pinned prebuilt image", name)
 		}
@@ -73,13 +209,44 @@ func TestComposeSecurityBoundaries(t *testing.T) {
 		}
 	}
 
-	hermes := compose.Services["hermes"]
-	var networks []string
-	if err := hermes.Networks.Decode(&networks); err != nil {
-		t.Fatal(err)
+	brokerEnv := compose.Services["sandbox-broker"].Environment
+	memoryValue, _ := brokerEnv["BROKER_MAX_MEMORY_MB"].(string)
+	concurrentValue, _ := brokerEnv["BROKER_MAX_CONCURRENT"].(string)
+	maxSandboxMemory, _ := strconv.Atoi(memoryValue)
+	maxSandboxes, _ := strconv.Atoi(concurrentValue)
+	if maxSandboxMemory <= 0 || maxSandboxes <= 0 || totalMiB+max(maxSandboxMemory*maxSandboxes, syncMiB) > 7424 {
+		t.Errorf("Bright needs 768 MiB free: service caps=%d MiB, plus sandboxes=%d x %d MiB or the toolchain sync=%d MiB",
+			totalMiB, maxSandboxes, maxSandboxMemory, syncMiB)
 	}
-	if hermes.NetworkMode != "" || !slices.Contains(networks, "hermes-net") {
-		t.Fatal("Hermes must connect to the gateway through hermes-net")
+
+	// The dispatcher: Caddy and its own egress proxy only, no host path for the front-end, no extra environment.
+	dispatcher := compose.Services["dispatcher"]
+	if dispatcherNetworks := decodeNetworks(t, dispatcher); !slices.Equal(dispatcherNetworks, []string{"dispatcher-web", "dispatcher-egress"}) {
+		t.Errorf("dispatcher must be on its Caddy and egress proxy links only: %v", dispatcherNetworks)
+	} else {
+		for _, name := range dispatcherNetworks {
+			if !compose.Networks[name].Internal {
+				t.Errorf("dispatcher network %s allows direct egress", name)
+			}
+		}
+	}
+	for _, mount := range dispatcher.Volumes {
+		if volumeTarget(mount) == "/srv/dashboard" {
+			t.Error("the dashboard front-end must come from the dispatcher image, not from a mount")
+		}
+	}
+	for _, file := range dispatcher.EnvFile {
+		if file.Path != "./dispatcher/.env" {
+			t.Errorf("unexpected dispatcher env file %s", file.Path)
+		}
+	}
+
+	// Hermes: gateway and allowlisted proxy only. No Caddy link (there is no Hermes site), no dashboard password,
+	// and the dispatcher runner enabled.
+	hermes := compose.Services["hermes"]
+	networks := decodeNetworks(t, hermes)
+	if hermes.NetworkMode != "" || !slices.Equal(networks, []string{"hermes-net"}) {
+		t.Fatalf("Hermes must be on hermes-net only, got %v (network_mode %q)", networks, hermes.NetworkMode)
 	}
 	for _, name := range networks {
 		if !compose.Networks[name].Internal {
@@ -87,13 +254,13 @@ func TestComposeSecurityBoundaries(t *testing.T) {
 		}
 	}
 	for _, file := range hermes.EnvFile {
-		if file.Path != "./hermes/.env" && file.Path != "./hermes/credential-gateway.env" {
+		if file.Path != "./hermes/credential-gateway.env" {
 			t.Errorf("unexpected Hermes env file %s", file.Path)
 		}
 	}
 	for key := range hermes.Environment {
-		if strings.HasSuffix(key, "_API_KEY") || strings.HasSuffix(key, "_TOKEN") {
-			t.Errorf("credential %s in Hermes Compose environment", key)
+		if strings.HasSuffix(key, "_API_KEY") || strings.HasSuffix(key, "_TOKEN") || strings.HasPrefix(key, "HERMES_DASHBOARD") {
+			t.Errorf("credential or dashboard setting %s in Hermes Compose environment", key)
 		}
 	}
 	for _, key := range []string{"HTTP_PROXY", "HTTPS_PROXY"} {
@@ -101,14 +268,38 @@ func TestComposeSecurityBoundaries(t *testing.T) {
 			t.Errorf("%s must point to the allowlisted Hermes proxy", key)
 		}
 	}
+	if hermes.Environment["AITOWN_DISPATCH_RUNNER"] != "1" {
+		t.Error("Hermes must start the dispatcher runner (AITOWN_DISPATCH_RUNNER=1)")
+	}
+
 	if !compose.Networks["sandbox-net"].Internal || compose.Services["sandbox-broker"].Environment["BROKER_RUNTIME"] != "runsc" {
 		t.Fatal("workers must use the isolated runsc sandbox")
 	}
-	for _, name := range []string{"credential-gateway", "hermes-egress-proxy", "sandbox-egress-proxy"} {
+	for _, name := range []string{"credential-gateway", "hermes-egress-proxy", "sandbox-egress-proxy", "dispatcher", "dispatcher-egress-proxy", "metrics-query"} {
 		svc, exists := compose.Services[name]
 		if !exists || len(svc.Ports) != 0 || !svc.ReadOnly || !slices.Contains(svc.CapDrop, "ALL") {
 			t.Errorf("%s must have a read-only root and no published ports or capabilities", name)
 		}
+	}
+	for _, name := range []string{"hermes", "sandbox-broker"} {
+		if !slices.Contains(compose.Services[name].CapDrop, "ALL") {
+			t.Errorf("%s must drop every capability", name)
+		}
+	}
+
+	// The read-only metrics route lives in the host network (VictoriaMetrics is on the host loopback); the firewall,
+	// not Compose, keeps it away from the Tailnet and the public address.
+	if mode := compose.Services["metrics-query"].NetworkMode; mode != "host" {
+		t.Errorf("metrics-query must reach the host loopback VictoriaMetrics, got network_mode %q", mode)
+	}
+
+	// Caddy is the only service with a published port, and only on the Tailnet address of the node.
+	caddy := compose.Services["caddy"]
+	if len(caddy.Ports) != 1 || !strings.HasPrefix(fmt.Sprint(caddy.Ports[0]), "${BRIGHT_TAILNET_IP") {
+		t.Errorf("caddy must publish 443 on the Tailnet address only: %v", caddy.Ports)
+	}
+	if !slices.Contains(caddy.CapDrop, "ALL") {
+		t.Error("caddy must drop every capability")
 	}
 }
 

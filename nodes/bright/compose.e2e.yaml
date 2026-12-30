@@ -10,7 +10,7 @@
 #     mounted over /etc/aitown/sandbox-mise.toml, so CI does not download the full production set;
 #   - `e2e-runner` replays Hermes' view of the broker: uid 1000 plus the broker socket group, no network, no
 #     docker.sock, only the broker socket volume.
-# Broker policy is NOT changed: runtime stays `runsc`, limits and allowlist stay as in nodes/bright/compose.yaml.
+# Keep runsc and the production allowlist. This isolated suite also exercises three concurrent sandboxes.
 networks:
   sandbox-net:
     name: aitown-e2e-sandbox-net
@@ -27,12 +27,15 @@ services:
       BROKER_SANDBOX_NETWORK: aitown-e2e-sandbox-net
       BROKER_WORKSPACES_VOLUME: ${E2E_PROJECT:-aitown-e2e}_hermes-workspaces
       BROKER_TOOLCHAINS_VOLUME: ${E2E_PROJECT:-aitown-e2e}_sandbox-toolchains
+      BROKER_MAX_CONCURRENT: "3"
+      BROKER_MAX_MEMORY_MB: "2048"
       BROKER_EGRESS_PROXY_URL: http://aitown-e2e-egress-proxy:3128
 
   sandbox-toolchains-init:
     container_name: aitown-e2e-toolchains-init
     volumes:
       - ../../tests/e2e/bright/mise.e2e.toml:/etc/aitown/sandbox-mise.toml:ro
+      - ../../tests/e2e/bright/mise.e2e.lock:/etc/aitown/sandbox-mise.lock:ro
 
   e2e-runner:
     profiles:

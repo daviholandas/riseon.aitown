@@ -1,0 +1,7 @@
+# Owner additions to the sandbox toolchain list (bright_sandbox_tools in the bright inventory).
+#
+# The bright playbook overwrites the node's copy of this file with the inventory contents, so an addition needs
+# no new sandbox image: the playbook syncs it into /toolchains before the dispatcher accepts work. Additions are
+# NOT in nodes/bright/sandbox/mise.lock, therefore mise verifies no checksum for them; the sync prints every
+# tool it installs without lockfile verification.
+[tools]

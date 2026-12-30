@@ -2,7 +2,7 @@
 
 VPS 1 is reinstalled as `bright`. Only the Headscale state is carried over: nothing from Hermes v1 (home, workspaces,
 kanban, memory, sessions) is migrated. This runbook installs phase 1: Headscale, Caddy, VictoriaMetrics behind vmauth,
-vmagent, node-exporter and the daily backup. Phase 2 (`compose.factory.yaml`) comes later.
+vmagent, node-exporter and the daily backup. Install phase 2 over a running phase 1 using the activation steps below.
 
 **Owner**: provider panel and console, secret values, anything that decrypts them.
 **Agent**: everything else, from the workstation (tailnet node tagged `tag:workstation`, with `ansible-core`, `sops` and
@@ -64,7 +64,9 @@ ssh <vps1> 'sudo docker exec aitown-headscale cat /etc/headscale/config.yaml /et
   A rule added by hand on VPS 1 (a phone, another server) must be added to the file first, and an untagged device has
   no access to anything.
 - **DNS records**: copy `dns.extra_records` into the inventory: keep them in `headscale_extra_records` or name the dead
-  ones (`spoke`, `komodo`) in `headscale_dropped_records`. The playbook refuses to lose a record silently.
+  ones (`spoke`, `komodo`) in `headscale_dropped_records`. The playbook refuses to lose a record silently, except for
+  `hermes.<internal-domain>`: that site is gone (see phase 2) and the playbook retires the record on purpose, adding
+  `factory.<internal-domain>` in its place.
 - **Nodes**: the playbook deletes `hub` (`headscale_retired_nodes`) so that the new node takes `100.64.0.1`, the
   address the handover sends metrics to. It stops if it gets another address, or if a node still carries `tag:hub` or
   `tag:spoke`: add that node to the list or re-tag it.
@@ -155,8 +157,133 @@ Then do steps 4 to 6 with that archive and its checksum, and `headscale_retired_
 
 ## Phase 2
 
-Not installed here. It adds `compose.factory.yaml` with image digests, the credential gateway secrets and Hermes, which
-starts empty. The playbook owns `nodes/bright/.env`: `aitown secrets apply` of the `bright-core` profile would replace
-it, and the next playbook run would replace it back. Settle one owner for that file before turning phase 2 on.
+Phase 2 adds Hermes, the credential gateway, the sandbox broker, the allowlisted proxies, the dispatcher and the
+factory dashboard. **One command converges phase 1 and phase 2**: there is no maintenance switch to protect the
+running network, idempotence does that. Without a change nothing is restarted, and Headscale restarts only when its
+own configuration or ACL changed. Keep `bright_factory_enabled: false` during initial provisioning or disaster
+recovery (phase 2 needs a running Headscale), then enable it after verifying phase 1.
 
+Hermes has no web page: the owner works through Telegram and the factory dashboard, so there is no `hermes.` site in
+Caddy, no dashboard password and no Caddy link for Hermes.
 
+### Owner preparation
+
+1. **Signing key and its GitHub environment.** Generate a dedicated Cosign key pair offline. In the repository
+   settings create the environment `image-signing`, add `BRIGHT_COSIGN_KEY` and `BRIGHT_COSIGN_PASSWORD` as
+   **environment** secrets (not repository secrets, which any branch could read) and limit its deployment branches to
+   `main` (add the `v*` tag pattern only if releases publish images too). The `publish` job of
+   [.github/workflows/bright-images.yml](../../.github/workflows/bright-images.yml) runs on `main` and `v*` tags only: a
+   pull request, from a fork or not, never reaches it, and a fork cannot read the environment in any case. Without the
+   key the job stops before pushing anything. Use the public PEM for `bright_image_public_key` in the inventory.
+   Rotate the key and update the pinned public key after a leak.
+2. **Digests.** After the reviewed revision reaches `main` or a `v*` release tag, open its successful **Bright Images**
+   workflow run. Each **publish + sign** job prints one digest. Copy all six from the same run into
+   `bright_image_digests` using the keys `hermes`, `dispatcher`, `sandbox-broker`, `sandbox-egress-proxy`,
+   `sandbox-base` and `credential-gateway`. Set `bright_image_repository`, `bright_image_prefix` and
+   `bright_image_revision` to the source repository, GHCR namespace and full commit SHA for that run. Pull request
+   builds do not publish images. For a workstation cross-check, set `AITOWN_REPOSITORY`, `AITOWN_IMAGE_PREFIX` and
+   `AITOWN_SIGNING_PUBLIC_KEY_FILE` and run `aitown setup bright-images-sync --rev <sha> --check-only --json`.
+3. **GHCR visibility.** Packages created by GitHub Actions are private by default. The node verifies and pulls
+   without any registry credential, so make the six `ghcr.io/<owner>/aitown-*` packages public (Package settings →
+   Change visibility → Public) before the first activation. The images carry no secret and the repository is public,
+   so this is the simple path; a private package would need a read-only pull credential on the node, which this
+   installer does not have.
+4. **Product repositories.** Every repository listed in `bright_dispatcher_config.projects` needs the board labels
+   (`stage:*`, `type:*`, `priority:*`, `blocked`, `sensitive`) and a `factory.yaml` on its default branch. Without
+   `factory.yaml` the dispatcher blocks every delivery.
+5. **GitHub App.** Reuse the existing App. First generate a new private key in the App settings and delete the old
+   one, and only then raise the permissions; installing it on the factory's own repositories is not needed.
+6. **DNS.** The playbook publishes `factory.<internal-domain>` in Headscale's `dns.extra_records` (it replaced the
+   retired `hermes` record), so tailnet clients that use MagicDNS resolve it. A client that does not use MagicDNS
+   needs the A record in its own resolver, pointing to Bright's tailnet IPv4. Caddy uses the existing scoped
+   Cloudflare token for DNS-01.
+7. **Secrets.** Add the credentials below to the encrypted Bright extra-vars file. Keep the existing phase 1 fields.
+   The owner decrypts through `sops exec-file`, and Ansible writes the root-readable service environments and the
+   dispatcher-only key file. The operator age private key stays on the workstation.
+
+| Setting | Minimum scope and destination |
+| --- | --- |
+| `bright_dispatcher_github_app_key` | The GitHub App key, installed on the selected product repositories only (never on the factory's own). Repository permissions are Contents, Issues and Pull requests (read/write), Checks and Deployments (read), Metadata (automatic read). The dispatcher alone holds the PEM and obtains short-lived installation tokens. |
+| `bright_dispatcher_env` | Set the App and installation IDs and a dedicated dashboard bcrypt password hash at cost 10–14. Generate one locally with `htpasswd -nBC 12 owner` and copy only the hash after the colon. Set the owner login, App bot and allowed projects under `bright_dispatcher_config` in the private inventory. |
+| `bright_dispatcher_env.DISPATCHER_METRICS_TOKEN` | Read-only node metrics for the dashboard: `openssl rand -hex 32`. It is the only credential of the read-only `/api/v1/query` route (`metrics-query`), which answers on the host for containers only and is closed on the Tailnet and on the public address. Any container on a Docker bridge can reach the port, and only the dispatcher holds the token. |
+| `bright_gateway_env` LLM API keys | Enable only providers in use. Restrict to the inference project and apply provider budgets. Supported keys are ANTHROPIC, OPENAI, KILOCODE, MINIMAX, ZAI and GOOGLE with the `_API_KEY` suffix. Leave the corresponding API key unset when using a Hermes OAuth subscription. |
+| `bright_gateway_env.TELEGRAM_BOT_TOKEN` | Dedicated Hermes bot. Limit authorized chats in Hermes before enabling Telegram. |
+| `bright_gateway_env.FIRECRAWL_API_KEY` | Dedicated Firecrawl project, optional. The gateway enforces URL provenance for page fetches. |
+| `bright_gateway_env.AITOWN_VM_READ_TOKEN` | Optional read-only metrics identity, with `AITOWN_VICTORIAMETRICS_UPSTREAM` pointing to the approved Tailnet HTTPS endpoint. |
+
+The playbook writes Hermes a placeholder and gateway URL for each configured credential. The dispatcher is on
+internal links to Caddy and its own allowlist proxy, which permits `api.github.com` and `github.com` over TLS only.
+The factory site is published only on Bright's Tailnet IPv4 address and answers with HSTS. Hermes shares a Unix runner
+socket with the dispatcher; sandboxes have neither the socket nor GitHub credentials.
+
+### Activate and verify
+
+Set `bright_factory_enabled: true` and rerun step 5 over the tailnet as `ops`. The playbook verifies signatures and
+SLSA provenance against the public key, the selected repository, the commit **and the image name** (an image signed
+for another image of the same commit is refused). It pulls by digest only after all checks pass, then runs a
+disposable sandbox with `--runtime=runsc` before starting the services. Failure during these checks leaves the running
+Compose project untouched.
+
+On the node, record Headscale's identity and start time before and after activation:
+
+```sh
+sudo docker inspect -f '{{.Id}} {{.State.StartedAt}} {{.RestartCount}}' aitown-headscale
+```
+
+Open `https://factory.<internal-domain>` on the tailnet, verify Hermes and metrics, and run the playbook again
+expecting `changed=0` and no container restarted. For a lab rehearsal, use `nodes/bright/tests/vm-test.sh` on a KVM
+workstation. It signs local images and runs `make e2e-bright` in the gVisor guest.
+
+The running containers have a combined cap of 3,536 MiB, 1,536 MiB of it for Hermes. One gVisor sandbox can use up to
+1,536 MiB and the backup job 512 MiB, which leaves 2,608 MiB on an 8 GiB node for the system and the page cache. The
+2,048 MiB toolchain sync never runs beside a sandbox; with the backup job it leaves 2,096 MiB. The dispatcher's 320 MiB and its `GOMEMLIMIT` of 128 MiB come from measuring the real publish path
+on a repository at the code's own limits (128 MiB of tree, 16 MiB per file): 190 MiB of cgroup peak.
+
+### Sandbox toolchains
+
+The playbook provisions `/toolchains` itself, before the dispatcher accepts work: there is no manual step to forget
+and no project ever finds an empty toolchain volume. It syncs again only when the toolchain list, its lockfile, the
+pinned .NET and Rust digests, the inventory additions or the sandbox base digest changed, so a second run with no
+change reports `changed=0` and restarts nothing. The stamp that records a completed sync lives in the volume and is
+written only after the sync succeeded, so a wiped volume or a run that failed or was interrupted is done again.
+
+- **What is installed.** The default list is [nodes/bright/sandbox/mise.toml](../../nodes/bright/sandbox/mise.toml).
+  The playbook installs it and its lockfile on the node and mounts both read-only into the init container.
+- **Adding a tool or a version.** Put it in `bright_sandbox_tools` in the inventory (a mise tool name and an exact
+  version, or a list of them) and run the playbook again; no new sandbox image is needed. Additions are not in the
+  lockfile, so mise verifies no checksum for them, and the sync says so.
+- **What is verified.** The sync installs the default list with `mise install --locked`, which checks every artifact
+  against the checksum in the lockfile, and prints one line per tool: verified ones (go, node, pnpm, bun, python, uv,
+  java, maven, gradle) and dotnet and rust, which mise cannot check: their digests are pinned in
+  [nodes/bright/sandbox](../../nodes/bright/sandbox) and checked before anything is extracted or executed. The Rust
+  components themselves are checked by rustup against the channel manifest from the same origin. A new .NET or Rust
+  version needs its digest in `dotnet-sdk.sha512` or `rust.sha256`.
+- **Safety.** The sync refuses to run while a sandbox is running, then stops the dispatcher and the broker so no new
+  one can start, and starts again exactly what was running, also when it fails; it also requires free space on `/var/lib/docker` (`bright_toolchains_min_free_mb`, 8192 MiB by
+  default). This step is the only writer of `/toolchains`; the sandboxes mount it read-only.
+- **Recovery after a failed sync.** The playbook writes `.env` with the new image digests before running the sync
+  because Compose reads the sync image from it. If the sync fails, the running services are started again against the
+  previous `/toolchains`; fix the cause and run the playbook again instead of running `docker compose up` manually.
+- **A version that is not installed.** A project that asks for one gets a message naming the tool and the version and
+  where to add it, instead of a download attempt that cannot work in a sandbox.
+
+Profiles, skills and plugins come from the read-only application image. The owner signs in once from the workstation
+by running `sudo docker exec -it aitown-hermes claude auth login` on Bright and selecting Codex from the interactive
+`sudo docker exec -it aitown-hermes hermes model` flow. Complete the provider prompts privately. Hermes stores logins,
+memory and sessions in the persistent `hermes-home` volume.
+
+### Maintaining phase 1 while phase 2 runs
+
+Run the same command. Host patches, a new Headscale ACL, a new digest for Headscale or Caddy and a rotated
+`metrics_token` or `bright_restic_env` converge in one run: the backup environment and vmauth are updated with the
+new values, and only the services whose own files or environment changed are restarted.
+
+The daily backup now also covers the dispatcher's state volume (approvals, run history, daily budget) next to
+Headscale, Caddy and Hermes.
+
+### Roll back
+
+Set `bright_factory_enabled: false` and rerun step 5 over the tailnet as `ops`. This stops the factory containers and
+workers, restores Caddy's phase 1 configuration and removes the factory credential files. Named volumes, including
+the dispatcher's state, remain available for reactivation. The retired `hermes` DNS record does not come back.
+For an image-only rollback, keep the factory enabled and restore the previous approved revision and its six digests.

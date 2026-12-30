@@ -129,6 +129,37 @@ def check_codeowners(project):
     print("CODEOWNERS validation rejected missing and overridden protections")
 
 
+def check_mise_sensitive_warning(project):
+    manifest = project / "factory.yaml"
+    codeowners = project / ".github/CODEOWNERS"
+    original_manifest = manifest.read_text()
+    original_codeowners = codeowners.read_text()
+    try:
+        without_mise = subprocess.run(
+            VALIDATE, cwd=project, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120
+        )
+        if without_mise.returncode != 0:
+            raise RuntimeError(f"validate.py failed without mise.toml in sensitive_paths: {without_mise.stderr}")
+        json.loads(without_mise.stdout.strip().splitlines()[-1])
+        if "mise.toml is not listed in sensitive_paths" not in without_mise.stderr:
+            raise RuntimeError(f"expected mise.toml warning on stderr, got: {without_mise.stderr!r}")
+
+        manifest.write_text(original_manifest + "  - mise.toml\n")
+        codeowners.write_text(original_codeowners + "/mise.toml @example-org/factory-owners\n")
+        with_mise = subprocess.run(
+            VALIDATE, cwd=project, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120
+        )
+        if with_mise.returncode != 0:
+            raise RuntimeError(f"validate.py failed with mise.toml in sensitive_paths: {with_mise.stderr}")
+        json.loads(with_mise.stdout.strip().splitlines()[-1])
+        if "mise.toml is not listed in sensitive_paths" in with_mise.stderr:
+            raise RuntimeError(f"unexpected mise.toml warning on stderr: {with_mise.stderr!r}")
+    finally:
+        manifest.write_text(original_manifest)
+        codeowners.write_text(original_codeowners)
+    print("validator warned without failing when mise.toml is omitted from sensitive_paths")
+
+
 def check_collection(root, matrix):
     artifacts = root / "artifacts"
     artifacts.mkdir()
@@ -209,6 +240,7 @@ def main():
         outside.mkdir()
         check_images(multi, outside, contracts["multi-image"])
         check_codeowners(multi)
+        check_mise_sensitive_warning(multi)
         check_collection(outside, contracts["multi-image"]["images"])
         check_integration_gate(multi)
         check_negative(Path(tmp) / "python")

@@ -1,0 +1,17 @@
+name = "aitown-watchdog"
+main = "src/index.js"
+compatibility_date = "2026-02-24"
+workers_dev = true
+preview_urls = false
+
+[vars]
+WATCHDOG_ORIGINS = "bright"
+HEARTBEAT_TIMEOUT_SECONDS = "600"
+
+[[durable_objects.bindings]]
+name = "MONITORS"
+class_name = "Monitor"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Monitor"]

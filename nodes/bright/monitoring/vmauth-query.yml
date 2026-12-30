@@ -1,0 +1,8 @@
+# Read-only VictoriaMetrics route for the dispatcher (compose.factory.yaml: metrics-query).
+# The dispatcher's dashboard panel queries node metrics through this endpoint with its own token. One path only:
+# no write, no export, no admin API. The write-only ingest of the handover node stays in monitoring/vmauth.yml.
+users:
+  - bearer_token: "%{DISPATCHER_METRICS_TOKEN}"
+    url_map:
+      - src_paths: ["/api/v1/query"]
+        url_prefix: "http://127.0.0.1:8428"

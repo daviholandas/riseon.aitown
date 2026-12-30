@@ -1,0 +1,267 @@
+#!/usr/bin/env bash
+# Provisions /toolchains, the read-only toolchain volume of the worker sandboxes. The bright playbook runs it
+# before the dispatcher accepts work, and it is the only writer of that volume.
+#
+# Inputs, mounted read-only by nodes/bright/compose.factory.yaml (every path can be pointed elsewhere for a test):
+#   /etc/aitown/sandbox-mise.toml      default list (nodes/bright/sandbox/mise.toml)
+#   /etc/aitown/sandbox-mise.lock      its lockfile: URL and checksum of every artifact mise can verify
+#   /etc/aitown/toolchains-extra.toml  owner additions from the inventory (unlocked, therefore unverified)
+#   /etc/aitown/dotnet-sdk.sha512      SHA-512 of every .NET SDK tarball, from Microsoft's releases.json
+#   /etc/aitown/rust.sha256            SHA-256 of rustup-init and of the channel manifest of every Rust version
+# Output: /toolchains/mise.toml (what the sandboxes read), the shims and wrappers, and the stamp the playbook
+# reads back from the volume.
+#
+# Nothing that a sandbox reads is rewritten before every install succeeded: a failed sync leaves the previous
+# list, shims and wrappers exactly as they were.
+set -euo pipefail
+
+root=${AITOWN_TOOLCHAINS_ROOT:-/toolchains}
+list=${AITOWN_TOOLCHAINS_LIST:-/etc/aitown/sandbox-mise.toml}
+lock=${AITOWN_TOOLCHAINS_LOCK:-/etc/aitown/sandbox-mise.lock}
+extra=${AITOWN_TOOLCHAINS_EXTRA:-/etc/aitown/toolchains-extra.toml}
+dotnet_pins=${AITOWN_TOOLCHAINS_DOTNET_PINS:-/etc/aitown/dotnet-sdk.sha512}
+rust_pins=${AITOWN_TOOLCHAINS_RUST_PINS:-/etc/aitown/rust.sha256}
+real=${AITOWN_MISE:-/usr/local/lib/aitown/mise/bin/mise}
+helper=${AITOWN_TOOLCHAINS_LIST_HELPER:-/usr/local/bin/aitown-toolchains-list}
+front_end=${AITOWN_TOOLCHAINS_FRONT_END:-/usr/local/bin/aitown-mise}
+work=$root/.aitown-sync
+
+say() { printf 'aitown: %s\n' "$*"; }
+die() { printf 'aitown: ERROR: %s\n' "$*" >&2; exit 1; }
+
+if [[ ! -w $root ]]; then
+  die "$root is not writable by uid $(id -u)"
+fi
+for input in "$list" "$lock"; do
+  [[ -f $input ]] || die "$input is not mounted; the bright playbook installs the toolchain list and its lockfile"
+done
+
+mkdir -p \
+  "$root/cache/mise" "$root/cache/go" "$root/cache/go-build" "$root/cache/cargo" "$root/cache/nuget" \
+  "$root/cache/gradle" "$root/cache/uv" "$root/cache/pnpm" "$root/cache/npm" "$root/cache/bun" \
+  "$root/rustup" "$root/shims" "$root/wrappers"
+
+# Work on copies: the mounted lockfile stays exactly as reviewed, and an unlocked install rewrites lockfiles.
+rm -rf "$work"
+mkdir -p "$work/extra" "$work/pins"
+cp "$list" "$work/mise.toml"
+cp "$lock" "$work/mise.lock"
+if [[ -f $extra ]]; then cp "$extra" "$work/extra/mise.toml"; else printf '[tools]\n' >"$work/extra/mise.toml"; fi
+"$helper" merge "$work/mise.toml" "$work/extra/mise.toml" >"$work/merged.toml"
+
+# The versions the lockfile covers: the ones a pinned artifact has to match.
+locked_versions() { # tool
+  awk -v tool="$1" '
+    $0 == "[[tools." tool "]]" { inside = 1; next }
+    /^\[\[tools\./ { inside = 0 }
+    inside && /^version = / { gsub(/"/, "", $3); print $3 }
+  ' "$work/mise.lock"
+}
+
+# The pinned artifact carries both the digest and the URL it belongs to, so a test can serve it from disk.
+pin_for() { # pins file, url fragment
+  awk -v needle="$2" 'index($0, needle) && $1 !~ /^#/ { print $1 " " $2; exit }' "$1"
+}
+
+# Downloads an artifact and refuses it unless it matches the pinned digest: nothing is extracted or executed
+# before this passes.
+fetch_pinned() { # pins file, url fragment, destination, digest command
+  local pins=$1 fragment=$2 dest=$3 digest=$4 line expected url actual attempt
+  line=$(pin_for "$pins" "$fragment")
+  [[ -n $line ]] || die "no pinned artifact for $fragment in $pins"
+  expected=${line%% *}
+  url=${line#* }
+  # A transfer can come back short; content that keeps failing the digest is refused.
+  for attempt in 1 2 3; do
+    curl -fsSL --retry 3 --max-time 900 -o "$dest" "$url" || die "could not download $url"
+    actual=$("$digest" "$dest" | cut -d' ' -f1)
+    if [[ $actual == "$expected" ]]; then
+      say "verified $url against the pinned $digest"
+      return
+    fi
+    say "attempt $attempt: $url does not match the pinned $digest (expected $expected, got $actual)"
+  done
+  die "$url does not match the pinned $digest after 3 attempts: refusing to use it"
+}
+
+# --- .NET and Rust: verified before anything is extracted or executed --------------------------------
+dotnet_root=$root/dotnet-root
+mkdir -p "$dotnet_root"
+while IFS= read -r version; do
+  [[ -n $version ]] || continue
+  [[ -d $dotnet_root/sdk/$version ]] && continue
+  fetch_pinned "$dotnet_pins" "/Sdk/$version/dotnet-sdk-$version-linux-x64.tar.gz" \
+    "$work/pins/dotnet-$version.tar.gz" sha512sum
+  # The SDK directory is what says "installed", so it is moved in last: an interrupted extraction is redone.
+  stage=$work/dotnet-$version
+  mkdir -p "$stage" "$dotnet_root/sdk"
+  tar -xzf "$work/pins/dotnet-$version.tar.gz" -C "$stage"
+  rm -f "$work/pins/dotnet-$version.tar.gz"
+  mv "$stage/sdk/$version" "$work/dotnet-sdk-$version"
+  # Every SDK ships the shared `dotnet` launcher: keep the one of the newest SDK.
+  newest=$({ ls "$dotnet_root/sdk"; printf '%s\n' "$version"; } | sort -V | tail -n 1)
+  [[ $newest == "$version" ]] || rm -f "$stage/dotnet"
+  cp -a "$stage/." "$dotnet_root/"
+  mv "$work/dotnet-sdk-$version" "$dotnet_root/sdk/$version"
+  rm -rf "$stage"
+done < <(locked_versions dotnet)
+
+rust_declared=false
+while IFS= read -r version; do
+  [[ -n $version ]] || continue
+  rust_declared=true
+  fetch_pinned "$rust_pins" "channel-rust-$version.toml" "$work/pins/channel-rust-$version.toml" sha256sum
+done < <(locked_versions rust)
+
+if [[ $rust_declared == true ]]; then
+  fetch_pinned "$rust_pins" "/x86_64-unknown-linux-gnu/rustup-init" \
+    "$work/pins/rustup-init" sha256sum
+  chmod 0755 "$work/pins/rustup-init"
+  RUSTUP_HOME="$root/rustup" CARGO_HOME="$root/cache/cargo" "$work/pins/rustup-init" \
+    --no-modify-path --default-toolchain none -y >/dev/null
+fi
+
+# --- installs: the default list from its lockfile, the additions unlocked ------------------------------
+# Serialized: extraction peaks must fit the bounded init container.
+(cd / && MISE_GLOBAL_CONFIG_FILE="$work/mise.toml" "$real" install --locked --jobs 1 -y)
+
+if grep -qE '^[[:space:]]*("?[A-Za-z0-9_.:/-]+"?[[:space:]]*=)' "$work/extra/mise.toml"; then
+  say "these inventory toolchains are installed WITHOUT lockfile verification:"
+  "$helper" declared "$work/extra/mise.toml" | sed 's/^/  /'
+  (cd / && MISE_GLOBAL_CONFIG_FILE="$work/merged.toml" "$real" install --jobs 1 -y)
+fi
+
+# mise downloads its own rustup-init unless the rustup this sync verified is already there. When it did download
+# one, it has to be the pinned installer; when it did not, the toolchain came from the verified bootstrap.
+if [[ $rust_declared == true ]]; then
+  used=$root/cache/mise/rust/rustup-init
+  if [[ -f $used ]]; then
+    expected=$(pin_for "$rust_pins" "/x86_64-unknown-linux-gnu/rustup-init")
+    expected=${expected%% *}
+    actual=$(sha256sum "$used" | cut -d' ' -f1)
+    [[ $actual == "$expected" ]] || die "the rustup-init mise used does not match the pinned sha256: refusing to continue"
+    say "verified the rustup-init mise used against the pinned sha256"
+  else
+    say "mise used the rustup this sync verified: it downloaded no installer of its own"
+  fi
+fi
+
+# --- everything below rewrites what the sandboxes read, so it only runs after the installs succeeded ----
+(cd / && MISE_GLOBAL_CONFIG_FILE="$work/merged.toml" "$real" ls --json) >"$work/installed.json"
+
+# The runtime an SDK brings has its own version (SDK 10.0.405 brings runtime 10.0.16).
+sdk_runtime() { # sdk version
+  jq -r '.runtimeOptions.framework.version // empty' "$dotnet_root/sdk/$1/dotnet.runtimeconfig.json" 2>/dev/null || true
+}
+
+declared=$("$helper" declared "$work/merged.toml")
+while IFS=$'\t' read -r tool version path; do
+  [[ -n $tool ]] || continue
+  grep -qxF "$tool"$'\t'"$version" <<<"$declared" && continue
+  if [[ $tool == dotnet ]]; then
+    # .NET keeps every SDK in one root: remove this SDK, and its runtime unless an SDK that stays uses it.
+    runtime=$(sdk_runtime "$version")
+    rm -rf "$dotnet_root/sdk/$version" "$root/installs/dotnet/$version"
+    for sdk in "$dotnet_root"/sdk/*/; do
+      sdk=$(basename "$sdk")
+      if [[ -n $runtime && $(sdk_runtime "$sdk") == "$runtime" ]]; then runtime=""; fi
+    done
+    if [[ -n $runtime ]]; then
+      rm -rf "$dotnet_root/packs/"*"/$runtime" "$dotnet_root/shared/"*"/$runtime" \
+        "$dotnet_root/host/fxr/$runtime" "$dotnet_root/templates/$runtime"
+    fi
+    say "removed $tool@$version (not in the list) from $dotnet_root"
+  else
+    [[ -n $path && $path == "$root"/* ]] || die "refusing to remove $tool@$version outside $root ($path)"
+    rm -rf "$path"
+    say "removed $tool@$version (not in the list)"
+  fi
+done < <(jq -r 'to_entries[] | .key as $tool | .value[] | select(.installed == true) | "\($tool)\t\(.version)\t\(.install_path // "")"' "$work/installed.json")
+
+"$helper" effective "$work/merged.toml" "$work/installed.json" >"$root/mise.toml.tmp"
+mv "$root/mise.toml.tmp" "$root/mise.toml"
+
+# Rebuild the shims from what is installed, so a removed tool loses its shim and its wrapper.
+rm -rf "$root/shims" "$root/wrappers"
+mkdir -p "$root/shims" "$root/wrappers"
+MISE_GLOBAL_CONFIG_FILE="$root/mise.toml" "$real" reshim
+
+# Every tool must reach the front-end, which refuses a version that was never synced. The front-end sits one
+# directory earlier in PATH and runs the shim; the shims must point at the mise binary itself, because mise only
+# treats argv[0] as a shim when it resolves to its own executable.
+for shim in "$root"/shims/*; do
+  [[ -e $shim ]] || continue
+  name=${shim##*/}
+  ln -sfn "$real" "$shim"
+  printf '#!/usr/bin/env bash\nexec %s %s "$@"\n' "$front_end" "$shim" >"$root/wrappers/$name"
+  chmod 0755 "$root/wrappers/$name"
+done
+
+# Maven is the one tool that needs something of its own: its resolver ignores the JVM proxy properties the broker
+# sets, and its local repository must live on the disk cache instead of the 256 MiB /home/agent tmpfs.
+for name in mvn mvnDebug; do
+  [[ -e $root/shims/$name ]] || continue
+  cat >"$root/wrappers/$name" <<EOF
+#!/usr/bin/env bash
+proxy="\${HTTPS_PROXY:-\${https_proxy:-}}"
+mkdir -p "\${HOME:-/home/agent}/.m2"
+if [[ -n \$proxy ]]; then
+  hostport="\${proxy#*://}"
+  host="\${hostport%%:*}"
+  port="\${hostport##*:}"
+  non_proxy="\$(printf '%s' "\${NO_PROXY:-\${no_proxy:-localhost,127.0.0.1}}" | tr ',' '|')"
+  cat >"\${HOME:-/home/agent}/.m2/settings.xml" <<XML
+<settings>
+  <localRepository>/cache/m2</localRepository>
+  <proxies>
+    <proxy><id>aitown-http</id><active>true</active><protocol>http</protocol><host>\$host</host><port>\$port</port><nonProxyHosts>\$non_proxy</nonProxyHosts></proxy>
+    <proxy><id>aitown-https</id><active>true</active><protocol>https</protocol><host>\$host</host><port>\$port</port><nonProxyHosts>\$non_proxy</nonProxyHosts></proxy>
+  </proxies>
+</settings>
+XML
+else
+  printf '<settings>\n  <localRepository>/cache/m2</localRepository>\n</settings>\n' >"\${HOME:-/home/agent}/.m2/settings.xml"
+fi
+exec $front_end $root/shims/$name "\$@"
+EOF
+  chmod 0755 "$root/wrappers/$name"
+done
+
+# The stamp lives in the volume, so a wiped volume or a restored server is never mistaken for a provisioned one.
+printf '%s\n' "${AITOWN_TOOLCHAINS_FINGERPRINT:-}" >"$root/.aitown-stamp"
+
+# Tool by tool: what is verified and what is not.
+python=$(MISE_GLOBAL_CONFIG_FILE="$root/mise.toml" "$real" which python3 2>/dev/null || true)
+if [[ -n $python ]]; then
+  "$python" - "$work/mise.lock" "$dotnet_pins" "$rust_pins" <<'PY'
+import sys
+import tomllib
+
+with open(sys.argv[1], "rb") as handle:
+    lock = tomllib.load(handle)
+pinned = set()
+for path in sys.argv[2:]:
+    try:
+        with open(path, encoding="utf-8") as handle:
+            pinned.update(line.split()[1] for line in handle if len(line.split()) == 2)
+    except OSError:
+        pass
+for tool, entries in sorted(lock.get("tools", {}).items()):
+    for entry in entries:
+        # The lockfile quotes the whole platform key: [tools.go."platforms.linux-x64"].
+        checksum = entry.get("platforms.linux-x64", {}).get("checksum")
+        if checksum:
+            state = f"verified by the lockfile ({checksum.split(':')[0]})"
+        elif any(f"/{entry['version']}/" in url or url.endswith(entry["version"]) for url in pinned):
+            state = "verified by the pinned artifact in the repository (before extraction)"
+        else:
+            state = "NOT verified"
+        print(f"aitown: {tool}@{entry['version']} {state}")
+PY
+else
+  say "no verification report (python3 is not in the toolchain list)"
+fi
+
+if [[ "$(id -u)" -eq 0 ]]; then
+  chown -R 1000:1000 "$root"
+fi

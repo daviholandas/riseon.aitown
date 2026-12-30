@@ -1,0 +1,33 @@
+name: Feature
+description: New product capability (requires an approved spec in specs/ before implementation).
+title: "[Feature]: "
+labels: ["stage:backlog", "type:feature"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem & Goal
+      description: What user or business outcome is needed and why?
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Initial Acceptance Criteria
+      description: Observable behavior expected when complete (Lead will refine into specs/<slug>.md).
+    validations:
+      required: true
+  - type: checkboxes
+    id: sensitive
+    attributes:
+      label: Sensitive Areas
+      description: If any apply, add the `sensitive` label (owner approval required before ready).
+      options:
+        - label: Touches database schema, migrations, or data access
+        - label: Touches login, authentication, or authorization
+        - label: Touches payments or billing
+  - type: textarea
+    id: out_of_scope
+    attributes:
+      label: Non-Goals / Constraints
+      description: What should explicitly stay out of scope?

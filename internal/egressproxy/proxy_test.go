@@ -10,6 +10,8 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -384,5 +386,50 @@ func TestHTTPAndConnectShareConcurrencyBudget(t *testing.T) {
 	px.ServeHTTP(after, httptest.NewRequest(http.MethodGet, "http://proxy.golang.org/after", nil))
 	if after.Code != http.StatusBadGateway || dials.Load() != 2 {
 		t.Errorf("slot was not released after upstream failure: status=%d dials=%d", after.Code, dials.Load())
+	}
+}
+
+// An allowlist that writes `http: []` closes plain HTTP on purpose: only an omitted list falls back to the default.
+func TestExplicitlyEmptyPortListStaysClosed(t *testing.T) {
+	write := func(name, body string) string {
+		path := filepath.Join(t.TempDir(), name)
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	empty, err := LoadConfig(write("empty.yaml", "allowed_ports:\n  connect: [443]\n  http: []\nallowed_domains:\n  - api.github.com\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if empty.AllowHTTPPort(80) {
+		t.Error("an explicitly empty http list must not allow plain HTTP on port 80")
+	}
+	if !empty.AllowConnectPort(443) {
+		t.Error("connect: [443] must stay allowed")
+	}
+	omitted, err := LoadConfig(write("omitted.yaml", "allowed_domains:\n  - api.github.com\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !omitted.AllowHTTPPort(80) || !omitted.AllowConnectPort(443) {
+		t.Errorf("omitted port lists must fall back to the defaults: %+v", omitted.AllowedPorts)
+	}
+
+	// The dispatcher allowlist shipped in the repository: GitHub over TLS only, no plain HTTP.
+	shipped, err := LoadConfig(filepath.Join("..", "..", "nodes", "bright", "dispatcher", "egress-allowlist.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if shipped.AllowHTTPPort(80) || !shipped.AllowConnectPort(443) || shipped.AllowConnectPort(80) {
+		t.Errorf("dispatcher allowlist ports: %+v", shipped.AllowedPorts)
+	}
+	allowed := func(host string) bool {
+		ok, _, _ := shipped.MatchHost(host)
+		return ok
+	}
+	if len(shipped.AllowedDomains) != 2 || !allowed("api.github.com") || !allowed("github.com") ||
+		allowed("raw.githubusercontent.com") || allowed("example.com") {
+		t.Errorf("dispatcher allowlist domains: %v", shipped.AllowedDomains)
 	}
 }

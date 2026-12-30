@@ -97,7 +97,7 @@ func (s *Server) handleSandboxes(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		info, status, err := s.createLocked(r.Context(), spec)
+		info, status, err := s.createLocked(r.Context(), spec, req.WorkspaceReadOnly)
 		if err != nil {
 			writeError(w, status, err.Error())
 			return
@@ -110,7 +110,7 @@ func (s *Server) handleSandboxes(w http.ResponseWriter, r *http.Request) {
 }
 
 // createLocked checks the concurrency limit and creates the sandbox under createMu.
-func (s *Server) createLocked(ctx context.Context, spec ValidatedSpec) (SandboxInfo, int, error) {
+func (s *Server) createLocked(ctx context.Context, spec ValidatedSpec, readOnly bool) (SandboxInfo, int, error) {
 	s.createMu.Lock()
 	defer s.createMu.Unlock()
 
@@ -128,7 +128,7 @@ func (s *Server) createLocked(ctx context.Context, spec ValidatedSpec) (SandboxI
 	if s.policy.MaxConcurrent > 0 && active >= s.policy.MaxConcurrent {
 		return SandboxInfo{}, http.StatusTooManyRequests, fmt.Errorf("concurrency limit reached (%d active sandboxes)", active)
 	}
-	created, err := s.policy.ensureWorkspace(spec.TaskID)
+	created, err := s.policy.ensureWorkspace(spec.TaskID, readOnly)
 	if err != nil {
 		return SandboxInfo{}, http.StatusInternalServerError, fmt.Errorf("prepare workspace: %w", err)
 	}

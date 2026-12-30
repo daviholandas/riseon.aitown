@@ -1,83 +1,104 @@
-# AI Town Reviewer worker (read-only). Managed by factory/scripts/install_profiles.py.
-# Every reviewer model family must differ from every engineer model family.
+# AI Town v2 Reviewer profile (Hermes v1.1.1). Never store credentials here.
+_config_version: 61
+# Providers: z.ai -> Kilo (independent from Lead and Engineer). Strictly read-only, no memory.
 model:
   provider: zai
   default: glm-5.4
 fallback_providers:
-  - provider: zai
-    model: glm-5.3-flash
-  - provider: kilocode
+  - provider: kilo
     model: xiaomi/mimo-v2.6-pro
-  - provider: kilocode
+  - provider: kilo
     model: qwen/qwen3.8-flash
+platform_toolsets:
+  cli: &factory_tools [file, terminal]
+  telegram: *factory_tools
+agent:
+  coding_context: "off"
+  # A runaway loop stops here; the dispatcher also enforces its own time and token limits.
+  max_turns: 150
+  disabled_toolsets:
+    - skills
+    - web
+    - search
+    - session_search
+    - memory
+    - browser
+    - computer_use
+    - cronjob
+    - code_execution
+    - image_gen
+    - video_gen
+    - tts
+    - connections
+    - catalog
+    - project
+    - desktop_ui
+    - kanban
+    - delegation
+    - clarify
+    - todo
+    - x_search
+    - discord
+    - discord_admin
+    - bot_room
+    - onboarding
+    - vision
+    - video
 terminal:
   backend: aitown-sandbox
-  degraded_mode: fail
   cwd: /workspaces
-  # Keep terminal.env_passthrough empty: Hermes never hands it to aitown-sandbox, and under gateway.multiplex_profiles=true
-  # Hermes resolves listed keys strictly against profiles/<role>/.env, deleting container-level AITOWN_FORGEJO_URL and
-  # AITOWN_FORGE_PROVIDER from managed worker subprocesses. factory/sandbox/__init__.py forwards only this role's forge env.
+  container_persistent: false
   env_passthrough: []
+gateway:
+  # A dispatcher run gets its own sessions-only gateway (aitown-hermes-role), never another home's.
+  standalone: true
+tools:
+  # No tool_search bridge: the model sees exactly this profile's tools, nothing is surfaced on demand.
+  tool_search:
+    enabled: "off"
+auxiliary:
+  # No model call after the one-shot answered: the launcher stops the gateway when the client returns.
+  title_generation:
+    enabled: false
+  background_review:
+    enabled: false
+memory:
+  memory_enabled: false
+  user_profile_enabled: false
+security:
+  allow_lazy_installs: false
+  allow_private_urls: false
+  redact_secrets: true
+  # Hermes' own protected-file gate asks a human, and a one-shot has none: it would detach the
+  # client. The approvals.tools rules below refuse the same files instantly instead.
+  protected_instruction_files: false
 approvals:
   mode: manual
   single_query_mode: deny
   cron_mode: deny
   unattended_mode: deny
-command_allowlist:
-  - "script execution via -e/-c flag"
-  - "script execution via heredoc"
-  - "shell command via -c/-lc flag"
-  - "shell execution via heredoc"
-security:
-  protected_instruction_files: true
-  allow_lazy_installs: false
-# Web search and page reading through Firecrawl via the credential gateway, which only reads URLs a search returned
-# or query-less pages on trusted documentation hosts (ADR-0011). No keyless fallback: it would bypass the gateway.
-web:
-  backend: firecrawl
-  search_backend: firecrawl
-  extract_backend: firecrawl
-  keyless_fallback: false
-agent:
-  disabled_toolsets: [cronjob, code_execution, browser, computer_use, image_gen, video_gen, tts, connections, catalog, project, desktop_ui, memory, session_search]
-# Workers have no long-term memory (ADR-0009): no provider, no built-in MEMORY.md/USER.md, no session search.
-# Context comes from the Kanban card, AGENTS.md, .spec/ and ADRs; only architect-lead keeps memory.
-memory:
-  memory_enabled: false
-  user_profile_enabled: false
+  deny:
+    - "git push*"
+    - "git commit*"
+    - "git checkout*"
+    - "git reset*"
+    - "git clean*"
+    - "git apply*"
+    - "gh *"
+    - "rm *"
+  tools:
+    process_manage: deny
+    write_file: deny
+    patch: deny
 skills:
-  auto_load: [factory-reviewer]
-delegation:
-  max_iterations: 15
-  child_timeout_seconds: 300
-  max_concurrent_children: 2
-  max_spawn_depth: 1
-  orchestrator_enabled: false
-  subagent_auto_approve: false
-  backend: model_map
-  backends:
-    model_map:
-      options:
-        - name: fast
-          description: "Fast and cheap: index PR changed files, map callers/callees, and summarize CI logs."
-          provider: zai
-          model: glm-5.3-flash
-          fallback_providers:
-            - provider: kilocode
-              model: qwen/qwen3.8-flash
-        - name: deep
-          description: "Thorough audit: trace auth flows, concurrency hazards, and infrastructure blast radius."
-          provider: zai
-          model: glm-5.4
-          fallback_providers:
-            - provider: kilocode
-              model: xiaomi/mimo-v2.6-pro
-      default: fast
-kanban:
-  dispatch_in_gateway: false
-  auto_decompose: false
-  dispatch_profiles: []
+  auto_load:
+    - security-review
+    - context-engineering
+  project_discovery: false
+  template_vars: false
+  inline_shell: false
 plugins:
   auto_apply: false
-  enabled: [advanced-delegation, aitown-sandbox, aitown-governance, tokeneconomizer, google]
-  disabled: []
+  enabled: [aitown-sandbox]
+  disabled: [claude-subscription-directsdk-experimental]
+mcp_servers: {}

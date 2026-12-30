@@ -3,6 +3,12 @@
 #   docker compose -f compose.yaml -f compose.factory.yaml ...
 name: aitown-bright
 
+x-healthcheck: &healthcheck
+  interval: 30s
+  timeout: 3s
+  start_period: 30s
+  retries: 2
+
 networks:
   edge-net:
     driver: bridge
@@ -21,6 +27,11 @@ services:
     container_name: aitown-headscale
     command: serve
     restart: unless-stopped
+    healthcheck:
+      <<: *healthcheck
+      # The built-in client uses Headscale's local Unix socket.
+      test: ["CMD", "/ko-app/headscale", "health"]
+      start_period: 60s
     ports:
       - "${BRIGHT_PUBLIC_IP:-203.0.113.10}:443:443/tcp"
       - "${BRIGHT_PUBLIC_IP:-203.0.113.10}:3478:3478/udp"
@@ -49,6 +60,9 @@ services:
     image: ghcr.io/caddybuilds/caddy-cloudflare:2.11.9-alpine@sha256:17505a5e55432764957953787b065f400a1f1a0c280c3b4da2c99ce4746708d6
     container_name: aitown-caddy
     restart: unless-stopped
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD", "curl", "--noproxy", "*", "-fsS", "-o", "/dev/null", "http://127.0.0.1:2019/config/"]
     # Bound strictly to the Bright Tailnet IP; never exposed on the public interface.
     ports:
       - "${BRIGHT_TAILNET_IP:-127.0.0.1}:443:443/tcp"
@@ -79,6 +93,9 @@ services:
     image: quay.io/prometheus/node-exporter:v1.13.1@sha256:011e2d12c5bff759b90804bda642664775d7b4b127bf5148539bb82d3f590bb7
     container_name: aitown-bright-node-exporter
     restart: unless-stopped
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD", "wget", "-Y", "off", "-q", "-O", "/dev/null", "http://127.0.0.1:9100/metrics?collect%5B%5D=time"]
     command:
       - --web.listen-address=127.0.0.1:9100
       - --collector.textfile.directory=/textfile
@@ -105,6 +122,9 @@ services:
     image: docker.io/victoriametrics/vmagent:v1.159.0@sha256:0ee1ecd8af77abec18f81a3905ea92f8dca3480bdbc4d85f178bab3ad4ac621e
     container_name: aitown-bright-vmagent
     restart: unless-stopped
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD", "wget", "-Y", "off", "-q", "-O", "/dev/null", "http://127.0.0.1:8429/health"]
     depends_on:
       - node-exporter
       - victoriametrics
@@ -136,6 +156,9 @@ services:
     image: docker.io/victoriametrics/vmauth:v1.159.0@sha256:67f64c6321c1703cb9c0f80e65c5ba337ff620c2b995c9feb3ccf75281ae3666
     container_name: aitown-bright-vmauth
     restart: unless-stopped
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD", "wget", "-Y", "off", "-q", "-O", "/dev/null", "http://${BRIGHT_TAILNET_IP:-127.0.0.2}:8428/health"]
     command:
       - -auth.config=/etc/vmauth/auth.yml
       - -httpListenAddr=${BRIGHT_TAILNET_IP:-127.0.0.2}:8428
@@ -158,6 +181,9 @@ services:
     image: docker.io/victoriametrics/victoria-metrics:v1.159.0@sha256:96d3d5b7f49e031b9fab57f4972ac792486fa0efa562bcc3b3113dffb6e1ea14
     container_name: aitown-bright-victoriametrics
     restart: unless-stopped
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD", "wget", "-Y", "off", "-q", "-O", "/dev/null", "http://127.0.0.1:8428/health"]
     command:
       - -httpListenAddr=127.0.0.1:8428
       - -storageDataPath=/storage

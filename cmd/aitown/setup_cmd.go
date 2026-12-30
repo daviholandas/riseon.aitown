@@ -39,6 +39,7 @@ var brightImagesSyncCmd = &cobra.Command{
 			path = provision.BrightImagesEnvPath()
 		}
 		report, err := syncBrightImages(cmd.Context(), provision.BrightImagesSyncOptions{
+			KeyPath:       os.Getenv("AITOWN_SIGNING_PUBLIC_KEY_FILE"),
 			Repository:    repository,
 			ImagePrefix:   prefix,
 			TargetRev:     brightImagesRev,

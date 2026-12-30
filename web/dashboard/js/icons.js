@@ -1,0 +1,46 @@
+// Safe SVG icon builder using DOM APIs only (no innerHTML, strict CSP compliant).
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+const PATHS = {
+  ok: ['M5 12.5l4.5 4.5L19 7.5'],
+  no: ['M6.5 6.5l11 11', 'M17.5 6.5l-11 11'],
+  alert: ['M12 5v8', 'M12 17.5v.5', 'M10.3 3.6L2.4 17.3A2 2 0 0 0 4.1 20h15.8a2 2 0 0 0 1.7-2.7L13.7 3.6a2 2 0 0 0-3.4 0z'],
+  overview: ['M4 11l8-7 8 7v9h-5v-6H9v6H4z'],
+  board: ['M4 5h4v14H4z', 'M10 5h4v10h-4z', 'M16 5h4v14h-4z'],
+  agents: ['M12 3l7 3v5c0 4.2-2.9 7.5-7 9-4.1-1.5-7-4.8-7-9V6l7-3z', 'M9.5 11.5l1.8 1.8 3.5-3.8'],
+  metrics: ['M4 20V4', 'M4 20h16', 'M8 16v-4', 'M12.5 16V8', 'M17 16v-6'],
+  plus: ['M12 5v14', 'M5 12h14'],
+  sun: ['M12 4v2', 'M12 18v2', 'M4 12h2', 'M18 12h2', 'M6.3 6.3l1.4 1.4', 'M16.3 16.3l1.4 1.4', 'M17.7 6.3l-1.4 1.4', 'M7.7 16.3l-1.4 1.4', 'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z'],
+  moon: ['M20 14.5A8 8 0 0 1 9.5 4a7.5 7.5 0 1 0 10.5 10.5z'],
+  logout: ['M10 4H5a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h5', 'M15 16l4-4-4-4', 'M19 12H9'],
+  refresh: ['M20 12a8 8 0 1 1-2.34-5.66L20 8.5', 'M20 4v4.5h-4.5'],
+  external: ['M14 4h6v6', 'M10 14L20 4', 'M19 13v6a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h6'],
+  back: ['M19 12H5', 'M11 6l-6 6 6 6'],
+  move: ['M7 8l-4 4 4 4', 'M17 8l4 4-4 4', 'M3 12h18'],
+  lock: ['M7 11V8a5 5 0 0 1 10 0v3', 'M5 11h14v9H5z'],
+  shield: ['M12 3l7 3v5c0 4.5-3 7.7-7 9-4-1.3-7-4.5-7-9V6l7-3z'],
+  pr: ['M6 6a2 2 0 1 0 0 .01', 'M18 18a2 2 0 1 0 0 .01', 'M6 18a2 2 0 1 0 0 .01', 'M6 8v8', 'M18 16v-5a4 4 0 0 0-4-4h-3', 'M13 5l-2 2 2 2'],
+  clock: ['M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16z', 'M12 8v4l3 2'],
+  server: ['M4 5h16v6H4z', 'M4 13h16v6H4z', 'M7.5 8h.01', 'M7.5 16h.01'],
+  bot: ['M12 3v3', 'M5 8h14v10H5z', 'M9 12h.01', 'M15 12h.01', 'M9 15.5h6'],
+  play: ['M8 6l10 6-10 6z'],
+  stop: ['M7 7h10v10H7z'],
+  close: ['M6 6l12 12', 'M18 6l-12 12'],
+  filter: ['M4 6h16', 'M7 12h10', 'M10 18h4'],
+  spark: ['M12 3l2.2 6.8L21 12l-6.8 2.2L12 21l-2.2-6.8L3 12l6.8-2.2z'],
+};
+
+export function icon(name, className = 'icon') {
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('class', className);
+  svg.setAttribute('aria-hidden', 'true');
+  const paths = PATHS[name] || PATHS.spark;
+  for (const d of paths) {
+    const p = document.createElementNS(SVG_NS, 'path');
+    p.setAttribute('d', d);
+    svg.appendChild(p);
+  }
+  return svg;
+}

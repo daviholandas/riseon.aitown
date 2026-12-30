@@ -1,0 +1,21 @@
+import Caddyfile
+
+factory.{$INTERNAL_DOMAIN} {
+	tls {
+		resolvers 1.1.1.1 9.9.9.9
+	}
+	# The dispatcher sends its own CSP; these are the headers the proxy is responsible for, on every answer
+	# including the 403 below.
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+	# Docker's port publisher can proxy the Tailnet connection from the edge bridge gateway.
+	@tailnet remote_ip 100.64.0.0/10 {$FACTORY_EDGE_GATEWAY}
+	handle @tailnet {
+		reverse_proxy dispatcher:8080
+	}
+	respond 403
+}

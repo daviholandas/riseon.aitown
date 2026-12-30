@@ -22,21 +22,19 @@ import (
 )
 
 var (
-	flagConfig        string
-	flagJSON          bool
-	flagRepoDir       string
-	flagTarget        string
-	flagSecretsTarget string
-	flagStatusTarget  string
-	flagDryRun        bool
-	flagStrict        bool
-	flagWatch         bool
-	flagInterval      time.Duration
-	flagHost          string
-	flagPort          int
-	flagFingerprint   string
-	flagSourceFile    string
-	flagAgeRecip      string
+	flagConfig       string
+	flagJSON         bool
+	flagRepoDir      string
+	flagTarget       string
+	flagStatusTarget string
+	flagStrict       bool
+	flagWatch        bool
+	flagInterval     time.Duration
+	flagHost         string
+	flagPort         int
+	flagFingerprint  string
+	flagSourceFile   string
+	flagAgeRecip     string
 )
 
 var rootCmd = &cobra.Command{
@@ -168,34 +166,6 @@ var secretsImportCmd = &cobra.Command{
 	},
 }
 
-var secretsApplyCmd = &cobra.Command{
-	Use:   "apply",
-	Short: "Stream decrypted secrets over SSH to the Bright without uploading the age key",
-	RunE: func(cmd *cobra.Command, args []string) error {
-		var client *sshx.Client
-		if !flagDryRun {
-			c, _, err := loadClient()
-			if err != nil {
-				return err
-			}
-			client = c
-		}
-		ctx, cancel := signalContext()
-		defer cancel()
-		res, err := secrets.Apply(ctx, nil, client, flagSecretsTarget, resolveRepoDir(), flagDryRun)
-		if err != nil {
-			return err
-		}
-		if flagJSON {
-			return printJSON(res)
-		}
-		for _, r := range res {
-			fmt.Printf("%-18s [%s] %-8s %s\n", r.Profile, r.Target, r.Status, r.Detail)
-		}
-		return nil
-	},
-}
-
 var statusCmd = &cobra.Command{
 	Use:   "status",
 	Short: "Show Bright and handover VPS health (supports --watch and --json)",
@@ -261,9 +231,6 @@ func init() {
 	secretsImportCmd.Flags().StringVar(&flagAgeRecip, "age", "", "Age public recipient (defaults to $SOPS_AGE_RECIPIENTS)")
 	_ = secretsImportCmd.MarkFlagRequired("source")
 
-	secretsApplyCmd.Flags().StringVar(&flagSecretsTarget, "target", "bright", "Apply target: bright")
-	secretsApplyCmd.Flags().BoolVar(&flagDryRun, "dry-run", false, "Verify local decryption without streaming over SSH")
-
 	statusCmd.Flags().StringVar(&flagStatusTarget, "target", "all", "Target: bright | handover | all")
 	statusCmd.Flags().BoolVar(&flagStrict, "strict", false, "Exit non-zero when a critical check is degraded (for scripts and CI)")
 	statusCmd.Flags().BoolVar(&flagWatch, "watch", false, "Continuously refresh status output")
@@ -273,7 +240,7 @@ func init() {
 
 	hostKeyCmd.AddCommand(hostKeyTrustCmd)
 	provisionCmd.AddCommand(configCmd, hostKeyCmd, tailnetCmd)
-	secretsCmd.AddCommand(secretsListCmd, secretsImportCmd, secretsApplyCmd)
+	secretsCmd.AddCommand(secretsListCmd, secretsImportCmd)
 	rootCmd.AddCommand(provisionCmd, setupCmd, secretsCmd, statusCmd, sshCmd)
 }
 

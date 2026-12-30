@@ -1,5 +1,5 @@
 # Declarative multi-stack toolchains for Bright gVisor worker sandboxes.
-# Installed into the persistent `/toolchains` volume via `make bright-toolchains-sync`.
+# Installed into the persistent `/toolchains` volume by the bright playbook (ansible/tasks/toolchains.yml).
 
 [tools]
 # Keep go/python in step with the repo .mise.toml (Go 1.27.5 fixes GO-2026-6859; Python 3.14 is the
@@ -17,3 +17,7 @@ rust = "1.101.0"
 # Keep .NET 10 available for existing global.json pins; default to the stable .NET 11 SDK.
 dotnet = ["11.0.101", "10.0.405"]
 java = "temurin-25.0.5.1+2.0.LTS"
+# JVM build tools: both come from aqua, so their artifacts carry a checksum in nodes/bright/sandbox/mise.lock.
+# A project builds with `mvn`/`gradle`; the Gradle wrapper is not usable (services.gradle.org is not allowlisted).
+maven = "3.10.3"
+gradle = "9.9.4"

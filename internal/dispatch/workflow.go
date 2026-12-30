@@ -1,0 +1,1031 @@
+package dispatch
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/daviholandas/riseon.aitown/internal/board"
+)
+
+const (
+	reasonApproval     = "O dono precisa aprovar o conteúdo atual da issue."
+	reasonBranch       = "A branch ou o PR da fábrica mudou fora do despachante."
+	reasonUnsafe       = "A execução tentou devolver arquivos protegidos ou um repositório inseguro."
+	reasonRun          = "A execução falhou no Hermes."
+	reasonStopped      = "A execução foi parada."
+	reasonSensitive    = "O diff toca caminhos sensíveis. O dono precisa aprovar."
+	reasonRevisions    = "Foram usadas as três voltas de CI ou revisão."
+	reasonHistory      = "O histórico de labels desta issue não pôde ser determinado; o dono precisa aceitar o histórico."
+	reasonInput        = "O agente pediu entrada humana; o despachante só executa tarefas autônomas."
+	reasonFactory      = "A execução falhou na infraestrutura da factory ou foi recusada pelo launcher."
+	reasonInterrupted  = "A execução foi interrompida."
+	reasonPromptSize   = "O contexto da tarefa excede 120 KiB. Reduza o texto da issue para tentar novamente."
+	reasonTooManyEdits = "A issue tem mais de 1.000 edições (limite de 10 páginas do histórico) e não pode ser verificada automaticamente. Abra uma nova issue para continuar."
+)
+
+func untrustedReason(err error) string {
+	if errors.Is(err, errTooManyEdits) {
+		return reasonTooManyEdits
+	}
+	return reasonApproval
+}
+
+func failureKind(v result) string {
+	if v.Exit == 2 {
+		switch v.FailureKind {
+		case "quota", "login", "unavailable", "unknown_model":
+			return v.FailureKind
+		}
+	}
+	return "other"
+}
+
+func failureRetryAt(v result) *time.Time {
+	now := utcNow()
+	reset := time.Unix(v.RetryAt, 0).UTC()
+	if failureKind(v) == "quota" && !reset.Before(now) && !reset.After(now.AddDate(0, 0, 366)) {
+		return &reset
+	}
+	return nil
+}
+
+func providerLabel(provider string) string {
+	switch provider {
+	case "anthropic", "claude-subscription-directsdk", "claude-subscription-directsdk-experimental":
+		return "Claude"
+	case "openai-codex":
+		return "Codex"
+	case "minimax":
+		return "MiniMax"
+	case "zai":
+		return "Z.AI"
+	case "kilo":
+		return "Kilo"
+	}
+	return ""
+}
+
+// runFailure uses fixed instructions and structured, validated runner metadata.
+func runFailure(v result) string {
+	provider := providerLabel(v.Provider)
+	if provider == "" {
+		provider = "O provedor"
+	}
+	switch failureKind(v) {
+	case "quota":
+		if retry := failureRetryAt(v); retry != nil {
+			return provider + " atingiu a cota ou o limite de uso. Tente novamente a partir de " +
+				retry.Format("02/01 às 15:04 UTC") + " ou escolha outro provedor."
+		}
+		return provider + " atingiu a cota ou o limite de uso. Confira a assinatura e tente novamente após a renovação ou escolha outro provedor."
+	case "login":
+		return provider + " precisa de um login válido. Renove o login desse provedor no Hermes e tente novamente."
+	case "unavailable":
+		return provider + " está indisponível. Aguarde o serviço voltar ou escolha outro provedor antes de tentar novamente."
+	case "unknown_model":
+		return provider + " não reconheceu o modelo. Confira o modelo configurado para o papel e tente novamente."
+	}
+	switch v.Exit {
+	case 0:
+		return "O Hermes terminou sem confirmar o resultado ou o consumo. Tente novamente e, se persistir, peça ao operador para verificar os logs locais."
+	case 3:
+		return reasonInput
+	case 4:
+		return reasonFactory
+	case 130:
+		return reasonInterrupted
+	}
+	service := providerLabel(v.Provider)
+	if service == "" {
+		return reasonRun + " Tente novamente e, se persistir, peça ao operador para verificar os logs locais."
+	}
+	return "O Hermes não concluiu a execução com " + service + ". Tente novamente e, se persistir, peça ao operador para verificar os logs locais."
+}
+
+// halt stops the run in flight and finalizes it without publishing anything.
+// The reason, when set, is what the owner reads on the blocked item.
+func (s *Service) halt(ctx context.Context, c card, r *record, reason string, keepBlock bool) error {
+	if r == nil || r.Active == nil {
+		return nil
+	}
+	if !r.Active.Stopped || r.HaltReason != reason {
+		r.Active.Stopped, r.HaltReason = true, reason
+		r.HaltWithoutBlock = keepBlock
+		if err := s.save(); err != nil {
+			return err
+		}
+	}
+	return s.resume(ctx, c, r)
+}
+
+// tamperHalt blocks the item for the owner, stops the run in flight and
+// finalizes it, so the slot is released while the reason stays visible.
+func (s *Service) tamperHalt(ctx context.Context, c card, r *record, pending []tamper) error {
+	if len(r.TamperReported) == 0 {
+		for _, t := range pending {
+			r.TamperReported = append(r.TamperReported, t.Key)
+		}
+		r.TamperKey = pending[len(pending)-1].Key
+		r.BlockPending = true
+	}
+	reason := r.BlockedReason
+	for _, t := range pending {
+		if t.Key == r.TamperKey {
+			reason = tamperReason(t.Actor)
+			break
+		}
+	}
+	hasLabel := slices.ContainsFunc(c.issue.Labels, func(l label) bool { return l.Name == "blocked" })
+	var err error
+	if r.BlockPending || r.BlockedReason != reason || !hasLabel {
+		err = s.block(ctx, c, r, reason)
+	}
+	if s.fatal != nil {
+		return s.fatal
+	}
+	return errors.Join(err, s.halt(ctx, c, r, reason, true))
+}
+
+func (s *Service) pendingTampers(c card, r *record) ([]tamper, error) {
+	changed := false
+	for _, t := range c.tampers {
+		if t.LegacyKey == r.TamperKey {
+			r.TamperKey, r.TamperReported = t.Key, []string{t.Key}
+			changed = true
+		}
+		if t.LegacyKey == r.TamperAck {
+			r.acknowledge([]string{t.Key})
+			r.TamperAck = ""
+			r.TamperReported = slices.DeleteFunc(r.TamperReported, func(key string) bool { return key == t.Key })
+			changed = true
+		}
+	}
+	if c.blockedLifted && len(r.TamperReported) > 0 {
+		var seen []string
+		for _, t := range c.tampers {
+			if t.Index < c.liftIndex && slices.Contains(r.TamperReported, t.Key) {
+				seen = append(seen, t.Key)
+			}
+		}
+		if len(seen) > 0 {
+			r.acknowledge(seen)
+			changed = true
+			r.TamperReported = slices.DeleteFunc(r.TamperReported, func(key string) bool { return slices.Contains(seen, key) })
+			if !r.tamperOpen() {
+				r.BlockPending, r.BlockedReason = false, ""
+			}
+		}
+	}
+	if changed {
+		if err := s.save(); err != nil {
+			return nil, err
+		}
+	}
+	return unackedTampers(c.tampers, r.TamperAcks), nil
+}
+
+// controlHold re-reads the issue right before a run starts and right before
+// anything is published. A control applied in the window holds: a relief by
+// another actor, a sensitive label applied by anyone, a block, a history that
+// cannot be attributed, or the issue leaving the open state stops the run.
+func (s *Service) controlHold(ctx context.Context, c card, r *record) (card, error) {
+	fresh, err := s.readCard(ctx, c.repo, c.issue.Number)
+	if err != nil {
+		return c, err
+	}
+	if len(fresh.undetermined) > 0 {
+		return fresh, s.halt(ctx, fresh, r, reasonHistory, true)
+	}
+	pending, err := s.pendingTampers(fresh, r)
+	if err != nil {
+		return fresh, err
+	}
+	if len(pending) > 0 {
+		return fresh, s.tamperHalt(ctx, fresh, r, pending)
+	}
+	switch {
+	case fresh.issue.State != "open" || fresh.item.Blocked || !fresh.valid:
+		return fresh, s.halt(ctx, fresh, r, reasonStopped, fresh.item.Blocked)
+	case fresh.item.Sensitive && (!r.Active.Sensitive || sensitiveEvent(fresh) != r.Active.SensitiveEvent):
+		// Tightened while the run was in flight: it needs the owner's approval.
+		return fresh, s.halt(ctx, fresh, r, reasonApproval, false)
+	case !fresh.item.Sensitive && r.Active.Sensitive:
+		// Relieved by the owner: the decision is taken again on the next read.
+		return fresh, s.halt(ctx, fresh, r, reasonStopped, true)
+	}
+	return fresh, nil
+}
+
+func (s *Service) advance(ctx context.Context, c *card) error {
+	r := s.state.data.Items[key(c.repo, c.issue.Number)]
+	if len(c.undetermined) > 0 {
+		return s.halt(ctx, *c, r, reasonHistory, true)
+	}
+	if r == nil {
+		if c.issue.State != "open" || (c.item.Stage == "backlog" && len(c.tampers) == 0) || !c.valid {
+			return nil
+		}
+		r = s.record(c.repo, c.issue.Number)
+	}
+	if !r.Vanished.IsZero() {
+		r.Vanished = time.Time{}
+		if err := s.save(); err != nil {
+			return err
+		}
+	}
+	pending, err := s.pendingTampers(*c, r)
+	if err != nil {
+		return err
+	}
+	if len(pending) > 0 {
+		return s.tamperHalt(ctx, *c, r, pending)
+	}
+	// An approval only authorizes the content the owner saw in Pronto.
+	if r.Active == nil && (c.item.Stage == "backlog" || c.item.Stage == "refining") && (r.ReadyDigest != "" || !r.ReadyAt.IsZero()) {
+		r.ReadyDigest, r.ReadyAt = "", time.Time{}
+		if err := s.save(); err != nil {
+			return err
+		}
+	}
+	if r.BlockPending {
+		return s.block(ctx, *c, r, r.BlockedReason)
+	}
+	if c.valid && c.issue.State == "open" && !c.item.Blocked && c.stageEntry.Event == "labeled" &&
+		c.stageEntry.Actor != nil && s.app(c.stageEntry.Actor.Login) &&
+		slices.ContainsFunc(c.issue.Labels, func(l label) bool {
+			return strings.HasPrefix(l.Name, "stage:") && l.Name != c.stageEntry.Label.Name
+		}) {
+		// The new stage may have been confirmed while removing the old one
+		// failed. Finish the transition before any work at the new stage.
+		return s.labels(ctx, *c, c.item.Stage, nil, nil)
+	}
+	if r.Active != nil {
+		return s.resume(ctx, *c, r)
+	}
+	if !c.valid {
+		return nil
+	}
+	var p *pull
+	var base string
+	if r.Head != "" || r.Pull != 0 || c.item.Stage == "review" || c.item.Stage == "staging" || c.item.Stage == "done" {
+		var err error
+		base, err = s.g.defaultBranch(ctx, c.repo)
+		if err != nil {
+			return err
+		}
+		p, err = s.g.findPull(ctx, c.repo, branch(c.issue.Number), base, s.cfg.AppBot)
+		if errors.Is(err, errUnsafePull) {
+			return s.block(ctx, *c, r, reasonBranch)
+		}
+		if err != nil {
+			return err
+		}
+		if p == nil || r.Head != p.Head.SHA || (r.Pull != 0 && r.Pull != p.Number) {
+			return s.block(ctx, *c, r, reasonBranch)
+		}
+		c.item.PR = prView(c.repo, p)
+		if r.ReviewedHead == p.Head.SHA {
+			c.item.PR.Review = r.Review
+		}
+		if p.MergedAt != nil {
+			if c.item.Stage == "done" && c.issue.State == "closed" {
+				if r.ProductionPR != "" {
+					c.item.ProductionPRURL = &r.ProductionPR
+				}
+				return nil
+			}
+			if c.item.Stage == "done" {
+				e := c.stageEntry
+				if e.Actor != nil && s.owner(e.Actor.Login) && e.Label.Name == "stage:done" && !e.Created.Before(*p.MergedAt) && s.wasStaged(*c, *p.MergedAt) {
+					return s.g.call(ctx, c.repo, "PATCH", issuePath(c.issue.Number), map[string]string{"state": "closed"}, nil)
+				}
+			}
+			if c.item.Stage != "staging" {
+				return s.labels(ctx, *c, "staging", nil, nil)
+			}
+			return s.production(ctx, c, p, r)
+		}
+		if p.State != "open" {
+			return s.block(ctx, *c, r, "O PR foi fechado sem merge.")
+		}
+	}
+	if c.issue.State != "open" || c.item.Blocked {
+		return nil
+	}
+	switch c.item.Stage {
+	case "refining":
+		digest, _, err := s.instructions(ctx, *c)
+		if errors.Is(err, errUntrusted) {
+			return s.block(ctx, *c, r, untrustedReason(err))
+		}
+		if err != nil {
+			return err
+		}
+		if hasSpec(*c) || r.LeadDone {
+			if !needsApproval(*c) {
+				return s.labels(ctx, *c, "ready", nil, nil)
+			}
+			return nil
+		}
+		prompt, fits := fitPrompt(*c, "lead", "", "")
+		if !fits {
+			return s.block(ctx, *c, r, reasonPromptSize)
+		}
+		return s.begin(ctx, *c, r, "lead", digest, "", prompt)
+	case "ready", "in-progress":
+		digest, err := s.authorizedReady(ctx, *c, r)
+		if errors.Is(err, errUntrusted) {
+			return s.block(ctx, *c, r, untrustedReason(err))
+		}
+		if err != nil {
+			return err
+		}
+		if base == "" {
+			base, err = s.g.defaultBranch(ctx, c.repo)
+			if err != nil {
+				return err
+			}
+		}
+		if c.item.Stage == "ready" {
+			// Without a slot or quota the item stays in Pronto; moving it first
+			// would strand it in Em desenvolvimento with nothing running.
+			if !s.canStart() {
+				return s.wait(r)
+			}
+			if err = s.save(); err != nil {
+				return err
+			} // retain owner approval before removing stage:ready
+			if err = s.labels(ctx, *c, "in-progress", nil, nil); err != nil {
+				return err
+			}
+		}
+		note := ""
+		if r.Revision > 0 || r.RevisionRefunded {
+			note = "GitHub CI or review requested a revision. Check the current implementation against the original acceptance criteria.\n" + r.Feedback
+		}
+		prompt, fits := fitPrompt(*c, "engineer", note, "")
+		if !fits {
+			return s.block(ctx, *c, r, reasonPromptSize)
+		}
+		return s.begin(ctx, *c, r, "engineer", digest, base, prompt)
+	case "review":
+		if p == nil {
+			return nil
+		}
+		checks, feedback, err := s.checks(ctx, c.repo, p.Head.SHA)
+		if err != nil {
+			return err
+		}
+		c.item.PR.Checks = checks
+		if r.PullChecks != checks {
+			r.PullChecks = checks
+			if err := s.save(); err != nil {
+				return err
+			}
+		}
+		ownerReview, err := s.ownerReview(ctx, c.repo, p)
+		if err != nil {
+			return err
+		}
+		switch {
+		case checks == "failing":
+			return s.revise(ctx, *c, r, feedback, ownerReview)
+		case ownerReview > r.OwnerReview:
+			c.item.PR.Review = "changes_requested"
+			return s.revise(ctx, *c, r, "The owner requested changes on this head. Use the issue's acceptance criteria.", ownerReview)
+		case r.ReviewedHead == p.Head.SHA && r.Review == "changes_requested":
+			return s.revise(ctx, *c, r, r.Feedback, ownerReview)
+		case checks != "passing" || r.ReviewedHead == p.Head.SHA:
+			return nil
+		}
+		digest, err := s.authorizedReady(ctx, *c, r)
+		if errors.Is(err, errUntrusted) {
+			return s.block(ctx, *c, r, untrustedReason(err))
+		}
+		if err != nil {
+			return err
+		}
+		prompt, fits := fitPrompt(*c, "reviewer", "", "\n\nExact head: "+p.Head.SHA+"\nInitial base: "+r.InitialBase)
+		if !fits {
+			return s.block(ctx, *c, r, reasonPromptSize)
+		}
+		return s.begin(ctx, *c, r, "reviewer", digest, base, prompt)
+	}
+	return nil
+}
+
+func prView(repo string, p *pull) *board.PR {
+	return &board.PR{Number: p.Number, URL: "https://github.com/" + repo + "/pull/" + strconv.Itoa(p.Number), Checks: "pending", Review: "pending"}
+}
+
+func (s *Service) revise(ctx context.Context, c card, r *record, feedback string, ownerReview int64) error {
+	if r.RevisionHead != r.Head && r.Revision >= 3 {
+		return s.block(ctx, c, r, reasonRevisions)
+	}
+	// Save the intended stage change before contacting GitHub. The triggering
+	// head is unchanged if the labels request has to be retried.
+	if r.RevisionHead != r.Head {
+		r.Revision++
+		r.RevisionHead = r.Head
+		r.Feedback = feedback
+		if ownerReview > r.OwnerReview {
+			r.OwnerReview = ownerReview
+		}
+		if err := s.save(); err != nil {
+			return err
+		}
+	}
+	return s.labels(ctx, c, "in-progress", nil, nil)
+}
+
+func (s *Service) resume(ctx context.Context, c card, r *record) error {
+	x := r.Active
+	run := &r.Runs[len(r.Runs)-1]
+	ck := s.checkout(c, x.ID)
+	if x.Stopped || c.issue.State != "open" || !c.valid || c.item.Blocked {
+		if x.Phase == "running" || x.Phase == "submit" {
+			receipt, err := s.runner.call(ctx, "DELETE", x.ID, nil)
+			if err != nil && !errors.Is(err, errRunnerMissing) {
+				return err
+			}
+			if receipt.State == "queued" || receipt.State == "running" {
+				return nil
+			}
+			if err == nil {
+				x.Result = receipt
+				s.account(run, receipt)
+			}
+		}
+		reason := r.HaltReason
+		if reason == "" {
+			reason = reasonStopped
+		}
+		if r.HaltWithoutBlock {
+			run.Error = &reason
+			return s.finish(ctx, c, r, "stopped", "")
+		}
+		return s.finish(ctx, c, r, "stopped", reason)
+	}
+	switch x.Phase {
+	case "prepare":
+		if x.Role != "lead" {
+			_, err := os.Lstat(ck.private)
+			if err == nil { // no runner starts until the preparation phase is durable
+				if err = os.RemoveAll(ck.private); err != nil {
+					return err
+				}
+			}
+			if err := os.RemoveAll(filepath.Dir(ck.shared)); err != nil {
+				return err
+			}
+			token, err := s.g.token(ctx, c.repo)
+			if err != nil {
+				return err
+			}
+			x.Parent, err = ck.prepare(ctx, token, x.Base, branch(c.issue.Number), r.Head, r.UnpublishedHead)
+			if errors.Is(err, errBranchChanged) {
+				return s.finish(ctx, c, r, "failed", reasonBranch)
+			}
+			if errors.Is(err, errUnsafeTree) {
+				return s.finish(ctx, c, r, "failed", reasonUnsafe)
+			}
+			if err != nil {
+				return err
+			}
+			if x.Role == "engineer" && r.Head == "" {
+				r.InitialBase = x.Parent
+			}
+		}
+		x.Phase = "submit"
+		return s.save()
+	case "submit", "running":
+		// Read again before the agent starts: a control applied since the tick's
+		// read holds, and nothing is submitted under a stale decision.
+		fresh, err := s.controlHold(ctx, c, r)
+		if err != nil {
+			return err
+		}
+		if r.Active == nil || r.Active.Stopped {
+			return nil
+		}
+		digest, _, err := s.instructions(ctx, fresh)
+		if err != nil && !errors.Is(err, errUntrusted) {
+			return err
+		}
+		stage := map[string]string{"lead": "refining", "engineer": "in-progress", "reviewer": "review"}[x.Role]
+		if digest != x.Digest || fresh.item.Stage != stage || fresh.item.Blocked || fresh.issue.State != "open" {
+			if stopErr := s.stopRun(ctx, r); stopErr != nil {
+				return stopErr
+			}
+			return nil
+		}
+		receipt, err := s.runner.call(ctx, "GET", x.ID, nil)
+		if errors.Is(err, errRunnerMissing) && x.Phase == "submit" {
+			if len(x.Prompt) > maxPromptBytes {
+				return s.finish(ctx, fresh, r, "failed", reasonPromptSize)
+			}
+			receipt, err = s.runner.call(ctx, "POST", "", &runRequest{Role: x.Role, ID: x.ID, Prompt: x.Prompt})
+		}
+		if errors.Is(err, errRunnerMissing) {
+			return s.finish(ctx, c, r, "failed", reasonRun)
+		}
+		if err != nil {
+			return err
+		}
+		if providerLabel(receipt.Provider) != "" {
+			run.Provider = receipt.Provider
+		}
+		if receipt.State == "succeeded" && validProvider(x.Role, receipt.Provider, receipt.Model) {
+			run.Model = receipt.Model
+		}
+		if receipt.State == "queued" || receipt.State == "running" {
+			run.State = receipt.State
+			x.Phase = "running"
+			return s.save()
+		}
+		x.Result = receipt
+		s.account(run, receipt)
+		x.Phase = "returned"
+		return s.save()
+	case "returned", "publish":
+		return s.applyResult(ctx, c, r, ck)
+	default:
+		return errors.New("unknown execution phase")
+	}
+}
+
+func (s *Service) account(run *board.Run, v result) {
+	run.InputTokens, run.OutputTokens = v.Input, v.Output
+	nowDay := utcNow().Format(time.DateOnly)
+	day := run.StartedAt.Format(time.DateOnly)
+	if nowDay != day {
+		b := s.state.data.Days[nowDay]
+		if v.UsageKnown {
+			b.Tokens += v.Input + v.Output
+		} else {
+			b.Tokens += s.cfg.RunTokenReserve
+		}
+		s.state.data.Days[nowDay] = b
+	}
+	if !v.UsageKnown {
+		return
+	}
+	b := s.state.data.Days[day]
+	b.Tokens += v.Input + v.Output - s.cfg.RunTokenReserve
+	s.state.data.Days[day] = b
+}
+
+func (s *Service) applyResult(ctx context.Context, c card, r *record, ck checkout) error {
+	x := r.Active
+	run := &r.Runs[len(r.Runs)-1]
+	if x.Result.State != "succeeded" || !x.Result.UsageKnown {
+		if x.Result.State == "stopped" {
+			return s.finish(ctx, c, r, "stopped", reasonStopped)
+		}
+		if x.Result.Exit == 4 && x.Role == "engineer" && r.RevisionHead == r.Head && r.Revision > 0 && !r.RevisionRefunded {
+			// A factory failure is not task feedback: the revision round this run
+			// consumed goes back, so the owner does not lose one of the three.
+			r.Revision--
+			r.RevisionRefunded = true
+		}
+		run.FailureKind, run.RetryAt = failureKind(x.Result), failureRetryAt(x.Result)
+		return s.finish(ctx, c, r, "failed", runFailure(x.Result))
+	}
+	if x.Result.Input+x.Result.Output > s.cfg.RunTokenReserve {
+		return s.finish(ctx, c, r, "failed", "A execução excedeu a reserva de tokens.")
+	}
+	if len(x.Result.Summary) > 128<<10 {
+		return s.finish(ctx, c, r, "failed", reasonRun)
+	}
+	if !validProvider(x.Role, x.Result.Provider, x.Result.Model) {
+		return s.finish(ctx, c, r, "failed", "O Hermes informou um provedor ou modelo inesperado.")
+	}
+	// Read again before anything is published: a control applied since the
+	// tick's read holds, and the run stops instead of publishing.
+	fresh, err := s.controlHold(ctx, c, r)
+	if err != nil {
+		return err
+	}
+	if r.Active == nil || r.Active.Stopped {
+		return nil
+	}
+	digest, _, err := s.instructions(ctx, fresh)
+	if err != nil && !errors.Is(err, errUntrusted) {
+		return err
+	}
+	if fresh.issue.State != "open" || fresh.item.Blocked {
+		return s.finish(ctx, fresh, r, "stopped", reasonStopped)
+	}
+	output, err := parseRoleOutput(x.Role, x.Result.Summary)
+	if err != nil {
+		return s.finish(ctx, fresh, r, "failed", "O papel devolveu uma resposta fora do esquema.")
+	}
+	run.Summary = &output.summary
+	switch x.Role {
+	case "lead":
+		if fresh.item.Stage != "refining" {
+			return s.finish(ctx, fresh, r, "stopped", reasonStopped)
+		}
+		if x.Phase == "returned" {
+			if digest != x.Digest || hasSpec(fresh) || (fresh.item.Type != nil && *fresh.item.Type == "feature" && output.lead.Spec == nil) {
+				return s.finish(ctx, fresh, r, "failed", "O Lead devolveu uma especificação inválida ou a issue mudou.")
+			}
+			x.Prompt = fresh.issue.Body + output.lead.markdown()
+			if len(x.Prompt) > 48000 {
+				return s.finish(ctx, fresh, r, "failed", "A especificação excede o limite de tamanho.")
+			}
+			x.Phase = "publish"
+			return s.save()
+		}
+		if fresh.issue.Body != x.Prompt {
+			if digest != x.Digest {
+				return s.finish(ctx, fresh, r, "failed", reasonApproval)
+			}
+			if err = s.g.call(ctx, c.repo, "PATCH", issuePath(c.issue.Number), map[string]any{"body": x.Prompt}, nil); err != nil {
+				return err
+			}
+		}
+		r.LeadDone = true
+		if output.lead.Sensitive && !fresh.item.Sensitive {
+			if err = s.labels(ctx, fresh, "", []string{"sensitive"}, nil); err != nil {
+				return err
+			}
+			fresh.item.Sensitive = true
+			fresh.issue.Labels = append(fresh.issue.Labels, label{Name: "sensitive"})
+		}
+		if len(output.lead.Questions) > 0 {
+			return s.finish(ctx, fresh, r, "succeeded", reasonApproval)
+		}
+		return s.finish(ctx, fresh, r, "succeeded", "")
+	case "engineer":
+		if digest != x.Digest || !slices.Contains([]string{"in-progress", "review"}, fresh.item.Stage) {
+			return s.finish(ctx, fresh, r, "failed", reasonApproval)
+		}
+		if output.blocked {
+			return s.finish(ctx, fresh, r, "failed", "O Engineer relatou um impedimento.")
+		}
+		return s.deliver(ctx, fresh, r, ck)
+	case "reviewer":
+		if digest != x.Digest || fresh.item.Stage != "review" {
+			return s.finish(ctx, fresh, r, "failed", reasonApproval)
+		}
+		return s.review(ctx, fresh, r, output)
+	}
+	return errors.New("invalid execution role")
+}
+
+var publishedModel = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/-]{0,95}$`)
+
+func validProvider(role, provider, model string) bool {
+	if !publishedModel.MatchString(model) {
+		return false
+	}
+	switch role {
+	case "lead", "engineer":
+		return slices.Contains([]string{"anthropic", "claude-subscription-directsdk", "claude-subscription-directsdk-experimental", "openai-codex", "minimax"}, provider)
+	case "reviewer":
+		model = strings.ToLower(model)
+		if provider == "zai" {
+			return strings.HasPrefix(model, "glm-")
+		}
+		if provider == "kilo" {
+			owner, _, _ := strings.Cut(model, "/")
+			return slices.Contains([]string{"xiaomi", "qwen", "moonshotai", "google", "deepseek"}, owner)
+		}
+	}
+	return false
+}
+
+func (s *Service) deliver(ctx context.Context, c card, r *record, ck checkout) error {
+	x := r.Active
+	base, err := s.g.defaultBranch(ctx, c.repo)
+	if err != nil {
+		return err
+	}
+	if base != x.Base {
+		return s.finish(ctx, c, r, "failed", reasonBranch)
+	}
+	p, err := s.g.findPull(ctx, c.repo, branch(c.issue.Number), base, s.cfg.AppBot)
+	if errors.Is(err, errUnsafePull) {
+		return s.finish(ctx, c, r, "failed", reasonBranch)
+	}
+	if err != nil {
+		return err
+	}
+	if (p == nil && r.Pull != 0) || (p != nil && (p.State != "open" || (p.Head.SHA != r.Head && p.Head.SHA != x.Commit && p.Head.SHA != r.UnpublishedHead) || (r.Pull != 0 && r.Pull != p.Number))) {
+		return s.finish(ctx, c, r, "failed", reasonBranch)
+	}
+	token, err := s.g.token(ctx, c.repo)
+	if err != nil {
+		return err
+	}
+	if x.Phase == "returned" {
+		commit, err := ck.importChange(ctx, x.Parent, c.issue.Number)
+		if errors.Is(err, errUnsafeTree) {
+			return s.finish(ctx, c, r, "failed", reasonUnsafe)
+		}
+		if errors.Is(err, errEmptyChange) {
+			return s.finish(ctx, c, r, "failed", "O Engineer devolveu uma árvore sem alterações.")
+		}
+		if err != nil {
+			return err
+		}
+		x.Commit = commit
+		x.Phase = "publish"
+		return s.save()
+	}
+	sensitive, err := ck.sensitive(ctx, token, base, x.Commit, x.Parent)
+	if err != nil {
+		return s.finish(ctx, c, r, "failed", "A política de caminhos sensíveis da branch padrão está indisponível ou inválida.")
+	}
+	// Check the current controls after computing the diff and immediately
+	// before the branch and pull request are published.
+	fresh, err := s.controlHold(ctx, c, r)
+	if err != nil || r.Active == nil || r.Active.Stopped {
+		return err
+	}
+	c = fresh
+	if sensitive && !c.item.Sensitive {
+		if err = s.labels(ctx, c, "", []string{"sensitive"}, nil); err != nil {
+			return err
+		}
+		c.item.Sensitive = true
+		c.issue.Labels = append(c.issue.Labels, label{Name: "sensitive"})
+		r.ReadyDigest = ""
+		return s.finish(ctx, c, r, "failed", reasonSensitive)
+	}
+	digest, err := s.authorizedReady(ctx, c, r)
+	if errors.Is(err, errUntrusted) || (err == nil && (digest != x.Digest || !slices.Contains([]string{"in-progress", "review"}, c.item.Stage))) {
+		return s.finish(ctx, c, r, "failed", untrustedReason(err))
+	}
+	if err != nil {
+		return err
+	}
+	if err = ck.push(ctx, token, branch(c.issue.Number), r.Head, x.Commit, r.UnpublishedHead); errors.Is(err, errBranchChanged) {
+		return s.finish(ctx, c, r, "failed", reasonBranch)
+	}
+	if err != nil {
+		return err
+	}
+	if p == nil {
+		// The push and the REST write are separate. Preserve the lease for
+		// a later attempt if a control changes in between. A new checkout
+		// still starts from the default branch until the PR exists.
+		if r.UnpublishedHead != x.Commit {
+			r.UnpublishedHead = x.Commit
+			if err := s.save(); err != nil {
+				return err
+			}
+		}
+		fresh, err := s.controlHold(ctx, c, r)
+		if err != nil || r.Active == nil || r.Active.Stopped {
+			return err
+		}
+		digest, err = s.authorizedReady(ctx, fresh, r)
+		if errors.Is(err, errUntrusted) || (err == nil && (digest != x.Digest || fresh.item.Stage != "in-progress")) {
+			return s.finish(ctx, fresh, r, "failed", untrustedReason(err))
+		}
+		if err != nil {
+			return err
+		}
+		c = fresh
+		err = s.g.call(ctx, c.repo, "POST", "/pulls", map[string]string{
+			"title": "Factory: " + c.issue.Title, "head": branch(c.issue.Number), "base": base,
+			"body": "Refs #" + strconv.Itoa(c.issue.Number) + "\n\nThis pull request requires human merge.",
+		}, nil)
+		if err != nil {
+			return err
+		}
+		p, err = s.g.findPull(ctx, c.repo, branch(c.issue.Number), base, s.cfg.AppBot)
+		if err != nil {
+			return err
+		}
+	}
+	if p == nil || p.Head.SHA != x.Commit {
+		return errors.New("waiting for the published pull request head")
+	}
+	if c.item.Stage != "review" {
+		if err = s.labels(ctx, c, "review", nil, nil); err != nil {
+			return err
+		}
+	}
+	r.Head = x.Commit
+	r.UnpublishedHead = ""
+	r.Pull = p.Number
+	r.PullOpenedAt = p.Created.UTC()
+	r.PullChecks = "pending"
+	r.Provider = x.Result.Provider
+	r.ReviewedHead, r.Review = "", ""
+	return s.finish(ctx, c, r, "succeeded", "")
+}
+
+type check struct {
+	ID         int64  `json:"id"`
+	Name       string `json:"name"`
+	Head       string `json:"head_sha"`
+	Status     string `json:"status"`
+	Conclusion string `json:"conclusion"`
+	App        struct {
+		Slug string `json:"slug"`
+	} `json:"app"`
+}
+
+func (s *Service) checks(ctx context.Context, repo, sha string) (string, string, error) {
+	required := s.projects[repo]
+	latest := map[string]check{}
+	for page := 1; page <= 100; page++ {
+		var out struct {
+			Checks []check `json:"check_runs"`
+		}
+		err := s.g.call(ctx, repo, "GET", "/commits/"+sha+"/check-runs?filter=latest&per_page=100&page="+strconv.Itoa(page), nil, &out)
+		if err != nil {
+			return "", "", err
+		}
+		for _, check := range out.Checks {
+			if check.Head == sha && check.App.Slug == required.CheckApp && check.ID > latest[check.Name].ID {
+				latest[check.Name] = check
+			}
+		}
+		if len(out.Checks) < 100 {
+			break
+		}
+		if page == 100 {
+			return "", "", errors.New("GitHub check pagination limit")
+		}
+	}
+	state := "passing"
+	var failures []string
+	for _, name := range required.Checks {
+		check := latest[name]
+		switch {
+		case check.Status != "completed":
+			state = "pending"
+		case check.Conclusion != "success":
+			failures = append(failures, name)
+		}
+	}
+	if len(failures) > 0 {
+		return "failing", "Failed required GitHub checks: " + strings.Join(failures, ", ") + ".", nil
+	}
+	return state, "", nil
+}
+
+type ghReview struct {
+	ID     int64    `json:"id"`
+	Commit string   `json:"commit_id"`
+	State  string   `json:"state"`
+	Body   string   `json:"body"`
+	User   identity `json:"user"`
+}
+
+func (s *Service) ownerReview(ctx context.Context, repo string, p *pull) (int64, error) {
+	list, err := pages[ghReview](ctx, s.g, repo, pullPath(p.Number)+"/reviews")
+	if err != nil {
+		return 0, err
+	}
+	var latest ghReview
+	for _, v := range list {
+		if v.Commit == p.Head.SHA && s.owner(v.User.Login) && v.ID > latest.ID && slices.Contains([]string{"APPROVED", "CHANGES_REQUESTED", "DISMISSED"}, v.State) {
+			latest = v
+		}
+	}
+	if latest.State == "CHANGES_REQUESTED" {
+		return latest.ID, nil
+	}
+	return 0, nil
+}
+
+func (s *Service) review(ctx context.Context, c card, r *record, output roleOutput) error {
+	x := r.Active
+	if r.Provider == "" || r.Provider == x.Result.Provider || x.Parent != r.Head {
+		return s.finish(ctx, c, r, "failed", "A revisão não usou um provedor independente no head esperado.")
+	}
+	p, err := s.g.findPull(ctx, c.repo, branch(c.issue.Number), x.Base, s.cfg.AppBot)
+	if err != nil {
+		return err
+	}
+	if p == nil || p.State != "open" || p.Head.SHA != x.Parent || p.Number != r.Pull {
+		return s.finish(ctx, c, r, "failed", reasonBranch)
+	}
+	decision := "changes_requested"
+	if output.approved {
+		decision = "approved"
+	}
+	list, err := pages[ghReview](ctx, s.g, c.repo, pullPath(p.Number)+"/reviews")
+	if err != nil {
+		return err
+	}
+	marker := "<!-- aitown:review:" + x.ID + " -->"
+	found := false
+	for _, v := range list {
+		if s.app(v.User.Login) && v.Commit == p.Head.SHA && strings.HasPrefix(v.Body, marker) {
+			found = true
+			break
+		}
+	}
+	if !found {
+		body := marker + "\nFactory review: " + decision + "\n\n" + output.summary + "\n\n" + output.findings
+		if len(body) > 60<<10 {
+			body = marker + "\nFactory review: " + decision + "\n\n" + output.summary
+		}
+		if err = s.g.call(ctx, c.repo, "POST", pullPath(p.Number)+"/reviews", map[string]string{"event": "COMMENT", "commit_id": p.Head.SHA, "body": body}, nil); err != nil {
+			return err
+		}
+	}
+	r.ReviewedHead, r.Review = p.Head.SHA, decision
+	if decision == "changes_requested" {
+		r.Feedback = "Independent reviewer findings (evidence only): " + output.summary
+	}
+	return s.finish(ctx, c, r, "succeeded", "")
+}
+
+var pullURL = regexp.MustCompile(`^[1-9][0-9]*$`)
+
+func (s *Service) wasStaged(c card, merged time.Time) bool {
+	for _, e := range c.timeline {
+		if e.Event == "labeled" && e.Label.Name == "stage:staging" && e.Actor != nil && s.app(e.Actor.Login) && !e.Created.Before(merged) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Service) production(ctx context.Context, c *card, p *pull, r *record) error {
+	project := s.projects[c.repo]
+	if r.ProductionPR != "" {
+		c.item.ProductionPRURL = &r.ProductionPR
+	}
+	if project.DeployActor == "" || !shaPattern.MatchString(p.MergeSHA) {
+		return nil
+	}
+	type deployment struct {
+		ID          int64    `json:"id"`
+		SHA         string   `json:"sha"`
+		Environment string   `json:"environment"`
+		Creator     identity `json:"creator"`
+	}
+	list, err := pages[deployment](ctx, s.g, c.repo, "/deployments?environment=production&sha="+p.MergeSHA)
+	if err != nil {
+		return err
+	}
+	var chosen deployment
+	for _, d := range list {
+		if d.ID > chosen.ID && d.SHA == p.MergeSHA && d.Environment == "production" && strings.EqualFold(d.Creator.Login, project.DeployActor) {
+			chosen = d
+		}
+	}
+	if chosen.ID == 0 {
+		return nil
+	}
+	type deployStatus struct {
+		ID      int64    `json:"id"`
+		State   string   `json:"state"`
+		Target  string   `json:"target_url"`
+		Creator identity `json:"creator"`
+	}
+	statuses, err := pages[deployStatus](ctx, s.g, c.repo, "/deployments/"+strconv.FormatInt(chosen.ID, 10)+"/statuses")
+	if err != nil {
+		return err
+	}
+	var latest deployStatus
+	for _, v := range statuses {
+		if v.ID > latest.ID && strings.EqualFold(v.Creator.Login, project.DeployActor) {
+			latest = v
+		}
+	}
+	if u, err := url.Parse(latest.Target); err == nil && project.DeployRepo != "" && u.Scheme == "https" && u.Host == "github.com" && u.User == nil && u.RawQuery == "" && u.Fragment == "" {
+		if tail, ok := strings.CutPrefix(u.Path, "/"+project.DeployRepo+"/pull/"); ok && pullURL.MatchString(tail) {
+			if r.ProductionPR != u.String() {
+				r.ProductionPR = u.String()
+				if err := s.save(); err != nil {
+					return err
+				}
+			}
+			c.item.ProductionPRURL = &r.ProductionPR
+		}
+	}
+	if latest.State != "success" {
+		return nil
+	}
+	if c.issue.State == "open" {
+		if err = s.g.call(ctx, c.repo, "PATCH", issuePath(c.issue.Number), map[string]string{"state": "closed"}, nil); err != nil {
+			return err
+		}
+	}
+	return s.labels(ctx, *c, "done", nil, nil)
+}
+
+func sameView(a, b any) bool {
+	left, _ := json.Marshal(a)
+	right, _ := json.Marshal(b)
+	return string(left) == string(right)
+}

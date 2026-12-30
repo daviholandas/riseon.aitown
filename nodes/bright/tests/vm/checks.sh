@@ -245,10 +245,13 @@ check_reconnect() {
   brhs 'nodes list -o json' | jq -e '.[] | select(.given_name == "bright") | .tags == ["tag:bright"]' >/dev/null || { echo "FAIL: bright tag"; bad=1; }
   ((bad)) || echo "ok: workstation, phone and handover reconnected with the same ids and addresses and no new key; bright took 100.64.0.1 as tag:bright"
   local name
-  for name in bright.internal.example.test handover.internal.example.test hello-staging.internal.example.test; do
+  for name in bright.internal.example.test handover.internal.example.test factory.internal.example.test hello-staging.internal.example.test; do
     ho "tailscale dns query $name A" | grep -q '100\.64\.' || { echo "FAIL: record $name not served"; bad=1; }
   done
-  ((bad)) || echo "ok: MagicDNS serves the extra records (bright, handover, the private site); dead V1 records dropped"
+  # The Hermes site is gone: its record must not come back, and the lost-record check must not have blocked the swap.
+  ho 'tailscale dns query hermes.internal.example.test A' | grep -q '100\.64\.' &&
+    { echo 'FAIL: the retired hermes record is still served'; bad=1; }
+  ((bad)) || echo "ok: MagicDNS serves the extra records (bright, handover, factory, the private site); dead and retired V1 records dropped"
   public_site_up || { echo "FAIL: public site"; bad=1; }
   return $bad
 }
@@ -312,7 +315,7 @@ for t in threads:
     t.join()
 print(f"attempts={sum(attempts.values())} reached={sorted(reached)}")
 PY
-  ctl python3 -I /lab/probe.py "$BR_IP" 22,80,2375,5000,8428,8429,9090,9100,50443 90 >"$LAB/probe.out" &
+  ctl python3 -I /lab/probe.py "$BR_IP" 22,80,2375,5000,8428,8429,8431,9090,9100,50443 90 >"$LAB/probe.out" &
   local probe=$!
   sleep 2
   local boot

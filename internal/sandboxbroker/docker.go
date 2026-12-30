@@ -98,11 +98,12 @@ func NewDockerClient(dockerEndpoint string) *DockerClient {
 
 func (c *DockerClient) CreateAndStart(ctx context.Context, spec ValidatedSpec) (SandboxInfo, error) {
 	payload := map[string]any{
-		"Image":           spec.Image,
-		"Cmd":             []string{"sleep", fmt.Sprintf("%d", spec.TTLSeconds)},
-		"WorkingDir":      spec.Workdir,
-		"Env":             spec.Env,
-		"User":            "1000:1000",
+		"Image":      spec.Image,
+		"Cmd":        []string{"sleep", fmt.Sprintf("%d", spec.TTLSeconds)},
+		"WorkingDir": "/",
+		"Env":        spec.Env,
+		// Keep the idle PID 1 under a different unprivileged UID from worker execs.
+		"User":            "65534:65534",
 		"AttachStdin":     false,
 		"AttachStdout":    false,
 		"AttachStderr":    false,

@@ -78,7 +78,7 @@ class ApprovedDeliveryTest(unittest.TestCase):
             }),
             f"{base}/commits/{self.sha}/pulls?per_page=100": json.dumps(
                 [[self.pull] if self.pulls is None else self.pulls]),
-            f"{base}/rules/branches/main?per_page=100": None if self.rules is None else json.dumps([self.rules]),
+            f"{base}/rules/branches/{self.metadata['default_branch']}?per_page=100": None if self.rules is None else json.dumps([self.rules]),
             f"{base}/pulls/21/reviews?per_page=100": json.dumps([[self.review]]),
             f"{run}/attempts/1/jobs?per_page=100": json.dumps(
                 {"total_count": len(self.jobs) + 1, "jobs": [self.job, *self.jobs]}),
@@ -208,6 +208,14 @@ class ApprovedDeliveryTest(unittest.TestCase):
                 self.policy[self.repo]["public"] = value
                 self.refused("does not declare it")
         self.policy[self.repo]["public"] = True
+        self.assertEqual(self.approve(), [self.image])
+        self.without_reviewer()
+        self.assertEqual(self.approve(), [self.image])
+
+    def test_non_main_default_branch(self):
+        self.metadata["default_branch"] = "trunk"
+        self.run["head_branch"] = "trunk"
+        self.pull["base"]["ref"] = "trunk"
         self.assertEqual(self.approve(), [self.image])
         self.without_reviewer()
         self.assertEqual(self.approve(), [self.image])

@@ -1,0 +1,137 @@
+---
+- name: Validate the Bright watchdog settings
+  ansible.builtin.assert:
+    that:
+      - ansible_facts['architecture'] == 'x86_64'
+      - bright_watchdog_origin is match('^[a-z][a-z0-9-]{0,23}$')
+      - bright_watchdog_endpoint is match('^https://[a-zA-Z0-9.-]+/v1/heartbeat$')
+      - is_valid_send_key
+      - domain is match('^[a-zA-Z0-9.-]+$')
+      - internal_domain is match('^[a-zA-Z0-9.-]+$')
+    fail_msg: Enable the watchdog with an HTTPS heartbeat URL and a 32-byte lowercase hex send key.
+  vars:
+    is_valid_send_key: "{{ bright_watchdog_send_key is match('^[0-9a-f]{64}$') }}"
+  no_log: true
+
+- name: Create the watchdog settings directory
+  ansible.builtin.file:
+    path: /etc/aitown-watchdog
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+- name: Create the reporter account without Docker membership
+  ansible.builtin.user:
+    name: aitown-watchdog-report
+    system: true
+    create_home: false
+    home: /nonexistent
+    shell: /usr/sbin/nologin
+    groups: []
+    append: false
+
+- name: Install the HMAC send credential
+  ansible.builtin.copy:
+    dest: /etc/aitown-watchdog/send-key
+    content: "{{ bright_watchdog_send_key }}\n"
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+
+- name: Write watchdog settings
+  ansible.builtin.copy:
+    dest: "/etc/aitown-watchdog/{{ item.name }}.env"
+    content: "{{ item.content }}"
+    owner: root
+    group: root
+    mode: "0600"
+  diff: false
+  loop:
+    - name: check
+      content: |
+        WATCHDOG_HEADSCALE_CERT=headscale.{{ domain }}
+        WATCHDOG_FACTORY_CERT=factory.{{ internal_domain }}
+    - name: report
+      content: |
+        WATCHDOG_ENDPOINT={{ bright_watchdog_endpoint }}
+        WATCHDOG_ORIGIN={{ bright_watchdog_origin }}
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: Create a build directory on the control machine
+  ansible.builtin.tempfile:
+    state: directory
+  register: bright_watchdog_build
+  delegate_to: localhost
+  become: false
+  changed_when: false
+  check_mode: false
+
+- name: Build and install the watchdog binary
+  block:
+    - name: Build the watchdog for Bright
+      ansible.builtin.command:
+        argv: [go, build, -trimpath, -buildvcs=false, -o, "{{ bright_watchdog_build.path }}/aitown-watchdog", ./nodes/bright/watchdog]
+        chdir: "{{ role_path }}/../../.."
+      environment: {GOOS: linux, GOARCH: amd64, CGO_ENABLED: "0"}
+      delegate_to: localhost
+      become: false
+      changed_when: false
+      check_mode: false
+
+    - name: Install the watchdog binary
+      ansible.builtin.copy:
+        src: "{{ bright_watchdog_build.path }}/aitown-watchdog"
+        dest: /usr/local/sbin/aitown-watchdog
+        owner: root
+        group: root
+        mode: "0755"
+  always:
+    - name: Remove the control machine build directory
+      ansible.builtin.file:
+        path: "{{ bright_watchdog_build.path }}"
+        state: absent
+      delegate_to: localhost
+      become: false
+      changed_when: false
+      check_mode: false
+
+- name: Install watchdog units
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - aitown-watchdog-check.service
+    - aitown-watchdog-check.timer
+    - aitown-watchdog-egress.service
+    - aitown-watchdog-report@.service
+    - aitown-watchdog-report.timer
+  register: bright_watchdog_units
+
+- name: Install the independent HTTPS-only egress rules
+  ansible.builtin.copy:
+    src: aitown-watchdog-report.nft
+    dest: /etc/aitown-watchdog/report.nft
+    owner: root
+    group: root
+    mode: "0600"
+    validate: /usr/sbin/nft -c -f %s
+  register: bright_watchdog_nft
+
+- name: Apply the HTTPS-only rules before starting the timers
+  ansible.builtin.systemd_service:
+    name: aitown-watchdog-egress.service
+    state: "{{ 'restarted' if bright_watchdog_nft.changed else 'started' }}"
+    daemon_reload: "{{ bright_watchdog_units.changed }}"
+
+- name: Enable the watchdog timers
+  ansible.builtin.systemd_service:
+    name: "aitown-watchdog-{{ item }}.timer"
+    enabled: true
+    state: started
+  loop: [check, report]
