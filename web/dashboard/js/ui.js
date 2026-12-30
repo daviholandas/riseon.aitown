@@ -65,6 +65,43 @@ export function showToast(message, tone = 'info') {
   }, 4500);
 }
 
+let announceClearTimer = null;
+export function announce(message) {
+  const region = document.getElementById('live-announcer');
+  if (!region || !message) return;
+  region.textContent = '';
+  if (announceClearTimer) clearTimeout(announceClearTimer);
+  announceClearTimer = setTimeout(() => {
+    region.textContent = String(message);
+    announceClearTimer = null;
+  }, 20);
+}
+
+export async function copyPlainText(text) {
+  const value = String(text ?? '');
+  if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+    try {
+      await navigator.clipboard.writeText(value);
+      return true;
+    } catch {
+      // fall through to legacy textarea copy
+    }
+  }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = value;
+    ta.setAttribute('readonly', '');
+    ta.className = 'sr-only';
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = typeof document.execCommand === 'function' ? document.execCommand('copy') : false;
+    ta.remove();
+    return Boolean(ok);
+  } catch {
+    return false;
+  }
+}
+
 export function externalLink(rawUrl, label, className = 'ext-link') {
   const safe = safeHttpsUrl(rawUrl);
   if (!safe) {

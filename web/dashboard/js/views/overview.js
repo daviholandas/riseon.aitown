@@ -10,6 +10,8 @@ import {
   isRemoved,
   roleLabel,
   safeHttpsUrl,
+  sanitizeSingleLine,
+  shortReason,
   stageLabel,
 } from '../format.js';
 import {
@@ -167,12 +169,12 @@ export function renderOverviewView(state, actions) {
               icon('alert', 'icon icon-sm'),
               el('span', { text: 'Conflito: o agente reportou resumo, mas os testes do GitHub falharam. Vale o GitHub.' }),
             )
-          : item.blocked && item.blocked_reason
+          : item.blocked
             ? el(
                 'div',
                 { class: 'inline-note inline-note-warn' },
                 icon('alert', 'icon icon-sm'),
-                el('span', { text: `Bloqueado: ${item.blocked_reason}` }),
+                el('span', { class: 'clamped-reason', text: `Bloqueado: ${shortReason(item, 120)}` }),
               )
             : null,
       );
@@ -364,14 +366,14 @@ function renderOwnerCard(item, actions) {
         el('span', { class: `badge ${isBlocked ? 'badge-crit' : 'badge-accent'}`, text: actionLabel }),
         el('span', { class: 'muted-text', text: `${item.repo} #${item.number}` }),
       ),
-      el('h3', { class: 'owner-card-title', text: item.title }),
+      el('h3', { class: 'owner-card-title', text: sanitizeSingleLine(item.title) }),
       itemBadges(item),
-      item.blocked_reason
+      item.blocked
         ? el(
             'div',
             { class: 'inline-note inline-note-warn' },
             icon('alert', 'icon icon-sm'),
-            el('span', { text: `Motivo: ${item.blocked_reason}` }),
+            el('span', { class: 'clamped-reason', text: `Motivo: ${shortReason(item, 140)}` }),
           )
         : el('p', { class: 'muted-text', text: `Etapa atual: ${stageLabel(item.stage)} · ${formatRelative(item.stage_since)}` }),
       item.pr ? prCheckChip(item.pr) : null,

@@ -11,6 +11,8 @@ import {
   formatRelative,
   roleLabel,
   safeHttpsUrl,
+  sanitizeSingleLine,
+  shortReason,
   stageLabel,
 } from '../format.js';
 import {
@@ -365,7 +367,7 @@ function renderCard(item, boardEl, state, actions) {
       type: 'button',
       class: 'kanban-card-title-btn',
       dataset: { focusKey: `open:${item.repo}#${item.number}` },
-      text: item.title,
+      text: sanitizeSingleLine(item.title),
       onClick: () => actions.openItem(item.repo, item.number),
     }),
     itemBadges(item),
@@ -378,12 +380,12 @@ function renderCard(item, boardEl, state, actions) {
           el('span', { text: 'Agente divergiu dos testes do GitHub' }),
         )
       : null,
-    item.blocked_reason
+    item.blocked
       ? el(
           'div',
-          { class: 'inline-note inline-note-warn' },
+          { class: 'inline-note inline-note-warn board-blocked-reason' },
           icon('alert', 'icon icon-xs'),
-          el('span', { text: `Bloqueio: ${item.blocked_reason}` }),
+          el('span', { class: 'clamped-reason', text: `Bloqueio: ${shortReason(item, 95)}` }),
         )
       : null,
     item.run

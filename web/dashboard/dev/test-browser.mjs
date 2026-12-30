@@ -434,6 +434,39 @@ test('approval shows the exact issue text and rejects a change while the dialog 
   assert.ok(await browser.evalJs(`Boolean(${move})`));
 });
 
+test('11. Agents model editor shows catalog, tests entries, confirms untested save, saves, and restores default', async () => {
+  await setScenario('default');
+  await browser.evalJs(`window.location.hash = '#agents'`);
+  await browser.waitFor(`document.querySelector('[data-role="reviewer"] [data-focus-key="model-edit-reviewer"]')`);
+
+  const bodyText = await browser.evalJs(`document.body.innerText`);
+  assert.match(bodyText, /Catálogo de provedores/);
+  assert.match(bodyText, /Personalizado/);
+  assert.match(bodyText, /próxima execução/);
+
+  // Enter edit mode for Reviewer
+  await browser.evalJs(`document.querySelector('[data-focus-key="model-edit-reviewer"]').click()`);
+  await browser.waitFor(`document.querySelector('[data-focus-key="model-save-reviewer"]')`);
+
+  // Reviewer only offers Z.AI and Kilo
+  const options = await browser.evalJs(`Array.from(document.querySelectorAll('#model-provider-reviewer-0 option')).map((o) => o.value)`);
+  assert.deepEqual(options, ['zai', 'kilo']);
+
+  // Click Test and verify per-entry result chip
+  await browser.evalJs(`document.querySelector('[data-focus-key="model-test-reviewer"]').click()`);
+  await browser.waitFor(`document.querySelector('[data-role="reviewer"]').innerText.includes('respondeu')`);
+
+  // Save directly since all tested entries succeeded
+  await browser.evalJs(`document.querySelector('[data-focus-key="model-save-reviewer"]').click()`);
+  await browser.waitFor(`document.querySelector('[data-role="reviewer"] [data-focus-key="model-edit-reviewer"]')`);
+
+  // Restore default with confirmation
+  await browser.evalJs(`document.querySelector('[data-focus-key="model-quick-reset-reviewer"]').click()`);
+  await browser.waitFor(`document.querySelector('#confirm-title')`);
+  await browser.evalJs(`document.querySelector('.modal-actions .btn-primary').click()`);
+  await browser.waitFor(`document.querySelector('[data-role="reviewer"]').innerText.includes('Padrão')`);
+});
+
 test('10. Mid-session 401 redirects to Login instead of looping SSE and clears memory', async () => {
   await setScenario('default');
   await browser.evalJs(`window.location.hash = '#metrics'`);
@@ -470,5 +503,236 @@ test('10. Mid-session 401 redirects to Login instead of looping SSE and clears m
     projects: null,
     detail: null,
   });
+});
+
+test('11. Run traces: problem panel, rejected format, provider switch, failed command, timeout, old run, endpoint error', async () => {
+  // Log back in after test 10 expired session (hash navigation only; same-origin goto won't fire loadEventFired).
+  await setScenario('traces');
+  await browser.waitFor(`document.querySelector('#login-password')`);
+  await browser.evalJs(`
+    window.location.hash = '#item/octo-org/example/401';
+    document.querySelector('#login-password').value = 'factory-dev';
+    document.querySelector('form button[type="submit"]').click();
+  `);
+  await browser.waitFor(`document.querySelector('#problem-panel-heading')`);
+
+  // Record CSP violations on this fresh navigation
+  await browser.evalJs(`
+    window.__cspViolations = [];
+    document.addEventListener('securitypolicyviolation', (e) => {
+      window.__cspViolations.push(e.violatedDirective + ':' + e.blockedURI);
+    });
+  `);
+
+  // 1. Rejected format (#401): problem panel, run.problems, auto-opened failing step, rejected answer message, no duplicate reason
+  await browser.waitFor(`document.querySelector('.step-timeline')`);
+  const rejected = await browser.evalJs(`(() => {
+    const panel = document.querySelector('.problem-panel')?.innerText || '';
+    const main = document.querySelector('#main-content')?.innerText || '';
+    const reason = 'A resposta do Lead foi rejeitada porque dois campos violaram o contrato.';
+    return {
+      panel,
+      hasMessageStep: main.includes('"acceptance_criteria"'),
+      hasCopyBtn: Array.from(document.querySelectorAll('button')).some((b) => b.textContent.includes('Copiar relatório')),
+      hasRetryBtn: Array.from(document.querySelectorAll('.problem-panel button')).some((b) => b.textContent.includes('Tentar novamente')),
+      hasOpenFailingBtn: Array.from(document.querySelectorAll('.problem-panel button')).some((b) => b.textContent.includes('Abrir passo que falhou')),
+      reasonOccurrences: main.split(reason).length - 1,
+    };
+  })()`);
+  assert.match(rejected.panel, /Lead/);
+  assert.match(rejected.panel, /Validando resposta/);
+  assert.match(rejected.panel, /acceptance_criteria\[0\]/);
+  assert.match(rejected.panel, /535 caracteres/);
+  assert.equal(rejected.hasMessageStep, true, 'Rejected final answer must be visible');
+  assert.equal(rejected.hasCopyBtn, true);
+  assert.equal(rejected.hasRetryBtn, true);
+  assert.equal(rejected.hasOpenFailingBtn, true);
+  assert.equal(rejected.reasonOccurrences, 1, 'Reason must not repeat in three places');
+
+  // Filter "Só problemas" vs "Tudo"
+  await browser.evalJs(`
+    Array.from(document.querySelectorAll('.seg-btn')).find((b) => b.textContent.includes('Só problemas')).click();
+  `);
+  await browser.waitFor(`document.querySelectorAll('.step-row').length === 2`);
+  await browser.evalJs(`
+    Array.from(document.querySelectorAll('.seg-btn')).find((b) => b.textContent.includes('Tudo')).click();
+  `);
+  await browser.waitFor(`document.querySelectorAll('.step-row').length === 6`);
+
+  // Click "Abrir passo que falhou" focuses failing step
+  await browser.evalJs(`
+    Array.from(document.querySelectorAll('.problem-panel button')).find((b) => b.textContent.includes('Abrir passo que falhou')).click();
+  `);
+  await new Promise((r) => setTimeout(r, 150));
+  const focusedFailKey = await browser.evalJs(`document.activeElement?.dataset?.stepKey || document.activeElement?.closest('[data-step-key]')?.dataset?.stepKey`);
+  assert.equal(focusedFailKey, 'run-401-1:6');
+
+  // 2. Provider switch by quota (#402): retry_at shown, switch highlighted
+  await browser.evalJs(`window.location.hash = '#item/octo-org/example/402'`);
+  await browser.waitFor(`document.querySelector('.step-row-switch')`);
+  const quotaInfo = await browser.evalJs(`({
+    retryAt: document.querySelector('.problem-retry-at')?.innerText || '',
+    switchText: document.querySelector('.step-row-switch')?.innerText || '',
+    summary: document.querySelector('.run-summary-line')?.innerText || '',
+  })`);
+  assert.match(quotaInfo.retryAt, /Nova tentativa liberada em/);
+  assert.match(quotaInfo.switchText, /HTTP 429/);
+  assert.match(quotaInfo.summary, /troca de modelo/);
+
+  // 3. Failed command + truncated output (#403) + 390px phone no horizontal overflow
+  await browser.setViewport(390, 844, true);
+  await browser.evalJs(`window.location.hash = '#item/octo-org/example/403'`);
+  await browser.waitFor(`document.querySelector('[data-step-key="run-403-1:3"] .step-toggle-btn')`);
+  // Open tool step with failed command
+  await browser.evalJs(`document.querySelector('[data-step-key="run-403-1:3"] .step-toggle-btn').click()`);
+  await browser.waitFor(`document.querySelector('[data-step-key="run-403-1:3"] .step-output')`);
+  const cmdCheck = await browser.evalJs(`({
+    hasExit2: document.querySelector('[data-step-key="run-403-1:3"]').innerText.includes('exit 2'),
+    hasCortado: document.querySelector('[data-step-key="run-403-1:3"]').innerText.includes('cortado'),
+    hasTruncBanner: document.body.innerText.includes('Histórico cortado'),
+    docOverflow: document.documentElement.scrollWidth - window.innerWidth,
+  })`);
+  assert.equal(cmdCheck.hasExit2, true);
+  assert.equal(cmdCheck.hasCortado, true);
+  assert.equal(cmdCheck.hasTruncBanner, true);
+  assert.ok(cmdCheck.docOverflow <= 1, `Phone 390px must have no horizontal overflow, got ${cmdCheck.docOverflow}px`);
+  await browser.setViewport(1440, 900, false);
+
+  // 4. Timeout (#404) + diagnostics toggle
+  await browser.evalJs(`window.location.hash = '#item/octo-org/example/404'`);
+  await browser.waitFor(`document.querySelector('[data-run-id="run-404-1"] .diag-wrap button')`);
+  await browser.evalJs(`document.querySelector('[data-run-id="run-404-1"] .diag-wrap button').click()`);
+  await browser.waitFor(`document.querySelector('.diag-pre')`);
+  assert.match(await browser.evalJs(`document.querySelector('.diag-pre').textContent`), /SIGTERM sent/);
+
+  // 5. Old run (#406): available:false message
+  await browser.evalJs(`window.location.hash = '#item/octo-org/example/406'`);
+  await browser.waitFor(`document.querySelector('[data-run-id="run-406-1"] button[aria-expanded]')`);
+  await browser.evalJs(`document.querySelector('[data-run-id="run-406-1"] button[aria-expanded]').click()`);
+  await browser.waitFor(`document.body.innerText.includes('Esta execução é anterior ao histórico detalhado.')`);
+
+  // 6. Endpoint error (#407): inline error + retry recovers when server clears error
+  await browser.evalJs(`window.location.hash = '#item/octo-org/example/407'`);
+  await browser.waitFor(`document.querySelector('[data-run-id="run-407-1"] .run-trace-body .state-error')`);
+  assert.equal(await browser.evalJs(`document.querySelector('#detail-title')?.textContent`), 'Item com falha no endpoint de histórico');
+  await fetch(`${baseUrl}/__dev/set-trace-error`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ key: 'octo-org/example#407:run-407-1', clear: true }),
+  });
+  await browser.evalJs(`document.querySelector('[data-run-id="run-407-1"] .run-trace-body .state-error button').click()`);
+  await browser.waitFor(`document.querySelector('[data-run-id="run-407-1"] .run-trace-body')?.innerText.includes('Esta execução é anterior ao histórico detalhado.')`);
+
+  // 7. Wrong-item run trace returns 404
+  const wrongRunStatus = await browser.evalJs(`(async () => {
+    const res = await fetch('/api/v1/items/octo-org/example/401/runs/run-402-1', { credentials: 'same-origin' });
+    return res.status;
+  })()`);
+  assert.equal(wrongRunStatus, 404);
+
+  assert.deepEqual(await browser.evalJs(`window.__cspViolations || []`), []);
+});
+
+test('12. Live run polls every 3s, preserves open step & focus, and stops when finished', async () => {
+  await setScenario('traces');
+  await browser.evalJs(`window.location.hash = '#item/octo-org/example/405'`);
+  await browser.waitFor(`document.querySelector('.live-run-bar')`);
+  await browser.waitFor(`document.querySelectorAll('.step-row').length === 4`);
+
+  // Open tool step #3 and keep focus on its toggle button
+  await browser.evalJs(`(() => {
+    const btn = document.querySelector('[data-step-key="run-405-1:3"] .step-toggle-btn');
+    btn.click();
+    btn.focus();
+  })()`);
+  await browser.waitFor(`document.querySelector('[data-step-key="run-405-1:3"] .step-output')`);
+
+  // Append a new step on server; dashboard should pick it up on the 3s poll
+  await fetch(`${baseUrl}/__dev/advance-live-trace`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      key: 'octo-org/example#405:run-405-1',
+      step: {
+        seq: 5,
+        at: new Date().toISOString(),
+        kind: 'tool',
+        status: 'ok',
+        tool: 'terminal',
+        title: 'Executar novo teste ao vivo',
+        command: 'npm test',
+        output: 'All 12 tests passed',
+        exit_code: 0,
+        duration_ms: 910,
+        input_tokens: 900,
+        output_tokens: 300,
+      },
+    }),
+  });
+  await browser.waitFor(`document.querySelectorAll('.step-row').length === 5`, 5500);
+
+  // Open step and focus MUST be preserved across live update
+  const preserved = await browser.evalJs(`({
+    step3Open: Boolean(document.querySelector('[data-step-key="run-405-1:3"] .step-output')),
+    focusedStepKey: document.activeElement?.dataset?.focusKey || '',
+  })`);
+  assert.equal(preserved.step3Open, true, 'Open tool step must remain open across live poll');
+  assert.equal(preserved.focusedStepKey, 'step-toggle:run-405-1:3', 'Focus must remain on toggle button');
+
+  // Finish the run -> live bar disappears and polling stops
+  await fetch(`${baseUrl}/__dev/advance-live-trace`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      key: 'octo-org/example#405:run-405-1',
+      finish: true,
+      finalState: 'succeeded',
+    }),
+  });
+  await browser.waitFor(`!document.querySelector('.live-run-bar')`, 5500);
+
+  // Verify no more trace fetches happen after finishing
+  await browser.evalJs(`
+    window.__tracePollCount = 0;
+    const origFetch = window.fetch;
+    window.fetch = (...args) => {
+      if (String(args[0]).includes('/runs/run-405-1')) window.__tracePollCount += 1;
+      return origFetch(...args);
+    };
+  `);
+  await new Promise((r) => setTimeout(r, 3400));
+  assert.equal(await browser.evalJs(`window.__tracePollCount`), 0, 'Polling must stop after run finishes');
+});
+
+test('13. Hostile trace text (HTML, ANSI, OSC, bidi, control chars) is neutralized with zero step links', async () => {
+  await setScenario('malicious');
+  await browser.evalJs(`window.__xss = undefined; window.location.hash = '#item/octo-org/example/666'`);
+  await browser.waitFor(`document.querySelector('[data-step-key="run-xss-1:2"] .step-toggle-btn')`);
+  await browser.evalJs(`document.querySelector('[data-step-key="run-xss-1:2"] .step-toggle-btn').click()`);
+  await browser.waitFor(`document.querySelector('[data-step-key="run-xss-1:2"] .step-output')`);
+
+  const audit = await browser.evalJs(`(() => {
+    const timeline = document.querySelector('[data-timeline-run="run-xss-1"]');
+    const linksInSteps = timeline.querySelectorAll('a').length;
+    const dangerous = timeline.querySelectorAll('script, iframe, img, svg[onload], object').length;
+    const text = timeline.innerText;
+    return {
+      xssFlag: window.__xss,
+      linksInSteps,
+      dangerous,
+      hasAnsi: /\\x1b/.test(text),
+      hasBidi: /[\\u202a-\\u202e\\u2066-\\u2069]/.test(text),
+      hasCtrl: /[\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f]/.test(text),
+      hasPlainUrl: text.includes('https://example.com/nao-deve-virar-link'),
+    };
+  })()`);
+  assert.equal(audit.xssFlag, undefined);
+  assert.equal(audit.linksInSteps, 0, 'No links may ever be built from step text');
+  assert.equal(audit.dangerous, 0);
+  assert.equal(audit.hasAnsi, false, 'ANSI escapes must be stripped');
+  assert.equal(audit.hasBidi, false, 'Bidi overrides must be stripped');
+  assert.equal(audit.hasCtrl, false, 'Control characters must be stripped');
+  assert.equal(audit.hasPlainUrl, true);
+  assert.deepEqual(browser.pageErrors, []);
 });
 

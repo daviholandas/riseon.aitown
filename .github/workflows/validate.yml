@@ -56,6 +56,8 @@ jobs:
           sudo apt-get install -y --no-install-recommends yamllint
           uv venv --python 3.14 "${RUNNER_TEMP}/iac-venv"
           uv pip install --python "${RUNNER_TEMP}/iac-venv/bin/python" ansible-core==2.22.1 ansible-lint==26.11.1
+      - name: Hermes image and dashboard tests
+        run: make --jobs=2 --output-sync=target hermes-test dashboard-test
       - name: Run Terraform, Ansible, Compose, Go & EN/PT-BR checks
         run: |
           export PATH="${RUNNER_TEMP}/iac-venv/bin:${PATH}"

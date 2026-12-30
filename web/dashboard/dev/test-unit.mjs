@@ -6,7 +6,10 @@ import assert from 'node:assert/strict';
 import {
   NO_DATA,
   OWNER_ACTION_LABELS,
+  buildRunReportText,
   eventText,
+  findFailingStep,
+  formatDurationMs,
   formatHours,
   formatInt,
   formatNullable,
@@ -14,10 +17,16 @@ import {
   isRemoved,
   needsMoveConfirmation,
   safeHttpsUrl,
+  sanitizeSingleLine,
+  sanitizeText,
+  shortReason,
+  summarizeTrace,
 } from '../js/format.js';
 import { renderSafeMarkdown } from '../js/markdown.js';
 import { renderMetricsView } from '../js/views/metrics.js';
 import { renderDetailView } from '../js/views/detail.js';
+import { renderBoardView } from '../js/views/board.js';
+import { validateDraftChain } from '../js/views/agents.js';
 
 test('safeHttpsUrl allows only valid https URLs', () => {
   assert.equal(safeHttpsUrl('https://github.com/octo-org/example/pull/1'), 'https://github.com/octo-org/example/pull/1');
@@ -89,6 +98,9 @@ function makeFakeDoc() {
       this.children.push(child);
       return child;
     }
+    append(...children) {
+      for (const ch of children) this.children.push(ch);
+    }
   }
   return {
     createDocumentFragment: () => new FakeNode('#fragment'),
@@ -146,6 +158,9 @@ function makeViewDoc() {
     appendChild(child) {
       this.children.push(child);
       return child;
+    }
+    append(...children) {
+      for (const ch of children) this.children.push(ch);
     }
   }
   return {
@@ -247,4 +262,252 @@ test('renderDetailView uses latest run fallback and enables retry on stopped and
   });
   assert.equal(buttons(removedRoot).some((t) => t.includes('Tentar novamente')), false);
   assert.equal(buttons(removedRoot).some((t) => t.includes('Parar execução')), false);
+});
+
+test('sanitizeText neutralizes ANSI escapes, OSC hyperlinks, bidi overrides, and control chars', () => {
+  const hostile =
+    'ok \x1b[31mred\x1b[0m \x1b]8;;javascript:alert(1)\x07link\x1b]8;;\x07 ' +
+    '\u202eGNIRUOS\u2066 \u200e\u200f \x00\x07\x0b\x7f line1\r\nline2\tcol';
+  const cleaned = sanitizeText(hostile);
+  assert.equal(/\x1b|\x00|\x07|\x0b|\x7f/.test(cleaned), false);
+  assert.equal(/[\u202a-\u202e\u2066-\u2069\u200e\u200f]/.test(cleaned), false);
+  assert.match(cleaned, /ok red link/);
+  assert.match(cleaned, /line1\nline2\tcol/);
+  assert.equal(cleaned.includes('javascript:'), false);
+
+  const single = sanitizeSingleLine('a\nb\tc   d\u202e', 10);
+  assert.equal(single, 'a b c d');
+  assert.equal(sanitizeSingleLine('1234567890abcdef', 8), '1234567…');
+});
+
+test('formatDurationMs formats ms, seconds, minutes, and hours in pt-BR', () => {
+  assert.equal(formatDurationMs(null), NO_DATA);
+  assert.equal(formatDurationMs(280), '280 ms');
+  assert.equal(formatDurationMs(1840), '1,8 s');
+  assert.equal(formatDurationMs(125000), '2 min 5 s');
+  assert.equal(formatDurationMs(120000), '2 min');
+  assert.equal(formatDurationMs(3720000), '1 h 2 min');
+});
+
+test('summarizeTrace and findFailingStep compute counts and failing step accurately', () => {
+  const trace = {
+    available: true,
+    live: false,
+    steps: [
+      { seq: 1, kind: 'phase', status: 'ok', title: 'Enviado' },
+      { seq: 2, kind: 'model', status: 'ok', provider: 'anthropic', model: 'claude-sonnet', input_tokens: 1000, output_tokens: 200 },
+      { seq: 3, kind: 'provider_switch', status: 'info', provider: 'minimax', model: 'minimax-m2', output: 'HTTP 429' },
+      { seq: 4, kind: 'tool', status: 'ok', command: 'ls', exit_code: 0 },
+      { seq: 5, kind: 'tool', status: 'failed', command: 'npm test', exit_code: 2 },
+      { seq: 6, kind: 'error', status: 'failed', title: 'Falhou', output: 'exit 2' },
+    ],
+  };
+  const summary = summarizeTrace(trace, { provider: 'anthropic', model: 'claude-sonnet', input_tokens: 500, output_tokens: 100 });
+  assert.equal(summary.commands, 2);
+  assert.equal(summary.failedCommands, 1);
+  assert.equal(summary.switches, 1);
+  assert.equal(summary.errors, 1);
+  assert.equal(summary.activeProvider, 'minimax');
+  assert.equal(summary.activeModel, 'minimax-m2');
+  assert.equal(summary.totalTokens, 1200);
+  assert.equal(findFailingStep(trace).seq, 6);
+});
+
+test('buildRunReportText produces clean plain text with problems and failed steps', () => {
+  const report = buildRunReportText({
+    item: { repo: 'octo-org/example', number: 401, title: 'Filtro \x1b[31mCSV\x1b[0m', blocked_reason: 'Formato inválido.' },
+    run: {
+      id: 'run-401-1',
+      role: 'lead',
+      state: 'failed',
+      provider: 'anthropic',
+      model: 'claude-sonnet',
+      started_at: '2026-12-29T20:00:00Z',
+      finished_at: '2026-12-29T20:03:00Z',
+      input_tokens: 100,
+      output_tokens: 50,
+      retry_at: '2026-12-29T22:00:00Z',
+      problems: [{ field: 'acceptance_criteria[0]', problem: 'tem 535 caracteres; o máximo é 500' }],
+    },
+    trace: {
+      available: true,
+      steps: [
+        { seq: 3, at: '2026-12-29T20:02:00Z', kind: 'tool', status: 'failed', title: 'Validar', command: 'check \u202e', exit_code: 2, output: 'erro\x1b[31m!' },
+      ],
+    },
+  });
+  assert.match(report, /run-401-1/);
+  assert.match(report, /Lead/);
+  assert.match(report, /anthropic \/ claude-sonnet/);
+  assert.match(report, /acceptance_criteria\[0\]: tem 535 caracteres/);
+  assert.match(report, /exit 2/);
+  assert.equal(/\x1b|\u202e/.test(report), false);
+});
+
+test('renderDetailView problem panel shows problems, avoids duplicate error text, and handles old runs & endpoint errors', () => {
+  const noop = { navigate() {}, openItem() {}, moveItem() {}, acceptHistory() {}, retryItem() {}, stopItem() {} };
+  const reason = 'A resposta violou o contrato.';
+  const item = {
+    repo: 'octo-org/example',
+    number: 401,
+    title: 'Exportar CSV',
+    stage: 'refining',
+    blocked: true,
+    blocked_reason: reason,
+    allowed_moves: [],
+    runs: [
+      {
+        id: 'run-401-1',
+        role: 'lead',
+        state: 'failed',
+        provider: 'anthropic',
+        model: 'claude-sonnet',
+        attempt: 1,
+        error: reason,
+        retry_at: '2026-12-29T22:00:00Z',
+        problems: [{ field: 'summary', problem: 'está vazio' }],
+      },
+    ],
+  };
+
+  // Old run (available: false)
+  const oldRoot = withFakeDoc(() =>
+    renderDetailView(
+      {
+        detail: { loading: false, error: null, data: item },
+        route: { repo: item.repo, number: item.number },
+        runTraces: { 'octo-org/example#401:run-401-1': { loading: false, error: null, data: { available: false, steps: [] } } },
+        detailUi: { expandedRuns: new Set(['run-401-1']), expandedSteps: new Set(), runFilters: {}, diagnosticsOpen: new Set() },
+      },
+      noop,
+    ),
+  );
+  const fullText = nodeText(oldRoot);
+  assert.match(fullText, /summary/);
+  assert.match(fullText, /está vazio/);
+  assert.match(fullText, /Esta execução é anterior ao histórico detalhado\./);
+  // Reason must appear once in the problem panel, not repeated in header and run card.
+  const occurrences = fullText.split(reason).length - 1;
+  assert.equal(occurrences, 1, `Expected reason once, found ${occurrences}`);
+
+  // Endpoint error
+  const errRoot = withFakeDoc(() =>
+    renderDetailView(
+      {
+        detail: { loading: false, error: null, data: item },
+        route: { repo: item.repo, number: item.number },
+        runTraces: { 'octo-org/example#401:run-401-1': { loading: false, error: 'Erro 502 no histórico.', data: null } },
+        detailUi: { expandedRuns: new Set(['run-401-1']), expandedSteps: new Set(), runFilters: {}, diagnosticsOpen: new Set() },
+      },
+      noop,
+    ),
+  );
+  assert.match(nodeText(errRoot), /Erro 502 no histórico\./);
+  assert.match(nodeText(errRoot), /Exportar CSV/);
+});
+
+test('shortReason and board card show blocked reason fallback when blocked_reason is missing', () => {
+  assert.equal(shortReason({ blocked: false, blocked_reason: 'x' }), null);
+  assert.equal(shortReason({ blocked: true, blocked_reason: '', run: { error: 'Timeout \x1b[31m60m\x1b[0m' } }), 'Timeout 60m');
+  assert.equal(shortReason({ blocked: true, blocked_reason: null, run: null }), 'Motivo não informado');
+
+  const boardRoot = withFakeDoc(() =>
+    renderBoardView(
+      {
+        board: {
+          loading: false,
+          error: null,
+          data: {
+            items: [
+              {
+                repo: 'octo-org/example',
+                number: 77,
+                title: 'Item bloqueado',
+                stage: 'in-progress',
+                blocked: true,
+                blocked_reason: null,
+                run: { role: 'engineer', state: 'failed', error: 'Cota esgotada' },
+                allowed_moves: [],
+              },
+            ],
+          },
+        },
+        projects: { data: null },
+        filters: { repo: 'all', type: 'all', priority: 'all' },
+        activeMobileStage: 'backlog',
+      },
+      { resetFilters() {}, setFilter() {}, flushPendingRender() {}, openItem() {}, moveItem() {}, openCreateModal() {} },
+    ),
+  );
+  assert.match(nodeText(boardRoot), /Bloqueio: Cota esgotada/);
+});
+
+test('summarizeTrace does not let Enviado ao Hermes hide the agent current step', () => {
+  const withRunningTool = summarizeTrace(
+    {
+      available: true,
+      steps: [
+        { seq: 1, at: '2026-12-30T10:00:00Z', kind: 'phase', status: 'running', title: 'Enviado ao Hermes' },
+        { seq: 2, at: '2026-12-30T09:59:59Z', kind: 'tool', status: 'running', title: 'Comando no terminal', tool: 'terminal', command: 'go test ./...' },
+      ],
+    },
+    { id: 'r1', state: 'running' },
+  );
+  assert.equal(withRunningTool.currentStep.title, 'Comando no terminal');
+
+  const withCompletedTool = summarizeTrace(
+    {
+      available: true,
+      steps: [
+        { seq: 1, at: '2026-12-30T10:00:00Z', kind: 'tool', status: 'ok', title: 'Comando no terminal', tool: 'terminal', command: 'git status' },
+        { seq: 2, at: '2026-12-30T10:00:01Z', kind: 'phase', status: 'running', title: 'Enviado ao Hermes' },
+      ],
+    },
+    { id: 'r2', state: 'running' },
+  );
+  assert.equal(withCompletedTool.currentStep.title, 'Comando no terminal');
+
+  const onlySent = summarizeTrace(
+    {
+      available: true,
+      steps: [
+        { seq: 1, at: '2026-12-30T10:00:00Z', kind: 'phase', status: 'running', title: 'Enviado ao Hermes' },
+      ],
+    },
+    { id: 'r3', state: 'running' },
+  );
+  assert.equal(onlySent.currentStep.title, 'Enviado ao Hermes');
+
+  const validating = summarizeTrace(
+    {
+      available: true,
+      steps: [
+        { seq: 1, at: '2026-12-30T10:00:00Z', kind: 'tool', status: 'ok', title: 'Comando no terminal' },
+        { seq: 2, at: '2026-12-30T10:00:05Z', kind: 'phase', status: 'running', title: 'Validando resposta' },
+      ],
+    },
+    { id: 'r4', state: 'running' },
+  );
+  assert.equal(validating.currentStep.title, 'Validando resposta');
+});
+
+test('validateDraftChain enforces role policy, Kilo allowlist, Z.AI prefix, and duplicates', () => {
+  const reviewer = {
+    role: 'reviewer',
+    label: 'Reviewer',
+    allowed_providers: ['zai', 'kilo'],
+  };
+  const owners = ['xiaomi', 'qwen', 'moonshotai', 'google', 'deepseek'];
+  assert.equal(validateDraftChain(reviewer, [
+    { provider: 'zai', model: 'glm-5.4' },
+    { provider: 'kilo', model: 'qwen/qwen3.8-flash' },
+  ], owners), '');
+  assert.match(validateDraftChain(reviewer, [{ provider: 'openai-codex', model: 'gpt-6.2-sol' }], owners), /não é permitido/);
+  assert.match(validateDraftChain(reviewer, [{ provider: 'kilo', model: 'openai/gpt-5' }], owners), /xiaomi/);
+  assert.match(validateDraftChain(reviewer, [{ provider: 'zai', model: 'other-1' }], owners), /glm-/);
+  assert.match(validateDraftChain(reviewer, [
+    { provider: 'zai', model: 'glm-5.4' },
+    { provider: 'zai', model: 'GLM-5.4' },
+  ], owners), /repetidos/);
+  assert.match(validateDraftChain(reviewer, [], owners), /1 e 4/);
 });

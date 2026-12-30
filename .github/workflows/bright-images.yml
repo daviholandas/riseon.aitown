@@ -14,6 +14,7 @@ on:
     paths:
       - "nodes/bright/images/**"
       - "cmd/dispatcher/**"
+      - "factory/schemas/**"
       - "internal/dispatch/**"
       - "internal/board/**"
       - "web/dashboard/**"

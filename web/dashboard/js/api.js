@@ -80,6 +80,9 @@ export const api = {
   getItem(repo, number) {
     return request('GET', encodeItemPath(repo, number));
   },
+  getRunTrace(repo, number, runId) {
+    return request('GET', `${encodeItemPath(repo, number)}/runs/${encodeURIComponent(String(runId))}`);
+  },
   createItem(payload) {
     return request('POST', '/api/v1/items', payload);
   },
@@ -94,6 +97,21 @@ export const api = {
   },
   getAgents() {
     return request('GET', '/api/v1/agents');
+  },
+  getModels() {
+    return request('GET', '/api/v1/models');
+  },
+  refreshModels() {
+    return request('POST', '/api/v1/models/refresh', {});
+  },
+  testModels(role, models) {
+    return request('POST', `/api/v1/models/${encodeURIComponent(role)}/test`, { models });
+  },
+  saveModels(role, models, version) {
+    return request('PUT', `/api/v1/models/${encodeURIComponent(role)}`, { models, version });
+  },
+  resetModels(role, version) {
+    return request('DELETE', `/api/v1/models/${encodeURIComponent(role)}`, { version });
   },
   getMetrics() {
     return request('GET', '/api/v1/metrics');

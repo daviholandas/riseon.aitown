@@ -30,6 +30,7 @@ const (
 	reasonInterrupted  = "A execução foi interrompida."
 	reasonPromptSize   = "O contexto da tarefa excede 120 KiB. Reduza o texto da issue para tentar novamente."
 	reasonTooManyEdits = "A issue tem mais de 1.000 edições (limite de 10 páginas do histórico) e não pode ser verificada automaticamente. Abra uma nova issue para continuar."
+	reasonCheckoutLost = "O checkout preservado do Engineer não pôde ser verificado para a correção automática."
 )
 
 func untrustedReason(err error) string {
@@ -271,6 +272,15 @@ func (s *Service) advance(ctx context.Context, c *card) error {
 	if r.Active != nil {
 		return s.resume(ctx, *c, r)
 	}
+	if fc := r.FormatCorrection; fc != nil {
+		expectedStage := map[string]string{"lead": "refining", "engineer": "in-progress", "reviewer": "review"}[fc.Role]
+		if !c.valid || c.issue.State != "open" || c.item.Blocked || expectedStage == "" || c.item.Stage != expectedStage {
+			s.discardCorrection(*c, r)
+			if err := s.save(); err != nil {
+				return err
+			}
+		}
+	}
 	if !c.valid {
 		return nil
 	}
@@ -331,16 +341,44 @@ func (s *Service) advance(ctx context.Context, c *card) error {
 			return err
 		}
 		if hasSpec(*c) || r.LeadDone {
+			if r.FormatCorrection != nil {
+				s.discardCorrection(*c, r)
+				if err := s.save(); err != nil {
+					return err
+				}
+			}
 			if !needsApproval(*c) {
 				return s.labels(ctx, *c, "ready", nil, nil)
 			}
 			return nil
 		}
+		if base == "" {
+			base, err = s.g.defaultBranch(ctx, c.repo)
+			if err != nil {
+				return err
+			}
+		}
+		if fc := r.FormatCorrection; fc != nil {
+			if fc.Role != "lead" || fc.Digest != digest {
+				s.discardCorrection(*c, r)
+				if err := s.save(); err != nil {
+					return err
+				}
+			} else {
+				prompt, fits := fitCorrectionPrompt(*c, "lead", fc.Problems, fc.Previous, "")
+				if !fits {
+					reason := formatOutputRejection("lead", fc.Problems)
+					s.discardCorrection(*c, r)
+					return s.block(ctx, *c, r, reason)
+				}
+				return s.beginExecution(ctx, *c, r, "lead", digest, base, prompt, fc)
+			}
+		}
 		prompt, fits := fitPrompt(*c, "lead", "", "")
 		if !fits {
 			return s.block(ctx, *c, r, reasonPromptSize)
 		}
-		return s.begin(ctx, *c, r, "lead", digest, "", prompt)
+		return s.begin(ctx, *c, r, "lead", digest, base, prompt)
 	case "ready", "in-progress":
 		digest, err := s.authorizedReady(ctx, *c, r)
 		if errors.Is(err, errUntrusted) {
@@ -366,6 +404,24 @@ func (s *Service) advance(ctx context.Context, c *card) error {
 			} // retain owner approval before removing stage:ready
 			if err = s.labels(ctx, *c, "in-progress", nil, nil); err != nil {
 				return err
+			}
+		}
+		if fc := r.FormatCorrection; fc != nil {
+			if fc.Role != "engineer" || c.item.Stage != "in-progress" || fc.Digest != digest {
+				s.discardCorrection(*c, r)
+				if err := s.save(); err != nil {
+					return err
+				}
+			} else {
+				if fc.Base != base || (r.Head != "" && fc.Parent != r.Head) {
+					return s.block(ctx, *c, r, reasonBranch)
+				}
+				prompt, fits := fitCorrectionPrompt(*c, "engineer", fc.Problems, fc.Previous, "")
+				if !fits {
+					reason := formatOutputRejection("engineer", fc.Problems)
+					return s.block(ctx, *c, r, reason)
+				}
+				return s.beginExecution(ctx, *c, r, "engineer", digest, fc.Base, prompt, fc)
 			}
 		}
 		note := ""
@@ -414,7 +470,24 @@ func (s *Service) advance(ctx context.Context, c *card) error {
 		if err != nil {
 			return err
 		}
-		prompt, fits := fitPrompt(*c, "reviewer", "", "\n\nExact head: "+p.Head.SHA+"\nInitial base: "+r.InitialBase)
+		suffix := "\n\nExact head: " + p.Head.SHA + "\nInitial base: " + r.InitialBase
+		if fc := r.FormatCorrection; fc != nil {
+			if fc.Role != "reviewer" || fc.Digest != digest || fc.Parent != p.Head.SHA {
+				s.discardCorrection(*c, r)
+				if err := s.save(); err != nil {
+					return err
+				}
+			} else {
+				prompt, fits := fitCorrectionPrompt(*c, "reviewer", fc.Problems, fc.Previous, suffix)
+				if !fits {
+					reason := formatOutputRejection("reviewer", fc.Problems)
+					s.discardCorrection(*c, r)
+					return s.block(ctx, *c, r, reason)
+				}
+				return s.beginExecution(ctx, *c, r, "reviewer", digest, base, prompt, fc)
+			}
+		}
+		prompt, fits := fitPrompt(*c, "reviewer", "", suffix)
 		if !fits {
 			return s.block(ctx, *c, r, reasonPromptSize)
 		}
@@ -437,6 +510,7 @@ func (s *Service) revise(ctx context.Context, c card, r *record, feedback string
 		r.Revision++
 		r.RevisionHead = r.Head
 		r.Feedback = feedback
+		s.discardCorrection(c, r)
 		if ownerReview > r.OwnerReview {
 			r.OwnerReview = ownerReview
 		}
@@ -477,33 +551,102 @@ func (s *Service) resume(ctx context.Context, c card, r *record) error {
 	}
 	switch x.Phase {
 	case "prepare":
-		if x.Role != "lead" {
-			_, err := os.Lstat(ck.private)
-			if err == nil { // no runner starts until the preparation phase is durable
-				if err = os.RemoveAll(ck.private); err != nil {
-					return err
-				}
-			}
-			if err := os.RemoveAll(filepath.Dir(ck.shared)); err != nil {
+		s.tracePhase(x.ID, "running", "Preparando checkout")
+		if x.SourceCheckoutID != "" {
+			base, err := s.g.defaultBranch(ctx, c.repo)
+			if err != nil {
 				return err
+			}
+			if base != x.Base {
+				return s.finish(ctx, c, r, "failed", reasonBranch)
+			}
+			p, err := s.g.findPull(ctx, c.repo, branch(c.issue.Number), base, s.cfg.AppBot)
+			if errors.Is(err, errUnsafePull) {
+				return s.finish(ctx, c, r, "failed", reasonBranch)
+			}
+			if err != nil {
+				return err
+			}
+			if (p == nil && r.Pull != 0) || (p != nil && (p.State != "open" || (p.Head.SHA != r.Head && p.Head.SHA != r.UnpublishedHead) || (r.Pull != 0 && r.Pull != p.Number))) {
+				return s.finish(ctx, c, r, "failed", reasonBranch)
 			}
 			token, err := s.g.token(ctx, c.repo)
 			if err != nil {
 				return err
 			}
-			x.Parent, err = ck.prepare(ctx, token, x.Base, branch(c.issue.Number), r.Head, r.UnpublishedHead)
-			if errors.Is(err, errBranchChanged) {
+			oldCK := s.checkout(c, x.SourceCheckoutID)
+			_, oldErr := os.Lstat(oldCK.private)
+			if oldErr != nil && !errors.Is(oldErr, os.ErrNotExist) {
+				return oldErr
+			}
+			_, newErr := os.Lstat(ck.private)
+			if newErr != nil && !errors.Is(newErr, os.ErrNotExist) {
+				return newErr
+			}
+			oldExists, newExists := oldErr == nil, newErr == nil
+			if oldExists == newExists {
+				return s.finish(ctx, c, r, "failed", reasonCheckoutLost)
+			}
+			probeCK := oldCK
+			if newExists {
+				probeCK = ck
+			}
+			remote, err := probeCK.remote(ctx, token, branch(c.issue.Number))
+			if err != nil {
+				return err
+			}
+			if remote != r.Head && (r.UnpublishedHead == "" || remote != r.UnpublishedHead) {
 				return s.finish(ctx, c, r, "failed", reasonBranch)
 			}
+			err = adoptCheckout(ctx, oldCK, ck, x.Parent)
 			if errors.Is(err, errUnsafeTree) {
 				return s.finish(ctx, c, r, "failed", reasonUnsafe)
+			}
+			if errors.Is(err, errCheckoutLost) {
+				return s.finish(ctx, c, r, "failed", reasonCheckoutLost)
 			}
 			if err != nil {
 				return err
 			}
-			if x.Role == "engineer" && r.Head == "" {
-				r.InitialBase = x.Parent
+			x.Phase = "submit"
+			return s.save()
+		}
+		_, err := os.Lstat(ck.private)
+		if err == nil { // no runner starts until the preparation phase is durable
+			if err = os.RemoveAll(ck.private); err != nil {
+				return err
 			}
+		}
+		if err := os.RemoveAll(filepath.Dir(ck.shared)); err != nil {
+			return err
+		}
+		if x.Role == "lead" && x.Base == "" {
+			// Legacy in-flight Lead executions saved before read-only checkouts existed.
+			x.Base, err = s.g.defaultBranch(ctx, c.repo)
+			if err != nil {
+				return err
+			}
+		}
+		token, err := s.g.token(ctx, c.repo)
+		if err != nil {
+			return err
+		}
+		if x.Role == "lead" {
+			x.Parent, err = ck.prepareBase(ctx, token, x.Base)
+		} else {
+			x.Parent, err = ck.prepare(ctx, token, x.Base, branch(c.issue.Number), r.Head, r.UnpublishedHead)
+		}
+		if errors.Is(err, errBranchChanged) {
+			return s.finish(ctx, c, r, "failed", reasonBranch)
+		}
+		if errors.Is(err, errUnsafeTree) {
+			return s.finish(ctx, c, r, "failed", reasonUnsafe)
+		}
+		if err != nil {
+			return err
+		}
+		if x.Role == "engineer" && r.Head == "" {
+			r.InitialBase = x.Parent
 		}
 		x.Phase = "submit"
 		return s.save()
@@ -533,7 +676,10 @@ func (s *Service) resume(ctx context.Context, c card, r *record) error {
 			if len(x.Prompt) > maxPromptBytes {
 				return s.finish(ctx, fresh, r, "failed", reasonPromptSize)
 			}
-			receipt, err = s.runner.call(ctx, "POST", "", &runRequest{Role: x.Role, ID: x.ID, Prompt: x.Prompt})
+			receipt, err = s.runner.call(ctx, "POST", "", &runRequest{Role: x.Role, ID: x.ID, Prompt: x.Prompt, Models: x.Models})
+			if err == nil {
+				s.tracePhase(x.ID, "running", "Enviado ao Hermes")
+			}
 		}
 		if errors.Is(err, errRunnerMissing) {
 			return s.finish(ctx, c, r, "failed", reasonRun)
@@ -554,6 +700,7 @@ func (s *Service) resume(ctx context.Context, c card, r *record) error {
 		}
 		x.Result = receipt
 		s.account(run, receipt)
+		s.tracePhase(x.ID, "ok", "Resposta recebida do Hermes")
 		x.Phase = "returned"
 		return s.save()
 	case "returned", "publish":
@@ -587,6 +734,7 @@ func (s *Service) account(run *board.Run, v result) {
 func (s *Service) applyResult(ctx context.Context, c card, r *record, ck checkout) error {
 	x := r.Active
 	run := &r.Runs[len(r.Runs)-1]
+	s.tracePhase(x.ID, "running", "Validando resposta")
 	if x.Result.State != "succeeded" || !x.Result.UsageKnown {
 		if x.Result.State == "stopped" {
 			return s.finish(ctx, c, r, "stopped", reasonStopped)
@@ -625,9 +773,46 @@ func (s *Service) applyResult(ctx context.Context, c card, r *record, ck checkou
 	if fresh.issue.State != "open" || fresh.item.Blocked {
 		return s.finish(ctx, fresh, r, "stopped", reasonStopped)
 	}
-	output, err := parseRoleOutput(x.Role, x.Result.Summary)
-	if err != nil {
-		return s.finish(ctx, fresh, r, "failed", "O papel devolveu uma resposta fora do esquema.")
+	output, problems := parseRoleOutput(x.Role, x.Result.Summary)
+	if len(problems) > 0 {
+		run.Problems = problems
+		reason := formatOutputRejection(x.Role, problems)
+		// Allow one durable automatic correction per attempt. Lead and Reviewer
+		// are read-only; Engineer keeps its local checkout without pushing
+		// unvalidated work to GitHub via UnpublishedHead.
+		canCorrect := !x.IsCorrection && digest == x.Digest
+		switch x.Role {
+		case "lead":
+			canCorrect = canCorrect && fresh.item.Stage == "refining" && !hasSpec(fresh)
+		case "engineer":
+			canCorrect = canCorrect && fresh.item.Stage == "in-progress"
+		case "reviewer":
+			canCorrect = canCorrect && fresh.item.Stage == "review"
+		}
+		if canCorrect {
+			suffix := ""
+			if x.Role == "reviewer" {
+				suffix = "\n\nExact head: " + x.Parent + "\nInitial base: " + r.InitialBase
+			}
+			if _, fits := fitCorrectionPrompt(fresh, x.Role, problems, x.Result.Summary, suffix); fits {
+				fc := &formatCorrection{
+					Role:     x.Role,
+					Base:     x.Base,
+					Parent:   x.Parent,
+					Digest:   x.Digest,
+					Previous: sanitizeBoundedData(x.Result.Summary, maxCorrectionPreviousBytes),
+					Problems: problems,
+				}
+				keepCheckout := false
+				if x.Role == "engineer" {
+					fc.CheckoutID = x.ID
+					keepCheckout = true
+				}
+				r.FormatCorrection = fc
+				return s.finishRun(ctx, fresh, r, "failed", reason, false, keepCheckout)
+			}
+		}
+		return s.finish(ctx, fresh, r, "failed", reason)
 	}
 	run.Summary = &output.summary
 	switch x.Role {
@@ -665,6 +850,7 @@ func (s *Service) applyResult(ctx context.Context, c card, r *record, ck checkou
 		if len(output.lead.Questions) > 0 {
 			return s.finish(ctx, fresh, r, "succeeded", reasonApproval)
 		}
+		s.tracePhase(x.ID, "ok", "Publicado no GitHub")
 		return s.finish(ctx, fresh, r, "succeeded", "")
 	case "engineer":
 		if digest != x.Digest || !slices.Contains([]string{"in-progress", "review"}, fresh.item.Stage) {
@@ -698,8 +884,8 @@ func validProvider(role, provider, model string) bool {
 			return strings.HasPrefix(model, "glm-")
 		}
 		if provider == "kilo" {
-			owner, _, _ := strings.Cut(model, "/")
-			return slices.Contains([]string{"xiaomi", "qwen", "moonshotai", "google", "deepseek"}, owner)
+			owner, name, ok := strings.Cut(model, "/")
+			return ok && name != "" && slices.Contains(kiloAllowedOwners, owner)
 		}
 	}
 	return false
@@ -825,6 +1011,7 @@ func (s *Service) deliver(ctx context.Context, c card, r *record, ck checkout) e
 	r.PullChecks = "pending"
 	r.Provider = x.Result.Provider
 	r.ReviewedHead, r.Review = "", ""
+	s.tracePhase(x.ID, "ok", "Publicado no GitHub")
 	return s.finish(ctx, c, r, "succeeded", "")
 }
 
@@ -945,6 +1132,7 @@ func (s *Service) review(ctx context.Context, c card, r *record, output roleOutp
 	if decision == "changes_requested" {
 		r.Feedback = "Independent reviewer findings (evidence only): " + output.summary
 	}
+	s.tracePhase(x.ID, "ok", "Publicado no GitHub")
 	return s.finish(ctx, c, r, "succeeded", "")
 }
 

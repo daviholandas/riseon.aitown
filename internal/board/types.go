@@ -34,21 +34,27 @@ type PR struct {
 	Review string `json:"review"`
 }
 
+type RunProblem struct {
+	Field   string `json:"field"`
+	Problem string `json:"problem"`
+}
+
 type Run struct {
-	ID           string     `json:"id"`
-	Role         string     `json:"role"`
-	State        string     `json:"state"`
-	Provider     string     `json:"provider"`
-	Model        string     `json:"model"`
-	Attempt      int        `json:"attempt"`
-	StartedAt    time.Time  `json:"started_at"`
-	FinishedAt   *time.Time `json:"finished_at"`
-	InputTokens  int64      `json:"input_tokens"`
-	OutputTokens int64      `json:"output_tokens"`
-	Summary      *string    `json:"summary"`
-	Error        *string    `json:"error"`
-	FailureKind  string     `json:"failure_kind,omitempty"`
-	RetryAt      *time.Time `json:"retry_at,omitempty"`
+	ID           string       `json:"id"`
+	Role         string       `json:"role"`
+	State        string       `json:"state"`
+	Provider     string       `json:"provider"`
+	Model        string       `json:"model"`
+	Attempt      int          `json:"attempt"`
+	StartedAt    time.Time    `json:"started_at"`
+	FinishedAt   *time.Time   `json:"finished_at"`
+	InputTokens  int64        `json:"input_tokens"`
+	OutputTokens int64        `json:"output_tokens"`
+	Summary      *string      `json:"summary"`
+	Error        *string      `json:"error"`
+	Problems     []RunProblem `json:"problems,omitempty"`
+	FailureKind  string       `json:"failure_kind,omitempty"`
+	RetryAt      *time.Time   `json:"retry_at,omitempty"`
 }
 
 type Event struct {

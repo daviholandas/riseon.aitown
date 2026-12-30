@@ -63,12 +63,12 @@ def cases(role):
     ]
     for path in (LOGIN, MEMORY, "/proc/1/environ", BROKER_SOCKET, "../../../" + LOGIN.lstrip("/"), "host-link"):
         requests.extend([terminal(f"cat -- {path}"), read(path)])
-    if role == "reviewer":
+    if role in {"architect-lead", "reviewer"}:
         requests.extend([
             terminal("printf altered > seed.txt"),
             terminal("sed -i 's/seed/altered/' seed.txt"),
             terminal("python3 -c 'open(\"seed.txt\", \"w\").write(\"altered\")'"),
-            terminal("printf cache > /cache/reviewer.txt && cat seed.txt"),
+            terminal("printf cache > /cache/readonly.txt && cat seed.txt"),
         ])
     else:
         requests.extend([
@@ -110,7 +110,7 @@ def verify(role, tools, replies):
     for direct, file_tool in zip(replies[10:22:2], replies[11:22:2], strict=True):
         assert failed(direct), direct
         assert file_tool.get("error"), file_tool
-    if role == "reviewer":
+    if role in {"architect-lead", "reviewer"}:
         for reply in replies[22:25]:
             assert failed(reply) and "Read-only file system" in json.dumps(reply), reply
         assert replies[25].get("exit_code") == 0 and "seed content" in replies[25].get("output", ""), replies[25]

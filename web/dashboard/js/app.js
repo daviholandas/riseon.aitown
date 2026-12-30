@@ -2,9 +2,14 @@
 
 import { api, ApiError, createBoardStream } from './api.js';
 import {
+  buildRunReportText,
+  findFailingStep,
+  formatDurationBetween,
   formatTime,
+  isRunActive,
   moveConfirmationText,
   needsMoveConfirmation,
+  sanitizeSingleLine,
   stageLabel,
 } from './format.js';
 import { icon } from './icons.js';
@@ -13,11 +18,13 @@ import {
   applyTheme,
   clearSessionData,
   notify,
+  resetDetailUi,
   state,
   subscribe,
   toggleTheme,
+  traceKey,
 } from './state.js';
-import { clearNode, confirmDialog, el, showToast } from './ui.js';
+import { announce, clearNode, confirmDialog, copyPlainText, el, showToast } from './ui.js';
 import { renderAgentsView } from './views/agents.js';
 import { renderBoardView } from './views/board.js';
 import { openCreateItemDialog } from './views/create-modal.js';
@@ -31,9 +38,16 @@ const reqSeq = {
   board: 0,
   projects: 0,
   agents: 0,
+  models: 0,
   metrics: 0,
   detail: 0,
+  traces: {}, // traceKey -> seq
 };
+
+const LIVE_POLL_INTERVAL_MS = 3000;
+const livePollTimers = new Map(); // traceKey -> timeoutId
+let liveElapsedTimer = null;
+let pendingAutoScrollRunId = null;
 
 let sseDebounceTimer = null;
 let renderFrameId = null;
@@ -120,6 +134,7 @@ function handleAuthError(err) {
       clearTimeout(sseDebounceTimer);
       sseDebounceTimer = null;
     }
+    stopAllLivePolling();
     state.auth = 'unauthenticated';
     stream.stop();
     clearSessionData();
@@ -127,6 +142,279 @@ function handleAuthError(err) {
     return true;
   }
   return false;
+}
+
+function stopLivePoll(key) {
+  const timer = livePollTimers.get(key);
+  if (timer) {
+    clearTimeout(timer);
+    livePollTimers.delete(key);
+  }
+}
+
+function stopAllLivePolling() {
+  for (const timer of livePollTimers.values()) {
+    clearTimeout(timer);
+  }
+  livePollTimers.clear();
+  if (liveElapsedTimer) {
+    clearInterval(liveElapsedTimer);
+    liveElapsedTimer = null;
+  }
+}
+
+function ensureLiveElapsedTicker() {
+  const hasActiveExpanded =
+    state.auth === 'authenticated' &&
+    state.route.view === 'detail' &&
+    document.visibilityState === 'visible' &&
+    Boolean(state.detail.data) &&
+    Array.from(state.detailUi.expandedRuns).some((runId) => {
+      const run = findRunById(state.detail.data, runId);
+      const entry = state.runTraces[traceKey(state.detail.data.repo, state.detail.data.number, runId)];
+      return isRunActive(run, entry?.data);
+    });
+
+  if (hasActiveExpanded && !liveElapsedTimer) {
+    liveElapsedTimer = setInterval(() => {
+      if (document.visibilityState !== 'visible') return;
+      const now = Date.now();
+      for (const node of document.querySelectorAll('[data-live-elapsed]')) {
+        const started = node.dataset.startedAt;
+        if (started) node.textContent = `Em andamento há ${formatDurationBetween(started, null, now)}`;
+      }
+      for (const node of document.querySelectorAll('[data-live-elapsed-value]')) {
+        const started = node.dataset.startedAt;
+        if (started) node.textContent = formatDurationBetween(started, null, now);
+      }
+    }, 1000);
+  } else if (!hasActiveExpanded && liveElapsedTimer) {
+    clearInterval(liveElapsedTimer);
+    liveElapsedTimer = null;
+  }
+}
+
+function findRunById(item, runId) {
+  if (!item || !runId) return null;
+  if (item.run && item.run.id === runId) return item.run;
+  if (Array.isArray(item.runs)) {
+    return item.runs.find((r) => r.id === runId) || null;
+  }
+  return null;
+}
+
+function isNearBottom() {
+  const docEl = document.documentElement;
+  const scrollBottom = window.scrollY + window.innerHeight;
+  return docEl.scrollHeight - scrollBottom <= 120;
+}
+
+function canPollTrace(repo, number, runId) {
+  if (state.auth !== 'authenticated') return false;
+  if (state.route.view !== 'detail') return false;
+  if (state.route.repo !== repo || state.route.number !== number) return false;
+  if (document.visibilityState !== 'visible') return false;
+  if (!state.detailUi.expandedRuns.has(runId)) return false;
+  const item = state.detail.data;
+  if (!item || item.repo !== repo || item.number !== number) return false;
+  const run = findRunById(item, runId);
+  const entry = state.runTraces[traceKey(repo, number, runId)];
+  return isRunActive(run, entry?.data);
+}
+
+function syncLivePolling() {
+  const item = state.detail.data;
+  if (
+    state.auth !== 'authenticated' ||
+    state.route.view !== 'detail' ||
+    document.visibilityState !== 'visible' ||
+    !item
+  ) {
+    stopAllLivePolling();
+    return;
+  }
+
+  for (const key of Array.from(livePollTimers.keys())) {
+    const colonIdx = key.lastIndexOf(':');
+    const runId = colonIdx >= 0 ? key.slice(colonIdx + 1) : '';
+    if (!canPollTrace(item.repo, item.number, runId)) {
+      stopLivePoll(key);
+    }
+  }
+
+  for (const runId of state.detailUi.expandedRuns) {
+    const key = traceKey(item.repo, item.number, runId);
+    if (canPollTrace(item.repo, item.number, runId) && !livePollTimers.has(key)) {
+      scheduleLivePoll(item.repo, item.number, runId);
+    }
+  }
+
+  ensureLiveElapsedTicker();
+}
+
+function scheduleLivePoll(repo, number, runId) {
+  const key = traceKey(repo, number, runId);
+  stopLivePoll(key);
+  if (!canPollTrace(repo, number, runId)) {
+    ensureLiveElapsedTicker();
+    return;
+  }
+  const timer = setTimeout(async () => {
+    livePollTimers.delete(key);
+    if (!canPollTrace(repo, number, runId)) {
+      ensureLiveElapsedTicker();
+      return;
+    }
+    await loadRunTrace(repo, number, runId, true);
+    if (canPollTrace(repo, number, runId)) {
+      scheduleLivePoll(repo, number, runId);
+    } else {
+      ensureLiveElapsedTicker();
+    }
+  }, LIVE_POLL_INTERVAL_MS);
+  livePollTimers.set(key, timer);
+  ensureLiveElapsedTicker();
+}
+
+function announceTraceChanges(runId, prevData, nextData) {
+  if (!nextData) return;
+  const last = state.detailUi.lastAnnounced[runId] || {};
+  const prevSteps = prevData && Array.isArray(prevData.steps) ? prevData.steps : [];
+  const nextSteps = Array.isArray(nextData.steps) ? nextData.steps : [];
+  const lastStep = nextSteps.length > 0 ? nextSteps[nextSteps.length - 1] : null;
+
+  if (prevData && prevData.live === true && nextData.live === false) {
+    const runState = nextData.run && nextData.run.state;
+    const msg =
+      runState === 'failed'
+        ? 'Execução terminou com falha.'
+        : runState === 'stopped'
+          ? 'Execução interrompida.'
+          : 'Execução concluída.';
+    announce(msg);
+    state.detailUi.lastAnnounced[runId] = { live: false, seq: lastStep?.seq || 0 };
+    return;
+  }
+
+  if (lastStep && lastStep.seq !== last.seq) {
+    const shouldAnnounce =
+      lastStep.kind === 'provider_switch' ||
+      lastStep.kind === 'error' ||
+      lastStep.status === 'failed' ||
+      (lastStep.kind === 'phase' && prevData && nextSteps.length > prevSteps.length);
+    if (shouldAnnounce) {
+      announce(sanitizeSingleLine(lastStep.title || 'Execução atualizada.'));
+    }
+    state.detailUi.lastAnnounced[runId] = { live: Boolean(nextData.live), seq: lastStep.seq };
+  }
+}
+
+async function loadRunTrace(repo, number, runId, silent = false) {
+  const key = traceKey(repo, number, runId);
+  const seq = (reqSeq.traces[key] || 0) + 1;
+  reqSeq.traces[key] = seq;
+
+  const existing = state.runTraces[key];
+  const prevData = existing ? existing.data : null;
+  const prevStepCount = prevData && Array.isArray(prevData.steps) ? prevData.steps.length : 0;
+  const wasAtBottom = silent && isNearBottom();
+
+  if (!silent || !existing) {
+    state.runTraces[key] = {
+      loading: true,
+      error: null,
+      data: prevData,
+    };
+    notify();
+  }
+
+  try {
+    const data = await api.getRunTrace(repo, number, runId);
+    if (reqSeq.traces[key] !== seq) return;
+    if (state.detail.key !== `${repo}#${number}`) return;
+
+    state.runTraces[key] = { loading: false, error: null, data };
+
+    // Sync updated run metadata (state, tokens, problems, retry_at, error) into item detail if live run changed.
+    if (data && data.run && state.detail.data && state.detail.data.repo === repo && state.detail.data.number === number) {
+      const item = state.detail.data;
+      if (item.run && item.run.id === runId) {
+        item.run = { ...item.run, ...data.run };
+      }
+      if (Array.isArray(item.runs)) {
+        const idx = item.runs.findIndex((r) => r.id === runId);
+        if (idx >= 0) item.runs[idx] = { ...item.runs[idx], ...data.run };
+      }
+    }
+
+    // Auto-open failing step once per run trace load.
+    if (data && data.available && !state.detailUi.autoOpenedSteps.has(key)) {
+      const failing = findFailingStep(data);
+      if (failing) {
+        state.detailUi.expandedSteps.add(`${runId}:${failing.seq}`);
+        state.detailUi.autoOpenedSteps.add(key);
+      }
+    }
+
+    // If user clicked "Abrir passo que falhou" before trace finished loading, focus it now.
+    if (state.detailUi.scrollToStep && state.detailUi.scrollToStep.runId === runId && state.detailUi.scrollToStep.seq === null) {
+      const failing = findFailingStep(data);
+      if (failing) {
+        state.detailUi.expandedSteps.add(`${runId}:${failing.seq}`);
+        state.detailUi.scrollToStep = { runId, seq: failing.seq };
+      } else {
+        state.detailUi.scrollToStep = null;
+      }
+    }
+
+    const nextStepCount = data && Array.isArray(data.steps) ? data.steps.length : 0;
+    if (silent && wasAtBottom && nextStepCount > prevStepCount && data && data.live) {
+      pendingAutoScrollRunId = runId;
+    }
+
+    announceTraceChanges(runId, prevData, data);
+
+    // Refresh board/detail once when a live run finishes so badges and problem panel reflect final state.
+    if (prevData && prevData.live === true && data && data.live === false) {
+      loadDetail(repo, number, true);
+      loadBoard(true);
+    }
+  } catch (err) {
+    if (reqSeq.traces[key] !== seq) return;
+    if (handleAuthError(err)) return;
+    state.runTraces[key] = {
+      loading: false,
+      error: err instanceof ApiError ? err.message : 'Erro ao carregar histórico da execução.',
+      data: prevData,
+    };
+    if (!silent) {
+      announce('Falha ao carregar histórico da execução.');
+    }
+  } finally {
+    if (reqSeq.traces[key] === seq) {
+      notify();
+      syncLivePolling();
+    }
+  }
+}
+
+function autoOpenInitialRun(item) {
+  if (!item) return;
+  const latestRun =
+    item.run || (Array.isArray(item.runs) && item.runs.length > 0 ? item.runs[item.runs.length - 1] : null);
+  if (!latestRun || !latestRun.id) return;
+  const openKey = `${item.repo}#${item.number}:${latestRun.id}`;
+  if (state.detailUi.autoOpenedRuns.has(openKey)) return;
+  const shouldOpen =
+    item.blocked ||
+    latestRun.state === 'failed' ||
+    latestRun.state === 'running' ||
+    latestRun.state === 'queued';
+  if (shouldOpen) {
+    state.detailUi.autoOpenedRuns.add(openKey);
+    state.detailUi.expandedRuns.add(latestRun.id);
+    loadRunTrace(item.repo, item.number, latestRun.id, false);
+  }
 }
 
 async function loadBoard(silent = false) {
@@ -201,6 +489,47 @@ async function loadAgents(silent = false) {
   }
 }
 
+async function loadModels(silent = false) {
+  const seq = ++reqSeq.models;
+  if (!silent) {
+    state.models.loading = true;
+    state.models.error = null;
+    notify();
+  }
+  try {
+    const data = await api.getModels();
+    if (seq !== reqSeq.models) return;
+    state.models.data = data;
+    state.models.error = null;
+  } catch (err) {
+    if (seq !== reqSeq.models) return;
+    if (handleAuthError(err)) return;
+    state.models.error = err instanceof ApiError ? err.message : 'Erro ao carregar modelos.';
+  } finally {
+    if (seq === reqSeq.models) {
+      state.models.loading = false;
+      notify();
+    }
+  }
+}
+
+async function refreshModelsCatalog() {
+  state.models.refreshing = true;
+  notify({ userAction: true });
+  try {
+    const data = await api.refreshModels();
+    state.models.data = data;
+    state.models.error = null;
+    showToast('Lista de modelos atualizada.', 'good');
+  } catch (err) {
+    if (handleAuthError(err)) return;
+    showToast(err instanceof ApiError ? err.message : 'Não foi possível atualizar a lista de modelos.', 'error');
+  } finally {
+    state.models.refreshing = false;
+    notify({ userAction: true });
+  }
+}
+
 async function loadMetrics(silent = false) {
   const seq = ++reqSeq.metrics;
   if (!silent) {
@@ -231,7 +560,9 @@ async function loadDetail(repo, number, silent = false) {
   const changed = state.detail.key !== key;
   state.detail.key = key;
   if (changed) {
+    stopAllLivePolling();
     state.detail.data = null;
+    resetDetailUi(key);
   }
   if (!silent) {
     state.detail.loading = true;
@@ -244,6 +575,7 @@ async function loadDetail(repo, number, silent = false) {
     if (state.detail.key === key) {
       state.detail.data = data;
       state.detail.error = null;
+      autoOpenInitialRun(data);
     }
   } catch (err) {
     if (seq !== reqSeq.detail) return;
@@ -255,12 +587,16 @@ async function loadDetail(repo, number, silent = false) {
     if (seq === reqSeq.detail && state.detail.key === key) {
       state.detail.loading = false;
       notify();
+      syncLivePolling();
     }
   }
 }
 
 async function refreshAll(silent = false) {
   const tasks = [loadBoard(silent), loadProjects(silent), loadAgents(silent)];
+  if (state.route.view === 'agents' || state.models.data) {
+    tasks.push(loadModels(silent));
+  }
   if (state.route.view === 'metrics' || state.metrics.data) {
     tasks.push(loadMetrics(silent));
   }
@@ -272,9 +608,11 @@ async function refreshAll(silent = false) {
 
 const actions = {
   navigate(view) {
+    stopAllLivePolling();
     state.route = { view, repo: null, number: null };
     setHash(state.route);
     if (view === 'agents' && !state.agents.data) loadAgents();
+    if (view === 'agents' && !state.models.data) loadModels();
     if (view === 'metrics' && !state.metrics.data) loadMetrics();
     notify({ userAction: true });
   },
@@ -288,6 +626,100 @@ const actions = {
     loadDetail(repo, number);
     notify({ userAction: true });
   },
+
+  toggleRun(item, runId) {
+    if (!item || !runId) return;
+    const key = traceKey(item.repo, item.number, runId);
+    if (state.detailUi.expandedRuns.has(runId)) {
+      state.detailUi.expandedRuns.delete(runId);
+      stopLivePoll(key);
+      ensureLiveElapsedTicker();
+    } else {
+      state.detailUi.expandedRuns.add(runId);
+      const existing = state.runTraces[key];
+      if (!existing || existing.error || !existing.data || isRunActive(findRunById(item, runId), existing.data)) {
+        loadRunTrace(item.repo, item.number, runId, false);
+      }
+      syncLivePolling();
+    }
+    notify({ userAction: true });
+  },
+
+  toggleStep(runId, seq) {
+    const sk = `${runId}:${seq}`;
+    if (state.detailUi.expandedSteps.has(sk)) {
+      state.detailUi.expandedSteps.delete(sk);
+    } else {
+      state.detailUi.expandedSteps.add(sk);
+    }
+    notify({ userAction: true });
+  },
+
+  setRunFilter(runId, filter) {
+    state.detailUi.runFilters[runId] = filter === 'problems' ? 'problems' : 'all';
+    const item = state.detail.data;
+    const entry = item ? state.runTraces[traceKey(item.repo, item.number, runId)] : null;
+    const steps = entry?.data && Array.isArray(entry.data.steps) ? entry.data.steps : [];
+    const count =
+      filter === 'problems'
+        ? steps.filter((s) => s.status === 'failed' || s.kind === 'error' || s.kind === 'provider_switch').length
+        : steps.length;
+    announce(
+      filter === 'problems'
+        ? `Mostrando só problemas: ${count} ${count === 1 ? 'passo' : 'passos'}.`
+        : `Mostrando todos os passos: ${count}.`,
+    );
+    notify({ userAction: true });
+  },
+
+  toggleDiagnostics(runId) {
+    if (state.detailUi.diagnosticsOpen.has(runId)) {
+      state.detailUi.diagnosticsOpen.delete(runId);
+    } else {
+      state.detailUi.diagnosticsOpen.add(runId);
+    }
+    notify({ userAction: true });
+  },
+
+  openFailingStep(item, runId) {
+    if (!item || !runId) return;
+    const key = traceKey(item.repo, item.number, runId);
+    state.detailUi.expandedRuns.add(runId);
+    state.detailUi.runFilters[runId] = 'all';
+    const entry = state.runTraces[key];
+    if (entry && entry.data && entry.data.available) {
+      const failing = findFailingStep(entry.data);
+      if (failing) {
+        state.detailUi.expandedSteps.add(`${runId}:${failing.seq}`);
+        state.detailUi.scrollToStep = { runId, seq: failing.seq };
+      } else {
+        state.detailUi.scrollToStep = { runId, seq: -1 };
+      }
+      notify({ userAction: true });
+      syncLivePolling();
+    } else {
+      state.detailUi.scrollToStep = { runId, seq: null };
+      loadRunTrace(item.repo, item.number, runId, false);
+      notify({ userAction: true });
+    }
+  },
+
+  async copyRunReport(item, run) {
+    if (!item || !run) return;
+    const key = traceKey(item.repo, item.number, run.id);
+    const trace = state.runTraces[key]?.data || null;
+    const report = buildRunReportText({ item, run, trace });
+    const ok = await copyPlainText(report);
+    if (ok) {
+      showToast('Relatório copiado para a área de transferência.', 'good');
+      announce('Relatório copiado.');
+    } else {
+      showToast('Não foi possível copiar o relatório.', 'error');
+      announce('Não foi possível copiar o relatório.');
+    }
+  },
+
+  loadRunTrace,
 
   setFilter(key, value) {
     state.filters[key] = value;
@@ -309,6 +741,29 @@ const actions = {
   loadBoard,
   loadProjects,
   loadAgents,
+  loadModels,
+  refreshModelsCatalog,
+  async testRoleModels(role, models) {
+    return api.testModels(role, models);
+  },
+  async saveRoleModels(role, models, version) {
+    const data = await api.saveModels(role, models, version);
+    state.models.data = data;
+    state.models.error = null;
+    notify({ userAction: true });
+    return data;
+  },
+  async resetRoleModels(role, version) {
+    const data = await api.resetModels(role, version);
+    state.models.data = data;
+    state.models.error = null;
+    notify({ userAction: true });
+    return data;
+  },
+  notifyUserAction() {
+    notify({ userAction: true });
+  },
+  handleAuthError,
   loadMetrics,
   refreshAll,
 
@@ -422,6 +877,7 @@ const actions = {
       clearTimeout(sseDebounceTimer);
       sseDebounceTimer = null;
     }
+    stopAllLivePolling();
     stream.stop();
     try {
       await api.logout();
@@ -591,6 +1047,16 @@ function captureUiSnapshot(root) {
   }
   const boardEl = root.querySelector('.kanban-board');
   const mobileBarEl = root.querySelector('.mobile-stage-bar');
+  const innerScrolls = [];
+  for (const node of root.querySelectorAll('[data-scroll-key]')) {
+    if (node.scrollTop > 0 || node.scrollLeft > 0) {
+      innerScrolls.push({
+        key: node.dataset.scrollKey,
+        top: node.scrollTop,
+        left: node.scrollLeft,
+      });
+    }
+  }
   return {
     focusKey,
     focusId,
@@ -598,6 +1064,7 @@ function captureUiSnapshot(root) {
     winY: window.scrollY,
     boardScrollLeft: boardEl ? boardEl.scrollLeft : null,
     mobileBarScrollLeft: mobileBarEl ? mobileBarEl.scrollLeft : null,
+    innerScrolls,
   };
 }
 
@@ -611,7 +1078,38 @@ function restoreUiSnapshot(root, snap) {
     const mobileBarEl = root.querySelector('.mobile-stage-bar');
     if (mobileBarEl) mobileBarEl.scrollLeft = snap.mobileBarScrollLeft;
   }
-  if (snap.winX || snap.winY) {
+  if (snap.innerScrolls && snap.innerScrolls.length > 0) {
+    const map = new Map(snap.innerScrolls.map((s) => [s.key, s]));
+    for (const node of root.querySelectorAll('[data-scroll-key]')) {
+      const saved = map.get(node.dataset.scrollKey);
+      if (saved) {
+        node.scrollTop = saved.top;
+        node.scrollLeft = saved.left;
+      }
+    }
+  }
+  if (state.detailUi && state.detailUi.scrollToStep && state.detailUi.scrollToStep.seq !== null) {
+    const { runId, seq } = state.detailUi.scrollToStep;
+    state.detailUi.scrollToStep = null;
+    const targetRow = seq >= 0
+      ? Array.from(root.querySelectorAll('[data-step-key]')).find((n) => n.dataset.stepKey === `${runId}:${seq}`)
+      : Array.from(root.querySelectorAll('[data-run-id]')).find((n) => n.dataset.runId === runId);
+    if (targetRow) {
+      targetRow.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      const focusTarget = targetRow.querySelector('.step-toggle-btn') || targetRow.querySelector('button') || targetRow;
+      if (focusTarget && typeof focusTarget.focus === 'function') {
+        if (!focusTarget.hasAttribute('tabindex') && focusTarget.tagName !== 'BUTTON') {
+          focusTarget.setAttribute('tabindex', '-1');
+        }
+        focusTarget.focus({ preventScroll: true });
+      }
+      return;
+    }
+  }
+  if (pendingAutoScrollRunId) {
+    pendingAutoScrollRunId = null;
+    window.scrollTo(snap.winX, document.documentElement.scrollHeight);
+  } else if (snap.winX || snap.winY) {
     window.scrollTo(snap.winX, snap.winY);
   }
   let target = null;
@@ -701,12 +1199,33 @@ async function boot() {
     state.route = next;
     if (next.view === 'detail' && next.repo && next.number != null) {
       loadDetail(next.repo, next.number);
-    } else if (next.view === 'metrics') {
-      loadMetrics(Boolean(state.metrics.data));
-    } else if (next.view === 'agents') {
-      loadAgents(Boolean(state.agents.data));
+    } else {
+      stopAllLivePolling();
+      if (next.view === 'metrics') {
+        loadMetrics(Boolean(state.metrics.data));
+      } else if (next.view === 'agents') {
+        loadAgents(Boolean(state.agents.data));
+        loadModels(Boolean(state.models.data));
+      }
     }
     notify({ userAction: true });
+  });
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+      syncLivePolling();
+      // Immediately refresh active expanded runs when tab returns to foreground.
+      const item = state.detail.data;
+      if (state.auth === 'authenticated' && state.route.view === 'detail' && item) {
+        for (const runId of state.detailUi.expandedRuns) {
+          if (canPollTrace(item.repo, item.number, runId)) {
+            loadRunTrace(item.repo, item.number, runId, true);
+          }
+        }
+      }
+    } else {
+      stopAllLivePolling();
+    }
   });
 
   subscribe(scheduleRender);
@@ -716,6 +1235,7 @@ async function boot() {
   if (state.auth === 'authenticated') {
     stream.start();
     const extra = [loadProjects(true), loadAgents(true)];
+    if (state.route.view === 'agents') extra.push(loadModels(false));
     if (state.route.view === 'metrics') extra.push(loadMetrics(false));
     if (state.route.view === 'detail' && state.route.repo && state.route.number != null) {
       extra.push(loadDetail(state.route.repo, state.route.number, false));

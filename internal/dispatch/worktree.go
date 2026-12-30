@@ -29,6 +29,7 @@ var (
 	errUnsafeTree    = errors.New("unsafe agent worktree")
 	errEmptyChange   = errors.New("agent returned no changes")
 	errBranchChanged = errors.New("factory branch changed outside dispatcher")
+	errCheckoutLost  = errors.New("kept engineer checkout cannot be verified")
 	sensitivePath    = regexp.MustCompile(`^[a-zA-Z0-9_.-]+(?:/[a-zA-Z0-9_.-]+)*$`)
 )
 
@@ -166,6 +167,89 @@ func (c checkout) prepare(ctx context.Context, token, base, branch, expected, un
 	if expected != "" {
 		ref = "refs/heads/" + branch
 	}
+	return c.fetchAndClone(ctx, token, ref, branch, expected)
+}
+
+// moveCheckoutDir moves oldDir to newDir idempotently across crashes.
+// Neither path may be a symlink. If both exist or neither exists, the tree
+// cannot be proven unambiguous and errCheckoutLost is returned.
+func moveCheckoutDir(oldDir, newDir string) error {
+	oldInfo, oldErr := os.Lstat(oldDir)
+	oldExists := oldErr == nil
+	if oldErr != nil && !errors.Is(oldErr, os.ErrNotExist) {
+		return oldErr
+	}
+	newInfo, newErr := os.Lstat(newDir)
+	newExists := newErr == nil
+	if newErr != nil && !errors.Is(newErr, os.ErrNotExist) {
+		return newErr
+	}
+	if oldExists && oldInfo.Mode()&os.ModeSymlink != 0 || newExists && newInfo.Mode()&os.ModeSymlink != 0 {
+		return errUnsafeTree
+	}
+	if oldExists && !oldInfo.IsDir() || newExists && !newInfo.IsDir() {
+		return errUnsafeTree
+	}
+	switch {
+	case oldExists && !newExists:
+		return os.Rename(oldDir, newDir)
+	case !oldExists && newExists:
+		return nil
+	default:
+		return errCheckoutLost
+	}
+}
+
+// adoptCheckout hands a kept Engineer checkout (private bare repo and shared
+// workspace directory) from src to dst without fetching or cloning again, and
+// verifies that dst belongs to parent and is not symlink-swapped.
+func adoptCheckout(ctx context.Context, src, dst checkout, parent string) error {
+	if !shaPattern.MatchString(parent) {
+		return errCheckoutLost
+	}
+	if err := moveCheckoutDir(src.private, dst.private); err != nil {
+		return err
+	}
+	if err := moveCheckoutDir(filepath.Dir(src.shared), filepath.Dir(dst.shared)); err != nil {
+		return err
+	}
+	if _, err := dst.tree(ctx, parent); err != nil {
+		if errors.Is(err, errUnsafeTree) {
+			return err
+		}
+		return errCheckoutLost
+	}
+	if info, err := os.Lstat(dst.shared); errors.Is(err, os.ErrNotExist) {
+		return errCheckoutLost
+	} else if err != nil {
+		return err
+	} else if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return errUnsafeTree
+	}
+	root, err := dst.sharedRoot()
+	if err != nil {
+		return err
+	}
+	_ = root.Close()
+	return nil
+}
+
+// prepareBase prepares a read-only checkout of the repository's default branch
+// without inspecting or creating any factory issue branch.
+func (c checkout) prepareBase(ctx context.Context, token, base string) (string, error) {
+	if err := os.Mkdir(c.private, 0700); err != nil {
+		return "", err
+	}
+	if _, err := git(ctx, c.private, "", nil, "init", "--bare"); err != nil {
+		return "", err
+	}
+	if _, err := git(ctx, c.private, "", nil, "check-ref-format", "refs/heads/"+base); err != nil {
+		return "", err
+	}
+	return c.fetchAndClone(ctx, token, "refs/heads/"+base, base, "")
+}
+
+func (c checkout) fetchAndClone(ctx context.Context, token, ref, localBranch, expected string) (string, error) {
 	if _, err := git(ctx, c.private, token, nil, "fetch", "--no-tags", "--depth=64", c.url, ref); err != nil {
 		return "", err
 	}
@@ -180,13 +264,13 @@ func (c checkout) prepare(ctx context.Context, token, base, branch, expected, un
 	if _, err := c.tree(ctx, parent); err != nil {
 		return "", err
 	}
-	if _, err := git(ctx, c.private, "", nil, "update-ref", "refs/heads/"+branch, parent); err != nil {
+	if _, err := git(ctx, c.private, "", nil, "update-ref", "refs/heads/"+localBranch, parent); err != nil {
 		return "", err
 	}
 	if err := os.Mkdir(filepath.Dir(c.shared), 0700); err != nil {
 		return "", err
 	}
-	if _, err := git(ctx, c.private, "", nil, "clone", "--no-local", "--no-tags", "--single-branch", "--branch", branch, c.private, c.shared); err != nil {
+	if _, err := git(ctx, c.private, "", nil, "clone", "--no-local", "--no-tags", "--single-branch", "--branch", localBranch, c.private, c.shared); err != nil {
 		return "", err
 	}
 	// The private source name is local only, but the worker needs no remote.
