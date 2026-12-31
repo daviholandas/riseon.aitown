@@ -1,18 +1,84 @@
-# Copy to terraform.tfvars (gitignored) and customize for your environment.
+# Copy to a private terraform.tfvars outside the repository (terraform/state.sh
+# reads TF_TFVARS or the operator passes -var-file). Example values only.
+
 domain                = "example.com"
-enable_hostinger      = false
-enable_cloudflare_dns   = true
-cloudflare_zone_id      = "replace-with-cloudflare-zone-id"
-public_ingress_mode     = "tunnel"
-cloudflare_tunnel_id    = ""
-# Explicit 1st-level app labels (e.g. ["app-demo"] -> app-demo.<domain>) compatible with Cloudflare Free Universal SSL:
-public_app_subdomains   = []
-expose_node_dns_records = false
+cloudflare_zone_id    = "0123456789abcdef0123456789abcdef"
+cloudflare_account_id = "0123456789abcdef0123456789abcdef"
+r2_jurisdiction       = "default"
 
-# Supply VPS IPs directly when using any Ubuntu provider (enable_hostinger = false):
-bright_ipv4   = "203.0.113.10"
-handover_ipv4 = "203.0.113.20"
+# Stable server keys, not roles. Keys never change when the servers swap roles.
+servers = {
+  node-a = {
+    vps_id         = 101
+    plan           = "hostingercom-vps-kvm4-1m"
+    data_center_id = 1
+    template_id    = 1214
+    hostname       = "node-a.example.com"
+    ipv4           = "203.0.113.10"
+    ipv6           = ""
+  }
+  node-b = {
+    vps_id         = 102
+    plan           = "hostingercom-vps-kvm2-1m"
+    data_center_id = 1
+    template_id    = 1214
+    hostname       = "node-b.example.com"
+    ipv4           = "203.0.113.20"
+    ipv6           = ""
+  }
+}
 
-ssh_public_key = "ssh-ed25519 AAAA... aitown-admin"
-admin_user     = "ops"
-admin_uid      = 1000
+# Moving a role to another server is changing one value here.
+roles = {
+  bright   = "node-a"
+  handover = "node-b"
+}
+
+# First-level public product site labels, e.g. ["app"] -> app.example.com.
+public_product_sites = ["app"]
+
+backup_buckets        = { bright = "example-bright", handover = "example-handover" }
+backup_retention_days = 400
+
+# Existing Cloudflare DNS record IDs, looked up before the first plan.
+dns_record_ids = {
+  "headscale.a"  = "00000000000000000000000000000001"
+  "site.app.a"   = "00000000000000000000000000000002"
+}
+
+# Factory repositories only. Product repositories manage their own rules.
+github_owner = "octo-org"
+github_repositories = {
+  "example-factory" = {
+    default_branch                  = "main"
+    ruleset_name                    = "factory-default-branch"
+    ruleset_id                      = 1001
+    required_checks                 = ["validate", "project-kit"]
+    require_code_owner_review       = true
+    required_approving_review_count = 1
+    strict_required_status_checks   = true
+    image_signing_environment       = true
+    signing_deployment_policy_id    = 2001
+  }
+  "example-factory-ci" = {
+    default_branch                  = "main"
+    ruleset_name                    = "factory-default-branch"
+    ruleset_id                      = 1002
+    required_checks                 = ["verify / verify", "security / security"]
+    require_code_owner_review       = true
+    required_approving_review_count = 1
+    strict_required_status_checks   = true
+    image_signing_environment       = true
+    signing_deployment_policy_id    = 2002
+  }
+  "example-deploy" = {
+    default_branch                  = "main"
+    ruleset_name                    = "factory-default-branch"
+    ruleset_id                      = 1003
+    required_checks                 = []
+    require_code_owner_review       = true
+    required_approving_review_count = 1
+    strict_required_status_checks   = true
+    image_signing_environment       = false
+  }
+}

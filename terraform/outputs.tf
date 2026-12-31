@@ -1,6 +1,20 @@
 output "domain" {
-  description = "Primary domain configured for the platform"
+  description = "Public base domain"
   value       = var.domain
+}
+
+output "role_addresses" {
+  description = "Public addresses currently serving each role"
+  value = {
+    bright = {
+      ipv4 = local.bright_server.ipv4
+      ipv6 = local.bright_server.ipv6
+    }
+    handover = {
+      ipv4 = local.handover_server.ipv4
+      ipv6 = local.handover_server.ipv6
+    }
+  }
 }
 
 output "headscale_fqdn" {
@@ -8,33 +22,33 @@ output "headscale_fqdn" {
   value       = "headscale.${var.domain}"
 }
 
-output "bright_endpoints" {
-  description = "Effective Bright VPS addresses"
+output "dns_records" {
+  description = "Public DNS records managed here, keyed by record role and type"
   value = {
-    ipv4         = local.effective_bright_ipv4
-    ipv6         = local.effective_bright_ipv6
-    private_fqdn = "bright.internal.${var.domain}"
+    for key, record in local.dns_records : key => {
+      name    = record.name
+      type    = record.type
+      content = record.content
+    }
   }
 }
 
-output "handover_endpoints" {
-  description = "Effective Handover VPS addresses"
+output "backup_buckets" {
+  description = "R2 bucket name per role"
+  value       = var.backup_buckets
+}
+
+output "servers" {
+  description = "Imported servers keyed by stable inventory name"
   value = {
-    ipv4                = local.effective_handover_ipv4
-    ipv6                = local.effective_handover_ipv6
-    private_fqdn        = "handover.internal.${var.domain}"
-    public_app_pattern  = "app-<name>.${var.domain}"
-    public_apps         = [for s in var.public_app_subdomains : "${s}.${var.domain}"]
-    public_ingress_mode = var.public_ingress_mode
+    for name, server in var.servers : name => {
+      vps_id   = server.vps_id
+      hostname = server.hostname
+    }
   }
 }
 
-output "hostinger" {
-  description = "Hostinger provisioning outputs when enabled"
-  value       = var.enable_hostinger ? module.hostinger[0] : null
-}
-
-output "cloudflare_dns" {
-  description = "Cloudflare DNS outputs when enabled"
-  value       = var.enable_cloudflare_dns ? module.cloudflare_dns[0] : null
+output "github_repositories" {
+  description = "Factory repositories whose branch rules and image-signing environment are managed here"
+  value       = sort(keys(var.github_repositories))
 }
