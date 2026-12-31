@@ -67,6 +67,13 @@ function encodeItemPath(repo, number) {
   return `/api/v1/items/${owner}/${name}/${encodeURIComponent(String(number))}`;
 }
 
+function encodeRepoPath(repo) {
+  const idx = String(repo).indexOf('/');
+  const owner = encodeURIComponent(repo.slice(0, idx));
+  const name = encodeURIComponent(repo.slice(idx + 1));
+  return `/api/v1/projects/${owner}/${name}`;
+}
+
 export const api = {
   login(password) {
     return request('POST', '/api/v1/login', { password });
@@ -118,6 +125,32 @@ export const api = {
   },
   getProjects() {
     return request('GET', '/api/v1/projects');
+  },
+  getAvailableProjects() {
+    return request('GET', '/api/v1/projects/available');
+  },
+  refreshAvailableProjects() {
+    return request('POST', '/api/v1/projects/available/refresh', {});
+  },
+  checkProject(repo, checks) {
+    const body = { repo };
+    if (Array.isArray(checks) && checks.length > 0) body.checks = checks;
+    return request('POST', '/api/v1/projects/check', body);
+  },
+  connectProject(payload) {
+    return request('POST', '/api/v1/projects', payload);
+  },
+  createProjectLabels(repo, labels) {
+    return request('POST', `${encodeRepoPath(repo)}/labels`, { labels, confirm: true });
+  },
+  pauseProject(repo, activeRunAction = 'finish') {
+    return request('POST', `${encodeRepoPath(repo)}/pause`, { active_run_action: activeRunAction });
+  },
+  resumeProject(repo) {
+    return request('POST', `${encodeRepoPath(repo)}/resume`, {});
+  },
+  disconnectProject(repo) {
+    return request('POST', `${encodeRepoPath(repo)}/disconnect`, { confirm: true });
   },
 };
 

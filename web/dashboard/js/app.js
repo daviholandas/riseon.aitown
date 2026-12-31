@@ -35,11 +35,13 @@ import { renderDetailView } from './views/detail.js';
 import { renderLoginView } from './views/login.js';
 import { renderMetricsView } from './views/metrics.js';
 import { renderOverviewView } from './views/overview.js';
+import { renderProjectsView } from './views/projects.js';
 
 // Monotonic request sequence counters to ignore stale out-of-order responses.
 const reqSeq = {
   board: 0,
   projects: 0,
+  availableProjects: 0,
   agents: 0,
   models: 0,
   metrics: 0,
@@ -172,6 +174,7 @@ function parseHash() {
   if (!hash || hash === 'overview') return { view: 'overview', repo: null, number: null };
   if (hash === 'board') return { view: 'board', repo: null, number: null };
   if (hash === 'agents') return { view: 'agents', repo: null, number: null };
+  if (hash === 'projects') return { view: 'projects', repo: null, number: null };
   if (hash === 'metrics') return { view: 'metrics', repo: null, number: null };
   const itemMatch = hash.match(/^item\/([^/]+\/[^/]+)\/(\d+)$/);
   if (itemMatch) {
@@ -188,6 +191,7 @@ function setHash(route) {
   let next = '#overview';
   if (route.view === 'board') next = '#board';
   else if (route.view === 'agents') next = '#agents';
+  else if (route.view === 'projects') next = '#projects';
   else if (route.view === 'metrics') next = '#metrics';
   else if (route.view === 'detail' && route.repo && route.number != null) {
     const [owner, name] = route.repo.split('/');
@@ -522,6 +526,48 @@ async function loadProjects(silent = false) {
   }
 }
 
+async function loadAvailableProjects(silent = false) {
+  const seq = ++reqSeq.availableProjects;
+  if (!silent) {
+    state.availableProjects.loading = true;
+    state.availableProjects.error = null;
+    notify();
+  }
+  try {
+    const data = await api.getAvailableProjects();
+    if (seq !== reqSeq.availableProjects) return;
+    state.availableProjects.data = data;
+    state.availableProjects.error = null;
+  } catch (err) {
+    if (seq !== reqSeq.availableProjects) return;
+    if (handleAuthError(err)) return;
+    state.availableProjects.error = err instanceof ApiError ? err.message : 'Erro ao listar repositórios disponíveis.';
+  } finally {
+    if (seq === reqSeq.availableProjects) {
+      state.availableProjects.loading = false;
+      notify();
+    }
+  }
+}
+
+async function refreshAvailableProjects() {
+  state.availableProjects.refreshing = true;
+  state.availableProjects.error = null;
+  notify({ userAction: true });
+  try {
+    const data = await api.refreshAvailableProjects();
+    state.availableProjects.data = data;
+    state.availableProjects.error = null;
+  } catch (err) {
+    if (handleAuthError(err)) return;
+    state.availableProjects.error = err instanceof ApiError ? err.message : 'Erro ao atualizar lista de repositórios.';
+    showToast(state.availableProjects.error, 'error');
+  } finally {
+    state.availableProjects.refreshing = false;
+    notify();
+  }
+}
+
 async function loadAgents(silent = false) {
   const seq = ++reqSeq.agents;
   if (!silent) {
@@ -671,6 +717,7 @@ const actions = {
     setHash(state.route);
     if (view === 'agents' && !state.agents.data) loadAgents();
     if (view === 'agents' && !state.models.data) loadModels();
+    if (view === 'projects' && !state.availableProjects.data) loadAvailableProjects();
     if (view === 'metrics' && !state.metrics.data) loadMetrics();
     notify({ userAction: true });
   },
@@ -801,6 +848,32 @@ const actions = {
 
   loadBoard,
   loadProjects,
+  loadAvailableProjects,
+  refreshAvailableProjects,
+  checkProject: (repo, checks) => api.checkProject(repo, checks),
+  async createProjectLabels(repo, labels) {
+    return api.createProjectLabels(repo, labels);
+  },
+  async connectProject(payload) {
+    const created = await api.connectProject(payload);
+    await Promise.all([loadProjects(true), loadAvailableProjects(true), loadBoard(true)]);
+    return created;
+  },
+  async pauseProject(repo, activeRunAction) {
+    const updated = await api.pauseProject(repo, activeRunAction);
+    await Promise.all([loadProjects(true), loadAvailableProjects(true), loadBoard(true)]);
+    return updated;
+  },
+  async resumeProject(repo) {
+    const updated = await api.resumeProject(repo);
+    await Promise.all([loadProjects(true), loadAvailableProjects(true), loadBoard(true)]);
+    return updated;
+  },
+  async disconnectProject(repo) {
+    const res = await api.disconnectProject(repo);
+    await Promise.all([loadProjects(true), loadAvailableProjects(true), loadBoard(true)]);
+    return res;
+  },
   loadAgents,
   loadModels,
   refreshModelsCatalog,
@@ -1151,6 +1224,7 @@ function renderNav() {
     { id: 'overview', label: 'Visão geral', icon: 'overview', count: ownerCount > 0 ? ownerCount : null },
     { id: 'board', label: 'Quadro', icon: 'board', count: items.length > 0 ? items.length : null },
     { id: 'agents', label: 'Agentes', icon: 'agents', count: null },
+    { id: 'projects', label: 'Projetos', icon: 'server', count: null },
     { id: 'metrics', label: 'Métricas', icon: 'metrics', count: null },
   ];
 
@@ -1351,6 +1425,8 @@ function renderAppNow() {
     main.appendChild(renderDetailView(state, actions));
   } else if (state.route.view === 'agents') {
     main.appendChild(renderAgentsView(state, actions));
+  } else if (state.route.view === 'projects') {
+    main.appendChild(renderProjectsView(state, actions));
   } else if (state.route.view === 'metrics') {
     main.appendChild(renderMetricsView(state, actions));
   } else {
@@ -1387,6 +1463,9 @@ async function boot() {
       } else if (next.view === 'agents') {
         loadAgents(Boolean(state.agents.data));
         loadModels(Boolean(state.models.data));
+      } else if (next.view === 'projects') {
+        loadProjects(Boolean(state.projects.data));
+        loadAvailableProjects(Boolean(state.availableProjects.data));
       }
     }
     notify({ userAction: true });
@@ -1417,6 +1496,7 @@ async function boot() {
     stream.start();
     const extra = [loadProjects(true), loadAgents(true)];
     if (state.route.view === 'agents') extra.push(loadModels(false));
+    if (state.route.view === 'projects') extra.push(loadAvailableProjects(false));
     if (state.route.view === 'metrics') extra.push(loadMetrics(false));
     if (state.route.view === 'detail' && state.route.repo && state.route.number != null) {
       extra.push(loadDetail(state.route.repo, state.route.number, false));
