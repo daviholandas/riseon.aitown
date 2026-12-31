@@ -4,12 +4,12 @@ package main
 import (
 	"encoding/json"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/daviholandas/riseon.aitown/nodes/handover/release"
 )
 
 type container struct {
@@ -44,23 +44,7 @@ func (c Config) containers(stack string) (list []container, err error) {
 
 // services returns the services of a release; true marks a one-shot, one that another waits to see completed.
 func services(dir string) (map[string]bool, error) {
-	var project struct {
-		Services map[string]struct {
-			DependsOn map[string]struct{ Condition string } `json:"depends_on"`
-		}
-	}
-	raw, err := os.ReadFile(filepath.Join(dir, "compose.json"))
-	if err == nil {
-		err = json.Unmarshal(raw, &project)
-	}
-	oneShot := map[string]bool{}
-	for n := range project.Services {
-		oneShot[n] = oneShot[n]
-		for dep, d := range project.Services[n].DependsOn {
-			oneShot[dep] = oneShot[dep] || d.Condition == "service_completed_successfully"
-		}
-	}
-	return oneShot, err
+	return release.Services(dir)
 }
 
 // stopped names a service of the release without a running (or, for a one-shot, successfully finished) container.
