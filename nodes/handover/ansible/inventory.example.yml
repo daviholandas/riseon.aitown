@@ -28,3 +28,7 @@ all:
           handover_sites:
             - {host: hello.example.com, port: 18080, public: true}
             - {host: hello-staging.internal.example.com, port: 18081, public: false}
+          # External watchdog (off by default). Deploy the Worker with handover first; see docs/v2/bright-watchdog.md.
+          handover_watchdog_enabled: false
+          handover_watchdog_origin: handover
+          handover_watchdog_endpoint: ""
