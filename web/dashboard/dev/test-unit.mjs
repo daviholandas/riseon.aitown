@@ -81,6 +81,7 @@ test('isRemoved only trusts an explicit removed flag', () => {
 
 test('eventText renders the raw ids the dispatcher sends in pt-BR', () => {
   assert.equal(eventText({ kind: 'moved', text: 'in-progress' }), 'Movido para Em desenvolvimento.');
+  assert.equal(eventText({ kind: 'moved', text: 'pull-request' }), 'Movido para Pull request.');
   assert.equal(eventText({ kind: 'run_started', text: 'engineer' }), 'Engineer iniciou a execução.');
   assert.equal(eventText({ kind: 'run_finished', text: 'engineer · failed' }), 'Engineer: Falhou.');
   assert.equal(eventText({ kind: 'comment', text: 'Item bloqueado.' }), 'Item bloqueado.');
@@ -536,6 +537,7 @@ test('explainFailure maps every known dispatcher reason in pt-BR and falls back 
     'A issue tem mais de 1.000 edições (limite de 10 páginas do histórico) e não pode ser verificada automaticamente. Abra uma nova issue para continuar.',
     'O checkout preservado do Engineer não pôde ser verificado para a correção automática.',
     'O PR foi fechado sem merge.',
+    'O PR foi mesclado durante a revisão.',
     'A execução excedeu a reserva de tokens (limite run_token_reserve na configuração).',
     'O Hermes informou um provedor ou modelo inesperado.',
     'O Lead devolveu uma especificação inválida ou a issue mudou.',
@@ -778,4 +780,94 @@ test('stageStepper includes done and staging shows neutral waiting notice when d
   const cards = collectNodes(boardRoot).filter((n) => n.tagName === 'article');
   assert.equal(nodeText(cards[0]).includes('Aguardando publicação'), true);
   assert.equal(nodeText(cards[1]).includes('Aguardando publicação'), false);
+});
+
+test('renderBoardView shows Pull request column between Code review and Homologação', () => {
+  const boardRoot = withFakeDoc(() =>
+    renderBoardView(
+      {
+        board: {
+          loading: false,
+          error: null,
+          data: {
+            items: [
+              {
+                repo: 'octo-org/example',
+                number: 88,
+                title: 'PR aguardando dono',
+                stage: 'pull-request',
+                blocked: false,
+                allowed_moves: [],
+              },
+            ],
+          },
+        },
+        projects: { data: null },
+        filters: { repo: 'all', type: 'all', priority: 'all' },
+        activeMobileStage: 'backlog',
+      },
+      { resetFilters() {}, setFilter() {}, flushPendingRender() {}, openItem() {}, moveItem() {}, openCreateModal() {} },
+    ),
+  );
+  const cols = collectNodes(boardRoot).filter((n) => n.className === 'kanban-col');
+  const stageIds = cols.map((c) => c.dataset.stage);
+  assert.deepEqual(stageIds, [
+    'backlog',
+    'refining',
+    'ready',
+    'in-progress',
+    'review',
+    'pull-request',
+    'staging',
+    'done',
+  ]);
+  const prCol = cols.find((c) => c.dataset.stage === 'pull-request');
+  assert.match(nodeText(prCol), /Pull request/);
+  assert.match(nodeText(prCol), /PR aguardando dono/);
+});
+
+test('seven-step stepper order and failed Reviewer in pull-request vs staging', () => {
+  const noop = { navigate() {}, openItem() {}, moveItem() {}, acceptHistory() {}, retryItem() {}, stopItem() {} };
+  const findStep = (steps, label) => steps.find((s) => (s.attrs['aria-label'] || '').startsWith(`${label}:`));
+
+  const prItem = {
+    repo: 'octo-org/billing-api',
+    number: 53,
+    title: 'PR aguardando merge',
+    stage: 'pull-request',
+    blocked: false,
+    allowed_moves: [],
+    run: { id: 'r-rev-pr', role: 'reviewer', state: 'failed', attempt: 1, error: 'A execução falhou no Hermes.' },
+    runs: [{ id: 'r-rev-pr', role: 'reviewer', state: 'failed', attempt: 1, error: 'A execução falhou no Hermes.' }],
+  };
+  const prStepper = withFakeDoc(() => stageStepper(prItem));
+  const prSteps = collectNodes(prStepper).filter((n) => n.attrs && n.attrs.role === 'listitem');
+  const labels = prSteps.map((s) => s.attrs['aria-label'].split(':')[0]);
+  assert.deepEqual(labels, [
+    'Refinamento',
+    'Pronto',
+    'Em desenvolvimento',
+    'Code review',
+    'Pull request',
+    'Homologação',
+    'Concluído',
+  ]);
+  assert.equal(findStep(prSteps, 'Code review').className, 'step step-warn');
+  assert.equal(findStep(prSteps, 'Pull request').className, 'step step-now');
+
+  const prDetail = withFakeDoc(() =>
+    renderDetailView({ detail: { loading: false, error: null, data: prItem }, route: { repo: prItem.repo, number: prItem.number } }, noop),
+  );
+  const prText = nodeText(prDetail);
+  assert.match(prText, /A última revisão não foi concluída, mas o item já avançou para Pull request\./);
+  assert.equal(/mergeado/i.test(prText), false, 'pull-request notice must not claim the PR was merged');
+  assert.equal(prText.includes('Execução do Reviewer falhou'), false);
+  assert.equal(collectNodes(prDetail).some((n) => n.tagName === 'button' && nodeText(n).includes('Tentar novamente')), false);
+
+  const stagingItem = { ...prItem, number: 54, stage: 'staging' };
+  const stagingDetail = withFakeDoc(() =>
+    renderDetailView({ detail: { loading: false, error: null, data: stagingItem }, route: { repo: stagingItem.repo, number: stagingItem.number } }, noop),
+  );
+  assert.match(nodeText(stagingDetail), /A última revisão não foi concluída\. O PR já foi aprovado e mergeado\./);
+  assert.match(nodeText(stagingDetail), /1 evento|0 eventos/);
 });

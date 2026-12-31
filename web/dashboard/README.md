@@ -17,9 +17,9 @@ node web/dashboard/dev/server.mjs --port=4173 --scenario=default
 Default dev password: `factory-dev` (override with `FACTORY_DEV_PASSWORD`, or pass `--auto-auth`).
 
 Available `--scenario` values:
-- `default`: items across all 7 columns, `needs_owner` actions, agent claim vs failing PR checks discrepancy, and `null` metric fields.
+- `default`: items across all 8 columns, `needs_owner` actions, agent claim vs failing PR checks discrepancy, and `null` metric fields.
 - `empty`: empty board, empty agents, and all nullable metrics set to `null` (`sem dados`).
-- `many`: 35+ items across all 7 columns and 3 repos.
+- `many`: 35+ items across all 8 columns and 3 repos.
 - `error`: `github_ok: false` / `stale: true` banner and failing agents/metrics endpoints.
 - `malicious`: XSS payloads in titles, Markdown, links, summaries, errors, and events.
 - `conflict`: triggers HTTP `409` on item moves to test conflict recovery.
@@ -33,4 +33,4 @@ node --test web/dashboard/dev/test-unit.mjs
 node --test web/dashboard/dev/test-browser.mjs
 ```
 
-`test-browser.mjs` launches headless Chrome via CDP (zero npm dependencies) and verifies strict CSP compliance, login, overview, 7-column board filters/move/409 conflict, item detail (claim vs proof), item creation, XSS resistance, empty/stale/error states, and light/dark themes.
+`test-browser.mjs` launches headless Chrome via CDP (zero npm dependencies) and verifies strict CSP compliance, login, overview, 8-column board filters/move/409 conflict, item detail (claim vs proof), item creation, XSS resistance, empty/stale/error states, and light/dark themes.

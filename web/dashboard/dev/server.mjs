@@ -45,7 +45,8 @@ const NEXT_ALLOWED = {
   refining: ['backlog', 'ready'],
   ready: ['backlog', 'in-progress'],
   'in-progress': ['backlog', 'ready', 'review'],
-  review: ['in-progress', 'staging'],
+  review: ['in-progress'],
+  'pull-request': [],
   staging: ['backlog', 'done'],
   done: [],
 };

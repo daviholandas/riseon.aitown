@@ -31,7 +31,114 @@ const (
 	reasonPromptSize   = "O contexto da tarefa excede 120 KiB. Reduza o texto da issue para tentar novamente."
 	reasonTooManyEdits = "A issue tem mais de 1.000 edições (limite de 10 páginas do histórico) e não pode ser verificada automaticamente. Abra uma nova issue para continuar."
 	reasonCheckoutLost = "O checkout preservado do Engineer não pôde ser verificado para a correção automática."
+	reasonMergedReview = "O PR foi mesclado durante a revisão."
 )
+
+func (s *Service) dispatcherSetBlocked(c card) bool {
+	if !c.item.Blocked {
+		return false
+	}
+	for n := len(c.timeline) - 1; n >= 0; n-- {
+		e := c.timeline[n]
+		if (e.Event == "labeled" || e.Event == "unlabeled") && e.Label.Name == "blocked" {
+			return e.Event == "labeled" && e.Actor != nil && s.app(e.Actor.Login)
+		}
+	}
+	return false
+}
+
+// isMergeClearableBlock reports whether a block on an already-merged PR was set
+// by the dispatcher itself for a run, review, CI or limit reason (and not for
+// trust, tampering, an unexpected branch/head, or by the owner).
+func (s *Service) isMergeClearableBlock(c card, r *record) bool {
+	if r == nil || r.tamperOpen() || len(c.undetermined) > 0 || len(unackedTampers(c.tampers, r.TamperAcks)) > 0 {
+		return false
+	}
+	if c.item.Blocked && !s.dispatcherSetBlocked(c) {
+		return false
+	}
+	switch r.BlockedReason {
+	case "", reasonApproval, reasonSensitive, reasonHistory, reasonTooManyEdits, reasonUnsafe, reasonBranch:
+		return false
+	case reasonRevisions, reasonRun, reasonFactory, reasonInterrupted, reasonInput, reasonPromptSize, reasonStopped, reasonMergedReview, reasonCheckoutLost:
+		return true
+	}
+	if len(r.Runs) == 0 {
+		return false
+	}
+	last := r.Runs[len(r.Runs)-1]
+	return (last.State == "failed" || last.State == "stopped") && last.Error != nil && *last.Error == r.BlockedReason
+}
+
+func (s *Service) handleMergedDuringReview(ctx context.Context, c *card, r *record) (bool, error) {
+	base, err := s.g.defaultBranch(ctx, c.repo)
+	if err != nil {
+		return false, err
+	}
+	p, err := s.g.findPull(ctx, c.repo, branch(c.issue.Number), base, s.cfg.AppBot)
+	if errors.Is(err, errUnsafePull) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if p == nil || p.MergedAt == nil || r.Head != p.Head.SHA || (r.Pull != 0 && r.Pull != p.Number) {
+		return false, nil
+	}
+	c.item.PR = prView(c.repo, p)
+	if r.ReviewedHead == p.Head.SHA {
+		c.item.PR.Review = r.Review
+	}
+	if !r.Active.Stopped || r.HaltReason == reasonMergedReview {
+		if err := s.halt(ctx, *c, r, reasonMergedReview, true); err != nil {
+			return true, err
+		}
+	} else {
+		if err := s.resume(ctx, *c, r); err != nil {
+			return true, err
+		}
+	}
+	if r.Active != nil {
+		if r.HaltReason == reasonMergedReview && c.valid && c.issue.State == "open" && c.item.Stage != "staging" {
+			_ = s.labels(ctx, *c, "staging", nil, nil)
+		}
+		return true, nil
+	}
+	return false, nil
+}
+
+func (s *Service) unblockMergedReview(ctx context.Context, c *card, r *record) error {
+	if c.issue.State == "open" && slices.ContainsFunc(c.issue.Labels, func(l label) bool { return l.Name == "blocked" }) {
+		if err := s.labels(ctx, *c, "", nil, []string{"blocked"}); err != nil {
+			return err
+		}
+		c.issue.Labels = slices.DeleteFunc(c.issue.Labels, func(l label) bool { return l.Name == "blocked" })
+	}
+	r.BlockPending, r.BlockedReason = false, ""
+	c.item.Blocked = false
+	return s.save()
+}
+
+func (s *Service) ensureDraft(ctx context.Context, repo string, p *pull, r *record) error {
+	if p == nil || p.Draft || r.DraftUnsupported {
+		return nil
+	}
+	err := s.g.setPullDraft(ctx, repo, p, true)
+	if errors.Is(err, errDraftUnsupported) {
+		r.DraftUnsupported = true
+		return s.save()
+	}
+	return err
+}
+
+func (s *Service) promotePullRequest(ctx context.Context, c card, p *pull, r *record) error {
+	if p.Draft {
+		if err := s.g.setPullDraft(ctx, c.repo, p, false); err != nil {
+			return err
+		}
+	}
+	return s.labels(ctx, c, "pull-request", nil, nil)
+}
 
 func untrustedReason(err error) string {
 	if errors.Is(err, errTooManyEdits) {
@@ -257,7 +364,7 @@ func (s *Service) advance(ctx context.Context, c *card) error {
 			return err
 		}
 	}
-	if r.BlockPending {
+	if r.BlockPending && (r.Active != nil || !s.isMergeClearableBlock(*c, r)) {
 		return s.block(ctx, *c, r, r.BlockedReason)
 	}
 	if c.valid && c.issue.State == "open" && !c.item.Blocked && c.stageEntry.Event == "labeled" &&
@@ -270,7 +377,14 @@ func (s *Service) advance(ctx context.Context, c *card) error {
 		return s.labels(ctx, *c, c.item.Stage, nil, nil)
 	}
 	if r.Active != nil {
-		return s.resume(ctx, *c, r)
+		if r.Active.Role == "reviewer" && (r.Head != "" || r.Pull != 0) {
+			if merged, err := s.handleMergedDuringReview(ctx, c, r); err != nil || merged {
+				return err
+			}
+		}
+		if r.Active != nil {
+			return s.resume(ctx, *c, r)
+		}
 	}
 	if fc := r.FormatCorrection; fc != nil {
 		expectedStage := map[string]string{"lead": "refining", "engineer": "in-progress", "reviewer": "review"}[fc.Role]
@@ -282,11 +396,14 @@ func (s *Service) advance(ctx context.Context, c *card) error {
 		}
 	}
 	if !c.valid {
+		if r.BlockPending {
+			return s.block(ctx, *c, r, r.BlockedReason)
+		}
 		return nil
 	}
 	var p *pull
 	var base string
-	if r.Head != "" || r.Pull != 0 || c.item.Stage == "review" || c.item.Stage == "staging" || c.item.Stage == "done" {
+	if r.Head != "" || r.Pull != 0 || c.item.Stage == "review" || c.item.Stage == "pull-request" || c.item.Stage == "staging" || c.item.Stage == "done" {
 		var err error
 		base, err = s.g.defaultBranch(ctx, c.repo)
 		if err != nil {
@@ -307,6 +424,11 @@ func (s *Service) advance(ctx context.Context, c *card) error {
 			c.item.PR.Review = r.Review
 		}
 		if p.MergedAt != nil {
+			if (c.item.Blocked || r.BlockPending) && s.isMergeClearableBlock(*c, r) {
+				if err := s.unblockMergedReview(ctx, c, r); err != nil {
+					return err
+				}
+			}
 			if c.item.Stage == "done" && c.issue.State == "closed" {
 				if r.ProductionPR != "" {
 					c.item.ProductionPRURL = &r.ProductionPR
@@ -324,9 +446,15 @@ func (s *Service) advance(ctx context.Context, c *card) error {
 			}
 			return s.production(ctx, c, p, r)
 		}
+		if r.BlockPending {
+			return s.block(ctx, *c, r, r.BlockedReason)
+		}
 		if p.State != "open" {
 			return s.block(ctx, *c, r, "O PR foi fechado sem merge.")
 		}
+	}
+	if r.BlockPending {
+		return s.block(ctx, *c, r, r.BlockedReason)
 	}
 	if c.issue.State != "open" || c.item.Blocked {
 		return nil
@@ -454,12 +582,14 @@ func (s *Service) advance(ctx context.Context, c *card) error {
 		}
 		switch {
 		case checks == "failing":
-			return s.revise(ctx, *c, r, feedback, ownerReview)
+			return s.revise(ctx, *c, r, p, feedback, ownerReview)
 		case ownerReview > r.OwnerReview:
 			c.item.PR.Review = "changes_requested"
-			return s.revise(ctx, *c, r, "The owner requested changes on this head. Use the issue's acceptance criteria.", ownerReview)
+			return s.revise(ctx, *c, r, p, "The owner requested changes on this head. Use the issue's acceptance criteria.", ownerReview)
 		case r.ReviewedHead == p.Head.SHA && r.Review == "changes_requested":
-			return s.revise(ctx, *c, r, r.Feedback, ownerReview)
+			return s.revise(ctx, *c, r, p, r.Feedback, ownerReview)
+		case checks == "passing" && r.ReviewedHead == p.Head.SHA && r.Review == "approved":
+			return s.promotePullRequest(ctx, *c, p, r)
 		case checks != "passing" || r.ReviewedHead == p.Head.SHA:
 			return nil
 		}
@@ -492,6 +622,46 @@ func (s *Service) advance(ctx context.Context, c *card) error {
 			return s.block(ctx, *c, r, reasonPromptSize)
 		}
 		return s.begin(ctx, *c, r, "reviewer", digest, base, prompt)
+	case "pull-request":
+		if p == nil {
+			return nil
+		}
+		checks, feedback, err := s.checks(ctx, c.repo, p.Head.SHA)
+		if err != nil {
+			return err
+		}
+		c.item.PR.Checks = checks
+		if r.PullChecks != checks {
+			r.PullChecks = checks
+			if err := s.save(); err != nil {
+				return err
+			}
+		}
+		ownerReview, err := s.ownerReview(ctx, c.repo, p)
+		if err != nil {
+			return err
+		}
+		switch {
+		case checks == "failing":
+			return s.revise(ctx, *c, r, p, feedback, ownerReview)
+		case ownerReview > r.OwnerReview:
+			c.item.PR.Review = "changes_requested"
+			return s.revise(ctx, *c, r, p, "The owner requested changes on this head. Use the issue's acceptance criteria.", ownerReview)
+		case r.ReviewedHead == p.Head.SHA && r.Review == "changes_requested":
+			return s.revise(ctx, *c, r, p, r.Feedback, ownerReview)
+		case r.ReviewedHead != p.Head.SHA || r.Review != "approved":
+			if r.ReviewedHead != p.Head.SHA && (r.ReviewedHead != "" || r.Review != "") {
+				r.ReviewedHead, r.Review = "", ""
+				if err := s.save(); err != nil {
+					return err
+				}
+			}
+			if err := s.ensureDraft(ctx, c.repo, p, r); err != nil {
+				return err
+			}
+			return s.labels(ctx, *c, "review", nil, nil)
+		}
+		return nil
 	}
 	return nil
 }
@@ -500,12 +670,12 @@ func prView(repo string, p *pull) *board.PR {
 	return &board.PR{Number: p.Number, URL: "https://github.com/" + repo + "/pull/" + strconv.Itoa(p.Number), Checks: "pending", Review: "pending"}
 }
 
-func (s *Service) revise(ctx context.Context, c card, r *record, feedback string, ownerReview int64) error {
+func (s *Service) revise(ctx context.Context, c card, r *record, p *pull, feedback string, ownerReview int64) error {
 	if r.RevisionHead != r.Head && r.Revision >= 3 {
 		return s.block(ctx, c, r, reasonRevisions)
 	}
 	// Save the intended stage change before contacting GitHub. The triggering
-	// head is unchanged if the labels request has to be retried.
+	// head is unchanged if the labels or draft request has to be retried.
 	if r.RevisionHead != r.Head {
 		r.Revision++
 		r.RevisionHead = r.Head
@@ -517,6 +687,9 @@ func (s *Service) revise(ctx context.Context, c card, r *record, feedback string
 		if err := s.save(); err != nil {
 			return err
 		}
+	}
+	if err := s.ensureDraft(ctx, c.repo, p, r); err != nil {
+		return err
 	}
 	return s.labels(ctx, c, "in-progress", nil, nil)
 }
@@ -984,10 +1157,16 @@ func (s *Service) deliver(ctx context.Context, c card, r *record, ck checkout) e
 			return err
 		}
 		c = fresh
-		err = s.g.call(ctx, c.repo, "POST", "/pulls", map[string]string{
-			"title": "Factory: " + c.issue.Title, "head": branch(c.issue.Number), "base": base,
-			"body": "Refs #" + strconv.Itoa(c.issue.Number) + "\n\nThis pull request requires human merge.",
-		}, nil)
+		title := "Factory: " + c.issue.Title
+		body := "Refs #" + strconv.Itoa(c.issue.Number) + "\n\nThis pull request requires human merge."
+		err = s.g.createPull(ctx, c.repo, title, branch(c.issue.Number), base, body, !r.DraftUnsupported)
+		if errors.Is(err, errDraftUnsupported) {
+			r.DraftUnsupported = true
+			if saveErr := s.save(); saveErr != nil {
+				return saveErr
+			}
+			err = s.g.createPull(ctx, c.repo, title, branch(c.issue.Number), base, body, false)
+		}
 		if err != nil {
 			return err
 		}
@@ -1099,6 +1278,11 @@ func (s *Service) review(ctx context.Context, c card, r *record, output roleOutp
 	p, err := s.g.findPull(ctx, c.repo, branch(c.issue.Number), x.Base, s.cfg.AppBot)
 	if err != nil {
 		return err
+	}
+	if p != nil && p.MergedAt != nil && p.Head.SHA == x.Parent && p.Number == r.Pull {
+		reason := reasonMergedReview
+		r.Runs[len(r.Runs)-1].Error = &reason
+		return s.finish(ctx, c, r, "stopped", "")
 	}
 	if p == nil || p.State != "open" || p.Head.SHA != x.Parent || p.Number != r.Pull {
 		return s.finish(ctx, c, r, "failed", reasonBranch)

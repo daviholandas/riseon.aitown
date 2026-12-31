@@ -41,7 +41,7 @@ export function renderOverviewView(state, actions) {
 
   const items = state.board.data?.items || [];
   const ownerItems = items.filter((it) => it.needs_owner);
-  const activeItems = items.filter((it) => !isRemoved(it) && ['in-progress', 'review', 'staging'].includes(it.stage));
+  const activeItems = items.filter((it) => !isRemoved(it) && ['in-progress', 'review', 'pull-request', 'staging'].includes(it.stage));
   const blockedItems = items.filter((it) => it.blocked);
   const conflictItems = items.filter((it) => hasClaimConflict(it));
 
@@ -142,7 +142,7 @@ export function renderOverviewView(state, actions) {
 
   if (activeItems.length === 0) {
     activeSection.appendChild(
-      emptyCard('Nenhum item em desenvolvimento', 'Itens em desenvolvimento, code review ou homologação aparecerão aqui.'),
+      emptyCard('Nenhum item em desenvolvimento', 'Itens em desenvolvimento, code review, pull request ou homologação aparecerão aqui.'),
     );
   } else {
     const list = el('div', { class: 'task-list' });

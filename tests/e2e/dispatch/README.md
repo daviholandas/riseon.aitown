@@ -48,7 +48,7 @@ placeholder key. Every scenario that injects a 401 therefore removes the file wh
 
 | Scenario | Assertion |
 | --- | --- |
-| Feature flow | created in the dashboard → Lead writes the specification → owner approves → Engineer changes a file in the sandbox and the repository test runs there → branch pushed and PR opened → required check green → Reviewer reads in a read-only sandbox → PR merged → Homologação |
+| Feature flow | created in the dashboard → Lead writes the specification → owner approves → Engineer changes a file in the sandbox and the repository test runs there → branch pushed and draft PR opened → required check green → Reviewer reads in a read-only sandbox → PR leaves draft and moves to Pull request → PR merged → Homologação |
 | Bug | goes from Backlog to Pronto and runs Engineer with no approval action and no Lead run |
 | Sensitive item | waits for the owner even with a specification |
 | Sensitive path | a diff under `sensitive_paths` of the default branch blocks before any pull request |

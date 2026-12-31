@@ -8,6 +8,7 @@ export const STAGES = [
   { id: 'ready', label: 'Pronto' },
   { id: 'in-progress', label: 'Em desenvolvimento' },
   { id: 'review', label: 'Code review' },
+  { id: 'pull-request', label: 'Pull request' },
   { id: 'staging', label: 'Homologação' },
   { id: 'done', label: 'Concluído' },
 ];
@@ -201,6 +202,9 @@ export function historicalRunNotice(item, run) {
     }
     return 'A última execução não foi concluída. O PR já foi aprovado e mergeado.';
   }
+  if (run.role === 'reviewer') {
+    return `A última revisão não foi concluída, mas o item já avançou para ${stageLabel(item.stage)}.`;
+  }
   return `A última execução do ${roleLabel(run.role)} não foi concluída, mas o item já avançou para ${stageLabel(item.stage)}.`;
 }
 
@@ -265,6 +269,11 @@ export const KNOWN_FAILURE_REASONS = [
     test: ({ raw }) => /mudou fora do despachante/i.test(raw),
     next: () =>
       'Confira a branch e o PR no GitHub para ver o que mudou fora da Factory. Desfaça a alteração externa ou mova o item para Refinamento para recomeçar.',
+  },
+  {
+    id: 'merged_during_review',
+    test: ({ raw }) => /pr foi mesclado durante a revisão/i.test(raw),
+    next: () => 'O PR já foi mesclado e não há nova revisão a executar. Confira o item em Homologação.',
   },
   {
     id: 'pr_closed',

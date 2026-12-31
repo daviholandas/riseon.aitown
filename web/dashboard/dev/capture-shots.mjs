@@ -21,7 +21,7 @@ const THEMES = ['dark', 'light'];
 
 const VIEWS = [
   { name: 'overview', hash: '#overview', ready: `document.querySelector('#owner-turn-heading')` },
-  { name: 'board', hash: '#board', ready: `document.querySelectorAll('.kanban-col').length === 7` },
+  { name: 'board', hash: '#board', ready: `document.querySelectorAll('.kanban-col').length === 8` },
   { name: 'detail', hash: '#item/octo-org/example/102', ready: `document.querySelector('#vs-heading')` },
   { name: 'agents', hash: '#agents', ready: `document.querySelector('.agent-card')` },
   { name: 'metrics', hash: '#metrics', ready: `document.querySelector('.hero-metric-num')` },
@@ -101,6 +101,24 @@ async function main() {
           }
         }
       }
+    }
+
+    if (mode === 'pull-request') {
+      for (const theme of THEMES) {
+        await browser.evalJs(`
+          localStorage.setItem('factory_dashboard_theme', '${theme}');
+          document.documentElement.setAttribute('data-theme', '${theme}');
+        `);
+        for (const vp of [VIEWPORTS[0], VIEWPORTS[2]]) {
+          await browser.setViewport(vp.width, vp.height, vp.mobile);
+          await browser.evalJs(`window.location.hash = '#item/octo-org/billing-api/53'`);
+          await browser.waitFor(`document.querySelector('#detail-title') && document.querySelectorAll('.step').length === 7`);
+          await new Promise((r) => setTimeout(r, 180));
+          await browser.screenshot(path.join(OUT_DIR, `pull-request-${vp.name}-${theme}.png`), true);
+        }
+      }
+      console.log(`Captured screenshots in ${OUT_DIR}`);
+      return;
     }
 
     // Trace views: desktop (1440) and phone (390), light and dark

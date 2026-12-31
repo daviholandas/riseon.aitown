@@ -189,7 +189,7 @@ Caddy, no dashboard password and no Caddy link for Hermes.
    so this is the simple path; a private package would need a read-only pull credential on the node, which this
    installer does not have.
 4. **Product repositories.** Every repository listed in `bright_dispatcher_config.projects` needs the board labels
-   (`stage:*`, `type:*`, `priority:*`, `blocked`, `sensitive`) and a `factory.yaml` on its default branch. Without
+   (`stage:*` including `stage:pull-request`, `type:*`, `priority:*`, `blocked`, `sensitive`) and a `factory.yaml` on its default branch. Without
    `factory.yaml` the dispatcher blocks every delivery.
 5. **GitHub App.** Reuse the existing App. First generate a new private key in the App settings and delete the old
    one, and only then raise the permissions; installing it on the factory's own repositories is not needed.
