@@ -24,6 +24,12 @@ if [[ -z "$public_name" || "$WATCHDOG_WORKER_NAME" == "$public_name" ]]; then
   exit 1
 fi
 
+origins="$(sed -n 's/^WATCHDOG_ORIGINS = "\([^"]*\)"$/\1/p' wrangler.toml | head -n1)"
+if [[ -z "$origins" ]]; then
+  echo "ERROR: WATCHDOG_ORIGINS is missing from wrangler.toml" >&2
+  exit 1
+fi
+
 command -v sops >/dev/null || { echo "ERROR: sops is required" >&2; exit 1; }
 command -v jq >/dev/null || { echo "ERROR: jq is required" >&2; exit 1; }
 [[ -r "$WATCHDOG_SECRETS_FILE" ]] || { echo "ERROR: cannot read WATCHDOG_SECRETS_FILE" >&2; exit 1; }
@@ -36,16 +42,30 @@ decrypt_secrets() {
   sops -d --output-type json "$WATCHDOG_SECRETS_FILE"
 }
 
-# Validate without printing values: required keys present, only known keys allowed.
-decrypt_secrets | jq -e '
+# Validate without printing values: known keys only, every origin in
+# wrangler.toml has its own WATCHDOG_KEY_<ORIGIN>, and two origins never share a key.
+decrypt_secrets | jq -e --arg origins "$origins" '
+  def origin_key: ascii_upcase | gsub("-"; "_") | "WATCHDOG_KEY_" + .;
   if type == "object" and
      ((.TELEGRAM_ALERTS_TOKEN // "") | type == "string" and length > 0) and
      ((.TELEGRAM_CHAT_ID // "") | type == "string" and length > 0) and
-     ((.WATCHDOG_KEY_BRIGHT // "") | type == "string" and length > 0) and
      ([to_entries[] | select(.key | test("^(TELEGRAM_ALERTS_TOKEN|TELEGRAM_CHAT_ID|WATCHDOG_KEY_[A-Z0-9_]+)$") | not)] | length == 0)
   then .
   else error("invalid WATCHDOG secrets: need TELEGRAM_ALERTS_TOKEN, TELEGRAM_CHAT_ID and WATCHDOG_KEY_<ORIGIN>")
   end
+  | . as $secrets
+  | ($origins | split(",") | map(gsub("^\\s+|\\s+$"; "")) | map(select(length > 0))) as $origin_list
+  | if ($origin_list | length) == 0 then error("WATCHDOG_ORIGINS is empty in wrangler.toml") else . end
+  | ($origin_list | map(. as $origin | {origin: $origin, value: ($secrets[$origin | origin_key] // "")})) as $rows
+  | ($rows | map(select((.value | type) != "string" or (.value | length) == 0)) | map(.origin)) as $missing
+  | if ($missing | length) > 0
+    then error("missing secret for origin(s): " + ($missing | join(", ")))
+    else .
+    end
+  | if ($rows | map(.value) | group_by(.) | map(select(length > 1)) | length) > 0
+    then error("two origins share the same send key; each origin needs its own key")
+    else .
+    end
 ' >/dev/null
 
 # Update secrets first (wrangler deploy never deletes secrets), then code and

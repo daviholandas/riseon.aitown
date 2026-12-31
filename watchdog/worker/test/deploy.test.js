@@ -88,3 +88,25 @@ test("deploy validates secrets before calling wrangler", async (t) => {
   const calls = await readFile(f.log, "utf8").catch(() => "");
   assert.equal(calls, "");
 });
+
+test("deploy refuses an origin without a secret key", async (t) => {
+  const f = await fixture(t, {
+    TELEGRAM_ALERTS_TOKEN: secrets.TELEGRAM_ALERTS_TOKEN,
+    TELEGRAM_CHAT_ID: secrets.TELEGRAM_CHAT_ID,
+    WATCHDOG_KEY_BRIGHT: secrets.WATCHDOG_KEY_BRIGHT,
+  });
+  const result = runDeploy(f.worker, f.env);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr + result.stdout, /missing secret for origin\(s\): handover/);
+  const calls = await readFile(f.log, "utf8").catch(() => "");
+  assert.equal(calls, "");
+});
+
+test("deploy refuses equal send keys for two origins", async (t) => {
+  const f = await fixture(t, { ...secrets, WATCHDOG_KEY_HANDOVER: secrets.WATCHDOG_KEY_BRIGHT });
+  const result = runDeploy(f.worker, f.env);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr + result.stdout, /share the same send key/);
+  const calls = await readFile(f.log, "utf8").catch(() => "");
+  assert.equal(calls, "");
+});

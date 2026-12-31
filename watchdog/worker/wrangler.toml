@@ -4,11 +4,12 @@ compatibility_date = "2026-02-24"
 workers_dev = true
 preview_urls = false
 
-# Worker settings live here, next to the code. To add an origin (for example
-# handover), update these two lines and deploy before enabling it on the server.
+# Worker settings live here, next to the code. Both servers are part of every
+# installation. To add another origin, update both lines and add its
+# WATCHDOG_KEY_<ORIGIN> secret before deploying.
 [vars]
-WATCHDOG_ORIGINS = "bright"
-WATCHDOG_PROFILES = "bright:bright"
+WATCHDOG_ORIGINS = "bright,handover"
+WATCHDOG_PROFILES = "bright:bright,handover:handover"
 HEARTBEAT_TIMEOUT_SECONDS = "600"
 
 [[durable_objects.bindings]]
