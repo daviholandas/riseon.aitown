@@ -1,4 +1,4 @@
-// 7-column Kanban board with project/type/priority filters,
+// 8-column Kanban board with project/type/priority filters,
 // desktop drag-and-drop (allowed_moves only), mobile/keyboard move picker, and 409 handling.
 
 import { icon } from '../icons.js';
@@ -173,7 +173,7 @@ export function renderBoardView(state, actions) {
   const boardEl = el('div', {
     class: 'kanban-board',
     role: 'region',
-    'aria-label': 'Quadro Kanban com 7 colunas',
+    'aria-label': 'Quadro Kanban com 8 colunas',
   });
 
   // Mobile quick jump pills

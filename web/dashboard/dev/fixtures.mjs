@@ -317,7 +317,7 @@ function buildDefaultScenario() {
         summary: null,
         error: null,
       },
-      allowed_moves: ['in-progress', 'staging'],
+      allowed_moves: ['in-progress'],
       body_markdown: 'Paginar categorias com cursor estável e limite padrão de 50 itens.',
       runs: [
         {
@@ -338,6 +338,66 @@ function buildDefaultScenario() {
       events: [
         { at: ago(19), kind: 'moved', text: 'Movido para Code review.', url: null },
         { at: ago(11), kind: 'run_started', text: 'Reviewer iniciou análise do PR #206.', url: 'https://github.com/octo-org/example/pull/206' },
+      ],
+    },
+    {
+      repo: 'octo-org/billing-api',
+      number: 53,
+      title: 'Retentar webhook de cobrança com backoff',
+      url: 'https://github.com/octo-org/billing-api/issues/53',
+      type: 'improvement',
+      stage: 'pull-request',
+      priority: 'medium',
+      blocked: false,
+      blocked_reason: null,
+      sensitive: false,
+      needs_owner: false,
+      owner_action: null,
+      created_at: ago(420),
+      updated_at: ago(8),
+      stage_since: ago(14),
+      author: 'owner',
+      pr: {
+        number: 207,
+        url: 'https://github.com/octo-org/billing-api/pull/207',
+        checks: 'passing',
+        review: 'approved',
+      },
+      production_pr_url: null,
+      run: {
+        id: 'run-53-1',
+        role: 'reviewer',
+        state: 'succeeded',
+        provider: 'zai',
+        model: 'glm-5.4',
+        attempt: 1,
+        started_at: ago(25),
+        finished_at: ago(15),
+        input_tokens: 6800,
+        output_tokens: 520,
+        summary: 'Revisão independente aprovada no commit atual.',
+        error: null,
+      },
+      allowed_moves: [],
+      body_markdown: 'Aplicar backoff exponencial com limite de tentativas para entregas de webhook.',
+      runs: [
+        {
+          id: 'run-53-1',
+          role: 'reviewer',
+          state: 'succeeded',
+          provider: 'zai',
+          model: 'glm-5.4',
+          attempt: 1,
+          started_at: ago(25),
+          finished_at: ago(15),
+          input_tokens: 6800,
+          output_tokens: 520,
+          summary: 'Revisão independente aprovada no commit atual.',
+          error: null,
+        },
+      ],
+      events: [
+        { at: ago(14), kind: 'moved', text: 'pull-request', url: null },
       ],
     },
     {
@@ -697,7 +757,7 @@ function buildEmptyScenario() {
 
 function buildManyScenario() {
   const base = buildDefaultScenario();
-  const stages = ['backlog', 'refining', 'ready', 'in-progress', 'review', 'staging', 'done'];
+  const stages = ['backlog', 'refining', 'ready', 'in-progress', 'review', 'pull-request', 'staging', 'done'];
   const types = ['feature', 'bug', 'improvement', 'tech-debt', 'security', null];
   const priorities = ['high', 'medium', 'low'];
   const repos = ['octo-org/example', 'octo-org/billing-api', 'octo-org/portal-web'];
@@ -722,12 +782,12 @@ function buildManyScenario() {
       updated_at: ago(15 + i * 3),
       stage_since: ago(10 + i * 4),
       author: 'owner',
-      pr: ['in-progress', 'review', 'staging', 'done'].includes(stage)
+      pr: ['in-progress', 'review', 'pull-request', 'staging', 'done'].includes(stage)
         ? {
             number: 500 + i,
             url: `https://github.com/${repo}/pull/${500 + i}`,
             checks: i % 5 === 0 ? 'failing' : i % 3 === 0 ? 'pending' : 'passing',
-            review: stage === 'done' || stage === 'staging' ? 'approved' : 'pending',
+            review: stage === 'done' || stage === 'staging' || stage === 'pull-request' ? 'approved' : 'pending',
           }
         : null,
       production_pr_url: stage === 'staging' ? `https://github.com/octo-org/deploy/pull/${700 + i}` : null,

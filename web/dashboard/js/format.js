@@ -8,6 +8,7 @@ export const STAGES = [
   { id: 'ready', label: 'Pronto' },
   { id: 'in-progress', label: 'Em desenvolvimento' },
   { id: 'review', label: 'Code review' },
+  { id: 'pull-request', label: 'Pull request' },
   { id: 'staging', label: 'Homologação' },
   { id: 'done', label: 'Concluído' },
 ];

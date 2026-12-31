@@ -666,7 +666,7 @@ textarea {
 
 .stepper {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 4px;
 }
 
@@ -1018,7 +1018,7 @@ textarea {
 
 .kanban-board {
   display: grid;
-  grid-template-columns: repeat(7, minmax(172px, 1fr));
+  grid-template-columns: repeat(8, minmax(160px, 1fr));
   gap: 10px;
   overflow-x: auto;
   padding-bottom: 10px;
@@ -2085,12 +2085,12 @@ dialog.modal-dialog::backdrop {
 .toast-leave { opacity: 0; transition: opacity 0.2s ease; }
 
 /* Responsive */
-@media (max-width: 1180px) {
+@media (max-width: 1320px) {
   .mobile-stage-bar {
     display: flex;
   }
   .kanban-board {
-    grid-template-columns: repeat(7, minmax(230px, 1fr));
+    grid-template-columns: repeat(8, minmax(230px, 1fr));
   }
 }
 
@@ -2162,7 +2162,7 @@ dialog.modal-dialog::backdrop {
   }
 
   .kanban-board {
-    grid-template-columns: repeat(7, calc(100vw - 36px));
+    grid-template-columns: repeat(8, calc(100vw - 36px));
     scroll-snap-type: x mandatory;
   }
 

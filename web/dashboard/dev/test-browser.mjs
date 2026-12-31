@@ -86,9 +86,9 @@ test('1. Login flow, strict CSP compliance, and Overview ("Sua vez" first)', asy
   assert.deepEqual(cspViolations, []);
 });
 
-test('2. Kanban board: 7 columns, filters, move with confirmation, and 409 conflict', async () => {
+test('2. Kanban board: 8 columns, filters, move with confirmation, and 409 conflict', async () => {
   await browser.evalJs(`window.location.hash = '#board'`);
-  await browser.waitFor(`document.querySelectorAll('.kanban-col').length === 7`);
+  await browser.waitFor(`document.querySelectorAll('.kanban-col').length === 8`);
 
   const colTitles = await browser.evalJs(`
     Array.from(document.querySelectorAll('.kanban-col-title')).map((el) => el.textContent.trim())
@@ -99,6 +99,7 @@ test('2. Kanban board: 7 columns, filters, move with confirmation, and 409 confl
     'Pronto',
     'Em desenvolvimento',
     'Code review',
+    'Pull request',
     'Homologação',
     'Concluído',
   ]);
@@ -143,11 +144,11 @@ test('2. Kanban board: 7 columns, filters, move with confirmation, and 409 confl
   await browser.waitFor(`document.body.innerText.includes('SSE com select focado')`, 2000);
   assert.equal(await browser.evalJs(`document.activeElement?.id`), 'filter-priority');
 
-  // Reset filters -> all 8 cards return
+  // Reset filters -> all 9 cards return
   await browser.evalJs(`
     Array.from(document.querySelectorAll('.filter-bar button')).find((b) => b.textContent.includes('Limpar')).click();
   `);
-  await browser.waitFor(`document.querySelectorAll('.kanban-card').length === 8`, 2000);
+  await browser.waitFor(`document.querySelectorAll('.kanban-card').length === 9`, 2000);
 
   // Move item #101 (refining -> ready) via keyboard/mobile Move button + confirmation dialog
   await browser.evalJs(`
@@ -271,7 +272,12 @@ test('6. SSE during drag, button focus, and mobile board scroll preserves all th
   await setScenario('default');
   await browser.setViewport(390, 844, true);
   await browser.evalJs(`window.location.hash = '#board'`);
-  await browser.waitFor(`document.querySelectorAll('.kanban-col').length === 7`);
+  await browser.waitFor(`document.querySelectorAll('.kanban-col').length === 8`);
+  const mobilePills = await browser.evalJs(`
+    Array.from(document.querySelectorAll('.stage-pill')).map((el) => el.textContent.trim())
+  `);
+  assert.equal(mobilePills.length, 8);
+  assert.match(mobilePills[5], /^Pull request \(1\)$/);
 
   // Focus a specific Move button and scroll the mobile Kanban board horizontally
   const beforeScroll = await browser.evalJs(`(() => {
@@ -334,7 +340,7 @@ test('6. SSE during drag, button focus, and mobile board scroll preserves all th
 test('7. SSE disconnect and reconnect reloads changes made while offline', async () => {
   await setScenario('default');
   await browser.evalJs(`window.location.hash = '#board'`);
-  await browser.waitFor(`document.querySelectorAll('.kanban-col').length === 7`);
+  await browser.waitFor(`document.querySelectorAll('.kanban-col').length === 8`);
   await browser.waitFor(`document.querySelector('.sse-pill')?.textContent.includes('Ao vivo')`);
 
   const res = await fetch(`${baseUrl}/__dev/drop-sse`, {
@@ -351,7 +357,7 @@ test('7. SSE disconnect and reconnect reloads changes made while offline', async
 test('8. Out-of-order board responses do not overwrite newer data with older response', async () => {
   await setScenario('default');
   await browser.evalJs(`window.location.hash = '#board'`);
-  await browser.waitFor(`document.querySelectorAll('.kanban-col').length === 7`);
+  await browser.waitFor(`document.querySelectorAll('.kanban-col').length === 8`);
   await new Promise((r) => setTimeout(r, 200));
 
   const qRes = await fetch(`${baseUrl}/__dev/queue-board-responses`, {

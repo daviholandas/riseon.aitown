@@ -165,7 +165,7 @@ export function hasClaimConflict(item) {
 }
 
 export function stageStepper(item) {
-  const steps = STAGES.slice(1, 6); // refining -> staging (5 key active milestones)
+  const steps = STAGES.slice(1, 7); // refining -> staging (6 key active milestones)
   const order = STAGES.map((s) => s.id);
   const currentIdx = order.indexOf(item.stage);
   const list = el('div', { class: 'stepper', role: 'list', 'aria-label': 'Etapas do item' });

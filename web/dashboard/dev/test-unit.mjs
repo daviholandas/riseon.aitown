@@ -74,6 +74,7 @@ test('isRemoved only trusts an explicit removed flag', () => {
 
 test('eventText renders the raw ids the dispatcher sends in pt-BR', () => {
   assert.equal(eventText({ kind: 'moved', text: 'in-progress' }), 'Movido para Em desenvolvimento.');
+  assert.equal(eventText({ kind: 'moved', text: 'pull-request' }), 'Movido para Pull request.');
   assert.equal(eventText({ kind: 'run_started', text: 'engineer' }), 'Engineer iniciou a execução.');
   assert.equal(eventText({ kind: 'run_finished', text: 'engineer · failed' }), 'Engineer: Falhou.');
   assert.equal(eventText({ kind: 'comment', text: 'Item bloqueado.' }), 'Item bloqueado.');
@@ -510,4 +511,48 @@ test('validateDraftChain enforces role policy, Kilo allowlist, Z.AI prefix, and 
     { provider: 'zai', model: 'GLM-5.4' },
   ], owners), /repetidos/);
   assert.match(validateDraftChain(reviewer, [], owners), /1 e 4/);
+});
+
+test('renderBoardView shows Pull request column between Code review and Homologação', () => {
+  const boardRoot = withFakeDoc(() =>
+    renderBoardView(
+      {
+        board: {
+          loading: false,
+          error: null,
+          data: {
+            items: [
+              {
+                repo: 'octo-org/example',
+                number: 88,
+                title: 'PR aguardando dono',
+                stage: 'pull-request',
+                blocked: false,
+                allowed_moves: [],
+              },
+            ],
+          },
+        },
+        projects: { data: null },
+        filters: { repo: 'all', type: 'all', priority: 'all' },
+        activeMobileStage: 'backlog',
+      },
+      { resetFilters() {}, setFilter() {}, flushPendingRender() {}, openItem() {}, moveItem() {}, openCreateModal() {} },
+    ),
+  );
+  const cols = collectNodes(boardRoot).filter((n) => n.className === 'kanban-col');
+  const stageIds = cols.map((c) => c.dataset.stage);
+  assert.deepEqual(stageIds, [
+    'backlog',
+    'refining',
+    'ready',
+    'in-progress',
+    'review',
+    'pull-request',
+    'staging',
+    'done',
+  ]);
+  const prCol = cols.find((c) => c.dataset.stage === 'pull-request');
+  assert.match(nodeText(prCol), /Pull request/);
+  assert.match(nodeText(prCol), /PR aguardando dono/);
 });

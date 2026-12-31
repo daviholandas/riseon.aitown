@@ -103,7 +103,7 @@ export function renderMetricsView(state, actions) {
   const stageHours = ops.stage_hours || {};
   const stageKeys = Object.keys(stageHours).length > 0
     ? Object.keys(stageHours)
-    : STAGES.slice(0, 6).map((s) => s.id);
+    : STAGES.slice(0, 7).map((s) => s.id);
   const numericHours = stageKeys
     .map((k) => stageHours[k])
     .filter((v) => typeof v === 'number' && !Number.isNaN(v) && v >= 0);

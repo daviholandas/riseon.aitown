@@ -21,7 +21,7 @@ const THEMES = ['dark', 'light'];
 
 const VIEWS = [
   { name: 'overview', hash: '#overview', ready: `document.querySelector('#owner-turn-heading')` },
-  { name: 'board', hash: '#board', ready: `document.querySelectorAll('.kanban-col').length === 7` },
+  { name: 'board', hash: '#board', ready: `document.querySelectorAll('.kanban-col').length === 8` },
   { name: 'detail', hash: '#item/octo-org/example/102', ready: `document.querySelector('#vs-heading')` },
   { name: 'agents', hash: '#agents', ready: `document.querySelector('.agent-card')` },
   { name: 'metrics', hash: '#metrics', ready: `document.querySelector('.hero-metric-num')` },
