@@ -61,7 +61,7 @@ v1_up() {
   v1hs users create aitown >/dev/null
 }
 
-# vm_boot <name> <container ip> <guest ip> <memory MB> <mac>: a fresh Ubuntu guest, as delivered by a provider.
+# vm_boot <name> <container ip> <guest ip> <memory MB> <mac> [vCPUs, default 2]: a fresh Ubuntu guest, as delivered by a provider.
 vm_boot() {
   local name=$1 cip=$2 gip=$3 mem=$4 mac=$5 pub dir=$LAB/$1
   pub=$(ctl cat /root/.ssh/id_ed25519.pub)
@@ -99,7 +99,7 @@ CF
   podman run --rm --network none -v "$dir:/lab" "localhost/$ID-qemu" \
     genisoimage -quiet -output /lab/seed.iso -volid cidata -joliet -rock /lab/seed/user-data /lab/seed/meta-data /lab/seed/network-config
   podman run -d --name "$ID-$name" --network "$ID" --ip "$cip" --cap-add NET_ADMIN --device /dev/kvm --device /dev/net/tun \
-    -e VM_CPUS=2 -e VM_MEM_MB="$mem" -e VM_MAC="$mac" \
+    -e VM_CPUS="${6:-2}" -e VM_MEM_MB="$mem" -e VM_MAC="$mac" \
     -v "$dir:/lab" -v "$CACHE/images/$IMAGE_SHA256.img:/cache/base.img:ro" -v "$HERE/vm/qemu-run.sh:/qemu-run.sh:ro" \
     "localhost/$ID-qemu" /qemu-run.sh >/dev/null
   local _

@@ -131,18 +131,20 @@ response=$(curl -fsS --unix-socket "$sock" -H 'Content-Type: application/json' \
   -d '{"task_id":"factory-vm-full"}' http://broker/v1/sandboxes)
 full=$(jq -er .id <<<"$response")
 trap 'docker rm -f "$full" >/dev/null 2>&1 || true' EXIT
-test "$(jq -er .memory_mb <<<"$response")" = 4096
-test "$(docker inspect "$full" -f '{{.HostConfig.MemorySwap}}')" = "$((5120 * 1024 * 1024))"
-# 3.2 GB of real memory in one shell variable (gVisor streams it in at about 30 MB/s), then held for a minute.
-docker exec -d "$full" bash -c 'held=$(head -c 3200000000 /dev/zero | tr "\0" x); sleep 60'
+test "$(jq -er .memory_mb <<<"$response")" = 8192
+test "$(docker inspect "$full" -f '{{.HostConfig.MemorySwap}}')" = "$((9216 * 1024 * 1024))"
+# 3.2 GB of real memory in one variable of each of two shells (gVisor streams it in at about 30 MB/s), then held.
+for _ in 1 2; do
+  docker exec -d "$full" bash -c 'held=$(head -c 3200000000 /dev/zero | tr "\0" x); sleep 120'
+done
 scope="/sys/fs/cgroup/system.slice/docker-$(docker inspect -f '{{.Id}}' "$full").scope"
 used=0
-for _ in $(seq 150); do
+for _ in $(seq 240); do
   used=$(cat "$scope/memory.current" 2>/dev/null || echo 0)
-  [[ $used -gt 2800000000 ]] && break
+  [[ $used -gt 5800000000 ]] && break
   sleep 1
 done
-[[ $used -gt 2800000000 ]] || { echo "FAIL: the sandbox only reached $used bytes"; exit 1; }
+[[ $used -gt 5800000000 ]] || { echo "FAIL: the sandbox only reached $used bytes"; exit 1; }
 available=$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)
 total=$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)
 floor=$((total * 10 / 100))

@@ -234,11 +234,12 @@ services:
       BROKER_EGRESS_PROXY_URL: "http://aitown-sandbox-egress-proxy:3128"
       BROKER_NO_PROXY: "localhost,127.0.0.1"
       BROKER_MAX_CONCURRENT: "1"
-      # One sandbox at a time gets 4 GiB of memory and at most 1 GiB of swap above it (Docker would grant
-      # another 4 GiB of swap by default): on an 8 GiB node that leaves room for Hermes and the other services.
-      BROKER_MAX_MEMORY_MB: "4096"
+      # One sandbox at a time gets 8 GiB of memory and at most 1 GiB of swap above it (Docker would grant
+      # another 8 GiB of swap by default): on a 4 vCPU / 16 GiB node that leaves one vCPU and about 4 GiB beyond
+      # the caps of the other services.
+      BROKER_MAX_MEMORY_MB: "8192"
       BROKER_MAX_SWAP_MB: "1024"
-      BROKER_MAX_CPUS: "1.5"
+      BROKER_MAX_CPUS: "3"
       BROKER_MAX_PIDS: "512"
       BROKER_MAX_TTL_SECONDS: "3900"
       BROKER_MAX_RO_CACHE_MB: "4096"

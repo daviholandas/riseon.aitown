@@ -159,7 +159,7 @@ SH
 
 # A damaged or missing archive must stop the playbook before anything on the host changes.
 check_bad_archive() {
-  vm_boot bright "$NET4.4" "$BR_IP" 8192 52:54:00:77:00:10
+  vm_boot bright "$NET4.4" "$BR_IP" 16384 52:54:00:77:00:10 4
   local sha bad=0
   sha=$(<"$LAB/state.sha")
   ctl bash -euo pipefail <<'SH'
@@ -357,7 +357,7 @@ check_disaster() {
   ctl sh -c 'cat >/lab/dr.tar.gz' <"$LAB/dr.tar.gz"
   podman rm -f -t 2 "$ID-bright" >/dev/null
   podman unshare rm -rf -- "$LAB/bright"
-  vm_boot bright "$NET4.4" "$BR_IP" 8192 52:54:00:77:00:10
+  vm_boot bright "$NET4.4" "$BR_IP" 16384 52:54:00:77:00:10 4
   ctl sh -c 'ssh-keygen -R 100.64.0.1 >/dev/null 2>&1'
   br_inventory /lab/dr.tar.gz "$(ctl sha256sum /lab/dr.tar.gz | cut -d' ' -f1)" bright
   br_playbook >"$LAB/logs/bright-dr.log" 2>&1 || { tail -40 "$LAB/logs/bright-dr.log"; return 1; }
