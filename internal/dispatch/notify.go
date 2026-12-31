@@ -27,6 +27,7 @@ const (
 	notifyMaxBadRequestAttempts = 3
 	notifyMaxAge                = 24 * time.Hour
 	notifyStallThreshold        = 20 * time.Minute
+	notifyCauseGroupWindow      = 30 * time.Minute
 	notifyPauseInterval         = 30 * time.Minute
 	notifyTitleMaxRunes         = 80
 	notifyTextMaxRunes          = 4096
@@ -54,13 +55,23 @@ var notifyTransport = func() *http.Transport {
 }()
 
 type notifyState struct {
-	BaselineRepos    map[string]bool         `json:"baseline_repos,omitempty"`
-	PendingBaseline  map[string]bool         `json:"pending_baseline,omitempty"`
-	Items            map[string]notifiedItem `json:"items,omitempty"`
-	Queue            []queuedMessage         `json:"queue,omitempty"`
-	ExpiredProviders map[string]bool         `json:"expired_providers,omitempty"`
-	DailyLimitDay    string                  `json:"daily_limit_day,omitempty"`
-	StalledRuns      map[string]bool         `json:"stalled_runs,omitempty"`
+	BaselineRepos     map[string]bool            `json:"baseline_repos,omitempty"`
+	PendingBaseline   map[string]bool            `json:"pending_baseline,omitempty"`
+	Items             map[string]notifiedItem    `json:"items,omitempty"`
+	Queue             []queuedMessage            `json:"queue,omitempty"`
+	ExpiredProviders  map[string]bool            `json:"expired_providers,omitempty"`
+	DailyLimitDay     string                     `json:"daily_limit_day,omitempty"`
+	StalledRuns       map[string]bool            `json:"stalled_runs,omitempty"`
+	ActiveCauseGroups map[string]causeGroupState `json:"active_cause_groups,omitempty"`
+}
+
+type causeGroupState struct {
+	Type      string    `json:"type"`
+	CauseKey  string    `json:"cause_key"`
+	FirstAt   time.Time `json:"first_at"`
+	LastAt    time.Time `json:"last_at"`
+	WindowEnd time.Time `json:"window_end"`
+	Items     []string  `json:"items"`
 }
 
 type notifiedItem struct {
@@ -117,6 +128,9 @@ func (s *Service) ensureNotifyStateLocked() *notifyState {
 	}
 	if ns.StalledRuns == nil {
 		ns.StalledRuns = map[string]bool{}
+	}
+	if ns.ActiveCauseGroups == nil {
+		ns.ActiveCauseGroups = map[string]causeGroupState{}
 	}
 	return ns
 }
@@ -713,19 +727,18 @@ func (s *Service) emitItemTransitionLocked(item board.Item, prev notifiedItem, p
 	// Priority 3: "Problema"
 	if cur.Blocked && (!prevExists || !prev.Blocked || (cur.BlockedReason != "" && cur.BlockedReason != prev.BlockedReason)) {
 		what, next := notifyFailureText(item, item.Run)
-		detail := fmt.Sprintf("%s Etapa atual: %s.", what, stageText)
 		if data := notifyBlockedData(item.Run); data != "" {
-			detail += "\n" + data
+			what = fmt.Sprintf("%s Etapa atual: %s.\n%s", what, stageText, data)
 			next = "Abra o painel para responder e continuar."
+			return s.emitProblemAlertLocked(item, what, next, dashURL, now, true)
 		}
-		return s.enqueueNotificationLocked("problem", formatNotifyMessage("problem", item.Repo, item.Number, item.Title, detail, next, dashURL, "Abrir no painel"), false, now)
+		return s.emitProblemAlertLocked(item, fmt.Sprintf("%s Etapa atual: %s.", what, stageText), next, dashURL, now, false)
 	}
 	if item.Run != nil && item.Run.State == "failed" && item.Run.ID != prev.LastFailedRunID {
 		autoCorrecting := r != nil && r.FormatCorrection != nil && r.Active == nil
 		if !autoCorrecting && !isHistoricalFailedRunItem(item, item.Run) {
 			what, next := notifyFailureText(item, item.Run)
-			detail := fmt.Sprintf("%s Etapa atual: %s.", what, stageText)
-			return s.enqueueNotificationLocked("problem", formatNotifyMessage("problem", item.Repo, item.Number, item.Title, detail, next, dashURL, "Abrir no painel"), false, now)
+			return s.emitProblemAlertLocked(item, fmt.Sprintf("%s Etapa atual: %s.", what, stageText), next, dashURL, now, false)
 		}
 		return false
 	}
@@ -734,6 +747,69 @@ func (s *Service) emitItemTransitionLocked(item board.Item, prev notifiedItem, p
 	if prevExists && prev.Stage != "" && prev.Stage != cur.Stage {
 		detail := fmt.Sprintf("%s → %s", notifyStageLabel(prev.Stage), stageText)
 		return s.enqueueNotificationLocked("moved", formatNotifyMessage("moved", item.Repo, item.Number, item.Title, detail, "", dashURL, "Abrir no painel"), true, now)
+	}
+	return false
+}
+
+func (s *Service) emitProblemAlertLocked(item board.Item, detail, fallbackNext, dashURL string, now time.Time, hasBlockedData bool) bool {
+	p := item.Problem
+	if p == nil {
+		raw := ""
+		if item.BlockedReason != nil {
+			raw = *item.BlockedReason
+		} else if item.Run != nil && item.Run.Error != nil {
+			raw = *item.Run.Error
+		}
+		fk, prov, hasProbs := "", "", false
+		if item.Run != nil {
+			fk = item.Run.FailureKind
+			prov = item.Run.Provider
+			hasProbs = len(item.Run.Problems) > 0
+		}
+		if raw != "" || fk != "" || hasProbs {
+			p = classifyProblem(raw, fk, prov, hasProbs)
+		}
+	}
+
+	k := key(item.Repo, item.Number)
+	if p != nil && (p.Type == ProblemInfrastructure || p.Type == ProblemProvider) && p.CauseKey != "" {
+		ns := s.ensureNotifyStateLocked()
+		if g, ok := ns.ActiveCauseGroups[p.CauseKey]; ok && now.Before(g.WindowEnd) {
+			if !containsString(g.Items, k) {
+				g.Items = append(g.Items, k)
+			}
+			g.LastAt = now
+			ns.ActiveCauseGroups[p.CauseKey] = g
+			slog.Info("problem notification grouped", "cause_key", p.CauseKey, "type", p.Type, "item", k, "group_size", len(g.Items))
+			return false
+		}
+		ns.ActiveCauseGroups[p.CauseKey] = causeGroupState{
+			Type:      p.Type,
+			CauseKey:  p.CauseKey,
+			FirstAt:   now,
+			LastAt:    now,
+			WindowEnd: now.Add(notifyCauseGroupWindow),
+			Items:     []string{k},
+		}
+	}
+
+	fullDetail := detail
+	action := fallbackNext
+	if p != nil {
+		header := fmt.Sprintf("Tipo: %s · Quem age: %s", p.TypeLabel, p.Actor)
+		fullDetail = header + "\n" + detail
+		if !hasBlockedData && p.OwnerAction != "" {
+			action = p.OwnerAction
+		}
+	}
+	return s.enqueueNotificationLocked("problem", formatNotifyMessage("problem", item.Repo, item.Number, item.Title, fullDetail, action, dashURL, "Abrir no painel"), false, now)
+}
+
+func containsString(list []string, target string) bool {
+	for _, s := range list {
+		if s == target {
+			return true
+		}
 	}
 	return false
 }
@@ -868,6 +944,12 @@ func (s *Service) recordProviderRecoveredLocked(provider string) {
 	}
 	if providerKey := notifyProviderKey(provider); providerKey != "" {
 		delete(s.state.data.Notify.ExpiredProviders, providerKey)
+		suffix := ":" + providerKey
+		for ck := range s.state.data.Notify.ActiveCauseGroups {
+			if strings.HasPrefix(ck, "provider:") && strings.HasSuffix(ck, suffix) {
+				delete(s.state.data.Notify.ActiveCauseGroups, ck)
+			}
+		}
 	}
 }
 

@@ -231,7 +231,7 @@ func runFailure(v result) string {
 	}
 	switch v.Exit {
 	case 0:
-		return "O Hermes terminou sem confirmar o resultado ou o consumo. Tente novamente e, se persistir, peça ao operador para verificar os logs locais."
+		return reasonUnconfirmedResult
 	case 3:
 		return reasonInput
 	case 4:
@@ -361,6 +361,10 @@ func (s *Service) controlHold(ctx context.Context, c card, r *record) (card, err
 }
 
 func (s *Service) advance(ctx context.Context, c *card) error {
+	return s.advanceWithHealth(ctx, c, false)
+}
+
+func (s *Service) advanceWithHealth(ctx context.Context, c *card, runnerOK bool) error {
 	r := s.state.data.Items[key(c.repo, c.issue.Number)]
 	if r != nil && r.Closing != nil {
 		return s.processClosingLocked(ctx, c, r)
@@ -516,11 +520,18 @@ func (s *Service) advance(ctx context.Context, c *card) error {
 			return s.block(ctx, *c, r, r.BlockedReason)
 		}
 		if p.State != "open" {
-			return s.block(ctx, *c, r, "O PR foi fechado sem merge.")
+			return s.block(ctx, *c, r, reasonPRClosed)
 		}
 	}
 	if r.BlockPending {
 		return s.block(ctx, *c, r, r.BlockedReason)
+	}
+	if c.issue.State == "open" && c.item.Blocked && runnerOK {
+		if continued, err := s.tryAutoContinueInfraLocked(ctx, c, r, runnerOK); err != nil {
+			return err
+		} else if continued {
+			return nil
+		}
 	}
 	if c.issue.State != "open" || c.item.Blocked {
 		return nil
@@ -1036,12 +1047,6 @@ func (s *Service) applyResult(ctx context.Context, c card, r *record, ck checkou
 		if x.Result.State == "stopped" {
 			return s.finish(ctx, c, r, "stopped", reasonStopped)
 		}
-		if x.Result.Exit == 4 && x.Role == "engineer" && r.RevisionHead == r.Head && r.Revision > 0 && !r.RevisionRefunded {
-			// A factory failure is not task feedback: the revision round this run
-			// consumed goes back, so the owner does not lose one of the three.
-			r.Revision--
-			r.RevisionRefunded = true
-		}
 		run.FailureKind, run.RetryAt = failureKind(x.Result), failureRetryAt(x.Result)
 		return s.finish(ctx, c, r, "failed", runFailure(x.Result))
 	}
@@ -1056,7 +1061,7 @@ func (s *Service) applyResult(ctx context.Context, c card, r *record, ck checkou
 		return s.finish(ctx, c, r, "failed", reasonRun)
 	}
 	if !validProvider(x.Role, x.Result.Provider, x.Result.Model) {
-		return s.finish(ctx, c, r, "failed", "O Hermes informou um provedor ou modelo inesperado.")
+		return s.finish(ctx, c, r, "failed", reasonUnexpectedProvider)
 	}
 	// Read again before anything is published: a control applied since the
 	// tick's read holds, and the run stops instead of publishing.
@@ -1124,11 +1129,11 @@ func (s *Service) applyResult(ctx context.Context, c card, r *record, ck checkou
 		}
 		if x.Phase == "returned" {
 			if digest != x.Digest || hasSpec(fresh) || (fresh.item.Type != nil && *fresh.item.Type == "feature" && output.lead.Spec == nil) {
-				return s.finish(ctx, fresh, r, "failed", "O Lead devolveu uma especificação inválida ou a issue mudou.")
+				return s.finish(ctx, fresh, r, "failed", reasonInvalidSpec)
 			}
 			x.Prompt = fresh.issue.Body + output.lead.markdown()
 			if len(x.Prompt) > 48000 {
-				return s.finish(ctx, fresh, r, "failed", "A especificação excede o limite de tamanho.")
+				return s.finish(ctx, fresh, r, "failed", reasonSpecSize)
 			}
 			x.Phase = "publish"
 			if err := s.save(); err != nil {
@@ -1241,21 +1246,21 @@ func (s *Service) deliver(ctx context.Context, c card, r *record, ck checkout, s
 		}
 		var secretErr secretChangeError
 		if errors.As(err, &secretErr) {
-			return s.finish(ctx, c, r, "failed", fmt.Sprintf("O trabalho contém uma possível credencial em %s e não foi publicado.", cleanOwnerText(secretErr.path, 300)))
+			return s.finish(ctx, c, r, "failed", fmt.Sprintf("%s%s e não foi publicado.", reasonSecretPathPrefix, cleanOwnerText(secretErr.path, 300)))
 		}
 		if errors.Is(err, errSecretChange) {
-			return s.finish(ctx, c, r, "failed", "O trabalho contém uma possível credencial e não foi publicado.")
+			return s.finish(ctx, c, r, "failed", reasonSecretChange)
 		}
 		if errors.Is(err, errEmptyChange) {
 			if saveBlocked {
-				return s.finish(ctx, c, r, "failed", "O Engineer relatou um impedimento.")
+				return s.finish(ctx, c, r, "failed", reasonEngineerBlocked)
 			}
 			// Previously saved blocked work can be delivered without a further
 			// edit once the Engineer has resolved the outstanding question.
 			if r.UnpublishedHead != "" && x.Parent == r.UnpublishedHead {
 				commit, err = x.Parent, nil
 			} else {
-				return s.finish(ctx, c, r, "failed", "O Engineer devolveu uma árvore sem alterações.")
+				return s.finish(ctx, c, r, "failed", reasonNoChanges)
 			}
 		}
 		if err != nil {
@@ -1271,7 +1276,7 @@ func (s *Service) deliver(ctx context.Context, c card, r *record, ck checkout, s
 	}
 	sensitive, err := ck.sensitive(ctx, token, base, x.Commit, x.Parent)
 	if err != nil {
-		return s.finish(ctx, c, r, "failed", "A política de caminhos sensíveis da branch padrão está indisponível ou inválida.")
+		return s.finish(ctx, c, r, "failed", reasonSensitivePolicy)
 	}
 	// Check the current controls after computing the diff and immediately
 	// before the branch and pull request are published.
@@ -1304,7 +1309,7 @@ func (s *Service) deliver(ctx context.Context, c card, r *record, ck checkout, s
 				return err
 			}
 			if r.DraftUnsupported {
-				return s.finish(ctx, c, r, "failed", "O trabalho não foi salvo porque o PR não pode voltar a rascunho.")
+				return s.finish(ctx, c, r, "failed", reasonPRNotDraft)
 			}
 			p, err = s.g.findPull(ctx, c.repo, branch(c.issue.Number), base, s.cfg.AppBot)
 			if err != nil {
@@ -1347,7 +1352,7 @@ func (s *Service) deliver(ctx context.Context, c card, r *record, ck checkout, s
 		if err := s.save(); err != nil {
 			return err
 		}
-		return s.finish(ctx, c, r, "failed", "O Engineer relatou um impedimento.")
+		return s.finish(ctx, c, r, "failed", reasonEngineerBlocked)
 	}
 	if p == nil {
 		// The push and the REST write are separate. Preserve the lease for
@@ -1553,7 +1558,7 @@ func (s *Service) ownerReview(ctx context.Context, repo string, p *pull) (int64,
 func (s *Service) review(ctx context.Context, c card, r *record, output roleOutput) error {
 	x := r.Active
 	if r.Provider == "" || r.Provider == x.Result.Provider || x.Parent != r.Head {
-		return s.finish(ctx, c, r, "failed", "A revisão não usou um provedor independente no head esperado.")
+		return s.finish(ctx, c, r, "failed", reasonReviewNotIndependent)
 	}
 	p, err := s.g.findPull(ctx, c.repo, branch(c.issue.Number), x.Base, s.cfg.AppBot)
 	if err != nil {

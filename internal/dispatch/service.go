@@ -1026,6 +1026,13 @@ func (s *Service) Tick(ctx context.Context) {
 	}
 	s.tickPreparations(ctx)
 	s.checkStalledRuns(ctx)
+	s.mu.Lock()
+	needHealth := s.needsInfraHealthProbeLocked()
+	s.mu.Unlock()
+	runnerOK := false
+	if needHealth {
+		runnerOK = s.runnerHealthy(ctx)
+	}
 	s.timelineMu.Lock()
 	for k := range s.timelineByIssue {
 		if !seen[k] {
@@ -1086,7 +1093,7 @@ func (s *Service) Tick(ctx context.Context) {
 			continue
 		}
 		s.phaseWake = false
-		if err := s.advance(ctx, c); err != nil {
+		if err := s.advanceWithHealth(ctx, c, runnerOK); err != nil {
 			slog.Warn("dispatcher reconciliation delayed", "repo", c.repo, "issue", c.issue.Number, "error", err)
 		} else if s.phaseWake {
 			tickWake = true
@@ -1384,9 +1391,9 @@ func (s *Service) start(ctx context.Context, c card, r *record, role, digest, ba
 	b := s.state.data.Days[day]
 	id := rand.Text()
 	id = strings.ToLower(id)
-	if len(r.Runs) >= 50 {
+	if len(r.Runs)-r.InfraStops >= 50 || len(r.Runs) >= 100 {
 		s.discardCorrection(c, r)
-		return s.block(ctx, c, r, "Limite de execuções deste item atingido.")
+		return s.block(ctx, c, r, reasonRunLimit)
 	}
 	waitedAt := r.Waiting
 	x := &execution{ID: id, Role: role, Phase: "prepare", Base: base, Digest: digest, Prompt: prompt,
@@ -1502,6 +1509,15 @@ func (s *Service) finishRun(ctx context.Context, c card, r *record, state, reaso
 				r.BlockedReason = reason
 			}
 			r.BlockPending = true
+		}
+	}
+	stampRunProblem(run, reason)
+	if state == "failed" && run.ProblemType == ProblemInfrastructure {
+		r.InfraStops++
+		if x.Role == "engineer" && r.RevisionHead == r.Head && r.Revision > 0 && !r.RevisionRefunded {
+			// Infrastructure stops never consume the task's revision rounds.
+			r.Revision--
+			r.RevisionRefunded = true
 		}
 	}
 	if block {
@@ -1690,7 +1706,7 @@ func (s *Service) entry(c card) (board.Item, board.Detail) {
 		}
 		if i.Blocked && r.BlockedReason != "" {
 			i.BlockedReason = ptr(r.BlockedReason)
-			if r.BlockedReason == "O Engineer relatou um impedimento." && len(runs) > 0 && runs[len(runs)-1].BlockedReason != "" {
+			if r.BlockedReason == reasonEngineerBlocked && len(runs) > 0 && runs[len(runs)-1].BlockedReason != "" {
 				i.BlockedReason = ptr(runs[len(runs)-1].BlockedReason)
 			}
 		}
@@ -1747,6 +1763,34 @@ func (s *Service) entry(c card) (board.Item, board.Detail) {
 		i.OwnerAction = ptr("approve_production")
 	}
 	i.NeedsOwner = i.OwnerAction != nil || c.suggestBy != "" || len(c.undetermined) > 0
+	// Classify strictly from recorded dispatcher/runner facts (never agent prose or repo text).
+	var recordedReason, fk, provider, suspected string
+	hasProblems := false
+	switch {
+	case len(c.undetermined) > 0:
+		recordedReason = reasonHistory
+	case r != nil && r.tamperOpen():
+		recordedReason = r.BlockedReason
+	case i.Blocked && r != nil && r.BlockedReason != "":
+		recordedReason = r.BlockedReason
+	case i.Blocked && i.BlockedReason != nil:
+		recordedReason = *i.BlockedReason
+	case i.Run != nil && (i.Run.State == "failed" || i.Run.State == "stopped") && i.Run.Error != nil:
+		recordedReason = *i.Run.Error
+	}
+	if i.Run != nil && (i.Run.State == "failed" || i.Run.State == "stopped" || i.Blocked) {
+		fk = i.Run.FailureKind
+		provider = i.Run.Provider
+		hasProblems = len(i.Run.Problems) > 0
+		suspected = sanitizeSuspectedType(i.Run.SuspectedType)
+	}
+	if recordedReason != "" || fk != "" || hasProblems {
+		p := classifyProblem(recordedReason, fk, provider, hasProblems)
+		if suspected != "" {
+			p.SuspectedType = suspected
+		}
+		i.Problem = p
+	}
 	i.WorkStatus = s.computeWorkStatus(c, r, i)
 	slices.SortStableFunc(events, func(a, b board.Event) int { return a.At.Compare(b.At) })
 	return i, board.Detail{Item: i, Body: c.issue.Body, Runs: runs, Events: events}
