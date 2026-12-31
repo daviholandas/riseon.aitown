@@ -8,6 +8,75 @@ vmagent, node-exporter and the daily backup. Install phase 2 over a running phas
 **Agent**: everything else, from the workstation (tailnet node tagged `tag:workstation`, with `ansible-core`, `sops` and
 `age`), each step with the owner's go-ahead.
 
+## One-command install and update (issue #149)
+
+For a fresh installation (default **NEW**: empty Headscale, empty factory), an update, or a disaster restore, use the
+Go CLI instead of separate manual playbook runs and operator scripts:
+
+```sh
+export SOPS_AGE_KEY_FILE=/path/to/operator/keys.txt
+# 1. Prepare only the two private files in ~/.config/aitown/bright/:
+install -d -m 0700 ~/.config/aitown/bright
+cp nodes/bright/ansible/inventory.example.yml ~/.config/aitown/bright/inventory.yml
+aitown node secrets bright
+
+# 2. Install or update (same command; default on an empty host is NEW, no archive needed):
+aitown node install bright
+
+# Restore from the latest daily restic backup instead (empty host only; confirms old server is off):
+aitown node install bright --restore
+
+# Upgrade factory images explicitly (without --rev, an existing pinned revision stays pinned so reruns stay changed=0):
+aitown node install bright --rev latest
+aitown node install bright --rev <40-hex-sha>
+```
+
+What `aitown node install bright` does automatically:
+- **Preflight (before touching the host):** checks local tools, `inventory.yml` (allowing `projects: []` and empty
+  `handover_tailnet_ip` on a new bright), decrypts `secrets.enc.yml` in memory and lists any missing key **names**
+  (never values), checks DNS of `headscale.<domain>`, checks SSH reachability, requires confirmation of the host key
+  fingerprint against the console (refusing changed keys unless explicitly confirmed with `--accept-host-key`), checks
+  OS, architecture, vCPU and RAM minimums (defaults from #138; overridable with `expected_cpus` / `expected_memory_mb`),
+  and detects the mode (`new`, `update`, `restore`, or `migrate`). Refuses `--restore` on a live server with Headscale state.
+- **Secrets (`aitown node secrets bright`):** asks without echo for human-only values, generates random keys
+  (`metrics_token`, `RESTIC_PASSWORD`, `DISPATCHER_METRICS_TOKEN`), reuses `handover_metrics_token` when the handover
+  secrets file already exists, keeps existing values, and encrypts directly from stdin into `secrets.enc.yml` (mode
+  `0600`). Plaintext never reaches the disk.
+- **Image digests:** reuses `provision.SyncBrightImages` (the same resolver and Cosign + SLSA v1 provenance verifier
+  behind `aitown setup bright-images-sync`, invoked with `CheckOnly: true` so no separate dotenv file is written). On a
+  first install with an empty `bright_image_revision`, it resolves the latest successful **Bright Images** build on
+  `main`, prints its revision and date, warns if the local checkout `HEAD` differs, refuses downgrades unless
+  `--allow-downgrade` is passed, saves only the revision and digest lines in `inventory.yml` (mode `0600`, atomic write,
+  previous file backed up as `inventory.yml.before-<shortsha>`).
+- **Empty Headscale and workstation enrollment:** runs phase 1a with `headscale_allow_empty=true` and
+  `bright_defer_lockdown=true`, keeping public SSH open. Detects when the workstation is unjoined or still joined to an
+  **old** Headscale with the same server URL (by checking `Self.PublicKey` against the new Headscale's node list),
+  creates a single-use short-lived `tag:workstation` key (never printed, logged or passed on argv), re-enrolls the
+  workstation (best-effort `tailscale logout` plus `tailscale up --force-reauth`), pins `100.64.0.1` with the already
+  confirmed host key, and only then runs `ssh_lockdown` (which proves tailnet SSH twice with a 3-minute auto-revert).
+  Phase 2 and watchdog then run over the tailnet as `ops`.
+- **Verification and manual steps:** automatically runs the verification table below (tailnet SSH, public port 22 closed
+  and 443 open, Headscale nodes, container health, VictoriaMetrics query, factory HTTPS + HSTS when enabled, backup and
+  restore drill), then prints the short list of human-only steps (adding phones/devices and signing Claude/Codex CLIs in).
+- **Restore (`--restore`):** queries the latest `bright` snapshot metadata (ID, date, host) and requires explicit
+  confirmation that the old server is powered off (interactive typing `bright` or `--confirm-restore <snapshot-id|bright>`).
+  Restores `headscale-data`, `caddy-data`, `hermes-home` and `dispatcher-state` directly on the host using the
+  digest-pinned restic container and root-only `backup/.env` (never in process arguments), verifies required keys and
+  SQLite integrity on every restored database before any service starts, moves `headscale-data/db.sqlite` into place
+  last so an interrupted restore runs again cleanly, and retires the lost `bright` node entry so the new server takes
+  `100.64.0.1`.
+
+### Measured VM lab times (`nodes/bright/tests/vm-new-test.sh`, phase 1, 2 vCPU / 8 GiB guest)
+
+| Operation | Command duration | Step total (incl. VM boot) | Result |
+| --- | --- | --- | --- |
+| `aitown node install bright` (NEW, workstation re-enrolled from old network) | 186 s | 203 s | PASS |
+| `aitown node install bright` (second run, over tailnet) | 51 s | 51 s | `changed=0` |
+| `aitown node install bright --restore` (restic backup, all checks) | 191 s | 216 s | PASS |
+| `aitown node install bright --restore` against live server | 3 s | 3 s | Refused |
+
+The manual V1-migration runbook steps follow below for reference.
+
 ## Secrets
 
 Keep every value outside this repository.

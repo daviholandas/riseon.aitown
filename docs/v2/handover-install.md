@@ -4,6 +4,46 @@ The order of the real installation, what the operator does at each step and how 
 [handover-node.md](handover-node.md). VPS 1 still runs V1 while this happens: its Headscale uses `tag:hub` and
 `tag:spoke` and it has no metrics ingest.
 
+## One-command install and update (issue #149)
+
+Once `bright` is installed and running, install or update `handover` with one command:
+
+```sh
+export SOPS_AGE_KEY_FILE=/path/to/operator/keys.txt
+# 1. Prepare only the two private files in ~/.config/aitown/handover/:
+install -d -m 0700 ~/.config/aitown/handover
+cp nodes/handover/ansible/inventory.example.yml ~/.config/aitown/handover/inventory.yml
+aitown node secrets handover
+
+# 2. Install or update (same command; creates a single-use tag:handover key on bright automatically):
+aitown node install handover
+```
+
+What `aitown node install handover` does automatically:
+- **Preflight (before touching the host):** checks local tools, `inventory.yml`, decrypts `secrets.enc.yml` in memory
+  (no `tailscale_authkey` needed), checks DNS of the Headscale hostname, checks that `bright` is reachable over the
+  tailnet with healthy Headscale, confirms the SSH host key against the console, and checks OS, architecture, vCPU and
+  RAM minimums (defaults from #138; overridable with `expected_cpus` / `expected_memory_mb`).
+- **Secrets (`aitown node secrets handover`):** generates the node-only `handover_sops_age_key` (printing only its
+  public key for the `deploy` repository), reuses `metrics_token` from `~/.config/aitown/bright/secrets.enc.yml` when
+  present, generates `RESTIC_PASSWORD`, prompts without echo for missing human-only values, and encrypts directly from
+  stdin into `secrets.enc.yml` (mode `0600`). Plaintext never reaches the disk.
+- **No fixed handover address and automatic key creation:** when `handover` is not yet joined to the tailnet, the
+  command retires any old `handover-node` entry on `bright` (restarting Headscale once so reinstalls are clean), creates
+  a single-use short-lived `tag:handover` key on `bright` (never printed, logged or stored in secrets), runs the
+  handover playbook, reads the tailnet IPv4 the handover actually received (regardless of enrollment order with phones or
+  workstations), writes `handover_tailnet_ip` into `~/.config/aitown/bright/inventory.yml` (line-preserving, mode `0600`,
+  backup saved), and converges `bright`'s Headscale records (`--tags platform`).
+- **Verification:** checks tailnet SSH, public port 22 closed and 443 open, 3 running compose services, `aitown-deployer`,
+  MagicDNS resolution of `handover.<internal_domain>`, metrics arriving in `bright`'s VictoriaMetrics, and backup.
+
+### Measured VM lab times (`nodes/bright/tests/vm-new-test.sh`, 2 vCPU / 4 GiB guest)
+
+| Operation | Command duration | Step total (incl. VM boot) | Result |
+| --- | --- | --- | --- |
+| `aitown node install handover` (NEW, extra device enrolled first at `100.64.0.3`, handover got `100.64.0.4`) | 347 s | 365 s | PASS |
+| `aitown node install handover` (second run, over tailnet) | 48 s | 48 s | `changed=0` |
+
 ## Secrets
 
 Keep every value outside this repository. "Workstation" never means "copy to a server".
