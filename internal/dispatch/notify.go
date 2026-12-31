@@ -700,8 +700,7 @@ func (s *Service) emitItemTransitionLocked(item board.Item, prev notifiedItem, p
 	return false
 }
 
-// recordLoginExpiredLocked sends one "Precisa de você" alert per provider until that provider succeeds again.
-// It updates the item's notified snapshot so publishView does not emit a duplicate problem/blocked alert for the same run.
+// notifyProviderKey maps a provider id to the one used for its alerts; an unknown provider gives "".
 func notifyProviderKey(provider string) string {
 	switch provider {
 	case "anthropic", "claude-subscription-directsdk", "claude-subscription-directsdk-experimental":
@@ -787,6 +786,8 @@ func (s *Service) recordFallbackLoginExpiredLocked(c card, x *execution, run boa
 	}
 }
 
+// recordLoginExpiredLocked sends one "Precisa de você" alert per provider until that provider succeeds again.
+// It updates the item's notified snapshot so publishView does not emit a duplicate problem/blocked alert for the same run.
 func (s *Service) recordLoginExpiredLocked(c card, r *record, run *board.Run, reason string, blocked bool) bool {
 	if !s.notifyEnabled() || run == nil || run.FailureKind != "login" || run.Provider == "" {
 		return false
