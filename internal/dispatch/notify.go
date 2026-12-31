@@ -55,6 +55,7 @@ var notifyTransport = func() *http.Transport {
 
 type notifyState struct {
 	BaselineRepos    map[string]bool         `json:"baseline_repos,omitempty"`
+	PendingBaseline  map[string]bool         `json:"pending_baseline,omitempty"`
 	Items            map[string]notifiedItem `json:"items,omitempty"`
 	Queue            []queuedMessage         `json:"queue,omitempty"`
 	ExpiredProviders map[string]bool         `json:"expired_providers,omitempty"`
@@ -103,6 +104,9 @@ func (s *Service) ensureNotifyStateLocked() *notifyState {
 	ns := s.state.data.Notify
 	if ns.BaselineRepos == nil {
 		ns.BaselineRepos = map[string]bool{}
+	}
+	if ns.PendingBaseline == nil {
+		ns.PendingBaseline = map[string]bool{}
 	}
 	if ns.Items == nil {
 		ns.Items = map[string]notifiedItem{}
@@ -529,7 +533,7 @@ func snapshotNotifiedItem(item board.Item, merged bool) notifiedItem {
 	return ni
 }
 
-func (s *Service) observeNotificationsLocked(freshItems []board.Item, mergedByKey map[string]bool) {
+func (s *Service) observeNotificationsLocked(freshItems []board.Item, mergedByKey, unreadable, priorRecords map[string]bool) {
 	if !s.notifyEnabled() {
 		return
 	}
@@ -545,6 +549,13 @@ func (s *Service) observeNotificationsLocked(freshItems []board.Item, mergedByKe
 			newRepos[p.Repo] = true
 		}
 	}
+	for k := range unreadable {
+		repo, _ := splitKey(k)
+		if newRepos[repo] && !ns.PendingBaseline[k] {
+			ns.PendingBaseline[k] = true
+			dirty = true
+		}
+	}
 	for _, item := range freshItems {
 		if item.Removed {
 			continue
@@ -556,9 +567,16 @@ func (s *Service) observeNotificationsLocked(freshItems []board.Item, mergedByKe
 				ns.Items[k] = cur
 				dirty = true
 			}
+			delete(ns.PendingBaseline, k)
 			continue
 		}
 		prev, prevExists := ns.Items[k]
+		if !prevExists && (ns.PendingBaseline[k] || priorRecords[k]) {
+			delete(ns.PendingBaseline, k)
+			ns.Items[k] = cur
+			dirty = true
+			continue
+		}
 		if cur.LastFailedRunID == "" && prev.LastFailedRunID != "" {
 			// Keep the previous failed run ID only if the latest run hasn't changed; otherwise allow future runs to notify.
 			if item.Run != nil && item.Run.ID == prev.LastFailedRunID {
@@ -615,11 +633,18 @@ func (s *Service) emitItemTransitionLocked(item board.Item, prev notifiedItem, p
 		return s.enqueueNotificationLocked("needs_owner", formatNotifyMessage("needs_owner", item.Repo, item.Number, item.Title, detail, action, prodURL, linkLabel), false, now)
 
 	case cur.OwnerAction == "approve_spec" && prev.OwnerAction != "approve_spec":
-		detail := fmt.Sprintf("Especificação pronta para aprovação. Etapa atual: %s.", stageText)
-		if item.Sensitive {
-			detail = fmt.Sprintf("Item sensível aguardando aprovação. Etapa atual: %s.", stageText)
+		var detail, action string
+		if cur.Blocked {
+			what, next := notifyFailureText(item, item.Run)
+			detail = fmt.Sprintf("%s Etapa atual: %s.", what, stageText)
+			action = next
+		} else {
+			detail = fmt.Sprintf("Especificação pronta para aprovação. Etapa atual: %s.", stageText)
+			if item.Sensitive {
+				detail = fmt.Sprintf("Item sensível aguardando aprovação. Etapa atual: %s.", stageText)
+			}
+			action = "Revise o item e aprove para Pronto no painel."
 		}
-		action := "Revise o item e aprove para Pronto no painel."
 		return s.enqueueNotificationLocked("needs_owner", formatNotifyMessage("needs_owner", item.Repo, item.Number, item.Title, detail, action, dashURL, "Abrir no painel"), false, now)
 
 	case cur.Stage == "pull-request" && !cur.Blocked && !item.Removed && cur.PRNumber > 0 &&
@@ -638,7 +663,7 @@ func (s *Service) emitItemTransitionLocked(item board.Item, prev notifiedItem, p
 		detail := "O item foi concluído. Etapa atual: Concluído."
 		return s.enqueueNotificationLocked("done", formatNotifyMessage("done", item.Repo, item.Number, item.Title, detail, "", dashURL, "Abrir no painel"), false, now)
 	}
-	if cur.Merged && (!prevExists || !prev.Merged) && cur.Stage != "done" {
+	if cur.Merged && prevExists && !prev.Merged && prev.Stage != "staging" && prev.Stage != "done" && cur.Stage != "done" {
 		proj := s.projects[item.Repo]
 		detail := fmt.Sprintf("O PR #%d foi mesclado. Etapa atual: %s.", cur.PRNumber, stageText)
 		if proj.DeployActor == "" {

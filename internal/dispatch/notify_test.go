@@ -106,7 +106,7 @@ func TestNotifyNewlyConnectedProjectBaselinesWithoutSpam(t *testing.T) {
 
 	existing := board.Item{Repo: second, Number: 7, Title: "Old item", Stage: "pull-request", PR: &board.PR{Number: 9, URL: "https://github.com/octo-org/second/pull/9"}}
 	f.s.mu.Lock()
-	f.s.observeNotificationsLocked([]board.Item{existing}, nil)
+	f.s.observeNotificationsLocked([]board.Item{existing}, nil, nil, nil)
 	f.s.mu.Unlock()
 	if q := drainedQueue(f.s); len(q) != 0 {
 		t.Fatalf("new project baseline queued %d messages: %+v", len(q), q)
@@ -115,12 +115,63 @@ func TestNotifyNewlyConnectedProjectBaselinesWithoutSpam(t *testing.T) {
 	moved := existing
 	moved.Stage = "done"
 	f.s.mu.Lock()
-	f.s.observeNotificationsLocked([]board.Item{moved}, nil)
+	f.s.observeNotificationsLocked([]board.Item{moved}, nil, nil, nil)
 	f.s.mu.Unlock()
 	q := drainedQueue(f.s)
 	if len(q) != 1 || q[0].Kind != "done" || q[0].Silent {
 		t.Fatalf("expected one audible done message, got %+v", q)
 	}
+}
+
+func TestNotifyBaselineUnreadablePriorRecordAndAlreadyStaged(t *testing.T) {
+	t.Run("unreadable issue at baseline is silent on first sight while new issue notifies", func(t *testing.T) {
+		f, _, _ := newNotifyFixture(t, nil)
+		unreadable := map[string]bool{key(testRepo, 55): true}
+		f.s.mu.Lock()
+		f.s.observeNotificationsLocked(nil, nil, unreadable, nil)
+		// First sight of #55 (was unreadable during baseline): must be silent.
+		oldItem := board.Item{Repo: testRepo, Number: 55, Title: "Old unreadable", Stage: "pull-request", PR: &board.PR{Number: 55, URL: "https://github.com/octo-org/example/pull/55"}}
+		f.s.observeNotificationsLocked([]board.Item{oldItem}, nil, nil, nil)
+		f.s.mu.Unlock()
+		if q := drainedQueue(f.s); len(q) != 0 {
+			t.Fatalf("expected no alert on first sight of baseline-unreadable issue, got %+v", q)
+		}
+
+		// A genuinely new issue entering pull-request still notifies.
+		newItem := board.Item{Repo: testRepo, Number: 56, Title: "Brand new", Stage: "pull-request", PR: &board.PR{Number: 56, URL: "https://github.com/octo-org/example/pull/56"}}
+		f.s.mu.Lock()
+		f.s.observeNotificationsLocked([]board.Item{newItem}, nil, nil, nil)
+		f.s.mu.Unlock()
+		if q := drainedQueue(f.s); len(q) != 1 || q[0].Kind != "needs_owner" {
+			t.Fatalf("expected alert for genuinely new issue, got %+v", q)
+		}
+	})
+
+	t.Run("first sight of item with prior dispatcher record is silent", func(t *testing.T) {
+		f, _, _ := newNotifyFixture(t, nil)
+		baselineRepo(f.s, testRepo)
+		item := board.Item{Repo: testRepo, Number: 60, Title: "Existing tracked", Stage: "pull-request", PR: &board.PR{Number: 60, URL: "https://github.com/octo-org/example/pull/60"}}
+		f.s.mu.Lock()
+		f.s.observeNotificationsLocked([]board.Item{item}, nil, nil, map[string]bool{key(testRepo, 60): true})
+		f.s.mu.Unlock()
+		if q := drainedQueue(f.s); len(q) != 0 {
+			t.Fatalf("expected silent first sight for item with prior record, got %+v", q)
+		}
+	})
+
+	t.Run("already staged item before baseline does not send PR merged when PullMerged is recorded later", func(t *testing.T) {
+		f, _, _ := newNotifyFixture(t, nil)
+		staged := board.Item{Repo: testRepo, Number: 61, Title: "Already staged", Stage: "staging", PR: &board.PR{Number: 61, URL: "https://github.com/octo-org/example/pull/61"}}
+		f.s.mu.Lock()
+		// Baseline records it in staging with PullMerged still false.
+		f.s.observeNotificationsLocked([]board.Item{staged}, map[string]bool{key(testRepo, 61): false}, nil, nil)
+		// Next tick records PullMerged = true while still in staging.
+		f.s.observeNotificationsLocked([]board.Item{staged}, map[string]bool{key(testRepo, 61): true}, nil, nil)
+		f.s.mu.Unlock()
+		if q := drainedQueue(f.s); len(q) != 0 {
+			t.Fatalf("expected no PR merged alert for already-staged item, got %+v", q)
+		}
+	})
 }
 
 func TestNotifyAllEventKinds(t *testing.T) {
@@ -129,10 +180,10 @@ func TestNotifyAllEventKinds(t *testing.T) {
 		baselineRepo(f.s, testRepo)
 		base := board.Item{Repo: testRepo, Number: 12, Title: "Add login", Stage: "backlog"}
 		f.s.mu.Lock()
-		f.s.observeNotificationsLocked([]board.Item{base}, nil)
+		f.s.observeNotificationsLocked([]board.Item{base}, nil, nil, nil)
 		moved := base
 		moved.Stage = "refining"
-		f.s.observeNotificationsLocked([]board.Item{moved}, nil)
+		f.s.observeNotificationsLocked([]board.Item{moved}, nil, nil, nil)
 		f.s.mu.Unlock()
 
 		q := drainedQueue(f.s)
@@ -149,11 +200,11 @@ func TestNotifyAllEventKinds(t *testing.T) {
 		baselineRepo(f.s, testRepo)
 		base := board.Item{Repo: testRepo, Number: 12, Title: "Feature X", Stage: "backlog"}
 		f.s.mu.Lock()
-		f.s.observeNotificationsLocked([]board.Item{base}, nil)
+		f.s.observeNotificationsLocked([]board.Item{base}, nil, nil, nil)
 		next := base
 		next.Stage = "refining"
 		next.OwnerAction = ptr("approve_spec")
-		f.s.observeNotificationsLocked([]board.Item{next}, nil)
+		f.s.observeNotificationsLocked([]board.Item{next}, nil, nil, nil)
 		f.s.mu.Unlock()
 
 		q := drainedQueue(f.s)
@@ -165,15 +216,38 @@ func TestNotifyAllEventKinds(t *testing.T) {
 		}
 	})
 
+	t.Run("blocked approve_spec uses failure reason and next step", func(t *testing.T) {
+		f, _, _ := newNotifyFixture(t, nil)
+		baselineRepo(f.s, testRepo)
+		base := board.Item{Repo: testRepo, Number: 12, Title: "Feature X", Stage: "in-progress"}
+		f.s.mu.Lock()
+		f.s.observeNotificationsLocked([]board.Item{base}, nil, nil, nil)
+		blocked := base
+		blocked.Blocked = true
+		blocked.Sensitive = true
+		blocked.BlockedReason = ptr(reasonSensitive)
+		blocked.OwnerAction = ptr("approve_spec")
+		f.s.observeNotificationsLocked([]board.Item{blocked}, nil, nil, nil)
+		f.s.mu.Unlock()
+
+		q := drainedQueue(f.s)
+		if len(q) != 1 || q[0].Silent || q[0].Kind != "needs_owner" {
+			t.Fatalf("expected 1 needs_owner message, got %+v", q)
+		}
+		if !strings.Contains(q[0].Text, "caminhos sensíveis") || strings.Contains(q[0].Text, "Especificação pronta para aprovação") {
+			t.Fatalf("expected sensitive failure reason in blocked approve_spec alert, got %s", q[0].Text)
+		}
+	})
+
 	t.Run("pr waiting for merge", func(t *testing.T) {
 		f, _, _ := newNotifyFixture(t, nil)
 		baselineRepo(f.s, testRepo)
 		base := board.Item{Repo: testRepo, Number: 12, Title: "Feature X", Stage: "review", PR: &board.PR{Number: 42, URL: "https://github.com/octo-org/example/pull/42"}}
 		f.s.mu.Lock()
-		f.s.observeNotificationsLocked([]board.Item{base}, nil)
+		f.s.observeNotificationsLocked([]board.Item{base}, nil, nil, nil)
 		next := base
 		next.Stage = "pull-request"
-		f.s.observeNotificationsLocked([]board.Item{next}, nil)
+		f.s.observeNotificationsLocked([]board.Item{next}, nil, nil, nil)
 		f.s.mu.Unlock()
 
 		q := drainedQueue(f.s)
@@ -190,14 +264,14 @@ func TestNotifyAllEventKinds(t *testing.T) {
 		baselineRepo(f.s, testRepo)
 		base := board.Item{Repo: testRepo, Number: 12, Title: "Feature X", Stage: "staging"}
 		f.s.mu.Lock()
-		f.s.observeNotificationsLocked([]board.Item{base}, nil)
+		f.s.observeNotificationsLocked([]board.Item{base}, nil, nil, nil)
 		hist := base
 		hist.OwnerAction = ptr("accept_history")
-		f.s.observeNotificationsLocked([]board.Item{hist}, nil)
+		f.s.observeNotificationsLocked([]board.Item{hist}, nil, nil, nil)
 		prod := base
 		prod.OwnerAction = ptr("approve_production")
 		prod.ProductionPRURL = ptr("https://github.com/octo-org/deploy/pull/5")
-		f.s.observeNotificationsLocked([]board.Item{prod}, nil)
+		f.s.observeNotificationsLocked([]board.Item{prod}, nil, nil, nil)
 		f.s.mu.Unlock()
 
 		q := drainedQueue(f.s)
@@ -214,7 +288,7 @@ func TestNotifyAllEventKinds(t *testing.T) {
 		baselineRepo(f.s, testRepo)
 		base := board.Item{Repo: testRepo, Number: 12, Title: "Feature X", Stage: "pull-request", PR: &board.PR{Number: 15, URL: "https://github.com/octo-org/example/pull/15"}}
 		f.s.mu.Lock()
-		f.s.observeNotificationsLocked([]board.Item{base}, map[string]bool{key(testRepo, 12): false})
+		f.s.observeNotificationsLocked([]board.Item{base}, map[string]bool{key(testRepo, 12): false}, nil, nil)
 		f.s.mu.Unlock()
 		clearQueue(f.s)
 		f.s.mu.Lock()
@@ -223,7 +297,7 @@ func TestNotifyAllEventKinds(t *testing.T) {
 		p := f.s.projects[testRepo]
 		p.DeployActor = ""
 		f.s.projects[testRepo] = p
-		f.s.observeNotificationsLocked([]board.Item{merged}, map[string]bool{key(testRepo, 12): true})
+		f.s.observeNotificationsLocked([]board.Item{merged}, map[string]bool{key(testRepo, 12): true}, nil, nil)
 		f.s.mu.Unlock()
 
 		q := drainedQueue(f.s)
@@ -239,12 +313,12 @@ func TestNotifyAllEventKinds(t *testing.T) {
 		p.DeployActor = "deployer[bot]"
 		f.s.projects[testRepo] = p
 		item2 := board.Item{Repo: testRepo, Number: 13, Title: "Feature Y", Stage: "pull-request", PR: &board.PR{Number: 16, URL: "https://github.com/octo-org/example/pull/16"}}
-		f.s.observeNotificationsLocked([]board.Item{item2}, map[string]bool{key(testRepo, 13): false})
+		f.s.observeNotificationsLocked([]board.Item{item2}, map[string]bool{key(testRepo, 13): false}, nil, nil)
 		f.s.mu.Unlock()
 		clearQueue(f.s)
 		f.s.mu.Lock()
 		item2.Stage = "staging"
-		f.s.observeNotificationsLocked([]board.Item{item2}, map[string]bool{key(testRepo, 13): true})
+		f.s.observeNotificationsLocked([]board.Item{item2}, map[string]bool{key(testRepo, 13): true}, nil, nil)
 		f.s.mu.Unlock()
 
 		q = drainedQueue(f.s)
@@ -258,13 +332,13 @@ func TestNotifyAllEventKinds(t *testing.T) {
 		baselineRepo(f.s, testRepo)
 		base := board.Item{Repo: testRepo, Number: 12, Title: "Feature X", Stage: "staging"}
 		f.s.mu.Lock()
-		f.s.observeNotificationsLocked([]board.Item{base}, map[string]bool{key(testRepo, 12): true})
+		f.s.observeNotificationsLocked([]board.Item{base}, map[string]bool{key(testRepo, 12): true}, nil, nil)
 		f.s.mu.Unlock()
 		clearQueue(f.s)
 		f.s.mu.Lock()
 		doneItem := base
 		doneItem.Stage = "done"
-		f.s.observeNotificationsLocked([]board.Item{doneItem}, map[string]bool{key(testRepo, 12): true})
+		f.s.observeNotificationsLocked([]board.Item{doneItem}, map[string]bool{key(testRepo, 12): true}, nil, nil)
 		f.s.mu.Unlock()
 
 		q := drainedQueue(f.s)
@@ -278,11 +352,11 @@ func TestNotifyAllEventKinds(t *testing.T) {
 		baselineRepo(f.s, testRepo)
 		base := board.Item{Repo: testRepo, Number: 12, Title: "Feature X", Stage: "in-progress"}
 		f.s.mu.Lock()
-		f.s.observeNotificationsLocked([]board.Item{base}, nil)
+		f.s.observeNotificationsLocked([]board.Item{base}, nil, nil, nil)
 		blocked := base
 		blocked.Blocked = true
 		blocked.BlockedReason = ptr("secret-token=abcd1234 raw stack trace")
-		f.s.observeNotificationsLocked([]board.Item{blocked}, nil)
+		f.s.observeNotificationsLocked([]board.Item{blocked}, nil, nil, nil)
 		f.s.mu.Unlock()
 
 		q := drainedQueue(f.s)
@@ -300,19 +374,19 @@ func TestNotifyAllEventKinds(t *testing.T) {
 		k := key(testRepo, 12)
 		base := board.Item{Repo: testRepo, Number: 12, Title: "Feature X", Stage: "in-progress"}
 		f.s.mu.Lock()
-		f.s.observeNotificationsLocked([]board.Item{base}, nil)
+		f.s.observeNotificationsLocked([]board.Item{base}, nil, nil, nil)
 		// Auto-correction scheduled: no problem alert.
 		r := f.s.record(testRepo, 12)
 		r.FormatCorrection = &formatCorrection{Role: "engineer"}
 		corr := base
 		corr.Run = &board.Run{ID: "run1", Role: "engineer", State: "failed", FailureKind: "invalid_output"}
-		f.s.observeNotificationsLocked([]board.Item{corr}, nil)
+		f.s.observeNotificationsLocked([]board.Item{corr}, nil, nil, nil)
 		// Clear correction and advance to staging (historical failed run): no problem alert.
 		r.FormatCorrection = nil
 		hist := base
 		hist.Stage = "staging"
 		hist.Run = &board.Run{ID: "run2", Role: "reviewer", State: "failed", FailureKind: "unavailable"}
-		f.s.observeNotificationsLocked([]board.Item{hist}, nil)
+		f.s.observeNotificationsLocked([]board.Item{hist}, nil, nil, nil)
 		f.s.mu.Unlock()
 
 		// Only the silent move to staging should have been queued (not a problem!).
@@ -327,7 +401,7 @@ func TestNotifyAllEventKinds(t *testing.T) {
 		f.s.mu.Lock()
 		real := base
 		real.Run = &board.Run{ID: "run3", Role: "engineer", State: "failed", FailureKind: "unavailable", Provider: "minimax"}
-		f.s.observeNotificationsLocked([]board.Item{real}, nil)
+		f.s.observeNotificationsLocked([]board.Item{real}, nil, nil, nil)
 		f.s.mu.Unlock()
 		q = drainedQueue(f.s)
 		if q[len(q)-1].Kind != "problem" || q[len(q)-1].Silent {
@@ -340,10 +414,10 @@ func TestNotifyAllEventKinds(t *testing.T) {
 		baselineRepo(f.s, testRepo)
 		base := board.Item{Repo: testRepo, Number: 12, Title: "Feature X", Stage: "review"}
 		f.s.mu.Lock()
-		f.s.observeNotificationsLocked([]board.Item{base}, nil)
+		f.s.observeNotificationsLocked([]board.Item{base}, nil, nil, nil)
 		back := base
 		back.Stage = "in-progress"
-		f.s.observeNotificationsLocked([]board.Item{back}, nil)
+		f.s.observeNotificationsLocked([]board.Item{back}, nil, nil, nil)
 		f.s.mu.Unlock()
 
 		q := drainedQueue(f.s)

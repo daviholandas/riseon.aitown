@@ -1493,6 +1493,7 @@ func (s *Service) publishView(cards []card, unreadable map[string]bool) {
 	items := []board.Item{}
 	freshItems := make([]board.Item, 0, len(cards))
 	mergedByKey := make(map[string]bool, len(cards))
+	priorRecords := make(map[string]bool, len(cards))
 	details := map[string]board.Detail{}
 	present := map[string]bool{}
 	for _, c := range cards {
@@ -1503,12 +1504,15 @@ func (s *Service) publishView(cards []card, unreadable map[string]bool) {
 		details[k] = d
 		present[k] = true
 		if r := s.state.data.Items[k]; r != nil {
+			if r.LastItem != nil || len(r.Runs) > 0 || r.Pull != 0 || r.Head != "" || r.PullMerged || r.ReadyDigest != "" || r.LeadDone || r.Revision > 0 {
+				priorRecords[k] = true
+			}
 			mergedByKey[k] = r.PullMerged
 			snapshot := i
 			r.LastItem = &snapshot
 		}
 	}
-	s.observeNotificationsLocked(freshItems, mergedByKey)
+	s.observeNotificationsLocked(freshItems, mergedByKey, unreadable, priorRecords)
 	for k, r := range s.state.data.Items {
 		// The record of a vanished issue keeps a visible entry for a week.
 		if present[k] || unreadable[k] || r.Vanished.IsZero() || utcNow().Sub(r.Vanished) > 7*24*time.Hour {
