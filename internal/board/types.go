@@ -40,14 +40,14 @@ type RunProblem struct {
 }
 
 type Run struct {
-	ID           string       `json:"id"`
-	Role         string       `json:"role"`
-	State        string       `json:"state"`
-	Provider     string       `json:"provider"`
-	Model        string       `json:"model"`
-	Attempt      int          `json:"attempt"`
-	StartedAt    time.Time    `json:"started_at"`
-	FinishedAt   *time.Time   `json:"finished_at"`
+	ID                string       `json:"id"`
+	Role              string       `json:"role"`
+	State             string       `json:"state"`
+	Provider          string       `json:"provider"`
+	Model             string       `json:"model"`
+	Attempt           int          `json:"attempt"`
+	StartedAt         time.Time    `json:"started_at"`
+	FinishedAt        *time.Time   `json:"finished_at"`
 	InputTokens       int64        `json:"input_tokens"`
 	FreshInputTokens  int64        `json:"fresh_input_tokens,omitempty"`
 	CachedInputTokens int64        `json:"cached_input_tokens,omitempty"`
@@ -55,9 +55,9 @@ type Run struct {
 	Summary           *string      `json:"summary"`
 	Warning           *string      `json:"warning,omitempty"`
 	Error             *string      `json:"error"`
-	Problems     []RunProblem `json:"problems,omitempty"`
-	FailureKind  string       `json:"failure_kind,omitempty"`
-	RetryAt      *time.Time   `json:"retry_at,omitempty"`
+	Problems          []RunProblem `json:"problems,omitempty"`
+	FailureKind       string       `json:"failure_kind,omitempty"`
+	RetryAt           *time.Time   `json:"retry_at,omitempty"`
 }
 
 type Event struct {
