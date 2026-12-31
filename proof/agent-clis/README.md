@@ -15,8 +15,8 @@ be read once, run once and thrown away.
 
 ## The verdict
 
-Every number was measured with the fake model on this host. The real login
-column says what only the owner can measure.
+Every number was measured with the fake model on this host. What only the
+owner's run with a real login can show is at the end of this page.
 
 | CLI | Version | Interface | Own tools | Message while working | Cancel | Canary | Memory at rest / working | Ready | Verdict |
 |---|---|---|---|---|---|---|---|---|---|
