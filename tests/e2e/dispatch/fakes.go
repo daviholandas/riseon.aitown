@@ -773,6 +773,8 @@ func (l *fakeLLM) script(r, title, prompt string, step int, results []string) (t
 	switch title {
 	case engineerFormatTitle:
 		file = "src/format.txt"
+	case blockedWorkTitle:
+		file = "src/blocked.txt"
 	case chosenModelTitle:
 		file = "src/chosen.txt"
 	case "Review with primary quota exhausted":
@@ -802,6 +804,17 @@ func (l *fakeLLM) script(r, title, prompt string, step int, results []string) (t
 			`"spec_markdown":"## Goal\nDeliver the change.\n\n## Behaviour\n- The file holds the expected content.","acceptance_criteria":["` + criterion + `","The repository test passes"],` +
 			`"owner_questions":[],"sensitive":false,"sensitive_reasons":[]}`
 	case "engineer":
+		if title == blockedWorkTitle && strings.Contains(prompt, "Authenticated owner decision on the blocked question") && strings.Contains(prompt, "Use option A") {
+			// Verify the saved commit from the blocked run is already in the checkout.
+			if step == 0 {
+				return "terminal", map[string]any{"command": repo + "grep -x hello " + file + "; echo E2E_BLOCKED_SAVED"}, ""
+			}
+			if !hasToolOutput(results, "E2E_BLOCKED_SAVED") {
+				return "", nil, ""
+			}
+			return "", nil, `{"role":"engineer","summary":"Applied owner decision on top of saved work.","blocked":false,"blocked_reason":null,` +
+				`"tests_run":[{"command":"sh tests/run.sh","passed":true,"details":"saved work verified"}],"risks":[]}`
+		}
 		if corrected {
 			// The first run's work must still be there: this run only answers.
 			if step == 0 {
@@ -828,6 +841,10 @@ func (l *fakeLLM) script(r, title, prompt string, step int, results []string) (t
 			}
 			if title == engineerFormatTitle && !corrected {
 				return "", nil, `{"role":"engineer","summary":"Implemented the change."}`
+			}
+			if title == blockedWorkTitle {
+				return "", nil, `{"role":"engineer","summary":"Saved partial work and waiting for owner.","blocked":true,` +
+					`"blocked_reason":"1. Qual opção você prefere para concluir?","tests_run":[{"command":"sh tests/run.sh","passed":true,"details":"ok"}],"risks":["Aguardando decisão do dono"]}`
 			}
 			return "", nil, `{"role":"engineer","summary":"Implemented the change and ran the repository test.","blocked":false,"blocked_reason":null,` +
 				`"tests_run":[{"command":"sh tests/run.sh","passed":true,"details":"repository test passed in the sandbox"}],"risks":[]}`

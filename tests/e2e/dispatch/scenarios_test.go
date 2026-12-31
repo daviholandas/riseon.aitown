@@ -18,9 +18,10 @@ import (
 )
 
 const (
-	featureTitle = "Export the statement as CSV"
-	bugTitle     = "Wrong total on the receipt"
-	factoryError = "A execução falhou na infraestrutura da factory ou foi recusada pelo launcher."
+	featureTitle     = "Export the statement as CSV"
+	bugTitle         = "Wrong total on the receipt"
+	blockedWorkTitle = "Blocked work awaiting owner decision"
+	factoryError     = "A execução falhou na infraestrutura da factory ou foi recusada pelo launcher."
 )
 
 const fallbackReviewModel = "xiaomi/mimo-v2.6-pro"
@@ -596,6 +597,53 @@ func TestDispatchFlow(t *testing.T) {
 				assertClean(t)
 			})
 		}
+	})
+
+	t.Run("blocked work saved and answered", func(t *testing.T) {
+		n := api.create(t, "bug", blockedWorkTitle, "Needs an owner choice after initial implementation.")
+		api.move(t, n, "backlog", "ready")
+		var blocked map[string]any
+		deadline := time.Now().Add(6 * time.Minute)
+		for time.Now().Before(deadline) {
+			cur := api.item(t, n)
+			if cur["blocked"] == true && runState(cur) == "failed" {
+				blocked = cur
+				break
+			}
+			time.Sleep(2 * time.Second)
+		}
+		if blocked == nil {
+			t.Fatalf("issue %d did not stop as blocked", n)
+		}
+		run, _ := blocked["run"].(map[string]any)
+		if !strings.Contains(str(run, "blocked_reason"), "Qual opção você prefere") || run["work_saved"] != true {
+			t.Fatalf("unexpected blocked run metadata: %v", run)
+		}
+		if prNumber(blocked) != 0 {
+			t.Fatalf("blocked run opened a PR unexpectedly: %v", blocked)
+		}
+		branch := "factory/" + strconv.Itoa(n)
+		savedHead := branchHead(t, branch)
+		if got := branchFile(t, branch, "src/blocked.txt"); got != "hello\n" {
+			t.Fatalf("unexpected saved file: %q", got)
+		}
+		api.answer(t, n, runID(blocked), "Use option A")
+		item := awaitItem(t, n, "answered blocked work PR", func(item map[string]any) bool {
+			return prNumber(item) != 0 && str(item, "stage") == "review"
+		})
+		if !llm.saw("engineer", blockedWorkTitle, "E2E_BLOCKED_SAVED") {
+			t.Fatalf("next run did not resume from the saved commit")
+		}
+		if got := branchHead(t, branch); got != savedHead {
+			t.Fatalf("expected saved commit %s to be delivered, got %s", savedHead, got)
+		}
+		if got := branchFile(t, branch, "src/blocked.txt"); got != "hello\n" {
+			t.Fatalf("unexpected delivered file: %q", got)
+		}
+		if pr := prView(item); str(pr, "checks") != "pending" {
+			t.Fatalf("unexpected PR checks state: %v", pr)
+		}
+		assertClean(t)
 	})
 
 	t.Run("network and credential isolation", func(t *testing.T) {
