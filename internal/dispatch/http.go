@@ -493,7 +493,8 @@ func (s *Service) retryItem(w http.ResponseWriter, r *http.Request, acceptHistor
 				return
 			}
 			last := rec.Runs[len(rec.Runs)-1]
-			if !c.item.Blocked || rec.BlockedReason != "O Engineer relatou um impedimento." || last.ID != runID || last.BlockedReason == "" {
+			blockedByLastRun := last.Error != nil && *last.Error != "" && rec.BlockedReason == *last.Error
+			if !c.item.Blocked || last.ID != runID || last.BlockedReason == "" || !blockedByLastRun {
 				item, _ := s.entry(c)
 				reply(w, 409, map[string]any{"error": "Esta resposta não corresponde ao impedimento atual.", "item": item})
 				return

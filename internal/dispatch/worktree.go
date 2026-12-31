@@ -34,6 +34,94 @@ var (
 	sensitivePath    = regexp.MustCompile(`^[a-zA-Z0-9_.-]+(?:/[a-zA-Z0-9_.-]+)*$`)
 )
 
+type secretChangeError struct {
+	path string
+}
+
+func (e secretChangeError) Error() string { return errSecretChange.Error() }
+func (e secretChangeError) Unwrap() error { return errSecretChange }
+
+// Narrow delivery credential patterns: PEM private keys (not public certs/keys)
+// and tokens with an unambiguous vendor prefix and length.
+var (
+	deliveryPEMKeyRE = regexp.MustCompile(`-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END (?:[A-Z0-9 ]+ )?PRIVATE KEY(?: BLOCK)?-----|$)`)
+	deliveryTokenRE  = regexp.MustCompile(`(?:sk-ant-[A-Za-z0-9_-]{20,}|sk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,}|sk-[A-Za-z0-9]{20}T3BlbkFJ[A-Za-z0-9]{20}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{22,}|(?:AKIA|ASIA)[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{20,}|AIza[0-9A-Za-z_-]{35}|hf_[A-Za-z0-9]{30,}|glpat-[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{30,}|[0-9]{8,12}:AA[A-Za-z0-9_-]{30,})`)
+)
+
+func isTokenEdge(b byte) bool {
+	return (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_' || b == '-'
+}
+
+func hasUpperOrDigit(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if (s[i] >= 'A' && s[i] <= 'Z') || (s[i] >= '0' && s[i] <= '9') {
+			return true
+		}
+	}
+	return false
+}
+
+func hasDigit(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= '0' && s[i] <= '9' {
+			return true
+		}
+	}
+	return false
+}
+
+func findDeliverySecrets(b []byte) map[string]struct{} {
+	var found map[string]struct{}
+	add := func(s string) {
+		if found == nil {
+			found = make(map[string]struct{})
+		}
+		found[s] = struct{}{}
+	}
+	for _, m := range deliveryPEMKeyRE.FindAll(b, -1) {
+		add(string(m))
+	}
+	for _, idx := range deliveryTokenRE.FindAllIndex(b, -1) {
+		if idx[0] > 0 && isTokenEdge(b[idx[0]-1]) {
+			continue
+		}
+		if idx[1] < len(b) && isTokenEdge(b[idx[1]]) {
+			continue
+		}
+		tok := string(b[idx[0]:idx[1]])
+		// Avoid matching purely lowercase CSS class names or slugs with sk-/xox-.
+		if strings.HasPrefix(tok, "sk-") && !hasUpperOrDigit(tok) {
+			continue
+		}
+		if strings.HasPrefix(tok, "xox") && !hasDigit(tok) {
+			continue
+		}
+		add(tok)
+	}
+	return found
+}
+
+func hasAddedSecret(ctx context.Context, privateDir, oldSHA string, newBytes []byte) (bool, error) {
+	newMatches := findDeliverySecrets(newBytes)
+	if len(newMatches) == 0 {
+		return false, nil
+	}
+	if oldSHA == "" {
+		return true, nil
+	}
+	oldBytes, err := git(ctx, privateDir, "", nil, "cat-file", "blob", oldSHA)
+	if err != nil {
+		return false, err
+	}
+	oldMatches := findDeliverySecrets(oldBytes)
+	for m := range newMatches {
+		if _, existed := oldMatches[m]; !existed {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 type limitedOutput struct {
 	data bytes.Buffer
 	left int
@@ -368,10 +456,14 @@ func (c checkout) importChange(ctx context.Context, parent string, number int) (
 			if protected(name) {
 				return errUnsafeTree
 			}
-			// Refuse recognizable credentials in changed files before either
-			// normal delivery or saved blocked work reaches the remote.
-			if traceKnownTokRE.Match(b) || tracePEMRE.Match(b) || traceAuthHeaderRE.Match(b) {
-				return errSecretChange
+			// Refuse newly added PEM private keys or unambiguous vendor tokens
+			// before normal delivery or saved blocked work reaches the remote.
+			hasSecret, err := hasAddedSecret(ctx, c.private, old[name].sha, b)
+			if err != nil {
+				return err
+			}
+			if hasSecret {
+				return secretChangeError{path: name}
 			}
 			changed = true
 		}
