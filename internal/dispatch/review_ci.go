@@ -120,9 +120,12 @@ func (s *Service) actionsLog(ctx context.Context, repo string, c check) (string,
 	return cleanOwnerText(string(b), 4000), true
 }
 
+// GitHub Actions job-log requests redirect to productionresultssa0..19.blob.core.windows.net
+// and require the optional GitHub App permission "Actions: read".
+var actionsLogHostRE = regexp.MustCompile(`^productionresultssa(?:[0-9]|1[0-9])\.blob\.core\.windows\.net$`)
+
 func validActionsLogHost(host string) bool {
-	host = strings.ToLower(host)
-	return host == "pipelines.actions.githubusercontent.com" || (strings.HasSuffix(host, ".blob.core.windows.net") && len(host) > len(".blob.core.windows.net"))
+	return actionsLogHostRE.MatchString(strings.ToLower(host))
 }
 
 func (s *Service) failureEvidence(ctx context.Context, repo string, failures []check) string {

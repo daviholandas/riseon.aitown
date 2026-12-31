@@ -100,9 +100,24 @@ func TestAnnotationsAreFetchedAfterJobLogTimeout(t *testing.T) {
 }
 
 func TestActionsLogHostAllowlist(t *testing.T) {
-	for host, want := range map[string]bool{"pipelines.actions.githubusercontent.com": true, "example.blob.core.windows.net": true, "blob.core.windows.net": false, "evil.example": false, "example.blob.core.windows.net.evil.example": false} {
+	cases := map[string]bool{
+		"productionresultssa0.blob.core.windows.net":              true,
+		"productionresultssa9.blob.core.windows.net":              true,
+		"productionresultssa10.blob.core.windows.net":             true,
+		"productionresultssa19.blob.core.windows.net":             true,
+		"PRODUCTIONRESULTSSA7.BLOB.CORE.WINDOWS.NET":              true,
+		"productionresultssa20.blob.core.windows.net":             false,
+		"productionresultssa00.blob.core.windows.net":             false,
+		"productionresultssa01.blob.core.windows.net":             false,
+		"pipelines.actions.githubusercontent.com":                 false,
+		"example.blob.core.windows.net":                           false,
+		"blob.core.windows.net":                                   false,
+		"evil.example":                                            false,
+		"productionresultssa0.blob.core.windows.net.evil.example": false,
+	}
+	for host, want := range cases {
 		if got := validActionsLogHost(host); got != want {
-			t.Errorf("%s: got %t", host, got)
+			t.Errorf("%s: got %t, want %t", host, got, want)
 		}
 	}
 }
@@ -115,8 +130,8 @@ func TestActionsLogRedirectDoesNotForwardToken(t *testing.T) {
 		case strings.HasSuffix(req.URL.Path, "/actions/runs/12345/jobs"):
 			return testResponse(200, map[string]any{"jobs": []any{map[string]any{"id": 77, "check_run_url": f.g.base + "/repos/" + testRepo + "/check-runs/100"}}}, "")
 		case strings.HasSuffix(req.URL.Path, "/actions/jobs/77/logs"):
-			return &http.Response{StatusCode: http.StatusFound, Header: http.Header{"Location": []string{"https://pipelines.actions.githubusercontent.com/log"}}, Body: io.NopCloser(strings.NewReader(""))}
-		case req.URL.Host == "pipelines.actions.githubusercontent.com":
+			return &http.Response{StatusCode: http.StatusFound, Header: http.Header{"Location": []string{"https://productionresultssa19.blob.core.windows.net/log"}}, Body: io.NopCloser(strings.NewReader(""))}
+		case req.URL.Host == "productionresultssa19.blob.core.windows.net":
 			received = true
 			if req.Header.Get("Authorization") != "" {
 				t.Error("installation token reached log storage")
@@ -128,5 +143,27 @@ func TestActionsLogRedirectDoesNotForwardToken(t *testing.T) {
 	log, ok := f.s.actionsLog(t.Context(), testRepo, check{ID: 100, HTMLURL: "https://github.com/" + testRepo + "/actions/runs/12345"})
 	if !ok || !received || log != "failure" {
 		t.Fatalf("redirect failed: %q %t %t", log, ok, received)
+	}
+}
+
+func TestActionsLogRefusedRedirectFallsBackToAnnotations(t *testing.T) {
+	f := newFixture(t)
+	intercept(f, func(req *http.Request) *http.Response {
+		switch {
+		case strings.HasSuffix(req.URL.Path, "/actions/runs/12345/jobs"):
+			return testResponse(200, map[string]any{"jobs": []any{map[string]any{"id": 77, "check_run_url": f.g.base + "/repos/" + testRepo + "/check-runs/100"}}}, "")
+		case strings.HasSuffix(req.URL.Path, "/actions/jobs/77/logs"):
+			return &http.Response{StatusCode: http.StatusFound, Header: http.Header{"Location": []string{"https://otheraccount.blob.core.windows.net/log"}}, Body: io.NopCloser(strings.NewReader(""))}
+		case req.URL.Host == "otheraccount.blob.core.windows.net":
+			t.Error("unallowlisted storage host must not be contacted")
+			return testResponse(200, nil, "")
+		case strings.HasSuffix(req.URL.Path, "/check-runs/100/annotations"):
+			return testResponse(200, []any{map[string]any{"path": "src/app", "message": "fallback annotation"}}, "")
+		}
+		return nil
+	})
+	got := f.s.failureEvidence(t.Context(), testRepo, []check{{ID: 100, Name: "verify", HTMLURL: "https://github.com/" + testRepo + "/actions/runs/12345"}})
+	if !strings.Contains(got, `"log_unavailable":true`) || !strings.Contains(got, "fallback annotation") {
+		t.Fatalf("expected annotations fallback for refused redirect host, got %s", got)
 	}
 }
