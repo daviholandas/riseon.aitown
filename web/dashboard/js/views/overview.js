@@ -11,6 +11,7 @@ import {
   isAwaitingOwnerMerge,
   isClosed,
   isRemoved,
+  problemMeta,
   roleLabel,
   safeHttpsUrl,
   sanitizeSingleLine,
@@ -404,12 +405,20 @@ function renderOwnerCard(item, state, actions) {
       workStatusChip(item, state.projects?.data?.projects),
       itemBadges(item),
       item.blocked
-        ? el(
-            'div',
-            { class: 'inline-note inline-note-warn' },
-            icon('alert', 'icon icon-sm'),
-            el('span', { class: 'clamped-reason', text: `Motivo: ${shortReason(item, 140)}` }),
-          )
+        ? (() => {
+            const prob = problemMeta(item, item.run);
+            return el(
+              'div',
+              { class: 'inline-note inline-note-warn' },
+              icon('alert', 'icon icon-sm'),
+              el(
+                'span',
+                { class: 'clamped-reason' },
+                prob ? el('strong', { text: `${prob.typeLabel} · ${prob.actor}: ` }) : null,
+                shortReason(item, 140),
+              ),
+            );
+          })()
         : el('p', { class: 'muted-text', text: `Etapa atual: ${stageLabel(item.stage)} · ${formatRelative(item.stage_since)}` }),
       item.pr ? prCheckChip(item.pr) : null,
     ),

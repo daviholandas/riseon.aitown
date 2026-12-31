@@ -29,6 +29,7 @@ import {
   isProjectPaused,
   isRemoved,
   isStagingUnconfigured,
+  problemMeta,
   workStatusMeta,
   needsMoveConfirmation,
   notifyMeta,
@@ -1245,4 +1246,64 @@ test('detail view shows finish without staging, close task, unconfirmed stop, an
   assert.match(nodeText(closedRoot), /Tarefa encerrada: Cancelada/);
   assert.match(nodeText(closedRoot), /Ver branch preservada no GitHub/);
   assert.equal(nodeText(closedRoot).includes('Encerrar task'), false);
+});
+
+test('detail, board, and overview show problem type, actor, owner action, and agent opinion separately', () => {
+  const infraItem = {
+    repo: 'octo-org/example',
+    number: 20,
+    title: 'Infra stopped',
+    stage: 'in-progress',
+    stage_since: '2026-12-01T10:00:00Z',
+    blocked: true,
+    blocked_reason: 'A execução falhou na infraestrutura da factory ou foi recusada pelo launcher.',
+    allowed_moves: [],
+    needs_owner: true,
+    owner_action: 'unblock',
+    problem: {
+      type: 'infrastructure',
+      type_label: 'Infraestrutura',
+      reason_id: 'factory',
+      reason: 'A execução falhou na infraestrutura da factory ou foi recusada pelo launcher.',
+      cause_key: 'infra:factory',
+      actor: 'Housekeeper',
+      owner_action: 'Nenhuma ação necessária agora. O Housekeeper verifica runner, broker e Hermes.',
+      needs_owner: false,
+      suspected_type: 'task',
+    },
+    run: { id: 'r20', role: 'engineer', state: 'failed', error: 'A execução falhou na infraestrutura da factory ou foi recusada pelo launcher.', problem_type: 'infrastructure', suspected_type: 'task' },
+    runs: [],
+  };
+  infraItem.runs = [infraItem.run];
+
+  const meta = problemMeta(infraItem, infraItem.run);
+  assert.equal(meta.type, 'infrastructure');
+  assert.equal(meta.typeLabel, 'Infraestrutura');
+  assert.equal(meta.actor, 'Housekeeper');
+  assert.equal(meta.suspectedTypeLabel, 'Tarefa');
+
+  const noop = { navigate() {}, openItem() {}, moveItem() {}, retryItem() {}, acceptHistory() {}, stopItem() {}, openCreateModal() {} };
+  const detailText = nodeText(withFakeDoc(() =>
+    renderDetailView({ detail: { loading: false, error: null, data: infraItem }, projects: { data: null }, route: { repo: infraItem.repo, number: 20 } }, noop),
+  ));
+  assert.match(detailText, /Tipo: Infraestrutura/);
+  assert.match(detailText, /Quem age primeiro: Housekeeper/);
+  assert.match(detailText, /Nenhuma ação necessária agora/);
+  assert.match(detailText, /Opinião do agente \(não confirmada\): Tarefa/);
+
+  const boardText = nodeText(withFakeDoc(() =>
+    renderBoardView(
+      { board: { loading: false, error: null, data: { items: [infraItem] } }, projects: { data: null }, filters: { repo: 'all', type: 'all', priority: 'all' }, activeMobileStage: 'in-progress' },
+      { ...noop, resetFilters() {}, setFilter() {}, flushPendingRender() {} },
+    ),
+  ));
+  assert.match(boardText, /Infraestrutura:/);
+
+  const overviewText = nodeText(withFakeDoc(() =>
+    renderOverviewView(
+      { board: { loading: false, error: null, data: { items: [infraItem] } }, projects: { data: null }, agents: { data: null } },
+      noop,
+    ),
+  ));
+  assert.match(overviewText, /Infraestrutura · Housekeeper:/);
 });

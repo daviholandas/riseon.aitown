@@ -347,6 +347,50 @@ export const FAILURE_KIND_LABELS = {
   human_input: 'Decisão do dono necessária',
 };
 
+export const PROBLEM_TYPE_LABELS = {
+  infrastructure: 'Infraestrutura',
+  provider: 'Provedor',
+  task: 'Tarefa',
+  decision: 'Decisão',
+  unknown: 'Não identificado',
+};
+
+export function problemMeta(item, run = null) {
+  const p = item && item.problem && typeof item.problem === 'object' ? item.problem : null;
+  if (p && p.type) {
+    const type = PROBLEM_TYPE_LABELS[p.type] ? p.type : 'unknown';
+    const suspectedRaw = typeof p.suspected_type === 'string' ? p.suspected_type : '';
+    const suspected = PROBLEM_TYPE_LABELS[suspectedRaw] ? PROBLEM_TYPE_LABELS[suspectedRaw] : null;
+    return {
+      type,
+      typeLabel: p.type_label || PROBLEM_TYPE_LABELS[type],
+      reasonId: p.reason_id || 'unknown',
+      reason: p.reason || '',
+      actor: p.actor || 'Operador',
+      ownerAction: p.owner_action || '',
+      needsOwner: Boolean(p.needs_owner),
+      suspectedTypeLabel: suspected,
+    };
+  }
+  const r = run || (item && item.run) || null;
+  if (r && r.problem_type) {
+    const type = PROBLEM_TYPE_LABELS[r.problem_type] ? r.problem_type : 'unknown';
+    const suspectedRaw = typeof r.suspected_type === 'string' ? r.suspected_type : '';
+    const suspected = PROBLEM_TYPE_LABELS[suspectedRaw] ? PROBLEM_TYPE_LABELS[suspectedRaw] : null;
+    return {
+      type,
+      typeLabel: PROBLEM_TYPE_LABELS[type],
+      reasonId: r.problem_reason_id || 'unknown',
+      reason: r.error || '',
+      actor: r.problem_actor || 'Operador',
+      ownerAction: r.problem_owner_action || '',
+      needsOwner: type === 'decision',
+      suspectedTypeLabel: suspected,
+    };
+  }
+  return null;
+}
+
 // Single source of truth for known dispatcher failure/block reasons -> plain pt-BR explanation & next step.
 export const KNOWN_FAILURE_REASONS = [
   {

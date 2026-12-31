@@ -38,6 +38,7 @@ import {
   isRemoved,
   isRunActive,
   isStagingUnconfigured,
+  problemMeta,
   roleLabel,
   runCurrentActivity,
   safeHttpsUrl,
@@ -137,6 +138,7 @@ function runStateBadge(runState) {
 
 function renderProblemPanel({ item, latestRun, trace, removed, needsHistory, canRetry, pending, actions, ui }) {
   const failure = explainFailure({ item, run: latestRun, trace });
+  const prob = problemMeta(item, latestRun);
   const phaseLabel =
     findFailingPhaseLabel(trace) ||
     (latestRun && latestRun.failure_kind ? FAILURE_KIND_LABELS[latestRun.failure_kind] || null : null) ||
@@ -288,10 +290,31 @@ function renderProblemPanel({ item, latestRun, trace, removed, needsHistory, can
           el('p', { class: 'problem-where', text: `Onde falhou: ${sanitizeSingleLine(whereText)}` }),
         ),
       ),
-      latestRun && latestRun.failure_kind && FAILURE_KIND_LABELS[latestRun.failure_kind]
-        ? el('span', { class: 'badge badge-crit', text: FAILURE_KIND_LABELS[latestRun.failure_kind] })
-        : null,
+      prob
+        ? el('span', { class: `badge problem-type-badge problem-type-${prob.type}`, text: `Tipo: ${prob.typeLabel}` })
+        : latestRun && latestRun.failure_kind && FAILURE_KIND_LABELS[latestRun.failure_kind]
+          ? el('span', { class: 'badge badge-crit', text: FAILURE_KIND_LABELS[latestRun.failure_kind] })
+          : null,
     ),
+    prob
+      ? el(
+          'div',
+          { class: 'problem-type-meta' },
+          el('span', { text: `Quem age primeiro: ${prob.actor}` }),
+          el('span', {
+            class: prob.needsOwner ? 'problem-owner-needed' : 'muted-text',
+            text: prob.needsOwner
+              ? `Você precisa agir: ${prob.ownerAction}`
+              : (prob.ownerAction || 'Nenhuma ação necessária agora.'),
+          }),
+          prob.suspectedTypeLabel
+            ? el('span', {
+                class: 'problem-opinion',
+                text: `Opinião do agente (não confirmada): ${prob.suspectedTypeLabel}`,
+              })
+            : null,
+        )
+      : null,
     showFailureGrid
       ? el(
           'div',

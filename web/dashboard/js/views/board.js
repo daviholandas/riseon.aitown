@@ -15,6 +15,7 @@ import {
   isClosed,
   isProjectPaused,
   isStagingUnconfigured,
+  problemMeta,
   safeHttpsUrl,
   sanitizeSingleLine,
   shortReason,
@@ -440,12 +441,20 @@ function renderCard(item, boardEl, state, actions) {
         )
       : null,
     item.blocked
-      ? el(
-          'div',
-          { class: 'inline-note inline-note-warn board-blocked-reason' },
-          icon('alert', 'icon icon-xs'),
-          el('span', { class: 'clamped-reason', text: `Bloqueio: ${shortReason(item, 95)}` }),
-        )
+      ? (() => {
+          const prob = problemMeta(item, item.run);
+          return el(
+            'div',
+            { class: 'inline-note inline-note-warn board-blocked-reason' },
+            icon('alert', 'icon icon-xs'),
+            el(
+              'span',
+              { class: 'clamped-reason' },
+              prob ? el('strong', { text: `${prob.typeLabel}: ` }) : 'Bloqueio: ',
+              shortReason(item, 95),
+            ),
+          );
+        })()
       : null,
     footer,
   ].filter(Boolean);

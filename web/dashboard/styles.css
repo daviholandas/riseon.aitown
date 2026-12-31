@@ -1146,6 +1146,54 @@ textarea {
   gap: 8px;
 }
 
+.problem-type-meta {
+  display: grid;
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  font-size: 13px;
+}
+
+.problem-owner-needed {
+  font-weight: 600;
+  color: var(--crit-fg);
+}
+
+.problem-opinion {
+  font-size: 12.5px;
+  color: var(--muted);
+  font-style: italic;
+}
+
+.problem-type-infrastructure {
+  border-color: var(--warn-border);
+  background: var(--warn-bg);
+  color: var(--warn-fg);
+}
+
+.problem-type-provider {
+  border-color: var(--accent-border);
+  background: var(--accent-bg);
+  color: var(--accent);
+}
+
+.problem-type-task {
+  border-color: var(--border-strong);
+  color: var(--fg);
+}
+
+.problem-type-decision {
+  border-color: var(--crit-border);
+  background: var(--crit-bg);
+  color: var(--crit-fg);
+}
+
+.problem-type-unknown {
+  color: var(--muted);
+}
+
 /* Kanban Board */
 .filter-bar {
   display: flex;
