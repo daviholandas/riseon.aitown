@@ -444,7 +444,10 @@ func (s *Service) advance(ctx context.Context, c *card) error {
 		if err != nil {
 			return err
 		}
-		if p == nil || r.Head != p.Head.SHA || (r.Pull != 0 && r.Pull != p.Number) {
+		if p == nil || (r.Head != p.Head.SHA && !(c.item.Stage == "in-progress" && r.UnpublishedHead != "" && r.UnpublishedHead == p.Head.SHA)) || (r.Pull != 0 && r.Pull != p.Number) {
+			return s.block(ctx, *c, r, reasonBranch)
+		}
+		if p.MergedAt != nil && p.Head.SHA != r.Head {
 			return s.block(ctx, *c, r, reasonBranch)
 		}
 		c.item.PR = prView(c.repo, p)
@@ -598,6 +601,9 @@ func (s *Service) advance(ctx context.Context, c *card) error {
 		note := ""
 		if r.Revision > 0 || r.RevisionRefunded {
 			note = "GitHub CI or review requested a revision. Check the current implementation against the original acceptance criteria.\n" + r.Feedback
+		}
+		if r.UnpublishedHead != "" {
+			note += "\nPreviously saved unfinished work is already in the checkout. Continue from it.\n"
 		}
 		prompt, fits := fitPrompt(*c, "engineer", note, "")
 		if !fits {
@@ -873,7 +879,7 @@ func (s *Service) resume(ctx context.Context, c card, r *record) error {
 		if err != nil {
 			return err
 		}
-		if x.Role == "engineer" && r.Head == "" {
+		if x.Role == "engineer" && r.Head == "" && r.InitialBase == "" {
 			r.InitialBase = x.Parent
 		}
 		x.Phase = "submit"
@@ -1107,15 +1113,17 @@ func (s *Service) applyResult(ctx context.Context, c card, r *record, ck checkou
 		}
 		if output.blocked {
 			run.BlockedReason = cleanOwnerText(output.blockedReason, 2000)
+			run.Risks = nil
+			run.TestsRun = nil
 			for _, risk := range output.risks {
 				run.Risks = append(run.Risks, cleanOwnerText(risk, 2000))
 			}
 			for _, test := range output.testsRun {
 				run.TestsRun = append(run.TestsRun, board.RunTest{Command: cleanOwnerText(test.Command, 1200), Passed: test.Passed, Details: cleanOwnerText(test.Details, 2000)})
 			}
-			return s.finish(ctx, fresh, r, "failed", "O Engineer relatou um impedimento.")
+			return s.deliver(ctx, fresh, r, ck, true)
 		}
-		return s.deliver(ctx, fresh, r, ck)
+		return s.deliver(ctx, fresh, r, ck, false)
 	case "reviewer":
 		if digest != x.Digest || fresh.item.Stage != "review" {
 			return s.finish(ctx, fresh, r, "failed", reasonApproval)
@@ -1147,7 +1155,7 @@ func validProvider(role, provider, model string) bool {
 	return false
 }
 
-func (s *Service) deliver(ctx context.Context, c card, r *record, ck checkout) error {
+func (s *Service) deliver(ctx context.Context, c card, r *record, ck checkout, saveBlocked bool) error {
 	x := r.Active
 	base, err := s.g.defaultBranch(ctx, c.repo)
 	if err != nil {
@@ -1175,8 +1183,20 @@ func (s *Service) deliver(ctx context.Context, c card, r *record, ck checkout) e
 		if errors.Is(err, errUnsafeTree) {
 			return s.finish(ctx, c, r, "failed", reasonUnsafe)
 		}
+		if errors.Is(err, errSecretChange) {
+			return s.finish(ctx, c, r, "failed", "O trabalho contém uma possível credencial e não foi publicado.")
+		}
 		if errors.Is(err, errEmptyChange) {
-			return s.finish(ctx, c, r, "failed", "O Engineer devolveu uma árvore sem alterações.")
+			if saveBlocked {
+				return s.finish(ctx, c, r, "failed", "O Engineer relatou um impedimento.")
+			}
+			// Previously saved blocked work can be delivered without a further
+			// edit once the Engineer has resolved the outstanding question.
+			if r.UnpublishedHead != "" && x.Parent == r.UnpublishedHead {
+				commit, err = x.Parent, nil
+			} else {
+				return s.finish(ctx, c, r, "failed", "O Engineer devolveu uma árvore sem alterações.")
+			}
 		}
 		if err != nil {
 			return err
@@ -1216,16 +1236,54 @@ func (s *Service) deliver(ctx context.Context, c card, r *record, ck checkout) e
 	if err != nil {
 		return err
 	}
+	if saveBlocked {
+		// A PR from a previous revision must remain draft while its head is
+		// incomplete; it can never be promoted or counted as reviewed here.
+		if p != nil && !p.Draft {
+			if err = s.ensureDraft(ctx, c.repo, p, r); err != nil {
+				return err
+			}
+			if r.DraftUnsupported {
+				return s.finish(ctx, c, r, "failed", "O trabalho não foi salvo porque o PR não pode voltar a rascunho.")
+			}
+			p, err = s.g.findPull(ctx, c.repo, branch(c.issue.Number), base, s.cfg.AppBot)
+			if err != nil {
+				return err
+			}
+			if p == nil || !p.Draft || (p.Head.SHA != r.Head && p.Head.SHA != r.UnpublishedHead && p.Head.SHA != x.Commit) {
+				return s.finish(ctx, c, r, "failed", reasonBranch)
+			}
+			fresh, err = s.controlHold(ctx, c, r)
+			if err != nil || r.Active == nil || r.Active.Stopped {
+				return err
+			}
+			c = fresh
+			currentDigest, authErr := s.authorizedReady(ctx, c, r)
+			if errors.Is(authErr, errUntrusted) || (authErr == nil && (currentDigest != x.Digest || c.item.Stage != "in-progress")) {
+				return s.finish(ctx, c, r, "failed", untrustedReason(authErr))
+			}
+			if authErr != nil {
+				return authErr
+			}
+		}
+	}
 	if err = ck.push(ctx, token, branch(c.issue.Number), r.Head, x.Commit, r.UnpublishedHead); errors.Is(err, errBranchChanged) {
 		return s.finish(ctx, c, r, "failed", reasonBranch)
 	}
 	if err != nil {
 		return err
 	}
+	if saveBlocked {
+		r.UnpublishedHead = x.Commit
+		if err := s.save(); err != nil {
+			return err
+		}
+		return s.finish(ctx, c, r, "failed", "O Engineer relatou um impedimento.")
+	}
 	if p == nil {
 		// The push and the REST write are separate. Preserve the lease for
 		// a later attempt if a control changes in between. A new checkout
-		// still starts from the default branch until the PR exists.
+		// resumes from the saved unpublished head.
 		if r.UnpublishedHead != x.Commit {
 			r.UnpublishedHead = x.Commit
 			if err := s.save(); err != nil {

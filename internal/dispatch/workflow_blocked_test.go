@@ -1,12 +1,95 @@
 package dispatch
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+const blockedAnswer = `{"role":"engineer","summary":"Waiting","tests_run":[],"risks":[],"blocked":true,"blocked_reason":"Choose an option"}`
+
+func blockedFixture(t *testing.T, edit func(string)) *fixture {
+	t.Helper()
+	f := newFixture(t)
+	ready(f, "bug", testOwner)
+	f.worker.edit = edit
+	f.worker.hold = true
+	f.until(t, func() bool { return len(f.worker.req) == 1 })
+	id := f.worker.req[0].ID
+	out := f.worker.results[id]
+	out.State, out.Summary = "succeeded", blockedAnswer
+	f.worker.results[id] = out
+	f.until(t, f.blocked)
+	return f
+}
+
+func TestBlockedWorkSurvivesRestartAndIsDelivered(t *testing.T) {
+	f := blockedFixture(t, nil)
+	r := f.record12()
+	saved, base := r.UnpublishedHead, r.InitialBase
+	if saved == "" || saved != f.f.head() || r.Head != "" || r.Pull != 0 || f.f.prCreated != 0 || !f.current("in-progress") {
+		t.Fatalf("saved work was treated as delivery: %+v", r)
+	}
+	if err := f.s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f.start(t)
+	cookie := loginFixture(t, f)
+	if res := httpFixture(f, "POST", itemAPI+"/retry", `{}`, cookie, true); res.Code != 202 {
+		t.Fatalf("retry: %d %s", res.Code, res.Body)
+	}
+	f.worker.hold = true
+	f.worker.edit = func(p string) {
+		// Revert the fake worker's edit to demonstrate that the already-saved
+		// tree can be delivered unchanged after the owner answers.
+		b, err := git(context.Background(), p, "", nil, "show", "HEAD:README.md")
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeTest(t, p, "README.md", string(b))
+	}
+	f.until(t, func() bool { return len(f.worker.req) == 2 })
+	if parent := f.record12().Active.Parent; parent != saved || f.record12().InitialBase != base {
+		t.Fatalf("wrong parent %s or initial base", parent)
+	}
+	id := f.worker.req[1].ID
+	out := f.worker.results[id]
+	out.State = "succeeded"
+	f.worker.results[id] = out
+	f.until(t, func() bool { return f.current("review") })
+	if r := f.record12(); r.Head != saved || r.UnpublishedHead != "" || f.f.prCreated != 1 {
+		t.Fatalf("saved tree was not delivered: %+v", r)
+	}
+}
+
+func TestBlockedWorkRefusesUnsafeAndSkipsEmpty(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		edit func(*testing.T, string)
+		want string
+	}{
+		{"protected", func(t *testing.T, p string) { writeTest(t, p, ".github/workflows/test.yml", "modified") }, reasonUnsafe},
+		{"secret", func(t *testing.T, p string) { writeTest(t, p, "leak.txt", "gh"+"p_"+strings.Repeat("A", 30)) }, "possível credencial"},
+		{"empty", func(t *testing.T, p string) {
+			b, err := git(context.Background(), p, "", nil, "show", "HEAD:README.md")
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeTest(t, p, "README.md", string(b))
+		}, "Engineer relatou"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := blockedFixture(t, func(p string) { tc.edit(t, p) })
+			r := f.record12()
+			if r.UnpublishedHead != "" || f.f.head() != "" || f.f.prCreated != 0 || !strings.Contains(r.BlockedReason, tc.want) {
+				t.Fatalf("unsafe work published or wrong reason: %+v", r)
+			}
+		})
+	}
+}
 
 func TestBlockedDetailsPersistAndReachItem(t *testing.T) {
 	f := newFixture(t)

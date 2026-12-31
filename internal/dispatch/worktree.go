@@ -27,6 +27,7 @@ const (
 
 var (
 	errUnsafeTree    = errors.New("unsafe agent worktree")
+	errSecretChange  = errors.New("potential credential in agent worktree")
 	errEmptyChange   = errors.New("agent returned no changes")
 	errBranchChanged = errors.New("factory branch changed outside dispatcher")
 	errCheckoutLost  = errors.New("kept engineer checkout cannot be verified")
@@ -164,10 +165,10 @@ func (c checkout) prepare(ctx context.Context, token, base, branch, expected, un
 		return "", errBranchChanged
 	}
 	ref := "refs/heads/" + base
-	if expected != "" {
+	if remote != "" {
 		ref = "refs/heads/" + branch
 	}
-	return c.fetchAndClone(ctx, token, ref, branch, expected)
+	return c.fetchAndClone(ctx, token, ref, branch, remote)
 }
 
 // moveCheckoutDir moves oldDir to newDir idempotently across crashes.
@@ -362,6 +363,11 @@ func (c checkout) importChange(ctx context.Context, parent string, number int) (
 		if entry != old[name] {
 			if protected(name) {
 				return errUnsafeTree
+			}
+			// Refuse recognizable credentials in changed files before either
+			// normal delivery or saved blocked work reaches the remote.
+			if traceKnownTokRE.Match(b) || tracePEMRE.Match(b) || traceAuthHeaderRE.Match(b) {
+				return errSecretChange
 			}
 			changed = true
 		}
