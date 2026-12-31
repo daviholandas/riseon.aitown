@@ -1042,3 +1042,52 @@ test('16. Pull-request owner merge notice, warning & cache tokens inside details
   await browser.setViewport(1440, 900, false);
 });
 
+test('17. Running vs waiting board cards and close task dialog (open, cancel, confirm, PR option)', async () => {
+  await setScenario('default');
+
+  // Board distinguishes running (#105) from waiting (#53).
+  await browser.evalJs(`window.location.hash = '#board'`);
+  await browser.waitFor(`document.querySelector('.kanban-card[data-number="105"]') && document.querySelector('.kanban-card[data-number="53"]')`);
+  const boardCheck = await browser.evalJs(`({
+    runningHasPulse: Boolean(document.querySelector('.kanban-card[data-number="105"] .live-pulse')),
+    waitingHasPulse: Boolean(document.querySelector('.kanban-card[data-number="53"] .live-pulse')),
+    waitingText: document.querySelector('.kanban-card[data-number="53"] .work-status-chip')?.innerText || '',
+    runningRepo: document.querySelector('.kanban-card[data-number="105"]')?.dataset?.repo || '',
+  })`);
+  assert.equal(boardCheck.runningHasPulse, true, 'running card #105 must show live-pulse');
+  assert.equal(boardCheck.waitingHasPulse, false, 'waiting card #53 must not show live-pulse');
+  assert.match(boardCheck.waitingText, /Aguardando.*desde/);
+
+  // Open detail of #105 (running with open PR #206).
+  await browser.evalJs(`document.querySelector('.kanban-card[data-number="105"] .kanban-card-title-btn').click()`);
+  await browser.waitFor(`document.querySelector('[data-focus-key="close-task"]')`);
+
+  // Open close dialog, check honest warning and absence of GitHub jargon.
+  await browser.evalJs(`document.querySelector('[data-focus-key="close-task"]').click()`);
+  await browser.waitFor(`document.querySelector('dialog[open] #close-task-title')`);
+  const dialogText = await browser.evalJs(`document.querySelector('dialog[open]').innerText`);
+  assert.match(dialogText, /trabalho que o agente ainda não entregou será perdido/);
+  for (const jargon of ['stage:done', 'not_planned', 'label sensitive', 'completed']) {
+    assert.equal(dialogText.includes(jargon), false, `close dialog must not contain jargon "${jargon}"`);
+  }
+
+  // Cancel keeps dialog closed and item open.
+  await browser.evalJs(`Array.from(document.querySelectorAll('dialog[open] .modal-actions button')).find((b) => b.textContent.trim() === 'Cancelar').click()`);
+  await browser.waitFor(`!document.querySelector('dialog[open]')`);
+  assert.ok(await browser.evalJs(`Boolean(document.querySelector('[data-focus-key="close-task"]'))`), 'item must stay open after cancel');
+
+  // Reopen, check optional PR close checkbox, confirm.
+  await browser.evalJs(`document.querySelector('[data-focus-key="close-task"]').click()`);
+  await browser.waitFor(`document.querySelector('dialog[open] #close-task-pr')`);
+  await browser.evalJs(`
+    document.querySelector('dialog[open] #close-task-pr').click();
+    Array.from(document.querySelectorAll('dialog[open] .modal-actions button')).find((b) => b.textContent.includes('Encerrar task')).click();
+  `);
+  await browser.waitFor(`document.querySelector('.closed-banner')`);
+  const closedBannerText = await browser.evalJs(`document.querySelector('.closed-banner').innerText`);
+  assert.match(closedBannerText, /Tarefa encerrada: Cancelada/);
+  assert.match(closedBannerText, /O PR aberto foi fechado sem mesclar/);
+  assert.equal(await browser.evalJs(`Boolean(document.querySelector('[data-focus-key="close-task"]'))`), false, 'Encerrar task button must disappear after closing');
+});
+
+

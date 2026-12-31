@@ -3,28 +3,69 @@ package board
 import "time"
 
 type Item struct {
-	Repo            string    `json:"repo"`
-	Number          int       `json:"number"`
-	Title           string    `json:"title"`
-	ContentVersion  string    `json:"content_version"`
-	Removed         bool      `json:"removed"`
-	URL             string    `json:"url"`
-	Type            *string   `json:"type"`
-	Stage           string    `json:"stage"`
-	Priority        *string   `json:"priority"`
-	Blocked         bool      `json:"blocked"`
-	BlockedReason   *string   `json:"blocked_reason"`
-	Sensitive       bool      `json:"sensitive"`
-	NeedsOwner      bool      `json:"needs_owner"`
-	OwnerAction     *string   `json:"owner_action"`
-	CreatedAt       time.Time `json:"created_at"`
-	UpdatedAt       time.Time `json:"updated_at"`
-	StageSince      time.Time `json:"stage_since"`
-	Author          string    `json:"author"`
-	PR              *PR       `json:"pr"`
-	ProductionPRURL *string   `json:"production_pr_url"`
-	Run             *Run      `json:"run"`
-	AllowedMoves    []string  `json:"allowed_moves"`
+	Repo            string       `json:"repo"`
+	Number          int          `json:"number"`
+	Title           string       `json:"title"`
+	ContentVersion  string       `json:"content_version"`
+	Removed         bool         `json:"removed"`
+	URL             string       `json:"url"`
+	Type            *string      `json:"type"`
+	Stage           string       `json:"stage"`
+	Priority        *string      `json:"priority"`
+	Blocked         bool         `json:"blocked"`
+	BlockedReason   *string      `json:"blocked_reason"`
+	Sensitive       bool         `json:"sensitive"`
+	NeedsOwner      bool         `json:"needs_owner"`
+	OwnerAction     *string      `json:"owner_action"`
+	CreatedAt       time.Time    `json:"created_at"`
+	UpdatedAt       time.Time    `json:"updated_at"`
+	StageSince      time.Time    `json:"stage_since"`
+	Author          string       `json:"author"`
+	PR              *PR          `json:"pr"`
+	ProductionPRURL *string      `json:"production_pr_url"`
+	Run             *Run         `json:"run"`
+	AllowedMoves    []string     `json:"allowed_moves"`
+	Merged          bool         `json:"merged,omitempty"`
+	BranchURL       string       `json:"branch_url,omitempty"`
+	Closed          *ItemClosure `json:"closed,omitempty"`
+	Closing         *ItemClosing `json:"closing,omitempty"`
+	WorkStatus      *WorkStatus  `json:"work_status,omitempty"`
+	Problem         *ProblemInfo `json:"problem,omitempty"`
+}
+
+type ProblemInfo struct {
+	Type        string `json:"type"` // "infrastructure" | "provider" | "task" | "decision" | "unknown"
+	TypeLabel   string `json:"type_label"`
+	ReasonID    string `json:"reason_id"`
+	Reason      string `json:"reason"`
+	CauseKey    string `json:"cause_key,omitempty"`
+	Actor       string `json:"actor"`
+	OwnerAction string `json:"owner_action"`
+	NeedsOwner  bool   `json:"needs_owner"`
+}
+
+type ItemClosure struct {
+	Outcome        string    `json:"outcome"` // "completed" | "cancelled"
+	WithoutStaging bool      `json:"without_staging,omitempty"`
+	PRClosed       bool      `json:"pr_closed,omitempty"`
+	At             time.Time `json:"at"`
+	ByOwner        bool      `json:"by_owner"`
+}
+
+type ItemClosing struct {
+	Outcome        string    `json:"outcome"` // "completed" | "cancelled"
+	WithoutStaging bool      `json:"without_staging,omitempty"`
+	ClosePR        bool      `json:"close_pr,omitempty"`
+	RequestedAt    time.Time `json:"requested_at"`
+	StopConfirmed  bool      `json:"stop_confirmed,omitempty"`
+	Error          string    `json:"error,omitempty"`
+}
+
+type WorkStatus struct {
+	State    string    `json:"state"`               // "running" | "waiting" | "blocked" | "closed" | "idle"
+	WaitKind string    `json:"wait_kind,omitempty"` // "owner" | "ci" | "environment" | "slot" | "paused" | "stop" | "queued"
+	Label    string    `json:"label,omitempty"`
+	Since    time.Time `json:"since,omitempty"`
 }
 
 type PR struct {
@@ -75,6 +116,11 @@ type Run struct {
 	WorkSaved         *bool        `json:"work_saved,omitempty"`
 	Risks             []string     `json:"risks,omitempty"`
 	TestsRun          []RunTest    `json:"tests_run,omitempty"`
+	ProblemType       string       `json:"problem_type,omitempty"`
+	ProblemCause      string       `json:"problem_cause,omitempty"`
+	ProblemReasonID   string       `json:"problem_reason_id,omitempty"`
+	ProblemActor      string       `json:"problem_actor,omitempty"`
+	ProblemOwnerAct   string       `json:"problem_owner_action,omitempty"`
 }
 
 type Event struct {

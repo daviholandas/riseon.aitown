@@ -9,7 +9,9 @@ import {
   formatNullable,
   formatRelative,
   isAwaitingOwnerMerge,
+  isClosed,
   isRemoved,
+  problemMeta,
   roleLabel,
   safeHttpsUrl,
   sanitizeSingleLine,
@@ -28,6 +30,7 @@ import {
   pendingChip,
   prCheckChip,
   stageStepper,
+  workStatusChip,
 } from '../ui.js';
 
 export function renderOverviewView(state, actions) {
@@ -44,10 +47,11 @@ export function renderOverviewView(state, actions) {
   }
 
   const items = state.board.data?.items || [];
-  const ownerItems = items.filter((it) => it.needs_owner || isAwaitingOwnerMerge(it));
-  const activeItems = items.filter((it) => !isRemoved(it) && ['in-progress', 'review', 'pull-request', 'staging'].includes(it.stage));
-  const blockedItems = items.filter((it) => it.blocked);
-  const conflictItems = items.filter((it) => hasClaimConflict(it));
+  const projectsList = state.projects?.data?.projects;
+  const ownerItems = items.filter((it) => !isClosed(it) && (it.needs_owner || isAwaitingOwnerMerge(it)));
+  const activeItems = items.filter((it) => !isClosed(it) && !isRemoved(it) && ['in-progress', 'review', 'pull-request', 'staging'].includes(it.stage));
+  const blockedItems = items.filter((it) => !isClosed(it) && it.blocked);
+  const conflictItems = items.filter((it) => !isClosed(it) && hasClaimConflict(it));
 
   // Hero status banner
   const isStale = Boolean(state.board.data?.stale || state.board.data?.github_ok === false);
@@ -165,6 +169,7 @@ export function renderOverviewView(state, actions) {
           el('span', { class: 'task-row-title', text: `${item.title}` }),
           el('span', { class: 'muted-text', text: `${item.repo} #${item.number} · ${formatRelative(item.stage_since)}` }),
         ),
+        workStatusChip(item, projectsList),
         stageStepper(item),
         conflict
           ? el(
@@ -397,14 +402,23 @@ function renderOwnerCard(item, state, actions) {
       ),
       el('h3', { class: 'owner-card-title', text: sanitizeSingleLine(item.title) }),
       pending ? pendingChip(pending) : null,
+      workStatusChip(item, state.projects?.data?.projects),
       itemBadges(item),
       item.blocked
-        ? el(
-            'div',
-            { class: 'inline-note inline-note-warn' },
-            icon('alert', 'icon icon-sm'),
-            el('span', { class: 'clamped-reason', text: `Motivo: ${shortReason(item, 140)}` }),
-          )
+        ? (() => {
+            const prob = problemMeta(item, item.run);
+            return el(
+              'div',
+              { class: 'inline-note inline-note-warn' },
+              icon('alert', 'icon icon-sm'),
+              el(
+                'span',
+                { class: 'clamped-reason' },
+                prob ? el('strong', { text: `${prob.typeLabel} · ${prob.actor}: ` }) : null,
+                shortReason(item, 140),
+              ),
+            );
+          })()
         : el('p', { class: 'muted-text', text: `Etapa atual: ${stageLabel(item.stage)} · ${formatRelative(item.stage_since)}` }),
       item.pr ? prCheckChip(item.pr) : null,
     ),

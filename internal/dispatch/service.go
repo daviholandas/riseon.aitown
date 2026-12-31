@@ -53,6 +53,8 @@ type Config struct {
 	DailyTokens     int64     `yaml:"daily_tokens"`
 	RunTokenReserve int64     `yaml:"run_token_reserve"`
 	RunTokenLimit   int64     `yaml:"run_token_limit"`
+	FactoryCIRepo   string    `yaml:"factory_ci_repo,omitempty"`
+	FactoryCISHA    string    `yaml:"factory_ci_sha,omitempty"`
 }
 
 type Service struct {
@@ -60,6 +62,8 @@ type Service struct {
 	g               *GitHub
 	runner          runner
 	state           *stateFile
+	projectStore    *projectStore
+	prepareStore    *prepareStore
 	models          *modelStore
 	projects        map[string]Project
 	authors         map[string]bool
@@ -97,8 +101,8 @@ const specMarker = "\n\n<!-- aitown:lead-spec -->\n"
 // the paths, the state directory), so `dispatcher check-config` can refuse a configuration before a node is
 // touched. New runs it first: there is one rule set.
 func ValidateConfig(cfg *Config) error {
-	if !loginPattern.MatchString(cfg.Owner) || !botPattern.MatchString(cfg.AppBot) || len(cfg.Projects) == 0 {
-		return errors.New("dispatcher requires owner, GitHub App bot, and allowed repositories")
+	if !loginPattern.MatchString(cfg.Owner) || !botPattern.MatchString(cfg.AppBot) {
+		return errors.New("dispatcher requires owner and GitHub App bot")
 	}
 	if cfg.Concurrent == 0 {
 		cfg.Concurrent = 1
@@ -157,6 +161,18 @@ func ValidateConfig(cfg *Config) error {
 		}
 		seen[p.Repo] = true
 	}
+	if cfg.FactoryCIRepo != "" {
+		cfg.FactoryCIRepo = strings.ToLower(strings.TrimSpace(cfg.FactoryCIRepo))
+		if !validRepo(cfg.FactoryCIRepo) {
+			return fmt.Errorf("invalid factory_ci_repo %q", cfg.FactoryCIRepo)
+		}
+	}
+	if cfg.FactoryCISHA != "" {
+		cfg.FactoryCISHA = strings.ToLower(strings.TrimSpace(cfg.FactoryCISHA))
+		if !shaPattern.MatchString(cfg.FactoryCISHA) || cfg.FactoryCISHA == placeholderSHA {
+			return fmt.Errorf("invalid factory_ci_sha %q", cfg.FactoryCISHA)
+		}
+	}
 	return nil
 }
 
@@ -206,6 +222,17 @@ func New(cfg Config, g *GitHub) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
+	s.projectStore, err = openProjectStore(cfg.StateDir, cfg.Projects)
+	if err != nil {
+		_ = s.state.lock.Close()
+		return nil, err
+	}
+	s.prepareStore, err = openPrepareStore(cfg.StateDir)
+	if err != nil {
+		_ = s.state.lock.Close()
+		return nil, err
+	}
+	s.syncProjectsFromStoreLocked()
 	s.cleanOrphanCheckouts()
 	s.models = openModelStore(cfg.StateDir)
 	return s, nil
@@ -742,6 +769,9 @@ func (s *Service) authorizedReady(ctx context.Context, c card, r *record) (strin
 	if t := c.sensitiveEntry.Created; t.After(updated) {
 		updated = t
 	}
+	if r.ReopenApprovalAfter.After(updated) {
+		updated = r.ReopenApprovalAfter
+	}
 	want := approvalDigest(digest, c)
 	// The owner's own label on GitHub is an approval, ordered by GitHub's own
 	// timestamps on both sides.
@@ -884,6 +914,7 @@ func (s *Service) Tick(ctx context.Context) {
 		return
 	}
 	tickStart := s.epoch
+	projects := slices.Clone(s.cfg.Projects)
 	s.mu.Unlock()
 
 	// Phase 1: read GitHub listings and timelines without holding s.mu so
@@ -891,7 +922,7 @@ func (s *Service) Tick(ctx context.Context) {
 	var cards []card
 	seen := map[string]bool{}
 	unreadable := map[string]bool{}
-	for _, project := range s.cfg.Projects {
+	for _, project := range projects {
 		issues, err := pagesUpTo[issue](ctx, s.g, project.Repo, "/issues?state=all", 1000)
 		if err != nil {
 			// A listing that failed proves nothing: no issue is treated as gone.
@@ -906,7 +937,7 @@ func (s *Service) Tick(ctx context.Context) {
 			seen[k] = true
 			s.mu.Lock()
 			rec := s.state.data.Items[k]
-			hasActive := rec != nil && rec.Active != nil
+			hasActive := rec != nil && (rec.Active != nil || rec.Closing != nil)
 			s.mu.Unlock()
 			passive := !hasActive && !slices.ContainsFunc(i.Labels, func(l label) bool {
 				return strings.HasPrefix(l.Name, "stage:") && l.Name != "stage:backlog" && l.Name != "stage:done"
@@ -953,7 +984,9 @@ func (s *Service) Tick(ctx context.Context) {
 
 	tickWake := false
 	for _, m := range missing {
+		s.mu.Lock()
 		vanishNow := s.projects[m.repo].Repo == ""
+		s.mu.Unlock()
 		if !vanishNow {
 			// The issue may have moved between pages during the listing. Confirm
 			// its absence before stopping a run or discarding a kept checkout.
@@ -994,7 +1027,15 @@ func (s *Service) Tick(ctx context.Context) {
 	for _, v := range toClean {
 		s.cleanVanishedRuns(ctx, v.k, v.ids)
 	}
+	s.tickPreparations(ctx)
 	s.checkStalledRuns(ctx)
+	s.mu.Lock()
+	needHealth := s.needsInfraHealthProbeLocked()
+	s.mu.Unlock()
+	runnerOK := false
+	if needHealth {
+		runnerOK = s.runnerHealthy(ctx)
+	}
 	s.timelineMu.Lock()
 	for k := range s.timelineByIssue {
 		if !seen[k] {
@@ -1040,6 +1081,10 @@ func (s *Service) Tick(ctx context.Context) {
 			s.mu.Unlock()
 			return
 		}
+		if s.projects[c.repo].Repo == "" {
+			s.mu.Unlock()
+			continue
+		}
 		if s.itemEpoch[k] > tickStart {
 			unreadable[k] = true
 			s.mu.Unlock()
@@ -1051,7 +1096,7 @@ func (s *Service) Tick(ctx context.Context) {
 			continue
 		}
 		s.phaseWake = false
-		if err := s.advance(ctx, c); err != nil {
+		if err := s.advanceWithHealth(ctx, c, runnerOK); err != nil {
 			slog.Warn("dispatcher reconciliation delayed", "repo", c.repo, "issue", c.issue.Number, "error", err)
 		} else if s.phaseWake {
 			tickWake = true
@@ -1070,6 +1115,9 @@ func (s *Service) Tick(ctx context.Context) {
 	// next tick reads its updated state from GitHub.
 	finalCards := freshCards[:0]
 	for _, c := range freshCards {
+		if s.projects[c.repo].Repo == "" {
+			continue
+		}
 		k := key(c.repo, c.issue.Number)
 		if s.itemEpoch[k] > tickStart {
 			unreadable[k] = true
@@ -1140,6 +1188,11 @@ func (s *Service) cleanOrphanCheckouts() {
 			keep[r.FormatCorrection.CheckoutID] = true
 		}
 		for _, id := range r.VanishedRuns {
+			keep[id] = true
+		}
+	}
+	if s.prepareStore != nil {
+		for id := range s.prepareStore.activeCheckoutIDs() {
 			keep[id] = true
 		}
 	}
@@ -1266,9 +1319,17 @@ func (s *Service) signalView() { close(s.changed); s.changed = make(chan struct{
 // canStart reports whether a run may be admitted right now: one slot, the daily
 // run count and the daily token reservation.
 func (s *Service) canStart() bool {
+	var prepActive, prepPrev int
+	if s.prepareStore != nil {
+		prepActive, prepPrev = s.prepareStore.activeRunStats()
+	}
+	return s.canStartWithPrep(prepActive, prepPrev)
+}
+
+func (s *Service) canStartWithPrep(prepActive, prepPrev int) bool {
 	day := utcNow().Format(time.DateOnly)
-	active := 0
-	var carry int64
+	active := prepActive
+	carry := int64(prepPrev) * s.cfg.RunTokenReserve
 	for _, current := range s.state.data.Items {
 		if current.Active != nil {
 			active++
@@ -1280,6 +1341,14 @@ func (s *Service) canStart() bool {
 	}
 	b := s.state.data.Days[day]
 	return active < s.cfg.Concurrent && b.Runs < s.cfg.DailyRuns && b.Tokens+carry <= s.cfg.DailyTokens-s.cfg.RunTokenReserve
+}
+
+// canStartFor checks project pause before slot and daily budget limits.
+func (s *Service) canStartFor(repo string) bool {
+	if s.isProjectPausedLocked(repo) {
+		return false
+	}
+	return s.canStart()
 }
 
 // wait records that the item is not progressing for lack of a slot or quota. The
@@ -1307,6 +1376,9 @@ func (s *Service) begin(ctx context.Context, c card, r *record, role, digest, ba
 }
 
 func (s *Service) beginExecution(ctx context.Context, c card, r *record, role, digest, base, prompt string, fc *formatCorrection) error {
+	if s.projects[c.repo].Repo == "" || s.isProjectPausedLocked(c.repo) {
+		return nil
+	}
 	if len(prompt) > maxPromptBytes {
 		s.discardCorrection(c, r)
 		return s.block(ctx, c, r, reasonPromptSize)
@@ -1322,9 +1394,9 @@ func (s *Service) start(ctx context.Context, c card, r *record, role, digest, ba
 	b := s.state.data.Days[day]
 	id := rand.Text()
 	id = strings.ToLower(id)
-	if len(r.Runs) >= 50 {
+	if len(r.Runs)-r.InfraStops >= 50 || len(r.Runs) >= 100 {
 		s.discardCorrection(c, r)
-		return s.block(ctx, c, r, "Limite de execuções deste item atingido.")
+		return s.block(ctx, c, r, reasonRunLimit)
 	}
 	waitedAt := r.Waiting
 	x := &execution{ID: id, Role: role, Phase: "prepare", Base: base, Digest: digest, Prompt: prompt,
@@ -1440,6 +1512,15 @@ func (s *Service) finishRun(ctx context.Context, c card, r *record, state, reaso
 				r.BlockedReason = reason
 			}
 			r.BlockPending = true
+		}
+	}
+	stampRunProblem(run, reason)
+	if state == "failed" && run.ProblemType == ProblemInfrastructure {
+		r.InfraStops++
+		if x.Role == "engineer" && r.RevisionHead == r.Head && r.Revision > 0 && !r.RevisionRefunded {
+			// Infrastructure stops never consume the task's revision rounds.
+			r.Revision--
+			r.RevisionRefunded = true
 		}
 	}
 	if block {
@@ -1628,15 +1709,43 @@ func (s *Service) entry(c card) (board.Item, board.Detail) {
 		}
 		if i.Blocked && r.BlockedReason != "" {
 			i.BlockedReason = ptr(r.BlockedReason)
-			if r.BlockedReason == "O Engineer relatou um impedimento." && len(runs) > 0 && runs[len(runs)-1].BlockedReason != "" {
+			if r.BlockedReason == reasonEngineerBlocked && len(runs) > 0 && runs[len(runs)-1].BlockedReason != "" {
 				i.BlockedReason = ptr(runs[len(runs)-1].BlockedReason)
 			}
 		}
 		if !r.Waiting.IsZero() {
 			events = append(events, board.Event{At: r.Waiting, Kind: "comment", Text: waitingText})
 		}
+		i.Merged = r.PullMerged
+		i.BranchURL = s.closedBranchURL(c.repo, c.issue.Number, r)
+		if r.Closing != nil {
+			i.Closing = &board.ItemClosing{
+				Outcome:        r.Closing.Outcome,
+				WithoutStaging: r.Closing.WithoutStaging,
+				ClosePR:        r.Closing.ClosePR,
+				RequestedAt:    r.Closing.RequestedAt,
+				StopConfirmed:  r.Closing.StopConfirmed,
+				Error:          r.Closing.Error,
+			}
+		}
+		if r.Closed != nil && c.issue.State == "closed" {
+			i.Closed = &board.ItemClosure{
+				Outcome:        r.Closed.Outcome,
+				WithoutStaging: r.Closed.WithoutStaging,
+				PRClosed:       r.Closed.PRClosed,
+				At:             r.Closed.At,
+				ByOwner:        r.Closed.ByOwner,
+			}
+		}
 	}
 	i.AllowedMoves = moves(c, r)
+	if r != nil && r.Closed != nil && c.issue.State == "closed" {
+		i.Blocked, i.BlockedReason, i.OwnerAction, i.NeedsOwner = false, nil, nil, false
+		i.AllowedMoves = []string{}
+		i.WorkStatus = s.computeWorkStatus(c, r, i)
+		slices.SortStableFunc(events, func(a, b board.Event) int { return a.At.Compare(b.At) })
+		return i, board.Detail{Item: i, Body: c.issue.Body, Runs: runs, Events: events}
+	}
 	if len(c.undetermined) > 0 {
 		i.Blocked, i.BlockedReason = true, ptr(reasonHistory)
 	} else if r != nil && r.tamperOpen() {
@@ -1657,6 +1766,35 @@ func (s *Service) entry(c card) (board.Item, board.Detail) {
 		i.OwnerAction = ptr("approve_production")
 	}
 	i.NeedsOwner = i.OwnerAction != nil || c.suggestBy != "" || len(c.undetermined) > 0
+	// Classify strictly from recorded dispatcher/runner facts (never agent prose or repo text).
+	var recordedReason, fk, provider string
+	hasProblems := false
+	switch {
+	case len(c.undetermined) > 0:
+		recordedReason = reasonHistory
+	case r != nil && r.tamperOpen():
+		recordedReason = r.BlockedReason
+	case i.Blocked && r != nil && r.BlockedReason != "":
+		recordedReason = r.BlockedReason
+	case i.Blocked && i.BlockedReason != nil:
+		recordedReason = *i.BlockedReason
+	case i.Run != nil && (i.Run.State == "failed" || i.Run.State == "stopped") && i.Run.Error != nil:
+		recordedReason = *i.Run.Error
+	}
+	if i.Run != nil && (i.Run.State == "failed" || i.Run.State == "stopped" || i.Blocked) {
+		fk = i.Run.FailureKind
+		provider = i.Run.Provider
+		hasProblems = len(i.Run.Problems) > 0
+	}
+	if recordedReason != "" || fk != "" || hasProblems {
+		st := problemState{
+			autoContinuePending: r != nil && i.Blocked && c.issue.State == "open" &&
+				!s.isProjectPausedLocked(c.repo) && r.isAutoContinueCandidate() && s.dispatcherSetBlocked(c),
+			formatCorrectionPending: r != nil && r.FormatCorrection != nil && r.Active == nil,
+		}
+		i.Problem = classifyProblemWithState(recordedReason, fk, provider, hasProblems, st)
+	}
+	i.WorkStatus = s.computeWorkStatus(c, r, i)
 	slices.SortStableFunc(events, func(a, b board.Event) int { return a.At.Compare(b.At) })
 	return i, board.Detail{Item: i, Body: c.issue.Body, Runs: runs, Events: events}
 }

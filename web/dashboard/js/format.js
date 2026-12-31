@@ -206,6 +206,95 @@ export function isStagingUnconfigured(item, projects) {
   return Boolean(project && project.deploy_configured === false);
 }
 
+export function isClosed(item) {
+  return Boolean(item && item.closed);
+}
+
+export function canFinishWithoutStaging(item, projects) {
+  if (!item || item.closed || item.removed) return false;
+  if (item.stage !== 'staging' || !item.merged) return false;
+  return isStagingUnconfigured(item, projects);
+}
+
+export function closureOutcomeLabel(item) {
+  if (!item || !item.closed) return null;
+  if (item.closed.outcome === 'cancelled') return 'Cancelada';
+  if (item.closed.without_staging) return 'Concluída sem homologação';
+  return 'Concluída';
+}
+
+export function workStatusMeta(item, projects = null) {
+  if (!item) return { state: 'idle', label: 'Sem status', since: null, isRunning: false, tone: 'idle' };
+  const ws = item.work_status;
+  if (ws && typeof ws === 'object' && ws.state) {
+    const isRunning = ws.state === 'running';
+    const since = ws.since || null;
+    let label = ws.label || '';
+    if (!label) {
+      if (ws.state === 'running') label = 'Agente trabalhando';
+      else if (ws.state === 'blocked') label = 'Bloqueado';
+      else if (ws.state === 'closed') label = closureOutcomeLabel(item) || 'Encerrada';
+      else if (ws.state === 'waiting') label = 'Aguardando';
+      else label = 'Na fila do Backlog';
+    }
+    return {
+      state: ws.state,
+      waitKind: ws.wait_kind || null,
+      label,
+      since,
+      isRunning,
+      tone: ws.state,
+    };
+  }
+  // Fallback when work_status is absent (e.g. older fixtures).
+  if (item.closed) {
+    return { state: 'closed', waitKind: null, label: closureOutcomeLabel(item) || 'Concluída', since: item.closed.at || null, isRunning: false, tone: 'closed' };
+  }
+  if (item.run && item.run.state === 'running') {
+    return { state: 'running', waitKind: null, label: 'Agente trabalhando', since: item.run.started_at || null, isRunning: true, tone: 'running' };
+  }
+  if (item.blocked) {
+    return { state: 'blocked', waitKind: null, label: 'Bloqueado', since: (item.run && item.run.finished_at) || item.stage_since || null, isRunning: false, tone: 'blocked' };
+  }
+  if (item.run && item.run.state === 'queued') {
+    return { state: 'waiting', waitKind: 'queued', label: 'Aguardando início da execução', since: item.run.started_at || null, isRunning: false, tone: 'waiting' };
+  }
+  if (isAwaitingOwnerMerge(item)) {
+    return { state: 'waiting', waitKind: 'owner', label: 'Aguardando você (merge do PR)', since: item.stage_since || null, isRunning: false, tone: 'waiting' };
+  }
+  if (item.owner_action === 'approve_spec' || item.owner_action === 'approve_production') {
+    return { state: 'waiting', waitKind: 'owner', label: 'Aguardando você (aprovação)', since: item.stage_since || null, isRunning: false, tone: 'waiting' };
+  }
+  if (item.stage === 'staging') {
+    const label = isStagingUnconfigured(item, projects)
+      ? 'Aguardando publicação (sem homologação)'
+      : 'Aguardando ambiente de homologação';
+    return { state: 'waiting', waitKind: 'environment', label, since: item.stage_since || null, isRunning: false, tone: 'waiting' };
+  }
+  if (item.stage === 'review' && item.pr && item.pr.checks === 'pending') {
+    return { state: 'waiting', waitKind: 'ci', label: 'Aguardando CI', since: item.stage_since || null, isRunning: false, tone: 'waiting' };
+  }
+  if (isProjectPaused(item, projects) && ['refining', 'ready', 'in-progress', 'review'].includes(item.stage)) {
+    return { state: 'waiting', waitKind: 'paused', label: 'Aguardando retomada do projeto', since: item.stage_since || null, isRunning: false, tone: 'waiting' };
+  }
+  if (item.stage === 'done') {
+    return { state: 'closed', waitKind: null, label: 'Concluída', since: item.stage_since || null, isRunning: false, tone: 'closed' };
+  }
+  return { state: 'idle', waitKind: null, label: 'Na fila do Backlog', since: item.stage_since || null, isRunning: false, tone: 'idle' };
+}
+
+export const PROJECT_PAUSED_CHIP = 'Projeto pausado';
+export const PROJECT_PAUSED_MESSAGE =
+  'Projeto pausado: nenhuma nova execução começará até você retomar o projeto na aba Projetos.';
+export const PROJECT_PAUSED_RESUME_NOTE =
+  'O projeto está pausado: a execução só começa quando o projeto for retomado.';
+
+export function isProjectPaused(item, projects) {
+  if (!item || !Array.isArray(projects)) return false;
+  const project = projects.find((p) => p && p.repo === item.repo);
+  return Boolean(project && project.paused === true);
+}
+
 export const ROLE_STAGES = {
   lead: 'refining',
   engineer: 'in-progress',
@@ -258,6 +347,44 @@ export const FAILURE_KIND_LABELS = {
   human_input: 'Decisão do dono necessária',
 };
 
+export const PROBLEM_TYPE_LABELS = {
+  infrastructure: 'Infraestrutura',
+  provider: 'Provedor',
+  task: 'Tarefa',
+  decision: 'Decisão',
+  unknown: 'Não identificado',
+};
+
+export function problemMeta(item, run = null) {
+  const p = item && item.problem && typeof item.problem === 'object' ? item.problem : null;
+  if (p && p.type) {
+    const type = PROBLEM_TYPE_LABELS[p.type] ? p.type : 'unknown';
+    return {
+      type,
+      typeLabel: p.type_label || PROBLEM_TYPE_LABELS[type],
+      reasonId: p.reason_id || 'unknown',
+      reason: p.reason || '',
+      actor: p.actor || 'Operador / Dono',
+      ownerAction: p.owner_action || '',
+      needsOwner: Boolean(p.needs_owner),
+    };
+  }
+  const r = run || (item && item.run) || null;
+  if (r && r.problem_type) {
+    const type = PROBLEM_TYPE_LABELS[r.problem_type] ? r.problem_type : 'unknown';
+    return {
+      type,
+      typeLabel: PROBLEM_TYPE_LABELS[type],
+      reasonId: r.problem_reason_id || 'unknown',
+      reason: r.error || '',
+      actor: r.problem_actor || 'Operador / Dono',
+      ownerAction: r.problem_owner_action || '',
+      needsOwner: type !== 'unknown' ? true : true,
+    };
+  }
+  return null;
+}
+
 // Single source of truth for known dispatcher failure/block reasons -> plain pt-BR explanation & next step.
 export const KNOWN_FAILURE_REASONS = [
   {
@@ -302,7 +429,7 @@ export const KNOWN_FAILURE_REASONS = [
     id: 'branch_changed',
     test: ({ raw }) => /mudou fora do despachante/i.test(raw),
     next: () =>
-      'Confira a branch e o PR no GitHub para ver o que mudou fora da Factory. Desfaça a alteração externa ou mova o item para Refinamento para recomeçar.',
+      'Confira a branch e o PR no GitHub para ver o que mudou fora da Factory. Desfaça a alteração externa e tente novamente, ou encerre a task.',
   },
   {
     id: 'merged_during_review',
@@ -312,7 +439,7 @@ export const KNOWN_FAILURE_REASONS = [
   {
     id: 'pr_closed',
     test: ({ raw }) => /pr foi fechado sem merge/i.test(raw),
-    next: () => 'Reabra o PR no GitHub ou mova o item para Refinamento para iniciar uma nova implementação.',
+    next: () => 'Reabra o PR no GitHub e tente novamente, ou encerre a task.',
   },
   {
     id: 'unsafe',
@@ -334,7 +461,7 @@ export const KNOWN_FAILURE_REASONS = [
   {
     id: 'spec_size',
     test: ({ raw }) => /especificação excede o limite/i.test(raw),
-    next: () => 'Divida a feature em partes menores ou encurte a issue e mova para Refinamento novamente.',
+    next: () => 'Encurte a issue e tente novamente, ou encerre a task e crie features menores.',
   },
   {
     id: 'invalid_spec',

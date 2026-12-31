@@ -693,6 +693,45 @@ func TestDispatchFlow(t *testing.T) {
 		assertClean(t)
 	})
 
+	t.Run("problem type shown on infrastructure failure", func(t *testing.T) {
+		n := api.create(t, "bug", memoryFailTitle, "Every command uses more memory than the sandbox has.")
+		api.move(t, n, "backlog", "ready")
+		item := awaitItem(t, n, "blocked infrastructure failure", func(item map[string]any) bool {
+			return item["blocked"] == true && runState(item) == "failed"
+		})
+		prob, _ := item["problem"].(map[string]any)
+		if str(prob, "type") != "infrastructure" || prob["needs_owner"] != true || str(prob, "owner_action") == "" {
+			t.Fatalf("unexpected problem classification: %v", prob)
+		}
+		assertClean(t)
+	})
+
+	t.Run("finish merged card without staging environment", func(t *testing.T) {
+		n := api.create(t, "bug", bugTitle, "Finish merged card without staging.")
+		api.move(t, n, "backlog", "ready")
+		item := awaitItem(t, n, "PR in review", func(item map[string]any) bool {
+			return prNumber(item) != 0 && str(item, "stage") == "review"
+		})
+		head := branchHead(t, "factory/"+strconv.Itoa(n))
+		gh.setCheck(head, "build", "github-actions", "completed", "success")
+		checkReview(t, n, bugTitle)
+		if err := gh.merge(prNumber(item), head); err != nil {
+			t.Fatal(err)
+		}
+		awaitItem(t, n, "merged item waiting in staging", func(item map[string]any) bool {
+			return str(item, "stage") == "staging" && item["merged"] == true
+		})
+		res := api.json(t, "POST", api.itemPath(n)+"/close", map[string]any{
+			"outcome":         "completed",
+			"without_staging": true,
+		}, 200)
+		closed, _ := res["closed"].(map[string]any)
+		if str(closed, "outcome") != "completed" || closed["without_staging"] != true {
+			t.Fatalf("unexpected close response: %v", res)
+		}
+		assertClean(t)
+	})
+
 	t.Run("network and credential isolation", func(t *testing.T) {
 		addresses := containerIPs(t, dispatchC)
 		if len(addresses) != 2 {

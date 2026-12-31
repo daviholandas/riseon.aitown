@@ -39,10 +39,20 @@ func TestCheckConfigRefusesAnUnknownKey(t *testing.T) {
 	}
 }
 
+func TestCheckConfigAcceptsEmptyProjectsList(t *testing.T) {
+	for name, body := range map[string]string{
+		"empty list": "owner: octocat\napp_bot: example-factory[bot]\norigin: https://factory.internal.example.com\nprojects: []\n",
+		"omitted":    "owner: octocat\napp_bot: example-factory[bot]\norigin: https://factory.internal.example.com\n",
+	} {
+		if err := checkConfig(writeConfig(t, body)); err != nil {
+			t.Errorf("checkConfig rejected %s: %v", name, err)
+		}
+	}
+}
+
 func TestCheckConfigRefusesAnIncompleteFile(t *testing.T) {
 	for name, body := range map[string]string{
 		"no owner":   "app_bot: example-factory[bot]\norigin: https://factory.internal.example.com\nprojects:\n  - repo: octo-org/example\n",
-		"no project": "owner: octocat\napp_bot: example-factory[bot]\norigin: https://factory.internal.example.com\n",
 		"bad origin": "owner: octocat\napp_bot: example-factory[bot]\norigin: http://factory.internal.example.com\nprojects:\n  - repo: octo-org/example\n",
 		"bad limit":  validConfig + "concurrent: 99\n",
 		"bad author": validConfig + "authors:\n  - not a login\n",

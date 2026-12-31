@@ -44,6 +44,8 @@ type GitHub struct {
 	testToken           string
 	mu                  sync.Mutex
 	tokens              map[string]installationToken
+	installTokens       map[string]installationToken
+	repoInstallations   map[string]string
 }
 
 type installationToken struct {
@@ -119,7 +121,11 @@ func (g *GitHub) scopedToken(ctx context.Context, repo string, actions bool) (st
 	if actions {
 		permissions["actions"] = "read"
 	}
-	err = g.request(ctx, "POST", "/app/installations/"+g.installation+"/access_tokens", unsigned+"."+base64.RawURLEncoding.EncodeToString(signature),
+	instID := g.installation
+	if override := g.repoInstallations[repo]; override != "" {
+		instID = override
+	}
+	err = g.request(ctx, "POST", "/app/installations/"+instID+"/access_tokens", unsigned+"."+base64.RawURLEncoding.EncodeToString(signature),
 		map[string]any{"repositories": []string{name}, "permissions": permissions}, &token)
 	if err != nil {
 		return "", err
@@ -165,7 +171,7 @@ func (g *GitHub) requestHeader(ctx context.Context, method, endpoint, token stri
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, statusError(resp.StatusCode)
+		return resp.Header, statusError(resp.StatusCode)
 	}
 	if out == nil {
 		return resp.Header, nil
@@ -272,6 +278,7 @@ type issue struct {
 	Title       string    `json:"title"`
 	Body        string    `json:"body"`
 	State       string    `json:"state"`
+	StateReason string    `json:"state_reason,omitempty"`
 	NodeID      string    `json:"node_id"`
 	User        identity  `json:"user"`
 	Labels      []label   `json:"labels"`
