@@ -60,6 +60,7 @@
       "type": "boolean"
     },
     "blocked_reason": {
+      "description": "When blocked is true, write in Brazilian Portuguese as a short numbered list of what is needed from the owner.",
       "anyOf": [
         {
           "type": "string",

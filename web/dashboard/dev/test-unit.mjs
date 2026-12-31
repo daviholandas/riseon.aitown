@@ -64,6 +64,80 @@ test('null values always render as "sem dados", never as 0', () => {
   assert.match(formatPercent(78.6), /78,6%/);
 });
 
+test('blocked detail shows safe reason, answer box, save status and closed details', () => {
+  const run = {
+    id: 'r1',
+    role: 'engineer',
+    state: 'failed',
+    error: 'O Engineer relatou um impedimento.',
+    blocked_reason: '1. <img onerror=alert(1)>',
+    work_saved: true,
+    risks: ['CI pendente'],
+    tests_run: [{ command: 'test', passed: true, details: 'ok' }],
+  };
+  const item = {
+    repo: 'octo-org/example',
+    number: 12,
+    title: 'Item',
+    stage: 'in-progress',
+    blocked: true,
+    blocked_reason: run.blocked_reason,
+    allowed_moves: [],
+    run,
+    runs: [run],
+  };
+  const state = { detail: { loading: false, data: item }, route: { repo: item.repo, number: item.number } };
+  const view = withFakeDoc(() => renderDetailView(state, { navigate() {}, retryItem() {}, answerItem() {} }));
+  const text = nodeText(view);
+  assert.match(text, /O que falta de você/);
+  assert.match(text, /<img onerror=alert\(1\)>/);
+  assert.match(text, /Responder e continuar/);
+  assert.match(text, /Trabalho salvo para a próxima execução\./);
+  assert.match(text, /Riscos e testes relatados/);
+  assert.match(text, /CI pendente/);
+  assert.match(text, /Teste: test — passou/);
+  assert.equal(collectNodes(view).filter((node) => node.tagName === 'textarea').length, 1);
+  assert.equal(collectNodes(view).filter((node) => node.tagName === 'img').length, 0);
+  const details = collectNodes(view).filter((node) => node.tagName === 'details' && node.className === 'problem-extra');
+  assert.equal(details.length, 1);
+  assert.equal(!('open' in details[0].attrs), true);
+  const reasonIdx = text.indexOf('O que falta de você');
+  const answerIdx = text.indexOf('Responder e continuar');
+  const savedIdx = text.indexOf('Trabalho salvo para a próxima execução.');
+  const extraIdx = text.indexOf('Riscos e testes relatados');
+  assert.ok(reasonIdx < answerIdx && answerIdx < savedIdx && savedIdx < extraIdx, 'unexpected blocked panel order');
+});
+
+test('blocked detail shows both question and refusal reason when work was not saved', () => {
+  const refusal = 'O trabalho altera arquivos protegidos e não foi publicado.';
+  const run = {
+    id: 'r2',
+    role: 'engineer',
+    state: 'failed',
+    error: refusal,
+    blocked_reason: '1. Qual opção você prefere?',
+    work_saved: false,
+  };
+  const item = {
+    repo: 'octo-org/example',
+    number: 12,
+    title: 'Item',
+    stage: 'in-progress',
+    blocked: true,
+    blocked_reason: refusal,
+    allowed_moves: [],
+    run,
+    runs: [run],
+  };
+  const state = { detail: { loading: false, data: item }, route: { repo: item.repo, number: item.number } };
+  const view = withFakeDoc(() => renderDetailView(state, { navigate() {}, retryItem() {}, answerItem() {} }));
+  const text = nodeText(view);
+  assert.match(text, /Qual opção você prefere\?/);
+  assert.match(text, /Trabalho não salvo: O trabalho altera arquivos protegidos/);
+  assert.equal(collectNodes(view).filter((node) => node.tagName === 'textarea').length, 1);
+  assert.equal(collectNodes(view).filter((node) => node.tagName === 'details' && node.className === 'problem-extra').length, 0);
+});
+
 test('needsMoveConfirmation flags work-releasing and sensitive moves', () => {
   assert.equal(needsMoveConfirmation({ sensitive: false }, 'ready'), true);
   assert.equal(needsMoveConfirmation({ sensitive: false }, 'in-progress'), true);

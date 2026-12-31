@@ -14,6 +14,26 @@ import (
 	"github.com/daviholandas/riseon.aitown/internal/board"
 )
 
+func TestRolePromptsIncludeEnvironmentAndTrustedBoardFields(t *testing.T) {
+	kind, priority := "bug", "high"
+	c := card{issue: issue{Title: "Example", Body: "Body"}, item: board.Item{Type: &kind, Priority: &priority}}
+	for _, role := range []string{"lead", "engineer"} {
+		prompt := stablePrompt(c, role, "")
+		for _, want := range []string{"sandbox has no Docker", "only package registries are reachable", "Toolchains are preinstalled read-only", "verify:integration (with Docker) on the draft PR"} {
+			if !strings.Contains(prompt, want) {
+				t.Errorf("%s prompt missing %q", role, want)
+			}
+		}
+	}
+	if got := stablePrompt(c, "lead", ""); !strings.Contains(got, "Trusted board fields: type=bug; priority=high.") {
+		t.Fatalf("lead prompt missing board fields: %s", got)
+	}
+	c.item.Type, c.item.Priority = nil, nil
+	if got := stablePrompt(c, "lead", ""); !strings.Contains(got, "Trusted board fields: type=not set; priority=not set.") {
+		t.Fatalf("lead prompt missing absent board fields: %s", got)
+	}
+}
+
 func TestSchemaPromptAndParserAgree(t *testing.T) {
 	c := card{issue: issue{Title: "Add webhook check", Body: "Verify signature."}}
 	for _, role := range []string{"lead", "engineer", "reviewer"} {
@@ -74,6 +94,7 @@ func TestSchemaPromptAndParserAgree(t *testing.T) {
 					"max 20 items",
 					"min 1 chars, max 500 chars",
 					"If blocked is true, then blocked_reason is string (min 1 chars); else blocked_reason must be null.",
+					"Brazilian Portuguese as a short numbered list",
 				} {
 					if !strings.Contains(prompt, needle) {
 						t.Errorf("engineer prompt missing %q:\n%s", needle, prompt)

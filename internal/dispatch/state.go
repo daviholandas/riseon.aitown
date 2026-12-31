@@ -14,42 +14,45 @@ import (
 )
 
 type record struct {
-	Runs             []board.Run
-	Active           *execution
-	Provider         string
-	Head             string
-	UnpublishedHead  string
-	InitialBase      string
-	Pull             int
-	PullOpenedAt     time.Time
-	PullChecks       string
-	PullMerged       bool `json:"PullMerged,omitempty"`
-	DraftUnsupported bool `json:"DraftUnsupported,omitempty"`
-	ReviewedHead     string
-	Review           string
-	Revision         int
-	RevisionHead     string
-	RevisionRefunded bool
-	Feedback         string
-	OwnerReview      int64
-	BlockedReason    string
-	BlockPending     bool
-	FormatCorrection *formatCorrection
-	LeadDone         bool
-	ReadyDigest      string
-	ReadyAt          time.Time
-	Waiting          time.Time
-	TamperKey        string
-	TamperAck        string // First acknowledged actor and timestamp in the previous journal format.
-	TamperAcks       []string
-	TamperReported   []string
-	HistoryAck       []string
-	HaltReason       string
-	HaltWithoutBlock bool
-	Vanished         time.Time
-	VanishedRuns     []string
-	LastItem         *board.Item
-	ProductionPR     string
+	Runs               []board.Run
+	Active             *execution
+	Provider           string
+	Head               string
+	UnpublishedHead    string
+	InitialBase        string
+	Pull               int
+	PullOpenedAt       time.Time
+	PullChecks         string
+	PullMerged         bool `json:"PullMerged,omitempty"`
+	DraftUnsupported   bool `json:"DraftUnsupported,omitempty"`
+	ReviewedHead       string
+	Review             string
+	Revision           int
+	RevisionHead       string
+	RevisionRefunded   bool
+	Feedback           string
+	OwnerReview        int64
+	BlockedReason      string
+	OwnerAnswer        string `json:",omitempty"`
+	OwnerAnswerRun     string `json:",omitempty"`
+	OwnerAnswerVersion string `json:",omitempty"`
+	BlockPending       bool
+	FormatCorrection   *formatCorrection
+	LeadDone           bool
+	ReadyDigest        string
+	ReadyAt            time.Time
+	Waiting            time.Time
+	TamperKey          string
+	TamperAck          string // First acknowledged actor and timestamp in the previous journal format.
+	TamperAcks         []string
+	TamperReported     []string
+	HistoryAck         []string
+	HaltReason         string
+	HaltWithoutBlock   bool
+	Vanished           time.Time
+	VanishedRuns       []string
+	LastItem           *board.Item
+	ProductionPR       string
 }
 
 // tamperOpen reports a block the dispatcher raised for a relief by another

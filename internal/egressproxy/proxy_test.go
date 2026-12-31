@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -428,8 +429,16 @@ func TestExplicitlyEmptyPortListStaysClosed(t *testing.T) {
 		ok, _, _ := shipped.MatchHost(host)
 		return ok
 	}
-	if len(shipped.AllowedDomains) != 2 || !allowed("api.github.com") || !allowed("github.com") ||
-		allowed("raw.githubusercontent.com") || allowed("example.com") {
+	if len(shipped.AllowedDomains) != 22 || !allowed("api.github.com") || !allowed("github.com") ||
+		!allowed("productionresultssa0.blob.core.windows.net") || !allowed("productionresultssa19.blob.core.windows.net") ||
+		allowed("pipelines.actions.githubusercontent.com") || allowed("productionresultssa20.blob.core.windows.net") ||
+		allowed("raw.githubusercontent.com") || allowed("example.com") || allowed("example.blob.core.windows.net") {
 		t.Errorf("dispatcher allowlist domains: %v", shipped.AllowedDomains)
+	}
+	for i := range 20 {
+		host := fmt.Sprintf("productionresultssa%d.blob.core.windows.net", i)
+		if !allowed(host) {
+			t.Errorf("dispatcher allowlist missing %s", host)
+		}
 	}
 }

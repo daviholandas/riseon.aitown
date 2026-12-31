@@ -1,7 +1,7 @@
 # Egress allowlist of the dispatcher (compose.factory.yaml: dispatcher-egress-proxy). Only the dispatcher is on the
 # network of this proxy: Hermes and the sandboxes cannot reach it.
 #
-# The dispatcher needs the GitHub API and git over HTTPS, and nothing else. `http: []` is deliberate: plain HTTP
+# The dispatcher needs the GitHub API, git and GitHub Actions log storage over HTTPS. `http: []` is deliberate: plain HTTP
 # stays closed (an empty list means "none", it does not fall back to port 80).
 # RESIDUAL RISK, ACCEPTED: CONNECT :443 is an opaque TLS tunnel, so a compromised dispatcher could send data to any
 # repository or gist on github.com. That is inherent to a component whose job is to write to GitHub; the boundary
@@ -13,3 +13,24 @@ allowed_tailnet_hosts: []
 allowed_domains:
   - api.github.com
   - github.com
+  # Actions job-log redirects use productionresultssa0..19.blob.core.windows.net ("Actions: read" optional; else annotations fallback).
+  - productionresultssa0.blob.core.windows.net
+  - productionresultssa1.blob.core.windows.net
+  - productionresultssa2.blob.core.windows.net
+  - productionresultssa3.blob.core.windows.net
+  - productionresultssa4.blob.core.windows.net
+  - productionresultssa5.blob.core.windows.net
+  - productionresultssa6.blob.core.windows.net
+  - productionresultssa7.blob.core.windows.net
+  - productionresultssa8.blob.core.windows.net
+  - productionresultssa9.blob.core.windows.net
+  - productionresultssa10.blob.core.windows.net
+  - productionresultssa11.blob.core.windows.net
+  - productionresultssa12.blob.core.windows.net
+  - productionresultssa13.blob.core.windows.net
+  - productionresultssa14.blob.core.windows.net
+  - productionresultssa15.blob.core.windows.net
+  - productionresultssa16.blob.core.windows.net
+  - productionresultssa17.blob.core.windows.net
+  - productionresultssa18.blob.core.windows.net
+  - productionresultssa19.blob.core.windows.net
