@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"sync"
 	"time"
 )
@@ -143,7 +144,7 @@ type rpc struct {
 	next int
 
 	pendingMu sync.Mutex
-	pending   map[int]chan json.RawMessage
+	pending   map[int]chan rpcAnswer
 
 	notifs   chan json.RawMessage
 	requests chan rpcRequest
@@ -166,10 +167,16 @@ type rpcMessage struct {
 	Error  json.RawMessage `json:"error"`
 }
 
+// rpcAnswer is what a pending request gets: the result or the error.
+type rpcAnswer struct {
+	Result json.RawMessage
+	Error  json.RawMessage
+}
+
 func newRPC(p *proc) *rpc {
 	r := &rpc{
 		p:        p,
-		pending:  map[int]chan json.RawMessage{},
+		pending:  map[int]chan rpcAnswer{},
 		notifs:   make(chan json.RawMessage, 512),
 		requests: make(chan rpcRequest, 64),
 		unparsed: make(chan string, 64),
@@ -209,7 +216,7 @@ func (r *rpc) read() {
 				delete(r.pending, id)
 				r.pendingMu.Unlock()
 				if ch != nil {
-					ch <- m.Result
+					ch <- rpcAnswer{Result: m.Result, Error: m.Error}
 					close(ch)
 				}
 			}
@@ -234,7 +241,7 @@ func (r *rpc) call(ctx context.Context, method string, params any) (json.RawMess
 	id := r.next
 	r.mu.Unlock()
 
-	ch := make(chan json.RawMessage, 1)
+	ch := make(chan rpcAnswer, 1)
 	r.pendingMu.Lock()
 	r.pending[id] = ch
 	r.pendingMu.Unlock()
@@ -250,10 +257,13 @@ func (r *rpc) call(ctx context.Context, method string, params any) (json.RawMess
 	}
 	select {
 	case res := <-ch:
-		if len(res) == 0 {
+		if len(res.Error) > 0 {
+			return nil, rpcError{msg: errorMessage(res.Error)}
+		}
+		if len(res.Result) == 0 {
 			return nil, errRPCClosed
 		}
-		return res, nil
+		return res.Result, nil
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	case <-r.closed:
@@ -283,5 +293,21 @@ func (r *rpc) respond(id json.RawMessage, result any) error {
 type rpcError struct{ msg string }
 
 func (e rpcError) Error() string { return e.msg }
+
+// errorMessage reads the message of a JSON-RPC error.
+func errorMessage(raw json.RawMessage) string {
+	var e struct {
+		Message string `json:"message"`
+		Code    int    `json:"code"`
+		Data    any    `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &e); err != nil {
+		return string(raw)
+	}
+	if e.Message == "" {
+		return string(raw)
+	}
+	return fmt.Sprintf("%s (code %d)", e.Message, e.Code)
+}
 
 var errRPCClosed = rpcError{"connection closed"}

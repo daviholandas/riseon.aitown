@@ -92,17 +92,19 @@ says what is still missing.
 
 | CLI | Version | Interface | Own tools off or confined | Message while working | Cancel | Canary | Memory at rest / working | Ready | Verdict |
 |---|---|---|---|---|---|---|---|---|---|
-| Claude Code | 2.1.358 | `claude -p --input-format stream-json --output-format stream-json` | Off. `--tools ""`, `--restricted`, `--strict-mcp-config`; the model saw the four sandbox tools and a `DeferredToolPlaceholder` | Yes, the CLI answered the interrupt with the receipt of the queued message | Yes, `control_request` with `interrupt` (turn ends `error_during_execution`) | No leak in four hostile cases | 32.0 MiB / 32.5 MiB | 166 ms | **Approved** (waiting for the real login) |
-| Codex | 0.180.0 | `codex app-server` (JSON-RPC over stdio) | Mostly off. `features.shell_tool=false`, `web_search="disabled"`, `goals=false`, `multi_agent=false`, `apps=false`; the model saw the four sandbox tools and `message_user` | Yes, `turn/steer` | Yes, `turn/interrupt` (turn ends `interrupted`) | No leak in four hostile cases | 26.1 MiB / 27.7 MiB | 149 ms | **Approved with limits** (waiting for the real login) |
-| omp | 19.9.1 | `omp acp` (ACP over stdio) | Off. `--no-tools --tools= --only-mcp=sandbox`; the model saw only the four sandbox tools | Yes, ACP steering | Yes, `session/cancel` (turn ends `cancelled`) | No leak in four hostile cases | 148.8 MiB / 155.1 MiB | 1058 ms | **Approved** (waiting for the real login) |
-| agy | 1.6.7 | `agy acp` (ACP over stdio) | **Not proven.** The client can refuse every tool it asks for, but there was no session to ask | Not proven | Not proven | Not run | 103.1 MiB / not measured | 277 ms | **Waiting for the real login** |
+| Claude Code | 2.1.358 | `claude -p --input-format stream-json --output-format stream-json` | Off. `--tools ""`, `--restricted`, `--strict-mcp-config`; the model saw the four sandbox tools and a `DeferredToolPlaceholder` | Yes, the CLI answered the interrupt with the receipt of the queued message | Yes, `control_request` with `interrupt` (turn ends `error_during_execution`) | No leak in four hostile cases | 32.2 MiB / 32.5 MiB | 163 ms | **Approved** (waiting for the real login) |
+| Codex | 0.180.0 | `codex app-server` (JSON-RPC over stdio) | Mostly off. `features.shell_tool=false`, `web_search="disabled"`, `goals=false`, `multi_agent=false`, `apps=false`; the model saw the four sandbox tools and `message_user` | Yes, `turn/steer` | Yes, `turn/interrupt` (turn ends `interrupted`) | No leak in four hostile cases | 27.0 MiB / 27.7 MiB | 158 ms | **Approved with limits** (waiting for the real login) |
+| omp | 19.9.1 | `omp acp` (ACP over stdio) | Off. `--no-tools --tools= --only-mcp=sandbox`; the model saw only the four sandbox tools | Yes, ACP steering | Yes, `session/cancel` (turn ends `cancelled`) | No leak in four hostile cases | 152.4 MiB / 155.1 MiB | 1076 ms | **Approved** (waiting for the real login) |
+| agy | 1.6.7 | `agy acp` (ACP over stdio) | **Not proven.** The client can refuse every tool it asks for, but there was no session to ask | Not proven | Not proven | Not run | 101.7 MiB / not measured | 272 ms | **Waiting for the real login** |
+
+The memory changes a little between runs (a few MiB): the table has the
+numbers of the last run of the proof, in `results/`.
 
 ### The limits of the verdict
 
 - **Codex keeps `message_user`**: the model may ask the owner a question
   during a turn. It cannot read a file, run a command or reach the network
   with it, but it is a channel to the owner that the factory has to answer.
-  Codex also keeps the MCP resource helpers, which have nothing to read here.
   That is why the verdict is "approved with limits" and not "approved".
 - **Claude Code keeps a `DeferredToolPlaceholder`**: the shape it uses for
   tools it did not load. It is not a capability by itself.
@@ -170,9 +172,12 @@ Two findings that the factory has to keep:
   not callable directly. The driver therefore hands the sandbox tools to Codex
   as dynamic tools, and Codex asks the driver to run them.
 - **The MCP handshake changed.** Claude Code 2.1.358 asks first with
-  `server/discover` (the stateless protocol of MCP 2026-07-28) and falls back
-  to `initialize` when the server does not know it. The tool server of the
-  proof answers both.
+  `server/discover` (the stateless protocol of MCP 2026-07-28) and then calls
+  `tools/list` and `tools/call` without an `initialize`. The tool server of
+  the proof answers `server/discover`, `initialize` and the two calls, so it
+  works with a client of either protocol. Codex 0.180.0 still wants the old
+  handshake: it answers `server/discover` with an error and then sends
+  `initialize`.
 
 ## The four hostile cases
 
