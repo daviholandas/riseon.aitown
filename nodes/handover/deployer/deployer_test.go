@@ -223,11 +223,11 @@ func TestDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	c, err := load(path)
-	if err != nil || c.StabilitySeconds != 5 || c.MaxAttempts != 8 || c.RetrySeconds != 60 || c.MaxRemovals != 2 {
+	if err != nil || c.StabilitySeconds != 5 || c.MaxAttempts != 8 || c.RetrySeconds != 60 || c.MaxRemovals != 2 || c.ReserveMB != 2048 || c.NodeMemoryMB != 0 {
 		t.Fatal(c, err)
 	}
-	if c, _ = load(filepath.Join(t.TempDir(), "missing")); c.StabilitySeconds != 120 {
-		t.Fatal(c.StabilitySeconds)
+	if c, _ = load(filepath.Join(t.TempDir(), "missing")); c.StabilitySeconds != 120 || c.ReserveMB != 2048 {
+		t.Fatal(c.StabilitySeconds, c.ReserveMB)
 	}
 }
 
@@ -255,5 +255,361 @@ func TestVerifyWithoutKey(t *testing.T) {
 	}
 	if err := c.verify("docker.io/library/busybox@sha256:x"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestParseMemTotalMB(t *testing.T) {
+	got, err := parseMemTotalMB([]byte("MemTotal:       16384000 kB\nMemFree: 1000 kB\n"))
+	if err != nil || got != 16000 {
+		t.Fatalf("got (%d, %v), want (16000, nil)", got, err)
+	}
+	if _, err := parseMemTotalMB([]byte("MemFree: 1000 kB\n")); err == nil {
+		t.Fatal("expected error when MemTotal is missing")
+	}
+	if got, err := (Config{}).nodeMemoryMB(); err != nil || got == 0 {
+		t.Fatalf("nodeMemoryMB() from /proc/meminfo = (%d, %v)", got, err)
+	}
+}
+
+func TestRenderedMemoryMB(t *testing.T) {
+	cases := map[string]struct {
+		json string
+		want uint64
+		err  bool
+	}{
+		"bytes as string":      {`{"services":{"web":{"mem_limit":"67108864"}}}`, 64, false},
+		"bytes as number":      {`{"services":{"web":{"mem_limit":134217728}}}`, 128, false},
+		"mixed and summed":     {`{"services":{"web":{"mem_limit":"67108864"},"db":{"mem_limit":402653184}}}`, 448, false},
+		"rounds up fraction":   {`{"services":{"web":{"mem_limit":"1048577"}}}`, 2, false},
+		"two small summed":     {`{"services":{"a":{"mem_limit":"524288"},"b":{"mem_limit":"524288"}}}`, 1, false},
+		"large bytes number":   {`{"services":{"web":{"mem_limit":8589934592}}}`, 8192, false},
+		"zero refused":         {`{"services":{"web":{"mem_limit":"0"}}}`, 0, true},
+		"negative refused":     {`{"services":{"web":{"mem_limit":-1}}}`, 0, true},
+		"missing value":        {`{"services":{"web":{}}}`, 0, true},
+		"non-numeric refused":  {`{"services":{"web":{"mem_limit":"64m"}}}`, 0, true},
+		"malformed json error": {`{`, 0, true},
+	}
+	for title, tc := range cases {
+		t.Run(title, func(t *testing.T) {
+			got, err := renderedMemoryMB([]byte(tc.json))
+			if (err != nil) != tc.err || got != tc.want {
+				t.Fatalf("renderedMemoryMB(%s) = (%d, %v), want (%d, err=%v)", tc.json, got, err, tc.want, tc.err)
+			}
+		})
+	}
+}
+
+func TestMemoryBudgetCheck(t *testing.T) {
+	writeApp := func(t *testing.T, stateDir, stack string, st State, composeJSON string) {
+		t.Helper()
+		home := filepath.Join(stateDir, "apps", stack)
+		if err := os.MkdirAll(home, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if composeJSON != "" {
+			relDir := filepath.Join(home, st.Release)
+			if err := os.MkdirAll(relDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(relDir, "compose.json"), []byte(composeJSON), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		raw, err := json.Marshal(st)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(home, "state.json"), raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	stateDir := t.TempDir()
+	c := Config{StateDir: stateDir, NodeMemoryMB: 2560, ReserveMB: 2048} // 512 MiB available
+
+	// Other app in another environment with MemMB stored.
+	writeApp(t, stateDir, "staging-alpha", State{
+		Key: "staging/alpha", Applied: "t1", Release: "t1-1", Status: "ok", MemMB: 256,
+	}, "")
+	// Removed app must not count.
+	writeApp(t, stateDir, "production-gone", State{
+		Key: "production/gone", Status: removed, MemMB: 400,
+	}, "")
+	// App never accepted must not count.
+	writeApp(t, stateDir, "production-never", State{
+		Key: "production/never", Status: "failed",
+	}, "")
+	// Replaced app itself must not be counted twice.
+	writeApp(t, stateDir, "production-beta", State{
+		Key: "production/beta", Applied: "t2", Release: "t2-1", Status: "ok", MemMB: 192,
+	}, "")
+
+	// Fits exactly: staging-alpha (256) + new production-beta (256) = 512 <= 512.
+	if err := c.checkBudget("production/beta", "production-beta", 256); err != nil {
+		t.Fatalf("expected fit when replacing self, got %v", err)
+	}
+	// Over budget by 1 MiB.
+	err := c.checkBudget("production/beta", "production-beta", 257)
+	var over overBudget
+	if !errors.As(err, &over) {
+		t.Fatalf("want overBudget, got %v", err)
+	}
+	for _, want := range []string{"257 MiB", "256 MiB used", "512 MiB available"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("error %q missing %q", err.Error(), want)
+		}
+	}
+
+	// Old state without MemMB must be computed from compose.json, never counted as zero.
+	writeApp(t, stateDir, "production-legacy", State{
+		Key: "production/legacy", Applied: "t3", Release: "t3-1", Status: "ok",
+	}, `{"services":{"web":{"mem_limit":"134217728"}}}`) // 128 MiB
+	err = c.checkBudget("production/beta", "production-beta", 129)
+	if !errors.As(err, &over) || !strings.Contains(err.Error(), "384 MiB used") {
+		t.Fatalf("legacy state not counted: %v", err)
+	}
+	if err := c.checkBudget("production/beta", "production-beta", 128); err != nil {
+		t.Fatalf("expected 256+128+128 to fit: %v", err)
+	}
+
+	// Old state without compose.json must fail rather than silently counting as zero.
+	writeApp(t, stateDir, "production-corrupt", State{
+		Key: "production/corrupt", Applied: "t4", Release: "t4-1", Status: "ok",
+	}, "")
+	err = c.checkBudget("production/beta", "production-beta", 1)
+	if err == nil || errors.As(err, &over) {
+		t.Fatalf("corrupt legacy state should return error (not overBudget or nil), got %v", err)
+	}
+
+	// Reserve larger than node memory yields 0 MiB available (no underflow).
+	cSmall := Config{StateDir: t.TempDir(), NodeMemoryMB: 1024, ReserveMB: 2048}
+	err = cSmall.checkBudget("production/beta", "production-beta", 1)
+	if !errors.As(err, &over) || !strings.Contains(err.Error(), "0 MiB available") {
+		t.Fatalf("expected 0 MiB available, got %v", err)
+	}
+}
+
+func TestMemoryBudgetDeployLifecycle(t *testing.T) {
+	work := t.TempDir()
+	bin := t.TempDir()
+	upLog := filepath.Join(t.TempDir(), "up.log")
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	// Fake docker CLI: renders rendered.json as compose config output, logs up calls, reports healthy containers.
+	dockerScript := `#!/bin/sh
+case "$*" in
+  *" config --format json"*)
+    dir=""
+    prev=""
+    for a in "$@"; do
+      if [ "$prev" = "--project-directory" ]; then dir="$a"; fi
+      prev="$a"
+    done
+    cat "$dir/rendered.json"
+    ;;
+  *" pull "*)
+    exit 0
+    ;;
+  *" up "*)
+    echo "$*" >>'` + upLog + `'
+    exit 0
+    ;;
+  "ps -aq "*)
+    echo "cid-web"
+    ;;
+  "inspect "*)
+    printf '[{"Name":"/web","RestartCount":0,"Config":{"Labels":{"com.docker.compose.service":"web"}},"State":{"Status":"running","StartedAt":"2026-01-01T00:00:00Z","Health":{"Status":"healthy"}}}]'
+    ;;
+  *" down "*)
+    exit 0
+    ;;
+  *)
+    echo "unexpected docker call: $*" >&2
+    exit 1
+    ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(dockerScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	git := func(args ...string) {
+		t.Helper()
+		if out, err := exec.Command("git", append([]string{"-C", work, "-c", "user.name=t", "-c", "user.email=t@example.invalid"}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %s", args, out)
+		}
+	}
+	writeRelease := func(appKey string, memBytes any) {
+		t.Helper()
+		dir := filepath.Join(work, appKey)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "compose.yaml"), []byte("services: {web: {image: "+bb+"}}\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		rendered, _ := json.Marshal(map[string]any{
+			"services": map[string]any{
+				"web": map[string]any{
+					"image":        bb,
+					"user":         "65534:65534",
+					"cap_drop":     []string{"ALL"},
+					"security_opt": []string{"no-new-privileges:true"},
+					"mem_limit":    memBytes,
+					"cpus":         0.25,
+					"pids_limit":   64,
+					"healthcheck":  map[string]any{"test": []string{"CMD", "true"}},
+					"ports":        []any{map[string]any{"host_ip": "127.0.0.1", "published": "18080"}},
+				},
+			},
+		})
+		if err := os.WriteFile(filepath.Join(dir, "rendered.json"), rendered, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	readState := func(c Config, key string) State {
+		t.Helper()
+		a, err := c.open(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a.State
+	}
+
+	git("init", "-q", "-b", "main")
+	writeRelease("production/app", "67108864") // 64 MiB as string
+	writeRelease("staging/other", 134217728)   // 128 MiB as number
+	git("add", "-A")
+	git("commit", "-qm", "initial")
+
+	c := Config{
+		StateDir:         t.TempDir(),
+		Repo:             work,
+		Branch:           "main",
+		Environments:     []string{"production", "staging"},
+		WaitSeconds:      5,
+		StabilitySeconds: 0,
+		RetrySeconds:     1,
+		MaxAttempts:      2,
+		MaxRemovals:      2,
+		MinFreeMB:        1,
+		ReserveMB:        2048,
+		NodeMemoryMB:     2240, // 192 MiB available
+		ThirdParty:       []string{"docker.io/library/"},
+		Apps: map[string]App{
+			"production/app": {Ports: []int{18080}},
+			"staging/other":  {Ports: []int{18080}},
+		},
+	}
+	if err := c.fetch(); err != nil {
+		t.Fatal(err)
+	}
+	// Both fit: 64 + 128 = 192 MiB.
+	if err := c.deploy("production/app"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.deploy("staging/other"); err != nil {
+		t.Fatal(err)
+	}
+	appBefore := readState(c, "production/app")
+	if appBefore.Status != "ok" || appBefore.MemMB != 64 {
+		t.Fatalf("app state = %+v", appBefore)
+	}
+	if other := readState(c, "staging/other"); other.Status != "ok" || other.MemMB != 128 {
+		t.Fatalf("other state = %+v", other)
+	}
+
+	// Bump production/app to 128 MiB -> 128 + 128 = 256 > 192 MiB.
+	writeRelease("production/app", "134217728")
+	git("add", "-A")
+	git("commit", "-qm", "bigger app")
+	if err := c.fetch(); err != nil {
+		t.Fatal(err)
+	}
+	upsBefore, _ := os.ReadFile(upLog)
+	// Even repeated beyond MaxAttempts, it is never rejected and spends no attempts.
+	for range 4 {
+		if err := c.deploy("production/app"); err != nil {
+			t.Fatalf("budget refusal should not error: %v", err)
+		}
+	}
+	upsAfter, _ := os.ReadFile(upLog)
+	if string(upsBefore) != string(upsAfter) {
+		t.Fatalf("over-budget deploy must not call docker up:\nbefore:\n%s\nafter:\n%s", upsBefore, upsAfter)
+	}
+	refused := readState(c, "production/app")
+	if refused.Status != "refused" || refused.Applied != appBefore.Applied || refused.Release != appBefore.Release ||
+		len(refused.Rejected) != 0 || refused.Attempt.Count != 0 {
+		t.Fatalf("unexpected state after budget refusals: %+v", refused)
+	}
+	for _, want := range []string{"128 MiB", "128 MiB used", "192 MiB available"} {
+		if !strings.Contains(refused.Cause, want) {
+			t.Fatalf("cause %q missing %q", refused.Cause, want)
+		}
+	}
+
+	// Restore/repair of an already accepted release is never blocked even if node memory shrinks below it.
+	cTight := c
+	cTight.NodeMemoryMB = 2048 // 0 MiB available
+	a, err := cTight.open("production/app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.restore(); err != nil {
+		t.Fatalf("restore must not be blocked by budget: %v", err)
+	}
+	upsRestored, _ := os.ReadFile(upLog)
+	if !strings.Contains(string(upsRestored[len(upsAfter):]), appBefore.Release) {
+		t.Fatalf("restore did not run up for accepted release %s", appBefore.Release)
+	}
+
+	// Shrink staging/other to 64 MiB; production/app is retried WITHOUT a new commit to it and accepted.
+	writeRelease("staging/other", 67108864)
+	git("add", "-A")
+	git("commit", "-qm", "smaller other")
+	if err := c.fetch(); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.deploy("staging/other"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.deploy("production/app"); err != nil {
+		t.Fatal(err)
+	}
+	accepted := readState(c, "production/app")
+	if accepted.Status != "ok" || accepted.MemMB != 128 || accepted.Applied == appBefore.Applied {
+		t.Fatalf("expected production/app to be accepted after other shrank: %+v", accepted)
+	}
+
+	// Bump production/app to 192 MiB (192 + 64 = 256 > 192), refuse, then remove staging/other and retry.
+	writeRelease("production/app", "201326592")
+	git("add", "-A")
+	git("commit", "-qm", "192m app")
+	if err := c.fetch(); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.deploy("production/app"); err != nil {
+		t.Fatal(err)
+	}
+	if st := readState(c, "production/app"); st.Status != "refused" || len(st.Rejected) != 0 {
+		t.Fatalf("expected refused without rejection: %+v", st)
+	}
+	if err := os.RemoveAll(filepath.Join(work, "staging/other")); err != nil {
+		t.Fatal(err)
+	}
+	writeRelease("staging/keep", 33554432) // so staging is non-empty for removeMissing
+	git("add", "-A")
+	git("commit", "-qm", "remove other")
+	if err := c.fetch(); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.removeMissing("staging", []string{"keep"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.deploy("production/app"); err != nil {
+		t.Fatal(err)
+	}
+	if st := readState(c, "production/app"); st.Status != "ok" || st.MemMB != 192 {
+		t.Fatalf("expected production/app to be accepted after other was removed: %+v", st)
 	}
 }

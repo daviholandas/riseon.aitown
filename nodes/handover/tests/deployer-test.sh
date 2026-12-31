@@ -430,6 +430,35 @@ group_life() {
   echo "ok 28 - removed app: stack down, volume kept, metric; re-added app finds its data"
 }
 
+# ---- group mem: memory budget across apps ----
+group_mem() {
+  new_group mem 28880 28881 hello
+  # 2240 MiB node - 2048 MiB reserve = 192 MiB available for apps.
+  set_config '.NodeMemoryMB = 2240 | .ReserveMB = 2048 | .MaxAttempts = 2'
+  sed -i 's/mem_limit: 64m/mem_limit: 96m/' "$D/repo/production/hello/compose.yaml" "$D/repo/staging/hello/compose.yaml"
+  commit "two 96m apps"
+  deploy || fail "first run"
+  [[ $(state production-hello Status) == ok && $(state production-hello MemMB) == 96 ]] || fail "prod initial"
+  [[ $(state staging-hello Status) == ok && $(state staging-hello MemMB) == 96 ]] || fail "staging initial"
+  local before
+  before=$(cid staging-hello-web)
+  sed -i 's/mem_limit: 96m/mem_limit: 128m/' "$D/repo/staging/hello/compose.yaml"
+  commit "staging grows over budget"
+  deploy || fail "over-budget refusal is not an error"
+  [[ $(state staging-hello Status) == refused && $(state staging-hello Rejected) == null &&
+    $(state staging-hello Attempt.Count) == 0 && $(cid staging-hello-web) == "$before" ]] || fail "over-budget state"
+  grep -q '128 MiB' <<<"$(state staging-hello Cause)" &&
+    grep -q '96 MiB used' <<<"$(state staging-hello Cause)" &&
+    grep -q '192 MiB available' <<<"$(state staging-hello Cause)" || fail "over-budget cause: $(state staging-hello Cause)"
+  echo "ok 31 - over budget: refused without rejection or attempt, old release kept running"
+  sed -i 's/mem_limit: 96m/mem_limit: 64m/' "$D/repo/production/hello/compose.yaml"
+  commit "production shrinks"
+  deploy || fail "retry after shrink"
+  [[ $(state production-hello Status) == ok && $(state production-hello MemMB) == 64 &&
+    $(state staging-hello Status) == ok && $(state staging-hello MemMB) == 128 ]] || fail "not accepted after shrink"
+  echo "ok 32 - after another app shrinks, over-budget release is retried and accepted without a new commit"
+}
+
 push() { # tag -> digest of a distinct image in the local registry
   printf 'FROM %s\nLABEL variant=%s\n' "$BB" "$1" | docker build -q -t "$REG/own/app:$1" - >/dev/null
   DOCKER_CONFIG="$T/docker" docker push -q "$REG/own/app:$1" >/dev/null
@@ -446,7 +475,7 @@ for _ in $(seq 30); do curl -fs -u "deployer:$REG_PASSWORD" "http://$REG/v2/" >/
 (cd "$T" && COSIGN_PASSWORD="" cosign generate-key-pair >/dev/null 2>&1)
 
 pids=()
-read -ra groups <<<"${GROUPS_ONLY:-web db sig boot stab srv life}"
+read -ra groups <<<"${GROUPS_ONLY:-web db sig boot stab srv life mem}"
 for g in "${groups[@]}"; do
   (group_"$g") >"$T/$g.out" 2>&1 &
   pids+=($!)
