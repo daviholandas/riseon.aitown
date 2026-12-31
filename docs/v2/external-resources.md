@@ -1,6 +1,6 @@
 # External resources: DNS, storage, watchdog and repository rules
 
-What outside the two servers a reinstall needs. The servers themselves are installed by Ansible (`bright-install.md`, `handover-install.md`). **Plan is always shown first and nothing is applied without the owner's go-ahead.** Existing objects are adopted with `import` blocks, never recreated.
+What outside the two servers a reinstall needs. The servers themselves are installed by `aitown node install` (`bright-install.md`, `handover-install.md`). **Plan is always shown first and nothing is applied without the owner's go-ahead.** Existing objects are adopted with `import` blocks, never recreated.
 
 Terraform manages only Cloudflare DNS/R2 and GitHub; it has no Hostinger provider and no server resource. The reinstall command lives in `terraform/reinstall-vps.sh` and is never part of `terraform apply`.
 
@@ -89,7 +89,7 @@ HOSTINGER_API_TOKEN=... terraform/reinstall-vps.sh \
   --id <vps-id> --name <server-hostname> --ssh-key-file ~/.ssh/aitown-ops.pub
 ```
 
-It reads `GET /api/vps/v1/virtual-machines/{id}` first and prints the real hostname, plan, CPUs, memory, IPv4 and installed template. It stops if `--name` differs from the real hostname or `actions_lock` is locked. It finds the template by exact name through `GET /api/vps/v1/templates` (default `Ubuntu 26.04 LTS`, override with `--template-name`) and stops unless exactly one matches. It asks you to type the server's **real IPv4 address**, then sends `template_id` and `ssh_keys` (token read from stdin, never arguments), waits for the recreate action with a timeout (`--timeout`, default 900 s), reads the server again and prints its state and IPv4, warning if the address changed. After it succeeds: check the new SSH host key fingerprint on the provider console, update `servers` addresses/`roles` in the private tfvars if needed, set the hostname again if reset, and run the Ansible playbook.
+It reads `GET /api/vps/v1/virtual-machines/{id}` first and prints the real hostname, plan, CPUs, memory, IPv4 and installed template. It stops if `--name` differs from the real hostname or `actions_lock` is locked. It finds the template by exact name through `GET /api/vps/v1/templates` (default `Ubuntu 26.04 LTS`, override with `--template-name`) and stops unless exactly one matches. It asks you to type the server's **real IPv4 address**, then sends `template_id` and `ssh_keys` (token read from stdin, never arguments), waits for the recreate action with a timeout (`--timeout`, default 900 s), reads the server again and prints its state and IPv4, warning if the address changed. After it succeeds: check the new SSH host key fingerprint on the provider console, update `servers` addresses/`roles` in the private tfvars if needed, and run `aitown node install <bright|handover>`.
 
 ## First adoption and manual steps
 
@@ -98,7 +98,7 @@ It reads `GET /api/vps/v1/virtual-machines/{id}` first and prints the real hostn
 3. Apply only after the owner's go-ahead.
 4. Deploy the Worker (`watchdog/worker/deploy.sh`) before any server reports a new target, and set the `image-signing` environment secrets in the UI.
 
-What still needs a person: tokens and private tfvars/import IDs, GitHub environment secrets, the one-time placeholder Worker, typed IPv4 confirmation and console host-key check on each reinstall, granting the GitHub App to product repositories and their own rulesets, and running Ansible/creating age keys and secrets.
+What still needs a person: tokens and private tfvars/import IDs, GitHub environment secrets, the one-time placeholder Worker, typed IPv4 confirmation and console host-key check on each reinstall, granting the GitHub App to product repositories and their own rulesets, and running `aitown node secrets` and `aitown node install`.
 
 ## Verification limits
 
