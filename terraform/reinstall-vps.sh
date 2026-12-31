@@ -183,9 +183,8 @@ read_server_after() {
 echo "Waiting for recreate action $action_id (timeout ${timeout_seconds}s)..."
 deadline=$((SECONDS + timeout_seconds))
 while :; do
-  if ! action_json="$(api_call GET "/api/vps/v1/virtual-machines/$vps_id/actions/$action_id")"; then
-    exit 1
-  fi
+  # The server is already being erased: a failed read must not end the wait.
+  action_json="$(api_call GET "/api/vps/v1/virtual-machines/$vps_id/actions/$action_id")" || action_json='{}'
   action_state="$(jq -r '.state // ""' <<<"$action_json")"
   case "$action_state" in
     success)

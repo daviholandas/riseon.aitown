@@ -76,6 +76,9 @@ class FakeAPI:
                     self.reply(200, api.templates)
                 elif self.path == f"/api/vps/v1/virtual-machines/{VM_ID}/actions/{ACTION_ID}":
                     state = api.action_states.pop(0) if len(api.action_states) > 1 else api.action_states[0]
+                    if state == "unavailable":
+                        self.reply(503, {"error": "try again"})
+                        return
                     self.reply(200, {"id": int(ACTION_ID), "state": state})
                 else:
                     self.reply(404, {"error": "not found"})
@@ -271,6 +274,16 @@ def test_api_error_on_recreate_reported():
         assert "Hostinger API POST" in result.stderr
         assert len(api.posts(f"/api/vps/v1/virtual-machines/{VM_ID}/recreate")) == 1
         assert not any("/actions/" in request[1] for request in api.requests)
+    finally:
+        api.stop()
+
+
+def test_failed_read_while_waiting_is_retried():
+    api = FakeAPI(action_states=["started", "unavailable", "success"]).start()
+    try:
+        result = run_reinstall(api, [], "203.0.113.10")
+        assert result.returncode == 0, result.stderr
+        assert len(api.posts(f"/api/vps/v1/virtual-machines/{VM_ID}/recreate")) == 1
     finally:
         api.stop()
 
