@@ -308,6 +308,8 @@ class TestStateDBAndLogs(unittest.TestCase):
             switches = [s for s in trace["steps"] if s["kind"] == "provider_switch"]
             self.assertEqual(len(switches), 1, switches)
             self.assertEqual(switches[0]["provider"], "openai-codex")
+            self.assertEqual(switches[0]["from_provider"], "anthropic")
+            self.assertEqual(switches[0]["reason_class"], "quota")
             self.assertEqual(switches[0]["model"], "gpt-6.2-sol")
             self.assertIn("429", switches[0]["output"])
             self.assertIn("anthropic", switches[0]["output"])
@@ -325,6 +327,29 @@ class TestStateDBAndLogs(unittest.TestCase):
 
             turn_errs = [s for s in trace["steps"] if s["kind"] == "error" and "Turno encerrado" in s["title"]]
             self.assertEqual(len(turn_errs), 1)
+
+    def test_classifies_login_and_unavailable_provider_switches(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "profile"
+            logs = home / "logs"
+            logs.mkdir(parents=True)
+            (logs / "agent.log").write_text(
+                "\n".join([
+                    "2026-12-30 10:00:01,100 WARNING agent.conversation_loop: API call failed (attempt 1/3) error_type=AuthenticationError provider=openai-codex model=gpt-6.2-sol summary=HTTP 401 unauthorized token expired",
+                    "2026-12-30 10:00:01,200 INFO agent.chat_completion_helpers: Fallback activated: gpt-6.2-sol → MiniMax-M4 (minimax)",
+                    "2026-12-30 10:00:02,100 INFO agent.conversation_loop: API call #1: model=MiniMax-M4 provider=minimax in=100 out=50 total=150 latency=1.0s",
+                    "2026-12-30 10:00:10,100 WARNING agent.conversation_loop: API call failed (attempt 1/3) error_type=ServerError provider=minimax model=MiniMax-M4 summary=HTTP 503 service unavailable",
+                    "2026-12-30 10:00:10,200 INFO agent.chat_completion_helpers: Fallback activated: MiniMax-M4 → claude-sonnet-5-6 (anthropic)",
+                ]) + "\n",
+                encoding="utf-8",
+            )
+            trace = run_trace.build_trace(home, live=False)
+            switches = [s for s in trace["steps"] if s["kind"] == "provider_switch"]
+            self.assertEqual(len(switches), 2, switches)
+            self.assertEqual(switches[0]["from_provider"], "openai-codex")
+            self.assertEqual(switches[0]["reason_class"], "login")
+            self.assertEqual(switches[1]["from_provider"], "minimax")
+            self.assertEqual(switches[1]["reason_class"], "unavailable")
 
     def test_corrupt_state_db_never_raises(self):
         with tempfile.TemporaryDirectory() as tmp:

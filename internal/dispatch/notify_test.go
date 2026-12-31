@@ -456,6 +456,53 @@ func TestNotifyLoginExpiredOncePerProviderUntilRecovery(t *testing.T) {
 	}
 }
 
+func TestNotifyFallbackLoginExpiredFromTrace(t *testing.T) {
+	f, _, _ := newNotifyFixture(t, nil)
+	baselineRepo(f.s, testRepo)
+	c := card{repo: testRepo, issue: issue{Number: 12, Title: "Task"}, item: board.Item{Stage: "in-progress"}}
+	x := &execution{
+		ID:     "run-fb-1",
+		Role:   "engineer",
+		Models: []ModelEntry{{Provider: "openai-codex", Model: "gpt-6.2-sol"}, {Provider: "minimax", Model: "MiniMax-M4"}},
+	}
+	succeeded := board.Run{ID: "run-fb-1", Role: "engineer", State: "succeeded", Provider: "minimax"}
+
+	// Quota and unavailable switches send nothing; unknown/unconfigured provider sends nothing;
+	// login switch for configured provider sends one needs_owner message with no trace text.
+	steps := []TraceStep{
+		{Kind: "provider_switch", FromProvider: "openai-codex", ReasonClass: "quota", Output: "SECRET_TRACE_QUOTA"},
+		{Kind: "provider_switch", FromProvider: "openai-codex", ReasonClass: "unavailable", Output: "SECRET_TRACE_UNAVAIL"},
+		{Kind: "provider_switch", FromProvider: "rogue-provider", ReasonClass: "login", Output: "SECRET_ROGUE"},
+		{Kind: "provider_switch", FromProvider: "openai-codex", ReasonClass: "login", Output: "SECRET_TRACE_LOGIN_TEXT"},
+	}
+
+	f.s.mu.Lock()
+	f.s.recordFallbackLoginExpiredLocked(c, x, succeeded, steps)
+	// Same provider again before recovery: suppressed.
+	f.s.recordFallbackLoginExpiredLocked(c, x, board.Run{ID: "run-fb-2", Role: "engineer", State: "succeeded", Provider: "minimax"}, steps)
+	// Completing with the provider clears its expiry so a later login failure alerts again.
+	f.s.recordProviderRecoveredLocked("openai-codex")
+	f.s.recordFallbackLoginExpiredLocked(c, x, board.Run{ID: "run-fb-3", Role: "engineer", State: "succeeded", Provider: "minimax"}, steps)
+	f.s.mu.Unlock()
+
+	q := drainedQueue(f.s)
+	if len(q) != 2 {
+		t.Fatalf("expected 2 fallback login alerts (once before and once after recovery), got %+v", q)
+	}
+	msg := q[0].Text
+	if q[0].Kind != "needs_owner" || q[0].Silent {
+		t.Fatalf("expected audible needs_owner, got %+v", q[0])
+	}
+	if !strings.Contains(msg, "Codex") || !strings.Contains(msg, "continuou com outro provedor") || !strings.Contains(msg, "Não é necessário tentar novamente") {
+		t.Fatalf("unexpected message text: %s", msg)
+	}
+	for _, forbidden := range []string{"SECRET_TRACE_LOGIN_TEXT", "SECRET_TRACE_QUOTA", "SECRET_TRACE_UNAVAIL", "SECRET_ROGUE", "rogue-provider"} {
+		if strings.Contains(msg, forbidden) {
+			t.Fatalf("trace text or unknown provider %q leaked into %q", forbidden, msg)
+		}
+	}
+}
+
 func TestNotifyDailyLimitOncePerDay(t *testing.T) {
 	f, _, _ := newNotifyFixture(t, nil)
 	day := utcNow().Format(time.DateOnly)

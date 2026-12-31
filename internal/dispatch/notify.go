@@ -702,6 +702,91 @@ func (s *Service) emitItemTransitionLocked(item board.Item, prev notifiedItem, p
 
 // recordLoginExpiredLocked sends one "Precisa de você" alert per provider until that provider succeeds again.
 // It updates the item's notified snapshot so publishView does not emit a duplicate problem/blocked alert for the same run.
+func notifyProviderKey(provider string) string {
+	switch provider {
+	case "anthropic", "claude-subscription-directsdk", "claude-subscription-directsdk-experimental":
+		return claudeProvider
+	case "openai-codex", "minimax", "zai", "kilo":
+		return provider
+	default:
+		return ""
+	}
+}
+
+func (s *Service) configuredRunProviders(x *execution) map[string]bool {
+	allowed := map[string]bool{}
+	if x == nil {
+		return allowed
+	}
+	if len(x.Models) > 0 {
+		for _, m := range x.Models {
+			if k := notifyProviderKey(m.Provider); k != "" {
+				allowed[k] = true
+			}
+		}
+		return allowed
+	}
+	if policy, ok := policyForRole(x.Role); ok {
+		for _, p := range policy.allowedProviders {
+			if k := notifyProviderKey(p); k != "" {
+				allowed[k] = true
+			}
+		}
+	}
+	return allowed
+}
+
+// recordFallbackLoginExpiredLocked inspects structured provider_switch steps from a finished run trace.
+// When a known configured provider refused for login and Hermes continued on another provider, it sends
+// one "Precisa de você" alert per provider until a run completes with that provider again.
+// Only fixed provider labels are used; no trace text is ever included in the message.
+func (s *Service) recordFallbackLoginExpiredLocked(c card, x *execution, run board.Run, runnerSteps []TraceStep) {
+	if !s.notifyEnabled() || run.State != "succeeded" || len(runnerSteps) == 0 {
+		return
+	}
+	if !s.notifyBaselineReadyLocked(c.repo) {
+		return
+	}
+	allowed := s.configuredRunProviders(x)
+	if len(allowed) == 0 {
+		return
+	}
+	completedKey := notifyProviderKey(run.Provider)
+	ns := s.ensureNotifyStateLocked()
+	seen := map[string]bool{}
+	dirty, queued := false, false
+	now := utcNow()
+	for _, step := range runnerSteps {
+		if step.Kind != "provider_switch" || step.ReasonClass != "login" || step.FromProvider == "" {
+			continue
+		}
+		fromKey := notifyProviderKey(step.FromProvider)
+		if fromKey == "" || !allowed[fromKey] || fromKey == completedKey || seen[fromKey] {
+			continue
+		}
+		seen[fromKey] = true
+		if ns.ExpiredProviders[fromKey] {
+			continue
+		}
+		label := providerLabel(fromKey)
+		if label == "" {
+			continue
+		}
+		ns.ExpiredProviders[fromKey] = true
+		dirty = true
+		detail := fmt.Sprintf("O login de %s expirou, mas o trabalho continuou com outro provedor. Etapa atual: %s.", label, notifyStageLabel(c.item.Stage))
+		action := fmt.Sprintf("Renove o login de %s no Hermes quando puder. Não é necessário tentar novamente.", label)
+		if s.enqueueNotificationLocked("needs_owner", formatNotifyMessage("needs_owner", c.repo, c.issue.Number, c.issue.Title, detail, action, s.dashboardItemURL(c.repo, c.issue.Number), "Abrir no painel"), false, now) {
+			queued = true
+		}
+	}
+	if dirty {
+		if err := s.save(); err == nil && queued {
+			s.signalNotify()
+		}
+	}
+}
+
 func (s *Service) recordLoginExpiredLocked(c card, r *record, run *board.Run, reason string, blocked bool) bool {
 	if !s.notifyEnabled() || run == nil || run.FailureKind != "login" || run.Provider == "" {
 		return false
@@ -709,12 +794,16 @@ func (s *Service) recordLoginExpiredLocked(c card, r *record, run *board.Run, re
 	if !s.notifyBaselineReadyLocked(c.repo) {
 		return false
 	}
-	ns := s.ensureNotifyStateLocked()
-	if ns.ExpiredProviders[run.Provider] {
+	providerKey := notifyProviderKey(run.Provider)
+	if providerKey == "" {
 		return false
 	}
-	ns.ExpiredProviders[run.Provider] = true
-	label := providerLabel(run.Provider)
+	ns := s.ensureNotifyStateLocked()
+	if ns.ExpiredProviders[providerKey] {
+		return false
+	}
+	ns.ExpiredProviders[providerKey] = true
+	label := providerLabel(providerKey)
 	if label == "" {
 		label = "o provedor"
 	}
@@ -738,7 +827,9 @@ func (s *Service) recordProviderRecoveredLocked(provider string) {
 	if provider == "" || s.state.data.Notify == nil {
 		return
 	}
-	delete(s.state.data.Notify.ExpiredProviders, provider)
+	if providerKey := notifyProviderKey(provider); providerKey != "" {
+		delete(s.state.data.Notify.ExpiredProviders, providerKey)
+	}
 }
 
 func (s *Service) clearStalledRunLocked(runID string) {

@@ -1461,7 +1461,10 @@ func (s *Service) finishRun(ctx context.Context, c card, r *record, state, reaso
 	if loginQueued {
 		s.signalNotify()
 	}
-	s.traceFinish(ctx, x.ID, state, reason, formatRunProblems(run))
+	runnerSteps := s.traceFinish(ctx, x.ID, state, reason, formatRunProblems(run))
+	if state == "succeeded" {
+		s.recordFallbackLoginExpiredLocked(c, x, *run, runnerSteps)
+	}
 	slog.Info("run finished", "repo", c.repo, "issue", c.issue.Number, "run_id", x.ID, "role", x.Role, "state", state, "provider", run.Provider, "model", run.Model, "failure_kind", run.FailureKind, "reason", reason)
 	if !keepCheckout {
 		s.removeCheckoutDirs(c, x.ID)

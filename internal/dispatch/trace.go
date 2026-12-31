@@ -112,6 +112,8 @@ type TraceStep struct {
 	Status       string `json:"status"`
 	Title        string `json:"title"`
 	Provider     string `json:"provider,omitempty"`
+	FromProvider string `json:"from_provider,omitempty"`
+	ReasonClass  string `json:"reason_class,omitempty"`
 	Model        string `json:"model,omitempty"`
 	Tool         string `json:"tool,omitempty"`
 	Command      string `json:"command,omitempty"`
@@ -363,9 +365,9 @@ func (s *Service) closeLocalPhases(runID, status string, now time.Time) {
 	}
 }
 
-func (s *Service) traceFinish(ctx context.Context, runID, state, reason, problems string) {
+func (s *Service) traceFinish(ctx context.Context, runID, state, reason, problems string) []TraceStep {
 	s.traceFinishLocal(runID, state, reason, problems)
-	s.snapshotFinalTrace(ctx, runID)
+	return s.snapshotFinalTrace(ctx, runID)
 }
 
 func (s *Service) appendLocalStep(runID, kind, status, title, output string) {
@@ -410,13 +412,13 @@ func (s *Service) appendLocalStepAt(runID string, now time.Time, kind, status, t
 // snapshotFinalTrace fetches the runner trace once at the end of a run so the
 // complete history survives Hermes restarts and container recreation.
 // Never returns an error and never blocks longer than traceFetchTimeout.
-func (s *Service) snapshotFinalTrace(ctx context.Context, runID string) {
+func (s *Service) snapshotFinalTrace(ctx context.Context, runID string) []TraceStep {
 	if !validTraceRunID(runID) {
-		return
+		return nil
 	}
 	payload, err := s.runner.trace(ctx, runID)
 	if err != nil {
-		return
+		return nil
 	}
 	s.state.traceMu.Lock()
 	defer s.state.traceMu.Unlock()
@@ -430,6 +432,7 @@ func (s *Service) snapshotFinalTrace(ctx context.Context, runID string) {
 	st.Available = st.Available || payload.Available || len(payload.Steps) > 0 || payload.Diagnostics != ""
 	st.Finalized = payload.Available || len(payload.Steps) > 0 || payload.Diagnostics != ""
 	_ = s.writeStoredTrace(runID, st)
+	return payload.Steps
 }
 
 func (s *Service) runTrace(w http.ResponseWriter, r *http.Request) {
