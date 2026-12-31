@@ -82,7 +82,7 @@ if [[ "${1:-}" == "scan" ]]; then
   exit 0
 fi
 
-echo "==> 1/7 Terraform fmt + init + validate"
+echo "==> 1/7 Terraform fmt + init + validate + tests"
 # Check source formatting independently of private, ignored operator inputs.
 validate_terraform() (
   cd "$ROOT_DIR/terraform"
@@ -91,9 +91,13 @@ validate_terraform() (
   local file
   while IFS= read -r -d '' file; do
     "${tf[@]}" fmt -check "$file"
-  done < <(find . -name .terraform -prune -o -type f -name '*.tf' -print0)
+  done < <(find . -name .terraform -prune -o -type f \( -name '*.tf' -o -name '*.tftest.hcl' \) -print0)
   "${tf[@]}" init -backend=false -input=false -lockfile=readonly >/dev/null
   "${tf[@]}" validate
+  "${tf[@]}" test -no-color
+  python3 tests/policy_test.py
+  python3 tests/reinstall_test.py
+  python3 tests/state_test.py
 )
 if command -v mise >/dev/null 2>&1 || need_or_skip terraform; then
   validate_terraform
@@ -137,6 +141,7 @@ if need_or_skip uv; then
 fi
 if need_or_skip node; then
   make dashboard-test
+  (cd watchdog/worker && npm ci --no-audit --no-fund && npm test && npm run check)
 fi
 if command -v mise >/dev/null 2>&1; then mise x python -- python3 -I project-kit/tests/approved_delivery.py; else python3 -I project-kit/tests/approved_delivery.py; fi
 if need_or_skip uv && need_or_skip mise && need_or_skip docker; then
@@ -158,7 +163,8 @@ if need_or_skip yamllint; then
   yamllint -c .yamllint.yml nodes/bright/ ansible/ factory/config/ security/ secrets/examples/ project-kit/workflows/ nodes/
 fi
 if need_or_skip shellcheck; then
-  shellcheck bootstrap/install-vps-tools.sh nodes/bright/images/hermes/entrypoint.sh scripts/validate.sh
+  shellcheck bootstrap/install-vps-tools.sh nodes/bright/images/hermes/entrypoint.sh scripts/validate.sh \
+    terraform/state.sh terraform/reinstall-vps.sh watchdog/worker/deploy.sh
   shellcheck -x -P SCRIPTDIR nodes/handover/backup/aitown-handover-backup nodes/handover/tests/*.sh
 fi
 run_scanners
