@@ -5,8 +5,8 @@
 #   toolchains-guest.sh proof [stack ...]    one broker sandbox per stack: restore, build and test
 #   toolchains-guest.sh report               print the measurements recorded so far
 #
-# Every sandbox is created by the real broker with the production limits (2048 MiB, 1.5 vCPU, gVisor) and reaches
-# the package registries through the real egress proxy and its production allowlist. Each stage is a separate
+# Every sandbox is created by the real broker (gVisor, 1.5 vCPU), asking for 2048 MiB of the production limit's
+# 4096 MiB, and reaches the package registries through the real egress proxy and its production allowlist. Each stage is a separate
 # broker exec, so a stage can be repeated on its own; results live in /opt/aitown/toolchains-proof, never in /tmp.
 set -euo pipefail
 

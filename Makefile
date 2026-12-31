@@ -100,6 +100,7 @@ hermes-test: ## Runner, run history and model selection of the Hermes image (nee
 	uv run --no-project --with pyyaml==6.0.3 python nodes/bright/images/hermes/test_model_control.py
 	python3 nodes/bright/images/hermes/test_run_trace.py
 	python3 nodes/bright/images/hermes/test_dispatcher_runner.py
+	python3 -I factory/tests/sandbox_plugin_test.py
 
 dashboard-test: ## Dashboard unit and headless Chrome tests (needs node and Chrome)
 	node --test web/dashboard/dev/test-unit.mjs

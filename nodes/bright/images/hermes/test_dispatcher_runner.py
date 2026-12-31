@@ -50,6 +50,13 @@ else:
 home = Path(os.environ["HERMES_HOME"])
 assert (home / "auth.json").is_file() and (home / "claude" / "login").is_file()
 (home / "memory" / "previous-run").write_text(run_id)
+if config.get("memory_event"):
+    # What the sandbox plugin leaves in the run home when the sandbox ran out of memory one time too many.
+    logs = home / "profiles" / run_id / "logs"
+    logs.mkdir(parents=True)
+    (logs / "aitown-sandbox.log").write_text(json.dumps({{
+        "at": "2026-12-30T10:00:08.000Z", "event": "out_of_memory", "terminal": True, "memory_mb": 4096,
+        "memory_restarts": 2, "message": "The sandbox ran out of memory 3 times"}}) + "\\n")
 
 def stop(_signum, _frame):
     time.sleep(config["cleanup_delay"])
@@ -236,6 +243,25 @@ class TestRoleLauncher(RunnerCase):
                 self.assertIn(("DELETE", "/v1/sandboxes/aitown-sbx-" + run_id), self.calls)
                 if role == "lead":
                     self.assertIn(("DELETE", "/v1/sandboxes/aitown-sbx-" + run_id + "-ro"), self.calls)
+
+
+class TestSandboxMemoryEnd(RunnerCase):
+    config = {"memory_event": True}
+
+    def test_run_that_ran_out_of_memory_fails_with_that_reason(self):
+        run_id = "o" * 26
+        self.assertEqual(self.start(run_id, "engineer")[0], 202)
+        receipt = self.settle(run_id)
+        # The agent "answered" normally; the run still fails for memory and publishes nothing of it.
+        self.assertEqual((receipt["state"], receipt["exit_code"], receipt["stop_reason"], receipt["summary"]),
+                         ("failed", 137, "out_of_memory", ""))
+        status, trace = self.client.call("GET", f"/runs/{run_id}/trace")
+        self.assertEqual(status, 200)
+        sandbox = [step for step in trace["steps"] if step["kind"] == "sandbox"]
+        self.assertEqual(len(sandbox), 1, trace)
+        self.assertEqual((sandbox[0]["event"], sandbox[0]["terminal"], sandbox[0]["status"]),
+                         ("out_of_memory", True, "failed"))
+        self.assertIn("limite de 4 GB de memória", sandbox[0]["output"])
 
 
 class TestReviewerRuntime(RunnerCase):

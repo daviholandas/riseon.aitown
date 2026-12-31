@@ -19,6 +19,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/daviholandas/riseon.aitown/internal/board"
 )
 
 func ready(f *fixture, typ, actor string) {
@@ -301,6 +303,37 @@ func TestTokenLimitStopsAndBlocksItem(t *testing.T) {
 	run := f.record12().Runs[len(f.record12().Runs)-1]
 	if run.InputTokens != 260 || run.FreshInputTokens != 60 || run.CachedInputTokens != 200 || run.OutputTokens != 10 {
 		t.Fatalf("expected separated token counts on run, got %+v", run)
+	}
+}
+
+// The runner ends a run whose sandbox ran out of memory one time too many with stop_reason out_of_memory,
+// whatever the agent answered afterwards: nothing is published and the owner reads a reason that names memory.
+func TestMemoryLimitStopsAndBlocksItem(t *testing.T) {
+	f := newFixture(t)
+	f.worker.hold = true
+	ready(f, "bug", testOwner)
+	f.until(t, func() bool { return len(f.worker.req) == 1 })
+	id := f.worker.req[0].ID
+	f.worker.results[id] = result{
+		State: "failed", Provider: "openai-codex", Model: "gpt-6.2-sol", UsageKnown: true,
+		Input: 260, FreshInput: 60, CachedInput: 200, Output: 10, Exit: 137, StopReason: "out_of_memory",
+	}
+	f.worker.hold = false
+	f.until(t, f.blocked)
+	if f.f.prCreated != 0 || f.f.head() != "" {
+		t.Fatal("run stopped by the memory limit published code")
+	}
+	reason := f.record12().BlockedReason
+	if !strings.Contains(reason, "limite de memória") || !strings.Contains(reason, "menos paralelismo") {
+		t.Fatalf("block reason must name memory and the way forward, got %q", reason)
+	}
+	run := f.record12().Runs[len(f.record12().Runs)-1]
+	if run.State != "failed" || run.Error == nil || *run.Error != reasonMemory {
+		t.Fatalf("the failed run carries the memory reason: %+v", run)
+	}
+	what, next := notifyFailureText(board.Item{Repo: testRepo, Number: 12, Blocked: true, BlockedReason: &reason}, &run)
+	if what != "A execução ultrapassou o limite de memória do ambiente de trabalho." || !strings.Contains(next, "menos paralelismo") {
+		t.Fatalf("the alert must name memory: %q / %q", what, next)
 	}
 }
 

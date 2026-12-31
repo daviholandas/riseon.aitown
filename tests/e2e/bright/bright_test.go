@@ -201,12 +201,17 @@ test "$(cat /cache/workspace-marker)" = from-workspace`))
 read -r blocks size available < <(stat -f -c '%b %S %a' /cache)
 (( blocks * size > 1073741824 && available * size > 1073741824 ))`))
 
-	// Private: B's /cache is a different, empty task directory.
+	// Private: B's /cache is a different task directory, holding only what the broker made for it.
 	ls := b.sh("ls -A /cache")
 	mustOK(t, "B lists /cache", ls)
-	if strings.TrimSpace(ls.Stdout) != "" {
-		t.Fatalf("B sees A's cache content: %q", ls.Stdout)
+	if strings.TrimSpace(ls.Stdout) != "tmp" {
+		t.Fatalf("B's fresh cache must hold only the broker's temporary directory, got %q", ls.Stdout)
 	}
+	mustOK(t, "temporary files go to the disk cache", b.sh(`set -euo pipefail
+test "$TMPDIR" = /cache/tmp && test "$TMP" = /cache/tmp && test "$TEMP" = /cache/tmp
+test -d "$TMPDIR" && test "$(stat -c %T "$TMPDIR")" != tmpfs
+echo b > "$TMPDIR/from-b" && test -w /tmp && touch /tmp/usable && test -f /tmp/usable
+echo "$JAVA_TOOL_OPTIONS" | grep -q -- "-Djava.io.tmpdir=/cache/tmp"`))
 	mustFail(t, "B reads A's disk cache", b.sh("cat /workspaces/"+a.TaskID+"/.aitown-cache/nuget/marker"))
 	mustOK(t, "B writes its own disk cache", b.sh("mkdir -p /cache/nuget; echo b > /cache/nuget/marker"))
 	mustOK(t, "B cannot overwrite A's disk cache", a.sh(`test "$(cat /cache/nuget/marker)" = a`))
@@ -425,4 +430,120 @@ func TestExecEnvRejectsBrightSecrets(t *testing.T) {
 	if c, body, err := call(ctx, http.MethodPost, "/v1/sandboxes", raw); err != nil || c != http.StatusBadRequest {
 		t.Fatalf("create with OPENAI_API_KEY: HTTP %d err=%v body=%s, want 400", c, err, body)
 	}
+}
+
+// A process that uses more memory than the sandbox limit is killed by the memory cgroup, and the whole gVisor
+// sandbox dies with it (its sentry included). The broker must answer the cause instead of a bare 404, and the
+// replacement created for the same task must still see the workspace and /cache of the dead one.
+func TestOutOfMemorySandboxIsExplainedAndReplaced(t *testing.T) {
+	sb := newSandbox(t, "e2e-oom", 256)
+	mustOK(t, "write work, cache and temporary files", sb.sh(`set -euo pipefail
+echo work-file > work.txt
+mkdir -p /cache/keep && echo cache-file > /cache/keep/blob
+echo tmp-file > "$TMPDIR"/keep`))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	code, raw, err := call(ctx, http.MethodPost, "/v1/sandboxes/"+sb.ID+"/exec", execRequest{
+		// tail cannot know where /dev/zero ends, so it keeps everything it read in memory until the limit kills it.
+		Command: []string{"bash", "-c", "tail /dev/zero"}, TimeoutSeconds: 120,
+	})
+	if err != nil || code != http.StatusGone {
+		t.Fatalf("exec that exceeds the memory limit: HTTP %d err=%v body=%s, want 410", code, err, raw)
+	}
+	var gone struct {
+		Error    string `json:"error"`
+		Code     string `json:"code"`
+		MemoryMB int64  `json:"memory_mb"`
+	}
+	if json.Unmarshal(raw, &gone) != nil || gone.Code != "out_of_memory" || gone.MemoryMB != 256 ||
+		!strings.Contains(gone.Error, "ran out of memory") {
+		t.Fatalf("the answer must name the cause and the limit: %s", raw)
+	}
+	// The same answer for every later command on the dead sandbox, by ID and by name.
+	for _, ref := range []string{sb.ID, "aitown-sbx-" + sb.TaskID} {
+		if c, body, err := call(ctx, http.MethodPost, "/v1/sandboxes/"+ref+"/exec", execRequest{Command: []string{"true"}, TimeoutSeconds: 10}); err != nil || c != http.StatusGone ||
+			!strings.Contains(string(body), `"code":"out_of_memory"`) {
+			t.Fatalf("exec on the dead sandbox %s: HTTP %d err=%v body=%s, want 410 out_of_memory", ref, c, err, body)
+		}
+	}
+
+	// The run continues: a new sandbox for the same task. The name of the dead one must be free again.
+	code, raw, err = call(ctx, http.MethodPost, "/v1/sandboxes", createRequest{
+		TaskID: sb.TaskID, Image: cfg.image, MemoryMB: 256, CPUs: 0.5, TTLSeconds: 1800,
+	})
+	if err != nil || code != http.StatusCreated {
+		t.Fatalf("recreate after the kill: HTTP %d err=%v body=%s", code, err, raw)
+	}
+	var info sandboxInfo
+	if json.Unmarshal(raw, &info) != nil || info.ID == "" || info.ID == sb.ID || info.MemoryMB != 256 || info.ExpiresAt.IsZero() {
+		t.Fatalf("the replacement must be a new sandbox that reports its limit and deadline: %s", raw)
+	}
+	replacement := &sandbox{t: t, ID: info.ID, TaskID: sb.TaskID}
+	t.Cleanup(func() { replacement.delete() })
+	kept := replacement.sh(`set -euo pipefail
+cat work.txt
+cat /cache/keep/blob
+cat "$TMPDIR"/keep
+printf '%s' "$(ls -A /tmp | wc -l)"`)
+	mustOK(t, "the replacement reads the files of the dead sandbox", kept)
+	if !strings.Contains(kept.Stdout, "work-file") || !strings.Contains(kept.Stdout, "cache-file") || !strings.Contains(kept.Stdout, "tmp-file") {
+		t.Fatalf("workspace, /cache and its temporary directory must be intact: %q", kept.Stdout)
+	}
+	if strings.TrimSpace(strings.Split(strings.TrimSpace(kept.Stdout), "\n")[3]) != "0" {
+		t.Fatalf("the RAM-backed /tmp must be empty in the replacement: %q", kept.Stdout)
+	}
+	// The replaced sandbox keeps saying how it ended; one that never existed is still a 404.
+	if c, body, _ := call(ctx, http.MethodPost, "/v1/sandboxes/"+sb.ID+"/exec", execRequest{Command: []string{"true"}, TimeoutSeconds: 10}); c != http.StatusGone ||
+		!strings.Contains(string(body), `"code":"out_of_memory"`) {
+		t.Fatalf("exec on the replaced sandbox: HTTP %d %s", c, body)
+	}
+	if c, _, _ := call(ctx, http.MethodPost, "/v1/sandboxes/"+strings.Repeat("0", 64)+"/exec", execRequest{Command: []string{"true"}, TimeoutSeconds: 10}); c != http.StatusNotFound {
+		t.Fatalf("a sandbox that never existed: HTTP %d, want 404", c)
+	}
+
+	// A sandbox removed through the broker is "removed", not missing and not memory.
+	replacement.delete()
+	if c, body, _ := call(ctx, http.MethodPost, "/v1/sandboxes/"+replacement.ID+"/exec", execRequest{Command: []string{"true"}, TimeoutSeconds: 10}); c != http.StatusGone ||
+		!strings.Contains(string(body), `"code":"removed"`) {
+		t.Fatalf("exec after DELETE: HTTP %d %s, want 410 removed", c, body)
+	}
+}
+
+// Lead and Reviewer work read-only: the workspace stays read-only, and the per-run disk cache with its temporary
+// directory is writable and private, never shared with another run.
+func TestReadOnlySandboxKeepsWorkspaceReadOnlyAndCacheWritable(t *testing.T) {
+	ro := newSandboxWith(t, "e2e-ro", 256, true)
+	other := newSandboxWith(t, "e2e-ro2", 256, true)
+	mustFail(t, "write the read-only workspace", ro.sh("echo x > pwn.txt"))
+	mustFail(t, "write the read-only workspace (mkdir)", ro.sh("mkdir -p sub"))
+	mustOK(t, "write the disk cache", ro.sh(`set -euo pipefail
+test "$TMPDIR" = /cache/tmp && test -d "$TMPDIR"
+echo cached > /cache/keep && echo temporary > "$TMPDIR"/keep
+test -w /tmp && touch /tmp/usable`))
+	mounts := ro.sh("cat /proc/self/mountinfo")
+	mustOK(t, "mounts", mounts)
+	var workspace, cache string
+	for _, line := range strings.Split(mounts.Stdout, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) >= 6 && fields[4] == "/workspaces/"+ro.TaskID {
+			workspace = fields[5]
+		}
+		if len(fields) >= 6 && fields[4] == "/cache" {
+			cache = line
+		}
+	}
+	if !regexp.MustCompile(`(^|,)ro(,|$)`).MatchString(workspace) {
+		t.Fatalf("the read-only workspace must be mounted read-only: %q", mounts.Stdout)
+	}
+	if cache == "" || strings.Contains(cache, "tmpfs") {
+		t.Fatalf("/cache must be the per-run disk directory, not memory: %q", cache)
+	}
+	// Another read-only run starts with its own cache: only the broker's temporary directory.
+	ls := other.sh("ls -A /cache")
+	mustOK(t, "the other run lists its cache", ls)
+	if strings.TrimSpace(ls.Stdout) != "tmp" {
+		t.Fatalf("read-only runs must never share a cache: %q", ls.Stdout)
+	}
+	mustFail(t, "read the other run's cache", other.sh("cat /cache/keep"))
 }
