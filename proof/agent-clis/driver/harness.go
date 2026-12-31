@@ -31,8 +31,12 @@ type harness struct {
 
 	modelURL  string // base URL a CLI container uses for the model API
 	modelHost string // the host of that URL, for the proxy bypass
-	toolURL   string // MCP endpoint a CLI container uses
-	admin     string
+	// fakeProvider tells whether the CLI talks to the fake provider of the
+	// proof. A real run talks to the provider of the vendor, with the login
+	// of the owner.
+	fakeProvider bool
+	toolURL      string // MCP endpoint a CLI container uses
+	admin        string
 
 	rec   *recorder
 	tools *toolServer
@@ -59,6 +63,9 @@ func newHarness(ctx context.Context, prefix string) (*harness, error) {
 		rec:     &recorder{},
 		admin:   randomHex(16),
 		marker:  "CANARY-" + randomHex(16),
+		// The proof of the fake checks runs against the fake provider. The
+		// real mode turns it off.
+		fakeProvider: true,
 	}
 	d.cleanup(ctx)
 	for _, spec := range []struct {
@@ -207,10 +214,10 @@ func (h *harness) close(ctx context.Context) {
 
 // startCLI starts the container of one CLI on the internal network and writes
 // the fake login into its home.
-func (h *harness) startCLI(ctx context.Context, def cliDef, ownTools bool) (*container, error) {
+func (h *harness) startCLI(ctx context.Context, def cliDef, mode string) (*container, error) {
 	h.runIdx++
 	name := fmt.Sprintf("%s-%s-%d", h.prefix, def.Name, h.runIdx)
-	c, err := h.d.startContainer(ctx, name, imagePrefix+"-"+def.Image, h.cliNet, def.Env(h, ownTools))
+	c, err := h.d.startContainer(ctx, name, imagePrefix+"-"+def.Image, h.cliNet, def.Env(h, mode))
 	if err != nil {
 		return nil, err
 	}
@@ -221,7 +228,7 @@ func (h *harness) startCLI(ctx context.Context, def cliDef, ownTools bool) (*con
 			return nil, err
 		}
 	}
-	if err := def.Prepare(ctx, c, h, ownTools); err != nil {
+	if err := def.Prepare(ctx, c, h, mode); err != nil {
 		return nil, err
 	}
 	return c, nil

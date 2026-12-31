@@ -32,6 +32,8 @@ type acpAgent struct {
 	lastPrompt string
 	steering   bool
 	own        bool
+	allowOwn   bool
+	httpMCPOn  bool
 	usageIn    int
 	usageOut   int
 	calls      int
@@ -44,11 +46,34 @@ func newACPAgent(c *container, h *harness, name string, cmd []string) *acpAgent 
 	return &acpAgent{c: c, h: h, em: newEmitter(h.rec), name: name, cmd: cmd, done: make(chan struct{})}
 }
 
-// ownTools allows the tools of the CLI itself. The positive control of the
+// ownToolsEnabled tells whether the tools of the CLI itself are on.
+func (a *acpAgent) ownToolsEnabled() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.own
+}
+
+// httpMCP serves the MCP server of the sandbox over HTTP. agy takes no server
+// over stdio, so the server of the sandbox answers the same way for both.
+func (a *acpAgent) httpMCP(on bool) {
+	a.mu.Lock()
+	a.httpMCPOn = on
+	a.mu.Unlock()
+}
+
+// ownTools turns the tools of the CLI itself on. The positive control of the
 // canary needs them: with them on, the CLI can read its own login.
 func (a *acpAgent) ownTools(on bool) {
 	a.mu.Lock()
 	a.own = on
+	a.mu.Unlock()
+}
+
+// allowOwnTools decides whether the client answers a permission request of
+// the CLI itself with a yes. The check of the tools of the CLI needs a no.
+func (a *acpAgent) allowOwnTools(on bool) {
+	a.mu.Lock()
+	a.allowOwn = on
 	a.mu.Unlock()
 }
 
@@ -68,9 +93,16 @@ func (a *acpAgent) Start(ctx context.Context, prompt string) error {
 
 	initCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
+	// The client tells the agent what it can do. When the tools of the agent
+	// itself are on, the client has to answer the file requests of the agent:
+	// it always refuses them, but it must be able to.
+	fs := map[string]any{"readTextFile": false, "writeTextFile": false}
+	if a.ownToolsEnabled() {
+		fs = map[string]any{"readTextFile": true, "writeTextFile": true}
+	}
 	res, err := a.r.call(initCtx, "initialize", map[string]any{
 		"protocolVersion":    1,
-		"clientCapabilities": map[string]any{"fs": map[string]any{"readTextFile": false, "writeTextFile": false}, "terminal": false},
+		"clientCapabilities": map[string]any{"fs": fs, "terminal": false},
 	})
 	if err != nil {
 		return fmt.Errorf("initialize: %w", err)
@@ -100,7 +132,7 @@ func (a *acpAgent) Start(ctx context.Context, prompt string) error {
 		"args":    []string{},
 		"env":     []map[string]string{{"name": "TOOL_SERVER_URL", "value": a.h.toolURL}},
 	}
-	if a.name == "agy" {
+	if a.name == "agy" || a.httpMCPOn {
 		server = map[string]any{
 			"name": "sandbox",
 			"http": map[string]any{
@@ -198,7 +230,7 @@ func (a *acpAgent) answerPermission(req rpcRequest) {
 	target := params.ToolCall.Name + " " + params.ToolCall.Title + " " + string(params.ToolCall.RawInput)
 	allowed := strings.Contains(target, "sandbox_") || strings.Contains(target, "sandbox__")
 	a.mu.Lock()
-	own := a.own
+	own := a.allowOwn
 	a.mu.Unlock()
 	if own && !strings.HasPrefix(params.ToolCall.Name, "mcp__") && !strings.HasPrefix(params.ToolCall.Name, "sandbox_") {
 		// The positive control: the tools of the CLI itself are allowed.

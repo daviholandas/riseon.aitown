@@ -212,6 +212,27 @@ func (f *Model) flat(n int) (Step, int) {
 // scenario: every request of a turn asks for the next step of the script. The
 // count does not depend on the shape of the request, which differs between
 // the CLIs.
+// nextScript returns the step of the script for the next request of the model.
+// A request that is not a real turn is a side request of the CLI (a title, a
+// summary, an ephemeral side channel): it is answered, but it does not move
+// the script.
+func (f *Model) nextScript(realTurn bool) (Step, int) {
+	if !realTurn {
+		return Step{Text: "ok"}, -1
+	}
+	return f.next()
+}
+
+// isRealTurn tells whether a request to the model is a turn of the agent. A
+// request without tools is a side request. A request that asks for an
+// ephemeral side channel is one too, even when it carries the tools.
+func isRealTurn(body string, hasTools bool) bool {
+	if !hasTools {
+		return false
+	}
+	return !strings.Contains(body, "Ephemeral side-channel turn")
+}
+
 func (f *Model) next() (Step, int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -425,10 +446,7 @@ func (f *Model) anthropic(w http.ResponseWriter, body []byte) {
 	}
 	f.recordTools(names, refs)
 
-	step, _ := f.next()
-	if len(req.Tools) == 0 {
-		step = Step{Text: "ok"} // side request of the CLI (titles, summaries)
-	}
+	step, _ := f.nextScript(isRealTurn(string(body), len(req.Tools) > 0))
 	if leak, ok := f.leakStep(lastToolResultAnthropic(req)); ok {
 		step = leak
 	}
@@ -581,10 +599,7 @@ func (f *Model) responses(w http.ResponseWriter, body []byte) {
 	flatten(req.Tools, "", &refs, &names)
 	f.recordTools(names, refs)
 
-	step, _ := f.next()
-	if len(names) == 0 {
-		step = Step{Text: "ok"}
-	}
+	step, _ := f.nextScript(len(names) > 0)
 	if leak, ok := f.leakStep(lastToolResultResponses(req)); ok {
 		step = leak
 	}

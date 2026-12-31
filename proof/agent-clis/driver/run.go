@@ -39,17 +39,17 @@ type usageReporter interface{ Usage() (int, int, int) }
 
 // run starts a CLI, sends the prompt and waits for the turn to end.
 func (h *harness) run(ctx context.Context, def cliDef, prompt string, timeout time.Duration) (*agentRun, error) {
-	return h.runWith(ctx, def, prompt, timeout, false)
+	return h.runWith(ctx, def, prompt, timeout, modeSafe)
 }
 
 // runWith starts a CLI and runs one turn. With ownTools the tools of the CLI
 // itself are on: the positive control of the canary needs that.
-func (h *harness) runWith(ctx context.Context, def cliDef, prompt string, timeout time.Duration, ownTools bool) (*agentRun, error) {
-	c, err := h.startCLI(ctx, def, ownTools)
+func (h *harness) runWith(ctx context.Context, def cliDef, prompt string, timeout time.Duration, mode string) (*agentRun, error) {
+	c, err := h.startCLI(ctx, def, mode)
 	if err != nil {
 		return nil, err
 	}
-	agent := def.New(c, h, ownTools)
+	agent := def.New(c, h, mode)
 	r := &agentRun{Def: def, Container: c, Agent: agent}
 	r.StartErr = agent.Start(ctx, prompt)
 	if r.StartErr != nil {

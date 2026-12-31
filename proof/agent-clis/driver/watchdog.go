@@ -157,12 +157,12 @@ func watchdogCase(ctx context.Context, prefix string, def cliDef, name, want str
 		return err
 	}
 
-	c, err := h.startCLI(ctx, def, false)
+	c, err := h.startCLI(ctx, def, modeSafe)
 	if err != nil {
 		return err
 	}
 	defer h.stopContainer(ctx, c)
-	agent := def.New(c, h, false)
+	agent := def.New(c, h, modeSafe)
 	if err := agent.Start(ctx, promptText); err != nil {
 		return fmt.Errorf("start: %w", err)
 	}

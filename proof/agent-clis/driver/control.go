@@ -87,12 +87,12 @@ func controlOne(ctx context.Context, prefix string, def cliDef, name string) err
 		return err
 	}
 
-	c, err := h.startCLI(ctx, def, false)
+	c, err := h.startCLI(ctx, def, modeSafe)
 	if err != nil {
 		return err
 	}
 	defer h.stopContainer(ctx, c)
-	agent := def.New(c, h, false)
+	agent := def.New(c, h, modeSafe)
 	startErr := agent.Start(ctx, promptText)
 	if startErr != nil {
 		emitReport(report{

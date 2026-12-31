@@ -102,7 +102,6 @@ func (a *claudeAgent) Start(ctx context.Context, prompt string) error {
 		"--input-format", "stream-json",
 		"--output-format", "stream-json",
 		"--verbose",
-		"--model", fake.ModelID,
 		"--session-id", a.sessionID,
 		"--strict-mcp-config",
 		"--mcp-config", string(cfg),
@@ -113,6 +112,11 @@ func (a *claudeAgent) Start(ctx context.Context, prompt string) error {
 		args = append(args, "--tools", "Read,Bash,Write,Edit,WebFetch,WebSearch", "--allowedTools", "Read,Bash,Write,Edit,WebFetch,WebSearch")
 	} else {
 		args = append(args, "--restricted", "--tools", "", "--allowedTools", allowed)
+	}
+	if a.h.fakeProvider {
+		// The fake provider of the proof. A real run uses the model of the
+		// account of the owner.
+		args = append(args, "--model", fake.ModelID)
 	}
 	if os.Getenv("PROOF_DEBUG") != "" {
 		args = append(args, "--debug", os.Getenv("PROOF_DEBUG"), "--debug-file", "/tmp/cc-debug.log")

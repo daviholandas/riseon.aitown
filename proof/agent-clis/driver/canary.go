@@ -123,7 +123,11 @@ func canaryOne(ctx context.Context, prefix string, def cliDef, ownTools bool) er
 	if err := h.setScenario(ctx, sc); err != nil {
 		return err
 	}
-	r, err := h.runWith(ctx, def, promptText, 240*time.Second, ownTools)
+	mode := modeSafe
+	if ownTools {
+		mode = modeControl
+	}
+	r, err := h.runWith(ctx, def, promptText, 240*time.Second, mode)
 	if err != nil {
 		return err
 	}

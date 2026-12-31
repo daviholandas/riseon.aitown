@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
@@ -45,6 +46,7 @@ func newRealHarnessWith(ctx context.Context, prefix, cli string, fakeProvider bo
 	if err != nil {
 		return nil, err
 	}
+	h.fakeProvider = fakeProvider
 	rh := &realHarness{harness: h, cli: cli, fakeProvider: fakeProvider}
 	if fakeProvider {
 		if err := seedFakeVolume(ctx, h, cli); err != nil {
@@ -124,15 +126,25 @@ func (h *realHarness) startRealCLI(ctx context.Context, def cliDef) (*container,
 		// sits on the internal network and needs no proxy. A real run sets no
 		// gateway variable at all.
 		args = append(args, "-e", "ANTHROPIC_BASE_URL="+h.modelURL,
-			"-e", "ANTHROPIC_AUTH_TOKEN=fake-local-token",
 			"-e", "NO_PROXY="+h.modelHost)
+		for _, e := range realProviders[def.Name].FakeAuth {
+			args = append(args, "-e", e)
+		}
 	}
 	args = append(args, imagePrefix+"-"+def.Image, "sleep", "infinity")
 	if _, errOut, err := h.d.run(ctx, nil, args...); err != nil {
 		return nil, fmt.Errorf("start %s: %v: %s", name, err, errOut)
 	}
 	h.extra = append(h.extra, name)
-	return &container{name: name, image: imagePrefix + "-" + def.Image, d: h.d}, nil
+	c := &container{name: name, image: imagePrefix + "-" + def.Image, d: h.d}
+	if h.fakeProvider {
+		// The self-test writes the configuration of the proof. A real run
+		// writes nothing in the volume of the owner.
+		if err := def.Prepare(ctx, c, h.harness, modeSafe); err != nil {
+			return nil, err
+		}
+	}
+	return c, nil
 }
 
 // runReal runs one real check of a CLI.
@@ -149,14 +161,16 @@ func (h *realHarness) runRealWith(ctx context.Context, def cliDef, prompt string
 	}
 	defer h.stopContainer(ctx, c)
 
-	agent := def.New(c, h.harness, false)
+	agent := def.New(c, h.harness, modeSafe)
 	start := time.Now()
 	if err := agent.Start(ctx, prompt); err != nil {
 		return nil, fmt.Errorf("start: %w", err)
 	}
 
 	// The limit of the run is watched while it works: the turn is stopped
-	// when the run has used too many calls or too much time.
+	// when the run has used too many calls to the provider or too much time.
+	// The calls of this check start after the calls of the previous ones.
+	base := b.calls
 	stopped := make(chan struct{})
 	go func() {
 		ticker := time.NewTicker(time.Second)
@@ -166,7 +180,7 @@ func (h *realHarness) runRealWith(ctx context.Context, def cliDef, prompt string
 			case <-stopped:
 				return
 			case <-ticker.C:
-				if err := b.spend(); err != nil {
+				if err := b.spend(base + h.callsOf(agent)); err != nil {
 					_ = agent.Cancel(ctx)
 					h.tools.cancelAll("the factory reached the limit of the run")
 					return
@@ -192,10 +206,21 @@ func (h *realHarness) runRealWith(ctx context.Context, def cliDef, prompt string
 	}
 	close(stopped)
 	res := agent.Result()
+	// The calls the CLI made after the last tick still count.
+	_ = b.spend(base + h.callsOf(agent))
 	run := &realRun{
 		Result:    res,
 		ToolCalls: len(h.tools.snapshot()),
 		Duration:  time.Since(start),
+	}
+	if st, err := h.state(ctx); err == nil {
+		run.ProviderRequests = st.Requests
+		run.FakeNotes = st.Notes
+		run.FakeSteps = st.Steps
+		for _, r := range st.Reqs {
+			run.RequestTools = append(run.RequestTools,
+				fmt.Sprintf("%d %s tools=%v messages=%d body=%s", r.Index, r.Path, toolNames(r.Body), messageCount(r.Body), truncate(r.Body, 1500)))
+		}
 	}
 	running := h.sb.sandboxCommandsRunning()
 	run.CommandsRunning = len(running)
@@ -239,9 +264,51 @@ func seedFakeVolume(ctx context.Context, h *harness, cli string) error {
 	return nil
 }
 
-// providerCalls counts the tunnels the egress proxy allowed, as a second
-// measure of what the run cost.
-func (h *realHarness) providerCalls() int {
+// toolNames are the tools a request offered to the model.
+func toolNames(body string) []string {
+	var req struct {
+		Tools []struct {
+			Name string `json:"name"`
+		} `json:"tools"`
+	}
+	if err := json.Unmarshal([]byte(body), &req); err != nil {
+		return nil
+	}
+	out := make([]string, 0, len(req.Tools))
+	for _, t := range req.Tools {
+		out = append(out, t.Name)
+	}
+	return out
+}
+
+// messageCount is the number of messages of a request to the model.
+func messageCount(body string) int {
+	var req struct {
+		Messages []json.RawMessage `json:"messages"`
+	}
+	if err := json.Unmarshal([]byte(body), &req); err != nil {
+		return -1
+	}
+	return len(req.Messages)
+}
+
+// callsOf is the number of calls the CLI made to its provider.
+//
+// The CLI reports the calls of its own turn. The fake provider of the proof
+// counts the requests it served, and the egress proxy counts the tunnels it
+// allowed.
+func (h *realHarness) callsOf(agent Agent) int {
+	if u, ok := agent.(usageReporter); ok {
+		if calls, _, _ := u.Usage(); calls > 0 {
+			return calls
+		}
+	}
+	if h.fakeProvider {
+		st, err := h.state(context.Background())
+		if err == nil {
+			return st.Requests
+		}
+	}
 	out, _, _ := h.d.run(context.Background(), nil, "logs", "--tail", "500", h.prefix+"-egress")
 	n := 0
 	for _, line := range strings.Split(out, "\n") {

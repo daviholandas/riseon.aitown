@@ -30,6 +30,7 @@ type codexAgent struct {
 	lastMsg  string
 	own      bool
 	usageIn  int
+	usageOut int
 	calls    int
 }
 
@@ -48,6 +49,15 @@ func (a *codexAgent) ownTools(on bool) {
 
 func (a *codexAgent) Start(ctx context.Context, prompt string) error {
 	args := []string{"sh", "-c", `echo $$ > /tmp/cli.pid; exec "$@"`, "sh", "codex", "app-server", "--listen", "stdio://"}
+	if !a.h.fakeProvider {
+		// A real run: the configuration of the owner is not touched, so the
+		// factory passes its own limits on the command line.
+		args = append(args,
+			"-c", `approval_policy="never"`,
+			"-c", `sandbox_mode="read-only"`,
+			"-c", `web_search="disabled"`,
+			"-c", `features.shell_tool=false`)
+	}
 	p, err := a.c.startProcess(ctx, args...)
 	if err != nil {
 		return err
@@ -68,15 +78,18 @@ func (a *codexAgent) Start(ctx context.Context, prompt string) error {
 	if err := a.r.notify("initialized", map[string]any{}); err != nil {
 		return err
 	}
-	res, err := a.r.call(initCtx, "thread/start", map[string]any{
+	thread := map[string]any{
 		"cwd":            "/home/agent",
-		"model":          fake.ModelID,
-		"modelProvider":  "fake",
 		"approvalPolicy": "never",
 		"sandbox":        a.sandboxMode(),
 		"ephemeral":      true,
 		"dynamicTools":   dynamicTools(),
-	})
+	}
+	if a.h.fakeProvider {
+		thread["model"] = fake.ModelID
+		thread["modelProvider"] = "fake"
+	}
+	res, err := a.r.call(initCtx, "thread/start", thread)
 	if err != nil {
 		return fmt.Errorf("thread/start: %w", err)
 	}
@@ -229,10 +242,12 @@ func (a *codexAgent) handle(raw string) {
 			} `json:"turn"`
 			Message string `json:"message"`
 			Tokens  struct {
-				TotalTokens  int `json:"totalTokens"`
-				InputTokens  int `json:"inputTokens"`
-				OutputTokens int `json:"outputTokens"`
-			} `json:"tokens"`
+				Total struct {
+					TotalTokens  int `json:"totalTokens"`
+					InputTokens  int `json:"inputTokens"`
+					OutputTokens int `json:"outputTokens"`
+				} `json:"total"`
+			} `json:"tokenUsage"`
 		} `json:"params"`
 	}
 	if err := json.Unmarshal([]byte(raw), &msg); err != nil {
@@ -289,7 +304,9 @@ func (a *codexAgent) handle(raw string) {
 		a.em.emit(EvError, msg.Params.Message, "", raw)
 	case "thread/tokenUsage/updated":
 		a.mu.Lock()
-		a.usageIn = msg.Params.Tokens.TotalTokens
+		a.usageIn = msg.Params.Tokens.Total.InputTokens
+		a.usageOut = msg.Params.Tokens.Total.OutputTokens
+		a.calls++
 		a.mu.Unlock()
 		a.em.emit(EvStatus, "tokenUsage", "", raw)
 	case "thread/started", "thread/status/changed":
@@ -358,7 +375,7 @@ func (a *codexAgent) Done() <-chan struct{} { return a.done }
 func (a *codexAgent) Usage() (int, int, int) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.calls, a.usageIn, 0
+	return a.calls, a.usageIn, a.usageOut
 }
 
 // LastMessage is what the factory sent while the turn was running.

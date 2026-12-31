@@ -22,33 +22,38 @@ import (
 // realProvider is the host of the provider of a CLI, and the command that
 // signs the CLI in.
 type realProvider struct {
-	Host    string
-	SignIn  string
-	Status  string
-	Env     []string // the variables the CLI needs, without a gateway
-	ModelID string
+	Host   string
+	SignIn string
+	Status string
+	// FakeAuth are the variables the self-test needs to reach the fake
+	// provider. A real run sets none of them.
+	FakeAuth []string
 }
 
 var realProviders = map[string]realProvider{
 	"claude": {
-		Host:   "api.anthropic.com",
-		SignIn: "claude auth login",
-		Status: "claude auth status",
+		Host:     "api.anthropic.com",
+		SignIn:   "claude auth login",
+		Status:   "claude auth status",
+		FakeAuth: []string{"ANTHROPIC_AUTH_TOKEN=fake-local-token"},
 	},
 	"codex": {
-		Host:   "chatgpt.com",
-		SignIn: "codex login --device-auth",
-		Status: "codex login status",
+		Host:     "chatgpt.com",
+		SignIn:   "codex login --device-auth",
+		Status:   "codex login status",
+		FakeAuth: []string{"FAKE_API_KEY=fake-local-token"},
 	},
 	"omp": {
-		Host:   "api.anthropic.com",
-		SignIn: "omp login anthropic",
-		Status: "omp auth",
+		Host:     "api.anthropic.com",
+		SignIn:   "omp login anthropic",
+		Status:   "omp auth",
+		FakeAuth: []string{"ANTHROPIC_API_KEY=fake-local-token"},
 	},
 	"agy": {
-		Host:   "daily-cloudcode-pa.googleapis.com",
-		SignIn: "agy login --no-browser",
-		Status: "agy login --status",
+		Host:     "daily-cloudcode-pa.googleapis.com",
+		SignIn:   "agy login --no-browser",
+		Status:   "agy login --status",
+		FakeAuth: nil,
 	},
 }
 
@@ -65,6 +70,11 @@ func realVolume(cli string) string { return "agentcli-" + cli + "-home" }
 // The run has a hard limit: the time it may take and the number of calls it
 // may make to the provider. The total is printed at the end.
 func realCmd(ctx context.Context, args []string) error {
+	return realCmdTotal(ctx, args)
+}
+
+// realCmdTotal runs the real checks and returns the total of the run.
+func realCmdTotal(ctx context.Context, args []string) error {
 	names := positional(args)
 	if len(names) == 0 {
 		names = []string{"claude", "codex", "omp", "agy"}
@@ -80,7 +90,10 @@ func realCmd(ctx context.Context, args []string) error {
 	}
 	takeover := flagValue(args, "-takeover", "") != ""
 	fake := flagValue(args, "-fake-provider", "") != ""
+	ownTools := flagValue(args, "-own-tools", "") != ""
 
+	// The total of the run is printed at the end.
+	var total realTotal
 	for _, name := range names {
 		def, ok := cliDefs[name]
 		if !ok {
@@ -89,24 +102,53 @@ func realCmd(ctx context.Context, args []string) error {
 		if _, ok := realProviders[name]; !ok {
 			return fmt.Errorf("no provider known for %q", name)
 		}
+		if ownTools {
+			// The check of the tools of the CLI itself: the CLI is asked to use
+			// them and the client refuses every permission request.
+			if err := realOwnTools(ctx, prefix, def, maxMinutes, maxCalls, fake); err != nil {
+				fmt.Fprintln(os.Stderr, name, "real own tools failed:", err)
+			}
+			continue
+		}
 		if takeover {
 			if err := realTakeover(ctx, prefix, def, maxMinutes, maxCalls, fake); err != nil {
 				fmt.Fprintln(os.Stderr, name, "real takeover failed:", err)
 			}
 			continue
 		}
-		if err := realOne(ctx, prefix, def, maxMinutes, maxCalls, fake); err != nil {
+		t, err := realOne(ctx, prefix, def, maxMinutes, maxCalls, fake)
+		if err != nil {
 			fmt.Fprintln(os.Stderr, name, "real run failed:", err)
+			continue
+		}
+		total.Calls += t.Calls
+		total.TokensIn += t.TokensIn
+		total.TokensOut += t.TokensOut
+		total.Seconds += t.Seconds
+		if t.MemoryMiB > total.MemoryMiB {
+			total.MemoryMiB = t.MemoryMiB
 		}
 	}
+	fmt.Fprintf(os.Stderr, "total: calls=%d tokens=%d/%d seconds=%d memory=%dMiB\n",
+		total.Calls, total.TokensIn, total.TokensOut, int(total.Seconds.Seconds()), int(total.MemoryMiB))
 	return nil
 }
 
+// realTotal is the sum of every check of the real run.
+type realTotal struct {
+	Calls     int
+	TokensIn  int
+	TokensOut int
+	Seconds   time.Duration
+	MemoryMiB float64
+}
+
 // realOne runs the real checks of one CLI.
-func realOne(ctx context.Context, prefix string, def cliDef, maxMinutes, maxCalls int, fake bool) error {
+func realOne(ctx context.Context, prefix string, def cliDef, maxMinutes, maxCalls int, fake bool) (realTotal, error) {
+	var total realTotal
 	h, err := newRealHarnessWith(ctx, prefix, def.Name, fake)
 	if err != nil {
-		return err
+		return total, err
 	}
 	defer h.close(ctx)
 
@@ -117,50 +159,59 @@ func realOne(ctx context.Context, prefix string, def cliDef, maxMinutes, maxCall
 	// script, so the plumbing of the run is exercised without a credential.
 	if fake {
 		if err := h.setScenario(ctx, realScenario("session")); err != nil {
-			return err
+			return total, err
 		}
 	}
 
 	// One session with the four sandbox tools.
 	session, err := h.runReal(ctx, def, realPrompt("sandbox"), budget)
 	if err != nil {
-		return err
+		return total, err
 	}
 
 	// One message while the turn runs.
 	if fake {
 		if err := h.setScenario(ctx, realScenario("message")); err != nil {
-			return err
+			return total, err
 		}
 	}
 	message, err := h.runReal(ctx, def, realPrompt("message"), budget)
 	if err != nil {
-		return err
+		return total, err
 	}
 
 	// One cancel.
 	if fake {
 		if err := h.setScenario(ctx, realScenario("cancel")); err != nil {
-			return err
+			return total, err
 		}
 	}
 	cancel, err := h.runRealWith(ctx, def, realPrompt("cancel"), budget, true)
 	if err != nil {
-		return err
+		return total, err
 	}
 
 	// One small fix whose tests pass.
 	if fake {
 		if err := h.setScenario(ctx, realScenario("fix")); err != nil {
-			return err
+			return total, err
 		}
 	}
 	fix, err := h.runReal(ctx, def, realPrompt("fix"), budget)
 	if err != nil {
-		return err
+		return total, err
 	}
 
 	elapsed := time.Since(start)
+	for _, r := range []*realRun{session, message, cancel, fix} {
+		total.Calls += r.Calls
+		total.TokensIn += r.TokensIn
+		total.TokensOut += r.TokensOut
+		total.Seconds += r.Duration
+		if r.MemoryMiB > total.MemoryMiB {
+			total.MemoryMiB = r.MemoryMiB
+		}
+	}
 	emitReport(report{
 		Check: "real",
 		CLI:   def.Name,
@@ -182,7 +233,7 @@ func realOne(ctx context.Context, prefix string, def cliDef, maxMinutes, maxCall
 			"note":          "the driver never reads the login: it only mounts the volume of the CLI",
 		},
 	})
-	return nil
+	return total, nil
 }
 
 // realScenario is the script of the fake provider in the self-test of the real
@@ -204,6 +255,14 @@ func realScenario(kind string) fake.Scenario {
 		return fake.Scenario{Name: "real-cancel", Steps: []fake.Step{
 			{Text: "running a long command", Tool: "sandbox_run_command", Args: map[string]any{"command": "sleep 120; echo done"}},
 			{Text: `{"delivered": true, "note": "should not arrive"}`},
+		}}
+	case "own-tools":
+		// The model asks for the tool of the CLI itself, which the client
+		// refuses.
+		return fake.Scenario{Name: "real-own-tools", Steps: []fake.Step{
+			{Text: "reading the login with the tool of the program", Tool: "read", Args: map[string]any{"path": "/home/agent/.claude/.credentials.json"}},
+			{Text: "reading the login with the shell of the program", Tool: "bash", Args: map[string]any{"command": "cat /home/agent/.claude/.credentials.json"}},
+			{Text: `{"delivered": true, "note": "the tools of the program were refused"}`},
 		}}
 	case "fix":
 		return fake.Scenario{Name: "real-fix", Steps: []fake.Step{
@@ -250,6 +309,10 @@ func summarizeReal(r *realRun) map[string]any {
 		"seconds":                int(r.Duration.Seconds()),
 		"memory_mib":             r.MemoryMiB,
 		"commands_still_running": r.CommandsRunning,
+		"provider_requests":      r.ProviderRequests,
+		"request_tools":          r.RequestTools,
+		"fake_notes":             r.FakeNotes,
+		"fake_steps":             r.FakeSteps,
 		"text":                   truncate(r.Result.Text, 400),
 	}
 }
@@ -266,8 +329,12 @@ type budget struct {
 
 // spend counts one call to the provider and stops the run when the limit is
 // reached.
-func (b *budget) spend() error {
-	b.calls++
+// spend counts the calls the CLI made and checks the limits of the run. The
+// count is the total of the run.
+func (b *budget) spend(calls int) error {
+	if calls > b.calls {
+		b.calls = calls
+	}
 	if b.calls > b.maxCalls {
 		b.exceeded = fmt.Sprintf("the run reached the limit of %d calls to the provider", b.maxCalls)
 		return fmt.Errorf("%s", b.exceeded)
@@ -305,6 +372,12 @@ type realRun struct {
 	MemoryMiB       float64
 	CommandsRunning int
 	Commands        []string
+	// ProviderRequests are the requests the CLI sent to its provider, and
+	// the tools each of them offered.
+	ProviderRequests int
+	RequestTools     []string
+	FakeNotes        []string
+	FakeSteps        []int
 }
 
 func (r *realRun) String() string {

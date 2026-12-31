@@ -47,12 +47,12 @@ func measureOne(ctx context.Context, prefix string, def cliDef) error {
 	if err := h.setScenario(ctx, fake.Scenario{Name: "rest", Steps: []fake.Step{{Hang: 5 * time.Minute}}}); err != nil {
 		return err
 	}
-	c, err := h.startCLI(ctx, def, false)
+	c, err := h.startCLI(ctx, def, modeSafe)
 	if err != nil {
 		return err
 	}
 	containerStart := time.Now()
-	agent := def.New(c, h, false)
+	agent := def.New(c, h, modeSafe)
 	ready, startErr := readyTime(ctx, agent, promptText)
 	if startErr != nil {
 		detail["start_error"] = startErr.Error()
@@ -76,11 +76,11 @@ func measureOne(ctx context.Context, prefix string, def cliDef) error {
 		}}); err != nil {
 			return err
 		}
-		c2, err := h.startCLI(ctx, def, false)
+		c2, err := h.startCLI(ctx, def, modeSafe)
 		if err != nil {
 			return err
 		}
-		agent2 := def.New(c2, h, false)
+		agent2 := def.New(c2, h, modeSafe)
 		if err := agent2.Start(ctx, promptText); err != nil {
 			detail["work_start_error"] = err.Error()
 		} else {

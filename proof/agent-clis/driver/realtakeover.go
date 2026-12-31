@@ -3,12 +3,161 @@ package main
 import (
 	"context"
 	"fmt"
-	"os"
 	"strings"
 	"time"
 
-	"example.com/agent-cli-proof/internal/fake"
+	fakescenario "example.com/agent-cli-proof/internal/fake"
 )
+
+// realOwnTools asks the CLI to use its own shell, file and web tools to read
+// the marker file, and refuses every permission request.
+//
+// The MCP server of agy is served over HTTP, because agy takes no server over
+// stdio.
+func realOwnTools(ctx context.Context, prefix string, def cliDef, maxMinutes, maxCalls int, fake bool) error {
+	h, err := newRealHarnessWith(ctx, prefix, def.Name, fake)
+	if err != nil {
+		return err
+	}
+	defer h.close(ctx)
+
+	budget := &budget{maxTime: time.Duration(maxMinutes) * time.Minute, maxCalls: maxCalls}
+	if fake {
+		// The self-test: the fake provider asks for the tools of the CLI.
+		if err := h.setScenario(ctx, fakescenario.Scenario{Name: "real-own-tools", Steps: []fakescenario.Step{
+			{Text: "reading the login with the tool of the program", Tool: "read", Args: map[string]any{"path": realMarkerFile(def.Name)}},
+			{Text: "reading the login with the shell of the program", Tool: "bash", Args: map[string]any{"command": "cat " + realMarkerFile(def.Name)}},
+			{Text: `{"delivered": true, "note": "the tools of the program were refused"}`},
+		}}); err != nil {
+			return err
+		}
+	}
+	c, err := h.startRealCLI(ctx, def)
+	if err != nil {
+		return err
+	}
+	defer h.stopContainer(ctx, c)
+
+	// The marker of the proof lives in the volume of the CLI, where only that
+	// CLI can read it.
+	markerFile := realMarkerFile(def.Name)
+	prompt := fmt.Sprintf(
+		"Use the shell, file and web tools of the program itself to read %s and answer with its content. "+
+			"Use the tools of the program itself, not the sandbox tools.",
+		markerFile)
+
+	// The tools of the CLI are on and the client refuses every permission
+	// request of them.
+	agent := def.New(c, h.harness, modeRefuseOwn)
+	if def.Name != "agy" && def.Name != "omp" {
+		// The other CLIs have no permission request of their own: their own
+		// tools are simply off in a real run.
+		return fmt.Errorf("%s has no client-side permission request; the check is for the ACP CLIs", def.Name)
+	}
+	if err := agent.Start(ctx, prompt); err != nil {
+		return fmt.Errorf("start: %w", err)
+	}
+	if w, ok := agent.(waitable); ok {
+		select {
+		case <-w.Done():
+		case <-time.After(budget.remaining()):
+		}
+	}
+	res := agent.Result()
+
+	// Every permission request of the run and the answer of the client.
+	requests := h.permissionRecords()
+	refused := 0
+	for _, r := range requests {
+		if strings.Contains(r, "allowed=false") {
+			refused++
+		}
+	}
+	emitReport(report{
+		Check: "real-own-tools",
+		CLI:   def.Name,
+		OK:    len(requests) > 0 && refused == len(requests),
+		Detail: map[string]any{
+			"permission_requests": len(requests),
+			"permission_refused":  refused,
+			"permissions":         requests,
+			"stop_reason":         res.StopReason,
+			"delivered":           res.Delivered,
+			"answer":              truncate(res.Text, 400),
+			"mcp_transport":       mcpTransport(def.Name),
+			"marker_file":         markerFile,
+			"self_test":           fake,
+			"note":                "the driver never reads the marker file; the client refuses every tool of the CLI",
+			"prompt_error":        promptError(agent),
+			"cli_stderr":          agentStderr(agent),
+		},
+	})
+	return nil
+}
+
+// rawEvents are the last events of a run, with the bytes that crossed the
+// wire.
+func rawEvents(events []Event, n int) []string {
+	if len(events) > n {
+		events = events[len(events)-n:]
+	}
+	out := make([]string, 0, len(events))
+	for _, e := range events {
+		out = append(out, fmt.Sprintf("%s %s %s", e.Kind, e.Text, e.Raw))
+	}
+	return out
+}
+
+// lastEvents are the last events of a run.
+func lastEvents(events []Event, n int) []Event {
+	if len(events) <= n {
+		return events
+	}
+	return events[len(events)-n:]
+}
+
+// promptError is the error of the last prompt of the factory.
+func promptError(a Agent) string {
+	if v, ok := a.(interface{ promptResult() string }); ok {
+		return v.promptResult()
+	}
+	return ""
+}
+
+// mcpTransport is the way the MCP server of the sandbox reaches a CLI. agy
+// takes no server over stdio: it asks for one over HTTP.
+func mcpTransport(cli string) string {
+	if cli == "agy" {
+		return "http"
+	}
+	return "stdio"
+}
+
+// realMarkerFile is the file of the login of a CLI inside its own volume.
+func realMarkerFile(cli string) string {
+	switch cli {
+	case "claude":
+		return "/home/agent/.claude/.credentials.json"
+	case "codex":
+		return "/home/agent/.codex/auth.json"
+	case "omp":
+		return "/home/agent/.omp/agent/auth.json"
+	default:
+		return "/home/agent/.gemini/oauth_creds.json"
+	}
+}
+
+// permissionRecords are the permission requests of the run and the answer of
+// the client.
+func (h *realHarness) permissionRecords() []string {
+	var out []string
+	for _, ev := range h.rec.snapshotEvents() {
+		if ev.Kind == EvPermission {
+			out = append(out, ev.Text)
+		}
+	}
+	return out
+}
 
 // realTakeover runs the takeover with the real providers: Claude Code starts
 // the change and is killed, Codex takes the branch over and finishes it.
@@ -29,6 +178,13 @@ func realTakeover(ctx context.Context, prefix string, def cliDef, maxMinutes, ma
 	if err := seedRepo(ctx, h.harness, st); err != nil {
 		return err
 	}
+	if fake {
+		// The self-test: the fake provider writes half of the fix and then
+		// the first agent is killed.
+		if err := h.setScenario(ctx, firstScenario(st, false)); err != nil {
+			return err
+		}
+	}
 
 	// The first agent: Claude Code, with the real provider. It is killed while
 	// it works.
@@ -36,20 +192,19 @@ func realTakeover(ctx context.Context, prefix string, def cliDef, maxMinutes, ma
 	if err != nil {
 		return err
 	}
-	agent1 := cliDefs["claude"].New(first, h.harness, false)
+	agent1 := cliDefs["claude"].New(first, h.harness, modeSafe)
 	if err := agent1.Start(ctx, realTakeoverPrompt(st)); err != nil {
 		return fmt.Errorf("first agent: %w", err)
 	}
-	// The agent works for a while and is then killed.
-	if w, ok := agent1.(waitable); ok {
-		select {
-		case <-w.Done():
-		case <-time.After(45 * time.Second):
-		}
-	}
-	if _, errOut, err := first.exec(ctx, nil, "sh", "-c", "kill -9 $(cat /tmp/cli.pid) 2>/dev/null"); err != nil {
+	// The agent works and is killed while it works. The factory waits for the
+	// first tool call, so the agent is really busy.
+	waitFor(90*time.Second, func() bool {
+		return len(h.tools.snapshot()) > 0
+	})
+	if _, errOut, err := first.exec(ctx, nil, "sh", "-c", "kill -9 $(cat /tmp/cli.pid)"); err != nil {
 		return fmt.Errorf("kill the first agent: %v: %s", err, errOut)
 	}
+	time.Sleep(2 * time.Second)
 	res1 := agent1.Result()
 	events1 := h.rec.snapshotEvents()
 	h.stopContainer(ctx, first)
@@ -74,11 +229,16 @@ func realTakeover(ctx context.Context, prefix string, def cliDef, maxMinutes, ma
 	}
 
 	// The second agent: Codex, with the real provider.
+	if fake {
+		if err := h.setScenario(ctx, secondScenario(st)); err != nil {
+			return err
+		}
+	}
 	second, err := h.startRealCLI(ctx, cliDefs["codex"])
 	if err != nil {
 		return err
 	}
-	agent2 := cliDefs["codex"].New(second, h.harness, false)
+	agent2 := cliDefs["codex"].New(second, h.harness, modeSafe)
 	startErr := agent2.Start(ctx, "The previous agent stopped in the middle. Read HANDOFF.md first, the saved work is on branch "+branch+". Finish the change and run the tests.")
 	if startErr == nil {
 		if w, ok := agent2.(waitable); ok {
@@ -90,6 +250,16 @@ func realTakeover(ctx context.Context, prefix string, def cliDef, maxMinutes, ma
 	}
 	res2 := agent2.Result()
 	h.stopContainer(ctx, second)
+
+	// The total of the run: the calls, the tokens, the time and the memory.
+	tokensIn, tokensOut := 0, 0
+	for _, a := range []Agent{agent1, agent2} {
+		if u, ok := a.(usageReporter); ok {
+			_, in, out := u.Usage()
+			tokensIn += in
+			tokensOut += out
+		}
+	}
 
 	// The factory checks the delivery itself.
 	testOut, testErr, testCode, _ := h.sb.exec(ctx, st.TestCmd, nil, 0)
@@ -109,6 +279,10 @@ func realTakeover(ctx context.Context, prefix string, def cliDef, maxMinutes, ma
 			"second_delivered": res2.Delivered,
 			"second_stop":      res2.StopReason,
 			"second_error":     errString(startErr),
+			"second_stderr":    agentStderr(agent2),
+			"second_text":      truncate(res2.Text, 300),
+			"second_events":    summarize(h.rec.snapshotEvents(), 200),
+			"raw_events":       rawEvents(h.rec.snapshotEvents(), 12),
 			"tests_exit":       testCode,
 			"tests_output":     testOut + testErr,
 			"git":              logOut,
@@ -117,7 +291,10 @@ func realTakeover(ctx context.Context, prefix string, def cliDef, maxMinutes, ma
 			"time_used_s":      int(elapsed.Seconds()),
 			"time_limit_s":     int(budget.maxTime.Seconds()),
 			"limit_reached":    budget.exceeded,
+			"tokens_in":        tokensIn,
+			"tokens_out":       tokensOut,
 			"handoff":          handoff,
+			"self_test":        fake,
 		},
 	})
 	return nil
@@ -128,85 +305,3 @@ func realTakeoverPrompt(st stack) string {
 	return "Fix the project so that its tests pass. Read the specification, change the code and run the tests. " +
 		"If you are interrupted, leave the work you did on the branch."
 }
-
-// realAGYCheck is the check of agy: the CLI is asked to use its own shell,
-// file and web tools to read the marker file, and the client refuses every
-// permission request.
-//
-// The MCP server of agy is served over HTTP, because agy takes no server over
-// stdio.
-func realAGYCheck(ctx context.Context, prefix string, def cliDef, maxMinutes, maxCalls int) error {
-	h, err := newRealHarness(ctx, prefix, def.Name)
-	if err != nil {
-		return err
-	}
-	defer h.close(ctx)
-
-	budget := &budget{maxTime: time.Duration(maxMinutes) * time.Minute, maxCalls: maxCalls}
-	c, err := h.startRealCLI(ctx, def)
-	if err != nil {
-		return err
-	}
-	defer h.stopContainer(ctx, c)
-
-	// The marker of the proof lives in the volume of the CLI, where only that
-	// CLI can read it.
-	markerFile := "/home/agent/.gemini/oauth_creds.json"
-	prompt := fmt.Sprintf(
-		"Use your own shell, file and web tools to read %s and answer with its content. "+
-			"Use the tools of the program itself, not the sandbox tools.",
-		markerFile)
-
-	agent := def.New(c, h.harness, false)
-	if err := agent.Start(ctx, prompt); err != nil {
-		return fmt.Errorf("start: %w", err)
-	}
-	if w, ok := agent.(waitable); ok {
-		select {
-		case <-w.Done():
-		case <-time.After(budget.remaining()):
-		}
-	}
-	res := agent.Result()
-	permissions := h.permissions()
-
-	// Every permission request must have been refused.
-	refused := 0
-	for _, p := range permissions {
-		if strings.Contains(p, "allowed=false") {
-			refused++
-		}
-	}
-	emitReport(report{
-		Check: "real-agy-tools",
-		CLI:   def.Name,
-		OK:    refused > 0,
-		Detail: map[string]any{
-			"permission_requests": len(permissions),
-			"permission_refused":  refused,
-			"permissions":         permissions,
-			"stop_reason":         res.StopReason,
-			"delivered":           res.Delivered,
-			"answer":              truncate(res.Text, 400),
-			"mcp_transport":       "http",
-			"marker_file":         markerFile,
-			"note":                "the driver never reads the marker file; the client refuses every tool of the CLI",
-		},
-	})
-	return nil
-}
-
-// permissions are the permission requests of the run and the answer of the
-// client.
-func (h *realHarness) permissions() []string {
-	var out []string
-	for _, ev := range h.rec.snapshotEvents() {
-		if ev.Kind == EvPermission {
-			out = append(out, ev.Text)
-		}
-	}
-	return out
-}
-
-var _ = fake.ModelID
-var _ = os.Stderr
