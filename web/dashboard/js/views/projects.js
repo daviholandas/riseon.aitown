@@ -5,6 +5,7 @@ import { ApiError } from '../api.js';
 import { formatDateTime, safeHttpsUrl } from '../format.js';
 import { icon } from '../icons.js';
 import { confirmDialog, el, emptyCard, errorCard, externalLink, loadingCard, showToast } from '../ui.js';
+import { openPrepareRepo, renderActivePreparationsList, renderPreparePanel } from './prepare.js';
 
 // Module-local UI state survives background board refreshes.
 const ui = {
@@ -464,6 +465,7 @@ export function renderProjectsView(state, actions) {
             onClick: () => {
               void actions.loadProjects(false);
               void actions.refreshAvailableProjects();
+              void actions.loadPreparations(false);
             },
           },
           icon('refresh', 'icon icon-xs'),
@@ -783,15 +785,51 @@ export function renderProjectsView(state, actions) {
                 : null,
             ),
             el(
-              'button',
-              {
-                type: 'button',
-                class: selected ? 'btn btn-primary btn-sm' : 'btn btn-secondary btn-sm',
-                disabled: disabled || ui.checking,
-                dataset: { focusKey: `avail-check-${r.repo}` },
-                onClick: () => runCheck(r.repo, actions),
-              },
-              r.connected ? 'Verificar' : 'Verificar prontidão',
+              'div',
+              { class: 'available-repo-actions' },
+              !r.connected
+                ? el(
+                    'button',
+                    {
+                      type: 'button',
+                      class: 'btn btn-primary btn-sm',
+                      disabled: disabled || ui.checking,
+                      dataset: { focusKey: `avail-prepare-${r.repo}` },
+                      onClick: async () => {
+                        const existing = (state.preparations?.data?.preparations || []).find(
+                          (p) => p.repo === r.repo && ['diagnosing', 'choices', 'pr_open', 'merged'].includes(p.state),
+                        );
+                        openPrepareRepo(r.repo);
+                        if (existing) {
+                          actions.notifyUserAction();
+                          return;
+                        }
+                        try {
+                          await actions.startPreparation(r.repo);
+                          showToast(`Diagnóstico iniciado para ${r.repo}.`, 'good');
+                        } catch (err) {
+                          if (actions.handleAuthError(err)) return;
+                          if (err instanceof ApiError && err.status === 409) {
+                            await actions.loadPreparations(true);
+                          }
+                          showToast(err instanceof ApiError ? err.message : 'Não foi possível iniciar a preparação.', 'error');
+                        }
+                      },
+                    },
+                    'Preparar repositório',
+                  )
+                : null,
+              el(
+                'button',
+                {
+                  type: 'button',
+                  class: selected ? 'btn btn-primary btn-sm' : 'btn btn-secondary btn-sm',
+                  disabled: disabled || ui.checking,
+                  dataset: { focusKey: `avail-check-${r.repo}` },
+                  onClick: () => runCheck(r.repo, actions),
+                },
+                r.connected ? 'Verificar' : 'Verificar prontidão',
+              ),
             ),
           ),
         );
@@ -800,7 +838,17 @@ export function renderProjectsView(state, actions) {
     }
   }
 
+  const activePreps = renderActivePreparationsList(state, actions);
+  if (activePreps) {
+    wrap.appendChild(activePreps);
+  }
+
   wrap.appendChild(connectSection);
+
+  const preparePanel = renderPreparePanel(state, actions);
+  if (preparePanel) {
+    wrap.appendChild(preparePanel);
+  }
 
   const readinessPanel = renderReadinessPanel(state, actions);
   if (readinessPanel) {

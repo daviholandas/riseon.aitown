@@ -74,6 +74,13 @@ function encodeRepoPath(repo) {
   return `/api/v1/projects/${owner}/${name}`;
 }
 
+function encodePreparePath(repo) {
+  const idx = String(repo).indexOf('/');
+  const owner = encodeURIComponent(repo.slice(0, idx));
+  const name = encodeURIComponent(repo.slice(idx + 1));
+  return `/api/v1/preparations/${owner}/${name}`;
+}
+
 export const api = {
   login(password) {
     return request('POST', '/api/v1/login', { password });
@@ -154,6 +161,33 @@ export const api = {
   },
   disconnectProject(repo) {
     return request('POST', `${encodeRepoPath(repo)}/disconnect`, { confirm: true });
+  },
+  listPreparations() {
+    return request('GET', '/api/v1/preparations');
+  },
+  getPreparation(repo) {
+    return request('GET', encodePreparePath(repo));
+  },
+  startPreparation(repo) {
+    return request('POST', '/api/v1/preparations', { repo });
+  },
+  retryPreparation(repo) {
+    return request('POST', `${encodePreparePath(repo)}/retry`, {});
+  },
+  previewPreparation(repo, choices) {
+    return request('POST', `${encodePreparePath(repo)}/preview`, choices);
+  },
+  openPreparationPR(repo, diffHash) {
+    return request('POST', `${encodePreparePath(repo)}/pr`, { confirm: true, diff_hash: diffHash });
+  },
+  refreshPreparation(repo) {
+    return request('POST', `${encodePreparePath(repo)}/refresh`, {});
+  },
+  connectPreparedProject(repo, payload = {}) {
+    return request('POST', `${encodePreparePath(repo)}/connect`, payload);
+  },
+  cancelPreparation(repo) {
+    return request('POST', `${encodePreparePath(repo)}/cancel`, {});
   },
 };
 

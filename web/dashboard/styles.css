@@ -3122,7 +3122,233 @@ dialog.modal-dialog::backdrop {
   font-size: 12.5px;
 }
 
+/* Repository preparation wizard (#120) */
+.prepare-card {
+  display: grid;
+  gap: 14px;
+}
+
+.prepare-head-meta {
+  margin-top: 4px;
+}
+
+.prepare-stepper {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 6px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.prepare-step {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface-2, var(--surface));
+  color: var(--text-muted);
+  font-size: 12.5px;
+  min-width: 0;
+}
+
+.prepare-step-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  background: var(--border);
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.prepare-step-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.prepare-step-current {
+  border-color: var(--accent);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.prepare-step-current .prepare-step-num {
+  background: var(--accent);
+  color: var(--accent-ink, #fff);
+}
+
+.prepare-step-done {
+  border-color: var(--good);
+  color: var(--text);
+}
+
+.prepare-step-done .prepare-step-num {
+  background: var(--good);
+  color: #fff;
+}
+
+.prepare-step-error {
+  border-color: var(--crit);
+  color: var(--text);
+}
+
+.prepare-step-error .prepare-step-num {
+  background: var(--crit);
+  color: #fff;
+}
+
+.prepare-step-body {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+
+.prepare-summary-box {
+  display: grid;
+  gap: 6px;
+  padding: 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface-2, var(--surface));
+}
+
+.prepare-subtitle {
+  margin: 4px 0 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.prepare-card .alert-banner {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.prepare-banner-text {
+  margin: 4px 0 0;
+}
+
+.prepare-bullet-list,
+.prepare-ordered-list,
+.prepare-hint-list {
+  margin: 0;
+  padding-left: 20px;
+  display: grid;
+  gap: 4px;
+  font-size: 13px;
+}
+
+.prepare-hint-list {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.prepare-textarea {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12.5px;
+  resize: vertical;
+}
+
+.prepare-files {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+
+.prepare-file-card {
+  display: grid;
+  gap: 8px;
+  padding: 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  min-width: 0;
+}
+
+.prepare-file-conflict {
+  border-color: var(--crit);
+}
+
+.prepare-file-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.prepare-file-path {
+  font-size: 12.5px;
+  word-break: break-all;
+}
+
+.prepare-conflict-reason {
+  margin: 0;
+  font-size: 12.5px;
+}
+
+.prepare-res-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.prepare-diff-pre {
+  margin: 0;
+  padding: 10px;
+  border-radius: 6px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-x: auto;
+  max-width: 100%;
+  white-space: pre;
+}
+
+.prepare-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: flex-end;
+}
+
+.available-repo-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
 @media (max-width: 640px) {
+  .prepare-stepper {
+    grid-template-columns: 1fr;
+  }
+
+  .prepare-actions {
+    justify-content: stretch;
+  }
+
+  .prepare-actions .btn {
+    width: 100%;
+  }
+
+  .available-repo-actions {
+    width: 100%;
+  }
+
+  .available-repo-actions .btn {
+    flex: 1 1 auto;
+  }
+
   .project-grid {
     grid-template-columns: 1fr;
   }

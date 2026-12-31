@@ -44,6 +44,7 @@ const reqSeq = {
   board: 0,
   projects: 0,
   availableProjects: 0,
+  preparations: 0,
   agents: 0,
   models: 0,
   metrics: 0,
@@ -528,6 +529,40 @@ async function loadProjects(silent = false) {
   }
 }
 
+async function loadPreparations(silent = false) {
+  const seq = ++reqSeq.preparations;
+  if (!silent) {
+    state.preparations.loading = true;
+    state.preparations.error = null;
+  }
+  try {
+    const data = await api.listPreparations();
+    if (seq !== reqSeq.preparations) return;
+    state.preparations.data = data;
+    state.preparations.error = null;
+  } catch (err) {
+    if (seq !== reqSeq.preparations) return;
+    if (handleAuthError(err)) return;
+    state.preparations.error = err instanceof ApiError ? err.message : 'Erro ao carregar preparações.';
+  } finally {
+    if (seq === reqSeq.preparations) {
+      state.preparations.loading = false;
+      notify();
+    }
+  }
+}
+
+function upsertPreparationLocal(prep) {
+  if (!prep || !prep.repo) return;
+  const cur = state.preparations.data || { preparations: [], open_count: 0, open_limit: 8, toolchains: [] };
+  const list = Array.isArray(cur.preparations) ? cur.preparations.slice() : [];
+  const idx = list.findIndex((p) => p.repo === prep.repo);
+  if (idx >= 0) list[idx] = prep;
+  else list.unshift(prep);
+  const openCount = list.filter((p) => ['diagnosing', 'choices', 'pr_open', 'merged'].includes(p.state)).length;
+  state.preparations.data = { ...cur, preparations: list, open_count: openCount };
+}
+
 async function loadAvailableProjects(silent = false) {
   const seq = ++reqSeq.availableProjects;
   if (!silent) {
@@ -720,6 +755,7 @@ const actions = {
     if (view === 'agents' && !state.agents.data) loadAgents();
     if (view === 'agents' && !state.models.data) loadModels();
     if (view === 'projects' && !state.availableProjects.data) loadAvailableProjects();
+    if (view === 'projects' && !state.preparations.data) loadPreparations();
     if (view === 'metrics' && !state.metrics.data) loadMetrics();
     notify({ userAction: true });
   },
@@ -852,6 +888,58 @@ const actions = {
   loadProjects,
   loadAvailableProjects,
   refreshAvailableProjects,
+  loadPreparations,
+  async startPreparation(repo) {
+    const prep = await api.startPreparation(repo);
+    upsertPreparationLocal(prep);
+    notify({ userAction: true });
+    return prep;
+  },
+  async retryPreparation(repo) {
+    const prep = await api.retryPreparation(repo);
+    upsertPreparationLocal(prep);
+    notify({ userAction: true });
+    return prep;
+  },
+  async previewPreparation(repo, choices) {
+    const prep = await api.previewPreparation(repo, choices);
+    upsertPreparationLocal(prep);
+    notify({ userAction: true });
+    return prep;
+  },
+  async openPreparationPR(repo, diffHash) {
+    try {
+      const prep = await api.openPreparationPR(repo, diffHash);
+      upsertPreparationLocal(prep);
+      notify({ userAction: true });
+      return prep;
+    } catch (err) {
+      if (err instanceof ApiError && err.data?.preparation) {
+        upsertPreparationLocal(err.data.preparation);
+        notify({ userAction: true });
+      }
+      throw err;
+    }
+  },
+  async refreshPreparation(repo) {
+    const prep = await api.refreshPreparation(repo);
+    upsertPreparationLocal(prep);
+    notify({ userAction: true });
+    return prep;
+  },
+  async connectPreparedProject(repo, payload) {
+    const prep = await api.connectPreparedProject(repo, payload);
+    upsertPreparationLocal(prep);
+    await Promise.all([loadProjects(true), loadAvailableProjects(true), loadBoard(true)]);
+    notify({ userAction: true });
+    return prep;
+  },
+  async cancelPreparation(repo) {
+    const prep = await api.cancelPreparation(repo);
+    upsertPreparationLocal(prep);
+    notify({ userAction: true });
+    return prep;
+  },
   checkProject: (repo, checks) => api.checkProject(repo, checks),
   async createProjectLabels(repo, labels) {
     return api.createProjectLabels(repo, labels);
@@ -1514,6 +1602,7 @@ async function boot() {
       } else if (next.view === 'projects') {
         loadProjects(Boolean(state.projects.data));
         loadAvailableProjects(Boolean(state.availableProjects.data));
+        loadPreparations(Boolean(state.preparations.data));
       }
     }
     notify({ userAction: true });
@@ -1544,7 +1633,10 @@ async function boot() {
     stream.start();
     const extra = [loadProjects(true), loadAgents(true)];
     if (state.route.view === 'agents') extra.push(loadModels(false));
-    if (state.route.view === 'projects') extra.push(loadAvailableProjects(false));
+    if (state.route.view === 'projects') {
+      extra.push(loadAvailableProjects(false));
+      extra.push(loadPreparations(false));
+    }
     if (state.route.view === 'metrics') extra.push(loadMetrics(false));
     if (state.route.view === 'detail' && state.route.repo && state.route.number != null) {
       extra.push(loadDetail(state.route.repo, state.route.number, false));

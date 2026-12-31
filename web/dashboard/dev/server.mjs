@@ -53,6 +53,9 @@ const NEXT_ALLOWED = {
 
 export function createMockServer({ scenario = 'default', autoAuth = false } = {}) {
   let db = createScenarioState(scenario);
+  const preparations = new Map();
+  const prepDefaultCI = { repo: 'octo-org/factory-ci', sha: '1234567890abcdef1234567890abcdef12345678' };
+  let prepMissingWorkflows = false;
   let generatedAt = new Date().toISOString();
   let failedLogins = 0;
   let nextIssueNumber = 900;
@@ -215,6 +218,66 @@ export function createMockServer({ scenario = 'default', autoAuth = false } = {}
       for (const client of sseClients) client.end();
       sseClients.clear();
       sendJson(res, 200, { ok: true });
+      return;
+    }
+
+    // Dev-only: control preparation simulation for browser tests
+    if (req.method === 'POST' && pathname === '/__dev/prepare-control') {
+      try {
+        const body = await readJsonBody(req);
+        if (typeof body.missingWorkflows === 'boolean') prepMissingWorkflows = body.missingWorkflows;
+        if (body.advanceRepo) {
+          const p = preparations.get(String(body.advanceRepo).toLowerCase());
+          if (p) {
+            if (body.state === 'unsupported') {
+              p.state = 'failed';
+              p.error_kind = 'unsupported';
+              p.error = 'Ruby 3.3 não está no inventário do sandbox.';
+              p.error_actions = ['Adicione ruby: 3.3.0 em bright_sandbox_tools no inventário Ansible.'];
+              p.missing_toolchains = [{ name: 'ruby', requested_version: '3.3.0', available: false, suggested_override: 'ruby: 3.3.0' }];
+            } else if (body.state === 'choices') {
+              p.state = 'choices';
+              p.error_kind = '';
+              p.error = '';
+              p.diagnosis = {
+                summary: 'Serviço Go pronto para preparação com testes unitários.',
+                supported: true,
+                kind: 'service',
+                delivery: 'none',
+                languages: ['go'],
+                tools: [{ name: 'go', version: '1.27.5', source: 'go.mod' }],
+                commands: { restore: '', build: 'go build ./...', lint: 'go vet ./...', test: 'go test ./...', integration: '' },
+                tests_need_docker: false,
+                dockerfiles: [],
+                sensitive_paths: [{ path: 'internal/auth', reason: 'autenticação' }],
+                risks: ['Sem factory.yaml na branch padrão'],
+                missing: ['factory.yaml', 'mise.toml'],
+              };
+              p.choices = {
+                kind: 'service',
+                delivery: 'none',
+                commands: { restore: '', build: 'go build ./...', lint: 'go vet ./...', test: 'go test ./...', integration: '', bundle: '' },
+                sensitive_paths: ['mise.toml', 'internal/auth'],
+                codeowner: '@octo-org',
+                factory_ci_repo: prepDefaultCI.repo,
+                factory_ci_sha: prepDefaultCI.sha,
+                conflict_resolutions: {},
+              };
+            } else if (body.state === 'merged' && p.pr) {
+              p.state = 'merged';
+              p.pr.state = 'merged';
+              p.branch_rules_steps = [
+                'Abra Settings → Rules → Rulesets no GitHub.',
+                'Exija pull request e os checks verify / verify e security / security.',
+              ];
+            }
+            p.updated_at = new Date().toISOString();
+          }
+        }
+        sendJson(res, 200, { ok: true });
+      } catch {
+        sendJson(res, 400, { error: 'Requisição inválida.' });
+      }
       return;
     }
 
@@ -578,6 +641,160 @@ export function createMockServer({ scenario = 'default', autoAuth = false } = {}
           })),
         });
         return;
+      }
+
+      if (req.method === 'GET' && pathname === '/api/v1/preparations') {
+        const list = Array.from(preparations.values());
+        const openCount = list.filter((p) => ['diagnosing', 'choices', 'pr_open', 'merged'].includes(p.state)).length;
+        sendJson(res, 200, {
+          preparations: list,
+          open_count: openCount,
+          open_limit: 8,
+          factory_ci_repo: prepDefaultCI.repo,
+          factory_ci_sha: prepDefaultCI.sha,
+          toolchains: [{ name: 'go', versions: ['1.27.5'] }],
+        });
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/v1/preparations') {
+        if (!checkWriteHeaders(req)) {
+          sendJson(res, 403, { error: 'Cabeçalhos inválidos.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const repo = String(body.repo || '').toLowerCase();
+        const nowIso = new Date().toISOString();
+        const prep = {
+          id: `prep-${Date.now()}`,
+          repo,
+          default_branch: 'main',
+          state: 'diagnosing',
+          created_at: nowIso,
+          updated_at: nowIso,
+          owner_handle: 'octo-org',
+          factory_ci_repo: prepDefaultCI.repo,
+          factory_ci_sha: prepDefaultCI.sha,
+        };
+        preparations.set(repo, prep);
+        sendJson(res, 202, prep);
+        return;
+      }
+
+      const prepActionMatch = pathname.match(/^\/api\/v1\/preparations\/([^/]+)\/([^/]+)(?:\/(retry|preview|pr|refresh|connect|cancel))?$/);
+      if (prepActionMatch) {
+        const repo = `${decodeURIComponent(prepActionMatch[1])}/${decodeURIComponent(prepActionMatch[2])}`.toLowerCase();
+        const action = prepActionMatch[3] || '';
+        const prep = preparations.get(repo);
+        if (!prep) {
+          sendJson(res, 404, { error: 'Preparação não encontrada.' });
+          return;
+        }
+        if (req.method === 'GET' && !action) {
+          sendJson(res, 200, prep);
+          return;
+        }
+        if (!checkWriteHeaders(req)) {
+          sendJson(res, 403, { error: 'Cabeçalhos inválidos.' });
+          return;
+        }
+        if (action === 'preview') {
+          const body = await readJsonBody(req);
+          const resolved = body.conflict_resolutions || {};
+          const hasConflict = resolved['.github/CODEOWNERS'] !== 'merge';
+          prep.choices = body;
+          prep.state = 'choices';
+          prep.preview = {
+            base_branch: 'main',
+            base_sha: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+            diff_hash: hasConflict ? 'hash-conflict' : 'hash-ready-123',
+            generated_at: new Date().toISOString(),
+            has_conflicts: hasConflict,
+            self_check_ok: !hasConflict,
+            self_check_errors: [],
+            command_notice: 'Atenção: os comandos confirmados serão executados no sandbox (sem Docker) e no CI.',
+            files: [
+              { path: 'factory.yaml', action: 'create', needs_choice: false, diff: '--- /dev/null\n+++ b/factory.yaml\n@@ -0,0 +1,2 @@\n+kind: service\n+delivery: none\n' },
+              {
+                path: '.github/CODEOWNERS',
+                action: hasConflict ? 'conflict' : 'merge',
+                needs_choice: hasConflict,
+                allowed_resolutions: ['merge', 'overwrite', 'keep'],
+                conflict_reason: hasConflict ? 'O CODEOWNERS existente termina com @other-team, diferente de @octo-org.' : '',
+                diff: '--- a/.github/CODEOWNERS\n+++ b/.github/CODEOWNERS\n@@ -1,1 +1,2 @@\n /docs/ @other-team\n+/.github/ @octo-org\n',
+              },
+            ],
+          };
+          prep.updated_at = new Date().toISOString();
+          sendJson(res, 200, prep);
+          return;
+        }
+        if (action === 'pr') {
+          if (prepMissingWorkflows) {
+            prep.state = 'failed';
+            prep.failed_state = 'choices';
+            prep.error_kind = 'workflows_permission';
+            prep.error = 'O GitHub App não tem a permissão Workflows (Read and write) necessária para enviar .github/workflows/project.yml.';
+            prep.error_actions = ['Abra as configurações do GitHub App.', 'Em Repository permissions → Workflows, conceda Read and write.'];
+            prep.install_url = 'https://github.com/organizations/octo-org/settings/installations/4242';
+            prep.updated_at = new Date().toISOString();
+            sendJson(res, 403, { error: prep.error, error_kind: 'workflows_permission', installation_url: prep.install_url, preparation: prep });
+            return;
+          }
+          prep.state = 'pr_open';
+          prep.error_kind = '';
+          prep.error = '';
+          prep.pr = { number: 77, url: `https://github.com/${repo}/pull/77`, branch: 'factory/prepare', base: 'main', state: 'open' };
+          prep.updated_at = new Date().toISOString();
+          sendJson(res, 200, prep);
+          return;
+        }
+        if (action === 'retry') {
+          if (prep.error_kind === 'workflows_permission' || prep.error_kind === 'branch_conflict') {
+            prep.state = 'choices';
+            prep.error_kind = '';
+            prep.error = '';
+          } else {
+            prep.state = 'diagnosing';
+          }
+          prep.updated_at = new Date().toISOString();
+          sendJson(res, 202, prep);
+          return;
+        }
+        if (action === 'refresh') {
+          if (prep.state === 'pr_open' && prep.pr) {
+            prep.state = 'merged';
+            prep.pr.state = 'merged';
+          }
+          if (prep.state === 'merged') {
+            prep.branch_rules_steps = [
+              'Abra Settings → Rules → Rulesets no GitHub e clique em New branch ruleset.',
+              'Marque Require a pull request before merging e os checks verify / verify e security / security.',
+            ];
+            prep.readiness = buildReadiness(repo);
+          }
+          prep.updated_at = new Date().toISOString();
+          sendJson(res, 200, prep);
+          return;
+        }
+        if (action === 'connect') {
+          const readiness = buildReadiness(repo);
+          if (!readiness.ready) {
+            sendJson(res, 422, { error: 'O repositório ainda tem pendências obrigatórias.', readiness });
+            return;
+          }
+          prep.state = 'connected';
+          prep.updated_at = new Date().toISOString();
+          db.projects.push({ repo, open: 0, in_progress: 0, active_runs: 0, production_url: null, deploy_configured: false, paused: false, default_branch: 'main', source: 'dashboard' });
+          sendJson(res, 200, prep);
+          return;
+        }
+        if (action === 'cancel') {
+          prep.state = 'cancelled';
+          prep.updated_at = new Date().toISOString();
+          sendJson(res, 200, prep);
+          return;
+        }
       }
 
       if (req.method === 'POST' && pathname === '/api/v1/projects/check') {
