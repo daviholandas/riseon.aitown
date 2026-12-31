@@ -236,6 +236,15 @@ func isRealTurn(body string, hasTools bool) bool {
 func (f *Model) next() (Step, int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	// A quota error and a hang are sticky: the CLI retries, and the fake has
+	// to answer the same thing again. That is the point of those steps.
+	if f.served > 0 {
+		prev, idx := f.flat(f.served - 1)
+		if idx >= 0 && f.sticky(f.served-1) {
+			f.steps[idx]++
+			return prev, idx
+		}
+	}
 	step, idx := f.flat(f.served)
 	if idx >= 0 {
 		f.steps[idx]++

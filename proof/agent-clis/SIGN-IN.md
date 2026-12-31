@@ -1,131 +1,103 @@
-# Sign-in, one CLI at a time
+# Entrar na conta de um CLI
 
-The sign-in is done by the owner, by hand, inside the container of the CLI.
-Nothing of the credential passes through a chat, a log, an image or a file of
-this repository.
+Este passo é feito por você, na sua máquina, com um terminal na frente.
+Nenhum login, senha ou código passa por este repositório, por um log ou por
+uma conversa.
 
-The rules are the same for every CLI:
+Um CLI por vez. Para sair, veja o final desta página.
 
-1. The container is started with an empty home that the factory creates. No
-   login of one CLI is copied to another one.
-2. The owner opens the container with an interactive terminal and signs in with
-   the command of the vendor. The credential stays inside the container: it is
-   written by the vendor's own flow into the home of the CLI.
-3. The owner leaves the terminal. The factory never sees the credential, and no
-   log of the proof contains it.
-4. The container is stopped and removed. The factory starts a fresh container
-   for each run and mounts the home of the CLI from a volume that only that CLI
-   can read.
+## O que você vai precisar
 
-Every command below runs on the machine of the owner, with the owner in front
-of the terminal. `docker exec -it` gives the owner the terminal; the login
-flow of the vendor asks for a browser or a code, and the owner answers it.
+- Docker rodando na máquina.
+- A sua conta do fornecedor (Claude, ChatGPT, Anthropic ou Google), com o
+  plano pago que você já usa.
 
-## Before the first sign-in
+## Antes do primeiro login
 
-Build the images once:
+Rode este comando uma vez, na raiz do repositório:
 
 ```sh
 proof/agent-clis/build-images.sh
 ```
 
-The images are pinned and verified at build time, so a login is never written
-into an image.
+Ele constrói as imagens dos quatro programas. Nada do seu login entra na
+imagem.
 
-## Claude Code
+## Entrar
 
-```sh
-docker run -it --rm --name agentcli-claude-login \
-  -v agentcli-claude-home:/home/agent \
-  agentcli-proof-claude \
-  claude
-```
-
-Claude Code asks for the account in the terminal (it opens a browser). The
-owner signs in with the personal account. Afterwards `/status` inside the
-session shows the account and the plan.
-
-Notes:
-
-- The login of a Claude subscription lives in `/home/agent/.claude` of that
-  container. It stays there.
-- With `ANTHROPIC_BASE_URL` set, Claude Code sends its requests to a gateway
-  and does not use the subscription. The proof never sets that variable with a
-  real login; it only uses it to point the CLI at the fake model.
-- The vendor says: "OAuth authentication is intended exclusively for purchasers
-  of Claude Free, Pro, Max, Ultra, Team, and Enterprise subscription plans and
-  is designed to support ordinary use of Claude Code and other native
-  Anthropic applications."
-  (<https://code.claude.com/docs/en/legal-and-compliance>, read on
-  2026-12-31)
-
-## Codex
+Escolha o seu CLI e rode o comando correspondente:
 
 ```sh
-docker run -it --rm --name agentcli-codex-login \
-  -v agentcli-codex-home:/home/agent \
-  agentcli-proof-codex \
-  codex login
+proof/agent-clis/login.sh claude
+proof/agent-clis/login.sh codex
+proof/agent-clis/login.sh omp
+proof/agent-clis/login.sh agy
 ```
 
-The owner signs in with the ChatGPT account (or with an API key, if the
-account is a business one). `codex login status` inside the container shows the
-state without printing the credential.
+O que acontece:
 
-Notes:
+1. O comando abre o programa do fornecedor no terminal.
+2. O fornecedor mostra um endereço (URL) e, às vezes, pede um código.
+3. **Você** abre esse endereço no navegador do seu computador, entra na sua
+   conta e, se aparecer um código, digita esse código no terminal.
+4. O programa grava a sua entrada dentro de um lugar que só ele enxerga
+   (um volume do Docker chamado `agentcli-<cli>-home`).
+5. O comando termina mostrando só uma frase:
 
-- The login of Codex lives in `/home/agent/.codex` of that container.
-- With a custom `model_provider` in `config.toml`, Codex does not need a
-  login of OpenAI at all. The proof uses that path with a fake provider.
+   - `== <cli>: signed in` — você entrou.
+   - `== <cli>: not signed in` — não entrou (falhou ou cancelou).
 
-## omp
+Se aparecer `not signed in`, é só rodar o mesmo comando de novo.
+
+## O que o comando **não** faz
+
+- Ele **não mostra** a sua senha, o seu token ou o seu código.
+- Ele **não copia** o seu login para outro lugar.
+- Ele **não manda** o seu login para nenhum servidor nosso: o programa do
+  fornecedor fala direto com o fornecedor.
+- Ele **não** deixa o seu login dentro do projeto, do git ou de uma imagem.
+
+## Rodar a prova de verdade (opcional)
+
+Depois de entrar, você pode rodar os testes com a sua conta de verdade:
 
 ```sh
-docker run -it --rm --name agentcli-omp-login \
-  -v agentcli-omp-home:/home/agent \
-  agentcli-proof-omp \
-  omp
+proof/agent-clis/run.sh --real claude
 ```
 
-Inside the session the owner runs `/login` and picks the provider. The
-credential is stored by omp under `/home/agent/.omp` of that container.
+O que isso faz: o programa roda dentro de um container que só enxerga a sua
+conta e o servidor do fornecedor, e a prova mede quanto tempo e quantos
+tokens cada tarefa gastou. A prova **para sozinha** se passar do limite de
+tempo ou de chamadas, e mostra o total no fim.
 
-Notes:
+Para entrar com outro programa, troque `claude` por `codex`, `omp` ou `agy`.
 
-- `omp auth` shows the state of the stored credentials and can export them.
-  The owner does not run it in a place where the output is logged.
-- The proof reached the fake provider with `ANTHROPIC_BASE_URL` and an API key
-  of the provider, which is a path a factory can use without any browser.
+## Sair
 
-## agy (Antigravity CLI)
+Quando quiser tirar o seu login da máquina:
 
 ```sh
-docker run -it --rm --name agentcli-agy-login \
-  -v agentcli-agy-home:/home/agent \
-  agentcli-proof-agy \
-  agy login
+proof/agent-clis/logout.sh claude
 ```
 
-The owner signs in with the Google account. `agy acp --login` is the same
-sign-in for the ACP server, and it is the one the factory needs, because the
-ACP server of agy refuses to open a session with the error
-`-32000 Authentication required` while there is no login.
+O comando pergunta para você digitar `REMOVE`. Se você digitar, o volume com
+o login é apagado. **Não dá para recuperar depois**: é preciso entrar de novo.
 
-Notes:
+## Se algo der errado
 
-- The login of agy lives under `/home/agent/.gemini` and the application data
-  of Antigravity in that container.
-- agy needs the Google endpoint: the CLI talks to `daily-cloudcode-pa.googleapis.com`
-  by default. The factory must let that host through the egress of the CLI
-  container, and nothing else.
+| Situação | O que fazer |
+|---|---|
+| `not signed in` | Rode o comando de novo. Se persistir, o fornecedor pode estar bloqueando o acesso pelo proxy da fábrica. |
+| O navegador não abre o endereço | Copie o endereço e abra no navegador do seu computador. |
+| O fornecedor pede um código | O código vai aparecer na tela do fornecedor, dentro do terminal. Digite ele no terminal, não aqui. |
+| `docker: command not found` | Instale o Docker e rode `docker ps` para conferir. |
+| Quer apagar tudo e recomeçar | `proof/agent-clis/logout.sh <cli>` e depois `proof/agent-clis/login.sh <cli>`. |
 
-## After the sign-in
+## Resumo
 
-The factory never copies a home between CLIs. Each run gets:
-
-- a fresh container of that CLI,
-- the home of that CLI only, mounted read-write from its own volume,
-- no network to anything but its own provider and the sandbox broker.
-
-The Agentes screen of the factory shows the state of each login, and the owner
-renews it with the same commands, in the same way, by hand.
+```sh
+proof/agent-clis/build-images.sh      # uma vez
+proof/agent-clis/login.sh claude      # entre na sua conta
+proof/agent-clis/run.sh --real claude # rode a prova com a sua conta
+proof/agent-clis/logout.sh claude     # apague o login da máquina
+```

@@ -83,12 +83,14 @@ case "$cli" in
   agy)    status="agy login --status" ;;
 esac
 
-out=$(docker run --rm --name "agentcli-${cli}-status" \
+# The state of the login, without the credential. The output is not printed:
+# only the state is.
+docker run --rm --name "agentcli-${cli}-status" \
   --network "$network" \
   -v "$volume:/home/agent" \
   -e HTTPS_PROXY="http://${proxy_ip}:3128" \
   -e HTTP_PROXY="http://${proxy_ip}:3128" \
-  "$image" sh -c "$status" 2>&1) && rc=0 || rc=$?
+  "$image" sh -c "$status" >/dev/null 2>&1 && rc=0 || rc=$?
 
 # Only the state is shown. The credential is never printed.
 if [ "$rc" -eq 0 ]; then
