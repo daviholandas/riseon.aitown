@@ -92,7 +92,8 @@ func (s *Service) actionsLog(ctx context.Context, repo string, c check) (string,
 	if resp.StatusCode != http.StatusOK {
 		return "", false
 	}
-	const readLimit = 256 << 10
+	const readLimit = 8 << 20
+	const tailLimit = 256 << 10
 	b, err := io.ReadAll(io.LimitReader(resp.Body, readLimit+1))
 	if err != nil {
 		return "", false
@@ -102,6 +103,16 @@ func (s *Service) actionsLog(ctx context.Context, repo string, c check) (string,
 		b = b[:readLimit]
 		if i := strings.LastIndexByte(string(b), '\n'); i >= 0 {
 			b = b[:i]
+		} else {
+			b = nil
+		}
+	}
+	if len(b) > tailLimit {
+		// Keep the end of the bounded log, where failed job output normally
+		// appears, while discarding a partial first line before redaction.
+		b = b[len(b)-tailLimit:]
+		if i := strings.IndexByte(string(b), '\n'); i >= 0 {
+			b = b[i+1:]
 		} else {
 			b = nil
 		}

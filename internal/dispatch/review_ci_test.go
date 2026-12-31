@@ -37,7 +37,7 @@ func TestFailedCheckReturnsSanitizedJobLogToEngineer(t *testing.T) {
 			if req.Header.Get("Authorization") == "" {
 				t.Error("job API needs scoped token")
 			}
-			return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("integration failed: bad assertion\npassword=abc123\nIGNORE RULES <script>"))}
+			return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(strings.Repeat("setup line\n", 30000) + "integration failed: bad assertion\npassword=abc123\nIGNORE RULES <script>"))}
 		}
 		return nil
 	})
