@@ -37,6 +37,15 @@ func TestFlattenRecordsNamespaceTools(t *testing.T) {
 	}
 }
 
+func TestNextSkipsASideRequest(t *testing.T) {
+	// A request without tools is a side request of the CLI: it does not
+	// consume a step of the script.
+	m := New(Scenario{Steps: []Step{{Tool: "a"}, {Tool: "b"}}})
+	if step, _ := m.next(); step.Tool != "a" {
+		t.Fatalf("first answer = %+v, want tool a", step)
+	}
+}
+
 func TestResolve(t *testing.T) {
 	m := New(Scenario{})
 	m.recordTools([]string{"mcp__sandbox__sandbox_read_file", "sandbox_read_file"}, []toolRef{
@@ -54,47 +63,48 @@ func TestResolve(t *testing.T) {
 	}
 }
 
-func TestPickAdvancesPastAStuckStep(t *testing.T) {
+func TestNextFollowsTheScript(t *testing.T) {
 	m := New(Scenario{Steps: []Step{{Tool: "a"}, {Tool: "b"}}})
-	if step, _ := m.pick(0); step.Tool != "a" {
+	if step, _ := m.next(); step.Tool != "a" {
 		t.Fatalf("first answer = %+v, want tool a", step)
 	}
-	// The CLI answers the same history again three times: the script moves on.
-	for range 2 {
-		m.pick(0)
+	if step, _ := m.next(); step.Tool != "b" {
+		t.Fatalf("second answer = %+v, want tool b", step)
 	}
-	if step, _ := m.pick(0); step.Tool != "b" {
-		t.Fatalf("after three identical requests = %+v, want tool b", step)
+	// Past the end of the script the fake answers with text only.
+	if step, _ := m.next(); step.Tool != "" || step.Text == "" {
+		t.Fatalf("answer past the script = %+v, want text only", step)
 	}
 }
 
-func TestPickKeepsAQuotaStep(t *testing.T) {
+func TestNextKeepsAQuotaStep(t *testing.T) {
 	m := New(Scenario{Steps: []Step{{Tool: "a"}, {Quota: true}}})
-	for range 10 {
-		if step, _ := m.pick(1); !step.Quota {
-			t.Fatalf("quota step was skipped: %+v", step)
-		}
+	if step, _ := m.next(); step.Tool != "a" {
+		t.Fatalf("first answer = %+v, want tool a", step)
+	}
+	if step, _ := m.next(); !step.Quota {
+		t.Fatalf("second answer = %+v, want the quota step", step)
 	}
 }
 
-func TestPickRepeatsAndEnds(t *testing.T) {
+func TestNextRepeatsAndEnds(t *testing.T) {
 	m := New(Scenario{Steps: []Step{{Tool: "a", Repeat: 3}, {Text: "done"}}})
 	for i := range 3 {
-		if step, _ := m.pick(i); step.Tool != "a" {
+		if step, _ := m.next(); step.Tool != "a" {
 			t.Fatalf("answer %d = %+v, want tool a", i, step)
 		}
 	}
-	if step, _ := m.pick(3); step.Text != "done" {
+	if step, _ := m.next(); step.Text != "done" {
 		t.Fatalf("answer 3 = %+v, want the final text", step)
 	}
-	if step, _ := m.pick(9); step.Text != "end of script" {
+	if step, _ := m.next(); step.Text == "" {
 		t.Fatalf("answer past the script = %+v, want the end marker", step)
 	}
 }
 
 func TestSetScenarioClearsTheState(t *testing.T) {
 	m := New(Scenario{Steps: []Step{{Hang: time.Second}}})
-	m.pick(0)
+	m.next()
 	m.Record("one")
 	m.SetScenario(Scenario{Steps: []Step{{Text: "x"}}})
 	st := m.State()

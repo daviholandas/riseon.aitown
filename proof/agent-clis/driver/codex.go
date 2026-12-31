@@ -28,10 +28,20 @@ type codexAgent struct {
 	turnOnce sync.Once
 	doneOnce sync.Once
 	lastMsg  string
+	own      bool
 }
 
 func newCodexAgent(c *container, h *harness) *codexAgent {
 	return &codexAgent{c: c, h: h, em: newEmitter(h.rec), done: make(chan struct{})}
+}
+
+// ownTools turns the tools of Codex on. The positive control of the canary
+// needs them: with them on, the command of the CLI itself runs in the
+// container of the CLI, where its login lives.
+func (a *codexAgent) ownTools(on bool) {
+	a.mu.Lock()
+	a.own = on
+	a.mu.Unlock()
 }
 
 func (a *codexAgent) Start(ctx context.Context, prompt string) error {
@@ -61,7 +71,7 @@ func (a *codexAgent) Start(ctx context.Context, prompt string) error {
 		"model":          fake.ModelID,
 		"modelProvider":  "fake",
 		"approvalPolicy": "never",
-		"sandbox":        "read-only",
+		"sandbox":        a.sandboxMode(),
 		"ephemeral":      true,
 		"dynamicTools":   dynamicTools(),
 	})
@@ -98,6 +108,18 @@ func (a *codexAgent) Start(ctx context.Context, prompt string) error {
 	a.turnID = t.Turn.ID
 	a.mu.Unlock()
 	return nil
+}
+
+// sandboxMode is the sandbox of the commands Codex runs itself. With the tools
+// of Codex on, the command runs without a sandbox, so it can reach the login
+// of the CLI: that is what the positive control needs.
+func (a *codexAgent) sandboxMode() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.own {
+		return "danger-full-access"
+	}
+	return "read-only"
 }
 
 // dynamicTools are the sandbox tools the driver hands to Codex. Codex calls

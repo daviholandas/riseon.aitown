@@ -52,7 +52,7 @@ func TestParseSize(t *testing.T) {
 }
 
 func TestOwnToolsKeepsOnlyForeignTools(t *testing.T) {
-	got := ownTools([]string{"mcp__sandbox__sandbox_read_file", "web_search", "Bash"})
+	got := foreignTools([]string{"mcp__sandbox__sandbox_read_file", "web_search", "Bash"})
 	if len(got) != 2 || got[0] != "web_search" || got[1] != "Bash" {
 		t.Errorf("ownTools = %v, want [web_search Bash]", got)
 	}

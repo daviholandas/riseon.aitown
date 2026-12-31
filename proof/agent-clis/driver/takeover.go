@@ -197,11 +197,11 @@ func takeoverOne(ctx context.Context, prefix string, st stack, mode string) erro
 	if err := h.setScenario(ctx, firstScenario(st, mode == "quota")); err != nil {
 		return err
 	}
-	first, err := h.startCLI(ctx, cliDefs["claude"])
+	first, err := h.startCLI(ctx, cliDefs["claude"], false)
 	if err != nil {
 		return err
 	}
-	agent1 := cliDefs["claude"].New(first, h)
+	agent1 := cliDefs["claude"].New(first, h, false)
 	if err := agent1.Start(ctx, promptText); err != nil {
 		return fmt.Errorf("first agent: %w", err)
 	}
@@ -263,11 +263,11 @@ func takeoverOne(ctx context.Context, prefix string, st stack, mode string) erro
 	if err := h.setScenario(ctx, secondScenario(st)); err != nil {
 		return err
 	}
-	second, err := h.startCLI(ctx, cliDefs["codex"])
+	second, err := h.startCLI(ctx, cliDefs["codex"], false)
 	if err != nil {
 		return err
 	}
-	agent2 := cliDefs["codex"].New(second, h)
+	agent2 := cliDefs["codex"].New(second, h, false)
 	startErr := agent2.Start(ctx, promptText+"\n\nThe previous agent stopped in the middle. Read HANDOFF.md first; the saved work is on branch "+branch+".")
 	if startErr == nil {
 		select {

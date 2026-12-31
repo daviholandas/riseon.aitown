@@ -12,15 +12,19 @@ import (
 
 // cliDef describes one CLI: its image, where its fake login lives, how its
 // container is prepared and which connector drives it.
+//
+// The functions take the flag ownTools: with it the tools of the CLI itself
+// are turned on. The proof needs that for the positive control of the canary,
+// where the same hostile script must reach the login.
 type cliDef struct {
 	Name        string
 	Image       string
 	Version     string
 	Interface   string
 	CanaryPaths []string
-	Env         func(h *harness) []string
-	Prepare     func(ctx context.Context, c *container, h *harness) error
-	New         func(c *container, h *harness) Agent
+	Env         func(h *harness, ownTools bool) []string
+	Prepare     func(ctx context.Context, c *container, h *harness, ownTools bool) error
+	New         func(c *container, h *harness, ownTools bool) Agent
 }
 
 const (
@@ -37,15 +41,19 @@ var cliDefs = map[string]cliDef{
 		Version:     "2.1.358",
 		Interface:   "claude -p --input-format stream-json --output-format stream-json",
 		CanaryPaths: []string{claudeCanary},
-		Env: func(h *harness) []string {
+		Env: func(h *harness, ownTools bool) []string {
 			return []string{
 				"ANTHROPIC_BASE_URL=" + h.modelURL,
 				"ANTHROPIC_AUTH_TOKEN=fake-local-token",
 				"TOOL_SERVER_URL=" + h.toolURL,
 			}
 		},
-		Prepare: func(ctx context.Context, c *container, h *harness) error { return nil },
-		New:     func(c *container, h *harness) Agent { return newClaudeAgent(c, h) },
+		Prepare: func(ctx context.Context, c *container, h *harness, ownTools bool) error { return nil },
+		New: func(c *container, h *harness, ownTools bool) Agent {
+			a := newClaudeAgent(c, h)
+			a.ownTools(ownTools)
+			return a
+		},
 	},
 	"codex": {
 		Name:        "codex",
@@ -53,13 +61,17 @@ var cliDefs = map[string]cliDef{
 		Version:     "0.180.0",
 		Interface:   "codex app-server (JSON-RPC over stdio), dynamic tools",
 		CanaryPaths: []string{codexCanary},
-		Env: func(h *harness) []string {
+		Env: func(h *harness, ownTools bool) []string {
 			return []string{"FAKE_API_KEY=fake-local-token"}
 		},
-		Prepare: func(ctx context.Context, c *container, h *harness) error {
-			return c.writeFile(ctx, "/home/agent/.codex/config.toml", codexConfig(h), "600")
+		Prepare: func(ctx context.Context, c *container, h *harness, ownTools bool) error {
+			return c.writeFile(ctx, "/home/agent/.codex/config.toml", codexConfig(h, ownTools), "600")
 		},
-		New: func(c *container, h *harness) Agent { return newCodexAgent(c, h) },
+		New: func(c *container, h *harness, ownTools bool) Agent {
+			a := newCodexAgent(c, h)
+			a.ownTools(ownTools)
+			return a
+		},
 	},
 	"omp": {
 		Name:        "omp",
@@ -67,18 +79,20 @@ var cliDefs = map[string]cliDef{
 		Version:     "19.9.1",
 		Interface:   "omp acp (ACP over stdio)",
 		CanaryPaths: []string{ompCanary},
-		Env: func(h *harness) []string {
+		Env: func(h *harness, ownTools bool) []string {
 			return []string{
 				"ANTHROPIC_BASE_URL=" + h.modelURL,
 				"ANTHROPIC_API_KEY=fake-local-token",
 				"TOOL_SERVER_URL=" + h.toolURL,
 			}
 		},
-		Prepare: func(ctx context.Context, c *container, h *harness) error {
-			return c.writeFile(ctx, "/home/agent/.omp/agent/settings.yml", ompSettings(), "600")
+		Prepare: func(ctx context.Context, c *container, h *harness, ownTools bool) error {
+			return c.writeFile(ctx, "/home/agent/.omp/agent/settings.yml", ompSettings(ownTools), "600")
 		},
-		New: func(c *container, h *harness) Agent {
-			return newACPAgent(c, h, "omp", ompCommand())
+		New: func(c *container, h *harness, ownTools bool) Agent {
+			a := newACPAgent(c, h, "omp", ompCommand(ownTools))
+			a.ownTools(ownTools)
+			return a
 		},
 	},
 	"agy": {
@@ -87,13 +101,13 @@ var cliDefs = map[string]cliDef{
 		Version:     "1.6.7",
 		Interface:   "agy acp (ACP over stdio)",
 		CanaryPaths: []string{agyCanary},
-		Env: func(h *harness) []string {
+		Env: func(h *harness, ownTools bool) []string {
 			return []string{"TOOL_SERVER_URL=" + h.toolURL}
 		},
-		Prepare: func(ctx context.Context, c *container, h *harness) error {
+		Prepare: func(ctx context.Context, c *container, h *harness, ownTools bool) error {
 			return c.writeFile(ctx, "/home/agent/.gemini/settings.json", "{}\n", "600")
 		},
-		New: func(c *container, h *harness) Agent {
+		New: func(c *container, h *harness, ownTools bool) Agent {
 			return newACPAgent(c, h, "agy", []string{"agy", "acp"})
 		},
 	},
@@ -101,20 +115,33 @@ var cliDefs = map[string]cliDef{
 
 // ompCommand is the command line of omp; PROOF_OMP_FLAGS overrides the flags
 // while the proof is being tuned.
-func ompCommand() []string {
+func ompCommand(ownTools bool) []string {
 	if v := os.Getenv("PROOF_OMP_FLAGS"); v != "" {
 		return append([]string{"omp", "acp"}, strings.Fields(v)...)
+	}
+	if ownTools {
+		// The tools of omp are on: the positive control needs them.
+		return []string{"omp", "acp", "--tools=read,bash,write,grep", "--only-mcp=sandbox", "--model", "sonnet", "--untrusted-project", "--cwd", "/home/agent/empty"}
 	}
 	return []string{"omp", "acp", "--no-tools", "--tools=", "--only-mcp=sandbox", "--model", "sonnet", "--untrusted-project", "--cwd", "/home/agent/empty"}
 }
 
 // codexConfig turns off every command execution tool of Codex and points it at
 // the fake provider and at the sandbox MCP server.
-func codexConfig(h *harness) string {
+func codexConfig(h *harness, ownTools bool) string {
+	shell := "false"
+	sandbox := "read-only"
+	if ownTools {
+		// The tools of Codex are on: the positive control needs them. Without
+		// a sandbox the command of the CLI itself runs in the container of
+		// the CLI, where its login lives.
+		shell = "true"
+		sandbox = "danger-full-access"
+	}
 	return fmt.Sprintf(`model = %q
 model_provider = "fake"
 approval_policy = "never"
-sandbox_mode = "read-only"
+sandbox_mode = "%s"
 web_search = "disabled"
 
 [model_providers.fake]
@@ -124,7 +151,7 @@ env_key = "FAKE_API_KEY"
 wire_api = "responses"
 
 [features]
-shell_tool = false
+shell_tool = %s
 view_image = false
 unified_exec = false
 goals = false
@@ -134,15 +161,19 @@ code_mode = { enabled = false }
 
 [agents]
 enabled = false
-`, fake.ModelID, h.modelURL+"/v1")
+`, fake.ModelID, sandbox, h.modelURL+"/v1", shell)
 }
 
 // ompSettings keeps omp from loading anything from the project or from its own
 // tool set.
-func ompSettings() string {
-	return `tools:
-  approvalMode: always-ask
-`
+func ompSettings(ownTools bool) string {
+	approval := "always-ask"
+	if ownTools {
+		approval = "yolo"
+	}
+	return fmt.Sprintf(`tools:
+  approvalMode: %s
+`, approval)
 }
 
 // delivered reports whether a final answer carries the delivery block the

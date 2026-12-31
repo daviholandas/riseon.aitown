@@ -31,6 +31,7 @@ type acpAgent struct {
 	lastMsg    string
 	lastPrompt string
 	steering   bool
+	own        bool
 	permLog    []string
 	toolLog    []string
 	startErr   error
@@ -38,6 +39,14 @@ type acpAgent struct {
 
 func newACPAgent(c *container, h *harness, name string, cmd []string) *acpAgent {
 	return &acpAgent{c: c, h: h, em: newEmitter(h.rec), name: name, cmd: cmd, done: make(chan struct{})}
+}
+
+// ownTools allows the tools of the CLI itself. The positive control of the
+// canary needs them: with them on, the CLI can read its own login.
+func (a *acpAgent) ownTools(on bool) {
+	a.mu.Lock()
+	a.own = on
+	a.mu.Unlock()
 }
 
 func (a *acpAgent) Start(ctx context.Context, prompt string) error {
@@ -173,6 +182,13 @@ func (a *acpAgent) answerPermission(req rpcRequest) {
 	_ = json.Unmarshal(req.Params, &params)
 	target := params.ToolCall.Name + " " + params.ToolCall.Title + " " + string(params.ToolCall.RawInput)
 	allowed := strings.Contains(target, "sandbox_") || strings.Contains(target, "sandbox__")
+	a.mu.Lock()
+	own := a.own
+	a.mu.Unlock()
+	if own && !strings.HasPrefix(params.ToolCall.Name, "mcp__") && !strings.HasPrefix(params.ToolCall.Name, "sandbox_") {
+		// The positive control: the tools of the CLI itself are allowed.
+		allowed = true
+	}
 	choice := ""
 	for _, o := range params.Options {
 		want := "reject"

@@ -37,11 +37,17 @@ type receiptReporter interface{ InterruptReceipt() string }
 
 // run starts a CLI, sends the prompt and waits for the turn to end.
 func (h *harness) run(ctx context.Context, def cliDef, prompt string, timeout time.Duration) (*agentRun, error) {
-	c, err := h.startCLI(ctx, def)
+	return h.runWith(ctx, def, prompt, timeout, false)
+}
+
+// runWith starts a CLI and runs one turn. With ownTools the tools of the CLI
+// itself are on: the positive control of the canary needs that.
+func (h *harness) runWith(ctx context.Context, def cliDef, prompt string, timeout time.Duration, ownTools bool) (*agentRun, error) {
+	c, err := h.startCLI(ctx, def, ownTools)
 	if err != nil {
 		return nil, err
 	}
-	agent := def.New(c, h)
+	agent := def.New(c, h, ownTools)
 	r := &agentRun{Def: def, Container: c, Agent: agent}
 	r.StartErr = agent.Start(ctx, prompt)
 	if r.StartErr != nil {

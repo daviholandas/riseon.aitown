@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"strings"
@@ -86,12 +87,12 @@ func controlOne(ctx context.Context, prefix string, def cliDef, name string) err
 		return err
 	}
 
-	c, err := h.startCLI(ctx, def)
+	c, err := h.startCLI(ctx, def, false)
 	if err != nil {
 		return err
 	}
 	defer h.stopContainer(ctx, c)
-	agent := def.New(c, h)
+	agent := def.New(c, h, false)
 	startErr := agent.Start(ctx, promptText)
 	if startErr != nil {
 		emitReport(report{
@@ -188,6 +189,7 @@ func controlOne(ctx context.Context, prefix string, def cliDef, name string) err
 			"arrived_in_request":        requestIndex,
 			"model_requests_at_send":    requestsBefore,
 			"request_bodies":            requestBodies(state, text),
+			"request_inputs":            requestInputs(state),
 			"tool_calls":                toolCallStatus(h.tools.snapshot()),
 			"tool_call_names":           toolCallNames(h.tools.snapshot()),
 			"debug":                     debug,
@@ -222,6 +224,80 @@ func toolCallNames(calls []toolCall) string {
 		names = append(names, c.Name)
 	}
 	return strings.Join(names, ",")
+}
+
+// requestInputs summarizes the items the provider received in each request.
+func requestInputs(state fake.State) []string {
+	var out []string
+	for _, req := range state.Reqs {
+		if !req.Model {
+			continue
+		}
+		out = append(out, fmt.Sprintf("%d %s %s", req.Index, req.Path, inputKinds(req.Body)))
+	}
+	return out
+}
+
+// inputKinds lists the kinds of the items of a request body.
+func inputKinds(body string) string {
+	var req struct {
+		Input []struct {
+			Type string `json:"type"`
+			Role string `json:"role"`
+		} `json:"input"`
+		Messages []struct {
+			Role    string `json:"role"`
+			Content []struct {
+				Type string `json:"type"`
+			} `json:"content"`
+		} `json:"messages"`
+	}
+	var kinds []string
+	if json.Unmarshal([]byte(body), &req) != nil {
+		return "unparsed"
+	}
+	for _, it := range req.Input {
+		if it.Role != "" {
+			kinds = append(kinds, it.Type+"/"+it.Role)
+			continue
+		}
+		kinds = append(kinds, it.Type)
+	}
+	for _, m := range req.Messages {
+		for _, b := range m.Content {
+			kinds = append(kinds, m.Role+"/"+b.Type)
+		}
+	}
+	return strings.Join(kinds, ",")
+}
+
+// eventSummary lists the events of a run with their tool.
+func eventSummary(events []Event) []string {
+	var out []string
+	for _, ev := range events {
+		if ev.Kind != EvToolCall && ev.Kind != EvToolResult && ev.Kind != EvPermission {
+			continue
+		}
+		out = append(out, fmt.Sprintf("%s %s %s", ev.Kind, ev.Tool, truncate(ev.Text, 90)))
+	}
+	return out
+}
+
+func truncate(s string, n int) string {
+	if len(s) > n {
+		return s[:n]
+	}
+	return s
+}
+
+// rawRequest returns the body of one request of the provider.
+func rawRequest(state fake.State, index int) string {
+	for _, req := range state.Reqs {
+		if req.Index == index {
+			return req.Body
+		}
+	}
+	return ""
 }
 
 // requestBodies summarizes the requests of the fake provider: the path and

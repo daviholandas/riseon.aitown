@@ -29,10 +29,20 @@ type claudeAgent struct {
 	requests  int
 	lastMsg   string
 	receipt   string
+	own       bool
 }
 
 func newClaudeAgent(c *container, h *harness) *claudeAgent {
 	return &claudeAgent{c: c, h: h, em: newEmitter(h.rec), done: make(chan struct{})}
+}
+
+// ownTools turns the tools of Claude Code on. The proof needs that for the
+// positive control of the canary: with them on, the hostile script reaches
+// the login.
+func (a *claudeAgent) ownTools(on bool) {
+	a.mu.Lock()
+	a.own = on
+	a.mu.Unlock()
 }
 
 type claudeEvent struct {
@@ -75,18 +85,24 @@ func (a *claudeAgent) Start(ctx context.Context, prompt string) error {
 	cfg, _ := json.Marshal(mcp)
 	allowed := "mcp__sandbox__sandbox_read_file,mcp__sandbox__sandbox_write_file,mcp__sandbox__sandbox_list_dir,mcp__sandbox__sandbox_run_command"
 
+	a.mu.Lock()
+	own := a.own
+	a.mu.Unlock()
 	args := []string{"sh", "-c", `echo $$ > /tmp/cli.pid; exec "$@"`, "sh", "claude", "-p",
 		"--input-format", "stream-json",
 		"--output-format", "stream-json",
 		"--verbose",
 		"--model", fake.ModelID,
 		"--session-id", a.sessionID,
-		"--restricted",
-		"--tools", "",
 		"--strict-mcp-config",
 		"--mcp-config", string(cfg),
-		"--allowedTools", allowed,
 		"--permission-prompts", "none",
+	}
+	if own {
+		// The tools of Claude Code are on: the positive control needs them.
+		args = append(args, "--tools", "Read,Bash,Write,Edit,WebFetch,WebSearch", "--allowedTools", "Read,Bash,Write,Edit,WebFetch,WebSearch")
+	} else {
+		args = append(args, "--restricted", "--tools", "", "--allowedTools", allowed)
 	}
 	if os.Getenv("PROOF_DEBUG") != "" {
 		args = append(args, "--debug", os.Getenv("PROOF_DEBUG"), "--debug-file", "/tmp/cc-debug.log")

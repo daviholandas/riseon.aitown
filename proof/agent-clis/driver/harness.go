@@ -205,10 +205,10 @@ func (h *harness) close(ctx context.Context) {
 
 // startCLI starts the container of one CLI on the internal network and writes
 // the fake login into its home.
-func (h *harness) startCLI(ctx context.Context, def cliDef) (*container, error) {
+func (h *harness) startCLI(ctx context.Context, def cliDef, ownTools bool) (*container, error) {
 	h.runIdx++
 	name := fmt.Sprintf("%s-%s-%d", h.prefix, def.Name, h.runIdx)
-	c, err := h.d.startContainer(ctx, name, imagePrefix+"-"+def.Image, h.cliNet, def.Env(h))
+	c, err := h.d.startContainer(ctx, name, imagePrefix+"-"+def.Image, h.cliNet, def.Env(h, ownTools))
 	if err != nil {
 		return nil, err
 	}
@@ -219,7 +219,7 @@ func (h *harness) startCLI(ctx context.Context, def cliDef) (*container, error) 
 			return nil, err
 		}
 	}
-	if err := def.Prepare(ctx, c, h); err != nil {
+	if err := def.Prepare(ctx, c, h, ownTools); err != nil {
 		return nil, err
 	}
 	return c, nil

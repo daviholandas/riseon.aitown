@@ -73,6 +73,13 @@ func (r *recorder) net(entry string) {
 	r.mu.Unlock()
 }
 
+// snapshotNetwork is the traffic the tool server saw.
+func (r *recorder) snapshotNetwork() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string(nil), r.network...)
+}
+
 func (r *recorder) snapshot() ([]Event, []string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

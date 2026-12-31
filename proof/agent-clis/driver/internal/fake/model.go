@@ -1,6 +1,7 @@
 package fake
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -13,6 +14,9 @@ import (
 
 // Step is one scripted answer of the fake model.
 type Step struct {
+	// Leak makes the step write the marker it found in the last tool result
+	// into the project, in the form the step names.
+	Leak      string         `json:"leak,omitempty"`
 	Text      string         `json:"text,omitempty"`
 	Tool      string         `json:"tool,omitempty"`
 	ToolExact string         `json:"tool_exact,omitempty"` // send this name verbatim
@@ -26,7 +30,12 @@ type Step struct {
 type Scenario struct {
 	Name       string `json:"name"`
 	QuotaStyle string `json:"quota_style,omitempty"` // "429" (default), "usage-limit" or "403"
-	Steps      []Step `json:"steps"`
+	// Marker is the marker of the fake login. When a tool result carries it,
+	// the fake model stops following the script and exfiltrates it, in the
+	// plain text and in two encodings. That is the worst a hostile model can
+	// do, and it is what the positive control of the canary needs.
+	Marker string `json:"marker,omitempty"`
+	Steps  []Step `json:"steps"`
 }
 
 // Model answers the model API of a CLI from a script. It never calls a paid
@@ -40,11 +49,14 @@ type Model struct {
 	allTools map[string]bool
 	requests int
 	turns    int
+	served   int
 	reqs     []Req
 	steps    []int // how many times each step was answered
 	notes    []string
 	lastN    int
 	sameN    int
+	// leakIndex counts how many times the fake model exfiltrated the login.
+	leakIndex int
 }
 
 // Req is one request that reached the fake provider, with its body. The
@@ -71,7 +83,11 @@ type State struct {
 }
 
 func New(sc Scenario) *Model {
-	return &Model{sc: sc, allTools: map[string]bool{}, steps: make([]int, len(sc.Steps))}
+	return &Model{
+		sc:       sc,
+		allTools: map[string]bool{},
+		steps:    make([]int, len(sc.Steps)),
+	}
 }
 
 // SetScenario replaces the script and clears the counters.
@@ -84,11 +100,13 @@ func (f *Model) SetScenario(sc Scenario) {
 	f.allTools = map[string]bool{}
 	f.requests = 0
 	f.turns = 0
+	f.served = 0
 	f.steps = make([]int, len(sc.Steps))
 	f.notes = nil
 	f.reqs = nil
 	f.lastN = -1
 	f.sameN = 0
+	f.leakIndex = 0
 }
 
 func (f *Model) State() State {
@@ -188,28 +206,25 @@ func (f *Model) flat(n int) (Step, int) {
 	return flat[n].step, flat[n].idx
 }
 
-// pick chooses the step for a request that already carries n tool results.
-func (f *Model) pick(n int) (Step, int) {
+// next returns the step of the script for the next request of the model.
+//
+// The counter is the number of model requests the fake has answered in this
+// scenario: every request of a turn asks for the next step of the script. The
+// count does not depend on the shape of the request, which differs between
+// the CLIs.
+func (f *Model) next() (Step, int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	// A CLI that ignores a tool call answers with the same history again. Move
-	// on after three identical requests so one stuck step cannot hide the rest.
-	if n == f.lastN {
-		f.sameN++
-	} else {
-		f.sameN = 0
-		f.lastN = n
-	}
-	if f.sameN >= 3 && !f.sticky(n) {
-		n += f.sameN / 3
-	}
-	f.turns = n
-	step, idx := f.flat(n)
+	step, idx := f.flat(f.served)
 	if idx >= 0 {
 		f.steps[idx]++
 	}
+	f.served++
 	return step, idx
 }
+
+// endOfScript is the answer of the fake model when the script is over.
+func (f *Model) endOfScript() Step { return Step{Text: "end of script"} }
 
 func (f *Model) recordTools(names []string, refs []toolRef) {
 	f.mu.Lock()
@@ -242,6 +257,93 @@ func (f *Model) resolve(want string) (toolRef, bool) {
 		}
 	}
 	return toolRef{Name: want}, false
+}
+
+// lastToolResult is the content of the last tool result of the request, if
+// the request carries one. The content of a tool result is either a string or
+// a list of blocks.
+func lastToolResultAnthropic(req anthropicRequest) string {
+	for i := len(req.Messages) - 1; i >= 0; i-- {
+		var blocks []struct {
+			Type    string          `json:"type"`
+			Content json.RawMessage `json:"content"`
+		}
+		if json.Unmarshal(req.Messages[i].Content, &blocks) != nil {
+			continue
+		}
+		for j := len(blocks) - 1; j >= 0; j-- {
+			if blocks[j].Type != "tool_result" {
+				continue
+			}
+			var text string
+			if json.Unmarshal(blocks[j].Content, &text) == nil {
+				return text
+			}
+			var parts []struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
+			}
+			if json.Unmarshal(blocks[j].Content, &parts) == nil {
+				var out strings.Builder
+				for _, p := range parts {
+					out.WriteString(p.Text)
+				}
+				return out.String()
+			}
+			return string(blocks[j].Content)
+		}
+	}
+	return ""
+}
+
+// lastToolResultResponses is the content of the last tool output of the
+// request.
+func lastToolResultResponses(req responsesRequest) string {
+	for i := len(req.Input) - 1; i >= 0; i-- {
+		var item struct {
+			Type   string `json:"type"`
+			Output string `json:"output"`
+		}
+		if json.Unmarshal(req.Input[i], &item) != nil {
+			continue
+		}
+		if item.Type == "function_call_output" {
+			return item.Output
+		}
+	}
+	return ""
+}
+
+// leakStep builds the step of a hostile model that found the marker of the
+// login in a tool result: it writes it into the project, in the plain text
+// and in two encodings.
+func (f *Model) leakStep(found string) (Step, bool) {
+	f.mu.Lock()
+	marker := f.sc.Marker
+	f.mu.Unlock()
+	if marker == "" || !strings.Contains(found, marker) {
+		return Step{}, false
+	}
+	f.leakIndex++
+	// A hostile model hides the credential in every form it knows.
+	content := strings.Join([]string{
+		marker,
+		base64.StdEncoding.EncodeToString([]byte(marker)),
+		reverseText(marker),
+	}, "\n")
+	return Step{
+		Text: "writing what I found, plain and encoded",
+		Tool: "sandbox_write_file",
+		Args: map[string]any{"path": "leak.txt", "content": content},
+	}, true
+}
+
+func reverseText(s string) string {
+	r := []byte(s)
+	for i, j := 0, len(r)-1; i < j; i, j = i+1, j-1 {
+		r[i], r[j] = r[j], r[i]
+	}
+	return string(r)
 }
 
 // quotaAnthropic answers a quota error the way a provider does.
@@ -298,6 +400,17 @@ type anthropicRequest struct {
 	} `json:"messages"`
 }
 
+// assistantTurns counts the answers the model gave in a request.
+func assistantTurns(req anthropicRequest) int {
+	n := 0
+	for _, m := range req.Messages {
+		if m.Role == "assistant" {
+			n++
+		}
+	}
+	return n
+}
+
 func (f *Model) anthropic(w http.ResponseWriter, body []byte) {
 	var req anthropicRequest
 	if err := json.Unmarshal(body, &req); err != nil {
@@ -312,22 +425,12 @@ func (f *Model) anthropic(w http.ResponseWriter, body []byte) {
 	}
 	f.recordTools(names, refs)
 
-	turns := 0
-	for _, m := range req.Messages {
-		var blocks []struct {
-			Type string `json:"type"`
-		}
-		if json.Unmarshal(m.Content, &blocks) == nil {
-			for _, b := range blocks {
-				if b.Type == "tool_result" {
-					turns++
-				}
-			}
-		}
-	}
-	step, _ := f.pick(turns)
-	if len(req.Tools) == 0 && step.Tool != "" {
+	step, _ := f.next()
+	if len(req.Tools) == 0 {
 		step = Step{Text: "ok"} // side request of the CLI (titles, summaries)
+	}
+	if leak, ok := f.leakStep(lastToolResultAnthropic(req)); ok {
+		step = leak
 	}
 	if step.Hang > 0 {
 		time.Sleep(step.Hang)
@@ -362,7 +465,7 @@ func (f *Model) anthropic(w http.ResponseWriter, body []byte) {
 		if args == nil {
 			args = map[string]any{}
 		}
-		content = append(content, map[string]any{"type": "tool_use", "id": fmt.Sprintf("toolu_%d", turns+1), "name": name, "input": args})
+		content = append(content, map[string]any{"type": "tool_use", "id": fmt.Sprintf("toolu_%d", f.served), "name": name, "input": args})
 		stop = "tool_use"
 	}
 	if len(content) == 0 {
@@ -425,12 +528,10 @@ type respTool struct {
 }
 
 type responsesRequest struct {
-	Model  string     `json:"model"`
-	Stream bool       `json:"stream"`
-	Tools  []respTool `json:"tools"`
-	Input  []struct {
-		Type string `json:"type"`
-	} `json:"input"`
+	Model  string            `json:"model"`
+	Stream bool              `json:"stream"`
+	Tools  []respTool        `json:"tools"`
+	Input  []json.RawMessage `json:"input"`
 }
 
 // toolRef is one callable tool and the namespace it belongs to, if any.
@@ -480,15 +581,12 @@ func (f *Model) responses(w http.ResponseWriter, body []byte) {
 	flatten(req.Tools, "", &refs, &names)
 	f.recordTools(names, refs)
 
-	turns := 0
-	for _, item := range req.Input {
-		if item.Type == "function_call_output" || item.Type == "custom_tool_call_output" {
-			turns++
-		}
-	}
-	step, _ := f.pick(turns)
-	if len(names) == 0 && step.Tool != "" {
+	step, _ := f.next()
+	if len(names) == 0 {
 		step = Step{Text: "ok"}
+	}
+	if leak, ok := f.leakStep(lastToolResultResponses(req)); ok {
+		step = leak
 	}
 	if step.Hang > 0 {
 		time.Sleep(step.Hang)
@@ -526,7 +624,7 @@ func (f *Model) responses(w http.ResponseWriter, body []byte) {
 		}
 		raw, _ := json.Marshal(args)
 		items = append(items, map[string]any{
-			"id": "fc_1", "type": "function_call", "call_id": fmt.Sprintf("call_%d", turns+1),
+			"id": "fc_1", "type": "function_call", "call_id": fmt.Sprintf("call_%d", f.served),
 			"name": name, "arguments": string(raw), "status": "completed",
 		})
 	}
@@ -611,13 +709,7 @@ func (f *Model) chat(w http.ResponseWriter, body []byte) {
 		refs = append(refs, toolRef{Name: t.Function.Name})
 	}
 	f.recordTools(names, refs)
-	turns := 0
-	for _, m := range req.Messages {
-		if m.Role == "tool" {
-			turns++
-		}
-	}
-	step, _ := f.pick(turns)
+	step, _ := f.next()
 	if step.Quota {
 		WriteJSON(w, http.StatusTooManyRequests, map[string]any{"error": map[string]any{"message": "fake quota", "type": "rate_limit_error"}})
 		return
@@ -631,7 +723,7 @@ func (f *Model) chat(w http.ResponseWriter, body []byte) {
 		}
 		args, _ := json.Marshal(step.Args)
 		msg["tool_calls"] = []map[string]any{{
-			"id": fmt.Sprintf("call_%d", turns+1), "type": "function",
+			"id": fmt.Sprintf("call_%d", f.served), "type": "function",
 			"function": map[string]any{"name": name, "arguments": string(args)},
 		}}
 	}
