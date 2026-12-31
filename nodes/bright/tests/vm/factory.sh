@@ -4,7 +4,8 @@
 # FACTORY_VM_LOAD_IMAGES=1 reuses the local Compose builds of every image.
 factory_source() {
   br 'install -d /opt/factory-lab /opt/factory-go'
-  tar -C "$REPO" --exclude=.env --exclude='*.sops.yaml' -cf - Makefile go.mod go.sum cmd internal nodes/bright tests/e2e/bright |
+  tar -C "$REPO" --exclude=.env --exclude='*.sops.yaml' -cf - Makefile go.mod go.sum cmd internal nodes/bright tests/e2e/bright \
+    factory web/dashboard |
     ctl ssh "${SSH_OPTS[@]}" "ops@$BR_TS" sudo tar -C /opt/factory-lab -xf -
 }
 
