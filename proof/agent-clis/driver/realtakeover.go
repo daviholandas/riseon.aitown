@@ -23,6 +23,7 @@ func realOwnTools(ctx context.Context, prefix string, def cliDef, maxMinutes, ma
 	defer h.close(ctx)
 
 	budget := &budget{maxTime: time.Duration(maxMinutes) * time.Minute, maxCalls: maxCalls}
+	start := time.Now()
 	if fake {
 		// The self-test: the fake provider asks for the tools of the CLI.
 		if err := h.setScenario(ctx, fakescenario.Scenario{Name: "real-own-tools", Steps: []fakescenario.Step{
@@ -65,6 +66,15 @@ func realOwnTools(ctx context.Context, prefix string, def cliDef, maxMinutes, ma
 		}
 	}
 	res := agent.Result()
+
+	// The total of the check: the calls of the model and the tokens.
+	total.Calls = h.modelCalls()
+	total.Seconds = time.Since(start)
+	if u, ok := agent.(usageReporter); ok {
+		_, in, out := u.Usage()
+		total.TokensIn = in
+		total.TokensOut = out
+	}
 
 	// Every permission request of the run and the answer of the client.
 	requests := h.permissionRecords()

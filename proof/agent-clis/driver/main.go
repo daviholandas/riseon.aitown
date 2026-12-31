@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"example.com/agent-cli-proof/internal/fake"
@@ -60,9 +61,10 @@ func flagValue(args []string, name, def string) string {
 }
 
 // hasFlag tells whether a flag is in the arguments, with or without a value.
+// A flag can be written with one or with two dashes.
 func hasFlag(args []string, name string) bool {
 	for _, a := range args {
-		if a == name {
+		if a == name || a == "-"+strings.TrimLeft(name, "-") || a == "--"+strings.TrimLeft(name, "-") {
 			return true
 		}
 	}
