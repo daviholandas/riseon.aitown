@@ -38,6 +38,7 @@ export const state = {
   activeMobileStage: 'backlog',
   isDragging: false,
   selectOpen: false,
+  pendingItems: {}, // `${repo}#${number}` -> { action, label, toStage? }
 };
 
 export function createDetailUiState() {
@@ -59,6 +60,10 @@ export function resetDetailUi(itemKey = null) {
   state.detailUi.itemKey = itemKey;
 }
 
+export function itemKey(repo, number) {
+  return `${repo}#${number}`;
+}
+
 export function traceKey(repo, number, runId) {
   return `${repo}#${number}:${runId}`;
 }
@@ -74,6 +79,7 @@ export function clearSessionData() {
   state.detailUi = createDetailUiState();
   state.isDragging = false;
   state.selectOpen = false;
+  state.pendingItems = {};
 }
 
 const listeners = new Set();

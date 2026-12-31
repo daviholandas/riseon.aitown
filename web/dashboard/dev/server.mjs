@@ -57,6 +57,7 @@ export function createMockServer({ scenario = 'default', autoAuth = false } = {}
   let nextIssueNumber = 900;
   let sessionRevoked = false;
   let boardDelayQueue = [];
+  let actionControl = { delayMs: 0, errorStatus: 0, errorMessage: '', count: 0 };
   const sseClients = new Set();
 
   function broadcastBoard() {
@@ -167,6 +168,7 @@ export function createMockServer({ scenario = 'default', autoAuth = false } = {}
         failedLogins = 0;
         sessionRevoked = false;
         boardDelayQueue = [];
+        actionControl = { delayMs: 0, errorStatus: 0, errorMessage: '', count: 0 };
         broadcastBoard();
         sendJson(res, 200, { ok: true, scenario: body.scenario || 'default' });
       } catch {
@@ -212,6 +214,29 @@ export function createMockServer({ scenario = 'default', autoAuth = false } = {}
       for (const client of sseClients) client.end();
       sseClients.clear();
       sendJson(res, 200, { ok: true });
+      return;
+    }
+
+    // Dev-only: delay or fail mutating item actions to test pending UI and rollback
+    if (req.method === 'POST' && pathname === '/__dev/action-control') {
+      try {
+        const body = await readJsonBody(req);
+        if (body.reset) {
+          actionControl = { delayMs: 0, errorStatus: 0, errorMessage: '', count: 0 };
+        } else {
+          if (typeof body.delayMs === 'number') actionControl.delayMs = body.delayMs;
+          if (typeof body.errorStatus === 'number') actionControl.errorStatus = body.errorStatus;
+          if (typeof body.errorMessage === 'string') actionControl.errorMessage = body.errorMessage;
+        }
+        sendJson(res, 200, { ok: true, ...actionControl });
+      } catch {
+        sendJson(res, 400, { error: 'Requisição inválida.' });
+      }
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === '/__dev/action-control') {
+      sendJson(res, 200, { ...actionControl });
       return;
     }
 
@@ -651,6 +676,16 @@ export function createMockServer({ scenario = 'default', autoAuth = false } = {}
             sendJson(res, 403, { error: 'Cabeçalhos inválidos.' });
             return;
           }
+          actionControl.count += 1;
+          if (actionControl.delayMs > 0) {
+            await new Promise((r) => setTimeout(r, actionControl.delayMs));
+          }
+          if (actionControl.errorStatus > 0) {
+            sendJson(res, actionControl.errorStatus, {
+              error: actionControl.errorMessage || 'Erro simulado na ação.',
+            });
+            return;
+          }
           if (action === 'move') {
             try {
               const body = await readJsonBody(req);
@@ -736,7 +771,7 @@ export function createMockServer({ scenario = 'default', autoAuth = false } = {}
                 ...(item.events || []),
               ];
               broadcastBoard();
-              sendJson(res, 202, { ok: true });
+              sendJson(res, 202, stripDetailFields(item));
               return;
             }
             if (!item.blocked && (!latestRun || latestRun.state !== 'failed')) {
@@ -767,7 +802,7 @@ export function createMockServer({ scenario = 'default', autoAuth = false } = {}
             item.runs = [item.run, ...(item.runs || [])];
             item.events = [{ at: nowIso, kind: 'run_started', text: 'Nova tentativa enfileirada pelo dono.', url: null }, ...(item.events || [])];
             broadcastBoard();
-            sendJson(res, 202, { ok: true });
+            sendJson(res, 202, stripDetailFields(item));
             return;
           }
 
@@ -781,7 +816,7 @@ export function createMockServer({ scenario = 'default', autoAuth = false } = {}
             item.run.finished_at = nowIso;
             item.events = [{ at: nowIso, kind: 'run_finished', text: 'Execução interrompida pelo dono.', url: null }, ...(item.events || [])];
             broadcastBoard();
-            sendJson(res, 202, { ok: true });
+            sendJson(res, 202, stripDetailFields(item));
             return;
           }
         }
