@@ -125,6 +125,7 @@ func TestBlockedWorkRefusesUnsafeAndSkipsEmpty(t *testing.T) {
 		want string
 	}{
 		{"protected", func(t *testing.T, p string) { writeTest(t, p, ".github/workflows/test.yml", "modified") }, reasonUnsafe},
+		{"sensitive", func(t *testing.T, p string) { writeTest(t, p, "auth/secret-policy.txt", "change") }, reasonSensitive},
 		{"secret", func(t *testing.T, p string) { writeTest(t, p, "leak.txt", "gh"+"p_"+strings.Repeat("A", 30)) }, "possível credencial"},
 		{"empty", func(t *testing.T, p string) {
 			b, err := git(context.Background(), p, "", nil, "show", "HEAD:README.md")
