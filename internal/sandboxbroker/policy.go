@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log"
 	"net"
 	"net/url"
 	"os"
@@ -15,6 +16,8 @@ import (
 	"regexp"
 	"strings"
 	"syscall"
+
+	"github.com/daviholandas/riseon.aitown/internal/fsx"
 )
 
 var (
@@ -472,28 +475,33 @@ func (p Policy) readOnlyCachePath(taskID string) (string, bool) {
 	return filepath.Join(p.readOnlyCacheDir(), taskID), true
 }
 
-// removeNewReadOnlyCache removes an empty per-run read-only cache after a failed create.
-func (p Policy) removeNewReadOnlyCache(taskID string) {
-	cachePath, ok := p.readOnlyCachePath(taskID)
-	if !ok {
-		return
-	}
-	_ = os.Remove(cachePath)
-}
-
-// removeReadOnlyCache removes the entire per-run disk cache for a read-only sandbox once its container is gone.
+// removeReadOnlyCache removes the entire per-run disk cache for a read-only sandbox (including
+// read-only or mode-0000 directories) once its container is gone or after a failed create.
 // It checks with Lstat that the cache root is a real directory so a symlink can never redirect deletion.
-func (p Policy) removeReadOnlyCache(taskID string) {
+func (p Policy) removeReadOnlyCache(taskID string) error {
 	cachePath, ok := p.readOnlyCachePath(taskID)
 	if !ok {
-		return
+		return nil
 	}
 	root := p.readOnlyCacheDir()
 	fi, err := os.Lstat(root)
-	if err != nil || !fi.IsDir() {
-		return
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		log.Printf("sandbox %s: read-only cache root unavailable for cleanup: %v", taskID, err)
+		return err
 	}
-	_ = os.RemoveAll(cachePath)
+	if !fi.IsDir() {
+		err := fmt.Errorf("read-only cache root %s is not a directory", root)
+		log.Printf("sandbox %s: %v", taskID, err)
+		return err
+	}
+	if err := fsx.RemoveTree(cachePath); err != nil {
+		log.Printf("sandbox %s: failed to remove read-only cache: %v", taskID, err)
+		return err
+	}
+	return nil
 }
 
 // ensureWorkspace is EnsureWorkspace that also reports whether this call created the directory

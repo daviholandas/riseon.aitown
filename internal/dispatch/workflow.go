@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/daviholandas/riseon.aitown/internal/board"
+	"github.com/daviholandas/riseon.aitown/internal/fsx"
 )
 
 const (
@@ -619,11 +620,11 @@ func (s *Service) resume(ctx context.Context, c card, r *record) error {
 		}
 		_, err := os.Lstat(ck.private)
 		if err == nil { // no runner starts until the preparation phase is durable
-			if err = os.RemoveAll(ck.private); err != nil {
+			if err = fsx.RemoveTree(ck.private); err != nil {
 				return err
 			}
 		}
-		if err := os.RemoveAll(filepath.Dir(ck.shared)); err != nil {
+		if err := fsx.RemoveTree(filepath.Dir(ck.shared)); err != nil {
 			return err
 		}
 		if x.Role == "lead" && x.Base == "" {

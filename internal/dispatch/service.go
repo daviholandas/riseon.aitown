@@ -22,6 +22,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/daviholandas/riseon.aitown/internal/board"
+	"github.com/daviholandas/riseon.aitown/internal/fsx"
 )
 
 type Project struct {
@@ -904,14 +905,18 @@ func (s *Service) cleanOrphanCheckouts() {
 	if entries, err := os.ReadDir(s.cfg.StateDir); err == nil {
 		for _, e := range entries {
 			if id, ok := strings.CutPrefix(e.Name(), "git-"); ok && runIDPattern.MatchString(id) && !keep[id] {
-				_ = os.RemoveAll(filepath.Join(s.cfg.StateDir, e.Name()))
+				if err := fsx.RemoveTree(filepath.Join(s.cfg.StateDir, e.Name())); err != nil {
+					slog.Warn("failed to remove orphan private checkout", "path", e.Name(), "error", err)
+				}
 			}
 		}
 	}
 	if entries, err := os.ReadDir(s.cfg.Workspaces); err == nil {
 		for _, e := range entries {
 			if id := e.Name(); runIDPattern.MatchString(id) && !keep[id] {
-				_ = os.RemoveAll(filepath.Join(s.cfg.Workspaces, id))
+				if err := fsx.RemoveTree(filepath.Join(s.cfg.Workspaces, id)); err != nil {
+					slog.Warn("failed to remove orphan workspace", "run_id", id, "error", err)
+				}
 			}
 		}
 	}
@@ -922,8 +927,12 @@ func (s *Service) removeCheckoutDirs(c card, id string) {
 		return
 	}
 	ck := s.checkout(c, id)
-	_ = os.RemoveAll(ck.private)
-	_ = os.RemoveAll(filepath.Dir(ck.shared))
+	if err := fsx.RemoveTree(ck.private); err != nil {
+		slog.Warn("failed to remove private checkout", "run_id", id, "error", err)
+	}
+	if err := fsx.RemoveTree(filepath.Dir(ck.shared)); err != nil {
+		slog.Warn("failed to remove shared workspace", "run_id", id, "error", err)
+	}
 }
 
 func (s *Service) discardCorrection(c card, r *record) {
@@ -944,7 +953,15 @@ func (s *Service) cleanVanishedRuns(ctx context.Context, k string, r *record) {
 			return false
 		}
 		ck := s.checkout(card{repo: repo}, id)
-		return os.RemoveAll(ck.private) == nil && os.RemoveAll(filepath.Dir(ck.shared)) == nil
+		privateErr := fsx.RemoveTree(ck.private)
+		if privateErr != nil {
+			slog.Warn("failed to remove vanished private checkout", "run_id", id, "error", privateErr)
+		}
+		sharedErr := fsx.RemoveTree(filepath.Dir(ck.shared))
+		if sharedErr != nil {
+			slog.Warn("failed to remove vanished shared workspace", "run_id", id, "error", sharedErr)
+		}
+		return privateErr == nil && sharedErr == nil
 	})
 	if len(r.VanishedRuns) != count {
 		_ = s.save()

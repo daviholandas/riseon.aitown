@@ -295,6 +295,94 @@ func TestReadOnlyCacheOrphanCleanupAndSizeLimit(t *testing.T) {
 	}
 }
 
+func TestReadOnlyCachePermissionErrorsAndReadOnlyTreeCleanup(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("must run as non-root to verify permission semantics")
+	}
+	rt := newFakeRuntime()
+	p := DefaultPolicy()
+	p.WorkspacesRoot = t.TempDir()
+	p.MaxConcurrent = 2
+	p.MaxReadOnlyCacheBytes = 1024 * 1024
+	srv := NewServer(p, rt)
+
+	// 1. A sandbox that chmods a cache subdirectory to 0000 cannot bypass EnforceCacheLimits.
+	req := httptest.NewRequest(http.MethodPost, "/v1/sandboxes",
+		strings.NewReader(`{"task_id":"ro_hidden","workspace_read_only":true}`))
+	res := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(res, req)
+	if res.Code != http.StatusCreated {
+		t.Fatalf("create ro_hidden: %d %s", res.Code, res.Body)
+	}
+	hiddenDir := filepath.Join(p.WorkspacesRoot, ReadOnlyCacheRoot, "ro_hidden", "secret")
+	if err := os.MkdirAll(hiddenDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(hiddenDir, "data"), []byte("hidden"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(hiddenDir, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	if stopped := srv.EnforceCacheLimits(context.Background()); stopped != 1 {
+		t.Fatalf("expected unreadable cache to fail closed and stop sandbox, got %d", stopped)
+	}
+	if _, err := os.Lstat(filepath.Join(p.WorkspacesRoot, ReadOnlyCacheRoot, "ro_hidden")); !os.IsNotExist(err) {
+		t.Fatalf("unreadable cache should be removed after stopping sandbox, got %v", err)
+	}
+
+	// 2. DELETE removes read-only 0555 directories (like Go module caches).
+	req = httptest.NewRequest(http.MethodPost, "/v1/sandboxes",
+		strings.NewReader(`{"task_id":"ro_modcache","workspace_read_only":true}`))
+	res = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(res, req)
+	if res.Code != http.StatusCreated {
+		t.Fatalf("create ro_modcache: %d %s", res.Code, res.Body)
+	}
+	modCache := filepath.Join(p.WorkspacesRoot, ReadOnlyCacheRoot, "ro_modcache")
+	modSub := filepath.Join(modCache, "go", "pkg", "mod")
+	if err := os.MkdirAll(modSub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(modSub, "a.go"), []byte("package a\n"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(modSub, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Dir(modSub), 0o555); err != nil {
+		t.Fatal(err)
+	}
+	delReq := httptest.NewRequest(http.MethodDelete, "/v1/sandboxes/aitown-sbx-ro_modcache", nil)
+	delRes := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(delRes, delReq)
+	if delRes.Code != http.StatusOK {
+		t.Fatalf("delete ro_modcache: %d %s", delRes.Code, delRes.Body)
+	}
+	if _, err := os.Lstat(modCache); !os.IsNotExist(err) {
+		t.Fatalf("0555 cache tree should be removed on DELETE, got %v", err)
+	}
+
+	// 3. Orphan cleanup removes a 0555 cache tree left after a crash.
+	orphan := filepath.Join(p.WorkspacesRoot, ReadOnlyCacheRoot, "ro_orphan_ro")
+	orphanSub := filepath.Join(orphan, "pkg")
+	if err := os.MkdirAll(orphanSub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(orphanSub, "x"), []byte("x"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(orphanSub, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	if cleaned := srv.CleanOrphanReadOnlyCaches(context.Background()); cleaned != 1 {
+		t.Fatalf("expected 1 orphan 0555 cache removed, got %d", cleaned)
+	}
+	if _, err := os.Lstat(orphan); !os.IsNotExist(err) {
+		t.Fatalf("orphan 0555 cache should be removed, got %v", err)
+	}
+}
+
 func TestBrokerServerLifecycleAndConcurrency(t *testing.T) {
 	rt := newFakeRuntime()
 	p := DefaultPolicy()

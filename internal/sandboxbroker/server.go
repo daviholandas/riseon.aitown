@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"net/http"
 	"os"
@@ -12,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/daviholandas/riseon.aitown/internal/fsx"
 )
 
 type sandboxEntry struct {
@@ -69,7 +72,7 @@ func (s *Server) ReapExpired(ctx context.Context, now time.Time) int {
 	reaped := 0
 	for _, item := range expired {
 		if err := s.runtime.Remove(ctx, item.id); err == nil {
-			s.policy.removeReadOnlyCache(item.taskID)
+			_ = s.policy.removeReadOnlyCache(item.taskID)
 			s.mu.Lock()
 			delete(s.deadlines, item.id)
 			s.mu.Unlock()
@@ -126,9 +129,11 @@ func (s *Server) CleanOrphanReadOnlyCaches(ctx context.Context) int {
 		if entry.Type()&os.ModeSymlink != 0 {
 			continue
 		}
-		if err := os.RemoveAll(filepath.Join(root, name)); err == nil {
-			removed++
+		if err := fsx.RemoveTree(filepath.Join(root, name)); err != nil {
+			log.Printf("orphan read-only cache %s: failed to remove: %v", name, err)
+			continue
 		}
+		removed++
 	}
 	return removed
 }
@@ -156,10 +161,19 @@ func (s *Server) EnforceCacheLimits(ctx context.Context) int {
 			continue
 		}
 		size, err := dirSizeBytes(filepath.Join(root, taskID), limit)
-		if err != nil || size <= limit {
+		if err != nil {
+			if errors.Is(err, fs.ErrPermission) {
+				// Fail closed: a sandbox that chmods a cache directory to 0000 cannot hide usage.
+				log.Printf("sandbox %s: read-only cache unreadable (%v); treating as limit exceeded and stopping sandbox", taskID, err)
+			} else {
+				log.Printf("sandbox %s: read-only cache size check failed: %v", taskID, err)
+				continue
+			}
+		} else if size <= limit {
 			continue
+		} else {
+			log.Printf("sandbox %s: read-only cache exceeded limit (%d > %d bytes); stopping sandbox", taskID, size, limit)
 		}
-		log.Printf("sandbox %s: read-only cache exceeded limit (%d > %d bytes); stopping sandbox", taskID, size, limit)
 		name := "aitown-sbx-" + taskID
 		info, err := s.runtime.Inspect(ctx, name)
 		if err != nil {
@@ -167,7 +181,7 @@ func (s *Server) EnforceCacheLimits(ctx context.Context) int {
 				log.Printf("sandbox %s: failed to inspect after cache limit overrun: %v", taskID, err)
 				continue
 			}
-			s.policy.removeReadOnlyCache(taskID)
+			_ = s.policy.removeReadOnlyCache(taskID)
 			stopped++
 			continue
 		}
@@ -178,7 +192,7 @@ func (s *Server) EnforceCacheLimits(ctx context.Context) int {
 			log.Printf("sandbox %s: failed to stop after cache limit overrun: %v", taskID, err)
 			continue
 		}
-		s.policy.removeReadOnlyCache(taskID)
+		_ = s.policy.removeReadOnlyCache(taskID)
 		s.mu.Lock()
 		delete(s.deadlines, info.ID)
 		s.mu.Unlock()
@@ -258,7 +272,7 @@ func (s *Server) createLocked(ctx context.Context, spec ValidatedSpec, readOnly 
 	info, err := s.runtime.CreateAndStart(ctx, spec)
 	if err != nil {
 		if roCacheCreated {
-			s.policy.removeNewReadOnlyCache(spec.TaskID)
+			_ = s.policy.removeReadOnlyCache(spec.TaskID)
 		}
 		if created {
 			s.policy.removeNewWorkspace(spec.TaskID)
@@ -381,7 +395,7 @@ func (s *Server) handleSandboxItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if taskID := info.Labels[TaskIDLabel]; taskID != "" {
-		s.policy.removeReadOnlyCache(taskID)
+		_ = s.policy.removeReadOnlyCache(taskID)
 	}
 	s.mu.Lock()
 	delete(s.deadlines, info.ID)
