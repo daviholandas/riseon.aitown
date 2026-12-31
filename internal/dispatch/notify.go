@@ -253,6 +253,29 @@ func sanitizeNotifyTitle(raw string) string {
 	return truncateRunes(s, notifyTitleMaxRunes)
 }
 
+// cleanOwnerText removes terminal controls and secrets before untrusted agent
+// data is persisted or displayed. Schema limits bound the input arrays.
+func cleanOwnerText(raw string, maxBytes int) string {
+	s := raw
+	s = notifyANSIOscRE.ReplaceAllString(s, "")
+	s = notifyANSIDcsRE.ReplaceAllString(s, "")
+	s = notifyANSICsiRE.ReplaceAllString(s, "")
+	s = notifyANSIEscRE.ReplaceAllString(s, "")
+	s = notifyBidiRE.ReplaceAllString(s, "")
+	s = notifyCtrlRE.ReplaceAllString(s, " ")
+	// Strip terminal sequences first so they cannot split a token and evade
+	// redaction; redact before bounding the result.
+	return strings.TrimSpace(sanitizeTraceText(s, maxBytes))
+}
+
+func notifyBlockedData(run *board.Run) string {
+	if run == nil || run.BlockedReason == "" {
+		return ""
+	}
+	s := notifyMentionRE.ReplaceAllString("Motivo: "+run.BlockedReason, "${1}@\u200b${2}")
+	return truncateRunes(s, 600)
+}
+
 func truncateRunes(s string, maxRunes int) string {
 	if maxRunes <= 0 || utf8.RuneCountInString(s) <= maxRunes {
 		return s
@@ -345,8 +368,8 @@ func formatNotifyMessage(kind, repo string, number int, title, detail, action, l
 	return truncateRunes(strings.Join(lines, "\n"), notifyTextMaxRunes)
 }
 
-// notifyFailureText mirrors web/dashboard/js/format.js KNOWN_FAILURE_REASONS using fixed pt-BR templates only.
-// It never forwards raw agent output, raw errors or secrets.
+// notifyFailureText mirrors web/dashboard/js/format.js KNOWN_FAILURE_REASONS using fixed pt-BR templates.
+// Blocked Engineer details are separately sanitized by notifyBlockedData.
 func notifyFailureText(item board.Item, run *board.Run) (what, next string) {
 	raw := ""
 	if item.BlockedReason != nil {
@@ -417,6 +440,9 @@ func notifyFailureText(item board.Item, run *board.Run) (what, next string) {
 	case fk == "budget_exceeded" || fk == "usage_missing" || strings.Contains(lower, "excedeu a reserva de tokens"):
 		return "O uso de tokens excedeu a reserva ou não foi confirmado.",
 			"Verifique o limite de reserva de tokens na configuração da Factory ou divida a tarefa em partes menores antes de tentar novamente."
+	case strings.Contains(lower, "limite de memória do ambiente de trabalho"):
+		return "A execução ultrapassou o limite de memória do ambiente de trabalho.",
+			"Rode testes e builds com menos paralelismo e tente novamente."
 	case strings.Contains(lower, "provedor ou modelo inesperado"):
 		return "O Hermes informou um provedor ou modelo inesperado.",
 			"Confira a configuração de modelos permitidos para este papel na tela Agentes antes de tentar novamente."
@@ -680,6 +706,10 @@ func (s *Service) emitItemTransitionLocked(item board.Item, prev notifiedItem, p
 	if cur.Blocked && (!prevExists || !prev.Blocked || (cur.BlockedReason != "" && cur.BlockedReason != prev.BlockedReason)) {
 		what, next := notifyFailureText(item, item.Run)
 		detail := fmt.Sprintf("%s Etapa atual: %s.", what, stageText)
+		if data := notifyBlockedData(item.Run); data != "" {
+			detail += "\n" + data
+			next = "Abra o painel para responder e continuar."
+		}
 		return s.enqueueNotificationLocked("problem", formatNotifyMessage("problem", item.Repo, item.Number, item.Title, detail, next, dashURL, "Abrir no painel"), false, now)
 	}
 	if item.Run != nil && item.Run.State == "failed" && item.Run.ID != prev.LastFailedRunID {

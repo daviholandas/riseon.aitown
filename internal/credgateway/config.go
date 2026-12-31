@@ -34,6 +34,9 @@ const (
 	// InjectTelegramNotify accepts only an authenticated {text, silent} JSON POST on one fixed path and builds
 	// the Telegram sendMessage request itself with the configured chat_id and link preview disabled.
 	InjectTelegramNotify = "telegram_notify"
+	// InjectImageDigest serves a credential-free read-only manifest digest lookup against a fixed table of
+	// public container registries (POST /<name>/resolve).
+	InjectImageDigest = "image_digest"
 )
 
 // MinSecretLength rejects obviously wrong credentials (and keeps response redaction from matching noise).
@@ -140,8 +143,8 @@ type Provenance struct {
 	store   *urlStore
 }
 
-// Enabled reports whether the route has a credential.
-func (r *Route) Enabled() bool { return r.secret != "" }
+// Enabled reports whether the route has a credential (or is a credential-free built-in route).
+func (r *Route) Enabled() bool { return r.secret != "" || r.Inject == InjectImageDigest }
 
 // Config is the gateway route table (nodes/bright/credential-gateway/routes.yaml).
 type Config struct {
@@ -207,10 +210,23 @@ func (c *Config) Resolve(getenv func(string) string) error {
 			}
 			hosts[h] = true
 		}
-		if !envNameRE.MatchString(r.CredentialEnv) {
+		if r.Inject != InjectImageDigest && !envNameRE.MatchString(r.CredentialEnv) {
 			return fmt.Errorf("route %q: credential_env %q is not a valid env name", r.Name, r.CredentialEnv)
 		}
 		switch r.Inject {
+		case InjectImageDigest:
+			if r.CredentialEnv != "" || r.Header != "" || r.CallerKeyEnv != "" || r.ChatIDEnv != "" ||
+				r.Upstream != "" || r.UpstreamEnv != "" || r.CAEnv != "" ||
+				r.Provenance != nil || r.DirectOAuth || r.Tailnet ||
+				len(r.QueryParams) > 0 || len(r.StripBetas) > 0 || len(r.Hosts) > 0 {
+				return fmt.Errorf("route %q: %s does not allow credentials, upstreams, header, provenance, direct_oauth, tailnet, hosts, query_params, strip_betas or ca_env", r.Name, InjectImageDigest)
+			}
+			if len(r.Paths) != 1 || r.Paths[0] != "/resolve" {
+				return fmt.Errorf("route %q: %s requires paths: [/resolve]", r.Name, InjectImageDigest)
+			}
+			if len(r.Methods) != 1 || r.Methods[0] != http.MethodPost {
+				return fmt.Errorf("route %q: %s requires methods: [POST]", r.Name, InjectImageDigest)
+			}
 		case InjectBearer, InjectTelegramPath:
 			if r.Header != "" {
 				return fmt.Errorf("route %q: header is only valid with inject: header", r.Name)
@@ -242,7 +258,7 @@ func (c *Config) Resolve(getenv func(string) string) error {
 				return fmt.Errorf("route %q: caller_key_env and chat_id_env are only valid with inject: %s", r.Name, InjectTelegramNotify)
 			}
 		default:
-			return fmt.Errorf("route %q: inject must be %s, %s, %s or %s", r.Name, InjectBearer, InjectHeader, InjectTelegramPath, InjectTelegramNotify)
+			return fmt.Errorf("route %q: inject must be %s, %s, %s, %s or %s", r.Name, InjectBearer, InjectHeader, InjectTelegramPath, InjectTelegramNotify, InjectImageDigest)
 		}
 
 		for _, beta := range r.StripBetas {
@@ -264,6 +280,8 @@ func (c *Config) Resolve(getenv func(string) string) error {
 				return fmt.Errorf("route %q: upstream_env %q is not a valid env name", r.Name, r.UpstreamEnv)
 			}
 			upstream = strings.TrimSpace(getenv(r.UpstreamEnv))
+		case r.Inject == InjectImageDigest:
+			// Fixed in-code registry allowlist; no upstream URL configured.
 		case r.Upstream == "":
 			return fmt.Errorf("route %q: upstream is required", r.Name)
 		}
@@ -299,6 +317,9 @@ func (c *Config) Resolve(getenv func(string) string) error {
 			}
 		}
 
+		if r.Inject == InjectImageDigest {
+			continue
+		}
 		secret := strings.TrimSpace(getenv(r.CredentialEnv))
 		if secret == "" {
 			continue // disabled route: answered with 503, never forwarded

@@ -28,7 +28,9 @@ func main() {
 	}
 	// The secrets now live only in the route table; drop them from this process environment as well.
 	for _, r := range cfg.Routes {
-		_ = os.Unsetenv(r.CredentialEnv)
+		if r.CredentialEnv != "" {
+			_ = os.Unsetenv(r.CredentialEnv)
+		}
 		if r.CallerKeyEnv != "" {
 			_ = os.Unsetenv(r.CallerKeyEnv)
 		}

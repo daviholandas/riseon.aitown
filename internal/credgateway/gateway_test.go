@@ -388,6 +388,12 @@ func TestRepoRoutesFileLoads(t *testing.T) {
 		t.Fatal("no routes")
 	}
 	for _, r := range cfg.Routes {
+		if r.Inject == InjectImageDigest {
+			if !r.Enabled() {
+				t.Fatalf("credential-free route %s must be enabled", r.Name)
+			}
+			continue
+		}
 		if r.Enabled() {
 			t.Fatalf("route %s enabled without a credential", r.Name)
 		}

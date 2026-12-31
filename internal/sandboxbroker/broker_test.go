@@ -5,11 +5,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -27,10 +31,31 @@ type fakeRuntime struct {
 	lastExecID string
 	createHook func()
 	createErr  error
+	// execErr makes every exec fail, like a stream that breaks when the sandbox dies under the command;
+	// execResult replaces the normal result (the exit 128 Docker reports for an exec in a container that died).
+	execErr    error
+	execResult *ExecResult
+	inspects   int
+	killed     map[string]bool // containers with a Docker `kill` event
+	killErr    error
 }
 
 func newFakeRuntime() *fakeRuntime {
-	return &fakeRuntime{sandboxes: make(map[string]SandboxInfo), containers: make(map[string]ContainerInfo)}
+	return &fakeRuntime{sandboxes: make(map[string]SandboxInfo), containers: make(map[string]ContainerInfo), killed: map[string]bool{}}
+}
+
+// end makes container id look like a sandbox whose main process exited with code at finished.
+func (f *fakeRuntime) end(id string, code int, oom bool, finished time.Time) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	ci := f.containers[id]
+	ci.State, ci.ExitCode, ci.OOMKilled, ci.FinishedAt = "exited", code, oom, finished
+	f.containers[id] = ci
+	f.containers[ci.Name] = ci
+	if info, ok := f.sandboxes[id]; ok {
+		info.State = "exited"
+		f.sandboxes[id] = info
+	}
 }
 
 // addContainer registers an arbitrary (possibly non-managed) container addressable by id and name.
@@ -50,7 +75,12 @@ func (f *fakeRuntime) CreateAndStart(_ context.Context, spec ValidatedSpec) (San
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.created = append(f.created, spec)
+	// The first sandbox of a task keeps the predictable ID the tests address; a recreation gets a new one, as
+	// Docker would give a new container ID.
 	id := "sbx-" + spec.TaskID
+	if len(f.created) > 1 {
+		id = fmt.Sprintf("%s-%d", id, len(f.created))
+	}
 	info := SandboxInfo{
 		ID:      id,
 		Name:    spec.Name,
@@ -72,6 +102,7 @@ func (f *fakeRuntime) CreateAndStart(_ context.Context, spec ValidatedSpec) (San
 func (f *fakeRuntime) Inspect(_ context.Context, id string) (ContainerInfo, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.inspects++
 	ci, ok := f.containers[id]
 	if !ok {
 		return ContainerInfo{}, ErrNotFound
@@ -84,16 +115,31 @@ func (f *fakeRuntime) Exec(_ context.Context, id string, req ExecRequest) (ExecR
 	defer f.mu.Unlock()
 	f.lastExec = req
 	f.lastExecID = id
+	if f.execErr != nil {
+		return ExecResult{}, f.execErr
+	}
+	if f.execResult != nil {
+		return *f.execResult, nil
+	}
 	return ExecResult{ExitCode: 0, Stdout: "ok\n"}, nil
 }
 
 func (f *fakeRuntime) Remove(_ context.Context, id string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	name := f.containers[id].Name
 	delete(f.sandboxes, id)
 	delete(f.containers, id)
+	delete(f.containers, name)
+	delete(f.killed, id)
 	f.removed = append(f.removed, id)
 	return nil
+}
+
+func (f *fakeRuntime) WasKilled(_ context.Context, id string, _ time.Time) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.killed[id], f.killErr
 }
 
 func (f *fakeRuntime) List(_ context.Context) ([]SandboxInfo, error) {
@@ -121,13 +167,13 @@ func TestPolicyEnforcesGVisorAndIsolation(t *testing.T) {
 	if spec.Runtime != "runsc" {
 		t.Fatalf("expected runsc runtime, got %q", spec.Runtime)
 	}
-	// Omitting MemoryMB and TTLSeconds grants the full policy defaults (2048 MiB, >= 3600s + 150s grace).
+	// Omitting MemoryMB and TTLSeconds grants the full policy defaults (4096 MiB, >= 3600s + 150s grace).
 	defSpec, err := p.ValidateAndBuild(CreateRequest{TaskID: "task_defaults"})
 	if err != nil {
 		t.Fatalf("default spec: %v", err)
 	}
-	if defSpec.MemoryBytes != 2048*1024*1024 {
-		t.Fatalf("expected default MemoryBytes 2048 MiB, got %d", defSpec.MemoryBytes)
+	if defSpec.MemoryBytes != 4096*1024*1024 {
+		t.Fatalf("expected default MemoryBytes 4096 MiB, got %d", defSpec.MemoryBytes)
 	}
 	if defSpec.TTLSeconds < 3600+150 {
 		t.Fatalf("expected default TTLSeconds >= 3750, got %d", defSpec.TTLSeconds)
@@ -164,7 +210,7 @@ func TestPolicyRejectsUnsafeInputs(t *testing.T) {
 	}{
 		{"bad task_id", CreateRequest{TaskID: "../escape"}},
 		{"unlisted image", CreateRequest{TaskID: "t1", Image: "ubuntu:latest"}},
-		{"excess memory", CreateRequest{TaskID: "t1", MemoryMB: 4096}},
+		{"excess memory", CreateRequest{TaskID: "t1", MemoryMB: 8192}},
 		{"excess cpus", CreateRequest{TaskID: "t1", CPUs: 4.0}},
 		{"excess ttl", CreateRequest{TaskID: "t1", TTLSeconds: 99999}},
 		{"traversal workdir", CreateRequest{TaskID: "t1", Workdir: "../../etc"}},
@@ -703,7 +749,7 @@ func TestEnsureWorkspace(t *testing.T) {
 	if fi, err := os.Stat(cache); err != nil || !fi.IsDir() || fi.Mode().Perm() != 0o700 {
 		t.Fatalf("private disk cache permissions: %v %v", fi, err)
 	}
-	if err := os.Remove(cache); err != nil {
+	if err := os.RemoveAll(cache); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(root, cache); err != nil {
@@ -1046,11 +1092,424 @@ func TestCreateSendsDefaultMemoryAndTTLToDocker(t *testing.T) {
 		t.Fatalf("create: %v", err)
 	}
 	hc, _ := created["HostConfig"].(map[string]any)
-	if got, _ := hc["Memory"].(float64); int64(got) != 2048*1024*1024 {
-		t.Fatalf("HostConfig.Memory = %v, want %d", hc["Memory"], int64(2048*1024*1024))
+	if got, _ := hc["Memory"].(float64); int64(got) != 4096*1024*1024 {
+		t.Fatalf("HostConfig.Memory = %v, want %d", hc["Memory"], int64(4096*1024*1024))
+	}
+	// Memory plus swap is explicit: 1 GiB of swap above the 4 GiB limit, not Docker's default of another 4 GiB.
+	if got, _ := hc["MemorySwap"].(float64); int64(got) != 5120*1024*1024 {
+		t.Fatalf("HostConfig.MemorySwap = %v, want %d", hc["MemorySwap"], int64(5120*1024*1024))
+	}
+	// A dead sandbox must stay inspectable until the broker recorded how it ended.
+	if auto, _ := hc["AutoRemove"].(bool); auto {
+		t.Fatalf("HostConfig.AutoRemove must be false: %v", hc)
 	}
 	cmd, _ := created["Cmd"].([]any)
 	if len(cmd) != 2 || cmd[0] != "sleep" || cmd[1] != "3900" {
 		t.Fatalf("Cmd = %v, want [sleep 3900]", created["Cmd"])
+	}
+}
+
+// A sandbox gets swap in proportion to its memory (a quarter), capped by the policy: a 256 MiB sandbox dies
+// quickly instead of thrashing the host swap, and a 4 GiB one gets 1 GiB. Zero caps swap entirely.
+func TestSwapAllowanceFollowsMemoryUpToThePolicyCap(t *testing.T) {
+	for memoryMB, wantSwapMB := range map[int64]int64{4096: 1024, 2048: 512, 1024: 256, 256: 64, 128: 32} {
+		spec, err := DefaultPolicy().ValidateAndBuild(CreateRequest{TaskID: "swap", MemoryMB: memoryMB})
+		if err != nil {
+			t.Fatalf("%d MiB: %v", memoryMB, err)
+		}
+		if got := spec.MemorySwapBytes - spec.MemoryBytes; got != wantSwapMB*1024*1024 {
+			t.Errorf("%d MiB: swap = %d, want %d MiB", memoryMB, got, wantSwapMB*1024*1024)
+		}
+	}
+	p := DefaultPolicy()
+	p.MaxSwapBytes = 0
+	spec, err := p.ValidateAndBuild(CreateRequest{TaskID: "swap"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if spec.MemorySwapBytes != spec.MemoryBytes {
+		t.Fatalf("without a swap allowance MemorySwap must equal memory, got %d and %d", spec.MemorySwapBytes, spec.MemoryBytes)
+	}
+}
+
+// Temporary files belong on the disk cache, not on the tmpfs charged to the sandbox memory: every TMPDIR-like
+// setting and the JVM's own point at a per-run directory on /cache that the broker creates for both kinds of run.
+func TestTemporaryFilesGoToTheDiskCache(t *testing.T) {
+	root := t.TempDir()
+	rt := newFakeRuntime()
+	p := DefaultPolicy()
+	p.WorkspacesRoot = root
+	ts := httptest.NewServer(NewServer(p, rt).Handler())
+	defer ts.Close()
+	for _, tc := range []struct {
+		task     string
+		readOnly bool
+		cache    string
+	}{{"tmp_rw", false, filepath.Join(root, "tmp_rw", ".aitown-cache")}, {"tmp_ro", true, filepath.Join(root, ReadOnlyCacheRoot, "tmp_ro")}} {
+		code, body := doReq(t, http.MethodPost, ts.URL+"/v1/sandboxes", CreateRequest{TaskID: tc.task, WorkspaceReadOnly: tc.readOnly})
+		if code != http.StatusCreated {
+			t.Fatalf("create %s: %d %s", tc.task, code, body)
+		}
+		for _, d := range []string{tc.cache, filepath.Join(tc.cache, "tmp")} {
+			if fi, err := os.Stat(d); err != nil || !fi.IsDir() || fi.Mode().Perm() != 0o700 {
+				t.Errorf("%s: %s must exist as a private directory, got %v %v", tc.task, d, fi, err)
+			}
+		}
+	}
+	env := map[string]string{}
+	for _, entry := range rt.created[0].Env {
+		if key, value, ok := strings.Cut(entry, "="); ok {
+			env[key] = value
+		}
+	}
+	for _, key := range []string{"TMPDIR", "TMP", "TEMP"} {
+		if env[key] != CacheTmpDir {
+			t.Errorf("%s = %q, want %q", key, env[key], CacheTmpDir)
+		}
+	}
+	if !strings.Contains(env["JAVA_TOOL_OPTIONS"], "-Djava.io.tmpdir="+CacheTmpDir) {
+		t.Errorf("JAVA_TOOL_OPTIONS = %q: the JVM only reads java.io.tmpdir", env["JAVA_TOOL_OPTIONS"])
+	}
+	if _, ok := rt.created[0].Tmpfs["/tmp"]; !ok {
+		t.Errorf("/tmp must stay mounted and usable: %v", rt.created[0].Tmpfs)
+	}
+	// The per-run directory must be a real directory, never a redirect planted in the cache volume.
+	if err := os.Remove(filepath.Join(root, "tmp_rw", ".aitown-cache", "tmp")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(root, filepath.Join(root, "tmp_rw", ".aitown-cache", "tmp")); err != nil {
+		t.Fatal(err)
+	}
+	rt.end("sbx-tmp_rw", 137, false, time.Now())
+	code, body := doReq(t, http.MethodPost, ts.URL+"/v1/sandboxes", CreateRequest{TaskID: "tmp_rw"})
+	if code != http.StatusInternalServerError || !strings.Contains(string(body), "not a directory") {
+		t.Fatalf("a symlinked tmp directory must refuse the create: %d %s", code, body)
+	}
+	if len(rt.created) != 2 {
+		t.Fatalf("no sandbox may start on a refused workspace: %d creates", len(rt.created))
+	}
+}
+
+// createSandbox creates task through the broker and returns the container ID.
+func createSandbox(t *testing.T, ts *httptest.Server, task string) string {
+	t.Helper()
+	code, body := doReq(t, http.MethodPost, ts.URL+"/v1/sandboxes", CreateRequest{TaskID: task, TTLSeconds: 600})
+	if code != http.StatusCreated {
+		t.Fatalf("create %s: %d %s", task, code, body)
+	}
+	var info SandboxInfo
+	if err := json.Unmarshal(body, &info); err != nil || info.ID == "" {
+		t.Fatalf("create %s: bad answer %s (%v)", task, body, err)
+	}
+	return info.ID
+}
+
+// A sandbox killed by the memory cgroup mid-command is reported with its cause, not as "not found": the command
+// that died gets 410 out_of_memory with the limit, so does any later exec, and the replacement created for the
+// same run takes the name over while the old ID keeps answering how it ended.
+func TestExecReportsSandboxThatRanOutOfMemory(t *testing.T) {
+	rt := newFakeRuntime()
+	ts := newTestServer(t, rt, nil)
+	id := createSandbox(t, ts, "oom")
+
+	// The exec stream breaks under the command and the daemon records the death a moment later: the sentry of a
+	// runsc container killed by the memory cgroup may carry OOMKilled=false and exit 137 (proved on real gVisor:
+	// Docker 29 sets OOMKilled and emits an `oom` event, but no `kill` event).
+	rt.execErr = errors.New("inspect exec: docker API GET returned 404")
+	go func() {
+		time.Sleep(400 * time.Millisecond)
+		rt.end(id, 137, false, time.Now())
+	}()
+	rt.mu.Lock()
+	inspects := rt.inspects
+	rt.mu.Unlock()
+	code, body := doReq(t, http.MethodPost, ts.URL+"/v1/sandboxes/"+id+"/exec", ExecRequest{Command: []string{"make", "test"}})
+	if code != http.StatusGone || !strings.Contains(string(body), `"code":"out_of_memory"`) ||
+		!strings.Contains(string(body), `"memory_mb":4096`) || !strings.Contains(string(body), "ran out of memory") {
+		t.Fatalf("exec on a sandbox killed by the memory cgroup: %d %s", code, body)
+	}
+	rt.mu.Lock()
+	polled := rt.inspects - inspects
+	rt.mu.Unlock()
+	if polled < 2 {
+		t.Fatalf("the broker must wait for the daemon to record the death (inspects: %d)", polled)
+	}
+	rt.execErr = nil
+
+	// Any later exec on the dead sandbox answers the same, and so does exec by name.
+	for _, ref := range []string{id, "aitown-sbx-oom"} {
+		code, body = doReq(t, http.MethodPost, ts.URL+"/v1/sandboxes/"+ref+"/exec", ExecRequest{Command: []string{"true"}})
+		if code != http.StatusGone || !strings.Contains(string(body), `"code":"out_of_memory"`) {
+			t.Fatalf("exec on %s after the kill: %d %s", ref, code, body)
+		}
+	}
+	if rt.lastExecID != id {
+		t.Fatalf("no command may run on a dead sandbox, exec reached %q", rt.lastExecID)
+	}
+
+	// Docker's own verdict, when the runtime reports it, needs no further evidence (Docker 29 and current runsc
+	// set it), and an event log that cannot be read does not matter then.
+	flagged := createSandbox(t, ts, "oom_flagged")
+	rt.killErr = errors.New("docker unavailable")
+	rt.end(flagged, 137, true, time.Now())
+	code, body = doReq(t, http.MethodPost, ts.URL+"/v1/sandboxes/"+flagged+"/exec", ExecRequest{Command: []string{"true"}})
+	if code != http.StatusGone || !strings.Contains(string(body), `"code":"out_of_memory"`) {
+		t.Fatalf("OOMKilled=true: %d %s", code, body)
+	}
+	rt.killErr = nil
+
+	// The run recreates the sandbox: the dead container gives way, its read-only cache is kept for the run.
+	code, body = doReq(t, http.MethodPost, ts.URL+"/v1/sandboxes", CreateRequest{TaskID: "oom", TTLSeconds: 120})
+	if code != http.StatusCreated {
+		t.Fatalf("recreate after out of memory: %d %s", code, body)
+	}
+	var info SandboxInfo
+	if err := json.Unmarshal(body, &info); err != nil || info.ID == id {
+		t.Fatalf("the replacement must be a new container: %s (%v)", body, err)
+	}
+	if !slices.Contains(rt.removed, id) || len(rt.created) != 3 {
+		t.Fatalf("the dead container must be replaced: removed=%v created=%d", rt.removed, len(rt.created))
+	}
+	if !info.ExpiresAt.After(time.Now()) || info.MemoryMB != 4096 {
+		t.Fatalf("the create answer must carry the limit and the deadline: %+v", info)
+	}
+	code, body = doReq(t, http.MethodPost, ts.URL+"/v1/sandboxes/"+id+"/exec", ExecRequest{Command: []string{"true"}})
+	if code != http.StatusGone || !strings.Contains(string(body), `"code":"out_of_memory"`) {
+		t.Fatalf("the replaced ID must still answer how it ended: %d %s", code, body)
+	}
+	code, body = doReq(t, http.MethodPost, ts.URL+"/v1/sandboxes/"+info.ID+"/exec", ExecRequest{Command: []string{"true"}})
+	if code != http.StatusOK {
+		t.Fatalf("the replacement must run commands: %d %s", code, body)
+	}
+	code, body = doReq(t, http.MethodDelete, ts.URL+"/v1/sandboxes/"+id, nil)
+	if code != http.StatusOK {
+		t.Fatalf("DELETE of the replaced sandbox: %d %s", code, body)
+	}
+}
+
+// Real gVisor: the exec of a sandbox the memory cgroup killed under it does not fail in the Docker API. It ends
+// with exit 128 and the shim's "containerManager.WaitPID failed: EOF", and the container is dead. That is not a
+// result: the broker waits for the daemon to record the death and reports how the sandbox ended.
+func TestExecExit128OnKilledSandboxIsReportedAsItsEnd(t *testing.T) {
+	rt := newFakeRuntime()
+	ts := newTestServer(t, rt, nil)
+	id := createSandbox(t, ts, "exit128")
+	rt.execResult = &ExecResult{ExitCode: 128, Stderr: "waiting on pid 5: urpc method \"containerManager.WaitPID\" failed: EOF\n"}
+	go func() {
+		time.Sleep(400 * time.Millisecond)
+		rt.end(id, 137, true, time.Now())
+	}()
+	code, body := doReq(t, http.MethodPost, ts.URL+"/v1/sandboxes/"+id+"/exec", ExecRequest{Command: []string{"tail", "/dev/zero"}})
+	if code != http.StatusGone || !strings.Contains(string(body), `"code":"out_of_memory"`) {
+		t.Fatalf("exit 128 of a sandbox killed under the command: %d %s, want 410 out_of_memory", code, body)
+	}
+
+	// Exit 128 from a sandbox that is alive (Docker could not start the exec) stays an ordinary result.
+	alive := createSandbox(t, ts, "exit128_alive")
+	rt.execResult = &ExecResult{ExitCode: 128}
+	code, body = doReq(t, http.MethodPost, ts.URL+"/v1/sandboxes/"+alive+"/exec", ExecRequest{Command: []string{"true"}})
+	if code != http.StatusOK || !strings.Contains(string(body), `"exit_code":128`) {
+		t.Fatalf("exit 128 of a live sandbox: %d %s, want the result", code, body)
+	}
+}
+
+// The other ways a sandbox ends are told apart the same way, and only a sandbox that never existed is a 404.
+func TestExecDistinguishesExpiredRemovedAndUnknownEnds(t *testing.T) {
+	rt := newFakeRuntime()
+	ts := newTestServer(t, rt, nil)
+	cases := []struct {
+		task   string
+		code   int
+		oom    bool
+		killed bool
+		want   string
+	}{
+		{"ttl", 0, false, false, EndExpired},          // the idle `sleep TTL` ran out
+		{"docker_kill", 137, false, true, EndRemoved}, // someone asked the daemon for SIGKILL
+		{"docker_stop", 143, false, true, EndRemoved},
+		{"panic", 2, false, false, EndUnknown},
+	}
+	ids := map[string]string{}
+	for _, tc := range cases {
+		ids[tc.task] = createSandbox(t, ts, tc.task)
+		rt.killed[ids[tc.task]] = tc.killed
+		rt.end(ids[tc.task], tc.code, tc.oom, time.Now())
+		code, body := doReq(t, http.MethodPost, ts.URL+"/v1/sandboxes/"+ids[tc.task]+"/exec", ExecRequest{Command: []string{"true"}})
+		if code != http.StatusGone || !strings.Contains(string(body), `"code":"`+tc.want+`"`) {
+			t.Errorf("%s (exit %d): %d %s, want 410 %s", tc.task, tc.code, code, body, tc.want)
+		}
+	}
+
+	// A sandbox that was removed through the broker answers 410 removed by ID and 200 to a repeated DELETE.
+	id := createSandbox(t, ts, "gone")
+	if code, _ := doReq(t, http.MethodDelete, ts.URL+"/v1/sandboxes/"+id, nil); code != http.StatusOK {
+		t.Fatalf("DELETE: %d", code)
+	}
+	code, body := doReq(t, http.MethodPost, ts.URL+"/v1/sandboxes/"+id+"/exec", ExecRequest{Command: []string{"true"}})
+	if code != http.StatusGone || !strings.Contains(string(body), `"code":"removed"`) {
+		t.Fatalf("exec after DELETE: %d %s", code, body)
+	}
+	if code, _ := doReq(t, http.MethodDelete, ts.URL+"/v1/sandboxes/"+id, nil); code != http.StatusOK {
+		t.Fatalf("DELETE of an already removed sandbox must confirm: %d", code)
+	}
+
+	// Never existed: 404, for exec and DELETE alike.
+	for _, ref := range []string{"sbx-never", "aitown-sbx-never", "deadbeef"} {
+		if code, _ := doReq(t, http.MethodPost, ts.URL+"/v1/sandboxes/"+ref+"/exec", ExecRequest{Command: []string{"true"}}); code != http.StatusNotFound {
+			t.Errorf("exec on %s: %d, want 404", ref, code)
+		}
+		if code, _ := doReq(t, http.MethodDelete, ts.URL+"/v1/sandboxes/"+ref, nil); code != http.StatusNotFound {
+			t.Errorf("DELETE %s: %d, want 404", ref, code)
+		}
+	}
+
+	// When the daemon's event log cannot be read, exit 137 is not guessed.
+	rt.killErr = errors.New("docker unavailable")
+	id = createSandbox(t, ts, "unattributed")
+	rt.end(id, 137, false, time.Now())
+	code, body = doReq(t, http.MethodPost, ts.URL+"/v1/sandboxes/"+id+"/exec", ExecRequest{Command: []string{"true"}})
+	if code != http.StatusGone || !strings.Contains(string(body), `"code":"unknown"`) {
+		t.Fatalf("unreadable events: %d %s", code, body)
+	}
+}
+
+// No dead container or record leaks: the reaper removes dead sandboxes after endRetention (with their read-only
+// cache), forgets records after endRecordRetention and never keeps more than maxEndRecords of them.
+func TestReaperRemovesDeadSandboxesAndOldRecords(t *testing.T) {
+	root := t.TempDir()
+	rt := newFakeRuntime()
+	p := DefaultPolicy()
+	p.WorkspacesRoot = root
+	srv := NewServer(p, rt)
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	fresh := createSandbox(t, ts, "dead_fresh")
+	old := createSandbox(t, ts, "dead_old")
+	rt.end(fresh, 137, false, time.Now())
+	rt.end(old, 0, false, time.Now().Add(-endRetention-time.Minute))
+	roCache := filepath.Join(root, ReadOnlyCacheRoot, "dead_old")
+	if err := os.MkdirAll(roCache, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if removed := srv.ReapExpired(context.Background(), time.Now()); removed != 1 || len(rt.removed) != 1 || rt.removed[0] != old {
+		t.Fatalf("only the sandbox past endRetention may be removed now, got %d (removed=%v)", removed, rt.removed)
+	}
+	if _, err := os.Lstat(roCache); !os.IsNotExist(err) {
+		t.Fatalf("the read-only cache goes with its dead container: %v", err)
+	}
+	for _, id := range []string{fresh, old} {
+		code, body := doReq(t, http.MethodPost, ts.URL+"/v1/sandboxes/"+id+"/exec", ExecRequest{Command: []string{"true"}})
+		want := `"code":"out_of_memory"`
+		if id == old {
+			want = `"code":"expired"`
+		}
+		if code != http.StatusGone || !strings.Contains(string(body), want) {
+			t.Fatalf("exec on %s after the sweep: %d %s, want 410 %s", id, code, body, want)
+		}
+	}
+	// The next sandbox is not blocked by the dead one: it never counted as active.
+	srv.policy.MaxConcurrent = 1
+	createSandbox(t, ts, "after_death")
+
+	// Everything past the retention goes, and the records follow after their own.
+	later := time.Now().Add(endRetention + time.Minute)
+	srv.ReapExpired(context.Background(), later)
+	if !slices.Contains(rt.removed, fresh) {
+		t.Fatalf("the fresh dead sandbox must go once past endRetention: removed=%v", rt.removed)
+	}
+	code, body := doReq(t, http.MethodPost, ts.URL+"/v1/sandboxes/"+fresh+"/exec", ExecRequest{Command: []string{"true"}})
+	if code != http.StatusGone || !strings.Contains(string(body), `"code":"out_of_memory"`) {
+		t.Fatalf("the record outlives the container: %d %s", code, body)
+	}
+	srv.ReapExpired(context.Background(), later.Add(endRecordRetention+time.Minute))
+	code, _ = doReq(t, http.MethodPost, ts.URL+"/v1/sandboxes/"+fresh+"/exec", ExecRequest{Command: []string{"true"}})
+	if code != http.StatusNotFound {
+		t.Fatalf("a record past endRecordRetention must be forgotten: %d", code)
+	}
+	srv.recordEnd("overflow", endRecord{reason: EndOOM, endedAt: time.Now().Add(-time.Hour)})
+	for i := range maxEndRecords {
+		srv.recordEnd(fmt.Sprintf("bulk-%d", i), endRecord{reason: EndOOM, endedAt: time.Now()})
+	}
+	if _, kept := srv.endOf("overflow"); kept || len(srv.ended) != maxEndRecords {
+		t.Fatalf("records must stay bounded: len=%d oldest kept=%v", len(srv.ended), kept)
+	}
+}
+
+// A broker that restarts finds the sandboxes that died while it was down and still answers how they ended.
+func TestBrokerRestartRecoversHowDeadSandboxesEnded(t *testing.T) {
+	rt := newFakeRuntime()
+	ts := newTestServer(t, rt, nil)
+	oom := createSandbox(t, ts, "down_oom")
+	killed := createSandbox(t, ts, "down_killed")
+	for _, id := range []string{oom, killed} {
+		rt.end(id, 137, false, time.Now())
+	}
+	rt.killed[killed] = true
+
+	// The new broker knows nothing of the first life: only Docker's state is left.
+	restarted := NewServer(DefaultPolicy(), rt)
+	restartedTs := httptest.NewServer(restarted.Handler())
+	defer restartedTs.Close()
+	for id, want := range map[string]string{oom: EndOOM, killed: EndRemoved} {
+		code, body := doReq(t, http.MethodPost, restartedTs.URL+"/v1/sandboxes/"+id+"/exec", ExecRequest{Command: []string{"true"}})
+		if code != http.StatusGone || !strings.Contains(string(body), `"code":"`+want+`"`) {
+			t.Errorf("after restart exec on %s: %d %s, want 410 %s", id, code, body, want)
+		}
+	}
+	if code, _ := doReq(t, http.MethodPost, restartedTs.URL+"/v1/sandboxes/sbx-never/exec", ExecRequest{Command: []string{"true"}}); code != http.StatusNotFound {
+		t.Errorf("an unknown sandbox is still a 404 after restart: %d", code)
+	}
+	// The sweep at startup records them and lets exec keep answering after the containers are gone.
+	restarted.ReapExpired(context.Background(), time.Now().Add(endRetention+time.Minute))
+	if len(rt.removed) != 2 {
+		t.Fatalf("dead containers past retention must be removed at the sweep: %v", rt.removed)
+	}
+	code, body := doReq(t, http.MethodPost, restartedTs.URL+"/v1/sandboxes/"+oom+"/exec", ExecRequest{Command: []string{"true"}})
+	if code != http.StatusGone || !strings.Contains(string(body), `"code":"out_of_memory"`) {
+		t.Fatalf("after the sweep: %d %s", code, body)
+	}
+}
+
+// WasKilled reads the daemon's buffered `kill` events for the container only, between the start and now, and
+// does not stream (the window closes by itself).
+func TestWasKilledReadsBufferedKillEvents(t *testing.T) {
+	queries := make(chan url.Values, 1)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/v1.45/events", func(w http.ResponseWriter, r *http.Request) {
+		queries <- r.URL.Query()
+		if !strings.Contains(r.URL.Query().Get("filters"), "container") {
+			http.Error(w, "unfiltered", http.StatusBadRequest)
+			return
+		}
+		if strings.Contains(r.URL.Query().Get("filters"), "other") {
+			_, _ = w.Write([]byte(`{"Type":"container","Action":"die","Actor":{"ID":"cid"}}` + "\n"))
+			return
+		}
+		_, _ = w.Write([]byte(`{"Type":"container","Action":"exec_create","Actor":{"ID":"cid"}}` + "\n" +
+			`{"Type":"container","Action":"kill","Actor":{"ID":"cid","Attributes":{"signal":"9"}}}` + "\n" +
+			`{"Type":"container","Action":"die","Actor":{"ID":"cid"}}` + "\n"))
+	})
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+	c := NewDockerClient(ts.URL)
+	since := time.Now().Add(-time.Minute)
+	killed, err := c.WasKilled(context.Background(), "cid", since)
+	if err != nil || !killed {
+		t.Fatalf("a kill event must be found: killed=%v err=%v", killed, err)
+	}
+	query := <-queries
+	sinceValue, untilValue := query.Get("since"), query.Get("until")
+	// The daemon filters with whole seconds and keeps events up to `until` only: both must carry the fraction,
+	// or a kill in the current second is missed.
+	if !strings.HasPrefix(sinceValue, strconv.FormatInt(since.Unix(), 10)+".") || !strings.Contains(untilValue, ".") {
+		t.Fatalf("since/until must be sub-second timestamps: since=%q until=%q", sinceValue, untilValue)
+	}
+	if untilSeconds, _ := strconv.ParseFloat(untilValue, 64); untilSeconds > float64(time.Now().Unix()+1) {
+		t.Fatalf("until must not be in the future (the stream would wait): %q", untilValue)
+	}
+	// Another container's kill is not this one's.
+	if killed, err := c.WasKilled(context.Background(), "other", since); err != nil || killed {
+		t.Fatalf("no kill event for this container: killed=%v err=%v", killed, err)
 	}
 }

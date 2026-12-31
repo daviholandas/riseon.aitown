@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import {
   NO_DATA,
   OWNER_ACTION_LABELS,
+  STEP_KIND_LABELS,
   awaitingOwnerMergeMessage,
   buildRunReportText,
   eventText,
@@ -62,6 +63,80 @@ test('null values always render as "sem dados", never as 0', () => {
   assert.equal(formatInt(null), NO_DATA);
   assert.equal(formatInt(0), '0');
   assert.match(formatPercent(78.6), /78,6%/);
+});
+
+test('blocked detail shows safe reason, answer box, save status and closed details', () => {
+  const run = {
+    id: 'r1',
+    role: 'engineer',
+    state: 'failed',
+    error: 'O Engineer relatou um impedimento.',
+    blocked_reason: '1. <img onerror=alert(1)>',
+    work_saved: true,
+    risks: ['CI pendente'],
+    tests_run: [{ command: 'test', passed: true, details: 'ok' }],
+  };
+  const item = {
+    repo: 'octo-org/example',
+    number: 12,
+    title: 'Item',
+    stage: 'in-progress',
+    blocked: true,
+    blocked_reason: run.blocked_reason,
+    allowed_moves: [],
+    run,
+    runs: [run],
+  };
+  const state = { detail: { loading: false, data: item }, route: { repo: item.repo, number: item.number } };
+  const view = withFakeDoc(() => renderDetailView(state, { navigate() {}, retryItem() {}, answerItem() {} }));
+  const text = nodeText(view);
+  assert.match(text, /O que falta de você/);
+  assert.match(text, /<img onerror=alert\(1\)>/);
+  assert.match(text, /Responder e continuar/);
+  assert.match(text, /Trabalho salvo para a próxima execução\./);
+  assert.match(text, /Riscos e testes relatados/);
+  assert.match(text, /CI pendente/);
+  assert.match(text, /Teste: test — passou/);
+  assert.equal(collectNodes(view).filter((node) => node.tagName === 'textarea').length, 1);
+  assert.equal(collectNodes(view).filter((node) => node.tagName === 'img').length, 0);
+  const details = collectNodes(view).filter((node) => node.tagName === 'details' && node.className === 'problem-extra');
+  assert.equal(details.length, 1);
+  assert.equal(!('open' in details[0].attrs), true);
+  const reasonIdx = text.indexOf('O que falta de você');
+  const answerIdx = text.indexOf('Responder e continuar');
+  const savedIdx = text.indexOf('Trabalho salvo para a próxima execução.');
+  const extraIdx = text.indexOf('Riscos e testes relatados');
+  assert.ok(reasonIdx < answerIdx && answerIdx < savedIdx && savedIdx < extraIdx, 'unexpected blocked panel order');
+});
+
+test('blocked detail shows both question and refusal reason when work was not saved', () => {
+  const refusal = 'O trabalho altera arquivos protegidos e não foi publicado.';
+  const run = {
+    id: 'r2',
+    role: 'engineer',
+    state: 'failed',
+    error: refusal,
+    blocked_reason: '1. Qual opção você prefere?',
+    work_saved: false,
+  };
+  const item = {
+    repo: 'octo-org/example',
+    number: 12,
+    title: 'Item',
+    stage: 'in-progress',
+    blocked: true,
+    blocked_reason: refusal,
+    allowed_moves: [],
+    run,
+    runs: [run],
+  };
+  const state = { detail: { loading: false, data: item }, route: { repo: item.repo, number: item.number } };
+  const view = withFakeDoc(() => renderDetailView(state, { navigate() {}, retryItem() {}, answerItem() {} }));
+  const text = nodeText(view);
+  assert.match(text, /Qual opção você prefere\?/);
+  assert.match(text, /Trabalho não salvo: O trabalho altera arquivos protegidos/);
+  assert.equal(collectNodes(view).filter((node) => node.tagName === 'textarea').length, 1);
+  assert.equal(collectNodes(view).filter((node) => node.tagName === 'details' && node.className === 'problem-extra').length, 0);
 });
 
 test('needsMoveConfirmation flags work-releasing and sensitive moves', () => {
@@ -559,6 +634,7 @@ test('explainFailure maps every known dispatcher reason in pt-BR and falls back 
     'MiniMax está indisponível. Aguarde o serviço voltar ou escolha outro provedor antes de tentar novamente.',
     'Z.AI não reconheceu o modelo. Confira o modelo configurado para o papel e tente novamente.',
     'O Hermes terminou sem confirmar o resultado ou o consumo. Tente novamente e, se persistir, peça ao operador para verificar os logs locais.',
+    'A execução ultrapassou o limite de memória do ambiente de trabalho mesmo depois de recriá-lo duas vezes. Rode testes e builds com menos paralelismo e tente novamente.',
   ];
   for (const reason of knownReasons) {
     const out = explainFailure({ run: { role: 'engineer', state: 'failed', error: reason } });
@@ -936,6 +1012,14 @@ test('PART 2: warning only inside details, cache token split, run_token_limit ma
     run: { role: 'engineer', state: 'failed', error: 'A execução excedeu a reserva de tokens (limite run_token_reserve na configuração).' },
   });
   assert.equal(reserveOld.id, 'budget_exceeded');
+
+  // 1b. The sandbox memory limit has its own entry: the next step names less parallelism.
+  const sandboxMemory = explainFailure({
+    run: { role: 'engineer', state: 'failed', error: 'A execução ultrapassou o limite de memória do ambiente de trabalho mesmo depois de recriá-lo duas vezes. Rode testes e builds com menos paralelismo e tente novamente.' },
+  });
+  assert.equal(sandboxMemory.id, 'sandbox_memory');
+  assert.match(sandboxMemory.next, /menos paralelismo/);
+  assert.equal(STEP_KIND_LABELS.sandbox, 'Ambiente de trabalho');
 
   // 2. Token line shows cache split only when new fields exist.
   assert.equal(formatInputTokensLine({ input_tokens: 6800 }, 6800), 'Entrada: 6.800 tokens');

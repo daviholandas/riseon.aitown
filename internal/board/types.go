@@ -44,6 +44,12 @@ type RunReview struct {
 	Findings map[string]int `json:"findings,omitempty"`
 }
 
+type RunTest struct {
+	Command string `json:"command"`
+	Passed  bool   `json:"passed"`
+	Details string `json:"details"`
+}
+
 type Run struct {
 	ID                string       `json:"id"`
 	Role              string       `json:"role"`
@@ -65,6 +71,10 @@ type Run struct {
 	RetryAt           *time.Time   `json:"retry_at,omitempty"`
 	Activity          string       `json:"activity,omitempty"`
 	Review            *RunReview   `json:"review,omitempty"`
+	BlockedReason     string       `json:"blocked_reason,omitempty"`
+	WorkSaved         *bool        `json:"work_saved,omitempty"`
+	Risks             []string     `json:"risks,omitempty"`
+	TestsRun          []RunTest    `json:"tests_run,omitempty"`
 }
 
 type Event struct {

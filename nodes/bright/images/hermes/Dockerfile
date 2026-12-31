@@ -259,7 +259,7 @@ CMD ["hermes", "gateway", "run"]
 # in read-only. The dispatcher runner can layer its own files independently.
 USER root
 COPY factory/profiles/ /opt/aitown/factory/profiles/
-COPY factory/sandbox/__init__.py factory/sandbox/plugin.yaml /opt/hermes-agent/plugins/aitown-sandbox/
+COPY factory/sandbox/__init__.py factory/sandbox/image_digest.py factory/sandbox/plugin.yaml /opt/hermes-agent/plugins/aitown-sandbox/
 COPY --chmod=0555 nodes/bright/images/hermes/aitown-hermes-role.py /usr/local/bin/aitown-hermes-role
 COPY nodes/bright/images/hermes/harden-factory-tools.py /tmp/harden-factory-tools.py
 # renovate: datasource=git-refs depName=https://github.com/NousResearch/hermes-official-plugins version=main

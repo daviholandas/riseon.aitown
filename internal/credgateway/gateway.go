@@ -64,6 +64,7 @@ type Gateway struct {
 	proxy      *httputil.ReverseProxy
 	tlsConfig  *tls.Config
 	notifyHTTP *http.Client
+	digest     *imageDigestService
 
 	// LookupNetIP and DialContext are overridable for tests.
 	LookupNetIP func(ctx context.Context, network, host string) ([]netip.Addr, error)
@@ -99,6 +100,7 @@ func New(cfg *Config, tlsConfig *tls.Config) (*Gateway, error) {
 	}
 	g.tlsConfig = tlsConfig.Clone()
 	g.notifyHTTP = g.notifyClient()
+	g.digest = g.newImageDigestService()
 	transport := &http.Transport{
 		Proxy:                 nil, // never chained through an ambient proxy
 		DialContext:           g.dialUpstream,
@@ -199,6 +201,10 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if route.Inject == InjectTelegramNotify {
 		g.handleTelegramNotify(w, r, start, route, rest)
+		return
+	}
+	if route.Inject == InjectImageDigest {
+		g.handleImageDigest(w, r, start, route, rest)
 		return
 	}
 	if r.ContentLength > g.maxBody {
@@ -302,11 +308,11 @@ func (r *Route) upstreamPath(rest string) (string, error) {
 	if strings.Contains(rest, "..") {
 		return "", errors.New("path traversal rejected")
 	}
-	if r.Inject == InjectTelegramNotify {
+	if r.Inject == InjectTelegramNotify || r.Inject == InjectImageDigest {
 		if !r.paths[rest] {
 			return "", errors.New("path not allowed")
 		}
-		// handleTelegramNotify constructs the tokenized sendMessage URL itself.
+		// These handlers construct fixed upstream URLs themselves.
 		return "", nil
 	}
 	if r.Inject == InjectTelegramPath {
