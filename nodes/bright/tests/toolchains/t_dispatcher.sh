@@ -86,6 +86,15 @@ run_check "$T/bad-repo.yaml"
 contains "a recusa de repo inválido nomeia o projeto" "Octo-Org/Bad!" "$out"
 contains "a recusa de repo inválido nomeia o campo" "repo" "$out"
 
+cat >"$T/empty-projects.yaml" <<'YAML'
+owner: octocat
+app_bot: example-factory[bot]
+origin: https://factory.internal.example.com
+projects: []
+YAML
+run_check "$T/empty-projects.yaml"
+equals "check-config aceita lista de projetos vazia" 0 "$rc"
+
 run_check "$T/does-not-exist.yaml"
 [[ $rc -ne 0 ]] && ok "check-config falha quando o arquivo não existe" || no "check-config falha quando o arquivo não existe"
 

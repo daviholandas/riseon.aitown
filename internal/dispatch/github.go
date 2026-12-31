@@ -44,6 +44,8 @@ type GitHub struct {
 	testToken           string
 	mu                  sync.Mutex
 	tokens              map[string]installationToken
+	installTokens       map[string]installationToken
+	repoInstallations   map[string]string
 }
 
 type installationToken struct {
@@ -80,6 +82,12 @@ func NewGitHub(appID, installation string, keyPEM []byte) (*GitHub, error) {
 }
 
 func (g *GitHub) token(ctx context.Context, repo string) (string, error) {
+	return g.scopedToken(ctx, repo, false)
+}
+
+// Actions logs need a separately scoped token: installations without Actions
+// permission must still be able to use the normal dispatcher token.
+func (g *GitHub) scopedToken(ctx context.Context, repo string, actions bool) (string, error) {
 	if !validRepo(repo) {
 		return "", errors.New("invalid repository")
 	}
@@ -89,7 +97,11 @@ func (g *GitHub) token(ctx context.Context, repo string) (string, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	now := time.Now()
-	if token := g.tokens[repo]; now.Add(5 * time.Minute).Before(token.Expires) {
+	cacheKey := repo
+	if actions {
+		cacheKey += "#actions"
+	}
+	if token := g.tokens[cacheKey]; now.Add(5 * time.Minute).Before(token.Expires) {
 		return token.Value, nil
 	}
 	header := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"RS256","typ":"JWT"}`))
@@ -105,15 +117,23 @@ func (g *GitHub) token(ctx context.Context, repo string) (string, error) {
 	}
 	var token installationToken
 	_, name, _ := strings.Cut(repo, "/")
-	err = g.request(ctx, "POST", "/app/installations/"+g.installation+"/access_tokens", unsigned+"."+base64.RawURLEncoding.EncodeToString(signature),
-		map[string]any{"repositories": []string{name}, "permissions": map[string]string{"contents": "write", "issues": "write", "pull_requests": "write", "checks": "read", "deployments": "read"}}, &token)
+	permissions := map[string]string{"contents": "write", "issues": "write", "pull_requests": "write", "checks": "read", "deployments": "read"}
+	if actions {
+		permissions["actions"] = "read"
+	}
+	instID := g.installation
+	if override := g.repoInstallations[repo]; override != "" {
+		instID = override
+	}
+	err = g.request(ctx, "POST", "/app/installations/"+instID+"/access_tokens", unsigned+"."+base64.RawURLEncoding.EncodeToString(signature),
+		map[string]any{"repositories": []string{name}, "permissions": permissions}, &token)
 	if err != nil {
 		return "", err
 	}
 	if token.Value == "" || strings.ContainsAny(token.Value, "\r\n") || !token.Expires.After(now.Add(5*time.Minute)) || token.Expires.After(now.Add(70*time.Minute)) {
 		return "", errors.New("invalid GitHub installation token")
 	}
-	g.tokens[repo] = token
+	g.tokens[cacheKey] = token
 	return token.Value, nil
 }
 
@@ -151,7 +171,7 @@ func (g *GitHub) requestHeader(ctx context.Context, method, endpoint, token stri
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, statusError(resp.StatusCode)
+		return resp.Header, statusError(resp.StatusCode)
 	}
 	if out == nil {
 		return resp.Header, nil
@@ -258,6 +278,7 @@ type issue struct {
 	Title       string    `json:"title"`
 	Body        string    `json:"body"`
 	State       string    `json:"state"`
+	StateReason string    `json:"state_reason,omitempty"`
 	NodeID      string    `json:"node_id"`
 	User        identity  `json:"user"`
 	Labels      []label   `json:"labels"`

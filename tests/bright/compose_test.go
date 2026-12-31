@@ -216,14 +216,28 @@ func TestComposeSecurityBoundaries(t *testing.T) {
 		}
 	}
 
+	// An 8 GiB node with 2 GiB of swap (ansible/roles/bright_ops) keeps 768 MiB free. The toolchain sync never
+	// runs beside a sandbox and must fit in RAM on its own. A sandbox at its whole limit may overlap containers
+	// at their caps (measured: about 1,400 MiB in use against 3,600 MiB of caps): the node's swap covers the
+	// overlap, minus what the sandbox itself may take and the reserve.
+	const nodeMiB, reserveMiB, swapMiB = 8192, 768, 2048
 	brokerEnv := compose.Services["sandbox-broker"].Environment
 	memoryValue, _ := brokerEnv["BROKER_MAX_MEMORY_MB"].(string)
+	swapValue, _ := brokerEnv["BROKER_MAX_SWAP_MB"].(string)
 	concurrentValue, _ := brokerEnv["BROKER_MAX_CONCURRENT"].(string)
 	maxSandboxMemory, _ := strconv.Atoi(memoryValue)
+	maxSandboxSwap, _ := strconv.Atoi(swapValue)
 	maxSandboxes, _ := strconv.Atoi(concurrentValue)
-	if maxSandboxMemory <= 0 || maxSandboxes <= 0 || totalMiB+max(maxSandboxMemory*maxSandboxes, syncMiB) > 7424 {
-		t.Errorf("Bright needs 768 MiB free: service caps=%d MiB, plus sandboxes=%d x %d MiB or the toolchain sync=%d MiB",
-			totalMiB, maxSandboxes, maxSandboxMemory, syncMiB)
+	if maxSandboxMemory <= 0 || maxSandboxes <= 0 || syncMiB > nodeMiB-reserveMiB {
+		t.Errorf("Bright needs %d MiB free for the toolchain sync=%d MiB", reserveMiB, syncMiB)
+	}
+	// The sandbox swap is explicit and never more than half of the node's swap, so one sandbox cannot fill it.
+	if maxSandboxSwap <= 0 || maxSandboxSwap > swapMiB/2 {
+		t.Errorf("BROKER_MAX_SWAP_MB=%d: the sandbox swap must be explicit and at most half of the node swap (%d MiB)", maxSandboxSwap, swapMiB/2)
+	}
+	if totalMiB+max(maxSandboxMemory*maxSandboxes, syncMiB) > nodeMiB+swapMiB-maxSandboxSwap-reserveMiB {
+		t.Errorf("Bright needs %d MiB free beyond the swap: service caps=%d MiB, plus sandboxes=%d x %d MiB (+%d MiB swap) or the toolchain sync=%d MiB",
+			reserveMiB, totalMiB, maxSandboxes, maxSandboxMemory, maxSandboxSwap, syncMiB)
 	}
 	// A long run must end at the runner's deadline with its clear message, never because the sandbox TTL expired.
 	runnerSrc, err := os.ReadFile("../../nodes/bright/images/hermes/dispatcher-runner.py")

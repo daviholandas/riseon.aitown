@@ -23,6 +23,8 @@ network, no docker socket. It runs `bright.test` (Go, build tag `e2e`, stdlib on
 | `/toolchains` read-only, `/cache` isolated task disk directory with capacity above 1 GiB | `TestToolchainsReadOnlyAndCachePrivate` |
 | Go-only toolchain set builds a module | `TestMinimalGoToolchainBuilds` (`mise.e2e.toml`) |
 | egress allowlist, metadata IP, RFC1918, no bypass | `TestEgressThroughProxy` |
+| a command beyond the memory limit: 410 `out_of_memory` with the limit, and the replacement of the same task keeps workspace and `/cache` | `TestOutOfMemorySandboxIsExplainedAndReplaced` |
+| read-only sandbox: workspace read-only, per-run disk cache and `TMPDIR` on disk, private per run | `TestReadOnlySandboxKeepsWorkspaceReadOnlyAndCacheWritable` |
 | non-managed containers answer 404 | `TestNonManagedContainersAreInvisible` |
 | 5 parallel creates, `MaxConcurrent=3` | `TestConcurrencyLimitYieldsExactlyThree` |
 | Bright secrets rejected | `TestExecEnvRejectsBrightSecrets` |

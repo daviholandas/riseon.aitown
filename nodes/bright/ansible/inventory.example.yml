@@ -33,11 +33,18 @@ all:
           bright_image_public_key: ""  # Trusted Cosign public PEM, as a YAML block scalar
           bright_image_digests: {}
           # hermes, dispatcher, sandbox-broker, sandbox-egress-proxy, sandbox-base, credential-gateway
+          # projects is imported once into projects.json on the first start. Afterwards the dashboard
+          # (and projects.json in dispatcher-state) is the source of truth; re-running the installer
+          # does not resurrect disconnected projects or remove projects connected from the dashboard.
           bright_dispatcher_config:
             owner: octocat
             app_bot: 'example-factory[bot]'
-            projects:
-              - repo: octo-org/example
+            projects: []
+            # Optional initial seed, for example:
+            #   - repo: octo-org/example
+            # Optional defaults for preparing existing repositories from the dashboard (project.yml caller):
+            # factory_ci_repo: octo-org/factory-ci
+            # factory_ci_sha: '0123456789abcdef0123456789abcdef01234567'  # Full non-zero 40-hex commit SHA
           # Tools added to the sandbox toolchains without rebuilding the sandbox image. The playbook syncs them
           # into /toolchains before the dispatcher accepts work; they are not in nodes/bright/sandbox/mise.lock,
           # so mise verifies no checksum for them.

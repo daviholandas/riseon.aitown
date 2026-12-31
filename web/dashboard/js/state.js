@@ -23,6 +23,8 @@ export const state = {
 
   board: { loading: true, error: null, data: null },
   projects: { loading: true, error: null, data: null },
+  availableProjects: { loading: false, error: null, data: null, refreshing: false },
+  preparations: { loading: false, error: null, data: null },
   agents: { loading: true, error: null, data: null },
   models: { loading: true, error: null, data: null, refreshing: false },
   metrics: { loading: true, error: null, data: null },
@@ -71,6 +73,8 @@ export function traceKey(repo, number, runId) {
 export function clearSessionData() {
   state.board = { loading: false, error: null, data: null };
   state.projects = { loading: false, error: null, data: null };
+  state.availableProjects = { loading: false, error: null, data: null, refreshing: false };
+  state.preparations = { loading: false, error: null, data: null };
   state.agents = { loading: false, error: null, data: null };
   state.models = { loading: false, error: null, data: null, refreshing: false };
   state.metrics = { loading: false, error: null, data: null };

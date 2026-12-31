@@ -27,6 +27,8 @@ const (
 	notifyMaxBadRequestAttempts = 3
 	notifyMaxAge                = 24 * time.Hour
 	notifyStallThreshold        = 20 * time.Minute
+	notifyCauseGroupWindow      = 30 * time.Minute
+	notifyCauseGroupMaxList     = 10
 	notifyPauseInterval         = 30 * time.Minute
 	notifyTitleMaxRunes         = 80
 	notifyTextMaxRunes          = 4096
@@ -54,13 +56,26 @@ var notifyTransport = func() *http.Transport {
 }()
 
 type notifyState struct {
-	BaselineRepos    map[string]bool         `json:"baseline_repos,omitempty"`
-	PendingBaseline  map[string]bool         `json:"pending_baseline,omitempty"`
-	Items            map[string]notifiedItem `json:"items,omitempty"`
-	Queue            []queuedMessage         `json:"queue,omitempty"`
-	ExpiredProviders map[string]bool         `json:"expired_providers,omitempty"`
-	DailyLimitDay    string                  `json:"daily_limit_day,omitempty"`
-	StalledRuns      map[string]bool         `json:"stalled_runs,omitempty"`
+	BaselineRepos     map[string]bool            `json:"baseline_repos,omitempty"`
+	PendingBaseline   map[string]bool            `json:"pending_baseline,omitempty"`
+	Items             map[string]notifiedItem    `json:"items,omitempty"`
+	Queue             []queuedMessage            `json:"queue,omitempty"`
+	ExpiredProviders  map[string]bool            `json:"expired_providers,omitempty"`
+	DailyLimitDay     string                     `json:"daily_limit_day,omitempty"`
+	StalledRuns       map[string]bool            `json:"stalled_runs,omitempty"`
+	ActiveCauseGroups map[string]causeGroupState `json:"active_cause_groups,omitempty"`
+}
+
+type causeGroupState struct {
+	Type        string    `json:"type"`
+	TypeLabel   string    `json:"type_label,omitempty"`
+	CauseKey    string    `json:"cause_key"`
+	Actor       string    `json:"actor,omitempty"`
+	OwnerAction string    `json:"owner_action,omitempty"`
+	FirstAt     time.Time `json:"first_at"`
+	LastAt      time.Time `json:"last_at"`
+	WindowEnd   time.Time `json:"window_end"`
+	Items       []string  `json:"items"`
 }
 
 type notifiedItem struct {
@@ -70,6 +85,7 @@ type notifiedItem struct {
 	OwnerAction       string `json:"owner_action,omitempty"`
 	PRNumber          int    `json:"pr_number,omitempty"`
 	Merged            bool   `json:"merged,omitempty"`
+	ClosedOutcome     string `json:"closed_outcome,omitempty"`
 	ProductionPRURL   string `json:"production_pr_url,omitempty"`
 	LastFailedRunID   string `json:"last_failed_run_id,omitempty"`
 	LastFailedRunRole string `json:"last_failed_run_role,omitempty"`
@@ -116,6 +132,9 @@ func (s *Service) ensureNotifyStateLocked() *notifyState {
 	}
 	if ns.StalledRuns == nil {
 		ns.StalledRuns = map[string]bool{}
+	}
+	if ns.ActiveCauseGroups == nil {
+		ns.ActiveCauseGroups = map[string]causeGroupState{}
 	}
 	return ns
 }
@@ -253,6 +272,29 @@ func sanitizeNotifyTitle(raw string) string {
 	return truncateRunes(s, notifyTitleMaxRunes)
 }
 
+// cleanOwnerText removes terminal controls and secrets before untrusted agent
+// data is persisted or displayed. Schema limits bound the input arrays.
+func cleanOwnerText(raw string, maxBytes int) string {
+	s := raw
+	s = notifyANSIOscRE.ReplaceAllString(s, "")
+	s = notifyANSIDcsRE.ReplaceAllString(s, "")
+	s = notifyANSICsiRE.ReplaceAllString(s, "")
+	s = notifyANSIEscRE.ReplaceAllString(s, "")
+	s = notifyBidiRE.ReplaceAllString(s, "")
+	s = notifyCtrlRE.ReplaceAllString(s, " ")
+	// Strip terminal sequences first so they cannot split a token and evade
+	// redaction; redact before bounding the result.
+	return strings.TrimSpace(sanitizeTraceText(s, maxBytes))
+}
+
+func notifyBlockedData(run *board.Run) string {
+	if run == nil || run.BlockedReason == "" {
+		return ""
+	}
+	s := notifyMentionRE.ReplaceAllString("Motivo: "+run.BlockedReason, "${1}@\u200b${2}")
+	return truncateRunes(s, 600)
+}
+
 func truncateRunes(s string, maxRunes int) string {
 	if maxRunes <= 0 || utf8.RuneCountInString(s) <= maxRunes {
 		return s
@@ -345,8 +387,8 @@ func formatNotifyMessage(kind, repo string, number int, title, detail, action, l
 	return truncateRunes(strings.Join(lines, "\n"), notifyTextMaxRunes)
 }
 
-// notifyFailureText mirrors web/dashboard/js/format.js KNOWN_FAILURE_REASONS using fixed pt-BR templates only.
-// It never forwards raw agent output, raw errors or secrets.
+// notifyFailureText mirrors web/dashboard/js/format.js KNOWN_FAILURE_REASONS using fixed pt-BR templates.
+// Blocked Engineer details are separately sanitized by notifyBlockedData.
 func notifyFailureText(item board.Item, run *board.Run) (what, next string) {
 	raw := ""
 	if item.BlockedReason != nil {
@@ -386,13 +428,13 @@ func notifyFailureText(item board.Item, run *board.Run) (what, next string) {
 			"Leia a versão atual da issue e, se estiver correta, mova o item para Pronto."
 	case strings.Contains(lower, "mudou fora do despachante"):
 		return "A branch ou o PR da fábrica mudou fora do despachante.",
-			"Confira a branch e o PR no GitHub para ver o que mudou fora da Factory. Desfaça a alteração externa ou mova o item para Refinamento para recomeçar."
+			"Confira a branch e o PR no GitHub para ver o que mudou fora da Factory. Desfaça a alteração externa e tente novamente, ou encerre a task."
 	case strings.Contains(lower, "pr foi mesclado durante a revisão"):
 		return "O PR foi mesclado durante a revisão.",
 			"O PR já foi mesclado e não há nova revisão a executar. Confira o item em Homologação."
 	case strings.Contains(lower, "pr foi fechado sem merge"):
 		return "O PR foi fechado sem merge.",
-			"Reabra o PR no GitHub ou mova o item para Refinamento para iniciar uma nova implementação."
+			"Reabra o PR no GitHub e tente novamente, ou encerre a task."
 	case strings.Contains(lower, "arquivos protegidos") || strings.Contains(lower, "repositório inseguro"):
 		return "A execução tentou devolver arquivos protegidos ou um repositório inseguro.",
 			`Abra "Ver detalhes técnicos" no painel. Ajuste a tarefa para não alterar arquivos protegidos, links simbólicos ou submódulos e tente novamente.`
@@ -404,7 +446,7 @@ func notifyFailureText(item board.Item, run *board.Run) (what, next string) {
 			"Reduza o texto da issue ou divida a tarefa em issues menores e tente novamente."
 	case strings.Contains(lower, "especificação excede o limite"):
 		return "A especificação excede o limite de tamanho.",
-			"Divida a feature em partes menores ou encurte a issue e mova para Refinamento novamente."
+			"Encurte a issue e tente novamente, ou encerre a task e crie features menores."
 	case strings.Contains(lower, "especificação inválida ou a issue mudou"):
 		return "A especificação retornada é inválida ou a issue mudou.",
 			"Confira se a issue foi editada durante o refinamento. Revise o conteúdo atual e tente novamente."
@@ -417,6 +459,9 @@ func notifyFailureText(item board.Item, run *board.Run) (what, next string) {
 	case fk == "budget_exceeded" || fk == "usage_missing" || strings.Contains(lower, "excedeu a reserva de tokens"):
 		return "O uso de tokens excedeu a reserva ou não foi confirmado.",
 			"Verifique o limite de reserva de tokens na configuração da Factory ou divida a tarefa em partes menores antes de tentar novamente."
+	case strings.Contains(lower, "limite de memória do ambiente de trabalho"):
+		return "A execução ultrapassou o limite de memória do ambiente de trabalho.",
+			"Rode testes e builds com menos paralelismo e tente novamente."
 	case strings.Contains(lower, "provedor ou modelo inesperado"):
 		return "O Hermes informou um provedor ou modelo inesperado.",
 			"Confira a configuração de modelos permitidos para este papel na tela Agentes antes de tentar novamente."
@@ -526,6 +571,9 @@ func snapshotNotifiedItem(item board.Item, merged bool) notifiedItem {
 	if item.ProductionPRURL != nil {
 		ni.ProductionPRURL = *item.ProductionPRURL
 	}
+	if item.Closed != nil {
+		ni.ClosedOutcome = item.Closed.Outcome
+	}
 	if item.Run != nil && item.Run.State == "failed" {
 		ni.LastFailedRunID = item.Run.ID
 		ni.LastFailedRunRole = item.Run.Role
@@ -597,6 +645,12 @@ func (s *Service) observeNotificationsLocked(freshItems []board.Item, mergedByKe
 		ns.BaselineRepos[repo] = true
 		dirty = true
 	}
+	if flushedDirty, flushedQueued := s.flushExpiredCauseGroupsLocked(now); flushedDirty {
+		dirty = true
+		if flushedQueued {
+			queued = true
+		}
+	}
 	if dirty {
 		if err := s.save(); err == nil && queued {
 			s.signalNotify()
@@ -659,6 +713,10 @@ func (s *Service) emitItemTransitionLocked(item board.Item, prev notifiedItem, p
 	}
 
 	// Priority 2: "Conclusão"
+	if cur.ClosedOutcome == closeOutcomeCancelled && prevExists && prev.ClosedOutcome != closeOutcomeCancelled {
+		detail := fmt.Sprintf("Tarefa encerrada pelo dono como cancelada. Etapa: %s.", stageText)
+		return s.enqueueNotificationLocked("done", formatNotifyMessage("done", item.Repo, item.Number, item.Title, detail, "", dashURL, "Abrir no painel"), true, now)
+	}
 	if cur.Stage == "done" && prevExists && prev.Stage != "done" {
 		detail := "O item foi concluído. Etapa atual: Concluído."
 		return s.enqueueNotificationLocked("done", formatNotifyMessage("done", item.Repo, item.Number, item.Title, detail, "", dashURL, "Abrir no painel"), false, now)
@@ -679,15 +737,18 @@ func (s *Service) emitItemTransitionLocked(item board.Item, prev notifiedItem, p
 	// Priority 3: "Problema"
 	if cur.Blocked && (!prevExists || !prev.Blocked || (cur.BlockedReason != "" && cur.BlockedReason != prev.BlockedReason)) {
 		what, next := notifyFailureText(item, item.Run)
-		detail := fmt.Sprintf("%s Etapa atual: %s.", what, stageText)
-		return s.enqueueNotificationLocked("problem", formatNotifyMessage("problem", item.Repo, item.Number, item.Title, detail, next, dashURL, "Abrir no painel"), false, now)
+		if data := notifyBlockedData(item.Run); data != "" {
+			what = fmt.Sprintf("%s Etapa atual: %s.\n%s", what, stageText, data)
+			next = "Abra o painel para responder e continuar."
+			return s.emitProblemAlertLocked(item, what, next, dashURL, now, true)
+		}
+		return s.emitProblemAlertLocked(item, fmt.Sprintf("%s Etapa atual: %s.", what, stageText), next, dashURL, now, false)
 	}
 	if item.Run != nil && item.Run.State == "failed" && item.Run.ID != prev.LastFailedRunID {
 		autoCorrecting := r != nil && r.FormatCorrection != nil && r.Active == nil
 		if !autoCorrecting && !isHistoricalFailedRunItem(item, item.Run) {
 			what, next := notifyFailureText(item, item.Run)
-			detail := fmt.Sprintf("%s Etapa atual: %s.", what, stageText)
-			return s.enqueueNotificationLocked("problem", formatNotifyMessage("problem", item.Repo, item.Number, item.Title, detail, next, dashURL, "Abrir no painel"), false, now)
+			return s.emitProblemAlertLocked(item, fmt.Sprintf("%s Etapa atual: %s.", what, stageText), next, dashURL, now, false)
 		}
 		return false
 	}
@@ -696,6 +757,125 @@ func (s *Service) emitItemTransitionLocked(item board.Item, prev notifiedItem, p
 	if prevExists && prev.Stage != "" && prev.Stage != cur.Stage {
 		detail := fmt.Sprintf("%s → %s", notifyStageLabel(prev.Stage), stageText)
 		return s.enqueueNotificationLocked("moved", formatNotifyMessage("moved", item.Repo, item.Number, item.Title, detail, "", dashURL, "Abrir no painel"), true, now)
+	}
+	return false
+}
+
+func (s *Service) emitProblemAlertLocked(item board.Item, detail, fallbackNext, dashURL string, now time.Time, hasBlockedData bool) bool {
+	p := item.Problem
+	if p == nil {
+		raw := ""
+		if item.BlockedReason != nil {
+			raw = *item.BlockedReason
+		} else if item.Run != nil && item.Run.Error != nil {
+			raw = *item.Run.Error
+		}
+		fk, prov, hasProbs := "", "", false
+		if item.Run != nil {
+			fk = item.Run.FailureKind
+			prov = item.Run.Provider
+			hasProbs = len(item.Run.Problems) > 0
+		}
+		if raw != "" || fk != "" || hasProbs {
+			p = classifyProblem(raw, fk, prov, hasProbs)
+		}
+	}
+
+	k := key(item.Repo, item.Number)
+	if p != nil && (p.Type == ProblemInfrastructure || p.Type == ProblemProvider) && p.CauseKey != "" {
+		ns := s.ensureNotifyStateLocked()
+		if g, ok := ns.ActiveCauseGroups[p.CauseKey]; ok {
+			if now.Before(g.WindowEnd) {
+				if !containsString(g.Items, k) {
+					g.Items = append(g.Items, k)
+				}
+				g.LastAt = now
+				ns.ActiveCauseGroups[p.CauseKey] = g
+				slog.Info("problem notification grouped", "cause_key", p.CauseKey, "type", p.Type, "item", k, "group_size", len(g.Items))
+				return false
+			}
+			// Previous window expired: flush its summary before opening a new window.
+			s.emitCauseGroupSummaryLocked(g, now)
+			delete(ns.ActiveCauseGroups, p.CauseKey)
+		}
+		ns.ActiveCauseGroups[p.CauseKey] = causeGroupState{
+			Type:        p.Type,
+			TypeLabel:   p.TypeLabel,
+			CauseKey:    p.CauseKey,
+			Actor:       p.Actor,
+			OwnerAction: p.OwnerAction,
+			FirstAt:     now,
+			LastAt:      now,
+			WindowEnd:   now.Add(notifyCauseGroupWindow),
+			Items:       []string{k},
+		}
+	}
+
+	fullDetail := detail
+	action := fallbackNext
+	if p != nil {
+		header := fmt.Sprintf("Tipo: %s · Quem age: %s", p.TypeLabel, p.Actor)
+		fullDetail = header + "\n" + detail
+		if !hasBlockedData && p.OwnerAction != "" {
+			action = p.OwnerAction
+		}
+	}
+	return s.enqueueNotificationLocked("problem", formatNotifyMessage("problem", item.Repo, item.Number, item.Title, fullDetail, action, dashURL, "Abrir no painel"), false, now)
+}
+
+func (s *Service) emitCauseGroupSummaryLocked(g causeGroupState, now time.Time) bool {
+	if len(g.Items) <= 1 {
+		return false
+	}
+	typeLabel := g.TypeLabel
+	if typeLabel == "" {
+		typeLabel = problemTypeLabel(g.Type)
+	}
+	actor := g.Actor
+	if actor == "" {
+		actor = "Operador / Dono"
+	}
+	shown := g.Items
+	extra := 0
+	if len(shown) > notifyCauseGroupMaxList {
+		extra = len(shown) - notifyCauseGroupMaxList
+		shown = shown[:notifyCauseGroupMaxList]
+	}
+	listText := strings.Join(shown, ", ")
+	if extra > 0 {
+		listText += fmt.Sprintf(" e mais %d", extra)
+	}
+	detail := fmt.Sprintf("Tipo: %s · Quem age: %s\nResumo: %d tarefas pararam pela mesma causa: %s.",
+		typeLabel, actor, len(g.Items), listText)
+	action := g.OwnerAction
+	if action == "" {
+		action = "Abra o painel para revisar as tarefas afetadas."
+	}
+	return s.enqueueNotificationLocked("problem", formatNotifyMessage("problem", "", 0, "", detail, action, s.cfg.Origin, "Abrir painel"), false, now)
+}
+
+func (s *Service) flushExpiredCauseGroupsLocked(now time.Time) (dirty, queued bool) {
+	ns := s.state.data.Notify
+	if ns == nil || len(ns.ActiveCauseGroups) == 0 {
+		return false, false
+	}
+	for ck, g := range ns.ActiveCauseGroups {
+		if !now.Before(g.WindowEnd) {
+			if s.emitCauseGroupSummaryLocked(g, now) {
+				queued = true
+			}
+			delete(ns.ActiveCauseGroups, ck)
+			dirty = true
+		}
+	}
+	return dirty, queued
+}
+
+func containsString(list []string, target string) bool {
+	for _, s := range list {
+		if s == target {
+			return true
+		}
 	}
 	return false
 }
@@ -830,6 +1010,14 @@ func (s *Service) recordProviderRecoveredLocked(provider string) {
 	}
 	if providerKey := notifyProviderKey(provider); providerKey != "" {
 		delete(s.state.data.Notify.ExpiredProviders, providerKey)
+		suffix := ":" + providerKey
+		now := utcNow()
+		for ck, g := range s.state.data.Notify.ActiveCauseGroups {
+			if strings.HasPrefix(ck, "provider:") && strings.HasSuffix(ck, suffix) {
+				s.emitCauseGroupSummaryLocked(g, now)
+				delete(s.state.data.Notify.ActiveCauseGroups, ck)
+			}
+		}
 	}
 }
 

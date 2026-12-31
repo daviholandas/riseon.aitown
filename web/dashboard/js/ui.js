@@ -6,11 +6,13 @@ import {
   CHECK_LABELS,
   NO_DATA,
   STAGES,
+  formatRelative,
   priorityLabel,
   safeHttpsUrl,
   stageForRunRole,
   stageLabel,
   typeLabel,
+  workStatusMeta,
 } from './format.js';
 
 export function el(tag, attrs = null, ...children) {
@@ -143,6 +145,32 @@ export function itemBadges(item) {
     wrap.appendChild(el('span', { class: 'badge badge-crit' }, icon('alert', 'icon icon-xs'), 'Issue removida'));
   }
   return wrap;
+}
+
+export function workStatusChip(item, projects = null) {
+  const meta = workStatusMeta(item, projects);
+  const since = meta.since && (meta.state === 'waiting' || meta.state === 'running' || meta.state === 'blocked')
+    ? ` · desde ${formatRelative(meta.since)}`
+    : '';
+  const cls = `chip work-status-chip work-status-${meta.state}`;
+  let lead;
+  if (meta.isRunning) {
+    lead = el('span', { class: 'status-dot status-dot-live live-pulse', 'aria-hidden': 'true' });
+  } else if (meta.state === 'blocked') {
+    lead = icon('alert', 'icon icon-xs');
+  } else if (meta.state === 'closed') {
+    lead = icon(item && item.closed && item.closed.outcome === 'cancelled' ? 'close' : 'ok', 'icon icon-xs');
+  } else if (meta.state === 'waiting') {
+    lead = icon(meta.waitKind === 'owner' ? 'info' : 'clock', 'icon icon-xs');
+  } else {
+    lead = el('span', { class: 'status-dot status-dot-idle', 'aria-hidden': 'true' });
+  }
+  return el(
+    'span',
+    { class: cls, dataset: { workState: meta.state, waitKind: meta.waitKind || '' } },
+    lead,
+    el('span', { text: `${meta.label}${since}` }),
+  );
 }
 
 export function pendingChip(pending) {
@@ -423,4 +451,161 @@ export function movePickerDialog({ item, onSelect }) {
   dialog.showModal();
   const firstBtn = list.querySelector('button');
   if (firstBtn) firstBtn.focus();
+}
+
+/**
+ * Confirmation dialog for "Encerrar task" and "Concluir sem homologação".
+ * Returns a Promise<{ outcome, closePr, withoutStaging } | null>.
+ */
+export function closeTaskDialog({ item, withoutStaging = false }) {
+  return new Promise((resolve) => {
+    const root = document.getElementById('modal-root');
+    if (!root) {
+      resolve(null);
+      return;
+    }
+
+    const prevFocus = document.activeElement;
+    const dialog = el('dialog', {
+      class: 'modal-dialog',
+      'aria-labelledby': 'close-task-title',
+      'aria-describedby': 'close-task-desc',
+    });
+
+    const close = (result) => {
+      dialog.close();
+      dialog.remove();
+      if (prevFocus && typeof prevFocus.focus === 'function') prevFocus.focus();
+      resolve(result);
+    };
+
+    dialog.addEventListener('cancel', (ev) => {
+      ev.preventDefault();
+      close(null);
+    });
+    dialog.addEventListener('click', (ev) => {
+      if (ev.target === dialog) close(null);
+    });
+
+    let selectedOutcome = withoutStaging ? 'completed' : 'cancelled';
+    const hasOpenUnmergedPR = Boolean(item.pr && item.pr.number && !item.merged);
+    const hasActiveRun = Boolean(item.run && (item.run.state === 'running' || item.run.state === 'queued'));
+
+    const outcomeCompleted = el('input', {
+      type: 'radio',
+      name: 'close-outcome',
+      value: 'completed',
+      checked: selectedOutcome === 'completed',
+      onChange: () => { selectedOutcome = 'completed'; },
+    });
+    const outcomeCancelled = el('input', {
+      type: 'radio',
+      name: 'close-outcome',
+      value: 'cancelled',
+      checked: selectedOutcome === 'cancelled',
+      disabled: withoutStaging,
+      onChange: () => { selectedOutcome = 'cancelled'; },
+    });
+    const closePrCheckbox = hasOpenUnmergedPR
+      ? el('input', { type: 'checkbox', id: 'close-task-pr' })
+      : null;
+
+    const consequences = [
+      hasActiveRun
+        ? 'A execução em curso será parada e o trabalho que o agente ainda não entregou será perdido.'
+        : 'Não há execução ativa para parar.',
+      withoutStaging
+        ? 'A tarefa será encerrada como concluída, sem passar por homologação.'
+        : 'A tarefa será fechada com o resultado escolhido (concluída ou cancelada).',
+      'Nenhuma alteração será mesclada, publicada ou apagada.',
+      item.sensitive
+        ? 'Se a tarefa for sensível, ela continua marcada como sensível: encerrar não é uma aprovação.'
+        : 'O trabalho já enviado continua preservado e vinculado à tarefa.',
+    ];
+    if (hasOpenUnmergedPR) {
+      consequences.push(`O PR aberto #${item.pr.number} só será fechado se você marcar a opção abaixo.`);
+    }
+
+    const cancelBtn = el('button', {
+      type: 'button',
+      class: 'btn btn-secondary',
+      text: 'Cancelar',
+      onClick: () => close(null),
+    });
+    const confirmBtn = el('button', {
+      type: 'button',
+      class: withoutStaging ? 'btn btn-primary' : 'btn btn-danger',
+      text: withoutStaging ? 'Concluir sem homologação' : 'Encerrar task',
+      onClick: () =>
+        close({
+          outcome: withoutStaging ? 'completed' : selectedOutcome,
+          closePr: Boolean(closePrCheckbox && closePrCheckbox.checked),
+          withoutStaging: Boolean(withoutStaging),
+        }),
+    });
+
+    dialog.appendChild(
+      el(
+        'div',
+        { class: 'modal-card' },
+        el(
+          'div',
+          { class: 'modal-head' },
+          el('h2', {
+            id: 'close-task-title',
+            text: withoutStaging ? 'Concluir sem homologação' : 'Encerrar task',
+          }),
+          el(
+            'button',
+            { type: 'button', class: 'icon-btn', 'aria-label': 'Fechar', onClick: () => close(null) },
+            icon('close', 'icon icon-sm'),
+          ),
+        ),
+        el('p', {
+          id: 'close-task-desc',
+          class: 'modal-body',
+          text: withoutStaging
+            ? `Este projeto ainda não tem ambiente de homologação configurado. Concluir "${item.title}" agora?`
+            : `Escolha como deseja encerrar "${item.title}":`,
+        }),
+        withoutStaging
+          ? null
+          : el(
+              'fieldset',
+              { class: 'close-task-options' },
+              el('legend', { class: 'sr-only', text: 'Resultado do encerramento' }),
+              el(
+                'label',
+                { class: 'close-task-option' },
+                outcomeCompleted,
+                el('span', { text: 'Concluída (marca a tarefa como concluída)' }),
+              ),
+              el(
+                'label',
+                { class: 'close-task-option' },
+                outcomeCancelled,
+                el('span', { text: 'Cancelada (mantém a etapa atual e marca como não planejada)' }),
+              ),
+            ),
+        el(
+          'ul',
+          { class: 'close-task-summary' },
+          ...consequences.map((line) => el('li', { text: line })),
+        ),
+        closePrCheckbox
+          ? el(
+              'label',
+              { class: 'close-task-option close-task-pr-opt', for: 'close-task-pr' },
+              closePrCheckbox,
+              el('span', { text: `Fechar também o PR aberto #${item.pr.number} (sem mesclar e sem apagar o código)` }),
+            )
+          : null,
+        el('div', { class: 'modal-actions' }, cancelBtn, confirmBtn),
+      ),
+    );
+
+    root.appendChild(dialog);
+    dialog.showModal();
+    cancelBtn.focus();
+  });
 }

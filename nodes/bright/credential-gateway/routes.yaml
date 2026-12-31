@@ -132,3 +132,9 @@ routes:
         - www.rfc-editor.org
         - cheatsheetseries.owasp.org
         - owasp.org
+  # Public container image digest lookup (no credentials, read-only manifest GET on a fixed public registry table).
+  # Hermes calls POST http://aitown-credential-gateway:8080/image-digest/resolve with {"image","tag"}.
+  - name: image-digest
+    inject: image_digest
+    methods: [POST]
+    paths: [/resolve]

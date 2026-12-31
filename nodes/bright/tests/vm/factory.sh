@@ -201,6 +201,78 @@ SH
   echo "ok: notifications on, isolated from Hermes and the credential gateway, changed=0, and off again"
 }
 
+# Verify projects.json and preparations.json survive dispatcher restart, installer rerun (without
+# resurrecting YAML seed or dropping dashboard-connected repos), backup, and restore drill.
+check_factory_projects_persistence() {
+  local log=$LAB/logs/factory-projects-persistence.log
+  br <<'SH'
+set -euo pipefail
+dispatcher=$(docker ps -q --filter label=com.docker.compose.project=aitown-bright --filter label=com.docker.compose.service=dispatcher)
+test -n "$dispatcher"
+pfile=/var/lib/docker/volumes/aitown-bright_dispatcher-state/_data/projects.json
+prepfile=/var/lib/docker/volumes/aitown-bright_dispatcher-state/_data/preparations.json
+test -f "$pfile"
+jq -e '.version == 1 and .imported == true and ([.projects[].repo] == ["octo-org/example"])' "$pfile" >/dev/null
+cp "$pfile" /tmp/projects.orig.json
+if [ -f "$prepfile" ]; then cp "$prepfile" /tmp/preparations.orig.json; else rm -f /tmp/preparations.orig.json; fi
+now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+jq -n --arg now "$now" '{version:1,imported:true,updated_at:$now,projects:[{repo:"octo-org/extra",checks:["verify / verify","security / security"],check_app:"github-actions",connected_at:$now,updated_at:$now,source:"dashboard",default_branch:"main"}]}' >"$pfile.tmp"
+chown 1000:1000 "$pfile.tmp"
+chmod 600 "$pfile.tmp"
+mv "$pfile.tmp" "$pfile"
+jq -n --arg now "$now" '{version:1,updated_at:$now,records:[{id:"drill-prep-1",repo:"octo-org/drill-prep",default_branch:"main",state:"choices",created_at:$now,updated_at:$now}]}' >"$prepfile.tmp"
+chown 1000:1000 "$prepfile.tmp"
+chmod 600 "$prepfile.tmp"
+mv "$prepfile.tmp" "$prepfile"
+docker restart "$dispatcher" >/dev/null
+for _ in $(seq 1 30); do
+  docker inspect -f '{{.State.Health.Status}}' "$dispatcher" 2>/dev/null | grep -q healthy && break
+  sleep 1
+done
+jq -e '([.projects[].repo] == ["octo-org/extra"])' "$pfile" >/dev/null
+jq -e '.version == 1 and ([.records[].repo] == ["octo-org/drill-prep"])' "$prepfile" >/dev/null
+SH
+  # Re-run the installer while YAML still lists only octo-org/example.
+  factory_playbook >"$log" 2>&1 || { tail -60 "$log"; return 1; }
+  br <<'SH'
+set -euo pipefail
+dispatcher=$(docker ps -q --filter label=com.docker.compose.project=aitown-bright --filter label=com.docker.compose.service=dispatcher)
+test -n "$dispatcher"
+pfile=/var/lib/docker/volumes/aitown-bright_dispatcher-state/_data/projects.json
+prepfile=/var/lib/docker/volumes/aitown-bright_dispatcher-state/_data/preparations.json
+jq -e '([.projects[].repo] == ["octo-org/extra"])' "$pfile" >/dev/null
+jq -e '.version == 1 and ([.records[].repo] == ["octo-org/drill-prep"])' "$prepfile" >/dev/null
+systemctl start aitown-bright-backup.service || { journalctl -u aitown-bright-backup -n 30 --no-pager; exit 1; }
+grep -q 'aitown_backup_last_run_success{backup="bright"} 1' /var/lib/aitown/textfile/aitown_backup_bright.prom
+KEEP=1 /usr/local/sbin/aitown-bright-restore-drill
+r=/var/lib/aitown/restore-drill/staging/volumes/dispatcher-state/projects.json
+rp=/var/lib/aitown/restore-drill/staging/volumes/dispatcher-state/preparations.json
+test -f "$r"
+test -f "$rp"
+cmp "$r" "$pfile"
+cmp "$rp" "$prepfile"
+jq -e '([.projects[].repo] == ["octo-org/extra"])' "$r" >/dev/null
+jq -e '.version == 1 and ([.records[].repo] == ["octo-org/drill-prep"])' "$rp" >/dev/null
+rm -rf /var/lib/aitown/restore-drill/*
+mv /tmp/projects.orig.json "$pfile"
+chown 1000:1000 "$pfile"
+chmod 600 "$pfile"
+if [ -f /tmp/preparations.orig.json ]; then
+  mv /tmp/preparations.orig.json "$prepfile"
+  chown 1000:1000 "$prepfile"
+  chmod 600 "$prepfile"
+else
+  rm -f "$prepfile"
+fi
+docker restart "$dispatcher" >/dev/null
+for _ in $(seq 1 30); do
+  docker inspect -f '{{.State.Health.Status}}' "$dispatcher" 2>/dev/null | grep -q healthy && break
+  sleep 1
+done
+SH
+  echo "ok: projects.json and preparations.json survived restart, installer rerun without resurrecting YAML seed, backup, and restore drill"
+}
+
 check_factory() {
   local before phase1_env factory_env state log=$LAB/logs/factory-apply.log proof=$LAB/logs/factory-proof.log
   before=$(factory_headscale)
@@ -259,6 +331,7 @@ check_factory() {
 
   check_factory_notify
   check_factory_rotation
+  check_factory_projects_persistence
   [[ $(factory_headscale) == "$before" ]]
 
   check_factory_rollback

@@ -560,13 +560,19 @@ func testStatusLabel(status string) string {
 
 func (s *Service) activeSlots() (int, map[string]bool) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	total := 0
 	byRole := map[string]bool{}
 	for _, rec := range s.state.data.Items {
 		if rec != nil && rec.Active != nil {
 			total++
 			byRole[rec.Active.Role] = true
+		}
+	}
+	s.mu.Unlock()
+	if s.prepareStore != nil {
+		if prepActive := s.prepareStore.activeRunCount(); prepActive > 0 {
+			total += prepActive
+			byRole["lead"] = true
 		}
 	}
 	return total, byRole

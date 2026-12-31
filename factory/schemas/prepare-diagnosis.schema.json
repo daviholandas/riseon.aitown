@@ -1,0 +1,209 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Repository preparation diagnosis output",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "role",
+    "summary",
+    "supported",
+    "unsupported_reason",
+    "kind",
+    "delivery",
+    "languages",
+    "tools",
+    "commands",
+    "tests_need_docker",
+    "dockerfiles",
+    "sensitive_paths",
+    "risks",
+    "missing"
+  ],
+  "properties": {
+    "role": {
+      "const": "architect-lead"
+    },
+    "summary": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1000
+    },
+    "supported": {
+      "type": "boolean"
+    },
+    "unsupported_reason": {
+      "anyOf": [
+        {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "kind": {
+      "enum": ["service", "web", "worker", "cli", "library", "mobile", "desktop", "static"]
+    },
+    "delivery": {
+      "enum": ["compose", "release", "package", "none"]
+    },
+    "languages": {
+      "type": "array",
+      "maxItems": 12,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64
+      }
+    },
+    "tools": {
+      "type": "array",
+      "maxItems": 20,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "version", "source"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "version": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "source": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          }
+        }
+      }
+    },
+    "commands": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["restore", "build", "lint", "test", "integration"],
+      "properties": {
+        "restore": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "build": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "lint": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "test": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "integration": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "bundle": {
+          "type": "string",
+          "maxLength": 400
+        }
+      }
+    },
+    "tests_need_docker": {
+      "type": "boolean"
+    },
+    "dockerfiles": {
+      "type": "array",
+      "maxItems": 20,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "dockerfile", "context"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 63
+          },
+          "dockerfile": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300
+          },
+          "context": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300
+          }
+        }
+      }
+    },
+    "sensitive_paths": {
+      "type": "array",
+      "maxItems": 40,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "reason"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300
+          }
+        }
+      }
+    },
+    "risks": {
+      "type": "array",
+      "maxItems": 25,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 500
+      }
+    },
+    "missing": {
+      "type": "array",
+      "maxItems": 25,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 500
+      }
+    }
+  },
+  "if": {
+    "properties": {
+      "supported": {
+        "const": false
+      }
+    }
+  },
+  "then": {
+    "properties": {
+      "unsupported_reason": {
+        "type": "string",
+        "minLength": 1
+      }
+    }
+  },
+  "else": {
+    "properties": {
+      "unsupported_reason": {
+        "type": "null"
+      }
+    }
+  }
+}

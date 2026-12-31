@@ -65,6 +65,52 @@ func drainedQueue(s *Service) []queuedMessage {
 	return out
 }
 
+func TestNotifyBlockedEngineerDetailsAreEscapedAndConcise(t *testing.T) {
+	f, _, _ := newNotifyFixture(t, nil)
+	ready(f, "bug", testOwner)
+	f.worker.hold = true
+	f.until(t, func() bool { return len(f.worker.req) == 1 })
+	clearQueue(f.s)
+	id := f.worker.req[0].ID
+	out := f.worker.results[id]
+	out.State = "succeeded"
+	longReason := "1. Ask <owner> @name " + strings.Repeat("detalhe ", 120)
+	out.Summary = fmt.Sprintf(`{"role":"engineer","summary":"Waiting","tests_run":[{"command":"test","passed":true,"details":"ok"}],"risks":["CI pending"],"blocked":true,"blocked_reason":%q}`, longReason[:480])
+	f.worker.results[id] = out
+	f.until(t, f.blocked)
+	tick(f, 1)
+	q := drainedQueue(f.s)
+	var text string
+	for _, n := range q {
+		if strings.Contains(n.Text, "Ask") {
+			text = n.Text
+		}
+	}
+	for _, want := range []string{"Ask &lt;owner&gt;", "@\u200bname", "Abra o painel"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("notification missing %q: %q", want, text)
+		}
+	}
+	for _, forbid := range []string{"CI pending", "Teste:", "Risco:"} {
+		if strings.Contains(text, forbid) {
+			t.Fatalf("notification must omit %q: %q", forbid, text)
+		}
+	}
+	longRun := &board.Run{BlockedReason: strings.Repeat("a", 800), Risks: []string{"risk"}, TestsRun: []board.RunTest{{Command: "cmd", Passed: true}}}
+	msg := notifyBlockedData(longRun)
+	if len([]rune(msg)) > 620 || strings.Contains(msg, "risk") || strings.Contains(msg, "cmd") {
+		t.Fatalf("notifyBlockedData not trimmed or included extras (len=%d): %q", len([]rune(msg)), msg)
+	}
+}
+
+func TestCleanOwnerTextRedactsTokenSplitByTerminalControl(t *testing.T) {
+	token := "gh" + "p_" + strings.Repeat("A", 30)
+	obfuscated := token[:10] + "\x1b[31m" + token[10:]
+	if got := cleanOwnerText(obfuscated, 500); got != "[REDACTED]" {
+		t.Fatalf("token was not redacted: %q", got)
+	}
+}
+
 func clearQueue(s *Service) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

@@ -7,6 +7,7 @@ import {
   EVENT_KIND_LABELS,
   FAILURE_KIND_LABELS,
   NO_DATA,
+  PROJECT_PAUSED_MESSAGE,
   REVIEW_DECISION_LABELS,
   REVIEW_LABELS,
   RUN_STATE_LABELS,
@@ -14,6 +15,8 @@ import {
   STEP_KIND_LABELS,
   STEP_STATUS_LABELS,
   awaitingOwnerMergeMessage,
+  canFinishWithoutStaging,
+  closureOutcomeLabel,
   eventText,
   explainFailure,
   findFailingPhaseLabel,
@@ -28,11 +31,14 @@ import {
   formatTimeSec,
   historicalRunNotice,
   isAwaitingOwnerMerge,
+  isClosed,
   isHistoricalFailedRun,
   isProblemStep,
+  isProjectPaused,
   isRemoved,
   isRunActive,
   isStagingUnconfigured,
+  problemMeta,
   roleLabel,
   runCurrentActivity,
   safeHttpsUrl,
@@ -54,6 +60,7 @@ import {
   loadingCard,
   pendingChip,
   stageStepper,
+  workStatusChip,
 } from '../ui.js';
 
 function getUiState(state) {
@@ -129,8 +136,9 @@ function runStateBadge(runState) {
   );
 }
 
-function renderProblemPanel({ item, latestRun, trace, removed, needsHistory, canRetry, pending, actions }) {
+function renderProblemPanel({ item, latestRun, trace, removed, needsHistory, canRetry, pending, actions, ui }) {
   const failure = explainFailure({ item, run: latestRun, trace });
+  const prob = problemMeta(item, latestRun);
   const phaseLabel =
     findFailingPhaseLabel(trace) ||
     (latestRun && latestRun.failure_kind ? FAILURE_KIND_LABELS[latestRun.failure_kind] || null : null) ||
@@ -142,6 +150,58 @@ function renderProblemPanel({ item, latestRun, trace, removed, needsHistory, can
   const retryAt = latestRun && latestRun.retry_at ? latestRun.retry_at : null;
   const failingStep = findFailingStep(trace);
   const headingText = failure.what;
+
+  const hasBlockedQuestion = Boolean(latestRun && latestRun.blocked_reason);
+  const blockedByLastRun = Boolean(
+    item.blocked &&
+      hasBlockedQuestion &&
+      latestRun.error &&
+      (item.blocked_reason === latestRun.blocked_reason || item.blocked_reason === latestRun.error),
+  );
+  const saveStatusText =
+    hasBlockedQuestion && latestRun.work_saved === true
+      ? 'Trabalho salvo para a próxima execução.'
+      : hasBlockedQuestion && latestRun.work_saved === false
+        ? latestRun.error && latestRun.error !== 'O Engineer relatou um impedimento.'
+          ? `Trabalho não salvo: ${sanitizeSingleLine(latestRun.error)}`
+          : 'Trabalho não salvo: não havia alterações novas para salvar.'
+        : null;
+  const blockedRisks = hasBlockedQuestion && Array.isArray(latestRun.risks) ? latestRun.risks : [];
+  const blockedTests = hasBlockedQuestion && Array.isArray(latestRun.tests_run) ? latestRun.tests_run : [];
+  const hasBlockedExtras = blockedRisks.length > 0 || blockedTests.length > 0;
+  const showFailureGrid = !hasBlockedQuestion || (item.blocked_reason && item.blocked_reason !== latestRun.blocked_reason && item.blocked_reason !== latestRun.error);
+
+  let answerForm = null;
+  if (blockedByLastRun && canRetry && actions.answerItem) {
+    if (!ui.answers) ui.answers = {};
+    const answerKey = `${itemKey(item.repo, item.number)}:${latestRun.id}`;
+    const input = el('textarea', {
+      id: 'blocked-owner-answer',
+      class: 'problem-answer-input',
+      rows: '4',
+      maxlength: '4000',
+      required: true,
+      disabled: Boolean(pending),
+      dataset: { focusKey: 'blocked-owner-answer' },
+      onInput: (event) => {
+        ui.answers[answerKey] = event.target.value;
+      },
+    });
+    input.value = ui.answers[answerKey] || '';
+    answerForm = el(
+      'form',
+      {
+        class: 'problem-answer-form',
+        onSubmit: (event) => {
+          event.preventDefault();
+          if (input.value.trim()) actions.answerItem(item, latestRun.id, input.value);
+        },
+      },
+      el('label', { for: 'blocked-owner-answer', class: 'problem-label', text: 'Sua resposta' }),
+      input,
+      el('button', { type: 'submit', class: 'btn btn-primary btn-sm', disabled: Boolean(pending) }, 'Responder e continuar'),
+    );
+  }
 
   const btnBar = el('div', { class: 'problem-actions' });
   if (needsHistory && !removed) {
@@ -230,34 +290,84 @@ function renderProblemPanel({ item, latestRun, trace, removed, needsHistory, can
           el('p', { class: 'problem-where', text: `Onde falhou: ${sanitizeSingleLine(whereText)}` }),
         ),
       ),
-      latestRun && latestRun.failure_kind && FAILURE_KIND_LABELS[latestRun.failure_kind]
-        ? el('span', { class: 'badge badge-crit', text: FAILURE_KIND_LABELS[latestRun.failure_kind] })
-        : null,
-    ),
-    el(
-      'div',
-      { class: 'problem-grid' },
-      el(
-        'div',
-        { class: 'problem-block' },
-        el('div', { class: 'problem-label', text: 'Motivo' }),
-        el('p', { class: 'problem-reason', text: failure.why }),
-        retryAt
-          ? el(
-              'p',
-              { class: 'problem-retry-at' },
-              icon('clock', 'icon icon-xs'),
-              el('span', { text: `Nova tentativa liberada em: ${formatDateTime(retryAt)}` }),
-            )
+      prob
+        ? el('span', { class: `badge problem-type-badge problem-type-${prob.type}`, text: `Tipo: ${prob.typeLabel}` })
+        : latestRun && latestRun.failure_kind && FAILURE_KIND_LABELS[latestRun.failure_kind]
+          ? el('span', { class: 'badge badge-crit', text: FAILURE_KIND_LABELS[latestRun.failure_kind] })
           : null,
-      ),
-      el(
-        'div',
-        { class: 'problem-block' },
-        el('div', { class: 'problem-label', text: 'O que fazer agora' }),
-        el('p', { class: 'problem-guidance', text: failure.next }),
-      ),
     ),
+    prob
+      ? el(
+          'div',
+          { class: 'problem-type-meta' },
+          el('span', { text: `Quem age agora: ${prob.actor}` }),
+          el('span', {
+            class: prob.needsOwner ? 'problem-owner-needed' : 'muted-text',
+            text: prob.needsOwner
+              ? `Você precisa agir: ${prob.ownerAction}`
+              : (prob.ownerAction || 'Nenhuma ação necessária agora.'),
+          }),
+        )
+      : null,
+    showFailureGrid
+      ? el(
+          'div',
+          { class: 'problem-grid' },
+          el(
+            'div',
+            { class: 'problem-block' },
+            el('div', { class: 'problem-label', text: 'Motivo' }),
+            el('p', { class: 'problem-reason', text: failure.why }),
+            retryAt
+              ? el(
+                  'p',
+                  { class: 'problem-retry-at' },
+                  icon('clock', 'icon icon-xs'),
+                  el('span', { text: `Nova tentativa liberada em: ${formatDateTime(retryAt)}` }),
+                )
+              : null,
+          ),
+          el(
+            'div',
+            { class: 'problem-block' },
+            el('div', { class: 'problem-label', text: 'O que fazer agora' }),
+            el('p', { class: 'problem-guidance', text: failure.next }),
+          ),
+        )
+      : null,
+    hasBlockedQuestion
+      ? el(
+          'div',
+          { class: 'problem-block' },
+          el('div', { class: 'problem-label', text: 'O que falta de você' }),
+          el('p', { class: 'problem-blocked-reason', text: sanitizeText(latestRun.blocked_reason) }),
+        )
+      : null,
+    answerForm,
+    saveStatusText
+      ? el('p', {
+          class: latestRun.work_saved ? 'problem-saved-status problem-saved-ok' : 'problem-saved-status problem-saved-no',
+          text: saveStatusText,
+        })
+      : null,
+    hasBlockedExtras
+      ? el(
+          'details',
+          { class: 'problem-extra' },
+          el('summary', { class: 'problem-extra-summary', text: 'Riscos e testes relatados' }),
+          el(
+            'div',
+            { class: 'problem-extra-body' },
+            ...blockedRisks.map((risk) => el('p', { class: 'problem-extra-item', text: `Risco: ${sanitizeText(risk)}` })),
+            ...blockedTests.map((test) =>
+              el('p', {
+                class: 'problem-extra-item',
+                text: `Teste: ${sanitizeText(test.command)} — ${test.passed ? 'passou' : 'não passou'}${test.details ? ` — ${sanitizeText(test.details)}` : ''}`,
+              }),
+            ),
+          ),
+        )
+      : null,
     problems.length > 0
       ? el(
           'div',
@@ -836,19 +946,24 @@ export function renderDetailView(state, actions) {
   const latestTrace = latestTraceEntry ? latestTraceEntry.data : null;
   const needsHistory = item.owner_action === 'accept_history';
   const removed = isRemoved(item);
+  const closed = isClosed(item);
+  const projectsList = state.projects?.data?.projects;
+  const finishNoStaging = canFinishWithoutStaging(item, projectsList);
   const historicalFailure = isHistoricalFailedRun(item, latestRun);
   const historicalNotice = historicalFailure ? historicalRunNotice(item, latestRun) : null;
-  const awaitingMerge = isAwaitingOwnerMerge(item);
+  const awaitingMerge = !closed && isAwaitingOwnerMerge(item);
   const awaitingMergeMsg = awaitingMerge ? awaitingOwnerMergeMessage(item) : null;
-  const stagingUnconfigured = isStagingUnconfigured(item, state.projects?.data?.projects);
-  const showProblemPanel = Boolean(item.blocked || (latestRun && latestRun.state === 'failed' && !historicalFailure));
+  const stagingUnconfigured = !closed && isStagingUnconfigured(item, projectsList);
+  const showProblemPanel = !closed && Boolean(item.blocked || (latestRun && latestRun.state === 'failed' && !historicalFailure));
   const canRetry =
     !removed &&
+    !closed &&
+    !item.closing &&
     !needsHistory &&
     !historicalFailure &&
     Boolean(item.blocked || (latestRun && (latestRun.state === 'failed' || latestRun.state === 'stopped')));
   const canStop =
-    !removed && Boolean(latestRun && (latestRun.state === 'running' || latestRun.state === 'queued'));
+    !removed && !closed && Boolean(latestRun && (latestRun.state === 'running' || latestRun.state === 'queued'));
 
   const pending = state.pendingItems ? state.pendingItems[itemKey(item.repo, item.number)] : null;
   const actionBar = el('div', { class: 'action-bar', 'aria-busy': pending ? 'true' : null });
@@ -932,6 +1047,38 @@ export function renderDetailView(state, actions) {
       ),
     );
   }
+  if (finishNoStaging && actions.closeItem) {
+    actionBar.appendChild(
+      el(
+        'button',
+        {
+          type: 'button',
+          class: 'btn btn-primary btn-sm',
+          disabled: Boolean(pending),
+          dataset: { focusKey: 'finish-without-staging' },
+          onClick: () => actions.closeItem(item, { withoutStaging: true }),
+        },
+        icon('ok', 'icon icon-xs'),
+        'Concluir sem homologação',
+      ),
+    );
+  }
+  if (!removed && !closed && actions.closeItem) {
+    actionBar.appendChild(
+      el(
+        'button',
+        {
+          type: 'button',
+          class: 'btn btn-secondary btn-sm',
+          disabled: Boolean(pending),
+          dataset: { focusKey: 'close-task' },
+          onClick: () => actions.closeItem(item, { withoutStaging: false }),
+        },
+        icon('close', 'icon icon-xs'),
+        'Encerrar task',
+      ),
+    );
+  }
 
   // Header card (compact; problem panel immediately follows so the owner sees it in 10 seconds)
   wrap.appendChild(
@@ -941,7 +1088,10 @@ export function renderDetailView(state, actions) {
       el(
         'div',
         { class: 'detail-top-row' },
-        el('span', { class: 'badge badge-accent', text: stageLabel(item.stage) }),
+        el('div', { class: 'badge-row' },
+          el('span', { class: 'badge badge-accent', text: stageLabel(item.stage) }),
+          workStatusChip(item, projectsList),
+        ),
         removed ? null : externalLink(item.url, `${item.repo} #${item.number} no GitHub`),
       ),
       el('h1', { id: 'detail-title', class: 'detail-title', text: sanitizeSingleLine(item.title) }),
@@ -965,9 +1115,48 @@ export function renderDetailView(state, actions) {
             }),
           )
         : null,
-      removed ? null : actionBar,
+      removed || closed ? null : actionBar,
     ),
   );
+
+  if (item.closing && item.closing.error) {
+    wrap.appendChild(
+      el(
+        'div',
+        { class: 'inline-note inline-note-warn', role: 'alert' },
+        icon('alert', 'icon icon-sm'),
+        el('span', { text: sanitizeSingleLine(item.closing.error) }),
+      ),
+    );
+  }
+
+  if (closed) {
+    const unmergedPr = item.pr && !item.merged ? item.pr : null;
+    const branchUrl = safeHttpsUrl(item.branch_url);
+    wrap.appendChild(
+      el(
+        'section',
+        { class: 'card closed-banner', role: 'status' },
+        el(
+          'div',
+          { class: 'badge-row' },
+          icon(item.closed.outcome === 'cancelled' ? 'close' : 'ok', 'icon icon-sm'),
+          el('strong', { text: `Tarefa encerrada: ${closureOutcomeLabel(item) || 'Encerrada'}` }),
+          item.closed.at ? el('span', { class: 'muted-text', text: formatDateTime(item.closed.at) }) : null,
+        ),
+        el('p', {
+          class: 'muted-text',
+          text: item.closed.pr_closed
+            ? 'O PR aberto foi fechado sem mesclar. O código foi preservado.'
+            : unmergedPr
+              ? `O PR #${unmergedPr.number} permanece aberto (não foi fechado nem mesclado).`
+              : 'Nenhuma alteração foi mesclada, publicada ou apagada.',
+        }),
+        unmergedPr ? externalLink(unmergedPr.url, `Abrir PR #${unmergedPr.number} no GitHub`) : null,
+        !unmergedPr && branchUrl ? externalLink(branchUrl, 'Ver código preservado no GitHub') : null,
+      ),
+    );
+  }
 
   // Clear owner merge notice when item is in pull-request, not blocked, and PR is open.
   if (awaitingMergeMsg) {
@@ -998,6 +1187,18 @@ export function renderDetailView(state, actions) {
     );
   }
 
+  // Notice when the project is paused so the owner knows why no new run starts.
+  if (isProjectPaused(item, state.projects?.data?.projects)) {
+    wrap.appendChild(
+      el(
+        'div',
+        { class: 'inline-note inline-note-warn', role: 'status' },
+        icon('clock', 'icon icon-sm'),
+        el('span', { text: PROJECT_PAUSED_MESSAGE }),
+      ),
+    );
+  }
+
   // 1. Problem panel right at the top when blocked or latest run failed (active failure only)
   if (showProblemPanel) {
     wrap.appendChild(
@@ -1010,6 +1211,7 @@ export function renderDetailView(state, actions) {
         canRetry,
         pending,
         actions,
+        ui,
       }),
     );
   } else if (historicalNotice) {

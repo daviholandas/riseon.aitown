@@ -54,6 +54,9 @@ type roleOutput struct {
 	summary       string
 	lead          leadOutput
 	blocked       bool
+	blockedReason string
+	risks         []string
+	testsRun      []board.RunTest
 	approved      bool
 	findings      string
 	findingCounts map[string]int
@@ -465,16 +468,20 @@ func parseRoleOutput(role, raw string) (roleOutput, []board.RunProblem) {
 					continue
 				}
 				prefix := fmt.Sprintf("tests_run[%d]", i)
-				parseString(test, prefix, "command", itemProps["command"], &problems)
-				parseBool(test, prefix, "passed", &problems)
-				parseString(test, prefix, "details", itemProps["details"], &problems)
+				command, _ := parseString(test, prefix, "command", itemProps["command"], &problems)
+				passed, _ := parseBool(test, prefix, "passed", &problems)
+				details, _ := parseString(test, prefix, "details", itemProps["details"], &problems)
+				out.testsRun = append(out.testsRun, board.RunTest{Command: command, Passed: passed, Details: details})
 				checkExtraFields(prefix, test, *testsProp.Items, &problems)
 			}
 		}
-		parseStringArray(obj, "$", "risks", props["risks"], &problems)
+		out.risks, _ = parseStringArray(obj, "$", "risks", props["risks"], &problems)
 		blocked, blockedOK := parseBool(obj, "$", "blocked", &problems)
 		out.blocked = blocked
 		reason, reasonOK := parseNullableString(obj, "$", "blocked_reason", props["blocked_reason"], rs, &problems)
+		if reason != nil {
+			out.blockedReason = *reason
+		}
 		if blockedOK && reasonOK {
 			if blocked && reason == nil {
 				problems.add("blocked_reason", "obrigatório quando blocked é true")

@@ -146,7 +146,9 @@ func (s *Service) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/items", s.create)
 	mux.HandleFunc("POST /api/v1/items/{owner}/{repo}/{number}/move", s.move)
 	mux.HandleFunc("POST /api/v1/items/{owner}/{repo}/{number}/retry", s.retry)
+	mux.HandleFunc("POST /api/v1/items/{owner}/{repo}/{number}/answer", s.answer)
 	mux.HandleFunc("POST /api/v1/items/{owner}/{repo}/{number}/stop", s.stop)
+	mux.HandleFunc("POST /api/v1/items/{owner}/{repo}/{number}/close", s.closeItem)
 	mux.HandleFunc("GET /api/v1/agents", s.agents)
 	mux.HandleFunc("GET /api/v1/models", s.getModels)
 	mux.HandleFunc("POST /api/v1/models/refresh", s.refreshModelsCatalog)
@@ -154,6 +156,23 @@ func (s *Service) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/v1/models/{role}", s.putRoleModels)
 	mux.HandleFunc("DELETE /api/v1/models/{role}", s.deleteRoleModels)
 	mux.HandleFunc("GET /api/v1/projects", s.projectList)
+	mux.HandleFunc("GET /api/v1/projects/available", s.listAvailableProjects)
+	mux.HandleFunc("POST /api/v1/projects/available/refresh", s.refreshAvailableProjects)
+	mux.HandleFunc("POST /api/v1/projects/check", s.checkProject)
+	mux.HandleFunc("POST /api/v1/projects", s.connectProject)
+	mux.HandleFunc("POST /api/v1/projects/{owner}/{repo}/labels", s.createProjectLabels)
+	mux.HandleFunc("POST /api/v1/projects/{owner}/{repo}/pause", s.pauseProject)
+	mux.HandleFunc("POST /api/v1/projects/{owner}/{repo}/resume", s.resumeProject)
+	mux.HandleFunc("POST /api/v1/projects/{owner}/{repo}/disconnect", s.disconnectProject)
+	mux.HandleFunc("GET /api/v1/preparations", s.listPreparations)
+	mux.HandleFunc("POST /api/v1/preparations", s.startPreparation)
+	mux.HandleFunc("GET /api/v1/preparations/{owner}/{repo}", s.getPreparation)
+	mux.HandleFunc("POST /api/v1/preparations/{owner}/{repo}/retry", s.retryPreparation)
+	mux.HandleFunc("POST /api/v1/preparations/{owner}/{repo}/preview", s.previewPreparation)
+	mux.HandleFunc("POST /api/v1/preparations/{owner}/{repo}/pr", s.openPreparationPR)
+	mux.HandleFunc("POST /api/v1/preparations/{owner}/{repo}/refresh", s.refreshPreparation)
+	mux.HandleFunc("POST /api/v1/preparations/{owner}/{repo}/connect", s.connectPreparedProject)
+	mux.HandleFunc("POST /api/v1/preparations/{owner}/{repo}/cancel", s.cancelPreparation)
 	mux.HandleFunc("GET /api/v1/stream", s.stream)
 	mux.HandleFunc("GET /api/v1/metrics", s.metrics)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) { fail(w, 404, "Rota não encontrada.") })
@@ -224,7 +243,7 @@ func readOptionalJSON(w http.ResponseWriter, r *http.Request, out any) bool {
 func (s *Service) reference(w http.ResponseWriter, r *http.Request) (string, int, bool) {
 	repo := strings.ToLower(r.PathValue("owner") + "/" + r.PathValue("repo"))
 	n, err := strconv.Atoi(r.PathValue("number"))
-	if err != nil || n < 1 || s.projects[repo].Repo == "" {
+	if err != nil || n < 1 || !s.hasProject(repo) {
 		fail(w, 404, "Issue não encontrada.")
 		return "", 0, false
 	}
@@ -252,7 +271,7 @@ func (s *Service) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	repo := strings.ToLower(req.Repo)
-	if s.projects[repo].Repo == "" {
+	if !s.hasProject(repo) {
 		fail(w, 403, "Repositório fora da lista permitida.")
 		return
 	}
@@ -397,11 +416,35 @@ func (s *Service) retry(w http.ResponseWriter, r *http.Request) {
 	if !readOptionalJSON(w, r, &req) {
 		return
 	}
+	s.retryItem(w, r, req.AcceptHistory, "", "")
+}
+
+func (s *Service) answer(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Answer string `json:"answer"`
+		RunID  string `json:"run_id"`
+	}
+	if !readJSON(w, r, &req) {
+		return
+	}
+	if strings.TrimSpace(req.Answer) == "" || len(req.Answer) > 4000 || req.RunID == "" {
+		fail(w, 400, "Escreva uma resposta curta.")
+		return
+	}
+	answer := cleanOwnerText(req.Answer, 4000)
+	if answer == "" {
+		fail(w, 400, "Escreva uma resposta.")
+		return
+	}
+	s.retryItem(w, r, false, answer, req.RunID)
+}
+
+func (s *Service) retryItem(w http.ResponseWriter, r *http.Request, acceptHistory bool, answer, runID string) {
 	s.edit(w, r, func(c card, rec *record) {
 		if len(c.undetermined) > 0 {
 			// The label history cannot be attributed. The owner vouches for it
 			// explicitly; nothing else is decided on it.
-			if !req.AcceptHistory || rec.Active != nil || c.issue.State != "open" {
+			if !acceptHistory || rec.Active != nil || c.issue.State != "open" {
 				item, _ := s.entry(c)
 				reply(w, 409, map[string]any{"error": "O histórico de labels desta issue não pôde ser determinado. Confirme com accept_history.", "item": item})
 				return
@@ -458,6 +501,31 @@ func (s *Service) retry(w http.ResponseWriter, r *http.Request) {
 			if _, err := s.authorizedReady(r.Context(), c, rec); err != nil {
 				item, _ := s.entry(c)
 				reply(w, 409, map[string]any{"error": "Mova a issue para Pronto e confirme a aprovação.", "item": item})
+				return
+			}
+		}
+		if answer != "" {
+			if len(rec.Runs) == 0 {
+				item, _ := s.entry(c)
+				reply(w, 409, map[string]any{"error": "Esta resposta não corresponde ao impedimento atual.", "item": item})
+				return
+			}
+			last := rec.Runs[len(rec.Runs)-1]
+			blockedByLastRun := last.Error != nil && *last.Error != "" && rec.BlockedReason == *last.Error
+			if !c.item.Blocked || last.ID != runID || last.BlockedReason == "" || !blockedByLastRun {
+				item, _ := s.entry(c)
+				reply(w, 409, map[string]any{"error": "Esta resposta não corresponde ao impedimento atual.", "item": item})
+				return
+			}
+			// An answer resumes only the existing scope; it never records approval.
+			if _, err := s.authorizedReady(r.Context(), c, rec); err != nil {
+				item, _ := s.entry(c)
+				reply(w, 409, map[string]any{"error": "Mova a issue para Pronto e confirme a aprovação.", "item": item})
+				return
+			}
+			rec.OwnerAnswer, rec.OwnerAnswerRun, rec.OwnerAnswerVersion = answer, runID, contentVersion(c.issue)
+			if s.save() != nil {
+				fail(w, 503, "A resposta não foi registrada.")
 				return
 			}
 		}
@@ -571,38 +639,6 @@ func (s *Service) agents(w http.ResponseWriter, _ *http.Request) {
 		}
 	}
 	reply(w, 200, map[string]any{"agents": out})
-}
-
-func (s *Service) projectList(w http.ResponseWriter, _ *http.Request) {
-	s.viewMu.RLock()
-	defer s.viewMu.RUnlock()
-	type project struct {
-		Repo             string  `json:"repo"`
-		Open             int     `json:"open"`
-		InProgress       int     `json:"in_progress"`
-		ProductionURL    *string `json:"production_url"`
-		DeployConfigured bool    `json:"deploy_configured"`
-	}
-	out := []project{}
-	for _, p := range s.cfg.Projects {
-		entry := project{Repo: p.Repo, DeployConfigured: p.DeployActor != ""}
-		if u, e := url.Parse(p.ProductionURL); e == nil && u.Scheme == "https" && u.Host != "" && u.User == nil {
-			entry.ProductionURL = &p.ProductionURL
-		}
-		for _, i := range s.view.Items {
-			if i.Repo != p.Repo {
-				continue
-			}
-			if i.Stage != "done" {
-				entry.Open++
-			}
-			if i.Stage == "in-progress" {
-				entry.InProgress++
-			}
-		}
-		out = append(out, entry)
-	}
-	reply(w, 200, map[string]any{"projects": out})
 }
 
 func (s *Service) stream(w http.ResponseWriter, r *http.Request) {

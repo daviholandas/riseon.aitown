@@ -61,7 +61,9 @@ func redactTraceSecrets(text string) string {
 			return m
 		}
 		val := strings.Trim(m[len(sub[1])+len(sub[2]):], `"'`)
-		if val == traceRedacted {
+		// The value matcher stops before the closing bracket; leave an
+		// already-redacted marker intact on repeated sanitization.
+		if val == traceRedacted || val == strings.TrimSuffix(traceRedacted, "]") {
 			return m
 		}
 		return sub[1] + sub[2] + traceRedacted

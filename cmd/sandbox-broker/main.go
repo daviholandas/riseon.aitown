@@ -59,6 +59,9 @@ func main() {
 	if cleaned := srv.CleanOrphanReadOnlyCaches(ctx); cleaned > 0 {
 		log.Printf("removed %d orphan read-only cache director(ies)", cleaned)
 	}
+	// Sandboxes that died while the broker was down still carry their exit state in Docker: record how they ended
+	// now, so exec on them answers with the cause instead of a bare "not found".
+	srv.ReapExpired(ctx, time.Now())
 
 	go func() {
 		reapTicker := time.NewTicker(30 * time.Second)
@@ -84,7 +87,8 @@ func main() {
 		_ = httpSrv.Shutdown(shutdownCtx)
 	}()
 
-	log.Printf("sandbox-broker listening on unix://%s (runtime=%s, max_concurrent=%d)", socketPath, policy.Runtime, policy.MaxConcurrent)
+	log.Printf("sandbox-broker listening on unix://%s (runtime=%s, max_concurrent=%d, max_memory=%d MiB + %d MiB swap)",
+		socketPath, policy.Runtime, policy.MaxConcurrent, policy.MaxMemoryBytes/(1024*1024), min(policy.MaxSwapBytes, policy.MaxMemoryBytes/4)/(1024*1024))
 	if err := httpSrv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatalf("serve error: %v", err)
 	}
@@ -160,6 +164,9 @@ func loadPolicyFromEnv() sandboxbroker.Policy {
 	}
 	if mb, err := strconv.ParseInt(os.Getenv("BROKER_MAX_MEMORY_MB"), 10, 64); err == nil && mb > 0 {
 		p.MaxMemoryBytes = mb * 1024 * 1024
+	}
+	if mb, err := strconv.ParseInt(os.Getenv("BROKER_MAX_SWAP_MB"), 10, 64); err == nil && mb >= 0 {
+		p.MaxSwapBytes = mb * 1024 * 1024
 	}
 	if cpus, err := strconv.ParseFloat(os.Getenv("BROKER_MAX_CPUS"), 64); err == nil && cpus > 0 {
 		p.MaxNanoCPUs = int64(cpus * 1_000_000_000)

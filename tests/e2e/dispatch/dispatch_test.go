@@ -337,6 +337,11 @@ func (c *client) create(t *testing.T, kind, title, body string) int {
 	return int(number)
 }
 
+func (c *client) answer(t *testing.T, n int, runID, answer string) map[string]any {
+	t.Helper()
+	return c.json(t, "POST", c.itemPath(n)+"/answer", map[string]string{"run_id": runID, "answer": answer}, 202)
+}
+
 func (c *client) move(t *testing.T, n int, from, to string) {
 	t.Helper()
 	c.json(t, "POST", c.itemPath(n)+"/move", map[string]string{"to": to, "from": from}, 200)

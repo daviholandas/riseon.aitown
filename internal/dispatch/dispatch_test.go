@@ -42,6 +42,7 @@ type fakeGitHub struct {
 	prCreated         int
 	prResponseLost    bool
 	prMerged          bool
+	prClosed          bool
 	prDraft           bool
 	prNodeID          string
 	prCreateDrafts    []bool
@@ -215,6 +216,9 @@ func (f *fakeGitHub) issueRequest(w http.ResponseWriter, r *http.Request, rest s
 		if state, ok := req["state"]; ok {
 			target.State = state
 		}
+		if reason, ok := req["state_reason"]; ok {
+			target.StateReason = reason
+		}
 		target.Updated = utcNow()
 		reply(w, 200, *target)
 	case tail == "timeline" && r.Method == "GET":
@@ -356,6 +360,8 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 				pr["state"] = "closed"
 				pr["merged_at"] = utcNow()
 				pr["merge_commit_sha"] = head
+			} else if f.prClosed {
+				pr["state"] = "closed"
 			}
 			out = append(out, pr)
 			if path == "/pulls/13" {
@@ -382,6 +388,13 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		reply(w, 201, map[string]any{"number": 13, "node_id": "PR_node_13", "draft": f.prDraft})
+	case path == "/pulls/13" && r.Method == "PATCH":
+		var req map[string]string
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req["state"] == "closed" && !f.prMerged {
+			f.prClosed = true
+		}
+		reply(w, 200, map[string]any{"number": 13, "state": "closed"})
 	case path == "/pulls/13/reviews" && r.Method == "GET":
 		reply(w, 200, f.reviews)
 	case path == "/pulls/13/reviews" && r.Method == "POST":
@@ -392,6 +405,10 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		f.reviews = append(f.reviews, ghReview{ID: int64(len(f.reviews) + 1), Commit: req.Commit, State: "COMMENTED", Body: req.Body, User: identity{testBot}})
 		reply(w, 200, f.reviews[len(f.reviews)-1])
+	case strings.HasPrefix(path, "/actions/runs/") && strings.HasSuffix(path, "/jobs"):
+		w.WriteHeader(http.StatusForbidden)
+	case strings.HasPrefix(path, "/check-runs/") && strings.HasSuffix(path, "/annotations"):
+		reply(w, 200, []any{})
 	case strings.HasSuffix(path, "/check-runs"):
 		result := []check{}
 		if f.checksFail || f.checksPass {
@@ -434,6 +451,7 @@ type fakeRunner struct {
 	hold           bool
 	stopWait       bool
 	stopCalls      int
+	onDelete       func()
 	exit           int
 	edit           func(string)
 	provider       string
@@ -506,6 +524,9 @@ func (f *fakeRunner) serve(w http.ResponseWriter, r *http.Request) {
 	if old, ok := f.results[id]; ok {
 		if r.Method == "DELETE" {
 			f.stopCalls++
+			if f.onDelete != nil {
+				f.onDelete()
+			}
 			if !f.stopWait {
 				old.State = "stopped"
 				f.results[id] = old

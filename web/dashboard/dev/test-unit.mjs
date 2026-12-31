@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import {
   NO_DATA,
   OWNER_ACTION_LABELS,
+  STEP_KIND_LABELS,
   awaitingOwnerMergeMessage,
   buildRunReportText,
   eventText,
@@ -19,9 +20,17 @@ import {
   formatPercent,
   formatReviewFindings,
   guidanceForProblem,
+  PROJECT_PAUSED_CHIP,
+  PROJECT_PAUSED_MESSAGE,
+  PROJECT_PAUSED_RESUME_NOTE,
+  canFinishWithoutStaging,
   isAwaitingOwnerMerge,
+  isClosed,
+  isProjectPaused,
   isRemoved,
   isStagingUnconfigured,
+  problemMeta,
+  workStatusMeta,
   needsMoveConfirmation,
   notifyMeta,
   runCurrentActivity,
@@ -62,6 +71,80 @@ test('null values always render as "sem dados", never as 0', () => {
   assert.equal(formatInt(null), NO_DATA);
   assert.equal(formatInt(0), '0');
   assert.match(formatPercent(78.6), /78,6%/);
+});
+
+test('blocked detail shows safe reason, answer box, save status and closed details', () => {
+  const run = {
+    id: 'r1',
+    role: 'engineer',
+    state: 'failed',
+    error: 'O Engineer relatou um impedimento.',
+    blocked_reason: '1. <img onerror=alert(1)>',
+    work_saved: true,
+    risks: ['CI pendente'],
+    tests_run: [{ command: 'test', passed: true, details: 'ok' }],
+  };
+  const item = {
+    repo: 'octo-org/example',
+    number: 12,
+    title: 'Item',
+    stage: 'in-progress',
+    blocked: true,
+    blocked_reason: run.blocked_reason,
+    allowed_moves: [],
+    run,
+    runs: [run],
+  };
+  const state = { detail: { loading: false, data: item }, route: { repo: item.repo, number: item.number } };
+  const view = withFakeDoc(() => renderDetailView(state, { navigate() {}, retryItem() {}, answerItem() {} }));
+  const text = nodeText(view);
+  assert.match(text, /O que falta de você/);
+  assert.match(text, /<img onerror=alert\(1\)>/);
+  assert.match(text, /Responder e continuar/);
+  assert.match(text, /Trabalho salvo para a próxima execução\./);
+  assert.match(text, /Riscos e testes relatados/);
+  assert.match(text, /CI pendente/);
+  assert.match(text, /Teste: test — passou/);
+  assert.equal(collectNodes(view).filter((node) => node.tagName === 'textarea').length, 1);
+  assert.equal(collectNodes(view).filter((node) => node.tagName === 'img').length, 0);
+  const details = collectNodes(view).filter((node) => node.tagName === 'details' && node.className === 'problem-extra');
+  assert.equal(details.length, 1);
+  assert.equal(!('open' in details[0].attrs), true);
+  const reasonIdx = text.indexOf('O que falta de você');
+  const answerIdx = text.indexOf('Responder e continuar');
+  const savedIdx = text.indexOf('Trabalho salvo para a próxima execução.');
+  const extraIdx = text.indexOf('Riscos e testes relatados');
+  assert.ok(reasonIdx < answerIdx && answerIdx < savedIdx && savedIdx < extraIdx, 'unexpected blocked panel order');
+});
+
+test('blocked detail shows both question and refusal reason when work was not saved', () => {
+  const refusal = 'O trabalho altera arquivos protegidos e não foi publicado.';
+  const run = {
+    id: 'r2',
+    role: 'engineer',
+    state: 'failed',
+    error: refusal,
+    blocked_reason: '1. Qual opção você prefere?',
+    work_saved: false,
+  };
+  const item = {
+    repo: 'octo-org/example',
+    number: 12,
+    title: 'Item',
+    stage: 'in-progress',
+    blocked: true,
+    blocked_reason: refusal,
+    allowed_moves: [],
+    run,
+    runs: [run],
+  };
+  const state = { detail: { loading: false, data: item }, route: { repo: item.repo, number: item.number } };
+  const view = withFakeDoc(() => renderDetailView(state, { navigate() {}, retryItem() {}, answerItem() {} }));
+  const text = nodeText(view);
+  assert.match(text, /Qual opção você prefere\?/);
+  assert.match(text, /Trabalho não salvo: O trabalho altera arquivos protegidos/);
+  assert.equal(collectNodes(view).filter((node) => node.tagName === 'textarea').length, 1);
+  assert.equal(collectNodes(view).filter((node) => node.tagName === 'details' && node.className === 'problem-extra').length, 0);
 });
 
 test('needsMoveConfirmation flags work-releasing and sensitive moves', () => {
@@ -559,6 +642,7 @@ test('explainFailure maps every known dispatcher reason in pt-BR and falls back 
     'MiniMax está indisponível. Aguarde o serviço voltar ou escolha outro provedor antes de tentar novamente.',
     'Z.AI não reconheceu o modelo. Confira o modelo configurado para o papel e tente novamente.',
     'O Hermes terminou sem confirmar o resultado ou o consumo. Tente novamente e, se persistir, peça ao operador para verificar os logs locais.',
+    'A execução ultrapassou o limite de memória do ambiente de trabalho mesmo depois de recriá-lo duas vezes. Rode testes e builds com menos paralelismo e tente novamente.',
   ];
   for (const reason of knownReasons) {
     const out = explainFailure({ run: { role: 'engineer', state: 'failed', error: reason } });
@@ -937,6 +1021,14 @@ test('PART 2: warning only inside details, cache token split, run_token_limit ma
   });
   assert.equal(reserveOld.id, 'budget_exceeded');
 
+  // 1b. The sandbox memory limit has its own entry: the next step names less parallelism.
+  const sandboxMemory = explainFailure({
+    run: { role: 'engineer', state: 'failed', error: 'A execução ultrapassou o limite de memória do ambiente de trabalho mesmo depois de recriá-lo duas vezes. Rode testes e builds com menos paralelismo e tente novamente.' },
+  });
+  assert.equal(sandboxMemory.id, 'sandbox_memory');
+  assert.match(sandboxMemory.next, /menos paralelismo/);
+  assert.equal(STEP_KIND_LABELS.sandbox, 'Ambiente de trabalho');
+
   // 2. Token line shows cache split only when new fields exist.
   assert.equal(formatInputTokensLine({ input_tokens: 6800 }, 6800), 'Entrada: 6.800 tokens');
   assert.equal(
@@ -1039,4 +1131,178 @@ test('notifyMeta renders off, on, and failing states in pt-BR', () => {
   const unknown = notifyMeta({ state: 'failing', reason: 'something_else' });
   assert.equal(unknown.state, 'failing');
   assert.match(unknown.title, /Falha ao enviar/i);
+});
+
+test('isProjectPaused detects paused projects and exposes pt-BR notices', () => {
+  const projects = [
+    { repo: 'octo-org/paused', paused: true },
+    { repo: 'octo-org/active', paused: false },
+  ];
+  assert.equal(isProjectPaused({ repo: 'octo-org/paused' }, projects), true);
+  assert.equal(isProjectPaused({ repo: 'octo-org/active' }, projects), false);
+  assert.equal(isProjectPaused({ repo: 'octo-org/other' }, projects), false);
+  assert.equal(isProjectPaused(null, projects), false);
+  assert.equal(isProjectPaused({ repo: 'octo-org/paused' }, null), false);
+  assert.equal(PROJECT_PAUSED_CHIP, 'Projeto pausado');
+  assert.match(PROJECT_PAUSED_MESSAGE, /Projeto pausado/i);
+  assert.match(PROJECT_PAUSED_RESUME_NOTE, /retomado/i);
+});
+
+test('workStatusMeta distinguishes running, waiting, blocked, and closed without faking running', () => {
+  const since = '2026-12-01T10:00:00Z';
+  const projects = [{ repo: 'octo-org/example', deploy_configured: false }];
+  assert.equal(workStatusMeta({ repo: 'octo-org/example', stage: 'in-progress', run: { state: 'running', started_at: since } }, projects).isRunning, true);
+  assert.equal(workStatusMeta({ repo: 'octo-org/example', stage: 'in-progress', run: { state: 'queued', started_at: since } }, projects).isRunning, false);
+  assert.equal(workStatusMeta({ repo: 'octo-org/example', stage: 'staging', merged: true, stage_since: since }, projects).waitKind, 'environment');
+  assert.equal(workStatusMeta({ repo: 'octo-org/example', stage: 'review', pr: { number: 3, checks: 'pending' }, stage_since: since }, projects).waitKind, 'ci');
+  assert.equal(workStatusMeta({ repo: 'octo-org/example', stage: 'pull-request', pr: { number: 3, checks: 'passing' }, stage_since: since }, projects).waitKind, 'owner');
+  assert.equal(workStatusMeta({ repo: 'octo-org/example', stage: 'in-progress', blocked: true, stage_since: since }, projects).state, 'blocked');
+  assert.equal(workStatusMeta({ repo: 'octo-org/example', stage: 'done', closed: { outcome: 'cancelled', at: since } }, projects).state, 'closed');
+
+  // Board cards: waiting card has no live-pulse dot; running card does.
+  const waitingItem = {
+    repo: 'octo-org/example',
+    number: 10,
+    title: 'Aguardando homologação',
+    stage: 'staging',
+    stage_since: since,
+    merged: true,
+    allowed_moves: [],
+    work_status: { state: 'waiting', wait_kind: 'environment', label: 'Aguardando publicação (sem homologação)', since },
+  };
+  const runningItem = {
+    repo: 'octo-org/example',
+    number: 11,
+    title: 'Em execução real',
+    stage: 'in-progress',
+    stage_since: since,
+    allowed_moves: [],
+    run: { id: 'r1', role: 'engineer', state: 'running', started_at: since },
+    work_status: { state: 'running', label: 'Agente trabalhando', since },
+  };
+  const noop = { navigate() {}, openItem() {}, moveItem() {}, retryItem() {}, acceptHistory() {}, stopItem() {}, openCreateModal() {} };
+  const boardRoot = withFakeDoc(() =>
+    renderBoardView(
+      { board: { loading: false, error: null, data: { items: [waitingItem, runningItem] } }, projects: { data: { projects } }, filters: { repo: 'all', type: 'all', priority: 'all' }, activeMobileStage: 'staging' },
+      { ...noop, resetFilters() {}, setFilter() {}, flushPendingRender() {} },
+    ),
+  );
+  const cards = collectNodes(boardRoot).filter((n) => n.tagName === 'article' && n.className.includes('kanban-card'));
+  const wCard = cards.find((c) => c.dataset.number === '10');
+  const rCard = cards.find((c) => c.dataset.number === '11');
+  assert.ok(wCard && rCard);
+  assert.equal(collectNodes(wCard).some((n) => (n.className || '').includes('live-pulse')), false, 'waiting card must not show running pulse');
+  assert.equal(collectNodes(rCard).some((n) => (n.className || '').includes('live-pulse')), true, 'running card must show running pulse');
+  assert.match(nodeText(wCard), /Aguardando publicação.*desde/);
+});
+
+test('detail view shows finish without staging, close task, unconfirmed stop, and closed banner', () => {
+  const projects = [{ repo: 'octo-org/example', deploy_configured: false }];
+  const staged = {
+    repo: 'octo-org/example',
+    number: 12,
+    title: 'Merged without env',
+    stage: 'staging',
+    stage_since: '2026-12-01T10:00:00Z',
+    merged: true,
+    allowed_moves: [],
+    runs: [],
+  };
+  assert.equal(canFinishWithoutStaging(staged, projects), true);
+  assert.equal(canFinishWithoutStaging(staged, [{ repo: 'octo-org/example', deploy_configured: true }]), false);
+
+  const noop = { navigate() {}, openItem() {}, moveItem() {}, retryItem() {}, acceptHistory() {}, stopItem() {}, openCreateModal() {} };
+  const openRoot = withFakeDoc(() =>
+    renderDetailView(
+      { detail: { loading: false, error: null, data: staged }, projects: { data: { projects } }, route: { repo: staged.repo, number: 12 } },
+      { ...noop, closeItem() {} },
+    ),
+  );
+  assert.match(nodeText(openRoot), /Concluir sem homologação/);
+  assert.match(nodeText(openRoot), /Encerrar task/);
+
+  const unconfirmed = { ...staged, closing: { outcome: 'cancelled', stop_confirmed: false, error: 'A execução ainda não confirmou a parada. O item não foi encerrado.' } };
+  const unconfRoot = withFakeDoc(() =>
+    renderDetailView(
+      { detail: { loading: false, error: null, data: unconfirmed }, projects: { data: { projects } }, route: { repo: staged.repo, number: 12 } },
+      { ...noop, closeItem() {} },
+    ),
+  );
+  assert.match(nodeText(unconfRoot), /não confirmou a parada/);
+
+  const closedItem = {
+    ...staged,
+    merged: false,
+    branch_url: 'https://github.com/octo-org/example/tree/factory/12',
+    closed: { outcome: 'cancelled', pr_closed: false, at: '2026-12-01T11:00:00Z', by_owner: true },
+  };
+  assert.equal(isClosed(closedItem), true);
+  const closedRoot = withFakeDoc(() =>
+    renderDetailView(
+      { detail: { loading: false, error: null, data: closedItem }, projects: { data: { projects } }, route: { repo: staged.repo, number: 12 } },
+      { ...noop, closeItem() {} },
+    ),
+  );
+  assert.match(nodeText(closedRoot), /Tarefa encerrada: Cancelada/);
+  assert.match(nodeText(closedRoot), /Ver código preservado no GitHub/);
+  assert.equal(nodeText(closedRoot).includes('Encerrar task'), false);
+});
+
+test('detail, board, and overview show problem type, honest actor, and owner action', () => {
+  const infraItem = {
+    repo: 'octo-org/example',
+    number: 20,
+    title: 'Infra stopped',
+    stage: 'in-progress',
+    stage_since: '2026-12-01T10:00:00Z',
+    blocked: true,
+    blocked_reason: 'A execução falhou na infraestrutura da factory ou foi recusada pelo launcher.',
+    allowed_moves: [],
+    needs_owner: true,
+    owner_action: 'unblock',
+    problem: {
+      type: 'infrastructure',
+      type_label: 'Infraestrutura',
+      reason_id: 'factory',
+      reason: 'A execução falhou na infraestrutura da factory ou foi recusada pelo launcher.',
+      cause_key: 'infra:factory',
+      actor: 'Operador / Dono',
+      owner_action: 'Verifique runner, broker e Hermes no servidor e clique em Tentar novamente.',
+      needs_owner: true,
+    },
+    run: { id: 'r20', role: 'engineer', state: 'failed', error: 'A execução falhou na infraestrutura da factory ou foi recusada pelo launcher.', problem_type: 'infrastructure' },
+    runs: [],
+  };
+  infraItem.runs = [infraItem.run];
+
+  const meta = problemMeta(infraItem, infraItem.run);
+  assert.equal(meta.type, 'infrastructure');
+  assert.equal(meta.typeLabel, 'Infraestrutura');
+  assert.equal(meta.actor, 'Operador / Dono');
+  assert.equal(meta.needsOwner, true);
+
+  const noop = { navigate() {}, openItem() {}, moveItem() {}, retryItem() {}, acceptHistory() {}, stopItem() {}, openCreateModal() {} };
+  const detailText = nodeText(withFakeDoc(() =>
+    renderDetailView({ detail: { loading: false, error: null, data: infraItem }, projects: { data: null }, route: { repo: infraItem.repo, number: 20 } }, noop),
+  ));
+  assert.match(detailText, /Tipo: Infraestrutura/);
+  assert.match(detailText, /Quem age agora: Operador \/ Dono/);
+  assert.match(detailText, /Tentar novamente/);
+  assert.equal(detailText.includes('Opinião do agente'), false);
+
+  const boardText = nodeText(withFakeDoc(() =>
+    renderBoardView(
+      { board: { loading: false, error: null, data: { items: [infraItem] } }, projects: { data: null }, filters: { repo: 'all', type: 'all', priority: 'all' }, activeMobileStage: 'in-progress' },
+      { ...noop, resetFilters() {}, setFilter() {}, flushPendingRender() {} },
+    ),
+  ));
+  assert.match(boardText, /Infraestrutura:/);
+
+  const overviewText = nodeText(withFakeDoc(() =>
+    renderOverviewView(
+      { board: { loading: false, error: null, data: { items: [infraItem] } }, projects: { data: null }, agents: { data: null } },
+      noop,
+    ),
+  ));
+  assert.match(overviewText, /Infraestrutura · Operador \/ Dono:/);
 });

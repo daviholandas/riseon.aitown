@@ -28,7 +28,9 @@ services:
       BROKER_WORKSPACES_VOLUME: ${E2E_PROJECT:-aitown-e2e}_hermes-workspaces
       BROKER_TOOLCHAINS_VOLUME: ${E2E_PROJECT:-aitown-e2e}_sandbox-toolchains
       BROKER_MAX_CONCURRENT: "3"
-      BROKER_MAX_MEMORY_MB: "2048"
+      # The production limits: every test asks for a smaller sandbox itself.
+      BROKER_MAX_MEMORY_MB: "4096"
+      BROKER_MAX_SWAP_MB: "1024"
       BROKER_EGRESS_PROXY_URL: http://aitown-e2e-egress-proxy:3128
 
   sandbox-toolchains-init:

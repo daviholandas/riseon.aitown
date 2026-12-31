@@ -18,9 +18,12 @@ import (
 )
 
 const (
-	featureTitle = "Export the statement as CSV"
-	bugTitle     = "Wrong total on the receipt"
-	factoryError = "A execução falhou na infraestrutura da factory ou foi recusada pelo launcher."
+	featureTitle     = "Export the statement as CSV"
+	bugTitle         = "Wrong total on the receipt"
+	blockedWorkTitle = "Blocked work awaiting owner decision"
+	memoryTitle      = "Build that runs out of memory once"
+	memoryFailTitle  = "Build that always runs out of memory"
+	factoryError     = "A execução falhou na infraestrutura da factory ou foi recusada pelo launcher."
 )
 
 const fallbackReviewModel = "xiaomi/mimo-v2.6-pro"
@@ -356,6 +359,51 @@ func TestDispatchFlow(t *testing.T) {
 		assertClean(t)
 	})
 
+	t.Run("sandbox out of memory is recovered and the run continues", func(t *testing.T) {
+		n := api.create(t, "bug", memoryTitle, "The build uses more memory than the sandbox has.")
+		api.move(t, n, "backlog", "ready")
+		item := awaitItem(t, n, "engineer PR after the sandbox was recreated", func(item map[string]any) bool {
+			return prNumber(item) != 0 && str(item, "stage") == "review"
+		})
+		if got := branchFile(t, "factory/"+strconv.Itoa(n), "src/memory.txt"); got != "hello\n" {
+			t.Fatalf("the work done before the sandbox was killed must survive: %q", got)
+		}
+		steps := runHistory(t, n, runID(item))
+		step := findStep(steps, "sandbox", "Ambiente de trabalho sem memória")
+		if step == nil || str(step, "status") != "failed" || !strings.Contains(str(step, "output"), "limite de 4 GB") ||
+			!strings.Contains(str(step, "output"), "tentativa 1 de 2") {
+			raw, _ := json.MarshalIndent(steps, "", " ")
+			t.Fatalf("the run history must show the sandbox that ran out of memory and was recreated: %s", raw)
+		}
+		assertClean(t)
+	})
+
+	t.Run("repeated memory failures stop the run with a memory reason", func(t *testing.T) {
+		before := pullCount()
+		n := api.create(t, "bug", memoryFailTitle, "Every command uses more memory than the sandbox has.")
+		api.move(t, n, "backlog", "ready")
+		item := awaitItem(t, n, "the item blocked for memory", func(item map[string]any) bool {
+			return item["blocked"] == true && runState(item) == "failed"
+		})
+		reason := str(item, "blocked_reason")
+		if !strings.Contains(reason, "limite de memória") || !strings.Contains(reason, "menos paralelismo") {
+			t.Fatalf("the blocked item must say that memory was the cause: %q", reason)
+		}
+		assertNoPublication(t, n, before)
+		steps := runHistory(t, n, runID(item))
+		var sandbox []map[string]any
+		for _, value := range steps {
+			if step, ok := value.(map[string]any); ok && str(step, "kind") == "sandbox" {
+				sandbox = append(sandbox, step)
+			}
+		}
+		if len(sandbox) != 3 || !strings.Contains(str(sandbox[2], "output"), "pela 3ª vez") {
+			raw, _ := json.MarshalIndent(steps, "", " ")
+			t.Fatalf("the history must show the two restarts and the kill that ended the run: %s", raw)
+		}
+		assertClean(t)
+	})
+
 	t.Run("sensitive item waits for the owner", func(t *testing.T) {
 		before := pullCount()
 		n := api.create(t, "bug", "Change the payment gateway", "Touches the payment path.")
@@ -596,6 +644,92 @@ func TestDispatchFlow(t *testing.T) {
 				assertClean(t)
 			})
 		}
+	})
+
+	t.Run("blocked work saved and answered", func(t *testing.T) {
+		n := api.create(t, "bug", blockedWorkTitle, "Needs an owner choice after initial implementation.")
+		api.move(t, n, "backlog", "ready")
+		var blocked map[string]any
+		deadline := time.Now().Add(6 * time.Minute)
+		for time.Now().Before(deadline) {
+			cur := api.item(t, n)
+			if cur["blocked"] == true && runState(cur) == "failed" {
+				blocked = cur
+				break
+			}
+			time.Sleep(2 * time.Second)
+		}
+		if blocked == nil {
+			t.Fatalf("issue %d did not stop as blocked", n)
+		}
+		run, _ := blocked["run"].(map[string]any)
+		if !strings.Contains(str(run, "blocked_reason"), "Qual opção você prefere") || run["work_saved"] != true {
+			t.Fatalf("unexpected blocked run metadata: %v", run)
+		}
+		if prNumber(blocked) != 0 {
+			t.Fatalf("blocked run opened a PR unexpectedly: %v", blocked)
+		}
+		branch := "factory/" + strconv.Itoa(n)
+		savedHead := branchHead(t, branch)
+		if got := branchFile(t, branch, "src/blocked.txt"); got != "hello\n" {
+			t.Fatalf("unexpected saved file: %q", got)
+		}
+		api.answer(t, n, runID(blocked), "Use option A")
+		item := awaitItem(t, n, "answered blocked work PR", func(item map[string]any) bool {
+			return prNumber(item) != 0 && str(item, "stage") == "review"
+		})
+		if !llm.saw("engineer", blockedWorkTitle, "E2E_BLOCKED_SAVED") {
+			t.Fatalf("next run did not resume from the saved commit")
+		}
+		if got := branchHead(t, branch); got != savedHead {
+			t.Fatalf("expected saved commit %s to be delivered, got %s", savedHead, got)
+		}
+		if got := branchFile(t, branch, "src/blocked.txt"); got != "hello\n" {
+			t.Fatalf("unexpected delivered file: %q", got)
+		}
+		if pr := prView(item); str(pr, "checks") != "pending" {
+			t.Fatalf("unexpected PR checks state: %v", pr)
+		}
+		assertClean(t)
+	})
+
+	t.Run("problem type shown on infrastructure failure", func(t *testing.T) {
+		n := api.create(t, "bug", memoryFailTitle, "Every command uses more memory than the sandbox has.")
+		api.move(t, n, "backlog", "ready")
+		item := awaitItem(t, n, "blocked infrastructure failure", func(item map[string]any) bool {
+			return item["blocked"] == true && runState(item) == "failed"
+		})
+		prob, _ := item["problem"].(map[string]any)
+		if str(prob, "type") != "infrastructure" || prob["needs_owner"] != true || str(prob, "owner_action") == "" {
+			t.Fatalf("unexpected problem classification: %v", prob)
+		}
+		assertClean(t)
+	})
+
+	t.Run("finish merged card without staging environment", func(t *testing.T) {
+		n := api.create(t, "bug", bugTitle, "Finish merged card without staging.")
+		api.move(t, n, "backlog", "ready")
+		item := awaitItem(t, n, "PR in review", func(item map[string]any) bool {
+			return prNumber(item) != 0 && str(item, "stage") == "review"
+		})
+		head := branchHead(t, "factory/"+strconv.Itoa(n))
+		gh.setCheck(head, "build", "github-actions", "completed", "success")
+		checkReview(t, n, bugTitle)
+		if err := gh.merge(prNumber(item), head); err != nil {
+			t.Fatal(err)
+		}
+		awaitItem(t, n, "merged item waiting in staging", func(item map[string]any) bool {
+			return str(item, "stage") == "staging" && item["merged"] == true
+		})
+		res := api.json(t, "POST", api.itemPath(n)+"/close", map[string]any{
+			"outcome":         "completed",
+			"without_staging": true,
+		}, 200)
+		closed, _ := res["closed"].(map[string]any)
+		if str(closed, "outcome") != "completed" || closed["without_staging"] != true {
+			t.Fatalf("unexpected close response: %v", res)
+		}
+		assertClean(t)
 	})
 
 	t.Run("network and credential isolation", func(t *testing.T) {

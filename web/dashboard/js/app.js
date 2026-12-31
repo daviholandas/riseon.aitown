@@ -2,11 +2,13 @@
 
 import { api, ApiError, createBoardStream } from './api.js';
 import {
+  PROJECT_PAUSED_RESUME_NOTE,
   buildRunReportText,
   findFailingStep,
   formatDurationBetween,
   formatTime,
   isAwaitingOwnerMerge,
+  isProjectPaused,
   isRunActive,
   moveConfirmationText,
   needsMoveConfirmation,
@@ -27,7 +29,7 @@ import {
   toggleTheme,
   traceKey,
 } from './state.js';
-import { announce, clearNode, confirmDialog, copyPlainText, el, showToast } from './ui.js';
+import { announce, clearNode, closeTaskDialog, confirmDialog, copyPlainText, el, showToast } from './ui.js';
 import { renderAgentsView } from './views/agents.js';
 import { renderBoardView } from './views/board.js';
 import { openCreateItemDialog } from './views/create-modal.js';
@@ -35,11 +37,14 @@ import { renderDetailView } from './views/detail.js';
 import { renderLoginView } from './views/login.js';
 import { renderMetricsView } from './views/metrics.js';
 import { renderOverviewView } from './views/overview.js';
+import { renderProjectsView } from './views/projects.js';
 
 // Monotonic request sequence counters to ignore stale out-of-order responses.
 const reqSeq = {
   board: 0,
   projects: 0,
+  availableProjects: 0,
+  preparations: 0,
   agents: 0,
   models: 0,
   metrics: 0,
@@ -172,6 +177,7 @@ function parseHash() {
   if (!hash || hash === 'overview') return { view: 'overview', repo: null, number: null };
   if (hash === 'board') return { view: 'board', repo: null, number: null };
   if (hash === 'agents') return { view: 'agents', repo: null, number: null };
+  if (hash === 'projects') return { view: 'projects', repo: null, number: null };
   if (hash === 'metrics') return { view: 'metrics', repo: null, number: null };
   const itemMatch = hash.match(/^item\/([^/]+\/[^/]+)\/(\d+)$/);
   if (itemMatch) {
@@ -188,6 +194,7 @@ function setHash(route) {
   let next = '#overview';
   if (route.view === 'board') next = '#board';
   else if (route.view === 'agents') next = '#agents';
+  else if (route.view === 'projects') next = '#projects';
   else if (route.view === 'metrics') next = '#metrics';
   else if (route.view === 'detail' && route.repo && route.number != null) {
     const [owner, name] = route.repo.split('/');
@@ -522,6 +529,82 @@ async function loadProjects(silent = false) {
   }
 }
 
+async function loadPreparations(silent = false) {
+  const seq = ++reqSeq.preparations;
+  if (!silent) {
+    state.preparations.loading = true;
+    state.preparations.error = null;
+  }
+  try {
+    const data = await api.listPreparations();
+    if (seq !== reqSeq.preparations) return;
+    state.preparations.data = data;
+    state.preparations.error = null;
+  } catch (err) {
+    if (seq !== reqSeq.preparations) return;
+    if (handleAuthError(err)) return;
+    state.preparations.error = err instanceof ApiError ? err.message : 'Erro ao carregar preparações.';
+  } finally {
+    if (seq === reqSeq.preparations) {
+      state.preparations.loading = false;
+      notify();
+    }
+  }
+}
+
+function upsertPreparationLocal(prep) {
+  if (!prep || !prep.repo) return;
+  const cur = state.preparations.data || { preparations: [], open_count: 0, open_limit: 8, toolchains: [] };
+  const list = Array.isArray(cur.preparations) ? cur.preparations.slice() : [];
+  const idx = list.findIndex((p) => p.repo === prep.repo);
+  if (idx >= 0) list[idx] = prep;
+  else list.unshift(prep);
+  const openCount = list.filter((p) => ['diagnosing', 'choices', 'pr_open', 'merged'].includes(p.state)).length;
+  state.preparations.data = { ...cur, preparations: list, open_count: openCount };
+}
+
+async function loadAvailableProjects(silent = false) {
+  const seq = ++reqSeq.availableProjects;
+  if (!silent) {
+    state.availableProjects.loading = true;
+    state.availableProjects.error = null;
+    notify();
+  }
+  try {
+    const data = await api.getAvailableProjects();
+    if (seq !== reqSeq.availableProjects) return;
+    state.availableProjects.data = data;
+    state.availableProjects.error = null;
+  } catch (err) {
+    if (seq !== reqSeq.availableProjects) return;
+    if (handleAuthError(err)) return;
+    state.availableProjects.error = err instanceof ApiError ? err.message : 'Erro ao listar repositórios disponíveis.';
+  } finally {
+    if (seq === reqSeq.availableProjects) {
+      state.availableProjects.loading = false;
+      notify();
+    }
+  }
+}
+
+async function refreshAvailableProjects() {
+  state.availableProjects.refreshing = true;
+  state.availableProjects.error = null;
+  notify({ userAction: true });
+  try {
+    const data = await api.refreshAvailableProjects();
+    state.availableProjects.data = data;
+    state.availableProjects.error = null;
+  } catch (err) {
+    if (handleAuthError(err)) return;
+    state.availableProjects.error = err instanceof ApiError ? err.message : 'Erro ao atualizar lista de repositórios.';
+    showToast(state.availableProjects.error, 'error');
+  } finally {
+    state.availableProjects.refreshing = false;
+    notify();
+  }
+}
+
 async function loadAgents(silent = false) {
   const seq = ++reqSeq.agents;
   if (!silent) {
@@ -671,6 +754,8 @@ const actions = {
     setHash(state.route);
     if (view === 'agents' && !state.agents.data) loadAgents();
     if (view === 'agents' && !state.models.data) loadModels();
+    if (view === 'projects' && !state.availableProjects.data) loadAvailableProjects();
+    if (view === 'projects' && !state.preparations.data) loadPreparations();
     if (view === 'metrics' && !state.metrics.data) loadMetrics();
     notify({ userAction: true });
   },
@@ -801,6 +886,84 @@ const actions = {
 
   loadBoard,
   loadProjects,
+  loadAvailableProjects,
+  refreshAvailableProjects,
+  loadPreparations,
+  async startPreparation(repo) {
+    const prep = await api.startPreparation(repo);
+    upsertPreparationLocal(prep);
+    notify({ userAction: true });
+    return prep;
+  },
+  async retryPreparation(repo) {
+    const prep = await api.retryPreparation(repo);
+    upsertPreparationLocal(prep);
+    notify({ userAction: true });
+    return prep;
+  },
+  async previewPreparation(repo, choices) {
+    const prep = await api.previewPreparation(repo, choices);
+    upsertPreparationLocal(prep);
+    notify({ userAction: true });
+    return prep;
+  },
+  async openPreparationPR(repo, diffHash) {
+    try {
+      const prep = await api.openPreparationPR(repo, diffHash);
+      upsertPreparationLocal(prep);
+      notify({ userAction: true });
+      return prep;
+    } catch (err) {
+      if (err instanceof ApiError && err.data?.preparation) {
+        upsertPreparationLocal(err.data.preparation);
+        notify({ userAction: true });
+      }
+      throw err;
+    }
+  },
+  async refreshPreparation(repo) {
+    const prep = await api.refreshPreparation(repo);
+    upsertPreparationLocal(prep);
+    notify({ userAction: true });
+    return prep;
+  },
+  async connectPreparedProject(repo, payload) {
+    const prep = await api.connectPreparedProject(repo, payload);
+    upsertPreparationLocal(prep);
+    await Promise.all([loadProjects(true), loadAvailableProjects(true), loadBoard(true)]);
+    notify({ userAction: true });
+    return prep;
+  },
+  async cancelPreparation(repo) {
+    const prep = await api.cancelPreparation(repo);
+    upsertPreparationLocal(prep);
+    notify({ userAction: true });
+    return prep;
+  },
+  checkProject: (repo, checks) => api.checkProject(repo, checks),
+  async createProjectLabels(repo, labels) {
+    return api.createProjectLabels(repo, labels);
+  },
+  async connectProject(payload) {
+    const created = await api.connectProject(payload);
+    await Promise.all([loadProjects(true), loadAvailableProjects(true), loadBoard(true)]);
+    return created;
+  },
+  async pauseProject(repo, activeRunAction) {
+    const updated = await api.pauseProject(repo, activeRunAction);
+    await Promise.all([loadProjects(true), loadAvailableProjects(true), loadBoard(true)]);
+    return updated;
+  },
+  async resumeProject(repo) {
+    const updated = await api.resumeProject(repo);
+    await Promise.all([loadProjects(true), loadAvailableProjects(true), loadBoard(true)]);
+    return updated;
+  },
+  async disconnectProject(repo) {
+    const res = await api.disconnectProject(repo);
+    await Promise.all([loadProjects(true), loadAvailableProjects(true), loadBoard(true)]);
+    return res;
+  },
   loadAgents,
   loadModels,
   refreshModelsCatalog,
@@ -864,9 +1027,11 @@ const actions = {
         return;
       }
       if (needsMoveConfirmation(item, toStage)) {
+        const paused = toStage === 'ready' && isProjectPaused(item, state.projects?.data?.projects);
+        const baseBody = moveConfirmationText(item, toStage);
         const ok = await confirmDialog({
           title: approving ? 'Revisar e aprovar para Pronto' : `Mover para ${stageLabel(toStage)}`,
-          body: moveConfirmationText(item, toStage),
+          body: paused ? `${baseBody} ${PROJECT_PAUSED_RESUME_NOTE}` : baseBody,
           preview: approving
             ? el('div', { class: 'modal-body markdown-body approval-preview', tabIndex: 0, 'aria-label': 'Texto para aprovação' },
                 el('h3', { text: item.title }), renderSafeMarkdown(item.body_markdown))
@@ -892,7 +1057,13 @@ const actions = {
       });
       delete state.pendingItems[key];
       if (isItemObject(updated)) applyItemUpdate(updated);
-      showToast(`Item #${item.number} movido para ${stageLabel(toStage)}.`, 'good');
+      const pausedToast = toStage === 'ready' && isProjectPaused(item, state.projects?.data?.projects);
+      showToast(
+        pausedToast
+          ? `Item #${item.number} movido para ${stageLabel(toStage)}. ${PROJECT_PAUSED_RESUME_NOTE}`
+          : `Item #${item.number} movido para ${stageLabel(toStage)}.`,
+        'good',
+      );
       notify({ userAction: true });
       if (state.route.view === 'detail' && state.detail.key === key) {
         void loadDetail(item.repo, item.number, true);
@@ -920,10 +1091,17 @@ const actions = {
     if (state.pendingItems[key] || confirmingItems.has(key)) return;
     confirmingItems.add(key);
     let ok = false;
+    const paused = isProjectPaused(item, state.projects?.data?.projects);
     try {
       ok = await confirmDialog({
         title: 'Tentar execução novamente',
-        body: `Reexecutar o agente para "${item.title}" consome cota de modelo. Deseja confirmar?`,
+        body: [
+          item.run?.blocked_reason
+            ? `O agente pediu uma decisão. Sem responder, a execução pode parar pelo mesmo motivo. Reexecutar "${item.title}" consome cota de modelo.`
+            : `Reexecutar o agente para "${item.title}" consome cota de modelo.`,
+          paused ? PROJECT_PAUSED_RESUME_NOTE : '',
+          'Deseja confirmar?',
+        ].filter(Boolean).join(' '),
         confirmLabel: 'Confirmar nova tentativa',
       });
     } finally {
@@ -936,7 +1114,12 @@ const actions = {
       const updated = await api.retryItem(item.repo, item.number);
       delete state.pendingItems[key];
       if (isItemObject(updated)) applyItemUpdate(updated);
-      showToast(`Nova tentativa solicitada para #${item.number}.`, 'good');
+      showToast(
+        paused
+          ? `Nova tentativa registrada para #${item.number}. ${PROJECT_PAUSED_RESUME_NOTE}`
+          : `Nova tentativa solicitada para #${item.number}.`,
+        'good',
+      );
       notify({ userAction: true });
       if (state.route.view === 'detail' && state.detail.key === key) {
         void loadDetail(item.repo, item.number, true);
@@ -952,6 +1135,32 @@ const actions = {
         else void refreshAll(true);
       }
       showToast(err instanceof ApiError ? err.message : 'Falha ao solicitar nova tentativa.', 'error');
+      notify({ userAction: true });
+    }
+  },
+
+  async answerItem(item, runId, answer) {
+    const key = itemKey(item.repo, item.number);
+    if (state.pendingItems[key]) return;
+    state.pendingItems[key] = { action: 'answer', label: 'Enviando resposta…' };
+    notify({ userAction: true });
+    try {
+      const updated = await api.answerItem(item.repo, item.number, runId, answer);
+      delete state.pendingItems[key];
+      if (state.detailUi?.answers) delete state.detailUi.answers[`${key}:${runId}`];
+      if (isItemObject(updated)) applyItemUpdate(updated);
+      showToast('Resposta enviada.', 'good');
+      notify({ userAction: true });
+      if (state.route.view === 'detail' && state.detail.key === key) void loadDetail(item.repo, item.number, true);
+      if (state.sseStatus !== 'live') void refreshAll(true);
+    } catch (err) {
+      delete state.pendingItems[key];
+      if (handleAuthError(err)) return;
+      if (err instanceof ApiError && err.status === 409) {
+        if (isItemObject(err.data?.item)) applyItemUpdate(err.data.item);
+        else void refreshAll(true);
+      }
+      showToast(err instanceof ApiError ? err.message : 'Não foi possível enviar a resposta.', 'error');
       notify({ userAction: true });
     }
   },
@@ -993,6 +1202,53 @@ const actions = {
         else void refreshAll(true);
       }
       showToast(err instanceof ApiError ? err.message : 'Não foi possível aceitar o histórico.', 'error');
+      notify({ userAction: true });
+    }
+  },
+
+  async closeItem(item, { withoutStaging = false } = {}) {
+    const key = itemKey(item.repo, item.number);
+    if (state.pendingItems[key] || confirmingItems.has(key)) return;
+    confirmingItems.add(key);
+    let choice = null;
+    try {
+      choice = await closeTaskDialog({ item, withoutStaging });
+    } finally {
+      confirmingItems.delete(key);
+    }
+    if (!choice || state.pendingItems[key]) return;
+    state.pendingItems[key] = {
+      action: 'close',
+      label: choice.withoutStaging ? 'Concluindo sem homologação…' : 'Encerrando task…',
+    };
+    notify({ userAction: true });
+    try {
+      const updated = await api.closeItem(item.repo, item.number, choice);
+      delete state.pendingItems[key];
+      if (isItemObject(updated)) applyItemUpdate(updated);
+      showToast(
+        choice.outcome === 'cancelled'
+          ? `Task #${item.number} cancelada.`
+          : choice.withoutStaging
+            ? `Task #${item.number} concluída sem homologação.`
+            : `Task #${item.number} concluída.`,
+        'good',
+      );
+      notify({ userAction: true });
+      if (state.route.view === 'detail' && state.detail.key === key) {
+        void loadDetail(item.repo, item.number, true);
+      }
+      if (state.sseStatus !== 'live') {
+        void refreshAll(true);
+      }
+    } catch (err) {
+      delete state.pendingItems[key];
+      if (handleAuthError(err)) return;
+      if (err instanceof ApiError && err.status === 409) {
+        if (isItemObject(err.data?.item)) applyItemUpdate(err.data.item);
+        else void refreshAll(true);
+      }
+      showToast(err instanceof ApiError ? err.message : 'Não foi possível encerrar a task.', 'error');
       notify({ userAction: true });
     }
   },
@@ -1151,6 +1407,7 @@ function renderNav() {
     { id: 'overview', label: 'Visão geral', icon: 'overview', count: ownerCount > 0 ? ownerCount : null },
     { id: 'board', label: 'Quadro', icon: 'board', count: items.length > 0 ? items.length : null },
     { id: 'agents', label: 'Agentes', icon: 'agents', count: null },
+    { id: 'projects', label: 'Projetos', icon: 'server', count: null },
     { id: 'metrics', label: 'Métricas', icon: 'metrics', count: null },
   ];
 
@@ -1351,6 +1608,8 @@ function renderAppNow() {
     main.appendChild(renderDetailView(state, actions));
   } else if (state.route.view === 'agents') {
     main.appendChild(renderAgentsView(state, actions));
+  } else if (state.route.view === 'projects') {
+    main.appendChild(renderProjectsView(state, actions));
   } else if (state.route.view === 'metrics') {
     main.appendChild(renderMetricsView(state, actions));
   } else {
@@ -1387,6 +1646,10 @@ async function boot() {
       } else if (next.view === 'agents') {
         loadAgents(Boolean(state.agents.data));
         loadModels(Boolean(state.models.data));
+      } else if (next.view === 'projects') {
+        loadProjects(Boolean(state.projects.data));
+        loadAvailableProjects(Boolean(state.availableProjects.data));
+        loadPreparations(Boolean(state.preparations.data));
       }
     }
     notify({ userAction: true });
@@ -1417,6 +1680,10 @@ async function boot() {
     stream.start();
     const extra = [loadProjects(true), loadAgents(true)];
     if (state.route.view === 'agents') extra.push(loadModels(false));
+    if (state.route.view === 'projects') {
+      extra.push(loadAvailableProjects(false));
+      extra.push(loadPreparations(false));
+    }
     if (state.route.view === 'metrics') extra.push(loadMetrics(false));
     if (state.route.view === 'detail' && state.route.repo && state.route.number != null) {
       extra.push(loadDetail(state.route.repo, state.route.number, false));
