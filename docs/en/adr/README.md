@@ -21,6 +21,7 @@ This directory documents the core architectural decisions behind **AI Town** (`r
 | [ADR-0013](ADR-0013-factory-housekeeper.md) | Factory Housekeeper — Agile Orca + `omp` Operator Agent (Zero Hub Containers) | Accepted |
 | [ADR-0014](ADR-0014-scoped-instruction-file-write-guard.md) | Deterministic Scoped Instruction-File Write Guard for Headless Workers | Accepted |
 | [ADR-0015](ADR-0015-factory-v2.md) | Factory V2 | Accepted |
+| [ADR-0016](ADR-0016-agent-clis-and-coordinator.md) | Agent CLIs coordinated by Hermes | Accepted |
 
 ## Naming & Convention
 

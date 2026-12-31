@@ -21,6 +21,7 @@ Este diretório documenta as decisões arquiteturais centrais do **AI Town** (`r
 | [ADR-0013](ADR-0013-factory-housekeeper.md) | Factory Housekeeper — Agente Ágil via Orca + `omp` (Zero Containers no Hub) | Aceito |
 | [ADR-0014](ADR-0014-scoped-instruction-file-write-guard.md) | Guarda Determinística com Escopo para Escrita em Arquivos de Instrução por Workers Headless | Aceito |
 | [ADR-0015](ADR-0015-factory-v2.md) | Fábrica V2 | Aceito |
+| [ADR-0016](ADR-0016-agent-clis-and-coordinator.md) | Agents em CLIs coordenados pelo Hermes | Aceito |
 
 ## Convenção & Nomenclatura
 
