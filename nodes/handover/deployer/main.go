@@ -29,6 +29,8 @@ type Config struct {
 	RetrySeconds, MaxAttempts                                               int      // server-side failures: doubling delay, then rejection
 	MaxRemovals                                                             int      // apps of one environment that one run may stop
 	MinFreeMB                                                               uint64   // below this, no failure is blamed on the app
+	ReserveMB                                                               uint64   // kept for platform containers and OS (default 2048)
+	NodeMemoryMB                                                            uint64   // total node memory in MiB; 0 reads /proc/meminfo
 	ThirdParty                                                              []string // allowed image repository prefixes, pinned by digest only
 	Signed                                                                  []Signed // own images: one of the keys must have signed them
 	Apps                                                                    map[string]App
@@ -149,48 +151,56 @@ func (c Config) release(stack, dir string, args ...string) ([]byte, error) {
 	return c.compose(stack, dir, append([]string{"--env-file", "/dev/null", "-f", filepath.Join(dir, "compose.json")}, args...)...)
 }
 
-// prepare builds the checked, rendered release in dir. A refusal is final for this content; other errors are retried with backoff.
-func (c Config) prepare(key, stack, tree, dir string) error {
+// prepare builds the checked, rendered release in dir and returns its memory limit sum in MiB.
+// A refusal is final for this content; overBudget and other errors are not.
+func (c Config) prepare(key, stack, tree, dir string) (uint64, error) {
 	if err := c.extract(tree, dir); err != nil {
-		return err
+		return 0, err
 	}
 	source, err := os.ReadFile(filepath.Join(dir, "compose.yaml"))
 	if err != nil {
-		return refusal("compose.yaml is missing")
+		return 0, refusal("compose.yaml is missing")
 	}
 	if err := checkSource(dir, source); err != nil {
-		return err
+		return 0, err
 	}
 	if env, err := os.ReadFile(filepath.Join(dir, ".env")); err == nil && bytes.Contains(env, []byte("sops_")) {
 		if _, err := run(dir, nil, []string{"SOPS_AGE_KEY_FILE=" + c.AgeKeyFile}, "sops", "decrypt", "-i",
 			"--input-type", "dotenv", "--output-type", "dotenv", ".env"); err != nil {
-			return err
+			return 0, err
 		}
 	}
 	if err := os.Chmod(filepath.Join(dir, ".env"), 0o600); err != nil && !os.IsNotExist(err) {
-		return err
+		return 0, err
 	}
 	if err := checkEnvFile(filepath.Join(dir, ".env")); err != nil {
-		return err
+		return 0, err
 	}
 	out, err := c.compose(stack, dir, "-f", filepath.Join(dir, "compose.yaml"), "config", "--format", "json")
 	if err != nil {
-		return err
+		return 0, err
 	}
 	images, err := c.checkRendered(key, dir, out)
 	if err != nil {
-		return err
+		return 0, err
+	}
+	needMB, err := renderedMemoryMB(out)
+	if err != nil {
+		return 0, err
+	}
+	if err := c.checkBudget(key, stack, needMB); err != nil {
+		return 0, err
 	}
 	for _, image := range images {
 		if err := c.verify(image); err != nil {
-			return err
+			return 0, err
 		}
 	}
 	if err := os.WriteFile(filepath.Join(dir, "compose.json"), out, 0o600); err != nil {
-		return err
+		return 0, err
 	}
 	_, err = c.release(stack, dir, "pull", "-q", "--policy", "missing")
-	return err
+	return needMB, err
 }
 
 // apps lists the application directories of an environment in the fetched revision.
@@ -268,7 +278,7 @@ func bit(b bool) int {
 // load reads the node configuration over the defaults.
 func load(path string) (Config, error) {
 	c := Config{Branch: "main", WaitSeconds: 180, StabilitySeconds: 120, RetrySeconds: 60, MaxAttempts: 8,
-		MaxRemovals: 2, MinFreeMB: 1024}
+		MaxRemovals: 2, MinFreeMB: 1024, ReserveMB: defaultReserveMB}
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return c, err

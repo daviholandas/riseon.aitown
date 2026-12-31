@@ -186,3 +186,9 @@ oldest samples.
 
 Undo of a bad release: revert the commit in `deploy`. To stop all deploys:
 `sudo systemctl disable --now aitown-deployer.timer` (running apps stay up).
+
+## Swap
+
+The playbook creates a 2 GiB `/swapfile` (reusing `ansible/roles/base/tasks/swap.yml`, shared with `bright`), enables it,
+persists it in `/etc/fstab`, and sets `vm.swappiness = 10` in `/etc/sysctl.d/99-aitown-handover.conf` so swap is used
+only as a last resort during memory spikes and stays active after reboot. Re-running the playbook reports `changed=0`.
