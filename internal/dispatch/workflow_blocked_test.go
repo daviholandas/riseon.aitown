@@ -192,6 +192,26 @@ func TestSavedBlockedBranchCannotBeRolledBack(t *testing.T) {
 	}
 }
 
+func TestCIPendingRiskDoesNotBlockDraftPullRequest(t *testing.T) {
+	f := newFixture(t)
+	ready(f, "bug", testOwner)
+	f.worker.hold = true
+	f.until(t, func() bool { return len(f.worker.req) == 1 })
+	id := f.worker.req[0].ID
+	out := f.worker.results[id]
+	out.State = "succeeded"
+	out.Summary = `{"role":"engineer","summary":"Sandbox checks passed","tests_run":[{"command":"verify","passed":true,"details":""}],"risks":["Docker integration checks pending in CI"],"blocked":false,"blocked_reason":null}`
+	f.worker.results[id] = out
+	f.until(t, func() bool { return f.current("review") })
+	if f.blocked() || f.f.prCreated != 1 || !f.f.prDraft {
+		t.Fatal("CI-pending work did not reach a draft PR")
+	}
+	tick(f, 4)
+	if f.current("pull-request") || len(f.worker.req) != 1 {
+		t.Fatal("pending required checks advanced to review or promotion")
+	}
+}
+
 func TestBlockedDetailsPersistAndReachItem(t *testing.T) {
 	f := newFixture(t)
 	ready(f, "bug", testOwner)
