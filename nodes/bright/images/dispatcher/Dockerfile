@@ -7,6 +7,7 @@ COPY cmd/dispatcher ./cmd/dispatcher
 COPY factory/schemas ./factory/schemas
 COPY internal/dispatch ./internal/dispatch
 COPY internal/board ./internal/board
+COPY internal/fsx ./internal/fsx
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -buildvcs=false -ldflags="-s -w" -o /out/dispatcher ./cmd/dispatcher
 
 FROM alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e

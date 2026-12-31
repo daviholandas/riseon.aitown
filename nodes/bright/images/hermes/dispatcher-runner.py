@@ -54,6 +54,8 @@ MAX_OUTPUT = 128 * 1024
 MAX_STDERR = 16 * 1024
 # Read a small overlap past MAX_STDERR so a secret split by the cap is redacted in full before trimming.
 STDERR_CAPTURE_MARGIN = 4096
+TOKEN_CHECK_INTERVAL = 1.0
+MAX_TOKEN_LIMIT = 10**12
 # The launcher can spend 40 seconds on the client and gateway and up to
 # 102 seconds on broker retries and backoff.
 STOP_GRACE = 150
@@ -134,6 +136,8 @@ def receipt(state, **values):
         "provider": "",
         "model": "",
         "input_tokens": 0,
+        "fresh_input_tokens": 0,
+        "cached_input_tokens": 0,
         "output_tokens": 0,
         "usage_known": False,
         "summary": "",
@@ -181,18 +185,27 @@ def environment():
     return env
 
 
-def capture(child, deadline, stopped, diagnostics):
+def capture(child, deadline, stopped, diagnostics, *,
+            token_limit=None, profile_home=None, limit_exceeded=None):
     output = bytearray()
     stderr_limit = MAX_STDERR + STDERR_CAPTURE_MARGIN
     stop_at = None
+    next_token_check = time.monotonic() + TOKEN_CHECK_INTERVAL
     with selectors.DefaultSelector() as selector:
         selector.register(child.stdout, selectors.EVENT_READ)
         selector.register(child.stderr, selectors.EVENT_READ)
         while True:
             now = time.monotonic()
             code = child.poll()
+            if (code is None and stop_at is None and token_limit is not None
+                    and profile_home is not None and limit_exceeded is not None
+                    and not limit_exceeded.is_set() and now >= next_token_check):
+                next_token_check = now + TOKEN_CHECK_INTERVAL
+                if run_trace.live_token_total(profile_home) > token_limit:
+                    limit_exceeded.set()
             if code is None and stop_at is None and (
-                    stopped.is_set() or DRAINING.is_set() or now >= deadline or len(output) > MAX_OUTPUT):
+                    stopped.is_set() or (limit_exceeded is not None and limit_exceeded.is_set())
+                    or DRAINING.is_set() or now >= deadline or len(output) > MAX_OUTPUT):
                 child.terminate()
                 stop_at = now + STOP_GRACE
             if code is None and stop_at is not None and now >= stop_at:
@@ -219,13 +232,30 @@ def capture(child, deadline, stopped, diagnostics):
 def usage_result(ledger, code, output):
     report = json.loads(ledger.read_text(encoding="utf-8"))
     auxiliary = report.get("auxiliary") or {}
-    # Hermes normalizes input to uncached tokens. Cache hits and writes are
-    # separate, disjoint input buckets. Output includes reasoning tokens.
-    def tokens(part, *names):
-        return sum(int(part.get(k) or 0) for k in names)
-    buckets = ("input_tokens", "cache_read_tokens", "cache_write_tokens")
-    inp = tokens(report, *buckets) + tokens(auxiliary, *buckets)
-    out = tokens(report, "output_tokens") + tokens(auxiliary, "output_tokens")
+    # Verified against pinned Hermes v1.1.1 (4f19896848cf7d09d934ec99c12f1c2e6c7de6ec):
+    # - In agent/usage_pricing.py (normalize_usage), chat_completions, anthropic_messages,
+    #   and codex_responses all normalize to CanonicalUsage with disjoint fresh input,
+    #   cache_read, and cache_write buckets (prompt_tokens = sum of all three).
+    # - For every run through the gateway (hermes -z -> gateway/run_turn_runner.py),
+    #   report["input_tokens"] is agent.session_prompt_tokens, which ALREADY includes
+    #   cache_read_tokens and cache_write_tokens across all API modes (including
+    #   claude-subscription-directsdk).
+    # - report["auxiliary"] comes from agent/aux_accounting.py (TokenCounts), where
+    #   auxiliary["input_tokens"] is uncached input and disjoint from cache buckets.
+    # Output includes reasoning/thinking tokens.
+    def count(part, name):
+        return int(part.get(name) or 0)
+    main_prompt = count(report, "input_tokens")
+    main_cached = count(report, "cache_read_tokens") + count(report, "cache_write_tokens")
+    main_fresh = max(0, main_prompt - main_cached)
+    main_out = count(report, "output_tokens")
+    aux_fresh = count(auxiliary, "input_tokens")
+    aux_cached = count(auxiliary, "cache_read_tokens") + count(auxiliary, "cache_write_tokens")
+    aux_out = count(auxiliary, "output_tokens")
+    fresh_inp = main_fresh + aux_fresh
+    cached_inp = main_cached + aux_cached
+    inp = main_prompt + aux_fresh + aux_cached
+    out = main_out + aux_out
     known = type(report.get("api_calls")) is int and report["api_calls"] > 0 and inp + out > 0
     success = code == 0 and report.get("completed") is True and not report.get("failed") and known
     metadata = {}
@@ -239,7 +269,8 @@ def usage_result(ledger, code, output):
                    exit_code=code,
                    provider=report.get("provider") or "",
                    model=report.get("model") or "",
-                   input_tokens=inp, output_tokens=out, usage_known=known,
+                   input_tokens=inp, fresh_input_tokens=fresh_inp, cached_input_tokens=cached_inp,
+                   output_tokens=out, usage_known=known,
                    summary=output if success else "", **metadata)
 
 
@@ -277,10 +308,11 @@ def read_stderr(run_id):
     return run_trace.sanitize_stderr(raw, MAX_STDERR)
 
 
-def run(run_id, role, prompt, fingerprint, stopped, models=None):
+def run(run_id, role, prompt, fingerprint, stopped, models=None, token_limit=None):
     result = receipt("failed", exit_code=4)
     diagnostics = bytearray()
     raw_output = ""
+    limit_exceeded = threading.Event()
     deadline = time.monotonic() + TIMEOUT
     try:
         with tempfile.TemporaryDirectory(prefix="aitown-turn-") as directory:
@@ -298,7 +330,12 @@ def run(run_id, role, prompt, fingerprint, stopped, models=None):
                 argv.extend(["--models-file", str(models_file)])
             with subprocess.Popen(argv, cwd=cwd, env=environment(), start_new_session=True,
                                   stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
-                code, output, raw_output = capture(child, deadline, stopped, diagnostics)
+                code, output, raw_output = capture(
+                    child, deadline, stopped, diagnostics,
+                    token_limit=token_limit,
+                    profile_home=HOME / "profiles" / run_id,
+                    limit_exceeded=limit_exceeded,
+                )
             result["exit_code"] = code
             result = usage_result(ledger, code, output)
     except (OSError, ValueError, KeyError, TypeError, RuntimeError,
@@ -343,6 +380,8 @@ def run(run_id, role, prompt, fingerprint, stopped, models=None):
                 run_trace.save_trace(STATE, run_id, final_trace)
         if stopped.is_set():
             result.update(state="stopped", summary="")
+        elif limit_exceeded.is_set():
+            result.update(state="failed", exit_code=130, stop_reason="token_limit", summary="")
         elif DRAINING.is_set() and result["state"] != "succeeded":
             result = receipt("failed", exit_code=4)
         with LOCK:
@@ -382,7 +421,11 @@ class Handler(BaseHTTPRequestHandler):
             if not 0 < size <= MAX_INPUT:
                 raise ValueError()
             args = json.loads(self.rfile.read(size))
-            if type(args) is not dict or set(args) not in ({"id", "role", "prompt"}, {"id", "role", "prompt", "models"}):
+            if type(args) is not dict:
+                raise ValueError()
+            required_keys = {"id", "role", "prompt"}
+            allowed_keys = required_keys | {"models", "token_limit"}
+            if not required_keys.issubset(args) or not set(args).issubset(allowed_keys):
                 raise ValueError()
             if any(type(args[k]) is not str for k in ("id", "role", "prompt")):
                 raise ValueError()
@@ -392,7 +435,16 @@ class Handler(BaseHTTPRequestHandler):
             if len(prompt.encode("utf-8")) > MAX_PROMPT_BYTES:
                 raise ValueError()
             models = model_control.validate_models(role, args["models"]) if "models" in args else None
-            fp_payload = [role, prompt] if models is None else [role, prompt, model_control.fingerprint_models(models)]
+            token_limit = None
+            if "token_limit" in args:
+                token_limit = args["token_limit"]
+                if type(token_limit) is not int or not 1 <= token_limit <= MAX_TOKEN_LIMIT:
+                    raise ValueError()
+            fp_payload = [role, prompt]
+            if models is not None:
+                fp_payload.append(model_control.fingerprint_models(models))
+            if token_limit is not None:
+                fp_payload.append(["token_limit", token_limit])
             fingerprint = hashlib.sha256(json.dumps(fp_payload).encode()).hexdigest()
         except (ValueError, OSError):
             self.reply(400)
@@ -415,7 +467,7 @@ class Handler(BaseHTTPRequestHandler):
             queued = receipt("running")
             store(run_id, fingerprint, queued)
             ACTIVE[run_id] = stopped
-            threading.Thread(target=run, args=(run_id, role, prompt, fingerprint, stopped, models), daemon=True).start()
+            threading.Thread(target=run, args=(run_id, role, prompt, fingerprint, stopped, models, token_limit), daemon=True).start()
         self.reply(202, queued)
 
     def test_models(self):

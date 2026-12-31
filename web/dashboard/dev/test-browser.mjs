@@ -86,9 +86,9 @@ test('1. Login flow, strict CSP compliance, and Overview ("Sua vez" first)', asy
   assert.deepEqual(cspViolations, []);
 });
 
-test('2. Kanban board: 7 columns, filters, move with confirmation, and 409 conflict', async () => {
+test('2. Kanban board: 8 columns, filters, move with confirmation, and 409 conflict', async () => {
   await browser.evalJs(`window.location.hash = '#board'`);
-  await browser.waitFor(`document.querySelectorAll('.kanban-col').length === 7`);
+  await browser.waitFor(`document.querySelectorAll('.kanban-col').length === 8`);
 
   const colTitles = await browser.evalJs(`
     Array.from(document.querySelectorAll('.kanban-col-title')).map((el) => el.textContent.trim())
@@ -99,6 +99,7 @@ test('2. Kanban board: 7 columns, filters, move with confirmation, and 409 confl
     'Pronto',
     'Em desenvolvimento',
     'Code review',
+    'Pull request',
     'Homologação',
     'Concluído',
   ]);
@@ -143,11 +144,11 @@ test('2. Kanban board: 7 columns, filters, move with confirmation, and 409 confl
   await browser.waitFor(`document.body.innerText.includes('SSE com select focado')`, 2000);
   assert.equal(await browser.evalJs(`document.activeElement?.id`), 'filter-priority');
 
-  // Reset filters -> all 8 cards return
+  // Reset filters -> all 9 cards return
   await browser.evalJs(`
     Array.from(document.querySelectorAll('.filter-bar button')).find((b) => b.textContent.includes('Limpar')).click();
   `);
-  await browser.waitFor(`document.querySelectorAll('.kanban-card').length === 8`, 2000);
+  await browser.waitFor(`document.querySelectorAll('.kanban-card').length === 9`, 2000);
 
   // Move item #101 (refining -> ready) via keyboard/mobile Move button + confirmation dialog
   await browser.evalJs(`
@@ -271,7 +272,12 @@ test('6. SSE during drag, button focus, and mobile board scroll preserves all th
   await setScenario('default');
   await browser.setViewport(390, 844, true);
   await browser.evalJs(`window.location.hash = '#board'`);
-  await browser.waitFor(`document.querySelectorAll('.kanban-col').length === 7`);
+  await browser.waitFor(`document.querySelectorAll('.kanban-col').length === 8`);
+  const mobilePills = await browser.evalJs(`
+    Array.from(document.querySelectorAll('.stage-pill')).map((el) => el.textContent.trim())
+  `);
+  assert.equal(mobilePills.length, 8);
+  assert.match(mobilePills[5], /^Pull request \(1\)$/);
 
   // Focus a specific Move button and scroll the mobile Kanban board horizontally
   const beforeScroll = await browser.evalJs(`(() => {
@@ -334,7 +340,7 @@ test('6. SSE during drag, button focus, and mobile board scroll preserves all th
 test('7. SSE disconnect and reconnect reloads changes made while offline', async () => {
   await setScenario('default');
   await browser.evalJs(`window.location.hash = '#board'`);
-  await browser.waitFor(`document.querySelectorAll('.kanban-col').length === 7`);
+  await browser.waitFor(`document.querySelectorAll('.kanban-col').length === 8`);
   await browser.waitFor(`document.querySelector('.sse-pill')?.textContent.includes('Ao vivo')`);
 
   const res = await fetch(`${baseUrl}/__dev/drop-sse`, {
@@ -351,7 +357,7 @@ test('7. SSE disconnect and reconnect reloads changes made while offline', async
 test('8. Out-of-order board responses do not overwrite newer data with older response', async () => {
   await setScenario('default');
   await browser.evalJs(`window.location.hash = '#board'`);
-  await browser.waitFor(`document.querySelectorAll('.kanban-col').length === 7`);
+  await browser.waitFor(`document.querySelectorAll('.kanban-col').length === 8`);
   await new Promise((r) => setTimeout(r, 200));
 
   const qRes = await fetch(`${baseUrl}/__dev/queue-board-responses`, {
@@ -524,30 +530,80 @@ test('11. Run traces: problem panel, rejected format, provider switch, failed co
     });
   `);
 
-  // 1. Rejected format (#401): problem panel, run.problems, auto-opened failing step, rejected answer message, no duplicate reason
-  await browser.waitFor(`document.querySelector('.step-timeline')`);
-  const rejected = await browser.evalJs(`(() => {
+  // 1. Rejected format (#401): details CLOSED by default (no trace fetch until opened), problem panel visible, no duplicate reason
+  await browser.evalJs(`
+    window.__traceFetches = [];
+    const __origFetch = window.fetch;
+    window.fetch = (...args) => {
+      const u = String(args[0]);
+      if (u.includes('/runs/')) window.__traceFetches.push(u);
+      return __origFetch(...args);
+    };
+  `);
+  await browser.evalJs(`window.location.hash = '#item/octo-org/example/401';`);
+  await browser.waitFor(`document.querySelector('#problem-panel-heading') && document.querySelector('.run-details')`);
+  await new Promise((r) => setTimeout(r, 200));
+  const initial401 = await browser.evalJs(`(() => {
+    const det = document.querySelector('.run-details');
     const panel = document.querySelector('.problem-panel')?.innerText || '';
     const main = document.querySelector('#main-content')?.innerText || '';
     const reason = 'A resposta do Lead foi rejeitada porque dois campos violaram o contrato.';
     return {
+      isOpen: Boolean(det && det.open),
+      traceFetches: window.__traceFetches.length,
       panel,
-      hasMessageStep: main.includes('"acceptance_criteria"'),
       hasCopyBtn: Array.from(document.querySelectorAll('button')).some((b) => b.textContent.includes('Copiar relatório')),
       hasRetryBtn: Array.from(document.querySelectorAll('.problem-panel button')).some((b) => b.textContent.includes('Tentar novamente')),
-      hasOpenFailingBtn: Array.from(document.querySelectorAll('.problem-panel button')).some((b) => b.textContent.includes('Abrir passo que falhou')),
+      hasOpenBtn: Array.from(document.querySelectorAll('.problem-panel button')).some((b) => b.textContent.includes('Ver detalhes técnicos')),
       reasonOccurrences: main.split(reason).length - 1,
     };
   })()`);
-  assert.match(rejected.panel, /Lead/);
-  assert.match(rejected.panel, /Validando resposta/);
-  assert.match(rejected.panel, /acceptance_criteria\[0\]/);
-  assert.match(rejected.panel, /535 caracteres/);
-  assert.equal(rejected.hasMessageStep, true, 'Rejected final answer must be visible');
-  assert.equal(rejected.hasCopyBtn, true);
-  assert.equal(rejected.hasRetryBtn, true);
-  assert.equal(rejected.hasOpenFailingBtn, true);
-  assert.equal(rejected.reasonOccurrences, 1, 'Reason must not repeat in three places');
+  assert.equal(initial401.isOpen, false, 'Technical details must start closed by default');
+  assert.equal(initial401.traceFetches, 0, 'Trace must not be fetched until details are opened');
+  assert.match(initial401.panel, /Lead/);
+  assert.match(initial401.panel, /acceptance_criteria\[0\]/);
+  assert.match(initial401.panel, /535 caracteres/);
+  assert.equal(initial401.hasCopyBtn, true);
+  assert.equal(initial401.hasRetryBtn, true);
+  assert.equal(initial401.hasOpenBtn, true);
+  assert.equal(initial401.reasonOccurrences, 1, 'Reason must not repeat on the page');
+
+  // Open technical details via keyboard Enter on <summary> -> fetches trace and shows full rejected answer
+  await browser.evalJs(`(() => {
+    const s = document.querySelector('.run-details-summary');
+    s.focus();
+    s.click();
+  })()`);
+  await browser.waitFor(`document.querySelector('.step-timeline')`);
+  const rejected = await browser.evalJs(`(() => {
+    const main = document.querySelector('#main-content')?.innerText || '';
+    return {
+      isOpen: Boolean(document.querySelector('.run-details')?.open),
+      traceFetches: window.__traceFetches.length,
+      hasMessageStep: main.includes('"acceptance_criteria"'),
+      hasValidando: document.querySelector('.problem-panel')?.innerText.includes('Validando resposta') || false,
+    };
+  })()`);
+  assert.equal(rejected.isOpen, true);
+  assert.ok(rejected.traceFetches >= 1, 'Opening details must fetch the trace');
+  assert.equal(rejected.hasMessageStep, true, 'Rejected final answer must be visible inside details');
+  assert.equal(rejected.hasValidando, true);
+
+  // Automatic SSE refresh keeps details open and preserves scroll position
+  await browser.evalJs(`window.scrollTo(0, 260)`);
+  const scrollBefore = await browser.evalJs(`window.scrollY`);
+  await fetch(`${baseUrl}/__dev/trigger-sse`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({}),
+  });
+  await new Promise((r) => setTimeout(r, 350));
+  const afterRefresh = await browser.evalJs(`({
+    isOpen: Boolean(document.querySelector('.run-details')?.open),
+    scrollY: window.scrollY,
+  })`);
+  assert.equal(afterRefresh.isOpen, true, 'Auto refresh must keep opened details open');
+  assert.ok(Math.abs(afterRefresh.scrollY - scrollBefore) <= 5, `Scroll position must persist (before=${scrollBefore}, after=${afterRefresh.scrollY})`);
 
   // Filter "Só problemas" vs "Tudo"
   await browser.evalJs(`
@@ -567,13 +623,15 @@ test('11. Run traces: problem panel, rejected format, provider switch, failed co
   const focusedFailKey = await browser.evalJs(`document.activeElement?.dataset?.stepKey || document.activeElement?.closest('[data-step-key]')?.dataset?.stepKey`);
   assert.equal(focusedFailKey, 'run-401-1:6');
 
-  // 2. Provider switch by quota (#402): retry_at shown, switch highlighted
+  // 2. Provider switch by quota (#402): retry_at shown, switch highlighted inside details
   await browser.evalJs(`window.location.hash = '#item/octo-org/example/402'`);
+  await browser.waitFor(`document.querySelector('[data-run-id="run-402-1"] .run-details-summary')`);
+  await browser.evalJs(`document.querySelector('[data-run-id="run-402-1"] .run-details-summary').click()`);
   await browser.waitFor(`document.querySelector('.step-row-switch')`);
   const quotaInfo = await browser.evalJs(`({
     retryAt: document.querySelector('.problem-retry-at')?.innerText || '',
     switchText: document.querySelector('.step-row-switch')?.innerText || '',
-    summary: document.querySelector('.run-summary-line')?.innerText || '',
+    summary: document.querySelector('.run-details-meta')?.innerText || '',
   })`);
   assert.match(quotaInfo.retryAt, /Nova tentativa liberada em/);
   assert.match(quotaInfo.switchText, /HTTP 429/);
@@ -582,6 +640,8 @@ test('11. Run traces: problem panel, rejected format, provider switch, failed co
   // 3. Failed command + truncated output (#403) + 390px phone no horizontal overflow
   await browser.setViewport(390, 844, true);
   await browser.evalJs(`window.location.hash = '#item/octo-org/example/403'`);
+  await browser.waitFor(`document.querySelector('[data-run-id="run-403-1"] .run-details-summary')`);
+  await browser.evalJs(`document.querySelector('[data-run-id="run-403-1"] .run-details-summary').click()`);
   await browser.waitFor(`document.querySelector('[data-step-key="run-403-1:3"] .step-toggle-btn')`);
   // Open tool step with failed command
   await browser.evalJs(`document.querySelector('[data-step-key="run-403-1:3"] .step-toggle-btn').click()`);
@@ -596,23 +656,51 @@ test('11. Run traces: problem panel, rejected format, provider switch, failed co
   assert.equal(cmdCheck.hasCortado, true);
   assert.equal(cmdCheck.hasTruncBanner, true);
   assert.ok(cmdCheck.docOverflow <= 1, `Phone 390px must have no horizontal overflow, got ${cmdCheck.docOverflow}px`);
+
+  // 3b. Reviewer run (#408) on 390px phone: closed by default, decision + severity counts, shortened summary, compact height
+  await browser.evalJs(`window.location.hash = '#item/octo-org/example/408'`);
+  await browser.waitFor(`document.querySelector('[data-run-id="run-408-1"] .run-review-line')`);
+  const revCheck = await browser.evalJs(`(() => {
+    const card = document.querySelector('.run-card');
+    const stepLabels = Array.from(document.querySelectorAll('.step-label'));
+    const truncatedSteps = stepLabels.filter((el) => el.scrollWidth > el.clientWidth + 1).map((el) => el.textContent);
+    return {
+      text: card.innerText,
+      isOpen: Boolean(card.querySelector('.run-details')?.open),
+      height: Math.round(card.getBoundingClientRect().height),
+      stepCount: stepLabels.length,
+      truncatedSteps,
+      docOverflow: document.documentElement.scrollWidth - window.innerWidth,
+    };
+  })()`);
+  assert.equal(revCheck.isOpen, false);
+  assert.equal(revCheck.stepCount, 7, 'Stepper must show all 7 steps from Refinamento to Concluído');
+  assert.deepEqual(revCheck.truncatedSteps, [], 'No stage label may be truncated on 390px phone');
+  assert.match(revCheck.text, /Ajustes pedidos/);
+  assert.match(revCheck.text, /1 crítico · 1 alto · 2 médios · 1 baixo/);
+  assert.ok(revCheck.height <= 360, `Compact reviewer card should fit in a few lines on phone, got ${revCheck.height}px`);
+  assert.ok(revCheck.docOverflow <= 1, `Phone 390px must have no horizontal overflow, got ${revCheck.docOverflow}px`);
   await browser.setViewport(1440, 900, false);
 
-  // 4. Timeout (#404) + diagnostics toggle
+  // 4. Timeout (#404) + diagnostics toggle inside details
   await browser.evalJs(`window.location.hash = '#item/octo-org/example/404'`);
+  await browser.waitFor(`document.querySelector('[data-run-id="run-404-1"] .run-details-summary')`);
+  await browser.evalJs(`document.querySelector('[data-run-id="run-404-1"] .run-details-summary').click()`);
   await browser.waitFor(`document.querySelector('[data-run-id="run-404-1"] .diag-wrap button')`);
   await browser.evalJs(`document.querySelector('[data-run-id="run-404-1"] .diag-wrap button').click()`);
   await browser.waitFor(`document.querySelector('.diag-pre')`);
   assert.match(await browser.evalJs(`document.querySelector('.diag-pre').textContent`), /SIGTERM sent/);
 
-  // 5. Old run (#406): available:false message
+  // 5. Old run (#406): available:false message inside details
   await browser.evalJs(`window.location.hash = '#item/octo-org/example/406'`);
-  await browser.waitFor(`document.querySelector('[data-run-id="run-406-1"] button[aria-expanded]')`);
-  await browser.evalJs(`document.querySelector('[data-run-id="run-406-1"] button[aria-expanded]').click()`);
+  await browser.waitFor(`document.querySelector('[data-run-id="run-406-1"] .run-details-summary')`);
+  await browser.evalJs(`document.querySelector('[data-run-id="run-406-1"] .run-details-summary').click()`);
   await browser.waitFor(`document.body.innerText.includes('Esta execução é anterior ao histórico detalhado.')`);
 
-  // 6. Endpoint error (#407): inline error + retry recovers when server clears error
+  // 6. Endpoint error (#407): inline error inside details + retry recovers when server clears error
   await browser.evalJs(`window.location.hash = '#item/octo-org/example/407'`);
+  await browser.waitFor(`document.querySelector('[data-run-id="run-407-1"] .run-details-summary')`);
+  await browser.evalJs(`document.querySelector('[data-run-id="run-407-1"] .run-details-summary').click()`);
   await browser.waitFor(`document.querySelector('[data-run-id="run-407-1"] .run-trace-body .state-error')`);
   assert.equal(await browser.evalJs(`document.querySelector('#detail-title')?.textContent`), 'Item com falha no endpoint de histórico');
   await fetch(`${baseUrl}/__dev/set-trace-error`, {
@@ -633,9 +721,17 @@ test('11. Run traces: problem panel, rejected format, provider switch, failed co
   assert.deepEqual(await browser.evalJs(`window.__cspViolations || []`), []);
 });
 
-test('12. Live run polls every 3s, preserves open step & focus, and stops when finished', async () => {
+test('12. Live run shows activity closed by default, polls every 3s when opened, preserves open step & focus, and stops when finished', async () => {
   await setScenario('traces');
   await browser.evalJs(`window.location.hash = '#item/octo-org/example/405'`);
+  await browser.waitFor(`document.querySelector('.run-activity-line')`);
+  const closedLive = await browser.evalJs(`({
+    activity: document.querySelector('.run-activity-line')?.innerText || '',
+    isOpen: Boolean(document.querySelector('.run-details')?.open),
+  })`);
+  assert.match(closedLive.activity, /Enviado ao Hermes/);
+  assert.equal(closedLive.isOpen, false);
+  await browser.evalJs(`document.querySelector('.run-details-summary').click()`);
   await browser.waitFor(`document.querySelector('.live-run-bar')`);
   await browser.waitFor(`document.querySelectorAll('.step-row').length === 4`);
 
@@ -707,6 +803,8 @@ test('12. Live run polls every 3s, preserves open step & focus, and stops when f
 test('13. Hostile trace text (HTML, ANSI, OSC, bidi, control chars) is neutralized with zero step links', async () => {
   await setScenario('malicious');
   await browser.evalJs(`window.__xss = undefined; window.location.hash = '#item/octo-org/example/666'`);
+  await browser.waitFor(`document.querySelector('[data-run-id="run-xss-1"] .run-details-summary')`);
+  await browser.evalJs(`document.querySelector('[data-run-id="run-xss-1"] .run-details-summary').click()`);
   await browser.waitFor(`document.querySelector('[data-step-key="run-xss-1:2"] .step-toggle-btn')`);
   await browser.evalJs(`document.querySelector('[data-step-key="run-xss-1:2"] .step-toggle-btn').click()`);
   await browser.waitFor(`document.querySelector('[data-step-key="run-xss-1:2"] .step-output')`);
@@ -734,5 +832,213 @@ test('13. Hostile trace text (HTML, ANSI, OSC, bidi, control chars) is neutraliz
   assert.equal(audit.hasCtrl, false, 'Control characters must be stripped');
   assert.equal(audit.hasPlainUrl, true);
   assert.deepEqual(browser.pageErrors, []);
+});
+
+test('14. Pending feedback (<200ms), double-click guard, error rollback, and stale board protection', async () => {
+  await setScenario('default');
+  await browser.evalJs(`window.location.hash = '#board'`);
+  await browser.waitFor(`document.querySelector('.kanban-col[data-stage="refining"] .kanban-card[data-number="101"]')`);
+
+  // Delay mutating action so pending state is observable while in flight
+  await fetch(`${baseUrl}/__dev/action-control`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ delayMs: 450, errorStatus: 0 }),
+  });
+
+  // Open Move picker -> choose Pronto -> click confirm and measure feedback latency
+  await browser.evalJs(`document.querySelector('.kanban-card[data-number="101"] button[aria-label*="Mover"]').click()`);
+  await browser.waitFor(`document.querySelector('.move-option-btn')`);
+  await browser.evalJs(`Array.from(document.querySelectorAll('.move-option-btn')).find((b) => b.textContent.includes('Pronto')).click()`);
+  await browser.waitFor(`document.querySelector('#confirm-title')`);
+
+  const feedback = await browser.evalJs(`(async () => {
+    const t0 = performance.now();
+    document.querySelector('.modal-actions .btn-primary').click();
+    while (performance.now() - t0 < 500) {
+      const card = document.querySelector('.kanban-card[data-number="101"]');
+      const chip = card && card.querySelector('.pending-chip');
+      const moveBtn = card && card.querySelector('button[aria-label*="Mover"]');
+      if (card && card.classList.contains('is-pending') && chip && moveBtn && moveBtn.disabled) {
+        return { elapsedMs: performance.now() - t0, text: chip.textContent.trim(), busy: card.getAttribute('aria-busy') };
+      }
+      await new Promise((r) => requestAnimationFrame(r));
+    }
+    return null;
+  })()`);
+  assert.ok(feedback, 'Pending state must appear on card immediately after confirmation');
+  assert.ok(feedback.elapsedMs < 200, `Expected pending feedback <200ms, got ${feedback.elapsedMs.toFixed(1)}ms`);
+  assert.match(feedback.text, /Movendo para Pronto/);
+  assert.equal(feedback.busy, 'true');
+
+  // Queue an older board snapshot (still refining) that arrives AFTER move finishes
+  const staleSnap = await (await fetch(`${baseUrl}/api/v1/board`, {
+    headers: { Cookie: 'factory_session=dev-factory-session-token' },
+  })).json();
+  staleSnap.items = staleSnap.items.map((it) =>
+    it.number === 101 ? { ...it, stage: 'refining', title: 'STALE_PRE_MOVE_101' } : it,
+  );
+  await fetch(`${baseUrl}/__dev/queue-board-responses`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ responses: [{ delayMs: 650, body: staleSnap }] }),
+  });
+
+  // Start a slow board refresh before the move resolves
+  await browser.evalJs(`document.querySelector('button[aria-label="Atualizar dados"]').click()`);
+
+  // Attempt a second click on the disabled Mover button while pending
+  await browser.evalJs(`document.querySelector('.kanban-card[data-number="101"] button[aria-label*="Mover"]').click()`);
+
+  // Move finishes -> card moves immediately to ready column
+  await browser.waitFor(`document.querySelector('.kanban-col[data-stage="ready"] .kanban-card[data-number="101"]')`, 2000);
+  const ctrlAfterMove = await (await fetch(`${baseUrl}/__dev/action-control`)).json();
+  assert.equal(ctrlAfterMove.count, 1, 'Double click while pending must not send a second request');
+
+  // Wait long enough for the delayed older board response to arrive -> must NOT overwrite #101
+  await new Promise((r) => setTimeout(r, 750));
+  const stillReady = await browser.evalJs(`({
+    inReady: Boolean(document.querySelector('.kanban-col[data-stage="ready"] .kanban-card[data-number="101"]')),
+    hasStaleTitle: document.body.innerText.includes('STALE_PRE_MOVE_101'),
+  })`);
+  assert.equal(stillReady.inReady, true, 'Older board refresh must not revert the moved card');
+  assert.equal(stillReady.hasStaleTitle, false, 'Older board refresh must not overwrite mutated item title');
+
+  // Simulate API error on next move -> pending appears, then card restores to ready with toast message
+  await fetch(`${baseUrl}/__dev/action-control`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ delayMs: 180, errorStatus: 502, errorMessage: 'GitHub indisponível.' }),
+  });
+  await browser.evalJs(`document.querySelector('.kanban-card[data-number="101"] button[aria-label*="Mover"]').click()`);
+  await browser.waitFor(`document.querySelector('.move-option-btn')`);
+  await browser.evalJs(`Array.from(document.querySelectorAll('.move-option-btn')).find((b) => b.textContent.includes('Backlog')).click()`);
+  await browser.waitFor(`document.querySelector('.kanban-card[data-number="101"].is-pending')`, 200);
+  await browser.waitFor(`document.querySelector('.toast-error')?.textContent.includes('GitHub indisponível.')`, 2000);
+  const restored = await browser.evalJs(`({
+    inReady: Boolean(document.querySelector('.kanban-col[data-stage="ready"] .kanban-card[data-number="101"]')),
+    pending: Boolean(document.querySelector('.kanban-card[data-number="101"].is-pending')),
+    btnDisabled: document.querySelector('.kanban-card[data-number="101"] button[aria-label*="Mover"]')?.disabled,
+  })`);
+  assert.equal(restored.inReady, true, 'Card must stay in previous stage on API error');
+  assert.equal(restored.pending, false, 'Pending state must clear on API error');
+  assert.equal(restored.btnDisabled, false, 'Move button must re-enable after API error');
+  await fetch(`${baseUrl}/__dev/action-control`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ reset: true }),
+  });
+});
+
+test('15. Closing filter select without a change resumes deferred SSE rendering', async () => {
+  await setScenario('default');
+  await browser.evalJs(`window.location.hash = '#board'`);
+  await browser.waitFor(`document.querySelector('#filter-repo') && !document.querySelector('.kanban-col[data-stage="ready"] .kanban-card[data-number="101"]')`);
+  // Let the scenario-switch SSE refresh settle before opening the filter menu.
+  await new Promise((r) => setTimeout(r, 250));
+
+  const clickSelect = async () => {
+    const box = await browser.evalJs(`(() => {
+      const el = document.querySelector('#filter-repo');
+      el.scrollIntoView({ block: 'center' });
+      const r = el.getBoundingClientRect();
+      return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+    })()`);
+    await browser.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: box.x, y: box.y, button: 'left', clickCount: 1 });
+    await browser.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: box.x, y: box.y, button: 'left', clickCount: 1 });
+  };
+
+  // Case A: Open select -> SSE arrives (deferred) -> Escape without change -> resumes immediately
+  await clickSelect();
+  await fetch(`${baseUrl}/__dev/trigger-sse`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ mutateTitle: 'APOS_ESCAPE_FILTER' }),
+  });
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(await browser.evalJs(`document.body.innerText.includes('APOS_ESCAPE_FILTER')`), false, 'Render should defer while select is open');
+
+  await browser.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  await browser.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  await browser.waitFor(`document.body.innerText.includes('APOS_ESCAPE_FILTER')`, 1500);
+
+  // Case B: Open select -> SSE arrives (deferred) -> 2nd click without change -> resumes immediately
+  await clickSelect();
+  await fetch(`${baseUrl}/__dev/trigger-sse`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ mutateTitle: 'APOS_SEGUNDO_CLIQUE' }),
+  });
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(await browser.evalJs(`document.body.innerText.includes('APOS_SEGUNDO_CLIQUE')`), false, 'Render should defer while select is open');
+
+  await clickSelect();
+  await browser.waitFor(`document.body.innerText.includes('APOS_SEGUNDO_CLIQUE')`, 1500);
+});
+
+test('16. Pull-request owner merge notice, warning & cache tokens inside details, pending keeps details open, and phone width', async () => {
+  await setScenario('default');
+
+  // Overview "Sua vez" contains #53 exactly once with "Aguardando seu merge"
+  await browser.evalJs(`window.location.hash = '#overview'`);
+  await browser.waitFor(`document.querySelector('#owner-turn-heading')`);
+  const overviewCount = await browser.evalJs(`
+    Array.from(document.querySelectorAll('.owner-card')).filter((c) => c.innerText.includes('octo-org/billing-api #53')).length
+  `);
+  assert.equal(overviewCount, 1, 'pull-request item #53 must appear in Sua vez exactly once');
+
+  // Board card shows "Aguardando seu merge" chip
+  await browser.evalJs(`window.location.hash = '#board'`);
+  await browser.waitFor(`document.querySelector('.kanban-card[data-number="53"]')`);
+  assert.match(await browser.evalJs(`document.querySelector('.kanban-card[data-number="53"]').innerText`), /Aguardando seu merge/);
+
+  // Item detail on 390px phone: merge notice visible, warning hidden while closed, open shows neutral warning & cache tokens
+  await browser.setViewport(390, 844, true);
+  await browser.evalJs(`window.location.hash = '#item/octo-org/billing-api/53'`);
+  await browser.waitFor(`document.querySelector('[data-run-id="run-53-1"] .run-details-summary')`);
+  const closedState = await browser.evalJs(`({
+    notice: document.querySelector('.awaiting-merge-note')?.innerText || '',
+    prHref: document.querySelector('.awaiting-merge-note a')?.getAttribute('href') || '',
+    hasWarningClosed: document.body.innerText.includes('excedeu a reserva de tokens'),
+    docOverflow: document.documentElement.scrollWidth - window.innerWidth,
+  })`);
+  assert.match(closedState.notice, /Aguardando você: revise e faça o merge do PR #207 no GitHub\./);
+  assert.equal(closedState.prHref, 'https://github.com/octo-org/billing-api/pull/207');
+  assert.equal(closedState.hasWarningClosed, false, 'Warning must not appear while details are closed');
+  assert.ok(closedState.docOverflow <= 1, `Phone 390px overflow: ${closedState.docOverflow}px`);
+
+  // Open details -> shows neutral warning and cache token split
+  await browser.evalJs(`document.querySelector('[data-run-id="run-53-1"] .run-details-summary').click()`);
+  await browser.waitFor(`document.querySelector('.run-warning-note')`);
+  const openState = await browser.evalJs(`({
+    metaText: document.querySelector('.run-details-meta')?.innerText || '',
+    warningText: document.querySelector('.run-warning-note')?.innerText || '',
+    isOpen: Boolean(document.querySelector('[data-run-id="run-53-1"] .run-details')?.open),
+    docOverflow: document.documentElement.scrollWidth - window.innerWidth,
+  })`);
+  assert.equal(openState.isOpen, true);
+  assert.match(openState.metaText, /Entrada: 6\.800 tokens \(4\.400 em cache\)/);
+  assert.match(openState.warningText, /excedeu a reserva de tokens/);
+  assert.ok(openState.docOverflow <= 1, `Phone 390px overflow with open details: ${openState.docOverflow}px`);
+
+  // Pending move attempt / API error on #53 keeps opened <details> open
+  await fetch(`${baseUrl}/__dev/action-control`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ delayMs: 250, errorStatus: 502, errorMessage: 'GitHub indisponível.' }),
+  });
+  await browser.evalJs(`Array.from(document.querySelectorAll('.action-bar button')).find((b) => b.textContent.includes('Backlog')).click()`);
+  await browser.waitFor(`document.querySelector('.action-bar[aria-busy="true"]')`, 400);
+  const openDuringPending = await browser.evalJs(`Boolean(document.querySelector('[data-run-id="run-53-1"] .run-details')?.open)`);
+  assert.equal(openDuringPending, true, 'Opened details must stay open while action is pending');
+  await browser.waitFor(`document.querySelector('.toast-error')?.textContent.includes('GitHub indisponível.')`, 2500);
+  const openAfterError = await browser.evalJs(`Boolean(document.querySelector('[data-run-id="run-53-1"] .run-details')?.open)`);
+  assert.equal(openAfterError, true, 'Opened details must stay open after action finishes');
+  await fetch(`${baseUrl}/__dev/action-control`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ reset: true }),
+  });
+  await browser.setViewport(1440, 900, false);
 });
 

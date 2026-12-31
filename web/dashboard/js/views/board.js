@@ -1,20 +1,25 @@
-// 7-column Kanban board with project/type/priority filters,
+// 8-column Kanban board with project/type/priority filters,
 // desktop drag-and-drop (allowed_moves only), mobile/keyboard move picker, and 409 handling.
 
 import { icon } from '../icons.js';
 import {
+  AWAITING_OWNER_MERGE_CHIP,
   NO_DATA,
   PRIORITIES,
   RUN_STATE_LABELS,
   STAGES,
+  STAGING_UNCONFIGURED_CHIP,
   TYPES,
   formatRelative,
+  isAwaitingOwnerMerge,
+  isStagingUnconfigured,
   roleLabel,
   safeHttpsUrl,
   sanitizeSingleLine,
   shortReason,
   stageLabel,
 } from '../format.js';
+import { itemKey } from '../state.js';
 import {
   el,
   emptyCard,
@@ -23,10 +28,12 @@ import {
   itemBadges,
   loadingCard,
   movePickerDialog,
+  pendingChip,
   prCheckChip,
 } from '../ui.js';
 
 let draggedItem = null;
+let openSelectId = null;
 
 export function renderBoardView(state, actions) {
   const wrap = el('div', { class: 'view-stack' });
@@ -48,15 +55,27 @@ export function renderBoardView(state, actions) {
   ])).sort();
 
   // Filter bar
-  const onSelectOpen = () => {
-    state.selectOpen = true;
-  };
   const onSelectClose = () => {
     state.selectOpen = false;
+    openSelectId = null;
     actions.flushPendingRender();
   };
+  const onSelectOpen = (ev) => {
+    const id = ev && ev.currentTarget ? ev.currentTarget.id : null;
+    // Clicking the same open select closes the native popup without firing change or blur.
+    if (state.selectOpen && id && openSelectId === id) {
+      onSelectClose();
+      return;
+    }
+    state.selectOpen = true;
+    openSelectId = id;
+  };
   const onSelectKeydown = (ev) => {
-    if (ev.key === 'Escape') onSelectClose();
+    if (ev.key === 'Escape' || ev.key === 'Tab') onSelectClose();
+  };
+  const onSelectKeyup = (ev) => {
+    // Chromium emits keyup (not keydown) when closing a native <select> with Escape or Enter.
+    if (ev.key === 'Escape' || ev.key === 'Enter' || ev.key === 'Tab') onSelectClose();
   };
 
   const repoSelect = el(
@@ -66,10 +85,10 @@ export function renderBoardView(state, actions) {
       class: 'select-input',
       onMousedown: onSelectOpen,
       onKeydown: onSelectKeydown,
+      onKeyup: onSelectKeyup,
       onChange: (ev) => {
-        state.selectOpen = false;
+        onSelectClose();
         actions.setFilter('repo', ev.target.value);
-        actions.flushPendingRender();
       },
       onBlur: onSelectClose,
     },
@@ -84,10 +103,10 @@ export function renderBoardView(state, actions) {
       class: 'select-input',
       onMousedown: onSelectOpen,
       onKeydown: onSelectKeydown,
+      onKeyup: onSelectKeyup,
       onChange: (ev) => {
-        state.selectOpen = false;
+        onSelectClose();
         actions.setFilter('type', ev.target.value);
-        actions.flushPendingRender();
       },
       onBlur: onSelectClose,
     },
@@ -103,10 +122,10 @@ export function renderBoardView(state, actions) {
       class: 'select-input',
       onMousedown: onSelectOpen,
       onKeydown: onSelectKeydown,
+      onKeyup: onSelectKeyup,
       onChange: (ev) => {
-        state.selectOpen = false;
+        onSelectClose();
         actions.setFilter('priority', ev.target.value);
-        actions.flushPendingRender();
       },
       onBlur: onSelectClose,
     },
@@ -173,7 +192,7 @@ export function renderBoardView(state, actions) {
   const boardEl = el('div', {
     class: 'kanban-board',
     role: 'region',
-    'aria-label': 'Quadro Kanban com 7 colunas',
+    'aria-label': 'Quadro Kanban com 8 colunas',
   });
 
   // Mobile quick jump pills
@@ -280,19 +299,23 @@ function renderColumn(stage, items, boardEl, state, actions) {
 }
 
 function renderCard(item, boardEl, state, actions) {
+  const pending = state.pendingItems ? state.pendingItems[itemKey(item.repo, item.number)] : null;
   const allowed = Array.isArray(item.allowed_moves) ? item.allowed_moves : [];
   const canMove = allowed.length > 0;
+  const draggable = canMove && !pending;
   const classes = ['kanban-card'];
   if (item.needs_owner) classes.push('kanban-card-owner');
   if (item.blocked) classes.push('kanban-card-blocked');
+  if (pending) classes.push('is-pending');
 
   const card = el('article', {
     class: classes.join(' '),
-    draggable: canMove ? 'true' : 'false',
+    draggable: draggable ? 'true' : 'false',
+    'aria-busy': pending ? 'true' : null,
     dataset: { repo: item.repo, number: item.number, stage: item.stage },
   });
 
-  if (canMove) {
+  if (draggable) {
     card.addEventListener('dragstart', (ev) => {
       draggedItem = item;
       state.isDragging = true;
@@ -339,9 +362,11 @@ function renderCard(item, boardEl, state, actions) {
         {
           type: 'button',
           class: 'btn btn-secondary btn-sm',
+          disabled: Boolean(pending),
           dataset: { focusKey: `move:${item.repo}#${item.number}` },
           'aria-label': `Mover item #${item.number} (${item.title})`,
           onClick: () => {
+            if (pending) return;
             movePickerDialog({
               item,
               onSelect: (targetStage) => actions.moveItem(item, targetStage),
@@ -370,8 +395,25 @@ function renderCard(item, boardEl, state, actions) {
       text: sanitizeSingleLine(item.title),
       onClick: () => actions.openItem(item.repo, item.number),
     }),
+    pending ? pendingChip(pending) : null,
     itemBadges(item),
     item.pr ? prCheckChip(item.pr) : null,
+    isAwaitingOwnerMerge(item)
+      ? el(
+          'span',
+          { class: 'chip chip-accent' },
+          icon('pr', 'icon icon-xs'),
+          el('span', { text: AWAITING_OWNER_MERGE_CHIP }),
+        )
+      : null,
+    isStagingUnconfigured(item, state.projects?.data?.projects)
+      ? el(
+          'span',
+          { class: 'chip' },
+          icon('clock', 'icon icon-xs'),
+          el('span', { text: STAGING_UNCONFIGURED_CHIP }),
+        )
+      : null,
     hasClaimConflict(item)
       ? el(
           'div',

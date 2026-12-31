@@ -6,26 +6,37 @@ import assert from 'node:assert/strict';
 import {
   NO_DATA,
   OWNER_ACTION_LABELS,
+  awaitingOwnerMergeMessage,
   buildRunReportText,
   eventText,
+  explainFailure,
   findFailingStep,
   formatDurationMs,
   formatHours,
+  formatInputTokensLine,
   formatInt,
   formatNullable,
   formatPercent,
+  formatReviewFindings,
+  guidanceForProblem,
+  isAwaitingOwnerMerge,
   isRemoved,
+  isStagingUnconfigured,
   needsMoveConfirmation,
+  runCurrentActivity,
   safeHttpsUrl,
   sanitizeSingleLine,
   sanitizeText,
   shortReason,
+  shortenRunSummary,
   summarizeTrace,
 } from '../js/format.js';
 import { renderSafeMarkdown } from '../js/markdown.js';
+import { stageStepper } from '../js/ui.js';
 import { renderMetricsView } from '../js/views/metrics.js';
 import { renderDetailView } from '../js/views/detail.js';
 import { renderBoardView } from '../js/views/board.js';
+import { renderOverviewView } from '../js/views/overview.js';
 import { validateDraftChain } from '../js/views/agents.js';
 
 test('safeHttpsUrl allows only valid https URLs', () => {
@@ -74,6 +85,7 @@ test('isRemoved only trusts an explicit removed flag', () => {
 
 test('eventText renders the raw ids the dispatcher sends in pt-BR', () => {
   assert.equal(eventText({ kind: 'moved', text: 'in-progress' }), 'Movido para Em desenvolvimento.');
+  assert.equal(eventText({ kind: 'moved', text: 'pull-request' }), 'Movido para Pull request.');
   assert.equal(eventText({ kind: 'run_started', text: 'engineer' }), 'Engineer iniciou a execução.');
   assert.equal(eventText({ kind: 'run_finished', text: 'engineer · failed' }), 'Engineer: Falhou.');
   assert.equal(eventText({ kind: 'comment', text: 'Item bloqueado.' }), 'Item bloqueado.');
@@ -510,4 +522,506 @@ test('validateDraftChain enforces role policy, Kilo allowlist, Z.AI prefix, and 
     { provider: 'zai', model: 'GLM-5.4' },
   ], owners), /repetidos/);
   assert.match(validateDraftChain(reviewer, [], owners), /1 e 4/);
+});
+
+test('explainFailure maps every known dispatcher reason in pt-BR and falls back for unknown reasons', () => {
+  const knownReasons = [
+    'O dono precisa aprovar o conteúdo atual da issue.',
+    'A branch ou o PR da fábrica mudou fora do despachante.',
+    'A execução tentou devolver arquivos protegidos ou um repositório inseguro.',
+    'A execução falhou no Hermes.',
+    'A execução foi parada.',
+    'O diff toca caminhos sensíveis. O dono precisa aprovar.',
+    'Foram usadas as três voltas de CI ou revisão.',
+    'O histórico de labels desta issue não pôde ser determinado; o dono precisa aceitar o histórico.',
+    'O agente pediu entrada humana; o despachante só executa tarefas autônomas.',
+    'A execução falhou na infraestrutura da factory ou foi recusada pelo launcher.',
+    'A execução foi interrompida.',
+    'O contexto da tarefa excede 120 KiB. Reduza o texto da issue para tentar novamente.',
+    'A issue tem mais de 1.000 edições (limite de 10 páginas do histórico) e não pode ser verificada automaticamente. Abra uma nova issue para continuar.',
+    'O checkout preservado do Engineer não pôde ser verificado para a correção automática.',
+    'O PR foi fechado sem merge.',
+    'O PR foi mesclado durante a revisão.',
+    'A execução excedeu a reserva de tokens (limite run_token_reserve na configuração).',
+    'O Hermes informou um provedor ou modelo inesperado.',
+    'O Lead devolveu uma especificação inválida ou a issue mudou.',
+    'A especificação excede o limite de tamanho.',
+    'O Engineer relatou um impedimento.',
+    'O Engineer devolveu uma árvore sem alterações.',
+    'A política de caminhos sensíveis da branch padrão está indisponível ou inválida.',
+    'A revisão não usou um provedor independente no head esperado.',
+    'Limite de execuções deste item atingido.',
+    'A resposta do Lead foi recusada: summary campo obrigatório ausente.',
+    'Outro ator (bob) aliviou o controle desta issue. O dono precisa revisar.',
+    'Claude atingiu a cota ou o limite de uso. Confira a assinatura e tente novamente após a renovação ou escolha outro provedor.',
+    'Codex precisa de um login válido. Renove o login desse provedor no Hermes e tente novamente.',
+    'MiniMax está indisponível. Aguarde o serviço voltar ou escolha outro provedor antes de tentar novamente.',
+    'Z.AI não reconheceu o modelo. Confira o modelo configurado para o papel e tente novamente.',
+    'O Hermes terminou sem confirmar o resultado ou o consumo. Tente novamente e, se persistir, peça ao operador para verificar os logs locais.',
+  ];
+  for (const reason of knownReasons) {
+    const out = explainFailure({ run: { role: 'engineer', state: 'failed', error: reason } });
+    assert.equal(out.known, true, `Reason not mapped: ${reason}`);
+    assert.ok(out.what.length > 0 && out.why.length > 0 && out.next.length > 0, `Incomplete mapping for: ${reason}`);
+  }
+  const unknown = explainFailure({ run: { role: 'engineer', state: 'failed', error: 'Erro completamente inédito 999' } });
+  assert.equal(unknown.known, false);
+  assert.equal(unknown.why, 'Erro completamente inédito 999');
+  assert.match(unknown.next, /Ver detalhes técnicos/);
+});
+
+test('formatReviewFindings, shortenRunSummary, runCurrentActivity, and closed default details', () => {
+  assert.equal(formatReviewFindings({ decision: 'approved', findings: {} }), '0 achados');
+  assert.equal(
+    formatReviewFindings({ decision: 'changes_requested', findings: { low: 2, critical: 1, high: 1, medium: 1 } }),
+    '1 crítico · 1 alto · 1 médio · 2 baixos',
+  );
+
+  const long = 'A'.repeat(260);
+  const short = shortenRunSummary(long);
+  assert.equal(short.truncated, true);
+  assert.ok(short.text.endsWith('…') && short.text.length <= 220);
+  assert.equal(short.full, long);
+
+  assert.equal(runCurrentActivity({ state: 'running', activity: 'Preparando checkout' }), 'Preparando checkout');
+  assert.equal(runCurrentActivity({ state: 'queued' }), 'Na fila para execução');
+  assert.equal(
+    runCurrentActivity(
+      { state: 'running', activity: 'Enviado ao Hermes' },
+      { available: true, steps: [{ seq: 1, kind: 'tool', status: 'running', title: 'Rodando testes' }] },
+    ),
+    'Rodando testes',
+  );
+
+  const item = {
+    repo: 'octo-org/example',
+    number: 99,
+    title: 'Teste resumo',
+    stage: 'review',
+    blocked: false,
+    allowed_moves: [],
+    runs: [
+      {
+        id: 'r-old-fail',
+        role: 'engineer',
+        state: 'failed',
+        provider: 'minimax',
+        model: 'minimax-m2',
+        attempt: 1,
+        started_at: '2026-12-30T09:50:00Z',
+        finished_at: '2026-12-30T09:55:00Z',
+        error: 'O Engineer devolveu uma árvore sem alterações.',
+      },
+      {
+        id: 'r-rev',
+        role: 'reviewer',
+        state: 'succeeded',
+        provider: 'zai',
+        model: 'glm-4.7',
+        attempt: 1,
+        started_at: '2026-12-30T10:00:00Z',
+        finished_at: '2026-12-30T10:02:00Z',
+        summary: long,
+        review: { decision: 'changes_requested', findings: { critical: 1, medium: 2 } },
+      },
+    ],
+  };
+  const root = withFakeDoc(() =>
+    renderDetailView(
+      { detail: { loading: false, error: null, data: item }, route: { repo: item.repo, number: item.number } },
+      { navigate() {}, openItem() {}, moveItem() {}, acceptHistory() {}, retryItem() {}, stopItem() {} },
+    ),
+  );
+  const details = collectNodes(root).filter((n) => n.tagName === 'details');
+  assert.equal(details.length, 2);
+  assert.equal(details.every((d) => !('open' in d.attrs)), true, 'All details must be closed by default');
+  const txt = nodeText(root);
+  assert.match(txt, /Ver detalhes técnicos/);
+  assert.match(txt, /Ajustes pedidos/);
+  assert.match(txt, /1 crítico · 2 médios/);
+  assert.match(txt, /O Engineer devolveu uma árvore sem alterações\./);
+  assert.match(txt, /especificação ficou vaga/);
+  // Heavy step timeline must not be rendered while closed.
+  assert.equal(collectNodes(root).some((n) => n.className === 'run-details-meta'), false);
+});
+
+test('stageStepper and detail view handle failed Reviewer in staging, failed Reviewer in review, and block without run', () => {
+  const noop = { navigate() {}, openItem() {}, moveItem() {}, acceptHistory() {}, retryItem() {}, stopItem() {} };
+
+  // 1. Failed Reviewer + item already in staging (merged): warning on Code review, normal now on Homologação, neutral notice, no retry/panel
+  const mergedItem = {
+    repo: 'octo-org/example',
+    number: 501,
+    title: 'Feature já mergeada',
+    stage: 'staging',
+    blocked: false,
+    allowed_moves: [],
+    run: { id: 'r-rev', role: 'reviewer', state: 'failed', attempt: 1, error: 'A execução excedeu a reserva de tokens.' },
+    runs: [{ id: 'r-rev', role: 'reviewer', state: 'failed', attempt: 1, error: 'A execução excedeu a reserva de tokens.' }],
+  };
+  const mergedStepper = withFakeDoc(() => stageStepper(mergedItem));
+  const mergedSteps = collectNodes(mergedStepper).filter((n) => n.attrs && n.attrs.role === 'listitem');
+  const findStep = (steps, label) => steps.find((s) => (s.attrs['aria-label'] || '').startsWith(`${label}:`));
+  assert.equal(findStep(mergedSteps, 'Code review').className, 'step step-warn');
+  assert.match(findStep(mergedSteps, 'Code review').attrs['aria-label'], /falha na última execução/);
+  assert.equal(findStep(mergedSteps, 'Homologação').className, 'step step-now');
+  assert.match(findStep(mergedSteps, 'Homologação').attrs['aria-label'], /em andamento/);
+
+  const mergedDetail = withFakeDoc(() =>
+    renderDetailView({ detail: { loading: false, error: null, data: mergedItem }, route: { repo: mergedItem.repo, number: mergedItem.number } }, noop),
+  );
+  const mergedText = nodeText(mergedDetail);
+  assert.match(mergedText, /A última revisão não foi concluída\. O PR já foi aprovado e mergeado\./);
+  assert.equal(mergedText.includes('Execução do Reviewer falhou'), false);
+  assert.equal(collectNodes(mergedDetail).some((n) => n.tagName === 'button' && nodeText(n).includes('Tentar novamente')), false);
+
+  // 2. Failed Reviewer + item still in review: red mark on Code review, problem panel shown
+  const reviewItem = { ...mergedItem, number: 502, stage: 'review' };
+  const reviewStepper = withFakeDoc(() => stageStepper(reviewItem));
+  const reviewSteps = collectNodes(reviewStepper).filter((n) => n.attrs && n.attrs.role === 'listitem');
+  assert.equal(findStep(reviewSteps, 'Code review').className, 'step step-bad');
+  assert.match(findStep(reviewSteps, 'Code review').attrs['aria-label'], /com falha/);
+  const reviewDetail = withFakeDoc(() =>
+    renderDetailView({ detail: { loading: false, error: null, data: reviewItem }, route: { repo: reviewItem.repo, number: reviewItem.number } }, noop),
+  );
+  assert.match(nodeText(reviewDetail), /Execução do Reviewer falhou/);
+
+  // 3. Block without a run: red mark stays on the current stage
+  const blockedNoRun = {
+    repo: 'octo-org/example',
+    number: 503,
+    title: 'Bloqueio manual',
+    stage: 'in-progress',
+    blocked: true,
+    blocked_reason: 'O dono precisa aprovar o conteúdo atual da issue.',
+    allowed_moves: [],
+    runs: [],
+  };
+  const blockedStepper = withFakeDoc(() => stageStepper(blockedNoRun));
+  const blockedSteps = collectNodes(blockedStepper).filter((n) => n.attrs && n.attrs.role === 'listitem');
+  assert.equal(findStep(blockedSteps, 'Em desenvolvimento').className, 'step step-bad');
+});
+
+test('guidanceForProblem gives token limit advice even when the trace contains a failed command', () => {
+  const traceWithFailedCmd = {
+    available: true,
+    steps: [{ seq: 1, kind: 'tool', status: 'failed', command: 'npm test', exit_code: 1 }],
+  };
+  const advice = guidanceForProblem({
+    item: { blocked: true },
+    run: { role: 'reviewer', state: 'failed', error: 'A execução excedeu a reserva de tokens (limite run_token_reserve na configuração).' },
+    trace: traceWithFailedCmd,
+  });
+  assert.match(advice, /tokens/i);
+  assert.equal(/um comando falhou/i.test(advice), false);
+
+  const unknownAdvice = guidanceForProblem({
+    item: { blocked: true },
+    run: { role: 'engineer', state: 'failed', error: 'Motivo desconhecido xyz.' },
+    trace: traceWithFailedCmd,
+  });
+  assert.equal(/um comando falhou/i.test(unknownAdvice), false);
+
+  const cmdAdvice = guidanceForProblem({
+    item: { blocked: true },
+    run: { role: 'engineer', state: 'failed', error: 'Os testes falharam com exit code 2.' },
+    trace: traceWithFailedCmd,
+  });
+  assert.match(cmdAdvice, /um comando falhou/i);
+});
+
+test('stageStepper includes done and staging shows neutral waiting notice when deploy is unconfigured', () => {
+  const noop = { navigate() {}, openItem() {}, moveItem() {}, acceptHistory() {}, retryItem() {}, stopItem() {} };
+  const findStep = (steps, label) => steps.find((s) => (s.attrs['aria-label'] || '').startsWith(`${label}:`));
+
+  // Stepper always includes Homologação and Concluído.
+  const doneStepper = withFakeDoc(() => stageStepper({ repo: 'octo-org/example', number: 601, stage: 'done', blocked: false, runs: [] }));
+  const doneSteps = collectNodes(doneStepper).filter((n) => n.attrs && n.attrs.role === 'listitem');
+  assert.ok(findStep(doneSteps, 'Homologação'));
+  assert.equal(findStep(doneSteps, 'Concluído').className, 'step step-done');
+
+  const projects = [
+    { repo: 'octo-org/example', deploy_configured: true },
+    { repo: 'octo-org/billing-api', deploy_configured: false },
+  ];
+  const unconfItem = {
+    repo: 'octo-org/billing-api',
+    number: 602,
+    title: 'Novo webhook',
+    stage: 'staging',
+    blocked: false,
+    allowed_moves: [],
+    runs: [],
+  };
+  const confItem = { ...unconfItem, repo: 'octo-org/example', number: 603 };
+
+  assert.equal(isStagingUnconfigured(unconfItem, projects), true);
+  assert.equal(isStagingUnconfigured(confItem, projects), false);
+  assert.equal(isStagingUnconfigured({ ...unconfItem, stage: 'review' }, projects), false);
+
+  const detailUnconf = withFakeDoc(() =>
+    renderDetailView({ detail: { loading: false, error: null, data: unconfItem }, projects: { data: { projects } }, route: { repo: unconfItem.repo, number: unconfItem.number } }, noop),
+  );
+  assert.match(nodeText(detailUnconf), /Aguardando publicação: este projeto ainda não tem ambiente de homologação configurado\./);
+  assert.equal(collectNodes(detailUnconf).some((n) => n.className.includes('problem-panel')), false);
+
+  const detailConf = withFakeDoc(() =>
+    renderDetailView({ detail: { loading: false, error: null, data: confItem }, projects: { data: { projects } }, route: { repo: confItem.repo, number: confItem.number } }, noop),
+  );
+  assert.equal(nodeText(detailConf).includes('ainda não tem ambiente de homologação configurado'), false);
+
+  const boardRoot = withFakeDoc(() =>
+    renderBoardView(
+      {
+        board: { loading: false, error: null, data: { items: [unconfItem, confItem] } },
+        projects: { data: { projects } },
+        filters: { repo: 'all', type: 'all', priority: 'all' },
+        activeMobileStage: 'staging',
+      },
+      { resetFilters() {}, setFilter() {}, flushPendingRender() {}, openItem() {}, moveItem() {}, openCreateModal() {} },
+    ),
+  );
+  const cards = collectNodes(boardRoot).filter((n) => n.tagName === 'article');
+  assert.equal(nodeText(cards[0]).includes('Aguardando publicação'), true);
+  assert.equal(nodeText(cards[1]).includes('Aguardando publicação'), false);
+});
+
+test('renderBoardView shows Pull request column between Code review and Homologação', () => {
+  const boardRoot = withFakeDoc(() =>
+    renderBoardView(
+      {
+        board: {
+          loading: false,
+          error: null,
+          data: {
+            items: [
+              {
+                repo: 'octo-org/example',
+                number: 88,
+                title: 'PR aguardando dono',
+                stage: 'pull-request',
+                blocked: false,
+                allowed_moves: [],
+              },
+            ],
+          },
+        },
+        projects: { data: null },
+        filters: { repo: 'all', type: 'all', priority: 'all' },
+        activeMobileStage: 'backlog',
+      },
+      { resetFilters() {}, setFilter() {}, flushPendingRender() {}, openItem() {}, moveItem() {}, openCreateModal() {} },
+    ),
+  );
+  const cols = collectNodes(boardRoot).filter((n) => n.className === 'kanban-col');
+  const stageIds = cols.map((c) => c.dataset.stage);
+  assert.deepEqual(stageIds, [
+    'backlog',
+    'refining',
+    'ready',
+    'in-progress',
+    'review',
+    'pull-request',
+    'staging',
+    'done',
+  ]);
+  const prCol = cols.find((c) => c.dataset.stage === 'pull-request');
+  assert.match(nodeText(prCol), /Pull request/);
+  assert.match(nodeText(prCol), /PR aguardando dono/);
+});
+
+test('seven-step stepper order and failed Reviewer in pull-request vs staging', () => {
+  const noop = { navigate() {}, openItem() {}, moveItem() {}, acceptHistory() {}, retryItem() {}, stopItem() {} };
+  const findStep = (steps, label) => steps.find((s) => (s.attrs['aria-label'] || '').startsWith(`${label}:`));
+
+  const prItem = {
+    repo: 'octo-org/billing-api',
+    number: 53,
+    title: 'PR aguardando merge',
+    stage: 'pull-request',
+    blocked: false,
+    allowed_moves: [],
+    run: { id: 'r-rev-pr', role: 'reviewer', state: 'failed', attempt: 1, error: 'A execução falhou no Hermes.' },
+    runs: [{ id: 'r-rev-pr', role: 'reviewer', state: 'failed', attempt: 1, error: 'A execução falhou no Hermes.' }],
+  };
+  const prStepper = withFakeDoc(() => stageStepper(prItem));
+  const prSteps = collectNodes(prStepper).filter((n) => n.attrs && n.attrs.role === 'listitem');
+  const labels = prSteps.map((s) => s.attrs['aria-label'].split(':')[0]);
+  assert.deepEqual(labels, [
+    'Refinamento',
+    'Pronto',
+    'Em desenvolvimento',
+    'Code review',
+    'Pull request',
+    'Homologação',
+    'Concluído',
+  ]);
+  assert.equal(findStep(prSteps, 'Code review').className, 'step step-warn');
+  assert.equal(findStep(prSteps, 'Pull request').className, 'step step-now');
+
+  const prDetail = withFakeDoc(() =>
+    renderDetailView({ detail: { loading: false, error: null, data: prItem }, route: { repo: prItem.repo, number: prItem.number } }, noop),
+  );
+  const prText = nodeText(prDetail);
+  assert.match(prText, /A última revisão não foi concluída, mas o item já avançou para Pull request\./);
+  assert.equal(/mergeado/i.test(prText), false, 'pull-request notice must not claim the PR was merged');
+  assert.equal(prText.includes('Execução do Reviewer falhou'), false);
+  assert.equal(collectNodes(prDetail).some((n) => n.tagName === 'button' && nodeText(n).includes('Tentar novamente')), false);
+
+  const stagingItem = { ...prItem, number: 54, stage: 'staging' };
+  const stagingDetail = withFakeDoc(() =>
+    renderDetailView({ detail: { loading: false, error: null, data: stagingItem }, route: { repo: stagingItem.repo, number: stagingItem.number } }, noop),
+  );
+  assert.match(nodeText(stagingDetail), /A última revisão não foi concluída\. O PR já foi aprovado e mergeado\./);
+  assert.match(nodeText(stagingDetail), /1 evento|0 eventos/);
+});
+
+test('renderBoardView shows pending state on card and disables move button', () => {
+  const item = {
+    repo: 'octo-org/example',
+    number: 101,
+    title: 'Filtro rápido',
+    stage: 'refining',
+    blocked: false,
+    needs_owner: false,
+    allowed_moves: ['backlog', 'ready'],
+  };
+  const state = {
+    board: { loading: false, error: null, data: { items: [item] } },
+    projects: { loading: false, error: null, data: { projects: [{ repo: 'octo-org/example' }] } },
+    filters: { repo: 'all', type: 'all', priority: 'all' },
+    activeMobileStage: 'backlog',
+    isDragging: false,
+    selectOpen: false,
+    pendingItems: {
+      'octo-org/example#101': { action: 'move', toStage: 'ready', label: 'Movendo para Pronto…' },
+    },
+  };
+  const root = withFakeDoc(() =>
+    renderBoardView(state, {
+      loadBoard() {},
+      openCreateModal() {},
+      openItem() {},
+      moveItem() {},
+      setFilter() {},
+      resetFilters() {},
+      flushPendingRender() {},
+    }),
+  );
+  const all = collectNodes(root);
+  const card = all.find((n) => n.tagName === 'article' && n.dataset.number === '101');
+  assert.ok(card);
+  assert.match(card.className, /\bis-pending\b/);
+  assert.equal(card.attrs['aria-busy'], 'true');
+  assert.equal(card.attrs.draggable, 'false');
+  assert.match(nodeText(card), /Movendo para Pronto…/);
+  const moveBtn = collectNodes(card).find((n) => n.tagName === 'button' && nodeText(n).includes('Mover'));
+  assert.ok(moveBtn);
+  assert.equal(moveBtn.attrs.disabled, '');
+});
+
+test('PART 2: warning only inside details, cache token split, run_token_limit mapping, and pull-request owner merge UX', () => {
+  const noop = { navigate() {}, openItem() {}, moveItem() {}, acceptHistory() {}, retryItem() {}, stopItem() {}, openCreateModal() {}, refreshAll() {} };
+
+  // 1. run_token_limit has its own entry, distinct from budget_exceeded (run_token_reserve).
+  const hardLimit = explainFailure({
+    run: { role: 'engineer', state: 'failed', error: 'A execução foi interrompida por atingir o limite rígido de tokens (20000000 tokens; limite run_token_limit na configuração).' },
+  });
+  assert.equal(hardLimit.id, 'run_token_limit');
+  assert.match(hardLimit.next, /run_token_limit/);
+  assert.match(hardLimit.next, /Divida a tarefa/);
+
+  const reserveOld = explainFailure({
+    run: { role: 'engineer', state: 'failed', error: 'A execução excedeu a reserva de tokens (limite run_token_reserve na configuração).' },
+  });
+  assert.equal(reserveOld.id, 'budget_exceeded');
+
+  // 2. Token line shows cache split only when new fields exist.
+  assert.equal(formatInputTokensLine({ input_tokens: 6800 }, 6800), 'Entrada: 6.800 tokens');
+  assert.equal(
+    formatInputTokensLine({ input_tokens: 6800, fresh_input_tokens: 2400, cached_input_tokens: 4400 }, 6800),
+    'Entrada: 6.800 tokens (4.400 em cache)',
+  );
+
+  // 3. Warning hidden while closed, shown neutrally inside open details, with approved reviewer findings.
+  const prItem = {
+    repo: 'octo-org/billing-api',
+    number: 53,
+    title: 'Retentar webhook',
+    stage: 'pull-request',
+    blocked: false,
+    needs_owner: false,
+    allowed_moves: [],
+    pr: { number: 207, url: 'https://github.com/octo-org/billing-api/pull/207', checks: 'passing', review: 'approved' },
+    run: {
+      id: 'r-53',
+      role: 'reviewer',
+      state: 'succeeded',
+      provider: 'zai',
+      model: 'glm-5.4',
+      attempt: 1,
+      input_tokens: 6800,
+      fresh_input_tokens: 2400,
+      cached_input_tokens: 4400,
+      output_tokens: 520,
+      summary: 'Aprovado.',
+      warning: 'A execução excedeu a reserva de tokens (run_token_reserve: 5000; usados: 7320).',
+      review: { decision: 'approved', findings: { low: 1 } },
+    },
+    runs: [],
+  };
+  prItem.runs = [prItem.run];
+
+  assert.equal(isAwaitingOwnerMerge(prItem), true);
+  assert.equal(awaitingOwnerMergeMessage(prItem), 'Aguardando você: revise e faça o merge do PR #207 no GitHub.');
+  assert.equal(isAwaitingOwnerMerge({ ...prItem, blocked: true }), false);
+
+  const closedRoot = withFakeDoc(() =>
+    renderDetailView({ detail: { loading: false, error: null, data: prItem }, route: { repo: prItem.repo, number: prItem.number } }, noop),
+  );
+  const closedText = nodeText(closedRoot);
+  assert.equal(closedText.includes('excedeu a reserva de tokens'), false, 'Warning must not show while details are closed');
+  assert.match(closedText, /Aguardando você: revise e faça o merge do PR #207 no GitHub\./);
+  assert.match(closedText, /Aprovado/);
+  assert.match(closedText, /1 baixo/);
+  const prLinks = collectNodes(closedRoot).filter((n) => n.tagName === 'a' && n.attrs?.href === 'https://github.com/octo-org/billing-api/pull/207');
+  assert.ok(prLinks.length >= 1, 'Expected safe https link to PR #207');
+
+  const openRoot = withFakeDoc(() =>
+    renderDetailView(
+      {
+        detail: { loading: false, error: null, data: prItem },
+        route: { repo: prItem.repo, number: prItem.number },
+        detailUi: { expandedRuns: new Set(['r-53']), expandedSteps: new Set(), runFilters: {}, diagnosticsOpen: new Set() },
+      },
+      noop,
+    ),
+  );
+  const openText = nodeText(openRoot);
+  assert.match(openText, /excedeu a reserva de tokens/);
+  assert.match(openText, /Entrada: 6\.800 tokens \(4\.400 em cache\)/);
+  const warnNode = collectNodes(openRoot).find((n) => n.className && n.className.includes('run-warning-note'));
+  assert.ok(warnNode);
+
+  // 4. Board chip & overview "Sua vez" contains it exactly once (even if needs_owner is already true).
+  const boardRoot = withFakeDoc(() =>
+    renderBoardView(
+      { board: { loading: false, error: null, data: { items: [prItem] } }, projects: { data: null }, filters: { repo: 'all', type: 'all', priority: 'all' }, activeMobileStage: 'pull-request' },
+      { ...noop, resetFilters() {}, setFilter() {}, flushPendingRender() {} },
+    ),
+  );
+  assert.match(nodeText(boardRoot), /Aguardando seu merge/);
+
+  const overviewRoot = withFakeDoc(() =>
+    renderOverviewView(
+      {
+        board: { loading: false, error: null, data: { items: [{ ...prItem, needs_owner: true }, { ...prItem, number: 54, needs_owner: false, pr: { number: 208, url: 'https://github.com/octo-org/billing-api/pull/208', checks: 'passing', review: 'approved' } }] } },
+        projects: { data: null },
+        agents: { data: null },
+      },
+      noop,
+    ),
+  );
+  const ownerCards = collectNodes(overviewRoot).filter((n) => n.tagName === 'article' && n.className.includes('owner-card'));
+  assert.equal(ownerCards.length, 2, 'Each pull-request item must appear in Sua vez exactly once');
 });

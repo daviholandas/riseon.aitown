@@ -2,7 +2,7 @@
 
 <!--
 Board contract labels (apply exactly one `stage:` and one `type:`):
-- Stage: `stage:backlog` (moves to `stage:ready` only after owner approval because `sensitive` is set)
+- Stage: `stage:backlog` (moves to `stage:ready` only after owner approval because `sensitive` is set; full flow uses `stage:backlog`, `stage:refining`, `stage:ready`, `stage:in-progress`, `stage:review`, `stage:pull-request`, `stage:staging`, `stage:done`)
 - Type: `type:improvement`
 - Priority: `priority:high`
 - Flags: `sensitive` (touches CI, CODEOWNERS, auth/database/payment boundaries); add `blocked` while waiting on owner decisions

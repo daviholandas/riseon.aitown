@@ -6,6 +6,7 @@ import {
   findFailingStep,
   formatDurationBetween,
   formatTime,
+  isAwaitingOwnerMerge,
   isRunActive,
   moveConfirmationText,
   needsMoveConfirmation,
@@ -17,6 +18,7 @@ import { renderSafeMarkdown } from './markdown.js';
 import {
   applyTheme,
   clearSessionData,
+  itemKey,
   notify,
   resetDetailUi,
   state,
@@ -43,6 +45,62 @@ const reqSeq = {
   detail: 0,
   traces: {}, // traceKey -> seq
 };
+
+// Monotonic counter for item updates returned by mutating endpoints, so older
+// in-flight GET /board or GET /items responses never overwrite a newer mutation.
+let applySeq = 0;
+const latestItemApplySeq = new Map(); // itemKey -> { seq, item }
+const confirmingItems = new Set(); // itemKey currently opening approval preview/dialog
+
+function isItemObject(value) {
+  return Boolean(value && typeof value === 'object' && typeof value.repo === 'string' && value.number != null);
+}
+
+function applyItemUpdate(item) {
+  if (!isItemObject(item)) return;
+  const k = itemKey(item.repo, item.number);
+  applySeq += 1;
+  latestItemApplySeq.set(k, { seq: applySeq, item });
+
+  if (state.board.data && Array.isArray(state.board.data.items)) {
+    const items = state.board.data.items.slice();
+    const idx = items.findIndex((it) => it.repo === item.repo && it.number === item.number);
+    if (idx >= 0) items[idx] = item;
+    else items.unshift(item);
+    state.board.data = { ...state.board.data, items };
+  }
+
+  if (state.detail.key === k && state.detail.data) {
+    state.detail.data = { ...state.detail.data, ...item };
+  }
+}
+
+function mergeFreshBoard(data, startApplySeq) {
+  if (!data || !Array.isArray(data.items) || latestItemApplySeq.size === 0) return data;
+  let items = null;
+  for (const [k, entry] of latestItemApplySeq.entries()) {
+    if (entry.seq <= startApplySeq) continue;
+    if (!items) items = data.items.slice();
+    const idx = items.findIndex((it) => itemKey(it.repo, it.number) === k);
+    if (idx >= 0) items[idx] = entry.item;
+    else items.unshift(entry.item);
+  }
+  return items ? { ...data, items } : data;
+}
+
+function mergeFreshDetail(data, startApplySeq) {
+  if (!isItemObject(data)) return data;
+  const entry = latestItemApplySeq.get(itemKey(data.repo, data.number));
+  if (entry && entry.seq > startApplySeq) {
+    return { ...data, ...entry.item };
+  }
+  return data;
+}
+
+function resetMutationTracking() {
+  latestItemApplySeq.clear();
+  confirmingItems.clear();
+}
 
 const LIVE_POLL_INTERVAL_MS = 3000;
 const livePollTimers = new Map(); // traceKey -> timeoutId
@@ -135,6 +193,7 @@ function handleAuthError(err) {
       sseDebounceTimer = null;
     }
     stopAllLivePolling();
+    resetMutationTracking();
     state.auth = 'unauthenticated';
     stream.stop();
     clearSessionData();
@@ -164,31 +223,34 @@ function stopAllLivePolling() {
 }
 
 function ensureLiveElapsedTicker() {
-  const hasActiveExpanded =
+  const item = state.detail.data;
+  const hasActiveRun =
     state.auth === 'authenticated' &&
     state.route.view === 'detail' &&
     document.visibilityState === 'visible' &&
-    Boolean(state.detail.data) &&
-    Array.from(state.detailUi.expandedRuns).some((runId) => {
-      const run = findRunById(state.detail.data, runId);
-      const entry = state.runTraces[traceKey(state.detail.data.repo, state.detail.data.number, runId)];
-      return isRunActive(run, entry?.data);
-    });
+    Boolean(item) &&
+    (isRunActive(item.run) ||
+      (Array.isArray(item.runs) && item.runs.some((r) => isRunActive(r))) ||
+      Array.from(state.detailUi.expandedRuns).some((runId) => {
+        const run = findRunById(item, runId);
+        const entry = state.runTraces[traceKey(item.repo, item.number, runId)];
+        return isRunActive(run, entry?.data);
+      }));
 
-  if (hasActiveExpanded && !liveElapsedTimer) {
+  if (hasActiveRun && !liveElapsedTimer) {
     liveElapsedTimer = setInterval(() => {
       if (document.visibilityState !== 'visible') return;
       const now = Date.now();
       for (const node of document.querySelectorAll('[data-live-elapsed]')) {
         const started = node.dataset.startedAt;
-        if (started) node.textContent = `Em andamento há ${formatDurationBetween(started, null, now)}`;
+        if (started) node.textContent = formatDurationBetween(started, null, now);
       }
       for (const node of document.querySelectorAll('[data-live-elapsed-value]')) {
         const started = node.dataset.startedAt;
         if (started) node.textContent = formatDurationBetween(started, null, now);
       }
     }, 1000);
-  } else if (!hasActiveExpanded && liveElapsedTimer) {
+  } else if (!hasActiveRun && liveElapsedTimer) {
     clearInterval(liveElapsedTimer);
     liveElapsedTimer = null;
   }
@@ -398,27 +460,9 @@ async function loadRunTrace(repo, number, runId, silent = false) {
   }
 }
 
-function autoOpenInitialRun(item) {
-  if (!item) return;
-  const latestRun =
-    item.run || (Array.isArray(item.runs) && item.runs.length > 0 ? item.runs[item.runs.length - 1] : null);
-  if (!latestRun || !latestRun.id) return;
-  const openKey = `${item.repo}#${item.number}:${latestRun.id}`;
-  if (state.detailUi.autoOpenedRuns.has(openKey)) return;
-  const shouldOpen =
-    item.blocked ||
-    latestRun.state === 'failed' ||
-    latestRun.state === 'running' ||
-    latestRun.state === 'queued';
-  if (shouldOpen) {
-    state.detailUi.autoOpenedRuns.add(openKey);
-    state.detailUi.expandedRuns.add(latestRun.id);
-    loadRunTrace(item.repo, item.number, latestRun.id, false);
-  }
-}
-
 async function loadBoard(silent = false) {
   const seq = ++reqSeq.board;
+  const startApplySeq = applySeq;
   if (!silent) {
     state.board.loading = true;
     state.board.error = null;
@@ -427,7 +471,7 @@ async function loadBoard(silent = false) {
   try {
     const data = await api.getBoard();
     if (seq !== reqSeq.board) return;
-    state.board.data = data;
+    state.board.data = mergeFreshBoard(data, startApplySeq);
     state.board.error = null;
     state.auth = 'authenticated';
   } catch (err) {
@@ -556,6 +600,7 @@ async function loadMetrics(silent = false) {
 
 async function loadDetail(repo, number, silent = false) {
   const seq = ++reqSeq.detail;
+  const startApplySeq = applySeq;
   const key = `${repo}#${number}`;
   const changed = state.detail.key !== key;
   state.detail.key = key;
@@ -573,9 +618,9 @@ async function loadDetail(repo, number, silent = false) {
     const data = await api.getItem(repo, number);
     if (seq !== reqSeq.detail) return;
     if (state.detail.key === key) {
-      state.detail.data = data;
+      const merged = mergeFreshDetail(data, startApplySeq);
+      state.detail.data = merged;
       state.detail.error = null;
-      autoOpenInitialRun(data);
     }
   } catch (err) {
     if (seq !== reqSeq.detail) return;
@@ -627,10 +672,13 @@ const actions = {
     notify({ userAction: true });
   },
 
-  toggleRun(item, runId) {
+  toggleRun(item, runId, forceOpen) {
     if (!item || !runId) return;
     const key = traceKey(item.repo, item.number, runId);
-    if (state.detailUi.expandedRuns.has(runId)) {
+    const currentlyOpen = state.detailUi.expandedRuns.has(runId);
+    const nextOpen = typeof forceOpen === 'boolean' ? forceOpen : !currentlyOpen;
+    if (nextOpen === currentlyOpen) return;
+    if (!nextOpen) {
       state.detailUi.expandedRuns.delete(runId);
       stopLivePoll(key);
       ensureLiveElapsedTicker();
@@ -774,22 +822,32 @@ const actions = {
     ])).sort();
     openCreateItemDialog({
       repos,
-      onCreated: async () => {
-        await refreshAll(true);
+      onCreated: (created) => {
+        if (isItemObject(created)) {
+          applyItemUpdate(created);
+          notify({ userAction: true });
+        }
+        if (state.sseStatus !== 'live') {
+          void refreshAll(true);
+        }
       },
     });
   },
 
   async moveItem(item, toStage) {
+    const key = itemKey(item.repo, item.number);
+    if (state.pendingItems[key] || confirmingItems.has(key)) return;
+    confirmingItems.add(key);
+    let approving = false;
     try {
-      const approving = toStage === 'ready' && item.owner_action === 'approve_spec';
+      approving = toStage === 'ready' && item.owner_action === 'approve_spec';
       if (approving && typeof item.body_markdown !== 'string') {
         item = await api.getItem(item.repo, item.number);
       }
       if (approving && (!item.content_version || typeof item.body_markdown !== 'string' ||
           item.owner_action !== 'approve_spec' || !item.allowed_moves?.includes('ready'))) {
         showToast('A aprovação mudou. Abra o item e leia a versão atual.', 'error');
-        await refreshAll(true);
+        void refreshAll(true);
         return;
       }
       if (needsMoveConfirmation(item, toStage)) {
@@ -804,71 +862,167 @@ const actions = {
         });
         if (!ok) return;
       }
-      await api.moveItem(item.repo, item.number, {
-        from: item.stage, to: toStage, contentVersion: approving ? item.content_version : undefined,
-      });
-      showToast(`Item #${item.number} movido para ${stageLabel(toStage)}.`, 'good');
-      await refreshAll(true);
     } catch (err) {
       if (handleAuthError(err)) return;
+      showToast(err instanceof ApiError ? err.message : 'Não foi possível mover o item.', 'error');
+      return;
+    } finally {
+      confirmingItems.delete(key);
+    }
+
+    if (state.pendingItems[key]) return;
+    state.pendingItems[key] = { action: 'move', toStage, label: `Movendo para ${stageLabel(toStage)}…` };
+    notify({ userAction: true });
+    try {
+      const updated = await api.moveItem(item.repo, item.number, {
+        from: item.stage, to: toStage, contentVersion: approving ? item.content_version : undefined,
+      });
+      delete state.pendingItems[key];
+      if (isItemObject(updated)) applyItemUpdate(updated);
+      showToast(`Item #${item.number} movido para ${stageLabel(toStage)}.`, 'good');
+      notify({ userAction: true });
+      if (state.route.view === 'detail' && state.detail.key === key) {
+        void loadDetail(item.repo, item.number, true);
+      }
+      if (state.sseStatus !== 'live') {
+        void refreshAll(true);
+      }
+    } catch (err) {
+      delete state.pendingItems[key];
+      if (handleAuthError(err)) return;
       if (err instanceof ApiError && err.status === 409) {
+        if (isItemObject(err.data?.item)) applyItemUpdate(err.data.item);
+        else void refreshAll(true);
         showToast(err.message, 'error');
-        await refreshAll(true);
+        notify({ userAction: true });
         return;
       }
       showToast(err instanceof ApiError ? err.message : 'Não foi possível mover o item.', 'error');
+      notify({ userAction: true });
     }
   },
 
   async retryItem(item) {
-    const ok = await confirmDialog({
-      title: 'Tentar execução novamente',
-      body: `Reexecutar o agente para "${item.title}" consome cota de modelo. Deseja confirmar?`,
-      confirmLabel: 'Confirmar nova tentativa',
-    });
-    if (!ok) return;
+    const key = itemKey(item.repo, item.number);
+    if (state.pendingItems[key] || confirmingItems.has(key)) return;
+    confirmingItems.add(key);
+    let ok = false;
     try {
-      await api.retryItem(item.repo, item.number);
+      ok = await confirmDialog({
+        title: 'Tentar execução novamente',
+        body: `Reexecutar o agente para "${item.title}" consome cota de modelo. Deseja confirmar?`,
+        confirmLabel: 'Confirmar nova tentativa',
+      });
+    } finally {
+      confirmingItems.delete(key);
+    }
+    if (!ok || state.pendingItems[key]) return;
+    state.pendingItems[key] = { action: 'retry', label: 'Solicitando nova tentativa…' };
+    notify({ userAction: true });
+    try {
+      const updated = await api.retryItem(item.repo, item.number);
+      delete state.pendingItems[key];
+      if (isItemObject(updated)) applyItemUpdate(updated);
       showToast(`Nova tentativa solicitada para #${item.number}.`, 'good');
-      await refreshAll(true);
+      notify({ userAction: true });
+      if (state.route.view === 'detail' && state.detail.key === key) {
+        void loadDetail(item.repo, item.number, true);
+      }
+      if (state.sseStatus !== 'live') {
+        void refreshAll(true);
+      }
     } catch (err) {
+      delete state.pendingItems[key];
       if (handleAuthError(err)) return;
+      if (err instanceof ApiError && err.status === 409) {
+        if (isItemObject(err.data?.item)) applyItemUpdate(err.data.item);
+        else void refreshAll(true);
+      }
       showToast(err instanceof ApiError ? err.message : 'Falha ao solicitar nova tentativa.', 'error');
+      notify({ userAction: true });
     }
   },
 
   async acceptHistory(item) {
-    const ok = await confirmDialog({
-      title: 'Aceitar o histórico de labels',
-      body: `O despachante não conseguiu determinar quem aplicou ou removeu cada label de "${item.title}". Ao aceitar, você confirma que o histórico atual de labels desta issue está correto e que ela pode voltar a ser executada. Nenhuma outra decisão é tomada aqui.`,
-      confirmLabel: 'Aceitar histórico',
-    });
-    if (!ok) return;
+    const key = itemKey(item.repo, item.number);
+    if (state.pendingItems[key] || confirmingItems.has(key)) return;
+    confirmingItems.add(key);
+    let ok = false;
     try {
-      await api.retryItem(item.repo, item.number, { acceptHistory: true });
+      ok = await confirmDialog({
+        title: 'Aceitar o histórico de labels',
+        body: `O despachante não conseguiu determinar quem aplicou ou removeu cada label de "${item.title}". Ao aceitar, você confirma que o histórico atual de labels desta issue está correto e que ela pode voltar a ser executada. Nenhuma outra decisão é tomada aqui.`,
+        confirmLabel: 'Aceitar histórico',
+      });
+    } finally {
+      confirmingItems.delete(key);
+    }
+    if (!ok || state.pendingItems[key]) return;
+    state.pendingItems[key] = { action: 'accept_history', label: 'Aceitando histórico…' };
+    notify({ userAction: true });
+    try {
+      const updated = await api.retryItem(item.repo, item.number, { acceptHistory: true });
+      delete state.pendingItems[key];
+      if (isItemObject(updated)) applyItemUpdate(updated);
       showToast(`Histórico de labels aceito para #${item.number}.`, 'good');
-      await refreshAll(true);
+      notify({ userAction: true });
+      if (state.route.view === 'detail' && state.detail.key === key) {
+        void loadDetail(item.repo, item.number, true);
+      }
+      if (state.sseStatus !== 'live') {
+        void refreshAll(true);
+      }
     } catch (err) {
+      delete state.pendingItems[key];
       if (handleAuthError(err)) return;
+      if (err instanceof ApiError && err.status === 409) {
+        if (isItemObject(err.data?.item)) applyItemUpdate(err.data.item);
+        else void refreshAll(true);
+      }
       showToast(err instanceof ApiError ? err.message : 'Não foi possível aceitar o histórico.', 'error');
+      notify({ userAction: true });
     }
   },
 
   async stopItem(item) {
-    const ok = await confirmDialog({
-      title: 'Parar execução em curso',
-      body: `Interromper a execução atual de "${item.title}"? O progresso não salvo do agente será descartado.`,
-      confirmLabel: 'Parar execução',
-      danger: true,
-    });
-    if (!ok) return;
+    const key = itemKey(item.repo, item.number);
+    if (state.pendingItems[key] || confirmingItems.has(key)) return;
+    confirmingItems.add(key);
+    let ok = false;
     try {
-      await api.stopItem(item.repo, item.number);
+      ok = await confirmDialog({
+        title: 'Parar execução em curso',
+        body: `Interromper a execução atual de "${item.title}"? O progresso não salvo do agente será descartado.`,
+        confirmLabel: 'Parar execução',
+        danger: true,
+      });
+    } finally {
+      confirmingItems.delete(key);
+    }
+    if (!ok || state.pendingItems[key]) return;
+    state.pendingItems[key] = { action: 'stop', label: 'Parando execução…' };
+    notify({ userAction: true });
+    try {
+      const updated = await api.stopItem(item.repo, item.number);
+      delete state.pendingItems[key];
+      if (isItemObject(updated)) applyItemUpdate(updated);
       showToast(`Parada solicitada para #${item.number}.`, 'warn');
-      await refreshAll(true);
+      notify({ userAction: true });
+      if (state.route.view === 'detail' && state.detail.key === key) {
+        void loadDetail(item.repo, item.number, true);
+      }
+      if (state.sseStatus !== 'live') {
+        void refreshAll(true);
+      }
     } catch (err) {
+      delete state.pendingItems[key];
       if (handleAuthError(err)) return;
+      if (err instanceof ApiError && err.status === 409) {
+        if (isItemObject(err.data?.item)) applyItemUpdate(err.data.item);
+        else void refreshAll(true);
+      }
       showToast(err instanceof ApiError ? err.message : 'Falha ao interromper execução.', 'error');
+      notify({ userAction: true });
     }
   },
 
@@ -878,6 +1032,7 @@ const actions = {
       sseDebounceTimer = null;
     }
     stopAllLivePolling();
+    resetMutationTracking();
     stream.stop();
     try {
       await api.logout();
@@ -969,7 +1124,7 @@ function renderHeader() {
 
 function renderNav() {
   const items = state.board.data?.items || [];
-  const ownerCount = items.filter((it) => it.needs_owner).length;
+  const ownerCount = items.filter((it) => it.needs_owner || isAwaitingOwnerMerge(it)).length;
   const activeView = state.route.view === 'detail' ? 'board' : state.route.view;
 
   const tabs = [
@@ -1034,6 +1189,12 @@ function renderStaleBanner() {
 
 function shouldDeferRender() {
   if (state.auth === 'unauthenticated') return false;
+  if (state.selectOpen) {
+    const active = document.activeElement;
+    if (!active || active.tagName !== 'SELECT' || !active.closest('.filter-bar')) {
+      state.selectOpen = false;
+    }
+  }
   return state.isDragging || state.selectOpen;
 }
 

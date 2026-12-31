@@ -7,33 +7,43 @@ import {
   EVENT_KIND_LABELS,
   FAILURE_KIND_LABELS,
   NO_DATA,
+  REVIEW_DECISION_LABELS,
   REVIEW_LABELS,
   RUN_STATE_LABELS,
+  STAGING_UNCONFIGURED_MESSAGE,
   STEP_KIND_LABELS,
   STEP_STATUS_LABELS,
+  awaitingOwnerMergeMessage,
   eventText,
+  explainFailure,
   findFailingPhaseLabel,
   findFailingStep,
   formatDateTime,
   formatDurationBetween,
   formatDurationMs,
+  formatInputTokensLine,
   formatInt,
   formatNullable,
+  formatReviewFindings,
   formatTimeSec,
-  guidanceForProblem,
+  historicalRunNotice,
+  isAwaitingOwnerMerge,
+  isHistoricalFailedRun,
   isProblemStep,
   isRemoved,
   isRunActive,
-  problemReason,
+  isStagingUnconfigured,
   roleLabel,
+  runCurrentActivity,
   safeHttpsUrl,
   sanitizeSingleLine,
   sanitizeText,
+  shortenRunSummary,
   stageLabel,
   summarizeTrace,
 } from '../format.js';
 import { renderSafeMarkdown } from '../markdown.js';
-import { traceKey } from '../state.js';
+import { itemKey, traceKey } from '../state.js';
 import {
   el,
   emptyCard,
@@ -42,6 +52,7 @@ import {
   hasClaimConflict,
   itemBadges,
   loadingCard,
+  pendingChip,
   stageStepper,
 } from '../ui.js';
 
@@ -118,8 +129,8 @@ function runStateBadge(runState) {
   );
 }
 
-function renderProblemPanel({ item, latestRun, trace, removed, needsHistory, canRetry, actions }) {
-  const reason = problemReason({ item, run: latestRun });
+function renderProblemPanel({ item, latestRun, trace, removed, needsHistory, canRetry, pending, actions }) {
+  const failure = explainFailure({ item, run: latestRun, trace });
   const phaseLabel =
     findFailingPhaseLabel(trace) ||
     (latestRun && latestRun.failure_kind ? FAILURE_KIND_LABELS[latestRun.failure_kind] || null : null) ||
@@ -129,14 +140,8 @@ function renderProblemPanel({ item, latestRun, trace, removed, needsHistory, can
   const whereText = whereParts.join(' · ') || 'Factory';
   const problems = latestRun && Array.isArray(latestRun.problems) ? latestRun.problems : [];
   const retryAt = latestRun && latestRun.retry_at ? latestRun.retry_at : null;
-  const guidance = guidanceForProblem({ item, run: latestRun, trace });
   const failingStep = findFailingStep(trace);
-
-  const headingText = removed
-    ? 'Issue removida'
-    : latestRun && latestRun.state === 'failed'
-      ? 'A execução falhou'
-      : 'Item bloqueado';
+  const headingText = failure.what;
 
   const btnBar = el('div', { class: 'problem-actions' });
   if (needsHistory && !removed) {
@@ -146,6 +151,7 @@ function renderProblemPanel({ item, latestRun, trace, removed, needsHistory, can
         {
           type: 'button',
           class: 'btn btn-primary btn-sm',
+          disabled: Boolean(pending),
           dataset: { focusKey: 'problem-accept-history' },
           onClick: () => actions.acceptHistory(item),
         },
@@ -160,6 +166,7 @@ function renderProblemPanel({ item, latestRun, trace, removed, needsHistory, can
         {
           type: 'button',
           class: 'btn btn-primary btn-sm',
+          disabled: Boolean(pending),
           dataset: { focusKey: 'problem-retry' },
           onClick: () => actions.retryItem(item),
         },
@@ -169,7 +176,7 @@ function renderProblemPanel({ item, latestRun, trace, removed, needsHistory, can
     );
   }
   if (latestRun && latestRun.id) {
-    const linkLabel = failingStep ? 'Abrir passo que falhou' : 'Ver histórico da execução';
+    const linkLabel = failingStep ? 'Abrir passo que falhou' : 'Ver detalhes técnicos';
     btnBar.appendChild(
       el(
         'button',
@@ -234,7 +241,7 @@ function renderProblemPanel({ item, latestRun, trace, removed, needsHistory, can
         'div',
         { class: 'problem-block' },
         el('div', { class: 'problem-label', text: 'Motivo' }),
-        el('p', { class: 'problem-reason', text: reason }),
+        el('p', { class: 'problem-reason', text: failure.why }),
         retryAt
           ? el(
               'p',
@@ -248,7 +255,7 @@ function renderProblemPanel({ item, latestRun, trace, removed, needsHistory, can
         'div',
         { class: 'problem-block' },
         el('div', { class: 'problem-label', text: 'O que fazer agora' }),
-        el('p', { class: 'problem-guidance', text: guidance }),
+        el('p', { class: 'problem-guidance', text: failure.next }),
       ),
     ),
     problems.length > 0
@@ -274,23 +281,10 @@ function renderProblemPanel({ item, latestRun, trace, removed, needsHistory, can
   );
 }
 
-function renderRunSummaryLine(run, summary, active) {
-  const modelText =
-    `${formatNullable(summary.activeProvider || run.provider)} / ${formatNullable(summary.activeModel || run.model)}`;
-  const durationText = formatDurationBetween(run.started_at, run.finished_at);
+function renderRunDetailsMeta(run, summary) {
   const tokensText = summary.totalTokens !== null ? `${formatInt(summary.totalTokens)} tokens` : `Tokens: ${NO_DATA}`;
-
   const chips = [
-    el('span', { class: 'run-summary-item', text: roleLabel(run.role) }),
-    el('span', { class: 'run-summary-item', text: sanitizeSingleLine(modelText) }),
-    el(
-      'span',
-      {
-        class: 'run-summary-item',
-        dataset: active ? { liveElapsed: run.id, startedAt: run.started_at || '' } : null,
-        text: active ? `Em andamento há ${durationText}` : durationText,
-      },
-    ),
+    el('span', { class: 'run-summary-item', text: `Tentativa #${formatNullable(run.attempt)}` }),
     el('span', { class: 'run-summary-item', text: tokensText }),
   ];
 
@@ -323,7 +317,59 @@ function renderRunSummaryLine(run, summary, active) {
     }
   }
 
-  return el('div', { class: 'run-summary-line' }, ...chips);
+  return el(
+    'div',
+    { class: 'run-details-meta' },
+    el('div', { class: 'run-summary-line' }, ...chips),
+    el(
+      'div',
+      { class: 'kv-row' },
+      el('span', { text: `Início: ${formatDateTime(run.started_at)}` }),
+      el('span', { text: `Fim: ${formatDateTime(run.finished_at)}` }),
+      el('span', { text: formatInputTokensLine(run, summary.inputTokens) }),
+      el('span', { text: `Saída: ${formatInt(summary.outputTokens)} tokens` }),
+    ),
+    run.warning
+      ? el(
+          'div',
+          { class: 'inline-note run-warning-note', role: 'note' },
+          icon('info', 'icon icon-xs'),
+          el('span', { text: sanitizeText(run.warning) }),
+        )
+      : null,
+  );
+}
+
+function renderRunReviewLine(run) {
+  if (!run || run.role !== 'reviewer' || !run.review) return null;
+  const decision = run.review.decision;
+  const label = REVIEW_DECISION_LABELS[decision];
+  if (!label) return null;
+  const tone = decision === 'approved' ? 'badge-good' : 'badge-warn';
+  const ic = decision === 'approved' ? 'ok' : 'alert';
+  const findingsText = formatReviewFindings(run.review);
+  return el(
+    'div',
+    { class: 'run-review-line' },
+    el('span', { class: `badge ${tone}` }, icon(ic, 'icon icon-xs'), label),
+    el('span', { class: 'run-findings-text', text: findingsText }),
+  );
+}
+
+function renderRunFailureBox(run, trace) {
+  const failure = explainFailure({ run, trace });
+  return el(
+    'div',
+    { class: 'run-failure-box', role: 'alert' },
+    el(
+      'div',
+      { class: 'run-failure-head' },
+      icon('alert', 'icon icon-xs'),
+      el('strong', { text: failure.what }),
+    ),
+    el('p', { class: 'run-failure-why', text: failure.why }),
+    el('p', { class: 'run-failure-next', text: failure.next }),
+  );
 }
 
 function renderLiveBar(run, summary) {
@@ -790,15 +836,25 @@ export function renderDetailView(state, actions) {
   const latestTrace = latestTraceEntry ? latestTraceEntry.data : null;
   const needsHistory = item.owner_action === 'accept_history';
   const removed = isRemoved(item);
-  const showProblemPanel = Boolean(item.blocked || (latestRun && latestRun.state === 'failed'));
+  const historicalFailure = isHistoricalFailedRun(item, latestRun);
+  const historicalNotice = historicalFailure ? historicalRunNotice(item, latestRun) : null;
+  const awaitingMerge = isAwaitingOwnerMerge(item);
+  const awaitingMergeMsg = awaitingMerge ? awaitingOwnerMergeMessage(item) : null;
+  const stagingUnconfigured = isStagingUnconfigured(item, state.projects?.data?.projects);
+  const showProblemPanel = Boolean(item.blocked || (latestRun && latestRun.state === 'failed' && !historicalFailure));
   const canRetry =
     !removed &&
     !needsHistory &&
+    !historicalFailure &&
     Boolean(item.blocked || (latestRun && (latestRun.state === 'failed' || latestRun.state === 'stopped')));
   const canStop =
     !removed && Boolean(latestRun && (latestRun.state === 'running' || latestRun.state === 'queued'));
 
-  const actionBar = el('div', { class: 'action-bar' });
+  const pending = state.pendingItems ? state.pendingItems[itemKey(item.repo, item.number)] : null;
+  const actionBar = el('div', { class: 'action-bar', 'aria-busy': pending ? 'true' : null });
+  if (pending) {
+    actionBar.appendChild(pendingChip(pending));
+  }
   for (const targetStage of allowed) {
     actionBar.appendChild(
       el(
@@ -806,6 +862,7 @@ export function renderDetailView(state, actions) {
         {
           type: 'button',
           class: targetStage === 'ready' ? 'btn btn-primary btn-sm' : 'btn btn-secondary btn-sm',
+          disabled: Boolean(pending),
           onClick: () => actions.moveItem(item, targetStage),
         },
         icon('move', 'icon icon-xs'),
@@ -821,6 +878,7 @@ export function renderDetailView(state, actions) {
         {
           type: 'button',
           class: 'btn btn-primary btn-sm',
+          disabled: Boolean(pending),
           onClick: () => actions.acceptHistory(item),
         },
         icon('ok', 'icon icon-xs'),
@@ -835,6 +893,7 @@ export function renderDetailView(state, actions) {
         {
           type: 'button',
           class: 'btn btn-primary btn-sm',
+          disabled: Boolean(pending),
           onClick: () => actions.retryItem(item),
         },
         icon('refresh', 'icon icon-xs'),
@@ -849,6 +908,7 @@ export function renderDetailView(state, actions) {
         {
           type: 'button',
           class: 'btn btn-danger btn-sm',
+          disabled: Boolean(pending),
           onClick: () => actions.stopItem(item),
         },
         icon('stop', 'icon icon-xs'),
@@ -909,7 +969,36 @@ export function renderDetailView(state, actions) {
     ),
   );
 
-  // 1. Problem panel right at the top when blocked or latest run failed
+  // Clear owner merge notice when item is in pull-request, not blocked, and PR is open.
+  if (awaitingMergeMsg) {
+    wrap.appendChild(
+      el(
+        'div',
+        { class: 'inline-note inline-note-info awaiting-merge-note', role: 'status' },
+        icon('pr', 'icon icon-sm'),
+        el(
+          'div',
+          { class: 'awaiting-merge-body' },
+          el('span', { text: awaitingMergeMsg }),
+          externalLink(item.pr.url, `Abrir PR #${item.pr.number} no GitHub`),
+        ),
+      ),
+    );
+  }
+
+  // Neutral notice when item is in staging and project has no deployment configured yet.
+  if (stagingUnconfigured) {
+    wrap.appendChild(
+      el(
+        'div',
+        { class: 'inline-note inline-note-info', role: 'status' },
+        icon('info', 'icon icon-sm'),
+        el('span', { text: STAGING_UNCONFIGURED_MESSAGE }),
+      ),
+    );
+  }
+
+  // 1. Problem panel right at the top when blocked or latest run failed (active failure only)
   if (showProblemPanel) {
     wrap.appendChild(
       renderProblemPanel({
@@ -919,14 +1008,25 @@ export function renderDetailView(state, actions) {
         removed,
         needsHistory,
         canRetry,
+        pending,
         actions,
       }),
+    );
+  } else if (historicalNotice) {
+    wrap.appendChild(
+      el(
+        'div',
+        { class: 'inline-note inline-note-info', role: 'status' },
+        icon('info', 'icon icon-sm'),
+        el('span', { text: historicalNotice }),
+      ),
     );
   }
 
   // 2. Run history ("Execuções")
   const runs = Array.isArray(item.runs) ? item.runs : [];
-  const panelReasonNorm = showProblemPanel ? sanitizeSingleLine(problemReason({ item, run: latestRun })) : '';
+  const normalizeErr = (s) => sanitizeSingleLine(s || '').replace(/\.$/, '').toLowerCase();
+  const panelReasonNorm = showProblemPanel ? normalizeErr(explainFailure({ item, run: latestRun }).why) : '';
   const runsSection = el(
     'section',
     { class: 'card', 'aria-labelledby': 'runs-heading' },
@@ -950,12 +1050,69 @@ export function renderDetailView(state, actions) {
       const expanded = run.id ? ui.expandedRuns.has(run.id) : false;
       const detailsId = `run-details-${String(run.id || run.attempt || 0).replace(/[^a-zA-Z0-9_-]/g, '_')}`;
       const isLatestRun = Boolean(latestRun && run.id && latestRun.id === run.id);
-      const runErrorNorm = run.error ? sanitizeSingleLine(run.error) : '';
-      const hideDupError = isLatestRun && showProblemPanel && runErrorNorm && runErrorNorm === panelReasonNorm;
+      const runErrorNorm = run.error ? normalizeErr(run.error) : '';
+      const hideDupError = isLatestRun && showProblemPanel && (!runErrorNorm || runErrorNorm === panelReasonNorm);
+      const showRunFailure = run.state === 'failed' && !hideDupError && !(isLatestRun && historicalFailure);
+      const modelText =
+        `${formatNullable(summary.activeProvider || run.provider)} / ${formatNullable(summary.activeModel || run.model)}`;
+      const durationText = formatDurationBetween(run.started_at, run.finished_at);
+      const summaryInfo = run.summary ? shortenRunSummary(run.summary) : null;
 
       const cardClasses = ['run-card'];
       if (run.state === 'failed') cardClasses.push('run-card-failed');
       else if (active) cardClasses.push('run-card-live');
+
+      let detailsEl = null;
+      if (run.id) {
+        const bodyWrap = el('div', { id: detailsId, class: 'run-details-inline' });
+        if (expanded) {
+          bodyWrap.appendChild(renderRunDetailsMeta(run, summary));
+          if (summaryInfo && summaryInfo.truncated) {
+            bodyWrap.appendChild(
+              el(
+                'div',
+                { class: 'run-full-summary' },
+                el('div', { class: 'step-detail-label', text: 'Resumo completo do agente' }),
+                el('p', { class: 'run-summary-text', text: summaryInfo.full }),
+              ),
+            );
+          }
+          bodyWrap.appendChild(
+            renderRunTraceBody({
+              item,
+              run,
+              traceEntry,
+              ui,
+              actions,
+              hasPanelCopy: showProblemPanel && isLatestRun,
+            }),
+          );
+        }
+        detailsEl = el(
+          'details',
+          {
+            class: 'run-details',
+            open: expanded ? '' : null,
+            dataset: { runDetails: run.id },
+            onToggle: (e) => {
+              const nextOpen = Boolean(e && e.currentTarget && e.currentTarget.open);
+              if (nextOpen !== ui.expandedRuns.has(run.id) && actions.toggleRun) {
+                actions.toggleRun(item, run.id, nextOpen);
+              }
+            },
+          },
+          el(
+            'summary',
+            {
+              class: 'run-details-summary',
+              dataset: { focusKey: `run-details-summary:${run.id}` },
+            },
+            icon(expanded ? 'chevronDown' : 'chevronRight', 'icon icon-xs run-details-chevron'),
+            el('span', { text: 'Ver detalhes técnicos' }),
+          ),
+          bodyWrap,
+        );
+      }
 
       runList.appendChild(
         el(
@@ -970,55 +1127,31 @@ export function renderDetailView(state, actions) {
             el(
               'div',
               { class: 'run-head-left' },
-              el('strong', { text: `${roleLabel(run.role)} · tentativa #${formatNullable(run.attempt)}` }),
+              el('strong', { text: roleLabel(run.role) }),
               runStateBadge(run.state),
-              active ? el('span', { class: 'badge badge-accent', text: 'Ao vivo' }) : null,
             ),
-            run.id
-              ? el(
-                  'button',
-                  {
-                    type: 'button',
-                    class: 'btn btn-secondary btn-sm',
-                    dataset: { focusKey: `run-toggle:${run.id}` },
-                    'aria-expanded': String(expanded),
-                    'aria-controls': detailsId,
-                    onClick: () => {
-                      if (actions.toggleRun) actions.toggleRun(item, run.id);
-                    },
-                  },
-                  icon(expanded ? 'chevronDown' : 'chevronRight', 'icon icon-xs'),
-                  expanded ? 'Ocultar passos' : 'Ver passos',
-                )
-              : null,
+            el(
+              'span',
+              {
+                class: 'run-duration muted-text',
+                dataset: active ? { liveElapsed: run.id, startedAt: run.started_at || '' } : null,
+                text: durationText,
+              },
+            ),
           ),
-          renderRunSummaryLine(run, summary, active),
-          el(
-            'div',
-            { class: 'kv-row' },
-            el('span', { text: `Início: ${formatDateTime(run.started_at)}` }),
-            el('span', { text: `Fim: ${formatDateTime(run.finished_at)}` }),
-            el('span', { text: `Entrada: ${formatInt(summary.inputTokens)} tokens` }),
-            el('span', { text: `Saída: ${formatInt(summary.outputTokens)} tokens` }),
-          ),
-          run.summary ? el('p', { class: 'run-summary-text', text: `Resumo do agente: ${sanitizeText(run.summary)}` }) : null,
-          run.error && !hideDupError
-            ? el('div', { class: 'inline-note' }, icon('alert', 'icon icon-xs'), el('span', { text: `Erro: ${sanitizeText(run.error)}` }))
-            : null,
-          run.id && expanded
+          el('div', { class: 'run-model-line muted-text', text: sanitizeSingleLine(modelText) }),
+          renderRunReviewLine(run),
+          active
             ? el(
                 'div',
-                { id: detailsId, class: 'run-details-inline' },
-                renderRunTraceBody({
-                  item,
-                  run,
-                  traceEntry,
-                  ui,
-                  actions,
-                  hasPanelCopy: showProblemPanel && isLatestRun,
-                }),
+                { class: 'run-activity-line', role: 'status', 'aria-live': 'off' },
+                el('span', { class: 'status-dot status-dot-live live-pulse', 'aria-hidden': 'true' }),
+                el('span', { class: 'run-activity-text', text: runCurrentActivity(run, trace) }),
               )
             : null,
+          summaryInfo ? el('p', { class: 'run-summary-text', text: summaryInfo.text }) : null,
+          showRunFailure ? renderRunFailureBox(run, trace) : null,
+          detailsEl,
         ),
       );
     }
@@ -1027,7 +1160,8 @@ export function renderDetailView(state, actions) {
   wrap.appendChild(runsSection);
 
   // 3. Critical: What the agent SAID vs what was PROVEN
-  const claimText = latestRun && latestRun.summary ? sanitizeText(latestRun.summary) : NO_DATA;
+  const claimSummary = latestRun && latestRun.summary ? shortenRunSummary(latestRun.summary) : null;
+  const claimText = claimSummary && claimSummary.text ? claimSummary.text : NO_DATA;
   const claimMeta = latestRun
     ? `${roleLabel(latestRun.role)} · ${sanitizeSingleLine(formatNullable(latestRun.provider))} / ${sanitizeSingleLine(formatNullable(latestRun.model))}`
     : 'Nenhuma execução registrada';
@@ -1070,7 +1204,7 @@ export function renderDetailView(state, actions) {
         'div',
         { class: 'card vs-card vs-card-claim' },
         el('span', { class: 'badge', text: 'Declaração do agente (não verificada)' }),
-        el('div', { class: 'vs-big' }, el('span', { text: claimText })),
+        el('p', { class: 'vs-claim-text', text: claimText }),
         el('p', { class: 'muted-text', text: claimMeta }),
       ),
       el(
@@ -1129,7 +1263,7 @@ export function renderDetailView(state, actions) {
       'div',
       { class: 'section-head' },
       el('h2', { id: 'events-heading', class: 'section-title', text: 'Linha do tempo de eventos' }),
-      el('span', { class: 'muted-text', text: `${events.length} eventos` }),
+      el('span', { class: 'muted-text', text: `${events.length} ${events.length === 1 ? 'evento' : 'eventos'}` }),
     ),
   );
 

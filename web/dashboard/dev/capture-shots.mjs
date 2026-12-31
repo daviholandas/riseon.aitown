@@ -21,7 +21,7 @@ const THEMES = ['dark', 'light'];
 
 const VIEWS = [
   { name: 'overview', hash: '#overview', ready: `document.querySelector('#owner-turn-heading')` },
-  { name: 'board', hash: '#board', ready: `document.querySelectorAll('.kanban-col').length === 7` },
+  { name: 'board', hash: '#board', ready: `document.querySelectorAll('.kanban-col').length === 8` },
   { name: 'detail', hash: '#item/octo-org/example/102', ready: `document.querySelector('#vs-heading')` },
   { name: 'agents', hash: '#agents', ready: `document.querySelector('.agent-card')` },
   { name: 'metrics', hash: '#metrics', ready: `document.querySelector('.hero-metric-num')` },
@@ -31,23 +31,32 @@ const TRACE_VIEWS = [
   {
     name: 'problem-panel',
     hash: '#item/octo-org/example/401',
-    ready: `document.querySelector('#problem-panel-heading') && document.querySelector('.step-timeline')`,
+    ready: `document.querySelector('#problem-panel-heading') && document.querySelector('[data-run-id="run-401-1"] .run-details-summary')`,
   },
   {
     name: 'open-history',
     hash: '#item/octo-org/example/403',
-    ready: `document.querySelector('[data-step-key="run-403-1:3"] .step-toggle-btn')`,
-    after: `document.querySelector('[data-step-key="run-403-1:3"] .step-toggle-btn')?.click()`,
+    ready: `document.querySelector('[data-run-id="run-403-1"] .run-details-summary')`,
+    after: `document.querySelector('[data-run-id="run-403-1"] .run-details-summary')?.click();`,
+    afterWait: `document.querySelector('[data-step-key="run-403-1:3"] .step-toggle-btn')`,
+    after2: `document.querySelector('[data-step-key="run-403-1:3"] .step-toggle-btn')?.click()`,
   },
   {
     name: 'quota-switch',
     hash: '#item/octo-org/example/402',
-    ready: `document.querySelector('.step-row-switch')`,
+    ready: `document.querySelector('[data-run-id="run-402-1"] .run-details-summary')`,
+    after: `document.querySelector('[data-run-id="run-402-1"] .run-details-summary')?.click()`,
+    afterWait: `document.querySelector('.step-row-switch')`,
   },
   {
     name: 'live-run',
     hash: '#item/octo-org/example/405',
-    ready: `document.querySelector('.live-run-bar')`,
+    ready: `document.querySelector('[data-run-id="run-405-1"] .run-activity-line')`,
+  },
+  {
+    name: 'reviewer-summary',
+    hash: '#item/octo-org/example/408',
+    ready: `document.querySelector('[data-run-id="run-408-1"] .run-review-line')`,
   },
 ];
 
@@ -94,6 +103,74 @@ async function main() {
       }
     }
 
+    if (mode === 'final') {
+      await browser.evalJs(`
+        localStorage.setItem('factory_dashboard_theme', 'dark');
+        document.documentElement.setAttribute('data-theme', 'dark');
+      `);
+      for (const vp of [VIEWPORTS[2], VIEWPORTS[0]]) {
+        await browser.setViewport(vp.width, vp.height, vp.mobile);
+
+        // 1. pull-request item (#53, closed)
+        await browser.evalJs(`window.location.hash = '#item/octo-org/billing-api/53'`);
+        await browser.waitFor(`document.querySelector('.awaiting-merge-note') && document.querySelectorAll('.step').length === 7`);
+        await new Promise((r) => setTimeout(r, 180));
+        await browser.screenshot(path.join(OUT_DIR, `pull-request-${vp.name}-dark.png`), true);
+
+        // 2. same item with details open showing neutral warning and cache tokens
+        await browser.evalJs(`document.querySelector('[data-run-id="run-53-1"] .run-details-summary').click()`);
+        await browser.waitFor(`document.querySelector('.run-warning-note') && document.querySelector('.step-timeline')`);
+        await new Promise((r) => setTimeout(r, 180));
+        await browser.screenshot(path.join(OUT_DIR, `details-warning-cache-${vp.name}-dark.png`), true);
+
+        // 3. board with pending card (#101 delayed move)
+        await setScenario(baseUrl, 'default');
+        await browser.evalJs(`window.location.hash = '#board'`);
+        await browser.waitFor(`document.querySelector('.kanban-col[data-stage="refining"] .kanban-card[data-number="101"]')`);
+        await new Promise((r) => setTimeout(r, 350));
+        await fetch(`${baseUrl}/__dev/action-control`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ delayMs: 1200 }),
+        });
+        await browser.evalJs(`document.querySelector('.kanban-card[data-number="101"]').scrollIntoView({ block: 'center', inline: 'center' })`);
+        await browser.evalJs(`document.querySelector('.kanban-card[data-number="101"] button[aria-label*="Mover"]').click()`);
+        await browser.waitFor(`document.querySelector('.move-option-btn')`);
+        await browser.evalJs(`Array.from(document.querySelectorAll('.move-option-btn')).find((b) => b.textContent.includes('Pronto')).click()`);
+        await browser.waitFor(`document.querySelector('#confirm-title')`);
+        await browser.evalJs(`document.querySelector('.modal-actions .btn-primary').click()`);
+        await browser.waitFor(`document.querySelector('.kanban-card[data-number="101"].is-pending')`, 1000);
+        await new Promise((r) => setTimeout(r, 150));
+        await browser.screenshot(path.join(OUT_DIR, `board-pending-${vp.name}-dark.png`), true);
+        await fetch(`${baseUrl}/__dev/action-control`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ reset: true }),
+        });
+        await browser.waitFor(`!document.querySelector('.kanban-card.is-pending')`, 4000);
+      }
+      console.log(`Captured screenshots in ${OUT_DIR}`);
+      return;
+    }
+
+    if (mode === 'pull-request') {
+      for (const theme of THEMES) {
+        await browser.evalJs(`
+          localStorage.setItem('factory_dashboard_theme', '${theme}');
+          document.documentElement.setAttribute('data-theme', '${theme}');
+        `);
+        for (const vp of [VIEWPORTS[0], VIEWPORTS[2]]) {
+          await browser.setViewport(vp.width, vp.height, vp.mobile);
+          await browser.evalJs(`window.location.hash = '#item/octo-org/billing-api/53'`);
+          await browser.waitFor(`document.querySelector('#detail-title') && document.querySelectorAll('.step').length === 7`);
+          await new Promise((r) => setTimeout(r, 180));
+          await browser.screenshot(path.join(OUT_DIR, `pull-request-${vp.name}-${theme}.png`), true);
+        }
+      }
+      console.log(`Captured screenshots in ${OUT_DIR}`);
+      return;
+    }
+
     // Trace views: desktop (1440) and phone (390), light and dark
     await setScenario(baseUrl, 'traces');
     for (const theme of THEMES) {
@@ -108,6 +185,12 @@ async function main() {
           await browser.waitFor(v.ready);
           if (v.after) {
             await browser.evalJs(v.after);
+          }
+          if (v.afterWait) {
+            await browser.waitFor(v.afterWait);
+          }
+          if (v.after2) {
+            await browser.evalJs(v.after2);
           }
           await new Promise((r) => setTimeout(r, 180));
           await browser.screenshot(path.join(OUT_DIR, `${v.name}-${vp.name}-${theme}.png`), true);

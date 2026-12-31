@@ -1201,6 +1201,66 @@ def snapshot_home_to_file(home: Path | str, state_dir: Path | str, run_id: str) 
         return False
 
 
+def live_token_total(home: Path | str) -> int:
+    """Return the best-effort cumulative token count (prompt incl. cache + output)
+    for a running Hermes profile home. Never raises.
+
+    Reads ``logs/agent.log`` ``API call #N:`` lines (where ``in=`` is already
+    ``prompt_tokens`` including cache reads/writes) and ``state.db``
+    ``session_model_usage`` (where ``input_tokens`` is uncached and disjoint from
+    ``cache_read_tokens`` / ``cache_write_tokens``), returning the larger total.
+    """
+    home_path = Path(home)
+    log_total = 0
+    seen: set[tuple[str, str]] = set()
+    for line in _read_bounded_lines(home_path / "logs" / "agent.log"):
+        m = _LOG_LINE_RE.match(line)
+        if not m:
+            continue
+        ts, _level, _logger, msg = m.groups()
+        call = _API_CALL_RE.search(msg)
+        if not call or (ts, msg) in seen:
+            continue
+        seen.add((ts, msg))
+        inp = _nonneg_int(call.group(4)) or 0
+        out = _nonneg_int(call.group(5)) or 0
+        total_match = re.search(r"\btotal=(\d+)", msg)
+        reported = int(total_match.group(1)) if total_match else 0
+        log_total += max(reported, inp + out)
+
+    db_total = 0
+    db_path = home_path / "state.db"
+    if db_path.is_file():
+        conn = None
+        try:
+            uri = "file:" + urllib.parse.quote(str(db_path)) + "?mode=ro"
+            conn = sqlite3.connect(uri, uri=True, timeout=0.3)
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA query_only = ON")
+            conn.execute("PRAGMA busy_timeout = 300")
+            tables = {
+                row[0]
+                for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+            }
+            if "session_model_usage" in tables:
+                for row in conn.execute("SELECT * FROM session_model_usage LIMIT 500"):
+                    data = dict(row)
+                    db_total += sum(
+                        _nonneg_int(data.get(k)) or 0
+                        for k in ("input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens")
+                    )
+        except (sqlite3.Error, OSError, ValueError):
+            pass
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except sqlite3.Error:
+                    pass
+
+    return max(log_total, db_total)
+
+
 def prune_traces(
     state_dir: Path | str,
     *,

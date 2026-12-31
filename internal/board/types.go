@@ -39,22 +39,32 @@ type RunProblem struct {
 	Problem string `json:"problem"`
 }
 
+type RunReview struct {
+	Decision string         `json:"decision"`
+	Findings map[string]int `json:"findings,omitempty"`
+}
+
 type Run struct {
-	ID           string       `json:"id"`
-	Role         string       `json:"role"`
-	State        string       `json:"state"`
-	Provider     string       `json:"provider"`
-	Model        string       `json:"model"`
-	Attempt      int          `json:"attempt"`
-	StartedAt    time.Time    `json:"started_at"`
-	FinishedAt   *time.Time   `json:"finished_at"`
-	InputTokens  int64        `json:"input_tokens"`
-	OutputTokens int64        `json:"output_tokens"`
-	Summary      *string      `json:"summary"`
-	Error        *string      `json:"error"`
-	Problems     []RunProblem `json:"problems,omitempty"`
-	FailureKind  string       `json:"failure_kind,omitempty"`
-	RetryAt      *time.Time   `json:"retry_at,omitempty"`
+	ID                string       `json:"id"`
+	Role              string       `json:"role"`
+	State             string       `json:"state"`
+	Provider          string       `json:"provider"`
+	Model             string       `json:"model"`
+	Attempt           int          `json:"attempt"`
+	StartedAt         time.Time    `json:"started_at"`
+	FinishedAt        *time.Time   `json:"finished_at"`
+	InputTokens       int64        `json:"input_tokens"`
+	FreshInputTokens  int64        `json:"fresh_input_tokens,omitempty"`
+	CachedInputTokens int64        `json:"cached_input_tokens,omitempty"`
+	OutputTokens      int64        `json:"output_tokens"`
+	Summary           *string      `json:"summary"`
+	Warning           *string      `json:"warning,omitempty"`
+	Error             *string      `json:"error"`
+	Problems          []RunProblem `json:"problems,omitempty"`
+	FailureKind       string       `json:"failure_kind,omitempty"`
+	RetryAt           *time.Time   `json:"retry_at,omitempty"`
+	Activity          string       `json:"activity,omitempty"`
+	Review            *RunReview   `json:"review,omitempty"`
 }
 
 type Event struct {

@@ -3,10 +3,12 @@
 import { icon } from '../icons.js';
 import {
   AGENT_STATE_LABELS,
+  AWAITING_OWNER_MERGE_CHIP,
   NO_DATA,
   OWNER_ACTION_LABELS,
   formatNullable,
   formatRelative,
+  isAwaitingOwnerMerge,
   isRemoved,
   roleLabel,
   safeHttpsUrl,
@@ -14,6 +16,7 @@ import {
   shortReason,
   stageLabel,
 } from '../format.js';
+import { itemKey } from '../state.js';
 import {
   el,
   emptyCard,
@@ -22,6 +25,7 @@ import {
   hasClaimConflict,
   itemBadges,
   loadingCard,
+  pendingChip,
   prCheckChip,
   stageStepper,
 } from '../ui.js';
@@ -40,8 +44,8 @@ export function renderOverviewView(state, actions) {
   }
 
   const items = state.board.data?.items || [];
-  const ownerItems = items.filter((it) => it.needs_owner);
-  const activeItems = items.filter((it) => !isRemoved(it) && ['in-progress', 'review', 'staging'].includes(it.stage));
+  const ownerItems = items.filter((it) => it.needs_owner || isAwaitingOwnerMerge(it));
+  const activeItems = items.filter((it) => !isRemoved(it) && ['in-progress', 'review', 'pull-request', 'staging'].includes(it.stage));
   const blockedItems = items.filter((it) => it.blocked);
   const conflictItems = items.filter((it) => hasClaimConflict(it));
 
@@ -118,7 +122,7 @@ export function renderOverviewView(state, actions) {
   } else {
     const grid = el('div', { class: 'grid-2' });
     for (const item of ownerItems) {
-      grid.appendChild(renderOwnerCard(item, actions));
+      grid.appendChild(renderOwnerCard(item, state, actions));
     }
     ownerSection.appendChild(grid);
   }
@@ -142,7 +146,7 @@ export function renderOverviewView(state, actions) {
 
   if (activeItems.length === 0) {
     activeSection.appendChild(
-      emptyCard('Nenhum item em desenvolvimento', 'Itens em desenvolvimento, code review ou homologação aparecerão aqui.'),
+      emptyCard('Nenhum item em desenvolvimento', 'Itens em desenvolvimento, code review, pull request ou homologação aparecerão aqui.'),
     );
   } else {
     const list = el('div', { class: 'task-list' });
@@ -276,9 +280,11 @@ export function renderOverviewView(state, actions) {
   return wrap;
 }
 
-function renderOwnerCard(item, actions) {
+function renderOwnerCard(item, state, actions) {
+  const pending = state.pendingItems ? state.pendingItems[itemKey(item.repo, item.number)] : null;
   const isBlocked = item.owner_action === 'unblock' || item.blocked;
-  const actionLabel = OWNER_ACTION_LABELS[item.owner_action] || 'Decisão necessária';
+  const awaitingMerge = isAwaitingOwnerMerge(item);
+  const actionLabel = OWNER_ACTION_LABELS[item.owner_action] || (awaitingMerge ? AWAITING_OWNER_MERGE_CHIP : 'Decisão necessária');
   const buttons = el('div', { class: 'owner-card-actions' });
 
   if (item.owner_action === 'approve_production') {
@@ -308,6 +314,7 @@ function renderOwnerCard(item, actions) {
         {
           type: 'button',
           class: 'btn btn-primary btn-sm',
+          disabled: Boolean(pending),
           onClick: () => actions.moveItem(item, 'ready'),
         },
         icon('ok', 'icon icon-xs'),
@@ -321,12 +328,30 @@ function renderOwnerCard(item, actions) {
         {
           type: 'button',
           class: 'btn btn-primary btn-sm',
+          disabled: Boolean(pending),
           onClick: () => actions.acceptHistory(item),
         },
         icon('ok', 'icon icon-xs'),
         'Aceitar histórico',
       ),
     );
+  } else if (awaitingMerge && !isBlocked) {
+    const safePr = safeHttpsUrl(item.pr.url);
+    if (safePr) {
+      buttons.appendChild(
+        el(
+          'a',
+          {
+            href: safePr,
+            target: '_blank',
+            rel: 'noopener noreferrer',
+            class: 'btn btn-primary btn-sm',
+          },
+          el('span', { text: `Abrir PR #${item.pr.number}` }),
+          icon('external', 'icon icon-xs'),
+        ),
+      );
+    }
   } else if (isBlocked) {
     buttons.appendChild(
       el(
@@ -334,6 +359,7 @@ function renderOwnerCard(item, actions) {
         {
           type: 'button',
           class: 'btn btn-primary btn-sm',
+          disabled: Boolean(pending),
           onClick: () => actions.retryItem(item),
         },
         icon('refresh', 'icon icon-xs'),
@@ -356,7 +382,10 @@ function renderOwnerCard(item, actions) {
 
   return el(
     'article',
-    { class: `card owner-card ${isBlocked ? 'owner-card-crit' : ''}`.trim() },
+    {
+      class: `card owner-card ${isBlocked ? 'owner-card-crit' : ''} ${pending ? 'is-pending' : ''}`.trim(),
+      'aria-busy': pending ? 'true' : null,
+    },
     el(
       'div',
       { class: 'view-stack' },
@@ -367,6 +396,7 @@ function renderOwnerCard(item, actions) {
         el('span', { class: 'muted-text', text: `${item.repo} #${item.number}` }),
       ),
       el('h3', { class: 'owner-card-title', text: sanitizeSingleLine(item.title) }),
+      pending ? pendingChip(pending) : null,
       itemBadges(item),
       item.blocked
         ? el(

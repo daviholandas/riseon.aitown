@@ -23,6 +23,7 @@ type record struct {
 	Pull             int
 	PullOpenedAt     time.Time
 	PullChecks       string
+	DraftUnsupported bool `json:"DraftUnsupported,omitempty"`
 	ReviewedHead     string
 	Review           string
 	Revision         int

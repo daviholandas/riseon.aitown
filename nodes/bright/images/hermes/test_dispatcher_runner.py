@@ -199,7 +199,8 @@ class TestRoleLauncher(RunnerCase):
         receipt = self.settle(run_id)
         self.assertEqual(receipt["state"], "succeeded", receipt)
         self.assertEqual((receipt["provider"], receipt["model"]), ("openai-codex", "gpt-6.2-sol"))
-        self.assertEqual((receipt["input_tokens"], receipt["output_tokens"], receipt["usage_known"]), (110, 20, True))
+        self.assertEqual((receipt["input_tokens"], receipt["output_tokens"], receipt["usage_known"]), (100, 20, True))
+        self.assertEqual((receipt["fresh_input_tokens"], receipt["cached_input_tokens"]), (90, 10))
         self.assertEqual(receipt["summary"], '{"role": "architect-lead", "summary": "fake result"}')
         entry = self.entries()[0]
         self.assertEqual(entry["argv"][1:3], ["architect-lead", run_id])
@@ -288,7 +289,12 @@ class TestRequests(RunnerCase):
                      {"id": "d" * 26, "role": "admin", "prompt": "x"},
                      {"id": "d" * 26, "role": "lead", "prompt": "x", "command": "sh"},
                      {"id": "d" * 26, "role": "lead", "prompt": " "},
-                     {"id": "D" * 26, "role": "lead", "prompt": "x"}):
+                     {"id": "D" * 26, "role": "lead", "prompt": "x"},
+                     {"id": "d" * 26, "role": "lead", "prompt": "x", "token_limit": 0},
+                     {"id": "d" * 26, "role": "lead", "prompt": "x", "token_limit": -5},
+                     {"id": "d" * 26, "role": "lead", "prompt": "x", "token_limit": True},
+                     {"id": "d" * 26, "role": "lead", "prompt": "x", "token_limit": "100"},
+                     {"id": "d" * 26, "role": "lead", "prompt": "x", "token_limit": 10**12 + 1}):
             self.assertEqual(self.client.call("POST", "/runs", body)[0], 400, body)
         self.assertEqual(self.client.call("GET", "/runs/" + "d" * 26)[0], 404)
 
@@ -494,6 +500,138 @@ class TestReviewerProbeCleanup(RunnerCase):
                 self.assertEqual((receipt["state"], receipt["exit_code"]), ("failed", 4))
                 self.assertGreaterEqual(len(probe_calls), 2, f"run() finally must retry removing the -ro probe sandbox for {role}")
                 self.assertIn(("DELETE", "/v1/sandboxes/aitown-sbx-" + run_id + "-ro"), self.calls)
+
+
+class TestTokenAccounting(RunnerCase):
+    """Verify gateway usage-file accounting for every API mode Hermes uses.
+
+    In pinned Hermes v1.1.1 (gateway/run_turn_runner.py), report["input_tokens"]
+    is always agent.session_prompt_tokens (fresh + cache_read + cache_write),
+    while report["auxiliary"]["input_tokens"] comes from TokenCounts (fresh only).
+    """
+
+    def _check(self, name, report, *, want_fresh, want_cached, want_input, want_output):
+        ledger = self.home / (name + ".json")
+        ledger.write_text(json.dumps(report), encoding="utf-8")
+        got = self.module.usage_result(ledger, 0, "ok")
+        self.assertTrue(got["usage_known"], (name, got))
+        self.assertEqual(got["fresh_input_tokens"], want_fresh, name)
+        self.assertEqual(got["cached_input_tokens"], want_cached, name)
+        self.assertEqual(got["input_tokens"], want_input, name)
+        self.assertEqual(got["output_tokens"], want_output, name)
+        self.assertEqual(got["input_tokens"], got["fresh_input_tokens"] + got["cached_input_tokens"], name)
+        if "total_tokens" in report and "auxiliary" not in report:
+            self.assertEqual(got["input_tokens"] + got["output_tokens"], report["total_tokens"], name)
+
+    def test_gateway_reports_across_all_api_modes_with_and_without_cache(self):
+        cases = [
+            ("chat_completions_cached", {
+                "api_calls": 3, "provider": "zai", "model": "glm-5.4", "completed": True,
+                "input_tokens": 10000, "output_tokens": 1200,
+                "cache_read_tokens": 8000, "cache_write_tokens": 500, "reasoning_tokens": 200,
+                "total_tokens": 11200,
+            }, 1500, 8500, 10000, 1200),
+            ("chat_completions_uncached", {
+                "api_calls": 1, "provider": "minimax", "model": "MiniMax-M2.7", "completed": True,
+                "input_tokens": 4000, "output_tokens": 800,
+                "cache_read_tokens": 0, "cache_write_tokens": 0, "reasoning_tokens": 0,
+                "total_tokens": 4800,
+            }, 4000, 0, 4000, 800),
+            ("anthropic_messages_cached", {
+                "api_calls": 4, "provider": "anthropic", "model": "claude-sonnet-5", "completed": True,
+                # Through the gateway, input_tokens is session_prompt_tokens (includes cache).
+                "input_tokens": 20000, "output_tokens": 2500,
+                "cache_read_tokens": 15000, "cache_write_tokens": 3000, "reasoning_tokens": 400,
+                "total_tokens": 22500,
+            }, 2000, 18000, 20000, 2500),
+            ("anthropic_messages_uncached", {
+                "api_calls": 1, "provider": "anthropic", "model": "claude-sonnet-5", "completed": True,
+                "input_tokens": 3500, "output_tokens": 600,
+                "cache_read_tokens": 0, "cache_write_tokens": 0,
+                "total_tokens": 4100,
+            }, 3500, 0, 3500, 600),
+            ("codex_responses_cached", {
+                "api_calls": 5, "provider": "openai-codex", "model": "gpt-6.2-sol", "completed": True,
+                "input_tokens": 50000, "output_tokens": 3000,
+                "cache_read_tokens": 42000, "cache_write_tokens": 2000, "reasoning_tokens": 500,
+                "total_tokens": 53000,
+            }, 6000, 44000, 50000, 3000),
+            ("codex_responses_uncached", {
+                "api_calls": 2, "provider": "openai-codex", "model": "gpt-6.2-sol", "completed": True,
+                "input_tokens": 9000, "output_tokens": 1000,
+                "cache_read_tokens": 0, "cache_write_tokens": 0,
+                "total_tokens": 10000,
+            }, 9000, 0, 9000, 1000),
+            ("claude_directsdk_cached", {
+                "api_calls": 2, "provider": "claude-subscription-directsdk-experimental",
+                "model": "claude-opus-5", "completed": True,
+                "input_tokens": 12000, "output_tokens": 1500,
+                "cache_read_tokens": 9000, "cache_write_tokens": 1000,
+                "total_tokens": 13500,
+            }, 2000, 10000, 12000, 1500),
+            ("with_auxiliary_disjoint_buckets", {
+                "api_calls": 2, "provider": "openai-codex", "model": "gpt-6.2-sol", "completed": True,
+                "input_tokens": 10000, "output_tokens": 500,
+                "cache_read_tokens": 7000, "cache_write_tokens": 1000,
+                "total_tokens": 10500,
+                "auxiliary": {
+                    "api_calls": 1, "input_tokens": 400, "output_tokens": 50,
+                    "cache_read_tokens": 100, "cache_write_tokens": 20,
+                },
+            }, 2400, 8120, 10520, 550),
+        ]
+        for name, report, fresh, cached, total_in, out in cases:
+            with self.subTest(name=name):
+                self._check(name, report, want_fresh=fresh, want_cached=cached,
+                            want_input=total_in, want_output=out)
+
+
+class TestTokenLimitEnforcement(RunnerCase):
+    config = {"hold": 30}
+
+    def test_token_limit_stops_running_process_and_marks_stop_reason(self):
+        run_id = "z" * 26
+        logs = self.home / "profiles" / run_id / "logs"
+        logs.mkdir(parents=True)
+        # First call fits; second call pushes total to 1500 > limit (1000).
+        (logs / "agent.log").write_text(
+            "2026-01-01 10:00:00,100 INFO agent.conversation_loop: API call #1: model=m provider=openai-codex in=600 out=100 total=700 latency=1.0s\n"
+            "2026-01-01 10:00:00,100 INFO agent.conversation_loop: API call #1: model=m provider=openai-codex in=600 out=100 total=700 latency=1.0s\n"
+            "2026-01-01 10:00:01,200 INFO agent.conversation_loop: API call #2: model=m provider=openai-codex in=700 out=100 total=800 latency=1.0s\n",
+            encoding="utf-8",
+        )
+        self.module.TOKEN_CHECK_INTERVAL = 0.05
+        status, _ = self.client.call("POST", "/runs", {
+            "id": run_id, "role": "engineer", "prompt": "run long", "token_limit": 1000,
+        })
+        self.assertEqual(status, 202)
+        receipt = self.settle(run_id, timeout=10)
+        self.assertEqual(receipt["state"], "failed")
+        self.assertEqual(receipt["exit_code"], 130)
+        self.assertEqual(receipt.get("stop_reason"), "token_limit")
+        self.assertEqual(receipt["summary"], "")
+        self.assertIn(("DELETE", "/v1/sandboxes/aitown-sbx-" + run_id), self.calls)
+        # Different token_limit with same role/prompt conflicts with the idempotency fingerprint.
+        self.assertEqual(self.client.call("POST", "/runs", {
+            "id": run_id, "role": "engineer", "prompt": "run long", "token_limit": 2000,
+        })[0], 409)
+
+    def test_live_token_total_reads_log_and_state_db(self):
+        import sqlite3
+        profile = self.home / "profiles" / "livetokens"
+        (profile / "logs").mkdir(parents=True)
+        (profile / "logs" / "agent.log").write_text(
+            "2026-01-01 10:00:00,000 INFO agent.conversation_loop: API call #1: model=m provider=zai in=500 out=50 total=550 latency=0.5s\n"
+            "2026-01-01 10:00:01,000 INFO agent.conversation_loop: API call #2: model=m provider=zai in=400 out=50 total=? latency=0.5s\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(self.module.run_trace.live_token_total(profile), 1000)
+        db = sqlite3.connect(profile / "state.db")
+        db.execute("CREATE TABLE session_model_usage (input_tokens INTEGER, cache_read_tokens INTEGER, cache_write_tokens INTEGER, output_tokens INTEGER)")
+        db.execute("INSERT INTO session_model_usage VALUES (300, 900, 100, 200)")
+        db.commit()
+        db.close()
+        self.assertEqual(self.module.run_trace.live_token_total(profile), 1500)
 
 
 class TestTimeoutLimits(unittest.TestCase):

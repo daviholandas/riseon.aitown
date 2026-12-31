@@ -666,7 +666,8 @@ textarea {
 
 .stepper {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
   gap: 4px;
 }
 
@@ -693,6 +694,7 @@ textarea {
 }
 
 .step-done::before,
+.step-warn::before,
 .step-now::before,
 .step-bad::before {
   background: var(--good);
@@ -722,6 +724,12 @@ textarea {
   color: #ffffff;
 }
 
+.step-warn .step-dot {
+  background: var(--warn);
+  border-color: var(--warn);
+  color: #ffffff;
+}
+
 .step-now .step-dot {
   border-color: var(--accent);
 }
@@ -736,7 +744,8 @@ textarea {
 }
 
 .step-now,
-.step-bad {
+.step-bad,
+.step-warn {
   color: var(--fg);
   font-weight: 600;
 }
@@ -778,6 +787,29 @@ textarea {
 }
 
 .inline-note-info .icon {
+  color: var(--accent);
+}
+
+.run-warning-note {
+  border-color: var(--border-strong);
+  background: var(--surface);
+  color: var(--fg);
+}
+
+.run-warning-note .icon {
+  color: var(--muted);
+}
+
+.awaiting-merge-body {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+}
+
+.chip-accent {
+  border-color: var(--accent-border);
+  background: var(--accent-bg);
   color: var(--accent);
 }
 
@@ -1018,7 +1050,7 @@ textarea {
 
 .kanban-board {
   display: grid;
-  grid-template-columns: repeat(7, minmax(172px, 1fr));
+  grid-template-columns: repeat(8, minmax(160px, 1fr));
   gap: 10px;
   overflow-x: auto;
   padding-bottom: 10px;
@@ -1104,6 +1136,26 @@ textarea {
 
 .kanban-card-dragging {
   opacity: 0.5;
+}
+
+.is-pending {
+  opacity: 0.78;
+  border-color: var(--accent-border);
+  border-style: dashed;
+}
+
+.pending-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  background: var(--accent-bg);
+  color: var(--accent);
+  border: 1px solid var(--accent-border);
+  width: fit-content;
 }
 
 .kanban-card-meta {
@@ -1226,6 +1278,14 @@ textarea {
   word-break: break-word;
 }
 
+.vs-claim-text {
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 1.5;
+  color: var(--fg);
+  overflow-wrap: anywhere;
+}
+
 /* Safe Markdown */
 .markdown-body {
   display: grid;
@@ -1346,16 +1406,139 @@ textarea {
   color: var(--warn-fg);
 }
 
+.run-duration {
+  font-size: 12.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.run-model-line {
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+
+.run-review-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  font-size: 13px;
+  min-width: 0;
+}
+
+.run-findings-text {
+  color: var(--muted);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.run-activity-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--accent);
+  min-width: 0;
+}
+
+.run-activity-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.run-failure-box {
+  background: var(--crit-bg);
+  border: 1px solid var(--crit-border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  display: grid;
+  gap: 4px;
+  font-size: 13px;
+  min-width: 0;
+}
+
+.run-failure-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--crit-fg);
+}
+
+.run-failure-why {
+  color: var(--fg);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.run-failure-next {
+  color: var(--muted);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
 .run-summary-text {
   font-size: 13.5px;
+  line-height: 1.45;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
 
+.run-full-summary {
+  display: grid;
+  gap: 4px;
+}
+
+.run-details {
+  margin-top: 2px;
+  min-width: 0;
+}
+
+.run-details-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 4px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--fg);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+
+.run-details-summary::-webkit-details-marker {
+  display: none;
+}
+
+.run-details-summary:hover {
+  border-color: var(--accent-border);
+}
+
+.run-details-summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.run-details-meta {
+  display: grid;
+  gap: 8px;
+}
+
 .run-details-inline {
-  margin-top: 6px;
+  margin-top: 10px;
   padding-top: 12px;
   border-top: 1px solid var(--border);
+  display: grid;
+  gap: 12px;
   min-width: 0;
 }
 
@@ -1956,6 +2139,13 @@ details.table-details summary {
   animation: spin 0.8s linear infinite;
 }
 
+.spinner-sm {
+  width: 12px;
+  height: 12px;
+  border-width: 2px;
+  flex-shrink: 0;
+}
+
 @keyframes spin {
   to { transform: rotate(360deg); }
 }
@@ -2085,12 +2275,12 @@ dialog.modal-dialog::backdrop {
 .toast-leave { opacity: 0; transition: opacity 0.2s ease; }
 
 /* Responsive */
-@media (max-width: 1180px) {
+@media (max-width: 1320px) {
   .mobile-stage-bar {
     display: flex;
   }
   .kanban-board {
-    grid-template-columns: repeat(7, minmax(230px, 1fr));
+    grid-template-columns: repeat(8, minmax(230px, 1fr));
   }
 }
 
@@ -2121,10 +2311,34 @@ dialog.modal-dialog::backdrop {
     grid-template-columns: 1fr;
   }
 
+  .stepper {
+    grid-auto-flow: row;
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+
+  .step {
+    flex-direction: row;
+    align-items: center;
+    text-align: left;
+    gap: 10px;
+  }
+
+  .step + .step::before {
+    top: -10px;
+    bottom: calc(50% + 12px);
+    left: 11px;
+    right: auto;
+    width: 2px;
+    height: auto;
+  }
+
   .step-label {
     white-space: normal;
-    line-height: 1.15;
-    font-size: 10.5px;
+    overflow: visible;
+    text-overflow: clip;
+    line-height: 1.25;
+    font-size: 13px;
   }
 
   .primary-nav {
@@ -2162,7 +2376,7 @@ dialog.modal-dialog::backdrop {
   }
 
   .kanban-board {
-    grid-template-columns: repeat(7, calc(100vw - 36px));
+    grid-template-columns: repeat(8, calc(100vw - 36px));
     scroll-snap-type: x mandatory;
   }
 

@@ -279,6 +279,8 @@ type timelineEntry struct {
 
 type pull struct {
 	Number   int        `json:"number"`
+	NodeID   string     `json:"node_id"`
+	Draft    bool       `json:"draft"`
 	State    string     `json:"state"`
 	MergedAt *time.Time `json:"merged_at"`
 	Created  time.Time  `json:"created_at"`
@@ -438,3 +440,174 @@ func (g *GitHub) findPull(ctx context.Context, repo, branch, base, app string) (
 }
 
 var errUnsafePull = errors.New("unexpected pull request")
+var errDraftUnsupported = errors.New("draft pull requests are not supported")
+
+func isDraftUnsupportedMessage(msg string) bool {
+	lower := strings.ToLower(msg)
+	if !strings.Contains(lower, "draft") {
+		return false
+	}
+	for _, phrase := range []string{
+		"not supported",
+		"does not support",
+		"not available",
+		"unavailable",
+		"not allowed",
+		"current plan",
+		"paid plan",
+	} {
+		if strings.Contains(lower, phrase) {
+			return true
+		}
+	}
+	return false
+}
+
+func isDraftUnsupported(body []byte) bool {
+	var payload struct {
+		Message string `json:"message"`
+		Errors  []struct {
+			Message string `json:"message"`
+		} `json:"errors"`
+	}
+	if json.Unmarshal(body, &payload) != nil {
+		return false
+	}
+	if len(payload.Errors) > 0 {
+		for _, e := range payload.Errors {
+			if !isDraftUnsupportedMessage(e.Message) {
+				return false
+			}
+		}
+		return true
+	}
+	return isDraftUnsupportedMessage(payload.Message)
+}
+
+func (g *GitHub) createPull(ctx context.Context, repo, title, head, base, body string, draft bool) error {
+	token, err := g.token(ctx, repo)
+	if err != nil {
+		return err
+	}
+	b, err := json.Marshal(map[string]any{
+		"title": title,
+		"head":  head,
+		"base":  base,
+		"body":  body,
+		"draft": draft,
+	})
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, "POST", g.base+"/repos/"+repo+"/pulls", bytes.NewReader(b))
+	if err != nil {
+		return errors.New("invalid GitHub request")
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := g.client.Do(req)
+	if err != nil {
+		return errors.New("GitHub request failed")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusUnauthorized {
+		g.mu.Lock()
+		delete(g.tokens, repo)
+		g.mu.Unlock()
+	}
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		return nil
+	}
+	if draft && resp.StatusCode == http.StatusUnprocessableEntity {
+		const maxErr = 64 << 10
+		errBody, readErr := io.ReadAll(io.LimitReader(resp.Body, maxErr))
+		if readErr == nil && isDraftUnsupported(errBody) {
+			return errDraftUnsupported
+		}
+	}
+	return statusError(resp.StatusCode)
+}
+
+// setPullDraft transitions an open pull request between draft and ready for
+// review via GraphQL. It is idempotent: a PR already in the requested state
+// succeeds without a mutation, and a mutation error is re-checked against REST.
+func (g *GitHub) setPullDraft(ctx context.Context, repo string, p *pull, draft bool) error {
+	if p == nil {
+		return errors.New("missing pull request")
+	}
+	if p.Draft == draft {
+		return nil
+	}
+	if p.NodeID == "" {
+		return errors.New("pull request is missing node_id")
+	}
+	token, err := g.token(ctx, repo)
+	if err != nil {
+		return err
+	}
+	query := `mutation($id: ID!) { markPullRequestReadyForReview(input: { pullRequestId: $id }) { pullRequest { id isDraft } } }`
+	if draft {
+		query = `mutation($id: ID!) { convertPullRequestToDraft(input: { pullRequestId: $id }) { pullRequest { id isDraft } } }`
+	}
+	var document struct {
+		Data struct {
+			Ready *struct {
+				PullRequest *struct {
+					ID      string `json:"id"`
+					IsDraft bool   `json:"isDraft"`
+				} `json:"pullRequest"`
+			} `json:"markPullRequestReadyForReview"`
+			Draft *struct {
+				PullRequest *struct {
+					ID      string `json:"id"`
+					IsDraft bool   `json:"isDraft"`
+				} `json:"pullRequest"`
+			} `json:"convertPullRequestToDraft"`
+		} `json:"data"`
+		Errors []struct {
+			Message string `json:"message"`
+		} `json:"errors"`
+	}
+	err = g.request(ctx, "POST", "/graphql", token, map[string]any{
+		"query":     query,
+		"variables": map[string]any{"id": p.NodeID},
+	}, &document)
+	if err == statusError(http.StatusUnauthorized) {
+		g.mu.Lock()
+		delete(g.tokens, repo)
+		g.mu.Unlock()
+	}
+	if err != nil {
+		return err
+	}
+	if len(document.Errors) > 0 {
+		var current pull
+		if getErr := g.call(ctx, repo, "GET", pullPath(p.Number), nil, &current); getErr == nil && current.Number == p.Number && current.Draft == draft {
+			p.Draft = draft
+			return nil
+		}
+		if draft {
+			allUnsupported := true
+			for _, e := range document.Errors {
+				if !isDraftUnsupportedMessage(e.Message) {
+					allUnsupported = false
+					break
+				}
+			}
+			if allUnsupported {
+				return errDraftUnsupported
+			}
+		}
+		return errors.New("GitHub GraphQL pull request mutation failed")
+	}
+	if draft && document.Data.Draft != nil && document.Data.Draft.PullRequest != nil {
+		p.Draft = document.Data.Draft.PullRequest.IsDraft
+	} else if !draft && document.Data.Ready != nil && document.Data.Ready.PullRequest != nil {
+		p.Draft = document.Data.Ready.PullRequest.IsDraft
+	} else {
+		p.Draft = draft
+	}
+	return nil
+}

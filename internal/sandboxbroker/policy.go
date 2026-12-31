@@ -6,6 +6,8 @@ package sandboxbroker
 import (
 	"errors"
 	"fmt"
+	"io/fs"
+	"log"
 	"net"
 	"net/url"
 	"os"
@@ -13,6 +15,9 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
+
+	"github.com/daviholandas/riseon.aitown/internal/fsx"
 )
 
 var (
@@ -41,6 +46,10 @@ type Policy struct {
 	DefaultExecSeconds int
 	// MaxExecSeconds is the exec duration ceiling (never above MaxTTLSeconds, see ExecCeiling).
 	MaxExecSeconds int
+	// MaxReadOnlyCacheBytes bounds each per-run disk cache for read-only sandboxes.
+	// Docker named volumes on ext4 lack unprivileged per-subpath hard quotas, so the broker
+	// enforces this limit by monitoring disk usage and stopping the offending sandbox.
+	MaxReadOnlyCacheBytes int64
 }
 
 const (
@@ -49,8 +58,11 @@ const (
 	ManagedByValue = "sandbox-broker"
 	TaskIDLabel    = "aitown.io/task-id"
 
-	// CacheDir mounts a private disk-backed subdirectory of the task workspace.
+	// CacheDir mounts a private disk-backed cache directory.
 	CacheDir = "/cache"
+	// ReadOnlyCacheRoot holds per-run disk caches for read-only workspaces outside every workspace tree.
+	// The leading dot guarantees it never collides with taskIDRegexp (^[a-z0-9]).
+	ReadOnlyCacheRoot = ".aitown-ro-caches"
 	// ExecKillAfterSeconds is the SIGKILL grace appended after the exec timeout's SIGTERM.
 	ExecKillAfterSeconds = 10
 	// ExecStreamGraceSeconds is extra context time after kill-after so the stream can drain.
@@ -74,8 +86,9 @@ func DefaultPolicy() Policy {
 		MaxTTLSeconds:    3900,
 		WorkspacesRoot:   "/var/lib/aitown/workspaces",
 
-		DefaultExecSeconds: 600,
-		MaxExecSeconds:     1800,
+		DefaultExecSeconds:    600,
+		MaxExecSeconds:        1800,
+		MaxReadOnlyCacheBytes: 4096 * 1024 * 1024, // 4 GiB
 	}
 }
 
@@ -228,9 +241,10 @@ func (p Policy) ValidateAndBuild(req CreateRequest) (ValidatedSpec, error) {
 		"/home/agent": "rw,noexec,nosuid,nodev,size=256m,uid=1000,gid=1000",
 	}
 	if req.WorkspaceReadOnly {
-		// Keep test output and build caches in this container. A second writable mount of
-		// .aitown-cache would otherwise grant writes to part of the read-only workspace.
-		tmpfs[CacheDir] = "rw,exec,nosuid,nodev,size=512m,uid=1000,gid=1000,mode=0700"
+		// Per-run disk cache outside the read-only workspace tree so writes to /cache never
+		// grant write access to any part of /workspaces/<taskID>, and runs never share caches.
+		mounts = append(mounts, MountSpec{Type: "volume", Source: p.WorkspacesVolume,
+			Target: CacheDir, Subpath: ReadOnlyCacheRoot + "/" + taskID})
 	} else {
 		// Disk-backed caches avoid consuming the worker's memory limit during large restores.
 		mounts = append(mounts, MountSpec{Type: "volume", Source: p.WorkspacesVolume,
@@ -435,7 +449,7 @@ func WrapWithTimeout(cmd []string, seconds int) []string {
 // EnsureWorkspace creates the task workspace and its private disk cache if missing.
 // It refuses non-directories (including symlinks). No-op when WorkspacesRoot is empty.
 func (p Policy) EnsureWorkspace(taskID string) error {
-	_, err := p.ensureWorkspace(taskID, false)
+	_, _, err := p.ensureWorkspace(taskID, false)
 	return err
 }
 
@@ -450,26 +464,123 @@ func (p Policy) removeNewWorkspace(taskID string) {
 	_ = os.Remove(filepath.Join(p.WorkspacesRoot, taskID))
 }
 
-// ensureWorkspace is EnsureWorkspace that also reports whether this call created the directory.
-func (p Policy) ensureWorkspace(taskID string, readOnly bool) (created bool, err error) {
+func (p Policy) readOnlyCacheDir() string {
+	return filepath.Join(p.WorkspacesRoot, ReadOnlyCacheRoot)
+}
+
+func (p Policy) readOnlyCachePath(taskID string) (string, bool) {
+	if p.WorkspacesRoot == "" || !taskIDRegexp.MatchString(taskID) {
+		return "", false
+	}
+	return filepath.Join(p.readOnlyCacheDir(), taskID), true
+}
+
+// removeReadOnlyCache removes the entire per-run disk cache for a read-only sandbox (including
+// read-only or mode-0000 directories) once its container is gone or after a failed create.
+// It checks with Lstat that the cache root is a real directory so a symlink can never redirect deletion.
+func (p Policy) removeReadOnlyCache(taskID string) error {
+	cachePath, ok := p.readOnlyCachePath(taskID)
+	if !ok {
+		return nil
+	}
+	root := p.readOnlyCacheDir()
+	fi, err := os.Lstat(root)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		log.Printf("sandbox %s: read-only cache root unavailable for cleanup: %v", taskID, err)
+		return err
+	}
+	if !fi.IsDir() {
+		err := fmt.Errorf("read-only cache root %s is not a directory", root)
+		log.Printf("sandbox %s: %v", taskID, err)
+		return err
+	}
+	if err := fsx.RemoveTree(cachePath); err != nil {
+		log.Printf("sandbox %s: failed to remove read-only cache: %v", taskID, err)
+		return err
+	}
+	return nil
+}
+
+// ensureWorkspace is EnsureWorkspace that also reports whether this call created the directory
+// and, for read-only runs, the per-run cache directory outside the workspace tree.
+func (p Policy) ensureWorkspace(taskID string, readOnly bool) (created bool, roCacheCreated bool, err error) {
 	if p.WorkspacesRoot == "" {
-		return false, nil
+		return false, false, nil
 	}
 	if !taskIDRegexp.MatchString(taskID) {
-		return false, fmt.Errorf("invalid task_id %q", taskID)
+		return false, false, fmt.Errorf("invalid task_id %q", taskID)
 	}
 	dir := filepath.Join(p.WorkspacesRoot, taskID)
 	created, err = ensurePrivateDirectory(dir, 0o750)
-	if err != nil || readOnly {
-		return created, err
+	if err != nil {
+		return created, false, err
+	}
+	if readOnly {
+		if _, err := ensurePrivateDirectory(p.readOnlyCacheDir(), 0o700); err != nil {
+			if created {
+				p.removeNewWorkspace(taskID)
+			}
+			return false, false, err
+		}
+		roCacheCreated, err = ensurePrivateDirectory(filepath.Join(p.readOnlyCacheDir(), taskID), 0o700)
+		if err != nil {
+			if created {
+				p.removeNewWorkspace(taskID)
+			}
+			return false, false, err
+		}
+		return created, roCacheCreated, nil
 	}
 	if _, err := ensurePrivateDirectory(filepath.Join(dir, ".aitown-cache"), 0o700); err != nil {
 		if created {
 			p.removeNewWorkspace(taskID)
 		}
-		return false, err
+		return false, false, err
 	}
-	return created, nil
+	return created, false, nil
+}
+
+// dirSizeBytes returns disk bytes used under dir (stopping early once total exceeds limit).
+// Symlinks are never followed.
+func dirSizeBytes(dir string, limit int64) (int64, error) {
+	var total int64
+	errEarly := errors.New("limit exceeded")
+	err := filepath.WalkDir(dir, func(_ string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			if errors.Is(walkErr, os.ErrNotExist) {
+				return nil
+			}
+			return walkErr
+		}
+		if d.Type()&fs.ModeSymlink != 0 || d.IsDir() {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return nil
+			}
+			return err
+		}
+		var size int64
+		if st, ok := info.Sys().(*syscall.Stat_t); ok && st.Blocks > 0 {
+			size = st.Blocks * 512
+		} else {
+			size = info.Size()
+		}
+		total += size
+		if limit > 0 && total > limit {
+			return errEarly
+		}
+		return nil
+	})
+	if errors.Is(err, errEarly) {
+		return total, nil
+	}
+	return total, err
 }
 
 func ensurePrivateDirectory(dir string, mode os.FileMode) (bool, error) {
