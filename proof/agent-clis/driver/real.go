@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"strings"
 	"time"
 
 	"example.com/agent-cli-proof/internal/fake"
@@ -45,8 +44,8 @@ var realProviders = map[string]realProvider{
 	},
 	"omp": {
 		Host:     "api.anthropic.com",
-		SignIn:   "omp login anthropic",
-		Status:   "omp auth",
+		SignIn:   "",
+		Status:   "",
 		FakeAuth: []string{"ANTHROPIC_API_KEY=fake-local-token"},
 	},
 	"agy": {
@@ -79,6 +78,9 @@ func realCmd(ctx context.Context, args []string) error {
 
 // realCmdTotal runs the real checks and returns the total of the run.
 func realCmdTotal(ctx context.Context, args []string) error {
+	if !hasFlag(args, "-fake-provider") {
+		return fmt.Errorf("real mode is disabled: the verification and credential isolation are incomplete")
+	}
 	names := positional(args)
 	if len(names) == 0 {
 		names = []string{"claude", "codex", "omp", "agy"}
@@ -98,6 +100,7 @@ func realCmdTotal(ctx context.Context, args []string) error {
 
 	// The total of the run is printed at the end.
 	var total realTotal
+	var failures []string
 	for _, name := range names {
 		def, ok := cliDefs[name]
 		if !ok {
@@ -112,6 +115,7 @@ func realCmdTotal(ctx context.Context, args []string) error {
 			t, err := realOwnTools(ctx, prefix, def, maxMinutes, maxCalls, fake)
 			if err != nil {
 				fmt.Fprintln(os.Stderr, name, "real own tools failed:", err)
+				failures = append(failures, name)
 				continue
 			}
 			total.add(t)
@@ -121,6 +125,7 @@ func realCmdTotal(ctx context.Context, args []string) error {
 			t, err := realTakeover(ctx, prefix, def, maxMinutes, maxCalls, fake)
 			if err != nil {
 				fmt.Fprintln(os.Stderr, name, "real takeover failed:", err)
+				failures = append(failures, name)
 				continue
 			}
 			total.add(t)
@@ -129,6 +134,7 @@ func realCmdTotal(ctx context.Context, args []string) error {
 		t, err := realOne(ctx, prefix, def, maxMinutes, maxCalls, fake)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, name, "real run failed:", err)
+			failures = append(failures, name)
 			continue
 		}
 		total.add(t)
@@ -136,6 +142,9 @@ func realCmdTotal(ctx context.Context, args []string) error {
 	fmt.Fprintf(os.Stderr, "total: calls=%d tokens=%d/%d seconds=%d memory=%dMiB cost=%.5fUSD\n",
 		total.Calls, total.TokensIn, total.TokensOut, int(total.Seconds.Seconds()),
 		int(total.MemoryMiB), total.CostUSD)
+	if len(failures) > 0 {
+		return fmt.Errorf("real checks failed: %v", failures)
+	}
 	return nil
 }
 
@@ -237,26 +246,27 @@ func realOne(ctx context.Context, prefix string, def cliDef, maxMinutes, maxCall
 	emitReport(report{
 		Check: "real",
 		CLI:   def.Name,
-		OK:    budget.exceeded == "" && egressOK(egress),
+		OK:    false,
 		Detail: map[string]any{
-			"session":       summarizeReal(session),
-			"message":       summarizeReal(message),
-			"cancel":        summarizeReal(cancel),
-			"fix":           summarizeReal(fix),
-			"calls_used":    budget.calls,
-			"calls_limit":   budget.maxCalls,
-			"time_used_s":   int(elapsed.Seconds()),
-			"time_limit_s":  int(budget.maxTime.Seconds()),
-			"limit_reached": budget.exceeded,
-			"volume":        realVolume(def.Name),
-			"egress":        egress,
-			"provider":      realProviders[def.Name].Host,
-			"gateway_set":   false,
-			"own_tools_off": true,
-			"note":          "the driver never reads the login: it only mounts the volume of the CLI",
+			"unverified_checks": []string{"session", "message", "cancel", "fix"},
+			"session":           summarizeReal(session),
+			"message":           summarizeReal(message),
+			"cancel":            summarizeReal(cancel),
+			"fix":               summarizeReal(fix),
+			"calls_used":        budget.calls,
+			"calls_limit":       budget.maxCalls,
+			"time_used_s":       int(elapsed.Seconds()),
+			"time_limit_s":      int(budget.maxTime.Seconds()),
+			"limit_reached":     budget.exceeded,
+			"volume":            realVolume(def.Name),
+			"egress":            egress,
+			"provider":          realProviders[def.Name].Host,
+			"gateway_set":       false,
+			"own_tools_off":     true,
+			"note":              "the driver never reads the login: it only mounts the volume of the CLI",
 		},
 	})
-	return total, nil
+	return total, fmt.Errorf("session, message, cancel and fix checks are not yet verified")
 }
 
 // egressOK tells whether the route of the container of the CLI is the one the
@@ -420,5 +430,3 @@ type realRun struct {
 func (r *realRun) String() string {
 	return fmt.Sprintf("calls=%d tokens=%d/%d seconds=%d", r.Calls, r.TokensIn, r.TokensOut, int(r.Duration.Seconds()))
 }
-
-var _ = strings.TrimSpace

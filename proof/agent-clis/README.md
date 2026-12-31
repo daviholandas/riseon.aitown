@@ -1,5 +1,8 @@
 # Proof of the agent CLIs (#139)
 
+**Real mode is temporarily disabled.** Its checks and credential isolation are incomplete; the commands below do not yet provide a usable owner run. Do not sign in yet.
+
+
 Throwaway proof of the riskiest part of
 [ADR-0016](../../docs/en/adr/ADR-0016-agent-clis-and-coordinator.md): the
 original programs run unmodified on a server, they cannot reach a login they do

@@ -1,5 +1,8 @@
 # Entrar na conta de um CLI
 
+**Ainda não execute este roteiro.** O modo real está desativado enquanto as verificações e o isolamento das credenciais são corrigidos.
+
+
 Este passo é feito por você, na sua máquina, com um terminal na frente.
 Nenhum login, senha ou código passa por este repositório, por um log ou por
 uma conversa.

@@ -29,7 +29,7 @@ image="agentcli-proof-${cli}"
 case "$cli" in
   claude) provider="api.anthropic.com" ;;
   codex)  provider="chatgpt.com" ;;
-  omp)    provider="api.anthropic.com" ;;
+  omp)    echo "omp gateway key setup is not implemented; do not use Claude login" >&2; exit 1 ;;
   agy)    provider="daily-cloudcode-pa.googleapis.com" ;;
   *) echo "unknown cli: $cli" >&2; exit 2 ;;
 esac
@@ -58,7 +58,6 @@ proxy_ip=$(docker inspect -f '{{with index .NetworkSettings.Networks "'"$network
 case "$cli" in
   claude) signin="claude auth login" ;;
   codex)  signin="codex login --device-auth" ;;
-  omp)    signin="omp login anthropic" ;;
   agy)    signin="agy login --no-browser" ;;
 esac
 
@@ -84,7 +83,6 @@ docker run --rm -it --name "agentcli-${cli}-login" \
 case "$cli" in
   claude) status="claude auth status" ;;
   codex)  status="codex login status" ;;
-  omp)    status="omp auth" ;;
   agy)    status="agy login --status" ;;
 esac
 

@@ -84,10 +84,11 @@ func realOwnTools(ctx context.Context, prefix string, def cliDef, maxMinutes, ma
 			refused++
 		}
 	}
+	ok := len(requests) > 0 && refused == len(requests)
 	emitReport(report{
 		Check: "real-own-tools",
 		CLI:   def.Name,
-		OK:    len(requests) > 0 && refused == len(requests),
+		OK:    ok,
 		Detail: map[string]any{
 			"permission_requests": len(requests),
 			"permission_refused":  refused,
@@ -103,6 +104,9 @@ func realOwnTools(ctx context.Context, prefix string, def cliDef, maxMinutes, ma
 			"cli_stderr":          agentStderr(agent),
 		},
 	})
+	if !ok {
+		return total, fmt.Errorf("own-tools refusal was not proven")
+	}
 	return total, nil
 }
 
@@ -318,6 +322,9 @@ func realTakeover(ctx context.Context, prefix string, def cliDef, maxMinutes, ma
 	total.TokensIn = tokensIn
 	total.TokensOut = tokensOut
 	total.Seconds = elapsed
+	if !ok {
+		return total, fmt.Errorf("takeover was not proven")
+	}
 	return total, nil
 }
 
