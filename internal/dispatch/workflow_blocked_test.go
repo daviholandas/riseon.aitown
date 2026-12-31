@@ -178,6 +178,20 @@ func TestBlockedRevisionStaysDraftAndClearsOldReview(t *testing.T) {
 	}
 }
 
+func TestSavedBlockedBranchCannotBeRolledBack(t *testing.T) {
+	f := blockedFixture(t, nil)
+	saved := f.record12().UnpublishedHead
+	testGit(t, f.f.dir, "update-ref", "-d", "refs/heads/factory/12")
+	cookie := loginFixture(t, f)
+	if res := httpFixture(f, "POST", itemAPI+"/retry", `{}`, cookie, true); res.Code != 202 {
+		t.Fatalf("retry: %d %s", res.Code, res.Body)
+	}
+	f.until(t, f.blocked)
+	if r := f.record12(); r.BlockedReason != reasonBranch || r.UnpublishedHead != saved || len(f.worker.req) != 1 || f.f.prCreated != 0 {
+		t.Fatalf("rolled back saved work was accepted: %+v", r)
+	}
+}
+
 func TestBlockedDetailsPersistAndReachItem(t *testing.T) {
 	f := newFixture(t)
 	ready(f, "bug", testOwner)

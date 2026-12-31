@@ -447,6 +447,9 @@ func (s *Service) advance(ctx context.Context, c *card) error {
 		if p == nil || (r.Head != p.Head.SHA && !(c.item.Stage == "in-progress" && r.UnpublishedHead != "" && r.UnpublishedHead == p.Head.SHA)) || (r.Pull != 0 && r.Pull != p.Number) {
 			return s.block(ctx, *c, r, reasonBranch)
 		}
+		if r.UnpublishedHead != "" && (c.item.Stage != "in-progress" || p.Head.SHA != r.UnpublishedHead) {
+			return s.block(ctx, *c, r, reasonBranch)
+		}
 		if p.MergedAt != nil && p.Head.SHA != r.Head {
 			return s.block(ctx, *c, r, reasonBranch)
 		}
@@ -830,7 +833,11 @@ func (s *Service) resume(ctx context.Context, c card, r *record) error {
 			if err != nil {
 				return err
 			}
-			if remote != r.Head && (r.UnpublishedHead == "" || remote != r.UnpublishedHead) {
+			lease := r.Head
+			if r.UnpublishedHead != "" {
+				lease = r.UnpublishedHead
+			}
+			if remote != lease {
 				return s.finish(ctx, c, r, "failed", reasonBranch)
 			}
 			err = adoptCheckout(ctx, oldCK, ck, x.Parent)

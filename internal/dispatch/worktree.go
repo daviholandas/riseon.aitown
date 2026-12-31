@@ -161,7 +161,11 @@ func (c checkout) prepare(ctx context.Context, token, base, branch, expected, un
 	if err != nil {
 		return "", err
 	}
-	if remote != expected && (unpublished == "" || remote != unpublished) {
+	lease := expected
+	if unpublished != "" {
+		lease = unpublished
+	}
+	if remote != lease {
 		return "", errBranchChanged
 	}
 	ref := "refs/heads/" + base
@@ -509,7 +513,11 @@ func (c checkout) push(ctx context.Context, token, branch, old, commit, unpublis
 	if remote == commit {
 		return nil
 	}
-	if remote != old && (unpublished == "" || remote != unpublished) {
+	lease := old
+	if unpublished != "" {
+		lease = unpublished
+	}
+	if remote != lease {
 		return errBranchChanged
 	}
 	ref := "refs/heads/" + branch
