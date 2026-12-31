@@ -65,6 +65,33 @@ func drainedQueue(s *Service) []queuedMessage {
 	return out
 }
 
+func TestNotifyBlockedEngineerDetailsAreEscaped(t *testing.T) {
+	f, _, _ := newNotifyFixture(t, nil)
+	ready(f, "bug", testOwner)
+	f.worker.hold = true
+	f.until(t, func() bool { return len(f.worker.req) == 1 })
+	clearQueue(f.s)
+	id := f.worker.req[0].ID
+	out := f.worker.results[id]
+	out.State = "succeeded"
+	out.Summary = `{"role":"engineer","summary":"Waiting","tests_run":[{"command":"test","passed":true,"details":"ok"}],"risks":["CI pending"],"blocked":true,"blocked_reason":"Ask <owner> @name"}`
+	f.worker.results[id] = out
+	f.until(t, f.blocked)
+	tick(f, 1)
+	q := drainedQueue(f.s)
+	var text string
+	for _, n := range q {
+		if strings.Contains(n.Text, "Ask") {
+			text = n.Text
+		}
+	}
+	for _, want := range []string{"Ask &lt;owner&gt;", "@\u200bname", "CI pending", "Teste: test", "Abra o painel"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("notification missing %q: %q", want, text)
+		}
+	}
+}
+
 func clearQueue(s *Service) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
