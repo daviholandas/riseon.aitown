@@ -59,6 +59,16 @@ func flagValue(args []string, name, def string) string {
 	return def
 }
 
+// hasFlag tells whether a flag is in the arguments, with or without a value.
+func hasFlag(args []string, name string) bool {
+	for _, a := range args {
+		if a == name {
+			return true
+		}
+	}
+	return false
+}
+
 func positional(args []string) []string {
 	var out []string
 	for i := 0; i < len(args); i++ {

@@ -55,12 +55,9 @@ func newRealHarnessWith(ctx context.Context, prefix, cli string, fakeProvider bo
 	}
 
 	// The egress proxy of the factory, with the allowlist of this CLI.
-	allowlist, err := filepath.Abs(filepath.Join("..", "allowlist", cli+".yaml"))
+	allowlist, err := findAllowlist(cli)
 	if err != nil {
 		return nil, err
-	}
-	if _, err := os.Stat(allowlist); err != nil {
-		return nil, fmt.Errorf("allowlist of %s: %w", cli, err)
 	}
 	proxy := prefix + "-egress"
 	if _, errOut, err := h.d.run(ctx, nil, "run", "-d", "--name", proxy,
@@ -106,12 +103,9 @@ func (h *realHarness) startRealCLI(ctx context.Context, def cliDef) (*container,
 	name := fmt.Sprintf("%s-%s-real", h.prefix, def.Name)
 	volume := realVolume(def.Name)
 	proxy := "http://" + h.proxyIP + ":3128"
-	noProxy := ""
-	if h.fakeProvider {
-		// The fake provider is inside the internal network: it is reached
-		// without the proxy.
-		noProxy = h.modelHost
-	}
+	// The sidecar is inside the internal network: it is reached without the
+	// proxy. The provider of the vendor always goes through the proxy.
+	noProxy := h.srvName
 	args := []string{"run", "-d", "--name", name, "--network", h.cliNet,
 		"-v", volume + ":/home/agent",
 		"-e", "HTTPS_PROXY=" + proxy,
@@ -125,8 +119,7 @@ func (h *realHarness) startRealCLI(ctx context.Context, def cliDef) (*container,
 		// The self-test: the CLI talks to the fake provider of the proof, which
 		// sits on the internal network and needs no proxy. A real run sets no
 		// gateway variable at all.
-		args = append(args, "-e", "ANTHROPIC_BASE_URL="+h.modelURL,
-			"-e", "NO_PROXY="+h.modelHost)
+		args = append(args, "-e", "ANTHROPIC_BASE_URL="+h.modelURL)
 		for _, e := range realProviders[def.Name].FakeAuth {
 			args = append(args, "-e", e)
 		}
@@ -161,6 +154,9 @@ func (h *realHarness) runRealWith(ctx context.Context, def cliDef, prompt string
 	}
 	defer h.stopContainer(ctx, c)
 
+	// The calls of this check start after the calls of the previous ones.
+	base := h.modelCalls()
+
 	agent := def.New(c, h.harness, modeSafe)
 	start := time.Now()
 	if err := agent.Start(ctx, prompt); err != nil {
@@ -169,8 +165,6 @@ func (h *realHarness) runRealWith(ctx context.Context, def cliDef, prompt string
 
 	// The limit of the run is watched while it works: the turn is stopped
 	// when the run has used too many calls to the provider or too much time.
-	// The calls of this check start after the calls of the previous ones.
-	base := b.calls
 	stopped := make(chan struct{})
 	go func() {
 		ticker := time.NewTicker(time.Second)
@@ -180,7 +174,7 @@ func (h *realHarness) runRealWith(ctx context.Context, def cliDef, prompt string
 			case <-stopped:
 				return
 			case <-ticker.C:
-				if err := b.spend(base + h.callsOf(agent)); err != nil {
+				if err := b.spend(h.callsOf(agent)); err != nil {
 					_ = agent.Cancel(ctx)
 					h.tools.cancelAll("the factory reached the limit of the run")
 					return
@@ -207,7 +201,7 @@ func (h *realHarness) runRealWith(ctx context.Context, def cliDef, prompt string
 	close(stopped)
 	res := agent.Result()
 	// The calls the CLI made after the last tick still count.
-	_ = b.spend(base + h.callsOf(agent))
+	_ = b.spend(h.callsOf(agent))
 	run := &realRun{
 		Result:    res,
 		ToolCalls: len(h.tools.snapshot()),
@@ -215,18 +209,22 @@ func (h *realHarness) runRealWith(ctx context.Context, def cliDef, prompt string
 	}
 	if st, err := h.state(ctx); err == nil {
 		run.ProviderRequests = st.Requests
-		run.FakeNotes = st.Notes
-		run.FakeSteps = st.Steps
 		for _, r := range st.Reqs {
 			run.RequestTools = append(run.RequestTools,
-				fmt.Sprintf("%d %s tools=%v messages=%d body=%s", r.Index, r.Path, toolNames(r.Body), messageCount(r.Body), truncate(r.Body, 1500)))
+				fmt.Sprintf("%d %s tools=%v messages=%d", r.Index, r.Path, toolNames(r.Body), messageCount(r.Body)))
 		}
 	}
 	running := h.sb.sandboxCommandsRunning()
 	run.CommandsRunning = len(running)
 	run.Commands = running
 	if u, ok := agent.(usageReporter); ok {
-		run.Calls, run.TokensIn, run.TokensOut = u.Usage()
+		_, run.TokensIn, run.TokensOut = u.Usage()
+	}
+	// The calls of the model: the provider counts them in the self-test, and
+	// the CLI reports them in a real run.
+	run.Calls = h.callsOf(agent) - base
+	if c, ok := agent.(costReporter); ok {
+		run.CostUSD, run.ContextUsed = c.Cost()
 	}
 	if mem, err := h.memUsage(ctx, c.name); err == nil {
 		run.MemoryMiB = mem
@@ -292,24 +290,47 @@ func messageCount(body string) int {
 	return len(req.Messages)
 }
 
-// callsOf is the number of calls the CLI made to its provider.
-//
-// The CLI reports the calls of its own turn. The fake provider of the proof
-// counts the requests it served, and the egress proxy counts the tunnels it
-// allowed.
-func (h *realHarness) callsOf(agent Agent) int {
-	if u, ok := agent.(usageReporter); ok {
-		if calls, _, _ := u.Usage(); calls > 0 {
-			return calls
+// findAllowlist finds the allowlist of a CLI. The driver runs from any
+// directory, so the file is looked for in the directory of the proof and in
+// the parents of the working directory.
+func findAllowlist(cli string) (string, error) {
+	name := cli + ".yaml"
+	var dirs []string
+	if v := os.Getenv("AGENT_CLI_ALLOWLIST_DIR"); v != "" {
+		dirs = append(dirs, v)
+	}
+	wd, err := os.Getwd()
+	if err == nil {
+		for d := wd; ; d = filepath.Dir(d) {
+			dirs = append(dirs, filepath.Join(d, "allowlist"))
+			if filepath.Dir(d) == d {
+				break
+			}
 		}
 	}
+	for _, d := range dirs {
+		p := filepath.Join(d, name)
+		if _, err := os.Stat(p); err == nil {
+			return p, nil
+		}
+	}
+	return "", fmt.Errorf("allowlist of %s not found (looked in %s)", cli, strings.Join(dirs, ", "))
+}
+
+// modelCalls is the number of calls the model served since the start of the
+// driver.
+//
+// In the self-test the provider is ours and it counts its own turns. In a
+// real run the egress proxy counts the tunnels it allowed.
+func (h *realHarness) modelCalls() int {
 	if h.fakeProvider {
 		st, err := h.state(context.Background())
 		if err == nil {
-			return st.Requests
+			return st.ModelTurns
 		}
+		return 0
 	}
-	out, _, _ := h.d.run(context.Background(), nil, "logs", "--tail", "500", h.prefix+"-egress")
+	out, _, _ := h.d.run(context.Background(), nil, "logs", "--tail", "2000", h.prefix+"-egress")
 	n := 0
 	for _, line := range strings.Split(out, "\n") {
 		if strings.Contains(line, `"action":"allow"`) {
@@ -317,4 +338,14 @@ func (h *realHarness) callsOf(agent Agent) int {
 		}
 	}
 	return n
+}
+
+// callsOf is the number of calls the CLI made to its provider.
+//
+// The CLI reports the calls of its own turn. The fake provider of the proof
+// counts the requests it served, and the egress proxy counts the tunnels it
+// allowed.
+// callsOf is the number of calls the model served so far.
+func (h *realHarness) callsOf(agent Agent) int {
+	return h.modelCalls()
 }

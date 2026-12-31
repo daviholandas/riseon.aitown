@@ -19,27 +19,29 @@ type acpAgent struct {
 	name string
 	cmd  []string
 
-	mu         sync.Mutex
-	p          *proc
-	r          *rpc
-	session    string
-	res        Result
-	text       strings.Builder
-	done       chan struct{}
-	doneOnce   sync.Once
-	once       sync.Once
-	lastMsg    string
-	lastPrompt string
-	steering   bool
-	own        bool
-	allowOwn   bool
-	httpMCPOn  bool
-	usageIn    int
-	usageOut   int
-	calls      int
-	permLog    []string
-	toolLog    []string
-	startErr   error
+	mu          sync.Mutex
+	p           *proc
+	r           *rpc
+	session     string
+	res         Result
+	text        strings.Builder
+	done        chan struct{}
+	doneOnce    sync.Once
+	once        sync.Once
+	lastMsg     string
+	lastPrompt  string
+	steering    bool
+	own         bool
+	allowOwn    bool
+	httpMCPOn   bool
+	usageIn     int
+	usageOut    int
+	contextUsed int
+	costUSD     float64
+	calls       int
+	permLog     []string
+	toolLog     []string
+	startErr    error
 }
 
 func newACPAgent(c *container, h *harness, name string, cmd []string) *acpAgent {
@@ -299,6 +301,12 @@ func (a *acpAgent) handle(raw string) {
 					InputTokens  int `json:"inputTokens"`
 					OutputTokens int `json:"outputTokens"`
 				} `json:"usage"`
+				Size int `json:"size"`
+				Used int `json:"used"`
+				Cost struct {
+					Amount   float64 `json:"amount"`
+					Currency string  `json:"currency"`
+				} `json:"cost"`
 			} `json:"update"`
 		} `json:"params"`
 	}
@@ -318,6 +326,8 @@ func (a *acpAgent) handle(raw string) {
 			a.mu.Unlock()
 			a.em.emit(EvMessage, u.Content.Text, "", raw)
 		}
+	case "current_mode_update":
+		a.em.emit(EvStatus, "mode", "", raw)
 	case "agent_thought_chunk":
 	case "tool_call":
 		name := u.Name
@@ -336,6 +346,9 @@ func (a *acpAgent) handle(raw string) {
 		a.mu.Lock()
 		a.usageIn = u.Usage.InputTokens
 		a.usageOut = u.Usage.OutputTokens
+		a.contextUsed = u.Used
+		a.costUSD = u.Cost.Amount
+		a.calls++
 		a.mu.Unlock()
 		a.em.emit(EvStatus, "usage", "", raw)
 	default:
@@ -440,6 +453,13 @@ func (a *acpAgent) Usage() (int, int, int) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.calls, a.usageIn, a.usageOut
+}
+
+// Cost is what the CLI reported about the price and the context of the run.
+func (a *acpAgent) Cost() (float64, int) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.costUSD, a.contextUsed
 }
 
 // LastMessage is what the factory sent while the turn was running.

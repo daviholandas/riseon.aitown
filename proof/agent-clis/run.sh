@@ -35,9 +35,11 @@ trap cleanup EXIT
 
 real=0
 checks=()
+extra=()
 for arg in "$@"; do
   case "$arg" in
     --real) real=1 ;;
+    -*) extra+=("$arg") ;;
     *) checks+=("$arg") ;;
   esac
 done
@@ -49,12 +51,14 @@ if [ "$real" -eq 1 ]; then
     (cd "$here/../.." && docker build -q -f nodes/bright/images/sandbox-egress-proxy/Dockerfile \
       -t agentcli-proof-egress-proxy .)
   fi
+  (cd "$here/driver" && go build -trimpath -o "$here/build/driver" .)
   if [ ${#checks[@]} -eq 0 ]; then
-    checks=(real)
+    checks=(claude codex omp)
   fi
-  for check in "${checks[@]}"; do
-    echo "== real check: $check"
-    "$here/build/driver" "$check" -prefix "$prefix" | tee "$results/real-$check.json"
+  for cli in "${checks[@]}"; do
+    echo "== real check: $cli"
+    "$here/build/driver" real "$cli" -prefix "$prefix" "${extra[@]+"${extra[@]}"}" |
+      tee "$results/real-$cli.json"
   done
   echo "== results in $results"
   exit 0

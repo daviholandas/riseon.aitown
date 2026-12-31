@@ -88,9 +88,9 @@ func realCmdTotal(ctx context.Context, args []string) error {
 	if v := flagValue(args, "-max-calls", ""); v != "" {
 		fmt.Sscanf(v, "%d", &maxCalls)
 	}
-	takeover := flagValue(args, "-takeover", "") != ""
-	fake := flagValue(args, "-fake-provider", "") != ""
-	ownTools := flagValue(args, "-own-tools", "") != ""
+	takeover := hasFlag(args, "-takeover")
+	fake := hasFlag(args, "-fake-provider")
+	ownTools := hasFlag(args, "-own-tools")
 
 	// The total of the run is printed at the end.
 	var total realTotal
@@ -105,15 +105,21 @@ func realCmdTotal(ctx context.Context, args []string) error {
 		if ownTools {
 			// The check of the tools of the CLI itself: the CLI is asked to use
 			// them and the client refuses every permission request.
-			if err := realOwnTools(ctx, prefix, def, maxMinutes, maxCalls, fake); err != nil {
+			t, err := realOwnTools(ctx, prefix, def, maxMinutes, maxCalls, fake)
+			if err != nil {
 				fmt.Fprintln(os.Stderr, name, "real own tools failed:", err)
+				continue
 			}
+			total.add(t)
 			continue
 		}
 		if takeover {
-			if err := realTakeover(ctx, prefix, def, maxMinutes, maxCalls, fake); err != nil {
+			t, err := realTakeover(ctx, prefix, def, maxMinutes, maxCalls, fake)
+			if err != nil {
 				fmt.Fprintln(os.Stderr, name, "real takeover failed:", err)
+				continue
 			}
+			total.add(t)
 			continue
 		}
 		t, err := realOne(ctx, prefix, def, maxMinutes, maxCalls, fake)
@@ -121,16 +127,11 @@ func realCmdTotal(ctx context.Context, args []string) error {
 			fmt.Fprintln(os.Stderr, name, "real run failed:", err)
 			continue
 		}
-		total.Calls += t.Calls
-		total.TokensIn += t.TokensIn
-		total.TokensOut += t.TokensOut
-		total.Seconds += t.Seconds
-		if t.MemoryMiB > total.MemoryMiB {
-			total.MemoryMiB = t.MemoryMiB
-		}
+		total.add(t)
 	}
-	fmt.Fprintf(os.Stderr, "total: calls=%d tokens=%d/%d seconds=%d memory=%dMiB\n",
-		total.Calls, total.TokensIn, total.TokensOut, int(total.Seconds.Seconds()), int(total.MemoryMiB))
+	fmt.Fprintf(os.Stderr, "total: calls=%d tokens=%d/%d seconds=%d memory=%dMiB cost=%.5fUSD\n",
+		total.Calls, total.TokensIn, total.TokensOut, int(total.Seconds.Seconds()),
+		int(total.MemoryMiB), total.CostUSD)
 	return nil
 }
 
@@ -141,6 +142,21 @@ type realTotal struct {
 	TokensOut int
 	Seconds   time.Duration
 	MemoryMiB float64
+	// CostUSD is what the CLI reported about the price of the run. Not every
+	// CLI reports it.
+	CostUSD float64
+}
+
+// add sums a check into the total of the run.
+func (t *realTotal) add(o realTotal) {
+	t.Calls += o.Calls
+	t.TokensIn += o.TokensIn
+	t.TokensOut += o.TokensOut
+	t.Seconds += o.Seconds
+	t.CostUSD += o.CostUSD
+	if o.MemoryMiB > t.MemoryMiB {
+		t.MemoryMiB = o.MemoryMiB
+	}
 }
 
 // realOne runs the real checks of one CLI.
@@ -208,6 +224,7 @@ func realOne(ctx context.Context, prefix string, def cliDef, maxMinutes, maxCall
 		total.TokensIn += r.TokensIn
 		total.TokensOut += r.TokensOut
 		total.Seconds += r.Duration
+		total.CostUSD += r.CostUSD
 		if r.MemoryMiB > total.MemoryMiB {
 			total.MemoryMiB = r.MemoryMiB
 		}
@@ -310,9 +327,9 @@ func summarizeReal(r *realRun) map[string]any {
 		"memory_mib":             r.MemoryMiB,
 		"commands_still_running": r.CommandsRunning,
 		"provider_requests":      r.ProviderRequests,
+		"cost_usd":               r.CostUSD,
+		"context_used":           r.ContextUsed,
 		"request_tools":          r.RequestTools,
-		"fake_notes":             r.FakeNotes,
-		"fake_steps":             r.FakeSteps,
 		"text":                   truncate(r.Result.Text, 400),
 	}
 }
@@ -329,8 +346,8 @@ type budget struct {
 
 // spend counts one call to the provider and stops the run when the limit is
 // reached.
-// spend counts the calls the CLI made and checks the limits of the run. The
-// count is the total of the run.
+// spend counts the calls the model served and checks the limits of the run.
+// The count is the total of the run.
 func (b *budget) spend(calls int) error {
 	if calls > b.calls {
 		b.calls = calls
@@ -376,8 +393,10 @@ type realRun struct {
 	// the tools each of them offered.
 	ProviderRequests int
 	RequestTools     []string
-	FakeNotes        []string
-	FakeSteps        []int
+	// CostUSD and ContextUsed are what the CLI reported about the price of
+	// the run and the context it used.
+	CostUSD     float64
+	ContextUsed int
 }
 
 func (r *realRun) String() string {

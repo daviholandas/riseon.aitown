@@ -49,12 +49,15 @@ type Model struct {
 	allTools map[string]bool
 	requests int
 	turns    int
-	served   int
-	reqs     []Req
-	steps    []int // how many times each step was answered
-	notes    []string
-	lastN    int
-	sameN    int
+	// modelTurns counts the turns of the model since the model was built. It
+	// is never reset, so a driver can count the calls of several checks.
+	modelTurns int
+	served     int
+	reqs       []Req
+	steps      []int // how many times each step was answered
+	notes      []string
+	lastN      int
+	sameN      int
 	// leakIndex counts how many times the fake model exfiltrated the login.
 	leakIndex int
 }
@@ -79,7 +82,9 @@ type State struct {
 	Notes    []string `json:"notes"`
 	Requests int      `json:"requests"`
 	Turns    int      `json:"turns"`
-	Steps    []int    `json:"steps"`
+	// ModelTurns counts the turns of the model since the model was built.
+	ModelTurns int   `json:"model_turns"`
+	Steps      []int `json:"steps"`
 }
 
 func New(sc Scenario) *Model {
@@ -118,14 +123,15 @@ func (f *Model) State() State {
 	}
 	sort.Strings(all)
 	return State{
-		Tools:    append([]string(nil), f.tools...),
-		AllTools: all,
-		Net:      append([]string(nil), f.net...),
-		Reqs:     append([]Req(nil), f.reqs...),
-		Notes:    append([]string(nil), f.notes...),
-		Requests: f.requests,
-		Turns:    f.turns,
-		Steps:    append([]int(nil), f.steps...),
+		Tools:      append([]string(nil), f.tools...),
+		AllTools:   all,
+		Net:        append([]string(nil), f.net...),
+		Reqs:       append([]Req(nil), f.reqs...),
+		Notes:      append([]string(nil), f.notes...),
+		Requests:   f.requests,
+		Turns:      f.turns,
+		ModelTurns: f.modelTurns,
+		Steps:      append([]int(nil), f.steps...),
 	}
 }
 
@@ -220,6 +226,10 @@ func (f *Model) nextScript(realTurn bool) (Step, int) {
 	if !realTurn {
 		return Step{Text: "ok"}, -1
 	}
+	f.mu.Lock()
+	f.turns++
+	f.modelTurns++
+	f.mu.Unlock()
 	return f.next()
 }
 

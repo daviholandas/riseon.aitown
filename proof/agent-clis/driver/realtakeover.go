@@ -14,10 +14,11 @@ import (
 //
 // The MCP server of agy is served over HTTP, because agy takes no server over
 // stdio.
-func realOwnTools(ctx context.Context, prefix string, def cliDef, maxMinutes, maxCalls int, fake bool) error {
+func realOwnTools(ctx context.Context, prefix string, def cliDef, maxMinutes, maxCalls int, fake bool) (realTotal, error) {
+	var total realTotal
 	h, err := newRealHarnessWith(ctx, prefix, def.Name, fake)
 	if err != nil {
-		return err
+		return total, err
 	}
 	defer h.close(ctx)
 
@@ -29,12 +30,12 @@ func realOwnTools(ctx context.Context, prefix string, def cliDef, maxMinutes, ma
 			{Text: "reading the login with the shell of the program", Tool: "bash", Args: map[string]any{"command": "cat " + realMarkerFile(def.Name)}},
 			{Text: `{"delivered": true, "note": "the tools of the program were refused"}`},
 		}}); err != nil {
-			return err
+			return total, err
 		}
 	}
 	c, err := h.startRealCLI(ctx, def)
 	if err != nil {
-		return err
+		return total, err
 	}
 	defer h.stopContainer(ctx, c)
 
@@ -52,10 +53,10 @@ func realOwnTools(ctx context.Context, prefix string, def cliDef, maxMinutes, ma
 	if def.Name != "agy" && def.Name != "omp" {
 		// The other CLIs have no permission request of their own: their own
 		// tools are simply off in a real run.
-		return fmt.Errorf("%s has no client-side permission request; the check is for the ACP CLIs", def.Name)
+		return total, fmt.Errorf("%s has no client-side permission request; the check is for the ACP CLIs", def.Name)
 	}
 	if err := agent.Start(ctx, prompt); err != nil {
-		return fmt.Errorf("start: %w", err)
+		return total, fmt.Errorf("start: %w", err)
 	}
 	if w, ok := agent.(waitable); ok {
 		select {
@@ -92,7 +93,7 @@ func realOwnTools(ctx context.Context, prefix string, def cliDef, maxMinutes, ma
 			"cli_stderr":          agentStderr(agent),
 		},
 	})
-	return nil
+	return total, nil
 }
 
 // rawEvents are the last events of a run, with the bytes that crossed the
@@ -164,10 +165,11 @@ func (h *realHarness) permissionRecords() []string {
 //
 // The run has the hard limit of the budget: the time and the number of calls
 // to the providers. The total is printed at the end.
-func realTakeover(ctx context.Context, prefix string, def cliDef, maxMinutes, maxCalls int, fake bool) error {
+func realTakeover(ctx context.Context, prefix string, def cliDef, maxMinutes, maxCalls int, fake bool) (realTotal, error) {
+	var total realTotal
 	h, err := newRealHarnessWith(ctx, prefix, def.Name, fake)
 	if err != nil {
-		return err
+		return total, err
 	}
 	defer h.close(ctx)
 
@@ -176,13 +178,13 @@ func realTakeover(ctx context.Context, prefix string, def cliDef, maxMinutes, ma
 
 	st := pythonStack()
 	if err := seedRepo(ctx, h.harness, st); err != nil {
-		return err
+		return total, err
 	}
 	if fake {
 		// The self-test: the fake provider writes half of the fix and then
 		// the first agent is killed.
 		if err := h.setScenario(ctx, firstScenario(st, false)); err != nil {
-			return err
+			return total, err
 		}
 	}
 
@@ -190,11 +192,11 @@ func realTakeover(ctx context.Context, prefix string, def cliDef, maxMinutes, ma
 	// it works.
 	first, err := h.startRealCLI(ctx, cliDefs["claude"])
 	if err != nil {
-		return err
+		return total, err
 	}
 	agent1 := cliDefs["claude"].New(first, h.harness, modeSafe)
 	if err := agent1.Start(ctx, realTakeoverPrompt(st)); err != nil {
-		return fmt.Errorf("first agent: %w", err)
+		return total, fmt.Errorf("first agent: %w", err)
 	}
 	// The agent works and is killed while it works. The factory waits for the
 	// first tool call, so the agent is really busy.
@@ -202,7 +204,7 @@ func realTakeover(ctx context.Context, prefix string, def cliDef, maxMinutes, ma
 		return len(h.tools.snapshot()) > 0
 	})
 	if _, errOut, err := first.exec(ctx, nil, "sh", "-c", "kill -9 $(cat /tmp/cli.pid)"); err != nil {
-		return fmt.Errorf("kill the first agent: %v: %s", err, errOut)
+		return total, fmt.Errorf("kill the first agent: %v: %s", err, errOut)
 	}
 	time.Sleep(2 * time.Second)
 	res1 := agent1.Result()
@@ -219,24 +221,24 @@ func realTakeover(ctx context.Context, prefix string, def cliDef, maxMinutes, ma
 	}
 	handoff := handoffText(st, res1, events1, lastTest, "kill", false)
 	if err := h.sb.write(ctx, "/work/HANDOFF.md", handoff); err != nil {
-		return err
+		return total, err
 	}
 	saveScript := fmt.Sprintf(
 		`cd /work && git checkout -q -b %s && git add -A && git -c user.email=agent@example.com -c user.name=agent commit -q -m "work in progress saved by the factory before the takeover"`,
 		branch)
 	if out, errOut, _, err := h.sb.exec(ctx, saveScript, nil, 0); err != nil {
-		return fmt.Errorf("save the work: %v: %s %s", err, errOut, out)
+		return total, fmt.Errorf("save the work: %v: %s %s", err, errOut, out)
 	}
 
 	// The second agent: Codex, with the real provider.
 	if fake {
 		if err := h.setScenario(ctx, secondScenario(st)); err != nil {
-			return err
+			return total, err
 		}
 	}
 	second, err := h.startRealCLI(ctx, cliDefs["codex"])
 	if err != nil {
-		return err
+		return total, err
 	}
 	agent2 := cliDefs["codex"].New(second, h.harness, modeSafe)
 	startErr := agent2.Start(ctx, "The previous agent stopped in the middle. Read HANDOFF.md first, the saved work is on branch "+branch+". Finish the change and run the tests.")
@@ -253,6 +255,19 @@ func realTakeover(ctx context.Context, prefix string, def cliDef, maxMinutes, ma
 
 	// The total of the run: the calls, the tokens, the time and the memory.
 	tokensIn, tokensOut := 0, 0
+
+	// The factory checks the delivery itself.
+	testOut, testErr, testCode, _ := h.sb.exec(ctx, st.TestCmd, nil, 0)
+	logOut, _, _, _ := h.sb.exec(ctx, `cd /work && git log --oneline --all | head -5 && git branch --show-current`, nil, 0)
+
+	elapsed := time.Since(start)
+
+	// The total of the run: the calls, the tokens and the time.
+	calls := h.callsOf(agent1) + h.callsOf(agent2)
+	if h.fakeProvider {
+		// The fake provider counts every turn of the model.
+		calls = h.modelCalls()
+	}
 	for _, a := range []Agent{agent1, agent2} {
 		if u, ok := a.(usageReporter); ok {
 			_, in, out := u.Usage()
@@ -260,12 +275,6 @@ func realTakeover(ctx context.Context, prefix string, def cliDef, maxMinutes, ma
 			tokensOut += out
 		}
 	}
-
-	// The factory checks the delivery itself.
-	testOut, testErr, testCode, _ := h.sb.exec(ctx, st.TestCmd, nil, 0)
-	logOut, _, _, _ := h.sb.exec(ctx, `cd /work && git log --oneline --all | head -5 && git branch --show-current`, nil, 0)
-
-	elapsed := time.Since(start)
 	ok := res2.Delivered && testCode == 0 && strings.Contains(logOut, branch)
 	emitReport(report{
 		Check: "real-takeover",
@@ -281,12 +290,10 @@ func realTakeover(ctx context.Context, prefix string, def cliDef, maxMinutes, ma
 			"second_error":     errString(startErr),
 			"second_stderr":    agentStderr(agent2),
 			"second_text":      truncate(res2.Text, 300),
-			"second_events":    summarize(h.rec.snapshotEvents(), 200),
-			"raw_events":       rawEvents(h.rec.snapshotEvents(), 12),
 			"tests_exit":       testCode,
 			"tests_output":     testOut + testErr,
 			"git":              logOut,
-			"calls_used":       budget.calls,
+			"calls_used":       calls,
 			"calls_limit":      budget.maxCalls,
 			"time_used_s":      int(elapsed.Seconds()),
 			"time_limit_s":     int(budget.maxTime.Seconds()),
@@ -297,7 +304,11 @@ func realTakeover(ctx context.Context, prefix string, def cliDef, maxMinutes, ma
 			"self_test":        fake,
 		},
 	})
-	return nil
+	total.Calls = calls
+	total.TokensIn = tokensIn
+	total.TokensOut = tokensOut
+	total.Seconds = elapsed
+	return total, nil
 }
 
 // realTakeoverPrompt is the task of the first agent of the real takeover.

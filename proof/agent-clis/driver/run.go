@@ -37,6 +37,8 @@ type receiptReporter interface{ InterruptReceipt() string }
 
 type usageReporter interface{ Usage() (int, int, int) }
 
+type costReporter interface{ Cost() (float64, int) }
+
 // run starts a CLI, sends the prompt and waits for the turn to end.
 func (h *harness) run(ctx context.Context, def cliDef, prompt string, timeout time.Duration) (*agentRun, error) {
 	return h.runWith(ctx, def, prompt, timeout, modeSafe)
