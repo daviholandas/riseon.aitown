@@ -219,11 +219,61 @@ func (g *GitHub) getCommitTreeSHA(ctx context.Context, repo, token, commitSHA st
 // starting from baseSHA. It requires the workflows-scoped token BEFORE writing anything so
 // a missing workflows permission never produces a partial pull request.
 func (g *GitHub) createAdoptionCommit(ctx context.Context, repo, baseSHA, branchName string, files map[string]string, message string) (commitSHA, treeSHA string, err error) {
+	token, commitSHA, treeSHA, err := g.buildAdoptionCommit(ctx, repo, baseSHA, files, message)
+	if err != nil {
+		return "", "", err
+	}
+	err = g.gitDataRequest(ctx, repo, token, "POST", "/git/refs", map[string]string{
+		"ref": "refs/heads/" + branchName,
+		"sha": commitSHA,
+	}, nil)
+	if err != nil {
+		return "", "", err
+	}
+	return commitSHA, treeSHA, nil
+}
+
+// updateAdoptionCommit builds a new commit from baseSHA and updates branchName only if the
+// remote branch still points to expectedSHA (never overwriting external changes).
+func (g *GitHub) updateAdoptionCommit(ctx context.Context, repo, baseSHA, branchName, expectedSHA string, files map[string]string, message string) (commitSHA, treeSHA string, err error) {
+	if !shaPattern.MatchString(expectedSHA) {
+		return "", "", errPrepareBranchExists
+	}
+	curSHA, exists, err := g.getBranchRefSHA(ctx, repo, branchName)
+	if err != nil {
+		return "", "", err
+	}
+	if !exists || curSHA != expectedSHA {
+		return "", "", errPrepareBranchExists
+	}
+	token, commitSHA, treeSHA, err := g.buildAdoptionCommit(ctx, repo, baseSHA, files, message)
+	if err != nil {
+		return "", "", err
+	}
+	// Re-check immediately before PATCH since GitHub REST refs PATCH has no compare-and-swap parameter.
+	curSHA, exists, err = g.getBranchRefSHA(ctx, repo, branchName)
+	if err != nil {
+		return "", "", err
+	}
+	if !exists || curSHA != expectedSHA {
+		return "", "", errPrepareBranchExists
+	}
+	err = g.gitDataRequest(ctx, repo, token, "PATCH", "/git/refs/heads/"+encodeContentsPath(branchName), map[string]any{
+		"sha":   commitSHA,
+		"force": true,
+	}, nil)
+	if err != nil {
+		return "", "", err
+	}
+	return commitSHA, treeSHA, nil
+}
+
+func (g *GitHub) buildAdoptionCommit(ctx context.Context, repo, baseSHA string, files map[string]string, message string) (token, commitSHA, treeSHA string, err error) {
 	if !shaPattern.MatchString(baseSHA) {
-		return "", "", errors.New("invalid base SHA")
+		return "", "", "", errors.New("invalid base SHA")
 	}
 	if len(files) == 0 {
-		return "", "", errors.New("no adoption files to commit")
+		return "", "", "", errors.New("no adoption files to commit")
 	}
 	// Request workflows write token FIRST so missing permission fails before creating any object.
 	needsWorkflows := false
@@ -233,19 +283,18 @@ func (g *GitHub) createAdoptionCommit(ctx context.Context, repo, baseSHA, branch
 			break
 		}
 	}
-	var token string
 	if needsWorkflows {
 		token, err = g.workflowsToken(ctx, repo)
 	} else {
 		token, err = g.token(ctx, repo)
 	}
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
 
 	baseTreeSHA, err := g.getCommitTreeSHA(ctx, repo, token, baseSHA)
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
 
 	paths := make([]string, 0, len(files))
@@ -270,10 +319,10 @@ func (g *GitHub) createAdoptionCommit(ctx context.Context, repo, baseSHA, branch
 			"encoding": "utf-8",
 		}, &blob)
 		if err != nil {
-			return "", "", err
+			return "", "", "", err
 		}
 		if !shaPattern.MatchString(blob.SHA) {
-			return "", "", errors.New("invalid blob SHA from GitHub")
+			return "", "", "", errors.New("invalid blob SHA from GitHub")
 		}
 		entries = append(entries, treeEntry{
 			Path: p,
@@ -291,10 +340,10 @@ func (g *GitHub) createAdoptionCommit(ctx context.Context, repo, baseSHA, branch
 		"tree":      entries,
 	}, &tree)
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
 	if !shaPattern.MatchString(tree.SHA) {
-		return "", "", errors.New("invalid tree SHA from GitHub")
+		return "", "", "", errors.New("invalid tree SHA from GitHub")
 	}
 
 	var commit struct {
@@ -306,20 +355,12 @@ func (g *GitHub) createAdoptionCommit(ctx context.Context, repo, baseSHA, branch
 		"parents": []string{baseSHA},
 	}, &commit)
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
 	if !shaPattern.MatchString(commit.SHA) {
-		return "", "", errors.New("invalid commit SHA from GitHub")
+		return "", "", "", errors.New("invalid commit SHA from GitHub")
 	}
-
-	err = g.gitDataRequest(ctx, repo, token, "POST", "/git/refs", map[string]string{
-		"ref": "refs/heads/" + branchName,
-		"sha": commit.SHA,
-	}, nil)
-	if err != nil {
-		return "", "", err
-	}
-	return commit.SHA, tree.SHA, nil
+	return token, commit.SHA, tree.SHA, nil
 }
 
 func (g *GitHub) listPreparePulls(ctx context.Context, repo, branchName string) ([]pull, error) {

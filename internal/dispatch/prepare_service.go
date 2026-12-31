@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -291,6 +290,8 @@ func (s *Service) RetryPreparation(_ context.Context, rawRepo string) (PrepareVi
 }
 
 // CancelPreparation stops any active diagnosis run (outside s.mu) and marks the preparation cancelled.
+// The run stays in VanishedRuns (holding its concurrency slot and keeping its checkout) until the
+// runner confirms stop, either immediately here or on a subsequent tick.
 func (s *Service) CancelPreparation(ctx context.Context, rawRepo string) (PrepareView, error) {
 	repo, err := s.validateOwnerRepoForPrepare(rawRepo)
 	if err != nil {
@@ -306,19 +307,17 @@ func (s *Service) CancelPreparation(ctx context.Context, rawRepo string) (Prepar
 	if rec.Active != nil {
 		stopID = rec.Active.ID
 		rec.Active.Stopped = true
-		rec.VanishedRuns = append(rec.VanishedRuns, stopID)
-		rec.Active = nil
-		if len(rec.Runs) > 0 {
-			now := utcNow()
-			rec.Runs[len(rec.Runs)-1].State = "stopped"
-			rec.Runs[len(rec.Runs)-1].FinishedAt = &now
+		if !slices.Contains(rec.VanishedRuns, stopID) {
+			rec.VanishedRuns = append(rec.VanishedRuns, stopID)
 		}
+		rec.Active = nil
 	}
 	rec.State = PrepareStateCancelled
 	rec.PendingFiles = nil
 	rec.CorrectionPrev = ""
 	rec.UpdatedAt = utcNow()
 	if err := s.prepareStore.saveLocked(); err != nil {
+		slog.Error("failed to save cancelled preparation", "repo", repo, "error", err)
 		s.prepareStore.mu.Unlock()
 		return PrepareView{}, newPrepareError(ErrPrepareUnavail, PrepareErrOther, "Não foi possível salvar o cancelamento.")
 	}
@@ -326,19 +325,78 @@ func (s *Service) CancelPreparation(ctx context.Context, rawRepo string) (Prepar
 	s.prepareStore.mu.Unlock()
 
 	if stopID != "" {
-		_ = s.requestRunnerStop(ctx, stopID)
-		s.removeCheckoutDirs(card{repo: repo}, stopID)
-		s.prepareStore.mu.Lock()
-		for _, r := range s.prepareStore.data.Records {
-			if r != nil && r.Repo == repo {
-				r.VanishedRuns = slices.DeleteFunc(r.VanishedRuns, func(id string) bool { return id == stopID })
+		s.tryCleanPrepVanishedRun(ctx, repo, stopID)
+	}
+	slog.Info("preparation cancelled", "repo", repo, "stop_run_id", stopID)
+	return view, nil
+}
+
+// tryCleanPrepVanishedRun asks the runner to stop runID and cleans up its checkout,
+// VanishedRuns entry, and daily token accounting ONLY once the runner confirms stop
+// or reports the receipt missing. Returns true when cleanup completed.
+func (s *Service) tryCleanPrepVanishedRun(ctx context.Context, repo, runID string) bool {
+	receipt, err := s.runner.call(ctx, "DELETE", runID, nil)
+	if err != nil && !errors.Is(err, errRunnerMissing) {
+		slog.Warn("preparation runner stop not confirmed yet", "repo", repo, "run_id", runID, "error", err)
+		return false
+	}
+	if err == nil && (receipt.State == "queued" || receipt.State == "running") {
+		return false
+	}
+	s.removeCheckoutDirs(card{repo: repo}, runID)
+
+	hasReceipt := err == nil
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.prepareStore.mu.Lock()
+	defer s.prepareStore.mu.Unlock()
+
+	stateDirty := false
+	prepDirty := false
+	now := utcNow()
+	for _, r := range s.prepareStore.data.Records {
+		if r == nil || r.Repo != repo || !slices.Contains(r.VanishedRuns, runID) {
+			continue
+		}
+		for i := range r.Runs {
+			if r.Runs[i].ID == runID {
+				run := &r.Runs[i]
+				if hasReceipt {
+					s.account(run, receipt)
+					stateDirty = true
+					if providerLabel(receipt.Provider) != "" {
+						run.Provider = receipt.Provider
+					}
+					if receipt.State == "succeeded" && validProvider("lead", receipt.Provider, receipt.Model) {
+						run.Model = receipt.Model
+					}
+					run.State = receipt.State
+				} else {
+					run.State = "stopped"
+				}
+				if run.FinishedAt == nil {
+					run.FinishedAt = &now
+				}
+				break
 			}
 		}
-		_ = s.prepareStore.saveLocked()
-		s.prepareStore.mu.Unlock()
+		r.VanishedRuns = slices.DeleteFunc(r.VanishedRuns, func(id string) bool { return id == runID })
+		r.UpdatedAt = now
+		prepDirty = true
 	}
-	slog.Info("preparation cancelled", "repo", repo)
-	return view, nil
+	if stateDirty {
+		if saveErr := s.save(); saveErr != nil {
+			slog.Error("failed to save dispatcher budget after stopped preparation run", "repo", repo, "run_id", runID, "error", saveErr)
+			return false
+		}
+	}
+	if prepDirty {
+		if saveErr := s.prepareStore.saveLocked(); saveErr != nil {
+			slog.Error("failed to save preparations after vanished run cleanup", "repo", repo, "run_id", runID, "error", saveErr)
+			return false
+		}
+	}
+	return true
 }
 
 // readExistingContractFiles reads existing contract files on the default branch without modifying anything.
@@ -409,6 +467,8 @@ func (s *Service) PreviewPreparation(ctx context.Context, rawRepo string, choice
 		s.prepareStore.mu.Unlock()
 		return PrepareView{}, newPrepareError(ErrPrepareConflict, PrepareErrMissingToolchain, "Ainda há toolchains ausentes no inventário do sandbox.")
 	}
+	startID := rec.ID
+	startState := rec.State
 	defaultBranch := rec.DefaultBranch
 	resolvedTools := slices.Clone(rec.ToolchainMatches)
 	s.prepareStore.mu.Unlock()
@@ -425,13 +485,11 @@ func (s *Service) PreviewPreparation(ctx context.Context, rawRepo string, choice
 
 	s.prepareStore.mu.Lock()
 	defer s.prepareStore.mu.Unlock()
-	rec = s.prepareStore.openByRepoLocked(repo)
-	if rec == nil {
-		// Allow returning from recoverable PR errors (workflows_permission / branch_conflict).
-		rec = s.prepareStore.latestByRepoLocked(repo)
-		if rec == nil || (rec.State != PrepareStateFailed) {
-			return PrepareView{}, newPrepareError(ErrPrepareConflict, PrepareErrOther, "A preparação mudou de estado durante a prévia.")
-		}
+	rec = s.prepareStore.latestByRepoLocked(repo)
+	if rec == nil || rec.ID != startID || rec.State != startState ||
+		(rec.State != PrepareStateChoices && !(rec.State == PrepareStateFailed && rec.ErrorKind != PrepareErrUnsupported)) ||
+		len(rec.MissingToolchains) > 0 {
+		return PrepareView{}, newPrepareError(ErrPrepareConflict, PrepareErrOther, "A preparação mudou de estado durante a prévia. Atualize a tela antes de continuar.")
 	}
 	rec.Choices = &choices
 	rec.Preview = &preview
@@ -442,6 +500,7 @@ func (s *Service) PreviewPreparation(ctx context.Context, rawRepo string, choice
 	rec.ErrorActions = nil
 	rec.UpdatedAt = utcNow()
 	if err := s.prepareStore.saveLocked(); err != nil {
+		slog.Error("failed to save preparation preview", "repo", repo, "error", err)
 		return PrepareView{}, newPrepareError(ErrPrepareUnavail, PrepareErrOther, "Não foi possível salvar a prévia.")
 	}
 	return s.buildPrepareViewLocked(rec), nil
@@ -458,6 +517,13 @@ func (s *Service) OpenPreparationPR(ctx context.Context, rawRepo, diffHash strin
 	}
 
 	s.prepareStore.mu.Lock()
+	if s.prepareStore.opening == nil {
+		s.prepareStore.opening = map[string]bool{}
+	}
+	if s.prepareStore.opening[repo] {
+		s.prepareStore.mu.Unlock()
+		return PrepareView{}, newPrepareError(ErrPrepareConflict, PrepareErrOther, "Abertura de PR já está em andamento para este repositório.")
+	}
 	rec := s.prepareStore.openByRepoLocked(repo)
 	if rec == nil {
 		s.prepareStore.mu.Unlock()
@@ -488,6 +554,13 @@ func (s *Service) OpenPreparationPR(ctx context.Context, rawRepo, diffHash strin
 		s.prepareStore.mu.Unlock()
 		return PrepareView{}, newPrepareError(ErrPrepareValidation, PrepareErrOther, "Não há alterações pendentes para abrir um PR.")
 	}
+	s.prepareStore.opening[repo] = true
+	defer func() {
+		s.prepareStore.mu.Lock()
+		delete(s.prepareStore.opening, repo)
+		s.prepareStore.mu.Unlock()
+	}()
+	startID := rec.ID
 	defaultBranch := rec.DefaultBranch
 	baseSHA := rec.Preview.BaseSHA
 	files := make(map[string]string, len(rec.PendingFiles))
@@ -524,10 +597,10 @@ func (s *Service) OpenPreparationPR(ctx context.Context, rawRepo, diffHash strin
 		if !p.Head.matches(repo, prepareBranchName) {
 			continue
 		}
-		if p.State == "open" && strings.EqualFold(p.User.Login, s.cfg.AppBot) && knownPR != nil && p.Head.SHA == knownPR.CommitSHA {
+		if p.State == "open" && strings.EqualFold(p.User.Login, s.cfg.AppBot) && knownPR != nil && p.Head.SHA == knownPR.CommitSHA && knownPR.DiffHash == diffHash {
 			s.prepareStore.mu.Lock()
 			defer s.prepareStore.mu.Unlock()
-			if cur := s.prepareStore.openByRepoLocked(repo); cur != nil {
+			if cur := s.prepareStore.openByRepoLocked(repo); cur != nil && cur.ID == startID && (cur.State == PrepareStateChoices || cur.State == PrepareStatePROpen) {
 				cur.State = PrepareStatePROpen
 				cur.PR = &PreparePR{
 					Number:    p.Number,
@@ -536,21 +609,30 @@ func (s *Service) OpenPreparationPR(ctx context.Context, rawRepo, diffHash strin
 					Base:      defaultBranch,
 					BaseSHA:   baseSHA,
 					CommitSHA: p.Head.SHA,
+					TreeSHA:   knownPR.TreeSHA,
+					DiffHash:  diffHash,
 					State:     "open",
 					OpenedAt:  p.Created.UTC(),
 				}
 				cur.PendingFiles = nil
 				cur.UpdatedAt = utcNow()
-				_ = s.prepareStore.saveLocked()
+				if saveErr := s.prepareStore.saveLocked(); saveErr != nil {
+					slog.Error("failed to save existing preparation PR", "repo", repo, "pr", p.Number, "error", saveErr)
+					return PrepareView{}, newPrepareError(ErrPrepareUnavail, PrepareErrOther, "Não foi possível salvar o PR existente.")
+				}
 				return s.buildPrepareViewLocked(cur), nil
 			}
+			return PrepareView{}, newPrepareError(ErrPrepareConflict, PrepareErrOther, "A preparação mudou de estado durante a abertura do PR.")
 		}
 		// Any other open or externally altered PR on factory/prepare refuses overwrite.
 		if p.State == "open" {
 			msg := "Já existe um pull request aberto na branch factory/prepare alterado fora desta preparação. Feche ou renomeie-o antes de continuar."
-			recView := s.recordPrepareFailure(repo, PrepareErrBranchConflict, msg,
+			recView, saveErr := s.recordPrepareFailure(repo, startID, PrepareErrBranchConflict, msg,
 				[]string{"Revise o PR existente em factory/prepare no GitHub.", "Feche o PR ou apague a branch caso não seja mais necessária, depois clique em Tentar novamente."},
 				"")
+			if saveErr != nil {
+				return PrepareView{}, newPrepareError(ErrPrepareUnavail, PrepareErrOther, "Não foi possível salvar a falha da preparação.")
+			}
 			return recView, &prepareError{
 				Sentinel:    ErrPrepareConflict,
 				Kind:        PrepareErrBranchConflict,
@@ -561,16 +643,25 @@ func (s *Service) OpenPreparationPR(ctx context.Context, rawRepo, diffHash strin
 	}
 
 	var commitSHA, treeSHA string
-	if branchExists {
-		// Resume cleanly only if we created that exact commit SHA ourselves.
-		if knownPR != nil && knownPR.CommitSHA == existingSHA {
-			commitSHA = existingSHA
-			treeSHA = knownPR.TreeSHA
-		} else {
-			msg := "A branch factory/prepare já existe no repositório com outro commit. Nada foi sobrescrito."
-			recView := s.recordPrepareFailure(repo, PrepareErrBranchConflict, msg,
-				[]string{"Verifique a branch factory/prepare no GitHub.", "Renomeie ou remova a branch manualmente e tente novamente."},
-				"")
+	switch {
+	case branchExists && knownPR != nil && knownPR.CommitSHA == existingSHA && knownPR.DiffHash == diffHash:
+		// Same confirmed diff and same commit we created: resume PR creation idempotently.
+		commitSHA = existingSHA
+		treeSHA = knownPR.TreeSHA
+	case branchExists && knownPR != nil && knownPR.CommitSHA == existingSHA:
+		// Owner generated a new preview after the previous commit was pushed (no PR open yet).
+		// Update the branch only while it still points at our known commit SHA.
+		commitSHA, treeSHA, err = s.g.updateAdoptionCommit(ctx, repo, baseSHA, prepareBranchName, knownPR.CommitSHA, files, preparePRTitle)
+		if errors.Is(err, errWorkflowsPermission) {
+			return s.handleWorkflowsPermissionError(ctx, repo, startID)
+		}
+		if errors.Is(err, errPrepareBranchExists) {
+			msg := "A branch factory/prepare foi alterada fora desta preparação antes de atualizar o commit. Nada foi sobrescrito."
+			recView, saveErr := s.recordPrepareFailure(repo, startID, PrepareErrBranchConflict, msg,
+				[]string{"Verifique a branch factory/prepare no GitHub e tente novamente."}, "")
+			if saveErr != nil {
+				return PrepareView{}, newPrepareError(ErrPrepareUnavail, PrepareErrOther, "Não foi possível salvar a falha da preparação.")
+			}
 			return recView, &prepareError{
 				Sentinel:    ErrPrepareConflict,
 				Kind:        PrepareErrBranchConflict,
@@ -578,31 +669,39 @@ func (s *Service) OpenPreparationPR(ctx context.Context, rawRepo, diffHash strin
 				Preparation: &recView,
 			}
 		}
-	} else {
+		if err != nil {
+			return PrepareView{}, newPrepareError(ErrPrepareUpstream, PrepareErrOther, "Não foi possível atualizar o commit de adoção no GitHub.")
+		}
+		if saveErr := s.saveOpeningCommit(repo, startID, defaultBranch, baseSHA, commitSHA, treeSHA, diffHash); saveErr != nil {
+			return PrepareView{}, newPrepareError(ErrPrepareUnavail, PrepareErrOther, "Não foi possível salvar o commit de adoção atualizado.")
+		}
+	case branchExists:
+		msg := "A branch factory/prepare já existe no repositório com outro commit. Nada foi sobrescrito."
+		recView, saveErr := s.recordPrepareFailure(repo, startID, PrepareErrBranchConflict, msg,
+			[]string{"Verifique a branch factory/prepare no GitHub.", "Renomeie ou remova a branch manualmente e tente novamente."},
+			"")
+		if saveErr != nil {
+			return PrepareView{}, newPrepareError(ErrPrepareUnavail, PrepareErrOther, "Não foi possível salvar a falha da preparação.")
+		}
+		return recView, &prepareError{
+			Sentinel:    ErrPrepareConflict,
+			Kind:        PrepareErrBranchConflict,
+			Message:     msg,
+			Preparation: &recView,
+		}
+	default:
 		commitSHA, treeSHA, err = s.g.createAdoptionCommit(ctx, repo, baseSHA, prepareBranchName, files, preparePRTitle)
 		if errors.Is(err, errWorkflowsPermission) {
-			installURL := s.lookupInstallURL(ctx)
-			msg := "O GitHub App não tem a permissão Workflows (Read and write) necessária para enviar .github/workflows/project.yml. Nenhum arquivo parcial foi enviado."
-			actions := []string{
-				"Abra as configurações do GitHub App no GitHub.",
-				"Em Repository permissions → Workflows, conceda Read and write.",
-				"Aceite a atualização de permissão na instalação do repositório.",
-				"Volte aqui e clique em Tentar novamente.",
-			}
-			recView := s.recordPrepareFailure(repo, PrepareErrWorkflowsPermission, msg, actions, installURL)
-			return recView, &prepareError{
-				Sentinel:    ErrPrepareForbidden,
-				Kind:        PrepareErrWorkflowsPermission,
-				Message:     msg,
-				URL:         installURL,
-				Preparation: &recView,
-			}
+			return s.handleWorkflowsPermissionError(ctx, repo, startID)
 		}
 		if errors.Is(err, errPrepareBranchExists) {
 			msg := "A branch factory/prepare foi criada simultaneamente por outra pessoa. Nada foi sobrescrito."
-			recView := s.recordPrepareFailure(repo, PrepareErrBranchConflict, msg,
+			recView, saveErr := s.recordPrepareFailure(repo, startID, PrepareErrBranchConflict, msg,
 				[]string{"Verifique a branch factory/prepare no GitHub e tente novamente."},
 				"")
+			if saveErr != nil {
+				return PrepareView{}, newPrepareError(ErrPrepareUnavail, PrepareErrOther, "Não foi possível salvar a falha da preparação.")
+			}
 			return recView, &prepareError{
 				Sentinel:    ErrPrepareConflict,
 				Kind:        PrepareErrBranchConflict,
@@ -613,25 +712,14 @@ func (s *Service) OpenPreparationPR(ctx context.Context, rawRepo, diffHash strin
 		if err != nil {
 			return PrepareView{}, newPrepareError(ErrPrepareUpstream, PrepareErrOther, "Não foi possível criar o commit de adoção no GitHub.")
 		}
-		// Persist the created commit SHA BEFORE opening the PR so a crash between ref and PR recovers idempotently.
-		s.prepareStore.mu.Lock()
-		if cur := s.prepareStore.openByRepoLocked(repo); cur != nil {
-			cur.PR = &PreparePR{
-				Branch:    prepareBranchName,
-				Base:      defaultBranch,
-				BaseSHA:   baseSHA,
-				CommitSHA: commitSHA,
-				TreeSHA:   treeSHA,
-				State:     "opening",
-				OpenedAt:  utcNow(),
-			}
-			cur.UpdatedAt = utcNow()
-			_ = s.prepareStore.saveLocked()
+		// Persist the created commit SHA and confirmed DiffHash BEFORE opening the PR so a crash
+		// between ref creation and PR creation recovers idempotently.
+		if saveErr := s.saveOpeningCommit(repo, startID, defaultBranch, baseSHA, commitSHA, treeSHA, diffHash); saveErr != nil {
+			return PrepareView{}, newPrepareError(ErrPrepareUnavail, PrepareErrOther, "Não foi possível salvar o commit de adoção.")
 		}
-		s.prepareStore.mu.Unlock()
 	}
 
-	prBody := buildAdoptionPRBody(repo, defaultBranch, files)
+	prBody := buildAdoptionPRBody(defaultBranch, files)
 	created, err := s.g.createPreparePull(ctx, repo, preparePRTitle, prepareBranchName, defaultBranch, prBody)
 	if err != nil {
 		return PrepareView{}, newPrepareError(ErrPrepareUpstream, PrepareErrOther, "O commit foi criado em factory/prepare, mas não foi possível abrir o PR. Clique novamente para retomar.")
@@ -640,8 +728,8 @@ func (s *Service) OpenPreparationPR(ctx context.Context, rawRepo, diffHash strin
 	s.prepareStore.mu.Lock()
 	defer s.prepareStore.mu.Unlock()
 	cur := s.prepareStore.openByRepoLocked(repo)
-	if cur == nil {
-		return PrepareView{}, newPrepareError(ErrPrepareNotFound, PrepareErrOther, "Preparação não encontrada.")
+	if cur == nil || cur.ID != startID || (cur.State != PrepareStateChoices && cur.State != PrepareStatePROpen) {
+		return PrepareView{}, newPrepareError(ErrPrepareConflict, PrepareErrOther, "A preparação mudou de estado enquanto o PR era aberto.")
 	}
 	cur.PR = &PreparePR{
 		Number:    created.Number,
@@ -651,6 +739,7 @@ func (s *Service) OpenPreparationPR(ctx context.Context, rawRepo, diffHash strin
 		BaseSHA:   baseSHA,
 		CommitSHA: commitSHA,
 		TreeSHA:   treeSHA,
+		DiffHash:  diffHash,
 		State:     "open",
 		OpenedAt:  utcNow(),
 	}
@@ -661,18 +750,69 @@ func (s *Service) OpenPreparationPR(ctx context.Context, rawRepo, diffHash strin
 	cur.ErrorActions = nil
 	cur.UpdatedAt = utcNow()
 	if err := s.prepareStore.saveLocked(); err != nil {
+		slog.Error("failed to save opened preparation PR", "repo", repo, "pr", created.Number, "error", err)
 		return PrepareView{}, newPrepareError(ErrPrepareUnavail, PrepareErrOther, "Não foi possível salvar o PR aberto.")
 	}
 	slog.Info("preparation PR opened", "repo", repo, "pr", created.Number, "branch", prepareBranchName)
 	return s.buildPrepareViewLocked(cur), nil
 }
 
-func (s *Service) recordPrepareFailure(repo, kind, msg string, actions []string, installURL string) PrepareView {
+func (s *Service) saveOpeningCommit(repo, startID, defaultBranch, baseSHA, commitSHA, treeSHA, diffHash string) error {
+	s.prepareStore.mu.Lock()
+	defer s.prepareStore.mu.Unlock()
+	cur := s.prepareStore.openByRepoLocked(repo)
+	if cur == nil || cur.ID != startID || cur.State != PrepareStateChoices {
+		return errors.New("preparation state changed before saving opening commit")
+	}
+	cur.PR = &PreparePR{
+		Branch:    prepareBranchName,
+		Base:      defaultBranch,
+		BaseSHA:   baseSHA,
+		CommitSHA: commitSHA,
+		TreeSHA:   treeSHA,
+		DiffHash:  diffHash,
+		State:     "opening",
+		OpenedAt:  utcNow(),
+	}
+	cur.UpdatedAt = utcNow()
+	if err := s.prepareStore.saveLocked(); err != nil {
+		slog.Error("failed to save opening commit SHA", "repo", repo, "error", err)
+		return err
+	}
+	return nil
+}
+
+func (s *Service) handleWorkflowsPermissionError(ctx context.Context, repo, startID string) (PrepareView, error) {
+	installURL := s.lookupInstallURL(ctx)
+	msg := "O GitHub App não tem a permissão Workflows (Read and write) necessária para enviar .github/workflows/project.yml. Nenhum arquivo parcial foi enviado."
+	actions := []string{
+		"Abra as configurações do GitHub App no GitHub.",
+		"Em Repository permissions → Workflows, conceda Read and write.",
+		"Aceite a atualização de permissão na instalação do repositório.",
+		"Volte aqui e clique em Tentar novamente.",
+	}
+	recView, saveErr := s.recordPrepareFailure(repo, startID, PrepareErrWorkflowsPermission, msg, actions, installURL)
+	if saveErr != nil {
+		return PrepareView{}, newPrepareError(ErrPrepareUnavail, PrepareErrOther, "Não foi possível salvar o erro de permissão.")
+	}
+	return recView, &prepareError{
+		Sentinel:    ErrPrepareForbidden,
+		Kind:        PrepareErrWorkflowsPermission,
+		Message:     msg,
+		URL:         installURL,
+		Preparation: &recView,
+	}
+}
+
+func (s *Service) recordPrepareFailure(repo, startID, kind, msg string, actions []string, installURL string) (PrepareView, error) {
 	s.prepareStore.mu.Lock()
 	defer s.prepareStore.mu.Unlock()
 	rec := s.prepareStore.latestByRepoLocked(repo)
-	if rec == nil {
-		return PrepareView{}
+	if rec == nil || rec.ID != startID || rec.State != PrepareStateChoices {
+		if rec != nil && rec.ID == startID {
+			return s.buildPrepareViewLocked(rec), nil
+		}
+		return PrepareView{}, nil
 	}
 	rec.FailedState = rec.State
 	rec.State = PrepareStateFailed
@@ -681,8 +821,11 @@ func (s *Service) recordPrepareFailure(repo, kind, msg string, actions []string,
 	rec.ErrorActions = actions
 	rec.InstallURL = installURL
 	rec.UpdatedAt = utcNow()
-	_ = s.prepareStore.saveLocked()
-	return s.buildPrepareViewLocked(rec)
+	if err := s.prepareStore.saveLocked(); err != nil {
+		slog.Error("failed to persist preparation failure", "repo", repo, "kind", kind, "error", err)
+		return PrepareView{}, err
+	}
+	return s.buildPrepareViewLocked(rec), nil
 }
 
 func (s *Service) lookupInstallURL(ctx context.Context) string {
@@ -693,7 +836,7 @@ func (s *Service) lookupInstallURL(ctx context.Context) string {
 	return safeGitHubSettingsURL(avail.InstallationURL)
 }
 
-func buildAdoptionPRBody(repo, defaultBranch string, files map[string]string) string {
+func buildAdoptionPRBody(defaultBranch string, files map[string]string) string {
 	var b strings.Builder
 	b.WriteString("Este pull request prepara o repositório para a fábrica AI Town v2.\n\n")
 	b.WriteString("Arquivos incluídos neste commit único:\n")
@@ -704,7 +847,6 @@ func buildAdoptionPRBody(repo, defaultBranch string, files map[string]string) st
 	}
 	fmt.Fprintf(&b, "\nNada chega à branch padrão `%s` sem revisão e merge do dono.\n", defaultBranch)
 	b.WriteString("Depois do merge, volte ao painel em Projetos para verificar regras da branch, criar as labels e conectar o projeto.\n")
-	_ = repo
 	return b.String()
 }
 
@@ -743,7 +885,11 @@ func (s *Service) RefreshPreparation(ctx context.Context, rawRepo string) (Prepa
 				rec.State = PrepareStateMerged
 				rec.UpdatedAt = utcNow()
 				state = PrepareStateMerged
-				_ = s.prepareStore.saveLocked()
+				if saveErr := s.prepareStore.saveLocked(); saveErr != nil {
+					slog.Error("failed to save merged preparation PR", "repo", repo, "pr", prNum, "error", saveErr)
+					s.prepareStore.mu.Unlock()
+					return PrepareView{}, newPrepareError(ErrPrepareUnavail, PrepareErrOther, "Não foi possível salvar o status de merge.")
+				}
 				slog.Info("preparation PR merged", "repo", repo, "pr", prNum)
 			} else if p.State == "closed" {
 				rec.PR.State = "closed"
@@ -753,7 +899,11 @@ func (s *Service) RefreshPreparation(ctx context.Context, rawRepo string) (Prepa
 				rec.ErrorActions = []string{"Inicie uma nova preparação ou reabra o PR no GitHub."}
 				rec.UpdatedAt = utcNow()
 				state = PrepareStateFailed
-				_ = s.prepareStore.saveLocked()
+				if saveErr := s.prepareStore.saveLocked(); saveErr != nil {
+					slog.Error("failed to save closed preparation PR", "repo", repo, "pr", prNum, "error", saveErr)
+					s.prepareStore.mu.Unlock()
+					return PrepareView{}, newPrepareError(ErrPrepareUnavail, PrepareErrOther, "Não foi possível salvar o status do PR.")
+				}
 			}
 		}
 		s.prepareStore.mu.Unlock()
@@ -766,7 +916,11 @@ func (s *Service) RefreshPreparation(ctx context.Context, rawRepo string) (Prepa
 			if cur := s.prepareStore.openByRepoLocked(repo); cur != nil {
 				cur.Readiness = &report
 				cur.UpdatedAt = utcNow()
-				_ = s.prepareStore.saveLocked()
+				if saveErr := s.prepareStore.saveLocked(); saveErr != nil {
+					slog.Error("failed to save preparation readiness report", "repo", repo, "error", saveErr)
+					s.prepareStore.mu.Unlock()
+					return PrepareView{}, newPrepareError(ErrPrepareUnavail, PrepareErrOther, "Não foi possível salvar o relatório de prontidão.")
+				}
 			}
 			s.prepareStore.mu.Unlock()
 		}
@@ -809,7 +963,9 @@ func (s *Service) ConnectPreparedProject(ctx context.Context, rawRepo string, re
 				if cur := s.prepareStore.openByRepoLocked(repo); cur != nil {
 					cur.Readiness = pe.Report
 					cur.UpdatedAt = utcNow()
-					_ = s.prepareStore.saveLocked()
+					if saveErr := s.prepareStore.saveLocked(); saveErr != nil {
+						slog.Error("failed to save preparation readiness report", "repo", repo, "error", saveErr)
+					}
 				}
 				s.prepareStore.mu.Unlock()
 			}
@@ -839,23 +995,27 @@ func (s *Service) ConnectPreparedProject(ctx context.Context, rawRepo string, re
 	if cur != nil {
 		cur.State = PrepareStateConnected
 		cur.UpdatedAt = utcNow()
-		_ = s.prepareStore.saveLocked()
+		if saveErr := s.prepareStore.saveLocked(); saveErr != nil {
+			slog.Error("failed to save connected preparation state", "repo", repo, "error", saveErr)
+			return PrepareView{}, newPrepareError(ErrPrepareUnavail, PrepareErrOther, "O projeto foi conectado, mas não foi possível salvar o status da preparação.")
+		}
 		return s.buildPrepareViewLocked(cur), nil
 	}
 	return PrepareView{}, newPrepareError(ErrPrepareNotFound, PrepareErrOther, "Preparação não encontrada.")
 }
 
-// tickPreparations advances active diagnosis runs and polls open adoption PRs.
-// Called from Tick without holding s.mu.
+// tickPreparations advances active diagnosis runs, retries unconfirmed vanished run stops,
+// and polls open adoption PRs. Called from Tick without holding s.mu.
 func (s *Service) tickPreparations(ctx context.Context) {
 	if s.prepareStore == nil {
 		return
 	}
 	type prepSnap struct {
-		repo   string
-		state  string
-		active bool
-		prNum  int
+		repo         string
+		state        string
+		active       bool
+		prNum        int
+		vanishedRuns []string
 	}
 	s.prepareStore.mu.Lock()
 	var snaps []prepSnap
@@ -863,10 +1023,16 @@ func (s *Service) tickPreparations(ctx context.Context) {
 		if r == nil {
 			continue
 		}
+		var vanished []string
+		if len(r.VanishedRuns) > 0 {
+			vanished = slices.Clone(r.VanishedRuns)
+		}
 		if r.State == PrepareStateDiagnosing && r.Active != nil {
-			snaps = append(snaps, prepSnap{repo: r.Repo, state: r.State, active: true})
+			snaps = append(snaps, prepSnap{repo: r.Repo, state: r.State, active: true, vanishedRuns: vanished})
 		} else if r.State == PrepareStatePROpen && r.PR != nil && r.PR.Number > 0 {
-			snaps = append(snaps, prepSnap{repo: r.Repo, state: r.State, prNum: r.PR.Number})
+			snaps = append(snaps, prepSnap{repo: r.Repo, state: r.State, prNum: r.PR.Number, vanishedRuns: vanished})
+		} else if len(vanished) > 0 {
+			snaps = append(snaps, prepSnap{repo: r.Repo, state: r.State, vanishedRuns: vanished})
 		}
 	}
 	s.prepareStore.mu.Unlock()
@@ -875,12 +1041,17 @@ func (s *Service) tickPreparations(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
+		for _, id := range sn.vanishedRuns {
+			s.tryCleanPrepVanishedRun(ctx, sn.repo, id)
+		}
 		if sn.active {
 			if err := s.advancePreparationDiagnosis(ctx, sn.repo); err != nil {
 				slog.Warn("preparation diagnosis step delayed", "repo", sn.repo, "error", err)
 			}
 		} else if sn.prNum > 0 {
-			_, _ = s.RefreshPreparation(ctx, sn.repo)
+			if _, err := s.RefreshPreparation(ctx, sn.repo); err != nil {
+				slog.Warn("preparation PR refresh delayed", "repo", sn.repo, "error", err)
+			}
 		}
 	}
 }
@@ -936,14 +1107,19 @@ func (s *Service) advancePreparationDiagnosis(ctx context.Context, repo string) 
 
 		s.prepareStore.mu.Lock()
 		cur := s.prepareStore.openByRepoLocked(repo)
+		var saveErr error
 		if cur != nil && cur.Active != nil && cur.Active.ID == x.ID {
 			cur.Active.Parent = parent
 			cur.Active.Prompt = prompt
 			cur.Active.Phase = "submit"
 			cur.UpdatedAt = utcNow()
-			_ = s.prepareStore.saveLocked()
+			saveErr = s.prepareStore.saveLocked()
 		}
 		s.prepareStore.mu.Unlock()
+		if saveErr != nil {
+			slog.Error("failed to save preparation submit phase", "repo", repo, "run_id", x.ID, "error", saveErr)
+			return saveErr
+		}
 		s.signalWake()
 		return nil
 
@@ -986,37 +1162,54 @@ func (s *Service) advancePreparationDiagnosis(ctx context.Context, repo string) 
 			run.State = receipt.State
 			cur.Active.Phase = "running"
 			cur.UpdatedAt = utcNow()
-			_ = s.prepareStore.saveLocked()
+			saveErr := s.prepareStore.saveLocked()
 			s.prepareStore.mu.Unlock()
+			if saveErr != nil {
+				slog.Error("failed to save preparation running phase", "repo", repo, "run_id", x.ID, "error", saveErr)
+				return saveErr
+			}
 			return nil
 		}
 		cur.Active.Result = receipt
 		cur.Active.Phase = "returned"
 		cur.UpdatedAt = utcNow()
-		_ = s.prepareStore.saveLocked()
+		saveErr := s.prepareStore.saveLocked()
 		s.prepareStore.mu.Unlock()
+		if saveErr != nil {
+			slog.Error("failed to save preparation returned phase", "repo", repo, "run_id", x.ID, "error", saveErr)
+			return saveErr
+		}
 
 		s.mu.Lock()
 		s.prepareStore.mu.Lock()
+		var acctErr, prepSaveErr error
 		if cur := s.prepareStore.openByRepoLocked(repo); cur != nil && len(cur.Runs) > 0 {
 			s.account(&cur.Runs[len(cur.Runs)-1], receipt)
-			_ = s.save()
-			_ = s.prepareStore.saveLocked()
+			acctErr = s.save()
+			prepSaveErr = s.prepareStore.saveLocked()
 		}
 		s.prepareStore.mu.Unlock()
 		s.mu.Unlock()
+		if acctErr != nil {
+			slog.Error("failed to save dispatcher budget after diagnosis", "repo", repo, "run_id", x.ID, "error", acctErr)
+			return acctErr
+		}
+		if prepSaveErr != nil {
+			slog.Error("failed to save preparation token accounting", "repo", repo, "run_id", x.ID, "error", prepSaveErr)
+			return prepSaveErr
+		}
 
 		s.tracePhase(x.ID, "ok", "Resposta de diagnóstico recebida")
 		s.signalWake()
 		return nil
 
 	case "returned":
-		return s.applyPreparationResult(ctx, repo, x.ID, x.Result)
+		return s.applyPreparationResult(repo, x.ID, x.Result)
 	}
 	return nil
 }
 
-func (s *Service) applyPreparationResult(ctx context.Context, repo, runID string, receipt result) error {
+func (s *Service) applyPreparationResult(repo, runID string, receipt result) error {
 	s.removeCheckoutDirs(card{repo: repo}, runID)
 
 	if receipt.StopReason == "token_limit" {
@@ -1054,9 +1247,13 @@ func (s *Service) applyPreparationResult(ctx context.Context, repo, runID string
 			}
 			err := s.startDiagnosisRunLocked(cur, sanitizeBoundedData(receipt.Summary, maxCorrectionPreviousBytes), problems)
 			if err == nil {
-				_ = s.prepareStore.saveLocked()
+				saveErr := s.prepareStore.saveLocked()
 				s.prepareStore.mu.Unlock()
 				s.mu.Unlock()
+				if saveErr != nil {
+					slog.Error("failed to save preparation format correction run", "repo", repo, "error", saveErr)
+					return saveErr
+				}
 				s.signalWake()
 				return nil
 			}
@@ -1124,10 +1321,12 @@ func (s *Service) applyPreparationResult(ctx context.Context, repo, runID string
 		cur.Choices = &choices
 	}
 
-	_ = s.prepareStore.saveLocked()
+	if err := s.prepareStore.saveLocked(); err != nil {
+		slog.Error("failed to save finished preparation diagnosis", "repo", repo, "run_id", runID, "error", err)
+		return err
+	}
 	s.traceFinishLocal(runID, "succeeded", "", "")
 	slog.Info("preparation diagnosis finished", "repo", repo, "state", cur.State, "supported", diag.Supported, "missing_tools", len(missing))
-	_ = ctx
 	return nil
 }
 
@@ -1320,6 +1519,3 @@ func (s *Service) cancelPreparation(w http.ResponseWriter, r *http.Request) {
 	}
 	reply(w, http.StatusOK, v)
 }
-
-// Keep unused-file check happy for os import if needed.
-var _ = os.ErrNotExist

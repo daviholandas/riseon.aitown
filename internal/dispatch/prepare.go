@@ -196,6 +196,7 @@ type PreparePR struct {
 	BaseSHA   string     `json:"base_sha"`
 	CommitSHA string     `json:"commit_sha"`
 	TreeSHA   string     `json:"tree_sha,omitempty"`
+	DiffHash  string     `json:"diff_hash,omitempty"`
 	State     string     `json:"state"` // open | merged | closed
 	OpenedAt  time.Time  `json:"opened_at"`
 	MergedAt  *time.Time `json:"merged_at,omitempty"`
@@ -312,14 +313,16 @@ type preparationsDisk struct {
 }
 
 type prepareStore struct {
-	dir  string
-	mu   sync.Mutex
-	data preparationsDisk
+	dir     string
+	mu      sync.Mutex
+	opening map[string]bool // in-flight OpenPreparationPR per repo
+	data    preparationsDisk
 }
 
 func openPrepareStore(dir string) (*prepareStore, error) {
 	ps := &prepareStore{
-		dir: dir,
+		dir:     dir,
+		opening: map[string]bool{},
 		data: preparationsDisk{
 			Version: preparationsFileVersion,
 			Records: []*PrepareRecord{},
@@ -450,11 +453,31 @@ func (ps *prepareStore) activeCheckoutIDs() map[string]bool {
 
 func (ps *prepareStore) activeRunStatsLocked() (count int, prevDayCount int) {
 	day := utcNow().Format(time.DateOnly)
+	seen := map[string]bool{}
 	for _, r := range ps.data.Records {
-		if r != nil && r.Active != nil {
+		if r == nil {
+			continue
+		}
+		if r.Active != nil && !seen[r.Active.ID] {
+			seen[r.Active.ID] = true
 			count++
 			if len(r.Runs) > 0 && r.Runs[len(r.Runs)-1].StartedAt.Format(time.DateOnly) != day {
 				prevDayCount++
+			}
+		}
+		for _, id := range r.VanishedRuns {
+			if id == "" || seen[id] {
+				continue
+			}
+			seen[id] = true
+			count++
+			for i := len(r.Runs) - 1; i >= 0; i-- {
+				if r.Runs[i].ID == id {
+					if r.Runs[i].StartedAt.Format(time.DateOnly) != day {
+						prevDayCount++
+					}
+					break
+				}
 			}
 		}
 	}
