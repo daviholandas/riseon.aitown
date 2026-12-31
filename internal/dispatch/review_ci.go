@@ -115,6 +115,8 @@ func validActionsLogHost(host string) bool {
 }
 
 func (s *Service) failureEvidence(ctx context.Context, repo string, failures []check) string {
+	ctx, cancelFeedback := context.WithTimeout(ctx, 10*time.Second)
+	defer cancelFeedback()
 	type evidence struct {
 		Check          string   `json:"check"`
 		Log            string   `json:"log,omitempty"`
