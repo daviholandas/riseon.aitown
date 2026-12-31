@@ -4,8 +4,11 @@ compatibility_date = "2026-02-24"
 workers_dev = true
 preview_urls = false
 
+# Worker settings live here, next to the code. To add an origin (for example
+# handover), update these two lines and deploy before enabling it on the server.
 [vars]
 WATCHDOG_ORIGINS = "bright"
+WATCHDOG_PROFILES = "bright:bright"
 HEARTBEAT_TIMEOUT_SECONDS = "600"
 
 [[durable_objects.bindings]]
