@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -48,6 +49,7 @@ type Config struct {
 	DailyRuns       int       `yaml:"daily_runs"`
 	DailyTokens     int64     `yaml:"daily_tokens"`
 	RunTokenReserve int64     `yaml:"run_token_reserve"`
+	RunTokenLimit   int64     `yaml:"run_token_limit"`
 }
 
 type Service struct {
@@ -98,7 +100,14 @@ func ValidateConfig(cfg *Config) error {
 	if cfg.RunTokenReserve == 0 {
 		cfg.RunTokenReserve = 10000000
 	}
-	if cfg.Concurrent < 1 || cfg.Concurrent > 16 || cfg.DailyRuns < 1 || cfg.DailyTokens < cfg.RunTokenReserve || cfg.RunTokenReserve < 1 {
+	if cfg.RunTokenLimit == 0 {
+		if cfg.RunTokenReserve > math.MaxInt64/2 {
+			cfg.RunTokenLimit = math.MaxInt64
+		} else {
+			cfg.RunTokenLimit = cfg.RunTokenReserve * 2
+		}
+	}
+	if cfg.Concurrent < 1 || cfg.Concurrent > 16 || cfg.DailyRuns < 1 || cfg.DailyTokens < cfg.RunTokenReserve || cfg.RunTokenReserve < 1 || cfg.RunTokenLimit < cfg.RunTokenReserve {
 		return errors.New("invalid dispatcher limit")
 	}
 	if u, err := url.Parse(cfg.Origin); err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil ||

@@ -228,7 +228,7 @@ func TestTokenBudgetAndStop(t *testing.T) {
 	}
 }
 
-func TestTokenDefaultsAndReserveDiscardMessage(t *testing.T) {
+func TestTokenDefaultsAndReserveOverrunWarning(t *testing.T) {
 	cfg := Config{
 		Owner:    testOwner,
 		AppBot:   testBot,
@@ -238,23 +238,119 @@ func TestTokenDefaultsAndReserveDiscardMessage(t *testing.T) {
 	if err := ValidateConfig(&cfg); err != nil {
 		t.Fatalf("ValidateConfig: %v", err)
 	}
-	if cfg.DailyRuns != 12 || cfg.DailyTokens != 60_000_000 || cfg.RunTokenReserve != 10_000_000 {
-		t.Fatalf("unexpected defaults: daily_runs=%d daily_tokens=%d run_token_reserve=%d",
-			cfg.DailyRuns, cfg.DailyTokens, cfg.RunTokenReserve)
+	if cfg.DailyRuns != 12 || cfg.DailyTokens != 60_000_000 || cfg.RunTokenReserve != 10_000_000 || cfg.RunTokenLimit != 20_000_000 {
+		t.Fatalf("unexpected defaults: daily_runs=%d daily_tokens=%d run_token_reserve=%d run_token_limit=%d",
+			cfg.DailyRuns, cfg.DailyTokens, cfg.RunTokenReserve, cfg.RunTokenLimit)
+	}
+	bad := cfg
+	bad.RunTokenLimit = cfg.RunTokenReserve - 1
+	if err := ValidateConfig(&bad); err == nil {
+		t.Fatal("ValidateConfig accepted run_token_limit below run_token_reserve")
 	}
 
+	// Engineer above run_token_reserve is delivered with an overrun warning.
 	f := newFixture(t)
 	f.s.cfg.RunTokenReserve = 100
+	f.s.cfg.RunTokenLimit = 500
 	f.s.cfg.DailyTokens = 1000
 	ready(f, "bug", testOwner)
 	f.worker.extraInput = 101
+	f.until(t, func() bool { return f.current("review") })
+	if f.f.prCreated != 1 || f.f.head() == "" {
+		t.Fatal("valid engineer run above run_token_reserve was discarded")
+	}
+	run := f.record12().Runs[len(f.record12().Runs)-1]
+	if run.Warning == nil || !strings.Contains(*run.Warning, "run_token_reserve") {
+		t.Fatalf("expected overrun warning naming run_token_reserve, got %+v", run.Warning)
+	}
+	if f.worker.req[0].TokenLimit != 500 {
+		t.Fatalf("expected token_limit=500 sent to runner, got %d", f.worker.req[0].TokenLimit)
+	}
+}
+
+func TestTokenLimitStopsAndBlocksItem(t *testing.T) {
+	f := newFixture(t)
+	f.s.cfg.RunTokenReserve = 100
+	f.s.cfg.RunTokenLimit = 250
+	f.s.cfg.DailyTokens = 1000
+	f.worker.hold = true
+	ready(f, "bug", testOwner)
+	f.until(t, func() bool { return len(f.worker.req) == 1 })
+	id := f.worker.req[0].ID
+	f.worker.results[id] = result{
+		State:       "failed",
+		Provider:    "openai-codex",
+		Model:       "gpt-6.2-sol",
+		Input:       260,
+		FreshInput:  60,
+		CachedInput: 200,
+		Output:      10,
+		UsageKnown:  true,
+		Exit:        130,
+		StopReason:  "token_limit",
+	}
+	f.worker.hold = false
 	f.until(t, f.blocked)
 	if f.f.prCreated != 0 || f.f.head() != "" {
-		t.Fatal("run above run_token_reserve published code")
+		t.Fatal("run stopped by token_limit published code")
 	}
 	reason := f.record12().BlockedReason
-	if !strings.Contains(reason, "run_token_reserve") {
-		t.Fatalf("discard reason must name run_token_reserve, got %q", reason)
+	if !strings.Contains(reason, "run_token_limit") {
+		t.Fatalf("block reason must name run_token_limit, got %q", reason)
+	}
+	run := f.record12().Runs[len(f.record12().Runs)-1]
+	if run.InputTokens != 260 || run.FreshInputTokens != 60 || run.CachedInputTokens != 200 || run.OutputTokens != 10 {
+		t.Fatalf("expected separated token counts on run, got %+v", run)
+	}
+}
+
+func TestLegacyStateWithoutTokenSplitLoads(t *testing.T) {
+	dir := t.TempDir()
+	raw := `{"Items":{"octo-org/example#12":{"Runs":[{"id":"` + strings.Repeat("a", 26) + `","role":"reviewer","state":"succeeded","provider":"zai","model":"glm-5.4","attempt":1,"started_at":"2026-01-01T00:00:00Z","input_tokens":500,"output_tokens":50}]}},"Days":{"2026-01-01":{"Runs":1,"Tokens":550}}}`
+	if err := os.WriteFile(filepath.Join(dir, "dispatcher.json"), []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sf, err := openState(dir)
+	if err != nil {
+		t.Fatalf("openState failed on legacy state: %v", err)
+	}
+	defer sf.lock.Close()
+	run := sf.data.Items["octo-org/example#12"].Runs[0]
+	if run.InputTokens != 500 || run.OutputTokens != 50 || run.FreshInputTokens != 0 || run.CachedInputTokens != 0 || run.Warning != nil {
+		t.Fatalf("unexpected legacy run load: %+v", run)
+	}
+}
+
+func TestTokenOverrunWarningAppliesToLeadAndReviewer(t *testing.T) {
+	f := newFixture(t)
+	f.s.cfg.RunTokenReserve = 100
+	f.s.cfg.RunTokenLimit = 500
+	f.s.cfg.DailyTokens = 5000
+	// Lead run above reserve.
+	f.worker.extraInput = 120
+	f.until(t, func() bool { return strings.Contains(f.f.i.Body, "## Acceptance criteria") })
+	leadRun := f.record12().Runs[0]
+	if leadRun.State != "succeeded" || leadRun.Warning == nil || !strings.Contains(*leadRun.Warning, "run_token_reserve") {
+		t.Fatalf("lead overrun should succeed with warning, got %+v", leadRun)
+	}
+	// Approve and run Engineer -> Reviewer above reserve.
+	f.f.labelStage("ready", testOwner)
+	f.until(t, func() bool { return f.current("review") })
+	f.f.checksPass = true
+	f.until(t, func() bool { return f.record12().ReviewedHead == f.f.head() && f.record12().Review != "" })
+	revIdx := -1
+	runs := f.record12().Runs
+	for i := range runs {
+		if runs[i].Role == "reviewer" {
+			revIdx = i
+		}
+	}
+	if revIdx < 0 {
+		t.Fatal("expected a reviewer run")
+	}
+	revRun := runs[revIdx]
+	if revRun.State != "succeeded" || revRun.Warning == nil || !strings.Contains(*revRun.Warning, "run_token_reserve") {
+		t.Fatalf("reviewer overrun should succeed with warning, got %+v", revRun)
 	}
 }
 

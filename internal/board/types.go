@@ -48,10 +48,13 @@ type Run struct {
 	Attempt      int          `json:"attempt"`
 	StartedAt    time.Time    `json:"started_at"`
 	FinishedAt   *time.Time   `json:"finished_at"`
-	InputTokens  int64        `json:"input_tokens"`
-	OutputTokens int64        `json:"output_tokens"`
-	Summary      *string      `json:"summary"`
-	Error        *string      `json:"error"`
+	InputTokens       int64        `json:"input_tokens"`
+	FreshInputTokens  int64        `json:"fresh_input_tokens,omitempty"`
+	CachedInputTokens int64        `json:"cached_input_tokens,omitempty"`
+	OutputTokens      int64        `json:"output_tokens"`
+	Summary           *string      `json:"summary"`
+	Warning           *string      `json:"warning,omitempty"`
+	Error             *string      `json:"error"`
 	Problems     []RunProblem `json:"problems,omitempty"`
 	FailureKind  string       `json:"failure_kind,omitempty"`
 	RetryAt      *time.Time   `json:"retry_at,omitempty"`

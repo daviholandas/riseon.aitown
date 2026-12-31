@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"log/slog"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -73,6 +75,10 @@ func providerLabel(provider string) string {
 		return "Kilo"
 	}
 	return ""
+}
+
+func tokenLimitReason(limit int64) string {
+	return fmt.Sprintf("A execução foi interrompida por atingir o limite rígido de tokens (%d tokens; limite run_token_limit na configuração).", limit)
 }
 
 // runFailure uses fixed instructions and structured, validated runner metadata.
@@ -676,7 +682,7 @@ func (s *Service) resume(ctx context.Context, c card, r *record) error {
 			if len(x.Prompt) > maxPromptBytes {
 				return s.finish(ctx, fresh, r, "failed", reasonPromptSize)
 			}
-			receipt, err = s.runner.call(ctx, "POST", "", &runRequest{Role: x.Role, ID: x.ID, Prompt: x.Prompt, Models: x.Models})
+			receipt, err = s.runner.call(ctx, "POST", "", &runRequest{Role: x.Role, ID: x.ID, Prompt: x.Prompt, Models: x.Models, TokenLimit: s.cfg.RunTokenLimit})
 			if err == nil {
 				s.tracePhase(x.ID, "running", "Enviado ao Hermes")
 			}
@@ -712,6 +718,7 @@ func (s *Service) resume(ctx context.Context, c card, r *record) error {
 
 func (s *Service) account(run *board.Run, v result) {
 	run.InputTokens, run.OutputTokens = v.Input, v.Output
+	run.FreshInputTokens, run.CachedInputTokens = v.FreshInput, v.CachedInput
 	nowDay := utcNow().Format(time.DateOnly)
 	day := run.StartedAt.Format(time.DateOnly)
 	if nowDay != day {
@@ -735,6 +742,9 @@ func (s *Service) applyResult(ctx context.Context, c card, r *record, ck checkou
 	x := r.Active
 	run := &r.Runs[len(r.Runs)-1]
 	s.tracePhase(x.ID, "running", "Validando resposta")
+	if x.Result.StopReason == "token_limit" {
+		return s.finish(ctx, c, r, "failed", tokenLimitReason(s.cfg.RunTokenLimit))
+	}
 	if x.Result.State != "succeeded" || !x.Result.UsageKnown {
 		if x.Result.State == "stopped" {
 			return s.finish(ctx, c, r, "stopped", reasonStopped)
@@ -748,8 +758,12 @@ func (s *Service) applyResult(ctx context.Context, c card, r *record, ck checkou
 		run.FailureKind, run.RetryAt = failureKind(x.Result), failureRetryAt(x.Result)
 		return s.finish(ctx, c, r, "failed", runFailure(x.Result))
 	}
-	if x.Result.Input+x.Result.Output > s.cfg.RunTokenReserve {
-		return s.finish(ctx, c, r, "failed", "A execução excedeu a reserva de tokens (limite run_token_reserve na configuração).")
+	if used := x.Result.Input + x.Result.Output; used > s.cfg.RunTokenReserve {
+		warning := fmt.Sprintf("A execução excedeu a reserva de tokens (run_token_reserve: %d; usados: %d).", s.cfg.RunTokenReserve, used)
+		if run.Warning == nil || *run.Warning != warning {
+			run.Warning = &warning
+			slog.Warn("run exceeded token reserve", "repo", c.repo, "issue", c.issue.Number, "run_id", x.ID, "role", x.Role, "tokens", used, "reserve", s.cfg.RunTokenReserve)
+		}
 	}
 	if len(x.Result.Summary) > 128<<10 {
 		return s.finish(ctx, c, r, "failed", reasonRun)
