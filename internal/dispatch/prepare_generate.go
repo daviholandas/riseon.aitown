@@ -15,13 +15,15 @@ import (
 )
 
 const (
-	maxCommandLen        = 400
-	maxSensitivePaths    = 40
-	prepareAgentsMarker  = "<!-- aitown:factory-instructions -->"
-	prepareAgentsEndMark = "<!-- /aitown:factory-instructions -->"
-	prepareMiseMarker    = "# --- aitown:factory ---"
-	prepareMiseEndMark   = "# --- /aitown:factory ---"
-	prepareCommandNotice = "Atenção: os comandos confirmados serão executados no sandbox (sem Docker) e no CI."
+	maxCommandLen              = 400
+	maxSensitivePaths          = 40
+	prepareAgentsMarker        = "<!-- aitown:factory-instructions -->"
+	prepareAgentsEndMark       = "<!-- /aitown:factory-instructions -->"
+	prepareCodeownersStartMark = "# Factory v2 protected paths and sensitive areas."
+	prepareCodeownersEndMark   = "# End Factory v2 protected paths and sensitive areas."
+	prepareMiseMarker          = "# --- aitown:factory ---"
+	prepareMiseEndMark         = "# --- /aitown:factory ---"
+	prepareCommandNotice       = "Atenção: os comandos confirmados serão executados no sandbox (sem Docker) e no CI."
 )
 
 // Strict single-line command character policy: ASCII printable characters safe for
@@ -381,7 +383,7 @@ func generateProjectWorkflowYAML(defaultBranch string, c PrepareChoices) (string
 
 func generateCodeownersBlock(c PrepareChoices) string {
 	var b strings.Builder
-	b.WriteString("# Factory v2 protected paths and sensitive areas.\n")
+	b.WriteString(prepareCodeownersStartMark + "\n")
 	b.WriteString("# GitHub applies the last matching rule.\n")
 	required := slices.Clone(protectedCodeowners)
 	for _, p := range c.SensitivePaths {
@@ -391,6 +393,7 @@ func generateCodeownersBlock(c PrepareChoices) string {
 	for _, rule := range slices.Compact(required) {
 		fmt.Fprintf(&b, "%s %s\n", rule, c.Codeowner)
 	}
+	b.WriteString(prepareCodeownersEndMark + "\n")
 	return b.String()
 }
 
@@ -643,13 +646,90 @@ func mergeAgentsMD(existing, generated string) string {
 	return existing + sep + generated
 }
 
+// stripGeneratedCodeownersBlock removes only a previously generated Factory v2
+// CODEOWNERS block, preserving rules written both before and after it.
+// Handles blocks written with the explicit end marker as well as legacy blocks
+// that ended without one.
+func stripGeneratedCodeownersBlock(existingClean string) string {
+	startIdx := strings.Index(existingClean, prepareCodeownersStartMark)
+	if startIdx < 0 {
+		return existingClean
+	}
+	// Case 1: explicit start + end markers.
+	if endRel := strings.Index(existingClean[startIdx:], prepareCodeownersEndMark); endRel >= 0 {
+		endIdx := startIdx + endRel + len(prepareCodeownersEndMark)
+		if endIdx < len(existingClean) && existingClean[endIdx] == '\n' {
+			endIdx++
+		}
+		before := strings.TrimRight(existingClean[:startIdx], "\n")
+		after := strings.TrimLeft(existingClean[endIdx:], "\n")
+		switch {
+		case before == "":
+			return after
+		case after == "":
+			return before + "\n"
+		default:
+			return before + "\n\n" + after
+		}
+	}
+	// Case 2: legacy block without end marker. Consume only the header comments
+	// and contiguous rules belonging to the generated block (protected patterns
+	// or anchored /<path> entries assigned to the same block owner).
+	lines := strings.Split(existingClean[startIdx:], "\n")
+	i := 1 // skip start marker line
+	if i < len(lines) && strings.TrimSpace(lines[i]) == "# GitHub applies the last matching rule." {
+		i++
+	}
+	blockOwner := ""
+	protectedSet := make(map[string]bool, len(protectedCodeowners))
+	for _, p := range protectedCodeowners {
+		protectedSet[p] = true
+	}
+	for i < len(lines) {
+		raw := lines[i]
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			// Blank line terminates the legacy block.
+			i++
+			break
+		}
+		head := codeownersCommentSplit.Split(raw, 2)[0]
+		fields := strings.Fields(head)
+		if len(fields) != 2 || !codeownerPattern.MatchString(fields[1]) {
+			break
+		}
+		pat, own := fields[0], fields[1]
+		if !protectedSet[pat] && !strings.HasPrefix(pat, "/") {
+			break
+		}
+		if blockOwner == "" {
+			blockOwner = own
+		} else if own != blockOwner {
+			break
+		}
+		i++
+	}
+	before := strings.TrimRight(existingClean[:startIdx], "\n")
+	after := strings.TrimLeft(strings.Join(lines[i:], "\n"), "\n")
+	switch {
+	case before == "":
+		return after
+	case after == "":
+		return before + "\n"
+	default:
+		return before + "\n\n" + after
+	}
+}
+
 func mergeCodeowners(existing, generatedBlock, owner string) (string, bool, string) {
-	// Check if existing file already parses cleanly and ends with the same owner.
-	// If it ends with a different owner or contains placeholders, let the owner choose.
+	// Strip only our own prior block so rules before AND after it are preserved,
+	// then append the fresh block at the very end so GitHub's last-matching-rule
+	// precedence keeps all protected and sensitive rules effective.
 	existingClean := strings.ReplaceAll(existing, "\r\n", "\n")
+	base := strings.TrimRight(stripGeneratedCodeownersBlock(existingClean), "\n")
 	var lastOwner string
 	hasPlaceholder := false
-	for _, line := range strings.Split(existingClean, "\n") {
+	for _, line := range strings.Split(base, "\n") {
 		head := codeownersCommentSplit.Split(line, 2)[0]
 		fields := strings.Fields(head)
 		if len(fields) == 0 {
@@ -661,14 +741,6 @@ func mergeCodeowners(existing, generatedBlock, owner string) (string, bool, stri
 				hasPlaceholder = true
 			}
 		}
-	}
-	// Build merged version by replacing prior generated block if present or appending.
-	marker := "# Factory v2 protected paths and sensitive areas."
-	base := existingClean
-	if idx := strings.Index(existingClean, marker); idx >= 0 {
-		base = strings.TrimRight(existingClean[:idx], "\n")
-	} else {
-		base = strings.TrimRight(existingClean, "\n")
 	}
 	merged := generatedBlock
 	if base != "" {
