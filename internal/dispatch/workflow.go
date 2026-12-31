@@ -587,7 +587,7 @@ func (s *Service) advance(ctx context.Context, c *card) error {
 					return err
 				}
 			} else {
-				if fc.Base != base || (r.Head != "" && fc.Parent != r.Head) {
+				if fc.Base != base || (r.Head != "" && fc.Parent != r.Head && fc.Parent != r.UnpublishedHead) {
 					return s.block(ctx, *c, r, reasonBranch)
 				}
 				prompt, fits := fitCorrectionPrompt(*c, "engineer", fc.Problems, fc.Previous, "")
@@ -1275,6 +1275,13 @@ func (s *Service) deliver(ctx context.Context, c card, r *record, ck checkout, s
 			}
 			if authErr != nil {
 				return authErr
+			}
+		}
+		if p != nil && (r.ReviewedHead != "" || r.Review != "" || r.PullChecks != "pending") {
+			// Clear proof for the old head durably before the PR head changes.
+			r.ReviewedHead, r.Review, r.PullChecks = "", "", "pending"
+			if err := s.save(); err != nil {
+				return err
 			}
 		}
 	}

@@ -144,6 +144,39 @@ func TestBlockedWorkRefusesUnsafeAndSkipsEmpty(t *testing.T) {
 	}
 }
 
+func TestBlockedRevisionStaysDraftAndClearsOldReview(t *testing.T) {
+	f := newFixture(t)
+	ready(f, "bug", testOwner)
+	f.until(t, func() bool { return f.current("review") })
+	r := f.record12()
+	oldHead := r.Head
+	// Exercise the proof state directly to ensure it cannot carry to a new head.
+	r.ReviewedHead, r.Review, r.PullChecks = oldHead, "approved", "passing"
+	f.f.checksFail = true
+	f.worker.hold = true
+	f.until(t, func() bool { return len(f.worker.req) == 2 })
+	id := f.worker.req[1].ID
+	out := f.worker.results[id]
+	out.State, out.Summary = "succeeded", blockedAnswer
+	f.worker.results[id] = out
+	f.until(t, f.blocked)
+	if r.UnpublishedHead == "" || r.UnpublishedHead == oldHead || r.Head != oldHead || !f.f.prDraft || r.ReviewedHead != "" || r.Review != "" || r.PullChecks != "pending" || !f.current("in-progress") {
+		t.Fatalf("blocked revision was treated as reviewed: %+v", r)
+	}
+	if err := f.s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f.start(t)
+	cookie := loginFixture(t, f)
+	if res := httpFixture(f, "POST", itemAPI+"/retry", `{}`, cookie, true); res.Code != 202 {
+		t.Fatalf("retry: %d %s", res.Code, res.Body)
+	}
+	f.until(t, func() bool { return len(f.worker.req) == 3 })
+	if got := f.record12().Active.Parent; got != f.record12().UnpublishedHead {
+		t.Fatalf("revision parent %s was not saved head", got)
+	}
+}
+
 func TestBlockedDetailsPersistAndReachItem(t *testing.T) {
 	f := newFixture(t)
 	ready(f, "bug", testOwner)

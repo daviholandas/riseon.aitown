@@ -394,8 +394,8 @@ func formatNotifyMessage(kind, repo string, number int, title, detail, action, l
 	return truncateRunes(strings.Join(lines, "\n"), notifyTextMaxRunes)
 }
 
-// notifyFailureText mirrors web/dashboard/js/format.js KNOWN_FAILURE_REASONS using fixed pt-BR templates only.
-// It never forwards raw agent output, raw errors or secrets.
+// notifyFailureText mirrors web/dashboard/js/format.js KNOWN_FAILURE_REASONS using fixed pt-BR templates.
+// Blocked Engineer details are separately sanitized by notifyBlockedData.
 func notifyFailureText(item board.Item, run *board.Run) (what, next string) {
 	raw := ""
 	if item.BlockedReason != nil {
