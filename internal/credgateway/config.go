@@ -31,6 +31,9 @@ const (
 	// InjectTelegramPath rewrites the Bot API path `/bot<placeholder>/<method>` (and `/file/bot<placeholder>/...`)
 	// to carry the real token, which Telegram expects in the URL path.
 	InjectTelegramPath = "telegram_path"
+	// InjectTelegramNotify accepts only an authenticated {text, silent} JSON POST on one fixed path and builds
+	// the Telegram sendMessage request itself with the configured chat_id and link preview disabled.
+	InjectTelegramNotify = "telegram_notify"
 )
 
 // MinSecretLength rejects obviously wrong credentials (and keeps response redaction from matching noise).
@@ -55,8 +58,13 @@ type Route struct {
 	// CredentialEnv names the environment variable holding the secret. An empty value disables the route
 	// (requests get 503), so only configured providers are reachable.
 	CredentialEnv string `yaml:"credential_env"`
-	Inject        string `yaml:"inject"`
-	Header        string `yaml:"header"`
+	// CallerKeyEnv names the environment variable holding the bearer key required from callers on
+	// telegram_notify routes.
+	CallerKeyEnv string `yaml:"caller_key_env"`
+	// ChatIDEnv names the environment variable holding the fixed destination chat id on telegram_notify routes.
+	ChatIDEnv string `yaml:"chat_id_env"`
+	Inject    string `yaml:"inject"`
+	Header    string `yaml:"header"`
 	// Methods allowed on this route (default GET, HEAD, POST).
 	Methods []string `yaml:"methods"`
 	// Tailnet permits upstream addresses in the Tailnet CGNAT range (100.64.0.0/10); everything private,
@@ -90,6 +98,8 @@ type Route struct {
 	query       map[string]bool
 	stripBetas  map[string]bool // lower-cased `anthropic-beta` tokens dropped before forwarding
 	secret      string
+	callerKey   string
+	chatID      string
 	needles     [][]byte // every form of the route's secrets to redact from responses, logs and errors
 	methods     map[string]bool
 	paths       map[string]bool
@@ -202,12 +212,34 @@ func (c *Config) Resolve(getenv func(string) string) error {
 			if r.Header != "" {
 				return fmt.Errorf("route %q: header is only valid with inject: header", r.Name)
 			}
+			if r.CallerKeyEnv != "" || r.ChatIDEnv != "" {
+				return fmt.Errorf("route %q: caller_key_env and chat_id_env are only valid with inject: %s", r.Name, InjectTelegramNotify)
+			}
+		case InjectTelegramNotify:
+			if r.Header != "" || r.Provenance != nil || r.DirectOAuth || r.Tailnet || len(r.QueryParams) > 0 || len(r.StripBetas) > 0 || len(r.Hosts) > 0 {
+				return fmt.Errorf("route %q: %s does not allow header, provenance, direct_oauth, tailnet, hosts, query_params or strip_betas", r.Name, InjectTelegramNotify)
+			}
+			if !envNameRE.MatchString(r.CallerKeyEnv) {
+				return fmt.Errorf("route %q: caller_key_env %q is not a valid env name", r.Name, r.CallerKeyEnv)
+			}
+			if !envNameRE.MatchString(r.ChatIDEnv) {
+				return fmt.Errorf("route %q: chat_id_env %q is not a valid env name", r.Name, r.ChatIDEnv)
+			}
+			if len(r.Paths) != 1 {
+				return fmt.Errorf("route %q: %s requires exactly one fixed path", r.Name, InjectTelegramNotify)
+			}
+			if len(r.Methods) != 1 || r.Methods[0] != http.MethodPost {
+				return fmt.Errorf("route %q: %s requires methods: [POST]", r.Name, InjectTelegramNotify)
+			}
 		case InjectHeader:
 			if !headerRE.MatchString(r.Header) || isHopByHop(r.Header) {
 				return fmt.Errorf("route %q: invalid header %q", r.Name, r.Header)
 			}
+			if r.CallerKeyEnv != "" || r.ChatIDEnv != "" {
+				return fmt.Errorf("route %q: caller_key_env and chat_id_env are only valid with inject: %s", r.Name, InjectTelegramNotify)
+			}
 		default:
-			return fmt.Errorf("route %q: inject must be %s, %s or %s", r.Name, InjectBearer, InjectHeader, InjectTelegramPath)
+			return fmt.Errorf("route %q: inject must be %s, %s, %s or %s", r.Name, InjectBearer, InjectHeader, InjectTelegramPath, InjectTelegramNotify)
 		}
 
 		for _, beta := range r.StripBetas {
@@ -277,6 +309,24 @@ func (c *Config) Resolve(getenv func(string) string) error {
 		if r.Inject == InjectTelegramPath && strings.ContainsAny(secret, "/?#% ") {
 			return fmt.Errorf("route %q: %s is not a valid Bot API token", r.Name, r.CredentialEnv)
 		}
+		if r.Inject == InjectTelegramNotify {
+			if strings.ContainsAny(secret, "/?#% ") {
+				return fmt.Errorf("route %q: %s is not a valid Bot API token", r.Name, r.CredentialEnv)
+			}
+			callerKey := strings.TrimSpace(getenv(r.CallerKeyEnv))
+			chatID := strings.TrimSpace(getenv(r.ChatIDEnv))
+			if callerKey == "" || chatID == "" {
+				continue // disabled route: answered with 503, never forwarded
+			}
+			if strings.ContainsAny(callerKey, "\r\n\x00 ") || len(callerKey) < MinSecretLength {
+				return fmt.Errorf("route %q: %s must be at least %d characters without whitespace or control characters", r.Name, r.CallerKeyEnv, MinSecretLength)
+			}
+			if !validTelegramChatID(chatID) {
+				return fmt.Errorf("route %q: %s is not a valid Telegram chat id", r.Name, r.ChatIDEnv)
+			}
+			r.callerKey = callerKey
+			r.chatID = chatID
+		}
 		u, err := parseUpstream(upstream)
 		if err != nil {
 			return fmt.Errorf("route %q: %w", r.Name, err)
@@ -288,7 +338,11 @@ func (c *Config) Resolve(getenv func(string) string) error {
 		}
 		r.upstreamURL = u
 		r.secret = secret
-		r.needles = redactionNeedles(secret)
+		if r.Inject == InjectTelegramNotify {
+			r.needles = redactionNeedles(secret, r.callerKey, r.chatID)
+		} else {
+			r.needles = redactionNeedles(secret)
+		}
 	}
 	return nil
 

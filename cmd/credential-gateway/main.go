@@ -29,6 +29,12 @@ func main() {
 	// The secrets now live only in the route table; drop them from this process environment as well.
 	for _, r := range cfg.Routes {
 		_ = os.Unsetenv(r.CredentialEnv)
+		if r.CallerKeyEnv != "" {
+			_ = os.Unsetenv(r.CallerKeyEnv)
+		}
+		if r.ChatIDEnv != "" {
+			_ = os.Unsetenv(r.ChatIDEnv)
+		}
 	}
 	gw, err := credgateway.New(cfg, nil)
 	if err != nil {

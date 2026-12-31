@@ -57,11 +57,13 @@ type routeCtxKey struct{}
 
 // Gateway is the credential-injecting reverse proxy.
 type Gateway struct {
-	routes  map[string]*Route
-	byHost  map[string]*Route
-	maxBody int64
-	sem     chan struct{}
-	proxy   *httputil.ReverseProxy
+	routes     map[string]*Route
+	byHost     map[string]*Route
+	maxBody    int64
+	sem        chan struct{}
+	proxy      *httputil.ReverseProxy
+	tlsConfig  *tls.Config
+	notifyHTTP *http.Client
 
 	// LookupNetIP and DialContext are overridable for tests.
 	LookupNetIP func(ctx context.Context, network, host string) ([]netip.Addr, error)
@@ -95,6 +97,8 @@ func New(cfg *Config, tlsConfig *tls.Config) (*Gateway, error) {
 	if tlsConfig == nil {
 		tlsConfig = &tls.Config{MinVersion: tls.VersionTLS12}
 	}
+	g.tlsConfig = tlsConfig.Clone()
+	g.notifyHTTP = g.notifyClient()
 	transport := &http.Transport{
 		Proxy:                 nil, // never chained through an ambient proxy
 		DialContext:           g.dialUpstream,
@@ -191,6 +195,10 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		defer func() { <-g.sem }()
 	default:
 		g.reject(w, r, start, name, http.StatusServiceUnavailable, "too many concurrent requests")
+		return
+	}
+	if route.Inject == InjectTelegramNotify {
+		g.handleTelegramNotify(w, r, start, route, rest)
 		return
 	}
 	if r.ContentLength > g.maxBody {
@@ -293,6 +301,18 @@ func splitRoute(p string) (name, rest string) {
 func (r *Route) upstreamPath(rest string) (string, error) {
 	if strings.Contains(rest, "..") {
 		return "", errors.New("path traversal rejected")
+	}
+	if r.Inject == InjectTelegramNotify {
+		if !r.paths[rest] {
+			return "", errors.New("path not allowed")
+		}
+		return r.upstreamURL.Path + "/bot" + r.secret + "/sendMessage", nil
+	}
+	if r.Inject == InjectTelegramNotify {
+		if !r.paths[rest] {
+			return "", errors.New("path not allowed")
+		}
+		return r.upstreamURL.Path + "/bot" + r.secret + "/sendMessage", nil
 	}
 	if r.Inject == InjectTelegramPath {
 		m := telegramPathRE.FindStringSubmatch(rest)
@@ -656,6 +676,8 @@ func (g *Gateway) githubAppClient(tlsConfig *tls.Config) *http.Client {
 	if tlsConfig == nil {
 		tlsConfig = &tls.Config{MinVersion: tls.VersionTLS12}
 	}
+	g.tlsConfig = tlsConfig.Clone()
+	g.notifyHTTP = g.notifyClient()
 	return &http.Client{
 		Transport: &http.Transport{
 			DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
