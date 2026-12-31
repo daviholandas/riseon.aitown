@@ -41,21 +41,31 @@ Findings without an automatic repair alert after at least three consecutive bad 
 
 1. Use the existing **alerts bot**, distinct from the Hermes bot. The Worker is the sole holder of the alerts bot token. It only calls `sendMessage` (plain text, no `parse_mode`) and never registers a webhook or reads bot updates. Have the owner's chat ID ready.
 2. Generate a fresh 32-byte lowercase hex send key (`openssl rand -hex 32`) **for each server** and store it in your password manager.
-   - `WATCHDOG_ORIGINS` is a comma-separated list of lowercase origin IDs. The repository default stays `bright`.
-   - `WATCHDOG_PROFILES` maps each origin to its profile (`bright` or `handover`), for example `bright:bright,handover:handover`. For backward compatibility, `bright` defaults to profile `bright` when omitted; **any other origin without an explicit profile is refused (HTTP 401)**.
+   - `WATCHDOG_ORIGINS` is a comma-separated list of lowercase origin IDs. The repository default in `watchdog/worker/wrangler.toml` is `bright,handover`: both servers are part of every installation.
+   - `WATCHDOG_PROFILES` maps each origin to its profile (`bright` or `handover`); the default is `bright:bright,handover:handover`. For backward compatibility, `bright` defaults to profile `bright` when omitted; **any other origin without an explicit profile is refused (HTTP 401)**.
    - Each origin ID uses secret `WATCHDOG_KEY_<ORIGIN>` (uppercase, `-` replaced with `_`), so `handover` uses `WATCHDOG_KEY_HANDOVER`.
    - A Handover key cannot report Bright services, and a Bright key cannot report Handover applications or deployer codes.
 3. Enable `workers.dev` and create a placeholder Worker in the Cloudflare dashboard. Choose a private, hard-to-guess name different from the default in the public repository. Keep the resulting URL in private inventory. Set `WATCHDOG_WORKER_NAME` locally and deploy with a **Workers Editor** token scoped to that Worker. A token that creates a new Worker itself requires **Admin** at the Workers product scope. Supply the account ID and deployment token as `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` in the workstation environment. [Cloudflare Workers permissions](https://developers.cloudflare.com/workers/authorization/) This step is needed once.
-4. In `watchdog/worker`, run `npm ci`, `npm test` and `npm run check`. Deploy with `--name "$WATCHDOG_WORKER_NAME"` and a private mode-0600 secrets JSON file outside the checkout containing `TELEGRAM_ALERTS_TOKEN`, `TELEGRAM_CHAT_ID`, `WATCHDOG_KEY_BRIGHT`, and (when enabling Handover) `WATCHDOG_KEY_HANDOVER`:
+4. Keep the Worker settings in the repository at `watchdog/worker/wrangler.toml` (`WATCHDOG_ORIGINS`, `WATCHDOG_PROFILES`, `HEARTBEAT_TIMEOUT_SECONDS`; silence detection defaults to 600 and accepts 60–86,400). Put the Worker secrets in one **SOPS-encrypted** file outside the checkout, with top-level keys `TELEGRAM_ALERTS_TOKEN`, `TELEGRAM_CHAT_ID`, `WATCHDOG_KEY_BRIGHT` and `WATCHDOG_KEY_HANDOVER` (one distinct `WATCHDOG_KEY_<ORIGIN>` for every origin in `WATCHDOG_ORIGINS`). Never keep an unencrypted copy on disk:
    ```sh
-   npx --no-install wrangler deploy --name "$WATCHDOG_WORKER_NAME" \
-     --var WATCHDOG_ORIGINS:bright,handover \
-     --var WATCHDOG_PROFILES:bright:bright,handover:handover \
-     --secrets-file /path/to/private-watchdog-secrets.json
+   export TF_STATE_AGE_KEY="$HOME/.config/sops/age/keys.txt"   # operator age key, see external-resources.md
+   umask 077
+   sops --encrypt --age "$(age-keygen -y "$TF_STATE_AGE_KEY")" \
+     --input-type yaml --output-type yaml /dev/stdin \
+     > "$HOME/.config/aitown/watchdog-secrets.enc.yaml"
+   # Paste the YAML keys from your password manager, then verify names only:
+   sops -d --output-type json "$HOME/.config/aitown/watchdog-secrets.enc.yaml" | jq 'keys'
    ```
-   Remove the local secrets file after deployment. Keep using `--name "$WATCHDOG_WORKER_NAME"` on future deployments.
-   To change silence detection, set `HEARTBEAT_TIMEOUT_SECONDS` (60–86,400, default 600).
-   Existing Bright Durable Object state and keys continue working with no changes on Bright.
+5. Deploy from the repository with one command. It installs the pinned packages when needed, validates the secret names, refuses an origin without its key and refuses two origins sharing a key, pipes the decrypted JSON on stdin to `wrangler secret bulk` and deploys code and `wrangler.toml` vars. Secrets are never written to disk in clear or passed as process arguments; the command is idempotent:
+   ```sh
+   export CLOUDFLARE_ACCOUNT_ID=...
+   export CLOUDFLARE_API_TOKEN=...            # Workers Editor token for this Worker
+   export WATCHDOG_WORKER_NAME=...            # private name, not the repo default
+   export WATCHDOG_SECRETS_FILE="$HOME/.config/aitown/watchdog-secrets.enc.yaml"
+   watchdog/worker/deploy.sh
+   ```
+   Do not use `wrangler deploy --secrets-file`: that requires a clear secrets file on disk. Existing keys survive an update (`wrangler deploy` never deletes secrets), and Durable Object state survives because the script name, `Monitor` class and migration tag `v1` stay the same. Bright's existing state continues working with no changes.
+   **Always deploy the Worker before a server reports a new target** (a new service or application code, or a new origin): the Worker refuses a whole report with an unknown target. Both `bright` and `handover` are configured by default; to add another origin, update `WATCHDOG_ORIGINS` and `WATCHDOG_PROFILES` in `watchdog/worker/wrangler.toml`, add its `WATCHDOG_KEY_<ORIGIN>` to the encrypted secrets file, run `watchdog/worker/deploy.sh`, and only then enable that server with its send key.
 
 Use a SQLite Durable Object per origin. Its atomic state and persistent alarm handle replay, deadlines and ordered delivery without the eventual consistency or periodic scans of cron plus KV. At one heartbeat per minute an origin normally uses about 1,440 Worker requests, 1,440 Durable Object requests, 2,880 row writes, and roughly 2,880 row reads per day. Even with 100 delivered notices and 100 retries in one day, budget fewer than 1,700 Durable Object requests, about 3,600 row writes, and at most roughly 155 GB-s at 128 MiB with a five-second Telegram timeout and a conservative 0.1 seconds per heartbeat. Free allowances include 100,000 Worker requests/day, 100,000 Durable Object requests/day, 13,000 GB-s/day, 100,000 SQLite rows written/day, 5 million read/day and 5 GB stored per account. Worker Free also allows 10 ms CPU and 50 subrequests per invocation. The limits are account-wide. [Workers limits](https://developers.cloudflare.com/workers/platform/limits/) · [Durable Objects pricing](https://developers.cloudflare.com/durable-objects/platform/pricing/) Two origins use about twice the figures given for one.
 
@@ -99,5 +109,5 @@ The bot sends a message marked **TESTE** naming that server's origin. Use `sudo 
 - Both playbooks (`nodes/bright/ansible/playbook.yml` and `nodes/handover/ansible/playbook.yml`) acquire a separate `installer` pause lease before making changes and release it in `always:` even when a task fails. If Ansible loses access, the lease expires after 4 hours.
 - `sudo systemctl status aitown-watchdog-check.timer aitown-watchdog-report.timer` shows timer status. Inspect `/var/lib/aitown-watchdog/status.json` for the last check and pending events. No application logs, environment variables, or secrets are included in reports.
 - To remove the watchdog from a server:
-  1. First remove the origin from the Worker's `WATCHDOG_ORIGINS` and `WATCHDOG_PROFILES` and delete its `WATCHDOG_KEY_<ORIGIN>` secret (so stopping the timers does not alert as an outage).
+  1. First remove the origin from `WATCHDOG_ORIGINS` and `WATCHDOG_PROFILES` in `watchdog/worker/wrangler.toml`, set its `WATCHDOG_KEY_<ORIGIN>` to `null` in the encrypted secrets file (which makes `wrangler secret bulk` delete it, or delete it directly with `wrangler secret delete --name "$WATCHDOG_WORKER_NAME"`) and run `watchdog/worker/deploy.sh` (so stopping the timers does not alert as an outage).
   2. Set `bright_watchdog_enabled: false` (Bright) or `handover_watchdog_enabled: false` (Handover) and re-run that server's playbook. This stops the timers and removes the units, reporter account, egress rules, binary, and send key while preserving root history under `/var/lib/aitown-watchdog`.
