@@ -123,8 +123,11 @@ def load():
     environment.BaseEnvironment = BaseEnvironment
     sys.modules.update({"agent": agent, "agent.terminal_env_provider": providers,
                         "terminal_backends": backends, "terminal_backends.environment": environment})
-    spec = importlib.util.spec_from_file_location("aitown_sandbox_plugin", ROOT / "factory/sandbox/__init__.py")
+    spec = importlib.util.spec_from_file_location("aitown_sandbox_plugin", ROOT / "factory/sandbox/__init__.py",
+                                                  submodule_search_locations=[str(ROOT / "factory/sandbox")])
     module = importlib.util.module_from_spec(spec)
+    # Registered as a package before it runs: the plugin imports its sibling modules relatively, as in Hermes.
+    sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
 
