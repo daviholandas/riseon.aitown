@@ -116,6 +116,15 @@ fi
 
 echo "==> 4/7 Go CLI + sandbox-broker + egress-proxy + credential-gateway vet, race tests and build"
 make cli-test cli-build broker-build egress-proxy-build credential-gateway-build
+# The images copy each internal package by name, so a new import compiles here but not in the image build.
+for dockerfile in nodes/bright/images/*/Dockerfile; do
+  image="$(basename "$(dirname "$dockerfile")")"
+  [[ -d "cmd/$image" ]] || continue
+  deps="$(go list -deps "./cmd/$image")"
+  while IFS= read -r pkg; do
+    grep -qE "^COPY $pkg(/| )" "$dockerfile" || { echo "ERROR: $dockerfile does not copy $pkg" >&2; exit 1; }
+  done < <(sed -n 's|^github.com/daviholandas/riseon.aitown/\(internal/[^/]*\).*|\1|p' <<<"$deps" | sort -u)
+done
 
 echo "==> 5/7 Bilingual EN/PT-BR documentation parity check"
 diff -u <(cd docs/en && find . -type f | sort) <(cd docs/pt-BR && find . -type f | sort)

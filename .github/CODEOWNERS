@@ -3,6 +3,7 @@
 /cmd/sandbox-broker/**                   @daviholandas
 /nodes/bright/images/sandbox-broker/**            @daviholandas
 /internal/sandboxbroker/**               @daviholandas
+/internal/fsx/**                         @daviholandas
 /nodes/bright/credential-gateway/**               @daviholandas
 /internal/credgateway/**                 @daviholandas
 /nodes/bright/sandbox/egress-allowlist.yaml       @daviholandas

@@ -11,6 +11,7 @@ on:
     paths:
       - "cmd/sandbox-*/**"
       - "internal/sandboxbroker/**"
+      - "internal/fsx/**"
       - "internal/egressproxy/**"
       - "nodes/bright/**"
       - "tests/e2e/**"

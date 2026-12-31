@@ -26,6 +26,7 @@ on:
       - "internal/dispatch/**"
       - "internal/credgateway/**"
       - "internal/sandboxbroker/**"
+      - "internal/fsx/**"
       - "internal/egressproxy/**"
       - "go.mod"
       - "go.sum"
