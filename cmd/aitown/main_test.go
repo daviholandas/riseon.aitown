@@ -8,7 +8,7 @@ import (
 )
 
 func TestRootCommandTreeIsFlatAndDiscoverable(t *testing.T) {
-	want := map[string]bool{"provision": true, "secrets": true, "setup": true, "ssh": true, "status": true}
+	want := map[string]bool{"node": true, "provision": true, "secrets": true, "setup": true, "ssh": true, "status": true}
 	seen := map[string]bool{}
 	for _, c := range rootCmd.Commands() {
 		if c.Name() == "help" || c.Name() == "completion" {
@@ -51,7 +51,7 @@ func TestRemovedCommandsStayRemoved(t *testing.T) {
 			t.Errorf("%s must not exist", strings.Join(path, " "))
 		}
 	}
-	for _, path := range [][]string{{"provision", "config", "set"}, {"provision", "host-key", "trust"}, {"provision", "tailnet", "switch"}, {"secrets", "import-file"}, {"setup", "bright-images-sync"}} {
+	for _, path := range [][]string{{"node", "install"}, {"node", "secrets"}, {"provision", "config", "set"}, {"provision", "host-key", "trust"}, {"provision", "tailnet", "switch"}, {"secrets", "import-file"}, {"setup", "bright-images-sync"}} {
 		if c, _, err := rootCmd.Find(path); err != nil || c.CommandPath() != "aitown "+strings.Join(path, " ") {
 			t.Errorf("%s is missing", strings.Join(path, " "))
 		}

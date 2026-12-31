@@ -32,9 +32,14 @@
     # Play variables win over the inventory, so what the operator may set has no value here, only a default at use.
     headscale_records: >-
       {{ [{'name': 'bright.' ~ internal_domain, 'value': bright_tailnet_ip},
-          {'name': 'handover.' ~ internal_domain, 'value': handover_tailnet_ip},
           {'name': 'factory.' ~ internal_domain, 'value': bright_tailnet_ip}]
-         + (headscale_extra_records | default([])) }}
+         + ([{'name': 'handover.' ~ internal_domain, 'value': handover_tailnet_ip | trim}]
+            if (handover_tailnet_ip | default('') | trim | length > 0) else [])
+         + (headscale_extra_records | default([])
+            | selectattr('value', 'defined')
+            | rejectattr('value', 'none')
+            | rejectattr('value', 'equalto', '')
+            | list) }}
   pre_tasks:
     - name: Load the version pins shared with the other hosts
       ansible.builtin.include_vars:
@@ -68,7 +73,9 @@
         file: tasks/verify-state.yml
         apply:
           tags: [always]
-      when: not headscale_db.stat.exists
+      when:
+        - not headscale_db.stat.exists
+        - not (bright_restore | default(false) | bool)
       tags: [always]
 
   tasks:
@@ -130,6 +137,7 @@
         - name: Close public SSH once the tailnet path is proven
           ansible.builtin.import_role:
             name: ssh_lockdown
+          when: not (bright_defer_lockdown | default(false) | bool)
           tags: [lockdown]
 
         - name: Enable factory services on the running platform
@@ -137,7 +145,9 @@
             file: tasks/factory.yml
             apply:
               tags: [factory]
-          when: bright_factory_enabled | default(false) | bool
+          when:
+            - bright_factory_enabled | default(false) | bool
+            - not (bright_defer_lockdown | default(false) | bool)
           tags: [factory]
 
         - name: Return to the phase 1 service set
@@ -145,12 +155,16 @@
             file: tasks/factory-disable.yml
             apply:
               tags: [factory]
-          when: not (bright_factory_enabled | default(false) | bool) and factory_overlay.stat.exists
+          when:
+            - not (bright_factory_enabled | default(false) | bool)
+            - factory_overlay.stat.exists
+            - not (bright_defer_lockdown | default(false) | bool)
           tags: [factory]
 
         - name: Converge the Bright watchdog
           ansible.builtin.import_role:
             name: bright_watchdog
+          when: not (bright_defer_lockdown | default(false) | bool)
           tags: [watchdog]
 
       always:
