@@ -417,6 +417,9 @@ func notifyFailureText(item board.Item, run *board.Run) (what, next string) {
 	case fk == "budget_exceeded" || fk == "usage_missing" || strings.Contains(lower, "excedeu a reserva de tokens"):
 		return "O uso de tokens excedeu a reserva ou não foi confirmado.",
 			"Verifique o limite de reserva de tokens na configuração da Factory ou divida a tarefa em partes menores antes de tentar novamente."
+	case strings.Contains(lower, "limite de memória do ambiente de trabalho"):
+		return "A execução ultrapassou o limite de memória do ambiente de trabalho.",
+			"Rode testes e builds com menos paralelismo e tente novamente."
 	case strings.Contains(lower, "provedor ou modelo inesperado"):
 		return "O Hermes informou um provedor ou modelo inesperado.",
 			"Confira a configuração de modelos permitidos para este papel na tela Agentes antes de tentar novamente."

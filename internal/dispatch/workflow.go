@@ -35,6 +35,9 @@ const (
 	reasonTooManyEdits = "A issue tem mais de 1.000 edições (limite de 10 páginas do histórico) e não pode ser verificada automaticamente. Abra uma nova issue para continuar."
 	reasonCheckoutLost = "O checkout preservado do Engineer não pôde ser verificado para a correção automática."
 	reasonMergedReview = "O PR foi mesclado durante a revisão."
+	// reasonMemory: the sandbox ran out of memory one time too many (runner stop_reason out_of_memory).
+	reasonMemory = "A execução ultrapassou o limite de memória do ambiente de trabalho mesmo depois de recriá-lo duas vezes. " +
+		"Rode testes e builds com menos paralelismo e tente novamente."
 )
 
 func (s *Service) dispatcherSetBlocked(c card) bool {
@@ -974,6 +977,9 @@ func (s *Service) applyResult(ctx context.Context, c card, r *record, ck checkou
 	s.tracePhase(x.ID, "running", "Validando resposta")
 	if x.Result.StopReason == "token_limit" {
 		return s.finish(ctx, c, r, "failed", tokenLimitReason(s.cfg.RunTokenLimit))
+	}
+	if x.Result.StopReason == "out_of_memory" {
+		return s.finish(ctx, c, r, "failed", reasonMemory)
 	}
 	if x.Result.State != "succeeded" || !x.Result.UsageKnown {
 		if x.Result.State == "stopped" {

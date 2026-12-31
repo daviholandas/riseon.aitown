@@ -35,6 +35,9 @@ MAX_LOG_READ_BYTES = 4 * 1024 * 1024
 MAX_BUILD_SECONDS = 1.5
 RETENTION_MAX_AGE_SECONDS = 30 * 86400
 RETENTION_MAX_TOTAL_BYTES = 200 * 1024 * 1024
+# Per-run event log of the sandbox plugin (factory/sandbox/__init__.py): one JSON object per line telling how the
+# run's sandbox ended, under <profile_home>/logs/.
+SANDBOX_LOG = "aitown-sandbox.log"
 
 TRACE_RUN_ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 REDACTED = "[REDACTED]"
@@ -921,6 +924,95 @@ def _parse_logs(logs_dir: Path, deadline: float, order_counter: list[int]) -> tu
     return records, had_data, model_calls_seen
 
 
+# ---------------------------------------------------------------------------
+# Sandbox events (the plugin's own log: a sandbox that ran out of memory and was recreated, or ended the run)
+# ---------------------------------------------------------------------------
+
+_SANDBOX_EVENT_TITLES = {
+    "out_of_memory": "Ambiente de trabalho sem memória",
+    "expired": "Ambiente de trabalho expirado",
+}
+
+
+def _memory_limit(memory_mb) -> str:
+    mb = _int_or_none(memory_mb)
+    if mb is None or mb <= 0:
+        return "o limite de memória"
+    if mb % 1024 == 0:
+        return f"o limite de {mb // 1024} GB de memória"
+    return f"o limite de {mb} MB de memória"
+
+
+def _sandbox_event_text(event: dict) -> str:
+    """Plain pt-BR for the owner: what happened to the sandbox and what it means for the run."""
+    kind = str(event.get("event") or "")
+    restarts = _nonneg_int(event.get("memory_restarts")) or 0
+    terminal = event.get("terminal") is True
+    if kind == "out_of_memory" and not terminal:
+        attempt = _nonneg_int(event.get("restart")) or restarts
+        limit = _memory_limit(event.get("memory_mb"))
+        return (f"O ambiente de trabalho passou do {limit} e foi encerrado pelo sistema. Ele foi recriado "
+                f"(tentativa {attempt} de {_nonneg_int(event.get('max_restarts')) or 2}) com os mesmos arquivos; "
+                "processos em segundo plano e /tmp foram perdidos. O comando que falhou não foi repetido.")
+    if kind == "out_of_memory":
+        kills = restarts + 1
+        limit = _memory_limit(event.get("memory_mb"))
+        return (f"O ambiente de trabalho passou do {limit} pela {kills}ª vez, mesmo após {restarts} recriações. "
+                "A execução foi encerrada por falta de memória: use menos paralelismo nos testes e builds.")
+    if kind == "expired":
+        return "O tempo de vida do ambiente de trabalho acabou e a execução foi encerrada."
+    return "O ambiente de trabalho foi encerrado e a execução não pode continuar."
+
+
+def _read_sandbox_events(logs_dir: Path, deadline: float, order_counter: list[int]) -> list[dict]:
+    """Steps from the sandbox plugin's event log. Corrupt lines are skipped; nothing here raises."""
+    path = logs_dir / SANDBOX_LOG
+    records: list[dict] = []
+    try:
+        if not path.is_file() or path.stat().st_size > MAX_LOG_READ_BYTES or time.monotonic() >= deadline:
+            return records
+        raw = path.read_bytes()[:MAX_LOG_READ_BYTES].decode("utf-8", errors="replace")
+    except OSError:
+        return records
+    for line in raw.splitlines():
+        if time.monotonic() >= deadline:
+            break
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(event, dict) or not isinstance(event.get("event"), str):
+            continue
+        kind = event["event"]
+        epoch, at = _to_rfc3339(event.get("at"))
+        order_counter[0] += 1
+        rec = _make_step(
+            epoch=epoch, at=at, priority=25, order=order_counter[0],
+            kind="sandbox", status="failed",
+            title=_SANDBOX_EVENT_TITLES.get(kind, "Ambiente de trabalho encerrado"),
+            output=_sandbox_event_text(event),
+        )
+        rec["step"]["event"] = kind
+        rec["step"]["terminal"] = event.get("terminal") is True
+        records.append(rec)
+    return records
+
+
+def sandbox_memory_exhausted(trace: dict | None) -> bool:
+    """True when the run ended because its sandbox ran out of memory one time too many (the plugin's terminal
+    event): the run failed for memory, whatever the agent answered afterwards."""
+    if not isinstance(trace, dict):
+        return False
+    for step in trace.get("steps") or []:
+        if (isinstance(step, dict) and step.get("kind") == "sandbox" and step.get("event") == "out_of_memory"
+                and step.get("terminal") is True):
+            return True
+    return False
+
+
 def _merge_tool_log_events(db_records: list[dict], log_records: list[dict]) -> list[dict]:
     """Attach log-only durations/errors to state.db tool steps to avoid duplicates,
     keeping log-only tool errors that never reached state.db."""
@@ -1047,6 +1139,9 @@ def build_trace(
     try:
         db_records, (db_had_data, usage_rows) = _read_state_db(home_path / "state.db", deadline, order_counter)
         log_records, log_had_data, model_calls_seen = _parse_logs(home_path / "logs", deadline, order_counter)
+        sandbox_records = _read_sandbox_events(home_path / "logs", deadline, order_counter)
+        log_had_data = log_had_data or bool(sandbox_records)
+        log_records = log_records + sandbox_records
 
         # Fallback to session_model_usage when agent.log had no per-call API lines.
         if model_calls_seen == 0 and usage_rows:
