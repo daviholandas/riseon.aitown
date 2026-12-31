@@ -12,16 +12,21 @@ aitown node install bright --restore # Restore latest daily restic backup (empty
 The [installation runbook](../../v2/bright-install.md) gives the full flow, secrets, measured VM lab times and rollback.
 
 1. **Preflight before touching the host:** validates `inventory.yml` (`projects: []` and empty `handover_tailnet_ip` are
-   valid for a new install), decrypts `secrets.enc.yml` in memory (listing missing key names only), checks Headscale DNS,
-   SSH reachability, host key confirmation against the console, OS, architecture and server size.
+   valid for a new install; `handover_public_ip` is explicit), decrypts `secrets.enc.yml` in memory (listing missing key
+   names only, including `bright_watchdog_send_key`), checks Headscale DNS, SSH reachability (accepting a tailnet
+   candidate only when the remote host itself holds the configured public IP), host key confirmation against the
+   console, Ubuntu **26.04**, architecture and server size.
 2. **Image digests:** reuses `provision.SyncBrightImages` (the verifier behind `aitown setup bright-images-sync`) in
-   check-only mode. Empty `bright_image_revision` resolves the latest successful **Bright Images** build on `main` and
-   saves only the revision and digest lines into `inventory.yml` (mode `0600`, backup saved). Later runs without `--rev`
-   stay pinned so reruns report `changed=0`.
-3. **Phase 1a, workstation enrollment and lockdown:** on a new empty Headscale (`headscale_allow_empty=true`), Bright
-   takes `100.64.0.1` first with public SSH still open. The CLI enrolls (or re-enrolls from an old network with the same
-   server URL) the workstation using a single-use short-lived `tag:workstation` key, pins `100.64.0.1`, and only then
-   runs `ssh_lockdown` (which proves tailnet SSH twice with a 3-minute auto-revert).
+   check-only mode. Empty `bright_image_revision` resolves the latest successful **Bright Images** build on `main`,
+   refuses checkout `HEAD` mismatch on a new install unless `--allow-checkout-mismatch` is passed (warning on updates),
+   and saves only the revision and digest lines into `inventory.yml` (mode `0600`, backup saved). Later runs without
+   `--rev` stay pinned so reruns report `changed=0`.
+3. **Phase 1a, resumable state, workstation profile and full playbook:** records the chosen mode in root-only
+   `/var/lib/aitown/install-mode` before phase 1a and removes it only after all checks pass (so interrupted installs
+   resume cleanly and a conflicting mode is refused). On a new empty Headscale (`headscale_allow_empty=true`), Bright
+   takes `100.64.0.1` first with public SSH still open. The CLI adds a **new** Tailscale profile via `tailscale login`
+   carrying over current preferences (`--accept-dns`, `--operator`, etc.; rolling back on failure), pins `100.64.0.1`,
+   and then runs the same full playbook over `ops@100.64.0.1` that updates use.
 4. **Phase 2 and verification:** runs Hermes, credential gateway, broker, egress proxies, dispatcher, dashboard and
    watchdog over the tailnet, then runs the verification checks automatically and lists the remaining human-only steps
    (agent CLI logins and adding phones/devices).

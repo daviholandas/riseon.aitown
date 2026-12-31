@@ -33,31 +33,41 @@ aitown node install bright --rev <40-hex-sha>
 
 What `aitown node install bright` does automatically:
 - **Preflight (before touching the host):** checks local tools, `inventory.yml` (allowing `projects: []` and empty
-  `handover_tailnet_ip` on a new bright), decrypts `secrets.enc.yml` in memory and lists any missing key **names**
-  (never values), checks DNS of `headscale.<domain>`, checks SSH reachability, requires confirmation of the host key
-  fingerprint against the console (refusing changed keys unless explicitly confirmed with `--accept-host-key`), checks
-  OS, architecture, vCPU and RAM minimums (defaults from #138; overridable with `expected_cpus` / `expected_memory_mb`),
-  and detects the mode (`new`, `update`, `restore`, or `migrate`). Refuses `--restore` on a live server with Headscale state.
+  `handover_tailnet_ip` on a new bright; validating watchdog endpoints when enabled), decrypts `secrets.enc.yml` in
+  memory and lists any missing key **names** (never values, including `bright_watchdog_send_key` when
+  `bright_watchdog_enabled: true`), checks DNS of `headscale.<domain>`, checks SSH reachability (accepting a tailnet
+  candidate only when the remote machine itself holds `bright_public_ip`, so an old bright at `100.64.0.1` is never
+  touched during a reinstall), requires confirmation of the host key fingerprint against the console (refusing changed
+  keys unless explicitly confirmed with `--accept-host-key`), checks Ubuntu **26.04**, architecture, vCPU and RAM
+  minimums (defaults from #138; overridable with `expected_cpus` / `expected_memory_mb`), and reads
+  `/var/lib/aitown/install-mode` to resume an interrupted install or refuse a conflicting mode. Refuses `--restore` on a
+  live server with Headscale state.
 - **Secrets (`aitown node secrets bright`):** asks without echo for human-only values, generates random keys
-  (`metrics_token`, `RESTIC_PASSWORD`, `DISPATCHER_METRICS_TOKEN`), reuses `handover_metrics_token` when the handover
-  secrets file already exists, keeps existing values, and encrypts directly from stdin into `secrets.enc.yml` (mode
-  `0600`). Plaintext never reaches the disk.
+  (`metrics_token`, `RESTIC_PASSWORD`, `DISPATCHER_METRICS_TOKEN`, `bright_watchdog_send_key`), reuses
+  `handover_metrics_token` when the handover secrets file already exists, keeps existing values, and encrypts directly
+  from stdin into `secrets.enc.yml` (mode `0600`). Plaintext never reaches the disk.
 - **Image digests:** reuses `provision.SyncBrightImages` (the same resolver and Cosign + SLSA v1 provenance verifier
   behind `aitown setup bright-images-sync`, invoked with `CheckOnly: true` so no separate dotenv file is written). On a
   first install with an empty `bright_image_revision`, it resolves the latest successful **Bright Images** build on
-  `main`, prints its revision and date, warns if the local checkout `HEAD` differs, refuses downgrades unless
-  `--allow-downgrade` is passed, saves only the revision and digest lines in `inventory.yml` (mode `0600`, atomic write,
-  previous file backed up as `inventory.yml.before-<shortsha>`).
-- **Empty Headscale and workstation enrollment:** runs phase 1a with `headscale_allow_empty=true` and
-  `bright_defer_lockdown=true`, keeping public SSH open. Detects when the workstation is unjoined or still joined to an
-  **old** Headscale with the same server URL (by checking `Self.PublicKey` against the new Headscale's node list),
-  creates a single-use short-lived `tag:workstation` key (never printed, logged or passed on argv), re-enrolls the
-  workstation (best-effort `tailscale logout` plus `tailscale up --force-reauth`), pins `100.64.0.1` with the already
-  confirmed host key, and only then runs `ssh_lockdown` (which proves tailnet SSH twice with a 3-minute auto-revert).
-  Phase 2 and watchdog then run over the tailnet as `ops`.
+  `main`, prints its revision and date, refuses a checkout `HEAD` mismatch on a new/restore install unless
+  `--allow-checkout-mismatch` is passed (warning on updates), refuses downgrades unless `--allow-downgrade` is passed,
+  and saves only the revision and digest lines in `inventory.yml` (mode `0600`, atomic write, previous file backed up
+  as `inventory.yml.before-<shortsha>`).
+- **Empty Headscale, resumable mode marker and workstation profile:** records the chosen mode in root-only
+  `/var/lib/aitown/install-mode` before phase 1a and removes it only after all checks pass (so an interrupted phase 1a
+  or restore continues cleanly and a different mode is refused). Runs phase 1a with `headscale_allow_empty=true` and
+  `bright_defer_lockdown=true`, keeping public SSH open. Detects when the workstation is unjoined or joined to an
+  **old** Headscale (by checking `Self.PublicKey` against the new Headscale's node list), creates a single-use
+  short-lived `tag:workstation` key (never printed, logged or passed on argv), adds a **new** Tailscale profile via
+  `tailscale login` carrying over current preferences (`--accept-dns`, `--operator`, etc., keeping the old profile and
+  switching back to it on any failure), pins `100.64.0.1` with the already confirmed host key, and then runs the exact
+  same full playbook over `ops@100.64.0.1` that updates use (proving tailnet SSH, closing public SSH, converging
+  factory, notifications and watchdog in one path).
 - **Verification and manual steps:** automatically runs the verification table below (tailnet SSH, public port 22 closed
   and 443 open, Headscale nodes, container health, VictoriaMetrics query, factory HTTPS + HSTS when enabled, backup and
-  restore drill), then prints the short list of human-only steps (adding phones/devices and signing Claude/Codex CLIs in).
+  restore drill), then prints the short list of human-only steps (adding phones/devices, signing Claude/Codex CLIs in,
+  and ensuring both `bright_watchdog_send_key` and `handover_watchdog_send_key` are configured in the watchdog Worker
+  per `docs/v2/external-resources.md`).
 - **Restore (`--restore`):** queries the latest `bright` snapshot metadata (ID, date, host) and requires explicit
   confirmation that the old server is powered off (interactive typing `bright` or `--confirm-restore <snapshot-id|bright>`).
   Restores `headscale-data`, `caddy-data`, `hermes-home` and `dispatcher-state` directly on the host using the
@@ -66,14 +76,18 @@ What `aitown node install bright` does automatically:
   last so an interrupted restore runs again cleanly, and retires the lost `bright` node entry so the new server takes
   `100.64.0.1`.
 
-### Measured VM lab times (`nodes/bright/tests/vm-new-test.sh`, phase 1, 2 vCPU / 8 GiB guest)
+### Measured VM lab times (`nodes/bright/tests/vm-new-test.sh`, 2 vCPU / 8 GiB guest, old bright live at `100.64.0.1`)
 
-| Operation | Command duration | Step total (incl. VM boot) | Result |
-| --- | --- | --- | --- |
-| `aitown node install bright` (NEW, workstation re-enrolled from old network) | 186 s | 203 s | PASS |
-| `aitown node install bright` (second run, over tailnet) | 51 s | 51 s | `changed=0` |
-| `aitown node install bright --restore` (restic backup, all checks) | 191 s | 216 s | PASS |
-| `aitown node install bright --restore` against live server | 3 s | 3 s | Refused |
+| Step | Duration | Result |
+| --- | --- | --- |
+| `old-network` (live old bright at `100.64.0.1`, workstation with `operator=optest` and `accept-dns=true`) | 13 s | PASS |
+| `bright-phase1a-interrupt` (skipped old bright, phase 1a w/ `install-mode=new`, failed login kept old network + prefs) | 180 s | PASS |
+| `bright-factory-images` (6 locally signed images + SLSA provenance; factory w/ `projects: []`, notify, watchdog) | 44 s | PASS |
+| `bright-resume-new` (resumed from `install-mode=new`, new profile, full playbook, dashboard returned `[]`) | 222 s (command 221 s) | PASS |
+| `old-bright-untouched` (sentinel, sshd start time and old node list unchanged) | 0 s | PASS |
+| `bright-second` (phase 1 + phase 2 + notify + watchdog, over tailnet) | 86 s | `ok=152 changed=0` |
+| `bright-restore-interrupt` (refused without `--restore`; resumed with `--restore`, all 4 volumes restored) | 269 s (command 236 s) | PASS |
+| `bright-restore-refuse-live` (refused `--restore` on live server) | 4 s | PASS |
 
 The manual V1-migration runbook steps follow below for reference.
 

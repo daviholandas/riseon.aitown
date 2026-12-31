@@ -20,5 +20,6 @@ digest-pinned restic container and root-only `backup/.env` (never in process arg
 every SQLite database before starting services, renames `headscale-data/db.sqlite` into place last so an interrupted
 restore retries cleanly, and retires the lost `bright` node entry so the new server takes `100.64.0.1`.
 
-Measured in the VM lab (`nodes/bright/tests/vm-new-test.sh`): `191 s` for the command (`216 s` including VM boot),
-with all enrolled nodes keeping their names and addresses and `handover` reconnecting automatically.
+Measured in the VM lab (`nodes/bright/tests/vm-new-test.sh`): `236 s` for the command (`269 s` including VM boot and
+refusing to run without `--restore`), with all four volumes restored, all enrolled nodes keeping their names and
+addresses and `handover` reconnecting automatically.

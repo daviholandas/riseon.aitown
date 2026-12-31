@@ -13,18 +13,22 @@ O [roteiro de instalação](../../v2/bright-install.md) (em inglês) traz o flux
 laboratório de VMs e volta.
 
 1. **Pré-verificação antes de tocar no host:** valida `inventory.yml` (`projects: []` e `handover_tailnet_ip` vazio são
-   válidos em uma instalação nova), descriptografa `secrets.enc.yml` em memória (listando apenas nomes de chaves
-   ausentes), confere o DNS do Headscale, SSH, confirmação da chave do host contra o console, sistema, arquitetura e
-   tamanho do servidor.
+   válidos em uma instalação nova; `handover_public_ip` é explícito), descriptografa `secrets.enc.yml` em memória
+   (listando apenas nomes de chaves ausentes, incluindo `bright_watchdog_send_key`), confere o DNS do Headscale, SSH
+   (aceitando um candidato tailnet apenas quando o próprio host remoto detém o IP público configurado), confirmação da
+   chave do host contra o console, Ubuntu **26.04**, arquitetura e tamanho do servidor.
 2. **Digests das imagens:** reaproveita `provision.SyncBrightImages` (o verificador por trás de
    `aitown setup bright-images-sync`) em modo somente verificação. Com `bright_image_revision` vazio, resolve o último
-   build bem-sucedido de **Bright Images** em `main` e grava apenas as linhas de revisão e digests no `inventory.yml`
+   build bem-sucedido de **Bright Images** em `main`, recusa divergência de `HEAD` em instalação nova salvo com
+   `--allow-checkout-mismatch` (aviso em atualizações) e grava apenas as linhas de revisão e digests no `inventory.yml`
    (modo `0600`, backup salvo). Execuções seguintes sem `--rev` mantêm a revisão fixada para permanecerem em `changed=0`.
-3. **Fase 1a, entrada da estação e lockdown:** em um Headscale novo e vazio (`headscale_allow_empty=true`), o Bright
-   assume `100.64.0.1` primeiro mantendo o SSH público aberto. A CLI inscreve (ou reinscreve a partir de uma rede antiga
-   com o mesmo nome de servidor) a estação com uma chave `tag:workstation` de uso único e curta duração, fixa
-   `100.64.0.1` e só então executa `ssh_lockdown` (que prova o SSH pela tailnet duas vezes com reversão automática em
-   3 minutos).
+3. **Fase 1a, retomada, perfil da estação e playbook completo:** registra o modo escolhido em
+   `/var/lib/aitown/install-mode` (somente root) antes da fase 1a e remove somente após todas as verificações passarem
+   (instalações interrompidas continuam e um modo conflitante é recusado). Em um Headscale novo e vazio
+   (`headscale_allow_empty=true`), o Bright assume `100.64.0.1` primeiro mantendo o SSH público aberto. A CLI adiciona um
+   **novo** perfil Tailscale via `tailscale login` mantendo as preferências atuais (`--accept-dns`, `--operator`, etc.;
+   voltando ao perfil anterior em caso de falha), fixa `100.64.0.1` e executa o mesmo playbook completo sobre
+   `ops@100.64.0.1` usado em atualizações.
 4. **Fase 2 e verificação:** executa Hermes, gateway de credenciais, broker, proxies de saída, dispatcher, dashboard e
    watchdog pela tailnet, depois executa as verificações automaticamente e lista o que só uma pessoa pode fazer (logins
    das CLIs de agentes e adição de celulares/dispositivos).
