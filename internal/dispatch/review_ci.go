@@ -140,6 +140,7 @@ func (s *Service) failureEvidence(ctx context.Context, repo string, failures []c
 		checkCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		e := evidence{Check: cleanOwnerText(c.Name, 500)}
 		log, ok := s.actionsLog(checkCtx, repo, c)
+		cancel()
 		if ok {
 			e.Log = log
 		} else {
@@ -149,7 +150,8 @@ func (s *Service) failureEvidence(ctx context.Context, repo string, failures []c
 				Message    string `json:"message"`
 				RawDetails string `json:"raw_details"`
 			}
-			if err := s.g.call(checkCtx, repo, "GET", fmt.Sprintf("/check-runs/%d/annotations?per_page=100", c.ID), nil, &annotations); err == nil {
+			annotationCtx, cancelAnnotations := context.WithTimeout(ctx, 5*time.Second)
+			if err := s.g.call(annotationCtx, repo, "GET", fmt.Sprintf("/check-runs/%d/annotations?per_page=100", c.ID), nil, &annotations); err == nil {
 				for _, a := range annotations {
 					if len(e.Annotations) >= 3 {
 						break
@@ -157,8 +159,8 @@ func (s *Service) failureEvidence(ctx context.Context, repo string, failures []c
 					e.Annotations = append(e.Annotations, cleanOwnerText(a.Path+": "+a.Message+" "+a.RawDetails, 600))
 				}
 			}
+			cancelAnnotations()
 		}
-		cancel()
 		candidate := append(data, e)
 		b, _ := json.Marshal(candidate)
 		if len(b) > maxCIFeedbackBytes-4096 {

@@ -80,6 +80,25 @@ func TestFailedCheckFallsBackToAnnotations(t *testing.T) {
 	}
 }
 
+func TestAnnotationsAreFetchedAfterJobLogTimeout(t *testing.T) {
+	f := newFixture(t)
+	base := f.g.client.Transport
+	f.g.client.Transport = testTransport(func(req *http.Request) (*http.Response, error) {
+		switch req.URL.Path {
+		case "/repos/" + testRepo + "/actions/runs/12345/jobs":
+			<-req.Context().Done()
+			return nil, req.Context().Err()
+		case "/repos/" + testRepo + "/check-runs/100/annotations":
+			return testResponse(200, []any{map[string]any{"path": "src/main", "message": "timeout fallback"}}, ""), nil
+		}
+		return base.RoundTrip(req)
+	})
+	got := f.s.failureEvidence(t.Context(), testRepo, []check{{ID: 100, Name: "verify", HTMLURL: "https://github.com/" + testRepo + "/actions/runs/12345"}})
+	if !strings.Contains(got, "timeout fallback") || !strings.Contains(got, `"log_unavailable":true`) {
+		t.Fatalf("annotations missing after timeout: %s", got)
+	}
+}
+
 func TestActionsLogHostAllowlist(t *testing.T) {
 	for host, want := range map[string]bool{"pipelines.actions.githubusercontent.com": true, "example.blob.core.windows.net": true, "blob.core.windows.net": false, "evil.example": false, "example.blob.core.windows.net.evil.example": false} {
 		if got := validActionsLogHost(host); got != want {
