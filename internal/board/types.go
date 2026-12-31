@@ -81,9 +81,15 @@ type Detail struct {
 	Events []Event `json:"events"`
 }
 
+type Notifications struct {
+	State  string `json:"state"`            // "on", "off", or "failing"
+	Reason string `json:"reason,omitempty"` // fixed error class when failing
+}
+
 type Board struct {
-	GeneratedAt time.Time `json:"generated_at"`
-	GitHubOK    bool      `json:"github_ok"`
-	Stale       bool      `json:"stale"`
-	Items       []Item    `json:"items"`
+	GeneratedAt   time.Time      `json:"generated_at"`
+	GitHubOK      bool           `json:"github_ok"`
+	Stale         bool           `json:"stale"`
+	Notifications *Notifications `json:"notifications,omitempty"`
+	Items         []Item         `json:"items"`
 }

@@ -23,6 +23,7 @@ import {
   isRemoved,
   isStagingUnconfigured,
   needsMoveConfirmation,
+  notifyMeta,
   runCurrentActivity,
   safeHttpsUrl,
   sanitizeSingleLine,
@@ -1024,4 +1025,18 @@ test('PART 2: warning only inside details, cache token split, run_token_limit ma
   );
   const ownerCards = collectNodes(overviewRoot).filter((n) => n.tagName === 'article' && n.className.includes('owner-card'));
   assert.equal(ownerCards.length, 2, 'Each pull-request item must appear in Sua vez exactly once');
+});
+
+test('notifyMeta renders off, on, and failing states in pt-BR', () => {
+  assert.equal(notifyMeta(null).state, 'off');
+  assert.equal(notifyMeta({ state: 'off' }).label, 'Alertas: desligados');
+  assert.equal(notifyMeta({ state: 'on' }).state, 'on');
+  assert.equal(notifyMeta({ state: 'on' }).dot, 'status-dot-live');
+  const failing = notifyMeta({ state: 'failing', reason: 'auth_failed' });
+  assert.equal(failing.state, 'failing');
+  assert.equal(failing.dot, 'status-dot-crit');
+  assert.match(failing.title, /autenticação/i);
+  const unknown = notifyMeta({ state: 'failing', reason: 'something_else' });
+  assert.equal(unknown.state, 'failing');
+  assert.match(unknown.title, /Falha ao enviar/i);
 });

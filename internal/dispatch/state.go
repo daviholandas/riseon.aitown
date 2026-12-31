@@ -23,6 +23,7 @@ type record struct {
 	Pull             int
 	PullOpenedAt     time.Time
 	PullChecks       string
+	PullMerged       bool `json:"PullMerged,omitempty"`
 	DraftUnsupported bool `json:"DraftUnsupported,omitempty"`
 	ReviewedHead     string
 	Review           string
@@ -102,8 +103,9 @@ type budget struct {
 	Tokens int64
 }
 type diskState struct {
-	Items map[string]*record
-	Days  map[string]budget
+	Items  map[string]*record
+	Days   map[string]budget
+	Notify *notifyState `json:"Notify,omitempty"`
 }
 
 type stateFile struct {

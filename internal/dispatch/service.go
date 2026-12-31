@@ -46,6 +46,8 @@ type Config struct {
 	StaticDir       string    `yaml:"-"`
 	MetricsURL      string    `yaml:"metrics_url"`
 	MetricsToken    string    `yaml:"-"`
+	NotifyURL       string    `yaml:"notify_url"`
+	NotifyKey       string    `yaml:"-"`
 	Concurrent      int       `yaml:"concurrent"`
 	DailyRuns       int       `yaml:"daily_runs"`
 	DailyTokens     int64     `yaml:"daily_tokens"`
@@ -72,6 +74,10 @@ type Service struct {
 	phaseWake       bool              // Protected by mu; set when a step unlocks an immediate next phase.
 	changed         chan struct{}
 	wake            chan struct{} // Buffered(1): wakes Run after actions, run endings, and phase advances.
+	notifyWake      chan struct{} // Buffered(1): wakes the single Telegram notification sender.
+	notifyClient    *http.Client
+	notifyState     string
+	notifyReason    string
 	fatal           error
 	auth            *auth
 }
@@ -120,6 +126,11 @@ func ValidateConfig(cfg *Config) error {
 		u.Path != "" || u.Fragment != "" || u.RawQuery != "" || u.ForceQuery {
 		return errors.New("dashboard origin must be an HTTPS origin")
 	}
+	if cfg.NotifyURL != "" {
+		if err := validateNotifyURL(cfg.NotifyURL); err != nil {
+			return err
+		}
+	}
 	for _, author := range append(slices.Clone(cfg.Authors), cfg.Owner) {
 		if !loginPattern.MatchString(author) {
 			return errors.New("invalid allowed issue author")
@@ -166,7 +177,18 @@ func New(cfg Config, g *GitHub) (*Service, error) {
 	s := &Service{cfg: cfg, g: g, auth: a, runner: unixRunner(cfg.Socket), projects: map[string]Project{}, authors: map[string]bool{},
 		view: board.Board{GeneratedAt: time.Now().UTC(), Stale: true, Items: []board.Item{}}, details: map[string]board.Detail{},
 		timelineByIssue: map[string]cachedTimeline{}, itemEpoch: map[string]uint64{},
-		changed: make(chan struct{}), wake: make(chan struct{}, 1)}
+		changed: make(chan struct{}), wake: make(chan struct{}, 1), notifyWake: make(chan struct{}, 1)}
+	if s.notifyEnabled() {
+		s.notifyState = "on"
+	} else {
+		s.notifyState = "off"
+		if cfg.NotifyURL == "" && cfg.NotifyKey == "" {
+			slog.Info("telegram notifications disabled", "reason", "not configured")
+		} else {
+			slog.Warn("telegram notifications disabled", "reason", "incomplete configuration")
+		}
+	}
+	s.view.Notifications = s.notifyStatusLocked()
 	for _, author := range append(slices.Clone(cfg.Authors), cfg.Owner) {
 		s.authors[strings.ToLower(author)] = true
 	}
@@ -256,6 +278,14 @@ func (s *Service) bumpItemEpochLocked(k string) {
 }
 
 func (s *Service) Run(ctx context.Context, interval time.Duration) {
+	if s.notifyEnabled() {
+		notifyDone := make(chan struct{})
+		go func() {
+			defer close(notifyDone)
+			s.runNotifier(ctx)
+		}()
+		defer func() { <-notifyDone }()
+	}
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	cooldown := wakeMinInterval
@@ -964,6 +994,7 @@ func (s *Service) Tick(ctx context.Context) {
 	for _, v := range toClean {
 		s.cleanVanishedRuns(ctx, v.k, v.ids)
 	}
+	s.checkStalledRuns(ctx)
 	s.timelineMu.Lock()
 	for k := range s.timelineByIssue {
 		if !seen[k] {
@@ -1071,6 +1102,7 @@ func (s *Service) vanish(r *record) error {
 			r.VanishedRuns = append(r.VanishedRuns, x.SourceCheckoutID)
 		}
 		run.State, run.FinishedAt, run.Error = "stopped", ptr(utcNow()), ptr(vanishedText)
+		s.clearStalledRunLocked(x.ID)
 		r.Active = nil
 		r.Vanished = utcNow()
 		s.traceFinishLocal(x.ID, "stopped", vanishedText, "")
@@ -1253,11 +1285,18 @@ func (s *Service) canStart() bool {
 // wait records that the item is not progressing for lack of a slot or quota. The
 // stage does not change; the owner reads the reason as an event on the item.
 func (s *Service) wait(r *record) error {
-	if !r.Waiting.IsZero() {
+	queued := s.recordDailyLimitLocked()
+	if !r.Waiting.IsZero() && !queued {
 		return nil
 	}
-	r.Waiting = utcNow()
-	return s.save()
+	if r.Waiting.IsZero() {
+		r.Waiting = utcNow()
+	}
+	err := s.save()
+	if err == nil && queued {
+		s.signalNotify()
+	}
+	return err
 }
 
 // begin admits a run, or tells the owner that the item is waiting for a slot.
@@ -1406,11 +1445,21 @@ func (s *Service) finishRun(ctx context.Context, c card, r *record, state, reaso
 	if block {
 		s.discardCorrection(c, r)
 	}
+	s.clearStalledRunLocked(x.ID)
+	loginQueued := false
+	if state == "succeeded" {
+		s.recordProviderRecoveredLocked(run.Provider)
+	} else if state == "failed" && run.FailureKind == "login" {
+		loginQueued = s.recordLoginExpiredLocked(c, r, run, r.BlockedReason, r.BlockPending)
+	}
 	r.Active = nil
 	r.HaltReason = ""
 	r.HaltWithoutBlock = false
 	if err := s.save(); err != nil {
 		return err
+	}
+	if loginQueued {
+		s.signalNotify()
 	}
 	s.traceFinish(ctx, x.ID, state, reason, formatRunProblems(run))
 	slog.Info("run finished", "repo", c.repo, "issue", c.issue.Number, "run_id", x.ID, "role", x.Role, "state", state, "provider", run.Provider, "model", run.Model, "failure_kind", run.FailureKind, "reason", reason)
@@ -1442,19 +1491,24 @@ func (s *Service) readCard(ctx context.Context, repo string, n int) (card, error
 
 func (s *Service) publishView(cards []card, unreadable map[string]bool) {
 	items := []board.Item{}
+	freshItems := make([]board.Item, 0, len(cards))
+	mergedByKey := make(map[string]bool, len(cards))
 	details := map[string]board.Detail{}
 	present := map[string]bool{}
 	for _, c := range cards {
 		i, d := s.entry(c)
 		items = append(items, i)
+		freshItems = append(freshItems, i)
 		k := key(c.repo, c.issue.Number)
 		details[k] = d
 		present[k] = true
 		if r := s.state.data.Items[k]; r != nil {
+			mergedByKey[k] = r.PullMerged
 			snapshot := i
 			r.LastItem = &snapshot
 		}
 	}
+	s.observeNotificationsLocked(freshItems, mergedByKey)
 	for k, r := range s.state.data.Items {
 		// The record of a vanished issue keeps a visible entry for a week.
 		if present[k] || unreadable[k] || r.Vanished.IsZero() || utcNow().Sub(r.Vanished) > 7*24*time.Hour {
@@ -1464,6 +1518,7 @@ func (s *Service) publishView(cards []card, unreadable map[string]bool) {
 		items = append(items, i)
 		details[k] = d
 	}
+	notifyStatus := s.notifyStatusLocked()
 	s.viewMu.Lock()
 	defer s.viewMu.Unlock()
 	for k := range unreadable {
@@ -1472,8 +1527,9 @@ func (s *Service) publishView(cards []card, unreadable map[string]bool) {
 			details[k] = previous
 		}
 	}
-	newView := board.Board{GeneratedAt: utcNow(), GitHubOK: true, Items: items}
-	if s.view.Stale || !sameView(s.details, details) {
+	newView := board.Board{GeneratedAt: utcNow(), GitHubOK: true, Notifications: notifyStatus, Items: items}
+	notifyChanged := s.view.Notifications == nil || *s.view.Notifications != *notifyStatus
+	if s.view.Stale || notifyChanged || !sameView(s.details, details) {
 		s.signalView()
 		s.view = newView
 		s.details = details
