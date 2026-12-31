@@ -92,6 +92,14 @@ func TestNotifyBlockedEngineerDetailsAreEscaped(t *testing.T) {
 	}
 }
 
+func TestCleanOwnerTextRedactsTokenSplitByTerminalControl(t *testing.T) {
+	token := "gh" + "p_" + strings.Repeat("A", 30)
+	obfuscated := token[:10] + "\x1b[31m" + token[10:]
+	if got := cleanOwnerText(obfuscated, 500); got != "[REDACTED]" {
+		t.Fatalf("token was not redacted: %q", got)
+	}
+}
+
 func clearQueue(s *Service) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

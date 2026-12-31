@@ -256,14 +256,16 @@ func sanitizeNotifyTitle(raw string) string {
 // cleanOwnerText removes terminal controls and secrets before untrusted agent
 // data is persisted or displayed. Schema limits bound the input arrays.
 func cleanOwnerText(raw string, maxBytes int) string {
-	s := sanitizeTraceText(raw, maxBytes)
+	s := raw
 	s = notifyANSIOscRE.ReplaceAllString(s, "")
 	s = notifyANSIDcsRE.ReplaceAllString(s, "")
 	s = notifyANSICsiRE.ReplaceAllString(s, "")
 	s = notifyANSIEscRE.ReplaceAllString(s, "")
 	s = notifyBidiRE.ReplaceAllString(s, "")
 	s = notifyCtrlRE.ReplaceAllString(s, " ")
-	return strings.TrimSpace(s)
+	// Strip terminal sequences first so they cannot split a token and evade
+	// redaction; redact before bounding the result.
+	return strings.TrimSpace(sanitizeTraceText(s, maxBytes))
 }
 
 func notifyBlockedData(run *board.Run) string {
