@@ -91,6 +91,11 @@ gateway variable (the CLI uses the subscription, not a key of ours) and stops
 the run at a hard limit of time and of calls to the provider. The total of the
 run is printed at the end.
 
+Every real run checks its own route before it starts, and the report carries
+the numbers: the container of the CLI has **no route of its own**, it reaches
+the provider **through the proxy**, and the proxy **refuses every other host**
+(`egress` in the report).
+
 The real checks are: one session with the four sandbox tools, one message while
 the turn works, one cancel, one small fix whose tests pass, and the calls, the
 tokens, the time, the memory and the price. Two more are optional:

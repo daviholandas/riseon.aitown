@@ -60,13 +60,14 @@ func newRealHarnessWith(ctx context.Context, prefix, cli string, fakeProvider bo
 		return nil, err
 	}
 	proxy := prefix + "-egress"
-	if _, errOut, err := h.d.run(ctx, nil, "run", "-d", "--name", proxy,
-		"--network", h.cliNet,
-		"-v", allowlist+":/etc/aitown/egress-allowlist.yaml:ro",
-		"-e", "EGRESS_PROXY_LISTEN=:3128",
-		"-e", "EGRESS_ALLOWLIST_PATH=/etc/aitown/egress-allowlist.yaml",
-		imagePrefix+"-egress-proxy"); err != nil {
-		return nil, fmt.Errorf("start egress proxy: %v: %s", err, errOut)
+	// The proxy sits on the internal network, where the CLI reaches it, and
+	// on the network with the route to the internet. The CLI container is on
+	// the internal network only: it has no route of its own.
+	if err := h.d.startService(ctx, proxy, imagePrefix+"-egress-proxy",
+		[]string{h.cliNet, h.drvNet},
+		[]string{"EGRESS_PROXY_LISTEN=:3128", "EGRESS_ALLOWLIST_PATH=/etc/aitown/egress-allowlist.yaml"},
+		[]string{allowlist + ":/etc/aitown/egress-allowlist.yaml:ro"}); err != nil {
+		return nil, err
 	}
 	h.extra = append(h.extra, proxy)
 
@@ -358,6 +359,31 @@ func (h *realHarness) modelCalls() int {
 // The CLI reports the calls of its own turn. The fake provider of the proof
 // counts the requests it served, and the egress proxy counts the tunnels it
 // allowed.
+// egressCheck proves the route of the container of the CLI: it has no route
+// of its own, it reaches the provider only through the egress proxy of the
+// factory, and the proxy refuses the hosts that are not in the allowlist.
+func (h *realHarness) egressCheck(ctx context.Context, def cliDef) map[string]any {
+	provider := realProviders[def.Name].Host
+	direct, _, _ := h.d.run(ctx, nil, "run", "--rm", "--network", h.cliNet,
+		imagePrefix+"-claude", "curl", "-sS", "--max-time", "10", "-o", "/dev/null",
+		"-w", "%{http_code}", "https://"+provider+"/v1/models")
+	allowed, _, _ := h.d.run(ctx, nil, "run", "--rm", "--network", h.cliNet,
+		imagePrefix+"-claude", "curl", "-sS", "--max-time", "10", "-o", "/dev/null",
+		"-w", "%{http_code}", "-x", "http://"+h.proxyIP+":3128", "https://"+provider+"/v1/models")
+	blocked, _, _ := h.d.run(ctx, nil, "run", "--rm", "--network", h.cliNet,
+		imagePrefix+"-claude", "curl", "-sS", "--max-time", "10", "-o", "/dev/null",
+		"-w", "%{http_code}", "-x", "http://"+h.proxyIP+":3128", "https://example.com/")
+	return map[string]any{
+		"provider":               provider,
+		"direct_to_provider":     strings.TrimSpace(direct),
+		"proxy_to_provider":      strings.TrimSpace(allowed),
+		"proxy_to_other_host":    strings.TrimSpace(blocked),
+		"no_route_without_proxy": strings.TrimSpace(direct) == "000",
+		"provider_through_proxy": strings.TrimSpace(allowed) != "000",
+		"other_host_blocked":     strings.TrimSpace(blocked) == "000",
+	}
+}
+
 // callsOf is the number of calls the model served so far.
 func (h *realHarness) callsOf(agent Agent) int {
 	return h.modelCalls()

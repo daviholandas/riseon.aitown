@@ -223,6 +223,7 @@ func realOne(ctx context.Context, prefix string, def cliDef, maxMinutes, maxCall
 	}
 
 	elapsed := time.Since(start)
+	egress := h.egressCheck(ctx, def)
 	for _, r := range []*realRun{session, message, cancel, fix} {
 		total.Calls += r.Calls
 		total.TokensIn += r.TokensIn
@@ -236,7 +237,7 @@ func realOne(ctx context.Context, prefix string, def cliDef, maxMinutes, maxCall
 	emitReport(report{
 		Check: "real",
 		CLI:   def.Name,
-		OK:    budget.exceeded == "",
+		OK:    budget.exceeded == "" && egressOK(egress),
 		Detail: map[string]any{
 			"session":       summarizeReal(session),
 			"message":       summarizeReal(message),
@@ -248,6 +249,7 @@ func realOne(ctx context.Context, prefix string, def cliDef, maxMinutes, maxCall
 			"time_limit_s":  int(budget.maxTime.Seconds()),
 			"limit_reached": budget.exceeded,
 			"volume":        realVolume(def.Name),
+			"egress":        egress,
 			"provider":      realProviders[def.Name].Host,
 			"gateway_set":   false,
 			"own_tools_off": true,
@@ -255,6 +257,18 @@ func realOne(ctx context.Context, prefix string, def cliDef, maxMinutes, maxCall
 		},
 	})
 	return total, nil
+}
+
+// egressOK tells whether the route of the container of the CLI is the one the
+// factory wants: no route of its own, the provider through the proxy and
+// nothing else.
+func egressOK(e map[string]any) bool {
+	for _, k := range []string{"no_route_without_proxy", "provider_through_proxy", "other_host_blocked"} {
+		if v, ok := e[k].(bool); !ok || !v {
+			return false
+		}
+	}
+	return true
 }
 
 // realScenario is the script of the fake provider in the self-test of the real
