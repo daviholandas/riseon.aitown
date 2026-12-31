@@ -666,7 +666,8 @@ textarea {
 
 .stepper {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
   gap: 4px;
 }
 
@@ -693,6 +694,7 @@ textarea {
 }
 
 .step-done::before,
+.step-warn::before,
 .step-now::before,
 .step-bad::before {
   background: var(--good);
@@ -722,6 +724,12 @@ textarea {
   color: #ffffff;
 }
 
+.step-warn .step-dot {
+  background: var(--warn);
+  border-color: var(--warn);
+  color: #ffffff;
+}
+
 .step-now .step-dot {
   border-color: var(--accent);
 }
@@ -736,7 +744,8 @@ textarea {
 }
 
 .step-now,
-.step-bad {
+.step-bad,
+.step-warn {
   color: var(--fg);
   font-weight: 600;
 }
@@ -1346,16 +1355,139 @@ textarea {
   color: var(--warn-fg);
 }
 
+.run-duration {
+  font-size: 12.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.run-model-line {
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+
+.run-review-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  font-size: 13px;
+  min-width: 0;
+}
+
+.run-findings-text {
+  color: var(--muted);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.run-activity-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--accent);
+  min-width: 0;
+}
+
+.run-activity-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.run-failure-box {
+  background: var(--crit-bg);
+  border: 1px solid var(--crit-border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  display: grid;
+  gap: 4px;
+  font-size: 13px;
+  min-width: 0;
+}
+
+.run-failure-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--crit-fg);
+}
+
+.run-failure-why {
+  color: var(--fg);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.run-failure-next {
+  color: var(--muted);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
 .run-summary-text {
   font-size: 13.5px;
+  line-height: 1.45;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
 
+.run-full-summary {
+  display: grid;
+  gap: 4px;
+}
+
+.run-details {
+  margin-top: 2px;
+  min-width: 0;
+}
+
+.run-details-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 4px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--fg);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+
+.run-details-summary::-webkit-details-marker {
+  display: none;
+}
+
+.run-details-summary:hover {
+  border-color: var(--accent-border);
+}
+
+.run-details-summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.run-details-meta {
+  display: grid;
+  gap: 8px;
+}
+
 .run-details-inline {
-  margin-top: 6px;
+  margin-top: 10px;
   padding-top: 12px;
   border-top: 1px solid var(--border);
+  display: grid;
+  gap: 12px;
   min-width: 0;
 }
 

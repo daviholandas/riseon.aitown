@@ -97,6 +97,102 @@ export const STEP_STATUS_LABELS = {
   failed: 'Falhou',
 };
 
+export const REVIEW_DECISION_LABELS = {
+  approved: 'Aprovado',
+  changes_requested: 'Ajustes pedidos',
+};
+
+export const FINDING_SEVERITY_ORDER = ['critical', 'high', 'medium', 'low'];
+
+export const FINDING_SEVERITY_LABELS = {
+  critical: ['crítico', 'críticos'],
+  high: ['alto', 'altos'],
+  medium: ['médio', 'médios'],
+  low: ['baixo', 'baixos'],
+};
+
+export function formatReviewFindings(review) {
+  if (!review || typeof review !== 'object') return null;
+  const counts = review.findings && typeof review.findings === 'object' ? review.findings : {};
+  const parts = [];
+  for (const sev of FINDING_SEVERITY_ORDER) {
+    const n = Number(counts[sev] || 0);
+    if (Number.isFinite(n) && n > 0) {
+      const [singular, plural] = FINDING_SEVERITY_LABELS[sev];
+      parts.push(`${Math.round(n)} ${Math.round(n) === 1 ? singular : plural}`);
+    }
+  }
+  return parts.length > 0 ? parts.join(' · ') : '0 achados';
+}
+
+export const RUN_SUMMARY_MAX_LEN = 220;
+
+export function shortenRunSummary(raw, maxLen = RUN_SUMMARY_MAX_LEN) {
+  const full = sanitizeText(raw).trim();
+  if (!full) return { text: '', full: '', truncated: false };
+  const single = sanitizeSingleLine(full);
+  if (single.length <= maxLen) {
+    return { text: single, full, truncated: full.includes('\n') && single !== full };
+  }
+  let cut = single.slice(0, maxLen - 1);
+  const lastSpace = cut.lastIndexOf(' ');
+  if (lastSpace >= Math.floor(maxLen * 0.6)) {
+    cut = cut.slice(0, lastSpace);
+  }
+  return {
+    text: `${cut.trimEnd()}…`,
+    full,
+    truncated: true,
+  };
+}
+
+export function runCurrentActivity(run, trace = null) {
+  if (trace && trace.available) {
+    const summary = summarizeTrace(trace, run);
+    if (summary.currentStep && summary.currentStep.title) {
+      return sanitizeSingleLine(summary.currentStep.title, 140);
+    }
+  }
+  if (run && typeof run.activity === 'string' && run.activity.trim()) {
+    return sanitizeSingleLine(run.activity, 140);
+  }
+  if (run && run.state === 'queued') return 'Na fila para execução';
+  return 'Em execução…';
+}
+
+export const ROLE_STAGES = {
+  lead: 'refining',
+  engineer: 'in-progress',
+  reviewer: 'review',
+};
+
+export function stageForRunRole(role) {
+  return ROLE_STAGES[role] || null;
+}
+
+export function isHistoricalFailedRun(item, run) {
+  if (!item || item.blocked || !run || run.state !== 'failed') return false;
+  const order = STAGES.map((s) => s.id);
+  const currentIdx = order.indexOf(item.stage);
+  if (currentIdx === -1) return false;
+  if (item.stage === 'staging' || item.stage === 'done') return true;
+  const runStage = stageForRunRole(run.role);
+  if (!runStage) return false;
+  const runIdx = order.indexOf(runStage);
+  return runIdx !== -1 && currentIdx > runIdx;
+}
+
+export function historicalRunNotice(item, run) {
+  if (!isHistoricalFailedRun(item, run)) return null;
+  if (item.stage === 'staging' || item.stage === 'done') {
+    if (run.role === 'reviewer') {
+      return 'A última revisão não foi concluída. O PR já foi aprovado e mergeado.';
+    }
+    return 'A última execução não foi concluída. O PR já foi aprovado e mergeado.';
+  }
+  return `A última execução do ${roleLabel(run.role)} não foi concluída, mas o item já avançou para ${stageLabel(item.stage)}.`;
+}
+
 export const FAILURE_KIND_LABELS = {
   quota: 'Limite de cota atingido',
   login: 'Falha de autenticação no provedor',
@@ -112,6 +208,259 @@ export const FAILURE_KIND_LABELS = {
   factory: 'Falha interna da Factory',
   human_input: 'Decisão do dono necessária',
 };
+
+// Single source of truth for known dispatcher failure/block reasons -> plain pt-BR explanation & next step.
+export const KNOWN_FAILURE_REASONS = [
+  {
+    id: 'removed',
+    test: ({ item }) => Boolean(item && item.removed),
+    what: () => 'Issue removida',
+    why: () => 'A issue saiu da lista monitorada. A execução foi parada e a vaga foi liberada.',
+    next: () => 'Nenhuma ação está disponível aqui.',
+  },
+  {
+    id: 'accept_history',
+    test: ({ item, raw }) =>
+      Boolean(item && item.owner_action === 'accept_history') ||
+      /histórico de labels.*não pôde ser determinado/i.test(raw),
+    what: () => 'Histórico de labels pendente',
+    next: () =>
+      'Confira as labels atuais desta issue no GitHub. Se estiverem corretas, clique em "Aceitar histórico" para liberar o item.',
+  },
+  {
+    id: 'tamper',
+    test: ({ raw }) => /aliviou o controle desta issue/i.test(raw),
+    next: () =>
+      'Revise no GitHub quem alterou as labels ou o controle desta issue. Se estiver correto, desbloqueie e mova o item para continuar.',
+  },
+  {
+    id: 'too_many_edits',
+    test: ({ raw }) => /mais de 1\.000 edições/i.test(raw),
+    next: () => 'Abra uma nova issue com o texto atualizado para que a verificação automática possa continuar.',
+  },
+  {
+    id: 'sensitive',
+    kinds: ['sensitive'],
+    test: ({ raw }) => /caminhos sensíveis|item sensível|política de pagamento/i.test(raw),
+    next: () => 'Revise as alterações sensíveis no GitHub e, se estiverem corretas, aprove movendo o item para Pronto.',
+  },
+  {
+    id: 'approval',
+    test: ({ raw }) => /precisa aprovar o conteúdo atual da issue/i.test(raw),
+    next: () => 'Leia a versão atual da issue e, se estiver correta, mova o item para Pronto.',
+  },
+  {
+    id: 'branch_changed',
+    test: ({ raw }) => /mudou fora do despachante/i.test(raw),
+    next: () =>
+      'Confira a branch e o PR no GitHub para ver o que mudou fora da Factory. Desfaça a alteração externa ou mova o item para Refinamento para recomeçar.',
+  },
+  {
+    id: 'pr_closed',
+    test: ({ raw }) => /pr foi fechado sem merge/i.test(raw),
+    next: () => 'Reabra o PR no GitHub ou mova o item para Refinamento para iniciar uma nova implementação.',
+  },
+  {
+    id: 'unsafe',
+    test: ({ raw }) => /arquivos protegidos|repositório inseguro/i.test(raw),
+    next: () =>
+      'Abra "Ver detalhes técnicos" para ver o que foi recusado. Ajuste a tarefa para não alterar arquivos protegidos, links simbólicos ou submódulos e tente novamente.',
+  },
+  {
+    id: 'revisions',
+    test: ({ raw }) => /três voltas de ci ou revisão/i.test(raw),
+    next: () =>
+      'Revise os apontamentos do CI e da revisão no GitHub. Para liberar novas rodadas, mova o item para Refinamento.',
+  },
+  {
+    id: 'prompt_size',
+    test: ({ raw }) => /excede 120\s*kib/i.test(raw),
+    next: () => 'Reduza o texto da issue ou divida a tarefa em issues menores e tente novamente.',
+  },
+  {
+    id: 'spec_size',
+    test: ({ raw }) => /especificação excede o limite/i.test(raw),
+    next: () => 'Divida a feature em partes menores ou encurte a issue e mova para Refinamento novamente.',
+  },
+  {
+    id: 'invalid_spec',
+    test: ({ raw }) => /especificação inválida ou a issue mudou/i.test(raw),
+    next: () => 'Confira se a issue foi editada durante o refinamento. Revise o conteúdo atual e tente novamente.',
+  },
+  {
+    id: 'run_limit',
+    test: ({ raw }) => /limite de execuções deste item atingido/i.test(raw),
+    next: () => 'Este item atingiu o limite máximo de 50 execuções. Abra uma nova issue para continuar o trabalho.',
+  },
+  {
+    id: 'budget_exceeded',
+    kinds: ['budget_exceeded', 'usage_missing'],
+    test: ({ raw }) => /excedeu a reserva de tokens|run_token_reserve|limite de tokens|orçamento de tokens|tokens?.*(exced|esgot|atingid)/i.test(raw),
+    next: () =>
+      'Verifique o limite de reserva de tokens na configuração da Factory ou divida a tarefa em partes menores antes de tentar novamente.',
+  },
+  {
+    id: 'unexpected_provider',
+    test: ({ raw }) => /provedor ou modelo inesperado/i.test(raw),
+    next: () => 'Confira a configuração de modelos permitidos para este papel na tela Agentes antes de tentar novamente.',
+  },
+  {
+    id: 'checkout_lost',
+    test: ({ raw }) => /checkout preservado do engineer/i.test(raw),
+    next: () => 'Clique em "Tentar novamente" para iniciar a execução com um checkout novo.',
+  },
+  {
+    id: 'engineer_blocked',
+    test: ({ raw }) => /engineer relatou um impedimento/i.test(raw),
+    next: () => 'Leia o resumo do Engineer para entender o impedimento. Resolva a pendência na issue e tente novamente.',
+  },
+  {
+    id: 'no_changes',
+    test: ({ raw }) => /árvore sem alterações/i.test(raw),
+    next: () => 'Confira se a tarefa já estava resolvida ou se a especificação ficou vaga. Ajuste a issue se preciso e tente novamente.',
+  },
+  {
+    id: 'sensitive_policy',
+    test: ({ raw }) => /política de caminhos sensíveis/i.test(raw),
+    next: () => 'Corrija ou restaure o arquivo factory.yaml na branch padrão do repositório e tente novamente.',
+  },
+  {
+    id: 'review_not_independent',
+    test: ({ raw }) => /provedor independente no head esperado/i.test(raw),
+    next: () => 'Confira na tela Agentes se o Reviewer usa um provedor diferente do Engineer e clique em "Tentar novamente".',
+  },
+  {
+    id: 'invalid_output',
+    kinds: ['invalid_output', 'format'],
+    test: ({ run, raw }) =>
+      Boolean(run && Array.isArray(run.problems) && run.problems.length > 0) ||
+      /foi recusada:|violou o contrato|violaram o contrato/i.test(raw),
+    next: () =>
+      'O agente respondeu fora do formato esperado. Confira os campos listados acima e a resposta completa em "Ver detalhes técnicos". Depois, tente novamente ou ajuste o texto da issue.',
+  },
+  {
+    id: 'quota',
+    kinds: ['quota'],
+    test: ({ raw }) => /atingiu a cota|limite de cota|limite de uso/i.test(raw),
+    next: ({ run }) =>
+      run && run.retry_at
+        ? `A cota do provedor acabou. Aguarde até ${formatDateTime(run.retry_at)} ou escolha outro provedor na tela Agentes.`
+        : 'A cota do provedor acabou. Aguarde a renovação da cota ou escolha outro provedor na tela Agentes.',
+  },
+  {
+    id: 'login',
+    kinds: ['login', 'auth'],
+    test: ({ raw }) => /login válido|autenticação/i.test(raw),
+    next: () => 'Renove o login ou a chave desse provedor no Hermes antes de tentar novamente.',
+  },
+  {
+    id: 'unavailable',
+    kinds: ['unavailable'],
+    test: ({ raw }) => /está indisponível|temporariamente indisponível/i.test(raw),
+    next: () => 'O provedor está temporariamente indisponível. Aguarde alguns minutos ou escolha outro provedor na tela Agentes.',
+  },
+  {
+    id: 'unknown_model',
+    kinds: ['unknown_model'],
+    test: ({ raw }) => /não reconheceu o modelo/i.test(raw),
+    next: () => 'Confira o nome do modelo configurado para este papel na tela Agentes antes de tentar novamente.',
+  },
+  {
+    id: 'timeout',
+    kinds: ['timeout'],
+    test: ({ raw }) => /tempo limite|limite de 60 minutos|timeout/i.test(raw),
+    next: () =>
+      'A execução passou do tempo limite. Abra "Ver detalhes técnicos" para ver onde parou e, se fizer sentido, divida a tarefa ou tente novamente.',
+  },
+  {
+    id: 'human_input',
+    kinds: ['human_input'],
+    test: ({ raw }) => /entrada humana/i.test(raw),
+    next: () =>
+      'O despachante só executa tarefas autônomas. Responda às dúvidas na própria issue para deixá-la completa e tente novamente.',
+  },
+  {
+    id: 'factory',
+    kinds: ['factory'],
+    test: ({ raw }) => /infraestrutura da factory|recusada pelo launcher/i.test(raw),
+    next: () =>
+      'Peça ao operador para verificar os serviços e logs locais da Factory (runner, broker e Hermes) antes de tentar novamente.',
+  },
+  {
+    id: 'unconfirmed_result',
+    test: ({ raw }) => /sem confirmar o resultado ou o consumo/i.test(raw),
+    next: () => 'Tente novamente. Se persistir, peça ao operador para verificar os logs locais do Hermes.',
+  },
+  {
+    id: 'hermes_generic',
+    test: ({ raw }) => /não concluiu a execução|execução falhou no hermes/i.test(raw),
+    next: () =>
+      'Tente novamente. Se persistir, abra "Ver detalhes técnicos" ou peça ao operador para verificar os logs locais.',
+  },
+  {
+    id: 'interrupted',
+    test: ({ raw }) => /foi interrompida/i.test(raw),
+    next: () => 'Clique em "Tentar novamente" para retomar a execução.',
+  },
+  {
+    id: 'stopped',
+    test: ({ raw }) => /foi parada/i.test(raw),
+    next: () => 'Quando quiser retomar o trabalho, clique em "Tentar novamente".',
+  },
+  {
+    id: 'command_failed',
+    test: ({ raw }) => /comando.*falh|exit(?:\s+code)?\s*[1-9]|testes?.*falh/i.test(raw),
+    next: () =>
+      'Um comando falhou durante a execução. Abra "Ver detalhes técnicos" para ler a saída e decidir se deve tentar novamente ou ajustar a tarefa.',
+  },
+];
+
+function defaultFailureWhat({ item, run }) {
+  if (item && item.removed) return 'Issue removida';
+  if (run && run.state === 'failed') {
+    const r = roleLabel(run.role);
+    return r && r !== NO_DATA ? `Execução do ${r} falhou` : 'A execução falhou';
+  }
+  return 'Item bloqueado';
+}
+
+function rawFailureReason({ item, run }) {
+  if (item && typeof item.blocked_reason === 'string' && item.blocked_reason.trim()) {
+    return sanitizeText(item.blocked_reason.trim());
+  }
+  if (run && typeof run.error === 'string' && run.error.trim()) {
+    return sanitizeText(run.error.trim());
+  }
+  if (run && run.failure_kind && FAILURE_KIND_LABELS[run.failure_kind]) {
+    return FAILURE_KIND_LABELS[run.failure_kind];
+  }
+  return '';
+}
+
+export function explainFailure({ item, run, trace } = {}) {
+  const raw = rawFailureReason({ item, run });
+  const fk = run && run.failure_kind ? run.failure_kind : '';
+  const ctx = { item, run, trace, raw };
+  const matched = KNOWN_FAILURE_REASONS.find(
+    (entry) => (Array.isArray(entry.kinds) && fk && entry.kinds.includes(fk)) || entry.test(ctx),
+  );
+  if (matched) {
+    return {
+      id: matched.id,
+      what: matched.what ? matched.what(ctx) : defaultFailureWhat(ctx),
+      why: matched.why ? matched.why(ctx) : raw || (FAILURE_KIND_LABELS[fk] || 'Motivo não informado.'),
+      next: matched.next(ctx),
+      known: true,
+    };
+  }
+  return {
+    id: 'unknown',
+    what: defaultFailureWhat(ctx),
+    why: raw || 'A execução não foi concluída. Abra "Ver detalhes técnicos" para ver o passo que falhou.',
+    next: 'Se o problema persistir, abra "Ver detalhes técnicos" para investigar. Depois de resolver a causa, clique em "Tentar novamente".',
+    known: false,
+  };
+}
 
 // Strip ANSI/OSC/DCS escapes, bidi overrides/isolates, and control chars (keep \n and \t).
 const ANSI_OSC_RE = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
@@ -464,58 +813,11 @@ export function shortReason(item, maxLen = 110) {
 }
 
 export function problemReason({ item, run }) {
-  if (item && typeof item.blocked_reason === 'string' && item.blocked_reason.trim()) {
-    return sanitizeText(item.blocked_reason.trim());
-  }
-  if (run && typeof run.error === 'string' && run.error.trim()) {
-    return sanitizeText(run.error.trim());
-  }
-  if (run && run.failure_kind && FAILURE_KIND_LABELS[run.failure_kind]) {
-    return FAILURE_KIND_LABELS[run.failure_kind];
-  }
-  return 'A execução não foi concluída. Abra o histórico para ver o passo que falhou.';
+  return explainFailure({ item, run }).why;
 }
 
 export function guidanceForProblem({ item, run, trace }) {
-  if (item && item.removed) {
-    return 'A issue saiu da lista monitorada. Nenhuma ação está disponível aqui.';
-  }
-  if (item && item.owner_action === 'accept_history') {
-    return 'Confira as labels atuais desta issue no GitHub. Se estiverem corretas, clique em "Aceitar histórico" para liberar o item.';
-  }
-  const problems = run && Array.isArray(run.problems) ? run.problems : [];
-  if (problems.length > 0) {
-    return 'O agente devolveu uma resposta fora do formato esperado. Veja os campos listados abaixo e a resposta completa no histórico. Depois, tente novamente ou ajuste o texto da issue.';
-  }
-  const fk = run && run.failure_kind ? run.failure_kind : '';
-  if (fk === 'quota') {
-    return run && run.retry_at
-      ? `A cota do provedor acabou. Aguarde até ${formatDateTime(run.retry_at)} ou verifique o saldo antes de tentar novamente.`
-      : 'A cota do provedor acabou. Aguarde a renovação da cota ou confira o plano do provedor antes de tentar novamente.';
-  }
-  if (fk === 'login' || fk === 'auth') {
-    return 'Renove o login ou a chave do provedor no ambiente da Factory antes de tentar novamente.';
-  }
-  if (fk === 'unavailable') {
-    return 'O provedor está temporariamente indisponível. Aguarde alguns minutos e tente novamente.';
-  }
-  if (fk === 'unknown_model') {
-    return 'Confira o nome do modelo configurado para este agente antes de tentar novamente.';
-  }
-  if (fk === 'timeout') {
-    return 'A execução passou do tempo limite. Abra o passo que falhou para ver onde parou e, se fizer sentido, divida a tarefa ou tente novamente.';
-  }
-  if (fk === 'sensitive') {
-    return 'A alteração toca uma área sensível. Revise o conteúdo e confirme a liberação se estiver correto.';
-  }
-  if (fk === 'budget_exceeded' || fk === 'usage_missing') {
-    return 'Verifique o limite de tokens da execução ou os logs do provedor antes de tentar novamente.';
-  }
-  const summary = trace ? summarizeTrace(trace, run) : null;
-  if (summary && summary.failedCommands > 0) {
-    return 'Um comando falhou durante a execução. Abra o passo que falhou para ler a saída e decidir se deve tentar novamente ou ajustar a tarefa.';
-  }
-  return 'Leia o motivo e o passo que falhou abaixo. Depois de resolver a causa, clique em "Tentar novamente".';
+  return explainFailure({ item, run, trace }).next;
 }
 
 export function buildRunReportText({ item, run, trace }) {

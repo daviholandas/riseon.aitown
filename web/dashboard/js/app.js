@@ -164,31 +164,34 @@ function stopAllLivePolling() {
 }
 
 function ensureLiveElapsedTicker() {
-  const hasActiveExpanded =
+  const item = state.detail.data;
+  const hasActiveRun =
     state.auth === 'authenticated' &&
     state.route.view === 'detail' &&
     document.visibilityState === 'visible' &&
-    Boolean(state.detail.data) &&
-    Array.from(state.detailUi.expandedRuns).some((runId) => {
-      const run = findRunById(state.detail.data, runId);
-      const entry = state.runTraces[traceKey(state.detail.data.repo, state.detail.data.number, runId)];
-      return isRunActive(run, entry?.data);
-    });
+    Boolean(item) &&
+    (isRunActive(item.run) ||
+      (Array.isArray(item.runs) && item.runs.some((r) => isRunActive(r))) ||
+      Array.from(state.detailUi.expandedRuns).some((runId) => {
+        const run = findRunById(item, runId);
+        const entry = state.runTraces[traceKey(item.repo, item.number, runId)];
+        return isRunActive(run, entry?.data);
+      }));
 
-  if (hasActiveExpanded && !liveElapsedTimer) {
+  if (hasActiveRun && !liveElapsedTimer) {
     liveElapsedTimer = setInterval(() => {
       if (document.visibilityState !== 'visible') return;
       const now = Date.now();
       for (const node of document.querySelectorAll('[data-live-elapsed]')) {
         const started = node.dataset.startedAt;
-        if (started) node.textContent = `Em andamento há ${formatDurationBetween(started, null, now)}`;
+        if (started) node.textContent = formatDurationBetween(started, null, now);
       }
       for (const node of document.querySelectorAll('[data-live-elapsed-value]')) {
         const started = node.dataset.startedAt;
         if (started) node.textContent = formatDurationBetween(started, null, now);
       }
     }, 1000);
-  } else if (!hasActiveExpanded && liveElapsedTimer) {
+  } else if (!hasActiveRun && liveElapsedTimer) {
     clearInterval(liveElapsedTimer);
     liveElapsedTimer = null;
   }
@@ -398,25 +401,6 @@ async function loadRunTrace(repo, number, runId, silent = false) {
   }
 }
 
-function autoOpenInitialRun(item) {
-  if (!item) return;
-  const latestRun =
-    item.run || (Array.isArray(item.runs) && item.runs.length > 0 ? item.runs[item.runs.length - 1] : null);
-  if (!latestRun || !latestRun.id) return;
-  const openKey = `${item.repo}#${item.number}:${latestRun.id}`;
-  if (state.detailUi.autoOpenedRuns.has(openKey)) return;
-  const shouldOpen =
-    item.blocked ||
-    latestRun.state === 'failed' ||
-    latestRun.state === 'running' ||
-    latestRun.state === 'queued';
-  if (shouldOpen) {
-    state.detailUi.autoOpenedRuns.add(openKey);
-    state.detailUi.expandedRuns.add(latestRun.id);
-    loadRunTrace(item.repo, item.number, latestRun.id, false);
-  }
-}
-
 async function loadBoard(silent = false) {
   const seq = ++reqSeq.board;
   if (!silent) {
@@ -575,7 +559,6 @@ async function loadDetail(repo, number, silent = false) {
     if (state.detail.key === key) {
       state.detail.data = data;
       state.detail.error = null;
-      autoOpenInitialRun(data);
     }
   } catch (err) {
     if (seq !== reqSeq.detail) return;
@@ -627,10 +610,13 @@ const actions = {
     notify({ userAction: true });
   },
 
-  toggleRun(item, runId) {
+  toggleRun(item, runId, forceOpen) {
     if (!item || !runId) return;
     const key = traceKey(item.repo, item.number, runId);
-    if (state.detailUi.expandedRuns.has(runId)) {
+    const currentlyOpen = state.detailUi.expandedRuns.has(runId);
+    const nextOpen = typeof forceOpen === 'boolean' ? forceOpen : !currentlyOpen;
+    if (nextOpen === currentlyOpen) return;
+    if (!nextOpen) {
       state.detailUi.expandedRuns.delete(runId);
       stopLivePoll(key);
       ensureLiveElapsedTicker();

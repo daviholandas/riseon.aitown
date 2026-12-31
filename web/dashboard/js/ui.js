@@ -8,6 +8,7 @@ import {
   STAGES,
   priorityLabel,
   safeHttpsUrl,
+  stageForRunRole,
   stageLabel,
   typeLabel,
 } from './format.js';
@@ -165,26 +166,42 @@ export function hasClaimConflict(item) {
 }
 
 export function stageStepper(item) {
-  const steps = STAGES.slice(1, 6); // refining -> staging (5 key active milestones)
+  // Active milestones between backlog and done (works regardless of how many stages exist).
+  const steps = STAGES.filter((s) => s.id !== 'backlog' && s.id !== 'done');
   const order = STAGES.map((s) => s.id);
   const currentIdx = order.indexOf(item.stage);
+  const latestRun =
+    item.run || (Array.isArray(item.runs) && item.runs.length > 0 ? item.runs[item.runs.length - 1] : null);
+  const failedRunStage =
+    latestRun && latestRun.state === 'failed' ? stageForRunRole(latestRun.role) : null;
+  const failedRunIdx = failedRunStage ? order.indexOf(failedRunStage) : -1;
+  const pastFailedRun = failedRunIdx !== -1 && currentIdx > failedRunIdx;
+  const checksFailingHere =
+    item.pr && item.pr.checks === 'failing' && item.stage !== 'staging' && item.stage !== 'done';
+  const runFailedHere = Boolean(
+    latestRun && latestRun.state === 'failed' && (failedRunIdx === -1 || currentIdx === failedRunIdx),
+  );
+  const currentFailed = Boolean(item.blocked || checksFailingHere || runFailedHere);
   const list = el('div', { class: 'stepper', role: 'list', 'aria-label': 'Etapas do item' });
 
   for (const st of steps) {
     const idx = order.indexOf(st.id);
     let status = 'wait';
     let ariaStatus = 'pendente';
-    if (idx < currentIdx) {
+    if (pastFailedRun && idx === failedRunIdx) {
+      status = 'warn';
+      ariaStatus = 'com falha na última execução';
+    } else if (idx < currentIdx) {
       status = 'done';
       ariaStatus = 'concluída';
     } else if (idx === currentIdx) {
-      const failed = item.blocked || (item.pr && item.pr.checks === 'failing') || (item.run && item.run.state === 'failed');
-      status = failed ? 'bad' : 'now';
-      ariaStatus = failed ? 'com falha' : 'em andamento';
+      status = currentFailed ? 'bad' : 'now';
+      ariaStatus = currentFailed ? 'com falha' : 'em andamento';
     }
     const dot = el('span', { class: 'step-dot', 'aria-hidden': 'true' });
     if (status === 'done') dot.appendChild(icon('ok', 'icon icon-xs'));
     if (status === 'bad') dot.appendChild(icon('no', 'icon icon-xs'));
+    if (status === 'warn') dot.appendChild(icon('alert', 'icon icon-xs'));
     list.appendChild(
       el(
         'div',
