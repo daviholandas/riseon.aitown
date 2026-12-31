@@ -1118,7 +1118,8 @@ export function renderDetailView(state, actions) {
   wrap.appendChild(runsSection);
 
   // 3. Critical: What the agent SAID vs what was PROVEN
-  const claimText = latestRun && latestRun.summary ? sanitizeText(latestRun.summary) : NO_DATA;
+  const claimSummary = latestRun && latestRun.summary ? shortenRunSummary(latestRun.summary) : null;
+  const claimText = claimSummary && claimSummary.text ? claimSummary.text : NO_DATA;
   const claimMeta = latestRun
     ? `${roleLabel(latestRun.role)} · ${sanitizeSingleLine(formatNullable(latestRun.provider))} / ${sanitizeSingleLine(formatNullable(latestRun.model))}`
     : 'Nenhuma execução registrada';
@@ -1161,7 +1162,7 @@ export function renderDetailView(state, actions) {
         'div',
         { class: 'card vs-card vs-card-claim' },
         el('span', { class: 'badge', text: 'Declaração do agente (não verificada)' }),
-        el('div', { class: 'vs-big' }, el('span', { text: claimText })),
+        el('p', { class: 'vs-claim-text', text: claimText }),
         el('p', { class: 'muted-text', text: claimMeta }),
       ),
       el(
@@ -1220,7 +1221,7 @@ export function renderDetailView(state, actions) {
       'div',
       { class: 'section-head' },
       el('h2', { id: 'events-heading', class: 'section-title', text: 'Linha do tempo de eventos' }),
-      el('span', { class: 'muted-text', text: `${events.length} eventos` }),
+      el('span', { class: 'muted-text', text: `${events.length} ${events.length === 1 ? 'evento' : 'eventos'}` }),
     ),
   );
 

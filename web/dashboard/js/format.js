@@ -347,7 +347,7 @@ export const KNOWN_FAILURE_REASONS = [
       Boolean(run && Array.isArray(run.problems) && run.problems.length > 0) ||
       /foi recusada:|violou o contrato|violaram o contrato/i.test(raw),
     next: () =>
-      'O agente respondeu fora do formato esperado. Confira os campos listados acima e a resposta completa em "Ver detalhes técnicos". Depois, tente novamente ou ajuste o texto da issue.',
+      'O agente respondeu fora do formato esperado. Confira os campos listados em Problemas encontrados e a resposta completa em "Ver detalhes técnicos". Depois, tente novamente ou ajuste o texto da issue.',
   },
   {
     id: 'quota',
