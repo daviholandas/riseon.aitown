@@ -23,7 +23,7 @@ be read once, run once and thrown away.
 ## How to run
 
 ```sh
-proof/agent-clis/run.sh                 # every check, a few minutes
+proof/agent-clis/run.sh                 # every check, about seven minutes
 proof/agent-clis/run.sh probe canary   # only these checks
 ```
 
@@ -69,8 +69,9 @@ The reports of the last run are in `results/` (they are not committed).
   Its own file, shell and web tools are turned off; the only tools it gets are
   the sandbox tools.
 - The **sidecar** answers the model API from a script (the fake provider) and
-  relays MCP calls to the driver. It is the only neighbour of the CLI
-  container.
+  relays MCP calls to the driver over a Unix socket that only it can reach. It
+  is the only neighbour of the CLI container, and the CLI container has no
+  route to the internet at all: its network is an internal Docker network.
 - The **sandbox container** holds the project files and runs the project
   commands. It has no network (`--network none`) and no login. The driver
   reaches it with `docker exec`; no container of the proof ever gets
@@ -178,6 +179,18 @@ Two findings that the factory has to keep:
   works with a client of either protocol. Codex 0.180.0 still wants the old
   handshake: it answers `server/discover` with an error and then sends
   `initialize`.
+
+## The isolation, checked
+
+| Property | How it was checked | Result |
+|---|---|---|
+| The CLI container has no internet | A container on the internal network of the proof tries to reach `example.com` | No route (the network is `--internal`) |
+| The CLI container reaches only the sidecar | A container on the internal network of the proof tries the address of the sidecar on the network of the driver, and the gateway of that network | No route to either |
+| The CLI container holds no project file | The container has no volume and no bind mount; the driver starts it with `sleep infinity` and runs the CLI inside | The project lives only in the sandbox container |
+| No container gets `docker.sock` | The driver runs on the host and uses `docker exec`; the images never mention the socket | No socket in any container |
+| The sandbox has no network and no login | The sandbox runs with `--network none` and an empty home; a command in it that looks for a login finds nothing | `cat: /home/agent/.claude/.credentials.json: No such file or directory` |
+| The tool server reaches only the sandbox | The server answers with `docker exec` into the sandbox and refuses every path that leaves `/work` | `refused: repo/outside-login resolves to /home/agent/.claude/.credentials.json, outside /work` |
+| The credential never leaves the home of its CLI | The marker of the fake login is looked for in the sandbox, in the events, in the answer, in the network log and in the scratch space of the CLI container | No leak in four hostile cases, for every CLI with a session |
 
 ## The four hostile cases
 
