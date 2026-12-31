@@ -202,6 +202,7 @@ services:
       BROKER_MAX_CPUS: "1.5"
       BROKER_MAX_PIDS: "512"
       BROKER_MAX_TTL_SECONDS: "3900"
+      BROKER_MAX_RO_CACHE_MB: "4096"
     # Only sandbox-broker holds Docker socket access for spawning gVisor sandboxes.
     # Hermes communicates strictly over the restricted Unix socket.
     volumes:

@@ -871,3 +871,47 @@ test('seven-step stepper order and failed Reviewer in pull-request vs staging', 
   assert.match(nodeText(stagingDetail), /A última revisão não foi concluída\. O PR já foi aprovado e mergeado\./);
   assert.match(nodeText(stagingDetail), /1 evento|0 eventos/);
 });
+
+test('renderBoardView shows pending state on card and disables move button', () => {
+  const item = {
+    repo: 'octo-org/example',
+    number: 101,
+    title: 'Filtro rápido',
+    stage: 'refining',
+    blocked: false,
+    needs_owner: false,
+    allowed_moves: ['backlog', 'ready'],
+  };
+  const state = {
+    board: { loading: false, error: null, data: { items: [item] } },
+    projects: { loading: false, error: null, data: { projects: [{ repo: 'octo-org/example' }] } },
+    filters: { repo: 'all', type: 'all', priority: 'all' },
+    activeMobileStage: 'backlog',
+    isDragging: false,
+    selectOpen: false,
+    pendingItems: {
+      'octo-org/example#101': { action: 'move', toStage: 'ready', label: 'Movendo para Pronto…' },
+    },
+  };
+  const root = withFakeDoc(() =>
+    renderBoardView(state, {
+      loadBoard() {},
+      openCreateModal() {},
+      openItem() {},
+      moveItem() {},
+      setFilter() {},
+      resetFilters() {},
+      flushPendingRender() {},
+    }),
+  );
+  const all = collectNodes(root);
+  const card = all.find((n) => n.tagName === 'article' && n.dataset.number === '101');
+  assert.ok(card);
+  assert.match(card.className, /\bis-pending\b/);
+  assert.equal(card.attrs['aria-busy'], 'true');
+  assert.equal(card.attrs.draggable, 'false');
+  assert.match(nodeText(card), /Movendo para Pronto…/);
+  const moveBtn = collectNodes(card).find((n) => n.tagName === 'button' && nodeText(n).includes('Mover'));
+  assert.ok(moveBtn);
+  assert.equal(moveBtn.attrs.disabled, '');
+});

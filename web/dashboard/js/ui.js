@@ -145,6 +145,16 @@ export function itemBadges(item) {
   return wrap;
 }
 
+export function pendingChip(pending) {
+  if (!pending || !pending.label) return null;
+  return el(
+    'div',
+    { class: 'pending-chip', role: 'status', 'aria-live': 'polite' },
+    el('span', { class: 'spinner spinner-sm', 'aria-hidden': 'true' }),
+    el('span', { text: pending.label }),
+  );
+}
+
 export function prCheckChip(pr) {
   if (!pr) return null;
   const tone =

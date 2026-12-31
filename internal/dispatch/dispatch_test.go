@@ -396,7 +396,14 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		result := []check{}
 		if f.checksFail || f.checksPass {
 			for _, name := range []string{"verify / verify", "security / security"} {
-				x := check{ID: 100, Name: name, Head: f.head(), Status: "completed", Conclusion: "success"}
+				x := check{
+					ID:         100,
+					Name:       name,
+					Head:       f.head(),
+					Status:     "completed",
+					Conclusion: "success",
+					HTMLURL:    "https://github.com/" + testRepo + "/actions/runs/12345",
+				}
 				x.App.Slug = f.checkApp
 				if f.checksFail && name == "verify / verify" {
 					x.Conclusion = "failure"

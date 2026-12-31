@@ -56,15 +56,23 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
+	if cleaned := srv.CleanOrphanReadOnlyCaches(ctx); cleaned > 0 {
+		log.Printf("removed %d orphan read-only cache director(ies)", cleaned)
+	}
+
 	go func() {
-		ticker := time.NewTicker(30 * time.Second)
-		defer ticker.Stop()
+		reapTicker := time.NewTicker(30 * time.Second)
+		cacheTicker := time.NewTicker(5 * time.Second)
+		defer reapTicker.Stop()
+		defer cacheTicker.Stop()
 		for {
 			select {
 			case <-ctx.Done():
 				return
-			case now := <-ticker.C:
+			case now := <-reapTicker.C:
 				srv.ReapExpired(ctx, now)
+			case <-cacheTicker.C:
+				srv.EnforceCacheLimits(ctx)
 			}
 		}
 	}()
@@ -161,6 +169,9 @@ func loadPolicyFromEnv() sandboxbroker.Policy {
 	}
 	if ttl, err := strconv.Atoi(os.Getenv("BROKER_MAX_TTL_SECONDS")); err == nil && ttl > 0 {
 		p.MaxTTLSeconds = ttl
+	}
+	if mb, err := strconv.ParseInt(os.Getenv("BROKER_MAX_RO_CACHE_MB"), 10, 64); err == nil && mb > 0 {
+		p.MaxReadOnlyCacheBytes = mb * 1024 * 1024
 	}
 	return p
 }

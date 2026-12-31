@@ -1115,6 +1115,26 @@ textarea {
   opacity: 0.5;
 }
 
+.is-pending {
+  opacity: 0.78;
+  border-color: var(--accent-border);
+  border-style: dashed;
+}
+
+.pending-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  background: var(--accent-bg);
+  color: var(--accent);
+  border: 1px solid var(--accent-border);
+  width: fit-content;
+}
+
 .kanban-card-meta {
   display: flex;
   align-items: center;
@@ -2094,6 +2114,13 @@ details.table-details summary {
   border: 3px solid var(--border-strong);
   border-top-color: var(--accent);
   animation: spin 0.8s linear infinite;
+}
+
+.spinner-sm {
+  width: 12px;
+  height: 12px;
+  border-width: 2px;
+  flex-shrink: 0;
 }
 
 @keyframes spin {

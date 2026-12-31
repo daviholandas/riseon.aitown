@@ -834,3 +834,145 @@ test('13. Hostile trace text (HTML, ANSI, OSC, bidi, control chars) is neutraliz
   assert.deepEqual(browser.pageErrors, []);
 });
 
+test('14. Pending feedback (<200ms), double-click guard, error rollback, and stale board protection', async () => {
+  await setScenario('default');
+  await browser.evalJs(`window.location.hash = '#board'`);
+  await browser.waitFor(`document.querySelector('.kanban-col[data-stage="refining"] .kanban-card[data-number="101"]')`);
+
+  // Delay mutating action so pending state is observable while in flight
+  await fetch(`${baseUrl}/__dev/action-control`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ delayMs: 450, errorStatus: 0 }),
+  });
+
+  // Open Move picker -> choose Pronto -> click confirm and measure feedback latency
+  await browser.evalJs(`document.querySelector('.kanban-card[data-number="101"] button[aria-label*="Mover"]').click()`);
+  await browser.waitFor(`document.querySelector('.move-option-btn')`);
+  await browser.evalJs(`Array.from(document.querySelectorAll('.move-option-btn')).find((b) => b.textContent.includes('Pronto')).click()`);
+  await browser.waitFor(`document.querySelector('#confirm-title')`);
+
+  const feedback = await browser.evalJs(`(async () => {
+    const t0 = performance.now();
+    document.querySelector('.modal-actions .btn-primary').click();
+    while (performance.now() - t0 < 500) {
+      const card = document.querySelector('.kanban-card[data-number="101"]');
+      const chip = card && card.querySelector('.pending-chip');
+      const moveBtn = card && card.querySelector('button[aria-label*="Mover"]');
+      if (card && card.classList.contains('is-pending') && chip && moveBtn && moveBtn.disabled) {
+        return { elapsedMs: performance.now() - t0, text: chip.textContent.trim(), busy: card.getAttribute('aria-busy') };
+      }
+      await new Promise((r) => requestAnimationFrame(r));
+    }
+    return null;
+  })()`);
+  assert.ok(feedback, 'Pending state must appear on card immediately after confirmation');
+  assert.ok(feedback.elapsedMs < 200, `Expected pending feedback <200ms, got ${feedback.elapsedMs.toFixed(1)}ms`);
+  assert.match(feedback.text, /Movendo para Pronto/);
+  assert.equal(feedback.busy, 'true');
+
+  // Queue an older board snapshot (still refining) that arrives AFTER move finishes
+  const staleSnap = await (await fetch(`${baseUrl}/api/v1/board`, {
+    headers: { Cookie: 'factory_session=dev-factory-session-token' },
+  })).json();
+  staleSnap.items = staleSnap.items.map((it) =>
+    it.number === 101 ? { ...it, stage: 'refining', title: 'STALE_PRE_MOVE_101' } : it,
+  );
+  await fetch(`${baseUrl}/__dev/queue-board-responses`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ responses: [{ delayMs: 650, body: staleSnap }] }),
+  });
+
+  // Start a slow board refresh before the move resolves
+  await browser.evalJs(`document.querySelector('button[aria-label="Atualizar dados"]').click()`);
+
+  // Attempt a second click on the disabled Mover button while pending
+  await browser.evalJs(`document.querySelector('.kanban-card[data-number="101"] button[aria-label*="Mover"]').click()`);
+
+  // Move finishes -> card moves immediately to ready column
+  await browser.waitFor(`document.querySelector('.kanban-col[data-stage="ready"] .kanban-card[data-number="101"]')`, 2000);
+  const ctrlAfterMove = await (await fetch(`${baseUrl}/__dev/action-control`)).json();
+  assert.equal(ctrlAfterMove.count, 1, 'Double click while pending must not send a second request');
+
+  // Wait long enough for the delayed older board response to arrive -> must NOT overwrite #101
+  await new Promise((r) => setTimeout(r, 750));
+  const stillReady = await browser.evalJs(`({
+    inReady: Boolean(document.querySelector('.kanban-col[data-stage="ready"] .kanban-card[data-number="101"]')),
+    hasStaleTitle: document.body.innerText.includes('STALE_PRE_MOVE_101'),
+  })`);
+  assert.equal(stillReady.inReady, true, 'Older board refresh must not revert the moved card');
+  assert.equal(stillReady.hasStaleTitle, false, 'Older board refresh must not overwrite mutated item title');
+
+  // Simulate API error on next move -> pending appears, then card restores to ready with toast message
+  await fetch(`${baseUrl}/__dev/action-control`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ delayMs: 180, errorStatus: 502, errorMessage: 'GitHub indisponível.' }),
+  });
+  await browser.evalJs(`document.querySelector('.kanban-card[data-number="101"] button[aria-label*="Mover"]').click()`);
+  await browser.waitFor(`document.querySelector('.move-option-btn')`);
+  await browser.evalJs(`Array.from(document.querySelectorAll('.move-option-btn')).find((b) => b.textContent.includes('Backlog')).click()`);
+  await browser.waitFor(`document.querySelector('.kanban-card[data-number="101"].is-pending')`, 200);
+  await browser.waitFor(`document.querySelector('.toast-error')?.textContent.includes('GitHub indisponível.')`, 2000);
+  const restored = await browser.evalJs(`({
+    inReady: Boolean(document.querySelector('.kanban-col[data-stage="ready"] .kanban-card[data-number="101"]')),
+    pending: Boolean(document.querySelector('.kanban-card[data-number="101"].is-pending')),
+    btnDisabled: document.querySelector('.kanban-card[data-number="101"] button[aria-label*="Mover"]')?.disabled,
+  })`);
+  assert.equal(restored.inReady, true, 'Card must stay in previous stage on API error');
+  assert.equal(restored.pending, false, 'Pending state must clear on API error');
+  assert.equal(restored.btnDisabled, false, 'Move button must re-enable after API error');
+  await fetch(`${baseUrl}/__dev/action-control`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ reset: true }),
+  });
+});
+
+test('15. Closing filter select without a change resumes deferred SSE rendering', async () => {
+  await setScenario('default');
+  await browser.evalJs(`window.location.hash = '#board'`);
+  await browser.waitFor(`document.querySelector('#filter-repo') && !document.querySelector('.kanban-col[data-stage="ready"] .kanban-card[data-number="101"]')`);
+  // Let the scenario-switch SSE refresh settle before opening the filter menu.
+  await new Promise((r) => setTimeout(r, 250));
+
+  const clickSelect = async () => {
+    const box = await browser.evalJs(`(() => {
+      const el = document.querySelector('#filter-repo');
+      el.scrollIntoView({ block: 'center' });
+      const r = el.getBoundingClientRect();
+      return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+    })()`);
+    await browser.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: box.x, y: box.y, button: 'left', clickCount: 1 });
+    await browser.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: box.x, y: box.y, button: 'left', clickCount: 1 });
+  };
+
+  // Case A: Open select -> SSE arrives (deferred) -> Escape without change -> resumes immediately
+  await clickSelect();
+  await fetch(`${baseUrl}/__dev/trigger-sse`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ mutateTitle: 'APOS_ESCAPE_FILTER' }),
+  });
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(await browser.evalJs(`document.body.innerText.includes('APOS_ESCAPE_FILTER')`), false, 'Render should defer while select is open');
+
+  await browser.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  await browser.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  await browser.waitFor(`document.body.innerText.includes('APOS_ESCAPE_FILTER')`, 1500);
+
+  // Case B: Open select -> SSE arrives (deferred) -> 2nd click without change -> resumes immediately
+  await clickSelect();
+  await fetch(`${baseUrl}/__dev/trigger-sse`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ mutateTitle: 'APOS_SEGUNDO_CLIQUE' }),
+  });
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(await browser.evalJs(`document.body.innerText.includes('APOS_SEGUNDO_CLIQUE')`), false, 'Render should defer while select is open');
+
+  await clickSelect();
+  await browser.waitFor(`document.body.innerText.includes('APOS_SEGUNDO_CLIQUE')`, 1500);
+});
+

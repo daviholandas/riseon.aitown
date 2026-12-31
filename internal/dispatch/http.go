@@ -262,11 +262,12 @@ func (s *Service) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.fatal != nil {
+		s.mu.Unlock()
 		fail(w, 503, "Despachante indisponível.")
 		return
 	}
+	s.mu.Unlock()
 	var i issue
 	err := s.g.call(r.Context(), repo, "POST", "/issues", map[string]any{"title": req.Title, "body": req.Body,
 		"labels": []string{"stage:backlog", "type:" + req.Type, "priority:" + req.Priority}}, &i)
@@ -277,8 +278,18 @@ func (s *Service) create(w http.ResponseWriter, r *http.Request) {
 	c := card{repo: repo, issue: i, valid: true, item: board.Item{Repo: repo, Number: i.Number, Title: i.Title,
 		URL: "https://github.com/" + repo + issuePath(i.Number), Type: &req.Type, Priority: &req.Priority, Stage: "backlog",
 		CreatedAt: i.Created.UTC(), UpdatedAt: i.Updated.UTC(), StageSince: i.Created.UTC(), Author: i.User.Login}}
+	s.mu.Lock()
+	if s.fatal != nil {
+		s.mu.Unlock()
+		fail(w, 503, "Despachante indisponível.")
+		return
+	}
 	c.item.AllowedMoves = moves(c, nil)
-	reply(w, 201, s.refreshItem(r.Context(), repo, i.Number, c))
+	s.bumpItemEpochLocked(key(repo, i.Number))
+	item := s.refreshItem(r.Context(), repo, i.Number, c)
+	s.mu.Unlock()
+	s.signalWake()
+	reply(w, 201, item)
 }
 
 func (s *Service) edit(w http.ResponseWriter, r *http.Request, work func(card, *record)) {
@@ -318,6 +329,7 @@ func (s *Service) move(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
 		approving := req.To == "ready" && recordsApproval(c, rec)
 		if approving && req.ContentVersion != contentVersion(c.issue) {
+			s.bumpItemEpochLocked(key(c.repo, c.issue.Number))
 			item := s.publishItem(c)
 			reply(w, 409, map[string]any{"error": "O texto do item mudou ou ainda precisa ser lido. Leia a versão atual antes de aprovar.", "item": item})
 			return
@@ -371,7 +383,10 @@ func (s *Service) move(w http.ResponseWriter, r *http.Request) {
 		c.item.StageSince = utcNow()
 		c.item.Blocked = false
 		c.item.AllowedMoves = moves(c, rec)
-		reply(w, 200, s.refreshItem(ctx, c.repo, c.issue.Number, c))
+		s.bumpItemEpochLocked(key(c.repo, c.issue.Number))
+		item := s.refreshItem(ctx, c.repo, c.issue.Number, c)
+		s.signalWake()
+		reply(w, 200, item)
 	})
 }
 
@@ -387,7 +402,8 @@ func (s *Service) retry(w http.ResponseWriter, r *http.Request) {
 			// The label history cannot be attributed. The owner vouches for it
 			// explicitly; nothing else is decided on it.
 			if !req.AcceptHistory || rec.Active != nil || c.issue.State != "open" {
-				fail(w, 409, "O histórico de labels desta issue não pôde ser determinado. Confirme com accept_history.")
+				item, _ := s.entry(c)
+				reply(w, 409, map[string]any{"error": "O histórico de labels desta issue não pôde ser determinado. Confirme com accept_history.", "item": item})
 				return
 			}
 			rec.HistoryAck = append(rec.HistoryAck, c.undetermined...)
@@ -396,8 +412,10 @@ func (s *Service) retry(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			c.undetermined = nil
-			s.refreshItem(r.Context(), c.repo, c.issue.Number, c)
-			w.WriteHeader(202)
+			s.bumpItemEpochLocked(key(c.repo, c.issue.Number))
+			item := s.refreshItem(r.Context(), c.repo, c.issue.Number, c)
+			s.signalWake()
+			reply(w, 202, item)
 			return
 		}
 		if rec.Pull != 0 || rec.Head != "" || c.item.Stage == "staging" || c.item.Stage == "done" {
@@ -414,27 +432,32 @@ func (s *Service) retry(w http.ResponseWriter, r *http.Request) {
 				}
 			} else if p != nil && p.MergedAt != nil && rec.Head == p.Head.SHA && (rec.Pull == 0 || rec.Pull == p.Number) {
 				if !(c.item.Blocked || rec.BlockPending) || s.isMergeClearableBlock(c, rec) {
-					fail(w, 409, "O PR deste item já foi mesclado; não há execução para retomar.")
+					item, _ := s.entry(c)
+					reply(w, 409, map[string]any{"error": "O PR deste item já foi mesclado; não há execução para retomar.", "item": item})
 					return
 				}
 			}
 		}
 		failed := len(rec.Runs) > 0 && slices.Contains([]string{"failed", "stopped"}, rec.Runs[len(rec.Runs)-1].State)
 		if rec.Active != nil || !c.valid || c.issue.State != "open" || (!c.item.Blocked && !failed) {
-			fail(w, 409, "Esta issue não pode ser retomada.")
+			item, _ := s.entry(c)
+			reply(w, 409, map[string]any{"error": "Esta issue não pode ser retomada.", "item": item})
 			return
 		}
 		if len(unackedTampers(c.tampers, rec.TamperAcks)) > 0 && len(rec.TamperReported) == 0 {
-			fail(w, 409, "O controle desta issue mudou. Atualize o quadro antes de tentar novamente.")
+			item, _ := s.entry(c)
+			reply(w, 409, map[string]any{"error": "O controle desta issue mudou. Atualize o quadro antes de tentar novamente.", "item": item})
 			return
 		}
 		if c.item.Blocked && rec.BlockedReason == reasonRevisions {
-			fail(w, 409, "As três voltas de CI ou revisão já foram usadas. Mova a issue para Refinamento para começar de novo.")
+			item, _ := s.entry(c)
+			reply(w, 409, map[string]any{"error": "As três voltas de CI ou revisão já foram usadas. Mova a issue para Refinamento para começar de novo.", "item": item})
 			return
 		}
 		if needsApproval(c) && (rec.BlockedReason == reasonSensitive || rec.BlockedReason == reasonApproval) {
 			if _, err := s.authorizedReady(r.Context(), c, rec); err != nil {
-				fail(w, 409, "Mova a issue para Pronto e confirme a aprovação.")
+				item, _ := s.entry(c)
+				reply(w, 409, map[string]any{"error": "Mova a issue para Pronto e confirme a aprovação.", "item": item})
 				return
 			}
 		}
@@ -453,24 +476,70 @@ func (s *Service) retry(w http.ResponseWriter, r *http.Request) {
 			fail(w, 503, "Despachante indisponível.")
 			return
 		}
-		s.refreshItem(r.Context(), c.repo, c.issue.Number, c)
-		w.WriteHeader(202)
+		s.bumpItemEpochLocked(key(c.repo, c.issue.Number))
+		item := s.refreshItem(r.Context(), c.repo, c.issue.Number, c)
+		s.signalWake()
+		reply(w, 202, item)
 	})
 }
 
 func (s *Service) stop(w http.ResponseWriter, r *http.Request) {
-	s.edit(w, r, func(c card, rec *record) {
-		if rec.Active == nil || rec.Active.Phase == "publish" || rec.Active.Phase == "returned" {
-			fail(w, 409, "Não há execução em curso para parar.")
-			return
+	repo, n, ok := s.reference(w, r)
+	if !ok {
+		return
+	}
+	s.mu.Lock()
+	if s.fatal != nil {
+		s.mu.Unlock()
+		fail(w, 503, "Despachante indisponível.")
+		return
+	}
+	c, err := s.readCard(r.Context(), repo, n)
+	if err != nil {
+		s.mu.Unlock()
+		if err == statusError(404) {
+			fail(w, 404, "Issue não encontrada.")
+		} else {
+			fail(w, 502, "Não foi possível ler a issue no GitHub.")
 		}
-		if err := s.stopRun(r.Context(), rec); err != nil && s.fatal != nil {
+		return
+	}
+	rec := s.record(repo, n)
+	c.item.AllowedMoves = moves(c, rec)
+	if rec.Active == nil || rec.Active.Phase == "publish" || rec.Active.Phase == "returned" {
+		item, _ := s.entry(c)
+		s.mu.Unlock()
+		reply(w, 409, map[string]any{"error": "Não há execução em curso para parar.", "item": item})
+		return
+	}
+	if rec.Active.Stopped {
+		item, _ := s.entry(c)
+		s.mu.Unlock()
+		reply(w, 409, map[string]any{"error": "A parada desta execução já foi solicitada.", "item": item})
+		return
+	}
+	runID, err := s.markStopLocked(rec)
+	if err != nil {
+		s.mu.Unlock()
+		fail(w, 503, "Não foi possível registrar a parada.")
+		return
+	}
+	s.bumpItemEpochLocked(key(repo, n))
+	item := s.publishItem(c)
+	s.mu.Unlock()
+
+	// Call the runner outside s.mu: stopping Hermes can wait up to 150 seconds.
+	if err := s.requestRunnerStop(r.Context(), runID); err != nil {
+		s.mu.Lock()
+		fatal := s.fatal
+		s.mu.Unlock()
+		if fatal != nil {
 			fail(w, 503, "Não foi possível registrar a parada.")
 			return
 		}
-		s.refreshItem(r.Context(), c.repo, c.issue.Number, c)
-		w.WriteHeader(202)
-	})
+	}
+	s.signalWake()
+	reply(w, 202, item)
 }
 
 func (s *Service) agents(w http.ResponseWriter, _ *http.Request) {

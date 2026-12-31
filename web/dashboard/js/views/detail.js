@@ -40,7 +40,7 @@ import {
   summarizeTrace,
 } from '../format.js';
 import { renderSafeMarkdown } from '../markdown.js';
-import { traceKey } from '../state.js';
+import { itemKey, traceKey } from '../state.js';
 import {
   el,
   emptyCard,
@@ -49,6 +49,7 @@ import {
   hasClaimConflict,
   itemBadges,
   loadingCard,
+  pendingChip,
   stageStepper,
 } from '../ui.js';
 
@@ -125,7 +126,7 @@ function runStateBadge(runState) {
   );
 }
 
-function renderProblemPanel({ item, latestRun, trace, removed, needsHistory, canRetry, actions }) {
+function renderProblemPanel({ item, latestRun, trace, removed, needsHistory, canRetry, pending, actions }) {
   const failure = explainFailure({ item, run: latestRun, trace });
   const phaseLabel =
     findFailingPhaseLabel(trace) ||
@@ -147,6 +148,7 @@ function renderProblemPanel({ item, latestRun, trace, removed, needsHistory, can
         {
           type: 'button',
           class: 'btn btn-primary btn-sm',
+          disabled: Boolean(pending),
           dataset: { focusKey: 'problem-accept-history' },
           onClick: () => actions.acceptHistory(item),
         },
@@ -161,6 +163,7 @@ function renderProblemPanel({ item, latestRun, trace, removed, needsHistory, can
         {
           type: 'button',
           class: 'btn btn-primary btn-sm',
+          disabled: Boolean(pending),
           dataset: { focusKey: 'problem-retry' },
           onClick: () => actions.retryItem(item),
         },
@@ -834,7 +837,11 @@ export function renderDetailView(state, actions) {
   const canStop =
     !removed && Boolean(latestRun && (latestRun.state === 'running' || latestRun.state === 'queued'));
 
-  const actionBar = el('div', { class: 'action-bar' });
+  const pending = state.pendingItems ? state.pendingItems[itemKey(item.repo, item.number)] : null;
+  const actionBar = el('div', { class: 'action-bar', 'aria-busy': pending ? 'true' : null });
+  if (pending) {
+    actionBar.appendChild(pendingChip(pending));
+  }
   for (const targetStage of allowed) {
     actionBar.appendChild(
       el(
@@ -842,6 +849,7 @@ export function renderDetailView(state, actions) {
         {
           type: 'button',
           class: targetStage === 'ready' ? 'btn btn-primary btn-sm' : 'btn btn-secondary btn-sm',
+          disabled: Boolean(pending),
           onClick: () => actions.moveItem(item, targetStage),
         },
         icon('move', 'icon icon-xs'),
@@ -857,6 +865,7 @@ export function renderDetailView(state, actions) {
         {
           type: 'button',
           class: 'btn btn-primary btn-sm',
+          disabled: Boolean(pending),
           onClick: () => actions.acceptHistory(item),
         },
         icon('ok', 'icon icon-xs'),
@@ -871,6 +880,7 @@ export function renderDetailView(state, actions) {
         {
           type: 'button',
           class: 'btn btn-primary btn-sm',
+          disabled: Boolean(pending),
           onClick: () => actions.retryItem(item),
         },
         icon('refresh', 'icon icon-xs'),
@@ -885,6 +895,7 @@ export function renderDetailView(state, actions) {
         {
           type: 'button',
           class: 'btn btn-danger btn-sm',
+          disabled: Boolean(pending),
           onClick: () => actions.stopItem(item),
         },
         icon('stop', 'icon icon-xs'),
@@ -967,6 +978,7 @@ export function renderDetailView(state, actions) {
         removed,
         needsHistory,
         canRetry,
+        pending,
         actions,
       }),
     );

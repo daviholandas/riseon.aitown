@@ -5,11 +5,22 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
+	"log"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/daviholandas/riseon.aitown/internal/fsx"
 )
+
+type sandboxEntry struct {
+	deadline time.Time
+	taskID   string
+}
 
 // Server exposes the restricted Sandbox Broker HTTP API over Unix socket or loopback.
 type Server struct {
@@ -20,7 +31,7 @@ type Server struct {
 	createMu sync.Mutex
 
 	mu        sync.Mutex
-	deadlines map[string]time.Time
+	deadlines map[string]sandboxEntry
 }
 
 // NewServer constructs a broker HTTP server with the given policy and runtime backend.
@@ -28,7 +39,7 @@ func NewServer(policy Policy, runtime ContainerRuntime) *Server {
 	return &Server{
 		policy:    policy,
 		runtime:   runtime,
-		deadlines: make(map[string]time.Time),
+		deadlines: make(map[string]sandboxEntry),
 	}
 }
 
@@ -41,27 +52,153 @@ func (s *Server) Handler() http.Handler {
 	return mux
 }
 
-// ReapExpired stops and deletes sandboxes whose TTL has elapsed.
+// ReapExpired stops and deletes sandboxes whose TTL has elapsed and cleans their read-only caches.
 func (s *Server) ReapExpired(ctx context.Context, now time.Time) int {
 	s.mu.Lock()
-	var expired []string
-	for id, dl := range s.deadlines {
-		if !now.Before(dl) {
-			expired = append(expired, id)
+	var expired []struct {
+		id     string
+		taskID string
+	}
+	for id, entry := range s.deadlines {
+		if !now.Before(entry.deadline) {
+			expired = append(expired, struct {
+				id     string
+				taskID string
+			}{id: id, taskID: entry.taskID})
 		}
 	}
 	s.mu.Unlock()
 
 	reaped := 0
-	for _, id := range expired {
-		if err := s.runtime.Remove(ctx, id); err == nil {
+	for _, item := range expired {
+		if err := s.runtime.Remove(ctx, item.id); err == nil {
+			_ = s.policy.removeReadOnlyCache(item.taskID)
 			s.mu.Lock()
-			delete(s.deadlines, id)
+			delete(s.deadlines, item.id)
 			s.mu.Unlock()
 			reaped++
 		}
 	}
 	return reaped
+}
+
+func isContainerNotFound(err error) bool {
+	if errors.Is(err, ErrNotFound) {
+		return true
+	}
+	var ae *apiError
+	return errors.As(err, &ae) && ae.status == http.StatusNotFound
+}
+
+// CleanOrphanReadOnlyCaches removes per-run read-only disk cache directories that have no
+// corresponding broker-managed container (e.g. left behind after a crash).
+// It fails closed if listing containers fails, and holds createMu so an in-flight create is never swept.
+func (s *Server) CleanOrphanReadOnlyCaches(ctx context.Context) int {
+	if s.policy.WorkspacesRoot == "" {
+		return 0
+	}
+	s.createMu.Lock()
+	defer s.createMu.Unlock()
+
+	root := s.policy.readOnlyCacheDir()
+	fi, err := os.Lstat(root)
+	if err != nil || !fi.IsDir() {
+		return 0
+	}
+	existing, err := s.runtime.List(ctx)
+	if err != nil {
+		log.Printf("orphan read-only cache cleanup skipped: list containers failed: %v", err)
+		return 0
+	}
+	active := make(map[string]bool, len(existing))
+	for _, item := range existing {
+		if item.TaskID != "" {
+			active[item.TaskID] = true
+		}
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return 0
+	}
+	removed := 0
+	for _, entry := range entries {
+		name := entry.Name()
+		if !taskIDRegexp.MatchString(name) || active[name] {
+			continue
+		}
+		if entry.Type()&os.ModeSymlink != 0 {
+			continue
+		}
+		if err := fsx.RemoveTree(filepath.Join(root, name)); err != nil {
+			log.Printf("orphan read-only cache %s: failed to remove: %v", name, err)
+			continue
+		}
+		removed++
+	}
+	return removed
+}
+
+// EnforceCacheLimits stops and removes any read-only sandbox whose disk cache exceeds MaxReadOnlyCacheBytes,
+// then deletes its cache directory so a runaway run affects only itself and not the host disk.
+func (s *Server) EnforceCacheLimits(ctx context.Context) int {
+	limit := s.policy.MaxReadOnlyCacheBytes
+	if s.policy.WorkspacesRoot == "" || limit <= 0 {
+		return 0
+	}
+	root := s.policy.readOnlyCacheDir()
+	fi, err := os.Lstat(root)
+	if err != nil || !fi.IsDir() {
+		return 0
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return 0
+	}
+	stopped := 0
+	for _, entry := range entries {
+		taskID := entry.Name()
+		if !taskIDRegexp.MatchString(taskID) || !entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
+			continue
+		}
+		size, err := dirSizeBytes(filepath.Join(root, taskID), limit)
+		if err != nil {
+			if errors.Is(err, fs.ErrPermission) {
+				// Fail closed: a sandbox that chmods a cache directory to 0000 cannot hide usage.
+				log.Printf("sandbox %s: read-only cache unreadable (%v); treating as limit exceeded and stopping sandbox", taskID, err)
+			} else {
+				log.Printf("sandbox %s: read-only cache size check failed: %v", taskID, err)
+				continue
+			}
+		} else if size <= limit {
+			continue
+		} else {
+			log.Printf("sandbox %s: read-only cache exceeded limit (%d > %d bytes); stopping sandbox", taskID, size, limit)
+		}
+		name := "aitown-sbx-" + taskID
+		info, err := s.runtime.Inspect(ctx, name)
+		if err != nil {
+			if !isContainerNotFound(err) {
+				log.Printf("sandbox %s: failed to inspect after cache limit overrun: %v", taskID, err)
+				continue
+			}
+			_ = s.policy.removeReadOnlyCache(taskID)
+			stopped++
+			continue
+		}
+		if info.Labels[ManagedByLabel] != ManagedByValue || info.Runtime != s.policy.Runtime || info.ID == "" {
+			continue
+		}
+		if err := s.runtime.Remove(ctx, info.ID); err != nil && !isContainerNotFound(err) {
+			log.Printf("sandbox %s: failed to stop after cache limit overrun: %v", taskID, err)
+			continue
+		}
+		_ = s.policy.removeReadOnlyCache(taskID)
+		s.mu.Lock()
+		delete(s.deadlines, info.ID)
+		s.mu.Unlock()
+		stopped++
+	}
+	return stopped
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
@@ -128,19 +265,25 @@ func (s *Server) createLocked(ctx context.Context, spec ValidatedSpec, readOnly 
 	if s.policy.MaxConcurrent > 0 && active >= s.policy.MaxConcurrent {
 		return SandboxInfo{}, http.StatusTooManyRequests, fmt.Errorf("concurrency limit reached (%d active sandboxes)", active)
 	}
-	created, err := s.policy.ensureWorkspace(spec.TaskID, readOnly)
+	created, roCacheCreated, err := s.policy.ensureWorkspace(spec.TaskID, readOnly)
 	if err != nil {
 		return SandboxInfo{}, http.StatusInternalServerError, fmt.Errorf("prepare workspace: %w", err)
 	}
 	info, err := s.runtime.CreateAndStart(ctx, spec)
 	if err != nil {
+		if roCacheCreated {
+			_ = s.policy.removeReadOnlyCache(spec.TaskID)
+		}
 		if created {
 			s.policy.removeNewWorkspace(spec.TaskID)
 		}
 		return SandboxInfo{}, http.StatusBadGateway, err
 	}
 	s.mu.Lock()
-	s.deadlines[info.ID] = time.Now().Add(time.Duration(spec.TTLSeconds) * time.Second)
+	s.deadlines[info.ID] = sandboxEntry{
+		deadline: time.Now().Add(time.Duration(spec.TTLSeconds) * time.Second),
+		taskID:   spec.TaskID,
+	}
 	s.mu.Unlock()
 	return info, http.StatusCreated, nil
 }
@@ -250,6 +393,9 @@ func (s *Server) handleSandboxItem(w http.ResponseWriter, r *http.Request) {
 	if err := s.runtime.Remove(r.Context(), info.ID); err != nil {
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
+	}
+	if taskID := info.Labels[TaskIDLabel]; taskID != "" {
+		_ = s.policy.removeReadOnlyCache(taskID)
 	}
 	s.mu.Lock()
 	delete(s.deadlines, info.ID)

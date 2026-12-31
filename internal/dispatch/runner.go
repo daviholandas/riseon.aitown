@@ -13,25 +13,29 @@ import (
 
 type runner struct{ client *http.Client }
 type runRequest struct {
-	Role   string       `json:"role"`
-	ID     string       `json:"id"`
-	Prompt string       `json:"prompt"`
-	Models []ModelEntry `json:"models,omitempty"`
+	Role       string       `json:"role"`
+	ID         string       `json:"id"`
+	Prompt     string       `json:"prompt"`
+	Models     []ModelEntry `json:"models,omitempty"`
+	TokenLimit int64        `json:"token_limit,omitempty"`
 }
 type result struct {
-	State      string `json:"state"`
-	Provider   string `json:"provider"`
-	Model      string `json:"model"`
-	Input      int64  `json:"input_tokens"`
-	Output     int64  `json:"output_tokens"`
-	UsageKnown bool   `json:"usage_known"`
-	Summary    string `json:"summary"`
+	State       string `json:"state"`
+	Provider    string `json:"provider"`
+	Model       string `json:"model"`
+	Input       int64  `json:"input_tokens"`
+	FreshInput  int64  `json:"fresh_input_tokens,omitempty"`
+	CachedInput int64  `json:"cached_input_tokens,omitempty"`
+	Output      int64  `json:"output_tokens"`
+	UsageKnown  bool   `json:"usage_known"`
+	Summary     string `json:"summary"`
 	// Exit is the launcher's exit code: 0 completed; 1, 2 and 130 come from
 	// Hermes; 3 asked for human input; 4 the launcher refused or its
 	// infrastructure failed.
 	Exit        int    `json:"exit_code"`
 	FailureKind string `json:"failure_kind,omitempty"`
 	RetryAt     int64  `json:"retry_at,omitempty"`
+	StopReason  string `json:"stop_reason,omitempty"`
 }
 
 func unixRunner(socket string) runner {
@@ -75,7 +79,8 @@ func (r runner) call(ctx context.Context, method, id string, body *runRequest) (
 	default:
 		return result{}, errors.New("unknown runner state")
 	}
-	if output.Input < 0 || output.Output < 0 || output.Input > 1e12 || output.Output > 1e12 {
+	if output.Input < 0 || output.FreshInput < 0 || output.CachedInput < 0 || output.Output < 0 ||
+		output.Input > 1e12 || output.FreshInput > 1e12 || output.CachedInput > 1e12 || output.Output > 1e12 {
 		return result{}, errors.New("invalid runner token counts")
 	}
 	return output, nil
