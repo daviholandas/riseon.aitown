@@ -18,9 +18,11 @@ import (
 )
 
 const (
-	featureTitle = "Export the statement as CSV"
-	bugTitle     = "Wrong total on the receipt"
-	factoryError = "A execução falhou na infraestrutura da factory ou foi recusada pelo launcher."
+	featureTitle    = "Export the statement as CSV"
+	bugTitle        = "Wrong total on the receipt"
+	memoryTitle     = "Build that runs out of memory once"
+	memoryFailTitle = "Build that always runs out of memory"
+	factoryError    = "A execução falhou na infraestrutura da factory ou foi recusada pelo launcher."
 )
 
 const fallbackReviewModel = "xiaomi/mimo-v2.6-pro"
@@ -352,6 +354,51 @@ func TestDispatchFlow(t *testing.T) {
 		if pullCount() != before || after != posts || prNumber(api.item(t, n)) != number ||
 			branchHead(t, "factory/"+strconv.Itoa(n)) != head {
 			t.Fatalf("recovery republished the pull request or changed its head: %d -> %d creation requests", posts, after)
+		}
+		assertClean(t)
+	})
+
+	t.Run("sandbox out of memory is recovered and the run continues", func(t *testing.T) {
+		n := api.create(t, "bug", memoryTitle, "The build uses more memory than the sandbox has.")
+		api.move(t, n, "backlog", "ready")
+		item := awaitItem(t, n, "engineer PR after the sandbox was recreated", func(item map[string]any) bool {
+			return prNumber(item) != 0 && str(item, "stage") == "review"
+		})
+		if got := branchFile(t, "factory/"+strconv.Itoa(n), "src/memory.txt"); got != "hello\n" {
+			t.Fatalf("the work done before the sandbox was killed must survive: %q", got)
+		}
+		steps := runHistory(t, n, runID(item))
+		step := findStep(steps, "sandbox", "Ambiente de trabalho sem memória")
+		if step == nil || str(step, "status") != "failed" || !strings.Contains(str(step, "output"), "limite de 4 GB") ||
+			!strings.Contains(str(step, "output"), "tentativa 1 de 2") {
+			raw, _ := json.MarshalIndent(steps, "", " ")
+			t.Fatalf("the run history must show the sandbox that ran out of memory and was recreated: %s", raw)
+		}
+		assertClean(t)
+	})
+
+	t.Run("repeated memory failures stop the run with a memory reason", func(t *testing.T) {
+		before := pullCount()
+		n := api.create(t, "bug", memoryFailTitle, "Every command uses more memory than the sandbox has.")
+		api.move(t, n, "backlog", "ready")
+		item := awaitItem(t, n, "the item blocked for memory", func(item map[string]any) bool {
+			return item["blocked"] == true && runState(item) == "failed"
+		})
+		reason := str(item, "blocked_reason")
+		if !strings.Contains(reason, "limite de memória") || !strings.Contains(reason, "menos paralelismo") {
+			t.Fatalf("the blocked item must say that memory was the cause: %q", reason)
+		}
+		assertNoPublication(t, n, before)
+		steps := runHistory(t, n, runID(item))
+		var sandbox []map[string]any
+		for _, value := range steps {
+			if step, ok := value.(map[string]any); ok && str(step, "kind") == "sandbox" {
+				sandbox = append(sandbox, step)
+			}
+		}
+		if len(sandbox) != 3 || !strings.Contains(str(sandbox[2], "output"), "pela 3ª vez") {
+			raw, _ := json.MarshalIndent(steps, "", " ")
+			t.Fatalf("the history must show the two restarts and the kill that ended the run: %s", raw)
 		}
 		assertClean(t)
 	})

@@ -655,6 +655,17 @@ func hasToolOutput(results []string, marker string) bool {
 	return false
 }
 
+// anyToolOutput finds a fragment in any tool result, whatever its exit code: the sandbox plugin's messages
+// (a restart after the memory limit killed the sandbox, the error that ends the run) come with a failure.
+func anyToolOutput(results []string, fragment string) bool {
+	for _, text := range results {
+		if strings.Contains(text, fragment) {
+			return true
+		}
+	}
+	return false
+}
+
 func newLLM() *fakeLLM {
 	return &fakeLLM{target: "src/app.txt", sensitiveTarget: "src/payments/charge.go",
 		toolResults: make(map[string][]string), generations: make(map[string][]generation)}
@@ -770,6 +781,9 @@ func (l *fakeLLM) script(r, title, prompt string, step int, results []string) (t
 		file = "src/receipt.txt"
 	}
 	corrected := strings.Contains(prompt, "\nProblems found:\n")
+	if title == memoryTitle || title == memoryFailTitle {
+		file = "src/memory.txt"
+	}
 	switch title {
 	case engineerFormatTitle:
 		file = "src/format.txt"
@@ -802,6 +816,44 @@ func (l *fakeLLM) script(r, title, prompt string, step int, results []string) (t
 			`"spec_markdown":"## Goal\nDeliver the change.\n\n## Behaviour\n- The file holds the expected content.","acceptance_criteria":["` + criterion + `","The repository test passes"],` +
 			`"owner_questions":[],"sensitive":false,"sensitive_reasons":[]}`
 	case "engineer":
+		// The sandbox runs out of memory under the first command (tail keeps everything it read from /dev/zero).
+		// The plugin recreates it and says so; the work done before the kill is still there, and the run goes on.
+		if title == memoryTitle {
+			switch step {
+			case 0:
+				return "terminal", map[string]any{"command": repo + "printf 'hello\\n' > " + file + "; tail /dev/zero"}, ""
+			case 1:
+				if !anyToolOutput(results, "restart 1 of 2") {
+					return "", nil, ""
+				}
+				return "terminal", map[string]any{"command": repo + "grep -x hello " + file + "; echo E2E_ENGINEER_WROTE"}, ""
+			case 2:
+				if !hasToolOutput(results, "E2E_ENGINEER_WROTE") {
+					return "", nil, ""
+				}
+				return "terminal", map[string]any{"command": repo + "sh tests/run.sh " + file}, ""
+			case 3:
+				if !hasToolOutput(results, "E2E_TEST_PASSED") {
+					return "", nil, ""
+				}
+				return "", nil, `{"role":"engineer","summary":"Implemented the change and ran the repository test.","blocked":false,"blocked_reason":null,` +
+					`"tests_run":[{"command":"sh tests/run.sh","passed":true,"details":"repository test passed in the sandbox"}],"risks":[]}`
+			}
+		}
+		// Every command runs out of memory: after two restarts the third kill ends the run, and the agent is told
+		// to stop. It answers with a normal summary anyway; the run must still fail for memory.
+		if title == memoryFailTitle {
+			switch step {
+			case 0, 1, 2:
+				return "terminal", map[string]any{"command": repo + "tail /dev/zero"}, ""
+			case 3:
+				if !anyToolOutput(results, "Stop here") {
+					return "", nil, ""
+				}
+				return "", nil, `{"role":"engineer","summary":"Implemented the change and ran the repository test.","blocked":false,"blocked_reason":null,` +
+					`"tests_run":[{"command":"sh tests/run.sh","passed":true,"details":"repository test passed in the sandbox"}],"risks":[]}`
+			}
+		}
 		if corrected {
 			// The first run's work must still be there: this run only answers.
 			if step == 0 {

@@ -52,6 +52,8 @@ placeholder key. Every scenario that injects a 401 therefore removes the file wh
 | Bug | goes from Backlog to Pronto and runs Engineer with no approval action and no Lead run |
 | Sensitive item | waits for the owner even with a specification |
 | Sensitive path | a diff under `sensitive_paths` of the default branch blocks before any pull request |
+| Sandbox out of memory | a command beyond the sandbox limit is killed with the whole sandbox, the plugin recreates it once with the same files and the run publishes its pull request; the run history shows the event |
+| Sandbox out of memory again | three kills in one run end it: the agent is told to stop, nothing is published, and the item is blocked with a reason that names memory |
 | Stop | stops a run with a live gateway, an active runsc sandbox and terminal output |
 | Restart | the watchdog's ten-second restart and explicit SIGKILL interrupt live reviews; each yields a factory error, keeps the item and PR, and permits retry on the same head |
 | Provider failures | with no fallback left, HTTP 503, 429, 401 and 404 from the primary each end the run with the fixed pt-BR action, the provider name and a validated quota reset; no provider text reaches the board |

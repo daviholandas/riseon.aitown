@@ -640,12 +640,14 @@ func (s *Server) handleSandboxItem(w http.ResponseWriter, r *http.Request) {
 		defer cancel()
 		started := time.Now()
 		res, err := s.runtime.Exec(ctx, info.ID, execReq)
-		// A sandbox killed under the command (memory cgroup) breaks the exec stream; the exit 137 of a command the
-		// timeout wrapper killed is not that. The daemon records the death a moment after the stream breaks, and the
-		// probe must outlive an exec context that expired with the stream.
-		if err != nil || res.ExitCode == 137 {
+		// A sandbox killed under the command (memory cgroup) ends the exec without a normal exit status: the
+		// stream breaks, or Docker reports exit 128 (its code for an exec that could not run in a container that
+		// died; gVisor's shim: "containerManager.WaitPID failed: EOF"). The exit 137 of a command the timeout
+		// wrapper killed is not that. The daemon records the death a moment after the exec ends, and the probe must
+		// outlive an exec context that expired with the stream.
+		if err != nil || res.ExitCode == 128 || res.ExitCode == 137 {
 			probeCtx, cancelProbe := context.WithTimeout(context.WithoutCancel(r.Context()), endSettle+controlTimeout)
-			record, ended := s.awaitEnd(probeCtx, info, err != nil)
+			record, ended := s.awaitEnd(probeCtx, info, err != nil || res.ExitCode == 128)
 			cancelProbe()
 			if ended {
 				writeGone(w, record)

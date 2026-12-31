@@ -66,7 +66,8 @@ def broker_request(socket_path, method, route, payload=None, *, timeout):
                 if response.status == 410:
                     result = json.loads(data)
                     if isinstance(result, dict) and isinstance(result.get("code"), str):
-                        raise BrokerGone(result["code"], result.get("memory_mb") or 0)
+                        limit = result.get("memory_mb")
+                        raise BrokerGone(result["code"], limit if type(limit) is int and limit > 0 else 0)
                 raise RuntimeError(f"sandbox-broker refused {method} (HTTP {response.status})")
             result = json.loads(data)
             if not isinstance(result, dict):

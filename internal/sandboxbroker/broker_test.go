@@ -31,11 +31,13 @@ type fakeRuntime struct {
 	lastExecID string
 	createHook func()
 	createErr  error
-	// execErr makes every exec fail, like a stream that breaks when the sandbox dies under the command.
-	execErr  error
-	inspects int
-	killed   map[string]bool // containers with a Docker `kill` event
-	killErr  error
+	// execErr makes every exec fail, like a stream that breaks when the sandbox dies under the command;
+	// execResult replaces the normal result (the exit 128 Docker reports for an exec in a container that died).
+	execErr    error
+	execResult *ExecResult
+	inspects   int
+	killed     map[string]bool // containers with a Docker `kill` event
+	killErr    error
 }
 
 func newFakeRuntime() *fakeRuntime {
@@ -115,6 +117,9 @@ func (f *fakeRuntime) Exec(_ context.Context, id string, req ExecRequest) (ExecR
 	f.lastExecID = id
 	if f.execErr != nil {
 		return ExecResult{}, f.execErr
+	}
+	if f.execResult != nil {
+		return *f.execResult, nil
 	}
 	return ExecResult{ExitCode: 0, Stdout: "ok\n"}, nil
 }
@@ -1279,6 +1284,32 @@ func TestExecReportsSandboxThatRanOutOfMemory(t *testing.T) {
 	code, body = doReq(t, http.MethodDelete, ts.URL+"/v1/sandboxes/"+id, nil)
 	if code != http.StatusOK {
 		t.Fatalf("DELETE of the replaced sandbox: %d %s", code, body)
+	}
+}
+
+// Real gVisor: the exec of a sandbox the memory cgroup killed under it does not fail in the Docker API. It ends
+// with exit 128 and the shim's "containerManager.WaitPID failed: EOF", and the container is dead. That is not a
+// result: the broker waits for the daemon to record the death and reports how the sandbox ended.
+func TestExecExit128OnKilledSandboxIsReportedAsItsEnd(t *testing.T) {
+	rt := newFakeRuntime()
+	ts := newTestServer(t, rt, nil)
+	id := createSandbox(t, ts, "exit128")
+	rt.execResult = &ExecResult{ExitCode: 128, Stderr: "waiting on pid 5: urpc method \"containerManager.WaitPID\" failed: EOF\n"}
+	go func() {
+		time.Sleep(400 * time.Millisecond)
+		rt.end(id, 137, true, time.Now())
+	}()
+	code, body := doReq(t, http.MethodPost, ts.URL+"/v1/sandboxes/"+id+"/exec", ExecRequest{Command: []string{"tail", "/dev/zero"}})
+	if code != http.StatusGone || !strings.Contains(string(body), `"code":"out_of_memory"`) {
+		t.Fatalf("exit 128 of a sandbox killed under the command: %d %s, want 410 out_of_memory", code, body)
+	}
+
+	// Exit 128 from a sandbox that is alive (Docker could not start the exec) stays an ordinary result.
+	alive := createSandbox(t, ts, "exit128_alive")
+	rt.execResult = &ExecResult{ExitCode: 128}
+	code, body = doReq(t, http.MethodPost, ts.URL+"/v1/sandboxes/"+alive+"/exec", ExecRequest{Command: []string{"true"}})
+	if code != http.StatusOK || !strings.Contains(string(body), `"exit_code":128`) {
+		t.Fatalf("exit 128 of a live sandbox: %d %s, want the result", code, body)
 	}
 }
 
