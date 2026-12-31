@@ -62,6 +62,11 @@ case "$cli" in
   agy)    signin="agy login --no-browser" ;;
 esac
 
+if [ ! -t 0 ]; then
+  echo "the sign-in needs a terminal: run this command in the terminal of the owner" >&2
+  exit 2
+fi
+
 echo "== signing in $cli"
 echo "   provider: $provider (through the egress proxy of the factory)"
 echo "   the credential stays in the volume $volume"

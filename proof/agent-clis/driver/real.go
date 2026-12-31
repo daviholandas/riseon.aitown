@@ -61,6 +61,10 @@ var realProviders = map[string]realProvider{
 // it, and the login of one CLI is never copied to another.
 func realVolume(cli string) string { return "agentcli-" + cli + "-home" }
 
+// selftestVolume is the volume of the self-test of the real mode. It is never
+// the volume of the owner: the self-test must not touch the real login.
+func selftestVolume(cli string) string { return "agentcli-" + cli + "-home-selftest" }
+
 // realCmd runs the real checks of the CLIs the owner names.
 //
 // The real checks are: one session with the four sandbox tools, one message

@@ -102,6 +102,10 @@ func newRealHarnessWith(ctx context.Context, prefix, cli string, fakeProvider bo
 func (h *realHarness) startRealCLI(ctx context.Context, def cliDef) (*container, error) {
 	name := fmt.Sprintf("%s-%s-real", h.prefix, def.Name)
 	volume := realVolume(def.Name)
+	if h.fakeProvider {
+		// The self-test never touches the volume of the owner.
+		volume = selftestVolume(def.Name)
+	}
 	proxy := "http://" + h.proxyIP + ":3128"
 	// The sidecar is inside the internal network: it is reached without the
 	// proxy. The provider of the vendor always goes through the proxy.
@@ -232,10 +236,19 @@ func (h *realHarness) runRealWith(ctx context.Context, def cliDef, prompt string
 	return run, nil
 }
 
+// close removes everything the run created. The self-test leaves no volume
+// behind.
+func (h *realHarness) close(ctx context.Context) {
+	h.harness.close(ctx)
+	if h.fakeProvider {
+		_, _, _ = h.d.run(ctx, nil, "volume", "rm", "-f", selftestVolume(h.cli))
+	}
+}
+
 // seedFakeVolume creates the volume of a CLI with a fake login in it, so the
 // real mode can be tested without any credential.
 func seedFakeVolume(ctx context.Context, h *harness, cli string) error {
-	volume := realVolume(cli)
+	volume := selftestVolume(cli)
 	if _, _, err := h.d.run(ctx, nil, "volume", "create", volume); err != nil {
 		return fmt.Errorf("create the volume %s: %w", volume, err)
 	}
