@@ -48,20 +48,21 @@ The reports of the last run are in `results/` (they are not committed).
 ## The shape of the proof
 
 ```
-  host                         driver (Go)                containers
-  ┌────────────────┐   ┌──────────────────────────┐   ┌───────────────┐
-  │ fake model     │◀──│ sidecar (fake provider)  │◀──│ CLI container │
-  │ tool server    │◀──│                          │   │ no project    │
-  │ sandbox broker │──▶│                          │   │ files, own    │
-  └────────────────┘   └──────────────────────────┘   │ login only    │
-        ▲                                            └───────────────┘
-        │ docker exec                                     ▲
-        │                                                 │ MCP or dynamic tools
-        │                                            ┌───────────────┐
-        └────────────────────────────────────────────│ sandbox       │
-                                                     │ no network,   │
-                                                     │ no login      │
-                                                     └───────────────┘
+  host                          sidecar (our image)          containers
+  ┌────────────────────┐       ┌──────────────────────┐      ┌───────────────┐
+  │ driver (Go)        │       │ fake provider        │◀─────│ CLI container │
+  │  tool server       │◀──────│  (answers the model  │      │ no project    │
+  │  sandbox broker    │ socket│   API from a script) │      │ files, own    │
+  │  watchdog          │       │  MCP relay           │─────▶│ login only    │
+  └────────────────────┘       └──────────────────────┘      └───────────────┘
+        │  docker exec                                       ▲
+        │                                                    │ MCP or dynamic tools
+        ▼                                                    │
+  ┌────────────────────┐                                      │
+  │ sandbox            │◀─────────────────────────────────────┘
+  │ no network,        │
+  │ no login           │
+  └────────────────────┘
 ```
 
 - The **CLI container** holds only the program and its own login. It sits on an
