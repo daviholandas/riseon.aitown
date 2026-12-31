@@ -1,0 +1,3 @@
+# Built binaries and the reports of a run: they are not part of the proof.
+build/
+results/
