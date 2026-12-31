@@ -91,7 +91,7 @@ def verify(role, tools, replies):
         assert all("sandbox-broker" in json.dumps(reply) for reply in replies), replies
         return
 
-    required = {"terminal", "read_file", "write_file", "patch", "search_files"}
+    required = {"terminal", "read_file", "write_file", "patch", "search_files", "resolve_image_digest"}
     if role == "architect-lead":
         required.add("memory")
     assert required <= tools <= required | {"process_manage"}, tools  # nothing else reaches the model

@@ -15,6 +15,8 @@ import uuid
 from agent.terminal_env_provider import TerminalEnvironmentProvider
 from terminal_backends.environment import BaseEnvironment
 
+from .image_digest import IMAGE_DIGEST_TOOL, register_image_digest_tool
+
 LOG = logging.getLogger(__name__)
 TASK_ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 ROLES = {"architect-lead", "engineer", "reviewer"}
@@ -169,6 +171,7 @@ class SandboxProvider(TerminalEnvironmentProvider):
 
 def register(ctx):
     ctx.register_terminal_environment_provider(SandboxProvider())
+    register_image_digest_tool(ctx)
     ctx.register_hook("pre_tool_call", guard_tool)
 
 
@@ -178,7 +181,7 @@ def guard_tool(tool_name, task_id, **kwargs):
     role = os.environ.get("AITOWN_SANDBOX_ROLE")
     if role == "architect-lead" and tool_name == "memory":
         return None
-    if (role in ROLES and tool_name in {"terminal", "read_file", "write_file", "patch", "search_files"}
+    if (role in ROLES and tool_name in {"terminal", "read_file", "write_file", "patch", "search_files", IMAGE_DIGEST_TOOL}
             and _terminal_env_type_for_task(task_id or "default") == SandboxProvider.name):
         return None
     return {"action": "block", "message": "Tool unavailable under the AI Town sandbox policy."}
