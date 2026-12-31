@@ -39,8 +39,9 @@ all:
           bright_dispatcher_config:
             owner: octocat
             app_bot: 'example-factory[bot]'
-            projects:
-              - repo: octo-org/example
+            projects: []
+            # Optional initial seed, for example:
+            #   - repo: octo-org/example
           # Tools added to the sandbox toolchains without rebuilding the sandbox image. The playbook syncs them
           # into /toolchains before the dispatcher accepts work; they are not in nodes/bright/sandbox/mise.lock,
           # so mise verifies no checksum for them.

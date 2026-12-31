@@ -7,6 +7,7 @@ import {
   EVENT_KIND_LABELS,
   FAILURE_KIND_LABELS,
   NO_DATA,
+  PROJECT_PAUSED_MESSAGE,
   REVIEW_DECISION_LABELS,
   REVIEW_LABELS,
   RUN_STATE_LABELS,
@@ -30,6 +31,7 @@ import {
   isAwaitingOwnerMerge,
   isHistoricalFailedRun,
   isProblemStep,
+  isProjectPaused,
   isRemoved,
   isRunActive,
   isStagingUnconfigured,
@@ -994,6 +996,18 @@ export function renderDetailView(state, actions) {
         { class: 'inline-note inline-note-info', role: 'status' },
         icon('info', 'icon icon-sm'),
         el('span', { text: STAGING_UNCONFIGURED_MESSAGE }),
+      ),
+    );
+  }
+
+  // Notice when the project is paused so the owner knows why no new run starts.
+  if (isProjectPaused(item, state.projects?.data?.projects)) {
+    wrap.appendChild(
+      el(
+        'div',
+        { class: 'inline-note inline-note-warn', role: 'status' },
+        icon('clock', 'icon icon-sm'),
+        el('span', { text: PROJECT_PAUSED_MESSAGE }),
       ),
     );
   }

@@ -19,7 +19,11 @@ import {
   formatPercent,
   formatReviewFindings,
   guidanceForProblem,
+  PROJECT_PAUSED_CHIP,
+  PROJECT_PAUSED_MESSAGE,
+  PROJECT_PAUSED_RESUME_NOTE,
   isAwaitingOwnerMerge,
+  isProjectPaused,
   isRemoved,
   isStagingUnconfigured,
   needsMoveConfirmation,
@@ -1039,4 +1043,19 @@ test('notifyMeta renders off, on, and failing states in pt-BR', () => {
   const unknown = notifyMeta({ state: 'failing', reason: 'something_else' });
   assert.equal(unknown.state, 'failing');
   assert.match(unknown.title, /Falha ao enviar/i);
+});
+
+test('isProjectPaused detects paused projects and exposes pt-BR notices', () => {
+  const projects = [
+    { repo: 'octo-org/paused', paused: true },
+    { repo: 'octo-org/active', paused: false },
+  ];
+  assert.equal(isProjectPaused({ repo: 'octo-org/paused' }, projects), true);
+  assert.equal(isProjectPaused({ repo: 'octo-org/active' }, projects), false);
+  assert.equal(isProjectPaused({ repo: 'octo-org/other' }, projects), false);
+  assert.equal(isProjectPaused(null, projects), false);
+  assert.equal(isProjectPaused({ repo: 'octo-org/paused' }, null), false);
+  assert.equal(PROJECT_PAUSED_CHIP, 'Projeto pausado');
+  assert.match(PROJECT_PAUSED_MESSAGE, /Projeto pausado/i);
+  assert.match(PROJECT_PAUSED_RESUME_NOTE, /retomado/i);
 });

@@ -938,3 +938,251 @@ func boardItemBlocked(repo string, num int, title string) (item board.Item) {
 	item.BlockedReason = &reason
 	return item
 }
+
+func TestProjectsPauseDoesNotStrandReadyRetryOrCorrection(t *testing.T) {
+	t.Run("ready item stays in ready while paused and starts after resume", func(t *testing.T) {
+		f := newFixture(t)
+		f.f.labels([]string{"type:bug", "stage:ready"}, testOwner)
+		if _, err := f.s.PauseProject(context.Background(), testRepo, "finish"); err != nil {
+			t.Fatalf("pause: %v", err)
+		}
+		for range 4 {
+			f.s.Tick(context.Background())
+		}
+		if !f.current("ready") || f.current("in-progress") {
+			t.Fatalf("paused ready item must stay in ready with no label change, got %+v", f.f.i.Labels)
+		}
+		if len(f.worker.req) != 0 {
+			t.Fatalf("paused ready item must not start a run, got %d", len(f.worker.req))
+		}
+		if r := f.s.state.data.Items[key(testRepo, 12)]; r != nil && !r.Waiting.IsZero() {
+			t.Fatalf("paused item must not record quota/slot waiting event")
+		}
+		if _, err := f.s.ResumeProject(context.Background(), testRepo); err != nil {
+			t.Fatalf("resume: %v", err)
+		}
+		f.until(t, func() bool { return len(f.worker.req) == 1 && f.current("in-progress") })
+	})
+
+	t.Run("pending retry stays ready while paused and starts after resume", func(t *testing.T) {
+		f := newFixture(t)
+		f.f.labels([]string{"type:bug", "stage:ready", "blocked"}, testOwner)
+		f.s.mu.Lock()
+		rec := f.s.record(testRepo, 12)
+		rec.BlockedReason = "Falha anterior"
+		rec.Runs = []board.Run{{ID: "run00000000000000000000002", Role: "engineer", State: "failed"}}
+		f.s.mu.Unlock()
+		if _, err := f.s.PauseProject(context.Background(), testRepo, "finish"); err != nil {
+			t.Fatalf("pause: %v", err)
+		}
+		h := f.s.Handler()
+		cookie := loginCookie(t, h)
+		req := httptest.NewRequest("POST", "https://factory.example.com/api/v1/items/octo-org/example/12/retry", bytes.NewBufferString("{}"))
+		req.Host = "factory.example.com"
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Origin", "https://factory.example.com")
+		req.AddCookie(cookie)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		if w.Code != http.StatusAccepted {
+			t.Fatalf("retry while paused expected 202, got %d %s", w.Code, w.Body.String())
+		}
+		for range 4 {
+			f.s.Tick(context.Background())
+		}
+		if !f.current("ready") || len(f.worker.req) != 0 {
+			t.Fatalf("retried item while paused must stay in ready with no run: labels=%+v runs=%d", f.f.i.Labels, len(f.worker.req))
+		}
+		if _, err := f.s.ResumeProject(context.Background(), testRepo); err != nil {
+			t.Fatalf("resume: %v", err)
+		}
+		f.until(t, func() bool { return len(f.worker.req) == 1 && f.current("in-progress") })
+	})
+
+	t.Run("pending format correction is preserved while paused and runs after resume", func(t *testing.T) {
+		f := newFixture(t)
+		f.f.labelStage("refining", testOwner)
+		c, err := f.s.readCard(context.Background(), testRepo, 12)
+		if err != nil {
+			t.Fatalf("readCard: %v", err)
+		}
+		f.s.mu.Lock()
+		digest, _, err := f.s.instructions(context.Background(), c)
+		if err != nil {
+			f.s.mu.Unlock()
+			t.Fatalf("instructions: %v", err)
+		}
+		rec := f.s.record(testRepo, 12)
+		rec.FormatCorrection = &formatCorrection{
+			Role:     "lead",
+			Base:     "main",
+			Digest:   digest,
+			Previous: "{bad json}",
+			Problems: []board.RunProblem{{Field: "$", Problem: "JSON inválido"}},
+		}
+		f.s.mu.Unlock()
+
+		if _, err := f.s.PauseProject(context.Background(), testRepo, "finish"); err != nil {
+			t.Fatalf("pause: %v", err)
+		}
+		for range 4 {
+			f.s.Tick(context.Background())
+		}
+		if len(f.worker.req) != 0 {
+			t.Fatalf("paused project must not start format correction, got %d runs", len(f.worker.req))
+		}
+		f.s.mu.Lock()
+		kept := f.s.record(testRepo, 12).FormatCorrection != nil
+		f.s.mu.Unlock()
+		if !kept {
+			t.Fatal("pending FormatCorrection must not be discarded or consumed while paused")
+		}
+		if _, err := f.s.ResumeProject(context.Background(), testRepo); err != nil {
+			t.Fatalf("resume: %v", err)
+		}
+		f.until(t, func() bool { return len(f.worker.req) == 1 })
+		if !strings.Contains(f.worker.req[0].Prompt, "JSON inválido") {
+			t.Fatalf("expected correction prompt to be preserved and dispatched after resume")
+		}
+	})
+}
+
+func TestProjectsDisconnectSaveFailureIsConsistent(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("chmod 0500 does not prevent root writes")
+	}
+	s, _, stateDir := newProjectFixture(t, "octo-org", []Project{{Repo: "octo-org/initial"}})
+	s.cfg.NotifyURL = "http://notify-gateway:8080/notify/send"
+	s.cfg.NotifyKey = "test-notify-key"
+	s.mu.Lock()
+	ns := s.ensureNotifyStateLocked()
+	ns.BaselineRepos["octo-org/initial"] = true
+	rec := s.record("octo-org/initial", 4)
+	rec.FormatCorrection = &formatCorrection{Role: "lead", Base: "main"}
+	s.mu.Unlock()
+
+	if err := os.Chmod(stateDir, 0500); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chmod(stateDir, 0700) }()
+
+	err := s.DisconnectProject(context.Background(), "octo-org/initial", true)
+	if !errors.Is(err, ErrProjectUnavailable) {
+		t.Fatalf("expected ErrProjectUnavailable on save failure, got %v", err)
+	}
+	// Both stores and in-memory state must remain consistent (project still connected).
+	if !s.hasProject("octo-org/initial") {
+		t.Fatal("project must remain connected when dispatcher.json save fails")
+	}
+	if _, ok := s.projectStore.get("octo-org/initial"); !ok {
+		t.Fatal("projectStore must not drop project when dispatcher.json save fails")
+	}
+	s.mu.Lock()
+	stillBaselined := s.state.data.Notify.BaselineRepos["octo-org/initial"]
+	stillHasFC := s.record("octo-org/initial", 4).FormatCorrection != nil
+	s.mu.Unlock()
+	if !stillBaselined || !stillHasFC {
+		t.Fatalf("expected baseline and FormatCorrection restored on save failure: baseline=%v fc=%v", stillBaselined, stillHasFC)
+	}
+}
+
+func TestProjectsDisconnectAndReconnectPreservesHistoryAndOpenPR(t *testing.T) {
+	f := newFixture(t)
+	// Align fixture owner with repo owner so ConnectProject permits reconnecting testRepo.
+	f.s.cfg.Owner = "octo-org"
+	f.s.authors["octo-org"] = true
+	f.f.labels([]string{"type:bug", "stage:ready"}, "octo-org")
+
+	// Add prepared repository contract endpoints on top of fakeGitHub.
+	fgh := newFakeProjectsGitHub("octo-org")
+	inst := ghInstallation{ID: 4242, HTMLURL: "https://github.com/organizations/octo-org/settings/installations/4242"}
+	inst.Account.Login = "octo-org"
+	inst.Account.Type = "Organization"
+	fgh.installations = []ghInstallation{inst}
+	prep := fgh.makePreparedRepo(901, testRepo, "kind: cli\ndelivery: none\nsensitive_paths:\n  - auth\n", "[tasks.verify]\nrun='true'\n", "* @octo-org/owners\n")
+	fgh.addRepo(4242, prep)
+
+	combined := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/app/installations",
+			r.URL.Path == "/installation/repositories",
+			strings.HasPrefix(r.URL.Path, "/repos/"+testRepo+"/contents/"),
+			r.URL.Path == "/repos/"+testRepo+"/labels",
+			strings.HasPrefix(r.URL.Path, "/repos/"+testRepo+"/rules/branches/"):
+			fgh.serve(w, r)
+			return
+		}
+		f.f.serve(w, r)
+	}))
+	defer combined.Close()
+	fgh.baseURL = combined.URL
+	client := combined.Client()
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	f.s.g.base = combined.URL
+	f.s.g.client = client
+
+	// Run Engineer until PR is opened and card sits in review.
+	f.until(t, func() bool { return f.current("review") && f.f.prCreated == 1 })
+	f.s.mu.Lock()
+	recBefore := f.s.record(testRepo, 12)
+	runsBefore := len(recBefore.Runs)
+	headBefore := recBefore.Head
+	pullBefore := recBefore.Pull
+	baseBefore := recBefore.InitialBase
+	f.s.mu.Unlock()
+	if runsBefore == 0 || headBefore == "" || pullBefore == 0 {
+		t.Fatalf("expected active PR state before disconnect: runs=%d head=%q pull=%d", runsBefore, headBefore, pullBefore)
+	}
+
+	// Enable notifications and mark baselined before disconnect.
+	f.s.cfg.NotifyURL = "http://notify-gateway:8080/notify/send"
+	f.s.cfg.NotifyKey = "test-notify-key"
+	f.s.mu.Lock()
+	f.s.ensureNotifyStateLocked().BaselineRepos[testRepo] = true
+	f.s.mu.Unlock()
+
+	if err := f.s.DisconnectProject(context.Background(), testRepo, true); err != nil {
+		t.Fatalf("disconnect: %v", err)
+	}
+	for range 3 {
+		f.s.Tick(context.Background())
+	}
+	f.s.mu.Lock()
+	recWhile := f.s.record(testRepo, 12)
+	vanished := !recWhile.Vanished.IsZero()
+	f.s.mu.Unlock()
+	if vanished {
+		t.Fatal("disconnected repo item must not be marked vanished by Tick")
+	}
+
+	// Reconnect the same repository and tick.
+	if _, err := f.s.ConnectProject(context.Background(), ConnectProjectRequest{Repo: testRepo}); err != nil {
+		t.Fatalf("reconnect: %v", err)
+	}
+	for range 3 {
+		f.s.Tick(context.Background())
+	}
+
+	f.s.mu.Lock()
+	recAfter := f.s.record(testRepo, 12)
+	runsAfter := len(recAfter.Runs)
+	headAfter := recAfter.Head
+	pullAfter := recAfter.Pull
+	baseAfter := recAfter.InitialBase
+	tamper := recAfter.tamperOpen()
+	queued := len(f.s.state.data.Notify.Queue)
+	f.s.mu.Unlock()
+
+	if runsAfter != runsBefore {
+		t.Fatalf("reconnect must keep run history and not restart from zero: before=%d after=%d", runsBefore, runsAfter)
+	}
+	if headAfter != headBefore || pullAfter != pullBefore || baseAfter != baseBefore {
+		t.Fatalf("reconnect lost open PR state: before=(%d,%s,%s) after=(%d,%s,%s)", pullBefore, headBefore, baseBefore, pullAfter, headAfter, baseAfter)
+	}
+	if tamper || f.blocked() {
+		t.Fatalf("reconnect must not block item as tampered: tamper=%v blocked=%v", tamper, f.blocked())
+	}
+	if queued != 0 {
+		t.Fatalf("reconnect must not send burst alerts for existing items, got %d queued", queued)
+	}
+}

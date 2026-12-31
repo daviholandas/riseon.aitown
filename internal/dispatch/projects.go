@@ -917,6 +917,15 @@ func (s *Service) ConnectProject(ctx context.Context, req ConnectProjectRequest)
 		s.mu.Unlock()
 		return ProjectView{}, newProjectError(ErrProjectConflict, "Este repositório já está conectado.")
 	}
+	// Reset notification baseline first so dispatcher.json and projects.json never drift on save failure.
+	if s.state.data.Notify != nil && s.state.data.Notify.BaselineRepos != nil && s.state.data.Notify.BaselineRepos[sp.Repo] {
+		delete(s.state.data.Notify.BaselineRepos, sp.Repo)
+		if err := s.save(); err != nil {
+			s.state.data.Notify.BaselineRepos[sp.Repo] = true
+			s.mu.Unlock()
+			return ProjectView{}, newProjectError(ErrProjectUnavailable, "Não foi possível atualizar o estado do despachante.")
+		}
+	}
 	if err := s.projectStore.add(sp); err != nil {
 		s.mu.Unlock()
 		if errors.Is(err, ErrProjectConflict) {
@@ -925,14 +934,6 @@ func (s *Service) ConnectProject(ctx context.Context, req ConnectProjectRequest)
 		return ProjectView{}, newProjectError(ErrProjectUnavailable, "Não foi possível salvar a lista de projetos no disco.")
 	}
 	s.syncProjectsFromStoreLocked()
-	// Reset notification baseline so connecting a repository with existing issues never bursts alerts.
-	if s.state.data.Notify != nil && s.state.data.Notify.BaselineRepos != nil {
-		delete(s.state.data.Notify.BaselineRepos, sp.Repo)
-		if err := s.save(); err != nil {
-			s.mu.Unlock()
-			return ProjectView{}, newProjectError(ErrProjectUnavailable, "Não foi possível atualizar o estado do despachante.")
-		}
-	}
 	s.mu.Unlock()
 	s.signalWake()
 	slog.Info("project connected", "repo", sp.Repo, "default_branch", sp.DefaultBranch)
@@ -1073,11 +1074,40 @@ func (s *Service) DisconnectProject(_ context.Context, repo string, confirm bool
 			return newProjectError(ErrProjectConflict, "Há uma execução em andamento neste projeto. Pause e aguarde terminar ou pare a execução antes de desconectar.")
 		}
 	}
-	// Clean up any kept correction checkouts for this repo so Tick does not treat them as vanished issues.
+	// Persist cleared correction references and notification baseline BEFORE removing
+	// the project from projects.json, so a save failure leaves both stores consistent.
+	var checkoutIDs []string
+	savedCorrections := map[string]*formatCorrection{}
+	stateDirty := false
 	for k, rec := range s.state.data.Items {
 		itemRepo, _ := splitKey(k)
 		if itemRepo == repo && rec != nil && rec.FormatCorrection != nil {
-			s.discardCorrection(card{repo: repo}, rec)
+			savedCorrections[k] = rec.FormatCorrection
+			if id := rec.FormatCorrection.CheckoutID; id != "" {
+				checkoutIDs = append(checkoutIDs, id)
+			}
+			rec.FormatCorrection = nil
+			stateDirty = true
+		}
+	}
+	hadBaseline := false
+	if s.state.data.Notify != nil && s.state.data.Notify.BaselineRepos != nil && s.state.data.Notify.BaselineRepos[repo] {
+		delete(s.state.data.Notify.BaselineRepos, repo)
+		hadBaseline = true
+		stateDirty = true
+	}
+	if stateDirty {
+		if err := s.save(); err != nil {
+			for k, fc := range savedCorrections {
+				if rec := s.state.data.Items[k]; rec != nil {
+					rec.FormatCorrection = fc
+				}
+			}
+			if hadBaseline {
+				s.state.data.Notify.BaselineRepos[repo] = true
+			}
+			s.mu.Unlock()
+			return newProjectError(ErrProjectUnavailable, "Não foi possível atualizar o estado do despachante.")
 		}
 	}
 	if _, err := s.projectStore.remove(repo); err != nil {
@@ -1088,11 +1118,11 @@ func (s *Service) DisconnectProject(_ context.Context, repo string, confirm bool
 		return newProjectError(ErrProjectUnavailable, "Não foi possível atualizar a lista de projetos no disco.")
 	}
 	s.syncProjectsFromStoreLocked()
-	if s.state.data.Notify != nil && s.state.data.Notify.BaselineRepos != nil {
-		delete(s.state.data.Notify.BaselineRepos, repo)
-		_ = s.save()
-	}
 	s.mu.Unlock()
+
+	for _, id := range checkoutIDs {
+		s.removeCheckoutDirs(card{repo: repo}, id)
+	}
 
 	s.timelineMu.Lock()
 	for k := range s.timelineByIssue {

@@ -127,6 +127,31 @@ test('4. Pause, resume, and disconnect with confirmation', async () => {
   await browser.waitFor(`document.querySelectorAll('.project-card').length === 2`);
 });
 
+test('4b. Paused project shows "Projeto pausado" on board card and item detail', async () => {
+  await browser.evalJs(`document.querySelector('[data-focus-key="project-pause-octo-org/example"]').click()`);
+  await browser.waitFor(`document.querySelector('dialog.modal-dialog[open]')`);
+  await browser.evalJs(`document.querySelector('dialog.modal-dialog .btn-primary').click()`);
+  await browser.waitFor(`document.querySelector('[data-focus-key="project-resume-octo-org/example"]')`);
+
+  // Check board card chip
+  await browser.evalJs(`window.location.hash = '#board'`);
+  await browser.waitFor(`document.querySelector('.kanban-card[data-repo="octo-org/example"]')`);
+  const cardText = await browser.evalJs(`document.querySelector('.kanban-card[data-repo="octo-org/example"]').innerText`);
+  assert.match(cardText, /Projeto pausado/);
+
+  // Open item detail and check paused notice
+  await browser.evalJs(`document.querySelector('.kanban-card[data-repo="octo-org/example"] .kanban-card-title-btn').click()`);
+  await browser.waitFor(`document.querySelector('#main-content .inline-note-warn')`);
+  const detailText = await browser.evalJs(`document.querySelector('#main-content').innerText`);
+  assert.match(detailText, /Projeto pausado/);
+
+  // Resume back so phone layout test starts clean
+  await browser.evalJs(`window.location.hash = '#projects'`);
+  await browser.waitFor(`document.querySelector('[data-focus-key="project-resume-octo-org/example"]')`);
+  await browser.evalJs(`document.querySelector('[data-focus-key="project-resume-octo-org/example"]').click()`);
+  await browser.waitFor(`document.querySelector('[data-focus-key="project-pause-octo-org/example"]')`);
+});
+
 test('5. Phone width layout has no horizontal overflow', async () => {
   await browser.setViewport(390, 844, true);
   await browser.evalJs(`document.querySelector('[data-focus-key="avail-check-octo-org/new-service"]').click()`);

@@ -205,6 +205,18 @@ export function isStagingUnconfigured(item, projects) {
   return Boolean(project && project.deploy_configured === false);
 }
 
+export const PROJECT_PAUSED_CHIP = 'Projeto pausado';
+export const PROJECT_PAUSED_MESSAGE =
+  'Projeto pausado: nenhuma nova execução começará até você retomar o projeto na aba Projetos.';
+export const PROJECT_PAUSED_RESUME_NOTE =
+  'O projeto está pausado: a execução só começa quando o projeto for retomado.';
+
+export function isProjectPaused(item, projects) {
+  if (!item || !Array.isArray(projects)) return false;
+  const project = projects.find((p) => p && p.repo === item.repo);
+  return Boolean(project && project.paused === true);
+}
+
 export const ROLE_STAGES = {
   lead: 'refining',
   engineer: 'in-progress',

@@ -98,8 +98,8 @@ const specMarker = "\n\n<!-- aitown:lead-spec -->\n"
 // the paths, the state directory), so `dispatcher check-config` can refuse a configuration before a node is
 // touched. New runs it first: there is one rule set.
 func ValidateConfig(cfg *Config) error {
-	if !loginPattern.MatchString(cfg.Owner) || !botPattern.MatchString(cfg.AppBot) || len(cfg.Projects) == 0 {
-		return errors.New("dispatcher requires owner, GitHub App bot, and allowed repositories")
+	if !loginPattern.MatchString(cfg.Owner) || !botPattern.MatchString(cfg.AppBot) {
+		return errors.New("dispatcher requires owner and GitHub App bot")
 	}
 	if cfg.Concurrent == 0 {
 		cfg.Concurrent = 1
@@ -1297,6 +1297,14 @@ func (s *Service) canStart() bool {
 	}
 	b := s.state.data.Days[day]
 	return active < s.cfg.Concurrent && b.Runs < s.cfg.DailyRuns && b.Tokens+carry <= s.cfg.DailyTokens-s.cfg.RunTokenReserve
+}
+
+// canStartFor checks project pause before slot and daily budget limits.
+func (s *Service) canStartFor(repo string) bool {
+	if s.isProjectPausedLocked(repo) {
+		return false
+	}
+	return s.canStart()
 }
 
 // wait records that the item is not progressing for lack of a slot or quota. The

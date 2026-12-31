@@ -27,7 +27,7 @@ projects:
     production_url: https://app.example.com
 ```
 
-Project `repo` and `deploy_repo` names are normalized to lowercase during validation; duplicates that differ only by case are refused. On the first start, `projects` from `dispatcher.yaml` is imported once into `/var/lib/aitown/dispatcher/projects.json`. Afterwards `projects.json` is the source of truth: re-running the installer does not resurrect disconnected projects or drop projects connected from the dashboard.
+Project `repo` and `deploy_repo` names are normalized to lowercase during validation; duplicates that differ only by case are refused. `projects` may be empty (`projects: []`) on a fresh installation that connects its first project from the dashboard. On the first start, `projects` from `dispatcher.yaml` is imported once into `/var/lib/aitown/dispatcher/projects.json`. Afterwards `projects.json` is the source of truth: re-running the installer does not resurrect disconnected projects or drop projects connected from the dashboard.
 
 ## Connecting projects from the dashboard
 

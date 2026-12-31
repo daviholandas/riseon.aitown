@@ -2,11 +2,13 @@
 
 import { api, ApiError, createBoardStream } from './api.js';
 import {
+  PROJECT_PAUSED_RESUME_NOTE,
   buildRunReportText,
   findFailingStep,
   formatDurationBetween,
   formatTime,
   isAwaitingOwnerMerge,
+  isProjectPaused,
   isRunActive,
   moveConfirmationText,
   needsMoveConfirmation,
@@ -937,9 +939,11 @@ const actions = {
         return;
       }
       if (needsMoveConfirmation(item, toStage)) {
+        const paused = toStage === 'ready' && isProjectPaused(item, state.projects?.data?.projects);
+        const baseBody = moveConfirmationText(item, toStage);
         const ok = await confirmDialog({
           title: approving ? 'Revisar e aprovar para Pronto' : `Mover para ${stageLabel(toStage)}`,
-          body: moveConfirmationText(item, toStage),
+          body: paused ? `${baseBody} ${PROJECT_PAUSED_RESUME_NOTE}` : baseBody,
           preview: approving
             ? el('div', { class: 'modal-body markdown-body approval-preview', tabIndex: 0, 'aria-label': 'Texto para aprovação' },
                 el('h3', { text: item.title }), renderSafeMarkdown(item.body_markdown))
@@ -965,7 +969,13 @@ const actions = {
       });
       delete state.pendingItems[key];
       if (isItemObject(updated)) applyItemUpdate(updated);
-      showToast(`Item #${item.number} movido para ${stageLabel(toStage)}.`, 'good');
+      const pausedToast = toStage === 'ready' && isProjectPaused(item, state.projects?.data?.projects);
+      showToast(
+        pausedToast
+          ? `Item #${item.number} movido para ${stageLabel(toStage)}. ${PROJECT_PAUSED_RESUME_NOTE}`
+          : `Item #${item.number} movido para ${stageLabel(toStage)}.`,
+        'good',
+      );
       notify({ userAction: true });
       if (state.route.view === 'detail' && state.detail.key === key) {
         void loadDetail(item.repo, item.number, true);
@@ -993,10 +1003,13 @@ const actions = {
     if (state.pendingItems[key] || confirmingItems.has(key)) return;
     confirmingItems.add(key);
     let ok = false;
+    const paused = isProjectPaused(item, state.projects?.data?.projects);
     try {
       ok = await confirmDialog({
         title: 'Tentar execução novamente',
-        body: `Reexecutar o agente para "${item.title}" consome cota de modelo. Deseja confirmar?`,
+        body: paused
+          ? `Reexecutar o agente para "${item.title}" consome cota de modelo. ${PROJECT_PAUSED_RESUME_NOTE} Deseja confirmar?`
+          : `Reexecutar o agente para "${item.title}" consome cota de modelo. Deseja confirmar?`,
         confirmLabel: 'Confirmar nova tentativa',
       });
     } finally {
@@ -1009,7 +1022,12 @@ const actions = {
       const updated = await api.retryItem(item.repo, item.number);
       delete state.pendingItems[key];
       if (isItemObject(updated)) applyItemUpdate(updated);
-      showToast(`Nova tentativa solicitada para #${item.number}.`, 'good');
+      showToast(
+        paused
+          ? `Nova tentativa registrada para #${item.number}. ${PROJECT_PAUSED_RESUME_NOTE}`
+          : `Nova tentativa solicitada para #${item.number}.`,
+        'good',
+      );
       notify({ userAction: true });
       if (state.route.view === 'detail' && state.detail.key === key) {
         void loadDetail(item.repo, item.number, true);
