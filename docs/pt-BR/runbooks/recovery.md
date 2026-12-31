@@ -21,6 +21,6 @@ chaves obrigatórias e todos os bancos SQLite antes de iniciar os serviços, ren
 último para que uma restauração interrompida possa ser repetida com segurança e remove a entrada antiga do `bright`
 para que o novo servidor assuma `100.64.0.1`.
 
-Medido no laboratório de VMs (`nodes/bright/tests/vm-new-test.sh`): `236 s` no comando (`269 s` incluindo o boot da VM e
-a recusa sem `--restore`), com todos os quatro volumes restaurados, todos os nós mantendo nomes e endereços e o
-`handover` reconectando automaticamente.
+Medido no laboratório de VMs (`nodes/bright/tests/vm-new-test.sh`): `140 s` para retomar uma restauração interrompida
+(`322 s` no total incluindo boot da VM, interrupção durante a cópia e recusa sem `--restore`), com todos os quatro
+volumes restaurados, todos os nós mantendo nomes e endereços e o `handover` reconectando automaticamente.

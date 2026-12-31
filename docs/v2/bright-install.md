@@ -80,14 +80,14 @@ What `aitown node install bright` does automatically:
 
 | Step | Duration | Result |
 | --- | --- | --- |
-| `old-network` (live old bright at `100.64.0.1`, workstation with `operator=optest` and `accept-dns=true`) | 13 s | PASS |
-| `bright-phase1a-interrupt` (skipped old bright, phase 1a w/ `install-mode=new`, failed login kept old network + prefs) | 180 s | PASS |
-| `bright-factory-images` (6 locally signed images + SLSA provenance; factory w/ `projects: []`, notify, watchdog) | 44 s | PASS |
-| `bright-resume-new` (resumed from `install-mode=new`, new profile, full playbook, dashboard returned `[]`) | 222 s (command 221 s) | PASS |
+| `old-network` (live old bright at `100.64.0.1`, workstation with `operator=optest` and `accept-dns=true`) | 14 s | PASS |
+| `bright-phase1a-interrupt` (killed right after `db.sqlite`, resumed past partial DB, failed login kept old network + prefs) | 225 s | PASS |
+| `bright-factory-images` (6 locally signed images + SLSA provenance; factory w/ `projects: []`, notify, watchdog) | 48 s | PASS |
+| `bright-resume-new` (failed after lockdown on bad digest, repaired and resumed over tailnet, dashboard returned `[]`) | 327 s (resume 217 s) | PASS |
 | `old-bright-untouched` (sentinel, sshd start time and old node list unchanged) | 0 s | PASS |
-| `bright-second` (phase 1 + phase 2 + notify + watchdog, over tailnet) | 86 s | `ok=152 changed=0` |
-| `bright-restore-interrupt` (refused without `--restore`; resumed with `--restore`, all 4 volumes restored) | 269 s (command 236 s) | PASS |
-| `bright-restore-refuse-live` (refused `--restore` on live server) | 4 s | PASS |
+| `bright-second` (phase 1 + phase 2 + notify + watchdog, over tailnet) | 87 s | `ok=152 changed=0` |
+| `bright-restore-interrupt` (killed mid-copy before `db.sqlite` rename; refused without `--restore`; resumed, all 4 volumes restored) | 322 s (resume 140 s) | PASS |
+| `bright-restore-refuse-live` (refused `--restore` on live server) | 3 s | PASS |
 
 The manual V1-migration runbook steps follow below for reference.
 

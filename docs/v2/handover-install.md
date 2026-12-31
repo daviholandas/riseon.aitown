@@ -48,8 +48,8 @@ What `aitown node install handover` does automatically:
 
 | Operation | Command duration | Step total (incl. VM boot) | Result |
 | --- | --- | --- | --- |
-| `aitown node install handover` (NEW, extra device enrolled first at `100.64.0.3`, handover got `100.64.0.4`) | 275 s | 292 s | PASS |
-| `aitown node install handover` (second run, over tailnet) | 52 s | 52 s | `ok=84 changed=0` |
+| `aitown node install handover` (interrupted after lockdown, resumed via live node list + auto-pin, extra device at `100.64.0.3`, handover got `100.64.0.4`) | 190 s (resume) | 321 s (incl. boot + interrupt) | PASS |
+| `aitown node install handover` (second run, over tailnet) | 53 s | 53 s | `ok=84 changed=0` |
 
 ## Secrets
 
