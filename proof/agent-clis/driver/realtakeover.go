@@ -165,6 +165,10 @@ func realTakeover(ctx context.Context, prefix string, def cliDef, maxMinutes, ma
 		return total, err
 	}
 	defer h.close(ctx)
+	if fake {
+		// The second agent has a self-test volume of its own.
+		defer func() { _, _, _ = h.d.run(ctx, nil, "volume", "rm", "-f", selftestVolume("codex")) }()
+	}
 
 	budget := &budget{maxTime: time.Duration(maxMinutes) * time.Minute, maxCalls: maxCalls}
 	start := time.Now()
