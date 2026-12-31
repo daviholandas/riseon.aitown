@@ -98,6 +98,7 @@ validate_terraform() (
   python3 tests/policy_test.py
   python3 tests/reinstall_test.py
   python3 tests/state_test.py
+  python3 tests/tokens_test.py
 )
 if command -v mise >/dev/null 2>&1 || need_or_skip terraform; then
   validate_terraform

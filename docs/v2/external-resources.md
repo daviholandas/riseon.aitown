@@ -18,6 +18,14 @@ Terraform manages only Cloudflare DNS/R2 and GitHub; it has no Hostinger provide
 
 Providers read `CLOUDFLARE_API_TOKEN` and `GITHUB_TOKEN` from the environment. No token is a Terraform variable or enters state.
 
+`terraform/tokens.sh save` asks for the Terraform and Hostinger tokens without showing them and keeps them in one SOPS file outside the repository. `terraform/tokens.sh run <command>` gives each command only its own tokens:
+
+```sh
+export TF_STATE_AGE_KEY="$HOME/.config/sops/age/keys.txt"
+terraform/tokens.sh save
+terraform/tokens.sh run terraform/state.sh plan -var-file "$HOME/.config/aitown/terraform/terraform.tfvars"
+```
+
 ## State
 
 `terraform/state.sh` keeps state outside the repository and encrypted with age:

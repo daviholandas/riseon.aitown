@@ -73,7 +73,7 @@ jobs:
       - name: Run Terraform, Ansible, Compose, Go & EN/PT-BR checks
         run: |
           export PATH="${RUNNER_TEMP}/iac-venv/bin:${PATH}"
-          cd terraform && terraform fmt -check -recursive && terraform init -backend=false -input=false && terraform validate && terraform test -no-color && python3 tests/policy_test.py && python3 tests/reinstall_test.py && python3 tests/state_test.py && cd ..
+          cd terraform && terraform fmt -check -recursive && terraform init -backend=false -input=false && terraform validate && terraform test -no-color && python3 tests/policy_test.py && python3 tests/reinstall_test.py && python3 tests/state_test.py && python3 tests/tokens_test.py && cd ..
           for node in bright handover; do
             (cd "nodes/$node/ansible" && ansible-playbook --syntax-check -i inventory.example.yml playbook.yml)
           done
