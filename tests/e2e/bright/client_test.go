@@ -24,12 +24,14 @@ import (
 
 // Wire types mirror internal/sandboxbroker (kept local on purpose: the harness is a black-box client).
 type sandboxInfo struct {
-	ID      string `json:"id"`
-	Name    string `json:"name"`
-	TaskID  string `json:"task_id"`
-	Image   string `json:"image"`
-	Runtime string `json:"runtime"`
-	State   string `json:"state"`
+	ID        string    `json:"id"`
+	Name      string    `json:"name"`
+	TaskID    string    `json:"task_id"`
+	Image     string    `json:"image"`
+	Runtime   string    `json:"runtime"`
+	State     string    `json:"state"`
+	MemoryMB  int64     `json:"memory_mb"`
+	ExpiresAt time.Time `json:"expires_at"`
 }
 
 type execResult struct {
@@ -47,11 +49,12 @@ type execRequest struct {
 }
 
 type createRequest struct {
-	TaskID     string  `json:"task_id"`
-	Image      string  `json:"image,omitempty"`
-	MemoryMB   int64   `json:"memory_mb,omitempty"`
-	CPUs       float64 `json:"cpus,omitempty"`
-	TTLSeconds int     `json:"ttl_seconds,omitempty"`
+	TaskID            string  `json:"task_id"`
+	Image             string  `json:"image,omitempty"`
+	MemoryMB          int64   `json:"memory_mb,omitempty"`
+	CPUs              float64 `json:"cpus,omitempty"`
+	TTLSeconds        int     `json:"ttl_seconds,omitempty"`
+	WorkspaceReadOnly bool    `json:"workspace_read_only,omitempty"`
 }
 
 type config struct {
@@ -169,12 +172,16 @@ type sandbox struct {
 
 // newSandbox creates a sandbox and registers its deletion. Sizes are small so three fit a CI runner.
 func newSandbox(t *testing.T, prefix string, memMB int64) *sandbox {
+	return newSandboxWith(t, prefix, memMB, false)
+}
+
+func newSandboxWith(t *testing.T, prefix string, memMB int64, readOnly bool) *sandbox {
 	t.Helper()
 	task := uniqueTask(prefix)
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	code, raw, err := call(ctx, http.MethodPost, "/v1/sandboxes", createRequest{
-		TaskID: task, Image: cfg.image, MemoryMB: memMB, CPUs: 0.5, TTLSeconds: 1800,
+		TaskID: task, Image: cfg.image, MemoryMB: memMB, CPUs: 0.5, TTLSeconds: 1800, WorkspaceReadOnly: readOnly,
 	})
 	if err != nil || code != http.StatusCreated {
 		t.Fatalf("create sandbox %s: code=%d err=%v body=%s", task, code, err, raw)

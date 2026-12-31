@@ -134,8 +134,8 @@ func sandboxActive(state string) bool {
 }
 
 // reapEnded classifies every dead managed container the broker has not recorded yet, then removes those whose
-// exit is older than endRetention and the records older than endRecordRetention. A container that is listed but
-// vanished before inspection is only recorded if its exit was inspected; otherwise nothing is known about it.
+// exit is older than endRetention and the records older than endRecordRetention. A container that vanishes
+// between the listing and its inspection is left alone: nothing is known about how it ended.
 func (s *Server) reapEnded(ctx context.Context, now time.Time) int {
 	existing, err := s.runtime.List(ctx)
 	if err != nil {
@@ -188,10 +188,11 @@ func isManaged(info ContainerInfo, runtime string) bool {
 }
 
 // classifyEnd decides how a managed container that is no longer active ended, from Docker's own record of its
-// exit plus the daemon's event log. A runsc sandbox whose sentry the memory cgroup killed does not reliably carry
-// State.OOMKilled (the gVisor shim reports no OOM event), so exit 137 is read as follows: when nobody asked the
-// daemon for a signal on this container, only the memory cgroup kills with SIGKILL. The idle PID 1 ends with 0
-// exactly when the TTL sleep ran out.
+// exit plus the daemon's event log. A runsc sandbox whose sentry the memory cgroup killed shows OOMKilled=true
+// and exit 137 on Docker 29 with runsc release-20261231 (proved in the gVisor lab), which needs no more. When a
+// runtime reports no OOM event, exit 137 is read as follows: if nobody asked the daemon for a signal on this
+// container, only the memory cgroup kills with SIGKILL. The idle PID 1 ends with 0 exactly when the TTL sleep
+// ran out.
 func (s *Server) classifyEnd(ctx context.Context, info ContainerInfo) string {
 	switch {
 	case info.OOMKilled:
@@ -640,9 +641,13 @@ func (s *Server) handleSandboxItem(w http.ResponseWriter, r *http.Request) {
 		started := time.Now()
 		res, err := s.runtime.Exec(ctx, info.ID, execReq)
 		// A sandbox killed under the command (memory cgroup) breaks the exec stream; the exit 137 of a command the
-		// timeout wrapper killed is not that. The daemon records the death a moment after the stream breaks.
+		// timeout wrapper killed is not that. The daemon records the death a moment after the stream breaks, and the
+		// probe must outlive an exec context that expired with the stream.
 		if err != nil || res.ExitCode == 137 {
-			if record, ended := s.awaitEnd(ctx, info, err != nil); ended {
+			probeCtx, cancelProbe := context.WithTimeout(context.WithoutCancel(r.Context()), endSettle+controlTimeout)
+			record, ended := s.awaitEnd(probeCtx, info, err != nil)
+			cancelProbe()
+			if ended {
 				writeGone(w, record)
 				return
 			}
