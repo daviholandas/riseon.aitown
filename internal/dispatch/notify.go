@@ -28,6 +28,7 @@ const (
 	notifyMaxAge                = 24 * time.Hour
 	notifyStallThreshold        = 20 * time.Minute
 	notifyCauseGroupWindow      = 30 * time.Minute
+	notifyCauseGroupMaxList     = 10
 	notifyPauseInterval         = 30 * time.Minute
 	notifyTitleMaxRunes         = 80
 	notifyTextMaxRunes          = 4096
@@ -66,12 +67,15 @@ type notifyState struct {
 }
 
 type causeGroupState struct {
-	Type      string    `json:"type"`
-	CauseKey  string    `json:"cause_key"`
-	FirstAt   time.Time `json:"first_at"`
-	LastAt    time.Time `json:"last_at"`
-	WindowEnd time.Time `json:"window_end"`
-	Items     []string  `json:"items"`
+	Type        string    `json:"type"`
+	TypeLabel   string    `json:"type_label,omitempty"`
+	CauseKey    string    `json:"cause_key"`
+	Actor       string    `json:"actor,omitempty"`
+	OwnerAction string    `json:"owner_action,omitempty"`
+	FirstAt     time.Time `json:"first_at"`
+	LastAt      time.Time `json:"last_at"`
+	WindowEnd   time.Time `json:"window_end"`
+	Items       []string  `json:"items"`
 }
 
 type notifiedItem struct {
@@ -641,6 +645,12 @@ func (s *Service) observeNotificationsLocked(freshItems []board.Item, mergedByKe
 		ns.BaselineRepos[repo] = true
 		dirty = true
 	}
+	if flushedDirty, flushedQueued := s.flushExpiredCauseGroupsLocked(now); flushedDirty {
+		dirty = true
+		if flushedQueued {
+			queued = true
+		}
+	}
 	if dirty {
 		if err := s.save(); err == nil && queued {
 			s.signalNotify()
@@ -774,22 +784,30 @@ func (s *Service) emitProblemAlertLocked(item board.Item, detail, fallbackNext, 
 	k := key(item.Repo, item.Number)
 	if p != nil && (p.Type == ProblemInfrastructure || p.Type == ProblemProvider) && p.CauseKey != "" {
 		ns := s.ensureNotifyStateLocked()
-		if g, ok := ns.ActiveCauseGroups[p.CauseKey]; ok && now.Before(g.WindowEnd) {
-			if !containsString(g.Items, k) {
-				g.Items = append(g.Items, k)
+		if g, ok := ns.ActiveCauseGroups[p.CauseKey]; ok {
+			if now.Before(g.WindowEnd) {
+				if !containsString(g.Items, k) {
+					g.Items = append(g.Items, k)
+				}
+				g.LastAt = now
+				ns.ActiveCauseGroups[p.CauseKey] = g
+				slog.Info("problem notification grouped", "cause_key", p.CauseKey, "type", p.Type, "item", k, "group_size", len(g.Items))
+				return false
 			}
-			g.LastAt = now
-			ns.ActiveCauseGroups[p.CauseKey] = g
-			slog.Info("problem notification grouped", "cause_key", p.CauseKey, "type", p.Type, "item", k, "group_size", len(g.Items))
-			return false
+			// Previous window expired: flush its summary before opening a new window.
+			s.emitCauseGroupSummaryLocked(g, now)
+			delete(ns.ActiveCauseGroups, p.CauseKey)
 		}
 		ns.ActiveCauseGroups[p.CauseKey] = causeGroupState{
-			Type:      p.Type,
-			CauseKey:  p.CauseKey,
-			FirstAt:   now,
-			LastAt:    now,
-			WindowEnd: now.Add(notifyCauseGroupWindow),
-			Items:     []string{k},
+			Type:        p.Type,
+			TypeLabel:   p.TypeLabel,
+			CauseKey:    p.CauseKey,
+			Actor:       p.Actor,
+			OwnerAction: p.OwnerAction,
+			FirstAt:     now,
+			LastAt:      now,
+			WindowEnd:   now.Add(notifyCauseGroupWindow),
+			Items:       []string{k},
 		}
 	}
 
@@ -803,6 +821,54 @@ func (s *Service) emitProblemAlertLocked(item board.Item, detail, fallbackNext, 
 		}
 	}
 	return s.enqueueNotificationLocked("problem", formatNotifyMessage("problem", item.Repo, item.Number, item.Title, fullDetail, action, dashURL, "Abrir no painel"), false, now)
+}
+
+func (s *Service) emitCauseGroupSummaryLocked(g causeGroupState, now time.Time) bool {
+	if len(g.Items) <= 1 {
+		return false
+	}
+	typeLabel := g.TypeLabel
+	if typeLabel == "" {
+		typeLabel = problemTypeLabel(g.Type)
+	}
+	actor := g.Actor
+	if actor == "" {
+		actor = "Operador / Dono"
+	}
+	shown := g.Items
+	extra := 0
+	if len(shown) > notifyCauseGroupMaxList {
+		extra = len(shown) - notifyCauseGroupMaxList
+		shown = shown[:notifyCauseGroupMaxList]
+	}
+	listText := strings.Join(shown, ", ")
+	if extra > 0 {
+		listText += fmt.Sprintf(" e mais %d", extra)
+	}
+	detail := fmt.Sprintf("Tipo: %s · Quem age: %s\nResumo agrupado: %d tarefas pararam pela mesma causa (%s): %s.",
+		typeLabel, actor, len(g.Items), g.CauseKey, listText)
+	action := g.OwnerAction
+	if action == "" {
+		action = "Abra o painel para revisar as tarefas afetadas."
+	}
+	return s.enqueueNotificationLocked("problem", formatNotifyMessage("problem", "", 0, "", detail, action, s.cfg.Origin, "Abrir painel"), false, now)
+}
+
+func (s *Service) flushExpiredCauseGroupsLocked(now time.Time) (dirty, queued bool) {
+	ns := s.state.data.Notify
+	if ns == nil || len(ns.ActiveCauseGroups) == 0 {
+		return false, false
+	}
+	for ck, g := range ns.ActiveCauseGroups {
+		if !now.Before(g.WindowEnd) {
+			if s.emitCauseGroupSummaryLocked(g, now) {
+				queued = true
+			}
+			delete(ns.ActiveCauseGroups, ck)
+			dirty = true
+		}
+	}
+	return dirty, queued
 }
 
 func containsString(list []string, target string) bool {
@@ -945,8 +1011,10 @@ func (s *Service) recordProviderRecoveredLocked(provider string) {
 	if providerKey := notifyProviderKey(provider); providerKey != "" {
 		delete(s.state.data.Notify.ExpiredProviders, providerKey)
 		suffix := ":" + providerKey
-		for ck := range s.state.data.Notify.ActiveCauseGroups {
+		now := utcNow()
+		for ck, g := range s.state.data.Notify.ActiveCauseGroups {
 			if strings.HasPrefix(ck, "provider:") && strings.HasSuffix(ck, suffix) {
+				s.emitCauseGroupSummaryLocked(g, now)
 				delete(s.state.data.Notify.ActiveCauseGroups, ck)
 			}
 		}
