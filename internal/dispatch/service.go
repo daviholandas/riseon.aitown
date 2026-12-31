@@ -53,6 +53,8 @@ type Config struct {
 	DailyTokens     int64     `yaml:"daily_tokens"`
 	RunTokenReserve int64     `yaml:"run_token_reserve"`
 	RunTokenLimit   int64     `yaml:"run_token_limit"`
+	FactoryCIRepo   string    `yaml:"factory_ci_repo,omitempty"`
+	FactoryCISHA    string    `yaml:"factory_ci_sha,omitempty"`
 }
 
 type Service struct {
@@ -61,6 +63,7 @@ type Service struct {
 	runner          runner
 	state           *stateFile
 	projectStore    *projectStore
+	prepareStore    *prepareStore
 	models          *modelStore
 	projects        map[string]Project
 	authors         map[string]bool
@@ -158,6 +161,18 @@ func ValidateConfig(cfg *Config) error {
 		}
 		seen[p.Repo] = true
 	}
+	if cfg.FactoryCIRepo != "" {
+		cfg.FactoryCIRepo = strings.ToLower(strings.TrimSpace(cfg.FactoryCIRepo))
+		if !validRepo(cfg.FactoryCIRepo) {
+			return fmt.Errorf("invalid factory_ci_repo %q", cfg.FactoryCIRepo)
+		}
+	}
+	if cfg.FactoryCISHA != "" {
+		cfg.FactoryCISHA = strings.ToLower(strings.TrimSpace(cfg.FactoryCISHA))
+		if !shaPattern.MatchString(cfg.FactoryCISHA) || cfg.FactoryCISHA == placeholderSHA {
+			return fmt.Errorf("invalid factory_ci_sha %q", cfg.FactoryCISHA)
+		}
+	}
 	return nil
 }
 
@@ -208,6 +223,11 @@ func New(cfg Config, g *GitHub) (*Service, error) {
 		return nil, err
 	}
 	s.projectStore, err = openProjectStore(cfg.StateDir, cfg.Projects)
+	if err != nil {
+		_ = s.state.lock.Close()
+		return nil, err
+	}
+	s.prepareStore, err = openPrepareStore(cfg.StateDir)
 	if err != nil {
 		_ = s.state.lock.Close()
 		return nil, err
@@ -1004,6 +1024,7 @@ func (s *Service) Tick(ctx context.Context) {
 	for _, v := range toClean {
 		s.cleanVanishedRuns(ctx, v.k, v.ids)
 	}
+	s.tickPreparations(ctx)
 	s.checkStalledRuns(ctx)
 	s.timelineMu.Lock()
 	for k := range s.timelineByIssue {
@@ -1160,6 +1181,11 @@ func (s *Service) cleanOrphanCheckouts() {
 			keep[id] = true
 		}
 	}
+	if s.prepareStore != nil {
+		for id := range s.prepareStore.activeCheckoutIDs() {
+			keep[id] = true
+		}
+	}
 	if entries, err := os.ReadDir(s.cfg.StateDir); err == nil {
 		for _, e := range entries {
 			if id, ok := strings.CutPrefix(e.Name(), "git-"); ok && runIDPattern.MatchString(id) && !keep[id] {
@@ -1283,9 +1309,17 @@ func (s *Service) signalView() { close(s.changed); s.changed = make(chan struct{
 // canStart reports whether a run may be admitted right now: one slot, the daily
 // run count and the daily token reservation.
 func (s *Service) canStart() bool {
+	var prepActive, prepPrev int
+	if s.prepareStore != nil {
+		prepActive, prepPrev = s.prepareStore.activeRunStats()
+	}
+	return s.canStartWithPrep(prepActive, prepPrev)
+}
+
+func (s *Service) canStartWithPrep(prepActive, prepPrev int) bool {
 	day := utcNow().Format(time.DateOnly)
-	active := 0
-	var carry int64
+	active := prepActive
+	carry := int64(prepPrev) * s.cfg.RunTokenReserve
 	for _, current := range s.state.data.Items {
 		if current.Active != nil {
 			active++
