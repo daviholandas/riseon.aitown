@@ -149,7 +149,14 @@ func decodeNetworks(t *testing.T, service composeService) []string {
 	t.Helper()
 	var networks []string
 	if err := service.Networks.Decode(&networks); err != nil {
-		t.Fatalf("networks of %s: %v", service.Image, err)
+		var mapped map[string]any
+		if mapErr := service.Networks.Decode(&mapped); mapErr != nil {
+			t.Fatalf("networks of %s: %v", service.Image, err)
+		}
+		for name := range mapped {
+			networks = append(networks, name)
+		}
+		slices.Sort(networks)
 	}
 	return networks
 }
@@ -240,15 +247,64 @@ func TestComposeSecurityBoundaries(t *testing.T) {
 			ttlValue, runnerTimeout, stopGrace, runnerTimeout+stopGrace)
 	}
 
-	// The dispatcher: Caddy and its own egress proxy only, no host path for the front-end, no extra environment.
+	// The dispatcher: Caddy, its own egress proxy, and the dedicated notify gateway link only.
 	dispatcher := compose.Services["dispatcher"]
-	if dispatcherNetworks := decodeNetworks(t, dispatcher); !slices.Equal(dispatcherNetworks, []string{"dispatcher-web", "dispatcher-egress"}) {
-		t.Errorf("dispatcher must be on its Caddy and egress proxy links only: %v", dispatcherNetworks)
+	if dispatcherNetworks := decodeNetworks(t, dispatcher); !slices.Equal(dispatcherNetworks, []string{"dispatcher-web", "dispatcher-egress", "dispatcher-notify"}) {
+		t.Errorf("dispatcher must be on its Caddy, egress proxy and notify links only: %v", dispatcherNetworks)
 	} else {
 		for _, name := range dispatcherNetworks {
 			if !compose.Networks[name].Internal {
 				t.Errorf("dispatcher network %s allows direct egress", name)
 			}
+		}
+	}
+	notifyGW, hasNotify := compose.Services["notify-gateway"]
+	if !hasNotify {
+		t.Fatal("missing notify-gateway service")
+	}
+	notifyNetworks := decodeNetworks(t, notifyGW)
+	if !slices.Equal(notifyNetworks, []string{"dispatcher-notify", "dispatcher-uplink"}) {
+		t.Errorf("notify-gateway must be on dispatcher-notify and dispatcher-uplink only: %v", notifyNetworks)
+	}
+	if !compose.Networks["dispatcher-notify"].Internal {
+		t.Error("dispatcher-notify must be internal: true")
+	}
+	if notifyGW.MemLimit != "64m" {
+		t.Errorf("notify-gateway mem_limit = %q, want 64m", notifyGW.MemLimit)
+	}
+	if !strings.Contains(notifyGW.Image, "/aitown-credential-gateway@") {
+		t.Errorf("notify-gateway must reuse the signed credential-gateway image, got %q", notifyGW.Image)
+	}
+	for _, file := range notifyGW.EnvFile {
+		if file.Path != "./notify-gateway/.env" {
+			t.Errorf("unexpected notify-gateway env file %s", file.Path)
+		}
+	}
+	// dispatcher and notify-gateway must share no network with the main credential gateway or Hermes.
+	gatewayNetworks := decodeNetworks(t, compose.Services["credential-gateway"])
+	hermesNetworks := decodeNetworks(t, compose.Services["hermes"])
+	for _, isolated := range []struct {
+		name string
+		nets []string
+	}{
+		{"dispatcher", decodeNetworks(t, dispatcher)},
+		{"notify-gateway", notifyNetworks},
+	} {
+		for _, net := range isolated.nets {
+			if slices.Contains(gatewayNetworks, net) {
+				t.Errorf("%s shares network %s with credential-gateway", isolated.name, net)
+			}
+			if slices.Contains(hermesNetworks, net) {
+				t.Errorf("%s shares network %s with hermes", isolated.name, net)
+			}
+		}
+	}
+	for svcName, svc := range compose.Services {
+		if svcName == "dispatcher" || svcName == "notify-gateway" || svc.NetworkMode != "" {
+			continue
+		}
+		if slices.Contains(decodeNetworks(t, svc), "dispatcher-notify") {
+			t.Errorf("%s must not join dispatcher-notify", svcName)
 		}
 	}
 	for _, mount := range dispatcher.Volumes {
@@ -296,7 +352,7 @@ func TestComposeSecurityBoundaries(t *testing.T) {
 	if !compose.Networks["sandbox-net"].Internal || compose.Services["sandbox-broker"].Environment["BROKER_RUNTIME"] != "runsc" {
 		t.Fatal("workers must use the isolated runsc sandbox")
 	}
-	for _, name := range []string{"credential-gateway", "hermes-egress-proxy", "sandbox-egress-proxy", "dispatcher", "dispatcher-egress-proxy", "metrics-query"} {
+	for _, name := range []string{"credential-gateway", "notify-gateway", "hermes-egress-proxy", "sandbox-egress-proxy", "dispatcher", "dispatcher-egress-proxy", "metrics-query"} {
 		svc, exists := compose.Services[name]
 		if !exists || len(svc.Ports) != 0 || !svc.ReadOnly || !slices.Contains(svc.CapDrop, "ALL") {
 			t.Errorf("%s must have a read-only root and no published ports or capabilities", name)

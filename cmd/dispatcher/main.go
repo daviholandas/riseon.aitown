@@ -73,6 +73,7 @@ func run() error {
 	cfg.Socket = env("DISPATCHER_RUNNER_SOCKET", "/run/hermes-runner/runner.sock")
 	cfg.StaticDir = env("DISPATCHER_STATIC", "/srv/dashboard")
 	cfg.MetricsToken = os.Getenv("DISPATCHER_METRICS_TOKEN")
+	cfg.NotifyKey = os.Getenv("DISPATCHER_NOTIFY_KEY")
 	key, err := os.ReadFile(env("DISPATCHER_APP_KEY", "/run/secrets/dispatcher-app.pem"))
 	if err != nil {
 		return errors.New("could not read dispatcher GitHub App key")

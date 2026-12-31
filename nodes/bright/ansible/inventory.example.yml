@@ -24,6 +24,9 @@ all:
           headscale_state_sha256: ""
           # Phase 2 only. Run phase 1 first, then connect as ops over the tailnet.
           bright_factory_enabled: false
+          # Optional factory Telegram notifications sent by the dispatcher via notify-gateway.
+          # Reuses TELEGRAM_BOT_TOKEN from bright_gateway_env; set TELEGRAM_CHAT_ID in bright_notify_env.
+          bright_notifications_enabled: false
           bright_image_prefix: ghcr.io/octo-org
           bright_image_repository: octo-org/example
           bright_image_revision: ""  # Full commit SHA from the successful Bright Images run

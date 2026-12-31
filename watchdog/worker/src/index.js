@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import { authenticate, enabled, maxSkew } from "./protocol.js";
+import { authenticate, enabled, maxSkew, profileOf } from "./protocol.js";
 import { ingest, nextAlarm, retryDelay, silence, timeoutMs } from "./monitor.js";
 
 export default {
@@ -60,7 +60,7 @@ export class Monitor extends DurableObject {
     await this.ctx.blockConcurrencyWhile(async () => {
       const now = Date.now();
       const state = this.storage.kv.get("state");
-      if (!state || !enabled(this.env, state.origin)) {
+      if (!state || !enabled(this.env, state.origin) || !profileOf(this.env, state.origin)) {
         await this.storage.deleteAll();
         return;
       }

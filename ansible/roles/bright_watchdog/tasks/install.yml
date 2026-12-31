@@ -1,14 +1,15 @@
 ---
-- name: Validate the Bright watchdog settings
+- name: Validate the watchdog settings
   ansible.builtin.assert:
     that:
       - ansible_facts['architecture'] == 'x86_64'
+      - bright_watchdog_profile in ['bright', 'handover']
       - bright_watchdog_origin is match('^[a-z][a-z0-9-]{0,23}$')
       - bright_watchdog_endpoint is match('^https://[a-zA-Z0-9.-]+/v1/heartbeat$')
       - is_valid_send_key
-      - domain is match('^[a-zA-Z0-9.-]+$')
-      - internal_domain is match('^[a-zA-Z0-9.-]+$')
-    fail_msg: Enable the watchdog with an HTTPS heartbeat URL and a 32-byte lowercase hex send key.
+      - bright_watchdog_profile != 'bright' or domain is match('^[a-zA-Z0-9.-]+$')
+      - bright_watchdog_profile != 'bright' or internal_domain is match('^[a-zA-Z0-9.-]+$')
+    fail_msg: Enable the watchdog with a valid profile (bright or handover), an HTTPS heartbeat URL and a 32-byte lowercase hex send key.
   vars:
     is_valid_send_key: "{{ bright_watchdog_send_key is match('^[0-9a-f]{64}$') }}"
   no_log: true
@@ -51,8 +52,11 @@
   loop:
     - name: check
       content: |
+        WATCHDOG_PROFILE={{ bright_watchdog_profile }}
+        {% if bright_watchdog_profile == 'bright' %}
         WATCHDOG_HEADSCALE_CERT=headscale.{{ domain }}
         WATCHDOG_FACTORY_CERT=factory.{{ internal_domain }}
+        {% endif %}
     - name: report
       content: |
         WATCHDOG_ENDPOINT={{ bright_watchdog_endpoint }}

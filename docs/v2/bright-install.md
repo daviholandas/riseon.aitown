@@ -207,7 +207,9 @@ Caddy, no dashboard password and no Caddy link for Hermes.
 | `bright_dispatcher_env` | Set the App and installation IDs and a dedicated dashboard bcrypt password hash at cost 10–14. Generate one locally with `htpasswd -nBC 12 owner` and copy only the hash after the colon. Set the owner login, App bot and allowed projects under `bright_dispatcher_config` in the private inventory. |
 | `bright_dispatcher_env.DISPATCHER_METRICS_TOKEN` | Read-only node metrics for the dashboard: `openssl rand -hex 32`. It is the only credential of the read-only `/api/v1/query` route (`metrics-query`), which answers on the host for containers only and is closed on the Tailnet and on the public address. Any container on a Docker bridge can reach the port, and only the dispatcher holds the token. |
 | `bright_gateway_env` LLM API keys | Enable only providers in use. Restrict to the inference project and apply provider budgets. Supported keys are ANTHROPIC, OPENAI, KILOCODE, MINIMAX, ZAI and GOOGLE with the `_API_KEY` suffix. Leave the corresponding API key unset when using a Hermes OAuth subscription. |
-| `bright_gateway_env.TELEGRAM_BOT_TOKEN` | Dedicated Hermes bot. Limit authorized chats in Hermes before enabling Telegram. |
+| `bright_gateway_env.TELEGRAM_BOT_TOKEN` | Dedicated Hermes bot. Limit authorized chats in Hermes before enabling Telegram. Also reused by `notify-gateway` when `bright_notifications_enabled: true`. |
+| `bright_notify_env.TELEGRAM_CHAT_ID` | Owner chat id for dispatcher notifications (numeric, e.g. user or group id). Required only when `bright_notifications_enabled: true`. |
+| `bright_notify_env.NOTIFY_CALLER_KEY` | Optional shared bearer key between the dispatcher and `notify-gateway` (at least 32 characters). When omitted, the installer generates one once on the node at `notify-gateway/.caller-key` (mode 0600) and retains it across reruns. |
 | `bright_gateway_env.FIRECRAWL_API_KEY` | Dedicated Firecrawl project, optional. The gateway enforces URL provenance for page fetches. |
 | `bright_gateway_env.AITOWN_VM_READ_TOKEN` | Optional read-only metrics identity, with `AITOWN_VICTORIAMETRICS_UPSTREAM` pointing to the approved Tailnet HTTPS endpoint. |
 
@@ -217,6 +219,8 @@ The factory site is published only on Bright's Tailnet IPv4 address and answers 
 socket with the dispatcher; sandboxes have neither the socket nor GitHub credentials.
 
 ### Activate and verify
+
+If enabling Telegram notifications (`bright_notifications_enabled: true`), **deploy the updated watchdog Worker first**: the Worker rejects an entire report carrying an unknown target, and Bright's watchdog now includes `notify-gateway`. Set `bright_notifications_enabled: true` in the inventory and `bright_notify_env.TELEGRAM_CHAT_ID` in the encrypted secrets file (reusing `bright_gateway_env.TELEGRAM_BOT_TOKEN`; omit `NOTIFY_CALLER_KEY` to let the installer generate one).
 
 Set `bright_factory_enabled: true` and rerun step 5 over the tailnet as `ops`. The playbook verifies signatures and
 SLSA provenance against the public key, the selected repository, the commit **and the image name** (an image signed
@@ -234,8 +238,8 @@ Open `https://factory.<internal-domain>` on the tailnet, verify Hermes and metri
 expecting `changed=0` and no container restarted. For a lab rehearsal, use `nodes/bright/tests/vm-test.sh` on a KVM
 workstation. It signs local images and runs `make e2e-bright` in the gVisor guest.
 
-The running containers have a combined cap of 3,536 MiB, 1,536 MiB of it for Hermes. One gVisor sandbox can use up to
-2,048 MiB and the backup job 512 MiB, which leaves 2,096 MiB on an 8 GiB node for the system and the page cache. The
+The running containers have a combined cap of 3,600 MiB (including 64 MiB for `notify-gateway` when enabled), 1,536 MiB of it for Hermes. One gVisor sandbox can use up to
+2,048 MiB and the backup job 512 MiB, which leaves 2,032 MiB on an 8 GiB node for the system and the page cache. The
 2,048 MiB toolchain sync never runs beside a sandbox, so the worst case stays 2,048 MiB above the running containers.
 The dispatcher's 320 MiB and its `GOMEMLIMIT` of 128 MiB come from measuring the real publish path
 on a repository at the code's own limits (128 MiB of tree, 16 MiB per file): 190 MiB of cgroup peak.
@@ -284,7 +288,7 @@ Headscale, Caddy and Hermes.
 
 ### Roll back
 
-Set `bright_factory_enabled: false` and rerun step 5 over the tailnet as `ops`. This stops the factory containers and
-workers, restores Caddy's phase 1 configuration and removes the factory credential files. Named volumes, including
+Set `bright_factory_enabled: false` and rerun step 5 over the tailnet as `ops`. This stops the factory containers (including `notify-gateway`) and
+workers, restores Caddy's phase 1 configuration and removes the factory credential files (including `notify-gateway/.env` and `notify-gateway/.caller-key`). To disable only notifications, set `bright_notifications_enabled: false` and rerun step 5. Named volumes, including
 the dispatcher's state, remain available for reactivation. The retired `hermes` DNS record does not come back.
 For an image-only rollback, keep the factory enabled and restore the previous approved revision and its six digests.

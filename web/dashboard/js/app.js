@@ -10,6 +10,7 @@ import {
   isRunActive,
   moveConfirmationText,
   needsMoveConfirmation,
+  notifyMeta,
   sanitizeSingleLine,
   stageLabel,
 } from './format.js';
@@ -153,6 +154,17 @@ function updateSsePill() {
   const textEl = pill.querySelector('.sse-label');
   if (dotEl) dotEl.className = `status-dot ${dot}`;
   if (textEl) textEl.textContent = label;
+}
+
+function updateNotifyPill() {
+  const pill = document.getElementById('notify-status-pill');
+  if (!pill) return;
+  const { label, dot, title } = notifyMeta(state.board.data?.notifications);
+  const dotEl = pill.querySelector('.status-dot');
+  const textEl = pill.querySelector('.notify-label');
+  if (dotEl) dotEl.className = `status-dot ${dot}`;
+  if (textEl) textEl.textContent = label;
+  pill.title = title;
 }
 
 function parseHash() {
@@ -474,6 +486,7 @@ async function loadBoard(silent = false) {
     state.board.data = mergeFreshBoard(data, startApplySeq);
     state.board.error = null;
     state.auth = 'authenticated';
+    updateNotifyPill();
   } catch (err) {
     if (seq !== reqSeq.board) return;
     if (handleAuthError(err)) return;
@@ -1047,6 +1060,7 @@ const actions = {
 
 function renderHeader() {
   const { label: sseLabel, dot: sseDot } = sseMeta(state.sseStatus);
+  const { label: notifyLabel, dot: notifyDot, title: notifyTitle } = notifyMeta(state.board.data?.notifications);
 
   return el(
     'header',
@@ -1070,6 +1084,12 @@ function renderHeader() {
         { id: 'sse-status-pill', class: 'sse-pill', role: 'status', 'aria-live': 'polite' },
         el('span', { class: `status-dot ${sseDot}` }),
         el('span', { class: 'sse-label', text: sseLabel }),
+      ),
+      el(
+        'span',
+        { id: 'notify-status-pill', class: 'sse-pill', role: 'status', 'aria-live': 'polite', title: notifyTitle },
+        el('span', { class: `status-dot ${notifyDot}` }),
+        el('span', { class: 'notify-label', text: notifyLabel }),
       ),
       el(
         'button',

@@ -97,12 +97,29 @@
     that:
       - (bright_gateway_env | default({})).keys() | difference(bright_gateway_bindings.keys()) | length == 0
       - (bright_dispatcher_env | default({})).keys() | difference(bright_dispatcher_keys) | length == 0
+      - (bright_notify_env | default({})).keys() | difference(bright_notify_keys) | length == 0
       - bright_dispatcher_github_app_key | default('') is search('-----BEGIN (RSA )?PRIVATE KEY-----')
       - (bright_dispatcher_env | default({})).get('DISPATCHER_APP_ID', '') is match('^[1-9][0-9]*$')
       - (bright_dispatcher_env | default({})).get('DISPATCHER_INSTALLATION_ID', '') is match('^[1-9][0-9]*$')
       - (bright_dispatcher_env | default({})).get('DISPATCHER_PASSWORD_HASH', '') is match('^[$]2[aby][$]1[0-4][$][./A-Za-z0-9]{53}$')
       - (bright_dispatcher_env | default({})).get('DISPATCHER_METRICS_TOKEN', '') is match('^[A-Za-z0-9_-]{32,}$')
     quiet: true
+  no_log: true
+
+- name: Check notification settings when enabled
+  ansible.builtin.assert:
+    that:
+      - (bright_gateway_env | default({})).get('TELEGRAM_BOT_TOKEN', '') | trim | length > 0
+      - (bright_notify_env | default({})).get('TELEGRAM_CHAT_ID', '') is match('^-?[0-9]{1,20}$')
+      - (bright_notify_env | default({})).get('TELEGRAM_CHAT_ID', '') not in ['0', '-0']
+      - >-
+        (bright_notify_env | default({})).get('NOTIFY_CALLER_KEY', '') | trim | length == 0
+        or (bright_notify_env | default({})).get('NOTIFY_CALLER_KEY', '') is match('^[A-Za-z0-9_-]{32,}$')
+    quiet: true
+    fail_msg: >-
+      bright_notifications_enabled requires bright_gateway_env.TELEGRAM_BOT_TOKEN and a numeric
+      bright_notify_env.TELEGRAM_CHAT_ID (and optional NOTIFY_CALLER_KEY of at least 32 characters).
+  when: bright_notifications_enabled | default(false) | bool
   no_log: true
 
 - name: Check that service environment values are single-line strings
@@ -113,7 +130,8 @@
     quiet: true
   loop: >-
     {{ (bright_gateway_env | default({})).values() | list
-      + bright_dispatcher_env.values() | list }}
+      + bright_dispatcher_env.values() | list
+      + (bright_notify_env | default({})).values() | list }}
   no_log: true
 
 - name: Pull verified factory images
@@ -147,7 +165,7 @@
     owner: root
     group: root
     mode: "0750"
-  loop: [credential-gateway, dispatcher, hermes, sandbox]
+  loop: [credential-gateway, notify-gateway, dispatcher, hermes, sandbox]
 
 - name: Create the shared runner socket directory for the application user
   ansible.builtin.file:
@@ -176,6 +194,7 @@
     - compose.factory.yaml
     - caddy/Caddyfile.factory
     - credential-gateway/routes.yaml
+    - credential-gateway/notify-routes.yaml
     - dispatcher/egress-allowlist.yaml
     - hermes/egress-allowlist.yaml
     - monitoring/vmauth-query.yml
@@ -192,6 +211,55 @@
   ansible.builtin.include_tasks:
     file: toolchains-extra.yml
 
+- name: Generate a persistent notification caller key when none is supplied
+  ansible.builtin.command:
+    argv: [sh, -c, 'umask 077 && openssl rand -hex 32 > "$1"', _, "{{ bright_stack_dir }}/notify-gateway/.caller-key"]
+    creates: "{{ bright_stack_dir }}/notify-gateway/.caller-key"
+  when:
+    - bright_notifications_enabled | default(false) | bool
+    - (bright_notify_env | default({})).get('NOTIFY_CALLER_KEY', '') | trim | length == 0
+  no_log: true
+
+- name: Read the generated notification caller key
+  ansible.builtin.slurp:
+    src: "{{ bright_stack_dir }}/notify-gateway/.caller-key"
+  register: notify_caller_key_file
+  when:
+    - bright_notifications_enabled | default(false) | bool
+    - (bright_notify_env | default({})).get('NOTIFY_CALLER_KEY', '') | trim | length == 0
+  no_log: true
+
+- name: Select the effective notification caller key
+  ansible.builtin.set_fact:
+    notify_caller_key: >-
+      {{ (bright_notify_env | default({})).get('NOTIFY_CALLER_KEY', '') | trim
+         if (bright_notify_env | default({})).get('NOTIFY_CALLER_KEY', '') | trim | length > 0
+         else (notify_caller_key_file.content | b64decode | trim) }}
+  when: bright_notifications_enabled | default(false) | bool
+  no_log: true
+
+- name: Write the notification gateway environment
+  ansible.builtin.template:
+    src: service.env.j2
+    dest: "{{ bright_stack_dir }}/notify-gateway/.env"
+    mode: "0600"
+  vars:
+    item:
+      values:
+        TELEGRAM_BOT_TOKEN: "{{ bright_gateway_env.TELEGRAM_BOT_TOKEN }}"
+        TELEGRAM_CHAT_ID: "{{ bright_notify_env.TELEGRAM_CHAT_ID }}"
+        NOTIFY_CALLER_KEY: "{{ notify_caller_key }}"
+  register: notify_env
+  when: bright_notifications_enabled | default(false) | bool
+  no_log: true
+
+- name: Remove notification secrets when notifications are disabled
+  ansible.builtin.file:
+    path: "{{ bright_stack_dir }}/{{ item }}"
+    state: absent
+  loop: [notify-gateway/.env, notify-gateway/.caller-key]
+  when: not (bright_notifications_enabled | default(false) | bool)
+
 - name: Write restricted service environments
   ansible.builtin.template:
     src: service.env.j2
@@ -199,7 +267,12 @@
     mode: "0600"
   loop:
     - {service: credential-gateway, values: "{{ bright_gateway_env | default({}) }}"}
-    - {service: dispatcher, values: "{{ bright_dispatcher_env }}"}
+    - service: dispatcher
+      values: >-
+        {{ bright_dispatcher_env | combine(
+             {'DISPATCHER_NOTIFY_KEY': notify_caller_key}
+             if (bright_notifications_enabled | default(false) | bool) else {}) }}
+  register: service_envs
   no_log: true
 
 - name: Write only gateway placeholders and URLs for Hermes
@@ -270,7 +343,7 @@
 
 # A changed bind-mounted file needs a new mount. Only recreate consumers of changed files that already exist.
 - name: Check for running services with updated mounted configuration
-  ansible.builtin.command: "{{ bright_factory_compose }} ps -q {{ factory_mount_consumers[item.item] }}"
+  ansible.builtin.command: "{{ bright_factory_compose }} --profile notify ps -q {{ factory_mount_consumers[item.item] }}"
   loop: "{{ factory_files.results | selectattr('changed') | selectattr('item', 'in', factory_mount_consumers) | list }}"
   loop_control:
     label: "{{ item.item }}"
@@ -279,7 +352,7 @@
 
 - name: Recreate existing factory services with updated mounted configuration
   ansible.builtin.command: >-
-    {{ bright_factory_compose }} up -d --pull never --wait --no-deps --force-recreate
+    {{ bright_factory_compose }} --profile notify up -d --pull never --wait --no-deps --force-recreate
     {{ factory_mount_consumers[item.item.item] }}
   loop: "{{ factory_mount_running.results | selectattr('stdout') | list }}"
   loop_control:
@@ -294,6 +367,33 @@
     sandbox-broker credential-gateway hermes dispatcher-egress-proxy metrics-query caddy vmauth
   register: factory_up
   changed_when: factory_up.stderr is search('(Created|Recreated|Started)')
+
+- name: Look for a notification gateway that is already running
+  ansible.builtin.command: "{{ bright_factory_compose }} --profile notify ps -q notify-gateway"
+  register: notify_gateway_running
+  changed_when: false
+
+- name: Start the notification gateway when enabled
+  ansible.builtin.command: "{{ bright_factory_compose }} --profile notify up -d --pull never --wait --no-deps notify-gateway"
+  register: notify_gateway_up
+  changed_when: notify_gateway_up.stderr is search('(Created|Recreated|Started)')
+  when: bright_notifications_enabled | default(false) | bool
+
+- name: Recreate the notification gateway when its environment changed
+  ansible.builtin.command: "{{ bright_factory_compose }} --profile notify up -d --pull never --wait --no-deps --force-recreate notify-gateway"
+  when:
+    - bright_notifications_enabled | default(false) | bool
+    - notify_gateway_running.stdout | length > 0
+    - notify_env is changed
+  changed_when: true
+
+- name: Remove the notification gateway when notifications are disabled
+  ansible.builtin.command:
+    argv: "{{ ['docker', 'rm', '-f'] + notify_gateway_running.stdout_lines }}"
+  when:
+    - not (bright_notifications_enabled | default(false) | bool)
+    - notify_gateway_running.stdout | length > 0
+  changed_when: true
 
 - name: Read the gateway of the dispatcher's private link
   ansible.builtin.command:
@@ -314,7 +414,9 @@
     content: >-
       {{ bright_dispatcher_config | combine({
            'origin': 'https://factory.' ~ internal_domain,
-           'metrics_url': 'http://' ~ factory_metrics_gateway.stdout ~ ':' ~ factory_metrics_port }) | to_nice_yaml }}
+           'metrics_url': 'http://' ~ factory_metrics_gateway.stdout ~ ':' ~ factory_metrics_port }
+           | combine({'notify_url': 'http://notify-gateway:8080/notify/send'}
+                     if (bright_notifications_enabled | default(false) | bool) else {})) | to_nice_yaml }}
     owner: root
     group: root
     mode: "0644"
@@ -330,11 +432,14 @@
   register: dispatcher_up
   changed_when: dispatcher_up.stderr is search('(Created|Recreated|Started)')
 
-- name: Recreate the dispatcher when its key or configuration changed
+- name: Recreate the dispatcher when its key, environment or configuration changed
   ansible.builtin.command: "{{ bright_factory_compose }} up -d --pull never --wait --no-deps --force-recreate dispatcher"
   when:
     - dispatcher_running.stdout | length > 0
-    - dispatcher_key is changed or dispatcher_config is changed
+    - >-
+      dispatcher_key is changed
+      or dispatcher_config is changed
+      or (service_envs.results | selectattr('item.service', 'equalto', 'dispatcher') | selectattr('changed') | list | length > 0)
   changed_when: true
 
 - name: Wait for the dispatcher to answer on Caddy's private network

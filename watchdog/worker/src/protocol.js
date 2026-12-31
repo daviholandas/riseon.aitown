@@ -2,6 +2,9 @@ export const maxBody = 8192;
 export const maxSkew = 5 * 60_000;
 const originPattern = /^[a-z][a-z0-9-]{0,23}$/;
 const hex64 = /^[a-f0-9]{64}$/;
+const namePart = "[a-z0-9][a-z0-9-]{0,40}";
+const appTarget = new RegExp(`^(production|staging)/(${namePart})$`);
+const appServiceTarget = new RegExp(`^(production|staging)/(${namePart})/(${namePart})$`);
 
 const services = new Map(Object.entries({
   headscale: "rede privada",
@@ -12,6 +15,7 @@ const services = new Map(Object.entries({
   victoriametrics: "armazenamento de métricas",
   dispatcher: "despachante",
   "dispatcher-egress-proxy": "saída do despachante",
+  "notify-gateway": "notificações",
   "metrics-query": "consulta de métricas",
   "sandbox-egress-proxy": "saída do ambiente isolado",
   "sandbox-broker": "gerenciador de ambientes isolados",
@@ -40,32 +44,115 @@ const problems = new Map(Object.entries({
   reboot: ["O servidor precisa reiniciar", "Agende um reinício do bright."],
 }));
 
+const handoverServices = new Map(Object.entries({
+  caddy: "servidor web",
+  "node-exporter": "coletor do servidor",
+  vmagent: "envio de métricas",
+}));
+
+const handoverProblems = new Map(Object.entries({
+  "container-stopped": ["parou", (origin) => `Confira o serviço no ${origin}.`],
+  "container-missing": ["está ausente", (origin) => `Confira a instalação no ${origin}.`],
+  "container-unhealthy": ["falhou na verificação", (origin) => `Confira o serviço no ${origin}.`],
+  "container-loop": ["reinicia repetidamente", (origin) => `Confira o serviço no ${origin}.`],
+  "container-oom": ["parou por falta de memória", (origin) => `Confira a memória e o serviço no ${origin}.`],
+  "app-stopped": ["parou", (origin) => `Confira a aplicação no ${origin}.`],
+  "app-loop": ["reinicia repetidamente", (origin) => `Confira a aplicação no ${origin}.`],
+  "app-unhealthy": ["falhou na verificação de saúde", (origin) => `Confira a aplicação no ${origin}.`],
+  "app-failed": ["a versão falhou e não foi recuperada", (origin) => `Confira o deployer no ${origin}.`],
+  "app-rolled-back": ["a versão foi revertida (versão anterior em execução)", (origin) => `Confira o deployer no ${origin}.`],
+  "deployer-timer": ["O timer do deployer está parado", (origin) => `Confira o aitown-deployer.timer no ${origin}.`],
+  "deployer-stale": ["O deployer está sem uma execução bem-sucedida recente", (origin) => `Confira o aitown-deployer no ${origin}.`],
+  docker: ["O Docker não respondeu", (origin) => `Confira o Docker no ${origin}.`],
+  disk: ["O disco está quase cheio", (origin) => `Confira o espaço em disco no ${origin}.`],
+  memory: ["Há pouca memória livre", (origin) => `Confira o uso de memória no ${origin}.`],
+  oom: ["O servidor encerrou um processo por falta de memória", (origin) => `Confira o uso de memória no ${origin}.`],
+  backup: ["O backup está atrasado ou falhou", (origin) => `Confira o último backup no ${origin}.`],
+  units: ["Há serviços do sistema com falha", (origin) => `Confira os serviços no ${origin}.`],
+  certificate: ["Um certificado TLS precisa de atenção", (origin) => `Confira os certificados do Caddy no ${origin}.`],
+  tailscale: ["O Tailscale está desconectado", (origin) => `Confira a rede privada no ${origin}.`],
+  clock: ["O relógio está fora de sincronia", (origin) => `Confira o serviço de horário no ${origin}.`],
+  reboot: ["O servidor precisa reiniciar", (origin) => `Agende um reinício no ${origin}.`],
+}));
+
+const validProfiles = new Set(["bright", "handover"]);
+
+export function profileOf(env, origin) {
+  if (!originPattern.test(origin)) return null;
+  const raw = env.WATCHDOG_PROFILES;
+  if (typeof raw === "string" && raw.trim() !== "") {
+    for (const entry of raw.split(",")) {
+      const idx = entry.indexOf(":");
+      if (idx <= 0) continue;
+      const name = entry.slice(0, idx).trim();
+      const profile = entry.slice(idx + 1).trim();
+      if (name === origin) return validProfiles.has(profile) ? profile : null;
+    }
+  }
+  return origin === "bright" ? "bright" : null;
+}
+
 export function enabled(env, origin) {
   return originPattern.test(origin) && (env.WATCHDOG_ORIGINS ?? "").split(",").includes(origin);
 }
 
-export function validPacket(packet) {
+export function validPacket(packet, profile = "bright") {
+  if (!validProfiles.has(profile)) return false;
   if (packet === null || typeof packet !== "object" ||
       typeof packet.stream !== "string" || !(/^([0-9a-f]{32})?$/.test(packet.stream)) ||
       !Number.isSafeInteger(packet.checked) || packet.checked < 0 || typeof packet.paused !== "boolean" ||
       !Array.isArray(packet.events) || packet.events.length > 32 ||
       (packet.test !== undefined && typeof packet.test !== "boolean")) return false;
   if ((!packet.stream || packet.test) && packet.events.length !== 0) return false;
+  const allowedProblems = profile === "handover" ? handoverProblems : problems;
+  const maxAttempts = profile === "handover" ? 0 : 2;
   return packet.events.every((event, index) => event &&
     Number.isSafeInteger(event.seq) && event.seq > 0 &&
     (index === 0 || event.seq === packet.events[index - 1].seq + 1) &&
-    problems.has(event.code) && ["owner", "resolved"].includes(event.kind) &&
-    Number.isInteger(event.attempts) && event.attempts >= 0 && event.attempts <= 2 &&
-    validTarget(event.code, event.target));
+    allowedProblems.has(event.code) && ["owner", "resolved"].includes(event.kind) &&
+    Number.isInteger(event.attempts) && event.attempts >= 0 && event.attempts <= maxAttempts &&
+    validTarget(event.code, event.target, profile));
 }
 
-function validTarget(code, target) {
+function validTarget(code, target, profile = "bright") {
+  if (profile === "handover") {
+    if (code.startsWith("container-")) return typeof target === "string" && handoverServices.has(target);
+    if (code === "app-stopped" || code === "app-loop" || code === "app-unhealthy") {
+      return typeof target === "string" && appServiceTarget.test(target);
+    }
+    if (code === "app-failed" || code === "app-rolled-back") {
+      return typeof target === "string" && appTarget.test(target);
+    }
+    return target === undefined;
+  }
   if (code.startsWith("container-")) return services.has(target);
   if (code === "certificate") return target === "headscale" || target === "dashboard";
   return target === undefined;
 }
 
-export function eventText(origin, event) {
+function formatApp(target) {
+  const [env, app, svc] = target.split("/");
+  const envLabel = env === "production" ? "PRODUÇÃO" : "staging";
+  return svc ? `${envLabel} · ${app} (${svc})` : `${envLabel} · ${app}`;
+}
+
+export function eventText(origin, event, profile = "bright") {
+  if (profile === "handover") {
+    const [problem, actionFn] = handoverProblems.get(event.code);
+    const action = actionFn(origin);
+    if (event.code.startsWith("app-")) {
+      const label = formatApp(event.target);
+      if (event.kind === "resolved") return `${origin}: ${label} — situação normalizada.`;
+      const sep = event.code === "app-failed" || event.code === "app-rolled-back" ? " — " : " ";
+      return `${origin}: ${label}${sep}${problem}. ${action}`;
+    }
+    const description = event.code.startsWith("container-") ? `${handoverServices.get(event.target)} ${problem}` : problem;
+    if (event.kind === "resolved") {
+      const subject = event.code.startsWith("container-") ? handoverServices.get(event.target) : description;
+      return `${origin}: ${subject} — situação normalizada.`;
+    }
+    return `${origin}: ${description}. ${action}`;
+  }
   const [problem, action] = problems.get(event.code);
   const description = event.code.startsWith("container-") ? `${services.get(event.target)} ${problem}` :
     event.code === "certificate" ? `${problem} (${event.target === "headscale" ? "rede privada" : "painel"})` : problem;
@@ -106,7 +193,8 @@ export async function authenticate(request, env, now) {
   const origin = request.headers.get("x-watchdog-origin") ?? "";
   const stamp = request.headers.get("x-watchdog-time") ?? "";
   const signature = request.headers.get("x-watchdog-signature") ?? "";
-  if (!enabled(env, origin) || !/^\d{13}$/.test(stamp) || Math.abs(Number(stamp) - now) > maxSkew || !hex64.test(signature)) return { status: 401 };
+  const profile = profileOf(env, origin);
+  if (!enabled(env, origin) || !profile || !/^\d{13}$/.test(stamp) || Math.abs(Number(stamp) - now) > maxSkew || !hex64.test(signature)) return { status: 401 };
   const key = env[`WATCHDOG_KEY_${origin.toUpperCase().replaceAll("-", "_")}`];
   if (typeof key !== "string" || !hex64.test(key)) return { status: 401 };
   const body = await limitedBody(request).catch(() => null);
@@ -124,6 +212,6 @@ export async function authenticate(request, env, now) {
   } catch {
     return { status: 400 };
   }
-  if (!validPacket(packet)) return { status: 400 };
-  return { origin, stamp: Number(stamp), packet };
+  if (!validPacket(packet, profile)) return { status: 400 };
+  return { origin, profile, stamp: Number(stamp), packet };
 }

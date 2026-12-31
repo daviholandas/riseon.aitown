@@ -30,7 +30,7 @@ export function silence(state, now, timeout, enqueue, resuming = false) {
   }
 }
 
-export function ingest(state, { origin, stamp, packet }, now, timeout, enqueue) {
+export function ingest(state, { origin, profile = "bright", stamp, packet }, now, timeout, enqueue) {
   if (stamp <= (state.stamp ?? 0)) return 409;
   if (packet.test && state.testAt && now - state.testAt < minute) return 429;
   if (!packet.test && packet.stream === state.stream && state.seq && packet.events[0]?.seq > state.seq + 1) return 409;
@@ -66,7 +66,7 @@ export function ingest(state, { origin, stamp, packet }, now, timeout, enqueue) 
   }
   for (const event of packet.events) {
     if (event.seq <= (state.seq ?? 0)) continue;
-    enqueue(eventText(origin, event));
+    enqueue(eventText(origin, event, profile));
     state.seq = event.seq;
   }
   return 204;

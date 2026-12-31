@@ -59,19 +59,21 @@ type budget struct {
 }
 
 type state struct {
-	Stream        string
-	Seq           uint64
-	Events        []event
-	Problems      map[string]episode
-	Budgets       map[string]budget
-	ManualPause   time.Time
-	InstallPause  time.Time
-	Boot          string
-	OOM           uint64
-	OOMUntil      time.Time
-	MemoryLow     bool
-	RootDiskLow   bool
-	DockerDiskLow bool
+	Stream         string
+	Seq            uint64
+	Events         []event
+	Problems       map[string]episode
+	Budgets        map[string]budget
+	ManualPause    time.Time
+	InstallPause   time.Time
+	Boot           string
+	OOM            uint64
+	OOMUntil       time.Time
+	MemoryLow      bool
+	RootDiskLow    bool
+	DockerDiskLow  bool
+	DeployerLastOK time.Time
+	noRepair       bool
 }
 
 type finding struct {
@@ -192,6 +194,9 @@ func (s *state) interruptObservations() {
 // A spent budget ages only during a continuous run of healthy observations.
 func (s *state) step(key string, now time.Time, observe func() finding, save func() error) error {
 	f := observe()
+	if s.noRepair {
+		f.Fix = nil
+	}
 	p, exists := s.Problems[key]
 	b := s.Budgets[key]
 	if b.Attempts > 0 {

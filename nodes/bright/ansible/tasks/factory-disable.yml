@@ -9,7 +9,7 @@
       - label=com.docker.compose.project=aitown-bright
       - --filter
       - label=com.docker.compose.service={{ item }}
-  loop: [hermes, dispatcher, dispatcher-egress-proxy, hermes-egress-proxy, credential-gateway, metrics-query, sandbox-broker, sandbox-egress-proxy]
+  loop: [hermes, dispatcher, dispatcher-egress-proxy, hermes-egress-proxy, credential-gateway, notify-gateway, metrics-query, sandbox-broker, sandbox-egress-proxy]
   register: factory_existing
   changed_when: false
 
@@ -40,7 +40,7 @@
   ansible.builtin.file:
     path: "{{ bright_stack_dir }}/{{ item }}"
     state: absent
-  loop: [credential-gateway/.env, dispatcher/.env, dispatcher/github-app.pem, hermes/credential-gateway.env]
+  loop: [credential-gateway/.env, notify-gateway/.env, notify-gateway/.caller-key, dispatcher/.env, dispatcher/github-app.pem, hermes/credential-gateway.env]
 
 - name: Remove the unused factory overlay
   ansible.builtin.file:

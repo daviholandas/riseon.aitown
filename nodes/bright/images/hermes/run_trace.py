@@ -329,6 +329,8 @@ def _make_step(
     output_tokens: int | None = None,
     call_id: str = "",
     truncated: bool = False,
+    from_provider: str = "",
+    reason_class: str = "",
 ) -> dict:
     cmd_clean, cmd_cut = sanitize_field(command, MAX_COMMAND_BYTES)
     out_clean, out_cut = sanitize_field(output, MAX_OUTPUT_BYTES)
@@ -341,6 +343,10 @@ def _make_step(
     }
     if provider:
         step["provider"] = provider
+    if from_provider:
+        step["from_provider"] = from_provider
+    if reason_class:
+        step["reason_class"] = reason_class
     if model:
         step["model"] = model
     if tool:
@@ -368,17 +374,29 @@ def _make_step(
     }
 
 
-def _classify_reason(text: str) -> str:
+_REASON_CLASS_LABELS = {
+    "quota": "cota ou limite de uso",
+    "login": "erro de autenticação",
+    "unknown_model": "modelo não encontrado",
+    "unavailable": "provedor indisponível",
+}
+
+
+def _classify_reason_class(text: str) -> str:
     low = (text or "").lower()
     if any(tok in low for tok in ("billing", "credit", "quota", "rate_limit", "rate limit", "429", "too many requests")):
-        return "cota ou limite de uso"
+        return "quota"
     if any(tok in low for tok in ("auth", "401", "403", "unauthorized", "forbidden", "credential", "login")):
-        return "erro de autenticação"
+        return "login"
     if any(tok in low for tok in ("model_not_found", "unknown model", "entitlement", "404")):
-        return "modelo não encontrado"
+        return "unknown_model"
     if any(tok in low for tok in ("overload", "503", "529", "502", "504", "500", "server_error", "timeout", "unreachable", "connection")):
-        return "provedor indisponível"
+        return "unavailable"
     return ""
+
+
+def _classify_reason(text: str) -> str:
+    return _REASON_CLASS_LABELS.get(_classify_reason_class(text), "")
 
 
 # ---------------------------------------------------------------------------
@@ -665,6 +683,7 @@ def _parse_logs(logs_dir: Path, deadline: float, order_counter: list[int]) -> tu
                    new_provider: str, new_model: str, reason: str,
                    status: str = "info", title: str = "Troca de provedor"):
         formatted = _format_switch_reason(reason)
+        reason_class = _classify_reason_class(reason) if status != "failed" else ""
         if old_provider or old_model:
             header = f"{old_provider or '?'}/{old_model or '?'} -> {new_provider or '?'}/{new_model or '?'}"
             output = f"{header}: {formatted}"
@@ -684,12 +703,17 @@ def _parse_logs(logs_dir: Path, deadline: float, order_counter: list[int]) -> tu
                     step["output"] = out_clean
                     if out_cut:
                         step["truncated"] = True
+                if old_provider and not step.get("from_provider"):
+                    step["from_provider"] = old_provider
+                if reason_class and not step.get("reason_class"):
+                    step["reason_class"] = reason_class
                 return
         order_counter[0] += 1
         rec = _make_step(
             epoch=epoch, at=at, priority=15, order=order_counter[0],
             kind="provider_switch", status=status, title=title,
             provider=new_provider, model=new_model, output=output,
+            from_provider=old_provider, reason_class=reason_class,
         )
         records.append(rec)
         recent_switches.append(rec)

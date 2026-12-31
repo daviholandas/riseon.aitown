@@ -1,0 +1,16 @@
+max_request_body_mb: 1
+max_concurrent: 8
+dial_timeout_seconds: 10
+response_header_timeout_seconds: 30
+routes:
+  # Factory notification route for the dispatcher only (cmd/credential-gateway run as notify-gateway).
+  # Authenticates the dispatcher with NOTIFY_CALLER_KEY, accepts only {text, silent} on POST /notify/send,
+  # and builds the Telegram sendMessage call itself with TELEGRAM_CHAT_ID and link preview disabled.
+  - name: notify
+    upstream: https://api.telegram.org
+    credential_env: TELEGRAM_BOT_TOKEN
+    caller_key_env: NOTIFY_CALLER_KEY
+    chat_id_env: TELEGRAM_CHAT_ID
+    inject: telegram_notify
+    methods: [POST]
+    paths: [/send]

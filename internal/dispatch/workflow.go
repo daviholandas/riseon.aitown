@@ -88,6 +88,12 @@ func (s *Service) handleMergedDuringReview(ctx context.Context, c *card, r *reco
 	if p == nil || p.MergedAt == nil || r.Head != p.Head.SHA || (r.Pull != 0 && r.Pull != p.Number) {
 		return false, nil
 	}
+	if !r.PullMerged {
+		r.PullMerged = true
+		if err := s.save(); err != nil {
+			return true, err
+		}
+	}
 	c.item.PR = prView(c.repo, p)
 	if r.ReviewedHead == p.Head.SHA {
 		c.item.PR.Review = r.Review
@@ -104,6 +110,7 @@ func (s *Service) handleMergedDuringReview(ctx context.Context, c *card, r *reco
 	if r.Active != nil {
 		if r.HaltReason == reasonMergedReview && c.valid && c.issue.State == "open" && c.item.Stage != "staging" {
 			if err := s.labels(ctx, *c, "staging", nil, nil); err == nil {
+				c.item.Stage = "staging"
 				s.phaseWake = true
 			}
 		}
@@ -445,6 +452,12 @@ func (s *Service) advance(ctx context.Context, c *card) error {
 			c.item.PR.Review = r.Review
 		}
 		if p.MergedAt != nil {
+			if !r.PullMerged {
+				r.PullMerged = true
+				if err := s.save(); err != nil {
+					return err
+				}
+			}
 			if (c.item.Blocked || r.BlockPending) && s.isMergeClearableBlock(*c, r) {
 				if err := s.unblockMergedReview(ctx, c, r); err != nil {
 					return err
@@ -466,6 +479,7 @@ func (s *Service) advance(ctx context.Context, c *card) error {
 				if err := s.labels(ctx, *c, "staging", nil, nil); err != nil {
 					return err
 				}
+				c.item.Stage = "staging"
 				s.phaseWake = true
 				return nil
 			}

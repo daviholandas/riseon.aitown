@@ -573,6 +573,41 @@ export function isRemoved(item) {
   return Boolean(item && item.removed === true);
 }
 
+const NOTIFY_REASON_TEXT = {
+  auth_failed: 'Falha de autenticação no bot do Telegram.',
+  forbidden: 'Bot sem permissão para enviar mensagens ao chat configurado.',
+  bad_request: 'Chat ou requisição recusada pelo Telegram.',
+  rate_limited: 'Limite de taxa do Telegram atingido.',
+  unavailable: 'Gateway de notificações ou Telegram indisponível.',
+};
+
+export function notifyMeta(notifications) {
+  if (!notifications || typeof notifications !== 'object' || notifications.state === 'off') {
+    return {
+      state: 'off',
+      label: 'Alertas: desligados',
+      dot: 'status-dot-idle',
+      title: 'Notificações no Telegram não estão configuradas.',
+    };
+  }
+  if (notifications.state === 'failing') {
+    const reason = (typeof notifications.reason === 'string' && NOTIFY_REASON_TEXT[notifications.reason])
+      || 'Falha ao enviar notificações no Telegram.';
+    return {
+      state: 'failing',
+      label: 'Alertas: falha',
+      dot: 'status-dot-crit',
+      title: reason,
+    };
+  }
+  return {
+    state: 'on',
+    label: 'Alertas: ativos',
+    dot: 'status-dot-live',
+    title: 'Notificações no Telegram ativas.',
+  };
+}
+
 // The dispatcher sends raw ids in event texts (stage, role, run state): render them in pt-BR.
 export function eventText(ev) {
   const text = ev && typeof ev.text === 'string' ? ev.text.trim() : '';

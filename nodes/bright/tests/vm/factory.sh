@@ -150,6 +150,57 @@ SH
   echo "ok: rotated phase 1 secrets reached vmauth and the backup while the factory was enabled"
 }
 
+# The notification gateway on, a second run without changes, and off again. Nothing is sent: every probe is refused
+# before the gateway talks to Telegram.
+check_factory_notify() {
+  local before state log=$LAB/logs/factory-notify.log
+  before=$(br 'docker ps --filter label=com.docker.compose.project=aitown-bright --format "{{.Names}}" | sort')
+  ctl sh -c 'cat >/lab/factory-notify.yml' <<'YAML'
+bright_notifications_enabled: true
+bright_notify_env:
+  TELEGRAM_CHAT_ID: "1"
+YAML
+  factory_playbook '-e @/lab/factory-notify.yml' >"$log" 2>&1 || { tail -60 "$log"; return 1; }
+  br <<'SH' || { echo 'FAIL: notification gateway boundaries'; return 1; }
+nets() { docker inspect -f '{{range $n, $_ := .NetworkSettings.Networks}}{{println $n}}{{end}}' "$1" | sed '/^$/d' | sort; }
+[[ $(docker inspect -f '{{.State.Health.Status}}' aitown-notify-gateway) == healthy ]]
+dispatcher=$(docker ps -q --filter label=com.docker.compose.project=aitown-bright --filter label=com.docker.compose.service=dispatcher)
+[[ $(comm -12 <(nets "$dispatcher") <(nets aitown-notify-gateway)) == aitown-bright_dispatcher-notify ]]
+for other in aitown-hermes aitown-credential-gateway aitown-caddy; do
+  [[ -z $(comm -12 <(nets "$other") <(nets aitown-notify-gateway)) ]]
+  if docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$other" | grep -qE '^(TELEGRAM_CHAT_ID|NOTIFY_CALLER_KEY)='; then
+    echo "FAIL: $other holds notification settings"
+    exit 1
+  fi
+done
+[[ $(stat -c %a /opt/aitown/nodes/bright/notify-gateway/.env) == 600 ]]
+grep -q 'notify_url: http://notify-gateway:8080/notify/send' /opt/aitown/nodes/bright/dispatcher/config.yml
+key=$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$dispatcher" | sed -n 's/^DISPATCHER_NOTIFY_KEY=//p')
+[[ ${#key} -ge 32 ]]
+post() { # expected status, curl arguments
+  local want=$1 got; shift
+  got=$(docker run --rm --pull never --network "container:$dispatcher" --entrypoint curl "$(docker inspect -f '{{.Image}}' aitown-hermes)" \
+    --noproxy '*' -s -o /dev/null -w '%{http_code}' -m 5 "$@")
+  [[ $got == "$want" ]] || { echo "FAIL: expected $want, got $got"; return 1; }
+}
+url=http://notify-gateway:8080/notify/send
+post 401 -d '{"text":"x","silent":true}' "$url"
+post 401 -H 'Authorization: Bearer wrong' -d '{"text":"x","silent":true}' "$url"
+post 400 -H "Authorization: Bearer $key" -d '{"text":"x","chat_id":"2"}' "$url"
+post 405 -H "Authorization: Bearer $key" "$url"
+post 404 -H "Authorization: Bearer $key" -d '{"text":"x"}' http://notify-gateway:8080/notify/getMe
+SH
+  state=$(factory_state)
+  factory_playbook '-e @/lab/factory-notify.yml' >"$log" 2>&1 || { tail -60 "$log"; return 1; }
+  grep -qE '^bright-node[[:space:]]+: .*changed=0[[:space:]]' "$log" || { grep -A3 '^changed' "$log"; echo 'FAIL: the second run with notifications changed something'; return 1; }
+  [[ $(factory_state) == "$state" ]] || { echo 'FAIL: the second run with notifications restarted a container'; return 1; }
+  factory_playbook >"$log" 2>&1 || { tail -60 "$log"; return 1; }
+  br 'test ! -e /opt/aitown/nodes/bright/notify-gateway/.env; test ! -e /opt/aitown/nodes/bright/notify-gateway/.caller-key; ! grep -q notify_url /opt/aitown/nodes/bright/dispatcher/config.yml'
+  [[ $(br 'docker ps --filter label=com.docker.compose.project=aitown-bright --format "{{.Names}}" | sort') == "$before" ]] ||
+    { echo 'FAIL: turning notifications off left another set of containers'; return 1; }
+  echo "ok: notifications on, isolated from Hermes and the credential gateway, changed=0, and off again"
+}
+
 check_factory() {
   local before phase1_env factory_env state log=$LAB/logs/factory-apply.log proof=$LAB/logs/factory-proof.log
   before=$(factory_headscale)
@@ -206,6 +257,7 @@ check_factory() {
       { echo "FAIL: the $case run changed the running containers or the environment"; return 1; }
   done
 
+  check_factory_notify
   check_factory_rotation
   [[ $(factory_headscale) == "$before" ]]
 
