@@ -20,7 +20,10 @@ import (
 	"time"
 )
 
-const batchSize = 32
+const (
+	batchSize = 32
+	maxBody   = 8192
+)
 
 type heartbeat struct {
 	snapshot
@@ -101,7 +104,7 @@ func report(test bool) error {
 	if packet.Events == nil {
 		packet.Events = []event{}
 	}
-	body, err := json.Marshal(packet)
+	body, err := marshalBounded(&packet)
 	if err != nil {
 		return err
 	}
@@ -133,4 +136,22 @@ func report(test bool) error {
 		return nil
 	}
 	return writeJSON(ackPath, cursor{packet.Stream, packet.Events[len(packet.Events)-1].Seq}, 0644)
+}
+
+func marshalBounded(packet *heartbeat) ([]byte, error) {
+	body, err := json.Marshal(packet)
+	if err != nil {
+		return nil, err
+	}
+	for len(body) > maxBody && len(packet.Events) > 1 {
+		packet.Events = packet.Events[:len(packet.Events)-1]
+		body, err = json.Marshal(packet)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if len(body) > maxBody {
+		return nil, errors.New("report body exceeds size limit")
+	}
+	return body, nil
 }

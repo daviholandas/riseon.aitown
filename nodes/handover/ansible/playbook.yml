@@ -27,61 +27,109 @@
         tailscale_version: "{{ tailscale_version | default(shared.tailscale_version) }}"
         docker_ce_version: "{{ docker_ce_version | default(shared.docker_ce_version) }}"
       tags: [always]
-  roles:
-    - role: base
-      tags: [base]
-    - role: nftables
-      tags: [nftables]
-    - role: tailscale
-      tags: [tailscale]
-    - role: docker_gvisor
-      tags: [docker]
   tasks:
-    - name: Apply pending firewall, sshd and Docker changes
-      ansible.builtin.meta: flush_handlers
-      tags: [always]
+    - name: Read, pause and converge the Handover installation
+      block:
+        - name: Look for an installed watchdog before any changes
+          ansible.builtin.stat:
+            path: /usr/local/sbin/aitown-watchdog
+          register: watchdog_before
+          tags: [always]
 
-    - name: Read the tailnet address
-      tags: [join]
-      ansible.builtin.command: tailscale ip -4
-      register: ts_ip
-      changed_when: false
-      failed_when: false
+        - name: Pause watchdog checks for the installer
+          ansible.builtin.command:
+            argv: [/usr/local/sbin/aitown-watchdog, pause, 4h, installer]
+          when: watchdog_before.stat.exists
+          changed_when: false
+          tags: [always]
 
-    - name: Join the tailnet (key passed on stdin)
-      tags: [join]
-      ansible.builtin.command:
-        argv:
-          - tailscale
-          - up
-          - "--login-server={{ headscale_url }}"
-          - --auth-key=file:/dev/stdin
-          - --accept-dns=false
-        stdin: "{{ tailscale_authkey }}"
-      no_log: true
-      changed_when: true
-      when: ts_ip.rc != 0
+        - name: Converge the base role
+          ansible.builtin.import_role:
+            name: base
+          tags: [base]
+        - name: Converge the nftables role
+          ansible.builtin.import_role:
+            name: nftables
+          tags: [nftables]
+        - name: Converge the tailscale role
+          ansible.builtin.import_role:
+            name: tailscale
+          tags: [tailscale]
+        - name: Converge the docker_gvisor role
+          ansible.builtin.import_role:
+            name: docker_gvisor
+          tags: [docker]
 
-    - name: Read the tailnet address after joining
-      ansible.builtin.command: tailscale ip -4
-      register: ts_ip
-      changed_when: false
-      tags: [join]
+        - name: Apply pending firewall, sshd and Docker changes
+          ansible.builtin.meta: flush_handlers
+          tags: [always]
 
-    - name: Remember the tailnet address
-      ansible.builtin.set_fact:
-        tailnet_ip: "{{ ts_ip.stdout_lines[0] }}"
-      tags: [join]
+        - name: Read the tailnet address
+          tags: [join]
+          ansible.builtin.command: tailscale ip -4
+          register: ts_ip
+          changed_when: false
+          failed_when: false
 
-    - name: Close public SSH once the tailnet path is proven
-      ansible.builtin.import_role:
-        name: ssh_lockdown
-      tags: [lockdown]
+        - name: Join the tailnet (key passed on stdin)
+          tags: [join]
+          ansible.builtin.command:
+            argv:
+              - tailscale
+              - up
+              - "--login-server={{ headscale_url }}"
+              - --auth-key=file:/dev/stdin
+              - --accept-dns=false
+            stdin: "{{ tailscale_authkey }}"
+          no_log: true
+          changed_when: true
+          when: ts_ip.rc != 0
 
-    - name: Platform services and backup
-      ansible.builtin.import_tasks: tasks/platform.yml
-      tags: [platform]
+        - name: Read the tailnet address after joining
+          ansible.builtin.command: tailscale ip -4
+          register: ts_ip
+          changed_when: false
+          tags: [join]
 
-    - name: Application deployer
-      ansible.builtin.import_tasks: tasks/deployer.yml
-      tags: [platform, deployer]
+        - name: Remember the tailnet address
+          ansible.builtin.set_fact:
+            tailnet_ip: "{{ ts_ip.stdout_lines[0] }}"
+          tags: [join]
+
+        - name: Close public SSH once the tailnet path is proven
+          ansible.builtin.import_role:
+            name: ssh_lockdown
+          tags: [lockdown]
+
+        - name: Platform services and backup
+          ansible.builtin.import_tasks: tasks/platform.yml
+          tags: [platform]
+
+        - name: Application deployer
+          ansible.builtin.import_tasks: tasks/deployer.yml
+          tags: [platform, deployer]
+
+        - name: Converge the Handover watchdog
+          ansible.builtin.import_role:
+            name: bright_watchdog
+          vars:
+            bright_watchdog_profile: handover
+            bright_watchdog_enabled: "{{ handover_watchdog_enabled | default(false) }}"
+            bright_watchdog_origin: "{{ handover_watchdog_origin | default('handover') }}"
+            bright_watchdog_endpoint: "{{ handover_watchdog_endpoint | default('') }}"
+            bright_watchdog_send_key: "{{ handover_watchdog_send_key | default('') }}"
+          tags: [watchdog]
+
+      always:
+        - name: Look for the watchdog after convergence
+          ansible.builtin.stat:
+            path: /usr/local/sbin/aitown-watchdog
+          register: watchdog_after
+          tags: [always]
+
+        - name: Resume watchdog checks even when convergence failed
+          ansible.builtin.command:
+            argv: [/usr/local/sbin/aitown-watchdog, resume, installer]
+          when: watchdog_after.stat.exists
+          changed_when: false
+          tags: [always]

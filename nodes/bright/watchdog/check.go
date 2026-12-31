@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -36,7 +37,25 @@ var factory = []service{
 	{"hermes-egress-proxy", "aitown-hermes-egress-proxy"}, {"hermes", "aitown-hermes"},
 }
 
-func run(timeout time.Duration, binary string, args ...string) ([]byte, error) {
+const (
+	profileBright   = "bright"
+	profileHandover = "handover"
+)
+
+func parseProfile(value string) (string, error) {
+	switch strings.TrimSpace(value) {
+	case "", profileBright:
+		return profileBright, nil
+	case profileHandover:
+		return profileHandover, nil
+	default:
+		return "", fmt.Errorf("unknown watchdog profile %q", value)
+	}
+}
+
+var run = runCmd
+
+func runCmd(timeout time.Duration, binary string, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, binary, args...)
@@ -45,6 +64,8 @@ func run(timeout time.Duration, binary string, args ...string) ([]byte, error) {
 }
 
 type containerState struct {
+	Status                                 string
+	ExitCode                               int
 	Running, Restarting, Paused, OOMKilled bool
 	StartedAt                              time.Time
 	Health                                 *struct{ Status string }
@@ -124,8 +145,12 @@ func diskFull(path string, previouslyLow bool) (bool, error) {
 }
 
 func (s *state) diskFinding(dockerRoot string) finding {
+	return s.diskFindingAt("/", dockerRoot, !s.noRepair)
+}
+
+func (s *state) diskFindingAt(rootPath, dockerRoot string, allowRepair bool) finding {
 	f := finding{Code: "disk"}
-	rootFull, rootErr := diskFull("/", s.RootDiskLow)
+	rootFull, rootErr := diskFull(rootPath, s.RootDiskLow)
 	dockerFull, dockerErr := diskFull(dockerRoot, s.DockerDiskLow)
 	if rootErr == nil {
 		s.RootDiskLow = rootFull
@@ -135,7 +160,7 @@ func (s *state) diskFinding(dockerRoot string) finding {
 	}
 	f.Bad = rootFull || dockerFull
 	f.Uncertain = !f.Bad && (rootErr != nil || dockerErr != nil)
-	if dockerFull {
+	if dockerFull && allowRepair && !s.noRepair {
 		f.Fix = func() {
 			const age = "until=168h"
 			_, _ = run(45*time.Second, "/usr/bin/docker", "builder", "prune", "--force", "--filter", age)
@@ -215,15 +240,19 @@ func tailscaleHealthy() bool {
 	return err == nil && json.Unmarshal(data, &status) == nil && status.BackendState == "Running" && status.Self != nil && status.Self.Online
 }
 
-func unitFailed() bool {
+func unitFailed(ignore ...string) bool {
 	data, err := run(4*time.Second, "/usr/bin/systemctl", "--failed", "--plain", "--no-legend", "--no-pager")
 	// Report's transient errors are represented by the Worker heartbeat and the
 	// check service cannot be failed while this process is running.
 	for line := range strings.SplitSeq(string(data), "\n") {
 		fields := strings.Fields(line)
-		if len(fields) > 0 && !strings.HasPrefix(fields[0], "aitown-watchdog-") {
-			return true
+		if len(fields) == 0 || strings.HasPrefix(fields[0], "aitown-watchdog-") {
+			continue
 		}
+		if slices.Contains(ignore, fields[0]) {
+			continue
+		}
+		return true
 	}
 	return err != nil
 }
@@ -253,6 +282,13 @@ func certValid(now time.Time, name string, paths []string) bool {
 }
 
 func (s *state) check(now time.Time, save func() error) error {
+	profile, err := parseProfile(os.Getenv("WATCHDOG_PROFILE"))
+	if err != nil {
+		return err
+	}
+	if profile == profileHandover {
+		return s.checkHandover(now, defaultHandoverEnv(), save)
+	}
 	var ack cursor
 	if readJSON(filepath.Join(reportDir, "ack.json"), &ack) == nil {
 		s.acknowledge(ack)

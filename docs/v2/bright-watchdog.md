@@ -1,31 +1,98 @@
-# Bright watchdog
+# Server watchdog (Bright and Handover)
 
-This optional Bright role runs two host timers. `check` uses Docker's local socket in a private network namespace. It stores incident and repair history on disk. `report` runs as a dedicated user with no Docker access. Its only IP traffic is TCP/443, enforced by a separate nftables table. DNS goes through the local systemd-resolved socket. The reporter sends signed data to one HTTPS endpoint with TLS verification and redirects disabled.
+This optional role (`bright_watchdog`) runs two host timers on either **Bright** (the factory server) or **Handover** (the product server). `check` uses Docker's local socket in a private network namespace and stores incident history on disk. `report` runs as a dedicated user with no Docker access. Its only IP traffic is TCP/443, enforced by a separate nftables table (`inet aitown_watchdog_report`) independent of the host firewall and SSH lockdown. DNS goes through the local systemd-resolved socket. The reporter sends signed data to one HTTPS endpoint with TLS verification and redirects disabled.
 
-The check watches the installed Compose phase, Docker, disk and inodes, available memory and OOM kills, successful backup and restore-drill timestamps, failed systemd units, certificate caches, Tailscale, clock synchronization and pending reboot. Every long-running Bright Compose service has a local Docker health check. The watchdog uses Docker's health status to detect a stalled service while its process is still running. Hermes checks the Lead gateway and, when enabled, the runner over their local control sockets. The checks require no provider calls or credentials and do not create work. The scheduled restic backup and the one-shot toolchain initializer have no container health check. A child OOM alone does not trigger a container restart while the main process is running. Dispatcher tasks, provider logins and quotas are outside the check. The board exposes task state through a session-protected API and has no unattended health feed for these signals.
+The profile (`bright` or `handover`, defaulting to `bright`) is set in `/etc/aitown-watchdog/check.env` via `WATCHDOG_PROFILE`. An unknown profile is an error.
 
-Findings without an automatic repair alert after at least three consecutive bad readings over two minutes or more. Disk pressure starts at 15% free blocks or inodes and clears above 20%. Memory pressure starts below the greater of 10% available or 256 MiB and clears at the greater of 15% available or 384 MiB. Before applying a repair, the watchdog reserves the attempt on disk. It allows two repairs per issue and renews the budget after 30 minutes of continuous observed health. An escalated issue produces no further restarts or alerts until that healthy interval is complete. It checks backup age at 36 hours, restore-drill age at 40 days and certificate expiry at 14 days.
+## What each profile checks
 
-## 1. Set up the Worker
+### Shared host checks
+- Docker daemon reachability
+- Disk and inode pressure (enters at 15% free, clears above 20%)
+- Available memory (enters below the greater of 10% or 256 MiB, clears at the greater of 15% or 384 MiB)
+- OOM kills (latched for 1 hour)
+- Failed systemd units (excluding `aitown-watchdog-*`; on Handover, also excluding `aitown-deployer.service` and `aitown-handover-backup.service` which have dedicated checks)
+- Tailscale connectivity (`BackendState == "Running"` and online)
+- NTP clock synchronization
+- Pending reboot (`/run/reboot-required`)
 
-1. Use the existing **alerts bot**, distinct from the Hermes bot. The Worker is the sole user and holder of the alerts bot token. It only calls `sendMessage` and never registers a webhook or reads bot updates. Have the owner's chat ID for this bot ready.
-2. Generate a fresh 32-byte lowercase hex send key (`openssl rand -hex 32`) and store it in your password manager. Use a separate key for each new origin. `WATCHDOG_ORIGINS` is a comma-separated list of lowercase IDs and defaults to `bright`. An ID such as `example-origin` uses secret `WATCHDOG_KEY_EXAMPLE_ORIGIN`.
-3. Enable `workers.dev` and create a placeholder Worker in the Cloudflare dashboard. Choose a private, hard-to-guess name different from the default in the public repository. Keep the resulting URL in private inventory. Set `WATCHDOG_WORKER_NAME` locally and deploy with a **Workers Editor** token scoped to that Worker. A token that creates a new Worker itself requires **Admin** at the Workers product scope. Supply the account ID and deployment token as `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` in the workstation environment. [Cloudflare Workers permissions](https://developers.cloudflare.com/workers/authorization/)
-4. In `watchdog/worker`, run `npm ci`, `npm test` and `npm run check`. For the first live deployment, run `npx --no-install wrangler deploy --name "$WATCHDOG_WORKER_NAME" --secrets-file /path/to/private-watchdog-secrets.json` using a private, mode-0600 JSON file outside the checkout. Its keys are `TELEGRAM_ALERTS_TOKEN`, `TELEGRAM_CHAT_ID`, and `WATCHDOG_KEY_BRIGHT`. Keep using `--name "$WATCHDOG_WORKER_NAME"` on future deployments. Remove the local deployment copy after the secrets are in Cloudflare. Treat the chat ID as private. [Wrangler deploy options](https://developers.cloudflare.com/workers/wrangler/commands/workers/#wrangler-deploy)
+Findings without an automatic repair alert after at least three consecutive bad readings over two minutes or more (`alertDelay = 2m`) and clear after 30 seconds of observed health (`settle = 30s`).
 
-Use a SQLite Durable Object per origin. Its atomic state and persistent alarm handle replay, deadlines and ordered delivery without the eventual consistency or periodic scans of cron plus KV. At one heartbeat per minute an origin normally uses about 1,440 Worker requests, 1,440 Durable Object requests, 2,880 row writes, and roughly 2,880 row reads per day. Even with 100 delivered notices and 100 retries in one day, budget fewer than 1,700 Durable Object requests, about 3,600 row writes, and at most roughly 155 GB-s at 128 MiB with a five-second Telegram timeout and a conservative 0.1 seconds per heartbeat. Free allowances include 100,000 Worker requests/day, 100,000 Durable Object requests/day, 13,000 GB-s/day, 100,000 SQLite rows written/day, 5 million read/day and 5 GB stored per account. Worker Free also allows 10 ms CPU and 50 subrequests per invocation. The limits are account-wide. [Workers limits](https://developers.cloudflare.com/workers/platform/limits/) · [Durable Objects pricing](https://developers.cloudflare.com/durable-objects/platform/pricing/)
+### Bright (`WATCHDOG_PROFILE=bright`)
+- Watches the installed Compose phase (`compose.yaml` and, when present, `compose.factory.yaml`), backup age (36 hours), restore-drill age (40 days), and Headscale/factory certificate caches (14-day expiry threshold).
+- Repairs known failures with up to two attempts per issue, renewing the repair budget after 30 minutes of continuous observed health.
+- Under Docker filesystem disk pressure, prunes unused build cache older than 7 days and dangling images older than 7 days labeled `io.aitown.watchdog.disposable=true`. It never prunes volumes or forces image removal.
 
-Unsigned and rejected requests still consume the account's daily Worker request allowance. Keeping the endpoint private makes casual discovery less likely. The endpoint can still be flooded if its address becomes known. [Workers limits](https://developers.cloudflare.com/workers/platform/limits/)
+### Handover (`WATCHDOG_PROFILE=handover`)
+- **Read-only observer.** Handover repairs **nothing** (structurally enforced in both finding constructors and `step()`, including disk — no prune). Every Docker command is read-only (`info`, `container ls`, `container inspect`). The Worker also rejects any Handover report with `attempts > 0`.
+- Does not check Headscale, factory certificates, toolchains, or restore drills.
+- **Platform containers** from `nodes/handover/platform/compose.yaml` (`caddy`, `node-exporter`, `vmagent`).
+- **Backup** age (36 hours) and result (`aitown_backup_last_run_success == 1`) from `aitown_backup_handover.prom`.
+- **Caddy TLS certificates** discovered from active `/etc/aitown-handover/sites/*.caddy` files against Caddy's certificate storage volume (14-day expiry threshold for ACME certificates; `1/4` of lifetime for Caddy's `local` internal CA used only in local VM labs). Certificates of removed sites are ignored.
+- **Deployer** timer (`aitown-deployer.timer` active) and last successful run age (40-minute threshold: `aitown-deployer.service` has `TimeoutStartSec=30min` and a 60-second timer, so a 10-minute buffer prevents false alerts during long legitimate deployments or brief GitHub outages).
+- **Dynamically discovered applications** from `/var/lib/aitown/deployer/apps/*/state.json` and each app's rendered `compose.json`, matched against Docker by Compose project label. One-shot services (`service_completed_successfully`) exiting `0` are treated as healthy.
+  - Waits while the deployer is working: `aitown-deployer.service` activating or lock held, `Status == "deploying"` / `Deploying != ""`, or automatic retry (`Attempt.Next` / `Drift.Next`) due within a 5-minute grace window (`deployerRetryGrace = 5m`) unless the deployer gave up.
+  - Reports distinct problems: `app-stopped`, `app-loop`, `app-unhealthy`, `app-failed` (failed, broken, refused, or overdue retry), and `app-rolled-back` (previous version running; one message, cleared by the next good release).
+  - Production alerts are clearly marked (`PRODUÇÃO · <app>`); staging is marked (`staging · <app>`).
+  - Applications removed from the deploy repository close their open problems silently without a false "solved" alarm storm.
+  - Reports stay within 32 events and 8 KiB per packet, in strict sequence order across multiple reports.
 
-## 2. Enable it on Bright
+## 1. Set up and update the Worker (always deploy Worker first)
 
-In private operator inventory, set `bright_watchdog_enabled: true` and `bright_watchdog_endpoint` to the deployed `https://…/v1/heartbeat` URL. Put `bright_watchdog_send_key` in the private inventory's encrypted variables and use the same value as `WATCHDOG_KEY_BRIGHT`. Apply the Bright playbook. To change silence detection set the Worker variable `HEARTBEAT_TIMEOUT_SECONDS` (60–86,400, default 600) and redeploy. Monitoring begins when the first regular heartbeat is accepted.
+1. Use the existing **alerts bot**, distinct from the Hermes bot. The Worker is the sole holder of the alerts bot token. It only calls `sendMessage` (plain text, no `parse_mode`) and never registers a webhook or reads bot updates. Have the owner's chat ID ready.
+2. Generate a fresh 32-byte lowercase hex send key (`openssl rand -hex 32`) **for each server** and store it in your password manager.
+   - `WATCHDOG_ORIGINS` is a comma-separated list of lowercase origin IDs. The repository default stays `bright`.
+   - `WATCHDOG_PROFILES` maps each origin to its profile (`bright` or `handover`), for example `bright:bright,handover:handover`. For backward compatibility, `bright` defaults to profile `bright` when omitted; **any other origin without an explicit profile is refused (HTTP 401)**.
+   - Each origin ID uses secret `WATCHDOG_KEY_<ORIGIN>` (uppercase, `-` replaced with `_`), so `handover` uses `WATCHDOG_KEY_HANDOVER`.
+   - A Handover key cannot report Bright services, and a Bright key cannot report Handover applications or deployer codes.
+3. In `watchdog/worker`, run `npm ci`, `npm test` and `npm run check`. Deploy with `--name "$WATCHDOG_WORKER_NAME"` and a private mode-0600 secrets JSON file outside the checkout containing `TELEGRAM_ALERTS_TOKEN`, `TELEGRAM_CHAT_ID`, `WATCHDOG_KEY_BRIGHT`, and (when enabling Handover) `WATCHDOG_KEY_HANDOVER`:
+   ```sh
+   npx --no-install wrangler deploy --name "$WATCHDOG_WORKER_NAME" \
+     --var WATCHDOG_ORIGINS:bright,handover \
+     --var WATCHDOG_PROFILES:bright:bright,handover:handover \
+     --secrets-file /path/to/private-watchdog-secrets.json
+   ```
+   Remove the local secrets file after deployment. Keep using `--name "$WATCHDOG_WORKER_NAME"` on future deployments.
+   To change silence detection, set `HEARTBEAT_TIMEOUT_SECONDS` (60–86,400, default 600).
+   Existing Bright Durable Object state and keys continue working with no changes on Bright.
 
-On Bright, run `sudo systemctl start aitown-watchdog-report@test.service`. The bot sends a message marked **TESTE**. Use `sudo systemctl start aitown-watchdog-report@report.service` to send a regular heartbeat now. A successful test unit means the Worker durably accepted the test. Telegram delivery is asynchronous. Telegram failures are retried in order, with backoff and support for `retry_after`. Telegram's `sendMessage` has no idempotency key. If Telegram accepts a message and the response is lost, a retry can duplicate that one message. [Telegram Bot API](https://core.telegram.org/bots/api#sendmessage)
+## 2. Enable on Bright
 
-## 3. Pause, inspect and disable
+In private operator inventory, set:
+- `bright_watchdog_enabled: true`
+- `bright_watchdog_endpoint: https://<worker>/v1/heartbeat`
+- `bright_watchdog_send_key` (encrypted) matching `WATCHDOG_KEY_BRIGHT`
+- optional `bright_watchdog_origin: bright`
 
-- `sudo aitown-watchdog pause 45m` pauses checks and repairs for up to four hours while heartbeats continue. `sudo aitown-watchdog resume` ends that pause. The installer takes a separate lease and clears it on success or task failure. If Ansible loses access to the node, the lease expires by itself. The owner's manual pause is independent.
-- `sudo systemctl status aitown-watchdog-check.timer aitown-watchdog-report.timer` shows the timer state. Inspect `/var/lib/aitown-watchdog/status.json` for the last check and local pending events. Only root changes check state. The report sends fixed problem codes and service names without log content.
-- Disk cleanup runs only under pressure on Docker's filesystem. It uses a seven-day age filter for unused build cache and for daemon-selected dangling images explicitly labeled `io.aitown.watchdog.disposable=true`. The current Bright images carry no such label, so routine cleanup removes build cache only. Apply the label only to throwaway images. Keep it off all release and rollback images. The watchdog never prunes volumes or uses forced image removal.
-- Set `bright_watchdog_enabled: false` and apply the Bright playbook again to remove units, the reporter account, its egress rules and its send credential. The role retains root incident history for a later reinstall. Also remove the origin from the Worker variable `WATCHDOG_ORIGINS` and delete its send key secret, or remove the Worker if this was the last origin. Disable the origin externally first to prevent an intentional shutdown being reported as an outage.
+Apply the Bright playbook (`nodes/bright/ansible/playbook.yml`).
+
+## 3. Enable on Handover
+
+After deploying the Worker with `handover` in `WATCHDOG_ORIGINS`, `WATCHDOG_PROFILES`, and `WATCHDOG_KEY_HANDOVER`:
+
+In private Handover inventory (`inventory.yml`), set:
+- `handover_watchdog_enabled: true`
+- `handover_watchdog_origin: handover`
+- `handover_watchdog_endpoint: https://<worker>/v1/heartbeat`
+
+In private encrypted Handover secrets (`secrets.enc.yml`), set:
+- `handover_watchdog_send_key` matching `WATCHDOG_KEY_HANDOVER` (distinct from Bright's key)
+
+Apply the Handover playbook (`nodes/handover/ansible/playbook.yml`). The watchdog starts off by default in `nodes/handover/ansible/inventory.example.yml`.
+
+## 4. Test
+
+On either server:
+```sh
+sudo systemctl start aitown-watchdog-report@test.service
+```
+The bot sends a message marked **TESTE** naming that server's origin. Use `sudo systemctl start aitown-watchdog-report@report.service` to send a regular heartbeat immediately. Telegram delivery is asynchronous and retried in order with backoff and `retry_after` support.
+
+## 5. Pause, inspect and remove
+
+- `sudo aitown-watchdog pause 45m` pauses checks (and repairs on Bright) for up to four hours while heartbeats continue. `sudo aitown-watchdog resume` ends the manual pause.
+- Both playbooks (`nodes/bright/ansible/playbook.yml` and `nodes/handover/ansible/playbook.yml`) acquire a separate `installer` pause lease before making changes and release it in `always:` even when a task fails. If Ansible loses access, the lease expires after 4 hours.
+- `sudo systemctl status aitown-watchdog-check.timer aitown-watchdog-report.timer` shows timer status. Inspect `/var/lib/aitown-watchdog/status.json` for the last check and pending events. No application logs, environment variables, or secrets are included in reports.
+- To remove the watchdog from a server:
+  1. First remove the origin from the Worker's `WATCHDOG_ORIGINS` and `WATCHDOG_PROFILES` and delete its `WATCHDOG_KEY_<ORIGIN>` secret (so stopping the timers does not alert as an outage).
+  2. Set `bright_watchdog_enabled: false` (Bright) or `handover_watchdog_enabled: false` (Handover) and re-run that server's playbook. This stops the timers and removes the units, reporter account, egress rules, binary, and send key while preserving root history under `/var/lib/aitown-watchdog`.

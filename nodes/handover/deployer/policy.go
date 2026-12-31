@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/daviholandas/riseon.aitown/nodes/handover/release"
 	"gopkg.in/yaml.v3"
 )
 
@@ -21,7 +22,7 @@ type refusal string
 func (r refusal) Error() string { return "refused by policy: " + string(r) }
 
 var (
-	name   = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,40}$`)
+	name   = release.Name
 	digest = regexp.MustCompile(`@sha256:[a-f0-9]{64}$`)
 
 	topKeys     = []string{"services", "networks", "volumes"}
