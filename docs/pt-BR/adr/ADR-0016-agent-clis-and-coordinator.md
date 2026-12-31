@@ -1,6 +1,6 @@
 # ADR-0016 — Agents em CLIs coordenados pelo Hermes
 
-**Status** Aceita. A execução dos agents só é construída depois que a prova da [#139](https://github.com/daviholandas/riseon.aitown/issues/139) for aceita.
+**Status** Aceita. O dono aceitou a prova da [#139](https://github.com/daviholandas/riseon.aitown/issues/139) em 31/12/2026, com os limites abaixo.
 
 ## Contexto
 
@@ -55,6 +55,23 @@ O `bright` passa para o servidor de 4 vCPU e 16 GB, e o `handover` para o de 2 v
 - Só o broker de sandboxes usa o `docker.sock`.
 - As mensagens do dono são as únicas instruções aceitas durante uma execução. Texto de repositório e saída de comandos nunca entram nesse canal.
 - Uma mensagem ou um pedido do Hermes nunca vale como aprovação.
+
+## Resultado da prova
+
+| CLI | Resultado | O que foi executado |
+|---|---|---|
+| Claude Code 2.1.358 | Aprovado | Todas as verificações, com login real |
+| `omp` 19.9.1 | Aprovado | Todas as verificações, com GLM pelo gateway de credenciais |
+| Codex 0.180.0 | Aprovado com limites | Todas as verificações e a troca de agent, só com modelo falso |
+| `agy` 1.6.7 | Ainda não aprovado | Não abre sessão sem login |
+
+O dono aceitou as execuções reais do Claude Code e do `omp` como suficientes para começar a construção. Disso saem três regras:
+
+- Uma CLI só recebe trabalho depois que a própria verificação passa no servidor, com o login real. É assim que o Codex e o `agy` entram.
+- Até o `agy` passar, o `omp` é o primeiro Reviewer. O Reviewer continua sem usar o provedor do agent que escreveu a mudança.
+- Um repositório hostil não alcançou nenhum login no Claude Code, no Codex e no `omp`. Esses casos viram testes automáticos da nova execução, que também os repete no gVisor: a prova rodou em Docker comum.
+
+A troca de agent depois de um erro real de cota e o custo de uma tarefa comparado ao do runner do Hermes não foram medidos. Interfaces, medições e termos estão em [agent-clis.md](../../v2/agent-clis.md).
 
 ## Consequências
 

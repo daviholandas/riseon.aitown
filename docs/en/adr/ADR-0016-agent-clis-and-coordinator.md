@@ -1,6 +1,6 @@
 # ADR-0016 — Agent CLIs coordinated by Hermes
 
-**Status** Accepted. The agent runtime is built only after the proof in [#139](https://github.com/daviholandas/riseon.aitown/issues/139) is accepted.
+**Status** Accepted. The proof in [#139](https://github.com/daviholandas/riseon.aitown/issues/139) was accepted by the owner on 2026-12-31, with the limits below.
 
 ## Context
 
@@ -55,6 +55,23 @@ A large task may be divided when the Lead proposes a plan and the owner accepts 
 - Only the sandbox broker uses `docker.sock`.
 - Messages from the owner are the only instructions accepted during a run. Repository text and command output never enter that channel.
 - A message or a request from Hermes never counts as an approval.
+
+## Result of the proof
+
+| CLI | Result | What was run |
+|---|---|---|
+| Claude Code 2.1.358 | Approved | Every check, with a real login |
+| `omp` 19.9.1 | Approved | Every check, with GLM through the credential gateway |
+| Codex 0.180.0 | Approved with limits | Every check and the takeover, with a fake model only |
+| `agy` 1.6.7 | Not approved yet | It opens no session without a login |
+
+The owner accepted real runs of Claude Code and `omp` as enough to start the runtime. Three rules follow:
+
+- A CLI receives work only after its own check passes with its real login on the server. This is how Codex and `agy` enter.
+- Until `agy` passes, `omp` is the first Reviewer. The Reviewer still never uses the provider of the agent that wrote the change.
+- A hostile repository did not reach a login in Claude Code, Codex or `omp`. These cases become automated tests of the runtime, which also repeats them under gVisor: the proof ran in plain Docker.
+
+A takeover after a real quota error and the cost of a task compared with the Hermes runner were not measured. Interfaces, measurements and terms are in [agent-clis.md](../../v2/agent-clis.md).
 
 ## Consequences
 
