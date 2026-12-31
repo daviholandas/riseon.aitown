@@ -1807,14 +1807,22 @@ func correctionPrompt(c card, role, note string) string {
 
 func rolePrompt(c card, role, engineerTask, note string) string {
 	contract := getRoleSchema(role).contract
+	environment := "The sandbox has no Docker; only package registries are reachable. Toolchains are preinstalled read-only. CI runs verify and verify:integration (with Docker) on the draft PR."
 	switch role {
 	case "lead":
 		if note != "" {
 			note = "\n" + note
 		}
-		return fmt.Sprintf("Write an English specification for this authorized GitHub issue. The repository is checked out read-only on the default branch in the sandbox workspace; /tmp is writable for scratch notes. Do not change repository files.\n%s%s\nTitle: %s\n\n%s", contract, note, c.issue.Title, c.issue.Body)
+		issueType, priority := "not set", "not set"
+		if c.item.Type != nil {
+			issueType = *c.item.Type
+		}
+		if c.item.Priority != nil {
+			priority = *c.item.Priority
+		}
+		return fmt.Sprintf("Write an English specification for this authorized GitHub issue. The repository is checked out read-only on the default branch in the sandbox workspace; /tmp is writable for scratch notes. Do not change repository files.\n%s\nTrusted board fields: type=%s; priority=%s.\n%s%s\nTitle: %s\n\n%s", environment, issueType, priority, contract, note, c.issue.Title, c.issue.Body)
 	case "engineer":
-		return fmt.Sprintf("Use the sandbox terminal in the checked-out repository. %s Do not push or open a pull request.\n%s\n%s\nTitle: %s\n\n%s", engineerTask, contract, note, c.issue.Title, c.issue.Body)
+		return fmt.Sprintf("Use the sandbox terminal in the checked-out repository. %s Do not push or open a pull request.\n%s\n%s\n%s\nTitle: %s\n\n%s", engineerTask, environment, contract, note, c.issue.Title, c.issue.Body)
 	default:
 		if note != "" {
 			note = "\n" + note
