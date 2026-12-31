@@ -8,7 +8,9 @@
     fail_msg: >-
       This node has no Headscale state. Set headscale_state_archive and headscale_state_sha256 (or
       headscale_allow_empty=true to start a new tailnet on purpose).
-  when: not (headscale_allow_empty | default(false) | bool)
+  when:
+    - not (headscale_allow_empty | default(false) | bool)
+    - not (bright_restore | default(false) | bool)
 
 - name: Validate the archive
   when: (headscale_state_archive | default('')) | length > 0

@@ -44,7 +44,7 @@
     mode: "0600"
   no_log: true
   register: platform_env
-  when: not (bright_factory_enabled | default(false) | bool)
+  when: not (bright_factory_enabled | default(false) | bool) or (bright_defer_lockdown | default(false) | bool)
 
 - name: Write the backup repository settings (root only)
   ansible.builtin.copy:
@@ -59,7 +59,10 @@
   changed_when: false
 
 - name: Restore the Headscale state
-  when: not headscale_db.stat.exists and (headscale_state_archive | default('')) | length > 0
+  when:
+    - not headscale_db.stat.exists
+    - not (bright_restore | default(false) | bool)
+    - (headscale_state_archive | default('')) | length > 0
   block:
     - name: Create the Headscale volume without starting anything
       ansible.builtin.command: "{{ bright_compose }} up --no-start headscale"
@@ -95,6 +98,13 @@
           ansible.builtin.file:
             path: "{{ restore_dir.path }}"
             state: absent
+
+- name: Restore all Bright state from the latest restic backup
+  ansible.builtin.include_tasks:
+    file: restore.yml
+  when:
+    - not headscale_db.stat.exists
+    - bright_restore | default(false) | bool
 
 - name: Start Headscale
   ansible.builtin.command: "{{ bright_compose }} up -d --wait headscale"
@@ -136,7 +146,9 @@
       ansible.builtin.command: docker exec aitown-headscale headscale nodes delete --force -i {{ item.id }}
       loop: >-
         {{ (nodes_json.stdout | from_json | default([], true))
-           | selectattr('given_name', 'in', headscale_retired_nodes | default(['hub'])) | list }}
+           | selectattr('given_name', 'in',
+               (headscale_retired_nodes | default(['hub']))
+               + (['bright'] if (bright_restore | default(false) | bool) else [])) | list }}
       loop_control:
         label: "{{ item.given_name }}"
       register: retired
@@ -237,3 +249,4 @@
     timeout: 240
   delegate_to: localhost
   become: false
+  when: not (bright_defer_lockdown | default(false) | bool)

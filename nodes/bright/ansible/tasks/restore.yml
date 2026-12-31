@@ -1,0 +1,183 @@
+---
+# Restore Bright state (Headscale, Caddy, Hermes home and dispatcher state) directly from the restic repository using
+# the digest-pinned backup container and the root-only backup/.env file (credentials never enter process arguments).
+# Every SQLite database and required Headscale key is verified before any volume is populated, and Headscale's
+# db.sqlite is moved into place last so an interrupted restore always leaves the node without db.sqlite and runs again.
+- name: Clear the scratch restore directory before restoring
+  ansible.builtin.shell: |
+    set -euo pipefail
+    install -d -m 0700 /var/lib/aitown/restore-drill
+    find /var/lib/aitown/restore-drill -mindepth 1 -delete
+  changed_when: true
+
+- name: Restore snapshot and populate volumes before services start
+  block:
+    - name: Restore the Bright snapshot with the digest-pinned restic container
+      ansible.builtin.command:
+        argv:
+          - docker
+          - compose
+          - --env-file
+          - "{{ bright_stack_dir }}/.env"
+          - --project-directory
+          - "{{ bright_stack_dir }}"
+          - -f
+          - "{{ bright_stack_dir }}/compose.yaml"
+          - --profile
+          - backup
+          - run
+          - --rm
+          - -T
+          - backup
+          - restore
+          - "{{ bright_restore_snapshot | default('latest') }}"
+          - --tag
+          - bright
+          - --host
+          - aitown-bright
+          - --target
+          - /restore
+      changed_when: true
+
+    - name: Locate the restored staging root
+      ansible.builtin.shell: |
+        set -euo pipefail
+        hs_dir=$(find /var/lib/aitown/restore-drill -maxdepth 5 -type d -name headscale-data -path '*/volumes/headscale-data' -print -quit)
+        if [ -z "$hs_dir" ]; then
+          echo "headscale-data volume not found in restored snapshot" >&2
+          exit 1
+        fi
+        dirname "$(dirname "$hs_dir")"
+      register: restore_staging
+      changed_when: false
+
+    - name: Verify required Headscale keys and every restored SQLite database
+      ansible.builtin.command:
+        argv:
+          - python3
+          - -I
+          - -c
+          - |
+            import os, sqlite3, sys
+            restore_root = sys.argv[1]
+            staging = sys.argv[2]
+            hs = os.path.join(staging, "volumes", "headscale-data")
+            for name in ("noise_private.key", "derp_server_private.key", "db.sqlite"):
+                p = os.path.join(hs, name)
+                if not os.path.isfile(p) or os.path.getsize(p) <= 0:
+                    raise SystemExit(f"missing or empty required Headscale file: {name}")
+            checked = 0
+            for root, _, files in os.walk(restore_root):
+                for fn in files:
+                    path = os.path.join(root, fn)
+                    if not os.path.isfile(path) or os.path.islink(path):
+                        continue
+                    with open(path, "rb") as fh:
+                        magic = fh.read(15)
+                    if magic != b"SQLite format 3":
+                        continue
+                    db = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+                    try:
+                        res = db.execute("PRAGMA integrity_check;").fetchall()
+                        if res != [("ok",)]:
+                            raise SystemExit(f"SQLite integrity check failed for {path}: {res}")
+                        if os.path.samefile(path, os.path.join(hs, "db.sqlite")):
+                            if db.execute("select count(*) from nodes").fetchone()[0] <= 0:
+                                raise SystemExit("restored Headscale database has no registered nodes")
+                    finally:
+                        db.close()
+                    checked += 1
+            if checked < 1:
+                raise SystemExit("no SQLite database found in restored snapshot")
+            print(f"checked {checked} SQLite database(s)")
+          - /var/lib/aitown/restore-drill
+          - "{{ restore_staging.stdout | trim }}"
+      changed_when: false
+
+    - name: Read the archived Headscale configuration when present
+      ansible.builtin.stat:
+        path: "{{ restore_staging.stdout | trim }}/config/config.yaml"
+      register: restored_headscale_config_stat
+
+    - name: Slurp the archived Headscale configuration
+      ansible.builtin.slurp:
+        src: "{{ restore_staging.stdout | trim }}/config/config.yaml"
+      register: restored_headscale_config_raw
+      when: restored_headscale_config_stat.stat.exists
+
+    - name: Verify the archived Headscale configuration matches template invariants
+      ansible.builtin.assert:
+        that:
+          - old_hs.server_url == 'https://headscale.' ~ domain
+          - old_hs.noise.private_key_path == '/var/lib/headscale/noise_private.key'
+          - old_hs.prefixes.v4 == '100.64.0.0/10'
+          - old_hs.prefixes.v6 == 'fd7a:115c:a1e0::/48'
+          - old_hs.dns.base_domain == 'aitown.internal'
+          - old_hs.derp.server.region_id == 999
+        fail_msg: "The restored Headscale configuration differs from the template: review headscale/config.yaml.j2."
+      vars:
+        old_hs: "{{ restored_headscale_config_raw.content | b64decode | from_yaml }}"
+      when: restored_headscale_config_stat.stat.exists
+
+    - name: No DNS record may disappear unnoticed on restore
+      ansible.builtin.assert:
+        that: lost | length == 0
+        fail_msg: >-
+          Records in the restored configuration and not in the new one: {{ lost | join(', ') }}. Add them to
+          headscale_extra_records, or to headscale_dropped_records if they are dead.
+      vars:
+        old_hs: "{{ restored_headscale_config_raw.content | b64decode | from_yaml }}"
+        lost: >-
+          {{ (old_hs.dns.extra_records | default([]) | map(attribute='name') | list)
+             | difference(headscale_records | map(attribute='name') | list)
+             | difference(headscale_dropped_records | default([]))
+             | difference(headscale_retired_records | default(['hermes.' ~ internal_domain])) }}
+      when: restored_headscale_config_stat.stat.exists
+
+    - name: Create the platform volumes without starting services
+      ansible.builtin.command: "{{ bright_compose }} up --no-start headscale caddy"
+      changed_when: true
+
+    - name: Restore optional factory volumes before phase 2 starts
+      ansible.builtin.shell: |
+        set -euo pipefail
+        staging={{ restore_staging.stdout | trim | quote }}
+        for vol in caddy-data hermes-home dispatcher-state; do
+          src="$staging/volumes/$vol"
+          [ -d "$src" ] || continue
+          full="aitown-bright_${vol}"
+          if ! docker volume inspect "$full" >/dev/null 2>&1; then
+            docker volume create \
+              --label com.docker.compose.project=aitown-bright \
+              --label "com.docker.compose.volume=${vol}" \
+              "$full" >/dev/null
+          fi
+          dst=$(docker volume inspect "$full" --format '{% raw %}{{.Mountpoint}}{% endraw %}')
+          find "$dst" -mindepth 1 -delete
+          cp -a "$src/." "$dst/"
+          echo "restored volume: $vol"
+        done
+      changed_when: true
+
+    - name: Restore the Headscale volume with db.sqlite renamed last
+      ansible.builtin.shell: |
+        set -euo pipefail
+        src={{ (restore_staging.stdout | trim ~ '/volumes/headscale-data') | quote }}
+        dst={{ headscale_state_dir | quote }}
+        mkdir -p "$dst"
+        find "$dst" -mindepth 1 -delete
+        cp -a "$src/." "$dst/"
+        rm -f "$dst/db.sqlite" "$dst/db.sqlite-wal" "$dst/db.sqlite-shm" "$dst/db.sqlite-journal"
+        cp "$src/db.sqlite" "$dst/db.sqlite.partial"
+        chown -R root:root "$dst"
+        chmod 0600 "$dst"/*.key "$dst"/db.sqlite*
+        mv "$dst/db.sqlite.partial" "$dst/db.sqlite"
+      changed_when: true
+  always:
+    - name: Remove the scratch restore directory
+      ansible.builtin.shell: |
+        set -euo pipefail
+        if [ -d /var/lib/aitown/restore-drill ]; then
+          find /var/lib/aitown/restore-drill -mindepth 1 -delete
+        fi
+      changed_when: false

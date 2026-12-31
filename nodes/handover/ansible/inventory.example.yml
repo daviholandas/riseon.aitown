@@ -8,8 +8,11 @@ all:
         handover-node:
           ansible_host: 192.0.2.10
           ansible_user: root
-          bright_tailnet_ip: ""   # factory node on the tailnet (metrics ingest)
+          bright_tailnet_ip: 100.64.0.1   # factory node on the tailnet (metrics ingest)
           headscale_url: https://headscale.example.com
+          # Optional preflight size minimums (defaults match issue #138: handover 2 vCPU / 7000 MiB).
+          # expected_cpus: 2
+          # expected_memory_mb: 7000
           deploy_repo_url: https://github.com/example-org/deploy.git
           # What the deploy repository may do on this node; it cannot change these.
           deployer_third_party: ["docker.io/library/"]   # images accepted by digest only

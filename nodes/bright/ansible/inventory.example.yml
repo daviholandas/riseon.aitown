@@ -11,8 +11,13 @@ all:
           bright_public_ip: 192.0.2.10   # the public address itself; unchanged by later runs over the tailnet
           domain: example.com            # Headscale answers on headscale.<domain>
           internal_domain: internal.example.com
-          bright_tailnet_ip: 100.64.0.1  # what the handover node sends metrics to
-          handover_tailnet_ip: 100.64.0.2
+          bright_tailnet_ip: 100.64.0.1  # fixed first-node address asserted on join
+          # Left empty on a new bright: `aitown node install handover` fills this with the address handover received
+          # and converges bright's Headscale records.
+          handover_tailnet_ip: ""
+          # Optional preflight size minimums (defaults match issue #138: bright 4 vCPU / 15000 MiB).
+          # expected_cpus: 4
+          # expected_memory_mb: 15000
           # Records to keep from the old Headscale configuration (dns.extra_records) beyond bright, handover and factory.
           # hermes is retired by the playbook (no Hermes site any more) and never needs to be listed as dropped.
           headscale_extra_records: []
