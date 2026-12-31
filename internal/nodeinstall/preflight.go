@@ -288,6 +288,17 @@ func sshBaseArgs(knownHostsPath, keyPath string, strict bool) []string {
 	return args
 }
 
+// dialTCP is a test seam for checking TCP/22 reachability.
+var dialTCP = func(ctx context.Context, addr string) bool {
+	d := net.Dialer{Timeout: 3 * time.Second}
+	conn, err := d.DialContext(ctx, "tcp", addr)
+	if err != nil {
+		return false
+	}
+	_ = conn.Close()
+	return true
+}
+
 func probeAndConfirmSSH(ctx context.Context, opts PreflightOptions, inv *Inventory) (host, user string, overTailnet bool, fp string, err error) {
 	type candidate struct {
 		host        string
@@ -297,15 +308,35 @@ func probeAndConfirmSSH(ctx context.Context, opts PreflightOptions, inv *Invento
 	var candidates []candidate
 
 	// Prefer tailnet address when available (already locked down server).
+	// For handover, prefer the live node list on bright (which may hold a newer address than inventory.yml
+	// when a previous run failed after lockdown and before writing bright's inventory).
+	addCandidate := func(host, user string, overTailnet bool) {
+		if host == "" {
+			return
+		}
+		for _, existing := range candidates {
+			if existing.host == host && existing.user == user {
+				return
+			}
+		}
+		candidates = append(candidates, candidate{host: host, user: user, overTailnet: overTailnet})
+	}
 	if opts.Server == ServerBright {
 		if btip := inv.String("bright_tailnet_ip"); btip != "" {
-			candidates = append(candidates, candidate{host: btip, user: DefaultSSHUser, overTailnet: true})
+			addCandidate(btip, DefaultSSHUser, true)
 		}
-	} else if opts.BrightDir != "" {
-		bInvPath, _ := Paths(opts.BrightDir)
-		if bInv, err := LoadInventory(ServerBright, bInvPath); err == nil {
-			if htip := bInv.String("handover_tailnet_ip"); htip != "" {
-				candidates = append(candidates, candidate{host: htip, user: DefaultSSHUser, overTailnet: true})
+	} else {
+		if btip := inv.String("bright_tailnet_ip"); btip != "" {
+			if liveIP := findNodeIPv4Once(ctx, opts.Runner, opts.KnownHostsPath, opts.SSHKeyPath, DefaultSSHUser, btip, inv.HostName); liveIP != "" {
+				addCandidate(liveIP, DefaultSSHUser, true)
+			}
+		}
+		if opts.BrightDir != "" {
+			bInvPath, _ := Paths(opts.BrightDir)
+			if bInv, err := LoadInventory(ServerBright, bInvPath); err == nil {
+				if htip := bInv.String("handover_tailnet_ip"); htip != "" {
+					addCandidate(htip, DefaultSSHUser, true)
+				}
 			}
 		}
 	}
@@ -315,12 +346,10 @@ func probeAndConfirmSSH(ctx context.Context, opts PreflightOptions, inv *Invento
 	}
 	if pubHost != "" {
 		if addr, err := netip.ParseAddr(pubHost); err == nil && tailnetRange.Contains(addr) {
-			candidates = append(candidates, candidate{host: pubHost, user: DefaultSSHUser, overTailnet: true})
+			addCandidate(pubHost, DefaultSSHUser, true)
 		} else {
-			candidates = append(candidates,
-				candidate{host: pubHost, user: "root", overTailnet: false},
-				candidate{host: pubHost, user: DefaultSSHUser, overTailnet: false},
-			)
+			addCandidate(pubHost, "root", false)
+			addCandidate(pubHost, DefaultSSHUser, false)
 		}
 	}
 
@@ -331,10 +360,7 @@ func probeAndConfirmSSH(ctx context.Context, opts PreflightOptions, inv *Invento
 	for _, c := range candidates {
 		if !seenHost[c.host] {
 			seenHost[c.host] = true
-			d := net.Dialer{Timeout: 3 * time.Second}
-			conn, dialErr := d.DialContext(ctx, "tcp", net.JoinHostPort(c.host, "22"))
-			if dialErr == nil {
-				_ = conn.Close()
+			if dialTCP(ctx, net.JoinHostPort(c.host, "22")) {
 				tcpOK[c.host] = true
 			}
 		}
@@ -347,6 +373,8 @@ func probeAndConfirmSSH(ctx context.Context, opts PreflightOptions, inv *Invento
 	}
 
 	// Confirm host key for each reachable host before authenticating.
+	expectedPubIP := inv.PublicIP()
+	pubPinnedFP, hasPubPin := readPinnedHostKey(opts.KnownHostsPath, expectedPubIP)
 	confirmedHost := map[string]string{}
 	for _, c := range reachable {
 		if _, ok := confirmedHost[c.host]; ok {
@@ -358,6 +386,16 @@ func probeAndConfirmSSH(ctx context.Context, opts PreflightOptions, inv *Invento
 		}
 		pinnedFP, hasPinned := readPinnedHostKey(opts.KnownHostsPath, c.host)
 		if hasPinned && pinnedFP == scannedFP {
+			confirmedHost[c.host] = scannedFP
+			continue
+		}
+		// If a tailnet candidate is unpinned or pinned to a different (old) key, but matches the key already
+		// confirmed for this server's public address, pin it automatically without prompting.
+		if c.overTailnet && hasPubPin && scannedFP == pubPinnedFP {
+			if err := replacePinnedHostKey(opts.KnownHostsPath, c.host, pubLine); err != nil {
+				return "", "", false, "", err
+			}
+			fmt.Fprintf(opts.Out, "    note: pinned tailnet host %s (matches confirmed host key of %s).\n", c.host, expectedPubIP)
 			confirmedHost[c.host] = scannedFP
 			continue
 		}
@@ -400,7 +438,6 @@ func probeAndConfirmSSH(ctx context.Context, opts PreflightOptions, inv *Invento
 	// Authenticate with strict host key checking against known_hosts.
 	// A tailnet candidate is accepted ONLY when the machine itself holds the configured public IP,
 	// so an old server still running at 100.64.0.1 is never touched during a reinstall.
-	expectedPubIP := inv.PublicIP()
 	for _, c := range reachable {
 		cFP, ok := confirmedHost[c.host]
 		if !ok {

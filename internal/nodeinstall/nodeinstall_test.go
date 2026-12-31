@@ -811,3 +811,179 @@ func TestHandoverPublicIPRequiredAndPreflightRejects2404(t *testing.T) {
 		t.Fatalf("expected tailnet IP filtered out of PublicIPs, got %v", st.PublicIPs)
 	}
 }
+
+func TestReadTailscalePrefsFailsClosedAndOmitsMissingNetfilterMode(t *testing.T) {
+	// 1. Command failure stops before login.
+	if _, err := readTailscalePrefs(context.Background(), func(ctx context.Context, name string, args []string, stdin io.Reader, env []string) (string, string, error) {
+		return "", "daemon down", errors.New("exit status 1")
+	}, nil); err == nil {
+		t.Fatal("expected error when tailscale debug prefs fails")
+	}
+
+	// 2. Invalid JSON stops before login.
+	if _, err := readTailscalePrefs(context.Background(), func(ctx context.Context, name string, args []string, stdin io.Reader, env []string) (string, string, error) {
+		return "{bad-json", "", nil
+	}, nil); err == nil {
+		t.Fatal("expected error when tailscale debug prefs returns invalid JSON")
+	}
+
+	// 3. Missing NetfilterMode must NOT send --netfilter-mode=off!
+	prefs, err := readTailscalePrefs(context.Background(), func(ctx context.Context, name string, args []string, stdin io.Reader, env []string) (string, string, error) {
+		return `{"CorpDNS":true}`, "", nil
+	}, nil)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	args := buildTailscaleLoginArgs("https://headscale.example.test", "/tmp/k", prefs)
+	for _, a := range args {
+		if strings.HasPrefix(a, "--netfilter-mode") {
+			t.Fatalf("missing NetfilterMode must not emit %q (got args: %v)", a, args)
+		}
+	}
+
+	// 4. Explicit NetfilterMode 0 / 1 / 2 map accurately.
+	m0, m1, m2 := 0, 1, 2
+	if !contains(buildTailscaleLoginArgs("https://h", "/tmp/k", tailscalePrefs{NetfilterMode: &m0}), "--netfilter-mode=off") {
+		t.Fatal("expected --netfilter-mode=off for explicit 0")
+	}
+	if !contains(buildTailscaleLoginArgs("https://h", "/tmp/k", tailscalePrefs{NetfilterMode: &m1}), "--netfilter-mode=nodivert") {
+		t.Fatal("expected --netfilter-mode=nodivert for explicit 1")
+	}
+	for _, a := range buildTailscaleLoginArgs("https://h", "/tmp/k", tailscalePrefs{NetfilterMode: &m2}) {
+		if strings.HasPrefix(a, "--netfilter-mode") {
+			t.Fatalf("NetfilterMode=2 should not emit flag, got %v", a)
+		}
+	}
+
+	// 5. EnsureWorkstationEnrolled stops BEFORE tailscale login when prefs fail.
+	loginCalled := false
+	err = EnsureWorkstationEnrolled(context.Background(), WorkstationEnrollOptions{
+		HeadscaleURL:   "https://headscale.example.test",
+		BrightSSHHost:  "192.0.2.10",
+		BrightSSHUser:  "ops",
+		BrightTSIP:     "100.64.0.1",
+		NonInteractive: true,
+		Out:            io.Discard,
+		Runner: func(ctx context.Context, name string, args []string, stdin io.Reader, env []string) (string, string, error) {
+			if contains(args, "nodes") {
+				return `[]`, "", nil
+			}
+			if contains(args, "status") {
+				return `{"BackendState":"NeedsLogin"}`, "", nil
+			}
+			if contains(args, "prefs") {
+				return "", "denied", errors.New("exit status 1")
+			}
+			if contains(args, "login") {
+				loginCalled = true
+			}
+			return "", "", nil
+		},
+	})
+	if err == nil {
+		t.Fatal("expected EnsureWorkstationEnrolled to fail when prefs cannot be read")
+	}
+	if loginCalled {
+		t.Fatal("tailscale login must NOT be called when prefs cannot be read")
+	}
+}
+
+func TestHandoverLiveNodeDiscoveryAndAutoPinTailnetHostKey(t *testing.T) {
+	origDial := dialTCP
+	defer func() { dialTCP = origDial }()
+	dialTCP = func(ctx context.Context, addr string) bool {
+		// Public SSH on handover is closed (locked down); only live tailnet IP 100.64.0.9 answers!
+		return addr == "100.64.0.9:22"
+	}
+
+	dir := t.TempDir()
+	bDir := filepath.Join(dir, "bright")
+	_ = os.MkdirAll(bDir, 0o700)
+	// Bright inventory has EMPTY handover_tailnet_ip (failed after lockdown before writing inventory!).
+	_ = os.WriteFile(filepath.Join(bDir, "inventory.yml"), []byte(`all:
+  children:
+    bright:
+      hosts:
+        bright-node:
+          bright_public_ip: 192.0.2.10
+          handover_tailnet_ip: ""
+`), 0o600)
+
+	// Generate real ed25519 keys for handover (matching confirmed public key) and an old server.
+	pub, _, _ := ed25519.GenerateKey(rand.Reader)
+	sshPub, _ := ssh.NewPublicKey(pub)
+	goodLine := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(sshPub)))
+	oldPub, _, _ := ed25519.GenerateKey(rand.Reader)
+	oldSSHPub, _ := ssh.NewPublicKey(oldPub)
+	oldLine := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(oldSSHPub)))
+
+	kh := filepath.Join(dir, "known_hosts")
+	// Public IP is pinned to goodLine; tailnet IP 100.64.0.9 is still pinned to oldLine!
+	_ = os.WriteFile(kh, []byte("192.0.2.20 "+goodLine+"\n100.64.0.9 "+oldLine+"\n"), 0o600)
+
+	inv := &Inventory{
+		Server:   ServerHandover,
+		HostName: "handover-node",
+		Vars: map[string]any{
+			"ansible_host":       "192.0.2.20",
+			"handover_public_ip": "192.0.2.20",
+			"bright_tailnet_ip":  "100.64.0.1",
+			"headscale_url":      "https://headscale.example.test",
+		},
+	}
+
+	var out bytes.Buffer
+	host, user, overTS, fp, err := probeAndConfirmSSH(context.Background(), PreflightOptions{
+		Server:         ServerHandover,
+		BrightDir:      bDir,
+		KnownHostsPath: kh,
+		NonInteractive: true,
+		Out:            &out,
+		Runner: func(ctx context.Context, name string, args []string, stdin io.Reader, env []string) (string, string, error) {
+			joined := strings.Join(args, " ")
+			if name == "ssh" && strings.Contains(joined, "nodes list") {
+				return `[{"id":4,"given_name":"handover-node","ip_addresses":["100.64.0.9"],"tags":["tag:handover"]}]`, "", nil
+			}
+			if name == "ssh-keyscan" {
+				return "100.64.0.9 " + goodLine + "\n", "", nil
+			}
+			if name == "ssh" && strings.Contains(joined, "100.64.0.9") && stdin != nil {
+				return "OS_ID=ubuntu\nOS_VERSION=26.04\nARCH=x86_64\nCPUS=2\nMEM_MB=4000\nPUBLIC_IPS=192.0.2.20\n", "", nil
+			}
+			return "", "", nil
+		},
+	}, inv)
+	if err != nil {
+		t.Fatalf("probeAndConfirmSSH failed: %v", err)
+	}
+	if host != "100.64.0.9" || user != "ops" || !overTS || fp != ssh.FingerprintSHA256(sshPub) {
+		t.Fatalf("unexpected result: host=%s user=%s overTS=%v fp=%s", host, user, overTS, fp)
+	}
+	newPinned, ok := readPinnedHostKey(kh, "100.64.0.9")
+	if !ok || newPinned != ssh.FingerprintSHA256(sshPub) {
+		t.Fatalf("expected 100.64.0.9 to be auto-pinned to confirmed public host key, got %s (ok=%v)", newPinned, ok)
+	}
+
+	// If scanned key on tailnet does NOT match confirmed public key, non-interactive mode must still refuse!
+	_ = os.WriteFile(kh, []byte("192.0.2.20 "+goodLine+"\n"), 0o600)
+	_, _, _, _, err = probeAndConfirmSSH(context.Background(), PreflightOptions{
+		Server:         ServerHandover,
+		BrightDir:      bDir,
+		KnownHostsPath: kh,
+		NonInteractive: true,
+		Out:            io.Discard,
+		Runner: func(ctx context.Context, name string, args []string, stdin io.Reader, env []string) (string, string, error) {
+			joined := strings.Join(args, " ")
+			if name == "ssh" && strings.Contains(joined, "nodes list") {
+				return `[{"id":4,"given_name":"handover-node","ip_addresses":["100.64.0.9"],"tags":["tag:handover"]}]`, "", nil
+			}
+			if name == "ssh-keyscan" {
+				return "100.64.0.9 " + oldLine + "\n", "", nil
+			}
+			return "", "", nil
+		},
+	}, inv)
+	if err == nil {
+		t.Fatal("expected refusal when tailnet host key does NOT match confirmed public host key")
+	}
+}

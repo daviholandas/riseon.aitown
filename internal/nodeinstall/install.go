@@ -127,11 +127,12 @@ func InstallBright(ctx context.Context, opts InstallOptions) (*InstallResult, er
 		result.ImageRevision = inv.String("bright_image_revision")
 	}
 
+	// Keep any snapshot ID already recorded in install-mode instead of overwriting it with an empty value.
+	if pre.Mode == ModeRestore && pre.Remote.RestoreSnapshot != "" && result.RestoreSnapID == "" {
+		result.RestoreSnapID = pre.Remote.RestoreSnapshot
+	}
 	// For --restore when Headscale DB does not exist yet, inspect snapshot metadata and confirm old server is off.
 	if pre.Mode == ModeRestore && !pre.Remote.HasHeadscaleDB {
-		if pre.Remote.RestoreSnapshot != "" {
-			result.RestoreSnapID = pre.Remote.RestoreSnapshot
-		}
 		snap, err := ConfirmRestore(ctx, opts, pre.Secrets)
 		if err != nil {
 			return nil, err
@@ -161,10 +162,6 @@ func InstallBright(ctx context.Context, opts InstallOptions) (*InstallResult, er
 	}
 
 	brightTS := inv.String("bright_tailnet_ip")
-	pubIP := inv.PublicIP()
-	if pubIP == "" {
-		pubIP = pre.ConnectHost
-	}
 
 	if pre.Mode == ModeUpdate {
 		fmt.Fprintf(opts.Out, "==> Converging bright over %s@%s...\n", pre.ConnectUser, pre.ConnectHost)
@@ -177,8 +174,9 @@ func InstallBright(ctx context.Context, opts InstallOptions) (*InstallResult, er
 			return nil, fmt.Errorf("record install mode on %s: %w", pre.ConnectHost, err)
 		}
 
-		// Phase 1a: converge host, Headscale, bright join, and platform services with lockdown deferred.
-		if !pre.Remote.HasHeadscaleDB {
+		// Phase 1a is idempotent: run it unless preflight already connected over the tailnet, so an interruption
+		// after db.sqlite was created (before bright joined or Caddy started) always finishes cleanly.
+		if !pre.OverTailnet {
 			extra := baseExtra(pre.ConnectHost, pre.ConnectUser)
 			extra["bright_defer_lockdown"] = true
 			if pre.Mode == ModeNew {
@@ -194,14 +192,15 @@ func InstallBright(ctx context.Context, opts InstallOptions) (*InstallResult, er
 				return nil, fmt.Errorf("bright phase 1a failed: %w", err)
 			}
 		} else {
-			fmt.Fprintf(opts.Out, "==> Resuming %s installation (Headscale state already present)...\n", pre.Mode)
+			fmt.Fprintf(opts.Out, "==> Resuming %s installation over tailnet (%s@%s)...\n", pre.Mode, pre.ConnectUser, pre.ConnectHost)
 		}
 
 		// Enroll this workstation into the new Headscale as a new profile (preserves preferences and old profile).
+		// Use pre.ConnectHost (tailnet address when public SSH is already closed after lockdown).
 		fmt.Fprintf(opts.Out, "==> Ensuring workstation is enrolled on %s...\n", inv.HeadscaleURL())
 		if err := EnsureWorkstationEnrolled(ctx, WorkstationEnrollOptions{
 			HeadscaleURL:   inv.HeadscaleURL(),
-			BrightSSHHost:  pubIP,
+			BrightSSHHost:  pre.ConnectHost,
 			BrightSSHUser:  DefaultSSHUser,
 			BrightTSIP:     brightTS,
 			KnownHostsPath: pre.KnownHostsPath,
@@ -458,18 +457,20 @@ type tailscalePrefs struct {
 	ExitNodeAllowLANAccess bool     `json:"ExitNodeAllowLANAccess"`
 	Hostname               string   `json:"Hostname"`
 	AdvertiseRoutes        []string `json:"AdvertiseRoutes"`
-	NetfilterMode          int      `json:"NetfilterMode"`
+	NetfilterMode          *int     `json:"NetfilterMode"`
 }
 
-func readTailscalePrefs(ctx context.Context, runner CmdRunner, prefix []string) tailscalePrefs {
+func readTailscalePrefs(ctx context.Context, runner CmdRunner, prefix []string) (tailscalePrefs, error) {
 	args := append(append([]string(nil), prefix...), "tailscale", "debug", "prefs")
-	stdout, _, err := runner(ctx, args[0], args[1:], nil, nil)
+	stdout, stderr, err := runner(ctx, args[0], args[1:], nil, nil)
 	if err != nil {
-		return tailscalePrefs{}
+		return tailscalePrefs{}, fmt.Errorf("read current Tailscale preferences: %w (%s)", err, strings.TrimSpace(stderr))
 	}
 	var p tailscalePrefs
-	_ = json.Unmarshal([]byte(stdout), &p)
-	return p
+	if err := json.Unmarshal([]byte(stdout), &p); err != nil {
+		return tailscalePrefs{}, fmt.Errorf("parse current Tailscale preferences: %w", err)
+	}
+	return p, nil
 }
 
 func currentTailscaleProfileID(ctx context.Context, runner CmdRunner, prefix []string) string {
@@ -529,11 +530,13 @@ func buildTailscaleLoginArgs(headscaleURL, keyFile string, prefs tailscalePrefs)
 	if len(prefs.AdvertiseRoutes) > 0 {
 		args = append(args, "--advertise-routes="+strings.Join(prefs.AdvertiseRoutes, ","))
 	}
-	switch prefs.NetfilterMode {
-	case 0:
-		args = append(args, "--netfilter-mode=off")
-	case 1:
-		args = append(args, "--netfilter-mode=nodivert")
+	if prefs.NetfilterMode != nil {
+		switch *prefs.NetfilterMode {
+		case 0:
+			args = append(args, "--netfilter-mode=off")
+		case 1:
+			args = append(args, "--netfilter-mode=nodivert")
+		}
 	}
 	return args
 }
@@ -569,7 +572,10 @@ func EnsureWorkstationEnrolled(ctx context.Context, opts WorkstationEnrollOption
 		return fmt.Errorf("tailscale needs sudo to enroll this workstation; run `sudo -v` first and rerun `aitown node install bright`, or run: sudo tailscale login --login-server=%s --auth-key=file:<key-file>", opts.HeadscaleURL)
 	}
 
-	prefs := readTailscalePrefs(ctx, opts.Runner, prefix)
+	prefs, err := readTailscalePrefs(ctx, opts.Runner, prefix)
+	if err != nil {
+		return err
+	}
 	prevProfileID := currentTailscaleProfileID(ctx, opts.Runner, prefix)
 	rollbackProfile := func() {
 		if prevProfileID == "" {
@@ -839,17 +845,25 @@ func retireHeadscaleNode(ctx context.Context, runner CmdRunner, knownHostsPath, 
 	return nil
 }
 
+func findNodeIPv4Once(ctx context.Context, runner CmdRunner, knownHostsPath, keyPath, user, host, nodeName string) string {
+	nodes, err := listHeadscaleNodes(ctx, runner, knownHostsPath, keyPath, user, host)
+	if err != nil {
+		return ""
+	}
+	for _, n := range nodes {
+		if n.displayName() == nodeName || n.Name == nodeName {
+			if ip := n.ipv4(); ip != "" {
+				return ip
+			}
+		}
+	}
+	return ""
+}
+
 func findNodeIPv4(ctx context.Context, runner CmdRunner, knownHostsPath, keyPath, user, host, nodeName string) (string, error) {
 	for attempt := 0; attempt < 15; attempt++ {
-		nodes, err := listHeadscaleNodes(ctx, runner, knownHostsPath, keyPath, user, host)
-		if err == nil {
-			for _, n := range nodes {
-				if n.displayName() == nodeName || n.Name == nodeName {
-					if ip := n.ipv4(); ip != "" {
-						return ip, nil
-					}
-				}
-			}
+		if ip := findNodeIPv4Once(ctx, runner, knownHostsPath, keyPath, user, host, nodeName); ip != "" {
+			return ip, nil
 		}
 		select {
 		case <-ctx.Done():
