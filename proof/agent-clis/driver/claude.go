@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -99,6 +100,10 @@ func (a *claudeAgent) Start(ctx context.Context, prompt string) error {
 	return a.send(prompt)
 }
 
+// send delivers a message of the owner to the CLI. The message carries the
+// uuid and the priority of the streaming input protocol: with the priority
+// "next" Claude Code reads the message in the same turn, as soon as the tool
+// calls it is running finish.
 func (a *claudeAgent) send(text string) error {
 	a.mu.Lock()
 	a.lastMsg = text
@@ -111,6 +116,9 @@ func (a *claudeAgent) send(text string) error {
 		},
 		"parent_tool_use_id": nil,
 		"session_id":         a.sessionID,
+		"uuid":               randomUUID(),
+		"priority":           "next",
+		"origin":             map[string]any{"kind": "human"},
 	}
 	b, _ := json.Marshal(msg)
 	a.mu.Lock()
@@ -255,6 +263,17 @@ func (a *claudeAgent) InterruptReceipt() string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.receipt
+}
+
+// randomUUID returns a random UUID for a message of the owner.
+func randomUUID() string {
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		panic(err)
+	}
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
 }
 
 func (a *claudeAgent) MCPStatus() []string {

@@ -7,7 +7,9 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends python3 python3-pytest git \
  && rm -rf /var/lib/apt/lists/*
 
-RUN mkdir -p /work && chown node:node /work
+COPY docker/sandbox/proof-run /usr/local/bin/proof-run
+
+RUN mkdir -p /work /tmp/proof-runs && chown node:node /work /tmp/proof-runs
 USER node
 WORKDIR /work
 ENV HOME=/home/node

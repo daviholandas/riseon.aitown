@@ -98,7 +98,7 @@ func newHarness(ctx context.Context, prefix string) (*harness, error) {
 	if err := os.Chmod(sockPath, 0o777); err != nil {
 		return nil, err
 	}
-	h.tools = &toolServer{rec: h.rec, sb: h.sb}
+	h.tools = newToolServer(h.sb, h.rec)
 	mux := http.NewServeMux()
 	mux.Handle("/mcp", h.tools)
 	h.http = &http.Server{Handler: mux}

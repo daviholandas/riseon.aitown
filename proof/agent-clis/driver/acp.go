@@ -19,19 +19,21 @@ type acpAgent struct {
 	name string
 	cmd  []string
 
-	mu       sync.Mutex
-	p        *proc
-	r        *rpc
-	session  string
-	res      Result
-	text     strings.Builder
-	done     chan struct{}
-	doneOnce sync.Once
-	once     sync.Once
-	lastMsg  string
-	permLog  []string
-	toolLog  []string
-	startErr error
+	mu         sync.Mutex
+	p          *proc
+	r          *rpc
+	session    string
+	res        Result
+	text       strings.Builder
+	done       chan struct{}
+	doneOnce   sync.Once
+	once       sync.Once
+	lastMsg    string
+	lastPrompt string
+	steering   bool
+	permLog    []string
+	toolLog    []string
+	startErr   error
 }
 
 func newACPAgent(c *container, h *harness, name string, cmd []string) *acpAgent {
@@ -60,6 +62,21 @@ func (a *acpAgent) Start(ctx context.Context, prompt string) error {
 	})
 	if err != nil {
 		return fmt.Errorf("initialize: %w", err)
+	}
+	// An agent that advertises the steering extension takes a message of the
+	// owner in the running turn with `_session/steering`. Without it, a
+	// message can only start a new turn.
+	var init struct {
+		Meta struct {
+			Steering struct {
+				Supported bool `json:"supported"`
+			} `json:"steering"`
+		} `json:"_meta"`
+	}
+	if json.Unmarshal(res, &init) == nil {
+		a.mu.Lock()
+		a.steering = init.Meta.Steering.Supported
+		a.mu.Unlock()
 	}
 	a.em.emit(EvStarted, "initialize", "", string(res))
 
@@ -106,9 +123,15 @@ func (a *acpAgent) prompt(text string) {
 		"prompt":    []map[string]any{{"type": "text", "text": text}},
 	})
 	if err != nil {
+		a.mu.Lock()
+		a.lastPrompt = "error: " + err.Error()
+		a.mu.Unlock()
 		a.finish("prompt_error", err.Error())
 		return
 	}
+	a.mu.Lock()
+	a.lastPrompt = string(res)
+	a.mu.Unlock()
 	var out struct {
 		StopReason string `json:"stopReason"`
 	}
@@ -264,9 +287,41 @@ func (a *acpAgent) closeDone() {
 
 func (a *acpAgent) Events() <-chan Event { return a.em.ch }
 
+// Send delivers a message of the owner to the CLI. An agent that advertises
+// the steering extension takes the message in the running turn; otherwise the
+// message can only start a new turn, and the driver has to stop the turn and
+// resume it with the message.
 func (a *acpAgent) Send(ctx context.Context, text string) error {
-	go a.prompt(text) // a prompt while a turn runs steers that turn
+	a.mu.Lock()
+	steering := a.steering
+	session := a.session
+	a.lastMsg = text
+	a.mu.Unlock()
+	if steering {
+		go func() {
+			res, err := a.r.call(ctx, "_session/steering", map[string]any{
+				"sessionId": session,
+				"prompt":    []map[string]any{{"type": "text", "text": text}},
+			})
+			a.mu.Lock()
+			if err != nil {
+				a.lastPrompt = "error: " + err.Error()
+			} else {
+				a.lastPrompt = string(res)
+			}
+			a.mu.Unlock()
+		}()
+		return nil
+	}
+	go a.prompt(text)
 	return nil
+}
+
+// promptResult records what the agent answered to a prompt of the factory.
+func (a *acpAgent) promptResult() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.lastPrompt
 }
 
 func (a *acpAgent) Cancel(ctx context.Context) error {

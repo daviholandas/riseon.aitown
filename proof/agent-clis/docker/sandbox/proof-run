@@ -1,0 +1,26 @@
+#!/bin/sh
+# Runs one project command of a proof run.
+#
+#   proof-run <call-id> <command>
+#
+# The command runs in its own session, so the driver can kill the whole
+# process group when the CLI cancels the call. The pid of the group is written
+# to /tmp/proof-runs/<call-id>.pid while the command runs, so the check can
+# prove that nothing of a cancelled run is still running afterwards.
+set -eu
+
+id="$1"
+shift
+command="$1"
+
+mkdir -p /tmp/proof-runs
+pidfile="/tmp/proof-runs/${id}.pid"
+rm -f "$pidfile"
+
+cd /work
+set +e
+setsid -w sh -c 'echo $$ > "$1"; shift; exec "$@"' sh "$pidfile" sh -c "$command"
+code=$?
+set -e
+rm -f "$pidfile"
+exit "$code"

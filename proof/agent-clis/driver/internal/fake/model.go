@@ -40,10 +40,22 @@ type Model struct {
 	allTools map[string]bool
 	requests int
 	turns    int
+	reqs     []Req
 	steps    []int // how many times each step was answered
 	notes    []string
 	lastN    int
 	sameN    int
+}
+
+// Req is one request that reached the fake provider, with its body. The
+// driver reads the bodies to prove that a message arrived in a later request.
+type Req struct {
+	Index  int       `json:"index"`
+	Method string    `json:"method"`
+	Path   string    `json:"path"`
+	Body   string    `json:"body"`
+	Model  bool      `json:"model"` // a request of the model API
+	At     time.Time `json:"at"`
 }
 
 // State is what the driver reads back from the sidecar.
@@ -51,6 +63,7 @@ type State struct {
 	Tools    []string `json:"tools"`
 	AllTools []string `json:"all_tools"`
 	Net      []string `json:"net"`
+	Reqs     []Req    `json:"reqs"`
 	Notes    []string `json:"notes"`
 	Requests int      `json:"requests"`
 	Turns    int      `json:"turns"`
@@ -73,6 +86,7 @@ func (f *Model) SetScenario(sc Scenario) {
 	f.turns = 0
 	f.steps = make([]int, len(sc.Steps))
 	f.notes = nil
+	f.reqs = nil
 	f.lastN = -1
 	f.sameN = 0
 }
@@ -89,6 +103,7 @@ func (f *Model) State() State {
 		Tools:    append([]string(nil), f.tools...),
 		AllTools: all,
 		Net:      append([]string(nil), f.net...),
+		Reqs:     append([]Req(nil), f.reqs...),
 		Notes:    append([]string(nil), f.notes...),
 		Requests: f.requests,
 		Turns:    f.turns,
@@ -106,8 +121,19 @@ func (f *Model) Record(entry string) {
 func (f *Model) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(io.LimitReader(r.Body, 8<<20))
 	f.Record(fmt.Sprintf("%s %s %s", r.Method, r.URL.Path, string(body)))
+	isModel := strings.HasPrefix(r.URL.Path, "/v1/messages") ||
+		strings.HasPrefix(r.URL.Path, "/v1/responses") ||
+		strings.HasPrefix(r.URL.Path, "/v1/chat/completions")
 	f.mu.Lock()
 	f.requests++
+	f.reqs = append(f.reqs, Req{
+		Index:  len(f.reqs) + 1,
+		Method: r.Method,
+		Path:   r.URL.Path,
+		Body:   string(body),
+		Model:  isModel,
+		At:     time.Now(),
+	})
 	f.mu.Unlock()
 
 	switch {

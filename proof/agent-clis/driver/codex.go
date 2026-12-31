@@ -156,7 +156,7 @@ func (a *codexAgent) runTool(req rpcRequest) {
 	}
 	_ = json.Unmarshal(req.Params, &params)
 	a.em.emit(EvToolCall, string(params.Arguments), params.Tool, string(req.Params))
-	text, isErr := a.h.tools.call(context.Background(), params.Tool, params.Arguments)
+	text, isErr := a.h.tools.call(context.Background(), req.ID, params.Tool, params.Arguments)
 	a.em.emit(EvToolResult, text, params.Tool, "")
 	_ = a.r.respond(req.ID, map[string]any{
 		"contentItems": []map[string]any{{"type": "inputText", "text": text}},
