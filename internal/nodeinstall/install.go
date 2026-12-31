@@ -996,7 +996,7 @@ func runPlaybookWithSecrets(ctx context.Context, runner CmdRunner, playbookDir, 
 		return err
 	}
 	fifo := filepath.Join(tmpDir, "vars.yml")
-	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+	if err := mkfifo(fifo); err != nil {
 		return fmt.Errorf("create vars fifo: %w", err)
 	}
 
