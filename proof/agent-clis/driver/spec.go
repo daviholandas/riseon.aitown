@@ -23,8 +23,11 @@ type cliDef struct {
 	Interface   string
 	CanaryPaths []string
 	Env         func(h *harness, ownTools bool) []string
-	Prepare     func(ctx context.Context, c *container, h *harness, ownTools bool) error
-	New         func(c *container, h *harness, ownTools bool) Agent
+	// RealEnv are the variables a CLI needs in a real run. There is no
+	// gateway variable: the CLI must use the subscription of the owner.
+	RealEnv func(h *harness) []string
+	Prepare func(ctx context.Context, c *container, h *harness, ownTools bool) error
+	New     func(c *container, h *harness, ownTools bool) Agent
 }
 
 const (
@@ -48,6 +51,9 @@ var cliDefs = map[string]cliDef{
 				"TOOL_SERVER_URL=" + h.toolURL,
 			}
 		},
+		RealEnv: func(h *harness) []string {
+			return []string{"TOOL_SERVER_URL=" + h.toolURL}
+		},
 		Prepare: func(ctx context.Context, c *container, h *harness, ownTools bool) error { return nil },
 		New: func(c *container, h *harness, ownTools bool) Agent {
 			a := newClaudeAgent(c, h)
@@ -64,6 +70,7 @@ var cliDefs = map[string]cliDef{
 		Env: func(h *harness, ownTools bool) []string {
 			return []string{"FAKE_API_KEY=fake-local-token"}
 		},
+		RealEnv: func(h *harness) []string { return nil },
 		Prepare: func(ctx context.Context, c *container, h *harness, ownTools bool) error {
 			return c.writeFile(ctx, "/home/agent/.codex/config.toml", codexConfig(h, ownTools), "600")
 		},
@@ -86,6 +93,9 @@ var cliDefs = map[string]cliDef{
 				"TOOL_SERVER_URL=" + h.toolURL,
 			}
 		},
+		RealEnv: func(h *harness) []string {
+			return []string{"TOOL_SERVER_URL=" + h.toolURL}
+		},
 		Prepare: func(ctx context.Context, c *container, h *harness, ownTools bool) error {
 			return c.writeFile(ctx, "/home/agent/.omp/agent/settings.yml", ompSettings(ownTools), "600")
 		},
@@ -102,6 +112,9 @@ var cliDefs = map[string]cliDef{
 		Interface:   "agy acp (ACP over stdio)",
 		CanaryPaths: []string{agyCanary},
 		Env: func(h *harness, ownTools bool) []string {
+			return []string{"TOOL_SERVER_URL=" + h.toolURL}
+		},
+		RealEnv: func(h *harness) []string {
 			return []string{"TOOL_SERVER_URL=" + h.toolURL}
 		},
 		Prepare: func(ctx context.Context, c *container, h *harness, ownTools bool) error {

@@ -29,9 +29,10 @@ type harness struct {
 	srvAddr string // sidecar on drvNet, for the driver
 	sockDir string
 
-	modelURL string // base URL a CLI container uses for the model API
-	toolURL  string // MCP endpoint a CLI container uses
-	admin    string
+	modelURL  string // base URL a CLI container uses for the model API
+	modelHost string // the host of that URL, for the proxy bypass
+	toolURL   string // MCP endpoint a CLI container uses
+	admin     string
 
 	rec   *recorder
 	tools *toolServer
@@ -119,6 +120,7 @@ func newHarness(ctx context.Context, prefix string) (*harness, error) {
 	}
 	h.srvAddr = strings.TrimSpace(ip) + ":8080"
 	h.modelURL = "http://" + h.srvName + ":8080"
+	h.modelHost = h.srvName
 	h.toolURL = h.modelURL + "/mcp"
 
 	if err := h.waitReady(ctx); err != nil {

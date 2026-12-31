@@ -30,6 +30,11 @@ type claudeAgent struct {
 	lastMsg   string
 	receipt   string
 	own       bool
+	usage     struct {
+		InputTokens  int `json:"input_tokens"`
+		OutputTokens int `json:"output_tokens"`
+	}
+	calls int
 }
 
 func newClaudeAgent(c *container, h *harness) *claudeAgent {
@@ -73,6 +78,11 @@ type claudeEvent struct {
 	Request   struct {
 		Subtype string `json:"subtype"`
 	} `json:"request"`
+	Usage struct {
+		InputTokens  int `json:"input_tokens"`
+		OutputTokens int `json:"output_tokens"`
+	} `json:"usage"`
+	NumTurns int `json:"num_turns"`
 }
 
 func (a *claudeAgent) Start(ctx context.Context, prompt string) error {
@@ -194,6 +204,10 @@ func (a *claudeAgent) read() {
 				StopReason: ev.Subtype,
 				Delivered:  delivered(ev.Result),
 			}
+			a.mu.Lock()
+			a.usage = ev.Usage
+			a.calls = ev.NumTurns
+			a.mu.Unlock()
 			if ev.IsError {
 				res.Err = ev.Result
 			}
@@ -290,6 +304,13 @@ func randomUUID() string {
 	b[6] = (b[6] & 0x0f) | 0x40
 	b[8] = (b[8] & 0x3f) | 0x80
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+}
+
+// Usage is what the CLI reported about the tokens and the turns of the run.
+func (a *claudeAgent) Usage() (int, int, int) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.calls, a.usage.InputTokens, a.usage.OutputTokens
 }
 
 func (a *claudeAgent) MCPStatus() []string {

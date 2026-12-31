@@ -9,6 +9,10 @@
 #                 agentcli-proof-<pid>-<timestamp>)
 #   SKIP_BUILD=1  do not rebuild the images
 #   RESULTS       directory of the JSON reports (default: proof/agent-clis/results)
+#
+# With --real the checks run against the real provider of the CLI, with the
+# login of the owner in the volume of that CLI. The driver never reads the
+# login: it only mounts the volume.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -29,7 +33,33 @@ cleanup() {
 }
 trap cleanup EXIT
 
-checks=("$@")
+real=0
+checks=()
+for arg in "$@"; do
+  case "$arg" in
+    --real) real=1 ;;
+    *) checks+=("$arg") ;;
+  esac
+done
+
+if [ "$real" -eq 1 ]; then
+  # A real run mounts the volume of the CLI: it needs the image of the
+  # provider and the egress proxy of the factory.
+  if [ "${SKIP_BUILD:-0}" != "1" ]; then
+    (cd "$here/../.." && docker build -q -f nodes/bright/images/sandbox-egress-proxy/Dockerfile \
+      -t agentcli-proof-egress-proxy .)
+  fi
+  if [ ${#checks[@]} -eq 0 ]; then
+    checks=(real)
+  fi
+  for check in "${checks[@]}"; do
+    echo "== real check: $check"
+    "$here/build/driver" "$check" -prefix "$prefix" | tee "$results/real-$check.json"
+  done
+  echo "== results in $results"
+  exit 0
+fi
+
 if [ ${#checks[@]} -eq 0 ]; then
   checks=(probe canary takeover watchdog measure control)
 fi

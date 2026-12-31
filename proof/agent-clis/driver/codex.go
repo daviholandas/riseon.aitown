@@ -29,6 +29,8 @@ type codexAgent struct {
 	doneOnce sync.Once
 	lastMsg  string
 	own      bool
+	usageIn  int
+	calls    int
 }
 
 func newCodexAgent(c *container, h *harness) *codexAgent {
@@ -226,6 +228,11 @@ func (a *codexAgent) handle(raw string) {
 				} `json:"error"`
 			} `json:"turn"`
 			Message string `json:"message"`
+			Tokens  struct {
+				TotalTokens  int `json:"totalTokens"`
+				InputTokens  int `json:"inputTokens"`
+				OutputTokens int `json:"outputTokens"`
+			} `json:"tokens"`
 		} `json:"params"`
 	}
 	if err := json.Unmarshal([]byte(raw), &msg); err != nil {
@@ -280,6 +287,11 @@ func (a *codexAgent) handle(raw string) {
 		a.finish(status, errText)
 	case "error":
 		a.em.emit(EvError, msg.Params.Message, "", raw)
+	case "thread/tokenUsage/updated":
+		a.mu.Lock()
+		a.usageIn = msg.Params.Tokens.TotalTokens
+		a.mu.Unlock()
+		a.em.emit(EvStatus, "tokenUsage", "", raw)
 	case "thread/started", "thread/status/changed":
 		a.em.emit(EvStatus, msg.Method, "", raw)
 	default:
@@ -341,6 +353,13 @@ func (a *codexAgent) Result() Result {
 }
 
 func (a *codexAgent) Done() <-chan struct{} { return a.done }
+
+// Usage is what the CLI reported about the tokens and the turns of the run.
+func (a *codexAgent) Usage() (int, int, int) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.calls, a.usageIn, 0
+}
 
 // LastMessage is what the factory sent while the turn was running.
 func (a *codexAgent) LastMessage() string {

@@ -1,0 +1,17 @@
+# Egress allowlist of the container of Codex in the proof.
+#
+# Only the hosts of the provider of the CLI may leave the machine, and only
+# through the egress proxy of the factory.
+allowed_ports:
+  connect: [443]
+  http: [80]
+max_concurrent_tunnels: 32
+dial_timeout_seconds: 10
+idle_timeout_seconds: 60
+allowed_tailnet_hosts: []
+allowed_domains:
+  # The API of OpenAI and the endpoints of the plan of ChatGPT, where Codex
+  # with a ChatGPT account sends its requests and does its sign-in.
+  - api.openai.com
+  - chatgpt.com
+  - auth.openai.com

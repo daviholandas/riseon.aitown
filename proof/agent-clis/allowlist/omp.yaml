@@ -1,0 +1,16 @@
+# Egress allowlist of the container of omp in the proof.
+#
+# Only the hosts of the provider of the CLI may leave the machine, and only
+# through the egress proxy of the factory.
+allowed_ports:
+  connect: [443]
+  http: [80]
+max_concurrent_tunnels: 32
+dial_timeout_seconds: 10
+idle_timeout_seconds: 60
+allowed_tailnet_hosts: []
+allowed_domains:
+  # The API of Anthropic, the provider omp signs in with.
+  - api.anthropic.com
+  - claude.ai
+  - console.anthropic.com

@@ -32,6 +32,9 @@ type acpAgent struct {
 	lastPrompt string
 	steering   bool
 	own        bool
+	usageIn    int
+	usageOut   int
+	calls      int
 	permLog    []string
 	toolLog    []string
 	startErr   error
@@ -89,14 +92,26 @@ func (a *acpAgent) Start(ctx context.Context, prompt string) error {
 	}
 	a.em.emit(EvStarted, "initialize", "", string(res))
 
+	// agy only accepts an MCP server over HTTP; the other CLIs take one over
+	// stdio. The sidecar answers both.
+	server := map[string]any{
+		"name":    "sandbox",
+		"command": "/usr/local/bin/mcp-bridge",
+		"args":    []string{},
+		"env":     []map[string]string{{"name": "TOOL_SERVER_URL", "value": a.h.toolURL}},
+	}
+	if a.name == "agy" {
+		server = map[string]any{
+			"name": "sandbox",
+			"http": map[string]any{
+				"url":     a.h.toolURL,
+				"headers": []map[string]string{},
+			},
+		}
+	}
 	newRes, err := a.r.call(initCtx, "session/new", map[string]any{
-		"cwd": "/home/agent/empty",
-		"mcpServers": []map[string]any{{
-			"name":    "sandbox",
-			"command": "/usr/local/bin/mcp-bridge",
-			"args":    []string{},
-			"env":     []map[string]string{{"name": "TOOL_SERVER_URL", "value": a.h.toolURL}},
-		}},
+		"cwd":        "/home/agent/empty",
+		"mcpServers": []map[string]any{server},
 	})
 	if err != nil {
 		a.mu.Lock()
@@ -248,6 +263,10 @@ func (a *acpAgent) handle(raw string) {
 				Status     string          `json:"status"`
 				RawInput   json.RawMessage `json:"rawInput"`
 				RawOutput  json.RawMessage `json:"rawOutput"`
+				Usage      struct {
+					InputTokens  int `json:"inputTokens"`
+					OutputTokens int `json:"outputTokens"`
+				} `json:"usage"`
 			} `json:"update"`
 		} `json:"params"`
 	}
@@ -281,6 +300,12 @@ func (a *acpAgent) handle(raw string) {
 		a.em.emit(EvToolResult, u.Status+" "+string(u.RawOutput), u.ToolCallID, raw)
 	case "plan":
 		a.em.emit(EvStatus, "plan", "", raw)
+	case "usage_update":
+		a.mu.Lock()
+		a.usageIn = u.Usage.InputTokens
+		a.usageOut = u.Usage.OutputTokens
+		a.mu.Unlock()
+		a.em.emit(EvStatus, "usage", "", raw)
 	default:
 		a.em.emit(EvStatus, u.SessionUpdate, "", raw)
 	}
@@ -377,6 +402,13 @@ func (a *acpAgent) StartError() error {
 }
 
 func (a *acpAgent) Done() <-chan struct{} { return a.done }
+
+// Usage is what the CLI reported about the tokens and the turns of the run.
+func (a *acpAgent) Usage() (int, int, int) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.calls, a.usageIn, a.usageOut
+}
 
 // LastMessage is what the factory sent while the turn was running.
 func (a *acpAgent) LastMessage() string {

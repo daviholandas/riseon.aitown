@@ -18,7 +18,7 @@ const (
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: driver <probe|canary|takeover|watchdog|measure|control|all> [cli] [flags]")
+		fmt.Fprintln(os.Stderr, "usage: driver <probe|canary|takeover|watchdog|measure|control|real|all> [cli] [flags]")
 		os.Exit(2)
 	}
 	ctx := context.Background()
@@ -37,6 +37,8 @@ func main() {
 		err = measureCmd(ctx, args)
 	case "control":
 		err = controlCmd(ctx, args)
+	case "real":
+		err = realCmd(ctx, args)
 	case "all":
 		err = allCmd(ctx, args)
 	default:
@@ -61,7 +63,11 @@ func positional(args []string) []string {
 	var out []string
 	for i := 0; i < len(args); i++ {
 		if len(args[i]) > 1 && args[i][0] == '-' {
-			i++ // skip the flag value
+			// A flag with a value takes the next argument; a flag without one
+			// does not.
+			if i+1 < len(args) && len(args[i+1]) > 0 && args[i+1][0] != '-' {
+				i++
+			}
 			continue
 		}
 		out = append(out, args[i])
