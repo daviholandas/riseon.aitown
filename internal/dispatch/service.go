@@ -769,6 +769,9 @@ func (s *Service) authorizedReady(ctx context.Context, c card, r *record) (strin
 	if t := c.sensitiveEntry.Created; t.After(updated) {
 		updated = t
 	}
+	if r.ReopenApprovalAfter.After(updated) {
+		updated = r.ReopenApprovalAfter
+	}
 	want := approvalDigest(digest, c)
 	// The owner's own label on GitHub is an approval, ordered by GitHub's own
 	// timestamps on both sides.
@@ -1725,7 +1728,7 @@ func (s *Service) entry(c card) (board.Item, board.Detail) {
 				Error:          r.Closing.Error,
 			}
 		}
-		if r.Closed != nil {
+		if r.Closed != nil && c.issue.State == "closed" {
 			i.Closed = &board.ItemClosure{
 				Outcome:        r.Closed.Outcome,
 				WithoutStaging: r.Closed.WithoutStaging,
@@ -1764,7 +1767,7 @@ func (s *Service) entry(c card) (board.Item, board.Detail) {
 	}
 	i.NeedsOwner = i.OwnerAction != nil || c.suggestBy != "" || len(c.undetermined) > 0
 	// Classify strictly from recorded dispatcher/runner facts (never agent prose or repo text).
-	var recordedReason, fk, provider, suspected string
+	var recordedReason, fk, provider string
 	hasProblems := false
 	switch {
 	case len(c.undetermined) > 0:
@@ -1782,14 +1785,14 @@ func (s *Service) entry(c card) (board.Item, board.Detail) {
 		fk = i.Run.FailureKind
 		provider = i.Run.Provider
 		hasProblems = len(i.Run.Problems) > 0
-		suspected = sanitizeSuspectedType(i.Run.SuspectedType)
 	}
 	if recordedReason != "" || fk != "" || hasProblems {
-		p := classifyProblem(recordedReason, fk, provider, hasProblems)
-		if suspected != "" {
-			p.SuspectedType = suspected
+		st := problemState{
+			autoContinuePending: r != nil && i.Blocked && c.issue.State == "open" &&
+				!s.isProjectPausedLocked(c.repo) && r.isAutoContinueCandidate() && s.dispatcherSetBlocked(c),
+			formatCorrectionPending: r != nil && r.FormatCorrection != nil && r.Active == nil,
 		}
-		i.Problem = p
+		i.Problem = classifyProblemWithState(recordedReason, fk, provider, hasProblems, st)
 	}
 	i.WorkStatus = s.computeWorkStatus(c, r, i)
 	slices.SortStableFunc(events, func(a, b board.Event) int { return a.At.Compare(b.At) })

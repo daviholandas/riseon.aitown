@@ -34,15 +34,14 @@ type Item struct {
 }
 
 type ProblemInfo struct {
-	Type          string `json:"type"` // "infrastructure" | "provider" | "task" | "decision" | "unknown"
-	TypeLabel     string `json:"type_label"`
-	ReasonID      string `json:"reason_id"`
-	Reason        string `json:"reason"`
-	CauseKey      string `json:"cause_key,omitempty"`
-	Actor         string `json:"actor"`
-	OwnerAction   string `json:"owner_action"`
-	NeedsOwner    bool   `json:"needs_owner"`
-	SuspectedType string `json:"suspected_type,omitempty"`
+	Type        string `json:"type"` // "infrastructure" | "provider" | "task" | "decision" | "unknown"
+	TypeLabel   string `json:"type_label"`
+	ReasonID    string `json:"reason_id"`
+	Reason      string `json:"reason"`
+	CauseKey    string `json:"cause_key,omitempty"`
+	Actor       string `json:"actor"`
+	OwnerAction string `json:"owner_action"`
+	NeedsOwner  bool   `json:"needs_owner"`
 }
 
 type ItemClosure struct {
@@ -122,7 +121,6 @@ type Run struct {
 	ProblemReasonID   string       `json:"problem_reason_id,omitempty"`
 	ProblemActor      string       `json:"problem_actor,omitempty"`
 	ProblemOwnerAct   string       `json:"problem_owner_action,omitempty"`
-	SuspectedType     string       `json:"suspected_type,omitempty"`
 }
 
 type Event struct {

@@ -37,8 +37,8 @@ const (
 
 	// Bounded automatic continuation for infrastructure causes the factory can
 	// verify directly today (currently only runner health after interruption).
-	// Unverifiable causes (memory, exit 4/config, broker/disk, checkout lost)
-	// are left to the housekeeper repair flow in #121.
+	// Unverifiable causes (memory, exit 4/config, checkout lost) are left to
+	// the Housekeeper repair flow in #121.
 	infraAutoContinueMax      = 2
 	infraAutoContinueCooldown = 30 * time.Second
 	infraHealthCheckTimeout   = 3 * time.Second
@@ -57,18 +57,28 @@ type reasonEntry struct {
 	countsAttempt bool
 }
 
+// problemState captures live recovery state so actor and ownerAction always
+// reflect who actually acts TODAY. When #121 (Housekeeper repair) and #142
+// (provider switch after chain exhaustion) land, only reasonCatalog needs
+// updating.
+type problemState struct {
+	autoContinuePending     bool
+	formatCorrectionPending bool
+}
+
 // reasonCatalog is the single source of truth mapping every dispatcher/runner
-// stop reason to its problem type, who acts first, owner action text, and
-// whether the stop consumes a task attempt.
+// stop reason to its problem type, who acts TODAY, the concrete dashboard
+// action available today, and whether the stop consumes a task attempt.
 var reasonCatalog = []reasonEntry{
 	// Structured runner failure kinds (checked first from recorded runner metadata).
+	// Today no automatic provider switcher acts after the fallback chain is exhausted (#142).
 	{
 		id:            "quota",
 		typ:           ProblemProvider,
 		failureKind:   "quota",
-		actor:         "Factory (troca de provedor)",
-		ownerAction:   "Nenhuma ação necessária agora. A Factory tenta outro provedor disponível ou aguarda a renovação da cota.",
-		needsOwner:    false,
+		actor:         "Dono",
+		ownerAction:   "Escolha outro provedor na tela Agentes e clique em Tentar novamente, ou aguarde a renovação da cota.",
+		needsOwner:    true,
 		causeKey:      "provider:quota",
 		countsAttempt: true,
 	},
@@ -76,8 +86,8 @@ var reasonCatalog = []reasonEntry{
 		id:            "login",
 		typ:           ProblemProvider,
 		failureKind:   "login",
-		actor:         "Dono (renovar login)",
-		ownerAction:   "Renove o login desse provedor no Hermes.",
+		actor:         "Dono",
+		ownerAction:   "Renove o login desse provedor no Hermes e clique em Tentar novamente.",
 		needsOwner:    true,
 		causeKey:      "provider:login",
 		countsAttempt: true,
@@ -86,9 +96,9 @@ var reasonCatalog = []reasonEntry{
 		id:            "unavailable",
 		typ:           ProblemProvider,
 		failureKind:   "unavailable",
-		actor:         "Factory (troca de provedor)",
-		ownerAction:   "Nenhuma ação necessária agora. A Factory aguarda o provedor voltar ou usa outro provedor.",
-		needsOwner:    false,
+		actor:         "Dono",
+		ownerAction:   "Aguarde o provedor voltar ou escolha outro provedor na tela Agentes e clique em Tentar novamente.",
+		needsOwner:    true,
 		causeKey:      "provider:unavailable",
 		countsAttempt: true,
 	},
@@ -96,21 +106,23 @@ var reasonCatalog = []reasonEntry{
 		id:            "unknown_model",
 		typ:           ProblemProvider,
 		failureKind:   "unknown_model",
-		actor:         "Factory (troca de provedor)",
-		ownerAction:   "Nenhuma ação necessária agora. Confira o modelo configurado na tela Agentes se persistir.",
-		needsOwner:    false,
+		actor:         "Dono",
+		ownerAction:   "Confira o modelo configurado na tela Agentes e clique em Tentar novamente.",
+		needsOwner:    true,
 		causeKey:      "provider:unknown_model",
 		countsAttempt: true,
 	},
 
-	// Infrastructure stops (Housekeeper acts first; never consume task attempts).
+	// Proven infrastructure stops (never consume task attempts).
+	// Today only "interrupted" with continuations left continues automatically;
+	// the others require manual action until #121 lands.
 	{
 		id:            "sandbox_memory",
 		typ:           ProblemInfrastructure,
 		exact:         reasonMemory,
-		actor:         "Housekeeper",
-		ownerAction:   "Nenhuma ação necessária agora. O Housekeeper acompanha falhas de memória da infraestrutura.",
-		needsOwner:    false,
+		actor:         "Operador / Dono",
+		ownerAction:   "Reduza o paralelismo de testes ou builds na tarefa e clique em Tentar novamente.",
+		needsOwner:    true,
 		causeKey:      "infra:memory",
 		countsAttempt: false,
 	},
@@ -118,9 +130,9 @@ var reasonCatalog = []reasonEntry{
 		id:            "factory",
 		typ:           ProblemInfrastructure,
 		exact:         reasonFactory,
-		actor:         "Housekeeper",
-		ownerAction:   "Nenhuma ação necessária agora. O Housekeeper verifica runner, broker e Hermes.",
-		needsOwner:    false,
+		actor:         "Operador / Dono",
+		ownerAction:   "Verifique runner, broker e Hermes no servidor e clique em Tentar novamente.",
+		needsOwner:    true,
 		causeKey:      "infra:factory",
 		countsAttempt: false,
 	},
@@ -128,52 +140,51 @@ var reasonCatalog = []reasonEntry{
 		id:            "interrupted",
 		typ:           ProblemInfrastructure,
 		exact:         reasonInterrupted,
-		actor:         "Housekeeper",
-		ownerAction:   "Nenhuma ação necessária agora. A Factory continua automaticamente quando o runner responder saudável (até 2 vezes).",
-		needsOwner:    false,
+		actor:         "Operador / Dono",
+		ownerAction:   "As 2 continuações automáticas já foram usadas. Verifique se o runner está saudável e clique em Tentar novamente.",
+		needsOwner:    true,
 		causeKey:      "infra:interrupted",
-		countsAttempt: false,
-	},
-	{
-		id:            "hermes_generic",
-		typ:           ProblemInfrastructure,
-		exact:         reasonRun,
-		prefix:        reasonRun,
-		actor:         "Housekeeper",
-		ownerAction:   "Nenhuma ação necessária agora. O Housekeeper verifica o Hermes e os logs locais.",
-		needsOwner:    false,
-		causeKey:      "infra:hermes",
-		countsAttempt: false,
-	},
-	{
-		id:            "hermes_incomplete",
-		typ:           ProblemInfrastructure,
-		prefix:        "O Hermes não concluiu a execução",
-		actor:         "Housekeeper",
-		ownerAction:   "Nenhuma ação necessária agora. O Housekeeper verifica o Hermes e os logs locais.",
-		needsOwner:    false,
-		causeKey:      "infra:hermes",
-		countsAttempt: false,
-	},
-	{
-		id:            "unconfirmed_result",
-		typ:           ProblemInfrastructure,
-		exact:         reasonUnconfirmedResult,
-		actor:         "Housekeeper",
-		ownerAction:   "Nenhuma ação necessária agora. O Housekeeper verifica o Hermes e os logs locais.",
-		needsOwner:    false,
-		causeKey:      "infra:hermes",
 		countsAttempt: false,
 	},
 	{
 		id:            "checkout_lost",
 		typ:           ProblemInfrastructure,
 		exact:         reasonCheckoutLost,
-		actor:         "Housekeeper",
-		ownerAction:   "Nenhuma ação necessária agora. O Housekeeper acompanha a perda do checkout preservado.",
-		needsOwner:    false,
+		actor:         "Dono",
+		ownerAction:   "Clique em Tentar novamente para recomeçar com um checkout novo.",
+		needsOwner:    true,
 		causeKey:      "infra:checkout",
 		countsAttempt: false,
+	},
+
+	// Unproven Hermes exits/failures: classified explicitly as unknown (count attempts as before).
+	{
+		id:            "hermes_generic",
+		typ:           ProblemUnknown,
+		exact:         reasonRun,
+		prefix:        reasonRun,
+		actor:         "Operador / Dono",
+		ownerAction:   "Abra Ver detalhes técnicos, verifique os logs locais do Hermes se persistir e clique em Tentar novamente.",
+		needsOwner:    true,
+		countsAttempt: true,
+	},
+	{
+		id:            "hermes_incomplete",
+		typ:           ProblemUnknown,
+		prefix:        "O Hermes não concluiu a execução",
+		actor:         "Operador / Dono",
+		ownerAction:   "Abra Ver detalhes técnicos, verifique os logs locais do Hermes se persistir e clique em Tentar novamente.",
+		needsOwner:    true,
+		countsAttempt: true,
+	},
+	{
+		id:            "unconfirmed_result",
+		typ:           ProblemUnknown,
+		exact:         reasonUnconfirmedResult,
+		actor:         "Operador / Dono",
+		ownerAction:   "Abra Ver detalhes técnicos, verifique os logs locais do Hermes se persistir e clique em Tentar novamente.",
+		needsOwner:    true,
+		countsAttempt: true,
 	},
 
 	// Provider stops from dispatcher policy checks.
@@ -181,9 +192,9 @@ var reasonCatalog = []reasonEntry{
 		id:            "unexpected_provider",
 		typ:           ProblemProvider,
 		exact:         reasonUnexpectedProvider,
-		actor:         "Factory (troca de provedor)",
-		ownerAction:   "Nenhuma ação necessária agora. Confira os modelos permitidos na tela Agentes se persistir.",
-		needsOwner:    false,
+		actor:         "Dono",
+		ownerAction:   "Confira os modelos permitidos na tela Agentes e clique em Tentar novamente.",
+		needsOwner:    true,
 		causeKey:      "provider:policy",
 		countsAttempt: true,
 	},
@@ -191,9 +202,9 @@ var reasonCatalog = []reasonEntry{
 		id:            "review_not_independent",
 		typ:           ProblemProvider,
 		exact:         reasonReviewNotIndependent,
-		actor:         "Factory (troca de provedor)",
-		ownerAction:   "Nenhuma ação necessária agora. Confira se o Reviewer usa um provedor diferente do Engineer.",
-		needsOwner:    false,
+		actor:         "Dono",
+		ownerAction:   "Configure um provedor diferente para o Reviewer na tela Agentes e clique em Tentar novamente.",
+		needsOwner:    true,
 		causeKey:      "provider:independence",
 		countsAttempt: true,
 	},
@@ -231,7 +242,7 @@ var reasonCatalog = []reasonEntry{
 		typ:           ProblemDecision,
 		prefix:        "Outro ator (",
 		actor:         "Dono",
-		ownerAction:   "Revise no GitHub quem alterou as labels ou o controle desta issue.",
+		ownerAction:   "Revise no GitHub quem alterou as labels ou o controle desta issue e clique em Tentar novamente.",
 		needsOwner:    true,
 		countsAttempt: true,
 	},
@@ -240,7 +251,7 @@ var reasonCatalog = []reasonEntry{
 		typ:           ProblemDecision,
 		exact:         reasonInput,
 		actor:         "Dono",
-		ownerAction:   "Responda às dúvidas na issue para deixá-la completa.",
+		ownerAction:   "Responda às dúvidas na issue para deixá-la completa e clique em Tentar novamente.",
 		needsOwner:    true,
 		countsAttempt: true,
 	},
@@ -249,7 +260,7 @@ var reasonCatalog = []reasonEntry{
 		typ:           ProblemDecision,
 		exact:         reasonEngineerBlocked,
 		actor:         "Dono",
-		ownerAction:   "Leia a dúvida do Engineer e responda no painel para continuar.",
+		ownerAction:   "Leia a dúvida do Engineer e use Responder e continuar no painel.",
 		needsOwner:    true,
 		countsAttempt: true,
 	},
@@ -267,8 +278,8 @@ var reasonCatalog = []reasonEntry{
 		typ:           ProblemDecision,
 		exact:         reasonStopped,
 		actor:         "Dono",
-		ownerAction:   "Nenhuma ação obrigatória. Clique em Tentar novamente quando quiser retomar.",
-		needsOwner:    false,
+		ownerAction:   "Clique em Tentar novamente para retomar a execução.",
+		needsOwner:    true,
 		countsAttempt: true,
 	},
 	{
@@ -282,86 +293,86 @@ var reasonCatalog = []reasonEntry{
 	},
 	{
 		id:            "stop_not_confirmed",
-		typ:           ProblemDecision,
+		typ:           ProblemInfrastructure,
 		exact:         reasonStopNotConfirmed,
-		actor:         "Housekeeper",
-		ownerAction:   "Nenhuma ação necessária agora. O item permanece aberto até a parada ser confirmada.",
-		needsOwner:    false,
+		actor:         "Operador / Dono",
+		ownerAction:   "Verifique se o runner está respondendo. O item permanece aberto até a parada ser confirmada.",
+		needsOwner:    true,
 		causeKey:      "infra:stop",
 		countsAttempt: false,
 	},
 
-	// Task stops (Agent, then Lead plans).
+	// Task stops: today the owner must take the concrete dashboard action.
 	{
 		id:            "revisions",
 		typ:           ProblemTask,
 		exact:         reasonRevisions,
-		actor:         "Agente, depois o Lead",
-		ownerAction:   "Nenhuma ação obrigatória agora. Para liberar novas rodadas, mova para Refinamento.",
-		needsOwner:    false,
+		actor:         "Dono",
+		ownerAction:   "Revise o CI e os pedidos de mudança no GitHub. Para liberar novas rodadas, mova para Refinamento.",
+		needsOwner:    true,
 		countsAttempt: true,
 	},
 	{
 		id:            "branch_changed",
 		typ:           ProblemTask,
 		exact:         reasonBranch,
-		actor:         "Agente, depois o Lead",
-		ownerAction:   "Nenhuma ação obrigatória agora. Confira a branch/PR no GitHub se persistir.",
-		needsOwner:    false,
+		actor:         "Dono",
+		ownerAction:   "Confira a branch e o PR no GitHub. Desfaça a alteração externa ou mova para Refinamento para recomeçar.",
+		needsOwner:    true,
 		countsAttempt: true,
 	},
 	{
 		id:            "unsafe_tree",
 		typ:           ProblemTask,
 		exact:         reasonUnsafe,
-		actor:         "Agente, depois o Lead",
-		ownerAction:   "Nenhuma ação obrigatória agora. Ajuste a tarefa para não alterar caminhos protegidos se persistir.",
-		needsOwner:    false,
+		actor:         "Dono",
+		ownerAction:   "Abra Ver detalhes técnicos, ajuste a tarefa para não alterar caminhos protegidos e clique em Tentar novamente.",
+		needsOwner:    true,
 		countsAttempt: true,
 	},
 	{
 		id:            "prompt_size",
 		typ:           ProblemTask,
 		exact:         reasonPromptSize,
-		actor:         "Agente, depois o Lead",
-		ownerAction:   "Nenhuma ação obrigatória agora. Reduza ou divida a issue se persistir.",
-		needsOwner:    false,
+		actor:         "Dono",
+		ownerAction:   "Reduza o texto da issue ou divida a tarefa em issues menores e clique em Tentar novamente.",
+		needsOwner:    true,
 		countsAttempt: true,
 	},
 	{
 		id:            "spec_size",
 		typ:           ProblemTask,
 		exact:         reasonSpecSize,
-		actor:         "Agente, depois o Lead",
-		ownerAction:   "Nenhuma ação obrigatória agora. Divida a feature em partes menores se persistir.",
-		needsOwner:    false,
+		actor:         "Dono",
+		ownerAction:   "Divida a feature em partes menores ou encurte a issue e mova para Refinamento.",
+		needsOwner:    true,
 		countsAttempt: true,
 	},
 	{
 		id:            "invalid_spec",
 		typ:           ProblemTask,
 		exact:         reasonInvalidSpec,
-		actor:         "Agente, depois o Lead",
-		ownerAction:   "Nenhuma ação obrigatória agora. O Lead precisa revisar a especificação.",
-		needsOwner:    false,
+		actor:         "Dono",
+		ownerAction:   "Revise o conteúdo atual da issue e clique em Tentar novamente.",
+		needsOwner:    true,
 		countsAttempt: true,
 	},
 	{
 		id:            "run_limit",
 		typ:           ProblemTask,
 		exact:         reasonRunLimit,
-		actor:         "Agente, depois o Lead",
-		ownerAction:   "Nenhuma ação obrigatória agora. Abra uma nova issue se precisar continuar.",
-		needsOwner:    false,
+		actor:         "Dono",
+		ownerAction:   "Este item atingiu o limite de 50 execuções. Abra uma nova issue para continuar.",
+		needsOwner:    true,
 		countsAttempt: true,
 	},
 	{
 		id:            "token_limit",
 		typ:           ProblemTask,
 		prefix:        reasonTokenLimitPrefix,
-		actor:         "Agente, depois o Lead",
-		ownerAction:   "Nenhuma ação obrigatória agora. Divida a tarefa em partes menores se persistir.",
-		needsOwner:    false,
+		actor:         "Dono",
+		ownerAction:   "Divida a tarefa em partes menores ou ajuste run_token_limit e clique em Tentar novamente.",
+		needsOwner:    true,
 		countsAttempt: true,
 	},
 	{
@@ -369,45 +380,45 @@ var reasonCatalog = []reasonEntry{
 		typ:           ProblemTask,
 		exact:         reasonSecretChange,
 		prefix:        strings.TrimSpace(reasonSecretPathPrefix),
-		actor:         "Agente, depois o Lead",
-		ownerAction:   "Nenhuma ação obrigatória agora. Remova a possível credencial antes de publicar.",
-		needsOwner:    false,
+		actor:         "Dono",
+		ownerAction:   "Ajuste a tarefa para não incluir credenciais e clique em Tentar novamente.",
+		needsOwner:    true,
 		countsAttempt: true,
 	},
 	{
 		id:            "no_changes",
 		typ:           ProblemTask,
 		exact:         reasonNoChanges,
-		actor:         "Agente, depois o Lead",
-		ownerAction:   "Nenhuma ação obrigatória agora. Verifique se a tarefa já estava resolvida ou vaga.",
-		needsOwner:    false,
+		actor:         "Dono",
+		ownerAction:   "Confira se a tarefa já estava resolvida ou se a especificação ficou vaga. Ajuste a issue e clique em Tentar novamente.",
+		needsOwner:    true,
 		countsAttempt: true,
 	},
 	{
 		id:            "sensitive_policy",
 		typ:           ProblemTask,
 		exact:         reasonSensitivePolicy,
-		actor:         "Agente, depois o Lead",
-		ownerAction:   "Nenhuma ação obrigatória agora. O factory.yaml da branch padrão precisa estar válido.",
-		needsOwner:    false,
+		actor:         "Dono",
+		ownerAction:   "Corrija ou restaure o arquivo factory.yaml na branch padrão e clique em Tentar novamente.",
+		needsOwner:    true,
 		countsAttempt: true,
 	},
 	{
 		id:            "pr_not_draft",
 		typ:           ProblemTask,
 		exact:         reasonPRNotDraft,
-		actor:         "Agente, depois o Lead",
-		ownerAction:   "Nenhuma ação obrigatória agora. O PR não pôde voltar a rascunho.",
-		needsOwner:    false,
+		actor:         "Dono",
+		ownerAction:   "Verifique o PR no GitHub e clique em Tentar novamente após corrigir o estado de rascunho.",
+		needsOwner:    true,
 		countsAttempt: true,
 	},
 	{
 		id:            "pr_closed",
 		typ:           ProblemTask,
 		exact:         reasonPRClosed,
-		actor:         "Agente, depois o Lead",
-		ownerAction:   "Nenhuma ação obrigatória agora. Reabra o PR ou mova para Refinamento se quiser retomar.",
-		needsOwner:    false,
+		actor:         "Dono",
+		ownerAction:   "Reabra o PR no GitHub ou mova a issue para Refinamento para começar de novo.",
+		needsOwner:    true,
 		countsAttempt: true,
 	},
 	{
@@ -422,9 +433,9 @@ var reasonCatalog = []reasonEntry{
 	{
 		id:            "invalid_output",
 		typ:           ProblemTask,
-		actor:         "Agente, depois o Lead",
-		ownerAction:   "Nenhuma ação obrigatória agora. A Factory tenta uma correção automática de formato.",
-		needsOwner:    false,
+		actor:         "Dono",
+		ownerAction:   "Confira os problemas em Ver detalhes técnicos, ajuste a issue se precisar e clique em Tentar novamente.",
+		needsOwner:    true,
 		countsAttempt: true,
 	},
 }
@@ -444,21 +455,14 @@ func problemTypeLabel(typ string) string {
 	}
 }
 
-// sanitizeSuspectedType validates an agent's optional opinion. It is ONLY for
-// display and NEVER influences problem classification.
-func sanitizeSuspectedType(raw string) string {
-	switch strings.TrimSpace(strings.ToLower(raw)) {
-	case ProblemInfrastructure, ProblemProvider, ProblemTask, ProblemDecision, ProblemUnknown:
-		return strings.TrimSpace(strings.ToLower(raw))
-	default:
-		return ""
-	}
+func classifyProblem(reason, failureKind, provider string, hasProblems bool) *board.ProblemInfo {
+	return classifyProblemWithState(reason, failureKind, provider, hasProblems, problemState{})
 }
 
-// classifyProblem assigns exactly one problem type strictly from recorded
-// dispatcher and runner facts. Untrusted text from repositories, commands, or
-// agent messages is never passed here and can never pick the type.
-func classifyProblem(reason, failureKind, provider string, hasProblems bool) *board.ProblemInfo {
+// classifyProblemWithState assigns exactly one problem type strictly from
+// recorded dispatcher and runner facts. Untrusted text from repositories,
+// commands, or agent messages is never passed here and can never pick the type.
+func classifyProblemWithState(reason, failureKind, provider string, hasProblems bool, st problemState) *board.ProblemInfo {
 	reason = strings.TrimSpace(reason)
 	fk := strings.TrimSpace(failureKind)
 	var matched *reasonEntry
@@ -503,10 +507,24 @@ func classifyProblem(reason, failureKind, provider string, hasProblems bool) *bo
 			TypeLabel:   problemTypeLabel(ProblemUnknown),
 			ReasonID:    "unknown",
 			Reason:      reason,
-			Actor:       "Operador",
-			OwnerAction: "Nenhuma ação obrigatória. Se persistir, consulte os detalhes técnicos.",
-			NeedsOwner:  false,
+			Actor:       "Operador / Dono",
+			OwnerAction: "Abra Ver detalhes técnicos para investigar e clique em Tentar novamente quando resolver a causa.",
+			NeedsOwner:  true,
 		}
+	}
+
+	actor := matched.actor
+	ownerAction := matched.ownerAction
+	needsOwner := matched.needsOwner
+	if matched.id == "interrupted" && st.autoContinuePending {
+		actor = "Factory"
+		ownerAction = "Nenhuma ação necessária agora. A Factory continua automaticamente quando o runner responder saudável (até 2 vezes)."
+		needsOwner = false
+	}
+	if matched.id == "invalid_output" && st.formatCorrectionPending {
+		actor = "Factory"
+		ownerAction = "Nenhuma ação necessária agora. A Factory está executando uma correção automática de formato."
+		needsOwner = false
 	}
 
 	causeKey := matched.causeKey
@@ -524,14 +542,40 @@ func classifyProblem(reason, failureKind, provider string, hasProblems bool) *bo
 		ReasonID:    matched.id,
 		Reason:      reason,
 		CauseKey:    causeKey,
-		Actor:       matched.actor,
-		OwnerAction: matched.ownerAction,
-		NeedsOwner:  matched.needsOwner,
+		Actor:       actor,
+		OwnerAction: ownerAction,
+		NeedsOwner:  needsOwner,
 	}
 }
 
-func isInfrastructureStop(reason, failureKind, provider string, hasProblems bool) bool {
-	return classifyProblem(reason, failureKind, provider, hasProblems).Type == ProblemInfrastructure
+func problemReasonID(reason, failureKind, provider string, hasProblems bool) (string, bool) {
+	reason = strings.TrimSpace(reason)
+	fk := strings.TrimSpace(failureKind)
+	if fk != "" && fk != "other" {
+		for idx := range reasonCatalog {
+			if reasonCatalog[idx].failureKind == fk {
+				return reasonCatalog[idx].id, true
+			}
+		}
+	}
+	if reason != "" {
+		for idx := range reasonCatalog {
+			e := &reasonCatalog[idx]
+			if e.exact != "" && reason == e.exact {
+				return e.id, true
+			}
+		}
+		for idx := range reasonCatalog {
+			e := &reasonCatalog[idx]
+			if e.prefix != "" && strings.HasPrefix(reason, e.prefix) {
+				return e.id, true
+			}
+		}
+	}
+	if hasProblems || strings.Contains(reason, "violaram o contrato") || strings.Contains(reason, "violou o contrato") {
+		return "invalid_output", true
+	}
+	return "", false
 }
 
 func stampRunProblem(run *board.Run, reason string) {
@@ -556,8 +600,8 @@ func stampRunProblem(run *board.Run, reason string) {
 // autoContinueVerifiable reports whether the factory can verify with existing
 // health checks (without changing the runner contract) that the cause is gone.
 // Only runner interruption is verifiable today via GET /runs/ returning 404.
-// Other infrastructure causes (memory, exit 4/config, Hermes crash, checkout
-// lost) are left to #121 and are never auto-continued.
+// Other infrastructure causes (memory, exit 4/config, checkout lost) are left
+// to #121 and are never auto-continued.
 func autoContinueVerifiable(reasonID string) bool {
 	return reasonID == "interrupted"
 }
