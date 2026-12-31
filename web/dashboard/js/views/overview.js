@@ -14,6 +14,7 @@ import {
   shortReason,
   stageLabel,
 } from '../format.js';
+import { itemKey } from '../state.js';
 import {
   el,
   emptyCard,
@@ -22,6 +23,7 @@ import {
   hasClaimConflict,
   itemBadges,
   loadingCard,
+  pendingChip,
   prCheckChip,
   stageStepper,
 } from '../ui.js';
@@ -118,7 +120,7 @@ export function renderOverviewView(state, actions) {
   } else {
     const grid = el('div', { class: 'grid-2' });
     for (const item of ownerItems) {
-      grid.appendChild(renderOwnerCard(item, actions));
+      grid.appendChild(renderOwnerCard(item, state, actions));
     }
     ownerSection.appendChild(grid);
   }
@@ -276,7 +278,8 @@ export function renderOverviewView(state, actions) {
   return wrap;
 }
 
-function renderOwnerCard(item, actions) {
+function renderOwnerCard(item, state, actions) {
+  const pending = state.pendingItems ? state.pendingItems[itemKey(item.repo, item.number)] : null;
   const isBlocked = item.owner_action === 'unblock' || item.blocked;
   const actionLabel = OWNER_ACTION_LABELS[item.owner_action] || 'Decisão necessária';
   const buttons = el('div', { class: 'owner-card-actions' });
@@ -308,6 +311,7 @@ function renderOwnerCard(item, actions) {
         {
           type: 'button',
           class: 'btn btn-primary btn-sm',
+          disabled: Boolean(pending),
           onClick: () => actions.moveItem(item, 'ready'),
         },
         icon('ok', 'icon icon-xs'),
@@ -321,6 +325,7 @@ function renderOwnerCard(item, actions) {
         {
           type: 'button',
           class: 'btn btn-primary btn-sm',
+          disabled: Boolean(pending),
           onClick: () => actions.acceptHistory(item),
         },
         icon('ok', 'icon icon-xs'),
@@ -334,6 +339,7 @@ function renderOwnerCard(item, actions) {
         {
           type: 'button',
           class: 'btn btn-primary btn-sm',
+          disabled: Boolean(pending),
           onClick: () => actions.retryItem(item),
         },
         icon('refresh', 'icon icon-xs'),
@@ -356,7 +362,10 @@ function renderOwnerCard(item, actions) {
 
   return el(
     'article',
-    { class: `card owner-card ${isBlocked ? 'owner-card-crit' : ''}`.trim() },
+    {
+      class: `card owner-card ${isBlocked ? 'owner-card-crit' : ''} ${pending ? 'is-pending' : ''}`.trim(),
+      'aria-busy': pending ? 'true' : null,
+    },
     el(
       'div',
       { class: 'view-stack' },
@@ -367,6 +376,7 @@ function renderOwnerCard(item, actions) {
         el('span', { class: 'muted-text', text: `${item.repo} #${item.number}` }),
       ),
       el('h3', { class: 'owner-card-title', text: sanitizeSingleLine(item.title) }),
+      pending ? pendingChip(pending) : null,
       itemBadges(item),
       item.blocked
         ? el(

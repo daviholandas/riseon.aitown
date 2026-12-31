@@ -274,7 +274,11 @@ func (s *Service) advance(ctx context.Context, c *card) error {
 		}) {
 		// The new stage may have been confirmed while removing the old one
 		// failed. Finish the transition before any work at the new stage.
-		return s.labels(ctx, *c, c.item.Stage, nil, nil)
+		if err := s.labels(ctx, *c, c.item.Stage, nil, nil); err != nil {
+			return err
+		}
+		s.phaseWake = true
+		return nil
 	}
 	if r.Active != nil {
 		return s.resume(ctx, *c, r)
@@ -355,7 +359,11 @@ func (s *Service) advance(ctx context.Context, c *card) error {
 				}
 			}
 			if !needsApproval(*c) {
-				return s.labels(ctx, *c, "ready", nil, nil)
+				if err := s.labels(ctx, *c, "ready", nil, nil); err != nil {
+					return err
+				}
+				s.phaseWake = true
+				return nil
 			}
 			return nil
 		}
@@ -525,7 +533,11 @@ func (s *Service) revise(ctx context.Context, c card, r *record, feedback string
 			return err
 		}
 	}
-	return s.labels(ctx, c, "in-progress", nil, nil)
+	if err := s.labels(ctx, c, "in-progress", nil, nil); err != nil {
+		return err
+	}
+	s.phaseWake = true
+	return nil
 }
 
 func (s *Service) resume(ctx context.Context, c card, r *record) error {
@@ -616,7 +628,11 @@ func (s *Service) resume(ctx context.Context, c card, r *record) error {
 				return err
 			}
 			x.Phase = "submit"
-			return s.save()
+			if err := s.save(); err != nil {
+				return err
+			}
+			s.phaseWake = true
+			return nil
 		}
 		_, err := os.Lstat(ck.private)
 		if err == nil { // no runner starts until the preparation phase is durable
@@ -656,7 +672,11 @@ func (s *Service) resume(ctx context.Context, c card, r *record) error {
 			r.InitialBase = x.Parent
 		}
 		x.Phase = "submit"
-		return s.save()
+		if err := s.save(); err != nil {
+			return err
+		}
+		s.phaseWake = true
+		return nil
 	case "submit", "running":
 		// Read again before the agent starts: a control applied since the tick's
 		// read holds, and nothing is submitted under a stale decision.
@@ -709,7 +729,11 @@ func (s *Service) resume(ctx context.Context, c card, r *record) error {
 		s.account(run, receipt)
 		s.tracePhase(x.ID, "ok", "Resposta recebida do Hermes")
 		x.Phase = "returned"
-		return s.save()
+		if err := s.save(); err != nil {
+			return err
+		}
+		s.phaseWake = true
+		return nil
 	case "returned", "publish":
 		return s.applyResult(ctx, c, r, ck)
 	default:
@@ -844,7 +868,11 @@ func (s *Service) applyResult(ctx context.Context, c card, r *record, ck checkou
 				return s.finish(ctx, fresh, r, "failed", "A especificação excede o limite de tamanho.")
 			}
 			x.Phase = "publish"
-			return s.save()
+			if err := s.save(); err != nil {
+				return err
+			}
+			s.phaseWake = true
+			return nil
 		}
 		if fresh.issue.Body != x.Prompt {
 			if digest != x.Digest {
@@ -942,7 +970,11 @@ func (s *Service) deliver(ctx context.Context, c card, r *record, ck checkout) e
 		}
 		x.Commit = commit
 		x.Phase = "publish"
-		return s.save()
+		if err := s.save(); err != nil {
+			return err
+		}
+		s.phaseWake = true
+		return nil
 	}
 	sensitive, err := ck.sensitive(ctx, token, base, x.Commit, x.Parent)
 	if err != nil {
