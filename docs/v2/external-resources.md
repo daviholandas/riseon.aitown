@@ -1,53 +1,31 @@
 # External resources: DNS, storage, watchdog and repository rules
 
-Everything outside the two servers that a reinstall needs: public DNS records, backup buckets, the watchdog Worker, GitHub environment/rules and the existing VPS records. The servers themselves are installed by Ansible (`docs/v2/bright-install.md` and `docs/v2/handover-install.md`).
+What outside the two servers a reinstall needs. The servers themselves are installed by Ansible (`bright-install.md`, `handover-install.md`). **Plan is always shown first and nothing is applied without the owner's go-ahead.** Existing objects are adopted with `import` blocks, never recreated.
 
-**Plan is always shown first. Nothing is applied without the owner's go-ahead.** Existing resources are adopted with `import` blocks and never recreated.
+Terraform manages only Cloudflare DNS/R2 and GitHub; it has no Hostinger provider and no server resource. The reinstall command lives in `terraform/reinstall-vps.sh` and is never part of `terraform apply`.
 
-| Area | In code | Still needs a person |
-| --- | --- | --- |
-| DNS | `terraform/` (`cloudflare_dns_record.records`) | Fill the existing record IDs and addresses in private tfvars |
-| Backup buckets | `terraform/` (`cloudflare_r2_bucket.backup`, `cloudflare_r2_bucket_lifecycle.backup`) | Bucket names and Cloudflare token |
-| Watchdog Worker | `watchdog/worker/wrangler.toml`, `watchdog/worker/deploy.sh` (wrangler) | One-time placeholder Worker, SOPS secrets file, Worker token |
-| GitHub | `terraform/` (`github_repository_environment.image_signing`, `github_repository_ruleset.default_branch`) | Environment secrets (never in state), import IDs |
-| Servers | `terraform/` imports the VPS as a guard; reinstall is `terraform/reinstall-vps.sh` | Typed confirmation, provider console host-key check, Ansible |
-
-## Files
-
-| Path | Content |
-| --- | --- |
-| `terraform/main.tf` | DNS records, R2 buckets and lifecycle, Hostinger VPS imports, GitHub environment and rulesets, all import blocks |
-| `terraform/variables.tf` | Private inputs: addressing, roles, buckets, import IDs, GitHub factory repositories and branch rules |
-| `terraform/outputs.tf` | Effective role addresses, DNS records, buckets, servers and managed repositories |
-| `terraform/state.sh` | Runs Terraform with an age-encrypted state outside the repository and keeps a second copy |
-| `terraform/reinstall-vps.sh` | Separate, confirmed VPS reinstall via the Hostinger API (never part of `terraform apply`) |
-| `terraform/terraform.tfvars.example` | Example private variables (`octo-org/example`, `example.com`, `203.0.113.0/24`) |
-| `terraform/tests/external.tftest.hcl` | Mocked-provider plan tests: adoption and role swap |
-| `terraform/tests/policy_test.py` | Import completeness, `prevent_destroy` static checks and mocked replace plans |
-
-## Tokens and secrets
-
-Keep every value outside the repository. Use a different token per tool so one leak does not give the others' scope.
+## Credentials
 
 | Credential | Used by | Smallest scope |
 | --- | --- | --- |
-| `CLOUDFLARE_API_TOKEN` (Terraform) | `terraform/state.sh` | **Zone:Read** and **DNS:Edit** on the one zone; Account **Workers R2 Storage:Edit** for the two buckets. No Workers permission. |
-| `CLOUDFLARE_API_TOKEN` (wrangler) | `watchdog/worker/deploy.sh` | **Workers Editor** (Workers Scripts:Edit) scoped to the single watchdog Worker. No DNS or R2 permission. A token that creates a Worker needs Admin once; create the placeholder in the dashboard instead. |
-| `HOSTINGER_API_TOKEN` | Terraform VPS read/import; `terraform/reinstall-vps.sh` | Hostinger API tokens have no granular scopes: they inherit the account user's permissions and can be set to expire. Create a dedicated token with an expiry and rotate it; do not reuse it elsewhere. |
-| `GITHUB_TOKEN` (Terraform) | GitHub provider | Fine-grained PAT limited to the factory repositories only (this repository, the private `factory-ci` and `deploy` repositories): **Administration: Read and write** (environments, deployment branch policies, rulesets); Metadata: Read is implicit. No product repositories. |
-| `TF_STATE_AGE_KEY` | `terraform/state.sh` | Operator age private key on the workstation only; encrypts and decrypts Terraform state. |
-| SOPS watchdog secrets file | `watchdog/worker/deploy.sh` | Operator age recipient. Contains the Telegram alerts bot token (only `sendMessage`), the owner's chat id, `WATCHDOG_KEY_BRIGHT` and optional `WATCHDOG_KEY_HANDOVER` (fresh 32-byte lowercase hex per origin from `openssl rand -hex 32`). |
-| `image-signing` environment secrets | GitHub Actions only | Set in **Settings → Environments → image-signing** of each signing repository, never in Terraform state and never as repository secrets: `BRIGHT_COSIGN_KEY` / `BRIGHT_COSIGN_PASSWORD` for this repository's Bright Images workflow; `FACTORY_COSIGN_KEY` / `FACTORY_COSIGN_PASSWORD` for the central signer in `factory-ci`. |
+| `CLOUDFLARE_API_TOKEN` (Terraform) | `terraform/state.sh` | **Zone:Read** and **DNS:Edit** on the one zone; Account **Workers R2 Storage:Edit**. No Workers permission. |
+| `CLOUDFLARE_API_TOKEN` (wrangler) | `watchdog/worker/deploy.sh` | **Workers Editor** scoped to the single watchdog Worker. No DNS or R2. Create the placeholder Worker once in the dashboard; a token that creates one needs Admin. |
+| `HOSTINGER_API_TOKEN` | `terraform/reinstall-vps.sh` only | Hostinger API tokens inherit the account user's permissions and can expire; create a dedicated expiring token and rotate it. |
+| `GITHUB_TOKEN` (Terraform) | GitHub provider | Fine-grained PAT limited to the factory repositories (this repository, `factory-ci`, `deploy`): **Administration: Read and write**; Metadata: Read is implicit. No product repositories. |
+| `TF_STATE_AGE_KEY` | `terraform/state.sh` | Operator age private key on the workstation only. |
+| SOPS watchdog secrets file | `watchdog/worker/deploy.sh` | Operator age key. Telegram alerts bot token (`sendMessage` only), owner chat id, `WATCHDOG_KEY_BRIGHT` and `WATCHDOG_KEY_HANDOVER` (distinct 32-byte lowercase hex each). Setup in `bright-watchdog.md`. |
+| `image-signing` environment secrets | GitHub Actions only | Set in **Settings → Environments → image-signing** of each signing repository, never in Terraform state or repository secrets: `BRIGHT_COSIGN_KEY`/`BRIGHT_COSIGN_PASSWORD` for this repository; `FACTORY_COSIGN_KEY`/`FACTORY_COSIGN_PASSWORD` for `factory-ci`. |
 
-`provider "github"` reads `GITHUB_TOKEN`; the Cloudflare and Hostinger providers read `CLOUDFLARE_API_TOKEN` and `HOSTINGER_API_TOKEN`. No token is a Terraform variable or appears in state.
+Providers read `CLOUDFLARE_API_TOKEN` and `GITHUB_TOKEN` from the environment. No token is a Terraform variable or enters state.
 
-## Terraform state
+## State
 
-Simplest option for one operator: a local state file **outside the repository**, encrypted with age and copied to a second location after every run.
+`terraform/state.sh` keeps state outside the repository and encrypted with age:
 
-- `terraform/state.sh` decrypts `~/.config/aitown/terraform/terraform.tfstate.age` (or `$TF_STATE_DIR`) into a temporary directory on `/dev/shm` and removes it on exit. Terraform's local state is never written unencrypted to persistent disk.
-- After every Terraform run the state is re-encrypted with the operator's public key (derived from `TF_STATE_AGE_KEY`) and copied to `~/.config/aitown/terraform-backup/terraform.tfstate.age` (or `$TF_STATE_BACKUP_DIR`). Point `TF_STATE_BACKUP_DIR` at a synced or offline location for the second copy.
-- The private `terraform.tfvars` (addresses, import IDs, repository names) stays outside the repository too; pass it with `-var-file`.
+- `$TF_STATE_DIR/terraform.tfstate.age` (default `~/.config/aitown/terraform`) is decrypted only into a temporary directory on `/dev/shm`, removed on exit.
+- After a run that changes state it is re-encrypted and copied to `$TF_STATE_BACKUP_DIR/terraform.tfstate.age` (default `~/.config/aitown/terraform-backup`). Plan-only commands (`plan`, `validate`, `show`, `output`, `state list/show/pull`, ...) and unchanged state never rewrite the encrypted file.
+- If the backup directory is on the same filesystem as the state directory, the script prints a warning: that is not a second copy. Point `TF_STATE_BACKUP_DIR` at a synced or offline location.
+- The private `terraform.tfvars` also stays outside the repository; pass it with `-var-file`.
 
 ```sh
 export TF_STATE_AGE_KEY="$HOME/.config/sops/age/keys.txt"
@@ -56,118 +34,72 @@ terraform/state.sh plan -var-file "$HOME/.config/aitown/terraform/terraform.tfva
 terraform/state.sh apply -var-file "$HOME/.config/aitown/terraform/terraform.tfvars"
 ```
 
-**Recovery:**
-
-1. Copy the encrypted file from the second copy back to `$TF_STATE_DIR/terraform.tfstate.age` and run `terraform/state.sh plan -var-file ...`; it decrypts with `TF_STATE_AGE_KEY`.
-2. If both copies are lost, start from empty state: the import blocks in `terraform/main.tf` re-adopt every existing object using the IDs in the private tfvars. Run `terraform/state.sh apply -var-file ...` and verify the plan first; nothing is recreated when the IDs match the existing objects.
-3. Losing the age key means the state cannot be decrypted; recover with step 2 and a new key, and keep the key in the password manager with the second copy.
-
-Never commit `terraform.tfstate*` or `*.tfvars` (already in `.gitignore`).
+**Recovery:** copy the backup to `$TF_STATE_DIR/terraform.tfstate.age` and run `state.sh plan`; or, if both copies or the age key are lost, start with empty state and run `state.sh apply` with the private tfvars: the import blocks re-adopt every existing object by its ID without recreating anything. Never commit state or tfvars.
 
 ## DNS
 
-Only the public records in use today are managed:
+Only the records in use today are managed, all DNS-only (`proxied = false`):
 
-- `headscale.<domain>` (A, and AAAA when the bright server has IPv6) → **bright** role. DNS-only (`proxied = false`) because Headscale uses ACME TLS-ALPN-01 and DERP over TCP/443 and UDP/3478.
-- Each label in `public_product_sites` (`<label>.<domain>`, e.g. `app.example.com`; A and optional AAAA) → **handover** role. DNS-only because public product sites use Caddy ACME TLS-ALPN-01 on port 443.
+- `headscale.<domain>` (A/AAAA) → the **bright** role (TLS-ALPN-01 and DERP/3478).
+- Each label in `public_product_sites` (`<label>.<domain>`, A/AAAA) → the **handover** role (Caddy TLS-ALPN-01).
 
-Private names (`factory.<internal-domain>`, private product sites, internal services) stay in Headscale's `dns.extra_records` / MagicDNS and are never published in public DNS.
+Private names (`factory.<internal-domain>`, private product sites) stay in Headscale/MagicDNS, never in public DNS. `servers` maps a stable inventory name to `{ipv4, ipv6}`; `roles` maps each role to a server. Moving a role is changing one value in `roles`; record keys/names stay fixed and only `content` changes.
 
-**Moving a role is one changed value.** `servers` is keyed by a stable inventory name, and `roles = { bright = "node-a", handover = "node-b" }` maps each role to a server. Change the role's server (or that server's address) in the private tfvars; every record for that role follows. Record keys, names and IDs do not change, so the plan shows only changed `content` values and never a destroy/create. Swapping both roles is swapping those two values in one place.
-
-Import IDs live in `dns_record_ids` keyed as `headscale.a`, `headscale.aaaa`, `site.<label>.a`, `site.<label>.aaaa`. Look them up in the Cloudflare dashboard or `GET /zones/{zone_id}/dns_records`. No DNS zone is managed or deleted by Terraform.
+`dns_record_ids` holds existing Cloudflare record IDs (`headscale.a`, `headscale.aaaa`, `site.<label>.a`, `site.<label>.aaaa`). A record without an ID is created. **If a plan wants to create a record that already exists, its ID is missing.** No zone is managed or deleted.
 
 ## Backup storage
 
-One R2 bucket per role (`backup_buckets.bright`, `backup_buckets.handover`), matching the restic repository of each server:
+One R2 bucket per role (`backup_buckets`), with `prevent_destroy = true`: no plan can destroy a bucket or its objects through Terraform.
 
-- `cloudflare_r2_bucket.backup` has `prevent_destroy = true`; `force_destroy` is not set. No plan can destroy a bucket.
-- `cloudflare_r2_bucket_lifecycle.backup` declares the retention guard in each bucket: incomplete multipart uploads are aborted after 7 days, and objects are deleted after `backup_retention_days` (default 400 days), well above restic's own retention (7 daily, 4 weekly, 6 monthly). Restic still applies its own `forget --prune`.
-- The pinned Cloudflare provider (5.30.0) exposes no R2 object-versioning resource or attribute, so versioning is not configured. The provider also does not support importing the lifecycle resource; the declared rules replace any hand-made lifecycle rules, so check the existing rules in the Cloudflare dashboard before the first apply.
-- Bucket import ID is `<account_id>/<bucket_name>/<jurisdiction>`, derived from the variables. Restic S3 keys stay in the servers' encrypted Ansible secrets (one key per bucket, list/get/put/delete only) and are never in Terraform state. Without versioning, keep the restic password and bucket key in the password manager; the bucket can still lose objects through its own key, only the bucket itself is protected from Terraform.
+- Retention belongs to `restic forget --prune` alone. A restic repository shares `config`, `keys/*` and old packs between snapshots, so an age-based delete rule would destroy the whole backup.
+- The lifecycle resource only aborts incomplete multipart uploads after 7 days. No lifecycle rule deletes objects.
+- R2 object versioning is not exposed by the pinned Cloudflare provider (5.30.0). The provider also cannot import the lifecycle resource; the declared rules replace hand-made ones, so check them in the Cloudflare dashboard before applying.
+- Restic S3 keys stay in the servers' Ansible secrets (one bucket key each, list/get/put/delete) and are never in Terraform state.
 
 ## Watchdog Worker
 
-**Tool choice: wrangler.** The Worker is mostly a Durable Object with SQLite migrations and a multi-module upload (`src/index.js`, `protocol.js`, `monitor.js`); wrangler is the tool Cloudflare ships for exactly that format, and the version is already pinned in `watchdog/worker/package.json`. `cloudflare_workers_script` in Terraform would also store every secret binding inside Terraform state and require state encryption for values that wrangler can send once over stdin, without adding a Terraform state risk; wrangler keeps the existing Durable Object state (`Monitor`, migration tag `v1`) and secrets across deployments, and one shell script gives the single idempotent deploy command. DNS, buckets and GitHub stay in Terraform.
+**Tool choice: wrangler.** The Worker is a multi-module Durable Object with SQLite migrations; wrangler is Cloudflare's tool for that format and is already pinned in `watchdog/worker/package.json`. Terraform's `cloudflare_workers_script` would store secret bindings in state and still need state protection, while wrangler sends secrets once over stdin, preserves the existing `Monitor` Durable Object state (`tag = "v1"`) and secrets across deployments, and gives one idempotent command.
 
-Deploy from the repository root:
+`watchdog/worker/wrangler.toml` sets **both** origins and profiles by default (`bright,handover` / `bright:bright,handover:handover`) and silence detection. `watchdog/worker/deploy.sh` deploys from the repository: it validates the secret names, refuses an origin without its `WATCHDOG_KEY_<ORIGIN>` and refuses two origins sharing a key, pipes the SOPS-decrypted JSON on stdin to `wrangler secret bulk` (never to disk in clear or in arguments), then deploys with the private name. Secrets setup and the deploy command are in `bright-watchdog.md`.
 
-```sh
-export CLOUDFLARE_ACCOUNT_ID=...
-export CLOUDFLARE_API_TOKEN=...            # Workers Editor token for this Worker
-export WATCHDOG_WORKER_NAME=...            # private name, not the repository default
-export WATCHDOG_SECRETS_FILE="$HOME/.config/aitown/watchdog-secrets.enc.yaml"
-watchdog/worker/deploy.sh
-```
-
-`watchdog/worker/deploy.sh` installs the pinned packages when `node_modules` is missing, validates the secret names, decrypts the SOPS file straight into a pipe for `wrangler secret bulk` (never to disk in clear and never in a process argument), and runs `wrangler deploy` with the private name. Re-running it is safe: secrets are not deleted by a deploy, the script name/class/migration tag stay the same, and the existing keys and Durable Object state survive. The Worker settings (`WATCHDOG_ORIGINS`, `WATCHDOG_PROFILES`, `HEARTBEAT_TIMEOUT_SECONDS`) live in `watchdog/worker/wrangler.toml`; create the placeholder Worker once in the Cloudflare dashboard as described in `docs/v2/bright-watchdog.md`, because the Workers Editor token cannot create a new Worker.
-
-**Order:** deploy the Worker **before** any server starts reporting a new target or origin, because the Worker refuses an entire report that names an unknown target. Adding `handover` means editing `wrangler.toml`, adding `WATCHDOG_KEY_HANDOVER` to the encrypted secrets file, running `watchdog/worker/deploy.sh`, and only then enabling the watchdog on Handover. Full details and secret setup are in `docs/v2/bright-watchdog.md`.
+**Deploy the Worker before a server reports a new target or origin**; the Worker refuses a whole report naming an unknown target. To add another origin, update `WATCHDOG_ORIGINS` and `WATCHDOG_PROFILES` in `wrangler.toml`, add its key to the encrypted secrets file, and run `deploy.sh`.
 
 ## GitHub environment and branch rules
 
-Only the factory's own repositories are managed. Product repositories are not touched here: each project owns its rules, and the factory's onboarding (`docs/v2/onboarding-existing-repositories.md`) shows the required rules (`pull_request`, `verify / verify`, `security / security`, empty bypass list).
+Only the factory's own repositories are managed (`github_repositories`); product repositories own their rules and onboarding shows them (`verify / verify`, `security / security`, pull request, empty bypass list).
 
-`github_repositories` is a variable map keyed by repository name with, per repository:
+Per repository: `default_branch` (default `main`), `ruleset_name` (default `protect-main`), `ruleset_id` (0 creates a new ruleset, for a factory repository that has none today), `required_checks`, `strict_required_status_checks`, `image_signing_environment`, `signing_deployment_policy_id`, and `pull_request`: `dismiss_stale_reviews_on_push` (true), `require_code_owner_review` (false), `require_last_push_approval` (false), `required_approving_review_count` (0), `required_review_thread_resolution` (false), `allowed_merge_methods` (`merge`, `squash`, `rebase`), `required_reviewers` (empty; Team only).
 
-| Field | Meaning |
-| --- | --- |
-| `default_branch` | Branch the environment and ruleset protect (default `main`) |
-| `ruleset_name` / `ruleset_id` | Existing ruleset name and ID for adoption (`ruleset_id = 0` creates a new ruleset) |
-| `required_checks` | Status check contexts required on the default branch (empty disables the rule) |
-| `require_code_owner_review`, `required_approving_review_count` | Pull-request review rules |
-| `strict_required_status_checks` | Require the branch to be up to date before merging |
-| `image_signing_environment` | Create/adopt the `image-signing` environment with a custom branch policy limited to `default_branch` |
-| `signing_deployment_policy_id` | Existing deployment branch policy ID to import for that environment |
+Defaults suit a single owner: 0 approvals and no code owner review, stale reviews dismissed on push, empty bypass list, deletion and force-push blocked. Live pull_request parameters the pinned provider (v6.13.0) cannot express: `dismissal_restriction` and `require_extra_approval_for_unattributed_changes` (see GitHub's `repository-rule-pull-request` schema).
 
-The ruleset is active on `~DEFAULT_BRANCH` with an **empty bypass list**, blocks deletion and force pushes, requires a pull request (code owner review and approvals per the variables) and the configured required checks.
-
-**Secrets are never in state.** Terraform manages only the environment and its branch policy. Set the Cosign key pairs manually in **Settings → Environments → image-signing → Environment secrets** of each signing repository (`BRIGHT_COSIGN_KEY`/`BRIGHT_COSIGN_PASSWORD` for this repository; `FACTORY_COSIGN_KEY`/`FACTORY_COSIGN_PASSWORD` for `factory-ci`). Keep them out of repository secrets and out of tfvars; rotate them in the UI and offline copy.
-
-Import IDs: the environment is `<repository>:image-signing`; the deployment policy ID comes from `GET /repos/{owner}/{repo}/environments/image-signing/deployment-branch-policies`; the ruleset ID from `GET /repos/{owner}/{repo}/rulesets`. Put them in the private tfvars. If a repository already has different rules, set `ruleset_name` and the check/review fields to match before applying; the first real plan shows the differences.
+Secrets are never in state: set the Cosign key pairs in **Settings → Environments → image-signing → Environment secrets** in the UI (names in the table above). Import IDs: environment `<repo>:image-signing`; deployment policy from `GET /repos/{owner}/{repo}/environments/image-signing/deployment-branch-policies`; ruleset from `GET /repos/{owner}/{repo}/rulesets`. A repository with no ruleset sets `ruleset_id = 0` and gets `protect-main` created.
 
 ## Servers and reinstall
 
-Findings from the provider documentation and the pinned Terraform provider:
+Terraform never touches a server: no provider, no resource, no token. The Hostinger public API can reinstall an existing VPS in place:
+`POST /api/vps/v1/virtual-machines/{virtualMachineId}/recreate` with `template_id` and `ssh_keys`
+([docs](https://docs.hostinger.com/api-reference/endpoints/vps/virtual-machine/recreate-virtual-machine),
+[OpenAPI](https://developers.hostinger.com/openapi/openapi.json), `VPS.V1.VirtualMachine.RecreateRequest`).
+It resets the VM and deletes snapshots. Hostinger documents that an OS change keeps the server's IP address ([Operating System & Templates](https://docs.hostinger.com/vps/operating-system): "What's kept: the server's IP address"); the script still reads the server again and warns if the address changed.
 
-- **The Hostinger public API can reinstall an existing VPS in place**, with a chosen OS template and SSH public keys: `POST /api/vps/v1/virtual-machines/{virtualMachineId}/recreate`
-  ([endpoint documentation](https://docs.hostinger.com/api-reference/endpoints/vps/virtual-machine/recreate-virtual-machine),
-  [OpenAPI schema](https://developers.hostinger.com/openapi/openapi.json), request `VPS.V1.VirtualMachine.RecreateRequest`).
-  `template_id` is required; `ssh_keys` is an array of SSH public keys; the operation resets the VM to its initial state, deletes snapshots and is irreversible. The IP address may change.
-- **The pinned Terraform provider (hostinger/hostinger v0.1.23)** documents `hostinger_vps` import by VPS ID and update of hostname, template and SSH keys
-  ([resource documentation](https://github.com/hostinger/terraform-provider-hostinger/blob/v0.1.23/docs/resources/vps.md)).
-  However, its source shows that changing `template_id` calls `RecreateVirtualMachine` **without** `ssh_keys`, and destroying the resource cancels the subscription
-  ([vps_resource.go](https://github.com/hostinger/terraform-provider-hostinger/blob/v0.1.23/hostinger/vps_resource.go),
-  [client.go](https://github.com/hostinger/terraform-provider-hostinger/blob/v0.1.23/hostinger/client.go)).
-  Terraform is therefore not used to reinstall: the `hostinger_vps.servers` resources are imported only as a guard, with `prevent_destroy = true` and `ignore_changes = [template_id]`. A plan cannot destroy or replace a server, and a template change cannot trigger the provider's recreate side effect.
-
-**Reinstall is a separate command with a typed confirmation that names the server**, never part of `terraform apply`:
+`terraform/reinstall-vps.sh` is a separate command, never part of `terraform apply`:
 
 ```sh
 HOSTINGER_API_TOKEN=... terraform/reinstall-vps.sh \
-  --id <vps-id> --name <server-name> \
-  --template <ubuntu-template-id> \
-  --ssh-key-file ~/.ssh/aitown-ops.pub
+  --id <vps-id> --name <server-hostname> --ssh-key-file ~/.ssh/aitown-ops.pub
 ```
 
-It prints that the server will be erased and asks you to type the exact server name; it then calls the recreate endpoint with `template_id` and `ssh_keys`. The token is passed to curl through a pipe, not in process arguments. After it finishes: confirm the new SSH host key fingerprint on the provider console before accepting it, update `servers` addresses/`roles` in the private tfvars if the public IP changed (`terraform/state.sh plan` shows only DNS content changes), set the hostname again if the template reset it, and run the Ansible playbook from `docs/v2/bright-install.md` or `docs/v2/handover-install.md`.
+It reads `GET /api/vps/v1/virtual-machines/{id}` first and prints the real hostname, plan, CPUs, memory, IPv4 and installed template. It stops if `--name` differs from the real hostname or `actions_lock` is locked. It finds the template by exact name through `GET /api/vps/v1/templates` (default `Ubuntu 26.04 LTS`, override with `--template-name`) and stops unless exactly one matches. It asks you to type the server's **real IPv4 address**, then sends `template_id` and `ssh_keys` (token read from stdin, never arguments), waits for the recreate action with a timeout (`--timeout`, default 900 s), reads the server again and prints its state and IPv4, warning if the address changed. After it succeeds: check the new SSH host key fingerprint on the provider console, update `servers` addresses/`roles` in the private tfvars if needed, set the hostname again if reset, and run the Ansible playbook.
 
-## First adoption
+## First adoption and manual steps
 
-1. Copy `terraform/terraform.tfvars.example` to a private file outside the repository and fill real values and existing IDs (DNS record IDs, VPS IDs, GitHub ruleset and deployment policy IDs). Keep owner names, domains and IDs out of git.
-2. Set the tokens in the environment and run `terraform/state.sh plan -var-file ...`. The plan must show imports for every existing object and **no unexpected create/destroy/replace**. Review every changed `content`/rule; investigate any provider-normalized difference before applying.
-3. Apply only after the owner's go-ahead: `terraform/state.sh apply -var-file ...`. On the first adoption the import blocks adopt the existing objects into state.
-4. Deploy the Worker with `watchdog/worker/deploy.sh` before any server reports a new target, and set the GitHub environment secrets in the UI.
+1. Copy `terraform/terraform.tfvars.example` to a private file and fill real values and existing IDs (DNS records; ruleset and deployment policy IDs; GitHub repositories).
+2. Run `terraform/state.sh plan -var-file ...`; every existing object must show an import and no unexpected create/destroy/replace. A create of an existing DNS record means a missing ID.
+3. Apply only after the owner's go-ahead.
+4. Deploy the Worker (`watchdog/worker/deploy.sh`) before any server reports a new target, and set the `image-signing` environment secrets in the UI.
 
-## What remains manual, and why
-
-- Creating tokens and filling private tfvars/import IDs (only the owner has the accounts and secrets).
-- GitHub `image-signing` environment secrets (GitHub API/Terraform would put them in state; the owner sets them in the UI).
-- The one-time placeholder Worker in the Cloudflare dashboard (Workers Editor token cannot create a Worker; Admin would be wider than needed).
-- Typed confirmation for each VPS reinstall and the provider console host-key fingerprint check.
-- Granting the factory GitHub App access to product repositories and enabling their own rulesets (product repositories are not managed here).
-- Running Ansible on each server; creating the SOPS secret values and the operator age key.
+What still needs a person: tokens and private tfvars/import IDs, GitHub environment secrets, the one-time placeholder Worker, typed IPv4 confirmation and console host-key check on each reinstall, granting the GitHub App to product repositories and their own rulesets, and running Ansible/creating age keys and secrets.
 
 ## Verification limits
 
-`terraform test` with mocked providers and `terraform/tests/policy_test.py` prove the logic: role swap changes only record contents, protected buckets and servers refuse a replace plan, and every adopted resource has an import block. They cannot prove the real account state: nobody has credentials here. The first real `plan` after filling the private tfvars is what proves the listed import IDs match the existing objects, that token scopes are sufficient, that existing GitHub environment/ruleset fields match the variables, whether hand-made R2 lifecycle rules differ, and that the plan has no unexpected changes.
+Mocked-provider `terraform test`, `terraform/tests/policy_test.py`, `reinstall_test.py` and `state_test.py` prove the logic (role swap changes only addresses, no lifecycle delete and no bucket destroy, no server resource, imports complete, reinstall refusals and template/action flow, state warning and plan-only no-rewrite). They cannot prove the real account: the first real `plan` after filling the private tfvars must confirm import IDs, token scopes, GitHub live fields and hand-made lifecycle rules, and that no unexpected changes appear.
