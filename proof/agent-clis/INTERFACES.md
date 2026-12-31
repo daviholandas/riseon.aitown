@@ -10,7 +10,7 @@ this host, on the versions of the table in [README.md](README.md).
 |---|---|---|---|
 | Claude Code | `claude -p --input-format stream-json --output-format stream-json` | One JSON object per line: `{"type":"user","message":{"role":"user","content":[{"type":"text","text":"…"}]},"session_id":"…","uuid":"…","priority":"next","origin":{"kind":"human"}}` | One JSON object per line: `system`, `assistant`, `user`, `result` |
 | Codex | `codex app-server --listen stdio://`, JSON-RPC 2.0 over stdio **without the `jsonrpc` field** | `initialize`, `initialized`, `thread/start`, `turn/start`, `turn/steer`, `turn/interrupt` | `thread/started`, `turn/started`, `item/started`, `item/completed`, `turn/completed`, `thread/tokenUsage/updated` |
-| omp | `omp acp`, ACP 1 over stdio | `initialize`, `session/new`, `session/prompt`, `session/cancel`, `session/request_permission` | `session/update` with the chunks of the answer, `session/request_permission` |
+| omp | `omp acp` (ACP over stdio; GLM on Z.AI via credential gateway in real mode, `--approval-mode=always-ask`) | `initialize`, `session/new`, `session/prompt`, `session/cancel`, `session/request_permission` | `session/update` with the chunks of the answer, `session/request_permission` |
 | agy | `agy acp`, ACP 1 over stdio | The same as omp | The same as omp |
 
 Two details of the Claude Code format that the factory needs:

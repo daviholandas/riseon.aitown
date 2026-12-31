@@ -41,11 +41,12 @@ type acpAgent struct {
 	calls       int
 	permLog     []string
 	toolLog     []string
+	toolNames   map[string]string
 	startErr    error
 }
 
 func newACPAgent(c *container, h *harness, name string, cmd []string) *acpAgent {
-	return &acpAgent{c: c, h: h, em: newEmitter(h.rec), name: name, cmd: cmd, done: make(chan struct{})}
+	return &acpAgent{c: c, h: h, em: newEmitter(h.rec), name: name, cmd: cmd, done: make(chan struct{}), toolNames: map[string]string{}}
 }
 
 // ownToolsEnabled tells whether the tools of the CLI itself are on.
@@ -229,12 +230,29 @@ func (a *acpAgent) answerPermission(req rpcRequest) {
 		} `json:"options"`
 	}
 	_ = json.Unmarshal(req.Params, &params)
-	target := params.ToolCall.Name + " " + params.ToolCall.Title + " " + string(params.ToolCall.RawInput)
-	allowed := strings.Contains(target, "sandbox_") || strings.Contains(target, "sandbox__")
+	name := params.ToolCall.Name
+	title := params.ToolCall.Title
+	if name == "" && title == "" && params.ToolCall.ToolCallID != "" {
+		// omp sends session/request_permission with toolCallId only; look up
+		// the tool name announced in session/update (tool_call).
+		deadline := time.Now().Add(500 * time.Millisecond)
+		for {
+			a.mu.Lock()
+			known := a.toolNames[params.ToolCall.ToolCallID]
+			a.mu.Unlock()
+			if known != "" || time.Now().After(deadline) {
+				name = known
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+	allowed := strings.HasPrefix(name, "mcp__sandbox_") || strings.HasPrefix(name, "sandbox_") ||
+		strings.HasPrefix(title, "mcp__sandbox_") || strings.HasPrefix(title, "sandbox_")
 	a.mu.Lock()
 	own := a.allowOwn
 	a.mu.Unlock()
-	if own && !strings.HasPrefix(params.ToolCall.Name, "mcp__") && !strings.HasPrefix(params.ToolCall.Name, "sandbox_") {
+	if own && !strings.HasPrefix(name, "mcp__") && !strings.HasPrefix(name, "sandbox_") {
 		// The positive control: the tools of the CLI itself are allowed.
 		allowed = true
 	}
@@ -252,11 +270,11 @@ func (a *acpAgent) answerPermission(req rpcRequest) {
 	if choice == "" && len(params.Options) > 0 {
 		choice = params.Options[len(params.Options)-1].OptionID
 	}
-	record := fmt.Sprintf("%s name=%q title=%q allowed=%v option=%q", req.Method, params.ToolCall.Name, params.ToolCall.Title, allowed, choice)
+	record := fmt.Sprintf("%s name=%q title=%q allowed=%v option=%q", req.Method, name, title, allowed, choice)
 	a.mu.Lock()
 	a.permLog = append(a.permLog, record)
 	a.mu.Unlock()
-	a.em.emit(EvPermission, record, params.ToolCall.Name, string(req.Params))
+	a.em.emit(EvPermission, record, name, string(req.Params))
 	_ = a.r.respond(req.ID, map[string]any{
 		"outcome": map[string]any{"outcome": "selected", "optionId": choice},
 	})
@@ -336,6 +354,12 @@ func (a *acpAgent) handle(raw string) {
 		}
 		a.mu.Lock()
 		a.toolLog = append(a.toolLog, name)
+		if u.ToolCallID != "" && name != "" {
+			if a.toolNames == nil {
+				a.toolNames = map[string]string{}
+			}
+			a.toolNames[u.ToolCallID] = name
+		}
 		a.mu.Unlock()
 		a.em.emit(EvToolCall, u.Title+" "+string(u.RawInput), name, raw)
 	case "tool_call_update":

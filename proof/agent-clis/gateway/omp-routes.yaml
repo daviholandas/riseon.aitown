@@ -1,0 +1,12 @@
+# Cut from nodes/bright/credential-gateway/routes.yaml to the route omp needs (GLM on Z.AI).
+# Only the credential gateway container receives ZAI_API_KEY; omp holds only a placeholder.
+max_request_body_mb: 64
+max_concurrent: 16
+dial_timeout_seconds: 10
+response_header_timeout_seconds: 600
+routes:
+  # Z.AI / GLM (Anthropic-compatible endpoint at /api/anthropic/v1/messages).
+  - name: zai
+    upstream: https://api.z.ai
+    credential_env: ZAI_API_KEY
+    inject: bearer

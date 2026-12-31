@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -333,5 +332,3 @@ func (s *sandbox) sandboxCommandsRunning() []string {
 	}
 	return alive
 }
-
-var _ = os.Getenv

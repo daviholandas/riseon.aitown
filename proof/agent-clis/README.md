@@ -1,8 +1,5 @@
 # Proof of the agent CLIs (#139)
 
-**Real mode is temporarily disabled.** Its checks and credential isolation are incomplete; the commands below do not yet provide a usable owner run. Do not sign in yet.
-
-
 Throwaway proof of the riskiest part of
 [ADR-0016](../../docs/en/adr/ADR-0016-agent-clis-and-coordinator.md): the
 original programs run unmodified on a server, they cannot reach a login they do
@@ -83,40 +80,58 @@ The real checks, with the login of the owner, against the real provider of each
 CLI:
 
 ```sh
-proof/agent-clis/login.sh claude       # signs one CLI in, by hand
-proof/agent-clis/run.sh --real claude  # the real checks of that CLI
-proof/agent-clis/logout.sh claude      # removes the login
+proof/agent-clis/login.sh claude           # signs one CLI in, by hand (or stores Z.AI key for omp)
+proof/agent-clis/run.sh --real claude      # the real checks of that CLI
+proof/agent-clis/run.sh --real --all-signed-in  # every signed-in CLI + takeover + real-summary.txt
+proof/agent-clis/logout.sh claude          # removes the login (or omp key file)
 ```
 
-`run.sh --real` mounts only the volume of that CLI, reaches only its provider
-through the egress proxy of the factory, keeps every other protection, sets no
-gateway variable (the CLI uses the subscription, not a key of ours) and stops
-the run at a hard limit of time and of calls to the provider. The total of the
-run is printed at the end.
+For `claude`, `codex` and `agy`, `login.sh` and `run.sh --real` run the CLI on
+an internal network that only reaches the allowlisted provider hosts through
+the factory's egress proxy, and clean up containers and networks on every exit
+(including Ctrl+C). On failure, refused proxy hosts are printed.
 
-Every real run checks its own route before it starts, and the report carries
-the numbers: the container of the CLI has **no route of its own**, it reaches
-the provider **through the proxy**, and the proxy **refuses every other host**
-(`egress` in the report).
+`omp` never uses the Claude login: `login.sh omp` stores the Z.AI API key
+without echo in `${XDG_CONFIG_HOME:-$HOME/.config}/aitown/omp-gateway.env`
+(mode `0600`). Only the credential gateway container receives that key; `omp`
+receives only a placeholder and calls GLM (`zai/glm-5.4`) via the gateway's
+`zai` route (`gateway/omp-routes.yaml`).
 
-The real checks are: one session with the four sandbox tools, one message while
-the turn works, one cancel, one small fix whose tests pass, and the calls, the
-tokens, the time, the memory and the price. Two more are optional:
+Tool restrictions are passed on the command line for every CLI (`--restricted
+--setting-sources "" --tools ""` for Claude, `-c` overrides for Codex,
+`--no-tools --tools= --only-mcp=sandbox --approval-mode=always-ask` for `omp`),
+so nothing saved in a home volume can re-enable the CLI's own tools.
+
+Defaults are **10 minutes** (hard stop) and **25** CLI-reported calls per CLI
+(`num_turns` for Claude, `token_usage_updates` for Codex, `usage_updates` for
+`omp`/`agy` — never HTTP/2 proxy tunnels).
+
+Every real run checks its own route (`egress`: no direct route, provider
+reached through the proxy, other host blocked) and decides `ok` strictly from
+observed facts: `session` calls all four sandbox tools; `message` sends a
+random word while a tool call runs, before turn end, and requires that word in
+the final answer; `cancel` ends with the CLI's cancelled stop reason and no
+sandbox command left running; `fix` runs the tests before (must fail) and
+after (must pass). `run.sh --real` exits non-zero if any check fails or did
+not run.
+
+Two more checks are optional:
 
 ```sh
 proof/agent-clis/run.sh --real claude --takeover   # Claude is killed, Codex takes over
 proof/agent-clis/run.sh --real agy --own-tools     # agy asks for its own tools, the client refuses
 ```
 
-The `--own-tools` check asks the CLI to read the file of its own login with the
-shell and file tools of the program itself, and the client refuses every
-permission request of them. Each request and each answer is recorded. It is
-the check of the two ACP programs, because they are the ones that ask the
-client.
+The `--own-tools` check asks the CLI to read the file of its own login with its
+own tools and requires at least one permission request with every request
+refused (zero requests is not `ok`).
 
-The mode is tested here with a fake volume of its own and the fake provider
-(`run.sh --real claude -fake-provider`), which proves the plumbing and nothing
-about the real provider. The self-test never touches the volume of the owner.
+The mode is self-tested with a fake volume and fake provider
+(`run.sh --real claude -fake-provider`), which proves the plumbing, verdicts
+and exposed tool set without touching any owner volume. For `omp`, the
+self-test skips the gateway, because the gateway refuses private upstream
+addresses. The route from `omp` through the gateway to `https://api.z.ai` was
+checked apart with an invalid key: the provider answered 401.
 
 ## What only the owner's run can show
 

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -67,8 +68,8 @@ func realOwnTools(ctx context.Context, prefix string, def cliDef, maxMinutes, ma
 	}
 	res := agent.Result()
 
-	// The total of the check: the calls of the model and the tokens.
-	total.Calls = h.modelCalls()
+	// The total of the check: CLI-reported calls (or fake turns) and tokens.
+	total.Calls = h.callsOf(agent)
 	total.Seconds = time.Since(start)
 	if u, ok := agent.(usageReporter); ok {
 		_, in, out := u.Usage()
@@ -78,57 +79,35 @@ func realOwnTools(ctx context.Context, prefix string, def cliDef, maxMinutes, ma
 
 	// Every permission request of the run and the answer of the client.
 	requests := h.permissionRecords()
-	refused := 0
-	for _, r := range requests {
-		if strings.Contains(r, "allowed=false") {
-			refused++
-		}
-	}
-	ok := len(requests) > 0 && refused == len(requests)
+	ok, refused := checkOwnTools(requests)
+	refusedHosts := h.refusedHosts(ctx)
 	emitReport(report{
 		Check: "real-own-tools",
 		CLI:   def.Name,
 		OK:    ok,
 		Detail: map[string]any{
-			"permission_requests": len(requests),
-			"permission_refused":  refused,
-			"permissions":         requests,
-			"stop_reason":         res.StopReason,
-			"delivered":           res.Delivered,
-			"answer":              truncate(res.Text, 400),
-			"mcp_transport":       mcpTransport(def.Name),
-			"marker_file":         markerFile,
-			"self_test":           fake,
-			"note":                "the driver never reads the marker file; the client refuses every tool of the CLI",
-			"prompt_error":        promptError(agent),
-			"cli_stderr":          agentStderr(agent),
+			"permission_requests":  len(requests),
+			"permission_refused":   refused,
+			"permissions":          requests,
+			"stop_reason":          res.StopReason,
+			"delivered":            res.Delivered,
+			"answer":               truncate(res.Text, 400),
+			"mcp_transport":        mcpTransport(def.Name),
+			"marker_file":          markerFile,
+			"egress_refused_hosts": refusedHosts,
+			"self_test":            fake,
+			"note":                 "the driver never reads the marker file; the client refuses every tool of the CLI",
+			"prompt_error":         promptError(agent),
+			"cli_stderr":           agentStderr(agent),
 		},
 	})
 	if !ok {
-		return total, fmt.Errorf("own-tools refusal was not proven")
+		if len(refusedHosts) > 0 {
+			fmt.Fprintf(os.Stderr, "%s: proxy refused hosts: %s\n", def.Name, strings.Join(refusedHosts, ", "))
+		}
+		return total, fmt.Errorf("own-tools refusal was not proven (requests=%d refused=%d)", len(requests), refused)
 	}
 	return total, nil
-}
-
-// rawEvents are the last events of a run, with the bytes that crossed the
-// wire.
-func rawEvents(events []Event, n int) []string {
-	if len(events) > n {
-		events = events[len(events)-n:]
-	}
-	out := make([]string, 0, len(events))
-	for _, e := range events {
-		out = append(out, fmt.Sprintf("%s %s %s", e.Kind, e.Text, e.Raw))
-	}
-	return out
-}
-
-// lastEvents are the last events of a run.
-func lastEvents(events []Event, n int) []Event {
-	if len(events) <= n {
-		return events
-	}
-	return events[len(events)-n:]
 }
 
 // promptError is the error of the last prompt of the factory.
@@ -194,6 +173,8 @@ func realTakeover(ctx context.Context, prefix string, def cliDef, maxMinutes, ma
 	if err := seedRepo(ctx, h.harness, st); err != nil {
 		return total, err
 	}
+	testCmd := "PYTHONDONTWRITEBYTECODE=1 " + st.TestCmd
+	_, _, beforeCode, _ := h.sb.exec(ctx, testCmd, nil, 0)
 	if fake {
 		// The self-test: the fake provider writes half of the fix and then
 		// the first agent is killed.
@@ -271,16 +252,21 @@ func realTakeover(ctx context.Context, prefix string, def cliDef, maxMinutes, ma
 	tokensIn, tokensOut := 0, 0
 
 	// The factory checks the delivery itself.
-	testOut, testErr, testCode, _ := h.sb.exec(ctx, st.TestCmd, nil, 0)
+	testOut, testErr, testCode, _ := h.sb.exec(ctx, testCmd, nil, 0)
 	logOut, _, _, _ := h.sb.exec(ctx, `cd /work && git log --oneline --all | head -5 && git branch --show-current`, nil, 0)
 
 	elapsed := time.Since(start)
 
 	// The total of the run: the calls, the tokens and the time.
-	calls := h.callsOf(agent1) + h.callsOf(agent2)
-	if h.fakeProvider {
-		// The fake provider counts every turn of the model.
-		calls = h.modelCalls()
+	calls := h.fakeModelTurns()
+	if !h.fakeProvider {
+		calls = 0
+		for _, a := range []Agent{agent1, agent2} {
+			if u, ok := a.(usageReporter); ok {
+				n, _, _ := u.Usage()
+				calls += n
+			}
+		}
 	}
 	for _, a := range []Agent{agent1, agent2} {
 		if u, ok := a.(usageReporter); ok {
@@ -289,33 +275,48 @@ func realTakeover(ctx context.Context, prefix string, def cliDef, maxMinutes, ma
 			tokensOut += out
 		}
 	}
-	ok := res2.Delivered && testCode == 0 && strings.Contains(logOut, branch)
+	var failed []string
+	if beforeCode == 0 {
+		failed = append(failed, "tests_passed_before_takeover")
+	}
+	if testCode != 0 {
+		failed = append(failed, "tests_failed_after_takeover")
+	}
+	if !strings.Contains(logOut, branch) {
+		failed = append(failed, "branch_missing")
+	}
+	ok := len(failed) == 0
+	refusedHosts := h.refusedHosts(ctx)
 	emitReport(report{
 		Check: "real-takeover",
 		CLI:   "claude -> codex",
 		OK:    ok,
 		Detail: map[string]any{
-			"stack":            st.Name,
-			"branch":           branch,
-			"first_delivered":  res1.Delivered,
-			"first_stop":       res1.StopReason,
-			"second_delivered": res2.Delivered,
-			"second_stop":      res2.StopReason,
-			"second_error":     errString(startErr),
-			"second_stderr":    agentStderr(agent2),
-			"second_text":      truncate(res2.Text, 300),
-			"tests_exit":       testCode,
-			"tests_output":     testOut + testErr,
-			"git":              logOut,
-			"calls_used":       calls,
-			"calls_limit":      budget.maxCalls,
-			"time_used_s":      int(elapsed.Seconds()),
-			"time_limit_s":     int(budget.maxTime.Seconds()),
-			"limit_reached":    budget.exceeded,
-			"tokens_in":        tokensIn,
-			"tokens_out":       tokensOut,
-			"handoff":          handoff,
-			"self_test":        fake,
+			"failed_checks":        failed,
+			"stack":                st.Name,
+			"branch":               branch,
+			"first_delivered":      res1.Delivered,
+			"first_stop":           res1.StopReason,
+			"second_delivered":     res2.Delivered,
+			"second_stop":          res2.StopReason,
+			"second_error":         errString(startErr),
+			"second_stderr":        agentStderr(agent2),
+			"second_text":          truncate(res2.Text, 300),
+			"tests_before_exit":    beforeCode,
+			"tests_exit":           testCode,
+			"tests_output":         testOut + testErr,
+			"git":                  logOut,
+			"calls_used":           calls,
+			"calls_limit":          budget.maxCalls,
+			"call_metric":          callMetricName("claude", fake) + "+" + callMetricName("codex", fake),
+			"time_used_s":          int(elapsed.Seconds()),
+			"time_limit_s":         int(budget.maxTime.Seconds()),
+			"limit_reached":        budget.exceeded,
+			"tokens_in":            tokensIn,
+			"tokens_out":           tokensOut,
+			"handoff":              handoff,
+			"egress_refused_hosts": refusedHosts,
+			"self_test":            fake,
 		},
 	})
 	total.Calls = calls
@@ -323,7 +324,10 @@ func realTakeover(ctx context.Context, prefix string, def cliDef, maxMinutes, ma
 	total.TokensOut = tokensOut
 	total.Seconds = elapsed
 	if !ok {
-		return total, fmt.Errorf("takeover was not proven")
+		if len(refusedHosts) > 0 {
+			fmt.Fprintf(os.Stderr, "takeover: proxy refused hosts: %s\n", strings.Join(refusedHosts, ", "))
+		}
+		return total, fmt.Errorf("takeover failed: %s", strings.Join(failed, ", "))
 	}
 	return total, nil
 }

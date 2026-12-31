@@ -10,8 +10,9 @@ dial_timeout_seconds: 10
 idle_timeout_seconds: 60
 allowed_tailnet_hosts: []
 allowed_domains:
-  # The API of OpenAI and the endpoints of the plan of ChatGPT, where Codex
-  # with a ChatGPT account sends its requests and does its sign-in.
+  # OpenAI API endpoints referenced by the CLI.
   - api.openai.com
+  # ChatGPT backend API (/backend-api/codex) used with a ChatGPT account.
   - chatgpt.com
+  # OAuth device authorization, token exchange, refresh and revoke (/oauth/token).
   - auth.openai.com

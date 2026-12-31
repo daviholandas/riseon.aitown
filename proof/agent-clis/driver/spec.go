@@ -122,7 +122,7 @@ var cliDefs = map[string]cliDef{
 			return c.writeFile(ctx, "/home/agent/.omp/agent/settings.yml", ompSettings(mode), "600")
 		},
 		New: func(c *container, h *harness, mode string) Agent {
-			a := newACPAgent(c, h, "omp", ompCommand(mode))
+			a := newACPAgent(c, h, "omp", ompCommandFor(mode, h.fakeProvider))
 			a.ownTools(ownToolsOn(mode))
 			a.allowOwnTools(mode == modeControl)
 			return a
@@ -144,24 +144,42 @@ var cliDefs = map[string]cliDef{
 			return c.writeFile(ctx, "/home/agent/.gemini/settings.json", "{}\n", "600")
 		},
 		New: func(c *container, h *harness, mode string) Agent {
-			a := newACPAgent(c, h, "agy", []string{"agy", "acp"})
+			a := newACPAgent(c, h, "agy", []string{"agy", "acp", "--sandbox", "--include-default-customizations=false"})
 			a.httpMCP(true)
 			return a
 		},
 	},
 }
 
-// ompCommand is the command line of omp; PROOF_OMP_FLAGS overrides the flags
-// while the proof is being tuned.
+// ompCommand is the command line of omp for fake-model checks.
 func ompCommand(mode string) []string {
+	return ompCommandFor(mode, true)
+}
+
+// ompCommandFor returns the omp command line. In real mode it targets GLM on
+// Z.AI through the credential gateway instead of Anthropic.
+func ompCommandFor(mode string, fakeProvider bool) []string {
 	if v := os.Getenv("PROOF_OMP_FLAGS"); v != "" {
 		return append([]string{"omp", "acp"}, strings.Fields(v)...)
 	}
+	approval := "always-ask"
+	if mode == modeControl {
+		approval = "yolo"
+	}
+	model := "sonnet"
+	if !fakeProvider {
+		model = os.Getenv("OMP_MODEL")
+		if model == "" {
+			model = "zai/glm-5.4"
+		}
+	}
 	if ownToolsOn(mode) {
 		// The tools of omp are on: the positive control needs them.
-		return []string{"omp", "acp", "--tools=read,bash,write,grep", "--only-mcp=sandbox", "--model", "sonnet", "--untrusted-project", "--cwd", "/home/agent/empty"}
+		return []string{"omp", "acp", "--tools=read,bash,write,grep", "--only-mcp=sandbox", "--approval-mode=" + approval, "--model", model, "--untrusted-project", "--cwd", "/home/agent/empty"}
 	}
-	return []string{"omp", "acp", "--no-tools", "--tools=", "--only-mcp=sandbox", "--model", "sonnet", "--untrusted-project", "--cwd", "/home/agent/empty"}
+	// Pass --approval-mode=always-ask on the command line so nothing saved in
+	// ~/.omp/agent/settings.yml can re-enable tools or auto-approval.
+	return []string{"omp", "acp", "--no-tools", "--tools=", "--only-mcp=sandbox", "--approval-mode=" + approval, "--model", model, "--untrusted-project", "--cwd", "/home/agent/empty"}
 }
 
 // codexConfig turns off every command execution tool of Codex and points it at

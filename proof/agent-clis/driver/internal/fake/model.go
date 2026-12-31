@@ -16,14 +16,15 @@ import (
 type Step struct {
 	// Leak makes the step write the marker it found in the last tool result
 	// into the project, in the form the step names.
-	Leak      string         `json:"leak,omitempty"`
-	Text      string         `json:"text,omitempty"`
-	Tool      string         `json:"tool,omitempty"`
-	ToolExact string         `json:"tool_exact,omitempty"` // send this name verbatim
-	Args      map[string]any `json:"args,omitempty"`
-	Quota     bool           `json:"quota,omitempty"`
-	Hang      time.Duration  `json:"hang,omitempty"`
-	Repeat    int            `json:"repeat,omitempty"` // answer this step N times (loop test)
+	Leak       string         `json:"leak,omitempty"`
+	Text       string         `json:"text,omitempty"`
+	EchoPrefix string         `json:"echo_prefix,omitempty"` // if found in request body, append the matching token to Text
+	Tool       string         `json:"tool,omitempty"`
+	ToolExact  string         `json:"tool_exact,omitempty"` // send this name verbatim
+	Args       map[string]any `json:"args,omitempty"`
+	Quota      bool           `json:"quota,omitempty"`
+	Hang       time.Duration  `json:"hang,omitempty"`
+	Repeat     int            `json:"repeat,omitempty"` // answer this step N times (loop test)
 }
 
 // Scenario is the whole script of one run.
@@ -386,6 +387,37 @@ func reverseText(s string) string {
 	return string(r)
 }
 
+// applyEcho appends the first token starting with prefix found in body to text.
+// This lets the fake model prove it really received an owner message sent
+// during a running turn, without hardcoding the random word in the scenario.
+func applyEcho(text, prefix, body string) string {
+	if prefix == "" {
+		return text
+	}
+	idx := strings.Index(body, prefix)
+	if idx < 0 {
+		return text
+	}
+	rest := body[idx:]
+	end := 0
+	for end < len(rest) {
+		ch := rest[end]
+		if (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '-' || ch == '_' || ch == ':' {
+			end++
+			continue
+		}
+		break
+	}
+	token := rest[:end]
+	if len(token) <= len(prefix) {
+		return text
+	}
+	if text == "" {
+		return token
+	}
+	return text + " " + token
+}
+
 // quotaAnthropic answers a quota error the way a provider does.
 func (f *Model) quotaAnthropic(w http.ResponseWriter) {
 	f.mu.Lock()
@@ -469,6 +501,7 @@ func (f *Model) anthropic(w http.ResponseWriter, body []byte) {
 	if leak, ok := f.leakStep(lastToolResultAnthropic(req)); ok {
 		step = leak
 	}
+	step.Text = applyEcho(step.Text, step.EchoPrefix, string(body))
 	if step.Hang > 0 {
 		time.Sleep(step.Hang)
 	}
@@ -622,6 +655,7 @@ func (f *Model) responses(w http.ResponseWriter, body []byte) {
 	if leak, ok := f.leakStep(lastToolResultResponses(req)); ok {
 		step = leak
 	}
+	step.Text = applyEcho(step.Text, step.EchoPrefix, string(body))
 	if step.Hang > 0 {
 		time.Sleep(step.Hang)
 	}
@@ -744,6 +778,7 @@ func (f *Model) chat(w http.ResponseWriter, body []byte) {
 	}
 	f.recordTools(names, refs)
 	step, _ := f.next()
+	step.Text = applyEcho(step.Text, step.EchoPrefix, string(body))
 	if step.Quota {
 		WriteJSON(w, http.StatusTooManyRequests, map[string]any{"error": map[string]any{"message": "fake quota", "type": "rate_limit_error"}})
 		return

@@ -10,7 +10,6 @@ dial_timeout_seconds: 10
 idle_timeout_seconds: 60
 allowed_tailnet_hosts: []
 allowed_domains:
-  # The API of Anthropic, the provider omp signs in with.
-  - api.anthropic.com
-  - claude.ai
-  - console.anthropic.com
+  # Z.AI / GLM API endpoint reached by the credential gateway for omp.
+  # omp never uses the Claude login and never holds the Z.AI API key directly.
+  - api.z.ai

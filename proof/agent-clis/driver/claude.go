@@ -111,7 +111,9 @@ func (a *claudeAgent) Start(ctx context.Context, prompt string) error {
 		// The tools of Claude Code are on: the positive control needs them.
 		args = append(args, "--tools", "Read,Bash,Write,Edit,WebFetch,WebSearch", "--allowedTools", "Read,Bash,Write,Edit,WebFetch,WebSearch")
 	} else {
-		args = append(args, "--restricted", "--tools", "", "--allowedTools", allowed)
+		// Ignore user/project/local settings files so nothing saved in the home
+		// volume can re-enable tools, hooks or plugins on the next run.
+		args = append(args, "--restricted", "--setting-sources", "", "--tools", "", "--allowedTools", allowed)
 	}
 	if a.h.fakeProvider {
 		// The fake provider of the proof. A real run uses the model of the

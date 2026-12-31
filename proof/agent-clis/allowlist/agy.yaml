@@ -10,9 +10,13 @@ dial_timeout_seconds: 10
 idle_timeout_seconds: 60
 allowed_tailnet_hosts: []
 allowed_domains:
-  # The endpoint of the Antigravity CLI, which is the default of its own
-  # --cloud_code_endpoint flag.
+  # Default Antigravity endpoint (--cloud_code_endpoint).
   - daily-cloudcode-pa.googleapis.com
-  # The sign-in of Google.
+  # Production Cloud Code endpoint referenced by the binary.
+  - cloudcode-pa.googleapis.com
+  # Google OAuth authorization endpoint.
   - accounts.google.com
+  # Google OAuth token exchange, refresh and device flow (/token, /device/code).
   - oauth2.googleapis.com
+  # Google OAuth userinfo endpoint (/oauth2/v2/userinfo).
+  - www.googleapis.com

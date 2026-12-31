@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds the two binaries and the six images of the proof.
+# Builds the two binaries and the images of the proof, with the factory's own egress proxy and credential gateway.
 # Usage: proof/agent-clis/build-images.sh
 set -euo pipefail
 
@@ -15,5 +15,14 @@ for name in sandbox claude codex omp agy server; do
     -f "$here/docker/$name/Dockerfile" \
     -t "$prefix-$name" \
     "$here" >/dev/null
+  echo "built $prefix-$name"
+done
+
+for pair in "sandbox-egress-proxy egress-proxy" "credential-gateway credential-gateway"; do
+  read -r source name <<<"$pair"
+  docker build -q \
+    -f "$here/../../nodes/bright/images/$source/Dockerfile" \
+    -t "$prefix-$name" \
+    "$here/../.." >/dev/null
   echo "built $prefix-$name"
 done

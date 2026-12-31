@@ -1,106 +1,112 @@
 # Entrar na conta de um CLI
 
-**Ainda não execute este roteiro.** O modo real está desativado enquanto as verificações e o isolamento das credenciais são corrigidos.
-
-
-Este passo é feito por você, na sua máquina, com um terminal na frente.
-Nenhum login, senha ou código passa por este repositório, por um log ou por
-uma conversa.
-
-Um CLI por vez. Para sair, veja o final desta página.
+Este roteiro é feito por você, na sua máquina, em um terminal interativo.
+Nenhum login, senha, código ou chave passa pelo repositório, pelos logs ou pela
+conversa.
 
 ## O que você vai precisar
 
 - Docker rodando na máquina.
-- A sua conta do fornecedor (Claude, ChatGPT, Anthropic ou Google), com o
-  plano pago que você já usa.
+- Suas contas de Claude, ChatGPT (com login por código de dispositivo ativado
+  nas configurações de segurança) e Google Antigravity (`agy`).
+- Uma chave de API da Z.AI (GLM) para o `omp` (o `omp` **não** usa o login do
+  Claude).
 
-## Antes do primeiro login
+## 1. Construir as imagens (uma vez, ~2-4 min)
 
-Rode este comando uma vez, na raiz do repositório:
+Na raiz do repositório:
 
 ```sh
 proof/agent-clis/build-images.sh
 ```
 
-Ele constrói as imagens dos quatro programas. Nada do seu login entra na
-imagem.
+## 2. Entrar em `claude`, `codex` e `agy`
 
-## Entrar
-
-Escolha o seu CLI e rode o comando correspondente:
+Os três rodam em rede interna isolada e só alcançam o fornecedor pelo proxy de
+saída da fábrica. Se algo falhar, o script mostra os hosts que o proxy recusou.
 
 ```sh
 proof/agent-clis/login.sh claude
 proof/agent-clis/login.sh codex
-proof/agent-clis/login.sh omp
 proof/agent-clis/login.sh agy
 ```
 
-O que acontece:
+O que você vê e quanto tempo leva:
 
-1. O comando abre o programa do fornecedor no terminal.
-2. O fornecedor mostra um endereço (URL) e, às vezes, pede um código.
-3. **Você** abre esse endereço no navegador do seu computador, entra na sua
-   conta e, se aparecer um código, digita esse código no terminal.
-4. O programa grava a sua entrada dentro de um lugar que só ele enxerga
-   (um volume do Docker chamado `agentcli-<cli>-home`).
-5. O comando termina mostrando só uma frase:
+| CLI | O que aparece no terminal | Tempo aproximado |
+|---|---|---|
+| `claude` | Uma URL da Anthropic; abra no navegador, autorize e cole o código no terminal | 1–2 min |
+| `codex` | Uma URL da OpenAI e um código de dispositivo; abra no navegador, entre e digite o código | 1–2 min |
+| `agy` | Uma URL do Google (`--no-browser`); abra no navegador, entre e cole o código no terminal | 1–2 min |
 
-   - `== <cli>: signed in` — você entrou.
-   - `== <cli>: not signed in` — não entrou (falhou ou cancelou).
+Ao final, aparece apenas `== <cli>: signed in` ou `== <cli>: not signed in`
+(com a lista de hosts recusados pelo proxy, se houver).
 
-Se aparecer `not signed in`, é só rodar o mesmo comando de novo.
-
-## O que o comando **não** faz
-
-- Ele **não mostra** a sua senha, o seu token ou o seu código.
-- Ele **não copia** o seu login para outro lugar.
-- Ele **não manda** o seu login para nenhum servidor nosso: o programa do
-  fornecedor fala direto com o fornecedor.
-- Ele **não** deixa o seu login dentro do projeto, do git ou de uma imagem.
-
-## Rodar a prova de verdade (opcional)
-
-Depois de entrar, você pode rodar os testes com a sua conta de verdade:
+## 3. Configurar a chave da Z.AI para o `omp` (~30 s)
 
 ```sh
-proof/agent-clis/run.sh --real claude
+proof/agent-clis/login.sh omp
 ```
 
-O que isso faz: o programa roda dentro de um container que só enxerga a sua
-conta e o servidor do fornecedor, e a prova mede quanto tempo e quantos
-tokens cada tarefa gastou. A prova **para sozinha** se passar do limite de
-tempo ou de chamadas, e mostra o total no fim.
+O comando pede a chave `Z.AI API key (hidden):` sem mostrar o que você digita e
+grava em `${XDG_CONFIG_HOME:-$HOME/.config}/aitown/omp-gateway.env` (permissão
+`0600`). Só o container do `credential-gateway` recebe essa chave; o `omp`
+recebe apenas um placeholder e chama o GLM (`zai/glm-5.4`) pelo gateway.
 
-Para entrar com outro programa, troque `claude` por `codex`, `omp` ou `agy`.
+## 4. Rodar tudo que está conectado
 
-## Sair
+Um comando roda todos os CLIs que têm login ou chave, depois o takeover
+(`claude -> codex`) se ambos estiverem conectados, e gera um único resumo sem
+segredos:
 
-Quando quiser tirar o seu login da máquina:
+```sh
+proof/agent-clis/run.sh --real --all-signed-in
+```
+
+O arquivo para compartilhar fica em:
+
+```sh
+proof/agent-clis/results/real-summary.txt
+```
+
+Ele contém apenas resultado (`ok=true/false`), verificações que falharam,
+contagem reportada pelo CLI (`num_turns`, `token_usage_updates` ou
+`usage_updates`), tempo gasto, estado do gateway e hosts recusados pelo proxy.
+
+## Cota e limites esperados
+
+Os prompts de `session`, `message`, `cancel` e `fix` são curtos. Por padrão,
+cada CLI tem limite de **10 minutos** e **25 chamadas reportadas** (o tempo é
+o limite rígido, porque o Claude só informa `num_turns` ao final do turno).
+Na prática, cada CLI deve gastar cerca de **10 a 15 chamadas curtas** no fluxo
+completo; o `takeover` soma mais algumas chamadas curtas de `claude` e `codex`.
+
+Para um CLI específico ou limite menor:
+
+```sh
+proof/agent-clis/run.sh --real claude -max-minutes 10 -max-calls 25
+proof/agent-clis/run.sh --real agy --own-tools
+```
+
+## 5. Sair (apagar logins e chave)
 
 ```sh
 proof/agent-clis/logout.sh claude
+proof/agent-clis/logout.sh codex
+proof/agent-clis/logout.sh agy
+proof/agent-clis/logout.sh omp
 ```
 
-O comando pergunta para você digitar `REMOVE`. Se você digitar, o volume com
-o login é apagado. **Não dá para recuperar depois**: é preciso entrar de novo.
+Cada comando pede para digitar `REMOVE`. Volumes de login são apagados e, no
+caso do `omp`, o arquivo `omp-gateway.env` também é removido.
 
-## Se algo der errado
+## Problemas reais
 
 | Situação | O que fazer |
 |---|---|
-| `not signed in` | Rode o comando de novo. Se persistir, o fornecedor pode estar bloqueando o acesso pelo proxy da fábrica. |
-| O navegador não abre o endereço | Copie o endereço e abra no navegador do seu computador. |
-| O fornecedor pede um código | O código vai aparecer na tela do fornecedor, dentro do terminal. Digite ele no terminal, não aqui. |
-| `docker: command not found` | Instale o Docker e rode `docker ps` para conferir. |
-| Quer apagar tudo e recomeçar | `proof/agent-clis/logout.sh <cli>` e depois `proof/agent-clis/login.sh <cli>`. |
-
-## Resumo
-
-```sh
-proof/agent-clis/build-images.sh      # uma vez
-proof/agent-clis/login.sh claude      # entre na sua conta
-proof/agent-clis/run.sh --real claude # rode a prova com a sua conta
-proof/agent-clis/logout.sh claude     # apague o login da máquina
-```
+| `not signed in` seguido de `proxy refused hosts:` | Falta um host na allowlist do CLI; envie os nomes exibidos (não contêm segredos). |
+| `codex`: erro no login por código de dispositivo | Ative o login por código de dispositivo nas configurações de segurança da conta/workspace ChatGPT. |
+| `omp`: `key file missing` | Rode `proof/agent-clis/login.sh omp` e informe a chave da Z.AI. |
+| `run.sh --real` sai com código diferente de zero | Abra `proof/agent-clis/results/real-summary.txt` e veja `failed=[...]`. |
+| `docker: command not found` | Instale/inicie o Docker e confira com `docker ps`. |
+| Recomeçar do zero | `proof/agent-clis/logout.sh <cli>` e depois `proof/agent-clis/login.sh <cli>`. |

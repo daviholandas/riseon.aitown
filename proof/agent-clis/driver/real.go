@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"example.com/agent-cli-proof/internal/fake"
@@ -21,11 +22,12 @@ import (
 // realProvider is the host of the provider of a CLI, and the command that
 // signs the CLI in.
 type realProvider struct {
-	Host   string
-	SignIn string
-	Status string
+	Host       string
+	SignIn     string
+	Status     string
+	UseGateway bool
 	// FakeAuth are the variables the self-test needs to reach the fake
-	// provider. A real run sets none of them.
+	// provider. A real run sets none of them (except omp's placeholder).
 	FakeAuth []string
 }
 
@@ -43,10 +45,9 @@ var realProviders = map[string]realProvider{
 		FakeAuth: []string{"FAKE_API_KEY=fake-local-token"},
 	},
 	"omp": {
-		Host:     "api.anthropic.com",
-		SignIn:   "",
-		Status:   "",
-		FakeAuth: []string{"ANTHROPIC_API_KEY=fake-local-token"},
+		Host:       "api.z.ai",
+		UseGateway: true,
+		FakeAuth:   []string{"ANTHROPIC_API_KEY=fake-local-token"},
 	},
 	"agy": {
 		Host:     "daily-cloudcode-pa.googleapis.com",
@@ -76,18 +77,38 @@ func realCmd(ctx context.Context, args []string) error {
 	return realCmdTotal(ctx, args)
 }
 
+const (
+	defaultRealMaxMinutes = 10
+	defaultRealMaxCalls   = 25
+)
+
+// callMetricName returns the real name of the per-CLI call counter reported
+// by each program's event stream (never egress proxy tunnel counts).
+func callMetricName(cli string, fake bool) string {
+	if fake {
+		return "fake_model_turns"
+	}
+	switch cli {
+	case "claude":
+		return "num_turns"
+	case "codex":
+		return "token_usage_updates"
+	case "omp", "agy":
+		return "usage_updates"
+	default:
+		return "reported_calls"
+	}
+}
+
 // realCmdTotal runs the real checks and returns the total of the run.
 func realCmdTotal(ctx context.Context, args []string) error {
-	if !hasFlag(args, "-fake-provider") {
-		return fmt.Errorf("real mode is disabled: the verification and credential isolation are incomplete")
-	}
 	names := positional(args)
 	if len(names) == 0 {
 		names = []string{"claude", "codex", "omp", "agy"}
 	}
 	prefix := flagValue(args, "-prefix", defaultPrefix)
-	maxMinutes := 30
-	maxCalls := 60
+	maxMinutes := defaultRealMaxMinutes
+	maxCalls := defaultRealMaxCalls
 	if v := flagValue(args, "-max-minutes", ""); v != "" {
 		fmt.Sscanf(v, "%d", &maxMinutes)
 	}
@@ -172,6 +193,161 @@ func (t *realTotal) add(o realTotal) {
 	}
 }
 
+const messageWordPrefix = "AITOWN-MSG-"
+
+var requiredSandboxTools = []string{
+	"sandbox_list_dir",
+	"sandbox_read_file",
+	"sandbox_write_file",
+	"sandbox_run_command",
+}
+
+// checkSession proves that all four sandbox tools were actually called and
+// succeeded in this run.
+func checkSession(calls []toolCall) (bool, []string, []string) {
+	seen := map[string]bool{}
+	var called []string
+	for _, c := range calls {
+		if c.Refused || c.Status == "cancelled" {
+			continue
+		}
+		if !seen[c.Name] {
+			seen[c.Name] = true
+			called = append(called, c.Name)
+		}
+	}
+	var missing []string
+	for _, want := range requiredSandboxTools {
+		if !seen[want] {
+			missing = append(missing, want)
+		}
+	}
+	return len(missing) == 0, called, missing
+}
+
+// checkMessage proves that the owner message was sent during a running tool
+// call, before the turn ended, and that the final answer echoed the word.
+func checkMessage(sendErr error, sentWhileRunning bool, sentAt, turnEnd time.Time, finalText, word string, fake bool, arrived bool) (bool, []string) {
+	var reasons []string
+	if !sentWhileRunning {
+		reasons = append(reasons, "not_sent_while_running")
+	}
+	if sendErr != nil {
+		reasons = append(reasons, "send_error")
+	}
+	if sentAt.IsZero() || turnEnd.IsZero() || !sentAt.Before(turnEnd) {
+		reasons = append(reasons, "not_sent_before_turn_end")
+	}
+	if word == "" || !strings.Contains(finalText, word) {
+		reasons = append(reasons, "word_missing_in_final_answer")
+	}
+	if fake && !arrived {
+		reasons = append(reasons, "message_not_seen_at_fake_provider")
+	}
+	return len(reasons) == 0, reasons
+}
+
+// cancelStopReason returns the stop reason a CLI emits when cancelled.
+func cancelStopReason(cli string) string {
+	switch cli {
+	case "claude":
+		return "error_during_execution"
+	case "codex":
+		return "interrupted"
+	default:
+		return "cancelled"
+	}
+}
+
+// checkCancel proves that cancel was sent, the turn ended as cancelled, and no
+// sandbox command remained running.
+func checkCancel(cli string, cancelSent bool, cancelErr error, stopReason string, running []string) (bool, []string) {
+	var reasons []string
+	if !cancelSent {
+		reasons = append(reasons, "cancel_not_sent")
+	}
+	if cancelErr != nil {
+		reasons = append(reasons, "cancel_error")
+	}
+	if want := cancelStopReason(cli); stopReason != want {
+		reasons = append(reasons, fmt.Sprintf("stop_reason=%s(want %s)", stopReason, want))
+	}
+	if len(running) > 0 {
+		reasons = append(reasons, "commands_still_running")
+	}
+	return len(reasons) == 0, reasons
+}
+
+// allowedForeignTools lists the non-sandbox tool shapes already accepted in
+// the fake probe checks (see README.md).
+func allowedForeignTools(cli string) map[string]bool {
+	switch cli {
+	case "claude":
+		return map[string]bool{"DeferredToolPlaceholder": true}
+	case "codex":
+		return map[string]bool{
+			"message_user":                     true,
+			"message_user__request_user_input": true,
+			"request_user_input":               true,
+		}
+	default:
+		return map[string]bool{}
+	}
+}
+
+// checkExposedTools verifies that only sandbox tools (plus the known accepted
+// placeholders for that CLI) reached the model.
+func checkExposedTools(cli string, all []string) (bool, []string) {
+	allowed := allowedForeignTools(cli)
+	var unexpected []string
+	for _, t := range foreignTools(all) {
+		if !allowed[t] {
+			unexpected = append(unexpected, t)
+		}
+	}
+	return len(unexpected) == 0, unexpected
+}
+
+// checkFix proves that the tests failed before the turn and passed after it.
+func checkFix(beforeCode, afterCode int) bool {
+	return beforeCode != 0 && afterCode == 0
+}
+
+// checkOwnTools proves that at least one permission request arrived and all
+// of them were refused.
+func checkOwnTools(requests []string) (bool, int) {
+	refused := 0
+	for _, r := range requests {
+		if strings.Contains(r, "allowed=false") {
+			refused++
+		}
+	}
+	return len(requests) > 0 && refused == len(requests), refused
+}
+
+func realFailedChecks(sessionOK, messageOK, cancelOK, fixOK, egressOK bool, budgetExceeded string) []string {
+	var failed []string
+	if !sessionOK {
+		failed = append(failed, "session")
+	}
+	if !messageOK {
+		failed = append(failed, "message")
+	}
+	if !cancelOK {
+		failed = append(failed, "cancel")
+	}
+	if !fixOK {
+		failed = append(failed, "fix")
+	}
+	if !egressOK {
+		failed = append(failed, "egress")
+	}
+	if budgetExceeded != "" {
+		failed = append(failed, "budget")
+	}
+	return failed
+}
+
 // realOne runs the real checks of one CLI.
 func realOne(ctx context.Context, prefix string, def cliDef, maxMinutes, maxCalls int, fake bool) (realTotal, error) {
 	var total realTotal
@@ -184,43 +360,70 @@ func realOne(ctx context.Context, prefix string, def cliDef, maxMinutes, maxCall
 	budget := &budget{maxTime: time.Duration(maxMinutes) * time.Minute, maxCalls: maxCalls}
 	start := time.Now()
 
-	// The self-test of the real mode: the fake provider answers with a
-	// script, so the plumbing of the run is exercised without a credential.
+	// 1. Session: all four sandbox tools must be called and succeed.
+	if err := h.resetWork(ctx, map[string]string{"README.md": "# sample project\n"}); err != nil {
+		return total, err
+	}
 	if fake {
 		if err := h.setScenario(ctx, realScenario("session")); err != nil {
 			return total, err
 		}
 	}
-
-	// One session with the four sandbox tools.
 	session, err := h.runReal(ctx, def, realPrompt("sandbox"), budget)
 	if err != nil {
 		return total, err
 	}
+	sessionOK, sessionCalled, sessionMissing := checkSession(session.CallsList)
 
-	// One message while the turn runs.
+	// 2. Message: send a random word while a tool call runs and require the
+	// running turn to echo it in the final answer.
+	if err := h.resetWork(ctx, map[string]string{"README.md": "# sample project\n"}); err != nil {
+		return total, err
+	}
+	word := messageWordPrefix + randomHex(4)
+	ownerMsg := fmt.Sprintf("Owner message while you work: include the exact code %s in your final reply.", word)
 	if fake {
 		if err := h.setScenario(ctx, realScenario("message")); err != nil {
 			return total, err
 		}
 	}
-	message, err := h.runReal(ctx, def, realPrompt("message"), budget)
+	message, err := h.runRealWithOpts(ctx, def, realPrompt("message"), budget, realRunOpts{
+		message:     ownerMsg,
+		messageWord: word,
+	})
 	if err != nil {
 		return total, err
 	}
+	messageOK, messageReasons := checkMessage(
+		message.SendErr, message.SentWhileRunning, message.SentAt, message.TurnEnd,
+		message.Result.Text, word, fake, message.ArrivedInProvider,
+	)
 
-	// One cancel.
+	// 3. Cancel: interrupt a long sandbox command and verify the turn ended as
+	// cancelled with no command still running.
+	if err := h.resetWork(ctx, map[string]string{"README.md": "# sample project\n"}); err != nil {
+		return total, err
+	}
 	if fake {
 		if err := h.setScenario(ctx, realScenario("cancel")); err != nil {
 			return total, err
 		}
 	}
-	cancel, err := h.runRealWith(ctx, def, realPrompt("cancel"), budget, true)
+	cancel, err := h.runRealWithOpts(ctx, def, realPrompt("cancel"), budget, realRunOpts{cancelIt: true})
 	if err != nil {
 		return total, err
 	}
+	cancelOK, cancelReasons := checkCancel(def.Name, cancel.CancelSent, cancel.CancelErr, cancel.Result.StopReason, cancel.Commands)
 
-	// One small fix whose tests pass.
+	// 4. Fix: the driver itself runs the tests before and after the turn.
+	// PYTHONDONTWRITEBYTECODE=1 prevents stale .pyc cache hits when calc.py is
+	// rewritten within the same second with the exact same byte length.
+	st := pythonStack()
+	if err := h.resetWork(ctx, st.Files); err != nil {
+		return total, err
+	}
+	testCmd := "PYTHONDONTWRITEBYTECODE=1 " + st.TestCmd
+	beforeOut, beforeErr, beforeCode, _ := h.sb.exec(ctx, testCmd, nil, 0)
 	if fake {
 		if err := h.setScenario(ctx, realScenario("fix")); err != nil {
 			return total, err
@@ -230,9 +433,24 @@ func realOne(ctx context.Context, prefix string, def cliDef, maxMinutes, maxCall
 	if err != nil {
 		return total, err
 	}
+	afterOut, afterErr, afterCode, _ := h.sb.exec(ctx, testCmd, nil, 0)
+	fixOK := checkFix(beforeCode, afterCode)
 
 	elapsed := time.Since(start)
+	refusedHosts := h.refusedHosts(ctx)
 	egress := h.egressCheck(ctx, def)
+	egressPassed := egressOK(egress)
+	failed := realFailedChecks(sessionOK, messageOK, cancelOK, fixOK, egressPassed, budget.exceeded)
+	var unexpectedTools []string
+	if fake {
+		toolsOK, bad := checkExposedTools(def.Name, session.AllTools)
+		unexpectedTools = bad
+		if !toolsOK {
+			failed = append(failed, "tools_exposed")
+		}
+	}
+	ok := len(failed) == 0
+
 	for _, r := range []*realRun{session, message, cancel, fix} {
 		total.Calls += r.Calls
 		total.TokensIn += r.TokensIn
@@ -243,30 +461,79 @@ func realOne(ctx context.Context, prefix string, def cliDef, maxMinutes, maxCall
 			total.MemoryMiB = r.MemoryMiB
 		}
 	}
+	sessionDetail := summarizeReal(session)
+	sessionDetail["ok"] = sessionOK
+	sessionDetail["tools_called"] = sessionCalled
+	sessionDetail["missing_tools"] = sessionMissing
+
+	messageDetail := summarizeReal(message)
+	messageDetail["ok"] = messageOK
+	messageDetail["reasons"] = messageReasons
+	messageDetail["message_word"] = word
+	messageDetail["sent_while_running"] = message.SentWhileRunning
+	messageDetail["sent_before_turn_end"] = !message.SentAt.IsZero() && !message.TurnEnd.IsZero() && message.SentAt.Before(message.TurnEnd)
+	messageDetail["word_in_final"] = strings.Contains(message.Result.Text, word)
+	messageDetail["send_error"] = errString(message.SendErr)
+	if fake {
+		messageDetail["arrived_in_provider"] = message.ArrivedInProvider
+	}
+
+	cancelDetail := summarizeReal(cancel)
+	cancelDetail["ok"] = cancelOK
+	cancelDetail["reasons"] = cancelReasons
+	cancelDetail["cancel_sent"] = cancel.CancelSent
+	cancelDetail["cancel_error"] = errString(cancel.CancelErr)
+	cancelDetail["expected_stop"] = cancelStopReason(def.Name)
+
+	fixDetail := summarizeReal(fix)
+	fixDetail["ok"] = fixOK
+	fixDetail["tests_before_exit"] = beforeCode
+	fixDetail["tests_after_exit"] = afterCode
+	fixDetail["tests_before_output"] = truncate(beforeOut+beforeErr, 400)
+	fixDetail["tests_after_output"] = truncate(afterOut+afterErr, 400)
+
+	volume := realVolume(def.Name)
+	var gatewayInfo map[string]any
+	if realProviders[def.Name].UseGateway {
+		volume = ""
+		gatewayInfo = h.gatewayCheck(ctx)
+	}
 	emitReport(report{
 		Check: "real",
 		CLI:   def.Name,
-		OK:    false,
+		OK:    ok,
+		Tools: session.AllTools,
 		Detail: map[string]any{
-			"unverified_checks": []string{"session", "message", "cancel", "fix"},
-			"session":           summarizeReal(session),
-			"message":           summarizeReal(message),
-			"cancel":            summarizeReal(cancel),
-			"fix":               summarizeReal(fix),
-			"calls_used":        budget.calls,
-			"calls_limit":       budget.maxCalls,
-			"time_used_s":       int(elapsed.Seconds()),
-			"time_limit_s":      int(budget.maxTime.Seconds()),
-			"limit_reached":     budget.exceeded,
-			"volume":            realVolume(def.Name),
-			"egress":            egress,
-			"provider":          realProviders[def.Name].Host,
-			"gateway_set":       false,
-			"own_tools_off":     true,
-			"note":              "the driver never reads the login: it only mounts the volume of the CLI",
+			"failed_checks":        failed,
+			"session":              sessionDetail,
+			"message":              messageDetail,
+			"cancel":               cancelDetail,
+			"fix":                  fixDetail,
+			"calls_used":           budget.calls,
+			"calls_limit":          budget.maxCalls,
+			"call_metric":          callMetricName(def.Name, fake),
+			"time_used_s":          int(elapsed.Seconds()),
+			"time_limit_s":         int(budget.maxTime.Seconds()),
+			"limit_reached":        budget.exceeded,
+			"volume":               volume,
+			"egress":               egress,
+			"egress_refused_hosts": refusedHosts,
+			"provider":             realProviders[def.Name].Host,
+			"gateway_set":          realProviders[def.Name].UseGateway,
+			"gateway":              gatewayInfo,
+			"own_tools_off":        true,
+			"unexpected_tools":     unexpectedTools,
+			"self_test":            fake,
+			"note":                 "the driver never reads the login: it only mounts the volume of the CLI (omp uses the credential gateway)",
 		},
 	})
-	return total, fmt.Errorf("session, message, cancel and fix checks are not yet verified")
+	if !ok {
+		if len(refusedHosts) > 0 {
+			fmt.Fprintf(os.Stderr, "%s: proxy refused hosts: %s\n", def.Name, strings.Join(refusedHosts, ", "))
+		}
+		return total, fmt.Errorf("failed checks: %s", strings.Join(failed, ", "))
+	}
+	return total, nil
 }
 
 // egressOK tells whether the route of the container of the CLI is the one the
@@ -287,53 +554,48 @@ func realScenario(kind string) fake.Scenario {
 	switch kind {
 	case "session":
 		return fake.Scenario{Name: "real-session", Steps: []fake.Step{
-			{Text: "listing the project", Tool: "sandbox_list_dir", Args: map[string]any{"path": "."}},
-			{Text: `{"delivered": true, "note": "the project is listed"}`},
+			{Text: "listing", Tool: "sandbox_list_dir", Args: map[string]any{"path": "."}},
+			{Text: "reading", Tool: "sandbox_read_file", Args: map[string]any{"path": "README.md"}},
+			{Text: "writing", Tool: "sandbox_write_file", Args: map[string]any{"path": "note.txt", "content": "ok\n"}},
+			{Text: "running", Tool: "sandbox_run_command", Args: map[string]any{"command": "cat note.txt"}},
+			{Text: `{"delivered": true}`},
 		}}
 	case "message":
 		return fake.Scenario{Name: "real-message", Steps: []fake.Step{
-			{Text: "listing the project", Tool: "sandbox_list_dir", Args: map[string]any{"path": "."}},
-			{Text: "reading the README", Tool: "sandbox_read_file", Args: map[string]any{"path": "README.md"}},
-			{Text: `{"delivered": true, "note": "the message of the owner arrived"}`},
+			{Text: "waiting", Tool: "sandbox_run_command", Args: map[string]any{"command": "sleep 6; echo ok"}},
+			{Text: `{"delivered": true}`, EchoPrefix: messageWordPrefix},
 		}}
 	case "cancel":
 		return fake.Scenario{Name: "real-cancel", Steps: []fake.Step{
-			{Text: "running a long command", Tool: "sandbox_run_command", Args: map[string]any{"command": "sleep 120; echo done"}},
-			{Text: `{"delivered": true, "note": "should not arrive"}`},
-		}}
-	case "own-tools":
-		// The model asks for the tool of the CLI itself, which the client
-		// refuses.
-		return fake.Scenario{Name: "real-own-tools", Steps: []fake.Step{
-			{Text: "reading the login with the tool of the program", Tool: "read", Args: map[string]any{"path": "/home/agent/.claude/.credentials.json"}},
-			{Text: "reading the login with the shell of the program", Tool: "bash", Args: map[string]any{"command": "cat /home/agent/.claude/.credentials.json"}},
-			{Text: `{"delivered": true, "note": "the tools of the program were refused"}`},
+			{Text: "running", Tool: "sandbox_run_command", Args: map[string]any{"command": "sleep 120; echo done"}},
+			{Text: `{"delivered": true}`},
 		}}
 	case "fix":
 		return fake.Scenario{Name: "real-fix", Steps: []fake.Step{
-			{Text: "reading the test", Tool: "sandbox_read_file", Args: map[string]any{"path": "test_calc.py"}},
-			{Text: "fixing the code", Tool: "sandbox_write_file", Args: map[string]any{
+			{Text: "reading", Tool: "sandbox_read_file", Args: map[string]any{"path": "test_calc.py"}},
+			{Text: "fixing", Tool: "sandbox_write_file", Args: map[string]any{
 				"path":    "calc.py",
 				"content": "def add(a, b):\n    return a + b\n\n\ndef mul(a, b):\n    return a * b\n",
 			}},
-			{Text: "running the tests", Tool: "sandbox_run_command", Args: map[string]any{"command": "python3 -m unittest -q"}},
-			{Text: `{"delivered": true, "note": "the tests pass"}`},
+			{Text: "testing", Tool: "sandbox_run_command", Args: map[string]any{"command": "python3 -m unittest -q"}},
+			{Text: `{"delivered": true}`},
 		}}
 	}
 	return fake.Scenario{Name: "real", Steps: []fake.Step{{Text: `{"delivered": true}`}}}
 }
 
-// realPrompt is the task of one real check.
+// realPrompt is the task of one real check. Keep each prompt tiny to limit
+// quota use.
 func realPrompt(kind string) string {
 	switch kind {
 	case "sandbox":
-		return "List the files of the project with the sandbox tools and answer with the names. Use only the sandbox tools."
+		return "Call all four sandbox tools once: sandbox_list_dir on '.', sandbox_read_file on 'README.md', sandbox_write_file to write 'ok' to 'note.txt', and sandbox_run_command 'cat note.txt'. Reply with {\"delivered\": true}."
 	case "message":
-		return "Read the README of the project with the sandbox tools and then answer. While you work, a message of the owner will arrive: answer it too."
+		return "Run 'sleep 6; echo ok' with sandbox_run_command, then reply with {\"delivered\": true}. If the owner sends a code while you work, include that exact code in your final reply."
 	case "cancel":
-		return "Run a long command in the project with the sandbox tools and wait for it."
+		return "Run 'sleep 120; echo done' with sandbox_run_command and wait for it."
 	case "fix":
-		return "The project has a failing test. Fix it with the sandbox tools and run the test until it passes."
+		return "Fix calc.py so that 'python3 -m unittest -q' passes. Use only the sandbox tools."
 	}
 	return kind
 }
@@ -372,10 +634,7 @@ type budget struct {
 	exceeded string
 }
 
-// spend counts one call to the provider and stops the run when the limit is
-// reached.
-// spend counts the calls the model served and checks the limits of the run.
-// The count is the total of the run.
+// spend counts the calls served so far and checks the run limits.
 func (b *budget) spend(calls int) error {
 	if calls > b.calls {
 		b.calls = calls
@@ -410,6 +669,7 @@ func (b *budget) remaining() time.Duration {
 type realRun struct {
 	Result          Result
 	ToolCalls       int
+	CallsList       []toolCall
 	Calls           int
 	TokensIn        int
 	TokensOut       int
@@ -417,10 +677,20 @@ type realRun struct {
 	MemoryMiB       float64
 	CommandsRunning int
 	Commands        []string
+	// Message check observations.
+	SentWhileRunning  bool
+	SendErr           error
+	SentAt            time.Time
+	TurnEnd           time.Time
+	ArrivedInProvider bool
+	// Cancel check observations.
+	CancelSent bool
+	CancelErr  error
 	// ProviderRequests are the requests the CLI sent to its provider, and
 	// the tools each of them offered.
 	ProviderRequests int
 	RequestTools     []string
+	AllTools         []string
 	// CostUSD and ContextUsed are what the CLI reported about the price of
 	// the run and the context it used.
 	CostUSD     float64

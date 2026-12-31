@@ -47,16 +47,33 @@ func (a *codexAgent) ownTools(on bool) {
 	a.mu.Unlock()
 }
 
+// codexRestrictArgs are the CLI overrides that disable Codex's own tools
+// regardless of what is written in ~/.codex/config.toml.
+func codexRestrictArgs() []string {
+	return []string{
+		"-c", `approval_policy="never"`,
+		"-c", `sandbox_mode="read-only"`,
+		"-c", `web_search="disabled"`,
+		"-c", `features.shell_tool=false`,
+		"-c", `features.view_image=false`,
+		"-c", `features.unified_exec=false`,
+		"-c", `features.goals=false`,
+		"-c", `features.multi_agent=false`,
+		"-c", `features.apps=false`,
+		"-c", `features.code_mode={enabled=false}`,
+		"-c", `agents.enabled=false`,
+	}
+}
+
 func (a *codexAgent) Start(ctx context.Context, prompt string) error {
 	args := []string{"sh", "-c", `echo $$ > /tmp/cli.pid; exec "$@"`, "sh", "codex", "app-server", "--listen", "stdio://"}
-	if !a.h.fakeProvider {
-		// A real run: the configuration of the owner is not touched, so the
-		// factory passes its own limits on the command line.
-		args = append(args,
-			"-c", `approval_policy="never"`,
-			"-c", `sandbox_mode="read-only"`,
-			"-c", `web_search="disabled"`,
-			"-c", `features.shell_tool=false`)
+	a.mu.Lock()
+	own := a.own
+	a.mu.Unlock()
+	if !own {
+		// Pass every restriction on the command line so nothing saved in the
+		// home volume can re-enable Codex's own tools on the next run.
+		args = append(args, codexRestrictArgs()...)
 	}
 	p, err := a.c.startProcess(ctx, args...)
 	if err != nil {
