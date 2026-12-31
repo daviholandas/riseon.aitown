@@ -3,7 +3,6 @@
 
 mock_provider "cloudflare" {}
 mock_provider "github" {}
-mock_provider "hostinger" {}
 
 variables {
   domain                = "example.com"
@@ -12,22 +11,12 @@ variables {
 
   servers = {
     node-a = {
-      vps_id         = 101
-      plan           = "hostingercom-vps-kvm4-1m"
-      data_center_id = 1
-      template_id    = 1214
-      hostname       = "node-a.example.com"
-      ipv4           = "203.0.113.10"
-      ipv6           = "2001:db8::10"
+      ipv4 = "203.0.113.10"
+      ipv6 = "2001:db8::10"
     }
     node-b = {
-      vps_id         = 102
-      plan           = "hostingercom-vps-kvm2-1m"
-      data_center_id = 1
-      template_id    = 1214
-      hostname       = "node-b.example.com"
-      ipv4           = "203.0.113.20"
-      ipv6           = "2001:db8::20"
+      ipv4 = "203.0.113.20"
+      ipv6 = "2001:db8::20"
     }
   }
 
@@ -46,11 +35,14 @@ variables {
   github_repositories = {
     "example-factory" = {
       default_branch               = "main"
-      ruleset_name                 = "factory-default-branch"
       ruleset_id                   = 1001
       required_checks              = ["validate", "project-kit"]
       image_signing_environment    = true
       signing_deployment_policy_id = 2001
+    }
+    "example-deploy" = {
+      default_branch = "main"
+      ruleset_id     = 0
     }
   }
 }
@@ -79,14 +71,6 @@ override_resource {
 
 override_resource {
   target = cloudflare_r2_bucket.backup["handover"]
-}
-
-override_resource {
-  target = hostinger_vps.servers["node-a"]
-}
-
-override_resource {
-  target = hostinger_vps.servers["node-b"]
 }
 
 override_resource {
@@ -121,35 +105,52 @@ run "adopted_resources_keep_their_names" {
   assert {
     condition = (
       length(local.dns_records) == 4 &&
-      alltrue([for key in keys(local.dns_records) : contains(["headscale.a", "headscale.aaaa", "site.app.a", "site.app.aaaa"], key)])
+      alltrue([for key in keys(local.dns_records) : contains(["headscale.a", "headscale.aaaa", "site.app.a", "site.app.aaaa"], key)]) &&
+      alltrue([for key in keys(local.dns_records) : contains(keys(local.dns_imports), key)])
     )
-    error_message = "Only the public Headscale record and public product site records may be managed."
+    error_message = "Only the public Headscale record and public product site records may be managed, and existing ids must be imported."
   }
 
   assert {
     condition = (
       cloudflare_r2_bucket.backup["bright"].name == "example-bright" &&
       cloudflare_r2_bucket.backup["handover"].name == "example-handover" &&
-      cloudflare_r2_bucket_lifecycle.backup["bright"].bucket_name == "example-bright"
+      cloudflare_r2_bucket_lifecycle.backup["bright"].bucket_name == "example-bright" &&
+      cloudflare_r2_bucket_lifecycle.backup["bright"].rules[0].abort_multipart_uploads_transition.condition.max_age == 604800 &&
+      cloudflare_r2_bucket_lifecycle.backup["bright"].rules[0].delete_objects_transition == null
     )
-    error_message = "Backup buckets do not match the configured names."
-  }
-
-  assert {
-    condition = (
-      hostinger_vps.servers["node-a"].hostname == "node-a.example.com" &&
-      hostinger_vps.servers["node-b"].hostname == "node-b.example.com"
-    )
-    error_message = "Servers must be imported under stable keys."
+    error_message = "Backup buckets must only abort incomplete multipart uploads; no lifecycle rule may delete objects."
   }
 
   assert {
     condition = (
       github_repository_environment.image_signing["example-factory"].environment == "image-signing" &&
-      github_repository_environment_deployment_policy.image_signing["example-factory"].branch_pattern == "main" &&
-      github_repository_ruleset.default_branch["example-factory"].name == "factory-default-branch"
+      github_repository_environment_deployment_policy.image_signing["example-factory"].branch_pattern == "main"
     )
-    error_message = "GitHub environment and branch rules do not match the configuration."
+    error_message = "GitHub image-signing environment and branch policy do not match the configuration."
+  }
+
+  assert {
+    condition = (
+      github_repository_ruleset.default_branch["example-factory"].name == "protect-main" &&
+      github_repository_ruleset.default_branch["example-deploy"].name == "protect-main" &&
+      contains(keys(local.ruleset_imports), "example-factory") &&
+      !contains(keys(local.ruleset_imports), "example-deploy")
+    )
+    error_message = "An existing ruleset is imported and a repository without a ruleset creates protect-main."
+  }
+
+  assert {
+    condition = (
+      github_repository_ruleset.default_branch["example-factory"].rules[0].pull_request[0].dismiss_stale_reviews_on_push == true &&
+      github_repository_ruleset.default_branch["example-factory"].rules[0].pull_request[0].require_code_owner_review == false &&
+      github_repository_ruleset.default_branch["example-factory"].rules[0].pull_request[0].require_last_push_approval == false &&
+      github_repository_ruleset.default_branch["example-factory"].rules[0].pull_request[0].required_approving_review_count == 0 &&
+      github_repository_ruleset.default_branch["example-factory"].rules[0].pull_request[0].required_review_thread_resolution == false &&
+      join(",", github_repository_ruleset.default_branch["example-factory"].rules[0].pull_request[0].allowed_merge_methods) == "merge,squash,rebase" &&
+      length(github_repository_ruleset.default_branch["example-factory"].rules[0].pull_request[0].required_reviewers) == 0
+    )
+    error_message = "pull_request defaults must not lock a single owner out or turn off stale-review dismissal."
   }
 }
 
@@ -176,10 +177,8 @@ run "role_swap_changes_only_the_addresses" {
       cloudflare_dns_record.records["site.app.a"].name == "app.example.com" &&
       cloudflare_r2_bucket.backup["bright"].name == "example-bright" &&
       cloudflare_r2_bucket.backup["handover"].name == "example-handover" &&
-      hostinger_vps.servers["node-a"].hostname == "node-a.example.com" &&
-      hostinger_vps.servers["node-b"].hostname == "node-b.example.com" &&
       github_repository_environment.image_signing["example-factory"].environment == "image-signing" &&
-      github_repository_ruleset.default_branch["example-factory"].name == "factory-default-branch"
+      github_repository_ruleset.default_branch["example-factory"].name == "protect-main"
     )
     error_message = "A role swap must not rename, replace or recreate anything else."
   }
@@ -190,5 +189,32 @@ run "role_swap_changes_only_the_addresses" {
       output.role_addresses.handover.ipv4 == "203.0.113.10"
     )
     error_message = "Role addresses output did not follow the swap."
+  }
+}
+
+run "new_public_site_without_id_is_created" {
+  command = plan
+
+  variables {
+    public_product_sites = ["app", "new"]
+  }
+
+  assert {
+    condition = (
+      cloudflare_dns_record.records["site.new.a"].name == "new.example.com" &&
+      cloudflare_dns_record.records["site.new.a"].content == "203.0.113.20" &&
+      cloudflare_dns_record.records["site.new.aaaa"].name == "new.example.com" &&
+      cloudflare_dns_record.records["site.new.aaaa"].content == "2001:db8::20"
+    )
+    error_message = "A public site without a recorded id must be created from the handover address."
+  }
+
+  assert {
+    condition = (
+      contains(keys(local.dns_records), "site.new.a") &&
+      !contains(keys(local.dns_imports), "site.new.a") &&
+      !contains(keys(local.dns_imports), "site.new.aaaa")
+    )
+    error_message = "A record without an id must not be imported."
   }
 }

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Checks that Terraform cannot destroy adopted resources and that imports are complete.
+"""Checks Terraform protections, import completeness and worker lifecycle safety.
 
 The plan-level proof uses `terraform test` with mocked providers and a generated
-replace plan for a bucket and a server. No credentials are read and no API is called.
+replace plan for a bucket. No credentials are read and no API is called.
 """
 
 from __future__ import annotations
@@ -23,11 +23,10 @@ IMPORTED_TYPES = {
     "github_repository_environment",
     "github_repository_environment_deployment_policy",
     "github_repository_ruleset",
-    "hostinger_vps",
 }
 # New configuration only: the provider does not support importing it.
 NEW_ONLY_TYPES = {"cloudflare_r2_bucket_lifecycle"}
-PROTECTED_TYPES = {"cloudflare_r2_bucket", "hostinger_vps"}
+PROTECTED_TYPES = {"cloudflare_r2_bucket"}
 
 
 def terraform_blocks(text: str, keyword: str):
@@ -49,6 +48,12 @@ def check_static() -> None:
     imports = set()
     for path in sorted(ROOT.glob("*.tf")):
         text = path.read_text()
+        if re.search(r'^\s*provider\s+"hostinger"', text, re.MULTILINE) or "hostinger/hostinger" in text:
+            raise SystemExit(f"{path.name}: Terraform must not configure the Hostinger provider")
+        if re.search(r'^\s*resource\s+"hostinger_', text, re.MULTILINE):
+            raise SystemExit(f"{path.name}: Terraform must not manage servers")
+        if "delete_objects_transition" in text or "backup_retention_days" in text:
+            raise SystemExit(f"{path.name}: backup lifecycle must not delete objects")
         for kind, name, body in terraform_blocks(text, "resource"):
             resources.append((path.name, kind, name, body))
         for block in re.finditer(r"^import\s*\{(.*?)^\}", text, re.MULTILINE | re.DOTALL):
@@ -66,10 +71,9 @@ def check_static() -> None:
             raise SystemExit(f"{filename}: unexpected resource {address}; classify it as imported or new-only")
         if kind in PROTECTED_TYPES and not re.search(r"prevent_destroy\s*=\s*true", body):
             raise SystemExit(f"{filename}: {address} must set prevent_destroy = true")
-        if kind == "hostinger_vps":
-            if not re.search(r"ignore_changes\s*=\s*\[[^\]]*template_id", body):
-                raise SystemExit(f"{filename}: {address} must ignore template_id changes")
-    print("static: every adopted resource has an import block and protected resources cannot be destroyed")
+        if kind == "cloudflare_r2_bucket_lifecycle" and "delete_objects_transition" in body:
+            raise SystemExit(f"{filename}: {address} must not delete objects")
+    print("static: adopted resources have imports, buckets are protected, servers are not managed, lifecycle never deletes")
 
 
 def run_replace_plan(address: str) -> None:
@@ -114,7 +118,6 @@ def main() -> int:
         return 1
     check_static()
     run_replace_plan('cloudflare_r2_bucket.backup["bright"]')
-    run_replace_plan('hostinger_vps.servers["node-a"]')
     return 0
 
 

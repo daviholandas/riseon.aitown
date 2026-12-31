@@ -1,5 +1,5 @@
-# Copy to a private terraform.tfvars outside the repository (terraform/state.sh
-# reads TF_TFVARS or the operator passes -var-file). Example values only.
+# Copy to a private terraform.tfvars outside the repository and pass it with
+# terraform/state.sh plan -var-file ... Example values only.
 
 domain                = "example.com"
 cloudflare_zone_id    = "0123456789abcdef0123456789abcdef"
@@ -7,24 +7,15 @@ cloudflare_account_id = "0123456789abcdef0123456789abcdef"
 r2_jurisdiction       = "default"
 
 # Stable server keys, not roles. Keys never change when the servers swap roles.
+# Terraform only reads these addresses to publish DNS; it never manages a server.
 servers = {
   node-a = {
-    vps_id         = 101
-    plan           = "hostingercom-vps-kvm4-1m"
-    data_center_id = 1
-    template_id    = 1214
-    hostname       = "node-a.example.com"
-    ipv4           = "203.0.113.10"
-    ipv6           = ""
+    ipv4 = "203.0.113.10"
+    ipv6 = ""
   }
   node-b = {
-    vps_id         = 102
-    plan           = "hostingercom-vps-kvm2-1m"
-    data_center_id = 1
-    template_id    = 1214
-    hostname       = "node-b.example.com"
-    ipv4           = "203.0.113.20"
-    ipv6           = ""
+    ipv4 = "203.0.113.20"
+    ipv6 = ""
   }
 }
 
@@ -37,48 +28,42 @@ roles = {
 # First-level public product site labels, e.g. ["app"] -> app.example.com.
 public_product_sites = ["app"]
 
-backup_buckets        = { bright = "example-bright", handover = "example-handover" }
-backup_retention_days = 400
+backup_buckets = { bright = "example-bright", handover = "example-handover" }
 
-# Existing Cloudflare DNS record IDs, looked up before the first plan.
+# Existing Cloudflare DNS record IDs. A new site without an entry here is created;
+# if a plan wants to create a record that already exists, its id is missing.
 dns_record_ids = {
-  "headscale.a"  = "00000000000000000000000000000001"
-  "site.app.a"   = "00000000000000000000000000000002"
+  "headscale.a" = "00000000000000000000000000000001"
+  "site.app.a"  = "00000000000000000000000000000002"
 }
 
 # Factory repositories only. Product repositories manage their own rules.
+# ruleset_id = 0 creates a new "protect-main" ruleset for a repository without one.
+# pull_request defaults: dismiss_stale_reviews_on_push = true; code owner review,
+# last-push approval, thread resolution and approvals = false/0; all three merge methods.
 github_owner = "octo-org"
 github_repositories = {
   "example-factory" = {
-    default_branch                  = "main"
-    ruleset_name                    = "factory-default-branch"
-    ruleset_id                      = 1001
-    required_checks                 = ["validate", "project-kit"]
-    require_code_owner_review       = true
-    required_approving_review_count = 1
-    strict_required_status_checks   = true
-    image_signing_environment       = true
-    signing_deployment_policy_id    = 2001
+    default_branch            = "main"
+    ruleset_name              = "protect-main"
+    ruleset_id                = 1001
+    required_checks           = ["validate", "project-kit"]
+    image_signing_environment = true
+    signing_deployment_policy_id = 2001
   }
   "example-factory-ci" = {
-    default_branch                  = "main"
-    ruleset_name                    = "factory-default-branch"
-    ruleset_id                      = 1002
-    required_checks                 = ["verify / verify", "security / security"]
-    require_code_owner_review       = true
-    required_approving_review_count = 1
-    strict_required_status_checks   = true
-    image_signing_environment       = true
-    signing_deployment_policy_id    = 2002
+    default_branch            = "main"
+    ruleset_name              = "protect-main"
+    ruleset_id                = 1002
+    required_checks           = ["verify / verify", "security / security"]
+    image_signing_environment = true
+    signing_deployment_policy_id = 2002
   }
   "example-deploy" = {
-    default_branch                  = "main"
-    ruleset_name                    = "factory-default-branch"
-    ruleset_id                      = 1003
-    required_checks                 = []
-    require_code_owner_review       = true
-    required_approving_review_count = 1
-    strict_required_status_checks   = true
-    image_signing_environment       = false
+    default_branch            = "main"
+    ruleset_name              = "protect-main"
+    ruleset_id                = 0
+    required_checks           = []
+    image_signing_environment = false
   }
 }

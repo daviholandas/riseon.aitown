@@ -14,9 +14,5 @@ terraform {
       source  = "integrations/github"
       version = "~> 6.0"
     }
-    hostinger = {
-      source  = "hostinger/hostinger"
-      version = "~> 0.1.23"
-    }
   }
 }

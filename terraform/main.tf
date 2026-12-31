@@ -1,10 +1,7 @@
 # Tokens come from the environment, never from variables or state:
 # - Cloudflare: CLOUDFLARE_API_TOKEN (Zone:Read + DNS:Edit on the zone; Workers R2 Storage:Edit)
-# - Hostinger:  HOSTINGER_API_TOKEN (VPS read/import)
 # - GitHub:     GITHUB_TOKEN (fine-grained PAT on the factory repositories, Administration: Read and write)
 provider "cloudflare" {}
-
-provider "hostinger" {}
 
 provider "github" {
   owner = var.github_owner
@@ -12,6 +9,7 @@ provider "github" {
 
 locals {
   # Roles point at stable server keys, so a role swap only changes addresses.
+  # Servers themselves are not managed by Terraform; only their addresses are used.
   bright_server   = var.servers[var.roles.bright]
   handover_server = var.servers[var.roles.handover]
 
@@ -50,8 +48,18 @@ locals {
     ]...)
   )
 
+  # Import only records whose id was provided; a record without an id is created.
+  dns_imports = {
+    for key, record in local.dns_records : key => var.dns_record_ids[key]
+    if contains(keys(var.dns_record_ids), key) && var.dns_record_ids[key] != ""
+  }
+
   signing_repositories = {
     for name, repo in var.github_repositories : name => repo if repo.image_signing_environment
+  }
+
+  ruleset_imports = {
+    for name, repo in var.github_repositories : name => repo if repo.ruleset_id > 0
   }
 }
 
@@ -69,9 +77,9 @@ resource "cloudflare_dns_record" "records" {
 }
 
 import {
-  for_each = local.dns_records
+  for_each = local.dns_imports
   to       = cloudflare_dns_record.records[each.key]
-  id       = var.dns_record_ids[each.key]
+  id       = each.value
 }
 
 resource "cloudflare_r2_bucket" "backup" {
@@ -92,10 +100,10 @@ import {
 }
 
 # R2 versioning is not exposed by the pinned Cloudflare provider (5.30.0).
-# Lifecycle is the retention guard on top of restic's own forget/prune:
-# abort incomplete multipart uploads after 7 days and expire objects older than
-# the safety cap (restic keeps at most 6 monthly snapshots, well below it).
-# The provider does not support importing this resource; the rules are declared here.
+# Retention belongs to `restic forget --prune` alone. A restic repository shares
+# `config`, `keys/*` and old packs between snapshots, so no age-based delete rule
+# can be used: it would destroy the whole repository. Only incomplete multipart
+# uploads are aborted. The provider does not support importing this resource.
 resource "cloudflare_r2_bucket_lifecycle" "backup" {
   for_each = var.backup_buckets
 
@@ -104,39 +112,13 @@ resource "cloudflare_r2_bucket_lifecycle" "backup" {
   jurisdiction = var.r2_jurisdiction
 
   rules = [{
-    id         = "backup-retention"
+    id         = "abort-incomplete-multipart-uploads"
     enabled    = true
     conditions = { prefix = "" }
     abort_multipart_uploads_transition = {
       condition = { type = "Age", max_age = 7 * 86400 }
     }
-    delete_objects_transition = {
-      condition = { type = "Age", max_age = var.backup_retention_days * 86400 }
-    }
   }]
-}
-
-# Imported only as a guard: a plan may never destroy or replace a server.
-# template_id changes are ignored because provider v0.1.23 updates it by calling
-# the recreate API without SSH keys; use terraform/reinstall-vps.sh instead.
-resource "hostinger_vps" "servers" {
-  for_each = var.servers
-
-  plan           = each.value.plan
-  data_center_id = each.value.data_center_id
-  template_id    = each.value.template_id
-  hostname       = each.value.hostname
-
-  lifecycle {
-    prevent_destroy = true
-    ignore_changes  = [template_id]
-  }
-}
-
-import {
-  for_each = var.servers
-  to       = hostinger_vps.servers[each.key]
-  id       = tostring(each.value.vps_id)
 }
 
 # image-signing environment, main branch only. Secrets are never managed here:
@@ -194,8 +176,24 @@ resource "github_repository_ruleset" "default_branch" {
     non_fast_forward = true
 
     pull_request {
-      require_code_owner_review       = each.value.require_code_owner_review
-      required_approving_review_count = each.value.required_approving_review_count
+      allowed_merge_methods             = each.value.pull_request.allowed_merge_methods
+      dismiss_stale_reviews_on_push     = each.value.pull_request.dismiss_stale_reviews_on_push
+      require_code_owner_review         = each.value.pull_request.require_code_owner_review
+      require_last_push_approval        = each.value.pull_request.require_last_push_approval
+      required_approving_review_count   = each.value.pull_request.required_approving_review_count
+      required_review_thread_resolution = each.value.pull_request.required_review_thread_resolution
+
+      dynamic "required_reviewers" {
+        for_each = each.value.pull_request.required_reviewers
+        content {
+          file_patterns     = required_reviewers.value.file_patterns
+          minimum_approvals = required_reviewers.value.minimum_approvals
+          reviewer {
+            id   = required_reviewers.value.reviewer.id
+            type = required_reviewers.value.reviewer.type
+          }
+        }
+      }
     }
 
     dynamic "required_status_checks" {
@@ -215,7 +213,7 @@ resource "github_repository_ruleset" "default_branch" {
 }
 
 import {
-  for_each = { for name, repo in var.github_repositories : name => repo if repo.ruleset_id > 0 }
+  for_each = local.ruleset_imports
   to       = github_repository_ruleset.default_branch[each.key]
   id       = "${each.key}:${each.value.ruleset_id}"
 }

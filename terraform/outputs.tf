@@ -38,16 +38,6 @@ output "backup_buckets" {
   value       = var.backup_buckets
 }
 
-output "servers" {
-  description = "Imported servers keyed by stable inventory name"
-  value = {
-    for name, server in var.servers : name => {
-      vps_id   = server.vps_id
-      hostname = server.hostname
-    }
-  }
-}
-
 output "github_repositories" {
   description = "Factory repositories whose branch rules and image-signing environment are managed here"
   value       = sort(keys(var.github_repositories))

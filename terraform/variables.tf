@@ -30,25 +30,19 @@ variable "r2_jurisdiction" {
 }
 
 variable "servers" {
-  description = "Existing Hostinger servers keyed by a stable inventory name (not by role). The keys never change when the servers swap roles."
+  description = "Public addresses of the servers keyed by a stable inventory name (not by role). DNS reads only these addresses; Terraform never manages a server."
   type = map(object({
-    vps_id         = number
-    plan           = string
-    data_center_id = number
-    template_id    = number
-    hostname       = string
-    ipv4           = string
-    ipv6           = optional(string, "")
+    ipv4 = string
+    ipv6 = optional(string, "")
   }))
 
   validation {
     condition = alltrue([
       for s in values(var.servers) :
-      s.vps_id > 0 && s.data_center_id > 0 && s.template_id > 0 &&
-      length(s.plan) > 0 && length(s.hostname) > 0 &&
-      can(regex("^([0-9]{1,3}\\.){3}[0-9]{1,3}$", s.ipv4))
+      can(regex("^([0-9]{1,3}\\.){3}[0-9]{1,3}$", s.ipv4)) &&
+      (s.ipv6 == "" || can(regex("^[0-9A-Fa-f:]+$", s.ipv6)))
     ])
-    error_message = "Each server needs vps_id, plan, data_center_id, template_id, hostname and a public IPv4 address."
+    error_message = "Each server needs a public IPv4 address and an optional IPv6 address."
   }
 }
 
@@ -100,20 +94,10 @@ variable "backup_buckets" {
   }
 }
 
-variable "backup_retention_days" {
-  description = "Safety-cap lifecycle age in days for objects in the backup buckets. Keep it above the restic retention (6 monthly snapshots)."
-  type        = number
-  default     = 400
-
-  validation {
-    condition     = var.backup_retention_days >= 220
-    error_message = "backup_retention_days must stay above the restic 6-month retention window (at least 220 days)."
-  }
-}
-
 variable "dns_record_ids" {
-  description = "Existing Cloudflare DNS record IDs keyed like headscale.a, headscale.aaaa, site.<label>.a and site.<label>.aaaa. Used only by the import blocks on first adoption."
+  description = "Existing Cloudflare DNS record IDs keyed like headscale.a, headscale.aaaa, site.<label>.a and site.<label>.aaaa. A record without an id is created; a plan that wants to create a record that already exists means its id is missing."
   type        = map(string)
+  default     = {}
 }
 
 variable "github_owner" {
@@ -124,23 +108,45 @@ variable "github_owner" {
 variable "github_repositories" {
   description = "Factory-owned repositories only. Product repositories manage their own rules and the factory shows them in onboarding."
   type = map(object({
-    default_branch                  = optional(string, "main")
-    ruleset_name                    = optional(string, "factory-default-branch")
-    ruleset_id                      = optional(number, 0)
-    required_checks                 = optional(list(string), [])
-    require_code_owner_review       = optional(bool, true)
-    required_approving_review_count = optional(number, 1)
-    strict_required_status_checks   = optional(bool, true)
-    image_signing_environment       = optional(bool, false)
-    signing_deployment_policy_id    = optional(number, 0)
+    default_branch                = optional(string, "main")
+    ruleset_name                  = optional(string, "protect-main")
+    ruleset_id                    = optional(number, 0)
+    required_checks               = optional(list(string), [])
+    strict_required_status_checks = optional(bool, true)
+    pull_request = optional(object({
+      dismiss_stale_reviews_on_push     = optional(bool, true)
+      require_code_owner_review         = optional(bool, false)
+      require_last_push_approval        = optional(bool, false)
+      required_approving_review_count   = optional(number, 0)
+      required_review_thread_resolution = optional(bool, false)
+      allowed_merge_methods             = optional(list(string), ["merge", "squash", "rebase"])
+      required_reviewers = optional(list(object({
+        file_patterns     = list(string)
+        minimum_approvals = number
+        reviewer = object({
+          id   = number
+          type = optional(string, "Team")
+        })
+      })), [])
+    }), {})
+    image_signing_environment    = optional(bool, false)
+    signing_deployment_policy_id = optional(number, 0)
   }))
   default = {}
 
   validation {
     condition = alltrue([
       for r in values(var.github_repositories) :
-      !r.image_signing_environment || r.signing_deployment_policy_id > 0
+      (!r.image_signing_environment || r.signing_deployment_policy_id > 0) &&
+      r.pull_request.required_approving_review_count >= 0 &&
+      length(r.pull_request.allowed_merge_methods) > 0 &&
+      length(distinct(r.pull_request.allowed_merge_methods)) == length(r.pull_request.allowed_merge_methods) &&
+      alltrue([for m in r.pull_request.allowed_merge_methods : contains(["merge", "squash", "rebase"], m)]) &&
+      alltrue([
+        for rev in r.pull_request.required_reviewers :
+        rev.reviewer.type == "Team" && rev.minimum_approvals >= 0 && length(rev.file_patterns) > 0
+      ])
     ])
-    error_message = "A repository with image_signing_environment must set signing_deployment_policy_id so the existing environment policy is imported."
+    error_message = "github_repositories needs a signing_deployment_policy_id for the image-signing environment, and pull_request.allowed_merge_methods must be non-empty merge, squash and/or rebase values."
   }
 }
