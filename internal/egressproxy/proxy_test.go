@@ -428,8 +428,8 @@ func TestExplicitlyEmptyPortListStaysClosed(t *testing.T) {
 		ok, _, _ := shipped.MatchHost(host)
 		return ok
 	}
-	if len(shipped.AllowedDomains) != 2 || !allowed("api.github.com") || !allowed("github.com") ||
-		allowed("raw.githubusercontent.com") || allowed("example.com") {
+	if len(shipped.AllowedDomains) != 3 || !allowed("api.github.com") || !allowed("github.com") || !allowed("pipelines.actions.githubusercontent.com") ||
+		allowed("raw.githubusercontent.com") || allowed("example.com") || allowed("example.blob.core.windows.net") {
 		t.Errorf("dispatcher allowlist domains: %v", shipped.AllowedDomains)
 	}
 }

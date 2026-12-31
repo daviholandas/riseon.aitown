@@ -1,7 +1,7 @@
 # Egress allowlist of the dispatcher (compose.factory.yaml: dispatcher-egress-proxy). Only the dispatcher is on the
 # network of this proxy: Hermes and the sandboxes cannot reach it.
 #
-# The dispatcher needs the GitHub API and git over HTTPS, and nothing else. `http: []` is deliberate: plain HTTP
+# The dispatcher needs the GitHub API, git and GitHub Actions log storage over HTTPS. `http: []` is deliberate: plain HTTP
 # stays closed (an empty list means "none", it does not fall back to port 80).
 # RESIDUAL RISK, ACCEPTED: CONNECT :443 is an opaque TLS tunnel, so a compromised dispatcher could send data to any
 # repository or gist on github.com. That is inherent to a component whose job is to write to GitHub; the boundary
@@ -13,3 +13,4 @@ allowed_tailnet_hosts: []
 allowed_domains:
   - api.github.com
   - github.com
+  - pipelines.actions.githubusercontent.com
