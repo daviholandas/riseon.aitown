@@ -160,6 +160,17 @@ export function runCurrentActivity(run, trace = null) {
   return 'Em execução…';
 }
 
+export const STAGING_UNCONFIGURED_MESSAGE =
+  'Aguardando publicação: este projeto ainda não tem ambiente de homologação configurado.';
+export const STAGING_UNCONFIGURED_CHIP = 'Aguardando publicação';
+
+export function isStagingUnconfigured(item, projects) {
+  if (!item || item.stage !== 'staging') return false;
+  if (!Array.isArray(projects)) return false;
+  const project = projects.find((p) => p && p.repo === item.repo);
+  return Boolean(project && project.deploy_configured === false);
+}
+
 export const ROLE_STAGES = {
   lead: 'refining',
   engineer: 'in-progress',

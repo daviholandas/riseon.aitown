@@ -166,8 +166,8 @@ export function hasClaimConflict(item) {
 }
 
 export function stageStepper(item) {
-  // Active milestones between backlog and done (works regardless of how many stages exist).
-  const steps = STAGES.filter((s) => s.id !== 'backlog' && s.id !== 'done');
+  // Show the whole path after backlog up to "Concluído" (works regardless of how many stages exist).
+  const steps = STAGES.filter((s) => s.id !== 'backlog');
   const order = STAGES.map((s) => s.id);
   const currentIdx = order.indexOf(item.stage);
   const latestRun =
@@ -195,8 +195,13 @@ export function stageStepper(item) {
       status = 'done';
       ariaStatus = 'concluída';
     } else if (idx === currentIdx) {
-      status = currentFailed ? 'bad' : 'now';
-      ariaStatus = currentFailed ? 'com falha' : 'em andamento';
+      if (st.id === 'done' && !currentFailed) {
+        status = 'done';
+        ariaStatus = 'concluída';
+      } else {
+        status = currentFailed ? 'bad' : 'now';
+        ariaStatus = currentFailed ? 'com falha' : 'em andamento';
+      }
     }
     const dot = el('span', { class: 'step-dot', 'aria-hidden': 'true' });
     if (status === 'done') dot.appendChild(icon('ok', 'icon icon-xs'));

@@ -10,6 +10,7 @@ import {
   REVIEW_DECISION_LABELS,
   REVIEW_LABELS,
   RUN_STATE_LABELS,
+  STAGING_UNCONFIGURED_MESSAGE,
   STEP_KIND_LABELS,
   STEP_STATUS_LABELS,
   eventText,
@@ -28,6 +29,7 @@ import {
   isProblemStep,
   isRemoved,
   isRunActive,
+  isStagingUnconfigured,
   roleLabel,
   runCurrentActivity,
   safeHttpsUrl,
@@ -822,6 +824,7 @@ export function renderDetailView(state, actions) {
   const removed = isRemoved(item);
   const historicalFailure = isHistoricalFailedRun(item, latestRun);
   const historicalNotice = historicalFailure ? historicalRunNotice(item, latestRun) : null;
+  const stagingUnconfigured = isStagingUnconfigured(item, state.projects?.data?.projects);
   const showProblemPanel = Boolean(item.blocked || (latestRun && latestRun.state === 'failed' && !historicalFailure));
   const canRetry =
     !removed &&
@@ -941,6 +944,18 @@ export function renderDetailView(state, actions) {
       removed ? null : actionBar,
     ),
   );
+
+  // Neutral notice when item is in staging and project has no deployment configured yet.
+  if (stagingUnconfigured) {
+    wrap.appendChild(
+      el(
+        'div',
+        { class: 'inline-note inline-note-info', role: 'status' },
+        icon('info', 'icon icon-sm'),
+        el('span', { text: STAGING_UNCONFIGURED_MESSAGE }),
+      ),
+    );
+  }
 
   // 1. Problem panel right at the top when blocked or latest run failed (active failure only)
   if (showProblemPanel) {

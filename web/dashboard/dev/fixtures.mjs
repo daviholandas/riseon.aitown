@@ -447,8 +447,8 @@ function buildDefaultScenario() {
     items,
     traces: buildDefaultTraces(),
     projects: [
-      { repo: 'octo-org/example', open: 5, in_progress: 1, production_url: 'https://app.example.com' },
-      { repo: 'octo-org/billing-api', open: 2, in_progress: 1, production_url: null },
+      { repo: 'octo-org/example', open: 5, in_progress: 1, production_url: 'https://app.example.com', deploy_configured: true },
+      { repo: 'octo-org/billing-api', open: 2, in_progress: 1, production_url: null, deploy_configured: false },
     ],
     agents: [
       {

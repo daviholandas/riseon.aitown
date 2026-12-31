@@ -478,3 +478,37 @@ func TestRunSummaryActivityAndReviewExposure(t *testing.T) {
 		t.Fatalf("unexpected fields on legacy run: %+v", legacy)
 	}
 }
+
+func TestProjectListReportsDeployConfigured(t *testing.T) {
+	f := newFixture(t)
+	h := f.s.Handler()
+	cookie := loginCookie(t, h)
+
+	check := func(deployActor string, want bool) {
+		t.Helper()
+		f.s.cfg.Projects[0].DeployActor = deployActor
+		req := httptest.NewRequest(http.MethodGet, "https://factory.example.com/api/v1/projects", nil)
+		req.Host = "factory.example.com"
+		req.AddCookie(cookie)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("GET /api/v1/projects: %d %s", w.Code, w.Body.String())
+		}
+		var body struct {
+			Projects []struct {
+				Repo             string `json:"repo"`
+				DeployConfigured bool   `json:"deploy_configured"`
+			} `json:"projects"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+			t.Fatalf("decode projects: %v", err)
+		}
+		if len(body.Projects) == 0 || body.Projects[0].DeployConfigured != want {
+			t.Fatalf("deploy_actor=%q: expected deploy_configured=%v, got %+v", deployActor, want, body.Projects)
+		}
+	}
+
+	check("deploy[bot]", true)
+	check("", false)
+}

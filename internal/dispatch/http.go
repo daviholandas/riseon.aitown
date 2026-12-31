@@ -489,14 +489,15 @@ func (s *Service) projectList(w http.ResponseWriter, _ *http.Request) {
 	s.viewMu.RLock()
 	defer s.viewMu.RUnlock()
 	type project struct {
-		Repo          string  `json:"repo"`
-		Open          int     `json:"open"`
-		InProgress    int     `json:"in_progress"`
-		ProductionURL *string `json:"production_url"`
+		Repo             string  `json:"repo"`
+		Open             int     `json:"open"`
+		InProgress       int     `json:"in_progress"`
+		ProductionURL    *string `json:"production_url"`
+		DeployConfigured bool    `json:"deploy_configured"`
 	}
 	out := []project{}
 	for _, p := range s.cfg.Projects {
-		entry := project{Repo: p.Repo}
+		entry := project{Repo: p.Repo, DeployConfigured: p.DeployActor != ""}
 		if u, e := url.Parse(p.ProductionURL); e == nil && u.Scheme == "https" && u.Host != "" && u.User == nil {
 			entry.ProductionURL = &p.ProductionURL
 		}

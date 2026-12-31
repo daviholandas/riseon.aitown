@@ -18,6 +18,7 @@ import {
   formatReviewFindings,
   guidanceForProblem,
   isRemoved,
+  isStagingUnconfigured,
   needsMoveConfirmation,
   runCurrentActivity,
   safeHttpsUrl,
@@ -721,4 +722,60 @@ test('guidanceForProblem gives token limit advice even when the trace contains a
     trace: traceWithFailedCmd,
   });
   assert.match(cmdAdvice, /um comando falhou/i);
+});
+
+test('stageStepper includes done and staging shows neutral waiting notice when deploy is unconfigured', () => {
+  const noop = { navigate() {}, openItem() {}, moveItem() {}, acceptHistory() {}, retryItem() {}, stopItem() {} };
+  const findStep = (steps, label) => steps.find((s) => (s.attrs['aria-label'] || '').startsWith(`${label}:`));
+
+  // Stepper always includes Homologação and Concluído.
+  const doneStepper = withFakeDoc(() => stageStepper({ repo: 'octo-org/example', number: 601, stage: 'done', blocked: false, runs: [] }));
+  const doneSteps = collectNodes(doneStepper).filter((n) => n.attrs && n.attrs.role === 'listitem');
+  assert.ok(findStep(doneSteps, 'Homologação'));
+  assert.equal(findStep(doneSteps, 'Concluído').className, 'step step-done');
+
+  const projects = [
+    { repo: 'octo-org/example', deploy_configured: true },
+    { repo: 'octo-org/billing-api', deploy_configured: false },
+  ];
+  const unconfItem = {
+    repo: 'octo-org/billing-api',
+    number: 602,
+    title: 'Novo webhook',
+    stage: 'staging',
+    blocked: false,
+    allowed_moves: [],
+    runs: [],
+  };
+  const confItem = { ...unconfItem, repo: 'octo-org/example', number: 603 };
+
+  assert.equal(isStagingUnconfigured(unconfItem, projects), true);
+  assert.equal(isStagingUnconfigured(confItem, projects), false);
+  assert.equal(isStagingUnconfigured({ ...unconfItem, stage: 'review' }, projects), false);
+
+  const detailUnconf = withFakeDoc(() =>
+    renderDetailView({ detail: { loading: false, error: null, data: unconfItem }, projects: { data: { projects } }, route: { repo: unconfItem.repo, number: unconfItem.number } }, noop),
+  );
+  assert.match(nodeText(detailUnconf), /Aguardando publicação: este projeto ainda não tem ambiente de homologação configurado\./);
+  assert.equal(collectNodes(detailUnconf).some((n) => n.className.includes('problem-panel')), false);
+
+  const detailConf = withFakeDoc(() =>
+    renderDetailView({ detail: { loading: false, error: null, data: confItem }, projects: { data: { projects } }, route: { repo: confItem.repo, number: confItem.number } }, noop),
+  );
+  assert.equal(nodeText(detailConf).includes('ainda não tem ambiente de homologação configurado'), false);
+
+  const boardRoot = withFakeDoc(() =>
+    renderBoardView(
+      {
+        board: { loading: false, error: null, data: { items: [unconfItem, confItem] } },
+        projects: { data: { projects } },
+        filters: { repo: 'all', type: 'all', priority: 'all' },
+        activeMobileStage: 'staging',
+      },
+      { resetFilters() {}, setFilter() {}, flushPendingRender() {}, openItem() {}, moveItem() {}, openCreateModal() {} },
+    ),
+  );
+  const cards = collectNodes(boardRoot).filter((n) => n.tagName === 'article');
+  assert.equal(nodeText(cards[0]).includes('Aguardando publicação'), true);
+  assert.equal(nodeText(cards[1]).includes('Aguardando publicação'), false);
 });

@@ -7,8 +7,10 @@ import {
   PRIORITIES,
   RUN_STATE_LABELS,
   STAGES,
+  STAGING_UNCONFIGURED_CHIP,
   TYPES,
   formatRelative,
+  isStagingUnconfigured,
   roleLabel,
   safeHttpsUrl,
   sanitizeSingleLine,
@@ -372,6 +374,14 @@ function renderCard(item, boardEl, state, actions) {
     }),
     itemBadges(item),
     item.pr ? prCheckChip(item.pr) : null,
+    isStagingUnconfigured(item, state.projects?.data?.projects)
+      ? el(
+          'span',
+          { class: 'chip' },
+          icon('clock', 'icon icon-xs'),
+          el('span', { text: STAGING_UNCONFIGURED_CHIP }),
+        )
+      : null,
     hasClaimConflict(item)
       ? el(
           'div',
