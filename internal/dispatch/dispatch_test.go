@@ -451,6 +451,7 @@ type fakeRunner struct {
 	hold           bool
 	stopWait       bool
 	stopCalls      int
+	onDelete       func()
 	exit           int
 	edit           func(string)
 	provider       string
@@ -523,6 +524,9 @@ func (f *fakeRunner) serve(w http.ResponseWriter, r *http.Request) {
 	if old, ok := f.results[id]; ok {
 		if r.Method == "DELETE" {
 			f.stopCalls++
+			if f.onDelete != nil {
+				f.onDelete()
+			}
 			if !f.stopWait {
 				old.State = "stopped"
 				f.results[id] = old

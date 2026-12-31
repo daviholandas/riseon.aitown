@@ -55,6 +55,7 @@ type record struct {
 	ProductionPR        string
 	Closing             *itemClosing `json:",omitempty"`
 	Closed              *itemClosure `json:",omitempty"`
+	ReopenApprovalAfter time.Time    `json:",omitempty"`
 	InfraStops          int          `json:",omitempty"`
 	InfraAutoContinues  int          `json:",omitempty"`
 	InfraLastContinueAt time.Time    `json:",omitempty"`

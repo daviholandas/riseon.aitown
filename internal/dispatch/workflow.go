@@ -369,6 +369,19 @@ func (s *Service) advanceWithHealth(ctx context.Context, c *card, runnerOK bool)
 	if r != nil && r.Closing != nil {
 		return s.processClosingLocked(ctx, c, r)
 	}
+	if r != nil && r.Closed != nil && c.issue.State == "open" {
+		// Reopened on GitHub: clear the old closure and any prior approval so
+		// an agent can never start automatically under an old approval.
+		if r.Closed.At.After(r.ReopenApprovalAfter) {
+			r.ReopenApprovalAfter = r.Closed.At
+		}
+		r.Closed = nil
+		r.ReadyDigest = ""
+		r.ReadyAt = time.Time{}
+		if err := s.save(); err != nil {
+			return err
+		}
+	}
 	if r != nil && r.Closed != nil && c.issue.State == "closed" {
 		if r.ProductionPR != "" {
 			c.item.ProductionPRURL = &r.ProductionPR

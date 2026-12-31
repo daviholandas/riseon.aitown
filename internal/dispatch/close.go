@@ -168,6 +168,18 @@ func (s *Service) closeItem(w http.ResponseWriter, r *http.Request) {
 				reply(w, 409, map[string]any{"error": reasonStopNotConfirmed, "item": item})
 				return
 			}
+			if rec.Active.Phase == "publish" {
+				if err := s.reconcilePublishBeforeCloseLocked(r.Context(), c, rec); err != nil {
+					rec.Closing.Error = "Não foi possível confirmar o que já foi publicado no GitHub. A tentativa continuará automaticamente."
+					_ = s.save()
+					s.bumpItemEpochLocked(key(repo, n))
+					item = s.publishItem(c)
+					s.mu.Unlock()
+					s.signalWake()
+					reply(w, 502, map[string]any{"error": rec.Closing.Error, "item": item})
+					return
+				}
+			}
 			if err := s.finalizeClosedStopLocked(r.Context(), c, rec, receipt, stopErr, needRunnerStop); err != nil {
 				s.mu.Unlock()
 				fail(w, 503, "Não foi possível concluir a parada da execução.")
@@ -197,6 +209,50 @@ func (s *Service) closeItem(w http.ResponseWriter, r *http.Request) {
 		reply(w, 200, item)
 		return
 	}
+	// Re-read the card from GitHub after waiting for the runner stop so labels,
+	// state, PR, and without_staging checks reflect the latest state.
+	fresh, readErr := s.readCard(r.Context(), repo, n)
+	if readErr != nil {
+		rec.Closing.Error = "Não foi possível reler a issue no GitHub antes de encerrar. A tentativa continuará automaticamente."
+		_ = s.save()
+		s.bumpItemEpochLocked(key(repo, n))
+		item = s.publishItem(c)
+		s.mu.Unlock()
+		s.signalWake()
+		reply(w, 502, map[string]any{"error": rec.Closing.Error, "item": item})
+		return
+	}
+	c = fresh
+	if rec.Closing.WithoutStaging {
+		proj := s.projects[repo]
+		if proj.DeployActor != "" {
+			rec.Closing = nil
+			_ = s.save()
+			s.bumpItemEpochLocked(key(repo, n))
+			item = s.publishItem(c)
+			s.mu.Unlock()
+			reply(w, 409, map[string]any{"error": "Este projeto agora possui ambiente de homologação configurado.", "item": item})
+			return
+		}
+		merged := rec.PullMerged
+		if !merged && (rec.Head != "" || rec.Pull != 0 || c.item.Stage == "staging") {
+			if base, berr := s.g.defaultBranch(r.Context(), repo); berr == nil {
+				if p, perr := s.g.findPull(r.Context(), repo, branch(n), base, s.cfg.AppBot); perr == nil && p != nil && p.MergedAt != nil {
+					merged = true
+					rec.PullMerged = true
+				}
+			}
+		}
+		if !merged {
+			rec.Closing = nil
+			_ = s.save()
+			s.bumpItemEpochLocked(key(repo, n))
+			item = s.publishItem(c)
+			s.mu.Unlock()
+			reply(w, 409, map[string]any{"error": "Concluir sem homologação exige um PR já mesclado.", "item": item})
+			return
+		}
+	}
 	if err := s.finishCloseLocked(r.Context(), c, rec); err != nil {
 		rec.Closing.Error = "Não foi possível concluir o encerramento no GitHub. A tentativa continuará automaticamente."
 		_ = s.save()
@@ -221,6 +277,47 @@ func (s *Service) closeItem(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 	s.signalWake()
 	reply(w, 200, item)
+}
+
+func (s *Service) reconcilePublishBeforeCloseLocked(ctx context.Context, c card, r *record) error {
+	x := r.Active
+	if x == nil || x.Phase != "publish" || x.Role != "engineer" || x.Commit == "" {
+		return nil
+	}
+	base, err := s.g.defaultBranch(ctx, c.repo)
+	if err != nil {
+		return err
+	}
+	p, err := s.g.findPull(ctx, c.repo, branch(c.issue.Number), base, s.cfg.AppBot)
+	if err != nil && !errors.Is(err, errUnsafePull) {
+		return err
+	}
+	if p != nil && (p.Head.SHA == x.Commit || p.Head.SHA == r.Head || p.Head.SHA == r.UnpublishedHead) {
+		r.Pull = p.Number
+		r.PullOpenedAt = p.Created.UTC()
+		r.Head = p.Head.SHA
+		if r.UnpublishedHead == r.Head {
+			r.UnpublishedHead = ""
+		}
+		if p.MergedAt != nil {
+			r.PullMerged = true
+		}
+		return s.save()
+	}
+	token, err := s.g.token(ctx, c.repo)
+	if err != nil {
+		return err
+	}
+	ck := s.checkout(c, x.ID)
+	remote, err := ck.remote(ctx, token, branch(c.issue.Number))
+	if err != nil {
+		return err
+	}
+	if remote == x.Commit {
+		r.UnpublishedHead = x.Commit
+		return s.save()
+	}
+	return nil
 }
 
 func (s *Service) finalizeClosedStopLocked(ctx context.Context, c card, r *record, receipt result, receiptErr error, hadReceipt bool) error {
@@ -266,6 +363,11 @@ func (s *Service) processClosingLocked(ctx context.Context, c *card, r *record) 
 					_ = s.save()
 				}
 				return nil
+			}
+		}
+		if x.Phase == "publish" {
+			if err := s.reconcilePublishBeforeCloseLocked(ctx, *c, r); err != nil {
+				return err
 			}
 		}
 		if err := s.finalizeClosedStopLocked(ctx, *c, r, receipt, err, needRunnerStop); err != nil {
@@ -383,7 +485,7 @@ func (s *Service) computeWorkStatus(c card, r *record, i board.Item) *board.Work
 			Since:    i.Closing.RequestedAt,
 		}
 	}
-	if i.Closed != nil || (c.issue.State == "closed" && i.Closing == nil) {
+	if (i.Closed != nil && c.issue.State == "closed") || (c.issue.State == "closed" && i.Closing == nil) {
 		label := "Concluída"
 		since := c.issue.Updated.UTC()
 		if i.Closed != nil {

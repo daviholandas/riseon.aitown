@@ -328,3 +328,139 @@ func TestWorkStatusDistinguishesRunningWaitingAndBlocked(t *testing.T) {
 		})
 	}
 }
+
+func TestReopenedIssueClearsClosedAndRequiresNewApproval(t *testing.T) {
+	f := newFixture(t)
+	// Approve feature in ready, then close it as cancelled, then reopen it on GitHub.
+	f.f.labels([]string{"stage:ready", "type:feature"}, testOwner)
+	f.f.i.Body = "Spec body" + specMarker + "## Specification\nPlan\n## Acceptance criteria\n- Done\n"
+	f.s.Tick(context.Background())
+
+	code, body := postClose(t, f, "12", map[string]any{"outcome": "cancelled"})
+	if code != 200 {
+		t.Fatalf("close returned %d: %v", code, body)
+	}
+	// Simulate owner reopening the issue on GitHub without re-approving.
+	f.f.i.State = "open"
+	f.f.i.StateReason = ""
+	f.f.i.Updated = utcNow()
+
+	f.s.Tick(context.Background())
+	// Re-read after block label write so board view reflects GitHub's blocked label.
+	f.s.Tick(context.Background())
+
+	item := f.s.view.Items[0]
+	if item.Closed != nil {
+		t.Fatalf("reopened issue must clear Closed, got %+v", item.Closed)
+	}
+	if item.WorkStatus != nil && item.WorkStatus.State == "closed" {
+		t.Fatalf("reopened issue must not appear closed, got %+v", item.WorkStatus)
+	}
+	if len(f.worker.req) != 0 {
+		t.Fatalf("reopened feature must not start an agent under its old approval: %+v", f.worker.req)
+	}
+	if !item.Blocked {
+		t.Fatalf("expected reopened feature in ready without fresh approval to block for approval")
+	}
+}
+
+func TestCloseDuringPublishRecordsPublishedPRBeforeClosing(t *testing.T) {
+	f := newFixture(t)
+	ready(f, "bug", testOwner)
+	f.worker.hold = true
+	f.until(t, func() bool { return len(f.worker.req) == 1 })
+
+	// Simulate an Engineer run that already pushed a commit and opened PR #13 during phase "publish".
+	runID := f.worker.req[0].ID
+	ck := f.s.checkout(card{repo: testRepo}, runID)
+	testGit(t, ck.private, "init")
+	testGit(t, ck.private, "commit", "--allow-empty", "-m", "work")
+	commit := testGit(t, ck.private, "rev-parse", "HEAD")
+	testGit(t, f.f.dir, "fetch", ck.private, "HEAD:refs/heads/factory/12")
+	f.f.prCreated = 1
+	f.f.prDraft = true
+
+	f.s.mu.Lock()
+	r := f.s.state.data.Items[key(testRepo, 12)]
+	r.Active.Phase = "publish"
+	r.Active.Commit = commit
+	_ = f.s.save()
+	f.s.mu.Unlock()
+
+	code, body := postClose(t, f, "12", map[string]any{"outcome": "cancelled", "close_pr": false})
+	if code != 200 {
+		t.Fatalf("close during publish returned %d: %v", code, body)
+	}
+	f.s.mu.Lock()
+	r = f.s.state.data.Items[key(testRepo, 12)]
+	f.s.mu.Unlock()
+	if r.Pull != 13 || r.Head != commit {
+		t.Fatalf("expected published PR #13 and head %s to be recorded before closing, got pull=%d head=%s", commit, r.Pull, r.Head)
+	}
+	f.s.Tick(context.Background())
+	item := f.s.view.Items[0]
+	if item.PR == nil || item.PR.Number != 13 {
+		t.Fatalf("expected closed item to link PR #13, got %+v", item.PR)
+	}
+}
+
+func TestCloseDuringReturnedDropsCleanly(t *testing.T) {
+	f := newFixture(t)
+	ready(f, "bug", testOwner)
+	f.worker.hold = true
+	f.until(t, func() bool { return len(f.worker.req) == 1 })
+
+	f.s.mu.Lock()
+	r := f.s.state.data.Items[key(testRepo, 12)]
+	r.Active.Phase = "returned"
+	_ = f.s.save()
+	f.s.mu.Unlock()
+
+	code, body := postClose(t, f, "12", map[string]any{"outcome": "cancelled"})
+	if code != 200 {
+		t.Fatalf("close during returned failed: %d %v", code, body)
+	}
+	if f.f.i.State != "closed" {
+		t.Fatalf("expected issue closed, got %q", f.f.i.State)
+	}
+}
+
+func TestCloseWithoutStagingRevalidatesAfterRunnerStop(t *testing.T) {
+	f := newFixture(t)
+	ready(f, "bug", testOwner)
+	f.until(t, func() bool { return f.f.prCreated == 1 })
+	f.f.prMerged = true
+	f.s.mu.Lock()
+	proj := f.s.projects[testRepo]
+	proj.DeployActor = ""
+	f.s.projects[testRepo] = proj
+	f.s.mu.Unlock()
+	f.s.Tick(context.Background())
+	f.s.Tick(context.Background())
+
+	// Put a synthetic active run whose DELETE configures deploy_actor during the wait.
+	f.s.mu.Lock()
+	r := f.s.state.data.Items[key(testRepo, 12)]
+	r.Active = &execution{ID: "runrecheck0000000000000001", Role: "engineer", Phase: "running"}
+	r.Runs = append(r.Runs, board.Run{ID: r.Active.ID, Role: "engineer", State: "running", StartedAt: utcNow()})
+	_ = f.s.save()
+	f.s.mu.Unlock()
+	f.worker.results["runrecheck0000000000000001"] = result{State: "running"}
+	origHook := f.worker.onDelete
+	f.worker.onDelete = func() {
+		f.s.mu.Lock()
+		p := f.s.projects[testRepo]
+		p.DeployActor = "deploy[bot]"
+		f.s.projects[testRepo] = p
+		f.s.mu.Unlock()
+	}
+	t.Cleanup(func() { f.worker.onDelete = origHook })
+
+	code, _ := postClose(t, f, "12", map[string]any{"outcome": "completed", "without_staging": true})
+	if code != 409 {
+		t.Fatalf("expected 409 when deploy_actor appears during runner stop, got %d", code)
+	}
+	if f.f.i.State != "open" {
+		t.Fatalf("issue must stay open when without_staging becomes invalid, got %q", f.f.i.State)
+	}
+}
