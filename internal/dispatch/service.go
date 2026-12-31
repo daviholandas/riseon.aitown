@@ -73,7 +73,7 @@ var botPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}\[bot\]$`)
 var runIDPattern = regexp.MustCompile(`^[a-z0-9]{26}$`)
 var types = []string{"feature", "bug", "improvement", "tech-debt", "security"}
 var priorities = []string{"high", "medium", "low"}
-var stages = []string{"backlog", "refining", "ready", "in-progress", "review", "staging", "done"}
+var stages = []string{"backlog", "refining", "ready", "in-progress", "review", "pull-request", "staging", "done"}
 var roles = []string{"lead", "engineer", "reviewer"}
 
 const specMarker = "\n\n<!-- aitown:lead-spec -->\n"
@@ -711,7 +711,7 @@ func moves(c card, r *record) []string {
 	}
 	if c.item.Blocked {
 		if r != nil && (r.BlockedReason == reasonSensitive || r.BlockedReason == reasonApproval) &&
-			slices.Contains([]string{"ready", "in-progress", "refining", "review"}, c.item.Stage) && specReady(c) {
+			slices.Contains([]string{"ready", "in-progress", "refining", "review", "pull-request"}, c.item.Stage) && specReady(c) {
 			return []string{"ready"}
 		}
 		if r != nil && r.BlockedReason == reasonRevisions {

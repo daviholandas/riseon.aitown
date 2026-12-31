@@ -400,6 +400,25 @@ func (s *Service) retry(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(202)
 			return
 		}
+		if rec.Pull != 0 || rec.Head != "" || c.item.Stage == "staging" || c.item.Stage == "done" {
+			base, err := s.g.defaultBranch(r.Context(), c.repo)
+			if err != nil {
+				if c.item.Stage == "staging" || c.item.Stage == "done" {
+					fail(w, 502, "Não foi possível verificar o PR no GitHub.")
+					return
+				}
+			} else if p, err := s.g.findPull(r.Context(), c.repo, branch(c.issue.Number), base, s.cfg.AppBot); err != nil {
+				if c.item.Stage == "staging" || c.item.Stage == "done" {
+					fail(w, 502, "Não foi possível verificar o PR no GitHub.")
+					return
+				}
+			} else if p != nil && p.MergedAt != nil && rec.Head == p.Head.SHA && (rec.Pull == 0 || rec.Pull == p.Number) {
+				if !(c.item.Blocked || rec.BlockPending) || s.isMergeClearableBlock(c, rec) {
+					fail(w, 409, "O PR deste item já foi mesclado; não há execução para retomar.")
+					return
+				}
+			}
+		}
 		failed := len(rec.Runs) > 0 && slices.Contains([]string{"failed", "stopped"}, rec.Runs[len(rec.Runs)-1].State)
 		if rec.Active != nil || !c.valid || c.issue.State != "open" || (!c.item.Blocked && !failed) {
 			fail(w, 409, "Esta issue não pode ser retomada.")

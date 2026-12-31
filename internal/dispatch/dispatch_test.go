@@ -42,6 +42,11 @@ type fakeGitHub struct {
 	prCreated         int
 	prResponseLost    bool
 	prMerged          bool
+	prDraft           bool
+	prNodeID          string
+	prCreateDrafts    []bool
+	prDraftMutations  []string
+	draftUnsupported  bool
 	deployment        bool
 	deployActor       string
 	issuesUnavailable bool
@@ -248,11 +253,32 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.URL.Path == "/graphql" {
 		var req struct {
+			Query     string `json:"query"`
 			Variables struct {
 				ID string `json:"id"`
 			} `json:"variables"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
+		if strings.Contains(req.Query, "markPullRequestReadyForReview") {
+			f.prDraftMutations = append(f.prDraftMutations, "ready")
+			f.prDraft = false
+			reply(w, 200, map[string]any{"data": map[string]any{"markPullRequestReadyForReview": map[string]any{
+				"pullRequest": map[string]any{"id": req.Variables.ID, "isDraft": false},
+			}}})
+			return
+		}
+		if strings.Contains(req.Query, "convertPullRequestToDraft") {
+			f.prDraftMutations = append(f.prDraftMutations, "draft")
+			if f.draftUnsupported {
+				reply(w, 200, map[string]any{"errors": []map[string]any{{"message": "Draft pull requests are not supported on your current plan."}}})
+				return
+			}
+			f.prDraft = true
+			reply(w, 200, map[string]any{"data": map[string]any{"convertPullRequestToDraft": map[string]any{
+				"pullRequest": map[string]any{"id": req.Variables.ID, "isDraft": true},
+			}}})
+			return
+		}
 		subject := &f.i
 		for _, candidate := range []*issue{f.other, f.created} {
 			if candidate != nil && candidate.NodeID == req.Variables.ID {
@@ -319,7 +345,11 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		out := []any{}
 		if f.prCreated > 0 {
 			head := f.head()
-			pr := map[string]any{"number": 13, "state": "open", "user": identity{testBot}, "created_at": f.i.Created,
+			nodeID := f.prNodeID
+			if nodeID == "" {
+				nodeID = "PR_node_13"
+			}
+			pr := map[string]any{"number": 13, "node_id": nodeID, "draft": f.prDraft, "state": "open", "user": identity{testBot}, "created_at": f.i.Created,
 				"head": map[string]any{"sha": head, "ref": "factory/12", "repo": map[string]string{"full_name": testRepo}},
 				"base": map[string]any{"ref": "main", "repo": map[string]string{"full_name": testRepo}}}
 			if f.prMerged {
@@ -335,13 +365,23 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		reply(w, 200, out)
 	case path == "/pulls" && r.Method == "POST":
+		var req struct {
+			Draft bool `json:"draft"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		f.prCreateDrafts = append(f.prCreateDrafts, req.Draft)
+		if req.Draft && f.draftUnsupported {
+			reply(w, 422, map[string]any{"message": "Draft pull requests are not supported on your current plan."})
+			return
+		}
 		f.prCreated++
+		f.prDraft = req.Draft
 		if f.prResponseLost {
 			f.prResponseLost = false
 			w.WriteHeader(502)
 			return
 		}
-		reply(w, 201, map[string]int{"number": 13})
+		reply(w, 201, map[string]any{"number": 13, "node_id": "PR_node_13", "draft": f.prDraft})
 	case path == "/pulls/13/reviews" && r.Method == "GET":
 		reply(w, 200, f.reviews)
 	case path == "/pulls/13/reviews" && r.Method == "POST":
@@ -588,7 +628,11 @@ func TestFlowRestartReviewAndProduction(t *testing.T) {
 	f.f.checksPass = false
 	f.until(t, func() bool { return f.current("review") })
 	f.f.checksPass = true
-	f.until(t, func() bool { return len(f.f.reviews) == 2 })
+	f.until(t, func() bool { return f.current("pull-request") })
+	if f.f.prDraft || len(f.f.reviews) != 2 || !slices.Equal(f.f.prCreateDrafts, []bool{true}) || !slices.Equal(f.f.prDraftMutations, []string{"ready"}) {
+		t.Fatalf("unexpected draft flow: draft=%v reviews=%d createDrafts=%v mutations=%v",
+			f.f.prDraft, len(f.f.reviews), f.f.prCreateDrafts, f.f.prDraftMutations)
+	}
 	f.f.prMerged = true
 	f.until(t, func() bool { return f.current("staging") })
 	f.f.deployment = true
