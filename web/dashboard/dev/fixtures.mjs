@@ -255,6 +255,7 @@ function buildDefaultScenario() {
         output_tokens: 1650,
         summary: 'Revisão concluída sem pendências; smoke tests em homologação verdes.',
         error: null,
+        review: { decision: 'approved', findings: { low: 1 } },
       },
       allowed_moves: ['backlog'],
       body_markdown: 'Release 1.4 validada em homologação com testes de fumaça aprovados. Aprovação final ocorre exclusivamente no PR do repositório de deploy.',
@@ -272,6 +273,7 @@ function buildDefaultScenario() {
           output_tokens: 1650,
           summary: 'Revisão concluída sem pendências; smoke tests em homologação verdes.',
           error: null,
+          review: { decision: 'approved', findings: { low: 1 } },
         },
       ],
       events: [
@@ -316,6 +318,7 @@ function buildDefaultScenario() {
         output_tokens: 610,
         summary: null,
         error: null,
+        activity: 'Enviado ao Hermes',
       },
       allowed_moves: ['in-progress', 'staging'],
       body_markdown: 'Paginar categorias com cursor estável e limite padrão de 50 itens.',
@@ -333,6 +336,7 @@ function buildDefaultScenario() {
           output_tokens: 610,
           summary: null,
           error: null,
+          activity: 'Enviado ao Hermes',
         },
       ],
       events: [
@@ -1135,6 +1139,25 @@ function buildTracesScenario() {
     output_tokens: 740,
     summary: null,
     error: null,
+    activity: 'Enviado ao Hermes',
+  };
+
+  const reviewChangesRun = {
+    id: 'run-408-1',
+    role: 'reviewer',
+    state: 'succeeded',
+    provider: 'zai',
+    model: 'glm-4.7',
+    attempt: 1,
+    started_at: ago(22),
+    finished_at: ago(19),
+    input_tokens: 4800,
+    output_tokens: 920,
+    summary: 'Encontrei um problema de validação de entrada e duas melhorias de clareza antes de aprovar o pull request. ' +
+      'Os testes existentes passam, mas falta cobrir o caso de payload vazio e corrigir o tratamento de erro HTTP 400 na borda da API. ' +
+      'Também recomendo simplificar o helper de formatação para evitar duplicação entre os módulos de relatório e exportação.',
+    error: null,
+    review: { decision: 'changes_requested', findings: { critical: 1, high: 1, medium: 2, low: 1 } },
   };
 
   const oldRun = {
@@ -1344,6 +1367,36 @@ function buildTracesScenario() {
       runs: [errTraceRun],
       events: [],
     },
+    {
+      repo: 'octo-org/example',
+      number: 408,
+      title: 'Revisão com ajustes pedidos por severidade',
+      url: 'https://github.com/octo-org/example/issues/408',
+      type: 'feature',
+      stage: 'review',
+      priority: 'high',
+      blocked: false,
+      blocked_reason: null,
+      sensitive: false,
+      needs_owner: false,
+      owner_action: null,
+      created_at: ago(80),
+      updated_at: ago(19),
+      stage_since: ago(25),
+      author: 'owner',
+      pr: {
+        number: 210,
+        url: 'https://github.com/octo-org/example/pull/210',
+        checks: 'passing',
+        review: 'changes_requested',
+      },
+      production_pr_url: null,
+      run: reviewChangesRun,
+      allowed_moves: ['backlog', 'in-progress'],
+      body_markdown: 'Validação de entrada e melhorias sugeridas pelo Reviewer.',
+      runs: [reviewChangesRun],
+      events: [],
+    },
   ];
 
   base.traces = {
@@ -1416,6 +1469,17 @@ function buildTracesScenario() {
       truncated: false,
       steps: [],
       diagnostics: '',
+    },
+    'octo-org/example#408:run-408-1': {
+      available: true,
+      live: false,
+      truncated: false,
+      diagnostics: '',
+      steps: [
+        { seq: 1, at: stepAt(22, 0), kind: 'phase', status: 'ok', title: 'Enviado ao Hermes' },
+        { seq: 2, at: stepAt(21, 0), kind: 'model', status: 'ok', title: 'Análise do diff', provider: 'zai', model: 'glm-4.7', duration_ms: 3400, input_tokens: 4800, output_tokens: 920 },
+        { seq: 3, at: stepAt(19, 0), kind: 'phase', status: 'ok', title: 'Publicado no GitHub' },
+      ],
     },
   };
   base.traceErrors = {

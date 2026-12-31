@@ -31,23 +31,32 @@ const TRACE_VIEWS = [
   {
     name: 'problem-panel',
     hash: '#item/octo-org/example/401',
-    ready: `document.querySelector('#problem-panel-heading') && document.querySelector('.step-timeline')`,
+    ready: `document.querySelector('#problem-panel-heading') && document.querySelector('[data-run-id="run-401-1"] .run-details-summary')`,
   },
   {
     name: 'open-history',
     hash: '#item/octo-org/example/403',
-    ready: `document.querySelector('[data-step-key="run-403-1:3"] .step-toggle-btn')`,
-    after: `document.querySelector('[data-step-key="run-403-1:3"] .step-toggle-btn')?.click()`,
+    ready: `document.querySelector('[data-run-id="run-403-1"] .run-details-summary')`,
+    after: `document.querySelector('[data-run-id="run-403-1"] .run-details-summary')?.click();`,
+    afterWait: `document.querySelector('[data-step-key="run-403-1:3"] .step-toggle-btn')`,
+    after2: `document.querySelector('[data-step-key="run-403-1:3"] .step-toggle-btn')?.click()`,
   },
   {
     name: 'quota-switch',
     hash: '#item/octo-org/example/402',
-    ready: `document.querySelector('.step-row-switch')`,
+    ready: `document.querySelector('[data-run-id="run-402-1"] .run-details-summary')`,
+    after: `document.querySelector('[data-run-id="run-402-1"] .run-details-summary')?.click()`,
+    afterWait: `document.querySelector('.step-row-switch')`,
   },
   {
     name: 'live-run',
     hash: '#item/octo-org/example/405',
-    ready: `document.querySelector('.live-run-bar')`,
+    ready: `document.querySelector('[data-run-id="run-405-1"] .run-activity-line')`,
+  },
+  {
+    name: 'reviewer-summary',
+    hash: '#item/octo-org/example/408',
+    ready: `document.querySelector('[data-run-id="run-408-1"] .run-review-line')`,
   },
 ];
 
@@ -108,6 +117,12 @@ async function main() {
           await browser.waitFor(v.ready);
           if (v.after) {
             await browser.evalJs(v.after);
+          }
+          if (v.afterWait) {
+            await browser.waitFor(v.afterWait);
+          }
+          if (v.after2) {
+            await browser.evalJs(v.after2);
           }
           await new Promise((r) => setTimeout(r, 180));
           await browser.screenshot(path.join(OUT_DIR, `${v.name}-${vp.name}-${theme}.png`), true);

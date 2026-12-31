@@ -524,30 +524,80 @@ test('11. Run traces: problem panel, rejected format, provider switch, failed co
     });
   `);
 
-  // 1. Rejected format (#401): problem panel, run.problems, auto-opened failing step, rejected answer message, no duplicate reason
-  await browser.waitFor(`document.querySelector('.step-timeline')`);
-  const rejected = await browser.evalJs(`(() => {
+  // 1. Rejected format (#401): details CLOSED by default (no trace fetch until opened), problem panel visible, no duplicate reason
+  await browser.evalJs(`
+    window.__traceFetches = [];
+    const __origFetch = window.fetch;
+    window.fetch = (...args) => {
+      const u = String(args[0]);
+      if (u.includes('/runs/')) window.__traceFetches.push(u);
+      return __origFetch(...args);
+    };
+  `);
+  await browser.evalJs(`window.location.hash = '#item/octo-org/example/401';`);
+  await browser.waitFor(`document.querySelector('#problem-panel-heading') && document.querySelector('.run-details')`);
+  await new Promise((r) => setTimeout(r, 200));
+  const initial401 = await browser.evalJs(`(() => {
+    const det = document.querySelector('.run-details');
     const panel = document.querySelector('.problem-panel')?.innerText || '';
     const main = document.querySelector('#main-content')?.innerText || '';
     const reason = 'A resposta do Lead foi rejeitada porque dois campos violaram o contrato.';
     return {
+      isOpen: Boolean(det && det.open),
+      traceFetches: window.__traceFetches.length,
       panel,
-      hasMessageStep: main.includes('"acceptance_criteria"'),
       hasCopyBtn: Array.from(document.querySelectorAll('button')).some((b) => b.textContent.includes('Copiar relatório')),
       hasRetryBtn: Array.from(document.querySelectorAll('.problem-panel button')).some((b) => b.textContent.includes('Tentar novamente')),
-      hasOpenFailingBtn: Array.from(document.querySelectorAll('.problem-panel button')).some((b) => b.textContent.includes('Abrir passo que falhou')),
+      hasOpenBtn: Array.from(document.querySelectorAll('.problem-panel button')).some((b) => b.textContent.includes('Ver detalhes técnicos')),
       reasonOccurrences: main.split(reason).length - 1,
     };
   })()`);
-  assert.match(rejected.panel, /Lead/);
-  assert.match(rejected.panel, /Validando resposta/);
-  assert.match(rejected.panel, /acceptance_criteria\[0\]/);
-  assert.match(rejected.panel, /535 caracteres/);
-  assert.equal(rejected.hasMessageStep, true, 'Rejected final answer must be visible');
-  assert.equal(rejected.hasCopyBtn, true);
-  assert.equal(rejected.hasRetryBtn, true);
-  assert.equal(rejected.hasOpenFailingBtn, true);
-  assert.equal(rejected.reasonOccurrences, 1, 'Reason must not repeat in three places');
+  assert.equal(initial401.isOpen, false, 'Technical details must start closed by default');
+  assert.equal(initial401.traceFetches, 0, 'Trace must not be fetched until details are opened');
+  assert.match(initial401.panel, /Lead/);
+  assert.match(initial401.panel, /acceptance_criteria\[0\]/);
+  assert.match(initial401.panel, /535 caracteres/);
+  assert.equal(initial401.hasCopyBtn, true);
+  assert.equal(initial401.hasRetryBtn, true);
+  assert.equal(initial401.hasOpenBtn, true);
+  assert.equal(initial401.reasonOccurrences, 1, 'Reason must not repeat on the page');
+
+  // Open technical details via keyboard Enter on <summary> -> fetches trace and shows full rejected answer
+  await browser.evalJs(`(() => {
+    const s = document.querySelector('.run-details-summary');
+    s.focus();
+    s.click();
+  })()`);
+  await browser.waitFor(`document.querySelector('.step-timeline')`);
+  const rejected = await browser.evalJs(`(() => {
+    const main = document.querySelector('#main-content')?.innerText || '';
+    return {
+      isOpen: Boolean(document.querySelector('.run-details')?.open),
+      traceFetches: window.__traceFetches.length,
+      hasMessageStep: main.includes('"acceptance_criteria"'),
+      hasValidando: document.querySelector('.problem-panel')?.innerText.includes('Validando resposta') || false,
+    };
+  })()`);
+  assert.equal(rejected.isOpen, true);
+  assert.ok(rejected.traceFetches >= 1, 'Opening details must fetch the trace');
+  assert.equal(rejected.hasMessageStep, true, 'Rejected final answer must be visible inside details');
+  assert.equal(rejected.hasValidando, true);
+
+  // Automatic SSE refresh keeps details open and preserves scroll position
+  await browser.evalJs(`window.scrollTo(0, 260)`);
+  const scrollBefore = await browser.evalJs(`window.scrollY`);
+  await fetch(`${baseUrl}/__dev/trigger-sse`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({}),
+  });
+  await new Promise((r) => setTimeout(r, 350));
+  const afterRefresh = await browser.evalJs(`({
+    isOpen: Boolean(document.querySelector('.run-details')?.open),
+    scrollY: window.scrollY,
+  })`);
+  assert.equal(afterRefresh.isOpen, true, 'Auto refresh must keep opened details open');
+  assert.ok(Math.abs(afterRefresh.scrollY - scrollBefore) <= 5, `Scroll position must persist (before=${scrollBefore}, after=${afterRefresh.scrollY})`);
 
   // Filter "Só problemas" vs "Tudo"
   await browser.evalJs(`
@@ -567,13 +617,15 @@ test('11. Run traces: problem panel, rejected format, provider switch, failed co
   const focusedFailKey = await browser.evalJs(`document.activeElement?.dataset?.stepKey || document.activeElement?.closest('[data-step-key]')?.dataset?.stepKey`);
   assert.equal(focusedFailKey, 'run-401-1:6');
 
-  // 2. Provider switch by quota (#402): retry_at shown, switch highlighted
+  // 2. Provider switch by quota (#402): retry_at shown, switch highlighted inside details
   await browser.evalJs(`window.location.hash = '#item/octo-org/example/402'`);
+  await browser.waitFor(`document.querySelector('[data-run-id="run-402-1"] .run-details-summary')`);
+  await browser.evalJs(`document.querySelector('[data-run-id="run-402-1"] .run-details-summary').click()`);
   await browser.waitFor(`document.querySelector('.step-row-switch')`);
   const quotaInfo = await browser.evalJs(`({
     retryAt: document.querySelector('.problem-retry-at')?.innerText || '',
     switchText: document.querySelector('.step-row-switch')?.innerText || '',
-    summary: document.querySelector('.run-summary-line')?.innerText || '',
+    summary: document.querySelector('.run-details-meta')?.innerText || '',
   })`);
   assert.match(quotaInfo.retryAt, /Nova tentativa liberada em/);
   assert.match(quotaInfo.switchText, /HTTP 429/);
@@ -582,6 +634,8 @@ test('11. Run traces: problem panel, rejected format, provider switch, failed co
   // 3. Failed command + truncated output (#403) + 390px phone no horizontal overflow
   await browser.setViewport(390, 844, true);
   await browser.evalJs(`window.location.hash = '#item/octo-org/example/403'`);
+  await browser.waitFor(`document.querySelector('[data-run-id="run-403-1"] .run-details-summary')`);
+  await browser.evalJs(`document.querySelector('[data-run-id="run-403-1"] .run-details-summary').click()`);
   await browser.waitFor(`document.querySelector('[data-step-key="run-403-1:3"] .step-toggle-btn')`);
   // Open tool step with failed command
   await browser.evalJs(`document.querySelector('[data-step-key="run-403-1:3"] .step-toggle-btn').click()`);
@@ -596,23 +650,45 @@ test('11. Run traces: problem panel, rejected format, provider switch, failed co
   assert.equal(cmdCheck.hasCortado, true);
   assert.equal(cmdCheck.hasTruncBanner, true);
   assert.ok(cmdCheck.docOverflow <= 1, `Phone 390px must have no horizontal overflow, got ${cmdCheck.docOverflow}px`);
+
+  // 3b. Reviewer run (#408) on 390px phone: closed by default, decision + severity counts, shortened summary, compact height
+  await browser.evalJs(`window.location.hash = '#item/octo-org/example/408'`);
+  await browser.waitFor(`document.querySelector('.run-review-line')`);
+  const revCheck = await browser.evalJs(`(() => {
+    const card = document.querySelector('.run-card');
+    return {
+      text: card.innerText,
+      isOpen: Boolean(card.querySelector('.run-details')?.open),
+      height: Math.round(card.getBoundingClientRect().height),
+      docOverflow: document.documentElement.scrollWidth - window.innerWidth,
+    };
+  })()`);
+  assert.equal(revCheck.isOpen, false);
+  assert.match(revCheck.text, /Ajustes pedidos/);
+  assert.match(revCheck.text, /1 crítico · 1 alto · 2 médios · 1 baixo/);
+  assert.ok(revCheck.height <= 360, `Compact reviewer card should fit in a few lines on phone, got ${revCheck.height}px`);
+  assert.ok(revCheck.docOverflow <= 1, `Phone 390px must have no horizontal overflow, got ${revCheck.docOverflow}px`);
   await browser.setViewport(1440, 900, false);
 
-  // 4. Timeout (#404) + diagnostics toggle
+  // 4. Timeout (#404) + diagnostics toggle inside details
   await browser.evalJs(`window.location.hash = '#item/octo-org/example/404'`);
+  await browser.waitFor(`document.querySelector('[data-run-id="run-404-1"] .run-details-summary')`);
+  await browser.evalJs(`document.querySelector('[data-run-id="run-404-1"] .run-details-summary').click()`);
   await browser.waitFor(`document.querySelector('[data-run-id="run-404-1"] .diag-wrap button')`);
   await browser.evalJs(`document.querySelector('[data-run-id="run-404-1"] .diag-wrap button').click()`);
   await browser.waitFor(`document.querySelector('.diag-pre')`);
   assert.match(await browser.evalJs(`document.querySelector('.diag-pre').textContent`), /SIGTERM sent/);
 
-  // 5. Old run (#406): available:false message
+  // 5. Old run (#406): available:false message inside details
   await browser.evalJs(`window.location.hash = '#item/octo-org/example/406'`);
-  await browser.waitFor(`document.querySelector('[data-run-id="run-406-1"] button[aria-expanded]')`);
-  await browser.evalJs(`document.querySelector('[data-run-id="run-406-1"] button[aria-expanded]').click()`);
+  await browser.waitFor(`document.querySelector('[data-run-id="run-406-1"] .run-details-summary')`);
+  await browser.evalJs(`document.querySelector('[data-run-id="run-406-1"] .run-details-summary').click()`);
   await browser.waitFor(`document.body.innerText.includes('Esta execução é anterior ao histórico detalhado.')`);
 
-  // 6. Endpoint error (#407): inline error + retry recovers when server clears error
+  // 6. Endpoint error (#407): inline error inside details + retry recovers when server clears error
   await browser.evalJs(`window.location.hash = '#item/octo-org/example/407'`);
+  await browser.waitFor(`document.querySelector('[data-run-id="run-407-1"] .run-details-summary')`);
+  await browser.evalJs(`document.querySelector('[data-run-id="run-407-1"] .run-details-summary').click()`);
   await browser.waitFor(`document.querySelector('[data-run-id="run-407-1"] .run-trace-body .state-error')`);
   assert.equal(await browser.evalJs(`document.querySelector('#detail-title')?.textContent`), 'Item com falha no endpoint de histórico');
   await fetch(`${baseUrl}/__dev/set-trace-error`, {
@@ -633,9 +709,17 @@ test('11. Run traces: problem panel, rejected format, provider switch, failed co
   assert.deepEqual(await browser.evalJs(`window.__cspViolations || []`), []);
 });
 
-test('12. Live run polls every 3s, preserves open step & focus, and stops when finished', async () => {
+test('12. Live run shows activity closed by default, polls every 3s when opened, preserves open step & focus, and stops when finished', async () => {
   await setScenario('traces');
   await browser.evalJs(`window.location.hash = '#item/octo-org/example/405'`);
+  await browser.waitFor(`document.querySelector('.run-activity-line')`);
+  const closedLive = await browser.evalJs(`({
+    activity: document.querySelector('.run-activity-line')?.innerText || '',
+    isOpen: Boolean(document.querySelector('.run-details')?.open),
+  })`);
+  assert.match(closedLive.activity, /Enviado ao Hermes/);
+  assert.equal(closedLive.isOpen, false);
+  await browser.evalJs(`document.querySelector('.run-details-summary').click()`);
   await browser.waitFor(`document.querySelector('.live-run-bar')`);
   await browser.waitFor(`document.querySelectorAll('.step-row').length === 4`);
 
@@ -707,6 +791,8 @@ test('12. Live run polls every 3s, preserves open step & focus, and stops when f
 test('13. Hostile trace text (HTML, ANSI, OSC, bidi, control chars) is neutralized with zero step links', async () => {
   await setScenario('malicious');
   await browser.evalJs(`window.__xss = undefined; window.location.hash = '#item/octo-org/example/666'`);
+  await browser.waitFor(`document.querySelector('[data-run-id="run-xss-1"] .run-details-summary')`);
+  await browser.evalJs(`document.querySelector('[data-run-id="run-xss-1"] .run-details-summary').click()`);
   await browser.waitFor(`document.querySelector('[data-step-key="run-xss-1:2"] .step-toggle-btn')`);
   await browser.evalJs(`document.querySelector('[data-step-key="run-xss-1:2"] .step-toggle-btn').click()`);
   await browser.waitFor(`document.querySelector('[data-step-key="run-xss-1:2"] .step-output')`);
