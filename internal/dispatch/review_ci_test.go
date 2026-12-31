@@ -1,11 +1,27 @@
 package dispatch
 
 import (
+	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
 	"testing"
 )
+
+func TestFailureEvidenceKeepsNamesBeyondLogLimit(t *testing.T) {
+	f := newFixture(t)
+	checks := make([]check, 10)
+	for i := range checks {
+		checks[i] = check{ID: int64(i + 1), Name: fmt.Sprintf("check-%d", i)}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	got := f.s.failureEvidence(ctx, testRepo, checks)
+	if !strings.Contains(got, "check-9") || !strings.Contains(got, "5 additional failing checks omitted") || len(got) > maxCIFeedbackBytes+500 {
+		t.Fatalf("bad bounded evidence: %s", got)
+	}
+}
 
 func TestFailedCheckReturnsSanitizedJobLogToEngineer(t *testing.T) {
 	f := newFixture(t)
