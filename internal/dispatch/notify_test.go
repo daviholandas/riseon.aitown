@@ -65,7 +65,7 @@ func drainedQueue(s *Service) []queuedMessage {
 	return out
 }
 
-func TestNotifyBlockedEngineerDetailsAreEscaped(t *testing.T) {
+func TestNotifyBlockedEngineerDetailsAreEscapedAndConcise(t *testing.T) {
 	f, _, _ := newNotifyFixture(t, nil)
 	ready(f, "bug", testOwner)
 	f.worker.hold = true
@@ -74,7 +74,8 @@ func TestNotifyBlockedEngineerDetailsAreEscaped(t *testing.T) {
 	id := f.worker.req[0].ID
 	out := f.worker.results[id]
 	out.State = "succeeded"
-	out.Summary = `{"role":"engineer","summary":"Waiting","tests_run":[{"command":"test","passed":true,"details":"ok"}],"risks":["CI pending"],"blocked":true,"blocked_reason":"Ask <owner> @name"}`
+	longReason := "1. Ask <owner> @name " + strings.Repeat("detalhe ", 120)
+	out.Summary = fmt.Sprintf(`{"role":"engineer","summary":"Waiting","tests_run":[{"command":"test","passed":true,"details":"ok"}],"risks":["CI pending"],"blocked":true,"blocked_reason":%q}`, longReason[:480])
 	f.worker.results[id] = out
 	f.until(t, f.blocked)
 	tick(f, 1)
@@ -85,10 +86,20 @@ func TestNotifyBlockedEngineerDetailsAreEscaped(t *testing.T) {
 			text = n.Text
 		}
 	}
-	for _, want := range []string{"Ask &lt;owner&gt;", "@\u200bname", "CI pending", "Teste: test", "Abra o painel"} {
+	for _, want := range []string{"Ask &lt;owner&gt;", "@\u200bname", "Abra o painel"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("notification missing %q: %q", want, text)
 		}
+	}
+	for _, forbid := range []string{"CI pending", "Teste:", "Risco:"} {
+		if strings.Contains(text, forbid) {
+			t.Fatalf("notification must omit %q: %q", forbid, text)
+		}
+	}
+	longRun := &board.Run{BlockedReason: strings.Repeat("a", 800), Risks: []string{"risk"}, TestsRun: []board.RunTest{{Command: "cmd", Passed: true}}}
+	msg := notifyBlockedData(longRun)
+	if len([]rune(msg)) > 620 || strings.Contains(msg, "risk") || strings.Contains(msg, "cmd") {
+		t.Fatalf("notifyBlockedData not trimmed or included extras (len=%d): %q", len([]rune(msg)), msg)
 	}
 }
 

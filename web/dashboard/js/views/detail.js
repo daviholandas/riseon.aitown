@@ -143,21 +143,56 @@ function renderProblemPanel({ item, latestRun, trace, removed, needsHistory, can
   const failingStep = findFailingStep(trace);
   const headingText = failure.what;
 
+  const hasBlockedQuestion = Boolean(latestRun && latestRun.blocked_reason);
+  const blockedByLastRun = Boolean(
+    item.blocked &&
+      hasBlockedQuestion &&
+      latestRun.error &&
+      (item.blocked_reason === latestRun.blocked_reason || item.blocked_reason === latestRun.error),
+  );
+  const saveStatusText =
+    hasBlockedQuestion && latestRun.work_saved === true
+      ? 'Trabalho salvo para a próxima execução.'
+      : hasBlockedQuestion && latestRun.work_saved === false
+        ? latestRun.error && latestRun.error !== 'O Engineer relatou um impedimento.'
+          ? `Trabalho não salvo: ${sanitizeSingleLine(latestRun.error)}`
+          : 'Trabalho não salvo: não havia alterações novas para salvar.'
+        : null;
+  const blockedRisks = hasBlockedQuestion && Array.isArray(latestRun.risks) ? latestRun.risks : [];
+  const blockedTests = hasBlockedQuestion && Array.isArray(latestRun.tests_run) ? latestRun.tests_run : [];
+  const hasBlockedExtras = blockedRisks.length > 0 || blockedTests.length > 0;
+  const showFailureGrid = !hasBlockedQuestion || (item.blocked_reason && item.blocked_reason !== latestRun.blocked_reason && item.blocked_reason !== latestRun.error);
+
   let answerForm = null;
-  if (item.blocked && canRetry && latestRun?.blocked_reason && latestRun.error === 'O Engineer relatou um impedimento.' && actions.answerItem) {
+  if (blockedByLastRun && canRetry && actions.answerItem) {
     if (!ui.answers) ui.answers = {};
     const answerKey = `${itemKey(item.repo, item.number)}:${latestRun.id}`;
     const input = el('textarea', {
-      id: 'blocked-owner-answer', rows: '4', maxlength: '4000', required: true,
-      disabled: Boolean(pending), dataset: { focusKey: 'blocked-owner-answer' },
-      onInput: (event) => { ui.answers[answerKey] = event.target.value; },
+      id: 'blocked-owner-answer',
+      class: 'problem-answer-input',
+      rows: '4',
+      maxlength: '4000',
+      required: true,
+      disabled: Boolean(pending),
+      dataset: { focusKey: 'blocked-owner-answer' },
+      onInput: (event) => {
+        ui.answers[answerKey] = event.target.value;
+      },
     });
     input.value = ui.answers[answerKey] || '';
-    answerForm = el('form', {
-      onSubmit: (event) => { event.preventDefault(); if (input.value.trim()) actions.answerItem(item, latestRun.id, input.value); },
-    },
-    el('label', { for: 'blocked-owner-answer', text: 'Sua resposta' }), input,
-    el('button', { type: 'submit', class: 'btn btn-primary btn-sm', disabled: Boolean(pending) }, 'Responder e continuar'));
+    answerForm = el(
+      'form',
+      {
+        class: 'problem-answer-form',
+        onSubmit: (event) => {
+          event.preventDefault();
+          if (input.value.trim()) actions.answerItem(item, latestRun.id, input.value);
+        },
+      },
+      el('label', { for: 'blocked-owner-answer', class: 'problem-label', text: 'Sua resposta' }),
+      input,
+      el('button', { type: 'submit', class: 'btn btn-primary btn-sm', disabled: Boolean(pending) }, 'Responder e continuar'),
+    );
   }
 
   const btnBar = el('div', { class: 'problem-actions' });
@@ -251,38 +286,65 @@ function renderProblemPanel({ item, latestRun, trace, removed, needsHistory, can
         ? el('span', { class: 'badge badge-crit', text: FAILURE_KIND_LABELS[latestRun.failure_kind] })
         : null,
     ),
-    el(
-      'div',
-      { class: 'problem-grid' },
-      el(
-        'div',
-        { class: 'problem-block' },
-        el('div', { class: 'problem-label', text: 'Motivo' }),
-        el('p', { class: 'problem-reason', text: failure.why }),
-        retryAt
-          ? el(
-              'p',
-              { class: 'problem-retry-at' },
-              icon('clock', 'icon icon-xs'),
-              el('span', { text: `Nova tentativa liberada em: ${formatDateTime(retryAt)}` }),
-            )
-          : null,
-      ),
-      el(
-        'div',
-        { class: 'problem-block' },
-        el('div', { class: 'problem-label', text: 'O que fazer agora' }),
-        el('p', { class: 'problem-guidance', text: failure.next }),
-      ),
-    ),
-    latestRun && latestRun.blocked_reason
-      ? el('div', { class: 'problem-block' },
+    showFailureGrid
+      ? el(
+          'div',
+          { class: 'problem-grid' },
+          el(
+            'div',
+            { class: 'problem-block' },
+            el('div', { class: 'problem-label', text: 'Motivo' }),
+            el('p', { class: 'problem-reason', text: failure.why }),
+            retryAt
+              ? el(
+                  'p',
+                  { class: 'problem-retry-at' },
+                  icon('clock', 'icon icon-xs'),
+                  el('span', { text: `Nova tentativa liberada em: ${formatDateTime(retryAt)}` }),
+                )
+              : null,
+          ),
+          el(
+            'div',
+            { class: 'problem-block' },
+            el('div', { class: 'problem-label', text: 'O que fazer agora' }),
+            el('p', { class: 'problem-guidance', text: failure.next }),
+          ),
+        )
+      : null,
+    hasBlockedQuestion
+      ? el(
+          'div',
+          { class: 'problem-block' },
           el('div', { class: 'problem-label', text: 'O que falta de você' }),
-          el('p', { text: sanitizeText(latestRun.blocked_reason) }),
-          ...(Array.isArray(latestRun.risks) ? latestRun.risks.map((risk) => el('p', { text: `Risco: ${sanitizeText(risk)}` })) : []),
-          ...(Array.isArray(latestRun.tests_run) ? latestRun.tests_run.map((test) => el('p', { text: `Teste: ${sanitizeText(test.command)} — ${test.passed ? 'passou' : 'não passou'}${test.details ? ` — ${sanitizeText(test.details)}` : ''}` })) : []))
+          el('p', { class: 'problem-blocked-reason', text: sanitizeText(latestRun.blocked_reason) }),
+        )
       : null,
     answerForm,
+    saveStatusText
+      ? el('p', {
+          class: latestRun.work_saved ? 'problem-saved-status problem-saved-ok' : 'problem-saved-status problem-saved-no',
+          text: saveStatusText,
+        })
+      : null,
+    hasBlockedExtras
+      ? el(
+          'details',
+          { class: 'problem-extra' },
+          el('summary', { class: 'problem-extra-summary', text: 'Riscos e testes relatados' }),
+          el(
+            'div',
+            { class: 'problem-extra-body' },
+            ...blockedRisks.map((risk) => el('p', { class: 'problem-extra-item', text: `Risco: ${sanitizeText(risk)}` })),
+            ...blockedTests.map((test) =>
+              el('p', {
+                class: 'problem-extra-item',
+                text: `Teste: ${sanitizeText(test.command)} — ${test.passed ? 'passou' : 'não passou'}${test.details ? ` — ${sanitizeText(test.details)}` : ''}`,
+              }),
+            ),
+          ),
+        )
+      : null,
     problems.length > 0
       ? el(
           'div',

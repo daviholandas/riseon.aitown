@@ -272,36 +272,8 @@ func notifyBlockedData(run *board.Run) string {
 	if run == nil || run.BlockedReason == "" {
 		return ""
 	}
-	var b strings.Builder
-	b.WriteString("Motivo: " + run.BlockedReason)
-	for _, risk := range run.Risks {
-		b.WriteString("\nRisco: " + risk)
-	}
-	for _, test := range run.TestsRun {
-		result := "não passou"
-		if test.Passed {
-			result = "passou"
-		}
-		b.WriteString("\nTeste: " + test.Command + " — " + result)
-		if test.Details != "" {
-			b.WriteString(" — " + test.Details)
-		}
-	}
-	s := notifyMentionRE.ReplaceAllString(b.String(), "${1}@\u200b${2}")
-	// Leave space for the header, action and link after HTML escaping, so a
-	// large set of tests cannot truncate a tag or an escaped entity.
-	var limited strings.Builder
-	remaining := 2400
-	for _, r := range s {
-		cost := utf8.RuneCountInString(html.EscapeString(string(r)))
-		if cost > remaining {
-			limited.WriteString("…")
-			break
-		}
-		limited.WriteRune(r)
-		remaining -= cost
-	}
-	return limited.String()
+	s := notifyMentionRE.ReplaceAllString("Motivo: "+run.BlockedReason, "${1}@\u200b${2}")
+	return truncateRunes(s, 600)
 }
 
 func truncateRunes(s string, maxRunes int) string {
