@@ -700,7 +700,7 @@ func TestDispatchFlow(t *testing.T) {
 			return item["blocked"] == true && runState(item) == "failed"
 		})
 		prob, _ := item["problem"].(map[string]any)
-		if str(prob, "type") != "infrastructure" || str(prob, "actor") != "Housekeeper" || prob["needs_owner"] != false {
+		if str(prob, "type") != "infrastructure" || prob["needs_owner"] != true || str(prob, "owner_action") == "" {
 			t.Fatalf("unexpected problem classification: %v", prob)
 		}
 		assertClean(t)

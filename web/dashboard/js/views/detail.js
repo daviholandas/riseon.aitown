@@ -300,19 +300,13 @@ function renderProblemPanel({ item, latestRun, trace, removed, needsHistory, can
       ? el(
           'div',
           { class: 'problem-type-meta' },
-          el('span', { text: `Quem age primeiro: ${prob.actor}` }),
+          el('span', { text: `Quem age agora: ${prob.actor}` }),
           el('span', {
             class: prob.needsOwner ? 'problem-owner-needed' : 'muted-text',
             text: prob.needsOwner
               ? `Você precisa agir: ${prob.ownerAction}`
               : (prob.ownerAction || 'Nenhuma ação necessária agora.'),
           }),
-          prob.suspectedTypeLabel
-            ? el('span', {
-                class: 'problem-opinion',
-                text: `Opinião do agente (não confirmada): ${prob.suspectedTypeLabel}`,
-              })
-            : null,
         )
       : null,
     showFailureGrid
@@ -1153,13 +1147,13 @@ export function renderDetailView(state, actions) {
         el('p', {
           class: 'muted-text',
           text: item.closed.pr_closed
-            ? 'O PR aberto foi fechado sem merge. A branch foi preservada.'
+            ? 'O PR aberto foi fechado sem mesclar. O código foi preservado.'
             : unmergedPr
               ? `O PR #${unmergedPr.number} permanece aberto (não foi fechado nem mesclado).`
-              : 'Nenhuma branch foi mesclada, publicada ou apagada.',
+              : 'Nenhuma alteração foi mesclada, publicada ou apagada.',
         }),
         unmergedPr ? externalLink(unmergedPr.url, `Abrir PR #${unmergedPr.number} no GitHub`) : null,
-        !unmergedPr && branchUrl ? externalLink(branchUrl, 'Ver branch preservada no GitHub') : null,
+        !unmergedPr && branchUrl ? externalLink(branchUrl, 'Ver código preservado no GitHub') : null,
       ),
     );
   }

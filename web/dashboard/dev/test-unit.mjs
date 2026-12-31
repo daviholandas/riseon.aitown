@@ -1244,11 +1244,11 @@ test('detail view shows finish without staging, close task, unconfirmed stop, an
     ),
   );
   assert.match(nodeText(closedRoot), /Tarefa encerrada: Cancelada/);
-  assert.match(nodeText(closedRoot), /Ver branch preservada no GitHub/);
+  assert.match(nodeText(closedRoot), /Ver código preservado no GitHub/);
   assert.equal(nodeText(closedRoot).includes('Encerrar task'), false);
 });
 
-test('detail, board, and overview show problem type, actor, owner action, and agent opinion separately', () => {
+test('detail, board, and overview show problem type, honest actor, and owner action', () => {
   const infraItem = {
     repo: 'octo-org/example',
     number: 20,
@@ -1266,12 +1266,11 @@ test('detail, board, and overview show problem type, actor, owner action, and ag
       reason_id: 'factory',
       reason: 'A execução falhou na infraestrutura da factory ou foi recusada pelo launcher.',
       cause_key: 'infra:factory',
-      actor: 'Housekeeper',
-      owner_action: 'Nenhuma ação necessária agora. O Housekeeper verifica runner, broker e Hermes.',
-      needs_owner: false,
-      suspected_type: 'task',
+      actor: 'Operador / Dono',
+      owner_action: 'Verifique runner, broker e Hermes no servidor e clique em Tentar novamente.',
+      needs_owner: true,
     },
-    run: { id: 'r20', role: 'engineer', state: 'failed', error: 'A execução falhou na infraestrutura da factory ou foi recusada pelo launcher.', problem_type: 'infrastructure', suspected_type: 'task' },
+    run: { id: 'r20', role: 'engineer', state: 'failed', error: 'A execução falhou na infraestrutura da factory ou foi recusada pelo launcher.', problem_type: 'infrastructure' },
     runs: [],
   };
   infraItem.runs = [infraItem.run];
@@ -1279,17 +1278,17 @@ test('detail, board, and overview show problem type, actor, owner action, and ag
   const meta = problemMeta(infraItem, infraItem.run);
   assert.equal(meta.type, 'infrastructure');
   assert.equal(meta.typeLabel, 'Infraestrutura');
-  assert.equal(meta.actor, 'Housekeeper');
-  assert.equal(meta.suspectedTypeLabel, 'Tarefa');
+  assert.equal(meta.actor, 'Operador / Dono');
+  assert.equal(meta.needsOwner, true);
 
   const noop = { navigate() {}, openItem() {}, moveItem() {}, retryItem() {}, acceptHistory() {}, stopItem() {}, openCreateModal() {} };
   const detailText = nodeText(withFakeDoc(() =>
     renderDetailView({ detail: { loading: false, error: null, data: infraItem }, projects: { data: null }, route: { repo: infraItem.repo, number: 20 } }, noop),
   ));
   assert.match(detailText, /Tipo: Infraestrutura/);
-  assert.match(detailText, /Quem age primeiro: Housekeeper/);
-  assert.match(detailText, /Nenhuma ação necessária agora/);
-  assert.match(detailText, /Opinião do agente \(não confirmada\): Tarefa/);
+  assert.match(detailText, /Quem age agora: Operador \/ Dono/);
+  assert.match(detailText, /Tentar novamente/);
+  assert.equal(detailText.includes('Opinião do agente'), false);
 
   const boardText = nodeText(withFakeDoc(() =>
     renderBoardView(
@@ -1305,5 +1304,5 @@ test('detail, board, and overview show problem type, actor, owner action, and ag
       noop,
     ),
   ));
-  assert.match(overviewText, /Infraestrutura · Housekeeper:/);
+  assert.match(overviewText, /Infraestrutura · Operador \/ Dono:/);
 });

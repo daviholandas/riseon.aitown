@@ -1154,8 +1154,8 @@ export function createMockServer({ scenario = 'default', autoAuth = false } = {}
         return;
       }
 
-      // Item detail & actions: /api/v1/items/{owner}/{repo}/{number}[/move|/retry|/stop]
-      const itemMatch = pathname.match(/^\/api\/v1\/items\/([^/]+)\/([^/]+)\/(\d+)(?:\/(move|retry|stop))?$/);
+      // Item detail & actions: /api/v1/items/{owner}/{repo}/{number}[/move|/retry|/stop|/close]
+      const itemMatch = pathname.match(/^\/api\/v1\/items\/([^/]+)\/([^/]+)\/(\d+)(?:\/(move|retry|stop|close))?$/);
       if (itemMatch) {
         const repo = `${decodeURIComponent(itemMatch[1])}/${decodeURIComponent(itemMatch[2])}`;
         const number = Number(itemMatch[3]);
@@ -1318,6 +1318,42 @@ export function createMockServer({ scenario = 'default', autoAuth = false } = {}
             item.events = [{ at: nowIso, kind: 'run_finished', text: 'Execução interrompida pelo dono.', url: null }, ...(item.events || [])];
             broadcastBoard();
             sendJson(res, 202, stripDetailFields(item));
+            return;
+          }
+
+          if (action === 'close') {
+            try {
+              const body = await readJsonBody(req);
+              const nowIso = new Date().toISOString();
+              if (item.run && (item.run.state === 'running' || item.run.state === 'queued')) {
+                item.run.state = 'stopped';
+                item.run.finished_at = nowIso;
+              }
+              item.closed = {
+                outcome: body.outcome === 'completed' ? 'completed' : 'cancelled',
+                without_staging: Boolean(body.without_staging),
+                pr_closed: Boolean(body.close_pr && item.pr && !item.merged),
+                at: nowIso,
+                by_owner: true,
+              };
+              item.closing = null;
+              item.blocked = false;
+              item.blocked_reason = null;
+              item.needs_owner = false;
+              item.owner_action = null;
+              item.allowed_moves = [];
+              if (item.closed.outcome === 'completed') item.stage = 'done';
+              item.work_status = {
+                state: 'closed',
+                label: item.closed.outcome === 'cancelled' ? 'Cancelada' : 'Concluída',
+                since: nowIso,
+              };
+              db.lastCloseBody = body;
+              broadcastBoard();
+              sendJson(res, 200, stripDetailFields(item));
+            } catch {
+              sendJson(res, 400, { error: 'JSON inválido.' });
+            }
             return;
           }
         }

@@ -512,15 +512,15 @@ export function closeTaskDialog({ item, withoutStaging = false }) {
 
     const consequences = [
       hasActiveRun
-        ? 'A execução em curso será parada e confirmada antes de encerrar o item.'
+        ? 'A execução em curso será parada e o trabalho que o agente ainda não entregou será perdido.'
         : 'Não há execução ativa para parar.',
       withoutStaging
-        ? 'O item será fechado no GitHub como concluído (stage:done), sem passar por homologação.'
-        : 'A issue será fechada no GitHub com o resultado escolhido (concluída ou cancelada).',
-      'Nenhuma branch será mesclada, publicada ou apagada.',
+        ? 'A tarefa será encerrada como concluída, sem passar por homologação.'
+        : 'A tarefa será fechada com o resultado escolhido (concluída ou cancelada).',
+      'Nenhuma alteração será mesclada, publicada ou apagada.',
       item.sensitive
-        ? 'A label sensitive será mantida: encerrar não é uma aprovação.'
-        : 'Trabalho não mesclado permanece preservado e vinculado no item.',
+        ? 'Se a tarefa for sensível, ela continua marcada como sensível: encerrar não é uma aprovação.'
+        : 'O trabalho já enviado continua preservado e vinculado à tarefa.',
     ];
     if (hasOpenUnmergedPR) {
       consequences.push(`O PR aberto #${item.pr.number} só será fechado se você marcar a opção abaixo.`);
@@ -578,13 +578,13 @@ export function closeTaskDialog({ item, withoutStaging = false }) {
                 'label',
                 { class: 'close-task-option' },
                 outcomeCompleted,
-                el('span', { text: 'Concluída (adiciona stage:done e fecha como completed)' }),
+                el('span', { text: 'Concluída (marca a tarefa como concluída)' }),
               ),
               el(
                 'label',
                 { class: 'close-task-option' },
                 outcomeCancelled,
-                el('span', { text: 'Cancelada (mantém a etapa atual e fecha como not_planned)' }),
+                el('span', { text: 'Cancelada (mantém a etapa atual e marca como não planejada)' }),
               ),
             ),
         el(
@@ -597,7 +597,7 @@ export function closeTaskDialog({ item, withoutStaging = false }) {
               'label',
               { class: 'close-task-option close-task-pr-opt', for: 'close-task-pr' },
               closePrCheckbox,
-              el('span', { text: `Fechar também o PR aberto #${item.pr.number} (sem merge e sem apagar a branch)` }),
+              el('span', { text: `Fechar também o PR aberto #${item.pr.number} (sem mesclar e sem apagar o código)` }),
             )
           : null,
         el('div', { class: 'modal-actions' }, cancelBtn, confirmBtn),
