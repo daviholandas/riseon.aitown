@@ -349,7 +349,31 @@ check_bright_phase1a_interrupt() {
   fp=$(host_fp "$BR_IP")
   [[ -n $fp ]] || fail "could not scan bright host key"
 
-  # Wrapper fails only `tailscale login` so phase 1a completes and enrolment fails cleanly.
+  # 1. Real interruption inside phase 1a: kill aitown right after Headscale creates db.sqlite, before join/Caddy.
+  ctl env SOPS_AGE_KEY_FILE=/lab/operator-age.key \
+    aitown --repo /lab/src node install bright --config-dir /lab/cfg/bright --accept-host-key "$fp" \
+    --known-hosts /root/.ssh/known_hosts --non-interactive >"$LAB/logs/p1a-mid.log" 2>&1 &
+  local pid=$!
+  local stopped=0 _
+  for _ in $(seq 1500); do
+    if ! kill -0 "$pid" 2>/dev/null; then break; fi
+    if grep -q 'TASK \[Read the registered nodes\]' "$LAB/logs/p1a-mid.log" 2>/dev/null; then
+      kill -TERM "$pid" 2>/dev/null || true
+      ctl pkill -TERM -f 'ansible-playbook|aitown' >/dev/null 2>&1 || true
+      sleep 2
+      stopped=1
+      break
+    fi
+    sleep 0.2
+  done
+  wait "$pid" 2>/dev/null || true
+  [[ $stopped == 1 ]] || { tail -30 "$LAB/logs/p1a-mid.log"; fail "did not catch phase 1a after db.sqlite was created"; }
+  grep -q 'another server answers at 100.64.0.1' "$LAB/logs/p1a-mid.log" || fail "did not detect old bright at 100.64.0.1"
+  as_root ops "$BR_IP" 'grep -qx "mode=new" /var/lib/aitown/install-mode && test -f /var/lib/docker/volumes/aitown-bright_headscale-data/_data/db.sqlite && test -z "$(tailscale ip -4 2>/dev/null || true)"' ||
+    fail "expected install-mode=new, db.sqlite present, and bright not joined yet"
+  echo "ok: interrupted phase 1a right after db.sqlite existed (before join/Caddy; install-mode=new, public SSH still open)"
+
+  # 2. Repeat the command, this time failing enrolment (`tailscale login`) to verify rollback keeps old network & prefs.
   ctl bash -euo pipefail -c '
     mkdir -p /tmp/fake-ts
     cat >/tmp/fake-ts/tailscale <<"TS"
@@ -370,16 +394,15 @@ TS
     fail "expected interrupted enrolment to fail"
   fi
   ctl rm -rf /tmp/fake-ts
-  grep -q 'another server answers at 100.64.0.1' "$LAB/logs/p1a-interrupt.log" || fail "did not detect old bright at 100.64.0.1"
-  as_root ops "$BR_IP" 'grep -qx "mode=new" /var/lib/aitown/install-mode && test -f /var/lib/docker/volumes/aitown-bright_headscale-data/_data/db.sqlite' ||
-    fail "install-mode marker or Headscale DB missing after interrupted phase 1a"
+  # Prove phase 1a re-ran and joined bright at 100.64.0.1 despite db.sqlite already existing!
+  as_root ops "$BR_IP" 'test "$(tailscale ip -4)" = "100.64.0.1"' || fail "phase 1a rerun did not join bright at 100.64.0.1"
   # Prove failed enrolment kept old network working AND kept preferences!
   ssh_ok "ops@100.64.0.1" || fail "old-bright at 100.64.0.1 unreachable after failed enrolment"
   local prefs
   prefs=$(ctl tailscale debug prefs)
   [[ $(echo "$prefs" | jq -r .CorpDNS) == true && $(echo "$prefs" | jq -r .OperatorUser) == optest ]] ||
     fail "workstation Tailscale prefs lost after failed enrolment: $prefs"
-  echo "ok: skipped old-bright at 100.64.0.1, completed phase 1a (install-mode=new), failed login rolled back keeping old network and prefs"
+  echo "ok: resumed phase 1a past partial db.sqlite (bright joined 100.64.0.1), failed login rolled back keeping old network and prefs"
 }
 
 check_bright_factory_images() {
@@ -486,6 +509,23 @@ SH
 }
 
 check_bright_resume_new() {
+  # 1. Fail the full playbook AFTER ssh_lockdown closed public SSH by temporarily putting a non-existent digest.
+  local bad_digest
+  bad_digest="sha256:$(printf '1%.0s' {1..64})"
+  ctl cp /lab/cfg/bright/inventory.yml /lab/cfg/bright/inventory.good.yml
+  ctl sed -i "s|hermes: sha256:[0-9a-f]\{64\}|hermes: $bad_digest|" /lab/cfg/bright/inventory.yml
+  if ctl env SOPS_AGE_KEY_FILE=/lab/operator-age.key aitown --repo /lab/src node install bright \
+    --config-dir /lab/cfg/bright --known-hosts /root/.ssh/known_hosts --non-interactive --skip-image-resolve >"$LAB/logs/bright-after-lockdown-fail.log" 2>&1; then
+    fail "expected full playbook to fail on non-existent hermes digest"
+  fi
+  # Public SSH must now be closed, and install-mode must still say mode=new!
+  ssh_ok "ops@$BR_IP" && fail "public SSH should be closed after lockdown before factory failed"
+  br 'grep -qx "mode=new" /var/lib/aitown/install-mode' || fail "install-mode marker missing after post-lockdown failure"
+  echo "ok: full playbook failed after lockdown (public SSH closed, install-mode=new preserved)"
+
+  # 2. Repair the digest and repeat the exact same command (must connect over tailnet and finish!).
+  ctl mv /lab/cfg/bright/inventory.good.yml /lab/cfg/bright/inventory.yml
+  ctl chmod 0600 /lab/cfg/bright/inventory.yml
   local start=$SECONDS
   ctl env SOPS_AGE_KEY_FILE=/lab/operator-age.key aitown --repo /lab/src node install bright \
     --config-dir /lab/cfg/bright --known-hosts /root/.ssh/known_hosts --non-interactive --skip-image-resolve
@@ -557,12 +597,39 @@ check_extra_device() {
 check_handover_new() {
   ctl sh -c 'nc -z 127.0.0.1 9418 || git daemon --detach --export-all --base-path=/lab /lab/deploy'
   vm_boot handover "$NET4.7" "$HO_IP" 4096 52:54:00:77:00:11
-  local fp start=$SECONDS
+  local fp
   fp=$(host_fp "$HO_IP")
   [[ -n $fp ]] || fail "could not scan handover host key"
+
+  # 1. Real interruption right AFTER lockdown closed public SSH and BEFORE handover_tailnet_ip is written to bright inventory.
   ctl env SOPS_AGE_KEY_FILE=/lab/operator-age.key aitown --repo /lab/src node install handover \
     --config-dir /lab/cfg/handover --bright-config-dir /lab/cfg/bright \
-    --accept-host-key "$fp" --known-hosts /root/.ssh/known_hosts --non-interactive
+    --accept-host-key "$fp" --known-hosts /root/.ssh/known_hosts --non-interactive >"$LAB/logs/ho-mid.log" 2>&1 &
+  local pid=$!
+  local stopped=0 _
+  for _ in $(seq 1500); do
+    if ! kill -0 "$pid" 2>/dev/null; then break; fi
+    if grep -q 'Remove root authorized_keys' "$LAB/logs/ho-mid.log" 2>/dev/null && ! grep -q 'Updating handover_tailnet_ip' "$LAB/logs/ho-mid.log" 2>/dev/null; then
+      kill -TERM "$pid" 2>/dev/null || true
+      ctl pkill -TERM -f 'ansible-playbook|aitown' >/dev/null 2>&1 || true
+      sleep 2
+      stopped=1
+      break
+    fi
+    sleep 0.2
+  done
+  wait "$pid" 2>/dev/null || true
+  [[ $stopped == 1 ]] || { tail -30 "$LAB/logs/ho-mid.log"; fail "did not catch handover after lockdown"; }
+  ssh_ok "ops@$HO_IP" && fail "handover public SSH should be closed after lockdown interruption"
+  [[ $(ctl awk -F': ' '/handover_tailnet_ip:/{print $2}' /lab/cfg/bright/inventory.yml | awk '{print $1}') == '""' ]] ||
+    fail "expected handover_tailnet_ip to still be empty after interruption"
+  echo "ok: interrupted handover right after lockdown (public SSH closed, bright inventory still empty)"
+
+  # 2. Repeat the exact same command (discovers live IP on bright, auto-pins matching host key, finishes!).
+  local start=$SECONDS
+  ctl env SOPS_AGE_KEY_FILE=/lab/operator-age.key aitown --repo /lab/src node install handover \
+    --config-dir /lab/cfg/handover --bright-config-dir /lab/cfg/bright \
+    --known-hosts /root/.ssh/known_hosts --non-interactive
   local took=$((SECONDS - start))
   HO_TS=$(ctl awk -F': ' '/handover_tailnet_ip:/{print $2}' /lab/cfg/bright/inventory.yml | awk '{print $1}')
   save_lab
@@ -597,10 +664,33 @@ check_bright_restore_interrupt() {
   local fp
   fp=$(host_fp "$BR_IP")
 
-  # Simulate an interrupted restore: install-mode=restore with NO db.sqlite.
-  as_root root "$BR_IP" 'install -d -m 0755 /var/lib/aitown && printf "mode=restore\n" >/var/lib/aitown/install-mode && chmod 0600 /var/lib/aitown/install-mode'
+  # Lab registry runs inside the VM, so restore checks all four volumes with bright_factory_enabled: false.
+  ctl sed -i 's/bright_factory_enabled: true/bright_factory_enabled: false/' /lab/cfg/bright/inventory.yml
 
-  # Repeating WITHOUT --restore must be REFUSED (never starts an empty network!).
+  # 1. Real interruption in the middle of restore: kill aitown while volumes are being copied, before db.sqlite is renamed.
+  ctl env SOPS_AGE_KEY_FILE=/lab/operator-age.key aitown --repo /lab/src node install bright --restore --confirm-restore bright \
+    --config-dir /lab/cfg/bright --accept-host-key "$fp" --known-hosts /root/.ssh/known_hosts \
+    --non-interactive --skip-image-resolve >"$LAB/logs/restore-mid.log" 2>&1 &
+  local pid=$!
+  local stopped=0 _
+  for _ in $(seq 1500); do
+    if ! kill -0 "$pid" 2>/dev/null; then break; fi
+    if grep -q 'Restore optional factory volumes before phase 2 starts' "$LAB/logs/restore-mid.log" 2>/dev/null; then
+      kill -TERM "$pid" 2>/dev/null || true
+      ctl pkill -TERM -f 'ansible-playbook|aitown' >/dev/null 2>&1 || true
+      sleep 2
+      stopped=1
+      break
+    fi
+    sleep 0.2
+  done
+  wait "$pid" 2>/dev/null || true
+  [[ $stopped == 1 ]] || { tail -30 "$LAB/logs/restore-mid.log"; fail "did not catch restore during volume copy"; }
+  as_root ops "$BR_IP" 'grep -qx "mode=restore" /var/lib/aitown/install-mode && test ! -e /var/lib/docker/volumes/aitown-bright_headscale-data/_data/db.sqlite' ||
+    fail "expected install-mode=restore and no headscale db.sqlite after mid-restore interruption"
+  echo "ok: interrupted restore mid-copy (install-mode=restore, no db.sqlite yet)"
+
+  # 2. Repeating WITHOUT --restore must be REFUSED (never starts an empty network!).
   if ctl env SOPS_AGE_KEY_FILE=/lab/operator-age.key aitown --repo /lab/src node install bright \
     --config-dir /lab/cfg/bright --accept-host-key "$fp" --known-hosts /root/.ssh/known_hosts \
     --non-interactive --skip-image-resolve >"$LAB/logs/restore-noflag.log" 2>&1; then
@@ -609,10 +699,7 @@ check_bright_restore_interrupt() {
   grep -q 'interrupted restore in progress' "$LAB/logs/restore-noflag.log" || fail "unexpected error message for interrupted restore"
   echo "ok: interrupted restore refused running without --restore"
 
-  # Prepare local signed registry on the rebuilt bright (phase 2 is enabled).
-  # First finish phase 1a via --restore (note: registry runs inside docker on bright, so we install phase 1a with bright_factory_enabled disabled? No, --restore runs phase 1a without factory first, so docker is installed during phase 1a — wait: full playbook right after phase 1a needs the registry!).
-  # Temporarily flip bright_factory_enabled=false for restore smoke, or run factory_images after? Even simpler: keep bright_factory_enabled=true and run restore with --confirm-restore bright AFTER verifying docker; first install docker via a quick step is NOT the real command — so test phase 1 restore with factory disabled, THEN restore full volumes cleanly!
-  ctl sed -i 's/bright_factory_enabled: true/bright_factory_enabled: false/' /lab/cfg/bright/inventory.yml
+  # 3. Repeat WITH --restore to finish cleanly.
   local start=$SECONDS
   ctl env SOPS_AGE_KEY_FILE=/lab/operator-age.key aitown --repo /lab/src node install bright --restore --confirm-restore bright \
     --config-dir /lab/cfg/bright --accept-host-key "$fp" --known-hosts /root/.ssh/known_hosts \
