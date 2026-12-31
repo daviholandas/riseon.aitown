@@ -362,6 +362,24 @@ func (s *Service) controlHold(ctx context.Context, c card, r *record) (card, err
 
 func (s *Service) advance(ctx context.Context, c *card) error {
 	r := s.state.data.Items[key(c.repo, c.issue.Number)]
+	if r != nil && r.Closing != nil {
+		return s.processClosingLocked(ctx, c, r)
+	}
+	if r != nil && r.Closed != nil && c.issue.State == "closed" {
+		if r.ProductionPR != "" {
+			c.item.ProductionPRURL = &r.ProductionPR
+		}
+		if r.Pull != 0 && c.item.PR == nil {
+			c.item.PR = &board.PR{Number: r.Pull, URL: "https://github.com/" + c.repo + "/pull/" + strconv.Itoa(r.Pull), Checks: "pending", Review: "pending"}
+			if r.PullChecks != "" {
+				c.item.PR.Checks = r.PullChecks
+			}
+			if r.ReviewedHead == r.Head && r.Review != "" {
+				c.item.PR.Review = r.Review
+			}
+		}
+		return nil
+	}
 	if len(c.undetermined) > 0 {
 		return s.halt(ctx, *c, r, reasonHistory, true)
 	}

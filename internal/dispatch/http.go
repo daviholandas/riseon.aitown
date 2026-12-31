@@ -148,6 +148,7 @@ func (s *Service) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/items/{owner}/{repo}/{number}/retry", s.retry)
 	mux.HandleFunc("POST /api/v1/items/{owner}/{repo}/{number}/answer", s.answer)
 	mux.HandleFunc("POST /api/v1/items/{owner}/{repo}/{number}/stop", s.stop)
+	mux.HandleFunc("POST /api/v1/items/{owner}/{repo}/{number}/close", s.closeItem)
 	mux.HandleFunc("GET /api/v1/agents", s.agents)
 	mux.HandleFunc("GET /api/v1/models", s.getModels)
 	mux.HandleFunc("POST /api/v1/models/refresh", s.refreshModelsCatalog)

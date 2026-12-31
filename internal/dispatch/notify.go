@@ -70,6 +70,7 @@ type notifiedItem struct {
 	OwnerAction       string `json:"owner_action,omitempty"`
 	PRNumber          int    `json:"pr_number,omitempty"`
 	Merged            bool   `json:"merged,omitempty"`
+	ClosedOutcome     string `json:"closed_outcome,omitempty"`
 	ProductionPRURL   string `json:"production_pr_url,omitempty"`
 	LastFailedRunID   string `json:"last_failed_run_id,omitempty"`
 	LastFailedRunRole string `json:"last_failed_run_role,omitempty"`
@@ -552,6 +553,9 @@ func snapshotNotifiedItem(item board.Item, merged bool) notifiedItem {
 	if item.ProductionPRURL != nil {
 		ni.ProductionPRURL = *item.ProductionPRURL
 	}
+	if item.Closed != nil {
+		ni.ClosedOutcome = item.Closed.Outcome
+	}
 	if item.Run != nil && item.Run.State == "failed" {
 		ni.LastFailedRunID = item.Run.ID
 		ni.LastFailedRunRole = item.Run.Role
@@ -685,6 +689,10 @@ func (s *Service) emitItemTransitionLocked(item board.Item, prev notifiedItem, p
 	}
 
 	// Priority 2: "Conclusão"
+	if cur.ClosedOutcome == closeOutcomeCancelled && prevExists && prev.ClosedOutcome != closeOutcomeCancelled {
+		detail := fmt.Sprintf("Tarefa encerrada pelo dono como cancelada. Etapa: %s.", stageText)
+		return s.enqueueNotificationLocked("done", formatNotifyMessage("done", item.Repo, item.Number, item.Title, detail, "", dashURL, "Abrir no painel"), true, now)
+	}
 	if cur.Stage == "done" && prevExists && prev.Stage != "done" {
 		detail := "O item foi concluído. Etapa atual: Concluído."
 		return s.enqueueNotificationLocked("done", formatNotifyMessage("done", item.Repo, item.Number, item.Title, detail, "", dashURL, "Abrir no painel"), false, now)

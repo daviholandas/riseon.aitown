@@ -42,6 +42,7 @@ type fakeGitHub struct {
 	prCreated         int
 	prResponseLost    bool
 	prMerged          bool
+	prClosed          bool
 	prDraft           bool
 	prNodeID          string
 	prCreateDrafts    []bool
@@ -215,6 +216,9 @@ func (f *fakeGitHub) issueRequest(w http.ResponseWriter, r *http.Request, rest s
 		if state, ok := req["state"]; ok {
 			target.State = state
 		}
+		if reason, ok := req["state_reason"]; ok {
+			target.StateReason = reason
+		}
 		target.Updated = utcNow()
 		reply(w, 200, *target)
 	case tail == "timeline" && r.Method == "GET":
@@ -356,6 +360,8 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 				pr["state"] = "closed"
 				pr["merged_at"] = utcNow()
 				pr["merge_commit_sha"] = head
+			} else if f.prClosed {
+				pr["state"] = "closed"
 			}
 			out = append(out, pr)
 			if path == "/pulls/13" {
@@ -382,6 +388,13 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		reply(w, 201, map[string]any{"number": 13, "node_id": "PR_node_13", "draft": f.prDraft})
+	case path == "/pulls/13" && r.Method == "PATCH":
+		var req map[string]string
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req["state"] == "closed" && !f.prMerged {
+			f.prClosed = true
+		}
+		reply(w, 200, map[string]any{"number": 13, "state": "closed"})
 	case path == "/pulls/13/reviews" && r.Method == "GET":
 		reply(w, 200, f.reviews)
 	case path == "/pulls/13/reviews" && r.Method == "POST":

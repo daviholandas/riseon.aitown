@@ -53,6 +53,26 @@ type record struct {
 	VanishedRuns       []string
 	LastItem           *board.Item
 	ProductionPR       string
+	Closing            *itemClosing `json:",omitempty"`
+	Closed             *itemClosure `json:",omitempty"`
+}
+
+type itemClosing struct {
+	Outcome        string
+	WithoutStaging bool
+	ClosePR        bool
+	PRClosed       bool
+	RequestedAt    time.Time
+	StopConfirmed  bool
+	Error          string
+}
+
+type itemClosure struct {
+	Outcome        string
+	WithoutStaging bool
+	PRClosed       bool
+	At             time.Time
+	ByOwner        bool
 }
 
 // tamperOpen reports a block the dispatcher raised for a relief by another

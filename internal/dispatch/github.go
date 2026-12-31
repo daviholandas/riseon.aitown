@@ -278,6 +278,7 @@ type issue struct {
 	Title       string    `json:"title"`
 	Body        string    `json:"body"`
 	State       string    `json:"state"`
+	StateReason string    `json:"state_reason,omitempty"`
 	NodeID      string    `json:"node_id"`
 	User        identity  `json:"user"`
 	Labels      []label   `json:"labels"`

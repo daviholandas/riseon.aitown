@@ -934,7 +934,7 @@ func (s *Service) Tick(ctx context.Context) {
 			seen[k] = true
 			s.mu.Lock()
 			rec := s.state.data.Items[k]
-			hasActive := rec != nil && rec.Active != nil
+			hasActive := rec != nil && (rec.Active != nil || rec.Closing != nil)
 			s.mu.Unlock()
 			passive := !hasActive && !slices.ContainsFunc(i.Labels, func(l label) bool {
 				return strings.HasPrefix(l.Name, "stage:") && l.Name != "stage:backlog" && l.Name != "stage:done"
@@ -1697,8 +1697,36 @@ func (s *Service) entry(c card) (board.Item, board.Detail) {
 		if !r.Waiting.IsZero() {
 			events = append(events, board.Event{At: r.Waiting, Kind: "comment", Text: waitingText})
 		}
+		i.Merged = r.PullMerged
+		i.BranchURL = s.closedBranchURL(c.repo, c.issue.Number, r)
+		if r.Closing != nil {
+			i.Closing = &board.ItemClosing{
+				Outcome:        r.Closing.Outcome,
+				WithoutStaging: r.Closing.WithoutStaging,
+				ClosePR:        r.Closing.ClosePR,
+				RequestedAt:    r.Closing.RequestedAt,
+				StopConfirmed:  r.Closing.StopConfirmed,
+				Error:          r.Closing.Error,
+			}
+		}
+		if r.Closed != nil {
+			i.Closed = &board.ItemClosure{
+				Outcome:        r.Closed.Outcome,
+				WithoutStaging: r.Closed.WithoutStaging,
+				PRClosed:       r.Closed.PRClosed,
+				At:             r.Closed.At,
+				ByOwner:        r.Closed.ByOwner,
+			}
+		}
 	}
 	i.AllowedMoves = moves(c, r)
+	if r != nil && r.Closed != nil && c.issue.State == "closed" {
+		i.Blocked, i.BlockedReason, i.OwnerAction, i.NeedsOwner = false, nil, nil, false
+		i.AllowedMoves = []string{}
+		i.WorkStatus = s.computeWorkStatus(c, r, i)
+		slices.SortStableFunc(events, func(a, b board.Event) int { return a.At.Compare(b.At) })
+		return i, board.Detail{Item: i, Body: c.issue.Body, Runs: runs, Events: events}
+	}
 	if len(c.undetermined) > 0 {
 		i.Blocked, i.BlockedReason = true, ptr(reasonHistory)
 	} else if r != nil && r.tamperOpen() {
@@ -1719,6 +1747,7 @@ func (s *Service) entry(c card) (board.Item, board.Detail) {
 		i.OwnerAction = ptr("approve_production")
 	}
 	i.NeedsOwner = i.OwnerAction != nil || c.suggestBy != "" || len(c.undetermined) > 0
+	i.WorkStatus = s.computeWorkStatus(c, r, i)
 	slices.SortStableFunc(events, func(a, b board.Event) int { return a.At.Compare(b.At) })
 	return i, board.Detail{Item: i, Body: c.issue.Body, Runs: runs, Events: events}
 }
