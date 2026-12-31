@@ -410,7 +410,7 @@ func (s *Service) answer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if strings.TrimSpace(req.Answer) == "" || len(req.Answer) > 4000 || req.RunID == "" {
-		fail(w, 400, "Escreva uma resposta de até 4.000 bytes.")
+		fail(w, 400, "Escreva uma resposta curta.")
 		return
 	}
 	answer := cleanOwnerText(req.Answer, 4000)
