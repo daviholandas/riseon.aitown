@@ -1064,6 +1064,88 @@ textarea {
   word-break: break-word;
 }
 
+.work-status-chip {
+  font-weight: 600;
+}
+
+.work-status-running {
+  border-color: var(--accent-border);
+  background: var(--accent-bg);
+  color: var(--accent);
+}
+
+.work-status-waiting {
+  border-color: var(--warn-border);
+  background: var(--warn-bg);
+  color: var(--warn-fg);
+}
+
+.work-status-blocked {
+  border-color: var(--crit-border);
+  background: var(--crit-bg);
+  color: var(--crit-fg);
+}
+
+.work-status-closed {
+  border-color: var(--good-border);
+  background: var(--good-bg);
+  color: var(--good-fg);
+}
+
+.work-status-idle {
+  color: var(--muted);
+}
+
+.kanban-card-running {
+  border-left: 3px solid var(--accent);
+}
+
+.kanban-card-waiting {
+  border-left: 3px solid var(--warn);
+}
+
+.kanban-card-closed {
+  opacity: 0.78;
+}
+
+.close-task-options {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  margin: 0;
+  display: grid;
+  gap: 8px;
+}
+
+.close-task-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.close-task-pr-opt {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+}
+
+.close-task-summary {
+  margin: 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 4px;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.closed-banner {
+  display: grid;
+  gap: 8px;
+}
+
 /* Kanban Board */
 .filter-bar {
   display: flex;

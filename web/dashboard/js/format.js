@@ -206,6 +206,83 @@ export function isStagingUnconfigured(item, projects) {
   return Boolean(project && project.deploy_configured === false);
 }
 
+export function isClosed(item) {
+  return Boolean(item && item.closed);
+}
+
+export function canFinishWithoutStaging(item, projects) {
+  if (!item || item.closed || item.removed) return false;
+  if (item.stage !== 'staging' || !item.merged) return false;
+  return isStagingUnconfigured(item, projects);
+}
+
+export function closureOutcomeLabel(item) {
+  if (!item || !item.closed) return null;
+  if (item.closed.outcome === 'cancelled') return 'Cancelada';
+  if (item.closed.without_staging) return 'Concluída sem homologação';
+  return 'Concluída';
+}
+
+export function workStatusMeta(item, projects = null) {
+  if (!item) return { state: 'idle', label: 'Sem status', since: null, isRunning: false, tone: 'idle' };
+  const ws = item.work_status;
+  if (ws && typeof ws === 'object' && ws.state) {
+    const isRunning = ws.state === 'running';
+    const since = ws.since || null;
+    let label = ws.label || '';
+    if (!label) {
+      if (ws.state === 'running') label = 'Agente trabalhando';
+      else if (ws.state === 'blocked') label = 'Bloqueado';
+      else if (ws.state === 'closed') label = closureOutcomeLabel(item) || 'Encerrada';
+      else if (ws.state === 'waiting') label = 'Aguardando';
+      else label = 'Na fila do Backlog';
+    }
+    return {
+      state: ws.state,
+      waitKind: ws.wait_kind || null,
+      label,
+      since,
+      isRunning,
+      tone: ws.state,
+    };
+  }
+  // Fallback when work_status is absent (e.g. older fixtures).
+  if (item.closed) {
+    return { state: 'closed', waitKind: null, label: closureOutcomeLabel(item) || 'Concluída', since: item.closed.at || null, isRunning: false, tone: 'closed' };
+  }
+  if (item.run && item.run.state === 'running') {
+    return { state: 'running', waitKind: null, label: 'Agente trabalhando', since: item.run.started_at || null, isRunning: true, tone: 'running' };
+  }
+  if (item.blocked) {
+    return { state: 'blocked', waitKind: null, label: 'Bloqueado', since: (item.run && item.run.finished_at) || item.stage_since || null, isRunning: false, tone: 'blocked' };
+  }
+  if (item.run && item.run.state === 'queued') {
+    return { state: 'waiting', waitKind: 'queued', label: 'Aguardando início da execução', since: item.run.started_at || null, isRunning: false, tone: 'waiting' };
+  }
+  if (isAwaitingOwnerMerge(item)) {
+    return { state: 'waiting', waitKind: 'owner', label: 'Aguardando você (merge do PR)', since: item.stage_since || null, isRunning: false, tone: 'waiting' };
+  }
+  if (item.owner_action === 'approve_spec' || item.owner_action === 'approve_production') {
+    return { state: 'waiting', waitKind: 'owner', label: 'Aguardando você (aprovação)', since: item.stage_since || null, isRunning: false, tone: 'waiting' };
+  }
+  if (item.stage === 'staging') {
+    const label = isStagingUnconfigured(item, projects)
+      ? 'Aguardando publicação (sem homologação)'
+      : 'Aguardando ambiente de homologação';
+    return { state: 'waiting', waitKind: 'environment', label, since: item.stage_since || null, isRunning: false, tone: 'waiting' };
+  }
+  if (item.stage === 'review' && item.pr && item.pr.checks === 'pending') {
+    return { state: 'waiting', waitKind: 'ci', label: 'Aguardando CI', since: item.stage_since || null, isRunning: false, tone: 'waiting' };
+  }
+  if (isProjectPaused(item, projects) && ['refining', 'ready', 'in-progress', 'review'].includes(item.stage)) {
+    return { state: 'waiting', waitKind: 'paused', label: 'Aguardando retomada do projeto', since: item.stage_since || null, isRunning: false, tone: 'waiting' };
+  }
+  if (item.stage === 'done') {
+    return { state: 'closed', waitKind: null, label: 'Concluída', since: item.stage_since || null, isRunning: false, tone: 'closed' };
+  }
+  return { state: 'idle', waitKind: null, label: 'Na fila do Backlog', since: item.stage_since || null, isRunning: false, tone: 'idle' };
+}
+
 export const PROJECT_PAUSED_CHIP = 'Projeto pausado';
 export const PROJECT_PAUSED_MESSAGE =
   'Projeto pausado: nenhuma nova execução começará até você retomar o projeto na aba Projetos.';

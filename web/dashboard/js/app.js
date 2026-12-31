@@ -29,7 +29,7 @@ import {
   toggleTheme,
   traceKey,
 } from './state.js';
-import { announce, clearNode, confirmDialog, copyPlainText, el, showToast } from './ui.js';
+import { announce, clearNode, closeTaskDialog, confirmDialog, copyPlainText, el, showToast } from './ui.js';
 import { renderAgentsView } from './views/agents.js';
 import { renderBoardView } from './views/board.js';
 import { openCreateItemDialog } from './views/create-modal.js';
@@ -1202,6 +1202,53 @@ const actions = {
         else void refreshAll(true);
       }
       showToast(err instanceof ApiError ? err.message : 'Não foi possível aceitar o histórico.', 'error');
+      notify({ userAction: true });
+    }
+  },
+
+  async closeItem(item, { withoutStaging = false } = {}) {
+    const key = itemKey(item.repo, item.number);
+    if (state.pendingItems[key] || confirmingItems.has(key)) return;
+    confirmingItems.add(key);
+    let choice = null;
+    try {
+      choice = await closeTaskDialog({ item, withoutStaging });
+    } finally {
+      confirmingItems.delete(key);
+    }
+    if (!choice || state.pendingItems[key]) return;
+    state.pendingItems[key] = {
+      action: 'close',
+      label: choice.withoutStaging ? 'Concluindo sem homologação…' : 'Encerrando task…',
+    };
+    notify({ userAction: true });
+    try {
+      const updated = await api.closeItem(item.repo, item.number, choice);
+      delete state.pendingItems[key];
+      if (isItemObject(updated)) applyItemUpdate(updated);
+      showToast(
+        choice.outcome === 'cancelled'
+          ? `Task #${item.number} cancelada.`
+          : choice.withoutStaging
+            ? `Task #${item.number} concluída sem homologação.`
+            : `Task #${item.number} concluída.`,
+        'good',
+      );
+      notify({ userAction: true });
+      if (state.route.view === 'detail' && state.detail.key === key) {
+        void loadDetail(item.repo, item.number, true);
+      }
+      if (state.sseStatus !== 'live') {
+        void refreshAll(true);
+      }
+    } catch (err) {
+      delete state.pendingItems[key];
+      if (handleAuthError(err)) return;
+      if (err instanceof ApiError && err.status === 409) {
+        if (isItemObject(err.data?.item)) applyItemUpdate(err.data.item);
+        else void refreshAll(true);
+      }
+      showToast(err instanceof ApiError ? err.message : 'Não foi possível encerrar a task.', 'error');
       notify({ userAction: true });
     }
   },

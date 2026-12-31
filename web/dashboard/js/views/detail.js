@@ -15,6 +15,8 @@ import {
   STEP_KIND_LABELS,
   STEP_STATUS_LABELS,
   awaitingOwnerMergeMessage,
+  canFinishWithoutStaging,
+  closureOutcomeLabel,
   eventText,
   explainFailure,
   findFailingPhaseLabel,
@@ -29,6 +31,7 @@ import {
   formatTimeSec,
   historicalRunNotice,
   isAwaitingOwnerMerge,
+  isClosed,
   isHistoricalFailedRun,
   isProblemStep,
   isProjectPaused,
@@ -56,6 +59,7 @@ import {
   loadingCard,
   pendingChip,
   stageStepper,
+  workStatusChip,
 } from '../ui.js';
 
 function getUiState(state) {
@@ -925,19 +929,24 @@ export function renderDetailView(state, actions) {
   const latestTrace = latestTraceEntry ? latestTraceEntry.data : null;
   const needsHistory = item.owner_action === 'accept_history';
   const removed = isRemoved(item);
+  const closed = isClosed(item);
+  const projectsList = state.projects?.data?.projects;
+  const finishNoStaging = canFinishWithoutStaging(item, projectsList);
   const historicalFailure = isHistoricalFailedRun(item, latestRun);
   const historicalNotice = historicalFailure ? historicalRunNotice(item, latestRun) : null;
-  const awaitingMerge = isAwaitingOwnerMerge(item);
+  const awaitingMerge = !closed && isAwaitingOwnerMerge(item);
   const awaitingMergeMsg = awaitingMerge ? awaitingOwnerMergeMessage(item) : null;
-  const stagingUnconfigured = isStagingUnconfigured(item, state.projects?.data?.projects);
-  const showProblemPanel = Boolean(item.blocked || (latestRun && latestRun.state === 'failed' && !historicalFailure));
+  const stagingUnconfigured = !closed && isStagingUnconfigured(item, projectsList);
+  const showProblemPanel = !closed && Boolean(item.blocked || (latestRun && latestRun.state === 'failed' && !historicalFailure));
   const canRetry =
     !removed &&
+    !closed &&
+    !item.closing &&
     !needsHistory &&
     !historicalFailure &&
     Boolean(item.blocked || (latestRun && (latestRun.state === 'failed' || latestRun.state === 'stopped')));
   const canStop =
-    !removed && Boolean(latestRun && (latestRun.state === 'running' || latestRun.state === 'queued'));
+    !removed && !closed && Boolean(latestRun && (latestRun.state === 'running' || latestRun.state === 'queued'));
 
   const pending = state.pendingItems ? state.pendingItems[itemKey(item.repo, item.number)] : null;
   const actionBar = el('div', { class: 'action-bar', 'aria-busy': pending ? 'true' : null });
@@ -1021,6 +1030,38 @@ export function renderDetailView(state, actions) {
       ),
     );
   }
+  if (finishNoStaging && actions.closeItem) {
+    actionBar.appendChild(
+      el(
+        'button',
+        {
+          type: 'button',
+          class: 'btn btn-primary btn-sm',
+          disabled: Boolean(pending),
+          dataset: { focusKey: 'finish-without-staging' },
+          onClick: () => actions.closeItem(item, { withoutStaging: true }),
+        },
+        icon('ok', 'icon icon-xs'),
+        'Concluir sem homologação',
+      ),
+    );
+  }
+  if (!removed && !closed && actions.closeItem) {
+    actionBar.appendChild(
+      el(
+        'button',
+        {
+          type: 'button',
+          class: 'btn btn-secondary btn-sm',
+          disabled: Boolean(pending),
+          dataset: { focusKey: 'close-task' },
+          onClick: () => actions.closeItem(item, { withoutStaging: false }),
+        },
+        icon('close', 'icon icon-xs'),
+        'Encerrar task',
+      ),
+    );
+  }
 
   // Header card (compact; problem panel immediately follows so the owner sees it in 10 seconds)
   wrap.appendChild(
@@ -1030,7 +1071,10 @@ export function renderDetailView(state, actions) {
       el(
         'div',
         { class: 'detail-top-row' },
-        el('span', { class: 'badge badge-accent', text: stageLabel(item.stage) }),
+        el('div', { class: 'badge-row' },
+          el('span', { class: 'badge badge-accent', text: stageLabel(item.stage) }),
+          workStatusChip(item, projectsList),
+        ),
         removed ? null : externalLink(item.url, `${item.repo} #${item.number} no GitHub`),
       ),
       el('h1', { id: 'detail-title', class: 'detail-title', text: sanitizeSingleLine(item.title) }),
@@ -1054,9 +1098,48 @@ export function renderDetailView(state, actions) {
             }),
           )
         : null,
-      removed ? null : actionBar,
+      removed || closed ? null : actionBar,
     ),
   );
+
+  if (item.closing && item.closing.error) {
+    wrap.appendChild(
+      el(
+        'div',
+        { class: 'inline-note inline-note-warn', role: 'alert' },
+        icon('alert', 'icon icon-sm'),
+        el('span', { text: sanitizeSingleLine(item.closing.error) }),
+      ),
+    );
+  }
+
+  if (closed) {
+    const unmergedPr = item.pr && !item.merged ? item.pr : null;
+    const branchUrl = safeHttpsUrl(item.branch_url);
+    wrap.appendChild(
+      el(
+        'section',
+        { class: 'card closed-banner', role: 'status' },
+        el(
+          'div',
+          { class: 'badge-row' },
+          icon(item.closed.outcome === 'cancelled' ? 'close' : 'ok', 'icon icon-sm'),
+          el('strong', { text: `Tarefa encerrada: ${closureOutcomeLabel(item) || 'Encerrada'}` }),
+          item.closed.at ? el('span', { class: 'muted-text', text: formatDateTime(item.closed.at) }) : null,
+        ),
+        el('p', {
+          class: 'muted-text',
+          text: item.closed.pr_closed
+            ? 'O PR aberto foi fechado sem merge. A branch foi preservada.'
+            : unmergedPr
+              ? `O PR #${unmergedPr.number} permanece aberto (não foi fechado nem mesclado).`
+              : 'Nenhuma branch foi mesclada, publicada ou apagada.',
+        }),
+        unmergedPr ? externalLink(unmergedPr.url, `Abrir PR #${unmergedPr.number} no GitHub`) : null,
+        !unmergedPr && branchUrl ? externalLink(branchUrl, 'Ver branch preservada no GitHub') : null,
+      ),
+    );
+  }
 
   // Clear owner merge notice when item is in pull-request, not blocked, and PR is open.
   if (awaitingMergeMsg) {

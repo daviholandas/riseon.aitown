@@ -7,19 +7,19 @@ import {
   NO_DATA,
   PRIORITIES,
   PROJECT_PAUSED_CHIP,
-  RUN_STATE_LABELS,
   STAGES,
   STAGING_UNCONFIGURED_CHIP,
   TYPES,
   formatRelative,
   isAwaitingOwnerMerge,
+  isClosed,
   isProjectPaused,
   isStagingUnconfigured,
-  roleLabel,
   safeHttpsUrl,
   sanitizeSingleLine,
   shortReason,
   stageLabel,
+  workStatusMeta,
 } from '../format.js';
 import { itemKey } from '../state.js';
 import {
@@ -32,6 +32,7 @@ import {
   movePickerDialog,
   pendingChip,
   prCheckChip,
+  workStatusChip,
 } from '../ui.js';
 
 let draggedItem = null;
@@ -302,12 +303,17 @@ function renderColumn(stage, items, boardEl, state, actions) {
 
 function renderCard(item, boardEl, state, actions) {
   const pending = state.pendingItems ? state.pendingItems[itemKey(item.repo, item.number)] : null;
+  const projects = state.projects?.data?.projects;
+  const ws = workStatusMeta(item, projects);
   const allowed = Array.isArray(item.allowed_moves) ? item.allowed_moves : [];
-  const canMove = allowed.length > 0;
+  const canMove = allowed.length > 0 && !isClosed(item);
   const draggable = canMove && !pending;
   const classes = ['kanban-card'];
   if (item.needs_owner) classes.push('kanban-card-owner');
   if (item.blocked) classes.push('kanban-card-blocked');
+  else if (ws.state === 'running') classes.push('kanban-card-running');
+  else if (ws.state === 'waiting') classes.push('kanban-card-waiting');
+  else if (ws.state === 'closed') classes.push('kanban-card-closed');
   if (pending) classes.push('is-pending');
 
   const card = el('article', {
@@ -398,9 +404,10 @@ function renderCard(item, boardEl, state, actions) {
       onClick: () => actions.openItem(item.repo, item.number),
     }),
     pending ? pendingChip(pending) : null,
+    workStatusChip(item, projects),
     itemBadges(item),
     item.pr ? prCheckChip(item.pr) : null,
-    isAwaitingOwnerMerge(item)
+    isAwaitingOwnerMerge(item) && !isClosed(item)
       ? el(
           'span',
           { class: 'chip chip-accent' },
@@ -408,7 +415,7 @@ function renderCard(item, boardEl, state, actions) {
           el('span', { text: AWAITING_OWNER_MERGE_CHIP }),
         )
       : null,
-    isStagingUnconfigured(item, state.projects?.data?.projects)
+    isStagingUnconfigured(item, projects) && !isClosed(item)
       ? el(
           'span',
           { class: 'chip' },
@@ -416,7 +423,7 @@ function renderCard(item, boardEl, state, actions) {
           el('span', { text: STAGING_UNCONFIGURED_CHIP }),
         )
       : null,
-    isProjectPaused(item, state.projects?.data?.projects)
+    isProjectPaused(item, projects) && !isClosed(item)
       ? el(
           'span',
           { class: 'chip chip-warn' },
@@ -439,12 +446,6 @@ function renderCard(item, boardEl, state, actions) {
           icon('alert', 'icon icon-xs'),
           el('span', { class: 'clamped-reason', text: `Bloqueio: ${shortReason(item, 95)}` }),
         )
-      : null,
-    item.run
-      ? el('span', {
-          class: 'muted-text',
-          text: `${roleLabel(item.run.role)} · ${RUN_STATE_LABELS[item.run.state] || NO_DATA}`,
-        })
       : null,
     footer,
   ].filter(Boolean);

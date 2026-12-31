@@ -112,6 +112,13 @@ export const api = {
   stopItem(repo, number) {
     return request('POST', `${encodeItemPath(repo, number)}/stop`, {});
   },
+  closeItem(repo, number, { outcome, closePr = false, withoutStaging = false }) {
+    return request('POST', `${encodeItemPath(repo, number)}/close`, {
+      outcome,
+      close_pr: Boolean(closePr),
+      without_staging: Boolean(withoutStaging),
+    });
+  },
   getAgents() {
     return request('GET', '/api/v1/agents');
   },
