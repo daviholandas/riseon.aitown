@@ -13,6 +13,7 @@ import (
 
 type jsonSchema struct {
 	Title                string                `json:"title"`
+	Description          string                `json:"description"`
 	Type                 string                `json:"type"`
 	AdditionalProperties *bool                 `json:"additionalProperties"`
 	Required             []string              `json:"required"`
@@ -127,7 +128,11 @@ func renderSchemaContract(s jsonSchema) string {
 		if slices.Contains(s.Required, name) {
 			req = " (required)"
 		}
-		fmt.Fprintf(&b, "- %s: %s%s\n", name, describeSchema(prop), req)
+		desc := ""
+		if prop.Description != "" {
+			desc = " — " + prop.Description
+		}
+		fmt.Fprintf(&b, "- %s: %s%s%s\n", name, describeSchema(prop), req, desc)
 	}
 	var rules []string
 	if s.If != nil {

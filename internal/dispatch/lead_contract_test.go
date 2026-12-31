@@ -94,6 +94,7 @@ func TestSchemaPromptAndParserAgree(t *testing.T) {
 					"max 20 items",
 					"min 1 chars, max 500 chars",
 					"If blocked is true, then blocked_reason is string (min 1 chars); else blocked_reason must be null.",
+					"Brazilian Portuguese as a short numbered list",
 				} {
 					if !strings.Contains(prompt, needle) {
 						t.Errorf("engineer prompt missing %q:\n%s", needle, prompt)
