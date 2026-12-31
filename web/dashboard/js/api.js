@@ -92,6 +92,9 @@ export const api = {
   retryItem(repo, number, { acceptHistory = false } = {}) {
     return request('POST', `${encodeItemPath(repo, number)}/retry`, { accept_history: acceptHistory });
   },
+  answerItem(repo, number, runId, answer) {
+    return request('POST', `${encodeItemPath(repo, number)}/answer`, { run_id: runId, answer });
+  },
   stopItem(repo, number) {
     return request('POST', `${encodeItemPath(repo, number)}/stop`, {});
   },

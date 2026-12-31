@@ -129,7 +129,7 @@ function runStateBadge(runState) {
   );
 }
 
-function renderProblemPanel({ item, latestRun, trace, removed, needsHistory, canRetry, pending, actions }) {
+function renderProblemPanel({ item, latestRun, trace, removed, needsHistory, canRetry, pending, actions, ui }) {
   const failure = explainFailure({ item, run: latestRun, trace });
   const phaseLabel =
     findFailingPhaseLabel(trace) ||
@@ -142,6 +142,23 @@ function renderProblemPanel({ item, latestRun, trace, removed, needsHistory, can
   const retryAt = latestRun && latestRun.retry_at ? latestRun.retry_at : null;
   const failingStep = findFailingStep(trace);
   const headingText = failure.what;
+
+  let answerForm = null;
+  if (item.blocked && canRetry && latestRun?.blocked_reason && latestRun.error === 'O Engineer relatou um impedimento.' && actions.answerItem) {
+    if (!ui.answers) ui.answers = {};
+    const answerKey = `${itemKey(item.repo, item.number)}:${latestRun.id}`;
+    const input = el('textarea', {
+      id: 'blocked-owner-answer', rows: '4', maxlength: '4000', required: true,
+      disabled: Boolean(pending), dataset: { focusKey: 'blocked-owner-answer' },
+      onInput: (event) => { ui.answers[answerKey] = event.target.value; },
+    });
+    input.value = ui.answers[answerKey] || '';
+    answerForm = el('form', {
+      onSubmit: (event) => { event.preventDefault(); if (input.value.trim()) actions.answerItem(item, latestRun.id, input.value); },
+    },
+    el('label', { for: 'blocked-owner-answer', text: 'Sua resposta' }), input,
+    el('button', { type: 'submit', class: 'btn btn-primary btn-sm', disabled: Boolean(pending) }, 'Responder e continuar'));
+  }
 
   const btnBar = el('div', { class: 'problem-actions' });
   if (needsHistory && !removed) {
@@ -265,6 +282,7 @@ function renderProblemPanel({ item, latestRun, trace, removed, needsHistory, can
           ...(Array.isArray(latestRun.risks) ? latestRun.risks.map((risk) => el('p', { text: `Risco: ${sanitizeText(risk)}` })) : []),
           ...(Array.isArray(latestRun.tests_run) ? latestRun.tests_run.map((test) => el('p', { text: `Teste: ${sanitizeText(test.command)} — ${test.passed ? 'passou' : 'não passou'}${test.details ? ` — ${sanitizeText(test.details)}` : ''}` })) : []))
       : null,
+    answerForm,
     problems.length > 0
       ? el(
           'div',
@@ -1017,6 +1035,7 @@ export function renderDetailView(state, actions) {
         canRetry,
         pending,
         actions,
+        ui,
       }),
     );
   } else if (historicalNotice) {

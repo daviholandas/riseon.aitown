@@ -923,7 +923,9 @@ const actions = {
     try {
       ok = await confirmDialog({
         title: 'Tentar execução novamente',
-        body: `Reexecutar o agente para "${item.title}" consome cota de modelo. Deseja confirmar?`,
+        body: item.run?.blocked_reason
+          ? `O agente pediu uma decisão. Sem responder, a execução pode parar pelo mesmo motivo. Reexecutar "${item.title}" consome cota de modelo. Deseja continuar?`
+          : `Reexecutar o agente para "${item.title}" consome cota de modelo. Deseja confirmar?`,
         confirmLabel: 'Confirmar nova tentativa',
       });
     } finally {
@@ -952,6 +954,32 @@ const actions = {
         else void refreshAll(true);
       }
       showToast(err instanceof ApiError ? err.message : 'Falha ao solicitar nova tentativa.', 'error');
+      notify({ userAction: true });
+    }
+  },
+
+  async answerItem(item, runId, answer) {
+    const key = itemKey(item.repo, item.number);
+    if (state.pendingItems[key]) return;
+    state.pendingItems[key] = { action: 'answer', label: 'Enviando resposta…' };
+    notify({ userAction: true });
+    try {
+      const updated = await api.answerItem(item.repo, item.number, runId, answer);
+      delete state.pendingItems[key];
+      if (state.detailUi?.answers) delete state.detailUi.answers[`${key}:${runId}`];
+      if (isItemObject(updated)) applyItemUpdate(updated);
+      showToast('Resposta enviada.', 'good');
+      notify({ userAction: true });
+      if (state.route.view === 'detail' && state.detail.key === key) void loadDetail(item.repo, item.number, true);
+      if (state.sseStatus !== 'live') void refreshAll(true);
+    } catch (err) {
+      delete state.pendingItems[key];
+      if (handleAuthError(err)) return;
+      if (err instanceof ApiError && err.status === 409) {
+        if (isItemObject(err.data?.item)) applyItemUpdate(err.data.item);
+        else void refreshAll(true);
+      }
+      showToast(err instanceof ApiError ? err.message : 'Não foi possível enviar a resposta.', 'error');
       notify({ userAction: true });
     }
   },

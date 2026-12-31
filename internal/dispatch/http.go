@@ -146,6 +146,7 @@ func (s *Service) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/items", s.create)
 	mux.HandleFunc("POST /api/v1/items/{owner}/{repo}/{number}/move", s.move)
 	mux.HandleFunc("POST /api/v1/items/{owner}/{repo}/{number}/retry", s.retry)
+	mux.HandleFunc("POST /api/v1/items/{owner}/{repo}/{number}/answer", s.answer)
 	mux.HandleFunc("POST /api/v1/items/{owner}/{repo}/{number}/stop", s.stop)
 	mux.HandleFunc("GET /api/v1/agents", s.agents)
 	mux.HandleFunc("GET /api/v1/models", s.getModels)
@@ -397,11 +398,35 @@ func (s *Service) retry(w http.ResponseWriter, r *http.Request) {
 	if !readOptionalJSON(w, r, &req) {
 		return
 	}
+	s.retryItem(w, r, req.AcceptHistory, "", "")
+}
+
+func (s *Service) answer(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Answer string `json:"answer"`
+		RunID  string `json:"run_id"`
+	}
+	if !readJSON(w, r, &req) {
+		return
+	}
+	if strings.TrimSpace(req.Answer) == "" || len(req.Answer) > 4000 || req.RunID == "" {
+		fail(w, 400, "Escreva uma resposta de até 4.000 bytes.")
+		return
+	}
+	answer := cleanOwnerText(req.Answer, 4000)
+	if answer == "" {
+		fail(w, 400, "Escreva uma resposta.")
+		return
+	}
+	s.retryItem(w, r, false, answer, req.RunID)
+}
+
+func (s *Service) retryItem(w http.ResponseWriter, r *http.Request, acceptHistory bool, answer, runID string) {
 	s.edit(w, r, func(c card, rec *record) {
 		if len(c.undetermined) > 0 {
 			// The label history cannot be attributed. The owner vouches for it
 			// explicitly; nothing else is decided on it.
-			if !req.AcceptHistory || rec.Active != nil || c.issue.State != "open" {
+			if !acceptHistory || rec.Active != nil || c.issue.State != "open" {
 				item, _ := s.entry(c)
 				reply(w, 409, map[string]any{"error": "O histórico de labels desta issue não pôde ser determinado. Confirme com accept_history.", "item": item})
 				return
@@ -458,6 +483,30 @@ func (s *Service) retry(w http.ResponseWriter, r *http.Request) {
 			if _, err := s.authorizedReady(r.Context(), c, rec); err != nil {
 				item, _ := s.entry(c)
 				reply(w, 409, map[string]any{"error": "Mova a issue para Pronto e confirme a aprovação.", "item": item})
+				return
+			}
+		}
+		if answer != "" {
+			if len(rec.Runs) == 0 {
+				item, _ := s.entry(c)
+				reply(w, 409, map[string]any{"error": "Esta resposta não corresponde ao impedimento atual.", "item": item})
+				return
+			}
+			last := rec.Runs[len(rec.Runs)-1]
+			if !c.item.Blocked || rec.BlockedReason != "O Engineer relatou um impedimento." || last.ID != runID || last.BlockedReason == "" {
+				item, _ := s.entry(c)
+				reply(w, 409, map[string]any{"error": "Esta resposta não corresponde ao impedimento atual.", "item": item})
+				return
+			}
+			// An answer resumes only the existing scope; it never records approval.
+			if _, err := s.authorizedReady(r.Context(), c, rec); err != nil {
+				item, _ := s.entry(c)
+				reply(w, 409, map[string]any{"error": "Mova a issue para Pronto e confirme a aprovação.", "item": item})
+				return
+			}
+			rec.OwnerAnswer, rec.OwnerAnswerRun, rec.OwnerAnswerVersion = answer, runID, contentVersion(c.issue)
+			if s.save() != nil {
+				fail(w, 503, "A resposta não foi registrada.")
 				return
 			}
 		}

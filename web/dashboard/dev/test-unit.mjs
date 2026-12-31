@@ -64,6 +64,20 @@ test('null values always render as "sem dados", never as 0', () => {
   assert.match(formatPercent(78.6), /78,6%/);
 });
 
+test('blocked detail shows safe reason, risks, tests and answer form', () => {
+  const run = { id: 'r1', role: 'engineer', state: 'failed', error: 'O Engineer relatou um impedimento.', blocked_reason: '<img onerror=alert(1)>', risks: ['CI pendente'], tests_run: [{ command: 'test', passed: true, details: 'ok' }] };
+  const item = { repo: 'octo-org/example', number: 12, title: 'Item', stage: 'in-progress', blocked: true, allowed_moves: [], run, runs: [run] };
+  const state = { detail: { loading: false, data: item }, route: { repo: item.repo, number: item.number } };
+  const view = withFakeDoc(() => renderDetailView(state, { navigate() {}, retryItem() {}, answerItem() {} }));
+  assert.match(nodeText(view), /O que falta de você/);
+  assert.match(nodeText(view), /<img onerror=alert\(1\)>/);
+  assert.match(nodeText(view), /CI pendente/);
+  assert.match(nodeText(view), /Teste: test — passou/);
+  assert.match(nodeText(view), /Responder e continuar/);
+  assert.equal(collectNodes(view).filter((node) => node.tagName === 'textarea').length, 1);
+  assert.equal(collectNodes(view).filter((node) => node.tagName === 'img').length, 0);
+});
+
 test('needsMoveConfirmation flags work-releasing and sensitive moves', () => {
   assert.equal(needsMoveConfirmation({ sensitive: false }, 'ready'), true);
   assert.equal(needsMoveConfirmation({ sensitive: false }, 'in-progress'), true);
