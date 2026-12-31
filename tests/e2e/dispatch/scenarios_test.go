@@ -167,11 +167,19 @@ func checkReview(t *testing.T, n int, title string) {
 	item := awaitItem(t, n, "passing checks and independent review", func(item map[string]any) bool {
 		pr := prView(item)
 		return str(pr, "checks") == "passing" && str(pr, "review") == "approved" &&
+			str(item, "stage") == "pull-request" &&
 			runRole(item) == "reviewer" && runState(item) == "succeeded"
 	})
 	run := item["run"].(map[string]any)
 	if str(run, "provider") != "zai" || !llm.saw("reviewer", title, "E2E_REVIEWER_READONLY") {
 		t.Fatalf("missing evidence of independent review on a read-only workspace: %v", run)
+	}
+	gh.mu.Lock()
+	p := gh.pull(prNumber(item))
+	draft := p != nil && p.Draft
+	gh.mu.Unlock()
+	if p == nil || draft {
+		t.Fatalf("expected pull request to leave draft after approval: %+v", p)
 	}
 }
 
@@ -243,6 +251,12 @@ func TestDispatchFlow(t *testing.T) {
 		}
 		if pr := prView(item); str(pr, "checks") != "pending" || str(pr, "review") != "pending" {
 			t.Fatalf("review advanced before any green check: %v", pr)
+		}
+		gh.mu.Lock()
+		openedDraft := gh.pull(prNumber(item)) != nil && gh.pull(prNumber(item)).Draft
+		gh.mu.Unlock()
+		if !openedDraft {
+			t.Fatalf("expected engineer PR to open as draft: %v", item)
 		}
 		head := branchHead(t, branch)
 		gh.setCheck(head, "build", "github-actions", "completed", "success")

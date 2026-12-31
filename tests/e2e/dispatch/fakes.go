@@ -74,6 +74,8 @@ type ghReview struct {
 
 type ghPull struct {
 	Number   int        `json:"number"`
+	NodeID   string     `json:"node_id"`
+	Draft    bool       `json:"draft"`
 	Title    string     `json:"title"`
 	Body     string     `json:"body"`
 	State    string     `json:"state"`
@@ -208,6 +210,7 @@ func (g *github) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (g *github) graphql(w http.ResponseWriter, body []byte) {
 	var req struct {
+		Query     string `json:"query"`
 		Variables struct {
 			ID string `json:"id"`
 		} `json:"variables"`
@@ -215,6 +218,32 @@ func (g *github) graphql(w http.ResponseWriter, body []byte) {
 	_ = json.Unmarshal(body, &req)
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if strings.Contains(req.Query, "markPullRequestReadyForReview") {
+		for _, p := range g.pulls {
+			if p.NodeID == req.Variables.ID {
+				p.Draft = false
+				writeJSON(w, 200, map[string]any{"data": map[string]any{"markPullRequestReadyForReview": map[string]any{
+					"pullRequest": map[string]any{"id": p.NodeID, "isDraft": false},
+				}}})
+				return
+			}
+		}
+		writeJSON(w, 200, map[string]any{"data": map[string]any{"markPullRequestReadyForReview": nil}, "errors": []any{map[string]any{"message": "not found"}}})
+		return
+	}
+	if strings.Contains(req.Query, "convertPullRequestToDraft") {
+		for _, p := range g.pulls {
+			if p.NodeID == req.Variables.ID {
+				p.Draft = true
+				writeJSON(w, 200, map[string]any{"data": map[string]any{"convertPullRequestToDraft": map[string]any{
+					"pullRequest": map[string]any{"id": p.NodeID, "isDraft": true},
+				}}})
+				return
+			}
+		}
+		writeJSON(w, 200, map[string]any{"data": map[string]any{"convertPullRequestToDraft": nil}, "errors": []any{map[string]any{"message": "not found"}}})
+		return
+	}
 	for _, i := range g.issues {
 		if i.NodeID != req.Variables.ID {
 			continue
@@ -365,6 +394,7 @@ func (g *github) pullsAPI(w http.ResponseWriter, r *http.Request, tail []string,
 				Head  string `json:"head"`
 				Base  string `json:"base"`
 				Body  string `json:"body"`
+				Draft bool   `json:"draft"`
 			}
 			if json.Unmarshal(body, &req) != nil || req.Head == "" || req.Base == "" {
 				http.Error(w, "invalid pull request", http.StatusUnprocessableEntity)
@@ -382,8 +412,8 @@ func (g *github) pullsAPI(w http.ResponseWriter, r *http.Request, tail []string,
 				return
 			}
 			g.nextNum++
-			p := &ghPull{Number: g.nextNum, Title: req.Title, Body: req.Body, State: "open",
-				Created: g.now().UTC(), User: ghUser{Login: g.appBot}}
+			p := &ghPull{Number: g.nextNum, NodeID: "PR_e2e_" + strconv.Itoa(g.nextNum), Draft: req.Draft,
+				Title: req.Title, Body: req.Body, State: "open", Created: g.now().UTC(), User: ghUser{Login: g.appBot}}
 			p.Head = head
 			p.Base = base
 			g.pulls = append(g.pulls, p)
