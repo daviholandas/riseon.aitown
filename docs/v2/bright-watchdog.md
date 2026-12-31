@@ -45,7 +45,8 @@ Findings without an automatic repair alert after at least three consecutive bad 
    - `WATCHDOG_PROFILES` maps each origin to its profile (`bright` or `handover`), for example `bright:bright,handover:handover`. For backward compatibility, `bright` defaults to profile `bright` when omitted; **any other origin without an explicit profile is refused (HTTP 401)**.
    - Each origin ID uses secret `WATCHDOG_KEY_<ORIGIN>` (uppercase, `-` replaced with `_`), so `handover` uses `WATCHDOG_KEY_HANDOVER`.
    - A Handover key cannot report Bright services, and a Bright key cannot report Handover applications or deployer codes.
-3. In `watchdog/worker`, run `npm ci`, `npm test` and `npm run check`. Deploy with `--name "$WATCHDOG_WORKER_NAME"` and a private mode-0600 secrets JSON file outside the checkout containing `TELEGRAM_ALERTS_TOKEN`, `TELEGRAM_CHAT_ID`, `WATCHDOG_KEY_BRIGHT`, and (when enabling Handover) `WATCHDOG_KEY_HANDOVER`:
+3. Enable `workers.dev` and create a placeholder Worker in the Cloudflare dashboard. Choose a private, hard-to-guess name different from the default in the public repository. Keep the resulting URL in private inventory. Set `WATCHDOG_WORKER_NAME` locally and deploy with a **Workers Editor** token scoped to that Worker. A token that creates a new Worker itself requires **Admin** at the Workers product scope. Supply the account ID and deployment token as `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` in the workstation environment. [Cloudflare Workers permissions](https://developers.cloudflare.com/workers/authorization/) This step is needed once.
+4. In `watchdog/worker`, run `npm ci`, `npm test` and `npm run check`. Deploy with `--name "$WATCHDOG_WORKER_NAME"` and a private mode-0600 secrets JSON file outside the checkout containing `TELEGRAM_ALERTS_TOKEN`, `TELEGRAM_CHAT_ID`, `WATCHDOG_KEY_BRIGHT`, and (when enabling Handover) `WATCHDOG_KEY_HANDOVER`:
    ```sh
    npx --no-install wrangler deploy --name "$WATCHDOG_WORKER_NAME" \
      --var WATCHDOG_ORIGINS:bright,handover \
@@ -55,6 +56,10 @@ Findings without an automatic repair alert after at least three consecutive bad 
    Remove the local secrets file after deployment. Keep using `--name "$WATCHDOG_WORKER_NAME"` on future deployments.
    To change silence detection, set `HEARTBEAT_TIMEOUT_SECONDS` (60–86,400, default 600).
    Existing Bright Durable Object state and keys continue working with no changes on Bright.
+
+Use a SQLite Durable Object per origin. Its atomic state and persistent alarm handle replay, deadlines and ordered delivery without the eventual consistency or periodic scans of cron plus KV. At one heartbeat per minute an origin normally uses about 1,440 Worker requests, 1,440 Durable Object requests, 2,880 row writes, and roughly 2,880 row reads per day. Even with 100 delivered notices and 100 retries in one day, budget fewer than 1,700 Durable Object requests, about 3,600 row writes, and at most roughly 155 GB-s at 128 MiB with a five-second Telegram timeout and a conservative 0.1 seconds per heartbeat. Free allowances include 100,000 Worker requests/day, 100,000 Durable Object requests/day, 13,000 GB-s/day, 100,000 SQLite rows written/day, 5 million read/day and 5 GB stored per account. Worker Free also allows 10 ms CPU and 50 subrequests per invocation. The limits are account-wide. [Workers limits](https://developers.cloudflare.com/workers/platform/limits/) · [Durable Objects pricing](https://developers.cloudflare.com/durable-objects/platform/pricing/) Two origins use about twice the figures given for one.
+
+Unsigned and rejected requests still consume the account's daily Worker request allowance. Keeping the endpoint private makes casual discovery less likely. The endpoint can still be flooded if its address becomes known. [Workers limits](https://developers.cloudflare.com/workers/platform/limits/)
 
 ## 2. Enable on Bright
 
