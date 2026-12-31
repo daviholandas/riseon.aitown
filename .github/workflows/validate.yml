@@ -58,17 +58,24 @@ jobs:
           uv pip install --python "${RUNNER_TEMP}/iac-venv/bin/python" ansible-core==2.22.1 ansible-lint==26.11.1
       - name: Hermes image and dashboard tests
         run: make --jobs=2 --output-sync=target hermes-test dashboard-test
+      - name: Watchdog worker tests
+        run: |
+          cd watchdog/worker
+          npm ci --no-audit --no-fund
+          npm test
+          npm run check
       - name: Run Terraform, Ansible, Compose, Go & EN/PT-BR checks
         run: |
           export PATH="${RUNNER_TEMP}/iac-venv/bin:${PATH}"
-          cd terraform && terraform fmt -check -recursive && terraform init -backend=false -input=false && terraform validate && cd ..
+          cd terraform && terraform fmt -check -recursive && terraform init -backend=false -input=false && terraform validate && terraform test -no-color && python3 tests/policy_test.py && cd ..
           for node in bright handover; do
             (cd "nodes/$node/ansible" && ansible-playbook --syntax-check -i inventory.example.yml playbook.yml)
           done
           ANSIBLE_ROLES_PATH=ansible/roles ansible-lint nodes/bright/ansible/playbook.yml
           (cd nodes/handover/ansible && ansible-playbook --syntax-check -i inventory.example.yml playbook.yml && ansible-lint -c ../../../.ansible-lint playbook.yml)
           yamllint -c .yamllint.yml nodes/bright/ ansible/ factory/config/ security/ secrets/examples/ project-kit/workflows/ nodes/
-          shellcheck bootstrap/install-vps-tools.sh nodes/bright/images/hermes/entrypoint.sh scripts/validate.sh
+          shellcheck bootstrap/install-vps-tools.sh nodes/bright/images/hermes/entrypoint.sh scripts/validate.sh \
+            terraform/state.sh terraform/reinstall-vps.sh watchdog/worker/deploy.sh
           shellcheck -x -P SCRIPTDIR nodes/handover/backup/aitown-handover-backup nodes/handover/tests/*.sh
           docker compose --env-file nodes/bright/.env.example -f nodes/bright/compose.yaml config --quiet
           docker compose --env-file nodes/bright/.env.example -f nodes/bright/compose.yaml -f nodes/bright/compose.factory.yaml config --quiet
