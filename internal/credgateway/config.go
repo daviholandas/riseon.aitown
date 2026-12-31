@@ -39,6 +39,9 @@ const (
 // MinSecretLength rejects obviously wrong credentials (and keeps response redaction from matching noise).
 const MinSecretLength = 8
 
+// MinNotifyCallerKeyLength matches the installer minimum for telegram_notify bearer keys.
+const MinNotifyCallerKeyLength = 32
+
 var (
 	routeNameRE = regexp.MustCompile(`^[a-z][a-z0-9-]{1,31}$`)
 	envNameRE   = regexp.MustCompile(`^[A-Z][A-Z0-9_]{1,63}$`)
@@ -318,8 +321,8 @@ func (c *Config) Resolve(getenv func(string) string) error {
 			if callerKey == "" || chatID == "" {
 				continue // disabled route: answered with 503, never forwarded
 			}
-			if strings.ContainsAny(callerKey, "\r\n\x00 ") || len(callerKey) < MinSecretLength {
-				return fmt.Errorf("route %q: %s must be at least %d characters without whitespace or control characters", r.Name, r.CallerKeyEnv, MinSecretLength)
+			if strings.ContainsAny(callerKey, "\r\n\x00 ") || len(callerKey) < MinNotifyCallerKeyLength {
+				return fmt.Errorf("route %q: %s must be at least %d characters without whitespace or control characters", r.Name, r.CallerKeyEnv, MinNotifyCallerKeyLength)
 			}
 			if !validTelegramChatID(chatID) {
 				return fmt.Errorf("route %q: %s is not a valid Telegram chat id", r.Name, r.ChatIDEnv)

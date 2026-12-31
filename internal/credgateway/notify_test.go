@@ -121,6 +121,7 @@ func TestNotifyConfigValidation(t *testing.T) {
 		{"zero chat id", func(*Route) {}, map[string]string{"TELEGRAM_BOT_TOKEN": testNotifyToken, "NOTIFY_CALLER_KEY": testNotifyKey, "TELEGRAM_CHAT_ID": "0"}},
 		{"alpha chat id", func(*Route) {}, map[string]string{"TELEGRAM_BOT_TOKEN": testNotifyToken, "NOTIFY_CALLER_KEY": testNotifyKey, "TELEGRAM_CHAT_ID": "@mychannel"}},
 		{"short caller key", func(*Route) {}, map[string]string{"TELEGRAM_BOT_TOKEN": testNotifyToken, "NOTIFY_CALLER_KEY": "short", "TELEGRAM_CHAT_ID": testNotifyChatID}},
+		{"caller key below 32 chars", func(*Route) {}, map[string]string{"TELEGRAM_BOT_TOKEN": testNotifyToken, "NOTIFY_CALLER_KEY": strings.Repeat("k", MinNotifyCallerKeyLength-1), "TELEGRAM_CHAT_ID": testNotifyChatID}},
 	}
 	for _, tc := range bad {
 		t.Run(tc.name, func(t *testing.T) {
@@ -237,6 +238,27 @@ func TestNotifyRefusals(t *testing.T) {
 	}
 	if hits.Load() != 0 {
 		t.Fatalf("refused requests hit upstream %d times", hits.Load())
+	}
+}
+
+func TestNotifyUpstreamPathAndGithubAppClientSideEffectFree(t *testing.T) {
+	gw, _, _ := newNotifyTestGateway(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}), defaultNotifyEnv())
+
+	p, err := gw.routes["notify"].upstreamPath("/send")
+	if err != nil || p != "" {
+		t.Fatalf("upstreamPath(/send) = (%q, %v), want (\"\", nil)", p, err)
+	}
+	if _, err := gw.routes["notify"].upstreamPath("/other"); err == nil {
+		t.Fatal("expected error for disallowed path")
+	}
+
+	origTLS := gw.tlsConfig
+	origClient := gw.notifyHTTP
+	_ = gw.githubAppClient(&tls.Config{MinVersion: tls.VersionTLS13})
+	if gw.tlsConfig != origTLS || gw.notifyHTTP != origClient {
+		t.Fatal("githubAppClient mutated gateway TLS config or notify HTTP client")
 	}
 }
 

@@ -306,13 +306,8 @@ func (r *Route) upstreamPath(rest string) (string, error) {
 		if !r.paths[rest] {
 			return "", errors.New("path not allowed")
 		}
-		return r.upstreamURL.Path + "/bot" + r.secret + "/sendMessage", nil
-	}
-	if r.Inject == InjectTelegramNotify {
-		if !r.paths[rest] {
-			return "", errors.New("path not allowed")
-		}
-		return r.upstreamURL.Path + "/bot" + r.secret + "/sendMessage", nil
+		// handleTelegramNotify constructs the tokenized sendMessage URL itself.
+		return "", nil
 	}
 	if r.Inject == InjectTelegramPath {
 		m := telegramPathRE.FindStringSubmatch(rest)
@@ -676,8 +671,6 @@ func (g *Gateway) githubAppClient(tlsConfig *tls.Config) *http.Client {
 	if tlsConfig == nil {
 		tlsConfig = &tls.Config{MinVersion: tls.VersionTLS12}
 	}
-	g.tlsConfig = tlsConfig.Clone()
-	g.notifyHTTP = g.notifyClient()
 	return &http.Client{
 		Transport: &http.Transport{
 			DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
