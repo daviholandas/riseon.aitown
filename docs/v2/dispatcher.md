@@ -101,6 +101,22 @@ On a failing required GitHub Actions check, the dispatcher tries a separately sc
 - A merge during an active review stops that review run without blocking the item and moves the item to Homologação. A merged item whose `blocked` label was set by the dispatcher itself for a run, review, CI or limit reason is also unblocked automatically on the next tick (trust, tamper, unexpected branch/head, approval, sensitive, history and owner-set blocks stay intact). `POST /api/v1/items/{owner}/{repo}/{number}/retry` returns HTTP 409 (with the current `item`) on a merged item unless it still has a real block to clear.
 - A merge on the default branch moves the issue to Homologação. A successful `production` deployment from `deploy_actor` on the exact merged commit moves it to Concluído. A deployment status can link to a PR on `deploy_repo`. The Owner can also confirm an already successful production deployment manually by applying `stage:done` on GitHub after the dispatcher placed the issue in Homologação.
 
+## Closing tasks and work status (#136)
+
+- The signed-in Owner can end any task from any stage via `POST /api/v1/items/{owner}/{repo}/{number}/close` (`{"outcome": "completed"|"cancelled", "close_pr": bool, "without_staging": bool}`).
+- The closing intention is journaled in `dispatcher.json` before stopping any run or calling GitHub, so a restart mid-close finishes idempotently. A run must be confirmed stopped before the issue closes; if the runner cannot confirm the stop, the API returns HTTP 409, keeps the issue open, and displays the unconfirmed status on the card.
+- Ending a task never merges, publishes, or deletes branches, and never removes or approves `sensitive`. An open unmerged PR is closed only when `close_pr: true` is ticked; otherwise the PR and branch stay linked from the closed item. `completed` sets `stage:done` and `state_reason: "completed"`; `cancelled` keeps the current stage label and sets `state_reason: "not_planned"`. Reconciliation leaves ended cards closed and unblocked.
+- When a project has no `deploy_actor` configured, a merged card in Homologação offers **Concluir sem homologação** (`outcome: "completed", without_staging: true`).
+- Every item carries a derived `work_status` (`running`, `waiting` with `wait_kind` in `owner`/`ci`/`environment`/`slot`/`paused`/`queued`/`stop`, `blocked`, `closed`, or `idle`) with a `since` timestamp. No card without an active `running` run is displayed as running.
+
+## Problem types and grouping (#137)
+
+- One canonical table in `internal/dispatch/problem_type.go` maps every dispatcher/runner stop reason to one type (`infrastructure`, `provider`, `task`, `decision`, or `unknown`), who acts first, what the Owner needs to do, a grouping `cause_key`, and whether the stop counts against task attempts. An AST test fails when a new reason constant or literal callsite has no type.
+- Types are assigned strictly from recorded dispatcher and runner facts (never from repository text, command output, or agent prose). If an agent supplies a `suspected_type`, it is sanitized and shown only as an unconfirmed opinion.
+- Only decisions, sensitive approvals, and expired logins ask the Owner to act. Infrastructure stops (`infrastructure`) do not consume task revision rounds or the 50-run attempt budget (bounded by a hard ceiling of 100 total runs).
+- Automatic continuation runs only when the factory verifies with existing health checks that the cause is gone (currently runner availability via `GET /runs/` returning 404 after `reasonInterrupted`), capped at 2 continuations per task with a 30-second cooldown. Causes that cannot be verified with the current runner contract (memory, exit 4/config, Hermes crash, checkout lost) are left to #121 and are not auto-continued.
+- Telegram alerts include the type, who acts first, and owner action, and suppress duplicate alerts for the same `infrastructure` or `provider` `cause_key` across tasks within a 30-minute window. Provider recovery clears that provider's active cause group.
+
 ![Problem panel and run history of a failed run](img/run-history.png)
 
 ![Reason for a provider switch in the run history](img/provider-switch.png)
