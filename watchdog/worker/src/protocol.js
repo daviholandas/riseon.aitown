@@ -12,6 +12,7 @@ const services = new Map(Object.entries({
   victoriametrics: "armazenamento de métricas",
   dispatcher: "despachante",
   "dispatcher-egress-proxy": "saída do despachante",
+  "notify-gateway": "notificações",
   "metrics-query": "consulta de métricas",
   "sandbox-egress-proxy": "saída do ambiente isolado",
   "sandbox-broker": "gerenciador de ambientes isolados",

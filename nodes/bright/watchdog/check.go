@@ -30,6 +30,7 @@ var platform = []service{
 
 var factory = []service{
 	{"dispatcher", "aitown-bright-dispatcher-1"}, {"dispatcher-egress-proxy", "aitown-bright-dispatcher-egress-proxy-1"},
+	{"notify-gateway", "aitown-notify-gateway"},
 	{"metrics-query", "aitown-bright-metrics-query"}, {"sandbox-egress-proxy", "aitown-sandbox-egress-proxy"},
 	{"sandbox-broker", "aitown-sandbox-broker"}, {"credential-gateway", "aitown-credential-gateway"},
 	{"hermes-egress-proxy", "aitown-hermes-egress-proxy"}, {"hermes", "aitown-hermes"},
@@ -260,6 +261,7 @@ func (s *state) check(now time.Time, save func() error) error {
 		docker, err := run(5*time.Second, "/usr/bin/docker", "info", "--format", "{{.DockerRootDir}}")
 		dockerRoot := strings.TrimSpace(string(docker))
 		phase2 := fileExists("/opt/aitown/nodes/bright/compose.factory.yaml")
+		notifyEnabled := fileExists("/opt/aitown/nodes/bright/notify-gateway/.env")
 		headscale := os.Getenv("WATCHDOG_HEADSCALE_CERT")
 		factoryCert := os.Getenv("WATCHDOG_FACTORY_CERT")
 		clock, clockErr := run(4*time.Second, "/usr/bin/timedatectl", "show", "-p", "NTPSynchronized", "--value")
@@ -311,6 +313,10 @@ func (s *state) check(now time.Time, save func() error) error {
 		}
 		for i, svc := range slices.Concat(platform, factory) {
 			key := "container/" + svc.Name
+			if svc.Name == "notify-gateway" && (!phase2 || !notifyEnabled) {
+				delete(s.Problems, key)
+				continue
+			}
 			if err := s.step(key, now, func() finding {
 				if err != nil || (i >= len(platform) && !phase2) {
 					return finding{Uncertain: true}

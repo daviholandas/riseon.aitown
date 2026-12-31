@@ -27,6 +27,8 @@ networks:
     internal: true
   dispatcher-egress:
     internal: true
+  dispatcher-notify:
+    internal: true
   dispatcher-uplink:
     driver: bridge
 
@@ -83,6 +85,7 @@ services:
     networks:
       - dispatcher-web
       - dispatcher-egress
+      - dispatcher-notify
     cap_drop:
       - ALL
     security_opt:
@@ -113,6 +116,39 @@ services:
       - no-new-privileges:true
     mem_limit: 64m
     cpus: 0.25
+
+  # Dedicated Telegram notification instance of the signed credential gateway image. Shares dispatcher-notify
+  # exclusively with the dispatcher (never Hermes or the main gateway) and holds only the bot token, the owner's
+  # chat id and the dispatcher's caller bearer key. Activated with the `notify` profile when enabled in inventory.
+  notify-gateway:
+    profiles:
+      - notify
+    image: ${AITOWN_IMAGE_PREFIX:?set AITOWN_IMAGE_PREFIX}/aitown-credential-gateway@${AITOWN_CREDENTIAL_GATEWAY_DIGEST:?set digest}
+    container_name: aitown-notify-gateway
+    restart: unless-stopped
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD", "wget", "-Y", "off", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+    read_only: true
+    env_file:
+      - path: ./notify-gateway/.env
+        format: raw
+        required: false
+    environment:
+      GOMEMLIMIT: "32MiB"
+      CREDENTIAL_GATEWAY_LISTEN: ":8080"
+      CREDENTIAL_GATEWAY_ROUTES: /etc/aitown/credential-gateway/notify-routes.yaml
+    volumes:
+      - ./credential-gateway/notify-routes.yaml:/etc/aitown/credential-gateway/notify-routes.yaml:ro
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - dispatcher-notify
+      - dispatcher-uplink
+    mem_limit: 64m
+    cpus: 0.15
 
   # Read-only VictoriaMetrics route for the dispatcher (the node panel of the dashboard): one bearer token and
   # `/api/v1/query` only (nodes/bright/monitoring/vmauth-query.yml). VictoriaMetrics listens on the host loopback, so
