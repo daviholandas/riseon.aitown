@@ -51,11 +51,12 @@ func (o leadOutput) markdown() string {
 }
 
 type roleOutput struct {
-	summary  string
-	lead     leadOutput
-	blocked  bool
-	approved bool
-	findings string
+	summary       string
+	lead          leadOutput
+	blocked       bool
+	approved      bool
+	findings      string
+	findingCounts map[string]int
 }
 
 type problemList []board.RunProblem
@@ -504,6 +505,11 @@ func parseRoleOutput(role, raw string) (roleOutput, []board.RunProblem) {
 					problems.add(prefix+".severity", "valor inválido; esperado um de: "+strings.Join(sevEnum, ", "))
 				} else if sevOK && approvedOK && approved && !slices.Contains(allowedWhenApproved, sev) {
 					problems.add(prefix+".severity", "não pode ser critical ou high quando approved é true")
+				} else if sevOK {
+					if out.findingCounts == nil {
+						out.findingCounts = map[string]int{}
+					}
+					out.findingCounts[sev]++
 				}
 				message, _ := parseString(finding, prefix, "message", itemProps["message"], &problems)
 				fix, _ := parseString(finding, prefix, "fix", itemProps["fix"], &problems)

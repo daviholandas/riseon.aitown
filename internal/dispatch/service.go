@@ -1258,6 +1258,14 @@ func (s *Service) entry(c card) (board.Item, board.Detail) {
 			}
 		}
 		runs = append(runs, r.Runs...)
+		for idx := range runs {
+			if runs[idx].Summary != nil {
+				runs[idx].Summary = ptr(sanitizeTraceText(*runs[idx].Summary, traceMaxOutputBytes))
+			}
+			if runs[idx].State == "queued" || runs[idx].State == "running" {
+				runs[idx].Activity = s.latestLocalActivity(runs[idx].ID)
+			}
+		}
 		for _, run := range runs {
 			events = append(events, board.Event{At: run.StartedAt, Kind: "run_started", Text: run.Role})
 			if run.FinishedAt != nil {

@@ -1129,6 +1129,8 @@ func (s *Service) review(ctx context.Context, c card, r *record, output roleOutp
 		}
 	}
 	r.ReviewedHead, r.Review = p.Head.SHA, decision
+	run := &r.Runs[len(r.Runs)-1]
+	run.Review = &board.RunReview{Decision: decision, Findings: output.findingCounts}
 	if decision == "changes_requested" {
 		r.Feedback = "Independent reviewer findings (evidence only): " + output.summary
 	}

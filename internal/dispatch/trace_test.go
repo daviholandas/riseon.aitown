@@ -390,3 +390,91 @@ func TestTracePhaseClosingRestartAndQueueWait(t *testing.T) {
 		t.Fatalf("expected Enviado ao Hermes closed as info with duration_ms: %+v", storedStop.LocalSteps)
 	}
 }
+
+func TestRunSummaryActivityAndReviewExposure(t *testing.T) {
+	// 1. parseRoleOutput counts reviewer findings by severity.
+	revRaw := `{"role":"reviewer","approved":false,"summary":"Found issues.","findings":[
+		{"file":"a.go","line":1,"severity":"critical","message":"m1","fix":"f1"},
+		{"file":"b.go","line":2,"severity":"high","message":"m2","fix":"f2"},
+		{"file":"c.go","line":3,"severity":"high","message":"m3","fix":"f3"},
+		{"file":"d.go","line":4,"severity":"low","message":"m4","fix":"f4"}
+	]}`
+	out, probs := parseRoleOutput("reviewer", revRaw)
+	if len(probs) != 0 {
+		t.Fatalf("unexpected problems: %+v", probs)
+	}
+	if out.findingCounts["critical"] != 1 || out.findingCounts["high"] != 2 || out.findingCounts["low"] != 1 || out.findingCounts["medium"] != 0 {
+		t.Fatalf("unexpected findingCounts: %+v", out.findingCounts)
+	}
+	outEmpty, probs := parseRoleOutput("reviewer", `{"role":"reviewer","approved":true,"summary":"LGTM","findings":[]}`)
+	if len(probs) != 0 || len(outEmpty.findingCounts) != 0 {
+		t.Fatalf("expected empty findingCounts for 0 findings, got %+v probs=%+v", outEmpty.findingCounts, probs)
+	}
+
+	// 2. sanitizeTraceText redacts secrets before truncation.
+	secret := "sk-ant-1234567890abcdef"
+	clean := sanitizeTraceText("Summary with "+secret+" and API_KEY=supersecretvalue and https://user:pass@example.com/path", traceMaxOutputBytes)
+	if strings.Contains(clean, secret) || strings.Contains(clean, "supersecretvalue") || strings.Contains(clean, ":pass@") {
+		t.Fatalf("secret leaked in sanitized summary: %q", clean)
+	}
+	if !strings.Contains(clean, "[REDACTED]") {
+		t.Fatalf("expected redaction marker, got %q", clean)
+	}
+
+	// 3. entry() sets Activity for active runs, sanitizes Summary without mutating disk record, and keeps Review.
+	f := newFixture(t)
+	runIDActive := "dddddddddddddddddddddddddd"
+	runIDDone := "eeeeeeeeeeeeeeeeeeeeeeeeee"
+	rawSummary := "Done; leaked " + secret
+	f.s.tracePhase(runIDActive, "running", "Enviado ao Hermes")
+	f.s.tracePhase(runIDDone, "ok", "Publicado no GitHub")
+	c := card{
+		repo:  "octo-org/example",
+		issue: issue{Number: 55, Title: "Test summary", State: "open", User: identity{Login: "owner"}},
+		item:  board.Item{Repo: "octo-org/example", Number: 55, Title: "Test summary", Stage: "review"},
+	}
+	f.s.state.data.Items[key(c.repo, c.issue.Number)] = &record{
+		Runs: []board.Run{
+			{
+				ID:      runIDDone,
+				Role:    "reviewer",
+				State:   "succeeded",
+				Summary: ptr(rawSummary),
+				Review:  &board.RunReview{Decision: "changes_requested", Findings: map[string]int{"critical": 1, "low": 2}},
+			},
+			{
+				ID:    runIDActive,
+				Role:  "engineer",
+				State: "running",
+			},
+		},
+	}
+	item, detail := f.s.entry(c)
+	if item.Run == nil || item.Run.Activity != "Enviado ao Hermes" {
+		t.Fatalf("expected active run activity, got %+v", item.Run)
+	}
+	if len(detail.Runs) != 2 {
+		t.Fatalf("expected 2 runs, got %d", len(detail.Runs))
+	}
+	if detail.Runs[0].Activity != "" {
+		t.Fatalf("finished run should not carry activity, got %q", detail.Runs[0].Activity)
+	}
+	if detail.Runs[0].Summary == nil || strings.Contains(*detail.Runs[0].Summary, secret) {
+		t.Fatalf("expected sanitized summary in view, got %v", detail.Runs[0].Summary)
+	}
+	if *f.s.state.data.Items[key(c.repo, c.issue.Number)].Runs[0].Summary != rawSummary {
+		t.Fatal("entry() must not mutate persisted record summary")
+	}
+	if detail.Runs[0].Review == nil || detail.Runs[0].Review.Decision != "changes_requested" || detail.Runs[0].Review.Findings["critical"] != 1 {
+		t.Fatalf("expected review metadata preserved, got %+v", detail.Runs[0].Review)
+	}
+
+	// 4. Old run JSON without activity/review still decodes cleanly.
+	var legacy board.Run
+	if err := json.Unmarshal([]byte(`{"id":"r1","role":"engineer","state":"succeeded","attempt":1}`), &legacy); err != nil {
+		t.Fatalf("legacy run failed to unmarshal: %v", err)
+	}
+	if legacy.Activity != "" || legacy.Review != nil {
+		t.Fatalf("unexpected fields on legacy run: %+v", legacy)
+	}
+}

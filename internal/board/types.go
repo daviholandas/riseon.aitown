@@ -39,6 +39,11 @@ type RunProblem struct {
 	Problem string `json:"problem"`
 }
 
+type RunReview struct {
+	Decision string         `json:"decision"`
+	Findings map[string]int `json:"findings,omitempty"`
+}
+
 type Run struct {
 	ID           string       `json:"id"`
 	Role         string       `json:"role"`
@@ -55,6 +60,8 @@ type Run struct {
 	Problems     []RunProblem `json:"problems,omitempty"`
 	FailureKind  string       `json:"failure_kind,omitempty"`
 	RetryAt      *time.Time   `json:"retry_at,omitempty"`
+	Activity     string       `json:"activity,omitempty"`
+	Review       *RunReview   `json:"review,omitempty"`
 }
 
 type Event struct {
