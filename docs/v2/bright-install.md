@@ -238,9 +238,16 @@ Open `https://factory.<internal-domain>` on the tailnet, verify Hermes and metri
 expecting `changed=0` and no container restarted. For a lab rehearsal, use `nodes/bright/tests/vm-test.sh` on a KVM
 workstation. It signs local images and runs `make e2e-bright` in the gVisor guest.
 
-The running containers have a combined cap of 3,600 MiB (including 64 MiB for `notify-gateway` when enabled), 1,536 MiB of it for Hermes. One gVisor sandbox can use up to
-2,048 MiB and the backup job 512 MiB, which leaves 2,032 MiB on an 8 GiB node for the system and the page cache. The
-2,048 MiB toolchain sync never runs beside a sandbox, so the worst case stays 2,048 MiB above the running containers.
+The running containers have a combined cap of 3,600 MiB (including 64 MiB for `notify-gateway` when enabled), 1,536 MiB of it for Hermes, and
+about 1,400 MiB of measured use. One gVisor sandbox can use up to 4,096 MiB of memory and at most 1,024 MiB of
+swap above it (`BROKER_MAX_MEMORY_MB` and `BROKER_MAX_SWAP_MB`; without the second one Docker grants a container
+as much swap as memory, which is how a 2,048 MiB sandbox took another 2,048 MiB of the node's swap). With a
+sandbox at its whole limit, the other containers at their measured use (about 1,400 MiB) and the system at what
+the lab measures (about 775 MiB for the kernel, Docker and the broker), about 1,700 MiB of an 8 GiB node
+(7,936 MiB of RAM) remain for the page cache; the 2,048 MiB toolchain sync never runs beside a sandbox.
+`tests/bright/compose_test.go` keeps the combined caps within the node's memory plus its 2 GiB of swap, minus
+the sandbox's own swap allowance and 768 MiB of reserve, and the lab checks that the node stays above the
+watchdog's memory floor with a sandbox at its limit (`nodes/bright/tests/vm/factory-check.sh`).
 The dispatcher's 320 MiB and its `GOMEMLIMIT` of 128 MiB come from measuring the real publish path
 on a repository at the code's own limits (128 MiB of tree, 16 MiB per file): 190 MiB of cgroup peak.
 

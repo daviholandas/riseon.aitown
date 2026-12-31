@@ -351,6 +351,60 @@ class TestStateDBAndLogs(unittest.TestCase):
             self.assertEqual(switches[1]["from_provider"], "minimax")
             self.assertEqual(switches[1]["reason_class"], "unavailable")
 
+    def test_sandbox_events_become_steps_and_mark_memory_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "profile"
+            logs = home / "logs"
+            logs.mkdir(parents=True)
+            (logs / "agent.log").write_text(
+                "2026-12-30 10:00:01,100 INFO agent.conversation_loop: API call #1: model=gpt-6.2-sol provider=openai-codex in=500 out=120 total=620 latency=2.9s\n",
+                encoding="utf-8",
+            )
+            (logs / run_trace.SANDBOX_LOG).write_text("\n".join([
+                "not json at all",
+                json.dumps({"at": "2026-12-30T10:00:02.500Z", "event": "out_of_memory", "restart": 1, "max_restarts": 2,
+                            "memory_mb": 4096, "terminal": False}),
+                json.dumps({"at": "2026-12-30T10:00:05.000Z", "event": "out_of_memory", "restart": 2, "max_restarts": 2,
+                            "memory_mb": 4096, "terminal": False}),
+                json.dumps({"no_event": True}),
+                json.dumps({"at": "2026-12-30T10:00:08.000Z", "event": "out_of_memory", "terminal": True,
+                            "memory_mb": 4096, "memory_restarts": 2, "message": "The sandbox ran out of memory 3 times"}),
+            ]) + "\n", encoding="utf-8")
+            trace = run_trace.build_trace(home, live=False)
+            self.assertTrue(trace["available"])
+            steps = trace["steps"]
+            kinds = [s["kind"] for s in steps]
+            self.assertEqual(kinds, ["model", "sandbox", "sandbox", "sandbox"], steps)
+            sandbox = [s for s in steps if s["kind"] == "sandbox"]
+            self.assertEqual([s["terminal"] for s in sandbox], [False, False, True])
+            self.assertTrue(all(s["status"] == "failed" and s["title"] == "Ambiente de trabalho sem memória" for s in sandbox))
+            self.assertIn("limite de 4 GB de memória", sandbox[0]["output"])
+            self.assertIn("tentativa 1 de 2", sandbox[0]["output"])
+            self.assertIn("não foi repetido", sandbox[0]["output"])
+            self.assertIn("pela 3ª vez, mesmo após 2 recriações", sandbox[2]["output"])
+            self.assertIn("menos paralelismo", sandbox[2]["output"])
+            # The agent's English message never reaches the owner's history; only the pt-BR summary does.
+            self.assertNotIn("Stop here", json.dumps(steps, ensure_ascii=False))
+            self.assertTrue(run_trace.sandbox_memory_exhausted(trace))
+            self.assertTrue(all(s["seq"] == i + 1 for i, s in enumerate(steps)))
+            # A run that recovered (no terminal event) did not fail for memory.
+            (logs / run_trace.SANDBOX_LOG).write_text(
+                json.dumps({"at": "2026-12-30T10:00:02.500Z", "event": "out_of_memory", "restart": 1, "max_restarts": 2,
+                            "memory_mb": 4096, "terminal": False}) + "\n", encoding="utf-8")
+            recovered = run_trace.build_trace(home, live=False)
+            self.assertFalse(run_trace.sandbox_memory_exhausted(recovered))
+            self.assertFalse(run_trace.sandbox_memory_exhausted(None))
+            # The fields survive the on-disk bounding.
+            (logs / run_trace.SANDBOX_LOG).write_text(
+                json.dumps({"at": "2026-12-30T10:00:08.000Z", "event": "expired", "terminal": True}) + "\n", encoding="utf-8")
+            state = Path(tmp) / "state"
+            self.assertTrue(run_trace.save_trace(state, "run1", run_trace.build_trace(home, live=False)))
+            saved = run_trace.load_trace(state, "run1")
+            expired = [s for s in saved["steps"] if s["kind"] == "sandbox"]
+            self.assertEqual(expired[0]["title"], "Ambiente de trabalho expirado")
+            self.assertEqual((expired[0]["event"], expired[0]["terminal"]), ("expired", True))
+            self.assertFalse(run_trace.sandbox_memory_exhausted(saved))
+
     def test_corrupt_state_db_never_raises(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp) / "profile"

@@ -87,6 +87,7 @@ export const STEP_KIND_LABELS = {
   model: 'Modelo',
   tool: 'Comando',
   provider_switch: 'Troca de provedor',
+  sandbox: 'Ambiente de trabalho',
   message: 'Mensagem',
   error: 'Erro',
 };
@@ -369,6 +370,12 @@ export const KNOWN_FAILURE_REASONS = [
     test: ({ raw }) => /excedeu a reserva de tokens|run_token_reserve|limite de tokens|orçamento de tokens|tokens?.*(exced|esgot|atingid)/i.test(raw),
     next: () =>
       'Verifique o limite de reserva de tokens na configuração da Factory ou divida a tarefa em partes menores antes de tentar novamente.',
+  },
+  {
+    id: 'sandbox_memory',
+    test: ({ raw }) => /limite de memória do ambiente de trabalho/i.test(raw),
+    next: () =>
+      'O ambiente onde o agente trabalha passou do limite de memória, mesmo depois de recriado. Rode testes e builds com menos paralelismo e tente novamente.',
   },
   {
     id: 'unexpected_provider',

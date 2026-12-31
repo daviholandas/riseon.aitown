@@ -371,6 +371,7 @@ def run(run_id, role, prompt, fingerprint, stopped, models=None, token_limit=Non
                     f.write(diagnostics_text.encode("utf-8"))
         # Persist the final trace (from the launcher snapshot or live profile if launcher died)
         # together with the final answer (even on failure) and redacted stderr.
+        memory_exhausted = False
         with contextlib.suppress(Exception):
             saved = run_trace.load_trace(STATE, run_id)
             if saved is None and (HOME / "profiles" / run_id).is_dir():
@@ -378,10 +379,15 @@ def run(run_id, role, prompt, fingerprint, stopped, models=None, token_limit=Non
             final_trace = run_trace.append_final_output(saved or {}, raw_output, diagnostics_text)
             if final_trace.get("available") or diagnostics_text:
                 run_trace.save_trace(STATE, run_id, final_trace)
+            # The sandbox plugin ends a run whose sandbox ran out of memory one time too many; whatever the
+            # agent answered afterwards, the run failed for memory (128+SIGKILL, the kill the agent saw).
+            memory_exhausted = run_trace.sandbox_memory_exhausted(final_trace)
         if stopped.is_set():
             result.update(state="stopped", summary="")
         elif limit_exceeded.is_set():
             result.update(state="failed", exit_code=130, stop_reason="token_limit", summary="")
+        elif memory_exhausted:
+            result.update(state="failed", exit_code=137, stop_reason="out_of_memory", summary="")
         elif DRAINING.is_set() and result["state"] != "succeeded":
             result = receipt("failed", exit_code=4)
         with LOCK:

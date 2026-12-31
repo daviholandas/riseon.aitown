@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import {
   NO_DATA,
   OWNER_ACTION_LABELS,
+  STEP_KIND_LABELS,
   awaitingOwnerMergeMessage,
   buildRunReportText,
   eventText,
@@ -637,6 +638,7 @@ test('explainFailure maps every known dispatcher reason in pt-BR and falls back 
     'MiniMax está indisponível. Aguarde o serviço voltar ou escolha outro provedor antes de tentar novamente.',
     'Z.AI não reconheceu o modelo. Confira o modelo configurado para o papel e tente novamente.',
     'O Hermes terminou sem confirmar o resultado ou o consumo. Tente novamente e, se persistir, peça ao operador para verificar os logs locais.',
+    'A execução ultrapassou o limite de memória do ambiente de trabalho mesmo depois de recriá-lo duas vezes. Rode testes e builds com menos paralelismo e tente novamente.',
   ];
   for (const reason of knownReasons) {
     const out = explainFailure({ run: { role: 'engineer', state: 'failed', error: reason } });
@@ -1014,6 +1016,14 @@ test('PART 2: warning only inside details, cache token split, run_token_limit ma
     run: { role: 'engineer', state: 'failed', error: 'A execução excedeu a reserva de tokens (limite run_token_reserve na configuração).' },
   });
   assert.equal(reserveOld.id, 'budget_exceeded');
+
+  // 1b. The sandbox memory limit has its own entry: the next step names less parallelism.
+  const sandboxMemory = explainFailure({
+    run: { role: 'engineer', state: 'failed', error: 'A execução ultrapassou o limite de memória do ambiente de trabalho mesmo depois de recriá-lo duas vezes. Rode testes e builds com menos paralelismo e tente novamente.' },
+  });
+  assert.equal(sandboxMemory.id, 'sandbox_memory');
+  assert.match(sandboxMemory.next, /menos paralelismo/);
+  assert.equal(STEP_KIND_LABELS.sandbox, 'Ambiente de trabalho');
 
   // 2. Token line shows cache split only when new fields exist.
   assert.equal(formatInputTokensLine({ input_tokens: 6800 }, 6800), 'Entrada: 6.800 tokens');

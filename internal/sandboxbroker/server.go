@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -20,6 +21,38 @@ import (
 type sandboxEntry struct {
 	deadline time.Time
 	taskID   string
+	memoryMB int64
+}
+
+// How a managed sandbox stopped existing. The values are the stable `code` of the 410 answer to exec on it.
+const (
+	// EndOOM: the memory cgroup killed the sandbox (its processes, the sentry included).
+	EndOOM = "out_of_memory"
+	// EndExpired: the idle PID 1 `sleep TTL` ran out, or the broker removed the sandbox at its deadline.
+	EndExpired = "expired"
+	// EndRemoved: the broker or someone with Docker access stopped it (DELETE, cache limit, docker kill/stop).
+	EndRemoved = "removed"
+	// EndUnknown: it ended in a way the broker cannot attribute.
+	EndUnknown = "unknown"
+)
+
+const (
+	// endRetention is how long a dead sandbox container stays in Docker, inspectable, before the broker removes it.
+	endRetention = 15 * time.Minute
+	// endRecordRetention is how long exec on a removed sandbox still answers how it ended.
+	endRecordRetention = time.Hour
+	// maxEndRecords bounds the records kept in memory (oldest dropped first).
+	maxEndRecords = 1024
+	// endSettle is how long exec waits for the daemon to record a sandbox that died under the command.
+	endSettle = 3 * time.Second
+)
+
+// endRecord is what the broker remembers about a sandbox that ended.
+type endRecord struct {
+	reason   string
+	taskID   string
+	memoryMB int64
+	endedAt  time.Time
 }
 
 // Server exposes the restricted Sandbox Broker HTTP API over Unix socket or loopback.
@@ -32,6 +65,9 @@ type Server struct {
 
 	mu        sync.Mutex
 	deadlines map[string]sandboxEntry
+	// ended holds, by container ID, how a sandbox ended: from the moment the broker sees it dead until
+	// endRecordRetention after, whether or not the container still exists.
+	ended map[string]endRecord
 }
 
 // NewServer constructs a broker HTTP server with the given policy and runtime backend.
@@ -40,6 +76,7 @@ func NewServer(policy Policy, runtime ContainerRuntime) *Server {
 		policy:    policy,
 		runtime:   runtime,
 		deadlines: make(map[string]sandboxEntry),
+		ended:     make(map[string]endRecord),
 	}
 }
 
@@ -52,7 +89,10 @@ func (s *Server) Handler() http.Handler {
 	return mux
 }
 
-// ReapExpired stops and deletes sandboxes whose TTL has elapsed and cleans their read-only caches.
+// ReapExpired removes sandboxes whose TTL has elapsed (and cleans their read-only caches), then the dead sandbox
+// containers that passed endRetention, and the end records that passed endRecordRetention. Each dead container
+// it sees for the first time is classified and recorded, so the same call recovers the state after a broker
+// restart. It returns how many containers it removed.
 func (s *Server) ReapExpired(ctx context.Context, now time.Time) int {
 	s.mu.Lock()
 	var expired []struct {
@@ -71,15 +111,210 @@ func (s *Server) ReapExpired(ctx context.Context, now time.Time) int {
 
 	reaped := 0
 	for _, item := range expired {
-		if err := s.runtime.Remove(ctx, item.id); err == nil {
+		if err := s.runtime.Remove(ctx, item.id); err == nil || isContainerNotFound(err) {
 			_ = s.policy.removeReadOnlyCache(item.taskID)
 			s.mu.Lock()
 			delete(s.deadlines, item.id)
 			s.mu.Unlock()
+			s.recordEnd(item.id, endRecord{reason: EndExpired, taskID: item.taskID, endedAt: now})
 			reaped++
 		}
 	}
+	reaped += s.reapEnded(ctx, now)
 	return reaped
+}
+
+// sandboxActive reports whether a container state still holds a usable sandbox.
+func sandboxActive(state string) bool {
+	switch state {
+	case "created", "running", "restarting", "paused":
+		return true
+	}
+	return false
+}
+
+// reapEnded classifies every dead managed container the broker has not recorded yet, then removes those whose
+// exit is older than endRetention and the records older than endRecordRetention. A container that vanishes
+// between the listing and its inspection is left alone: nothing is known about how it ended.
+func (s *Server) reapEnded(ctx context.Context, now time.Time) int {
+	existing, err := s.runtime.List(ctx)
+	if err != nil {
+		log.Printf("dead sandbox sweep skipped: list containers failed: %v", err)
+		return 0
+	}
+	removed := 0
+	for _, item := range existing {
+		if item.ID == "" || sandboxActive(item.State) {
+			continue
+		}
+		info, err := s.runtime.Inspect(ctx, item.ID)
+		if err != nil {
+			if !isContainerNotFound(err) {
+				log.Printf("sandbox %s: cannot inspect dead container: %v", item.Name, err)
+			}
+			continue
+		}
+		if !isManaged(info, s.policy.Runtime) {
+			continue
+		}
+		s.recordDead(ctx, info)
+		if info.FinishedAt.IsZero() || now.Sub(info.FinishedAt) >= endRetention {
+			if err := s.runtime.Remove(ctx, info.ID); err != nil && !isContainerNotFound(err) {
+				log.Printf("sandbox %s: failed to remove dead container: %v", info.Name, err)
+				continue
+			}
+			s.mu.Lock()
+			delete(s.deadlines, info.ID)
+			s.mu.Unlock()
+			if info.Labels[TaskIDLabel] != "" {
+				_ = s.policy.removeReadOnlyCache(info.Labels[TaskIDLabel])
+			}
+			removed++
+		}
+	}
+	s.mu.Lock()
+	for id, record := range s.ended {
+		if now.Sub(record.endedAt) >= endRecordRetention {
+			delete(s.ended, id)
+		}
+	}
+	s.mu.Unlock()
+	return removed
+}
+
+// isManaged tells whether an inspected container is one of this broker's sandboxes.
+func isManaged(info ContainerInfo, runtime string) bool {
+	return info.Labels[ManagedByLabel] == ManagedByValue && info.Runtime == runtime && info.ID != ""
+}
+
+// classifyEnd decides how a managed container that is no longer active ended, from Docker's own record of its
+// exit plus the daemon's event log. A runsc sandbox whose sentry the memory cgroup killed shows OOMKilled=true
+// and exit 137 on Docker 29 with runsc release-20261231 (proved in the gVisor lab), which needs no more. When a
+// runtime reports no OOM event, exit 137 is read as follows: if nobody asked the daemon for a signal on this
+// container, only the memory cgroup kills with SIGKILL. The idle PID 1 ends with 0 exactly when the TTL sleep
+// ran out.
+func (s *Server) classifyEnd(ctx context.Context, info ContainerInfo) string {
+	switch {
+	case info.OOMKilled:
+		return EndOOM
+	case info.ExitCode == 0:
+		return EndExpired
+	case info.ExitCode == 137 || info.ExitCode == 143:
+		if s.deadlineEntry(info.ID).passed(time.Now()) {
+			return EndExpired
+		}
+		if info.ExitCode == 143 {
+			return EndRemoved
+		}
+		killed, err := s.runtime.WasKilled(ctx, info.ID, info.StartedAt)
+		if err != nil {
+			log.Printf("sandbox %s: cannot tell whether exit 137 was a kill or the memory cgroup: %v", info.Name, err)
+			return EndUnknown
+		}
+		if killed {
+			return EndRemoved
+		}
+		return EndOOM
+	default:
+		return EndUnknown
+	}
+}
+
+// endOf returns the recorded end of sandbox id.
+func (s *Server) endOf(id string) (endRecord, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	record, ok := s.ended[id]
+	return record, ok
+}
+
+// deadlineEntry returns the TTL bookkeeping of sandbox id (zero when the broker never created it in this life).
+func (s *Server) deadlineEntry(id string) sandboxEntry {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.deadlines[id]
+}
+
+// passed reports whether the TTL deadline elapsed at the given time (never for a zero entry).
+func (e sandboxEntry) passed(now time.Time) bool {
+	return !e.deadline.IsZero() && !now.Before(e.deadline)
+}
+
+// awaitEnd looks for the container's death: once for a command that ended with exit 137, polling for endSettle
+// when the exec stream broke (the daemon records the death a moment after the stream of a killed sandbox ends).
+func (s *Server) awaitEnd(ctx context.Context, info ContainerInfo, poll bool) (endRecord, bool) {
+	deadline := time.Now().Add(endSettle)
+	for {
+		current, err := s.runtime.Inspect(ctx, info.ID)
+		if err == nil && !sandboxActive(current.State) {
+			return s.recordDead(ctx, current), true
+		}
+		if !poll || time.Now().After(deadline) {
+			return endRecord{}, false
+		}
+		select {
+		case <-ctx.Done():
+			return endRecord{}, false
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
+}
+
+// recordDead classifies a dead managed container once and remembers it.
+func (s *Server) recordDead(ctx context.Context, info ContainerInfo) endRecord {
+	s.mu.Lock()
+	record, ok := s.ended[info.ID]
+	s.mu.Unlock()
+	if ok {
+		return record
+	}
+	entry := s.deadlineEntry(info.ID)
+	record = endRecord{
+		reason:   s.classifyEnd(ctx, info),
+		taskID:   info.Labels[TaskIDLabel],
+		memoryMB: entry.memoryMB,
+		endedAt:  time.Now(),
+	}
+	s.recordEnd(info.ID, record)
+	return record
+}
+
+// recordEnd remembers how sandbox id ended, keeping at most maxEndRecords (oldest first).
+func (s *Server) recordEnd(id string, record endRecord) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.ended[id]; ok {
+		return // the first verdict stands: removing a dead container is not how it ended
+	}
+	s.ended[id] = record
+	if len(s.ended) > maxEndRecords {
+		ids := make([]string, 0, len(s.ended))
+		for candidate := range s.ended {
+			ids = append(ids, candidate)
+		}
+		sort.Slice(ids, func(i, j int) bool { return s.ended[ids[i]].endedAt.Before(s.ended[ids[j]].endedAt) })
+		for _, id := range ids[:len(s.ended)-maxEndRecords] {
+			delete(s.ended, id)
+		}
+	}
+}
+
+// writeGone answers exec on a sandbox that ended: 410 with the stable code and a short message.
+func writeGone(w http.ResponseWriter, record endRecord) {
+	message := "sandbox is no longer running"
+	switch record.reason {
+	case EndOOM:
+		message = fmt.Sprintf("sandbox ran out of memory (limit %d MB) and was killed", record.memoryMB)
+	case EndExpired:
+		message = "sandbox expired: its time to live elapsed"
+	case EndRemoved:
+		message = "sandbox was removed"
+	}
+	body := map[string]any{"error": message, "code": record.reason}
+	if record.memoryMB > 0 {
+		body["memory_mb"] = record.memoryMB
+	}
+	writeJSON(w, http.StatusGone, body)
 }
 
 func isContainerNotFound(err error) bool {
@@ -196,6 +431,7 @@ func (s *Server) EnforceCacheLimits(ctx context.Context) int {
 		s.mu.Lock()
 		delete(s.deadlines, info.ID)
 		s.mu.Unlock()
+		s.recordEnd(info.ID, endRecord{reason: EndRemoved, taskID: taskID, endedAt: time.Now()})
 		stopped++
 	}
 	return stopped
@@ -210,6 +446,8 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"ok":             true,
 		"runtime":        s.policy.Runtime,
 		"max_concurrent": s.policy.MaxConcurrent,
+		"max_memory_mb":  s.policy.MaxMemoryBytes / (1024 * 1024),
+		"max_swap_mb":    min(s.policy.MaxSwapBytes, s.policy.MaxMemoryBytes/4) / (1024 * 1024),
 	})
 }
 
@@ -257,9 +495,12 @@ func (s *Server) createLocked(ctx context.Context, spec ValidatedSpec, readOnly 
 	}
 	active := 0
 	for _, item := range existing {
-		switch item.State {
-		case "created", "running", "restarting", "paused":
+		if sandboxActive(item.State) {
 			active++
+		} else if item.Name == spec.Name {
+			// The sandbox of this run that died (it ran out of memory) keeps its container until the broker sweeps
+			// it; its name must be free for the replacement. Its cache stays: the run continues with it.
+			s.replaceDead(ctx, item.ID)
 		}
 	}
 	if s.policy.MaxConcurrent > 0 && active >= s.policy.MaxConcurrent {
@@ -279,32 +520,57 @@ func (s *Server) createLocked(ctx context.Context, spec ValidatedSpec, readOnly 
 		}
 		return SandboxInfo{}, http.StatusBadGateway, err
 	}
+	deadline := time.Now().Add(time.Duration(spec.TTLSeconds) * time.Second)
 	s.mu.Lock()
 	s.deadlines[info.ID] = sandboxEntry{
-		deadline: time.Now().Add(time.Duration(spec.TTLSeconds) * time.Second),
+		deadline: deadline,
 		taskID:   spec.TaskID,
+		memoryMB: spec.MemoryBytes / (1024 * 1024),
 	}
 	s.mu.Unlock()
+	info.MemoryMB = spec.MemoryBytes / (1024 * 1024)
+	info.ExpiresAt = deadline.UTC()
 	return info, http.StatusCreated, nil
+}
+
+// replaceDead removes the dead managed container id, recording how it ended. Its read-only cache stays: the
+// replacement created for the same run continues with it.
+func (s *Server) replaceDead(ctx context.Context, id string) {
+	info, err := s.runtime.Inspect(ctx, id)
+	if err != nil || !isManaged(info, s.policy.Runtime) {
+		return
+	}
+	s.recordDead(ctx, info)
+	if err := s.runtime.Remove(ctx, info.ID); err != nil && !isContainerNotFound(err) {
+		log.Printf("sandbox %s: failed to replace dead container: %v", info.Name, err)
+		return
+	}
+	s.mu.Lock()
+	delete(s.deadlines, info.ID)
+	s.mu.Unlock()
 }
 
 // resolveManaged inspects ref and returns it only if it is a broker-managed runsc sandbox.
 // Any other container (or a missing one) yields ok=false so the API never confirms other containers exist.
-func (s *Server) resolveManaged(w http.ResponseWriter, ctx context.Context, ref string) (ContainerInfo, bool) {
+// A missing container the broker saw ending returns its record: exec answers 410 then, never 404.
+func (s *Server) resolveManaged(w http.ResponseWriter, ctx context.Context, ref string) (info ContainerInfo, gone endRecord, ok bool) {
 	info, err := s.runtime.Inspect(ctx, ref)
 	if err != nil {
-		if errors.Is(err, ErrNotFound) {
+		if isContainerNotFound(err) {
+			if record, recorded := s.endOf(ref); recorded {
+				return ContainerInfo{}, record, false
+			}
 			writeError(w, http.StatusNotFound, "sandbox not found")
 		} else {
 			writeError(w, http.StatusBadGateway, "inspect failed")
 		}
-		return ContainerInfo{}, false
+		return ContainerInfo{}, endRecord{}, false
 	}
-	if info.Labels[ManagedByLabel] != ManagedByValue || info.Runtime != s.policy.Runtime || info.ID == "" {
+	if !isManaged(info, s.policy.Runtime) {
 		writeError(w, http.StatusNotFound, "sandbox not found")
-		return ContainerInfo{}, false
+		return ContainerInfo{}, endRecord{}, false
 	}
-	return info, true
+	return info, endRecord{}, true
 }
 
 func (s *Server) handleSandboxItem(w http.ResponseWriter, r *http.Request) {
@@ -342,13 +608,20 @@ func (s *Server) handleSandboxItem(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		info, ok := s.resolveManaged(w, r.Context(), id)
+		info, gone, ok := s.resolveManaged(w, r.Context(), id)
 		if !ok {
+			if gone.reason != "" {
+				writeGone(w, gone)
+			}
 			return
 		}
 		taskID := info.Labels[TaskIDLabel]
 		if !taskIDRegexp.MatchString(taskID) {
 			writeError(w, http.StatusNotFound, "sandbox not found")
+			return
+		}
+		if !sandboxActive(info.State) {
+			writeGone(w, s.recordDead(r.Context(), info))
 			return
 		}
 		workdir, err := sanitizeWorkspaceSubpath(taskID, req.Workdir)
@@ -367,6 +640,20 @@ func (s *Server) handleSandboxItem(w http.ResponseWriter, r *http.Request) {
 		defer cancel()
 		started := time.Now()
 		res, err := s.runtime.Exec(ctx, info.ID, execReq)
+		// A sandbox killed under the command (memory cgroup) ends the exec without a normal exit status: the
+		// stream breaks, or Docker reports exit 128 (its code for an exec that could not run in a container that
+		// died; gVisor's shim: "containerManager.WaitPID failed: EOF"). The exit 137 of a command the timeout
+		// wrapper killed is not that. The daemon records the death a moment after the exec ends, and the probe must
+		// outlive an exec context that expired with the stream.
+		if err != nil || res.ExitCode == 128 || res.ExitCode == 137 {
+			probeCtx, cancelProbe := context.WithTimeout(context.WithoutCancel(r.Context()), endSettle+controlTimeout)
+			record, ended := s.awaitEnd(probeCtx, info, err != nil || res.ExitCode == 128)
+			cancelProbe()
+			if ended {
+				writeGone(w, record)
+				return
+			}
+		}
 		if err != nil {
 			writeError(w, http.StatusBadGateway, err.Error())
 			return
@@ -386,20 +673,27 @@ func (s *Server) handleSandboxItem(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	info, ok := s.resolveManaged(w, r.Context(), rest)
+	info, gone, ok := s.resolveManaged(w, r.Context(), rest)
 	if !ok {
+		if gone.reason != "" {
+			// Already gone: the caller only needs it gone.
+			writeJSON(w, http.StatusOK, map[string]any{"removed": true, "id": rest})
+		}
 		return
 	}
 	if err := s.runtime.Remove(r.Context(), info.ID); err != nil {
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
-	if taskID := info.Labels[TaskIDLabel]; taskID != "" {
+	taskID := info.Labels[TaskIDLabel]
+	if taskID != "" {
 		_ = s.policy.removeReadOnlyCache(taskID)
 	}
 	s.mu.Lock()
+	entry := s.deadlines[info.ID]
 	delete(s.deadlines, info.ID)
 	s.mu.Unlock()
+	s.recordEnd(info.ID, endRecord{reason: EndRemoved, taskID: taskID, memoryMB: entry.memoryMB, endedAt: time.Now()})
 	writeJSON(w, http.StatusOK, map[string]any{"removed": true, "id": info.ID})
 }
 
