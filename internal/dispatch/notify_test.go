@@ -416,6 +416,25 @@ func TestNotifyStalledRunOncePerRun(t *testing.T) {
 	baselineRepo(f.s, testRepo)
 	runID := "01234567890123456789012345"
 	old := utcNow().Add(-25 * time.Minute)
+	stale := old.Format(time.RFC3339Nano)
+	traceSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/runs/"+runID+"/trace" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"live":true,"available":true,"steps":[{"seq":1,"at":"` + stale + `","kind":"tool","status":"running","title":"Waiting"}]}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	t.Cleanup(traceSrv.Close)
+	f.s.runner = runner{client: &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			req2 := req.Clone(req.Context())
+			req2.URL.Scheme = "http"
+			req2.URL.Host = strings.TrimPrefix(traceSrv.URL, "http://")
+			return http.DefaultTransport.RoundTrip(req2)
+		}),
+	}}
+
 	f.s.mu.Lock()
 	r := f.s.record(testRepo, 12)
 	r.Active = &execution{ID: runID, Role: "engineer", Phase: "running"}
@@ -423,12 +442,30 @@ func TestNotifyStalledRunOncePerRun(t *testing.T) {
 	r.Runs = []board.Run{{ID: runID, Role: "engineer", State: "running", StartedAt: old}}
 	f.s.mu.Unlock()
 
-	// Hermes/runner unavailable: still detects stalled run from StartedAt and notifies once.
 	f.s.checkStalledRuns(context.Background())
 	f.s.checkStalledRuns(context.Background())
 	q := drainedQueue(f.s)
 	if len(q) != 1 || q[0].Kind != "problem" || !strings.Contains(q[0].Text, "20 minutos") {
 		t.Fatalf("expected 1 stalled notification, got %+v", q)
+	}
+}
+
+func TestNotifyStalledSkipsWhenRunnerTraceUnavailable(t *testing.T) {
+	f, _, _ := newNotifyFixture(t, nil)
+	baselineRepo(f.s, testRepo)
+	runID := "01234567890123456789012347"
+	old := utcNow().Add(-25 * time.Minute)
+	f.s.mu.Lock()
+	r := f.s.record(testRepo, 12)
+	r.Active = &execution{ID: runID, Role: "engineer", Phase: "running"}
+	r.LastItem = &board.Item{Repo: testRepo, Number: 12, Title: "Slow job", Stage: "in-progress"}
+	r.Runs = []board.Run{{ID: runID, Role: "engineer", State: "running", StartedAt: old}}
+	f.s.mu.Unlock()
+
+	// Runner socket is unavailable (Hermes down/restarting): progress is unknown, do not send stalled.
+	f.s.checkStalledRuns(context.Background())
+	if q := drainedQueue(f.s); len(q) != 0 {
+		t.Fatalf("expected no stalled alert when runner trace is unreadable, got %+v", q)
 	}
 }
 
@@ -562,8 +599,8 @@ func TestNotifyDeliveryErrorsPauseAndRace(t *testing.T) {
 		}
 	})
 
-	t.Run("401 and 400 pause without spinning", func(t *testing.T) {
-		for _, code := range []int{401, 400} {
+	t.Run("401 and 403 pause without spinning", func(t *testing.T) {
+		for _, code := range []int{401, 403} {
 			f, notes, mu := newNotifyFixture(t, func(sentNote) (int, string) {
 				return code, `{"ok":false,"error":"refused"}`
 			})
@@ -582,6 +619,54 @@ func TestNotifyDeliveryErrorsPauseAndRace(t *testing.T) {
 			if hits != 1 {
 				t.Fatalf("status %d spun with %d attempts", code, hits)
 			}
+		}
+	})
+
+	t.Run("400 drops offending message after 3 refusals and continues", func(t *testing.T) {
+		origDelay := notifyBadRequestDelay
+		notifyBadRequestDelay = 5 * time.Millisecond
+		t.Cleanup(func() { notifyBadRequestDelay = origDelay })
+
+		f, notes, mu := newNotifyFixture(t, func(n sentNote) (int, string) {
+			if n.Text == "bad-message" {
+				return 400, `{"ok":false,"error":"bad_request"}`
+			}
+			return 200, `{"ok":true}`
+		})
+		f.s.mu.Lock()
+		f.s.enqueueNotificationLocked("problem", "bad-message", false, utcNow())
+		f.s.enqueueNotificationLocked("done", "good-message", false, utcNow())
+		f.s.mu.Unlock()
+
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() { defer close(done); f.s.runNotifier(ctx) }()
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			if len(drainedQueue(f.s)) == 0 {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		cancel()
+		<-done
+
+		if q := drainedQueue(f.s); len(q) != 0 {
+			t.Fatalf("expected queue drained after dropping bad message, got %+v", q)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		badHits, goodHits := 0, 0
+		for _, n := range *notes {
+			if n.Text == "bad-message" {
+				badHits++
+			}
+			if n.Text == "good-message" {
+				goodHits++
+			}
+		}
+		if badHits != 3 || goodHits != 1 {
+			t.Fatalf("badHits=%d goodHits=%d, want 3 and 1", badHits, goodHits)
 		}
 	})
 

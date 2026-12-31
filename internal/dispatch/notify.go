@@ -22,16 +22,19 @@ import (
 )
 
 const (
-	notifyMaxQueue       = 100
-	notifyMaxAttempts    = 8
-	notifyMaxAge         = 24 * time.Hour
-	notifyStallThreshold = 20 * time.Minute
-	notifyPauseInterval  = 30 * time.Minute
-	notifyTitleMaxRunes  = 80
-	notifyTextMaxRunes   = 4096
-	notifyRequestTimeout = 15 * time.Second
-	notifyMaxRespBytes   = 16 << 10
+	notifyMaxQueue              = 100
+	notifyMaxAttempts           = 8
+	notifyMaxBadRequestAttempts = 3
+	notifyMaxAge                = 24 * time.Hour
+	notifyStallThreshold        = 20 * time.Minute
+	notifyPauseInterval         = 30 * time.Minute
+	notifyTitleMaxRunes         = 80
+	notifyTextMaxRunes          = 4096
+	notifyRequestTimeout        = 15 * time.Second
+	notifyMaxRespBytes          = 16 << 10
 )
+
+var notifyBadRequestDelay = 5 * time.Second
 
 var notifyBackoffs = []time.Duration{
 	5 * time.Second,
@@ -72,13 +75,14 @@ type notifiedItem struct {
 }
 
 type queuedMessage struct {
-	ID        string    `json:"id"`
-	Kind      string    `json:"kind"` // needs_owner | problem | done | moved
-	Text      string    `json:"text"`
-	Silent    bool      `json:"silent"`
-	CreatedAt time.Time `json:"created_at"`
-	Attempts  int       `json:"attempts,omitempty"`
-	NextTryAt time.Time `json:"next_try_at,omitempty"`
+	ID          string    `json:"id"`
+	Kind        string    `json:"kind"` // needs_owner | problem | done | moved
+	Text        string    `json:"text"`
+	Silent      bool      `json:"silent"`
+	CreatedAt   time.Time `json:"created_at"`
+	Attempts    int       `json:"attempts,omitempty"`
+	BadRequests int       `json:"bad_requests,omitempty"`
+	NextTryAt   time.Time `json:"next_try_at,omitempty"`
 }
 
 type notifyDeliveryResult struct {
@@ -838,10 +842,13 @@ func (s *Service) checkStalledRuns(ctx context.Context) {
 		if now.Sub(latest) < notifyStallThreshold {
 			continue
 		}
-		if payload, err := s.runner.trace(ctx, cand.runID); err == nil {
-			if rt := latestStepTime(payload.Steps); rt.After(latest) {
-				latest = rt
-			}
+		payload, err := s.runner.trace(ctx, cand.runID)
+		if err != nil {
+			// Runner trace is unreadable (e.g. Hermes restarting or down): progress is unknown, retry next tick.
+			continue
+		}
+		if rt := latestStepTime(payload.Steps); rt.After(latest) {
+			latest = rt
 		}
 		if now.Sub(latest) < notifyStallThreshold {
 			continue
@@ -867,7 +874,7 @@ func (s *Service) checkStalledRuns(ctx context.Context) {
 		detail := fmt.Sprintf("A execução do %s não registra progresso há mais de 20 minutos. Etapa atual: %s.", notifyRoleLabel(cand.role), notifyStageLabel(stage))
 		action := `Abra "Ver detalhes técnicos" no painel ou pare a execução se ela estiver travada.`
 		queued := s.enqueueNotificationLocked("problem", formatNotifyMessage("problem", cand.repo, cand.number, title, detail, action, s.dashboardItemURL(cand.repo, cand.number), "Abrir no painel"), false, now)
-		err := s.save()
+		err = s.save()
 		s.mu.Unlock()
 		if err == nil && queued {
 			s.signalNotify()
@@ -937,7 +944,7 @@ func (s *Service) sendNotificationHTTP(ctx context.Context, msg queuedMessage) n
 	case http.StatusForbidden:
 		return notifyDeliveryResult{permanent: true, errClass: "forbidden"}
 	case http.StatusBadRequest:
-		return notifyDeliveryResult{permanent: true, errClass: "bad_request"}
+		return notifyDeliveryResult{errClass: "bad_request"}
 	default:
 		return notifyDeliveryResult{errClass: "unavailable"}
 	}
@@ -1060,6 +1067,21 @@ func (s *Service) runNotifier(ctx context.Context) {
 			if idx >= 0 {
 				ns.Queue[idx].Attempts++
 				ns.Queue[idx].NextTryAt = pauseUntil
+				_ = s.save()
+			}
+			s.setNotifyStatusLocked("failing", res.errClass)
+		case res.errClass == "bad_request":
+			if idx >= 0 {
+				ns.Queue[idx].Attempts++
+				ns.Queue[idx].BadRequests++
+				if ns.Queue[idx].BadRequests >= notifyMaxBadRequestAttempts {
+					dropped := ns.Queue[idx]
+					ns.Queue = append(ns.Queue[:idx], ns.Queue[idx+1:]...)
+					slog.Warn("notification dropped", "reason", "bad_request_limit", "id", dropped.ID, "kind", dropped.Kind, "attempts", dropped.Attempts, "error_class", res.errClass)
+				} else {
+					ns.Queue[idx].NextTryAt = now.Add(notifyBadRequestDelay)
+					slog.Warn("notification retry scheduled", "id", msg.ID, "kind", msg.Kind, "attempts", ns.Queue[idx].Attempts, "error_class", res.errClass, "retry_in", notifyBadRequestDelay.String())
+				}
 				_ = s.save()
 			}
 			s.setNotifyStatusLocked("failing", res.errClass)
