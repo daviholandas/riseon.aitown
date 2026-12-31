@@ -535,6 +535,9 @@ func (s *Service) advance(ctx context.Context, c *card) error {
 				return err
 			}
 		}
+		if s.isProjectPausedLocked(c.repo) {
+			return nil
+		}
 		if fc := r.FormatCorrection; fc != nil {
 			if fc.Role != "lead" || fc.Digest != digest {
 				s.discardCorrection(*c, r)
@@ -571,9 +574,13 @@ func (s *Service) advance(ctx context.Context, c *card) error {
 			}
 		}
 		if c.item.Stage == "ready" {
+			// A paused project stays in Pronto with no label change or wait event.
+			if s.isProjectPausedLocked(c.repo) {
+				return nil
+			}
 			// Without a slot or quota the item stays in Pronto; moving it first
 			// would strand it in Em desenvolvimento with nothing running.
-			if !s.canStart() {
+			if !s.canStartFor(c.repo) {
 				return s.wait(r)
 			}
 			if err = s.save(); err != nil {
@@ -582,6 +589,9 @@ func (s *Service) advance(ctx context.Context, c *card) error {
 			if err = s.labels(ctx, *c, "in-progress", nil, nil); err != nil {
 				return err
 			}
+		}
+		if s.isProjectPausedLocked(c.repo) {
+			return nil
 		}
 		if fc := r.FormatCorrection; fc != nil {
 			if fc.Role != "engineer" || c.item.Stage != "in-progress" || fc.Digest != digest {
@@ -660,6 +670,9 @@ func (s *Service) advance(ctx context.Context, c *card) error {
 			return err
 		}
 		suffix := "\n\nExact head: " + p.Head.SHA + "\nInitial base: " + r.InitialBase + formatCheckConclusions(checkResults)
+		if s.isProjectPausedLocked(c.repo) {
+			return nil
+		}
 		if fc := r.FormatCorrection; fc != nil {
 			if fc.Role != "reviewer" || fc.Digest != digest || fc.Parent != p.Head.SHA {
 				s.discardCorrection(*c, r)

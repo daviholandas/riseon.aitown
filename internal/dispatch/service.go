@@ -60,6 +60,7 @@ type Service struct {
 	g               *GitHub
 	runner          runner
 	state           *stateFile
+	projectStore    *projectStore
 	models          *modelStore
 	projects        map[string]Project
 	authors         map[string]bool
@@ -97,8 +98,8 @@ const specMarker = "\n\n<!-- aitown:lead-spec -->\n"
 // the paths, the state directory), so `dispatcher check-config` can refuse a configuration before a node is
 // touched. New runs it first: there is one rule set.
 func ValidateConfig(cfg *Config) error {
-	if !loginPattern.MatchString(cfg.Owner) || !botPattern.MatchString(cfg.AppBot) || len(cfg.Projects) == 0 {
-		return errors.New("dispatcher requires owner, GitHub App bot, and allowed repositories")
+	if !loginPattern.MatchString(cfg.Owner) || !botPattern.MatchString(cfg.AppBot) {
+		return errors.New("dispatcher requires owner and GitHub App bot")
 	}
 	if cfg.Concurrent == 0 {
 		cfg.Concurrent = 1
@@ -206,6 +207,12 @@ func New(cfg Config, g *GitHub) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
+	s.projectStore, err = openProjectStore(cfg.StateDir, cfg.Projects)
+	if err != nil {
+		_ = s.state.lock.Close()
+		return nil, err
+	}
+	s.syncProjectsFromStoreLocked()
 	s.cleanOrphanCheckouts()
 	s.models = openModelStore(cfg.StateDir)
 	return s, nil
@@ -884,6 +891,7 @@ func (s *Service) Tick(ctx context.Context) {
 		return
 	}
 	tickStart := s.epoch
+	projects := slices.Clone(s.cfg.Projects)
 	s.mu.Unlock()
 
 	// Phase 1: read GitHub listings and timelines without holding s.mu so
@@ -891,7 +899,7 @@ func (s *Service) Tick(ctx context.Context) {
 	var cards []card
 	seen := map[string]bool{}
 	unreadable := map[string]bool{}
-	for _, project := range s.cfg.Projects {
+	for _, project := range projects {
 		issues, err := pagesUpTo[issue](ctx, s.g, project.Repo, "/issues?state=all", 1000)
 		if err != nil {
 			// A listing that failed proves nothing: no issue is treated as gone.
@@ -953,7 +961,9 @@ func (s *Service) Tick(ctx context.Context) {
 
 	tickWake := false
 	for _, m := range missing {
+		s.mu.Lock()
 		vanishNow := s.projects[m.repo].Repo == ""
+		s.mu.Unlock()
 		if !vanishNow {
 			// The issue may have moved between pages during the listing. Confirm
 			// its absence before stopping a run or discarding a kept checkout.
@@ -1040,6 +1050,10 @@ func (s *Service) Tick(ctx context.Context) {
 			s.mu.Unlock()
 			return
 		}
+		if s.projects[c.repo].Repo == "" {
+			s.mu.Unlock()
+			continue
+		}
 		if s.itemEpoch[k] > tickStart {
 			unreadable[k] = true
 			s.mu.Unlock()
@@ -1070,6 +1084,9 @@ func (s *Service) Tick(ctx context.Context) {
 	// next tick reads its updated state from GitHub.
 	finalCards := freshCards[:0]
 	for _, c := range freshCards {
+		if s.projects[c.repo].Repo == "" {
+			continue
+		}
 		k := key(c.repo, c.issue.Number)
 		if s.itemEpoch[k] > tickStart {
 			unreadable[k] = true
@@ -1282,6 +1299,14 @@ func (s *Service) canStart() bool {
 	return active < s.cfg.Concurrent && b.Runs < s.cfg.DailyRuns && b.Tokens+carry <= s.cfg.DailyTokens-s.cfg.RunTokenReserve
 }
 
+// canStartFor checks project pause before slot and daily budget limits.
+func (s *Service) canStartFor(repo string) bool {
+	if s.isProjectPausedLocked(repo) {
+		return false
+	}
+	return s.canStart()
+}
+
 // wait records that the item is not progressing for lack of a slot or quota. The
 // stage does not change; the owner reads the reason as an event on the item.
 func (s *Service) wait(r *record) error {
@@ -1307,6 +1332,9 @@ func (s *Service) begin(ctx context.Context, c card, r *record, role, digest, ba
 }
 
 func (s *Service) beginExecution(ctx context.Context, c card, r *record, role, digest, base, prompt string, fc *formatCorrection) error {
+	if s.projects[c.repo].Repo == "" || s.isProjectPausedLocked(c.repo) {
+		return nil
+	}
 	if len(prompt) > maxPromptBytes {
 		s.discardCorrection(c, r)
 		return s.block(ctx, c, r, reasonPromptSize)

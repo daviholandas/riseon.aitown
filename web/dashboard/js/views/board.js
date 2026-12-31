@@ -6,12 +6,14 @@ import {
   AWAITING_OWNER_MERGE_CHIP,
   NO_DATA,
   PRIORITIES,
+  PROJECT_PAUSED_CHIP,
   RUN_STATE_LABELS,
   STAGES,
   STAGING_UNCONFIGURED_CHIP,
   TYPES,
   formatRelative,
   isAwaitingOwnerMerge,
+  isProjectPaused,
   isStagingUnconfigured,
   roleLabel,
   safeHttpsUrl,
@@ -412,6 +414,14 @@ function renderCard(item, boardEl, state, actions) {
           { class: 'chip' },
           icon('clock', 'icon icon-xs'),
           el('span', { text: STAGING_UNCONFIGURED_CHIP }),
+        )
+      : null,
+    isProjectPaused(item, state.projects?.data?.projects)
+      ? el(
+          'span',
+          { class: 'chip chip-warn' },
+          icon('clock', 'icon icon-xs'),
+          el('span', { text: PROJECT_PAUSED_CHIP }),
         )
       : null,
     hasClaimConflict(item)

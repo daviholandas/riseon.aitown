@@ -409,7 +409,290 @@ export function createMockServer({ scenario = 'default', autoAuth = false } = {}
       }
 
       if (req.method === 'GET' && pathname === '/api/v1/projects') {
-        sendJson(res, 200, { projects: db.projects });
+        sendJson(res, 200, {
+          owner: 'octo-org',
+          installation_url: 'https://github.com/organizations/octo-org/settings/installations/4242',
+          projects: db.projects.map((p) => ({
+            active_runs: p.active_runs ?? 0,
+            paused: Boolean(p.paused),
+            paused_at: p.paused_at || null,
+            checks: p.checks || ['verify / verify', 'security / security'],
+            check_app: p.check_app || 'github-actions',
+            default_branch: p.default_branch || 'main',
+            source: p.source || 'yaml',
+            ...p,
+          })),
+        });
+        return;
+      }
+
+      const ensureAvailableReposState = () => {
+        if (!db.availableRepos) {
+          db.availableRepos = [
+            {
+              id: 101,
+              repo: 'octo-org/example',
+              owner: 'octo-org',
+              name: 'example',
+              private: true,
+              archived: false,
+              disabled: false,
+              default_branch: 'main',
+              description: 'Aplicação principal de exemplo.',
+              installation_id: '4242',
+            },
+            {
+              id: 102,
+              repo: 'octo-org/billing-api',
+              owner: 'octo-org',
+              name: 'billing-api',
+              private: true,
+              archived: false,
+              disabled: false,
+              default_branch: 'main',
+              description: 'API de cobrança.',
+              installation_id: '4242',
+            },
+            {
+              id: 103,
+              repo: 'octo-org/new-service',
+              owner: 'octo-org',
+              name: 'new-service',
+              private: true,
+              archived: false,
+              disabled: false,
+              default_branch: 'main',
+              description: 'Serviço Go pronto após criar labels.',
+              installation_id: '4242',
+            },
+            {
+              id: 104,
+              repo: 'octo-org/unverified-rules',
+              owner: 'octo-org',
+              name: 'unverified-rules',
+              private: true,
+              archived: false,
+              disabled: false,
+              default_branch: 'main',
+              description: 'Repositório sem permissão de rulesets.',
+              installation_id: '4242',
+            },
+            {
+              id: 105,
+              repo: 'octo-org/legacy-archived',
+              owner: 'octo-org',
+              name: 'legacy-archived',
+              private: true,
+              archived: true,
+              disabled: false,
+              default_branch: 'main',
+              description: 'Projeto arquivado.',
+              installation_id: '4242',
+            },
+          ];
+        }
+        if (!db.repoLabelsCreated) db.repoLabelsCreated = {};
+      };
+
+      const buildReadiness = (repo) => {
+        ensureAvailableReposState();
+        const found = db.availableRepos.find((r) => r.repo === repo);
+        if (!found) {
+          return {
+            repo,
+            ready: false,
+            checked_at: new Date().toISOString(),
+            checks: [
+              { id: 'repository', label: 'Repositório', status: 'missing', blocking: true, detail: 'Repositório não encontrado.', action: 'Conceda acesso nas configurações do GitHub App.' },
+            ],
+          };
+        }
+        const labelsOk = repo !== 'octo-org/new-service' || Boolean(db.repoLabelsCreated[repo]);
+        const rulesUnverified = repo === 'octo-org/unverified-rules';
+        const checks = [
+          { id: 'repository', label: 'Repositório', status: found.archived ? 'missing' : 'ok', blocking: true, detail: found.archived ? 'O repositório está arquivado.' : `Acessível na branch padrão ${found.default_branch}.` },
+          { id: 'factory_yaml', label: 'factory.yaml', status: 'ok', blocking: true, detail: 'Válido (service · delivery: compose).' },
+          { id: 'agents_md', label: 'AGENTS.md', status: 'ok', blocking: true, detail: 'Encontrado na raiz do repositório.' },
+          { id: 'mise_toml', label: 'mise.toml', status: 'ok', blocking: true, detail: 'tasks.verify definida.' },
+          { id: 'workflow_project_yml', label: 'Workflow project.yml', status: 'ok', blocking: true, detail: 'Caller configurado com SHA fixo para verify e security.' },
+          { id: 'codeowners', label: 'CODEOWNERS', status: 'ok', blocking: true, detail: 'Cobre os caminhos protegidos e sensíveis.' },
+          labelsOk
+            ? { id: 'labels', label: 'Labels do quadro', status: 'ok', blocking: true, detail: 'Todas as 18 labels estão criadas.' }
+            : { id: 'labels', label: 'Labels do quadro', status: 'missing', blocking: true, detail: 'Faltam 2 labels obrigatórias.', action: 'Use o botão Criar labels faltantes.', items: ['stage:pull-request', 'sensitive'] },
+          rulesUnverified
+            ? { id: 'branch_rules', label: 'Regras da branch padrão', status: 'unverified', blocking: true, detail: 'Sem permissão (ou plano sem rulesets) para ler as regras da branch padrão.', action: 'Confirme as regras ou ajuste o plano do GitHub.' }
+            : { id: 'branch_rules', label: 'Regras da branch padrão', status: 'ok', blocking: true, detail: 'Ruleset ativo exige pull request e checks (verify / verify, security / security).' },
+          { id: 'specs_dir', label: 'Pasta specs/', status: 'missing', blocking: false, detail: 'Pasta specs/ não encontrada (recomendada pelo contrato).', action: 'Crie specs/ com um índice inicial.' },
+        ];
+        return {
+          repo,
+          repo_id: found.id,
+          default_branch: found.default_branch,
+          kind: 'service',
+          delivery: 'compose',
+          ready: checks.every((c) => !c.blocking || c.status === 'ok'),
+          checked_at: new Date().toISOString(),
+          checks,
+        };
+      };
+
+      if (req.method === 'GET' && pathname === '/api/v1/projects/available') {
+        if (db.forceEndpointError) {
+          sendJson(res, 502, { error: 'Não foi possível consultar o GitHub App.' });
+          return;
+        }
+        ensureAvailableReposState();
+        const connected = new Map(db.projects.map((p) => [p.repo, p]));
+        sendJson(res, 200, {
+          owner: 'octo-org',
+          fetched_at: new Date().toISOString(),
+          cached: false,
+          installation_url: 'https://github.com/organizations/octo-org/settings/installations/4242',
+          installations: [{ id: 4242, account: 'octo-org', account_type: 'Organization', html_url: 'https://github.com/organizations/octo-org/settings/installations/4242', repository_selection: 'selected' }],
+          repositories: db.availableRepos.map((r) => ({
+            ...r,
+            connected: connected.has(r.repo),
+            paused: Boolean(connected.get(r.repo)?.paused),
+          })),
+        });
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/v1/projects/available/refresh') {
+        if (!checkWriteHeaders(req)) {
+          sendJson(res, 403, { error: 'Cabeçalhos inválidos.' });
+          return;
+        }
+        ensureAvailableReposState();
+        const connected = new Map(db.projects.map((p) => [p.repo, p]));
+        sendJson(res, 200, {
+          owner: 'octo-org',
+          fetched_at: new Date().toISOString(),
+          cached: false,
+          installation_url: 'https://github.com/organizations/octo-org/settings/installations/4242',
+          installations: [{ id: 4242, account: 'octo-org', account_type: 'Organization', html_url: 'https://github.com/organizations/octo-org/settings/installations/4242', repository_selection: 'selected' }],
+          repositories: db.availableRepos.map((r) => ({
+            ...r,
+            connected: connected.has(r.repo),
+            paused: Boolean(connected.get(r.repo)?.paused),
+          })),
+        });
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/v1/projects/check') {
+        if (!checkWriteHeaders(req)) {
+          sendJson(res, 403, { error: 'Cabeçalhos inválidos.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        sendJson(res, 200, buildReadiness(String(body.repo || '').toLowerCase()));
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/v1/projects') {
+        if (!checkWriteHeaders(req)) {
+          sendJson(res, 403, { error: 'Cabeçalhos inválidos.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const repo = String(body.repo || '').toLowerCase();
+        if (db.projects.some((p) => p.repo === repo)) {
+          sendJson(res, 409, { error: 'Este repositório já está conectado.' });
+          return;
+        }
+        const readiness = buildReadiness(repo);
+        if (!readiness.ready) {
+          sendJson(res, 422, { error: 'O repositório ainda tem pendências obrigatórias.', readiness });
+          return;
+        }
+        const created = {
+          repo,
+          open: 0,
+          in_progress: 0,
+          active_runs: 0,
+          production_url: body.production_url || null,
+          deploy_configured: Boolean(body.deploy_actor),
+          deploy_repo: body.deploy_repo || '',
+          deploy_actor: body.deploy_actor || '',
+          checks: body.checks || ['verify / verify', 'security / security'],
+          check_app: body.check_app || 'github-actions',
+          paused: false,
+          paused_at: null,
+          connected_at: new Date().toISOString(),
+          default_branch: readiness.default_branch,
+          source: 'dashboard',
+        };
+        db.projects.push(created);
+        broadcastBoard();
+        sendJson(res, 201, created);
+        return;
+      }
+
+      const projLabelsMatch = pathname.match(/^\/api\/v1\/projects\/([^/]+)\/([^/]+)\/labels$/);
+      if (req.method === 'POST' && projLabelsMatch) {
+        if (!checkWriteHeaders(req)) {
+          sendJson(res, 403, { error: 'Cabeçalhos inválidos.' });
+          return;
+        }
+        const repo = `${decodeURIComponent(projLabelsMatch[1])}/${decodeURIComponent(projLabelsMatch[2])}`.toLowerCase();
+        const body = await readJsonBody(req);
+        if (!body.confirm) {
+          sendJson(res, 400, { error: 'Confirme a lista de labels antes de criá-las.' });
+          return;
+        }
+        ensureAvailableReposState();
+        db.repoLabelsCreated[repo] = true;
+        sendJson(res, 200, {
+          repo,
+          created: Array.isArray(body.labels) ? body.labels : [],
+          already_existed: [],
+          failed: [],
+          readiness: buildReadiness(repo),
+        });
+        return;
+      }
+
+      const projActionMatch = pathname.match(/^\/api\/v1\/projects\/([^/]+)\/([^/]+)\/(pause|resume|disconnect)$/);
+      if (req.method === 'POST' && projActionMatch) {
+        if (!checkWriteHeaders(req)) {
+          sendJson(res, 403, { error: 'Cabeçalhos inválidos.' });
+          return;
+        }
+        const repo = `${decodeURIComponent(projActionMatch[1])}/${decodeURIComponent(projActionMatch[2])}`.toLowerCase();
+        const action = projActionMatch[3];
+        const body = await readJsonBody(req);
+        const idx = db.projects.findIndex((p) => p.repo === repo);
+        if (idx < 0) {
+          sendJson(res, 404, { error: 'Projeto não encontrado.' });
+          return;
+        }
+        if (action === 'pause') {
+          db.projects[idx].paused = true;
+          db.projects[idx].paused_at = new Date().toISOString();
+          if (body.active_run_action === 'stop') db.projects[idx].active_runs = 0;
+          broadcastBoard();
+          sendJson(res, 200, db.projects[idx]);
+          return;
+        }
+        if (action === 'resume') {
+          db.projects[idx].paused = false;
+          db.projects[idx].paused_at = null;
+          broadcastBoard();
+          sendJson(res, 200, db.projects[idx]);
+          return;
+        }
+        if (!body.confirm) {
+          sendJson(res, 400, { error: 'Confirme a desconexão do projeto.' });
+          return;
+        }
+        if ((db.projects[idx].active_runs || 0) > 0) {
+          sendJson(res, 409, { error: 'Há uma execução em andamento neste projeto.' });
+          return;
+        }
+        db.projects.splice(idx, 1);
+        broadcastBoard();
+        sendJson(res, 200, { disconnected: true, repo });
         return;
       }
 
