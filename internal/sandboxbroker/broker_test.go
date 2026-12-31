@@ -196,19 +196,102 @@ func TestReviewerWorkspaceHasNoWritableVolumeAlias(t *testing.T) {
 	}
 	spec := rt.created[0]
 	mounts := dockerMounts(spec.Mounts)
-	if len(mounts) != 2 || mounts[0]["Target"] != "/workspaces/review" {
-		t.Fatalf("expected workspace and toolchains only, got %v", mounts)
+	if len(mounts) != 3 || mounts[0]["Target"] != "/workspaces/review" {
+		t.Fatalf("expected workspace, toolchains and disk cache, got %v", mounts)
 	}
-	for _, mount := range mounts {
-		if mount["ReadOnly"] != true {
-			t.Fatalf("reviewer has a writable volume: %v", mount)
-		}
+	if mounts[0]["ReadOnly"] != true || mounts[1]["ReadOnly"] != true {
+		t.Fatalf("workspace and toolchains must stay read-only: %v", mounts)
 	}
-	if !strings.HasPrefix(spec.Tmpfs[CacheDir], "rw,") {
-		t.Fatalf("expected a scratch cache, got %v", spec.Tmpfs)
+	cacheMount := mounts[2]
+	cacheVO := cacheMount["VolumeOptions"].(map[string]any)
+	if cacheMount["Target"] != CacheDir || cacheMount["ReadOnly"] != false || cacheVO["Subpath"] != ReadOnlyCacheRoot+"/review" {
+		t.Fatalf("expected per-run disk cache outside read-only workspace, got %v", cacheMount)
+	}
+	if _, hasTmpfs := spec.Tmpfs[CacheDir]; hasTmpfs {
+		t.Fatalf("read-only cache must use disk, not tmpfs: %v", spec.Tmpfs)
 	}
 	if _, err := os.Lstat(filepath.Join(p.WorkspacesRoot, "review", ".aitown-cache")); !os.IsNotExist(err) {
-		t.Fatalf("reviewer must not create a persistent cache directory, got %v", err)
+		t.Fatalf("reviewer must not create a cache inside the workspace, got %v", err)
+	}
+	roCache := filepath.Join(p.WorkspacesRoot, ReadOnlyCacheRoot, "review")
+	if fi, err := os.Stat(roCache); err != nil || !fi.IsDir() || fi.Mode().Perm() != 0o700 {
+		t.Fatalf("expected private per-run read-only disk cache dir (0700), got %v %v", fi, err)
+	}
+	// Separate read-only runs never share a cache subpath.
+	otherSpec, err := p.ValidateAndBuild(CreateRequest{TaskID: "review2", WorkspaceReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if otherSpec.Mounts[2].Subpath == spec.Mounts[2].Subpath {
+		t.Fatal("different read-only runs must never share a cache subpath")
+	}
+	// Write a cache file and verify DELETE removes the per-run cache directory.
+	if err := os.WriteFile(filepath.Join(roCache, "artifact"), []byte("data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	delReq := httptest.NewRequest(http.MethodDelete, "/v1/sandboxes/"+rt.created[0].Name, nil)
+	delResp := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(delResp, delReq)
+	if delResp.Code != http.StatusOK {
+		t.Fatalf("delete read-only sandbox: %d %s", delResp.Code, delResp.Body)
+	}
+	if _, err := os.Lstat(roCache); !os.IsNotExist(err) {
+		t.Fatalf("read-only cache must be removed with the sandbox, got %v", err)
+	}
+}
+
+func TestReadOnlyCacheOrphanCleanupAndSizeLimit(t *testing.T) {
+	rt := newFakeRuntime()
+	p := DefaultPolicy()
+	p.WorkspacesRoot = t.TempDir()
+	p.MaxConcurrent = 2
+	p.MaxReadOnlyCacheBytes = 1024
+	srv := NewServer(p, rt)
+
+	// Create two read-only sandboxes.
+	for _, task := range []string{"ro_keep", "ro_over"} {
+		req := httptest.NewRequest(http.MethodPost, "/v1/sandboxes",
+			strings.NewReader(`{"task_id":"`+task+`","workspace_read_only":true}`))
+		res := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(res, req)
+		if res.Code != http.StatusCreated {
+			t.Fatalf("create %s: %d %s", task, res.Code, res.Body)
+		}
+	}
+
+	// Simulate an orphan cache directory left after a crash.
+	orphan := filepath.Join(p.WorkspacesRoot, ReadOnlyCacheRoot, "ro_orphan")
+	if err := os.MkdirAll(orphan, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if cleaned := srv.CleanOrphanReadOnlyCaches(context.Background()); cleaned != 1 {
+		t.Fatalf("expected 1 orphan cache removed, got %d", cleaned)
+	}
+	if _, err := os.Lstat(orphan); !os.IsNotExist(err) {
+		t.Fatalf("orphan cache should be gone: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(p.WorkspacesRoot, ReadOnlyCacheRoot, "ro_keep")); err != nil {
+		t.Fatalf("live cache was wrongly removed: %v", err)
+	}
+
+	// Exceeding the cache limit stops only the offending sandbox and removes its cache.
+	overFile := filepath.Join(p.WorkspacesRoot, ReadOnlyCacheRoot, "ro_over", "blob")
+	if err := os.WriteFile(overFile, make([]byte, 4096), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if stopped := srv.EnforceCacheLimits(context.Background()); stopped != 1 {
+		t.Fatalf("expected 1 sandbox stopped for cache limit, got %d", stopped)
+	}
+	if _, err := os.Lstat(filepath.Join(p.WorkspacesRoot, ReadOnlyCacheRoot, "ro_over")); !os.IsNotExist(err) {
+		t.Fatalf("over-limit cache should be removed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(p.WorkspacesRoot, ReadOnlyCacheRoot, "ro_keep")); err != nil {
+		t.Fatalf("healthy sibling sandbox cache was affected: %v", err)
+	}
+	// Make sure the healthy sandbox still exists in the runtime.
+	remaining, err := rt.List(context.Background())
+	if err != nil || len(remaining) != 1 || remaining[0].TaskID != "ro_keep" {
+		t.Fatalf("expected only ro_keep remaining, got %+v (err=%v)", remaining, err)
 	}
 }
 
