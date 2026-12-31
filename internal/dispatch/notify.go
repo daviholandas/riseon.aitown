@@ -253,6 +253,41 @@ func sanitizeNotifyTitle(raw string) string {
 	return truncateRunes(s, notifyTitleMaxRunes)
 }
 
+// cleanOwnerText removes terminal controls and secrets before untrusted agent
+// data is persisted or displayed. Schema limits bound the input arrays.
+func cleanOwnerText(raw string, maxBytes int) string {
+	s := sanitizeTraceText(raw, maxBytes)
+	s = notifyANSIOscRE.ReplaceAllString(s, "")
+	s = notifyANSIDcsRE.ReplaceAllString(s, "")
+	s = notifyANSICsiRE.ReplaceAllString(s, "")
+	s = notifyANSIEscRE.ReplaceAllString(s, "")
+	s = notifyBidiRE.ReplaceAllString(s, "")
+	s = notifyCtrlRE.ReplaceAllString(s, " ")
+	return strings.TrimSpace(s)
+}
+
+func notifyBlockedData(run *board.Run) string {
+	if run == nil || run.BlockedReason == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("Motivo: " + run.BlockedReason)
+	for _, risk := range run.Risks {
+		b.WriteString("\nRisco: " + risk)
+	}
+	for _, test := range run.TestsRun {
+		result := "não passou"
+		if test.Passed {
+			result = "passou"
+		}
+		b.WriteString("\nTeste: " + test.Command + " — " + result)
+		if test.Details != "" {
+			b.WriteString(" — " + test.Details)
+		}
+	}
+	return notifyMentionRE.ReplaceAllString(b.String(), "${1}@\u200b${2}")
+}
+
 func truncateRunes(s string, maxRunes int) string {
 	if maxRunes <= 0 || utf8.RuneCountInString(s) <= maxRunes {
 		return s
@@ -680,6 +715,10 @@ func (s *Service) emitItemTransitionLocked(item board.Item, prev notifiedItem, p
 	if cur.Blocked && (!prevExists || !prev.Blocked || (cur.BlockedReason != "" && cur.BlockedReason != prev.BlockedReason)) {
 		what, next := notifyFailureText(item, item.Run)
 		detail := fmt.Sprintf("%s Etapa atual: %s.", what, stageText)
+		if data := notifyBlockedData(item.Run); data != "" {
+			detail += "\n" + data
+			next = "Abra o painel para responder e continuar."
+		}
 		return s.enqueueNotificationLocked("problem", formatNotifyMessage("problem", item.Repo, item.Number, item.Title, detail, next, dashURL, "Abrir no painel"), false, now)
 	}
 	if item.Run != nil && item.Run.State == "failed" && item.Run.ID != prev.LastFailedRunID {

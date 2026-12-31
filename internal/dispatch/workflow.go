@@ -1058,7 +1058,8 @@ func (s *Service) applyResult(ctx context.Context, c card, r *record, ck checkou
 		}
 		return s.finish(ctx, fresh, r, "failed", reason)
 	}
-	run.Summary = &output.summary
+	cleanSummary := cleanOwnerText(output.summary, 6000)
+	run.Summary = &cleanSummary
 	switch x.Role {
 	case "lead":
 		if fresh.item.Stage != "refining" {
@@ -1105,6 +1106,13 @@ func (s *Service) applyResult(ctx context.Context, c card, r *record, ck checkou
 			return s.finish(ctx, fresh, r, "failed", reasonApproval)
 		}
 		if output.blocked {
+			run.BlockedReason = cleanOwnerText(output.blockedReason, 2000)
+			for _, risk := range output.risks {
+				run.Risks = append(run.Risks, cleanOwnerText(risk, 2000))
+			}
+			for _, test := range output.testsRun {
+				run.TestsRun = append(run.TestsRun, board.RunTest{Command: cleanOwnerText(test.Command, 1200), Passed: test.Passed, Details: cleanOwnerText(test.Details, 2000)})
+			}
 			return s.finish(ctx, fresh, r, "failed", "O Engineer relatou um impedimento.")
 		}
 		return s.deliver(ctx, fresh, r, ck)

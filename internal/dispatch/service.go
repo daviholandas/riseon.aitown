@@ -1628,6 +1628,9 @@ func (s *Service) entry(c card) (board.Item, board.Detail) {
 		}
 		if i.Blocked && r.BlockedReason != "" {
 			i.BlockedReason = ptr(r.BlockedReason)
+			if r.BlockedReason == "O Engineer relatou um impedimento." && len(runs) > 0 && runs[len(runs)-1].BlockedReason != "" {
+				i.BlockedReason = ptr(runs[len(runs)-1].BlockedReason)
+			}
 		}
 		if !r.Waiting.IsZero() {
 			events = append(events, board.Event{At: r.Waiting, Kind: "comment", Text: waitingText})

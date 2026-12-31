@@ -258,6 +258,13 @@ function renderProblemPanel({ item, latestRun, trace, removed, needsHistory, can
         el('p', { class: 'problem-guidance', text: failure.next }),
       ),
     ),
+    latestRun && latestRun.blocked_reason
+      ? el('div', { class: 'problem-block' },
+          el('div', { class: 'problem-label', text: 'O que falta de você' }),
+          el('p', { text: sanitizeText(latestRun.blocked_reason) }),
+          ...(Array.isArray(latestRun.risks) ? latestRun.risks.map((risk) => el('p', { text: `Risco: ${sanitizeText(risk)}` })) : []),
+          ...(Array.isArray(latestRun.tests_run) ? latestRun.tests_run.map((test) => el('p', { text: `Teste: ${sanitizeText(test.command)} — ${test.passed ? 'passou' : 'não passou'}${test.details ? ` — ${sanitizeText(test.details)}` : ''}` })) : []))
+      : null,
     problems.length > 0
       ? el(
           'div',
