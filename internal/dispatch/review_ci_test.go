@@ -32,7 +32,7 @@ func TestFailedCheckReturnsSanitizedJobLogToEngineer(t *testing.T) {
 	intercept(f, func(req *http.Request) *http.Response {
 		switch req.URL.Path {
 		case "/repos/" + testRepo + "/actions/runs/12345/jobs":
-			return testResponse(200, map[string]any{"jobs": []any{map[string]any{"id": 77, "check_run_url": f.g.base + "/repos/" + testRepo + "/check-runs/100"}}}, "")
+			return testResponse(200, map[string]any{"jobs": []any{map[string]any{"id": 77, "check_run_url": f.g.base + "/repos/" + strings.ToUpper(testRepo) + "/check-runs/100"}}}, "")
 		case "/repos/" + testRepo + "/actions/jobs/77/logs":
 			if req.Header.Get("Authorization") == "" {
 				t.Error("job API needs scoped token")

@@ -49,7 +49,7 @@ func (s *Service) actionsLog(ctx context.Context, repo string, c check) (string,
 	var jobID int64
 	for _, job := range out.Jobs {
 		checkURL, err := url.Parse(job.CheckRunURL)
-		if err != nil || checkURL.Scheme != api.Scheme || !strings.EqualFold(checkURL.Host, api.Host) || checkURL.User != nil || checkURL.RawQuery != "" || checkURL.Fragment != "" || checkURL.Path != "/repos/"+repo+"/check-runs/"+strconv.FormatInt(c.ID, 10) || job.ID <= 0 {
+		if err != nil || checkURL.Scheme != api.Scheme || !strings.EqualFold(checkURL.Host, api.Host) || checkURL.User != nil || checkURL.RawQuery != "" || checkURL.Fragment != "" || !strings.EqualFold(checkURL.Path, "/repos/"+repo+"/check-runs/"+strconv.FormatInt(c.ID, 10)) || job.ID <= 0 {
 			continue
 		}
 		if jobID != 0 {
