@@ -381,7 +381,9 @@ func javaToolOptions(proxyURL, noProxy string) string {
 	return strings.Join(options, " ")
 }
 
-// cacheEnv redirects every writable build cache to the per-task disk cache at CacheDir.
+// cacheEnv redirects every writable build cache to the per-task disk cache at CacheDir and sets
+// official opt-out switches for telemetry, update checks and online revocation that cannot succeed
+// inside the closed sandbox network.
 // /toolchains (mise installs, shims, rustup) is read-only inside sandboxes.
 func cacheEnv() []string {
 	return []string{
@@ -393,13 +395,26 @@ func cacheEnv() []string {
 		"CARGO_HOME=" + CacheDir + "/cargo",
 		"NUGET_PACKAGES=" + CacheDir + "/nuget",
 		"NUGET_HTTP_CACHE_PATH=" + CacheDir + "/nuget-http",
+		// NuGet checks signing-certificate revocation against the local CRL cache only; signature verification and checksums stay on.
+		"NUGET_CERT_REVOCATION_MODE=offline",
 		"DOTNET_CLI_HOME=" + CacheDir + "/dotnet-home",
+		// .NET SDK/CLI telemetry opt-out (Microsoft Learn: dotnet-environment-variables).
+		"DOTNET_CLI_TELEMETRY_OPTOUT=1",
+		// Disable background downloads of optional .NET workload advertising manifests.
 		"DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE=true",
 		"GRADLE_USER_HOME=" + CacheDir + "/gradle",
 		"UV_CACHE_DIR=" + CacheDir + "/uv",
+		// Disable periodic pip version checks against PyPI (pip docs: --disable-pip-version-check).
+		"PIP_DISABLE_PIP_VERSION_CHECK=1",
 		"PNPM_STORE_DIR=" + CacheDir + "/pnpm",
 		"NPM_CONFIG_CACHE=" + CacheDir + "/npm",
+		// Stop npm and pnpm CLI update-notifier registry checks (docs.npmjs.com, pnpm.io).
+		"NPM_CONFIG_UPDATE_NOTIFIER=false",
+		// Suppress funding message noise after npm install; NPM_CONFIG_AUDIT is left unset so `npm audit` stays active.
+		"NPM_CONFIG_FUND=false",
 		"BUN_INSTALL_CACHE_DIR=" + CacheDir + "/bun",
+		// Disable Bun crash-report auto-uploads and telemetry (bun.com docs).
+		"DO_NOT_TRACK=1",
 	}
 }
 

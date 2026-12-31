@@ -40,6 +40,26 @@ func TestSandboxEnvironmentCarriesJVMProxyAndDiskCache(t *testing.T) {
 	if got := env["HTTP_PROXY"]; got != p.EgressProxyURL {
 		t.Errorf("HTTP_PROXY = %q, want %q", got, p.EgressProxyURL)
 	}
+	wantQuiet := map[string]string{
+		"NUGET_CERT_REVOCATION_MODE":                "offline",
+		"DOTNET_CLI_TELEMETRY_OPTOUT":               "1",
+		"DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE": "true",
+		"PIP_DISABLE_PIP_VERSION_CHECK":             "1",
+		"NPM_CONFIG_UPDATE_NOTIFIER":                "false",
+		"NPM_CONFIG_FUND":                           "false",
+		"DO_NOT_TRACK":                              "1",
+	}
+	for k, want := range wantQuiet {
+		if got := env[k]; got != want {
+			t.Errorf("%s = %q, want %q", k, got, want)
+		}
+	}
+	// Security checks must remain enabled: never disable npm audit or relax NuGet signature validation.
+	for _, forbidden := range []string{"NPM_CONFIG_AUDIT", "npm_config_audit", "NUGET_SIGNATURE_VALIDATION_MODE"} {
+		if v, ok := env[forbidden]; ok {
+			t.Errorf("sandbox env must not set %s (got %q)", forbidden, v)
+		}
+	}
 }
 
 func TestSandboxEnvironmentWithoutProxyHasNoProxyProperties(t *testing.T) {
