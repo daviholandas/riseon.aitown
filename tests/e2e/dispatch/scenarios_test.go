@@ -714,6 +714,7 @@ func TestDispatchFlow(t *testing.T) {
 		})
 		head := branchHead(t, "factory/"+strconv.Itoa(n))
 		gh.setCheck(head, "build", "github-actions", "completed", "success")
+		checkReview(t, n, bugTitle)
 		if err := gh.merge(prNumber(item), head); err != nil {
 			t.Fatal(err)
 		}
