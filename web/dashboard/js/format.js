@@ -429,7 +429,7 @@ export const KNOWN_FAILURE_REASONS = [
     id: 'branch_changed',
     test: ({ raw }) => /mudou fora do despachante/i.test(raw),
     next: () =>
-      'Confira a branch e o PR no GitHub para ver o que mudou fora da Factory. Desfaça a alteração externa ou mova o item para Refinamento para recomeçar.',
+      'Confira a branch e o PR no GitHub para ver o que mudou fora da Factory. Desfaça a alteração externa e tente novamente, ou encerre a task.',
   },
   {
     id: 'merged_during_review',
@@ -439,7 +439,7 @@ export const KNOWN_FAILURE_REASONS = [
   {
     id: 'pr_closed',
     test: ({ raw }) => /pr foi fechado sem merge/i.test(raw),
-    next: () => 'Reabra o PR no GitHub ou mova o item para Refinamento para iniciar uma nova implementação.',
+    next: () => 'Reabra o PR no GitHub e tente novamente, ou encerre a task.',
   },
   {
     id: 'unsafe',
@@ -461,7 +461,7 @@ export const KNOWN_FAILURE_REASONS = [
   {
     id: 'spec_size',
     test: ({ raw }) => /especificação excede o limite/i.test(raw),
-    next: () => 'Divida a feature em partes menores ou encurte a issue e mova para Refinamento novamente.',
+    next: () => 'Encurte a issue e tente novamente, ou encerre a task e crie features menores.',
   },
   {
     id: 'invalid_spec',

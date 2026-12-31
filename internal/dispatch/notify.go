@@ -428,13 +428,13 @@ func notifyFailureText(item board.Item, run *board.Run) (what, next string) {
 			"Leia a versão atual da issue e, se estiver correta, mova o item para Pronto."
 	case strings.Contains(lower, "mudou fora do despachante"):
 		return "A branch ou o PR da fábrica mudou fora do despachante.",
-			"Confira a branch e o PR no GitHub para ver o que mudou fora da Factory. Desfaça a alteração externa ou mova o item para Refinamento para recomeçar."
+			"Confira a branch e o PR no GitHub para ver o que mudou fora da Factory. Desfaça a alteração externa e tente novamente, ou encerre a task."
 	case strings.Contains(lower, "pr foi mesclado durante a revisão"):
 		return "O PR foi mesclado durante a revisão.",
 			"O PR já foi mesclado e não há nova revisão a executar. Confira o item em Homologação."
 	case strings.Contains(lower, "pr foi fechado sem merge"):
 		return "O PR foi fechado sem merge.",
-			"Reabra o PR no GitHub ou mova o item para Refinamento para iniciar uma nova implementação."
+			"Reabra o PR no GitHub e tente novamente, ou encerre a task."
 	case strings.Contains(lower, "arquivos protegidos") || strings.Contains(lower, "repositório inseguro"):
 		return "A execução tentou devolver arquivos protegidos ou um repositório inseguro.",
 			`Abra "Ver detalhes técnicos" no painel. Ajuste a tarefa para não alterar arquivos protegidos, links simbólicos ou submódulos e tente novamente.`
@@ -446,7 +446,7 @@ func notifyFailureText(item board.Item, run *board.Run) (what, next string) {
 			"Reduza o texto da issue ou divida a tarefa em issues menores e tente novamente."
 	case strings.Contains(lower, "especificação excede o limite"):
 		return "A especificação excede o limite de tamanho.",
-			"Divida a feature em partes menores ou encurte a issue e mova para Refinamento novamente."
+			"Encurte a issue e tente novamente, ou encerre a task e crie features menores."
 	case strings.Contains(lower, "especificação inválida ou a issue mudou"):
 		return "A especificação retornada é inválida ou a issue mudou.",
 			"Confira se a issue foi editada durante o refinamento. Revise o conteúdo atual e tente novamente."
@@ -845,8 +845,8 @@ func (s *Service) emitCauseGroupSummaryLocked(g causeGroupState, now time.Time) 
 	if extra > 0 {
 		listText += fmt.Sprintf(" e mais %d", extra)
 	}
-	detail := fmt.Sprintf("Tipo: %s · Quem age: %s\nResumo agrupado: %d tarefas pararam pela mesma causa (%s): %s.",
-		typeLabel, actor, len(g.Items), g.CauseKey, listText)
+	detail := fmt.Sprintf("Tipo: %s · Quem age: %s\nResumo: %d tarefas pararam pela mesma causa: %s.",
+		typeLabel, actor, len(g.Items), listText)
 	action := g.OwnerAction
 	if action == "" {
 		action = "Abra o painel para revisar as tarefas afetadas."

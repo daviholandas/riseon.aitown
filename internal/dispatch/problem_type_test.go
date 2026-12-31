@@ -8,6 +8,7 @@ import (
 	"go/token"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -367,7 +368,7 @@ func TestNotificationsGroupSameCauseAndFlushSummaryAcrossRestart(t *testing.T) {
 		t.Fatalf("expected initial alert + summary message, got %d", len(q))
 	}
 	summary := q[1].Text
-	if !strings.Contains(summary, "12 tarefas") || !strings.Contains(summary, "e mais 2") || !strings.Contains(summary, "infra:factory") {
+	if !strings.Contains(summary, "12 tarefas") || !strings.Contains(summary, "e mais 2") || !strings.Contains(summary, "Infraestrutura") || strings.Contains(summary, "infra:") {
 		t.Fatalf("unexpected grouped summary message: %s", summary)
 	}
 
@@ -399,5 +400,19 @@ func TestNotificationsGroupSameCauseAndFlushSummaryAcrossRestart(t *testing.T) {
 
 	if !qp1 || qp2 || !qp3 {
 		t.Fatalf("unexpected provider grouping behavior: qp1=%v qp2=%v qp3=%v", qp1, qp2, qp3)
+	}
+}
+
+// A blocked card can go back to Refinamento only for the reasons that moves
+// accepts: the owner must never be told to use an action that is not there.
+func TestOwnerActionsOfferOnlyAvailableMoves(t *testing.T) {
+	for _, e := range reasonCatalog {
+		if !strings.Contains(e.ownerAction, "Refinamento") {
+			continue
+		}
+		c := card{valid: true, issue: issue{State: "open"}, item: board.Item{Blocked: true, Stage: "in-progress"}}
+		if got := moves(c, &record{BlockedReason: e.exact}); !slices.Contains(got, "refining") {
+			t.Errorf("%s tells the owner to move to Refinamento, but the moves are %v", e.id, got)
+		}
 	}
 }
