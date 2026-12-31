@@ -790,6 +790,29 @@ textarea {
   color: var(--accent);
 }
 
+.run-warning-note {
+  border-color: var(--border-strong);
+  background: var(--surface);
+  color: var(--fg);
+}
+
+.run-warning-note .icon {
+  color: var(--muted);
+}
+
+.awaiting-merge-body {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+}
+
+.chip-accent {
+  border-color: var(--accent-border);
+  background: var(--accent-bg);
+  color: var(--accent);
+}
+
 .clamped-reason {
   min-width: 0;
   overflow-wrap: anywhere;

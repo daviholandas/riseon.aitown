@@ -13,6 +13,7 @@ import {
   STAGING_UNCONFIGURED_MESSAGE,
   STEP_KIND_LABELS,
   STEP_STATUS_LABELS,
+  awaitingOwnerMergeMessage,
   eventText,
   explainFailure,
   findFailingPhaseLabel,
@@ -20,11 +21,13 @@ import {
   formatDateTime,
   formatDurationBetween,
   formatDurationMs,
+  formatInputTokensLine,
   formatInt,
   formatNullable,
   formatReviewFindings,
   formatTimeSec,
   historicalRunNotice,
+  isAwaitingOwnerMerge,
   isHistoricalFailedRun,
   isProblemStep,
   isRemoved,
@@ -323,9 +326,17 @@ function renderRunDetailsMeta(run, summary) {
       { class: 'kv-row' },
       el('span', { text: `Início: ${formatDateTime(run.started_at)}` }),
       el('span', { text: `Fim: ${formatDateTime(run.finished_at)}` }),
-      el('span', { text: `Entrada: ${formatInt(summary.inputTokens)} tokens` }),
+      el('span', { text: formatInputTokensLine(run, summary.inputTokens) }),
       el('span', { text: `Saída: ${formatInt(summary.outputTokens)} tokens` }),
     ),
+    run.warning
+      ? el(
+          'div',
+          { class: 'inline-note run-warning-note', role: 'note' },
+          icon('info', 'icon icon-xs'),
+          el('span', { text: sanitizeText(run.warning) }),
+        )
+      : null,
   );
 }
 
@@ -827,6 +838,8 @@ export function renderDetailView(state, actions) {
   const removed = isRemoved(item);
   const historicalFailure = isHistoricalFailedRun(item, latestRun);
   const historicalNotice = historicalFailure ? historicalRunNotice(item, latestRun) : null;
+  const awaitingMerge = isAwaitingOwnerMerge(item);
+  const awaitingMergeMsg = awaitingMerge ? awaitingOwnerMergeMessage(item) : null;
   const stagingUnconfigured = isStagingUnconfigured(item, state.projects?.data?.projects);
   const showProblemPanel = Boolean(item.blocked || (latestRun && latestRun.state === 'failed' && !historicalFailure));
   const canRetry =
@@ -955,6 +968,23 @@ export function renderDetailView(state, actions) {
       removed ? null : actionBar,
     ),
   );
+
+  // Clear owner merge notice when item is in pull-request, not blocked, and PR is open.
+  if (awaitingMergeMsg) {
+    wrap.appendChild(
+      el(
+        'div',
+        { class: 'inline-note inline-note-info awaiting-merge-note', role: 'status' },
+        icon('pr', 'icon icon-sm'),
+        el(
+          'div',
+          { class: 'awaiting-merge-body' },
+          el('span', { text: awaitingMergeMsg }),
+          externalLink(item.pr.url, `Abrir PR #${item.pr.number} no GitHub`),
+        ),
+      ),
+    );
+  }
 
   // Neutral notice when item is in staging and project has no deployment configured yet.
   if (stagingUnconfigured) {

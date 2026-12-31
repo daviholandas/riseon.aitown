@@ -6,6 +6,7 @@ import {
   findFailingStep,
   formatDurationBetween,
   formatTime,
+  isAwaitingOwnerMerge,
   isRunActive,
   moveConfirmationText,
   needsMoveConfirmation,
@@ -1123,7 +1124,7 @@ function renderHeader() {
 
 function renderNav() {
   const items = state.board.data?.items || [];
-  const ownerCount = items.filter((it) => it.needs_owner).length;
+  const ownerCount = items.filter((it) => it.needs_owner || isAwaitingOwnerMerge(it)).length;
   const activeView = state.route.view === 'detail' ? 'board' : state.route.view;
 
   const tabs = [

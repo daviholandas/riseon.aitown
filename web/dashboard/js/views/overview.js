@@ -3,10 +3,12 @@
 import { icon } from '../icons.js';
 import {
   AGENT_STATE_LABELS,
+  AWAITING_OWNER_MERGE_CHIP,
   NO_DATA,
   OWNER_ACTION_LABELS,
   formatNullable,
   formatRelative,
+  isAwaitingOwnerMerge,
   isRemoved,
   roleLabel,
   safeHttpsUrl,
@@ -42,7 +44,7 @@ export function renderOverviewView(state, actions) {
   }
 
   const items = state.board.data?.items || [];
-  const ownerItems = items.filter((it) => it.needs_owner);
+  const ownerItems = items.filter((it) => it.needs_owner || isAwaitingOwnerMerge(it));
   const activeItems = items.filter((it) => !isRemoved(it) && ['in-progress', 'review', 'pull-request', 'staging'].includes(it.stage));
   const blockedItems = items.filter((it) => it.blocked);
   const conflictItems = items.filter((it) => hasClaimConflict(it));
@@ -281,7 +283,8 @@ export function renderOverviewView(state, actions) {
 function renderOwnerCard(item, state, actions) {
   const pending = state.pendingItems ? state.pendingItems[itemKey(item.repo, item.number)] : null;
   const isBlocked = item.owner_action === 'unblock' || item.blocked;
-  const actionLabel = OWNER_ACTION_LABELS[item.owner_action] || 'Decisão necessária';
+  const awaitingMerge = isAwaitingOwnerMerge(item);
+  const actionLabel = OWNER_ACTION_LABELS[item.owner_action] || (awaitingMerge ? AWAITING_OWNER_MERGE_CHIP : 'Decisão necessária');
   const buttons = el('div', { class: 'owner-card-actions' });
 
   if (item.owner_action === 'approve_production') {
@@ -332,6 +335,23 @@ function renderOwnerCard(item, state, actions) {
         'Aceitar histórico',
       ),
     );
+  } else if (awaitingMerge && !isBlocked) {
+    const safePr = safeHttpsUrl(item.pr.url);
+    if (safePr) {
+      buttons.appendChild(
+        el(
+          'a',
+          {
+            href: safePr,
+            target: '_blank',
+            rel: 'noopener noreferrer',
+            class: 'btn btn-primary btn-sm',
+          },
+          el('span', { text: `Abrir PR #${item.pr.number}` }),
+          icon('external', 'icon icon-xs'),
+        ),
+      );
+    }
   } else if (isBlocked) {
     buttons.appendChild(
       el(

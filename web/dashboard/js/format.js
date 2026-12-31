@@ -161,6 +161,39 @@ export function runCurrentActivity(run, trace = null) {
   return 'Em execução…';
 }
 
+export const AWAITING_OWNER_MERGE_CHIP = 'Aguardando seu merge';
+
+export function isAwaitingOwnerMerge(item) {
+  return Boolean(item && item.stage === 'pull-request' && !item.blocked && !item.removed && item.pr && item.pr.number);
+}
+
+export function awaitingOwnerMergeMessage(item) {
+  if (!isAwaitingOwnerMerge(item)) return null;
+  return `Aguardando você: revise e faça o merge do PR #${item.pr.number} no GitHub.`;
+}
+
+export function hasCacheTokenSplit(run) {
+  if (!run || typeof run !== 'object') return false;
+  return (
+    (typeof run.fresh_input_tokens === 'number' && run.fresh_input_tokens > 0) ||
+    (typeof run.cached_input_tokens === 'number' && run.cached_input_tokens > 0)
+  );
+}
+
+export function formatInputTokensLine(run, totalInput) {
+  const total = formatInt(totalInput);
+  if (totalInput === null || totalInput === undefined || total === NO_DATA) {
+    return `Entrada: ${NO_DATA}`;
+  }
+  if (!hasCacheTokenSplit(run)) {
+    return `Entrada: ${total} tokens`;
+  }
+  const cached = typeof run.cached_input_tokens === 'number' && run.cached_input_tokens > 0
+    ? run.cached_input_tokens
+    : 0;
+  return `Entrada: ${total} tokens (${formatInt(cached)} em cache)`;
+}
+
 export const STAGING_UNCONFIGURED_MESSAGE =
   'Aguardando publicação: este projeto ainda não tem ambiente de homologação configurado.';
 export const STAGING_UNCONFIGURED_CHIP = 'Aguardando publicação';
@@ -311,6 +344,12 @@ export const KNOWN_FAILURE_REASONS = [
     id: 'run_limit',
     test: ({ raw }) => /limite de execuções deste item atingido/i.test(raw),
     next: () => 'Este item atingiu o limite máximo de 50 execuções. Abra uma nova issue para continuar o trabalho.',
+  },
+  {
+    id: 'run_token_limit',
+    test: ({ raw }) => /limite rígido de tokens|run_token_limit/i.test(raw),
+    next: () =>
+      'Divida a tarefa em partes menores ou aumente o limite run_token_limit na configuração da Factory antes de tentar novamente.',
   },
   {
     id: 'budget_exceeded',

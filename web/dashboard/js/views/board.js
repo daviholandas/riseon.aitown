@@ -3,6 +3,7 @@
 
 import { icon } from '../icons.js';
 import {
+  AWAITING_OWNER_MERGE_CHIP,
   NO_DATA,
   PRIORITIES,
   RUN_STATE_LABELS,
@@ -10,6 +11,7 @@ import {
   STAGING_UNCONFIGURED_CHIP,
   TYPES,
   formatRelative,
+  isAwaitingOwnerMerge,
   isStagingUnconfigured,
   roleLabel,
   safeHttpsUrl,
@@ -396,6 +398,14 @@ function renderCard(item, boardEl, state, actions) {
     pending ? pendingChip(pending) : null,
     itemBadges(item),
     item.pr ? prCheckChip(item.pr) : null,
+    isAwaitingOwnerMerge(item)
+      ? el(
+          'span',
+          { class: 'chip chip-accent' },
+          icon('pr', 'icon icon-xs'),
+          el('span', { text: AWAITING_OWNER_MERGE_CHIP }),
+        )
+      : null,
     isStagingUnconfigured(item, state.projects?.data?.projects)
       ? el(
           'span',
