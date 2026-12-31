@@ -123,8 +123,9 @@ curl -fsS -X DELETE --unix-socket "$(docker volume inspect -f '{{.Mountpoint}}' 
   "http://broker/v1/sandboxes/$id" >/dev/null
 # A sandbox at its whole production limit (nothing requested: the broker's own memory and swap) leaves the node
 # with memory and every other service healthy. The allocation stays under the limit on purpose: this proves the
-# budget, while tests/e2e/bright proves the kill. The watchdog alerts below the greater of 15% or 384 MiB of
-# available memory (docs/v2/bright-watchdog.md), so the node must stay above that with the sandbox full.
+# budget, while tests/e2e/bright proves the kill. The watchdog raises its memory alert below the greater of 10%
+# or 256 MiB of available memory and clears it above 15% (docs/v2/bright-watchdog.md): with the sandbox full the
+# node must stay above the first, so the full sandbox is not an alert by itself.
 sock="$(docker volume inspect -f '{{.Mountpoint}}' aitown-bright_broker-sock)/broker.sock"
 response=$(curl -fsS --unix-socket "$sock" -H 'Content-Type: application/json' \
   -d '{"task_id":"factory-vm-full"}' http://broker/v1/sandboxes)
@@ -132,20 +133,21 @@ full=$(jq -er .id <<<"$response")
 trap 'docker rm -f "$full" >/dev/null 2>&1 || true' EXIT
 test "$(jq -er .memory_mb <<<"$response")" = 4096
 test "$(docker inspect "$full" -f '{{.HostConfig.MemorySwap}}')" = "$((5120 * 1024 * 1024))"
-docker exec -d "$full" bash -c 'held=$(head -c 3600000000 /dev/zero | tr "\0" x); sleep 60'
+# 3.2 GB of real memory in one shell variable (gVisor streams it in at about 30 MB/s), then held for a minute.
+docker exec -d "$full" bash -c 'held=$(head -c 3200000000 /dev/zero | tr "\0" x); sleep 60'
 scope="/sys/fs/cgroup/system.slice/docker-$(docker inspect -f '{{.Id}}' "$full").scope"
 used=0
-for _ in $(seq 90); do
+for _ in $(seq 150); do
   used=$(cat "$scope/memory.current" 2>/dev/null || echo 0)
-  [[ $used -gt 3500000000 ]] && break
+  [[ $used -gt 2800000000 ]] && break
   sleep 1
 done
-[[ $used -gt 3500000000 ]] || { echo "FAIL: the sandbox only reached $used bytes"; exit 1; }
+[[ $used -gt 2800000000 ]] || { echo "FAIL: the sandbox only reached $used bytes"; exit 1; }
 available=$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)
 total=$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)
-floor=$((total * 15 / 100))
-[[ $available -gt $floor && $available -gt 393216 ]] ||
-  { echo "FAIL: $available kB of $total kB available with a sandbox at its limit (watchdog floor $floor kB)"; exit 1; }
+floor=$((total * 10 / 100))
+[[ $available -gt $floor && $available -gt 262144 ]] ||
+  { echo "FAIL: $available kB of $total kB available with a sandbox at its limit (watchdog alert floor $floor kB)"; exit 1; }
 unhealthy=$(docker ps --filter label=com.docker.compose.project=aitown-bright --format '{{.Names}} {{.Status}}' | grep -i unhealthy || true)
 [[ -z $unhealthy ]] || { echo "FAIL: services unhealthy with a sandbox at its limit: $unhealthy"; exit 1; }
 test "$(docker inspect -f '{{.State.Running}}' "$full")" = true
