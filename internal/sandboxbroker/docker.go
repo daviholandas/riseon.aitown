@@ -16,14 +16,18 @@ import (
 	"time"
 )
 
-// SandboxInfo summarizes a running sandbox container.
+// SandboxInfo summarizes a sandbox container. MemoryMB and ExpiresAt are what the caller needs to recover from a
+// sandbox that ran out of memory without extending its lifetime: the limit to report, and the deadline that a
+// replacement must keep.
 type SandboxInfo struct {
-	ID      string `json:"id"`
-	Name    string `json:"name"`
-	TaskID  string `json:"task_id"`
-	Image   string `json:"image"`
-	Runtime string `json:"runtime"`
-	State   string `json:"state"`
+	ID        string    `json:"id"`
+	Name      string    `json:"name"`
+	TaskID    string    `json:"task_id"`
+	Image     string    `json:"image"`
+	Runtime   string    `json:"runtime"`
+	State     string    `json:"state"`
+	MemoryMB  int64     `json:"memory_mb"`
+	ExpiresAt time.Time `json:"expires_at"`
 }
 
 // ExecResult captures command execution output inside a sandbox.
@@ -35,13 +39,19 @@ type ExecResult struct {
 	TimedOut bool `json:"timed_out,omitempty"`
 }
 
-// ContainerInfo is the subset of container inspect data the broker authorizes against.
+// ContainerInfo is the subset of container inspect data the broker authorizes and classifies against.
 type ContainerInfo struct {
 	ID      string
 	Name    string
 	Labels  map[string]string
 	Runtime string
 	State   string
+	// Exit fields are Docker's view of how the container's main process ended (zero while it runs).
+	ExitCode   int
+	OOMKilled  bool
+	Error      string
+	StartedAt  time.Time
+	FinishedAt time.Time
 }
 
 // ErrNotFound is returned by Inspect when the container does not exist.
@@ -65,6 +75,10 @@ type ContainerRuntime interface {
 	// Inspect returns container metadata, or ErrNotFound.
 	Inspect(ctx context.Context, id string) (ContainerInfo, error)
 	List(ctx context.Context) ([]SandboxInfo, error)
+	// WasKilled reports whether Docker logged a `kill` event for the container since the given time: someone with
+	// access to the Docker API asked for a signal (docker kill, the final SIGKILL of docker stop, a forced
+	// remove). Only such a kill explains exit code 137 without the memory cgroup killing the sandbox.
+	WasKilled(ctx context.Context, id string, since time.Time) (bool, error)
 }
 
 // DockerClient communicates with the Docker Engine REST API over a Unix socket (or HTTP TCP endpoint).
@@ -121,10 +135,14 @@ func (c *DockerClient) CreateAndStart(ctx context.Context, spec ValidatedSpec) (
 			"SecurityOpt":    []string{"no-new-privileges:true"},
 			"ReadonlyRootfs": true,
 			"Memory":         spec.MemoryBytes,
-			"NanoCpus":       spec.NanoCPUs,
-			"PidsLimit":      spec.PidsLimit,
-			"AutoRemove":     true,
-			"Tmpfs":          spec.Tmpfs,
+			// Explicit, so the sandbox cannot take host swap equal to its memory (Docker's default).
+			"MemorySwap": spec.MemorySwapBytes,
+			"NanoCpus":   spec.NanoCPUs,
+			"PidsLimit":  spec.PidsLimit,
+			// No AutoRemove: a sandbox that died keeps its exit state (OOMKilled, exit code) until the broker has
+			// recorded how it ended; the broker removes it after endRetention.
+			"AutoRemove": false,
+			"Tmpfs":      spec.Tmpfs,
 		},
 	}
 	if spec.ProxyHost != "" {
@@ -273,7 +291,12 @@ func (c *DockerClient) Inspect(ctx context.Context, id string) (ContainerInfo, e
 			Runtime string `json:"Runtime"`
 		} `json:"HostConfig"`
 		State struct {
-			Status string `json:"Status"`
+			Status     string `json:"Status"`
+			ExitCode   int    `json:"ExitCode"`
+			OOMKilled  bool   `json:"OOMKilled"`
+			Error      string `json:"Error"`
+			StartedAt  string `json:"StartedAt"`
+			FinishedAt string `json:"FinishedAt"`
 		} `json:"State"`
 	}
 	if err := c.doJSON(ctx, http.MethodGet, endpoint, nil, &raw); err != nil {
@@ -284,12 +307,54 @@ func (c *DockerClient) Inspect(ctx context.Context, id string) (ContainerInfo, e
 		return ContainerInfo{}, err
 	}
 	return ContainerInfo{
-		ID:      raw.ID,
-		Name:    strings.TrimPrefix(raw.Name, "/"),
-		Labels:  raw.Config.Labels,
-		Runtime: raw.HostConfig.Runtime,
-		State:   raw.State.Status,
+		ID:         raw.ID,
+		Name:       strings.TrimPrefix(raw.Name, "/"),
+		Labels:     raw.Config.Labels,
+		Runtime:    raw.HostConfig.Runtime,
+		State:      raw.State.Status,
+		ExitCode:   raw.State.ExitCode,
+		OOMKilled:  raw.State.OOMKilled,
+		Error:      raw.State.Error,
+		StartedAt:  dockerTime(raw.State.StartedAt),
+		FinishedAt: dockerTime(raw.State.FinishedAt),
 	}, nil
+}
+
+// dockerTime parses the Engine's RFC3339Nano timestamps; the zero time for Docker's "0001-01-01T00:00:00Z".
+func dockerTime(value string) time.Time {
+	parsed, err := time.Parse(time.RFC3339Nano, value)
+	if err != nil || parsed.Year() <= 1 {
+		return time.Time{}
+	}
+	return parsed
+}
+
+// WasKilled reports whether Docker logged a `kill` event for the container since. It reads the daemon's buffered
+// events up to now (no stream): the kill of a sandbox is always immediately before the broker asks.
+func (c *DockerClient) WasKilled(ctx context.Context, id string, since time.Time) (bool, error) {
+	until := time.Now()
+	filters, _ := json.Marshal(map[string][]string{"container": {id}})
+	endpoint := fmt.Sprintf("%s/v1.45/events?since=%s&until=%s&filters=%s", c.baseURL,
+		unixNano(since), unixNano(until), url.QueryEscape(string(filters)))
+	raw, err := c.doRaw(ctx, http.MethodGet, endpoint)
+	if err != nil {
+		return false, err
+	}
+	killed := false
+	for line := range strings.SplitSeq(string(raw), "\n") {
+		var event struct {
+			Type   string `json:"Type"`
+			Action string `json:"Action"`
+		}
+		if json.Unmarshal([]byte(line), &event) == nil && event.Type == "container" && event.Action == "kill" {
+			killed = true
+		}
+	}
+	return killed, nil
+}
+
+func unixNano(t time.Time) string {
+	return fmt.Sprintf("%d.%09d", t.Unix(), int64(t.Nanosecond()))
 }
 
 func dockerMounts(in []MountSpec) []map[string]any {
@@ -344,41 +409,53 @@ func (c *DockerClient) doJSON(ctx context.Context, method, endpoint string, payl
 }
 
 func (c *DockerClient) doJSONTimeout(ctx context.Context, timeout time.Duration, method, endpoint string, payload any, out any) error {
+	raw, err := c.doRawTimeout(ctx, timeout, method, endpoint, payload)
+	if err != nil {
+		return err
+	}
+	if out != nil && len(raw) > 0 {
+		if err := json.Unmarshal(raw, out); err != nil {
+			return fmt.Errorf("decode docker response: %w", err)
+		}
+	}
+	return nil
+}
+
+func (c *DockerClient) doRaw(ctx context.Context, method, endpoint string) ([]byte, error) {
+	return c.doRawTimeout(ctx, controlTimeout, method, endpoint, nil)
+}
+
+func (c *DockerClient) doRawTimeout(ctx context.Context, timeout time.Duration, method, endpoint string, payload any) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	var body io.Reader
 	if payload != nil {
 		raw, err := json.Marshal(payload)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		body = bytes.NewReader(raw)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, endpoint, body)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if payload != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, 4*1024*1024))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if resp.StatusCode >= 300 {
-		return &apiError{status: resp.StatusCode, msg: fmt.Sprintf("docker API %s %s returned %d: %s", method, endpoint, resp.StatusCode, strings.TrimSpace(string(respBytes)))}
+		return nil, &apiError{status: resp.StatusCode, msg: fmt.Sprintf("docker API %s %s returned %d: %s", method, endpoint, resp.StatusCode, strings.TrimSpace(string(respBytes)))}
 	}
-	if out != nil && len(respBytes) > 0 {
-		if err := json.Unmarshal(respBytes, out); err != nil {
-			return fmt.Errorf("decode docker response: %w", err)
-		}
-	}
-	return nil
+	return respBytes, nil
 }
 
 // demuxDockerStream separates multiplexed Docker stdout (type 1) and stderr (type 2) frames.

@@ -39,9 +39,14 @@ type Policy struct {
 	NoProxy        string
 	MaxConcurrent  int
 	MaxMemoryBytes int64
-	MaxNanoCPUs    int64
-	MaxPids        int64
-	MaxTTLSeconds  int
+	// MaxSwapBytes caps the swap a sandbox may use above its memory. A sandbox gets a quarter of its memory as
+	// swap, never more than this, so one sandbox can neither fill the host swap nor thrash it for long: without
+	// an explicit limit Docker grants a container as much swap as memory, which is how a 2 GiB sandbox took
+	// another 2 GiB of host swap before the kernel killed it.
+	MaxSwapBytes  int64
+	MaxNanoCPUs   int64
+	MaxPids       int64
+	MaxTTLSeconds int
 	// DefaultExecSeconds applies when an exec request omits timeout_seconds.
 	DefaultExecSeconds int
 	// MaxExecSeconds is the exec duration ceiling (never above MaxTTLSeconds, see ExecCeiling).
@@ -60,6 +65,11 @@ const (
 
 	// CacheDir mounts a private disk-backed cache directory.
 	CacheDir = "/cache"
+	// CacheTmpDir is the per-run temporary directory on the disk cache. Build temporaries go there instead of
+	// the memory-backed /tmp, which is charged to the sandbox: a tmpfs file and an allocated byte cost the
+	// same against the sandbox limit. It is created by the broker and lies inside the measured cache directory,
+	// so the read-only cache limit covers it.
+	CacheTmpDir = CacheDir + "/tmp"
 	// ReadOnlyCacheRoot holds per-run disk caches for read-only workspaces outside every workspace tree.
 	// The leading dot guarantees it never collides with taskIDRegexp (^[a-z0-9]).
 	ReadOnlyCacheRoot = ".aitown-ro-caches"
@@ -80,7 +90,8 @@ func DefaultPolicy() Policy {
 		EgressProxyURL:   "http://aitown-sandbox-egress-proxy:3128",
 		NoProxy:          "localhost,127.0.0.1",
 		MaxConcurrent:    3,
-		MaxMemoryBytes:   2048 * 1024 * 1024, // 2 GiB
+		MaxMemoryBytes:   4096 * 1024 * 1024, // 4 GiB
+		MaxSwapBytes:     1024 * 1024 * 1024, // 1 GiB above the memory limit
 		MaxNanoCPUs:      1_500_000_000,      // 1.5 vCPU
 		MaxPids:          512,
 		MaxTTLSeconds:    3900,
@@ -120,13 +131,15 @@ type ValidatedSpec struct {
 	Runtime     string
 	Network     string
 	MemoryBytes int64
-	NanoCPUs    int64
-	PidsLimit   int64
-	TTLSeconds  int
-	Workdir     string
-	Env         []string
-	Mounts      []MountSpec
-	Tmpfs       map[string]string
+	// MemorySwapBytes is Docker's memory+swap total (Engine API HostConfig.MemorySwap), never below MemoryBytes.
+	MemorySwapBytes int64
+	NanoCPUs        int64
+	PidsLimit       int64
+	TTLSeconds      int
+	Workdir         string
+	Env             []string
+	Mounts          []MountSpec
+	Tmpfs           map[string]string
 	// ProxyHost is the egress proxy's container name when EgressProxyURL names it by hostname. gVisor sandboxes
 	// cannot use Docker's embedded DNS (127.0.0.11) on a user-defined network, so the runtime pins the name to
 	// the proxy's address on Network through /etc/hosts (HostConfig.ExtraHosts) when it creates the sandbox.
@@ -174,6 +187,12 @@ func (p Policy) ValidateAndBuild(req CreateRequest) (ValidatedSpec, error) {
 			return ValidatedSpec{}, fmt.Errorf("requested memory %d MiB exceeds policy maximum %d MiB", req.MemoryMB, p.MaxMemoryBytes/(1024*1024))
 		}
 		memBytes = requested
+	}
+
+	// The swap allowance grows with the memory limit (a quarter of it) up to the policy cap; zero disables swap.
+	swapBytes := min(p.MaxSwapBytes, memBytes/4)
+	if swapBytes < 0 {
+		swapBytes = 0
 	}
 
 	nanoCPUs := p.MaxNanoCPUs
@@ -250,23 +269,25 @@ func (p Policy) ValidateAndBuild(req CreateRequest) (ValidatedSpec, error) {
 		mounts = append(mounts, MountSpec{Type: "volume", Source: p.WorkspacesVolume,
 			Target: CacheDir, Subpath: taskID + "/.aitown-cache"})
 	}
+	envList = append(envList, tempEnv()...)
 	envList = append(envList, cacheEnv()...)
 
 	return ValidatedSpec{
-		TaskID:      taskID,
-		Name:        "aitown-sbx-" + taskID,
-		Image:       image,
-		Runtime:     runtime,
-		Network:     p.SandboxNetwork,
-		MemoryBytes: memBytes,
-		NanoCPUs:    nanoCPUs,
-		PidsLimit:   p.MaxPids,
-		TTLSeconds:  ttl,
-		Workdir:     workdir,
-		Env:         envList,
-		Mounts:      mounts,
-		Tmpfs:       tmpfs,
-		ProxyHost:   proxyContainerHost(p.EgressProxyURL),
+		TaskID:          taskID,
+		Name:            "aitown-sbx-" + taskID,
+		Image:           image,
+		Runtime:         runtime,
+		Network:         p.SandboxNetwork,
+		MemoryBytes:     memBytes,
+		MemorySwapBytes: memBytes + swapBytes,
+		NanoCPUs:        nanoCPUs,
+		PidsLimit:       p.MaxPids,
+		TTLSeconds:      ttl,
+		Workdir:         workdir,
+		Env:             envList,
+		Mounts:          mounts,
+		Tmpfs:           tmpfs,
+		ProxyHost:       proxyContainerHost(p.EgressProxyURL),
 	}, nil
 }
 
@@ -363,7 +384,7 @@ func validateEnv(env map[string]string) ([]string, error) {
 // the sandbox has an egress proxy, the proxy properties. The JVM ignores HTTP_PROXY, so without this no JVM build
 // tool reaches a registry.
 func javaToolOptions(proxyURL, noProxy string) string {
-	options := []string{"-XX:MaxRAMPercentage=65.0"}
+	options := []string{"-XX:MaxRAMPercentage=65.0", "-Djava.io.tmpdir=" + CacheTmpDir}
 	if proxyURL != "" {
 		if u, err := url.Parse(proxyURL); err == nil && u.Hostname() != "" {
 			port := u.Port()
@@ -379,6 +400,20 @@ func javaToolOptions(proxyURL, noProxy string) string {
 		options = append(options, "-Dhttp.nonProxyHosts="+strings.ReplaceAll(noProxy, ",", "|"))
 	}
 	return strings.Join(options, " ")
+}
+
+// tempEnv points every temporary-file setting at the per-run directory on the disk cache (CacheTmpDir, created
+// by the broker). /tmp stays mounted and writable for anything that ignores these settings, but it is a tmpfs
+// charged to the sandbox memory limit, so the defaults keep large temporaries off it: a build that writes
+// gigabytes of intermediates to TMPDIR would otherwise be killed for "memory" while its own heap was small.
+// Equivalent settings of other ecosystems follow the same variables (Python tempfile, Node os.tmpdir(), .NET
+// Path.GetTempPath and mktemp all read TMPDIR; the JVM reads java.io.tmpdir only).
+func tempEnv() []string {
+	return []string{
+		"TMPDIR=" + CacheTmpDir,
+		"TMP=" + CacheTmpDir,
+		"TEMP=" + CacheTmpDir,
+	}
 }
 
 // cacheEnv redirects every writable build cache to the per-task disk cache at CacheDir.
@@ -459,8 +494,11 @@ func (p Policy) removeNewWorkspace(taskID string) {
 	if p.WorkspacesRoot == "" || !taskIDRegexp.MatchString(taskID) {
 		return
 	}
-	// Remove only an empty cache and workspace; never discard working data.
-	_ = os.Remove(filepath.Join(p.WorkspacesRoot, taskID, ".aitown-cache"))
+	// Remove only an empty cache (with the empty temporary directory the broker made in it) and workspace; never
+	// discard working data.
+	cache := filepath.Join(p.WorkspacesRoot, taskID, ".aitown-cache")
+	_ = os.Remove(filepath.Join(cache, "tmp"))
+	_ = os.Remove(cache)
 	_ = os.Remove(filepath.Join(p.WorkspacesRoot, taskID))
 }
 
@@ -525,8 +563,15 @@ func (p Policy) ensureWorkspace(taskID string, readOnly bool) (created bool, roC
 			}
 			return false, false, err
 		}
-		roCacheCreated, err = ensurePrivateDirectory(filepath.Join(p.readOnlyCacheDir(), taskID), 0o700)
+		roCachePath, _ := p.readOnlyCachePath(taskID)
+		roCacheCreated, err = ensurePrivateDirectory(roCachePath, 0o700)
 		if err != nil {
+			if created {
+				p.removeNewWorkspace(taskID)
+			}
+			return false, false, err
+		}
+		if err := ensureCacheSubdirectory(filepath.Join(roCachePath, "tmp")); err != nil {
 			if created {
 				p.removeNewWorkspace(taskID)
 			}
@@ -534,13 +579,40 @@ func (p Policy) ensureWorkspace(taskID string, readOnly bool) (created bool, roC
 		}
 		return created, roCacheCreated, nil
 	}
-	if _, err := ensurePrivateDirectory(filepath.Join(dir, ".aitown-cache"), 0o700); err != nil {
+	cache := filepath.Join(dir, ".aitown-cache")
+	if _, err := ensurePrivateDirectory(cache, 0o700); err != nil {
+		if created {
+			p.removeNewWorkspace(taskID)
+		}
+		return false, false, err
+	}
+	if err := ensureCacheSubdirectory(filepath.Join(cache, "tmp")); err != nil {
 		if created {
 			p.removeNewWorkspace(taskID)
 		}
 		return false, false, err
 	}
 	return created, false, nil
+}
+
+// ensureCacheSubdirectory makes sure the per-run temporary directory exists on the disk cache. It refuses a
+// non-directory (a sandbox could replace it with a symlink to elsewhere on the cache volume) and leaves a
+// directory the sandbox itself created alone: the sandbox user owns it.
+func ensureCacheSubdirectory(dir string) error {
+	fi, err := os.Lstat(dir)
+	switch {
+	case err == nil:
+		if !fi.IsDir() {
+			return fmt.Errorf("sandbox temporary directory %s exists and is not a directory", dir)
+		}
+		return nil
+	case !errors.Is(err, os.ErrNotExist):
+		return err
+	}
+	if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+		return fmt.Errorf("create sandbox temporary directory: %w", err)
+	}
+	return nil
 }
 
 // dirSizeBytes returns disk bytes used under dir (stopping early once total exceeds limit).
