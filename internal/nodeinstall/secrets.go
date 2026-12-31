@@ -259,6 +259,11 @@ func ValidateSecrets(server string, inv *Inventory, sec map[string]any) []Proble
 				}
 			}
 		}
+		if inv != nil && inv.Bool("bright_watchdog_enabled") {
+			if k := secString(sec, "bright_watchdog_send_key"); !hex64RE.MatchString(k) {
+				add("secrets.bright_watchdog_send_key", "bright_watchdog_send_key is missing or not 32-byte lowercase hex", fixCmd+" (must also be set in the watchdog Worker)")
+			}
+		}
 
 	case ServerHandover:
 		if !strings.Contains(secString(sec, "handover_sops_age_key"), "AGE-SECRET-KEY-") {
@@ -565,6 +570,14 @@ func SetupSecrets(ctx context.Context, opts SecretsOptions) (SecretsResult, erro
 				ne["TELEGRAM_CHAT_ID"] = chat
 				sec["bright_notify_env"] = ne
 			}
+		}
+		if inv != nil && inv.Bool("bright_watchdog_enabled") {
+			wk, err := keepOrGen("bright_watchdog_send_key", secString(sec, "bright_watchdog_send_key"),
+				func() (string, error) { return randomHex(32) })
+			if err != nil {
+				return SecretsResult{}, err
+			}
+			sec["bright_watchdog_send_key"] = wk
 		}
 
 	case ServerHandover:

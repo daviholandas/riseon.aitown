@@ -82,14 +82,16 @@ func ResolveLatestBrightImageRun(ctx context.Context, client *http.Client, repos
 
 // ResolveImagesOptions configures ResolveAndVerifyImages.
 type ResolveImagesOptions struct {
-	Inventory      *Inventory
-	RevFlag        string // "", "latest", or 40-hex SHA
-	AllowDowngrade bool
-	RepoDir        string
-	Out            io.Writer
-	HTTPClient     *http.Client
-	SyncFunc       func(ctx context.Context, opts provision.BrightImagesSyncOptions) (provision.BrightImagesSyncReport, error)
-	Runner         CmdRunner
+	Inventory             *Inventory
+	Mode                  string // ModeNew refuses checkout mismatch unless AllowCheckoutMismatch
+	RevFlag               string // "", "latest", or 40-hex SHA
+	AllowDowngrade        bool
+	AllowCheckoutMismatch bool
+	RepoDir               string
+	Out                   io.Writer
+	HTTPClient            *http.Client
+	SyncFunc              func(ctx context.Context, opts provision.BrightImagesSyncOptions) (provision.BrightImagesSyncReport, error)
+	Runner                CmdRunner
 }
 
 // ResolveAndVerifyImages resolves one revision of the 6 Bright images, verifies signature + SLSA provenance
@@ -150,7 +152,7 @@ func ResolveAndVerifyImages(ctx context.Context, opts ResolveImagesOptions) (Ima
 		fmt.Fprintf(opts.Out, "Using Bright images revision %s\n", targetRev)
 	}
 
-	// Warn when the checkout that runs the playbook does not match the image revision.
+	// Refuse checkout mismatch on new/restore/migrate unless explicitly allowed; warn on updates.
 	res := ImageSyncResult{Revision: targetRev, Date: runDate}
 	if opts.RepoDir != "" {
 		if head, _, err := opts.Runner(ctx, "git", []string{"-C", opts.RepoDir, "rev-parse", "HEAD"}, nil, nil); err == nil {
@@ -158,6 +160,9 @@ func ResolveAndVerifyImages(ctx context.Context, opts ResolveImagesOptions) (Ima
 			res.CheckoutHEAD = head
 			if commitSHARE.MatchString(head) && head != targetRev {
 				res.CheckoutMismatch = true
+				if opts.Mode != "" && opts.Mode != ModeUpdate && !opts.AllowCheckoutMismatch {
+					return ImageSyncResult{}, fmt.Errorf("checkout HEAD (%s) does not match image revision (%s); check out %s or pass --allow-checkout-mismatch", head[:12], targetRev[:12], targetRev[:12])
+				}
 				fmt.Fprintf(opts.Out, "WARNING: checkout HEAD (%s) does not match image revision (%s); playbook and images should match.\n", head[:12], targetRev[:12])
 			}
 		}

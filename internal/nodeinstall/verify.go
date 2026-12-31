@@ -154,7 +154,10 @@ func VerifyHandover(ctx context.Context, opts VerifyOptions) ([]CheckResult, err
 		opts.Out = os.Stdout
 	}
 	inv := opts.Inventory
-	pubIP := inv.String("ansible_host")
+	pubIP := inv.PublicIP()
+	if pubIP == "" {
+		pubIP = inv.String("ansible_host")
+	}
 	hoTS := opts.HandoverTSIP
 	brightTS := inv.String("bright_tailnet_ip")
 
@@ -301,15 +304,26 @@ func BrightManualSteps(inv *Inventory) []string {
 			fmt.Sprintf("Open https://factory.%s and connect your first project from the dashboard.", idom),
 		)
 	}
+	if inv.Bool("bright_watchdog_enabled") {
+		steps = append(steps,
+			"Ensure BOTH bright_watchdog_send_key and handover_watchdog_send_key are set in the watchdog Worker before the servers report (see docs/v2/external-resources.md).",
+		)
+	}
 	return steps
 }
 
 // HandoverManualSteps lists what only a person can do after installing handover.
 func HandoverManualSteps(inv *Inventory) []string {
-	return []string{
+	steps := []string{
 		"Verify public product sites resolve and answer over HTTPS.",
 		"Confirm the deploy repository contains the node's age public key (printed by `aitown node secrets handover`).",
 	}
+	if inv.Bool("handover_watchdog_enabled") {
+		steps = append(steps,
+			"Ensure BOTH bright_watchdog_send_key and handover_watchdog_send_key are set in the watchdog Worker before the servers report (see docs/v2/external-resources.md).",
+		)
+	}
+	return steps
 }
 
 func nonEmptyLines(s string) []string {

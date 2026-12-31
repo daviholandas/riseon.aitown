@@ -27,14 +27,15 @@ const (
 )
 
 var (
-	domainRE     = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$`)
-	commitSHARE  = regexp.MustCompile(`^[0-9a-f]{40}$`)
-	digestRE     = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
-	repoRE       = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
-	prefixRE     = regexp.MustCompile(`^[a-z0-9.-]+(:[0-9]+)?(/[a-z0-9]+([._-]+[a-z0-9]+)*)+$`)
-	ghLoginRE    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,38}$`)
-	ghBotRE      = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,38}\[bot\]$`)
-	tailnetRange = netip.MustParsePrefix("100.64.0.0/10")
+	domainRE      = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$`)
+	commitSHARE   = regexp.MustCompile(`^[0-9a-f]{40}$`)
+	digestRE      = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+	repoRE        = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
+	prefixRE      = regexp.MustCompile(`^[a-z0-9.-]+(:[0-9]+)?(/[a-z0-9]+([._-]+[a-z0-9]+)*)+$`)
+	ghLoginRE     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,38}$`)
+	ghBotRE       = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,38}\[bot\]$`)
+	watchdogURLRE = regexp.MustCompile(`^https://[a-zA-Z0-9.-]+/v1/heartbeat$`)
+	tailnetRange  = netip.MustParsePrefix("100.64.0.0/10")
 
 	BrightFactoryImages = []string{
 		"hermes",
@@ -196,6 +197,23 @@ func (i *Inventory) ExpectedMemoryMB() int {
 	return i.Int("expected_memory_mb", def)
 }
 
+func (i *Inventory) PublicIP() string {
+	if i == nil {
+		return ""
+	}
+	if i.Server == ServerBright {
+		return i.String("bright_public_ip")
+	}
+	if p := i.String("handover_public_ip"); p != "" {
+		return p
+	}
+	h := i.String("ansible_host")
+	if addr, err := netip.ParseAddr(h); err == nil && !tailnetRange.Contains(addr) {
+		return h
+	}
+	return ""
+}
+
 func (i *Inventory) HeadscaleURL() string {
 	if i.Server == ServerBright {
 		d := i.String("domain")
@@ -344,7 +362,18 @@ func ValidateInventory(server string, inv *Inventory) []Problem {
 			}
 		}
 
+		if inv.Bool("bright_watchdog_enabled") {
+			if ep := inv.String("bright_watchdog_endpoint"); !watchdogURLRE.MatchString(ep) {
+				add("inventory.bright_watchdog_endpoint", fmt.Sprintf("bright_watchdog_endpoint %q is missing or invalid", ep), "set bright_watchdog_endpoint to https://<worker-host>/v1/heartbeat (see docs/v2/external-resources.md)")
+			}
+		}
+
 	case ServerHandover:
+		if pub := inv.String("handover_public_ip"); pub == "" {
+			add("inventory.handover_public_ip", "handover_public_ip is empty", "set handover_public_ip to the server's public IPv4 address")
+		} else if addr, err := netip.ParseAddr(pub); err != nil || !addr.Is4() {
+			add("inventory.handover_public_ip", fmt.Sprintf("handover_public_ip %q is not a valid IPv4 address", pub), "set handover_public_ip to a valid IPv4 address")
+		}
 		btip := inv.String("bright_tailnet_ip")
 		if btip == "" {
 			add("inventory.bright_tailnet_ip", "bright_tailnet_ip is empty", "set bright_tailnet_ip to the bright node's tailnet IPv4 (100.64.0.1)")
@@ -357,6 +386,11 @@ func ValidateInventory(server string, inv *Inventory) []Problem {
 		}
 		if repo := inv.String("deploy_repo_url"); repo == "" {
 			add("inventory.deploy_repo_url", "deploy_repo_url is empty", "set deploy_repo_url to the Git URL of the deploy repository")
+		}
+		if inv.Bool("handover_watchdog_enabled") {
+			if ep := inv.String("handover_watchdog_endpoint"); !watchdogURLRE.MatchString(ep) {
+				add("inventory.handover_watchdog_endpoint", fmt.Sprintf("handover_watchdog_endpoint %q is missing or invalid", ep), "set handover_watchdog_endpoint to https://<worker-host>/v1/heartbeat (see docs/v2/external-resources.md)")
+			}
 		}
 	}
 	return probs

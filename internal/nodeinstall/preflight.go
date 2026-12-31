@@ -27,16 +27,19 @@ const (
 
 // RemoteState is the read-only snapshot gathered from the target host during preflight.
 type RemoteState struct {
-	OSID           string `json:"os_id"`
-	OSVersion      string `json:"os_version"`
-	Arch           string `json:"arch"`
-	CPUs           int    `json:"cpus"`
-	MemoryMB       int    `json:"memory_mb"`
-	HasHeadscaleDB bool   `json:"has_headscale_db"`
-	HasLockdown    bool   `json:"has_lockdown"`
-	HasHandoverDir bool   `json:"has_handover_dir"`
-	HasDocker      bool   `json:"has_docker"`
-	TailnetIP      string `json:"tailnet_ip"`
+	OSID            string   `json:"os_id"`
+	OSVersion       string   `json:"os_version"`
+	Arch            string   `json:"arch"`
+	CPUs            int      `json:"cpus"`
+	MemoryMB        int      `json:"memory_mb"`
+	PublicIPs       []string `json:"public_ips,omitempty"`
+	HasHeadscaleDB  bool     `json:"has_headscale_db"`
+	HasLockdown     bool     `json:"has_lockdown"`
+	HasHandoverDir  bool     `json:"has_handover_dir"`
+	HasDocker       bool     `json:"has_docker"`
+	TailnetIP       string   `json:"tailnet_ip"`
+	InstallMode     string   `json:"install_mode,omitempty"`
+	RestoreSnapshot string   `json:"restore_snapshot,omitempty"`
 }
 
 // PreflightOptions configures RunPreflight.
@@ -46,7 +49,6 @@ type PreflightOptions struct {
 	BrightDir      string // sibling bright config dir (for handover)
 	Restore        bool
 	SkipDNSCheck   bool
-	SkipSizeCheck  bool
 	AcceptHostKey  string // optional out-of-band SHA256:... fingerprint
 	KnownHostsPath string
 	SSHKeyPath     string
@@ -167,10 +169,22 @@ func RunPreflight(ctx context.Context, opts PreflightOptions) (*PreflightResult,
 		}
 	}
 
-	// 6. For handover, verify bright is reachable over the tailnet and Headscale is healthy.
+	// 6. For handover, verify bright is reachable over the tailnet, is the right machine, and Headscale is healthy.
 	if opts.Server == ServerHandover && inv != nil {
 		btip := inv.String("bright_tailnet_ip")
 		if btip != "" {
+			if opts.BrightDir != "" {
+				bInvPath, _ := Paths(opts.BrightDir)
+				if bInv, err := LoadInventory(ServerBright, bInvPath); err == nil {
+					if bPub := bInv.PublicIP(); bPub != "" {
+						st, stErr := inspectRemoteHost(ctx, opts.Runner, opts.KnownHostsPath, opts.SSHKeyPath, DefaultSSHUser, btip)
+						if stErr != nil || !contains(st.PublicIPs, bPub) {
+							add("bright.identity", fmt.Sprintf("host at %s does not match bright_public_ip %s", btip, bPub),
+								"ensure this workstation is switched to the new Headscale profile before installing handover")
+						}
+					}
+				}
+			}
 			sshArgs := sshBaseArgs(opts.KnownHostsPath, opts.SSHKeyPath, true)
 			sshArgs = append(sshArgs, DefaultSSHUser+"@"+btip, "sudo -n docker exec aitown-headscale headscale health")
 			if _, stderr, err := opts.Runner(ctx, "ssh", sshArgs, nil, nil); err != nil {
@@ -200,25 +214,33 @@ func RunPreflight(ctx context.Context, opts PreflightOptions) (*PreflightResult,
 				if remote.Arch != "" && remote.Arch != "x86_64" {
 					add("remote.arch", fmt.Sprintf("unsupported architecture %q (expected x86_64)", remote.Arch), "provision an amd64/x86_64 VPS")
 				}
-				if remote.OSID != "" && !strings.EqualFold(remote.OSID, "ubuntu") {
+				if remote.OSID != "" && (!strings.EqualFold(remote.OSID, "ubuntu") || remote.OSVersion != "26.04") {
 					add("remote.os", fmt.Sprintf("unexpected OS %s %s (expected Ubuntu 26.04)", remote.OSID, remote.OSVersion), "reinstall the VPS with Ubuntu 26.04 LTS")
 				}
-				if !opts.SkipSizeCheck {
-					minCPU := inv.ExpectedCPUs()
-					minMem := inv.ExpectedMemoryMB()
-					if remote.CPUs > 0 && remote.CPUs < minCPU {
-						add("remote.cpus", fmt.Sprintf("server has %d vCPU, expected at least %d for %s", remote.CPUs, minCPU, opts.Server),
-							"verify you targeted the right VPS role (or set expected_cpus in inventory.yml for a lab)")
-					}
-					if remote.MemoryMB > 0 && remote.MemoryMB < minMem {
-						add("remote.memory", fmt.Sprintf("server has %d MiB RAM, expected at least %d MiB for %s", remote.MemoryMB, minMem, opts.Server),
-							"verify you targeted the right VPS role (or set expected_memory_mb in inventory.yml for a lab)")
-					}
+				minCPU := inv.ExpectedCPUs()
+				minMem := inv.ExpectedMemoryMB()
+				if remote.CPUs > 0 && remote.CPUs < minCPU {
+					add("remote.cpus", fmt.Sprintf("server has %d vCPU, expected at least %d for %s", remote.CPUs, minCPU, opts.Server),
+						"verify you targeted the right VPS role (or set expected_cpus in inventory.yml for a lab)")
+				}
+				if remote.MemoryMB > 0 && remote.MemoryMB < minMem {
+					add("remote.memory", fmt.Sprintf("server has %d MiB RAM, expected at least %d MiB for %s", remote.MemoryMB, minMem, opts.Server),
+						"verify you targeted the right VPS role (or set expected_memory_mb in inventory.yml for a lab)")
 				}
 
-				// Mode selection & protection against wiping existing state.
+				// Mode selection & protection against wiping existing state or switching mid-install.
 				if opts.Server == ServerBright {
 					switch {
+					case remote.InstallMode != "":
+						if opts.Restore && remote.InstallMode != ModeRestore {
+							add("mode.mismatch", fmt.Sprintf("server has an unfinished %q installation; refusing to switch to --restore", remote.InstallMode),
+								"finish the interrupted installation without --restore, or reinstall the VPS from zero")
+						} else if !opts.Restore && remote.InstallMode == ModeRestore {
+							add("mode.mismatch", "server has an interrupted restore in progress; refusing to start an empty network",
+								"rerun `aitown node install bright --restore` to continue the restore")
+						} else {
+							res.Mode = remote.InstallMode
+						}
 					case remote.HasHeadscaleDB && opts.Restore:
 						add("mode.restore_live", "this bright server already has Headscale state; refusing --restore over a live server",
 							"reinstall the VPS from zero before using --restore, or run without --restore to update")
@@ -287,7 +309,10 @@ func probeAndConfirmSSH(ctx context.Context, opts PreflightOptions, inv *Invento
 			}
 		}
 	}
-	pubHost := inv.String("ansible_host")
+	pubHost := inv.PublicIP()
+	if pubHost == "" {
+		pubHost = inv.String("ansible_host")
+	}
 	if pubHost != "" {
 		if addr, err := netip.ParseAddr(pubHost); err == nil && tailnetRange.Contains(addr) {
 			candidates = append(candidates, candidate{host: pubHost, user: DefaultSSHUser, overTailnet: true})
@@ -373,15 +398,30 @@ func probeAndConfirmSSH(ctx context.Context, opts PreflightOptions, inv *Invento
 	}
 
 	// Authenticate with strict host key checking against known_hosts.
+	// A tailnet candidate is accepted ONLY when the machine itself holds the configured public IP,
+	// so an old server still running at 100.64.0.1 is never touched during a reinstall.
+	expectedPubIP := inv.PublicIP()
 	for _, c := range reachable {
 		cFP, ok := confirmedHost[c.host]
 		if !ok {
 			continue
 		}
 		args := append(sshBaseArgs(opts.KnownHostsPath, opts.SSHKeyPath, true), c.user+"@"+c.host, "true")
-		if _, _, err := opts.Runner(ctx, "ssh", args, nil, nil); err == nil {
-			return c.host, c.user, c.overTailnet, cFP, nil
+		if _, _, err := opts.Runner(ctx, "ssh", args, nil, nil); err != nil {
+			continue
 		}
+		if c.overTailnet && expectedPubIP != "" {
+			st, stErr := inspectRemoteHost(ctx, opts.Runner, opts.KnownHostsPath, opts.SSHKeyPath, c.user, c.host)
+			if stErr != nil {
+				fmt.Fprintf(opts.Out, "    note: could not verify public address on tailnet host %s (%v); skipping tailnet candidate.\n", c.host, stErr)
+				continue
+			}
+			if !contains(st.PublicIPs, expectedPubIP) {
+				fmt.Fprintf(opts.Out, "    note: another server answers at %s (public address does not match %s); using public address instead.\n", c.host, expectedPubIP)
+				continue
+			}
+		}
+		return c.host, c.user, c.overTailnet, cFP, nil
 	}
 	return "", "", false, "", fmt.Errorf("SSH authentication failed for reachable candidate(s)")
 }
@@ -484,12 +524,17 @@ echo "OS_VERSION=${VERSION_ID:-}"
 echo "ARCH=$(uname -m)"
 echo "CPUS=$(nproc)"
 echo "MEM_MB=$(awk '/^MemTotal:/{print int($2/1024)}' /proc/meminfo)"
+echo "PUBLIC_IPS=$(ip -4 -o addr show scope global 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | tr '\n' ' ')"
 if [ "$(id -u)" -eq 0 ]; then SUDO=""; else SUDO="sudo -n"; fi
 echo "HAS_HEADSCALE_DB=$($SUDO test -f /var/lib/docker/volumes/aitown-bright_headscale-data/_data/db.sqlite && echo 1 || echo 0)"
 echo "HAS_LOCKDOWN=$($SUDO grep -q aitown-ssh-tailnet /etc/nftables.conf 2>/dev/null && echo 1 || echo 0)"
 echo "HAS_HANDOVER_DIR=$($SUDO test -d /etc/aitown-handover && echo 1 || echo 0)"
 echo "HAS_DOCKER=$(command -v docker >/dev/null 2>&1 && echo 1 || echo 0)"
-echo "TAILNET_IP=$(tailscale ip -4 2>/dev/null | head -n1 || true)"`
+echo "TAILNET_IP=$(tailscale ip -4 2>/dev/null | head -n1 || true)"
+if $SUDO test -f /var/lib/aitown/install-mode; then
+  echo "INSTALL_MODE=$($SUDO sed -n 's/^mode=//p' /var/lib/aitown/install-mode | head -n1)"
+  echo "INSTALL_SNAPSHOT=$($SUDO sed -n 's/^snapshot=//p' /var/lib/aitown/install-mode | head -n1)"
+fi`
 	args := append(sshBaseArgs(knownHostsPath, keyPath, true), user+"@"+host, "sh -s")
 	stdout, stderr, err := runner(ctx, "ssh", args, strings.NewReader(script), nil)
 	if err != nil {
@@ -512,6 +557,12 @@ echo "TAILNET_IP=$(tailscale ip -4 2>/dev/null | head -n1 || true)"`
 			st.CPUs, _ = strconv.Atoi(v)
 		case "MEM_MB":
 			st.MemoryMB, _ = strconv.Atoi(v)
+		case "PUBLIC_IPS":
+			for _, ip := range strings.Fields(v) {
+				if addr, err := netip.ParseAddr(ip); err == nil && addr.Is4() && !tailnetRange.Contains(addr) {
+					st.PublicIPs = append(st.PublicIPs, ip)
+				}
+			}
 		case "HAS_HEADSCALE_DB":
 			st.HasHeadscaleDB = v == "1"
 		case "HAS_LOCKDOWN":
@@ -522,6 +573,10 @@ echo "TAILNET_IP=$(tailscale ip -4 2>/dev/null | head -n1 || true)"`
 			st.HasDocker = v == "1"
 		case "TAILNET_IP":
 			st.TailnetIP = v
+		case "INSTALL_MODE":
+			st.InstallMode = v
+		case "INSTALL_SNAPSHOT":
+			st.RestoreSnapshot = v
 		}
 	}
 	return st, nil

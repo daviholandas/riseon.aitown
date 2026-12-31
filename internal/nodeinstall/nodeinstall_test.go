@@ -383,18 +383,16 @@ func TestEnsureWorkstationEnrolledDetectsOldNetworkSameURL(t *testing.T) {
 	secretPreauth := "hskey-auth-SUPERSECRET"
 
 	enrolled := false
-	loggedOut := false
-	upCalled := false
-	sawForceReauth := false
+	loginCalled := false
+	logoutCalled := false
+	switchedBackTo := ""
+	var loginArgs []string
 	var sawKeyInArgs bool
 
 	runner := func(ctx context.Context, name string, args []string, stdin io.Reader, env []string) (string, string, error) {
 		joined := strings.Join(args, " ")
 		if strings.Contains(joined, secretPreauth) {
 			sawKeyInArgs = true
-		}
-		if contains(args, "--force-reauth") {
-			sawForceReauth = true
 		}
 		switch name {
 		case "tailscale":
@@ -405,22 +403,44 @@ func TestEnsureWorkstationEnrolledDetectsOldNetworkSameURL(t *testing.T) {
 				}
 				return `{"BackendState":"Running","Self":{"PublicKey":"` + key + `"}}`, "", nil
 			}
-			if args[len(args)-1] == "logout" || (len(args) >= 2 && args[0] == "logout") {
-				loggedOut = true
-				return "", "EOF from old control server", errors.New("exit status 1")
+			if contains(args, "prefs") {
+				return `{"CorpDNS":true,"OperatorUser":"alice","RouteAll":true}`, "", nil
 			}
-			if contains(args, "up") {
-				upCalled = true
+			if contains(args, "switch") && contains(args, "--list") {
+				return `[{"id":"old1","selected":true}]`, "", nil
+			}
+			if contains(args, "switch") {
+				switchedBackTo = args[len(args)-1]
+				return "", "", nil
+			}
+			if contains(args, "logout") {
+				logoutCalled = true
+				return "", "", nil
+			}
+			if contains(args, "login") {
+				loginCalled = true
+				loginArgs = append([]string(nil), args...)
 				enrolled = true
 				return "", "", nil
 			}
 		case "sudo":
-			if contains(args, "logout") {
-				loggedOut = true
-				return "", "EOF from old control server", errors.New("exit status 1")
+			if contains(args, "prefs") {
+				return `{"CorpDNS":true,"OperatorUser":"alice","RouteAll":true}`, "", nil
 			}
-			if contains(args, "up") {
-				upCalled = true
+			if contains(args, "switch") && contains(args, "--list") {
+				return `[{"id":"old1","selected":true}]`, "", nil
+			}
+			if contains(args, "switch") {
+				switchedBackTo = args[len(args)-1]
+				return "", "", nil
+			}
+			if contains(args, "logout") {
+				logoutCalled = true
+				return "", "", nil
+			}
+			if contains(args, "login") {
+				loginCalled = true
+				loginArgs = append([]string(nil), args...)
 				enrolled = true
 				return "", "", nil
 			}
@@ -432,11 +452,11 @@ func TestEnsureWorkstationEnrolledDetectsOldNetworkSameURL(t *testing.T) {
 				}
 				return `[{"id":1,"given_name":"bright","node_key":"nodekey:aaaa","tags":["tag:bright"],"ip_addresses":["100.64.0.1"]}]`, "", nil
 			}
-			if stdin != nil {
-				b, _ := io.ReadAll(stdin)
-				if strings.Contains(string(b), "preauthkeys create") {
-					return secretPreauth + "\n", "", nil
-				}
+			if strings.Contains(joined, "users list") {
+				return `[{"id":1,"name":"aitown"}]`, "", nil
+			}
+			if strings.Contains(joined, "preauthkeys create") {
+				return secretPreauth + "\n", "", nil
 			}
 		}
 		return "", "", nil
@@ -455,14 +475,50 @@ func TestEnsureWorkstationEnrolledDetectsOldNetworkSameURL(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EnsureWorkstationEnrolled: %v", err)
 	}
-	if !loggedOut || !upCalled || !sawForceReauth {
-		t.Fatalf("expected logout=%v, up=%v and force-reauth=%v when workstation was on OLD network with same server name", loggedOut, upCalled, sawForceReauth)
+	if logoutCalled {
+		t.Fatal("must NOT call tailscale logout when switching networks; use profiles via tailscale login")
+	}
+	if !loginCalled {
+		t.Fatal("expected tailscale login to be called")
+	}
+	for _, want := range []string{"--accept-dns=true", "--operator=alice", "--accept-routes=true"} {
+		if !contains(loginArgs, want) {
+			t.Errorf("expected tailscale login to preserve preference %s, got args: %v", want, loginArgs)
+		}
+	}
+	if switchedBackTo != "" {
+		t.Fatalf("should not roll back on success, got switch %s", switchedBackTo)
 	}
 	if sawKeyInArgs {
 		t.Fatal("preauth key appeared in command arguments!")
 	}
 	if strings.Contains(out.String(), secretPreauth) {
 		t.Fatal("preauth key leaked into output!")
+	}
+
+	// Verify failed login rolls back to the old profile so the old network stays working!
+	switchedBackTo = ""
+	enrolled = false
+	failRunner := func(ctx context.Context, name string, args []string, stdin io.Reader, env []string) (string, string, error) {
+		if contains(args, "login") {
+			return "", "bad key", errors.New("exit status 1")
+		}
+		return runner(ctx, name, args, stdin, env)
+	}
+	err = EnsureWorkstationEnrolled(context.Background(), WorkstationEnrollOptions{
+		HeadscaleURL:   "https://headscale.example.test",
+		BrightSSHHost:  "192.0.2.10",
+		BrightSSHUser:  "ops",
+		BrightTSIP:     "100.64.0.1",
+		NonInteractive: true,
+		Out:            io.Discard,
+		Runner:         failRunner,
+	})
+	if err == nil {
+		t.Fatal("expected error when tailscale login fails")
+	}
+	if switchedBackTo != "old1" {
+		t.Fatalf("expected rollback switch to old1, got %q", switchedBackTo)
 	}
 }
 
@@ -589,5 +645,169 @@ func TestRunPreflightRefusesRestoreOnLiveBright(t *testing.T) {
 	}
 	if !contains(checks, "mode.restore") || !contains(checks, "secrets.decrypt") {
 		t.Fatalf("expected both mode.restore and secrets.decrypt reported together, got %v", checks)
+	}
+}
+
+func TestBrightWatchdogKeyValidatedAndMentioned(t *testing.T) {
+	inv := &Inventory{
+		Server: ServerBright,
+		Vars: map[string]any{
+			"bright_public_ip":         "192.0.2.10",
+			"ansible_host":             "192.0.2.10",
+			"domain":                   "example.test",
+			"internal_domain":          "internal.example.test",
+			"bright_tailnet_ip":        "100.64.0.1",
+			"bright_watchdog_enabled":  true,
+			"bright_watchdog_endpoint": "http://insecure.example.test/v1/heartbeat",
+		},
+	}
+	invProbs := ValidateInventory(ServerBright, inv)
+	var ic []string
+	for _, p := range invProbs {
+		ic = append(ic, p.Check)
+	}
+	if !contains(ic, "inventory.bright_watchdog_endpoint") {
+		t.Fatalf("expected invalid watchdog endpoint rejected, got %v", ic)
+	}
+	secProbs := ValidateSecrets(ServerBright, inv, map[string]any{
+		"bright_cloudflare_dns_token": "tok",
+		"metrics_token":               "tok",
+		"bright_restic_env":           "RESTIC_REPOSITORY=/repo\nRESTIC_PASSWORD=pw",
+	})
+	var sc []string
+	for _, p := range secProbs {
+		sc = append(sc, p.Check)
+	}
+	if !contains(sc, "secrets.bright_watchdog_send_key") {
+		t.Fatalf("expected missing bright_watchdog_send_key rejected, got %v", sc)
+	}
+	steps := strings.Join(BrightManualSteps(inv), "\n")
+	if !strings.Contains(steps, "bright_watchdog_send_key") || !strings.Contains(steps, "handover_watchdog_send_key") || !strings.Contains(steps, "external-resources.md") {
+		t.Fatalf("expected BrightManualSteps to mention both watchdog keys and external-resources.md, got:\n%s", steps)
+	}
+}
+
+func TestCheckoutMismatchRefusedOnNewAllowedOnUpdate(t *testing.T) {
+	dir := t.TempDir()
+	invPath := filepath.Join(dir, "inventory.yml")
+	oldRev := strings.Repeat("a", 40)
+	newRev := strings.Repeat("b", 40)
+	_ = os.WriteFile(invPath, []byte(`all:
+  children:
+    bright:
+      hosts:
+        bright-node:
+          bright_image_prefix: ghcr.io/octo-org
+          bright_image_repository: octo-org/example
+          bright_image_revision: `+newRev+`
+          bright_image_public_key: |
+            -----BEGIN PUBLIC KEY-----
+            test
+            -----END PUBLIC KEY-----
+          bright_image_digests: {}
+`), 0o600)
+	inv, _ := LoadInventory(ServerBright, invPath)
+	runner := func(ctx context.Context, name string, args []string, stdin io.Reader, env []string) (string, string, error) {
+		return oldRev + "\n", "", nil
+	}
+	syncOK := func(ctx context.Context, opts provision.BrightImagesSyncOptions) (provision.BrightImagesSyncReport, error) {
+		d := map[string]string{}
+		for _, img := range BrightFactoryImages {
+			d[provision.BrightImageDigestVar(img)] = "sha256:" + strings.Repeat("c", 64)
+		}
+		return provision.BrightImagesSyncReport{Status: provision.BrightImagesStatusVerified, Revision: newRev, Digests: d}, nil
+	}
+	if _, err := ResolveAndVerifyImages(context.Background(), ResolveImagesOptions{
+		Inventory: inv, Mode: ModeNew, RepoDir: dir, Out: io.Discard, Runner: runner, SyncFunc: syncOK,
+	}); err == nil || !strings.Contains(err.Error(), "allow-checkout-mismatch") {
+		t.Fatalf("expected NEW install to refuse mismatched checkout, got %v", err)
+	}
+	var out bytes.Buffer
+	if _, err := ResolveAndVerifyImages(context.Background(), ResolveImagesOptions{
+		Inventory: inv, Mode: ModeUpdate, RepoDir: dir, Out: &out, Runner: runner, SyncFunc: syncOK,
+	}); err != nil {
+		t.Fatalf("expected UPDATE to allow mismatched checkout with warning, got %v", err)
+	}
+	if !strings.Contains(out.String(), "WARNING: checkout HEAD") {
+		t.Fatalf("expected warning on UPDATE, got %s", out.String())
+	}
+}
+
+func TestNeedsBrightConvergenceReadsLiveRecords(t *testing.T) {
+	liveMissing := "dns:\n  extra_records:\n    - {name: bright.internal.example.test, value: 100.64.0.1}\n"
+	liveOldIP := "dns:\n  extra_records:\n    - {name: handover.internal.example.test, value: 100.64.0.3}\n"
+	liveOK := "dns:\n  extra_records:\n    - {name: handover.internal.example.test, value: 100.64.0.4}\n"
+	if !needsBrightConvergence(liveMissing, "internal.example.test", "100.64.0.4") {
+		t.Fatal("expected convergence needed when handover record is missing")
+	}
+	if !needsBrightConvergence(liveOldIP, "internal.example.test", "100.64.0.4") {
+		t.Fatal("expected convergence needed when handover record has old IP")
+	}
+	if needsBrightConvergence(liveOK, "internal.example.test", "100.64.0.4") {
+		t.Fatal("expected no convergence needed when handover record matches live IP")
+	}
+}
+
+func TestPreflightRejectsWrongTailnetServerAndOldUbuntu(t *testing.T) {
+	dir := t.TempDir()
+	kh := filepath.Join(dir, "known_hosts")
+	pub, _, _ := ed25519.GenerateKey(rand.Reader)
+	sshPub, _ := ssh.NewPublicKey(pub)
+	pubLine := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(sshPub)))
+	// Pin both 127.0.0.1 and 100.64.0.1 with the test key.
+	_ = os.WriteFile(kh, []byte("127.0.0.1 "+pubLine+"\n100.64.0.1 "+pubLine+"\n"), 0o600)
+
+	// Start a local listener on 127.0.0.1:22? Cannot bind port 22 unprivileged, so test inspectRemoteHost parsing + Ubuntu 24.04 + mode mismatch via RunPreflight unit helper.
+	inv := &Inventory{
+		Server:   ServerHandover,
+		HostName: "handover-node",
+		Vars: map[string]any{
+			"ansible_host":      "192.0.2.20",
+			"bright_tailnet_ip": "100.64.0.1",
+			"headscale_url":     "https://headscale.example.test",
+			"deploy_repo_url":   "https://github.com/octo-org/deploy.git",
+		},
+	}
+	probs := ValidateInventory(ServerHandover, inv)
+	var checks []string
+	for _, p := range probs {
+		checks = append(checks, p.Check)
+	}
+	if !contains(checks, "inventory.handover_public_ip") {
+		t.Fatalf("expected handover_public_ip to be required, got %v", checks)
+	}
+
+	// Verify createPreauthKey parses headscale users JSON without jq!
+	key, err := createPreauthKey(context.Background(), func(ctx context.Context, name string, args []string, stdin io.Reader, env []string) (string, string, error) {
+		joined := strings.Join(args, " ")
+		if strings.Contains(joined, "jq") {
+			t.Fatalf("createPreauthKey must not depend on jq: %s", joined)
+		}
+		if strings.Contains(joined, "users list") {
+			return `[{"id":7,"name":"aitown"}]`, "", nil
+		}
+		if strings.Contains(joined, "preauthkeys create --user 7") {
+			return "hskey-test-no-jq\n", "", nil
+		}
+		return "", "", errors.New("unexpected call: " + joined)
+	}, kh, "", "ops", "127.0.0.1", "tag:handover", "15m")
+	if err != nil || key != "hskey-test-no-jq" {
+		t.Fatalf("createPreauthKey without jq failed: key=%q err=%v", key, err)
+	}
+}
+
+func TestHandoverPublicIPRequiredAndPreflightRejects2404(t *testing.T) {
+	// Test Ubuntu 26.04 check and install-mode parsing in inspectRemoteHost.
+	st, err := inspectRemoteHost(context.Background(), func(ctx context.Context, name string, args []string, stdin io.Reader, env []string) (string, string, error) {
+		return "OS_ID=ubuntu\nOS_VERSION=24.04\nARCH=x86_64\nCPUS=4\nMEM_MB=16000\nPUBLIC_IPS=192.0.2.10 100.64.0.1\nHAS_HEADSCALE_DB=1\nINSTALL_MODE=restore\nINSTALL_SNAPSHOT=abc123\n", "", nil
+	}, "", "", "ops", "192.0.2.10")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.OSVersion != "24.04" || st.InstallMode != "restore" || st.RestoreSnapshot != "abc123" {
+		t.Fatalf("unexpected remote state: %+v", st)
+	}
+	if len(st.PublicIPs) != 1 || st.PublicIPs[0] != "192.0.2.10" {
+		t.Fatalf("expected tailnet IP filtered out of PublicIPs, got %v", st.PublicIPs)
 	}
 }

@@ -12,21 +12,21 @@ import (
 )
 
 var (
-	nodeConfigDir        string
-	nodeBrightConfigDir  string
-	nodeRestore          bool
-	nodeConfirmRestore   string
-	nodeRev              string
-	nodeAllowDowngrade   bool
-	nodeSkipImageResolve bool
-	nodeSkipDNSCheck     bool
-	nodeSkipSizeCheck    bool
-	nodeSkipBackupCheck  bool
-	nodeAcceptHostKey    string
-	nodeKnownHosts       string
-	nodeSSHKey           string
-	nodeNonInteractive   bool
-	nodeSiblingDir       string
+	nodeConfigDir         string
+	nodeBrightConfigDir   string
+	nodeRestore           bool
+	nodeConfirmRestore    string
+	nodeRev               string
+	nodeAllowDowngrade    bool
+	nodeAllowCheckoutDiff bool
+	nodeSkipImageResolve  bool
+	nodeSkipDNSCheck      bool
+	nodeSkipBackupCheck   bool
+	nodeAcceptHostKey     string
+	nodeKnownHosts        string
+	nodeSSHKey            string
+	nodeNonInteractive    bool
+	nodeSiblingDir        string
 
 	// Test seams.
 	runInstallBright   = nodeinstall.InstallBright
@@ -97,24 +97,24 @@ var nodeInstallCmd = &cobra.Command{
 		defer cancel()
 
 		opts := nodeinstall.InstallOptions{
-			Server:           server,
-			ConfigDir:        cfgDir,
-			BrightDir:        brightDir,
-			RepoDir:          resolveRepoDir(),
-			Restore:          nodeRestore,
-			ConfirmRestore:   nodeConfirmRestore,
-			RevFlag:          nodeRev,
-			AllowDowngrade:   nodeAllowDowngrade,
-			SkipImageResolve: nodeSkipImageResolve,
-			SkipDNSCheck:     nodeSkipDNSCheck,
-			SkipSizeCheck:    nodeSkipSizeCheck,
-			SkipBackupCheck:  nodeSkipBackupCheck,
-			AcceptHostKey:    nodeAcceptHostKey,
-			KnownHostsPath:   knownHosts,
-			SSHKeyPath:       nodeSSHKey,
-			NonInteractive:   nonInteractive,
-			In:               os.Stdin,
-			Out:              cmd.OutOrStdout(),
+			Server:                server,
+			ConfigDir:             cfgDir,
+			BrightDir:             brightDir,
+			RepoDir:               resolveRepoDir(),
+			Restore:               nodeRestore,
+			ConfirmRestore:        nodeConfirmRestore,
+			RevFlag:               nodeRev,
+			AllowDowngrade:        nodeAllowDowngrade,
+			AllowCheckoutMismatch: nodeAllowCheckoutDiff,
+			SkipImageResolve:      nodeSkipImageResolve,
+			SkipDNSCheck:          nodeSkipDNSCheck,
+			SkipBackupCheck:       nodeSkipBackupCheck,
+			AcceptHostKey:         nodeAcceptHostKey,
+			KnownHostsPath:        knownHosts,
+			SSHKeyPath:            nodeSSHKey,
+			NonInteractive:        nonInteractive,
+			In:                    os.Stdin,
+			Out:                   cmd.OutOrStdout(),
 		}
 
 		var res *nodeinstall.InstallResult
@@ -198,9 +198,9 @@ func init() {
 	nodeInstallCmd.Flags().StringVar(&nodeConfirmRestore, "confirm-restore", "", "Non-interactive confirmation for --restore (snapshot ID or 'bright', confirming old server is off)")
 	nodeInstallCmd.Flags().StringVar(&nodeRev, "rev", "", "Bright only: image revision ('latest' or full 40-hex commit SHA)")
 	nodeInstallCmd.Flags().BoolVar(&nodeAllowDowngrade, "allow-downgrade", false, "Bright only: allow downgrading to an older image revision")
+	nodeInstallCmd.Flags().BoolVar(&nodeAllowCheckoutDiff, "allow-checkout-mismatch", false, "Bright only: allow a new install when checkout HEAD differs from the image revision")
 	nodeInstallCmd.Flags().BoolVar(&nodeSkipImageResolve, "skip-image-resolve", false, "Bright only: use digests already present in inventory.yml")
 	nodeInstallCmd.Flags().BoolVar(&nodeSkipDNSCheck, "skip-dns-check", false, "Skip DNS lookup check for the Headscale hostname")
-	nodeInstallCmd.Flags().BoolVar(&nodeSkipSizeCheck, "skip-size-check", false, "Skip vCPU and RAM minimum checks")
 	nodeInstallCmd.Flags().BoolVar(&nodeSkipBackupCheck, "skip-backup-check", false, "Skip running backup/restore drill during post-install verification")
 	nodeInstallCmd.Flags().StringVar(&nodeAcceptHostKey, "accept-host-key", "", "Out-of-band confirmed SSH host key fingerprint (SHA256:...)")
 	nodeInstallCmd.Flags().StringVar(&nodeKnownHosts, "known-hosts", "", "Path to SSH known_hosts file (default ~/.ssh/known_hosts)")

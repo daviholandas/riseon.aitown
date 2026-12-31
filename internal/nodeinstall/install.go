@@ -22,25 +22,25 @@ const resticImage = "docker.io/restic/restic:0.20.0@sha256:93999df80d4ac6cb148e8
 
 // InstallOptions configures InstallBright and InstallHandover.
 type InstallOptions struct {
-	Server           string
-	ConfigDir        string
-	BrightDir        string // sibling bright config dir (for handover)
-	RepoDir          string
-	Restore          bool
-	ConfirmRestore   string // snapshot ID or "bright" to confirm old server is off non-interactively
-	RevFlag          string // "", "latest", or 40-hex SHA
-	AllowDowngrade   bool
-	SkipImageResolve bool
-	SkipDNSCheck     bool
-	SkipSizeCheck    bool
-	SkipBackupCheck  bool
-	AcceptHostKey    string
-	KnownHostsPath   string
-	SSHKeyPath       string
-	NonInteractive   bool
-	In               io.Reader
-	Out              io.Writer
-	Runner           CmdRunner
+	Server                string
+	ConfigDir             string
+	BrightDir             string // sibling bright config dir (for handover)
+	RepoDir               string
+	Restore               bool
+	ConfirmRestore        string // snapshot ID or "bright" to confirm old server is off non-interactively
+	RevFlag               string // "", "latest", or 40-hex SHA
+	AllowDowngrade        bool
+	AllowCheckoutMismatch bool
+	SkipImageResolve      bool
+	SkipDNSCheck          bool
+	SkipBackupCheck       bool
+	AcceptHostKey         string
+	KnownHostsPath        string
+	SSHKeyPath            string
+	NonInteractive        bool
+	In                    io.Reader
+	Out                   io.Writer
+	Runner                CmdRunner
 }
 
 // InstallResult summarizes a completed install or update.
@@ -84,7 +84,6 @@ func InstallBright(ctx context.Context, opts InstallOptions) (*InstallResult, er
 		ConfigDir:      opts.ConfigDir,
 		Restore:        opts.Restore,
 		SkipDNSCheck:   opts.SkipDNSCheck,
-		SkipSizeCheck:  opts.SkipSizeCheck,
 		AcceptHostKey:  opts.AcceptHostKey,
 		KnownHostsPath: opts.KnownHostsPath,
 		SSHKeyPath:     opts.SSHKeyPath,
@@ -105,24 +104,17 @@ func InstallBright(ctx context.Context, opts InstallOptions) (*InstallResult, er
 
 	result := &InstallResult{Server: ServerBright, Mode: pre.Mode, TailnetIP: inv.String("bright_tailnet_ip")}
 
-	// For --restore, inspect the latest snapshot (if local restic/docker/podman available) and require explicit confirmation.
-	if pre.Mode == ModeRestore {
-		snap, err := ConfirmRestore(ctx, opts, pre.Secrets)
-		if err != nil {
-			return nil, err
-		}
-		result.RestoreSnapID = snap.ID
-	}
-
-	// Resolve and verify signed Bright images when factory is enabled.
+	// Resolve and verify signed Bright images when factory is enabled (before touching the host).
 	if inv.Bool("bright_factory_enabled") && !opts.SkipImageResolve {
 		imgRes, err := ResolveAndVerifyImages(ctx, ResolveImagesOptions{
-			Inventory:      inv,
-			RevFlag:        opts.RevFlag,
-			AllowDowngrade: opts.AllowDowngrade,
-			RepoDir:        opts.RepoDir,
-			Out:            opts.Out,
-			Runner:         opts.Runner,
+			Inventory:             inv,
+			Mode:                  pre.Mode,
+			RevFlag:               opts.RevFlag,
+			AllowDowngrade:        opts.AllowDowngrade,
+			AllowCheckoutMismatch: opts.AllowCheckoutMismatch,
+			RepoDir:               opts.RepoDir,
+			Out:                   opts.Out,
+			Runner:                opts.Runner,
 		})
 		if err != nil {
 			return nil, err
@@ -135,60 +127,77 @@ func InstallBright(ctx context.Context, opts InstallOptions) (*InstallResult, er
 		result.ImageRevision = inv.String("bright_image_revision")
 	}
 
+	// For --restore when Headscale DB does not exist yet, inspect snapshot metadata and confirm old server is off.
+	if pre.Mode == ModeRestore && !pre.Remote.HasHeadscaleDB {
+		if pre.Remote.RestoreSnapshot != "" {
+			result.RestoreSnapID = pre.Remote.RestoreSnapshot
+		}
+		snap, err := ConfirmRestore(ctx, opts, pre.Secrets)
+		if err != nil {
+			return nil, err
+		}
+		if result.RestoreSnapID == "" {
+			result.RestoreSnapID = snap.ID
+		}
+	}
+
 	playbookDir := filepath.Join(opts.RepoDir, "nodes", "bright", "ansible")
 	sshCommonArgs := ""
 	if pre.KnownHostsPath != "" {
 		sshCommonArgs = "-o UserKnownHostsFile=" + pre.KnownHostsPath
 	}
 
-	if pre.Mode == ModeUpdate {
-		// Already converged host: run the full playbook over the tailnet as ops.
+	baseExtra := func(host, user string) map[string]any {
 		extra := cloneMap(pre.Secrets)
-		extra["ansible_host"] = pre.ConnectHost
-		extra["ansible_user"] = pre.ConnectUser
+		extra["ansible_host"] = host
+		extra["ansible_user"] = user
 		if sshCommonArgs != "" {
 			extra["ansible_ssh_common_args"] = sshCommonArgs
 		}
 		if opts.SSHKeyPath != "" {
 			extra["ansible_ssh_private_key_file"] = opts.SSHKeyPath
 		}
+		return extra
+	}
+
+	brightTS := inv.String("bright_tailnet_ip")
+	pubIP := inv.PublicIP()
+	if pubIP == "" {
+		pubIP = pre.ConnectHost
+	}
+
+	if pre.Mode == ModeUpdate {
 		fmt.Fprintf(opts.Out, "==> Converging bright over %s@%s...\n", pre.ConnectUser, pre.ConnectHost)
-		if err := runPlaybookWithSecrets(ctx, opts.Runner, playbookDir, inv.Path, extra, nil, opts.Out); err != nil {
+		if err := runPlaybookWithSecrets(ctx, opts.Runner, playbookDir, inv.Path, baseExtra(pre.ConnectHost, pre.ConnectUser), nil, opts.Out); err != nil {
 			return nil, fmt.Errorf("bright playbook failed: %w", err)
 		}
 	} else {
+		// Record the chosen mode on the server before touching state so an interrupted run resumes in the same mode.
+		if err := writeInstallMode(ctx, opts.Runner, pre.KnownHostsPath, opts.SSHKeyPath, pre.ConnectUser, pre.ConnectHost, pre.Mode, result.RestoreSnapID); err != nil {
+			return nil, fmt.Errorf("record install mode on %s: %w", pre.ConnectHost, err)
+		}
+
 		// Phase 1a: converge host, Headscale, bright join, and platform services with lockdown deferred.
-		extra := cloneMap(pre.Secrets)
-		extra["ansible_host"] = pre.ConnectHost
-		extra["ansible_user"] = pre.ConnectUser
-		extra["bright_defer_lockdown"] = true
-		if pre.Mode == ModeNew {
-			extra["headscale_allow_empty"] = true
-		} else if pre.Mode == ModeRestore {
-			extra["bright_restore"] = true
-			if result.RestoreSnapID != "" {
-				extra["bright_restore_snapshot"] = result.RestoreSnapID
+		if !pre.Remote.HasHeadscaleDB {
+			extra := baseExtra(pre.ConnectHost, pre.ConnectUser)
+			extra["bright_defer_lockdown"] = true
+			if pre.Mode == ModeNew {
+				extra["headscale_allow_empty"] = true
+			} else if pre.Mode == ModeRestore {
+				extra["bright_restore"] = true
+				if result.RestoreSnapID != "" {
+					extra["bright_restore_snapshot"] = result.RestoreSnapID
+				}
 			}
-		}
-		if sshCommonArgs != "" {
-			extra["ansible_ssh_common_args"] = sshCommonArgs
-		}
-		if opts.SSHKeyPath != "" {
-			extra["ansible_ssh_private_key_file"] = opts.SSHKeyPath
-		}
-		fmt.Fprintf(opts.Out, "==> Running bright phase 1a (Headscale + platform, public SSH still open)...\n")
-		if err := runPlaybookWithSecrets(ctx, opts.Runner, playbookDir, inv.Path, extra, nil, opts.Out); err != nil {
-			return nil, fmt.Errorf("bright phase 1a failed: %w", err)
+			fmt.Fprintf(opts.Out, "==> Running bright phase 1a (Headscale + platform, public SSH still open)...\n")
+			if err := runPlaybookWithSecrets(ctx, opts.Runner, playbookDir, inv.Path, extra, nil, opts.Out); err != nil {
+				return nil, fmt.Errorf("bright phase 1a failed: %w", err)
+			}
+		} else {
+			fmt.Fprintf(opts.Out, "==> Resuming %s installation (Headscale state already present)...\n", pre.Mode)
 		}
 
-		// After base role runs, root login is disabled; use ops on the public address.
-		pubIP := inv.String("bright_public_ip")
-		if pubIP == "" {
-			pubIP = pre.ConnectHost
-		}
-		brightTS := inv.String("bright_tailnet_ip")
-
-		// Enroll this workstation into the new Headscale (handles old network with the same server name!).
+		// Enroll this workstation into the new Headscale as a new profile (preserves preferences and old profile).
 		fmt.Fprintf(opts.Out, "==> Ensuring workstation is enrolled on %s...\n", inv.HeadscaleURL())
 		if err := EnsureWorkstationEnrolled(ctx, WorkstationEnrollOptions{
 			HeadscaleURL:   inv.HeadscaleURL(),
@@ -210,38 +219,11 @@ func InstallBright(ctx context.Context, opts InstallOptions) (*InstallResult, er
 			return nil, fmt.Errorf("pin bright tailnet host key: %w", err)
 		}
 
-		// Phase 1b: lock down public SSH ONLY after proving SSH over the tailnet (with 3-min auto-revert).
-		if !pre.OverTailnet {
-			fmt.Fprintf(opts.Out, "==> Proving tailnet SSH and closing public SSH...\n")
-			lockExtra := cloneMap(pre.Secrets)
-			lockExtra["ansible_host"] = pubIP
-			lockExtra["ansible_user"] = DefaultSSHUser
-			if sshCommonArgs != "" {
-				lockExtra["ansible_ssh_common_args"] = sshCommonArgs
-			}
-			if opts.SSHKeyPath != "" {
-				lockExtra["ansible_ssh_private_key_file"] = opts.SSHKeyPath
-			}
-			if err := runPlaybookWithSecrets(ctx, opts.Runner, playbookDir, inv.Path, lockExtra, []string{"--tags", "lockdown"}, opts.Out); err != nil {
-				return nil, fmt.Errorf("ssh lockdown failed (public SSH remains open or reverts in 3m): %w", err)
-			}
-		}
-
-		// Phase 2 + watchdog over the tailnet as ops.
-		if inv.Bool("bright_factory_enabled") || inv.Bool("bright_watchdog_enabled") {
-			fmt.Fprintf(opts.Out, "==> Running bright phase 2 (factory + watchdog) over %s@%s...\n", DefaultSSHUser, brightTS)
-			p2Extra := cloneMap(pre.Secrets)
-			p2Extra["ansible_host"] = brightTS
-			p2Extra["ansible_user"] = DefaultSSHUser
-			if sshCommonArgs != "" {
-				p2Extra["ansible_ssh_common_args"] = sshCommonArgs
-			}
-			if opts.SSHKeyPath != "" {
-				p2Extra["ansible_ssh_private_key_file"] = opts.SSHKeyPath
-			}
-			if err := runPlaybookWithSecrets(ctx, opts.Runner, playbookDir, inv.Path, p2Extra, []string{"--tags", "factory,watchdog"}, opts.Out); err != nil {
-				return nil, fmt.Errorf("bright phase 2 failed: %w", err)
-			}
+		// Single path: run the exact same full playbook over the tailnet as `update` does
+		// (proves tailnet SSH, closes public SSH, converges factory + watchdog).
+		fmt.Fprintf(opts.Out, "==> Running full bright playbook over %s@%s...\n", DefaultSSHUser, brightTS)
+		if err := runPlaybookWithSecrets(ctx, opts.Runner, playbookDir, inv.Path, baseExtra(brightTS, DefaultSSHUser), nil, opts.Out); err != nil {
+			return nil, fmt.Errorf("bright full playbook failed: %w", err)
 		}
 	}
 
@@ -261,6 +243,11 @@ func InstallBright(ctx context.Context, opts InstallOptions) (*InstallResult, er
 
 	if verifyErr != nil {
 		return result, verifyErr
+	}
+	if pre.Mode != ModeUpdate {
+		if err := clearInstallMode(ctx, opts.Runner, pre.KnownHostsPath, opts.SSHKeyPath, DefaultSSHUser, brightTS); err != nil {
+			return result, fmt.Errorf("clear install mode marker: %w", err)
+		}
 	}
 	return result, nil
 }
@@ -285,7 +272,6 @@ func InstallHandover(ctx context.Context, opts InstallOptions) (*InstallResult, 
 		ConfigDir:      opts.ConfigDir,
 		BrightDir:      opts.BrightDir,
 		SkipDNSCheck:   opts.SkipDNSCheck,
-		SkipSizeCheck:  opts.SkipSizeCheck,
 		AcceptHostKey:  opts.AcceptHostKey,
 		KnownHostsPath: opts.KnownHostsPath,
 		SSHKeyPath:     opts.SSHKeyPath,
@@ -348,38 +334,44 @@ func InstallHandover(ctx context.Context, opts InstallOptions) (*InstallResult, 
 	}
 
 	// Update handover_tailnet_ip in bright's inventory.yml and converge bright's Headscale records.
+	// Decide whether to converge from the LIVE records on bright, not just from inventory.
 	var brightInv *Inventory
 	if opts.BrightDir != "" {
 		bInvPath, bEncPath := Paths(opts.BrightDir)
-		if bInv, err := LoadInventory(ServerBright, bInvPath); err == nil {
-			brightInv = bInv
-			prevIP := bInv.String("handover_tailnet_ip")
-			if prevIP != handoverTS {
-				fmt.Fprintf(opts.Out, "==> Updating handover_tailnet_ip in %s (%s -> %s)...\n", bInvPath, prevIP, handoverTS)
-				if err := UpdateInventoryLines(bInvPath, "handover", map[string]string{"handover_tailnet_ip": handoverTS}, nil); err != nil {
-					return nil, fmt.Errorf("update bright inventory handover_tailnet_ip: %w", err)
-				}
-				bInv.Vars["handover_tailnet_ip"] = handoverTS
-				if bSec, err := DecryptSecrets(ctx, opts.Runner, bEncPath); err == nil {
-					bExtra := cloneMap(bSec)
-					bExtra["ansible_host"] = brightTS
-					bExtra["ansible_user"] = DefaultSSHUser
-					if pre.KnownHostsPath != "" {
-						bExtra["ansible_ssh_common_args"] = "-o UserKnownHostsFile=" + pre.KnownHostsPath
-					}
-					if opts.SSHKeyPath != "" {
-						bExtra["ansible_ssh_private_key_file"] = opts.SSHKeyPath
-					}
-					brightPlaybookDir := filepath.Join(opts.RepoDir, "nodes", "bright", "ansible")
-					fmt.Fprintf(opts.Out, "==> Converging bright Headscale records...\n")
-					if err := runPlaybookWithSecrets(ctx, opts.Runner, brightPlaybookDir, bInvPath, bExtra, []string{"--tags", "platform"}, opts.Out); err != nil {
-						return nil, fmt.Errorf("converge bright records: %w", err)
-					}
-					result.HandoverIPSync = true
-				} else {
-					fmt.Fprintf(opts.Out, "WARNING: could not decrypt %s to converge bright records automatically: %v\n", bEncPath, err)
-				}
+		bInv, err := LoadInventory(ServerBright, bInvPath)
+		if err != nil {
+			return nil, fmt.Errorf("load bright inventory %s: %w", bInvPath, err)
+		}
+		brightInv = bInv
+		prevIP := bInv.String("handover_tailnet_ip")
+		if prevIP != handoverTS {
+			fmt.Fprintf(opts.Out, "==> Updating handover_tailnet_ip in %s (%s -> %s)...\n", bInvPath, prevIP, handoverTS)
+			if err := UpdateInventoryLines(bInvPath, "handover", map[string]string{"handover_tailnet_ip": handoverTS}, nil); err != nil {
+				return nil, fmt.Errorf("update bright inventory handover_tailnet_ip: %w", err)
 			}
+			bInv.Vars["handover_tailnet_ip"] = handoverTS
+		}
+		liveCfg, _, _ := opts.Runner(ctx, "ssh", append(sshBaseArgs(pre.KnownHostsPath, opts.SSHKeyPath, true), DefaultSSHUser+"@"+brightTS, "sudo -n cat /opt/aitown/nodes/bright/headscale/config.yaml"), nil, nil)
+		if needsBrightConvergence(liveCfg, bInv.String("internal_domain"), handoverTS) {
+			bSec, err := DecryptSecrets(ctx, opts.Runner, bEncPath)
+			if err != nil {
+				return nil, fmt.Errorf("decrypt bright secrets %s to converge Headscale records: %w", bEncPath, err)
+			}
+			bExtra := cloneMap(bSec)
+			bExtra["ansible_host"] = brightTS
+			bExtra["ansible_user"] = DefaultSSHUser
+			if pre.KnownHostsPath != "" {
+				bExtra["ansible_ssh_common_args"] = "-o UserKnownHostsFile=" + pre.KnownHostsPath
+			}
+			if opts.SSHKeyPath != "" {
+				bExtra["ansible_ssh_private_key_file"] = opts.SSHKeyPath
+			}
+			brightPlaybookDir := filepath.Join(opts.RepoDir, "nodes", "bright", "ansible")
+			fmt.Fprintf(opts.Out, "==> Converging bright Headscale records...\n")
+			if err := runPlaybookWithSecrets(ctx, opts.Runner, brightPlaybookDir, bInvPath, bExtra, []string{"--tags", "platform"}, opts.Out); err != nil {
+				return nil, fmt.Errorf("converge bright records: %w", err)
+			}
+			result.HandoverIPSync = true
 		}
 	}
 
@@ -455,9 +447,101 @@ func (n headscaleNode) ipv4() string {
 	return ""
 }
 
+// tailscalePrefs holds the non-default Tailscale preferences carried over onto a new profile.
+type tailscalePrefs struct {
+	CorpDNS                *bool    `json:"CorpDNS"`
+	OperatorUser           string   `json:"OperatorUser"`
+	RouteAll               bool     `json:"RouteAll"`
+	ShieldsUp              bool     `json:"ShieldsUp"`
+	RunSSH                 bool     `json:"RunSSH"`
+	NoSNAT                 bool     `json:"NoSNAT"`
+	ExitNodeAllowLANAccess bool     `json:"ExitNodeAllowLANAccess"`
+	Hostname               string   `json:"Hostname"`
+	AdvertiseRoutes        []string `json:"AdvertiseRoutes"`
+	NetfilterMode          int      `json:"NetfilterMode"`
+}
+
+func readTailscalePrefs(ctx context.Context, runner CmdRunner, prefix []string) tailscalePrefs {
+	args := append(append([]string(nil), prefix...), "tailscale", "debug", "prefs")
+	stdout, _, err := runner(ctx, args[0], args[1:], nil, nil)
+	if err != nil {
+		return tailscalePrefs{}
+	}
+	var p tailscalePrefs
+	_ = json.Unmarshal([]byte(stdout), &p)
+	return p
+}
+
+func currentTailscaleProfileID(ctx context.Context, runner CmdRunner, prefix []string) string {
+	args := append(append([]string(nil), prefix...), "tailscale", "switch", "--list", "--json")
+	stdout, _, err := runner(ctx, args[0], args[1:], nil, nil)
+	if err != nil {
+		return ""
+	}
+	var profiles []struct {
+		ID       string `json:"id"`
+		Selected bool   `json:"selected"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &profiles); err != nil {
+		return ""
+	}
+	for _, p := range profiles {
+		if p.Selected && p.ID != "" {
+			return p.ID
+		}
+	}
+	return ""
+}
+
+func buildTailscaleLoginArgs(headscaleURL, keyFile string, prefs tailscalePrefs) []string {
+	args := []string{
+		"tailscale", "login",
+		"--login-server=" + headscaleURL,
+		"--auth-key=file:" + keyFile,
+		"--timeout=60s",
+	}
+	acceptDNS := true
+	if prefs.CorpDNS != nil {
+		acceptDNS = *prefs.CorpDNS
+	}
+	args = append(args, fmt.Sprintf("--accept-dns=%v", acceptDNS))
+	if prefs.OperatorUser != "" {
+		args = append(args, "--operator="+prefs.OperatorUser)
+	}
+	if prefs.RouteAll {
+		args = append(args, "--accept-routes=true")
+	}
+	if prefs.ShieldsUp {
+		args = append(args, "--shields-up=true")
+	}
+	if prefs.RunSSH {
+		args = append(args, "--ssh=true")
+	}
+	if prefs.NoSNAT {
+		args = append(args, "--snat-subnet-routes=false")
+	}
+	if prefs.ExitNodeAllowLANAccess {
+		args = append(args, "--exit-node-allow-lan-access=true")
+	}
+	if prefs.Hostname != "" {
+		args = append(args, "--hostname="+prefs.Hostname)
+	}
+	if len(prefs.AdvertiseRoutes) > 0 {
+		args = append(args, "--advertise-routes="+strings.Join(prefs.AdvertiseRoutes, ","))
+	}
+	switch prefs.NetfilterMode {
+	case 0:
+		args = append(args, "--netfilter-mode=off")
+	case 1:
+		args = append(args, "--netfilter-mode=nodivert")
+	}
+	return args
+}
+
 // EnsureWorkstationEnrolled guarantees the operator's workstation is a member of the target Headscale network.
-// It detects the real case where the workstation is still joined to an OLD network with the same server name
-// by comparing Self.PublicKey from `tailscale status --json` against the target Headscale's node list.
+// It detects an OLD network sharing the same server URL by comparing Self.PublicKey against the target Headscale's
+// node list, adds a NEW profile (never logging out of the old one), carries over current Tailscale preferences,
+// and switches back to the old profile if enrolment fails.
 func EnsureWorkstationEnrolled(ctx context.Context, opts WorkstationEnrollOptions) error {
 	if opts.Runner == nil {
 		opts.Runner = defaultCmdRunner
@@ -476,9 +560,25 @@ func EnsureWorkstationEnrolled(ctx context.Context, opts WorkstationEnrollOption
 		return nil
 	}
 
-	wasOldNetwork := backendState == "Running" && selfKey != ""
-	if wasOldNetwork {
-		fmt.Fprintf(opts.Out, "    Workstation is joined to a different network (same or different server name); re-enrolling...\n")
+	if backendState == "Running" && selfKey != "" {
+		fmt.Fprintf(opts.Out, "    Workstation is joined to a different network; adding a new profile while keeping the old one...\n")
+	}
+
+	prefix, canRun := tailscalePrivilegePrefix(ctx, opts.Runner, opts.NonInteractive)
+	if !canRun {
+		return fmt.Errorf("tailscale needs sudo to enroll this workstation; run `sudo -v` first and rerun `aitown node install bright`, or run: sudo tailscale login --login-server=%s --auth-key=file:<key-file>", opts.HeadscaleURL)
+	}
+
+	prefs := readTailscalePrefs(ctx, opts.Runner, prefix)
+	prevProfileID := currentTailscaleProfileID(ctx, opts.Runner, prefix)
+	rollbackProfile := func() {
+		if prevProfileID == "" {
+			return
+		}
+		swArgs := append(append([]string(nil), prefix...), "tailscale", "switch", prevProfileID)
+		if _, _, err := opts.Runner(ctx, swArgs[0], swArgs[1:], nil, nil); err == nil {
+			fmt.Fprintf(opts.Out, "    Switched back to previous Tailscale profile %s.\n", prevProfileID)
+		}
 	}
 
 	key, err := createPreauthKey(ctx, opts.Runner, opts.KnownHostsPath, opts.SSHKeyPath, opts.BrightSSHUser, opts.BrightSSHHost, "tag:workstation", "10m")
@@ -501,29 +601,10 @@ func EnsureWorkstationEnrolled(ctx context.Context, opts WorkstationEnrollOption
 		return err
 	}
 
-	prefix, canRun := tailscalePrivilegePrefix(ctx, opts.Runner, opts.NonInteractive)
-	if !canRun {
-		return fmt.Errorf("tailscale needs sudo to enroll this workstation; run `sudo -v` first and rerun `aitown node install bright`, or run: sudo tailscale logout && sudo tailscale up --login-server=%s --auth-key=file:<key-file> --accept-dns=false", opts.HeadscaleURL)
-	}
-
-	if wasOldNetwork {
-		// Best-effort: when the new Headscale shares the old server's URL (with a new noise key),
-		// tailscale logout often fails trying to reach the old control plane; --force-reauth below resets it.
-		logoutArgs := append(append([]string(nil), prefix...), "tailscale", "logout")
-		if err := runInteractiveOrCaptured(ctx, opts.Runner, logoutArgs[0], logoutArgs[1:], opts.In, opts.Out, false); err != nil {
-			fmt.Fprintf(opts.Out, "    note: tailscale logout returned an error against the old network (continuing with --force-reauth).\n")
-		}
-	}
-
-	upArgs := append(append([]string(nil), prefix...), "tailscale", "up",
-		"--login-server="+opts.HeadscaleURL,
-		"--auth-key=file:"+keyFile,
-		"--accept-dns=false",
-		"--force-reauth",
-		"--timeout=60s",
-	)
-	if err := runInteractiveOrCaptured(ctx, opts.Runner, upArgs[0], upArgs[1:], opts.In, opts.Out, len(prefix) > 0 && !opts.NonInteractive); err != nil {
-		return fmt.Errorf("tailscale up failed: %w", err)
+	loginArgs := append(append([]string(nil), prefix...), buildTailscaleLoginArgs(opts.HeadscaleURL, keyFile, prefs)...)
+	if err := runInteractiveOrCaptured(ctx, opts.Runner, loginArgs[0], loginArgs[1:], opts.In, opts.Out, len(prefix) > 0 && !opts.NonInteractive); err != nil {
+		rollbackProfile()
+		return fmt.Errorf("tailscale login failed: %w", err)
 	}
 
 	// Verify the workstation now appears in the NEW Headscale's node table.
@@ -532,18 +613,23 @@ func EnsureWorkstationEnrolled(ctx context.Context, opts WorkstationEnrollOption
 		if stErr == nil && newKey != "" {
 			if curNodes, listErr := listHeadscaleNodes(ctx, opts.Runner, opts.KnownHostsPath, opts.SSHKeyPath, opts.BrightSSHUser, opts.BrightSSHHost); listErr == nil {
 				if nodeListHasKey(curNodes, newKey) {
-					fmt.Fprintf(opts.Out, "    Workstation enrolled and verified in new Headscale.\n")
+					fmt.Fprintf(opts.Out, "    Workstation enrolled in new Headscale (previous profile kept).\n")
+					if prevProfileID != "" {
+						fmt.Fprintf(opts.Out, "    note: switch back to the old network anytime with `tailscale switch %s`.\n", prevProfileID)
+					}
 					return nil
 				}
 			}
 		}
 		select {
 		case <-ctx.Done():
+			rollbackProfile()
 			return ctx.Err()
 		case <-time.After(time.Second):
 		}
 	}
-	return errors.New("workstation ran tailscale up but did not appear in the new Headscale node list")
+	rollbackProfile()
+	return errors.New("workstation ran tailscale login but did not appear in the new Headscale node list")
 }
 
 func tailscalePrivilegePrefix(ctx context.Context, runner CmdRunner, nonInteractive bool) ([]string, bool) {
@@ -624,16 +710,48 @@ func listHeadscaleNodes(ctx context.Context, runner CmdRunner, knownHostsPath, k
 }
 
 func createPreauthKey(ctx context.Context, runner CmdRunner, knownHostsPath, keyPath, user, host, tag, expiration string) (string, error) {
-	script := fmt.Sprintf(`set -euo pipefail
-uid=$(sudo -n docker exec aitown-headscale headscale users list -o json | jq -r '.[] | select(.name == "%s") | .id' | head -n1)
-if [ -z "$uid" ]; then
-  sudo -n docker exec aitown-headscale headscale users create %s >/dev/null
-  uid=$(sudo -n docker exec aitown-headscale headscale users list -o json | jq -r '.[] | select(.name == "%s") | .id' | head -n1)
-fi
-sudo -n docker exec aitown-headscale headscale preauthkeys create --user "$uid" --tags %s --expiration %s | tail -n1`,
-		DefaultHeadscaleUser, DefaultHeadscaleUser, DefaultHeadscaleUser, tag, expiration)
-	args := append(sshBaseArgs(knownHostsPath, keyPath, true), user+"@"+host, "bash -s")
-	stdout, _, err := runner(ctx, "ssh", args, strings.NewReader(script), nil)
+	listArgs := append(sshBaseArgs(knownHostsPath, keyPath, true), user+"@"+host, "sudo -n docker exec aitown-headscale headscale users list -o json")
+	findUserID := func() (int, error) {
+		out, _, err := runner(ctx, "ssh", listArgs, nil, nil)
+		if err != nil {
+			return 0, fmt.Errorf("list Headscale users on %s: %w", host, err)
+		}
+		trimmed := strings.TrimSpace(out)
+		if trimmed == "" || trimmed == "null" {
+			return 0, nil
+		}
+		var users []struct {
+			ID   int    `json:"id"`
+			Name string `json:"name"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &users); err != nil {
+			return 0, fmt.Errorf("parse Headscale users JSON: %w", err)
+		}
+		for _, u := range users {
+			if u.Name == DefaultHeadscaleUser && u.ID > 0 {
+				return u.ID, nil
+			}
+		}
+		return 0, nil
+	}
+	uid, err := findUserID()
+	if err != nil {
+		return "", err
+	}
+	if uid == 0 {
+		createArgs := append(sshBaseArgs(knownHostsPath, keyPath, true), user+"@"+host,
+			fmt.Sprintf("sudo -n docker exec aitown-headscale headscale users create %s", DefaultHeadscaleUser))
+		if _, _, err := runner(ctx, "ssh", createArgs, nil, nil); err != nil {
+			return "", fmt.Errorf("create Headscale user %s on %s: %w", DefaultHeadscaleUser, host, err)
+		}
+		uid, err = findUserID()
+		if err != nil || uid == 0 {
+			return "", fmt.Errorf("failed to resolve Headscale user %s ID on %s", DefaultHeadscaleUser, host)
+		}
+	}
+	keyArgs := append(sshBaseArgs(knownHostsPath, keyPath, true), user+"@"+host,
+		fmt.Sprintf("sudo -n docker exec aitown-headscale headscale preauthkeys create --user %d --tags %s --expiration %s", uid, tag, expiration))
+	stdout, _, err := runner(ctx, "ssh", keyArgs, nil, nil)
 	if err != nil {
 		// Never include stdout or stderr that could contain key material.
 		return "", fmt.Errorf("failed to create Headscale preauth key for %s on %s: %w", tag, host, err)
@@ -644,6 +762,53 @@ sudo -n docker exec aitown-headscale headscale preauthkeys create --user "$uid" 
 		return "", errors.New("headscale returned an empty preauth key")
 	}
 	return key, nil
+}
+
+func needsBrightConvergence(liveConfigYAML, internalDomain, handoverTS string) bool {
+	if strings.TrimSpace(liveConfigYAML) == "" || internalDomain == "" || handoverTS == "" {
+		return true
+	}
+	var cfg struct {
+		DNS struct {
+			ExtraRecords []struct {
+				Name  string `yaml:"name"`
+				Value string `yaml:"value"`
+			} `yaml:"extra_records"`
+		} `yaml:"dns"`
+	}
+	if err := yaml.Unmarshal([]byte(liveConfigYAML), &cfg); err != nil {
+		return true
+	}
+	want := "handover." + internalDomain
+	for _, rec := range cfg.DNS.ExtraRecords {
+		if rec.Name == want && rec.Value == handoverTS {
+			return false
+		}
+	}
+	return true
+}
+
+func writeInstallMode(ctx context.Context, runner CmdRunner, knownHostsPath, keyPath, user, host, mode, snapshot string) error {
+	content := "mode=" + mode + "\n"
+	if snapshot != "" {
+		content += "snapshot=" + snapshot + "\n"
+	}
+	cmd := "sh -c 'if [ \"$(id -u)\" -eq 0 ]; then S=\"\"; else S=\"sudo -n\"; fi; $S install -d -m 0755 /var/lib/aitown && $S sh -c \"umask 077 && cat >/var/lib/aitown/install-mode\"'"
+	args := append(sshBaseArgs(knownHostsPath, keyPath, true), user+"@"+host, cmd)
+	_, stderr, err := runner(ctx, "ssh", args, strings.NewReader(content), nil)
+	if err != nil {
+		return fmt.Errorf("%w (%s)", err, strings.TrimSpace(stderr))
+	}
+	return nil
+}
+
+func clearInstallMode(ctx context.Context, runner CmdRunner, knownHostsPath, keyPath, user, host string) error {
+	args := append(sshBaseArgs(knownHostsPath, keyPath, true), user+"@"+host, "sudo -n rm -f /var/lib/aitown/install-mode")
+	_, stderr, err := runner(ctx, "ssh", args, nil, nil)
+	if err != nil {
+		return fmt.Errorf("%w (%s)", err, strings.TrimSpace(stderr))
+	}
+	return nil
 }
 
 func retireHeadscaleNode(ctx context.Context, runner CmdRunner, knownHostsPath, keyPath, user, host, nodeName string) error {
