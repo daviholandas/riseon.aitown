@@ -48,9 +48,10 @@ locals {
     ]...)
   )
 
-  # Import only records whose id was provided; a record without an id is created.
+  # Import only records whose id was provided; a record without an id is created. The provider imports a record as
+  # <zone_id>/<dns_record_id>.
   dns_imports = {
-    for key, record in local.dns_records : key => var.dns_record_ids[key]
+    for key, record in local.dns_records : key => "${var.cloudflare_zone_id}/${var.dns_record_ids[key]}"
     if contains(keys(var.dns_record_ids), key) && var.dns_record_ids[key] != ""
   }
 
