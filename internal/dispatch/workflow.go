@@ -655,7 +655,7 @@ func (s *Service) advance(ctx context.Context, c *card) error {
 		if p == nil {
 			return nil
 		}
-		checks, feedback, err := s.checks(ctx, c.repo, p.Head.SHA)
+		checks, feedback, _, err := s.checksReport(ctx, c.repo, p.Head.SHA)
 		if err != nil {
 			return err
 		}

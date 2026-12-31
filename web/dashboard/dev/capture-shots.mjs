@@ -103,6 +103,56 @@ async function main() {
       }
     }
 
+    if (mode === 'final') {
+      await browser.evalJs(`
+        localStorage.setItem('factory_dashboard_theme', 'dark');
+        document.documentElement.setAttribute('data-theme', 'dark');
+      `);
+      for (const vp of [VIEWPORTS[2], VIEWPORTS[0]]) {
+        await browser.setViewport(vp.width, vp.height, vp.mobile);
+
+        // 1. pull-request item (#53, closed)
+        await browser.evalJs(`window.location.hash = '#item/octo-org/billing-api/53'`);
+        await browser.waitFor(`document.querySelector('.awaiting-merge-note') && document.querySelectorAll('.step').length === 7`);
+        await new Promise((r) => setTimeout(r, 180));
+        await browser.screenshot(path.join(OUT_DIR, `pull-request-${vp.name}-dark.png`), true);
+
+        // 2. same item with details open showing neutral warning and cache tokens
+        await browser.evalJs(`document.querySelector('[data-run-id="run-53-1"] .run-details-summary').click()`);
+        await browser.waitFor(`document.querySelector('.run-warning-note') && document.querySelector('.step-timeline')`);
+        await new Promise((r) => setTimeout(r, 180));
+        await browser.screenshot(path.join(OUT_DIR, `details-warning-cache-${vp.name}-dark.png`), true);
+
+        // 3. board with pending card (#101 delayed move)
+        await setScenario(baseUrl, 'default');
+        await browser.evalJs(`window.location.hash = '#board'`);
+        await browser.waitFor(`document.querySelector('.kanban-col[data-stage="refining"] .kanban-card[data-number="101"]')`);
+        await new Promise((r) => setTimeout(r, 350));
+        await fetch(`${baseUrl}/__dev/action-control`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ delayMs: 1200 }),
+        });
+        await browser.evalJs(`document.querySelector('.kanban-card[data-number="101"]').scrollIntoView({ block: 'center', inline: 'center' })`);
+        await browser.evalJs(`document.querySelector('.kanban-card[data-number="101"] button[aria-label*="Mover"]').click()`);
+        await browser.waitFor(`document.querySelector('.move-option-btn')`);
+        await browser.evalJs(`Array.from(document.querySelectorAll('.move-option-btn')).find((b) => b.textContent.includes('Pronto')).click()`);
+        await browser.waitFor(`document.querySelector('#confirm-title')`);
+        await browser.evalJs(`document.querySelector('.modal-actions .btn-primary').click()`);
+        await browser.waitFor(`document.querySelector('.kanban-card[data-number="101"].is-pending')`, 1000);
+        await new Promise((r) => setTimeout(r, 150));
+        await browser.screenshot(path.join(OUT_DIR, `board-pending-${vp.name}-dark.png`), true);
+        await fetch(`${baseUrl}/__dev/action-control`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ reset: true }),
+        });
+        await browser.waitFor(`!document.querySelector('.kanban-card.is-pending')`, 4000);
+      }
+      console.log(`Captured screenshots in ${OUT_DIR}`);
+      return;
+    }
+
     if (mode === 'pull-request') {
       for (const theme of THEMES) {
         await browser.evalJs(`

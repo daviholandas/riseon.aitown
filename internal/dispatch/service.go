@@ -233,8 +233,11 @@ func (s *Service) record(repo string, n int) *record {
 }
 
 const (
-	wakeMinInterval     = 100 * time.Millisecond
-	maxConsecutiveWakes = 6
+	wakeMinInterval = 100 * time.Millisecond
+	// Enough for a full single-item lifecycle (ready -> engineer -> review ->
+	// pull-request -> merge -> staging) without waiting for the poll interval,
+	// while still bounding runaway loops.
+	maxConsecutiveWakes = 16
 )
 
 func (s *Service) signalWake() {

@@ -378,11 +378,15 @@ function buildDefaultScenario() {
         started_at: ago(25),
         finished_at: ago(15),
         input_tokens: 6800,
+        fresh_input_tokens: 2400,
+        cached_input_tokens: 4400,
         output_tokens: 520,
         summary: 'Revisão independente aprovada no commit atual.',
+        warning: 'A execução excedeu a reserva de tokens (run_token_reserve: 5000; usados: 7320).',
         error: null,
+        review: { decision: 'approved', findings: { low: 1 } },
       },
-      allowed_moves: [],
+      allowed_moves: ['backlog'],
       body_markdown: 'Aplicar backoff exponencial com limite de tentativas para entregas de webhook.',
       runs: [
         {
@@ -395,9 +399,13 @@ function buildDefaultScenario() {
           started_at: ago(25),
           finished_at: ago(15),
           input_tokens: 6800,
+          fresh_input_tokens: 2400,
+          cached_input_tokens: 4400,
           output_tokens: 520,
           summary: 'Revisão independente aprovada no commit atual.',
+          warning: 'A execução excedeu a reserva de tokens (run_token_reserve: 5000; usados: 7320).',
           error: null,
+          review: { decision: 'approved', findings: { low: 1 } },
         },
       ],
       events: [
@@ -1108,6 +1116,17 @@ function buildDefaultTraces() {
       truncated: false,
       steps: [],
       diagnostics: '',
+    },
+    'octo-org/billing-api#53:run-53-1': {
+      available: true,
+      live: false,
+      truncated: false,
+      diagnostics: '',
+      steps: [
+        { seq: 1, at: stepAt(25, 0), kind: 'phase', status: 'ok', title: 'Enviado ao Hermes' },
+        { seq: 2, at: stepAt(20, 0), kind: 'model', status: 'ok', title: 'Análise do PR #207', provider: 'zai', model: 'glm-5.4', duration_ms: 3100, input_tokens: 6800, output_tokens: 520 },
+        { seq: 3, at: stepAt(15, 0), kind: 'phase', status: 'ok', title: 'Publicado no GitHub' },
+      ],
     },
   };
 }

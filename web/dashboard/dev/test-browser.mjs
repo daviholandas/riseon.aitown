@@ -976,3 +976,69 @@ test('15. Closing filter select without a change resumes deferred SSE rendering'
   await browser.waitFor(`document.body.innerText.includes('APOS_SEGUNDO_CLIQUE')`, 1500);
 });
 
+test('16. Pull-request owner merge notice, warning & cache tokens inside details, pending keeps details open, and phone width', async () => {
+  await setScenario('default');
+
+  // Overview "Sua vez" contains #53 exactly once with "Aguardando seu merge"
+  await browser.evalJs(`window.location.hash = '#overview'`);
+  await browser.waitFor(`document.querySelector('#owner-turn-heading')`);
+  const overviewCount = await browser.evalJs(`
+    Array.from(document.querySelectorAll('.owner-card')).filter((c) => c.innerText.includes('octo-org/billing-api #53')).length
+  `);
+  assert.equal(overviewCount, 1, 'pull-request item #53 must appear in Sua vez exactly once');
+
+  // Board card shows "Aguardando seu merge" chip
+  await browser.evalJs(`window.location.hash = '#board'`);
+  await browser.waitFor(`document.querySelector('.kanban-card[data-number="53"]')`);
+  assert.match(await browser.evalJs(`document.querySelector('.kanban-card[data-number="53"]').innerText`), /Aguardando seu merge/);
+
+  // Item detail on 390px phone: merge notice visible, warning hidden while closed, open shows neutral warning & cache tokens
+  await browser.setViewport(390, 844, true);
+  await browser.evalJs(`window.location.hash = '#item/octo-org/billing-api/53'`);
+  await browser.waitFor(`document.querySelector('[data-run-id="run-53-1"] .run-details-summary')`);
+  const closedState = await browser.evalJs(`({
+    notice: document.querySelector('.awaiting-merge-note')?.innerText || '',
+    prHref: document.querySelector('.awaiting-merge-note a')?.getAttribute('href') || '',
+    hasWarningClosed: document.body.innerText.includes('excedeu a reserva de tokens'),
+    docOverflow: document.documentElement.scrollWidth - window.innerWidth,
+  })`);
+  assert.match(closedState.notice, /Aguardando você: revise e faça o merge do PR #207 no GitHub\./);
+  assert.equal(closedState.prHref, 'https://github.com/octo-org/billing-api/pull/207');
+  assert.equal(closedState.hasWarningClosed, false, 'Warning must not appear while details are closed');
+  assert.ok(closedState.docOverflow <= 1, `Phone 390px overflow: ${closedState.docOverflow}px`);
+
+  // Open details -> shows neutral warning and cache token split
+  await browser.evalJs(`document.querySelector('[data-run-id="run-53-1"] .run-details-summary').click()`);
+  await browser.waitFor(`document.querySelector('.run-warning-note')`);
+  const openState = await browser.evalJs(`({
+    metaText: document.querySelector('.run-details-meta')?.innerText || '',
+    warningText: document.querySelector('.run-warning-note')?.innerText || '',
+    isOpen: Boolean(document.querySelector('[data-run-id="run-53-1"] .run-details')?.open),
+    docOverflow: document.documentElement.scrollWidth - window.innerWidth,
+  })`);
+  assert.equal(openState.isOpen, true);
+  assert.match(openState.metaText, /Entrada: 6\.800 tokens \(4\.400 em cache\)/);
+  assert.match(openState.warningText, /excedeu a reserva de tokens/);
+  assert.ok(openState.docOverflow <= 1, `Phone 390px overflow with open details: ${openState.docOverflow}px`);
+
+  // Pending move attempt / API error on #53 keeps opened <details> open
+  await fetch(`${baseUrl}/__dev/action-control`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ delayMs: 250, errorStatus: 502, errorMessage: 'GitHub indisponível.' }),
+  });
+  await browser.evalJs(`Array.from(document.querySelectorAll('.action-bar button')).find((b) => b.textContent.includes('Backlog')).click()`);
+  await browser.waitFor(`document.querySelector('.action-bar[aria-busy="true"]')`, 400);
+  const openDuringPending = await browser.evalJs(`Boolean(document.querySelector('[data-run-id="run-53-1"] .run-details')?.open)`);
+  assert.equal(openDuringPending, true, 'Opened details must stay open while action is pending');
+  await browser.waitFor(`document.querySelector('.toast-error')?.textContent.includes('GitHub indisponível.')`, 2500);
+  const openAfterError = await browser.evalJs(`Boolean(document.querySelector('[data-run-id="run-53-1"] .run-details')?.open)`);
+  assert.equal(openAfterError, true, 'Opened details must stay open after action finishes');
+  await fetch(`${baseUrl}/__dev/action-control`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ reset: true }),
+  });
+  await browser.setViewport(1440, 900, false);
+});
+

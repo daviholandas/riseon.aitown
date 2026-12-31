@@ -6,17 +6,20 @@ import assert from 'node:assert/strict';
 import {
   NO_DATA,
   OWNER_ACTION_LABELS,
+  awaitingOwnerMergeMessage,
   buildRunReportText,
   eventText,
   explainFailure,
   findFailingStep,
   formatDurationMs,
   formatHours,
+  formatInputTokensLine,
   formatInt,
   formatNullable,
   formatPercent,
   formatReviewFindings,
   guidanceForProblem,
+  isAwaitingOwnerMerge,
   isRemoved,
   isStagingUnconfigured,
   needsMoveConfirmation,
@@ -33,6 +36,7 @@ import { stageStepper } from '../js/ui.js';
 import { renderMetricsView } from '../js/views/metrics.js';
 import { renderDetailView } from '../js/views/detail.js';
 import { renderBoardView } from '../js/views/board.js';
+import { renderOverviewView } from '../js/views/overview.js';
 import { validateDraftChain } from '../js/views/agents.js';
 
 test('safeHttpsUrl allows only valid https URLs', () => {
@@ -914,4 +918,110 @@ test('renderBoardView shows pending state on card and disables move button', () 
   const moveBtn = collectNodes(card).find((n) => n.tagName === 'button' && nodeText(n).includes('Mover'));
   assert.ok(moveBtn);
   assert.equal(moveBtn.attrs.disabled, '');
+});
+
+test('PART 2: warning only inside details, cache token split, run_token_limit mapping, and pull-request owner merge UX', () => {
+  const noop = { navigate() {}, openItem() {}, moveItem() {}, acceptHistory() {}, retryItem() {}, stopItem() {}, openCreateModal() {}, refreshAll() {} };
+
+  // 1. run_token_limit has its own entry, distinct from budget_exceeded (run_token_reserve).
+  const hardLimit = explainFailure({
+    run: { role: 'engineer', state: 'failed', error: 'A execução foi interrompida por atingir o limite rígido de tokens (20000000 tokens; limite run_token_limit na configuração).' },
+  });
+  assert.equal(hardLimit.id, 'run_token_limit');
+  assert.match(hardLimit.next, /run_token_limit/);
+  assert.match(hardLimit.next, /Divida a tarefa/);
+
+  const reserveOld = explainFailure({
+    run: { role: 'engineer', state: 'failed', error: 'A execução excedeu a reserva de tokens (limite run_token_reserve na configuração).' },
+  });
+  assert.equal(reserveOld.id, 'budget_exceeded');
+
+  // 2. Token line shows cache split only when new fields exist.
+  assert.equal(formatInputTokensLine({ input_tokens: 6800 }, 6800), 'Entrada: 6.800 tokens');
+  assert.equal(
+    formatInputTokensLine({ input_tokens: 6800, fresh_input_tokens: 2400, cached_input_tokens: 4400 }, 6800),
+    'Entrada: 6.800 tokens (4.400 em cache)',
+  );
+
+  // 3. Warning hidden while closed, shown neutrally inside open details, with approved reviewer findings.
+  const prItem = {
+    repo: 'octo-org/billing-api',
+    number: 53,
+    title: 'Retentar webhook',
+    stage: 'pull-request',
+    blocked: false,
+    needs_owner: false,
+    allowed_moves: [],
+    pr: { number: 207, url: 'https://github.com/octo-org/billing-api/pull/207', checks: 'passing', review: 'approved' },
+    run: {
+      id: 'r-53',
+      role: 'reviewer',
+      state: 'succeeded',
+      provider: 'zai',
+      model: 'glm-5.4',
+      attempt: 1,
+      input_tokens: 6800,
+      fresh_input_tokens: 2400,
+      cached_input_tokens: 4400,
+      output_tokens: 520,
+      summary: 'Aprovado.',
+      warning: 'A execução excedeu a reserva de tokens (run_token_reserve: 5000; usados: 7320).',
+      review: { decision: 'approved', findings: { low: 1 } },
+    },
+    runs: [],
+  };
+  prItem.runs = [prItem.run];
+
+  assert.equal(isAwaitingOwnerMerge(prItem), true);
+  assert.equal(awaitingOwnerMergeMessage(prItem), 'Aguardando você: revise e faça o merge do PR #207 no GitHub.');
+  assert.equal(isAwaitingOwnerMerge({ ...prItem, blocked: true }), false);
+
+  const closedRoot = withFakeDoc(() =>
+    renderDetailView({ detail: { loading: false, error: null, data: prItem }, route: { repo: prItem.repo, number: prItem.number } }, noop),
+  );
+  const closedText = nodeText(closedRoot);
+  assert.equal(closedText.includes('excedeu a reserva de tokens'), false, 'Warning must not show while details are closed');
+  assert.match(closedText, /Aguardando você: revise e faça o merge do PR #207 no GitHub\./);
+  assert.match(closedText, /Aprovado/);
+  assert.match(closedText, /1 baixo/);
+  const prLinks = collectNodes(closedRoot).filter((n) => n.tagName === 'a' && n.attrs?.href === 'https://github.com/octo-org/billing-api/pull/207');
+  assert.ok(prLinks.length >= 1, 'Expected safe https link to PR #207');
+
+  const openRoot = withFakeDoc(() =>
+    renderDetailView(
+      {
+        detail: { loading: false, error: null, data: prItem },
+        route: { repo: prItem.repo, number: prItem.number },
+        detailUi: { expandedRuns: new Set(['r-53']), expandedSteps: new Set(), runFilters: {}, diagnosticsOpen: new Set() },
+      },
+      noop,
+    ),
+  );
+  const openText = nodeText(openRoot);
+  assert.match(openText, /excedeu a reserva de tokens/);
+  assert.match(openText, /Entrada: 6\.800 tokens \(4\.400 em cache\)/);
+  const warnNode = collectNodes(openRoot).find((n) => n.className && n.className.includes('run-warning-note'));
+  assert.ok(warnNode);
+
+  // 4. Board chip & overview "Sua vez" contains it exactly once (even if needs_owner is already true).
+  const boardRoot = withFakeDoc(() =>
+    renderBoardView(
+      { board: { loading: false, error: null, data: { items: [prItem] } }, projects: { data: null }, filters: { repo: 'all', type: 'all', priority: 'all' }, activeMobileStage: 'pull-request' },
+      { ...noop, resetFilters() {}, setFilter() {}, flushPendingRender() {} },
+    ),
+  );
+  assert.match(nodeText(boardRoot), /Aguardando seu merge/);
+
+  const overviewRoot = withFakeDoc(() =>
+    renderOverviewView(
+      {
+        board: { loading: false, error: null, data: { items: [{ ...prItem, needs_owner: true }, { ...prItem, number: 54, needs_owner: false, pr: { number: 208, url: 'https://github.com/octo-org/billing-api/pull/208', checks: 'passing', review: 'approved' } }] } },
+        projects: { data: null },
+        agents: { data: null },
+      },
+      noop,
+    ),
+  );
+  const ownerCards = collectNodes(overviewRoot).filter((n) => n.tagName === 'article' && n.className.includes('owner-card'));
+  assert.equal(ownerCards.length, 2, 'Each pull-request item must appear in Sua vez exactly once');
 });
