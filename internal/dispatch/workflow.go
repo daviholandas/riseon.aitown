@@ -941,6 +941,9 @@ func (s *Service) resume(ctx context.Context, c card, r *record) error {
 			x.Phase = "running"
 			return s.save()
 		}
+		// The receipt is journaled before parsing and may contain agent-supplied
+		// credentials in JSON strings; redact before the first state write.
+		receipt.Summary = redactTraceSecrets(receipt.Summary)
 		x.Result = receipt
 		s.account(run, receipt)
 		s.tracePhase(x.ID, "ok", "Resposta recebida do Hermes")
@@ -1118,6 +1121,9 @@ func (s *Service) applyResult(ctx context.Context, c card, r *record, ck checkou
 		}
 		if output.blocked {
 			run.BlockedReason = cleanOwnerText(output.blockedReason, 2000)
+			if run.BlockedReason == "" {
+				run.BlockedReason = "O motivo informado ficou vazio após a limpeza."
+			}
 			run.Risks = nil
 			run.TestsRun = nil
 			for _, risk := range output.risks {
@@ -1439,7 +1445,7 @@ func (s *Service) checksReport(ctx context.Context, repo, sha string) (string, s
 		}
 	}
 	state := "passing"
-	var failures []string
+	var failures []check
 	results := make([]checkResult, 0, len(required.Checks))
 	for _, name := range required.Checks {
 		check := latest[name]
@@ -1447,7 +1453,7 @@ func (s *Service) checksReport(ctx context.Context, repo, sha string) (string, s
 		case check.Status != "completed":
 			state = "pending"
 		case check.Conclusion != "success":
-			failures = append(failures, name)
+			failures = append(failures, check)
 		}
 		results = append(results, checkResult{
 			Name:       name,
@@ -1456,7 +1462,7 @@ func (s *Service) checksReport(ctx context.Context, repo, sha string) (string, s
 		})
 	}
 	if len(failures) > 0 {
-		return "failing", "Failed required GitHub checks: " + strings.Join(failures, ", ") + ".", results, nil
+		return "failing", s.failureEvidence(ctx, repo, failures), results, nil
 	}
 	return state, "", results, nil
 }

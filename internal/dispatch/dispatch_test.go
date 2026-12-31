@@ -392,6 +392,10 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		f.reviews = append(f.reviews, ghReview{ID: int64(len(f.reviews) + 1), Commit: req.Commit, State: "COMMENTED", Body: req.Body, User: identity{testBot}})
 		reply(w, 200, f.reviews[len(f.reviews)-1])
+	case strings.HasPrefix(path, "/actions/runs/") && strings.HasSuffix(path, "/jobs"):
+		w.WriteHeader(http.StatusForbidden)
+	case strings.HasPrefix(path, "/check-runs/") && strings.HasSuffix(path, "/annotations"):
+		reply(w, 200, []any{})
 	case strings.HasSuffix(path, "/check-runs"):
 		result := []check{}
 		if f.checksFail || f.checksPass {

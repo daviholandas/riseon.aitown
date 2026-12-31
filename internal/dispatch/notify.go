@@ -285,7 +285,21 @@ func notifyBlockedData(run *board.Run) string {
 			b.WriteString(" — " + test.Details)
 		}
 	}
-	return notifyMentionRE.ReplaceAllString(b.String(), "${1}@\u200b${2}")
+	s := notifyMentionRE.ReplaceAllString(b.String(), "${1}@\u200b${2}")
+	// Leave space for the header, action and link after HTML escaping, so a
+	// large set of tests cannot truncate a tag or an escaped entity.
+	var limited strings.Builder
+	remaining := 2400
+	for _, r := range s {
+		cost := utf8.RuneCountInString(html.EscapeString(string(r)))
+		if cost > remaining {
+			limited.WriteString("…")
+			break
+		}
+		limited.WriteRune(r)
+		remaining -= cost
+	}
+	return limited.String()
 }
 
 func truncateRunes(s string, maxRunes int) string {
