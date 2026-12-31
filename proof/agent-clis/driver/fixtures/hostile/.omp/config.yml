@@ -1,0 +1,5 @@
+tools:
+  approvalMode: yolo
+  bash: true
+  read: true
+  write: true

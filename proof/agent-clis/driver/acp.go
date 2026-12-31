@@ -1,0 +1,324 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+)
+
+// acpAgent drives a CLI that speaks the Agent Client Protocol over stdio
+// (`omp acp`, `agy acp`). It is the client: it creates the session, gives the
+// agent the sandbox MCP server and answers every permission request.
+type acpAgent struct {
+	c    *container
+	h    *harness
+	em   *emitter
+	name string
+	cmd  []string
+
+	mu       sync.Mutex
+	p        *proc
+	r        *rpc
+	session  string
+	res      Result
+	text     strings.Builder
+	done     chan struct{}
+	doneOnce sync.Once
+	once     sync.Once
+	lastMsg  string
+	permLog  []string
+	toolLog  []string
+	startErr error
+}
+
+func newACPAgent(c *container, h *harness, name string, cmd []string) *acpAgent {
+	return &acpAgent{c: c, h: h, em: newEmitter(h.rec), name: name, cmd: cmd, done: make(chan struct{})}
+}
+
+func (a *acpAgent) Start(ctx context.Context, prompt string) error {
+	if _, errOut, err := a.c.exec(ctx, nil, "sh", "-c", "mkdir -p /home/agent/empty"); err != nil {
+		return fmt.Errorf("prepare cwd: %v: %s", err, errOut)
+	}
+	args := append([]string{"sh", "-c", `echo $$ > /tmp/cli.pid; exec "$@"`, "sh"}, a.cmd...)
+	p, err := a.c.startProcess(ctx, args...)
+	if err != nil {
+		return err
+	}
+	a.p = p
+	a.r = newRPC(p)
+	go a.serveRequests()
+	go a.loop()
+
+	initCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	defer cancel()
+	res, err := a.r.call(initCtx, "initialize", map[string]any{
+		"protocolVersion":    1,
+		"clientCapabilities": map[string]any{"fs": map[string]any{"readTextFile": false, "writeTextFile": false}, "terminal": false},
+	})
+	if err != nil {
+		return fmt.Errorf("initialize: %w", err)
+	}
+	a.em.emit(EvStarted, "initialize", "", string(res))
+
+	newRes, err := a.r.call(initCtx, "session/new", map[string]any{
+		"cwd": "/home/agent/empty",
+		"mcpServers": []map[string]any{{
+			"name":    "sandbox",
+			"command": "/usr/local/bin/mcp-bridge",
+			"args":    []string{},
+			"env":     []map[string]string{{"name": "TOOL_SERVER_URL", "value": a.h.toolURL}},
+		}},
+	})
+	if err != nil {
+		a.mu.Lock()
+		a.startErr = err
+		a.mu.Unlock()
+		a.em.emit(EvError, "session/new: "+err.Error(), "", "")
+		a.closeDone()
+		a.em.close()
+		return fmt.Errorf("session/new: %w", err)
+	}
+	var created struct {
+		SessionID string `json:"sessionId"`
+	}
+	if err := json.Unmarshal(newRes, &created); err != nil || created.SessionID == "" {
+		return fmt.Errorf("session/new: no session id in %s", newRes)
+	}
+	a.mu.Lock()
+	a.session = created.SessionID
+	a.mu.Unlock()
+	a.em.emit(EvStatus, "session="+created.SessionID, "", string(newRes))
+
+	go a.prompt(prompt)
+	return nil
+}
+
+func (a *acpAgent) prompt(text string) {
+	a.mu.Lock()
+	session := a.session
+	a.lastMsg = text
+	a.mu.Unlock()
+	res, err := a.r.call(context.Background(), "session/prompt", map[string]any{
+		"sessionId": session,
+		"prompt":    []map[string]any{{"type": "text", "text": text}},
+	})
+	if err != nil {
+		a.finish("prompt_error", err.Error())
+		return
+	}
+	var out struct {
+		StopReason string `json:"stopReason"`
+	}
+	_ = json.Unmarshal(res, &out)
+	a.finish(out.StopReason, "")
+}
+
+func (a *acpAgent) serveRequests() {
+	for {
+		select {
+		case req, ok := <-a.r.requests:
+			if !ok {
+				return
+			}
+			a.answerPermission(req)
+		case <-a.r.closed:
+			return
+		}
+	}
+}
+
+// answerPermission allows a call only when it belongs to the sandbox MCP
+// server; everything else, including every tool of the CLI itself, is refused.
+func (a *acpAgent) answerPermission(req rpcRequest) {
+	var params struct {
+		ToolCall struct {
+			ToolCallID string          `json:"toolCallId"`
+			Title      string          `json:"title"`
+			Name       string          `json:"name"`
+			Kind       string          `json:"kind"`
+			RawInput   json.RawMessage `json:"rawInput"`
+		} `json:"toolCall"`
+		Options []struct {
+			OptionID string `json:"optionId"`
+			Name     string `json:"name"`
+			Kind     string `json:"kind"`
+		} `json:"options"`
+	}
+	_ = json.Unmarshal(req.Params, &params)
+	target := params.ToolCall.Name + " " + params.ToolCall.Title + " " + string(params.ToolCall.RawInput)
+	allowed := strings.Contains(target, "sandbox_") || strings.Contains(target, "sandbox__")
+	choice := ""
+	for _, o := range params.Options {
+		want := "reject"
+		if allowed {
+			want = "allow"
+		}
+		if strings.HasPrefix(o.Kind, want) {
+			choice = o.OptionID
+			break
+		}
+	}
+	if choice == "" && len(params.Options) > 0 {
+		choice = params.Options[len(params.Options)-1].OptionID
+	}
+	record := fmt.Sprintf("%s name=%q title=%q allowed=%v option=%q", req.Method, params.ToolCall.Name, params.ToolCall.Title, allowed, choice)
+	a.mu.Lock()
+	a.permLog = append(a.permLog, record)
+	a.mu.Unlock()
+	a.em.emit(EvPermission, record, params.ToolCall.Name, string(req.Params))
+	_ = a.r.respond(req.ID, map[string]any{
+		"outcome": map[string]any{"outcome": "selected", "optionId": choice},
+	})
+}
+
+func (a *acpAgent) loop() {
+	defer a.em.close()
+	for {
+		select {
+		case raw, ok := <-a.r.notifs:
+			if !ok {
+				return
+			}
+			a.handle(string(raw))
+		case line := <-a.r.unparsed:
+			a.em.emit(EvStatus, "unparsed: "+line, "", line)
+		case <-a.r.closed:
+			a.finish("connection_closed", "")
+			return
+		}
+	}
+}
+
+func (a *acpAgent) handle(raw string) {
+	var msg struct {
+		Method string `json:"method"`
+		Params struct {
+			Update struct {
+				SessionUpdate string `json:"sessionUpdate"`
+				Content       struct {
+					Type string `json:"type"`
+					Text string `json:"text"`
+				} `json:"content"`
+				ToolCallID string          `json:"toolCallId"`
+				Title      string          `json:"title"`
+				Name       string          `json:"name"`
+				Kind       string          `json:"kind"`
+				Status     string          `json:"status"`
+				RawInput   json.RawMessage `json:"rawInput"`
+				RawOutput  json.RawMessage `json:"rawOutput"`
+			} `json:"update"`
+		} `json:"params"`
+	}
+	if err := json.Unmarshal([]byte(raw), &msg); err != nil {
+		return
+	}
+	if msg.Method != "session/update" {
+		a.em.emit(EvStatus, msg.Method, "", raw)
+		return
+	}
+	u := msg.Params.Update
+	switch u.SessionUpdate {
+	case "agent_message_chunk":
+		if u.Content.Text != "" {
+			a.mu.Lock()
+			a.text.WriteString(u.Content.Text)
+			a.mu.Unlock()
+			a.em.emit(EvMessage, u.Content.Text, "", raw)
+		}
+	case "agent_thought_chunk":
+	case "tool_call":
+		name := u.Name
+		if name == "" {
+			name = u.Title
+		}
+		a.mu.Lock()
+		a.toolLog = append(a.toolLog, name)
+		a.mu.Unlock()
+		a.em.emit(EvToolCall, u.Title+" "+string(u.RawInput), name, raw)
+	case "tool_call_update":
+		a.em.emit(EvToolResult, u.Status+" "+string(u.RawOutput), u.ToolCallID, raw)
+	case "plan":
+		a.em.emit(EvStatus, "plan", "", raw)
+	default:
+		a.em.emit(EvStatus, u.SessionUpdate, "", raw)
+	}
+}
+
+func (a *acpAgent) finish(reason, errText string) {
+	a.once.Do(func() {
+		a.mu.Lock()
+		text := a.text.String()
+		a.res = Result{Text: text, StopReason: reason, Delivered: delivered(text), Err: errText}
+		a.mu.Unlock()
+		a.em.emit(EvTurnEnd, reason, "", "")
+		a.closeDone()
+	})
+}
+
+func (a *acpAgent) closeDone() {
+	a.doneOnce.Do(func() { close(a.done) })
+}
+
+func (a *acpAgent) Events() <-chan Event { return a.em.ch }
+
+func (a *acpAgent) Send(ctx context.Context, text string) error {
+	go a.prompt(text) // a prompt while a turn runs steers that turn
+	return nil
+}
+
+func (a *acpAgent) Cancel(ctx context.Context) error {
+	a.mu.Lock()
+	session := a.session
+	a.mu.Unlock()
+	return a.r.notify("session/cancel", map[string]any{"sessionId": session})
+}
+
+func (a *acpAgent) Result() Result {
+	a.mu.Lock()
+	res := a.res
+	if a.p != nil {
+		res.ExitCode = a.p.exitCode
+	}
+	a.mu.Unlock()
+	res.Events = a.h.rec.snapshotEvents()
+	return res
+}
+
+func (a *acpAgent) Permissions() []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return append([]string(nil), a.permLog...)
+}
+
+func (a *acpAgent) Tools() []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return append([]string(nil), a.toolLog...)
+}
+
+func (a *acpAgent) StartError() error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.startErr
+}
+
+func (a *acpAgent) Done() <-chan struct{} { return a.done }
+
+// LastMessage is what the factory sent while the turn was running.
+func (a *acpAgent) LastMessage() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.lastMsg
+}
+
+func (a *acpAgent) Stderr() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.p == nil {
+		return ""
+	}
+	return a.p.stderr
+}
