@@ -42,6 +42,9 @@ all:
             projects: []
             # Optional initial seed, for example:
             #   - repo: octo-org/example
+            # Optional defaults for preparing existing repositories from the dashboard (project.yml caller):
+            # factory_ci_repo: octo-org/factory-ci
+            # factory_ci_sha: '0123456789abcdef0123456789abcdef01234567'  # Full non-zero 40-hex commit SHA
           # Tools added to the sandbox toolchains without rebuilding the sandbox image. The playbook syncs them
           # into /toolchains before the dispatcher accepts work; they are not in nodes/bright/sandbox/mise.lock,
           # so mise verifies no checksum for them.

@@ -78,9 +78,17 @@
       - bright_dispatcher_config.owner | default('') is match('^[A-Za-z0-9][A-Za-z0-9-]{0,38}$')
       - bright_dispatcher_config.app_bot | default('') is match('^[A-Za-z0-9][A-Za-z0-9-]{0,38}\[bot\]$')
       - bright_dispatcher_config.concurrent | default(1) | int == 1
+      - >-
+        (bright_dispatcher_config.factory_ci_repo | default('')) == ''
+        or (bright_dispatcher_config.factory_ci_repo | string | lower is match('^[a-z0-9][a-z0-9-]{0,38}/[a-z0-9_.-]{1,100}$'))
+      - >-
+        (bright_dispatcher_config.factory_ci_sha | default('')) == ''
+        or ((bright_dispatcher_config.factory_ci_sha | string | lower is match('^[0-9a-f]{40}$'))
+            and (bright_dispatcher_config.factory_ci_sha | string) != ('0' * 40))
     fail_msg: >-
       bright_dispatcher_config needs owner (GitHub login) and app_bot (<name>[bot]); projects may be empty and
-      concurrent stays 1 (one sandbox at a time on this node).
+      concurrent stays 1 (one sandbox at a time on this node). Optional factory_ci_repo must be owner/repo and
+      factory_ci_sha must be a non-zero 40-character hex commit SHA.
 
 # Names only: a missing value must be actionable without printing anything secret.
 - name: Name the dispatcher credentials that are missing
