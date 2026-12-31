@@ -4,6 +4,7 @@
 [tools]
 # Languages & Runtimes
 go = "1.27.5"
+node = "22.24.0"
 python = "3.14.11"
 uv = "0.14.0"
 
