@@ -1657,7 +1657,7 @@ func (s *Service) checksReport(ctx context.Context, repo, sha string) (string, s
 		})
 	}
 	if len(failures) > 0 {
-		return "failing", s.failureEvidence(ctx, repo, failures), results, nil
+		return "failing", s.failureEvidence(ctx, repo, failedJobs(failures, latest, repo)), results, nil
 	}
 	return state, "", results, nil
 }

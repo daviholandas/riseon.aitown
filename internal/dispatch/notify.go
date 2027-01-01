@@ -687,7 +687,7 @@ func (s *Service) emitItemTransitionLocked(item board.Item, prev notifiedItem, p
 	if cur.Merged && prevExists && !prev.Merged && prev.Stage != "staging" && prev.Stage != "done" && cur.Stage != "done" {
 		n.headline = fmt.Sprintf("PR #%d mesclado", cur.PRNumber)
 		if s.projects[item.Repo].DeployActor == "" {
-			n.note = "O PR aguarda publicação (este projeto ainda não tem homologação configurada)."
+			n.note = "O código já está na branch principal. Este projeto ainda não tem homologação configurada, e nada será publicado: conclua a tarefa no painel."
 		}
 		n.external = prButton
 		return s.enqueueNoticeLocked("done", n, false, now)

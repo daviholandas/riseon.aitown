@@ -196,8 +196,8 @@ export function formatInputTokensLine(run, totalInput) {
 }
 
 export const STAGING_UNCONFIGURED_MESSAGE =
-  'Aguardando publicação: este projeto ainda não tem ambiente de homologação configurado.';
-export const STAGING_UNCONFIGURED_CHIP = 'Aguardando publicação';
+  'Este projeto ainda não tem ambiente de homologação configurado, e nada será publicado. O código já está na branch principal: use “Concluir sem homologação” ou deixe o cartão aqui até o ambiente existir.';
+export const STAGING_UNCONFIGURED_CHIP = 'Homologação não configurada';
 
 export function isStagingUnconfigured(item, projects) {
   if (!item || item.stage !== 'staging') return false;
@@ -266,10 +266,10 @@ export function workStatusMeta(item, projects = null) {
     return { state: 'waiting', waitKind: 'owner', label: 'Aguardando você (aprovação)', since: item.stage_since || null, isRunning: false, tone: 'waiting' };
   }
   if (item.stage === 'staging') {
-    const label = isStagingUnconfigured(item, projects)
-      ? 'Aguardando publicação (sem homologação)'
-      : 'Aguardando ambiente de homologação';
-    return { state: 'waiting', waitKind: 'environment', label, since: item.stage_since || null, isRunning: false, tone: 'waiting' };
+    if (isStagingUnconfigured(item, projects)) {
+      return { state: 'waiting', waitKind: 'owner', label: 'Aguardando você (homologação não configurada)', since: item.stage_since || null, isRunning: false, tone: 'waiting' };
+    }
+    return { state: 'waiting', waitKind: 'environment', label: 'Aguardando ambiente de homologação', since: item.stage_since || null, isRunning: false, tone: 'waiting' };
   }
   if (item.stage === 'review' && item.pr && item.pr.checks === 'pending') {
     return { state: 'waiting', waitKind: 'ci', label: 'Aguardando CI', since: item.stage_since || null, isRunning: false, tone: 'waiting' };

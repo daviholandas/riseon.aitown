@@ -365,7 +365,7 @@ func TestNotifyAllEventKinds(t *testing.T) {
 		if len(q) != 1 || q[0].Kind != "done" || q[0].Silent {
 			t.Fatalf("expected 1 done message, got %+v", q)
 		}
-		if !strings.Contains(q[0].Text, "aguarda publicação") || strings.Contains(q[0].Text, "publicado em homologação") {
+		if !strings.Contains(q[0].Text, "não tem homologação configurada") || strings.Contains(q[0].Text, "publicado em homologação") {
 			t.Fatalf("unexpected merged text: %s", q[0].Text)
 		}
 

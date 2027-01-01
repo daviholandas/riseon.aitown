@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (CI feedback and staging)
+- **The Engineer sees why CI failed:** the evidence now has the log of the job that failed, not only of the required check that reports on it, and its end without the cleanup of the job. A log that cannot be read is logged with the reason (usually the missing **Actions: read** permission of the GitHub App).
+- **A project without staging says so:** after the merge the card waits for the owner with "Homologação não configurada" and how to finish it, instead of waiting for a publication that will not happen.
+
 ### Changed (Telegram messages and panel)
 - **One look for every message:** the factory notifications and the watchdog alerts are Telegram rich messages with an icon, fields, what the owner has to do and buttons. When Telegram refuses the rich form, the same message goes out as plain HTML.
 - **Interactive panel:** `/painel` (or `/status`) opens a panel that changes in place, with health, attention, board, tasks, agents, metrics, servers and projects. `/nova` asks one thing at a time. Opening a screen never changes anything; an action uses a one-time button that expires in five minutes, and sensitive approvals stay in the dashboard. See `docs/v2/telegram-ui.md`.
