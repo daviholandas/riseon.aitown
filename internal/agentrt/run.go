@@ -103,16 +103,68 @@ func (r *Runtime) execute(ctx context.Context, a *activeRun, c Connector, h Host
 			}
 		}
 	}
-	session, err := c.Start(ctx, StartRequest{RunID: a.req.ID, Role: a.req.Role, Model: a.req.Model, Instructions: text, Prompt: a.req.Prompt, Host: h, Tools: box.Tools(), MCP: NewMCPHandler(box.Tools()), Emit: emit})
+	tools := newMonitoredTools(box.Tools())
+	type startResult struct {
+		session Session
+		err     error
+	}
+	started := make(chan startResult)
+	go func() {
+		s, e := c.Start(ctx, StartRequest{RunID: a.req.ID, Role: a.req.Role, Model: a.req.Model, Instructions: text, Prompt: a.req.Prompt, Host: h, Tools: tools, MCP: NewMCPHandler(tools), Emit: emit})
+		select {
+		case started <- startResult{s, e}:
+		case <-ctx.Done():
+			if s != nil {
+				s.Close()
+			}
+		}
+	}()
+	var session Session
+	select {
+	case start := <-started:
+		session, err = start.session, start.err
+	case <-ctx.Done():
+		result = receipt{State: "stopped", CLI: a.req.CLI, ExitCode: 130, FailureKind: FailCancelled}
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			result.State = "failed"
+			result.ExitCode = 1
+			result.FailureKind = FailAgent
+			result.StopReason = "timeout"
+		}
+		return
+	}
 	if err != nil {
 		result = errorReceipt(a.req.CLI, err)
 		return
 	}
+	if session == nil {
+		result = receipt{State: "failed", CLI: a.req.CLI, ExitCode: 4, FailureKind: FailInfra}
+		return
+	}
 	r.mu.Lock()
 	a.session = session
+	pending := append([]storedMessage(nil), a.record.Messages...)
 	r.mu.Unlock()
+	for _, m := range pending {
+		if m.State != Sent {
+			continue
+		}
+		delivery, sendErr := session.Send(ctx, Message{ID: m.ID, From: m.From, Text: m.Text})
+		if sendErr != nil || (delivery != Sent && delivery != Delivered) {
+			delivery = NotDelivered
+		}
+		r.mu.Lock()
+		for i := range a.record.Messages {
+			if a.record.Messages[i].ID == m.ID && a.record.Messages[i].State == Sent {
+				a.record.Messages[i].State = delivery
+				break
+			}
+		}
+		_ = r.store.save(a.req.ID, a.record)
+		r.mu.Unlock()
+	}
 	defer func() { r.mu.Lock(); a.session = nil; r.mu.Unlock(); session.Close() }()
-	result = r.follow(ctx, a, box, session, events, overflow)
+	result = r.follow(ctx, a, box, session, tools, events, overflow)
 }
 func errorReceipt(cli CLI, err error) receipt {
 	result := receipt{State: "failed", CLI: cli, ExitCode: 4, FailureKind: FailInfra}
@@ -125,7 +177,7 @@ func errorReceipt(cli CLI, err error) receipt {
 	}
 	return result
 }
-func (r *Runtime) follow(ctx context.Context, a *activeRun, box Sandbox, s Session, events <-chan Event, overflow <-chan struct{}) receipt {
+func (r *Runtime) follow(ctx context.Context, a *activeRun, box Sandbox, s Session, tools *monitoredTools, events <-chan Event, overflow <-chan struct{}) receipt {
 	res := receipt{State: "failed", CLI: a.req.CLI, ExitCode: 1, FailureKind: FailAgent}
 	wait := func() <-chan turnResult {
 		ch := make(chan turnResult, 1)
@@ -136,7 +188,6 @@ func (r *Runtime) follow(ctx context.Context, a *activeRun, box Sandbox, s Sessi
 	silence := time.NewTimer(r.cfg.Silence)
 	defer silence.Stop()
 	calls := map[string]Event{}
-	activeCommands := map[string]time.Time{}
 	last := ""
 	repeats := 0
 	retried := false
@@ -186,16 +237,31 @@ func (r *Runtime) follow(ctx context.Context, a *activeRun, box Sandbox, s Sessi
 			} else {
 				r.event(a, Event{Kind: EventNotice, Text: notice})
 			}
-		case <-silence.C:
-			commandRunning := false
-			for _, deadline := range activeCommands {
-				if time.Now().Before(deadline) {
-					commandRunning = true
-					break
+		case <-tools.fault:
+			return stop("", FailInfra)
+		case <-tools.changed:
+			if !silence.Stop() {
+				select {
+				case <-silence.C:
+				default:
 				}
 			}
-			if commandRunning {
-				silence.Reset(r.cfg.Silence)
+			n, idleSince := tools.status()
+			if n == 0 {
+				delay := r.cfg.Silence - time.Since(idleSince)
+				if delay < 0 {
+					delay = 0
+				}
+				silence.Reset(delay)
+			}
+		case <-silence.C:
+			n, idleSince := tools.status()
+			if n > 0 {
+				continue
+			}
+			delay := r.cfg.Silence - time.Since(idleSince)
+			if delay > 0 {
+				silence.Reset(delay)
 			} else {
 				return stop("silent", FailAgent)
 			}
@@ -210,6 +276,9 @@ func (r *Runtime) follow(ctx context.Context, a *activeRun, box Sandbox, s Sessi
 			r.event(a, e)
 			switch e.Kind {
 			case EventModel:
+				if e.Usage.Input < 0 || e.Usage.Output < 0 || e.Usage.CachedInput < 0 || e.Usage.Input > 1e12 || e.Usage.Output > 1e12 || e.Usage.CachedInput > e.Usage.Input || res.Input > 1e12-e.Usage.Input || res.Output > 1e12-e.Usage.Output {
+					return stop("", FailInfra)
+				}
 				res.Input += e.Usage.Input
 				res.CachedInput += e.Usage.CachedInput
 				res.Output += e.Usage.Output
@@ -223,20 +292,17 @@ func (r *Runtime) follow(ctx context.Context, a *activeRun, box Sandbox, s Sessi
 				}
 			case EventToolCall:
 				calls[e.CallID] = e
-				if e.Tool == "sandbox_run_command" {
-					var args struct {
-						TimeoutSeconds int `json:"timeout_seconds"`
-					}
-					_ = json.Unmarshal([]byte(e.Input), &args)
-					if args.TimeoutSeconds <= 0 || args.TimeoutSeconds > 300 {
-						args.TimeoutSeconds = 300
-					}
-					activeCommands[e.CallID] = time.Now().Add(time.Duration(args.TimeoutSeconds) * time.Second)
-				}
+
 			case EventToolResult:
-				delete(activeCommands, e.CallID)
 				if call, ok := calls[e.CallID]; ok {
-					sig := call.Tool + "\x00" + call.Input + "\x00" + e.Output
+					input := call.Input
+					var parsed any
+					if json.Unmarshal([]byte(input), &parsed) == nil {
+						if canonical, err := json.Marshal(parsed); err == nil {
+							input = string(canonical)
+						}
+					}
+					sig := call.Tool + "\x00" + input + "\x00" + e.Output
 					if sig == last {
 						repeats++
 					} else {
@@ -255,6 +321,11 @@ func (r *Runtime) follow(ctx context.Context, a *activeRun, box Sandbox, s Sessi
 				}
 			}
 		case t := <-turn:
+			select {
+			case <-tools.fault:
+				return stop("", FailInfra)
+			default:
+			}
 			if len(events) > 0 {
 				pending := make(chan turnResult, 1)
 				pending <- t

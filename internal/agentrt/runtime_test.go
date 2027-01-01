@@ -29,10 +29,17 @@ func (testHost) Launch(context.Context, LaunchSpec) (Process, error) {
 type testTools struct {
 	mu      sync.Mutex
 	content string
+	wait    chan struct{}
 }
 
 func (t *testTools) List() []Tool { return nil }
 func (t *testTools) Call(_ context.Context, _, name string, args json.RawMessage) ToolResult {
+	t.mu.Lock()
+	wait := t.wait
+	t.mu.Unlock()
+	if wait != nil {
+		<-wait
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if name == "sandbox_write_file" {
@@ -276,6 +283,10 @@ func TestConcurrentRunsAndStop(t *testing.T) {
 	if err := r.Drain(ctx); err != nil {
 		t.Fatal(err)
 	}
+	status, _ := callTest(t, client, "POST", "/runs", runRequest{ID: testID(99), Role: Engineer, CLI: Claude, Prompt: "work"})
+	if status != 503 {
+		t.Fatalf("run admitted while draining: %d", status)
+	}
 }
 
 func TestTimeoutAndOOM(t *testing.T) {
@@ -459,6 +470,37 @@ func TestRemovalFailureBlocksFinal(t *testing.T) {
 	sb.mu.Unlock()
 	result := waitResult(t, client, id)
 	if result.State != "failed" || result.FailureKind != FailInfra {
+		t.Fatalf("%#v", result)
+	}
+}
+
+func TestSilencePausesDuringToolCall(t *testing.T) {
+	r, sb, client, cancel := testRuntime(t, "hold")
+	defer cancel()
+	id := testID(15)
+	status, _ := callTest(t, client, "POST", "/runs", runRequest{ID: id, Role: Engineer, CLI: Claude, Prompt: "work"})
+	if status != 202 {
+		t.Fatal(status)
+	}
+	session := <-r.cfg.Connectors[Claude].(*testConnector).sessions
+	sb.mu.Lock()
+	box := sb.boxes[id]
+	sb.mu.Unlock()
+	release := make(chan struct{})
+	box.tools.mu.Lock()
+	box.tools.wait = release
+	box.tools.mu.Unlock()
+	done := make(chan struct{})
+	go func() { session.req.Tools.Call(context.Background(), "held", "sandbox_read_file", nil); close(done) }()
+	time.Sleep(250 * time.Millisecond)
+	_, b := callTest(t, client, "GET", "/runs/"+id, nil)
+	if !bytes.Contains(b, []byte(`"state":"running"`)) {
+		t.Fatalf("stopped while tool running: %s", b)
+	}
+	close(release)
+	<-done
+	result := waitResult(t, client, id)
+	if result.StopReason != "silent" {
 		t.Fatalf("%#v", result)
 	}
 }

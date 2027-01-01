@@ -112,6 +112,9 @@ func (r *Runtime) recoverRuns(ids []string) {
 func (r *Runtime) Drain(ctx context.Context) error {
 	r.mu.Lock()
 	r.draining = true
+	if r.checkCancel != nil {
+		r.checkCancel()
+	}
 	for _, a := range r.active {
 		a.cancel()
 	}

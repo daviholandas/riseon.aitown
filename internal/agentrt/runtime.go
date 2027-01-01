@@ -29,17 +29,18 @@ type Config struct {
 }
 
 type Runtime struct {
-	cfg        Config
-	store      *store
-	mu         sync.Mutex
-	active     map[string]*activeRun
-	busy       map[CLI]int
-	draining   bool
-	recovering bool
-	cleanup    int
-	checkBusy  bool
-	checks     map[string]checkRecord
-	wg         sync.WaitGroup
+	cfg         Config
+	store       *store
+	mu          sync.Mutex
+	active      map[string]*activeRun
+	busy        map[CLI]int
+	draining    bool
+	recovering  bool
+	cleanup     int
+	checkBusy   bool
+	checkCancel context.CancelFunc
+	checks      map[string]checkRecord
+	wg          sync.WaitGroup
 }
 
 type activeRun struct {

@@ -57,7 +57,7 @@ func (r *Runtime) postMessage(w http.ResponseWriter, req *http.Request, id strin
 	}
 	a := r.active[id]
 	state := NotDelivered
-	if a != nil && a.session != nil {
+	if a != nil {
 		state = Sent
 	}
 	m := storedMessage{ID: msg.ID, From: msg.From, Text: msg.Text, State: state, At: time.Now().UTC()}
@@ -75,7 +75,7 @@ func (r *Runtime) postMessage(w http.ResponseWriter, req *http.Request, id strin
 		session = a.session
 	}
 	r.mu.Unlock()
-	if state == Sent {
+	if state == Sent && session != nil {
 		delivery, err := session.Send(req.Context(), msg)
 		if err != nil || (delivery != Sent && delivery != Delivered) {
 			delivery = NotDelivered

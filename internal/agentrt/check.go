@@ -135,9 +135,20 @@ func (r *Runtime) checkCLI(w http.ResponseWriter, req *http.Request, cli CLI) {
 	}
 	r.checkBusy = true
 	r.busy[cli]++
+	checkCtx, cancelCheck := context.WithCancel(req.Context())
+	r.checkCancel = cancelCheck
+	r.wg.Add(1)
 	r.mu.Unlock()
-	defer func() { r.mu.Lock(); r.checkBusy = false; r.busy[cli]--; r.mu.Unlock() }()
-	outcome := r.performCheck(req.Context(), cli, input.Model, h, c)
+	defer func() {
+		cancelCheck()
+		r.mu.Lock()
+		r.checkBusy = false
+		r.checkCancel = nil
+		r.busy[cli]--
+		r.mu.Unlock()
+		r.wg.Done()
+	}()
+	outcome := r.performCheck(checkCtx, cli, input.Model, h, c)
 	record := checkRecord{CLI: cli, Version: login.Version, Model: input.Model, CheckedAt: time.Now().UTC(), OK: outcome == nil}
 	if outcome != nil {
 		record.Error = "CLI check failed"

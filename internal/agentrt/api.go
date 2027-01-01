@@ -173,7 +173,11 @@ func (r *Runtime) postRun(w http.ResponseWriter, req *http.Request) {
 		problem(w, 503, "CLI has not passed its check for this version and model")
 		return
 	}
-	if (r.cfg.MaxRuns > 0 && len(r.active) >= r.cfg.MaxRuns) || (r.cfg.CLIMaxRuns[in.CLI] > 0 && r.busy[in.CLI] >= r.cfg.CLIMaxRuns[in.CLI]) {
+	total := len(r.active)
+	if r.checkBusy {
+		total++
+	}
+	if (r.cfg.MaxRuns > 0 && total >= r.cfg.MaxRuns) || (r.cfg.CLIMaxRuns[in.CLI] > 0 && r.busy[in.CLI] >= r.cfg.CLIMaxRuns[in.CLI]) {
 		r.mu.Unlock()
 		problem(w, 429, "no free slot")
 		return
