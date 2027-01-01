@@ -15,12 +15,27 @@ import (
 	"time"
 
 	"github.com/daviholandas/riseon.aitown/internal/board"
+	"github.com/daviholandas/riseon.aitown/internal/tgview"
 )
 
 type sentNote struct {
-	Text   string `json:"text"`
-	Silent bool   `json:"silent"`
-	Auth   string `json:"-"`
+	Text   string      `json:"text"`
+	Silent bool        `json:"silent"`
+	Rich   string      `json:"rich"`
+	Rows   tgview.Rows `json:"rows"`
+	Auth   string      `json:"-"`
+}
+
+// buttonURL is the address of the button with that label, or "".
+func buttonURL(m queuedMessage, label string) string {
+	for _, row := range m.Rows {
+		for _, b := range row {
+			if b.Label == label {
+				return b.URL
+			}
+		}
+	}
+	return ""
 }
 
 func newNotifyFixture(t *testing.T, handler func(sentNote) (int, string)) (*fixture, *[]sentNote, *sync.Mutex) {
@@ -257,7 +272,7 @@ func TestNotifyAllEventKinds(t *testing.T) {
 		if len(q) != 1 || q[0].Silent || q[0].Kind != "needs_owner" {
 			t.Fatalf("expected 1 audible needs_owner message, got %+v", q)
 		}
-		if !strings.Contains(q[0].Text, "Precisa de você") || !strings.Contains(q[0].Text, "Refinamento") {
+		if !strings.Contains(q[0].Text, "📝 Especificação pronta para aprovar") || !strings.Contains(q[0].Text, "Refinamento") {
 			t.Fatalf("unexpected text: %s", q[0].Text)
 		}
 	})
@@ -280,7 +295,7 @@ func TestNotifyAllEventKinds(t *testing.T) {
 		if len(q) != 1 || q[0].Silent || q[0].Kind != "needs_owner" {
 			t.Fatalf("expected 1 needs_owner message, got %+v", q)
 		}
-		if !strings.Contains(q[0].Text, "caminhos sensíveis") || strings.Contains(q[0].Text, "Especificação pronta para aprovação") {
+		if !strings.Contains(q[0].Text, "caminhos sensíveis") || strings.Contains(q[0].Text, "Especificação pronta para aprovar") {
 			t.Fatalf("expected sensitive failure reason in blocked approve_spec alert, got %s", q[0].Text)
 		}
 	})
@@ -300,7 +315,7 @@ func TestNotifyAllEventKinds(t *testing.T) {
 		if len(q) != 1 || q[0].Silent || q[0].Kind != "needs_owner" {
 			t.Fatalf("expected 1 needs_owner merge message, got %+v", q)
 		}
-		if !strings.Contains(q[0].Text, "PR #42") || !strings.Contains(q[0].Text, "https://github.com/octo-org/example/pull/42") {
+		if !strings.Contains(q[0].Text, "PR #42 pronto para o seu merge") || buttonURL(q[0], "Abrir PR #42") != "https://github.com/octo-org/example/pull/42" {
 			t.Fatalf("unexpected text: %s", q[0].Text)
 		}
 	})
@@ -324,7 +339,7 @@ func TestNotifyAllEventKinds(t *testing.T) {
 		if len(q) != 2 || q[0].Kind != "needs_owner" || q[1].Kind != "needs_owner" {
 			t.Fatalf("expected 2 needs_owner messages, got %+v", q)
 		}
-		if !strings.Contains(q[0].Text, "Aceitar histórico") || !strings.Contains(q[1].Text, "https://github.com/octo-org/deploy/pull/5") {
+		if !strings.Contains(q[0].Text, "Aceitar histórico") || buttonURL(q[1], "Abrir PR de produção") != "https://github.com/octo-org/deploy/pull/5" {
 			t.Fatalf("unexpected texts: %+v", q)
 		}
 	})
@@ -638,15 +653,23 @@ func TestNotifyStalledSkipsWhenRunnerTraceUnavailable(t *testing.T) {
 
 func TestNotifyHostileTitleEscapedSanitizedAndShortened(t *testing.T) {
 	hostile := "\x1b[31m<script>alert(1)</script>\n\r\t@owner @everyone\u202e " + strings.Repeat("á", 150) + " a@example.com"
-	msg := formatNotifyMessage("needs_owner", testRepo, 12, hostile, "Etapa atual: Refinamento.", "Aprove.", "https://factory.example.com/#item/octo-org/example/12", "Abrir no painel")
-	if strings.Contains(msg, "<script>") || strings.Contains(msg, "\x1b") || strings.Contains(msg, "\u202e") || strings.Contains(msg, "\r") {
-		t.Fatalf("unsanitized content in message: %q", msg)
-	}
-	if !strings.Contains(msg, "&lt;script&gt;") {
-		t.Fatalf("HTML not escaped: %q", msg)
-	}
-	if strings.Contains(msg, "@owner") {
-		t.Fatalf("mention not broken: %q", msg)
+	f, _, _ := newNotifyFixture(t, nil)
+	f.s.mu.Lock()
+	n := f.s.itemNotice(testRepo, 12, hostile, "refining")
+	n.icon, n.headline, n.action = "📝", "Especificação pronta para aprovar", "Aprove."
+	f.s.enqueueNoticeLocked("needs_owner", n, false, utcNow())
+	f.s.mu.Unlock()
+	queued := drainedQueue(f.s)[0]
+	for _, msg := range []string{queued.Text, queued.Rich} {
+		if strings.Contains(msg, "<script>") || strings.Contains(msg, "\x1b") || strings.Contains(msg, "\u202e") || strings.Contains(msg, "\r") {
+			t.Fatalf("unsanitized content in message: %q", msg)
+		}
+		if !strings.Contains(msg, "&lt;script&gt;") {
+			t.Fatalf("HTML not escaped: %q", msg)
+		}
+		if strings.Contains(msg, "@owner") {
+			t.Fatalf("mention not broken: %q", msg)
+		}
 	}
 	clean := sanitizeNotifyTitle(hostile)
 	if len([]rune(clean)) > notifyTitleMaxRunes || !strings.HasSuffix(clean, "…") {

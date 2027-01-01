@@ -92,8 +92,10 @@ type Service struct {
 	notifyClient    *http.Client
 	notifyState     string
 	notifyReason    string
-	fatal           error
-	auth            *auth
+	// telegramCommands is on when the owner's bot can open a screen, so a notification offers one.
+	telegramCommands bool
+	fatal            error
+	auth             *auth
 }
 
 var loginPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}$`)

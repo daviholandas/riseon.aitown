@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -309,5 +310,143 @@ func TestNotifyUpstreamErrorsHideDetails(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+const testRichBody = `{"text":"<b>Oi</b>","silent":true,"rich":"<h3>Oi</h3>","rows":[[{"label":"Abrir","url":"https://example.com/x","style":"primary"}],[{"label":"Ver tarefa","view":"open-item:0123456789"}]]}`
+
+type telegramSent struct {
+	method string
+	body   map[string]any
+}
+
+// serveRich answers the rich method with status and body, and sendMessage with the second pair.
+func serveRich(t *testing.T, body string, rich, plain func() (int, string)) (int, string, []telegramSent) {
+	t.Helper()
+	var sent []telegramSent
+	gw, audit, _ := newNotifyTestGateway(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s := telegramSent{method: strings.TrimPrefix(r.URL.Path, "/bot"+testNotifyToken+"/")}
+		_ = json.NewDecoder(r.Body).Decode(&s.body)
+		sent = append(sent, s)
+		answer := plain
+		if s.method == "sendRichMessage" {
+			answer = rich
+		}
+		status, out := answer()
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(out))
+	}), defaultNotifyEnv())
+	rec := serve(gw, http.MethodPost, "/notify/send", strings.NewReader(body), map[string]string{
+		"Authorization": "Bearer " + testNotifyKey,
+		"Content-Type":  "application/json",
+	})
+	for _, content := range []string{"Oi", "Abrir", "example.com/x", testNotifyToken} {
+		if strings.Contains(audit.String(), content) {
+			t.Fatalf("content %q in the audit: %s", content, audit.String())
+		}
+	}
+	return rec.Code, rec.Body.String(), sent
+}
+
+func telegramAnswer(status int, body string) func() (int, string) {
+	return func() (int, string) { return status, body }
+}
+
+var telegramOK = telegramAnswer(200, `{"ok":true}`)
+
+func TestNotifyRichPayload(t *testing.T) {
+	code, _, sent := serveRich(t, testRichBody, telegramOK, telegramOK)
+	if code != http.StatusOK || len(sent) != 1 || sent[0].method != "sendRichMessage" {
+		t.Fatalf("status %d, sent %+v", code, sent)
+	}
+	got, err := json.Marshal(sent[0].body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want, have any
+	_ = json.Unmarshal([]byte(`{"chat_id":"`+testNotifyChatID+`","disable_notification":true,
+		"rich_message":{"html":"<h3>Oi</h3>","skip_entity_detection":true},
+		"reply_markup":{"inline_keyboard":[[{"text":"Abrir","url":"https://example.com/x","style":"primary"}],
+		[{"text":"Ver tarefa","callback_data":"aitown:v:open-item:0123456789"}]]}}`), &want)
+	_ = json.Unmarshal(got, &have)
+	if !reflect.DeepEqual(have, want) {
+		t.Fatalf("payload: %s", got)
+	}
+}
+
+func TestNotifyRichFallsBackToPlain(t *testing.T) {
+	for name, rich := range map[string]func() (int, string){
+		"400":             telegramAnswer(400, `{"ok":false,"error_code":400}`),
+		"404":             telegramAnswer(404, `{"ok":false,"error_code":404}`),
+		"400 status only": telegramAnswer(400, `not json`),
+		"400 error_code":  telegramAnswer(200, `{"ok":false,"error_code":400}`),
+	} {
+		t.Run(name, func(t *testing.T) {
+			code, out, sent := serveRich(t, testRichBody, rich, telegramOK)
+			if code != http.StatusOK || len(sent) != 2 || sent[1].method != "sendMessage" {
+				t.Fatalf("status %d %s, sent %+v", code, out, sent)
+			}
+			plain := sent[1].body
+			preview, _ := plain["link_preview_options"].(map[string]any)
+			if plain["text"] != "<b>Oi</b>" || plain["parse_mode"] != "HTML" || plain["chat_id"] != testNotifyChatID ||
+				plain["disable_notification"] != true || preview["is_disabled"] != true || plain["reply_markup"] == nil || plain["rich_message"] != nil {
+				t.Fatalf("plain payload: %+v", plain)
+			}
+		})
+	}
+}
+
+func TestNotifyRichNoFallback(t *testing.T) {
+	for status, want := range map[int]int{429: 429, 401: 401, 403: 403, 500: 502, 502: 502} {
+		code, _, sent := serveRich(t, testRichBody, telegramAnswer(status, `{"ok":false}`), telegramOK)
+		if code != want || len(sent) != 1 {
+			t.Fatalf("status %d: answered %d after %d calls", status, code, len(sent))
+		}
+	}
+}
+
+// A refused plain form is reported, without another try.
+func TestNotifyPlainRefusalIsReported(t *testing.T) {
+	refused := telegramAnswer(400, `{"ok":false,"error_code":400}`)
+	code, out, sent := serveRich(t, testRichBody, refused, refused)
+	if code != http.StatusBadRequest || len(sent) != 2 || !strings.Contains(out, "bad_request") {
+		t.Fatalf("status %d %s, calls %d", code, out, len(sent))
+	}
+}
+
+func TestNotifyWithoutRichKeepsPayload(t *testing.T) {
+	_, _, sent := serveRich(t, `{"text":"<b>Oi</b>","silent":false,"rows":[]}`, telegramOK, telegramOK)
+	if len(sent) != 1 || sent[0].method != "sendMessage" || len(sent[0].body) != 5 {
+		t.Fatalf("sent %+v", sent)
+	}
+}
+
+func TestNotifyRichAndRowsRefusals(t *testing.T) {
+	row := func(button string) string { return `{"text":"ok","rich":"ok","rows":[[` + button + `]]}` }
+	for name, body := range map[string]string{
+		"token button":   row(`{"label":"x","token":"` + strings.Repeat("A", 26) + `"}`),
+		"http url":       row(`{"label":"x","url":"http://example.com"}`),
+		"url with user":  row(`{"label":"x","url":"https://u@example.com"}`),
+		"javascript url": row(`{"label":"x","url":"javascript:alert(1)"}`),
+		"two targets":    row(`{"label":"x","url":"https://example.com","view":"home"}`),
+		"no target":      row(`{"label":"x"}`),
+		"callback field": row(`{"label":"x","callback_data":"aitown:t:x"}`),
+		"empty row":      `{"text":"ok","rows":[[]]}`,
+		"long rich":      `{"text":"ok","rich":"` + strings.Repeat("a", notifyMaxRichRunes+1) + `"}`,
+		"blank rich":     `{"text":"ok","rich":"  "}`,
+		"invalid utf-8":  "{\"text\":\"ok\",\"rich\":\"\xff\"}",
+	} {
+		code, _, sent := serveRich(t, body, telegramOK, telegramOK)
+		if code != http.StatusBadRequest || len(sent) != 0 {
+			t.Errorf("%s: status %d, calls %d", name, code, len(sent))
+		}
+	}
+}
+
+func TestNotifyAcceptsLongestRich(t *testing.T) {
+	code, out, _ := serveRich(t, `{"text":"ok","rich":"`+strings.Repeat("é", notifyMaxRichRunes)+`"}`, telegramOK, telegramOK)
+	if code != http.StatusOK {
+		t.Fatalf("status %d %s", code, out)
 	}
 }

@@ -338,6 +338,8 @@ func (s *Service) notifyQuestionLocked(c card, question string) bool {
 	if !s.notifyBaselineReadyLocked(c.repo) {
 		return false
 	}
-	return s.enqueueNotificationLocked("needs_owner", formatNotifyMessage("needs_owner", c.repo, c.issue.Number, c.issue.Title,
-		"O Lead precisa de uma decisão: "+question, "Responda ao Lead nas mensagens do item.", s.dashboardItemURL(c.repo, c.issue.Number), "Abrir no painel"), false, utcNow())
+	n := s.itemNotice(c.repo, c.issue.Number, c.issue.Title, c.item.Stage)
+	n.icon, n.headline = "❓", "O Lead precisa de uma decisão"
+	n.note, n.action = question, "Responda ao Lead nas mensagens do item."
+	return s.enqueueNoticeLocked("needs_owner", n, false, utcNow())
 }
