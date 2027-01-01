@@ -1,0 +1,18 @@
+{
+  "program": "/usr/local/bin/claude",
+  "allow_env": [],
+  "env": {
+    "HOME": "/home/agent",
+    "PATH": "/usr/local/bin:/usr/bin:/bin"
+  },
+  "login": [
+    "/usr/local/bin/claude",
+    "auth",
+    "status"
+  ],
+  "version": [
+    "/usr/local/bin/claude",
+    "--version"
+  ],
+  "max_processes": 64
+}
