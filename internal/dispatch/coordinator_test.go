@@ -189,6 +189,29 @@ func TestCoordinatorWaitingForOwnerOnlyAcceptsSafeActions(t *testing.T) {
 		t.Fatal(out)
 	}
 }
+
+func TestCoordinatorRefusesActionsWhilePullRequestWaitsForOwner(t *testing.T) {
+	f := newFixture(t)
+	f.f.labels([]string{"type:bug", "stage:pull-request"}, testOwner)
+	f.s.mu.Lock()
+	f.s.record(testRepo, 12).Pull = 13
+	c, err := f.s.readCard(context.Background(), testRepo, 12)
+	if err != nil {
+		t.Fatal(err)
+	}
+	i, _ := f.s.entry(c)
+	f.s.mu.Unlock()
+	if i.NeedsOwner || i.WorkStatus == nil || i.WorkStatus.WaitKind != "owner" {
+		t.Fatalf("fixture does not wait for merge: %+v", i)
+	}
+	h := coordinatorTestHandler(t, f.s)
+	h.apply = func(_ context.Context, _ card, _ *record, _, _, _ string, actions []board.LeadAction) ([]board.LeadAction, error) {
+		return actions, nil
+	}
+	if out := coordinatorAction(t, h, coordinatorRequest{ID: "waiting-merge", Action: "replan", Repo: testRepo, Number: 12}); out.Status != "refused" {
+		t.Fatal(out)
+	}
+}
 func TestCoordinatorLimitsAndValidation(t *testing.T) {
 	f := newFixture(t)
 	h := coordinatorTestHandler(t, f.s)
