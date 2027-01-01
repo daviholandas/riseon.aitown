@@ -31,6 +31,10 @@ policy.pop("gateway", None)  # gateway.standalone is for the per-run homes aitow
 config.update(policy)
 config.setdefault("security", {})["allow_lazy_installs"] = False
 config.setdefault("plugins", {})["auto_apply"] = False
+if os.environ.get("AITOWN_TELEGRAM_COMMANDS") == "1":
+    enabled = config.setdefault("plugins", {}).setdefault("enabled", [])
+    if "aitown-telegram" not in enabled:
+        enabled.append("aitown-telegram")
 # Hermes has no web page: the owner reaches the Lead through Telegram only.
 config.setdefault("webapp", {}).update(enabled=False)
 if os.environ.get("TELEGRAM_BOT_TOKEN"):

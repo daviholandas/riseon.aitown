@@ -101,6 +101,7 @@ hermes-test: ## Runner, run history and model selection of the Hermes image (nee
 	python3 nodes/bright/images/hermes/test_run_trace.py
 	python3 nodes/bright/images/hermes/test_dispatcher_runner.py
 	python3 -I factory/tests/sandbox_plugin_test.py
+	python3 -m unittest factory.telegram.test_plugin
 
 dashboard-test: ## Dashboard unit and headless Chrome tests (needs node and Chrome)
 	node --test web/dashboard/dev/test-unit.mjs

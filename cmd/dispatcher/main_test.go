@@ -71,3 +71,32 @@ func TestCheckConfigNeedsNoKeyHashOrState(t *testing.T) {
 		t.Fatalf("checkConfig needs something beyond the configuration: %v", err)
 	}
 }
+
+func TestListenTelegramSocket(t *testing.T) {
+	dir := t.TempDir()
+	sockPath := filepath.Join(dir, "command.sock")
+
+	l, err := listenTelegram(sockPath)
+	if err != nil {
+		t.Fatalf("listenTelegram: %v", err)
+	}
+	info, err := os.Lstat(sockPath)
+	if err != nil {
+		_ = l.Close()
+		t.Fatalf("Lstat: %v", err)
+	}
+	if info.Mode().Perm() != 0600 {
+		_ = l.Close()
+		t.Fatalf("expected mode 0600, got %o", info.Mode().Perm())
+	}
+	_ = l.Close()
+
+	// Regular file occupying the socket path must be refused.
+	filePath := filepath.Join(dir, "occupied")
+	if err := os.WriteFile(filePath, []byte("x"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := listenTelegram(filePath); err == nil {
+		t.Fatal("expected error when a regular file occupies the socket path")
+	}
+}

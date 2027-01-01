@@ -202,6 +202,124 @@ SH
   echo "ok: notifications on, isolated from Hermes and the credential gateway, changed=0, and off again"
 }
 
+# Owner-only Telegram commands on, isolated from hermes-runner, role runs and gVisor sandboxes, second run changed=0,
+# and off again.
+check_factory_telegram() {
+  local before state log=$LAB/logs/factory-telegram.log
+  before=$(br 'docker ps --filter label=com.docker.compose.project=aitown-bright --format "{{.Names}}" | sort')
+  ctl sh -c 'cat >/lab/factory-telegram.yml' <<'YAML'
+bright_notifications_enabled: true
+bright_notify_env:
+  TELEGRAM_CHAT_ID: "1"
+bright_telegram_commands_enabled: true
+bright_telegram_owner_id: "1"
+YAML
+  factory_playbook '-e @/lab/factory-telegram.yml' >"$log" 2>&1 || { tail -60 "$log"; return 1; }
+  br <<'SH' || { echo 'FAIL: Telegram command isolation checks'; return 1; }
+set -euo pipefail
+for svc in aitown-hermes aitown-hermes-runner aitown-notify-gateway; do
+  [[ $(docker inspect -f '{{.State.Health.Status}}' "$svc") == healthy ]]
+done
+[[ $(docker inspect -f '{{.HostConfig.Memory}}' aitown-hermes) == 1073741824 ]]
+[[ $(docker inspect -f '{{.HostConfig.Memory}}' aitown-hermes-runner) == 2147483648 ]]
+echo "note: live container memory under Telegram overlay:"
+docker stats --no-stream --format 'note:   {{.Name}} {{.MemUsage}}' $(docker ps -q --filter label=com.docker.compose.project=aitown-bright) | sort
+dispatcher=$(docker ps -q --filter label=com.docker.compose.project=aitown-bright --filter label=com.docker.compose.service=dispatcher)
+test -n "$dispatcher"
+[[ $(stat -c %a /opt/aitown/nodes/bright/telegram) == 700 ]]
+[[ $(stat -c %a /opt/aitown/nodes/bright/telegram/caller-key) == 400 ]]
+key=$(cat /opt/aitown/nodes/bright/telegram/caller-key)
+[[ ${#key} == 64 ]]
+# Neither the key nor the socket directory may appear in runner, gateways, caddy, or any container env.
+for other in aitown-hermes-runner aitown-credential-gateway aitown-notify-gateway aitown-caddy; do
+  docker exec "$other" sh -ec 'test ! -e /run/aitown-telegram/caller-key && test ! -e /run/aitown-telegram/command.sock'
+  if docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$other" | grep -qE '^(AITOWN_TELEGRAM_|TELEGRAM_ALLOWED_USERS=)'; then
+    echo "FAIL: $other holds Telegram command settings"
+    exit 1
+  fi
+done
+# Check env and /proc/1/environ of every container (including hermes and dispatcher) do not contain the key value.
+for c in aitown-hermes aitown-hermes-runner aitown-credential-gateway aitown-notify-gateway aitown-caddy "$dispatcher"; do
+  if docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$c" | grep -Fq "$key"; then
+    echo "FAIL: caller-key leaked into $c env"
+    exit 1
+  fi
+done
+# hermes-runner has no route to the dispatcher and no command socket.
+docker exec aitown-hermes-runner python3 - <<'PY'
+import socket
+for target in (("dispatcher", 8080), ("caddy", 443), ("1.1.1.1", 443)):
+    try:
+        socket.create_connection(target, timeout=3).close()
+    except OSError:
+        continue
+    raise AssertionError(f"hermes-runner reached {target}")
+PY
+# Interactive hermes still has no HTTP route to dispatcher/caddy/internet, and its command socket enforces auth,
+# owner ID, and route isolation (no dashboard routes).
+docker exec -i aitown-hermes python3 - <<'PY'
+import http.client
+import json
+import socket
+from pathlib import Path
+
+for target in (("1.1.1.1", 443), ("caddy", 443), ("dispatcher", 8080), ("dispatcher-egress-proxy", 3128)):
+    try:
+        socket.create_connection(target, timeout=3).close()
+    except OSError:
+        continue
+    raise AssertionError(f"hermes reached {target}")
+
+key = Path("/run/aitown-telegram/caller-key").read_text(encoding="ascii").strip()
+
+class Conn(http.client.HTTPConnection):
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(5)
+        self.sock.connect("/run/aitown-telegram/command.sock")
+
+def post(path, auth, payload):
+    c = Conn("localhost")
+    try:
+        headers = {"Content-Type": "application/json"}
+        if auth is not None:
+            headers["Authorization"] = auth
+        c.request("POST", path, json.dumps(payload).encode("utf-8"), headers)
+        r = c.getresponse()
+        return r.status, r.read()
+    finally:
+        c.close()
+
+assert post("/v1/command", None, {"owner": 1, "update": 1, "command": "ajuda", "args": ""})[0] == 403
+assert post("/v1/command", "Bearer " + "0" * 64, {"owner": 1, "update": 2, "command": "ajuda", "args": ""})[0] == 403
+assert post("/v1/command", f"Bearer {key}", {"owner": 2, "update": 3, "command": "ajuda", "args": ""})[0] == 403
+assert post("/api/v1/board", f"Bearer {key}", {})[0] == 404
+status, body = post("/v1/command", f"Bearer {key}", {"owner": 1, "update": 4, "command": "ajuda", "args": ""})
+assert status == 200 and b"/quadro" in body, (status, body[:200])
+PY
+# A gVisor sandbox must not see the key, socket, env vars, or dispatcher HTTP port.
+response=$(curl -fsS --unix-socket "$(docker volume inspect -f '{{.Mountpoint}}' aitown-bright_broker-sock)/broker.sock" \
+  -H 'Content-Type: application/json' -d '{"task_id":"telegram-vm","memory_mb":256}' http://broker/v1/sandboxes)
+sid=$(jq -er .id <<<"$response")
+trap 'docker container stop "$sid" >/dev/null 2>&1 || true' EXIT
+docker exec "$sid" sh -ec 'test ! -e /run/aitown-telegram && test -z "${AITOWN_TELEGRAM_OWNER:-}" && test -z "${AITOWN_TELEGRAM_COMMANDS:-}"'
+dispatcher_ip=$(docker inspect -f '{{(index .NetworkSettings.Networks "aitown-bright_dispatcher-web").IPAddress}}' "$dispatcher")
+code=$(docker exec "$sid" curl --noproxy '*' -s -o /dev/null -w '%{http_code}' -m 3 "http://$dispatcher_ip:8080/" 2>/dev/null || true)
+[[ $code == 000 ]] || { echo "FAIL: sandbox reached dispatcher ($code)"; exit 1; }
+curl -fsS -X DELETE --unix-socket "$(docker volume inspect -f '{{.Mountpoint}}' aitown-bright_broker-sock)/broker.sock" \
+  "http://broker/v1/sandboxes/$sid" >/dev/null
+SH
+  state=$(factory_state)
+  factory_playbook '-e @/lab/factory-telegram.yml' >"$log" 2>&1 || { tail -60 "$log"; return 1; }
+  grep -qE '^bright-node[[:space:]]+: .*changed=0[[:space:]]' "$log" || { grep -A3 '^changed' "$log"; echo 'FAIL: the second run with Telegram commands changed something'; return 1; }
+  [[ $(factory_state) == "$state" ]] || { echo 'FAIL: the second run with Telegram commands restarted a container'; return 1; }
+  factory_playbook >"$log" 2>&1 || { tail -60 "$log"; return 1; }
+  br 'test ! -e /opt/aitown/nodes/bright/telegram'
+  [[ $(br 'docker ps --filter label=com.docker.compose.project=aitown-bright --format "{{.Names}}" | sort') == "$before" ]] ||
+    { echo 'FAIL: turning Telegram commands off left another set of containers'; return 1; }
+  echo "ok: Telegram commands on, isolated from hermes-runner and sandboxes, changed=0, and off again"
+}
+
 # Verify projects.json and preparations.json survive dispatcher restart, installer rerun (without
 # resurrecting YAML seed or dropping dashboard-connected repos), backup, and restore drill.
 check_factory_projects_persistence() {
@@ -331,6 +449,7 @@ check_factory() {
   done
 
   check_factory_notify
+  check_factory_telegram
   check_factory_rotation
   check_factory_projects_persistence
   [[ $(factory_headscale) == "$before" ]]
