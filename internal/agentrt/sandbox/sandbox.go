@@ -124,16 +124,21 @@ func (b *box) notify(text string) {
 	}
 }
 
-// end closes Ended with the reason and makes every later call fail with the message.
+// end closes Ended with the reason and makes every later call fail with the message. The first end wins: a
+// later end (a call still in flight while the run was already ending) must not change the reason, the message
+// the agent sees, or the notice of the history.
 func (b *box) end(reason agentrt.SandboxEnd, message string) {
 	b.mu.Lock()
-	if b.terminal == "" {
+	first := b.terminal == ""
+	if first {
 		b.terminal = message
+		b.endReason = reason
 	}
-	b.endReason = reason
 	b.mu.Unlock()
+	if first {
+		b.notify(message)
+	}
 	b.endOnce.Do(func() { close(b.ended) })
-	b.notify(message)
 }
 
 func (b *box) currentID() string {
@@ -188,7 +193,10 @@ func (b *box) handleGone(ctx context.Context, startedID string, gone *goneError)
 		b.mu.Lock()
 		b.restarts = attempt
 		b.mu.Unlock()
-		if err := b.recreate(ctx); err != nil {
+		// The replacement sandbox belongs to the run, not to the call that saw the 410: a call the runtime
+		// cancelled in the same moment must not fail the restart with its dead context. The fixed create and
+		// mount-proof timeouts bound the work.
+		if err := b.recreate(context.WithoutCancel(ctx)); err != nil {
 			message := fmt.Sprintf("The sandbox ran out of memory and could not be recreated (%s). "+
 				"Stop here: do not run more commands.", errText(err))
 			b.end(agentrt.EndOutOfMemory, message)
