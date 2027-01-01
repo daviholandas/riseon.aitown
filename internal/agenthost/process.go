@@ -34,9 +34,7 @@ func run(conn net.Conn, s *bufio.Scanner, w *writer, root string, cfg Config, re
 	if err != nil {
 		return err
 	}
-	if req.MCP != "" {
-		return errors.New("unsupported transport")
-	}
+
 	dir, err := os.MkdirTemp(root, "run-")
 	if err != nil {
 		return err
@@ -44,6 +42,14 @@ func run(conn net.Conn, s *bufio.Scanner, w *writer, root string, cfg Config, re
 	defer os.RemoveAll(dir)
 	if err = makeFiles(dir, req.Files); err != nil {
 		return err
+	}
+	mcp, err := newMCP(req.MCP, dir, w)
+	if err != nil {
+		return err
+	}
+	defer mcp.close()
+	for i := range req.Args {
+		req.Args[i] = strings.ReplaceAll(req.Args[i], "{{mcp}}", mcp.endpoint)
 	}
 	exe, err := os.Executable()
 	if err != nil {
@@ -88,7 +94,7 @@ func run(conn net.Conn, s *bufio.Scanner, w *writer, root string, cfg Config, re
 	if _, err = io.ReadFull(statusR, ready); err != nil || ready[0] != 1 {
 		return errors.New("start failed")
 	}
-	if err = w.send(message{Type: "started", WorkDir: dir}); err != nil {
+	if err = w.send(message{Type: "started", WorkDir: dir, MCP: mcp.endpoint}); err != nil {
 		return nil
 	}
 	var out sync.WaitGroup
@@ -126,6 +132,8 @@ func run(conn net.Conn, s *bufio.Scanner, w *writer, root string, cfg Config, re
 				if _, e := io.WriteString(stdin, line+"\n"); e != nil {
 					return
 				}
+			case "mcp":
+				mcp.reply(m.Conn, m.Data)
 			case "kill":
 				ctlW.Close()
 				return
