@@ -169,6 +169,14 @@ func TestHostProcesses(t *testing.T) {
 			done(t, p)
 		}
 	})
+	t.Run("kill with blocked stdin", func(t *testing.T) {
+		p := launch(t, f, "wait")
+		if e := p.WriteLine([]byte(strings.Repeat("x", 1<<20))); e != nil {
+			t.Fatal(e)
+		}
+		p.Kill()
+		done(t, p)
+	})
 	t.Run("escaped child", func(t *testing.T) {
 		p := launch(t, f, "escape")
 		v := string(<-p.Lines())

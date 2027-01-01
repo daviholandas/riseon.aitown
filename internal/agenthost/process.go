@@ -107,6 +107,11 @@ func run(conn net.Conn, s *bufio.Scanner, w *writer, root string, cfg Config, re
 	if _, err = io.ReadFull(statusR, ready); err != nil || ready[0] != 1 {
 		return errors.New("start failed")
 	}
+	inputs, err := newInputQueue(tmp, stdin)
+	if err != nil {
+		return err
+	}
+	defer inputs.close()
 	if err = w.send(message{Type: "started", WorkDir: dir, MCP: mcp.endpoint}); err != nil {
 		return nil
 	}
@@ -142,7 +147,9 @@ func run(conn net.Conn, s *bufio.Scanner, w *writer, root string, cfg Config, re
 				if json.Unmarshal(m.Data, &line) != nil || strings.ContainsAny(line, "\r\n") {
 					break
 				}
-				if _, e := io.WriteString(stdin, line+"\n"); e != nil {
+				if e := inputs.add(line); e != nil {
+					ctlW.Close()
+					conn.Close()
 					return
 				}
 			case "mcp":
