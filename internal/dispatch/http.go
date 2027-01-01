@@ -622,20 +622,22 @@ func (s *Service) stop(w http.ResponseWriter, r *http.Request) {
 	}
 	rec := s.record(repo, n)
 	c.item.AllowedMoves = moves(c, rec)
-	if rec.Active == nil || rec.Active.Phase == "publish" || rec.Active.Phase == "returned" || rec.Active.Phase == "salvage" {
+	// A task in parts is stopped as a whole, also while every part waits.
+	parts := rec.planning() && !rec.Plan.Stopped
+	if !parts && (rec.Active == nil || rec.Active.Phase == "publish" || rec.Active.Phase == "returned" || rec.Active.Phase == "salvage") {
 		item, _ := s.entry(c)
 		s.mu.Unlock()
 		reply(w, 409, map[string]any{"error": "Não há execução em curso para parar.", "item": item})
 		return
 	}
-	if rec.Active.Stopped {
+	if !parts && rec.Active.Stopped {
 		item, _ := s.entry(c)
 		s.mu.Unlock()
 		reply(w, 409, map[string]any{"error": "A parada desta execução já foi solicitada.", "item": item})
 		return
 	}
-	runID, err := s.markStopLocked(rec)
-	if err != nil {
+	runIDs := s.stopTaskLocked(rec)
+	if s.fatal != nil || (len(runIDs) == 0 && !parts) {
 		s.mu.Unlock()
 		fail(w, 503, "Não foi possível registrar a parada.")
 		return
@@ -645,13 +647,15 @@ func (s *Service) stop(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 
 	// Call the runner outside s.mu: stopping Hermes can wait up to 150 seconds.
-	if err := s.requestRunnerStop(r.Context(), runID); err != nil {
-		s.mu.Lock()
-		fatal := s.fatal
-		s.mu.Unlock()
-		if fatal != nil {
-			fail(w, 503, "Não foi possível registrar a parada.")
-			return
+	for _, runID := range runIDs {
+		if err := s.requestRunnerStop(r.Context(), runID); err != nil {
+			s.mu.Lock()
+			fatal := s.fatal
+			s.mu.Unlock()
+			if fatal != nil {
+				fail(w, 503, "Não foi possível registrar a parada.")
+				return
+			}
 		}
 	}
 	s.signalWake()

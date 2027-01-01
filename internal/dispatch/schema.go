@@ -47,6 +47,7 @@ var (
 		"lead":     "architect-lead.schema.json",
 		"engineer": "engineer.schema.json",
 		"reviewer": "reviewer.schema.json",
+		"turn":     "lead-turn.schema.json",
 	}
 	loadedSchemasOnce sync.Once
 	loadedSchemas     map[string]*roleSchema

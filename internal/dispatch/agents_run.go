@@ -38,11 +38,14 @@ func (s *Service) assignAgentLocked(c card, r *record, x *execution, run *board.
 	}
 	// Notified stays: a run that never starts goes back to the same wait, which was already reported.
 	w.Waiting, w.WaitingSince, w.NotBefore = "", time.Time{}, time.Time{}
-	w.TokenLimit = s.cfg.RunTokenLimit
-	if left := s.cfg.TaskTokenLimit - r.taskTokens(s.cfg.RunTokenReserve); left < w.TokenLimit {
+	w.TokenLimit, w.TaskCapped, w.PartCapped = s.cfg.RunTokenLimit, false, false
+	if left := s.taskLeftLocked(r); left < w.TokenLimit {
 		w.TokenLimit, w.TaskCapped = left, true
-	} else {
-		w.TaskCapped = false
+	}
+	if r.own != nil {
+		if left := r.own.TokenBudget - r.taskTokens(s.cfg.RunTokenReserve); left < w.TokenLimit {
+			w.TokenLimit, w.TaskCapped, w.PartCapped = left, false, true
+		}
 	}
 	x.Work = &w
 	if entry.CLI == cliHermes {
@@ -133,7 +136,7 @@ func (s *Service) requeue(c card, r *record, delay time.Duration) error {
 	run := r.Runs[len(r.Runs)-1]
 	day := run.StartedAt.Format(time.DateOnly)
 	if b, ok := s.state.data.Days[day]; ok {
-		b.Runs, b.Tokens = b.Runs-1, b.Tokens-s.cfg.RunTokenReserve
+		b.Runs, b.Tokens = b.Runs-1, b.Tokens-s.reserveOf(x)
 		s.state.data.Days[day] = b
 	}
 	r.Runs = r.Runs[:len(r.Runs)-1]
@@ -200,6 +203,9 @@ func (s *Service) agentRunFailure(x *execution) (agentFailure, bool) {
 		reason := tokenLimitReason(x.Work.TokenLimit)
 		if x.Work.TaskCapped {
 			reason = s.taskTokensReason()
+		}
+		if x.Work.PartCapped {
+			reason = reasonPartTokens
 		}
 		return agentFailure{Class: failOwner, State: "failed", Reason: reason, Why: "it reached the token limit"}, true
 	case v.StopReason == "out_of_memory":

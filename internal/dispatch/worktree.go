@@ -7,11 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -136,6 +138,15 @@ func (b *limitedOutput) Write(p []byte) (int, error) {
 }
 
 func git(ctx context.Context, dir, token string, input io.Reader, args ...string) ([]byte, error) {
+	out, code, err := gitExit(ctx, dir, token, input, args...)
+	if err != nil || code != 0 {
+		return nil, fmt.Errorf("git %s failed", args[0])
+	}
+	return out, nil
+}
+
+// gitExit is git for the commands whose exit code 1 is an answer and not a failure.
+func gitExit(ctx context.Context, dir, token string, input io.Reader, args ...string) ([]byte, int, error) {
 	flags := []string{"-c", "core.hooksPath=/dev/null", "-c", "core.attributesFile=/dev/null", "-c", "init.templateDir=",
 		"-c", "core.fsmonitor=false", "-c", "protocol.ext.allow=never", "-c", "http.followRedirects=false",
 		"-c", "credential.helper=", "-c", "fetch.fsckObjects=true", "-c", "submodule.recurse=false"}
@@ -159,9 +170,13 @@ func git(ctx context.Context, dir, token string, input io.Reader, args ...string
 	cmd.Stdin = input
 	cmd.Stdout = &out
 	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("git %s failed", args[0])
+		var exit *exec.ExitError
+		if errors.As(err, &exit) && exit.ExitCode() == 1 {
+			return out.data.Bytes(), 1, nil
+		}
+		return nil, -1, fmt.Errorf("git %s failed", args[0])
 	}
-	return out.data.Bytes(), nil
+	return out.data.Bytes(), 0, nil
 }
 
 type checkout struct {
@@ -614,5 +629,173 @@ func (c checkout) push(ctx context.Context, token, branch, old, commit, unpublis
 	}
 	ref := "refs/heads/" + branch
 	_, err = git(ctx, c.private, token, nil, "push", "--porcelain", "--no-verify", "--force-with-lease="+ref+":"+remote, c.url, commit+":"+ref)
+	return err
+}
+
+// joinDepth is the history a merge needs to find what a part and the task branch have in common.
+const joinDepth = "--depth=256"
+
+// fetchBranch brings a branch that must be at the expected head into the private repository.
+func (c checkout) fetchBranch(ctx context.Context, token, name, expected, depth string) error {
+	if _, err := git(ctx, c.private, token, nil, "fetch", "--no-tags", depth, c.url, "refs/heads/"+name); err != nil {
+		return err
+	}
+	b, err := git(ctx, c.private, "", nil, "rev-parse", "FETCH_HEAD")
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(string(b)) != expected {
+		return errBranchChanged
+	}
+	_, err = git(ctx, c.private, "", nil, "update-ref", "refs/heads/"+name, expected)
+	return err
+}
+
+// shareBranch clones one branch of the private repository into the workspace of the agent, and no remote.
+func (c checkout) shareBranch(ctx context.Context, local string, single bool) error {
+	if err := os.Mkdir(filepath.Dir(c.shared), 0700); err != nil {
+		return err
+	}
+	args := []string{"clone", "--no-local", "--no-tags", "--branch", local}
+	if single {
+		args = append(args, "--single-branch")
+	}
+	_, err := git(ctx, c.private, "", nil, append(args, c.private, c.shared)...)
+	return err
+}
+
+// prepareRead makes the checkout of a Lead turn: the task branch, with the branches of the parts beside it.
+func (c checkout) prepareRead(ctx context.Context, token, local string, branches map[string]string) error {
+	if err := os.Mkdir(c.private, 0700); err != nil {
+		return err
+	}
+	if _, err := git(ctx, c.private, "", nil, "init", "--bare"); err != nil {
+		return err
+	}
+	names := slices.Sorted(maps.Keys(branches))
+	for _, name := range names {
+		if err := c.fetchBranch(ctx, token, name, branches[name], "--depth=64"); err != nil {
+			return err
+		}
+		if _, err := c.tree(ctx, branches[name]); err != nil {
+			return err
+		}
+	}
+	if err := c.shareBranch(ctx, local, false); err != nil {
+		return err
+	}
+	for _, name := range names {
+		if name == local {
+			continue
+		}
+		if _, err := git(ctx, c.shared, "", nil, "branch", "--no-track", name, "origin/"+name); err != nil {
+			return err
+		}
+	}
+	_, err := git(ctx, c.shared, "", nil, "remote", "remove", "origin")
+	return err
+}
+
+// mergeTree merges two commits without a worktree. The tree of a merge with conflicts holds the markers.
+func (c checkout) mergeTree(ctx context.Context, ours, theirs string) (string, bool, error) {
+	out, code, err := gitExit(ctx, c.private, "", nil, "merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", ours, theirs)
+	if err != nil {
+		return "", false, err
+	}
+	tree, _, _ := strings.Cut(string(out), "\x00")
+	if !shaPattern.MatchString(tree) {
+		return "", false, errors.New("git merge-tree gave no tree")
+	}
+	return tree, code == 0, nil
+}
+
+func (c checkout) commitTree(ctx context.Context, tree, message string, parents ...string) (string, error) {
+	args := []string{"commit-tree", tree, "-m", message}
+	for _, parent := range parents {
+		args = append(args, "-p", parent)
+	}
+	b, err := git(ctx, c.private, "", nil, args...)
+	return strings.TrimSpace(string(b)), err
+}
+
+// prepareMerge brings both sides of a join into a new private repository.
+func (c checkout) prepareMerge(ctx context.Context, token, task, part, ours, theirs string) error {
+	if _, err := os.Lstat(c.private); errors.Is(err, os.ErrNotExist) {
+		if err := os.Mkdir(c.private, 0700); err != nil {
+			return err
+		}
+	}
+	if _, err := git(ctx, c.private, "", nil, "init", "--bare"); err != nil {
+		return err
+	}
+	if err := c.fetchBranch(ctx, token, task, ours, joinDepth); err != nil {
+		return err
+	}
+	return c.fetchBranch(ctx, token, part, theirs, joinDepth)
+}
+
+// prepareConflict makes the checkout of the run that resolves a join: the merge with its markers, committed on
+// top of the task branch. It returns that commit.
+func (c checkout) prepareConflict(ctx context.Context, token, task, part, ours, theirs string) (string, error) {
+	if err := c.prepareMerge(ctx, token, task, part, ours, theirs); err != nil {
+		return "", err
+	}
+	tree, _, err := c.mergeTree(ctx, ours, theirs)
+	if err != nil {
+		return "", err
+	}
+	if _, err := c.tree(ctx, tree); err != nil {
+		return "", err
+	}
+	commit, err := c.commitTree(ctx, tree, "Factory merge with conflicts to resolve", ours)
+	if err != nil {
+		return "", err
+	}
+	if _, err := git(ctx, c.private, "", nil, "update-ref", "refs/heads/"+task, commit); err != nil {
+		return "", err
+	}
+	if err := c.shareBranch(ctx, task, true); err != nil {
+		return "", err
+	}
+	_, err = git(ctx, c.shared, "", nil, "remote", "remove", "origin")
+	return commit, err
+}
+
+// hasMarkers reports conflict markers of the merge of two commits left in a tree.
+func (c checkout) hasMarkers(ctx context.Context, commit, ours, theirs string) (bool, error) {
+	_, code, err := gitExit(ctx, c.private, "", nil, "grep", "-q", "-I", "-E", "-e", "^<<<<<<< "+ours, "-e", "^>>>>>>> "+theirs, commit)
+	if err != nil {
+		return false, err
+	}
+	return code == 0, nil
+}
+
+// changes are the files and the patch between two commits.
+func (c checkout) changes(ctx context.Context, from, to string) ([]string, string, error) {
+	names, err := git(ctx, c.private, "", nil, "diff", "--no-renames", "--name-only", "-z", from, to)
+	if err != nil {
+		return nil, "", err
+	}
+	patch, err := git(ctx, c.private, "", nil, "diff", "--no-renames", "--no-ext-diff", "--no-textconv", from, to)
+	if err != nil {
+		return nil, "", err
+	}
+	var files []string
+	for name := range strings.SplitSeq(string(names), "\x00") {
+		if name != "" {
+			files = append(files, name)
+		}
+	}
+	return files, string(patch), nil
+}
+
+// deleteBranch removes a branch the factory made, while it is still where the factory left it.
+func (c checkout) deleteBranch(ctx context.Context, token, name, head string) error {
+	remote, err := c.remote(ctx, token, name)
+	if err != nil || remote != head {
+		return err
+	}
+	ref := "refs/heads/" + name
+	_, err = git(ctx, c.private, token, nil, "push", "--porcelain", "--no-verify", "--force-with-lease="+ref+":"+head, c.url, ":"+ref)
 	return err
 }

@@ -696,9 +696,14 @@ func (s *Service) ListProjects(_ context.Context) ProjectListView {
 	}
 	activeRunsByRepo := map[string]int{}
 	for k, rec := range s.state.data.Items {
-		if rec != nil && rec.Active != nil {
-			repo, _ := splitKey(k)
-			activeRunsByRepo[repo]++
+		if rec == nil {
+			continue
+		}
+		repo, _ := splitKey(k)
+		for _, unit := range rec.units() {
+			if unit.Active != nil {
+				activeRunsByRepo[repo]++
+			}
 		}
 	}
 	instURL := ""
@@ -981,14 +986,11 @@ func (s *Service) PauseProject(ctx context.Context, repo, activeRunAction string
 	if activeRunAction == "stop" {
 		for k, rec := range s.state.data.Items {
 			itemRepo, _ := splitKey(k)
-			if itemRepo != repo || rec == nil || rec.Active == nil {
+			if itemRepo != repo || rec == nil {
 				continue
 			}
-			if rec.Active.Phase == "publish" || rec.Active.Phase == "returned" || rec.Active.Stopped {
-				continue
-			}
-			if id, stopErr := s.markStopLocked(rec); stopErr == nil {
-				stopIDs = append(stopIDs, id)
+			if ids := s.stopTaskLocked(rec); len(ids) > 0 {
+				stopIDs = append(stopIDs, ids...)
 				s.bumpItemEpochLocked(k)
 			}
 		}
@@ -1069,7 +1071,7 @@ func (s *Service) DisconnectProject(_ context.Context, repo string, confirm bool
 	}
 	for k, rec := range s.state.data.Items {
 		itemRepo, _ := splitKey(k)
-		if itemRepo == repo && rec != nil && rec.Active != nil {
+		if itemRepo == repo && rec.busy() {
 			s.mu.Unlock()
 			return newProjectError(ErrProjectConflict, "Há uma execução em andamento neste projeto. Pause e aguarde terminar ou pare a execução antes de desconectar.")
 		}

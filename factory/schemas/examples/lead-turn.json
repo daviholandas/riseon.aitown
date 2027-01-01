@@ -1,0 +1,15 @@
+{
+  "role": "architect-lead",
+  "summary": "Accepted the signature part and returned the handler with one request.",
+  "actions": [
+    {
+      "action": "accept",
+      "part": "signature"
+    },
+    {
+      "action": "return",
+      "part": "handler",
+      "text": "Reject bodies over 1 MiB before reading them, and add a test for it."
+    }
+  ]
+}

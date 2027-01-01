@@ -73,6 +73,18 @@ type record struct {
 	// The plan of the task (docs/v2/orchestration.md): PlanDigest names the block the factory wrote in the
 	// specification.
 	PlanDigest string `json:",omitempty"`
+	// The parts of the task and the Lead turns (parts*.go, lead_turn*.go).
+	Plan    *taskPlan        `json:",omitempty"`
+	LeadRec *record          `json:",omitempty"` // the runs and counters of the Lead turns
+	Turns   []board.LeadTurn `json:",omitempty"`
+	// Question is what the Lead asked the owner; the card waits.
+	Question string `json:",omitempty"`
+	// PastRuns are the runs of replaced plans, which still count.
+	PastRuns       []board.Run  `json:",omitempty"`
+	DeleteBranches []partBranch `json:",omitempty"`
+	// Set by link: the item of a part or of the Lead turns, and the part.
+	parent *record
+	own    *planPart
 
 	// The conversation of the item (docs/v2/orchestration.md).
 	Messages []board.Message `json:",omitempty"`
@@ -147,6 +159,14 @@ type execution struct {
 	Refunded   bool              `json:",omitempty"`
 	// Failure is the failure being settled while the work of the run is saved.
 	Failure *agentFailure `json:",omitempty"`
+	// Reserve is what the run holds of the token budgets until it ends. Zero is run_token_reserve.
+	Reserve int64 `json:",omitempty"`
+	// Join is set in the run that resolves a conflict: the two commits of the merge.
+	Join *joinIntent `json:",omitempty"`
+	// Stopping: the run was stopped and its work is being saved.
+	Stopping bool `json:",omitempty"`
+	// News is how much of the news of the plan went into this Lead turn.
+	News int `json:",omitempty"`
 }
 
 type budget struct {
@@ -193,6 +213,11 @@ func openState(dir string) (*stateFile, error) {
 		f.Close()
 		return nil, errors.New("invalid dispatcher state")
 	default:
+		for _, r := range s.data.Items {
+			if r != nil {
+				r.link()
+			}
+		}
 		return s, nil
 	}
 }

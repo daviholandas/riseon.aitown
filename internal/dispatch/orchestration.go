@@ -21,9 +21,3 @@ func (s *Service) addMessageLocked(ctx context.Context, c card, r *record, m boa
 // takeInstructions gives the messages that wait for the next run of a part, of the Engineer or of the Lead, and
 // marks them as delivered by that run.
 func (r *record) takeInstructions(to, runID string) []board.Message { return nil }
-
-// applyLeadActions checks each action with the fixed rules, applies it or writes why not in Refused, and records all
-// of them in the history. source is "turn" or "coordinator". The caller holds s.mu.
-func (s *Service) applyLeadActions(ctx context.Context, c card, r *record, source, runID, summary string, actions []board.LeadAction) ([]board.LeadAction, error) {
-	return nil, errNotBuilt
-}

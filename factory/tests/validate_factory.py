@@ -265,6 +265,26 @@ def check_schemas_and_examples() -> None:
         except ValidationError as exc:
             fail(f"{example_path.relative_to(ROOT)} failed schema validation: {exc.message}")
 
+    # The turns of the Lead are not a role of their own.
+    turn = Draft202012Validator(
+        json.loads((schemas_dir / "lead-turn.schema.json").read_text(encoding="utf-8"))
+    )
+    Draft202012Validator.check_schema(turn.schema)
+    turn.validate(json.loads((examples_dir / "lead-turn.json").read_text(encoding="utf-8")))
+    for payload, desc in (
+        ({"role": "architect-lead", "summary": "s"}, "a turn without actions must fail"),
+        (
+            {"role": "architect-lead", "summary": "s", "actions": [{"action": "approve"}]},
+            "an action outside the table must fail",
+        ),
+        (
+            {"role": "architect-lead", "summary": "s", "actions": [{"action": "accept", "stage": "done"}]},
+            "an unknown action field must fail",
+        ),
+    ):
+        if turn.is_valid(payload):
+            fail(f"negative schema check failed (lead-turn): {desc}")
+
     # Negative schema checks to guarantee strictness
     negative_cases = [
         (
