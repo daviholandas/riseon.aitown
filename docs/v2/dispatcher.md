@@ -1,6 +1,6 @@
 # Bright dispatcher
 
-The dispatcher polls GitHub Issues, calls Hermes over a Unix socket, publishes a pull request, and serves the dashboard and its authenticated API on one HTTPS origin. A human merges the pull request. GitHub labels, checks, reviews and deployment evidence drive the workflow.
+The dispatcher polls GitHub Issues, calls Hermes (or the [agent runtime](#agent-runtime)) over a Unix socket, publishes a pull request, and serves the dashboard and its authenticated API on one HTTPS origin. A human merges the pull request. GitHub labels, checks, reviews and deployment evidence drive the workflow.
 
 ## Configuration
 
@@ -158,3 +158,59 @@ The Owner can choose the ordered provider/model chain (1 to 4 entries: Principal
   docker exec aitown-hermes /opt/venv/bin/python3 /usr/local/lib/aitown/model_control.py --check
   docker exec aitown-hermes /opt/venv/bin/python3 /usr/local/lib/aitown/model_control.py --check --role engineer --provider openai-codex --model gpt-6.3-astra
   ```
+
+## Agent runtime
+
+With `DISPATCHER_AGENTS_SOCKET` set (`/run/agent-runtime/runtime.sock`), each role runs on the agent CLI the owner chose ([agent-runtime.md](agent-runtime.md), [ADR-0016](../en/adr/ADR-0016-agent-clis-and-coordinator.md)). Without it every run goes to Hermes as described above, and nothing in this section applies. `hermes` stays a valid CLI: its runs go to the Hermes runner with one model.
+
+### Order of each role
+
+The starting order is the `agents` list of `factory/config/roles.yaml`:
+
+| Role | First | Fallback |
+|---|---|---|
+| Lead | Hermes with GLM | Hermes with MiniMax |
+| Engineer | Claude Code | Codex, then `omp` |
+| Reviewer | `agy` | `omp`, then Codex |
+| Housekeeper | `omp` | Codex |
+
+The owner's choice is kept in `agents.json` in the state volume. A role without one takes over the choice in `models.json`: a Claude subscription becomes Claude Code, a Codex subscription becomes Codex (the Lead's stays in Hermes), and the other providers stay in Hermes, in the same order. `models.json` is only read, so turning the runtime off goes back to it.
+
+An item keeps the order it started with: the Lead's from its first Lead run, the Engineer's and the Reviewer's from its first Engineer run. A card that waits for an agent takes an order saved while it waits.
+
+A CLI receives work only when the runtime reports it `available`, `signed_in` and `check_ok`. The Reviewer never comes from a company that wrote part of the branch, counted through gateways (`omp` with GLM is Z.AI). When nobody can take the work, the card waits, says why for each choice and continues by itself. Nobody sets a number of agents; `429` and `stop_reason: no_room` keep the run in the queue and count as nothing.
+
+### When the agent changes
+
+| What happened | Action |
+|---|---|
+| Quota, login or provider | Change at once and tell the owner. The agent stays out until `retry_at`, or for a growing time without it; a login also returns after a check passes. Holds survive a restart |
+| Hung, looped, timed out or did not deliver | One more try with the same agent, then the next |
+| `token_limit` | The owner decides. No retry and no other agent |
+| CI keeps failing after the revision rounds | The Lead plans again or asks the owner for a change, at most twice |
+| Memory, missing tool, broker or host | Infrastructure: the card stops, and a retry uses the same agent |
+| The agent needs a decision | The owner is asked |
+
+The next agent gets the same branch, the specification, a note the factory writes from its own records (previous agent, why it stopped, what happened to its work) and the last test result. One message is sent for each change of agent, none for a retry.
+
+The work of a failed Engineer run is committed to the branch after the checks of a delivery (secrets, size, protected and sensitive paths, trust, branch). Work that does not pass is dropped, and the run says so. A run the owner stops is not saved.
+
+### Limits
+
+| `dispatcher.yaml` | Default | Meaning |
+|---|---|---|
+| `agent_change_limit` | 4 | Changes of agent for each stage of a task |
+| `task_token_limit` | 4 × `run_token_reserve` | Tokens of a task, across all agents. A run gets at most what is left |
+| `run_timeout_seconds` | 3600 | Time of one run on the runtime |
+| `run_memory_mb` | the broker's default | Memory of the sandbox of a run |
+
+After a limit the owner decides. Retrying or moving the item starts the counters again with the order saved at that moment.
+
+### Screen and API
+
+The **Agentes** screen shows each CLI (version, login, how to renew it with a command on the server, last check, result of each model, runs that fit now) and the order of each role, which can be edited and tested before saving. It never asks for a credential.
+
+- `GET /api/v1/clis`: `enabled`, `warning`, `limits`, `clis` and `roles`. `enabled: false` without the runtime.
+- `PUT /api/v1/clis/roles/{role}` with `{"entries": [{"cli","provider","model"}], "version": N}`, and `DELETE` with `{"version": N}` to restore the default. HTTP 409 on a stale version. With the runtime, `PUT` and `DELETE /api/v1/models/{role}` answer 409.
+- `POST /api/v1/clis/roles/{role}/test` with `{"entry": {...}}`: `POST /clis/{cli}/check` on the runtime, or the model test of Hermes.
+- Each run of an item has `cli`, `took_over_from`, `takeover_reason`, `next_step`, `work_note` and `queue_note`.
