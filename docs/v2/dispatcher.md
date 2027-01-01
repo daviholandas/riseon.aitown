@@ -218,15 +218,15 @@ The starting order is the `agents` list of `factory/config/roles.yaml`:
 | Role | First | Fallback |
 |---|---|---|
 | Lead | Hermes with GLM | Hermes with MiniMax |
-| Engineer | Claude Code | Codex, then `omp` |
-| Reviewer | `agy` | `omp`, then Codex |
-| Housekeeper | `omp` | Codex |
+| Engineer | Claude Code | Codex, then pi |
+| Reviewer | `agy` | pi, then Codex |
+| Housekeeper | pi | Codex |
 
 The owner's choice is kept in `agents.json` in the state volume. A role without one takes over the choice in `models.json`: a Claude subscription becomes Claude Code, a Codex subscription becomes Codex (the Lead's stays in Hermes), and the other providers stay in Hermes, in the same order. `models.json` is only read, so turning the runtime off goes back to it.
 
 An item keeps the order it started with: the Lead's from its first Lead run, the Engineer's and the Reviewer's from its first Engineer run. A card that waits for an agent takes an order saved while it waits.
 
-A CLI receives work only when the runtime reports it `available`, `signed_in` and `check_ok`. The Reviewer never comes from a company that wrote part of the branch, counted through gateways (`omp` with GLM is Z.AI). When nobody can take the work, the card waits, says why for each choice and continues by itself. Nobody sets a number of agents; `429` and `stop_reason: no_room` keep the run in the queue and count as nothing.
+A CLI receives work only when the runtime reports it `available`, `signed_in` and `check_ok`. The Reviewer never comes from a company that wrote part of the branch, counted through gateways (pi with GLM is Z.AI). When nobody can take the work, the card waits, says why for each choice and continues by itself. Nobody sets a number of agents; `429` and `stop_reason: no_room` keep the run in the queue and count as nothing.
 
 ### When the agent changes
 
