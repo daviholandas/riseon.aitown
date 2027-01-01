@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -65,6 +66,22 @@ func main() {
 		signalIgnore()
 		for {
 			time.Sleep(time.Second)
+		}
+	case "probe":
+		c, e := net.Dial("unix", os.Args[2])
+		if e != nil {
+			fmt.Println("refused")
+			return
+		}
+		defer c.Close()
+		_ = c.SetDeadline(time.Now().Add(time.Second))
+		_, _ = c.Write([]byte(`{"jsonrpc":"2.0","id":1,"method":"probe"}` + "\n"))
+		var b [1]byte
+		_, e = c.Read(b[:])
+		if e != nil {
+			fmt.Println("refused")
+		} else {
+			fmt.Println("accepted")
 		}
 	case "mcp-stdio":
 		stdio(os.Args[2])

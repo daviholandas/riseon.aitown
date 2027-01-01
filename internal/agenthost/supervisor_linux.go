@@ -63,8 +63,15 @@ func Supervise(program string, args []string) int {
 	// Reap adopted children after killing them, including children that created a session.
 	for {
 		var ws syscall.WaitStatus
-		pid, e := syscall.Wait4(-1, &ws, 0, nil)
-		if pid <= 0 || e != nil {
+		pid, e := syscall.Wait4(-1, &ws, syscall.WNOHANG, nil)
+		if e == syscall.ECHILD {
+			break
+		}
+		if pid == 0 {
+			killTree(cmd.Process.Pid)
+			time.Sleep(5 * time.Millisecond)
+		}
+		if e != nil && e != syscall.EINTR {
 			break
 		}
 	}

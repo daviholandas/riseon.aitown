@@ -1,34 +1,42 @@
 package agenthost
 
 import (
+	"bufio"
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"golang.org/x/sys/unix"
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 )
 
 type mcpServer struct {
-	w        *writer
-	listener net.Listener
-	server   *http.Server
-	endpoint string
-	done     chan struct{}
-	mu       sync.Mutex
-	pending  map[string]chan json.RawMessage
-	seq      atomic.Uint64
+	w          *writer
+	listener   net.Listener
+	server     *http.Server
+	endpoint   string
+	done       chan struct{}
+	mu         sync.Mutex
+	pending    map[string]chan json.RawMessage
+	seq        atomic.Uint64
+	supervisor atomic.Int64
+	ready      chan struct{}
+	path       string
 }
 
 func newMCP(kind, dir string, w *writer) (*mcpServer, error) {
-	m := &mcpServer{w: w, done: make(chan struct{}), pending: map[string]chan json.RawMessage{}}
+	m := &mcpServer{w: w, done: make(chan struct{}), pending: map[string]chan json.RawMessage{}, ready: make(chan struct{})}
 	if kind == "" {
 		return m, nil
 	}
@@ -49,9 +57,8 @@ func newMCP(kind, dir string, w *writer) (*mcpServer, error) {
 		if err == nil {
 			path := "/" + hex.EncodeToString(token[:])
 			m.endpoint = "http://" + m.listener.Addr().String() + path
-			mux := http.NewServeMux()
-			mux.HandleFunc(path, m.serveHTTP)
-			m.server = &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+			m.path = path
+			m.server = &http.Server{Handler: http.HandlerFunc(m.serveHTTP), ReadHeaderTimeout: 5 * time.Second}
 			go func() { _ = m.server.Serve(m.listener) }()
 		}
 	default:
@@ -118,6 +125,16 @@ func (m *mcpServer) accept() {
 		if err != nil {
 			return
 		}
+		select {
+		case <-m.ready:
+		case <-m.done:
+			c.Close()
+			return
+		}
+		if !m.allowedPeer(c) {
+			c.Close()
+			continue
+		}
 		go m.serveStdio(c)
 	}
 }
@@ -147,6 +164,14 @@ func (m *mcpServer) serveStdio(c net.Conn) {
 	}
 }
 func (m *mcpServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
+	if subtle.ConstantTimeCompare([]byte(r.URL.Path), []byte(m.path)) != 1 {
+		http.NotFound(w, r)
+		return
+	}
+	if _, present := r.Header["Origin"]; present {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", "POST")
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -168,4 +193,48 @@ func (m *mcpServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write(reply)
+}
+
+func (m *mcpServer) setSupervisor(pid int) { m.supervisor.Store(int64(pid)); close(m.ready) }
+func (m *mcpServer) allowedPeer(c net.Conn) bool {
+	u, ok := c.(*net.UnixConn)
+	if !ok {
+		return false
+	}
+	raw, err := u.SyscallConn()
+	if err != nil {
+		return false
+	}
+	var cred *unix.Ucred
+	if raw.Control(func(fd uintptr) { cred, err = unix.GetsockoptUcred(int(fd), unix.SOL_SOCKET, unix.SO_PEERCRED) }) != nil || err != nil || cred == nil {
+		return false
+	}
+	pid := int(cred.Pid)
+	root := int(m.supervisor.Load())
+	for i := 0; i < 1024 && pid > 1; i++ {
+		if pid == root {
+			return true
+		}
+		f, e := os.Open("/proc/" + strconv.Itoa(pid) + "/status")
+		if e != nil {
+			return false
+		}
+		s := bufio.NewScanner(f)
+		parent := 0
+		for s.Scan() {
+			if strings.HasPrefix(s.Text(), "PPid:") {
+				fields := strings.Fields(s.Text())
+				if len(fields) == 2 {
+					parent, _ = strconv.Atoi(fields[1])
+				}
+				break
+			}
+		}
+		f.Close()
+		if parent == pid {
+			return false
+		}
+		pid = parent
+	}
+	return false
 }

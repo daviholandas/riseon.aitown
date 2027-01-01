@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 )
@@ -40,6 +41,17 @@ func run(conn net.Conn, s *bufio.Scanner, w *writer, root string, cfg Config, re
 		return err
 	}
 	defer os.RemoveAll(dir)
+	tmp := filepath.Join(dir, "tmp")
+	if err = os.Mkdir(tmp, 0700); err != nil {
+		return err
+	}
+	filtered := env[:0]
+	for _, entry := range env {
+		if !strings.HasPrefix(entry, "TMPDIR=") {
+			filtered = append(filtered, entry)
+		}
+	}
+	env = append(filtered, "TMPDIR="+tmp)
 	if err = makeFiles(dir, req.Files); err != nil {
 		return err
 	}
@@ -87,6 +99,7 @@ func run(conn net.Conn, s *bufio.Scanner, w *writer, root string, cfg Config, re
 	if err = cmd.Start(); err != nil {
 		return err
 	}
+	mcp.setSupervisor(cmd.Process.Pid)
 	ctlR.Close()
 	statusW.Close()
 	defer func() { ctlW.Close(); cmd.Wait() }()
@@ -153,6 +166,7 @@ func run(conn net.Conn, s *bufio.Scanner, w *writer, root string, cfg Config, re
 			code = ee.ExitCode()
 		}
 	}
+	_ = os.RemoveAll(dir)
 	_ = w.send(message{Type: "exit", Code: code})
 	return nil
 }

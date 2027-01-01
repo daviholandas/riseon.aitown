@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -144,8 +146,16 @@ func TestHostProcesses(t *testing.T) {
 	t.Run("concurrency", func(t *testing.T) {
 		var ps []agentrt.Process
 		dirs := map[string]bool{}
+		endpoints := map[string]bool{}
 		for i := 0; i < 6; i++ {
-			p := launch(t, f, "wait")
+			p, e := h.Launch(context.Background(), agentrt.LaunchSpec{MCP: agentrt.MCPStdio, Args: func(string) []string { return []string{"wait"} }})
+			if e != nil {
+				t.Fatal(e)
+			}
+			if endpoints[p.MCPEndpoint()] {
+				t.Fatal("duplicate endpoint")
+			}
+			endpoints[p.MCPEndpoint()] = true
 			ps = append(ps, p)
 			if dirs[p.WorkDir()] {
 				t.Fatal("duplicate working directory")
@@ -264,3 +274,89 @@ func TestMCP(t *testing.T) {
 }
 
 var _ = fmt.Sprint
+
+func TestEndpointRestrictions(t *testing.T) {
+	f := build(t)
+	f.start(t, f.fake)
+	h := hostclient.New(f.socket)
+	b, e := h.Launch(context.Background(), agentrt.LaunchSpec{MCP: agentrt.MCPStdio, Args: func(string) []string { return []string{"wait"} }})
+	if e != nil {
+		t.Fatal(e)
+	}
+	a := launch(t, f, "probe", b.MCPEndpoint())
+	out := lines(a)
+	done(t, a)
+	if len(out) != 1 || out[0] != "refused" {
+		t.Fatalf("cross-run socket access: %v", out)
+	}
+	b.Kill()
+	done(t, b)
+	p, e := h.Launch(context.Background(), agentrt.LaunchSpec{MCP: agentrt.MCPHTTP, Args: func(string) []string { return []string{"wait"} }})
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer p.Kill()
+	u, e := url.Parse(p.MCPEndpoint())
+	if e != nil {
+		t.Fatal(e)
+	}
+	u.Path = "/wrong"
+	r, e := http.Post(u.String(), "application/json", strings.NewReader(`{}`))
+	if e != nil {
+		t.Fatal(e)
+	}
+	r.Body.Close()
+	if r.StatusCode != http.StatusNotFound {
+		t.Fatalf("wrong path: %d", r.StatusCode)
+	}
+	req, _ := http.NewRequest("POST", p.MCPEndpoint(), strings.NewReader(`{}`))
+	req.Header.Set("Origin", "https://example.invalid")
+	r, e = http.DefaultClient.Do(req)
+	if e != nil {
+		t.Fatal(e)
+	}
+	r.Body.Close()
+	if r.StatusCode != http.StatusForbidden {
+		t.Fatalf("origin: %d", r.StatusCode)
+	}
+	p.Kill()
+	done(t, p)
+}
+
+func TestHostCrashCleanup(t *testing.T) {
+	f := build(t)
+	f.start(t, f.fake)
+	p := launch(t, f, "escape")
+	pid, e := strconv.Atoi(string(<-p.Lines()))
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = f.cmd.Process.Kill(); e != nil {
+		t.Fatal(e)
+	}
+	done(t, p)
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if syscall.Kill(pid, 0) == syscall.ESRCH {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("escaped child survived host crash")
+}
+func TestStartupCleanup(t *testing.T) {
+	f := build(t)
+	stale := filepath.Join(f.root, "stale")
+	if e := os.MkdirAll(stale, 0700); e != nil {
+		t.Fatal(e)
+	}
+	f.start(t, f.fake)
+	if _, e := os.Stat(stale); !os.IsNotExist(e) {
+		t.Fatal("stale directory remains")
+	}
+	c := exec.Command(f.host, "healthcheck")
+	c.Env = append(os.Environ(), "AGENT_HOST_SOCKET="+f.socket)
+	if e := c.Run(); e != nil {
+		t.Fatal("healthcheck failed", e)
+	}
+}
