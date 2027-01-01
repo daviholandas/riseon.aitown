@@ -77,6 +77,15 @@ One connection to `/run/agent/host.sock` is one process. Both sides send one JSO
 - Closing the connection kills the process group and removes the working directory.
 - The login stays in the volume of the container. No message of the protocol can carry it.
 
+## Boundaries
+
+The container of a CLI is the security boundary, not each process inside it. All runs of that CLI share one login by design, so a separate user for each run would not protect what matters most there.
+
+- Only the unmodified CLI runs in the container. It has no tools of its own, and no command of a project or an agent runs there: those run in the gVisor sandbox of the run.
+- Inside the container, runs are kept apart so that they do not mix: own directory, own endpoint and own temporary files. The host gives no capability or extra privilege for that.
+- A stdio endpoint accepts only a process that descends from the CLI of its own run. The host checks the process id of the peer. An HTTP endpoint has a random path and listens only on the loopback.
+- **Accepted risk:** a CLI with a flaw that lets somebody take it over could reach the other runs of the same CLI, and its login. It could not reach another CLI, another login, the broker or the dispatcher.
+
 ## Changing the agent
 
 | `failure_kind` | The dispatcher |
