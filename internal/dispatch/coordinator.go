@@ -154,7 +154,7 @@ func (a *coordinatorAPI) board(w http.ResponseWriter) {
 		}
 		items = append(items, coordinatorBoardItem{i.Number, i.Repo, sanitizeTraceText(i.Title, 1024), i.Stage, state, problem})
 	}
-	reply(w, 200, map[string]any{"items": items})
+	reply(w, 200, coordinatorRedact(map[string]any{"items": items}))
 }
 func (a *coordinatorAPI) capacity(w http.ResponseWriter, req *http.Request) {
 	s := a.service
@@ -198,7 +198,7 @@ func (a *coordinatorAPI) capacity(w http.ResponseWriter, req *http.Request) {
 		runs = 1
 	}
 	out = append(out, capacity{cliHermes, hermesReady, why, runs})
-	reply(w, 200, map[string]any{"clis": out})
+	reply(w, 200, coordinatorRedact(map[string]any{"clis": out}))
 }
 
 func (a *coordinatorAPI) item(w http.ResponseWriter, r *http.Request, now time.Time) {
@@ -266,7 +266,7 @@ func coordinatorRedact(v any) any {
 	clean = func(v any) any {
 		switch x := v.(type) {
 		case string:
-			return redactTraceSecrets(x)
+			return coordinatorHexSecret.ReplaceAllString(redactTraceSecrets(x), "[REDACTED]")
 		case []any:
 			for i := range x {
 				x[i] = clean(x[i])

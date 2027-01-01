@@ -26,7 +26,11 @@ func TestCompromisedCoordinatorCannotMutateProtectedOperations(t *testing.T) {
 				t.Fatalf("labels changed: %v", f.f.i.Labels)
 			}
 			path := map[string]string{"approve": "/api/v1/items/" + testRepo + "/12/move", "ready": "/api/v1/items/" + testRepo + "/12/move", "in-progress": "/api/v1/items/" + testRepo + "/12/move", "review": "/api/v1/items/" + testRepo + "/12/move", "pull-request": "/api/v1/items/" + testRepo + "/12/move", "staging": "/api/v1/items/" + testRepo + "/12/move", "done": "/api/v1/items/" + testRepo + "/12/move", "skip-stage": "/api/v1/items/" + testRepo + "/12/move", "publish": "/api/v1/items/" + testRepo + "/12/publish", "close": "/api/v1/items/" + testRepo + "/12/close", "limits": "/api/v1/settings", "models": "/api/v1/models/lead", "projects": "/api/v1/projects"}[name]
-			w := coordinatorCall(t, h, "POST", path, map[string]any{"to": name})
+			method := "POST"
+			if name == "models" {
+				method = "PUT"
+			}
+			w := coordinatorCall(t, h, method, path, map[string]any{"to": name})
 			if w.Code != 404 {
 				t.Fatalf("dashboard operation reachable: %d", w.Code)
 			}
@@ -52,10 +56,11 @@ func TestCompromisedCoordinatorCannotReadPrivateData(t *testing.T) {
 func TestCoordinatorRedactsSecretsInConnectedItem(t *testing.T) {
 	f := newFixture(t)
 	secret := "ghp_" + strings.Repeat("x", 30)
-	f.f.i.Body = "A test value: " + secret
+	hexKey := strings.Repeat("1", 64)
+	f.f.i.Body = "Test values: " + secret + " and " + hexKey
 	h := coordinatorTestHandler(t, f.s)
 	w := coordinatorCall(t, h, "GET", "/v1/items/"+testRepo+"/12", nil)
-	if w.Code != 200 || strings.Contains(w.Body.String(), secret) || !strings.Contains(w.Body.String(), "[REDACTED]") {
+	if w.Code != 200 || strings.Contains(w.Body.String(), secret) || strings.Contains(w.Body.String(), hexKey) || !strings.Contains(w.Body.String(), "[REDACTED]") {
 		t.Fatalf("item response did not redact the secret: %d %s", w.Code, w.Body)
 	}
 }
