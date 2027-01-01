@@ -1655,7 +1655,7 @@ func (s *Service) finishRun(ctx context.Context, c card, r *record, state, reaso
 	if state == "succeeded" {
 		s.recordProviderRecoveredLocked(run.Provider)
 		if x.Work != nil {
-			s.releaseHoldsLocked(*x.Work.Agent)
+			s.releaseHoldsLocked(*x.Work.Agent, run.StartedAt)
 		}
 	} else if state == "failed" && run.FailureKind == "login" && run.NextStep == "" {
 		// A part that fails does not block the item.
