@@ -49,15 +49,23 @@ assert source.count(anchor) == 1, "Audit Hermes Anthropic token resolution after
 source = source.replace(anchor, '    if os.environ.get("AITOWN_AGENTS_ENABLED") == "1":\n        return None\n' + anchor)
 path.write_text(source, encoding="utf-8")
 
-# Do not lease or refresh Anthropic OAuth credentials stored by an older Hermes.
+# Do not lease or refresh Anthropic credentials stored by an older Hermes.
 path = Path("/opt/hermes-agent/agent/credential_pool/pool.py")
 source = path.read_text(encoding="utf-8")
 anchor = "        if entry.auth_type != AUTH_TYPE_OAUTH or not entry.refresh_token or claude_code_row_off(self.provider, entry):"
 assert source.count(anchor) == 1, "Audit Hermes credential refresh after updating the pin"
-source = source.replace(anchor, '        if os.environ.get("AITOWN_AGENTS_ENABLED") == "1" and self.provider == "anthropic" and entry.auth_type == AUTH_TYPE_OAUTH:\n            return None\n' + anchor)
+source = source.replace(anchor, '        if os.environ.get("AITOWN_AGENTS_ENABLED") == "1" and self.provider == "anthropic":\n            return None\n' + anchor)
 anchor = "            if (entry.auth_type == AUTH_TYPE_API_KEY and not entry.runtime_api_key) or claude_code_row_off(self.provider, entry):"
 assert source.count(anchor) == 1, "Audit Hermes credential selection after updating the pin"
-source = source.replace(anchor, '            if os.environ.get("AITOWN_AGENTS_ENABLED") == "1" and self.provider == "anthropic" and entry.auth_type == AUTH_TYPE_OAUTH:\n                continue\n' + anchor)
+source = source.replace(anchor, '            if os.environ.get("AITOWN_AGENTS_ENABLED") == "1" and self.provider == "anthropic":\n                continue\n' + anchor)
+path.write_text(source, encoding="utf-8")
+
+# Do not resolve the native Anthropic provider through a persistent dotenv file.
+path = Path("/opt/hermes-agent/hermes_cli/auth.py")
+source = path.read_text(encoding="utf-8")
+anchor = '    """Resolve API key and base URL for an API-key provider."""\n    pconfig = _registry_lookup(provider_id)'
+assert source.count(anchor) == 1, "Audit Hermes provider credentials after updating the pin"
+source = source.replace(anchor, '    """Resolve API key and base URL for an API-key provider."""\n    if os.environ.get("AITOWN_AGENTS_ENABLED") == "1" and provider_id == "anthropic":\n        raise AuthError("Anthropic is reserved for the agent runtime", provider=provider_id, code="invalid_provider")\n    pconfig = _registry_lookup(provider_id)')
 path.write_text(source, encoding="utf-8")
 
 # Hermes limits model iterations, but one response can request many tools. In the

@@ -602,6 +602,7 @@ from agent.credential_pool.pool import CredentialPool
 from agent.credential_pool.entries import PooledCredential
 from agent.anthropic_credentials import select_anthropic_fallback
 from hermes_constants import is_launch_only_env_key
+from hermes_cli.auth import AuthError, resolve_api_key_provider_credentials
 class Conn(http.client.HTTPConnection):
     def connect(self):
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -626,11 +627,19 @@ assert not adopt_claude_code_login_enabled()
 assert select_anthropic_fallback(lambda: 'fixture', lambda _: None) is None
 assert is_launch_only_env_key('AITOWN_AGENTS_ENABLED')
 assert is_launch_only_env_key('AITOWN_COORDINATOR_ENABLED')
+try:
+    resolve_api_key_provider_credentials('anthropic')
+except AuthError:
+    pass
+else:
+    raise AssertionError('Anthropic credentials were available to Hermes')
 entry = PooledCredential(provider='anthropic', id='test', label='test', auth_type='oauth', priority=0,
                          source='manual', access_token='fixture', refresh_token='fixture')
 pool = CredentialPool('anthropic', [entry])
 assert not pool._available_entries()[0]
 assert pool._refresh_entry(entry, force=False) is None
+entry.auth_type = 'api_key'
+assert not pool._available_entries()[0]
 PY_COORDINATOR
 response=$(curl -fsS --unix-socket "$(docker volume inspect -f '{{.Mountpoint}}' aitown-bright_broker-sock)/broker.sock" \
   -H 'Content-Type: application/json' -d '{"task_id":"coordinator-vm","memory_mb":256}' http://broker/v1/sandboxes)
