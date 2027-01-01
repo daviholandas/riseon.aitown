@@ -167,7 +167,7 @@ func (a *telegramAPI) command(ctx context.Context, req telegramRequest, now time
 	}
 	switch req.Command {
 	case "ajuda":
-		return telegramText("/projeto — conectar um projeto\n/nova — criar um item\n/mover — mudar a etapa\n/quadro — ver os itens\n/status — ver o que está rodando\n/metricas — uso de hoje")
+		return telegramText("/projeto — conectar um projeto\n/nova — criar um item\n/mover — mudar a etapa\n/quadro — ver os itens\n/status — ver o que está rodando\n/metricas [hoje|7d|30d] [projeto] — uso da fábrica")
 	case "pick":
 		id := strings.TrimSpace(req.Args)
 		ch, ok := a.choices[id]
