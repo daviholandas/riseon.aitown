@@ -38,8 +38,11 @@ ROLE_TO_PROFILE = {
     "engineer": "engineer",
     "reviewer": "reviewer",
 }
+# What the runner accepts. Z.AI for the Lead is only for the agent runtime (ADR-0016), where the dispatcher keeps the
+# Reviewer away from the provider of whoever wrote the change. Without it the dispatcher never asks for that pair:
+# factory/config/roles.yaml keeps the providers of the Lead and the Reviewer apart.
 ROLE_PROVIDERS = {
-    "architect-lead": (CLAUDE_PROVIDER, "openai-codex", "minimax"),
+    "architect-lead": (CLAUDE_PROVIDER, "openai-codex", "minimax", "zai"),
     "engineer": ("openai-codex", "minimax", CLAUDE_PROVIDER),
     "reviewer": ("zai", "kilo"),
 }

@@ -9,8 +9,9 @@
 # (bright_agy_enabled), so the lists below never ask for a digest that the overlay does not use.
 - name: List the agent images this installation needs
   ansible.builtin.set_fact:
-    bright_agent_install_images: "{{ bright_agent_images
-       | difference(['agent-agy'] if not (bright_agy_enabled | default(false) | bool) else []) }}"
+    # reject keeps the order; difference does not, and .env would change on every run.
+    bright_agent_install_images: "{{ bright_agent_images if (bright_agy_enabled | default(false) | bool)
+       else bright_agent_images | reject('equalto', 'agent-agy') | list }}"
 
 # agy is not approved yet (ADR-0016): it may be installed for the owner to sign in and test, and only an approval
 # on top of that lets it receive work. Approval without installation is a configuration mistake, and so is agy
