@@ -21,6 +21,13 @@ async function setScenario(scenario) {
   assert.equal(res.status, 200);
 }
 
+// openRoute loads the app again on a route. A change of only the hash fires no load event, so goto alone would wait
+// forever.
+async function openRoute(hash) {
+  await browser.goto('about:blank');
+  await browser.goto(`${baseUrl}/${hash}`);
+}
+
 test.before(async () => {
   mock = createMockServer({ scenario: 'default', autoAuth: false });
   await new Promise((resolve) => mock.server.listen(0, '127.0.0.1', resolve));
@@ -1092,7 +1099,8 @@ test('17. Running vs waiting board cards and close task dialog (open, cancel, co
 
 test('runtime: Agentes screen shows CLIs and logins, edits the order of a role and tests it', async () => {
   await setScenario('runtime');
-  await browser.goto(`${baseUrl}/#agents`);
+  await openRoute('#agents');
+  await browser.waitFor(`document.querySelector('#login-password') || document.querySelector('[data-cli="claude"]')`);
   if (await browser.evalJs(`Boolean(document.querySelector('#login-password'))`)) {
     await browser.evalJs(`(() => {
       document.querySelector('#login-password').value = '${DEV_PASSWORD}';
@@ -1136,8 +1144,7 @@ test('runtime: Agentes screen shows CLIs and logins, edits the order of a role a
 
 test('runtime: item page says who worked, who took over and why', async () => {
   await setScenario('runtime');
-  await browser.evalJs(`window.location.hash = '#item/octo-org/example/101'`);
-  await browser.evalJs(`window.location.reload()`);
+  await openRoute('#item/octo-org/example/101');
   await browser.waitFor(`document.querySelector('#runs-heading')`);
   await browser.waitFor(`document.querySelectorAll('.run-agent-note').length > 0`);
   const text = await browser.evalJs(`document.querySelector('[aria-labelledby="runs-heading"]').innerText`);

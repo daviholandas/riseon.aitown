@@ -122,6 +122,7 @@ function renderRenew(cli) {
         ),
       ),
     );
+    box.appendChild(el('p', { class: 'muted-text model-meta-line', text: 'Depois de renovar, use Testar na ordem de um papel.' }));
   }
   return box;
 }
