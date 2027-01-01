@@ -590,7 +590,7 @@ func (s *Service) advanceWithHealth(ctx context.Context, c *card, runnerOK bool)
 					return err
 				}
 			} else {
-				prompt, fits := fitCorrectionPrompt(*c, "lead", fc.Problems, fc.Previous, "")
+				prompt, fits := fitCorrectionPrompt(*c, "lead", fc.Problems, fc.Previous, s.planPrompt(r))
 				if !fits {
 					reason := formatOutputRejection("lead", fc.Problems)
 					s.discardCorrection(*c, r)
@@ -603,7 +603,7 @@ func (s *Service) advanceWithHealth(ctx context.Context, c *card, runnerOK bool)
 		if r.ReplanNote != "" {
 			replan = replanPrompt + r.ReplanNote
 		}
-		prompt, fits := fitPrompt(*c, "lead", replan, "")
+		prompt, fits := fitPrompt(*c, "lead", replan, s.planPrompt(r))
 		if !fits {
 			return s.block(ctx, *c, r, reasonPromptSize)
 		}
@@ -620,6 +620,13 @@ func (s *Service) advanceWithHealth(ctx context.Context, c *card, runnerOK bool)
 			base, err = s.g.defaultBranch(ctx, c.repo)
 			if err != nil {
 				return err
+			}
+		}
+		if s.agentMode() {
+			if _, err := approvedPlan(c.issue.Body, r.PlanDigest); err != nil {
+				// A new specification replaces the block, also when the item already had one.
+				r.LeadDone, r.ReplanNote = false, planInvalidNote
+				return s.block(ctx, *c, r, reasonPlanInvalid)
 			}
 		}
 		if c.item.Stage == "ready" {
@@ -1140,6 +1147,10 @@ func (s *Service) applyResult(ctx context.Context, c card, r *record, ck checkou
 		return s.finish(ctx, fresh, r, "stopped", reasonStopped)
 	}
 	output, problems := parseRoleOutput(x.Role, x.Result.Summary)
+	// In the publish phase the answer was already accepted, and its own run counts against the budget by now.
+	if len(problems) == 0 && x.Role == "lead" && x.Phase == "returned" {
+		problems = s.checkLeadPlanLocked(r, output.lead)
+	}
 	if len(problems) > 0 {
 		run.Problems = problems
 		reason := formatOutputRejection(x.Role, problems)
@@ -1157,6 +1168,9 @@ func (s *Service) applyResult(ctx context.Context, c card, r *record, ck checkou
 		}
 		if canCorrect {
 			suffix := ""
+			if x.Role == "lead" {
+				suffix = s.planPrompt(r)
+			}
 			if x.Role == "reviewer" {
 				suffix = "\n\nExact head: " + x.Parent + "\nInitial base: " + r.InitialBase
 			}
@@ -1229,6 +1243,10 @@ func (s *Service) applyResult(ctx context.Context, c card, r *record, ck checkou
 			}
 		}
 		r.LeadDone, r.ReplanNote = true, ""
+		r.PlanDigest = ""
+		if s.agentMode() && dividesWork(output.lead.Plan) {
+			r.PlanDigest = planBlockDigest(x.Prompt)
+		}
 		if output.lead.Sensitive && !fresh.item.Sensitive {
 			if err = s.labels(ctx, fresh, "", []string{"sensitive"}, nil); err != nil {
 				return err

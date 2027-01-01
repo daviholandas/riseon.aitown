@@ -70,6 +70,10 @@ type record struct {
 	Replans      int                     `json:",omitempty"`
 	ReplanNote   string                  `json:",omitempty"` // set while the Lead has to plan again
 
+	// The plan of the task (docs/v2/orchestration.md): PlanDigest names the block the factory wrote in the
+	// specification.
+	PlanDigest string `json:",omitempty"`
+
 	// The conversation of the item (docs/v2/orchestration.md).
 	Messages []board.Message `json:",omitempty"`
 }

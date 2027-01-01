@@ -229,6 +229,18 @@ def check_roles_and_profiles() -> None:
                     fail(f"{path.relative_to(ROOT)}: contains retired v1 reference {term!r}")
 
 
+PLAN_PART = {
+    "id": "a",
+    "title": "t",
+    "task": "t",
+    "files": ["a.go"],
+    "acceptance": ["c"],
+    "depends_on": [],
+    "agent": None,
+    "token_budget": 1,
+}
+
+
 def check_schemas_and_examples() -> None:
     schemas_dir = FACTORY / "schemas"
     examples_dir = schemas_dir / "examples"
@@ -282,6 +294,29 @@ def check_schemas_and_examples() -> None:
                 "sensitive_reasons": [],
             },
             "sensitive=true without sensitive_reasons must fail",
+        ),
+        *(
+            (
+                "architect-lead",
+                {
+                    "role": "architect-lead",
+                    "summary": "s",
+                    "spec_path": None,
+                    "spec_markdown": None,
+                    "acceptance_criteria": ["c1"],
+                    "owner_questions": [],
+                    "sensitive": False,
+                    "sensitive_reasons": [],
+                    "plan": {"contract": "c", "parts": [{**PLAN_PART, **change}]},
+                },
+                desc,
+            )
+            for change, desc in (
+                ({"id": "Bad Id"}, "a part id outside the pattern must fail"),
+                ({"token_budget": 0}, "a part without a token budget must fail"),
+                ({"files": []}, "a part without files must fail"),
+                ({"branch": "main"}, "an unknown part field must fail"),
+            )
         ),
         (
             "engineer",

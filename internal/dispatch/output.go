@@ -22,6 +22,8 @@ type leadOutput struct {
 	Questions []string
 	Sensitive bool
 	Reasons   []string
+	Plan      *planSpec
+	HasPlan   bool
 }
 
 func (o leadOutput) markdown() string {
@@ -46,6 +48,9 @@ func (o leadOutput) markdown() string {
 		for _, v := range o.Reasons {
 			body += "- " + v + "\n"
 		}
+	}
+	if dividesWork(o.Plan) {
+		body += o.Plan.section()
 	}
 	return body
 }
@@ -447,6 +452,10 @@ func parseRoleOutput(role, raw string) (roleOutput, []board.RunProblem) {
 		sensitive, sensOK := parseBool(obj, "$", "sensitive", &problems)
 		o.Sensitive = sensitive
 		o.Reasons, _ = parseStringArray(obj, "$", "sensitive_reasons", props["sensitive_reasons"], &problems)
+		if raw, set := obj["plan"]; set {
+			o.HasPlan = true
+			o.Plan = parsePlan(raw, props["plan"], &problems)
+		}
 		if pathOK && specOK {
 			if path != nil && spec == nil {
 				problems.add("spec_markdown", "obrigatório quando spec_path está preenchido")

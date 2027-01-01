@@ -3,6 +3,7 @@ package dispatch
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -66,7 +67,7 @@ func getRoleSchema(role string) *roleSchema {
 			rs := &roleSchema{
 				file:     file,
 				raw:      raw,
-				contract: renderSchemaContract(raw),
+				contract: renderSchemaContract(withoutPlan(raw)),
 				patterns: map[string]*regexp.Regexp{},
 			}
 			compileSchemaPatterns("", raw, rs.patterns)
@@ -74,6 +75,13 @@ func getRoleSchema(role string) *roleSchema {
 		}
 	})
 	return loadedSchemas[role]
+}
+
+// withoutPlan is the contract without the plan of the parts, which only the prompt of the agent runtime offers.
+func withoutPlan(s jsonSchema) jsonSchema {
+	s.Properties = maps.Clone(s.Properties)
+	delete(s.Properties, "plan")
+	return s
 }
 
 func compileSchemaPatterns(prefix string, s jsonSchema, out map[string]*regexp.Regexp) {

@@ -914,7 +914,7 @@ func moves(c card, r *record) []string {
 			slices.Contains([]string{"ready", "in-progress", "refining", "review", "pull-request"}, c.item.Stage) && specReady(c) {
 			return []string{"ready"}
 		}
-		if r != nil && r.BlockedReason == reasonRevisions {
+		if r != nil && (r.BlockedReason == reasonRevisions || r.BlockedReason == reasonPlanInvalid) {
 			// The owner decides whether the work starts over: back to Refinamento.
 			return []string{"refining"}
 		}

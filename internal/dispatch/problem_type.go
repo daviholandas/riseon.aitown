@@ -155,6 +155,15 @@ var reasonCatalog = []reasonEntry{
 		countsAttempt: true,
 	},
 	{
+		id:            "plan_invalid",
+		typ:           ProblemDecision,
+		exact:         reasonPlanInvalid,
+		actor:         "Dono",
+		ownerAction:   "Mova o item para Refinamento para o Lead escrever a especificação de novo, ou restaure o texto aprovado e clique em Tentar novamente.",
+		needsOwner:    true,
+		countsAttempt: false,
+	},
+	{
 		id:            "task_tokens",
 		typ:           ProblemDecision,
 		prefix:        reasonTaskTokens,

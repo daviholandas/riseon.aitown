@@ -431,6 +431,9 @@ func (s *Service) moveItemLocked(ctx context.Context, c card, rec *record, to st
 		// Back in Refinamento the three revision rounds start over.
 		rec.Revision, rec.RevisionHead, rec.Feedback, rec.OwnerReview = 0, "", "", 0
 		rec.RevisionRefunded, rec.ReplanNote = false, ""
+		if rec.BlockedReason == reasonPlanInvalid {
+			rec.ReplanNote = planInvalidNote
+		}
 	}
 	if s.agentMode() {
 		rec.restartAgents(s.cfg.RunTokenReserve)
