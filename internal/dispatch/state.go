@@ -14,6 +14,7 @@ import (
 )
 
 type record struct {
+	TelegramReady string `json:",omitempty"`
 	Runs                []board.Run
 	Active              *execution
 	Provider            string

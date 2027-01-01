@@ -2,6 +2,7 @@ package dispatch
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
@@ -265,34 +266,54 @@ func (s *Service) detail(w http.ResponseWriter, r *http.Request) {
 	reply(w, 200, d)
 }
 
-func (s *Service) create(w http.ResponseWriter, r *http.Request) {
-	var req struct{ Repo, Title, Body, Type, Priority string }
-	if !readJSON(w, r, &req) {
-		return
-	}
-	repo := strings.ToLower(req.Repo)
-	if !s.hasProject(repo) {
-		fail(w, 403, "Repositório fora da lista permitida.")
-		return
+type createItemRequest struct{ Repo, Title, Body, Type, Priority string }
+
+type itemActionError struct {
+	status  int
+	message string
+}
+
+func (s *Service) validateCreateItem(req createItemRequest) *itemActionError {
+	if !s.hasProject(req.Repo) {
+		return &itemActionError{403, "Repositório fora da lista permitida."}
 	}
 	if strings.TrimSpace(req.Title) == "" || len(req.Title) > 256 || len(req.Body) > 48000 || strings.Contains(req.Body, specMarker) ||
 		!slices.Contains(types, req.Type) || !slices.Contains(priorities, req.Priority) {
-		fail(w, 400, "Preencha título, tipo e prioridade válidos.")
+		return &itemActionError{400, "Preencha título, tipo e prioridade válidos."}
+	}
+	return nil
+}
+
+func (s *Service) create(w http.ResponseWriter, r *http.Request) {
+	var req createItemRequest
+	if !readJSON(w, r, &req) {
 		return
 	}
+	item, err := s.createItem(r.Context(), req)
+	if err != nil {
+		fail(w, err.status, err.message)
+		return
+	}
+	reply(w, 201, item)
+}
+
+func (s *Service) createItem(ctx context.Context, req createItemRequest) (board.Item, *itemActionError) {
+	req.Repo = strings.ToLower(req.Repo)
+	if err := s.validateCreateItem(req); err != nil {
+		return board.Item{}, err
+	}
+	repo := req.Repo
 	s.mu.Lock()
 	if s.fatal != nil {
 		s.mu.Unlock()
-		fail(w, 503, "Despachante indisponível.")
-		return
+		return board.Item{}, &itemActionError{503, "Despachante indisponível."}
 	}
 	s.mu.Unlock()
 	var i issue
-	err := s.g.call(r.Context(), repo, "POST", "/issues", map[string]any{"title": req.Title, "body": req.Body,
+	err := s.g.call(ctx, repo, "POST", "/issues", map[string]any{"title": req.Title, "body": req.Body,
 		"labels": []string{"stage:backlog", "type:" + req.Type, "priority:" + req.Priority}}, &i)
 	if err != nil || i.Number < 1 || !s.app(i.User.Login) {
-		fail(w, 502, "O GitHub não confirmou a criação da issue.")
-		return
+		return board.Item{}, &itemActionError{502, "O GitHub não confirmou a criação da issue."}
 	}
 	c := card{repo: repo, issue: i, valid: true, item: board.Item{Repo: repo, Number: i.Number, Title: i.Title,
 		URL: "https://github.com/" + repo + issuePath(i.Number), Type: &req.Type, Priority: &req.Priority, Stage: "backlog",
@@ -300,15 +321,14 @@ func (s *Service) create(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	if s.fatal != nil {
 		s.mu.Unlock()
-		fail(w, 503, "Despachante indisponível.")
-		return
+		return board.Item{}, &itemActionError{503, "Despachante indisponível."}
 	}
 	c.item.AllowedMoves = moves(c, nil)
 	s.bumpItemEpochLocked(key(repo, i.Number))
-	item := s.refreshItem(r.Context(), repo, i.Number, c)
+	item := s.refreshItem(ctx, repo, i.Number, c)
 	s.mu.Unlock()
 	s.signalWake()
-	reply(w, 201, item)
+	return item, nil
 }
 
 func (s *Service) edit(w http.ResponseWriter, r *http.Request, work func(card, *record)) {
@@ -358,55 +378,64 @@ func (s *Service) move(w http.ResponseWriter, r *http.Request) {
 			reply(w, 409, map[string]any{"error": "A etapa mudou ou o movimento não é permitido.", "item": item})
 			return
 		}
-		if req.To == "ready" {
-			digest, _, err := s.instructions(ctx, c)
-			if err != nil {
-				fail(w, 409, "A autoria das instruções precisa ser confirmada.")
-				return
-			}
-			// The approval is tied to the content and to the sensitive control,
-			// not to a comparison of clocks.
-			if approving {
-				rec.ReadyDigest, rec.ReadyAt = approvalDigest(digest, c), utcNow()
-				if s.save() != nil {
-					fail(w, 503, "A aprovação não foi registrada.")
-					return
-				}
-			}
+		if approving {
+			// Clear any previous Telegram approval digest when the owner approves from the dashboard.
+			rec.TelegramReady = ""
 		}
-		var remove []string
-		if c.item.Blocked && (req.To == "ready" || req.To == "refining") {
-			remove = []string{"blocked"}
-		}
-		if err := s.labels(ctx, c, req.To, nil, remove); err != nil {
-			fail(w, 502, "O GitHub não confirmou o movimento.")
+		item, err := s.moveItemLocked(ctx, c, rec, req.To, approving)
+		if err != nil {
+			fail(w, err.status, err.message)
 			return
 		}
-		if req.To == "backlog" || req.To == "refining" {
-			// An approval only covers what the owner saw in Pronto.
-			rec.ReadyDigest, rec.ReadyAt = "", time.Time{}
-		}
-		if req.To == "refining" {
-			// Back in Refinamento the three revision rounds start over.
-			rec.Revision, rec.RevisionHead, rec.Feedback, rec.OwnerReview = 0, "", "", 0
-			rec.RevisionRefunded = false
-		}
-		if len(remove) > 0 {
-			rec.BlockPending, rec.BlockedReason = false, ""
-		}
-		if s.save() != nil {
-			fail(w, 503, "Despachante indisponível.")
-			return
-		}
-		c.item.Stage = req.To
-		c.item.StageSince = utcNow()
-		c.item.Blocked = false
-		c.item.AllowedMoves = moves(c, rec)
-		s.bumpItemEpochLocked(key(c.repo, c.issue.Number))
-		item := s.refreshItem(ctx, c.repo, c.issue.Number, c)
-		s.signalWake()
 		reply(w, 200, item)
 	})
+}
+
+func (s *Service) moveItemLocked(ctx context.Context, c card, rec *record, to string, approving bool) (board.Item, *itemActionError) {
+	if to == "ready" {
+		digest, _, err := s.instructions(ctx, c)
+		if err != nil {
+			return board.Item{}, &itemActionError{409, "A autoria das instruções precisa ser confirmada."}
+		}
+		// The approval is tied to the content and to the sensitive control,
+		// not to a comparison of clocks.
+		if approving {
+			rec.ReadyDigest, rec.ReadyAt = approvalDigest(digest, c), utcNow()
+			if s.save() != nil {
+				return board.Item{}, &itemActionError{503, "A aprovação não foi registrada."}
+			}
+		}
+	}
+	var remove []string
+	if c.item.Blocked && (to == "ready" || to == "refining") {
+		remove = []string{"blocked"}
+	}
+	if err := s.labels(ctx, c, to, nil, remove); err != nil {
+		return board.Item{}, &itemActionError{502, "O GitHub não confirmou o movimento."}
+	}
+	if to == "backlog" || to == "refining" {
+		// An approval only covers what the owner saw in Pronto.
+		rec.ReadyDigest, rec.ReadyAt, rec.TelegramReady = "", time.Time{}, ""
+	}
+	if to == "refining" {
+		// Back in Refinamento the three revision rounds start over.
+		rec.Revision, rec.RevisionHead, rec.Feedback, rec.OwnerReview = 0, "", "", 0
+		rec.RevisionRefunded = false
+	}
+	if len(remove) > 0 {
+		rec.BlockPending, rec.BlockedReason = false, ""
+	}
+	if s.save() != nil {
+		return board.Item{}, &itemActionError{503, "Despachante indisponível."}
+	}
+	c.item.Stage = to
+	c.item.StageSince = utcNow()
+	c.item.Blocked = false
+	c.item.AllowedMoves = moves(c, rec)
+	s.bumpItemEpochLocked(key(c.repo, c.issue.Number))
+	item := s.refreshItem(ctx, c.repo, c.issue.Number, c)
+	s.signalWake()
+	return item, nil
 }
 
 func (s *Service) retry(w http.ResponseWriter, r *http.Request) {
