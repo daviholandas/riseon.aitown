@@ -1,0 +1,75 @@
+# Agent runtime
+
+How the factory opens one agent CLI for each run ([ADR-0016](../en/adr/ADR-0016-agent-clis-and-coordinator.md)). The interfaces of each program, and what was measured, are in [agent-clis.md](agent-clis.md).
+
+## Parts
+
+```text
+dispatcher ──unix──> agent-runtime ──unix──> agent-claude   (Claude Code + its login)
+                          │        ──unix──> agent-codex    (Codex + its login)
+                          │        ──unix──> agent-omp      (omp, keys in its gateway)
+                          │        ──unix──> agent-agy      (agy + its login)
+                          └─unix──> sandbox-broker ──> gVisor sandbox of the run
+```
+
+| Part | Has | Does not have |
+|---|---|---|
+| `agent-runtime` | The run, its time and token limits, its history and the sandbox tools | Network, logins, `docker.sock`, project files |
+| `agent-<cli>` | One unmodified CLI, its own login and `agent-host` | The broker, project files, the dispatcher, another login |
+| `agent-<cli>` network | An internal network with its own egress proxy and the hosts of its provider. `omp` has its own credential gateway instead | A route to another agent or to the internet |
+
+The code is in `internal/agentrt` (contract and runtime), `internal/agentrt/connector/<cli>` (one connector each) and `internal/agenthost` (host). `internal/agentrt/contract.go` is the contract between them.
+
+## A run
+
+1. The dispatcher asks for a run with a role, one CLI, one model and the prompt.
+2. The runtime creates the sandbox, and confirms gVisor and, for a read-only role, the read-only mount. Without that it refuses the run.
+3. The host starts the CLI in an empty directory. The CLI has no tools of its own: it only has the sandbox tools, which travel back to the runtime.
+4. The runtime follows the events, and ends the run on a limit, silence or a loop.
+5. The answer must contain the JSON object of the role. When it does not, the runtime asks once more in the same session.
+6. The sandbox is removed before the run ends. A sandbox that cannot be confirmed as removed makes the run fail.
+
+One run uses one CLI and one model. Changing the agent is a new run, and only the dispatcher decides it.
+
+## Runtime API
+
+HTTP on `/run/agent-runtime/runtime.sock`, for the dispatcher only. Runs, receipts and traces keep the format of the Hermes runner.
+
+| Request | Body | Answer |
+|---|---|---|
+| `POST /runs` | `id`, `role`, `cli`, `model`, `prompt`, `token_limit`, `timeout_seconds` | `202` with the receipt. The same request again returns the same run. `409` for another request with that id, `429` with no free slot |
+| `GET /runs/{id}` | | Receipt |
+| `DELETE /runs/{id}` | | Stops the run and returns the receipt |
+| `GET /runs/{id}/trace` | | `live`, `available`, `truncated`, `steps`, `diagnostics` |
+| `POST /runs/{id}/messages` | `id`, `text` | `202` with the message. The same id is delivered once |
+| `GET /runs/{id}/messages` | | `messages`: `id`, `state` (`sent`, `delivered`, `not_delivered`), `at` |
+| `GET /clis` | | `clis`: `cli`, `version`, `available`, `signed_in`, `expires_at`, `checked_at`, `check_ok`, `check_error`, `busy` |
+| `POST /clis/{cli}/check` | `model` | Runs one short task with the real login and returns the same object as `GET /clis` |
+| `GET /healthz` | | `200` |
+
+The receipt is the one of `internal/dispatch/runner.go`, plus `cli`. `failure_kind` is `quota`, `login`, `provider`, `agent` or `infra`, with `retry_at` when the CLI says when the quota returns. `stop_reason` is `token_limit`, `timeout`, `out_of_memory`, `silent`, `loop` or `no_delivery`.
+
+A CLI receives work only when `check_ok` is true for the version in use.
+
+## Host protocol
+
+One connection to `/run/agent/host.sock` is one process. Both sides send one JSON object per line.
+
+| Direction | Object |
+|---|---|
+| Runtime → host | `{"type":"start","run_id","args","env","files","mcp"}`: first line. `args` may contain `{{mcp}}`, which the host replaces by the endpoint |
+| Runtime → host | `{"type":"login"}`: first line of a login query; answered by `{"type":"login","signed_in","expires_at","version"}` |
+| Runtime → host | `{"type":"stdin","data"}`, `{"type":"mcp","conn","data"}`, `{"type":"kill"}` |
+| Host → runtime | `{"type":"started","mcp","work_dir"}`, `{"type":"stdout","data"}`, `{"type":"stderr","data"}`, `{"type":"mcp","conn","data"}`, `{"type":"exit","code"}`, `{"type":"error","message"}` |
+
+- The program is fixed by the image. The runtime only gives arguments, and the host refuses any variable outside its allowlist.
+- Closing the connection kills the process group and removes the working directory.
+- The login stays in the volume of the container. No message of the protocol can carry it.
+
+## Changing the agent
+
+| `failure_kind` | The dispatcher |
+|---|---|
+| `quota`, `login`, `provider` | Changes the agent at once and tells the owner |
+| `agent` | Tries once more with the same agent, then changes |
+| `infra` | Does not change the agent: the Housekeeper acts |
