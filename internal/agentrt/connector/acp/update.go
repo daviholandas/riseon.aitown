@@ -15,6 +15,9 @@ const steeringMethod = "_session/steering"
 // that names it. omp sometimes sends only the toolCallId.
 const nameWait = 250 * time.Millisecond
 
+// thoughtEvery bounds how often a reasoning model is shown in the history.
+const thoughtEvery = time.Minute
+
 // update is one session/update of the CLI. Both spellings of every field are read: omp sends
 // camelCase and agy mixes the two.
 type update struct {
@@ -32,7 +35,6 @@ type update struct {
 	RawOutputSnake     json.RawMessage `json:"raw_output"`
 	Mode               string          `json:"currentModeId"`
 	ModeSnake          string          `json:"current_mode_id"`
-	Usage              *usageCounts    `json:"usage"`
 }
 
 type contentBlock struct {
@@ -40,15 +42,17 @@ type contentBlock struct {
 	Text string `json:"text"`
 }
 
+// usageCounts are the tokens of one turn, in the answer of session/prompt. The input does not include what
+// was read from or written to a cache.
 type usageCounts struct {
 	InputTokens       int64 `json:"inputTokens"`
 	InputTokensSnake  int64 `json:"input_tokens"`
 	OutputTokens      int64 `json:"outputTokens"`
 	OutputTokensSnake int64 `json:"output_tokens"`
-	CacheRead         int64 `json:"cacheReadTokens"`
-	CacheReadSnake    int64 `json:"cache_read_tokens"`
-	CacheWrite        int64 `json:"cacheWriteTokens"`
-	CacheWriteSnake   int64 `json:"cache_write_tokens"`
+	CacheRead         int64 `json:"cachedReadTokens"`
+	CacheReadSnake    int64 `json:"cached_read_tokens"`
+	CacheWrite        int64 `json:"cachedWriteTokens"`
+	CacheWriteSnake   int64 `json:"cached_write_tokens"`
 }
 
 func first(a, b string) string {
@@ -105,19 +109,13 @@ func (u update) ended() bool {
 func (u update) failed() bool { return u.Status == "failed" || u.Status == "error" }
 
 func (u *usageCounts) agentrtUsage() agentrt.Usage {
+	cached := first64(u.CacheRead, u.CacheReadSnake) + first64(u.CacheWrite, u.CacheWriteSnake)
 	return agentrt.Usage{
-		Input:       first64(u.InputTokens, u.InputTokensSnake),
-		CachedInput: first64(u.CacheRead, u.CacheReadSnake) + first64(u.CacheWrite, u.CacheWriteSnake),
+		Input:       first64(u.InputTokens, u.InputTokensSnake) + cached,
+		CachedInput: cached,
 		Output:      first64(u.OutputTokens, u.OutputTokensSnake),
 		Known:       true,
 	}
-}
-
-func (u update) counts() agentrt.Usage {
-	if u.Usage == nil {
-		return agentrt.Usage{}
-	}
-	return u.Usage.agentrtUsage()
 }
 
 func (s *session) onNotification(method string, params json.RawMessage) {
@@ -174,13 +172,20 @@ func (s *session) onUpdate(params json.RawMessage) {
 			Output:  string(u.output()),
 			IsError: u.failed(),
 		})
-	case "usage_update":
-		usage := u.counts()
+	case "agent_thought_chunk":
+		// The text of the reasoning stays out of the history. The notice says that the model works, so a
+		// long reasoning is not taken for a silent run.
 		s.mu.Lock()
-		s.usage = usage
-		provider, model := s.provider, s.model
+		due := time.Since(s.thoughtAt) >= thoughtEvery
+		if due {
+			s.thoughtAt = time.Now()
+		}
 		s.mu.Unlock()
-		s.emit(agentrt.Event{Kind: agentrt.EventModel, Provider: provider, Model: model, Usage: usage})
+		if due {
+			s.notice("the model is reasoning")
+		}
+	// usage_update is ignored: it has the size of the context and the cost of the session. The tokens come
+	// in the answer of session/prompt.
 	case "current_mode_update":
 		s.notice("mode: " + u.mode())
 	}

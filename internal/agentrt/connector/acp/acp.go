@@ -107,7 +107,7 @@ type session struct {
 	toolNames map[string]string
 	turn      *turn
 	text      strings.Builder
-	usage     agentrt.Usage
+	thoughtAt time.Time
 	closed    bool
 
 	closeOnce sync.Once
@@ -237,7 +237,6 @@ func (s *session) beginTurn(ctx context.Context, text string) error {
 	t := &turn{done: make(chan struct{})}
 	s.turn = t
 	s.text.Reset()
-	s.usage = agentrt.Usage{}
 	id := s.id
 	s.mu.Unlock()
 
@@ -294,21 +293,23 @@ func (s *session) finishTurn(t *turn, raw json.RawMessage, callErr error) {
 			Text:     s.text.String(),
 			Provider: s.provider,
 			Model:    s.model,
-			Usage:    s.usage,
 		}
 		s.mu.Unlock()
-		// omp reports the tokens of the whole turn in the answer of session/prompt. It is the
-		// total of the turn, so it wins over the last usage_update.
+		// The tokens of the whole turn come in the answer of session/prompt, so a token limit acts at the
+		// end of a turn. The event goes out before the turn ends: the runtime adds the turns of a run.
 		if res.Usage != nil {
 			outcome.Usage = res.Usage.agentrtUsage()
+			s.emit(agentrt.Event{Kind: agentrt.EventModel, Provider: s.provider, Model: s.model, Usage: outcome.Usage})
 		}
 		switch reason {
 		case "cancelled", "canceled":
 			outcome.Canceled = true
-		case "aborted":
-			failure = &agentrt.Error{Kind: agentrt.FailAgent, Message: "the agent aborted the turn"}
-		case "refused":
-			notice = "the agent refused the request"
+		case "refusal":
+			notice = "the model refused the request"
+		case "max_tokens":
+			notice = "the answer was cut at the output limit of the model"
+		case "max_turn_requests":
+			notice = "the turn reached the request limit of the CLI"
 		}
 	}
 	if notice != "" {

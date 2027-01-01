@@ -260,11 +260,10 @@ func TestNormalRunWithTools(t *testing.T) {
 			"rawOutput":     []map[string]any{{"type": "text", "text": "file body"}},
 		})
 		a.Update("s-1", map[string]any{
-			"sessionUpdate": "usage_update",
-			"usage":         map[string]any{"inputTokens": 120, "outputTokens": 30, "cacheReadTokens": 10, "cacheWriteTokens": 5},
+			"sessionUpdate": "usage_update", "used": 165, "size": 200000,
 		})
 		a.Update("s-1", map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"type": "text", "text": `{"delivered":true}`}})
-		a.Reply(start.ID, map[string]any{"stopReason": "end_turn"})
+		a.Reply(start.ID, map[string]any{"stopReason": "end_turn", "usage": map[string]any{"inputTokens": 120, "outputTokens": 30, "cachedReadTokens": 10, "cachedWriteTokens": 5}})
 		<-c.Killed
 		return 0
 	}, agentrt.StartRequest{})
@@ -285,7 +284,7 @@ func TestNormalRunWithTools(t *testing.T) {
 	if out.Canceled || out.Provider != "zai" || out.Model != "glm-5.4" {
 		t.Errorf("outcome = %+v", out)
 	}
-	if want := (agentrt.Usage{Input: 120, CachedInput: 15, Output: 30, Known: true}); out.Usage != want {
+	if want := (agentrt.Usage{Input: 135, CachedInput: 15, Output: 30, Known: true}); out.Usage != want {
 		t.Errorf("usage = %+v, want %+v", out.Usage, want)
 	}
 
@@ -296,7 +295,7 @@ func TestNormalRunWithTools(t *testing.T) {
 	}
 	wantKinds := []agentrt.EventKind{
 		agentrt.EventText, agentrt.EventToolCall, agentrt.EventRefused,
-		agentrt.EventToolResult, agentrt.EventModel, agentrt.EventText,
+		agentrt.EventToolResult, agentrt.EventText, agentrt.EventModel,
 	}
 	if !slices.Equal(kinds, wantKinds) {
 		t.Fatalf("events = %v, want %v (%+v)", kinds, wantKinds, events)
@@ -313,7 +312,7 @@ func TestNormalRunWithTools(t *testing.T) {
 	if ev := events[3]; ev.CallID != "c1" || ev.Output != `[{"text":"file body","type":"text"}]` || ev.IsError {
 		t.Errorf("tool_result event = %+v", ev)
 	}
-	if ev := events[4]; ev.Provider != "zai" || ev.Model != "glm-5.4" || ev.Usage != (agentrt.Usage{Input: 120, CachedInput: 15, Output: 30, Known: true}) {
+	if ev := events[5]; ev.Provider != "zai" || ev.Model != "glm-5.4" || ev.Usage != (agentrt.Usage{Input: 135, CachedInput: 15, Output: 30, Known: true}) {
 		t.Errorf("model event = %+v", ev)
 	}
 

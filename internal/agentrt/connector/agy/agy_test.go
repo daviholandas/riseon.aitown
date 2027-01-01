@@ -259,9 +259,8 @@ func TestNormalRun(t *testing.T) {
 			return 1
 		}
 		a.Update("s-1", map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "completed", "rawOutput": []map[string]any{{"type": "text", "text": "body"}}})
-		a.Update("s-1", map[string]any{"sessionUpdate": "usage_update", "usage": map[string]any{"inputTokens": 50, "outputTokens": 7}})
 		a.Update("s-1", map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"type": "text", "text": `{"delivered":true}`}})
-		a.Reply(first.ID, map[string]any{"stopReason": "end_turn"})
+		a.Reply(first.ID, map[string]any{"stopReason": "end_turn", "usage": map[string]any{"inputTokens": 50, "outputTokens": 7}})
 		<-c.Killed
 		return 0
 	}, agentrt.StartRequest{RunID: "run 1/2", Model: "gemini-3-pro"})
@@ -353,9 +352,8 @@ func TestSnakeCaseUpdatesAndMessageWithoutSteering(t *testing.T) {
 		}
 		a.Update("s-1", map[string]any{"session_update": "tool_call", "tool_call_id": "c1", "name": "sandbox_read_file", "raw_input": map[string]any{"path": "a"}})
 		a.Update("s-1", map[string]any{"session_update": "tool_call_update", "tool_call_id": "c1", "status": "failed", "raw_output": "boom"})
-		a.Update("s-1", map[string]any{"session_update": "usage_update", "usage": map[string]any{"input_tokens": 11, "output_tokens": 2}})
 		a.Update("s-1", map[string]any{"session_update": "agent_message_chunk", "content": map[string]any{"type": "text", "text": "one"}})
-		a.Reply(first.ID, map[string]any{"stop_reason": "end_turn"})
+		a.Reply(first.ID, map[string]any{"stop_reason": "end_turn", "usage": map[string]any{"input_tokens": 11, "output_tokens": 2}})
 		second, ok := a.Next()
 		if !ok || second.Method != "session/prompt" {
 			t.Errorf("expected the second session/prompt, got %+v (ok=%v)", second, ok)

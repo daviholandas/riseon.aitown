@@ -239,13 +239,13 @@ func TestStopReasons(t *testing.T) {
 		if !ok {
 			return 1
 		}
-		a.Reply(first.ID, map[string]any{"stopReason": "refused"})
+		a.Reply(first.ID, map[string]any{"stopReason": "refusal"})
 		second, ok := a.Next()
 		if !ok || second.Method != "session/prompt" {
 			t.Errorf("expected the second prompt, got %+v", second)
 			return 1
 		}
-		a.Reply(second.ID, map[string]any{"stopReason": "aborted"})
+		a.Reply(second.ID, map[string]any{"stopReason": "max_tokens"})
 		third, ok := a.Next()
 		if !ok || third.Method != "session/prompt" {
 			t.Errorf("expected the third prompt, got %+v", third)
@@ -277,10 +277,15 @@ func TestStopReasons(t *testing.T) {
 	if err := sess.Prompt(t.Context(), "next"); err != nil {
 		t.Fatalf("Prompt: %v", err)
 	}
-	_, err = sess.Wait(t.Context())
-	var e *agentrt.Error
-	if !errors.As(err, &e) || e.Kind != agentrt.FailAgent || !strings.Contains(e.Message, "aborted") {
-		t.Fatalf("aborted turn error = %v, want FailAgent", err)
+	if _, err = sess.Wait(t.Context()); err != nil {
+		t.Fatalf("cut turn: %v", err)
+	}
+	cut := false
+	for _, ev := range rec.all() {
+		cut = cut || ev.Kind == agentrt.EventNotice && strings.Contains(ev.Text, "cut at the output limit")
+	}
+	if !cut {
+		t.Errorf("no notice for the cut turn: %+v", rec.all())
 	}
 
 	if err := sess.Prompt(t.Context(), "last"); err != nil {
@@ -398,7 +403,7 @@ func TestTurnUsageFromPromptResult(t *testing.T) {
 		// The last usage_update of omp carries no tokens; the answer of session/prompt carries the
 		// total of the turn.
 		a.Update("s-1", map[string]any{"sessionUpdate": "usage_update", "used": 10, "size": 1000})
-		a.Reply(m.ID, map[string]any{"stopReason": "end_turn", "usage": map[string]any{"inputTokens": 30, "outputTokens": 15, "cacheReadTokens": 4}})
+		a.Reply(m.ID, map[string]any{"stopReason": "end_turn", "usage": map[string]any{"inputTokens": 30, "outputTokens": 15, "cachedReadTokens": 400, "cachedWriteTokens": 50}})
 		<-c.Killed
 		return 0
 	}, testSpec())
@@ -410,12 +415,19 @@ func TestTurnUsageFromPromptResult(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Wait: %v", err)
 	}
-	if want := (agentrt.Usage{Input: 30, CachedInput: 4, Output: 15, Known: true}); out.Usage != want {
+	if want := (agentrt.Usage{Input: 480, CachedInput: 450, Output: 15, Known: true}); out.Usage != want {
 		t.Errorf("outcome usage = %+v, want %+v", out.Usage, want)
 	}
+	models := 0
 	for _, ev := range rec.all() {
-		if ev.Kind == agentrt.EventModel && ev.Usage.Known {
-			t.Errorf("a usage_update without tokens must not be Known: %+v", ev)
+		if ev.Kind == agentrt.EventModel {
+			models++
+			if ev.Usage != out.Usage {
+				t.Errorf("model event = %+v, want the tokens of the turn", ev)
+			}
 		}
+	}
+	if models != 1 {
+		t.Errorf("model events = %d, want 1", models)
 	}
 }
