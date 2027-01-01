@@ -12,12 +12,15 @@ import (
 // Config is the image's agent.json: {"program":"/absolute/path", "allow_env":["NAME"],
 // "env":{"NAME":"value"}, "login":["/absolute/status-command","arg"],
 // "version":["/absolute/version-command","arg"], "max_processes":64}.
-// Commands are argv arrays, never shell fragments. An empty login means its status is unknown.
+// Commands are argv arrays, never shell fragments. "{{work_dir}}" in a value of env is the private directory of the
+// run: a CLI without a login uses it as HOME, so that its runs share nothing. no_login is for that CLI: it always
+// counts as signed in, and only its check says whether it works. Any other CLI needs a login command.
 type Config struct {
 	Program      string            `json:"program"`
 	AllowEnv     []string          `json:"allow_env"`
 	Env          map[string]string `json:"env"`
 	Login        []string          `json:"login"`
+	NoLogin      bool              `json:"no_login"`
 	Version      []string          `json:"version"`
 	MaxProcesses int               `json:"max_processes"`
 }
@@ -36,6 +39,9 @@ func LoadConfig(path string) (Config, error) {
 	}
 	if !filepath.IsAbs(c.Program) || c.MaxProcesses < 1 {
 		return c, errors.New("invalid program or process limit")
+	}
+	if c.NoLogin == (len(c.Login) > 0) {
+		return c, errors.New("either a login command or no_login is required")
 	}
 	for _, v := range append(append([]string{}, c.Login...), c.Version...) {
 		if strings.ContainsRune(v, 0) {

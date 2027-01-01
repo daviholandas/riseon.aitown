@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"net"
+	"os"
 	"os/exec"
 	"regexp"
 	"syscall"
@@ -49,12 +50,12 @@ func queryCommand(argv, env []string, output io.Writer) bool {
 	return err == nil && ctx.Err() == nil
 }
 func login(w *writer, cfg Config) {
-	env, err := environment(cfg, nil)
+	env, err := environment(cfg, nil, os.TempDir())
 	if err != nil {
 		_ = w.send(message{Type: "error", Message: "login unavailable"})
 		return
 	}
-	signed := queryCommand(cfg.Login, env, io.Discard)
+	signed := cfg.NoLogin || queryCommand(cfg.Login, env, io.Discard)
 	var out cappedBuffer
 	var version string
 	if queryCommand(cfg.Version, env, &out) {
