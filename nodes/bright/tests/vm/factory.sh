@@ -389,6 +389,12 @@ jq -e '
      and $c.omp.available and $c.omp.signed_in and ($c.agy.available | not)
      and ($c.claude.check_ok | not) and ($c.codex.check_ok | not) and ($c.omp.check_ok | not)
      and $c.claude.max_runs > 0 and $c.codex.max_runs > 0 and $c.omp.max_runs > 0)' <<<"$clis" >/dev/null
+# One check of omp opens a sandbox and starts the program under the limits of its container. The key of the lab is not a
+# real one, so the check ends at the provider and never passes: what may not happen is that the sandbox or omp fails.
+check=$(curl -sS -m 100 --unix-socket "$(docker volume inspect -f '{{.Mountpoint}}' aitown-bright_agent-runtime-api)/runtime.sock" \
+  -H 'content-type: application/json' -d '{"model":"zai/glm-5.3"}' http://runtime/clis/omp/check)
+jq -e '(.check_ok | not) and (.check_error | test("^(login|provider|quota): "))' <<<"$check" >/dev/null \
+  || { echo "FAIL: omp does not run in its container: $check"; exit 1; }
 total=$(jq '[.clis[] | select(.cli != "agy") | .max_runs] | add' <<<"$clis")
 broker_env=$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' aitown-sandbox-broker)
 [[ $(sed -n 's/^BROKER_MAX_CONCURRENT=//p' <<<"$broker_env") == $((total + 1)) ]]
