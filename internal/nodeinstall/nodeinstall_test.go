@@ -987,3 +987,29 @@ func TestHandoverLiveNodeDiscoveryAndAutoPinTailnetHostKey(t *testing.T) {
 		t.Fatal("expected refusal when tailnet host key does NOT match confirmed public host key")
 	}
 }
+
+func TestRunPreflightRunsCosignForFactoryImages(t *testing.T) {
+	for _, skip := range []bool{false, true} {
+		dir := t.TempDir()
+		inventory := "all:\n  children:\n    bright:\n      hosts:\n        bright-node:\n          bright_factory_enabled: true\n"
+		if err := os.WriteFile(filepath.Join(dir, "inventory.yml"), []byte(inventory), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		res, err := RunPreflight(context.Background(), PreflightOptions{
+			Server: ServerBright, ConfigDir: dir, SkipDNSCheck: true, NonInteractive: true, SkipImageResolve: skip, Out: io.Discard,
+			Runner: func(_ context.Context, name string, _ []string, _ io.Reader, _ []string) (string, string, error) {
+				return "", "No version is set for shim: " + name, errors.New("exit status 1")
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var checks []string
+		for _, p := range res.Problems {
+			checks = append(checks, p.Check)
+		}
+		if contains(checks, "tools.cosign") == skip {
+			t.Fatalf("skip=%v: unexpected checks %v", skip, checks)
+		}
+	}
+}

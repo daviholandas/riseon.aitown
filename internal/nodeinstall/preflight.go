@@ -44,19 +44,20 @@ type RemoteState struct {
 
 // PreflightOptions configures RunPreflight.
 type PreflightOptions struct {
-	Server         string
-	ConfigDir      string
-	BrightDir      string // sibling bright config dir (for handover)
-	Restore        bool
-	SkipDNSCheck   bool
-	AcceptHostKey  string // optional out-of-band SHA256:... fingerprint
-	KnownHostsPath string
-	SSHKeyPath     string
-	NonInteractive bool
-	In             io.Reader
-	Out            io.Writer
-	Runner         CmdRunner
-	LookupHost     func(ctx context.Context, host string) ([]string, error)
+	SkipImageResolve bool
+	Server           string
+	ConfigDir        string
+	BrightDir        string // sibling bright config dir (for handover)
+	Restore          bool
+	SkipDNSCheck     bool
+	AcceptHostKey    string // optional out-of-band SHA256:... fingerprint
+	KnownHostsPath   string
+	SSHKeyPath       string
+	NonInteractive   bool
+	In               io.Reader
+	Out              io.Writer
+	Runner           CmdRunner
+	LookupHost       func(ctx context.Context, host string) ([]string, error)
 }
 
 // PreflightResult holds the validated state needed to proceed with installation.
@@ -127,6 +128,12 @@ func RunPreflight(ctx context.Context, opts PreflightOptions) (*PreflightResult,
 	} else {
 		res.Inventory = inv
 		res.Problems = append(res.Problems, ValidateInventory(opts.Server, inv)...)
+		// Run it: a version manager shim is in PATH even when no version is selected.
+		if opts.Server == ServerBright && inv.Bool("bright_factory_enabled") && !opts.SkipImageResolve {
+			if _, stderr, err := opts.Runner(ctx, "cosign", []string{"version"}, nil, nil); err != nil {
+				add("tools.cosign", fmt.Sprintf("cosign does not run: %v %s", err, strings.TrimSpace(stderr)), "run `mise install` in the repository")
+			}
+		}
 	}
 
 	// 3. SOPS key & encrypted secrets (names only, never values!).

@@ -80,17 +80,18 @@ func InstallBright(ctx context.Context, opts InstallOptions) (*InstallResult, er
 	}
 
 	pre, err := RunPreflight(ctx, PreflightOptions{
-		Server:         ServerBright,
-		ConfigDir:      opts.ConfigDir,
-		Restore:        opts.Restore,
-		SkipDNSCheck:   opts.SkipDNSCheck,
-		AcceptHostKey:  opts.AcceptHostKey,
-		KnownHostsPath: opts.KnownHostsPath,
-		SSHKeyPath:     opts.SSHKeyPath,
-		NonInteractive: opts.NonInteractive,
-		In:             opts.In,
-		Out:            opts.Out,
-		Runner:         opts.Runner,
+		SkipImageResolve: opts.SkipImageResolve,
+		Server:           ServerBright,
+		ConfigDir:        opts.ConfigDir,
+		Restore:          opts.Restore,
+		SkipDNSCheck:     opts.SkipDNSCheck,
+		AcceptHostKey:    opts.AcceptHostKey,
+		KnownHostsPath:   opts.KnownHostsPath,
+		SSHKeyPath:       opts.SSHKeyPath,
+		NonInteractive:   opts.NonInteractive,
+		In:               opts.In,
+		Out:              opts.Out,
+		Runner:           opts.Runner,
 	})
 	if err != nil {
 		return nil, err
