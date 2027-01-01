@@ -47,7 +47,7 @@ HTTP on `/run/agent-runtime/runtime.sock`, for the dispatcher only. Runs, receip
 | `POST /clis/{cli}/check` | `model` | Runs one short task with the real login and returns the same object as `GET /clis` |
 | `GET /healthz` | | `200` |
 
-The receipt is the one of `internal/dispatch/runner.go`, plus `cli`. `failure_kind` is `quota`, `login`, `provider`, `agent` or `infra`, with `retry_at` when the CLI says when the quota returns. `stop_reason` is `token_limit`, `timeout`, `out_of_memory`, `silent`, `loop` or `no_delivery`.
+The receipt is the one of `internal/dispatch/runner.go`, plus `cli`. `failure_kind` is `quota`, `login`, `provider`, `agent` or `infra`, with `retry_at` when the CLI says when the quota returns. `stop_reason` is `token_limit`, `timeout`, `out_of_memory`, `silent`, `loop`, `no_delivery` or `no_room`. `no_room` means that the server was full after the request had been accepted: it is treated like `429`.
 
 A CLI receives work only when `check_ok` is true for the version in use.
 
@@ -76,6 +76,15 @@ One connection to `/run/agent/host.sock` is one process. Both sides send one JSO
 - The program is fixed by the image. The runtime only gives arguments, and the host refuses any variable outside its allowlist.
 - Closing the connection kills the process group and removes the working directory.
 - The login stays in the volume of the container. No message of the protocol can carry it.
+
+## Boundaries
+
+The container of a CLI is the security boundary, not each process inside it. All runs of that CLI share one login by design, so a separate user for each run would not protect what matters most there.
+
+- Only the unmodified CLI runs in the container. It has no tools of its own, and no command of a project or an agent runs there: those run in the gVisor sandbox of the run.
+- Inside the container, runs are kept apart so that they do not mix: own directory, own endpoint and own temporary files. The host gives no capability or extra privilege for that.
+- A stdio endpoint accepts only a process that descends from the CLI of its own run. The host checks the process id of the peer. An HTTP endpoint has a random path and listens only on the loopback.
+- **Accepted risk:** a CLI with a flaw that lets somebody take it over could reach the other runs of the same CLI, and its login. It could not reach another CLI, another login, the broker or the dispatcher.
 
 ## Changing the agent
 
