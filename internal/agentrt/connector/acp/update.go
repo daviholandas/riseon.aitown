@@ -23,6 +23,8 @@ const thoughtEvery = time.Minute
 type update struct {
 	SessionUpdate      string          `json:"sessionUpdate"`
 	SessionUpdateSnake string          `json:"session_update"`
+	MessageID          string          `json:"messageId"`
+	MessageIDSnake     string          `json:"message_id"`
 	Content            json.RawMessage `json:"content"`
 	ToolCallID         string          `json:"toolCallId"`
 	ToolCallIDSnake    string          `json:"tool_call_id"`
@@ -150,6 +152,13 @@ func (s *session) onUpdate(params json.RawMessage) {
 			return
 		}
 		s.mu.Lock()
+		id := first(u.MessageID, u.MessageIDSnake)
+		if id != "" && s.textMessageID != "" && id != s.textMessageID {
+			s.text.Reset()
+		}
+		if id != "" {
+			s.textMessageID = id
+		}
 		s.text.WriteString(text)
 		s.mu.Unlock()
 		s.emit(agentrt.Event{Kind: agentrt.EventText, Text: text})

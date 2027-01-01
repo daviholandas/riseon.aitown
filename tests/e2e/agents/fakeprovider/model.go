@@ -13,6 +13,8 @@ import (
 
 // Step is one scripted answer of the model.
 type Step struct {
+	// side marks the answer of a side request, which costs nothing and does not move the script.
+	side bool
 	Text string `json:"text,omitempty"`
 	// Tool is a tool name. The name the CLI really offers is looked up, so a script works with every CLI.
 	Tool string         `json:"tool,omitempty"`
@@ -88,8 +90,10 @@ func (m *model) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch {
-	case r.URL.Path == "/v1/messages":
+	case r.URL.Path == "/v1/messages" || strings.HasSuffix(r.URL.Path, "/v1/messages"):
 		m.anthropic(w, r, request)
+	case strings.HasSuffix(r.URL.Path, "/chat/completions"):
+		m.chat(w, r, request)
 	case r.URL.Path == "/v1/responses":
 		m.responses(w, r, request)
 	case r.URL.Path == "/healthz":
@@ -103,9 +107,9 @@ func (m *model) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // prepare picks the step of a turn. A request without tools is a side request of the CLI, such as a title: it is
 // answered without moving the script.
 func (m *model) prepare(request *Request, lastResult string) (Step, int, string) {
-	if len(request.Tools) == 0 {
+	if len(request.Tools) == 0 || strings.Contains(request.Body, "Ephemeral side-channel turn") {
 		m.record(*request)
-		return Step{Text: "ok"}, 0, ""
+		return Step{Text: "ok", side: true}, 0, ""
 	}
 	step, call := m.next()
 	if leak, ok := m.leak(lastResult); ok {

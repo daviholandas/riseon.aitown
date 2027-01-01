@@ -73,6 +73,9 @@ func (m *model) anthropic(w http.ResponseWriter, r *http.Request, request Reques
 	}
 	id := fmt.Sprintf("msg_%d", call)
 	usage := map[string]any{"input_tokens": 10, "cache_read_input_tokens": 100, "cache_creation_input_tokens": 5, "output_tokens": 10}
+	if step.side {
+		usage = map[string]any{"input_tokens": 0, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0, "output_tokens": 0}
+	}
 	message := map[string]any{
 		"id": id, "type": "message", "role": "assistant", "model": body.Model,
 		"content": content, "stop_reason": stop, "stop_sequence": nil, "usage": usage,
@@ -85,6 +88,9 @@ func (m *model) anthropic(w http.ResponseWriter, r *http.Request, request Reques
 	// As the real provider does, the first event does not know how long the answer is.
 	message["content"], message["stop_reason"], message["usage"] = []any{}, nil, map[string]any{
 		"input_tokens": 10, "cache_read_input_tokens": 100, "cache_creation_input_tokens": 5, "output_tokens": 1,
+	}
+	if step.side {
+		message["usage"] = usage
 	}
 	send("message_start", map[string]any{"message": message})
 	for i, block := range content {

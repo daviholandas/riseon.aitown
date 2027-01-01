@@ -63,7 +63,11 @@ func (h *host) Launch(ctx context.Context, spec agentrt.LaunchSpec) (agentrt.Pro
 		go serveMCP(context.WithoutCancel(ctx), listener, spec.Handler)
 	}
 	// The process leads its own group, so Kill ends everything it started.
-	args := []string{"exec", "-i", "-w", p.dir, h.container.name, "setsid", "-w", "sh", "-c", `echo $$ > "$0.pid"; exec "$@"`, p.dir}
+	args := []string{"exec", "-i", "-w", p.dir}
+	if h.program[0] == "omp" {
+		args = append(args, "-e", "HOME="+p.dir)
+	}
+	args = append(args, h.container.name, "setsid", "-w", "sh", "-c", `echo $$ > "$0.pid"; exec "$@"`, p.dir)
 	args = append(append(args, h.program...), spec.Args(p.endpoint)...)
 	p.cmd = exec.Command("docker", args...)
 	stdin, err := p.cmd.StdinPipe()

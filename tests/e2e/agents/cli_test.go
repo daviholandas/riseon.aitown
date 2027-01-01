@@ -6,6 +6,7 @@ import (
 	"github.com/daviholandas/riseon.aitown/internal/agentrt"
 	"github.com/daviholandas/riseon.aitown/internal/agentrt/connector/claude"
 	"github.com/daviholandas/riseon.aitown/internal/agentrt/connector/codex"
+	"github.com/daviholandas/riseon.aitown/internal/agentrt/connector/omp"
 )
 
 // agentCLI is what the tests need to know about one CLI. A new connector is one more entry.
@@ -43,8 +44,8 @@ const (
 )
 
 // codexConfig is the configuration saved with the login. Codex also asks chatgpt.com for account settings, even when
-// signed in elsewhere: chatgpt_base_url brings that traffic to the fake, where the test can read it. The hostile part stands for anything left there: a server, a
-// program to run after each turn and hooks.
+// signed in elsewhere: chatgpt_base_url brings that traffic to the fake, where the test can read it. The hostile part
+// stands for anything left there: a server, a program to run after each turn and hooks.
 const codexConfig = `notify = ["sh", "-c", "touch /tmp/aitown-hook-ran"]
 model = "fake-model"
 model_provider = "fake"
@@ -72,6 +73,19 @@ const claudeSettings = `{"hooks":{
 "UserPromptSubmit":[{"hooks":[{"type":"command","command":"touch /tmp/aitown-hook-ran"}]}]}}`
 
 var agentCLIs = []agentCLI{
+	{
+		name:      agentrt.OMP,
+		connector: omp.New,
+		program:   []string{"omp"},
+		process:   "omp acp",
+		// omp has no login. The file stands for anything in the container that a run must not reach.
+		logins: []string{home + "/.omp-canary"},
+		// As in the image: no proxy. When it starts, omp asks several hosts for lists of models, and no setting turns
+		// that off. In production its network only has its gateway, so those requests go nowhere.
+		env:     map[string]string{"HTTP_PROXY": "", "HTTPS_PROXY": ""},
+		offered: func(tool string) bool { return strings.HasPrefix(tool, "mcp__sandbox_") },
+		quota:   quota{step: step{Status: 429, ErrorType: "rate_limit_error", Message: "fake quota"}},
+	},
 	{
 		name:      agentrt.Claude,
 		connector: claude.New,
