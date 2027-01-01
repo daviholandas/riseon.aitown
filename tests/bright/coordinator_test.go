@@ -57,6 +57,7 @@ func TestCoordinatorInstallerContracts(t *testing.T) {
 		"../../nodes/bright/ansible/tasks/factory-disable.yml":      {"compose.coordinator.yaml, telegram, coordinator"},
 		"../../nodes/bright/tests/vm/factory.sh":                    {"check_factory_coordinator", "coordinator second run", "coordinator/caller-key"},
 		"../../ansible/roles/bright_ops/files/aitown-bright-backup": {"hermes-home dispatcher-state"},
+		"../../nodes/bright/images/hermes/Dockerfile":               {"chmod 0755 /opt/hermes-agent/plugins/aitown-telegram /opt/hermes-agent/plugins/aitown-coordinator /opt/aitown/factory/coordinator"},
 	}
 	for path, needles := range files {
 		raw, err := os.ReadFile(path)
