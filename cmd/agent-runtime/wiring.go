@@ -10,7 +10,10 @@ import (
 	"github.com/daviholandas/riseon.aitown/internal/agentrt/connector/codex"
 	"github.com/daviholandas/riseon.aitown/internal/agentrt/connector/omp"
 	"github.com/daviholandas/riseon.aitown/internal/agentrt/hostclient"
+	"github.com/daviholandas/riseon.aitown/internal/agentrt/sandbox"
 )
+
+func profilesDir() string { return env("AITOWN_AGENT_PROFILES_DIR", "/opt/aitown/factory/profiles") }
 
 func dependencies() (agentrt.Sandboxes, map[agentrt.CLI]agentrt.Connector, map[agentrt.CLI]agentrt.Host) {
 	hosts := map[agentrt.CLI]agentrt.Host{}
@@ -28,6 +31,11 @@ func dependencies() (agentrt.Sandboxes, map[agentrt.CLI]agentrt.Connector, map[a
 	if os.Getenv("AITOWN_AGENT_AGY_APPROVED") == "1" {
 		connectors[agentrt.AGY] = agy.New()
 	}
-	// The sandbox registration is supplied at integration.
-	return nil, connectors, hosts
+	sandboxes := sandbox.New(sandbox.Options{
+		BrokerSocket: env("AITOWN_AGENT_BROKER_SOCKET", "/run/sandbox-broker/broker.sock"),
+		Profiles:     os.DirFS(profilesDir()),
+		// Empty leaves the image digest tool out.
+		ImageDigestSocket: os.Getenv("AITOWN_AGENT_IMAGE_DIGEST_SOCKET"),
+	})
+	return sandboxes, connectors, hosts
 }
