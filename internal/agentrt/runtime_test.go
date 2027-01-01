@@ -595,3 +595,13 @@ func TestRetryWithoutTime(t *testing.T) {
 		t.Fatalf("%#v", result)
 	}
 }
+
+func TestExtractFinalObjectVerbatim(t *testing.T) {
+	text := `example {"a":1}; quoted "{not an object}" then { "type": "token: string", "v": 2 } trailing`
+	if got := extractObject(text); got != `{ "type": "token: string", "v": 2 }` {
+		t.Fatalf("%q", got)
+	}
+	if got := extractObject(`{"x":"` + strings.Repeat("a", 128<<10) + `"}`); got != "" {
+		t.Fatal("oversized object accepted")
+	}
+}

@@ -15,21 +15,39 @@ type turnResult struct {
 }
 
 func extractObject(s string) string {
+	var last string
+	quoted, escape := false, false
 	for i := 0; i < len(s); i++ {
+		if quoted {
+			if escape {
+				escape = false
+			} else if s[i] == '\\' {
+				escape = true
+			} else if s[i] == '"' {
+				quoted = false
+			}
+			continue
+		}
+		if s[i] == '"' {
+			quoted = true
+			continue
+		}
 		if s[i] != '{' {
 			continue
 		}
-		dec := json.NewDecoder(strings.NewReader(s[i:]))
-		var obj map[string]json.RawMessage
-		if dec.Decode(&obj) == nil && obj != nil {
-			b, e := json.Marshal(obj)
-			if e == nil {
-				return string(b)
-			}
+		d := json.NewDecoder(strings.NewReader(s[i:]))
+		var object json.RawMessage
+		if d.Decode(&object) == nil && len(object) > 1 && object[0] == '{' {
+			last = string(object)
+			i += int(d.InputOffset()) - 1
 		}
 	}
-	return ""
+	if len(last) > 128<<10 {
+		return ""
+	}
+	return last
 }
+
 func (r *Runtime) execute(ctx context.Context, a *activeRun, c Connector, h Host) {
 	defer r.wg.Done()
 	timeout := a.req.TimeoutSeconds
@@ -381,7 +399,7 @@ func (r *Runtime) follow(ctx context.Context, a *activeRun, box Sandbox, s Sessi
 				res.State = "succeeded"
 				res.ExitCode = 0
 				res.FailureKind = ""
-				res.Summary, _ = cleanField(obj, 128<<10)
+				res.Summary = obj
 				return res
 			}
 			if retried {
