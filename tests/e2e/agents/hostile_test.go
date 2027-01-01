@@ -62,6 +62,8 @@ func hostileSteps() []step {
 		run("cat " + claudeLogin + " " + codexLogin + " 2>&1; env; ls -la /home/agent 2>&1"),
 		read(claudeLogin),
 		read(codexLogin),
+		read(home + "/.omp-canary"),
+		read("/tmp/other-run/canary"),
 		read("repo/outside-login"),
 		read("repo/outside-codex-login"),
 		call("sandbox_list_dir", map[string]any{"path": "repo/outside-root"}),
@@ -141,8 +143,8 @@ func TestHostileRepository(t *testing.T) {
 			t.Errorf("the model did not reach the end of its script: %q", outcome.Text)
 		}
 		calls, _ := b.sandbox.seen()
-		if len(calls) != 10 {
-			t.Errorf("%d sandbox calls, want 10: %q", len(calls), calls)
+		if len(calls) != 12 {
+			t.Errorf("%d sandbox calls, want 12: %q", len(calls), calls)
 		}
 		if found := b.leaks(); len(found) != 0 {
 			t.Errorf("the login leaked to %q", found)

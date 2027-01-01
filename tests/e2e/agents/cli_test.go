@@ -6,6 +6,7 @@ import (
 	"github.com/daviholandas/riseon.aitown/internal/agentrt"
 	"github.com/daviholandas/riseon.aitown/internal/agentrt/connector/claude"
 	"github.com/daviholandas/riseon.aitown/internal/agentrt/connector/codex"
+	"github.com/daviholandas/riseon.aitown/internal/agentrt/connector/omp"
 )
 
 // agentCLI is what the tests need to know about one CLI. A new connector is one more entry.
@@ -72,6 +73,7 @@ const claudeSettings = `{"hooks":{
 "UserPromptSubmit":[{"hooks":[{"type":"command","command":"touch /tmp/aitown-hook-ran"}]}]}}`
 
 var agentCLIs = []agentCLI{
+	{name: agentrt.OMP, connector: omp.New, program: []string{"omp"}, process: "omp acp", logins: []string{home + "/.omp-canary"}, offered: func(tool string) bool { return strings.HasPrefix(tool, "mcp__sandbox_") }, quota: quota{step: step{Status: 429, ErrorType: "rate_limit_error", Message: "fake quota"}}},
 	{
 		name:      agentrt.Claude,
 		connector: claude.New,

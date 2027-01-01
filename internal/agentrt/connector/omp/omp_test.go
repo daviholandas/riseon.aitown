@@ -196,7 +196,7 @@ func TestNormalRunWithTools(t *testing.T) {
 		for _, want := range []string{
 			"  zai:\n    baseUrl: http://aitown-agent-omp-gateway:8080/zai/api/anthropic\n",
 			"  minimax-code:\n    baseUrl: http://aitown-agent-omp-gateway:8080/minimax/anthropic\n",
-			"  kilo:\n    baseUrl: http://aitown-agent-omp-gateway:8080/kilocode\n",
+			"  kilo:\n    baseUrl: http://aitown-agent-omp-gateway:8080/kilocode\n    api: openai-completions\n",
 			"api: anthropic-messages",
 			"apiKey: gateway-managed",
 		} {
@@ -551,7 +551,9 @@ func TestSecondPromptAfterFirstTurn(t *testing.T) {
 		if !ok {
 			return 1
 		}
-		a.Update("s-1", map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"type": "text", "text": "one"}})
+		a.Update("s-1", map[string]any{"sessionUpdate": "agent_message_chunk", "messageId": "earlier", "content": map[string]any{"type": "text", "text": "draft"}})
+		a.Update("s-1", map[string]any{"sessionUpdate": "agent_message_chunk", "messageId": "final", "content": map[string]any{"type": "text", "text": "o"}})
+		a.Update("s-1", map[string]any{"sessionUpdate": "agent_message_chunk", "messageId": "final", "content": map[string]any{"type": "text", "text": "ne"}})
 		a.Reply(first.ID, map[string]any{"stopReason": "end_turn"})
 		second, ok := a.Next()
 		if !ok || second.Method != "session/prompt" {

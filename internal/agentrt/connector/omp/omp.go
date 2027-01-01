@@ -19,20 +19,20 @@ const gateway = "http://aitown-agent-omp-gateway:8080"
 const placeholder = "gateway-managed"
 
 // provider says how one model provider of the factory is reached through the gateway of omp. Keep
-// every provider fact here: the route of the gateway, the path the provider serves in the Anthropic
-// Messages shape and the name omp knows the provider by.
+// every provider fact here: the gateway route, path, API format and name omp knows.
 type provider struct {
 	route string
 	path  string
 	name  string
+	api   string
 }
 
 // providers maps the provider of a model of the factory to its row. A Claude or OpenAI subscription
 // provider is never configured: omp has no login in the container and only the gateway has keys.
 var providers = map[string]provider{
-	"zai":     {route: "zai", path: "/api/anthropic", name: "zai"},
-	"minimax": {route: "minimax", path: "/anthropic", name: "minimax-code"},
-	"kilo":    {route: "kilocode", path: "", name: "kilo"},
+	"zai":     {route: "zai", path: "/api/anthropic", name: "zai", api: "anthropic-messages"},
+	"minimax": {route: "minimax", path: "/anthropic", name: "minimax-code", api: "anthropic-messages"},
+	"kilo":    {route: "kilocode", path: "", name: "kilo", api: "openai-completions"},
 }
 
 // order keeps the provider file of omp in one order.
@@ -92,8 +92,8 @@ func modelsYML() []byte {
 	b.WriteString("providers:\n")
 	for _, name := range order {
 		p := providers[name]
-		fmt.Fprintf(&b, "  %s:\n    baseUrl: %s/%s%s\n    api: anthropic-messages\n    apiKey: %s\n",
-			p.name, gateway, p.route, p.path, placeholder)
+		fmt.Fprintf(&b, "  %s:\n    baseUrl: %s/%s%s\n    api: %s\n    apiKey: %s\n",
+			p.name, gateway, p.route, p.path, p.api, placeholder)
 	}
 	return []byte(b.String())
 }

@@ -100,15 +100,16 @@ type session struct {
 	// emitMu keeps the events in one order across the reader, the request handler and turn waits.
 	emitMu sync.Mutex
 
-	mu        sync.Mutex
-	id        string
-	steering  bool
-	tools     map[string]bool
-	toolNames map[string]string
-	turn      *turn
-	text      strings.Builder
-	thoughtAt time.Time
-	closed    bool
+	mu            sync.Mutex
+	id            string
+	steering      bool
+	tools         map[string]bool
+	toolNames     map[string]string
+	turn          *turn
+	text          strings.Builder
+	textMessageID string
+	thoughtAt     time.Time
+	closed        bool
 
 	closeOnce sync.Once
 	wg        sync.WaitGroup
@@ -237,6 +238,7 @@ func (s *session) beginTurn(ctx context.Context, text string) error {
 	t := &turn{done: make(chan struct{})}
 	s.turn = t
 	s.text.Reset()
+	s.textMessageID = ""
 	id := s.id
 	s.mu.Unlock()
 

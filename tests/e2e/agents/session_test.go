@@ -137,6 +137,7 @@ func TestFailures(t *testing.T) {
 		}{
 			{"quota", setup{script: script{Steps: []step{cli.quota.step}}, env: cli.quota.env, home: cli.quota.home}, agentrt.FailQuota, cli.quota.reset},
 			{"refused login", setup{script: script{Steps: []step{{Status: 401, ErrorType: "authentication_error", Message: "bad key"}}}}, agentrt.FailLogin, false},
+			{"server failure", setup{script: script{Steps: []step{{Status: 500, ErrorType: "server_error", Message: "fake server failure"}}}}, agentrt.FailProvider, false},
 			{"unknown model", setup{script: script{Steps: []step{{Status: 404, ErrorType: "model_not_found", Message: "The model does not exist"}}}}, agentrt.FailProvider, false},
 			{"process dies", setup{script: script{Steps: []step{{Text: "late", DelayMS: 60000}}}}, agentrt.FailAgent, false},
 		}

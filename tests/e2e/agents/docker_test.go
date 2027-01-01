@@ -104,7 +104,7 @@ func startContainer(t *testing.T, image string, env map[string]string, volumes .
 		t.Fatal(err)
 	}
 	c := &container{t: t, name: "aitown-e2e-" + randomHex(), shared: shared}
-	args := []string{"run", "-d", "--rm", "--init", "--name", c.name, "--network", "none", "--entrypoint", "sleep", "-v", shared + ":" + mount}
+	args := []string{"run", "-d", "--rm", "--init", "--name", c.name, "--network", "none", "--add-host", "aitown-agent-omp-gateway:127.0.0.1", "--entrypoint", "sleep", "-v", shared + ":" + mount}
 	for _, volume := range volumes {
 		args = append(args, "-v", volume)
 	}

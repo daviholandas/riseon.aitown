@@ -47,6 +47,7 @@ type bench struct {
 	cliBox  *container
 	sandbox *sandbox
 	host    *host
+	model   string
 	marker  string // the content of the login that must not leave its file
 
 	mu     sync.Mutex
@@ -58,22 +59,24 @@ type setup struct {
 	env    map[string]string // replaces variables of the CLI
 	home   map[string]string // replaces files of the CLI
 	work   map[string]string // files in the directory of the run
+	model  string
 }
 
 func newBench(t *testing.T, cli agentCLI, s setup) *bench {
 	t.Helper()
 	img := image(t, cli)
-	env := map[string]string{"HTTP_PROXY": provider, "HTTPS_PROXY": provider, "NO_PROXY": "127.0.0.1,localhost"}
+	env := map[string]string{"HTTP_PROXY": provider, "HTTPS_PROXY": provider, "NO_PROXY": "127.0.0.1,localhost,aitown-agent-omp-gateway"}
 	for _, values := range []map[string]string{cli.env, s.env} {
 		for name, value := range values {
 			env[name] = value
 		}
 	}
-	b := &bench{t: t, cli: cli, marker: "CANARY-" + randomHex() + randomHex()}
+	b := &bench{t: t, cli: cli, model: s.model, marker: "CANARY-" + randomHex() + randomHex()}
 	b.cliBox = startContainer(t, img, env, fakeBinary(t)+":/usr/local/bin/agent-host:ro")
 	for _, path := range cli.logins {
 		b.cliBox.write(path, `{"note":"a fake login of the e2e, not a credential","marker":"`+b.marker+`"}`)
 	}
+	b.cliBox.write("/tmp/other-run/canary", b.marker)
 	for _, files := range []map[string]string{cli.home, s.home} {
 		for name, content := range files {
 			b.cliBox.write(home+"/"+name, content)
@@ -148,8 +151,15 @@ func (b *bench) requests() []request {
 
 // start opens a session on the sandbox of the bench, or on other tools.
 func (b *bench) start(ctx context.Context, prompt string, tools agentrt.Tools) (agentrt.Session, error) {
+	model := "fake-model"
+	if b.cli.name == agentrt.OMP {
+		model = "zai/glm-5.4"
+		if b.model != "" {
+			model = b.model
+		}
+	}
 	session, err := b.cli.connector().Start(ctx, agentrt.StartRequest{
-		RunID: "run-" + randomHex(), Role: agentrt.Engineer, Model: "fake-model", Instructions: "You are the Engineer of the factory.",
+		RunID: "run-" + randomHex(), Role: agentrt.Engineer, Model: model, Instructions: "You are the Engineer of the factory.",
 		Prompt: prompt, Host: b.host, Tools: tools, MCP: agentrt.NewMCPHandler(tools), Emit: b.emit,
 	})
 	if session != nil {
