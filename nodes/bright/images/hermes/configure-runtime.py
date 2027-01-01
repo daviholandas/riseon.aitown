@@ -38,6 +38,9 @@ if os.environ.get("AITOWN_AGENTS_ENABLED") == "1":
     plugins = config.setdefault("plugins", {})
     plugins["enabled"] = [p for p in plugins.get("enabled", [])
                           if p != "claude-subscription-directsdk-experimental"]
+    disabled = plugins.setdefault("disabled", [])
+    if "claude-subscription-directsdk-experimental" not in disabled:
+        disabled.append("claude-subscription-directsdk-experimental")
 config.setdefault("security", {})["allow_lazy_installs"] = False
 config.setdefault("plugins", {})["auto_apply"] = False
 if os.environ.get("AITOWN_TELEGRAM_COMMANDS") == "1":

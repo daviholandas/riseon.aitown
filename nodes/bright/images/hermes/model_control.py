@@ -6,8 +6,8 @@ Used by both `dispatcher-runner.py` (catalog endpoint, probe endpoint, run valid
 Security invariants:
 - Provider policy per role is hardcoded here and matches `factory/config/roles.yaml` and
   `internal/dispatch/models.go` so the Reviewer stays independent from Lead and Engineer.
-- Only `model.provider`, `model.default`, and `fallback_providers` are replaced when rendering a
-  run's `config.yaml`; tools, approvals, plugins, memory, and sandbox stay identical.
+- Model overrides replace `model.provider`, `model.default`, and `fallback_providers`. With the agent runtime,
+  the Claude login plugin is also disabled.
 - Tokens, headers, URLs, and raw provider errors are never returned to callers.
 """
 
@@ -137,7 +137,7 @@ def _check_required_plugins(cfg: dict[str, Any], models: list[dict[str, str]]) -
 
 
 def render_config(profile_yaml_text: str, role: str, models: list[dict[str, str]]) -> str:
-    """Return the profile YAML with ONLY model.provider, model.default and fallback_providers replaced."""
+    """Render the model selection and enforce the agent runtime's plugin policy."""
     import yaml
 
     profile = normalize_profile(role)
@@ -146,6 +146,12 @@ def render_config(profile_yaml_text: str, role: str, models: list[dict[str, str]
     if not isinstance(cfg, dict):
         raise ValueError("image profile config.yaml is not a mapping")
     _check_required_plugins(cfg, cleaned)
+    if os.environ.get("AITOWN_AGENTS_ENABLED") == "1":
+        plugins = cfg.setdefault("plugins", {})
+        plugins["enabled"] = [p for p in plugins.get("enabled", []) if p != CLAUDE_PROVIDER]
+        disabled = plugins.setdefault("disabled", [])
+        if CLAUDE_PROVIDER not in disabled:
+            disabled.append(CLAUDE_PROVIDER)
     model_section = cfg.get("model")
     if not isinstance(model_section, dict):
         model_section = {}
@@ -346,7 +352,10 @@ def _claude_login_present(home: Path, env: dict[str, str]) -> bool:
 def _hermes_subprocess_env(home: Path, env: dict[str, str]) -> dict[str, str]:
     sub_env = dict(env)
     sub_env["HERMES_HOME"] = str(home)
-    sub_env.setdefault("CLAUDE_CONFIG_DIR", str(home / "claude"))
+    if env.get("AITOWN_AGENTS_ENABLED") == "1":
+        sub_env.pop("CLAUDE_CONFIG_DIR", None)
+    else:
+        sub_env.setdefault("CLAUDE_CONFIG_DIR", str(home / "claude"))
     sub_env.pop("HERMES_BUNDLED_PLUGINS", None)
     return sub_env
 

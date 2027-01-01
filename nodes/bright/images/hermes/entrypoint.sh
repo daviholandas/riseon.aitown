@@ -4,6 +4,9 @@ set -euo pipefail
 HERMES_HOME="${HERMES_HOME:-/var/lib/aitown/hermes-home}"
 export HERMES_HOME
 mkdir -p "${HERMES_HOME}/memory"
+if [[ "${AITOWN_AGENTS_ENABLED:-0}" == 1 ]]; then
+  unset CLAUDE_CONFIG_DIR
+fi
 
 sweep_roles() {
   # Clear profiles abandoned by a previous runner before starting its replacement.

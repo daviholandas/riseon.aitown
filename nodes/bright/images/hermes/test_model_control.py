@@ -226,6 +226,25 @@ class NoSandboxBroker(BaseHTTPRequestHandler):
 
 
 class ModelControlTest(unittest.TestCase):
+    def test_runtime_never_forwards_claude_config_and_disables_plugin(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            legacy = str(root / "claude")
+            env = {"HERMES_HOME": str(root), "AITOWN_AGENTS_ENABLED": "1", "CLAUDE_CONFIG_DIR": legacy}
+            with mock.patch.dict(os.environ, env, clear=True):
+                runner = load_module("coordinator_runner_env", HERE / "dispatcher-runner.py")
+                launcher = load_module("coordinator_role_env", HERE / "aitown-hermes-role.py")
+                self.assertNotIn("CLAUDE_CONFIG_DIR", runner.environment())
+                self.assertNotIn("CLAUDE_CONFIG_DIR", launcher.run_environment(env, root, root / "run", "architect-lead", "a" * 26))
+                self.assertNotIn("CLAUDE_CONFIG_DIR", model_control._hermes_subprocess_env(root, env))
+                profile = (ROOT / "factory/profiles/architect-lead/config.yaml").read_text(encoding="utf-8")
+                cfg = yaml.safe_load(model_control.render_config(profile, "lead", [{"provider": "zai", "model": "glm-5.4"}]))
+                self.assertNotIn(model_control.CLAUDE_PROVIDER, cfg["plugins"]["enabled"])
+                self.assertIn(model_control.CLAUDE_PROVIDER, cfg["plugins"]["disabled"])
+            with mock.patch.dict(os.environ, {"HERMES_HOME": str(root), "CLAUDE_CONFIG_DIR": legacy}, clear=True):
+                self.assertEqual(runner.environment()["CLAUDE_CONFIG_DIR"], legacy)
+                self.assertEqual(launcher.run_environment(dict(os.environ), root, root / "run", "architect-lead", "a" * 26)["CLAUDE_CONFIG_DIR"], legacy)
+
     def test_agent_runtime_runner_refuses_legacy_models(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp) / "home"
