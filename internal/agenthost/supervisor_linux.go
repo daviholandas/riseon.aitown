@@ -80,7 +80,7 @@ func Supervise(program string, args []string) int {
 }
 func killTree(group int) {
 	_ = syscall.Kill(-group, syscall.SIGKILL)
-	for i := 0; i < 100; i++ {
+	for i := 0; i < 5; i++ {
 		children := descendants(os.Getpid())
 		if len(children) == 0 {
 			return
