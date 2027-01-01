@@ -2,6 +2,7 @@ package agentrt
 
 import (
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"sync"
 )
@@ -27,12 +28,29 @@ func (q *eventQueue) signal() {
 	}
 }
 func (q *eventQueue) push(e Event) {
-	inputHash := fmt.Sprintf("%x:%d", sha256.Sum256([]byte(e.Input)), len(e.Input))
+	input := []byte(e.Input)
+	var parsed any
+	if json.Unmarshal(input, &parsed) == nil {
+		if canonical, err := json.Marshal(parsed); err == nil {
+			input = canonical
+		}
+	}
+	inputHash := fmt.Sprintf("%x:%d", sha256.Sum256(input), len(input))
 	outputHash := fmt.Sprintf("%x:%d", sha256.Sum256([]byte(e.Output)), len(e.Output))
 	e.Text, _ = cleanField(e.Text, 16<<10)
 	e.Input, _ = cleanField(e.Input, 8<<10)
 	e.Output, _ = cleanField(e.Output, 16<<10)
-	size := len(e.Text) + len(e.Input) + len(e.Output) + len(e.Tool) + len(e.CallID) + 1024
+	e.Provider, _ = cleanField(e.Provider, 200)
+	e.Model, _ = cleanField(e.Model, 200)
+	e.Tool, _ = cleanField(e.Tool, 200)
+	e.CallID, _ = cleanField(e.CallID, 512)
+	e.MessageID, _ = cleanField(e.MessageID, 512)
+	if e.Failure != nil {
+		clone := *e.Failure
+		clone.Message, _ = cleanField(clone.Message, 1024)
+		e.Failure = &clone
+	}
+	size := len(e.Text) + len(e.Input) + len(e.Output) + len(e.Tool) + len(e.CallID) + len(e.Provider) + len(e.Model) + len(e.MessageID) + 2048
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if q.exceeded {
