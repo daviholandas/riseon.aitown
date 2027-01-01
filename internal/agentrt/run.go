@@ -180,6 +180,20 @@ func (r *Runtime) execute(ctx context.Context, a *activeRun, c Connector, h Host
 		queued, ok, exceeded := events.pop()
 		if ok {
 			r.event(a, queued.event)
+			e := queued.event
+			if e.Kind == EventModel && e.Usage.Input >= 0 && e.Usage.Output >= 0 && e.Usage.CachedInput >= 0 && e.Usage.CachedInput <= e.Usage.Input && result.Input <= 1e12-e.Usage.Input && result.Output <= 1e12-e.Usage.Output {
+				result.Input += e.Usage.Input
+				result.Output += e.Usage.Output
+				result.CachedInput += e.Usage.CachedInput
+				result.FreshInput = result.Input - result.CachedInput
+				result.UsageKnown = result.UsageKnown || e.Usage.Known
+				if e.Provider != "" {
+					result.Provider = e.Provider
+				}
+				if e.Model != "" {
+					result.Model = e.Model
+				}
+			}
 			continue
 		}
 		if exceeded {
