@@ -435,11 +435,16 @@ func (a *coordinatorAPI) action(ctx context.Context, req coordinatorRequest, now
 		case "refine":
 			if c.item.Stage != "backlog" || !c.accepted || !slices.Contains(moves(c, rec), "refining") {
 				out = refused("O item não pode ir para Refinamento.")
-			} else if _, failure := s.moveItemLocked(ctx, c, rec, "refining", false); failure != nil {
-				out = refused(failure.message)
+			} else if err := s.labels(ctx, c, "refining", nil, nil); err != nil {
+				out = refused("O GitHub não confirmou o movimento.")
 			} else {
+				// An approval no longer applies, but only the owner can reset task budgets or counters.
+				rec.ReadyDigest, rec.ReadyAt, rec.TelegramReady = "", time.Time{}, ""
 				out = coordinatorReply{Status: "applied", Repo: req.Repo, Number: req.Number}
 				c.item.Stage = "refining"
+				c.item.StageSince = now
+				c.item.AllowedMoves = moves(c, rec)
+				s.signalWake()
 			}
 		case "retry":
 			failed := len(rec.Runs) > 0 && rec.Runs[len(rec.Runs)-1].State == "failed"

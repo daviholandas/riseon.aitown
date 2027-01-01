@@ -79,11 +79,24 @@ func TestCoordinatorCreateAndRestartDeduplicate(t *testing.T) {
 func TestCoordinatorRefineAndLeadSeam(t *testing.T) {
 	f := newFixture(t)
 	f.f.labelStage("backlog", testOwner)
+	f.s.mu.Lock()
+	rec := f.s.record(testRepo, 12)
+	rec.TokenBase = 10
+	rec.AgentChanges = map[string]int{"in-progress": 2}
+	rec.AgentChains = map[string][]AgentEntry{"engineer": {{CLI: "claude", Provider: "anthropic"}}}
+	rec.Revision = 2
+	f.s.agentRuntime = runner{client: &http.Client{}}
+	f.s.mu.Unlock()
 	h := coordinatorTestHandler(t, f.s)
 	req := coordinatorRequest{ID: "refine-1", Action: "refine", Repo: testRepo, Number: 12}
 	if out := coordinatorAction(t, h, req); out.Status != "applied" || !f.current("refining") {
 		t.Fatalf("refine: %+v", out)
 	}
+	f.s.mu.Lock()
+	if rec.TokenBase != 10 || rec.AgentChanges["in-progress"] != 2 || len(rec.AgentChains["engineer"]) != 1 || rec.Revision != 2 {
+		t.Fatalf("refine reset limits: %+v", rec)
+	}
+	f.s.mu.Unlock()
 	called := 0
 	h.apply = func(_ context.Context, _ card, _ *record, source, runID, summary string, actions []board.LeadAction) ([]board.LeadAction, error) {
 		called++
