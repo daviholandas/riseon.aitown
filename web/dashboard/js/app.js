@@ -21,6 +21,7 @@ import { renderSafeMarkdown } from './markdown.js';
 import {
   applyTheme,
   clearSessionData,
+  createMessageDraft,
   itemKey,
   notify,
   resetDetailUi,
@@ -61,6 +62,37 @@ const confirmingItems = new Set(); // itemKey currently opening approval preview
 
 function isItemObject(value) {
   return Boolean(value && typeof value === 'object' && typeof value.repo === 'string' && value.number != null);
+}
+
+function newMessageId() {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    try {
+      return crypto.randomUUID();
+    } catch {
+      // fall through to the local id
+    }
+  }
+  return `msg-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function messageListFromResponse(res) {
+  if (!res || typeof res !== 'object') return null;
+  if (Array.isArray(res.messages)) return res.messages;
+  if (res.item && typeof res.item === 'object' && Array.isArray(res.item.messages)) return res.item.messages;
+  return null;
+}
+
+function messageFromResponse(res) {
+  if (!res || typeof res !== 'object' || Array.isArray(res)) return null;
+  if (res.message && typeof res.message === 'object' && typeof res.message.id === 'string') return res.message;
+  if (typeof res.id === 'string' && typeof res.to === 'string' && typeof res.text === 'string') return res;
+  return null;
+}
+
+function updateDetailMessages(key, updater) {
+  if (state.detail.key !== key || !state.detail.data) return;
+  const current = Array.isArray(state.detail.data.messages) ? state.detail.data.messages : [];
+  state.detail.data = { ...state.detail.data, messages: updater(current) };
 }
 
 function applyItemUpdate(item) {
@@ -280,7 +312,14 @@ function findRunById(item, runId) {
   if (!item || !runId) return null;
   if (item.run && item.run.id === runId) return item.run;
   if (Array.isArray(item.runs)) {
-    return item.runs.find((r) => r.id === runId) || null;
+    const found = item.runs.find((r) => r && r.id === runId);
+    if (found) return found;
+  }
+  const parts = item.plan && Array.isArray(item.plan.parts) ? item.plan.parts : [];
+  for (const part of parts) {
+    if (!part || !Array.isArray(part.runs)) continue;
+    const found = part.runs.find((r) => r && r.id === runId);
+    if (found) return found;
   }
   return null;
 }
@@ -426,6 +465,12 @@ async function loadRunTrace(repo, number, runId, silent = false) {
       if (Array.isArray(item.runs)) {
         const idx = item.runs.findIndex((r) => r.id === runId);
         if (idx >= 0) item.runs[idx] = { ...item.runs[idx], ...data.run };
+      }
+      const parts = item.plan && Array.isArray(item.plan.parts) ? item.plan.parts : [];
+      for (const part of parts) {
+        if (!part || !Array.isArray(part.runs)) continue;
+        const idx = part.runs.findIndex((r) => r && r.id === runId);
+        if (idx >= 0) part.runs[idx] = { ...part.runs[idx], ...data.run };
       }
     }
 
@@ -777,7 +822,7 @@ async function refreshAll(silent = false) {
   if (state.route.view === 'agents' || state.models.data) {
     tasks.push(loadModels(silent));
   }
-  if (state.route.view === 'agents' || state.clis.data) {
+  if (state.route.view === 'agents' || state.route.view === 'detail' || state.clis.data) {
     tasks.push(loadCLIs(silent));
   }
   if (state.route.view === 'metrics' || state.metrics.data) {
@@ -809,7 +854,15 @@ const actions = {
     if (forceReload || state.detail.key !== `${repo}#${number}`) {
       state.detail.data = null;
     }
+    if (!state.clis.data) void loadCLIs(true);
     loadDetail(repo, number);
+    notify({ userAction: true });
+  },
+
+  selectPart(partId) {
+    if (!partId) return;
+    if (state.detailUi.selectedPart === partId) return;
+    state.detailUi.selectedPart = partId;
     notify({ userAction: true });
   },
 
@@ -1194,6 +1247,103 @@ const actions = {
         else void refreshAll(true);
       }
       showToast(err instanceof ApiError ? err.message : 'Falha ao solicitar nova tentativa.', 'error');
+      notify({ userAction: true });
+    }
+  },
+
+  async sendMessage(item, input = {}) {
+    if (!item || !item.repo || item.number == null) return;
+    if (!state.detailUi.messageDraft) state.detailUi.messageDraft = createMessageDraft();
+    const draft = state.detailUi.messageDraft;
+    if (draft.sending) return;
+    const key = itemKey(item.repo, item.number);
+    const to = String(input.to ?? draft.to ?? '').trim();
+    const mode = String(input.mode ?? draft.mode ?? 'guide').trim() || 'guide';
+    const text = String(input.text ?? draft.text ?? '');
+    const changesScope = Boolean(input.changesScope ?? draft.changesScope);
+    const trimmed = text.trim();
+    if (!to) {
+      draft.error = 'Escolha quem recebe a mensagem.';
+      notify({ userAction: true });
+      return;
+    }
+    if (!trimmed) {
+      draft.error = 'Escreva a mensagem antes de enviar.';
+      notify({ userAction: true });
+      return;
+    }
+    if (trimmed.length > 4000) {
+      draft.error = 'A mensagem pode ter até 4000 caracteres.';
+      notify({ userAction: true });
+      return;
+    }
+    const signature = JSON.stringify([to, mode, trimmed, changesScope]);
+    const id = draft.pendingId && draft.pendingSignature === signature ? draft.pendingId : newMessageId();
+    const payload = { id, to, mode, text: trimmed, changes_scope: changesScope };
+    draft.sending = true;
+    draft.error = null;
+    notify({ userAction: true });
+    try {
+      const res = await api.sendMessage(item.repo, item.number, payload);
+      draft.sending = false;
+      draft.error = null;
+      draft.pendingId = null;
+      draft.pendingSignature = null;
+      draft.pendingPayload = null;
+      const draftStillSame = JSON.stringify([draft.to, draft.mode, String(draft.text || '').trim(), Boolean(draft.changesScope)]) === signature;
+      if (draftStillSame) {
+        draft.text = '';
+        draft.changesScope = false;
+      }
+      let applied = false;
+      if (isItemObject(res)) {
+        applyItemUpdate(res);
+        applied = true;
+      }
+      const list = messageListFromResponse(res);
+      if (list) {
+        updateDetailMessages(key, () => list.slice());
+        applied = true;
+      } else {
+        const sent = messageFromResponse(res);
+        if (sent) {
+          updateDetailMessages(key, (cur) => {
+            if (cur.some((m) => m && m.id === sent.id)) return cur.map((m) => (m && m.id === sent.id ? sent : m));
+            return cur.concat(sent);
+          });
+          applied = true;
+        }
+      }
+      if (!applied) {
+        try {
+          const data = await api.getMessages(item.repo, item.number);
+          const fetched = Array.isArray(data) ? data : messageListFromResponse(data);
+          if (fetched) updateDetailMessages(key, () => fetched.slice());
+        } catch (err) {
+          if (handleAuthError(err)) return;
+        }
+      }
+      showToast(
+        changesScope
+          ? 'Mensagem enviada. O item volta para Refinamento e precisa de uma nova aprovação.'
+          : 'Mensagem enviada.',
+        'good',
+      );
+      announce('Mensagem enviada.');
+      notify({ userAction: true });
+      if (state.route.view === 'detail' && state.detail.key === key) {
+        void loadDetail(item.repo, item.number, true);
+      }
+      if (state.sseStatus !== 'live') void refreshAll(true);
+    } catch (err) {
+      draft.sending = false;
+      if (handleAuthError(err)) return;
+      draft.pendingId = id;
+      draft.pendingSignature = signature;
+      draft.pendingPayload = { to: payload.to, mode: payload.mode, text: payload.text, changesScope: payload.changes_scope };
+      draft.error = err instanceof ApiError ? err.message : 'Não foi possível enviar a mensagem.';
+      showToast(draft.error, 'error');
+      announce('Não foi possível enviar a mensagem. Tente novamente.');
       notify({ userAction: true });
     }
   },
@@ -1698,6 +1848,7 @@ async function boot() {
     const next = parseHash();
     state.route = next;
     if (next.view === 'detail' && next.repo && next.number != null) {
+      if (!state.clis.data) loadCLIs(true);
       loadDetail(next.repo, next.number);
     } else {
       stopAllLivePolling();
@@ -1747,6 +1898,7 @@ async function boot() {
     }
     if (state.route.view === 'metrics') extra.push(loadMetrics(false));
     if (state.route.view === 'detail' && state.route.repo && state.route.number != null) {
+      extra.push(loadCLIs(Boolean(state.clis.data)));
       extra.push(loadDetail(state.route.repo, state.route.number, false));
     }
     await Promise.all(extra);
