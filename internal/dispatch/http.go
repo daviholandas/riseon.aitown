@@ -144,6 +144,8 @@ func (s *Service) Handler() http.Handler {
 	})
 	mux.HandleFunc("GET /api/v1/items/{owner}/{repo}/{number}", s.detail)
 	mux.HandleFunc("GET /api/v1/items/{owner}/{repo}/{number}/runs/{run_id}", s.runTrace)
+	mux.HandleFunc("GET /api/v1/items/{owner}/{repo}/{number}/messages", s.getMessages)
+	mux.HandleFunc("POST /api/v1/items/{owner}/{repo}/{number}/messages", s.postMessage)
 	mux.HandleFunc("POST /api/v1/items", s.create)
 	mux.HandleFunc("POST /api/v1/items/{owner}/{repo}/{number}/move", s.move)
 	mux.HandleFunc("POST /api/v1/items/{owner}/{repo}/{number}/retry", s.retry)
@@ -625,7 +627,7 @@ func (s *Service) stop(w http.ResponseWriter, r *http.Request) {
 		reply(w, 409, map[string]any{"error": "Não há execução em curso para parar.", "item": item})
 		return
 	}
-	if rec.Active.Stopped {
+	if rec.Active.Stopped && rec.Active.Pause == "" {
 		item, _ := s.entry(c)
 		s.mu.Unlock()
 		reply(w, 409, map[string]any{"error": "A parada desta execução já foi solicitada.", "item": item})

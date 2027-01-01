@@ -31,6 +31,7 @@ var telegramKeyPattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
 type telegramState struct {
 	Day           string
 	Ready, Create int
+	Guide         int                 `json:",omitempty"`
 	Created       map[int64]time.Time // Original /nova update, including uncertain GitHub POSTs.
 }
 
@@ -69,6 +70,7 @@ type telegramConfirmation struct {
 	to      string
 	from    string
 	digest  string
+	message *board.Message // /orientar (messages_telegram.go)
 }
 
 type telegramAPI struct {
@@ -167,7 +169,11 @@ func (a *telegramAPI) command(ctx context.Context, req telegramRequest, now time
 	}
 	switch req.Command {
 	case "ajuda":
-		return telegramText("/projeto — conectar um projeto\n/nova — criar um item\n/mover — mudar a etapa\n/quadro — ver os itens\n/status — ver o que está rodando\n/metricas [hoje|7d|30d] [projeto] — uso da fábrica")
+		orient := ""
+		if s.agentMode() {
+			orient = "\n/orientar [projeto] número texto — falar com o agente de uma tarefa"
+		}
+		return telegramText("/projeto — conectar um projeto\n/nova — criar um item\n/mover — mudar a etapa" + orient + "\n/quadro — ver os itens\n/status — ver o que está rodando\n/metricas [hoje|7d|30d] [projeto] — uso da fábrica")
 	case "pick":
 		id := strings.TrimSpace(req.Args)
 		ch, ok := a.choices[id]
@@ -195,6 +201,8 @@ func (a *telegramAPI) command(ctx context.Context, req telegramRequest, now time
 			return telegramText("Confirmação vencida ou já usada. Envie o comando de novo.")
 		}
 		return a.confirm(ctx, p, now)
+	case "orientar":
+		return a.orient(ctx, req, now)
 	case "quadro":
 		return s.telegramBoard()
 	case "status":
@@ -712,6 +720,8 @@ func (a *telegramAPI) confirm(ctx context.Context, p telegramConfirmation, now t
 			return telegramText("O projeto não foi conectado.\n" + telegramLink(s.cfg.Origin+"/#projects", "Ver projetos no painel"))
 		}
 		return telegramText("Projeto conectado: " + html.EscapeString(project.Repo))
+	case p.message != nil:
+		return s.confirmTelegramMessage(ctx, p, now)
 	default:
 		return s.confirmTelegramMove(ctx, p, now)
 	}
@@ -729,7 +739,7 @@ func (s *Service) telegramStateLocked(now time.Time) *telegramState {
 		}
 	}
 	if day := now.Format(time.DateOnly); day != st.Day {
-		st.Day, st.Ready, st.Create = day, 0, 0
+		st.Day, st.Ready, st.Create, st.Guide = day, 0, 0, 0
 	}
 	return st
 }

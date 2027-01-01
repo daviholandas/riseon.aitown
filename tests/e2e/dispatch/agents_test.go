@@ -25,6 +25,8 @@ type agentStep struct {
 	retryIn       time.Duration
 	files         map[string]string
 	question      string
+	// waits keeps the run going until a message arrives, which it then writes to src/guided.txt.
+	waits bool
 }
 
 type agentRun struct {
@@ -38,6 +40,9 @@ type fakeRuntime struct {
 	plan    map[string][]agentStep
 	runs    []agentRun
 	results map[string]map[string]any
+	waiting map[string]bool
+	// messages holds what each run received, all of it read.
+	messages map[string][]map[string]any
 }
 
 var runtimeFake *fakeRuntime
@@ -50,7 +55,8 @@ func startRuntime(socket string) error {
 	if err != nil {
 		return err
 	}
-	runtimeFake = &fakeRuntime{workspaces: env("E2E_WORKSPACES", "/workspaces"), plan: map[string][]agentStep{}, results: map[string]map[string]any{}}
+	runtimeFake = &fakeRuntime{workspaces: env("E2E_WORKSPACES", "/workspaces"), plan: map[string][]agentStep{}, results: map[string]map[string]any{},
+		waiting: map[string]bool{}, messages: map[string][]map[string]any{}}
 	go func() { _ = http.Serve(ln, runtimeFake) }()
 	return nil
 }
@@ -81,6 +87,8 @@ func (f *fakeRuntime) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, 202, result)
+	case strings.HasSuffix(r.URL.Path, "/messages"):
+		f.message(w, r, strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/runs/"), "/messages"))
 	default:
 		result, ok := f.results[strings.TrimPrefix(r.URL.Path, "/runs/")]
 		if !ok {
@@ -130,8 +138,40 @@ func (f *fakeRuntime) run(run agentRun) (map[string]any, error) {
 			result["retry_at"] = time.Now().Add(step.retryIn).Unix()
 		}
 	}
+	if step.waits {
+		result["state"], f.waiting[run.ID] = "running", true
+	}
 	f.results[run.ID] = result
 	return result, nil
+}
+
+// message serves /runs/{id}/messages. The caller holds f.mu.
+func (f *fakeRuntime) message(w http.ResponseWriter, r *http.Request, id string) {
+	if f.results[id] == nil {
+		w.WriteHeader(404)
+		return
+	}
+	if r.Method == "GET" {
+		writeJSON(w, 200, map[string]any{"messages": append([]map[string]any{}, f.messages[id]...)})
+		return
+	}
+	var m struct{ ID, From, Text string }
+	if json.NewDecoder(r.Body).Decode(&m) != nil || m.ID == "" || m.From != "owner" {
+		w.WriteHeader(400)
+		return
+	}
+	if f.waiting[id] {
+		name := filepath.Join(f.workspaces, id, "repo", "src", "guided.txt")
+		if os.MkdirAll(filepath.Dir(name), 0o755) != nil || os.WriteFile(name, []byte(m.Text+"\n"), 0o644) != nil {
+			w.WriteHeader(500)
+			return
+		}
+		delete(f.waiting, id)
+		f.results[id]["state"] = "succeeded"
+	}
+	sent := map[string]any{"id": m.ID, "state": "delivered"}
+	f.messages[id] = append(f.messages[id], sent)
+	writeJSON(w, 202, sent)
 }
 
 func (f *fakeRuntime) script(cli string, steps ...agentStep) {
@@ -326,6 +366,31 @@ func TestAgentRuntimeQuestionAsksTheOwner(t *testing.T) {
 	awaitAgents(t, n, "the pull request", atStage("review"))
 	engineer := runtimeFake.since(first, "engineer")
 	if got := clis(engineer); !slices.Equal(got, []string{"claude", "claude"}) || !strings.Contains(engineer[1].Prompt, "Keep the first") {
+		t.Fatalf("engineer runs: %v", got)
+	}
+}
+
+// A message of the owner reaches the agent that is working and is in what it delivers.
+func TestAgentRuntimeGuidedRun(t *testing.T) {
+	if runtimeFake != nil {
+		runtimeFake.script("claude", agentStep{waits: true})
+	}
+	n, first := agentBug(t, "A fix that needs a hint")
+	awaitAgents(t, n, "the Engineer at work", func(map[string]any) bool {
+		runs := itemRuns(t, n)
+		return len(runs) > 0 && str(runs[len(runs)-1], "state") == "running"
+	})
+	api.json(t, "POST", api.itemPath(n)+"/messages",
+		map[string]any{"id": "guided", "to": "engineer", "mode": "guide", "text": "Round only at the end."}, 202)
+	awaitAgents(t, n, "the pull request", atStage("review"))
+	if branchFile(t, branchName(n), "src/guided.txt") != "Round only at the end.\n" {
+		t.Fatal("the message did not reach the work")
+	}
+	list, _ := api.detail(t, n)["messages"].([]any)
+	if len(list) == 0 || str(list[0].(map[string]any), "state") != "delivered" {
+		t.Fatalf("messages: %v", list)
+	}
+	if got := clis(runtimeFake.since(first, "engineer")); !slices.Equal(got, []string{"claude"}) {
 		t.Fatalf("engineer runs: %v", got)
 	}
 }

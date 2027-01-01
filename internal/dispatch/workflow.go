@@ -549,6 +549,9 @@ func (s *Service) advanceWithHealth(ctx context.Context, c *card, runnerOK bool)
 	if c.issue.State != "open" || c.item.Blocked {
 		return nil
 	}
+	if r.Return != "" {
+		return s.returnItem(ctx, *c, r, p)
+	}
 	switch c.item.Stage {
 	case "refining":
 		digest, _, err := s.instructions(ctx, *c)
@@ -599,11 +602,7 @@ func (s *Service) advanceWithHealth(ctx context.Context, c *card, runnerOK bool)
 				return s.beginExecution(ctx, *c, r, "lead", digest, base, prompt, fc)
 			}
 		}
-		replan := ""
-		if r.ReplanNote != "" {
-			replan = replanPrompt + r.ReplanNote
-		}
-		prompt, fits := fitPrompt(*c, "lead", replan, "")
+		prompt, fits := fitPrompt(*c, "lead", r.planNote(), "")
 		if !fits {
 			return s.block(ctx, *c, r, reasonPromptSize)
 		}
@@ -849,6 +848,9 @@ func (s *Service) resume(ctx context.Context, c card, r *record) error {
 				x.Result = receipt
 				s.account(run, receipt)
 			}
+		}
+		if pausedRun(c, r) {
+			return s.pauseRun(ctx, c, r)
 		}
 		reason := r.HaltReason
 		if reason == "" {
