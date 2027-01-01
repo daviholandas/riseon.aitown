@@ -47,7 +47,7 @@ HTTP on `/run/agent-runtime/runtime.sock`, for the dispatcher only. Runs, receip
 | `POST /clis/{cli}/check` | `model` | Runs one short task with the real login and returns the same object as `GET /clis` |
 | `GET /healthz` | | `200` |
 
-The receipt is the one of `internal/dispatch/runner.go`, plus `cli`. `failure_kind` is `quota`, `login`, `provider`, `agent` or `infra`, with `retry_at` when the CLI says when the quota returns. `stop_reason` is `token_limit`, `timeout`, `out_of_memory`, `silent`, `loop` or `no_delivery`.
+The receipt is the one of `internal/dispatch/runner.go`, plus `cli`. `failure_kind` is `quota`, `login`, `provider`, `agent` or `infra`, with `retry_at` when the CLI says when the quota returns. `stop_reason` is `token_limit`, `timeout`, `out_of_memory`, `silent`, `loop`, `no_delivery` or `no_room`. `no_room` means that the server was full after the request had been accepted: it is treated like `429`.
 
 A CLI receives work only when `check_ok` is true for the version in use.
 
