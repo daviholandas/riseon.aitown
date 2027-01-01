@@ -220,8 +220,8 @@ set -euo pipefail
 for svc in aitown-hermes aitown-hermes-runner aitown-notify-gateway; do
   [[ $(docker inspect -f '{{.State.Health.Status}}' "$svc") == healthy ]]
 done
-[[ $(docker inspect -f '{{.HostConfig.Memory}}' aitown-hermes) == 671088640 ]]
-[[ $(docker inspect -f '{{.HostConfig.Memory}}' aitown-hermes-runner) == 1207959552 ]]
+[[ $(docker inspect -f '{{.HostConfig.Memory}}' aitown-hermes) == 1073741824 ]]
+[[ $(docker inspect -f '{{.HostConfig.Memory}}' aitown-hermes-runner) == 2147483648 ]]
 echo "note: live container memory under Telegram overlay:"
 docker stats --no-stream --format 'note:   {{.Name}} {{.MemUsage}}' $(docker ps -q --filter label=com.docker.compose.project=aitown-bright) | sort
 dispatcher=$(docker ps -q --filter label=com.docker.compose.project=aitown-bright --filter label=com.docker.compose.service=dispatcher)
