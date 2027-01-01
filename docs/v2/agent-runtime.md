@@ -56,7 +56,8 @@ A CLI receives work only when `check_ok` is true for the version in use.
 A task may have any number of agents ([ADR-0016](../en/adr/ADR-0016-agent-clis-and-coordinator.md)). The runtime does not know about tasks or plans: for it, they are independent runs.
 
 - Each run has its own sandbox, working directory, process and project copy (`/workspaces/<run id>`), also when two runs use the same CLI.
-- No number is fixed in the code. The limits are configuration: `max_runs` for each CLI and for the whole runtime. The memory of each sandbox comes in the request, and the broker refuses what does not fit.
+- The Lead decides how many agents a task has and which ones start together. Nobody sets a number of agents in the configuration.
+- The factory only says what fits now. `max_runs` of each CLI is calculated from the memory of the server at installation, and the broker refuses a sandbox that does not fit in the free memory. The Lead sees this capacity when it plans.
 - `429` means "later", not a failure. The dispatcher keeps the run in its queue and shows the reason.
 
 ## Host protocol
@@ -70,6 +71,8 @@ One connection to `/run/agent/host.sock` is one process. Both sides send one JSO
 | Runtime → host | `{"type":"stdin","data"}`, `{"type":"mcp","conn","data"}`, `{"type":"kill"}` |
 | Host → runtime | `{"type":"started","mcp","work_dir"}`, `{"type":"stdout","data"}`, `{"type":"stderr","data"}`, `{"type":"mcp","conn","data"}`, `{"type":"exit","code"}`, `{"type":"error","message"}` |
 
+- `data` of `stdin`, `stdout` and `stderr` is a string with one line, without the newline. `data` of `mcp` is the JSON-RPC message itself. `conn` is a string chosen by the host, and a reply uses the `conn` of its request. `files` are in base64.
+- The context of a launch limits only the start. After that the process lives until it ends, is killed or the connection closes.
 - The program is fixed by the image. The runtime only gives arguments, and the host refuses any variable outside its allowlist.
 - Closing the connection kills the process group and removes the working directory.
 - The login stays in the volume of the container. No message of the protocol can carry it.
