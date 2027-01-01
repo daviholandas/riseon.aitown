@@ -212,6 +212,21 @@ func TestCoordinatorRefusesActionsWhilePullRequestWaitsForOwner(t *testing.T) {
 		t.Fatal(out)
 	}
 }
+
+func TestCoordinatorRestrictsDecisionFailures(t *testing.T) {
+	f := newFixture(t)
+	f.f.labels([]string{"type:bug", "stage:in-progress"}, testOwner)
+	f.s.mu.Lock()
+	f.s.record(testRepo, 12).Runs = []board.Run{{State: "failed", Error: ptr(reasonNoAgentLeft)}}
+	f.s.mu.Unlock()
+	h := coordinatorTestHandler(t, f.s)
+	h.apply = func(_ context.Context, _ card, _ *record, _, _, _ string, actions []board.LeadAction) ([]board.LeadAction, error) {
+		return actions, nil
+	}
+	if out := coordinatorAction(t, h, coordinatorRequest{ID: "decision", Action: "replan", Repo: testRepo, Number: 12}); out.Status != "refused" {
+		t.Fatal(out)
+	}
+}
 func TestCoordinatorLimitsAndValidation(t *testing.T) {
 	f := newFixture(t)
 	h := coordinatorTestHandler(t, f.s)

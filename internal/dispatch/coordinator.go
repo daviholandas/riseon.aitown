@@ -425,7 +425,8 @@ func (a *coordinatorAPI) action(ctx context.Context, req coordinatorRequest, now
 	rec := s.record(req.Repo, req.Number)
 	item, _ := s.entry(c)
 	restricted := item.Sensitive || item.Blocked || item.Closed != nil || item.Closing != nil || rec.BlockPending || item.NeedsOwner ||
-		(item.WorkStatus != nil && item.WorkStatus.WaitKind == "owner") || (item.Type != nil && *item.Type == "security")
+		(item.WorkStatus != nil && item.WorkStatus.WaitKind == "owner") || (item.Problem != nil && item.Problem.Type == ProblemDecision) ||
+		(item.Type != nil && *item.Type == "security")
 	permitted := slices.Contains([]string{"message", "stop", "ask_owner"}, req.Action)
 	if restricted && !permitted {
 		out = refused("Este item precisa da decisão do dono.")
