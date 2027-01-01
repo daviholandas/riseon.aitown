@@ -20,10 +20,12 @@ const cancelSettle = 500 * time.Millisecond
 type toolset struct {
 	box    *box
 	writes bool
+	digest bool
 	skills *skillSet
 
-	mu    sync.Mutex
-	calls map[string]*activeCall
+	mu      sync.Mutex
+	calls   map[string]*activeCall
+	digests map[string]*digestCall
 }
 
 var _ agentrt.Tools = (*toolset)(nil)
@@ -40,12 +42,21 @@ type activeCall struct {
 	killed    chan struct{}
 }
 
+// digestCall is one resolve_image_digest call in flight: cancelling it aborts its HTTP request, because closing
+// the connection to the gateway also stops the lookup it is doing.
+type digestCall struct {
+	cancel  context.CancelFunc
+	stopped atomic.Bool
+}
+
 func newToolset(b *box) *toolset {
 	return &toolset{
-		box:    b,
-		writes: !b.readOnly,
-		skills: newSkillSet(b.sb.profiles, b.role),
-		calls:  make(map[string]*activeCall),
+		box:     b,
+		writes:  !b.readOnly,
+		digest:  b.sb.digestHTTP != nil && canDigest(b.role),
+		skills:  newSkillSet(b.sb.profiles, b.role),
+		calls:   make(map[string]*activeCall),
+		digests: make(map[string]*digestCall),
 	}
 }
 
@@ -56,6 +67,9 @@ func (t *toolset) List() []agentrt.Tool {
 		tools = append(tools, writeFileTool, editFileTool)
 	}
 	tools = append(tools, t.skillTool())
+	if t.digest {
+		tools = append(tools, digestTool)
+	}
 	return tools
 }
 
@@ -85,29 +99,53 @@ func (t *toolset) Call(ctx context.Context, callID, name string, raw json.RawMes
 		return t.runCommand(ctx, callID, raw)
 	case "read_skill":
 		return t.readSkill(raw)
+	case "resolve_image_digest":
+		if !t.digest {
+			return unknownTool(name)
+		}
+		return t.resolveImageDigest(ctx, callID, raw)
 	default:
 		return unknownTool(name)
 	}
 }
 
-// Cancel stops the command of a call, including its process group in the sandbox.
+// Cancel stops the command of a call, including its process group in the sandbox, or aborts the digest lookup
+// of a call that has one in flight.
 func (t *toolset) Cancel(callID string) {
 	t.mu.Lock()
 	ac := t.calls[callID]
+	dc := t.digests[callID]
+	if dc != nil {
+		delete(t.digests, callID)
+	}
 	t.mu.Unlock()
+	if dc != nil {
+		dc.stopped.Store(true)
+		dc.cancel()
+		return
+	}
 	if ac != nil {
 		t.cancelCall(ac)
 	}
 }
 
-// CancelAll stops every command that is still running.
+// CancelAll stops every command that is still running and aborts every digest lookup in flight.
 func (t *toolset) CancelAll() {
 	t.mu.Lock()
 	list := make([]*activeCall, 0, len(t.calls))
 	for _, ac := range t.calls {
 		list = append(list, ac)
 	}
+	digestList := make([]*digestCall, 0, len(t.digests))
+	for callID, dc := range t.digests {
+		delete(t.digests, callID)
+		digestList = append(digestList, dc)
+	}
 	t.mu.Unlock()
+	for _, dc := range digestList {
+		dc.stopped.Store(true)
+		dc.cancel()
+	}
 	for _, ac := range list {
 		t.cancelCall(ac)
 	}

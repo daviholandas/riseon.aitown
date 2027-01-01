@@ -148,7 +148,7 @@ func restorePerms(root string) {
 }
 
 func (f *fakeBroker) sandboxes() *Sandboxes {
-	return New(f.sock, testProfiles())
+	return New(Options{BrokerSocket: f.sock, Profiles: testProfiles()})
 }
 
 func (f *fakeBroker) wsDir(taskID string) string {

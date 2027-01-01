@@ -35,7 +35,7 @@ func (x *dockerFixture) newBox(t *testing.T, role agentrt.Role) *box {
 	if err != nil {
 		t.Fatalf("create real container: %v", err)
 	}
-	b := newBox(New(x.f.sock, testProfiles()), req, info, parseExpires(info.ExpiresAt))
+	b := newBox(New(Options{BrokerSocket: x.f.sock, Profiles: testProfiles()}), req, info, parseExpires(info.ExpiresAt))
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()

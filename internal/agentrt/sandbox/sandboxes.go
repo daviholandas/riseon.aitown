@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/http"
 	"regexp"
 	"time"
 
@@ -23,18 +24,33 @@ var sandboxIDRegexp = regexp.MustCompile(`^[a-f0-9]{64}$`)
 
 // Sandboxes opens and removes sandboxes through the broker on its Unix socket.
 type Sandboxes struct {
-	broker   *brokerClient
-	profiles fs.FS
+	broker     *brokerClient
+	profiles   fs.FS
+	digestHTTP *http.Client // nil when no digest socket is configured: the tool is not offered
 }
 
 var _ agentrt.Sandboxes = (*Sandboxes)(nil)
 
-// New returns the sandbox side of the agent runtime. socketPath is the broker's Unix socket (empty uses
-// /run/sandbox-broker/broker.sock). profiles is an fs.FS of factory/profiles, used by read_skill to read the skills
-// of the role: <profile dir>/skills/<skill>/SKILL.md. The profile of a role is architect-lead for lead, engineer
-// for engineer and reviewer for reviewer; the housekeeper has none yet.
-func New(socketPath string, profiles fs.FS) *Sandboxes {
-	return &Sandboxes{broker: newBrokerClient(socketPath), profiles: profiles}
+// Options configures the sandbox side of the agent runtime. cmd/agent-runtime fills them from its environment.
+type Options struct {
+	// BrokerSocket is the sandbox broker's Unix socket (empty uses /run/sandbox-broker/broker.sock).
+	BrokerSocket string
+	// Profiles is an fs.FS of factory/profiles, used by read_skill to read the skills of the role:
+	// <profile dir>/skills/<skill>/SKILL.md. The profile of a role is architect-lead for lead, engineer for
+	// engineer and reviewer for reviewer; the housekeeper has none yet.
+	Profiles fs.FS
+	// ImageDigestSocket is the Unix socket of the credential gateway's image-digest endpoint
+	// (AITOWN_AGENT_IMAGE_DIGEST_SOCKET). Empty leaves the resolve_image_digest tool out.
+	ImageDigestSocket string
+}
+
+// New returns the sandbox side of the agent runtime.
+func New(opts Options) *Sandboxes {
+	return &Sandboxes{
+		broker:     newBrokerClient(opts.BrokerSocket),
+		profiles:   opts.Profiles,
+		digestHTTP: newDigestClient(opts.ImageDigestSocket),
+	}
 }
 
 // Open creates the sandbox of a run and proves its isolation: the runsc runtime, and for a read-only role that the

@@ -460,7 +460,7 @@ func TestRemovedEndsAsLost(t *testing.T) {
 }
 
 func TestBrokerUnreachable(t *testing.T) {
-	sb := New("/nonexistent/aitown-test-broker.sock", testProfiles())
+	sb := New(Options{BrokerSocket: "/nonexistent/aitown-test-broker.sock", Profiles: testProfiles()})
 	_, err := sb.Open(context.Background(), agentrt.SandboxRequest{RunID: "down-run", Role: agentrt.Engineer, TTLSeconds: 60})
 	var rt *agentrt.Error
 	if !errors.As(err, &rt) || rt.Kind != agentrt.FailInfra {

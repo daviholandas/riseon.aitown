@@ -62,6 +62,14 @@ const (
 	tempDir = "/cache/tmp"
 	// defaultBrokerSocket is the broker socket when the runtime configures none.
 	defaultBrokerSocket = "/run/sandbox-broker/broker.sock"
+	// digestTimeout bounds one resolve_image_digest call end to end (the gateway's own upstream bound is
+	// 10 s), digestMaxResponseBytes bounds the gateway answer the tool reads, and the other three bound the
+	// lookup input, as in factory/sandbox/image_digest.py.
+	digestMaxResponseBytes = 256 * 1024
+	digestMaxImageLen      = 200
+	digestMaxRepoLen       = 128
+	digestMaxRepoSegments  = 4
+	digestMaxTagLen        = 128
 )
 
 // The execution time of sandbox_run_command and the hard cap of one Tools.Call are part of the contract.
@@ -69,6 +77,9 @@ var (
 	// maxToolTime is the hard cap of one Tools.Call, including a broker that never answers (agentrt.MaxToolTime).
 	// It is a variable so a test can shorten it.
 	maxToolTime = agentrt.MaxToolTime
+	// digestTimeout bounds one resolve_image_digest call (15 s, as the Python tool). It is a variable so a
+	// test can shorten it.
+	digestTimeout = 15 * time.Second
 )
 
 // execGrace is the HTTP time given to the broker's answer beyond the command's timeout.
