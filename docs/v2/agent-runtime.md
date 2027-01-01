@@ -47,7 +47,7 @@ HTTP on `/run/agent-runtime/runtime.sock`, for the dispatcher only. Runs, receip
 | `POST /clis/{cli}/check` | `model` | Runs one short task with the real login and returns the same object as `GET /clis` |
 | `GET /healthz` | | `200` |
 
-The receipt is the one of `internal/dispatch/runner.go`, plus `cli`. `failure_kind` is `quota`, `login`, `provider`, `agent` or `infra`, with `retry_at` when the CLI says when the quota returns. `stop_reason` is `token_limit`, `timeout`, `out_of_memory`, `silent`, `loop`, `no_delivery` or `no_room`. `no_room` means that the server was full after the request had been accepted: it is treated like `429`.
+The receipt is the one of `internal/dispatch/runner.go`, plus `cli`. `failure_kind` is `quota`, `login`, `provider`, `agent` or `infra`, with `retry_at` when the CLI says when the quota returns. `stop_reason` is `token_limit`, `timeout`, `out_of_memory`, `silent`, `loop`, `no_delivery` or `no_room`. `no_room` means that the server was full after the request had been accepted: it is treated like `429`. omp and agy report tokens only at the end of a turn, so `token_limit` acts there at the end of the turn; `timeout_seconds` bounds the turn itself.
 
 A CLI receives work only when `check_ok` is true: at least one check of the version in use passed, with any model. A check that fails with one model does not take away a CLI that passed with another. `models` lists the result of each model (`model`, `ok`, `checked_at`, `error`), and the answer of a check is about the model that was asked.
 
@@ -86,6 +86,7 @@ The container of a CLI is the security boundary, not each process inside it. All
 - Only the unmodified CLI runs in the container. It has no tools of its own, and no command of a project or an agent runs there: those run in the gVisor sandbox of the run.
 - Inside the container, runs are kept apart so that they do not mix: own directory, own endpoint and own temporary files. The host gives no capability or extra privilege for that.
 - A stdio endpoint accepts only a process that descends from the CLI of its own run. The host checks the process id of the peer. An HTTP endpoint has a random path and listens only on the loopback.
+- **agy is off until it is proved.** Its own tools cannot be turned off, only refused when it asks for permission. The runtime registers it only with `AITOWN_AGENT_AGY_APPROVED=1`, after the hostile test passed on the server with its real login. That approval also needs a cleanup of the data that each run leaves beside the login. Until then omp is the first Reviewer.
 - **Accepted risk:** a CLI with a flaw that lets somebody take it over could reach the other runs of the same CLI, and its login. It could not reach another CLI, another login, the broker or the dispatcher.
 
 ## Changing the agent
