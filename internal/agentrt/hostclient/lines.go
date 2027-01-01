@@ -15,6 +15,8 @@ type lineQueue struct {
 	finished    bool
 	changed     chan struct{}
 	lines       chan []byte
+	dropped     chan struct{}
+	dropOnce    sync.Once
 }
 
 func newLineQueue() (*lineQueue, error) {
@@ -26,7 +28,7 @@ func newLineQueue() (*lineQueue, error) {
 		f.Close()
 		return nil, err
 	}
-	q := &lineQueue{file: f, changed: make(chan struct{}, 1), lines: make(chan []byte)}
+	q := &lineQueue{file: f, changed: make(chan struct{}, 1), lines: make(chan []byte), dropped: make(chan struct{})}
 	go q.deliver()
 	return q, nil
 }
@@ -52,19 +54,33 @@ func (q *lineQueue) add(line []byte) error {
 	return nil
 }
 func (q *lineQueue) finish() { q.mu.Lock(); q.finished = true; q.mu.Unlock(); q.wake() }
+
+// drop discards what nobody read. A killed process may have no reader left.
+func (q *lineQueue) drop() { q.dropOnce.Do(func() { close(q.dropped) }) }
+
 func (q *lineQueue) deliver() {
 	defer q.file.Close()
 	defer close(q.lines)
 	var offset int64
 	for {
 		q.mu.Lock()
+		if offset > 0 && offset == q.writeOffset {
+			// Everything was delivered: start the file again so that a long run does not fill the disk.
+			if q.file.Truncate(0) == nil {
+				offset, q.writeOffset = 0, 0
+			}
+		}
 		end, finished := q.writeOffset, q.finished
 		q.mu.Unlock()
 		if offset == end {
 			if finished {
 				return
 			}
-			<-q.changed
+			select {
+			case <-q.changed:
+			case <-q.dropped:
+				return
+			}
 			continue
 		}
 		var header [8]byte
@@ -80,6 +96,10 @@ func (q *lineQueue) deliver() {
 			return
 		}
 		offset += 8 + int64(n)
-		q.lines <- line
+		select {
+		case q.lines <- line:
+		case <-q.dropped:
+			return
+		}
 	}
 }

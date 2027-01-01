@@ -216,7 +216,10 @@ func (p *process) Kill() {
 			case <-p.done:
 			case <-time.After(2 * time.Second):
 				_ = p.conn.Close()
+				<-p.done
 			}
+			// Give a reader a moment to take the last lines, then release the file and the goroutine.
+			time.AfterFunc(2*time.Second, p.queue.drop)
 		}()
 	})
 }

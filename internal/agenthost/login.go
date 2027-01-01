@@ -27,11 +27,15 @@ func (b *cappedBuffer) Write(p []byte) (int, error) {
 	}
 	return n, nil
 }
+
+// statusTimeout leaves room for a CLI that starts slowly while builds use the processor.
+const statusTimeout = 20 * time.Second
+
 func queryCommand(argv, env []string, output io.Writer) bool {
 	if len(argv) == 0 {
 		return false
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), statusTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Env = env

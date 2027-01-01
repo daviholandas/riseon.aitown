@@ -270,3 +270,37 @@ func TestKillClosesUnresponsiveHost(t *testing.T) {
 		t.Fatal("kill did not close connection")
 	}
 }
+
+func TestLineQueueReusesItsFileAndCanBeDropped(t *testing.T) {
+	q, err := newLineQueue()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 100; i++ {
+		if err := q.add([]byte(strings.Repeat("x", 1<<10))); err != nil {
+			t.Fatal(err)
+		}
+		if line := <-q.lines; len(line) != 1<<10 {
+			t.Fatalf("line %d has %d bytes", i, len(line))
+		}
+	}
+	q.mu.Lock()
+	size := q.writeOffset
+	q.mu.Unlock()
+	if size > 4<<10 {
+		t.Fatalf("the file kept %d bytes that were already delivered", size)
+	}
+	_ = q.add([]byte("nobody reads this"))
+	q.drop()
+	deadline := time.After(3 * time.Second)
+	for {
+		select {
+		case _, open := <-q.lines:
+			if !open {
+				return
+			}
+		case <-deadline:
+			t.Fatal("a dropped queue stayed blocked")
+		}
+	}
+}

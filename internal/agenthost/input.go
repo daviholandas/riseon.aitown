@@ -57,6 +57,9 @@ func (q *inputQueue) run(dst io.WriteCloser) {
 	var offset int64
 	for {
 		q.mu.Lock()
+		if offset > 0 && offset == q.end && q.f.Truncate(0) == nil {
+			offset, q.end = 0, 0
+		}
 		end, closed := q.end, q.closed
 		q.mu.Unlock()
 		if offset == end {
