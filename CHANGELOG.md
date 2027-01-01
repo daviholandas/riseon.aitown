@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (Telegram messages and panel)
+- **One look for every message:** the factory notifications and the watchdog alerts are Telegram rich messages with an icon, fields, what the owner has to do and buttons. When Telegram refuses the rich form, the same message goes out as plain HTML.
+- **Interactive panel:** `/painel` (or `/status`) opens a panel that changes in place, with health, attention, board, tasks, agents, metrics, servers and projects. `/nova` asks one thing at a time. Opening a screen never changes anything; an action uses a one-time button that expires in five minutes, and sensitive approvals stay in the dashboard. See `docs/v2/telegram-ui.md`.
+
+### Fixed
+- **Agent sign-in:** `aitown agent login` now goes through the egress proxy of the CLI; before, the login of Claude Code and Codex could not reach the provider.
+
 ### Changed (agent CLIs: pi replaces omp, ADR-0017)
 - **pi 1.12.0 replaces `omp`** as the CLI of the Z.AI, MiniMax and Kilo keys, with a native RPC connector, the `agent-pi` image (with an extension that blocks every tool outside the sandbox) and a gateway that allows one path of each provider. Z.AI is now reached through the Coding Plan endpoint. The role orders and default models are the same.
 - **Upgrading a server:** the playbook removes the omp containers, image, volume and files; the secret names stay; state saved with `omp` is read as `pi`. Deploy the watchdog Worker first. The check of pi with the real keys is pending.
