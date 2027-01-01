@@ -1,6 +1,13 @@
 package agentrt
 
-import "context"
+import (
+	"context"
+	"errors"
+)
+
+// ErrNoRoom is returned by Sandboxes.Open, possibly wrapped, when the broker has no room for the sandbox now. Nothing
+// was created, and the same request may work later. Test it with errors.Is.
+var ErrNoRoom = errors.New("no room for another sandbox now")
 
 // SandboxRequest opens the sandbox of one run. The runtime opens it before the CLI starts.
 type SandboxRequest struct {
@@ -16,7 +23,7 @@ type SandboxRequest struct {
 // Sandboxes opens and removes sandboxes through the broker. internal/agentrt/sandbox implements it.
 type Sandboxes interface {
 	// Open creates the sandbox and proves its isolation: gVisor, and a read-only project for a read-only role. It
-	// fails with an *Error of kind FailInfra and leaves no sandbox behind.
+	// fails with ErrNoRoom or with an *Error of kind FailInfra, and leaves no sandbox behind.
 	Open(ctx context.Context, req SandboxRequest) (Sandbox, error)
 	// Remove removes whatever sandbox a run may have left and returns nil only when the broker confirmed it. It is
 	// safe for a run that has none. The runtime uses it after a restart.

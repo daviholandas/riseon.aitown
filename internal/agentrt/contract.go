@@ -38,6 +38,14 @@ type Tool struct {
 	InputSchema json.RawMessage `json:"inputSchema"`
 }
 
+// The time of a command in the sandbox: the `timeout_seconds` argument of sandbox_run_command, its default and its
+// maximum (the ceiling of the broker). MaxToolTime adds the time to kill the command and return the answer.
+const (
+	DefaultCommandSeconds = 600
+	MaxCommandSeconds     = 1800
+	MaxToolTime           = (MaxCommandSeconds + 60) * time.Second
+)
+
 // ToolResult is the answer of a tool. IsError is an answer for the agent, not a failure of the runtime.
 type ToolResult struct {
 	Text    string
@@ -48,6 +56,7 @@ type ToolResult struct {
 type Tools interface {
 	List() []Tool
 	// Call runs one tool. callID is unique in the run and is what Cancel takes.
+	// It always returns: within MaxToolTime, when ctx ends, or when the call is canceled.
 	Call(ctx context.Context, callID, name string, args json.RawMessage) ToolResult
 	// Cancel stops the command of a call, including its process group in the sandbox.
 	Cancel(callID string)

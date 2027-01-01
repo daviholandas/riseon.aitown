@@ -43,20 +43,23 @@ HTTP on `/run/agent-runtime/runtime.sock`, for the dispatcher only. Runs, receip
 | `GET /runs/{id}/trace` | | `live`, `available`, `truncated`, `steps`, `diagnostics` |
 | `POST /runs/{id}/messages` | `id`, `from` (`owner` or `lead`), `text` | `202` with the message. The same id is delivered once |
 | `GET /runs/{id}/messages` | | `messages`: `id`, `state` (`sent`, `delivered`, `not_delivered`), `at` |
-| `GET /clis` | | `clis`: `cli`, `version`, `available`, `signed_in`, `expires_at`, `checked_at`, `check_ok`, `check_error`, `running`, `max_runs` |
+| `GET /clis` | | `clis`: `cli`, `version`, `available`, `signed_in`, `expires_at`, `checked_at`, `check_ok`, `check_error`, `models`, `running`, `max_runs` |
 | `POST /clis/{cli}/check` | `model` | Runs one short task with the real login and returns the same object as `GET /clis` |
 | `GET /healthz` | | `200` |
 
-The receipt is the one of `internal/dispatch/runner.go`, plus `cli`. `failure_kind` is `quota`, `login`, `provider`, `agent` or `infra`, with `retry_at` when the CLI says when the quota returns. `stop_reason` is `token_limit`, `timeout`, `out_of_memory`, `silent`, `loop` or `no_delivery`.
+The receipt is the one of `internal/dispatch/runner.go`, plus `cli`. `failure_kind` is `quota`, `login`, `provider`, `agent` or `infra`, with `retry_at` when the CLI says when the quota returns. `stop_reason` is `token_limit`, `timeout`, `out_of_memory`, `silent`, `loop`, `no_delivery` or `no_room`. `no_room` means that the server was full after the request had been accepted: it is treated like `429`.
 
-A CLI receives work only when `check_ok` is true for the version in use.
+A CLI receives work only when `check_ok` is true: at least one check of the version in use passed, with any model. A check that fails with one model does not take away a CLI that passed with another. `models` lists the result of each model (`model`, `ok`, `checked_at`, `error`), and the answer of a check is about the model that was asked.
+
+The login state is read in the background and kept for a short time, because asking a CLI means starting it. `GET /clis` always answers at once with the last known state.
 
 ## Many agents at the same time
 
 A task may have any number of agents ([ADR-0016](../en/adr/ADR-0016-agent-clis-and-coordinator.md)). The runtime does not know about tasks or plans: for it, they are independent runs.
 
 - Each run has its own sandbox, working directory, process and project copy (`/workspaces/<run id>`), also when two runs use the same CLI.
-- No number is fixed in the code. The limits are configuration: `max_runs` for each CLI and for the whole runtime. The memory of each sandbox comes in the request, and the broker refuses what does not fit.
+- The Lead decides how many agents a task has and which ones start together. Nobody sets a number of agents in the configuration.
+- The factory only says what fits now. `max_runs` of each CLI is calculated from the memory of the server at installation, and the broker refuses a sandbox that does not fit in the free memory. The Lead sees this capacity when it plans.
 - `429` means "later", not a failure. The dispatcher keeps the run in its queue and shows the reason.
 
 ## Host protocol
@@ -70,9 +73,20 @@ One connection to `/run/agent/host.sock` is one process. Both sides send one JSO
 | Runtime → host | `{"type":"stdin","data"}`, `{"type":"mcp","conn","data"}`, `{"type":"kill"}` |
 | Host → runtime | `{"type":"started","mcp","work_dir"}`, `{"type":"stdout","data"}`, `{"type":"stderr","data"}`, `{"type":"mcp","conn","data"}`, `{"type":"exit","code"}`, `{"type":"error","message"}` |
 
+- `data` of `stdin`, `stdout` and `stderr` is a string with one line, without the newline. `data` of `mcp` is the JSON-RPC message itself. `conn` is a string chosen by the host, and a reply uses the `conn` of its request. `files` are in base64.
+- The context of a launch limits only the start. After that the process lives until it ends, is killed or the connection closes.
 - The program is fixed by the image. The runtime only gives arguments, and the host refuses any variable outside its allowlist.
 - Closing the connection kills the process group and removes the working directory.
 - The login stays in the volume of the container. No message of the protocol can carry it.
+
+## Boundaries
+
+The container of a CLI is the security boundary, not each process inside it. All runs of that CLI share one login by design, so a separate user for each run would not protect what matters most there.
+
+- Only the unmodified CLI runs in the container. It has no tools of its own, and no command of a project or an agent runs there: those run in the gVisor sandbox of the run.
+- Inside the container, runs are kept apart so that they do not mix: own directory, own endpoint and own temporary files. The host gives no capability or extra privilege for that.
+- A stdio endpoint accepts only a process that descends from the CLI of its own run. The host checks the process id of the peer. An HTTP endpoint has a random path and listens only on the loopback.
+- **Accepted risk:** a CLI with a flaw that lets somebody take it over could reach the other runs of the same CLI, and its login. It could not reach another CLI, another login, the broker or the dispatcher.
 
 ## Changing the agent
 
