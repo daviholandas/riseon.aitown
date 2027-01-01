@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -126,6 +127,9 @@ func (c *DockerClient) CreateAndStart(ctx context.Context, spec ValidatedSpec) (
 		"Labels": map[string]string{
 			ManagedByLabel: ManagedByValue,
 			TaskIDLabel:    spec.TaskID,
+			// The broker's own record of the memory it reserved for this sandbox: the total-memory limit needs
+			// it from Docker's list after a restart, without one inspect per sandbox.
+			MemoryMBLabel: strconv.FormatInt(spec.MemoryBytes/(1024*1024), 10),
 		},
 		"HostConfig": map[string]any{
 			"Runtime":        spec.Runtime,
@@ -392,13 +396,17 @@ func (c *DockerClient) List(ctx context.Context) ([]SandboxInfo, error) {
 		if len(item.Names) > 0 {
 			name = strings.TrimPrefix(item.Names[0], "/")
 		}
+		// A sandbox created before the label existed has no memory on record; the caller counts it as the
+		// policy maximum rather than as nothing.
+		memoryMB, _ := strconv.ParseInt(item.Labels[MemoryMBLabel], 10, 64)
 		out = append(out, SandboxInfo{
-			ID:      item.ID,
-			Name:    name,
-			TaskID:  item.Labels["aitown.io/task-id"],
-			Image:   item.Image,
-			Runtime: "runsc",
-			State:   item.State,
+			ID:       item.ID,
+			Name:     name,
+			TaskID:   item.Labels[TaskIDLabel],
+			Image:    item.Image,
+			Runtime:  "runsc",
+			State:    item.State,
+			MemoryMB: memoryMB,
 		})
 	}
 	return out, nil

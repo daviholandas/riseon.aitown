@@ -1,0 +1,51 @@
+---
+# Removes the agent containers and their configuration when bright_agents_enabled is false. The login volumes,
+# the runtime state and the host socket volumes remain available for reactivation; turning the factory off removes
+# the rest (tasks/factory-disable.yml). The dispatcher keeps its container: tasks/factory.yml already converged it
+# without the agent overlay, so the runtime socket mount is gone by the time this runs.
+- name: Find agent containers, including an interrupted installation
+  ansible.builtin.command:
+    argv:
+      - docker
+      - ps
+      - -aq
+      - --filter
+      - label=com.docker.compose.project=aitown-bright
+      - --filter
+      - label=com.docker.compose.service={{ item }}
+  loop:
+    - agent-runtime
+    - agent-claude
+    - agent-claude-egress
+    - agent-codex
+    - agent-codex-egress
+    - agent-agy
+    - agent-agy-egress
+    - agent-omp
+    - agent-omp-gateway
+  register: agents_existing
+  changed_when: false
+
+- name: Remove agent containers while retaining their volumes
+  ansible.builtin.command:
+    argv: "{{ ['docker', 'rm', '-f'] + agents_existing.results | map(attribute='stdout_lines') | flatten }}"
+  when: agents_existing.results | map(attribute='stdout') | select | list | length > 0
+  changed_when: true
+
+- name: Remove the digest lookup socket volume with its overlay
+  ansible.builtin.command:
+    argv: [docker, volume, rm, aitown-bright_agent-digest-sock]
+  register: agents_digest_volume
+  changed_when: agents_digest_volume.rc == 0
+  failed_when: agents_digest_volume.rc != 0 and 'no such volume' not in agents_digest_volume.stderr
+
+- name: Remove the omp gateway keys file
+  ansible.builtin.file:
+    path: "{{ bright_stack_dir }}/agents/omp-gateway/.env"
+    state: absent
+
+- name: Remove the unused agent overlay and configuration
+  ansible.builtin.file:
+    path: "{{ bright_stack_dir }}/{{ item }}"
+    state: absent
+  loop: [compose.agents.yaml, compose.agy.yaml, agents]

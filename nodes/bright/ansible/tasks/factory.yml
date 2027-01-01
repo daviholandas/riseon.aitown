@@ -2,6 +2,29 @@
 - name: Load the factory image and credential lists
   ansible.builtin.include_vars: vars/factory.yml
 
+- name: Load the agent image list
+  ansible.builtin.include_vars: vars/agents.yml
+
+# CI builds all five agent images; an installation needs the digest of agy only when it is enabled
+# (bright_agy_enabled), so the lists below never ask for a digest that the overlay does not use.
+- name: List the agent images this installation needs
+  ansible.builtin.set_fact:
+    bright_agent_install_images: "{{ bright_agent_images
+       | difference(['agent-agy'] if not (bright_agy_enabled | default(false) | bool) else []) }}"
+
+# agy is not approved yet (ADR-0016): it may be installed for the owner to sign in and test, and only an approval
+# on top of that lets it receive work. Approval without installation is a configuration mistake, and so is agy
+# without the agents it belongs to.
+- name: Refuse agy settings that do not agree
+  ansible.builtin.assert:
+    that:
+      - not ((bright_agy_approved | default(false) | bool) and not (bright_agy_enabled | default(false) | bool))
+      - not ((bright_agy_enabled | default(false) | bool) and not (bright_agents_enabled | default(false) | bool))
+    fail_msg: >-
+      bright_agy_approved needs bright_agy_enabled, and bright_agy_enabled needs bright_agents_enabled: agy is
+      built by CI either way, but it is installed only when it is enabled, and it receives work only when the
+      owner also sets bright_agy_approved after its own check passed on the server.
+
 - name: Require phase 1 and explicit image settings
   ansible.builtin.assert:
     that:
@@ -23,6 +46,20 @@
   loop: "{{ bright_factory_images }}"
   loop_control:
     loop_var: image
+
+# Not needed while bright_agents_enabled is false: such an installation never pulls or starts an agent image.
+- name: Require a real digest for every agent image when agents are enabled
+  ansible.builtin.assert:
+    that:
+      - digest is match('^sha256:[0-9a-f]{64}$')
+      - digest != 'sha256:' ~ ('0' * 64)
+    fail_msg: "Set bright_image_digests.{{ image }} to the published digest."
+  vars:
+    digest: "{{ (bright_image_digests | default({})).get(image, '') }}"
+  loop: "{{ bright_agent_install_images }}"
+  loop_control:
+    loop_var: image
+  when: bright_agents_enabled | default(false) | bool
 
 - name: Verify factory images before changing the host
   ansible.builtin.command:
@@ -70,6 +107,19 @@
       - docker_socket.stat.issock | default(false)
       - docker_socket.stat.gid != (bright_broker_socket_gid | default(10001) | int)
       - bright_broker_socket_gid | default(10001) | string is match('^[1-9][0-9]*$')
+
+# The read-only image digest lookup of the agents runs on a Unix socket of the credential gateway with its own
+# group (compose.agents.yaml): the gateway creates the socket, only the agent runtime connects.
+- name: Keep the digest socket group separate
+  ansible.builtin.assert:
+    that:
+      - (bright_digest_socket_gid | default(10002) | int) != (bright_broker_socket_gid | default(10001) | int)
+      - docker_socket.stat.gid != (bright_digest_socket_gid | default(10002) | int)
+      - bright_digest_socket_gid | default(10002) | string is match('^[1-9][0-9]*$')
+    fail_msg: >-
+      bright_digest_socket_gid must be its own positive group id, different from the Docker group and from
+      bright_broker_socket_gid.
+  when: bright_agents_enabled | default(false) | bool
 
 # Not secret: outside no_log, so a typo names the setting that failed instead of a censored assertion.
 - name: Check the dispatcher settings that are not secret
@@ -323,6 +373,38 @@
     dest: "{{ bright_stack_dir }}/hermes/credential-gateway.env"
     mode: "0600"
   no_log: true
+
+# The agents (bright_agents_enabled): the memory plan, the overlay files and the environment must be in place
+# before any Compose command of this task file runs, so the dispatcher below is created once with every enabled
+# overlay and tasks/agents.yml never has to recreate it. Without agents none of this runs: no plan is computed, no
+# overlay file exists and the broker keeps the limits of compose.factory.yaml.
+- name: Compute the agent memory plan
+  ansible.builtin.include_tasks:
+    file: agents-plan.yml
+  when: bright_agents_enabled | default(false) | bool
+
+- name: Create the agent configuration directories
+  ansible.builtin.file:
+    path: "{{ bright_stack_dir }}/{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0750"
+  loop: [agents, agents/egress-allowlists, agents/gateway, agents/omp-gateway]
+  when: bright_agents_enabled | default(false) | bool
+
+- name: Install the agent Compose overlay and configuration
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../{{ item }}"
+    dest: "{{ bright_stack_dir }}/{{ item }}"
+    mode: "0644"
+  loop: >-
+    {{ (['compose.agents.yaml', 'agents/egress-allowlists/claude.yaml', 'agents/egress-allowlists/codex.yaml',
+         'agents/gateway/omp-routes.yaml']
+        + (['compose.agy.yaml', 'agents/egress-allowlists/agy.yaml']
+           if (bright_agy_enabled | default(false) | bool) else [])) }}
+  when: bright_agents_enabled | default(false) | bool
+  register: agent_files
 
 # The single writer of .env while the factory is enabled: platform.yml skips it. A rotated metrics token therefore
 # lands here before vmauth is started below.

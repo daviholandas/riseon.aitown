@@ -1,0 +1,18 @@
+{
+  "program": "/usr/local/bin/codex",
+  "allow_env": [],
+  "env": {
+    "HOME": "/home/agent",
+    "PATH": "/usr/local/bin:/usr/bin:/bin",
+    "HTTP_PROXY": "http://agent-codex-egress:3128",
+    "HTTPS_PROXY": "http://agent-codex-egress:3128",
+    "http_proxy": "http://agent-codex-egress:3128",
+    "https_proxy": "http://agent-codex-egress:3128",
+    "NO_PROXY": "localhost,127.0.0.1",
+    "no_proxy": "localhost,127.0.0.1",
+    "DO_NOT_TRACK": "1"
+  },
+  "login": ["/usr/local/bin/codex", "login", "status"],
+  "version": ["/usr/local/bin/codex", "--version"],
+  "max_processes": 64
+}

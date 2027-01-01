@@ -175,6 +175,7 @@
   "docker-compose": {
     "managerFilePatterns": [
       "/^nodes/bright/compose\\.ya?ml$/",
+      "/^nodes/bright/compose\\.agents\\.ya?ml$/",
       "/^nodes/bright/compose\\.e2e\\.ya?ml$/",
       "/^nodes/handover/platform/compose\\.ya?ml$/"
     ]

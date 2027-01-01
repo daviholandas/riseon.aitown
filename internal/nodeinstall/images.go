@@ -94,9 +94,10 @@ type ResolveImagesOptions struct {
 	Runner                CmdRunner
 }
 
-// ResolveAndVerifyImages resolves one revision of the 6 Bright images, verifies signature + SLSA provenance
-// by reusing provision.SyncBrightImages (CheckOnly: true), refuses downgrades unless allowed, warns on checkout mismatch,
-// and updates only the revision and digest lines of inventory.yml (mode 0600, atomic, backup saved).
+// ResolveAndVerifyImages resolves one revision of the 6 Bright factory images and, when bright_agents_enabled is true,
+// the 5 agent images; verifies signature + SLSA provenance by reusing provision.SyncBrightImages (CheckOnly: true),
+// refuses downgrades unless allowed, warns on checkout mismatch, and updates only the revision and digest lines of
+// inventory.yml (mode 0600, atomic, backup saved).
 func ResolveAndVerifyImages(ctx context.Context, opts ResolveImagesOptions) (ImageSyncResult, error) {
 	inv := opts.Inventory
 	if inv == nil {
@@ -188,6 +189,8 @@ func ResolveAndVerifyImages(ctx context.Context, opts ResolveImagesOptions) (Ima
 		ImagePrefix:   prefix,
 		TargetRev:     targetRev,
 		RegistryToken: os.Getenv("AITOWN_REGISTRY_TOKEN"),
+		IncludeAgents: inv.Bool("bright_agents_enabled"),
+		IncludeAgy:    inv.Bool("bright_agy_enabled"),
 		CheckOnly:     true,
 		HTTPClient:    opts.HTTPClient,
 	})
@@ -198,8 +201,9 @@ func ResolveAndVerifyImages(ctx context.Context, opts ResolveImagesOptions) (Ima
 		return ImageSyncResult{}, fmt.Errorf("images for revision %s are not published yet (missing: %s)", targetRev, strings.Join(report.Missing, ", "))
 	}
 
-	digests := make(map[string]string, len(BrightFactoryImages))
-	for _, img := range BrightFactoryImages {
+	images := inv.imageList()
+	digests := make(map[string]string, len(images))
+	for _, img := range images {
 		d := report.Digests[provision.BrightImageDigestVar(img)]
 		if !digestRE.MatchString(d) {
 			return ImageSyncResult{}, fmt.Errorf("verified report missing valid digest for %s", img)
@@ -211,7 +215,7 @@ func ResolveAndVerifyImages(ctx context.Context, opts ResolveImagesOptions) (Ima
 	// Check if inventory.yml needs updating.
 	needsUpdate := currentRev != targetRev
 	curDigests := inv.StringMap("bright_image_digests")
-	for _, img := range BrightFactoryImages {
+	for _, img := range images {
 		if curDigests[img] != digests[img] {
 			needsUpdate = true
 			break

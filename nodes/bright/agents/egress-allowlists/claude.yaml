@@ -1,0 +1,18 @@
+# Egress allowlist of the container of Claude Code (agent-claude-egress).
+#
+# Only the hosts of Claude Code's provider may leave the machine, and only through this proxy. The container of
+# the CLI joins an internal network of its own, so it has no other route.
+allowed_ports:
+  connect: [443]
+  http: [80]
+max_concurrent_tunnels: 32
+dial_timeout_seconds: 10
+idle_timeout_seconds: 60
+allowed_tailnet_hosts: []
+allowed_domains:
+  # Messages API and CLI OAuth endpoints (/api/oauth/claude_cli/*).
+  - api.anthropic.com
+  # OAuth authorize, token exchange, refresh and revocation (/v1/oauth/token).
+  - platform.claude.com
+  # Subscription sign-in page and OAuth client metadata.
+  - claude.ai

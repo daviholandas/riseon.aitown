@@ -47,6 +47,10 @@ type Policy struct {
 	MaxNanoCPUs   int64
 	MaxPids       int64
 	MaxTTLSeconds int
+	// MaxTotalMemoryBytes caps the sum of the memory limits of the open sandboxes. Any number of agents may run
+	// at the same time (ADR-0016): instead of a fixed count, the broker answers 429 when one more sandbox does
+	// not fit in this pool. Zero disables the check.
+	MaxTotalMemoryBytes int64
 	// DefaultExecSeconds applies when an exec request omits timeout_seconds.
 	DefaultExecSeconds int
 	// MaxExecSeconds is the exec duration ceiling (never above MaxTTLSeconds, see ExecCeiling).
@@ -62,6 +66,9 @@ const (
 	ManagedByLabel = "aitown.io/managed-by"
 	ManagedByValue = "sandbox-broker"
 	TaskIDLabel    = "aitown.io/task-id"
+	// MemoryMBLabel carries the memory limit of a sandbox in MiB, so the broker can bound the total memory of
+	// the open sandboxes from Docker's own list, also after a restart.
+	MemoryMBLabel = "aitown.io/memory-mb"
 
 	// CacheDir mounts a private disk-backed cache directory.
 	CacheDir = "/cache"
