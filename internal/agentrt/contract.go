@@ -161,9 +161,18 @@ type Session interface {
 	Close()
 }
 
-// Message is an instruction of the owner during a run.
+// Author says who wrote a message. Repository text and command output never become a message.
+type Author string
+
+const (
+	AuthorOwner Author = "owner"
+	AuthorLead  Author = "lead"
+)
+
+// Message is an instruction of the owner or of the Lead during a run.
 type Message struct {
 	ID   string `json:"id"`
+	From Author `json:"from"`
 	Text string `json:"text"`
 }
 

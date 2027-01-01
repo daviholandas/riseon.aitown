@@ -37,19 +37,27 @@ HTTP on `/run/agent-runtime/runtime.sock`, for the dispatcher only. Runs, receip
 
 | Request | Body | Answer |
 |---|---|---|
-| `POST /runs` | `id`, `role`, `cli`, `model`, `prompt`, `token_limit`, `timeout_seconds` | `202` with the receipt. The same request again returns the same run. `409` for another request with that id, `429` with no free slot |
+| `POST /runs` | `id`, `role`, `cli`, `model`, `prompt`, `token_limit`, `timeout_seconds`, `memory_mb` | `202` with the receipt. The same request again returns the same run. `409` for another request with that id, `429` when nothing more fits now |
 | `GET /runs/{id}` | | Receipt |
 | `DELETE /runs/{id}` | | Stops the run and returns the receipt |
 | `GET /runs/{id}/trace` | | `live`, `available`, `truncated`, `steps`, `diagnostics` |
-| `POST /runs/{id}/messages` | `id`, `text` | `202` with the message. The same id is delivered once |
+| `POST /runs/{id}/messages` | `id`, `from` (`owner` or `lead`), `text` | `202` with the message. The same id is delivered once |
 | `GET /runs/{id}/messages` | | `messages`: `id`, `state` (`sent`, `delivered`, `not_delivered`), `at` |
-| `GET /clis` | | `clis`: `cli`, `version`, `available`, `signed_in`, `expires_at`, `checked_at`, `check_ok`, `check_error`, `busy` |
+| `GET /clis` | | `clis`: `cli`, `version`, `available`, `signed_in`, `expires_at`, `checked_at`, `check_ok`, `check_error`, `running`, `max_runs` |
 | `POST /clis/{cli}/check` | `model` | Runs one short task with the real login and returns the same object as `GET /clis` |
 | `GET /healthz` | | `200` |
 
 The receipt is the one of `internal/dispatch/runner.go`, plus `cli`. `failure_kind` is `quota`, `login`, `provider`, `agent` or `infra`, with `retry_at` when the CLI says when the quota returns. `stop_reason` is `token_limit`, `timeout`, `out_of_memory`, `silent`, `loop` or `no_delivery`.
 
 A CLI receives work only when `check_ok` is true for the version in use.
+
+## Many agents at the same time
+
+A task may have any number of agents ([ADR-0016](../en/adr/ADR-0016-agent-clis-and-coordinator.md)). The runtime does not know about tasks or plans: for it, they are independent runs.
+
+- Each run has its own sandbox, working directory, process and project copy (`/workspaces/<run id>`), also when two runs use the same CLI.
+- No number is fixed in the code. The limits are configuration: `max_runs` for each CLI and for the whole runtime. The memory of each sandbox comes in the request, and the broker refuses what does not fit.
+- `429` means "later", not a failure. The dispatcher keeps the run in its queue and shows the reason.
 
 ## Host protocol
 

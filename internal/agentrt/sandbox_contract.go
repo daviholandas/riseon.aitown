@@ -8,6 +8,9 @@ type SandboxRequest struct {
 	Role  Role
 	// TTLSeconds is the time limit of the run plus the time the runtime needs to stop it.
 	TTLSeconds int
+	// MemoryMB is the memory of the sandbox. Several runs share the server, so the dispatcher chooses it. Zero means
+	// the limit of the broker.
+	MemoryMB int64
 }
 
 // Sandboxes opens and removes sandboxes through the broker. internal/agentrt/sandbox implements it.
