@@ -134,6 +134,9 @@ type execution struct {
 	Models           []ModelEntry `json:"models,omitempty"`
 	// Work is set when the agent runtime is configured: the agent of this run and what came before it.
 	Work *agentWork `json:",omitempty"`
+	// Correction and Refunded are what the start consumed, given back when the run never starts.
+	Correction *formatCorrection `json:",omitempty"`
+	Refunded   bool              `json:",omitempty"`
 	// Failure is the failure being settled while the work of the run is saved.
 	Failure *agentFailure `json:",omitempty"`
 }

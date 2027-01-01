@@ -1444,6 +1444,9 @@ func (s *Service) start(ctx context.Context, c card, r *record, role, digest, ba
 		x.SourceCheckoutID = fc.CheckoutID
 		x.Parent = fc.Parent
 	}
+	if plan != nil {
+		x.Correction, x.Refunded = fc, role == "engineer" && r.RevisionRefunded
+	}
 	r.Active = x
 	r.FormatCorrection = nil
 	r.LastItem = &c.item

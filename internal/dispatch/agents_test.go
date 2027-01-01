@@ -337,13 +337,19 @@ func TestAgentConfigurationChangedDuringARun(t *testing.T) {
 	ready(f.fixture, "bug", testOwner)
 	f.until(t, func() bool { return len(f.ran("engineer")) == 1 })
 	f.choose(t, "engineer", ompEntry)
+	f.choose(t, "reviewer", codexEntry)
+	f.f.checksPass = true
 	f.agents.mu.Lock()
 	id := f.agents.runs[0].id
 	f.agents.results[id] = result{State: "failed", FailureKind: "quota", UsageKnown: true, CLI: cliClaude}
 	f.agents.mu.Unlock()
-	f.until(t, f.delivered)
+	f.until(t, func() bool { return len(f.ran("reviewer")) == 1 })
 	if got := f.ran("engineer"); !slices.Equal(got, []string{cliClaude, cliCodex}) {
 		t.Fatalf("the running item did not keep its configuration: %v", got)
+	}
+	// agy is the first Reviewer the item started with; the order saved meanwhile had only codex, an author.
+	if got := f.ran("reviewer"); !slices.Equal(got, []string{cliAGY}) {
+		t.Fatalf("the review did not keep its configuration: %v", got)
 	}
 }
 
@@ -447,7 +453,7 @@ func TestAgentHermesLeadAndItsFallback(t *testing.T) {
 // Saved choices of the Hermes-only dispatcher are kept, and its file is not touched.
 func TestAgentMigratesSavedModels(t *testing.T) {
 	f := newFixture(t)
-	old := `{"roles":{"engineer":{"models":[{"provider":"claude-subscription-directsdk-experimental","model":"claude-opus-5-6"},{"provider":"openai-codex","model":"gpt-6.2-sol"},{"provider":"minimax","model":"MiniMax-M4"}],"version":3},"reviewer":{"models":[{"provider":"kilo","model":"qwen/qwen3.8-flash"}],"version":1}}}`
+	old := `{"roles":{"lead":{"models":[{"provider":"openai-codex","model":"gpt-6.2-sol"},{"provider":"claude-subscription-directsdk-experimental","model":"claude-sonnet-5-6"}],"version":1},"engineer":{"models":[{"provider":"claude-subscription-directsdk-experimental","model":"claude-opus-5-6"},{"provider":"openai-codex","model":"gpt-6.2-sol"},{"provider":"minimax","model":"MiniMax-M4"}],"version":3},"reviewer":{"models":[{"provider":"kilo","model":"qwen/qwen3.8-flash"}],"version":1}}}`
 	path := filepath.Join(f.cfg.StateDir, modelsFileName)
 	if err := os.WriteFile(path, []byte(old), 0600); err != nil {
 		t.Fatal(err)
@@ -473,8 +479,12 @@ func TestAgentMigratesSavedModels(t *testing.T) {
 	if !slices.Equal(entries("reviewer"), []AgentEntry{{cliHermes, "kilo", "qwen/qwen3.8-flash"}}) {
 		t.Fatalf("reviewer: %+v", entries("reviewer"))
 	}
-	if !slices.Equal(entries("lead"), defaultAgentEntries["lead"]) {
+	// The Lead's Codex choice stays in Hermes; the Claude login only exists in Claude Code now.
+	if !slices.Equal(entries("lead"), []AgentEntry{{cliHermes, "openai-codex", "gpt-6.2-sol"}, {cliClaude, "anthropic", "claude-sonnet-5-6"}}) {
 		t.Fatalf("lead: %+v", entries("lead"))
+	}
+	if !slices.Equal(entries(roleHousekeeper), defaultAgentEntries[roleHousekeeper]) {
+		t.Fatalf("housekeeper: %+v", entries(roleHousekeeper))
 	}
 	// A saved choice wins over the old file from then on, also after a restart.
 	agents.choose(t, "engineer", ompEntry)

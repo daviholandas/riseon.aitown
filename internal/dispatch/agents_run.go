@@ -14,8 +14,9 @@ import (
 // old runner, with its one model.
 
 const (
-	queuedNoRoom  = "Na fila: o servidor não tem espaço para mais um agente agora."
-	noRoomBackoff = 30 * time.Second
+	queuedNoRoom   = "Na fila: o servidor não tem espaço para mais um agente agora."
+	waitingForRoom = "O servidor não tem espaço para mais um agente agora."
+	noRoomBackoff  = 30 * time.Second
 )
 
 var noRoomWait = noRoomBackoff
@@ -31,7 +32,12 @@ func (s *Service) assignAgentLocked(c card, r *record, x *execution, run *board.
 		// Taken from the current configuration: the item had none yet, or it waited and took a new one.
 		r.AgentChains[w.Role] = s.choices.current(w.Role, s.models).Entries
 	}
-	w.Waiting, w.WaitingSince, w.Notified, w.NotBefore = "", time.Time{}, false, time.Time{}
+	// The review belongs to the development: an order saved while the Engineer works is for the next item.
+	if w.Role == "engineer" && len(r.AgentChains["reviewer"]) == 0 {
+		r.AgentChains["reviewer"] = s.choices.current("reviewer", s.models).Entries
+	}
+	// Notified stays: a run that never starts goes back to the same wait, which was already reported.
+	w.Waiting, w.WaitingSince, w.NotBefore = "", time.Time{}, time.Time{}
 	w.TokenLimit = s.cfg.RunTokenLimit
 	if left := s.cfg.TaskTokenLimit - r.taskTokens(s.cfg.RunTokenReserve); left < w.TokenLimit {
 		w.TokenLimit, w.TaskCapped = left, true
@@ -49,13 +55,15 @@ func (s *Service) assignAgentLocked(c card, r *record, x *execution, run *board.
 	if w.From != nil {
 		run.TookOverFrom, run.TakeoverReason = w.From.label(), w.Reason
 		if *w.From != entry {
-			changed = true
+			changed = w.Told == nil || *w.Told != entry
+			w.Told = &entry
 			if r.AgentChanges == nil {
 				r.AgentChanges = map[string]int{}
 			}
 			r.AgentChanges[w.Stage]++
 			slog.Info("agent changed", "repo", c.repo, "issue", c.issue.Number, "run_id", x.ID, "from", w.From.label(), "to", entry.label(), "reason", w.Why)
 		}
+		x.Work.Told = w.Told
 		x.Prompt = s.withTakeoverNote(x.Prompt, r, w)
 	}
 	r.dequeue(w.Role)
@@ -107,7 +115,21 @@ func (s *Service) requeue(c card, r *record, delay time.Duration) error {
 		w.Retry = false
 	}
 	w.NotBefore = utcNow().Add(delay)
+	if delay > 0 {
+		w.Waiting, w.WaitingSince = waitingForRoom, utcNow()
+	}
 	r.enqueue(w)
+	// The correction and the refunded revision round were taken by a run that did not happen.
+	keepCheckout := false
+	if fc := x.Correction; fc != nil {
+		if fc.CheckoutID != "" {
+			fc.CheckoutID, keepCheckout = x.ID, true
+		}
+		r.FormatCorrection = fc
+	}
+	if x.Refunded {
+		r.Revision, r.RevisionRefunded = r.Revision-1, true
+	}
 	run := r.Runs[len(r.Runs)-1]
 	day := run.StartedAt.Format(time.DateOnly)
 	if b, ok := s.state.data.Days[day]; ok {
@@ -120,7 +142,9 @@ func (s *Service) requeue(c card, r *record, delay time.Duration) error {
 	if err := s.save(); err != nil {
 		return err
 	}
-	s.removeCheckoutDirs(c, x.ID)
+	if !keepCheckout {
+		s.removeCheckoutDirs(c, x.ID)
+	}
 	if path, err := s.traceFilePath(x.ID); err == nil {
 		if err := fsx.RemoveTree(path); err != nil {
 			slog.Warn("could not remove the history of a run that did not start", "run_id", x.ID, "error", err)

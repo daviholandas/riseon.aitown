@@ -74,7 +74,8 @@ func openAgentStore(dir string) *agentStore {
 }
 
 // migrateModels turns the models an owner chose for Hermes into agent entries, keeping provider, model and
-// order. A Claude or Codex subscription becomes the CLI that holds that login now; the others stay in Hermes.
+// order. A Claude or Codex subscription becomes the CLI that holds that login now, except the Lead's Codex one:
+// the Lead is Hermes, which still serves it. The others stay in Hermes.
 func migrateModels(role string, models []ModelEntry) []AgentEntry {
 	var out []AgentEntry
 	for _, m := range models {
@@ -82,7 +83,7 @@ func migrateModels(role string, models []ModelEntry) []AgentEntry {
 		switch {
 		case vendorName(m.Provider) == "anthropic":
 			e = AgentEntry{cliClaude, "anthropic", m.Model}
-		case vendorName(m.Provider) == "openai":
+		case vendorName(m.Provider) == "openai" && role != "lead":
 			e = AgentEntry{cliCodex, "openai", m.Model}
 		default:
 			e = AgentEntry{cliHermes, m.Provider, m.Model}

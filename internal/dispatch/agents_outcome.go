@@ -168,6 +168,10 @@ func (s *Service) settleFailure(ctx context.Context, c card, r *record) error {
 	if f.Correction != nil {
 		r.FormatCorrection = f.Correction
 	}
+	// The owner's answer to a question is part of the work: it follows it to the run that continues.
+	if n := len(r.Runs); x.Role == "engineer" && n >= 2 && r.OwnerAnswerRun == r.Runs[n-2].ID {
+		r.OwnerAnswerRun = x.ID
+	}
 	r.enqueue(next)
 	return s.finishRun(ctx, c, r, f.State, reason, block, false)
 }

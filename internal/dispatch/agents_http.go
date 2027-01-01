@@ -266,6 +266,8 @@ func (s *Service) testRuntimeEntry(ctx context.Context, _ string, e AgentEntry) 
 			return agentTestResult{}, code, errors.New("O servidor não tem espaço para o teste agora. Aguarde uma execução terminar.")
 		case http.StatusConflict:
 			return agentTestResult{}, code, errors.New("Já há um teste desta CLI em andamento.")
+		case http.StatusServiceUnavailable:
+			return agentTestResult{}, code, errors.New("A CLI está sem login válido, ou o runtime de agentes está reiniciando.")
 		}
 		return agentTestResult{}, http.StatusBadGateway, errors.New("O runtime de agentes não concluiu o teste.")
 	}

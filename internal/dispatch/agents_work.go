@@ -39,6 +39,8 @@ type agentWork struct {
 	Waiting      string    `json:",omitempty"`
 	WaitingSince time.Time `json:",omitempty"`
 	Notified     bool      `json:",omitempty"`
+	// Told is the agent the owner was already told takes over. A run that goes back to the queue keeps it.
+	Told *AgentEntry `json:",omitempty"`
 	// TokenLimit is the limit the run was started with, and TaskCapped that the limit of the task set it.
 	TokenLimit int64 `json:",omitempty"`
 	TaskCapped bool  `json:",omitempty"`
@@ -153,7 +155,8 @@ func (r *record) authorVendors() []string {
 	}
 	add(r.Provider, "")
 	for _, run := range r.Runs {
-		if run.Role == "engineer" && run.WorkSaved != nil && *run.WorkSaved {
+		// A run that succeeded published work, also one of the Hermes-only dispatcher.
+		if run.Role == "engineer" && (run.State == "succeeded" || (run.WorkSaved != nil && *run.WorkSaved)) {
 			add(run.Provider, run.Model)
 		}
 	}
