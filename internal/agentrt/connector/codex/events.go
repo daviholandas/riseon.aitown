@@ -11,10 +11,14 @@ import (
 // maxEventText bounds the text of one event.
 const maxEventText = 64 << 10
 
+// aliveEvery bounds how often a long answer is shown in the history.
+const aliveEvery = time.Minute
+
 // emitter keeps the events of the read loop, of Send and of the tool calls in one order.
 type emitter struct {
 	mu   sync.Mutex
 	emit func(agentrt.Event)
+	last time.Time
 }
 
 func (e *emitter) send(event agentrt.Event) {
@@ -24,7 +28,18 @@ func (e *emitter) send(event agentrt.Event) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	event.At = time.Now()
+	e.last = event.At
 	e.emit(event)
+}
+
+// alive says that the model still writes, so one long answer is not taken for a silent run.
+func (e *emitter) alive() {
+	e.mu.Lock()
+	quiet := !e.last.IsZero() && time.Since(e.last) >= aliveEvery
+	e.mu.Unlock()
+	if quiet {
+		e.notice("the model is still writing")
+	}
 }
 
 func (e *emitter) notice(text string) {

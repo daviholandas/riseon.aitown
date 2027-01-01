@@ -199,6 +199,7 @@ func (s *session) rateLimit(t *turn, line []byte) {
 }
 
 func (s *session) stream(t *turn, line []byte) {
+	s.emitter.alive()
 	var wrapper struct {
 		Event struct {
 			Type    string `json:"type"`

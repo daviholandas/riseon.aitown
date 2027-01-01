@@ -119,7 +119,6 @@ type event struct {
 	} `json:"item"`
 	Usage struct {
 		Total tokens `json:"total"`
-		Last  tokens `json:"last"`
 	} `json:"tokenUsage"`
 	Limits    rateLimits `json:"rateLimits"`
 	Error     turnError  `json:"error"`
@@ -130,6 +129,8 @@ type event struct {
 
 func (s *session) notification(m message) {
 	if !followed[m.Method] {
+		// Among these are the pieces of an answer that is being written.
+		s.emitter.alive()
 		return
 	}
 	var e event
@@ -221,7 +222,7 @@ func (s *session) usage(t *turn, e event) {
 	t.usage = sum(t.usage, added.usage())
 	provider, model := s.provider, s.model
 	s.mu.Unlock()
-	s.emitter.send(agentrt.Event{Kind: agentrt.EventModel, Provider: provider, Model: model, Usage: e.Usage.Last.usage()})
+	s.emitter.send(agentrt.Event{Kind: agentrt.EventModel, Provider: provider, Model: model, Usage: added.usage()})
 }
 
 // errorEvent reports a retry, and gives up before Codex does when waiting is pointless.
