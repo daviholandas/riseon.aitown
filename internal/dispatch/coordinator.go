@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"mime"
 	"net/http"
 	"regexp"
@@ -19,7 +20,12 @@ import (
 	"github.com/daviholandas/riseon.aitown/internal/board"
 )
 
-const coordinatorRefusalsPerDay = 20
+const (
+	coordinatorActionsPerDay  = 200
+	coordinatorCreatedPerDay  = 20
+	coordinatorRefusalsPerDay = 20 // recorded in the history of one item
+	coordinatorResultsKept    = 7 * 24 * time.Hour
+)
 
 var coordinatorID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 var coordinatorHexSecret = regexp.MustCompile(`\b[a-f0-9]{64}\b`)
@@ -27,7 +33,13 @@ var coordinatorHexSecret = regexp.MustCompile(`\b[a-f0-9]{64}\b`)
 type coordinatorState struct {
 	Day              string
 	Actions, Created int
-	Results          map[string]coordinatorReply
+	Results          map[string]coordinatorResult // by the hash of the request id
+}
+
+// coordinatorResult is the answer a request got, kept so the same id is applied once.
+type coordinatorResult struct {
+	At time.Time
+	coordinatorReply
 }
 type coordinatorReply struct {
 	Status string `json:"status"`
@@ -103,7 +115,7 @@ func (a *coordinatorAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case p == "/v1/capacity":
 		a.capacity(w, r)
 	case isItem:
-		a.item(w, r, now)
+		a.item(w, r)
 	default:
 		kind, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 		if err != nil || kind != "application/json" || r.Header.Get("Content-Encoding") != "" {
@@ -201,7 +213,7 @@ func (a *coordinatorAPI) capacity(w http.ResponseWriter, req *http.Request) {
 	reply(w, 200, coordinatorRedact(map[string]any{"clis": out}))
 }
 
-func (a *coordinatorAPI) item(w http.ResponseWriter, r *http.Request, now time.Time) {
+func (a *coordinatorAPI) item(w http.ResponseWriter, r *http.Request) {
 	parts := strings.Split(strings.TrimPrefix(r.URL.EscapedPath(), "/v1/items/"), "/")
 	if len(parts) != 3 {
 		w.WriteHeader(404)
@@ -226,12 +238,6 @@ func (a *coordinatorAPI) item(w http.ResponseWriter, r *http.Request, now time.T
 		return
 	}
 	rec := s.record(repo, n)
-	coordinatorEvent(rec, now, "request", "Hermes: leitura do item.", false)
-	coordinatorEvent(rec, now, "answer", "Hermes: item enviado.", false)
-	if s.save() != nil {
-		w.WriteHeader(503)
-		return
-	}
 	_, d := s.entry(c)
 	// The coordinator sees issue text and recorded problems, never traces or run logs.
 	problems := []board.RunProblem{}
@@ -251,8 +257,6 @@ func (a *coordinatorAPI) item(w http.ResponseWriter, r *http.Request, now time.T
 		copyProblem.Reason = sanitizeTraceText(copyProblem.Reason, 1000)
 		item.Problem = &copyProblem
 	}
-	s.bumpItemEpochLocked(key(repo, n))
-	s.publishItem(c)
 	result := map[string]any{"item": item, "body": sanitizeTraceText(d.Body, 48<<10), "plan": d.Plan, "messages": rec.Messages, "problems": problems}
 	reply(w, 200, coordinatorRedact(result))
 }
@@ -283,14 +287,6 @@ func coordinatorRedact(v any) any {
 
 func coordinatorEvent(r *record, now time.Time, kind, text string, refusal bool) {
 	if refusal {
-		day := now.UTC().Format(time.DateOnly)
-		if r.CoordinatorRefusalDay != day {
-			r.CoordinatorRefusalDay, r.CoordinatorRefusals = day, 0
-		}
-		if r.CoordinatorRefusals >= coordinatorRefusalsPerDay {
-			return
-		}
-		r.CoordinatorRefusals++
 		kind = "refused"
 	}
 	text = coordinatorHexSecret.ReplaceAllString(text, "[REDACTED]")
@@ -306,188 +302,185 @@ func coordinatorRequestEvent(req coordinatorRequest) string {
 	return "Hermes: pediu " + string(raw)
 }
 
+func coordinatorRefused(reason string) coordinatorReply {
+	return coordinatorReply{Status: "refused", Reason: reason}
+}
+
 func (a *coordinatorAPI) action(ctx context.Context, req coordinatorRequest, now time.Time) coordinatorReply {
 	s := a.service
 	req.Repo = strings.ToLower(req.Repo)
 	idHash := fmt.Sprintf("%x", sha256.Sum256([]byte(req.ID)))
-	var createFailure *itemActionError
-	if req.Action == "create_item" {
-		createFailure = s.validateCreateItem(createItemRequest{Repo: req.Repo, Title: req.Title, Body: req.Body, Type: req.Type, Priority: req.Priority, Sensitive: req.Sensitive})
-	}
-	refused := func(reason string) coordinatorReply { return coordinatorReply{Status: "refused", Reason: reason} }
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.fatal != nil {
-		s.mu.Unlock()
-		return refused("Despachante indisponível.")
+		return coordinatorRefused("Despachante indisponível.")
 	}
 	st := s.state.data.Coordinator
 	if st == nil {
-		st = &coordinatorState{Results: map[string]coordinatorReply{}}
+		st = &coordinatorState{}
 		s.state.data.Coordinator = st
 	}
 	if st.Results == nil {
-		st.Results = map[string]coordinatorReply{}
+		st.Results = map[string]coordinatorResult{}
 	}
 	if old, ok := st.Results[idHash]; ok {
-		s.mu.Unlock()
-		return old
+		return old.coordinatorReply
 	}
-	if st.Day != now.UTC().Format(time.DateOnly) {
-		st.Day = now.UTC().Format(time.DateOnly)
-		st.Actions = 0
-		st.Created = 0
+	if day := now.Format(time.DateOnly); st.Day != day {
+		st.Day, st.Actions, st.Created = day, 0, 0
+		maps.DeleteFunc(st.Results, func(_ string, r coordinatorResult) bool { return now.Sub(r.At) > coordinatorResultsKept })
 	}
-	out := refused("A solicitação não foi concluída. Confira o quadro antes de tentar novamente.")
-	st.Results[idHash] = out
-	if st.Actions >= 200 {
-		out = refused("Limite diário de ações atingido.")
-		st.Results[idHash] = out
-		if validRepo(req.Repo) && req.Number > 0 && s.projects[req.Repo].Repo != "" {
-			if c, err := s.readCard(ctx, req.Repo, req.Number); err == nil {
-				rec := s.record(req.Repo, req.Number)
-				if rec.CoordinatorRefusalDay != now.UTC().Format(time.DateOnly) || rec.CoordinatorRefusals < coordinatorRefusalsPerDay {
-					coordinatorEvent(rec, now, "request", coordinatorRequestEvent(req), false)
-					coordinatorEvent(rec, now, "answer", "Hermes: recusado. "+out.Reason, true)
-				}
-				s.bumpItemEpochLocked(key(req.Repo, req.Number))
-				s.publishItem(c)
-			}
-		}
-		_ = s.save()
-		s.mu.Unlock()
-		return out
+	// Nothing is stored above the limit, so a loop costs nothing.
+	if st.Actions >= coordinatorActionsPerDay {
+		return coordinatorRefused("Limite diário de ações atingido.")
 	}
 	st.Actions++
+	// Recorded before the work: after a crash in the middle, the same id is not applied again.
+	st.Results[idHash] = coordinatorResult{now, coordinatorRefused("A solicitação não foi concluída. Confira o quadro antes de tentar novamente.")}
 	if s.save() != nil {
-		s.mu.Unlock()
-		return refused("Não foi possível registrar a solicitação.")
+		return coordinatorRefused("Não foi possível registrar a solicitação.")
 	}
+	var out coordinatorReply
+	var c *card
 	if req.Action == "create_item" {
-		if createFailure != nil {
-			out = refused(createFailure.message)
-			st.Results[idHash] = out
-			_ = s.save()
-			s.mu.Unlock()
-			return out
-		}
-		if st.Created >= 20 {
-			out = refused("Limite diário de criações atingido.")
-			st.Results[idHash] = out
-			_ = s.save()
-			s.mu.Unlock()
-			return out
-		}
-		st.Created++
-		// Reserve before the external request, including an uncertain GitHub response.
-		if s.save() != nil {
-			s.mu.Unlock()
-			return refused("Não foi possível registrar a solicitação.")
-		}
-		s.mu.Unlock()
-		item, err := s.createItem(ctx, createItemRequest{Repo: req.Repo, Title: req.Title, Body: req.Body, Type: req.Type, Priority: req.Priority, Sensitive: req.Sensitive})
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		if err != nil {
-			out = refused(err.message)
-		} else {
-			out = coordinatorReply{Status: "applied", Repo: item.Repo, Number: item.Number}
-			rec := s.record(item.Repo, item.Number)
-			coordinatorEvent(rec, now, "request", coordinatorRequestEvent(req), false)
-			coordinatorEvent(rec, now, "answer", "Hermes: item criado em Backlog.", false)
-		}
-		st.Results[idHash] = out
-		if s.save() != nil {
-			return refused("Não foi possível registrar o resultado.")
-		}
-		if out.Status == "applied" {
-			if c, err := s.readCard(ctx, item.Repo, item.Number); err == nil {
-				s.bumpItemEpochLocked(key(item.Repo, item.Number))
-				s.publishItem(c)
-			}
-		}
-		return out
+		out, c = a.create(ctx, st, req, now)
+	} else {
+		out, c = a.change(ctx, req, idHash, now)
 	}
+	st.Results[idHash] = coordinatorResult{now, out}
+	if s.save() != nil {
+		return coordinatorRefused("Não foi possível registrar o resultado.")
+	}
+	if c != nil {
+		s.bumpItemEpochLocked(key(c.repo, c.issue.Number))
+		s.publishItem(*c)
+	}
+	return out
+}
+
+// create is called with the lock held and frees it for the requests to GitHub.
+func (a *coordinatorAPI) create(ctx context.Context, st *coordinatorState, req coordinatorRequest, now time.Time) (coordinatorReply, *card) {
+	s := a.service
+	item := createItemRequest{Repo: req.Repo, Title: req.Title, Body: req.Body, Type: req.Type, Priority: req.Priority, Sensitive: req.Sensitive}
+	s.mu.Unlock()
+	failure := s.validateCreateItem(item)
+	s.mu.Lock()
+	if failure != nil {
+		return coordinatorRefused(failure.message), nil
+	}
+	if st.Created >= coordinatorCreatedPerDay {
+		return coordinatorRefused("Limite diário de criações atingido."), nil
+	}
+	// Counted before the request, because GitHub may create the item and not answer.
+	st.Created++
+	if s.save() != nil {
+		return coordinatorRefused("Não foi possível registrar a solicitação."), nil
+	}
+	s.mu.Unlock()
+	created, failure := s.createItem(ctx, item)
+	s.mu.Lock()
+	if failure != nil {
+		return coordinatorRefused(failure.message), nil
+	}
+	rec := s.record(created.Repo, created.Number)
+	coordinatorEvent(rec, now, "request", coordinatorRequestEvent(req), false)
+	coordinatorEvent(rec, now, "answer", "Hermes: item criado em Backlog.", false)
+	out := coordinatorReply{Status: "applied", Repo: created.Repo, Number: created.Number}
+	c, err := s.readCard(ctx, created.Repo, created.Number)
+	if err != nil {
+		return out, nil
+	}
+	return out, &c
+}
+
+// change applies one action to an item that exists. The lock is held.
+func (a *coordinatorAPI) change(ctx context.Context, req coordinatorRequest, id string, now time.Time) (coordinatorReply, *card) {
+	s := a.service
 	if !validRepo(req.Repo) || req.Number < 1 || s.projects[req.Repo].Repo == "" {
-		out = refused("Item indisponível.")
-		st.Results[idHash] = out
-		_ = s.save()
-		s.mu.Unlock()
-		return out
+		return coordinatorRefused("Item indisponível."), nil
 	}
 	c, err := s.readCard(ctx, req.Repo, req.Number)
 	if err != nil {
-		out = refused("Item indisponível.")
-		st.Results[idHash] = out
-		_ = s.save()
-		s.mu.Unlock()
-		return out
+		return coordinatorRefused("Item indisponível."), nil
 	}
 	rec := s.record(req.Repo, req.Number)
 	item, _ := s.entry(c)
-	restricted := item.Sensitive || item.Blocked || item.Closed != nil || item.Closing != nil || rec.BlockPending || item.NeedsOwner ||
-		(item.WorkStatus != nil && item.WorkStatus.WaitKind == "owner") || (item.Problem != nil && item.Problem.Type == ProblemDecision) ||
-		(item.Type != nil && *item.Type == "security")
-	permitted := slices.Contains([]string{"message", "stop", "ask_owner"}, req.Action)
-	if restricted && !permitted {
-		out = refused("Este item precisa da decisão do dono.")
-	} else {
-		switch req.Action {
-		case "refine":
-			if c.item.Stage != "backlog" || !c.accepted || !slices.Contains(moves(c, rec), "refining") {
-				out = refused("O item não pode ir para Refinamento.")
-			} else if err := s.labels(ctx, c, "refining", nil, nil); err != nil {
-				out = refused("O GitHub não confirmou o movimento.")
-			} else {
-				// An approval no longer applies, but only the owner can reset task budgets or counters.
-				rec.ReadyDigest, rec.ReadyAt, rec.TelegramReady = "", time.Time{}, ""
-				out = coordinatorReply{Status: "applied", Repo: req.Repo, Number: req.Number}
-				c.item.Stage = "refining"
-				c.item.StageSince = now
-				c.item.AllowedMoves = moves(c, rec)
-				s.signalWake()
-			}
-		case "retry":
-			failed := len(rec.Runs) > 0 && rec.Runs[len(rec.Runs)-1].State == "failed"
-			if !failed || rec.Active != nil || !c.valid || !c.accepted || c.issue.State != "open" || len(c.undetermined) > 0 || len(unackedTampers(c.tampers, rec.TamperAcks)) > 0 || (item.Problem != nil && item.Problem.Type == ProblemDecision) || rec.Runs[len(rec.Runs)-1].BlockedReason != "" {
-				out = refused("Este item não pode ser retomado sem o dono.")
-			} else {
-				out = coordinatorReply{Status: "applied", Repo: req.Repo, Number: req.Number}
-				s.signalWake()
-			}
-		case "accept", "return", "split", "add", "assign", "message", "stop", "cancel", "ask_owner", "replan":
-			action := board.LeadAction{Action: req.Action, Part: req.Part, Text: req.Text, Agent: req.Agent, Parts: req.Parts}
-			applied, applyErr := a.apply(ctx, c, rec, "coordinator", idHash, "", []board.LeadAction{action})
-			if applyErr != nil || len(applied) != 1 {
-				out = refused("Não foi possível aplicar a ação.")
-			} else if applied[0].Refused != "" {
-				out = refused(coordinatorHexSecret.ReplaceAllString(sanitizeTraceText(applied[0].Refused, 1000), "[REDACTED]"))
-			} else {
-				out = coordinatorReply{Status: "applied", Repo: req.Repo, Number: req.Number}
-			}
-		default:
-			out = refused("Ação não permitida.")
-		}
+	refusal := ""
+	switch {
+	case slices.Contains([]string{"message", "stop", "ask_owner"}, req.Action):
+		refusal = a.lead(ctx, c, rec, req, id)
+	case item.Sensitive || item.Closed != nil || item.Closing != nil || (item.Type != nil && *item.Type == "security"):
+		refusal = "Este item precisa da decisão do dono."
+	case req.Action == "retry":
+		refusal = a.retry(ctx, &c, rec, item)
+	case item.Blocked || rec.BlockPending || item.NeedsOwner || (item.WorkStatus != nil && item.WorkStatus.WaitKind == "owner") ||
+		(item.Problem != nil && item.Problem.Type == ProblemDecision):
+		refusal = "Este item precisa da decisão do dono."
+	case req.Action == "refine":
+		refusal = a.refine(ctx, &c, rec, now)
+	case slices.Contains([]string{"accept", "return", "split", "add", "assign", "cancel", "replan"}, req.Action):
+		refusal = a.lead(ctx, c, rec, req, id)
+	default:
+		refusal = "Ação não permitida."
 	}
-	// A refusal loop gets a bounded number of paired events per item and day.
-	recordRequest := true
-	if out.Status == "refused" {
-		recordRequest = rec.CoordinatorRefusalDay != now.UTC().Format(time.DateOnly) || rec.CoordinatorRefusals < coordinatorRefusalsPerDay
-	}
-	if recordRequest {
+	if refusal == "" {
 		coordinatorEvent(rec, now, "request", coordinatorRequestEvent(req), false)
-		if out.Status == "refused" {
-			coordinatorEvent(rec, now, "answer", "Hermes: ação recusada. "+out.Reason, true)
-		} else {
-			coordinatorEvent(rec, now, "answer", "Hermes: ação aplicada.", false)
-		}
+		coordinatorEvent(rec, now, "answer", "Hermes: ação aplicada.", false)
+		return coordinatorReply{Status: "applied", Repo: req.Repo, Number: req.Number}, &c
 	}
-	st.Results[idHash] = out
-	if s.save() != nil {
-		s.mu.Unlock()
-		return refused("Não foi possível registrar o resultado.")
+	// A loop of refusals gets a limited number of events for each item and day.
+	if day := now.Format(time.DateOnly); rec.CoordinatorRefusalDay != day {
+		rec.CoordinatorRefusalDay, rec.CoordinatorRefusals = day, 0
 	}
-	s.bumpItemEpochLocked(key(req.Repo, req.Number))
-	s.publishItem(c)
-	s.mu.Unlock()
-	return out
+	if rec.CoordinatorRefusals < coordinatorRefusalsPerDay {
+		rec.CoordinatorRefusals++
+		coordinatorEvent(rec, now, "request", coordinatorRequestEvent(req), false)
+		coordinatorEvent(rec, now, "answer", "Hermes: ação recusada. "+refusal, true)
+	}
+	return coordinatorRefused(refusal), &c
+}
+
+func (a *coordinatorAPI) refine(ctx context.Context, c *card, rec *record, now time.Time) string {
+	if c.item.Stage != "backlog" || !c.accepted || !slices.Contains(moves(*c, rec), "refining") {
+		return "O item não pode ir para Refinamento."
+	}
+	if a.service.labels(ctx, *c, "refining", nil, nil) != nil {
+		return "O GitHub não confirmou o movimento."
+	}
+	// An approval no longer applies, but only the owner can reset budgets and counters.
+	rec.ReadyDigest, rec.ReadyAt, rec.TelegramReady = "", time.Time{}, ""
+	c.item.Stage, c.item.StageSince = "refining", now
+	c.item.AllowedMoves = moves(*c, rec)
+	a.service.signalWake()
+	return ""
+}
+
+// retry releases an item that the factory stopped for a failure of the server or of a provider. It keeps the
+// token budget and the counters of the task, which only the owner resets.
+func (a *coordinatorAPI) retry(ctx context.Context, c *card, rec *record, item board.Item) string {
+	s := a.service
+	const refusal = "Este item não pode ser retomado sem o dono."
+	failure := item.Problem != nil && (item.Problem.Type == ProblemInfrastructure || item.Problem.Type == ProblemProvider)
+	if !failure || !c.item.Blocked || rec.BlockedReason == "" || rec.BlockPending || rec.Active != nil || !c.valid || !c.accepted ||
+		c.issue.State != "open" || len(c.undetermined) > 0 || len(unackedTampers(c.tampers, rec.TamperAcks)) > 0 ||
+		c.item.Stage == "staging" || c.item.Stage == "done" {
+		return refusal
+	}
+	if s.labels(ctx, *c, "", nil, []string{"blocked"}) != nil {
+		return "O GitHub não confirmou o desbloqueio."
+	}
+	rec.BlockedReason = ""
+	c.item.Blocked = false
+	s.signalWake()
+	return ""
+}
+
+// lead gives an action of a Lead turn to its rules (applyLeadActions).
+func (a *coordinatorAPI) lead(ctx context.Context, c card, rec *record, req coordinatorRequest, id string) string {
+	action := board.LeadAction{Action: req.Action, Part: req.Part, Text: req.Text, Agent: req.Agent, Parts: req.Parts}
+	applied, err := a.apply(ctx, c, rec, "coordinator", id, "", []board.LeadAction{action})
+	if err != nil || len(applied) != 1 {
+		return "Não foi possível aplicar a ação."
+	}
+	return coordinatorHexSecret.ReplaceAllString(sanitizeTraceText(applied[0].Refused, 1000), "[REDACTED]")
 }

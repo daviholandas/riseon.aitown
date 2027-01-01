@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -243,7 +244,7 @@ func TestCoordinatorRestrictsDecisionFailures(t *testing.T) {
 func TestCoordinatorLimitsAndValidation(t *testing.T) {
 	f := newFixture(t)
 	h := coordinatorTestHandler(t, f.s)
-	f.s.state.data.Coordinator = &coordinatorState{Day: utcNow().Format(time.DateOnly), Created: 20, Actions: 0, Results: map[string]coordinatorReply{}}
+	f.s.state.data.Coordinator = &coordinatorState{Day: utcNow().Format(time.DateOnly), Created: 20, Actions: 0, Results: map[string]coordinatorResult{}}
 	if r := coordinatorAction(t, h, coordinatorRequest{ID: "limited-create", Action: "create_item", Repo: testRepo, Title: "New", Type: "feature", Priority: "medium"}); r.Status != "refused" || !strings.Contains(r.Reason, "Limite") {
 		t.Fatal(r)
 	}
@@ -264,35 +265,65 @@ func TestCoordinatorLimitsAndValidation(t *testing.T) {
 	}
 }
 
-func TestCoordinatorRetryOnlyFailedRuns(t *testing.T) {
+// A retry really releases an item stopped by a failure of the server or of a provider, and only that.
+func TestCoordinatorRetryOnlyReleasesFailures(t *testing.T) {
+	for name, test := range map[string]struct {
+		labels []string
+		reason string
+		want   string
+	}{
+		"infrastructure": {[]string{"type:bug", "stage:in-progress", "blocked"}, reasonFactory, "applied"},
+		"decision":       {[]string{"type:bug", "stage:in-progress", "blocked"}, reasonNoAgentLeft, "refused"},
+		"revisions":      {[]string{"type:bug", "stage:in-progress", "blocked"}, reasonRevisions, "refused"},
+		"sensitive":      {[]string{"type:bug", "stage:in-progress", "blocked", "sensitive"}, reasonFactory, "refused"},
+		"owner's block":  {[]string{"type:bug", "stage:in-progress", "blocked"}, "", "refused"},
+		"not stopped":    {[]string{"type:bug", "stage:in-progress"}, "", "refused"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.f.labels(test.labels, testOwner)
+			f.s.mu.Lock()
+			rec := f.s.record(testRepo, 12)
+			rec.BlockedReason = test.reason
+			rec.Runs = []board.Run{{ID: "old", State: "failed", Error: ptr(test.reason), InputTokens: 50}}
+			rec.TokenBase = 10
+			rec.AgentChanges = map[string]int{"in-progress": 2}
+			f.s.mu.Unlock()
+			h := coordinatorTestHandler(t, f.s)
+			out := coordinatorAction(t, h, coordinatorRequest{ID: "retry", Action: "retry", Repo: testRepo, Number: 12})
+			if out.Status != test.want {
+				t.Fatalf("got %+v", out)
+			}
+			if want := slices.Contains(test.labels, "blocked") && test.want != "applied"; f.f.hasLabel(12, "blocked") != want {
+				t.Fatalf("blocked label: want %v", want)
+			}
+			if rec.TokenBase != 10 || rec.AgentChanges["in-progress"] != 2 {
+				t.Fatalf("retry reset limits: %+v", rec)
+			}
+		})
+	}
+}
+
+// Reads and requests above the daily limit leave no trace, so a loop cannot push real actions out of the history.
+func TestCoordinatorLoopsDoNotFillTheState(t *testing.T) {
 	f := newFixture(t)
-	f.f.labels([]string{"type:bug", "stage:in-progress"}, testOwner)
 	h := coordinatorTestHandler(t, f.s)
-	request := coordinatorRequest{ID: "retry-first", Action: "retry", Repo: testRepo, Number: 12}
-	if out := coordinatorAction(t, h, request); out.Status != "refused" {
-		t.Fatalf("without a failed run: %+v", out)
+	for range 5 {
+		coordinatorCall(t, h, "GET", "/v1/items/"+testRepo+"/12", nil)
 	}
-	f.s.mu.Lock()
-	rec := f.s.record(testRepo, 12)
-	rec.Runs = []board.Run{{ID: "old", State: "failed", FailureKind: "infra", InputTokens: 50}}
-	rec.TokenBase = 10
-	rec.AgentChanges = map[string]int{"in-progress": 2}
-	rec.AgentChains = map[string][]AgentEntry{"engineer": {{CLI: "claude", Provider: "anthropic"}}}
-	f.s.agentRuntime = runner{client: &http.Client{}}
-	f.s.mu.Unlock()
-	request.ID = "retry-failed"
-	if out := coordinatorAction(t, h, request); out.Status != "applied" {
-		t.Fatalf("failed run: %+v", out)
+	old := utcNow().Add(-8 * 24 * time.Hour)
+	f.s.state.data.Coordinator = &coordinatorState{Day: "2020-01-01", Actions: 200, Results: map[string]coordinatorResult{"old": {At: old}}}
+	coordinatorAction(t, h, coordinatorRequest{ID: "first", Action: "unknown", Repo: testRepo, Number: 12})
+	st := f.s.state.data.Coordinator
+	if _, kept := st.Results["old"]; kept || st.Actions != 1 {
+		t.Fatalf("new day: %+v", st)
 	}
-	f.s.mu.Lock()
-	if rec.TokenBase != 10 || rec.AgentChanges["in-progress"] != 2 || len(rec.AgentChains["engineer"]) != 1 {
-		t.Fatalf("retry reset limits: %+v", rec)
+	st.Actions = coordinatorActionsPerDay
+	for i := range 5 {
+		coordinatorAction(t, h, coordinatorRequest{ID: fmt.Sprintf("over-%d", i), Action: "refine", Repo: testRepo, Number: 12})
 	}
-	f.s.record(testRepo, 12).Runs[0].BlockedReason = "owner decision"
-	f.s.mu.Unlock()
-	request.ID = "retry-decision"
-	if out := coordinatorAction(t, h, request); out.Status != "refused" {
-		t.Fatalf("owner decision: %+v", out)
+	if events := f.s.state.data.Items[key(testRepo, 12)].CoordinatorEvents; len(st.Results) != 1 || len(events) != 2 {
+		t.Fatalf("results %d, events %d", len(st.Results), len(events))
 	}
 }
 
