@@ -1013,3 +1013,30 @@ func TestRunPreflightRunsCosignForFactoryImages(t *testing.T) {
 		}
 	}
 }
+
+// The provider names the operating system, so the node may join with a name the inventory does not know.
+func TestHandoverIsFoundByTagWhenTheProviderChoseTheHostname(t *testing.T) {
+	const nodes = `[{"id":1,"name":"bright","given_name":"bright","ip_addresses":["100.64.0.1"],"tags":["tag:bright"]},
+{"id":2,"name":"desk","given_name":"desk","ip_addresses":["100.64.0.2"],"tags":["tag:workstation"]},
+{"id":4,"name":"srv0000001","given_name":"srv0000001","ip_addresses":["100.64.0.4"],"tags":["tag:handover"]}]`
+	var deleted []string
+	runner := func(_ context.Context, _ string, args []string, _ io.Reader, _ []string) (string, string, error) {
+		joined := strings.Join(args, " ")
+		if strings.Contains(joined, "nodes list") {
+			return nodes, "", nil
+		}
+		if strings.Contains(joined, "nodes delete") {
+			deleted = append(deleted, joined[strings.LastIndex(joined, " ")+1:])
+		}
+		return "", "", nil
+	}
+	if ip := findNodeIPv4Once(context.Background(), runner, "", "", "ops", "100.64.0.1", "handover-node"); ip != "100.64.0.4" {
+		t.Fatalf("handover address = %q, want 100.64.0.4", ip)
+	}
+	if err := retireHeadscaleNode(context.Background(), runner, "", "", "ops", "100.64.0.1", "handover-node"); err != nil {
+		t.Fatal(err)
+	}
+	if len(deleted) != 1 || deleted[0] != "4" {
+		t.Fatalf("deleted nodes = %v, want only the handover (4)", deleted)
+	}
+}

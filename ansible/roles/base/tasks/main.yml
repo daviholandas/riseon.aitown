@@ -10,20 +10,35 @@
     upgrade: safe
 
 - name: Install minimal baseline packages
-  ansible.builtin.apt:
-    name:
-      - chrony
-      - fail2ban
-      - curl
-      - ca-certificates
-      - gnupg
-      - git
-      - jq
-      - tar
-      - xz-utils
-      - nftables
-      - unattended-upgrades
-    state: present
+  block:
+    - name: Install the packages
+      ansible.builtin.apt: &base_packages
+        name:
+          - chrony
+          - fail2ban
+          - curl
+          - ca-certificates
+          - gnupg
+          - git
+          - jq
+          - tar
+          - xz-utils
+          - nftables
+          - unattended-upgrades
+        state: present
+  rescue:
+    # A power cut right after the cache update leaves empty package lists that still look fresh to cache_valid_time.
+    - name: Discard the damaged package lists
+      ansible.builtin.file:
+        path: /var/lib/apt/lists
+        state: absent
+
+    - name: Download the package lists again
+      ansible.builtin.apt:
+        update_cache: true
+
+    - name: Install the packages from the new lists
+      ansible.builtin.apt: *base_packages
 
 - name: Configure kernel security hardening via sysctl
   ansible.builtin.copy:

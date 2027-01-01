@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -438,6 +439,12 @@ func (n headscaleNode) displayName() string {
 	return n.Name
 }
 
+// isHandover matches by name or by tag. The name in Headscale is the operating system hostname, which the provider
+// chooses, so it may differ from the inventory name. Only the single-use key created here gives the tag.
+func (n headscaleNode) isHandover(nodeName string) bool {
+	return n.displayName() == nodeName || n.Name == nodeName || slices.Contains(n.Tags, "tag:handover")
+}
+
 func (n headscaleNode) ipv4() string {
 	for _, ip := range n.IPAddresses {
 		if strings.HasPrefix(ip, "100.") {
@@ -825,7 +832,7 @@ func retireHeadscaleNode(ctx context.Context, runner CmdRunner, knownHostsPath, 
 	}
 	var toDelete []int
 	for _, n := range nodes {
-		if n.displayName() == nodeName {
+		if n.isHandover(nodeName) {
 			toDelete = append(toDelete, n.ID)
 		}
 	}
@@ -852,7 +859,7 @@ func findNodeIPv4Once(ctx context.Context, runner CmdRunner, knownHostsPath, key
 		return ""
 	}
 	for _, n := range nodes {
-		if n.displayName() == nodeName || n.Name == nodeName {
+		if n.isHandover(nodeName) {
 			if ip := n.ipv4(); ip != "" {
 				return ip
 			}
