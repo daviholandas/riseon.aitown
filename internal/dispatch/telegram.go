@@ -881,7 +881,8 @@ func (s *Service) telegramStatus(ctx context.Context) telegramReply {
 		if item.Problem != nil || item.Blocked {
 			problems++
 		}
-		if item.NeedsOwner {
+		awaitingMerge := item.Stage == "pull-request" && !item.Blocked && !item.Removed && item.PR != nil && item.PR.Number > 0
+		if item.Closed == nil && (item.NeedsOwner || awaitingMerge) {
 			waiting++
 		}
 	}

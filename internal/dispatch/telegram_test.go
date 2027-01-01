@@ -484,7 +484,7 @@ func TestTelegramQuadroStatusMetricasAndProjeto(t *testing.T) {
 	s.view.Items = []board.Item{
 		{Repo: testRepo, Number: 1, Title: "<b>One</b>", Stage: "backlog", URL: "https://github.com/" + testRepo + "/issues/1"},
 		{Repo: testRepo, Number: 2, Title: "Two", Stage: "backlog", URL: "https://github.com/" + testRepo + "/issues/2"},
-		{Repo: testRepo, Number: 3, Title: "Three", Stage: "backlog", URL: "https://github.com/" + testRepo + "/issues/3"},
+		{Repo: testRepo, Number: 3, Title: "Three", Stage: "backlog", URL: "https://github.com/" + testRepo + "/issues/3", NeedsOwner: true, Closed: &board.ItemClosure{}},
 		{Repo: testRepo, Number: 4, Title: "Four", Stage: "backlog", URL: "https://github.com/" + testRepo + "/issues/4", Blocked: true, NeedsOwner: true},
 	}
 	s.viewMu.Unlock()
@@ -695,5 +695,20 @@ func TestTelegramAgentStatusOptionalAndEscaped(t *testing.T) {
 	got := telegramAgentLines(fakeTelegramCLIStatuses{{Name: "<cli>", State: "ready"}})
 	if len(got) != 1 || got[0] != "&lt;cli&gt;: ready" {
 		t.Fatalf("bad agent state: %v", got)
+	}
+}
+
+func TestTelegramStatusCountsOwnerMerge(t *testing.T) {
+	s, _, h, _, _ := newTelegramTestService(t)
+	s.viewMu.Lock()
+	s.view.Items = []board.Item{
+		{Stage: "pull-request", PR: &board.PR{Number: 1}},
+		{Stage: "pull-request", PR: &board.PR{Number: 2}, Blocked: true},
+		{NeedsOwner: true, Closed: &board.ItemClosure{}},
+	}
+	s.viewMu.Unlock()
+	_, got := callTelegram(t, h, testTelegramOwner, 301, "status", "")
+	if !strings.Contains(got.Text, "Aguardam você: 1") {
+		t.Fatalf("owner count differs from dashboard: %+v", got)
 	}
 }
