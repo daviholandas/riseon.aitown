@@ -1716,6 +1716,7 @@ func (s *Service) entry(c card) (board.Item, board.Detail) {
 		events = append(events, board.Event{At: c.issue.Updated.UTC(), Kind: "comment", Text: reasonHistory})
 	}
 	if r != nil {
+		events = append(events, r.CoordinatorEvents...)
 		if r.Pull != 0 {
 			if i.PR == nil {
 				i.PR = &board.PR{Number: r.Pull, URL: "https://github.com/" + c.repo + "/pull/" + strconv.Itoa(r.Pull), Checks: "pending", Review: "pending"}

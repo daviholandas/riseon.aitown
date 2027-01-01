@@ -1,0 +1,193 @@
+package dispatch
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/daviholandas/riseon.aitown/internal/board"
+)
+
+const coordinatorTestKey = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+
+func coordinatorTestHandler(t *testing.T, s *Service) *coordinatorAPI {
+	t.Helper()
+	h, err := s.CoordinatorHandler(coordinatorTestKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return h.(*coordinatorAPI)
+}
+func coordinatorCall(t *testing.T, h http.Handler, method, path string, v any) *httptest.ResponseRecorder {
+	t.Helper()
+	var b bytes.Buffer
+	if v != nil {
+		if err := json.NewEncoder(&b).Encode(v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := httptest.NewRequest(method, path, &b)
+	r.Header.Set("Authorization", "Bearer "+coordinatorTestKey)
+	if v != nil {
+		r.Header.Set("Content-Type", "application/json")
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	return w
+}
+func coordinatorAction(t *testing.T, h *coordinatorAPI, req coordinatorRequest) coordinatorReply {
+	t.Helper()
+	h.window = time.Time{}
+	w := coordinatorCall(t, h, "POST", "/v1/actions", req)
+	if w.Code != 200 {
+		t.Fatalf("status %d: %s", w.Code, w.Body)
+	}
+	var out coordinatorReply
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+func TestCoordinatorCreateAndRestartDeduplicate(t *testing.T) {
+	f := newFixture(t)
+	h := coordinatorTestHandler(t, f.s)
+	req := coordinatorRequest{ID: "create-1", Action: "create_item", Repo: testRepo, Title: "Build a feature", Body: "Acceptance criteria", Type: "feature", Priority: "medium"}
+	out := coordinatorAction(t, h, req)
+	if out.Status != "applied" || out.Number != 99 || !f.f.hasLabel(99, "stage:backlog") {
+		t.Fatalf("create: %+v", out)
+	}
+	if len(f.s.state.data.Items[key(testRepo, 99)].CoordinatorEvents) != 2 {
+		t.Fatal("missing creation events")
+	}
+	f.f.created = nil
+	if err := f.s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f.start(t)
+	h = coordinatorTestHandler(t, f.s)
+	if again := coordinatorAction(t, h, req); again != out || f.f.created != nil {
+		t.Fatalf("duplicate: %+v", again)
+	}
+}
+func TestCoordinatorRefineAndLeadSeam(t *testing.T) {
+	f := newFixture(t)
+	f.f.labelStage("backlog", testOwner)
+	h := coordinatorTestHandler(t, f.s)
+	req := coordinatorRequest{ID: "refine-1", Action: "refine", Repo: testRepo, Number: 12}
+	if out := coordinatorAction(t, h, req); out.Status != "applied" || !f.current("refining") {
+		t.Fatalf("refine: %+v", out)
+	}
+	called := 0
+	h.apply = func(_ context.Context, _ card, _ *record, source, runID, summary string, actions []board.LeadAction) ([]board.LeadAction, error) {
+		called++
+		if source != "coordinator" || runID != "message-1" || len(actions) != 1 || actions[0].Text != "hello" {
+			t.Fatal("wrong action source")
+		}
+		return actions, nil
+	}
+	out := coordinatorAction(t, h, coordinatorRequest{ID: "message-1", Action: "message", Repo: testRepo, Number: 12, Part: "engineer", Text: "hello"})
+	if out.Status != "applied" || called != 1 {
+		t.Fatalf("lead action %+v, calls %d", out, called)
+	}
+}
+func TestCoordinatorRejectsRestrictedAndCapsHistory(t *testing.T) {
+	f := newFixture(t)
+	f.f.labels([]string{"type:security", "stage:backlog"}, testOwner)
+	h := coordinatorTestHandler(t, f.s)
+	for i := range 30 {
+		out := coordinatorAction(t, h, coordinatorRequest{ID: fmt.Sprintf("no-%d", i), Action: "refine", Repo: testRepo, Number: 12})
+		if out.Status != "refused" {
+			t.Fatalf("restricted: %+v", out)
+		}
+	}
+	events := f.s.state.data.Items[key(testRepo, 12)].CoordinatorEvents
+	if len(events) != 2*coordinatorRefusalsPerDay {
+		t.Fatalf("events %d", len(events))
+	}
+	for _, e := range events {
+		if !strings.HasPrefix(e.Text, "Hermes:") {
+			t.Fatalf("author: %+v", e)
+		}
+	}
+}
+func TestCoordinatorLimitsAndValidation(t *testing.T) {
+	f := newFixture(t)
+	h := coordinatorTestHandler(t, f.s)
+	f.s.state.data.Coordinator = &coordinatorState{Day: utcNow().Format(time.DateOnly), Created: 20, Actions: 0, Results: map[string]coordinatorReply{}}
+	if r := coordinatorAction(t, h, coordinatorRequest{ID: "limited-create", Action: "create_item", Repo: testRepo, Title: "New", Type: "feature", Priority: "medium"}); r.Status != "refused" || !strings.Contains(r.Reason, "Limite") {
+		t.Fatal(r)
+	}
+	f.s.state.data.Coordinator.Actions = 200
+	if r := coordinatorAction(t, h, coordinatorRequest{ID: "limited-action", Action: "message"}); r.Status != "refused" {
+		t.Fatal(r)
+	}
+	for _, body := range []string{`{"id":"x","action":"message","owner":true}`, `{"id":"x","action":"message"} {}`, strings.Repeat("a", 33<<10)} {
+		h.window = time.Time{}
+		r := httptest.NewRequest("POST", "/v1/actions", strings.NewReader(body))
+		r.Header.Set("Authorization", "Bearer "+coordinatorTestKey)
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != 400 {
+			t.Fatalf("strict JSON: %d", w.Code)
+		}
+	}
+}
+
+func TestCoordinatorRetryOnlyFailedRuns(t *testing.T) {
+	f := newFixture(t)
+	f.f.labels([]string{"type:bug", "stage:in-progress"}, testOwner)
+	h := coordinatorTestHandler(t, f.s)
+	request := coordinatorRequest{ID: "retry-first", Action: "retry", Repo: testRepo, Number: 12}
+	if out := coordinatorAction(t, h, request); out.Status != "refused" {
+		t.Fatalf("without a failed run: %+v", out)
+	}
+	f.s.mu.Lock()
+	f.s.record(testRepo, 12).Runs = []board.Run{{ID: "old", State: "failed", FailureKind: "infra"}}
+	f.s.mu.Unlock()
+	request.ID = "retry-failed"
+	if out := coordinatorAction(t, h, request); out.Status != "applied" {
+		t.Fatalf("failed run: %+v", out)
+	}
+	f.s.mu.Lock()
+	f.s.record(testRepo, 12).Runs[0].BlockedReason = "owner decision"
+	f.s.mu.Unlock()
+	request.ID = "retry-decision"
+	if out := coordinatorAction(t, h, request); out.Status != "refused" {
+		t.Fatalf("owner decision: %+v", out)
+	}
+}
+func TestCoordinatorReadAndAuth(t *testing.T) {
+	f := newFixture(t)
+	h := coordinatorTestHandler(t, f.s)
+	f.s.mu.Lock()
+	c, err := f.s.readCard(context.Background(), testRepo, 12)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.s.publishItem(c)
+	f.s.mu.Unlock()
+	for _, path := range []string{"/v1/board", "/v1/items/" + testRepo + "/12", "/v1/capacity"} {
+		w := coordinatorCall(t, h, "GET", path, nil)
+		if w.Code != 200 {
+			t.Fatalf("%s: %d %s", path, w.Code, w.Body)
+		}
+	}
+	for _, path := range []string{"/v1/command", "/api/v1/board", "/v1/items/other/project/12", "/v1/board?x=1"} {
+		w := coordinatorCall(t, h, "GET", path, nil)
+		if w.Code != 404 {
+			t.Fatalf("%s: %d", path, w.Code)
+		}
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest("GET", "/v1/board", nil))
+	if w.Code != 403 {
+		t.Fatal(w.Code)
+	}
+}
