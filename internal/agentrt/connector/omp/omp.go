@@ -13,7 +13,7 @@ import (
 
 // gateway is the origin of the credential gateway of omp inside its container. Its routes are the
 // ones of nodes/bright/credential-gateway/routes.yaml.
-const gateway = "http://aitown-omp-gateway:8080"
+const gateway = "http://aitown-agent-omp-gateway:8080"
 
 // placeholder is the key omp sends. The gateway drops it and injects the real key.
 const placeholder = "gateway-managed"

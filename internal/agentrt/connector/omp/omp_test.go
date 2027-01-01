@@ -194,9 +194,9 @@ func TestNormalRunWithTools(t *testing.T) {
 		}
 		config := string(c.Spec.Files[".omp/profiles/"+profile+"/agent/models.yml"])
 		for _, want := range []string{
-			"  zai:\n    baseUrl: http://aitown-omp-gateway:8080/zai/api/anthropic\n",
-			"  minimax-code:\n    baseUrl: http://aitown-omp-gateway:8080/minimax/anthropic\n",
-			"  kilo:\n    baseUrl: http://aitown-omp-gateway:8080/kilocode\n",
+			"  zai:\n    baseUrl: http://aitown-agent-omp-gateway:8080/zai/api/anthropic\n",
+			"  minimax-code:\n    baseUrl: http://aitown-agent-omp-gateway:8080/minimax/anthropic\n",
+			"  kilo:\n    baseUrl: http://aitown-agent-omp-gateway:8080/kilocode\n",
 			"api: anthropic-messages",
 			"apiKey: gateway-managed",
 		} {
