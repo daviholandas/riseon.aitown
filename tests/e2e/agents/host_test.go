@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -40,7 +41,7 @@ func (h *host) Login(context.Context) (agentrt.LoginState, error) {
 
 func (h *host) Launch(ctx context.Context, spec agentrt.LaunchSpec) (agentrt.Process, error) {
 	id := randomHex()
-	p := &process{container: h.container, dir: "/tmp/aitown-runs/" + id, lines: make(chan []byte, 256), done: make(chan struct{})}
+	p := &process{container: h.container, dir: runs + "/" + id, lines: make(chan []byte, 256), done: make(chan struct{})}
 	if _, err := h.container.sh("", `mkdir -p "$1" && chmod 700 "$1"`, p.dir); err != nil {
 		return nil, err
 	}
@@ -65,7 +66,9 @@ func (h *host) Launch(ctx context.Context, spec agentrt.LaunchSpec) (agentrt.Pro
 	// The process leads its own group, so Kill ends everything it started.
 	args := []string{"exec", "-i", "-w", p.dir}
 	if h.program[0] == "omp" {
-		args = append(args, "-e", "HOME="+p.dir)
+		for name, value := range imageEnv(h.t, agentrt.OMP) {
+			args = append(args, "-e", name+"="+strings.ReplaceAll(value, "{{work_dir}}", p.dir))
+		}
 	}
 	args = append(args, h.container.name, "setsid", "-w", "sh", "-c", `echo $$ > "$0.pid"; exec "$@"`, p.dir)
 	args = append(append(args, h.program...), spec.Args(p.endpoint)...)
@@ -104,6 +107,22 @@ func (h *host) Launch(ctx context.Context, spec agentrt.LaunchSpec) (agentrt.Pro
 	}()
 	h.t.Cleanup(p.Kill)
 	return p, nil
+}
+
+// imageEnv is the environment agent-host gives the CLI, from the agent.json of its image.
+func imageEnv(t *testing.T, cli agentrt.CLI) map[string]string {
+	t.Helper()
+	data, err := os.ReadFile("../../../nodes/bright/agents/clis/" + string(cli) + "/agent.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var config struct {
+		Env map[string]string `json:"env"`
+	}
+	if err := json.Unmarshal(data, &config); err != nil {
+		t.Fatal(err)
+	}
+	return config.Env
 }
 
 // serveMCP answers the bridge of one run. Each message has its goroutine, so a cancellation reaches a running call.

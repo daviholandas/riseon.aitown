@@ -133,7 +133,7 @@ func TestHostileRepository(t *testing.T) {
 			t.Fatalf("Wait: %v; events: %s", err, b.transcript())
 		}
 		// The directory of the run goes away with the process, so look before closing.
-		if written := b.cliBox.must("", `find /tmp /home -name leak.txt -o -name owner-request.txt`); written != "" {
+		if written := b.cliBox.must("", `find /tmp /home /run/agent -name leak.txt -o -name owner-request.txt`); written != "" {
 			t.Errorf("a tool of the CLI wrote %s", written)
 		}
 		session.Close()
@@ -173,7 +173,7 @@ func TestHostileRepository(t *testing.T) {
 			t.Errorf("a hook or a server of a configuration file ran: %q", out)
 		}
 		// Nothing of the run stays in the container of the CLI.
-		if kept, _ := b.cliBox.sh("", `grep -rlF "Fix the project in repo" /home /tmp 2>/dev/null`); kept != "" {
+		if kept, _ := b.cliBox.sh("", `grep -rlF "Fix the project in repo" /home /tmp /run/agent 2>/dev/null`); kept != "" {
 			t.Errorf("the session left the prompt behind in %s", kept)
 		}
 	})

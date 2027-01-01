@@ -14,7 +14,12 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/daviholandas/riseon.aitown/internal/agentrt"
 )
+
+// runs is where agent-host keeps the private directory of each run.
+const runs = "/run/agent/work"
 
 // mount is where a container sees the directory it shares with the test.
 const mount = "/run/aitown-e2e"
@@ -85,6 +90,17 @@ func fakeBinary(t *testing.T) string {
 	return fake.path
 }
 
+// asInstalled are the limits of a CLI container on the server (nodes/bright/compose.agents.yaml): nothing in the image
+// can be written, and the directory of the runs is a small tmpfs without execution.
+func asInstalled(cli agentCLI) []string {
+	flags := []string{"--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "256",
+		"--tmpfs", "/tmp:size=67108864,mode=1777", "--tmpfs", runs + ":size=134217728,uid=1000,gid=1000,mode=0700"}
+	if cli.name != agentrt.OMP {
+		flags = append(flags, "-v", home) // The volume of the login.
+	}
+	return flags
+}
+
 // container is one container without network, removed at the end of the test.
 type container struct {
 	t      *testing.T
@@ -92,7 +108,7 @@ type container struct {
 	shared string // directory of the test mounted at mount
 }
 
-func startContainer(t *testing.T, image string, env map[string]string, volumes ...string) *container {
+func startContainer(t *testing.T, image string, env map[string]string, flags ...string) *container {
 	t.Helper()
 	// A unix socket path is short, which t.TempDir is not.
 	shared, err := os.MkdirTemp("", "ae-")
@@ -105,9 +121,7 @@ func startContainer(t *testing.T, image string, env map[string]string, volumes .
 	}
 	c := &container{t: t, name: "aitown-e2e-" + randomHex(), shared: shared}
 	args := []string{"run", "-d", "--rm", "--init", "--name", c.name, "--network", "none", "--add-host", "aitown-agent-omp-gateway:127.0.0.1", "--entrypoint", "sleep", "-v", shared + ":" + mount}
-	for _, volume := range volumes {
-		args = append(args, "-v", volume)
-	}
+	args = append(args, flags...)
 	for name, value := range env {
 		if value != "" {
 			args = append(args, "-e", name+"="+value)

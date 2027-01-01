@@ -72,7 +72,7 @@ func newBench(t *testing.T, cli agentCLI, s setup) *bench {
 		}
 	}
 	b := &bench{t: t, cli: cli, model: s.model, marker: "CANARY-" + randomHex() + randomHex()}
-	b.cliBox = startContainer(t, img, env, fakeBinary(t)+":/usr/local/bin/agent-host:ro")
+	b.cliBox = startContainer(t, img, env, append(asInstalled(cli), "-v", fakeBinary(t)+":/usr/local/bin/agent-host:ro")...)
 	for _, path := range cli.logins {
 		b.cliBox.write(path, `{"note":"a fake login of the e2e, not a credential","marker":"`+b.marker+`"}`)
 	}

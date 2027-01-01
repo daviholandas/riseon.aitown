@@ -149,7 +149,7 @@ func TestFailures(t *testing.T) {
 				if err == nil {
 					if c.name == "process dies" {
 						b.until("model request", func() bool { return len(b.requests()) > 0 })
-						b.cliBox.must("", `for f in /tmp/aitown-runs/*.pid; do kill -KILL -"$(cat "$f")"; done`)
+						b.cliBox.must("", `for f in /run/agent/work/*.pid; do kill -KILL -"$(cat "$f")"; done`)
 					}
 					_, err = session.Wait(ctx)
 				}

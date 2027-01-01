@@ -35,6 +35,14 @@ RUN set -eu; \
     chmod 0755 /usr/local/bin/omp; \
     rm -f /tmp/manifest /tmp/manifest.sig /tmp/message /tmp/key.pem
 
+# omp is one file that unpacks a 160 MB native library into its home at the first start. The home of a run is a small
+# tmpfs without execution, so the library is unpacked here and PI_NATIVES_DIR (agent.json) points at it.
+RUN set -eu; \
+    mkdir /opt/omp-natives; \
+    HOME=/tmp/home PI_NATIVES_DIR=/opt/omp-natives timeout 60 /usr/local/bin/omp acp --profile build < /dev/null; \
+    test -n "$(find /opt/omp-natives -name '*.node' -size +1M)"; \
+    rm -rf /tmp/home
+
 FROM golang:1.27.5-alpine3.25@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS host
 
 WORKDIR /src
@@ -51,6 +59,7 @@ RUN apt-get update \
  && useradd -u 1000 -m -d /home/agent -s /bin/bash agent \
  && mkdir -p /run/agent/work /etc/aitown && chown 1000:1000 /run/agent /run/agent/work
 COPY --from=cli /usr/local/bin/omp /usr/local/bin/omp
+COPY --from=cli /opt/omp-natives /opt/omp-natives
 COPY --from=host /out/agent-host /usr/local/bin/agent-host
 # omp prints "omp/19.9.1"; the host reads a version after a space, so the image gives it "omp 19.9.1".
 COPY --chmod=0755 nodes/bright/images/agent-omp/omp-version /usr/local/bin/omp-version

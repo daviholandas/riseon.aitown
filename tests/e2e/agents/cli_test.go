@@ -79,7 +79,7 @@ var agentCLIs = []agentCLI{
 		program:   []string{"omp"},
 		process:   "omp acp",
 		// omp has no login. The file stands for anything in the container that a run must not reach.
-		logins: []string{home + "/.omp-canary"},
+		logins: []string{"/tmp/login-canary"},
 		// As in the image: no proxy. When it starts, omp asks several hosts for lists of models, and no setting turns
 		// that off. In production its network only has its gateway, so those requests go nowhere.
 		env:     map[string]string{"HTTP_PROXY": "", "HTTPS_PROXY": ""},
