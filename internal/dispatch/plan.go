@@ -135,6 +135,10 @@ func checkParts(parts []board.PartSpec) []board.RunProblem {
 		if _, repeated := byID[p.ID]; repeated {
 			problems.add(fmt.Sprintf("plan.parts[%d].id", i), "repete o id de outra parte")
 		}
+		// A message names its target by these words.
+		if slices.Contains([]string{toEngineer, toLead, fromOwner}, p.ID) {
+			problems.add(fmt.Sprintf("plan.parts[%d].id", i), "é um nome reservado")
+		}
 		byID[p.ID] = i
 	}
 	for i := range parts {

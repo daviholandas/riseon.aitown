@@ -211,3 +211,11 @@ func TestLeadMessageIsRecordedAndARefusalDoesNotHoldTheNext(t *testing.T) {
 		t.Fatalf("message: %+v", m)
 	}
 }
+
+func TestPlanPartCannotTakeTheNameOfAMessageTarget(t *testing.T) {
+	for _, id := range []string{"lead", "engineer", "owner"} {
+		if problems := checkParts([]board.PartSpec{testPart(id), testPart("b")}); len(problems) != 1 || !strings.Contains(problems[0].Problem, "reservado") {
+			t.Fatalf("%s: %+v", id, problems)
+		}
+	}
+}

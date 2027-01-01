@@ -18,7 +18,7 @@ How one Lead and any number of agents do a task ([ADR-0016](../en/adr/ADR-0016-a
 The specification of the Lead may bring a plan. No plan, or a plan with one part, is today's flow.
 
 - `contract`: the interfaces between the parts, in text. Every part receives it.
-- `parts`: `id` (`^[a-z][a-z0-9-]{0,23}$`, unique), `title`, `task`, `files` (paths or globs the part may change), `acceptance`, `depends_on` (ids), `agent` (`cli`, `provider` and `model`, or null for the configured order) and `token_budget`.
+- `parts`: `id` (`^[a-z][a-z0-9-]{0,23}$`, unique, not `engineer`, `lead` or `owner`), `title`, `task`, `files` (paths or globs the part may change), `acceptance`, `depends_on` (ids), `agent` (`cli`, `provider` and `model`, or null for the configured order) and `token_budget`.
 
 The dispatcher refuses a plan with a cycle, an unknown or repeated id, an agent that is not allowed for the Engineer, or budgets above what is left of the task. Two parts that can run together may not name the same file; globs that may overlap are a warning that the owner sees.
 
