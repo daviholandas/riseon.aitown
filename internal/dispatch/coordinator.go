@@ -446,9 +446,6 @@ func (a *coordinatorAPI) action(ctx context.Context, req coordinatorRequest, now
 			if !failed || rec.Active != nil || !c.valid || !c.accepted || c.issue.State != "open" || len(c.undetermined) > 0 || len(unackedTampers(c.tampers, rec.TamperAcks)) > 0 || (item.Problem != nil && item.Problem.Type == ProblemDecision) || rec.Runs[len(rec.Runs)-1].BlockedReason != "" {
 				out = refused("Este item não pode ser retomado sem o dono.")
 			} else {
-				if s.agentMode() {
-					rec.restartAgents(s.cfg.RunTokenReserve)
-				}
 				out = coordinatorReply{Status: "applied", Repo: req.Repo, Number: req.Number}
 				s.signalWake()
 			}

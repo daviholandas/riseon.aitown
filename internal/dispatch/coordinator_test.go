@@ -260,13 +260,21 @@ func TestCoordinatorRetryOnlyFailedRuns(t *testing.T) {
 		t.Fatalf("without a failed run: %+v", out)
 	}
 	f.s.mu.Lock()
-	f.s.record(testRepo, 12).Runs = []board.Run{{ID: "old", State: "failed", FailureKind: "infra"}}
+	rec := f.s.record(testRepo, 12)
+	rec.Runs = []board.Run{{ID: "old", State: "failed", FailureKind: "infra", InputTokens: 50}}
+	rec.TokenBase = 10
+	rec.AgentChanges = map[string]int{"in-progress": 2}
+	rec.AgentChains = map[string][]AgentEntry{"engineer": {{CLI: "claude", Provider: "anthropic"}}}
+	f.s.agentRuntime = runner{client: &http.Client{}}
 	f.s.mu.Unlock()
 	request.ID = "retry-failed"
 	if out := coordinatorAction(t, h, request); out.Status != "applied" {
 		t.Fatalf("failed run: %+v", out)
 	}
 	f.s.mu.Lock()
+	if rec.TokenBase != 10 || rec.AgentChanges["in-progress"] != 2 || len(rec.AgentChains["engineer"]) != 1 {
+		t.Fatalf("retry reset limits: %+v", rec)
+	}
 	f.s.record(testRepo, 12).Runs[0].BlockedReason = "owner decision"
 	f.s.mu.Unlock()
 	request.ID = "retry-decision"
