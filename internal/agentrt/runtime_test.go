@@ -618,3 +618,53 @@ func TestCheckReportsFailureStep(t *testing.T) {
 	}
 	_ = r
 }
+
+func TestTraceIsLiveBeforePeriodicWrite(t *testing.T) {
+	r, _, c, cancel := testRuntime(t, "hold")
+	defer cancel()
+	r.cfg.Silence = 10 * time.Second
+	id := testID(54)
+	status, _ := callTest(t, c, "POST", "/runs", runRequest{ID: id, Role: Engineer, CLI: Claude, Prompt: "work"})
+	if status != 202 {
+		t.Fatal(status)
+	}
+	s := <-r.cfg.Connectors[Claude].(*testConnector).sessions
+	s.req.Emit(Event{Kind: EventText, Text: "live update"})
+	deadline := time.Now().Add(time.Second)
+	for {
+		_, b := callTest(t, c, "GET", "/runs/"+id+"/trace", nil)
+		if bytes.Contains(b, []byte("live update")) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("live trace absent")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	tracePath := filepath.Join(r.store.dir, id+".trace.json")
+	if _, err := os.Stat(tracePath); !os.IsNotExist(err) {
+		t.Fatalf("trace written before interval: %v", err)
+	}
+	deadline = time.Now().Add(3 * time.Second)
+	for {
+		if _, err := os.Stat(tracePath); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("trace not persisted")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	callTest(t, c, "DELETE", "/runs/"+id, nil)
+	waitResult(t, c, id)
+}
+func TestDetectionDefaults(t *testing.T) {
+	r, err := New(Config{StateDir: t.TempDir(), Sandboxes: &testSandboxes{boxes: map[string]*testBox{}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.loginStop()
+	if r.cfg.Silence != 10*time.Minute || r.cfg.LoopCount != 6 {
+		t.Fatalf("defaults: %v %d", r.cfg.Silence, r.cfg.LoopCount)
+	}
+}
