@@ -2,6 +2,7 @@ package dispatch
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"slices"
 	"sync"
@@ -196,6 +197,24 @@ func (s *Service) AgentCapacity() []CLICapacity {
 	for _, c := range list {
 		eligible := s.notEligible(c.CLI) == ""
 		out = append(out, CLICapacity{CLI: c.CLI, Eligible: eligible, Running: c.Running, MaxRuns: c.MaxRuns})
+	}
+	return out
+}
+
+// telegramCLIStates gives the Telegram /status command the state of each runtime CLI. It is empty without an
+// agent runtime.
+func (s *Service) telegramCLIStates() []telegramCLIStatus {
+	var out []telegramCLIStatus
+	for _, c := range s.AgentCapacity() {
+		state := fmt.Sprintf("pronta, %d de %d em execução", c.Running, c.MaxRuns)
+		if !c.Eligible {
+			s.mu.Lock()
+			state = "fora da escolha: " + s.notEligible(c.CLI)
+			s.mu.Unlock()
+		} else if c.MaxRuns == 0 {
+			state = "pronta"
+		}
+		out = append(out, telegramCLIStatus{Name: cliLabel(c.CLI), State: state})
 	}
 	return out
 }

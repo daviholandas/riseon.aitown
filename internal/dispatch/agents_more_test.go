@@ -123,3 +123,19 @@ func TestAgentNoRoomDuringATakeover(t *testing.T) {
 		t.Fatalf("wait for room: %+v %+v", d.Runs, d.WorkStatus)
 	}
 }
+
+// The Telegram /status command lists the runtime CLIs, and only with the runtime configured.
+func TestAgentTelegramStatus(t *testing.T) {
+	f := newAgentFixture(t)
+	f.agents.set(cliAGY, func(c *cliStatus) { c.SignedIn = false })
+	f.ticks(1)
+	lines := strings.Join(telegramAgentLines(f.s), "\n")
+	for _, want := range []string{"Claude Code: pronta, 0 de 2 em execução", "agy: fora da escolha: sem login"} {
+		if !strings.Contains(lines, want) {
+			t.Errorf("status without %q: %s", want, lines)
+		}
+	}
+	if got := telegramAgentLines(newFixture(t).s); len(got) != 0 {
+		t.Fatalf("CLIs without a runtime: %v", got)
+	}
+}
