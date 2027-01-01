@@ -792,6 +792,12 @@ func (s *Service) authorizedReady(ctx context.Context, c card, r *record) (strin
 		return "", err
 	}
 	if !needsApproval(c) {
+		if r.TelegramReady != "" && r.TelegramReady != digest {
+			e := c.stageEntry
+			if e.Actor == nil || !s.owner(e.Actor.Login) || e.Label.Name != "stage:ready" || !e.Created.After(updated) {
+				return "", errUntrusted
+			}
+		}
 		return digest, nil
 	}
 	if c.item.Type != nil && *c.item.Type == "feature" && !hasSpec(c) {

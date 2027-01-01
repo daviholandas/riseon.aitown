@@ -57,8 +57,9 @@ var providerWords = []string{
 // statusWords are HTTP status codes that mark a quota or a provider failure. They match as whole
 // numbers only, so a request id never classifies an error.
 var (
+	loginStatus    = []string{"401"}
 	quotaStatus    = []string{"429"}
-	providerStatus = []string{"502", "503", "504"}
+	providerStatus = []string{"500", "502", "503", "504"}
 )
 
 var timePattern = regexp.MustCompile(`\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})`)
@@ -106,7 +107,7 @@ func messageOf(kind agentrt.FailureKind, action string) string {
 func failureOf(e *rpcError) (agentrt.FailureKind, time.Time) {
 	text := strings.ToLower(e.Message + " " + string(e.Data))
 	switch {
-	case hasWord(text, loginWords...):
+	case hasWord(text, loginWords...) || hasStatus(text, loginStatus):
 		return agentrt.FailLogin, time.Time{}
 	case hasWord(text, quotaWords...) || hasStatus(text, quotaStatus):
 		return agentrt.FailQuota, retryTime(e.Message, e.Data)

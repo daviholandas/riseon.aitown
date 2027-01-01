@@ -43,7 +43,7 @@ func duration(name string) time.Duration {
 }
 func main() {
 	sandboxes, connectors, hosts := dependencies()
-	cfg := agentrt.Config{StateDir: env("AITOWN_AGENT_STATE_DIR", "/var/lib/agent-runtime"), ProfilesDir: env("AITOWN_AGENT_PROFILES_DIR", "/opt/aitown/factory/profiles"), Sandboxes: sandboxes, Connectors: connectors, Hosts: hosts, MaxRuns: limit("AITOWN_AGENT_MAX_RUNS"), CLIMaxRuns: map[agentrt.CLI]int{agentrt.Claude: limit("AITOWN_AGENT_CLAUDE_MAX_RUNS"), agentrt.Codex: limit("AITOWN_AGENT_CODEX_MAX_RUNS"), agentrt.OMP: limit("AITOWN_AGENT_OMP_MAX_RUNS"), agentrt.AGY: limit("AITOWN_AGENT_AGY_MAX_RUNS")}}
+	cfg := agentrt.Config{StateDir: env("AITOWN_AGENT_STATE_DIR", "/var/lib/agent-runtime"), ProfilesDir: profilesDir(), Sandboxes: sandboxes, Connectors: connectors, Hosts: hosts, MaxRuns: limit("AITOWN_AGENT_MAX_RUNS"), CLIMaxRuns: map[agentrt.CLI]int{agentrt.Claude: limit("AITOWN_AGENT_CLAUDE_MAX_RUNS"), agentrt.Codex: limit("AITOWN_AGENT_CODEX_MAX_RUNS"), agentrt.OMP: limit("AITOWN_AGENT_OMP_MAX_RUNS"), agentrt.AGY: limit("AITOWN_AGENT_AGY_MAX_RUNS")}}
 	cfg.Silence = duration("AITOWN_AGENT_SILENCE")
 	cfg.LoopCount = limit("AITOWN_AGENT_LOOP_COUNT")
 	runtime, err := agentrt.New(cfg)

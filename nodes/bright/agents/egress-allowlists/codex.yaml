@@ -1,0 +1,18 @@
+# Egress allowlist of the container of Codex (agent-codex-egress).
+#
+# Only the hosts of Codex's provider may leave the machine, and only through this proxy. The container of the
+# CLI joins an internal network of its own, so it has no other route.
+allowed_ports:
+  connect: [443]
+  http: [80]
+max_concurrent_tunnels: 32
+dial_timeout_seconds: 10
+idle_timeout_seconds: 60
+allowed_tailnet_hosts: []
+allowed_domains:
+  # OpenAI API endpoints referenced by the CLI.
+  - api.openai.com
+  # ChatGPT backend API (/backend-api/codex) used with a ChatGPT account.
+  - chatgpt.com
+  # OAuth device authorization, token exchange, refresh and revoke (/oauth/token).
+  - auth.openai.com

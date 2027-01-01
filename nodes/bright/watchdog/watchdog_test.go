@@ -255,7 +255,14 @@ func TestPersistenceBeforeRepairAndBoundedPause(t *testing.T) {
 }
 
 func TestComposeServiceAllowlists(t *testing.T) {
-	for file, want := range map[string][]service{"compose.yaml": platform, "compose.factory.yaml": factory} {
+	// agy has its own overlay (compose.agy.yaml) and is watched only while it is installed.
+	baseAgents := make([]service, 0, len(agents))
+	for _, svc := range agents {
+		if svc.Name != "agent-agy" && svc.Name != "agent-agy-egress" {
+			baseAgents = append(baseAgents, svc)
+		}
+	}
+	for file, want := range map[string][]service{"compose.yaml": platform, "compose.factory.yaml": factory, "compose.agents.yaml": baseAgents} {
 		data, err := os.ReadFile(filepath.Join("..", file))
 		if err != nil {
 			t.Fatal(err)
@@ -282,5 +289,20 @@ func TestComposeServiceAllowlists(t *testing.T) {
 			}
 		}
 		t.Logf("%s: %d permanent services", file, len(got))
+	}
+	// Verify the optional Telegram and agy overlays match the watchdog allowlist.
+	for file, want := range map[string][]service{
+		"compose.telegram.yaml": telegram,
+		"compose.agy.yaml":      {{"agent-agy", "aitown-agent-agy"}, {"agent-agy-egress", "aitown-agent-agy-egress"}},
+	} {
+		data, err := os.ReadFile(filepath.Join("..", file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, svc := range want {
+			if !strings.Contains(string(data), "  "+svc.Name+":\n") || !strings.Contains(string(data), "container_name: "+svc.Container+"\n") {
+				t.Fatalf("%s missing %s (%s)", file, svc.Name, svc.Container)
+			}
+		}
 	}
 }

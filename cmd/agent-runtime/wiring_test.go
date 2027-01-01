@@ -18,7 +18,10 @@ func TestHostWiring(t *testing.T) {
 	defer listener.Close()
 	t.Setenv("AITOWN_AGENT_CLAUDE_SOCKET", path)
 	t.Setenv("AITOWN_AGENT_CODEX_SOCKET", filepath.Join(t.TempDir(), "missing"))
-	_, _, hosts := dependencies()
+	sandboxes, _, hosts := dependencies()
+	if sandboxes == nil {
+		t.Fatal("no sandboxes: the runtime would refuse every run")
+	}
 	if hosts[agentrt.Claude] == nil || hosts[agentrt.Codex] == nil {
 		t.Fatalf("hosts: %v", hosts)
 	}

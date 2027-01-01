@@ -19,20 +19,20 @@ const gateway = "http://aitown-agent-omp-gateway:8080"
 const placeholder = "gateway-managed"
 
 // provider says how one model provider of the factory is reached through the gateway of omp. Keep
-// every provider fact here: the route of the gateway, the path the provider serves in the Anthropic
-// Messages shape and the name omp knows the provider by.
+// every provider fact here: the gateway route, path, API format and name omp knows.
 type provider struct {
 	route string
 	path  string
 	name  string
+	api   string
 }
 
 // providers maps the provider of a model of the factory to its row. A Claude or OpenAI subscription
 // provider is never configured: omp has no login in the container and only the gateway has keys.
 var providers = map[string]provider{
-	"zai":     {route: "zai", path: "/api/anthropic", name: "zai"},
-	"minimax": {route: "minimax", path: "/anthropic", name: "minimax-code"},
-	"kilo":    {route: "kilocode", path: "", name: "kilo"},
+	"zai":     {route: "zai", path: "/api/anthropic", name: "zai", api: "anthropic-messages"},
+	"minimax": {route: "minimax", path: "/anthropic", name: "minimax-code", api: "anthropic-messages"},
+	"kilo":    {route: "kilocode", path: "", name: "kilo", api: "openai-completions"},
 }
 
 // order keeps the provider file of omp in one order.
@@ -82,9 +82,19 @@ func args(req agentrt.StartRequest) []string {
 	}
 }
 
-// files writes the provider table of omp, in the agent directory of the profile of the run.
+// settingsYML are the settings of a run. Inside one turn omp already repeats a failing call eleven times, for about
+// 50 seconds, and by default it repeats the failed turn ten times more, up to five minutes apart. One repeated turn is
+// enough: the dispatcher then changes the agent. It decides the model too, so omp never does.
+const settingsYML = `retry:
+  maxRetries: 1
+  maxDelayMs: 30000
+  modelFallback: false
+`
+
+// files writes the settings and the provider table of omp, in the agent directory of the profile of the run.
 func files(req agentrt.StartRequest) map[string][]byte {
-	return map[string][]byte{".omp/profiles/" + acp.RunName(req.RunID) + "/agent/models.yml": modelsYML()}
+	dir := ".omp/profiles/" + acp.RunName(req.RunID) + "/agent/"
+	return map[string][]byte{dir + "config.yml": []byte(settingsYML), dir + "models.yml": modelsYML()}
 }
 
 func modelsYML() []byte {
@@ -92,8 +102,8 @@ func modelsYML() []byte {
 	b.WriteString("providers:\n")
 	for _, name := range order {
 		p := providers[name]
-		fmt.Fprintf(&b, "  %s:\n    baseUrl: %s/%s%s\n    api: anthropic-messages\n    apiKey: %s\n",
-			p.name, gateway, p.route, p.path, placeholder)
+		fmt.Fprintf(&b, "  %s:\n    baseUrl: %s/%s%s\n    api: %s\n    apiKey: %s\n",
+			p.name, gateway, p.route, p.path, p.api, placeholder)
 	}
 	return []byte(b.String())
 }

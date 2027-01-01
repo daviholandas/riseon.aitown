@@ -1,0 +1,12 @@
+{
+  "program": "/usr/local/bin/omp",
+  "allow_env": [],
+  "env": {
+    "HOME": "{{work_dir}}",
+    "PATH": "/usr/local/bin:/usr/bin:/bin",
+    "DO_NOT_TRACK": "1"
+  },
+  "no_login": true,
+  "version": ["/usr/local/bin/omp-version"],
+  "max_processes": 64
+}
