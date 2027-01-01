@@ -567,10 +567,12 @@ SH
 # Enable the coordinator only with its two required interfaces and verify cleanup.
 check_factory_coordinator() {
   local state log=$LAB/logs/factory-coordinator.log
+  state=$(factory_state)
   if factory_playbook '-e bright_coordinator_enabled=true' >"$log" 2>&1; then
     fail "coordinator accepted without agents and Telegram commands"
   fi
   grep -q 'bright_coordinator_enabled requires' "$log"
+  [[ $(factory_state) == "$state" ]] || { echo 'FAIL: refused coordinator settings changed containers'; return 1; }
   ctl sh -c 'cat >/lab/factory-coordinator.yml' <<'YAML'
 bright_agents_enabled: true
 bright_notifications_enabled: true
@@ -625,6 +627,13 @@ pool = CredentialPool('anthropic', [entry])
 assert not pool._available_entries()[0]
 assert pool._refresh_entry(entry, force=False) is None
 PY_COORDINATOR
+response=$(curl -fsS --unix-socket "$(docker volume inspect -f '{{.Mountpoint}}' aitown-bright_broker-sock)/broker.sock" \
+  -H 'Content-Type: application/json' -d '{"task_id":"coordinator-vm","memory_mb":256}' http://broker/v1/sandboxes)
+sid=$(jq -er .id <<<"$response")
+trap 'docker container stop "$sid" >/dev/null 2>&1 || true' EXIT
+docker exec "$sid" sh -ec 'test ! -e /run/aitown-coordinator && test -z "${AITOWN_COORDINATOR_ENABLED:-}"'
+curl -fsS -X DELETE --unix-socket "$(docker volume inspect -f '{{.Mountpoint}}' aitown-bright_broker-sock)/broker.sock" \
+  "http://broker/v1/sandboxes/$sid" >/dev/null
 SH
   state=$(factory_state)
   factory_playbook '-e @/lab/factory-coordinator.yml' >"$log" 2>&1 || { tail -60 "$log"; return 1; }
