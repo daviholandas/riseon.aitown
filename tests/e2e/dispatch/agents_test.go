@@ -242,6 +242,21 @@ func (f *fakeRuntime) since(n int, role string) []agentRun {
 	return out
 }
 
+// before counts the runs of a role from n to the first run of another.
+func (f *fakeRuntime) before(n int, end, role string) (count int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, run := range f.runs[n:] {
+		if run.Role == end {
+			break
+		}
+		if run.Role == role {
+			count++
+		}
+	}
+	return count
+}
+
 func (f *fakeRuntime) count() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -383,7 +398,8 @@ func TestAgentRuntimeTaskInParts(t *testing.T) {
 		moves, _ := item["allowed_moves"].([]any)
 		return slices.Contains(moves, any("ready"))
 	})
-	api.move(t, n, "refining", "ready")
+	api.json(t, "POST", api.itemPath(n)+"/move", map[string]any{"from": "refining", "to": "ready",
+		"content_version": str(api.detail(t, n), "content_version")}, 200)
 	item := awaitAgents(t, n, "the pull request", atStage("review"))
 	var order []string
 	for _, run := range runtimeFake.since(first, "engineer") {
@@ -437,7 +453,8 @@ func TestAgentRuntimeFailingChecksGoToTheLead(t *testing.T) {
 	if prompt := runtimeFake.since(first, "lead")[0].Prompt; !strings.Contains(prompt, "keeps failing its checks") {
 		t.Fatalf("the Lead was not told why: %s", prompt)
 	}
-	if got := len(runtimeFake.since(first, "engineer")); got != 4 {
+	// The Engineer may already be at work on the new plan.
+	if got := runtimeFake.before(first, "lead", "engineer"); got != 4 {
 		t.Fatalf("engineer runs before the new plan: %d", got)
 	}
 }
