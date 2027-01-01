@@ -754,6 +754,11 @@ func (s *Service) testRoleModels(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Service) putRoleModels(w http.ResponseWriter, r *http.Request) {
+	if s.agentMode() {
+		// models.json stays as it was, for a return to the Hermes-only dispatcher.
+		fail(w, http.StatusConflict, "Com o runtime de agentes, a ordem de cada papel é escolhida por CLI e modelo. Atualize a tela.")
+		return
+	}
 	role := r.PathValue("role")
 	if _, ok := policyForRole(role); !ok {
 		fail(w, http.StatusNotFound, "Papel não encontrado.")
@@ -795,6 +800,11 @@ func (s *Service) putRoleModels(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Service) deleteRoleModels(w http.ResponseWriter, r *http.Request) {
+	if s.agentMode() {
+		// models.json stays as it was, for a return to the Hermes-only dispatcher.
+		fail(w, http.StatusConflict, "Com o runtime de agentes, a ordem de cada papel é escolhida por CLI e modelo. Atualize a tela.")
+		return
+	}
 	role := r.PathValue("role")
 	if _, ok := policyForRole(role); !ok {
 		fail(w, http.StatusNotFound, "Papel não encontrado.")

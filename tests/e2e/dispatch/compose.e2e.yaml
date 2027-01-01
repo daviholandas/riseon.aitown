@@ -61,6 +61,8 @@ services:
       HTTPS_PROXY: http://dispatcher-egress-proxy:3128
       DISPATCHER_LISTEN: ":8080"
       DISPATCHER_RUNNER_SOCKET: /run/hermes-runner/runner.sock
+      # Empty except in the agent runtime phase (E2E_AGENTS=1): the test container then serves a fake runtime.
+      DISPATCHER_AGENTS_SOCKET: ${E2E_AGENTS_SOCKET:-}
       DISPATCHER_STATE: /var/lib/aitown/dispatcher
       DISPATCHER_APP_KEY: /run/secrets/github-app.pem
       DISPATCHER_APP_ID: "1"
@@ -68,6 +70,7 @@ services:
       DISPATCHER_PASSWORD_HASH: ${E2E_PASSWORD_HASH:?set E2E_PASSWORD_HASH}
     volumes:
       - ${E2E_DIR:?set E2E_DIR}/runner:/run/hermes-runner:ro
+      - ${E2E_DIR}/agents:/run/agent-runtime:ro
       - dispatcher-state:/var/lib/aitown/dispatcher
       - hermes-workspaces:/workspaces
       - ${E2E_DIR}/dispatcher.yaml:/etc/aitown/dispatcher.yaml:ro
@@ -283,6 +286,10 @@ services:
     container_name: aitown-e2e-dispatch-fake
     restart: "no"
     working_dir: /e2e
+    # Created after them, so that the workspaces volume keeps the owner their images give it.
+    depends_on:
+      - dispatcher
+      - hermes
     group_add:
       - "${DOCKER_GID:?set DOCKER_GID}"
       - "10001"
@@ -301,12 +308,16 @@ services:
       E2E_HERMES_CONTAINER: aitown-e2e-dispatch-hermes
       E2E_DISPATCHER_CONTAINER: aitown-e2e-dispatch-dispatcher
       E2E_TEST_RUN: ${E2E_TEST_RUN:-.}
+      E2E_AGENTS_SOCKET: ${E2E_AGENTS_SOCKET:-}
     volumes:
       - ${E2E_DIR}/tls/server.crt:/tls/server.crt:ro
       - ${E2E_DIR}/tls/server.key:/tls/server.key:ro
       - e2e-git:/srv/git
       - broker-sock:/run/sandbox-broker
       - ../../../bin/e2e:/e2e-bin:ro
+      # The fake agent runtime: its socket, and the checkouts its runs write into.
+      - ${E2E_DIR}/agents:/run/agent-runtime
+      - hermes-workspaces:/workspaces
       # Only the test harness talks to Docker: it restarts Hermes and the
       # dispatcher and inspects what is left behind. Hermes never sees it.
       - /var/run/docker.sock:/var/run/docker.sock

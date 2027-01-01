@@ -36,6 +36,8 @@ type result struct {
 	FailureKind string `json:"failure_kind,omitempty"`
 	RetryAt     int64  `json:"retry_at,omitempty"`
 	StopReason  string `json:"stop_reason,omitempty"`
+	// CLI is only set by the agent runtime.
+	CLI string `json:"cli,omitempty"`
 }
 
 func unixRunner(socket string) runner {
@@ -44,17 +46,27 @@ func unixRunner(socket string) runner {
 	}}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 }
 
-var errRunnerMissing = errors.New("runner receipt unavailable")
+var (
+	errRunnerMissing = errors.New("runner receipt unavailable")
+	// errNoRoom: the server cannot take another run now. The request waits and is sent again.
+	errNoRoom = errors.New("no room for another run")
+	// errRunRejected: the runner refused the request itself, for example a provider it does not serve.
+	errRunRejected = errors.New("runner rejected request")
+)
 
 func (r runner) call(ctx context.Context, method, id string, body *runRequest) (result, error) {
-	var output result
 	var b []byte
-	suffix := "/runs/" + id
+	path := "/runs/" + id
 	if body != nil {
 		b, _ = json.Marshal(body)
-		suffix = "/runs"
+		path = "/runs"
 	}
-	req, err := http.NewRequestWithContext(ctx, method, "http://runner"+suffix, bytes.NewReader(b))
+	return r.send(ctx, method, path, b)
+}
+
+func (r runner) send(ctx context.Context, method, path string, b []byte) (result, error) {
+	var output result
+	req, err := http.NewRequestWithContext(ctx, method, "http://runner"+path, bytes.NewReader(b))
 	if err != nil {
 		return output, err
 	}
@@ -67,8 +79,14 @@ func (r runner) call(ctx context.Context, method, id string, body *runRequest) (
 	if resp.StatusCode == http.StatusNotFound {
 		return output, errRunnerMissing
 	}
-	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusAccepted {
-		return output, errors.New("runner rejected request")
+	switch resp.StatusCode {
+	case http.StatusOK, http.StatusAccepted:
+	case http.StatusTooManyRequests:
+		return output, errNoRoom
+	case http.StatusBadRequest, http.StatusUnprocessableEntity:
+		return output, errRunRejected
+	default:
+		return output, errors.New("runner unavailable or busy")
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, (384<<10)+1))
 	if err != nil || len(data) > 384<<10 || json.Unmarshal(data, &output) != nil {

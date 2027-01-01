@@ -74,6 +74,8 @@ func run() error {
 	cfg.StateDir = env("DISPATCHER_STATE", "/var/lib/aitown/dispatcher")
 	cfg.Workspaces = env("DISPATCHER_WORKSPACES", "/workspaces")
 	cfg.Socket = env("DISPATCHER_RUNNER_SOCKET", "/run/hermes-runner/runner.sock")
+	// Optional: with it, roles run on agent CLIs through the agent runtime.
+	cfg.AgentsSocket = os.Getenv("DISPATCHER_AGENTS_SOCKET")
 	cfg.StaticDir = env("DISPATCHER_STATIC", "/srv/dashboard")
 	cfg.MetricsToken = os.Getenv("DISPATCHER_METRICS_TOKEN")
 	cfg.NotifyKey = os.Getenv("DISPATCHER_NOTIFY_KEY")

@@ -1573,6 +1573,109 @@ function buildConflictScenario() {
   return base;
 }
 
+// The agent runtime is configured: GET /api/v1/clis answers, and runs say which CLI did the work.
+function buildRuntimeScenario() {
+  const base = buildDefaultScenario();
+  const entry = (cli, provider, model, extra = {}) => ({
+    cli,
+    provider,
+    model,
+    label: `${cli} (${model || 'padrão'})`,
+    eligible: true,
+    ...extra,
+  });
+  const options = [
+    { cli: 'claude', label: 'Claude Code', providers: ['anthropic'] },
+    { cli: 'codex', label: 'Codex', providers: ['openai'] },
+    { cli: 'omp', label: 'omp', providers: ['zai', 'minimax', 'kilo'] },
+    { cli: 'agy', label: 'agy', providers: ['google'] },
+  ];
+  const role = (id, label, entries, extra = {}) => ({
+    role: id,
+    label,
+    version: 0,
+    customized: false,
+    changed_at: null,
+    entries,
+    default: entries.map(({ cli, provider, model }) => ({ cli, provider, model })),
+    options,
+    ...extra,
+  });
+  const cli = (id, label, extra = {}) => ({
+    cli: id,
+    label,
+    version: '1.0.0',
+    available: true,
+    signed_in: true,
+    checked_at: ago(12),
+    check_ok: true,
+    eligible: true,
+    running: 0,
+    max_runs: 3,
+    ...extra,
+  });
+  base.clis = {
+    enabled: true,
+    warning: '',
+    limits: { agent_changes: 4, task_tokens: 400000 },
+    clis: [
+      cli('claude', 'Claude Code', {
+        signed_in: false,
+        eligible: false,
+        reason: 'Sem login válido. Renove o login no servidor.',
+        renew_command: 'aitown agent login claude',
+        renew_note: 'O comando roda no terminal da sua estação de trabalho.',
+      }),
+      cli('codex', 'Codex', {
+        running: 1,
+        renew_command: 'aitown agent login codex',
+        renew_note: 'O comando roda no terminal da sua estação de trabalho.',
+        models: [{ model: 'gpt-6.2-sol', ok: true, checked_at: ago(12) }],
+      }),
+      cli('omp', 'omp', { renew_note: 'O omp não tem login.' }),
+      cli('agy', 'agy', { check_ok: false, eligible: false, reason: 'A verificação desta versão falhou.', check_error: 'sem resposta' }),
+    ],
+    roles: [
+      role('engineer', 'Engineer', [
+        entry('claude', 'anthropic', 'claude-sonnet-5-6', { eligible: false, reason: 'Sem login válido.' }),
+        entry('codex', 'openai', 'gpt-6.2-sol'),
+        entry('omp', 'zai', 'zai/glm-5.4', { warning: 'Este modelo ainda não foi testado nesta versão.' }),
+      ]),
+      role('reviewer', 'Reviewer', [entry('omp', 'zai', 'zai/glm-5.4'), entry('codex', 'openai', 'gpt-6.2-sol')]),
+    ],
+  };
+
+  const item = base.items.find((i) => i.number === 101);
+  const failed = {
+    ...item.run,
+    id: 'run-101-1',
+    role: 'engineer',
+    state: 'failed',
+    cli: 'claude',
+    provider: 'anthropic',
+    model: 'claude-sonnet-5-6',
+    error: 'O login do provedor foi recusado.',
+    failure_kind: 'login',
+    next_step: 'change',
+    work_saved: true,
+    work_note: 'O trabalho desta execução está guardado na branch.',
+  };
+  const takeover = {
+    ...item.run,
+    id: 'run-101-2',
+    role: 'engineer',
+    attempt: 2,
+    cli: 'codex',
+    provider: 'openai',
+    model: 'gpt-6.2-sol',
+    took_over_from: 'Claude Code (claude-sonnet-5-6)',
+    takeover_reason: 'O login foi recusado.',
+  };
+  item.runs = [failed, takeover];
+  item.run = takeover;
+  return base;
+}
+
 export function createScenarioState(name = 'default') {
   switch (name) {
     case 'empty':
@@ -1589,6 +1692,8 @@ export function createScenarioState(name = 'default') {
       return clone(buildHistoryScenario());
     case 'traces':
       return clone(buildTracesScenario());
+    case 'runtime':
+      return clone(buildRuntimeScenario());
     case 'default':
     default:
       return clone(buildDefaultScenario());

@@ -60,6 +60,15 @@ type record struct {
 	InfraStops          int          `json:",omitempty"`
 	InfraAutoContinues  int          `json:",omitempty"`
 	InfraLastContinueAt time.Time    `json:",omitempty"`
+
+	// Agent runtime (agents_work.go).
+	AgentQueue   []agentWork             `json:",omitempty"`
+	AgentChains  map[string][]AgentEntry `json:",omitempty"` // by role: the configuration the item started with
+	AgentChanges map[string]int          `json:",omitempty"` // by stage
+	TokenBase    int64                   `json:",omitempty"`
+	Authors      []string                `json:",omitempty"` // companies behind the work saved on the branch
+	Replans      int                     `json:",omitempty"`
+	ReplanNote   string                  `json:",omitempty"` // set while the Lead has to plan again
 }
 
 type itemClosing struct {
@@ -124,6 +133,13 @@ type execution struct {
 	IsCorrection     bool
 	SourceCheckoutID string       // Non-empty while handing a kept Engineer checkout to ID.
 	Models           []ModelEntry `json:"models,omitempty"`
+	// Work is set when the agent runtime is configured: the agent of this run and what came before it.
+	Work *agentWork `json:",omitempty"`
+	// Correction and Refunded are what the start consumed, given back when the run never starts.
+	Correction *formatCorrection `json:",omitempty"`
+	Refunded   bool              `json:",omitempty"`
+	// Failure is the failure being settled while the work of the run is saved.
+	Failure *agentFailure `json:",omitempty"`
 }
 
 type budget struct {
@@ -135,6 +151,8 @@ type diskState struct {
 	Items    map[string]*record
 	Days     map[string]budget
 	Notify   *notifyState `json:"Notify,omitempty"`
+	// AgentHolds keeps agents out of the queue after quota, login and provider failures.
+	AgentHolds map[string]agentHold `json:",omitempty"`
 }
 
 type stateFile struct {

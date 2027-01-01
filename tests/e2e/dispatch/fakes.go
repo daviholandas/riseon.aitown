@@ -375,6 +375,12 @@ func (g *github) issuesAPI(w http.ResponseWriter, r *http.Request, tail []string
 }
 
 func (g *github) pullsAPI(w http.ResponseWriter, r *http.Request, tail []string, body []byte) {
+	// The head of an open pull request follows its branch, as on GitHub.
+	for _, p := range g.pulls {
+		if head := g.ref(p.Head.Ref); p.State == "open" && head.SHA != "" {
+			p.Head = head
+		}
+	}
 	if len(tail) == 0 {
 		switch r.Method {
 		case "GET":
@@ -501,7 +507,7 @@ func (g *github) gitHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body, _ := io.ReadAll(r.Body)
-	cmd := exec.Command("/usr/libexec/git-core/git-http-backend")
+	cmd := exec.Command(env("E2E_GIT_BACKEND", "/usr/libexec/git-core/git-http-backend"))
 	cmd.Env = append(os.Environ(),
 		"GIT_PROJECT_ROOT="+g.gitRoot,
 		"GIT_HTTP_EXPORT_ALL=1",

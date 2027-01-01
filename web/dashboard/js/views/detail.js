@@ -6,6 +6,8 @@ import {
   CHECK_LABELS,
   EVENT_KIND_LABELS,
   FAILURE_KIND_LABELS,
+  agentText,
+  runAgentNotes,
   NO_DATA,
   PROJECT_PAUSED_MESSAGE,
   REVIEW_DECISION_LABELS,
@@ -484,7 +486,7 @@ function renderRunFailureBox(run, trace) {
 
 function renderLiveBar(run, summary) {
   const modelText =
-    `${formatNullable(summary.activeProvider || run.provider)} / ${formatNullable(summary.activeModel || run.model)}`;
+    agentText(run, summary.activeProvider || run.provider, summary.activeModel || run.model);
   const currentTitle = summary.currentStep
     ? sanitizeSingleLine(summary.currentStep.title || STEP_KIND_LABELS[summary.currentStep.kind] || NO_DATA)
     : 'Aguardando próximo passo…';
@@ -1256,7 +1258,7 @@ export function renderDetailView(state, actions) {
       const hideDupError = isLatestRun && showProblemPanel && (!runErrorNorm || runErrorNorm === panelReasonNorm);
       const showRunFailure = run.state === 'failed' && !hideDupError && !(isLatestRun && historicalFailure);
       const modelText =
-        `${formatNullable(summary.activeProvider || run.provider)} / ${formatNullable(summary.activeModel || run.model)}`;
+        agentText(run, summary.activeProvider || run.provider, summary.activeModel || run.model);
       const durationText = formatDurationBetween(run.started_at, run.finished_at);
       const summaryInfo = run.summary ? shortenRunSummary(run.summary) : null;
 
@@ -1342,6 +1344,7 @@ export function renderDetailView(state, actions) {
             ),
           ),
           el('div', { class: 'run-model-line muted-text', text: sanitizeSingleLine(modelText) }),
+          ...runAgentNotes(run).map((note) => el('p', { class: 'run-agent-note', text: note })),
           renderRunReviewLine(run),
           active
             ? el(
@@ -1365,7 +1368,7 @@ export function renderDetailView(state, actions) {
   const claimSummary = latestRun && latestRun.summary ? shortenRunSummary(latestRun.summary) : null;
   const claimText = claimSummary && claimSummary.text ? claimSummary.text : NO_DATA;
   const claimMeta = latestRun
-    ? `${roleLabel(latestRun.role)} · ${sanitizeSingleLine(formatNullable(latestRun.provider))} / ${sanitizeSingleLine(formatNullable(latestRun.model))}`
+    ? `${roleLabel(latestRun.role)} · ${sanitizeSingleLine(agentText(latestRun))}`
     : 'Nenhuma execução registrada';
 
   const pr = item.pr;

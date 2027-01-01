@@ -411,6 +411,8 @@ func notifyFailureText(item board.Item, run *board.Run) (what, next string) {
 	}
 
 	switch {
+	case isAgentLimit(raw) && item.Problem != nil:
+		return raw, item.Problem.OwnerAction
 	case item.OwnerAction != nil && *item.OwnerAction == "accept_history" || strings.Contains(lower, "histórico de labels"):
 		return "O histórico de labels não pôde ser determinado.",
 			`Confira as labels atuais desta issue no GitHub. Se estiverem corretas, clique em "Aceitar histórico" no painel.`
@@ -746,7 +748,8 @@ func (s *Service) emitItemTransitionLocked(item board.Item, prev notifiedItem, p
 	}
 	if item.Run != nil && item.Run.State == "failed" && item.Run.ID != prev.LastFailedRunID {
 		autoCorrecting := r != nil && r.FormatCorrection != nil && r.Active == nil
-		if !autoCorrecting && !isHistoricalFailedRunItem(item, item.Run) {
+		// A run the factory tries again or hands over has its own single message.
+		if !autoCorrecting && item.Run.NextStep == "" && !isHistoricalFailedRunItem(item, item.Run) {
 			what, next := notifyFailureText(item, item.Run)
 			return s.emitProblemAlertLocked(item, fmt.Sprintf("%s Etapa atual: %s.", what, stageText), next, dashURL, now, false)
 		}
@@ -1147,7 +1150,7 @@ func (s *Service) checkStalledRuns(ctx context.Context) {
 		if now.Sub(latest) < notifyStallThreshold {
 			continue
 		}
-		payload, err := s.runner.trace(ctx, cand.runID)
+		payload, err := s.runnerFor(cand.runID).trace(ctx, cand.runID)
 		if err != nil {
 			// Runner trace is unreadable (e.g. Hermes restarting or down): progress is unknown, retry next tick.
 			continue

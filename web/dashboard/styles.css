@@ -2977,6 +2977,89 @@ dialog.modal-dialog::backdrop {
   }
 }
 
+/* Agent runtime: CLIs and order per role */
+.cli-card {
+  align-content: start;
+}
+
+.cli-facts {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 4px 12px;
+  margin: 0;
+  font-size: 13px;
+}
+
+.cli-facts dt {
+  color: var(--muted);
+}
+
+.cli-facts dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.cli-models,
+.role-activity {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+
+.cli-models li,
+.role-activity li,
+.cli-command {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.cli-renew {
+  display: grid;
+  gap: 4px;
+}
+
+.cli-renew-label {
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.entry-note {
+  flex-basis: 100%;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.entry-warning {
+  color: var(--warn-fg);
+}
+
+.agent-editor-row {
+  margin: 0;
+}
+
+.agent-row-fields {
+  display: grid;
+  grid-template-columns: minmax(120px, 160px) minmax(120px, 160px) minmax(0, 1fr);
+  gap: 10px;
+}
+
+@media (max-width: 640px) {
+  .agent-row-fields {
+    grid-template-columns: 1fr;
+  }
+}
+
+.run-agent-note {
+  margin: 0;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
 /* Projects screen */
 .project-page-head {
   align-items: flex-start;

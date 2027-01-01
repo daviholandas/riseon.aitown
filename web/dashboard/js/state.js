@@ -27,6 +27,7 @@ export const state = {
   preparations: { loading: false, error: null, data: null },
   agents: { loading: true, error: null, data: null },
   models: { loading: true, error: null, data: null, refreshing: false },
+  clis: { loading: true, error: null, data: null },
   metrics: { loading: true, error: null, data: null },
   detail: { loading: false, error: null, data: null, key: null },
   runTraces: {}, // `${repo}#${number}:${runId}` -> { loading, error, data }
@@ -77,6 +78,7 @@ export function clearSessionData() {
   state.preparations = { loading: false, error: null, data: null };
   state.agents = { loading: false, error: null, data: null };
   state.models = { loading: false, error: null, data: null, refreshing: false };
+  state.clis = { loading: true, error: null, data: null };
   state.metrics = { loading: false, error: null, data: null };
   state.detail = { loading: false, error: null, data: null, key: null };
   state.runTraces = {};
