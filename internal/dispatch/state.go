@@ -72,6 +72,8 @@ type record struct {
 
 	// The conversation of the item (docs/v2/orchestration.md).
 	Messages []board.Message `json:",omitempty"`
+	// Return is set while a message sends the item back: "adjust" or "scope" (messages_return.go).
+	Return string `json:",omitempty"`
 }
 
 type itemClosing struct {
@@ -143,6 +145,8 @@ type execution struct {
 	Refunded   bool              `json:",omitempty"`
 	// Failure is the failure being settled while the work of the run is saved.
 	Failure *agentFailure `json:",omitempty"`
+	// Pause says who stopped the run to give it an instruction: it is not a failure, and the work goes on.
+	Pause string `json:",omitempty"`
 }
 
 type budget struct {

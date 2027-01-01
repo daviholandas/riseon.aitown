@@ -953,6 +953,8 @@ func (s *Service) Tick(ctx context.Context) {
 	tickStart := s.epoch
 	projects := slices.Clone(s.cfg.Projects)
 	s.mu.Unlock()
+	// Before any run advances: a run that ended settles its messages before the next one starts.
+	s.tickMessages(ctx)
 
 	// Phase 1: read GitHub listings and timelines without holding s.mu so
 	// dashboard actions do not wait behind polling I/O.
@@ -1470,6 +1472,10 @@ func (s *Service) start(ctx context.Context, c card, r *record, role, digest, ba
 	changeQueued := false
 	if plan != nil {
 		run := &r.Runs[len(r.Runs)-1]
+		// A run that only corrects its answer changes nothing, so it takes no instructions.
+		if fc == nil {
+			x.Prompt = r.withInstructions(x.Prompt, role, id)
+		}
 		if s.assignAgentLocked(c, r, x, run, *plan) {
 			changeQueued = s.notifyAgentChangeLocked(c, *run)
 		}
@@ -1510,7 +1516,8 @@ func (s *Service) markStopLocked(r *record) (string, error) {
 		return "", errors.New("execution cannot be stopped")
 	}
 	id, role := r.Active.ID, r.Active.Role
-	r.Active.Stopped = true
+	// A real stop wins over a pause.
+	r.Active.Stopped, r.Active.Pause = true, ""
 	if err := s.save(); err != nil {
 		return "", err
 	}
@@ -1573,6 +1580,7 @@ func (s *Service) finishRun(ctx context.Context, c card, r *record, state, reaso
 		}
 	}
 	stampRunProblem(run, reason)
+	s.endRunMessages(r, x, run)
 	if state == "failed" && run.ProblemType == ProblemInfrastructure {
 		r.InfraStops++
 		if x.Role == "engineer" && r.RevisionHead == r.Head && r.Revision > 0 && !r.RevisionRefunded {
@@ -1805,7 +1813,7 @@ func (s *Service) entry(c card) (board.Item, board.Detail) {
 		i.AllowedMoves = []string{}
 		i.WorkStatus = s.computeWorkStatus(c, r, i)
 		slices.SortStableFunc(events, func(a, b board.Event) int { return a.At.Compare(b.At) })
-		return i, board.Detail{Item: i, Body: c.issue.Body, Runs: runs, Events: events}
+		return i, board.Detail{Item: i, Body: c.issue.Body, Runs: runs, Events: events, Messages: r.shownMessages()}
 	}
 	if len(c.undetermined) > 0 {
 		i.Blocked, i.BlockedReason = true, ptr(reasonHistory)
@@ -1864,7 +1872,7 @@ func (s *Service) entry(c card) (board.Item, board.Detail) {
 	}
 	i.WorkStatus = s.computeWorkStatus(c, r, i)
 	slices.SortStableFunc(events, func(a, b board.Event) int { return a.At.Compare(b.At) })
-	return i, board.Detail{Item: i, Body: c.issue.Body, Runs: runs, Events: events}
+	return i, board.Detail{Item: i, Body: c.issue.Body, Runs: runs, Events: events, Messages: r.shownMessages()}
 }
 
 // refreshItem republishes one item right after a write, so the board and the

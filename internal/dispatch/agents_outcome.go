@@ -3,6 +3,7 @@ package dispatch
 import (
 	"context"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -17,6 +18,8 @@ const (
 	failInterrupted = "interrupted"
 	// failOwner: only the owner can go on.
 	failOwner = "owner"
+	// failPaused is no failure: the run was paused to take an instruction, and the same agent goes on.
+	failPaused = "paused"
 )
 
 type agentFailure struct {
@@ -149,6 +152,12 @@ func (s *Service) settleFailure(ctx context.Context, c card, r *record) error {
 		} else {
 			next.Failed, run.NextStep = append(next.Failed, *w.Agent), "change"
 		}
+	case failPaused:
+		next.Retry = true
+		if sameAsBefore {
+			next.Tries = w.Tries
+		}
+		run.WorkNote = strings.TrimSpace("Pausada para receber uma instrução. " + run.WorkNote)
 	default:
 		next.Retry, next.Keep, block = true, f.Class != failOwner, true
 		if sameAsBefore {

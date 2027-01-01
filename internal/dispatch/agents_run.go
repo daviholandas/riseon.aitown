@@ -138,6 +138,7 @@ func (s *Service) requeue(c card, r *record, delay time.Duration) error {
 	}
 	r.Runs = r.Runs[:len(r.Runs)-1]
 	r.Active = nil
+	r.releaseInstructions(x.ID)
 	slog.Info("run returned to the queue", "repo", c.repo, "issue", c.issue.Number, "run_id", x.ID, "role", x.Role)
 	if err := s.save(); err != nil {
 		return err
