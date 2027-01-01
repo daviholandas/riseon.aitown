@@ -6,12 +6,17 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { ingest, nextAlarm, retryDelay, silence } from "../src/monitor.js";
-import { eventText, profileOf, validPacket } from "../src/protocol.js";
+import { pack, plain, rich, unpack } from "../src/message.js";
+import { eventAlert, problemCodes, profileOf, validPacket } from "../src/protocol.js";
 import { handoverKey, key, runtime } from "./runtime.js";
 
 const minute = 60_000;
 const stream = "0123456789abcdef0123456789abcdef";
 const valid = (stamp, events = []) => ({ stream, checked: Math.floor(stamp / 1000), paused: false, events });
+const untimed = (html) => html.replace(/<footer>.*<\/footer>$/, "");
+const title = (html) => html.match(/<h3>(.*?)<\/h3>/)[1];
+const quote = (html) => html.match(/<blockquote>(.*?)<\/blockquote>/)[1];
+const row = (name, v) => `<tr><td>${name}</td><td>${v}</td></tr>`;
 
 function send(mf, stamp, packet, { secret = key, body = JSON.stringify(packet), origin = "bright", streamBody = false } = {}) {
   const signature = createHmac("sha256", secret).update(`v1\n${origin}\n${stamp}\n${body}`).digest("hex");
@@ -50,9 +55,11 @@ test("fake clock detects silence, increasing reminders and recovery", () => {
   silence(state, base + 40 * minute, 10 * minute, enqueue);
   assert.equal(nextAlarm(state, 10 * minute), base + 160 * minute);
   assert.equal(beat(base + 50 * minute), 204);
-  assert.match(texts[0], /bright parou de responder/);
-  assert.match(texts[1], /continua sem responder há 40 min/);
-  assert.match(texts[2], /voltou a responder após 50 min/);
+  assert.equal(texts[0].title, "bright parou de responder");
+  assert.equal(texts[1].title, "bright continua sem responder há 40 min");
+  assert.deepEqual(texts[1].fields, [["Servidor", "bright"], ["Sem resposta há", "40 min"], ["Desde", { since: base }]]);
+  assert.equal(texts[2].title, "bright voltou a responder");
+  assert.deepEqual(texts[2].fields, [["Servidor", "bright"], ["Durou", "50 min"]]);
 });
 
 test("local Worker refuses wrong HMAC, stale timestamp, replay, oversized body, and unlisted fields", async (t) => {
@@ -88,7 +95,8 @@ test("local Durable Object sends outage and recovery once", async (t) => {
   await monitor.runAlarm();
   assert.equal(texts.length, 2);
   assert.match(texts[0], /parou de responder/);
-  assert.match(texts[1], /voltou a responder após 11 min/);
+  assert.equal(title(texts[1]), "🟢 bright voltou a responder");
+  assert.ok(texts[1].includes(row("Durou", "11 min")));
   t.diagnostic(texts.join(" / "));
 });
 
@@ -176,10 +184,12 @@ test("profiles refuse unconfigured origins and cross-profile reports", async (t)
   const monitor = (await mf.getDurableObjectNamespace("MONITORS")).getByName("handover");
   for (let i = 0; i < 4; i++) await monitor.runAlarm();
   assert.equal(texts.length, 4);
-  assert.match(texts[0], /^handover: PRODUÇÃO · orders \(web\) falhou na verificação de saúde\. Confira a aplicação no handover\.$/);
-  assert.match(texts[1], /^handover: staging · hello — a versão foi revertida \(versão anterior em execução\)\. Confira o deployer no handover\.$/);
-  assert.match(texts[2], /^handover: O timer do deployer está parado\. Confira o aitown-deployer\.timer no handover\.$/);
-  assert.match(texts[3], /^handover: Um certificado TLS precisa de atenção\. Confira os certificados do Caddy no handover\.$/);
+  assert.deepEqual(texts.map((text) => [title(text), quote(text)]), [
+    ["🔴 PRODUÇÃO · orders (web) falhou na verificação de saúde", "Confira a aplicação no handover."],
+    ["🔴 staging · hello — a versão foi revertida (versão anterior em execução)", "Confira o deployer no handover."],
+    ["🔴 handover: O timer do deployer está parado", "Confira o aitown-deployer.timer no handover."],
+    ["🟡 handover: Um certificado TLS precisa de atenção", "Confira os certificados do Caddy no handover."],
+  ]);
 });
 
 test("handover rejects hostile app and service names", () => {
@@ -229,8 +239,8 @@ test("many handover events stay ordered across multiple 32-event reports within 
   const monitor = (await mf.getDurableObjectNamespace("MONITORS")).getByName("handover");
   for (let i = 0; i < 40; i++) await monitor.runAlarm();
   assert.equal(texts.length, 40);
-  assert.equal(texts[0], eventText("handover", batch1.events[0], "handover"));
-  assert.equal(texts[39], eventText("handover", batch2.events[7], "handover"));
+  assert.equal(untimed(texts[0]), untimed(rich(eventAlert("handover", batch1.events[0], "handover"), now)));
+  assert.equal(untimed(texts[39]), untimed(rich(eventAlert("handover", batch2.events[7], "handover"), now)));
 });
 
 test("existing Bright Durable Object state continues working without migration", async () => {
@@ -243,7 +253,10 @@ test("existing Bright Durable Object state continues working without migration",
   ]) }, base + 60_000, 10 * minute, (text) => texts.push(text));
   assert.equal(status, 204);
   assert.equal(texts.length, 1);
-  assert.match(texts[0], /^bright: Hermes parou\. O vigia fez 2 tentativas de reinício\. Confira o serviço no bright\.$/);
+  assert.deepEqual(texts[0], {
+    icon: "🔴", title: "bright: Hermes parou", action: "Confira o serviço no bright.",
+    fields: [["Servidor", "bright"], ["Serviço", "Hermes"], ["Tentativas do vigia", "2 de reinício"]],
+  });
 });
 
 test("bright accepts hermes-runner target while handover rejects it", () => {
@@ -251,7 +264,8 @@ test("bright accepts hermes-runner target while handover rejects it", () => {
   const event = { seq: 1, code: "container-stopped", target: "hermes-runner", kind: "owner", attempts: 1 };
   assert.equal(validPacket(valid(base, [event]), "bright"), true);
   assert.equal(validPacket(valid(base, [{ ...event, attempts: 0 }]), "handover"), false);
-  assert.match(eventText("bright", event, "bright"), /^bright: executor do Hermes parou\. O vigia fez 1 tentativa de reinício\. Confira o serviço no bright\.$/);
+  assert.equal(eventAlert("bright", event, "bright").title, "bright: executor do Hermes parou");
+  assert.deepEqual(eventAlert("bright", event, "bright").fields.at(-1), ["Tentativas do vigia", "1 de reinício"]);
 });
 
 test("bright accepts the agent targets while handover rejects them", () => {
@@ -263,5 +277,151 @@ test("bright accepts the agent targets while handover rejects them", () => {
     assert.equal(validPacket(valid(base, [event]), "handover"), false, target);
   }
   const event = { seq: 1, code: "container-stopped", target: "agent-codex", kind: "owner", attempts: 2 };
-  assert.match(eventText("bright", event, "bright"), /^bright: agente Codex parou\. O vigia fez 2 tentativas de reinício\. Confira o serviço no bright\.$/);
+  assert.equal(eventAlert("bright", event, "bright").title, "bright: agente Codex parou");
+  assert.deepEqual(eventAlert("bright", event, "bright").fields.at(-1), ["Tentativas do vigia", "2 de reinício"]);
+});
+
+// Every tag closes in order, only the allowed ones appear and no bare "<" or "&" is left.
+function wellFormed(html, allowed) {
+  const open = [];
+  const rest = html.replace(/<(\/?)([a-z0-9-]+)(?: [a-z]+(?:="[^"<>]*")?)*>/g, (_, closing, name) => {
+    assert.ok(allowed.includes(name), `tag ${name} in ${html}`);
+    if (closing) assert.equal(open.pop(), name, html);
+    else open.push(name);
+    return "";
+  });
+  assert.deepEqual(open, [], html);
+  assert.doesNotMatch(rest, /[<>]|&(?!(amp|lt|gt|quot|#39);)/, html);
+}
+const richTags = ["h3", "table", "tr", "td", "blockquote", "footer", "tg-time"];
+const plainTags = ["b", "i", "blockquote", "tg-time"];
+const forms = (alert, at) => {
+  wellFormed(rich(alert, at), richTags);
+  wellFormed(plain(alert, at), plainTags);
+};
+
+test("every problem code of both profiles renders in both forms", () => {
+  const targets = { bright: { "container-": "hermes", certificate: "dashboard" },
+    handover: { "container-": "caddy", "app-failed": "production/orders", "app-rolled-back": "staging/hello", "app-": "production/orders/web" } };
+  const yellow = ["disk", "memory", "certificate", "clock", "reboot", "backup", "restore"];
+  for (const [profile, byCode] of Object.entries(targets)) {
+    assert.ok(problemCodes(profile).length >= 17, profile);
+    for (const code of problemCodes(profile)) {
+      const target = Object.entries(byCode).find(([prefix]) => code.startsWith(prefix))?.[1];
+      for (const kind of ["owner", "resolved"]) {
+        const event = { seq: 1, code, target, kind, attempts: profile === "bright" ? 2 : 0 };
+        assert.equal(validPacket(valid(Date.now(), [event]), profile), true, `${profile} ${code}`);
+        const alert = eventAlert(profile, event, profile);
+        assert.equal(alert.icon, kind === "resolved" ? "🟢" : yellow.includes(code) ? "🟡" : "🔴", code);
+        assert.ok(alert.action, code);
+        forms(alert, Date.now());
+        assert.doesNotMatch(plain(alert, Date.now()), /undefined|null|NaN/);
+      }
+    }
+  }
+});
+
+test("the monitor's own alerts render in both forms, with the times it knows", () => {
+  const base = Date.UTC(2027, 0, 2, 15, 4);
+  const state = {};
+  const alerts = [];
+  const enqueue = (alert) => alerts.push(alert);
+  const beat = (now, packet) => ingest(state, { origin: "bright", stamp: now, packet }, now, 10 * minute, enqueue);
+  beat(base, valid(base));
+  beat(base + 1, { ...valid(base), test: true });
+  beat(base + 6 * minute, valid(base));
+  beat(base + 7 * minute, valid(base + 7 * minute));
+  silence(state, base + 17 * minute, 10 * minute, enqueue);
+  silence(state, base + 47 * minute, 10 * minute, enqueue);
+  beat(base + 48 * minute, valid(base + 48 * minute));
+  assert.deepEqual(alerts.map((alert) => alert.icon), ["🧪", "🔴", "🟢", "⚫", "⚫", "🟢"]);
+  for (const alert of alerts) forms(alert, base);
+  assert.ok(plain(alerts[3], base + 17 * minute).includes(
+    `Desde: <tg-time unix="${(base + 7 * minute) / 1000}" format="r">02/01 15:11 UTC</tg-time>`));
+  assert.ok(rich(alerts[1], base).endsWith(
+    `<footer><tg-time unix="${base / 1000}" format="dt">02/01 15:04 UTC</tg-time></footer>`));
+});
+
+test("every variable is escaped in both forms", () => {
+  const hostile = `<a href="x">&'`;
+  const alert = { icon: "🔴", title: hostile, fields: [[hostile, hostile]], action: hostile };
+  forms(alert, Date.now());
+  for (const html of [rich(alert, Date.now()), plain(alert, Date.now())]) {
+    assert.equal(html.split("&lt;a href=&quot;x&quot;&gt;&amp;&#39;").length - 1, 4, html);
+  }
+  forms(eventAlert(hostile, { code: "disk", kind: "owner", attempts: 0 }), Date.now());
+});
+
+test("stored rows of an earlier version stay bare text", () => {
+  for (const old of ["bright parou de responder.", "TESTE do vigia: aviso do bright recebido.", "{broken", "{\"text\":\"x\"}"]) {
+    assert.deepEqual(unpack(old), { text: old });
+  }
+  const stored = unpack(pack(eventAlert("bright", { code: "disk", kind: "owner", attempts: 0 }), Date.now()));
+  assert.equal(title(stored.rich), "🟡 bright: O disco está quase cheio");
+  assert.ok(stored.text.startsWith("<b>🟡 bright: O disco está quase cheio</b>\n"));
+});
+
+const diskEvent = [{ seq: 1, code: "disk", kind: "owner", attempts: 0 }];
+
+// Queues one alert and runs one delivery against a Telegram that answers each method as told.
+async function deliver(t, answer) {
+  const calls = [];
+  const { mf, monitor } = await setup(t, (text, method, body) => {
+    calls.push({ method, body });
+    return answer(method);
+  });
+  const now = Date.now();
+  assert.equal((await send(mf, now, valid(now, diskEvent))).status, 204);
+  await monitor.runAlarm();
+  return { calls, monitor };
+}
+
+test("Telegram receives the rich form and nothing else when it accepts it", async (t) => {
+  const { calls, monitor } = await deliver(t, () => Response.json({ ok: true }));
+  await monitor.runAlarm();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].method, "sendRichMessage");
+  const { html, ...options } = calls[0].body.rich_message;
+  assert.deepEqual(options, { skip_entity_detection: true });
+  assert.deepEqual(Object.keys(calls[0].body).sort(), ["chat_id", "rich_message"]);
+  assert.equal(title(html), "🟡 bright: O disco está quase cheio");
+  wellFormed(html, richTags);
+});
+
+for (const status of [400, 404]) {
+  test(`a ${status} on the rich form sends the plain one`, async (t) => {
+    const { calls, monitor } = await deliver(t, (method) => method === "sendRichMessage" ?
+      Response.json({ ok: false, error_code: status }, { status }) : Response.json({ ok: true }));
+    await monitor.runAlarm();
+    assert.deepEqual(calls.map((call) => call.method), ["sendRichMessage", "sendMessage"]);
+    const { text, parse_mode: mode, link_preview_options: preview } = calls[1].body;
+    assert.equal(mode, "HTML");
+    assert.deepEqual(preview, { is_disabled: true });
+    assert.ok(text.startsWith("<b>🟡 bright: O disco está quase cheio</b>\n"));
+    wellFormed(text, plainTags);
+    await assert.rejects(monitor.retryNow(), /No failed delivery/);
+  });
+}
+
+for (const status of [429, 500, 503]) {
+  test(`a ${status} on the rich form is retried without the plain one`, async (t) => {
+    const { calls, monitor } = await deliver(t, () => Response.json({ ok: false, error_code: status }, { status }));
+    assert.equal(await monitor.retryNow(), 1);
+    assert.deepEqual(calls.map((call) => call.method), ["sendRichMessage", "sendRichMessage"]);
+  });
+}
+
+test("a text row queued by the previous version is delivered as it was", async (t) => {
+  const calls = [];
+  const { mf, monitor } = await setup(t, (text, method, body) => {
+    calls.push({ method, body });
+    return Response.json({ ok: true });
+  });
+  const now = Date.now();
+  assert.equal((await send(mf, now, valid(now))).status, 204);
+  const old = "bright: Hermes parou. Confira o serviço no bright.";
+  await monitor.queueRaw(old);
+  await monitor.runAlarm();
+  await monitor.runAlarm();
+  assert.deepEqual(calls, [{ method: "sendMessage", body: { chat_id: "fixture-chat", text: old } }]);
 });

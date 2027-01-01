@@ -42,7 +42,7 @@ Findings without an automatic repair alert after at least three consecutive bad 
 
 ## 1. Set up and update the Worker (always deploy Worker first)
 
-1. Use the existing **alerts bot**, distinct from the Hermes bot. The Worker is the sole holder of the alerts bot token. It only calls `sendMessage` (plain text, no `parse_mode`) and never registers a webhook or reads bot updates. Have the owner's chat ID ready.
+1. Use the existing **alerts bot**, distinct from the Hermes bot. The Worker is the sole holder of the alerts bot token. It only calls `sendRichMessage` and, when Telegram answers 400 or 404 to that, `sendMessage` with `parse_mode` HTML and no link preview ([same look as the factory](telegram-ui.md#watchdog)). It never registers a webhook or reads bot updates. Messages still queued by an earlier version of the Worker are delivered as the plain text they are. Have the owner's chat ID ready.
 2. Generate a fresh 32-byte lowercase hex send key (`openssl rand -hex 32`) **for each server** and store it in your password manager.
    - `WATCHDOG_ORIGINS` is a comma-separated list of lowercase origin IDs. The repository default in `watchdog/worker/wrangler.toml` is `bright,handover`: both servers are part of every installation.
    - `WATCHDOG_PROFILES` maps each origin to its profile (`bright` or `handover`); the default is `bright:bright,handover:handover`. For backward compatibility, `bright` defaults to profile `bright` when omitted; **any other origin without an explicit profile is refused (HTTP 401)**.
