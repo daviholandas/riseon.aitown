@@ -33,15 +33,18 @@ func TestTelegramTemplatesMatchGitHubForms(t *testing.T) {
 				t.Fatal(err)
 			}
 			expected := map[string]bool{}
+			sawSensitive := false
 			for _, f := range form.Body {
 				if f.ID != "sensitive" {
 					expected[f.ID] = f.Validations.Required
 					continue
 				}
-				areas := map[string]bool{
-					"Touches database schema, migrations, or data access": true,
-					"Touches login, authentication, or authorization":     true,
-					"Touches payments or billing":                         true,
+				sawSensitive = true
+				areas := map[string]bool{}
+				for _, field := range telegramSensitiveFields {
+					if field.github != "" {
+						areas[field.github] = true
+					}
 				}
 				for _, option := range f.Attributes.Options {
 					if !areas[option.Label] {
@@ -52,6 +55,9 @@ func TestTelegramTemplatesMatchGitHubForms(t *testing.T) {
 				if len(areas) != 0 {
 					t.Errorf("GitHub sensitive options missing: %v", areas)
 				}
+			}
+			if !sawSensitive {
+				t.Error("GitHub form has no sensitive areas")
 			}
 			actual := map[string]bool{}
 			for _, f := range telegramTemplates[key].fields {

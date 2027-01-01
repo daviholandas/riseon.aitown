@@ -355,12 +355,22 @@ var telegramTemplates = map[string]telegramTemplate{
 	"seguranca":      {"security", []telegramField{{"vulnerability", "Descrição", "Vulnerability or Hardening Target", true}, {"acceptance", "Aceite", "Acceptance Criteria", true}}},
 }
 
+var telegramSensitiveFields = []struct{ label, github string }{
+	{"Login (sim/não)", "Touches login, authentication, or authorization"},
+	{"Pagamento (sim/não)", "Touches payments or billing"},
+	{"Banco (sim/não)", "Touches database schema, migrations, or data access"},
+	{"Segredos (sim/não)", ""},
+}
+
 func telegramTemplateFields(t telegramTemplate) string {
 	var lines []string
 	for _, f := range t.fields {
 		lines = append(lines, f.label+":")
 	}
-	return strings.Join(append(lines, "Login (sim/não):", "Pagamento (sim/não):", "Banco (sim/não):", "Segredos (sim/não):", "Prioridade (alta/média/baixa):"), "\n")
+	for _, field := range telegramSensitiveFields {
+		lines = append(lines, field.label+":")
+	}
+	return strings.Join(append(lines, "Prioridade (alta/média/baixa):"), "\n")
 }
 
 func normalizeTelegramTemplate(raw string) string {
@@ -416,7 +426,10 @@ func (a *telegramAPI) newItem(req telegramRequest, now time.Time) telegramReply 
 	for _, field := range template.fields {
 		labels = append(labels, field.label)
 	}
-	labels = append(labels, "Login (sim/não)", "Pagamento (sim/não)", "Banco (sim/não)", "Segredos (sim/não)", "Prioridade (alta/média/baixa)")
+	for _, field := range telegramSensitiveFields {
+		labels = append(labels, field.label)
+	}
+	labels = append(labels, "Prioridade (alta/média/baixa)")
 	current := ""
 	for _, line := range strings.Split(templateBody, "\n") {
 		matched := false
@@ -447,7 +460,8 @@ func (a *telegramAPI) newItem(req telegramRequest, now time.Time) telegramReply 
 		}
 	}
 	sensitive := false
-	for _, label := range []string{"Login (sim/não)", "Pagamento (sim/não)", "Banco (sim/não)", "Segredos (sim/não)"} {
+	for _, field := range telegramSensitiveFields {
+		label := field.label
 		switch strings.ToLower(strings.TrimSpace(values[label])) {
 		case "sim":
 			sensitive = true
