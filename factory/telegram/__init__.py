@@ -61,11 +61,41 @@ def register(ctx):
         ctx.register_telegram_handler(wire)
 
 
+MENU = (
+    ("projeto", "Conectar projeto"), ("nova", "Criar item"),
+    ("mover", "Mover item"), ("quadro", "Ver quadro"),
+    ("status", "Ver estado da fábrica"), ("metricas", "Ver métricas"),
+    ("ajuda", "Ver comandos da fábrica"),
+)
+
+
+def install_menu(adapter, owner):
+    if adapter is None or not owner.isdecimal() or int(owner) <= 0:
+        return
+    original = adapter._register_command_menu
+
+    async def register_menu():
+        from telegram import BotCommand, BotCommandScopeChat
+        from hermes_cli.commands_platforms import telegram_menu_commands, telegram_menu_max_commands
+
+        await original()
+        commands, _ = await asyncio.to_thread(telegram_menu_commands, max_commands=telegram_menu_max_commands())
+        names = {name for name, _ in MENU}
+        combined = list(MENU) + [(name, description) for name, description in commands if name not in names]
+        await adapter._bot.set_my_commands(
+            [BotCommand(name, str(description or "")[:256]) for name, description in combined[:100]],
+            scope=BotCommandScopeChat(chat_id=int(owner)),
+        )
+
+    adapter._register_command_menu = register_menu
+
+
 def wire(application, _adapter):
     from telegram import InlineKeyboardButton, InlineKeyboardMarkup
     from telegram.ext import ApplicationHandlerStop, CallbackQueryHandler, CommandHandler
 
     owner = os.environ.get("AITOWN_TELEGRAM_OWNER", "")
+    install_menu(_adapter, owner)
 
     async def handle(update, _context):
         try:

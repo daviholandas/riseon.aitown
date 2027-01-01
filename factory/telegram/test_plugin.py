@@ -55,6 +55,40 @@ def fake_telegram_modules():
 
 
 class TelegramPluginTests(unittest.TestCase):
+    def test_menu_keeps_hermes_commands_in_owner_scope(self):
+        calls = []
+
+        async def original():
+            calls.append("hermes")
+
+        async def set_commands(commands, scope):
+            calls.append((commands, scope))
+
+        class Command:
+            def __init__(self, name, description):
+                self.name = name
+                self.description = description
+
+        class Scope:
+            def __init__(self, chat_id):
+                self.chat_id = chat_id
+
+        adapter = SimpleNamespace(_register_command_menu=original, _bot=SimpleNamespace(set_my_commands=set_commands))
+        modules = {
+            "telegram": SimpleNamespace(BotCommand=Command, BotCommandScopeChat=Scope),
+            "hermes_cli": SimpleNamespace(),
+            "hermes_cli.commands_platforms": SimpleNamespace(
+                telegram_menu_commands=lambda max_commands: ([('help', 'Help'), ('nova', 'old')], 0),
+                telegram_menu_max_commands=lambda: 60),
+        }
+        with mock.patch.dict(sys.modules, modules):
+            plugin.install_menu(adapter, "123")
+            asyncio.run(adapter._register_command_menu())
+        self.assertEqual(calls[0], "hermes")
+        commands, scope = calls[1]
+        self.assertEqual(scope.chat_id, 123)
+        self.assertEqual([c.name for c in commands], list(plugin.COMMANDS) + ["help"])
+
     def test_register_gated_by_env(self):
         calls = []
         ctx = SimpleNamespace(register_telegram_handler=calls.append)
