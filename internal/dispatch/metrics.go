@@ -41,6 +41,14 @@ func (s *Service) metrics(w http.ResponseWriter, r *http.Request) {
 		durations[stage] = nil
 	}
 
+	reply(w, 200, map[string]any{"window_days": 30, "operations": map[string]any{
+		"done": done, "without_owner_fix_pct": nil, "first_pass_checks_pct": nil, "median_lead_time_hours": nil,
+		"stage_hours": durations, "deploys_failed": nil, "owner_interventions": interventions, "provider_switches": nil,
+	}, "nodes": s.nodeStates(r.Context())})
+}
+
+// nodeStates is what the metrics store knows of the two servers. It is shared by the dashboard and Telegram.
+func (s *Service) nodeStates(ctx context.Context) []nodeMetrics {
 	nodes := []nodeMetrics{{Name: "bright"}, {Name: "handover"}}
 	if s.cfg.MetricsURL != "" {
 		queries := []string{
@@ -54,7 +62,7 @@ func (s *Service) metrics(w http.ResponseWriter, r *http.Request) {
 		values := make([]map[string]float64, len(queries))
 		var wg sync.WaitGroup
 		for n, q := range queries {
-			wg.Go(func() { values[n], _ = s.queryMetric(r.Context(), q) })
+			wg.Go(func() { values[n], _ = s.queryMetric(ctx, q) })
 		}
 		wg.Wait()
 		for n := range nodes {
@@ -80,10 +88,7 @@ func (s *Service) metrics(w http.ResponseWriter, r *http.Request) {
 			node.Backup, node.Restore = stamp(4), stamp(5)
 		}
 	}
-	reply(w, 200, map[string]any{"window_days": 30, "operations": map[string]any{
-		"done": done, "without_owner_fix_pct": nil, "first_pass_checks_pct": nil, "median_lead_time_hours": nil,
-		"stage_hours": durations, "deploys_failed": nil, "owner_interventions": interventions, "provider_switches": nil,
-	}, "nodes": nodes})
+	return nodes
 }
 
 // metricOperations is shared by the dashboard and Telegram.

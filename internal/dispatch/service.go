@@ -94,6 +94,8 @@ type Service struct {
 	notifyReason    string
 	fatal           error
 	auth            *auth
+
+	telegramCommands bool // set by TelegramHandler: messages may then open screens of the panel
 }
 
 var loginPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}$`)

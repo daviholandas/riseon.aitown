@@ -48,22 +48,22 @@ func TestMessageFromTelegram(t *testing.T) {
 
 	// Without arguments: the running tasks, and a button leads to a message to copy.
 	list := command(3, "orientar", "")
-	if len(list.Buttons) != 1 || !strings.Contains(list.Buttons[0].Label, "#12") {
+	if len(tokens(list)) != 1 || !strings.Contains(tokens(list)[0].Label, "#12") {
 		t.Fatalf("running tasks: %+v", list)
 	}
-	if picked := command(4, "pick", list.Buttons[0].Token); !strings.Contains(picked.Text, "<pre>/orientar 12 </pre>") {
+	if picked := command(4, "token", tokens(list)[0].Token); !strings.Contains(picked.Text, "<pre>/orientar 12 </pre>") {
 		t.Fatalf("picked: %+v", picked)
 	}
 
 	asked := command(5, "orientar", "12 Keep <both> totals.\nDo not round.")
-	if asked.Confirmation == "" || !strings.Contains(asked.Text, "o Engenheiro") || !strings.Contains(asked.Text, "Claude Code") ||
+	if confirmation(asked) == "" || !strings.Contains(asked.Text, "o Engenheiro") || !strings.Contains(asked.Text, "Claude Code") ||
 		!strings.Contains(asked.Text, "&lt;both&gt;") {
 		t.Fatalf("confirmation: %+v", asked)
 	}
 	if len(f.record12().Messages) != 0 {
 		t.Fatal("sent before the confirmation")
 	}
-	if done := command(6, "confirm", asked.Confirmation); !strings.Contains(done.Text, "Enviada") {
+	if done := command(6, "token", confirmation(asked)); !strings.Contains(done.Text, "Enviada") {
 		t.Fatalf("confirmed: %+v", done)
 	}
 	got := f.message(t, "tg-5")
@@ -74,7 +74,7 @@ func TestMessageFromTelegram(t *testing.T) {
 	// The daily limit.
 	again := command(7, "orientar", "12 One more.")
 	f.s.state.data.Telegram.Guide = telegramGuideLimit
-	if over := command(8, "confirm", again.Confirmation); !strings.Contains(over.Text, "Limite") || len(f.record12().Messages) != 1 {
+	if over := command(8, "token", confirmation(again)); !strings.Contains(over.Text, "Limite") || len(f.record12().Messages) != 1 {
 		t.Fatalf("limit: %+v", over)
 	}
 	f.s.state.data.Telegram.Guide = 0
@@ -84,10 +84,10 @@ func TestMessageFromTelegram(t *testing.T) {
 		pending := command(9, "orientar", "12 Change it.")
 		f.f.addLabel(12, control, testOwner)
 		for _, answer := range []telegramReply{
-			command(10, "confirm", pending.Confirmation),
+			command(10, "token", confirmation(pending)),
 			command(11, "orientar", "12 Change it."),
 		} {
-			if !strings.Contains(answer.Text, "pelo painel") || !strings.Contains(answer.Text, "https://factory.example.com") || answer.Confirmation != "" {
+			if !strings.Contains(answer.Text, "pelo painel") || !strings.Contains(answer.Text, "https://factory.example.com") || confirmation(answer) != "" {
 				t.Fatalf("%s: %+v", control, answer)
 			}
 		}
@@ -119,7 +119,7 @@ func TestMessageFromTelegramNeedsTheRuntime(t *testing.T) {
 	_, _, h, _, _ := newTelegramTestService(t)
 	_, help := callTelegram(t, h, testTelegramOwner, 1, "ajuda", "")
 	_, answer := callTelegram(t, h, testTelegramOwner, 2, "orientar", "12 x")
-	if strings.Contains(help.Text, "/orientar") || !strings.Contains(answer.Text, "precisa do runtime") || answer.Confirmation != "" {
+	if strings.Contains(help.Text, "/orientar") || !strings.Contains(answer.Text, "precisa do runtime") || confirmation(answer) != "" {
 		t.Fatalf("help %q answer %+v", help.Text, answer)
 	}
 }
