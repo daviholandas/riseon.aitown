@@ -20,21 +20,38 @@ before = yaml.safe_dump(config)
 lead = Path("/opt/aitown/factory/profiles/architect-lead")
 for name in ("skills", "SOUL.md"):
     target = home / name
-    if not (target.is_symlink() and target.readlink() == lead / name):
+    source = lead / name
+    if name == "SOUL.md" and os.environ.get("AITOWN_COORDINATOR_ENABLED") == "1":
+        source = Path("/opt/aitown/factory/coordinator/SOUL.md")
+    if not (target.is_symlink() and target.readlink() == source):
         if target.is_dir() and not target.is_symlink():
             shutil.rmtree(target)
         else:
             target.unlink(missing_ok=True)
-        target.symlink_to(lead / name)
+        target.symlink_to(source)
 policy = yaml.safe_load((lead / "config.yaml").read_text(encoding="utf-8"))
 policy.pop("gateway", None)  # gateway.standalone is for the per-run homes aitown-hermes-role creates
 config.update(policy)
+if os.environ.get("AITOWN_AGENTS_ENABLED") == "1":
+    config["model"] = {"provider": "zai", "default": "glm-5.4"}
+    config["fallback_providers"] = [{"provider": "minimax", "model": "MiniMax-M4"}]
+    plugins = config.setdefault("plugins", {})
+    plugins["enabled"] = [p for p in plugins.get("enabled", [])
+                          if p != "claude-subscription-directsdk-experimental"]
+    disabled = plugins.setdefault("disabled", [])
+    if "claude-subscription-directsdk-experimental" not in disabled:
+        disabled.append("claude-subscription-directsdk-experimental")
 config.setdefault("security", {})["allow_lazy_installs"] = False
 config.setdefault("plugins", {})["auto_apply"] = False
 if os.environ.get("AITOWN_TELEGRAM_COMMANDS") == "1":
     enabled = config.setdefault("plugins", {}).setdefault("enabled", [])
     if "aitown-telegram" not in enabled:
         enabled.append("aitown-telegram")
+if os.environ.get("AITOWN_COORDINATOR_ENABLED") == "1":
+    enabled = config.setdefault("plugins", {}).setdefault("enabled", [])
+    if "aitown-coordinator" not in enabled:
+        enabled.append("aitown-coordinator")
+    config.setdefault("agent", {})["max_turns"] = 8
 # Hermes has no web page: the owner reaches the Lead through Telegram only.
 config.setdefault("webapp", {}).update(enabled=False)
 if os.environ.get("TELEGRAM_BOT_TOKEN"):

@@ -99,11 +99,12 @@ The interactive Hermes reaches the dispatcher on its own socket, `/run/aitown-co
 | `GET /v1/capacity` | Each CLI: ready or not, why, runs that fit now |
 | `POST /v1/actions` | `{"id","action",...}`. Answer: `applied` or `refused`, with the reason. The same `id` is applied once |
 
-Actions: every action of a Lead turn, plus `create_item` (always to Backlog), `refine` (Backlog to Refinement) and `retry` (only an item that stopped for a failure, never one that waits for a decision). There is no action to approve, move to another stage, close, change a limit, a model or a project, or publish.
+Actions: every action of a Lead turn, plus `create_item` (always to Backlog), `refine` (Backlog to Refinement) and `retry` (only an item the factory stopped for a failure of the server or of a provider; budgets and counters stay as they are, because only the owner resets them). There is no action to approve, move to another stage, close, change a limit, a model or a project, or publish.
 
 - Text that came from Hermes is marked `from: lead` and never `owner`, also when the owner dictated it. Before it sends a message, Hermes shows which task and which agent will receive it.
 - Limits for each UTC day: 20 items created, 200 actions. Above that the answer is a refusal.
-- A sensitive or blocked item, one of type `security` and one that waits for the owner only accept `message`, `stop` and `ask_owner`.
+- A sensitive or blocked item, one of type `security` and one that waits for the owner only accept `message`, `stop` and `ask_owner`. The one exception is `retry` on a blocked item that is neither sensitive nor `security`.
+- Changes and refusals are events of the item with the author Hermes. Reads, and requests above the daily limit, are not recorded. A repeated `id` is recognized for 7 days.
 - With Hermes stopped, everything continues: Lead turns are runs of the configured Lead, and the owner has the dashboard and the fixed commands.
 
 ## Capacity

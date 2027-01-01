@@ -71,7 +71,10 @@ type record struct {
 	ReplanNote   string                  `json:",omitempty"` // set while the Lead has to plan again
 
 	// The conversation of the item (docs/v2/orchestration.md).
-	Messages []board.Message `json:",omitempty"`
+	Messages              []board.Message `json:",omitempty"`
+	CoordinatorEvents     []board.Event   `json:",omitempty"`
+	CoordinatorRefusalDay string          `json:",omitempty"`
+	CoordinatorRefusals   int             `json:",omitempty"`
 }
 
 type itemClosing struct {
@@ -150,10 +153,11 @@ type budget struct {
 	Tokens int64
 }
 type diskState struct {
-	Telegram *telegramState `json:",omitempty"`
-	Items    map[string]*record
-	Days     map[string]budget
-	Notify   *notifyState `json:"Notify,omitempty"`
+	Telegram    *telegramState    `json:",omitempty"`
+	Coordinator *coordinatorState `json:",omitempty"`
+	Items       map[string]*record
+	Days        map[string]budget
+	Notify      *notifyState `json:"Notify,omitempty"`
 	// AgentHolds keeps agents out of the queue after quota, login and provider failures.
 	AgentHolds map[string]agentHold `json:",omitempty"`
 }

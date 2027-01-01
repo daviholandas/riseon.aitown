@@ -226,6 +226,74 @@ class NoSandboxBroker(BaseHTTPRequestHandler):
 
 
 class ModelControlTest(unittest.TestCase):
+    def test_runtime_never_forwards_claude_config_and_disables_plugin(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            legacy = str(root / "claude")
+            env = {"HERMES_HOME": str(root), "AITOWN_AGENTS_ENABLED": "1", "CLAUDE_CONFIG_DIR": legacy,
+                   "CLAUDE_CODE_OAUTH_TOKEN": "fixture", "ANTHROPIC_TOKEN": "fixture",
+                   "CLAUDE_SUBSCRIPTION_DIRECTSDK_CONFIG_DIR": legacy, "ANTHROPIC_API_KEY": "fixture",
+                   "ANTHROPIC_BASE_URL": "https://example.com"}
+            with mock.patch.dict(os.environ, env, clear=True):
+                runner = load_module("coordinator_runner_env", HERE / "dispatcher-runner.py")
+                launcher = load_module("coordinator_role_env", HERE / "aitown-hermes-role.py")
+                self.assertNotIn("CLAUDE_CONFIG_DIR", runner.environment())
+                self.assertNotIn("CLAUDE_CONFIG_DIR", launcher.run_environment(env, root, root / "run", "architect-lead", "a" * 26))
+                self.assertNotIn("CLAUDE_CONFIG_DIR", model_control._hermes_subprocess_env(root, env))
+                for key in ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_TOKEN", "CLAUDE_SUBSCRIPTION_DIRECTSDK_CONFIG_DIR", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL"):
+                    self.assertNotIn(key, runner.environment())
+                    self.assertNotIn(key, launcher.run_environment(env, root, root / "run", "architect-lead", "a" * 26))
+                    self.assertNotIn(key, model_control._hermes_subprocess_env(root, env))
+                profile = (ROOT / "factory/profiles/architect-lead/config.yaml").read_text(encoding="utf-8")
+                cfg = yaml.safe_load(model_control.render_config(profile, "lead", [{"provider": "zai", "model": "glm-5.4"}]))
+                self.assertNotIn(model_control.CLAUDE_PROVIDER, cfg["plugins"]["enabled"])
+                self.assertIn(model_control.CLAUDE_PROVIDER, cfg["plugins"]["disabled"])
+            with mock.patch.dict(os.environ, {"HERMES_HOME": str(root), "CLAUDE_CONFIG_DIR": legacy}, clear=True):
+                self.assertEqual(runner.environment()["CLAUDE_CONFIG_DIR"], legacy)
+                self.assertEqual(launcher.run_environment(dict(os.environ), root, root / "run", "architect-lead", "a" * 26)["CLAUDE_CONFIG_DIR"], legacy)
+
+    def test_agent_runtime_runner_refuses_legacy_models(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            home.mkdir()
+            sock = Path(tmp) / "runner.sock"
+            env = {**os.environ, "HERMES_HOME": str(home),
+                   "AITOWN_RUNNER_SOCKET": str(sock), "AITOWN_AGENTS_ENABLED": "1"}
+            proc = subprocess.Popen([sys.executable, str(HERE / "dispatcher-runner.py")], env=env,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            try:
+                deadline = time.monotonic() + 5
+                while not sock.exists() and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                self.assertTrue(sock.exists())
+                for models in (None, [{"provider": model_control.CLAUDE_PROVIDER, "model": "claude-sonnet-5-6"}]):
+                    body = {"id": "a" * 26, "role": "lead", "prompt": "hello"}
+                    if models is not None:
+                        body["models"] = models
+                    conn = http.client.HTTPConnection("runner", timeout=5)
+                    conn.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                    conn.sock.connect(str(sock))
+                    try:
+                        conn.request("POST", "/runs", json.dumps(body), {"Content-Type": "application/json"})
+                        response = conn.getresponse()
+                        self.assertEqual(response.status, 400)
+                        response.read()
+                    finally:
+                        conn.close()
+            finally:
+                proc.terminate()
+                proc.wait(timeout=10)
+
+    def test_agent_runtime_rejects_claude_and_keeps_other_models(self):
+        claude = [{"provider": model_control.CLAUDE_PROVIDER, "model": "claude-sonnet-5-6"}]
+        glm = [{"provider": "zai", "model": "glm-5.4"}]
+        with mock.patch.dict(os.environ, {"AITOWN_AGENTS_ENABLED": "1"}):
+            with self.assertRaises(ValueError):
+                model_control.validate_models("lead", claude)
+            self.assertEqual(model_control.validate_models("lead", glm), glm)
+        with mock.patch.dict(os.environ, {"AITOWN_AGENTS_ENABLED": "0"}):
+            self.assertEqual(model_control.validate_models("lead", claude), claude)
+
     def test_validation_rules(self):
         self.assertEqual(len(model_control.validate_models("lead", [
             {"provider": model_control.CLAUDE_PROVIDER, "model": "claude-sonnet-5-6"},

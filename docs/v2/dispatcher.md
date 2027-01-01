@@ -175,6 +175,16 @@ When `bright_telegram_commands_enabled: true` is configured (off by default; req
   - an independent notification sent by the dispatcher through its own `notify-gateway` channel whenever an approval comes from Telegram (showing the item and approved version digest), and
   - workflow-level diff checks against `sensitive_paths` before any branch is pushed to GitHub.
 
+## Interactive coordinator
+
+Set `bright_coordinator_enabled: true` with `bright_agents_enabled: true` and `bright_telegram_commands_enabled: true`. The installer refuses any missing dependency. It creates `coordinator/caller-key` once, gives it mode `0400`, and mounts the directory only in the dispatcher and the interactive Hermes gateway. The dispatcher serves `/run/aitown-coordinator/coordinator.sock` with mode `0600`; the coordinator key and the Telegram key cannot be exchanged. Neither the role runner nor the agent containers receive the socket or key.
+
+The coordinator reads the board, an item and agent capacity, and requests actions through the tools in `factory/coordinator`. Item and agent text are data. Hermes tells the owner which item and agent will receive a message before sending it, and directs approvals to `/mover` or the dashboard. The dispatcher checks the request independently: it cannot approve, publish, close, move beyond Refinement or change settings. Each UTC day allows 20 creations and 200 actions; request IDs survive restarts, and item history records Hermes requests and outcomes with bounded refusals.
+
+The gateway allows eight model iterations per owner message, plus the upstream budget's possible grace call, and at most one tool call per iteration. The coordinator state is in the existing backed-up `dispatcher-state` volume. Set `bright_coordinator_enabled: false` and rerun the installer to remove the socket and key; state and history remain in that volume.
+
+With the agent runtime enabled, interactive Hermes uses GLM with MiniMax fallback and disables its Claude login plugin. Legacy `models.json` Claude selections migrate to the Claude CLI, not Hermes. The runner requires an explicit model, rejects the Claude provider, disables the plugin in each rendered profile, skips its catalog and removes Claude and Anthropic credentials from child environments. Bundled provider discovery, borrowed Claude Code credentials and previously stored Anthropic OAuth entries are also disabled in this mode. Hermes cannot override the runtime and coordinator flags from its persistent `.env`. Hermes-only installations keep the existing profiles and login behavior.
+
 ## Model selection from the dashboard
 
 ![Models of each role](img/model-selection.png)

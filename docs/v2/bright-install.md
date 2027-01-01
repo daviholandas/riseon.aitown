@@ -301,6 +301,7 @@ Caddy, no dashboard password and no Caddy link for Hermes.
 | `bright_notify_env.TELEGRAM_CHAT_ID` | Owner chat id for dispatcher notifications (numeric, e.g. user or group id). Required only when `bright_notifications_enabled: true`. |
 | `bright_notify_env.NOTIFY_CALLER_KEY` | Optional shared bearer key between the dispatcher and `notify-gateway` (at least 32 characters). When omitted, the installer generates one once on the node at `notify-gateway/.caller-key` (mode 0600) and retains it across reruns. |
 | `bright_telegram_commands_enabled` / `bright_telegram_owner_id` | Optional deterministic Telegram commands overlay (`compose.telegram.yaml`, off by default). Requires `bright_notifications_enabled: true` with `bright_notify_env.TELEGRAM_CHAT_ID` equal to the positive numeric `bright_telegram_owner_id`. Generates a dedicated `telegram/caller-key` (UID 1000, mode 0400) shared only between `dispatcher` and the interactive `hermes` gateway; moves role runs to `hermes-runner`. |
+| `bright_coordinator_enabled` | Optional interactive coordinator (`compose.coordinator.yaml`, off by default). Requires the agent runtime and Telegram commands. The dedicated key and socket are shared only by the dispatcher and interactive gateway. |
 | `bright_gateway_env.FIRECRAWL_API_KEY` | Dedicated Firecrawl project, optional. The gateway enforces URL provenance for page fetches. |
 | `bright_gateway_env.AITOWN_VM_READ_TOKEN` | Optional read-only metrics identity, with `AITOWN_VICTORIAMETRICS_UPSTREAM` pointing to the approved Tailnet HTTPS endpoint. |
 
