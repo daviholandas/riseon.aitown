@@ -85,10 +85,13 @@ LC_ALL=C ls -lA --quoting-style=shell-escape -- "$p" 2>/dev/null || exit 5
 `
 
 // searchScriptTail runs grep over a directory or file into a temporary file, then prints at most lim lines.
+// grep gets the scope relative to the project root with -H, so every answer line is "path:line:text" with a
+// project-relative path, also when the scope is one file (without -H grep names a lone file operand nothing).
 // Arguments: query, flags (-F or -E), limit, result file.
 const searchScriptTail = `q=$1; flags=$2; lim=$3; out=$4
 if [ ! -e "$p" ]; then exit 4; fi
-LC_ALL=C grep -r -n -I "$flags" -e "$q" -- "$p" > "$out" 2> "$out.err"
+case "$p" in "$root") rel=. ;; *) rel=${p#"$root"/} ;; esac
+LC_ALL=C grep -r -n -I -H "$flags" -e "$q" -- "$rel" > "$out" 2> "$out.err"
 rc=$?
 if [ "$rc" -eq 2 ]; then
   cat "$out.err" 2>/dev/null >&2

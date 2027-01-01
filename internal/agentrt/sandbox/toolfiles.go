@@ -425,10 +425,11 @@ func (t *toolset) search(ctx context.Context, callID string, raw json.RawMessage
 	if matches == "" {
 		return okResult("")
 	}
-	// The sandbox paths in the answer are relative to the project root.
+	// The answer lines are "path:line:text" with the scope path relative to the project root; a search of the
+	// whole project keeps the leading "./" grep prints.
 	lines := strings.Split(strings.TrimSuffix(matches, "\n"), "\n")
 	for i, line := range lines {
-		if rest, ok := strings.CutPrefix(line, t.box.root+"/"); ok {
+		if rest, ok := strings.CutPrefix(line, "./"); ok {
 			lines[i] = rest
 		}
 	}
