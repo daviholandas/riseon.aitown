@@ -269,7 +269,8 @@ func (s *Service) telegramHome(ctx context.Context, now time.Time) telegramReply
 	}
 	rows := make([][]tgview.HTML, 0, len(stages))
 	for _, stage := range stages {
-		bar := tgview.Bar(counts[stage], most, 8)
+		// One mark is one task until a stage has more than fits.
+		bar := tgview.Bar(counts[stage], max(most, 8), 8)
 		if stage == "done" {
 			bar = ""
 		}
