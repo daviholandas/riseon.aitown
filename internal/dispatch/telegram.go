@@ -200,7 +200,7 @@ func (a *telegramAPI) command(ctx context.Context, req telegramRequest, now time
 	case "status":
 		return s.telegramStatus(ctx)
 	case "metricas":
-		return s.telegramMetrics(now)
+		return a.telegramMetrics(now, strings.Fields(req.Args))
 	default:
 		return telegramText("Use /ajuda.")
 	}
@@ -835,6 +835,21 @@ func telegramItemLine(item board.Item, multiple bool) string {
 		html.EscapeString(truncateRunes(sanitizeNotifyTitle(item.Title), 60))
 }
 
+type telegramCLIStatus struct{ Name, State string }
+type telegramCLIStatusProvider interface{ telegramCLIStates() []telegramCLIStatus }
+
+func telegramAgentLines(source any) []string {
+	provider, ok := source.(telegramCLIStatusProvider)
+	if !ok {
+		return nil
+	}
+	var lines []string
+	for _, cli := range provider.telegramCLIStates() {
+		lines = append(lines, html.EscapeString(cli.Name)+": "+html.EscapeString(cli.State))
+	}
+	return lines
+}
+
 func (s *Service) telegramStatus(ctx context.Context) telegramReply {
 	s.mu.Lock()
 	ok := s.fatal == nil
@@ -872,6 +887,7 @@ func (s *Service) telegramStatus(ctx context.Context) telegramReply {
 	}
 	s.viewMu.RUnlock()
 	lines = append(lines, fmt.Sprintf("Problemas abertos: %d · Aguardam você: %d", problems, waiting))
+	lines = append(lines, telegramAgentLines(s)...)
 	if s.cfg.MetricsURL != "" {
 		up, err := s.queryMetric(ctx, `max by(node_role)(up{job="node-exporter"})`)
 		if err == nil {
@@ -895,7 +911,67 @@ func (s *Service) telegramStatus(ctx context.Context) telegramReply {
 	return telegramText(strings.Join(lines, "\n") + "\n\n" + telegramLink(s.cfg.Origin, "Abrir painel"))
 }
 
-func (s *Service) telegramMetrics(now time.Time) telegramReply {
+func (a *telegramAPI) telegramMetrics(now time.Time, args []string) telegramReply {
+	s := a.service
+	if len(args) == 0 {
+		return s.telegramMetricsToday(now)
+	}
+	if len(args) > 2 {
+		return telegramText("Use /metricas hoje|7d|30d [projeto].")
+	}
+	var since time.Time
+	var period string
+	switch strings.ToLower(args[0]) {
+	case "hoje":
+		since, period = time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC), "Hoje (UTC)"
+	case "7d":
+		since, period = now.AddDate(0, 0, -7), "Últimos 7 dias"
+	case "30d":
+		since, period = now.AddDate(0, 0, -30), "Últimos 30 dias"
+	default:
+		return telegramText("Use /metricas hoje|7d|30d [projeto].")
+	}
+	repo := ""
+	if len(args) == 2 {
+		var ambiguous []string
+		var ok bool
+		repo, ambiguous, ok = a.resolveProject(args[1])
+		if len(ambiguous) > 1 {
+			return telegramText("Nome de projeto ambíguo. Use organização/repositório.")
+		}
+		if !ok {
+			return telegramText("Projeto não encontrado.")
+		}
+	}
+	var runs, completed int
+	var tokens int64
+	var duration time.Duration
+	s.mu.Lock()
+	for key, rec := range s.state.data.Items {
+		if repo != "" && !strings.HasPrefix(key, repo+"#") {
+			continue
+		}
+		for _, run := range rec.Runs {
+			if run.StartedAt.Before(since) || run.StartedAt.After(now) {
+				continue
+			}
+			runs++
+			tokens += run.InputTokens + run.OutputTokens
+			if run.FinishedAt != nil && run.FinishedAt.After(run.StartedAt) {
+				completed++
+				duration += run.FinishedAt.Sub(run.StartedAt)
+			}
+		}
+	}
+	s.mu.Unlock()
+	done, interventions := s.metricOperations(since, repo)
+	if repo != "" {
+		period += " · " + repo
+	}
+	return telegramText(fmt.Sprintf("<b>%s</b>\nExecuções: %d\nTokens: %d\nTempo médio (%d concluídas): %s\nConcluídos: %d · Intervenções: %d\n\n%s", html.EscapeString(period), runs, tokens, completed, (duration / time.Duration(max(completed, 1))).Round(time.Second), done, interventions, telegramLink(s.cfg.Origin+"/#metrics", "Abrir métricas")))
+}
+
+func (s *Service) telegramMetricsToday(now time.Time) telegramReply {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	day := now.Format(time.DateOnly)

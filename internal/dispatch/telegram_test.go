@@ -653,3 +653,47 @@ func TestTelegramProjectOffersPreparation(t *testing.T) {
 		t.Fatalf("preparation choice must be single use: %+v", reused)
 	}
 }
+
+func TestTelegramMetricsPeriodAndProject(t *testing.T) {
+	s, _, h, _, _ := newTelegramTestService(t, Project{Repo: "octo-org/second"})
+	now := utcNow()
+	finished := now.Add(-time.Hour)
+	s.mu.Lock()
+	s.record(testRepo, 1).Runs = []board.Run{
+		{ID: "recent", StartedAt: finished.Add(-time.Minute), FinishedAt: &finished, InputTokens: 20, OutputTokens: 5},
+		{ID: "old", StartedAt: now.AddDate(0, 0, -8), InputTokens: 100},
+	}
+	s.record("octo-org/second", 1).Runs = []board.Run{{ID: "other", StartedAt: now.Add(-time.Hour), InputTokens: 300}}
+	s.mu.Unlock()
+	s.viewMu.Lock()
+	s.details[key(testRepo, 1)] = board.Detail{Item: board.Item{Repo: testRepo, Stage: "done", StageSince: now.Add(-time.Hour)}, Events: []board.Event{{Kind: "blocked", At: now.Add(-time.Hour)}}}
+	s.viewMu.Unlock()
+	_, got := callTelegram(t, h, testTelegramOwner, 201, "metricas", "7d example")
+	for _, want := range []string{"Execuções: 1", "Tokens: 25", "1m0s", "Concluídos: 1 · Intervenções: 1"} {
+		if !strings.Contains(got.Text, want) {
+			t.Fatalf("missing %q: %+v", want, got)
+		}
+	}
+	_, bad := callTelegram(t, h, testTelegramOwner, 202, "metricas", "nunca")
+	if !strings.Contains(bad.Text, "Use /metricas") {
+		t.Fatalf("invalid period accepted: %+v", bad)
+	}
+	_, missing := callTelegram(t, h, testTelegramOwner, 203, "metricas", "7d missing")
+	if !strings.Contains(missing.Text, "Projeto não encontrado") {
+		t.Fatalf("invalid project accepted: %+v", missing)
+	}
+}
+
+type fakeTelegramCLIStatuses []telegramCLIStatus
+
+func (f fakeTelegramCLIStatuses) telegramCLIStates() []telegramCLIStatus { return f }
+
+func TestTelegramAgentStatusOptionalAndEscaped(t *testing.T) {
+	if got := telegramAgentLines(struct{}{}); len(got) != 0 {
+		t.Fatalf("unexpected unavailable agents: %v", got)
+	}
+	got := telegramAgentLines(fakeTelegramCLIStatuses{{Name: "<cli>", State: "ready"}})
+	if len(got) != 1 || got[0] != "&lt;cli&gt;: ready" {
+		t.Fatalf("bad agent state: %v", got)
+	}
+}
