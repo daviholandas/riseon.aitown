@@ -124,7 +124,15 @@ func handle(conn net.Conn, root string, cfg Config, sem chan struct{}) {
 	if json.Unmarshal(s.Bytes(), &req) != nil {
 		return
 	}
-	if req.Type != "start" {
+	switch req.Type {
+	case "health":
+		_ = w.send(message{Type: "health"})
+		return
+	case "login":
+		login(w, cfg)
+		return
+	case "start":
+	default:
 		_ = w.send(message{Type: "error", Message: "invalid request"})
 		return
 	}
