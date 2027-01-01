@@ -90,9 +90,12 @@ type BrightImagesSyncOptions struct {
 	TargetRev     string // 40-hex commit SHA
 	ImagesEnvPath string // default BrightImagesEnvPath()
 	RegistryToken string // optional, private registries; never logged
-	// IncludeAgents also resolves and verifies the five agent images (bright_agents_enabled).
+	// IncludeAgents also resolves and verifies the agent images (bright_agents_enabled).
 	IncludeAgents bool
-	CheckOnly     bool // verify without writing
+	// IncludeAgy adds agy to IncludeAgents (bright_agy_enabled). CI builds it either way, but an installation
+	// needs its digest only when it is enabled.
+	IncludeAgy bool
+	CheckOnly  bool // verify without writing
 	// HTTPClient is a test seam for the registry API.
 	HTTPClient *http.Client
 	// Cosign is a test seam: runs cosign with args and returns its stdout.
@@ -137,6 +140,15 @@ func SyncBrightImages(ctx context.Context, opts BrightImagesSyncOptions) (Bright
 	names := brightImageNames
 	if opts.IncludeAgents {
 		names = append(append([]string{}, brightImageNames...), BrightAgentImageNames...)
+		if !opts.IncludeAgy {
+			kept := make([]string, 0, len(names))
+			for _, name := range names {
+				if name != "agent-agy" {
+					kept = append(kept, name)
+				}
+			}
+			names = kept
+		}
 	}
 	host, namespace, _ := strings.Cut(opts.ImagePrefix, "/")
 	digests := map[string]string{}

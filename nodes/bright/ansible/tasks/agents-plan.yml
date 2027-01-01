@@ -1,23 +1,34 @@
 ---
 # Computes max_runs of each CLI and the container memory limits from the server memory and the inventory settings
 # (bright_sandbox_memory_mb, bright_agent_run_memory_mb). Refuses a configuration that does not fit and says by how
-# much. Included by factory.yml (the broker pool is part of every installation) and by agents.yml.
+# much. Included by tasks/factory.yml only while bright_agents_enabled is true: without agents the broker keeps its
+# own limits (compose.factory.yaml) and no server is refused for agent memory.
 - name: Load the agent memory plan constants
   ansible.builtin.include_vars: vars/agents.yml
 
-- name: Read the agent memory settings with their defaults
+- name: Read the agent memory settings and count the services that are really enabled
   ansible.builtin.set_fact:
     bright_agent_run_memory: "{{ bright_agent_run_memory_mb | default(bright_agent_run_memory_mb_default) }}"
     bright_agent_sandbox_mb: "{{ bright_sandbox_memory_mb | default(bright_sandbox_memory_mb_default) | int }}"
+    # agy joins only when it is enabled: without it the other three CLIs share the memory its container and proxy
+    # would take, and its fixed cap is not counted either.
+    bright_agent_plan_clis: "{{ bright_agent_clis + bright_agent_optional_clis
+       if (bright_agy_enabled | default(false) | bool) else bright_agent_clis }}"
+    bright_agent_fixed_memory: "{{ (bright_agent_fixed_memory_mb | int)
+       + (bright_agy_extra_fixed_mb | int if (bright_agy_enabled | default(false) | bool) else 0) }}"
+    # The Telegram overlay replaces hermes (1536 MiB) with the interactive gateway (1024 MiB) plus hermes-runner
+    # (2048 MiB): the plan counts the services that really run on this server.
+    bright_service_memory: "{{ (bright_service_memory_mb | int)
+       + (bright_telegram_extra_memory_mb | int if (bright_telegram_commands_enabled | default(false) | bool) else 0) }}"
 
 - name: Calculate the memory the agent pool has on this server
   ansible.builtin.set_fact:
     bright_agent_memory_available: >-
-      {{ ansible_facts['memtotal_mb'] | int - bright_agent_reserve_mb | int - bright_service_memory_mb | int
-         - bright_agent_sandbox_mb | int - bright_agent_fixed_memory_mb | int }}
+      {{ ansible_facts['memtotal_mb'] | int - bright_agent_reserve_mb | int - bright_service_memory | int
+         - bright_agent_sandbox_mb | int - bright_agent_fixed_memory | int }}
     bright_agent_memory_required: >-
-      {{ bright_agent_clis | map('extract', bright_agent_run_memory) | map('int') | sum
-         + (bright_agent_clis | length) * (bright_agent_host_overhead_mb | int) }}
+      {{ bright_agent_plan_clis | map('extract', bright_agent_run_memory) | map('int') | sum
+         + (bright_agent_plan_clis | length) * (bright_agent_host_overhead_mb | int) }}
 
 - name: Refuse an agent memory plan that does not fit the server
   ansible.builtin.assert:
@@ -27,14 +38,14 @@
       The agent memory plan does not fit this server by
       {{ (bright_agent_memory_required | int) - (bright_agent_memory_available | int) }} MiB: the server has
       {{ ansible_facts['memtotal_mb'] }} MiB; the reserve ({{ bright_agent_reserve_mb }} MiB), the other services
-      ({{ bright_service_memory_mb }} MiB), the sandbox pool ({{ bright_agent_sandbox_mb }} MiB) and the fixed agent
-      caps ({{ bright_agent_fixed_memory_mb }} MiB) leave {{ bright_agent_memory_available }} MiB, and one run of
-      every CLI needs {{ bright_agent_memory_required }} MiB. Lower bright_sandbox_memory_mb or
-      bright_agent_run_memory_mb.
+      ({{ bright_service_memory }} MiB), the sandbox pool ({{ bright_agent_sandbox_mb }} MiB) and the fixed agent
+      caps ({{ bright_agent_fixed_memory }} MiB) leave {{ bright_agent_memory_available }} MiB, and one run of
+      every enabled CLI needs {{ bright_agent_memory_required }} MiB. Lower bright_sandbox_memory_mb or
+      bright_agent_run_memory_mb, or turn off an optional overlay.
 
-- name: Give every CLI an equal share of the agent pool
+- name: Give every enabled CLI an equal share of the agent pool
   ansible.builtin.set_fact:
-    bright_agent_share_mb: "{{ (bright_agent_memory_available | int) // (bright_agent_clis | length) }}"
+    bright_agent_share_mb: "{{ (bright_agent_memory_available | int) // (bright_agent_plan_clis | length) }}"
 
 - name: Refuse a plan where a CLI cannot have even one run in its share
   ansible.builtin.assert:
@@ -45,8 +56,8 @@
       run (its run memory plus {{ bright_agent_host_overhead_mb }} MiB of host overhead), but its share of the agent
       pool is only {{ bright_agent_share_mb }} MiB: the plan is short by
       {{ ((bright_agent_run_memory[item] | int) + (bright_agent_host_overhead_mb | int)) - (bright_agent_share_mb | int) }} MiB.
-      Lower bright_sandbox_memory_mb or bright_agent_run_memory_mb.
-  loop: "{{ bright_agent_clis }}"
+      Lower bright_sandbox_memory_mb or bright_agent_run_memory_mb, or turn off an optional overlay.
+  loop: "{{ bright_agent_plan_clis }}"
   loop_control:
     label: "{{ item }}"
 
@@ -58,11 +69,14 @@
          + (bright_agent_host_overhead_mb | int)}) }}
   vars:
     runs: "{{ [(((bright_agent_share_mb | int) - (bright_agent_host_overhead_mb | int)) // (bright_agent_run_memory[item] | int)), 1] | max }}"
-  loop: "{{ bright_agent_clis }}"
+  loop: "{{ bright_agent_plan_clis }}"
   loop_control:
     label: "{{ item }}"
 
-- name: Sum the runs and the runtime spool of every CLI
+- name: Sum the runs, the runtime spool and the sandbox count of the broker
   ansible.builtin.set_fact:
     bright_agent_max_runs_total: "{{ bright_agent_runs.values() | map('int') | sum }}"
     bright_agent_runtime_tmp_mb: "{{ (bright_agent_runs.values() | map('int') | sum) * (bright_agent_runtime_tmp_mb_per_run | int) }}"
+    # Hermes roles open sandboxes too, so the count limit of sandboxes is the agent runs plus the Hermes role
+    # runs: the memory pool (BROKER_MAX_TOTAL_MEMORY_MB) is what refuses a sandbox, never the count.
+    bright_broker_max_concurrent: "{{ (bright_agent_runs.values() | map('int') | sum) + (bright_hermes_role_sandboxes | int) }}"

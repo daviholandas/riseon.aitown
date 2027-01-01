@@ -246,11 +246,16 @@ func TestComposeSecurityBoundaries(t *testing.T) {
 	maxSandboxPool, _ := strconv.Atoi(envDefault(brokerEnv["BROKER_MAX_TOTAL_MEMORY_MB"]))
 	maxSandboxSwap, _ := strconv.Atoi(envDefault(brokerEnv["BROKER_MAX_SWAP_MB"]))
 	maxSandboxes, _ := strconv.Atoi(envDefault(brokerEnv["BROKER_MAX_CONCURRENT"]))
-	if maxSandboxMemory <= 0 || maxSandboxPool <= 0 || maxSandboxes <= 0 || syncMiB > nodeMiB-reserveMiB {
+	if maxSandboxMemory <= 0 || maxSandboxes <= 0 || syncMiB > nodeMiB-reserveMiB {
 		t.Errorf("Bright needs %d MiB free for the toolchain sync=%d MiB", reserveMiB, syncMiB)
 	}
-	// A single sandbox may take the whole pool, never more: a sandbox above the pool could never start.
-	if maxSandboxMemory > maxSandboxPool {
+	// The factory stack runs one sandbox at a time with no pool. Only the agents overlay (compose.agents.yaml, the
+	// plan of tasks/agents-plan.yml) sets a pool; there a single sandbox may take the whole pool, never more, and
+	// tests/bright/agents_test.go checks the pool against the node memory.
+	if maxSandboxes != 1 && maxSandboxPool == 0 {
+		t.Errorf("BROKER_MAX_CONCURRENT=%d without a sandbox pool: the factory stack runs one sandbox at a time", maxSandboxes)
+	}
+	if maxSandboxPool > 0 && maxSandboxMemory > maxSandboxPool {
 		t.Errorf("BROKER_MAX_MEMORY_MB=%d exceeds the pool BROKER_MAX_TOTAL_MEMORY_MB=%d", maxSandboxMemory, maxSandboxPool)
 	}
 	// The sandbox swap is explicit and never more than half of the node's swap, so one sandbox cannot fill it.

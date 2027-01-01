@@ -315,6 +315,8 @@ func (s *state) check(now time.Time, save func() error) error {
 		phase2 := fileExists("/opt/aitown/nodes/bright/compose.factory.yaml")
 		notifyEnabled := fileExists("/opt/aitown/nodes/bright/notify-gateway/.env")
 		agentsEnabled := phase2 && fileExists("/opt/aitown/nodes/bright/compose.agents.yaml")
+		// agy has its own overlay: without it (bright_agy_enabled false) its container and proxy do not exist.
+		agyEnabled := agentsEnabled && fileExists("/opt/aitown/nodes/bright/compose.agy.yaml")
 		telegramEnabled := fileExists("/opt/aitown/nodes/bright/telegram/caller-key")
 		headscale := os.Getenv("WATCHDOG_HEADSCALE_CERT")
 		factoryCert := os.Getenv("WATCHDOG_FACTORY_CERT")
@@ -372,6 +374,10 @@ func (s *state) check(now time.Time, save func() error) error {
 				continue
 			}
 			if svc.Name == "hermes-runner" && (!phase2 || !telegramEnabled) {
+				delete(s.Problems, key)
+				continue
+			}
+			if (svc.Name == "agent-agy" || svc.Name == "agent-agy-egress") && !agyEnabled {
 				delete(s.Problems, key)
 				continue
 			}

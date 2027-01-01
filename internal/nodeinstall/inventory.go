@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -46,7 +47,8 @@ var (
 		"credential-gateway",
 	}
 	// BrightAgentImages are the agent images of .github/workflows/bright-images.yml. They are resolved and required
-	// only when bright_agents_enabled is true: an installation without agents needs none of their digests.
+	// only when bright_agents_enabled is true: an installation without agents needs none of their digests, and
+	// agy only when bright_agy_enabled is true (CI builds it either way).
 	BrightAgentImages = []string{
 		"agent-runtime",
 		"agent-claude",
@@ -333,6 +335,12 @@ func ValidateInventory(server string, inv *Inventory) []Problem {
 				add("inventory.handover_tailnet_ip", fmt.Sprintf("handover_tailnet_ip %q is not inside 100.64.0.0/10", htip), "leave handover_tailnet_ip empty for a new bright, or set it to a valid tailnet IPv4 address")
 			}
 		}
+		if inv.Bool("bright_agy_approved") && !inv.Bool("bright_agy_enabled") {
+			add("inventory.bright_agy_approved", "bright_agy_approved is true without bright_agy_enabled", "set bright_agy_enabled: true too, or clear bright_agy_approved")
+		}
+		if inv.Bool("bright_agy_enabled") && !inv.Bool("bright_agents_enabled") {
+			add("inventory.bright_agy_enabled", "bright_agy_enabled is true without bright_agents_enabled", "set bright_agents_enabled: true too, or clear bright_agy_enabled")
+		}
 		if inv.Bool("bright_factory_enabled") {
 			if p := inv.String("bright_image_prefix"); !prefixRE.MatchString(p) {
 				add("inventory.bright_image_prefix", fmt.Sprintf("bright_image_prefix %q is missing or invalid", p), "set bright_image_prefix (for example ghcr.io/your-org)")
@@ -406,7 +414,7 @@ func ValidateInventory(server string, inv *Inventory) []Problem {
 }
 
 // HasValidDigests returns true when bright_image_revision is a 40-hex SHA and all 6 digests are valid sha256 values
-// (plus the 5 agent digests when bright_agents_enabled is true).
+// (plus the agent digests of the enabled CLIs when bright_agents_enabled is true).
 func (i *Inventory) HasValidDigests() bool {
 	if !commitSHARE.MatchString(i.String("bright_image_revision")) {
 		return false
@@ -422,12 +430,17 @@ func (i *Inventory) HasValidDigests() bool {
 }
 
 // imageList is the images an installation of this inventory needs: the factory images, plus the agent images
-// when bright_agents_enabled is true.
+// when bright_agents_enabled is true. CI builds all five agent images, but agy is installed only when
+// bright_agy_enabled is true: without it its digest is not required.
 func (i *Inventory) imageList() []string {
 	if !i.Bool("bright_agents_enabled") {
 		return BrightFactoryImages
 	}
-	return append(append([]string{}, BrightFactoryImages...), BrightAgentImages...)
+	images := append(append([]string{}, BrightFactoryImages...), BrightAgentImages...)
+	if !i.Bool("bright_agy_enabled") {
+		images = slices.DeleteFunc(images, func(image string) bool { return image == "agent-agy" })
+	}
+	return images
 }
 
 // UpdateInventoryLines updates only the specified scalar values in inventory.yml while preserving all comments,

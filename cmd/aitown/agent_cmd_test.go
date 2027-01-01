@@ -197,12 +197,32 @@ func TestAgentLogoutRemovesTheLoginVolumeOnlyAfterConfirmation(t *testing.T) {
 		"rm --stop --force agent-claude",
 		"docker volume rm 'aitown-bright_agent-claude-home'",
 		"up -d --pull never --wait --no-deps agent-claude",
-		"compose.agents.yaml",
+		// The Compose command carries the overlays this server has enabled, as the installer does.
+		"sudo test -f compose.agents.yaml",
+		"sudo test -f telegram/caller-key",
+		"sudo test -f compose.agy.yaml",
+		"-f compose.telegram.yaml",
+		"-f compose.agents.yaml",
+		"-f compose.agy.yaml",
 	} {
 		if !strings.Contains(remote, want) {
 			t.Errorf("logout command lacks %q:\n%s", want, remote)
 		}
 	}
+	// A server without the agents overlay has no container to restart: only the login volume is removed.
+	env.remote = nil
+	env.answer = func(string) (string, error) { return "agents-disabled:aitown-bright_agent-claude-home\n", nil }
+	out, err = env.exec("agent", "logout", "claude")
+	if err != nil {
+		t.Fatalf("agent logout claude with agents disabled: %v (%s)", err, out)
+	}
+	if !strings.Contains(out, "disabled on Bright") {
+		t.Errorf("unexpected output for a server without agents: %s", out)
+	}
+	if len(env.remote) != 1 || !strings.Contains(env.remote[0], "if ! sudo test -f compose.agents.yaml; then") {
+		t.Errorf("logout with agents disabled must only remove the volume: %v", env.remote)
+	}
+	env.answer = nil
 	// The other CLIs' volumes are never touched.
 	if strings.Contains(remote, "agent-codex") || strings.Contains(remote, "agent-omp") || strings.Contains(remote, "agent-agy") {
 		t.Errorf("logout of claude touched another CLI: %s", remote)
@@ -219,6 +239,30 @@ func TestAgentLogoutRemovesTheLoginVolumeOnlyAfterConfirmation(t *testing.T) {
 	}
 	if len(env.remote) != 0 || !strings.Contains(out, "no login") {
 		t.Fatalf("logout omp must do nothing: %v %s", env.remote, out)
+	}
+}
+
+// A disabled agy (bright_agy_enabled false) has no container: the status says it is not installed, with no error.
+func TestAgentStatusDisabledAgyIsNotInstalled(t *testing.T) {
+	env := newAgentTestEnv(t)
+	env.answer = func(remote string) (string, error) {
+		if strings.Contains(remote, "aitown-agent-agy") {
+			return "absent\n", nil
+		}
+		return "signed_out\n", nil
+	}
+	out, err := env.exec("agent", "status", "agy")
+	if err != nil {
+		t.Fatalf("agent status agy: %v", err)
+	}
+	if !strings.Contains(out, "agy: not installed or not running") {
+		t.Errorf("unexpected status line: %s", out)
+	}
+	// The status checks the running container before it asks the CLI anything: a stopped agy exits as absent and
+	// never starts the program or its login.
+	if len(env.remote) != 1 || !strings.Contains(env.remote[0], "name=^aitown-agent-agy$") ||
+		strings.Index(env.remote[0], "echo absent; exit 0") > strings.Index(env.remote[0], "docker exec") {
+		t.Errorf("unexpected remote command: %v", env.remote)
 	}
 }
 

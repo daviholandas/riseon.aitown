@@ -1,31 +1,25 @@
 # Phase 3 of the bright: the agent CLIs and their runtime (docs/v2/agent-runtime.md). Used on top of compose.yaml and
 # compose.factory.yaml, only when bright_agents_enabled is true:
 #   docker compose -f compose.yaml -f compose.factory.yaml -f compose.agents.yaml ...
+# agy has its own overlay (compose.agy.yaml), added only when bright_agy_enabled is true.
 #
 # Isolation rules (ADR-0016, docs/v2/agent-runtime.md):
 #   * agent-runtime has no network. It reaches only the broker socket (the broker holds docker.sock), the host socket
-#     of each CLI and its own state; its API socket is mounted in the dispatcher and nowhere else.
-#   * Each agent-<cli> joins one internal network of its own with one egress proxy instance (claude, codex, agy) or
-#     the omp credential gateway instance (omp). No container reaches another agent, the dispatcher API, the main
-#     credential gateway, internal-net or the host.
+#     of each CLI, its own state, its API socket (mounted in the dispatcher and nowhere else) and the read-only image
+#     digest lookup socket of the main credential gateway.
+#   * Each agent-<cli> joins one internal network of its own with one egress proxy instance (claude, codex) or the
+#     omp credential gateway instance (omp). No container reaches another agent, the dispatcher API, the main
+#     credential gateway, internal-net or the host. The omp gateway has no digest socket.
 #   * Every agent-<cli> mounts only its host socket volume, its login volume and a tmpfs. A login volume is never
 #     shared and the runtime has no login mount.
 #   * The omp gateway is the only container that receives ZAI_API_KEY, MINIMAX_API_KEY and KILOCODE_API_KEY for omp;
 #     omp itself holds a placeholder (nodes/bright/agents/clis/omp/agent.json).
 #
-# Memory budget (the role computes every number below from the host memory and the inventory settings and refuses a
-# configuration that does not fit the server; see nodes/bright/ansible/vars/agents.yml):
-#   * Agent pool = host memory - reserve - fixed services - sandbox pool - agent fixed caps. With the defaults for a
-#     4 vCPU / 16 GiB node (15000 MiB, sandbox pool 5120 MiB, fixed services 3600 MiB, reserve 768 MiB): the agent
-#     pool is 5512 MiB = 512 fixed (agent-runtime 256, three egress proxies 64 each, omp gateway 64) + 5000 for the
-#     four CLI containers.
-#   * One run of each CLI (docs/v2/agent-clis.md): claude 512 MiB (measured ~140), codex 256 MiB (~60), omp 384 MiB
-#     (~160), agy 384 MiB (not measured). A CLI container gets max_runs x run memory + 64 MiB of host overhead, with
-#     max_runs calculated from an equal share of the CLI pool (1250 MiB): claude 2 (1088 MiB), codex 4 (1088 MiB),
-#     omp 3 (1216 MiB), agy 3 (1216 MiB); 4608 MiB of caps over 12 runs in total.
-#   * The sandbox pool (BROKER_MAX_TOTAL_MEMORY_MB, 5120 MiB by default) is shared by all sandboxes of all runs; the
-#     broker answers 429 when one more sandbox does not fit. Long sandbox lifetimes are not measured, so it stays a
-#     setting. Service caps plus the pool fit the node's memory and its 2 GiB swap (tests/bright/agents_test.go).
+# Memory and limits: the plan in nodes/bright/ansible/tasks/agents-plan.yml computes every number below from the host
+# memory and the inventory settings and refuses a configuration that does not fit the server (vars/agents.yml).
+# tests/bright/agents_test.go checks the Compose files against it. The broker takes the pool every open sandbox
+# shares (BROKER_MAX_TOTAL_MEMORY_MB) and a sandbox count that includes the Hermes role runs; without this overlay
+# compose.factory.yaml keeps the single-sandbox limits of a factory without agents.
 name: aitown-bright
 
 x-healthcheck: &healthcheck
@@ -49,10 +43,6 @@ networks:
     internal: true
   agent-codex-uplink:
     driver: bridge
-  agent-agy-net:
-    internal: true
-  agent-agy-uplink:
-    driver: bridge
   agent-omp-net:
     internal: true
   agent-omp-uplink:
@@ -61,12 +51,19 @@ networks:
 volumes:
   agent-runtime-state:
   agent-runtime-api:
+  # One tmpfs volume for the read-only image digest lookup socket alone: the credential gateway (uid 65532) owns
+  # the directory so it can create the socket, the digest group (DIGEST_SOCKET_GID, the gateway's primary group)
+  # may cross the directory and connect to the socket. It exists only with this overlay and holds nothing else.
+  agent-digest-sock:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: "size=1m,uid=65532,gid=${DIGEST_SOCKET_GID:-10002},mode=0770"
   agent-claude-sock:
   agent-claude-home:
   agent-codex-sock:
   agent-codex-home:
-  agent-agy-sock:
-  agent-agy-home:
   agent-omp-sock:
 
 services:
@@ -74,6 +71,24 @@ services:
     # The runtime API socket is shared with the dispatcher only (`/run/agent-runtime/runtime.sock`).
     volumes:
       - agent-runtime-api:/run/agent-runtime
+
+  # The agent plan replaces the single-sandbox limits of compose.factory.yaml: the pool every open sandbox shares is
+  # what refuses a sandbox, the count covers the agent runs plus the Hermes role runs (tasks/agents-plan.yml).
+  sandbox-broker:
+    environment:
+      BROKER_MAX_CONCURRENT: ${BROKER_MAX_CONCURRENT:?set BROKER_MAX_CONCURRENT}
+      BROKER_MAX_MEMORY_MB: ${BROKER_MAX_MEMORY_MB:?set BROKER_MAX_MEMORY_MB}
+      BROKER_MAX_TOTAL_MEMORY_MB: ${BROKER_MAX_TOTAL_MEMORY_MB:?set BROKER_MAX_TOTAL_MEMORY_MB}
+
+  # The read-only image digest lookup for the runs serves on a Unix socket of its own: the gateway writes it, the
+  # agent runtime reads it, nothing else mounts the volume. Without this overlay the variable is not set and the
+  # socket does not exist.
+  credential-gateway:
+    user: "65532:${DIGEST_SOCKET_GID:-10002}"
+    environment:
+      CREDENTIAL_GATEWAY_DIGEST_SOCKET: /run/aitown-digest/digest.sock
+    volumes:
+      - agent-digest-sock:/run/aitown-digest
 
   agent-runtime:
     image: ${AITOWN_IMAGE_PREFIX:?set AITOWN_IMAGE_PREFIX}/aitown-agent-runtime@${AITOWN_AGENT_RUNTIME_DIGEST:?set digest}
@@ -95,33 +110,36 @@ services:
       AITOWN_AGENT_PROFILES_DIR: /opt/aitown/factory/profiles
       AITOWN_AGENT_RUNTIME_SOCKET: /run/agent-runtime/runtime.sock
       AITOWN_AGENT_BROKER_SOCKET: /run/sandbox-broker/broker.sock
+      AITOWN_AGENT_IMAGE_DIGEST_SOCKET: /run/aitown-digest/digest.sock
       AITOWN_AGENT_CLAUDE_SOCKET: /run/agents/claude/host.sock
       AITOWN_AGENT_CODEX_SOCKET: /run/agents/codex/host.sock
       AITOWN_AGENT_OMP_SOCKET: /run/agents/omp/host.sock
-      AITOWN_AGENT_AGY_SOCKET: /run/agents/agy/host.sock
-      AITOWN_AGENT_SILENCE: ${AITOWN_AGENT_SILENCE:-5m}
-      AITOWN_AGENT_LOOP_COUNT: ${AITOWN_AGENT_LOOP_COUNT:-4}
+      # The runtime defaults (10m, 6) apply when the inventory does not set them: an empty value keeps the default.
+      AITOWN_AGENT_SILENCE: ${AITOWN_AGENT_SILENCE:-}
+      AITOWN_AGENT_LOOP_COUNT: ${AITOWN_AGENT_LOOP_COUNT:-}
       # Calculated by the playbook from the host memory (nodes/bright/ansible/vars/agents.yml).
       AITOWN_AGENT_MAX_RUNS: ${AITOWN_AGENT_MAX_RUNS:?set AITOWN_AGENT_MAX_RUNS}
       AITOWN_AGENT_CLAUDE_MAX_RUNS: ${AITOWN_AGENT_CLAUDE_MAX_RUNS:?set AITOWN_AGENT_CLAUDE_MAX_RUNS}
       AITOWN_AGENT_CODEX_MAX_RUNS: ${AITOWN_AGENT_CODEX_MAX_RUNS:?set AITOWN_AGENT_CODEX_MAX_RUNS}
       AITOWN_AGENT_OMP_MAX_RUNS: ${AITOWN_AGENT_OMP_MAX_RUNS:?set AITOWN_AGENT_OMP_MAX_RUNS}
-      AITOWN_AGENT_AGY_MAX_RUNS: ${AITOWN_AGENT_AGY_MAX_RUNS:?set AITOWN_AGENT_AGY_MAX_RUNS}
     # The runtime spools the output of a run in /tmp: one tmpfs for every run that fits (64 MiB each).
     tmpfs:
       - /tmp:size=${AITOWN_AGENT_RUNTIME_TMP_MB:?set AITOWN_AGENT_RUNTIME_TMP_MB}m,mode=1777
-    # The broker socket (never docker.sock), the API socket, the state and one host socket volume per CLI.
+    # The broker socket (never docker.sock), the API socket, the state, the digest lookup socket and one host
+    # socket volume per CLI in this overlay.
     volumes:
       - broker-sock:/run/sandbox-broker
       - agent-runtime-api:/run/agent-runtime
       - agent-runtime-state:/var/lib/aitown/agent-runtime
+      - agent-digest-sock:/run/aitown-digest
       - agent-claude-sock:/run/agents/claude
       - agent-codex-sock:/run/agents/codex
       - agent-omp-sock:/run/agents/omp
-      - agent-agy-sock:/run/agents/agy
-    # Membership in the broker socket group lets uid 1000 connect to broker.sock (mode 0660).
+    # Membership in the broker socket group lets uid 1000 connect to broker.sock (mode 0660); the digest group lets
+    # it connect to the digest lookup socket.
     group_add:
       - "${BROKER_SOCKET_GID:-10001}"
+      - "${DIGEST_SOCKET_GID:-10002}"
     cap_drop:
       - ALL
     security_opt:
@@ -244,65 +262,9 @@ services:
     cpus: 0.50
 
   # ---------------------------------------------------------------------------
-  # agy: its own internal network, its own egress proxy instance and its own login volume.
-  # ---------------------------------------------------------------------------
-  agent-agy-egress:
-    image: ${AITOWN_IMAGE_PREFIX:?set AITOWN_IMAGE_PREFIX}/aitown-sandbox-egress-proxy@${AITOWN_SANDBOX_EGRESS_PROXY_DIGEST:?set digest}
-    container_name: aitown-agent-agy-egress
-    restart: unless-stopped
-    healthcheck: *egress-healthcheck
-    read_only: true
-    environment:
-      GOMEMLIMIT: "32MiB"
-      EGRESS_PROXY_LISTEN: ":3128"
-      EGRESS_ALLOWLIST_PATH: /etc/aitown/egress-allowlist.yaml
-    volumes:
-      - ./agents/egress-allowlists/agy.yaml:/etc/aitown/egress-allowlist.yaml:ro
-    networks:
-      - agent-agy-net
-      - agent-agy-uplink
-    cap_drop:
-      - ALL
-    security_opt:
-      - no-new-privileges:true
-    pids_limit: 64
-    mem_limit: 64m
-    memswap_limit: 64m
-    cpus: 0.25
-
-  agent-agy:
-    image: ${AITOWN_IMAGE_PREFIX:?set AITOWN_IMAGE_PREFIX}/aitown-agent-agy@${AITOWN_AGENT_AGY_DIGEST:?set digest}
-    container_name: aitown-agent-agy
-    restart: unless-stopped
-    healthcheck:
-      <<: *healthcheck
-      test: ["CMD", "/usr/local/bin/agent-host", "healthcheck"]
-    depends_on:
-      agent-agy-egress:
-        condition: service_healthy
-    read_only: true
-    volumes:
-      - agent-agy-sock:/run/agent
-      - agent-agy-home:/home/agent
-    tmpfs:
-      - /tmp:size=67108864,mode=1777
-      # The private working directory of each run: tmpfs of the CLI user, never on the host disk.
-      - /run/agent/work:size=134217728,uid=1000,gid=1000,mode=0700
-    networks:
-      - agent-agy-net
-    cap_drop:
-      - ALL
-    security_opt:
-      - no-new-privileges:true
-    pids_limit: 256
-    mem_limit: ${AITOWN_AGENT_AGY_MEMORY_MB:?set AITOWN_AGENT_AGY_MEMORY_MB}m
-    memswap_limit: ${AITOWN_AGENT_AGY_MEMORY_MB:?set AITOWN_AGENT_AGY_MEMORY_MB}m
-    cpus: 0.50
-
-  # ---------------------------------------------------------------------------
   # omp: no egress proxy and no login volume (each run gets a private HOME). Its own internal network with its own
   # credential gateway instance (model routes only); only that instance receives ZAI_API_KEY, MINIMAX_API_KEY and
-  # KILOCODE_API_KEY.
+  # KILOCODE_API_KEY. It does not get the image digest lookup socket.
   # ---------------------------------------------------------------------------
   agent-omp-gateway:
     image: ${AITOWN_IMAGE_PREFIX:?set AITOWN_IMAGE_PREFIX}/aitown-credential-gateway@${AITOWN_CREDENTIAL_GATEWAY_DIGEST:?set digest}

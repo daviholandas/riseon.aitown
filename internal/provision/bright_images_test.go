@@ -265,9 +265,28 @@ func TestSyncBrightImagesAgents(t *testing.T) {
 		t.Fatalf("expected 2 cosign calls per factory image only, got %d", len(calls))
 	}
 
-	// With IncludeAgents all eleven images are verified and written.
+	// With IncludeAgents and without IncludeAgy the four other agent images are verified and written: agy is
+	// built by CI either way, but an installation needs its digest only when it is enabled.
 	calls = nil
 	opts.IncludeAgents = true
+	opts.ImagesEnvPath = filepath.Join(t.TempDir(), "bright-images.env")
+	report, err = SyncBrightImages(context.Background(), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.Status != BrightImagesStatusSynced || len(report.Digests) != 10 {
+		t.Fatalf("unexpected report %+v", report)
+	}
+	if _, ok := report.Digests[BrightImageDigestVar("agent-agy")]; ok {
+		t.Error("agent-agy digest resolved without IncludeAgy")
+	}
+	if len(calls) != 20 {
+		t.Fatalf("expected 2 cosign calls per factory and enabled agent image, got %d", len(calls))
+	}
+
+	// With IncludeAgy all eleven images are verified and written.
+	calls = nil
+	opts.IncludeAgy = true
 	opts.ImagesEnvPath = filepath.Join(t.TempDir(), "bright-images.env")
 	report, err = SyncBrightImages(context.Background(), opts)
 	if err != nil {
@@ -295,7 +314,7 @@ func TestSyncBrightImagesAgents(t *testing.T) {
 		t.Fatalf("unexpected file:\n%v", vals)
 	}
 
-	// An unpublished agent image blocks the whole installation, not just that image.
+	// An unpublished enabled agent image blocks the whole installation, not just that image.
 	reg.missing["agent-agy"] = true
 	opts.ImagesEnvPath = filepath.Join(t.TempDir(), "bright-images.env")
 	report, err = SyncBrightImages(context.Background(), opts)

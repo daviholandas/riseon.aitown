@@ -17,15 +17,19 @@
     tailnet_tcp_ports: [22, 443, 8428]
     bright_stack_dir: /opt/aitown/nodes/bright
     bright_compose: docker compose --project-directory /opt/aitown/nodes/bright
+    # One Compose command for the whole stack: every enabled overlay is part of it, so the services defined by
+    # several overlays (the dispatcher mounts of the agent runtime socket) are created once and no run recreates
+    # a container that another task file just started. tasks/factory.yml installs the overlay files and their
+    # variables before the first use of this command.
     bright_factory_compose: >-
       env -i HOME=/root PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
       {{ bright_compose }} -f {{ bright_stack_dir }}/compose.yaml -f {{ bright_stack_dir }}/compose.factory.yaml
       {{ ('-f ' ~ bright_stack_dir ~ '/compose.telegram.yaml')
          if (bright_telegram_commands_enabled | default(false) | bool) else '' }}
-    bright_agents_compose: >-
-      env -i HOME=/root PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-      {{ bright_compose }} -f {{ bright_stack_dir }}/compose.yaml -f {{ bright_stack_dir }}/compose.factory.yaml
-      -f {{ bright_stack_dir }}/compose.agents.yaml
+      {{ ('-f ' ~ bright_stack_dir ~ '/compose.agents.yaml')
+         if (bright_agents_enabled | default(false) | bool) else '' }}
+      {{ ('-f ' ~ bright_stack_dir ~ '/compose.agy.yaml')
+         if ((bright_agents_enabled | default(false) | bool) and (bright_agy_enabled | default(false) | bool)) else '' }}
     # Read-only metrics route of the dispatcher (compose.factory.yaml: metrics-query): Docker bridges only, never the
     # Tailnet or the public address.
     factory_metrics_port: 8431

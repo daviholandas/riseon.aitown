@@ -11,9 +11,14 @@
 #     codex: 256                      #   measured ~60 MiB
 #     omp: 384                        #   measured ~160 MiB
 #     agy: 384                        #   not measured
-bright_agent_clis: [claude, codex, omp, agy]
+#   bright_agent_silence: 10m         # optional: a run this long without output ends (AITOWN_AGENT_SILENCE)
+#   bright_agent_loop_count: 6        # optional: a run that repeats itself this often ends
+# The CLIs that share the agent pool. agy joins the plan only when bright_agy_enabled is true
+# (tasks/agents-plan.yml); without it its container and proxy do not exist and the other three share the memory.
+bright_agent_clis: [claude, codex, omp]
+bright_agent_optional_clis: [agy]
 # Defaults used when the inventory sets neither setting. tests/bright/agents_test.go checks that the plan the
-# playbook computes from them for a 4 vCPU / 16 GiB node matches nodes/bright/.env.example and fits the server.
+# playbook computes from them for a 4 vCPU / 16 GiB node fits the server, with and without agy and Telegram.
 bright_sandbox_memory_mb_default: 5120
 bright_agent_run_memory_mb_default:
   claude: 512
@@ -22,16 +27,25 @@ bright_agent_run_memory_mb_default:
   agy: 384
 # Host process and working directory of one CLI container beyond its runs.
 bright_agent_host_overhead_mb: 64
-# Fixed caps of the agent services: agent-runtime 256, three egress proxies 64 each, omp gateway 64.
-bright_agent_fixed_memory_mb: 512
+# Fixed caps of the agent services: agent-runtime 256, the claude and codex egress proxies 64 each and the omp
+# gateway 64. The agy proxy (64) is counted only when agy is enabled.
+bright_agent_fixed_memory_mb: 448
+bright_agy_extra_fixed_mb: 64
 # Kept free for the kernel, the Docker daemon and page cache.
 bright_agent_reserve_mb: 768
 # One tmpfs for the runtime spool per run that fits.
 bright_agent_runtime_tmp_mb_per_run: 64
+# The sandbox count limit (BROKER_MAX_CONCURRENT) above the agent runs: the dispatcher also runs one Hermes role
+# at a time, and its sandbox must not be refused for count before the memory pool refuses it.
+bright_hermes_role_sandboxes: 1
 # Caps of the other Bright services (phase 1 and phase 2, without the profiles): keep in sync with compose.yaml
 # and compose.factory.yaml; tests/bright/agents_test.go checks the sum against the real files.
 bright_service_memory_mb: 3600
-# The five project-owned agent images (same list as internal/provision/bright_images.go and the Makefile).
+# The Telegram overlay replaces hermes (1536 MiB) with the interactive gateway (1024 MiB) plus hermes-runner
+# (2048 MiB); the plan counts the services that are really enabled. Checked against the Compose files too.
+bright_telegram_extra_memory_mb: 1536
+# The five project-owned agent images (same list as internal/provision/bright_images.go and the Makefile). CI
+# builds all of them; an installation pulls the digest of agy only when bright_agy_enabled is true.
 bright_agent_images: [agent-runtime, agent-claude, agent-codex, agent-omp, agent-agy]
 # Mounted configuration files and the service that reads each one.
 bright_agent_mount_consumers:

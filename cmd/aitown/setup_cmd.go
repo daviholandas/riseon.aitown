@@ -69,7 +69,7 @@ func init() {
 	brightImagesSyncCmd.Flags().StringVar(&brightImagesEnvFile, "images-env", "", "Images env file (default $AITOWN_IMAGES_ENV_FILE or "+provision.DefaultBrightImagesEnvPath+")")
 	brightImagesSyncCmd.Flags().StringVar(&brightImagesBrightEnv, "bright-env", "/opt/aitown/nodes/bright/.env", "Bright dotenv file, read only")
 	brightImagesSyncCmd.Flags().BoolVar(&brightImagesCheckOnly, "check-only", false, "Verify without writing")
-	brightImagesSyncCmd.Flags().BoolVar(&brightImagesAgents, "agents", false, "Also resolve and verify the five agent images (bright_agents_enabled)")
+	brightImagesSyncCmd.Flags().BoolVar(&brightImagesAgents, "agents", false, "Also resolve and verify the four agent images the default overlay installs (bright_agents_enabled); add agent-agy when bright_agy_enabled")
 	_ = brightImagesSyncCmd.MarkFlagRequired("rev")
 	setupCmd.AddCommand(brightImagesSyncCmd)
 }

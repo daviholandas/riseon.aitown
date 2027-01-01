@@ -190,6 +190,7 @@ func ResolveAndVerifyImages(ctx context.Context, opts ResolveImagesOptions) (Ima
 		TargetRev:     targetRev,
 		RegistryToken: os.Getenv("AITOWN_REGISTRY_TOKEN"),
 		IncludeAgents: inv.Bool("bright_agents_enabled"),
+		IncludeAgy:    inv.Bool("bright_agy_enabled"),
 		CheckOnly:     true,
 		HTTPClient:    opts.HTTPClient,
 	})

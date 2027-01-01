@@ -1,11 +1,9 @@
 ---
-# Agent CLIs and their runtime (ADR-0016, docs/v2/agent-runtime.md). Runs only when bright_agents_enabled is true;
-# idempotent: a second run without changes creates, pulls and recreates nothing.
-- name: Load the agent plan on this server
-  ansible.builtin.include_tasks:
-    file: agents-plan.yml
-
-- name: Require the factory and a verified digest for every agent image
+# Agent CLIs and their runtime (ADR-0016, docs/v2/agent-runtime.md). Runs only while bright_agents_enabled is true,
+# after tasks/factory.yml has written the memory plan, installed the overlay files and started the dispatcher with
+# every enabled overlay: this file verifies and pulls the images, writes the omp gateway keys and starts the agent
+# services. Idempotent: a second run without changes creates, pulls and recreates nothing.
+- name: Require the factory and a verified digest for every agent image in use
   ansible.builtin.assert:
     that:
       - bright_factory_enabled | default(false) | bool
@@ -16,7 +14,7 @@
       bright_image_digests.{{ item }} (aitown node install resolves them for the revision).
   vars:
     digest: "{{ (bright_image_digests | default({})).get(item, '') }}"
-  loop: "{{ bright_agent_images }}"
+  loop: "{{ bright_agent_install_images }}"
   loop_control:
     label: "{{ item }}"
 
@@ -31,7 +29,7 @@
       - "{{ bright_image_prefix }}/aitown-{{ item }}@{{ bright_image_digests[item] }}"
   environment:
     AITOWN_SIGNING_PUBLIC_KEY: "{{ bright_image_public_key }}"
-  loop: "{{ bright_agent_images }}"
+  loop: "{{ bright_agent_install_images }}"
   loop_control:
     label: "{{ item }}"
   changed_when: false
@@ -39,36 +37,47 @@
 - name: Pull verified agent images
   ansible.builtin.command:
     argv: [docker, pull, "{{ bright_image_prefix }}/aitown-{{ item }}@{{ bright_image_digests[item] }}"]
-  loop: "{{ bright_agent_images }}"
+  loop: "{{ bright_agent_install_images }}"
   loop_control:
     label: "{{ item }}"
   register: agent_pull
   changed_when: "'Downloaded newer image' in agent_pull.stdout"
 
-- name: Create the agent configuration directories
+# agy disabled (bright_agy_enabled false): its services are not in the Compose model any more, so a container from
+# an earlier enabled run has to go, together with its overlay file and allowlist. The login volume stays like the
+# volumes of the other CLIs; with the overlay file gone the runtime is recreated below without its socket.
+- name: Find the agy containers when agy is disabled
+  ansible.builtin.command:
+    argv:
+      - docker
+      - ps
+      - -aq
+      - --filter
+      - label=com.docker.compose.project=aitown-bright
+      - --filter
+      - label=com.docker.compose.service={{ item }}
+  loop: [agent-agy, agent-agy-egress]
+  register: agy_existing
+  changed_when: false
+  when: not (bright_agy_enabled | default(false) | bool)
+
+- name: Remove the agy containers while retaining their volumes
+  ansible.builtin.command:
+    argv: "{{ ['docker', 'rm', '-f'] + agy_existing.results | map(attribute='stdout_lines') | flatten }}"
+  when:
+    - not (bright_agy_enabled | default(false) | bool)
+    - agy_existing.results | map(attribute='stdout') | select | list | length > 0
+  changed_when: true
+
+- name: Remove the agy overlay and allowlist when agy is disabled
   ansible.builtin.file:
     path: "{{ bright_stack_dir }}/{{ item }}"
-    state: directory
-    owner: root
-    group: root
-    mode: "0750"
-  loop: [agents, agents/egress-allowlists, agents/gateway, agents/omp-gateway]
-
-- name: Install the agent Compose overlay and configuration
-  ansible.builtin.copy:
-    src: "{{ playbook_dir }}/../{{ item }}"
-    dest: "{{ bright_stack_dir }}/{{ item }}"
-    mode: "0644"
-  loop:
-    - compose.agents.yaml
-    - agents/egress-allowlists/claude.yaml
-    - agents/egress-allowlists/codex.yaml
-    - agents/egress-allowlists/agy.yaml
-    - agents/gateway/omp-routes.yaml
-  register: agent_files
+    state: absent
+  loop: [compose.agy.yaml, agents/egress-allowlists/agy.yaml]
+  when: not (bright_agy_enabled | default(false) | bool)
 
 - name: Look for a running omp gateway before its keys change
-  ansible.builtin.command: "{{ bright_agents_compose }} ps -q agent-omp-gateway"
+  ansible.builtin.command: "{{ bright_factory_compose }} ps -q agent-omp-gateway"
   register: omp_gateway_running
   changed_when: false
 
@@ -87,56 +96,35 @@
   register: omp_gateway_env
   no_log: true
 
-- name: Check the agent Compose configuration
-  ansible.builtin.command: "{{ bright_agents_compose }} config --quiet"
-  changed_when: false
-
 - name: Start the omp gateway
-  ansible.builtin.command: "{{ bright_agents_compose }} up -d --pull never --wait --no-deps agent-omp-gateway"
+  ansible.builtin.command: "{{ bright_factory_compose }} up -d --pull never --wait --no-deps agent-omp-gateway"
   register: omp_gateway_up
   changed_when: omp_gateway_up.stderr is search('(Created|Recreated|Started)')
   when: not (omp_gateway_running.stdout | length > 0 and omp_gateway_env is changed)
 
 - name: Recreate the omp gateway when its keys changed
-  ansible.builtin.command: "{{ bright_agents_compose }} up -d --pull never --wait --no-deps --force-recreate agent-omp-gateway"
+  ansible.builtin.command: "{{ bright_factory_compose }} up -d --pull never --wait --no-deps --force-recreate agent-omp-gateway"
   when:
     - omp_gateway_running.stdout | length > 0
     - omp_gateway_env is changed
   changed_when: true
 
+# The same Compose command as every other task file: the broker takes the limits of the plan, the runtime is
+# recreated when its own definition changed (an enabled or disabled agy adds or removes a mount) and each CLI
+# container comes up with the limit the plan computed.
 - name: Start the agent runtime and the CLIs
   ansible.builtin.command: >-
-    {{ bright_agents_compose }} up -d --pull never --wait
-    sandbox-broker agent-runtime agent-claude-egress agent-claude agent-codex-egress agent-codex
-    agent-agy-egress agent-agy agent-omp
+    {{ bright_factory_compose }} up -d --pull never --wait
+    sandbox-broker agent-runtime agent-claude-egress agent-claude agent-codex-egress agent-codex agent-omp
+    {{ 'agent-agy-egress agent-agy' if (bright_agy_enabled | default(false) | bool) else '' }}
   register: agents_up
   changed_when: agents_up.stderr is search('(Created|Recreated|Started)')
 
-# The dispatcher gets the runtime API socket through this overlay; an older dispatcher without the mount is
-# recreated once, and a second run finds the mount and changes nothing.
-- name: Read the mounts of the running dispatcher
-  ansible.builtin.command:
-    argv:
-      - docker
-      - inspect
-      - --format
-      - "{{ '{{range .Mounts}}{{.Destination}} {{end}}' }}"
-      - aitown-bright-dispatcher-1
-  register: dispatcher_mounts
-  changed_when: false
-  failed_when: false
-
-- name: Give the dispatcher the agent runtime API socket
-  ansible.builtin.command: "{{ bright_agents_compose }} up -d --pull never --wait --no-deps --force-recreate dispatcher"
-  when:
-    - dispatcher_mounts.rc == 0
-    - "'/run/agent-runtime' not in dispatcher_mounts.stdout"
-  changed_when: true
-
-# A changed bind-mounted file needs a new mount: recreate only existing consumers of changed files.
+# A changed bind-mounted file needs a new mount: recreate only existing consumers of changed files. The overlay
+# files themselves are installed by tasks/factory.yml; only the services are converged here.
 - name: Look for running agent services with updated mounted configuration
-  ansible.builtin.command: "{{ bright_agents_compose }} ps -q {{ bright_agent_mount_consumers[item.item] }}"
-  loop: "{{ agent_files.results | selectattr('changed') | selectattr('item', 'in', bright_agent_mount_consumers) | list }}"
+  ansible.builtin.command: "{{ bright_factory_compose }} ps -q {{ bright_agent_mount_consumers[item.item] }}"
+  loop: "{{ (agent_files.results | default([])) | selectattr('changed') | selectattr('item', 'in', bright_agent_mount_consumers) | list }}"
   loop_control:
     label: "{{ item.item }}"
   register: agent_mount_running
@@ -144,7 +132,7 @@
 
 - name: Recreate running agent services with updated mounted configuration
   ansible.builtin.command: >-
-    {{ bright_agents_compose }} up -d --pull never --wait --no-deps --force-recreate
+    {{ bright_factory_compose }} up -d --pull never --wait --no-deps --force-recreate
     {{ bright_agent_mount_consumers[item.item.item] }}
   loop: "{{ agent_mount_running.results | selectattr('stdout') | list }}"
   loop_control:

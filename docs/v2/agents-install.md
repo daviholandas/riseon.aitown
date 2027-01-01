@@ -3,7 +3,10 @@
 How to turn the agent CLIs and their runtime on, sign in, check, renew, sign out and turn them off on **Bright**.
 What each part is and what it may reach is in [agent-runtime.md](agent-runtime.md); the programs, their interfaces
 and the measured numbers are in [agent-clis.md](agent-clis.md). All containers are declared in
-`nodes/bright/compose.agents.yaml`, used on top of `compose.yaml` and `compose.factory.yaml`.
+`nodes/bright/compose.agents.yaml`, used on top of `compose.yaml` and `compose.factory.yaml`; agy has its own
+overlay, `nodes/bright/compose.agy.yaml`, added only when `bright_agy_enabled` is true. The playbook builds one
+Compose command with every enabled overlay (factory, Telegram commands, agents, agy) and uses it for every task,
+so the dispatcher is created once with the runtime socket and no run recreates it.
 
 ## What runs
 
@@ -12,30 +15,46 @@ and the measured numbers are in [agent-clis.md](agent-clis.md). All containers a
 | `aitown-agent-runtime` | `agent-runtime`: the run API for the dispatcher | none (`network_mode: none`) |
 | `aitown-agent-claude` | Claude Code and `agent-host`, its login in `agent-claude-home` | `agent-claude-net` (internal) |
 | `aitown-agent-codex` | Codex and `agent-host`, its login in `agent-codex-home` | `agent-codex-net` (internal) |
-| `aitown-agent-agy` | agy and `agent-host`, its login in `agent-agy-home` | `agent-agy-net` (internal) |
 | `aitown-agent-omp` | omp and `agent-host`, no login and no home volume | `agent-omp-net` (internal) |
+| `aitown-agent-agy` | agy and `agent-host`, its login in `agent-agy-home` (only with `bright_agy_enabled`) | `agent-agy-net` (internal) |
 | `aitown-agent-<cli>-egress` | one signed egress proxy instance per CLI, its own allowlist | `<cli>-net` + `<cli>-uplink` |
 | `aitown-agent-omp-gateway` | one credential gateway instance for omp: routes `zai`, `minimax`, `kilocode` | `agent-omp-net` + `agent-omp-uplink` |
 
 - Each CLI reaches only its own provider through its own proxy (or, for `omp`, only its own gateway). No container
   reaches another agent, the dispatcher API, the main credential gateway, the factory networks or the host.
 - Only the sandbox broker holds `docker.sock`. The runtime reaches the broker socket, never Docker.
+- The runtime has no network, so the read-only image digest lookup (`resolve_image_digest`) reaches the main
+  credential gateway through a Unix socket of its own: the volume `aitown-bright_agent-digest-sock` (a tmpfs
+  mounted at `/run/aitown-digest` in the credential gateway and in the runtime, nowhere else). The gateway
+  (uid 65532, group `DIGEST_SOCKET_GID`, 10002 by default) owns the directory and creates the socket; the runtime
+  joins that group to connect. Neither the omp gateway nor a CLI container mounts it or receives
+  `CREDENTIAL_GATEWAY_DIGEST_SOCKET` / `AITOWN_AGENT_IMAGE_DIGEST_SOCKET`. Without the agents overlay the socket
+  and its volume do not exist.
 - `omp` has no login. Its keys are `ZAI_API_KEY`, `MINIMAX_API_KEY` and `KILOCODE_API_KEY` from the existing
   `bright_gateway_env` secrets; only its own gateway instance receives them, and it holds no key of its own.
 - The Lead decides how many agents a task has. The server only says what fits: the playbook calculates `max_runs`
-  of each CLI and the container memory limits from the server memory and the two settings below.
+  of each CLI and the container memory limits from the server memory and the settings below.
+- agy is not approved yet (ADR-0016). Without `bright_agy_enabled` its container, its proxy, the runtime's agy
+  socket mount and its share of the memory do not exist, and the other three CLIs share the plan. With
+  `bright_agy_enabled: true` it is installed so the owner can sign in and test; it receives work only when
+  `bright_agy_approved: true` also passes `AITOWN_AGENT_AGY_APPROVED=1` to the runtime, which then registers its
+  connector. `bright_agy_approved` without `bright_agy_enabled` is refused with a clear message.
 
 ## Turn the agents on
 
 1. **Images.** The five agent images (`agent-runtime`, `agent-claude`, `agent-codex`, `agent-omp`, `agent-agy`) are
-   built, scanned, signed and attested by the same **Bright Images** workflow run as the factory images. Make their
-   `ghcr.io/<owner>/aitown-agent-*` packages public like the others. With `bright_agents_enabled: true`,
-   `aitown node install bright` resolves and verifies all eleven digests of the chosen revision; an installation
-   with `bright_agents_enabled: false` never needs the five agent digests.
+   built, scanned, signed and attested by the same **Bright Images** workflow run as the factory images, whether
+   agy is enabled or not. Make the `ghcr.io/<owner>/aitown-agent-*` packages you install public like the others.
+   With `bright_agents_enabled: true`, `aitown node install bright` resolves and verifies the digests of the
+   enabled CLIs: the four other images, and `agent-agy` only when `bright_agy_enabled` is true. An installation
+   with `bright_agents_enabled: false` (or without agy) never needs those digests.
 2. **Inventory.** In the private `inventory.yml` set:
 
    ```yaml
    bright_agents_enabled: true
+   # Optional: agy, not approved yet. Off by default; its digest is needed only when enabled.
+   # bright_agy_enabled: true
+   # bright_agy_approved: false
    # Optional: the memory all sandboxes of all runs may use together (BROKER_MAX_TOTAL_MEMORY_MB), MiB.
    # bright_sandbox_memory_mb: 5120
    # Optional: the memory of one run of each CLI, MiB. Measured: about 140 / 60 / 160 MiB; agy was not measured.
@@ -44,24 +63,44 @@ and the measured numbers are in [agent-clis.md](agent-clis.md). All containers a
    #   codex: 256
    #   omp: 384
    #   agy: 384
+   # Optional: the runtime ends a run without output after this long (10m by default) or one that repeats itself
+   # this often (6 by default). Passed only when set.
+   # bright_agent_silence: 10m
+   # bright_agent_loop_count: 6
    ```
 
-   Nothing else is a number of agents. The playbook gives every CLI an equal share of the memory that remains after
-   the reserve (768 MiB), the other services (3600 MiB), the sandbox pool and the fixed agent caps
-   (agent-runtime 256, three proxies 64 each, omp gateway 64) and derives from it `max_runs` and the container
-   limit of each CLI (`max_runs x run memory + 64 MiB`). With the defaults on a 4 vCPU / 16 GiB node (15000 MiB)
-   that is claude 2 runs (1088 MiB), codex 4 (1088 MiB), omp 3 (1216 MiB) and agy 3 (1216 MiB), 12 runs in total.
-   A plan that does not fit is refused before anything starts, and the message says by how many MiB and which
-   setting to lower.
+   Nothing else is a number of agents. The playbook gives every enabled CLI an equal share of the memory that
+   remains after the reserve (768 MiB), the services that really run (3600 MiB without Telegram commands, 5136 MiB
+   with them: `hermes` drops from 1536 to 1024 MiB and `hermes-runner` adds 2048 MiB), the sandbox pool and the
+   fixed agent caps (agent-runtime 256, 64 per egress proxy in use, omp gateway 64), and derives from it `max_runs`
+   and the container limit of each CLI (`max_runs x run memory + 64 MiB`). With the defaults on a 4 vCPU / 16 GiB
+   node (15000 MiB):
+
+   | Settings | claude | codex | omp | agy | Runs | Sandbox count | Runtime spool |
+   | --- | --- | --- | --- | --- | --- | --- | --- |
+   | agents | 3 (1600 MiB) | 6 (1600 MiB) | 4 (1600 MiB) | — | 13 | 14 | 832 MiB |
+   | agents + agy | 2 (1088 MiB) | 4 (1088 MiB) | 3 (1216 MiB) | 3 (1216 MiB) | 12 | 13 | 768 MiB |
+   | agents + Telegram | 2 (1088 MiB) | 4 (1088 MiB) | 2 (832 MiB) | — | 8 | 9 | 512 MiB |
+   | agents + Telegram + agy | 1 (576 MiB) | 3 (832 MiB) | 2 (832 MiB) | 2 (832 MiB) | 8 | 9 | 512 MiB |
+
+   The broker takes the pool as the limit of the sandboxes (`BROKER_MAX_TOTAL_MEMORY_MB`, also the per-sandbox
+   maximum): the Lead opens as many sandboxes as fit and the broker answers 429 when one more does not. The
+   sandbox count (`BROKER_MAX_CONCURRENT`) is the agent runs plus one: the dispatcher also runs one Hermes role at
+   a time, and its sandbox must never be refused for count before memory. A plan that does not fit is refused
+   before anything starts, and the message says by how many MiB and which setting to lower. Without
+   `bright_agents_enabled`, nothing of this runs: the broker keeps one sandbox at a time of up to 8192 MiB with no
+   pool (`compose.factory.yaml`), and no server is refused for agent memory.
 3. **Secrets.** No new credential is needed for `omp` beyond the `bright_gateway_env` keys already used by the
    gateway. Claude Code, Codex and agy sign in with their own accounts (step below), not with API keys.
 4. **Apply.** Run the playbook over the tailnet as `ops` (step 5 of [bright-install.md](bright-install.md)) or
-   `aitown node install bright`. It verifies the signatures and provenance of the five images, pulls them by
-   digest, writes `compose.agents.yaml`, the allowlists and the omp routes to `/opt/aitown/nodes/bright`, starts the
-   containers and gives the dispatcher the runtime socket. A second run without changes reports `changed=0` and
-   restarts nothing.
+   `aitown node install bright`. It verifies the signatures and provenance of the agent images in use, pulls them
+   by digest, writes `compose.agents.yaml` (and `compose.agy.yaml` when agy is enabled), the allowlists, the omp
+   routes, the memory plan and the environment to `/opt/aitown/nodes/bright`, starts the containers and gives the
+   dispatcher the runtime socket in the same Compose command that starts it. A second run without changes reports
+   `changed=0` and restarts nothing.
 5. **First check.** `aitown agent status` shows each CLI as `not installed or not running` until the containers run
-   and `not signed in` until the owner signs in.
+   and `not signed in` until the owner signs in. A disabled agy is shown as `not installed or not running`, with no
+   error.
 
 ## Sign in
 
@@ -72,6 +111,7 @@ workstation: the program stores it in the login volume of its container, and the
 ```sh
 aitown agent login claude
 aitown agent login codex
+# Only with bright_agy_enabled: true.
 aitown agent login agy
 ```
 
@@ -85,7 +125,8 @@ aitown agent login agy
   Bright and need a terminal.
 - `omp` has no login: `aitown agent login omp` says so and changes nothing.
 - Codex with a ChatGPT login must not run on public repositories ([agent-clis.md](agent-clis.md), terms).
-- `agy` is not approved yet: ADR-0016 requires its own check with a real login on the server before it receives work.
+- `agy` is not approved yet: ADR-0016 requires its own check with a real login on the server before it receives
+  work. Signing in while `bright_agy_approved` is false is what makes that check possible.
 
 ## Check
 
@@ -99,8 +140,8 @@ aitown agent status --json
   inside its container.
 - `omp: keys present (gateway model routes: kilocode, minimax, zai)` means its gateway has a model key configured;
   `omp: its gateway has no model key` means none of the three is in `bright_gateway_env`.
-- `not installed or not running` means the container is not up: the agents are disabled, or the playbook has not
-  been applied yet.
+- `not installed or not running` means the container is not up: the agents are disabled, agy is not enabled, or
+  the playbook has not been applied yet.
 - The status never prints a credential. The vendor's status output is discarded on Bright; only a one-word marker
   (or the gateway's route names) comes back.
 
@@ -108,8 +149,8 @@ aitown agent status --json
 
 Logins are renewed by the program itself while it runs. When a CLI reports a login or quota failure and the owner
 wants to renew it, sign in again with the same command (`aitown agent login <cli>`): it replaces the login in the
-volume in place. Nothing else needs to be restarted. The memory settings can be changed in `inventory.yml` at any
-time; run the playbook again and it recomputes the limits and restarts only what changed.
+volume in place. Nothing else needs to be restarted. The memory and runtime settings can be changed in
+`inventory.yml` at any time; run the playbook again and it recomputes the limits and restarts only what changed.
 
 ## Sign out
 
@@ -118,21 +159,27 @@ aitown agent logout claude
 ```
 
 The command shows what it will remove and waits for `REMOVE`. It then stops and removes the container of that CLI
-on Bright, removes its login volume (`aitown-bright_agent-<cli>-home`) and starts the container again signed out.
-The other CLIs, their logins and the sandbox volumes are untouched. `aitown agent logout omp` says omp has no login:
-its keys are the operator's secrets and are removed by emptying those keys in `bright_gateway_env`.
+on Bright, removes its login volume (`aitown-bright_agent-<cli>-home`) and starts the container again signed out,
+using the same Compose overlay set the installer uses (factory, Telegram commands when their key exists, agents,
+agy when its overlay exists). The other CLIs, their logins and the sandbox volumes are untouched. With the agents
+disabled there is no container to start again: the command removes the login volume alone. `aitown agent logout
+omp` says omp has no login: its keys are the operator's secrets and are removed by emptying those keys in
+`bright_gateway_env`.
 
 ## Turn the agents off
 
 Set `bright_agents_enabled: false` in `inventory.yml` and run the playbook again. It removes the agent containers,
-`compose.agents.yaml`, the copied allowlists and routes and the omp gateway keys file, and gives the dispatcher
-back its container without the runtime mount. The login volumes (`aitown-bright_agent-<cli>-home`), the runtime
-state and the host socket volumes remain for reactivation. Setting `bright_factory_enabled: false` removes the rest
-of the factory as well (containers, overlay, derivation files), keeps every named volume and returns the node to
-phase 1.
+`compose.agents.yaml`, `compose.agy.yaml`, the copied allowlists and routes, the omp gateway keys file and the
+digest lookup socket volume, and gives the dispatcher back its container without the runtime mount. The login
+volumes (`aitown-bright_agent-<cli>-home`), the runtime state and the host socket volumes remain for reactivation.
+To remove only agy, set `bright_agy_enabled: false` and run the playbook again: its container, proxy, overlay file
+and allowlist go, the runtime is recreated without its socket and the other CLIs are untouched; the agy login
+volume stays. Setting `bright_factory_enabled: false` removes the rest of the factory as well (containers, overlays,
+derivation files), keeps every named volume and returns the node to phase 1.
 
 ## Watchdog and monitoring
 
 When `compose.agents.yaml` is not installed, the watchdog ignores the agent containers; once it is, the runtime,
-the four CLIs, the three proxies and the omp gateway are watched like the other factory services, and
-`aitown-bright-container-metrics` reports them with the other long-running containers of the compose project.
+the CLIs, the egress proxies and the omp gateway are watched like the other factory services, and
+`aitown-bright-container-metrics` reports them with the other long-running containers of the compose project. The
+agy container and its proxy are watched only while `compose.agy.yaml` is installed.

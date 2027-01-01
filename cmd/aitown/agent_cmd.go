@@ -108,6 +108,30 @@ func loadAgentSpec(repoDir, cli string) (agentSpec, error) {
 
 func agentContainer(cli string) string { return "aitown-agent-" + cli }
 
+// agentLogoutRemoteCmd removes the container of one CLI, its login volume and starts it again signed out. Its
+// Compose command carries exactly the overlay files this server has enabled, the same set the installer uses:
+// the factory and the agents always, Telegram commands only while their key exists and agy only while its
+// overlay does. Without the agents overlay the container does not exist and only the login volume is removed.
+func agentLogoutRemoteCmd(service, volume string) string {
+	dir := shellQuote(brightComposeDir)
+	return strings.Join([]string{
+		"cd " + dir + " || exit 1",
+		"if ! sudo test -f compose.agents.yaml; then",
+		"  sudo docker volume rm -f " + shellQuote(volume) + " >/dev/null 2>&1 || true",
+		"  echo " + shellQuote("agents-disabled:"+volume),
+		"  exit 0",
+		"fi",
+		"files='-f compose.yaml -f compose.factory.yaml'",
+		"if sudo test -f telegram/caller-key; then files=\"$files -f compose.telegram.yaml\"; fi",
+		"files=\"$files -f compose.agents.yaml\"",
+		"if sudo test -f compose.agy.yaml; then files=\"$files -f compose.agy.yaml\"; fi",
+		// The container references the volume: remove the container, remove the volume, start it again signed out.
+		"sudo docker compose --project-directory " + dir + " $files rm --stop --force " + service + " &&",
+		"sudo docker volume rm " + shellQuote(volume) + " &&",
+		"sudo docker compose --project-directory " + dir + " $files up -d --pull never --wait --no-deps " + service,
+	}, "\n")
+}
+
 func agentLoginVolume(cli string) string {
 	return agentComposeProject + "_agent-" + cli + "-home"
 }
@@ -319,19 +343,14 @@ var agentLogoutCmd = &cobra.Command{
 		}
 		ctx, cancel := signalContext()
 		defer cancel()
-		compose := fmt.Sprintf("sudo docker compose --project-directory %s", brightComposeDir)
-		for _, file := range []string{"compose.yaml", "compose.factory.yaml", "compose.agents.yaml"} {
-			compose += " -f " + shellQuote(brightComposeDir+"/"+file)
-		}
 		service := strings.TrimPrefix(agentContainer(cli), "aitown-")
-		// The container references the volume: remove the container, remove the volume, start it again signed out.
-		remote := strings.Join([]string{
-			fmt.Sprintf("%s rm --stop --force %s", compose, service),
-			fmt.Sprintf("sudo docker volume rm %s", shellQuote(volume)),
-			fmt.Sprintf("%s up -d --pull never --wait --no-deps %s", compose, service),
-		}, " && ")
-		if _, err := client.Run(ctx, sshx.Target("bright"), remote); err != nil {
+		out, err := client.Run(ctx, sshx.Target("bright"), agentLogoutRemoteCmd(service, volume))
+		if err != nil {
 			return err
+		}
+		if strings.Contains(out, "agents-disabled:") {
+			fmt.Fprintf(cmd.OutOrStdout(), "%s: signed out (the agents are disabled on Bright; the login volume %s is removed or was already gone)\n", cli, volume)
+			return nil
 		}
 		fmt.Fprintf(cmd.OutOrStdout(), "%s: signed out (the login volume %s was removed)\n", cli, volume)
 		return nil

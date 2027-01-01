@@ -39,12 +39,21 @@ all:
           # Reuses TELEGRAM_BOT_TOKEN from bright_gateway_env; set TELEGRAM_CHAT_ID in bright_notify_env.
           bright_notifications_enabled: false
           # Optional agent CLIs and their runtime (ADR-0016, docs/v2/agents-install.md). Needs bright_factory_enabled
-          # and a digest for the five agent images in bright_image_digests. Off by default: a server without it does
-          # not change and needs none of the new digests. The Lead decides how many agents a task has: the playbook
-          # calculates max_runs of each CLI and the container limits from the two memory settings below and refuses a
-          # plan that does not fit the server, saying by how much.
+          # and a digest for the four agent images in bright_image_digests. Off by default: a server without it does
+          # not change, needs none of those digests and keeps the single-sandbox broker limits (one sandbox at a
+          # time, 8192 MiB, no pool), and its memory is never refused. The Lead decides how many agents a task has:
+          # when the agents are on, the playbook calculates max_runs of each CLI and the container limits from the
+          # settings below and refuses a plan that does not fit the server, saying by how much.
           bright_agents_enabled: false
-          # Memory all sandboxes of all runs may use together (BROKER_MAX_TOTAL_MEMORY_MB). Default: 5120 MiB.
+          # Optional agy (not approved yet, ADR-0016). Off by default: without it its container, its proxy and its
+          # share of the memory do not exist and the other three CLIs share the plan; add agent-agy to
+          # bright_image_digests when it is on. With bright_agy_enabled the container runs for the owner to sign in
+          # and test; it receives work only with bright_agy_approved on top of it (approval without enablement is
+          # refused). Exit only when agy passed its own check on the server with its real login.
+          bright_agy_enabled: false
+          bright_agy_approved: false
+          # Memory all sandboxes of all runs may use together (BROKER_MAX_TOTAL_MEMORY_MB) when the agents are on.
+          # Default: 5120 MiB.
           # bright_sandbox_memory_mb: 5120
           # Memory of one run of each CLI; the measured values are about 140 / 60 / 160 MiB and agy was not
           # measured. Defaults: claude 512, codex 256, omp 384, agy 384 MiB.
@@ -53,13 +62,18 @@ all:
           #   codex: 256
           #   omp: 384
           #   agy: 384
+          # Optional limits of the runtime: a run without output for this long ends (default 10m), and a run that
+          # repeats itself this often ends (default 6). Passed to the runtime only when set.
+          # bright_agent_silence: 10m
+          # bright_agent_loop_count: 6
           bright_image_prefix: ghcr.io/octo-org
           bright_image_repository: octo-org/example
           bright_image_revision: ""  # Full commit SHA from the successful Bright Images run
           bright_image_public_key: ""  # Trusted Cosign public PEM, as a YAML block scalar
           bright_image_digests: {}
           # hermes, dispatcher, sandbox-broker, sandbox-egress-proxy, sandbox-base, credential-gateway and, when
-          # bright_agents_enabled is true, agent-runtime, agent-claude, agent-codex, agent-omp, agent-agy
+          # bright_agents_enabled is true, agent-runtime, agent-claude, agent-codex, agent-omp (and agent-agy when
+          # bright_agy_enabled is true)
           # projects is imported once into projects.json on the first start. Afterwards the dashboard
           # (and projects.json in dispatcher-state) is the source of truth; re-running the installer
           # does not resurrect disconnected projects or remove projects connected from the dashboard.
