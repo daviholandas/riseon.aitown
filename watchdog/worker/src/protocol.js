@@ -28,6 +28,9 @@ const services = new Map(Object.entries({
   "agent-claude-egress": "saída do agente Claude Code",
   "agent-codex": "agente Codex",
   "agent-codex-egress": "saída do agente Codex",
+  "agent-pi": "agente pi",
+  "agent-pi-gateway": "credenciais do agente pi",
+  // pi replaced omp. A server not yet updated still reports these; remove them once every server is updated.
   "agent-omp": "agente omp",
   "agent-omp-gateway": "credenciais do agente omp",
   "agent-agy": "agente agy",

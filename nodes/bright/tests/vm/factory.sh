@@ -15,7 +15,7 @@ check_factory_images() {
   if [[ ${FACTORY_VM_LOAD_IMAGES:-0} == 1 ]]; then
     docker save aitown/sandbox-egress-proxy:dev aitown/sandbox-broker:dev aitown/sandbox-base:dev aitown/credential-gateway:dev \
       aitown/hermes:dev aitown/dispatcher:dev aitown/agent-runtime:dev aitown/agent-claude:dev aitown/agent-codex:dev \
-      aitown/agent-omp:dev |
+      aitown/agent-pi:dev |
       ctl ssh "${SSH_OPTS[@]}" "ops@$BR_TS" sudo docker load
   fi
   {
@@ -50,7 +50,7 @@ if [[ $FACTORY_VM_LOAD_IMAGES != 1 ]]; then
     -f nodes/bright/compose.build.yaml --profile init build sandbox-egress-proxy sandbox-broker sandbox-toolchains-init credential-gateway hermes dispatcher
   # The agent images are built from their own Dockerfiles (the same as `make agent-images-build`); agy is not part
   # of this rehearsal (bright_agy_enabled is false).
-  for image in agent-runtime agent-claude agent-codex agent-omp; do
+  for image in agent-runtime agent-claude agent-codex agent-pi; do
     docker build -f "nodes/bright/images/$image/Dockerfile" -t "aitown/$image:dev" .
   done
 fi
@@ -59,7 +59,7 @@ printf 'bright_image_public_key: |\n' >&3
 sed 's/^/  /' lab.pub >&3
 printf 'bright_image_digests:\n' >&3
 for image in sandbox-egress-proxy sandbox-broker sandbox-base credential-gateway hermes dispatcher \
-  agent-runtime agent-claude agent-codex agent-omp; do
+  agent-runtime agent-claude agent-codex agent-pi; do
   src=aitown/$image:dev
   tagged=$prefix/aitown-$image:sha-$rev
   docker tag "$src" "$tagged"
@@ -335,8 +335,8 @@ SH
 }
 
 # Agent CLIs and their runtime on: the signed agent images pulled by digest, the runtime without network or
-# docker.sock, each CLI reaching only its own egress, the omp keys only in their gateway, the read-only digest
-# lookup socket on its own volume, every CLI signed out (omp ready, agy disabled) through GET /clis on the runtime
+# docker.sock, each CLI reaching only its own egress, the pi keys only in their gateway, the read-only digest
+# lookup socket on its own volume, every CLI signed out (pi ready, agy disabled) through GET /clis on the runtime
 # socket, the dispatcher with that socket, a second run changed=0, and off again keeping the login volumes.
 check_factory_agents() {
   local before state log=$LAB/logs/factory-agents-playbook.log
@@ -360,7 +360,7 @@ YAML
 set -euo pipefail
 stack=/opt/aitown/nodes/bright
 hermes="$(docker inspect -f '{{.Image}}' aitown-hermes)"
-for c in agent-runtime agent-claude agent-codex agent-omp agent-claude-egress agent-codex-egress agent-omp-gateway; do
+for c in agent-runtime agent-claude agent-codex agent-pi agent-claude-egress agent-codex-egress agent-pi-gateway; do
   [[ $(docker inspect -f '{{.State.Health.Status}}' "aitown-$c") == healthy ]] || { echo "FAIL: $c is not healthy"; exit 1; }
 done
 # agy is off by default: no container, no proxy, no overlay file and no share of the plan.
@@ -368,7 +368,7 @@ done
 [[ ! -e $stack/compose.agy.yaml ]]
 [[ ! -e $stack/agents/egress-allowlists/agy.yaml ]]
 if grep -q 'AITOWN_AGENT_AGY' "$stack/.env"; then echo 'FAIL: .env names agy while it is disabled'; exit 1; fi
-# Every CLI reports signed out (omp ready: it has no login) and agy is not available, through GET /clis on the
+# Every CLI reports signed out (pi ready: it has no login) and agy is not available, through GET /clis on the
 # runtime socket; no CLI passed a check yet, every enabled CLI has at least one run, and the broker counts the
 # Hermes role run beside the agent runs.
 clis=''
@@ -378,28 +378,28 @@ for _ in $(seq 1 30); do
   jq -e '
     (.clis | map({(.cli): .}) | add) as $c
     | ($c.claude.available and ($c.claude.signed_in | not) and ($c.codex.available and ($c.codex.signed_in | not))
-       and $c.omp.available and $c.omp.signed_in and ($c.agy.available | not)
-       and ($c.claude.check_ok | not) and ($c.codex.check_ok | not) and ($c.omp.check_ok | not)
-       and $c.claude.max_runs > 0 and $c.codex.max_runs > 0 and $c.omp.max_runs > 0)' <<<"$clis" >/dev/null 2>&1 && break
+       and $c.pi.available and $c.pi.signed_in and ($c.agy.available | not)
+       and ($c.claude.check_ok | not) and ($c.codex.check_ok | not) and ($c.pi.check_ok | not)
+       and $c.claude.max_runs > 0 and $c.codex.max_runs > 0 and $c.pi.max_runs > 0)' <<<"$clis" >/dev/null 2>&1 && break
   sleep 1
 done
 jq -e '
   (.clis | map({(.cli): .}) | add) as $c
   | ($c.claude.available and ($c.claude.signed_in | not) and ($c.codex.available and ($c.codex.signed_in | not))
-     and $c.omp.available and $c.omp.signed_in and ($c.agy.available | not)
-     and ($c.claude.check_ok | not) and ($c.codex.check_ok | not) and ($c.omp.check_ok | not)
-     and $c.claude.max_runs > 0 and $c.codex.max_runs > 0 and $c.omp.max_runs > 0)' <<<"$clis" >/dev/null
-# One check of omp opens a sandbox and starts the program under the limits of its container. The key of the lab is not a
-# real one, so the check ends at the provider and never passes: what may not happen is that the sandbox or omp fails.
+     and $c.pi.available and $c.pi.signed_in and ($c.agy.available | not)
+     and ($c.claude.check_ok | not) and ($c.codex.check_ok | not) and ($c.pi.check_ok | not)
+     and $c.claude.max_runs > 0 and $c.codex.max_runs > 0 and $c.pi.max_runs > 0)' <<<"$clis" >/dev/null
+# One check of pi opens a sandbox and starts the program under the limits of its container. The key of the lab is not a
+# real one, so the check ends at the provider and never passes: what may not happen is that the sandbox or pi fails.
 check=$(curl -sS -m 100 --unix-socket "$(docker volume inspect -f '{{.Mountpoint}}' aitown-bright_agent-runtime-api)/runtime.sock" \
-  -H 'content-type: application/json' -d '{"model":"zai/glm-5.3"}' http://runtime/clis/omp/check)
+  -H 'content-type: application/json' -d '{"model":"zai/glm-5.3"}' http://runtime/clis/pi/check)
 jq -e '(.check_ok | not) and (.check_error | test("^(login|provider|quota): "))' <<<"$check" >/dev/null \
-  || { echo "FAIL: omp does not run in its container: $check"; exit 1; }
+  || { echo "FAIL: pi does not run in its container: $check"; exit 1; }
 total=$(jq '[.clis[] | select(.cli != "agy") | .max_runs] | add' <<<"$clis")
 broker_env=$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' aitown-sandbox-broker)
 [[ $(sed -n 's/^BROKER_MAX_CONCURRENT=//p' <<<"$broker_env") == $((total + 1)) ]]
 [[ $(sed -n 's/^BROKER_MAX_TOTAL_MEMORY_MB=//p' <<<"$broker_env") == 5120 ]]
-for cli in claude codex omp; do
+for cli in claude codex pi; do
   upper=$(tr '[:lower:]' '[:upper:]' <<<"$cli")
   mb=$(sed -n "s/^AITOWN_AGENT_${upper}_MEMORY_MB=//p" "$stack/.env")
   [[ $mb =~ ^[0-9]+$ ]]
@@ -410,7 +410,7 @@ done
 [[ $(docker inspect -f '{{.HostConfig.NetworkMode}}' aitown-agent-runtime) == none ]]
 mounts=$(docker inspect -f '{{range .Mounts}}{{.Destination}}{{"\n"}}{{end}}' aitown-agent-runtime)
 for want in /run/sandbox-broker /run/agent-runtime /var/lib/aitown/agent-runtime /run/aitown-digest \
-  /run/agents/claude /run/agents/codex /run/agents/omp; do
+  /run/agents/claude /run/agents/codex /run/agents/pi; do
   grep -qx -- "$want" <<<"$mounts" || { echo "FAIL: agent-runtime lacks mount $want"; exit 1; }
 done
 if grep -qx /run/agents/agy <<<"$mounts"; then echo 'FAIL: agent-runtime mounts the agy host socket'; exit 1; fi
@@ -446,25 +446,25 @@ digest_probe() { # curl arguments as uid 1000 with the runtime's groups and moun
 [[ $(digest_probe -X POST -H 'Content-Type: application/json' -d '{"image":"alpine","tag":"3.21"}' \
   http://gateway/image-digest/resolve) != 404 ]]
 [[ $(digest_probe http://gateway/api/v1/board) == 404 ]]
-omp_gateway_mounts=$(docker inspect -f '{{range .Mounts}}{{.Destination}}{{"\n"}}{{end}}' aitown-agent-omp-gateway)
-if grep -qx /run/aitown-digest <<<"$omp_gateway_mounts"; then
-  echo 'FAIL: the omp gateway mounts the digest lookup socket'; exit 1
+pi_gateway_mounts=$(docker inspect -f '{{range .Mounts}}{{.Destination}}{{"\n"}}{{end}}' aitown-agent-pi-gateway)
+if grep -qx /run/aitown-digest <<<"$pi_gateway_mounts"; then
+  echo 'FAIL: the pi gateway mounts the digest lookup socket'; exit 1
 fi
-omp_keys=$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' aitown-agent-omp-gateway)
-if grep -q 'DIGEST_SOCKET' <<<"$omp_keys"; then echo 'FAIL: the omp gateway gets the digest lookup variable'; exit 1; fi
-# The omp keys exist only in the omp credential gateway instance among the agent containers.
-[[ $(stat -c '%a' "$stack/agents/omp-gateway/.env") == 600 ]]
+pi_keys=$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' aitown-agent-pi-gateway)
+if grep -q 'DIGEST_SOCKET' <<<"$pi_keys"; then echo 'FAIL: the pi gateway gets the digest lookup variable'; exit 1; fi
+# The pi keys exist only in the pi credential gateway instance among the agent containers.
+[[ $(stat -c '%a' "$stack/agents/pi-gateway/.env") == 600 ]]
 for kv in 'ZAI_API_KEY=fixture-zai-key' 'MINIMAX_API_KEY=fixture-minimax-key' 'KILOCODE_API_KEY=fixture-kilocode-key'; do
-  grep -qx -- "$kv" <<<"$omp_keys" || { echo "FAIL: omp gateway lacks $kv"; exit 1; }
+  grep -qx -- "$kv" <<<"$pi_keys" || { echo "FAIL: pi gateway lacks $kv"; exit 1; }
 done
-for c in agent-runtime agent-claude agent-codex agent-omp agent-claude-egress agent-codex-egress; do
+for c in agent-runtime agent-claude agent-codex agent-pi agent-claude-egress agent-codex-egress; do
   c_env=$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "aitown-$c")
   if grep -Eq '^(ZAI|MINIMAX|KILOCODE)_API_KEY=|fixture-' <<<"$c_env"; then
-    echo "FAIL: $c holds an omp key or a fixture credential"
+    echo "FAIL: $c holds an pi key or a fixture credential"
     exit 1
   fi
 done
-# Each CLI reaches its own egress (or the omp gateway) and no other agent, the dispatcher, the main credential
+# Each CLI reaches its own egress (or the pi gateway) and no other agent, the dispatcher, the main credential
 # gateway, Caddy or a host address. The host metrics route answers the bridges only with its token.
 ips() { docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{"\n"}}{{end}}' "$1" | sed '/^$/d'; }
 host_net=$(ip -4 route show default | awk '{print $3}')
@@ -503,15 +503,15 @@ except OSError:
     pass
 PY
 }
-for cli in claude codex omp; do
-  if [[ $cli == omp ]]; then
-    own=agent-omp-gateway:8080
+for cli in claude codex pi; do
+  if [[ $cli == pi ]]; then
+    own=agent-pi-gateway:8080
   else
     own="agent-$cli-egress:3128"
   fi
   forbidden=()
-  for other in agent-runtime agent-claude agent-codex agent-omp agent-claude-egress agent-codex-egress agent-omp-gateway; do
-    if [[ $other == "agent-$cli" || $other == "agent-$cli-egress" || ( $cli == omp && $other == agent-omp-gateway ) ]]; then
+  for other in agent-runtime agent-claude agent-codex agent-pi agent-claude-egress agent-codex-egress agent-pi-gateway; do
+    if [[ $other == "agent-$cli" || $other == "agent-$cli-egress" || ( $cli == pi && $other == agent-pi-gateway ) ]]; then
       continue
     fi
     for ip in $(ips "aitown-$other"); do
@@ -561,7 +561,7 @@ fi
 SH
   [[ $(br 'docker ps --filter label=com.docker.compose.project=aitown-bright --format "{{.Names}}" | sort') == "$before" ]] ||
     { echo 'FAIL: turning the agents off left another set of containers'; return 1; }
-  echo "ok: agents on, isolated, omp keys only in their gateway, digest lookup and runtime socket, changed=0, and off keeping the login volumes"
+  echo "ok: agents on, isolated, pi keys only in their gateway, digest lookup and runtime socket, changed=0, and off keeping the login volumes"
 }
 
 # Enable the coordinator only with its two required interfaces and verify cleanup.
@@ -589,7 +589,7 @@ stack=/opt/aitown/nodes/bright
 [[ $(stat -c %a "$stack/coordinator") == 700 ]]
 [[ $(stat -c %a "$stack/coordinator/caller-key") == 400 ]]
 [[ $(cat "$stack/coordinator/caller-key") != $(cat "$stack/telegram/caller-key") ]]
-for other in aitown-hermes-runner aitown-agent-runtime aitown-agent-claude aitown-agent-codex aitown-agent-omp; do
+for other in aitown-hermes-runner aitown-agent-runtime aitown-agent-claude aitown-agent-codex aitown-agent-pi; do
   docker exec "$other" sh -ec 'test ! -e /run/aitown-coordinator'
 done
 docker exec -i aitown-hermes python3 - <<'PY_COORDINATOR'

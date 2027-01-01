@@ -1,7 +1,7 @@
 ---
 # Agent CLIs and their runtime (ADR-0016, docs/v2/agent-runtime.md). Runs only while bright_agents_enabled is true,
 # after tasks/factory.yml has written the memory plan, installed the overlay files and started the dispatcher with
-# every enabled overlay: this file verifies and pulls the images, writes the omp gateway keys and starts the agent
+# every enabled overlay: this file verifies and pulls the images, writes the pi gateway keys and starts the agent
 # services. Idempotent: a second run without changes creates, pulls and recreates nothing.
 - name: Require the factory and a verified digest for every agent image in use
   ansible.builtin.assert:
@@ -43,6 +43,10 @@
   register: agent_pull
   changed_when: "'Downloaded newer image' in agent_pull.stdout"
 
+# A server installed before pi replaced omp: its containers, image and files go before the pi services start.
+- name: Remove what the omp CLI left on this server
+  ansible.builtin.include_tasks: agents-remove-omp.yml
+
 # agy disabled (bright_agy_enabled false): its services are not in the Compose model any more, so a container from
 # an earlier enabled run has to go, together with its overlay file and allowlist. The login volume stays like the
 # volumes of the other CLIs; with the overlay file gone the runtime is recreated below without its socket.
@@ -76,16 +80,16 @@
   loop: [compose.agy.yaml, agents/egress-allowlists/agy.yaml]
   when: not (bright_agy_enabled | default(false) | bool)
 
-- name: Look for a running omp gateway before its keys change
-  ansible.builtin.command: "{{ bright_factory_compose }} ps -q agent-omp-gateway"
-  register: omp_gateway_running
+- name: Look for a running pi gateway before its keys change
+  ansible.builtin.command: "{{ bright_factory_compose }} ps -q agent-pi-gateway"
+  register: pi_gateway_running
   changed_when: false
 
-# The keys come from bright_gateway_env (the existing secrets); only the omp gateway instance receives them.
-- name: Write the omp gateway keys
+# The keys come from bright_gateway_env (the existing secrets); only the pi gateway instance receives them.
+- name: Write the pi gateway keys
   ansible.builtin.template:
     src: service.env.j2
-    dest: "{{ bright_stack_dir }}/agents/omp-gateway/.env"
+    dest: "{{ bright_stack_dir }}/agents/pi-gateway/.env"
     mode: "0600"
   vars:
     item:
@@ -93,20 +97,20 @@
         ZAI_API_KEY: "{{ (bright_gateway_env | default({})).get('ZAI_API_KEY', '') }}"
         MINIMAX_API_KEY: "{{ (bright_gateway_env | default({})).get('MINIMAX_API_KEY', '') }}"
         KILOCODE_API_KEY: "{{ (bright_gateway_env | default({})).get('KILOCODE_API_KEY', '') }}"
-  register: omp_gateway_env
+  register: pi_gateway_env
   no_log: true
 
-- name: Start the omp gateway
-  ansible.builtin.command: "{{ bright_factory_compose }} up -d --pull never --wait --no-deps agent-omp-gateway"
-  register: omp_gateway_up
-  changed_when: omp_gateway_up.stderr is search('(Created|Recreated|Started)')
-  when: not (omp_gateway_running.stdout | length > 0 and omp_gateway_env is changed)
+- name: Start the pi gateway
+  ansible.builtin.command: "{{ bright_factory_compose }} up -d --pull never --wait --no-deps agent-pi-gateway"
+  register: pi_gateway_up
+  changed_when: pi_gateway_up.stderr is search('(Created|Recreated|Started)')
+  when: not (pi_gateway_running.stdout | length > 0 and pi_gateway_env is changed)
 
-- name: Recreate the omp gateway when its keys changed
-  ansible.builtin.command: "{{ bright_factory_compose }} up -d --pull never --wait --no-deps --force-recreate agent-omp-gateway"
+- name: Recreate the pi gateway when its keys changed
+  ansible.builtin.command: "{{ bright_factory_compose }} up -d --pull never --wait --no-deps --force-recreate agent-pi-gateway"
   when:
-    - omp_gateway_running.stdout | length > 0
-    - omp_gateway_env is changed
+    - pi_gateway_running.stdout | length > 0
+    - pi_gateway_env is changed
   changed_when: true
 
 # The same Compose command as every other task file: the broker takes the limits of the plan, the runtime is
@@ -115,7 +119,7 @@
 - name: Start the agent runtime and the CLIs
   ansible.builtin.command: >-
     {{ bright_factory_compose }} up -d --pull never --wait
-    sandbox-broker agent-runtime agent-claude-egress agent-claude agent-codex-egress agent-codex agent-omp
+    sandbox-broker agent-runtime agent-claude-egress agent-claude agent-codex-egress agent-codex agent-pi
     {{ 'agent-agy-egress agent-agy' if (bright_agy_enabled | default(false) | bool) else '' }}
   register: agents_up
   changed_when: agents_up.stderr is search('(Created|Recreated|Started)')

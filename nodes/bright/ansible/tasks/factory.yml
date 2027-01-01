@@ -416,7 +416,7 @@
     owner: root
     group: root
     mode: "0750"
-  loop: [agents, agents/egress-allowlists, agents/gateway, agents/omp-gateway]
+  loop: [agents, agents/egress-allowlists, agents/gateway, agents/pi-gateway]
   when: bright_agents_enabled | default(false) | bool
 
 - name: Install the agent Compose overlay and configuration
@@ -426,7 +426,7 @@
     mode: "0644"
   loop: >-
     {{ (['compose.agents.yaml', 'agents/egress-allowlists/claude.yaml', 'agents/egress-allowlists/codex.yaml',
-         'agents/gateway/omp-routes.yaml']
+         'agents/gateway/pi-routes.yaml']
         + (['compose.agy.yaml', 'agents/egress-allowlists/agy.yaml']
            if (bright_agy_enabled | default(false) | bool) else [])) }}
   when: bright_agents_enabled | default(false) | bool

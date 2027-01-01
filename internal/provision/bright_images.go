@@ -41,7 +41,7 @@ var brightImageNames = []string{"hermes", "sandbox-broker", "sandbox-egress-prox
 
 // BrightAgentImageNames are the self-built agent images of the same workflow. An installation with agents disabled
 // never needs their digests, so sync resolves them only when asked (BrightImagesSyncOptions.IncludeAgents).
-var BrightAgentImageNames = []string{"agent-runtime", "agent-claude", "agent-codex", "agent-omp", "agent-agy"}
+var BrightAgentImageNames = []string{"agent-runtime", "agent-claude", "agent-codex", "agent-pi", "agent-agy"}
 
 var (
 	commitSHARE   = regexp.MustCompile(`^[0-9a-f]{40}$`)

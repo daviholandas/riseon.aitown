@@ -1,0 +1,57 @@
+---
+# Removes the omp CLI, which pi replaced (ADR-0017), from a server that ran it: its containers (so that nothing
+# restarts them), networks, socket volume, images, gateway keys file and routes. Idempotent: on a server without
+# them nothing changes. The provider keys keep their secret names, so the operator types nothing again. Delete this
+# file once every server is updated.
+- name: Find the omp containers
+  ansible.builtin.command:
+    argv:
+      - docker
+      - ps
+      - -aq
+      - --filter
+      - label=com.docker.compose.project=aitown-bright
+      - --filter
+      - label=com.docker.compose.service={{ item }}
+  loop: [agent-omp, agent-omp-gateway]
+  register: omp_containers
+  changed_when: false
+
+- name: Remove the omp containers
+  ansible.builtin.command:
+    argv: "{{ ['docker', 'rm', '-f'] + omp_containers.results | map(attribute='stdout_lines') | flatten }}"
+  when: omp_containers.results | map(attribute='stdout') | select | list | length > 0
+  changed_when: true
+
+- name: Remove the omp networks
+  ansible.builtin.command:
+    argv: [docker, network, rm, "{{ item }}"]
+  loop: [aitown-bright_agent-omp-net, aitown-bright_agent-omp-uplink]
+  register: omp_network
+  changed_when: omp_network.rc == 0
+  failed_when: omp_network.rc != 0 and 'not found' not in omp_network.stderr
+
+- name: Remove the omp socket volume
+  ansible.builtin.command:
+    argv: [docker, volume, rm, aitown-bright_agent-omp-sock]
+  register: omp_volume
+  changed_when: omp_volume.rc == 0
+  failed_when: omp_volume.rc != 0 and 'no such volume' not in omp_volume.stderr
+
+- name: Find the omp images
+  ansible.builtin.command:
+    argv: [docker, image, ls, -q, --no-trunc, "{{ bright_image_prefix }}/aitown-agent-omp"]
+  register: omp_images
+  changed_when: false
+
+- name: Remove the omp images
+  ansible.builtin.command:
+    argv: "{{ ['docker', 'image', 'rm', '-f'] + (omp_images.stdout_lines | unique) }}"
+  when: omp_images.stdout_lines | length > 0
+  changed_when: true
+
+- name: Remove the omp gateway keys and routes
+  ansible.builtin.file:
+    path: "{{ bright_stack_dir }}/{{ item }}"
+    state: absent
+  loop: [agents/omp-gateway, agents/gateway/omp-routes.yaml]

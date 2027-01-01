@@ -8,12 +8,12 @@
 #     of each CLI, its own state, its API socket (mounted in the dispatcher and nowhere else) and the read-only image
 #     digest lookup socket of the main credential gateway.
 #   * Each agent-<cli> joins one internal network of its own with one egress proxy instance (claude, codex) or the
-#     omp credential gateway instance (omp). No container reaches another agent, the dispatcher API, the main
-#     credential gateway, internal-net or the host. The omp gateway has no digest socket.
+#     pi credential gateway instance (pi). No container reaches another agent, the dispatcher API, the main
+#     credential gateway, internal-net or the host. The pi gateway has no digest socket.
 #   * Every agent-<cli> mounts only its host socket volume, its login volume and a tmpfs. A login volume is never
 #     shared and the runtime has no login mount.
-#   * The omp gateway is the only container that receives ZAI_API_KEY, MINIMAX_API_KEY and KILOCODE_API_KEY for omp;
-#     omp itself holds a placeholder (nodes/bright/agents/clis/omp/agent.json).
+#   * The pi gateway is the only container that receives ZAI_API_KEY, MINIMAX_API_KEY and KILOCODE_API_KEY for pi;
+#     pi itself holds a placeholder (nodes/bright/agents/clis/pi/agent.json).
 #
 # Memory and limits: the plan in nodes/bright/ansible/tasks/agents-plan.yml computes every number below from the host
 # memory and the inventory settings and refuses a configuration that does not fit the server (vars/agents.yml).
@@ -33,7 +33,7 @@ x-egress-healthcheck: &egress-healthcheck
   test: ["CMD", "wget", "-Y", "off", "-q", "-O", "/dev/null", "http://127.0.0.1:3128/healthz"]
 
 networks:
-  # One internal network per CLI: the CLI container joins only its own; its egress proxy (or the omp gateway)
+  # One internal network per CLI: the CLI container joins only its own; its egress proxy (or the pi gateway)
   # joins that network and the uplink of the same CLI, never a shared one.
   agent-claude-net:
     internal: true
@@ -43,9 +43,9 @@ networks:
     internal: true
   agent-codex-uplink:
     driver: bridge
-  agent-omp-net:
+  agent-pi-net:
     internal: true
-  agent-omp-uplink:
+  agent-pi-uplink:
     driver: bridge
 
 volumes:
@@ -64,7 +64,7 @@ volumes:
   agent-claude-home:
   agent-codex-sock:
   agent-codex-home:
-  agent-omp-sock:
+  agent-pi-sock:
 
 services:
   dispatcher:
@@ -119,7 +119,7 @@ services:
       AITOWN_AGENT_IMAGE_DIGEST_SOCKET: /run/aitown-digest/digest.sock
       AITOWN_AGENT_CLAUDE_SOCKET: /run/agents/claude/host.sock
       AITOWN_AGENT_CODEX_SOCKET: /run/agents/codex/host.sock
-      AITOWN_AGENT_OMP_SOCKET: /run/agents/omp/host.sock
+      AITOWN_AGENT_PI_SOCKET: /run/agents/pi/host.sock
       # The runtime defaults (10m, 6) apply when the inventory does not set them: an empty value keeps the default.
       AITOWN_AGENT_SILENCE: ${AITOWN_AGENT_SILENCE:-}
       AITOWN_AGENT_LOOP_COUNT: ${AITOWN_AGENT_LOOP_COUNT:-}
@@ -127,7 +127,7 @@ services:
       AITOWN_AGENT_MAX_RUNS: ${AITOWN_AGENT_MAX_RUNS:?set AITOWN_AGENT_MAX_RUNS}
       AITOWN_AGENT_CLAUDE_MAX_RUNS: ${AITOWN_AGENT_CLAUDE_MAX_RUNS:?set AITOWN_AGENT_CLAUDE_MAX_RUNS}
       AITOWN_AGENT_CODEX_MAX_RUNS: ${AITOWN_AGENT_CODEX_MAX_RUNS:?set AITOWN_AGENT_CODEX_MAX_RUNS}
-      AITOWN_AGENT_OMP_MAX_RUNS: ${AITOWN_AGENT_OMP_MAX_RUNS:?set AITOWN_AGENT_OMP_MAX_RUNS}
+      AITOWN_AGENT_PI_MAX_RUNS: ${AITOWN_AGENT_PI_MAX_RUNS:?set AITOWN_AGENT_PI_MAX_RUNS}
     tmpfs:
       - /tmp:size=16m,mode=1777
     # The broker socket (never docker.sock), the API socket, the state, the digest lookup socket and one host
@@ -139,7 +139,7 @@ services:
       - agent-digest-sock:/run/aitown-digest
       - agent-claude-sock:/run/agents/claude
       - agent-codex-sock:/run/agents/codex
-      - agent-omp-sock:/run/agents/omp
+      - agent-pi-sock:/run/agents/pi
     # Membership in the broker socket group lets uid 1000 connect to broker.sock (mode 0660); the digest group lets
     # it connect to the digest lookup socket.
     group_add:
@@ -267,31 +267,31 @@ services:
     cpus: 0.50
 
   # ---------------------------------------------------------------------------
-  # omp: no egress proxy and no login volume (each run gets a private HOME). Its own internal network with its own
+  # pi: no egress proxy and no login volume (each run gets a private HOME). Its own internal network with its own
   # credential gateway instance (model routes only); only that instance receives ZAI_API_KEY, MINIMAX_API_KEY and
   # KILOCODE_API_KEY. It does not get the image digest lookup socket.
   # ---------------------------------------------------------------------------
-  agent-omp-gateway:
+  agent-pi-gateway:
     image: ${AITOWN_IMAGE_PREFIX:?set AITOWN_IMAGE_PREFIX}/aitown-credential-gateway@${AITOWN_CREDENTIAL_GATEWAY_DIGEST:?set digest}
-    container_name: aitown-agent-omp-gateway
+    container_name: aitown-agent-pi-gateway
     restart: unless-stopped
     healthcheck:
       <<: *healthcheck
       test: ["CMD", "wget", "-Y", "off", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
     read_only: true
     env_file:
-      - path: ./agents/omp-gateway/.env
+      - path: ./agents/pi-gateway/.env
         format: raw
         required: false
     environment:
       GOMEMLIMIT: "32MiB"
       CREDENTIAL_GATEWAY_LISTEN: ":8080"
-      CREDENTIAL_GATEWAY_ROUTES: /etc/aitown/credential-gateway/omp-routes.yaml
+      CREDENTIAL_GATEWAY_ROUTES: /etc/aitown/credential-gateway/pi-routes.yaml
     volumes:
-      - ./agents/gateway/omp-routes.yaml:/etc/aitown/credential-gateway/omp-routes.yaml:ro
+      - ./agents/gateway/pi-routes.yaml:/etc/aitown/credential-gateway/pi-routes.yaml:ro
     networks:
-      - agent-omp-net
-      - agent-omp-uplink
+      - agent-pi-net
+      - agent-pi-uplink
     cap_drop:
       - ALL
     security_opt:
@@ -301,30 +301,30 @@ services:
     memswap_limit: 64m
     cpus: 0.25
 
-  agent-omp:
-    image: ${AITOWN_IMAGE_PREFIX:?set AITOWN_IMAGE_PREFIX}/aitown-agent-omp@${AITOWN_AGENT_OMP_DIGEST:?set digest}
-    container_name: aitown-agent-omp
+  agent-pi:
+    image: ${AITOWN_IMAGE_PREFIX:?set AITOWN_IMAGE_PREFIX}/aitown-agent-pi@${AITOWN_AGENT_PI_DIGEST:?set digest}
+    container_name: aitown-agent-pi
     restart: unless-stopped
     healthcheck:
       <<: *healthcheck
       test: ["CMD", "/usr/local/bin/agent-host", "healthcheck"]
     depends_on:
-      agent-omp-gateway:
+      agent-pi-gateway:
         condition: service_healthy
     read_only: true
     volumes:
-      - agent-omp-sock:/run/agent
+      - agent-pi-sock:/run/agent
     tmpfs:
       - /tmp:size=67108864,mode=1777
       # The private working directory of each run: tmpfs of the CLI user, never on the host disk.
       - /run/agent/work:size=134217728,uid=1000,gid=1000,mode=0700
     networks:
-      - agent-omp-net
+      - agent-pi-net
     cap_drop:
       - ALL
     security_opt:
       - no-new-privileges:true
     pids_limit: 256
-    mem_limit: ${AITOWN_AGENT_OMP_MEMORY_MB:?set AITOWN_AGENT_OMP_MEMORY_MB}m
-    memswap_limit: ${AITOWN_AGENT_OMP_MEMORY_MB:?set AITOWN_AGENT_OMP_MEMORY_MB}m
+    mem_limit: ${AITOWN_AGENT_PI_MEMORY_MB:?set AITOWN_AGENT_PI_MEMORY_MB}m
+    memswap_limit: ${AITOWN_AGENT_PI_MEMORY_MB:?set AITOWN_AGENT_PI_MEMORY_MB}m
     cpus: 0.50
