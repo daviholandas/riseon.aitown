@@ -164,6 +164,31 @@ func TestCoordinatorSensitiveAndBlockedRules(t *testing.T) {
 		})
 	}
 }
+
+func TestCoordinatorWaitingForOwnerOnlyAcceptsSafeActions(t *testing.T) {
+	f := newFixture(t)
+	f.f.i.Body += specMarker + "## Specification\nDo the work.\n## Acceptance criteria\nPass the checks."
+	h := coordinatorTestHandler(t, f.s)
+	f.s.mu.Lock()
+	c, err := f.s.readCard(context.Background(), testRepo, 12)
+	if err != nil {
+		t.Fatal(err)
+	}
+	i, _ := f.s.entry(c)
+	f.s.mu.Unlock()
+	if !i.NeedsOwner || i.Blocked || i.Sensitive {
+		t.Fatalf("fixture does not wait only for owner: %+v", i)
+	}
+	h.apply = func(_ context.Context, _ card, _ *record, source, _, _ string, actions []board.LeadAction) ([]board.LeadAction, error) {
+		return actions, nil
+	}
+	if out := coordinatorAction(t, h, coordinatorRequest{ID: "owner-replan", Action: "replan", Repo: testRepo, Number: 12}); out.Status != "refused" {
+		t.Fatal(out)
+	}
+	if out := coordinatorAction(t, h, coordinatorRequest{ID: "owner-message", Action: "message", Repo: testRepo, Number: 12}); out.Status != "applied" {
+		t.Fatal(out)
+	}
+}
 func TestCoordinatorLimitsAndValidation(t *testing.T) {
 	f := newFixture(t)
 	h := coordinatorTestHandler(t, f.s)
@@ -237,5 +262,34 @@ func TestCoordinatorReadAndAuth(t *testing.T) {
 	h.ServeHTTP(w, httptest.NewRequest("GET", "/v1/board", nil))
 	if w.Code != 403 {
 		t.Fatal(w.Code)
+	}
+}
+
+func TestCoordinatorCapacityReportsUnavailableRunner(t *testing.T) {
+	f := newFixture(t)
+	h := coordinatorTestHandler(t, f.s)
+	f.runnerServer.Close()
+	w := coordinatorCall(t, h, "GET", "/v1/capacity", nil)
+	if w.Code != 200 {
+		t.Fatal(w.Code)
+	}
+	var payload struct {
+		CLIs []struct {
+			CLI   string `json:"cli"`
+			Ready bool   `json:"ready"`
+			Why   string `json:"why"`
+			Runs  int    `json:"runs"`
+		} `json:"clis"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if len(payload.CLIs) != len(runtimeCLIs)+1 {
+		t.Fatalf("missing CLIs: %+v", payload.CLIs)
+	}
+	for _, c := range payload.CLIs {
+		if c.CLI == cliHermes && (c.Ready || c.Why == "" || c.Runs != 0) {
+			t.Fatalf("unavailable runner: %+v", c)
+		}
 	}
 }

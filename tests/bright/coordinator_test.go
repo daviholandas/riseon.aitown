@@ -2,9 +2,17 @@ package bright
 
 import (
 	"os"
+	"os/exec"
 	"strings"
 	"testing"
 )
+
+func TestCoordinatorPlugin(t *testing.T) {
+	cmd := exec.Command("python3", "../../factory/coordinator/test_plugin.py")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("coordinator plugin tests: %v\n%s", err, out)
+	}
+}
 
 func TestCoordinatorComposeIsolation(t *testing.T) {
 	c := loadCompose(t, "compose.yaml", "compose.factory.yaml", "compose.telegram.yaml", "compose.agents.yaml", "compose.coordinator.yaml")
