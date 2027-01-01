@@ -600,6 +600,8 @@ from providers import get_provider_profile
 from agent.credential_sources import adopt_claude_code_login_enabled
 from agent.credential_pool.pool import CredentialPool
 from agent.credential_pool.entries import PooledCredential
+from agent.anthropic_credentials import select_anthropic_fallback
+from hermes_constants import is_launch_only_env_key
 class Conn(http.client.HTTPConnection):
     def connect(self):
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -621,6 +623,9 @@ assert get('/v1/board', other) == 403
 assert get('/api/v1/board', key) == 404
 assert get_provider_profile('claude-subscription-directsdk-experimental') is None
 assert not adopt_claude_code_login_enabled()
+assert select_anthropic_fallback(lambda: 'fixture', lambda _: None) is None
+assert is_launch_only_env_key('AITOWN_AGENTS_ENABLED')
+assert is_launch_only_env_key('AITOWN_COORDINATOR_ENABLED')
 entry = PooledCredential(provider='anthropic', id='test', label='test', auth_type='oauth', priority=0,
                          source='manual', access_token='fixture', refresh_token='fixture')
 pool = CredentialPool('anthropic', [entry])
