@@ -53,6 +53,8 @@ Callback data never carries text, titles or repository names. A task is referred
 | `board` | The eight stages with counts; each stage is a button |
 | `stage:<stage>[:<page>]` | Tasks of a stage |
 | `item:<ref>` | A task: stage bar, agent, parts, tokens, PR and checks, problem and what to do |
+| `move:<ref>` | The stages the task may go to, with new one-time buttons |
+| `guide:<ref>` | The question for a guidance to the agent |
 | `agents` | Each CLI: state, work now, limits, and the roles it serves |
 | `metrics:<today\|7d\|30d>` | Runs, tokens, average time, done, interventions |
 | `servers` | `bright` and `handover` |
@@ -64,7 +66,7 @@ Callback data never carries text, titles or repository names. A task is referred
 
 ## The command socket
 
-`POST /v1/command` keeps its authentication and limits. Navigation (`view`) has its own budget of 60 a minute; commands and tokens keep 30.
+`POST /v1/command` keeps its authentication and limits. Navigation (`view`) has its own budget of 60 a minute; commands and tokens keep 30, as do `move:` and `guide:`, which read GitHub.
 
 Request: `{"owner", "update", "command", "args"}`. New commands: `view` with the view as `args`; `token` with the token; `answer` with `<token> <text>`.
 
@@ -86,7 +88,7 @@ Reply:
 
 ## New task by questions
 
-`/nova` asks one thing at a time: kind, project (only when there is more than one), title, each section of the form of that kind, then one screen with switches for the four sensitive areas and the priority, and the confirmation with everything that will be written. Switches start without an answer and the confirmation appears only when all have one: a sensitive area is never assumed. The draft lives in the memory of the dispatcher for 30 minutes. The text form of before keeps working.
+`/nova` asks one thing at a time: kind, project (only when there is more than one), title, each section of the form of that kind, then one screen with switches for the four sensitive areas and the priority, and the confirmation with everything that will be written. Switches start without an answer: the first press says yes, **Nenhuma destas** answers no for the rest, and the confirmation appears only when all have an answer. A sensitive area is never assumed. The draft lives in the memory of the dispatcher for 30 minutes. The text form of before keeps working.
 
 ## Notification route
 

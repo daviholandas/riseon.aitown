@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"html"
 	"io"
 	"mime"
 	"net/http"
@@ -20,11 +19,18 @@ import (
 	"time"
 
 	"github.com/daviholandas/riseon.aitown/internal/board"
+	"github.com/daviholandas/riseon.aitown/internal/tgview"
 )
 
 const telegramConfirmationTTL = 5 * time.Minute
 const telegramReadyLimit = 5
 const telegramCreateLimit = 20
+
+// Requests a minute on the command socket.
+const (
+	telegramCommandBudget = 30
+	telegramViewBudget    = 60
+)
 
 var telegramKeyPattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
 
@@ -42,22 +48,24 @@ type telegramRequest struct {
 	Args    string `json:"args"`
 }
 
-type telegramButton struct {
-	Label string `json:"label"`
-	Token string `json:"token"`
-}
-
+// telegramReply is one answer on the command socket. Text is always there; Rich is the same message for clients
+// that take rich messages.
 type telegramReply struct {
-	Text         string           `json:"text"`
-	Confirmation string           `json:"confirmation,omitempty"`
-	Digest       string           `json:"digest,omitempty"`
-	Buttons      []telegramButton `json:"buttons,omitempty"`
+	Text  string      `json:"text"`
+	Rich  string      `json:"rich,omitempty"`
+	Rows  tgview.Rows `json:"rows,omitempty"`
+	Toast string      `json:"toast,omitempty"`
+	// Ask is the token of a question: the owner's reply to the message comes back with it.
+	Ask    string `json:"ask,omitempty"`
+	Digest string `json:"digest,omitempty"`
 }
 
+// telegramChoice is a one-time button or question.
 type telegramChoice struct {
 	expires time.Time
 	command string
 	args    string
+	ask     bool // answered with a text, not pressed
 }
 
 type telegramConfirmation struct {
@@ -71,6 +79,7 @@ type telegramConfirmation struct {
 	from    string
 	digest  string
 	message *board.Message // /orientar (messages_telegram.go)
+	cancel  string         // the choice of the Cancel button
 }
 
 type telegramAPI struct {
@@ -78,10 +87,12 @@ type telegramAPI struct {
 	owner   int64
 	key     [32]byte
 	busy    chan struct{}
-	window  time.Time
-	count   int
-	pending map[string]telegramConfirmation
-	choices map[string]telegramChoice
+	// Navigation and changes have separate budgets: moving around the panel never keeps the owner from acting.
+	window       time.Time
+	count, views int
+	pending      map[string]telegramConfirmation
+	choices      map[string]telegramChoice
+	drafts       map[string]*telegramDraft // telegram_new.go
 }
 
 // TelegramHandler is served exclusively on the private command socket.
@@ -89,10 +100,11 @@ func (s *Service) TelegramHandler(owner int64, secret string) (http.Handler, err
 	if owner <= 0 || !telegramKeyPattern.MatchString(secret) || !s.notifyEnabled() {
 		return nil, fmt.Errorf("Telegram commands require a positive owner ID, a 32-byte hex key, and notifications")
 	}
+	s.telegramCommands = true
 	return &telegramAPI{
 		service: s, owner: owner, key: sha256.Sum256([]byte("Bearer " + secret)),
 		busy: make(chan struct{}, 1), pending: make(map[string]telegramConfirmation),
-		choices: make(map[string]telegramChoice),
+		choices: make(map[string]telegramChoice), drafts: make(map[string]*telegramDraft),
 	}, nil
 }
 
@@ -121,17 +133,23 @@ func (a *telegramAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	now := utcNow()
 	if now.Sub(a.window) >= time.Minute {
-		a.window, a.count = now, 0
-	}
-	a.count++
-	if a.count > 30 {
-		w.WriteHeader(429)
-		return
+		a.window, a.count, a.views = now, 0, 0
 	}
 	var req telegramRequest
 	body := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<10))
 	body.DisallowUnknownFields()
-	if body.Decode(&req) != nil || body.Decode(new(any)) != io.EOF || req.Update < 1 {
+	valid := body.Decode(&req) == nil && body.Decode(new(any)) == io.EOF && req.Update >= 1
+	// The move and guide screens read GitHub, so they count as commands.
+	used, limit := &a.count, telegramCommandBudget
+	if valid && req.Command == "view" && !telegramViewReadsGitHub(req.Args) {
+		used, limit = &a.views, telegramViewBudget
+	}
+	*used++
+	if *used > limit {
+		w.WriteHeader(429)
+		return
+	}
+	if !valid {
 		w.WriteHeader(400)
 		return
 	}
@@ -142,17 +160,39 @@ func (a *telegramAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	reply(w, 200, a.command(r.Context(), req, now))
 }
 
-func telegramText(text string) telegramReply { return telegramReply{Text: text} }
-
-func telegramLink(raw, label string) string {
-	if safe := safeNotifyHTTPSURL(raw); safe != "" {
-		return fmt.Sprintf(`<a href="%s">%s</a>`, html.EscapeString(safe), html.EscapeString(label))
-	}
-	return html.EscapeString(label)
+// telegramDocReply is the reply of one message.
+func telegramDocReply(d *tgview.Doc, rows tgview.Rows) telegramReply {
+	return telegramReply{Text: d.Plain(), Rich: d.Rich(), Rows: rows}
 }
 
-func telegramTitle(title string) string {
-	return html.EscapeString(sanitizeNotifyTitle(title))
+// telegramHomeRows ends a message that is not a screen of its own.
+func telegramHomeRows(rows tgview.Rows) tgview.Rows {
+	return rows.Add(tgview.Button{Label: "🏠 Início", View: "home"})
+}
+
+// telegramSay is a short message: what happened in the title and the rest in lines.
+func telegramSay(icon, title string, lines ...tgview.HTML) telegramReply {
+	d := tgview.New(icon, title)
+	for _, line := range lines {
+		d.Line(line)
+	}
+	return telegramDocReply(d, telegramHomeRows(nil))
+}
+
+// telegramWarn says why something was not done.
+func telegramWarn(title string, lines ...tgview.HTML) telegramReply {
+	return telegramSay("⚠️", title, lines...)
+}
+
+// telegramCopy is a message the owner copies and completes.
+func telegramCopy(icon, title, line, text string) telegramReply {
+	d := tgview.New(icon, title).Line(tgview.Text(line)).Pre(text)
+	return telegramDocReply(d, telegramHomeRows(nil))
+}
+
+// telegramURL is a button to a page, left out of the keyboard when the address is not HTTPS.
+func telegramURL(label, address string) tgview.Button {
+	return tgview.Button{Label: label, URL: tgview.SafeURL(address)}
 }
 
 func (a *telegramAPI) command(ctx context.Context, req telegramRequest, now time.Time) telegramReply {
@@ -167,60 +207,105 @@ func (a *telegramAPI) command(ctx context.Context, req telegramRequest, now time
 			delete(a.choices, id)
 		}
 	}
+	for id, d := range a.drafts {
+		if !now.Before(d.expires) {
+			a.dropDraft(id)
+		}
+	}
 	switch req.Command {
 	case "ajuda":
-		orient := ""
-		if s.agentMode() {
-			orient = "\n/orientar [projeto] número texto — falar com o agente de uma tarefa"
-		}
-		return telegramText("/projeto — conectar um projeto\n/nova — criar um item\n/mover — mudar a etapa" + orient + "\n/quadro — ver os itens\n/status — ver o que está rodando\n/metricas [hoje|7d|30d] [projeto] — uso da fábrica")
-	case "pick":
-		id := strings.TrimSpace(req.Args)
-		ch, ok := a.choices[id]
-		delete(a.choices, id)
-		if !ok {
-			return telegramText("Opção vencida ou já usada. Envie o comando de novo.")
-		}
-		return a.command(ctx, telegramRequest{Owner: req.Owner, Update: req.Update, Command: ch.command, Args: ch.args}, now)
+		return s.telegramHelp()
+	case "view":
+		return a.view(ctx, strings.TrimSpace(req.Args), now)
+	case "token":
+		return a.press(ctx, req, now)
+	case "answer":
+		return a.answer(ctx, req, now)
 	case "projeto":
 		return a.project(ctx, strings.TrimSpace(req.Args), now)
 	case "nova":
 		return a.newItem(req, now)
-	case "preparar":
-		if _, err := s.StartPreparation(ctx, req.Args); err != nil {
-			return telegramText("Não foi possível iniciar a preparação.\n" + telegramLink(s.cfg.Origin+"/#projects", "Abrir projetos no painel"))
-		}
-		return telegramText("Preparação iniciada.\n" + telegramLink(s.cfg.Origin+"/#projects", "Acompanhar no painel"))
 	case "mover":
 		return a.prepareMove(ctx, strings.Fields(req.Args), now)
-	case "confirm":
-		id := strings.TrimSpace(req.Args)
-		p, ok := a.pending[id]
-		delete(a.pending, id)
-		if !ok {
-			return telegramText("Confirmação vencida ou já usada. Envie o comando de novo.")
-		}
-		return a.confirm(ctx, p, now)
 	case "orientar":
 		return a.orient(ctx, req, now)
+	case "painel", "status":
+		return a.view(ctx, "home", now)
 	case "quadro":
-		return s.telegramBoard()
-	case "status":
-		return s.telegramStatus(ctx)
+		return a.view(ctx, "board", now)
 	case "metricas":
 		return a.telegramMetrics(now, strings.Fields(req.Args))
 	default:
-		return telegramText("Use /ajuda.")
+		return telegramSay("❔", "Comando desconhecido", tgview.Text("Use /ajuda."))
 	}
 }
 
-func (a *telegramAPI) addChoice(command, args, label string, now time.Time) (telegramButton, bool) {
+// press runs the one-time button the owner pressed.
+func (a *telegramAPI) press(ctx context.Context, req telegramRequest, now time.Time) telegramReply {
+	id := strings.TrimSpace(req.Args)
+	if p, ok := a.pending[id]; ok {
+		delete(a.pending, id)
+		delete(a.choices, p.cancel)
+		return a.confirm(ctx, p, now)
+	}
+	ch, ok := a.choices[id]
+	if !ok || ch.ask {
+		return telegramWarn("Opção vencida ou já usada", tgview.Text("Envie o comando de novo."))
+	}
+	delete(a.choices, id)
+	// These commands exist only behind a button the dispatcher made.
+	switch ch.command {
+	case "cancel":
+		delete(a.pending, ch.args)
+		out := telegramSay("✖️", "Cancelado. Nada mudou.")
+		out.Toast = "Cancelado"
+		return out
+	case "preparar":
+		return a.startPreparation(ctx, ch.args)
+	case "draft":
+		return a.draftPress(req, ch.args, now)
+	}
+	return a.command(ctx, telegramRequest{Owner: req.Owner, Update: req.Update, Command: ch.command, Args: ch.args}, now)
+}
+
+// answer takes the text the owner wrote in reply to a question.
+func (a *telegramAPI) answer(ctx context.Context, req telegramRequest, now time.Time) telegramReply {
+	id, text := cutWord(req.Args)
+	ch, ok := a.choices[id]
+	if !ok || !ch.ask {
+		return telegramWarn("Essa pergunta venceu ou já foi respondida", tgview.Text("Abra a tela de novo. A mensagem não foi usada."))
+	}
+	delete(a.choices, id)
+	switch ch.command {
+	case "orientar":
+		return a.orient(ctx, telegramRequest{Owner: req.Owner, Update: req.Update, Command: ch.command,
+			Args: ch.args + " " + text}, now)
+	case "draft":
+		return a.draftAnswer(ch.args, text, now)
+	}
+	return telegramWarn("Essa pergunta não vale mais")
+}
+
+// newChoice keeps a one-time choice. A choice with the same meaning replaces the older one, so that showing a
+// screen again does not fill the memory.
+func (a *telegramAPI) newChoice(ch telegramChoice) (string, bool) {
+	for id, old := range a.choices {
+		if old.command == ch.command && old.args == ch.args {
+			delete(a.choices, id)
+		}
+	}
 	if len(a.choices) >= 128 {
-		return telegramButton{}, false
+		return "", false
 	}
 	id := rand.Text()
-	a.choices[id] = telegramChoice{expires: now.Add(telegramConfirmationTTL), command: command, args: args}
-	return telegramButton{Label: truncateRunes(label, 48), Token: id}, true
+	a.choices[id] = ch
+	return id, true
+}
+
+// addChoice is a button that does something. Without room it has no target and the keyboard leaves it out.
+func (a *telegramAPI) addChoice(command, args, label string, now time.Time) (tgview.Button, bool) {
+	id, ok := a.newChoice(telegramChoice{expires: now.Add(telegramConfirmationTTL), command: command, args: args})
+	return tgview.Button{Label: truncateRunes(label, 48), Token: id}, ok
 }
 
 func repoShortName(repo string) string {
@@ -259,37 +344,65 @@ func (a *telegramAPI) resolveProject(raw string) (string, []string, bool) {
 	return "", nil, false
 }
 
+// choiceRows puts one button of each row.
+func choiceRows(buttons []tgview.Button) tgview.Rows {
+	var rows tgview.Rows
+	for _, b := range buttons {
+		rows = rows.Add(b)
+	}
+	return rows
+}
+
 func (a *telegramAPI) projectChoicesReply(text, command string, argsFor func(repo string) string, repos []string, now time.Time) telegramReply {
-	var buttons []telegramButton
+	var buttons []tgview.Button
 	for _, repo := range repos {
 		if btn, ok := a.addChoice(command, argsFor(repo), repo, now); ok {
 			buttons = append(buttons, btn)
 		}
 	}
-	return telegramReply{Text: text, Buttons: buttons}
+	return telegramDocReply(tgview.New("❓", "Qual projeto?").Line(tgview.Text(text)), telegramHomeRows(choiceRows(buttons)))
 }
 
-func (a *telegramAPI) prepare(p telegramConfirmation, now time.Time, text string) telegramReply {
+// prepare keeps a change for the owner to confirm and asks for it with the message d.
+func (a *telegramAPI) prepare(p telegramConfirmation, now time.Time, d *tgview.Doc) telegramReply {
 	if len(a.pending) >= 64 {
-		return telegramText("Há confirmações demais. Aguarde cinco minutos e tente de novo.")
+		return telegramWarn("Há confirmações demais", tgview.Text("Aguarde cinco minutos e tente de novo."))
 	}
 	id := rand.Text()
 	p.expires = now.Add(telegramConfirmationTTL)
+	cancel, ok := a.addChoice("cancel", id, "Cancelar", now)
+	cancel.Style, p.cancel = tgview.Danger, cancel.Token
 	a.pending[id] = p
-	return telegramReply{Text: text, Confirmation: id, Digest: p.digest}
+	d.Footer(tgview.Text("A confirmação vence em 5 minutos."))
+	buttons := []tgview.Button{{Label: "Confirmar", Style: tgview.Success, Token: id}}
+	if ok {
+		buttons = append(buttons, cancel)
+	}
+	out := telegramDocReply(d, tgview.Rows{}.Add(buttons...))
+	out.Digest = p.digest
+	return out
 }
 
-func formatTelegramApprovalMessage(repo string, number int, title, digest, linkURL string) string {
-	lines := []string{"✅ <b>Aprovação pelo Telegram</b>"}
-	header := html.EscapeString(repo) + " · #" + strconv.Itoa(number)
-	if clean := sanitizeNotifyTitle(title); clean != "" {
-		header += " " + html.EscapeString(clean)
+func formatTelegramApprovalMessage(repo string, number int, title, digest string) *tgview.Doc {
+	return tgview.New("✅", "Aprovação pelo Telegram").
+		Fields(
+			tgview.Field{Name: "Projeto", Value: tgview.Text(repo)},
+			tgview.Field{Name: "Tarefa", Value: tgview.Text("#" + strconv.Itoa(number) + " " + sanitizeNotifyTitle(title))},
+			tgview.Field{Name: "Versão aprovada", Value: tgview.Code(digest[:min(len(digest), 12)])},
+		).
+		Line(tgview.Text("Aprovação registrada pelo Telegram."))
+}
+
+func (s *Service) telegramProjectsLink(label string) tgview.HTML {
+	return tgview.Link(label, s.cfg.Origin+"/#projects")
+}
+
+func (a *telegramAPI) startPreparation(ctx context.Context, repo string) telegramReply {
+	s := a.service
+	if _, err := s.StartPreparation(ctx, repo); err != nil {
+		return telegramWarn("Não foi possível iniciar a preparação", s.telegramProjectsLink("Abrir projetos no painel"))
 	}
-	lines = append(lines, header, "Aprovação registrada pelo Telegram · versão "+html.EscapeString(digest[:min(len(digest), 12)]))
-	if safe := safeNotifyHTTPSURL(linkURL); safe != "" {
-		lines = append(lines, `<a href="`+html.EscapeString(safe)+`">Abrir item</a>`)
-	}
-	return truncateRunes(strings.Join(lines, "\n"), notifyTextMaxRunes)
+	return telegramSay("🛠️", "Preparação iniciada", s.telegramProjectsLink("Acompanhar no painel"))
 }
 
 func (a *telegramAPI) project(ctx context.Context, repo string, now time.Time) telegramReply {
@@ -297,7 +410,8 @@ func (a *telegramAPI) project(ctx context.Context, repo string, now time.Time) t
 	if repo == "" {
 		avail, err := s.ListAvailableRepositories(ctx, false)
 		if err != nil {
-			return telegramText("Envie /projeto organização/repositório.\n" + telegramLink(s.cfg.Origin+"/#projects", "Ver projetos no painel"))
+			return telegramSay("📦", "Conectar projeto", tgview.Text("Envie /projeto organização/repositório."),
+				s.telegramProjectsLink("Ver projetos no painel"))
 		}
 		var unconnected []availableRepoView
 		shortCounts := map[string]int{}
@@ -309,10 +423,10 @@ func (a *telegramAPI) project(ctx context.Context, repo string, now time.Time) t
 			shortCounts[strings.ToLower(repoShortName(r.Repo))]++
 		}
 		if len(unconnected) == 0 {
-			return telegramText("Nenhum repositório novo disponível para conectar.\n" + telegramLink(s.cfg.Origin+"/#projects", "Ver projetos no painel"))
+			return telegramSay("📦", "Nenhum repositório novo disponível para conectar", s.telegramProjectsLink("Ver projetos no painel"))
 		}
 		shown := min(len(unconnected), 8)
-		var buttons []telegramButton
+		var buttons []tgview.Button
 		for _, r := range unconnected[:shown] {
 			label := repoShortName(r.Repo)
 			if shortCounts[strings.ToLower(label)] > 1 {
@@ -322,28 +436,31 @@ func (a *telegramAPI) project(ctx context.Context, repo string, now time.Time) t
 				buttons = append(buttons, btn)
 			}
 		}
-		text := "Escolha um repositório para conectar."
+		d := tgview.New("📦", "Conectar projeto").Line(tgview.Text("Escolha um repositório para conectar."))
 		if len(unconnected) > shown {
-			text += fmt.Sprintf("\nMostrando %d de %d disponíveis. %s", shown, len(unconnected), telegramLink(s.cfg.Origin+"/#projects", "Ver todos no painel"))
+			d.Line(tgview.Join(" ", tgview.Text(fmt.Sprintf("Mostrando %d de %d disponíveis.", shown, len(unconnected))),
+				s.telegramProjectsLink("Ver todos no painel")))
 		} else {
-			text += "\n" + telegramLink(s.cfg.Origin+"/#projects", "Abrir projetos no painel")
+			d.Line(s.telegramProjectsLink("Abrir projetos no painel"))
 		}
-		return telegramReply{Text: text, Buttons: buttons}
+		return telegramDocReply(d, telegramHomeRows(choiceRows(buttons)))
 	}
 	report, err := s.CheckProjectReadiness(ctx, repo, nil)
 	if err != nil {
-		return telegramText("Não foi possível verificar o projeto.\n" + telegramLink(s.cfg.Origin+"/#projects", "Abrir projetos"))
+		return telegramWarn("Não foi possível verificar o projeto", s.telegramProjectsLink("Abrir projetos"))
 	}
 	if !report.Ready {
-		text := "O projeto precisa de ajustes. Prepare-o para iniciar o diagnóstico.\n" + telegramLink(s.cfg.Origin+"/#projects", "Ver no painel")
-		button, ok := a.addChoice("preparar", report.Repo, "Preparar projeto", now)
-		if !ok {
-			return telegramText(text)
+		d := tgview.New("🛠️", "O projeto precisa de ajustes").
+			Line(tgview.Text("Prepare-o para iniciar o diagnóstico.")).Line(s.telegramProjectsLink("Ver no painel"))
+		var rows tgview.Rows
+		if button, ok := a.addChoice("preparar", report.Repo, "Preparar projeto", now); ok {
+			button.Style = tgview.Primary
+			rows = rows.Add(button)
 		}
-		return telegramReply{Text: text, Buttons: []telegramButton{button}}
+		return telegramDocReply(d, telegramHomeRows(rows))
 	}
 	return a.prepare(telegramConfirmation{connect: report.Repo}, now,
-		"Conectar <b>"+html.EscapeString(report.Repo)+"</b>?\nA confirmação vence em 5 minutos.")
+		tgview.New("📦", "Conectar este projeto?").Fields(tgview.Field{Name: "Projeto", Value: tgview.Bold(report.Repo)}))
 }
 
 type telegramField struct {
@@ -396,23 +513,28 @@ func (a *telegramAPI) newItem(req telegramRequest, now time.Time) telegramReply 
 	header, templateBody, filled := strings.Cut(strings.TrimSpace(req.Args), "\n")
 	fields := strings.Fields(header)
 	if len(fields) == 0 {
-		return telegramText("Escolha um modelo com /nova funcionalidade, /nova erro, /nova melhoria, /nova debito ou /nova seguranca.")
+		return a.newScreen(now)
 	}
 	templateKey := normalizeTelegramTemplate(fields[0])
 	template, ok := telegramTemplates[templateKey]
 	if !ok {
-		return telegramText("Modelo desconhecido. Envie /nova para ver as opções.\n\n<pre>/nova " + html.EscapeString(req.Args) + "</pre>")
+		return telegramCopy("⚠️", "Modelo desconhecido", "Envie /nova para ver as opções.", "/nova "+req.Args)
 	}
 	if !filled {
-		if len(a.service.projectSnapshot()) == 1 {
-			return telegramText("Copie a mensagem e preencha os campos.\n\n<pre>/nova " + templateKey +
-				"\nTítulo: \n" + telegramTemplateFields(template) + "</pre>")
+		header := "/nova " + templateKey
+		if len(a.service.projectSnapshot()) != 1 {
+			header += " organização/repositório"
 		}
-		return telegramText("Copie a mensagem e preencha os campos.\n\n<pre>/nova " + templateKey +
-			" organização/repositório\nTítulo: \n" + telegramTemplateFields(template) + "</pre>")
+		out := telegramCopy("📝", "Novo item: "+telegramKindLabel(templateKey), "Copie a mensagem e preencha os campos.",
+			header+"\nTítulo: \n"+telegramTemplateFields(template))
+		if button, ok := a.addChoice("draft", "start "+templateKey, "💬 Preencher por perguntas", now); ok {
+			out.Rows = telegramHomeRows(tgview.Rows{}.Add(button))
+		}
+		return out
 	}
+	again := "/nova " + req.Args
 	if len(fields) > 2 {
-		return telegramText("Informe o projeto na primeira linha, depois do modelo.\n\n<pre>/nova " + html.EscapeString(req.Args) + "</pre>")
+		return telegramCopy("⚠️", "Falta o projeto", "Informe o projeto na primeira linha, depois do modelo.", again)
 	}
 	rawRepo := ""
 	if len(fields) == 2 {
@@ -425,9 +547,9 @@ func (a *telegramAPI) newItem(req telegramRequest, now time.Time) telegramReply 
 	}
 	if !ok {
 		if rawRepo == "" {
-			return telegramText("Informe o projeto na primeira linha, depois do modelo.\n\n<pre>/nova " + html.EscapeString(req.Args) + "</pre>")
+			return telegramCopy("⚠️", "Falta o projeto", "Informe o projeto na primeira linha, depois do modelo.", again)
 		}
-		return telegramText("Projeto não encontrado.\n\n<pre>/nova " + html.EscapeString(req.Args) + "</pre>")
+		return telegramCopy("⚠️", "Projeto não encontrado", "Confira a primeira linha.", again)
 	}
 	values := map[string]string{}
 	labels := []string{"Título"}
@@ -457,14 +579,14 @@ func (a *telegramAPI) newItem(req telegramRequest, now time.Time) telegramReply 
 	if strings.TrimSpace(values["Título"]) == "" {
 		missing = append(missing, "Título")
 	}
-	var sections []string
+	var sections []telegramSection
 	for _, field := range template.fields {
 		value := strings.TrimSpace(values[field.label])
 		if field.required && value == "" {
 			missing = append(missing, field.label)
 		}
 		if value != "" {
-			sections = append(sections, "## "+field.heading+"\n\n"+value)
+			sections = append(sections, telegramSection{field, value})
 		}
 	}
 	sensitive := false
@@ -483,16 +605,44 @@ func (a *telegramAPI) newItem(req telegramRequest, now time.Time) telegramReply 
 		missing = append(missing, "Prioridade (alta/média/baixa)")
 	}
 	if len(missing) != 0 || strings.ContainsRune(templateBody, 0) {
-		return telegramText("Confira os campos: " + html.EscapeString(strings.Join(missing, ", ")) + ".\n\n<pre>/nova " + html.EscapeString(req.Args) + "</pre>")
+		return telegramCopy("⚠️", "Faltam informações", "Confira os campos: "+strings.Join(missing, ", ")+".", again)
 	}
-	body := strings.Join(sections, "\n\n")
-	create := createItemRequest{Repo: repo, Title: strings.TrimSpace(values["Título"]), Body: body, Type: template.kind, Priority: priority, Sensitive: sensitive}
+	create := telegramCreateRequest(repo, values["Título"], template, sections, priority, sensitive)
 	if failure := a.service.validateCreateItem(create); failure != nil {
-		return telegramText(html.EscapeString(failure.message) + "\n\n<pre>/nova " + html.EscapeString(req.Args) + "</pre>")
+		return telegramCopy("⚠️", "Item não aceito", failure.message, again)
 	}
-	return a.prepare(telegramConfirmation{create: &create, update: req.Update}, now,
-		fmt.Sprintf("Criar este item em <b>%s</b>?\n%s\n\n%s\nPrioridade: %s · Sensível: %t\n\nA confirmação vence em 5 minutos.",
-			html.EscapeString(create.Repo), telegramTitle(create.Title), html.EscapeString(truncateRunes(body, 1200)), html.EscapeString(priority), sensitive))
+	d := tgview.New("📝", "Criar este item?").Fields(
+		tgview.Field{Name: "Projeto", Value: tgview.Bold(create.Repo)},
+		tgview.Field{Name: "Título", Value: tgview.Text(sanitizeNotifyTitle(create.Title))},
+		tgview.Field{Name: "Prioridade", Value: tgview.Text(telegramPriorityPT[priority])},
+		tgview.Field{Name: "Sensível", Value: tgview.Text(yesNo(sensitive))},
+	).Details("Descrição", tgview.Text(truncateRunes(create.Body, 1200)))
+	return a.prepare(telegramConfirmation{create: &create, update: req.Update}, now, d)
+}
+
+// telegramSection is a section of the form with what the owner wrote.
+type telegramSection struct {
+	field telegramField
+	text  string
+}
+
+// telegramCreateRequest is the issue of a form, the same from the text form and from the questions.
+func telegramCreateRequest(repo, title string, template telegramTemplate, sections []telegramSection, priority string, sensitive bool) createItemRequest {
+	parts := make([]string, 0, len(sections))
+	for _, s := range sections {
+		parts = append(parts, "## "+s.field.heading+"\n\n"+s.text)
+	}
+	return createItemRequest{Repo: repo, Title: strings.TrimSpace(title), Body: strings.Join(parts, "\n\n"),
+		Type: template.kind, Priority: priority, Sensitive: sensitive}
+}
+
+var telegramPriorityPT = map[string]string{"high": "Alta", "medium": "Média", "low": "Baixa"}
+
+func yesNo(v bool) string {
+	if v {
+		return "Sim"
+	}
+	return "Não"
 }
 
 var telegramStagePT = map[string]string{
@@ -517,13 +667,13 @@ func (a *telegramAPI) prepareMove(ctx context.Context, args []string, now time.T
 		rawRepo, rawNum, rawStage = args[0], args[1], args[2]
 	default:
 		if len(s.projectSnapshot()) == 1 {
-			return telegramText("Use /mover número [etapa].\nEtapas: backlog, refinamento ou pronto.")
+			return telegramSay("↔️", "Mover um item", tgview.Text("Use /mover número [etapa]."), tgview.Text("Etapas: backlog, refinamento ou pronto."))
 		}
-		return telegramText("Use /mover projeto número [etapa].\nEtapas: backlog, refinamento ou pronto.")
+		return telegramSay("↔️", "Mover um item", tgview.Text("Use /mover projeto número [etapa]."), tgview.Text("Etapas: backlog, refinamento ou pronto."))
 	}
 	number, err := strconv.Atoi(strings.TrimPrefix(rawNum, "#"))
 	if err != nil || number < 1 {
-		return telegramText("Informe um número de item válido.")
+		return telegramWarn("Informe um número de item válido")
 	}
 	repo, ambiguous, ok := a.resolveProject(rawRepo)
 	if len(ambiguous) > 1 {
@@ -536,9 +686,9 @@ func (a *telegramAPI) prepareMove(ctx context.Context, args []string, now time.T
 	}
 	if !ok || !validRepo(repo) {
 		if rawRepo == "" {
-			return telegramText("Informe o projeto: /mover projeto número [etapa].")
+			return telegramWarn("Informe o projeto", tgview.Text("/mover projeto número [etapa]"))
 		}
-		return telegramText("Informe um projeto válido.")
+		return telegramWarn("Informe um projeto válido")
 	}
 	if rawStage == "" {
 		return a.moveStageButtons(ctx, repo, number, now)
@@ -550,18 +700,27 @@ func (a *telegramAPI) prepareMove(ctx context.Context, args []string, now time.T
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	c, _, failure := s.telegramMoveCard(ctx, repo, number, to)
-	if failure != "" {
-		return telegramText(failure)
+	if failure != nil {
+		return *failure
 	}
 	digest := contentVersion(c.issue)
-	pausedNote := ""
+	d := tgview.New("↔️", fmt.Sprintf("Mover #%d para %s?", number, notifyStageLabel(to))).Fields(
+		tgview.Field{Name: "Tarefa", Value: tgview.Text(sanitizeNotifyTitle(c.issue.Title))},
+		tgview.Field{Name: "De", Value: tgview.Text(notifyStageLabel(c.item.Stage))},
+		tgview.Field{Name: "Para", Value: tgview.Bold(notifyStageLabel(to))},
+		tgview.Field{Name: "Versão", Value: tgview.Code(digest[:12])},
+	).Line(tgview.Link("Ler item no painel", s.dashboardItemURL(repo, number)))
 	if to == "ready" && s.isProjectPausedLocked(repo) {
-		pausedNote = "\nO projeto está pausado; o trabalho começa quando ele for retomado."
+		d.Quote(tgview.Text(telegramPausedNote))
 	}
-	return a.prepare(telegramConfirmation{repo: repo, number: number, from: c.item.Stage, to: to, digest: digest}, now,
-		fmt.Sprintf("Mover #%d para <b>%s</b>?\n%s\nVersão <code>%s</code> · %s%s\nA confirmação vence em 5 minutos.",
-			number, notifyStageLabel(to), telegramTitle(c.issue.Title), digest[:12],
-			telegramLink(s.dashboardItemURL(repo, number), "Ler item no painel"), pausedNote))
+	return a.prepare(telegramConfirmation{repo: repo, number: number, from: c.item.Stage, to: to, digest: digest}, now, d)
+}
+
+const telegramPausedNote = "O projeto está pausado; o trabalho começa quando ele for retomado."
+
+// telegramItemRows leads back to the task after a message about it.
+func telegramItemRows(repo string, number int, rows tgview.Rows) tgview.Rows {
+	return rows.Add(tgview.Button{Label: "🧩 Ver tarefa", View: "item:" + itemRef(repo, number)}, tgview.Button{Label: "🏠 Início", View: "home"})
 }
 
 func (a *telegramAPI) moveStageButtons(ctx context.Context, repo string, number int, now time.Time) telegramReply {
@@ -569,24 +728,24 @@ func (a *telegramAPI) moveStageButtons(ctx context.Context, repo string, number 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.fatal != nil || s.projects[strings.ToLower(repo)].Repo == "" {
-		return telegramText("Projeto indisponível.")
+		return telegramWarn("Projeto indisponível")
 	}
 	c, err := s.readCard(ctx, repo, number)
 	if err != nil {
-		return telegramText("Não foi possível ler o item no GitHub.")
+		return telegramWarn("Não foi possível ler o item no GitHub")
 	}
 	r := s.state.data.Items[key(repo, number)]
 	if !c.accepted {
-		return telegramText("O item ainda não foi aceito.\n" + telegramLink(s.dashboardItemURL(repo, number), "Abrir item"))
+		return s.telegramItemWarn(repo, number, "O item ainda não foi aceito")
 	}
 	allowed := moves(c, r)
-	var buttons []telegramButton
+	var buttons []tgview.Button
 	readyNeedsDashboard := false
 	for _, stage := range []string{"backlog", "refining", "ready"} {
 		if !slices.Contains(allowed, stage) {
 			continue
 		}
-		if failure := s.telegramMoveAllowed(ctx, c, r, stage); failure != "" {
+		if failure := s.telegramMoveAllowed(ctx, c, r, stage); failure != nil {
 			if stage == "ready" {
 				readyNeedsDashboard = true
 			}
@@ -598,20 +757,30 @@ func (a *telegramAPI) moveStageButtons(ctx context.Context, repo string, number 
 		}
 	}
 	if len(buttons) == 0 {
-		return telegramText("Nenhum movimento disponível pelo Telegram.\n" + telegramLink(s.dashboardItemURL(repo, number), "Abrir item"))
+		return s.telegramItemWarn(repo, number, "Nenhum movimento disponível pelo Telegram")
 	}
-	text := fmt.Sprintf("Mover #%d (%s) de <b>%s</b> para qual etapa?", number, telegramTitle(c.issue.Title), notifyStageLabel(c.item.Stage))
+	d := tgview.New("↔️", fmt.Sprintf("Mover #%d para qual etapa?", number)).Fields(
+		tgview.Field{Name: "Tarefa", Value: tgview.Text(sanitizeNotifyTitle(c.issue.Title))},
+		tgview.Field{Name: "Etapa atual", Value: tgview.Bold(notifyStageLabel(c.item.Stage))},
+	)
 	if readyNeedsDashboard {
-		text += "\nAprovar para Pronto exige revisão no painel: " + telegramLink(s.dashboardItemURL(repo, number), "Abrir item")
+		d.Line(tgview.Join(" ", tgview.Text("Aprovar para Pronto exige revisão no painel:"),
+			tgview.Link("Abrir item", s.dashboardItemURL(repo, number))))
 	}
-	return telegramReply{Text: text, Buttons: buttons}
+	return telegramDocReply(d, telegramItemRows(repo, number, choiceRows(buttons)))
+}
+
+func (s *Service) telegramItemWarn(repo string, number int, title string) telegramReply {
+	d := tgview.New("⚠️", title).Line(tgview.Link("Abrir item", s.dashboardItemURL(repo, number)))
+	return telegramDocReply(d, telegramItemRows(repo, number, nil))
 }
 
 func (s *Service) telegramDashboardMove(repo string, number int) telegramReply {
-	return telegramText("Esse movimento precisa ser feito no painel.\n" + telegramLink(s.dashboardItemURL(repo, number), "Abrir item"))
+	return s.telegramItemWarn(repo, number, "Esse movimento precisa ser feito no painel.")
 }
 
-func (s *Service) telegramMoveAllowed(ctx context.Context, c card, r *record, to string) string {
+// telegramMoveAllowed is nil when Telegram may do the move, or the reply that refuses it.
+func (s *Service) telegramMoveAllowed(ctx context.Context, c card, r *record, to string) *telegramReply {
 	if to == "ready" {
 		// Refuse re-approvals of changes, production approvals and uncertain sensitive data.
 		// The workflow also checks the actual diff before any branch is pushed.
@@ -620,29 +789,34 @@ func (s *Service) telegramMoveAllowed(ctx context.Context, c card, r *record, to
 			(approvalType(*c.item.Type) && (r == nil || !r.LeadDone || !hasSpec(c))) ||
 			(r != nil && (r.Head != "" || r.Pull != 0 || r.BlockPending || r.ProductionPR != "")) ||
 			s.telegramSensitive(ctx, c) {
-			return s.telegramDashboardMove(c.repo, c.issue.Number).Text
+			refused := s.telegramDashboardMove(c.repo, c.issue.Number)
+			return &refused
 		}
 	}
 	if !c.accepted || !slices.Contains(moves(c, r), to) {
-		return "O item mudou ou esse movimento não é permitido.\n" +
-			telegramLink(s.dashboardItemURL(c.repo, c.issue.Number), "Abrir item")
+		refused := s.telegramItemWarn(c.repo, c.issue.Number, "O item mudou ou esse movimento não é permitido")
+		return &refused
 	}
-	return ""
+	return nil
 }
 
-func (s *Service) telegramMoveCard(ctx context.Context, repo string, number int, to string) (card, *record, string) {
+func (s *Service) telegramMoveCard(ctx context.Context, repo string, number int, to string) (card, *record, *telegramReply) {
+	refuse := func(title string) (card, *record, *telegramReply) {
+		out := telegramWarn(title)
+		return card{}, nil, &out
+	}
 	if s.fatal != nil || s.projects[strings.ToLower(repo)].Repo == "" {
-		return card{}, nil, "Projeto indisponível."
+		return refuse("Projeto indisponível")
 	}
 	c, err := s.readCard(ctx, repo, number)
 	if err != nil {
-		return card{}, nil, "Não foi possível ler o item no GitHub."
+		return refuse("Não foi possível ler o item no GitHub")
 	}
 	r := s.state.data.Items[key(repo, number)]
-	if failure := s.telegramMoveAllowed(ctx, c, r, to); failure != "" {
+	if failure := s.telegramMoveAllowed(ctx, c, r, to); failure != nil {
 		return card{}, nil, failure
 	}
-	return c, r, ""
+	return c, r, nil
 }
 
 var telegramPathToken = regexp.MustCompile(`[a-zA-Z0-9_./-]+`)
@@ -693,33 +867,34 @@ func (a *telegramAPI) confirm(ctx context.Context, p telegramConfirmation, now t
 		st := s.telegramStateLocked(now)
 		if _, duplicate := st.Created[p.update]; duplicate {
 			s.mu.Unlock()
-			return telegramText("Esta mensagem já foi processada. Veja /quadro.")
+			return telegramWarn("Esta mensagem já foi processada", tgview.Text("Veja /quadro."))
 		}
 		if st.Create >= telegramCreateLimit {
 			s.mu.Unlock()
-			return telegramText("Limite diário de criações pelo Telegram atingido.")
+			return telegramWarn("Limite diário de criações pelo Telegram atingido")
 		}
 		st.Created[p.update] = now
 		st.Create++
 		err := s.save()
 		s.mu.Unlock()
 		if err != nil {
-			return telegramText("Não foi possível registrar a criação.")
+			return telegramWarn("Não foi possível registrar a criação")
 		}
 		item, failure := s.createItem(ctx, *p.create)
 		if failure != nil {
-			return telegramText(failure.message + " Confira /quadro antes de enviar de novo.")
+			return telegramWarn("O item não foi criado", tgview.Text(failure.message+" Confira /quadro antes de enviar de novo."))
 		}
-		return telegramText(fmt.Sprintf("Item #%d criado. %s", item.Number, telegramLink(item.URL, "Abrir no GitHub")))
+		d := tgview.New("✅", fmt.Sprintf("Item #%d criado", item.Number)).Line(tgview.Link("Abrir no GitHub", item.URL))
+		return telegramDocReply(d, telegramItemRows(p.create.Repo, item.Number, nil))
 	case p.connect != "":
 		project, err := s.ConnectProject(ctx, ConnectProjectRequest{Repo: p.connect})
 		if err != nil {
 			if errors.Is(err, ErrProjectConflict) {
-				return telegramText("Este projeto já está conectado.\n" + telegramLink(s.cfg.Origin+"/#projects", "Ver projetos no painel"))
+				return telegramWarn("Este projeto já está conectado", s.telegramProjectsLink("Ver projetos no painel"))
 			}
-			return telegramText("O projeto não foi conectado.\n" + telegramLink(s.cfg.Origin+"/#projects", "Ver projetos no painel"))
+			return telegramWarn("O projeto não foi conectado", s.telegramProjectsLink("Ver projetos no painel"))
 		}
-		return telegramText("Projeto conectado: " + html.EscapeString(project.Repo))
+		return telegramSay("✅", "Projeto conectado", tgview.Text(project.Repo))
 	case p.message != nil:
 		return s.confirmTelegramMessage(ctx, p, now)
 	default:
@@ -748,11 +923,11 @@ func (s *Service) confirmTelegramMove(ctx context.Context, p telegramConfirmatio
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	c, _, failure := s.telegramMoveCard(ctx, p.repo, p.number, p.to)
-	if failure != "" {
-		return telegramText(failure)
+	if failure != nil {
+		return *failure
 	}
 	if p.digest != contentVersion(c.issue) || p.from != c.item.Stage {
-		return telegramText("O item mudou. Envie /mover de novo para conferir a versão atual.")
+		return s.telegramItemWarn(p.repo, p.number, "O item mudou. Envie /mover de novo para conferir a versão atual.")
 	}
 	approving := p.to == "ready"
 	r := s.record(p.repo, p.number)
@@ -762,8 +937,7 @@ func (s *Service) confirmTelegramMove(ctx context.Context, p telegramConfirmatio
 	if approving {
 		st = s.telegramStateLocked(now)
 		if st.Ready >= telegramReadyLimit {
-			return telegramText("Limite diário de aprovações pelo Telegram atingido.\n" +
-				telegramLink(s.dashboardItemURL(p.repo, p.number), "Abrir item"))
+			return s.telegramItemWarn(p.repo, p.number, "Limite diário de aprovações pelo Telegram atingido")
 		}
 		prevReady, prevTelegramReady = st.Ready, r.TelegramReady
 		st.Ready++
@@ -775,253 +949,19 @@ func (s *Service) confirmTelegramMove(ctx context.Context, p telegramConfirmatio
 			st.Ready = prevReady
 			r.TelegramReady = prevTelegramReady
 		}
-		return telegramText(err.message)
+		return s.telegramItemWarn(p.repo, p.number, err.message)
 	}
 	if approving {
-		msg := formatTelegramApprovalMessage(p.repo, p.number, item.Title, p.digest, s.dashboardItemURL(p.repo, p.number))
-		if s.enqueueNotificationLocked("telegram_approval", msg, false, now) && s.save() == nil {
+		msg := formatTelegramApprovalMessage(p.repo, p.number, item.Title, p.digest)
+		rows := s.notifyRows(notice{repo: p.repo, number: p.number, link: s.dashboardItemURL(p.repo, p.number)})
+		if s.enqueueViewLocked("telegram_approval", msg, rows, false, now) && s.save() == nil {
 			s.signalNotify()
 		}
 	}
-	pausedNote := ""
+	d := tgview.New("✅", fmt.Sprintf("Item #%d em %s", item.Number, notifyStageLabel(p.to))).
+		Line(tgview.Link("Abrir item", s.dashboardItemURL(p.repo, p.number)))
 	if approving && s.isProjectPausedLocked(p.repo) {
-		pausedNote = "\nO projeto está pausado; o trabalho começa quando ele for retomado."
+		d.Quote(tgview.Text(telegramPausedNote))
 	}
-	return telegramText(fmt.Sprintf("Item #%d em %s. %s%s", item.Number, notifyStageLabel(p.to),
-		telegramLink(s.dashboardItemURL(p.repo, p.number), "Abrir item"), pausedNote))
-}
-
-func (s *Service) telegramBoard() telegramReply {
-	multiple := len(s.projectSnapshot()) > 1
-	s.viewMu.RLock()
-	items := slices.Clone(s.view.Items)
-	s.viewMu.RUnlock()
-	var lines []string
-	for _, stage := range stages {
-		var group []string
-		for _, item := range items {
-			if !item.Removed && item.Stage == stage {
-				group = append(group, telegramItemLine(item, multiple))
-			}
-		}
-		if len(group) == 0 {
-			continue
-		}
-		shown := min(len(group), 3)
-		lines = append(lines, "<b>"+notifyStageLabel(stage)+"</b>\n"+strings.Join(group[:shown], "\n"))
-		if shown < len(group) {
-			lines = append(lines, fmt.Sprintf("Mais %d nesta etapa.", len(group)-shown))
-		}
-	}
-	footer := "\n\n" + telegramLink(s.cfg.Origin, "Abrir quadro")
-	if len(lines) == 0 {
-		return telegramText("O quadro está vazio." + footer)
-	}
-	out := lines[0]
-	for idx, block := range lines[1:] {
-		next := out + "\n\n" + block
-		if len([]rune(next+footer)) > notifyTextMaxRunes {
-			more := fmt.Sprintf("\n\nMais %d etapa(s) no painel.", len(lines)-idx-1)
-			if len([]rune(out+more+footer)) <= notifyTextMaxRunes {
-				out += more
-			}
-			break
-		}
-		out = next
-	}
-	return telegramText(out + footer)
-}
-
-func telegramItemLine(item board.Item, multiple bool) string {
-	prefix := ""
-	if multiple {
-		if _, name, ok := strings.Cut(item.Repo, "/"); ok && name != "" {
-			prefix = html.EscapeString(name) + " "
-		} else {
-			prefix = html.EscapeString(item.Repo) + " "
-		}
-	}
-	return telegramLink(item.URL, fmt.Sprintf("#%d", item.Number)) + " " + prefix +
-		html.EscapeString(truncateRunes(sanitizeNotifyTitle(item.Title), 60))
-}
-
-type telegramCLIStatus struct{ Name, State string }
-type telegramCLIStatusProvider interface{ telegramCLIStates() []telegramCLIStatus }
-
-func telegramAgentLines(source any) []string {
-	provider, ok := source.(telegramCLIStatusProvider)
-	if !ok {
-		return nil
-	}
-	var lines []string
-	for _, cli := range provider.telegramCLIStates() {
-		lines = append(lines, html.EscapeString(cli.Name)+": "+html.EscapeString(cli.State))
-	}
-	return lines
-}
-
-func (s *Service) telegramStatus(ctx context.Context) telegramReply {
-	s.mu.Lock()
-	ok := s.fatal == nil
-	s.mu.Unlock()
-	multiple := len(s.projectSnapshot()) > 1
-	s.viewMu.RLock()
-	health := "Fábrica disponível."
-	if !ok || !s.view.GitHubOK || s.view.Stale {
-		health = "Fábrica com dados indisponíveis ou desatualizados."
-	}
-	lines := []string{health}
-	total := 0
-	for _, item := range s.view.Items {
-		if item.Run != nil && item.Run.FinishedAt == nil {
-			total++
-			if total <= 6 {
-				lines = append(lines, telegramItemLine(item, multiple)+" · "+notifyRoleLabel(item.Run.Role))
-			}
-		}
-	}
-	if total == 0 {
-		lines = append(lines, "Nenhuma execução em andamento.")
-	}
-	if total > 6 {
-		lines = append(lines, fmt.Sprintf("Mais %d em andamento.", total-6))
-	}
-	problems, waiting := 0, 0
-	var problemLines, waitingLines []string
-	for _, item := range s.view.Items {
-		if item.Closed == nil && !item.Removed && (item.Problem != nil || item.Blocked) {
-			problems++
-			if problems <= 3 {
-				line := telegramItemLine(item, multiple)
-				if item.Problem != nil && item.Problem.Reason != "" {
-					line += " · " + html.EscapeString(truncateRunes(item.Problem.Reason, 100))
-				}
-				problemLines = append(problemLines, line)
-			}
-		}
-		awaitingMerge := item.Stage == "pull-request" && !item.Blocked && !item.Removed && item.PR != nil && item.PR.Number > 0
-		if item.Closed == nil && !item.Removed && (item.NeedsOwner || awaitingMerge) {
-			waiting++
-			if waiting <= 3 {
-				waitingLines = append(waitingLines, telegramItemLine(item, multiple))
-			}
-		}
-	}
-	s.viewMu.RUnlock()
-	lines = append(lines, fmt.Sprintf("Problemas abertos: %d · Aguardam você: %d", problems, waiting))
-	if problems > 0 {
-		lines = append(lines, "Problemas:")
-		lines = append(lines, problemLines...)
-	}
-	if waiting > 0 {
-		lines = append(lines, "Aguardam você:")
-		lines = append(lines, waitingLines...)
-	}
-	lines = append(lines, telegramAgentLines(s)...)
-	if s.cfg.MetricsURL != "" {
-		up, err := s.queryMetric(ctx, `max by(node_role)(up{job="node-exporter"})`)
-		if err == nil {
-			for _, node := range []string{"bright", "handover"} {
-				state := "sem dados"
-				if value, ok := up[node]; ok {
-					if value > 0 {
-						state = "disponível"
-					} else {
-						state = "indisponível"
-					}
-				}
-				lines = append(lines, html.EscapeString(node)+": "+state)
-			}
-		} else {
-			lines = append(lines, "Servidores: sem dados")
-		}
-	} else {
-		lines = append(lines, "Servidores: sem dados")
-	}
-	return telegramText(strings.Join(lines, "\n") + "\n\n" + telegramLink(s.cfg.Origin, "Abrir painel"))
-}
-
-func (a *telegramAPI) telegramMetrics(now time.Time, args []string) telegramReply {
-	s := a.service
-	if len(args) == 0 {
-		return s.telegramMetricsToday(now)
-	}
-	if len(args) > 2 {
-		return telegramText("Use /metricas hoje|7d|30d [projeto].")
-	}
-	var since time.Time
-	var period string
-	switch strings.ToLower(args[0]) {
-	case "hoje":
-		since, period = time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC), "Hoje (UTC)"
-	case "7d":
-		since, period = now.AddDate(0, 0, -7), "Últimos 7 dias"
-	case "30d":
-		since, period = now.AddDate(0, 0, -30), "Últimos 30 dias"
-	default:
-		return telegramText("Use /metricas hoje|7d|30d [projeto].")
-	}
-	repo := ""
-	if len(args) == 2 {
-		var ambiguous []string
-		var ok bool
-		repo, ambiguous, ok = a.resolveProject(args[1])
-		if len(ambiguous) > 1 {
-			return telegramText("Nome de projeto ambíguo. Use organização/repositório.")
-		}
-		if !ok {
-			return telegramText("Projeto não encontrado.")
-		}
-	}
-	var runs, completed int
-	var tokens int64
-	var duration time.Duration
-	s.mu.Lock()
-	for key, rec := range s.state.data.Items {
-		if repo != "" && !strings.HasPrefix(key, repo+"#") {
-			continue
-		}
-		for _, run := range rec.allRuns() {
-			if run.StartedAt.Before(since) || run.StartedAt.After(now) {
-				continue
-			}
-			runs++
-			tokens += run.InputTokens + run.OutputTokens
-			if run.FinishedAt != nil && run.FinishedAt.After(run.StartedAt) {
-				completed++
-				duration += run.FinishedAt.Sub(run.StartedAt)
-			}
-		}
-	}
-	s.mu.Unlock()
-	done, interventions := s.metricOperations(since, repo)
-	if repo != "" {
-		period += " · " + repo
-	}
-	return telegramText(fmt.Sprintf("<b>%s</b>\nExecuções: %d\nTokens: %d\nTempo médio (%d concluídas): %s\nConcluídos: %d · Intervenções: %d\n\n%s", html.EscapeString(period), runs, tokens, completed, (duration / time.Duration(max(completed, 1))).Round(time.Second), done, interventions, telegramLink(s.cfg.Origin+"/#metrics", "Abrir métricas")))
-}
-
-func (s *Service) telegramMetricsToday(now time.Time) telegramReply {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	day := now.Format(time.DateOnly)
-	used := s.state.data.Days[day]
-	var count int
-	var total time.Duration
-	for _, rec := range s.state.data.Items {
-		for _, run := range rec.allRuns() {
-			if run.FinishedAt != nil && run.StartedAt.UTC().Format(time.DateOnly) == day && run.FinishedAt.After(run.StartedAt) {
-				count++
-				total += run.FinishedAt.Sub(run.StartedAt)
-			}
-		}
-	}
-	// With the agent runtime there is no daily number of runs.
-	runs := fmt.Sprintf("%d de %d", used.Runs, s.cfg.DailyRuns)
-	if s.agentMode() {
-		runs = strconv.Itoa(used.Runs)
-	}
-	return telegramText(fmt.Sprintf("<b>Hoje (UTC)</b>\nExecuções: %s\nTokens: %d de %d\nTempo médio (%d concluídas): %s\n\n%s",
-		runs, used.Tokens, s.cfg.DailyTokens, count, (total / time.Duration(max(count, 1))).Round(time.Second),
-		telegramLink(s.cfg.Origin, "Abrir painel")))
+	return telegramDocReply(d, telegramItemRows(p.repo, p.number, nil))
 }

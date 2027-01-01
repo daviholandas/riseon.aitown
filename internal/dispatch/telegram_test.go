@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/daviholandas/riseon.aitown/internal/board"
+	"github.com/daviholandas/riseon.aitown/internal/tgview"
 )
 
 const (
@@ -122,6 +123,29 @@ func callTelegram(t *testing.T, h http.Handler, owner, update int64, command, ar
 		}
 	}
 	return w.Code, out
+}
+
+// tokens are the buttons of a reply that change something.
+func tokens(r telegramReply) []tgview.Button {
+	var out []tgview.Button
+	for _, row := range r.Rows {
+		for _, b := range row {
+			if b.Token != "" {
+				out = append(out, b)
+			}
+		}
+	}
+	return out
+}
+
+// confirmation is the token of the Confirmar button, or "".
+func confirmation(r telegramReply) string {
+	for _, b := range tokens(r) {
+		if b.Label == "Confirmar" && b.Style == tgview.Success {
+			return b.Token
+		}
+	}
+	return ""
 }
 
 func TestTelegramHandlerConfigValidation(t *testing.T) {
@@ -244,13 +268,13 @@ func TestTelegramNovaTemplatesDedupAndDailyCap(t *testing.T) {
 	// Accented aliases return copyable template without confirmation token.
 	for _, key := range []string{"débito", "segurança", "erro", "melhoria", "funcionalidade"} {
 		_, rep = callTelegram(t, h, testTelegramOwner, 11, "nova", key)
-		if !strings.Contains(rep.Text, "<pre>/nova ") || rep.Confirmation != "" {
+		if !strings.Contains(rep.Text, "<pre>/nova ") || confirmation(rep) != "" {
 			t.Fatalf("template %s unexpected reply: %+v", key, rep)
 		}
 	}
 	// Incomplete template refused.
 	_, rep = callTelegram(t, h, testTelegramOwner, 12, "nova", "erro "+testRepo+"\nTítulo: Bug\nPassos para reproduzir: x\nO que aconteceu:\nO que deveria acontecer: y")
-	if rep.Confirmation != "" {
+	if confirmation(rep) != "" {
 		t.Fatalf("expected incomplete template to be refused, got %+v", rep)
 	}
 	if !strings.Contains(rep.Text, "reproduzir: x") || !strings.Contains(rep.Text, "Aceite") {
@@ -259,11 +283,11 @@ func TestTelegramNovaTemplatesDedupAndDailyCap(t *testing.T) {
 	// Valid filled template prepares a confirmation and escapes untrusted HTML.
 	body := "erro " + testRepo + "\nTítulo: <script>alert(1)</script>\nDescrição: falhou\nReprodução: abrir\nAceite: funcionar\nLogin (sim/não): sim\nPagamento (sim/não): não\nBanco (sim/não): não\nSegredos (sim/não): não\nPrioridade (alta/média/baixa): alta"
 	_, prep := callTelegram(t, h, testTelegramOwner, 100, "nova", body)
-	if prep.Confirmation == "" || strings.Contains(prep.Text, "<script>") {
+	if confirmation(prep) == "" || strings.Contains(prep.Text, "<script>") {
 		t.Fatalf("unexpected prepare reply: %+v", prep)
 	}
 	// Confirm creates the issue once.
-	_, conf := callTelegram(t, h, testTelegramOwner, 101, "confirm", prep.Confirmation)
+	_, conf := callTelegram(t, h, testTelegramOwner, 101, "token", confirmation(prep))
 	if !strings.Contains(conf.Text, "criado") || fake.created == nil {
 		t.Fatalf("expected issue created: %+v fake.created=%v", conf, fake.created)
 	}
@@ -275,14 +299,14 @@ func TestTelegramNovaTemplatesDedupAndDailyCap(t *testing.T) {
 		t.Fatalf("created item lost form answers: %+v", fake.created)
 	}
 	// Reusing the same confirmation token fails.
-	_, reuse := callTelegram(t, h, testTelegramOwner, 102, "confirm", prep.Confirmation)
+	_, reuse := callTelegram(t, h, testTelegramOwner, 102, "token", confirmation(prep))
 	if !strings.Contains(reuse.Text, "vencida ou já usada") {
 		t.Fatalf("expected reused token refused: %+v", reuse)
 	}
 	// Duplicate Telegram update_id refuses to create a second issue.
 	fake.created = nil
 	_, dupPrep := callTelegram(t, h, testTelegramOwner, 100, "nova", body)
-	_, dupConf := callTelegram(t, h, testTelegramOwner, 103, "confirm", dupPrep.Confirmation)
+	_, dupConf := callTelegram(t, h, testTelegramOwner, 103, "token", confirmation(dupPrep))
 	if !strings.Contains(dupConf.Text, "já foi processada") || fake.created != nil {
 		t.Fatalf("expected duplicate update blocked: %+v created=%v", dupConf, fake.created)
 	}
@@ -292,7 +316,7 @@ func TestTelegramNovaTemplatesDedupAndDailyCap(t *testing.T) {
 	st.Create = telegramCreateLimit
 	s.mu.Unlock()
 	_, capPrep := callTelegram(t, h, testTelegramOwner, 200, "nova", body)
-	_, capConf := callTelegram(t, h, testTelegramOwner, 201, "confirm", capPrep.Confirmation)
+	_, capConf := callTelegram(t, h, testTelegramOwner, 201, "token", confirmation(capPrep))
 	if !strings.Contains(capConf.Text, "Limite diário") || fake.created != nil {
 		t.Fatalf("expected daily create cap enforced: %+v created=%v", capConf, fake.created)
 	}
@@ -318,7 +342,7 @@ func TestTelegramMoverReadyApprovalAndSensitiveRefusal(t *testing.T) {
 	rec.LeadDone = false
 	s.mu.Unlock()
 	_, rep := callTelegram(t, h, testTelegramOwner, 1, "mover", testRepo+" #12 pronto")
-	if rep.Confirmation != "" || !strings.Contains(rep.Text, "https://factory.example.com/#item/") {
+	if confirmation(rep) != "" || !strings.Contains(rep.Text, "https://factory.example.com/#item/") {
 		t.Fatalf("unrefined feature should be refused with dashboard link: %+v", rep)
 	}
 	s.mu.Lock()
@@ -328,7 +352,7 @@ func TestTelegramMoverReadyApprovalAndSensitiveRefusal(t *testing.T) {
 	// 2. Sensitive label is refused with dashboard link.
 	fake.addLabel(12, "sensitive", testOwner)
 	_, rep = callTelegram(t, h, testTelegramOwner, 2, "mover", testRepo+" 12 pronto")
-	if rep.Confirmation != "" || !strings.Contains(rep.Text, "Esse movimento precisa ser feito no painel.") {
+	if confirmation(rep) != "" || !strings.Contains(rep.Text, "Esse movimento precisa ser feito no painel.") {
 		t.Fatalf("sensitive item should be refused: %+v", rep)
 	}
 	fake.removeLabel(12, "sensitive", testOwner)
@@ -337,14 +361,14 @@ func TestTelegramMoverReadyApprovalAndSensitiveRefusal(t *testing.T) {
 	origBody := fake.i.Body
 	fake.i.Body = origBody + "\nAdjust src/../auth/main.txt\n"
 	_, rep = callTelegram(t, h, testTelegramOwner, 3, "mover", testRepo+" 12 pronto")
-	if rep.Confirmation != "" || !strings.Contains(rep.Text, "painel") {
+	if confirmation(rep) != "" || !strings.Contains(rep.Text, "painel") {
 		t.Fatalf("sensitive path traversal should be refused: %+v", rep)
 	}
 
 	// 4. "## Sensitive paths and risks" section is refused.
 	fake.i.Body = origBody + "\n## Sensitive paths and risks\n- touches tokens\n"
 	_, rep = callTelegram(t, h, testTelegramOwner, 4, "mover", testRepo+" 12 pronto")
-	if rep.Confirmation != "" || !strings.Contains(rep.Text, "painel") {
+	if confirmation(rep) != "" || !strings.Contains(rep.Text, "painel") {
 		t.Fatalf("sensitive section should be refused: %+v", rep)
 	}
 	fake.i.Body = origBody
@@ -352,7 +376,7 @@ func TestTelegramMoverReadyApprovalAndSensitiveRefusal(t *testing.T) {
 	// 5. type:security is refused.
 	fake.labels([]string{"stage:refining", "type:security", "priority:medium"}, testOwner)
 	_, rep = callTelegram(t, h, testTelegramOwner, 5, "mover", testRepo+" 12 pronto")
-	if rep.Confirmation != "" || !strings.Contains(rep.Text, "Esse movimento precisa ser feito no painel.") {
+	if confirmation(rep) != "" || !strings.Contains(rep.Text, "Esse movimento precisa ser feito no painel.") {
 		t.Fatalf("security item should be refused: %+v", rep)
 	}
 	fake.labels([]string{"stage:refining", "type:feature", "priority:medium"}, testOwner)
@@ -360,7 +384,7 @@ func TestTelegramMoverReadyApprovalAndSensitiveRefusal(t *testing.T) {
 	// 6. Production/staging/done moves are refused with dashboard link.
 	for _, stage := range []string{"producao", "homologacao", "concluido", "revisao"} {
 		_, rep = callTelegram(t, h, testTelegramOwner, 6, "mover", testRepo+" 12 "+stage)
-		if rep.Confirmation != "" || !strings.Contains(rep.Text, "painel") {
+		if confirmation(rep) != "" || !strings.Contains(rep.Text, "painel") {
 			t.Fatalf("stage %s should be refused: %+v", stage, rep)
 		}
 	}
@@ -368,41 +392,41 @@ func TestTelegramMoverReadyApprovalAndSensitiveRefusal(t *testing.T) {
 	// 7. Missing/invalid factory.yaml fails closed.
 	yamlRT.missing = true
 	_, rep = callTelegram(t, h, testTelegramOwner, 7, "mover", testRepo+" 12 pronto")
-	if rep.Confirmation != "" || !strings.Contains(rep.Text, "painel") {
+	if confirmation(rep) != "" || !strings.Contains(rep.Text, "painel") {
 		t.Fatalf("missing factory.yaml should fail closed: %+v", rep)
 	}
 	yamlRT.missing = false
 
 	// 8. Content change between prepare and confirm is refused.
 	_, prep := callTelegram(t, h, testTelegramOwner, 8, "mover", testRepo+" 12 Pronto")
-	if prep.Confirmation == "" || len(prep.Digest) != 64 {
+	if confirmation(prep) == "" || len(prep.Digest) != 64 {
 		t.Fatalf("expected valid prepare reply: %+v", prep)
 	}
 	fake.i.Body += "\nSneaky edit\n"
-	_, stale := callTelegram(t, h, testTelegramOwner, 9, "confirm", prep.Confirmation)
+	_, stale := callTelegram(t, h, testTelegramOwner, 9, "token", confirmation(prep))
 	if !strings.Contains(stale.Text, "mudou") {
 		t.Fatalf("expected stale content refused: %+v", stale)
 	}
 
 	// 9. Expired confirmation is refused.
 	_, expPrep := callTelegram(t, h, testTelegramOwner, 10, "mover", testRepo+" 12 pronto")
-	if expPrep.Confirmation == "" {
+	if confirmation(expPrep) == "" {
 		t.Fatalf("expected valid prepare: %+v", expPrep)
 	}
-	p := api.pending[expPrep.Confirmation]
+	p := api.pending[confirmation(expPrep)]
 	p.expires = utcNow().Add(-time.Second)
-	api.pending[expPrep.Confirmation] = p
-	_, exp := callTelegram(t, h, testTelegramOwner, 11, "confirm", expPrep.Confirmation)
+	api.pending[confirmation(expPrep)] = p
+	_, exp := callTelegram(t, h, testTelegramOwner, 11, "token", confirmation(expPrep))
 	if !strings.Contains(exp.Text, "vencida") {
 		t.Fatalf("expected expired confirmation refused: %+v", exp)
 	}
 
 	// 10. Happy path: approves common refined feature, records ReadyDigest/TelegramReady, enqueues approval notification.
 	_, okPrep := callTelegram(t, h, testTelegramOwner, 12, "mover", testRepo+" 12 pronto")
-	if okPrep.Confirmation == "" {
+	if confirmation(okPrep) == "" {
 		t.Fatalf("expected valid prepare: %+v", okPrep)
 	}
-	_, okConf := callTelegram(t, h, testTelegramOwner, 13, "confirm", okPrep.Confirmation)
+	_, okConf := callTelegram(t, h, testTelegramOwner, 13, "token", confirmation(okPrep))
 	if !strings.Contains(okConf.Text, "Pronto") {
 		t.Fatalf("expected move confirmed: %+v", okConf)
 	}
@@ -422,7 +446,7 @@ func TestTelegramMoverReadyApprovalAndSensitiveRefusal(t *testing.T) {
 	}
 	s.mu.Unlock()
 	// Confirm cannot be replayed.
-	_, replay := callTelegram(t, h, testTelegramOwner, 14, "confirm", okPrep.Confirmation)
+	_, replay := callTelegram(t, h, testTelegramOwner, 14, "token", confirmation(okPrep))
 	if !strings.Contains(replay.Text, "vencida ou já usada") {
 		t.Fatalf("expected replay refused: %+v", replay)
 	}
@@ -438,10 +462,10 @@ func TestTelegramMoverReadyRollbackAndDailyCap(t *testing.T) {
 		timelineEntry{ID: 101, Event: "labeled", Label: label{Name: "stage:backlog"}, Actor: &identity{testOwner}, Created: utcNow().Add(-9 * time.Minute)},
 	)
 	_, prep := callTelegram(t, h, testTelegramOwner, 1, "mover", testRepo+" 12 pronto")
-	if prep.Confirmation == "" {
+	if confirmation(prep) == "" {
 		t.Fatalf("expected valid bug prepare: %+v", prep)
 	}
-	_, conf := callTelegram(t, h, testTelegramOwner, 2, "confirm", prep.Confirmation)
+	_, conf := callTelegram(t, h, testTelegramOwner, 2, "token", confirmation(prep))
 	if !strings.Contains(conf.Text, "Pronto") {
 		t.Fatalf("expected bug moved to pronto: %+v", conf)
 	}
@@ -470,7 +494,7 @@ func TestTelegramMoverReadyRollbackAndDailyCap(t *testing.T) {
 	s.mu.Unlock()
 	fake.i.Labels = []label{{Name: "stage:backlog"}, {Name: "type:bug"}, {Name: "priority:medium"}}
 	_, capPrep := callTelegram(t, h, testTelegramOwner, 3, "mover", testRepo+" 12 pronto")
-	_, capConf := callTelegram(t, h, testTelegramOwner, 4, "confirm", capPrep.Confirmation)
+	_, capConf := callTelegram(t, h, testTelegramOwner, 4, "token", confirmation(capPrep))
 	if !strings.Contains(capConf.Text, "Limite diário") {
 		t.Fatalf("expected daily ready cap enforced: %+v", capConf)
 	}
@@ -530,7 +554,8 @@ func TestTelegramQuadroStatusMetricasAndProjeto(t *testing.T) {
 	s.record(testRepo, 12).Runs = []board.Run{{ID: "r1", StartedAt: started, FinishedAt: &finished}}
 	s.mu.Unlock()
 	_, met := callTelegram(t, h, testTelegramOwner, 4, "metricas", "")
-	if !strings.Contains(met.Text, "Execuções: 2 de ") || !strings.Contains(met.Text, "Tokens: 1234 de ") || !strings.Contains(met.Text, "30s") {
+	if !strings.Contains(met.Text, "Execuções: 2 de ") || !strings.Contains(met.Text, "Tokens: 1,2 mil\n") ||
+		!strings.Contains(met.Text, "menos de 1% de ") || !strings.Contains(met.Text, "30 s") {
 		t.Fatalf("unexpected /metricas: %q", met.Text)
 	}
 
@@ -548,20 +573,20 @@ func TestTelegramQuadroStatusMetricasAndProjeto(t *testing.T) {
 	s.projectStore.cache = &cachedAvailableRepos{fetchedAt: utcNow(), repos: repos}
 	s.projectStore.mu.Unlock()
 	_, proj := callTelegram(t, h, testTelegramOwner, 5, "projeto", "")
-	if len(proj.Buttons) != 8 || !strings.Contains(proj.Text, "Mostrando 8 de 10") || !strings.Contains(proj.Text, "/#projects") {
+	if len(tokens(proj)) != 8 || !strings.Contains(proj.Text, "Mostrando 8 de 10") || !strings.Contains(proj.Text, "/#projects") {
 		t.Fatalf("unexpected /projeto buttons: %+v", proj)
 	}
-	for _, btn := range proj.Buttons {
+	for _, btn := range tokens(proj) {
 		if len(btn.Token) != 26 || strings.Contains(btn.Token, "/") {
 			t.Fatalf("button token must be opaque: %+v", btn)
 		}
 	}
 	// Picking a button is single-use and runs readiness check.
-	_, picked := callTelegram(t, h, testTelegramOwner, 6, "pick", proj.Buttons[0].Token)
+	_, picked := callTelegram(t, h, testTelegramOwner, 6, "token", tokens(proj)[0].Token)
 	if !strings.Contains(picked.Text, "Não foi possível verificar") && !strings.Contains(picked.Text, "ajustes") {
 		t.Fatalf("expected readiness check after pick: %+v", picked)
 	}
-	_, reusePick := callTelegram(t, h, testTelegramOwner, 7, "pick", proj.Buttons[0].Token)
+	_, reusePick := callTelegram(t, h, testTelegramOwner, 7, "token", tokens(proj)[0].Token)
 	if !strings.Contains(reusePick.Text, "vencida ou já usada") {
 		t.Fatalf("expected pick token to be single-use: %+v", reusePick)
 	}
@@ -586,13 +611,13 @@ func TestTelegramPhoneShortcutsButtonsAndPausedReady(t *testing.T) {
 	}
 	// Single project: /nova filled without repository works.
 	_, prepNova := callTelegram(t, h, testTelegramOwner, 2, "nova", "erro\nTítulo: Falha\nDescrição: b\nReprodução: a\nAceite: c\nLogin (sim/não): não\nPagamento (sim/não): não\nBanco (sim/não): não\nSegredos (sim/não): não\nPrioridade (alta/média/baixa): média")
-	if prepNova.Confirmation == "" {
+	if confirmation(prepNova) == "" {
 		t.Fatalf("expected single project /nova prepare to succeed: %+v", prepNova)
 	}
 
 	// Single project: /mover 12 without stage returns allowed stage buttons.
 	_, mvBtns := callTelegram(t, h, testTelegramOwner, 3, "mover", "12")
-	if len(mvBtns.Buttons) != 2 {
+	if len(tokens(mvBtns)) != 2 {
 		t.Fatalf("expected Backlog and Pronto buttons for refined feature in refining: %+v", mvBtns)
 	}
 
@@ -601,10 +626,10 @@ func TestTelegramPhoneShortcutsButtonsAndPausedReady(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, pausedPrep := callTelegram(t, h, testTelegramOwner, 4, "mover", "12 pronto")
-	if pausedPrep.Confirmation == "" || !strings.Contains(pausedPrep.Text, "pausado") || !strings.Contains(pausedPrep.Text, "retomado") {
+	if confirmation(pausedPrep) == "" || !strings.Contains(pausedPrep.Text, "pausado") || !strings.Contains(pausedPrep.Text, "retomado") {
 		t.Fatalf("expected paused notice on prepare: %+v", pausedPrep)
 	}
-	_, pausedConf := callTelegram(t, h, testTelegramOwner, 5, "confirm", pausedPrep.Confirmation)
+	_, pausedConf := callTelegram(t, h, testTelegramOwner, 5, "token", confirmation(pausedPrep))
 	if !strings.Contains(pausedConf.Text, "Pronto") || !strings.Contains(pausedConf.Text, "pausado") || !strings.Contains(pausedConf.Text, "retomado") {
 		t.Fatalf("expected paused notice on confirm: %+v", pausedConf)
 	}
@@ -612,16 +637,16 @@ func TestTelegramPhoneShortcutsButtonsAndPausedReady(t *testing.T) {
 	// Multiple projects: unique short name works, ambiguous short name returns buttons.
 	_, _, h2, _, _ := newTelegramTestService(t, Project{Repo: "other-org/example"})
 	_, amb := callTelegram(t, h2, testTelegramOwner, 10, "mover", "example 12 pronto")
-	if len(amb.Buttons) != 2 || amb.Confirmation != "" {
+	if len(tokens(amb)) != 2 || confirmation(amb) != "" {
 		t.Fatalf("expected 2 disambiguation buttons for ambiguous short name: %+v", amb)
 	}
 	_, ambNova := callTelegram(t, h2, testTelegramOwner, 11, "nova", "erro example\nTítulo: Falha\nDescrição: b\nReprodução: a\nAceite: c\nLogin (sim/não): não\nPagamento (sim/não): não\nBanco (sim/não): não\nSegredos (sim/não): não\nPrioridade (alta/média/baixa): média")
-	if len(ambNova.Buttons) != 2 || ambNova.Confirmation != "" {
+	if len(tokens(ambNova)) != 2 || confirmation(ambNova) != "" {
 		t.Fatalf("expected 2 disambiguation buttons for ambiguous /nova short name: %+v", ambNova)
 	}
 	_, _, h3, _, _ := newTelegramTestService(t, Project{Repo: "octo-org/second"})
 	_, uniq := callTelegram(t, h3, testTelegramOwner, 12, "nova", "erro second\nTítulo: Falha\nDescrição: b\nReprodução: a\nAceite: c\nLogin (sim/não): não\nPagamento (sim/não): não\nBanco (sim/não): não\nSegredos (sim/não): não\nPrioridade (alta/média/baixa): média")
-	if uniq.Confirmation == "" || !strings.Contains(uniq.Text, "octo-org/second") {
+	if confirmation(uniq) == "" || !strings.Contains(uniq.Text, "octo-org/second") {
 		t.Fatalf("expected unique short name to resolve: %+v", uniq)
 	}
 }
@@ -638,17 +663,17 @@ func TestTelegramProjectOffersPreparation(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, reply := callTelegram(t, h, testTelegramOwner, 101, "projeto", repo.fullName)
-	if len(reply.Buttons) != 1 || reply.Buttons[0].Label != "Preparar projeto" {
+	if len(tokens(reply)) != 1 || tokens(reply)[0].Label != "Preparar projeto" {
 		t.Fatalf("expected preparation option for unready project: %+v", reply)
 	}
 	fake.mu.Lock()
 	repo.metaStatus = 500
 	fake.mu.Unlock()
-	_, failed := callTelegram(t, h, testTelegramOwner, 102, "pick", reply.Buttons[0].Token)
+	_, failed := callTelegram(t, h, testTelegramOwner, 102, "token", tokens(reply)[0].Token)
 	if !strings.Contains(failed.Text, "Não foi possível iniciar") {
 		t.Fatalf("failed upstream must not start preparation: %+v", failed)
 	}
-	_, reused := callTelegram(t, h, testTelegramOwner, 103, "pick", reply.Buttons[0].Token)
+	_, reused := callTelegram(t, h, testTelegramOwner, 103, "token", tokens(reply)[0].Token)
 	if !strings.Contains(reused.Text, "vencida ou já usada") {
 		t.Fatalf("preparation choice must be single use: %+v", reused)
 	}
@@ -669,7 +694,7 @@ func TestTelegramMetricsPeriodAndProject(t *testing.T) {
 	s.details[key(testRepo, 1)] = board.Detail{Item: board.Item{Repo: testRepo, Stage: "done", StageSince: now.Add(-time.Hour)}, Events: []board.Event{{Kind: "blocked", At: now.Add(-time.Hour)}}}
 	s.viewMu.Unlock()
 	_, got := callTelegram(t, h, testTelegramOwner, 201, "metricas", "7d example")
-	for _, want := range []string{"Execuções: 1", "Tokens: 25", "1m0s", "Concluídos: 1 · Intervenções: 1"} {
+	for _, want := range []string{"Execuções: 1", "Tokens: 25", "1 min", "Concluídos: 1", "Intervenções: 1"} {
 		if !strings.Contains(got.Text, want) {
 			t.Fatalf("missing %q: %+v", want, got)
 		}

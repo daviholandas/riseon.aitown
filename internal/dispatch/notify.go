@@ -966,6 +966,9 @@ func (s *Service) recordLoginExpiredLocked(c card, r *record, run *board.Run, re
 	n := s.itemNotice(c.repo, c.issue.Number, c.issue.Title, c.item.Stage)
 	n.icon, n.headline = "🔑", fmt.Sprintf("Login de %s expirou", label)
 	n.action = fmt.Sprintf("Renove o login de %s no Hermes e tente novamente.", label)
+	if renew := renewCommands[run.CLI]; renew != "" && run.CLI != cliHermes {
+		n.action = "No seu computador, rode " + renew + ". Depois tente novamente."
+	}
 	return s.enqueueNoticeLocked("needs_owner", n, false, utcNow())
 }
 
