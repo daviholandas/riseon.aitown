@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"html"
 	"io"
 	"log/slog"
 	"net/http"
@@ -20,6 +19,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/daviholandas/riseon.aitown/internal/board"
+	"github.com/daviholandas/riseon.aitown/internal/tgview"
 )
 
 const (
@@ -93,14 +93,17 @@ type notifiedItem struct {
 }
 
 type queuedMessage struct {
-	ID          string    `json:"id"`
-	Kind        string    `json:"kind"` // needs_owner | problem | done | moved
-	Text        string    `json:"text"`
-	Silent      bool      `json:"silent"`
-	CreatedAt   time.Time `json:"created_at"`
-	Attempts    int       `json:"attempts,omitempty"`
-	BadRequests int       `json:"bad_requests,omitempty"`
-	NextTryAt   time.Time `json:"next_try_at,omitempty"`
+	ID   string `json:"id"`
+	Kind string `json:"kind"` // needs_owner | problem | done | moved | telegram_approval
+	Text string `json:"text"` // plain form
+	// Rich and Rows are missing from messages queued by an older version, which go out as plain text.
+	Rich        string      `json:"rich,omitempty"`
+	Rows        tgview.Rows `json:"rows,omitempty"`
+	Silent      bool        `json:"silent"`
+	CreatedAt   time.Time   `json:"created_at"`
+	Attempts    int         `json:"attempts,omitempty"`
+	BadRequests int         `json:"bad_requests,omitempty"`
+	NextTryAt   time.Time   `json:"next_try_at,omitempty"`
 }
 
 type notifyDeliveryResult struct {
@@ -183,18 +186,30 @@ func (s *Service) signalNotify() {
 	}
 }
 
+// enqueueNotificationLocked queues a message that only has the plain form.
 func (s *Service) enqueueNotificationLocked(kind, text string, silent bool, now time.Time) bool {
-	if !s.notifyEnabled() || text == "" {
+	return s.enqueueMessageLocked(queuedMessage{Kind: kind, Text: truncateRunes(text, notifyTextMaxRunes), Silent: silent, CreatedAt: now})
+}
+
+// enqueueViewLocked queues a message in both forms. The gateway refuses buttons that are invalid or change
+// something, so they are left out here instead of losing the alert.
+func (s *Service) enqueueViewLocked(kind string, d *tgview.Doc, rows tgview.Rows, silent bool, now time.Time) bool {
+	if d == nil {
+		return false
+	}
+	if rows.Validate() != nil || !rows.ReadOnly() {
+		slog.Warn("notification buttons left out", "kind", kind)
+		rows = nil
+	}
+	return s.enqueueMessageLocked(queuedMessage{Kind: kind, Text: d.Plain(), Rich: d.Rich(), Rows: rows, Silent: silent, CreatedAt: now})
+}
+
+func (s *Service) enqueueMessageLocked(msg queuedMessage) bool {
+	if !s.notifyEnabled() || msg.Text == "" {
 		return false
 	}
 	ns := s.ensureNotifyStateLocked()
-	msg := queuedMessage{
-		ID:        strings.ToLower(rand.Text()),
-		Kind:      kind,
-		Text:      truncateRunes(text, notifyTextMaxRunes),
-		Silent:    silent,
-		CreatedAt: now,
-	}
+	msg.ID = strings.ToLower(rand.Text())
 	if len(ns.Queue) >= notifyMaxQueue {
 		dropIdx := -1
 		for i := range ns.Queue {
@@ -207,7 +222,7 @@ func (s *Service) enqueueNotificationLocked(kind, text string, silent bool, now 
 			dropped := ns.Queue[dropIdx]
 			ns.Queue = append(ns.Queue[:dropIdx], ns.Queue[dropIdx+1:]...)
 			slog.Warn("notification dropped", "reason", "queue_full_evict_silent", "id", dropped.ID, "kind", dropped.Kind)
-		} else if silent {
+		} else if msg.Silent {
 			slog.Warn("notification dropped", "reason", "queue_full_silent", "id", msg.ID, "kind", msg.Kind)
 			return false
 		} else {
@@ -342,50 +357,6 @@ func notifyRoleLabel(role string) string {
 	default:
 		return "Agente"
 	}
-}
-
-func formatNotifyHeader(kind string) string {
-	switch kind {
-	case "needs_owner":
-		return "🔔 <b>Precisa de você</b>"
-	case "problem":
-		return "🚨 <b>Problema</b>"
-	case "done":
-		return "✅ <b>Conclusão</b>"
-	case "moved":
-		return "➡️ <b>Movido</b>"
-	default:
-		return "<b>Notificação</b>"
-	}
-}
-
-func formatNotifyMessage(kind, repo string, number int, title, detail, action, linkURL, linkLabel string) string {
-	var lines []string
-	lines = append(lines, formatNotifyHeader(kind))
-	if repo != "" && number > 0 {
-		cleanTitle := sanitizeNotifyTitle(title)
-		header := html.EscapeString(repo) + " · #" + strconv.Itoa(number)
-		if cleanTitle != "" {
-			header += " " + html.EscapeString(cleanTitle)
-		}
-		lines = append(lines, header)
-	} else if repo != "" {
-		lines = append(lines, html.EscapeString(repo))
-	}
-	if detail != "" {
-		lines = append(lines, html.EscapeString(detail))
-	}
-	if action != "" {
-		lines = append(lines, html.EscapeString(action))
-	}
-	if safe := safeNotifyHTTPSURL(linkURL); safe != "" {
-		label := linkLabel
-		if label == "" {
-			label = "Abrir no painel"
-		}
-		lines = append(lines, `<a href="`+html.EscapeString(safe)+`">`+html.EscapeString(label)+`</a>`)
-	}
-	return truncateRunes(strings.Join(lines, "\n"), notifyTextMaxRunes)
 }
 
 // notifyFailureText mirrors web/dashboard/js/format.js KNOWN_FAILURE_REASONS using fixed pt-BR templates.
@@ -662,90 +633,74 @@ func (s *Service) observeNotificationsLocked(freshItems []board.Item, mergedByKe
 }
 
 func (s *Service) emitItemTransitionLocked(item board.Item, prev notifiedItem, prevExists bool, cur notifiedItem, r *record, now time.Time) bool {
-	dashURL := s.dashboardItemURL(item.Repo, item.Number)
-	stageText := notifyStageLabel(cur.Stage)
-	prURL := ""
+	base := s.itemNotice(item.Repo, item.Number, item.Title, cur.Stage)
+	prButton := tgview.Button{}
 	if item.PR != nil {
-		prURL = safeNotifyHTTPSURL(item.PR.URL)
-	}
-	prodURL := safeNotifyHTTPSURL(cur.ProductionPRURL)
-	if prodURL == "" {
-		prodURL = dashURL
+		prButton = tgview.Button{Label: fmt.Sprintf("Abrir PR #%d", cur.PRNumber), URL: safeNotifyHTTPSURL(item.PR.URL)}
 	}
 
-	// Priority 1: "Precisa de você"
+	// Priority 1: the owner has to act
+	n := base
 	switch {
 	case cur.OwnerAction == "accept_history" && prev.OwnerAction != "accept_history":
-		detail := fmt.Sprintf("O histórico de labels não pôde ser determinado. Etapa atual: %s.", stageText)
-		action := `Confira as labels atuais desta issue no GitHub e clique em "Aceitar histórico" no painel.`
-		return s.enqueueNotificationLocked("needs_owner", formatNotifyMessage("needs_owner", item.Repo, item.Number, item.Title, detail, action, dashURL, "Abrir no painel"), false, now)
+		n.icon, n.headline = "📝", "Histórico de labels aguarda sua confirmação"
+		n.note = "O histórico de labels não pôde ser determinado."
+		n.action = `Confira as labels atuais desta issue no GitHub e clique em "Aceitar histórico" no painel.`
+		return s.enqueueNoticeLocked("needs_owner", n, false, now)
 
 	case cur.OwnerAction == "approve_production" && prev.OwnerAction != "approve_production":
-		detail := fmt.Sprintf("O PR de produção aguarda sua aprovação. Etapa atual: %s.", stageText)
-		action := "Revise e aprove o PR de produção no GitHub."
-		linkLabel := "Abrir no painel"
-		if prodURL != dashURL {
-			linkLabel = "Abrir PR de produção"
-		}
-		return s.enqueueNotificationLocked("needs_owner", formatNotifyMessage("needs_owner", item.Repo, item.Number, item.Title, detail, action, prodURL, linkLabel), false, now)
+		n.icon, n.headline = "🔀", "PR de produção pronto para sua aprovação"
+		n.action = "Revise e aprove o PR de produção no GitHub."
+		n.external = tgview.Button{Label: "Abrir PR de produção", URL: safeNotifyHTTPSURL(cur.ProductionPRURL)}
+		return s.enqueueNoticeLocked("needs_owner", n, false, now)
 
 	case cur.OwnerAction == "approve_spec" && prev.OwnerAction != "approve_spec":
-		var detail, action string
-		if cur.Blocked {
-			what, next := notifyFailureText(item, item.Run)
-			detail = fmt.Sprintf("%s Etapa atual: %s.", what, stageText)
-			action = next
-		} else {
-			detail = fmt.Sprintf("Especificação pronta para aprovação. Etapa atual: %s.", stageText)
-			if item.Sensitive {
-				detail = fmt.Sprintf("Item sensível aguardando aprovação. Etapa atual: %s.", stageText)
-			}
-			action = "Revise o item e aprove para Pronto no painel."
+		n.icon = "📝"
+		switch {
+		case cur.Blocked:
+			n.headline, n.action = notifyFailureText(item, item.Run)
+		case item.Sensitive:
+			n.headline, n.action = "Item sensível aguardando aprovação", "Revise o item e aprove para Pronto no painel."
+		default:
+			n.headline, n.action = "Especificação pronta para aprovar", "Revise o item e aprove para Pronto no painel."
 		}
-		return s.enqueueNotificationLocked("needs_owner", formatNotifyMessage("needs_owner", item.Repo, item.Number, item.Title, detail, action, dashURL, "Abrir no painel"), false, now)
+		return s.enqueueNoticeLocked("needs_owner", n, false, now)
 
 	case cur.Stage == "pull-request" && !cur.Blocked && !item.Removed && cur.PRNumber > 0 &&
 		(!prevExists || prev.Stage != "pull-request" || prev.Blocked || prev.PRNumber != cur.PRNumber):
-		detail := fmt.Sprintf("O PR #%d está pronto e aguardando seu merge. Etapa atual: %s.", cur.PRNumber, stageText)
-		action := "Revise e faça o merge do PR no GitHub."
-		link, label := dashURL, "Abrir no painel"
-		if prURL != "" {
-			link, label = prURL, fmt.Sprintf("Abrir PR #%d", cur.PRNumber)
-		}
-		return s.enqueueNotificationLocked("needs_owner", formatNotifyMessage("needs_owner", item.Repo, item.Number, item.Title, detail, action, link, label), false, now)
+		n.icon, n.headline = "🔀", fmt.Sprintf("PR #%d pronto para o seu merge", cur.PRNumber)
+		n.action = "Revise e faça o merge do PR no GitHub."
+		n.external = prButton
+		return s.enqueueNoticeLocked("needs_owner", n, false, now)
 	}
 
-	// Priority 2: "Conclusão"
+	// Priority 2: something ended
+	n.icon = "✅"
 	if cur.ClosedOutcome == closeOutcomeCancelled && prevExists && prev.ClosedOutcome != closeOutcomeCancelled {
-		detail := fmt.Sprintf("Tarefa encerrada pelo dono como cancelada. Etapa: %s.", stageText)
-		return s.enqueueNotificationLocked("done", formatNotifyMessage("done", item.Repo, item.Number, item.Title, detail, "", dashURL, "Abrir no painel"), true, now)
+		n.headline, n.note = "Tarefa cancelada", "Encerrada pelo dono."
+		return s.enqueueNoticeLocked("done", n, true, now)
 	}
 	if cur.Stage == "done" && prevExists && prev.Stage != "done" {
-		detail := "O item foi concluído. Etapa atual: Concluído."
-		return s.enqueueNotificationLocked("done", formatNotifyMessage("done", item.Repo, item.Number, item.Title, detail, "", dashURL, "Abrir no painel"), false, now)
+		n.headline = "Tarefa concluída"
+		return s.enqueueNoticeLocked("done", n, false, now)
 	}
 	if cur.Merged && prevExists && !prev.Merged && prev.Stage != "staging" && prev.Stage != "done" && cur.Stage != "done" {
-		proj := s.projects[item.Repo]
-		detail := fmt.Sprintf("O PR #%d foi mesclado. Etapa atual: %s.", cur.PRNumber, stageText)
-		if proj.DeployActor == "" {
-			detail = fmt.Sprintf("O PR #%d foi mesclado e aguarda publicação (este projeto ainda não tem homologação configurada). Etapa atual: %s.", cur.PRNumber, stageText)
+		n.headline = fmt.Sprintf("PR #%d mesclado", cur.PRNumber)
+		if s.projects[item.Repo].DeployActor == "" {
+			n.note = "O PR aguarda publicação (este projeto ainda não tem homologação configurada)."
 		}
-		link, label := dashURL, "Abrir no painel"
-		if prURL != "" {
-			link, label = prURL, fmt.Sprintf("Abrir PR #%d", cur.PRNumber)
-		}
-		return s.enqueueNotificationLocked("done", formatNotifyMessage("done", item.Repo, item.Number, item.Title, detail, "", link, label), false, now)
+		n.external = prButton
+		return s.enqueueNoticeLocked("done", n, false, now)
 	}
 
-	// Priority 3: "Problema"
+	// Priority 3: a problem
 	if cur.Blocked && (!prevExists || !prev.Blocked || (cur.BlockedReason != "" && cur.BlockedReason != prev.BlockedReason)) {
 		what, next := notifyFailureText(item, item.Run)
-		if data := notifyBlockedData(item.Run); data != "" {
-			what = fmt.Sprintf("%s Etapa atual: %s.\n%s", what, stageText, data)
+		data := notifyBlockedData(item.Run)
+		if data != "" {
 			next = "Abra o painel para responder e continuar."
-			return s.emitProblemAlertLocked(item, what, next, dashURL, now, true)
 		}
-		return s.emitProblemAlertLocked(item, fmt.Sprintf("%s Etapa atual: %s.", what, stageText), next, dashURL, now, false)
+		return s.emitProblemAlertLocked(item, what, strings.TrimPrefix(data, "Motivo: "), next, now)
 	}
 	if item.Run != nil && item.Run.State == "failed" && item.Run.ID != prev.LastFailedRunID {
 		autoCorrecting := r != nil && r.FormatCorrection != nil && r.Active == nil
@@ -753,20 +708,22 @@ func (s *Service) emitItemTransitionLocked(item board.Item, prev notifiedItem, p
 		// A part that fails is the Lead's to solve; the item is blocked when nobody can.
 		if !autoCorrecting && !r.planning() && item.Run.NextStep == "" && !isHistoricalFailedRunItem(item, item.Run) {
 			what, next := notifyFailureText(item, item.Run)
-			return s.emitProblemAlertLocked(item, fmt.Sprintf("%s Etapa atual: %s.", what, stageText), next, dashURL, now, false)
+			return s.emitProblemAlertLocked(item, what, "", next, now)
 		}
 		return false
 	}
 
 	// Priority 4: plain silent move
 	if prevExists && prev.Stage != "" && prev.Stage != cur.Stage {
-		detail := fmt.Sprintf("%s → %s", notifyStageLabel(prev.Stage), stageText)
-		return s.enqueueNotificationLocked("moved", formatNotifyMessage("moved", item.Repo, item.Number, item.Title, detail, "", dashURL, "Abrir no painel"), true, now)
+		n.icon, n.headline = "➡️", notifyStageLabel(prev.Stage)+" → "+notifyStageLabel(cur.Stage)
+		return s.enqueueNoticeLocked("moved", n, true, now)
 	}
 	return false
 }
 
-func (s *Service) emitProblemAlertLocked(item board.Item, detail, fallbackNext, dashURL string, now time.Time, hasBlockedData bool) bool {
+// emitProblemAlertLocked sends the alert of a stopped item. reason is what the agent reported; with it, the next step
+// is to answer in the dashboard, whatever the type of the problem says.
+func (s *Service) emitProblemAlertLocked(item board.Item, what, reason, fallbackNext string, now time.Time) bool {
 	p := item.Problem
 	if p == nil {
 		raw := ""
@@ -816,16 +773,20 @@ func (s *Service) emitProblemAlertLocked(item board.Item, detail, fallbackNext, 
 		}
 	}
 
-	fullDetail := detail
-	action := fallbackNext
+	n := s.itemNotice(item.Repo, item.Number, item.Title, item.Stage)
+	n.icon, n.headline, n.action = "🚨", what, fallbackNext
+	n.detailTitle, n.detail = "Motivo", reason
 	if p != nil {
-		header := fmt.Sprintf("Tipo: %s · Quem age: %s", p.TypeLabel, p.Actor)
-		fullDetail = header + "\n" + detail
-		if !hasBlockedData && p.OwnerAction != "" {
-			action = p.OwnerAction
+		n.fields = problemFields(p.TypeLabel, p.Actor)
+		if reason == "" && p.OwnerAction != "" {
+			n.action = p.OwnerAction
 		}
 	}
-	return s.enqueueNotificationLocked("problem", formatNotifyMessage("problem", item.Repo, item.Number, item.Title, fullDetail, action, dashURL, "Abrir no painel"), false, now)
+	return s.enqueueNoticeLocked("problem", n, false, now)
+}
+
+func problemFields(typeLabel, actor string) []tgview.Field {
+	return []tgview.Field{{Name: "Tipo", Value: tgview.Text(typeLabel)}, {Name: "Quem age", Value: tgview.Text(actor)}}
 }
 
 func (s *Service) emitCauseGroupSummaryLocked(g causeGroupState, now time.Time) bool {
@@ -840,23 +801,19 @@ func (s *Service) emitCauseGroupSummaryLocked(g causeGroupState, now time.Time) 
 	if actor == "" {
 		actor = "Operador / Dono"
 	}
-	shown := g.Items
-	extra := 0
+	shown := slices.Clone(g.Items)
 	if len(shown) > notifyCauseGroupMaxList {
-		extra = len(shown) - notifyCauseGroupMaxList
-		shown = shown[:notifyCauseGroupMaxList]
+		shown = append(shown[:notifyCauseGroupMaxList], fmt.Sprintf("e mais %d", len(g.Items)-notifyCauseGroupMaxList))
 	}
-	listText := strings.Join(shown, ", ")
-	if extra > 0 {
-		listText += fmt.Sprintf(" e mais %d", extra)
-	}
-	detail := fmt.Sprintf("Tipo: %s · Quem age: %s\nResumo: %d tarefas pararam pela mesma causa: %s.",
-		typeLabel, actor, len(g.Items), listText)
 	action := g.OwnerAction
 	if action == "" {
 		action = "Abra o painel para revisar as tarefas afetadas."
 	}
-	return s.enqueueNotificationLocked("problem", formatNotifyMessage("problem", "", 0, "", detail, action, s.cfg.Origin, "Abrir painel"), false, now)
+	return s.enqueueNoticeLocked("problem", notice{
+		icon: "🚨", headline: fmt.Sprintf("%d tarefas pararam pela mesma causa", len(g.Items)),
+		fields: problemFields(typeLabel, actor), action: action,
+		detailTitle: "Tarefas afetadas", list: shown, link: s.cfg.Origin,
+	}, false, now)
 }
 
 func (s *Service) flushExpiredCauseGroupsLocked(now time.Time) (dirty, queued bool) {
@@ -922,7 +879,7 @@ func (s *Service) configuredRunProviders(x *execution) map[string]bool {
 
 // recordFallbackLoginExpiredLocked inspects structured provider_switch steps from a finished run trace.
 // When a known configured provider refused for login and Hermes continued on another provider, it sends
-// one "Precisa de você" alert per provider until a run completes with that provider again.
+// one needs_owner alert per provider until a run completes with that provider again.
 // Only fixed provider labels are used; no trace text is ever included in the message.
 func (s *Service) recordFallbackLoginExpiredLocked(c card, x *execution, run board.Run, runnerSteps []TraceStep) {
 	if !s.notifyEnabled() || run.State != "succeeded" || len(runnerSteps) == 0 {
@@ -958,9 +915,11 @@ func (s *Service) recordFallbackLoginExpiredLocked(c card, x *execution, run boa
 		}
 		ns.ExpiredProviders[fromKey] = true
 		dirty = true
-		detail := fmt.Sprintf("O login de %s expirou, mas o trabalho continuou com outro provedor. Etapa atual: %s.", label, notifyStageLabel(c.item.Stage))
-		action := fmt.Sprintf("Renove o login de %s no Hermes quando puder. Não é necessário tentar novamente.", label)
-		if s.enqueueNotificationLocked("needs_owner", formatNotifyMessage("needs_owner", c.repo, c.issue.Number, c.issue.Title, detail, action, s.dashboardItemURL(c.repo, c.issue.Number), "Abrir no painel"), false, now) {
+		n := s.itemNotice(c.repo, c.issue.Number, c.issue.Title, c.item.Stage)
+		n.icon, n.headline = "🔑", fmt.Sprintf("Login de %s expirou", label)
+		n.note = "O trabalho continuou com outro provedor."
+		n.action = fmt.Sprintf("Renove o login de %s no Hermes quando puder. Não é necessário tentar novamente.", label)
+		if s.enqueueNoticeLocked("needs_owner", n, false, now) {
 			queued = true
 		}
 	}
@@ -971,7 +930,7 @@ func (s *Service) recordFallbackLoginExpiredLocked(c card, x *execution, run boa
 	}
 }
 
-// recordLoginExpiredLocked sends one "Precisa de você" alert per provider until that provider succeeds again.
+// recordLoginExpiredLocked sends one needs_owner alert per provider until that provider succeeds again.
 // It updates the item's notified snapshot so publishView does not emit a duplicate problem/blocked alert for the same run.
 func (s *Service) recordLoginExpiredLocked(c card, r *record, run *board.Run, reason string, blocked bool) bool {
 	if !s.notifyEnabled() || run == nil || run.FailureKind != "login" || run.Provider == "" {
@@ -1004,9 +963,10 @@ func (s *Service) recordLoginExpiredLocked(c card, r *record, run *board.Run, re
 	}
 	ns.Items[k] = ni
 
-	detail := fmt.Sprintf("O login de %s expirou. Etapa atual: %s.", label, notifyStageLabel(c.item.Stage))
-	action := fmt.Sprintf("Renove o login de %s no Hermes e tente novamente.", label)
-	return s.enqueueNotificationLocked("needs_owner", formatNotifyMessage("needs_owner", c.repo, c.issue.Number, c.issue.Title, detail, action, s.dashboardItemURL(c.repo, c.issue.Number), "Abrir no painel"), false, utcNow())
+	n := s.itemNotice(c.repo, c.issue.Number, c.issue.Title, c.item.Stage)
+	n.icon, n.headline = "🔑", fmt.Sprintf("Login de %s expirou", label)
+	n.action = fmt.Sprintf("Renove o login de %s no Hermes e tente novamente.", label)
+	return s.enqueueNoticeLocked("needs_owner", n, false, utcNow())
 }
 
 func (s *Service) recordProviderRecoveredLocked(provider string) {
@@ -1064,15 +1024,17 @@ func (s *Service) recordDailyLimitLocked() bool {
 		return false
 	}
 	ns.DailyLimitDay = day
-	detail := "O limite diário de execuções foi atingido."
+	headline := "Limite diário de execuções atingido"
 	switch {
 	case runsReached && tokensReached:
-		detail = "Os limites diários de execuções e de tokens foram atingidos."
+		headline = "Limites diários de execuções e de tokens atingidos"
 	case tokensReached:
-		detail = "O limite diário de tokens foi atingido."
+		headline = "Limite diário de tokens atingido"
 	}
-	action := "Novas execuções ficam pausadas até 00:00 UTC. Ajuste os limites na configuração apenas se necessário."
-	return s.enqueueNotificationLocked("problem", formatNotifyMessage("problem", "", 0, "", detail, action, s.cfg.Origin, "Abrir painel"), false, now)
+	return s.enqueueNoticeLocked("problem", notice{
+		icon: "⏳", headline: headline, link: s.cfg.Origin,
+		action: "Novas execuções ficam pausadas até 00:00 UTC. Ajuste os limites na configuração apenas se necessário.",
+	}, false, now)
 }
 
 func (s *Service) latestLocalTraceStepTime(runID string) time.Time {
@@ -1191,9 +1153,11 @@ func (s *Service) checkStalledRuns(ctx context.Context) {
 			stage = r.LastItem.Stage
 		}
 		ns.StalledRuns[cand.runID] = true
-		detail := fmt.Sprintf("A execução do %s não registra progresso há mais de 20 minutos. Etapa atual: %s.", notifyRoleLabel(cand.role), notifyStageLabel(stage))
-		action := `Abra "Ver detalhes técnicos" no painel ou pare a execução se ela estiver travada.`
-		queued := s.enqueueNotificationLocked("problem", formatNotifyMessage("problem", cand.repo, cand.number, title, detail, action, s.dashboardItemURL(cand.repo, cand.number), "Abrir no painel"), false, now)
+		n := s.itemNotice(cand.repo, cand.number, title, stage)
+		n.icon, n.headline = "⏳", "Sem progresso há 20 minutos"
+		n.note = fmt.Sprintf("A execução do %s não registra progresso.", notifyRoleLabel(cand.role))
+		n.action = `Abra "Ver detalhes técnicos" no painel ou pare a execução se ela estiver travada.`
+		queued := s.enqueueNoticeLocked("problem", n, false, now)
 		err = s.save()
 		s.mu.Unlock()
 		if err == nil && queued {
@@ -1214,14 +1178,19 @@ func notifyBackoff(attempts int) time.Duration {
 }
 
 func (s *Service) sendNotificationHTTP(ctx context.Context, msg queuedMessage) notifyDeliveryResult {
-	body, err := json.Marshal(map[string]any{
-		"text":   msg.Text,
-		"silent": msg.Silent,
-	})
-	if err != nil {
+	var body bytes.Buffer
+	enc := json.NewEncoder(&body)
+	// The gateway bounds the body in bytes, and this one is never read as HTML.
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(struct {
+		Text   string      `json:"text"`
+		Silent bool        `json:"silent"`
+		Rich   string      `json:"rich,omitempty"`
+		Rows   tgview.Rows `json:"rows,omitempty"`
+	}{msg.Text, msg.Silent, msg.Rich, msg.Rows}); err != nil {
 		return notifyDeliveryResult{permanent: true, errClass: "bad_request"}
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.cfg.NotifyURL, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.cfg.NotifyURL, &body)
 	if err != nil {
 		return notifyDeliveryResult{permanent: true, errClass: "bad_request"}
 	}
