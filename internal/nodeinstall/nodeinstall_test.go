@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -1039,4 +1040,137 @@ func TestHandoverIsFoundByTagWhenTheProviderChoseTheHostname(t *testing.T) {
 	if len(deleted) != 1 || deleted[0] != "4" {
 		t.Fatalf("deleted nodes = %v, want only the handover (4)", deleted)
 	}
+}
+
+// The agent digests are part of an installation only when bright_agents_enabled is true: a server without agents
+// keeps its six digests, one with agents resolves the agent images it installs, and agy joins only when
+// bright_agy_enabled is true (CI builds all five either way).
+func TestAgentDigestsOnlyWhenAgentsEnabled(t *testing.T) {
+	rev := strings.Repeat("e", 40)
+	digest := "sha256:" + strings.Repeat("1", 64)
+	agentImages := func(agy bool) []string {
+		if agy {
+			return BrightAgentImages
+		}
+		return BrightAgentImages[:len(BrightAgentImages)-1] // agent-agy is installed only when enabled
+	}
+	inventory := func(agents, agy bool) string {
+		return `all:
+  children:
+    bright:
+      hosts:
+        bright-node:
+          bright_factory_enabled: true
+          bright_agents_enabled: ` + strconv.FormatBool(agents) + `
+          bright_agy_enabled: ` + strconv.FormatBool(agy) + `
+          bright_image_prefix: ghcr.io/octo-org
+          bright_image_repository: octo-org/example
+          bright_image_revision: ` + rev + `
+          bright_image_public_key: |
+            -----BEGIN PUBLIC KEY-----
+            test
+            -----END PUBLIC KEY-----
+          bright_image_digests: {}
+`
+	}
+	resolve := func(t *testing.T, agents, agy bool) ImageSyncResult {
+		t.Helper()
+		invPath := filepath.Join(t.TempDir(), "inventory.yml")
+		if err := os.WriteFile(invPath, []byte(inventory(agents, agy)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		inv, err := LoadInventory(ServerBright, invPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := ResolveAndVerifyImages(context.Background(), ResolveImagesOptions{
+			Inventory: inv,
+			Mode:      ModeUpdate,
+			Out:       io.Discard,
+			Runner: func(context.Context, string, []string, io.Reader, []string) (string, string, error) {
+				return "", "", nil
+			},
+			SyncFunc: func(ctx context.Context, opts provision.BrightImagesSyncOptions) (provision.BrightImagesSyncReport, error) {
+				if opts.IncludeAgents != agents || opts.IncludeAgy != agy {
+					t.Fatalf("IncludeAgents = %v, IncludeAgy = %v, want %v, %v", opts.IncludeAgents, opts.IncludeAgy, agents, agy)
+				}
+				d := map[string]string{}
+				for _, img := range BrightFactoryImages {
+					d[provision.BrightImageDigestVar(img)] = digest
+				}
+				if agents {
+					for _, img := range agentImages(agy) {
+						d[provision.BrightImageDigestVar(img)] = digest
+					}
+				}
+				return provision.BrightImagesSyncReport{Status: provision.BrightImagesStatusVerified, Revision: rev, Digests: d}, nil
+			},
+		})
+		if err != nil {
+			t.Fatalf("ResolveAndVerifyImages: %v", err)
+		}
+		reloaded, err := LoadInventory(ServerBright, invPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := len(reloaded.StringMap("bright_image_digests")); got != len(res.Digests) {
+			t.Fatalf("inventory holds %d digests, result %d", got, len(res.Digests))
+		}
+		return res
+	}
+
+	res := resolve(t, false, false)
+	if len(res.Digests) != len(BrightFactoryImages) {
+		t.Fatalf("without agents: %d digests, want %d", len(res.Digests), len(BrightFactoryImages))
+	}
+	res = resolve(t, true, false)
+	if len(res.Digests) != len(BrightFactoryImages)+len(agentImages(false)) {
+		t.Fatalf("with agents and agy disabled: %d digests, want %d", len(res.Digests), len(BrightFactoryImages)+len(agentImages(false)))
+	}
+	if _, ok := res.Digests[provision.BrightImageDigestVar("agent-agy")]; ok {
+		t.Fatal("agy digest resolved without bright_agy_enabled")
+	}
+	res = resolve(t, true, true)
+	if len(res.Digests) != len(BrightFactoryImages)+len(BrightAgentImages) {
+		t.Fatalf("with agents and agy: %d digests, want %d", len(res.Digests), len(BrightFactoryImages)+len(BrightAgentImages))
+	}
+
+	// --skip-image-resolve accepts an installation without agents that only has the six digests, and one with
+	// agents that has the digests of the CLIs it installs; a missing digest of an installed CLI is refused.
+	writeDigests := func(t *testing.T, agents, agy bool, images []string) {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "inventory.yml")
+		if err := os.WriteFile(path, []byte(inventory(agents, agy)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		// The helper writes the digests as YAML by hand: the block format UpdateInventoryLines produces.
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var block strings.Builder
+		block.WriteString("          bright_image_digests:\n")
+		for _, img := range images {
+			block.WriteString("            " + img + ": " + digest + "\n")
+		}
+		patched := strings.Replace(string(raw), "          bright_image_digests: {}\n", block.String(), 1)
+		if err := os.WriteFile(path, []byte(patched), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		inv, err := LoadInventory(ServerBright, path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if inv.HasValidDigests() != (len(images) == len(inv.imageList())) {
+			t.Fatalf("agents=%v agy=%v images=%d: HasValidDigests=%v", agents, agy, len(images), inv.HasValidDigests())
+		}
+	}
+	withAgents := func(agy bool) []string {
+		return append(append([]string{}, BrightFactoryImages...), agentImages(agy)...)
+	}
+	writeDigests(t, false, false, BrightFactoryImages) // no agents: six digests
+	writeDigests(t, true, false, BrightFactoryImages)  // missing the agent digests: refused
+	writeDigests(t, true, false, withAgents(false))    // four agent digests: enough without agy
+	writeDigests(t, true, true, withAgents(false))     // agy enabled without its digest: refused
+	writeDigests(t, true, true, withAgents(true))      // all five: accepted
 }

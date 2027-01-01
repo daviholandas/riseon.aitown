@@ -82,12 +82,13 @@ func (f *fakeRuntime) CreateAndStart(_ context.Context, spec ValidatedSpec) (San
 		id = fmt.Sprintf("%s-%d", id, len(f.created))
 	}
 	info := SandboxInfo{
-		ID:      id,
-		Name:    spec.Name,
-		TaskID:  spec.TaskID,
-		Image:   spec.Image,
-		Runtime: spec.Runtime,
-		State:   "running",
+		ID:       id,
+		Name:     spec.Name,
+		TaskID:   spec.TaskID,
+		Image:    spec.Image,
+		Runtime:  spec.Runtime,
+		State:    "running",
+		MemoryMB: spec.MemoryBytes / (1024 * 1024),
 	}
 	f.sandboxes[id] = info
 	ci := ContainerInfo{
@@ -291,6 +292,7 @@ func TestReadOnlyCacheOrphanCleanupAndSizeLimit(t *testing.T) {
 	p := DefaultPolicy()
 	p.WorkspacesRoot = t.TempDir()
 	p.MaxConcurrent = 2
+	p.MaxTotalMemoryBytes = 2 * p.MaxMemoryBytes
 	p.MaxReadOnlyCacheBytes = 1024
 	srv := NewServer(p, rt)
 
@@ -349,6 +351,7 @@ func TestReadOnlyCachePermissionErrorsAndReadOnlyTreeCleanup(t *testing.T) {
 	p := DefaultPolicy()
 	p.WorkspacesRoot = t.TempDir()
 	p.MaxConcurrent = 2
+	p.MaxTotalMemoryBytes = 2 * p.MaxMemoryBytes
 	p.MaxReadOnlyCacheBytes = 1024 * 1024
 	srv := NewServer(p, rt)
 
@@ -772,7 +775,11 @@ func TestEnsureWorkspace(t *testing.T) {
 func TestParallelCreatesRespectMaxConcurrent(t *testing.T) {
 	rt := newFakeRuntime()
 	rt.createHook = func() { time.Sleep(20 * time.Millisecond) } // widen the race window
-	ts := newTestServer(t, rt, func(p *Policy) { p.MaxConcurrent = 3 })
+	ts := newTestServer(t, rt, func(p *Policy) {
+		p.MaxConcurrent = 3
+		// The concurrency test is about counts: give the memory pool room for its three sandboxes.
+		p.MaxTotalMemoryBytes = 4 * p.MaxMemoryBytes
+	})
 
 	var wg sync.WaitGroup
 	codes := make(chan int, 12)
@@ -808,10 +815,78 @@ func TestConcurrencyCountsNonRunningActiveStates(t *testing.T) {
 	rt.sandboxes["b"] = SandboxInfo{ID: "b", State: "paused"}
 	rt.sandboxes["c"] = SandboxInfo{ID: "c", State: "restarting"}
 	rt.sandboxes["d"] = SandboxInfo{ID: "d", State: "exited"}
-	ts := newTestServer(t, rt, func(p *Policy) { p.MaxConcurrent = 3 })
+	ts := newTestServer(t, rt, func(p *Policy) {
+		p.MaxConcurrent = 3
+		// The pre-seeded sandboxes carry no memory label, so each counts at the policy maximum.
+		p.MaxTotalMemoryBytes = 4 * p.MaxMemoryBytes
+	})
 	code, _ := doReq(t, http.MethodPost, ts.URL+"/v1/sandboxes", CreateRequest{TaskID: "t1"})
 	if code != http.StatusTooManyRequests {
 		t.Fatalf("expected 429, got %d", code)
+	}
+}
+
+// The sum of the memory limits of the open sandboxes is the admission rule (ADR-0016: any number of agents, the
+// broker says what fits): a sandbox that does not fit in the pool is refused with 429 and nothing is created.
+func TestTotalMemoryPoolRefusesWhatDoesNotFit(t *testing.T) {
+	rt := newFakeRuntime()
+	ts := newTestServer(t, rt, func(p *Policy) {
+		p.MaxMemoryBytes = 2048 * 1024 * 1024
+		p.MaxConcurrent = 8
+		p.MaxTotalMemoryBytes = 4096 * 1024 * 1024
+	})
+	// Two sandboxes of half the pool, then a third that does not fit.
+	for _, tc := range []struct {
+		task   string
+		memory int64
+		code   int
+	}{{"a", 2048, http.StatusCreated}, {"b", 2048, http.StatusCreated}, {"c", 1, http.StatusTooManyRequests}} {
+		code, body := doReq(t, http.MethodPost, ts.URL+"/v1/sandboxes", CreateRequest{TaskID: tc.task, MemoryMB: tc.memory})
+		if code != tc.code {
+			t.Fatalf("create %s (%d MiB): %d %s", tc.task, tc.memory, code, body)
+		}
+	}
+	if len(rt.created) != 2 {
+		t.Fatalf("only the sandboxes that fit may exist, created=%d", len(rt.created))
+	}
+	// A sandbox that fits again is accepted without touching the pool configuration.
+	code, _ := doReq(t, http.MethodDelete, ts.URL+"/v1/sandboxes/sbx-a", nil)
+	if code != http.StatusOK {
+		t.Fatalf("remove a: %d", code)
+	}
+	code, body := doReq(t, http.MethodPost, ts.URL+"/v1/sandboxes", CreateRequest{TaskID: "d", MemoryMB: 2048})
+	if code != http.StatusCreated {
+		t.Fatalf("create after a removal: %d %s", code, body)
+	}
+	// The refusal names the pool, the reservation and the need, so the caller can say when to try again.
+	code, body = doReq(t, http.MethodPost, ts.URL+"/v1/sandboxes", CreateRequest{TaskID: "e", MemoryMB: 2048})
+	if code != http.StatusTooManyRequests || !strings.Contains(string(body), "sandbox memory pool full") {
+		t.Fatalf("a refusal must name the pool: %d %s", code, body)
+	}
+}
+
+// A sandbox from before the memory label is counted at the per-sandbox maximum, never as free.
+func TestTotalMemoryCountsUnlabelledSandboxAsMaximum(t *testing.T) {
+	rt := newFakeRuntime()
+	rt.sandboxes["old"] = SandboxInfo{ID: "old", Name: "aitown-sbx-old", State: "running", TaskID: "old"}
+	ts := newTestServer(t, rt, func(p *Policy) {
+		p.MaxTotalMemoryBytes = p.MaxMemoryBytes
+	})
+	code, body := doReq(t, http.MethodPost, ts.URL+"/v1/sandboxes", CreateRequest{TaskID: "new", MemoryMB: 64})
+	if code != http.StatusTooManyRequests || !strings.Contains(string(body), "sandbox memory pool full") {
+		t.Fatalf("an unlabelled sandbox must fill the pool: %d %s", code, body)
+	}
+}
+
+// The pool check is off when MaxTotalMemoryBytes is unset: only the per-sandbox and count limits apply.
+func TestTotalMemoryPoolDisabledWhenUnset(t *testing.T) {
+	rt := newFakeRuntime()
+	ts := newTestServer(t, rt, func(p *Policy) { p.MaxTotalMemoryBytes = 0 })
+	for _, task := range []string{"one", "two"} {
+		code, body := doReq(t, http.MethodPost, ts.URL+"/v1/sandboxes", CreateRequest{TaskID: task})
+		if code != http.StatusCreated {
+			t.Fatalf("create %s without a pool: %d %s", task, code, body)
+		}
 	}
 }
 
@@ -1139,6 +1214,8 @@ func TestTemporaryFilesGoToTheDiskCache(t *testing.T) {
 	rt := newFakeRuntime()
 	p := DefaultPolicy()
 	p.WorkspacesRoot = root
+	// Two default-size sandboxes at once: the memory pool must say so.
+	p.MaxTotalMemoryBytes = 2 * p.MaxMemoryBytes
 	ts := httptest.NewServer(NewServer(p, rt).Handler())
 	defer ts.Close()
 	for _, tc := range []struct {
@@ -1209,7 +1286,10 @@ func createSandbox(t *testing.T, ts *httptest.Server, task string) string {
 // same run takes the name over while the old ID keeps answering how it ended.
 func TestExecReportsSandboxThatRanOutOfMemory(t *testing.T) {
 	rt := newFakeRuntime()
-	ts := newTestServer(t, rt, nil)
+	ts := newTestServer(t, rt, func(p *Policy) {
+		// The replacement of the dead sandbox appears beside the still-running one.
+		p.MaxTotalMemoryBytes = 2 * p.MaxMemoryBytes
+	})
 	id := createSandbox(t, ts, "oom")
 
 	// The exec stream breaks under the command and the daemon records the death a moment later: the sentry of a
@@ -1380,6 +1460,7 @@ func TestReaperRemovesDeadSandboxesAndOldRecords(t *testing.T) {
 	rt := newFakeRuntime()
 	p := DefaultPolicy()
 	p.WorkspacesRoot = root
+	p.MaxTotalMemoryBytes = 2 * p.MaxMemoryBytes
 	srv := NewServer(p, rt)
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
@@ -1439,7 +1520,7 @@ func TestReaperRemovesDeadSandboxesAndOldRecords(t *testing.T) {
 // A broker that restarts finds the sandboxes that died while it was down and still answers how they ended.
 func TestBrokerRestartRecoversHowDeadSandboxesEnded(t *testing.T) {
 	rt := newFakeRuntime()
-	ts := newTestServer(t, rt, nil)
+	ts := newTestServer(t, rt, func(p *Policy) { p.MaxTotalMemoryBytes = 2 * p.MaxMemoryBytes })
 	oom := createSandbox(t, ts, "down_oom")
 	killed := createSandbox(t, ts, "down_killed")
 	for _, id := range []string{oom, killed} {

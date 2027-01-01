@@ -558,7 +558,7 @@ func (s *Service) advanceWithHealth(ctx context.Context, c *card, runnerOK bool)
 		if err != nil {
 			return err
 		}
-		if hasSpec(*c) || r.LeadDone {
+		if (hasSpec(*c) && r.ReplanNote == "") || r.LeadDone {
 			if r.FormatCorrection != nil {
 				s.discardCorrection(*c, r)
 				if err := s.save(); err != nil {
@@ -599,7 +599,11 @@ func (s *Service) advanceWithHealth(ctx context.Context, c *card, runnerOK bool)
 				return s.beginExecution(ctx, *c, r, "lead", digest, base, prompt, fc)
 			}
 		}
-		prompt, fits := fitPrompt(*c, "lead", "", "")
+		replan := ""
+		if r.ReplanNote != "" {
+			replan = replanPrompt + r.ReplanNote
+		}
+		prompt, fits := fitPrompt(*c, "lead", replan, "")
 		if !fits {
 			return s.block(ctx, *c, r, reasonPromptSize)
 		}
@@ -625,6 +629,11 @@ func (s *Service) advanceWithHealth(ctx context.Context, c *card, runnerOK bool)
 			}
 			// Without a slot or quota the item stays in Pronto; moving it first
 			// would strand it in Em desenvolvimento with nothing running.
+			if s.agentMode() {
+				if plan, err := s.planAgent(ctx, *c, r, "engineer"); err != nil || plan == nil {
+					return err
+				}
+			}
 			if !s.canStartFor(c.repo) {
 				return s.wait(r)
 			}
@@ -657,7 +666,7 @@ func (s *Service) advanceWithHealth(ctx context.Context, c *card, runnerOK bool)
 			}
 		}
 		note := ""
-		if r.Revision > 0 || r.RevisionRefunded {
+		if r.Revision > 0 || r.RevisionRefunded || r.Replans > 0 {
 			note = "GitHub CI or review requested a revision. Check the current implementation against the original acceptance criteria.\n" + r.Feedback
 		}
 		suffix := ""
@@ -793,6 +802,10 @@ func prView(repo string, p *pull) *board.PR {
 
 func (s *Service) revise(ctx context.Context, c card, r *record, p *pull, feedback string, ownerReview int64) error {
 	if r.RevisionHead != r.Head && r.Revision >= 3 {
+		// Tests that keep failing go back to the Lead for a new plan.
+		if s.agentMode() && r.PullChecks == "failing" && r.Replans < maxReplans {
+			return s.replan(ctx, c, r, p, feedback)
+		}
 		return s.block(ctx, c, r, reasonRevisions)
 	}
 	// Save the intended stage change before contacting GitHub. The triggering
@@ -825,7 +838,7 @@ func (s *Service) resume(ctx context.Context, c card, r *record) error {
 	ck := s.checkout(c, x.ID)
 	if x.Stopped || c.issue.State != "open" || !c.valid || c.item.Blocked {
 		if x.Phase == "running" || x.Phase == "submit" {
-			receipt, err := s.runner.call(ctx, "DELETE", x.ID, nil)
+			receipt, err := s.runnerFor(x.ID).call(ctx, "DELETE", x.ID, nil)
 			if err != nil && !errors.Is(err, errRunnerMissing) {
 				return err
 			}
@@ -981,26 +994,46 @@ func (s *Service) resume(ctx context.Context, c card, r *record) error {
 			}
 			return nil
 		}
-		receipt, err := s.runner.call(ctx, "GET", x.ID, nil)
+		receipt, err := s.runnerFor(x.ID).call(ctx, "GET", x.ID, nil)
 		if errors.Is(err, errRunnerMissing) && x.Phase == "submit" {
 			if len(x.Prompt) > maxPromptBytes {
 				return s.finish(ctx, fresh, r, "failed", reasonPromptSize)
 			}
-			receipt, err = s.runner.call(ctx, "POST", "", &runRequest{Role: x.Role, ID: x.ID, Prompt: x.Prompt, Models: x.Models, TokenLimit: s.cfg.RunTokenLimit})
+			if !s.stillUsable(x) {
+				return s.requeue(fresh, r, 0)
+			}
+			receipt, err = s.submitRun(ctx, x)
 			if err == nil {
-				s.tracePhase(x.ID, "running", "Enviado ao Hermes")
+				s.tracePhase(x.ID, "running", sentPhase(x))
+			}
+			if x.Work != nil && errors.Is(err, errNoRoom) {
+				return s.waitForRoom(run)
+			}
+			if x.Work != nil && errors.Is(err, errRunRejected) {
+				x.Result = result{State: "failed"}
+				return s.failRun(ctx, fresh, r, holdFailure(*x.Work.Agent, holdProvider, "provider", 0))
 			}
 		}
 		if errors.Is(err, errRunnerMissing) {
+			if x.Work != nil {
+				x.Result = result{State: "failed"}
+				run.UsageUnknown = true
+				return s.failRun(ctx, fresh, r, agentFailure{Class: failInterrupted, State: "failed", Reason: reasonInterrupted, Why: whyInterrupted})
+			}
 			return s.finish(ctx, c, r, "failed", reasonRun)
 		}
 		if err != nil {
 			return err
 		}
+		// The server accepted it and then found no room: the same as a refusal for lack of room.
+		if x.Work != nil && receipt.StopReason == "no_room" {
+			return s.requeue(fresh, r, noRoomWait)
+		}
+		run.QueueNote = ""
 		if providerLabel(receipt.Provider) != "" {
 			run.Provider = receipt.Provider
 		}
-		if receipt.State == "succeeded" && validProvider(x.Role, receipt.Provider, receipt.Model) {
+		if receipt.State == "succeeded" && receipt.Model != "" && acceptResult(x, receipt) {
 			run.Model = receipt.Model
 		}
 		if receipt.State == "queued" || receipt.State == "running" {
@@ -1010,7 +1043,7 @@ func (s *Service) resume(ctx context.Context, c card, r *record) error {
 		}
 		x.Result = receipt
 		s.account(run, receipt)
-		s.tracePhase(x.ID, "ok", "Resposta recebida do Hermes")
+		s.tracePhase(x.ID, "ok", receivedPhase(x))
 		x.Phase = "returned"
 		if err := s.save(); err != nil {
 			return err
@@ -1019,6 +1052,11 @@ func (s *Service) resume(ctx context.Context, c card, r *record) error {
 		return nil
 	case "returned", "publish":
 		return s.applyResult(ctx, c, r, ck)
+	case "salvage":
+		if going, err := s.saveFailedWork(ctx, c, r, ck); err != nil || !going {
+			return err
+		}
+		return s.settleFailure(ctx, c, r)
 	default:
 		return errors.New("unknown execution phase")
 	}
@@ -1026,6 +1064,7 @@ func (s *Service) resume(ctx context.Context, c card, r *record) error {
 
 func (s *Service) account(run *board.Run, v result) {
 	run.InputTokens, run.OutputTokens = v.Input, v.Output
+	run.UsageUnknown = run.CLI != "" && !v.UsageKnown
 	run.FreshInputTokens, run.CachedInputTokens = v.FreshInput, v.CachedInput
 	nowDay := utcNow().Format(time.DateOnly)
 	day := run.StartedAt.Format(time.DateOnly)
@@ -1050,13 +1089,15 @@ func (s *Service) applyResult(ctx context.Context, c card, r *record, ck checkou
 	x := r.Active
 	run := &r.Runs[len(r.Runs)-1]
 	s.tracePhase(x.ID, "running", "Validando resposta")
-	if x.Result.StopReason == "token_limit" {
+	if x.Work != nil {
+		if failure, failed := s.agentRunFailure(x); failed {
+			return s.failRun(ctx, c, r, failure)
+		}
+	} else if x.Result.StopReason == "token_limit" {
 		return s.finish(ctx, c, r, "failed", tokenLimitReason(s.cfg.RunTokenLimit))
-	}
-	if x.Result.StopReason == "out_of_memory" {
+	} else if x.Result.StopReason == "out_of_memory" {
 		return s.finish(ctx, c, r, "failed", reasonMemory)
-	}
-	if x.Result.State != "succeeded" || !x.Result.UsageKnown {
+	} else if x.Result.State != "succeeded" || !x.Result.UsageKnown {
 		if x.Result.State == "stopped" {
 			return s.finish(ctx, c, r, "stopped", reasonStopped)
 		}
@@ -1071,9 +1112,15 @@ func (s *Service) applyResult(ctx context.Context, c card, r *record, ck checkou
 		}
 	}
 	if len(x.Result.Summary) > 128<<10 {
+		if x.Work != nil {
+			return s.failRun(ctx, c, r, deliveryFailure(*x.Work.Agent, "devolveu uma resposta grande demais"))
+		}
 		return s.finish(ctx, c, r, "failed", reasonRun)
 	}
-	if !validProvider(x.Role, x.Result.Provider, x.Result.Model) {
+	if !acceptResult(x, x.Result) {
+		if x.Work != nil {
+			return s.failRun(ctx, c, r, agentFailure{Class: failInfra, State: "failed", Reason: reasonUnexpectedProvider, Why: whyInfra})
+		}
 		return s.finish(ctx, c, r, "failed", reasonUnexpectedProvider)
 	}
 	// Read again before anything is published: a control applied since the
@@ -1102,7 +1149,7 @@ func (s *Service) applyResult(ctx context.Context, c card, r *record, ck checkou
 		canCorrect := !x.IsCorrection && digest == x.Digest
 		switch x.Role {
 		case "lead":
-			canCorrect = canCorrect && fresh.item.Stage == "refining" && !hasSpec(fresh)
+			canCorrect = canCorrect && fresh.item.Stage == "refining" && (!hasSpec(fresh) || r.ReplanNote != "")
 		case "engineer":
 			canCorrect = canCorrect && fresh.item.Stage == "in-progress"
 		case "reviewer":
@@ -1122,6 +1169,10 @@ func (s *Service) applyResult(ctx context.Context, c card, r *record, ck checkou
 					Previous: sanitizeBoundedData(x.Result.Summary, maxCorrectionPreviousBytes),
 					Problems: problems,
 				}
+				if x.Work != nil {
+					// The work goes to the branch, where whoever corrects the answer finds it.
+					return s.failRun(ctx, fresh, r, agentFailure{Class: failAgent, State: "failed", Reason: reason, Why: whyAgent, Correction: fc})
+				}
 				keepCheckout := false
 				if x.Role == "engineer" {
 					fc.CheckoutID = x.ID
@@ -1130,6 +1181,9 @@ func (s *Service) applyResult(ctx context.Context, c card, r *record, ck checkou
 				r.FormatCorrection = fc
 				return s.finishRun(ctx, fresh, r, "failed", reason, false, keepCheckout)
 			}
+		}
+		if x.Work != nil {
+			return s.failRun(ctx, fresh, r, agentFailure{Class: failAgent, State: "failed", Reason: reason, Why: whyAgent})
 		}
 		return s.finish(ctx, fresh, r, "failed", reason)
 	}
@@ -1141,10 +1195,21 @@ func (s *Service) applyResult(ctx context.Context, c card, r *record, ck checkou
 			return s.finish(ctx, fresh, r, "stopped", reasonStopped)
 		}
 		if x.Phase == "returned" {
-			if digest != x.Digest || hasSpec(fresh) || (fresh.item.Type != nil && *fresh.item.Type == "feature" && output.lead.Spec == nil) {
+			replanning := r.ReplanNote != ""
+			missing := fresh.item.Type != nil && *fresh.item.Type == "feature" && output.lead.Spec == nil
+			// A new plan changes something or asks the owner for it.
+			missing = missing || (replanning && output.lead.Spec == nil && len(output.lead.Questions) == 0)
+			if x.Work != nil && digest == x.Digest && missing {
+				return s.failRun(ctx, fresh, r, deliveryFailure(*x.Work.Agent, "terminou sem a especificação"))
+			}
+			if digest != x.Digest || (hasSpec(fresh) && !replanning) || missing {
 				return s.finish(ctx, fresh, r, "failed", reasonInvalidSpec)
 			}
-			x.Prompt = fresh.issue.Body + output.lead.markdown()
+			body := fresh.issue.Body
+			if replanning && output.lead.Spec != nil {
+				body, _, _ = strings.Cut(body, specMarker)
+			}
+			x.Prompt = body + output.lead.markdown()
 			if len(x.Prompt) > 48000 {
 				return s.finish(ctx, fresh, r, "failed", reasonSpecSize)
 			}
@@ -1163,7 +1228,7 @@ func (s *Service) applyResult(ctx context.Context, c card, r *record, ck checkou
 				return err
 			}
 		}
-		r.LeadDone = true
+		r.LeadDone, r.ReplanNote = true, ""
 		if output.lead.Sensitive && !fresh.item.Sensitive {
 			if err = s.labels(ctx, fresh, "", []string{"sensitive"}, nil); err != nil {
 				return err
@@ -1273,6 +1338,11 @@ func (s *Service) deliver(ctx context.Context, c card, r *record, ck checkout, s
 			if r.UnpublishedHead != "" && x.Parent == r.UnpublishedHead {
 				commit, err = x.Parent, nil
 			} else {
+				if x.Work != nil {
+					failure := deliveryFailure(*x.Work.Agent, "")
+					failure.Reason = reasonNoChanges
+					return s.failRun(ctx, c, r, failure)
+				}
 				return s.finish(ctx, c, r, "failed", reasonNoChanges)
 			}
 		}
@@ -1358,6 +1428,10 @@ func (s *Service) deliver(ctx context.Context, c card, r *record, ck checkout, s
 	if err != nil {
 		return err
 	}
+	if x.Work != nil {
+		r.addAuthor(x.Work.Agent.Provider, x.Work.Agent.Model)
+		r.addAuthor(resultProvider(x), x.Result.Model)
+	}
 	if saveBlocked {
 		r.UnpublishedHead = x.Commit
 		saved := true
@@ -1420,7 +1494,7 @@ func (s *Service) deliver(ctx context.Context, c card, r *record, ck checkout, s
 	r.Pull = p.Number
 	r.PullOpenedAt = p.Created.UTC()
 	r.PullChecks = "pending"
-	r.Provider = x.Result.Provider
+	r.Provider = resultProvider(x)
 	r.ReviewedHead, r.Review = "", ""
 	s.tracePhase(x.ID, "ok", "Publicado no GitHub")
 	return s.finish(ctx, c, r, "succeeded", "")
@@ -1570,7 +1644,7 @@ func (s *Service) ownerReview(ctx context.Context, repo string, p *pull) (int64,
 
 func (s *Service) review(ctx context.Context, c card, r *record, output roleOutput) error {
 	x := r.Active
-	if r.Provider == "" || r.Provider == x.Result.Provider || x.Parent != r.Head {
+	if !r.independentReview(x) {
 		return s.finish(ctx, c, r, "failed", reasonReviewNotIndependent)
 	}
 	p, err := s.g.findPull(ctx, c.repo, branch(c.issue.Number), x.Base, s.cfg.AppBot)
@@ -1700,4 +1774,17 @@ func sameView(a, b any) bool {
 	left, _ := json.Marshal(a)
 	right, _ := json.Marshal(b)
 	return string(left) == string(right)
+}
+
+// independentReview: the Reviewer is never from a company that wrote part of the change.
+func (r *record) independentReview(x *execution) bool {
+	if r.Provider == "" || x.Parent != r.Head {
+		return false
+	}
+	if x.Work == nil {
+		return r.Provider != x.Result.Provider
+	}
+	authors := r.authorVendors()
+	return !sharesVendor(vendors(x.Work.Agent.Provider, x.Work.Agent.Model), authors) &&
+		!sharesVendor(vendors(resultProvider(x), x.Result.Model), authors)
 }

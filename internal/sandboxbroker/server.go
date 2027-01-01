@@ -443,12 +443,38 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":             true,
-		"runtime":        s.policy.Runtime,
-		"max_concurrent": s.policy.MaxConcurrent,
-		"max_memory_mb":  s.policy.MaxMemoryBytes / (1024 * 1024),
-		"max_swap_mb":    min(s.policy.MaxSwapBytes, s.policy.MaxMemoryBytes/4) / (1024 * 1024),
+		"ok":                  true,
+		"runtime":             s.policy.Runtime,
+		"max_concurrent":      s.policy.MaxConcurrent,
+		"max_memory_mb":       s.policy.MaxMemoryBytes / (1024 * 1024),
+		"max_swap_mb":         min(s.policy.MaxSwapBytes, s.policy.MaxMemoryBytes/4) / (1024 * 1024),
+		"max_total_memory_mb": s.policy.MaxTotalMemoryBytes / (1024 * 1024),
 	})
+}
+
+// checkTotalMemory refuses a sandbox whose memory limit does not fit in the pool of every open sandbox
+// (MaxTotalMemoryBytes). A sandbox the broker created before it labelled its memory is counted at the per-sandbox
+// maximum, so an unlabelled one can never make the pool overcommit.
+func (s *Server) checkTotalMemory(existing []SandboxInfo, memoryBytes int64) error {
+	if s.policy.MaxTotalMemoryBytes <= 0 {
+		return nil
+	}
+	reserved := int64(0)
+	for _, item := range existing {
+		if !sandboxActive(item.State) {
+			continue
+		}
+		if item.MemoryMB > 0 {
+			reserved += item.MemoryMB * 1024 * 1024
+		} else {
+			reserved += s.policy.MaxMemoryBytes
+		}
+	}
+	if reserved+memoryBytes > s.policy.MaxTotalMemoryBytes {
+		return fmt.Errorf("sandbox memory pool full: %d MiB reserved of %d MiB, this sandbox needs %d MiB",
+			reserved/(1024*1024), s.policy.MaxTotalMemoryBytes/(1024*1024), memoryBytes/(1024*1024))
+	}
+	return nil
 }
 
 func (s *Server) handleSandboxes(w http.ResponseWriter, r *http.Request) {
@@ -505,6 +531,9 @@ func (s *Server) createLocked(ctx context.Context, spec ValidatedSpec, readOnly 
 	}
 	if s.policy.MaxConcurrent > 0 && active >= s.policy.MaxConcurrent {
 		return SandboxInfo{}, http.StatusTooManyRequests, fmt.Errorf("concurrency limit reached (%d active sandboxes)", active)
+	}
+	if err := s.checkTotalMemory(existing, spec.MemoryBytes); err != nil {
+		return SandboxInfo{}, http.StatusTooManyRequests, err
 	}
 	created, roCacheCreated, err := s.policy.ensureWorkspace(spec.TaskID, readOnly)
 	if err != nil {

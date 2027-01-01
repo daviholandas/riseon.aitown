@@ -35,20 +35,7 @@ type nodeMetrics struct {
 }
 
 func (s *Service) metrics(w http.ResponseWriter, r *http.Request) {
-	window := utcNow().AddDate(0, 0, -30)
-	done, interventions := 0, 0
-	s.viewMu.RLock()
-	for _, detail := range s.details {
-		if detail.Stage == "done" && !detail.StageSince.Before(window) {
-			done++
-		}
-		for _, event := range detail.Events {
-			if event.Kind == "blocked" && !event.At.Before(window) {
-				interventions++
-			}
-		}
-	}
-	s.viewMu.RUnlock()
+	done, interventions := s.metricOperations(utcNow().AddDate(0, 0, -30), "")
 	durations := map[string]any{}
 	for _, stage := range stages {
 		durations[stage] = nil
@@ -97,6 +84,26 @@ func (s *Service) metrics(w http.ResponseWriter, r *http.Request) {
 		"done": done, "without_owner_fix_pct": nil, "first_pass_checks_pct": nil, "median_lead_time_hours": nil,
 		"stage_hours": durations, "deploys_failed": nil, "owner_interventions": interventions, "provider_switches": nil,
 	}, "nodes": nodes})
+}
+
+// metricOperations is shared by the dashboard and Telegram.
+func (s *Service) metricOperations(window time.Time, repo string) (done, interventions int) {
+	s.viewMu.RLock()
+	defer s.viewMu.RUnlock()
+	for _, detail := range s.details {
+		if repo != "" && !strings.EqualFold(detail.Repo, repo) {
+			continue
+		}
+		if detail.Stage == "done" && !detail.StageSince.Before(window) {
+			done++
+		}
+		for _, event := range detail.Events {
+			if event.Kind == "blocked" && !event.At.Before(window) {
+				interventions++
+			}
+		}
+	}
+	return done, interventions
 }
 
 func (s *Service) queryMetric(ctx context.Context, query string) (map[string]float64, error) {

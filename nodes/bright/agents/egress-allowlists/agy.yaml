@@ -1,0 +1,22 @@
+# Egress allowlist of the container of agy (agent-agy-egress).
+#
+# Only the hosts of agy's provider may leave the machine, and only through this proxy. The container of the
+# CLI joins an internal network of its own, so it has no other route.
+allowed_ports:
+  connect: [443]
+  http: [80]
+max_concurrent_tunnels: 32
+dial_timeout_seconds: 10
+idle_timeout_seconds: 60
+allowed_tailnet_hosts: []
+allowed_domains:
+  # Default Antigravity endpoint (--cloud_code_endpoint).
+  - daily-cloudcode-pa.googleapis.com
+  # Production Cloud Code endpoint referenced by the binary.
+  - cloudcode-pa.googleapis.com
+  # Google OAuth authorization endpoint.
+  - accounts.google.com
+  # Google OAuth token exchange, refresh and device flow (/token, /device/code).
+  - oauth2.googleapis.com
+  # Google OAuth userinfo endpoint (/oauth2/v2/userinfo).
+  - www.googleapis.com

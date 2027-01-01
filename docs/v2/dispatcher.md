@@ -1,6 +1,6 @@
 # Bright dispatcher
 
-The dispatcher polls GitHub Issues, calls Hermes over a Unix socket, publishes a pull request, and serves the dashboard and its authenticated API on one HTTPS origin. A human merges the pull request. GitHub labels, checks, reviews and deployment evidence drive the workflow.
+The dispatcher polls GitHub Issues, calls Hermes (or the [agent runtime](#agent-runtime)) over a Unix socket, publishes a pull request, and serves the dashboard and its authenticated API on one HTTPS origin. A human merges the pull request. GitHub labels, checks, reviews and deployment evidence drive the workflow.
 
 ## Configuration
 
@@ -137,6 +137,44 @@ When `notify_url` and `DISPATCHER_NOTIFY_KEY` are configured, the dispatcher sen
 - **Delivery:** A single goroutine sends queued messages in order without holding the item lock or `viewMu`. The queue is bounded at 100 messages (evicting oldest silent moves first), messages older than 24 hours are dropped, transient failures retry with backoff up to 8 attempts before dropping with a log line, `429` honors `retry_after`, authorization refusals (`401`, `403`) pause for 30 minutes without spinning, and a message refused three times with `400` is dropped so that it cannot hold the queue (a wrong chat id shows up as `Alertas: falha`). Delivery is **at least once** in the narrow window between Telegram accepting a request and the state save removing the message from the queue; everywhere else, each event produces one message.
 - **Dashboard status:** The header displays a status pill (`Alertas: ativos`, `Alertas: desligados`, or `Alertas: falha`) fed by `GET /api/v1/board`'s `notifications` object and live SSE updates.
 
+## Telegram commands
+
+When `bright_telegram_commands_enabled: true` is configured (off by default; requires `bright_notifications_enabled: true` pointing at the same positive numeric chat ID as `bright_telegram_owner_id`), the optional `nodes/bright/compose.telegram.yaml` overlay adds an owner-only command interface on the factory Telegram bot. Without those settings, nothing listens on the command socket, the plugin is disabled, and `hermes` keeps running the embedded `dispatcher-runner`.
+
+- **Deterministic plugin, zero model calls:** `factory/telegram/__init__.py` (`aitown-telegram`) uses Hermes' supported `ctx.register_telegram_handler` hook to attach `CommandHandler` and `CallbackQueryHandler` in `python-telegram-bot` group `-10` with `block=True`. Every handled update raises `ApplicationHandlerStop`, stopping group `0` (core command/button handlers and conversation intake) and group `99` (the observer) so command text never enters a conversation or calls a model. Hermes' `update_admission` still records the update receipt because the plugin callback marks the claim accepted on entry.
+- **Commands:** `/ajuda`, `/projeto` (without arguments shows up to 8 unconnected, non-archived/non-disabled repositories from the cached `ListAvailableRepositories(ctx, false)` call as inline buttons, plus a link to `/#projects`), `/nova` (inline buttons for `funcionalidade`, `erro`, `melhoria`, `debito`, `seguranca`, returning a copyable template and requiring confirmation before creating the issue), `/mover` (`backlog`, `refinamento`, `pronto`, or without a stage to show buttons for allowed Telegram target stages; anything else returns a dashboard link), `/quadro` (grouped by stage, truncated with counts and capped at 4096 characters), `/status`, and `/metricas`. With one connected project, the repository name is optional in `/nova` and `/mover`. With more than one, a unique short repository name is accepted and ambiguous names return inline buttons. All inline buttons carry opaque single-use 26-char base32 tokens (`aitown:pick:<TOKEN>` / `aitown:confirm:<TOKEN>`), never free text, and the dispatcher re-runs all checks when a button is pressed. Moving an item to **Pronto** in a paused project notes that work starts when the project is resumed. Project names appear only when more than one project is connected; all issue titles and bodies are sanitized and HTML-escaped.
+- **Templates and status:** The five `/nova` templates ask for each GitHub form section, priority and sensitive areas. A yes marks the issue sensitive. An unready `/projeto` offers preparation. `/metricas hoje|7d|30d [project]` filters recorded issue runs and uses the dashboard calculation for completed items and interventions; `/metricas` without arguments shows the daily factory budget. Agent CLI state appears when the dispatcher supplies the optional status interface.
+- **Menu:** Hermes registers its normal scopes; the plugin adds a chat-specific menu for the owner with both the factory commands and Hermes commands.
+- **Memory limits (16 GiB factory):**
+  - Measured inside `aitown/hermes:dev` via cgroup v2 (`memory.current` / `memory.peak`) and live in the Bright VM (`docker stats`):
+    - Interactive `hermes` gateway idle: `261.9 MiB` current / `264.7 MiB` peak bare (`docker stats`: `249.8 MiB`), `419.7 MiB` live inside the Bright VM right after startup with `aitown-telegram` enabled.
+    - Interactive `hermes` gateway with `AIAgent`/`TelegramAdapter` loaded in-container: `452.0 MiB` current (`docker stats`: `427.3 MiB`; `652.3 MiB` peak during the dual-interpreter probe).
+    - `hermes-runner` idle (`dispatcher-runner.py` only): `26.0 MiB` current / `29.2 MiB` peak (`25.28 MiB` live inside the Bright VM).
+    - `hermes-runner` during a run: `434.1 MiB` current / `717.9 MiB` peak on a short one-shot `hermes -z`, and `~1,000 MiB` peak on a full fake-model run (`compose.factory.yaml`).
+    - All 14 non-Hermes Bright containers measured live in the VM combined: **`207.1 MiB`** (`dispatcher` 7.0, `dispatcher-egress-proxy` 2.4, `metrics-query` 2.0, `node-exporter` 9.1, `victoriametrics` 67.5, `vmagent` 12.5, `vmauth` 4.0, `caddy` 32.7, `credential-gateway` 6.4, `headscale` 48.7, `hermes-egress-proxy` 2.0, `notify-gateway` 2.5, `sandbox-broker` 8.5, `sandbox-egress-proxy` 1.9).
+  - `compose.telegram.yaml` sets the interactive `hermes` limit to 1,024 MiB and the separate `hermes-runner` limit to 2,048 MiB. These caps have not been measured on the 16 GiB server.
+  - **Historical 8 GB arithmetic:** The following used the former 640 MiB and 1,152 MiB caps, not the current limits:
+    - Watchdog low-memory threshold (`nodes/bright/watchdog/check.go`): `max(10% × 8,192, 256) = 819 MiB` (clears above `15% = 1,229 MiB`).
+    - With live measured Phase 1/2 RSS (`207 MiB`) + OS/kernel (`~300 MiB`) + **both** Hermes containers at 100% of their caps (`640 + 1,152 = 1,792 MiB`) + full `4,096 MiB` sandbox = **`6,395 MiB`**, leaving **`1,797 MiB` available** (over 2× the `819 MiB` threshold and above the `1,229 MiB` clear threshold).
+    - **Honest worst-case static cap sum:** Permanent Phase 1 caps (`1,184 MiB`) + Phase 2 non-Hermes caps (`880 MiB`) + split Hermes caps (`1,792 MiB`) + `4,096 MiB` sandbox = `7,952 MiB` (`240 MiB` left if every container hit 100% of its `mem_limit` simultaneously; the previous single `hermes: 1536m` left `496 MiB`).
+- **Watchdog:** When `telegram/caller-key` is present (`compose.telegram.yaml` enabled), the Bright watchdog monitors and may restart `aitown-hermes-runner` (`hermes-runner`) just like `hermes`. Deploy the updated Cloudflare Worker first because it refuses reports with unknown targets.
+- **Shared `hermes-home` credential locking:**
+  - `auth.json` (Codex, Nous, and the credential pool) is locked by `hermes_cli.auth._auth_store_lock()` using kernel `fcntl.flock(LOCK_EX)` on `auth.lock` beside `auth.json` (same inode across containers mounting `hermes-home`), with atomic `0o600` writes and `fsync_dir=True`. `auth_codex.py`, `auth_nous.py`, and `agent/anthropic_credentials.py` re-read and adopt a peer-rotated single-use refresh token inside the lock. Cross-container serialization was proved between two real `aitown/hermes:dev` containers sharing one mounted directory.
+  - Note for `claude-subscription-directsdk-experimental`: the upstream `claude` binary manages `CLAUDE_CONFIG_DIR/.credentials.json` itself (Hermes' `directsdk` plugin does not read or refresh it; `proper-lockfile`/`credentials.lock` strings were not found in the binary, though it links `flock`). If both the interactive gateway and role runs use the same Claude subscription login concurrently, prefer keeping the interactive gateway on a non-rotating route or using a separate login directory if rotation contention is observed.
+- **Separate command socket and credential:** The dispatcher serves `TelegramHandler` exclusively on `/run/aitown-telegram/command.sock` (`0600`, UID 1000) with a dedicated 32-byte hex bearer key in `/run/aitown-telegram/caller-key` (`0400`, UID 1000). The socket accepts only `POST /v1/command` with no query string, strict JSON (`<= 32 KiB`, no unknown fields or trailing data), `Content-Type: application/json`, constant-time bearer comparison, concurrency 1, and a 30/min rate limit. No dashboard route is reachable on this socket, dashboard sessions are ignored there, and the command key never works on the dashboard.
+- **Process isolation:** With the overlay enabled, `hermes` runs only the interactive gateway (`AITOWN_DISPATCH_RUNNER=0`, `AITOWN_TELEGRAM_COMMANDS=1`) and mounts `/run/aitown-telegram:ro`. Role agent runs move to a separate `hermes-runner` container (`dispatcher-runner`, private PID namespace, `AITOWN_DISPATCH_RUNNER=1`) that does **not** mount `/run/aitown-telegram` and receives none of `AITOWN_TELEGRAM_*` or `TELEGRAM_ALLOWED_USERS`. Neither role agents nor gVisor sandboxes can read the key or reach `command.sock`. `caller-key` is never placed in environment variables or logs.
+- **Server-side enforcement (plugin is untrusted):**
+  - The dispatcher checks `owner` against `DISPATCHER_TELEGRAM_OWNER` (defense in depth) and keeps `TELEGRAM_ALLOWED_USERS` set to the same owner ID. Non-owners, bots, group chats, forwarded messages, and edited messages receive no response.
+  - Duplicate `/nova` updates are deduplicated by `update_id` in `dispatcher.json` (`Telegram.Created`, retained 48 h, including uncertain GitHub POSTs) so retries create at most one issue. Daily creation is capped at 20.
+  - `/projeto` reuses `CheckProjectReadiness` and `ConnectProject` (all blocking dashboard checks still apply).
+  - Moves to **Pronto** use two steps: `prepare` returns the title, `content_version` digest, and a single-use confirmation ID (5-minute TTL), and `confirm` re-reads GitHub, verifies both stage and digest still match, and runs `instructions()` before recording `ReadyDigest` / `TelegramReady`. If the issue changed, the confirmation is refused and a fresh `/mover` is required.
+  - Sensitive items (`sensitive` label, `blocked` label, `type:security`, missing type, unrefined features without `LeadDone` and specification, `## Sensitive paths and risks`, any token matching `factory.yaml` `sensitive_paths` including unreadable/invalid `factory.yaml`, open PR/branch/pending block, and any production approval) are always refused by the dispatcher with a dashboard link.
+- **Residual risk if Hermes is compromised:** Because the interactive `hermes` container holds `caller-key` to send commands on the owner's behalf, a compromised interactive Hermes could forge `/nova`, `/projeto`, or a two-step move to **Pronto** for a **common** (non-sensitive, already-refined, non-security) item. It **cannot** approve sensitive items, security items, unrefined features, diffs touching sensitive paths, or production PRs, and it cannot access the dashboard password, GitHub App key, or notification gateway key. Blast radius is further limited by:
+  - a daily cap of 5 Telegram approvals (`telegramReadyLimit`) and 20 creations (`telegramCreateLimit`) per UTC day,
+  - single-use 5-minute confirmations bound to content digest,
+  - an independent notification sent by the dispatcher through its own `notify-gateway` channel whenever an approval comes from Telegram (showing the item and approved version digest), and
+  - workflow-level diff checks against `sensitive_paths` before any branch is pushed to GitHub.
+
 ## Model selection from the dashboard
 
 ![Models of each role](img/model-selection.png)
@@ -158,3 +196,59 @@ The Owner can choose the ordered provider/model chain (1 to 4 entries: Principal
   docker exec aitown-hermes /opt/venv/bin/python3 /usr/local/lib/aitown/model_control.py --check
   docker exec aitown-hermes /opt/venv/bin/python3 /usr/local/lib/aitown/model_control.py --check --role engineer --provider openai-codex --model gpt-6.3-astra
   ```
+
+## Agent runtime
+
+With `DISPATCHER_AGENTS_SOCKET` set (`/run/agent-runtime/runtime.sock`), each role runs on the agent CLI the owner chose ([agent-runtime.md](agent-runtime.md), [ADR-0016](../en/adr/ADR-0016-agent-clis-and-coordinator.md)). Without it every run goes to Hermes as described above, and nothing in this section applies. `hermes` stays a valid CLI: its runs go to the Hermes runner with one model.
+
+### Order of each role
+
+The starting order is the `agents` list of `factory/config/roles.yaml`:
+
+| Role | First | Fallback |
+|---|---|---|
+| Lead | Hermes with GLM | Hermes with MiniMax |
+| Engineer | Claude Code | Codex, then `omp` |
+| Reviewer | `agy` | `omp`, then Codex |
+| Housekeeper | `omp` | Codex |
+
+The owner's choice is kept in `agents.json` in the state volume. A role without one takes over the choice in `models.json`: a Claude subscription becomes Claude Code, a Codex subscription becomes Codex (the Lead's stays in Hermes), and the other providers stay in Hermes, in the same order. `models.json` is only read, so turning the runtime off goes back to it.
+
+An item keeps the order it started with: the Lead's from its first Lead run, the Engineer's and the Reviewer's from its first Engineer run. A card that waits for an agent takes an order saved while it waits.
+
+A CLI receives work only when the runtime reports it `available`, `signed_in` and `check_ok`. The Reviewer never comes from a company that wrote part of the branch, counted through gateways (`omp` with GLM is Z.AI). When nobody can take the work, the card waits, says why for each choice and continues by itself. Nobody sets a number of agents; `429` and `stop_reason: no_room` keep the run in the queue and count as nothing.
+
+### When the agent changes
+
+| What happened | Action |
+|---|---|
+| Quota, login or provider | Change at once and tell the owner. The agent stays out until `retry_at`, or for a growing time without it; a login also returns after a check passes. Holds survive a restart |
+| Hung, looped, timed out or did not deliver | One more try with the same agent, then the next |
+| `token_limit` | The owner decides. No retry and no other agent |
+| CI keeps failing after the revision rounds | The Lead plans again or asks the owner for a change, at most twice |
+| Memory, missing tool, broker or host | Infrastructure: the card stops, and a retry uses the same agent |
+| The agent needs a decision | The owner is asked |
+
+The next agent gets the same branch, the specification, a note the factory writes from its own records (previous agent, why it stopped, what happened to its work) and the last test result. One message is sent for each change of agent, none for a retry.
+
+The work of a failed Engineer run is committed to the branch after the checks of a delivery (secrets, size, protected and sensitive paths, trust, branch). Work that does not pass is dropped, and the run says so. A run the owner stops is not saved.
+
+### Limits
+
+| `dispatcher.yaml` | Default | Meaning |
+|---|---|---|
+| `agent_change_limit` | 4 | Changes of agent for each stage of a task |
+| `task_token_limit` | 4 × `run_token_reserve` | Tokens of a task, across all agents. A run gets at most what is left |
+| `run_timeout_seconds` | 3600 | Time of one run on the runtime |
+| `run_memory_mb` | the broker's default | Memory of the sandbox of a run |
+
+After a limit the owner decides. Retrying or moving the item starts the counters again with the order saved at that moment.
+
+### Screen and API
+
+The **Agentes** screen shows each CLI (version, login, how to renew it with a command on the server, last check, result of each model, runs that fit now) and the order of each role, which can be edited and tested before saving. It never asks for a credential.
+
+- `GET /api/v1/clis`: `enabled`, `warning`, `limits`, `clis` and `roles`. `enabled: false` without the runtime.
+- `PUT /api/v1/clis/roles/{role}` with `{"entries": [{"cli","provider","model"}], "version": N}`, and `DELETE` with `{"version": N}` to restore the default. HTTP 409 on a stale version. With the runtime, `PUT` and `DELETE /api/v1/models/{role}` answer 409.
+- `POST /api/v1/clis/roles/{role}/test` with `{"entry": {...}}`: `POST /clis/{cli}/check` on the runtime, or the model test of Hermes.
+- Each run of an item has `cli`, `took_over_from`, `takeover_reason`, `next_step`, `work_note` and `queue_note`.

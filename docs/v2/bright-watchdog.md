@@ -20,6 +20,8 @@ Findings without an automatic repair alert after at least three consecutive bad 
 
 ### Bright (`WATCHDOG_PROFILE=bright`)
 - Watches the installed Compose phase (`compose.yaml` and, when present, `compose.factory.yaml`), backup age (36 hours), restore-drill age (40 days), and Headscale/factory certificate caches (14-day expiry threshold).
+- When `notify-gateway` is enabled (`notify-gateway/.env` present), monitors and may restart `notify-gateway`.
+- When the Telegram commands overlay is enabled (`telegram/caller-key` present, `compose.telegram.yaml`), monitors and may restart `aitown-hermes-runner` (`hermes-runner`) just like `hermes`. **Always deploy the updated Cloudflare Worker before updating the Bright server**: the Worker rejects any report carrying an unknown target.
 - Repairs known failures with up to two attempts per issue, renewing the repair budget after 30 minutes of continuous observed health.
 - Under Docker filesystem disk pressure, prunes unused build cache older than 7 days and dangling images older than 7 days labeled `io.aitown.watchdog.disposable=true`. It never prunes volumes or forces image removal.
 

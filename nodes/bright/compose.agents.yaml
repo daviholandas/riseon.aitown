@@ -1,0 +1,330 @@
+# Phase 3 of the bright: the agent CLIs and their runtime (docs/v2/agent-runtime.md). Used on top of compose.yaml and
+# compose.factory.yaml, only when bright_agents_enabled is true:
+#   docker compose -f compose.yaml -f compose.factory.yaml -f compose.agents.yaml ...
+# agy has its own overlay (compose.agy.yaml), added only when bright_agy_enabled is true.
+#
+# Isolation rules (ADR-0016, docs/v2/agent-runtime.md):
+#   * agent-runtime has no network. It reaches only the broker socket (the broker holds docker.sock), the host socket
+#     of each CLI, its own state, its API socket (mounted in the dispatcher and nowhere else) and the read-only image
+#     digest lookup socket of the main credential gateway.
+#   * Each agent-<cli> joins one internal network of its own with one egress proxy instance (claude, codex) or the
+#     omp credential gateway instance (omp). No container reaches another agent, the dispatcher API, the main
+#     credential gateway, internal-net or the host. The omp gateway has no digest socket.
+#   * Every agent-<cli> mounts only its host socket volume, its login volume and a tmpfs. A login volume is never
+#     shared and the runtime has no login mount.
+#   * The omp gateway is the only container that receives ZAI_API_KEY, MINIMAX_API_KEY and KILOCODE_API_KEY for omp;
+#     omp itself holds a placeholder (nodes/bright/agents/clis/omp/agent.json).
+#
+# Memory and limits: the plan in nodes/bright/ansible/tasks/agents-plan.yml computes every number below from the host
+# memory and the inventory settings and refuses a configuration that does not fit the server (vars/agents.yml).
+# tests/bright/agents_test.go checks the Compose files against it. The broker takes the pool every open sandbox
+# shares (BROKER_MAX_TOTAL_MEMORY_MB) and a sandbox count that includes the Hermes role runs; without this overlay
+# compose.factory.yaml keeps the single-sandbox limits of a factory without agents.
+name: aitown-bright
+
+x-healthcheck: &healthcheck
+  interval: 30s
+  timeout: 3s
+  start_period: 30s
+  retries: 2
+
+x-egress-healthcheck: &egress-healthcheck
+  <<: *healthcheck
+  test: ["CMD", "wget", "-Y", "off", "-q", "-O", "/dev/null", "http://127.0.0.1:3128/healthz"]
+
+networks:
+  # One internal network per CLI: the CLI container joins only its own; its egress proxy (or the omp gateway)
+  # joins that network and the uplink of the same CLI, never a shared one.
+  agent-claude-net:
+    internal: true
+  agent-claude-uplink:
+    driver: bridge
+  agent-codex-net:
+    internal: true
+  agent-codex-uplink:
+    driver: bridge
+  agent-omp-net:
+    internal: true
+  agent-omp-uplink:
+    driver: bridge
+
+volumes:
+  agent-runtime-state:
+  agent-runtime-api:
+  # One tmpfs volume for the read-only image digest lookup socket alone: the credential gateway (uid 65532) owns
+  # the directory so it can create the socket, the digest group (DIGEST_SOCKET_GID, the gateway's primary group)
+  # may cross the directory and connect to the socket. It exists only with this overlay and holds nothing else.
+  agent-digest-sock:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: "size=1m,uid=65532,gid=${DIGEST_SOCKET_GID:-10002},mode=0770"
+  agent-claude-sock:
+  agent-claude-home:
+  agent-codex-sock:
+  agent-codex-home:
+  agent-omp-sock:
+
+services:
+  dispatcher:
+    # The runtime API socket is shared with the dispatcher only. Its address turns the agent runtime on there; without
+    # it every role stays on Hermes.
+    environment:
+      DISPATCHER_AGENTS_SOCKET: /run/agent-runtime/runtime.sock
+    volumes:
+      - agent-runtime-api:/run/agent-runtime
+
+  # The agent plan replaces the single-sandbox limits of compose.factory.yaml: the pool every open sandbox shares is
+  # what refuses a sandbox, the count covers the agent runs plus the Hermes role runs (tasks/agents-plan.yml).
+  sandbox-broker:
+    environment:
+      BROKER_MAX_CONCURRENT: ${BROKER_MAX_CONCURRENT:?set BROKER_MAX_CONCURRENT}
+      BROKER_MAX_MEMORY_MB: ${BROKER_MAX_MEMORY_MB:?set BROKER_MAX_MEMORY_MB}
+      BROKER_MAX_TOTAL_MEMORY_MB: ${BROKER_MAX_TOTAL_MEMORY_MB:?set BROKER_MAX_TOTAL_MEMORY_MB}
+
+  # The read-only image digest lookup for the runs serves on a Unix socket of its own: the gateway writes it, the
+  # agent runtime reads it, nothing else mounts the volume. Without this overlay the variable is not set and the
+  # socket does not exist.
+  credential-gateway:
+    user: "65532:${DIGEST_SOCKET_GID:-10002}"
+    environment:
+      CREDENTIAL_GATEWAY_DIGEST_SOCKET: /run/aitown-digest/digest.sock
+    volumes:
+      - agent-digest-sock:/run/aitown-digest
+
+  agent-runtime:
+    image: ${AITOWN_IMAGE_PREFIX:?set AITOWN_IMAGE_PREFIX}/aitown-agent-runtime@${AITOWN_AGENT_RUNTIME_DIGEST:?set digest}
+    container_name: aitown-agent-runtime
+    restart: unless-stopped
+    # The runtime drains its runs for up to 150 s on SIGTERM.
+    stop_grace_period: 180s
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD-SHELL", "test -S /run/agent-runtime/runtime.sock"]
+    depends_on:
+      sandbox-broker:
+        condition: service_healthy
+    network_mode: none
+    read_only: true
+    environment:
+      GOMEMLIMIT: "128MiB"
+      AITOWN_AGENT_STATE_DIR: /var/lib/aitown/agent-runtime
+      # The output of a run that was not read yet waits in unlinked files. On disk: the pages of a tmpfs count in
+      # mem_limit, and a few runs with much output would end the runtime and every other run.
+      TMPDIR: /var/lib/aitown/agent-runtime
+      AITOWN_AGENT_PROFILES_DIR: /opt/aitown/factory/profiles
+      AITOWN_AGENT_RUNTIME_SOCKET: /run/agent-runtime/runtime.sock
+      AITOWN_AGENT_BROKER_SOCKET: /run/sandbox-broker/broker.sock
+      AITOWN_AGENT_IMAGE_DIGEST_SOCKET: /run/aitown-digest/digest.sock
+      AITOWN_AGENT_CLAUDE_SOCKET: /run/agents/claude/host.sock
+      AITOWN_AGENT_CODEX_SOCKET: /run/agents/codex/host.sock
+      AITOWN_AGENT_OMP_SOCKET: /run/agents/omp/host.sock
+      # The runtime defaults (10m, 6) apply when the inventory does not set them: an empty value keeps the default.
+      AITOWN_AGENT_SILENCE: ${AITOWN_AGENT_SILENCE:-}
+      AITOWN_AGENT_LOOP_COUNT: ${AITOWN_AGENT_LOOP_COUNT:-}
+      # Calculated by the playbook from the host memory (nodes/bright/ansible/vars/agents.yml).
+      AITOWN_AGENT_MAX_RUNS: ${AITOWN_AGENT_MAX_RUNS:?set AITOWN_AGENT_MAX_RUNS}
+      AITOWN_AGENT_CLAUDE_MAX_RUNS: ${AITOWN_AGENT_CLAUDE_MAX_RUNS:?set AITOWN_AGENT_CLAUDE_MAX_RUNS}
+      AITOWN_AGENT_CODEX_MAX_RUNS: ${AITOWN_AGENT_CODEX_MAX_RUNS:?set AITOWN_AGENT_CODEX_MAX_RUNS}
+      AITOWN_AGENT_OMP_MAX_RUNS: ${AITOWN_AGENT_OMP_MAX_RUNS:?set AITOWN_AGENT_OMP_MAX_RUNS}
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    # The broker socket (never docker.sock), the API socket, the state, the digest lookup socket and one host
+    # socket volume per CLI in this overlay.
+    volumes:
+      - broker-sock:/run/sandbox-broker
+      - agent-runtime-api:/run/agent-runtime
+      - agent-runtime-state:/var/lib/aitown/agent-runtime
+      - agent-digest-sock:/run/aitown-digest
+      - agent-claude-sock:/run/agents/claude
+      - agent-codex-sock:/run/agents/codex
+      - agent-omp-sock:/run/agents/omp
+    # Membership in the broker socket group lets uid 1000 connect to broker.sock (mode 0660); the digest group lets
+    # it connect to the digest lookup socket.
+    group_add:
+      - "${BROKER_SOCKET_GID:-10001}"
+      - "${DIGEST_SOCKET_GID:-10002}"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    mem_limit: 256m
+    memswap_limit: 256m
+    cpus: 0.50
+
+  # ---------------------------------------------------------------------------
+  # claude: its own internal network, its own egress proxy instance and its own login volume.
+  # ---------------------------------------------------------------------------
+  agent-claude-egress:
+    image: ${AITOWN_IMAGE_PREFIX:?set AITOWN_IMAGE_PREFIX}/aitown-sandbox-egress-proxy@${AITOWN_SANDBOX_EGRESS_PROXY_DIGEST:?set digest}
+    container_name: aitown-agent-claude-egress
+    restart: unless-stopped
+    healthcheck: *egress-healthcheck
+    read_only: true
+    environment:
+      GOMEMLIMIT: "32MiB"
+      EGRESS_PROXY_LISTEN: ":3128"
+      EGRESS_ALLOWLIST_PATH: /etc/aitown/egress-allowlist.yaml
+    volumes:
+      - ./agents/egress-allowlists/claude.yaml:/etc/aitown/egress-allowlist.yaml:ro
+    networks:
+      - agent-claude-net
+      - agent-claude-uplink
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 64
+    mem_limit: 64m
+    memswap_limit: 64m
+    cpus: 0.25
+
+  agent-claude:
+    image: ${AITOWN_IMAGE_PREFIX:?set AITOWN_IMAGE_PREFIX}/aitown-agent-claude@${AITOWN_AGENT_CLAUDE_DIGEST:?set digest}
+    container_name: aitown-agent-claude
+    restart: unless-stopped
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD", "/usr/local/bin/agent-host", "healthcheck"]
+    depends_on:
+      agent-claude-egress:
+        condition: service_healthy
+    read_only: true
+    volumes:
+      - agent-claude-sock:/run/agent
+      - agent-claude-home:/home/agent
+    tmpfs:
+      - /tmp:size=67108864,mode=1777
+      # The private working directory of each run: tmpfs of the CLI user, never on the host disk.
+      - /run/agent/work:size=134217728,uid=1000,gid=1000,mode=0700
+    networks:
+      - agent-claude-net
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    mem_limit: ${AITOWN_AGENT_CLAUDE_MEMORY_MB:?set AITOWN_AGENT_CLAUDE_MEMORY_MB}m
+    memswap_limit: ${AITOWN_AGENT_CLAUDE_MEMORY_MB:?set AITOWN_AGENT_CLAUDE_MEMORY_MB}m
+    cpus: 0.50
+
+  # ---------------------------------------------------------------------------
+  # codex: its own internal network, its own egress proxy instance and its own login volume.
+  # ---------------------------------------------------------------------------
+  agent-codex-egress:
+    image: ${AITOWN_IMAGE_PREFIX:?set AITOWN_IMAGE_PREFIX}/aitown-sandbox-egress-proxy@${AITOWN_SANDBOX_EGRESS_PROXY_DIGEST:?set digest}
+    container_name: aitown-agent-codex-egress
+    restart: unless-stopped
+    healthcheck: *egress-healthcheck
+    read_only: true
+    environment:
+      GOMEMLIMIT: "32MiB"
+      EGRESS_PROXY_LISTEN: ":3128"
+      EGRESS_ALLOWLIST_PATH: /etc/aitown/egress-allowlist.yaml
+    volumes:
+      - ./agents/egress-allowlists/codex.yaml:/etc/aitown/egress-allowlist.yaml:ro
+    networks:
+      - agent-codex-net
+      - agent-codex-uplink
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 64
+    mem_limit: 64m
+    memswap_limit: 64m
+    cpus: 0.25
+
+  agent-codex:
+    image: ${AITOWN_IMAGE_PREFIX:?set AITOWN_IMAGE_PREFIX}/aitown-agent-codex@${AITOWN_AGENT_CODEX_DIGEST:?set digest}
+    container_name: aitown-agent-codex
+    restart: unless-stopped
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD", "/usr/local/bin/agent-host", "healthcheck"]
+    depends_on:
+      agent-codex-egress:
+        condition: service_healthy
+    read_only: true
+    volumes:
+      - agent-codex-sock:/run/agent
+      - agent-codex-home:/home/agent
+    tmpfs:
+      - /tmp:size=67108864,mode=1777
+      # The private working directory of each run: tmpfs of the CLI user, never on the host disk.
+      - /run/agent/work:size=134217728,uid=1000,gid=1000,mode=0700
+    networks:
+      - agent-codex-net
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    mem_limit: ${AITOWN_AGENT_CODEX_MEMORY_MB:?set AITOWN_AGENT_CODEX_MEMORY_MB}m
+    memswap_limit: ${AITOWN_AGENT_CODEX_MEMORY_MB:?set AITOWN_AGENT_CODEX_MEMORY_MB}m
+    cpus: 0.50
+
+  # ---------------------------------------------------------------------------
+  # omp: no egress proxy and no login volume (each run gets a private HOME). Its own internal network with its own
+  # credential gateway instance (model routes only); only that instance receives ZAI_API_KEY, MINIMAX_API_KEY and
+  # KILOCODE_API_KEY. It does not get the image digest lookup socket.
+  # ---------------------------------------------------------------------------
+  agent-omp-gateway:
+    image: ${AITOWN_IMAGE_PREFIX:?set AITOWN_IMAGE_PREFIX}/aitown-credential-gateway@${AITOWN_CREDENTIAL_GATEWAY_DIGEST:?set digest}
+    container_name: aitown-agent-omp-gateway
+    restart: unless-stopped
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD", "wget", "-Y", "off", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+    read_only: true
+    env_file:
+      - path: ./agents/omp-gateway/.env
+        format: raw
+        required: false
+    environment:
+      GOMEMLIMIT: "32MiB"
+      CREDENTIAL_GATEWAY_LISTEN: ":8080"
+      CREDENTIAL_GATEWAY_ROUTES: /etc/aitown/credential-gateway/omp-routes.yaml
+    volumes:
+      - ./agents/gateway/omp-routes.yaml:/etc/aitown/credential-gateway/omp-routes.yaml:ro
+    networks:
+      - agent-omp-net
+      - agent-omp-uplink
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 64
+    mem_limit: 64m
+    memswap_limit: 64m
+    cpus: 0.25
+
+  agent-omp:
+    image: ${AITOWN_IMAGE_PREFIX:?set AITOWN_IMAGE_PREFIX}/aitown-agent-omp@${AITOWN_AGENT_OMP_DIGEST:?set digest}
+    container_name: aitown-agent-omp
+    restart: unless-stopped
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD", "/usr/local/bin/agent-host", "healthcheck"]
+    depends_on:
+      agent-omp-gateway:
+        condition: service_healthy
+    read_only: true
+    volumes:
+      - agent-omp-sock:/run/agent
+    tmpfs:
+      - /tmp:size=67108864,mode=1777
+      # The private working directory of each run: tmpfs of the CLI user, never on the host disk.
+      - /run/agent/work:size=134217728,uid=1000,gid=1000,mode=0700
+    networks:
+      - agent-omp-net
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    mem_limit: ${AITOWN_AGENT_OMP_MEMORY_MB:?set AITOWN_AGENT_OMP_MEMORY_MB}m
+    memswap_limit: ${AITOWN_AGENT_OMP_MEMORY_MB:?set AITOWN_AGENT_OMP_MEMORY_MB}m
+    cpus: 0.50

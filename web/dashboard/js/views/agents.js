@@ -11,6 +11,7 @@ import {
   roleLabel,
 } from '../format.js';
 import { confirmDialog, el, emptyCard, errorCard, loadingCard, showToast } from '../ui.js';
+import { renderRolesView } from './roles.js';
 
 const MODEL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,95}$/;
 const MAX_MODELS = 4;
@@ -862,7 +863,17 @@ function renderRoleModelsSection(roleCfg, modelsData, actions) {
 }
 
 export function renderAgentsView(state, actions) {
+  // With the agent runtime the screen is another one. Waiting for the answer avoids showing one and then the other.
+  if (state.clis.data?.enabled) return renderRolesView(state, actions);
+
   const wrap = el('div', { class: 'view-stack' });
+  if (!state.clis.data && state.clis.loading) {
+    wrap.appendChild(loadingCard('Carregando status dos agentes…'));
+    return wrap;
+  }
+  if (!state.clis.data && state.clis.error) {
+    wrap.appendChild(errorCard(state.clis.error, () => actions.loadCLIs()));
+  }
 
   wrap.appendChild(
     el(

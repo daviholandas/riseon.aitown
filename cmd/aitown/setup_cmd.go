@@ -14,6 +14,7 @@ var (
 	brightImagesEnvFile   string
 	brightImagesBrightEnv string
 	brightImagesCheckOnly bool
+	brightImagesAgents    bool
 	// syncBrightImages is a test seam.
 	syncBrightImages = provision.SyncBrightImages
 )
@@ -45,6 +46,7 @@ var brightImagesSyncCmd = &cobra.Command{
 			TargetRev:     brightImagesRev,
 			ImagesEnvPath: path,
 			RegistryToken: os.Getenv(registryTokenEnv),
+			IncludeAgents: brightImagesAgents,
 			CheckOnly:     brightImagesCheckOnly,
 		})
 		if err != nil {
@@ -67,6 +69,7 @@ func init() {
 	brightImagesSyncCmd.Flags().StringVar(&brightImagesEnvFile, "images-env", "", "Images env file (default $AITOWN_IMAGES_ENV_FILE or "+provision.DefaultBrightImagesEnvPath+")")
 	brightImagesSyncCmd.Flags().StringVar(&brightImagesBrightEnv, "bright-env", "/opt/aitown/nodes/bright/.env", "Bright dotenv file, read only")
 	brightImagesSyncCmd.Flags().BoolVar(&brightImagesCheckOnly, "check-only", false, "Verify without writing")
+	brightImagesSyncCmd.Flags().BoolVar(&brightImagesAgents, "agents", false, "Also resolve and verify the four agent images the default overlay installs (bright_agents_enabled); add agent-agy when bright_agy_enabled")
 	_ = brightImagesSyncCmd.MarkFlagRequired("rev")
 	setupCmd.AddCommand(brightImagesSyncCmd)
 }

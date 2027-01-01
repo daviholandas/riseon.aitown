@@ -232,6 +232,8 @@ class ModelControlTest(unittest.TestCase):
             {"provider": "openai-codex", "model": "gpt-6.3-astra-900k"},
             {"provider": "minimax", "model": "MiniMax-M4"},
         ])), 3)
+        # The first choice of the Lead with the agent runtime.
+        self.assertEqual(len(model_control.validate_models("lead", [{"provider": "zai", "model": "glm-5.4"}])), 1)
         self.assertEqual(len(model_control.validate_models("reviewer", [
             {"provider": "zai", "model": "glm-5.4"},
             {"provider": "kilo", "model": "deepseek/deepseek-r2"},
@@ -241,7 +243,8 @@ class ModelControlTest(unittest.TestCase):
             ("unknown", [{"provider": "zai", "model": "glm-5.4"}]),
             ("lead", []),
             ("lead", [{"provider": "minimax", "model": f"MiniMax-M{i}"} for i in range(5)]),
-            ("lead", [{"provider": "zai", "model": "glm-5.4"}]),
+            ("lead", [{"provider": "kilo", "model": "qwen/qwen3.8-flash"}]),
+            ("engineer", [{"provider": "zai", "model": "glm-5.4"}]),
             ("lead", [{"provider": model_control.CLAUDE_PROVIDER, "model": "claude-sonnet-5-6[1m]"}]),
             ("engineer", [{"provider": "kilo", "model": "qwen/qwen3.8-flash"}]),
             ("reviewer", [{"provider": "openai-codex", "model": "gpt-6.3-astra"}]),

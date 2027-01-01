@@ -40,9 +40,17 @@ One contract covers every CLI: start, follow, send a message, cancel and final r
 
 When an agent is replaced, the conversation does not move. The next one receives the branch with the saved work, the specification, a summary and the last test result.
 
-### Large tasks
+### The Lead orchestrates, the agents execute
 
-A large task may be divided when the Lead proposes a plan and the owner accepts it with the approval. Small tasks keep one Engineer. The starting limits are one level of agents, two writing and two reading, two new plans and one token budget per task.
+Decided by the owner on 2027-01-01. It replaces the first version of this section, which limited a task to two agents writing and two reading.
+
+The Lead works as a technical lead does: it fixes the contract between the parts, divides the work, starts the agents, follows them, reviews what each one delivers, sends it back or divides it again when it is not good, and joins the result. The number of agents is the Lead's choice for each task. A small task is the same flow with one agent.
+
+- The owner sees the plan and accepts it with the approval of the task. Changing the plan inside the approved scope needs no new approval.
+- There is no fixed number of agents. What runs at the same time depends on the free memory of the server and on the quota of each CLI. The other parts wait in a queue, and the dashboard says why.
+- Agents do not start other agents. Only the Lead asks, and the dispatcher applies.
+- The task has one token budget, and the owner decides when it ends.
+- The joined result goes through the normal checks, Code review and pull request.
 
 ### The factory gets the larger server
 
@@ -53,7 +61,7 @@ A large task may be divided when the Lead proposes a plan and the owner accepts 
 - Each CLI runs unmodified, isolated, with only its own login and access to its own provider. A login is never copied to another tool. The Claude login leaves Hermes.
 - Project files and commands stay in the gVisor sandbox, without credentials. A CLI whose own tools cannot be turned off or confined does not work with project code.
 - Only the sandbox broker uses `docker.sock`.
-- Messages from the owner are the only instructions accepted during a run. Repository text and command output never enter that channel.
+- Only the owner and the Lead send instructions to a running agent, and each message shows its author. The Lead stays inside the approved scope. Repository text and command output never enter that channel.
 - A message or a request from Hermes never counts as an approval.
 
 ## Result of the proof
@@ -85,7 +93,7 @@ A takeover after a real quota error and the cost of a task compared with the Her
 
 - **Keep everything inside Hermes.** Simpler, but one failure stops every role, and the owner cannot talk to the agent that is working.
 - **Let Hermes control the flow.** Rejected: a wrong or manipulated model could skip a stage or an approval.
-- **Magentic orchestration for every task.** Rejected: the flow is known in advance, and planning each task again costs more. It is used only inside large tasks.
+- **Let the model control the stages too.** Rejected: the Lead plans and coordinates the work inside a task, but the stages of the flow are fixed and applied by code.
 - **Install Orca on the server.** Its model of one connector per CLI is the reference here, but it is a workstation tool and does not provide the factory's approvals and isolation.
 
 ## Order

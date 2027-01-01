@@ -12,7 +12,7 @@ import { createScenarioState } from './fixtures.mjs';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WEB_ROOT = path.resolve(__dirname, '..');
 
-const DEV_PASSWORD = process.env.FACTORY_DEV_PASSWORD || 'factory-dev';
+export const DEV_PASSWORD = process.env.FACTORY_DEV_PASSWORD || 'factory-dev';
 const SESSION_TOKEN = 'dev-factory-session-token';
 const contentVersion = (item) => createHash('sha256').update(`${item.title}\0${item.body_markdown || ''}`).digest('hex');
 
@@ -920,6 +920,47 @@ export function createMockServer({ scenario = 'default', autoAuth = false } = {}
         }
         sendJson(res, 200, { agents: db.agents });
         return;
+      }
+
+      if (req.method === 'GET' && pathname === '/api/v1/clis') {
+        sendJson(res, 200, db.clis || { enabled: false });
+        return;
+      }
+
+      const roleMatch = pathname.match(/^\/api\/v1\/clis\/roles\/([a-z]+)(\/test)?$/);
+      if (roleMatch && db.clis) {
+        if (!checkWriteHeaders(req)) {
+          sendJson(res, 403, { error: 'Cabeçalhos inválidos.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const role = db.clis.roles.find((r) => r.role === roleMatch[1]);
+        if (!role) {
+          sendJson(res, 404, { error: 'Papel não encontrado.' });
+          return;
+        }
+        if (roleMatch[2] && req.method === 'POST') {
+          const ok = body.entry?.cli !== 'claude';
+          sendJson(res, 200, {
+            status: ok ? 'ok' : 'login',
+            message: ok ? `${body.entry.cli} respondeu.` : 'O login foi recusado.',
+            tested_at: new Date().toISOString(),
+          });
+          return;
+        }
+        if (req.method === 'PUT' || req.method === 'DELETE') {
+          if (body.version !== role.version) {
+            sendJson(res, 409, { error: 'Os agentes deste papel foram alterados em outra aba ou sessão. Atualize a tela antes de salvar.' });
+            return;
+          }
+          const entries = req.method === 'PUT' ? body.entries : role.default;
+          role.entries = entries.map((e) => ({ ...e, label: e.cli, eligible: e.cli !== 'claude' }));
+          role.version += 1;
+          role.customized = req.method === 'PUT';
+          role.changed_at = new Date().toISOString();
+          sendJson(res, 200, db.clis);
+          return;
+        }
       }
 
       if (req.method === 'GET' && pathname === '/api/v1/models') {

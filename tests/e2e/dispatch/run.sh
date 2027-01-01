@@ -3,6 +3,7 @@
 #
 #   tests/e2e/dispatch/run.sh                     build, start, run, tear down
 #   E2E_KEEP=1 tests/e2e/dispatch/run.sh          keep the stack for debugging; E2E_DOWN=1 removes it
+#   E2E_AGENTS=1 tests/e2e/dispatch/run.sh        the flow with the agent runtime configured (a fake runtime)
 #
 # Requires docker (compose v2), a Go toolchain and openssl. It never touches a
 # real GitHub, a real model provider or a production host: the GitHub API, the
@@ -22,6 +23,10 @@ DOCKER_SOCK="${DOCKER_SOCK#unix://}"
 export E2E_PASSWORD_HASH
 DOCKER_GID="$(stat -c '%g' "$DOCKER_SOCK")"
 export DOCKER_GID
+if [[ "${E2E_AGENTS:-0}" == "1" ]]; then
+  export E2E_AGENTS_SOCKET=/run/agent-runtime/runtime.sock
+  export E2E_TEST_RUN="${E2E_TEST_RUN:-^TestAgentRuntime}"
+fi
 
 compose() {
   docker compose -p "$E2E_PROJECT" -f tests/e2e/dispatch/compose.e2e.yaml "$@"
@@ -87,9 +92,9 @@ trap finish EXIT
 teardown
 
 echo "==> fixtures in $E2E_DIR"
-mkdir -p "$E2E_DIR"/{tls,runner,profiles}
+mkdir -p "$E2E_DIR"/{tls,runner,agents,profiles}
 touch "$E2E_DIR/.dispatch-fixtures"
-chmod 0770 "$E2E_DIR/runner"
+chmod 0770 "$E2E_DIR/runner" "$E2E_DIR/agents"
 openssl req -x509 -newkey rsa:2048 -nodes -keyout "$E2E_DIR/tls/ca.key" -out "$E2E_DIR/tls/ca.crt" \
   -days 2 -subj "/CN=aitown e2e ca" >/dev/null 2>&1
 openssl req -newkey rsa:2048 -nodes -keyout "$E2E_DIR/tls/server.key" -out "$E2E_DIR/tls/server.csr" \
@@ -134,7 +139,7 @@ echo "==> e2e role profiles (anthropic primary for lead and engineer, zai for th
 docker run --rm --user 0:0 --name aitown-e2e-dispatch-profiles -v "$E2E_DIR:/e2e" --entrypoint /bin/bash \
   aitown/hermes:dev -lc '
 set -e
-chown 1000:1000 /e2e/runner
+chown 1000:1000 /e2e/runner /e2e/agents
 rm -rf /e2e/profiles
 cp -r /opt/aitown/factory/profiles /e2e/profiles
 chown -R 1000:1000 /e2e/profiles

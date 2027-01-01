@@ -1,0 +1,96 @@
+# agy for the bright: its own internal network, its own egress proxy instance and its own login volume. Used on top
+# of compose.yaml, compose.factory.yaml and compose.agents.yaml, only when bright_agents_enabled and
+# bright_agy_enabled are true:
+#   docker compose -f compose.yaml -f compose.factory.yaml -f compose.agents.yaml -f compose.agy.yaml ...
+# Without this overlay no agy container, proxy or volume exists, the runtime mounts no agy host socket and the other
+# three CLIs share the agent memory (tasks/agents-plan.yml).
+#
+# agy is not approved yet (ADR-0016): with bright_agy_enabled true and bright_agy_approved false the container runs
+# so the owner can sign in and test, and receives no work: AITOWN_AGENT_AGY_APPROVED is passed as 1 only when the
+# owner approved it, and the runtime then registers its connector (docs/v2/agent-runtime.md).
+name: aitown-bright
+
+x-healthcheck: &healthcheck
+  interval: 30s
+  timeout: 3s
+  start_period: 30s
+  retries: 2
+
+x-egress-healthcheck: &egress-healthcheck
+  <<: *healthcheck
+  test: ["CMD", "wget", "-Y", "off", "-q", "-O", "/dev/null", "http://127.0.0.1:3128/healthz"]
+
+networks:
+  agent-agy-net:
+    internal: true
+  agent-agy-uplink:
+    driver: bridge
+
+volumes:
+  agent-agy-sock:
+  agent-agy-home:
+
+services:
+  # The agy host socket volume and the agy limits exist only with this overlay: when agy is disabled the runtime is
+  # recreated without them and agy gets no share of the agent pool.
+  agent-runtime:
+    environment:
+      AITOWN_AGENT_AGY_SOCKET: /run/agents/agy/host.sock
+      AITOWN_AGENT_AGY_MAX_RUNS: ${AITOWN_AGENT_AGY_MAX_RUNS:?set AITOWN_AGENT_AGY_MAX_RUNS}
+      # Passed as 1 only after the owner approved agy; an empty value leaves agy without work.
+      AITOWN_AGENT_AGY_APPROVED: ${AITOWN_AGENT_AGY_APPROVED:-}
+    volumes:
+      - agent-agy-sock:/run/agents/agy
+
+  agent-agy-egress:
+    image: ${AITOWN_IMAGE_PREFIX:?set AITOWN_IMAGE_PREFIX}/aitown-sandbox-egress-proxy@${AITOWN_SANDBOX_EGRESS_PROXY_DIGEST:?set digest}
+    container_name: aitown-agent-agy-egress
+    restart: unless-stopped
+    healthcheck: *egress-healthcheck
+    read_only: true
+    environment:
+      GOMEMLIMIT: "32MiB"
+      EGRESS_PROXY_LISTEN: ":3128"
+      EGRESS_ALLOWLIST_PATH: /etc/aitown/egress-allowlist.yaml
+    volumes:
+      - ./agents/egress-allowlists/agy.yaml:/etc/aitown/egress-allowlist.yaml:ro
+    networks:
+      - agent-agy-net
+      - agent-agy-uplink
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 64
+    mem_limit: 64m
+    memswap_limit: 64m
+    cpus: 0.25
+
+  agent-agy:
+    image: ${AITOWN_IMAGE_PREFIX:?set AITOWN_IMAGE_PREFIX}/aitown-agent-agy@${AITOWN_AGENT_AGY_DIGEST:?set digest}
+    container_name: aitown-agent-agy
+    restart: unless-stopped
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD", "/usr/local/bin/agent-host", "healthcheck"]
+    depends_on:
+      agent-agy-egress:
+        condition: service_healthy
+    read_only: true
+    volumes:
+      - agent-agy-sock:/run/agent
+      - agent-agy-home:/home/agent
+    tmpfs:
+      - /tmp:size=67108864,mode=1777
+      # The private working directory of each run: tmpfs of the CLI user, never on the host disk.
+      - /run/agent/work:size=134217728,uid=1000,gid=1000,mode=0700
+    networks:
+      - agent-agy-net
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    mem_limit: ${AITOWN_AGENT_AGY_MEMORY_MB:?set AITOWN_AGENT_AGY_MEMORY_MB}m
+    memswap_limit: ${AITOWN_AGENT_AGY_MEMORY_MB:?set AITOWN_AGENT_AGY_MEMORY_MB}m
+    cpus: 0.50

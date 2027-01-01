@@ -29,3 +29,22 @@ roles:
     providers:
       - zai
       - kilo
+
+# With the agent runtime (DISPATCHER_AGENTS_SOCKET, ADR-0016): the order of CLI, provider and model each role
+# starts with. An empty model is the default of the CLI. The owner changes it on the Agentes screen.
+# internal/dispatch/agents_config.go has the same lists and a test keeps them equal.
+agents:
+  lead:
+    - { cli: hermes, provider: zai, model: glm-5.4 }
+    - { cli: hermes, provider: minimax, model: MiniMax-M4 }
+  engineer:
+    - { cli: claude, provider: anthropic, model: claude-sonnet-5-6 }
+    - { cli: codex, provider: openai, model: gpt-6.2-sol }
+    - { cli: omp, provider: zai, model: zai/glm-5.4 }
+  reviewer:
+    - { cli: agy, provider: google, model: "" }
+    - { cli: omp, provider: zai, model: zai/glm-5.4 }
+    - { cli: codex, provider: openai, model: gpt-6.2-sol }
+  housekeeper:
+    - { cli: omp, provider: zai, model: zai/glm-5.4 }
+    - { cli: codex, provider: openai, model: gpt-6.2-sol }

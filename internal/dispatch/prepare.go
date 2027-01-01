@@ -212,6 +212,8 @@ type prepareExecution struct {
 	Result  result       `json:"result,omitempty"`
 	Stopped bool         `json:"stopped,omitempty"`
 	Models  []ModelEntry `json:"models,omitempty"`
+	// Agent is set when the agent runtime is configured: the Lead's choice for this diagnosis.
+	Agent *AgentEntry `json:"agent,omitempty"`
 }
 
 // PrepareRecord is the durable state record for one repository preparation flow.

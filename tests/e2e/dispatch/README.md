@@ -9,6 +9,7 @@ real GitHub, no real provider, no production host.
 ```bash
 tests/e2e/dispatch/run.sh                    # build, start, run, tear down
 E2E_MEMORY_LOG="$PWD/bin/dispatch-memory.tsv" tests/e2e/dispatch/run.sh
+E2E_AGENTS=1 tests/e2e/dispatch/run.sh       # the flow with the agent runtime configured
 ```
 
 Use a disposable 2-vCPU, 8-GiB VM with Docker Compose v2, a Go toolchain, OpenSSL,
@@ -63,6 +64,16 @@ placeholder key. Every scenario that injects a 401 therefore removes the file wh
 | Chosen model | the owner's model for a role replaces the profile's chain in the next run; a provider the role may not use and a stale version are refused |
 | Isolation | Hermes and a sandbox cannot reach the dispatcher API by address and see no GitHub credential |
 | Cleanup | no sandbox container, no run home and no run gateway left behind |
+
+## With the agent runtime
+
+`E2E_AGENTS=1` sets `DISPATCHER_AGENTS_SOCKET` on the dispatcher and runs `agents_test.go`: the test
+container serves a fake of the API in [agent-runtime.md](../../../docs/v2/agent-runtime.md), whose runs
+write into the checkouts. It proves each row of the "When to change" table of
+[dispatcher.md](../../../docs/v2/dispatcher.md) with the real dispatcher and git: quota changes the agent
+at once with the saved work, a stuck agent is tried twice, failing CI goes back to the Lead, memory keeps
+the agent and a question goes to the owner. The real runtime, its connectors and the sandbox are not
+part of it.
 
 ## Not part of this proof
 

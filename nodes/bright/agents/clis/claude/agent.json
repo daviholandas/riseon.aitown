@@ -1,0 +1,20 @@
+{
+  "program": "/usr/local/bin/claude",
+  "allow_env": [],
+  "env": {
+    "HOME": "/home/agent",
+    "PATH": "/usr/local/bin:/usr/bin:/bin",
+    "HTTP_PROXY": "http://agent-claude-egress:3128",
+    "HTTPS_PROXY": "http://agent-claude-egress:3128",
+    "http_proxy": "http://agent-claude-egress:3128",
+    "https_proxy": "http://agent-claude-egress:3128",
+    "NO_PROXY": "localhost,127.0.0.1",
+    "no_proxy": "localhost,127.0.0.1",
+    "DO_NOT_TRACK": "1",
+    "DISABLE_AUTOUPDATER": "1",
+    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"
+  },
+  "login": ["/usr/local/bin/claude", "auth", "status"],
+  "version": ["/usr/local/bin/claude", "--version"],
+  "max_processes": 64
+}

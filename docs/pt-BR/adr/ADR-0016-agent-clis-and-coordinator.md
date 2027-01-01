@@ -40,9 +40,17 @@ Um único contrato vale para todos os CLIs: iniciar, acompanhar, enviar mensagem
 
 Quando um agent é substituído, a conversa não é transferida. O próximo recebe o branch com o trabalho salvo, a especificação, um resumo e o último resultado dos testes.
 
-### Tasks grandes
+### O Lead orquestra, os agentes executam
 
-Uma task grande pode ser dividida quando o Lead propõe um plano e o dono o aceita junto com a aprovação. Tasks pequenas continuam com um só Engineer. Os limites iniciais são um nível de agents, dois escrevendo e dois lendo, dois novos planos e um orçamento de tokens por task.
+Decidido pelo dono em 2027-01-01. Substitui a primeira versão desta seção, que limitava uma task a dois agentes escrevendo e dois lendo.
+
+O Lead trabalha como um líder técnico: fixa o contrato entre as partes, divide o trabalho, inicia os agentes, acompanha, revisa o que cada um entrega, devolve ou divide de novo quando não está bom e junta o resultado. A quantidade de agentes é escolha do Lead em cada task. Uma task pequena é o mesmo fluxo com um agente.
+
+- O dono vê o plano e o aceita junto com a aprovação da task. Mudar o plano dentro do escopo aprovado não pede nova aprovação.
+- Não há número fixo de agentes. O que roda ao mesmo tempo depende da memória livre do servidor e da cota de cada CLI. As outras partes esperam em uma fila, e o painel diz por quê.
+- Um agente não inicia outros agentes. Só o Lead pede, e o dispatcher aplica.
+- A task tem um único orçamento de tokens, e o dono decide quando ele acaba.
+- O resultado reunido passa pelas verificações normais, Code review e pull request.
 
 ### A fábrica fica com o servidor maior
 
@@ -53,7 +61,7 @@ O `bright` passa para o servidor de 4 vCPU e 16 GB, e o `handover` para o de 2 v
 - Cada CLI roda sem modificação, isolado, só com o próprio login e com acesso ao próprio provedor. Um login nunca é copiado para outra ferramenta. O login do Claude sai do Hermes.
 - Arquivos e comandos do projeto ficam no sandbox gVisor, sem credenciais. Um CLI cujas ferramentas próprias não possam ser desligadas ou confinadas não trabalha com código de projeto.
 - Só o broker de sandboxes usa o `docker.sock`.
-- As mensagens do dono são as únicas instruções aceitas durante uma execução. Texto de repositório e saída de comandos nunca entram nesse canal.
+- Só o dono e o Lead mandam instruções a um agente em execução, e cada mensagem mostra o autor. O Lead fica dentro do escopo aprovado. Texto de repositório e saída de comandos nunca entram nesse canal.
 - Uma mensagem ou um pedido do Hermes nunca vale como aprovação.
 
 ## Resultado da prova
@@ -85,7 +93,7 @@ A troca de agent depois de um erro real de cota e o custo de uma tarefa comparad
 
 - **Manter tudo dentro do Hermes.** Mais simples, mas uma falha para todos os papéis e o dono não consegue conversar com o agent que está trabalhando.
 - **Deixar o Hermes controlar o fluxo.** Rejeitada: um modelo errado ou manipulado poderia pular uma etapa ou uma aprovação.
-- **Orquestração Magentic em todas as tasks.** Rejeitada: o fluxo é conhecido de antemão, e planejar cada task de novo custa mais. Ela é usada só dentro de tasks grandes.
+- **Deixar o modelo controlar também as etapas.** Rejeitada: o Lead planeja e coordena o trabalho dentro de uma task, mas as etapas do fluxo são fixas e aplicadas por código.
 - **Instalar o Orca no servidor.** O modelo dele, de um conector por CLI, é a referência aqui, mas é uma ferramenta de estação de trabalho e não oferece as aprovações e o isolamento da fábrica.
 
 ## Ordem

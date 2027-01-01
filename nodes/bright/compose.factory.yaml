@@ -233,11 +233,15 @@ services:
       BROKER_MAX_EXEC_SECONDS: "1800"
       BROKER_EGRESS_PROXY_URL: "http://aitown-sandbox-egress-proxy:3128"
       BROKER_NO_PROXY: "localhost,127.0.0.1"
+      # One sandbox at a time (the dispatcher runs one role run at a time), 8 GiB of memory and at most 1 GiB of
+      # swap above it (Docker would grant another 8 GiB by default): on a 4 vCPU / 16 GiB node that leaves one
+      # vCPU and about 4 GiB beyond the caps of the other services. With the agents enabled, compose.agents.yaml
+      # replaces these limits with the pool every open sandbox shares (BROKER_MAX_TOTAL_MEMORY_MB) and the plan of
+      # tasks/agents-plan.yml.
       BROKER_MAX_CONCURRENT: "1"
-      # One sandbox at a time gets 8 GiB of memory and at most 1 GiB of swap above it (Docker would grant
-      # another 8 GiB of swap by default): on a 4 vCPU / 16 GiB node that leaves one vCPU and about 4 GiB beyond
-      # the caps of the other services.
       BROKER_MAX_MEMORY_MB: "8192"
+      # At most 1 GiB of swap above the memory (Docker would grant as much swap as memory by default): the node's
+      # 2 GiB swap covers the overlap of containers at their caps and the sandbox swap, minus the reserve.
       BROKER_MAX_SWAP_MB: "1024"
       BROKER_MAX_CPUS: "3"
       BROKER_MAX_PIDS: "512"

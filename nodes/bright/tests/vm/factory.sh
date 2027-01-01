@@ -1,7 +1,8 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2016,SC2029,SC2154
 # Builds and signs local images inside the Bright VM with its disposable registry and lab key.
-# FACTORY_VM_LOAD_IMAGES=1 reuses the local Compose builds of every image.
+# FACTORY_VM_LOAD_IMAGES=1 reuses the local builds of every image (the four agent CLIs of the default overlay, not
+# agy: bright_agy_enabled is false and its digest is not needed).
 factory_source() {
   br 'install -d /opt/factory-lab /opt/factory-go'
   tar -C "$REPO" --exclude=.env --exclude='*.sops.yaml' -cf - Makefile go.mod go.sum cmd internal nodes/bright tests/e2e/bright \
@@ -13,7 +14,8 @@ check_factory_images() {
   factory_source
   if [[ ${FACTORY_VM_LOAD_IMAGES:-0} == 1 ]]; then
     docker save aitown/sandbox-egress-proxy:dev aitown/sandbox-broker:dev aitown/sandbox-base:dev aitown/credential-gateway:dev \
-      aitown/hermes:dev aitown/dispatcher:dev |
+      aitown/hermes:dev aitown/dispatcher:dev aitown/agent-runtime:dev aitown/agent-claude:dev aitown/agent-codex:dev \
+      aitown/agent-omp:dev |
       ctl ssh "${SSH_OPTS[@]}" "ops@$BR_TS" sudo docker load
   fi
   {
@@ -46,12 +48,18 @@ provenance() {
 if [[ $FACTORY_VM_LOAD_IMAGES != 1 ]]; then
   docker compose --env-file nodes/bright/.env.example -f nodes/bright/compose.yaml -f nodes/bright/compose.factory.yaml \
     -f nodes/bright/compose.build.yaml --profile init build sandbox-egress-proxy sandbox-broker sandbox-toolchains-init credential-gateway hermes dispatcher
+  # The agent images are built from their own Dockerfiles (the same as `make agent-images-build`); agy is not part
+  # of this rehearsal (bright_agy_enabled is false).
+  for image in agent-runtime agent-claude agent-codex agent-omp; do
+    docker build -f "nodes/bright/images/$image/Dockerfile" -t "aitown/$image:dev" .
+  done
 fi
 printf 'bright_factory_enabled: true\nbright_image_prefix: %s\nbright_image_repository: %s\nbright_image_revision: %s\n' "$prefix" "$repo" "$rev" >&3
 printf 'bright_image_public_key: |\n' >&3
 sed 's/^/  /' lab.pub >&3
 printf 'bright_image_digests:\n' >&3
-for image in sandbox-egress-proxy sandbox-broker sandbox-base credential-gateway hermes dispatcher; do
+for image in sandbox-egress-proxy sandbox-broker sandbox-base credential-gateway hermes dispatcher \
+  agent-runtime agent-claude agent-codex agent-omp; do
   src=aitown/$image:dev
   tagged=$prefix/aitown-$image:sha-$rev
   docker tag "$src" "$tagged"
@@ -119,6 +127,12 @@ factory_state() {
 
 factory_playbook() {
   br_playbook "-e ansible_host=$BR_TS -e ansible_user=ops -e @/lab/factory.yml -e @/lab/factory-secrets.yml $*"
+}
+
+# For a kept lab: installs the factory without its proofs, so one scenario can run again (vm-test.sh run <lab>
+# factory-images factory-on factory-agents).
+check_factory_on() {
+  factory_playbook >"$LAB/logs/factory-on.log" 2>&1 || { tail -60 "$LAB/logs/factory-on.log"; return 1; }
 }
 
 check_factory_rollback() {
@@ -200,6 +214,353 @@ SH
   [[ $(br 'docker ps --filter label=com.docker.compose.project=aitown-bright --format "{{.Names}}" | sort') == "$before" ]] ||
     { echo 'FAIL: turning notifications off left another set of containers'; return 1; }
   echo "ok: notifications on, isolated from Hermes and the credential gateway, changed=0, and off again"
+}
+
+# Owner-only Telegram commands on, isolated from hermes-runner, role runs and gVisor sandboxes, second run changed=0,
+# and off again.
+check_factory_telegram() {
+  local before state log=$LAB/logs/factory-telegram.log
+  before=$(br 'docker ps --filter label=com.docker.compose.project=aitown-bright --format "{{.Names}}" | sort')
+  ctl sh -c 'cat >/lab/factory-telegram.yml' <<'YAML'
+bright_notifications_enabled: true
+bright_notify_env:
+  TELEGRAM_CHAT_ID: "1"
+bright_telegram_commands_enabled: true
+bright_telegram_owner_id: "1"
+YAML
+  factory_playbook '-e @/lab/factory-telegram.yml' >"$log" 2>&1 || { tail -60 "$log"; return 1; }
+  br <<'SH' || { echo 'FAIL: Telegram command isolation checks'; return 1; }
+set -euo pipefail
+for svc in aitown-hermes aitown-hermes-runner aitown-notify-gateway; do
+  [[ $(docker inspect -f '{{.State.Health.Status}}' "$svc") == healthy ]]
+done
+[[ $(docker inspect -f '{{.HostConfig.Memory}}' aitown-hermes) == 1073741824 ]]
+[[ $(docker inspect -f '{{.HostConfig.Memory}}' aitown-hermes-runner) == 2147483648 ]]
+echo "note: live container memory under Telegram overlay:"
+docker stats --no-stream --format 'note:   {{.Name}} {{.MemUsage}}' $(docker ps -q --filter label=com.docker.compose.project=aitown-bright) | sort
+dispatcher=$(docker ps -q --filter label=com.docker.compose.project=aitown-bright --filter label=com.docker.compose.service=dispatcher)
+test -n "$dispatcher"
+[[ $(stat -c %a /opt/aitown/nodes/bright/telegram) == 700 ]]
+[[ $(stat -c %a /opt/aitown/nodes/bright/telegram/caller-key) == 400 ]]
+key=$(cat /opt/aitown/nodes/bright/telegram/caller-key)
+[[ ${#key} == 64 ]]
+# Neither the key nor the socket directory may appear in runner, gateways, caddy, or any container env.
+for other in aitown-hermes-runner aitown-credential-gateway aitown-notify-gateway aitown-caddy; do
+  docker exec "$other" sh -ec 'test ! -e /run/aitown-telegram/caller-key && test ! -e /run/aitown-telegram/command.sock'
+  if docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$other" | grep -qE '^(AITOWN_TELEGRAM_|TELEGRAM_ALLOWED_USERS=)'; then
+    echo "FAIL: $other holds Telegram command settings"
+    exit 1
+  fi
+done
+# Check env and /proc/1/environ of every container (including hermes and dispatcher) do not contain the key value.
+for c in aitown-hermes aitown-hermes-runner aitown-credential-gateway aitown-notify-gateway aitown-caddy "$dispatcher"; do
+  if docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$c" | grep -Fq "$key"; then
+    echo "FAIL: caller-key leaked into $c env"
+    exit 1
+  fi
+done
+# hermes-runner has no route to the dispatcher and no command socket.
+docker exec aitown-hermes-runner python3 - <<'PY'
+import socket
+for target in (("dispatcher", 8080), ("caddy", 443), ("1.1.1.1", 443)):
+    try:
+        socket.create_connection(target, timeout=3).close()
+    except OSError:
+        continue
+    raise AssertionError(f"hermes-runner reached {target}")
+PY
+# Interactive hermes still has no HTTP route to dispatcher/caddy/internet, and its command socket enforces auth,
+# owner ID, and route isolation (no dashboard routes).
+docker exec -i aitown-hermes python3 - <<'PY'
+import http.client
+import json
+import socket
+from pathlib import Path
+
+for target in (("1.1.1.1", 443), ("caddy", 443), ("dispatcher", 8080), ("dispatcher-egress-proxy", 3128)):
+    try:
+        socket.create_connection(target, timeout=3).close()
+    except OSError:
+        continue
+    raise AssertionError(f"hermes reached {target}")
+
+key = Path("/run/aitown-telegram/caller-key").read_text(encoding="ascii").strip()
+
+class Conn(http.client.HTTPConnection):
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(5)
+        self.sock.connect("/run/aitown-telegram/command.sock")
+
+def post(path, auth, payload):
+    c = Conn("localhost")
+    try:
+        headers = {"Content-Type": "application/json"}
+        if auth is not None:
+            headers["Authorization"] = auth
+        c.request("POST", path, json.dumps(payload).encode("utf-8"), headers)
+        r = c.getresponse()
+        return r.status, r.read()
+    finally:
+        c.close()
+
+assert post("/v1/command", None, {"owner": 1, "update": 1, "command": "ajuda", "args": ""})[0] == 403
+assert post("/v1/command", "Bearer " + "0" * 64, {"owner": 1, "update": 2, "command": "ajuda", "args": ""})[0] == 403
+assert post("/v1/command", f"Bearer {key}", {"owner": 2, "update": 3, "command": "ajuda", "args": ""})[0] == 403
+assert post("/api/v1/board", f"Bearer {key}", {})[0] == 404
+status, body = post("/v1/command", f"Bearer {key}", {"owner": 1, "update": 4, "command": "ajuda", "args": ""})
+assert status == 200 and b"/quadro" in body, (status, body[:200])
+PY
+# A gVisor sandbox must not see the key, socket, env vars, or dispatcher HTTP port.
+response=$(curl -fsS --unix-socket "$(docker volume inspect -f '{{.Mountpoint}}' aitown-bright_broker-sock)/broker.sock" \
+  -H 'Content-Type: application/json' -d '{"task_id":"telegram-vm","memory_mb":256}' http://broker/v1/sandboxes)
+sid=$(jq -er .id <<<"$response")
+trap 'docker container stop "$sid" >/dev/null 2>&1 || true' EXIT
+docker exec "$sid" sh -ec 'test ! -e /run/aitown-telegram && test -z "${AITOWN_TELEGRAM_OWNER:-}" && test -z "${AITOWN_TELEGRAM_COMMANDS:-}"'
+dispatcher_ip=$(docker inspect -f '{{(index .NetworkSettings.Networks "aitown-bright_dispatcher-web").IPAddress}}' "$dispatcher")
+code=$(docker exec "$sid" curl --noproxy '*' -s -o /dev/null -w '%{http_code}' -m 3 "http://$dispatcher_ip:8080/" 2>/dev/null || true)
+[[ $code == 000 ]] || { echo "FAIL: sandbox reached dispatcher ($code)"; exit 1; }
+curl -fsS -X DELETE --unix-socket "$(docker volume inspect -f '{{.Mountpoint}}' aitown-bright_broker-sock)/broker.sock" \
+  "http://broker/v1/sandboxes/$sid" >/dev/null
+SH
+  state=$(factory_state)
+  factory_playbook '-e @/lab/factory-telegram.yml' >"$log" 2>&1 || { tail -60 "$log"; return 1; }
+  grep -qE '^bright-node[[:space:]]+: .*changed=0[[:space:]]' "$log" || { grep -A3 '^changed' "$log"; echo 'FAIL: the second run with Telegram commands changed something'; return 1; }
+  [[ $(factory_state) == "$state" ]] || { echo 'FAIL: the second run with Telegram commands restarted a container'; return 1; }
+  factory_playbook >"$log" 2>&1 || { tail -60 "$log"; return 1; }
+  br 'test ! -e /opt/aitown/nodes/bright/telegram'
+  [[ $(br 'docker ps --filter label=com.docker.compose.project=aitown-bright --format "{{.Names}}" | sort') == "$before" ]] ||
+    { echo 'FAIL: turning Telegram commands off left another set of containers'; return 1; }
+  echo "ok: Telegram commands on, isolated from hermes-runner and sandboxes, changed=0, and off again"
+}
+
+# Agent CLIs and their runtime on: the signed agent images pulled by digest, the runtime without network or
+# docker.sock, each CLI reaching only its own egress, the omp keys only in their gateway, the read-only digest
+# lookup socket on its own volume, every CLI signed out (omp ready, agy disabled) through GET /clis on the runtime
+# socket, the dispatcher with that socket, a second run changed=0, and off again keeping the login volumes.
+check_factory_agents() {
+  local before state log=$LAB/logs/factory-agents.log
+  state=$(factory_state)
+  before=$(br 'docker ps --filter label=com.docker.compose.project=aitown-bright --format "{{.Names}}" | sort')
+  # bright_agy_approved without bright_agy_enabled is refused before anything changes.
+  ctl sh -c 'cat >/lab/factory-agy-approved.yml' <<'YAML'
+bright_agents_enabled: true
+bright_agy_approved: true
+YAML
+  if factory_playbook '-e @/lab/factory-agy-approved.yml' >"$log" 2>&1; then
+    fail "the factory accepted bright_agy_approved without bright_agy_enabled"
+  fi
+  grep -q 'bright_agy_approved needs bright_agy_enabled' "$log"
+  [[ $(factory_state) == "$state" ]] || { echo 'FAIL: the refused settings changed a container'; return 1; }
+  ctl sh -c 'cat >/lab/factory-agents.yml' <<'YAML'
+bright_agents_enabled: true
+YAML
+  factory_playbook '-e @/lab/factory-agents.yml' >"$log" 2>&1 || { tail -60 "$log"; return 1; }
+  br <<'SH' || { echo 'FAIL: agent isolation checks'; return 1; }
+set -euo pipefail
+stack=/opt/aitown/nodes/bright
+hermes="$(docker inspect -f '{{.Image}}' aitown-hermes)"
+for c in agent-runtime agent-claude agent-codex agent-omp agent-claude-egress agent-codex-egress agent-omp-gateway; do
+  [[ $(docker inspect -f '{{.State.Health.Status}}' "aitown-$c") == healthy ]] || { echo "FAIL: $c is not healthy"; exit 1; }
+done
+# agy is off by default: no container, no proxy, no overlay file and no share of the plan.
+[[ -z $(docker ps -aq --filter 'name=^aitown-agent-agy') ]]
+[[ ! -e $stack/compose.agy.yaml ]]
+[[ ! -e $stack/agents/egress-allowlists/agy.yaml ]]
+if grep -q 'AITOWN_AGENT_AGY' "$stack/.env"; then echo 'FAIL: .env names agy while it is disabled'; exit 1; fi
+# Every CLI reports signed out (omp ready: it has no login) and agy is not available, through GET /clis on the
+# runtime socket; no CLI passed a check yet, every enabled CLI has at least one run, and the broker counts the
+# Hermes role run beside the agent runs.
+clis=''
+for _ in $(seq 1 30); do
+  clis=$(curl -fsS --unix-socket "$(docker volume inspect -f '{{.Mountpoint}}' aitown-bright_agent-runtime-api)/runtime.sock" \
+    http://runtime/clis) || true
+  jq -e '
+    (.clis | map({(.cli): .}) | add) as $c
+    | ($c.claude.available and ($c.claude.signed_in | not) and ($c.codex.available and ($c.codex.signed_in | not))
+       and $c.omp.available and $c.omp.signed_in and ($c.agy.available | not)
+       and ($c.claude.check_ok | not) and ($c.codex.check_ok | not) and ($c.omp.check_ok | not)
+       and $c.claude.max_runs > 0 and $c.codex.max_runs > 0 and $c.omp.max_runs > 0)' <<<"$clis" >/dev/null 2>&1 && break
+  sleep 1
+done
+jq -e '
+  (.clis | map({(.cli): .}) | add) as $c
+  | ($c.claude.available and ($c.claude.signed_in | not) and ($c.codex.available and ($c.codex.signed_in | not))
+     and $c.omp.available and $c.omp.signed_in and ($c.agy.available | not)
+     and ($c.claude.check_ok | not) and ($c.codex.check_ok | not) and ($c.omp.check_ok | not)
+     and $c.claude.max_runs > 0 and $c.codex.max_runs > 0 and $c.omp.max_runs > 0)' <<<"$clis" >/dev/null
+# One check of omp opens a sandbox and starts the program under the limits of its container. The key of the lab is not a
+# real one, so the check ends at the provider and never passes: what may not happen is that the sandbox or omp fails.
+check=$(curl -sS -m 100 --unix-socket "$(docker volume inspect -f '{{.Mountpoint}}' aitown-bright_agent-runtime-api)/runtime.sock" \
+  -H 'content-type: application/json' -d '{"model":"zai/glm-5.3"}' http://runtime/clis/omp/check)
+jq -e '(.check_ok | not) and (.check_error | test("^(login|provider|quota): "))' <<<"$check" >/dev/null \
+  || { echo "FAIL: omp does not run in its container: $check"; exit 1; }
+total=$(jq '[.clis[] | select(.cli != "agy") | .max_runs] | add' <<<"$clis")
+broker_env=$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' aitown-sandbox-broker)
+[[ $(sed -n 's/^BROKER_MAX_CONCURRENT=//p' <<<"$broker_env") == $((total + 1)) ]]
+[[ $(sed -n 's/^BROKER_MAX_TOTAL_MEMORY_MB=//p' <<<"$broker_env") == 5120 ]]
+for cli in claude codex omp; do
+  upper=$(tr '[:lower:]' '[:upper:]' <<<"$cli")
+  mb=$(sed -n "s/^AITOWN_AGENT_${upper}_MEMORY_MB=//p" "$stack/.env")
+  [[ $mb =~ ^[0-9]+$ ]]
+  [[ $(docker inspect -f '{{.HostConfig.Memory}}' "aitown-agent-$cli") == $((mb * 1024 * 1024)) ]]
+done
+# The runtime: no network, no docker.sock, no login volume; the broker socket, its API, its state, the digest
+# lookup socket and one host socket per enabled CLI.
+[[ $(docker inspect -f '{{.HostConfig.NetworkMode}}' aitown-agent-runtime) == none ]]
+mounts=$(docker inspect -f '{{range .Mounts}}{{.Destination}}{{"\n"}}{{end}}' aitown-agent-runtime)
+for want in /run/sandbox-broker /run/agent-runtime /var/lib/aitown/agent-runtime /run/aitown-digest \
+  /run/agents/claude /run/agents/codex /run/agents/omp; do
+  grep -qx -- "$want" <<<"$mounts" || { echo "FAIL: agent-runtime lacks mount $want"; exit 1; }
+done
+if grep -qx /run/agents/agy <<<"$mounts"; then echo 'FAIL: agent-runtime mounts the agy host socket'; exit 1; fi
+runtime_names=$(docker inspect -f '{{range .Mounts}}{{.Name}}{{println}}{{end}}' aitown-agent-runtime)
+if grep -q -- '-home$' <<<"$runtime_names"; then echo 'FAIL: agent-runtime mounts a login volume'; exit 1; fi
+runtime_sources=$(docker inspect -f '{{range .Mounts}}{{.Source}}{{println}}{{end}}' aitown-agent-runtime)
+if grep -q 'docker.sock' <<<"$runtime_sources"; then echo 'FAIL: agent-runtime mounts docker.sock'; exit 1; fi
+# The dispatcher has the runtime socket and no Docker socket, and reaches the runtime on it.
+dispatcher=$(docker ps -q --filter label=com.docker.compose.project=aitown-bright --filter label=com.docker.compose.service=dispatcher)
+test -n "$dispatcher"
+dispatcher_mounts=$(docker inspect -f '{{range .Mounts}}{{.Destination}}{{"\n"}}{{end}}' "$dispatcher")
+grep -qx /run/agent-runtime <<<"$dispatcher_mounts"
+[[ $(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$dispatcher" | sed -n 's/^DISPATCHER_AGENTS_SOCKET=//p') == /run/agent-runtime/runtime.sock ]]
+dispatcher_sources=$(docker inspect -f '{{range .Mounts}}{{.Source}}{{"\n"}}{{end}}' "$dispatcher")
+if grep -q 'docker.sock' <<<"$dispatcher_sources"; then echo 'FAIL: the dispatcher mounts docker.sock'; exit 1; fi
+[[ $(docker run --rm --pull never --network "container:$dispatcher" --volumes-from "$dispatcher" --entrypoint curl "$hermes" \
+  --noproxy '*' -s -o /dev/null -w '%{http_code}' -m 10 --unix-socket /run/agent-runtime/runtime.sock http://runtime/healthz) == 200 ]]
+# The read-only image digest lookup: its own tmpfs volume, owned by the gateway (uid 65532) with the digest group
+# (10002); the runtime's group may cross it and connect. Only the credential gateway and the runtime mount it.
+digest_dir=$(docker volume inspect -f '{{.Mountpoint}}' aitown-bright_agent-digest-sock)
+digest_sock=$digest_dir/digest.sock
+test -S "$digest_sock"
+[[ $(stat -c '%u' "$digest_dir") == 65532 && $(stat -c '%g' "$digest_dir") == 10002 ]]
+(( (8#$(stat -c '%a' "$digest_dir") & 8#070) == 8#070 ))
+[[ $(stat -c '%u' "$digest_sock") == 65532 && $(stat -c '%g' "$digest_sock") == 10002 ]]
+(( (8#$(stat -c '%a' "$digest_sock") & 8#060) == 8#060 ))
+runtime_digest=$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' aitown-agent-runtime | sed -n 's/^AITOWN_AGENT_IMAGE_DIGEST_SOCKET=//p')
+test -n "$runtime_digest"
+digest_probe() { # curl arguments as uid 1000 with the runtime's groups and mounts
+  docker run --rm --pull never --user 1000:1000 --group-add 10002 --volumes-from aitown-agent-runtime \
+    --entrypoint curl "$hermes" --noproxy '*' -s -o /dev/null -w '%{http_code}' -m 10 --unix-socket "$runtime_digest" "$@"
+}
+[[ $(digest_probe -X POST -H 'Content-Type: application/json' -d '{"image":"alpine","tag":"3.21"}' \
+  http://gateway/image-digest/resolve) != 404 ]]
+[[ $(digest_probe http://gateway/api/v1/board) == 404 ]]
+omp_gateway_mounts=$(docker inspect -f '{{range .Mounts}}{{.Destination}}{{"\n"}}{{end}}' aitown-agent-omp-gateway)
+if grep -qx /run/aitown-digest <<<"$omp_gateway_mounts"; then
+  echo 'FAIL: the omp gateway mounts the digest lookup socket'; exit 1
+fi
+omp_keys=$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' aitown-agent-omp-gateway)
+if grep -q 'DIGEST_SOCKET' <<<"$omp_keys"; then echo 'FAIL: the omp gateway gets the digest lookup variable'; exit 1; fi
+# The omp keys exist only in the omp credential gateway instance among the agent containers.
+[[ $(stat -c '%a' "$stack/agents/omp-gateway/.env") == 600 ]]
+for kv in 'ZAI_API_KEY=fixture-zai-key' 'MINIMAX_API_KEY=fixture-minimax-key' 'KILOCODE_API_KEY=fixture-kilocode-key'; do
+  grep -qx -- "$kv" <<<"$omp_keys" || { echo "FAIL: omp gateway lacks $kv"; exit 1; }
+done
+for c in agent-runtime agent-claude agent-codex agent-omp agent-claude-egress agent-codex-egress; do
+  c_env=$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "aitown-$c")
+  if grep -Eq '^(ZAI|MINIMAX|KILOCODE)_API_KEY=|fixture-' <<<"$c_env"; then
+    echo "FAIL: $c holds an omp key or a fixture credential"
+    exit 1
+  fi
+done
+# Each CLI reaches its own egress (or the omp gateway) and no other agent, the dispatcher, the main credential
+# gateway, Caddy or a host address. The host metrics route answers the bridges only with its token.
+ips() { docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{"\n"}}{{end}}' "$1" | sed '/^$/d'; }
+host_net=$(ip -4 route show default | awk '{print $3}')
+host_tailnet=$(ip -4 -o addr show dev tailscale0 | awk '{print $4}' | cut -d/ -f1)
+probe() { # CLI container, its own egress host:port, metrics host:port, forbidden host:port targets
+  local name=$1 own=$2 metrics=$3; shift 3
+  docker run --rm --pull never --network "container:$name" --entrypoint python3 "$hermes" - \
+    "$name" "$own" "$metrics" "$@" <<'PY'
+import http.client
+import socket
+import sys
+
+name, own, metrics, forbidden = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4:]
+
+
+def reachable(host, port):
+    try:
+        socket.create_connection((host, port), timeout=2).close()
+        return True
+    except OSError:
+        return False
+
+
+host, port = own.rsplit(":", 1)
+assert reachable(host, int(port)), f"{name} cannot reach its own egress {own}"
+for target in forbidden:
+    host, port = target.rsplit(":", 1)
+    assert not reachable(host, int(port)), f"{name} reached {target}"
+mhost, mport = metrics.rsplit(":", 1)
+try:
+    connection = http.client.HTTPConnection(mhost, int(mport), timeout=2)
+    connection.request("GET", "/api/v1/query?query=up")
+    status = connection.getresponse().status
+    assert status != 200, f"{name} got the metrics route with {status}"
+except OSError:
+    pass
+PY
+}
+for cli in claude codex omp; do
+  if [[ $cli == omp ]]; then
+    own=agent-omp-gateway:8080
+  else
+    own="agent-$cli-egress:3128"
+  fi
+  forbidden=()
+  for other in agent-runtime agent-claude agent-codex agent-omp agent-claude-egress agent-codex-egress agent-omp-gateway; do
+    if [[ $other == "agent-$cli" || $other == "agent-$cli-egress" || ( $cli == omp && $other == agent-omp-gateway ) ]]; then
+      continue
+    fi
+    for ip in $(ips "aitown-$other"); do
+      forbidden+=("$ip:3128" "$ip:8080")
+    done
+  done
+  for ip in $(ips "$dispatcher"); do forbidden+=("$ip:8080"); done
+  for ip in $(ips aitown-credential-gateway); do forbidden+=("$ip:8080"); done
+  for ip in $(ips aitown-caddy); do forbidden+=("$ip:443"); done
+  forbidden+=("${host_net}:22" "${host_tailnet}:22" "1.1.1.1:443")
+  gateway=$(docker network inspect "aitown-bright_agent-$cli-net" -f '{{(index .IPAM.Config 0).Gateway}}')
+  probe "aitown-agent-$cli" "$own" "$gateway:8431" "${forbidden[@]}"
+done
+SH
+  state=$(factory_state)
+  factory_playbook '-e @/lab/factory-agents.yml' >"$log" 2>&1 || { tail -60 "$log"; return 1; }
+  grep -qE '^bright-node[[:space:]]+: .*changed=0[[:space:]]' "$log" || { grep -A3 '^changed' "$log"; echo 'FAIL: the second run with agents changed something'; return 1; }
+  [[ $(factory_state) == "$state" ]] || { echo 'FAIL: the second run with agents restarted a container'; return 1; }
+  factory_playbook >"$log" 2>&1 || { tail -60 "$log"; return 1; }
+  br <<'SH' || { echo 'FAIL: turning the agents off'; return 1; }
+set -euo pipefail
+stack=/opt/aitown/nodes/bright
+[[ ! -e $stack/compose.agents.yaml ]]
+[[ ! -e $stack/agents ]]
+if docker volume inspect aitown-bright_agent-digest-sock >/dev/null 2>&1; then
+  echo 'FAIL: the digest socket volume survived turning the agents off'; exit 1
+fi
+# The login volumes stay for reactivation.
+for volume in agent-claude-home agent-codex-home; do
+  docker volume inspect "aitown-bright_$volume" >/dev/null
+done
+# The dispatcher lost the runtime socket mount; the credential gateway lost the digest lookup socket.
+dispatcher=$(docker ps -q --filter label=com.docker.compose.project=aitown-bright --filter label=com.docker.compose.service=dispatcher)
+dispatcher_mounts=$(docker inspect -f '{{range .Mounts}}{{.Destination}}{{"\n"}}{{end}}' "$dispatcher")
+if grep -qx /run/agent-runtime <<<"$dispatcher_mounts"; then
+  echo 'FAIL: the dispatcher kept the runtime socket mount after the agents were disabled'; exit 1
+fi
+gateway_mounts=$(docker inspect -f '{{range .Mounts}}{{.Destination}}{{"\n"}}{{end}}' aitown-credential-gateway)
+if grep -qx /run/aitown-digest <<<"$gateway_mounts"; then
+  echo 'FAIL: the credential gateway kept the digest socket mount'; exit 1
+fi
+gateway_env=$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' aitown-credential-gateway)
+if grep -q 'DIGEST_SOCKET' <<<"$gateway_env"; then
+  echo 'FAIL: the credential gateway kept the digest lookup variable'; exit 1
+fi
+SH
+  [[ $(br 'docker ps --filter label=com.docker.compose.project=aitown-bright --format "{{.Names}}" | sort') == "$before" ]] ||
+    { echo 'FAIL: turning the agents off left another set of containers'; return 1; }
+  echo "ok: agents on, isolated, omp keys only in their gateway, digest lookup and runtime socket, changed=0, and off keeping the login volumes"
 }
 
 # Verify projects.json and preparations.json survive dispatcher restart, installer rerun (without
@@ -331,6 +692,8 @@ check_factory() {
   done
 
   check_factory_notify
+  check_factory_telegram
+  check_factory_agents
   check_factory_rotation
   check_factory_projects_persistence
   [[ $(factory_headscale) == "$before" ]]
