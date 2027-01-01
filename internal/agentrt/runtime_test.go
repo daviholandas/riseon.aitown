@@ -130,6 +130,9 @@ func (s *testSession) Prompt(context.Context, string) error                { ret
 func (s *testSession) Close()                                              { s.once.Do(func() { close(s.stop) }) }
 func (s *testSession) Wait(ctx context.Context) (Outcome, error) {
 	switch s.mode {
+	case "eventerror":
+		s.req.Emit(Event{Kind: EventModel, Provider: "provider", Model: "model", Usage: Usage{Input: 4, Output: 2, Known: true}})
+		return Outcome{}, &Error{Kind: FailProvider, Message: "failed"}
 	case "success":
 		return Outcome{Text: `Text before {"done":true} after`}, nil
 	case "check":
@@ -566,5 +569,16 @@ func TestLoginRefreshDoesNotBlockStatus(t *testing.T) {
 	status := r.status(context.Background(), Claude, "")
 	if status.Available || time.Since(start) > 100*time.Millisecond {
 		t.Fatalf("status blocked or available: %#v", status)
+	}
+}
+
+func TestErrorKeepsUsageAndModel(t *testing.T) {
+	_, _, c, cancel := testRuntime(t, "eventerror")
+	defer cancel()
+	id := testID(52)
+	callTest(t, c, "POST", "/runs", runRequest{ID: id, Role: Engineer, CLI: Claude, Prompt: "work"})
+	result := waitResult(t, c, id)
+	if result.Input != 4 || result.Output != 2 || result.Provider != "provider" || result.Model != "model" || result.FailureKind != FailProvider {
+		t.Fatalf("%#v", result)
 	}
 }

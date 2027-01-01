@@ -276,6 +276,12 @@ func (r *Runtime) follow(ctx context.Context, a *activeRun, box Sandbox, s Sessi
 			r.event(a, e)
 			switch e.Kind {
 			case EventModel:
+				if e.Provider != "" {
+					res.Provider = e.Provider
+				}
+				if e.Model != "" {
+					res.Model = e.Model
+				}
 				if e.Usage.Input < 0 || e.Usage.Output < 0 || e.Usage.CachedInput < 0 || e.Usage.Input > 1e12 || e.Usage.Output > 1e12 || e.Usage.CachedInput > e.Usage.Input || res.Input > 1e12-e.Usage.Input || res.Output > 1e12-e.Usage.Output {
 					return stop("", FailInfra)
 				}
@@ -339,7 +345,12 @@ func (r *Runtime) follow(ctx context.Context, a *activeRun, box Sandbox, s Sessi
 				return stop("", FailCancelled)
 			}
 			if t.err != nil {
-				return errorReceipt(a.req.CLI, t.err)
+				failure := errorReceipt(a.req.CLI, t.err)
+				res.State = failure.State
+				res.ExitCode = failure.ExitCode
+				res.FailureKind = failure.FailureKind
+				res.RetryAt = failure.RetryAt
+				return res
 			}
 			if t.outcome.Canceled {
 				res.State = "stopped"
@@ -347,8 +358,12 @@ func (r *Runtime) follow(ctx context.Context, a *activeRun, box Sandbox, s Sessi
 				res.FailureKind = FailCancelled
 				return res
 			}
-			res.Provider = t.outcome.Provider
-			res.Model = t.outcome.Model
+			if t.outcome.Provider != "" {
+				res.Provider = t.outcome.Provider
+			}
+			if t.outcome.Model != "" {
+				res.Model = t.outcome.Model
+			}
 			if res.Input == 0 && res.Output == 0 {
 				res.Input = t.outcome.Usage.Input
 				res.CachedInput = t.outcome.Usage.CachedInput
@@ -373,7 +388,12 @@ func (r *Runtime) follow(ctx context.Context, a *activeRun, box Sandbox, s Sessi
 			}
 			retried = true
 			if err := s.Prompt(ctx, "Return the requested JSON object now."); err != nil {
-				return errorReceipt(a.req.CLI, err)
+				failure := errorReceipt(a.req.CLI, err)
+				res.State = failure.State
+				res.ExitCode = failure.ExitCode
+				res.FailureKind = failure.FailureKind
+				res.RetryAt = failure.RetryAt
+				return res
 			}
 			turn = wait()
 		}
