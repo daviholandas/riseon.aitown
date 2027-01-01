@@ -1,6 +1,9 @@
 package agentrt
 
-import ("regexp"; "strings")
+import (
+	"regexp"
+	"strings"
+)
 
 const traceRedacted = "[REDACTED]"
 
@@ -43,4 +46,3 @@ func redactTraceSecrets(text string) string {
 	out = traceKnownTokRE.ReplaceAllString(out, traceRedacted)
 	return out
 }
-
