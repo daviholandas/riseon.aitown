@@ -96,6 +96,10 @@ func TestCoordinatorRefineAndLeadSeam(t *testing.T) {
 	if out.Status != "applied" || called != 1 {
 		t.Fatalf("lead action %+v, calls %d", out, called)
 	}
+	events := f.s.state.data.Items[key(testRepo, 12)].CoordinatorEvents
+	if !strings.Contains(events[len(events)-2].Text, `"part":"engineer"`) || !strings.Contains(events[len(events)-2].Text, `"text":"hello"`) {
+		t.Fatalf("request details missing: %+v", events)
+	}
 }
 func TestCoordinatorRejectsRestrictedAndCapsHistory(t *testing.T) {
 	f := newFixture(t)

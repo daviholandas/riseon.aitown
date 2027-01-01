@@ -22,6 +22,7 @@ import (
 const coordinatorRefusalsPerDay = 20
 
 var coordinatorID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
+var coordinatorHexSecret = regexp.MustCompile(`\b[a-f0-9]{64}\b`)
 
 type coordinatorState struct {
 	Day              string
@@ -292,20 +293,23 @@ func coordinatorEvent(r *record, now time.Time, kind, text string, refusal bool)
 		r.CoordinatorRefusals++
 		kind = "refused"
 	}
+	text = coordinatorHexSecret.ReplaceAllString(text, "[REDACTED]")
 	r.CoordinatorEvents = append(r.CoordinatorEvents, board.Event{At: now, Kind: "coordinator_" + kind, Text: sanitizeTraceText(text, 4000)})
 	if len(r.CoordinatorEvents) > 200 {
 		r.CoordinatorEvents = slices.Clone(r.CoordinatorEvents[len(r.CoordinatorEvents)-200:])
 	}
 }
 
+func coordinatorRequestEvent(req coordinatorRequest) string {
+	req.ID = ""
+	raw, _ := json.Marshal(req)
+	return "Hermes: pediu " + string(raw)
+}
+
 func (a *coordinatorAPI) action(ctx context.Context, req coordinatorRequest, now time.Time) coordinatorReply {
 	s := a.service
 	req.Repo = strings.ToLower(req.Repo)
 	idHash := fmt.Sprintf("%x", sha256.Sum256([]byte(req.ID)))
-	actionLabel := req.Action
-	if !slices.Contains([]string{"create_item", "refine", "retry", "accept", "return", "split", "add", "assign", "message", "stop", "cancel", "ask_owner", "replan"}, actionLabel) {
-		actionLabel = "ação desconhecida"
-	}
 	var createFailure *itemActionError
 	if req.Action == "create_item" {
 		createFailure = s.validateCreateItem(createItemRequest{Repo: req.Repo, Title: req.Title, Body: req.Body, Type: req.Type, Priority: req.Priority, Sensitive: req.Sensitive})
@@ -342,7 +346,7 @@ func (a *coordinatorAPI) action(ctx context.Context, req coordinatorRequest, now
 			if c, err := s.readCard(ctx, req.Repo, req.Number); err == nil {
 				rec := s.record(req.Repo, req.Number)
 				if rec.CoordinatorRefusalDay != now.UTC().Format(time.DateOnly) || rec.CoordinatorRefusals < coordinatorRefusalsPerDay {
-					coordinatorEvent(rec, now, "request", "Hermes: pediu "+actionLabel+".", false)
+					coordinatorEvent(rec, now, "request", coordinatorRequestEvent(req), false)
 					coordinatorEvent(rec, now, "answer", "Hermes: recusado. "+out.Reason, true)
 				}
 				s.bumpItemEpochLocked(key(req.Repo, req.Number))
@@ -388,7 +392,7 @@ func (a *coordinatorAPI) action(ctx context.Context, req coordinatorRequest, now
 		} else {
 			out = coordinatorReply{Status: "applied", Repo: item.Repo, Number: item.Number}
 			rec := s.record(item.Repo, item.Number)
-			coordinatorEvent(rec, now, "request", "Hermes: pediu a criação do item.", false)
+			coordinatorEvent(rec, now, "request", coordinatorRequestEvent(req), false)
 			coordinatorEvent(rec, now, "answer", "Hermes: item criado em Backlog.", false)
 		}
 		st.Results[idHash] = out
@@ -452,7 +456,7 @@ func (a *coordinatorAPI) action(ctx context.Context, req coordinatorRequest, now
 			if applyErr != nil || len(applied) != 1 {
 				out = refused("Não foi possível aplicar a ação.")
 			} else if applied[0].Refused != "" {
-				out = refused(sanitizeTraceText(applied[0].Refused, 1000))
+				out = refused(coordinatorHexSecret.ReplaceAllString(sanitizeTraceText(applied[0].Refused, 1000), "[REDACTED]"))
 			} else {
 				out = coordinatorReply{Status: "applied", Repo: req.Repo, Number: req.Number}
 			}
@@ -466,9 +470,9 @@ func (a *coordinatorAPI) action(ctx context.Context, req coordinatorRequest, now
 		recordRequest = rec.CoordinatorRefusalDay != now.UTC().Format(time.DateOnly) || rec.CoordinatorRefusals < coordinatorRefusalsPerDay
 	}
 	if recordRequest {
-		coordinatorEvent(rec, now, "request", "Hermes: pediu "+actionLabel+".", false)
+		coordinatorEvent(rec, now, "request", coordinatorRequestEvent(req), false)
 		if out.Status == "refused" {
-			coordinatorEvent(rec, now, "answer", "Hermes: ação recusada.", true)
+			coordinatorEvent(rec, now, "answer", "Hermes: ação recusada. "+out.Reason, true)
 		} else {
 			coordinatorEvent(rec, now, "answer", "Hermes: ação aplicada.", false)
 		}
