@@ -90,10 +90,10 @@ func New(cfg Config) (*Runtime, error) {
 		}
 	}
 	if cfg.Silence <= 0 {
-		cfg.Silence = 5 * time.Minute
+		cfg.Silence = 10 * time.Minute
 	}
 	if cfg.LoopCount <= 0 {
-		cfg.LoopCount = 4
+		cfg.LoopCount = 6
 	}
 	if cfg.CancelGrace <= 0 {
 		cfg.CancelGrace = 5 * time.Second

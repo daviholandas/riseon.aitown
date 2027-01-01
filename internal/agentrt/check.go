@@ -183,7 +183,11 @@ func (r *Runtime) checkCLI(w http.ResponseWriter, req *http.Request, cli CLI) {
 		return
 	}
 	go r.refreshLogin(context.Background(), cli)
-	reply(w, 200, r.status(req.Context(), cli, input.Model))
+	answer := r.status(req.Context(), cli, input.Model)
+	answer.CheckedAt = record.CheckedAt
+	answer.CheckOK = record.OK
+	answer.CheckError = record.Error
+	reply(w, 200, answer)
 }
 func (r *Runtime) performCheck(parent context.Context, cli CLI, model string, h Host, c Connector) (resultErr error) {
 	var rnd [29]byte

@@ -144,7 +144,7 @@ func (s *testSession) Wait(ctx context.Context) (Outcome, error) {
 	case "token":
 		s.req.Emit(Event{Kind: EventModel, Usage: Usage{Input: 100, Known: true}})
 	case "loop":
-		for i := 0; i < 4; i++ {
+		for i := 0; i < 6; i++ {
 			id := fmt.Sprint(i)
 			s.req.Emit(Event{Kind: EventToolCall, CallID: id, Tool: "sandbox_read_file", Input: `{"path":"x"}`})
 			s.req.Emit(Event{Kind: EventToolResult, CallID: id, Output: "same"})
