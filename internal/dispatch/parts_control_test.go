@@ -86,6 +86,13 @@ func TestQuotaChangesTheAgentOfOnePart(t *testing.T) {
 			t.Fatalf("authors: %v", r.Authors)
 		}
 	}
+	// The Reviewer shares no provider with either author.
+	f.drive(t, func() bool { f.f.checksPass = true; return f.current("pull-request") })
+	for _, run := range f.agents.seen() {
+		if run.role == "reviewer" && (run.cli == cliClaude || run.cli == cliCodex) {
+			t.Fatalf("the Reviewer is from the provider of an author: %s", run.cli)
+		}
+	}
 }
 
 type crash struct{ at string }
@@ -570,5 +577,66 @@ func TestLeadActionRules(t *testing.T) {
 				t.Fatalf("a refused action changed the plan: %v %v", before, after)
 			}
 		})
+	}
+}
+
+// A plan that stops tells the owner once, not once for each part.
+func TestOneNotificationForAStoppedPlan(t *testing.T) {
+	f := &partsFixture{agentFixture: newAgentFixture(t)}
+	f.answers()
+	f.s.cfg.NotifyURL, f.s.cfg.NotifyKey = "http://notify.invalid/send", "test-notify-caller-key-1234567890"
+	f.s.notifyState, f.s.notifyReason = "on", ""
+	f.approve(t, testPart("a"), testPart("b"), testPart("c"))
+	f.part = func(string, seenRun) *step { return &step{failure: "agent", stop: "loop"} }
+	clearQueue(f.s)
+	f.drive(t, f.blocked)
+	f.ticks(5)
+	var alerts []queuedMessage
+	for _, m := range drainedQueue(f.s) {
+		if !m.Silent {
+			alerts = append(alerts, m)
+		}
+	}
+	if len(alerts) != 1 || alerts[0].Kind != "problem" {
+		t.Fatalf("alerts: %+v", alerts)
+	}
+}
+
+func TestPausingAProjectStopsTheParts(t *testing.T) {
+	f := newParts(t, testPart("a"), testPart("b"))
+	f.part = heldPart
+	f.drive(t, func() bool { return len(f.running()) == 2 })
+	if _, err := f.s.PauseProject(context.Background(), testRepo, "stop"); err != nil {
+		t.Fatal(err)
+	}
+	f.drive(t, func() bool { return !f.record().busy() })
+	f.ticks(5)
+	if got := f.running(); len(got) != 2 {
+		t.Fatalf("runs of a paused project: %v", got)
+	}
+	f.savedWork(t, "a", "b")
+}
+
+// Without the agent runtime a task in parts stops and says why.
+func TestRuntimeTurnedOffInTheMiddleOfAPlan(t *testing.T) {
+	f := newParts(t, testPart("a"), testPart("b"))
+	f.part = heldPart
+	f.drive(t, func() bool { return len(f.running()) == 2 })
+	if err := f.s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f.start(t)
+	for range 20 {
+		f.s.Tick(context.Background())
+	}
+	r := f.record()
+	var left []string
+	for _, p := range r.Plan.Parts {
+		if x := p.Work.Active; x != nil {
+			left = append(left, p.ID+" "+x.Phase)
+		}
+	}
+	if !f.blocked() || r.BlockedReason != reasonPlanNeedsRuntime || len(f.running()) != 2 {
+		t.Fatalf("blocked=%v reason=%q runs=%v active=%v", f.blocked(), r.BlockedReason, f.running(), left)
 	}
 }
