@@ -339,7 +339,7 @@ SH
 # lookup socket on its own volume, every CLI signed out (omp ready, agy disabled) through GET /clis on the runtime
 # socket, the dispatcher with that socket, a second run changed=0, and off again keeping the login volumes.
 check_factory_agents() {
-  local before state log=$LAB/logs/factory-agents.log
+  local before state log=$LAB/logs/factory-agents-playbook.log
   state=$(factory_state)
   before=$(br 'docker ps --filter label=com.docker.compose.project=aitown-bright --format "{{.Names}}" | sort')
   # bright_agy_approved without bright_agy_enabled is refused before anything changes.
