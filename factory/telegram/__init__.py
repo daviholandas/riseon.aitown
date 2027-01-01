@@ -9,7 +9,7 @@ import socket
 from pathlib import Path
 
 
-COMMANDS = ("projeto", "nova", "mover", "quadro", "status", "metricas", "ajuda")
+COMMANDS = ("projeto", "nova", "mover", "orientar", "quadro", "status", "metricas", "ajuda")
 TEMPLATES = (
     ("Funcionalidade", "funcionalidade"),
     ("Erro", "erro"),
@@ -63,9 +63,9 @@ def register(ctx):
 
 MENU = (
     ("projeto", "Conectar projeto"), ("nova", "Criar item"),
-    ("mover", "Mover item"), ("quadro", "Ver quadro"),
-    ("status", "Ver estado da fábrica"), ("metricas", "Ver métricas"),
-    ("ajuda", "Ver comandos da fábrica"),
+    ("mover", "Mover item"), ("orientar", "Orientar um agente"),
+    ("quadro", "Ver quadro"), ("status", "Ver estado da fábrica"),
+    ("metricas", "Ver métricas"), ("ajuda", "Ver comandos da fábrica"),
 )
 
 

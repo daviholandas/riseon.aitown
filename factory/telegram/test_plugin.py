@@ -152,6 +152,29 @@ class TelegramPluginTests(unittest.TestCase):
             "aitown:nova:seguranca",
         ])
 
+    def test_orientar_keeps_the_lines_of_the_text_and_offers_confirmation(self):
+        cmd_cb, _ = self._wire()
+        self.assertIn("orientar", plugin.COMMANDS)
+        self.assertIn("orientar", [name for name, _ in plugin.MENU])
+        replies = []
+
+        async def reply_text(text, **kwargs):
+            replies.append((text, kwargs))
+
+        update = SimpleNamespace(
+            effective_chat=SimpleNamespace(type="private"),
+            effective_user=SimpleNamespace(id=424242, is_bot=False),
+            message=SimpleNamespace(text="/orientar 12 mantenha o total\nsem arredondar", forward_origin=None,
+                                    reply_text=reply_text),
+            callback_query=None,
+            update_id=95,
+        )
+        with mock.patch.object(plugin, "request", return_value={"text": "Enviar?", "confirmation": "A" * 26}) as req_mock:
+            with self.assertRaises(FakeStop):
+                asyncio.run(cmd_cb(update, None))
+        req_mock.assert_called_once_with("orientar", "12 mantenha o total\nsem arredondar", 424242, 95)
+        self.assertEqual(replies[0][1]["reply_markup"].inline_keyboard[0][0].callback_data, "aitown:confirm:" + "A" * 26)
+
     def test_confirmation_button_and_callback_answer_error_tolerance(self):
         _, btn_cb = self._wire()
         replies = []
