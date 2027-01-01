@@ -352,6 +352,8 @@ def main(argv):
         if models_path is not None:
             mc = _load_model_control()
             models = mc.read_models_file(Path(models_path), role)
+        if os.environ.get("AITOWN_AGENTS_ENABLED") == "1" and models is None:
+            raise Refused("agent runtime requires an explicit model")
     except (Refused, OSError, ValueError) as exc:
         print(f"aitown-hermes-role: {exc}", file=sys.stderr)
         return REFUSED

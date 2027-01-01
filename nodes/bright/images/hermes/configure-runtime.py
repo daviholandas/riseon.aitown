@@ -29,6 +29,12 @@ for name in ("skills", "SOUL.md"):
 policy = yaml.safe_load((lead / "config.yaml").read_text(encoding="utf-8"))
 policy.pop("gateway", None)  # gateway.standalone is for the per-run homes aitown-hermes-role creates
 config.update(policy)
+if os.environ.get("AITOWN_AGENTS_ENABLED") == "1":
+    config["model"] = {"provider": "zai", "default": "glm-5.4"}
+    config["fallback_providers"] = [{"provider": "minimax", "model": "MiniMax-M4"}]
+    plugins = config.setdefault("plugins", {})
+    plugins["enabled"] = [p for p in plugins.get("enabled", [])
+                          if p != "claude-subscription-directsdk-experimental"]
 config.setdefault("security", {})["allow_lazy_installs"] = False
 config.setdefault("plugins", {})["auto_apply"] = False
 if os.environ.get("AITOWN_TELEGRAM_COMMANDS") == "1":

@@ -88,6 +88,8 @@ def validate_model_entry(profile: str, entry: Any) -> tuple[str, str]:
     provider, model = entry["provider"], entry["model"]
     if type(provider) is not str or type(model) is not str:
         raise ValueError("provider and model must be strings")
+    if os.environ.get("AITOWN_AGENTS_ENABLED") == "1" and provider == CLAUDE_PROVIDER:
+        raise ValueError("Claude login is reserved for the agent runtime")
     if provider not in ROLE_PROVIDERS[profile]:
         raise ValueError(f"provider {provider!r} is not allowed for {profile}")
     if not MODEL_ID_RE.fullmatch(model):
@@ -428,6 +430,8 @@ def fetch_catalog(home: Path, env: dict[str, str], *,
                   timeout: float = CATALOG_TIMEOUT_SECONDS) -> dict[str, Any]:
     """Query every provider catalog in parallel with per-provider timeouts."""
     def query(provider: str) -> dict[str, Any]:
+        if env.get("AITOWN_AGENTS_ENABLED") == "1" and provider == CLAUDE_PROVIDER:
+            return _provider_result(provider, False, error_kind="not_configured")
         if provider in HERMES_CATALOG_PROVIDERS:
             return _fetch_hermes_catalog(provider, home, env, python_cmd=python_cmd, timeout=timeout)
         if provider == "zai":

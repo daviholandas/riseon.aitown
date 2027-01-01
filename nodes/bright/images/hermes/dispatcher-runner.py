@@ -170,7 +170,7 @@ def load(run_id):
 
 
 def environment():
-    prefixes = ("HERMES_RUNTIME_DIR", "HERMES_DISABLE_LAZY_INSTALLS", "AITOWN_SANDBOX_BROKER_SOCKET")
+    prefixes = ("HERMES_RUNTIME_DIR", "HERMES_DISABLE_LAZY_INSTALLS", "AITOWN_SANDBOX_BROKER_SOCKET", "AITOWN_AGENTS_ENABLED")
     allowed = {
         "PATH", "HOME", "LANG", "LC_ALL", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
         "http_proxy", "https_proxy", "no_proxy", "CLAUDE_CONFIG_DIR",
@@ -441,6 +441,8 @@ class Handler(BaseHTTPRequestHandler):
             if len(prompt.encode("utf-8")) > MAX_PROMPT_BYTES:
                 raise ValueError()
             models = model_control.validate_models(role, args["models"]) if "models" in args else None
+            if os.getenv("AITOWN_AGENTS_ENABLED") == "1" and models is None:
+                raise ValueError("agent runtime requires an explicit model")
             token_limit = None
             if "token_limit" in args:
                 token_limit = args["token_limit"]

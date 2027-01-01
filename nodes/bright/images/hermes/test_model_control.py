@@ -226,6 +226,48 @@ class NoSandboxBroker(BaseHTTPRequestHandler):
 
 
 class ModelControlTest(unittest.TestCase):
+    def test_agent_runtime_runner_refuses_legacy_models(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            home.mkdir()
+            sock = Path(tmp) / "runner.sock"
+            env = {**os.environ, "HERMES_HOME": str(home),
+                   "AITOWN_RUNNER_SOCKET": str(sock), "AITOWN_AGENTS_ENABLED": "1"}
+            proc = subprocess.Popen([sys.executable, str(HERE / "dispatcher-runner.py")], env=env,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            try:
+                deadline = time.monotonic() + 5
+                while not sock.exists() and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                self.assertTrue(sock.exists())
+                for models in (None, [{"provider": model_control.CLAUDE_PROVIDER, "model": "claude-sonnet-5-6"}]):
+                    body = {"id": "a" * 26, "role": "lead", "prompt": "hello"}
+                    if models is not None:
+                        body["models"] = models
+                    conn = http.client.HTTPConnection("runner", timeout=5)
+                    conn.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                    conn.sock.connect(str(sock))
+                    try:
+                        conn.request("POST", "/runs", json.dumps(body), {"Content-Type": "application/json"})
+                        response = conn.getresponse()
+                        self.assertEqual(response.status, 400)
+                        response.read()
+                    finally:
+                        conn.close()
+            finally:
+                proc.terminate()
+                proc.wait(timeout=10)
+
+    def test_agent_runtime_rejects_claude_and_keeps_other_models(self):
+        claude = [{"provider": model_control.CLAUDE_PROVIDER, "model": "claude-sonnet-5-6"}]
+        glm = [{"provider": "zai", "model": "glm-5.4"}]
+        with mock.patch.dict(os.environ, {"AITOWN_AGENTS_ENABLED": "1"}):
+            with self.assertRaises(ValueError):
+                model_control.validate_models("lead", claude)
+            self.assertEqual(model_control.validate_models("lead", glm), glm)
+        with mock.patch.dict(os.environ, {"AITOWN_AGENTS_ENABLED": "0"}):
+            self.assertEqual(model_control.validate_models("lead", claude), claude)
+
     def test_validation_rules(self):
         self.assertEqual(len(model_control.validate_models("lead", [
             {"provider": model_control.CLAUDE_PROVIDER, "model": "claude-sonnet-5-6"},
