@@ -18,7 +18,12 @@ func TestTelegramTemplatesMatchGitHubForms(t *testing.T) {
 			}
 			var form struct {
 				Body []struct {
-					ID          string `yaml:"id"`
+					ID         string `yaml:"id"`
+					Attributes struct {
+						Options []struct {
+							Label string `yaml:"label"`
+						} `yaml:"options"`
+					} `yaml:"attributes"`
 					Validations struct {
 						Required bool `yaml:"required"`
 					} `yaml:"validations"`
@@ -31,6 +36,21 @@ func TestTelegramTemplatesMatchGitHubForms(t *testing.T) {
 			for _, f := range form.Body {
 				if f.ID != "sensitive" {
 					expected[f.ID] = f.Validations.Required
+					continue
+				}
+				areas := map[string]bool{
+					"Touches database schema, migrations, or data access": true,
+					"Touches login, authentication, or authorization":     true,
+					"Touches payments or billing":                         true,
+				}
+				for _, option := range f.Attributes.Options {
+					if !areas[option.Label] {
+						t.Errorf("unmatched GitHub sensitive option: %s", option.Label)
+					}
+					delete(areas, option.Label)
+				}
+				if len(areas) != 0 {
+					t.Errorf("GitHub sensitive options missing: %v", areas)
 				}
 			}
 			actual := map[string]bool{}
