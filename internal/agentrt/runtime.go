@@ -29,18 +29,21 @@ type Config struct {
 }
 
 type Runtime struct {
-	cfg         Config
-	store       *store
-	mu          sync.Mutex
-	active      map[string]*activeRun
-	busy        map[CLI]int
-	draining    bool
-	recovering  bool
-	cleanup     int
-	checkBusy   bool
-	checkCancel context.CancelFunc
-	checks      map[string]checkRecord
-	wg          sync.WaitGroup
+	cfg            Config
+	store          *store
+	mu             sync.Mutex
+	active         map[string]*activeRun
+	busy           map[CLI]int
+	draining       bool
+	recovering     bool
+	cleanup        int
+	checkBusy      bool
+	checkCancel    context.CancelFunc
+	checks         map[string]checkRecord
+	logins         map[CLI]LoginState
+	loginAvailable map[CLI]bool
+	loginStop      context.CancelFunc
+	wg             sync.WaitGroup
 }
 
 type activeRun struct {
@@ -99,7 +102,7 @@ func New(cfg Config) (*Runtime, error) {
 	if err != nil {
 		return nil, err
 	}
-	r := &Runtime{cfg: cfg, store: s, active: map[string]*activeRun{}, busy: map[CLI]int{}, checks: map[string]checkRecord{}}
+	r := &Runtime{cfg: cfg, store: s, active: map[string]*activeRun{}, busy: map[CLI]int{}, checks: map[string]checkRecord{}, logins: map[CLI]LoginState{}, loginAvailable: map[CLI]bool{}}
 	if err = r.loadChecks(); err != nil {
 		return nil, err
 	}
@@ -122,6 +125,7 @@ func New(cfg Config) (*Runtime, error) {
 		r.wg.Add(1)
 		go r.recoverRuns(pending)
 	}
+	r.startLogins()
 	return r, nil
 }
 

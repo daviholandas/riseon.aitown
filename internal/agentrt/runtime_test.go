@@ -171,8 +171,14 @@ func testRuntime(t *testing.T, mode string) (*Runtime, *testSandboxes, *http.Cli
 	if err != nil {
 		t.Fatal(err)
 	}
+	r.mu.Lock()
+	r.logins[Claude] = LoginState{SignedIn: true, Version: "test-version"}
+	r.loginAvailable[Claude] = true
+	r.logins[Codex] = LoginState{SignedIn: true, Version: "test-version"}
+	r.loginAvailable[Codex] = true
 	r.checks[checkKey(Claude, "test-version", "")] = checkRecord{CLI: Claude, Version: "test-version", OK: true}
 	r.checks[checkKey(Codex, "test-version", "")] = checkRecord{CLI: Codex, Version: "test-version", OK: true}
+	r.mu.Unlock()
 	path := filepath.Join(t.TempDir(), "runtime.sock")
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() { _ = r.ServeUnix(ctx, path) }()
@@ -540,5 +546,25 @@ func TestAGYCheckUsesReviewer(t *testing.T) {
 	session := <-connector.sessions
 	if session.req.Role != Reviewer {
 		t.Fatalf("role %s", session.req.Role)
+	}
+}
+
+type slowLoginHost struct{ testHost }
+
+func (slowLoginHost) Login(ctx context.Context) (LoginState, error) {
+	<-ctx.Done()
+	return LoginState{}, ctx.Err()
+}
+func TestLoginRefreshDoesNotBlockStatus(t *testing.T) {
+	sb := &testSandboxes{boxes: map[string]*testBox{}}
+	r, err := New(Config{StateDir: t.TempDir(), Sandboxes: sb, Hosts: map[CLI]Host{Claude: slowLoginHost{}}, Connectors: map[CLI]Connector{Claude: &testConnector{cli: Claude}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.loginStop()
+	start := time.Now()
+	status := r.status(context.Background(), Claude, "")
+	if status.Available || time.Since(start) > 100*time.Millisecond {
+		t.Fatalf("status blocked or available: %#v", status)
 	}
 }

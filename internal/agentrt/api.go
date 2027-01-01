@@ -133,13 +133,14 @@ func (r *Runtime) postRun(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	r.mu.Unlock()
-	ctx, cancel := context.WithTimeout(req.Context(), 5*time.Second)
-	state, err := host.Login(ctx)
-	cancel()
-	if err != nil || !state.SignedIn || state.Version == "" {
+	r.mu.Lock()
+	state, available := r.logins[in.CLI], r.loginAvailable[in.CLI]
+	r.mu.Unlock()
+	if !available || !state.SignedIn || state.Version == "" {
 		problem(w, 503, "CLI login unavailable")
 		return
 	}
+
 	r.mu.Lock()
 	if r.draining || r.recovering || r.cleanup > 0 {
 		r.mu.Unlock()

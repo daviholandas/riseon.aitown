@@ -66,20 +66,14 @@ type cliStatus struct {
 
 func (r *Runtime) status(ctx context.Context, cli CLI, model string) cliStatus {
 	s := cliStatus{CLI: cli}
-	h := r.cfg.Hosts[cli]
-	if h != nil && r.cfg.Connectors[cli] != nil {
-		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		login, err := h.Login(ctx)
-		cancel()
-		if err == nil {
-			s.Available = true
-			s.SignedIn = login.SignedIn
-			s.Version = login.Version
-			s.ExpiresAt = login.ExpiresAt
-		}
-	}
+
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	login := r.logins[cli]
+	s.Available = r.loginAvailable[cli]
+	s.SignedIn = login.SignedIn
+	s.Version = login.Version
+	s.ExpiresAt = login.ExpiresAt
 	s.Running = r.busy[cli]
 	s.MaxRuns = r.cfg.CLIMaxRuns[cli]
 	s.Models = []modelStatus{}
@@ -135,13 +129,14 @@ func (r *Runtime) checkCLI(w http.ResponseWriter, req *http.Request, cli CLI) {
 		problem(w, 404, "unknown CLI")
 		return
 	}
-	ctx, cancel := context.WithTimeout(req.Context(), 5*time.Second)
-	login, err := h.Login(ctx)
-	cancel()
-	if err != nil || !login.SignedIn || login.Version == "" {
+	r.mu.Lock()
+	login, available := r.logins[cli], r.loginAvailable[cli]
+	r.mu.Unlock()
+	if !available || !login.SignedIn || login.Version == "" {
 		problem(w, 503, "CLI login unavailable")
 		return
 	}
+
 	r.mu.Lock()
 	if r.draining || r.recovering || r.cleanup > 0 {
 		r.mu.Unlock()
@@ -175,12 +170,13 @@ func (r *Runtime) checkCLI(w http.ResponseWriter, req *http.Request, cli CLI) {
 	}
 	r.mu.Lock()
 	r.checks[checkKey(cli, login.Version, input.Model)] = record
-	err = r.saveChecks()
+	err := r.saveChecks()
 	r.mu.Unlock()
 	if err != nil {
 		problem(w, 503, "check could not be saved")
 		return
 	}
+	go r.refreshLogin(context.Background(), cli)
 	reply(w, 200, r.status(req.Context(), cli, input.Model))
 }
 func (r *Runtime) performCheck(parent context.Context, cli CLI, model string, h Host, c Connector) (resultErr error) {
