@@ -1,0 +1,14 @@
+{
+  "program": "/usr/local/bin/omp",
+  "allow_env": [],
+  "env": {
+    "HOME": "/home/agent",
+    "PATH": "/usr/local/bin:/usr/bin:/bin"
+  },
+  "login": [],
+  "version": [
+    "/usr/local/bin/omp",
+    "--version"
+  ],
+  "max_processes": 64
+}
