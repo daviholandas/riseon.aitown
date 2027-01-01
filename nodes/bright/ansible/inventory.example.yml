@@ -32,6 +32,9 @@ all:
           headscale_state_sha256: ""
           # Phase 2 only. Run phase 1 first, then connect as ops over the tailnet.
           bright_factory_enabled: false
+          # Optional owner-only commands on the same bot. Requires private notifications to this numeric owner ID.
+          bright_telegram_commands_enabled: false
+          bright_telegram_owner_id: ""
           # Optional factory Telegram notifications sent by the dispatcher via notify-gateway.
           # Reuses TELEGRAM_BOT_TOKEN from bright_gateway_env; set TELEGRAM_CHAT_ID in bright_notify_env.
           bright_notifications_enabled: false
