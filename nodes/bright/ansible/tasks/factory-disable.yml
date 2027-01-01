@@ -10,7 +10,7 @@
       - --filter
       - label=com.docker.compose.service={{ item }}
   loop: >-
-    {{ ['hermes', 'dispatcher', 'dispatcher-egress-proxy', 'hermes-egress-proxy', 'credential-gateway',
+    {{ ['hermes', 'hermes-runner', 'dispatcher', 'dispatcher-egress-proxy', 'hermes-egress-proxy', 'credential-gateway',
         'notify-gateway', 'metrics-query', 'sandbox-broker', 'sandbox-egress-proxy']
        + ['agent-runtime', 'agent-claude', 'agent-claude-egress', 'agent-codex', 'agent-codex-egress',
           'agent-agy', 'agent-agy-egress', 'agent-omp', 'agent-omp-gateway'] }}
@@ -48,8 +48,9 @@
 
 - name: Remove the unused factory overlay
   ansible.builtin.file:
-    path: "{{ bright_stack_dir }}/compose.factory.yaml"
+    path: "{{ bright_stack_dir }}/{{ item }}"
     state: absent
+  loop: [compose.factory.yaml, compose.telegram.yaml, telegram]
 
 # The agent login volumes are retained like the other named volumes; the overlay, its files and the omp gateway
 # keys go with the factory.

@@ -20,6 +20,8 @@
     bright_factory_compose: >-
       env -i HOME=/root PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
       {{ bright_compose }} -f {{ bright_stack_dir }}/compose.yaml -f {{ bright_stack_dir }}/compose.factory.yaml
+      {{ ('-f ' ~ bright_stack_dir ~ '/compose.telegram.yaml')
+         if (bright_telegram_commands_enabled | default(false) | bool) else '' }}
     bright_agents_compose: >-
       env -i HOME=/root PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
       {{ bright_compose }} -f {{ bright_stack_dir }}/compose.yaml -f {{ bright_stack_dir }}/compose.factory.yaml

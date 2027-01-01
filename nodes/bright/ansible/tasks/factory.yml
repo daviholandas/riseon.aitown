@@ -149,6 +149,16 @@
   when: bright_notifications_enabled | default(false) | bool
   no_log: true
 
+- name: Check the Telegram command owner and approval notification chat
+  ansible.builtin.assert:
+    that:
+      - bright_notifications_enabled | default(false) | bool
+      - bright_telegram_owner_id | default('') | string is match('^[1-9][0-9]{0,15}$')
+      - bright_telegram_owner_id | string == bright_notify_env.TELEGRAM_CHAT_ID | string
+    quiet: true
+    fail_msg: Telegram commands require notifications to the same positive private chat ID as bright_telegram_owner_id.
+  when: bright_telegram_commands_enabled | default(false) | bool
+
 - name: Check that service environment values are single-line strings
   ansible.builtin.assert:
     that:
@@ -219,6 +229,7 @@
     mode: "0644"
   loop:
     - compose.factory.yaml
+    - compose.telegram.yaml
     - caddy/Caddyfile.factory
     - credential-gateway/routes.yaml
     - credential-gateway/notify-routes.yaml
@@ -237,6 +248,30 @@
 - name: Write the sandbox toolchain additions from the inventory
   ansible.builtin.include_tasks:
     file: toolchains-extra.yml
+
+- name: Create the private Telegram command socket directory
+  ansible.builtin.file:
+    path: "{{ bright_stack_dir }}/telegram"
+    state: directory
+    owner: "1000"
+    group: "1000"
+    mode: "0700"
+  when: bright_telegram_commands_enabled | default(false) | bool
+
+- name: Generate the Telegram command key
+  ansible.builtin.command:
+    argv: [sh, -c, 'umask 077 && openssl rand -hex 32 > "$1"', _, "{{ bright_stack_dir }}/telegram/caller-key"]
+    creates: "{{ bright_stack_dir }}/telegram/caller-key"
+  no_log: true
+  when: bright_telegram_commands_enabled | default(false) | bool
+
+- name: Give only the command containers read access to the caller key
+  ansible.builtin.file:
+    path: "{{ bright_stack_dir }}/telegram/caller-key"
+    owner: "1000"
+    group: "1000"
+    mode: "0400"
+  when: bright_telegram_commands_enabled | default(false) | bool
 
 - name: Generate a persistent notification caller key when none is supplied
   ansible.builtin.command:
@@ -386,6 +421,27 @@
     label: "{{ item.item.item }}"
   changed_when: true
 
+- name: Find the dedicated role runner when Telegram commands are disabled
+  ansible.builtin.command: >-
+    docker ps -aq --filter label=com.docker.compose.project=aitown-bright --filter label=com.docker.compose.service=hermes-runner
+  register: telegram_runner_existing
+  changed_when: false
+  when: not (bright_telegram_commands_enabled | default(false) | bool)
+
+- name: Stop and remove the dedicated runner before the default Hermes runner starts
+  ansible.builtin.command: "docker stop -t 180 {{ telegram_runner_existing.stdout }}"
+  changed_when: true
+  when:
+    - not (bright_telegram_commands_enabled | default(false) | bool)
+    - telegram_runner_existing.stdout | length > 0
+
+- name: Remove the stopped dedicated runner
+  ansible.builtin.command: "docker rm {{ telegram_runner_existing.stdout }}"
+  changed_when: true
+  when:
+    - not (bright_telegram_commands_enabled | default(false) | bool)
+    - telegram_runner_existing.stdout | length > 0
+
 # The dispatcher starts last, once its configuration is complete: it needs the address of the metrics route, which
 # exists only after Compose created the dispatcher network.
 - name: Start factory services and update Caddy
@@ -394,6 +450,12 @@
     sandbox-broker credential-gateway hermes dispatcher-egress-proxy metrics-query caddy vmauth
   register: factory_up
   changed_when: factory_up.stderr is search('(Created|Recreated|Started)')
+
+- name: Start the dedicated role runner after the interactive gateway is recreated
+  ansible.builtin.command: "{{ bright_factory_compose }} up -d --pull never --wait --no-deps hermes-runner"
+  register: telegram_runner_up
+  changed_when: telegram_runner_up.stderr is search('(Created|Recreated|Started)')
+  when: bright_telegram_commands_enabled | default(false) | bool
 
 - name: Look for a notification gateway that is already running
   ansible.builtin.command: "{{ bright_factory_compose }} --profile notify ps -q notify-gateway"
@@ -476,3 +538,9 @@
   retries: 15
   delay: 2
   until: dispatcher_health.rc == 0
+
+- name: Remove the command socket and key once both consumers are off the overlay
+  ansible.builtin.file:
+    path: "{{ bright_stack_dir }}/telegram"
+    state: absent
+  when: not (bright_telegram_commands_enabled | default(false) | bool)

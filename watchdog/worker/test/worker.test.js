@@ -245,3 +245,11 @@ test("existing Bright Durable Object state continues working without migration",
   assert.equal(texts.length, 1);
   assert.match(texts[0], /^bright: Hermes parou\. O vigia fez 2 tentativas de reinício\. Confira o serviço no bright\.$/);
 });
+
+test("bright accepts hermes-runner target while handover rejects it", () => {
+  const base = Date.now();
+  const event = { seq: 1, code: "container-stopped", target: "hermes-runner", kind: "owner", attempts: 1 };
+  assert.equal(validPacket(valid(base, [event]), "bright"), true);
+  assert.equal(validPacket(valid(base, [{ ...event, attempts: 0 }]), "handover"), false);
+  assert.match(eventText("bright", event, "bright"), /^bright: executor do Hermes parou\. O vigia fez 1 tentativa de reinício\. Confira o serviço no bright\.$/);
+});

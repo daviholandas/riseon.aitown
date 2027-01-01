@@ -298,6 +298,7 @@ Caddy, no dashboard password and no Caddy link for Hermes.
 | `bright_gateway_env.TELEGRAM_BOT_TOKEN` | Dedicated Hermes bot. Limit authorized chats in Hermes before enabling Telegram. Also reused by `notify-gateway` when `bright_notifications_enabled: true`. |
 | `bright_notify_env.TELEGRAM_CHAT_ID` | Owner chat id for dispatcher notifications (numeric, e.g. user or group id). Required only when `bright_notifications_enabled: true`. |
 | `bright_notify_env.NOTIFY_CALLER_KEY` | Optional shared bearer key between the dispatcher and `notify-gateway` (at least 32 characters). When omitted, the installer generates one once on the node at `notify-gateway/.caller-key` (mode 0600) and retains it across reruns. |
+| `bright_telegram_commands_enabled` / `bright_telegram_owner_id` | Optional deterministic Telegram commands overlay (`compose.telegram.yaml`, off by default). Requires `bright_notifications_enabled: true` with `bright_notify_env.TELEGRAM_CHAT_ID` equal to the positive numeric `bright_telegram_owner_id`. Generates a dedicated `telegram/caller-key` (UID 1000, mode 0400) shared only between `dispatcher` and the interactive `hermes` gateway; moves role runs to `hermes-runner`. |
 | `bright_gateway_env.FIRECRAWL_API_KEY` | Dedicated Firecrawl project, optional. The gateway enforces URL provenance for page fetches. |
 | `bright_gateway_env.AITOWN_VM_READ_TOKEN` | Optional read-only metrics identity, with `AITOWN_VICTORIAMETRICS_UPSTREAM` pointing to the approved Tailnet HTTPS endpoint. |
 
@@ -392,8 +393,8 @@ Headscale, Caddy and Hermes.
 
 ### Roll back
 
-Set `bright_factory_enabled: false` and rerun step 5 over the tailnet as `ops`. This stops the factory containers (including `notify-gateway`) and
-workers, restores Caddy's phase 1 configuration and removes the factory credential files (including `notify-gateway/.env` and `notify-gateway/.caller-key`). To disable only notifications, set `bright_notifications_enabled: false` and rerun step 5. Named volumes, including
+Set `bright_factory_enabled: false` and rerun step 5 over the tailnet as `ops`. This stops the factory containers (including `notify-gateway` and `hermes-runner`) and
+workers, restores Caddy's phase 1 configuration and removes the factory credential files (including `notify-gateway/.env`, `notify-gateway/.caller-key`, and `telegram/`). To disable only Telegram commands, set `bright_telegram_commands_enabled: false` and rerun step 5. To disable only notifications, set `bright_notifications_enabled: false` and rerun step 5 (disable Telegram commands first). Named volumes, including
 the dispatcher's state, remain available for reactivation. The retired `hermes` DNS record does not come back.
 For an image-only rollback, keep the factory enabled and restore the previous approved revision and its digests (six,
 plus the five agent digests when `bright_agents_enabled` is true). To remove only the agents while keeping the

@@ -10,6 +10,9 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -94,10 +97,39 @@ func run() error {
 	h := &http.Server{Addr: env("DISPATCHER_LISTEN", ":8080"), Handler: service.Handler(), ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10,
 		BaseContext: func(net.Listener) context.Context { return ctx }}
+	servers := []*http.Server{h}
+	listeners := []net.Listener{}
+	if path := os.Getenv("DISPATCHER_TELEGRAM_SOCKET"); path != "" {
+		owner, err := strconv.ParseInt(os.Getenv("DISPATCHER_TELEGRAM_OWNER"), 10, 64)
+		if err != nil {
+			return errors.New("invalid Telegram command owner ID")
+		}
+		key, err := os.ReadFile(filepath.Join(filepath.Dir(path), "caller-key"))
+		if err != nil {
+			return errors.New("could not read the Telegram command key")
+		}
+		handler, err := service.TelegramHandler(owner, strings.TrimSpace(string(key)))
+		clear(key)
+		if err != nil {
+			return err
+		}
+		socket, err := listenTelegram(path)
+		if err != nil {
+			return err
+		}
+		defer socket.Close()
+		listeners = append(listeners, socket)
+		servers = append(servers, &http.Server{Handler: handler, ReadHeaderTimeout: 3 * time.Second,
+			ReadTimeout: 5 * time.Second, IdleTimeout: 5 * time.Second, MaxHeaderBytes: 4096,
+			BaseContext: h.BaseContext})
+	}
 	pollDone := make(chan struct{})
 	go func() { defer close(pollDone); service.Run(ctx, 15*time.Second) }()
-	httpDone := make(chan error, 1)
+	httpDone := make(chan error, len(servers))
 	go func() { httpDone <- h.ListenAndServe() }()
+	for i, listener := range listeners {
+		go func() { httpDone <- servers[i+1].Serve(listener) }()
+	}
 	select {
 	case err = <-httpDone:
 		cancel()
@@ -105,10 +137,35 @@ func run() error {
 	}
 	shutdown, stop := context.WithTimeout(context.Background(), 10*time.Second)
 	defer stop()
-	shutdownErr := h.Shutdown(shutdown)
+	var shutdownErr error
+	for _, server := range servers {
+		shutdownErr = errors.Join(shutdownErr, server.Shutdown(shutdown))
+	}
 	<-pollDone
 	if err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
 	return shutdownErr
+}
+
+func listenTelegram(path string) (net.Listener, error) {
+	if info, err := os.Lstat(path); err == nil {
+		if info.Mode().Type() != os.ModeSocket {
+			return nil, errors.New("Telegram command socket path is occupied")
+		}
+		if err := os.Remove(path); err != nil {
+			return nil, err
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	socket, err := net.Listen("unix", path)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.Chmod(path, 0600); err != nil {
+		_ = socket.Close()
+		return nil, err
+	}
+	return socket, nil
 }

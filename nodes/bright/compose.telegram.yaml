@@ -1,0 +1,38 @@
+# Optional overlay for the owner-only command plugin. Only the dispatcher and
+# the interactive gateway see this Unix socket and its dedicated key file.
+services:
+  dispatcher:
+    environment:
+      DISPATCHER_TELEGRAM_SOCKET: /run/aitown-telegram/command.sock
+      DISPATCHER_TELEGRAM_OWNER: ${AITOWN_TELEGRAM_OWNER:?set the Telegram owner ID}
+    volumes:
+      - ./telegram:/run/aitown-telegram
+  hermes:
+    # Interactive Telegram gateway only (no role runner). Measured in aitown/hermes:dev:
+    # ~250 MiB bare idle, 419.7 MiB live in the Bright VM right after startup with
+    # aitown-telegram enabled, and ~427 MiB with agent modules loaded.
+    mem_limit: 1024m
+    environment:
+      AITOWN_DISPATCH_RUNNER: "0"
+      AITOWN_TELEGRAM_COMMANDS: "1"
+      AITOWN_TELEGRAM_OWNER: ${AITOWN_TELEGRAM_OWNER:?set the Telegram owner ID}
+      TELEGRAM_ALLOWED_USERS: ${AITOWN_TELEGRAM_OWNER:?set the Telegram owner ID}
+    volumes:
+      - ./telegram:/run/aitown-telegram:ro
+  hermes-runner:
+    # Resolve against the base definition, without the command socket, key or
+    # environment above. The separate container also has a private PID namespace.
+    extends:
+      file: compose.factory.yaml
+      service: hermes
+    container_name: aitown-hermes-runner
+    command: ["dispatcher-runner"]
+    # Role runs only. Measured: ~25 MiB idle, 718 MiB peak on a short one-shot,
+    # and ~1,000 MiB peak on a full fake-model run (compose.factory.yaml).
+    mem_limit: 2048m
+    healthcheck:
+      test:
+        - CMD
+        - /opt/venv/bin/python3
+        - -c
+        - "import sys; sys.path.insert(0, '/usr/local/lib/aitown'); import healthcheck; healthcheck.check_runner()"

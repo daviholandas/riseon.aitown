@@ -5,10 +5,18 @@ HERMES_HOME="${HERMES_HOME:-/var/lib/aitown/hermes-home}"
 export HERMES_HOME
 mkdir -p "${HERMES_HOME}/memory"
 
-if [[ "${1:-}" == hermes && "${2:-}" == gateway && "${3:-}" == run ]]; then
-  # Clear profiles abandoned by a previous container before starting either service.
+sweep_roles() {
+  # Clear profiles abandoned by a previous runner before starting its replacement.
   /opt/venv/bin/python3 /usr/local/bin/aitown-hermes-role --sweep-abandoned \
     || echo "aitown-hermes-entrypoint: could not sweep abandoned run homes" >&2
+}
+
+if [[ "${1:-}" == dispatcher-runner ]]; then
+  sweep_roles
+  exec /opt/venv/bin/python3 /usr/local/lib/aitown/dispatcher-runner.py
+fi
+
+if [[ "${1:-}" == hermes && "${2:-}" == gateway && "${3:-}" == run ]]; then
   # The Lead's gateway. Its tools run in the sandbox through the plugin (terminal.backend in the
   # image's Lead config); without a task ID each session gets its own scratch workspace.
   python3 /usr/local/lib/aitown/configure-runtime.py "${HERMES_HOME}"
@@ -16,6 +24,7 @@ if [[ "${1:-}" == hermes && "${2:-}" == gateway && "${3:-}" == run ]]; then
   unset AITOWN_SANDBOX_TASK_ID
   cd /
   if [[ "${AITOWN_DISPATCH_RUNNER:-0}" == 1 ]]; then
+    sweep_roles
     python3 /usr/local/lib/aitown/dispatcher-runner.py &
     runner=$!
     "$@" &

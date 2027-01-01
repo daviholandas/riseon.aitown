@@ -37,6 +37,12 @@ var factory = []service{
 	{"hermes-egress-proxy", "aitown-hermes-egress-proxy"}, {"hermes", "aitown-hermes"},
 }
 
+// The dedicated Telegram role runner (compose.telegram.yaml): checked only while its command key exists
+// (bright_telegram_commands_enabled).
+var telegram = []service{
+	{"hermes-runner", "aitown-hermes-runner"},
+}
+
 // The agent CLIs and their runtime (compose.agents.yaml): optional like notify-gateway and checked only while the
 // overlay is installed (bright_agents_enabled).
 var agents = []service{
@@ -309,6 +315,7 @@ func (s *state) check(now time.Time, save func() error) error {
 		phase2 := fileExists("/opt/aitown/nodes/bright/compose.factory.yaml")
 		notifyEnabled := fileExists("/opt/aitown/nodes/bright/notify-gateway/.env")
 		agentsEnabled := phase2 && fileExists("/opt/aitown/nodes/bright/compose.agents.yaml")
+		telegramEnabled := fileExists("/opt/aitown/nodes/bright/telegram/caller-key")
 		headscale := os.Getenv("WATCHDOG_HEADSCALE_CERT")
 		factoryCert := os.Getenv("WATCHDOG_FACTORY_CERT")
 		clock, clockErr := run(4*time.Second, "/usr/bin/timedatectl", "show", "-p", "NTPSynchronized", "--value")
@@ -358,13 +365,17 @@ func (s *state) check(now time.Time, save func() error) error {
 		if err := s.step("disk", now, func() finding { return limitRepair("disk", s.diskFinding(dockerRoot)) }, save); err != nil {
 			return err
 		}
-		for i, svc := range slices.Concat(platform, factory, agents) {
+		for i, svc := range slices.Concat(platform, factory, telegram, agents) {
 			key := "container/" + svc.Name
 			if svc.Name == "notify-gateway" && (!phase2 || !notifyEnabled) {
 				delete(s.Problems, key)
 				continue
 			}
-			if i >= len(platform)+len(factory) && !agentsEnabled {
+			if svc.Name == "hermes-runner" && (!phase2 || !telegramEnabled) {
+				delete(s.Problems, key)
+				continue
+			}
+			if i >= len(platform)+len(factory)+len(telegram) && !agentsEnabled {
 				delete(s.Problems, key)
 				continue
 			}
