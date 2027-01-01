@@ -130,6 +130,8 @@ func (s *testSession) Prompt(context.Context, string) error                { ret
 func (s *testSession) Close()                                              { s.once.Do(func() { close(s.stop) }) }
 func (s *testSession) Wait(ctx context.Context) (Outcome, error) {
 	switch s.mode {
+	case "retry":
+		s.req.Emit(Event{Kind: EventRetry, Failure: &Error{Kind: FailQuota, Message: "quota"}})
 	case "eventerror":
 		s.req.Emit(Event{Kind: EventModel, Provider: "provider", Model: "model", Usage: Usage{Input: 4, Output: 2, Known: true}})
 		return Outcome{}, &Error{Kind: FailProvider, Message: "failed"}
@@ -579,6 +581,17 @@ func TestErrorKeepsUsageAndModel(t *testing.T) {
 	callTest(t, c, "POST", "/runs", runRequest{ID: id, Role: Engineer, CLI: Claude, Prompt: "work"})
 	result := waitResult(t, c, id)
 	if result.Input != 4 || result.Output != 2 || result.Provider != "provider" || result.Model != "model" || result.FailureKind != FailProvider {
+		t.Fatalf("%#v", result)
+	}
+}
+
+func TestRetryWithoutTime(t *testing.T) {
+	_, _, c, cancel := testRuntime(t, "retry")
+	defer cancel()
+	id := testID(53)
+	callTest(t, c, "POST", "/runs", runRequest{ID: id, Role: Engineer, CLI: Claude, Prompt: "work"})
+	result := waitResult(t, c, id)
+	if result.FailureKind != FailQuota || result.RetryAt != 0 {
 		t.Fatalf("%#v", result)
 	}
 }

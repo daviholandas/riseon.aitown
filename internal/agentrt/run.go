@@ -322,7 +322,9 @@ func (r *Runtime) follow(ctx context.Context, a *activeRun, box Sandbox, s Sessi
 				}
 			case EventRetry:
 				if e.Failure != nil && e.Failure.Kind == FailQuota {
-					res.RetryAt = e.Failure.RetryAt.Unix()
+					if !e.Failure.RetryAt.IsZero() {
+						res.RetryAt = e.Failure.RetryAt.Unix()
+					}
 					return stop("", FailQuota)
 				}
 			}
