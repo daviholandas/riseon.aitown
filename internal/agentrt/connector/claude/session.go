@@ -109,6 +109,17 @@ func (s *session) begin(ctx context.Context, prompt string) error {
 		}
 		return &agentrt.Error{Kind: agentrt.FailAgent, Message: "claude did not read the prompt"}
 	}
+	// A Cancel that reached the process before the prompt interrupted nothing.
+	s.mu.Lock()
+	var again []byte
+	if t.canceling && !t.finished {
+		s.requests++
+		again = interruptLine(s.requests)
+	}
+	s.mu.Unlock()
+	if again != nil {
+		_ = s.write(again)
+	}
 	select {
 	case <-t.accepted:
 	case <-t.done:
