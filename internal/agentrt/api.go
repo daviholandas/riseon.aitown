@@ -167,8 +167,14 @@ func (r *Runtime) postRun(w http.ResponseWriter, req *http.Request) {
 		problem(w, 503, "receipt unavailable")
 		return
 	}
-	c := r.checks[checkKey(in.CLI, state.Version, in.Model)]
-	if !c.OK {
+	okCheck := false
+	for _, c := range r.checks {
+		if c.CLI == in.CLI && c.Version == state.Version && c.OK {
+			okCheck = true
+			break
+		}
+	}
+	if !okCheck {
 		r.mu.Unlock()
 		problem(w, 503, "CLI has not passed its check for this version and model")
 		return

@@ -169,8 +169,8 @@ func testRuntime(t *testing.T, mode string) (*Runtime, *testSandboxes, *http.Cli
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.checks[checkKey(Claude, "test-version", "")] = checkRecord{OK: true}
-	r.checks[checkKey(Codex, "test-version", "")] = checkRecord{OK: true}
+	r.checks[checkKey(Claude, "test-version", "")] = checkRecord{CLI: Claude, Version: "test-version", OK: true}
+	r.checks[checkKey(Codex, "test-version", "")] = checkRecord{CLI: Codex, Version: "test-version", OK: true}
 	path := filepath.Join(t.TempDir(), "runtime.sock")
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() { _ = r.ServeUnix(ctx, path) }()
@@ -502,5 +502,28 @@ func TestSilencePausesDuringToolCall(t *testing.T) {
 	result := waitResult(t, client, id)
 	if result.StopReason != "silent" {
 		t.Fatalf("%#v", result)
+	}
+}
+
+func TestEligibilityUsesAnyCheckedModel(t *testing.T) {
+	r, _, client, cancel := testRuntime(t, "hold")
+	defer cancel()
+	r.mu.Lock()
+	delete(r.checks, checkKey(Claude, "test-version", ""))
+	r.checks[checkKey(Claude, "test-version", "good")] = checkRecord{CLI: Claude, Version: "test-version", Model: "good", OK: true}
+	r.checks[checkKey(Claude, "test-version", "bad")] = checkRecord{CLI: Claude, Version: "test-version", Model: "bad"}
+	r.mu.Unlock()
+	status, b := callTest(t, client, "GET", "/clis", nil)
+	if status != 200 || !bytes.Contains(b, []byte(`"model":"good"`)) || !bytes.Contains(b, []byte(`"check_ok":true`)) {
+		t.Fatalf("%d %s", status, b)
+	}
+	status, b = callTest(t, client, "POST", "/runs", runRequest{ID: testID(51), Role: Engineer, CLI: Claude, Model: "other", Prompt: "work"})
+	if status != 202 {
+		t.Fatalf("%d %s", status, b)
+	}
+	ctx, done := context.WithTimeout(context.Background(), time.Second)
+	defer done()
+	if err := r.Drain(ctx); err != nil {
+		t.Fatal(err)
 	}
 }

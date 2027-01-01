@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -42,17 +43,25 @@ func (r *Runtime) saveChecks() error {
 	return writeAtomic(r.store.dir, filepath.Join(r.store.dir, "checks.json"), b)
 }
 
+type modelStatus struct {
+	Model     string    `json:"model"`
+	OK        bool      `json:"ok"`
+	CheckedAt time.Time `json:"checked_at"`
+	Error     string    `json:"error,omitempty"`
+}
+
 type cliStatus struct {
-	CLI        CLI       `json:"cli"`
-	Version    string    `json:"version"`
-	Available  bool      `json:"available"`
-	SignedIn   bool      `json:"signed_in"`
-	ExpiresAt  time.Time `json:"expires_at,omitzero"`
-	CheckedAt  time.Time `json:"checked_at,omitzero"`
-	CheckOK    bool      `json:"check_ok"`
-	CheckError string    `json:"check_error,omitempty"`
-	Running    int       `json:"running"`
-	MaxRuns    int       `json:"max_runs"`
+	Models     []modelStatus `json:"models"`
+	CLI        CLI           `json:"cli"`
+	Version    string        `json:"version"`
+	Available  bool          `json:"available"`
+	SignedIn   bool          `json:"signed_in"`
+	ExpiresAt  time.Time     `json:"expires_at,omitzero"`
+	CheckedAt  time.Time     `json:"checked_at,omitzero"`
+	CheckOK    bool          `json:"check_ok"`
+	CheckError string        `json:"check_error,omitempty"`
+	Running    int           `json:"running"`
+	MaxRuns    int           `json:"max_runs"`
 }
 
 func (r *Runtime) status(ctx context.Context, cli CLI, model string) cliStatus {
@@ -73,10 +82,21 @@ func (r *Runtime) status(ctx context.Context, cli CLI, model string) cliStatus {
 	defer r.mu.Unlock()
 	s.Running = r.busy[cli]
 	s.MaxRuns = r.cfg.CLIMaxRuns[cli]
-	c := r.checks[checkKey(cli, s.Version, model)]
-	s.CheckedAt = c.CheckedAt
-	s.CheckOK = c.OK
-	s.CheckError = c.Error
+	s.Models = []modelStatus{}
+	for _, c := range r.checks {
+		if c.CLI != cli || c.Version != s.Version {
+			continue
+		}
+		s.Models = append(s.Models, modelStatus{c.Model, c.OK, c.CheckedAt, c.Error})
+		if c.OK {
+			s.CheckOK = true
+		}
+		if c.CheckedAt.After(s.CheckedAt) {
+			s.CheckedAt = c.CheckedAt
+			s.CheckError = c.Error
+		}
+	}
+	sort.Slice(s.Models, func(i, j int) bool { return s.Models[i].Model < s.Models[j].Model })
 	return s
 }
 func (r *Runtime) listCLIs(w http.ResponseWriter, req *http.Request) {
