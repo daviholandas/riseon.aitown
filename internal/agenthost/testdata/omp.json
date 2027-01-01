@@ -2,10 +2,10 @@
   "program": "/usr/local/bin/omp",
   "allow_env": [],
   "env": {
-    "HOME": "/home/agent",
+    "HOME": "{{work_dir}}",
     "PATH": "/usr/local/bin:/usr/bin:/bin"
   },
-  "login": [],
+  "no_login": true,
   "version": [
     "/usr/local/bin/omp",
     "--version"
