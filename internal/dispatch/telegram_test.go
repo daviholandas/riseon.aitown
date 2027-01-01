@@ -712,3 +712,19 @@ func TestTelegramStatusCountsOwnerMerge(t *testing.T) {
 		t.Fatalf("owner count differs from dashboard: %+v", got)
 	}
 }
+
+func TestTelegramStatusShowsBothNodes(t *testing.T) {
+	s, _, h, _, _ := newTelegramTestService(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.Contains(r.URL.Query().Get("query"), "node-exporter") {
+			t.Errorf("wrong metric query: %s", r.URL.RawQuery)
+		}
+		_, _ = w.Write([]byte(`{"status":"success","data":{"result":[{"metric":{"node_role":"bright"},"value":[1,"1"]},{"metric":{"node_role":"handover"},"value":[1,"0"]}]}}`))
+	}))
+	defer server.Close()
+	s.cfg.MetricsURL = server.URL
+	_, got := callTelegram(t, h, testTelegramOwner, 302, "status", "")
+	if !strings.Contains(got.Text, "bright: disponível") || !strings.Contains(got.Text, "handover: indisponível") {
+		t.Fatalf("unexpected nodes: %+v", got)
+	}
+}
