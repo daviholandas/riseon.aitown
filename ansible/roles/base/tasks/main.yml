@@ -33,6 +33,14 @@
         path: /var/lib/apt/lists
         state: absent
 
+    - name: Create the package list directory again
+      ansible.builtin.file:
+        path: /var/lib/apt/lists
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
     - name: Download the package lists again
       ansible.builtin.apt:
         update_cache: true
