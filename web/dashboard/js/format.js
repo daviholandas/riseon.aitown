@@ -350,7 +350,7 @@ export const FAILURE_KIND_LABELS = {
   infra: 'Falha na infraestrutura da Factory',
 };
 
-export const CLI_LABELS = { hermes: 'Hermes', claude: 'Claude Code', codex: 'Codex', omp: 'omp', agy: 'agy' };
+export const CLI_LABELS = { hermes: 'Hermes', claude: 'Claude Code', codex: 'Codex', pi: 'pi', agy: 'agy' };
 
 const NEXT_STEP_TEXT = {
   retry: 'Nenhuma ação necessária: a Factory tenta mais uma vez com o mesmo agente.',

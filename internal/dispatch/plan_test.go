@@ -44,7 +44,7 @@ func TestPlanRules(t *testing.T) {
 		"cycle":            {func(a, b *board.PartSpec) { a.DependsOn, b.DependsOn = []string{"b"}, []string{"a"} }, "ciclo"},
 		"other CLI":        {func(a, b *board.PartSpec) { a.Agent = agent("vim", "x", "") }, "não é permitido"},
 		"other provider":   {func(a, b *board.PartSpec) { a.Agent = agent("claude", "openai", "") }, "não é permitido"},
-		"omp no model":     {func(a, b *board.PartSpec) { a.Agent = agent("omp", "zai", "") }, "não é permitido"},
+		"pi no model":      {func(a, b *board.PartSpec) { a.Agent = agent("pi", "zai", "") }, "não é permitido"},
 		"one provider":     {func(a, b *board.PartSpec) { a.Agent = agent("claude", "", "") }, ""},
 		"protected":        {func(a, b *board.PartSpec) { a.Files = []string{".github/workflows/x.yml"} }, "não é um caminho permitido"},
 		"outside":          {func(a, b *board.PartSpec) { a.Files = []string{"../x"} }, "não é um caminho permitido"},

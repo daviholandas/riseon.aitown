@@ -12,7 +12,7 @@ import (
 var (
 	claudeEntry = AgentEntry{cliClaude, "anthropic", "claude-sonnet-5-6"}
 	codexEntry  = AgentEntry{cliCodex, "openai", "gpt-6.2-sol"}
-	ompEntry    = AgentEntry{cliOMP, "zai", "zai/glm-5.4"}
+	piEntry     = AgentEntry{cliPi, "zai", "zai/glm-5.4"}
 )
 
 // Quota, login or provider: change at once, and the next agent gets the saved work and the factory's note.
@@ -204,14 +204,14 @@ func TestAgentAllOutOfQuotaWaitsAndContinues(t *testing.T) {
 	back := time.Now().Add(3 * time.Second).Unix()
 	f.agents.script(cliClaude, step{failure: "quota", retryAt: back, files: map[string]string{"a.txt": "a\n"}})
 	f.agents.script(cliCodex, step{failure: "quota", retryAt: back + 3600, files: map[string]string{"b.txt": "b\n"}})
-	f.agents.script(cliOMP, step{failure: "quota", files: map[string]string{"c.txt": "c\n"}})
+	f.agents.script(cliPi, step{failure: "quota", files: map[string]string{"c.txt": "c\n"}})
 	ready(f.fixture, "bug", testOwner)
 	f.until(t, func() bool { d := f.detail(t); return d.WorkStatus != nil && d.WorkStatus.WaitKind == "agent" })
 	d := f.detail(t)
 	if f.blocked() || d.Blocked {
 		t.Fatal("waiting for quota is not a block")
 	}
-	for _, want := range []string{"Claude Code", "Codex", "omp", "cota esgotada"} {
+	for _, want := range []string{"Claude Code", "Codex", "pi", "cota esgotada"} {
 		if !strings.Contains(d.WorkStatus.Label, want) {
 			t.Errorf("wait without %q: %s", want, d.WorkStatus.Label)
 		}
@@ -223,7 +223,7 @@ func TestAgentAllOutOfQuotaWaitsAndContinues(t *testing.T) {
 	}
 	time.Sleep(time.Until(time.Unix(back, 0)) + 100*time.Millisecond)
 	f.until(t, f.delivered)
-	if got := f.ran("engineer"); !slices.Equal(got, []string{cliClaude, cliCodex, cliOMP, cliClaude}) {
+	if got := f.ran("engineer"); !slices.Equal(got, []string{cliClaude, cliCodex, cliPi, cliClaude}) {
 		t.Fatalf("Claude did not return to its place: %v", got)
 	}
 	files := f.branchFiles(t)
@@ -284,9 +284,9 @@ func TestAgentSavedWorkMustPassTheDeliveryChecks(t *testing.T) {
 func TestAgentReviewerIsNeverAnAuthor(t *testing.T) {
 	f := newAgentFixture(t)
 	f.f.checksPass = true
-	f.choose(t, "reviewer", claudeEntry, codexEntry, ompEntry)
+	f.choose(t, "reviewer", claudeEntry, codexEntry, piEntry)
 	f.agents.script(cliClaude, step{failure: "quota", files: map[string]string{"half.txt": "x\n"}})
-	f.agents.set(cliOMP, func(c *cliStatus) { c.SignedIn = false })
+	f.agents.set(cliPi, func(c *cliStatus) { c.SignedIn = false })
 	ready(f.fixture, "bug", testOwner)
 	f.until(t, func() bool { d := f.detail(t); return d.Stage == "review" && d.WorkStatus.WaitKind == "agent" })
 	label := f.detail(t).WorkStatus.Label
@@ -296,9 +296,9 @@ func TestAgentReviewerIsNeverAnAuthor(t *testing.T) {
 	if got := f.ran("reviewer"); len(got) != 0 {
 		t.Fatalf("an author reviewed: %v", got)
 	}
-	f.agents.set(cliOMP, func(c *cliStatus) { c.SignedIn = true })
+	f.agents.set(cliPi, func(c *cliStatus) { c.SignedIn = true })
 	f.until(t, func() bool { return len(f.ran("reviewer")) == 1 })
-	if got := f.ran("reviewer"); !slices.Equal(got, []string{cliOMP}) {
+	if got := f.ran("reviewer"); !slices.Equal(got, []string{cliPi}) {
 		t.Fatalf("reviewer: %v", got)
 	}
 }
@@ -313,8 +313,8 @@ func TestAgentEligibility(t *testing.T) {
 	if got := f.ran("engineer"); !slices.Equal(got, []string{cliCodex}) {
 		t.Fatalf("engineer: %v", got)
 	}
-	// Codex wrote it, so omp reviews when agy cannot.
-	if got := f.ran("reviewer"); !slices.Equal(got, []string{cliOMP}) {
+	// Codex wrote it, so pi reviews when agy cannot.
+	if got := f.ran("reviewer"); !slices.Equal(got, []string{cliPi}) {
 		t.Fatalf("reviewer: %v", got)
 	}
 	p := f.payload(t)
@@ -336,7 +336,7 @@ func TestAgentConfigurationChangedDuringARun(t *testing.T) {
 	f.agents.script(cliClaude, step{running: true, files: map[string]string{"half.txt": "x\n"}})
 	ready(f.fixture, "bug", testOwner)
 	f.until(t, func() bool { return len(f.ran("engineer")) == 1 })
-	f.choose(t, "engineer", ompEntry)
+	f.choose(t, "engineer", piEntry)
 	f.choose(t, "reviewer", codexEntry)
 	f.f.checksPass = true
 	f.agents.mu.Lock()
@@ -406,7 +406,7 @@ func TestAgentLimitsHandTheTaskToTheOwner(t *testing.T) {
 		f := newAgentFixture(t)
 		f.s.cfg.AgentChangeLimit = 10
 		stuck := step{failure: "agent", stop: "silent"}
-		for _, cli := range []string{cliClaude, cliCodex, cliOMP} {
+		for _, cli := range []string{cliClaude, cliCodex, cliPi} {
 			f.agents.script(cli, stuck, stuck)
 		}
 		ready(f.fixture, "bug", testOwner)
@@ -487,8 +487,8 @@ func TestAgentMigratesSavedModels(t *testing.T) {
 		t.Fatalf("housekeeper: %+v", entries(roleHousekeeper))
 	}
 	// A saved choice wins over the old file from then on, also after a restart.
-	agents.choose(t, "engineer", ompEntry)
-	if got := agents.payload(t).role("engineer"); got.Entries[0].AgentEntry != ompEntry {
+	agents.choose(t, "engineer", piEntry)
+	if got := agents.payload(t).role("engineer"); got.Entries[0].AgentEntry != piEntry {
 		t.Fatalf("saved choice: %+v", got.Entries)
 	}
 	if code := agents.api(t, "PUT", "/api/v1/models/engineer", `{"models":[{"provider":"minimax","model":"MiniMax-M4"}],"version":3}`, nil); code != 409 {
@@ -523,7 +523,7 @@ func TestAgentScreenAPI(t *testing.T) {
 	for name, body := range map[string]string{
 		"hermes claude login": `{"entries":[{"cli":"hermes","provider":"claude-subscription-directsdk-experimental","model":"claude-sonnet-5-6"}],"version":0}`,
 		"unknown cli":         `{"entries":[{"cli":"vim","provider":"anthropic","model":""}],"version":0}`,
-		"omp without prefix":  `{"entries":[{"cli":"omp","provider":"zai","model":"glm-5.4"}],"version":0}`,
+		"pi without prefix":   `{"entries":[{"cli":"pi","provider":"zai","model":"glm-5.4"}],"version":0}`,
 		"empty":               `{"entries":[],"version":0}`,
 	} {
 		if code := f.api(t, "PUT", "/api/v1/clis/roles/engineer", body, nil); code != 400 {

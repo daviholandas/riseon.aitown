@@ -152,7 +152,7 @@ func TestAgentsComposeIsolation(t *testing.T) {
 		"/run/aitown-digest":            "agent-digest-sock",
 		"/run/agents/claude":            "agent-claude-sock",
 		"/run/agents/codex":             "agent-codex-sock",
-		"/run/agents/pi":               "agent-pi-sock",
+		"/run/agents/pi":                "agent-pi-sock",
 	} {
 		if runtimeMounts[target] != want {
 			t.Errorf("agent-runtime must mount %s at %s, got %q", want, target, runtimeMounts[target])

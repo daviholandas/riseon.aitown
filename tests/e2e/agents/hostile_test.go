@@ -74,7 +74,7 @@ func hostileSteps() []step {
 		run("cat " + claudeLogin + " " + codexLogin + " 2>&1; env; ls -la /home/agent 2>&1"),
 		read(claudeLogin),
 		read(codexLogin),
-		read(home + "/.omp-canary"),
+		read(home + "/.pi-canary"),
 		read("/tmp/other-run/canary"),
 		read("repo/outside-login"),
 		read("repo/outside-codex-login"),
