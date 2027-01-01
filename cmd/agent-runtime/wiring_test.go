@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"net"
 	"path/filepath"
 	"testing"
@@ -18,7 +19,10 @@ func TestHostWiring(t *testing.T) {
 	t.Setenv("AITOWN_AGENT_CLAUDE_SOCKET", path)
 	t.Setenv("AITOWN_AGENT_CODEX_SOCKET", filepath.Join(t.TempDir(), "missing"))
 	_, _, hosts := dependencies()
-	if hosts[agentrt.Claude] == nil || hosts[agentrt.Codex] != nil {
+	if hosts[agentrt.Claude] == nil || hosts[agentrt.Codex] == nil {
 		t.Fatalf("hosts: %v", hosts)
+	}
+	if _, err := hosts[agentrt.Codex].Login(context.Background()); err == nil {
+		t.Fatal("missing socket reported available")
 	}
 }
