@@ -62,6 +62,8 @@ type reasonEntry struct {
 // (provider switch after chain exhaustion) land, only reasonCatalog needs
 // updating.
 type problemState struct {
+	// agentNext is what the factory does by itself about a failed run: "retry" or "change".
+	agentNext               string
 	autoContinuePending     bool
 	formatCorrectionPending bool
 }
@@ -110,6 +112,55 @@ var reasonCatalog = []reasonEntry{
 		ownerAction:   "Confira o modelo configurado na tela Agentes e clique em Tentar novamente.",
 		needsOwner:    true,
 		causeKey:      "provider:unknown_model",
+		countsAttempt: true,
+	},
+
+	// Failure kinds only the agent runtime reports. It changes the agent by itself.
+	{
+		id:            "provider",
+		typ:           ProblemProvider,
+		failureKind:   "provider",
+		actor:         "Factory",
+		ownerAction:   "Confira o estado da CLI na tela Agentes e clique em Tentar novamente.",
+		needsOwner:    true,
+		causeKey:      "provider:refused",
+		countsAttempt: true,
+	},
+	{
+		id:            "agent",
+		typ:           ProblemTask,
+		failureKind:   "agent",
+		actor:         "Dono",
+		ownerAction:   "Abra Ver detalhes técnicos, ajuste a issue se precisar e clique em Tentar novamente.",
+		needsOwner:    true,
+		countsAttempt: true,
+	},
+	// Limits of the agent runtime: after them the owner decides.
+	{
+		id:            "no_agent_left",
+		typ:           ProblemDecision,
+		exact:         reasonNoAgentLeft,
+		actor:         "Dono",
+		ownerAction:   "Ajuste a issue ou a ordem dos agentes na tela Agentes e clique em Tentar novamente.",
+		needsOwner:    true,
+		countsAttempt: true,
+	},
+	{
+		id:            "agent_changes",
+		typ:           ProblemDecision,
+		prefix:        reasonAgentChanges,
+		actor:         "Dono",
+		ownerAction:   "Veja quem trabalhou e por que falhou. Clique em Tentar novamente para liberar novas trocas.",
+		needsOwner:    true,
+		countsAttempt: true,
+	},
+	{
+		id:            "task_tokens",
+		typ:           ProblemDecision,
+		prefix:        reasonTaskTokens,
+		actor:         "Dono",
+		ownerAction:   "Clique em Tentar novamente para dar à tarefa um novo limite, ou divida-a em issues menores.",
+		needsOwner:    true,
 		countsAttempt: true,
 	},
 
@@ -527,6 +578,13 @@ func classifyProblemWithState(reason, failureKind, provider string, hasProblems 
 		needsOwner = false
 	}
 
+	if st.agentNext != "" {
+		actor, needsOwner = "Factory", false
+		ownerAction = "Nenhuma ação necessária: a Factory passa o trabalho para outro agente."
+		if st.agentNext == "retry" {
+			ownerAction = "Nenhuma ação necessária: a Factory tenta mais uma vez com o mesmo agente."
+		}
+	}
 	causeKey := matched.causeKey
 	if matched.typ == ProblemProvider && causeKey != "" {
 		if pk := notifyProviderKey(provider); pk != "" {
@@ -589,7 +647,7 @@ func stampRunProblem(run *board.Run, reason string) {
 	if effective == "" && run.FailureKind == "" && len(run.Problems) == 0 {
 		return
 	}
-	info := classifyProblem(effective, run.FailureKind, run.Provider, len(run.Problems) > 0)
+	info := classifyProblemWithState(effective, run.FailureKind, run.Provider, len(run.Problems) > 0, problemState{agentNext: run.NextStep})
 	run.ProblemType = info.Type
 	run.ProblemCause = info.CauseKey
 	run.ProblemReasonID = info.ReasonID
@@ -612,7 +670,11 @@ func (s *Service) runnerHealthy(ctx context.Context) bool {
 	tctx, cancel := context.WithTimeout(ctx, infraHealthCheckTimeout)
 	defer cancel()
 	_, err := s.runner.call(tctx, http.MethodGet, "", nil)
-	return errors.Is(err, errRunnerMissing) || err == nil
+	if !errors.Is(err, errRunnerMissing) && err != nil {
+		return false
+	}
+	// With the agent runtime both servers must answer: either may hold the next run.
+	return !s.agentMode() || s.agentRuntime.healthy(tctx)
 }
 
 func (s *Service) needsInfraHealthProbeLocked() bool {

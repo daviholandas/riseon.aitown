@@ -418,7 +418,7 @@ func (s *Service) snapshotFinalTrace(ctx context.Context, runID string) []TraceS
 	if !validTraceRunID(runID) {
 		return nil
 	}
-	payload, err := s.runner.trace(ctx, runID)
+	payload, err := s.runnerFor(runID).trace(ctx, runID)
 	if err != nil {
 		return nil
 	}
@@ -490,7 +490,7 @@ func (s *Service) loadRunTrace(ctx context.Context, run board.Run) RunTraceRespo
 		var runnerSteps []TraceStep
 		runnerTruncated := false
 		runnerAvail := false
-		if payload, err := s.runner.trace(ctx, run.ID); err == nil {
+		if payload, err := s.runnerFor(run.ID).trace(ctx, run.ID); err == nil {
 			runnerSteps = payload.Steps
 			runnerTruncated = payload.Truncated
 			runnerAvail = payload.Available
@@ -534,7 +534,7 @@ func (s *Service) loadRunTrace(ctx context.Context, run board.Run) RunTraceRespo
 	}
 
 	// Missing runner portion on a recent finished run: make one best-effort fetch and persist it.
-	if payload, err := s.runner.trace(ctx, run.ID); err == nil && (payload.Available || len(payload.Steps) > 0 || payload.Diagnostics != "") {
+	if payload, err := s.runnerFor(run.ID).trace(ctx, run.ID); err == nil && (payload.Available || len(payload.Steps) > 0 || payload.Diagnostics != "") {
 		s.state.traceMu.Lock()
 		cur := s.readStoredTrace(run.ID)
 		if cur == nil {

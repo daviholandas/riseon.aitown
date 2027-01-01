@@ -63,7 +63,7 @@ type ItemClosing struct {
 
 type WorkStatus struct {
 	State    string    `json:"state"`               // "running" | "waiting" | "blocked" | "closed" | "idle"
-	WaitKind string    `json:"wait_kind,omitempty"` // "owner" | "ci" | "environment" | "slot" | "paused" | "stop" | "queued"
+	WaitKind string    `json:"wait_kind,omitempty"` // "owner" | "ci" | "environment" | "slot" | "paused" | "stop" | "queued" | "agent"
 	Label    string    `json:"label,omitempty"`
 	Since    time.Time `json:"since,omitempty"`
 }
@@ -121,6 +121,15 @@ type Run struct {
 	ProblemReasonID   string       `json:"problem_reason_id,omitempty"`
 	ProblemActor      string       `json:"problem_actor,omitempty"`
 	ProblemOwnerAct   string       `json:"problem_owner_action,omitempty"`
+	// With the agent runtime: the program that did the run, whom it took over from and why, and what the factory
+	// does after a failure ("retry" or "change").
+	CLI            string `json:"cli,omitempty"`
+	TookOverFrom   string `json:"took_over_from,omitempty"`
+	TakeoverReason string `json:"takeover_reason,omitempty"`
+	NextStep       string `json:"next_step,omitempty"`
+	WorkNote       string `json:"work_note,omitempty"`
+	QueueNote      string `json:"queue_note,omitempty"`
+	UsageUnknown   bool   `json:"usage_unknown,omitempty"`
 }
 
 type Event struct {

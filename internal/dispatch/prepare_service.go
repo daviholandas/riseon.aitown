@@ -203,6 +203,10 @@ func (s *Service) startDiagnosisRunLocked(rec *PrepareRecord, prevRaw string, pr
 	if !s.canStartWithPrep(prepActive, prepPrev) {
 		return newPrepareError(ErrPrepareConflict, PrepareErrOther, "Sem vaga disponível ou limite diário atingido. Tente novamente em instantes.")
 	}
+	agent, models, err := s.diagnosisAgentLocked()
+	if err != nil {
+		return err
+	}
 	day := utcNow().Format(time.DateOnly)
 	b := s.state.data.Days[day]
 	runID := strings.ToLower(rand.Text())
@@ -211,7 +215,8 @@ func (s *Service) startDiagnosisRunLocked(rec *PrepareRecord, prevRaw string, pr
 		ID:     runID,
 		Phase:  "prepare",
 		Base:   rec.DefaultBranch,
-		Models: s.models.pinnedForRun("lead"),
+		Models: models,
+		Agent:  agent,
 	}
 	rec.CorrectionPrev = prevRaw
 	rec.CorrectionProblems = problems
@@ -228,6 +233,13 @@ func (s *Service) startDiagnosisRunLocked(rec *PrepareRecord, prevRaw string, pr
 		Attempt:   len(rec.Runs) + 1,
 		StartedAt: startedAt,
 	})
+	if agent != nil {
+		run := &rec.Runs[len(rec.Runs)-1]
+		run.CLI, run.Provider, run.Model = agent.CLI, agent.Provider, agent.Model
+		if isRuntimeCLI(agent.CLI) {
+			s.routes.add(runID)
+		}
+	}
 	b.Runs++
 	b.Tokens += s.cfg.RunTokenReserve
 	s.state.data.Days[day] = b
@@ -335,7 +347,7 @@ func (s *Service) CancelPreparation(ctx context.Context, rawRepo string) (Prepar
 // VanishedRuns entry, and daily token accounting ONLY once the runner confirms stop
 // or reports the receipt missing. Returns true when cleanup completed.
 func (s *Service) tryCleanPrepVanishedRun(ctx context.Context, repo, runID string) bool {
-	receipt, err := s.runner.call(ctx, "DELETE", runID, nil)
+	receipt, err := s.runnerFor(runID).call(ctx, "DELETE", runID, nil)
 	if err != nil && !errors.Is(err, errRunnerMissing) {
 		slog.Warn("preparation runner stop not confirmed yet", "repo", repo, "run_id", runID, "error", err)
 		return false
@@ -367,7 +379,7 @@ func (s *Service) tryCleanPrepVanishedRun(ctx context.Context, repo, runID strin
 					if providerLabel(receipt.Provider) != "" {
 						run.Provider = receipt.Provider
 					}
-					if receipt.State == "succeeded" && validProvider("lead", receipt.Provider, receipt.Model) {
+					if receipt.State == "succeeded" && receipt.Model != "" && validProvider("lead", receipt.Provider, receipt.Model) {
 						run.Model = receipt.Model
 					}
 					run.State = receipt.State
@@ -1072,7 +1084,7 @@ func (s *Service) advancePreparationDiagnosis(ctx context.Context, repo string) 
 
 	if x.Stopped {
 		if x.Phase == "running" || x.Phase == "submit" {
-			_, _ = s.runner.call(ctx, "DELETE", x.ID, nil)
+			_, _ = s.runnerFor(x.ID).call(ctx, "DELETE", x.ID, nil)
 		}
 		s.removeCheckoutDirs(card{repo: repo}, x.ID)
 		return nil
@@ -1124,18 +1136,24 @@ func (s *Service) advancePreparationDiagnosis(ctx context.Context, repo string) 
 		return nil
 
 	case "submit", "running":
-		receipt, err := s.runner.call(ctx, "GET", x.ID, nil)
+		receipt, err := s.runnerFor(x.ID).call(ctx, "GET", x.ID, nil)
 		if errors.Is(err, errRunnerMissing) && x.Phase == "submit" {
-			receipt, err = s.runner.call(ctx, "POST", "", &runRequest{
-				Role:       "lead",
-				ID:         x.ID,
-				Prompt:     x.Prompt,
-				Models:     x.Models,
-				TokenLimit: s.cfg.RunTokenLimit,
-			})
+			receipt, err = s.submitDiagnosis(ctx, x)
 			if err == nil {
 				s.tracePhase(x.ID, "running", "Diagnóstico enviado ao Lead")
 			}
+			if x.Agent != nil && errors.Is(err, errNoRoom) {
+				return nil
+			}
+			if x.Agent != nil && errors.Is(err, errRunRejected) {
+				receipt, err = result{State: "failed", FailureKind: "provider", Exit: 2}, nil
+				if x.Agent.CLI == cliHermes {
+					receipt.FailureKind = "unavailable"
+				}
+			}
+		}
+		if x.Agent != nil && err == nil && receipt.StopReason == "no_room" {
+			return s.requeueDiagnosis(repo, x.ID)
 		}
 		if errors.Is(err, errRunnerMissing) {
 			s.removeCheckoutDirs(card{repo: repo}, x.ID)
@@ -1155,7 +1173,7 @@ func (s *Service) advancePreparationDiagnosis(ctx context.Context, repo string) 
 		if providerLabel(receipt.Provider) != "" {
 			run.Provider = receipt.Provider
 		}
-		if receipt.State == "succeeded" && validProvider("lead", receipt.Provider, receipt.Model) {
+		if receipt.State == "succeeded" && receipt.Model != "" && diagnosisAccepts(x.Agent, receipt) {
 			run.Model = receipt.Model
 		}
 		if receipt.State == "queued" || receipt.State == "running" {
@@ -1211,17 +1229,19 @@ func (s *Service) advancePreparationDiagnosis(ctx context.Context, repo string) 
 
 func (s *Service) applyPreparationResult(repo, runID string, receipt result) error {
 	s.removeCheckoutDirs(card{repo: repo}, runID)
+	agent := s.diagnosisAgent(repo, runID)
 
 	if receipt.StopReason == "token_limit" {
 		return s.finishPreparationRun(repo, runID, "failed", PrepareErrRunnerError, tokenLimitReason(s.cfg.RunTokenLimit), nil)
 	}
-	if receipt.State != "succeeded" || !receipt.UsageKnown {
+	usageMissing := !receipt.UsageKnown && (agent == nil || agent.CLI == cliHermes)
+	if receipt.State != "succeeded" || usageMissing {
 		if receipt.State == "stopped" {
 			return s.finishPreparationRun(repo, runID, "stopped", PrepareErrRunnerError, "Diagnóstico interrompido.", nil)
 		}
-		return s.finishPreparationRun(repo, runID, "failed", PrepareErrRunnerError, runFailure(receipt), nil)
+		return s.finishPreparationRun(repo, runID, "failed", PrepareErrRunnerError, s.diagnosisFailure(agent, receipt), nil)
 	}
-	if len(receipt.Summary) > 128<<10 || !validProvider("lead", receipt.Provider, receipt.Model) {
+	if len(receipt.Summary) > 128<<10 || !diagnosisAccepts(agent, receipt) {
 		return s.finishPreparationRun(repo, runID, "failed", PrepareErrDiagnosisFailed, "Resposta ou provedor de diagnóstico inválido.", nil)
 	}
 

@@ -137,6 +137,18 @@ export const api = {
   resetModels(role, version) {
     return request('DELETE', `/api/v1/models/${encodeURIComponent(role)}`, { version });
   },
+  getCLIs() {
+    return request('GET', '/api/v1/clis');
+  },
+  saveRoleAgents(role, entries, version) {
+    return request('PUT', `/api/v1/clis/roles/${encodeURIComponent(role)}`, { entries, version });
+  },
+  resetRoleAgents(role, version) {
+    return request('DELETE', `/api/v1/clis/roles/${encodeURIComponent(role)}`, { version });
+  },
+  testRoleAgent(role, entry) {
+    return request('POST', `/api/v1/clis/roles/${encodeURIComponent(role)}/test`, { entry });
+  },
   getMetrics() {
     return request('GET', '/api/v1/metrics');
   },

@@ -155,6 +155,10 @@ func (s *Service) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/models/{role}/test", s.testRoleModels)
 	mux.HandleFunc("PUT /api/v1/models/{role}", s.putRoleModels)
 	mux.HandleFunc("DELETE /api/v1/models/{role}", s.deleteRoleModels)
+	mux.HandleFunc("GET /api/v1/clis", s.getCLIs)
+	mux.HandleFunc("PUT /api/v1/clis/roles/{role}", s.putRoleAgents)
+	mux.HandleFunc("DELETE /api/v1/clis/roles/{role}", s.deleteRoleAgents)
+	mux.HandleFunc("POST /api/v1/clis/roles/{role}/test", s.testRoleAgent)
 	mux.HandleFunc("GET /api/v1/projects", s.projectList)
 	mux.HandleFunc("GET /api/v1/projects/available", s.listAvailableProjects)
 	mux.HandleFunc("POST /api/v1/projects/available/refresh", s.refreshAvailableProjects)
@@ -389,7 +393,10 @@ func (s *Service) move(w http.ResponseWriter, r *http.Request) {
 		if req.To == "refining" {
 			// Back in Refinamento the three revision rounds start over.
 			rec.Revision, rec.RevisionHead, rec.Feedback, rec.OwnerReview = 0, "", "", 0
-			rec.RevisionRefunded = false
+			rec.RevisionRefunded, rec.ReplanNote = false, ""
+		}
+		if s.agentMode() {
+			rec.restartAgents(s.cfg.RunTokenReserve)
 		}
 		if len(remove) > 0 {
 			rec.BlockPending, rec.BlockedReason = false, ""
@@ -537,6 +544,9 @@ func (s *Service) retryItem(w http.ResponseWriter, r *http.Request, acceptHistor
 		}
 		rec.BlockedReason = ""
 		rec.BlockPending = false
+		if s.agentMode() {
+			rec.restartAgents(s.cfg.RunTokenReserve)
+		}
 		rec.acknowledge(rec.TamperReported)
 		rec.TamperReported = nil
 		c.item.Blocked = false
@@ -574,7 +584,7 @@ func (s *Service) stop(w http.ResponseWriter, r *http.Request) {
 	}
 	rec := s.record(repo, n)
 	c.item.AllowedMoves = moves(c, rec)
-	if rec.Active == nil || rec.Active.Phase == "publish" || rec.Active.Phase == "returned" {
+	if rec.Active == nil || rec.Active.Phase == "publish" || rec.Active.Phase == "returned" || rec.Active.Phase == "salvage" {
 		item, _ := s.entry(c)
 		s.mu.Unlock()
 		reply(w, 409, map[string]any{"error": "Não há execução em curso para parar.", "item": item})
@@ -620,13 +630,14 @@ func (s *Service) agents(w http.ResponseWriter, _ *http.Request) {
 		Provider string    `json:"provider"`
 		Model    string    `json:"model"`
 		Since    time.Time `json:"since"`
+		CLI      string    `json:"cli,omitempty"`
 	}
 	out := []agent{}
 	for _, role := range roles {
 		seen := false
 		for _, i := range s.view.Items {
 			if run := i.Run; run != nil && run.Role == role && slices.Contains([]string{"running", "queued"}, run.State) {
-				out = append(out, agent{role, "running", map[string]any{"repo": i.Repo, "number": i.Number}, run.Provider, run.Model, run.StartedAt})
+				out = append(out, agent{role, "running", map[string]any{"repo": i.Repo, "number": i.Number}, run.Provider, run.Model, run.StartedAt, run.CLI})
 				seen = true
 			}
 		}

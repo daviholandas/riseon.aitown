@@ -47,6 +47,7 @@ const reqSeq = {
   preparations: 0,
   agents: 0,
   models: 0,
+  clis: 0,
   metrics: 0,
   detail: 0,
   traces: {}, // traceKey -> seq
@@ -653,6 +654,44 @@ async function loadModels(silent = false) {
   }
 }
 
+async function loadCLIs(silent = false) {
+  const seq = ++reqSeq.clis;
+  if (!silent) {
+    state.clis.loading = true;
+    state.clis.error = null;
+    notify();
+  }
+  try {
+    const data = await api.getCLIs();
+    if (seq !== reqSeq.clis) return;
+    state.clis.data = data;
+    state.clis.error = null;
+  } catch (err) {
+    if (seq !== reqSeq.clis) return;
+    if (handleAuthError(err)) return;
+    // A dispatcher without the route has no agent runtime.
+    if (err instanceof ApiError && err.status === 404) {
+      state.clis.data = { enabled: false };
+      state.clis.error = null;
+    } else {
+      state.clis.error = err instanceof ApiError ? err.message : 'Erro ao carregar as CLIs.';
+    }
+  } finally {
+    if (seq === reqSeq.clis) {
+      state.clis.loading = false;
+      notify();
+    }
+  }
+}
+
+// applyCLIs takes the screen a write answered with, and drops reads started before it.
+function applyCLIs(data) {
+  reqSeq.clis += 1;
+  state.clis = { loading: false, error: null, data };
+  notify({ userAction: true });
+  return data;
+}
+
 async function refreshModelsCatalog() {
   state.models.refreshing = true;
   notify({ userAction: true });
@@ -738,6 +777,9 @@ async function refreshAll(silent = false) {
   if (state.route.view === 'agents' || state.models.data) {
     tasks.push(loadModels(silent));
   }
+  if (state.route.view === 'agents' || state.clis.data) {
+    tasks.push(loadCLIs(silent));
+  }
   if (state.route.view === 'metrics' || state.metrics.data) {
     tasks.push(loadMetrics(silent));
   }
@@ -754,6 +796,7 @@ const actions = {
     setHash(state.route);
     if (view === 'agents' && !state.agents.data) loadAgents();
     if (view === 'agents' && !state.models.data) loadModels();
+    if (view === 'agents') loadCLIs(Boolean(state.clis.data));
     if (view === 'projects' && !state.availableProjects.data) loadAvailableProjects();
     if (view === 'projects' && !state.preparations.data) loadPreparations();
     if (view === 'metrics' && !state.metrics.data) loadMetrics();
@@ -967,6 +1010,22 @@ const actions = {
   loadAgents,
   loadModels,
   refreshModelsCatalog,
+  loadCLIs,
+  roleAgents(role) {
+    return (state.clis.data?.roles || []).find((r) => r.role === role) || null;
+  },
+  async saveRoleAgents(role, entries, version) {
+    return applyCLIs(await api.saveRoleAgents(role, entries, version));
+  },
+  async resetRoleAgents(role, version) {
+    return applyCLIs(await api.resetRoleAgents(role, version));
+  },
+  async testRoleAgent(role, entry) {
+    const result = await api.testRoleAgent(role, entry);
+    // A test can change which CLIs and models are ready.
+    await loadCLIs(true);
+    return result;
+  },
   async testRoleModels(role, models) {
     return api.testModels(role, models);
   },
@@ -1472,7 +1531,8 @@ function shouldDeferRender() {
       state.selectOpen = false;
     }
   }
-  return state.isDragging || state.selectOpen;
+  const editingSelect = Boolean(document.activeElement?.matches?.('.agent-editor select'));
+  return state.isDragging || state.selectOpen || editingSelect;
 }
 
 function captureUiSnapshot(root) {
@@ -1646,6 +1706,7 @@ async function boot() {
       } else if (next.view === 'agents') {
         loadAgents(Boolean(state.agents.data));
         loadModels(Boolean(state.models.data));
+        loadCLIs(Boolean(state.clis.data));
       } else if (next.view === 'projects') {
         loadProjects(Boolean(state.projects.data));
         loadAvailableProjects(Boolean(state.availableProjects.data));
@@ -1679,7 +1740,7 @@ async function boot() {
   if (state.auth === 'authenticated') {
     stream.start();
     const extra = [loadProjects(true), loadAgents(true)];
-    if (state.route.view === 'agents') extra.push(loadModels(false));
+    if (state.route.view === 'agents') extra.push(loadModels(false), loadCLIs(false));
     if (state.route.view === 'projects') {
       extra.push(loadAvailableProjects(false));
       extra.push(loadPreparations(false));

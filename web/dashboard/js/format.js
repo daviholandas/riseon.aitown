@@ -345,7 +345,37 @@ export const FAILURE_KIND_LABELS = {
   sensitive: 'Alteração sensível bloqueada',
   factory: 'Falha interna da Factory',
   human_input: 'Decisão do dono necessária',
+  provider: 'O provedor recusou a execução',
+  agent: 'O agente travou ou não entregou',
+  infra: 'Falha na infraestrutura da Factory',
 };
+
+export const CLI_LABELS = { hermes: 'Hermes', claude: 'Claude Code', codex: 'Codex', omp: 'omp', agy: 'agy' };
+
+const NEXT_STEP_TEXT = {
+  retry: 'Nenhuma ação necessária: a Factory tenta mais uma vez com o mesmo agente.',
+  change: 'Nenhuma ação necessária: a Factory passa o trabalho para outro agente.',
+};
+
+// agentText names who did a run: the CLI, when the run says it, then provider and model.
+export function agentText(run, provider = run?.provider, model = run?.model) {
+  const cli = run?.cli ? `${CLI_LABELS[run.cli] || run.cli} · ` : '';
+  return `${cli}${formatNullable(provider)} / ${formatNullable(model)}`;
+}
+
+// runAgentNotes is what the factory recorded about the choice of agent and the saved work of a run.
+export function runAgentNotes(run) {
+  const notes = [];
+  if (run?.queue_note && run.state === 'queued') notes.push(run.queue_note);
+  if (run?.took_over_from) {
+    const why = run.takeover_reason ? ` Motivo: ${run.takeover_reason}` : '';
+    notes.push(`Assumiu o trabalho de ${run.took_over_from}.${why}`);
+  }
+  if (run?.work_note) notes.push(run.work_note);
+  if (NEXT_STEP_TEXT[run?.next_step]) notes.push(NEXT_STEP_TEXT[run.next_step]);
+  if (run?.usage_unknown) notes.push('A CLI não informou o consumo de tokens desta execução.');
+  return notes.map((note) => sanitizeSingleLine(note));
+}
 
 export const PROBLEM_TYPE_LABELS = {
   infrastructure: 'Infraestrutura',
@@ -402,6 +432,11 @@ export const KNOWN_FAILURE_REASONS = [
     what: () => 'Histórico de labels pendente',
     next: () =>
       'Confira as labels atuais desta issue no GitHub. Se estiverem corretas, clique em "Aceitar histórico" para liberar o item.',
+  },
+  {
+    id: 'agent_next',
+    test: ({ run }) => Boolean(run && NEXT_STEP_TEXT[run.next_step]),
+    next: ({ run }) => NEXT_STEP_TEXT[run.next_step],
   },
   {
     id: 'tamper',
@@ -1053,8 +1088,7 @@ export function buildRunReportText({ item, run, trace }) {
   const summary = summarizeTrace(trace, run);
   const title = item ? sanitizeSingleLine(item.title) : NO_DATA;
   const repoRef = item ? `${item.repo} #${item.number}` : NO_DATA;
-  const modelText =
-    `${formatNullable(summary.activeProvider || run?.provider)} / ${formatNullable(summary.activeModel || run?.model)}`;
+  const modelText = agentText(run, summary.activeProvider || run?.provider, summary.activeModel || run?.model);
   const reason = problemReason({ item, run });
 
   lines.push(`Relatório de execução — ${repoRef}`);
@@ -1063,6 +1097,7 @@ export function buildRunReportText({ item, run, trace }) {
   lines.push(`Papel: ${roleLabel(run?.role)}`);
   lines.push(`Estado: ${RUN_STATE_LABELS[run?.state] || NO_DATA}`);
   lines.push(`Modelo: ${sanitizeSingleLine(modelText)}`);
+  for (const note of runAgentNotes(run)) lines.push(note);
   lines.push(`Duração: ${formatDurationBetween(run?.started_at, run?.finished_at)}`);
   lines.push(`Tokens: ${formatInt(summary.totalTokens)}`);
   if (run?.retry_at) {

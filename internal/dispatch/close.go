@@ -141,7 +141,7 @@ func (s *Service) closeItem(w http.ResponseWriter, r *http.Request) {
 		var stopErr error
 		if needRunnerStop {
 			// Call runner DELETE outside s.mu so stop grace does not stall dashboard traffic.
-			receipt, stopErr = s.runner.call(r.Context(), "DELETE", activeID, nil)
+			receipt, stopErr = s.runnerFor(activeID).call(r.Context(), "DELETE", activeID, nil)
 		}
 		s.mu.Lock()
 		if s.fatal != nil {
@@ -355,7 +355,7 @@ func (s *Service) processClosingLocked(ctx context.Context, c *card, r *record) 
 		var receipt result
 		var err error
 		if needRunnerStop {
-			receipt, err = s.runner.call(ctx, "DELETE", x.ID, nil)
+			receipt, err = s.runnerFor(x.ID).call(ctx, "DELETE", x.ID, nil)
 			if (err != nil && !errors.Is(err, errRunnerMissing)) || receipt.State == "queued" || receipt.State == "running" {
 				if r.Closing.Error != reasonStopNotConfirmed || r.Closing.StopConfirmed {
 					r.Closing.StopConfirmed = false
@@ -521,10 +521,14 @@ func (s *Service) computeWorkStatus(c card, r *record, i board.Item) *board.Work
 		}
 	}
 	if i.Run != nil && i.Run.State == "queued" {
+		label := "Aguardando início da execução"
+		if i.Run.QueueNote != "" {
+			label = i.Run.QueueNote
+		}
 		return &board.WorkStatus{
 			State:    "waiting",
 			WaitKind: "queued",
-			Label:    "Aguardando início da execução",
+			Label:    label,
 			Since:    i.Run.StartedAt,
 		}
 	}
@@ -566,6 +570,14 @@ func (s *Service) computeWorkStatus(c card, r *record, i board.Item) *board.Work
 			WaitKind: "ci",
 			Label:    "Aguardando CI",
 			Since:    i.StageSince,
+		}
+	}
+	if w, ok := r.agentWait(i.Stage); ok {
+		return &board.WorkStatus{
+			State:    "waiting",
+			WaitKind: "agent",
+			Label:    "Aguardando um agente. " + w.Waiting,
+			Since:    w.WaitingSince,
 		}
 	}
 	if r != nil && !r.Waiting.IsZero() {

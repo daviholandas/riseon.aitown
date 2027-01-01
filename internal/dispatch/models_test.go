@@ -203,7 +203,7 @@ func TestModelRunPinningAcrossEdits(t *testing.T) {
 		t.Fatal(err)
 	}
 	rec := s.record("octo-org/example", 1)
-	if err := s.start(context.Background(), card{repo: "octo-org/example"}, rec, "engineer", "d1", "main", "p1", nil); err != nil {
+	if err := s.start(context.Background(), card{repo: "octo-org/example"}, rec, "engineer", "d1", "main", "p1", nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Equal(rec.Active.Models, firstChoice) {
@@ -218,7 +218,7 @@ func TestModelRunPinningAcrossEdits(t *testing.T) {
 	}
 	// Next run gets the new list.
 	rec2 := s.record("octo-org/example", 2)
-	if err := s.start(context.Background(), card{repo: "octo-org/example"}, rec2, "engineer", "d2", "main", "p2", nil); err != nil {
+	if err := s.start(context.Background(), card{repo: "octo-org/example"}, rec2, "engineer", "d2", "main", "p2", nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Equal(rec2.Active.Models, secondChoice) {
