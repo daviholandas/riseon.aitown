@@ -18,6 +18,11 @@ func extractObject(s string) string {
 	var last string
 	quoted, escape := false, false
 	for i := 0; i < len(s); i++ {
+		// A quoted text ends with its line: a stray quote in a sentence must not hide the answer after it.
+		if s[i] == '\n' {
+			quoted, escape = false, false
+			continue
+		}
 		if quoted {
 			if escape {
 				escape = false
