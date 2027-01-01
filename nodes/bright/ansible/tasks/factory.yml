@@ -261,6 +261,7 @@
   loop:
     - compose.factory.yaml
     - compose.telegram.yaml
+    - compose.coordinator.yaml
     - caddy/Caddyfile.factory
     - credential-gateway/routes.yaml
     - credential-gateway/notify-routes.yaml
@@ -303,6 +304,30 @@
     group: "1000"
     mode: "0400"
   when: bright_telegram_commands_enabled | default(false) | bool
+
+- name: Create the private coordinator socket directory
+  ansible.builtin.file:
+    path: "{{ bright_stack_dir }}/coordinator"
+    state: directory
+    owner: "1000"
+    group: "1000"
+    mode: "0700"
+  when: bright_coordinator_enabled | default(false) | bool
+
+- name: Generate the coordinator key
+  ansible.builtin.command:
+    argv: [sh, -c, 'umask 077 && openssl rand -hex 32 > "$1"', _, "{{ bright_stack_dir }}/coordinator/caller-key"]
+    creates: "{{ bright_stack_dir }}/coordinator/caller-key"
+  no_log: true
+  when: bright_coordinator_enabled | default(false) | bool
+
+- name: Restrict the coordinator key to its containers
+  ansible.builtin.file:
+    path: "{{ bright_stack_dir }}/coordinator/caller-key"
+    owner: "1000"
+    group: "1000"
+    mode: "0400"
+  when: bright_coordinator_enabled | default(false) | bool
 
 - name: Generate a persistent notification caller key when none is supplied
   ansible.builtin.command:
@@ -607,3 +632,9 @@
     path: "{{ bright_stack_dir }}/telegram"
     state: absent
   when: not (bright_telegram_commands_enabled | default(false) | bool)
+
+- name: Remove the coordinator socket and key after its consumers are recreated
+  ansible.builtin.file:
+    path: "{{ bright_stack_dir }}/coordinator"
+    state: absent
+  when: not (bright_coordinator_enabled | default(false) | bool)

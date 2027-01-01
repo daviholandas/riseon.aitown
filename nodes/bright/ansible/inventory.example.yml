@@ -34,6 +34,8 @@ all:
           bright_factory_enabled: false
           # Optional owner-only commands on the same bot. Requires private notifications to this numeric owner ID.
           bright_telegram_commands_enabled: false
+          # Optional interactive coordinator; requires agent runtime and Telegram commands.
+          bright_coordinator_enabled: false
           bright_telegram_owner_id: ""
           # Optional factory Telegram notifications sent by the dispatcher via notify-gateway.
           # Reuses TELEGRAM_BOT_TOKEN from bright_gateway_env; set TELEGRAM_CHAT_ID in bright_notify_env.
