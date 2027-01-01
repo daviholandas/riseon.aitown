@@ -2,6 +2,7 @@
 package agentrttest
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -75,6 +76,11 @@ func (h *Host) Launch(ctx context.Context, spec agentrt.LaunchSpec) (agentrt.Pro
 		killed:   make(chan struct{}),
 		done:     make(chan struct{}),
 	}
+	files := map[string][]byte{}
+	for name, data := range spec.Files {
+		files[name] = bytes.ReplaceAll(data, []byte("{{mcp}}"), []byte(endpoint))
+	}
+	spec.Files = files
 	cli := &CLI{Spec: spec, Args: spec.Args(endpoint), Stdin: p.stdin, Killed: p.killed, process: p, ctx: context.WithoutCancel(ctx)}
 	h.mu.Lock()
 	h.launched = append(h.launched, cli)

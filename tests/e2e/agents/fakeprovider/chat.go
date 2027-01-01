@@ -6,7 +6,7 @@ import (
 	"net/http"
 )
 
-// chat answers the OpenAI chat completions API used by Kilo.
+// chat answers the OpenAI chat completions API used by Z.AI and Kilo.
 func (m *model) chat(w http.ResponseWriter, r *http.Request, request Request) {
 	var body struct {
 		Model  string `json:"model"`

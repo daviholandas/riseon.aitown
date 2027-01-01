@@ -16,7 +16,7 @@ type CLI string
 const (
 	Claude CLI = "claude"
 	Codex  CLI = "codex"
-	OMP    CLI = "omp"
+	Pi     CLI = "pi"
 	AGY    CLI = "agy"
 )
 
@@ -88,7 +88,8 @@ type LaunchSpec struct {
 	Args func(mcp string) []string
 	// Env has additional variables. The host refuses names outside its allowlist.
 	Env map[string]string
-	// Files are written to the private, empty working directory of the run before the start, by relative name.
+	// Files are written to the private, empty working directory of the run before the start, by relative name. The
+	// host replaces {{mcp}} in them by the endpoint, as in Args.
 	Files map[string][]byte
 	MCP   MCPTransport
 	// Handler answers the MCP messages of this process. It is nil for MCPNone.

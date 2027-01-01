@@ -1,6 +1,6 @@
 // Package acp drives a CLI that speaks the Agent Client Protocol: JSON-RPC 2.0 over newline-delimited
-// stdio. The omp and agy connectors share this package; a CLI gives its arguments, its files, the
-// mcpServers entry of its sandbox tools and whether it has a system channel.
+// stdio. A CLI gives its arguments, the mcpServers entry of its sandbox tools and whether it has a system
+// channel. The agy connector uses it.
 package acp
 
 import (
@@ -25,13 +25,8 @@ type Spec struct {
 	CLI agentrt.CLI
 	// Roles are the roles the CLI takes. Empty accepts every role.
 	Roles []agentrt.Role
-	// Validate refuses a run before the program starts. Nil accepts every run that passed the roles.
-	Validate func(req agentrt.StartRequest) *agentrt.Error
 	// Args builds the program arguments of one run.
 	Args func(req agentrt.StartRequest) []string
-	// Files are written to the private working directory of the run before the start. Nil for a CLI
-	// that needs no file.
-	Files func(req agentrt.StartRequest) map[string][]byte
 	// MCP says how the CLI reaches the sandbox tools.
 	MCP agentrt.MCPTransport
 	// Sandbox is the mcpServers entry of session/new for the endpoint of the run.
@@ -55,14 +50,9 @@ func (c connector) Start(ctx context.Context, req agentrt.StartRequest) (agentrt
 	if err := c.check(req); err != nil {
 		return nil, err
 	}
-	var files map[string][]byte
-	if c.spec.Files != nil {
-		files = c.spec.Files(req)
-	}
 	proc, err := req.Host.Launch(ctx, agentrt.LaunchSpec{
 		RunID:   req.RunID,
 		Args:    func(string) []string { return c.spec.Args(req) },
-		Files:   files,
 		MCP:     c.spec.MCP,
 		Handler: req.MCP,
 	})
@@ -80,9 +70,6 @@ func (c connector) Start(ctx context.Context, req agentrt.StartRequest) (agentrt
 func (c connector) check(req agentrt.StartRequest) *agentrt.Error {
 	if len(c.spec.Roles) > 0 && !slices.Contains(c.spec.Roles, req.Role) {
 		return &agentrt.Error{Kind: agentrt.FailAgent, Message: string(c.spec.CLI) + " takes no " + string(req.Role) + " role"}
-	}
-	if c.spec.Validate != nil {
-		return c.spec.Validate(req)
 	}
 	return nil
 }
@@ -102,7 +89,6 @@ type session struct {
 
 	mu            sync.Mutex
 	id            string
-	steering      bool
 	tools         map[string]bool
 	toolNames     map[string]string
 	turn          *turn
@@ -131,9 +117,8 @@ func newSession(spec Spec, req agentrt.StartRequest, proc agentrt.Process) *sess
 		tools: map[string]bool{}, toolNames: map[string]string{},
 	}
 	for _, tool := range req.Tools.List() {
-		// omp names a tool of the sandbox server mcp__sandbox_<tool>, without a sandbox_ prefix of
-		// the tool name: sandbox_run_command becomes mcp__sandbox_run_command. The plain name and
-		// the other spellings are accepted too.
+		// A CLI may name a tool of the sandbox server with a prefix of the server, with or without the
+		// sandbox_ of the tool name. The plain name and those spellings are accepted.
 		s.tools[tool.Name] = true
 		s.tools["mcp__sandbox_"+tool.Name] = true
 		s.tools["mcp__sandbox_"+strings.TrimPrefix(tool.Name, "sandbox_")] = true
@@ -154,7 +139,7 @@ func splitModel(model string) (provider, name string) {
 func (s *session) start(ctx context.Context) error {
 	s.conn = newConn(s.proc, s.onNotification, s.onRequest, s.onOversize)
 
-	raw, err := s.conn.call(ctx, "initialize", map[string]any{
+	if _, err := s.conn.call(ctx, "initialize", map[string]any{
 		"protocolVersion": 1,
 		// The client offers no file-system and no terminal: the CLI only has the sandbox tools, and a
 		// request for anything else is refused.
@@ -162,21 +147,8 @@ func (s *session) start(ctx context.Context) error {
 			"fs":       map[string]any{"readTextFile": false, "writeTextFile": false},
 			"terminal": false,
 		},
-	})
-	if err != nil {
+	}); err != nil {
 		return s.classify(err, "initialize")
-	}
-	var init struct {
-		Meta struct {
-			Steering struct {
-				Supported bool `json:"supported"`
-			} `json:"steering"`
-		} `json:"_meta"`
-	}
-	if json.Unmarshal(raw, &init) == nil {
-		s.mu.Lock()
-		s.steering = init.Meta.Steering.Supported
-		s.mu.Unlock()
 	}
 
 	params := map[string]any{
@@ -186,7 +158,7 @@ func (s *session) start(ctx context.Context) error {
 	if s.spec.SystemPrompt != nil && s.req.Instructions != "" {
 		s.spec.SystemPrompt(params, s.req.Instructions)
 	}
-	raw, err = s.conn.call(ctx, "session/new", params)
+	raw, err := s.conn.call(ctx, "session/new", params)
 	if err != nil {
 		return s.classify(err, "session/new")
 	}
@@ -232,7 +204,7 @@ func (s *session) beginTurn(ctx context.Context, text string) error {
 	}
 	if s.turn != nil && !s.turn.ended {
 		s.mu.Unlock()
-		// A second session/prompt during a turn cancels it in omp: never do that.
+		// A second session/prompt during a turn may cancel it: never do that.
 		return &agentrt.Error{Kind: agentrt.FailAgent, Message: "a turn is already running"}
 	}
 	t := &turn{done: make(chan struct{})}
@@ -327,27 +299,11 @@ func (s *session) finishTurn(t *turn, raw json.RawMessage, callErr error) {
 	close(t.done)
 }
 
-// Send delivers a message into the running turn. Only a CLI that advertises the steering extension
-// takes a message during a turn; it must never get a second session/prompt, which cancels the turn.
-func (s *session) Send(ctx context.Context, msg agentrt.Message) (agentrt.Delivery, error) {
-	s.mu.Lock()
-	steering := s.steering
-	running := s.turn != nil && !s.turn.ended
-	id := s.id
-	s.mu.Unlock()
-	if !steering || !running {
-		s.delivery(msg.ID, agentrt.NotDelivered)
-		return agentrt.NotDelivered, nil
-	}
-	if _, err := s.conn.call(ctx, steeringMethod, map[string]any{
-		"sessionId": id,
-		"prompt":    []map[string]any{{"type": "text", "text": msg.Text}},
-	}); err != nil {
-		s.delivery(msg.ID, agentrt.NotDelivered)
-		return agentrt.NotDelivered, nil
-	}
-	s.delivery(msg.ID, agentrt.Delivered)
-	return agentrt.Delivered, nil
+// Send cannot put a message into a running turn: the protocol has no way to, and a second session/prompt
+// would cancel the turn.
+func (s *session) Send(_ context.Context, msg agentrt.Message) (agentrt.Delivery, error) {
+	s.delivery(msg.ID, agentrt.NotDelivered)
+	return agentrt.NotDelivered, nil
 }
 
 func (s *session) Cancel(context.Context) error {

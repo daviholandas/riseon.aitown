@@ -1,4 +1,4 @@
-package omp_test
+package acp_test
 
 import (
 	"context"
@@ -14,8 +14,8 @@ import (
 
 	"github.com/daviholandas/riseon.aitown/internal/agentrt"
 	"github.com/daviholandas/riseon.aitown/internal/agentrt/agentrttest"
+	"github.com/daviholandas/riseon.aitown/internal/agentrt/connector/acp"
 	"github.com/daviholandas/riseon.aitown/internal/agentrt/connector/acp/acptest"
-	"github.com/daviholandas/riseon.aitown/internal/agentrt/connector/omp"
 )
 
 const (
@@ -24,8 +24,8 @@ const (
 	wantPrompt   = instructions + "\n\n---\n\nThe task to do now:\n\n" + task
 )
 
-// profilePattern is the name omp accepts for a profile.
-var profilePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
+// runNamePattern is safe as the name of a directory.
+var runNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 
 type recorder struct {
 	mu     sync.Mutex
@@ -66,7 +66,19 @@ type run struct {
 	sess agentrt.Session
 }
 
-// start runs one scripted omp through the connector. The request keeps every field it sets.
+// connector is a CLI without a system channel whose sandbox server is reached over stdio.
+func connector() agentrt.Connector {
+	return acp.New(acp.Spec{
+		CLI:  agentrt.AGY,
+		Args: func(agentrt.StartRequest) []string { return []string{"acp"} },
+		MCP:  agentrt.MCPStdio,
+		Sandbox: func(endpoint string) map[string]any {
+			return map[string]any{"name": "sandbox", "command": "/usr/local/bin/agent-host", "args": []string{"mcp", endpoint}}
+		},
+	})
+}
+
+// start runs one scripted CLI through the connector. The request keeps every field it sets.
 func start(t *testing.T, script func(*acptest.Agent, *agentrttest.CLI) int, req agentrt.StartRequest) (*run, error) {
 	t.Helper()
 	rec := &recorder{}
@@ -94,13 +106,13 @@ func start(t *testing.T, script func(*acptest.Agent, *agentrttest.CLI) int, req 
 	req.Emit = rec.emit
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	sess, err := omp.New().Start(ctx, req)
+	sess, err := connector().Start(ctx, req)
 	return &run{host: host, rec: rec, sess: sess}, err
 }
 
 // open answers initialize and session/new and returns the session/prompt request of the first
-// turn. steering tells whether the program advertises the steering extension.
-func open(t *testing.T, a *acptest.Agent, steering bool) (acptest.Message, bool) {
+// turn.
+func open(t *testing.T, a *acptest.Agent) (acptest.Message, bool) {
 	t.Helper()
 	m, ok := a.Next()
 	if !ok || m.Method != "initialize" {
@@ -123,9 +135,6 @@ func open(t *testing.T, a *acptest.Agent, steering bool) (acptest.Message, bool)
 		return m, false
 	}
 	res := map[string]any{"protocolVersion": 1, "agentCapabilities": map[string]any{"mcpCapabilities": map[string]any{"http": true}}}
-	if steering {
-		res["_meta"] = map[string]any{"steering": map[string]any{"supported": true}}
-	}
 	a.Reply(m.ID, res)
 	m, ok = a.Next()
 	if !ok || m.Method != "session/new" {
@@ -178,40 +187,11 @@ func promptOf(t *testing.T, m acptest.Message) (sessionID, text string) {
 
 func TestNormalRunWithTools(t *testing.T) {
 	r, err := start(t, func(a *acptest.Agent, c *agentrttest.CLI) int {
-		wantArgs := []string{"acp", "--no-tools", "--tools=", "--only-mcp=sandbox", "--approval-mode=always-ask", "--model", "zai/glm-5.4", "--untrusted-project", "--profile"}
-		if len(c.Args) != len(wantArgs)+1 || !slices.Equal(c.Args[:len(wantArgs)], wantArgs) {
-			t.Errorf("args = %q, want %q and a profile", c.Args, wantArgs)
-		}
-		profile := c.Args[len(wantArgs)]
-		if !profilePattern.MatchString(profile) {
-			t.Errorf("profile = %q, want the name omp accepts", profile)
-		}
-		if c.Spec.MCP != agentrt.MCPStdio {
-			t.Errorf("mcp = %q, want stdio", c.Spec.MCP)
-		}
-		if len(c.Spec.Files) != 2 {
-			t.Errorf("files = %v, want the settings and the models of the profile", c.Spec.Files)
-		}
-		if settings := string(c.Spec.Files[".omp/profiles/"+profile+"/agent/config.yml"]); !strings.Contains(settings, "maxRetries: 1") {
-			t.Errorf("config.yml = %q, want few retries", settings)
-		}
-		config := string(c.Spec.Files[".omp/profiles/"+profile+"/agent/models.yml"])
-		for _, want := range []string{
-			"  zai:\n    baseUrl: http://aitown-agent-omp-gateway:8080/zai/api/anthropic\n",
-			"  minimax-code:\n    baseUrl: http://aitown-agent-omp-gateway:8080/minimax/anthropic\n",
-			"  kilo:\n    baseUrl: http://aitown-agent-omp-gateway:8080/kilocode\n    api: openai-completions\n",
-			"api: anthropic-messages",
-			"apiKey: gateway-managed",
-		} {
-			if !strings.Contains(config, want) {
-				t.Errorf("models.yml misses %q:\n%s", want, config)
-			}
-		}
 		listed := c.MCP(`{"jsonrpc":"2.0","id":9,"method":"tools/list"}`)
 		if !strings.Contains(string(listed), "sandbox_read_file") {
 			t.Errorf("tools/list = %s", listed)
 		}
-		start, ok := open(t, a, true)
+		start, ok := open(t, a)
 		if !ok {
 			return 1
 		}
@@ -328,60 +308,10 @@ func TestNormalRunWithTools(t *testing.T) {
 	}
 }
 
-func TestModelResolution(t *testing.T) {
-	for _, tt := range []struct {
-		model string
-		want  string
-	}{
-		{"zai/glm-5.4", "zai/glm-5.4"},
-		{"minimax/MiniMax-M4", "minimax-code/MiniMax-M4"},
-		{"kilo/xiaomi/mimo-v2.6-pro", "kilo/xiaomi/mimo-v2.6-pro"},
-	} {
-		r, err := start(t, func(a *acptest.Agent, c *agentrttest.CLI) int {
-			if i := slices.Index(c.Args, "--model"); i < 0 || i+1 >= len(c.Args) || c.Args[i+1] != tt.want {
-				t.Errorf("%s: args = %q, want --model %s", tt.model, c.Args, tt.want)
-			}
-			m, ok := open(t, a, false)
-			if !ok {
-				return 1
-			}
-			a.Reply(m.ID, map[string]any{"stopReason": "end_turn"})
-			<-c.Killed
-			return 0
-		}, agentrt.StartRequest{Model: tt.model})
-		if err != nil {
-			t.Fatalf("%s: Start: %v", tt.model, err)
-		}
-		if _, err := r.sess.Wait(t.Context()); err != nil {
-			t.Errorf("%s: Wait: %v", tt.model, err)
-		}
-		r.sess.Close()
-	}
-}
-
-func TestStartRefusesModelOffTheGateway(t *testing.T) {
-	if _, err := omp.New().Start(t.Context(), agentrt.StartRequest{Model: ""}); err == nil {
-		t.Errorf("an empty model was accepted")
-	}
-	for _, model := range []string{"claude/sonnet", "openai/gpt-6.2", "anthropic/claude", "zai/"} {
-		r, err := start(t, func(a *acptest.Agent, c *agentrttest.CLI) int {
-			t.Errorf("%s: the program must not start", model)
-			return 1
-		}, agentrt.StartRequest{Model: model})
-		var e *agentrt.Error
-		if !errors.As(err, &e) || e.Kind != agentrt.FailProvider {
-			t.Errorf("%s: err = %v, want FailProvider", model, err)
-		}
-		if n := len(r.host.Launched()); n != 0 {
-			t.Errorf("%s: %d programs started", model, n)
-		}
-	}
-}
-
 func TestQuotaWithResetTime(t *testing.T) {
 	reset := time.Date(2027, 1, 2, 3, 4, 5, 0, time.UTC)
 	r, err := start(t, func(a *acptest.Agent, c *agentrttest.CLI) int {
-		m, ok := open(t, a, false)
+		m, ok := open(t, a)
 		if !ok {
 			return 1
 		}
@@ -415,66 +345,9 @@ func TestQuotaWithResetTime(t *testing.T) {
 	}
 }
 
-func TestMessageDuringTurn(t *testing.T) {
+func TestMessageDuringATurnIsNotDelivered(t *testing.T) {
 	r, err := start(t, func(a *acptest.Agent, c *agentrttest.CLI) int {
-		m, ok := open(t, a, true)
-		if !ok {
-			return 1
-		}
-		a.Update("s-1", map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"type": "text", "text": "working"}})
-		s, ok := a.Next()
-		if !ok || s.Method != "_session/steering" {
-			t.Errorf("expected _session/steering, got %+v (ok=%v)", s, ok)
-			return 1
-		}
-		var sp struct {
-			SessionID string `json:"sessionId"`
-			Prompt    []struct {
-				Type string `json:"type"`
-				Text string `json:"text"`
-			} `json:"prompt"`
-		}
-		if json.Unmarshal(s.Params, &sp) != nil || sp.SessionID != "s-1" || len(sp.Prompt) != 1 || sp.Prompt[0].Text != "change of plan" {
-			t.Errorf("steering params = %s", s.Params)
-			return 1
-		}
-		a.Reply(s.ID, map[string]any{})
-		a.Update("s-1", map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"type": "text", "text": " adjusted"}})
-		a.Reply(m.ID, map[string]any{"stopReason": "end_turn"})
-		<-c.Killed
-		return 0
-	}, agentrt.StartRequest{})
-	if err != nil {
-		t.Fatalf("Start: %v", err)
-	}
-	defer r.sess.Close()
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel()
-	d, err := r.sess.Send(ctx, agentrt.Message{ID: "m1", From: agentrt.AuthorOwner, Text: "change of plan"})
-	if err != nil || d != agentrt.Delivered {
-		t.Fatalf("Send = %q, %v; want delivered", d, err)
-	}
-	out, err := r.sess.Wait(ctx)
-	if err != nil {
-		t.Fatalf("Wait: %v", err)
-	}
-	if out.Text != "working adjusted" {
-		t.Errorf("text = %q", out.Text)
-	}
-	delivered := false
-	for _, ev := range r.rec.all() {
-		if ev.Kind == agentrt.EventDelivery && ev.MessageID == "m1" && ev.Delivery == agentrt.Delivered {
-			delivered = true
-		}
-	}
-	if !delivered {
-		t.Errorf("no delivered event: %+v", r.rec.all())
-	}
-}
-
-func TestRefusedMessageWithoutSteering(t *testing.T) {
-	r, err := start(t, func(a *acptest.Agent, c *agentrttest.CLI) int {
-		m, ok := open(t, a, false)
+		m, ok := open(t, a)
 		if !ok {
 			return 1
 		}
@@ -504,7 +377,7 @@ func TestRefusedMessageWithoutSteering(t *testing.T) {
 
 func TestCancel(t *testing.T) {
 	r, err := start(t, func(a *acptest.Agent, c *agentrttest.CLI) int {
-		m, ok := open(t, a, false)
+		m, ok := open(t, a)
 		if !ok {
 			return 1
 		}
@@ -550,7 +423,7 @@ func TestCancel(t *testing.T) {
 
 func TestSecondPromptAfterFirstTurn(t *testing.T) {
 	r, err := start(t, func(a *acptest.Agent, c *agentrttest.CLI) int {
-		first, ok := open(t, a, false)
+		first, ok := open(t, a)
 		if !ok {
 			return 1
 		}
@@ -603,7 +476,7 @@ func TestSecondPromptAfterFirstTurn(t *testing.T) {
 
 func TestProcessDies(t *testing.T) {
 	r, err := start(t, func(a *acptest.Agent, c *agentrttest.CLI) int {
-		m, ok := open(t, a, false)
+		m, ok := open(t, a)
 		if !ok {
 			return 1
 		}
@@ -627,7 +500,7 @@ func TestProcessDies(t *testing.T) {
 func TestGarbageHugeAndUnknownMessages(t *testing.T) {
 	huge := `"` + strings.Repeat("x", 5<<20) + `"`
 	r, err := start(t, func(a *acptest.Agent, c *agentrttest.CLI) int {
-		m, ok := open(t, a, false)
+		m, ok := open(t, a)
 		if !ok {
 			return 1
 		}
@@ -681,7 +554,7 @@ func TestGarbageHugeAndUnknownMessages(t *testing.T) {
 func TestCloseLeavesNoGoroutine(t *testing.T) {
 	base := runtime.NumGoroutine()
 	r, err := start(t, func(a *acptest.Agent, c *agentrttest.CLI) int {
-		m, ok := open(t, a, false)
+		m, ok := open(t, a)
 		if !ok {
 			return 1
 		}
@@ -706,32 +579,16 @@ func TestCloseLeavesNoGoroutine(t *testing.T) {
 	}
 }
 
-func TestProfileIsPerRunAndAcceptedByOmp(t *testing.T) {
-	var profiles []string
-	for _, runID := range []string{"run-1", "Run-1", "run 1/2", "run-1-2", strings.Repeat("long-id-", 20), "."} {
-		r, err := start(t, func(a *acptest.Agent, c *agentrttest.CLI) int {
-			open(t, a, false)
-			return 1
-		}, agentrt.StartRequest{RunID: runID})
-		if err != nil {
-			t.Fatalf("%q: Start: %v", runID, err)
-		}
-		r.sess.Close()
-		args := r.host.Launched()[0].Args
-		profile := args[len(args)-1]
-		if !profilePattern.MatchString(profile) {
-			t.Errorf("%q: profile = %q, want the name omp accepts", runID, profile)
-		}
-		if profile == "default" || strings.HasSuffix(profile, ".") || len(profile) > 64 {
-			t.Errorf("%q: profile = %q", runID, profile)
-		}
-		profiles = append(profiles, profile)
-	}
+func TestRunNameIsPerRun(t *testing.T) {
 	seen := map[string]string{}
-	for i, runID := range []string{"run-1", "Run-1", "run 1/2", "run-1-2", strings.Repeat("long-id-", 20), "."} {
-		if prev, ok := seen[profiles[i]]; ok {
-			t.Errorf("run ids %q and %q share the profile %q", prev, runID, profiles[i])
+	for _, runID := range []string{"run-1", "Run-1", "run 1/2", "run-1-2", strings.Repeat("long-id-", 20), "."} {
+		name := acp.RunName(runID)
+		if !runNamePattern.MatchString(name) || strings.HasSuffix(name, ".") || len(name) > 64 {
+			t.Errorf("%q: name = %q", runID, name)
 		}
-		seen[profiles[i]] = runID
+		if prev, ok := seen[name]; ok {
+			t.Errorf("run ids %q and %q share the name %q", prev, runID, name)
+		}
+		seen[name] = runID
 	}
 }

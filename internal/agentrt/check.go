@@ -96,7 +96,7 @@ func (r *Runtime) status(ctx context.Context, cli CLI, model string) cliStatus {
 }
 func (r *Runtime) listCLIs(w http.ResponseWriter, req *http.Request) {
 	out := make([]cliStatus, 0, 4)
-	for _, cli := range []CLI{Claude, Codex, OMP, AGY} {
+	for _, cli := range []CLI{Claude, Codex, Pi, AGY} {
 		out = append(out, r.status(req.Context(), cli, req.URL.Query().Get("model")))
 	}
 	reply(w, 200, map[string]any{"clis": out})

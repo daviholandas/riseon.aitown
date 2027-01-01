@@ -35,7 +35,7 @@ func TestConfigNeedsAWayToKnowTheLogin(t *testing.T) {
 }
 
 func TestHomeOfACLIWithoutLoginIsTheRun(t *testing.T) {
-	cfg, err := LoadConfig("testdata/omp.json")
+	cfg, err := LoadConfig("testdata/pi.json")
 	if err != nil {
 		t.Fatal(err)
 	}

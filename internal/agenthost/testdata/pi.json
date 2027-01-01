@@ -1,5 +1,5 @@
 {
-  "program": "/usr/local/bin/omp",
+  "program": "/usr/local/bin/pi",
   "allow_env": [],
   "env": {
     "HOME": "{{work_dir}}",
@@ -7,7 +7,7 @@
   },
   "no_login": true,
   "version": [
-    "/usr/local/bin/omp",
+    "/usr/local/bin/pi",
     "--version"
   ],
   "max_processes": 64
