@@ -605,3 +605,16 @@ func TestExtractFinalObjectVerbatim(t *testing.T) {
 		t.Fatal("oversized object accepted")
 	}
 }
+
+func TestCheckReportsFailureStep(t *testing.T) {
+	r, sb, c, cancel := testRuntime(t, "hold")
+	defer cancel()
+	sb.mu.Lock()
+	sb.openErr = errors.New("not available")
+	sb.mu.Unlock()
+	status, b := callTest(t, c, "POST", "/clis/claude/check", map[string]string{"model": "bad"})
+	if status != 200 || !bytes.Contains(b, []byte("sandbox open")) {
+		t.Fatalf("%d %s", status, b)
+	}
+	_ = r
+}

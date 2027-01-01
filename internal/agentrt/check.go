@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -166,7 +167,12 @@ func (r *Runtime) checkCLI(w http.ResponseWriter, req *http.Request, cli CLI) {
 	outcome := r.performCheck(checkCtx, cli, input.Model, h, c)
 	record := checkRecord{CLI: cli, Version: login.Version, Model: input.Model, CheckedAt: time.Now().UTC(), OK: outcome == nil}
 	if outcome != nil {
-		record.Error = "CLI check failed"
+		var connectorErr *Error
+		if errors.As(outcome, &connectorErr) {
+			record.Error = string(connectorErr.Kind) + ": " + connectorErr.Message
+		} else {
+			record.Error, _ = cleanField(outcome.Error(), 1024)
+		}
 	}
 	r.mu.Lock()
 	r.checks[checkKey(cli, login.Version, input.Model)] = record
@@ -203,7 +209,7 @@ func (r *Runtime) performCheck(parent context.Context, cli CLI, model string, h 
 		if removeErr := r.removeCheck(id); removeErr != nil {
 			return removeErr
 		}
-		return err
+		return fmt.Errorf("sandbox open: %w", err)
 	}
 	defer func() {
 		closeCtx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
@@ -217,24 +223,24 @@ func (r *Runtime) performCheck(parent context.Context, cli CLI, model string, h 
 	}()
 	args, _ := json.Marshal(map[string]any{"command": "printf %s " + value + " > /tmp/agentrt-check"})
 	if v := box.Tools().Call(ctx, "check-write", "sandbox_run_command", args); v.IsError {
-		return fmt.Errorf("check setup failed")
+		return fmt.Errorf("challenge setup failed")
 	}
 	tools := &checkTools{Tools: box.Tools(), value: value}
 	s, err := c.Start(ctx, StartRequest{RunID: id, Role: role, Model: model, Instructions: "Read the challenge with a sandbox tool and return only a JSON object with key value.", Prompt: "Read /tmp/agentrt-check with sandbox_run_command and return its content as value.", Host: h, Tools: tools, MCP: NewMCPHandler(tools), Emit: func(Event) {}})
 	if err != nil {
-		return err
+		return fmt.Errorf("connector start: %w", err)
 	}
 	defer s.Close()
 	defer tools.CancelAll()
 	out, err := s.Wait(ctx)
 	if err != nil {
-		return err
+		return fmt.Errorf("session wait: %w", err)
 	}
 	var result struct {
 		Value string `json:"value"`
 	}
 	if json.Unmarshal([]byte(extractObject(out.Text)), &result) != nil || result.Value != value || !tools.seen.Load() {
-		return fmt.Errorf("challenge failed")
+		return fmt.Errorf("challenge tool or JSON answer did not match")
 	}
 	return nil
 }
