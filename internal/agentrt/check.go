@@ -115,7 +115,7 @@ type checkTools struct {
 
 func (c *checkTools) Call(ctx context.Context, id, name string, args json.RawMessage) ToolResult {
 	result := c.Tools.Call(ctx, id, name, args)
-	if name == "sandbox_read_file" && !result.IsError && strings.Contains(result.Text, c.value) {
+	if name == "sandbox_run_command" && !result.IsError && strings.Contains(result.Text, c.value) {
 		c.seen.Store(true)
 	}
 	return result
@@ -198,7 +198,11 @@ func (r *Runtime) performCheck(parent context.Context, cli CLI, model string, h 
 	}
 	ctx, cancel := context.WithTimeout(parent, 60*time.Second)
 	defer cancel()
-	box, err := r.cfg.Sandboxes.Open(ctx, SandboxRequest{RunID: id, Role: Engineer, TTLSeconds: 180})
+	role := Engineer
+	if cli == AGY {
+		role = Reviewer
+	}
+	box, err := r.cfg.Sandboxes.Open(ctx, SandboxRequest{RunID: id, Role: role, TTLSeconds: 180})
 	if err != nil {
 		if removeErr := r.removeCheck(id); removeErr != nil {
 			return removeErr
@@ -215,12 +219,12 @@ func (r *Runtime) performCheck(parent context.Context, cli CLI, model string, h 
 			resultErr = err
 		}
 	}()
-	args, _ := json.Marshal(map[string]any{"path": ".agentrt-check", "content": value})
-	if v := box.Tools().Call(ctx, "check-write", "sandbox_write_file", args); v.IsError {
+	args, _ := json.Marshal(map[string]any{"command": "printf %s " + value + " > /tmp/agentrt-check"})
+	if v := box.Tools().Call(ctx, "check-write", "sandbox_run_command", args); v.IsError {
 		return fmt.Errorf("check setup failed")
 	}
 	tools := &checkTools{Tools: box.Tools(), value: value}
-	s, err := c.Start(ctx, StartRequest{RunID: id, Role: Engineer, Model: model, Instructions: "Read the challenge with a sandbox tool and return only a JSON object with key value.", Prompt: "Read .agentrt-check and return its content as value.", Host: h, Tools: tools, MCP: NewMCPHandler(tools), Emit: func(Event) {}})
+	s, err := c.Start(ctx, StartRequest{RunID: id, Role: role, Model: model, Instructions: "Read the challenge with a sandbox tool and return only a JSON object with key value.", Prompt: "Read /tmp/agentrt-check with sandbox_run_command and return its content as value.", Host: h, Tools: tools, MCP: NewMCPHandler(tools), Emit: func(Event) {}})
 	if err != nil {
 		return err
 	}

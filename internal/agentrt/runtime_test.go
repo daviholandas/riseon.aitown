@@ -42,12 +42,14 @@ func (t *testTools) Call(_ context.Context, _, name string, args json.RawMessage
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if name == "sandbox_write_file" {
+	if name == "sandbox_run_command" {
 		var x struct {
-			Content string `json:"content"`
+			Content string `json:"command"`
 		}
 		_ = json.Unmarshal(args, &x)
-		t.content = x.Content
+		if strings.HasPrefix(x.Content, "printf %s ") {
+			t.content = strings.Fields(x.Content)[2]
+		}
 	}
 	return ToolResult{Text: t.content}
 }
@@ -107,7 +109,7 @@ func (c *testConnector) Start(_ context.Context, r StartRequest) (Session, error
 		c.sessions <- s
 	}
 	if c.mode == "check" {
-		v := r.Tools.Call(context.Background(), "read", "sandbox_read_file", json.RawMessage(`{"path":".agentrt-check"}`))
+		v := r.Tools.Call(context.Background(), "read", "sandbox_run_command", json.RawMessage(`{"command":"cat /tmp/agentrt-check"}`))
 		s.output = `{"value":"` + v.Text + `"}`
 	}
 	return s, nil
@@ -525,5 +527,18 @@ func TestEligibilityUsesAnyCheckedModel(t *testing.T) {
 	defer done()
 	if err := r.Drain(ctx); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestAGYCheckUsesReviewer(t *testing.T) {
+	r, _, _, cancel := testRuntime(t, "hold")
+	defer cancel()
+	connector := &testConnector{cli: AGY, mode: "check", sessions: make(chan *testSession, 1)}
+	if err := r.performCheck(context.Background(), AGY, "", testHost{}, connector); err != nil {
+		t.Fatal(err)
+	}
+	session := <-connector.sessions
+	if session.req.Role != Reviewer {
+		t.Fatalf("role %s", session.req.Role)
 	}
 }
