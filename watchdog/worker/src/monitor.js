@@ -49,13 +49,13 @@ export function ingest(state, { origin, profile = "bright", stamp, packet }, now
   state.stamp = stamp;
   if (packet.test) {
     state.testAt = now;
-    enqueue(alert("🧪", `TESTE do vigia: aviso do ${origin} recebido`, origin, "Nenhuma ação necessária."));
+    enqueue(alert("🧪", `TESTE do vigia: aviso do ${origin} recebido`, origin, ""));
     return 204;
   }
 
   silence(state, now, timeout, enqueue, true);
   if (state.down) {
-    enqueue(alert("🟢", `${origin} voltou a responder`, origin, "Nenhuma ação necessária.",
+    enqueue(alert("🟢", `${origin} voltou a responder`, origin, "",
       ["Durou", duration(now - state.lastSeen)]));
     state.down = false;
     state.remindAt = 0;
@@ -76,7 +76,7 @@ export function ingest(state, { origin, profile = "bright", stamp, packet }, now
     }
     state.checkStale = true;
   } else if (state.checkStale) {
-    enqueue(alert("🟢", `${origin}: a verificação do servidor voltou`, origin, "Nenhuma ação necessária."));
+    enqueue(alert("🟢", `${origin}: a verificação do servidor voltou`, origin, ""));
     state.checkStale = false;
   }
   for (const event of packet.events) {

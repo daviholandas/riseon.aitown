@@ -142,8 +142,25 @@ function validTarget(code, target, profile = "bright") {
 
 // Problems that give the owner time to act. The others stop something now.
 const warnings = new Set(["disk", "memory", "certificate", "clock", "reboot", "backup", "restore"]);
-const noAction = "Nenhuma ação necessária.";
+// What a problem without a service is about, for the message that says it is over.
+const subjects = new Map(Object.entries({
+  docker: "Docker",
+  disk: "espaço em disco",
+  memory: "memória",
+  oom: "memória",
+  backup: "backup",
+  restore: "teste de restauração",
+  units: "serviços do sistema",
+  certificate: "certificado",
+  tailscale: "Tailscale",
+  clock: "relógio",
+  reboot: "reinício pendente",
+  "deployer-timer": "timer do deployer",
+  "deployer-stale": "deployer",
+}));
 const environments = { production: "PRODUÇÃO", staging: "staging" };
+
+const lower = (text) => text[0].toLowerCase() + text.slice(1);
 
 export const problemCodes = (profile) => [...(profile === "handover" ? handoverProblems : problems).keys()];
 
@@ -168,23 +185,22 @@ export function eventAlert(origin, event, profile = "bright") {
     } else {
       const name = container ? handoverServices.get(event.target) : undefined;
       if (name) fields.push(["Serviço", name]);
-      subject = `${origin}: ${name ?? problem}`;
-      sentence = `${origin}: ${name ? `${name} ` : ""}${problem}`;
+      subject = `${origin}: ${name ?? subjects.get(event.code)}`;
+      sentence = `${origin}: ${name ? `${name} ${problem}` : lower(problem)}`;
     }
   } else {
     const [problem, fix] = problems.get(event.code);
     action = fix;
     const name = container ? services.get(event.target) : undefined;
     if (name) fields.push(["Serviço", name]);
-    const description = event.code === "certificate" ?
-      `${problem} (${event.target === "headscale" ? "rede privada" : "painel"})` : problem;
-    subject = `${origin}: ${name ?? description}`;
-    sentence = `${origin}: ${name ? `${name} ` : ""}${description}`;
+    const where = event.code === "certificate" ? ` (${event.target === "headscale" ? "rede privada" : "painel"})` : "";
+    subject = `${origin}: ${name ?? subjects.get(event.code)}${where}`;
+    sentence = `${origin}: ${name ? `${name} ${problem}` : lower(problem)}${where}`;
     if (event.attempts) {
       fields.push(["Tentativas do vigia", `${event.attempts} de ${event.code === "disk" ? "limpeza" : "reinício"}`]);
     }
   }
-  if (resolved) return { icon, title: `${subject} — situação normalizada`, fields, action: noAction };
+  if (resolved) return { icon, title: `${subject} de volta ao normal`, fields };
   return { icon, title: sentence, fields, action };
 }
 

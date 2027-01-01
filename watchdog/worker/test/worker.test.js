@@ -187,8 +187,8 @@ test("profiles refuse unconfigured origins and cross-profile reports", async (t)
   assert.deepEqual(texts.map((text) => [title(text), quote(text)]), [
     ["🔴 PRODUÇÃO · orders (web) falhou na verificação de saúde", "Confira a aplicação no handover."],
     ["🔴 staging · hello — a versão foi revertida (versão anterior em execução)", "Confira o deployer no handover."],
-    ["🔴 handover: O timer do deployer está parado", "Confira o aitown-deployer.timer no handover."],
-    ["🟡 handover: Um certificado TLS precisa de atenção", "Confira os certificados do Caddy no handover."],
+    ["🔴 handover: o timer do deployer está parado", "Confira o aitown-deployer.timer no handover."],
+    ["🟡 handover: um certificado TLS precisa de atenção", "Confira os certificados do Caddy no handover."],
   ]);
 });
 
@@ -313,7 +313,9 @@ test("every problem code of both profiles renders in both forms", () => {
         assert.equal(validPacket(valid(Date.now(), [event]), profile), true, `${profile} ${code}`);
         const alert = eventAlert(profile, event, profile);
         assert.equal(alert.icon, kind === "resolved" ? "🟢" : yellow.includes(code) ? "🟡" : "🔴", code);
-        assert.ok(alert.action, code);
+        // Only what is over asks for nothing.
+        assert.equal(Boolean(alert.action), kind === "owner", code);
+        assert.doesNotMatch(alert.title, /undefined/, code);
         forms(alert, Date.now());
         assert.doesNotMatch(plain(alert, Date.now()), /undefined|null|NaN/);
       }
@@ -357,8 +359,8 @@ test("stored rows of an earlier version stay bare text", () => {
     assert.deepEqual(unpack(old), { text: old });
   }
   const stored = unpack(pack(eventAlert("bright", { code: "disk", kind: "owner", attempts: 0 }), Date.now()));
-  assert.equal(title(stored.rich), "🟡 bright: O disco está quase cheio");
-  assert.ok(stored.text.startsWith("<b>🟡 bright: O disco está quase cheio</b>\n"));
+  assert.equal(title(stored.rich), "🟡 bright: o disco está quase cheio");
+  assert.ok(stored.text.startsWith("<b>🟡 bright: o disco está quase cheio</b>\n"));
 });
 
 const diskEvent = [{ seq: 1, code: "disk", kind: "owner", attempts: 0 }];
@@ -384,7 +386,7 @@ test("Telegram receives the rich form and nothing else when it accepts it", asyn
   const { html, ...options } = calls[0].body.rich_message;
   assert.deepEqual(options, { skip_entity_detection: true });
   assert.deepEqual(Object.keys(calls[0].body).sort(), ["chat_id", "rich_message"]);
-  assert.equal(title(html), "🟡 bright: O disco está quase cheio");
+  assert.equal(title(html), "🟡 bright: o disco está quase cheio");
   wellFormed(html, richTags);
 });
 
@@ -397,7 +399,7 @@ for (const status of [400, 404]) {
     const { text, parse_mode: mode, link_preview_options: preview } = calls[1].body;
     assert.equal(mode, "HTML");
     assert.deepEqual(preview, { is_disabled: true });
-    assert.ok(text.startsWith("<b>🟡 bright: O disco está quase cheio</b>\n"));
+    assert.ok(text.startsWith("<b>🟡 bright: o disco está quase cheio</b>\n"));
     wellFormed(text, plainTags);
     await assert.rejects(monitor.retryNow(), /No failed delivery/);
   });

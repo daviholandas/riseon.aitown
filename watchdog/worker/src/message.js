@@ -1,6 +1,7 @@
 // How an alert looks. What it says is a small structure built by protocol.js and monitor.js:
 //   { icon, title, fields: [[name, value]], action }
-// A value is text, or { since: ms } for a moment that the phone shows as relative time.
+// Without an action the owner has nothing to do. A value is text, or { since: ms } for a moment that the phone shows
+// as relative time.
 
 const escapes = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
 const escape = (text) => String(text).replace(/[&<>"']/g, (c) => escapes[c]);
@@ -12,13 +13,14 @@ function timeTag(ms, format) {
 }
 
 const value = (v) => (typeof v === "object" ? timeTag(v.since, "r") : escape(v));
+const quote = (action) => (action ? `<blockquote>${escape(action)}</blockquote>` : "");
 const heading = ({ icon, title }) => escape(`${icon} ${title}`);
 
 // Rich is the HTML of a Telegram rich message.
 export function rich(alert, at) {
   const rows = alert.fields.map(([name, v]) => `<tr><td>${escape(name)}</td><td>${value(v)}</td></tr>`);
   return `<h3>${heading(alert)}</h3><table compact>${rows.join("")}</table>` +
-    `<blockquote>${escape(alert.action)}</blockquote><footer>${timeTag(at, "dt")}</footer>`;
+    `${quote(alert.action)}<footer>${timeTag(at, "dt")}</footer>`;
 }
 
 // Plain is the HTML of sendMessage, for when Telegram does not take the rich form.
@@ -26,9 +28,9 @@ export function plain(alert, at) {
   return [
     `<b>${heading(alert)}</b>`,
     ...alert.fields.map(([name, v]) => `${escape(name)}: ${value(v)}`),
-    `<blockquote>${escape(alert.action)}</blockquote>`,
+    quote(alert.action),
     `<i>${timeTag(at, "dt")}</i>`,
-  ].join("\n");
+  ].filter(Boolean).join("\n");
 }
 
 // Both forms are kept in the outbox, so a retry sends the time of the alert and not of the delivery.
