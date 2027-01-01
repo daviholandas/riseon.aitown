@@ -19,8 +19,6 @@ import (
 	"testing"
 	"time"
 
-	"golang.org/x/crypto/bcrypt"
-
 	"github.com/daviholandas/riseon.aitown/internal/board"
 )
 
@@ -682,7 +680,7 @@ func setupPrepOrigin(t *testing.T, repo string) string {
 
 func newPrepTestService(t *testing.T, stateDir, wsDir, gitDir string, fg *fakePrepGitHub, runnerSrv *httptest.Server) *Service {
 	t.Helper()
-	hash, _ := bcrypt.GenerateFromPassword([]byte("test-pass"), 10)
+	hash := testHash(t, "test-pass")
 	gh := &GitHub{
 		base:      fg.server.URL,
 		gitBase:   "file://" + gitDir,
@@ -695,7 +693,7 @@ func newPrepTestService(t *testing.T, stateDir, wsDir, gitDir string, fg *fakePr
 		Owner:         "owner",
 		AppBot:        testBot,
 		Origin:        "https://factory.example.com",
-		PasswordHash:  string(hash),
+		PasswordHash:  hash,
 		StateDir:      stateDir,
 		Workspaces:    wsDir,
 		Socket:        filepath.Join(stateDir, "unused.sock"),
