@@ -229,6 +229,18 @@ def check_roles_and_profiles() -> None:
                     fail(f"{path.relative_to(ROOT)}: contains retired v1 reference {term!r}")
 
 
+PLAN_PART = {
+    "id": "a",
+    "title": "t",
+    "task": "t",
+    "files": ["a.go"],
+    "acceptance": ["c"],
+    "depends_on": [],
+    "agent": None,
+    "token_budget": 1,
+}
+
+
 def check_schemas_and_examples() -> None:
     schemas_dir = FACTORY / "schemas"
     examples_dir = schemas_dir / "examples"
@@ -252,6 +264,26 @@ def check_schemas_and_examples() -> None:
             validator.validate(example)
         except ValidationError as exc:
             fail(f"{example_path.relative_to(ROOT)} failed schema validation: {exc.message}")
+
+    # The turns of the Lead are not a role of their own.
+    turn = Draft202012Validator(
+        json.loads((schemas_dir / "lead-turn.schema.json").read_text(encoding="utf-8"))
+    )
+    Draft202012Validator.check_schema(turn.schema)
+    turn.validate(json.loads((examples_dir / "lead-turn.json").read_text(encoding="utf-8")))
+    for payload, desc in (
+        ({"role": "architect-lead", "summary": "s"}, "a turn without actions must fail"),
+        (
+            {"role": "architect-lead", "summary": "s", "actions": [{"action": "approve"}]},
+            "an action outside the table must fail",
+        ),
+        (
+            {"role": "architect-lead", "summary": "s", "actions": [{"action": "accept", "stage": "done"}]},
+            "an unknown action field must fail",
+        ),
+    ):
+        if turn.is_valid(payload):
+            fail(f"negative schema check failed (lead-turn): {desc}")
 
     # Negative schema checks to guarantee strictness
     negative_cases = [
@@ -282,6 +314,29 @@ def check_schemas_and_examples() -> None:
                 "sensitive_reasons": [],
             },
             "sensitive=true without sensitive_reasons must fail",
+        ),
+        *(
+            (
+                "architect-lead",
+                {
+                    "role": "architect-lead",
+                    "summary": "s",
+                    "spec_path": None,
+                    "spec_markdown": None,
+                    "acceptance_criteria": ["c1"],
+                    "owner_questions": [],
+                    "sensitive": False,
+                    "sensitive_reasons": [],
+                    "plan": {"contract": "c", "parts": [{**PLAN_PART, **change}]},
+                },
+                desc,
+            )
+            for change, desc in (
+                ({"id": "Bad Id"}, "a part id outside the pattern must fail"),
+                ({"token_budget": 0}, "a part without a token budget must fail"),
+                ({"files": []}, "a part without files must fail"),
+                ({"branch": "main"}, "an unknown part field must fail"),
+            )
         ),
         (
             "engineer",

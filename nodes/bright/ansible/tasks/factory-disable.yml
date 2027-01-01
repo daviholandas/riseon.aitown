@@ -50,7 +50,7 @@
   ansible.builtin.file:
     path: "{{ bright_stack_dir }}/{{ item }}"
     state: absent
-  loop: [compose.factory.yaml, compose.telegram.yaml, telegram]
+  loop: [compose.factory.yaml, compose.telegram.yaml, compose.coordinator.yaml, telegram, coordinator]
 
 # The agent login volumes are retained like the other named volumes; the overlay, its files and the omp gateway
 # keys go with the factory.

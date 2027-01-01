@@ -170,7 +170,7 @@ def load(run_id):
 
 
 def environment():
-    prefixes = ("HERMES_RUNTIME_DIR", "HERMES_DISABLE_LAZY_INSTALLS", "AITOWN_SANDBOX_BROKER_SOCKET")
+    prefixes = ("HERMES_RUNTIME_DIR", "HERMES_DISABLE_LAZY_INSTALLS", "AITOWN_SANDBOX_BROKER_SOCKET", "AITOWN_AGENTS_ENABLED")
     allowed = {
         "PATH", "HOME", "LANG", "LC_ALL", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
         "http_proxy", "https_proxy", "no_proxy", "CLAUDE_CONFIG_DIR",
@@ -179,6 +179,9 @@ def environment():
         "KILOCODE_API_KEY", "KILOCODE_BASE_URL",
     }
     env = {key: value for key, value in os.environ.items() if key in allowed or key in prefixes}
+    if os.environ.get("AITOWN_AGENTS_ENABLED") == "1":
+        for key in ("CLAUDE_CONFIG_DIR", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL"):
+            env.pop(key, None)
     # The launcher uses the root for logins and Lead memory and owns profiles/<run-id>.
     # AITOWN_RUNNER_STATE tells the launcher where to snapshot the run trace before deleting the profile.
     env.update(HERMES_HOME=str(HOME), AITOWN_RUNNER_STATE=str(STATE), PYTHONUNBUFFERED="1")
@@ -441,6 +444,8 @@ class Handler(BaseHTTPRequestHandler):
             if len(prompt.encode("utf-8")) > MAX_PROMPT_BYTES:
                 raise ValueError()
             models = model_control.validate_models(role, args["models"]) if "models" in args else None
+            if os.getenv("AITOWN_AGENTS_ENABLED") == "1" and models is None:
+                raise ValueError("agent runtime requires an explicit model")
             token_limit = None
             if "token_limit" in args:
                 token_limit = args["token_limit"]

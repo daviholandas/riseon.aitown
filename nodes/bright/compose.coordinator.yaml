@@ -1,0 +1,12 @@
+# The dispatcher and interactive gateway alone share the coordinator socket.
+services:
+  dispatcher:
+    environment:
+      DISPATCHER_COORDINATOR_SOCKET: /run/aitown-coordinator/coordinator.sock
+    volumes:
+      - ./coordinator:/run/aitown-coordinator
+  hermes:
+    environment:
+      AITOWN_COORDINATOR_ENABLED: "1"
+    volumes:
+      - ./coordinator:/run/aitown-coordinator:ro

@@ -16,8 +16,6 @@ import (
 	"sync"
 	"testing"
 
-	"golang.org/x/crypto/bcrypt"
-
 	"github.com/daviholandas/riseon.aitown/internal/board"
 )
 
@@ -372,10 +370,7 @@ func newProjectFixture(t *testing.T, owner string, initialProjects []Project) (*
 	if err := os.MkdirAll(workspaces, 0700); err != nil {
 		t.Fatal(err)
 	}
-	hash, err := bcrypt.GenerateFromPassword([]byte("test dashboard passphrase"), 10)
-	if err != nil {
-		t.Fatal(err)
-	}
+	hash := testHash(t, testPassphrase)
 	client := srv.Client()
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	g := &GitHub{base: srv.URL, gitBase: dir, client: client, testToken: fakeToken, installation: "4242"}
@@ -385,7 +380,7 @@ func newProjectFixture(t *testing.T, owner string, initialProjects []Project) (*
 		Authors:      []string{allowedAuthor},
 		Projects:     initialProjects,
 		Origin:       "https://factory.example.com",
-		PasswordHash: string(hash),
+		PasswordHash: hash,
 		StateDir:     stateDir,
 		Workspaces:   workspaces,
 		Socket:       "/unused",
@@ -750,14 +745,14 @@ func TestProjectsPauseResumeDisconnectAndRestartPersistence(t *testing.T) {
 	}
 
 	// Restart with original YAML config containing only octo-org/initial
-	hash, _ := bcrypt.GenerateFromPassword([]byte("test dashboard passphrase"), 10)
+	hash := testHash(t, testPassphrase)
 	restarted, err := New(Config{
 		Owner:        "octo-org",
 		AppBot:       testBot,
 		Authors:      []string{allowedAuthor},
 		Projects:     []Project{{Repo: "octo-org/initial"}},
 		Origin:       "https://factory.example.com",
-		PasswordHash: string(hash),
+		PasswordHash: hash,
 		StateDir:     stateDir,
 		Workspaces:   s.cfg.Workspaces,
 		Socket:       "/unused",

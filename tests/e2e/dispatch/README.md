@@ -57,6 +57,7 @@ placeholder key. Every scenario that injects a 401 therefore removes the file wh
 | Sandbox out of memory again | three kills in one run end it: the agent is told to stop, nothing is published, and the item is blocked with a reason that names memory |
 | Stop | stops a run with a live gateway, an active runsc sandbox and terminal output |
 | Restart | the watchdog's ten-second restart and explicit SIGKILL interrupt live reviews; each yields a factory error, keeps the item and PR, and permits retry on the same head |
+| Task in parts (`E2E_AGENTS=1`) | a plan of three parts, two without dependencies → owner approves → parts joined into one pull request → review → merge → part branches deleted |
 | Provider failures | with no fallback left, HTTP 503, 429, 401 and 404 from the primary each end the run with the fixed pt-BR action, the provider name and a validated quota reset; no provider text reaches the board |
 | Provider fallback | the primary answers 429 or 401 and the next provider of the role's chain completes the run: Reviewer on Kilo (same PR, read-only sandbox), Engineer and Lead on MiniMax; the board shows the provider and model that worked |
 | Contract correction | a Lead or Engineer answer outside the contract is corrected once by a second run; the history names the field, and the Engineer's work is kept and published |
@@ -72,7 +73,8 @@ container serves a fake of the API in [agent-runtime.md](../../../docs/v2/agent-
 write into the checkouts. It proves each row of the "When to change" table of
 [dispatcher.md](../../../docs/v2/dispatcher.md) with the real dispatcher and git: quota changes the agent
 at once with the saved work, a stuck agent is tried twice, failing CI goes back to the Lead, memory keeps
-the agent and a question goes to the owner. The real runtime, its connectors and the sandbox are not
+the agent and a question goes to the owner. It also sends a message to a run that is working and finds it
+in the delivered branch. The real runtime, its connectors and the sandbox are not
 part of it.
 
 ## Not part of this proof

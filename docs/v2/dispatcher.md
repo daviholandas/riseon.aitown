@@ -105,7 +105,7 @@ On a failing required GitHub Actions check, the dispatcher tries a separately sc
 
 - The signed-in Owner can end any task from any stage via `POST /api/v1/items/{owner}/{repo}/{number}/close` (`{"outcome": "completed"|"cancelled", "close_pr": bool, "without_staging": bool}`).
 - The closing intention is journaled in `dispatcher.json` before stopping any run or calling GitHub, so a restart mid-close finishes idempotently. A run must be confirmed stopped before the issue closes; if the runner cannot confirm the stop, the API returns HTTP 409, keeps the issue open, and displays the unconfirmed status on the card.
-- Ending a task never merges, publishes, or deletes branches, and never removes or approves `sensitive`. An open unmerged PR is closed only when `close_pr: true` is ticked; otherwise the PR and branch stay linked from the closed item. `completed` sets `stage:done` and `state_reason: "completed"`; `cancelled` keeps the current stage label and sets `state_reason: "not_planned"`. Reconciliation leaves ended cards closed and unblocked.
+- Ending a task never merges, publishes, or deletes branches (except the [branches of its parts](#tasks-in-parts)), and never removes or approves `sensitive`. An open unmerged PR is closed only when `close_pr: true` is ticked; otherwise the PR and branch stay linked from the closed item. `completed` sets `stage:done` and `state_reason: "completed"`; `cancelled` keeps the current stage label and sets `state_reason: "not_planned"`. Reconciliation leaves ended cards closed and unblocked.
 - When a project has no `deploy_actor` configured, a merged card in Homologação offers **Concluir sem homologação** (`outcome: "completed", without_staging: true`).
 - Every item carries a derived `work_status` (`running`, `waiting` with `wait_kind` in `owner`/`ci`/`environment`/`slot`/`paused`/`queued`/`stop`, `blocked`, `closed`, or `idle`) with a `since` timestamp. No card without an active `running` run is displayed as running.
 
@@ -142,7 +142,7 @@ When `notify_url` and `DISPATCHER_NOTIFY_KEY` are configured, the dispatcher sen
 When `bright_telegram_commands_enabled: true` is configured (off by default; requires `bright_notifications_enabled: true` pointing at the same positive numeric chat ID as `bright_telegram_owner_id`), the optional `nodes/bright/compose.telegram.yaml` overlay adds an owner-only command interface on the factory Telegram bot. Without those settings, nothing listens on the command socket, the plugin is disabled, and `hermes` keeps running the embedded `dispatcher-runner`.
 
 - **Deterministic plugin, zero model calls:** `factory/telegram/__init__.py` (`aitown-telegram`) uses Hermes' supported `ctx.register_telegram_handler` hook to attach `CommandHandler` and `CallbackQueryHandler` in `python-telegram-bot` group `-10` with `block=True`. Every handled update raises `ApplicationHandlerStop`, stopping group `0` (core command/button handlers and conversation intake) and group `99` (the observer) so command text never enters a conversation or calls a model. Hermes' `update_admission` still records the update receipt because the plugin callback marks the claim accepted on entry.
-- **Commands:** `/ajuda`, `/projeto` (without arguments shows up to 8 unconnected, non-archived/non-disabled repositories from the cached `ListAvailableRepositories(ctx, false)` call as inline buttons, plus a link to `/#projects`), `/nova` (inline buttons for `funcionalidade`, `erro`, `melhoria`, `debito`, `seguranca`, returning a copyable template and requiring confirmation before creating the issue), `/mover` (`backlog`, `refinamento`, `pronto`, or without a stage to show buttons for allowed Telegram target stages; anything else returns a dashboard link), `/quadro` (grouped by stage, truncated with counts and capped at 4096 characters), `/status`, and `/metricas`. With one connected project, the repository name is optional in `/nova` and `/mover`. With more than one, a unique short repository name is accepted and ambiguous names return inline buttons. All inline buttons carry opaque single-use 26-char base32 tokens (`aitown:pick:<TOKEN>` / `aitown:confirm:<TOKEN>`), never free text, and the dispatcher re-runs all checks when a button is pressed. Moving an item to **Pronto** in a paused project notes that work starts when the project is resumed. Project names appear only when more than one project is connected; all issue titles and bodies are sanitized and HTML-escaped.
+- **Commands:** `/ajuda`, `/projeto` (without arguments shows up to 8 unconnected, non-archived/non-disabled repositories from the cached `ListAvailableRepositories(ctx, false)` call as inline buttons, plus a link to `/#projects`), `/nova` (inline buttons for `funcionalidade`, `erro`, `melhoria`, `debito`, `seguranca`, returning a copyable template and requiring confirmation before creating the issue), `/mover` (`backlog`, `refinamento`, `pronto`, or without a stage to show buttons for allowed Telegram target stages; anything else returns a dashboard link), `/orientar` (with the agent runtime; see [Messages](#messages)), `/quadro` (grouped by stage, truncated with counts and capped at 4096 characters), `/status`, and `/metricas`. With one connected project, the repository name is optional in `/nova` and `/mover`. With more than one, a unique short repository name is accepted and ambiguous names return inline buttons. All inline buttons carry opaque single-use 26-char base32 tokens (`aitown:pick:<TOKEN>` / `aitown:confirm:<TOKEN>`), never free text, and the dispatcher re-runs all checks when a button is pressed. Moving an item to **Pronto** in a paused project notes that work starts when the project is resumed. Project names appear only when more than one project is connected; all issue titles and bodies are sanitized and HTML-escaped.
 - **Templates and status:** The five `/nova` templates ask for each GitHub form section, priority and sensitive areas. A yes marks the issue sensitive. An unready `/projeto` offers preparation. `/metricas hoje|7d|30d [project]` filters recorded issue runs and uses the dashboard calculation for completed items and interventions; `/metricas` without arguments shows the daily factory budget. Agent CLI state appears when the dispatcher supplies the optional status interface.
 - **Menu:** Hermes registers its normal scopes; the plugin adds a chat-specific menu for the owner with both the factory commands and Hermes commands.
 - **Memory limits (16 GiB factory):**
@@ -169,11 +169,21 @@ When `bright_telegram_commands_enabled: true` is configured (off by default; req
   - `/projeto` reuses `CheckProjectReadiness` and `ConnectProject` (all blocking dashboard checks still apply).
   - Moves to **Pronto** use two steps: `prepare` returns the title, `content_version` digest, and a single-use confirmation ID (5-minute TTL), and `confirm` re-reads GitHub, verifies both stage and digest still match, and runs `instructions()` before recording `ReadyDigest` / `TelegramReady`. If the issue changed, the confirmation is refused and a fresh `/mover` is required.
   - Sensitive items (`sensitive` label, `blocked` label, `type:security`, missing type, unrefined features without `LeadDone` and specification, `## Sensitive paths and risks`, any token matching `factory.yaml` `sensitive_paths` including unreadable/invalid `factory.yaml`, open PR/branch/pending block, and any production approval) are always refused by the dispatcher with a dashboard link.
-- **Residual risk if Hermes is compromised:** Because the interactive `hermes` container holds `caller-key` to send commands on the owner's behalf, a compromised interactive Hermes could forge `/nova`, `/projeto`, or a two-step move to **Pronto** for a **common** (non-sensitive, already-refined, non-security) item. It **cannot** approve sensitive items, security items, unrefined features, diffs touching sensitive paths, or production PRs, and it cannot access the dashboard password, GitHub App key, or notification gateway key. Blast radius is further limited by:
+- **Residual risk if Hermes is compromised:** Because the interactive `hermes` container holds `caller-key` to send commands on the owner's behalf, a compromised interactive Hermes could forge `/nova`, `/projeto`, or a two-step move to **Pronto** for a **common** (non-sensitive, already-refined, non-security) item. With the agent runtime it could also forge a two-step `/orientar`, which is recorded as the owner's, on an item that is not sensitive or blocked, at most 20 a day; it shows in the conversation of the item and approves nothing. It **cannot** approve sensitive items, security items, unrefined features, diffs touching sensitive paths, or production PRs, and it cannot access the dashboard password, GitHub App key, or notification gateway key. Blast radius is further limited by:
   - a daily cap of 5 Telegram approvals (`telegramReadyLimit`) and 20 creations (`telegramCreateLimit`) per UTC day,
   - single-use 5-minute confirmations bound to content digest,
   - an independent notification sent by the dispatcher through its own `notify-gateway` channel whenever an approval comes from Telegram (showing the item and approved version digest), and
   - workflow-level diff checks against `sensitive_paths` before any branch is pushed to GitHub.
+
+## Interactive coordinator
+
+Set `bright_coordinator_enabled: true` with `bright_agents_enabled: true` and `bright_telegram_commands_enabled: true`. The installer refuses any missing dependency. It creates `coordinator/caller-key` once, gives it mode `0400`, and mounts the directory only in the dispatcher and the interactive Hermes gateway. The dispatcher serves `/run/aitown-coordinator/coordinator.sock` with mode `0600`; the coordinator key and the Telegram key cannot be exchanged. Neither the role runner nor the agent containers receive the socket or key.
+
+The coordinator reads the board, an item and agent capacity, and requests actions through the tools in `factory/coordinator`. Item and agent text are data. Hermes tells the owner which item and agent will receive a message before sending it, and directs approvals to `/mover` or the dashboard. The dispatcher checks the request independently: it cannot approve, publish, close, move beyond Refinement or change settings. Each UTC day allows 20 creations and 200 actions; request IDs survive restarts, and item history records Hermes requests and outcomes with bounded refusals.
+
+The gateway allows eight model iterations per owner message, plus the upstream budget's possible grace call, and at most one tool call per iteration. The coordinator state is in the existing backed-up `dispatcher-state` volume. Set `bright_coordinator_enabled: false` and rerun the installer to remove the socket and key; state and history remain in that volume.
+
+With the agent runtime enabled, interactive Hermes uses GLM with MiniMax fallback and disables its Claude login plugin. Legacy `models.json` Claude selections migrate to the Claude CLI, not Hermes. The runner requires an explicit model, rejects the Claude provider, disables the plugin in each rendered profile, skips its catalog and removes Claude and Anthropic credentials from child environments. Bundled provider discovery, borrowed Claude Code credentials and previously stored Anthropic OAuth entries are also disabled in this mode. Hermes cannot override the runtime and coordinator flags from its persistent `.env`. Hermes-only installations keep the existing profiles and login behavior.
 
 ## Model selection from the dashboard
 
@@ -231,7 +241,7 @@ A CLI receives work only when the runtime reports it `available`, `signed_in` an
 
 The next agent gets the same branch, the specification, a note the factory writes from its own records (previous agent, why it stopped, what happened to its work) and the last test result. One message is sent for each change of agent, none for a retry.
 
-The work of a failed Engineer run is committed to the branch after the checks of a delivery (secrets, size, protected and sensitive paths, trust, branch). Work that does not pass is dropped, and the run says so. A run the owner stops is not saved.
+The work of a failed Engineer run is committed to the branch after the checks of a delivery (secrets, size, protected and sensitive paths, trust, branch). Work that does not pass is dropped, and the run says so. A run the owner stops is not saved, except the run of a [part](#tasks-in-parts); a run a message pauses is.
 
 ### Limits
 
@@ -243,6 +253,42 @@ The work of a failed Engineer run is committed to the branch after the checks of
 | `run_memory_mb` | the broker's default | Memory of the sandbox of a run |
 
 After a limit the owner decides. Retrying or moving the item starts the counters again with the order saved at that moment.
+
+`concurrent` and `daily_runs` limit nothing with the runtime: many items and parts run at once, up to what the server, the quota of each CLI and the token budgets allow. Runs of `hermes` stay one at a time.
+
+### Tasks in parts
+
+The Lead may divide a task into parts with a plan in its specification ([orchestration.md](orchestration.md)). The owner approves the plan with the specification. A plan block that was edited or is invalid blocks the item, and the owner moves it back to Refinamento.
+
+- Each part has its own runs and agent counters. Parts run at once when their dependencies are joined. Those that find no room wait in one queue for all items: priority, then age.
+- A part works from the task branch and delivers to `factory/<n>-part-<id>`. A short Lead run reads what was delivered and answers with actions, which the factory checks one by one. Accepted parts are merged into `factory/<n>`, and a conflict gets an Engineer run. The task branch is never force-pushed.
+- When every part is joined, one pull request is opened and the item goes on as usual.
+- A failed part does not stop the others. The item is blocked, with one alert, when nothing can move. It is also blocked after three Lead runs that change nothing, or when no Lead can work.
+- Stopping the item, or pausing its project with stop, ends every run and saves the work of the parts. Retrying runs the failed parts again.
+- The branches of the parts are deleted when the pull request is merged, the task is closed or the plan is replaced.
+- The budgets of the parts must fit in what is left of `task_token_limit`. Raise it if the Lead's plans do not fit.
+- The item detail has `plan`: the parts with their state, runs, tokens and branch, and the history of the Lead's decisions.
+
+### Messages
+
+The conversation of a task, as in [orchestration.md](orchestration.md#messages). Only the owner and the Lead write instructions. The final summary of each run is kept as a message `from: agent`: it is shown, and never read back as an instruction.
+
+- `GET /api/v1/items/{owner}/{repo}/{number}/messages`: `{"messages": [...]}`. The item detail has the same list in `messages`.
+- `POST` to the same path with `{"id","to","mode","text","changes_scope"}`: `202` with the recorded message. The author is always the owner. `id` is made by the client (`A-Z a-z 0-9 _ -`, up to 128): the same request again returns the same message. `to` is the id of a part, `engineer` or `lead`, and an empty `mode` is `guide`.
+- Refusals are `{"error"}` with `400` (invalid, or more than 4000 characters), `409` (no runtime, task closed or merged, blocked item, not delivered yet, 20 messages waiting, `id` used for another text) and `502` (GitHub did not answer).
+
+| Request | What happens |
+|---|---|
+| `guide` | To the run of that role when it is working on the runtime (`sent`, then `delivered`). Otherwise `next_run`: it goes in the prompt of the next run, in a block that says who wrote it and that it approves nothing |
+| `pause` | The run stops, its work is saved as for a failed run and the same agent starts again with the instruction. No failure, retry or change of agent is counted, and the item is not blocked. An owner's stop wins over it |
+| `adjust` | In Code review or Pull request, before the merge: the PR goes back to draft and the Engineer changes the same branch. A review in progress stops. No revision round is used |
+| `changes_scope: true` | The work is saved, the item goes back to Refinement, the Lead writes the specification again and it needs approval as usual. Not in Backlog. No counter starts over |
+
+In a task with parts a message goes to a part or to the Lead. `pause` stops only the run of that part, and `changes_scope` ends all of them and saves their work. The Lead hears what the owner wrote to a part that was delivered or failed, and the part reads it when the Lead returns it. A part that is joined or cancelled takes no messages.
+
+A run that does not succeed gives its instructions back to the run that continues. The instructions that do not fit the prompt keep waiting. After the merge, what still waits becomes `not_delivered`.
+
+`/orientar [projeto] número texto` on Telegram writes a `guide` message to the Engineer, or to the Lead in Refinement, after a confirmation that shows who receives it. Without arguments it lists the items with a run. A sensitive, blocked or security item only gets a link to the dashboard. At most 20 messages a day.
 
 ### Screen and API
 

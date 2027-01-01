@@ -271,6 +271,8 @@ func (s *session) finishTurn(t *turn, raw json.RawMessage, callErr error) {
 	var notice string
 	if callErr != nil {
 		switch {
+		case s.isClosed():
+			failure = &agentrt.Error{Kind: agentrt.FailCancelled, Message: "the session was closed"}
 		case errors.Is(callErr, errConnClosed), errors.Is(callErr, errWrite):
 			failure = &agentrt.Error{
 				Kind:    agentrt.FailAgent,
@@ -389,6 +391,12 @@ func (s *session) Close() {
 		s.conn.close()
 		s.wg.Wait()
 	})
+}
+
+func (s *session) isClosed() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.closed
 }
 
 func (s *session) sessionID() string {

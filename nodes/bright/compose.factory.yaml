@@ -389,6 +389,7 @@ services:
       AITOWN_RUNNER_SOCKET: /run/hermes-runner/runner.sock
       # The Hermes image starts the dispatcher runner (and creates its socket) only with this flag.
       AITOWN_DISPATCH_RUNNER: "1"
+      AITOWN_AGENTS_ENABLED: ${AITOWN_AGENTS_ENABLED:-0}
       # Must leave room below BROKER_MAX_TTL_SECONDS for STOP_GRACE (150 s).
       AITOWN_RUNNER_TIMEOUT: "3600"
       # No direct route out (hermes-net is internal): everything that is not the gateway goes through the

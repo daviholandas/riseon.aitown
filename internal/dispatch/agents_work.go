@@ -44,6 +44,8 @@ type agentWork struct {
 	// TokenLimit is the limit the run was started with, and TaskCapped that the limit of the task set it.
 	TokenLimit int64 `json:",omitempty"`
 	TaskCapped bool  `json:",omitempty"`
+	// PartCapped says the budget of the part set the limit.
+	PartCapped bool `json:",omitempty"`
 }
 
 const (
@@ -115,13 +117,20 @@ func (r *record) restartAgents(reserve int64) {
 		}
 	}
 	r.AgentQueue = keep
+	if r.parent == nil {
+		r.restartPlan(reserve)
+	}
 }
 
 // taskTokens is what the task used since the owner last let it go on. A run whose CLI reported no usage counts
-// as the reserve.
+// as the reserve. For a part it is what the part used.
 func (r *record) taskTokens(reserve int64) int64 {
 	var used int64
-	for _, run := range r.Runs {
+	runs := r.Runs
+	if r.parent == nil {
+		runs = r.allRuns()
+	}
+	for _, run := range runs {
 		switch {
 		case run.InputTokens+run.OutputTokens > 0:
 			used += run.InputTokens + run.OutputTokens
@@ -221,7 +230,7 @@ func (s *Service) planAgent(ctx context.Context, c card, r *record, role string)
 	if w.NotBefore.After(utcNow()) {
 		return nil, nil
 	}
-	if r.taskTokens(s.cfg.RunTokenReserve) >= s.cfg.TaskTokenLimit {
+	if r.task().taskTokens(s.cfg.RunTokenReserve) >= s.cfg.TaskTokenLimit {
 		return nil, s.block(ctx, c, r, s.taskTokensReason())
 	}
 	choice := s.chooseLocked(r, w, s.chainFor(r, role))
@@ -261,6 +270,12 @@ func (s *Service) waitForAgent(c card, r *record, w agentWork, why string) error
 	}
 	w.Waiting = why
 	queued := false
+	// One message for a task, not one for each part that waits.
+	if !w.Notified && r.parent != nil && slices.ContainsFunc(r.parent.units(), func(u *record) bool {
+		return slices.ContainsFunc(u.AgentQueue, func(other agentWork) bool { return other.Notified && other.Waiting != "" })
+	}) {
+		w.Notified, changed = true, true
+	}
 	if !w.Notified && (w.From != nil || utcNow().Sub(w.WaitingSince) >= agentWaitNotifyAfter) {
 		w.Notified, changed = true, true
 		queued = s.notifyAgentWaitLocked(c, w)

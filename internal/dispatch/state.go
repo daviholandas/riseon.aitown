@@ -69,6 +69,30 @@ type record struct {
 	Authors      []string                `json:",omitempty"` // companies behind the work saved on the branch
 	Replans      int                     `json:",omitempty"`
 	ReplanNote   string                  `json:",omitempty"` // set while the Lead has to plan again
+
+	// The plan of the task (docs/v2/orchestration.md): PlanDigest names the block the factory wrote in the
+	// specification.
+	PlanDigest string `json:",omitempty"`
+	// The parts of the task and the Lead turns (parts*.go, lead_turn*.go).
+	Plan    *taskPlan        `json:",omitempty"`
+	LeadRec *record          `json:",omitempty"` // the runs and counters of the Lead turns
+	Turns   []board.LeadTurn `json:",omitempty"`
+	// Question is what the Lead asked the owner; the card waits.
+	Question string `json:",omitempty"`
+	// PastRuns are the runs of replaced plans, which still count.
+	PastRuns       []board.Run  `json:",omitempty"`
+	DeleteBranches []partBranch `json:",omitempty"`
+	// Set by link: the item of a part or of the Lead turns, and the part.
+	parent *record
+	own    *planPart
+
+	// The conversation of the item (docs/v2/orchestration.md).
+	Messages              []board.Message `json:",omitempty"`
+	CoordinatorEvents     []board.Event   `json:",omitempty"`
+	CoordinatorRefusalDay string          `json:",omitempty"`
+	CoordinatorRefusals   int             `json:",omitempty"`
+	// Return is set while a message sends the item back: "adjust" or "scope" (messages_return.go).
+	Return string `json:",omitempty"`
 }
 
 type itemClosing struct {
@@ -140,6 +164,16 @@ type execution struct {
 	Refunded   bool              `json:",omitempty"`
 	// Failure is the failure being settled while the work of the run is saved.
 	Failure *agentFailure `json:",omitempty"`
+	// Pause says who stopped the run to give it an instruction: it is not a failure, and the work goes on.
+	Pause string `json:",omitempty"`
+	// Reserve is what the run holds of the token budgets until it ends. Zero is run_token_reserve.
+	Reserve int64 `json:",omitempty"`
+	// Join is set in the run that resolves a conflict: the two commits of the merge.
+	Join *joinIntent `json:",omitempty"`
+	// Stopping: the run was stopped and its work is being saved.
+	Stopping bool `json:",omitempty"`
+	// News is how much of the news of the plan went into this Lead turn.
+	News int `json:",omitempty"`
 }
 
 type budget struct {
@@ -147,10 +181,11 @@ type budget struct {
 	Tokens int64
 }
 type diskState struct {
-	Telegram *telegramState `json:",omitempty"`
-	Items    map[string]*record
-	Days     map[string]budget
-	Notify   *notifyState `json:"Notify,omitempty"`
+	Telegram    *telegramState    `json:",omitempty"`
+	Coordinator *coordinatorState `json:",omitempty"`
+	Items       map[string]*record
+	Days        map[string]budget
+	Notify      *notifyState `json:"Notify,omitempty"`
 	// AgentHolds keeps agents out of the queue after quota, login and provider failures.
 	AgentHolds map[string]agentHold `json:",omitempty"`
 }
@@ -186,6 +221,11 @@ func openState(dir string) (*stateFile, error) {
 		f.Close()
 		return nil, errors.New("invalid dispatcher state")
 	default:
+		for _, r := range s.data.Items {
+			if r != nil {
+				r.link()
+			}
+		}
 		return s, nil
 	}
 }

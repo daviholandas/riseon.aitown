@@ -88,7 +88,7 @@ export function createMockServer({ scenario = 'default', autoAuth = false } = {}
   keepaliveTimer.unref();
 
   function stripDetailFields(item) {
-    const { body_markdown, runs, events, ...summary } = item;
+    const { body_markdown, runs, events, plan, messages, ...summary } = item;
     return { ...summary, content_version: contentVersion(item) };
   }
 
@@ -1159,9 +1159,19 @@ export function createMockServer({ scenario = 'default', autoAuth = false } = {}
           sendJson(res, 404, { error: 'Item não encontrado.' });
           return;
         }
-        const run =
+        let run =
           (Array.isArray(item.runs) && item.runs.find((r) => r.id === runId)) ||
           (item.run && item.run.id === runId ? item.run : null);
+        if (!run) {
+          const parts = item.plan && Array.isArray(item.plan.parts) ? item.plan.parts : [];
+          for (const part of parts) {
+            const found = Array.isArray(part.runs) ? part.runs.find((r) => r && r.id === runId) : null;
+            if (found) {
+              run = found;
+              break;
+            }
+          }
+        }
         if (!run) {
           sendJson(res, 404, { error: 'Execução não encontrada para este item.' });
           return;
@@ -1192,6 +1202,106 @@ export function createMockServer({ scenario = 'default', autoAuth = false } = {}
           steps: trace.available === false ? [] : (trace.steps || []),
           diagnostics: trace.diagnostics || '',
         });
+        return;
+      }
+
+      // Conversation: GET and POST /api/v1/items/{owner}/{repo}/{number}/messages
+      const messagesMatch = pathname.match(/^\/api\/v1\/items\/([^/]+)\/([^/]+)\/(\d+)\/messages$/);
+      if (messagesMatch) {
+        const repo = `${decodeURIComponent(messagesMatch[1])}/${decodeURIComponent(messagesMatch[2])}`;
+        const number = Number(messagesMatch[3]);
+        const item = db.items.find((it) => it.repo === repo && it.number === number);
+        if (!item) {
+          sendJson(res, 404, { error: 'Item não encontrado.' });
+          return;
+        }
+        if (req.method === 'GET') {
+          sendJson(res, 200, { messages: Array.isArray(item.messages) ? item.messages : [] });
+          return;
+        }
+        if (req.method === 'POST') {
+          if (!checkWriteHeaders(req)) {
+            sendJson(res, 403, { error: 'Cabeçalhos inválidos.' });
+            return;
+          }
+          actionControl.count += 1;
+          if (actionControl.delayMs > 0) {
+            await new Promise((r) => setTimeout(r, actionControl.delayMs));
+          }
+          if (actionControl.errorStatus > 0) {
+            sendJson(res, actionControl.errorStatus, {
+              error: actionControl.errorMessage || 'Erro simulado na ação.',
+            });
+            return;
+          }
+          let body;
+          try {
+            body = await readJsonBody(req);
+          } catch {
+            sendJson(res, 400, { error: 'JSON inválido.' });
+            return;
+          }
+          const id = typeof body.id === 'string' ? body.id.trim() : '';
+          if (!id) {
+            sendJson(res, 400, { error: 'Informe o id da mensagem.' });
+            return;
+          }
+          const existing = (Array.isArray(item.messages) ? item.messages : []).find((m) => m && m.id === id);
+          if (existing) {
+            sendJson(res, 202, existing);
+            return;
+          }
+          const to = typeof body.to === 'string' ? body.to.trim() : '';
+          const mode = typeof body.mode === 'string' ? body.mode : '';
+          const text = typeof body.text === 'string' ? body.text.trim() : '';
+          if (!to || !['guide', 'pause', 'adjust'].includes(mode) || !text) {
+            sendJson(res, 400, { error: 'Quem recebe, o modo e o texto são obrigatórios.' });
+            return;
+          }
+          if (text.length > 4000) {
+            sendJson(res, 400, { error: 'A mensagem pode ter até 4000 caracteres.' });
+            return;
+          }
+          const parts = item.plan && Array.isArray(item.plan.parts) ? item.plan.parts : [];
+          let runningRunId = '';
+          if (to === 'lead' || to === 'engineer') {
+            const role = to === 'lead' ? 'lead' : 'engineer';
+            const runs = [item.run, ...(Array.isArray(item.runs) ? item.runs : [])].filter(Boolean);
+            const running = runs.find((r) => r.role === role && r.state === 'running');
+            if (running) runningRunId = running.id || '';
+          } else {
+            const part = parts.find((p) => p && p.id === to);
+            if (part) {
+              const partRuns = Array.isArray(part.runs) ? part.runs : [];
+              const running = partRuns.find((r) => r && r.state === 'running');
+              if (running) runningRunId = running.id || '';
+            }
+          }
+          const nowIso = new Date().toISOString();
+          let state = 'next_run';
+          if (mode === 'pause') state = 'sent';
+          else if (mode === 'guide') state = runningRunId ? 'sent' : 'next_run';
+          else if (mode === 'adjust') state = 'next_run';
+          const message = { id, at: nowIso, from: 'owner', to, mode, text, state };
+          if (runningRunId) message.run_id = runningRunId;
+          item.messages = [...(Array.isArray(item.messages) ? item.messages : []), message];
+          if (body.changes_scope === true) {
+            item.stage = 'refining';
+            item.stage_since = nowIso;
+            item.updated_at = nowIso;
+            item.needs_owner = true;
+            item.owner_action = 'approve_spec';
+            item.allowed_moves = NEXT_ALLOWED.refining;
+            item.events = [
+              { at: nowIso, kind: 'moved', text: 'Voltou para Refinamento porque a mensagem muda o escopo.', url: null },
+              ...(item.events || []),
+            ];
+          }
+          broadcastBoard();
+          sendJson(res, 202, message);
+          return;
+        }
+        sendJson(res, 405, { error: 'Método não permitido.' });
         return;
       }
 

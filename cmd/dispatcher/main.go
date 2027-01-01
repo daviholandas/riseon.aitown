@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"io"
@@ -101,6 +103,8 @@ func run() error {
 		BaseContext: func(net.Listener) context.Context { return ctx }}
 	servers := []*http.Server{h}
 	listeners := []net.Listener{}
+	var telegramKeyHash [32]byte
+	telegramEnabled := false
 	if path := os.Getenv("DISPATCHER_TELEGRAM_SOCKET"); path != "" {
 		owner, err := strconv.ParseInt(os.Getenv("DISPATCHER_TELEGRAM_OWNER"), 10, 64)
 		if err != nil {
@@ -111,11 +115,41 @@ func run() error {
 			return errors.New("could not read the Telegram command key")
 		}
 		handler, err := service.TelegramHandler(owner, strings.TrimSpace(string(key)))
+		telegramKeyHash = sha256.Sum256([]byte(strings.TrimSpace(string(key))))
+		telegramEnabled = true
 		clear(key)
 		if err != nil {
 			return err
 		}
 		socket, err := listenTelegram(path)
+		if err != nil {
+			return err
+		}
+		defer socket.Close()
+		listeners = append(listeners, socket)
+		servers = append(servers, &http.Server{Handler: handler, ReadHeaderTimeout: 3 * time.Second,
+			ReadTimeout: 5 * time.Second, IdleTimeout: 5 * time.Second, MaxHeaderBytes: 4096,
+			BaseContext: h.BaseContext})
+	}
+	if path := os.Getenv("DISPATCHER_COORDINATOR_SOCKET"); path != "" {
+		if cfg.AgentsSocket == "" || !telegramEnabled {
+			return errors.New("coordinator requires the agent runtime and Telegram commands")
+		}
+		key, err := os.ReadFile(filepath.Join(filepath.Dir(path), "caller-key"))
+		if err != nil {
+			return errors.New("could not read the coordinator key")
+		}
+		secret := strings.TrimSpace(string(key))
+		clear(key)
+		keyHash := sha256.Sum256([]byte(secret))
+		if subtle.ConstantTimeCompare(keyHash[:], telegramKeyHash[:]) == 1 {
+			return errors.New("coordinator and Telegram keys must differ")
+		}
+		handler, err := service.CoordinatorHandler(secret)
+		if err != nil {
+			return err
+		}
+		socket, err := listenCoordinator(path)
 		if err != nil {
 			return err
 		}
@@ -151,9 +185,17 @@ func run() error {
 }
 
 func listenTelegram(path string) (net.Listener, error) {
+	return listenPrivateSocket(path, "Telegram command")
+}
+
+func listenCoordinator(path string) (net.Listener, error) {
+	return listenPrivateSocket(path, "coordinator")
+}
+
+func listenPrivateSocket(path, name string) (net.Listener, error) {
 	if info, err := os.Lstat(path); err == nil {
 		if info.Mode().Type() != os.ModeSocket {
-			return nil, errors.New("Telegram command socket path is occupied")
+			return nil, fmt.Errorf("%s socket path is occupied", name)
 		}
 		if err := os.Remove(path); err != nil {
 			return nil, err

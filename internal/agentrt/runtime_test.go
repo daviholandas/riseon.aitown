@@ -342,11 +342,19 @@ func TestMessagesAndCheck(t *testing.T) {
 	m := Message{ID: "message1", From: AuthorOwner, Text: "Change direction"}
 	for i := 0; i < 2; i++ {
 		status, b := callTest(t, client, "POST", "/runs/"+id+"/messages", m)
-		if status != 202 || !bytes.Contains(b, []byte(`"delivered"`)) {
+		if status != 202 || bytes.Contains(b, []byte("not_delivered")) {
 			t.Fatalf("message %d %s", status, b)
 		}
 	}
+	// A message that comes before the session is ready is "sent", and delivered right after.
 	_, b := callTest(t, client, "GET", "/runs/"+id+"/messages", nil)
+	for end := time.Now().Add(5 * time.Second); !bytes.Contains(b, []byte(`"delivered"`)) && time.Now().Before(end); {
+		time.Sleep(5 * time.Millisecond)
+		_, b = callTest(t, client, "GET", "/runs/"+id+"/messages", nil)
+	}
+	if !bytes.Contains(b, []byte(`"delivered"`)) {
+		t.Fatal(string(b))
+	}
 	if bytes.Count(b, []byte(`"id":"message1"`)) != 1 || bytes.Contains(b, []byte(m.Text)) {
 		t.Fatal(string(b))
 	}

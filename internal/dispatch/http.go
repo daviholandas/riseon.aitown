@@ -144,6 +144,8 @@ func (s *Service) Handler() http.Handler {
 	})
 	mux.HandleFunc("GET /api/v1/items/{owner}/{repo}/{number}", s.detail)
 	mux.HandleFunc("GET /api/v1/items/{owner}/{repo}/{number}/runs/{run_id}", s.runTrace)
+	mux.HandleFunc("GET /api/v1/items/{owner}/{repo}/{number}/messages", s.getMessages)
+	mux.HandleFunc("POST /api/v1/items/{owner}/{repo}/{number}/messages", s.postMessage)
 	mux.HandleFunc("POST /api/v1/items", s.create)
 	mux.HandleFunc("POST /api/v1/items/{owner}/{repo}/{number}/move", s.move)
 	mux.HandleFunc("POST /api/v1/items/{owner}/{repo}/{number}/retry", s.retry)
@@ -431,6 +433,9 @@ func (s *Service) moveItemLocked(ctx context.Context, c card, rec *record, to st
 		// Back in Refinamento the three revision rounds start over.
 		rec.Revision, rec.RevisionHead, rec.Feedback, rec.OwnerReview = 0, "", "", 0
 		rec.RevisionRefunded, rec.ReplanNote = false, ""
+		if rec.BlockedReason == reasonPlanInvalid {
+			rec.ReplanNote = planInvalidNote
+		}
 	}
 	if s.agentMode() {
 		rec.restartAgents(s.cfg.RunTokenReserve)
@@ -619,20 +624,22 @@ func (s *Service) stop(w http.ResponseWriter, r *http.Request) {
 	}
 	rec := s.record(repo, n)
 	c.item.AllowedMoves = moves(c, rec)
-	if rec.Active == nil || rec.Active.Phase == "publish" || rec.Active.Phase == "returned" || rec.Active.Phase == "salvage" {
+	// A task in parts is stopped as a whole, also while every part waits.
+	parts := rec.planning() && !rec.Plan.Stopped
+	if !parts && (rec.Active == nil || rec.Active.Phase == "publish" || rec.Active.Phase == "returned" || rec.Active.Phase == "salvage") {
 		item, _ := s.entry(c)
 		s.mu.Unlock()
 		reply(w, 409, map[string]any{"error": "Não há execução em curso para parar.", "item": item})
 		return
 	}
-	if rec.Active.Stopped {
+	if !parts && rec.Active.Stopped && rec.Active.Pause == "" {
 		item, _ := s.entry(c)
 		s.mu.Unlock()
 		reply(w, 409, map[string]any{"error": "A parada desta execução já foi solicitada.", "item": item})
 		return
 	}
-	runID, err := s.markStopLocked(rec)
-	if err != nil {
+	runIDs := s.stopTaskLocked(rec)
+	if s.fatal != nil || (len(runIDs) == 0 && !parts) {
 		s.mu.Unlock()
 		fail(w, 503, "Não foi possível registrar a parada.")
 		return
@@ -642,13 +649,15 @@ func (s *Service) stop(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 
 	// Call the runner outside s.mu: stopping Hermes can wait up to 150 seconds.
-	if err := s.requestRunnerStop(r.Context(), runID); err != nil {
-		s.mu.Lock()
-		fatal := s.fatal
-		s.mu.Unlock()
-		if fatal != nil {
-			fail(w, 503, "Não foi possível registrar a parada.")
-			return
+	for _, runID := range runIDs {
+		if err := s.requestRunnerStop(r.Context(), runID); err != nil {
+			s.mu.Lock()
+			fatal := s.fatal
+			s.mu.Unlock()
+			if fatal != nil {
+				fail(w, 503, "Não foi possível registrar a parada.")
+				return
+			}
 		}
 	}
 	s.signalWake()

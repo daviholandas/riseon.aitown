@@ -563,9 +563,14 @@ func (s *Service) activeSlots() (int, map[string]bool) {
 	total := 0
 	byRole := map[string]bool{}
 	for _, rec := range s.state.data.Items {
-		if rec != nil && rec.Active != nil {
-			total++
-			byRole[rec.Active.Role] = true
+		if rec == nil {
+			continue
+		}
+		for _, unit := range rec.units() {
+			if unit.Active != nil {
+				total++
+				byRole[unit.Active.Role] = true
+			}
 		}
 	}
 	s.mu.Unlock()

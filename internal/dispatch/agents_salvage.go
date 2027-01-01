@@ -45,7 +45,7 @@ func (s *Service) saveFailedWork(ctx context.Context, c card, r *record, ck chec
 	if base != x.Base {
 		return outside()
 	}
-	p, err := s.g.findPull(ctx, c.repo, branch(c.issue.Number), base, s.cfg.AppBot)
+	p, err := s.g.findPull(ctx, c.repo, r.branchName(c.issue.Number), base, s.cfg.AppBot)
 	if errors.Is(err, errUnsafePull) {
 		return outside()
 	}
@@ -90,7 +90,7 @@ func (s *Service) saveFailedWork(ctx context.Context, c card, r *record, ck chec
 		return true, nil
 	}
 	fresh, err := s.controlHold(ctx, c, r)
-	if err != nil || r.Active == nil || r.Active.Stopped {
+	if err != nil || r.Active == nil || (r.Active.Stopped && !r.Active.Stopping) {
 		return false, err
 	}
 	c = fresh
@@ -98,12 +98,12 @@ func (s *Service) saveFailedWork(ctx context.Context, c card, r *record, ck chec
 		if err := s.labels(ctx, c, "", []string{"sensitive"}, nil); err != nil {
 			return false, err
 		}
-		r.ReadyDigest = ""
+		r.task().ReadyDigest = ""
 		reject("o diff toca caminhos sensíveis")
 		x.Failure.Block = reasonSensitive
 		return true, nil
 	}
-	digest, err := s.authorizedReady(ctx, c, r)
+	digest, err := s.authorizedReady(ctx, c, r.task())
 	if errors.Is(err, errUntrusted) || (err == nil && (digest != x.Digest || c.item.Stage != "in-progress")) {
 		reject("a issue ou a aprovação mudou depois que a execução começou")
 		return true, nil
@@ -121,7 +121,7 @@ func (s *Service) saveFailedWork(ctx context.Context, c card, r *record, ck chec
 			return true, nil
 		}
 		fresh, err = s.controlHold(ctx, c, r)
-		if err != nil || r.Active == nil || r.Active.Stopped {
+		if err != nil || r.Active == nil || (r.Active.Stopped && !r.Active.Stopping) {
 			return false, err
 		}
 	}
@@ -131,7 +131,7 @@ func (s *Service) saveFailedWork(ctx context.Context, c card, r *record, ck chec
 			return false, err
 		}
 	}
-	err = ck.push(ctx, token, branch(c.issue.Number), r.Head, x.Commit, r.UnpublishedHead)
+	err = ck.push(ctx, token, r.branchName(c.issue.Number), r.Head, x.Commit, r.UnpublishedHead)
 	if errors.Is(err, errBranchChanged) {
 		return outside()
 	}
@@ -140,9 +140,9 @@ func (s *Service) saveFailedWork(ctx context.Context, c card, r *record, ck chec
 	}
 	r.UnpublishedHead = x.Commit
 	provider, model := x.Result.Provider, x.Result.Model
-	r.addAuthor(x.Work.Agent.Provider, x.Work.Agent.Model)
+	r.task().addAuthor(x.Work.Agent.Provider, x.Work.Agent.Model)
 	if provider != "" {
-		r.addAuthor(provider, model)
+		r.task().addAuthor(provider, model)
 	}
 	kept := true
 	run.WorkSaved, run.WorkNote, x.Work.Saved = &kept, "O trabalho desta execução está guardado na branch.", savedNew

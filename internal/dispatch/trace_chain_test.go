@@ -12,8 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"golang.org/x/crypto/bcrypt"
-
 	"github.com/daviholandas/riseon.aitown/internal/board"
 )
 
@@ -153,10 +151,7 @@ with tempfile.TemporaryDirectory() as tmp:
 `, float64(tLiveStart.Add(5*time.Second).Unix()), logTS(tLiveStart.Add(4*time.Second))))
 
 	pass := "real-chain-passphrase"
-	hash, err := bcrypt.GenerateFromPassword([]byte(pass), 10)
-	if err != nil {
-		t.Fatal(err)
-	}
+	hash := testHash(t, pass)
 	dir := t.TempDir()
 	ghServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(200)
@@ -177,7 +172,7 @@ with tempfile.TemporaryDirectory() as tmp:
 		Authors:         []string{allowedAuthor},
 		Projects:        []Project{{Repo: testRepo, ProductionURL: "https://app.example.com"}},
 		Origin:          tlsSrv.URL,
-		PasswordHash:    string(hash),
+		PasswordHash:    hash,
 		StateDir:        filepath.Join(dir, "state"),
 		Workspaces:      filepath.Join(dir, "workspaces"),
 		Socket:          "/unused",

@@ -45,6 +45,8 @@ type fakeAgents struct {
 	results map[string]result
 	full    bool
 	checks  []string
+	// answer may give the step of a run from what it was asked.
+	answer func(seenRun) *step
 }
 
 func newFakeAgents(t *testing.T, workspaces string) *fakeAgents {
@@ -61,6 +63,15 @@ func (f *fakeAgents) script(cli string, steps ...step) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.plan[cli] = append(f.plan[cli], steps...)
+}
+
+// end makes a run that was held succeed.
+func (f *fakeAgents) end(id string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := f.results[id]
+	out.State = "succeeded"
+	f.results[id] = out
 }
 
 func (f *fakeAgents) seen() []seenRun {
@@ -170,6 +181,10 @@ func (f *fakeAgents) start(w http.ResponseWriter, r *http.Request, hermes bool) 
 	var next step
 	if queue := f.plan[seen.cli]; len(queue) > 0 {
 		next, f.plan[seen.cli] = queue[0], queue[1:]
+	} else if f.answer != nil {
+		if s := f.answer(seen); s != nil {
+			next = *s
+		}
 	}
 	out.State, out.Model, out.UsageKnown, out.Input, out.Output = "succeeded", seen.model, true, 300, 50
 	if out.Model == "" {

@@ -72,6 +72,8 @@ step() {
 
 # The order matters: each step builds on the state the previous ones left.
 STEPS=(v1 export outage handover-reboot bad-archive install reconnect metrics backup reboot second-run factory-images factory factory-e2e disaster final)
+# VM_STEPS runs only these in a new lab. install needs outage, handover-reboot and bad-archive before it.
+[[ -z ${VM_STEPS:-} ]] || read -ra STEPS <<<"$VM_STEPS"
 
 if [[ $MODE == run ]]; then
   [[ -d $LAB ]] || fail "no kept lab $ID"

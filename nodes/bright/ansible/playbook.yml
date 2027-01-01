@@ -30,6 +30,8 @@
          if (bright_agents_enabled | default(false) | bool) else '' }}
       {{ ('-f ' ~ bright_stack_dir ~ '/compose.agy.yaml')
          if ((bright_agents_enabled | default(false) | bool) and (bright_agy_enabled | default(false) | bool)) else '' }}
+      {{ ('-f ' ~ bright_stack_dir ~ '/compose.coordinator.yaml')
+         if (bright_coordinator_enabled | default(false) | bool) else '' }}
     # Read-only metrics route of the dispatcher (compose.factory.yaml: metrics-query): Docker bridges only, never the
     # Tailnet or the public address.
     factory_metrics_port: 8431
@@ -51,6 +53,14 @@
             | rejectattr('value', 'equalto', '')
             | list) }}
   pre_tasks:
+    - name: Require the factory, agents and Telegram commands for the coordinator
+      ansible.builtin.assert:
+        that:
+          - not (bright_coordinator_enabled | default(false) | bool) or (bright_factory_enabled | default(false) | bool)
+          - not (bright_coordinator_enabled | default(false) | bool) or (bright_agents_enabled | default(false) | bool)
+          - not (bright_coordinator_enabled | default(false) | bool) or (bright_telegram_commands_enabled | default(false) | bool)
+        fail_msg: bright_coordinator_enabled requires bright_factory_enabled, bright_agents_enabled and bright_telegram_commands_enabled.
+
     - name: Load the version pins shared with the other hosts
       ansible.builtin.include_vars:
         file: ../../../ansible/group_vars/all.yml

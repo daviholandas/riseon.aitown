@@ -105,14 +105,14 @@ func (s *Service) closeItem(w http.ResponseWriter, r *http.Request) {
 			WithoutStaging: req.WithoutStaging,
 			ClosePR:        req.ClosePR,
 			RequestedAt:    utcNow(),
-			StopConfirmed:  rec.Active == nil,
+			StopConfirmed:  !rec.busy(),
 		}
 	} else {
 		rec.Closing.Outcome = outcome
 		rec.Closing.WithoutStaging = req.WithoutStaging
 		rec.Closing.ClosePR = req.ClosePR
 		rec.Closing.Error = ""
-		if rec.Active == nil {
+		if !rec.busy() {
 			rec.Closing.StopConfirmed = true
 		}
 	}
@@ -223,6 +223,16 @@ func (s *Service) closeItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c = fresh
+	if stopped, err := s.closeUnitsLocked(r.Context(), c, rec); err != nil || !stopped {
+		rec.Closing.StopConfirmed, rec.Closing.Error = false, reasonStopNotConfirmed
+		_ = s.save()
+		s.bumpItemEpochLocked(key(repo, n))
+		item = s.publishItem(c)
+		s.mu.Unlock()
+		s.signalWake()
+		reply(w, 409, map[string]any{"error": reasonStopNotConfirmed, "item": item})
+		return
+	}
 	if rec.Closing.WithoutStaging {
 		proj := s.projects[repo]
 		if proj.DeployActor != "" {
@@ -328,7 +338,7 @@ func (s *Service) finalizeClosedStopLocked(ctx context.Context, c card, r *recor
 	run := &r.Runs[len(r.Runs)-1]
 	if hadReceipt && receiptErr == nil {
 		x.Result = receipt
-		s.account(run, receipt)
+		s.accountReserve(run, receipt, s.reserveOf(x))
 	}
 	reason := reasonEndedByOwner
 	run.Error = &reason
@@ -374,6 +384,13 @@ func (s *Service) processClosingLocked(ctx context.Context, c *card, r *record) 
 			return err
 		}
 	}
+	if stopped, err := s.closeUnitsLocked(ctx, *c, r); err != nil || !stopped {
+		if r.Closing.Error != reasonStopNotConfirmed || r.Closing.StopConfirmed {
+			r.Closing.StopConfirmed, r.Closing.Error = false, reasonStopNotConfirmed
+			_ = s.save()
+		}
+		return err
+	}
 	r.Closing.StopConfirmed = true
 	r.Closing.Error = ""
 	if err := s.save(); err != nil {
@@ -387,7 +404,7 @@ func (s *Service) finishCloseLocked(ctx context.Context, c card, r *record) erro
 	if cl == nil {
 		return nil
 	}
-	if r.Active != nil {
+	if r.busy() {
 		return errors.New(reasonStopNotConfirmed)
 	}
 	// Close an open unmerged pull request only when the owner explicitly ticked it.

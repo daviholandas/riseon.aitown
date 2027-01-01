@@ -55,6 +55,22 @@ export function createDetailUiState() {
     diagnosticsOpen: new Set(),
     scrollToStep: null, // { runId, seq }
     lastAnnounced: {},
+    selectedPart: null,
+    messageDraft: createMessageDraft(),
+  };
+}
+
+export function createMessageDraft() {
+  return {
+    to: '',
+    mode: 'guide',
+    text: '',
+    changesScope: false,
+    sending: false,
+    error: null,
+    pendingId: null,
+    pendingSignature: null,
+    pendingPayload: null,
   };
 }
 

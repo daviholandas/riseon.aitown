@@ -15,8 +15,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"golang.org/x/crypto/bcrypt"
 )
 
 const testRepo = "octo-org/example"
@@ -558,14 +556,11 @@ func newFixture(t *testing.T) *fixture {
 	gh := httptest.NewServer(http.HandlerFunc(f.serve))
 	t.Cleanup(gh.Close)
 	g := &GitHub{base: gh.URL, gitBase: root, client: gh.Client(), testToken: fakeToken}
-	hash, err := bcrypt.GenerateFromPassword([]byte("test dashboard passphrase"), 10)
-	if err != nil {
-		t.Fatal(err)
-	}
+	hash := testHash(t, testPassphrase)
 	cfg := Config{Owner: testOwner, AppBot: testBot, Authors: []string{allowedAuthor},
 		Projects: []Project{{Repo: testRepo, DeployRepo: "octo-org/deploy", DeployActor: "deploy[bot]"}}, Origin: "https://factory.example.com",
-		PasswordHash: string(hash), StateDir: filepath.Join(dir, "state"), Workspaces: filepath.Join(dir, "workspaces"), Socket: "/unused", StaticDir: dir}
-	if err = os.Mkdir(cfg.Workspaces, 0700); err != nil {
+		PasswordHash: hash, StateDir: filepath.Join(dir, "state"), Workspaces: filepath.Join(dir, "workspaces"), Socket: "/unused", StaticDir: dir}
+	if err := os.Mkdir(cfg.Workspaces, 0700); err != nil {
 		t.Fatal(err)
 	}
 	fr := &fakeRunner{t: t, workspaces: cfg.Workspaces, results: map[string]result{}}

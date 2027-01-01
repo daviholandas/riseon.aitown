@@ -339,7 +339,7 @@ SH
 # lookup socket on its own volume, every CLI signed out (omp ready, agy disabled) through GET /clis on the runtime
 # socket, the dispatcher with that socket, a second run changed=0, and off again keeping the login volumes.
 check_factory_agents() {
-  local before state log=$LAB/logs/factory-agents.log
+  local before state log=$LAB/logs/factory-agents-playbook.log
   state=$(factory_state)
   before=$(br 'docker ps --filter label=com.docker.compose.project=aitown-bright --format "{{.Names}}" | sort')
   # bright_agy_approved without bright_agy_enabled is refused before anything changes.
@@ -530,6 +530,7 @@ SH
   factory_playbook '-e @/lab/factory-agents.yml' >"$log" 2>&1 || { tail -60 "$log"; return 1; }
   grep -qE '^bright-node[[:space:]]+: .*changed=0[[:space:]]' "$log" || { grep -A3 '^changed' "$log"; echo 'FAIL: the second run with agents changed something'; return 1; }
   [[ $(factory_state) == "$state" ]] || { echo 'FAIL: the second run with agents restarted a container'; return 1; }
+  check_factory_coordinator
   factory_playbook >"$log" 2>&1 || { tail -60 "$log"; return 1; }
   br <<'SH' || { echo 'FAIL: turning the agents off'; return 1; }
 set -euo pipefail
@@ -561,6 +562,100 @@ SH
   [[ $(br 'docker ps --filter label=com.docker.compose.project=aitown-bright --format "{{.Names}}" | sort') == "$before" ]] ||
     { echo 'FAIL: turning the agents off left another set of containers'; return 1; }
   echo "ok: agents on, isolated, omp keys only in their gateway, digest lookup and runtime socket, changed=0, and off keeping the login volumes"
+}
+
+# Enable the coordinator only with its two required interfaces and verify cleanup.
+check_factory_coordinator() {
+  local state log=$LAB/logs/factory-coordinator.log
+  state=$(factory_state)
+  if factory_playbook '-e bright_coordinator_enabled=true' >"$log" 2>&1; then
+    fail "coordinator accepted without agents and Telegram commands"
+  fi
+  grep -q 'bright_coordinator_enabled requires' "$log"
+  [[ $(factory_state) == "$state" ]] || { echo 'FAIL: refused coordinator settings changed containers'; return 1; }
+  ctl sh -c 'cat >/lab/factory-coordinator.yml' <<'YAML'
+bright_agents_enabled: true
+bright_notifications_enabled: true
+bright_notify_env:
+  TELEGRAM_CHAT_ID: "1"
+bright_telegram_commands_enabled: true
+bright_telegram_owner_id: "1"
+bright_coordinator_enabled: true
+YAML
+  factory_playbook '-e @/lab/factory-coordinator.yml' >"$log" 2>&1 || { tail -60 "$log"; return 1; }
+  br <<'SH' || { echo 'FAIL: coordinator isolation'; return 1; }
+set -euo pipefail
+stack=/opt/aitown/nodes/bright
+[[ $(stat -c %a "$stack/coordinator") == 700 ]]
+[[ $(stat -c %a "$stack/coordinator/caller-key") == 400 ]]
+[[ $(cat "$stack/coordinator/caller-key") != $(cat "$stack/telegram/caller-key") ]]
+for other in aitown-hermes-runner aitown-agent-runtime aitown-agent-claude aitown-agent-codex aitown-agent-omp; do
+  docker exec "$other" sh -ec 'test ! -e /run/aitown-coordinator'
+done
+docker exec -i aitown-hermes python3 - <<'PY_COORDINATOR'
+import http.client
+import socket
+from pathlib import Path
+from providers import get_provider_profile
+from agent.credential_sources import adopt_claude_code_login_enabled
+from agent.credential_pool.pool import CredentialPool
+from agent.credential_pool.entries import PooledCredential
+from agent.anthropic_credentials import select_anthropic_fallback
+from hermes_constants import is_launch_only_env_key
+from hermes_cli.auth import AuthError, resolve_api_key_provider_credentials
+class Conn(http.client.HTTPConnection):
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(5)
+        self.sock.connect('/run/aitown-coordinator/coordinator.sock')
+def get(path, key):
+    c = Conn('localhost')
+    try:
+        c.request('GET', path, headers={'Authorization': 'Bearer ' + key})
+        r = c.getresponse()
+        r.read()
+        return r.status
+    finally:
+        c.close()
+key = Path('/run/aitown-coordinator/caller-key').read_text().strip()
+other = Path('/run/aitown-telegram/caller-key').read_text().strip()
+assert get('/v1/board', key) == 200
+assert get('/v1/board', other) == 403
+assert get('/api/v1/board', key) == 404
+assert get_provider_profile('claude-subscription-directsdk-experimental') is None
+assert not adopt_claude_code_login_enabled()
+assert select_anthropic_fallback(lambda: 'fixture', lambda _: None) is None
+assert is_launch_only_env_key('AITOWN_AGENTS_ENABLED')
+assert is_launch_only_env_key('AITOWN_COORDINATOR_ENABLED')
+try:
+    resolve_api_key_provider_credentials('anthropic')
+except AuthError:
+    pass
+else:
+    raise AssertionError('Anthropic credentials were available to Hermes')
+entry = PooledCredential(provider='anthropic', id='test', label='test', auth_type='oauth', priority=0,
+                         source='manual', access_token='fixture', refresh_token='fixture')
+pool = CredentialPool('anthropic', [entry])
+assert not pool._available_entries()[0]
+assert pool._refresh_entry(entry, force=False) is None
+entry.auth_type = 'api_key'
+assert not pool._available_entries()[0]
+PY_COORDINATOR
+response=$(curl -fsS --unix-socket "$(docker volume inspect -f '{{.Mountpoint}}' aitown-bright_broker-sock)/broker.sock" \
+  -H 'Content-Type: application/json' -d '{"task_id":"coordinator-vm","memory_mb":256}' http://broker/v1/sandboxes)
+sid=$(jq -er .id <<<"$response")
+trap 'docker container stop "$sid" >/dev/null 2>&1 || true' EXIT
+docker exec "$sid" sh -ec 'test ! -e /run/aitown-coordinator && test -z "${AITOWN_COORDINATOR_ENABLED:-}"'
+curl -fsS -X DELETE --unix-socket "$(docker volume inspect -f '{{.Mountpoint}}' aitown-bright_broker-sock)/broker.sock" \
+  "http://broker/v1/sandboxes/$sid" >/dev/null
+SH
+  state=$(factory_state)
+  factory_playbook '-e @/lab/factory-coordinator.yml' >"$log" 2>&1 || { tail -60 "$log"; return 1; }
+  grep -qE '^bright-node[[:space:]]+: .*changed=0[[:space:]]' "$log" || { echo 'FAIL: coordinator second run changed'; return 1; }
+  [[ $(factory_state) == "$state" ]] || { echo 'FAIL: coordinator second run restarted containers'; return 1; }
+  factory_playbook '-e @/lab/factory-coordinator.yml -e bright_coordinator_enabled=false' >"$log" 2>&1 || { tail -60 "$log"; return 1; }
+  br 'test ! -e /opt/aitown/nodes/bright/coordinator'
+  echo 'ok: coordinator dependencies, isolation, idempotence and removal'
 }
 
 # Verify projects.json and preparations.json survive dispatcher restart, installer rerun (without

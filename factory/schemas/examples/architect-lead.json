@@ -12,5 +12,30 @@
   "sensitive": true,
   "sensitive_reasons": [
     "Modifies inbound authentication middleware in src/auth/webhook.go."
-  ]
+  ],
+  "plan": {
+    "contract": "verify(header, body) returns nil only for a valid HMAC-SHA256 signature. The handler calls it before it reads the payload.",
+    "parts": [
+      {
+        "id": "signature",
+        "title": "Signature verification",
+        "task": "Write verify(header, body) with constant-time comparison and its tests.",
+        "files": ["src/auth/signature.go", "src/auth/signature_test.go"],
+        "acceptance": ["A missing or invalid signature returns an error."],
+        "depends_on": [],
+        "agent": null,
+        "token_budget": 150000
+      },
+      {
+        "id": "handler",
+        "title": "Webhook handler",
+        "task": "Reject requests that verify refuses and bodies over 1 MiB, before decoding them.",
+        "files": ["src/http/**"],
+        "acceptance": ["An invalid signature returns 401 without parsing the body."],
+        "depends_on": ["signature"],
+        "agent": {"cli": "codex"},
+        "token_budget": 150000
+      }
+    ]
+  }
 }
