@@ -51,6 +51,19 @@ What `aitown node install handover` does automatically:
 | `aitown node install handover` (interrupted after lockdown, resumed via live node list + auto-pin, extra device at `100.64.0.3`, handover got `100.64.0.4`) | 190 s (resume) | 321 s (incl. boot + interrupt) | PASS |
 | `aitown node install handover` (second run, over tailnet) | 53 s | 53 s | `ok=84 changed=0` |
 
+### Measured times on the real servers (first installation, January 2027)
+
+| Operation | Duration | Result |
+| --- | --- | --- |
+| `aitown node install bright` (new, 4 vCPU / 16 GB, run that finished) | 9 min 18 s | `ok=164`, 8 checks passed |
+| `aitown node install handover` (new, 2 vCPU / 8 GB) | 4 min 31 s up to the end of the playbook | `ok=121 changed=72` |
+| `aitown node install handover` (second run, with the first deploy of 4 apps and a backup) | 7 min 23 s | `ok=103 changed=0`, 8 checks passed |
+| Return after a reboot | bright 32 s, handover 42 s | every container healthy |
+
+Renaming a server in the provider panel restarts it at once. Do it before the installation or after it, not during it.
+Do not scan many public ports to check a server: the provider may block your address for about an hour. The installer
+already checks the ports that matter.
+
 ## Secrets
 
 Keep every value outside this repository. "Workstation" never means "copy to a server".
