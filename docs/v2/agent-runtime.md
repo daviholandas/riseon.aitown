@@ -47,7 +47,7 @@ HTTP on `/run/agent-runtime/runtime.sock`, for the dispatcher only. Runs, receip
 | `POST /clis/{cli}/check` | `model` | Runs one short task with the real login and returns the same object as `GET /clis` |
 | `GET /healthz` | | `200` |
 
-The receipt is the one of `internal/dispatch/runner.go`, plus `cli`. `failure_kind` is `quota`, `login`, `provider`, `agent` or `infra`, with `retry_at` when the CLI says when the quota returns. `stop_reason` is `token_limit`, `timeout`, `out_of_memory`, `silent`, `loop` or `no_delivery`.
+The receipt is the one of `internal/dispatch/runner.go`, plus `cli`. `failure_kind` is `quota`, `login`, `provider`, `agent` or `infra`, with `retry_at` when the CLI says when the quota returns. `stop_reason` is `token_limit`, `timeout`, `out_of_memory`, `silent`, `loop`, `no_delivery` or `no_room`. `no_room` means that the server was full after the request had been accepted: it is treated like `429`.
 
 A CLI receives work only when `check_ok` is true for the version in use.
 
@@ -71,6 +71,8 @@ One connection to `/run/agent/host.sock` is one process. Both sides send one JSO
 | Runtime → host | `{"type":"stdin","data"}`, `{"type":"mcp","conn","data"}`, `{"type":"kill"}` |
 | Host → runtime | `{"type":"started","mcp","work_dir"}`, `{"type":"stdout","data"}`, `{"type":"stderr","data"}`, `{"type":"mcp","conn","data"}`, `{"type":"exit","code"}`, `{"type":"error","message"}` |
 
+- `data` of `stdin`, `stdout` and `stderr` is a string with one line, without the newline. `data` of `mcp` is the JSON-RPC message itself. `conn` is a string chosen by the host, and a reply uses the `conn` of its request. `files` are in base64.
+- The context of a launch limits only the start. After that the process lives until it ends, is killed or the connection closes.
 - The program is fixed by the image. The runtime only gives arguments, and the host refuses any variable outside its allowlist.
 - Closing the connection kills the process group and removes the working directory.
 - The login stays in the volume of the container. No message of the protocol can carry it.
