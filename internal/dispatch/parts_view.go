@@ -63,12 +63,26 @@ func (s *Service) planView(c card, r *record, runs []board.Run) *board.Plan {
 	return out
 }
 
+// working says how many agents of a task are at work, the Lead included.
+func working(r *record) string {
+	n := 0
+	for _, unit := range r.units() {
+		if unit.Active != nil && len(unit.Runs) > 0 && unit.Runs[len(unit.Runs)-1].QueueNote == "" {
+			n++
+		}
+	}
+	if n <= 1 {
+		return "1 agente trabalhando"
+	}
+	return fmt.Sprintf("%d agentes trabalhando", n)
+}
+
 // partsStatus says where the work of a task in parts is. It is nil when the card says it as any other item.
 func partsStatus(r *record, i board.Item) *board.WorkStatus {
 	if !r.planning() || i.Blocked || i.Closing != nil || i.Closed != nil || i.Stage != "in-progress" {
 		return nil
 	}
-	joined, total, running := 0, 0, 0
+	joined, total := 0, 0
 	wait := ""
 	for _, p := range r.Plan.Parts {
 		if p.State != board.PartCancelled {
@@ -76,9 +90,6 @@ func partsStatus(r *record, i board.Item) *board.WorkStatus {
 		}
 		if p.State == board.PartJoined {
 			joined++
-		}
-		if p.Work.Active != nil {
-			running++
 		}
 		if wait == "" && p.WaitReason != "" {
 			wait = p.ID + ": " + p.WaitReason
@@ -90,7 +101,7 @@ func partsStatus(r *record, i board.Item) *board.WorkStatus {
 	case r.Question != "":
 		status.WaitKind, status.Label = "owner", "Aguardando você (pergunta do Lead). "+r.Question
 	case i.Run != nil && i.Run.State == "running":
-		status.State, status.Label, status.Since = "running", fmt.Sprintf("%d agentes trabalhando, %s", max(running, 1), progress), i.Run.StartedAt
+		status.State, status.Label, status.Since = "running", working(r)+", "+progress, i.Run.StartedAt
 	case wait != "":
 		status.WaitKind, status.Label = "agent", progress+". "+wait
 	default:

@@ -640,3 +640,20 @@ func TestRuntimeTurnedOffInTheMiddleOfAPlan(t *testing.T) {
 		t.Fatalf("blocked=%v reason=%q runs=%v active=%v", f.blocked(), r.BlockedReason, f.running(), left)
 	}
 }
+
+// An issue that disappears from GitHub stops the runs of its parts.
+func TestVanishedIssueStopsTheParts(t *testing.T) {
+	f := newParts(t, testPart("a"), testPart("b"))
+	f.part = heldPart
+	f.drive(t, func() bool { return len(f.running()) == 2 })
+	d := f.detail(t)
+	if d.Item.WorkStatus == nil || d.Item.WorkStatus.Label != "2 agentes trabalhando, 0 de 2 partes juntadas" {
+		t.Fatalf("card: %+v", d.Item.WorkStatus)
+	}
+	f.f.issueMissing = true
+	f.drive(t, func() bool { return !f.record().busy() })
+	f.ticks(3)
+	if got := f.running(); len(got) != 2 {
+		t.Fatalf("runs of a vanished issue: %v", got)
+	}
+}

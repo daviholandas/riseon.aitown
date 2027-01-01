@@ -18,7 +18,8 @@ func (s *Service) stopTaskLocked(r *record) []string {
 	}
 	var ids []string
 	for _, unit := range r.units() {
-		if unit.Active == nil || unit.Active.Stopped {
+		// A run already asked to stop is asked again: a real stop wins over what stopped it before.
+		if unit.Active == nil {
 			continue
 		}
 		if id, err := s.markStopLocked(unit); err == nil {
