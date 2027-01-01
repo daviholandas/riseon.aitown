@@ -1111,7 +1111,8 @@ test('runtime: Agentes screen shows CLIs and logins, edits the order of a role a
   const claude = await browser.evalJs(`document.querySelector('[data-cli="claude"]').innerText`);
   assert.match(claude, /Fora da escolha/);
   assert.match(claude, /Sem login válido/);
-  assert.match(claude, /claude auth login/);
+  assert.match(claude, /aitown agent login claude/);
+  assert.match(claude, /estação de trabalho/);
   assert.equal(await browser.evalJs(`document.querySelectorAll('input[type="password"], [data-cli] input').length`), 0, 'the screen never asks for a credential');
   const engineer = await browser.evalJs(`document.querySelector('[data-role="engineer"]').innerText`);
   assert.match(engineer, /Principal[\s\S]*Claude Code[\s\S]*Reserva 1[\s\S]*Codex/);

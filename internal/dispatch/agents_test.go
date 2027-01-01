@@ -506,7 +506,7 @@ func TestAgentScreenAPI(t *testing.T) {
 	if !p.Enabled || len(p.CLIs) != len(runtimeCLIs)+1 || len(p.Roles) != len(agentRoles) {
 		t.Fatalf("payload: %+v", p)
 	}
-	if !strings.Contains(p.CLIs[0].Renew, "claude auth login") {
+	if p.CLIs[0].Renew != "aitown agent login claude" {
 		t.Fatalf("renew command: %+v", p.CLIs[0])
 	}
 	// A model never tested warns, and does not keep the CLI out.

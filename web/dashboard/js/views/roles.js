@@ -105,7 +105,7 @@ function renderRenew(cli) {
     box.appendChild(el('p', { class: 'muted-text model-meta-line', text: cli.renew_note }));
   }
   if (cli.renew_command) {
-    box.appendChild(el('span', { class: 'cli-renew-label', text: 'Para renovar o login, rode no terminal do servidor:' }));
+    box.appendChild(el('span', { class: 'cli-renew-label', text: 'Para renovar o login, rode:' }));
     box.appendChild(
       el(
         'div',

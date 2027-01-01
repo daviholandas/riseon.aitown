@@ -9,14 +9,21 @@ import (
 )
 
 // The Agentes screen. It shows the CLIs, their logins and the order of each role, and tests a choice. It never
-// asks for a credential: a login is renewed with a command in a terminal of the server.
+// asks for a credential: a login is renewed with a command in the owner's terminal.
 
+// renewCommands are the sign-in commands of docs/v2/agents-install.md. Hermes is not a CLI of the runtime, so its
+// command goes to its own container.
 var renewCommands = map[string]string{
-	cliClaude: "sudo docker exec -it agent-claude claude auth login",
-	cliCodex:  "sudo docker exec -it agent-codex codex login --device-auth",
-	cliAGY:    "sudo docker exec -it agent-agy agy login --no-browser",
+	cliClaude: "aitown agent login claude",
+	cliCodex:  "aitown agent login codex",
+	cliAGY:    "aitown agent login agy",
 	cliHermes: "sudo docker exec -it aitown-hermes hermes model",
 }
+
+const (
+	workstationRenewNote = "O comando roda no terminal da sua estação de trabalho."
+	hermesRenewNote      = "O comando roda no terminal do servidor."
+)
 
 const ompRenewNote = "O omp não tem login: a chave do provedor fica no gateway de credenciais dele, nos segredos da instalação."
 
@@ -89,8 +96,13 @@ func (s *Service) agentsPayload() map[string]any {
 	clis := []cliView{}
 	for _, cli := range append(slices.Clone(runtimeCLIs), cliHermes) {
 		view := cliView{CLI: cli, Label: cliLabel(cli), Renew: renewCommands[cli]}
-		if cli == cliOMP {
+		switch cli {
+		case cliOMP:
 			view.RenewNote = ompRenewNote
+		case cliHermes:
+			view.RenewNote = hermesRenewNote
+		default:
+			view.RenewNote = workstationRenewNote
 		}
 		if cli == cliHermes {
 			view.Available, view.SignedIn, view.CheckOK, view.Eligible = true, true, true, true
