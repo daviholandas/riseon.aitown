@@ -100,3 +100,23 @@ func TestListenTelegramSocket(t *testing.T) {
 		t.Fatal("expected error when a regular file occupies the socket path")
 	}
 }
+
+func TestListenCoordinatorSocket(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "coordinator.sock")
+	listener, err := listenCoordinator(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	info, err := os.Stat(path)
+	if err != nil || info.Mode().Perm() != 0600 {
+		t.Fatalf("socket mode: %v %v", info, err)
+	}
+	occupied := filepath.Join(t.TempDir(), "occupied")
+	if err := os.WriteFile(occupied, []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := listenCoordinator(occupied); err == nil {
+		t.Fatal("accepted regular file")
+	}
+}
