@@ -1,6 +1,0 @@
-#!/bin/sh
-# Prints the omp version as a word the agent host reads (it matches a version after start or whitespace):
-# `omp --version` prints "omp/19.9.1".
-set -eu
-version="$(/usr/local/bin/omp --version)"
-printf 'omp %s\n' "${version#omp/}"

@@ -92,7 +92,7 @@ func (f *fakeAgents) setFull(full bool) {
 	f.full = full
 }
 
-var fakeVendor = map[string]string{cliClaude: "anthropic", cliCodex: "openai", cliOMP: "zai", cliAGY: "google"}
+var fakeVendor = map[string]string{cliClaude: "anthropic", cliCodex: "openai", cliPi: "zai", cliAGY: "google"}
 
 func (f *fakeAgents) serve(hermes bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {

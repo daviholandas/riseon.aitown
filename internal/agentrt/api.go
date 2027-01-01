@@ -113,7 +113,7 @@ func (r *Runtime) postRun(w http.ResponseWriter, req *http.Request) {
 	}
 	old, err := r.store.load(in.ID)
 	if err == nil {
-		if old.Fingerprint != fingerprint(in) {
+		if !sameRequest(old, in) {
 			r.mu.Unlock()
 			problem(w, 409, "run id already used")
 			return
@@ -149,7 +149,7 @@ func (r *Runtime) postRun(w http.ResponseWriter, req *http.Request) {
 	}
 	old, err = r.store.load(in.ID)
 	if err == nil {
-		if old.Fingerprint != fingerprint(in) {
+		if !sameRequest(old, in) {
 			r.mu.Unlock()
 			problem(w, 409, "run id already used")
 			return

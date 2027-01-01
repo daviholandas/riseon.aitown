@@ -65,7 +65,7 @@ type setup struct {
 func newBench(t *testing.T, cli agentCLI, s setup) *bench {
 	t.Helper()
 	img := image(t, cli)
-	env := map[string]string{"HTTP_PROXY": provider, "HTTPS_PROXY": provider, "NO_PROXY": "127.0.0.1,localhost,aitown-agent-omp-gateway"}
+	env := map[string]string{"HTTP_PROXY": provider, "HTTPS_PROXY": provider, "NO_PROXY": "127.0.0.1,localhost,aitown-agent-pi-gateway"}
 	for _, values := range []map[string]string{cli.env, s.env} {
 		for name, value := range values {
 			env[name] = value
@@ -152,7 +152,7 @@ func (b *bench) requests() []request {
 // start opens a session on the sandbox of the bench, or on other tools.
 func (b *bench) start(ctx context.Context, prompt string, tools agentrt.Tools) (agentrt.Session, error) {
 	model := "fake-model"
-	if b.cli.name == agentrt.OMP {
+	if b.cli.name == agentrt.Pi {
 		model = "zai/glm-5.4"
 		if b.model != "" {
 			model = b.model

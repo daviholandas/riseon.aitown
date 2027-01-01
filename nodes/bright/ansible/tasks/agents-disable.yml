@@ -21,8 +21,8 @@
     - agent-codex-egress
     - agent-agy
     - agent-agy-egress
-    - agent-omp
-    - agent-omp-gateway
+    - agent-pi
+    - agent-pi-gateway
   register: agents_existing
   changed_when: false
 
@@ -39,9 +39,12 @@
   changed_when: agents_digest_volume.rc == 0
   failed_when: agents_digest_volume.rc != 0 and 'no such volume' not in agents_digest_volume.stderr
 
-- name: Remove the omp gateway keys file
+- name: Remove what the omp CLI left on this server
+  ansible.builtin.include_tasks: agents-remove-omp.yml
+
+- name: Remove the pi gateway keys file
   ansible.builtin.file:
-    path: "{{ bright_stack_dir }}/agents/omp-gateway/.env"
+    path: "{{ bright_stack_dir }}/agents/pi-gateway/.env"
     state: absent
 
 - name: Remove the unused agent overlay and configuration

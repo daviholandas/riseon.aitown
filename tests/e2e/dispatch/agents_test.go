@@ -116,7 +116,7 @@ func (f *fakeRuntime) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(200)
 	case r.URL.Path == "/clis":
 		list := []map[string]any{}
-		for _, cli := range []string{"claude", "codex", "omp", "agy"} {
+		for _, cli := range []string{"claude", "codex", "pi", "agy"} {
 			list = append(list, map[string]any{"cli": cli, "version": "1.0.0", "available": true, "signed_in": true,
 				"check_ok": true, "running": 0, "max_runs": 2, "models": []any{}})
 		}

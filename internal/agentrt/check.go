@@ -31,7 +31,17 @@ func (r *Runtime) loadChecks() error {
 	if len(b) > 1<<20 {
 		return fmt.Errorf("checks file too large")
 	}
-	return json.Unmarshal(b, &r.checks)
+	if err := json.Unmarshal(b, &r.checks); err != nil {
+		return err
+	}
+	for key, check := range r.checks {
+		if check.CLI == cliBeforePi {
+			delete(r.checks, key)
+			check.CLI = Pi
+			r.checks[checkKey(check.CLI, check.Version, check.Model)] = check
+		}
+	}
+	return nil
 }
 func (r *Runtime) saveChecks() error {
 	b, err := json.Marshal(r.checks)
@@ -96,7 +106,7 @@ func (r *Runtime) status(ctx context.Context, cli CLI, model string) cliStatus {
 }
 func (r *Runtime) listCLIs(w http.ResponseWriter, req *http.Request) {
 	out := make([]cliStatus, 0, 4)
-	for _, cli := range []CLI{Claude, Codex, OMP, AGY} {
+	for _, cli := range []CLI{Claude, Codex, Pi, AGY} {
 		out = append(out, r.status(req.Context(), cli, req.URL.Query().Get("model")))
 	}
 	reply(w, 200, map[string]any{"clis": out})

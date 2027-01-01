@@ -29,12 +29,12 @@ const (
 )
 
 // agentCLIs are the CLIs the runtime knows (internal/agentrt/contract.go).
-var agentCLIs = []string{"claude", "codex", "omp", "agy"}
+var agentCLIs = []string{"claude", "codex", "pi", "agy"}
 
-// ompModelRoutes are the model routes of the omp credential gateway instance.
-var ompModelRoutes = []string{"kilocode", "minimax", "zai"}
+// piModelRoutes are the model routes of the pi credential gateway instance.
+var piModelRoutes = []string{"kilocode", "minimax", "zai"}
 
-// agentSignIn is the sign-in flow of each CLI that has a login. omp has none: its keys live in its credential
+// agentSignIn is the sign-in flow of each CLI that has a login. pi has none: its keys live in its credential
 // gateway instance and come from the existing secrets.
 var agentSignIn = map[string][]string{
 	"claude": {"claude", "auth", "login"},
@@ -155,8 +155,8 @@ func statusRemoteCmd(cli string, spec agentSpec) string {
 	container := agentContainer(cli)
 	var b strings.Builder
 	fmt.Fprintf(&b, "if ! sudo docker ps -q --filter name=^%s$ --filter status=running | grep -q .; then echo absent; exit 0; fi\n", container)
-	if cli == "omp" {
-		b.WriteString("sudo docker exec aitown-agent-omp-gateway wget -Y off -q -O - http://127.0.0.1:8080/healthz 2>/dev/null || echo '{}'\n")
+	if cli == "pi" {
+		b.WriteString("sudo docker exec aitown-agent-pi-gateway wget -Y off -q -O - http://127.0.0.1:8080/healthz 2>/dev/null || echo '{}'\n")
 		return b.String()
 	}
 	if len(spec.Login) == 0 {
@@ -168,7 +168,7 @@ func statusRemoteCmd(cli string, spec agentSpec) string {
 	return b.String()
 }
 
-// parseAgentStatus turns the marker (or the omp gateway health answer) into a result.
+// parseAgentStatus turns the marker (or the pi gateway health answer) into a result.
 func parseAgentStatus(cli, output string) agentResult {
 	res := agentResult{CLI: cli}
 	trimmed := strings.TrimSpace(output)
@@ -176,7 +176,7 @@ func parseAgentStatus(cli, output string) agentResult {
 	case trimmed == "absent":
 		res.State = "absent"
 		res.Detail = "not installed or not running"
-	case cli == "omp":
+	case cli == "pi":
 		res.State = "signed_out"
 		res.Detail = "its gateway has no model key"
 		var health struct {
@@ -185,7 +185,7 @@ func parseAgentStatus(cli, output string) agentResult {
 		}
 		if json.Unmarshal([]byte(trimmed), &health) == nil && health.OK {
 			for _, route := range health.Routes {
-				for _, model := range ompModelRoutes {
+				for _, model := range piModelRoutes {
 					if route == model {
 						res.Routes = append(res.Routes, route)
 					}
@@ -216,14 +216,14 @@ func parseAgentStatus(cli, output string) agentResult {
 func formatAgentLine(res agentResult) string {
 	switch res.State {
 	case "signed_in":
-		if res.CLI == "omp" {
+		if res.CLI == "pi" {
 			return fmt.Sprintf("%s: keys present (%s)", res.CLI, res.Detail)
 		}
 		return fmt.Sprintf("%s: signed in", res.CLI)
 	case "absent":
 		return fmt.Sprintf("%s: not installed or not running", res.CLI)
 	default:
-		if res.CLI == "omp" {
+		if res.CLI == "pi" {
 			return fmt.Sprintf("%s: %s", res.CLI, res.Detail)
 		}
 		return fmt.Sprintf("%s: not signed in", res.CLI)
@@ -260,7 +260,7 @@ var agentLoginCmd = &cobra.Command{
 	RunE: func(cmd *cobra.Command, args []string) error {
 		cli := args[0]
 		if !isAgentCLI(cli) {
-			return fmt.Errorf("unknown agent %q (claude, codex, omp, agy)", cli)
+			return fmt.Errorf("unknown agent %q (claude, codex, pi, agy)", cli)
 		}
 		signIn, ok := agentSignIn[cli]
 		if !ok {
@@ -295,7 +295,7 @@ var agentLoginCmd = &cobra.Command{
 }
 
 var agentStatusCmd = &cobra.Command{
-	Use:   "status [claude|codex|omp|agy]",
+	Use:   "status [claude|codex|pi|agy]",
 	Short: "Show whether each agent CLI on Bright is signed in, without printing a credential",
 	Args:  cobra.ArbitraryArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
@@ -303,7 +303,7 @@ var agentStatusCmd = &cobra.Command{
 		if len(args) > 0 {
 			for _, cli := range args {
 				if !isAgentCLI(cli) {
-					return fmt.Errorf("unknown agent %q (claude, codex, omp, agy)", cli)
+					return fmt.Errorf("unknown agent %q (claude, codex, pi, agy)", cli)
 				}
 			}
 			clis = args
@@ -329,13 +329,13 @@ var agentStatusCmd = &cobra.Command{
 }
 
 var agentLogoutCmd = &cobra.Command{
-	Use:   "logout <claude|codex|omp|agy>",
+	Use:   "logout <claude|codex|pi|agy>",
 	Short: "Remove the login volume of one CLI on Bright, after a confirmation",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		cli := args[0]
 		if !isAgentCLI(cli) {
-			return fmt.Errorf("unknown agent %q (claude, codex, omp, agy)", cli)
+			return fmt.Errorf("unknown agent %q (claude, codex, pi, agy)", cli)
 		}
 		if _, ok := agentSignIn[cli]; !ok {
 			fmt.Fprintf(cmd.OutOrStdout(), "%s has no login to remove: its keys come from the existing secrets in its credential gateway\n", cli)

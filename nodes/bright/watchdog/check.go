@@ -50,7 +50,7 @@ var agents = []service{
 	{"agent-claude", "aitown-agent-claude"}, {"agent-claude-egress", "aitown-agent-claude-egress"},
 	{"agent-codex", "aitown-agent-codex"}, {"agent-codex-egress", "aitown-agent-codex-egress"},
 	{"agent-agy", "aitown-agent-agy"}, {"agent-agy-egress", "aitown-agent-agy-egress"},
-	{"agent-omp", "aitown-agent-omp"}, {"agent-omp-gateway", "aitown-agent-omp-gateway"},
+	{"agent-pi", "aitown-agent-pi"}, {"agent-pi-gateway", "aitown-agent-pi-gateway"},
 }
 
 const (

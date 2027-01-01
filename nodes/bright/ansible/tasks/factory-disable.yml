@@ -13,7 +13,8 @@
     {{ ['hermes', 'hermes-runner', 'dispatcher', 'dispatcher-egress-proxy', 'hermes-egress-proxy', 'credential-gateway',
         'notify-gateway', 'metrics-query', 'sandbox-broker', 'sandbox-egress-proxy']
        + ['agent-runtime', 'agent-claude', 'agent-claude-egress', 'agent-codex', 'agent-codex-egress',
-          'agent-agy', 'agent-agy-egress', 'agent-omp', 'agent-omp-gateway'] }}
+          'agent-agy', 'agent-agy-egress', 'agent-pi', 'agent-pi-gateway',
+          'agent-omp', 'agent-omp-gateway'] }}
   register: factory_existing
   changed_when: false
 
@@ -52,7 +53,7 @@
     state: absent
   loop: [compose.factory.yaml, compose.telegram.yaml, compose.coordinator.yaml, telegram, coordinator]
 
-# The agent login volumes are retained like the other named volumes; the overlay, its files and the omp gateway
+# The agent login volumes are retained like the other named volumes; the overlay, its files and the pi gateway
 # keys go with the factory.
 - name: Remove the agent overlay and its configuration
   ansible.builtin.file:

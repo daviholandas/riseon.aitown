@@ -71,7 +71,7 @@ func (e *agentTestEnv) exec(args ...string) (string, error) {
 	return out.String(), err
 }
 
-// The status of every CLI is one word from Bright: the vendor's own output never leaves the container. omp has
+// The status of every CLI is one word from Bright: the vendor's own output never leaves the container. pi has
 // no login; its status is whether its credential gateway has a model key.
 func TestAgentStatusReportsStateWithoutVendorOutput(t *testing.T) {
 	env := newAgentTestEnv(t)
@@ -83,19 +83,19 @@ func TestAgentStatusReportsStateWithoutVendorOutput(t *testing.T) {
 			return "signed_out\n", nil
 		case strings.Contains(remote, "aitown-agent-agy"):
 			return "absent\n", nil
-		case strings.Contains(remote, "aitown-agent-omp-gateway"):
+		case strings.Contains(remote, "aitown-agent-pi-gateway"):
 			return `{"ok":true,"routes":["kilocode","unrelated","zai"]}` + "\n", nil
 		}
 		return "", nil
 	}
-	out, err := env.exec("agent", "status", "claude", "codex", "omp", "agy")
+	out, err := env.exec("agent", "status", "claude", "codex", "pi", "agy")
 	if err != nil {
 		t.Fatalf("agent status: %v (%s)", err, out)
 	}
 	for _, want := range []string{
 		"claude: signed in",
 		"codex: not signed in",
-		"omp: keys present (gateway model routes: kilocode, zai)",
+		"pi: keys present (gateway model routes: kilocode, zai)",
 		"agy: not installed or not running",
 	} {
 		if !strings.Contains(out, want) {
@@ -122,21 +122,21 @@ func TestAgentStatusReportsStateWithoutVendorOutput(t *testing.T) {
 	}
 }
 
-// Without a model key in its gateway, omp is not signed in; a gateway that is down is not signed in either.
-func TestAgentStatusOmpWithoutGatewayKey(t *testing.T) {
+// Without a model key in its gateway, pi is not signed in; a gateway that is down is not signed in either.
+func TestAgentStatusPiWithoutGatewayKey(t *testing.T) {
 	env := newAgentTestEnv(t)
 	for _, body := range []string{`{"ok":true,"routes":[]}`, `{}`, `{"ok":false,"routes":["zai"]}`} {
 		env.answer = func(string) (string, error) { return body + "\n", nil }
-		res := parseAgentStatus("omp", body)
+		res := parseAgentStatus("pi", body)
 		if res.SignedIn || res.State != "signed_out" {
-			t.Errorf("omp with gateway answer %q must not be signed in: %+v", body, res)
+			t.Errorf("pi with gateway answer %q must not be signed in: %+v", body, res)
 		}
 	}
-	out, err := env.exec("agent", "status", "omp")
+	out, err := env.exec("agent", "status", "pi")
 	if err != nil {
-		t.Fatalf("agent status omp: %v", err)
+		t.Fatalf("agent status pi: %v", err)
 	}
-	if !strings.Contains(out, "omp: its gateway has no model key") {
+	if !strings.Contains(out, "pi: its gateway has no model key") {
 		t.Errorf("unexpected status line: %s", out)
 	}
 }
@@ -161,9 +161,9 @@ func TestAgentLoginRunsVendorFlowInItsContainer(t *testing.T) {
 		t.Fatalf("expected the resulting state, got: %s", out)
 	}
 
-	// omp has no login at all; the other CLIs need a terminal for the owner.
-	if _, err := env.exec("agent", "login", "omp"); err == nil || !strings.Contains(err.Error(), "no login") {
-		t.Fatalf("login omp must say it has no login: %v", err)
+	// pi has no login at all; the other CLIs need a terminal for the owner.
+	if _, err := env.exec("agent", "login", "pi"); err == nil || !strings.Contains(err.Error(), "no login") {
+		t.Fatalf("login pi must say it has no login: %v", err)
 	}
 	agentStdinIsTerminal = func() bool { return false }
 	if _, err := env.exec("agent", "login", "claude"); err == nil || !strings.Contains(err.Error(), "terminal") {
@@ -250,21 +250,21 @@ func TestAgentLogoutRemovesTheLoginVolumeOnlyAfterConfirmation(t *testing.T) {
 	}
 	env.answer = nil
 	// The other CLIs' volumes are never touched.
-	if strings.Contains(remote, "agent-codex") || strings.Contains(remote, "agent-omp") || strings.Contains(remote, "agent-agy") {
+	if strings.Contains(remote, "agent-codex") || strings.Contains(remote, "agent-pi") || strings.Contains(remote, "agent-agy") {
 		t.Errorf("logout of claude touched another CLI: %s", remote)
 	}
 	if !strings.Contains(out, "claude: signed out") {
 		t.Errorf("unexpected output: %s", out)
 	}
 
-	// omp has no login to remove: its keys stay in the operator's secrets.
+	// pi has no login to remove: its keys stay in the operator's secrets.
 	env.remote = nil
-	out, err = env.exec("agent", "logout", "omp")
+	out, err = env.exec("agent", "logout", "pi")
 	if err != nil {
-		t.Fatalf("agent logout omp: %v", err)
+		t.Fatalf("agent logout pi: %v", err)
 	}
 	if len(env.remote) != 0 || !strings.Contains(out, "no login") {
-		t.Fatalf("logout omp must do nothing: %v %s", env.remote, out)
+		t.Fatalf("logout pi must do nothing: %v %s", env.remote, out)
 	}
 }
 
@@ -295,7 +295,7 @@ func TestAgentStatusDisabledAgyIsNotInstalled(t *testing.T) {
 func TestAgentStatusJSONAndUnknownCLI(t *testing.T) {
 	env := newAgentTestEnv(t)
 	env.answer = func(remote string) (string, error) {
-		if strings.Contains(remote, "aitown-agent-omp-gateway") {
+		if strings.Contains(remote, "aitown-agent-pi-gateway") {
 			return `{"ok":true,"routes":["zai"]}`, nil
 		}
 		return "signed_in\n", nil

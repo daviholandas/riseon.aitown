@@ -53,7 +53,7 @@ var (
 		"agent-runtime",
 		"agent-claude",
 		"agent-codex",
-		"agent-omp",
+		"agent-pi",
 		"agent-agy",
 	}
 )

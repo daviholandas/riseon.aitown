@@ -22,6 +22,7 @@ This directory documents the core architectural decisions behind **AI Town** (`r
 | [ADR-0014](ADR-0014-scoped-instruction-file-write-guard.md) | Deterministic Scoped Instruction-File Write Guard for Headless Workers | Accepted |
 | [ADR-0015](ADR-0015-factory-v2.md) | Factory V2 | Accepted |
 | [ADR-0016](ADR-0016-agent-clis-and-coordinator.md) | Agent CLIs coordinated by Hermes | Accepted |
+| [ADR-0017](ADR-0017-pi-replaces-omp.md) | pi replaces omp | Accepted |
 
 ## Naming & Convention
 

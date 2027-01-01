@@ -41,7 +41,7 @@ func (r messagesRequest) lastResult() string {
 	return ""
 }
 
-// anthropic answers the Messages API, which Claude Code and omp use.
+// anthropic answers the Messages API, which Claude Code and pi use.
 func (m *model) anthropic(w http.ResponseWriter, r *http.Request, request Request) {
 	var body messagesRequest
 	if err := json.Unmarshal([]byte(request.Body), &body); err != nil {

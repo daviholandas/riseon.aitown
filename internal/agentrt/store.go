@@ -13,6 +13,9 @@ import (
 
 const maxRecordBytes = 2 << 20
 
+// cliBeforePi is the CLI that pi replaced (ADR-0017). Saved state that names it is read as pi.
+const cliBeforePi CLI = "omp"
+
 var runIDPattern = regexp.MustCompile(`^[a-z0-9]{26}$`)
 
 type receipt struct {
@@ -131,6 +134,10 @@ func (s *store) load(id string) (runRecord, error) {
 	}
 	if err = json.Unmarshal(data, &rec); err != nil {
 		return rec, fmt.Errorf("invalid run record: %w", err)
+	}
+	// The dispatcher now asks for pi and refuses a receipt that names another agent.
+	if rec.Result.CLI == cliBeforePi {
+		rec.Result.CLI = Pi
 	}
 	return rec, nil
 }

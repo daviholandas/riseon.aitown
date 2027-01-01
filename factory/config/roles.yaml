@@ -40,11 +40,11 @@ agents:
   engineer:
     - { cli: claude, provider: anthropic, model: claude-sonnet-5-6 }
     - { cli: codex, provider: openai, model: gpt-6.2-sol }
-    - { cli: omp, provider: zai, model: zai/glm-5.4 }
+    - { cli: pi, provider: zai, model: zai/glm-5.4 }
   reviewer:
     - { cli: agy, provider: google, model: "" }
-    - { cli: omp, provider: zai, model: zai/glm-5.4 }
+    - { cli: pi, provider: zai, model: zai/glm-5.4 }
     - { cli: codex, provider: openai, model: gpt-6.2-sol }
   housekeeper:
-    - { cli: omp, provider: zai, model: zai/glm-5.4 }
+    - { cli: pi, provider: zai, model: zai/glm-5.4 }
     - { cli: codex, provider: openai, model: gpt-6.2-sol }

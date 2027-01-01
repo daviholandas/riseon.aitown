@@ -5,6 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   NO_DATA,
+  agentText,
   OWNER_ACTION_LABELS,
   STEP_KIND_LABELS,
   awaitingOwnerMergeMessage,
@@ -1409,7 +1410,7 @@ test('plan graph lays parts in dependency levels and states differ by text and i
 test('approval view shows part order, agents, total budget and warnings; Lead turns explain actions and refusals', () => {
   const parts = [
     basePart('api', 'Criar a API', { token_budget: 30000 }),
-    basePart('schema', 'Criar o esquema', { token_budget: 25000, agent: planAgent('omp', 'zai', 'glm-5.4') }),
+    basePart('schema', 'Criar o esquema', { token_budget: 25000, agent: planAgent('pi', 'zai', 'glm-5.4') }),
     basePart('front', 'Montar a tela', { depends_on: ['api'], token_budget: 40000 }),
   ];
   const plan = {
@@ -1441,7 +1442,7 @@ test('approval view shows part order, agents, total budget and warnings; Lead tu
   const text = nodeText(view);
   assert.match(text, /Plano para aprovar/);
   assert.match(text, /Agente: Codex · openai \/ gpt-6\.2-sol/);
-  assert.match(text, /Agente: omp · zai \/ glm-5\.4/);
+  assert.match(text, /Agente: pi · zai \/ glm-5\.4/);
   assert.match(text, /Orçamento total das partes: 95\.000 tokens/);
   assert.match(text, /As partes api e front usam o mesmo arquivo\./);
   const approval = collectNodes(view).find((n) => n.className === 'plan-approval');
@@ -1699,4 +1700,10 @@ test('conversation hides controls without the runtime and keeps hostile text as 
   );
   assert.equal(collectNodes(disabledView).some((n) => n.attrs.id === 'conversation-heading'), true);
   assert.equal(collectNodes(disabledView).some((n) => n.className === 'conversation-composer'), false, 'no new control without the runtime');
+});
+
+// pi replaced omp: a run of the history still names the CLI that did it.
+test('a run of the history that names omp is still shown', () => {
+  assert.equal(agentText({ cli: 'omp', provider: 'zai', model: 'glm-5.3' }), 'omp · zai / glm-5.3');
+  assert.equal(agentText({ cli: 'pi', provider: 'zai', model: 'glm-5.3' }), 'pi · zai / glm-5.3');
 });

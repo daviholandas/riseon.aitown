@@ -211,6 +211,7 @@ func openState(dir string) (*stateFile, error) {
 	}
 	s := &stateFile{dir: dir, lock: f, data: diskState{Items: map[string]*record{}, Days: map[string]budget{}}}
 	b, err := os.ReadFile(filepath.Join(dir, "dispatcher.json"))
+	b = readAsPi(b)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
 		return s, nil

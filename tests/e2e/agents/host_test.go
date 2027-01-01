@@ -48,9 +48,6 @@ func (h *host) Launch(ctx context.Context, spec agentrt.LaunchSpec) (agentrt.Pro
 	for name, content := range h.files {
 		h.container.write(p.dir+"/"+name, content)
 	}
-	for name, content := range spec.Files {
-		h.container.write(p.dir+"/"+name, string(content))
-	}
 	if spec.MCP == agentrt.MCPStdio {
 		listener, err := net.Listen("unix", h.container.shared+"/"+id)
 		if err != nil {
@@ -63,10 +60,14 @@ func (h *host) Launch(ctx context.Context, spec agentrt.LaunchSpec) (agentrt.Pro
 		p.listener, p.endpoint = listener, mount+"/"+id
 		go serveMCP(context.WithoutCancel(ctx), listener, spec.Handler)
 	}
+	// As agent-host does, the files of the connector get the endpoint of the run.
+	for name, content := range spec.Files {
+		h.container.write(p.dir+"/"+name, strings.ReplaceAll(string(content), "{{mcp}}", p.endpoint))
+	}
 	// The process leads its own group, so Kill ends everything it started.
 	args := []string{"exec", "-i", "-w", p.dir}
-	if h.program[0] == "omp" {
-		for name, value := range imageEnv(h.t, agentrt.OMP) {
+	if h.program[0] == "pi" {
+		for name, value := range imageEnv(h.t, agentrt.Pi) {
 			args = append(args, "-e", name+"="+strings.ReplaceAll(value, "{{work_dir}}", p.dir))
 		}
 	}

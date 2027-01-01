@@ -271,7 +271,7 @@ test("bright accepts hermes-runner target while handover rejects it", () => {
 test("bright accepts the agent targets while handover rejects them", () => {
   const base = Date.now();
   for (const target of ["agent-runtime", "agent-claude", "agent-claude-egress", "agent-codex", "agent-codex-egress",
-    "agent-omp", "agent-omp-gateway", "agent-agy", "agent-agy-egress"]) {
+    "agent-pi", "agent-pi-gateway", "agent-omp", "agent-omp-gateway", "agent-agy", "agent-agy-egress"]) {
     const event = { seq: 1, code: "container-stopped", target, kind: "owner", attempts: 0 };
     assert.equal(validPacket(valid(base, [event]), "bright"), true, target);
     assert.equal(validPacket(valid(base, [event]), "handover"), false, target);

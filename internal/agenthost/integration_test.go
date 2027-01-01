@@ -119,6 +119,16 @@ func TestHostProcesses(t *testing.T) {
 			t.Fatal("work directory not removed")
 		}
 	})
+	t.Run("the endpoint in a file", func(t *testing.T) {
+		p, e := h.Launch(context.Background(), agentrt.LaunchSpec{MCP: agentrt.MCPStdio, Files: map[string][]byte{"sub/input": []byte(`{"args":["mcp","{{mcp}}"]}`)}, Args: func(string) []string { return []string{"echo", "sub/input"} }})
+		if e != nil {
+			t.Fatal(e)
+		}
+		defer p.Kill()
+		if got := string(<-p.Lines()); got != `{"args":["mcp","`+p.MCPEndpoint()+`"]}` {
+			t.Fatalf("file %s", got)
+		}
+	})
 	t.Run("large and many lines", func(t *testing.T) {
 		p := launch(t, f, "flood")
 		out := lines(p)

@@ -1,26 +1,31 @@
-# Credential gateway routes of the omp gateway instance (aitown-agent-omp-gateway): model routes only.
+# Credential gateway routes of the pi gateway instance (aitown-agent-pi-gateway): model routes only.
 #
-# Cut from nodes/bright/credential-gateway/routes.yaml to the providers omp may use (zai, minimax, kilo). This
-# instance is the only container that receives ZAI_API_KEY, MINIMAX_API_KEY and KILOCODE_API_KEY for omp; omp
+# Cut from nodes/bright/credential-gateway/routes.yaml to the providers pi may use (zai, minimax, kilo). This
+# instance is the only container that receives ZAI_API_KEY, MINIMAX_API_KEY and KILOCODE_API_KEY for pi; pi
 # holds a placeholder. It shares no network with the main credential gateway, Hermes or any other agent.
 max_request_body_mb: 64
 max_concurrent: 16
 dial_timeout_seconds: 10
 response_header_timeout_seconds: 600
 routes:
-  # Z.AI / GLM: Anthropic-compatible endpoint at /api/anthropic/v1/messages (proof: report omp real).
+  # Every route allows the one path pi calls and nothing else of the provider's API.
+  # Z.AI / GLM: the Coding Plan's OpenAI-compatible endpoint, the host and plan Hermes uses. pi's built-in zai
+  # provider speaks it and knows the context window and limits of each model there.
   - name: zai
     upstream: https://api.z.ai
     credential_env: ZAI_API_KEY
     inject: bearer
+    paths: [/api/coding/paas/v4/chat/completions]
   # MiniMax: Anthropic-compatible endpoint at /anthropic/v1/messages.
   - name: minimax
     upstream: https://api.minimax.io
     credential_env: MINIMAX_API_KEY
     inject: bearer
+    paths: [/anthropic/v1/messages]
     strip_betas: [fine-grained-tool-streaming-2025-05-14, context-1m-2025-08-07]
   # Kilo Code gateway (OpenAI-compatible at /api/gateway).
   - name: kilocode
     upstream: https://api.kilo.ai/api/gateway
     credential_env: KILOCODE_API_KEY
     inject: bearer
+    paths: [/chat/completions]

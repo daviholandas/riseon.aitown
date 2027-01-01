@@ -173,6 +173,19 @@ func (r *Runtime) ServeUnix(ctx context.Context, path string) error {
 	}
 	return err
 }
+
+// sameRequest says whether a record is of this request, also when it was stored before pi replaced omp.
+func sameRequest(rec runRecord, req runRequest) bool {
+	if rec.Fingerprint == fingerprint(req) {
+		return true
+	}
+	if req.CLI != Pi {
+		return false
+	}
+	req.CLI = cliBeforePi
+	return rec.Fingerprint == fingerprint(req)
+}
+
 func fingerprint(req runRequest) string {
 	b, _ := json.Marshal(req)
 	sum := sha256.Sum256(b)
