@@ -35,6 +35,7 @@ func arguments(string) []string {
 		`sandbox_mode="read-only"`,
 		`web_search="disabled"`,
 		`notify=[]`,
+		`analytics.enabled=false`,
 		`project_doc_max_bytes=0`,
 		`history.persistence="none"`,
 		`sqlite_home="state"`,
