@@ -72,7 +72,8 @@ container serves a fake of the API in [agent-runtime.md](../../../docs/v2/agent-
 write into the checkouts. It proves each row of the "When to change" table of
 [dispatcher.md](../../../docs/v2/dispatcher.md) with the real dispatcher and git: quota changes the agent
 at once with the saved work, a stuck agent is tried twice, failing CI goes back to the Lead, memory keeps
-the agent and a question goes to the owner. The real runtime, its connectors and the sandbox are not
+the agent and a question goes to the owner. It also sends a message to a run that is working and finds it
+in the delivered branch. The real runtime, its connectors and the sandbox are not
 part of it.
 
 ## Not part of this proof
