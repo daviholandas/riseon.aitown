@@ -259,6 +259,18 @@ func TestCoordinatorRetryOnlyFailedRuns(t *testing.T) {
 		t.Fatalf("owner decision: %+v", out)
 	}
 }
+
+func TestCoordinatorRefusesWhileItemIsClosing(t *testing.T) {
+	f := newFixture(t)
+	f.f.labelStage("backlog", testOwner)
+	f.s.mu.Lock()
+	f.s.record(testRepo, 12).Closing = &itemClosing{Outcome: "cancelled", RequestedAt: utcNow()}
+	f.s.mu.Unlock()
+	h := coordinatorTestHandler(t, f.s)
+	if out := coordinatorAction(t, h, coordinatorRequest{ID: "closing", Action: "refine", Repo: testRepo, Number: 12}); out.Status != "refused" || f.current("refining") {
+		t.Fatalf("closing item: %+v", out)
+	}
+}
 func TestCoordinatorReadAndAuth(t *testing.T) {
 	f := newFixture(t)
 	h := coordinatorTestHandler(t, f.s)
