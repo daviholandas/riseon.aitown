@@ -106,7 +106,7 @@ so the dispatcher is created once with the runtime socket and no run recreates i
 
 ## Upgrading a server that ran omp
 
-pi replaced omp ([ADR-0017](../en/adr/ADR-0017-pi-replaces-omp.md)). Deploy the watchdog Worker first, as for any new target, then run `aitown node install bright` for the new revision. It adds the `agent-pi` digest to the inventory. The playbook removes the omp containers, networks, socket volume, image, gateway keys file and routes before it starts the pi services. The secrets keep their names (`ZAI_API_KEY`, `MINIMAX_API_KEY`, `KILOCODE_API_KEY`), and `bright_agent_run_memory_mb.omp` is read as `pi`. Role choices, holds, checks and work in progress saved with `omp` are read as `pi`; the history keeps the old name. A check of omp says nothing about pi: run **Testar** for pi again.
+pi replaced omp ([ADR-0017](../en/adr/ADR-0017-pi-replaces-omp.md)). Deploy the watchdog Worker first, as for any new target, then run `aitown node install bright` for the new revision. It adds the `agent-pi` digest to the inventory. The playbook removes the omp containers, networks, socket volume, image, gateway keys file and routes once the pi services are running. The secrets keep their names (`ZAI_API_KEY`, `MINIMAX_API_KEY`, `KILOCODE_API_KEY`), and `bright_agent_run_memory_mb.omp` is read as `pi`. Role choices, holds, checks and work in progress saved with `omp` are read as `pi`; the history keeps the old name. A check of omp says nothing about pi: run **Testar** for pi again.
 
 ## Sign in
 

@@ -337,7 +337,8 @@ SH
 # Agent CLIs and their runtime on: the signed agent images pulled by digest, the runtime without network or
 # docker.sock, each CLI reaching only its own egress, the pi keys only in their gateway, the read-only digest
 # lookup socket on its own volume, every CLI signed out (pi ready, agy disabled) through GET /clis on the runtime
-# socket, the dispatcher with that socket, a second run changed=0, and off again keeping the login volumes.
+# socket, the dispatcher with that socket, a second run changed=0, and off again keeping the login volumes. The server
+# starts with what an omp installation left (ADR-0017), and the same run has to clear it.
 check_factory_agents() {
   local before state log=$LAB/logs/factory-agents-playbook.log
   state=$(factory_state)
@@ -355,10 +356,34 @@ YAML
   ctl sh -c 'cat >/lab/factory-agents.yml' <<'YAML'
 bright_agents_enabled: true
 YAML
+  # An installation from before pi: the omp containers and networks, and a runtime that mounts the omp socket volume.
+  br <<'SH' || { echo 'FAIL: could not prepare the omp leftovers'; return 1; }
+set -euo pipefail
+stack=/opt/aitown/nodes/bright
+image="$(docker inspect -f '{{.Image}}' aitown-hermes)"
+for net in agent-omp-net agent-omp-uplink; do docker network create "aitown-bright_$net" >/dev/null; done
+docker volume create aitown-bright_agent-omp-sock >/dev/null
+old() { # service, then docker run arguments
+  local service=$1; shift
+  docker run -d --name "aitown-$service" --restart unless-stopped --label com.docker.compose.project=aitown-bright \
+    --label "com.docker.compose.service=$service" --label com.docker.compose.oneoff=False \
+    --label com.docker.compose.container-number=1 --label com.docker.compose.config-hash=before-pi \
+    -v aitown-bright_agent-omp-sock:/run/old "$@" --entrypoint sleep "$image" infinity >/dev/null
+}
+old agent-omp --network aitown-bright_agent-omp-net
+old agent-omp-gateway --network aitown-bright_agent-omp-uplink
+old agent-runtime --network none
+install -d -m 0750 "$stack/agents/omp-gateway" "$stack/agents/gateway"
+install -m 0600 /dev/null "$stack/agents/omp-gateway/.env"
+install -m 0644 /dev/null "$stack/agents/gateway/omp-routes.yaml"
+SH
   factory_playbook '-e @/lab/factory-agents.yml' >"$log" 2>&1 || { tail -60 "$log"; return 1; }
   br <<'SH' || { echo 'FAIL: agent isolation checks'; return 1; }
 set -euo pipefail
 stack=/opt/aitown/nodes/bright
+# Nothing of omp is left.
+left="$(docker ps -a --format '{{.Names}}'; docker network ls --format '{{.Name}}'; docker volume ls --format '{{.Name}}'; ls "$stack/agents" "$stack/agents/gateway")"
+if grep -- '\bomp\b' <<<"$left"; then echo 'FAIL: the upgrade left something of omp'; exit 1; fi
 hermes="$(docker inspect -f '{{.Image}}' aitown-hermes)"
 for c in agent-runtime agent-claude agent-codex agent-pi agent-claude-egress agent-codex-egress agent-pi-gateway; do
   [[ $(docker inspect -f '{{.State.Health.Status}}' "aitown-$c") == healthy ]] || { echo "FAIL: $c is not healthy"; exit 1; }
@@ -460,7 +485,7 @@ done
 for c in agent-runtime agent-claude agent-codex agent-pi agent-claude-egress agent-codex-egress; do
   c_env=$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "aitown-$c")
   if grep -Eq '^(ZAI|MINIMAX|KILOCODE)_API_KEY=|fixture-' <<<"$c_env"; then
-    echo "FAIL: $c holds an pi key or a fixture credential"
+    echo "FAIL: $c holds a pi key or a fixture credential"
     exit 1
   fi
 done
