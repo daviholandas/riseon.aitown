@@ -594,6 +594,7 @@ docker exec -i aitown-hermes python3 - <<'PY_COORDINATOR'
 import http.client
 import socket
 from pathlib import Path
+from providers import get_provider_profile
 class Conn(http.client.HTTPConnection):
     def connect(self):
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -613,6 +614,7 @@ other = Path('/run/aitown-telegram/caller-key').read_text().strip()
 assert get('/v1/board', key) == 200
 assert get('/v1/board', other) == 403
 assert get('/api/v1/board', key) == 404
+assert get_provider_profile('claude-subscription-directsdk-experimental') is None
 PY_COORDINATOR
 SH
   state=$(factory_state)

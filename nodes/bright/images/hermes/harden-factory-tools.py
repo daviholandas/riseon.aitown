@@ -15,6 +15,16 @@ source = source.replace(device_probe, """        from terminal_backends.workspac
 source = source.replace(document_parser, f"        extracted = None\n        if not factory_sandbox:\n    {document_parser}")
 path.write_text(source, encoding="utf-8")
 
+# Bundled model providers are discovered independently of plugins.disabled.
+path = Path("/opt/hermes-agent/providers/__init__.py")
+source = path.read_text(encoding="utf-8")
+anchor = '    if source != "bundled" and _plugin_disabled(plugin_dir):'
+assert source.count(anchor) == 1, "Audit Hermes model providers after updating the pin"
+source = source.replace(anchor, '''    if os.environ.get("AITOWN_AGENTS_ENABLED") == "1" and plugin_dir.name == "claude-subscription-directsdk-experimental":
+        return False
+''' + anchor)
+path.write_text(source, encoding="utf-8")
+
 # Hermes limits model iterations, but one response can request many tools. In the
 # interactive coordinator, let each iteration execute at most one tool call.
 path = Path("/opt/hermes-agent/agent/turn_tool_round.py")
