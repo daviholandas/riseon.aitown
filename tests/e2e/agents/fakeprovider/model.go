@@ -13,6 +13,7 @@ import (
 
 // Step is one scripted answer of the model.
 type Step struct {
+	// side marks the answer of a side request, which costs nothing and does not move the script.
 	side bool
 	Text string `json:"text,omitempty"`
 	// Tool is a tool name. The name the CLI really offers is looked up, so a script works with every CLI.

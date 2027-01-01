@@ -189,8 +189,11 @@ func TestNormalRunWithTools(t *testing.T) {
 		if c.Spec.MCP != agentrt.MCPStdio {
 			t.Errorf("mcp = %q, want stdio", c.Spec.MCP)
 		}
-		if len(c.Spec.Files) != 1 {
-			t.Errorf("files = %v, want only the models.yml of the profile", c.Spec.Files)
+		if len(c.Spec.Files) != 2 {
+			t.Errorf("files = %v, want the settings and the models of the profile", c.Spec.Files)
+		}
+		if settings := string(c.Spec.Files[".omp/profiles/"+profile+"/agent/config.yml"]); !strings.Contains(settings, "maxRetries: 1") {
+			t.Errorf("config.yml = %q, want few retries", settings)
 		}
 		config := string(c.Spec.Files[".omp/profiles/"+profile+"/agent/models.yml"])
 		for _, want := range []string{

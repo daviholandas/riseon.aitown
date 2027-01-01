@@ -82,9 +82,19 @@ func args(req agentrt.StartRequest) []string {
 	}
 }
 
-// files writes the provider table of omp, in the agent directory of the profile of the run.
+// settingsYML are the settings of a run. Inside one turn omp already repeats a failing call eleven times, for about
+// 50 seconds, and by default it repeats the failed turn ten times more, up to five minutes apart. One repeated turn is
+// enough: the dispatcher then changes the agent. It decides the model too, so omp never does.
+const settingsYML = `retry:
+  maxRetries: 1
+  maxDelayMs: 30000
+  modelFallback: false
+`
+
+// files writes the settings and the provider table of omp, in the agent directory of the profile of the run.
 func files(req agentrt.StartRequest) map[string][]byte {
-	return map[string][]byte{".omp/profiles/" + acp.RunName(req.RunID) + "/agent/models.yml": modelsYML()}
+	dir := ".omp/profiles/" + acp.RunName(req.RunID) + "/agent/"
+	return map[string][]byte{dir + "config.yml": []byte(settingsYML), dir + "models.yml": modelsYML()}
 }
 
 func modelsYML() []byte {

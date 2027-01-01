@@ -188,6 +188,7 @@ func forEachCLI(t *testing.T, test func(*testing.T, agentCLI)) {
 	for _, cli := range agentCLIs {
 		t.Run(string(cli.name), func(t *testing.T) {
 			image(t, cli)
+			t.Parallel()
 			test(t, cli)
 		})
 	}
