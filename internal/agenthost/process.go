@@ -13,14 +13,14 @@ import (
 	"sync"
 )
 
-func environment(c Config, requested map[string]string) ([]string, error) {
+func environment(c Config, requested map[string]string, workDir string) ([]string, error) {
 	allowed := map[string]bool{}
 	for _, k := range c.AllowEnv {
 		allowed[k] = true
 	}
 	env := make([]string, 0, len(c.Env)+len(requested))
 	for k, v := range c.Env {
-		env = append(env, k+"="+v)
+		env = append(env, k+"="+strings.ReplaceAll(v, "{{work_dir}}", workDir))
 	}
 	for k, v := range requested {
 		if !allowed[k] || !validEnv(k) || strings.ContainsRune(v, 0) {
@@ -31,16 +31,15 @@ func environment(c Config, requested map[string]string) ([]string, error) {
 	return env, nil
 }
 func run(conn net.Conn, s *bufio.Scanner, w *writer, root string, cfg Config, req message) error {
-	env, err := environment(cfg, req.Env)
-	if err != nil {
-		return err
-	}
-
 	dir, err := os.MkdirTemp(root, "run-")
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(dir)
+	env, err := environment(cfg, req.Env, dir)
+	if err != nil {
+		return err
+	}
 	tmp := filepath.Join(dir, "tmp")
 	if err = os.Mkdir(tmp, 0700); err != nil {
 		return err
