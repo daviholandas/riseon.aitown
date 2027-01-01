@@ -201,7 +201,7 @@ func (a *telegramAPI) draftAnswer(args, text string, now time.Time) telegramRepl
 	switch action, field := cutWord(rest); {
 	case action == "title" && d.title == "":
 		if strings.Contains(text, "\n") || len(text) > 256 {
-			return a.draftScreen(id, d, "O título é uma linha só, com até 256 caracteres.")
+			return a.draftScreen(id, d, "O título é uma linha só, e curta.")
 		}
 		d.title = text
 	case action == "field" && d.step < len(fields) && fields[d.step].id == field:
@@ -248,9 +248,15 @@ func (a *telegramAPI) draftScreen(id string, d *telegramDraft, problem string) t
 	}
 	switch {
 	case d.repo == "":
+		var buttons []tgview.Button
+		// A keyboard has room for so many; the text form of /nova takes any other.
+		projects := a.service.projectSnapshot()
+		for _, p := range projects[:min(len(projects), 20)] {
+			buttons = append(buttons, a.draftButton(id, d, "repo "+p.Repo, truncateRunes(p.Repo, 48), "", false))
+		}
 		var rows tgview.Rows
-		for _, p := range a.service.projectSnapshot() {
-			rows = rows.Add(a.draftButton(id, d, "repo "+p.Repo, truncateRunes(p.Repo, 48), "", false))
+		for pair := range slices.Chunk(buttons, 2) {
+			rows = rows.Add(pair...)
 		}
 		rows = rows.Add(cancel())
 		return telegramDocReply(tgview.New("📦", "Em qual projeto?").Footer(tgview.Text(telegramKindLabel(d.kind))), rows)

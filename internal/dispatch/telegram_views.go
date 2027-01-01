@@ -512,6 +512,16 @@ var telegramPartState = map[string]string{
 var telegramChecks = map[string]string{"pending": "checks em andamento", "success": "checks ✅", "passing": "checks ✅",
 	"failure": "checks ❌", "failing": "checks ❌"}
 
+// telegramTypePT names a type as the buttons of a new task do.
+func telegramTypePT(typ string) string {
+	for _, kind := range telegramKinds {
+		if telegramTemplates[kind.key].kind == typ {
+			return kind.label
+		}
+	}
+	return typ
+}
+
 // telegramDashboardOnly tells if the item is one whose approvals and guidance are only for the dashboard. It uses
 // the facts of the board; the screens that change something check GitHub again.
 func telegramDashboardOnly(item board.Item) bool {
@@ -528,7 +538,7 @@ func (s *Service) telegramItem(item board.Item, runs []board.Run, plan *board.Pl
 	}
 	add("Etapa", telegramStageBar(item.Stage))
 	if item.Type != nil {
-		add("Tipo", tgview.Text(*item.Type))
+		add("Tipo", tgview.Text(telegramTypePT(*item.Type)))
 	}
 	if item.Priority != nil {
 		add("Prioridade", tgview.Text(telegramPriorityPT[*item.Priority]))
@@ -741,7 +751,7 @@ func (a *telegramAPI) telegramMetrics(now time.Time, args []string) telegramRepl
 }
 
 func telegramUsage(used, limit int64) tgview.HTML {
-	return tgview.Text(fmt.Sprintf("%s %d de %d", tgview.Bar(used, limit, 10), used, limit))
+	return tgview.Text(fmt.Sprintf("%s %.0f%% de %d", tgview.Bar(used, limit, 10), float64(used)/float64(max(limit, 1))*100, limit))
 }
 
 // telegramMetricsView shows a period. Today of the whole factory is what counts against the daily limits; the other
