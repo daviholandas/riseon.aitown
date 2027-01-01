@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"io"
 	"net"
 	"path/filepath"
 	"strings"
@@ -171,5 +172,101 @@ func TestMCPCallsRunConcurrently(t *testing.T) {
 	}
 	if msg := <-finished; msg != "" {
 		t.Fatal(msg)
+	}
+}
+
+func TestLaunchContextAndUnreadLines(t *testing.T) {
+	path, l := listener(t)
+	handled := make(chan struct{})
+	remote := make(chan string, 1)
+	go func() {
+		c, err := l.Accept()
+		if err != nil {
+			remote <- err.Error()
+			return
+		}
+		defer c.Close()
+		dec, enc := json.NewDecoder(c), json.NewEncoder(c)
+		var m message
+		if dec.Decode(&m) != nil {
+			remote <- "no start"
+			return
+		}
+		_ = enc.Encode(message{Type: "started"})
+		data, _ := json.Marshal(strings.Repeat("x", 1024))
+		for i := 0; i < 3000; i++ {
+			if enc.Encode(message{Type: "stdout", Data: data}) != nil {
+				remote <- "output failed"
+				return
+			}
+		}
+		_ = enc.Encode(message{Type: "mcp", Conn: "x", Data: json.RawMessage(`{"id":1}`)})
+		if dec.Decode(&m) != nil || m.Conn != "x" {
+			remote <- "MCP reply missing"
+			return
+		}
+		close(handled)
+		if dec.Decode(&m) != nil || m.Type != "kill" {
+			remote <- "kill missing"
+			return
+		}
+		_ = enc.Encode(message{Type: "exit", Code: 9})
+		remote <- ""
+	}()
+	ctx, cancel := context.WithCancel(context.Background())
+	p, err := New(path).Launch(ctx, agentrt.LaunchSpec{Handler: func(context.Context, json.RawMessage) json.RawMessage {
+		return json.RawMessage(`{"id":1,"result":true}`)
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	select {
+	case <-handled:
+	case <-time.After(5 * time.Second):
+		t.Fatal("unread output blocked MCP")
+	}
+	p.Kill()
+	select {
+	case <-p.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("kill blocked")
+	}
+	if p.ExitCode() != 9 {
+		t.Fatalf("exit %d", p.ExitCode())
+	}
+	n := 0
+	for range p.Lines() {
+		n++
+	}
+	if n != 3000 {
+		t.Fatalf("lost output: %d", n)
+	}
+	if result := <-remote; result != "" {
+		t.Fatal(result)
+	}
+}
+func TestKillClosesUnresponsiveHost(t *testing.T) {
+	path, l := listener(t)
+	go func() {
+		c, e := l.Accept()
+		if e != nil {
+			return
+		}
+		defer c.Close()
+		var m message
+		_ = json.NewDecoder(c).Decode(&m)
+		_ = json.NewEncoder(c).Encode(message{Type: "started"})
+		_, _ = io.Copy(io.Discard, c)
+	}()
+	p, e := New(path).Launch(context.Background(), agentrt.LaunchSpec{})
+	if e != nil {
+		t.Fatal(e)
+	}
+	p.Kill()
+	select {
+	case <-p.Done():
+	case <-time.After(4 * time.Second):
+		t.Fatal("kill did not close connection")
 	}
 }

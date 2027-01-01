@@ -10,6 +10,7 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/daviholandas/riseon.aitown/internal/agentrt"
 )
@@ -80,8 +81,17 @@ func (c *Client) Launch(ctx context.Context, spec agentrt.LaunchSpec) (agentrt.P
 		conn.Close()
 		return nil, infra("agent host refused to start process")
 	}
-	pctx, cancel := context.WithCancel(ctx)
-	p := &process{conn: conn, scan: s, lines: make(chan []byte), done: make(chan struct{}), endpoint: reply.MCP, workDir: reply.WorkDir, code: -1, handler: spec.Handler, ctx: pctx, cancel: cancel, stop: stop}
+	if !stop() && ctx.Err() != nil {
+		conn.Close()
+		return nil, infra("agent host start cancelled")
+	}
+	queue, err := newLineQueue()
+	if err != nil {
+		conn.Close()
+		return nil, infra("cannot buffer agent output")
+	}
+	pctx, cancel := context.WithCancel(context.Background())
+	p := &process{conn: conn, scan: s, queue: queue, done: make(chan struct{}), endpoint: reply.MCP, workDir: reply.WorkDir, code: -1, handler: spec.Handler, ctx: pctx, cancel: cancel}
 	go p.read()
 	return p, nil
 }
@@ -116,14 +126,14 @@ type process struct {
 	scan                      *bufio.Scanner
 	writeMu                   sync.Mutex
 	mu                        sync.Mutex
-	lines                     chan []byte
+	queue                     *lineQueue
 	done                      chan struct{}
 	endpoint, workDir, stderr string
 	code                      int
 	handler                   agentrt.MCPHandler
 	ctx                       context.Context
 	cancel                    context.CancelFunc
-	stop                      func() bool
+	killOnce                  sync.Once
 }
 
 func (p *process) send(m message) error {
@@ -136,7 +146,7 @@ func (p *process) send(m message) error {
 	return nil
 }
 func (p *process) read() {
-	defer func() { p.cancel(); p.stop(); _ = p.conn.Close(); close(p.lines); close(p.done) }()
+	defer func() { p.cancel(); _ = p.conn.Close(); p.queue.finish(); close(p.done) }()
 	for p.scan.Scan() {
 		var m message
 		if json.Unmarshal(p.scan.Bytes(), &m) != nil {
@@ -148,9 +158,7 @@ func (p *process) read() {
 			if json.Unmarshal(m.Data, &line) != nil {
 				return
 			}
-			select {
-			case p.lines <- []byte(line):
-			case <-p.ctx.Done():
+			if p.queue.add([]byte(line)) != nil {
 				return
 			}
 		case "stderr":
@@ -186,7 +194,7 @@ func (p *process) read() {
 }
 func (p *process) MCPEndpoint() string   { return p.endpoint }
 func (p *process) WorkDir() string       { return p.workDir }
-func (p *process) Lines() <-chan []byte  { return p.lines }
+func (p *process) Lines() <-chan []byte  { return p.queue.lines }
 func (p *process) Done() <-chan struct{} { return p.done }
 func (p *process) ExitCode() int         { p.mu.Lock(); defer p.mu.Unlock(); return p.code }
 func (p *process) Stderr() string        { p.mu.Lock(); defer p.mu.Unlock(); return p.stderr }
@@ -200,7 +208,18 @@ func (p *process) WriteLine(line []byte) error {
 	}
 	return p.send(message{Type: "stdin", Data: data})
 }
-func (p *process) Kill() { _ = p.send(message{Type: "kill"}) }
+func (p *process) Kill() {
+	p.killOnce.Do(func() {
+		go func() { _ = p.send(message{Type: "kill"}) }()
+		go func() {
+			select {
+			case <-p.done:
+			case <-time.After(2 * time.Second):
+				_ = p.conn.Close()
+			}
+		}()
+	})
+}
 
 var _ agentrt.Host = (*Client)(nil)
 var _ agentrt.Process = (*process)(nil)
