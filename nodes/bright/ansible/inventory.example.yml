@@ -22,6 +22,9 @@ all:
           # hermes is retired by the playbook (no Hermes site any more) and never needs to be listed as dropped.
           headscale_extra_records: []
           #   - {name: app.internal.example.com, value: 100.64.0.2}
+          # A private product site follows handover, whose address is only known after it joins:
+          # headscale_extra_records: >-
+          #   {{ [{'name': 'app.' ~ internal_domain, 'value': handover_tailnet_ip}] if handover_tailnet_ip else [] }}
           headscale_dropped_records: []  # old records that are dead, for example forge.internal.example.com
           headscale_retired_nodes: [hub]
           # Only needed while the node has no Headscale state (first run).

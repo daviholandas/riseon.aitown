@@ -18,6 +18,7 @@ const removed = "removed"
 type State struct {
 	Key, Applied, Deploying, Status, Cause, Seen string
 	Release                                      string // directory of the applied release
+	MemMB                                        uint64 `json:",omitempty"` // sum of mem_limit of the applied release, rounded up to MiB
 	Rejected                                     []string
 	Attempt, Drift                               Retry
 	Time                                         time.Time
@@ -151,12 +152,32 @@ func (a *app) attempt(tree, content string) error {
 	// Every attempt gets its own directory: a container may still be bind-mounted to an earlier one, and recreating
 	// that path would leave it looking at a deleted directory.
 	dir := filepath.Join(a.home, fmt.Sprintf("%.12s-%d", tree, time.Now().UnixNano()))
-	cause := a.prepare(a.Key, a.stack, tree, dir)
+	needMB, cause := a.prepare(a.Key, a.stack, tree, dir)
 	var no refusal
 	if errors.As(cause, &no) {
 		_ = os.RemoveAll(dir)
 		a.Rejected = append(a.Rejected, content)
 		return a.save("refused", cause.Error())
+	}
+	var over overBudget
+	if errors.As(cause, &over) {
+		_ = os.RemoveAll(dir)
+		a.Attempt.Count--
+		if a.Attempt.Count <= 0 {
+			a.Attempt = Retry{}
+		}
+		if a.Deploying != "" {
+			a.Deploying = ""
+			if a.Applied != "" {
+				if err := a.restore(); err != nil {
+					return errors.Join(err, a.save("broken", "rollback failed: "+err.Error()))
+				}
+			}
+		}
+		if err := a.save("refused", cause.Error()); err != nil {
+			return err
+		}
+		return a.repair()
 	}
 	final, broken := false, false
 	if cause == nil {
@@ -181,7 +202,7 @@ func (a *app) attempt(tree, content string) error {
 		}
 	}
 	if cause == nil {
-		a.Applied, a.Release, a.Deploying, a.Attempt, a.Drift = tree, filepath.Base(dir), "", Retry{}, Retry{}
+		a.Applied, a.Release, a.MemMB, a.Deploying, a.Attempt, a.Drift = tree, filepath.Base(dir), needMB, "", Retry{}, Retry{}
 		entries, _ := os.ReadDir(a.home)
 		for _, e := range entries {
 			if e.IsDir() && e.Name() != a.Release {

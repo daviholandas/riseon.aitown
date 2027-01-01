@@ -28,7 +28,7 @@ all:
           deployer_apps:                                 # loopback ports each <environment>/<app> may publish
             production/hello: {Ports: [18080]}
             staging/hello: {Ports: [18081]}
-          # deployer_overrides: {StabilitySeconds: 120, MaxAttempts: 8, MaxRemovals: 2}
+          # deployer_overrides: {StabilitySeconds: 120, MaxAttempts: 8, MaxRemovals: 2, ReserveMB: 2048}
           handover_sites:
             - {host: hello.example.com, port: 18080, public: true}
             - {host: hello-staging.internal.example.com, port: 18081, public: false}

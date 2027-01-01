@@ -15,10 +15,14 @@
         Unattended-Upgrade::Automatic-Reboot "true";
         Unattended-Upgrade::Automatic-Reboot-Time "04:30";
 
-- name: Allow binding the tailnet address before tailscale0 has it (boot order)
+- name: Allow binding the tailnet address before tailscale0 has it (boot order) and keep swap last-resort
   ansible.builtin.copy:
     dest: /etc/sysctl.d/99-aitown-handover.conf
-    content: "net.ipv4.ip_nonlocal_bind = 1\n"
+    content: |
+      net.ipv4.ip_nonlocal_bind = 1
+      vm.swappiness = 10
+    owner: root
+    group: root
     mode: "0644"
   register: nonlocal
 
@@ -26,6 +30,11 @@
   ansible.builtin.command: sysctl -p /etc/sysctl.d/99-aitown-handover.conf
   changed_when: true
   when: nonlocal is changed
+
+- name: Configure 2 GiB swapfile
+  ansible.builtin.import_role:
+    name: base
+    tasks_from: swap.yml
 
 - name: Create directories
   ansible.builtin.file:

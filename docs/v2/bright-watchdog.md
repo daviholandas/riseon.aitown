@@ -9,7 +9,7 @@ The profile (`bright` or `handover`, defaulting to `bright`) is set in `/etc/ait
 ### Shared host checks
 - Docker daemon reachability
 - Disk and inode pressure (enters at 15% free, clears above 20%)
-- Available memory (enters below the greater of 10% or 256 MiB, clears at the greater of 15% or 384 MiB). On an 8 GiB Bright with phase 2 that is about 794 MiB to enter and 1,191 MiB to clear. A sandbox at its whole 4,096 MiB limit, the other containers at their measured use (about 1,400 MiB) and the system at the lab's 775 MiB leave about 1,700 MiB; with Hermes at its 1,536 MiB cap instead of its measured use, about 1,100 MiB. A full sandbox is therefore not an alert by itself. `nodes/bright/tests/vm/factory-check.sh` checks it against a live sandbox.
+- Available memory (enters below the greater of 10% or 256 MiB, clears at the greater of 15% or 384 MiB). On a 16 GiB Bright that is about 1,600 MiB to enter and 2,400 MiB to clear. A sandbox at its whole 8,192 MiB limit, the other containers at their measured use (about 1,400 MiB) and the system at the lab's 775 MiB leave about 5,500 MiB. A full sandbox is therefore not an alert by itself. `nodes/bright/tests/vm/factory-check.sh` checks it against a live sandbox.
 - OOM kills (latched for 1 hour). A sandbox killed by its own memory limit counts here as well (the node's `oom_kill` counter includes memory-cgroup kills): this alert accompanies the board's memory reason for that run, it does not replace it.
 - Failed systemd units (excluding `aitown-watchdog-*`; on Handover, also excluding `aitown-deployer.service` and `aitown-handover-backup.service` which have dedicated checks)
 - Tailscale connectivity (`BackendState == "Running"` and online)

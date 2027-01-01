@@ -216,11 +216,11 @@ func TestComposeSecurityBoundaries(t *testing.T) {
 		}
 	}
 
-	// An 8 GiB node with 2 GiB of swap (ansible/roles/bright_ops) keeps 768 MiB free. The toolchain sync never
+	// A 16 GiB node with 2 GiB of swap (ansible/roles/bright_ops) keeps 768 MiB free. The toolchain sync never
 	// runs beside a sandbox and must fit in RAM on its own. A sandbox at its whole limit may overlap containers
 	// at their caps (measured: about 1,400 MiB in use against 3,600 MiB of caps): the node's swap covers the
 	// overlap, minus what the sandbox itself may take and the reserve.
-	const nodeMiB, reserveMiB, swapMiB = 8192, 768, 2048
+	const nodeMiB, reserveMiB, swapMiB = 16384, 768, 2048
 	brokerEnv := compose.Services["sandbox-broker"].Environment
 	memoryValue, _ := brokerEnv["BROKER_MAX_MEMORY_MB"].(string)
 	swapValue, _ := brokerEnv["BROKER_MAX_SWAP_MB"].(string)

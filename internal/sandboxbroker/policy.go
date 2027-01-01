@@ -79,7 +79,8 @@ const (
 	ExecStreamGraceSeconds = 15
 )
 
-// DefaultPolicy returns safe production defaults for an 8 GB Bright VPS.
+// DefaultPolicy returns conservative defaults that fit an 8 GB machine. Bright sets its own limits in
+// nodes/bright/compose.factory.yaml.
 func DefaultPolicy() Policy {
 	return Policy{
 		AllowedImages:    []string{"aitown/sandbox-base:1.0.0"},

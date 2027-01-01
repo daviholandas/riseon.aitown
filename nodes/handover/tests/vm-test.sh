@@ -23,7 +23,7 @@ CACHE=${XDG_CACHE_HOME:-$HOME/.cache}/aitown-vm-test
 IMAGE_URL=https://cloud-images.ubuntu.com/releases/resolute/release-20261212/ubuntu-26.04-server-cloudimg-amd64.img
 IMAGE_SHA256=3deac6366b7ab3a2f0c60e96292362ec707ea245c8a5d3cbdff02f5afaa6f1c0
 HS_IMAGE=docker.io/headscale/headscale:0.29.9@sha256:283bc78297214ae91da36c90ac0ee71c81a98afc2d47e0f4bd1eecde049ae1c8
-VM_CPUS=4 VM_MEM_MB=8192 VM_MAC=52:54:00:77:00:10
+VM_CPUS=2 VM_MEM_MB=8192 VM_MAC=52:54:00:77:00:10
 
 if [[ ${1:-} == run || ${1:-} == down ]]; then
   MODE=$1 ID=$2

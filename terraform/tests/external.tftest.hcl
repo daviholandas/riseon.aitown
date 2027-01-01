@@ -106,7 +106,8 @@ run "adopted_resources_keep_their_names" {
     condition = (
       length(local.dns_records) == 4 &&
       alltrue([for key in keys(local.dns_records) : contains(["headscale.a", "headscale.aaaa", "site.app.a", "site.app.aaaa"], key)]) &&
-      alltrue([for key in keys(local.dns_records) : contains(keys(local.dns_imports), key)])
+      alltrue([for key in keys(local.dns_records) : contains(keys(local.dns_imports), key)]) &&
+      alltrue([for key, id in local.dns_imports : id == "${var.cloudflare_zone_id}/${var.dns_record_ids[key]}"])
     )
     error_message = "Only the public Headscale record and public product site records may be managed, and existing ids must be imported."
   }

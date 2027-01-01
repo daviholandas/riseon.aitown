@@ -77,6 +77,27 @@ The configuration is `/etc/aitown-handover/deployer.json`, written from the inve
 repository cannot change: allowed image repositories, ports per app, exceptions (`deployer_apps.<key>.Allow`), keys and
 limits (`deployer_overrides`).
 
+### Memory budget
+
+Before pulling or starting a new release, the deployer sums `mem_limit` across every accepted app in all environments
+plus the app being deployed (the app being replaced counts once, with its new sum) and checks that it fits in
+`node memory - ReserveMB`. Node memory is read from `/proc/meminfo` (or `NodeMemoryMB` in `deployer.json` for tests).
+`ReserveMB` defaults to `2048` MiB: 608 MiB for the platform containers (`caddy` 256m, `node-exporter` 96m,
+`vmagent` 256m) plus ~1440 MiB for the kernel, Docker, Tailscale, journald, backup bursts and page cache on an 8 GB node.
+State files written before `MemMB` was recorded are computed from their accepted release's `compose.json`.
+
+If a release does not fit:
+
+- the deploy does not start and the accepted release keeps running;
+- `state.json` records `Status: "refused"` with a cause naming the needed, used and available MiB (and exports
+  `aitown_deploy_ok{status="refused"} 0`);
+- it is **not** added to `Rejected` and spends no attempt, so the next run retries it automatically without a new commit
+  once another app shrinks or is removed;
+- rollback, restore and drift repair of an already accepted release are never blocked by the budget.
+
+To resolve it, lower `mem_limit` on the app or another product, remove unused apps, or adjust `ReserveMB` in
+`deployer_overrides` only if the host has more memory headroom.
+
 ### Failures: final or retried
 
 A rejection is **final** for that content only when the fault is clearly the application's:

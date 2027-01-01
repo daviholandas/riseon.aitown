@@ -11,12 +11,20 @@ Terraform manages only Cloudflare DNS/R2 and GitHub; it has no Hostinger provide
 | `CLOUDFLARE_API_TOKEN` (Terraform) | `terraform/state.sh` | **Zone:Read** and **DNS:Edit** on the one zone; Account **Workers R2 Storage:Edit**. No Workers permission. |
 | `CLOUDFLARE_API_TOKEN` (wrangler) | `watchdog/worker/deploy.sh` | **Workers Editor** scoped to the single watchdog Worker. No DNS or R2. Create the placeholder Worker once in the dashboard; a token that creates one needs Admin. |
 | `HOSTINGER_API_TOKEN` | `terraform/reinstall-vps.sh` only | Hostinger API tokens inherit the account user's permissions and can expire; create a dedicated expiring token and rotate it. |
-| `GITHUB_TOKEN` (Terraform) | GitHub provider | Fine-grained PAT limited to the factory repositories (this repository, `factory-ci`, `deploy`): **Administration: Read and write**; Metadata: Read is implicit. No product repositories. |
+| `GITHUB_TOKEN` (Terraform) | GitHub provider | Fine-grained PAT limited to the factory repositories (this repository, `factory-ci`, `deploy`): **Administration: Read and write** and **Actions: Read** (to read the environments of a private repository); Metadata: Read is implicit. No product repositories. |
 | `TF_STATE_AGE_KEY` | `terraform/state.sh` | Operator age private key on the workstation only. |
 | SOPS watchdog secrets file | `watchdog/worker/deploy.sh` | Operator age key. Telegram alerts bot token (`sendMessage` only), owner chat id, `WATCHDOG_KEY_BRIGHT` and `WATCHDOG_KEY_HANDOVER` (distinct 32-byte lowercase hex each). Setup in `bright-watchdog.md`. |
 | `image-signing` environment secrets | GitHub Actions only | Set in **Settings → Environments → image-signing** of each signing repository, never in Terraform state or repository secrets: `BRIGHT_COSIGN_KEY`/`BRIGHT_COSIGN_PASSWORD` for this repository; `FACTORY_COSIGN_KEY`/`FACTORY_COSIGN_PASSWORD` for `factory-ci`. |
 
 Providers read `CLOUDFLARE_API_TOKEN` and `GITHUB_TOKEN` from the environment. No token is a Terraform variable or enters state.
+
+`terraform/tokens.sh save` asks for the Terraform and Hostinger tokens without showing them and keeps them in one SOPS file outside the repository. `terraform/tokens.sh run <command>` gives each command only its own tokens:
+
+```sh
+export TF_STATE_AGE_KEY="$HOME/.config/sops/age/keys.txt"
+terraform/tokens.sh save
+terraform/tokens.sh run terraform/state.sh plan -var-file "$HOME/.config/aitown/terraform/terraform.tfvars"
+```
 
 ## State
 

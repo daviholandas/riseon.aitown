@@ -32,37 +32,10 @@
     mode: "0644"
   notify: reload sysctl
 
-- name: Check whether /swapfile already exists
-  ansible.builtin.stat:
-    path: /swapfile
-  register: bright_swapfile
-
-- name: Allocate and initialize 2 GiB swapfile on Bright
-  ansible.builtin.command:
-    cmd: "{{ item }}"
-  loop:
-    - fallocate -l 2G /swapfile
-    - chmod 0600 /swapfile
-    - mkswap /swapfile
-  when: not bright_swapfile.stat.exists
-  changed_when: true
-
-- name: Enable /swapfile if not active
-  ansible.builtin.shell: |
-    set -euo pipefail
-    if ! swapon --show=NAME --noheadings | grep -qx '/swapfile'; then
-      swapon /swapfile
-      echo "enabled"
-    fi
-  register: bright_swapon
-  changed_when: "'enabled' in bright_swapon.stdout"
-
-- name: Persist /swapfile in /etc/fstab
-  ansible.builtin.lineinfile:
-    path: /etc/fstab
-    line: "/swapfile none swap sw 0 0"
-    regexp: '^/swapfile\s+'
-    state: present
+- name: Configure 2 GiB swapfile
+  ansible.builtin.import_role:
+    name: base
+    tasks_from: swap.yml
 
 - name: Create AI Town operations directories
   ansible.builtin.file:
