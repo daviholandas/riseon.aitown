@@ -67,3 +67,19 @@ func TestCompromisedCoordinatorCannotWriteAsOwner(t *testing.T) {
 		t.Fatalf("owner message recorded: %+v", rec.Messages)
 	}
 }
+
+func TestCoordinatorDoesNotPersistKeyAsRequestIDOrAction(t *testing.T) {
+	f := newFixture(t)
+	h := coordinatorTestHandler(t, f.s)
+	out := coordinatorAction(t, h, coordinatorRequest{ID: coordinatorTestKey, Action: coordinatorTestKey, Repo: testRepo, Number: 12})
+	if out.Status != "refused" {
+		t.Fatal(out)
+	}
+	raw, err := json.Marshal(f.s.state.data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), coordinatorTestKey) {
+		t.Fatal("key was persisted")
+	}
+}

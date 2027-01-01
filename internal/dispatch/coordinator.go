@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime"
@@ -99,7 +100,7 @@ func (a *coordinatorAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case p == "/v1/board":
 		a.board(w)
 	case p == "/v1/capacity":
-		a.capacity(w)
+		a.capacity(w, r)
 	case isItem:
 		a.item(w, r, now)
 	default:
@@ -154,21 +155,29 @@ func (a *coordinatorAPI) board(w http.ResponseWriter) {
 	}
 	reply(w, 200, map[string]any{"items": items})
 }
-func (a *coordinatorAPI) capacity(w http.ResponseWriter) {
+func (a *coordinatorAPI) capacity(w http.ResponseWriter, req *http.Request) {
 	s := a.service
+	ctx, cancel := context.WithTimeout(req.Context(), 2*time.Second)
+	defer cancel()
+	_, runnerErr := s.runner.call(ctx, http.MethodGet, "", nil)
+	hermesReady := runnerErr == nil || errors.Is(runnerErr, errRunnerMissing)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	list, _ := s.cliState.snapshot()
 	type capacity struct {
 		CLI   string `json:"cli"`
 		Ready bool   `json:"ready"`
 		Why   string `json:"why,omitempty"`
 		Runs  int    `json:"runs"`
 	}
-	out := make([]capacity, 0, len(list)+1)
-	for _, c := range list {
-		why := s.notEligible(c.CLI)
-		out = append(out, capacity{c.CLI, why == "", why, max(0, c.MaxRuns-c.Running)})
+	out := make([]capacity, 0, len(runtimeCLIs)+1)
+	for _, cli := range runtimeCLIs {
+		c, _ := s.cliState.status(cli)
+		why := s.notEligible(cli)
+		runs := 0
+		if why == "" {
+			runs = max(0, c.MaxRuns-c.Running)
+		}
+		out = append(out, capacity{cli, why == "", why, runs})
 	}
 	busy := false
 	for _, r := range s.state.data.Items {
@@ -178,10 +187,16 @@ func (a *coordinatorAPI) capacity(w http.ResponseWriter) {
 		}
 	}
 	why := ""
-	if busy {
+	if !hermesReady {
+		why = "runner indisponível"
+	} else if busy {
 		why = "execução em andamento"
 	}
-	out = append(out, capacity{cliHermes, true, why, map[bool]int{true: 0, false: 1}[busy]})
+	runs := 0
+	if hermesReady && !busy {
+		runs = 1
+	}
+	out = append(out, capacity{cliHermes, hermesReady, why, runs})
 	reply(w, 200, map[string]any{"clis": out})
 }
 
@@ -267,15 +282,14 @@ func coordinatorRedact(v any) any {
 
 func coordinatorEvent(r *record, now time.Time, kind, text string, refusal bool) {
 	if refusal {
-		count := 0
-		for _, e := range r.CoordinatorEvents {
-			if e.Kind == "coordinator_refused" && e.At.UTC().Format(time.DateOnly) == now.UTC().Format(time.DateOnly) {
-				count++
-			}
+		day := now.UTC().Format(time.DateOnly)
+		if r.CoordinatorRefusalDay != day {
+			r.CoordinatorRefusalDay, r.CoordinatorRefusals = day, 0
 		}
-		if count >= coordinatorRefusalsPerDay {
+		if r.CoordinatorRefusals >= coordinatorRefusalsPerDay {
 			return
 		}
+		r.CoordinatorRefusals++
 		kind = "refused"
 	}
 	r.CoordinatorEvents = append(r.CoordinatorEvents, board.Event{At: now, Kind: "coordinator_" + kind, Text: sanitizeTraceText(text, 4000)})
@@ -287,6 +301,11 @@ func coordinatorEvent(r *record, now time.Time, kind, text string, refusal bool)
 func (a *coordinatorAPI) action(ctx context.Context, req coordinatorRequest, now time.Time) coordinatorReply {
 	s := a.service
 	req.Repo = strings.ToLower(req.Repo)
+	idHash := fmt.Sprintf("%x", sha256.Sum256([]byte(req.ID)))
+	actionLabel := req.Action
+	if !slices.Contains([]string{"create_item", "refine", "retry", "accept", "return", "split", "add", "assign", "message", "stop", "cancel", "ask_owner", "replan"}, actionLabel) {
+		actionLabel = "ação desconhecida"
+	}
 	var createFailure *itemActionError
 	if req.Action == "create_item" {
 		createFailure = s.validateCreateItem(createItemRequest{Repo: req.Repo, Title: req.Title, Body: req.Body, Type: req.Type, Priority: req.Priority, Sensitive: req.Sensitive})
@@ -305,7 +324,7 @@ func (a *coordinatorAPI) action(ctx context.Context, req coordinatorRequest, now
 	if st.Results == nil {
 		st.Results = map[string]coordinatorReply{}
 	}
-	if old, ok := st.Results[req.ID]; ok {
+	if old, ok := st.Results[idHash]; ok {
 		s.mu.Unlock()
 		return old
 	}
@@ -315,10 +334,21 @@ func (a *coordinatorAPI) action(ctx context.Context, req coordinatorRequest, now
 		st.Created = 0
 	}
 	out := refused("A solicitação não foi concluída. Confira o quadro antes de tentar novamente.")
-	st.Results[req.ID] = out
+	st.Results[idHash] = out
 	if st.Actions >= 200 {
 		out = refused("Limite diário de ações atingido.")
-		st.Results[req.ID] = out
+		st.Results[idHash] = out
+		if validRepo(req.Repo) && req.Number > 0 && s.projects[req.Repo].Repo != "" {
+			if c, err := s.readCard(ctx, req.Repo, req.Number); err == nil {
+				rec := s.record(req.Repo, req.Number)
+				if rec.CoordinatorRefusalDay != now.UTC().Format(time.DateOnly) || rec.CoordinatorRefusals < coordinatorRefusalsPerDay {
+					coordinatorEvent(rec, now, "request", "Hermes: pediu "+actionLabel+".", false)
+					coordinatorEvent(rec, now, "answer", "Hermes: recusado. "+out.Reason, true)
+				}
+				s.bumpItemEpochLocked(key(req.Repo, req.Number))
+				s.publishItem(c)
+			}
+		}
 		_ = s.save()
 		s.mu.Unlock()
 		return out
@@ -331,14 +361,14 @@ func (a *coordinatorAPI) action(ctx context.Context, req coordinatorRequest, now
 	if req.Action == "create_item" {
 		if createFailure != nil {
 			out = refused(createFailure.message)
-			st.Results[req.ID] = out
+			st.Results[idHash] = out
 			_ = s.save()
 			s.mu.Unlock()
 			return out
 		}
 		if st.Created >= 20 {
 			out = refused("Limite diário de criações atingido.")
-			st.Results[req.ID] = out
+			st.Results[idHash] = out
 			_ = s.save()
 			s.mu.Unlock()
 			return out
@@ -361,7 +391,7 @@ func (a *coordinatorAPI) action(ctx context.Context, req coordinatorRequest, now
 			coordinatorEvent(rec, now, "request", "Hermes: pediu a criação do item.", false)
 			coordinatorEvent(rec, now, "answer", "Hermes: item criado em Backlog.", false)
 		}
-		st.Results[req.ID] = out
+		st.Results[idHash] = out
 		if s.save() != nil {
 			return refused("Não foi possível registrar o resultado.")
 		}
@@ -375,7 +405,7 @@ func (a *coordinatorAPI) action(ctx context.Context, req coordinatorRequest, now
 	}
 	if !validRepo(req.Repo) || req.Number < 1 || s.projects[req.Repo].Repo == "" {
 		out = refused("Item indisponível.")
-		st.Results[req.ID] = out
+		st.Results[idHash] = out
 		_ = s.save()
 		s.mu.Unlock()
 		return out
@@ -383,7 +413,7 @@ func (a *coordinatorAPI) action(ctx context.Context, req coordinatorRequest, now
 	c, err := s.readCard(ctx, req.Repo, req.Number)
 	if err != nil {
 		out = refused("Item indisponível.")
-		st.Results[req.ID] = out
+		st.Results[idHash] = out
 		_ = s.save()
 		s.mu.Unlock()
 		return out
@@ -418,7 +448,7 @@ func (a *coordinatorAPI) action(ctx context.Context, req coordinatorRequest, now
 			}
 		case "accept", "return", "split", "add", "assign", "message", "stop", "cancel", "ask_owner", "replan":
 			action := board.LeadAction{Action: req.Action, Part: req.Part, Text: req.Text, Agent: req.Agent, Parts: req.Parts}
-			applied, applyErr := a.apply(ctx, c, rec, "coordinator", req.ID, "", []board.LeadAction{action})
+			applied, applyErr := a.apply(ctx, c, rec, "coordinator", idHash, "", []board.LeadAction{action})
 			if applyErr != nil || len(applied) != 1 {
 				out = refused("Não foi possível aplicar a ação.")
 			} else if applied[0].Refused != "" {
@@ -433,19 +463,17 @@ func (a *coordinatorAPI) action(ctx context.Context, req coordinatorRequest, now
 	// A refusal loop gets a bounded number of paired events per item and day.
 	recordRequest := true
 	if out.Status == "refused" {
-		count := 0
-		for _, e := range rec.CoordinatorEvents {
-			if e.Kind == "coordinator_refused" && e.At.UTC().Format(time.DateOnly) == now.UTC().Format(time.DateOnly) {
-				count++
-			}
-		}
-		recordRequest = count < coordinatorRefusalsPerDay
+		recordRequest = rec.CoordinatorRefusalDay != now.UTC().Format(time.DateOnly) || rec.CoordinatorRefusals < coordinatorRefusalsPerDay
 	}
 	if recordRequest {
-		coordinatorEvent(rec, now, "request", "Hermes: pediu "+req.Action+".", false)
-		coordinatorEvent(rec, now, "answer", "Hermes: "+out.Status+" "+out.Reason, out.Status == "refused")
+		coordinatorEvent(rec, now, "request", "Hermes: pediu "+actionLabel+".", false)
+		if out.Status == "refused" {
+			coordinatorEvent(rec, now, "answer", "Hermes: ação recusada.", true)
+		} else {
+			coordinatorEvent(rec, now, "answer", "Hermes: ação aplicada.", false)
+		}
 	}
-	st.Results[req.ID] = out
+	st.Results[idHash] = out
 	if s.save() != nil {
 		s.mu.Unlock()
 		return refused("Não foi possível registrar o resultado.")

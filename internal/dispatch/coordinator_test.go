@@ -3,6 +3,7 @@ package dispatch
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -86,7 +87,7 @@ func TestCoordinatorRefineAndLeadSeam(t *testing.T) {
 	called := 0
 	h.apply = func(_ context.Context, _ card, _ *record, source, runID, summary string, actions []board.LeadAction) ([]board.LeadAction, error) {
 		called++
-		if source != "coordinator" || runID != "message-1" || len(actions) != 1 || actions[0].Text != "hello" {
+		if source != "coordinator" || runID != fmt.Sprintf("%x", sha256.Sum256([]byte("message-1"))) || len(actions) != 1 || actions[0].Text != "hello" {
 			t.Fatal("wrong action source")
 		}
 		return actions, nil
@@ -114,6 +115,49 @@ func TestCoordinatorRejectsRestrictedAndCapsHistory(t *testing.T) {
 		if !strings.HasPrefix(e.Text, "Hermes:") {
 			t.Fatalf("author: %+v", e)
 		}
+	}
+	// Old events may leave the visible history, but the daily refusal cap survives.
+	f.s.mu.Lock()
+	rec := f.s.record(testRepo, 12)
+	rec.CoordinatorEvents = nil
+	if err := f.s.save(); err != nil {
+		t.Fatal(err)
+	}
+	f.s.mu.Unlock()
+	if err := f.s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f.start(t)
+	h = coordinatorTestHandler(t, f.s)
+	coordinatorAction(t, h, coordinatorRequest{ID: "after-restart", Action: "refine", Repo: testRepo, Number: 12})
+	if got := len(f.s.state.data.Items[key(testRepo, 12)].CoordinatorEvents); got != 0 {
+		t.Fatalf("refusal cap reset: %d", got)
+	}
+}
+
+func TestCoordinatorSensitiveAndBlockedRules(t *testing.T) {
+	for _, labels := range [][]string{{"type:bug", "stage:backlog", "sensitive"}, {"type:bug", "stage:backlog", "blocked"}, {"type:security", "stage:backlog"}} {
+		t.Run(strings.Join(labels, "+"), func(t *testing.T) {
+			f := newFixture(t)
+			f.f.labels(labels, testOwner)
+			h := coordinatorTestHandler(t, f.s)
+			calls := 0
+			h.apply = func(_ context.Context, _ card, _ *record, source, _, _ string, actions []board.LeadAction) ([]board.LeadAction, error) {
+				calls++
+				return actions, nil
+			}
+			if out := coordinatorAction(t, h, coordinatorRequest{ID: "restricted", Action: "refine", Repo: testRepo, Number: 12}); out.Status != "refused" {
+				t.Fatal(out)
+			}
+			for _, action := range []string{"message", "stop", "ask_owner"} {
+				if out := coordinatorAction(t, h, coordinatorRequest{ID: action, Action: action, Repo: testRepo, Number: 12}); out.Status != "applied" {
+					t.Fatal(out)
+				}
+			}
+			if calls != 3 {
+				t.Fatalf("lead seam calls: %d", calls)
+			}
+		})
 	}
 }
 func TestCoordinatorLimitsAndValidation(t *testing.T) {
