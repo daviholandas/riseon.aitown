@@ -253,3 +253,15 @@ test("bright accepts hermes-runner target while handover rejects it", () => {
   assert.equal(validPacket(valid(base, [{ ...event, attempts: 0 }]), "handover"), false);
   assert.match(eventText("bright", event, "bright"), /^bright: executor do Hermes parou\. O vigia fez 1 tentativa de reinício\. Confira o serviço no bright\.$/);
 });
+
+test("bright accepts the agent targets while handover rejects them", () => {
+  const base = Date.now();
+  for (const target of ["agent-runtime", "agent-claude", "agent-claude-egress", "agent-codex", "agent-codex-egress",
+    "agent-omp", "agent-omp-gateway", "agent-agy", "agent-agy-egress"]) {
+    const event = { seq: 1, code: "container-stopped", target, kind: "owner", attempts: 0 };
+    assert.equal(validPacket(valid(base, [event]), "bright"), true, target);
+    assert.equal(validPacket(valid(base, [event]), "handover"), false, target);
+  }
+  const event = { seq: 1, code: "container-stopped", target: "agent-codex", kind: "owner", attempts: 2 };
+  assert.match(eventText("bright", event, "bright"), /^bright: agente Codex parou\. O vigia fez 2 tentativas de reinício\. Confira o serviço no bright\.$/);
+});
