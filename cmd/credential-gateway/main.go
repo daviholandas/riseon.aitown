@@ -59,6 +59,33 @@ func main() {
 		_ = srv.Shutdown(shutdownCtx)
 	}()
 
+	// The agent runtime has no network: when CREDENTIAL_GATEWAY_DIGEST_SOCKET is set it reaches the read-only
+	// image-digest lookup on that Unix socket, where no credential route is served.
+	if socket := strings.TrimSpace(os.Getenv(credgateway.DigestSocketEnv)); socket != "" {
+		ln, err := credgateway.ListenDigestSocket(socket)
+		if err != nil {
+			log.Fatalf("listen image digest socket: %v", err)
+		}
+		digestSrv := &http.Server{
+			Handler:           gw.DigestSocketHandler(),
+			ReadHeaderTimeout: 10 * time.Second,
+			IdleTimeout:       120 * time.Second,
+			MaxHeaderBytes:    64 << 10,
+		}
+		go func() {
+			<-ctx.Done()
+			shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			_ = digestSrv.Shutdown(shutdownCtx)
+		}()
+		go func() {
+			if err := digestSrv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				log.Printf("image digest socket error: %v", err)
+			}
+		}()
+		log.Printf("image digest socket listening on %s", socket)
+	}
+
 	log.Printf("credential-gateway listening on %s (enabled routes: %s)", listenAddr, strings.Join(gw.EnabledRoutes(), ", "))
 	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatalf("credential gateway error: %v", err)
