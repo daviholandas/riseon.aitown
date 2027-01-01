@@ -43,13 +43,15 @@ HTTP on `/run/agent-runtime/runtime.sock`, for the dispatcher only. Runs, receip
 | `GET /runs/{id}/trace` | | `live`, `available`, `truncated`, `steps`, `diagnostics` |
 | `POST /runs/{id}/messages` | `id`, `from` (`owner` or `lead`), `text` | `202` with the message. The same id is delivered once |
 | `GET /runs/{id}/messages` | | `messages`: `id`, `state` (`sent`, `delivered`, `not_delivered`), `at` |
-| `GET /clis` | | `clis`: `cli`, `version`, `available`, `signed_in`, `expires_at`, `checked_at`, `check_ok`, `check_error`, `running`, `max_runs` |
+| `GET /clis` | | `clis`: `cli`, `version`, `available`, `signed_in`, `expires_at`, `checked_at`, `check_ok`, `check_error`, `models`, `running`, `max_runs` |
 | `POST /clis/{cli}/check` | `model` | Runs one short task with the real login and returns the same object as `GET /clis` |
 | `GET /healthz` | | `200` |
 
 The receipt is the one of `internal/dispatch/runner.go`, plus `cli`. `failure_kind` is `quota`, `login`, `provider`, `agent` or `infra`, with `retry_at` when the CLI says when the quota returns. `stop_reason` is `token_limit`, `timeout`, `out_of_memory`, `silent`, `loop`, `no_delivery` or `no_room`. `no_room` means that the server was full after the request had been accepted: it is treated like `429`.
 
-A CLI receives work only when `check_ok` is true for the version in use.
+A CLI receives work only when `check_ok` is true: at least one check of the version in use passed, with any model. A check that fails with one model does not take away a CLI that passed with another. `models` lists the result of each model (`model`, `ok`, `checked_at`, `error`), and the answer of a check is about the model that was asked.
+
+The login state is read in the background and kept for a short time, because asking a CLI means starting it. `GET /clis` always answers at once with the last known state.
 
 ## Many agents at the same time
 
