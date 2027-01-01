@@ -55,13 +55,13 @@ func run() int {
 		}
 		cfg, err := agenthost.LoadConfig(env("AGENT_HOST_CONFIG", "/etc/aitown/agent.json"))
 		if err != nil {
-			fmt.Fprintln(os.Stderr, "invalid agent configuration")
+			fmt.Fprintln(os.Stderr, "invalid agent configuration:", err)
 			return 1
 		}
 		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 		defer stop()
 		if err = agenthost.Serve(ctx, socket, env("AGENT_HOST_WORK_ROOT", "/run/agent/work"), cfg); err != nil {
-			fmt.Fprintln(os.Stderr, "agent host failed")
+			fmt.Fprintln(os.Stderr, "agent host failed:", err)
 			return 1
 		}
 		return 0

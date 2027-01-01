@@ -921,6 +921,10 @@ func TestAgentImagesAreInTheBuildList(t *testing.T) {
 		if len(matches) == 0 {
 			t.Errorf("%s/Dockerfile has no digest-pinned FROM line", name)
 		}
+		// A new volume takes the owner of this directory: without it the host cannot create its socket.
+		if name != "agent-runtime" && !strings.Contains(string(raw), "mkdir -p /run/agent/work /etc/aitown && chown 1000:1000 /run/agent /run/agent/work") {
+			t.Errorf("%s/Dockerfile must give /run/agent to user 1000", name)
+		}
 		for _, line := range strings.Split(string(raw), "\n") {
 			if strings.HasPrefix(line, "FROM ") && !fromLine.MatchString(line) {
 				t.Errorf("%s/Dockerfile has an unpinned FROM line: %q", name, line)

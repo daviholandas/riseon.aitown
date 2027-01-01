@@ -35,7 +35,7 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates \
  && rm -rf /var/lib/apt/lists/* \
  && useradd -u 1000 -m -d /home/agent -s /bin/bash agent \
- && mkdir -p /run/agent /etc/aitown \
+ && mkdir -p /run/agent/work /etc/aitown && chown 1000:1000 /run/agent /run/agent/work \
  && ln -s /opt/codex/vendor/x86_64-unknown-linux-musl/bin/codex /usr/local/bin/codex
 COPY --from=cli /opt/codex /opt/codex
 COPY --from=host /out/agent-host /usr/local/bin/agent-host
