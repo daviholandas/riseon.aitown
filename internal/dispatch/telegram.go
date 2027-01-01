@@ -180,6 +180,11 @@ func (a *telegramAPI) command(ctx context.Context, req telegramRequest, now time
 		return a.project(ctx, strings.TrimSpace(req.Args), now)
 	case "nova":
 		return a.newItem(req, now)
+	case "preparar":
+		if _, err := s.StartPreparation(ctx, req.Args); err != nil {
+			return telegramText("Não foi possível iniciar a preparação.\n" + telegramLink(s.cfg.Origin+"/#projects", "Abrir projetos no painel"))
+		}
+		return telegramText("Preparação iniciada.\n" + telegramLink(s.cfg.Origin+"/#projects", "Acompanhar no painel"))
 	case "mover":
 		return a.prepareMove(ctx, strings.Fields(req.Args), now)
 	case "confirm":
@@ -193,7 +198,7 @@ func (a *telegramAPI) command(ctx context.Context, req telegramRequest, now time
 	case "quadro":
 		return s.telegramBoard()
 	case "status":
-		return s.telegramStatus()
+		return s.telegramStatus(ctx)
 	case "metricas":
 		return s.telegramMetrics(now)
 	default:
@@ -322,28 +327,40 @@ func (a *telegramAPI) project(ctx context.Context, repo string, now time.Time) t
 		return telegramText("Não foi possível verificar o projeto.\n" + telegramLink(s.cfg.Origin+"/#projects", "Abrir projetos"))
 	}
 	if !report.Ready {
-		pending := 0
-		for _, chk := range report.Checks {
-			if chk.Blocking && chk.Status != checkStatusOK {
-				pending++
-			}
+		text := "O projeto precisa de ajustes. Prepare-o para iniciar o diagnóstico.\n" + telegramLink(s.cfg.Origin+"/#projects", "Ver no painel")
+		button, ok := a.addChoice("preparar", report.Repo, "Preparar projeto", now)
+		if !ok {
+			return telegramText(text)
 		}
-		if pending > 0 {
-			return telegramText(fmt.Sprintf("O projeto ainda tem %d ajuste(s) obrigatório(s).\n%s",
-				pending, telegramLink(s.cfg.Origin+"/#projects", "Ver a verificação no painel")))
-		}
-		return telegramText("O projeto ainda precisa de ajustes.\n" + telegramLink(s.cfg.Origin+"/#projects", "Ver a verificação no painel"))
+		return telegramReply{Text: text, Buttons: []telegramButton{button}}
 	}
 	return a.prepare(telegramConfirmation{connect: report.Repo}, now,
 		"Conectar <b>"+html.EscapeString(report.Repo)+"</b>?\nA confirmação vence em 5 minutos.")
 }
 
-var telegramTemplates = map[string]struct{ kind, fields string }{
-	"funcionalidade": {"feature", "Objetivo:\nResultado esperado:"},
-	"erro":           {"bug", "Passos para reproduzir:\nO que aconteceu:\nO que deveria acontecer:"},
-	"melhoria":       {"improvement", "Situação atual:\nMelhoria desejada:"},
-	"debito":         {"tech-debt", "Problema técnico:\nO que precisa mudar:"},
-	"seguranca":      {"security", "Risco:\nImpacto:\nCorreção esperada:"},
+type telegramField struct {
+	id, label, heading string
+	required           bool
+}
+type telegramTemplate struct {
+	kind   string
+	fields []telegramField
+}
+
+var telegramTemplates = map[string]telegramTemplate{
+	"funcionalidade": {"feature", []telegramField{{"problem", "Descrição", "Problem & Goal", true}, {"acceptance", "Aceite", "Initial Acceptance Criteria", true}, {"out_of_scope", "Fora do escopo", "Non-Goals / Constraints", false}}},
+	"erro":           {"bug", []telegramField{{"description", "Descrição", "Summary", true}, {"reproduction", "Reprodução", "Steps to Reproduce", true}, {"acceptance", "Aceite", "Acceptance Criteria", true}}},
+	"melhoria":       {"improvement", []telegramField{{"summary", "Descrição", "Desired Improvement", true}, {"acceptance", "Aceite", "Acceptance Criteria", true}}},
+	"debito":         {"tech-debt", []telegramField{{"context", "Descrição", "Problem & Motivation", true}, {"acceptance", "Aceite", "Acceptance Criteria", true}}},
+	"seguranca":      {"security", []telegramField{{"vulnerability", "Descrição", "Vulnerability or Hardening Target", true}, {"acceptance", "Aceite", "Acceptance Criteria", true}}},
+}
+
+func telegramTemplateFields(t telegramTemplate) string {
+	var lines []string
+	for _, f := range t.fields {
+		lines = append(lines, f.label+":")
+	}
+	return strings.Join(append(lines, "Login (sim/não):", "Pagamento (sim/não):", "Banco (sim/não):", "Segredos (sim/não):", "Prioridade (alta/média/baixa):"), "\n")
 }
 
 func normalizeTelegramTemplate(raw string) string {
@@ -366,18 +383,18 @@ func (a *telegramAPI) newItem(req telegramRequest, now time.Time) telegramReply 
 	templateKey := normalizeTelegramTemplate(fields[0])
 	template, ok := telegramTemplates[templateKey]
 	if !ok {
-		return telegramText("Modelo desconhecido. Envie /nova para ver as opções.")
+		return telegramText("Modelo desconhecido. Envie /nova para ver as opções.\n\n<pre>/nova " + html.EscapeString(req.Args) + "</pre>")
 	}
 	if !filled {
 		if len(a.service.projectSnapshot()) == 1 {
 			return telegramText("Copie a mensagem e preencha os campos.\n\n<pre>/nova " + templateKey +
-				"\nTítulo: \n" + template.fields + "</pre>")
+				"\nTítulo: \n" + telegramTemplateFields(template) + "</pre>")
 		}
 		return telegramText("Copie a mensagem e preencha os campos.\n\n<pre>/nova " + templateKey +
-			" organização/repositório\nTítulo: \n" + template.fields + "</pre>")
+			" organização/repositório\nTítulo: \n" + telegramTemplateFields(template) + "</pre>")
 	}
 	if len(fields) > 2 {
-		return telegramText("Informe o projeto na primeira linha, depois do modelo.")
+		return telegramText("Informe o projeto na primeira linha, depois do modelo.\n\n<pre>/nova " + html.EscapeString(req.Args) + "</pre>")
 	}
 	rawRepo := ""
 	if len(fields) == 2 {
@@ -390,46 +407,70 @@ func (a *telegramAPI) newItem(req telegramRequest, now time.Time) telegramReply 
 	}
 	if !ok {
 		if rawRepo == "" {
-			return telegramText("Informe o projeto na primeira linha, depois do modelo.")
+			return telegramText("Informe o projeto na primeira linha, depois do modelo.\n\n<pre>/nova " + html.EscapeString(req.Args) + "</pre>")
 		}
-		return telegramText("Projeto não encontrado.")
+		return telegramText("Projeto não encontrado.\n\n<pre>/nova " + html.EscapeString(req.Args) + "</pre>")
 	}
-	titleLine, body, _ := strings.Cut(templateBody, "\n")
-	title, ok := strings.CutPrefix(titleLine, "Título:")
-	title = strings.TrimSpace(title)
-	body = strings.TrimSpace(body)
-	if !ok || !templateComplete(body, template.fields) || strings.ContainsRune(title+body, 0) {
-		return telegramText("Preencha o título e os campos do modelo. Envie /nova para ver as opções.")
+	values := map[string]string{}
+	labels := []string{"Título"}
+	for _, field := range template.fields {
+		labels = append(labels, field.label)
 	}
-	create := createItemRequest{Repo: repo, Title: title, Body: body, Type: template.kind, Priority: "medium"}
-	if failure := a.service.validateCreateItem(create); failure != nil {
-		return telegramText(failure.message)
-	}
-	return a.prepare(telegramConfirmation{create: &create, update: req.Update}, now,
-		fmt.Sprintf("Criar este item em <b>%s</b>?\n%s\n\n%s\n\nA confirmação vence em 5 minutos.",
-			html.EscapeString(create.Repo), telegramTitle(title), html.EscapeString(truncateRunes(body, 1200))))
-}
-
-func templateComplete(body, fields string) bool {
-	labels := strings.Split(fields, "\n")
-	for index, label := range labels {
-		_, rest, ok := strings.Cut("\n"+body, "\n"+label)
-		if !ok {
-			return false
-		}
-		text := rest
-		if index+1 < len(labels) {
-			var hasNext bool
-			text, _, hasNext = strings.Cut(rest, "\n"+labels[index+1])
-			if !hasNext {
-				return false
+	labels = append(labels, "Login (sim/não)", "Pagamento (sim/não)", "Banco (sim/não)", "Segredos (sim/não)", "Prioridade (alta/média/baixa)")
+	current := ""
+	for _, line := range strings.Split(templateBody, "\n") {
+		matched := false
+		for _, label := range labels {
+			if value, found := strings.CutPrefix(line, label+":"); found {
+				current = label
+				values[label] = strings.TrimSpace(value)
+				matched = true
+				break
 			}
 		}
-		if strings.TrimSpace(text) == "" {
-			return false
+		if !matched && current != "" {
+			values[current] += "\n" + line
 		}
 	}
-	return true
+	var missing []string
+	if strings.TrimSpace(values["Título"]) == "" {
+		missing = append(missing, "Título")
+	}
+	var sections []string
+	for _, field := range template.fields {
+		value := strings.TrimSpace(values[field.label])
+		if field.required && value == "" {
+			missing = append(missing, field.label)
+		}
+		if value != "" {
+			sections = append(sections, "## "+field.heading+"\n\n"+value)
+		}
+	}
+	sensitive := false
+	for _, label := range []string{"Login (sim/não)", "Pagamento (sim/não)", "Banco (sim/não)", "Segredos (sim/não)"} {
+		switch strings.ToLower(strings.TrimSpace(values[label])) {
+		case "sim":
+			sensitive = true
+		case "não", "nao":
+		default:
+			missing = append(missing, label)
+		}
+	}
+	priority := map[string]string{"alta": "high", "média": "medium", "media": "medium", "baixa": "low"}[strings.ToLower(strings.TrimSpace(values["Prioridade (alta/média/baixa)"]))]
+	if priority == "" {
+		missing = append(missing, "Prioridade (alta/média/baixa)")
+	}
+	if len(missing) != 0 || strings.ContainsRune(templateBody, 0) {
+		return telegramText("Confira os campos: " + html.EscapeString(strings.Join(missing, ", ")) + ".\n\n<pre>/nova " + html.EscapeString(req.Args) + "</pre>")
+	}
+	body := strings.Join(sections, "\n\n")
+	create := createItemRequest{Repo: repo, Title: strings.TrimSpace(values["Título"]), Body: body, Type: template.kind, Priority: priority, Sensitive: sensitive}
+	if failure := a.service.validateCreateItem(create); failure != nil {
+		return telegramText(html.EscapeString(failure.message) + "\n\n<pre>/nova " + html.EscapeString(req.Args) + "</pre>")
+	}
+	return a.prepare(telegramConfirmation{create: &create, update: req.Update}, now,
+		fmt.Sprintf("Criar este item em <b>%s</b>?\n%s\n\n%s\nPrioridade: %s · Sensível: %t\n\nA confirmação vence em 5 minutos.",
+			html.EscapeString(create.Repo), telegramTitle(create.Title), html.EscapeString(truncateRunes(body, 1200)), html.EscapeString(priority), sensitive))
 }
 
 var telegramStagePT = map[string]string{
@@ -780,13 +821,12 @@ func telegramItemLine(item board.Item, multiple bool) string {
 		html.EscapeString(truncateRunes(sanitizeNotifyTitle(item.Title), 60))
 }
 
-func (s *Service) telegramStatus() telegramReply {
+func (s *Service) telegramStatus(ctx context.Context) telegramReply {
 	s.mu.Lock()
 	ok := s.fatal == nil
 	s.mu.Unlock()
 	multiple := len(s.projectSnapshot()) > 1
 	s.viewMu.RLock()
-	defer s.viewMu.RUnlock()
 	health := "Fábrica disponível."
 	if !ok || !s.view.GitHubOK || s.view.Stale {
 		health = "Fábrica com dados indisponíveis ou desatualizados."
@@ -806,6 +846,37 @@ func (s *Service) telegramStatus() telegramReply {
 	}
 	if total > 6 {
 		lines = append(lines, fmt.Sprintf("Mais %d em andamento.", total-6))
+	}
+	problems, waiting := 0, 0
+	for _, item := range s.view.Items {
+		if item.Problem != nil || item.Blocked {
+			problems++
+		}
+		if item.NeedsOwner {
+			waiting++
+		}
+	}
+	s.viewMu.RUnlock()
+	lines = append(lines, fmt.Sprintf("Problemas abertos: %d · Aguardam você: %d", problems, waiting))
+	if s.cfg.MetricsURL != "" {
+		up, err := s.queryMetric(ctx, `max by(node_role)(up{job="node-exporter"})`)
+		if err == nil {
+			for _, node := range []string{"bright", "handover"} {
+				state := "sem dados"
+				if value, ok := up[node]; ok {
+					if value > 0 {
+						state = "disponível"
+					} else {
+						state = "indisponível"
+					}
+				}
+				lines = append(lines, html.EscapeString(node)+": "+state)
+			}
+		} else {
+			lines = append(lines, "Servidores: sem dados")
+		}
+	} else {
+		lines = append(lines, "Servidores: sem dados")
 	}
 	return telegramText(strings.Join(lines, "\n") + "\n\n" + telegramLink(s.cfg.Origin, "Abrir painel"))
 }

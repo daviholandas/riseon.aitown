@@ -253,8 +253,11 @@ func TestTelegramNovaTemplatesDedupAndDailyCap(t *testing.T) {
 	if rep.Confirmation != "" {
 		t.Fatalf("expected incomplete template to be refused, got %+v", rep)
 	}
+	if !strings.Contains(rep.Text, "reproduzir: x") || !strings.Contains(rep.Text, "Aceite") {
+		t.Fatalf("missing fields must retain submitted text: %+v", rep)
+	}
 	// Valid filled template prepares a confirmation and escapes untrusted HTML.
-	body := "erro " + testRepo + "\nTítulo: <script>alert(1)</script>\nPassos para reproduzir: abrir\nO que aconteceu: falhou\nO que deveria acontecer: funcionar"
+	body := "erro " + testRepo + "\nTítulo: <script>alert(1)</script>\nDescrição: falhou\nReprodução: abrir\nAceite: funcionar\nLogin (sim/não): sim\nPagamento (sim/não): não\nBanco (sim/não): não\nSegredos (sim/não): não\nPrioridade (alta/média/baixa): alta"
 	_, prep := callTelegram(t, h, testTelegramOwner, 100, "nova", body)
 	if prep.Confirmation == "" || strings.Contains(prep.Text, "<script>") {
 		t.Fatalf("unexpected prepare reply: %+v", prep)
@@ -263,6 +266,13 @@ func TestTelegramNovaTemplatesDedupAndDailyCap(t *testing.T) {
 	_, conf := callTelegram(t, h, testTelegramOwner, 101, "confirm", prep.Confirmation)
 	if !strings.Contains(conf.Text, "criado") || fake.created == nil {
 		t.Fatalf("expected issue created: %+v fake.created=%v", conf, fake.created)
+	}
+	labels := map[string]bool{}
+	for _, label := range fake.created.Labels {
+		labels[label.Name] = true
+	}
+	if !labels["sensitive"] || !labels["priority:high"] || !strings.Contains(fake.created.Body, "## Acceptance Criteria") {
+		t.Fatalf("created item lost form answers: %+v", fake.created)
 	}
 	// Reusing the same confirmation token fails.
 	_, reuse := callTelegram(t, h, testTelegramOwner, 102, "confirm", prep.Confirmation)
@@ -475,7 +485,7 @@ func TestTelegramQuadroStatusMetricasAndProjeto(t *testing.T) {
 		{Repo: testRepo, Number: 1, Title: "<b>One</b>", Stage: "backlog", URL: "https://github.com/" + testRepo + "/issues/1"},
 		{Repo: testRepo, Number: 2, Title: "Two", Stage: "backlog", URL: "https://github.com/" + testRepo + "/issues/2"},
 		{Repo: testRepo, Number: 3, Title: "Three", Stage: "backlog", URL: "https://github.com/" + testRepo + "/issues/3"},
-		{Repo: testRepo, Number: 4, Title: "Four", Stage: "backlog", URL: "https://github.com/" + testRepo + "/issues/4"},
+		{Repo: testRepo, Number: 4, Title: "Four", Stage: "backlog", URL: "https://github.com/" + testRepo + "/issues/4", Blocked: true, NeedsOwner: true},
 	}
 	s.viewMu.Unlock()
 
@@ -507,7 +517,7 @@ func TestTelegramQuadroStatusMetricasAndProjeto(t *testing.T) {
 
 	// /status reflects healthy state and running count.
 	_, st := callTelegram(t, h, testTelegramOwner, 3, "status", "")
-	if !strings.Contains(st.Text, "Fábrica disponível.") || !strings.Contains(st.Text, "Nenhuma execução") {
+	if !strings.Contains(st.Text, "Fábrica disponível.") || !strings.Contains(st.Text, "Nenhuma execução") || !strings.Contains(st.Text, "Problemas abertos: 1 · Aguardam você: 1") || !strings.Contains(st.Text, "Servidores: sem dados") {
 		t.Fatalf("unexpected /status: %q", st.Text)
 	}
 
@@ -575,7 +585,7 @@ func TestTelegramPhoneShortcutsButtonsAndPausedReady(t *testing.T) {
 		t.Fatalf("single project /nova template should omit repo: %+v", tmpl)
 	}
 	// Single project: /nova filled without repository works.
-	_, prepNova := callTelegram(t, h, testTelegramOwner, 2, "nova", "erro\nTítulo: Falha\nPassos para reproduzir: a\nO que aconteceu: b\nO que deveria acontecer: c")
+	_, prepNova := callTelegram(t, h, testTelegramOwner, 2, "nova", "erro\nTítulo: Falha\nDescrição: b\nReprodução: a\nAceite: c\nLogin (sim/não): não\nPagamento (sim/não): não\nBanco (sim/não): não\nSegredos (sim/não): não\nPrioridade (alta/média/baixa): média")
 	if prepNova.Confirmation == "" {
 		t.Fatalf("expected single project /nova prepare to succeed: %+v", prepNova)
 	}
@@ -605,12 +615,12 @@ func TestTelegramPhoneShortcutsButtonsAndPausedReady(t *testing.T) {
 	if len(amb.Buttons) != 2 || amb.Confirmation != "" {
 		t.Fatalf("expected 2 disambiguation buttons for ambiguous short name: %+v", amb)
 	}
-	_, ambNova := callTelegram(t, h2, testTelegramOwner, 11, "nova", "erro example\nTítulo: Falha\nPassos para reproduzir: a\nO que aconteceu: b\nO que deveria acontecer: c")
+	_, ambNova := callTelegram(t, h2, testTelegramOwner, 11, "nova", "erro example\nTítulo: Falha\nDescrição: b\nReprodução: a\nAceite: c\nLogin (sim/não): não\nPagamento (sim/não): não\nBanco (sim/não): não\nSegredos (sim/não): não\nPrioridade (alta/média/baixa): média")
 	if len(ambNova.Buttons) != 2 || ambNova.Confirmation != "" {
 		t.Fatalf("expected 2 disambiguation buttons for ambiguous /nova short name: %+v", ambNova)
 	}
 	_, _, h3, _, _ := newTelegramTestService(t, Project{Repo: "octo-org/second"})
-	_, uniq := callTelegram(t, h3, testTelegramOwner, 12, "nova", "erro second\nTítulo: Falha\nPassos para reproduzir: a\nO que aconteceu: b\nO que deveria acontecer: c")
+	_, uniq := callTelegram(t, h3, testTelegramOwner, 12, "nova", "erro second\nTítulo: Falha\nDescrição: b\nReprodução: a\nAceite: c\nLogin (sim/não): não\nPagamento (sim/não): não\nBanco (sim/não): não\nSegredos (sim/não): não\nPrioridade (alta/média/baixa): média")
 	if uniq.Confirmation == "" || !strings.Contains(uniq.Text, "octo-org/second") {
 		t.Fatalf("expected unique short name to resolve: %+v", uniq)
 	}

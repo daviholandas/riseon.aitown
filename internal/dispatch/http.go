@@ -266,7 +266,10 @@ func (s *Service) detail(w http.ResponseWriter, r *http.Request) {
 	reply(w, 200, d)
 }
 
-type createItemRequest struct{ Repo, Title, Body, Type, Priority string }
+type createItemRequest struct {
+	Repo, Title, Body, Type, Priority string
+	Sensitive                         bool
+}
 
 type itemActionError struct {
 	status  int
@@ -310,8 +313,11 @@ func (s *Service) createItem(ctx context.Context, req createItemRequest) (board.
 	}
 	s.mu.Unlock()
 	var i issue
-	err := s.g.call(ctx, repo, "POST", "/issues", map[string]any{"title": req.Title, "body": req.Body,
-		"labels": []string{"stage:backlog", "type:" + req.Type, "priority:" + req.Priority}}, &i)
+	labels := []string{"stage:backlog", "type:" + req.Type, "priority:" + req.Priority}
+	if req.Sensitive {
+		labels = append(labels, "sensitive")
+	}
+	err := s.g.call(ctx, repo, "POST", "/issues", map[string]any{"title": req.Title, "body": req.Body, "labels": labels}, &i)
 	if err != nil || i.Number < 1 || !s.app(i.User.Login) {
 		return board.Item{}, &itemActionError{502, "O GitHub não confirmou a criação da issue."}
 	}

@@ -14,7 +14,7 @@ import (
 )
 
 type record struct {
-	TelegramReady string `json:",omitempty"`
+	TelegramReady       string `json:",omitempty"`
 	Runs                []board.Run
 	Active              *execution
 	Provider            string
@@ -131,9 +131,10 @@ type budget struct {
 	Tokens int64
 }
 type diskState struct {
-	Items  map[string]*record
-	Days   map[string]budget
-	Notify *notifyState `json:"Notify,omitempty"`
+	Telegram *telegramState `json:",omitempty"`
+	Items    map[string]*record
+	Days     map[string]budget
+	Notify   *notifyState `json:"Notify,omitempty"`
 }
 
 type stateFile struct {
