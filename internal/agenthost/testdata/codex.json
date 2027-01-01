@@ -1,0 +1,18 @@
+{
+  "program": "/usr/local/bin/codex",
+  "allow_env": [],
+  "env": {
+    "HOME": "/home/agent",
+    "PATH": "/usr/local/bin:/usr/bin:/bin"
+  },
+  "login": [
+    "/usr/local/bin/codex",
+    "login",
+    "status"
+  ],
+  "version": [
+    "/usr/local/bin/codex",
+    "--version"
+  ],
+  "max_processes": 64
+}

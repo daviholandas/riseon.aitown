@@ -1,0 +1,18 @@
+{
+  "program": "/usr/local/bin/agy",
+  "allow_env": [],
+  "env": {
+    "HOME": "/home/agent",
+    "PATH": "/usr/local/bin:/usr/bin:/bin"
+  },
+  "login": [
+    "/usr/local/bin/agy",
+    "login",
+    "--status"
+  ],
+  "version": [
+    "/usr/local/bin/agy",
+    "--version"
+  ],
+  "max_processes": 64
+}

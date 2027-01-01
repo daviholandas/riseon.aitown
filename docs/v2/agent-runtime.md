@@ -43,13 +43,15 @@ HTTP on `/run/agent-runtime/runtime.sock`, for the dispatcher only. Runs, receip
 | `GET /runs/{id}/trace` | | `live`, `available`, `truncated`, `steps`, `diagnostics` |
 | `POST /runs/{id}/messages` | `id`, `from` (`owner` or `lead`), `text` | `202` with the message. The same id is delivered once |
 | `GET /runs/{id}/messages` | | `messages`: `id`, `state` (`sent`, `delivered`, `not_delivered`), `at` |
-| `GET /clis` | | `clis`: `cli`, `version`, `available`, `signed_in`, `expires_at`, `checked_at`, `check_ok`, `check_error`, `running`, `max_runs` |
+| `GET /clis` | | `clis`: `cli`, `version`, `available`, `signed_in`, `expires_at`, `checked_at`, `check_ok`, `check_error`, `models`, `running`, `max_runs` |
 | `POST /clis/{cli}/check` | `model` | Runs one short task with the real login and returns the same object as `GET /clis` |
 | `GET /healthz` | | `200` |
 
-The receipt is the one of `internal/dispatch/runner.go`, plus `cli`. `failure_kind` is `quota`, `login`, `provider`, `agent` or `infra`, with `retry_at` when the CLI says when the quota returns. `stop_reason` is `token_limit`, `timeout`, `out_of_memory`, `silent`, `loop`, `no_delivery` or `no_room`. `no_room` means that the server was full after the request had been accepted: it is treated like `429`.
+The receipt is the one of `internal/dispatch/runner.go`, plus `cli`. `failure_kind` is `quota`, `login`, `provider`, `agent` or `infra`, with `retry_at` when the CLI says when the quota returns. `stop_reason` is `token_limit`, `timeout`, `out_of_memory`, `silent`, `loop`, `no_delivery` or `no_room`. `no_room` means that the server was full after the request had been accepted: it is treated like `429`. omp and agy report tokens only at the end of a turn, so `token_limit` acts there at the end of the turn; `timeout_seconds` bounds the turn itself.
 
-A CLI receives work only when `check_ok` is true for the version in use.
+A CLI receives work only when `check_ok` is true: at least one check of the version in use passed, with any model. A check that fails with one model does not take away a CLI that passed with another. `models` lists the result of each model (`model`, `ok`, `checked_at`, `error`), and the answer of a check is about the model that was asked.
+
+The login state is read in the background and kept for a short time, because asking a CLI means starting it. `GET /clis` always answers at once with the last known state.
 
 ## Many agents at the same time
 
@@ -76,6 +78,16 @@ One connection to `/run/agent/host.sock` is one process. Both sides send one JSO
 - The program is fixed by the image. The runtime only gives arguments, and the host refuses any variable outside its allowlist.
 - Closing the connection kills the process group and removes the working directory.
 - The login stays in the volume of the container. No message of the protocol can carry it.
+
+## Boundaries
+
+The container of a CLI is the security boundary, not each process inside it. All runs of that CLI share one login by design, so a separate user for each run would not protect what matters most there.
+
+- Only the unmodified CLI runs in the container. It has no tools of its own, and no command of a project or an agent runs there: those run in the gVisor sandbox of the run.
+- Inside the container, runs are kept apart so that they do not mix: own directory, own endpoint and own temporary files. The host gives no capability or extra privilege for that.
+- A stdio endpoint accepts only a process that descends from the CLI of its own run. The host checks the process id of the peer. An HTTP endpoint has a random path and listens only on the loopback.
+- **agy is off until it is proved.** Its own tools cannot be turned off, only refused when it asks for permission. The runtime registers it only with `AITOWN_AGENT_AGY_APPROVED=1`, after the hostile test passed on the server with its real login. That approval also needs a cleanup of the data that each run leaves beside the login. Until then omp is the first Reviewer.
+- **Accepted risk:** a CLI with a flaw that lets somebody take it over could reach the other runs of the same CLI, and its login. It could not reach another CLI, another login, the broker or the dispatcher.
 
 ## Changing the agent
 
