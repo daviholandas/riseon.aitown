@@ -40,7 +40,7 @@ func (r *Runtime) ServeHTTP(w http.ResponseWriter,req *http.Request) {
 }
 func (r *Runtime) postRun(w http.ResponseWriter,req *http.Request) {
  var in runRequest
- if decodeBody(w,req,maxBody,&in)!=nil || !runIDPattern.MatchString(in.ID) || (in.Role!=Lead && in.Role!=Engineer && in.Role!=Reviewer) || in.CLI=="" || strings.TrimSpace(in.Prompt)=="" || strings.ContainsRune(in.Prompt,0) || len(in.Prompt)>120*1024 || len(in.Model)>512 || in.TokenLimit<0 || in.TokenLimit>1e12 || in.TimeoutSeconds<0 || in.TimeoutSeconds>86400 { problem(w,400,"invalid run request or role profile unavailable"); return }
+ if decodeBody(w,req,maxBody,&in)!=nil || !runIDPattern.MatchString(in.ID) || (in.Role!=Lead && in.Role!=Engineer && in.Role!=Reviewer) || in.CLI=="" || strings.TrimSpace(in.Prompt)=="" || strings.ContainsRune(in.Prompt,0) || len(in.Prompt)>120*1024 || len(in.Model)>512 || in.TokenLimit<0 || in.TokenLimit>1e12 || in.TimeoutSeconds<0 || in.TimeoutSeconds>86400 || in.MemoryMB<0 { problem(w,400,"invalid run request or role profile unavailable"); return }
  connector,ok:=r.cfg.Connectors[in.CLI]; host:=r.cfg.Hosts[in.CLI]; if !ok || connector==nil || host==nil { problem(w,400,"unknown CLI"); return }
  ctx,cancel:=context.WithTimeout(req.Context(),5*time.Second); state,err:=host.Login(ctx); cancel(); if err!=nil || !state.SignedIn || state.Version=="" { problem(w,503,"CLI login unavailable"); return }
  r.mu.Lock(); defer r.mu.Unlock()
@@ -49,10 +49,10 @@ func (r *Runtime) postRun(w http.ResponseWriter,req *http.Request) {
  if err==nil { if old.Fingerprint!=fingerprint(in) { problem(w,409,"run id already used"); return }; reply(w,200,old.Result); return }
  if !errors.Is(err,os.ErrNotExist) { problem(w,503,"receipt unavailable"); return }
  c:=r.checks[checkKey(in.CLI,state.Version,in.Model)]; if !c.OK { problem(w,503,"CLI has not passed its check for this version and model"); return }
- if len(r.active)>=r.cfg.Concurrency || r.busy[in.CLI] { problem(w,429,"no free slot"); return }
+ if (r.cfg.MaxRuns>0 && len(r.active)>=r.cfg.MaxRuns) || (r.cfg.CLIMaxRuns[in.CLI]>0 && r.busy[in.CLI]>=r.cfg.CLIMaxRuns[in.CLI]) { problem(w,429,"no free slot"); return }
  rec:=runRecord{Fingerprint:fingerprint(in),Result:receipt{State:"running",CLI:in.CLI}}
  if err=r.store.save(in.ID,rec); err!=nil { problem(w,503,"receipt unavailable"); return }
- ctxRun,cancelRun:=context.WithCancel(context.Background()); a:=&activeRun{req:in,record:rec,cancel:cancelRun,trace:tracePayload{Live:true,Available:true,Steps:[]traceStep{}}}; r.active[in.ID]=a; r.busy[in.CLI]=true; r.wg.Add(1)
+ ctxRun,cancelRun:=context.WithCancel(context.Background()); a:=&activeRun{req:in,record:rec,cancel:cancelRun,trace:tracePayload{Live:true,Available:true,Steps:[]traceStep{}}}; r.active[in.ID]=a; r.busy[in.CLI]++; r.wg.Add(1)
  go r.execute(ctxRun,a,connector,host)
  reply(w,202,rec.Result)
 }

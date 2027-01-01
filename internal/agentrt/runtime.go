@@ -20,7 +20,8 @@ type Config struct {
  Sandboxes Sandboxes
  Connectors map[CLI]Connector
  Hosts map[CLI]Host
- Concurrency int
+ MaxRuns int
+ CLIMaxRuns map[CLI]int
  Silence time.Duration
  LoopCount int
  CancelGrace time.Duration
@@ -31,7 +32,7 @@ type Runtime struct {
  store *store
  mu sync.Mutex
  active map[string]*activeRun
- busy map[CLI]bool
+ busy map[CLI]int
  draining bool
  recovering bool
  checkBusy bool
@@ -55,6 +56,7 @@ type runRequest struct {
  Prompt string `json:"prompt"`
  TokenLimit int64 `json:"token_limit"`
  TimeoutSeconds int `json:"timeout_seconds"`
+ MemoryMB int64 `json:"memory_mb"`
 }
 
 type checkRecord struct {
@@ -68,10 +70,10 @@ type checkRecord struct {
 
 func New(cfg Config) (*Runtime,error) {
  if cfg.StateDir=="" || cfg.Sandboxes==nil { return nil,errors.New("state directory and sandboxes are required") }
- if cfg.Concurrency==0 { cfg.Concurrency=1 }; if cfg.Concurrency<1 || cfg.Concurrency>4 { return nil,errors.New("concurrency must be between 1 and 4") }
+ if cfg.MaxRuns<0 { return nil,errors.New("max runs cannot be negative") }; for _,n:=range cfg.CLIMaxRuns { if n<0 { return nil,errors.New("CLI max runs cannot be negative") } }
  if cfg.Silence<=0 { cfg.Silence=5*time.Minute }; if cfg.LoopCount<=0 { cfg.LoopCount=4 }; if cfg.CancelGrace<=0 { cfg.CancelGrace=5*time.Second }
  s,err:=openStore(cfg.StateDir); if err!=nil { return nil,err }
- r:=&Runtime{cfg:cfg,store:s,active:map[string]*activeRun{},busy:map[CLI]bool{},checks:map[string]checkRecord{}}
+ r:=&Runtime{cfg:cfg,store:s,active:map[string]*activeRun{},busy:map[CLI]int{},checks:map[string]checkRecord{}}
  if err=r.loadChecks(); err!=nil { return nil,err }
  ids,err:=s.ids(); if err!=nil { return nil,err }
  var pending []string
