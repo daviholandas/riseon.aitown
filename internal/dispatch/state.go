@@ -69,6 +69,9 @@ type record struct {
 	Authors      []string                `json:",omitempty"` // companies behind the work saved on the branch
 	Replans      int                     `json:",omitempty"`
 	ReplanNote   string                  `json:",omitempty"` // set while the Lead has to plan again
+
+	// The conversation of the item (docs/v2/orchestration.md).
+	Messages []board.Message `json:",omitempty"`
 }
 
 type itemClosing struct {

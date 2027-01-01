@@ -1,0 +1,117 @@
+# Orchestration
+
+How one Lead and any number of agents do a task ([ADR-0016](../en/adr/ADR-0016-agent-clis-and-coordinator.md), issues #143, #144 and #145). It builds on [agent-runtime.md](agent-runtime.md) and [dispatcher.md](dispatcher.md), and needs the agent runtime. Without it, every item keeps the flow of one agent.
+
+**The Lead asks, the dispatcher applies.** A request of the Lead is data: the dispatcher checks it with fixed rules, and applies or refuses it. Both are written in the history of the task with their author.
+
+## Words
+
+| Word | Meaning |
+|---|---|
+| Part | A piece of the task that one agent does alone, with its own branch, runs and messages |
+| Plan | The parts of a task, what each one waits for and the contract between them |
+| Lead turn | A short run of the Lead that reads what happened and answers with actions |
+| Coordinator | The interactive Hermes that talks to the owner. It is the same role, by another door |
+
+## Plan
+
+The specification of the Lead may bring a plan. No plan, or a plan with one part, is today's flow.
+
+- `contract`: the interfaces between the parts, in text. Every part receives it.
+- `parts`: `id` (`^[a-z][a-z0-9-]{0,23}$`, unique), `title`, `task`, `files` (paths or globs the part may change), `acceptance`, `depends_on` (ids), `agent` (`cli`, `provider` and `model`, or null for the configured order) and `token_budget`.
+
+The dispatcher refuses a plan with a cycle, an unknown or repeated id, an agent that is not allowed for the Engineer, or budgets above what is left of the task. Two parts that can run together may not name the same file; globs that may overlap are a warning that the owner sees.
+
+The plan is written in the specification in the issue, as a table and as a block of data. The digest the owner approves covers it, so an approval accepts the parts and their cost. A change inside the approved scope does not change the issue: it is in the history. A change of scope goes back to refinement and needs a new approval.
+
+There is no setting and no limit with a number of agents.
+
+## State of a part
+
+```text
+waiting ──> queued ──> running ──> delivered ──> accepted ──> joined
+   ^           ^          │            │             └──> joining (conflict: an agent resolves)
+   │           └──────────┴── returned ┘
+   └ depends_on not joined             any state ──> failed | cancelled
+```
+
+- `waiting`: a part it depends on is not joined. `queued`: it can start and has no agent, memory or quota now; `wait_reason` says why. `429` and `no_room` are this state, never a failure.
+- A part starts from the current head of the task branch (`factory/<n>`), so it has the parts it depends on.
+- A delivery passes the same checks as today (secrets, size, protected and sensitive paths, trust) and is pushed to `factory/<n>-part-<id>`. A file outside `files` is reported to the Lead and is not an error.
+- Choice and change of agent, quota, login, one more try and saving the work of a failed run are the ones of the dispatcher, with counters for each part. A sensitive path found in a part stops the whole task for approval.
+- A part that ran out of agents or came back 3 times is `failed` and goes to the owner. The Lead may still divide or cancel it before.
+- `accepted` parts are joined one at a time into `factory/<n>` by a merge the dispatcher makes. A conflict opens an Engineer run with the conflict in its checkout. Markers left behind refuse the delivery.
+- The branches of the parts are deleted when the task ends or the plan is replaced.
+- When every part is joined or cancelled, the item follows the normal flow: pull request, checks, Code review. Adjustments after that use one Engineer on the task branch. The Reviewer never uses the provider of anyone who wrote a part.
+
+A failed part does not stop the others. Everything here is in the state file and continues after a restart.
+
+## Lead turn
+
+The dispatcher opens a turn when something needs the Lead: a part was delivered or failed, an agent asked something, or the owner wrote to the Lead. Everything that happened since the last turn goes in one turn, and only one turn of a task runs at a time. The parts that are running continue.
+
+The prompt has the plan, the state and cost of each part, what is new (summary, tests, problems, files changed and the diff up to a limit), the messages, the tokens left and the capacity of each CLI. The Lead has the repository read-only, with the branches of the parts.
+
+The answer is `{"role":"architect-lead","summary":"...","actions":[...]}`:
+
+| Action | Fields | The dispatcher refuses when |
+|---|---|---|
+| `accept` | `part` | The part is not `delivered` |
+| `return` | `part`, `text` | The part is not `delivered` or `failed`, or came back 3 times |
+| `split` | `part`, `parts` | The part is joined, or the new parts break a rule of the plan |
+| `add` | `parts` | The new parts break a rule of the plan |
+| `assign` | `part`, `agent` | The part is running, or the agent is not allowed |
+| `message` | `part`, `text` | Nothing: it waits for the next run when there is none now |
+| `stop` | `part`, `text` | The part is joined |
+| `cancel` | `part`, `text` | Another part that is not cancelled depends on it |
+| `ask_owner` | `text` | Nothing: the card waits for the owner |
+| `replan` | `text` | The limit of new plans was reached. The item goes back to refinement |
+
+Actions are applied in order. A refused action does not undo the others, and its reason is in the next turn. A turn that changes nothing three times in a row stops the task for the owner, and so does the end of the token budget. Turns use the same budget.
+
+If no Lead can work, the running parts finish and are saved, and deliveries wait.
+
+## Messages
+
+`record.Messages` keeps every message of a task: `id`, `at`, `from` (`owner`, `lead`, `agent` or `factory`), `to` (a part id, `engineer` or `lead`), `text`, `mode`, `state`, `run_id`. `state` is `sent`, `delivered`, `next_run` or `not_delivered`.
+
+| Mode | What happens |
+|---|---|
+| `guide` | Goes to the running agent (`POST /runs/{id}/messages`). When there is none, when its CLI does not take messages or when the run ends before, it becomes `next_run` and is in the prompt of the next run |
+| `pause` | The run stops, its work is saved and the next run starts with the instruction |
+| `adjust` | After the delivery, the item returns to the Engineer with the request, on the same branch and pull request |
+
+- Only the owner and the Lead write instructions. Text of a repository, a command or an agent never enters as one: agent text is shown to the owner and given to the Lead as data.
+- A message does not approve, skip a stage or raise a limit. With `changes_scope: true` the item goes back to refinement with the text, and needs a new approval by the usual rules.
+- Agents tell in their answer when an instruction does not fit the approved specification (`blocked`, with the reason). They do not widen the scope alone.
+- At most 4000 characters a message and 20 messages waiting for each item. The last 200 are kept.
+
+Dashboard: `GET` and `POST /api/v1/items/{owner}/{repo}/{number}/messages`. `POST` takes `{"id","to","mode","text","changes_scope"}`, where `id` is made by the client, so a repeated request is one message. Telegram: `/orientar`, without a model. A sensitive item gets a link to the dashboard.
+
+## Coordinator
+
+The interactive Hermes reaches the dispatcher on its own socket, `/run/aitown-coordinator/coordinator.sock`, with its own key. It is not the owner: the key opens nothing of the dashboard or of the Telegram commands.
+
+| Request | Answer |
+|---|---|
+| `GET /v1/board` | Items: number, project, title, stage, state, problem. No body |
+| `GET /v1/items/{owner}/{repo}/{number}` | The item, its plan, parts, messages and last problems, without logs or secrets |
+| `GET /v1/capacity` | Each CLI: ready or not, why, runs that fit now |
+| `POST /v1/actions` | `{"id","action",...}`. Answer: `applied` or `refused`, with the reason. The same `id` is applied once |
+
+Actions: every action of a Lead turn, plus `create_item` (always to Backlog), `refine` (Backlog to Refinement) and `retry` (only an item that stopped for a failure, never one that waits for a decision). There is no action to approve, move to another stage, close, change a limit, a model or a project, or publish.
+
+- Text that came from Hermes is marked `from: lead` and never `owner`, also when the owner dictated it. Before it sends a message, Hermes shows which task and which agent will receive it.
+- Limits for each UTC day: 20 items created, 200 actions. Above that the answer is a refusal.
+- A sensitive or blocked item, one of type `security` and one that waits for the owner only accept `message`, `stop` and `ask_owner`.
+- With Hermes stopped, everything continues: Lead turns are runs of the configured Lead, and the owner has the dashboard and the fixed commands.
+
+## Capacity
+
+With the agent runtime, `concurrent` and `daily_runs` do not limit anything. What limits is the memory of the server (`429`), the quota of each CLI, `daily_tokens` and the budget of the task. Runs of `hermes` are one at a time, because that runner takes one. Waiting parts of all items share one queue: priority of the item, then age.
+
+A run reserves its `token_budget` (or `run_token_reserve`) until it ends. Each run has its own memory: `memory_mb` of the request is `run_memory_mb`, or the default of the broker.
+
+## Item page
+
+`GET /api/v1/items/...` gains `plan` (`contract`, `parts`, `warnings`, `lead_turns`) and `messages`. Each part has `id`, `title`, `state`, `depends_on`, `files`, `agent`, `wait_reason`, `returns`, `tokens`, `token_budget`, `runs`, `branch_url`, `decision` (last one of the Lead) and `updated_at`. The types are in `internal/board/orchestration.go`.

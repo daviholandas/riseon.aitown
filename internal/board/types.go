@@ -144,6 +144,9 @@ type Detail struct {
 	Body   string  `json:"body_markdown"`
 	Runs   []Run   `json:"runs"`
 	Events []Event `json:"events"`
+	// With the agent runtime (docs/v2/orchestration.md).
+	Plan     *Plan     `json:"plan,omitempty"`
+	Messages []Message `json:"messages,omitempty"`
 }
 
 type Notifications struct {
