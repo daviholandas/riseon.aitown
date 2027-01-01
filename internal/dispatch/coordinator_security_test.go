@@ -49,6 +49,17 @@ func TestCompromisedCoordinatorCannotReadPrivateData(t *testing.T) {
 	}
 }
 
+func TestCoordinatorRedactsSecretsInConnectedItem(t *testing.T) {
+	f := newFixture(t)
+	secret := "ghp_" + strings.Repeat("x", 30)
+	f.f.i.Body = "A test value: " + secret
+	h := coordinatorTestHandler(t, f.s)
+	w := coordinatorCall(t, h, "GET", "/v1/items/"+testRepo+"/12", nil)
+	if w.Code != 200 || strings.Contains(w.Body.String(), secret) || !strings.Contains(w.Body.String(), "[REDACTED]") {
+		t.Fatalf("item response did not redact the secret: %d %s", w.Code, w.Body)
+	}
+}
+
 func TestCompromisedCoordinatorCannotWriteAsOwner(t *testing.T) {
 	f := newFixture(t)
 	h := coordinatorTestHandler(t, f.s)
