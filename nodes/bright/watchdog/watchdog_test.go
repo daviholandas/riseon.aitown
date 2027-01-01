@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -252,6 +253,30 @@ func TestPersistenceBeforeRepairAndBoundedPause(t *testing.T) {
 		t.Fatalf("called=%v error=%v", called, err)
 	}
 	t.Log("pause expired on fake time; repair withheld when its reservation could not be stored")
+}
+
+// The Worker refuses a whole report that names a service it does not know, and the owner then hears only that the
+// server went silent. Every service watched here must be in the Worker's list.
+func TestWorkerKnowsEveryService(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "..", "watchdog", "worker", "src", "protocol.js"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, list, found := strings.Cut(string(data), "const services = new Map(Object.entries({\n")
+	list, _, closed := strings.Cut(list, "\n}));")
+	if !found || !closed {
+		t.Fatal("the service list of the Worker was not found in protocol.js")
+	}
+	known := map[string]bool{}
+	for line := range strings.SplitSeq(list, "\n") {
+		name, _, _ := strings.Cut(strings.TrimSpace(line), ":")
+		known[strings.Trim(name, `"`)] = true
+	}
+	for _, svc := range slices.Concat(platform, factory, telegram, agents) {
+		if !known[svc.Name] {
+			t.Errorf("the Worker does not know %q: add it to watchdog/worker/src/protocol.js", svc.Name)
+		}
+	}
 }
 
 func TestComposeServiceAllowlists(t *testing.T) {

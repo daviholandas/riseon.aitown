@@ -23,6 +23,15 @@ const services = new Map(Object.entries({
   "hermes-egress-proxy": "saída do Hermes",
   hermes: "Hermes",
   "hermes-runner": "executor do Hermes",
+  "agent-runtime": "executor dos agentes",
+  "agent-claude": "agente Claude Code",
+  "agent-claude-egress": "saída do agente Claude Code",
+  "agent-codex": "agente Codex",
+  "agent-codex-egress": "saída do agente Codex",
+  "agent-omp": "agente omp",
+  "agent-omp-gateway": "credenciais do agente omp",
+  "agent-agy": "agente agy",
+  "agent-agy-egress": "saída do agente agy",
 }));
 
 const problems = new Map(Object.entries({
