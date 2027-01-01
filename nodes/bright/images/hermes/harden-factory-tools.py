@@ -25,6 +25,25 @@ source = source.replace(anchor, '''    if os.environ.get("AITOWN_AGENTS_ENABLED"
 ''' + anchor)
 path.write_text(source, encoding="utf-8")
 
+# The built-in Anthropic provider can otherwise borrow a Claude Code login.
+path = Path("/opt/hermes-agent/agent/credential_sources.py")
+source = path.read_text(encoding="utf-8")
+anchor = '    return adopt_external_logins_enabled() and not cli_login_served_by("claude_code")'
+assert source.count(anchor) == 1, "Audit Hermes credential sources after updating the pin"
+source = source.replace(anchor, '    if os.environ.get("AITOWN_AGENTS_ENABLED") == "1":\n        return False\n' + anchor)
+path.write_text(source, encoding="utf-8")
+
+# Do not lease or refresh Anthropic OAuth credentials stored by an older Hermes.
+path = Path("/opt/hermes-agent/agent/credential_pool/pool.py")
+source = path.read_text(encoding="utf-8")
+anchor = "        if entry.auth_type != AUTH_TYPE_OAUTH or not entry.refresh_token or claude_code_row_off(self.provider, entry):"
+assert source.count(anchor) == 1, "Audit Hermes credential refresh after updating the pin"
+source = source.replace(anchor, '        if os.environ.get("AITOWN_AGENTS_ENABLED") == "1" and self.provider == "anthropic" and entry.auth_type == AUTH_TYPE_OAUTH:\n            return None\n' + anchor)
+anchor = "            if (entry.auth_type == AUTH_TYPE_API_KEY and not entry.runtime_api_key) or claude_code_row_off(self.provider, entry):"
+assert source.count(anchor) == 1, "Audit Hermes credential selection after updating the pin"
+source = source.replace(anchor, '            if os.environ.get("AITOWN_AGENTS_ENABLED") == "1" and self.provider == "anthropic" and entry.auth_type == AUTH_TYPE_OAUTH:\n                continue\n' + anchor)
+path.write_text(source, encoding="utf-8")
+
 # Hermes limits model iterations, but one response can request many tools. In the
 # interactive coordinator, let each iteration execute at most one tool call.
 path = Path("/opt/hermes-agent/agent/turn_tool_round.py")

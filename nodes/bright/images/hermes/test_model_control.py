@@ -230,13 +230,20 @@ class ModelControlTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             legacy = str(root / "claude")
-            env = {"HERMES_HOME": str(root), "AITOWN_AGENTS_ENABLED": "1", "CLAUDE_CONFIG_DIR": legacy}
+            env = {"HERMES_HOME": str(root), "AITOWN_AGENTS_ENABLED": "1", "CLAUDE_CONFIG_DIR": legacy,
+                   "CLAUDE_CODE_OAUTH_TOKEN": "fixture", "ANTHROPIC_TOKEN": "fixture",
+                   "CLAUDE_SUBSCRIPTION_DIRECTSDK_CONFIG_DIR": legacy, "ANTHROPIC_API_KEY": "fixture",
+                   "ANTHROPIC_BASE_URL": "https://example.com"}
             with mock.patch.dict(os.environ, env, clear=True):
                 runner = load_module("coordinator_runner_env", HERE / "dispatcher-runner.py")
                 launcher = load_module("coordinator_role_env", HERE / "aitown-hermes-role.py")
                 self.assertNotIn("CLAUDE_CONFIG_DIR", runner.environment())
                 self.assertNotIn("CLAUDE_CONFIG_DIR", launcher.run_environment(env, root, root / "run", "architect-lead", "a" * 26))
                 self.assertNotIn("CLAUDE_CONFIG_DIR", model_control._hermes_subprocess_env(root, env))
+                for key in ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_TOKEN", "CLAUDE_SUBSCRIPTION_DIRECTSDK_CONFIG_DIR", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL"):
+                    self.assertNotIn(key, runner.environment())
+                    self.assertNotIn(key, launcher.run_environment(env, root, root / "run", "architect-lead", "a" * 26))
+                    self.assertNotIn(key, model_control._hermes_subprocess_env(root, env))
                 profile = (ROOT / "factory/profiles/architect-lead/config.yaml").read_text(encoding="utf-8")
                 cfg = yaml.safe_load(model_control.render_config(profile, "lead", [{"provider": "zai", "model": "glm-5.4"}]))
                 self.assertNotIn(model_control.CLAUDE_PROVIDER, cfg["plugins"]["enabled"])

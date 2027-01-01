@@ -353,7 +353,8 @@ def _hermes_subprocess_env(home: Path, env: dict[str, str]) -> dict[str, str]:
     sub_env = dict(env)
     sub_env["HERMES_HOME"] = str(home)
     if env.get("AITOWN_AGENTS_ENABLED") == "1":
-        sub_env.pop("CLAUDE_CONFIG_DIR", None)
+        for key in ("CLAUDE_CONFIG_DIR", "CLAUDE_SUBSCRIPTION_DIRECTSDK_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL"):
+            sub_env.pop(key, None)
     else:
         sub_env.setdefault("CLAUDE_CONFIG_DIR", str(home / "claude"))
     sub_env.pop("HERMES_BUNDLED_PLUGINS", None)

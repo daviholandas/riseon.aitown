@@ -92,7 +92,8 @@ def run_environment(environ, root, home, role, run_id):
                TERMINAL_ENV=SANDBOX, HERMES_ENABLE_PROJECT_PLUGINS="0",
                AITOWN_SANDBOX_BROKER_SOCKET=environ.get("AITOWN_SANDBOX_BROKER_SOCKET") or DEFAULT_BROKER_SOCKET)
     if environ.get("AITOWN_AGENTS_ENABLED") == "1":
-        env.pop("CLAUDE_CONFIG_DIR", None)
+        for key in ("CLAUDE_CONFIG_DIR", "CLAUDE_SUBSCRIPTION_DIRECTSDK_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL"):
+            env.pop(key, None)
     else:
         env.setdefault("CLAUDE_CONFIG_DIR", str(root / "claude"))
     env.pop("HERMES_BUNDLED_PLUGINS", None)  # the image's own plugin tree; never a caller's path

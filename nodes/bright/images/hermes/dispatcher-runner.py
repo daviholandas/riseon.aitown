@@ -180,7 +180,8 @@ def environment():
     }
     env = {key: value for key, value in os.environ.items() if key in allowed or key in prefixes}
     if os.environ.get("AITOWN_AGENTS_ENABLED") == "1":
-        env.pop("CLAUDE_CONFIG_DIR", None)
+        for key in ("CLAUDE_CONFIG_DIR", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL"):
+            env.pop(key, None)
     # The launcher uses the root for logins and Lead memory and owns profiles/<run-id>.
     # AITOWN_RUNNER_STATE tells the launcher where to snapshot the run trace before deleting the profile.
     env.update(HERMES_HOME=str(HOME), AITOWN_RUNNER_STATE=str(STATE), PYTHONUNBUFFERED="1")
