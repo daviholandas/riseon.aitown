@@ -53,6 +53,12 @@ func TestMain(m *testing.M) {
 	}
 	gh = newGitHub(repo, appBot, owner, gitRoot)
 	llm = newLLM()
+	if socket := os.Getenv("E2E_AGENTS_SOCKET"); socket != "" {
+		if err := startRuntime(socket); err != nil {
+			fmt.Fprintln(os.Stderr, "agent runtime:", err)
+			os.Exit(1)
+		}
+	}
 
 	dispatchURL, err := url.Parse(env("E2E_DISPATCH_URL", "http://dispatcher:8080"))
 	if err != nil || dispatchURL.Host == "" {
