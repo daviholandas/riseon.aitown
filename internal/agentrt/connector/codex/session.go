@@ -249,13 +249,18 @@ func (s *session) Close() {
 	first := !s.closed
 	s.closed = true
 	t := s.turn
+	closed := &agentrt.Error{Kind: agentrt.FailCancelled, Message: "the session was closed"}
+	// Set before the kill, so that the end of the process is not read as a failure of the agent.
+	if s.dead == nil {
+		s.dead = closed
+	}
 	s.mu.Unlock()
 
 	s.process.Kill()
 	if first {
 		s.tools.CancelAll()
 		if t != nil {
-			s.finish(t, agentrt.Outcome{}, &agentrt.Error{Kind: agentrt.FailCancelled, Message: "the session was closed"})
+			s.finish(t, agentrt.Outcome{}, closed)
 		}
 	}
 	select {
