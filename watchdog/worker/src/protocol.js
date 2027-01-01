@@ -22,6 +22,7 @@ const services = new Map(Object.entries({
   "credential-gateway": "serviço de credenciais",
   "hermes-egress-proxy": "saída do Hermes",
   hermes: "Hermes",
+  "hermes-runner": "executor do Hermes",
 }));
 
 const problems = new Map(Object.entries({

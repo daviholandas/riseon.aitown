@@ -147,6 +147,54 @@ class TelegramPluginTests(unittest.TestCase):
         self.assertEqual(len(replies), 1)
         self.assertEqual(replies[0][1]["reply_markup"].inline_keyboard[0][0].callback_data, "aitown:confirm:" + "A" * 26)
 
+    def test_pick_buttons_render_and_dispatch_opaque_tokens_only(self):
+        cmd_cb, btn_cb = self._wire()
+        replies = []
+        good_token = "B" * 24 + "23"
+
+        async def reply_text(text, **kwargs):
+            replies.append((text, kwargs))
+
+        async def answer():
+            pass
+
+        update = SimpleNamespace(
+            effective_chat=SimpleNamespace(type="private"),
+            effective_user=SimpleNamespace(id=424242, is_bot=False),
+            message=SimpleNamespace(text="/mover 12", forward_origin=None, reply_text=reply_text),
+            callback_query=None,
+            update_id=91,
+        )
+        answer_payload = {
+            "text": "Qual etapa?",
+            "buttons": [
+                {"label": "Pronto", "token": good_token},
+                {"label": "Bad", "token": "not-valid-token"},
+                {"label": "   ", "token": "A" * 26},
+            ],
+        }
+        with mock.patch.object(plugin, "request", return_value=answer_payload):
+            with self.assertRaises(FakeStop):
+                asyncio.run(cmd_cb(update, None))
+        rows = replies[0][1]["reply_markup"].inline_keyboard
+        self.assertEqual([(r[0].text, r[0].callback_data) for r in rows], [("Pronto", "aitown:pick:" + good_token)])
+
+        btn_update = SimpleNamespace(
+            effective_chat=SimpleNamespace(type="private"),
+            effective_user=SimpleNamespace(id=424242, is_bot=False),
+            message=None,
+            callback_query=SimpleNamespace(
+                data="aitown:pick:" + good_token,
+                answer=answer,
+                message=SimpleNamespace(reply_text=reply_text),
+            ),
+            update_id=92,
+        )
+        with mock.patch.object(plugin, "request", return_value={"text": "OK"}) as req_mock:
+            with self.assertRaises(FakeStop):
+                asyncio.run(btn_cb(btn_update, None))
+        req_mock.assert_called_once_with("pick", good_token, 424242, 92)
+
     def test_request_rejects_bad_key_without_connecting(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp)

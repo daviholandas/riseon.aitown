@@ -37,6 +37,10 @@ var factory = []service{
 	{"hermes-egress-proxy", "aitown-hermes-egress-proxy"}, {"hermes", "aitown-hermes"},
 }
 
+var telegram = []service{
+	{"hermes-runner", "aitown-hermes-runner"},
+}
+
 const (
 	profileBright   = "bright"
 	profileHandover = "handover"
@@ -298,6 +302,7 @@ func (s *state) check(now time.Time, save func() error) error {
 		dockerRoot := strings.TrimSpace(string(docker))
 		phase2 := fileExists("/opt/aitown/nodes/bright/compose.factory.yaml")
 		notifyEnabled := fileExists("/opt/aitown/nodes/bright/notify-gateway/.env")
+		telegramEnabled := fileExists("/opt/aitown/nodes/bright/telegram/caller-key")
 		headscale := os.Getenv("WATCHDOG_HEADSCALE_CERT")
 		factoryCert := os.Getenv("WATCHDOG_FACTORY_CERT")
 		clock, clockErr := run(4*time.Second, "/usr/bin/timedatectl", "show", "-p", "NTPSynchronized", "--value")
@@ -347,9 +352,13 @@ func (s *state) check(now time.Time, save func() error) error {
 		if err := s.step("disk", now, func() finding { return limitRepair("disk", s.diskFinding(dockerRoot)) }, save); err != nil {
 			return err
 		}
-		for i, svc := range slices.Concat(platform, factory) {
+		for i, svc := range slices.Concat(platform, factory, telegram) {
 			key := "container/" + svc.Name
 			if svc.Name == "notify-gateway" && (!phase2 || !notifyEnabled) {
+				delete(s.Problems, key)
+				continue
+			}
+			if svc.Name == "hermes-runner" && (!phase2 || !telegramEnabled) {
 				delete(s.Problems, key)
 				continue
 			}

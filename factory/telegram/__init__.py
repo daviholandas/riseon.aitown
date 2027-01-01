@@ -21,7 +21,7 @@ SECRETS = Path("/run/aitown-telegram")
 CALLBACK_PREFIX = "aitown:"
 UNAVAILABLE = "A fábrica está indisponível. Tente de novo em instantes."
 CONFIRMATION = re.compile(r"[A-Z2-7]{26}")
-CALLBACK = re.compile(r"^aitown:(confirm:[A-Z2-7]{26}|nova:(?:funcionalidade|erro|melhoria|debito|seguranca))$")
+CALLBACK = re.compile(r"^aitown:(confirm:[A-Z2-7]{26}|pick:[A-Z2-7]{26}|nova:(?:funcionalidade|erro|melhoria|debito|seguranca))$")
 
 
 class CommandConnection(http.client.HTTPConnection):
@@ -94,9 +94,16 @@ def wire(application, _adapter):
             if not answer.get("text"):
                 return
             token = answer.get("confirmation", "")
+            raw_buttons = answer.get("buttons")
             buttons = []
             if isinstance(token, str) and CONFIRMATION.fullmatch(token):
                 buttons.append([InlineKeyboardButton("Confirmar", callback_data=CALLBACK_PREFIX + "confirm:" + token)])
+            elif isinstance(raw_buttons, list):
+                for item in raw_buttons[:10]:
+                    if (isinstance(item, dict) and isinstance(item.get("label"), str) and item["label"].strip()
+                            and isinstance(item.get("token"), str) and CONFIRMATION.fullmatch(item["token"])):
+                        buttons.append([InlineKeyboardButton(item["label"].strip()[:48],
+                                                             callback_data=CALLBACK_PREFIX + "pick:" + item["token"])])
             elif command == "nova" and not args:
                 buttons.extend([InlineKeyboardButton(label, callback_data=CALLBACK_PREFIX + "nova:" + name)]
                                for label, name in TEMPLATES)

@@ -8,6 +8,10 @@ services:
     volumes:
       - ./telegram:/run/aitown-telegram
   hermes:
+    # Interactive Telegram gateway only (no role runner). Measured in aitown/hermes:dev:
+    # ~250 MiB bare idle, 419.7 MiB live in the Bright VM right after startup with
+    # aitown-telegram enabled, and ~427 MiB with agent modules loaded.
+    mem_limit: 640m
     environment:
       AITOWN_DISPATCH_RUNNER: "0"
       AITOWN_TELEGRAM_COMMANDS: "1"
@@ -23,6 +27,9 @@ services:
       service: hermes
     container_name: aitown-hermes-runner
     command: ["dispatcher-runner"]
+    # Role runs only. Measured: ~25 MiB idle, 718 MiB peak on a short one-shot,
+    # and ~1,000 MiB peak on a full fake-model run (compose.factory.yaml).
+    mem_limit: 1152m
     healthcheck:
       test:
         - CMD

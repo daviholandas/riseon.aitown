@@ -524,9 +524,94 @@ func TestTelegramQuadroStatusMetricasAndProjeto(t *testing.T) {
 		t.Fatalf("unexpected /metricas: %q", met.Text)
 	}
 
-	// /projeto without args returns usage and dashboard link.
+	// /projeto without args returns unconnected repos from cache as buttons (max 8), skipping connected/archived/disabled.
+	s.projectStore.mu.Lock()
+	repos := []availableRepoView{
+		{Repo: testRepo, Owner: "octo-org", Name: "example", Connected: true},
+		{Repo: "octo-org/archived", Owner: "octo-org", Name: "archived", Archived: true},
+		{Repo: "octo-org/disabled", Owner: "octo-org", Name: "disabled", Disabled: true},
+	}
+	for i := 1; i <= 10; i++ {
+		name := "app" + string(rune('a'+i-1))
+		repos = append(repos, availableRepoView{Repo: "octo-org/" + name, Owner: "octo-org", Name: name})
+	}
+	s.projectStore.cache = &cachedAvailableRepos{fetchedAt: utcNow(), repos: repos}
+	s.projectStore.mu.Unlock()
 	_, proj := callTelegram(t, h, testTelegramOwner, 5, "projeto", "")
-	if !strings.Contains(proj.Text, "/projeto organização/repositório") || !strings.Contains(proj.Text, "/#projects") {
-		t.Fatalf("unexpected /projeto: %q", proj.Text)
+	if len(proj.Buttons) != 8 || !strings.Contains(proj.Text, "Mostrando 8 de 10") || !strings.Contains(proj.Text, "/#projects") {
+		t.Fatalf("unexpected /projeto buttons: %+v", proj)
+	}
+	for _, btn := range proj.Buttons {
+		if len(btn.Token) != 26 || strings.Contains(btn.Token, "/") {
+			t.Fatalf("button token must be opaque: %+v", btn)
+		}
+	}
+	// Picking a button is single-use and runs readiness check.
+	_, picked := callTelegram(t, h, testTelegramOwner, 6, "pick", proj.Buttons[0].Token)
+	if !strings.Contains(picked.Text, "Não foi possível verificar") && !strings.Contains(picked.Text, "ajustes") {
+		t.Fatalf("expected readiness check after pick: %+v", picked)
+	}
+	_, reusePick := callTelegram(t, h, testTelegramOwner, 7, "pick", proj.Buttons[0].Token)
+	if !strings.Contains(reusePick.Text, "vencida ou já usada") {
+		t.Fatalf("expected pick token to be single-use: %+v", reusePick)
+	}
+}
+
+func TestTelegramPhoneShortcutsButtonsAndPausedReady(t *testing.T) {
+	s, fake, h, _, _ := newTelegramTestService(t)
+	fake.i.Labels = []label{{Name: "stage:refining"}, {Name: "type:feature"}, {Name: "priority:medium"}}
+	fake.i.Body = "Body\n\n" + specMarker + "## Specification\nSpec.\n\n## Acceptance criteria\n- OK\n"
+	fake.timeline = append(fake.timeline,
+		timelineEntry{ID: 100, Event: "labeled", Label: label{Name: "type:feature"}, Actor: &identity{testOwner}, Created: utcNow().Add(-10 * time.Minute)},
+		timelineEntry{ID: 101, Event: "labeled", Label: label{Name: "stage:refining"}, Actor: &identity{testOwner}, Created: utcNow().Add(-9 * time.Minute)},
+	)
+	s.mu.Lock()
+	s.record(testRepo, 12).LeadDone = true
+	s.mu.Unlock()
+
+	// Single project: /nova erro omits repository line in copyable template.
+	_, tmpl := callTelegram(t, h, testTelegramOwner, 1, "nova", "erro")
+	if !strings.Contains(tmpl.Text, "<pre>/nova erro\nTítulo:") || strings.Contains(tmpl.Text, "organização/repositório") {
+		t.Fatalf("single project /nova template should omit repo: %+v", tmpl)
+	}
+	// Single project: /nova filled without repository works.
+	_, prepNova := callTelegram(t, h, testTelegramOwner, 2, "nova", "erro\nTítulo: Falha\nPassos para reproduzir: a\nO que aconteceu: b\nO que deveria acontecer: c")
+	if prepNova.Confirmation == "" {
+		t.Fatalf("expected single project /nova prepare to succeed: %+v", prepNova)
+	}
+
+	// Single project: /mover 12 without stage returns allowed stage buttons.
+	_, mvBtns := callTelegram(t, h, testTelegramOwner, 3, "mover", "12")
+	if len(mvBtns.Buttons) != 2 {
+		t.Fatalf("expected Backlog and Pronto buttons for refined feature in refining: %+v", mvBtns)
+	}
+
+	// Pause project: moving to Pronto explains work starts when resumed (prepare + confirm).
+	if _, _, err := s.projectStore.setPaused(testRepo, true); err != nil {
+		t.Fatal(err)
+	}
+	_, pausedPrep := callTelegram(t, h, testTelegramOwner, 4, "mover", "12 pronto")
+	if pausedPrep.Confirmation == "" || !strings.Contains(pausedPrep.Text, "pausado") || !strings.Contains(pausedPrep.Text, "retomado") {
+		t.Fatalf("expected paused notice on prepare: %+v", pausedPrep)
+	}
+	_, pausedConf := callTelegram(t, h, testTelegramOwner, 5, "confirm", pausedPrep.Confirmation)
+	if !strings.Contains(pausedConf.Text, "Pronto") || !strings.Contains(pausedConf.Text, "pausado") || !strings.Contains(pausedConf.Text, "retomado") {
+		t.Fatalf("expected paused notice on confirm: %+v", pausedConf)
+	}
+
+	// Multiple projects: unique short name works, ambiguous short name returns buttons.
+	_, _, h2, _, _ := newTelegramTestService(t, Project{Repo: "other-org/example"})
+	_, amb := callTelegram(t, h2, testTelegramOwner, 10, "mover", "example 12 pronto")
+	if len(amb.Buttons) != 2 || amb.Confirmation != "" {
+		t.Fatalf("expected 2 disambiguation buttons for ambiguous short name: %+v", amb)
+	}
+	_, ambNova := callTelegram(t, h2, testTelegramOwner, 11, "nova", "erro example\nTítulo: Falha\nPassos para reproduzir: a\nO que aconteceu: b\nO que deveria acontecer: c")
+	if len(ambNova.Buttons) != 2 || ambNova.Confirmation != "" {
+		t.Fatalf("expected 2 disambiguation buttons for ambiguous /nova short name: %+v", ambNova)
+	}
+	_, _, h3, _, _ := newTelegramTestService(t, Project{Repo: "octo-org/second"})
+	_, uniq := callTelegram(t, h3, testTelegramOwner, 12, "nova", "erro second\nTítulo: Falha\nPassos para reproduzir: a\nO que aconteceu: b\nO que deveria acontecer: c")
+	if uniq.Confirmation == "" || !strings.Contains(uniq.Text, "octo-org/second") {
+		t.Fatalf("expected unique short name to resolve: %+v", uniq)
 	}
 }

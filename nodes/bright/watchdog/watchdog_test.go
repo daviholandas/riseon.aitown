@@ -283,4 +283,14 @@ func TestComposeServiceAllowlists(t *testing.T) {
 		}
 		t.Logf("%s: %d permanent services", file, len(got))
 	}
+	// Verify optional Telegram overlay services match watchdog allowlist.
+	data, err := os.ReadFile(filepath.Join("..", "compose.telegram.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, svc := range telegram {
+		if !strings.Contains(string(data), "  "+svc.Name+":\n") || !strings.Contains(string(data), "container_name: "+svc.Container+"\n") {
+			t.Fatalf("compose.telegram.yaml missing %s (%s)", svc.Name, svc.Container)
+		}
+	}
 }
