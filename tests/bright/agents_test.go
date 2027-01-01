@@ -167,6 +167,10 @@ func TestAgentsComposeIsolation(t *testing.T) {
 		t.Error("agent-runtime must not mount the agy host socket without compose.agy.yaml")
 	}
 
+	// Without the address the dispatcher would keep every role on Hermes, with the agents installed and idle.
+	if got := envDefault(compose.Services["dispatcher"].Environment["DISPATCHER_AGENTS_SOCKET"]); got != envDefault(runtime.Environment["AITOWN_AGENT_RUNTIME_SOCKET"]) || got == "" {
+		t.Errorf("the dispatcher must use the socket of the runtime, got %q", got)
+	}
 	// The runtime API socket is shared with the dispatcher and no other service.
 	for name, svc := range compose.Services {
 		_, hasMount := agentMounts(svc)["/run/agent-runtime"]

@@ -129,6 +129,12 @@ factory_playbook() {
   br_playbook "-e ansible_host=$BR_TS -e ansible_user=ops -e @/lab/factory.yml -e @/lab/factory-secrets.yml $*"
 }
 
+# For a kept lab: installs the factory without its proofs, so one scenario can run again (vm-test.sh run <lab>
+# factory-images factory-on factory-agents).
+check_factory_on() {
+  factory_playbook >"$LAB/logs/factory-on.log" 2>&1 || { tail -60 "$LAB/logs/factory-on.log"; return 1; }
+}
+
 check_factory_rollback() {
   factory_playbook "-e bright_factory_enabled=false" >"$LAB/logs/factory-rollback.log" 2>&1 ||
     { tail -60 "$LAB/logs/factory-rollback.log"; return 1; }
@@ -334,6 +340,7 @@ SH
 # socket, the dispatcher with that socket, a second run changed=0, and off again keeping the login volumes.
 check_factory_agents() {
   local before state log=$LAB/logs/factory-agents.log
+  state=$(factory_state)
   before=$(br 'docker ps --filter label=com.docker.compose.project=aitown-bright --format "{{.Names}}" | sort')
   # bright_agy_approved without bright_agy_enabled is refused before anything changes.
   ctl sh -c 'cat >/lab/factory-agy-approved.yml' <<'YAML'
@@ -344,7 +351,7 @@ YAML
     fail "the factory accepted bright_agy_approved without bright_agy_enabled"
   fi
   grep -q 'bright_agy_approved needs bright_agy_enabled' "$log"
-  [[ $(factory_state) == "$before" ]]
+  [[ $(factory_state) == "$state" ]] || { echo 'FAIL: the refused settings changed a container'; return 1; }
   ctl sh -c 'cat >/lab/factory-agents.yml' <<'YAML'
 bright_agents_enabled: true
 YAML
@@ -410,6 +417,7 @@ dispatcher=$(docker ps -q --filter label=com.docker.compose.project=aitown-brigh
 test -n "$dispatcher"
 dispatcher_mounts=$(docker inspect -f '{{range .Mounts}}{{.Destination}}{{"\n"}}{{end}}' "$dispatcher")
 grep -qx /run/agent-runtime <<<"$dispatcher_mounts"
+[[ $(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$dispatcher" | sed -n 's/^DISPATCHER_AGENTS_SOCKET=//p') == /run/agent-runtime/runtime.sock ]]
 dispatcher_sources=$(docker inspect -f '{{range .Mounts}}{{.Source}}{{"\n"}}{{end}}' "$dispatcher")
 if grep -q 'docker.sock' <<<"$dispatcher_sources"; then echo 'FAIL: the dispatcher mounts docker.sock'; exit 1; fi
 [[ $(docker run --rm --pull never --network "container:$dispatcher" --volumes-from "$dispatcher" --entrypoint curl "$hermes" \

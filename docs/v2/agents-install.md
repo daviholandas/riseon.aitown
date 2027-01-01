@@ -90,6 +90,8 @@ so the dispatcher is created once with the runtime socket and no run recreates i
    before anything starts, and the message says by how many MiB and which setting to lower. Without
    `bright_agents_enabled`, nothing of this runs: the broker keeps one sandbox at a time of up to 8192 MiB with no
    pool (`compose.factory.yaml`), and no server is refused for agent memory.
+   Today the dispatcher still starts one run at a time (`concurrent: 1`), and that run may use the whole pool. Several
+   agents on one task come with #145, which also gives each run its own memory.
 3. **Secrets.** No new credential is needed for `omp` beyond the `bright_gateway_env` keys already used by the
    gateway. Claude Code, Codex and agy sign in with their own accounts (step below), not with API keys.
 4. **Apply.** Run the playbook over the tailnet as `ops` (step 5 of [bright-install.md](bright-install.md)) or

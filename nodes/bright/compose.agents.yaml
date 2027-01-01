@@ -68,7 +68,10 @@ volumes:
 
 services:
   dispatcher:
-    # The runtime API socket is shared with the dispatcher only (`/run/agent-runtime/runtime.sock`).
+    # The runtime API socket is shared with the dispatcher only. Its address turns the agent runtime on there; without
+    # it every role stays on Hermes.
+    environment:
+      DISPATCHER_AGENTS_SOCKET: /run/agent-runtime/runtime.sock
     volumes:
       - agent-runtime-api:/run/agent-runtime
 
