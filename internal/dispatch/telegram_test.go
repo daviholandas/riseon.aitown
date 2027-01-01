@@ -625,3 +625,31 @@ func TestTelegramPhoneShortcutsButtonsAndPausedReady(t *testing.T) {
 		t.Fatalf("expected unique short name to resolve: %+v", uniq)
 	}
 }
+
+func TestTelegramProjectOffersPreparation(t *testing.T) {
+	s, fake, _ := newProjectFixture(t, "octo-org", nil)
+	repo := fake.makePreparedRepo(101, "octo-org/unready", "kind: cli\ndelivery: none\nsensitive_paths: [auth]\n", "[tools]\n", "* @octo-org/maintainers\n")
+	delete(repo.files, "factory.yaml")
+	fake.addRepo(4242, repo)
+	s.cfg.NotifyURL = "http://notify-gateway.test/notify/send"
+	s.cfg.NotifyKey = strings.Repeat("n", 32)
+	h, err := s.TelegramHandler(testTelegramOwner, testTelegramKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, reply := callTelegram(t, h, testTelegramOwner, 101, "projeto", repo.fullName)
+	if len(reply.Buttons) != 1 || reply.Buttons[0].Label != "Preparar projeto" {
+		t.Fatalf("expected preparation option for unready project: %+v", reply)
+	}
+	fake.mu.Lock()
+	repo.metaStatus = 500
+	fake.mu.Unlock()
+	_, failed := callTelegram(t, h, testTelegramOwner, 102, "pick", reply.Buttons[0].Token)
+	if !strings.Contains(failed.Text, "Não foi possível iniciar") {
+		t.Fatalf("failed upstream must not start preparation: %+v", failed)
+	}
+	_, reused := callTelegram(t, h, testTelegramOwner, 103, "pick", reply.Buttons[0].Token)
+	if !strings.Contains(reused.Text, "vencida ou já usada") {
+		t.Fatalf("preparation choice must be single use: %+v", reused)
+	}
+}
