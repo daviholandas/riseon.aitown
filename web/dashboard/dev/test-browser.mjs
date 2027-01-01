@@ -250,6 +250,19 @@ test('4. XSS resistance with malicious scenario', async () => {
   assert.deepEqual(xssAudit.unsafeLinks, [], 'Only https:// links may exist in DOM');
   assert.equal(xssAudit.links.includes('https://example.com/seguro'), true);
   assert.equal(xssAudit.hasEscapedPayload, true);
+
+  const hostilePlan = await browser.evalJs(`({
+    text: document.querySelector('#main-content').textContent,
+    parts: document.querySelectorAll('.part-node').length,
+    conversation: Boolean(document.querySelector('#conversation-heading')),
+    composer: Boolean(document.querySelector('.conversation-composer')),
+  })`);
+  assert.equal(hostilePlan.parts, 2, 'hostile plan parts are rendered as text buttons');
+  assert.match(hostilePlan.text, /Contrato hostil/);
+  assert.match(hostilePlan.text, /Parte A/);
+  assert.match(hostilePlan.text, /Mensagem hostil/);
+  assert.equal(hostilePlan.conversation, true);
+  assert.equal(hostilePlan.composer, false, 'no new control without the runtime');
 });
 
 test('5. Empty state, null -> "sem dados", stale/error state, SSE, and theme toggle', async () => {
@@ -1141,6 +1154,309 @@ test('runtime: Agentes screen shows CLIs and logins, edits the order of a role a
   await browser.setViewport(360, 780, true);
   assert.equal(await browser.evalJs(`document.documentElement.scrollWidth <= window.innerWidth`), true, 'no horizontal scroll on a phone');
   await browser.setViewport(1440, 900, false);
+});
+
+test('orchestration: plan graph, approval summary, part selection, runs and responsive widths', async () => {
+  await setScenario('orchestration');
+  await browser.setViewport(1440, 900, false);
+  await openRoute('#item/octo-org/example/502');
+  await browser.waitFor(`document.querySelectorAll('.part-node').length === 5 && document.querySelector('#lead-turns-heading')`);
+  await browser.evalJs(`
+    window.__orchCsp = [];
+    document.addEventListener('securitypolicyviolation', (e) => {
+      window.__orchCsp.push(e.violatedDirective + ':' + e.blockedURI);
+    });
+  `);
+
+  const summary = await browser.evalJs(`(() => {
+    const approval = document.querySelector('.plan-approval');
+    const levels = Array.from(document.querySelectorAll('.plan-level')).map((level) => {
+      const r = level.getBoundingClientRect();
+      return { left: r.left, right: r.right, top: r.top, bottom: r.bottom };
+    });
+    const nodes = Array.from(document.querySelectorAll('.part-node'));
+    const chips = Array.from(document.querySelectorAll('.plan-graph .part-state-chip'));
+    return {
+      approvalText: approval?.innerText || '',
+      levels,
+      nodes: nodes.length,
+      nodeIds: nodes.map((n) => n.dataset.partId),
+      chipIcons: chips.filter((c) => c.querySelector('svg')).length,
+      chipTexts: chips.map((c) => c.innerText.trim()),
+      graphText: document.querySelector('.plan-graph')?.innerText || '',
+      turnsText: document.querySelector('.lead-turns-card')?.innerText || '',
+      warnings: document.querySelector('.plan-warnings')?.innerText || '',
+      pageText: document.querySelector('#main-content').innerText,
+    };
+  })()`);
+  assert.equal(summary.nodes, 5);
+  assert.equal(summary.chipIcons, 5, 'each part state shows an icon and a text');
+  assert.equal(summary.chipTexts.every((t) => t.length > 0), true);
+  assert.deepEqual(summary.levels.length, 2);
+  assert.ok(summary.levels[0].right < summary.levels[1].left, 'dependency levels are placed left to right');
+  assert.match(summary.approvalText, /Criar a API de relatórios/);
+  assert.match(summary.approvalText, /Claude Code · anthropic \/ claude-sonnet-5-6/);
+  assert.match(summary.approvalText, /Orçamento total das partes: 145\.000 tokens/);
+  assert.ok(summary.approvalText.indexOf('Criar a API de relatórios') < summary.approvalText.indexOf('Montar a tela do relatório'));
+  assert.match(summary.graphText, /Aguarda: Criar a API de relatórios/);
+  assert.match(summary.graphText, /Agente da ordem configurada/);
+  assert.match(summary.warnings, /podem alterar os mesmos arquivos/);
+  assert.match(summary.turnsText, /Decisões do Lead/);
+  assert.match(summary.turnsText, /Coordenador/);
+  assert.match(summary.turnsText, /Recusada: O agente escolhido não está disponível para o papel Engineer\./);
+  assert.match(summary.turnsText, /Aguardar a API|Aguarde a API ficar pronta/);
+
+  // Selecting a part shows its detail, keeps the aria-pressed state, and restores keyboard focus.
+  await browser.evalJs(`(() => {
+    const node = document.querySelector('[data-part-id="front"]');
+    node.focus();
+    node.click();
+  })()`);
+  await browser.waitFor(`document.querySelector('.part-node.is-selected[data-part-id="front"]')`);
+  const selected = await browser.evalJs(`({
+    pressed: document.querySelector('[data-part-id="front"]').getAttribute('aria-pressed'),
+    focusedPart: document.activeElement?.dataset?.partId || '',
+    detail: document.querySelector('.part-detail').innerText,
+  })`);
+  assert.equal(selected.focusedPart, 'front');
+  assert.equal(selected.pressed, 'true');
+  assert.match(selected.detail, /Montar a tela do relatório/);
+  assert.match(selected.detail, /Tarefa/);
+  assert.match(selected.detail, /Arquivos/);
+  assert.match(selected.detail, /Critérios de aceite/);
+  assert.match(selected.detail, /Última decisão do Lead/);
+  assert.match(selected.detail, /7\.000|0 de 40\.000 tokens/);
+
+  // 1024 and 390 widths: no horizontal page scroll; phone shows the graph as a vertical list.
+  await browser.setViewport(1024, 768, false);
+  assert.equal(await browser.evalJs(`document.documentElement.scrollWidth <= window.innerWidth + 1`), true, 'no page overflow at 1024');
+  const at1024 = await browser.evalJs(`(() => {
+    const levels = Array.from(document.querySelectorAll('.plan-level')).map((l) => l.getBoundingClientRect());
+    return { direction: getComputedStyle(document.querySelector('.plan-graph')).flexDirection, firstRight: levels[0].right, secondLeft: levels[1].left };
+  })()`);
+  assert.equal(at1024.direction, 'row');
+
+  await browser.setViewport(390, 844, true);
+  const at390 = await browser.evalJs(`(() => {
+    const levels = Array.from(document.querySelectorAll('.plan-level')).map((l) => l.getBoundingClientRect());
+    return {
+      direction: getComputedStyle(document.querySelector('.plan-graph')).flexDirection,
+      firstBottom: levels[0].bottom,
+      secondTop: levels[1].top,
+      noOverflow: document.documentElement.scrollWidth <= window.innerWidth + 1,
+    };
+  })()`);
+  assert.equal(at390.direction, 'column');
+  assert.ok(at390.secondTop >= at390.firstBottom, 'phone lists levels in order, stacked');
+  assert.equal(at390.noOverflow, true, 'no page overflow at 390');
+  await browser.setViewport(1440, 900, false);
+  assert.deepEqual(await browser.evalJs(`window.__orchCsp || []`), [], 'no CSP violations on the plan page');
+
+  // One-part plan: no graph, but the part detail and approval summary are shown.
+  await openRoute('#item/octo-org/example/501');
+  await browser.waitFor(`document.querySelector('#plan-approval-heading') && document.querySelector('.part-detail')`);
+  const onePart = await browser.evalJs(`({
+    graph: Boolean(document.querySelector('.plan-graph')),
+    approvalItems: document.querySelectorAll('.plan-approval-item').length,
+    detail: document.querySelector('.part-detail').innerText,
+  })`);
+  assert.equal(onePart.graph, false);
+  assert.equal(onePart.approvalItems, 1);
+  assert.match(onePart.detail, /Exportar o extrato em CSV/);
+
+  // Twenty parts: graph has all parts, selecting p04 reuses the run view.
+  await openRoute('#item/octo-org/example/503');
+  await browser.waitFor(`document.querySelectorAll('.part-node').length === 20 && document.querySelector('.part-runs')`);
+  const twenty = await browser.evalJs(`({
+    nodes: document.querySelectorAll('.part-node').length,
+    levels: document.querySelectorAll('.plan-level').length,
+    running: Array.from(document.querySelectorAll('.part-state-chip')).filter((c) => c.innerText.includes('Em execução')).length,
+    queued: Array.from(document.querySelectorAll('.part-node-waits')).filter((c) => c.innerText.includes('Na fila')).length,
+    graphOverflow: document.querySelector('.plan-graph').scrollWidth > document.querySelector('.plan-graph').clientWidth,
+    pageOverflow: document.documentElement.scrollWidth > window.innerWidth + 1,
+  })`);
+  assert.equal(twenty.nodes, 20);
+  assert.equal(twenty.levels, 4);
+  assert.equal(twenty.running, 2);
+  assert.equal(twenty.queued, 1);
+  assert.equal(twenty.pageOverflow, false, 'wide graph scrolls inside its own box, not the page');
+  await browser.evalJs(`document.querySelector('[data-part-id="p04"]').click()`);
+  await browser.waitFor(`document.querySelector('.part-node.is-selected[data-part-id="p04"]')`);
+  await browser.waitFor(`document.querySelector('.part-detail')?.innerText.includes('Relatório mensal pronto com testes passando.')`);
+  await browser.evalJs(`document.querySelector('.part-detail .run-details-summary').click()`);
+  await browser.waitFor(`document.querySelector('.part-detail .step-timeline')`);
+  const partRun = await browser.evalJs(`document.querySelector('.part-detail').innerText`);
+  assert.match(partRun, /Execuções da parte \(1\)/);
+  assert.match(partRun, /Relatório mensal pronto com testes passando\./);
+  assert.match(partRun, /Ver detalhes técnicos/);
+
+  // Failed part, conflict while joining, and a waiting part with its reason.
+  await openRoute('#item/octo-org/example/504');
+  await browser.waitFor(`document.querySelectorAll('.part-node').length === 2`);
+  await browser.evalJs(`document.querySelector('[data-part-id="migracao"]').click()`);
+  await browser.waitFor(`document.querySelector('.part-node.is-selected[data-part-id="migracao"]') && document.querySelector('.run-card-failed')`);
+  const failedText = await browser.evalJs(`document.querySelector('.plan-section').innerText`);
+  assert.match(failedText, /Falhou/);
+  assert.match(failedText, /O agente não entregou a parte depois de três voltas\./);
+  assert.match(failedText, /Devolvi a parte duas vezes/);
+  assert.match(failedText, /3 devoluções/);
+  await browser.evalJs(`document.querySelector('.part-detail .run-details-summary').click()`);
+  await browser.waitFor(`document.querySelector('.part-detail .step-timeline')?.innerText.includes('Rodar testes de fuso')`);
+
+  await openRoute('#item/octo-org/example/505');
+  await browser.waitFor(`document.querySelectorAll('.part-node').length === 3`);
+  await browser.evalJs(`document.querySelector('[data-part-id="web"]').click()`);
+  await browser.waitFor(`document.querySelector('.part-node.is-selected[data-part-id="web"]') && document.querySelector('.run-card-live')`);
+  const conflictText = await browser.evalJs(`document.querySelector('#main-content').innerText`);
+  assert.match(conflictText, /Unindo/);
+  assert.match(conflictText, /Resolvendo conflito de merge em internal\/reports\/csv\.go/);
+  assert.match(conflictText, /Conflito ao unir a parte "web"/);
+  assert.match(conflictText, /A parte já foi unida e não pode ser parada\./);
+
+  await openRoute('#item/octo-org/example/506');
+  await browser.waitFor(`document.querySelectorAll('.part-node').length === 3`);
+  const waitingText = await browser.evalJs(`document.querySelector('.plan-graph').innerText`);
+  assert.match(waitingText, /Na fila: Sem memória livre no servidor agora/);
+  await browser.evalJs(`document.querySelector('[data-part-id="calculo"]').click()`);
+  await browser.waitFor(`document.querySelector('.part-node.is-selected[data-part-id="calculo"]')`);
+  const waitingDetail = await browser.evalJs(`document.querySelector('.part-detail').innerText`);
+  assert.match(waitingDetail, /Na fila: Sem memória livre no servidor agora/);
+
+  // Long texts wrap inside the cards at desktop and phone widths.
+  await openRoute('#item/octo-org/example/507');
+  await browser.waitFor(`document.querySelectorAll('.part-node').length === 2`);
+  assert.equal(await browser.evalJs(`document.documentElement.scrollWidth <= window.innerWidth + 1`), true);
+  await browser.setViewport(390, 844, true);
+  assert.equal(await browser.evalJs(`document.documentElement.scrollWidth <= window.innerWidth + 1`), true, 'long texts never widen the page on a phone');
+  await browser.setViewport(1440, 900, false);
+});
+
+test('orchestration: conversation, modes, changes scope, retry without duplicating, and runtime disabled', async () => {
+  await setScenario('orchestration');
+  await browser.setViewport(1440, 900, false);
+  await openRoute('#item/octo-org/example/508');
+  await browser.waitFor(`document.querySelector('#conversation-heading') && document.querySelector('.conversation-composer')`);
+  await browser.evalJs(`
+    window.__orchCsp = [];
+    document.addEventListener('securitypolicyviolation', (e) => {
+      window.__orchCsp.push(e.violatedDirective + ':' + e.blockedURI);
+    });
+  `);
+
+  const conversation = await browser.evalJs(`({
+    plan: Boolean(document.querySelector('.plan-section')),
+    messages: document.querySelectorAll('.message-item').length,
+    text: document.querySelector('#main-content').innerText,
+    receivers: Array.from(document.querySelectorAll('input[name="message-to"]')).map((i) => i.value),
+    modes: Array.from(document.querySelectorAll('input[name="message-mode"]')).map((i) => i.value),
+    labels: {
+      text: Boolean(document.querySelector('label[for="conversation-message-text"]')),
+      scope: Boolean(document.querySelector('label[for="conversation-changes-scope"]')),
+      legends: Array.from(document.querySelectorAll('.composer-legend')).map((l) => l.textContent),
+    },
+  })`);
+  assert.equal(conversation.plan, false, 'item without a plan shows no plan section');
+  assert.equal(conversation.messages, 8);
+  for (const label of ['enviada', 'recebida', 'vai na próxima execução', 'não entregue']) {
+    assert.equal(conversation.text.includes(label), true, `missing delivery state ${label}`);
+  }
+  assert.match(conversation.text, /Você/);
+  assert.match(conversation.text, /Lead/);
+  assert.match(conversation.text, /Agente/);
+  assert.equal(JSON.stringify(conversation.receivers), JSON.stringify(['engineer', 'lead']));
+  assert.equal(JSON.stringify(conversation.modes), JSON.stringify(['guide', 'adjust']));
+  assert.equal(conversation.labels.text, true);
+  assert.equal(conversation.labels.scope, true);
+  assert.match(conversation.labels.legends.join(' '), /Quem recebe/);
+  assert.match(conversation.labels.legends.join(' '), /Modo/);
+
+  // Simulate a failed send, then repeat it without creating a duplicate.
+  await fetch(`${baseUrl}/__dev/action-control`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ errorStatus: 500, errorMessage: 'Falha simulada ao enviar.' }),
+  });
+  const typed = 'Mensagem de teste repetida.';
+  await browser.evalJs(`(() => {
+    const ta = document.querySelector('#conversation-message-text');
+    ta.focus();
+    ta.value = ${JSON.stringify(typed)};
+    ta.dispatchEvent(new Event('input', { bubbles: true }));
+    const checkbox = document.querySelector('#conversation-changes-scope');
+    checkbox.focus();
+    checkbox.click();
+  })()`);
+  await browser.waitFor(`document.querySelector('.composer-scope-warning')?.innerText.includes('precisará de uma nova aprovação')`);
+  const preserved = await browser.evalJs(`({
+    text: document.querySelector('#conversation-message-text').value,
+    count: document.querySelector('.message-item') ? document.querySelectorAll('.message-item').length : 0,
+    focused: document.activeElement?.id || '',
+  })`);
+  assert.equal(preserved.text, typed, 'draft text survives a re-render');
+  assert.equal(preserved.count, 8);
+  assert.equal(preserved.focused, 'conversation-changes-scope', 'keyboard focus stays on the checkbox after a re-render');
+
+  await browser.evalJs(`document.querySelector('.conversation-composer button[type="submit"]').click()`);
+  await browser.waitFor(`document.querySelector('.composer-error')`);
+  const errorState = await browser.evalJs(`({
+    text: document.querySelector('.composer-error').innerText,
+    retry: Boolean(document.querySelector('.composer-error button')),
+    messages: document.querySelectorAll('.message-item').length,
+  })`);
+  assert.match(errorState.text, /Falha simulada ao enviar\./);
+  assert.equal(errorState.retry, true);
+  assert.equal(errorState.messages, 8, 'a failed send does not add a message');
+
+  await fetch(`${baseUrl}/__dev/action-control`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ reset: true }),
+  });
+  await browser.evalJs(`document.querySelector('.composer-error button').click()`);
+  await browser.waitFor(`!document.querySelector('.composer-error')`);
+  await browser.waitFor(`Array.from(document.querySelectorAll('.message-item')).some((m) => m.innerText.includes(${JSON.stringify(typed)}))`);
+  await browser.waitFor(`document.querySelector('.detail-header .badge-accent')?.textContent.trim() === 'Refinamento'`);
+  const afterSend = await browser.evalJs(`({
+    matches: Array.from(document.querySelectorAll('.message-item')).filter((m) => m.innerText.includes(${JSON.stringify(typed)})).length,
+    header: document.querySelector('#main-content').innerText,
+  })`);
+  assert.equal(afterSend.matches, 1, 'a repeated failed send creates one message');
+  assert.match(afterSend.header, /Mover para Pronto/);
+
+  // Repeating a client id on the API returns the same message.
+  const idempotent = await browser.evalJs(`(async () => {
+    const before = await (await fetch('/api/v1/items/octo-org/example/508/messages')).json();
+    const payload = { id: 'repeat-id-e2e', to: 'lead', mode: 'guide', text: 'Idempotente.', changes_scope: false };
+    const opts = { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) };
+    const first = await fetch('/api/v1/items/octo-org/example/508/messages', opts);
+    const second = await fetch('/api/v1/items/octo-org/example/508/messages', opts);
+    const afterResp = await (await fetch('/api/v1/items/octo-org/example/508/messages')).json();
+    const after = afterResp.messages || [];
+    return {
+      statuses: [first.status, second.status],
+      added: after.length - (before.messages?.length || 0),
+      sameId: after.filter((m) => m.id === 'repeat-id-e2e').length,
+    };
+  })()`);
+  assert.deepEqual(idempotent.statuses, [202, 202]);
+  assert.equal(idempotent.added, 1);
+  assert.equal(idempotent.sameId, 1);
+  assert.deepEqual(await browser.evalJs(`window.__orchCsp || []`), [], 'no CSP violations on the conversation page');
+
+  // Without the runtime, the item page is the old one and shows no new control.
+  await setScenario('default');
+  await openRoute('#item/octo-org/example/102');
+  await browser.waitFor(`document.querySelector('#vs-heading')`);
+  const noRuntime = await browser.evalJs(`({
+    plan: Boolean(document.querySelector('.plan-section')),
+    conversation: Boolean(document.querySelector('#conversation-heading')),
+    composer: Boolean(document.querySelector('.conversation-composer')),
+    runs: document.querySelectorAll('.run-card').length,
+  })`);
+  assert.equal(noRuntime.plan, false);
+  assert.equal(noRuntime.conversation, false);
+  assert.equal(noRuntime.composer, false);
+  assert.equal(noRuntime.runs, 2);
 });
 
 test('runtime: item page says who worked, who took over and why', async () => {

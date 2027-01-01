@@ -53,6 +53,11 @@ import {
 import { renderSafeMarkdown } from '../markdown.js';
 import { itemKey, traceKey } from '../state.js';
 import {
+  renderConversationSection,
+  renderLeadTurnsSection,
+  renderPlanSection,
+} from './orchestration.js';
+import {
   el,
   emptyCard,
   errorCard,
@@ -71,8 +76,14 @@ function getUiState(state) {
     expandedSteps: new Set(),
     runFilters: {},
     diagnosticsOpen: new Set(),
+    selectedPart: null,
+    messageDraft: null,
   };
   return state && state.detailUi ? state.detailUi : fallback;
+}
+
+function normalizeErrorText(value) {
+  return sanitizeSingleLine(value || '').replace(/\.$/, '').toLowerCase();
 }
 
 function getTraceEntry(state, item, runId) {
@@ -903,6 +914,125 @@ function renderRunTraceBody({ item, run, traceEntry, ui, actions, hasPanelCopy =
   return wrap;
 }
 
+function renderRunCard({
+  item,
+  run,
+  latestRun,
+  state,
+  ui,
+  actions,
+  showProblemPanel,
+  historicalFailure,
+  panelReasonNorm,
+}) {
+  const traceEntry = run.id ? getTraceEntry(state, item, run.id) : null;
+  const trace = traceEntry ? traceEntry.data : null;
+  const summary = summarizeTrace(trace, run);
+  const active = isRunActive(run, trace);
+  const expanded = run.id ? ui.expandedRuns.has(run.id) : false;
+  const detailsId = `run-details-${String(run.id || run.attempt || 0).replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+  const isLatestRun = Boolean(latestRun && run.id && latestRun.id === run.id);
+  const runErrorNorm = run.error ? normalizeErrorText(run.error) : '';
+  const hideDupError = isLatestRun && showProblemPanel && (!runErrorNorm || runErrorNorm === panelReasonNorm);
+  const showRunFailure = run.state === 'failed' && !hideDupError && !(isLatestRun && historicalFailure);
+  const modelText = agentText(run, summary.activeProvider || run.provider, summary.activeModel || run.model);
+  const durationText = formatDurationBetween(run.started_at, run.finished_at);
+  const summaryInfo = run.summary ? shortenRunSummary(run.summary) : null;
+
+  const cardClasses = ['run-card'];
+  if (run.state === 'failed') cardClasses.push('run-card-failed');
+  else if (active) cardClasses.push('run-card-live');
+
+  let detailsEl = null;
+  if (run.id) {
+    const bodyWrap = el('div', { id: detailsId, class: 'run-details-inline' });
+    if (expanded) {
+      bodyWrap.appendChild(renderRunDetailsMeta(run, summary));
+      if (summaryInfo && summaryInfo.truncated) {
+        bodyWrap.appendChild(
+          el(
+            'div',
+            { class: 'run-full-summary' },
+            el('div', { class: 'step-detail-label', text: 'Resumo completo do agente' }),
+            el('p', { class: 'run-summary-text', text: summaryInfo.full }),
+          ),
+        );
+      }
+      bodyWrap.appendChild(
+        renderRunTraceBody({
+          item,
+          run,
+          traceEntry,
+          ui,
+          actions,
+          hasPanelCopy: showProblemPanel && isLatestRun,
+        }),
+      );
+    }
+    detailsEl = el(
+      'details',
+      {
+        class: 'run-details',
+        open: expanded ? '' : null,
+        dataset: { runDetails: run.id },
+        onToggle: (e) => {
+          const nextOpen = Boolean(e && e.currentTarget && e.currentTarget.open);
+          if (nextOpen !== ui.expandedRuns.has(run.id) && actions.toggleRun) {
+            actions.toggleRun(item, run.id, nextOpen);
+          }
+        },
+      },
+      el(
+        'summary',
+        {
+          class: 'run-details-summary',
+          dataset: { focusKey: `run-details-summary:${run.id}` },
+        },
+        icon(expanded ? 'chevronDown' : 'chevronRight', 'icon icon-xs run-details-chevron'),
+        el('span', { text: 'Ver detalhes técnicos' }),
+      ),
+      bodyWrap,
+    );
+  }
+
+  return el(
+    'article',
+    {
+      class: cardClasses.join(' '),
+      dataset: { runId: run.id || '' },
+    },
+    el(
+      'div',
+      { class: 'run-head' },
+      el(
+        'div',
+        { class: 'run-head-left' },
+        el('strong', { text: roleLabel(run.role) }),
+        runStateBadge(run.state),
+      ),
+      el('span', {
+        class: 'run-duration muted-text',
+        dataset: active ? { liveElapsed: run.id, startedAt: run.started_at || '' } : null,
+        text: durationText,
+      }),
+    ),
+    el('div', { class: 'run-model-line muted-text', text: sanitizeSingleLine(modelText) }),
+    ...runAgentNotes(run).map((note) => el('p', { class: 'run-agent-note', text: note })),
+    renderRunReviewLine(run),
+    active
+      ? el(
+          'div',
+          { class: 'run-activity-line', role: 'status', 'aria-live': 'off' },
+          el('span', { class: 'status-dot status-dot-live live-pulse', 'aria-hidden': 'true' }),
+          el('span', { class: 'run-activity-text', text: runCurrentActivity(run, trace) }),
+        )
+      : null,
+    summaryInfo ? el('p', { class: 'run-summary-text', text: summaryInfo.text }) : null,
+    showRunFailure ? renderRunFailureBox(run, trace) : null,
+    detailsEl,
+  );
+}
+
 export function renderDetailView(state, actions) {
   const wrap = el('div', { class: 'view-stack' });
 
@@ -1227,10 +1357,31 @@ export function renderDetailView(state, actions) {
     );
   }
 
+  const plan = item.plan && typeof item.plan === 'object' ? item.plan : null;
+  const runtimeEnabled = Boolean(state.clis && state.clis.data && state.clis.data.enabled === true);
+  const renderPartRun = (run) =>
+    renderRunCard({
+      item,
+      run,
+      latestRun: null,
+      state,
+      ui,
+      actions,
+      showProblemPanel: false,
+      historicalFailure: false,
+      panelReasonNorm: '',
+    });
+
+  if (plan) {
+    const planNode = renderPlanSection({ item, plan, state, actions, ui, renderPartRun });
+    if (planNode) wrap.appendChild(planNode);
+    const turnsNode = renderLeadTurnsSection({ plan });
+    if (turnsNode) wrap.appendChild(turnsNode);
+  }
+
   // 2. Run history ("Execuções")
   const runs = Array.isArray(item.runs) ? item.runs : [];
-  const normalizeErr = (s) => sanitizeSingleLine(s || '').replace(/\.$/, '').toLowerCase();
-  const panelReasonNorm = showProblemPanel ? normalizeErr(explainFailure({ item, run: latestRun }).why) : '';
+  const panelReasonNorm = showProblemPanel ? normalizeErrorText(explainFailure({ item, run: latestRun }).why) : '';
   const runsSection = el(
     'section',
     { class: 'card', 'aria-labelledby': 'runs-heading' },
@@ -1247,117 +1398,18 @@ export function renderDetailView(state, actions) {
   } else {
     const runList = el('div', { class: 'run-list' });
     for (const run of runs) {
-      const traceEntry = run.id ? getTraceEntry(state, item, run.id) : null;
-      const trace = traceEntry ? traceEntry.data : null;
-      const summary = summarizeTrace(trace, run);
-      const active = isRunActive(run, trace);
-      const expanded = run.id ? ui.expandedRuns.has(run.id) : false;
-      const detailsId = `run-details-${String(run.id || run.attempt || 0).replace(/[^a-zA-Z0-9_-]/g, '_')}`;
-      const isLatestRun = Boolean(latestRun && run.id && latestRun.id === run.id);
-      const runErrorNorm = run.error ? normalizeErr(run.error) : '';
-      const hideDupError = isLatestRun && showProblemPanel && (!runErrorNorm || runErrorNorm === panelReasonNorm);
-      const showRunFailure = run.state === 'failed' && !hideDupError && !(isLatestRun && historicalFailure);
-      const modelText =
-        agentText(run, summary.activeProvider || run.provider, summary.activeModel || run.model);
-      const durationText = formatDurationBetween(run.started_at, run.finished_at);
-      const summaryInfo = run.summary ? shortenRunSummary(run.summary) : null;
-
-      const cardClasses = ['run-card'];
-      if (run.state === 'failed') cardClasses.push('run-card-failed');
-      else if (active) cardClasses.push('run-card-live');
-
-      let detailsEl = null;
-      if (run.id) {
-        const bodyWrap = el('div', { id: detailsId, class: 'run-details-inline' });
-        if (expanded) {
-          bodyWrap.appendChild(renderRunDetailsMeta(run, summary));
-          if (summaryInfo && summaryInfo.truncated) {
-            bodyWrap.appendChild(
-              el(
-                'div',
-                { class: 'run-full-summary' },
-                el('div', { class: 'step-detail-label', text: 'Resumo completo do agente' }),
-                el('p', { class: 'run-summary-text', text: summaryInfo.full }),
-              ),
-            );
-          }
-          bodyWrap.appendChild(
-            renderRunTraceBody({
-              item,
-              run,
-              traceEntry,
-              ui,
-              actions,
-              hasPanelCopy: showProblemPanel && isLatestRun,
-            }),
-          );
-        }
-        detailsEl = el(
-          'details',
-          {
-            class: 'run-details',
-            open: expanded ? '' : null,
-            dataset: { runDetails: run.id },
-            onToggle: (e) => {
-              const nextOpen = Boolean(e && e.currentTarget && e.currentTarget.open);
-              if (nextOpen !== ui.expandedRuns.has(run.id) && actions.toggleRun) {
-                actions.toggleRun(item, run.id, nextOpen);
-              }
-            },
-          },
-          el(
-            'summary',
-            {
-              class: 'run-details-summary',
-              dataset: { focusKey: `run-details-summary:${run.id}` },
-            },
-            icon(expanded ? 'chevronDown' : 'chevronRight', 'icon icon-xs run-details-chevron'),
-            el('span', { text: 'Ver detalhes técnicos' }),
-          ),
-          bodyWrap,
-        );
-      }
-
       runList.appendChild(
-        el(
-          'article',
-          {
-            class: cardClasses.join(' '),
-            dataset: { runId: run.id || '' },
-          },
-          el(
-            'div',
-            { class: 'run-head' },
-            el(
-              'div',
-              { class: 'run-head-left' },
-              el('strong', { text: roleLabel(run.role) }),
-              runStateBadge(run.state),
-            ),
-            el(
-              'span',
-              {
-                class: 'run-duration muted-text',
-                dataset: active ? { liveElapsed: run.id, startedAt: run.started_at || '' } : null,
-                text: durationText,
-              },
-            ),
-          ),
-          el('div', { class: 'run-model-line muted-text', text: sanitizeSingleLine(modelText) }),
-          ...runAgentNotes(run).map((note) => el('p', { class: 'run-agent-note', text: note })),
-          renderRunReviewLine(run),
-          active
-            ? el(
-                'div',
-                { class: 'run-activity-line', role: 'status', 'aria-live': 'off' },
-                el('span', { class: 'status-dot status-dot-live live-pulse', 'aria-hidden': 'true' }),
-                el('span', { class: 'run-activity-text', text: runCurrentActivity(run, trace) }),
-              )
-            : null,
-          summaryInfo ? el('p', { class: 'run-summary-text', text: summaryInfo.text }) : null,
-          showRunFailure ? renderRunFailureBox(run, trace) : null,
-          detailsEl,
-        ),
+        renderRunCard({
+          item,
+          run,
+          latestRun,
+          state,
+          ui,
+          actions,
+          showProblemPanel,
+          historicalFailure,
+          panelReasonNorm,
+        }),
       );
     }
     runsSection.appendChild(runList);
@@ -1441,6 +1493,17 @@ export function renderDetailView(state, actions) {
     );
   }
   wrap.appendChild(vsSection);
+
+  const conversationNode = renderConversationSection({
+    item,
+    plan,
+    messages: Array.isArray(item.messages) ? item.messages : [],
+    state,
+    actions,
+    runtimeEnabled,
+    ui,
+  });
+  if (conversationNode) wrap.appendChild(conversationNode);
 
   // 4. Description (safe Markdown)
   const mdContainer = el('div', { class: 'markdown-body' });

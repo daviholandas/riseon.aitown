@@ -109,6 +109,12 @@ export const api = {
   answerItem(repo, number, runId, answer) {
     return request('POST', `${encodeItemPath(repo, number)}/answer`, { run_id: runId, answer });
   },
+  getMessages(repo, number) {
+    return request('GET', `${encodeItemPath(repo, number)}/messages`);
+  },
+  sendMessage(repo, number, payload) {
+    return request('POST', `${encodeItemPath(repo, number)}/messages`, payload);
+  },
   stopItem(repo, number) {
     return request('POST', `${encodeItemPath(repo, number)}/stop`, {});
   },

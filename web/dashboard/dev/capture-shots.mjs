@@ -19,6 +19,23 @@ const VIEWPORTS = [
 
 const THEMES = ['dark', 'light'];
 
+const ORCH_VIEWPORTS = [
+  { name: '390', width: 390, height: 844, mobile: true },
+  { name: '1024', width: 1024, height: 768, mobile: false },
+  { name: '1440', width: 1440, height: 900, mobile: false },
+];
+
+const ORCH_VIEWS = [
+  { name: 'plan-one-part', number: 501, title: 'Exportar extrato', ready: `document.querySelector('#plan-approval-heading') && document.querySelector('.part-detail')` },
+  { name: 'plan-five-parts', number: 502, title: 'Relatório mensal com filtros', ready: `document.querySelectorAll('.part-node').length === 5 && document.querySelector('#lead-turns-heading')` },
+  { name: 'plan-twenty-parts', number: 503, title: 'Relatório mensal em vinte', ready: `document.querySelectorAll('.part-node').length === 20 && document.querySelector('.part-runs')` },
+  { name: 'part-failed', number: 504, title: 'Migrar o relatório', select: 'migracao', ready: `document.querySelectorAll('.part-node').length === 2`, afterWait: `document.querySelector('.part-node.is-selected[data-part-id="migracao"]') && document.querySelector('.run-card-failed')` },
+  { name: 'part-conflict', number: 505, title: 'Unir o relatório', select: 'web', ready: `document.querySelectorAll('.part-node').length === 3`, afterWait: `document.querySelector('.part-node.is-selected[data-part-id="web"]') && document.querySelector('.run-card-live')` },
+  { name: 'part-waiting', number: 506, title: 'Fechar o mês', select: 'calculo', ready: `document.querySelectorAll('.part-node').length === 3`, afterWait: `document.querySelector('.part-node.is-selected[data-part-id="calculo"]') && document.querySelector('.part-detail')` },
+  { name: 'long-texts', number: 507, title: 'Reescrever o motor', ready: `document.querySelectorAll('.part-node').length === 2 && document.querySelector('.message-list')` },
+  { name: 'conversation', number: 508, title: 'Conferir o cabeçalho', ready: `document.querySelector('#conversation-heading') && document.querySelector('.conversation-composer')` },
+];
+
 const VIEWS = [
   { name: 'overview', hash: '#overview', ready: `document.querySelector('#owner-turn-heading')` },
   { name: 'board', hash: '#board', ready: `document.querySelectorAll('.kanban-col').length === 8` },
@@ -165,6 +182,33 @@ async function main() {
           await browser.waitFor(`document.querySelector('#detail-title') && document.querySelectorAll('.step').length === 7`);
           await new Promise((r) => setTimeout(r, 180));
           await browser.screenshot(path.join(OUT_DIR, `pull-request-${vp.name}-${theme}.png`), true);
+        }
+      }
+      console.log(`Captured screenshots in ${OUT_DIR}`);
+      return;
+    }
+
+    if (mode === 'orchestration') {
+      await setScenario(baseUrl, 'orchestration');
+      for (const theme of THEMES) {
+        await browser.evalJs(`
+          localStorage.setItem('factory_dashboard_theme', '${theme}');
+          document.documentElement.setAttribute('data-theme', '${theme}');
+        `);
+        for (const vp of ORCH_VIEWPORTS) {
+          await browser.setViewport(vp.width, vp.height, vp.mobile);
+          for (const v of ORCH_VIEWS) {
+            if (theme === 'light' && ![501, 502, 503, 504, 505, 506, 507, 508].includes(v.number)) continue;
+            await browser.evalJs(`window.location.hash = '#item/octo-org/example/${v.number}'`);
+            await browser.waitFor(`document.querySelector('#detail-title')?.textContent.includes(${JSON.stringify(v.title)})`);
+            await browser.waitFor(v.ready);
+            if (v.select) {
+              await browser.evalJs(`document.querySelector('[data-part-id="${v.select}"]')?.click()`);
+              await browser.waitFor(v.afterWait || `document.querySelector('.part-node.is-selected[data-part-id="${v.select}"]')`);
+            }
+            await new Promise((r) => setTimeout(r, 180));
+            await browser.screenshot(path.join(OUT_DIR, `${v.name}-${vp.name}-${theme}.png`), true);
+          }
         }
       }
       console.log(`Captured screenshots in ${OUT_DIR}`);
