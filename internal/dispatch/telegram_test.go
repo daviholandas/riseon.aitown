@@ -702,13 +702,13 @@ func TestTelegramStatusCountsOwnerMerge(t *testing.T) {
 	s, _, h, _, _ := newTelegramTestService(t)
 	s.viewMu.Lock()
 	s.view.Items = []board.Item{
-		{Stage: "pull-request", PR: &board.PR{Number: 1}},
-		{Stage: "pull-request", PR: &board.PR{Number: 2}, Blocked: true},
+		{Stage: "pull-request", Title: "Aguardando revisão", PR: &board.PR{Number: 1}},
+		{Stage: "pull-request", Title: "Falha", PR: &board.PR{Number: 2}, Blocked: true, Problem: &board.ProblemInfo{Reason: "Erro <teste>"}},
 		{NeedsOwner: true, Closed: &board.ItemClosure{}},
 	}
 	s.viewMu.Unlock()
 	_, got := callTelegram(t, h, testTelegramOwner, 301, "status", "")
-	if !strings.Contains(got.Text, "Aguardam você: 1") {
+	if !strings.Contains(got.Text, "Aguardam você: 1") || !strings.Contains(got.Text, "Aguardando revisão") || !strings.Contains(got.Text, "Erro &lt;teste&gt;") {
 		t.Fatalf("owner count differs from dashboard: %+v", got)
 	}
 }

@@ -877,17 +877,36 @@ func (s *Service) telegramStatus(ctx context.Context) telegramReply {
 		lines = append(lines, fmt.Sprintf("Mais %d em andamento.", total-6))
 	}
 	problems, waiting := 0, 0
+	var problemLines, waitingLines []string
 	for _, item := range s.view.Items {
-		if item.Problem != nil || item.Blocked {
+		if item.Closed == nil && !item.Removed && (item.Problem != nil || item.Blocked) {
 			problems++
+			if problems <= 3 {
+				line := telegramItemLine(item, multiple)
+				if item.Problem != nil && item.Problem.Reason != "" {
+					line += " · " + html.EscapeString(truncateRunes(item.Problem.Reason, 100))
+				}
+				problemLines = append(problemLines, line)
+			}
 		}
 		awaitingMerge := item.Stage == "pull-request" && !item.Blocked && !item.Removed && item.PR != nil && item.PR.Number > 0
-		if item.Closed == nil && (item.NeedsOwner || awaitingMerge) {
+		if item.Closed == nil && !item.Removed && (item.NeedsOwner || awaitingMerge) {
 			waiting++
+			if waiting <= 3 {
+				waitingLines = append(waitingLines, telegramItemLine(item, multiple))
+			}
 		}
 	}
 	s.viewMu.RUnlock()
 	lines = append(lines, fmt.Sprintf("Problemas abertos: %d · Aguardam você: %d", problems, waiting))
+	if problems > 0 {
+		lines = append(lines, "Problemas:")
+		lines = append(lines, problemLines...)
+	}
+	if waiting > 0 {
+		lines = append(lines, "Aguardam você:")
+		lines = append(lines, waitingLines...)
+	}
 	lines = append(lines, telegramAgentLines(s)...)
 	if s.cfg.MetricsURL != "" {
 		up, err := s.queryMetric(ctx, `max by(node_role)(up{job="node-exporter"})`)
