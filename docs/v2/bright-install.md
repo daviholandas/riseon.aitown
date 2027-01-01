@@ -262,13 +262,18 @@ Caddy, no dashboard password and no Caddy link for Hermes.
 2. **Digests.** After the reviewed revision reaches `main` or a `v*` release tag, open its successful **Bright Images**
    workflow run. Each **publish + sign** job prints one digest. Copy all six from the same run into
    `bright_image_digests` using the keys `hermes`, `dispatcher`, `sandbox-broker`, `sandbox-egress-proxy`,
-   `sandbox-base` and `credential-gateway`. Set `bright_image_repository`, `bright_image_prefix` and
+   `sandbox-base` and `credential-gateway`. With `bright_agents_enabled: true` add the five agent digests
+   (`agent-runtime`, `agent-claude`, `agent-codex`, `agent-omp`, `agent-agy`); `aitown node install bright`
+   resolves and verifies them all for the revision, and an installation without agents needs none of them. Set
+   `bright_image_repository`, `bright_image_prefix` and
    `bright_image_revision` to the source repository, GHCR namespace and full commit SHA for that run. Pull request
    builds do not publish images. For a workstation cross-check, set `AITOWN_REPOSITORY`, `AITOWN_IMAGE_PREFIX` and
-   `AITOWN_SIGNING_PUBLIC_KEY_FILE` and run `aitown setup bright-images-sync --rev <sha> --check-only --json`.
+   `AITOWN_SIGNING_PUBLIC_KEY_FILE` and run `aitown setup bright-images-sync --rev <sha> --check-only --json`
+   (add `--agents` to include the five agent images).
 3. **GHCR visibility.** Packages created by GitHub Actions are private by default. The node verifies and pulls
-   without any registry credential, so make the six `ghcr.io/<owner>/aitown-*` packages public (Package settings →
-   Change visibility → Public) before the first activation. The images carry no secret and the repository is public,
+   without any registry credential, so make the six `ghcr.io/<owner>/aitown-*` packages (and the five
+   `aitown-agent-*` ones when agents are enabled) public (Package settings → Change visibility → Public) before
+   the first activation. The images carry no secret and the repository is public,
    so this is the simple path; a private package would need a read-only pull credential on the node, which this
    installer does not have.
 4. **Product repositories.** Every repository listed in `bright_dispatcher_config.projects` needs the board labels
@@ -321,18 +326,27 @@ Open `https://factory.<internal-domain>` on the tailnet, verify Hermes and metri
 expecting `changed=0` and no container restarted. For a lab rehearsal, use `nodes/bright/tests/vm-test.sh` on a KVM
 workstation. It signs local images and runs `make e2e-bright` in the gVisor guest.
 
-The running containers have a combined cap of 3,600 MiB (including 64 MiB for `notify-gateway` when enabled), 1,536 MiB of it for Hermes, and
-about 1,400 MiB of measured use. One gVisor sandbox can use up to 3 of the 4 vCPUs, 8,192 MiB of memory and at most 1,024 MiB of
-swap above it (`BROKER_MAX_MEMORY_MB` and `BROKER_MAX_SWAP_MB`; without the second one Docker grants a container
-as much swap as memory, which is how a 2,048 MiB sandbox took another 2,048 MiB of the node's swap). With a
-sandbox at its whole limit, the other containers at their measured use (about 1,400 MiB) and the system at what
-the lab measures (about 775 MiB for the kernel, Docker and the broker), about 5,500 MiB of a 16 GiB node
-remain for the agent CLIs and the page cache; the 2,048 MiB toolchain sync never runs beside a sandbox.
-`tests/bright/compose_test.go` keeps the combined caps within the node's memory plus its 2 GiB of swap, minus
-the sandbox's own swap allowance and 768 MiB of reserve, and the lab checks that the node stays above the
-watchdog's memory floor with a sandbox at its limit (`nodes/bright/tests/vm/factory-check.sh`).
+The running factory containers have a combined cap of 3,600 MiB (including 64 MiB for `notify-gateway` when
+enabled), 1,536 MiB of it for Hermes, and about 1,400 MiB of measured use. The sandboxes share one pool of
+5,120 MiB by default (`BROKER_MAX_TOTAL_MEMORY_MB`, also the per-sandbox maximum `BROKER_MAX_MEMORY_MB`; the
+playbook writes it from `bright_sandbox_memory_mb`): any number of runs may open a sandbox, and the broker
+answers 429 when one more does not fit. A sandbox may use up to 3 of the 4 vCPUs and at most 1,024 MiB of swap
+above its memory (`BROKER_MAX_SWAP_MB`; without an explicit limit Docker grants a container as much swap as
+memory, which is how a 2,048 MiB sandbox took another 2,048 MiB of the node's swap). With the factory caps, the
+sandbox pool, the agent caps (at most 5,120 MiB more when the agents are enabled: see
+[agents-install.md](agents-install.md)) and 768 MiB of reserve, a 4 vCPU / 16 GiB node (15000 MiB) keeps its
+headroom inside the node's memory plus its 2 GiB of swap; the 2,048 MiB toolchain sync never runs beside a
+sandbox. `tests/bright/compose_test.go` and `tests/bright/agents_test.go` keep both sums within that budget, and
+the lab checks that the node stays above the watchdog's memory floor with a sandbox at its limit
+(`nodes/bright/tests/vm/factory-check.sh`).
 The dispatcher's 320 MiB and its `GOMEMLIMIT` of 128 MiB come from measuring the real publish path
 on a repository at the code's own limits (128 MiB of tree, 16 MiB per file): 190 MiB of cgroup peak.
+
+### Agent CLIs and the runtime
+
+Phase 3 adds the agent CLIs (`agent-claude`, `agent-codex`, `agent-omp`, `agent-agy`) and `agent-runtime`, behind
+the inventory switch `bright_agents_enabled` (default `false`: a server without it does not change). Turning it on,
+signing in, checking, renewing, signing out and turning it off are in [agents-install.md](agents-install.md).
 
 ### Sandbox toolchains
 
@@ -381,4 +395,7 @@ Headscale, Caddy and Hermes.
 Set `bright_factory_enabled: false` and rerun step 5 over the tailnet as `ops`. This stops the factory containers (including `notify-gateway`) and
 workers, restores Caddy's phase 1 configuration and removes the factory credential files (including `notify-gateway/.env` and `notify-gateway/.caller-key`). To disable only notifications, set `bright_notifications_enabled: false` and rerun step 5. Named volumes, including
 the dispatcher's state, remain available for reactivation. The retired `hermes` DNS record does not come back.
-For an image-only rollback, keep the factory enabled and restore the previous approved revision and its six digests.
+For an image-only rollback, keep the factory enabled and restore the previous approved revision and its digests (six,
+plus the five agent digests when `bright_agents_enabled` is true). To remove only the agents while keeping the
+factory, set `bright_agents_enabled: false` and rerun the playbook: the agent containers go and the login volumes
+stay ([agents-install.md](agents-install.md)).

@@ -1,0 +1,68 @@
+---
+# Computes max_runs of each CLI and the container memory limits from the server memory and the inventory settings
+# (bright_sandbox_memory_mb, bright_agent_run_memory_mb). Refuses a configuration that does not fit and says by how
+# much. Included by factory.yml (the broker pool is part of every installation) and by agents.yml.
+- name: Load the agent memory plan constants
+  ansible.builtin.include_vars: vars/agents.yml
+
+- name: Read the agent memory settings with their defaults
+  ansible.builtin.set_fact:
+    bright_agent_run_memory: "{{ bright_agent_run_memory_mb | default(bright_agent_run_memory_mb_default) }}"
+    bright_agent_sandbox_mb: "{{ bright_sandbox_memory_mb | default(bright_sandbox_memory_mb_default) | int }}"
+
+- name: Calculate the memory the agent pool has on this server
+  ansible.builtin.set_fact:
+    bright_agent_memory_available: >-
+      {{ ansible_facts['memtotal_mb'] | int - bright_agent_reserve_mb | int - bright_service_memory_mb | int
+         - bright_agent_sandbox_mb | int - bright_agent_fixed_memory_mb | int }}
+    bright_agent_memory_required: >-
+      {{ bright_agent_clis | map('extract', bright_agent_run_memory) | map('int') | sum
+         + (bright_agent_clis | length) * (bright_agent_host_overhead_mb | int) }}
+
+- name: Refuse an agent memory plan that does not fit the server
+  ansible.builtin.assert:
+    that:
+      - bright_agent_memory_available | int >= bright_agent_memory_required | int
+    fail_msg: >-
+      The agent memory plan does not fit this server by
+      {{ (bright_agent_memory_required | int) - (bright_agent_memory_available | int) }} MiB: the server has
+      {{ ansible_facts['memtotal_mb'] }} MiB; the reserve ({{ bright_agent_reserve_mb }} MiB), the other services
+      ({{ bright_service_memory_mb }} MiB), the sandbox pool ({{ bright_agent_sandbox_mb }} MiB) and the fixed agent
+      caps ({{ bright_agent_fixed_memory_mb }} MiB) leave {{ bright_agent_memory_available }} MiB, and one run of
+      every CLI needs {{ bright_agent_memory_required }} MiB. Lower bright_sandbox_memory_mb or
+      bright_agent_run_memory_mb.
+
+- name: Give every CLI an equal share of the agent pool
+  ansible.builtin.set_fact:
+    bright_agent_share_mb: "{{ (bright_agent_memory_available | int) // (bright_agent_clis | length) }}"
+
+- name: Refuse a plan where a CLI cannot have even one run in its share
+  ansible.builtin.assert:
+    that:
+      - (bright_agent_share_mb | int) >= (bright_agent_run_memory[item] | int) + (bright_agent_host_overhead_mb | int)
+    fail_msg: >-
+      {{ item }} needs {{ (bright_agent_run_memory[item] | int) + (bright_agent_host_overhead_mb | int) }} MiB for one
+      run (its run memory plus {{ bright_agent_host_overhead_mb }} MiB of host overhead), but its share of the agent
+      pool is only {{ bright_agent_share_mb }} MiB: the plan is short by
+      {{ ((bright_agent_run_memory[item] | int) + (bright_agent_host_overhead_mb | int)) - (bright_agent_share_mb | int) }} MiB.
+      Lower bright_sandbox_memory_mb or bright_agent_run_memory_mb.
+  loop: "{{ bright_agent_clis }}"
+  loop_control:
+    label: "{{ item }}"
+
+- name: Calculate max_runs and the container memory limit of each CLI
+  ansible.builtin.set_fact:
+    bright_agent_runs: "{{ bright_agent_runs | default({}) | combine({item: runs}) }}"
+    bright_agent_memory: >-
+      {{ bright_agent_memory | default({}) | combine({item: (runs | int) * (bright_agent_run_memory[item] | int)
+         + (bright_agent_host_overhead_mb | int)}) }}
+  vars:
+    runs: "{{ [(((bright_agent_share_mb | int) - (bright_agent_host_overhead_mb | int)) // (bright_agent_run_memory[item] | int)), 1] | max }}"
+  loop: "{{ bright_agent_clis }}"
+  loop_control:
+    label: "{{ item }}"
+
+- name: Sum the runs and the runtime spool of every CLI
+  ansible.builtin.set_fact:
+    bright_agent_max_runs_total: "{{ bright_agent_runs.values() | map('int') | sum }}"
+    bright_agent_runtime_tmp_mb: "{{ (bright_agent_runs.values() | map('int') | sum) * (bright_agent_runtime_tmp_mb_per_run | int) }}"

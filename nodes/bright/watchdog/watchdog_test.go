@@ -255,7 +255,7 @@ func TestPersistenceBeforeRepairAndBoundedPause(t *testing.T) {
 }
 
 func TestComposeServiceAllowlists(t *testing.T) {
-	for file, want := range map[string][]service{"compose.yaml": platform, "compose.factory.yaml": factory} {
+	for file, want := range map[string][]service{"compose.yaml": platform, "compose.factory.yaml": factory, "compose.agents.yaml": agents} {
 		data, err := os.ReadFile(filepath.Join("..", file))
 		if err != nil {
 			t.Fatal(err)

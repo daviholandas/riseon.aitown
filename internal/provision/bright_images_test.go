@@ -238,3 +238,74 @@ func TestSyncBrightImagesValidatesInput(t *testing.T) {
 		}
 	}
 }
+
+// An installation with agents disabled never needs the agent digests: they are neither resolved nor written. One
+// with agents enabled verifies all eleven images, and an agent image CI has not published yet keeps the whole
+// sync waiting instead of writing a partial file.
+func TestSyncBrightImagesAgents(t *testing.T) {
+	reg := newFakeRegistry(t)
+	att := func(image string) string { return provenance(image, "gitCommit", testRev) }
+
+	// Without IncludeAgents the agent images are never asked for.
+	var calls [][]string
+	opts := reg.options(t, cosignReturning(att, &calls))
+	report, err := SyncBrightImages(context.Background(), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.Status != BrightImagesStatusSynced || len(report.Digests) != 6 {
+		t.Fatalf("unexpected report %+v", report)
+	}
+	for _, name := range BrightAgentImageNames {
+		if _, ok := report.Digests[BrightImageDigestVar(name)]; ok {
+			t.Errorf("agent digest %s resolved without IncludeAgents", name)
+		}
+	}
+	if len(calls) != 12 {
+		t.Fatalf("expected 2 cosign calls per factory image only, got %d", len(calls))
+	}
+
+	// With IncludeAgents all eleven images are verified and written.
+	calls = nil
+	opts.IncludeAgents = true
+	opts.ImagesEnvPath = filepath.Join(t.TempDir(), "bright-images.env")
+	report, err = SyncBrightImages(context.Background(), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.Status != BrightImagesStatusSynced || len(report.Digests) != 11 {
+		t.Fatalf("unexpected report %+v", report)
+	}
+	if len(calls) != 22 {
+		t.Fatalf("expected 2 cosign calls per agent image too, got %d", len(calls))
+	}
+	for _, name := range BrightAgentImageNames {
+		if got := report.Digests[BrightImageDigestVar(name)]; got != reg.digest {
+			t.Errorf("%s digest = %q, want %q", name, got, reg.digest)
+		}
+	}
+	vals, err := parseDotenvFile(opts.ImagesEnvPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(vals) != 12 {
+		t.Fatalf("images env must hold the revision and 11 digests, got %d entries", len(vals))
+	}
+	if vals["AITOWN_AGENT_CLAUDE_DIGEST"] != reg.digest || vals["AITOWN_HERMES_DIGEST"] != reg.digest {
+		t.Fatalf("unexpected file:\n%v", vals)
+	}
+
+	// An unpublished agent image blocks the whole installation, not just that image.
+	reg.missing["agent-agy"] = true
+	opts.ImagesEnvPath = filepath.Join(t.TempDir(), "bright-images.env")
+	report, err = SyncBrightImages(context.Background(), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.Status != BrightImagesStatusWaitingCI || !slices.Equal(report.Missing, []string{"agent-agy"}) {
+		t.Fatalf("unexpected report %+v", report)
+	}
+	if _, err := os.Stat(opts.ImagesEnvPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("nothing may be written while an agent image is missing: %v", err)
+	}
+}

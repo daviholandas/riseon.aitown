@@ -1,6 +1,6 @@
 name: Bright Images
 
-# Builds the six project-owned Bright images.
+# Builds the eleven project-owned Bright images (six factory images and five agent images).
 #   * Pull requests: build + Trivy gate + SBOM, nothing is pushed.
 #   * main and v* tags: push to GHCR by digest, Trivy gate on the pushed digest, then keyed Cosign
 #     signature + SLSA build provenance + SBOM attestation. An image that fails the gate is never signed
@@ -31,6 +31,13 @@ on:
       - "go.mod"
       - "go.sum"
       - "nodes/bright/sandbox/**"
+      - "nodes/bright/agents/**"
+      - "nodes/bright/compose.agents.yaml"
+      - "cmd/agent-host/**"
+      - "cmd/agent-runtime/**"
+      - "internal/agentrt/**"
+      - "internal/agenthost/**"
+      - "factory/profiles/**"
       - ".trivyignore.yaml"
       - ".github/workflows/bright-images.yml"
       - ".github/actions/setup-scanners/**"
@@ -51,7 +58,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: [hermes, sandbox-base, sandbox-broker, sandbox-egress-proxy, credential-gateway, dispatcher]
+        image:
+          - hermes
+          - sandbox-base
+          - sandbox-broker
+          - sandbox-egress-proxy
+          - credential-gateway
+          - dispatcher
+          - agent-runtime
+          - agent-claude
+          - agent-codex
+          - agent-omp
+          - agent-agy
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -120,6 +138,39 @@ jobs:
           if [ -e /opt/hermes-agent/apps/desktop/dist-webapp/node_modules ]; then echo 'unexpected node_modules in dist-webapp' >&2; exit 1; fi
           if find "$store" -maxdepth 2 \( -name 'npm*' -o -name 'pnpm*' \) | grep -q .; then echo 'unexpected npm/pnpm in pm store' >&2; exit 1; fi
           SH
+      # The pinned program must run, as user 1000, with no downloader or compiler left in the image.
+      - name: Smoke-test the agent CLI image
+        if: startsWith(matrix.image, 'agent-') && matrix.image != 'agent-runtime'
+        run: |
+          docker run --rm -i --network none --read-only \
+            --tmpfs /tmp:size=16m --tmpfs /home/agent:size=16m,mode=0700,uid=1000 \
+            --entrypoint /bin/sh "aitown-${IMAGE}:scan" -s <<'SH'
+          set -eu
+          test "$(id -u)" = 1000
+          if command -v curl >/dev/null 2>&1 || command -v gcc >/dev/null 2>&1; then
+            echo "unexpected downloader or compiler in an agent CLI image" >&2; exit 1
+          fi
+          test -f /etc/aitown/agent.json
+          test -x /usr/local/bin/agent-host
+          /usr/local/bin/agent-host healthcheck || true
+          SH
+          cli="${IMAGE#agent-}"
+          docker run --rm -i --network none --read-only \
+            --tmpfs /tmp:size=16m --tmpfs /home/agent:size=16m,mode=0700,uid=1000 \
+            --entrypoint "/usr/local/bin/${cli}" "aitown-${IMAGE}:scan" --version | tail -n 1
+        env:
+          IMAGE: ${{ matrix.image }}
+      - name: Smoke-test the agent runtime image
+        if: matrix.image == 'agent-runtime'
+        run: |
+          docker run --rm -i --network none --read-only --entrypoint /bin/sh aitown-agent-runtime:scan -s <<'SH'
+          set -eu
+          test "$(id -u)" = 1000
+          test -x /usr/local/bin/agent-runtime
+          test -d /opt/aitown/factory/profiles
+          test -d /opt/aitown/factory/schemas
+          if command -v curl >/dev/null 2>&1; then echo "unexpected curl in the agent runtime image" >&2; exit 1; fi
+          SH
       - name: Trivy gate (fixable HIGH/CRITICAL vulnerabilities and secrets fail the build)
         run: |
           trivy image --scanners vuln,secret --severity HIGH,CRITICAL --ignore-unfixed \
@@ -152,7 +203,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: [hermes, sandbox-base, sandbox-broker, sandbox-egress-proxy, credential-gateway, dispatcher]
+        image:
+          - hermes
+          - sandbox-base
+          - sandbox-broker
+          - sandbox-egress-proxy
+          - credential-gateway
+          - dispatcher
+          - agent-runtime
+          - agent-claude
+          - agent-codex
+          - agent-omp
+          - agent-agy
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

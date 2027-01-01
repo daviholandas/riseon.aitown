@@ -20,6 +20,10 @@
     bright_factory_compose: >-
       env -i HOME=/root PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
       {{ bright_compose }} -f {{ bright_stack_dir }}/compose.yaml -f {{ bright_stack_dir }}/compose.factory.yaml
+    bright_agents_compose: >-
+      env -i HOME=/root PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+      {{ bright_compose }} -f {{ bright_stack_dir }}/compose.yaml -f {{ bright_stack_dir }}/compose.factory.yaml
+      -f {{ bright_stack_dir }}/compose.agents.yaml
     # Read-only metrics route of the dispatcher (compose.factory.yaml: metrics-query): Docker bridges only, never the
     # Tailnet or the public address.
     factory_metrics_port: 8431
@@ -64,6 +68,12 @@
       ansible.builtin.stat:
         path: "{{ bright_stack_dir }}/compose.factory.yaml"
       register: factory_overlay
+      tags: [always]
+
+    - name: Look for a previously installed agent overlay
+      ansible.builtin.stat:
+        path: "{{ bright_stack_dir }}/compose.agents.yaml"
+      register: agents_overlay
       tags: [always]
 
     # Before the host is touched: a missing or damaged archive must never end in an empty Headscale, whose new keys
@@ -160,6 +170,29 @@
             - factory_overlay.stat.exists
             - not (bright_defer_lockdown | default(false) | bool)
           tags: [factory]
+
+        # Agent CLIs and their runtime (ADR-0016): bright_agents_enabled defaults to false, so today's servers do
+        # not change until the owner turns it on.
+        - name: Enable the agents on the running factory
+          ansible.builtin.include_tasks:
+            file: tasks/agents.yml
+            apply:
+              tags: [agents]
+          when:
+            - bright_agents_enabled | default(false) | bool
+            - not (bright_defer_lockdown | default(false) | bool)
+          tags: [agents]
+
+        - name: Remove the agent containers while keeping the login volumes
+          ansible.builtin.include_tasks:
+            file: tasks/agents-disable.yml
+            apply:
+              tags: [agents]
+          when:
+            - not (bright_agents_enabled | default(false) | bool)
+            - agents_overlay.stat.exists
+            - not (bright_defer_lockdown | default(false) | bool)
+          tags: [agents]
 
         - name: Converge the Bright watchdog
           ansible.builtin.import_role:

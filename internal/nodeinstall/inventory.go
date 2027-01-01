@@ -45,6 +45,15 @@ var (
 		"sandbox-base",
 		"credential-gateway",
 	}
+	// BrightAgentImages are the agent images of .github/workflows/bright-images.yml. They are resolved and required
+	// only when bright_agents_enabled is true: an installation without agents needs none of their digests.
+	BrightAgentImages = []string{
+		"agent-runtime",
+		"agent-claude",
+		"agent-codex",
+		"agent-omp",
+		"agent-agy",
+	}
 )
 
 // Problem describes one actionable preflight failure.
@@ -396,19 +405,29 @@ func ValidateInventory(server string, inv *Inventory) []Problem {
 	return probs
 }
 
-// HasValidDigests returns true when bright_image_revision is a 40-hex SHA and all 6 digests are valid sha256 values.
+// HasValidDigests returns true when bright_image_revision is a 40-hex SHA and all 6 digests are valid sha256 values
+// (plus the 5 agent digests when bright_agents_enabled is true).
 func (i *Inventory) HasValidDigests() bool {
 	if !commitSHARE.MatchString(i.String("bright_image_revision")) {
 		return false
 	}
 	digests := i.StringMap("bright_image_digests")
-	for _, img := range BrightFactoryImages {
+	for _, img := range i.imageList() {
 		d := digests[img]
 		if !digestRE.MatchString(d) || d == "sha256:"+strings.Repeat("0", 64) {
 			return false
 		}
 	}
 	return true
+}
+
+// imageList is the images an installation of this inventory needs: the factory images, plus the agent images
+// when bright_agents_enabled is true.
+func (i *Inventory) imageList() []string {
+	if !i.Bool("bright_agents_enabled") {
+		return BrightFactoryImages
+	}
+	return append(append([]string{}, BrightFactoryImages...), BrightAgentImages...)
 }
 
 // UpdateInventoryLines updates only the specified scalar values in inventory.yml while preserving all comments,
@@ -506,7 +525,9 @@ func UpdateInventoryLines(path, backupTag string, topUpdates map[string]string, 
 			digestChildIndent = strings.Repeat(" ", digestIndent+2)
 		}
 		var insert []string
-		for _, img := range BrightFactoryImages {
+		// Factory images first, then the agent images: the same order as before, plus the agent entries when the
+		// installation enables them.
+		for _, img := range append(append([]string{}, BrightFactoryImages...), BrightAgentImages...) {
 			if val, ok := digestUpdates[img]; ok && !updatedDigests[img] {
 				insert = append(insert, fmt.Sprintf("%s%s: %s", digestChildIndent, img, val))
 			}

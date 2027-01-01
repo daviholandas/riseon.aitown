@@ -1,0 +1,43 @@
+---
+# Removes the agent containers and their configuration when bright_agents_enabled is false. The login volumes,
+# the runtime state and the host socket volumes remain available for reactivation; turning factory off removes the
+# rest (tasks/factory-disable.yml).
+- name: Find agent containers, including an interrupted installation
+  ansible.builtin.command:
+    argv:
+      - docker
+      - ps
+      - -aq
+      - --filter
+      - label=com.docker.compose.project=aitown-bright
+      - --filter
+      - label=com.docker.compose.service={{ item }}
+  loop:
+    - agent-runtime
+    - agent-claude
+    - agent-claude-egress
+    - agent-codex
+    - agent-codex-egress
+    - agent-agy
+    - agent-agy-egress
+    - agent-omp
+    - agent-omp-gateway
+  register: agents_existing
+  changed_when: false
+
+- name: Remove agent containers while retaining their volumes
+  ansible.builtin.command:
+    argv: "{{ ['docker', 'rm', '-f'] + agents_existing.results | map(attribute='stdout_lines') | flatten }}"
+  when: agents_existing.results | map(attribute='stdout') | select | list | length > 0
+  changed_when: true
+
+- name: Remove the omp gateway keys file
+  ansible.builtin.file:
+    path: "{{ bright_stack_dir }}/agents/omp-gateway/.env"
+    state: absent
+
+- name: Remove the unused agent overlay and configuration
+  ansible.builtin.file:
+    path: "{{ bright_stack_dir }}/{{ item }}"
+    state: absent
+  loop: [compose.agents.yaml, agents]

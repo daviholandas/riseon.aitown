@@ -87,8 +87,9 @@ func main() {
 		_ = httpSrv.Shutdown(shutdownCtx)
 	}()
 
-	log.Printf("sandbox-broker listening on unix://%s (runtime=%s, max_concurrent=%d, max_memory=%d MiB + %d MiB swap)",
-		socketPath, policy.Runtime, policy.MaxConcurrent, policy.MaxMemoryBytes/(1024*1024), min(policy.MaxSwapBytes, policy.MaxMemoryBytes/4)/(1024*1024))
+	log.Printf("sandbox-broker listening on unix://%s (runtime=%s, max_concurrent=%d, max_memory=%d MiB + %d MiB swap, max_total_memory=%d MiB)",
+		socketPath, policy.Runtime, policy.MaxConcurrent, policy.MaxMemoryBytes/(1024*1024),
+		min(policy.MaxSwapBytes, policy.MaxMemoryBytes/4)/(1024*1024), policy.MaxTotalMemoryBytes/(1024*1024))
 	if err := httpSrv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatalf("serve error: %v", err)
 	}
@@ -164,6 +165,10 @@ func loadPolicyFromEnv() sandboxbroker.Policy {
 	}
 	if mb, err := strconv.ParseInt(os.Getenv("BROKER_MAX_MEMORY_MB"), 10, 64); err == nil && mb > 0 {
 		p.MaxMemoryBytes = mb * 1024 * 1024
+	}
+	// The pool every open sandbox shares: a sandbox that does not fit is refused with 429, not queued here.
+	if mb, err := strconv.ParseInt(os.Getenv("BROKER_MAX_TOTAL_MEMORY_MB"), 10, 64); err == nil && mb > 0 {
+		p.MaxTotalMemoryBytes = mb * 1024 * 1024
 	}
 	if mb, err := strconv.ParseInt(os.Getenv("BROKER_MAX_SWAP_MB"), 10, 64); err == nil && mb >= 0 {
 		p.MaxSwapBytes = mb * 1024 * 1024

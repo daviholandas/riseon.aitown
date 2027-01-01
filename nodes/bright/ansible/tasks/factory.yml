@@ -2,6 +2,12 @@
 - name: Load the factory image and credential lists
   ansible.builtin.include_vars: vars/factory.yml
 
+# The broker's sandbox pool and, when agents are enabled, max_runs and the CLI container limits: computed from the
+# server memory and refused when they do not fit.
+- name: Load the memory plan on this server
+  ansible.builtin.include_tasks:
+    file: agents-plan.yml
+
 - name: Require phase 1 and explicit image settings
   ansible.builtin.assert:
     that:
@@ -23,6 +29,20 @@
   loop: "{{ bright_factory_images }}"
   loop_control:
     loop_var: image
+
+# Not needed while bright_agents_enabled is false: such an installation never pulls or starts an agent image.
+- name: Require a real digest for every agent image when agents are enabled
+  ansible.builtin.assert:
+    that:
+      - digest is match('^sha256:[0-9a-f]{64}$')
+      - digest != 'sha256:' ~ ('0' * 64)
+    fail_msg: "Set bright_image_digests.{{ image }} to the published digest."
+  vars:
+    digest: "{{ (bright_image_digests | default({})).get(image, '') }}"
+  loop: "{{ bright_agent_images }}"
+  loop_control:
+    loop_var: image
+  when: bright_agents_enabled | default(false) | bool
 
 - name: Verify factory images before changing the host
   ansible.builtin.command:

@@ -37,6 +37,16 @@ var factory = []service{
 	{"hermes-egress-proxy", "aitown-hermes-egress-proxy"}, {"hermes", "aitown-hermes"},
 }
 
+// The agent CLIs and their runtime (compose.agents.yaml): optional like notify-gateway and checked only while the
+// overlay is installed (bright_agents_enabled).
+var agents = []service{
+	{"agent-runtime", "aitown-agent-runtime"},
+	{"agent-claude", "aitown-agent-claude"}, {"agent-claude-egress", "aitown-agent-claude-egress"},
+	{"agent-codex", "aitown-agent-codex"}, {"agent-codex-egress", "aitown-agent-codex-egress"},
+	{"agent-agy", "aitown-agent-agy"}, {"agent-agy-egress", "aitown-agent-agy-egress"},
+	{"agent-omp", "aitown-agent-omp"}, {"agent-omp-gateway", "aitown-agent-omp-gateway"},
+}
+
 const (
 	profileBright   = "bright"
 	profileHandover = "handover"
@@ -298,6 +308,7 @@ func (s *state) check(now time.Time, save func() error) error {
 		dockerRoot := strings.TrimSpace(string(docker))
 		phase2 := fileExists("/opt/aitown/nodes/bright/compose.factory.yaml")
 		notifyEnabled := fileExists("/opt/aitown/nodes/bright/notify-gateway/.env")
+		agentsEnabled := phase2 && fileExists("/opt/aitown/nodes/bright/compose.agents.yaml")
 		headscale := os.Getenv("WATCHDOG_HEADSCALE_CERT")
 		factoryCert := os.Getenv("WATCHDOG_FACTORY_CERT")
 		clock, clockErr := run(4*time.Second, "/usr/bin/timedatectl", "show", "-p", "NTPSynchronized", "--value")
@@ -347,9 +358,13 @@ func (s *state) check(now time.Time, save func() error) error {
 		if err := s.step("disk", now, func() finding { return limitRepair("disk", s.diskFinding(dockerRoot)) }, save); err != nil {
 			return err
 		}
-		for i, svc := range slices.Concat(platform, factory) {
+		for i, svc := range slices.Concat(platform, factory, agents) {
 			key := "container/" + svc.Name
 			if svc.Name == "notify-gateway" && (!phase2 || !notifyEnabled) {
+				delete(s.Problems, key)
+				continue
+			}
+			if i >= len(platform)+len(factory) && !agentsEnabled {
 				delete(s.Problems, key)
 				continue
 			}

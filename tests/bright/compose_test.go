@@ -20,13 +20,21 @@ type composeService struct {
 	EnvFile     []struct {
 		Path string `yaml:"path"`
 	} `yaml:"env_file"`
-	Networks    yaml.Node
-	NetworkMode string `yaml:"network_mode"`
-	Ports       []any
-	MemLimit    string `yaml:"mem_limit"`
-	Privileged  bool
-	ReadOnly    bool     `yaml:"read_only"`
-	CapDrop     []string `yaml:"cap_drop"`
+	Networks      yaml.Node
+	NetworkMode   string `yaml:"network_mode"`
+	Ports         []any
+	MemLimit      string  `yaml:"mem_limit"`
+	MemSwapLimit  string  `yaml:"memswap_limit"`
+	CPUs          float64 `yaml:"cpus"`
+	PidsLimit     int     `yaml:"pids_limit"`
+	Privileged    bool
+	ReadOnly      bool     `yaml:"read_only"`
+	CapDrop       []string `yaml:"cap_drop"`
+	SecurityOpt   []string `yaml:"security_opt"`
+	Tmpfs         []string
+	Healthcheck   map[string]any
+	DependsOn     yaml.Node `yaml:"depends_on"`
+	ContainerName string    `yaml:"container_name"`
 }
 
 type composeFile struct {
@@ -45,6 +53,18 @@ func sequence(v any) []any {
 		return nil
 	}
 	return []any{v}
+}
+
+// envDefault reads a Compose default written as ${NAME:-default}; a plain value is returned unchanged. The test
+// reads the YAML without Compose interpolation, so the defaults the node falls back to are what it checks.
+func envDefault(v any) string {
+	value := fmt.Sprint(v)
+	if strings.HasPrefix(value, "${") && strings.HasSuffix(value, "}") {
+		if _, def, ok := strings.Cut(value[2:len(value)-1], ":-"); ok {
+			return def
+		}
+	}
+	return value
 }
 
 // volumeTarget is the container path a mount lands on: two mounts with the same target are the same mount.
@@ -222,22 +242,24 @@ func TestComposeSecurityBoundaries(t *testing.T) {
 	// overlap, minus what the sandbox itself may take and the reserve.
 	const nodeMiB, reserveMiB, swapMiB = 16384, 768, 2048
 	brokerEnv := compose.Services["sandbox-broker"].Environment
-	memoryValue, _ := brokerEnv["BROKER_MAX_MEMORY_MB"].(string)
-	swapValue, _ := brokerEnv["BROKER_MAX_SWAP_MB"].(string)
-	concurrentValue, _ := brokerEnv["BROKER_MAX_CONCURRENT"].(string)
-	maxSandboxMemory, _ := strconv.Atoi(memoryValue)
-	maxSandboxSwap, _ := strconv.Atoi(swapValue)
-	maxSandboxes, _ := strconv.Atoi(concurrentValue)
-	if maxSandboxMemory <= 0 || maxSandboxes <= 0 || syncMiB > nodeMiB-reserveMiB {
+	maxSandboxMemory, _ := strconv.Atoi(envDefault(brokerEnv["BROKER_MAX_MEMORY_MB"]))
+	maxSandboxPool, _ := strconv.Atoi(envDefault(brokerEnv["BROKER_MAX_TOTAL_MEMORY_MB"]))
+	maxSandboxSwap, _ := strconv.Atoi(envDefault(brokerEnv["BROKER_MAX_SWAP_MB"]))
+	maxSandboxes, _ := strconv.Atoi(envDefault(brokerEnv["BROKER_MAX_CONCURRENT"]))
+	if maxSandboxMemory <= 0 || maxSandboxPool <= 0 || maxSandboxes <= 0 || syncMiB > nodeMiB-reserveMiB {
 		t.Errorf("Bright needs %d MiB free for the toolchain sync=%d MiB", reserveMiB, syncMiB)
+	}
+	// A single sandbox may take the whole pool, never more: a sandbox above the pool could never start.
+	if maxSandboxMemory > maxSandboxPool {
+		t.Errorf("BROKER_MAX_MEMORY_MB=%d exceeds the pool BROKER_MAX_TOTAL_MEMORY_MB=%d", maxSandboxMemory, maxSandboxPool)
 	}
 	// The sandbox swap is explicit and never more than half of the node's swap, so one sandbox cannot fill it.
 	if maxSandboxSwap <= 0 || maxSandboxSwap > swapMiB/2 {
 		t.Errorf("BROKER_MAX_SWAP_MB=%d: the sandbox swap must be explicit and at most half of the node swap (%d MiB)", maxSandboxSwap, swapMiB/2)
 	}
-	if totalMiB+max(maxSandboxMemory*maxSandboxes, syncMiB) > nodeMiB+swapMiB-maxSandboxSwap-reserveMiB {
-		t.Errorf("Bright needs %d MiB free beyond the swap: service caps=%d MiB, plus sandboxes=%d x %d MiB (+%d MiB swap) or the toolchain sync=%d MiB",
-			reserveMiB, totalMiB, maxSandboxes, maxSandboxMemory, maxSandboxSwap, syncMiB)
+	if totalMiB+max(maxSandboxPool, syncMiB) > nodeMiB+swapMiB-maxSandboxSwap-reserveMiB {
+		t.Errorf("Bright needs %d MiB free beyond the swap: service caps=%d MiB, plus the sandbox pool=%d MiB (+%d MiB swap) or the toolchain sync=%d MiB",
+			reserveMiB, totalMiB, maxSandboxPool, maxSandboxSwap, syncMiB)
 	}
 	// A long run must end at the runner's deadline with its clear message, never because the sandbox TTL expired.
 	runnerSrc, err := os.ReadFile("../../nodes/bright/images/hermes/dispatcher-runner.py")

@@ -1,4 +1,4 @@
-.PHONY: e2e-bright validate cli-build cli-test cli-install broker-build egress-proxy-build credential-gateway-build test bootstrap-vps-tools host-key-trust bright-images-build bright-images-verify bright-images-pull security-scan hermes-lock backup-restore-drill freshness
+.PHONY: e2e-bright validate cli-build cli-test cli-install broker-build egress-proxy-build credential-gateway-build test bootstrap-vps-tools host-key-trust bright-images-build bright-images-verify bright-images-pull agent-images-build security-scan hermes-lock backup-restore-drill freshness
 
 SHELL := /bin/bash
 
@@ -41,10 +41,20 @@ AITOWN_ENV_FILE ?= nodes/bright/.env
 AITOWN_REPOSITORY ?=
 AITOWN_IMAGES_REVISION ?=
 AITOWN_BRIGHT_IMAGES := hermes sandbox-broker sandbox-egress-proxy sandbox-base credential-gateway dispatcher
+# The agent images (nodes/bright/compose.agents.yaml): their digests exist in .env only when bright_agents_enabled
+# is true, so this target verifies them when present and skips them otherwise.
+AITOWN_AGENT_IMAGES := agent-runtime agent-claude agent-codex agent-omp agent-agy
 
 # Local development only: build the sandbox and Hermes images from source (never on the production host).
 bright-images-build:
 	@docker compose --env-file nodes/bright/.env.example -f nodes/bright/compose.yaml -f nodes/bright/compose.factory.yaml -f nodes/bright/compose.build.yaml --profile init build
+
+# Local development only: build the five agent images from source (never on the production host). They need
+# cmd/agent-runtime and cmd/agent-host, written by their own work: a tree without them stops here.
+agent-images-build:
+	@for img in $(AITOWN_AGENT_IMAGES); do \
+	  docker build -f nodes/bright/images/$$img/Dockerfile -t aitown/$$img:dev . || exit 1; \
+	done
 
 # Verify the operator key's signature and source provenance for every configured digest.
 bright-images-verify:
@@ -56,9 +66,12 @@ bright-images-verify:
 	test -n "$$prefix"; \
 	repository="$${repository:-$$(sed -n 's/^AITOWN_REPOSITORY=//p' "$(AITOWN_ENV_FILE)")}"; \
 	revision="$${revision:-$$(sed -n 's/^AITOWN_IMAGES_REVISION=//p' "$(AITOWN_ENV_FILE)")}"; \
-	for img in $(AITOWN_BRIGHT_IMAGES); do \
+	for img in $(AITOWN_BRIGHT_IMAGES) $(AITOWN_AGENT_IMAGES); do \
 	  var="AITOWN_$$(echo "$$img" | tr 'a-z-' 'A-Z_')_DIGEST"; \
 	  digest="$$(sed -n "s/^$$var=//p" "$(AITOWN_ENV_FILE)")"; \
+	  if [ -z "$$digest" ] && echo " $(AITOWN_AGENT_IMAGES) " | grep -q " $$img "; then \
+	    echo "skip aitown-$$img: $$var is not set (agents disabled)"; continue; \
+	  fi; \
 	  python3 scripts/verify-bright-image.py "$$repository" "$$revision" "$$prefix/aitown-$$img@$$digest"; \
 	done
 

@@ -124,7 +124,7 @@ func InstallBright(ctx context.Context, opts InstallOptions) (*InstallResult, er
 		result.ImageRevision = imgRes.Revision
 	} else if inv.Bool("bright_factory_enabled") {
 		if !inv.HasValidDigests() {
-			return nil, errors.New("--skip-image-resolve requires valid bright_image_revision and all 6 bright_image_digests in inventory.yml")
+			return nil, errors.New("--skip-image-resolve requires valid bright_image_revision and bright_image_digests for the factory images (and the agent images when bright_agents_enabled is true) in inventory.yml")
 		}
 		result.ImageRevision = inv.String("bright_image_revision")
 	}

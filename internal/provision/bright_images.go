@@ -1,8 +1,9 @@
 package provision
 
-// Bright image digest synchronisation: the digests of the six self-built Bright images are not secrets, so they live in
-// a root-owned file (DefaultBrightImagesEnvPath) instead of the SOPS-encrypted nodes/bright/.env. SyncBrightImages resolves the
-// digests CI published for one commit and writes them only after cosign proved who built them and from which commit.
+// Bright image digest synchronisation: the digests of the six self-built Bright factory images, and of the five agent
+// images when the installation enables agents, are not secrets, so they live in a root-owned file
+// (DefaultBrightImagesEnvPath) instead of the SOPS-encrypted nodes/bright/.env. SyncBrightImages resolves the digests
+// CI published for one commit and writes them only after cosign proved who built them and from which commit.
 
 import (
 	"context"
@@ -35,8 +36,12 @@ const (
 		"application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json"
 )
 
-// brightImageNames are the self-built images of .github/workflows/bright-images.yml (same list as the Makefile).
+// brightImageNames are the self-built factory images of .github/workflows/bright-images.yml (same list as the Makefile).
 var brightImageNames = []string{"hermes", "sandbox-broker", "sandbox-egress-proxy", "sandbox-base", "credential-gateway", "dispatcher"}
+
+// BrightAgentImageNames are the self-built agent images of the same workflow. An installation with agents disabled
+// never needs their digests, so sync resolves them only when asked (BrightImagesSyncOptions.IncludeAgents).
+var BrightAgentImageNames = []string{"agent-runtime", "agent-claude", "agent-codex", "agent-omp", "agent-agy"}
 
 var (
 	commitSHARE   = regexp.MustCompile(`^[0-9a-f]{40}$`)
@@ -85,7 +90,9 @@ type BrightImagesSyncOptions struct {
 	TargetRev     string // 40-hex commit SHA
 	ImagesEnvPath string // default BrightImagesEnvPath()
 	RegistryToken string // optional, private registries; never logged
-	CheckOnly     bool   // verify without writing
+	// IncludeAgents also resolves and verifies the five agent images (bright_agents_enabled).
+	IncludeAgents bool
+	CheckOnly     bool // verify without writing
 	// HTTPClient is a test seam for the registry API.
 	HTTPClient *http.Client
 	// Cosign is a test seam: runs cosign with args and returns its stdout.
@@ -127,9 +134,13 @@ func SyncBrightImages(ctx context.Context, opts BrightImagesSyncOptions) (Bright
 	}
 	report := BrightImagesSyncReport{Revision: opts.TargetRev, Path: opts.ImagesEnvPath}
 
+	names := brightImageNames
+	if opts.IncludeAgents {
+		names = append(append([]string{}, brightImageNames...), BrightAgentImageNames...)
+	}
 	host, namespace, _ := strings.Cut(opts.ImagePrefix, "/")
 	digests := map[string]string{}
-	for _, image := range brightImageNames {
+	for _, image := range names {
 		digest, err := resolveDigest(ctx, opts, host, namespace+"/aitown-"+image)
 		if errors.Is(err, errManifestNotFound) {
 			report.Missing = append(report.Missing, image)
@@ -150,7 +161,7 @@ func SyncBrightImages(ctx context.Context, opts BrightImagesSyncOptions) (Bright
 	}
 	pin := []string{"--key", opts.KeyPath, "--rekor-threshold=0", "--timestamp-threshold=0"}
 	report.Digests = map[string]string{}
-	for _, image := range brightImageNames {
+	for _, image := range names {
 		ref := opts.ImagePrefix + "/aitown-" + image + "@" + digests[image]
 		if _, err := opts.Cosign(ctx, append(append([]string{"verify"}, pin...), ref)...); err != nil {
 			return BrightImagesSyncReport{}, fmt.Errorf("verify signature of %s: %w", ref, err)
@@ -172,7 +183,7 @@ func SyncBrightImages(ctx context.Context, opts BrightImagesSyncOptions) (Bright
 	var body strings.Builder
 	body.WriteString("# Verified Bright image digests (not secret). Written by `aitown setup bright-images-sync`; do not edit.\n")
 	body.WriteString("AITOWN_IMAGES_REVISION=" + opts.TargetRev + "\n")
-	for _, image := range brightImageNames {
+	for _, image := range names {
 		body.WriteString(BrightImageDigestVar(image) + "=" + digests[image] + "\n")
 	}
 	if err := atomicWriteFile(opts.ImagesEnvPath, []byte(body.String()), 0o644); err != nil {
