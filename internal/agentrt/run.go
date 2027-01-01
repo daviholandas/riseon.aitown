@@ -104,23 +104,15 @@ func (r *Runtime) execute(ctx context.Context, a *activeRun, c Connector, h Host
 		}
 		r.finish(a, result, false)
 	}()
+	stopTrace := r.traceWriter(a)
+	defer stopTrace()
 	text, err := instructions(r.cfg.ProfilesDir, a.req.Role)
 	if err != nil {
 		result = receipt{State: "failed", CLI: a.req.CLI, ExitCode: 4, FailureKind: FailInfra}
 		return
 	}
-	events := make(chan Event, 1024)
-	overflow := make(chan struct{}, 1)
-	emit := func(e Event) {
-		select {
-		case events <- e:
-		default:
-			select {
-			case overflow <- struct{}{}:
-			default:
-			}
-		}
-	}
+	events := newEventQueue()
+	emit := events.push
 	tools := newMonitoredTools(box.Tools())
 	type startResult struct {
 		session Session
@@ -182,7 +174,22 @@ func (r *Runtime) execute(ctx context.Context, a *activeRun, c Connector, h Host
 		r.mu.Unlock()
 	}
 	defer func() { r.mu.Lock(); a.session = nil; r.mu.Unlock(); session.Close() }()
-	result = r.follow(ctx, a, box, session, tools, events, overflow)
+	result = r.follow(ctx, a, box, session, tools, events)
+	session.Close()
+	for {
+		queued, ok, exceeded := events.pop()
+		if ok {
+			r.event(a, queued.event)
+			continue
+		}
+		if exceeded {
+			r.event(a, Event{Kind: EventNotice, Text: "Event queue exceeded 64 MiB."})
+			result.State = "failed"
+			result.ExitCode = 4
+			result.FailureKind = FailInfra
+		}
+		break
+	}
 }
 func errorReceipt(cli CLI, err error) receipt {
 	result := receipt{State: "failed", CLI: cli, ExitCode: 4, FailureKind: FailInfra}
@@ -195,7 +202,7 @@ func errorReceipt(cli CLI, err error) receipt {
 	}
 	return result
 }
-func (r *Runtime) follow(ctx context.Context, a *activeRun, box Sandbox, s Session, tools *monitoredTools, events <-chan Event, overflow <-chan struct{}) receipt {
+func (r *Runtime) follow(ctx context.Context, a *activeRun, box Sandbox, s Session, tools *monitoredTools, events *eventQueue) receipt {
 	res := receipt{State: "failed", CLI: a.req.CLI, ExitCode: 1, FailureKind: FailAgent}
 	wait := func() <-chan turnResult {
 		ch := make(chan turnResult, 1)
@@ -205,7 +212,7 @@ func (r *Runtime) follow(ctx context.Context, a *activeRun, box Sandbox, s Sessi
 	turn := wait()
 	silence := time.NewTimer(r.cfg.Silence)
 	defer silence.Stop()
-	calls := map[string]Event{}
+	calls := map[string]queuedEvent{}
 	last := ""
 	repeats := 0
 	retried := false
@@ -247,8 +254,6 @@ func (r *Runtime) follow(ctx context.Context, a *activeRun, box Sandbox, s Sessi
 			default:
 				return stop("", FailInfra)
 			}
-		case <-overflow:
-			return stop("", FailInfra)
 		case notice, ok := <-notices:
 			if !ok {
 				notices = nil
@@ -283,7 +288,16 @@ func (r *Runtime) follow(ctx context.Context, a *activeRun, box Sandbox, s Sessi
 			} else {
 				return stop("silent", FailAgent)
 			}
-		case e := <-events:
+		case <-events.wake:
+			queued, ok, exceeded := events.pop()
+			if exceeded {
+				r.event(a, Event{Kind: EventNotice, Text: "Event queue exceeded 64 MiB."})
+				return stop("", FailInfra)
+			}
+			if !ok {
+				continue
+			}
+			e := queued.event
 			if !silence.Stop() {
 				select {
 				case <-silence.C:
@@ -315,18 +329,11 @@ func (r *Runtime) follow(ctx context.Context, a *activeRun, box Sandbox, s Sessi
 					return stop("token_limit", FailAgent)
 				}
 			case EventToolCall:
-				calls[e.CallID] = e
+				calls[e.CallID] = queued
 
 			case EventToolResult:
 				if call, ok := calls[e.CallID]; ok {
-					input := call.Input
-					var parsed any
-					if json.Unmarshal([]byte(input), &parsed) == nil {
-						if canonical, err := json.Marshal(parsed); err == nil {
-							input = string(canonical)
-						}
-					}
-					sig := call.Tool + "\x00" + input + "\x00" + e.Output
+					sig := call.event.Tool + "\x00" + call.inputHash + "\x00" + queued.outputHash
 					if sig == last {
 						repeats++
 					} else {
@@ -352,7 +359,7 @@ func (r *Runtime) follow(ctx context.Context, a *activeRun, box Sandbox, s Sessi
 				return stop("", FailInfra)
 			default:
 			}
-			if len(events) > 0 {
+			if events.pending() {
 				pending := make(chan turnResult, 1)
 				pending <- t
 				turn = pending

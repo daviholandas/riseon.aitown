@@ -19,7 +19,28 @@ func (r *Runtime) event(a *activeRun, e Event) {
 		}
 	}
 	r.addTrace(a, e)
-	_ = r.saveTrace(a.req.ID, a.trace)
+}
+
+func (r *Runtime) traceWriter(a *activeRun) func() {
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(2 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-ticker.C:
+				r.mu.Lock()
+				snapshot := a.trace
+				snapshot.Steps = append([]traceStep(nil), a.trace.Steps...)
+				r.mu.Unlock()
+				_ = r.saveTrace(a.req.ID, snapshot)
+			}
+		}
+	}()
+	return func() { close(stop); <-done }
 }
 func (r *Runtime) finish(a *activeRun, result receipt, remove bool) {
 	if remove {
@@ -48,13 +69,18 @@ func (r *Runtime) finish(a *activeRun, result receipt, remove bool) {
 	if remove {
 		r.cleanup--
 	}
+	a.trace.Live = false
+	trace := a.trace
+	trace.Steps = append([]traceStep(nil), a.trace.Steps...)
+	r.mu.Unlock()
+	_ = r.saveTrace(a.req.ID, trace)
+	r.mu.Lock()
+	a.record.Result = result
 	for i := range a.record.Messages {
 		if a.record.Messages[i].State != Delivered {
 			a.record.Messages[i].State = NotDelivered
 		}
 	}
-	a.record.Result = result
-	a.trace.Live = false
 	for {
 		if err := r.store.save(a.req.ID, a.record); err == nil {
 			break
@@ -65,7 +91,6 @@ func (r *Runtime) finish(a *activeRun, result receipt, remove bool) {
 		r.mu.Lock()
 		r.cleanup--
 	}
-	_ = r.saveTrace(a.req.ID, a.trace)
 	delete(r.active, a.req.ID)
 	r.busy[a.req.CLI]--
 }
