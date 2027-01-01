@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -45,6 +47,8 @@ var agentSignIn = map[string][]string{
 type agentSpec struct {
 	Program string   `json:"program"`
 	Login   []string `json:"login"`
+	// Env is the fixed environment agent-host starts the program with: the egress proxy is the only way out.
+	Env map[string]string `json:"env"`
 }
 
 // agentResult is the state of one CLI on Bright.
@@ -134,6 +138,16 @@ func agentLogoutRemoteCmd(service, volume string) string {
 
 func agentLoginVolume(cli string) string {
 	return agentComposeProject + "_agent-" + cli + "-home"
+}
+
+// loginRemoteCmd runs the sign-in with the environment of a run. docker exec does not have it, and without the
+// proxy the program cannot reach its provider: the container has no other route.
+func loginRemoteCmd(cli string, spec agentSpec, signIn []string) string {
+	argv := []string{"sudo", "docker", "exec", "-it"}
+	for _, name := range slices.Sorted(maps.Keys(spec.Env)) {
+		argv = append(argv, "-e", shellQuote(name+"="+spec.Env[name]))
+	}
+	return strings.Join(append(argv, agentContainer(cli), shellJoin(signIn)), " ")
 }
 
 // statusRemoteCmd prints one marker after discarding everything the CLI wrote: the vendor output stays on Bright.
@@ -252,7 +266,8 @@ var agentLoginCmd = &cobra.Command{
 		if !ok {
 			return fmt.Errorf("%s has no login: its keys come from the existing secrets in its credential gateway", cli)
 		}
-		if _, err := loadAgentSpec(resolveRepoDir(), cli); err != nil {
+		spec, err := loadAgentSpec(resolveRepoDir(), cli)
+		if err != nil {
 			return err
 		}
 		if !agentStdinIsTerminal() {
@@ -266,7 +281,7 @@ var agentLoginCmd = &cobra.Command{
 		defer cancel()
 		// The vendor's own device or URL flow runs in the CLI container, with the network of its provider only.
 		// The owner answers in this terminal; the credential stays in the login volume of the container.
-		remote := fmt.Sprintf("sudo docker exec -it %s %s", agentContainer(cli), shellJoin(signIn))
+		remote := loginRemoteCmd(cli, spec, signIn)
 		if err := runAgentInteractive(ctx, client, remote); err != nil {
 			return fmt.Errorf("%s sign-in failed: %w", cli, err)
 		}

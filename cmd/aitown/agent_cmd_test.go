@@ -153,7 +153,7 @@ func TestAgentLoginRunsVendorFlowInItsContainer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("agent login codex: %v (%s)", err, out)
 	}
-	if len(interactive) != 1 || !strings.Contains(interactive[0], "docker exec -it aitown-agent-codex") ||
+	if len(interactive) != 1 || !strings.Contains(interactive[0], " aitown-agent-codex 'codex' ") ||
 		!strings.Contains(interactive[0], "login") || !strings.Contains(interactive[0], "--device-auth") {
 		t.Fatalf("the sign-in must run the vendor flow inside the CLI container: %v", interactive)
 	}
@@ -171,6 +171,32 @@ func TestAgentLoginRunsVendorFlowInItsContainer(t *testing.T) {
 	}
 	if len(interactive) != 1 {
 		t.Fatalf("a refused login must not reach Bright: %v", interactive)
+	}
+}
+
+// The container of a CLI has no route but its egress proxy, and docker exec does not inherit the environment of
+// agent-host: every sign-in must carry it.
+func TestAgentLoginGoesThroughTheEgressProxy(t *testing.T) {
+	env := newAgentTestEnv(t)
+	env.answer = func(string) (string, error) { return "signed_in\n", nil }
+	for cli := range agentSignIn {
+		var remote string
+		runAgentInteractive = func(_ context.Context, _ *sshx.Client, remoteCmd string) error {
+			remote = remoteCmd
+			return nil
+		}
+		if out, err := env.exec("agent", "login", cli); err != nil {
+			t.Fatalf("agent login %s: %v (%s)", cli, err, out)
+		}
+		options, _, ok := strings.Cut(remote, " aitown-agent-"+cli+" ")
+		if !ok || !strings.HasPrefix(options, "sudo docker exec -it ") {
+			t.Fatalf("%s: unexpected sign-in command: %s", cli, remote)
+		}
+		for _, name := range []string{"HTTPS_PROXY", "https_proxy"} {
+			if want := "-e '" + name + "=http://agent-" + cli + "-egress:3128'"; !strings.Contains(options, want) {
+				t.Errorf("%s: the sign-in lacks %s: %s", cli, want, remote)
+			}
+		}
 	}
 }
 
