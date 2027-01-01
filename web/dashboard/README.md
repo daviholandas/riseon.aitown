@@ -25,6 +25,7 @@ Available `--scenario` values:
 - `conflict`: triggers HTTP `409` on item moves to test conflict recovery.
 - `history`: an item with `owner_action: accept_history` (the retry only clears it with `{"accept_history":true}`) and a removed issue (`removed: true`).
 - `traces`: detailed run history examples covering rejected format (`run.problems`), quota provider switch with `retry_at`, failed command with truncated output, timeout with stderr diagnostics, live polling run, old run (`available: false`), and trace endpoint error recovery.
+- `orchestration`: agent runtime enabled; items with a one-part plan, a five-part plan with two levels and warnings, a twenty-part plan, a failed part, a conflict while joining, a waiting part with its reason, long texts, and a no-plan item with messages in every delivery state.
 
 ## Automated tests
 
