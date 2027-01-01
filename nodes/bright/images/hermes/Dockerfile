@@ -260,6 +260,9 @@ CMD ["hermes", "gateway", "run"]
 USER root
 COPY factory/profiles/ /opt/aitown/factory/profiles/
 COPY --chmod=0444 factory/telegram/__init__.py factory/telegram/plugin.yaml /opt/hermes-agent/plugins/aitown-telegram/
+COPY --chmod=0444 factory/coordinator/__init__.py factory/coordinator/plugin.yaml /opt/hermes-agent/plugins/aitown-coordinator/
+COPY --chmod=0444 factory/coordinator/INSTRUCTIONS.md /opt/aitown/factory/coordinator/INSTRUCTIONS.md
+RUN cat /opt/aitown/factory/profiles/architect-lead/SOUL.md /opt/aitown/factory/coordinator/INSTRUCTIONS.md > /opt/aitown/factory/coordinator/SOUL.md && chmod 0444 /opt/aitown/factory/coordinator/SOUL.md
 COPY factory/sandbox/__init__.py factory/sandbox/image_digest.py factory/sandbox/plugin.yaml /opt/hermes-agent/plugins/aitown-sandbox/
 COPY --chmod=0555 nodes/bright/images/hermes/aitown-hermes-role.py /usr/local/bin/aitown-hermes-role
 COPY nodes/bright/images/hermes/harden-factory-tools.py /tmp/harden-factory-tools.py

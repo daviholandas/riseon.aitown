@@ -1,0 +1,5 @@
+name: aitown-coordinator
+version: "1.0.0"
+manifest_version: 2
+api_version: 1
+description: Interactive coordinator tools for AI Town
