@@ -34,6 +34,7 @@ type receipt struct {
 
 type storedMessage struct {
 	ID    string    `json:"id"`
+	From  Author    `json:"from,omitempty"`
 	Text  string    `json:"text,omitempty"`
 	State Delivery  `json:"state"`
 	At    time.Time `json:"at"`
