@@ -56,7 +56,8 @@ A CLI receives work only when `check_ok` is true for the version in use.
 A task may have any number of agents ([ADR-0016](../en/adr/ADR-0016-agent-clis-and-coordinator.md)). The runtime does not know about tasks or plans: for it, they are independent runs.
 
 - Each run has its own sandbox, working directory, process and project copy (`/workspaces/<run id>`), also when two runs use the same CLI.
-- No number is fixed in the code. The limits are configuration: `max_runs` for each CLI and for the whole runtime. The memory of each sandbox comes in the request, and the broker refuses what does not fit.
+- The Lead decides how many agents a task has and which ones start together. Nobody sets a number of agents in the configuration.
+- The factory only says what fits now. `max_runs` of each CLI is calculated from the memory of the server at installation, and the broker refuses a sandbox that does not fit in the free memory. The Lead sees this capacity when it plans.
 - `429` means "later", not a failure. The dispatcher keeps the run in its queue and shows the reason.
 
 ## Host protocol
