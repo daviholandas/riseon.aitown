@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -749,7 +750,8 @@ func (s *Service) emitItemTransitionLocked(item board.Item, prev notifiedItem, p
 	if item.Run != nil && item.Run.State == "failed" && item.Run.ID != prev.LastFailedRunID {
 		autoCorrecting := r != nil && r.FormatCorrection != nil && r.Active == nil
 		// A run the factory tries again or hands over has its own single message.
-		if !autoCorrecting && item.Run.NextStep == "" && !isHistoricalFailedRunItem(item, item.Run) {
+		// A part that fails is the Lead's to solve; the item is blocked when nobody can.
+		if !autoCorrecting && !r.planning() && item.Run.NextStep == "" && !isHistoricalFailedRunItem(item, item.Run) {
 			what, next := notifyFailureText(item, item.Run)
 			return s.emitProblemAlertLocked(item, fmt.Sprintf("%s Etapa atual: %s.", what, stageText), next, dashURL, now, false)
 		}
@@ -1033,16 +1035,18 @@ func (s *Service) clearStalledRunLocked(runID string) {
 
 func (s *Service) dailyLimitStatus(day string) (runsReached, tokensReached bool) {
 	var carry int64
-	for _, current := range s.state.data.Items {
-		if current.Active != nil && len(current.Runs) > 0 {
-			last := current.Runs[len(current.Runs)-1]
-			if last.StartedAt.Format(time.DateOnly) != day {
-				carry += s.cfg.RunTokenReserve
+	for _, item := range s.state.data.Items {
+		for _, current := range item.units() {
+			if current.Active != nil && len(current.Runs) > 0 {
+				last := current.Runs[len(current.Runs)-1]
+				if last.StartedAt.Format(time.DateOnly) != day {
+					carry += s.reserveOf(current.Active)
+				}
 			}
 		}
 	}
 	b := s.state.data.Days[day]
-	return b.Runs >= s.cfg.DailyRuns, b.Tokens+carry > s.cfg.DailyTokens-s.cfg.RunTokenReserve
+	return !s.agentMode() && b.Runs >= s.cfg.DailyRuns, b.Tokens+carry > s.cfg.DailyTokens-s.cfg.RunTokenReserve
 }
 
 func (s *Service) recordDailyLimitLocked() bool {
@@ -1116,26 +1120,28 @@ func (s *Service) checkStalledRuns(ctx context.Context) {
 	var candidates []candidate
 	s.mu.Lock()
 	ns := s.state.data.Notify
-	for k, r := range s.state.data.Items {
-		if r == nil || r.Active == nil || r.Active.Phase != "running" || len(r.Runs) == 0 {
-			continue
-		}
+	for k, item := range s.state.data.Items {
 		repo, num := splitKey(k)
-		if ns == nil || !ns.BaselineRepos[repo] || ns.StalledRuns[r.Active.ID] {
+		if item == nil || ns == nil || !ns.BaselineRepos[repo] {
 			continue
 		}
-		lastRun := r.Runs[len(r.Runs)-1]
-		if now.Sub(lastRun.StartedAt) < notifyStallThreshold {
-			continue
+		for _, r := range item.units() {
+			if r.Active == nil || r.Active.Phase != "running" || len(r.Runs) == 0 || ns.StalledRuns[r.Active.ID] {
+				continue
+			}
+			lastRun := r.Runs[len(r.Runs)-1]
+			if now.Sub(lastRun.StartedAt) < notifyStallThreshold {
+				continue
+			}
+			candidates = append(candidates, candidate{
+				k:         k,
+				repo:      repo,
+				number:    num,
+				runID:     r.Active.ID,
+				role:      r.Active.Role,
+				startedAt: lastRun.StartedAt,
+			})
 		}
-		candidates = append(candidates, candidate{
-			k:         k,
-			repo:      repo,
-			number:    num,
-			runID:     r.Active.ID,
-			role:      r.Active.Role,
-			startedAt: lastRun.StartedAt,
-		})
 	}
 	s.mu.Unlock()
 
@@ -1163,7 +1169,13 @@ func (s *Service) checkStalledRuns(ctx context.Context) {
 		}
 		s.mu.Lock()
 		r := s.state.data.Items[cand.k]
-		if r == nil || r.Active == nil || r.Active.ID != cand.runID || r.Active.Phase != "running" {
+		var unit *record
+		if r != nil {
+			if n := slices.IndexFunc(r.units(), func(u *record) bool { return u.Active != nil && u.Active.ID == cand.runID }); n >= 0 {
+				unit = r.units()[n]
+			}
+		}
+		if unit == nil || unit.Active.Phase != "running" {
 			s.mu.Unlock()
 			continue
 		}

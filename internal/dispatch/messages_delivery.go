@@ -91,31 +91,36 @@ func (s *Service) pendingBatches() (out []messageBatch, pausing []string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for k, r := range s.state.data.Items {
-		if x := r.Active; x != nil && x.Stopped && x.Pause != "" {
-			pausing = append(pausing, x.ID)
+		runs := map[string]*execution{}
+		for _, unit := range r.units() {
+			if x := unit.Active; x != nil {
+				runs[x.ID] = x
+				if x.Stopped && x.Pause != "" {
+					pausing = append(pausing, x.ID)
+				}
+			}
 		}
-		if r.PullMerged || r.Closed != nil {
-			changed := false
-			for i := range r.Messages {
-				if waitingMessage(r.Messages[i]) {
-					r.Messages[i].State, changed = board.MessageNotDelivered, true
-				}
+		ended, changed := r.PullMerged || r.Closed != nil, false
+		for i := range r.Messages {
+			if m := &r.Messages[i]; waitingMessage(*m) && (ended || (m.State == board.MessageNextRun && r.partGone(m.To))) {
+				m.State, changed = board.MessageNotDelivered, true
 			}
-			if changed {
+		}
+		if changed {
+			if ended {
 				r.Return = ""
-				if s.save() != nil {
-					return nil, nil
-				}
-				s.showMessagesLocked(k, r)
 			}
-			continue
+			if s.save() != nil {
+				return nil, nil
+			}
+			s.showMessagesLocked(k, r)
 		}
 		for _, m := range r.Messages {
 			if m.State != board.MessageSent {
 				continue
 			}
-			x := r.Active
-			running := x != nil && x.ID == m.RunID && !x.Stopped
+			x := runs[m.RunID]
+			running := x != nil && !x.Stopped
 			// The runtime does not know the run yet.
 			if running && (x.Phase == "prepare" || x.Phase == "submit") {
 				continue
@@ -129,6 +134,15 @@ func (s *Service) pendingBatches() (out []messageBatch, pausing []string) {
 		}
 	}
 	return out, pausing
+}
+
+// partGone reports a target that is a part which takes no more runs, or that left with its plan.
+func (r *record) partGone(to string) bool {
+	if to == toEngineer || to == toLead {
+		return false
+	}
+	p := r.part(to)
+	return p == nil || p.finished()
 }
 
 // tickMessages sends what waits for a running agent and reads what happened to it: one request for each run, and

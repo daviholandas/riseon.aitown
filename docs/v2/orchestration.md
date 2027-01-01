@@ -60,11 +60,11 @@ The answer is `{"role":"architect-lead","summary":"...","actions":[...]}`:
 | `return` | `part`, `text` | The part is not `delivered` or `failed`, or came back 3 times |
 | `split` | `part`, `parts` | The part is joined, or the new parts break a rule of the plan |
 | `add` | `parts` | The new parts break a rule of the plan |
-| `assign` | `part`, `agent` | The part is running, or the agent is not allowed |
-| `message` | `part`, `text` | Nothing: it waits for the next run when there is none now |
-| `stop` | `part`, `text` | The part is joined |
+| `assign` | `part`, `agent` | The part is running, already has that agent, or the agent is not allowed |
+| `message` | `part`, `text` | The part is joined or cancelled. Without a run now, it waits for the next one |
+| `stop` | `part`, `text` | The part is joined, cancelled or already failed |
 | `cancel` | `part`, `text` | Another part that is not cancelled depends on it |
-| `ask_owner` | `text` | Nothing: the card waits for the owner |
+| `ask_owner` | `text` | The task has no parts. Otherwise the card waits for the owner |
 | `replan` | `text` | The limit of new plans was reached. The item goes back to refinement |
 
 Actions are applied in order. A refused action does not undo the others, and its reason is in the next turn. A turn that changes nothing three times in a row stops the task for the owner, and so does the end of the token budget. Turns use the same budget.

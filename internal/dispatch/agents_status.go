@@ -88,9 +88,14 @@ func (c cliStatus) passedAfter(t time.Time) bool {
 	return slices.ContainsFunc(c.Models, func(m cliModelCheck) bool { return m.OK && m.CheckedAt.After(t) })
 }
 
-func (s *Service) releaseHoldsLocked(e AgentEntry) {
-	delete(s.state.data.AgentHolds, holdKey(e, holdQuota))
-	delete(s.state.data.AgentHolds, holdKey(e, holdUnknownModel))
+// releaseHoldsLocked forgets what a successful run proves wrong. A run that started before the hold proves nothing:
+// with runs at the same time it can end after another one hit the quota.
+func (s *Service) releaseHoldsLocked(e AgentEntry, started time.Time) {
+	for _, kind := range []string{holdQuota, holdUnknownModel} {
+		if h, ok := s.state.data.AgentHolds[holdKey(e, kind)]; ok && !h.Since.After(started) {
+			delete(s.state.data.AgentHolds, holdKey(e, kind))
+		}
+	}
 }
 
 // cliState is the last answer of GET /clis.

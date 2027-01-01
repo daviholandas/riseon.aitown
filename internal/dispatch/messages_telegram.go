@@ -81,8 +81,9 @@ func (a *telegramAPI) orient(ctx context.Context, req telegramRequest, now time.
 		return telegramText("Copie a mensagem e escreva a orientação depois do número.\n\n<pre>/orientar " + html.EscapeString(name) + " </pre>")
 	}
 	to, who := toEngineer, "o Engenheiro"
-	// With the specification written, the next run in Refinement is the Engineer's.
-	if (r.Active != nil && r.Active.Role == toLead) || (c.item.Stage == "refining" && !r.LeadDone && !hasSpec(c)) {
+	// The Lead of a task in parts passes it on. With the specification written, the next run in Refinement is the
+	// Engineer's.
+	if r.planning() || (r.Active != nil && r.Active.Role == toLead) || (c.item.Stage == "refining" && !r.LeadDone && !hasSpec(c)) {
 		to, who = toLead, "o Lead"
 	}
 	when := "Entra na próxima execução."
@@ -129,7 +130,7 @@ func (a *telegramAPI) runningTasks(now time.Time) telegramReply {
 	for _, k := range slices.Sorted(maps.Keys(s.state.data.Items)) {
 		r := s.state.data.Items[k]
 		repo, number := splitKey(k)
-		if r.Active == nil || s.projects[repo].Repo == "" || len(buttons) >= 8 {
+		if !r.busy() || s.projects[repo].Repo == "" || len(buttons) >= 8 {
 			continue
 		}
 		label := "#" + strconv.Itoa(number)

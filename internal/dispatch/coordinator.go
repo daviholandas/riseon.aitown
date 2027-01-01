@@ -192,13 +192,7 @@ func (a *coordinatorAPI) capacity(w http.ResponseWriter, req *http.Request) {
 		}
 		out = append(out, capacity{cli, why == "", why, runs})
 	}
-	busy := false
-	for _, r := range s.state.data.Items {
-		if r.Active != nil && (r.Active.Work == nil || (r.Active.Work.Agent != nil && r.Active.Work.Agent.CLI == cliHermes)) {
-			busy = true
-			break
-		}
-	}
+	busy := s.hermesBusyLocked()
 	why := ""
 	if !hermesReady {
 		why = "runner indisponível"

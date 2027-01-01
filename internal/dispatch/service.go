@@ -903,7 +903,7 @@ func specReady(c card) bool {
 
 func moves(c card, r *record) []string {
 	m := []string{}
-	if !c.valid || c.issue.State != "open" || (r != nil && r.Active != nil) {
+	if !c.valid || c.issue.State != "open" || r.busy() {
 		return m
 	}
 	if r != nil && len(unackedTampers(c.tampers, r.TamperAcks)) > 0 {
@@ -914,7 +914,7 @@ func moves(c card, r *record) []string {
 			slices.Contains([]string{"ready", "in-progress", "refining", "review", "pull-request"}, c.item.Stage) && specReady(c) {
 			return []string{"ready"}
 		}
-		if r != nil && r.BlockedReason == reasonRevisions {
+		if r != nil && (r.BlockedReason == reasonRevisions || r.BlockedReason == reasonPlanInvalid) {
 			// The owner decides whether the work starts over: back to Refinamento.
 			return []string{"refining"}
 		}
@@ -976,7 +976,7 @@ func (s *Service) Tick(ctx context.Context) {
 			seen[k] = true
 			s.mu.Lock()
 			rec := s.state.data.Items[k]
-			hasActive := rec != nil && (rec.Active != nil || rec.Closing != nil)
+			hasActive := rec != nil && (rec.busy() || rec.Closing != nil)
 			s.mu.Unlock()
 			passive := !hasActive && !slices.ContainsFunc(i.Labels, func(l label) bool {
 				return strings.HasPrefix(l.Name, "stage:") && l.Name != "stage:backlog" && l.Name != "stage:done"
@@ -1011,7 +1011,7 @@ func (s *Service) Tick(ctx context.Context) {
 	}
 	for k, rec := range s.state.data.Items {
 		hasKeptCheckout := rec.FormatCorrection != nil && rec.FormatCorrection.CheckoutID != ""
-		if (rec.Active != nil || hasKeptCheckout) && !seen[k] {
+		if (rec.busy() || hasKeptCheckout) && !seen[k] {
 			repo, n := splitKey(k)
 			missing = append(missing, missingEntry{k: k, repo: repo, n: n})
 		}
@@ -1042,7 +1042,7 @@ func (s *Service) Tick(ctx context.Context) {
 			s.mu.Lock()
 			rec := s.state.data.Items[m.k]
 			hasKeptCheckout := rec != nil && rec.FormatCorrection != nil && rec.FormatCorrection.CheckoutID != ""
-			if rec != nil && (rec.Active != nil || hasKeptCheckout) {
+			if rec != nil && (rec.busy() || hasKeptCheckout) {
 				s.phaseWake = false
 				if err := s.vanish(rec); err != nil {
 					s.phaseWake = false
@@ -1089,7 +1089,7 @@ func (s *Service) Tick(ctx context.Context) {
 	activeByKey := make(map[string]bool, len(cards))
 	for _, c := range cards {
 		k := key(c.repo, c.issue.Number)
-		if r := s.state.data.Items[k]; r != nil && r.Active != nil {
+		if r := s.state.data.Items[k]; r.busy() {
 			activeByKey[k] = true
 		}
 	}
@@ -1146,6 +1146,10 @@ func (s *Service) Tick(ctx context.Context) {
 		freshCards = append(freshCards, *c)
 	}
 
+	if s.tickParts(ctx, freshCards, tickStart) {
+		tickWake = true
+	}
+
 	s.mu.Lock()
 	if s.fatal != nil {
 		s.mu.Unlock()
@@ -1182,16 +1186,19 @@ const vanishedText = "A issue saiu da lista monitorada. Foi solicitada a parada 
 // vanish ends the run of an issue that is no longer listed. The runner is asked
 // to stop without letting a failure here block the tick: the slot must be freed.
 func (s *Service) vanish(r *record) error {
-	if r.Active != nil {
-		x := r.Active
-		run := &r.Runs[len(r.Runs)-1]
+	for _, unit := range r.units() {
+		x := unit.Active
+		if x == nil {
+			continue
+		}
+		run := &unit.Runs[len(unit.Runs)-1]
 		r.VanishedRuns = append(r.VanishedRuns, x.ID)
 		if x.SourceCheckoutID != "" && x.SourceCheckoutID != x.ID {
 			r.VanishedRuns = append(r.VanishedRuns, x.SourceCheckoutID)
 		}
 		run.State, run.FinishedAt, run.Error = "stopped", ptr(utcNow()), ptr(vanishedText)
 		s.clearStalledRunLocked(x.ID)
-		r.Active = nil
+		unit.Active = nil
 		r.Vanished = utcNow()
 		s.traceFinishLocal(x.ID, "stopped", vanishedText, "")
 		slog.Warn("run stopped", "run_id", x.ID, "role", x.Role, "state", "stopped", "reason", "issue_removed")
@@ -1218,10 +1225,12 @@ func (s *Service) cleanOrphanCheckouts() {
 		if r == nil {
 			continue
 		}
-		if r.Active != nil {
-			keep[r.Active.ID] = true
-			if r.Active.SourceCheckoutID != "" {
-				keep[r.Active.SourceCheckoutID] = true
+		for _, unit := range r.units() {
+			if x := unit.Active; x != nil {
+				keep[x.ID] = true
+				if x.SourceCheckoutID != "" {
+					keep[x.SourceCheckoutID] = true
+				}
 			}
 		}
 		if r.FormatCorrection != nil && r.FormatCorrection.CheckoutID != "" {
@@ -1357,30 +1366,75 @@ func (s *Service) stale() {
 func (s *Service) signalView() { close(s.changed); s.changed = make(chan struct{}) }
 
 // canStart reports whether a run may be admitted right now: one slot, the daily
-// run count and the daily token reservation.
-func (s *Service) canStart() bool {
+// run count and the daily token reservation. With the agent runtime there are no
+// slots and no run count: memory, quota and tokens are the limits.
+func (s *Service) canStart() bool { return s.canReserve(s.cfg.RunTokenReserve) }
+
+// canReserve is canStart for a run that reserves the given tokens.
+func (s *Service) canReserve(reserve int64) bool {
 	var prepActive, prepPrev int
 	if s.prepareStore != nil {
 		prepActive, prepPrev = s.prepareStore.activeRunStats()
 	}
-	return s.canStartWithPrep(prepActive, prepPrev)
+	return s.admits(prepActive, prepPrev, reserve)
 }
 
 func (s *Service) canStartWithPrep(prepActive, prepPrev int) bool {
+	return s.admits(prepActive, prepPrev, s.cfg.RunTokenReserve)
+}
+
+func (s *Service) admits(prepActive, prepPrev int, reserve int64) bool {
 	day := utcNow().Format(time.DateOnly)
 	active := prepActive
 	carry := int64(prepPrev) * s.cfg.RunTokenReserve
-	for _, current := range s.state.data.Items {
-		if current.Active != nil {
-			active++
-			last := current.Runs[len(current.Runs)-1]
-			if last.StartedAt.Format(time.DateOnly) != day {
-				carry += s.cfg.RunTokenReserve
+	for _, item := range s.state.data.Items {
+		for _, current := range item.units() {
+			if current.Active != nil {
+				active++
+				last := current.Runs[len(current.Runs)-1]
+				if last.StartedAt.Format(time.DateOnly) != day {
+					carry += s.reserveOf(current.Active)
+				}
 			}
 		}
 	}
 	b := s.state.data.Days[day]
-	return active < s.cfg.Concurrent && b.Runs < s.cfg.DailyRuns && b.Tokens+carry <= s.cfg.DailyTokens-s.cfg.RunTokenReserve
+	if !s.agentMode() && (active >= s.cfg.Concurrent || b.Runs >= s.cfg.DailyRuns) {
+		return false
+	}
+	return b.Tokens+carry <= s.cfg.DailyTokens-reserve
+}
+
+// reserveOf is what a run holds of the token budgets until it ends.
+func (s *Service) reserveOf(x *execution) int64 {
+	if x.Reserve > 0 {
+		return x.Reserve
+	}
+	return s.cfg.RunTokenReserve
+}
+
+// taskLeftLocked is what a new run of this record may still take from the budget of its task.
+func (s *Service) taskLeftLocked(r *record) int64 {
+	item := r.task()
+	left := s.cfg.TaskTokenLimit - item.taskTokens(s.cfg.RunTokenReserve)
+	for _, unit := range item.units() {
+		if unit != r && unit.Active != nil {
+			left -= s.reserveOf(unit.Active)
+		}
+	}
+	return left
+}
+
+// hermesBusyLocked reports a run on Hermes: that runner takes one at a time.
+func (s *Service) hermesBusyLocked() bool {
+	for _, item := range s.state.data.Items {
+		for _, unit := range item.units() {
+			if x := unit.Active; x != nil && x.Work != nil && x.Work.Agent.CLI == cliHermes {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // canStartFor checks project pause before slot and daily budget limits.
@@ -1430,7 +1484,7 @@ func (s *Service) beginExecution(ctx context.Context, c card, r *record, role, d
 			return err
 		}
 	}
-	if !s.canStart() {
+	if !s.canStart() || (plan != nil && plan.Agent.CLI == cliHermes && s.hermesBusyLocked()) {
 		return s.wait(r)
 	}
 	return s.start(ctx, c, r, role, digest, base, prompt, fc, plan)
@@ -1455,6 +1509,10 @@ func (s *Service) start(ctx context.Context, c card, r *record, role, digest, ba
 	if plan != nil {
 		x.Correction, x.Refunded = fc, role == "engineer" && r.RevisionRefunded
 	}
+	if p := r.own; p != nil && p.State == board.PartJoining {
+		// This run resolves the conflict of joining the part into the task branch.
+		x.Join = &joinIntent{Part: p.ID, Parent: r.parent.Plan.Head, Commit: r.branchHead()}
+	}
 	r.Active = x
 	r.FormatCorrection = nil
 	r.LastItem = &c.item
@@ -1474,14 +1532,23 @@ func (s *Service) start(ctx context.Context, c card, r *record, role, digest, ba
 		run := &r.Runs[len(r.Runs)-1]
 		// A run that only corrects its answer changes nothing, so it takes no instructions.
 		if fc == nil {
-			x.Prompt = r.withInstructions(x.Prompt, role, id)
+			to := role
+			if r.own != nil {
+				to = r.own.ID
+			}
+			x.Prompt = r.task().withInstructions(x.Prompt, to, id)
 		}
-		if s.assignAgentLocked(c, r, x, run, *plan) {
+		// A change of agent of a part does not call the owner: one message is enough for a task.
+		if s.assignAgentLocked(c, r, x, run, *plan) && r.parent == nil {
 			changeQueued = s.notifyAgentChangeLocked(c, *run)
 		}
 	}
+	if r.own != nil {
+		// A part holds what its run may spend, not the guess for a run of unknown size.
+		x.Reserve = x.Work.TokenLimit
+	}
 	b.Runs++
-	b.Tokens += s.cfg.RunTokenReserve
+	b.Tokens += s.reserveOf(x)
 	s.state.data.Days[day] = b
 	for d := range s.state.data.Days {
 		if d < utcNow().AddDate(0, 0, -2).Format(time.DateOnly) {
@@ -1544,6 +1611,9 @@ func (s *Service) stopRun(ctx context.Context, r *record) error {
 
 func (s *Service) block(ctx context.Context, c card, r *record, reason string) error {
 	s.discardCorrection(c, r)
+	if r.parent != nil {
+		return s.unitBlock(ctx, c, r, reason)
+	}
 	r.BlockedReason = reason
 	r.BlockPending = true
 	if err := s.save(); err != nil {
@@ -1597,10 +1667,11 @@ func (s *Service) finishRun(ctx context.Context, c card, r *record, state, reaso
 	if state == "succeeded" {
 		s.recordProviderRecoveredLocked(run.Provider)
 		if x.Work != nil {
-			s.releaseHoldsLocked(*x.Work.Agent)
+			s.releaseHoldsLocked(*x.Work.Agent, run.StartedAt)
 		}
 	} else if state == "failed" && run.FailureKind == "login" && run.NextStep == "" {
-		loginQueued = s.recordLoginExpiredLocked(c, r, run, r.BlockedReason, r.BlockPending)
+		// A part that fails does not block the item.
+		loginQueued = s.recordLoginExpiredLocked(c, r, run, r.BlockedReason, r.BlockPending && r.parent == nil)
 	}
 	r.Active = nil
 	r.HaltReason = ""
@@ -1739,7 +1810,7 @@ func (s *Service) entry(c card) (board.Item, board.Detail) {
 				events = append(events, board.Event{At: r.PullOpenedAt, Kind: "pr_opened", Text: "PR aberto.", URL: &i.PR.URL})
 			}
 		}
-		runs = append(runs, r.Runs...)
+		runs = append(runs, r.allRuns()...)
 		for idx := range runs {
 			if runs[idx].Summary != nil {
 				runs[idx].Summary = ptr(sanitizeTraceText(*runs[idx].Summary, traceMaxOutputBytes))
@@ -1771,9 +1842,7 @@ func (s *Service) entry(c card) (board.Item, board.Detail) {
 				events = append(events, board.Event{At: *run.FinishedAt, Kind: "run_finished", Text: run.Role + " · " + run.State})
 			}
 		}
-		if n := len(runs); n > 0 {
-			i.Run = &runs[n-1]
-		}
+		i.Run = shownRun(runs)
 		if r.BlockPending {
 			i.Blocked = true
 		}
@@ -1871,9 +1940,17 @@ func (s *Service) entry(c card) (board.Item, board.Detail) {
 		}
 		i.Problem = classifyProblemWithState(recordedReason, fk, provider, hasProblems, st)
 	}
+	// A part that failed is the Lead's to solve while the item goes on.
+	if r.planning() && !i.Blocked {
+		i.Problem = nil
+		i.NeedsOwner = i.NeedsOwner || r.Question != ""
+	}
 	i.WorkStatus = s.computeWorkStatus(c, r, i)
+	if status := partsStatus(r, i); status != nil {
+		i.WorkStatus = status
+	}
 	slices.SortStableFunc(events, func(a, b board.Event) int { return a.At.Compare(b.At) })
-	return i, board.Detail{Item: i, Body: c.issue.Body, Runs: runs, Events: events, Messages: r.shownMessages()}
+	return i, board.Detail{Item: i, Body: c.issue.Body, Runs: runs, Events: events, Plan: s.planView(c, r, runs), Messages: r.shownMessages()}
 }
 
 // refreshItem republishes one item right after a write, so the board and the
@@ -2055,7 +2132,7 @@ func (s *Service) routeRuns() {
 		if r == nil {
 			continue
 		}
-		for _, run := range r.Runs {
+		for _, run := range r.allRuns() {
 			if isRuntimeCLI(run.CLI) {
 				s.routes.add(run.ID)
 			}

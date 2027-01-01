@@ -333,6 +333,9 @@ func (s *Service) pendingTampers(c card, r *record) ([]tamper, error) {
 // another actor, a sensitive label applied by anyone, a block, a history that
 // cannot be attributed, or the issue leaving the open state stops the run.
 func (s *Service) controlHold(ctx context.Context, c card, r *record) (card, error) {
+	if r.parent != nil {
+		return s.unitControlHold(ctx, c, r)
+	}
 	fresh, err := s.readCard(ctx, c.repo, c.issue.Number)
 	if err != nil {
 		return c, err
@@ -482,7 +485,9 @@ func (s *Service) advanceWithHealth(ctx context.Context, c *card, runnerOK bool)
 		if err != nil {
 			return err
 		}
-		if p == nil || (r.Head != p.Head.SHA && !(c.item.Stage == "in-progress" && r.UnpublishedHead != "" && r.UnpublishedHead == p.Head.SHA)) || (r.Pull != 0 && r.Pull != p.Number) {
+		// A join of the parts is recorded before it is pushed.
+		joining := p != nil && r.planning() && r.Plan.Join != nil && r.Plan.Join.Commit == p.Head.SHA
+		if p == nil || (r.Head != p.Head.SHA && !joining && !(c.item.Stage == "in-progress" && r.UnpublishedHead != "" && r.UnpublishedHead == p.Head.SHA)) || (r.Pull != 0 && r.Pull != p.Number) {
 			return s.block(ctx, *c, r, reasonBranch)
 		}
 		if r.UnpublishedHead != "" && (c.item.Stage != "in-progress" || p.Head.SHA != r.UnpublishedHead) {
@@ -550,6 +555,9 @@ func (s *Service) advanceWithHealth(ctx context.Context, c *card, runnerOK bool)
 		return nil
 	}
 	if r.Return != "" {
+		if r.busy() {
+			return nil
+		}
 		return s.returnItem(ctx, *c, r, p)
 	}
 	switch c.item.Stage {
@@ -593,7 +601,7 @@ func (s *Service) advanceWithHealth(ctx context.Context, c *card, runnerOK bool)
 					return err
 				}
 			} else {
-				prompt, fits := fitCorrectionPrompt(*c, "lead", fc.Problems, fc.Previous, "")
+				prompt, fits := fitCorrectionPrompt(*c, "lead", fc.Problems, fc.Previous, s.planPrompt(r))
 				if !fits {
 					reason := formatOutputRejection("lead", fc.Problems)
 					s.discardCorrection(*c, r)
@@ -602,7 +610,7 @@ func (s *Service) advanceWithHealth(ctx context.Context, c *card, runnerOK bool)
 				return s.beginExecution(ctx, *c, r, "lead", digest, base, prompt, fc)
 			}
 		}
-		prompt, fits := fitPrompt(*c, "lead", r.planNote(), "")
+		prompt, fits := fitPrompt(*c, "lead", r.planNote(), s.planPrompt(r))
 		if !fits {
 			return s.block(ctx, *c, r, reasonPromptSize)
 		}
@@ -620,6 +628,16 @@ func (s *Service) advanceWithHealth(ctx context.Context, c *card, runnerOK bool)
 			if err != nil {
 				return err
 			}
+		}
+		if s.agentMode() {
+			if _, err := approvedPlan(c.issue.Body, r.PlanDigest); err != nil {
+				// A new specification replaces the block, also when the item already had one.
+				r.LeadDone, r.ReplanNote = false, planInvalidNote
+				return s.block(ctx, *c, r, reasonPlanInvalid)
+			}
+		}
+		if handled, err := s.planFlow(ctx, *c, r, base); handled || err != nil {
+			return err
 		}
 		if c.item.Stage == "ready" {
 			// A paused project stays in Pronto with no label change or wait event.
@@ -835,6 +853,9 @@ func (s *Service) resume(ctx context.Context, c card, r *record) error {
 	x := r.Active
 	run := &r.Runs[len(r.Runs)-1]
 	ck := s.checkout(c, x.ID)
+	if r.parent != nil && (x.Stopped || unitHold(c, r.parent) != "") {
+		return s.stopUnit(ctx, c, r)
+	}
 	if x.Stopped || c.issue.State != "open" || !c.valid || c.item.Blocked {
 		if x.Phase == "running" || x.Phase == "submit" {
 			receipt, err := s.runnerFor(x.ID).call(ctx, "DELETE", x.ID, nil)
@@ -846,7 +867,7 @@ func (s *Service) resume(ctx context.Context, c card, r *record) error {
 			}
 			if err == nil {
 				x.Result = receipt
-				s.account(run, receipt)
+				s.accountReserve(run, receipt, s.reserveOf(x))
 			}
 		}
 		if pausedRun(c, r) {
@@ -977,19 +998,27 @@ func (s *Service) resume(ctx context.Context, c card, r *record) error {
 		return nil
 	case "submit", "running":
 		// Read again before the agent starts: a control applied since the tick's
-		// read holds, and nothing is submitted under a stale decision.
-		fresh, err := s.controlHold(ctx, c, r)
-		if err != nil {
-			return err
-		}
-		if r.Active == nil || r.Active.Stopped {
-			return nil
-		}
-		digest, _, err := s.instructions(ctx, fresh)
-		if err != nil && !errors.Is(err, errUntrusted) {
-			return err
-		}
+		// read holds, and nothing is submitted under a stale decision. A part that
+		// already runs is followed with the tick's read, so that many parts do not
+		// each read the issue again.
+		fresh, digest := c, contentVersion(c.issue)
 		stage := map[string]string{"lead": "refining", "engineer": "in-progress", "reviewer": "review"}[x.Role]
+		if r.parent != nil {
+			stage = "in-progress"
+		}
+		if r.parent == nil || x.Phase == "submit" {
+			var err error
+			if fresh, err = s.controlHold(ctx, c, r); err != nil {
+				return err
+			}
+			if r.Active == nil || r.Active.Stopped {
+				return nil
+			}
+			digest, _, err = s.instructions(ctx, fresh)
+			if err != nil && !errors.Is(err, errUntrusted) {
+				return err
+			}
+		}
 		if digest != x.Digest || fresh.item.Stage != stage || fresh.item.Blocked || fresh.issue.State != "open" {
 			if stopErr := s.stopRun(ctx, r); stopErr != nil {
 				return stopErr
@@ -1044,7 +1073,7 @@ func (s *Service) resume(ctx context.Context, c card, r *record) error {
 			return s.save()
 		}
 		x.Result = receipt
-		s.account(run, receipt)
+		s.accountReserve(run, receipt, s.reserveOf(x))
 		s.tracePhase(x.ID, "ok", receivedPhase(x))
 		x.Phase = "returned"
 		if err := s.save(); err != nil {
@@ -1065,6 +1094,11 @@ func (s *Service) resume(ctx context.Context, c card, r *record) error {
 }
 
 func (s *Service) account(run *board.Run, v result) {
+	s.accountReserve(run, v, s.cfg.RunTokenReserve)
+}
+
+// accountReserve replaces what a run reserved by what it used.
+func (s *Service) accountReserve(run *board.Run, v result, reserve int64) {
 	run.InputTokens, run.OutputTokens = v.Input, v.Output
 	run.UsageUnknown = run.CLI != "" && !v.UsageKnown
 	run.FreshInputTokens, run.CachedInputTokens = v.FreshInput, v.CachedInput
@@ -1075,7 +1109,7 @@ func (s *Service) account(run *board.Run, v result) {
 		if v.UsageKnown {
 			b.Tokens += v.Input + v.Output
 		} else {
-			b.Tokens += s.cfg.RunTokenReserve
+			b.Tokens += reserve
 		}
 		s.state.data.Days[nowDay] = b
 	}
@@ -1083,7 +1117,7 @@ func (s *Service) account(run *board.Run, v result) {
 		return
 	}
 	b := s.state.data.Days[day]
-	b.Tokens += v.Input + v.Output - s.cfg.RunTokenReserve
+	b.Tokens += v.Input + v.Output - reserve
 	s.state.data.Days[day] = b
 }
 
@@ -1106,8 +1140,8 @@ func (s *Service) applyResult(ctx context.Context, c card, r *record, ck checkou
 		run.FailureKind, run.RetryAt = failureKind(x.Result), failureRetryAt(x.Result)
 		return s.finish(ctx, c, r, "failed", runFailure(x.Result))
 	}
-	if used := x.Result.Input + x.Result.Output; used > s.cfg.RunTokenReserve {
-		warning := fmt.Sprintf("A execução excedeu a reserva de tokens (run_token_reserve: %d; usados: %d).", s.cfg.RunTokenReserve, used)
+	if used := x.Result.Input + x.Result.Output; used > s.reserveOf(x) {
+		warning := fmt.Sprintf("A execução excedeu a reserva de tokens (run_token_reserve: %d; usados: %d).", s.reserveOf(x), used)
 		if run.Warning == nil || *run.Warning != warning {
 			run.Warning = &warning
 			slog.Warn("run exceeded token reserve", "repo", c.repo, "issue", c.issue.Number, "run_id", x.ID, "role", x.Role, "tokens", used, "reserve", s.cfg.RunTokenReserve)
@@ -1141,14 +1175,23 @@ func (s *Service) applyResult(ctx context.Context, c card, r *record, ck checkou
 	if fresh.issue.State != "open" || fresh.item.Blocked {
 		return s.finish(ctx, fresh, r, "stopped", reasonStopped)
 	}
-	output, problems := parseRoleOutput(x.Role, x.Result.Summary)
+	answer := x.Role
+	if r.parent != nil && r.own == nil {
+		answer = "turn"
+	}
+	output, problems := parseRoleOutput(answer, x.Result.Summary)
+	// In the publish phase the answer was already accepted, and its own run counts against the budget by now.
+	if len(problems) == 0 && answer == "lead" && x.Phase == "returned" {
+		problems = s.checkLeadPlanLocked(r, output.lead)
+	}
 	if len(problems) > 0 {
 		run.Problems = problems
-		reason := formatOutputRejection(x.Role, problems)
+		reason := formatOutputRejection(answer, problems)
 		// Allow one durable automatic correction per attempt. Lead and Reviewer
 		// are read-only; Engineer keeps its local checkout without pushing
 		// unvalidated work to GitHub via UnpublishedHead.
-		canCorrect := !x.IsCorrection && digest == x.Digest
+		// A conflict has a checkout of its own, which a correction would not find.
+		canCorrect := !x.IsCorrection && digest == x.Digest && x.Join == nil
 		switch x.Role {
 		case "lead":
 			canCorrect = canCorrect && fresh.item.Stage == "refining" && (!hasSpec(fresh) || r.ReplanNote != "")
@@ -1159,6 +1202,9 @@ func (s *Service) applyResult(ctx context.Context, c card, r *record, ck checkou
 		}
 		if canCorrect {
 			suffix := ""
+			if x.Role == "lead" {
+				suffix = s.planPrompt(r)
+			}
 			if x.Role == "reviewer" {
 				suffix = "\n\nExact head: " + x.Parent + "\nInitial base: " + r.InitialBase
 			}
@@ -1191,6 +1237,9 @@ func (s *Service) applyResult(ctx context.Context, c card, r *record, ck checkou
 	}
 	cleanSummary := cleanOwnerText(output.summary, 6000)
 	run.Summary = &cleanSummary
+	if r.parent != nil {
+		return s.applyUnitResult(ctx, fresh, r, ck, output, digest)
+	}
 	switch x.Role {
 	case "lead":
 		if fresh.item.Stage != "refining" {
@@ -1231,6 +1280,10 @@ func (s *Service) applyResult(ctx context.Context, c card, r *record, ck checkou
 			}
 		}
 		r.LeadDone, r.ReplanNote = true, ""
+		r.PlanDigest = ""
+		if s.agentMode() && dividesWork(output.lead.Plan) {
+			r.PlanDigest = planBlockDigest(x.Prompt)
+		}
 		if output.lead.Sensitive && !fresh.item.Sensitive {
 			if err = s.labels(ctx, fresh, "", []string{"sensitive"}, nil); err != nil {
 				return err
@@ -1465,17 +1518,7 @@ func (s *Service) deliver(ctx context.Context, c card, r *record, ck checkout, s
 			return err
 		}
 		c = fresh
-		title := "Factory: " + c.issue.Title
-		body := "Refs #" + strconv.Itoa(c.issue.Number) + "\n\nThis pull request requires human merge."
-		err = s.g.createPull(ctx, c.repo, title, branch(c.issue.Number), base, body, !r.DraftUnsupported)
-		if errors.Is(err, errDraftUnsupported) {
-			r.DraftUnsupported = true
-			if saveErr := s.save(); saveErr != nil {
-				return saveErr
-			}
-			err = s.g.createPull(ctx, c.repo, title, branch(c.issue.Number), base, body, false)
-		}
-		if err != nil {
+		if err := s.openPull(ctx, c, r, base); err != nil {
 			return err
 		}
 		p, err = s.g.findPull(ctx, c.repo, branch(c.issue.Number), base, s.cfg.AppBot)

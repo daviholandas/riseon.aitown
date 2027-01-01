@@ -11,7 +11,9 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -31,6 +33,51 @@ type agentStep struct {
 
 type agentRun struct {
 	ID, Role, CLI, Model, Prompt string
+}
+
+// A task in parts: how the dispatcher names the part of a run and shows a Lead turn what was delivered.
+const (
+	threeParts    = "Receipt in three parts"
+	leadTurnStart = "You are the Lead of an authorized task that is divided into parts."
+)
+
+var (
+	partOfRun     = regexp.MustCompile(`\nYour part: ([a-z0-9-]+) — `)
+	deliveredPart = regexp.MustCompile(`(?m)^- ([a-z0-9-]+): delivered,`)
+)
+
+// threePartPlan is a plan of two parts at once and one that waits for both.
+func threePartPlan() map[string]any {
+	part := func(id string, deps ...string) map[string]any {
+		return map[string]any{"id": id, "title": "Part " + id, "task": "Write src/" + id + ".txt.",
+			"files": []string{"src/" + id + ".txt"}, "acceptance": []string{"The file exists."},
+			"depends_on": append([]string{}, deps...), "agent": nil, "token_budget": 10000}
+	}
+	return map[string]any{"contract": "Each part writes its own file.", "parts": []any{part("a"), part("b"), part("c", "a", "b")}}
+}
+
+// leadAnswer is the specification, with a plan for the task in parts, or the decisions of a Lead turn.
+func leadAnswer(prompt string) string {
+	var out map[string]any
+	if strings.HasPrefix(prompt, leadTurnStart) {
+		actions := []any{}
+		for _, m := range deliveredPart.FindAllStringSubmatch(prompt, -1) {
+			actions = append(actions, map[string]any{"action": "accept", "part": m[1]})
+		}
+		out = map[string]any{"role": "architect-lead", "summary": "Decided", "actions": actions}
+	} else {
+		out = map[string]any{"role": "architect-lead", "summary": "Spec ready", "spec_path": "specs/spec.md",
+			"spec_markdown": "Plan the change", "acceptance_criteria": []string{"Exercise the behavior"},
+			"owner_questions": []string{}, "sensitive": false, "sensitive_reasons": []string{}}
+		if strings.Contains(prompt, threeParts) {
+			out["plan"] = threePartPlan()
+		}
+	}
+	body, err := json.Marshal(out)
+	if err != nil {
+		panic(err)
+	}
+	return string(body)
 }
 
 type fakeRuntime struct {
@@ -110,13 +157,16 @@ func (f *fakeRuntime) run(run agentRun) (map[string]any, error) {
 	files := step.files
 	switch run.Role {
 	case "lead":
-		result["summary"] = `{"role":"architect-lead","summary":"Spec ready","spec_path":"specs/spec.md","spec_markdown":"Plan the change","acceptance_criteria":["Exercise the behavior"],"owner_questions":[],"sensitive":false,"sensitive_reasons":[]}`
+		result["summary"] = leadAnswer(run.Prompt)
 	case "reviewer":
 		result["summary"] = `{"role":"reviewer","summary":"Reviewed the exact head","approved":true,"findings":[]}`
 	default:
 		result["summary"] = `{"role":"engineer","summary":"Implemented the change","tests_run":[{"command":"sh tests/run.sh","passed":true,"details":""}],"risks":[],"blocked":false,"blocked_reason":null}`
 		if step.question != "" {
 			result["summary"] = fmt.Sprintf(`{"role":"engineer","summary":"Waiting","tests_run":[],"risks":[],"blocked":true,"blocked_reason":%q}`, step.question)
+		}
+		if m := partOfRun.FindStringSubmatch(run.Prompt); m != nil && files == nil && step.failure == "" {
+			files = map[string]string{"src/" + m[1] + ".txt": m[1] + "\n"}
 		}
 		if files == nil && step.failure == "" {
 			files = map[string]string{fmt.Sprintf("src/work-%d.txt", len(f.runs)): "work\n"}
@@ -298,22 +348,80 @@ func TestAgentRuntimeStuckAgentIsTriedTwice(t *testing.T) {
 	}
 }
 
+// leadOnRuntime puts the Lead on a CLI of the fake runtime until the scenario ends.
+func leadOnRuntime(t *testing.T) {
+	t.Helper()
+	version := func() any {
+		roles := api.json(t, "GET", "/api/v1/clis", nil, 200)["roles"].([]any)
+		for _, raw := range roles {
+			if role := raw.(map[string]any); str(role, "role") == "lead" {
+				return role["version"]
+			}
+		}
+		t.Fatal("no Lead role")
+		return nil
+	}
+	api.json(t, "PUT", "/api/v1/clis/roles/lead", map[string]any{"version": version(),
+		"entries": []map[string]string{{"cli": "claude", "provider": "anthropic", "model": "claude-sonnet-5-6"}}}, 200)
+	t.Cleanup(func() { api.json(t, "DELETE", "/api/v1/clis/roles/lead", map[string]any{"version": version()}, 200) })
+}
+
+// A task of three parts, two of them at once, becomes one pull request.
+func TestAgentRuntimeTaskInParts(t *testing.T) {
+	if runtimeFake == nil {
+		t.Skip("the agent runtime phase runs with E2E_AGENTS=1")
+	}
+	leadOnRuntime(t)
+	first := runtimeFake.count()
+	n := api.create(t, "feature", threeParts, "The receipt needs three files.\n")
+	t.Cleanup(func() {
+		api.json(t, "POST", api.itemPath(n)+"/close", map[string]any{"outcome": "cancelled"}, 200)
+		awaitAgents(t, n, "the item to close", func(item map[string]any) bool { return item["closed"] != nil })
+	})
+	api.move(t, n, "backlog", "refining")
+	awaitAgents(t, n, "the plan", func(item map[string]any) bool {
+		moves, _ := item["allowed_moves"].([]any)
+		return slices.Contains(moves, any("ready"))
+	})
+	api.move(t, n, "refining", "ready")
+	item := awaitAgents(t, n, "the pull request", atStage("review"))
+	var order []string
+	for _, run := range runtimeFake.since(first, "engineer") {
+		if m := partOfRun.FindStringSubmatch(run.Prompt); m != nil {
+			order = append(order, m[1])
+		}
+	}
+	if len(order) != 3 || order[2] != "c" {
+		t.Fatalf("runs of the parts: %v", order)
+	}
+	for _, id := range []string{"a", "b", "c"} {
+		if got := branchFile(t, branchName(n), "src/"+id+".txt"); got != id+"\n" {
+			t.Fatalf("part %s on the task branch: %q", id, got)
+		}
+	}
+	plan, _ := api.detail(t, n)["plan"].(map[string]any)
+	if parts, _ := plan["parts"].([]any); len(parts) != 3 {
+		t.Fatalf("plan of the item page: %v", plan)
+	}
+	head := branchHead(t, branchName(n))
+	gh.setCheck(head, "build", "github-actions", "completed", "success")
+	awaitAgents(t, n, "the review", atStage("pull-request"))
+	if got := clis(runtimeFake.since(first, "reviewer")); !slices.Equal(got, []string{"agy"}) {
+		t.Fatalf("reviewer runs: %v", got)
+	}
+	if err := gh.merge(prNumber(item), head); err != nil {
+		t.Fatal(err)
+	}
+	awaitAgents(t, n, "the end of the part branches", func(item map[string]any) bool {
+		branches, err := git(path.Join(gitRoot, repo+".git"), "for-each-ref", "--format=%(refname)", "refs/heads/"+branchName(n)+"-part-*")
+		return err == nil && str(item, "stage") == "staging" && strings.TrimSpace(branches) == ""
+	})
+}
+
 // CI that keeps failing goes back to the Lead for a new plan.
 func TestAgentRuntimeFailingChecksGoToTheLead(t *testing.T) {
 	if runtimeFake != nil {
-		version := func() any {
-			roles := api.json(t, "GET", "/api/v1/clis", nil, 200)["roles"].([]any)
-			for _, raw := range roles {
-				if role := raw.(map[string]any); str(role, "role") == "lead" {
-					return role["version"]
-				}
-			}
-			t.Fatal("no Lead role")
-			return nil
-		}
-		api.json(t, "PUT", "/api/v1/clis/roles/lead", map[string]any{"version": version(),
-			"entries": []map[string]string{{"cli": "claude", "provider": "anthropic", "model": "claude-sonnet-5-6"}}}, 200)
-		t.Cleanup(func() { api.json(t, "DELETE", "/api/v1/clis/roles/lead", map[string]any{"version": version()}, 200) })
+		leadOnRuntime(t)
 	}
 	n, first := agentBug(t, "A check that never passes")
 	failed := map[string]bool{}

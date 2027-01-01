@@ -3,6 +3,7 @@ package dispatch
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"math"
 	"net/http"
@@ -35,6 +36,8 @@ const (
 	maxMessages        = 200
 )
 
+const refusedFinished = "Esta parte já terminou."
+
 var messageIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 
 // messageError is a refusal, with the status of the API and a text for the owner.
@@ -55,14 +58,18 @@ func (s *Service) addMessageLocked(ctx context.Context, c card, r *record, m boa
 }
 
 // messageTarget says whether a message can be addressed to "to", and gives its run that takes instructions now,
-// or nil. The parts add their own here.
+// or nil.
 func messageTarget(r *record, to string) (*execution, bool) {
-	if to != toEngineer && to != toLead {
+	x, role := r.Active, to
+	if p := r.part(to); p != nil {
+		x, role = p.Work.Active, toEngineer
+	} else if to != toEngineer && to != toLead {
 		return nil, false
+	} else if to == toLead && x == nil && r.LeadRec != nil {
+		x = r.LeadRec.Active
 	}
-	x := r.Active
 	// A run that only corrects the format of its answer is told not to change anything.
-	if x == nil || x.Role != to || x.Work == nil || x.IsCorrection || x.Stopped ||
+	if x == nil || x.Role != role || x.Work == nil || x.IsCorrection || x.Stopped ||
 		!slices.Contains([]string{"prepare", "submit", "running"}, x.Phase) {
 		return nil, true
 	}
@@ -124,6 +131,13 @@ func (s *Service) addMessage(ctx context.Context, c card, r *record, m board.Mes
 	if _, known := messageTarget(r, m.To); !known {
 		return none, refuse(http.StatusBadRequest, "Destinatário desconhecido.")
 	}
+	part := r.part(m.To)
+	switch {
+	case part != nil && part.finished():
+		return none, refuse(http.StatusConflict, refusedFinished)
+	case m.To == toEngineer && m.Mode != modeAdjust && r.planning():
+		return none, refuse(http.StatusConflict, "Esta tarefa está dividida em partes. Escolha uma parte ou o Lead.")
+	}
 	waiting := 0
 	for _, old := range r.Messages {
 		if waitingMessage(old) {
@@ -153,6 +167,11 @@ func (s *Service) addMessage(ctx context.Context, c card, r *record, m board.Mes
 		}
 	}
 	r.Messages = trimMessages(append(r.Messages, m))
+	// A part that ended its run only works again when the Lead returns it.
+	if part != nil && m.From == fromOwner && (part.State == board.PartDelivered || part.State == board.PartFailed) {
+		text, _ := json.Marshal(m.Text)
+		r.Plan.News = append(r.Plan.News, fmt.Sprintf("The owner wrote to part %s, which reads it if you return it: %s", part.ID, text))
+	}
 	r.LastItem = &c.item
 	if err := s.save(); err != nil {
 		return none, err
@@ -224,13 +243,10 @@ func instructionLine(m board.Message) string {
 	return "- " + who + ": " + string(text) + "\n"
 }
 
-// withInstructions adds what waits for the role of a new run to its prompt.
-func (r *record) withInstructions(prompt, role, runID string) string {
-	// The roles of a run and the targets of a message have the same names; the Reviewer takes no instructions.
-	if role != toEngineer && role != toLead {
-		return prompt
-	}
-	list := r.takeFitting(role, runID, maxPromptBytes-len(prompt)-len(instructionsHead)-len(instructionsEnd))
+// withInstructions adds what waits for a part, the Engineer or the Lead to the prompt of its new run. Nothing can
+// be addressed to the Reviewer.
+func (r *record) withInstructions(prompt, to, runID string) string {
+	list := r.takeFitting(to, runID, maxPromptBytes-len(prompt)-len(instructionsHead)-len(instructionsEnd))
 	if len(list) == 0 {
 		return prompt
 	}
@@ -260,21 +276,23 @@ func (s *Service) endRunMessages(r *record, x *execution, run *board.Run) {
 	if !s.agentMode() {
 		return
 	}
+	item := r.task()
 	// Also a blocked run: the next one needs the instruction beside the answer of the owner. A format correction
 	// has the work on the branch already, and its run takes no instructions.
 	corrected := x.Failure != nil && x.Failure.Correction != nil
 	if run.State != "succeeded" && !corrected {
-		r.releaseInstructions(x.ID)
+		item.releaseInstructions(x.ID)
 	}
-	if run.Summary == nil {
+	// The summary of a Lead turn is in the list of its decisions.
+	if run.Summary == nil || (r.parent != nil && r.own == nil) {
 		return
 	}
 	id := "run-" + run.ID
 	text := truncateRunes(cleanMessageText(*run.Summary), maxMessageRunes)
-	if text == "" || slices.ContainsFunc(r.Messages, func(m board.Message) bool { return m.ID == id }) {
+	if text == "" || slices.ContainsFunc(item.Messages, func(m board.Message) bool { return m.ID == id }) {
 		return
 	}
-	r.Messages = trimMessages(append(r.Messages, board.Message{ID: id, At: utcNow(), From: fromAgent, To: fromOwner,
+	item.Messages = trimMessages(append(item.Messages, board.Message{ID: id, At: utcNow(), From: fromAgent, To: fromOwner,
 		Mode: modeGuide, Text: text, State: board.MessageDelivered, RunID: run.ID}))
 }
 

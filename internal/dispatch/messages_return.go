@@ -120,7 +120,7 @@ func (s *Service) returnItem(ctx context.Context, c card, r *record, p *pull) er
 	case r.Return == returnScope:
 		s.discardCorrection(c, r)
 		r.ReadyDigest, r.ReadyAt, r.TelegramReady = "", time.Time{}, ""
-		r.LeadDone, r.ReplanNote = false, scopeReplanNote
+		r.LeadDone, r.ReplanNote, r.Question = false, scopeReplanNote, ""
 		// Work saved by the paused run is the head of the branch from now on.
 		if r.Head != "" && r.UnpublishedHead != "" && p != nil && p.Head.SHA == r.UnpublishedHead {
 			r.Head, r.UnpublishedHead = r.UnpublishedHead, ""
@@ -136,6 +136,8 @@ func (s *Service) returnItem(ctx context.Context, c card, r *record, p *pull) er
 			if err := s.labels(ctx, c, "refining", nil, nil); err != nil {
 				return err
 			}
+			// The rest of this tick still has the old stage of the item.
+			s.bumpItemEpochLocked(key(c.repo, c.issue.Number))
 		}
 	}
 	r.Return = ""

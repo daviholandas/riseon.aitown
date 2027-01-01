@@ -22,6 +22,8 @@ type leadOutput struct {
 	Questions []string
 	Sensitive bool
 	Reasons   []string
+	Plan      *planSpec
+	HasPlan   bool
 }
 
 func (o leadOutput) markdown() string {
@@ -47,6 +49,9 @@ func (o leadOutput) markdown() string {
 			body += "- " + v + "\n"
 		}
 	}
+	if dividesWork(o.Plan) {
+		body += o.Plan.section()
+	}
 	return body
 }
 
@@ -60,6 +65,7 @@ type roleOutput struct {
 	approved      bool
 	findings      string
 	findingCounts map[string]int
+	actions       []board.LeadAction
 }
 
 type problemList []board.RunProblem
@@ -98,7 +104,7 @@ func jsonTypePT(raw json.RawMessage) string {
 }
 
 func formatOutputRejection(role string, problems []board.RunProblem) string {
-	label := map[string]string{"lead": "Lead", "engineer": "Engineer", "reviewer": "Reviewer"}[role]
+	label := map[string]string{"lead": "Lead", "engineer": "Engineer", "reviewer": "Reviewer", "turn": "Lead"}[role]
 	if label == "" {
 		label = "papel"
 	}
@@ -447,6 +453,10 @@ func parseRoleOutput(role, raw string) (roleOutput, []board.RunProblem) {
 		sensitive, sensOK := parseBool(obj, "$", "sensitive", &problems)
 		o.Sensitive = sensitive
 		o.Reasons, _ = parseStringArray(obj, "$", "sensitive_reasons", props["sensitive_reasons"], &problems)
+		if raw, set := obj["plan"]; set {
+			o.HasPlan = true
+			o.Plan = parsePlan(raw, props["plan"], &problems)
+		}
 		if pathOK && specOK {
 			if path != nil && spec == nil {
 				problems.add("spec_markdown", "obrigatório quando spec_path está preenchido")
@@ -457,6 +467,9 @@ func parseRoleOutput(role, raw string) (roleOutput, []board.RunProblem) {
 		if sensOK && sensitive && len(o.Reasons) == 0 {
 			problems.add("sensitive_reasons", "obrigatório informar pelo menos 1 item quando sensitive é true")
 		}
+		checkExtraFields("$", obj, rs.raw, &problems)
+	case "turn":
+		out.actions = parseActions(obj, props["actions"], &problems)
 		checkExtraFields("$", obj, rs.raw, &problems)
 	case "engineer":
 		testsProp := props["tests_run"]

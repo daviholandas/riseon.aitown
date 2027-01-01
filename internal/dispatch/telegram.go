@@ -981,7 +981,7 @@ func (a *telegramAPI) telegramMetrics(now time.Time, args []string) telegramRepl
 		if repo != "" && !strings.HasPrefix(key, repo+"#") {
 			continue
 		}
-		for _, run := range rec.Runs {
+		for _, run := range rec.allRuns() {
 			if run.StartedAt.Before(since) || run.StartedAt.After(now) {
 				continue
 			}
@@ -1009,14 +1009,19 @@ func (s *Service) telegramMetricsToday(now time.Time) telegramReply {
 	var count int
 	var total time.Duration
 	for _, rec := range s.state.data.Items {
-		for _, run := range rec.Runs {
+		for _, run := range rec.allRuns() {
 			if run.FinishedAt != nil && run.StartedAt.UTC().Format(time.DateOnly) == day && run.FinishedAt.After(run.StartedAt) {
 				count++
 				total += run.FinishedAt.Sub(run.StartedAt)
 			}
 		}
 	}
-	return telegramText(fmt.Sprintf("<b>Hoje (UTC)</b>\nExecuções: %d de %d\nTokens: %d de %d\nTempo médio (%d concluídas): %s\n\n%s",
-		used.Runs, s.cfg.DailyRuns, used.Tokens, s.cfg.DailyTokens, count, (total / time.Duration(max(count, 1))).Round(time.Second),
+	// With the agent runtime there is no daily number of runs.
+	runs := fmt.Sprintf("%d de %d", used.Runs, s.cfg.DailyRuns)
+	if s.agentMode() {
+		runs = strconv.Itoa(used.Runs)
+	}
+	return telegramText(fmt.Sprintf("<b>Hoje (UTC)</b>\nExecuções: %s\nTokens: %d de %d\nTempo médio (%d concluídas): %s\n\n%s",
+		runs, used.Tokens, s.cfg.DailyTokens, count, (total / time.Duration(max(count, 1))).Round(time.Second),
 		telegramLink(s.cfg.Origin, "Abrir painel")))
 }
