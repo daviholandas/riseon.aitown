@@ -166,9 +166,14 @@ func loadPolicyFromEnv() sandboxbroker.Policy {
 	if mb, err := strconv.ParseInt(os.Getenv("BROKER_MAX_MEMORY_MB"), 10, 64); err == nil && mb > 0 {
 		p.MaxMemoryBytes = mb * 1024 * 1024
 	}
-	// The pool every open sandbox shares: a sandbox that does not fit is refused with 429, not queued here.
-	if mb, err := strconv.ParseInt(os.Getenv("BROKER_MAX_TOTAL_MEMORY_MB"), 10, 64); err == nil && mb > 0 {
-		p.MaxTotalMemoryBytes = mb * 1024 * 1024
+	// The pool every open sandbox shares: a sandbox that does not fit is refused with 429, not queued here. Without
+	// the variable only the count and the per-sandbox limit apply; a value that is not a positive number leaves room
+	// for one full sandbox, never for an unlimited sum.
+	if raw := os.Getenv("BROKER_MAX_TOTAL_MEMORY_MB"); raw != "" {
+		p.MaxTotalMemoryBytes = p.MaxMemoryBytes
+		if mb, err := strconv.ParseInt(raw, 10, 64); err == nil && mb > 0 {
+			p.MaxTotalMemoryBytes = mb * 1024 * 1024
+		}
 	}
 	if mb, err := strconv.ParseInt(os.Getenv("BROKER_MAX_SWAP_MB"), 10, 64); err == nil && mb >= 0 {
 		p.MaxSwapBytes = mb * 1024 * 1024

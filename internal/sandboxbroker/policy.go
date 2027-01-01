@@ -103,10 +103,7 @@ func DefaultPolicy() Policy {
 		MaxNanoCPUs:      1_500_000_000,      // 1.5 vCPU
 		MaxPids:          512,
 		MaxTTLSeconds:    3900,
-		// One full-size sandbox, or several smaller ones: conservative for an 8 GB machine. Bright sets the
-		// pool its node can really share (BROKER_MAX_TOTAL_MEMORY_MB, computed by the playbook).
-		MaxTotalMemoryBytes: 4096 * 1024 * 1024,
-		WorkspacesRoot:      "/var/lib/aitown/workspaces",
+		WorkspacesRoot:   "/var/lib/aitown/workspaces",
 
 		DefaultExecSeconds:    600,
 		MaxExecSeconds:        1800,

@@ -137,6 +137,10 @@ func TestAgentsComposeIsolation(t *testing.T) {
 	// agent-runtime: no network at all, the broker socket, its API socket, its state, the digest lookup socket and
 	// one host socket per CLI of this overlay.
 	runtime := compose.Services["agent-runtime"]
+	// A spool in a tmpfs would count in mem_limit: much output of a few runs would end the runtime and all runs.
+	if envDefault(runtime.Environment["TMPDIR"]) != "/var/lib/aitown/agent-runtime" {
+		t.Errorf("the spool of agent-runtime must be in its state volume, got TMPDIR=%v", runtime.Environment["TMPDIR"])
+	}
 	if runtime.NetworkMode != "none" {
 		t.Errorf("agent-runtime must have network_mode none, got %q", runtime.NetworkMode)
 	}
@@ -587,7 +591,6 @@ func TestAgentMemoryPlanFitsTheNode(t *testing.T) {
 		ServiceMemory    int            `yaml:"bright_service_memory_mb"`
 		TelegramExtra    int            `yaml:"bright_telegram_extra_memory_mb"`
 		HermesRoles      int            `yaml:"bright_hermes_role_sandboxes"`
-		TmpPerRun        int            `yaml:"bright_agent_runtime_tmp_mb_per_run"`
 		Images           []string       `yaml:"bright_agent_images"`
 	}
 	if err := yaml.Unmarshal(raw, &vars); err != nil {
@@ -606,7 +609,7 @@ func TestAgentMemoryPlanFitsTheNode(t *testing.T) {
 	// The same arithmetic as tasks/agents-plan.yml.
 	type result struct {
 		runs, memory map[string]int
-		total, tmp   int
+		total        int
 		concurrent   int
 	}
 	plan := func(memTotal, sandbox int, runMemory map[string]int, agy, telegram bool) (result, int, error) {
@@ -638,7 +641,6 @@ func TestAgentMemoryPlanFitsTheNode(t *testing.T) {
 			out.memory[cli] = n*runMemory[cli] + vars.Overhead
 			out.total += n
 		}
-		out.tmp = out.total * vars.TmpPerRun
 		out.concurrent = out.total + vars.HermesRoles
 		return out, required - available, nil
 	}
@@ -690,9 +692,6 @@ func TestAgentMemoryPlanFitsTheNode(t *testing.T) {
 	}
 	if got := resolveAgentEnv(t, env, "${AITOWN_AGENT_MAX_RUNS:?set}"); got != strconv.Itoa(all.total) {
 		t.Errorf("AITOWN_AGENT_MAX_RUNS in .env.example = %s, the plan gives %d", got, all.total)
-	}
-	if got := resolveAgentEnv(t, env, "${AITOWN_AGENT_RUNTIME_TMP_MB:?set}"); got != strconv.Itoa(all.tmp) {
-		t.Errorf("AITOWN_AGENT_RUNTIME_TMP_MB in .env.example = %s, the plan gives %d", got, all.tmp)
 	}
 	if got := resolveAgentEnv(t, env, "${BROKER_MAX_CONCURRENT:?set}"); got != strconv.Itoa(all.concurrent) {
 		t.Errorf("BROKER_MAX_CONCURRENT in .env.example = %s, the plan gives %d (runs + %d Hermes role)", got, all.concurrent, vars.HermesRoles)

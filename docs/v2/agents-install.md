@@ -76,12 +76,12 @@ so the dispatcher is created once with the runtime socket and no run recreates i
    and the container limit of each CLI (`max_runs x run memory + 64 MiB`). With the defaults on a 4 vCPU / 16 GiB
    node (15000 MiB):
 
-   | Settings | claude | codex | omp | agy | Runs | Sandbox count | Runtime spool |
-   | --- | --- | --- | --- | --- | --- | --- | --- |
-   | agents | 3 (1600 MiB) | 6 (1600 MiB) | 4 (1600 MiB) | — | 13 | 14 | 832 MiB |
-   | agents + agy | 2 (1088 MiB) | 4 (1088 MiB) | 3 (1216 MiB) | 3 (1216 MiB) | 12 | 13 | 768 MiB |
-   | agents + Telegram | 2 (1088 MiB) | 4 (1088 MiB) | 2 (832 MiB) | — | 8 | 9 | 512 MiB |
-   | agents + Telegram + agy | 1 (576 MiB) | 3 (832 MiB) | 2 (832 MiB) | 2 (832 MiB) | 8 | 9 | 512 MiB |
+   | Settings | claude | codex | omp | agy | Runs | Sandbox count |
+   | --- | --- | --- | --- | --- | --- | --- |
+   | agents | 3 (1600 MiB) | 6 (1600 MiB) | 4 (1600 MiB) | — | 13 | 14 |
+   | agents + agy | 2 (1088 MiB) | 4 (1088 MiB) | 3 (1216 MiB) | 3 (1216 MiB) | 12 | 13 |
+   | agents + Telegram | 2 (1088 MiB) | 4 (1088 MiB) | 2 (832 MiB) | — | 8 | 9 |
+   | agents + Telegram + agy | 1 (576 MiB) | 3 (832 MiB) | 2 (832 MiB) | 2 (832 MiB) | 8 | 9 |
 
    The broker takes the pool as the limit of the sandboxes (`BROKER_MAX_TOTAL_MEMORY_MB`, also the per-sandbox
    maximum): the Lead opens as many sandboxes as fit and the broker answers 429 when one more does not. The

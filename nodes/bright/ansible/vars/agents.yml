@@ -33,8 +33,6 @@ bright_agent_fixed_memory_mb: 448
 bright_agy_extra_fixed_mb: 64
 # Kept free for the kernel, the Docker daemon and page cache.
 bright_agent_reserve_mb: 768
-# One tmpfs for the runtime spool per run that fits.
-bright_agent_runtime_tmp_mb_per_run: 64
 # The sandbox count limit (BROKER_MAX_CONCURRENT) above the agent runs: the dispatcher also runs one Hermes role
 # at a time, and its sandbox must not be refused for count before the memory pool refuses it.
 bright_hermes_role_sandboxes: 1

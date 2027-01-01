@@ -73,10 +73,9 @@
   loop_control:
     label: "{{ item }}"
 
-- name: Sum the runs, the runtime spool and the sandbox count of the broker
+- name: Sum the runs and the sandbox count of the broker
   ansible.builtin.set_fact:
     bright_agent_max_runs_total: "{{ bright_agent_runs.values() | map('int') | sum }}"
-    bright_agent_runtime_tmp_mb: "{{ (bright_agent_runs.values() | map('int') | sum) * (bright_agent_runtime_tmp_mb_per_run | int) }}"
     # Hermes roles open sandboxes too, so the count limit of sandboxes is the agent runs plus the Hermes role
     # runs: the memory pool (BROKER_MAX_TOTAL_MEMORY_MB) is what refuses a sandbox, never the count.
     bright_broker_max_concurrent: "{{ (bright_agent_runs.values() | map('int') | sum) + (bright_hermes_role_sandboxes | int) }}"

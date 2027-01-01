@@ -107,6 +107,9 @@ services:
     environment:
       GOMEMLIMIT: "128MiB"
       AITOWN_AGENT_STATE_DIR: /var/lib/aitown/agent-runtime
+      # The output of a run that was not read yet waits in unlinked files. On disk: the pages of a tmpfs count in
+      # mem_limit, and a few runs with much output would end the runtime and every other run.
+      TMPDIR: /var/lib/aitown/agent-runtime
       AITOWN_AGENT_PROFILES_DIR: /opt/aitown/factory/profiles
       AITOWN_AGENT_RUNTIME_SOCKET: /run/agent-runtime/runtime.sock
       AITOWN_AGENT_BROKER_SOCKET: /run/sandbox-broker/broker.sock
@@ -122,9 +125,8 @@ services:
       AITOWN_AGENT_CLAUDE_MAX_RUNS: ${AITOWN_AGENT_CLAUDE_MAX_RUNS:?set AITOWN_AGENT_CLAUDE_MAX_RUNS}
       AITOWN_AGENT_CODEX_MAX_RUNS: ${AITOWN_AGENT_CODEX_MAX_RUNS:?set AITOWN_AGENT_CODEX_MAX_RUNS}
       AITOWN_AGENT_OMP_MAX_RUNS: ${AITOWN_AGENT_OMP_MAX_RUNS:?set AITOWN_AGENT_OMP_MAX_RUNS}
-    # The runtime spools the output of a run in /tmp: one tmpfs for every run that fits (64 MiB each).
     tmpfs:
-      - /tmp:size=${AITOWN_AGENT_RUNTIME_TMP_MB:?set AITOWN_AGENT_RUNTIME_TMP_MB}m,mode=1777
+      - /tmp:size=16m,mode=1777
     # The broker socket (never docker.sock), the API socket, the state, the digest lookup socket and one host
     # socket volume per CLI in this overlay.
     volumes:
