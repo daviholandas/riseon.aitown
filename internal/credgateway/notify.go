@@ -15,16 +15,21 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/daviholandas/riseon.aitown/internal/tgview"
 )
 
 const (
-	// notifyMaxBodyBytes bounds the caller JSON body ({text, silent}).
-	notifyMaxBodyBytes = 16 << 10
+	// notifyMaxBodyBytes bounds the caller JSON body ({text, silent, rich, rows}). It holds both forms at their
+	// longest in UTF-8.
+	notifyMaxBodyBytes = 160 << 10
 	// notifyMaxTextRunes matches the Telegram Bot API sendMessage text limit.
 	notifyMaxTextRunes = 4096
+	// notifyMaxRichRunes matches the limit of a Telegram rich message.
+	notifyMaxRichRunes = 32768
 	// notifyMaxResponseBytes bounds how much of Telegram's response is read.
 	notifyMaxResponseBytes = 64 << 10
-	// notifyTimeout bounds each outbound Telegram sendMessage call.
+	// notifyTimeout bounds the outbound Telegram calls of one notification.
 	notifyTimeout = 15 * time.Second
 )
 
@@ -35,8 +40,32 @@ func validTelegramChatID(id string) bool {
 }
 
 type notifyRequest struct {
-	Text   string `json:"text"`
-	Silent bool   `json:"silent"`
+	Text   string      `json:"text"`
+	Silent bool        `json:"silent"`
+	Rich   string      `json:"rich"`
+	Rows   tgview.Rows `json:"rows"`
+}
+
+// telegramResult is what the gateway reads of an answer of the Bot API. The rest is never kept.
+type telegramResult struct {
+	status     int
+	ok         bool
+	errorCode  int
+	retryAfter int
+}
+
+// code is the error_code of the answer, or its HTTP status when there is none.
+func (t telegramResult) code() int {
+	if t.errorCode > 0 {
+		return t.errorCode
+	}
+	return t.status
+}
+
+// refusedForm tells if Telegram may accept the same message written another way.
+func (t telegramResult) refusedForm() bool {
+	refused := func(c int) bool { return c == http.StatusBadRequest || c == http.StatusNotFound }
+	return !t.ok && (refused(t.status) || refused(t.errorCode))
 }
 
 func (g *Gateway) notifyClient() *http.Client {
@@ -96,75 +125,46 @@ func (g *Gateway) handleTelegramNotify(w http.ResponseWriter, r *http.Request, s
 	var req notifyRequest
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
-	if err := dec.Decode(&req); err != nil || dec.Decode(new(any)) != io.EOF {
+	if !utf8.Valid(raw) || dec.Decode(&req) != nil || dec.Decode(new(any)) != io.EOF {
 		g.reject(w, r, start, route.Name, http.StatusBadRequest, "invalid notification body")
 		return
 	}
-	if strings.TrimSpace(req.Text) == "" || !utf8.ValidString(req.Text) || utf8.RuneCountInString(req.Text) > notifyMaxTextRunes {
+	if strings.TrimSpace(req.Text) == "" || utf8.RuneCountInString(req.Text) > notifyMaxTextRunes {
 		g.reject(w, r, start, route.Name, http.StatusBadRequest, "invalid notification text")
 		return
 	}
-
-	tgBody, err := json.Marshal(map[string]any{
-		"chat_id":              route.chatID,
-		"text":                 req.Text,
-		"parse_mode":           "HTML",
-		"disable_notification": req.Silent,
-		"link_preview_options": map[string]bool{"is_disabled": true},
-	})
-	if err != nil {
-		g.reject(w, r, start, route.Name, http.StatusInternalServerError, "encode failed")
+	if req.Rich != "" && (strings.TrimSpace(req.Rich) == "" || utf8.RuneCountInString(req.Rich) > notifyMaxRichRunes) {
+		g.reject(w, r, start, route.Name, http.StatusBadRequest, "invalid notification rich text")
+		return
+	}
+	// A notification stays in the chat for a long time: it only opens pages and screens, never changes anything.
+	if req.Rows.Validate() != nil || !req.Rows.ReadOnly() {
+		g.reject(w, r, start, route.Name, http.StatusBadRequest, "invalid notification buttons")
 		return
 	}
 
-	endpoint := route.upstreamURL.String() + "/bot" + route.secret + "/sendMessage"
-	outReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, endpoint, bytes.NewReader(tgBody))
-	if err != nil {
-		g.reject(w, r, start, route.Name, http.StatusBadGateway, "upstream unavailable")
-		return
-	}
-	outReq.Header.Set("Content-Type", "application/json")
-	outReq.Header.Set("Accept-Encoding", "identity")
-
-	resp, err := g.notifyHTTP.Do(outReq)
+	ctx, cancel := context.WithTimeout(r.Context(), notifyTimeout)
+	defer cancel()
+	resp, err := g.sendNotification(ctx, route, req)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": "upstream_error"})
 		g.audit(route.Name, r.Method, rest, http.StatusBadGateway, start, "upstream request failed")
 		return
 	}
-	defer resp.Body.Close()
 
-	respRaw, readErr := io.ReadAll(io.LimitReader(resp.Body, notifyMaxResponseBytes))
-	var tgResp struct {
-		OK         bool `json:"ok"`
-		ErrorCode  int  `json:"error_code"`
-		Parameters struct {
-			RetryAfter int `json:"retry_after"`
-		} `json:"parameters"`
-	}
-	parsed := readErr == nil && json.Unmarshal(respRaw, &tgResp) == nil
-
-	if resp.StatusCode == http.StatusOK && parsed && tgResp.OK {
+	if resp.status == http.StatusOK && resp.ok {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 		g.audit(route.Name, r.Method, rest, http.StatusOK, start, "sent")
 		return
 	}
 
-	code := resp.StatusCode
-	if parsed && tgResp.ErrorCode > 0 {
-		code = tgResp.ErrorCode
-	}
 	status, errClass := http.StatusBadGateway, "upstream_error"
 	payload := map[string]any{"ok": false}
-	switch code {
+	switch resp.code() {
 	case http.StatusTooManyRequests:
 		status, errClass = http.StatusTooManyRequests, "rate_limited"
-		if parsed && tgResp.Parameters.RetryAfter > 0 {
-			ra := tgResp.Parameters.RetryAfter
-			if ra > 86400 {
-				ra = 86400
-			}
-			payload["retry_after"] = ra
+		if resp.retryAfter > 0 {
+			payload["retry_after"] = min(resp.retryAfter, 86400)
 		}
 	case http.StatusUnauthorized:
 		status, errClass = http.StatusUnauthorized, "auth_failed"
@@ -176,4 +176,64 @@ func (g *Gateway) handleTelegramNotify(w http.ResponseWriter, r *http.Request, s
 	payload["error"] = errClass
 	writeJSON(w, status, payload)
 	g.audit(route.Name, r.Method, rest, status, start, fmt.Sprintf("upstream %s", errClass))
+}
+
+// sendNotification tries the rich form and, when Telegram does not take it, sends the plain one: an alert is never
+// lost because of its look.
+func (g *Gateway) sendNotification(ctx context.Context, route *Route, req notifyRequest) (telegramResult, error) {
+	message := func(fields map[string]any) map[string]any {
+		fields["chat_id"] = route.chatID
+		fields["disable_notification"] = req.Silent
+		if markup := req.Rows.Markup(); markup != nil {
+			fields["reply_markup"] = markup
+		}
+		return fields
+	}
+	if req.Rich != "" {
+		resp, err := g.telegramCall(ctx, route, "sendRichMessage", message(map[string]any{
+			"rich_message": map[string]any{"html": req.Rich, "skip_entity_detection": true},
+		}))
+		if err != nil || !resp.refusedForm() {
+			return resp, err
+		}
+	}
+	return g.telegramCall(ctx, route, "sendMessage", message(map[string]any{
+		"text":                 req.Text,
+		"parse_mode":           "HTML",
+		"link_preview_options": map[string]bool{"is_disabled": true},
+	}))
+}
+
+func (g *Gateway) telegramCall(ctx context.Context, route *Route, method string, payload map[string]any) (telegramResult, error) {
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return telegramResult{}, err
+	}
+	endpoint := route.upstreamURL.String() + "/bot" + route.secret + "/" + method
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+	if err != nil {
+		return telegramResult{}, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept-Encoding", "identity")
+
+	resp, err := g.notifyHTTP.Do(req)
+	if err != nil {
+		return telegramResult{}, err
+	}
+	defer resp.Body.Close()
+
+	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, notifyMaxResponseBytes))
+	var answer struct {
+		OK         bool `json:"ok"`
+		ErrorCode  int  `json:"error_code"`
+		Parameters struct {
+			RetryAfter int `json:"retry_after"`
+		} `json:"parameters"`
+	}
+	out := telegramResult{status: resp.StatusCode}
+	if readErr == nil && json.Unmarshal(raw, &answer) == nil {
+		out.ok, out.errorCode, out.retryAfter = answer.OK, answer.ErrorCode, answer.Parameters.RetryAfter
+	}
+	return out, nil
 }

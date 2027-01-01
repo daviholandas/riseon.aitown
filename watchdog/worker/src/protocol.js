@@ -28,6 +28,9 @@ const services = new Map(Object.entries({
   "agent-claude-egress": "saída do agente Claude Code",
   "agent-codex": "agente Codex",
   "agent-codex-egress": "saída do agente Codex",
+  "agent-pi": "agente pi",
+  "agent-pi-gateway": "credenciais do agente pi",
+  // pi replaced omp. A server not yet updated still reports these; remove them once every server is updated.
   "agent-omp": "agente omp",
   "agent-omp-gateway": "credenciais do agente omp",
   "agent-agy": "agente agy",
@@ -140,39 +143,68 @@ function validTarget(code, target, profile = "bright") {
   return target === undefined;
 }
 
-function formatApp(target) {
-  const [env, app, svc] = target.split("/");
-  const envLabel = env === "production" ? "PRODUÇÃO" : "staging";
-  return svc ? `${envLabel} · ${app} (${svc})` : `${envLabel} · ${app}`;
-}
+// Problems that give the owner time to act. The others stop something now.
+const warnings = new Set(["disk", "memory", "certificate", "clock", "reboot", "backup", "restore"]);
+// What a problem without a service is about, for the message that says it is over.
+const subjects = new Map(Object.entries({
+  docker: "Docker",
+  disk: "espaço em disco",
+  memory: "memória",
+  oom: "memória",
+  backup: "backup",
+  restore: "teste de restauração",
+  units: "serviços do sistema",
+  certificate: "certificado",
+  tailscale: "Tailscale",
+  clock: "relógio",
+  reboot: "reinício pendente",
+  "deployer-timer": "timer do deployer",
+  "deployer-stale": "deployer",
+}));
+const environments = { production: "PRODUÇÃO", staging: "staging" };
 
-export function eventText(origin, event, profile = "bright") {
+const lower = (text) => text[0].toLowerCase() + text.slice(1);
+
+export const problemCodes = (profile) => [...(profile === "handover" ? handoverProblems : problems).keys()];
+
+// eventAlert says what one event means. message.js decides how it looks.
+export function eventAlert(origin, event, profile = "bright") {
+  const resolved = event.kind === "resolved";
+  const icon = resolved ? "🟢" : warnings.has(event.code) ? "🟡" : "🔴";
+  const container = event.code.startsWith("container-");
+  const fields = [["Servidor", origin]];
+  let subject, sentence, action;
   if (profile === "handover") {
     const [problem, actionFn] = handoverProblems.get(event.code);
-    const action = actionFn(origin);
+    action = actionFn(origin);
     if (event.code.startsWith("app-")) {
-      const label = formatApp(event.target);
-      if (event.kind === "resolved") return `${origin}: ${label} — situação normalizada.`;
+      // The app leads the title, so a production problem shows first in the notification.
+      const [env, app, svc] = event.target.split("/");
+      fields.push(["Ambiente", environments[env]], ["Aplicação", app]);
+      if (svc) fields.push(["Serviço", svc]);
+      subject = `${environments[env]} · ${app}${svc ? ` (${svc})` : ""}`;
       const sep = event.code === "app-failed" || event.code === "app-rolled-back" ? " — " : " ";
-      return `${origin}: ${label}${sep}${problem}. ${action}`;
+      sentence = `${subject}${sep}${problem}`;
+    } else {
+      const name = container ? handoverServices.get(event.target) : undefined;
+      if (name) fields.push(["Serviço", name]);
+      subject = `${origin}: ${name ?? subjects.get(event.code)}`;
+      sentence = `${origin}: ${name ? `${name} ${problem}` : lower(problem)}`;
     }
-    const description = event.code.startsWith("container-") ? `${handoverServices.get(event.target)} ${problem}` : problem;
-    if (event.kind === "resolved") {
-      const subject = event.code.startsWith("container-") ? handoverServices.get(event.target) : description;
-      return `${origin}: ${subject} — situação normalizada.`;
+  } else {
+    const [problem, fix] = problems.get(event.code);
+    action = fix;
+    const name = container ? services.get(event.target) : undefined;
+    if (name) fields.push(["Serviço", name]);
+    const where = event.code === "certificate" ? ` (${event.target === "headscale" ? "rede privada" : "painel"})` : "";
+    subject = `${origin}: ${name ?? subjects.get(event.code)}${where}`;
+    sentence = `${origin}: ${name ? `${name} ${problem}` : lower(problem)}${where}`;
+    if (event.attempts) {
+      fields.push(["Tentativas do vigia", `${event.attempts} de ${event.code === "disk" ? "limpeza" : "reinício"}`]);
     }
-    return `${origin}: ${description}. ${action}`;
   }
-  const [problem, action] = problems.get(event.code);
-  const description = event.code.startsWith("container-") ? `${services.get(event.target)} ${problem}` :
-    event.code === "certificate" ? `${problem} (${event.target === "headscale" ? "rede privada" : "painel"})` : problem;
-  const attempts = event.attempts === 1 ? "1 tentativa" : `${event.attempts} tentativas`;
-  if (event.kind === "resolved") {
-    const subject = event.code.startsWith("container-") ? services.get(event.target) : description;
-    return `${origin}: ${subject} — situação normalizada${event.attempts ? ` após ${attempts}` : ""}.`;
-  }
-  const fix = event.code === "disk" ? "limpeza" : "reinício";
-  return `${origin}: ${description}. ${event.attempts ? `O vigia fez ${attempts} de ${fix}. ` : ""}${action}`;
+  if (resolved) return { icon, title: `${subject} de volta ao normal`, fields };
+  return { icon, title: sentence, fields, action };
 }
 
 async function limitedBody(request) {

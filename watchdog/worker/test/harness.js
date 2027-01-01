@@ -20,6 +20,11 @@ export class Monitor extends ProductionMonitor {
     return message.failures;
   }
 
+  // A row as an earlier version left it.
+  async queueRaw(message) {
+    this.storage.sql.exec("INSERT INTO outbox(message, ready_at) VALUES (?, ?)", message, Date.now());
+  }
+
   async runAlarm() {
     await this.alarm();
   }

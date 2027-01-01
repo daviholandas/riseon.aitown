@@ -1,4 +1,4 @@
-import { eventText } from "./protocol.js";
+import { eventAlert } from "./protocol.js";
 
 const minute = 60_000;
 const reminders = [30 * minute, 120 * minute, 480 * minute, 1440 * minute];
@@ -16,15 +16,26 @@ function duration(ms) {
   return [days && `${days} d`, hours && `${hours} h`, rest && `${rest} min`].filter(Boolean).join(" ");
 }
 
+// What the monitor itself has to say; message.js decides how it looks.
+function alert(icon, title, origin, action, ...fields) {
+  return { icon, title, fields: [["Servidor", origin], ...fields], action };
+}
+
+function quiet(state, now, title, action) {
+  return alert("⚫", title, state.origin, action,
+    ["Sem resposta há", duration(now - state.lastSeen)], ["Desde", { since: state.lastSeen }]);
+}
+
 export function silence(state, now, timeout, enqueue, resuming = false) {
   if (!state.lastSeen || now < state.lastSeen + timeout) return;
   if (!state.down) {
     state.down = true;
     state.reminder = 0;
     state.remindAt = now + reminders[0];
-    enqueue(`${state.origin} parou de responder. Confira se o servidor está ligado e conectado.`);
+    enqueue(quiet(state, now, `${state.origin} parou de responder`, "Confira se o servidor está ligado e conectado."));
   } else if (now >= state.remindAt && !resuming) {
-    enqueue(`${state.origin} continua sem responder há ${duration(now - state.lastSeen)}. Confira o servidor.`);
+    const title = `${state.origin} continua sem responder há ${duration(now - state.lastSeen)}`;
+    enqueue(quiet(state, now, title, "Confira o servidor."));
     state.reminder = Math.min(state.reminder + 1, reminders.length - 1);
     state.remindAt = now + reminders[state.reminder];
   }
@@ -38,13 +49,14 @@ export function ingest(state, { origin, profile = "bright", stamp, packet }, now
   state.stamp = stamp;
   if (packet.test) {
     state.testAt = now;
-    enqueue(`TESTE do vigia: aviso do ${origin} recebido. Nenhuma ação necessária.`);
+    enqueue(alert("🧪", `TESTE do vigia: aviso do ${origin} recebido`, origin, ""));
     return 204;
   }
 
   silence(state, now, timeout, enqueue, true);
   if (state.down) {
-    enqueue(`${origin} voltou a responder após ${duration(now - state.lastSeen)}. Nenhuma ação necessária.`);
+    enqueue(alert("🟢", `${origin} voltou a responder`, origin, "",
+      ["Durou", duration(now - state.lastSeen)]));
     state.down = false;
     state.remindAt = 0;
   }
@@ -58,15 +70,18 @@ export function ingest(state, { origin, profile = "bright", stamp, packet }, now
   const checked = packet.checked * 1000;
   if (checked > (state.lastCheck ?? 0) && checked <= now + minute) state.lastCheck = checked;
   if (now - (state.lastCheck || state.firstSeen) >= 5 * minute) {
-    if (!state.checkStale) enqueue(`${origin}: a verificação do servidor parou. Confira o serviço do vigia.`);
+    if (!state.checkStale) {
+      enqueue(alert("🔴", `${origin}: a verificação do servidor parou`, origin, "Confira o serviço do vigia.",
+        ["Desde", { since: state.lastCheck || state.firstSeen }]));
+    }
     state.checkStale = true;
   } else if (state.checkStale) {
-    enqueue(`${origin}: a verificação do servidor voltou. Nenhuma ação necessária.`);
+    enqueue(alert("🟢", `${origin}: a verificação do servidor voltou`, origin, ""));
     state.checkStale = false;
   }
   for (const event of packet.events) {
     if (event.seq <= (state.seq ?? 0)) continue;
-    enqueue(eventText(origin, event, profile));
+    enqueue(eventAlert(origin, event, profile));
     state.seq = event.seq;
   }
   return 204;

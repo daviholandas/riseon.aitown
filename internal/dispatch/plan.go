@@ -120,6 +120,10 @@ func parseAgent(raw json.RawMessage, field string, prop jsonSchema, problems *pr
 // one, and an empty model is the default of the CLI.
 func partAgent(a board.Agent) (AgentEntry, error) {
 	e := AgentEntry{CLI: a.CLI, Provider: a.Provider, Model: a.Model}
+	// A plan the owner approved before pi replaced omp still says omp.
+	if e.CLI == cliBeforePi {
+		e.CLI = cliPi
+	}
 	if allowed := allowedAgentProviders("engineer", e.CLI); e.Provider == "" && len(allowed) == 1 {
 		e.Provider = allowed[0]
 	}
@@ -506,6 +510,6 @@ func (s *Service) agentsPrompt(r *record) string {
 	for _, e := range s.chainFor(r, "engineer") {
 		order = append(order, strings.TrimSpace(e.CLI+" "+e.Provider+" "+e.Model))
 	}
-	fmt.Fprintf(&b, "Configured order, used by a part whose agent is null: %s. An empty model means the default of the CLI; cli \"omp\" and \"hermes\" need a provider and a model.", strings.Join(order, "; "))
+	fmt.Fprintf(&b, "Configured order, used by a part whose agent is null: %s. An empty model means the default of the CLI; cli \"pi\" and \"hermes\" need a provider and a model.", strings.Join(order, "; "))
 	return b.String()
 }

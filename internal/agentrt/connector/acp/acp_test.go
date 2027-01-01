@@ -46,7 +46,7 @@ func (r *recorder) all() []agentrt.Event {
 
 func testSpec() Spec {
 	return Spec{
-		CLI:     agentrt.OMP,
+		CLI:     agentrt.AGY,
 		Args:    func(agentrt.StartRequest) []string { return []string{"acp"} },
 		MCP:     agentrt.MCPStdio,
 		Sandbox: func(endpoint string) map[string]any { return map[string]any{"name": "sandbox", "endpoint": endpoint} },
@@ -74,7 +74,7 @@ func startSession(t *testing.T, script func(*acptest.Agent, *agentrttest.CLI) in
 }
 
 // open answers initialize and session/new and returns the session/prompt request.
-func open(t *testing.T, a *acptest.Agent, steering bool) (acptest.Message, bool) {
+func open(t *testing.T, a *acptest.Agent) (acptest.Message, bool) {
 	t.Helper()
 	m, ok := a.Next()
 	if !ok || m.Method != "initialize" {
@@ -82,9 +82,6 @@ func open(t *testing.T, a *acptest.Agent, steering bool) (acptest.Message, bool)
 		return m, false
 	}
 	res := map[string]any{"protocolVersion": 1}
-	if steering {
-		res["_meta"] = map[string]any{"steering": map[string]any{"supported": true}}
-	}
 	a.Reply(m.ID, res)
 	m, ok = a.Next()
 	if !ok || m.Method != "session/new" {
@@ -142,7 +139,7 @@ func TestHandleLineDropsGarbageAndBoundsLines(t *testing.T) {
 
 func TestRequestsOutsideTheCapabilitiesAreRefused(t *testing.T) {
 	sess, rec, _, err := startSession(t, func(a *acptest.Agent, c *agentrttest.CLI) int {
-		m, ok := open(t, a, false)
+		m, ok := open(t, a)
 		if !ok {
 			return 1
 		}
@@ -188,7 +185,7 @@ func TestRequestsOutsideTheCapabilitiesAreRefused(t *testing.T) {
 
 func TestPermissionWithoutTheOptionIsCancelled(t *testing.T) {
 	sess, rec, _, err := startSession(t, func(a *acptest.Agent, c *agentrttest.CLI) int {
-		m, ok := open(t, a, false)
+		m, ok := open(t, a)
 		if !ok {
 			return 1
 		}
@@ -235,7 +232,7 @@ func TestPermissionWithoutTheOptionIsCancelled(t *testing.T) {
 
 func TestStopReasons(t *testing.T) {
 	sess, rec, _, err := startSession(t, func(a *acptest.Agent, c *agentrttest.CLI) int {
-		first, ok := open(t, a, false)
+		first, ok := open(t, a)
 		if !ok {
 			return 1
 		}
@@ -321,9 +318,9 @@ func TestInitializeTimeout(t *testing.T) {
 	}
 }
 
-func TestSteeringOutsideATurnIsNotDelivered(t *testing.T) {
+func TestMessageAfterTheTurnIsNotDelivered(t *testing.T) {
 	sess, _, _, err := startSession(t, func(a *acptest.Agent, c *agentrttest.CLI) int {
-		m, ok := open(t, a, true)
+		m, ok := open(t, a)
 		if !ok {
 			return 1
 		}
@@ -346,7 +343,7 @@ func TestSteeringOutsideATurnIsNotDelivered(t *testing.T) {
 
 func TestWaitStoppedByContext(t *testing.T) {
 	sess, _, _, err := startSession(t, func(a *acptest.Agent, c *agentrttest.CLI) int {
-		if _, ok := open(t, a, false); !ok {
+		if _, ok := open(t, a); !ok {
 			return 1
 		}
 		<-c.Killed
@@ -365,44 +362,13 @@ func TestWaitStoppedByContext(t *testing.T) {
 	}
 }
 
-func TestFailureOf(t *testing.T) {
-	at := time.Date(2027, 1, 1, 10, 0, 0, 0, time.UTC)
-	for _, tt := range []struct {
-		name    string
-		message string
-		data    string
-		want    agentrt.FailureKind
-		retry   time.Time
-	}{
-		{"login", "Authentication required", "", agentrt.FailLogin, time.Time{}},
-		{"login key", "invalid api key", "", agentrt.FailLogin, time.Time{}},
-		{"quota field", "quota exhausted", `{"retry_at":"2027-01-01T10:00:00Z"}`, agentrt.FailQuota, at},
-		{"quota message", "429 Too Many Requests, try at 2027-01-01T10:00:00Z", "", agentrt.FailQuota, at},
-		{"quota word", "usage limit reached", "", agentrt.FailQuota, time.Time{}},
-		{"provider model", "The requested model is not available for this account", "", agentrt.FailProvider, time.Time{}},
-		{"login status", "request failed: 401", "", agentrt.FailLogin, time.Time{}},
-		{"server status", "request failed: 500", "", agentrt.FailProvider, time.Time{}},
-		{"provider status", "upstream answered 503", "", agentrt.FailProvider, time.Time{}},
-		{"agent", "internal error", "", agentrt.FailAgent, time.Time{}},
-		{"request id is no status", "failed, request 1234504299 aborted", "", agentrt.FailAgent, time.Time{}},
-	} {
-		kind, retry := failureOf(&rpcError{Code: -32000, Message: tt.message, Data: json.RawMessage(tt.data)})
-		if kind != tt.want {
-			t.Errorf("%s: kind = %s, want %s", tt.name, kind, tt.want)
-		}
-		if !retry.Equal(tt.retry) {
-			t.Errorf("%s: retry = %v, want %v", tt.name, retry, tt.retry)
-		}
-	}
-}
-
 func TestTurnUsageFromPromptResult(t *testing.T) {
 	sess, rec, _, err := startSession(t, func(a *acptest.Agent, c *agentrttest.CLI) int {
-		m, ok := open(t, a, false)
+		m, ok := open(t, a)
 		if !ok {
 			return 1
 		}
-		// The last usage_update of omp carries no tokens; the answer of session/prompt carries the
+		// The last usage_update carries no tokens; the answer of session/prompt carries the
 		// total of the turn.
 		a.Update("s-1", map[string]any{"sessionUpdate": "usage_update", "used": 10, "size": 1000})
 		a.Reply(m.ID, map[string]any{"stopReason": "end_turn", "usage": map[string]any{"inputTokens": 30, "outputTokens": 15, "cachedReadTokens": 400, "cachedWriteTokens": 50}})

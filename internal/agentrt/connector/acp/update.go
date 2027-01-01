@@ -8,17 +8,14 @@ import (
 	"github.com/daviholandas/riseon.aitown/internal/agentrt"
 )
 
-// steeringMethod is the extension of omp that puts a message of the owner into the running turn.
-const steeringMethod = "_session/steering"
-
 // nameWait bounds how long a permission request without a tool name waits for the tool_call update
-// that names it. omp sometimes sends only the toolCallId.
+// that names it: a CLI may send only the toolCallId.
 const nameWait = 250 * time.Millisecond
 
 // thoughtEvery bounds how often a reasoning model is shown in the history.
 const thoughtEvery = time.Minute
 
-// update is one session/update of the CLI. Both spellings of every field are read: omp sends
+// update is one session/update of the CLI. Both spellings of every field are read: the protocol uses
 // camelCase and agy mixes the two.
 type update struct {
 	SessionUpdate      string          `json:"sessionUpdate"`

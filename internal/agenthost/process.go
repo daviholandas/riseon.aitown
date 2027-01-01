@@ -2,6 +2,7 @@ package agenthost
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
@@ -51,9 +52,6 @@ func run(conn net.Conn, s *bufio.Scanner, w *writer, root string, cfg Config, re
 		}
 	}
 	env = append(filtered, "TMPDIR="+tmp)
-	if err = makeFiles(dir, req.Files); err != nil {
-		return err
-	}
 	mcp, err := newMCP(req.MCP, dir, w)
 	if err != nil {
 		return err
@@ -61,6 +59,13 @@ func run(conn net.Conn, s *bufio.Scanner, w *writer, root string, cfg Config, re
 	defer mcp.close()
 	for i := range req.Args {
 		req.Args[i] = strings.ReplaceAll(req.Args[i], "{{mcp}}", mcp.endpoint)
+	}
+	// A CLI that reads its MCP servers only from a file gets the endpoint the same way as one that takes arguments.
+	for name, data := range req.Files {
+		req.Files[name] = bytes.ReplaceAll(data, []byte("{{mcp}}"), []byte(mcp.endpoint))
+	}
+	if err = makeFiles(dir, req.Files); err != nil {
+		return err
 	}
 	exe, err := os.Executable()
 	if err != nil {

@@ -1,13 +1,14 @@
 {
-  "program": "/usr/local/bin/omp",
+  "program": "/usr/local/bin/pi",
   "allow_env": [],
   "env": {
     "HOME": "{{work_dir}}",
     "PATH": "/usr/local/bin:/usr/bin:/bin",
-    "PI_NATIVES_DIR": "/opt/omp-natives",
+    "PI_CODING_AGENT_DIR": "{{work_dir}}/agent",
+    "PI_OFFLINE": "1",
     "DO_NOT_TRACK": "1"
   },
   "no_login": true,
-  "version": ["/usr/local/bin/omp-version"],
+  "version": ["/usr/local/bin/pi", "--version"],
   "max_processes": 64
 }

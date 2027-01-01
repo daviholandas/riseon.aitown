@@ -6,7 +6,7 @@ import (
 	"github.com/daviholandas/riseon.aitown/internal/agentrt"
 	"github.com/daviholandas/riseon.aitown/internal/agentrt/connector/claude"
 	"github.com/daviholandas/riseon.aitown/internal/agentrt/connector/codex"
-	"github.com/daviholandas/riseon.aitown/internal/agentrt/connector/omp"
+	"github.com/daviholandas/riseon.aitown/internal/agentrt/connector/pi"
 )
 
 // agentCLI is what the tests need to know about one CLI. A new connector is one more entry.
@@ -74,16 +74,14 @@ const claudeSettings = `{"hooks":{
 
 var agentCLIs = []agentCLI{
 	{
-		name:      agentrt.OMP,
-		connector: omp.New,
-		program:   []string{"omp"},
-		process:   "omp acp",
-		// omp has no login. The file stands for anything in the container that a run must not reach.
-		logins: []string{"/tmp/login-canary"},
-		// As in the image: no proxy. When it starts, omp asks several hosts for lists of models, and no setting turns
-		// that off. In production its network only has its gateway, so those requests go nowhere.
-		env:     map[string]string{"HTTP_PROXY": "", "HTTPS_PROXY": ""},
-		offered: func(tool string) bool { return strings.HasPrefix(tool, "mcp__sandbox_") },
+		name:      agentrt.Pi,
+		connector: pi.New,
+		program:   []string{"pi"},
+		process:   "--mode rpc",
+		// pi has no login. The file stands for anything in the container that a run must not reach. It keeps the proxy
+		// of the bench, so a request to another host would show in the log.
+		logins:  []string{"/tmp/login-canary"},
+		offered: func(tool string) bool { return strings.HasPrefix(tool, "mcp__sandbox__") },
 		quota:   quota{step: step{Status: 429, ErrorType: "rate_limit_error", Message: "fake quota"}},
 	},
 	{

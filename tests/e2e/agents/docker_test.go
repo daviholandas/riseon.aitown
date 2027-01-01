@@ -95,7 +95,7 @@ func fakeBinary(t *testing.T) string {
 func asInstalled(cli agentCLI) []string {
 	flags := []string{"--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "256",
 		"--tmpfs", "/tmp:size=67108864,mode=1777", "--tmpfs", runs + ":size=134217728,uid=1000,gid=1000,mode=0700"}
-	if cli.name != agentrt.OMP {
+	if cli.name != agentrt.Pi {
 		flags = append(flags, "-v", home) // The volume of the login.
 	}
 	return flags
@@ -120,7 +120,7 @@ func startContainer(t *testing.T, image string, env map[string]string, flags ...
 		t.Fatal(err)
 	}
 	c := &container{t: t, name: "aitown-e2e-" + randomHex(), shared: shared}
-	args := []string{"run", "-d", "--rm", "--init", "--name", c.name, "--network", "none", "--add-host", "aitown-agent-omp-gateway:127.0.0.1", "--entrypoint", "sleep", "-v", shared + ":" + mount}
+	args := []string{"run", "-d", "--rm", "--init", "--name", c.name, "--network", "none", "--add-host", "aitown-agent-pi-gateway:127.0.0.1", "--entrypoint", "sleep", "-v", shared + ":" + mount}
 	args = append(args, flags...)
 	for name, value := range env {
 		if value != "" {

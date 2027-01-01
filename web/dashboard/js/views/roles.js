@@ -55,7 +55,7 @@ function optionFor(role, cli) {
 function draftError(entries) {
   for (let i = 0; i < entries.length; i += 1) {
     const e = entries[i];
-    if (!e.model && (e.cli === 'hermes' || e.cli === 'omp')) {
+    if (!e.model && (e.cli === 'hermes' || e.cli === 'pi')) {
       return `${rankLabel(i)}: informe o modelo.`;
     }
   }
@@ -287,7 +287,7 @@ function renderEditorRow(role, draft, index, actions) {
     autocomplete: 'off',
     spellcheck: 'false',
     disabled: busy,
-    placeholder: entry.cli === 'omp' ? `${entry.provider}/modelo` : entry.cli === 'hermes' ? 'Ex.: glm-5.4' : 'Vazio usa o padrão da CLI',
+    placeholder: entry.cli === 'pi' ? `${entry.provider}/modelo` : entry.cli === 'hermes' ? 'Ex.: glm-5.4' : 'Vazio usa o padrão da CLI',
     dataset: { focusKey: id('model') },
     onInput: (ev) => {
       entry.model = ev.target.value;

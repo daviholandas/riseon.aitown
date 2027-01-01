@@ -8,7 +8,12 @@
 
 - name: Read the agent memory settings and count the services that are really enabled
   ansible.builtin.set_fact:
-    bright_agent_run_memory: "{{ bright_agent_run_memory_mb | default(bright_agent_run_memory_mb_default) }}"
+    # An inventory written before pi replaced omp still says omp: its number is the one of pi.
+    bright_agent_run_memory: >-
+      {{ bright_agent_run_memory_mb_default if bright_agent_run_memory_mb is not defined
+         else bright_agent_run_memory_mb | combine({'pi': bright_agent_run_memory_mb.omp})
+         if 'omp' in bright_agent_run_memory_mb and 'pi' not in bright_agent_run_memory_mb
+         else bright_agent_run_memory_mb }}
     bright_agent_sandbox_mb: "{{ bright_sandbox_memory_mb | default(bright_sandbox_memory_mb_default) | int }}"
     # agy joins only when it is enabled: without it the other three CLIs share the memory its container and proxy
     # would take, and its fixed cap is not counted either.

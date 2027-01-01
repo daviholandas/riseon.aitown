@@ -43,7 +43,7 @@ AITOWN_IMAGES_REVISION ?=
 AITOWN_BRIGHT_IMAGES := hermes sandbox-broker sandbox-egress-proxy sandbox-base credential-gateway dispatcher
 # The agent images (nodes/bright/compose.agents.yaml): their digests exist in .env only when bright_agents_enabled
 # is true, so this target verifies them when present and skips them otherwise.
-AITOWN_AGENT_IMAGES := agent-runtime agent-claude agent-codex agent-omp agent-agy
+AITOWN_AGENT_IMAGES := agent-runtime agent-claude agent-codex agent-pi agent-agy
 
 # Local development only: build the sandbox and Hermes images from source (never on the production host).
 bright-images-build:

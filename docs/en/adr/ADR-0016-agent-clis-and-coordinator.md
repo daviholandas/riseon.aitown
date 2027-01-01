@@ -1,5 +1,7 @@
 # ADR-0016 — Agent CLIs coordinated by Hermes
 
+> Since [ADR-0017](ADR-0017-pi-replaces-omp.md), pi takes the place of `omp` in this decision.
+
 **Status** Accepted. The proof in [#139](https://github.com/daviholandas/riseon.aitown/issues/139) was accepted by the owner on 2026-12-31, with the limits below.
 
 ## Context

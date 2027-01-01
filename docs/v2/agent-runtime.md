@@ -7,7 +7,7 @@ How the factory opens one agent CLI for each run ([ADR-0016](../en/adr/ADR-0016-
 ```text
 dispatcher ──unix──> agent-runtime ──unix──> agent-claude   (Claude Code + its login)
                           │        ──unix──> agent-codex    (Codex + its login)
-                          │        ──unix──> agent-omp      (omp, keys in its gateway)
+                          │        ──unix──> agent-pi       (pi, keys in its gateway)
                           │        ──unix──> agent-agy      (agy + its login)
                           └─unix──> sandbox-broker ──> gVisor sandbox of the run
 ```
@@ -16,7 +16,7 @@ dispatcher ──unix──> agent-runtime ──unix──> agent-claude   (Cla
 |---|---|---|
 | `agent-runtime` | The run, its time and token limits, its history and the sandbox tools | Network, logins, `docker.sock`, project files |
 | `agent-<cli>` | One unmodified CLI, its own login and `agent-host` | The broker, project files, the dispatcher, another login |
-| `agent-<cli>` network | An internal network with its own egress proxy and the hosts of its provider. `omp` has its own credential gateway instead | A route to another agent or to the internet |
+| `agent-<cli>` network | An internal network with its own egress proxy and the hosts of its provider. pi has its own credential gateway instead | A route to another agent or to the internet |
 
 The code is in `internal/agentrt` (contract and runtime), `internal/agentrt/connector/<cli>` (one connector each) and `internal/agenthost` (host). `internal/agentrt/contract.go` is the contract between them.
 
@@ -47,7 +47,7 @@ HTTP on `/run/agent-runtime/runtime.sock`, for the dispatcher only. Runs, receip
 | `POST /clis/{cli}/check` | `model` | Runs one short task with the real login and returns the same object as `GET /clis` |
 | `GET /healthz` | | `200` |
 
-The receipt is the one of `internal/dispatch/runner.go`, plus `cli`. `failure_kind` is `quota`, `login`, `provider`, `agent` or `infra`, with `retry_at` when the CLI says when the quota returns. `stop_reason` is `token_limit`, `timeout`, `out_of_memory`, `silent`, `loop`, `no_delivery` or `no_room`. `no_room` means that the server was full after the request had been accepted: it is treated like `429`. omp and agy report tokens only at the end of a turn, so `token_limit` acts there at the end of the turn; `timeout_seconds` bounds the turn itself.
+The receipt is the one of `internal/dispatch/runner.go`, plus `cli`. `failure_kind` is `quota`, `login`, `provider`, `agent` or `infra`, with `retry_at` when the CLI says when the quota returns. `stop_reason` is `token_limit`, `timeout`, `out_of_memory`, `silent`, `loop`, `no_delivery` or `no_room`. `no_room` means that the server was full after the request had been accepted: it is treated like `429`. agy reports tokens only at the end of a turn, so `token_limit` acts there at the end of the turn (pi reports them after each model call); `timeout_seconds` bounds the turn itself.
 
 A CLI receives work only when `check_ok` is true: at least one check of the version in use passed, with any model. A check that fails with one model does not take away a CLI that passed with another. `models` lists the result of each model (`model`, `ok`, `checked_at`, `error`), and the answer of a check is about the model that was asked.
 
@@ -68,7 +68,7 @@ One connection to `/run/agent/host.sock` is one process. Both sides send one JSO
 
 | Direction | Object |
 |---|---|
-| Runtime → host | `{"type":"start","run_id","args","env","files","mcp"}`: first line. `args` may contain `{{mcp}}`, which the host replaces by the endpoint |
+| Runtime → host | `{"type":"start","run_id","args","env","files","mcp"}`: first line. `args` may contain `{{mcp}}`, which the host replaces by the endpoint, in `args` and in the content of `files` |
 | Runtime → host | `{"type":"login"}`: first line of a login query; answered by `{"type":"login","signed_in","expires_at","version"}` |
 | Runtime → host | `{"type":"stdin","data"}`, `{"type":"mcp","conn","data"}`, `{"type":"kill"}` |
 | Host → runtime | `{"type":"started","mcp","work_dir"}`, `{"type":"stdout","data"}`, `{"type":"stderr","data"}`, `{"type":"mcp","conn","data"}`, `{"type":"exit","code"}`, `{"type":"error","message"}` |
@@ -86,8 +86,12 @@ The container of a CLI is the security boundary, not each process inside it. All
 - Only the unmodified CLI runs in the container. It has no tools of its own, and no command of a project or an agent runs there: those run in the gVisor sandbox of the run.
 - Inside the container, runs are kept apart so that they do not mix: own directory, own endpoint and own temporary files. The host gives no capability or extra privilege for that.
 - A stdio endpoint accepts only a process that descends from the CLI of its own run. The host checks the process id of the peer. An HTTP endpoint has a random path and listens only on the loopback.
-- **agy is off until it is proved.** Its own tools cannot be turned off, only refused when it asks for permission. The runtime registers it only with `AITOWN_AGENT_AGY_APPROVED=1`, after the hostile test passed on the server with its real login. That approval also needs a cleanup of the data that each run leaves beside the login. Until then omp is the first Reviewer.
+- **agy is off until it is proved.** Its own tools cannot be turned off, only refused when it asks for permission. The runtime registers it only with `AITOWN_AGENT_AGY_APPROVED=1`, after the hostile test passed on the server with its real login. That approval also needs a cleanup of the data that each run leaves beside the login. Until then pi is the first Reviewer.
 - **Accepted risk:** a CLI with a flaw that lets somebody take it over could reach the other runs of the same CLI, and its login. It could not reach another CLI, another login, the broker or the dispatcher.
+
+## pi
+
+The connector (`internal/agentrt/connector/pi`) runs `pi --mode rpc` ([ADR-0017](../en/adr/ADR-0017-pi-replaces-omp.md)). Each run gets its own HOME and configuration directory with the provider of its model (pointing at the pi gateway, with a placeholder key), the sandbox MCP server and its settings. Built-in tools, extensions of the project, skills, prompt templates and context files are off; only the guard extension of the image is loaded, and it blocks every tool that is not a sandbox tool. The run fails as `infra` when the guard or the sandbox tools are missing, because pi would go on without them.
 
 ## Changing the agent
 

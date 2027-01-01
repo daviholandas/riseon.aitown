@@ -16,9 +16,9 @@ import (
 	"github.com/daviholandas/riseon.aitown/internal/provision"
 )
 
-var agentNames = []string{"claude", "codex", "omp", "agy"}
+var agentNames = []string{"claude", "codex", "pi", "agy"}
 
-// The signed egress proxy image the per-CLI proxies reuse, and the credential gateway image the omp gateway reuses.
+// The signed egress proxy image the per-CLI proxies reuse, and the credential gateway image the pi gateway reuses.
 const (
 	egressProxyImageVar = "AITOWN_SANDBOX_EGRESS_PROXY_DIGEST"
 	gatewayImageVar     = "AITOWN_CREDENTIAL_GATEWAY_DIGEST"
@@ -95,7 +95,7 @@ func TestAgentsComposeIsolation(t *testing.T) {
 	compose := loadCompose(t, "compose.yaml", "compose.factory.yaml", "compose.agents.yaml")
 
 	// Every agent service: read-only root, all capabilities dropped, no privilege gain, bounds and a healthcheck.
-	agentServices := []string{"agent-runtime", "agent-claude", "agent-claude-egress", "agent-codex", "agent-codex-egress", "agent-omp", "agent-omp-gateway"}
+	agentServices := []string{"agent-runtime", "agent-claude", "agent-claude-egress", "agent-codex", "agent-codex-egress", "agent-pi", "agent-pi-gateway"}
 	pins := regexp.MustCompile(`@(?:sha256:[a-f0-9]{64}|\$\{AITOWN_[A-Z_]+_DIGEST:\?[^}]+\})$`)
 	for _, name := range agentServices {
 		svc, ok := compose.Services[name]
@@ -152,7 +152,7 @@ func TestAgentsComposeIsolation(t *testing.T) {
 		"/run/aitown-digest":            "agent-digest-sock",
 		"/run/agents/claude":            "agent-claude-sock",
 		"/run/agents/codex":             "agent-codex-sock",
-		"/run/agents/omp":               "agent-omp-sock",
+		"/run/agents/pi":                "agent-pi-sock",
 	} {
 		if runtimeMounts[target] != want {
 			t.Errorf("agent-runtime must mount %s at %s, got %q", want, target, runtimeMounts[target])
@@ -190,7 +190,7 @@ func TestAgentsComposeIsolation(t *testing.T) {
 	}
 
 	// The read-only image digest lookup: the gateway creates the socket, the runtime connects, nothing else
-	// mounts the volume or carries the variables. The omp gateway does not get it.
+	// mounts the volume or carries the variables. The pi gateway does not get it.
 	gateway := compose.Services["credential-gateway"]
 	runtimeEnv := environmentMap(runtime.Environment)
 	gatewayEnv := environmentMap(gateway.Environment)
@@ -230,8 +230,8 @@ func TestAgentsComposeIsolation(t *testing.T) {
 			}
 		}
 	}
-	if got := environmentMap(compose.Services["agent-omp-gateway"].Environment)["CREDENTIAL_GATEWAY_DIGEST_SOCKET"]; got != nil {
-		t.Errorf("the omp gateway must not get the digest lookup socket: %v", got)
+	if got := environmentMap(compose.Services["agent-pi-gateway"].Environment)["CREDENTIAL_GATEWAY_DIGEST_SOCKET"]; got != nil {
+		t.Errorf("the pi gateway must not get the digest lookup socket: %v", got)
 	}
 
 	// No agent container may reach another agent, the factory networks or the host.
@@ -244,20 +244,20 @@ func TestAgentsComposeIsolation(t *testing.T) {
 	}
 	for _, net := range factoryNetworks {
 		for _, member := range netMembers[net] {
-			if strings.HasPrefix(member, "agent-") || member == "omp-gateway" {
+			if strings.HasPrefix(member, "agent-") || member == "pi-gateway" {
 				t.Errorf("%s must not join the factory network %s", member, net)
 			}
 		}
 	}
 
-	// Each CLI: one internal network of its own, one egress proxy (or the omp gateway), one login volume (none for
-	// omp), a work tmpfs of user 1000, and nothing else mounted.
-	for _, cli := range []string{"claude", "codex", "omp"} {
+	// Each CLI: one internal network of its own, one egress proxy (or the pi gateway), one login volume (none for
+	// pi), a work tmpfs of user 1000, and nothing else mounted.
+	for _, cli := range []string{"claude", "codex", "pi"} {
 		checkAgentCLIBoundaries(t, compose, netMembers, cli)
 	}
 
-	// Egress proxies reuse the signed egress proxy image with the allowlist of their own CLI only; the omp gateway
-	// reuses the signed credential gateway image with the omp routes only.
+	// Egress proxies reuse the signed egress proxy image with the allowlist of their own CLI only; the pi gateway
+	// reuses the signed credential gateway image with the pi routes only.
 	for _, cli := range []string{"claude", "codex"} {
 		proxy := compose.Services["agent-"+cli+"-egress"]
 		if !strings.Contains(proxy.Image, "/aitown-sandbox-egress-proxy@${"+egressProxyImageVar+":?") {
@@ -268,14 +268,14 @@ func TestAgentsComposeIsolation(t *testing.T) {
 			t.Errorf("agent-%s-egress must mount only its own allowlist, got %v", cli, mounts)
 		}
 	}
-	ompGateway := compose.Services["agent-omp-gateway"]
-	if !strings.Contains(ompGateway.Image, "/aitown-credential-gateway@${"+gatewayImageVar+":?") {
-		t.Errorf("agent-omp-gateway must reuse the signed credential gateway image: %s", ompGateway.Image)
+	piGateway := compose.Services["agent-pi-gateway"]
+	if !strings.Contains(piGateway.Image, "/aitown-credential-gateway@${"+gatewayImageVar+":?") {
+		t.Errorf("agent-pi-gateway must reuse the signed credential gateway image: %s", piGateway.Image)
 	}
-	if got := agentMounts(ompGateway); len(got) != 1 || got["/etc/aitown/credential-gateway/omp-routes.yaml"] != "./agents/gateway/omp-routes.yaml" {
-		t.Errorf("agent-omp-gateway must mount only the omp routes, got %v", got)
+	if got := agentMounts(piGateway); len(got) != 1 || got["/etc/aitown/credential-gateway/pi-routes.yaml"] != "./agents/gateway/pi-routes.yaml" {
+		t.Errorf("agent-pi-gateway must mount only the pi routes, got %v", got)
 	}
-	// Only the omp gateway receives the model keys; omp itself holds a placeholder in its image configuration.
+	// Only the pi gateway receives the model keys; pi itself holds a placeholder in its image configuration.
 	for _, name := range agentServices {
 		svc := compose.Services[name]
 		for key := range svc.Environment {
@@ -284,7 +284,7 @@ func TestAgentsComposeIsolation(t *testing.T) {
 			}
 		}
 		for _, file := range svc.EnvFile {
-			if file.Path != "./agents/omp-gateway/.env" || name != "agent-omp-gateway" {
+			if file.Path != "./agents/pi-gateway/.env" || name != "agent-pi-gateway" {
 				t.Errorf("%s has unexpected env file %s", name, file.Path)
 			}
 		}
@@ -305,7 +305,7 @@ func TestAgentsComposeIsolation(t *testing.T) {
 }
 
 // checkAgentCLIBoundaries proves the isolation of one CLI container: one internal network of its own, one egress
-// proxy (or the omp gateway) whose uplink nobody else joins, one login volume mounted by that CLI alone, a work
+// proxy (or the pi gateway) whose uplink nobody else joins, one login volume mounted by that CLI alone, a work
 // tmpfs of user 1000 and nothing else mounted.
 func checkAgentCLIBoundaries(t *testing.T, compose composeFile, netMembers map[string][]string, cli string) {
 	t.Helper()
@@ -327,7 +327,7 @@ func checkAgentCLIBoundaries(t *testing.T, compose composeFile, netMembers map[s
 	// Exactly the socket volume, plus the login volume when the CLI has a login.
 	mounts := agentMounts(svc)
 	wantMounts := map[string]string{"/run/agent": "agent-" + cli + "-sock"}
-	if cli != "omp" {
+	if cli != "pi" {
 		wantMounts["/home/agent"] = "agent-" + cli + "-home"
 	}
 	if len(mounts) != len(wantMounts) {
@@ -349,7 +349,7 @@ func checkAgentCLIBoundaries(t *testing.T, compose composeFile, netMembers map[s
 	}
 
 	// The login volume of a CLI is mounted by that CLI alone.
-	if cli != "omp" {
+	if cli != "pi" {
 		volume := "agent-" + cli + "-home"
 		for other, otherSvc := range compose.Services {
 			for _, mount := range otherSvc.Volumes {
@@ -360,11 +360,11 @@ func checkAgentCLIBoundaries(t *testing.T, compose composeFile, netMembers map[s
 		}
 	}
 
-	// The only other member of the CLI network is its egress proxy (or the omp gateway), and each service of
+	// The only other member of the CLI network is its egress proxy (or the pi gateway), and each service of
 	// that network has its own uplink shared with nobody.
 	var peer string
-	if cli == "omp" {
-		peer = "agent-omp-gateway"
+	if cli == "pi" {
+		peer = "agent-pi-gateway"
 	} else {
 		peer = "agent-" + cli + "-egress"
 	}
@@ -466,7 +466,7 @@ func TestAgyIsItsOwnOverlay(t *testing.T) {
 }
 
 // The host contract files (internal/agenthost) and the per-CLI settings agree: a login command is present
-// exactly for the CLIs that keep a login, omp has none, and the proxy environment points at the CLI's own proxy.
+// exactly for the CLIs that keep a login, pi has none, and the proxy environment points at the CLI's own proxy.
 func TestAgentSettingsMatchTheHostContract(t *testing.T) {
 	compose := loadCompose(t, "compose.yaml", "compose.factory.yaml", "compose.agents.yaml", "compose.agy.yaml")
 	status := map[string][]string{
@@ -497,12 +497,12 @@ func TestAgentSettingsMatchTheHostContract(t *testing.T) {
 		if cfg.MaxProcesses < 8 {
 			t.Errorf("%s max_processes = %d is too small for several runs", cli, cfg.MaxProcesses)
 		}
-		if cli == "omp" {
+		if cli == "pi" {
 			if !cfg.NoLogin || len(cfg.Login) != 0 {
-				t.Errorf("omp has no login: no_login must be true and login empty (%+v)", cfg)
+				t.Errorf("pi has no login: no_login must be true and login empty (%+v)", cfg)
 			}
 			if cfg.Env["HOME"] != "{{work_dir}}" {
-				t.Errorf("omp must run with its own private home per run, HOME=%q", cfg.Env["HOME"])
+				t.Errorf("pi must run with its own private home per run, HOME=%q", cfg.Env["HOME"])
 			}
 			continue
 		}
@@ -531,10 +531,10 @@ func TestAgentSettingsMatchTheHostContract(t *testing.T) {
 	}
 }
 
-// The omp credential gateway instance serves the model routes only (zai, minimax, kilocode), one per provider of
+// The pi credential gateway instance serves the model routes only (zai, minimax, kilocode), one per provider of
 // the connector, and nothing of the main gateway (Telegram, Firecrawl, metrics, image digest).
-func TestOmpGatewayRoutesAreModelRoutesOnly(t *testing.T) {
-	raw, err := os.ReadFile("../../nodes/bright/agents/gateway/omp-routes.yaml")
+func TestPiGatewayRoutesAreModelRoutesOnly(t *testing.T) {
+	raw, err := os.ReadFile("../../nodes/bright/agents/gateway/pi-routes.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -547,22 +547,29 @@ func TestOmpGatewayRoutesAreModelRoutesOnly(t *testing.T) {
 			Hosts         []string
 			Provenance    any
 			Methods       []string
+			Paths         []string
 		}
 	}
 	if err := yaml.Unmarshal(raw, &routes); err != nil {
 		t.Fatal(err)
 	}
 	want := map[string]string{"zai": "ZAI_API_KEY", "minimax": "MINIMAX_API_KEY", "kilocode": "KILOCODE_API_KEY"}
+	// The one path of each provider that the pi connector calls.
+	paths := map[string]string{"zai": "/api/coding/paas/v4/chat/completions", "minimax": "/anthropic/v1/messages",
+		"kilocode": "/chat/completions"}
 	if len(routes.Routes) != len(want) {
-		t.Fatalf("omp gateway must serve exactly %d model routes, got %d", len(want), len(routes.Routes))
+		t.Fatalf("pi gateway must serve exactly %d model routes, got %d", len(want), len(routes.Routes))
 	}
 	for _, route := range routes.Routes {
 		credential, ok := want[route.Name]
 		if !ok {
-			t.Errorf("route %q is not a model route of omp", route.Name)
+			t.Errorf("route %q is not a model route of pi", route.Name)
 		}
 		if route.CredentialEnv != credential {
 			t.Errorf("route %s must inject %s, got %q", route.Name, credential, route.CredentialEnv)
+		}
+		if !slices.Equal(route.Paths, []string{paths[route.Name]}) {
+			t.Errorf("route %s must allow only %s, got %v", route.Name, paths[route.Name], route.Paths)
 		}
 		if !strings.HasPrefix(route.Upstream, "https://") || route.Inject != "bearer" {
 			t.Errorf("route %s must forward to an https upstream with a bearer secret: %+v", route.Name, route)
@@ -600,8 +607,8 @@ func TestAgentMemoryPlanFitsTheNode(t *testing.T) {
 	if err := yaml.Unmarshal(raw, &vars); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(vars.Clis, []string{"claude", "codex", "omp"}) || !slices.Equal(vars.OptionalClis, []string{"agy"}) {
-		t.Fatalf("plan CLIs = %v + %v, want [claude codex omp] + [agy]", vars.Clis, vars.OptionalClis)
+	if !slices.Equal(vars.Clis, []string{"claude", "codex", "pi"}) || !slices.Equal(vars.OptionalClis, []string{"agy"}) {
+		t.Fatalf("plan CLIs = %v + %v, want [claude codex pi] + [agy]", vars.Clis, vars.OptionalClis)
 	}
 	clisWith := func(agy bool) []string {
 		if agy {
@@ -660,17 +667,17 @@ func TestAgentMemoryPlanFitsTheNode(t *testing.T) {
 		wantTotal     int
 	}{
 		{name: "agents", agy: false, telegram: false,
-			wantRuns:   map[string]int{"claude": 3, "codex": 6, "omp": 4},
-			wantMemory: map[string]int{"claude": 1600, "codex": 1600, "omp": 1600}, wantTotal: 13},
+			wantRuns:   map[string]int{"claude": 3, "codex": 6, "pi": 4},
+			wantMemory: map[string]int{"claude": 1600, "codex": 1600, "pi": 1600}, wantTotal: 13},
 		{name: "agents+agy", agy: true, telegram: false,
-			wantRuns:   map[string]int{"claude": 2, "codex": 4, "omp": 3, "agy": 3},
-			wantMemory: map[string]int{"claude": 1088, "codex": 1088, "omp": 1216, "agy": 1216}, wantTotal: 12},
+			wantRuns:   map[string]int{"claude": 2, "codex": 4, "pi": 3, "agy": 3},
+			wantMemory: map[string]int{"claude": 1088, "codex": 1088, "pi": 1216, "agy": 1216}, wantTotal: 12},
 		{name: "agents+telegram", agy: false, telegram: true,
-			wantRuns:   map[string]int{"claude": 2, "codex": 4, "omp": 2},
-			wantMemory: map[string]int{"claude": 1088, "codex": 1088, "omp": 832}, wantTotal: 8},
+			wantRuns:   map[string]int{"claude": 2, "codex": 4, "pi": 2},
+			wantMemory: map[string]int{"claude": 1088, "codex": 1088, "pi": 832}, wantTotal: 8},
 		{name: "agents+telegram+agy", agy: true, telegram: true,
-			wantRuns:   map[string]int{"claude": 1, "codex": 3, "omp": 2, "agy": 2},
-			wantMemory: map[string]int{"claude": 576, "codex": 832, "omp": 832, "agy": 832}, wantTotal: 8},
+			wantRuns:   map[string]int{"claude": 1, "codex": 3, "pi": 2, "agy": 2},
+			wantMemory: map[string]int{"claude": 576, "codex": 832, "pi": 832, "agy": 832}, wantTotal: 8},
 	} {
 		res, _, err := plan(15000, vars.SandboxDefault, vars.RunMemoryDefault, tc.agy, tc.telegram)
 		if err != nil {
@@ -767,7 +774,7 @@ func TestAgentMemoryPlanFitsTheNode(t *testing.T) {
 		return sum
 	}
 	// fixedAgentCaps sums the agent services that are not CLI containers: the runtime, the egress proxies in use
-	// and the omp gateway.
+	// and the pi gateway.
 	fixedAgentCaps := func(t *testing.T, compose composeFile) int {
 		t.Helper()
 		sum := 0
@@ -801,7 +808,7 @@ func TestAgentMemoryPlanFitsTheNode(t *testing.T) {
 		t.Errorf("bright_telegram_extra_memory_mb = %d, the Telegram overlay adds %d MiB", vars.TelegramExtra, added)
 	}
 
-	// Fixed agent caps: the runtime, each egress proxy in use and the omp gateway; the agy proxy adds its own.
+	// Fixed agent caps: the runtime, each egress proxy in use and the pi gateway; the agy proxy adds its own.
 	fixed := fixedAgentCaps(t, withoutTelegram)
 	if fixed != vars.FixedAgentCaps {
 		t.Errorf("bright_agent_fixed_memory_mb = %d, the fixed agent caps in Compose sum to %d", vars.FixedAgentCaps, fixed)
@@ -845,7 +852,7 @@ func TestAgentMemoryPlanFitsTheNode(t *testing.T) {
 }
 
 // The agent services that carry their own memory plan values (the CLI containers); the others are fixed caps.
-var agentServiceNames = []string{"agent-claude", "agent-codex", "agent-omp", "agent-agy"}
+var agentServiceNames = []string{"agent-claude", "agent-codex", "agent-pi", "agent-agy"}
 
 // The five agent images are one list everywhere: provision, the Makefile, the CI matrix, the Ansible vars and the
 // digest-pinned Compose overlays. An installation without agents never references their digests, and agy is

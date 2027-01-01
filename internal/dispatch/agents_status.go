@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 )
@@ -206,20 +207,44 @@ func (s *Service) AgentCapacity() []CLICapacity {
 	return out
 }
 
-// telegramCLIStates gives the Telegram /status command the state of each runtime CLI. It is empty without an
-// agent runtime.
+// telegramCLIStates gives the Telegram panel the state of each runtime CLI. It is empty without an agent runtime.
+// The mark is the color of the state: ready, full or held, and not usable.
 func (s *Service) telegramCLIStates() []telegramCLIStatus {
 	var out []telegramCLIStatus
 	for _, c := range s.AgentCapacity() {
-		state := fmt.Sprintf("pronta, %d de %d em execução", c.Running, c.MaxRuns)
-		if !c.Eligible {
-			s.mu.Lock()
-			state = "fora da escolha: " + s.notEligible(c.CLI)
-			s.mu.Unlock()
-		} else if c.MaxRuns == 0 {
-			state = "pronta"
+		v := telegramCLIStatus{Name: cliLabel(c.CLI), Mark: "🟢", State: fmt.Sprintf("pronta, %d de %d em execução", c.Running, c.MaxRuns)}
+		s.mu.Lock()
+		hold, held := s.activeHoldLocked(c.CLI)
+		switch {
+		case !c.Eligible:
+			v.Mark, v.State = "🔴", "fora da escolha: "+s.notEligible(c.CLI)
+		case held:
+			v.Mark, v.State = "🟡", holdText(hold)
+		case c.MaxRuns == 0:
+			v.State = "pronta"
+		case c.Running >= c.MaxRuns:
+			v.Mark = "🟡"
 		}
-		out = append(out, telegramCLIStatus{Name: cliLabel(c.CLI), State: state})
+		s.mu.Unlock()
+		out = append(out, v)
 	}
 	return out
+}
+
+// activeHoldLocked is the longest hold that keeps a CLI, or one of its models, out now.
+func (s *Service) activeHoldLocked(cli string) (agentHold, bool) {
+	var out agentHold
+	found := false
+	for key, h := range s.state.data.AgentHolds {
+		if !strings.HasPrefix(key, cli+"/") || !h.Until.After(utcNow()) || !h.Until.After(out.Until) {
+			continue
+		}
+		if h.Kind == holdLogin {
+			if status, ok := s.cliState.status(cli); ok && status.SignedIn && status.passedAfter(h.Since) {
+				continue
+			}
+		}
+		out, found = h, true
+	}
+	return out, found
 }

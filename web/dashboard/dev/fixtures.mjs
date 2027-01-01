@@ -911,7 +911,7 @@ function buildMaliciousScenario() {
             files: ['<script>window.__xss="part-file"</script>internal/x.go'],
             acceptance: ['<img src=x onerror="window.__xss=\'part-accept\'">Aceite hostil'],
             depends_on: [],
-            agent: { cli: '<script>window.__xss="part-cli"</script>omp', provider: '<b>p</b>', model: '<i>m</i>' },
+            agent: { cli: '<script>window.__xss="part-cli"</script>pi', provider: '<b>p</b>', model: '<i>m</i>' },
             token_budget: 1000,
             state: 'joined',
             wait_reason: '',
@@ -1680,7 +1680,7 @@ function buildRuntimeScenario() {
   const options = [
     { cli: 'claude', label: 'Claude Code', providers: ['anthropic'] },
     { cli: 'codex', label: 'Codex', providers: ['openai'] },
-    { cli: 'omp', label: 'omp', providers: ['zai', 'minimax', 'kilo'] },
+    { cli: 'pi', label: 'pi', providers: ['zai', 'minimax', 'kilo'] },
     { cli: 'agy', label: 'agy', providers: ['google'] },
   ];
   const role = (id, label, entries, extra = {}) => ({
@@ -1725,16 +1725,16 @@ function buildRuntimeScenario() {
         renew_note: 'O comando roda no terminal da sua estação de trabalho.',
         models: [{ model: 'gpt-6.2-sol', ok: true, checked_at: ago(12) }],
       }),
-      cli('omp', 'omp', { renew_note: 'O omp não tem login.' }),
+      cli('pi', 'pi', { renew_note: 'O pi não tem login.' }),
       cli('agy', 'agy', { check_ok: false, eligible: false, reason: 'A verificação desta versão falhou.', check_error: 'sem resposta' }),
     ],
     roles: [
       role('engineer', 'Engineer', [
         entry('claude', 'anthropic', 'claude-sonnet-5-6', { eligible: false, reason: 'Sem login válido.' }),
         entry('codex', 'openai', 'gpt-6.2-sol'),
-        entry('omp', 'zai', 'zai/glm-5.4', { warning: 'Este modelo ainda não foi testado nesta versão.' }),
+        entry('pi', 'zai', 'zai/glm-5.4', { warning: 'Este modelo ainda não foi testado nesta versão.' }),
       ]),
-      role('reviewer', 'Reviewer', [entry('omp', 'zai', 'zai/glm-5.4'), entry('codex', 'openai', 'gpt-6.2-sol')]),
+      role('reviewer', 'Reviewer', [entry('pi', 'zai', 'zai/glm-5.4'), entry('codex', 'openai', 'gpt-6.2-sol')]),
     ],
   };
 
@@ -1923,7 +1923,7 @@ function buildOrchestrationScenario() {
             ['internal/db/**'],
             ['A consulta mensal usa o índice novo.', 'A migração é reversível.'],
             [],
-            agentSpec('omp', 'zai', 'glm-5.4'),
+            agentSpec('pi', 'zai', 'glm-5.4'),
             25000,
           ),
           makePart(
@@ -1953,7 +1953,7 @@ function buildOrchestrationScenario() {
             ['internal/reports/**', 'internal/reports/csv.go'],
             ['Os testes cobrem dois filtros juntos.', 'O total confere com as linhas exibidas.'],
             ['api', 'schema'],
-            agentSpec('omp', 'zai', 'glm-5.4'),
+            agentSpec('pi', 'zai', 'glm-5.4'),
             35000,
           ),
         ],
@@ -2019,7 +2019,7 @@ function buildOrchestrationScenario() {
   ];
   const agents20 = [
     agentSpec('codex', 'openai', 'gpt-6.2-sol'),
-    agentSpec('omp', 'zai', 'glm-5.4'),
+    agentSpec('pi', 'zai', 'glm-5.4'),
     agentSpec('claude', 'anthropic', 'claude-sonnet-5-6'),
     null,
   ];
@@ -2049,7 +2049,7 @@ function buildOrchestrationScenario() {
       extra.tokens = 8000;
       extra.runs = [
         makeRun('run-503-2', 'engineer', 'succeeded', 50, 36, {
-          cli: 'omp',
+          cli: 'pi',
           provider: 'zai',
           model: 'glm-5.4',
           summary: 'Categorias normalizadas.',
@@ -2062,7 +2062,7 @@ function buildOrchestrationScenario() {
       extra.tokens = 3000;
       extra.runs = [
         makeRun('run-503-3', 'engineer', 'running', 8, null, {
-          cli: 'omp',
+          cli: 'pi',
           provider: 'zai',
           model: 'glm-5.4',
           input_tokens: 2200,
@@ -2294,14 +2294,14 @@ function buildOrchestrationScenario() {
             ['internal/reports/csv.go', 'web/dashboard/js/views/overview.js'],
             ['A tela mostra os filtros e os totais.'],
             ['api'],
-            agentSpec('omp', 'zai', 'glm-5.4'),
+            agentSpec('pi', 'zai', 'glm-5.4'),
             35000,
             {
               state: 'joining',
               tokens: 18000,
               runs: [
                 makeRun('run-505-1', 'engineer', 'running', 6, null, {
-                  cli: 'omp',
+                  cli: 'pi',
                   provider: 'zai',
                   model: 'glm-5.4',
                   input_tokens: 12000,
@@ -2390,7 +2390,7 @@ function buildOrchestrationScenario() {
             ['internal/reports/chart.go'],
             ['Cada barra mostra o total da categoria.'],
             [],
-            agentSpec('omp', 'zai', 'glm-5.4'),
+            agentSpec('pi', 'zai', 'glm-5.4'),
             30000,
             {
               state: 'queued',
@@ -2478,7 +2478,7 @@ function buildOrchestrationScenario() {
             ['internal/reports/check.go', 'internal/reports/check_test.go'],
             ['Cada diferença encontrada tem uma explicação curta.', `${longText}O resumo final lista quantas linhas conferiram.`],
             ['motor'],
-            agentSpec('omp', 'zai', 'glm-5.4'),
+            agentSpec('pi', 'zai', 'glm-5.4'),
             60000,
             {
               state: 'waiting',

@@ -1,5 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import { authenticate, enabled, maxSkew, profileOf } from "./protocol.js";
+import { pack, unpack } from "./message.js";
 import { ingest, nextAlarm, retryDelay, silence, timeoutMs } from "./monitor.js";
 
 export default {
@@ -31,7 +32,7 @@ export class Monitor extends DurableObject {
   }
 
   enqueue(now) {
-    return (message) => this.storage.sql.exec("INSERT INTO outbox(message, ready_at) VALUES (?, ?)", message, now);
+    return (alert) => this.storage.sql.exec("INSERT INTO outbox(message, ready_at) VALUES (?, ?)", pack(alert, now), now);
   }
 
   async schedule(state, now) {
@@ -86,13 +87,12 @@ export class Monitor extends DurableObject {
   }
 }
 
-async function sendTelegram(env, text) {
-  if (!env.TELEGRAM_ALERTS_TOKEN || !env.TELEGRAM_CHAT_ID) return { ok: false };
+async function callTelegram(env, method, payload) {
   try {
-    const response = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_ALERTS_TOKEN}/sendMessage`, {
+    const response = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_ALERTS_TOKEN}/${method}`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ chat_id: env.TELEGRAM_CHAT_ID, text }),
+      body: JSON.stringify({ chat_id: env.TELEGRAM_CHAT_ID, ...payload }),
       redirect: "manual",
       signal: AbortSignal.timeout(5000),
     });
@@ -100,8 +100,23 @@ async function sendTelegram(env, text) {
     const body = await response.json().catch(() => ({}));
     if (response.ok && body.ok === true) return { ok: true };
     const retryAfter = Number(body.parameters?.retry_after) || Number(response.headers.get("retry-after")) || 0;
-    return { ok: false, retryAfter };
+    // A refusal of the request itself: sending the same again cannot help, another form can.
+    const refused = [response.status, body.error_code].some((code) => code === 400 || code === 404);
+    return { ok: false, retryAfter, refused };
   } catch {
     return { ok: false };
   }
+}
+
+async function sendTelegram(env, message) {
+  if (!env.TELEGRAM_ALERTS_TOKEN || !env.TELEGRAM_CHAT_ID) return { ok: false };
+  const { rich, text, silent } = unpack(message);
+  const sound = silent ? { disable_notification: true } : {};
+  // Text queued before rich messages goes out as it did then.
+  if (!rich) return callTelegram(env, "sendMessage", { text, ...sound });
+  const result = await callTelegram(env, "sendRichMessage",
+    { rich_message: { html: rich, skip_entity_detection: true }, ...sound });
+  if (!result.refused) return result;
+  return callTelegram(env, "sendMessage",
+    { text, parse_mode: "HTML", link_preview_options: { is_disabled: true }, ...sound });
 }

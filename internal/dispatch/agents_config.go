@@ -13,14 +13,14 @@ const (
 	cliHermes = "hermes"
 	cliClaude = "claude"
 	cliCodex  = "codex"
-	cliOMP    = "omp"
+	cliPi     = "pi"
 	cliAGY    = "agy"
 
 	roleHousekeeper = "housekeeper"
 	maxAgentEntries = 4
 )
 
-var runtimeCLIs = []string{cliClaude, cliCodex, cliOMP, cliAGY}
+var runtimeCLIs = []string{cliClaude, cliCodex, cliPi, cliAGY}
 
 var agentRoles = []string{"lead", "engineer", "reviewer", roleHousekeeper}
 
@@ -44,15 +44,15 @@ var defaultAgentEntries = map[string][]AgentEntry{
 	"engineer": {
 		{cliClaude, "anthropic", "claude-sonnet-5-6"},
 		{cliCodex, "openai", "gpt-6.2-sol"},
-		{cliOMP, "zai", "zai/glm-5.4"},
+		{cliPi, "zai", "zai/glm-5.4"},
 	},
 	"reviewer": {
 		{cliAGY, "google", ""},
-		{cliOMP, "zai", "zai/glm-5.4"},
+		{cliPi, "zai", "zai/glm-5.4"},
 		{cliCodex, "openai", "gpt-6.2-sol"},
 	},
 	roleHousekeeper: {
-		{cliOMP, "zai", "zai/glm-5.4"},
+		{cliPi, "zai", "zai/glm-5.4"},
 		{cliCodex, "openai", "gpt-6.2-sol"},
 	},
 }
@@ -66,7 +66,7 @@ func allowedAgentProviders(role, cli string) []string {
 		return []string{"openai"}
 	case cliAGY:
 		return []string{"google"}
-	case cliOMP:
+	case cliPi:
 		return []string{"zai", "minimax", "kilo"}
 	case cliHermes:
 		// Hermes has no Claude login since ADR-0016, and it does not take the Housekeeper.
@@ -90,8 +90,8 @@ func cliLabel(cli string) string {
 		return "Claude Code"
 	case cliCodex:
 		return "Codex"
-	case cliOMP:
-		return "omp"
+	case cliPi:
+		return "pi"
 	case cliAGY:
 		return "agy"
 	}
@@ -112,7 +112,7 @@ func agentRoleLabel(role string) string {
 	return role
 }
 
-// label names an entry for the owner: "omp (zai/glm-5.4)", "Hermes (Z.AI, glm-5.4)".
+// label names an entry for the owner: "pi (zai/glm-5.4)", "Hermes (Z.AI, glm-5.4)".
 func (e AgentEntry) label() string {
 	detail := e.Model
 	if e.CLI == cliHermes {
@@ -130,7 +130,7 @@ func (e AgentEntry) label() string {
 
 func validateAgentEntry(role string, e AgentEntry) error {
 	if e.CLI != cliHermes && !slices.Contains(runtimeCLIs, e.CLI) {
-		return errors.New("CLI desconhecida. Use hermes, claude, codex, omp ou agy.")
+		return errors.New("CLI desconhecida. Use hermes, claude, codex, pi ou agy.")
 	}
 	allowed := allowedAgentProviders(role, e.CLI)
 	if len(allowed) == 0 {
@@ -140,7 +140,7 @@ func validateAgentEntry(role string, e AgentEntry) error {
 		return fmt.Errorf("Com %s, o papel %s aceita só os provedores: %s.", cliLabel(e.CLI), agentRoleLabel(role), strings.Join(allowed, ", "))
 	}
 	if e.Model == "" {
-		if e.CLI == cliHermes || e.CLI == cliOMP {
+		if e.CLI == cliHermes || e.CLI == cliPi {
 			return fmt.Errorf("Informe o modelo para %s.", cliLabel(e.CLI))
 		}
 		return nil
@@ -149,11 +149,11 @@ func validateAgentEntry(role string, e AgentEntry) error {
 		return errors.New("Identificador de modelo inválido. Use apenas letras, números e . _ : / - (máximo de 96 caracteres).")
 	}
 	model := strings.ToLower(e.Model)
-	if e.CLI == cliOMP {
-		// omp names a model as provider/model.
+	if e.CLI == cliPi {
+		// pi names a model as provider/model.
 		rest, ok := strings.CutPrefix(model, e.Provider+"/")
 		if !ok || rest == "" {
-			return fmt.Errorf("No omp, o modelo precisa começar com %q.", e.Provider+"/")
+			return fmt.Errorf("No pi, o modelo precisa começar com %q.", e.Provider+"/")
 		}
 		model = rest
 	}

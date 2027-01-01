@@ -22,7 +22,7 @@ Findings without an automatic repair alert after at least three consecutive bad 
 - Watches the installed Compose phase (`compose.yaml` and, when present, `compose.factory.yaml`), backup age (36 hours), restore-drill age (40 days), and Headscale/factory certificate caches (14-day expiry threshold).
 - When `notify-gateway` is enabled (`notify-gateway/.env` present), monitors and may restart `notify-gateway`.
 - When the Telegram commands overlay is enabled (`telegram/caller-key` present, `compose.telegram.yaml`), monitors and may restart `aitown-hermes-runner` (`hermes-runner`) just like `hermes`. **Always deploy the updated Cloudflare Worker before updating the Bright server**: the Worker rejects any report carrying an unknown target.
-- When the agents overlay is installed (`compose.agents.yaml`, and `compose.agy.yaml` for agy), monitors the agent runtime, the CLIs, their egress proxies and the omp gateway. The Worker needs to know these targets too, so deploy it before turning the agents on.
+- When the agents overlay is installed (`compose.agents.yaml`, and `compose.agy.yaml` for agy), monitors the agent runtime, the CLIs, their egress proxies and the pi gateway. The Worker needs to know these targets too, so deploy it before turning the agents on.
 - Repairs known failures with up to two attempts per issue, renewing the repair budget after 30 minutes of continuous observed health.
 - Under Docker filesystem disk pressure, prunes unused build cache older than 7 days and dangling images older than 7 days labeled `io.aitown.watchdog.disposable=true`. It never prunes volumes or forces image removal.
 
@@ -42,7 +42,7 @@ Findings without an automatic repair alert after at least three consecutive bad 
 
 ## 1. Set up and update the Worker (always deploy Worker first)
 
-1. Use the existing **alerts bot**, distinct from the Hermes bot. The Worker is the sole holder of the alerts bot token. It only calls `sendMessage` (plain text, no `parse_mode`) and never registers a webhook or reads bot updates. Have the owner's chat ID ready.
+1. Use the existing **alerts bot**, distinct from the Hermes bot. The Worker is the sole holder of the alerts bot token. It only calls `sendRichMessage` and, when Telegram answers 400 or 404 to that, `sendMessage` with `parse_mode` HTML and no link preview ([same look as the factory](telegram-ui.md#watchdog)). It never registers a webhook or reads bot updates. Messages still queued by an earlier version of the Worker are delivered as the plain text they are. Have the owner's chat ID ready.
 2. Generate a fresh 32-byte lowercase hex send key (`openssl rand -hex 32`) **for each server** and store it in your password manager.
    - `WATCHDOG_ORIGINS` is a comma-separated list of lowercase origin IDs. The repository default in `watchdog/worker/wrangler.toml` is `bright,handover`: both servers are part of every installation.
    - `WATCHDOG_PROFILES` maps each origin to its profile (`bright` or `handover`); the default is `bright:bright,handover:handover`. For backward compatibility, `bright` defaults to profile `bright` when omitted; **any other origin without an explicit profile is refused (HTTP 401)**.

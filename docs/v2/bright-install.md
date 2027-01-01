@@ -263,7 +263,7 @@ Caddy, no dashboard password and no Caddy link for Hermes.
    workflow run. Each **publish + sign** job prints one digest. Copy all six from the same run into
    `bright_image_digests` using the keys `hermes`, `dispatcher`, `sandbox-broker`, `sandbox-egress-proxy`,
    `sandbox-base` and `credential-gateway`. With `bright_agents_enabled: true` add the four agent digests
-   (`agent-runtime`, `agent-claude`, `agent-codex`, `agent-omp`); with `bright_agy_enabled: true` add `agent-agy`
+   (`agent-runtime`, `agent-claude`, `agent-codex`, `agent-pi`); with `bright_agy_enabled: true` add `agent-agy`
    too. CI builds all five, but `aitown node install bright` resolves and verifies only the digests of the CLIs
    the installation enables: an installation without agents (or without agy) needs none of them. Set
    `bright_image_repository`, `bright_image_prefix` and
@@ -352,7 +352,7 @@ on a repository at the code's own limits (128 MiB of tree, 16 MiB per file): 190
 
 ### Agent CLIs and the runtime
 
-Phase 3 adds the agent CLIs (`agent-claude`, `agent-codex`, `agent-omp` and, when `bright_agy_enabled` is true,
+Phase 3 adds the agent CLIs (`agent-claude`, `agent-codex`, `agent-pi` and, when `bright_agy_enabled` is true,
 `agent-agy`) and `agent-runtime`, behind the inventory switch `bright_agents_enabled` (default `false`: a server
 without it does not change). Turning it on, signing in, checking, renewing, signing out and turning it off are in
 [agents-install.md](agents-install.md). agy is not approved yet (ADR-0016): it is installed only with

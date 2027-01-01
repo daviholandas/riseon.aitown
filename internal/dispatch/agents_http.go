@@ -25,7 +25,7 @@ const (
 	hermesRenewNote      = "O comando roda no terminal do servidor."
 )
 
-const ompRenewNote = "O omp não tem login: a chave do provedor fica no gateway de credenciais dele, nos segredos da instalação."
+const piRenewNote = "O pi não tem login: a chave do provedor fica no gateway de credenciais dele, nos segredos da instalação."
 
 type cliView struct {
 	CLI        string          `json:"cli"`
@@ -97,8 +97,8 @@ func (s *Service) agentsPayload() map[string]any {
 	for _, cli := range append(slices.Clone(runtimeCLIs), cliHermes) {
 		view := cliView{CLI: cli, Label: cliLabel(cli), Renew: renewCommands[cli]}
 		switch cli {
-		case cliOMP:
-			view.RenewNote = ompRenewNote
+		case cliPi:
+			view.RenewNote = piRenewNote
 		case cliHermes:
 			view.RenewNote = hermesRenewNote
 		default:

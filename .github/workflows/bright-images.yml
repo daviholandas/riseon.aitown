@@ -17,12 +17,14 @@ on:
       - "factory/schemas/**"
       - "internal/dispatch/**"
       - "internal/board/**"
+      - "internal/tgview/**"
       - "web/dashboard/**"
       - "cmd/sandbox-broker/**"
       - "cmd/sandbox-egress-proxy/**"
       - "cmd/credential-gateway/**"
       - "cmd/dispatcher/**"
       - "internal/board/**"
+      - "internal/tgview/**"
       - "internal/dispatch/**"
       - "internal/credgateway/**"
       - "internal/sandboxbroker/**"
@@ -68,7 +70,7 @@ jobs:
           - agent-runtime
           - agent-claude
           - agent-codex
-          - agent-omp
+          - agent-pi
           - agent-agy
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -213,7 +215,7 @@ jobs:
           - agent-runtime
           - agent-claude
           - agent-codex
-          - agent-omp
+          - agent-pi
           - agent-agy
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

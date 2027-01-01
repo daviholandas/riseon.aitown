@@ -45,7 +45,7 @@ func openAgentStore(dir string) *agentStore {
 	}
 	var loaded agentsDisk
 	if err == nil {
-		err = json.Unmarshal(raw, &loaded)
+		err = json.Unmarshal(readAsPi(raw), &loaded)
 	}
 	if err != nil || loaded.Roles == nil {
 		st.warning = "Não foi possível ler a escolha de agentes salva; usando o padrão."
