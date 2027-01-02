@@ -16,7 +16,7 @@ concurrency:
 jobs:
   workflow-lint:
     name: workflow-lint (actionlint + zizmor)
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -32,7 +32,7 @@ jobs:
         run: zizmor --config .github/zizmor.yml --no-progress .github
 
   validate:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -94,7 +94,7 @@ jobs:
 
   # The reusable workflows and examples the factory hands to product repositories.
   project-kit:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -119,7 +119,7 @@ jobs:
   # Security scanners run through scripts/validate.sh so CI and `make validate` use identical tools and
   # flags. REQUIRE_ALL_TOOLS=1 turns a missing scanner into a failure instead of a silent skip.
   security-scans:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     env:
       REQUIRE_ALL_TOOLS: "1"
     steps:
