@@ -1,26 +1,46 @@
-import { actions } from '../../js/app/shell.js';
+import { actions, state } from '../../js/app/shell.js';
 import { t } from '../i18n';
 import { Icon } from '../ui/Icon';
-import { NavButton } from './NavButton';
-import { destinations } from './navigation';
+import { activeView, dockItems } from './navigation';
 
 export function MobileDock() {
-  const { overview, board, agents, metrics } = destinations();
+  const [overview, board, agents, metrics] = dockItems();
+  const current = activeView(state.route.view);
+
+  const renderItem = (item: typeof overview) => {
+    const label = t(item.label);
+    return (
+      <button
+        key={item.id}
+        type="button"
+        className="dock-item"
+        data-focus-key={`dock-${item.id}`}
+        aria-current={current === item.view ? 'page' : undefined}
+        onClick={() => item.run()}
+      >
+        <Icon name={item.icon} />
+        <span>{label}</span>
+      </button>
+    );
+  };
+
   return (
     <nav className="dock" aria-label={t('nav.label')}>
-      <NavButton to={overview} className="dock-item" prefix="dock" />
-      <NavButton to={board} className="dock-item" prefix="dock" />
-      <button
-        type="button"
-        className="dock-fab"
-        aria-label={t('header.newItem')}
-        data-focus-key="dock-new-item"
-        onClick={() => actions.openCreateModal()}
-      >
-        <Icon name="plus" className="icon icon-lg" />
-      </button>
-      <NavButton to={agents} className="dock-item" prefix="dock" />
-      <NavButton to={metrics} className="dock-item" prefix="dock" />
+      {renderItem(overview)}
+      {renderItem(board)}
+      <div className="dock-fab-wrap">
+        <button
+          type="button"
+          className="dock-fab"
+          aria-label={t('header.newItem')}
+          data-focus-key="dock-new-item"
+          onClick={() => actions.openCreateModal()}
+        >
+          +
+        </button>
+      </div>
+      {renderItem(agents)}
+      {renderItem(metrics)}
     </nav>
   );
 }
