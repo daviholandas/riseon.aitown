@@ -140,14 +140,18 @@ func agentLoginVolume(cli string) string {
 	return agentComposeProject + "_agent-" + cli + "-home"
 }
 
-// loginRemoteCmd runs the sign-in with the environment of a run. docker exec does not have it, and without the
-// proxy the program cannot reach its provider: the container has no other route.
-func loginRemoteCmd(cli string, spec agentSpec, signIn []string) string {
-	argv := []string{"sudo", "docker", "exec", "-it"}
+// execRemoteCmd runs a command of the CLI with the environment of a run. docker exec does not have it, and without
+// the proxy the program cannot reach its provider: the container has no other route.
+func execRemoteCmd(cli string, spec agentSpec, command []string, flags ...string) string {
+	argv := append([]string{"sudo", "docker", "exec"}, flags...)
 	for _, name := range slices.Sorted(maps.Keys(spec.Env)) {
 		argv = append(argv, "-e", shellQuote(name+"="+spec.Env[name]))
 	}
-	return strings.Join(append(argv, agentContainer(cli), shellJoin(signIn)), " ")
+	return strings.Join(append(argv, agentContainer(cli), shellJoin(command)), " ")
+}
+
+func loginRemoteCmd(cli string, spec agentSpec, signIn []string) string {
+	return execRemoteCmd(cli, spec, signIn, "-it")
 }
 
 // statusRemoteCmd prints one marker after discarding everything the CLI wrote: the vendor output stays on Bright.
@@ -163,8 +167,8 @@ func statusRemoteCmd(cli string, spec agentSpec) string {
 		b.WriteString("echo unknown\n")
 		return b.String()
 	}
-	argv := append([]string{spec.Login[0]}, spec.Login[1:]...)
-	fmt.Fprintf(&b, "if sudo docker exec %s %s >/dev/null 2>&1; then echo signed_in; else echo signed_out; fi\n", container, shellJoin(argv))
+	// The status of agy asks its provider, so it needs the environment too.
+	fmt.Fprintf(&b, "if %s >/dev/null 2>&1; then echo signed_in; else echo signed_out; fi\n", execRemoteCmd(cli, spec, spec.Login))
 	return b.String()
 }
 

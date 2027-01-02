@@ -109,8 +109,11 @@ func TestAgentStatusReportsStateWithoutVendorOutput(t *testing.T) {
 		found := false
 		for _, remote := range env.remote {
 			// The CLI runs inside its own container and only a one-word marker comes back.
-			if strings.Contains(remote, "docker exec aitown-agent-"+cli+" ") {
+			if strings.Contains(remote, " aitown-agent-"+cli+" ") {
 				found = true
+				if !strings.Contains(remote, "HTTPS_PROXY=http://agent-"+cli+"-egress:3128") {
+					t.Errorf("the %s status check has no way out to its provider:\n%s", cli, remote)
+				}
 				if !strings.Contains(remote, ">/dev/null 2>&1") {
 					t.Errorf("the %s status check must discard the CLI output on Bright:\n%s", cli, remote)
 				}

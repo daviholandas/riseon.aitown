@@ -30,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Interactive panel:** `/painel` (or `/status`) opens a panel that changes in place, with health, attention, board, tasks, agents, metrics, servers and projects. `/nova` asks one thing at a time. Opening a screen never changes anything; an action uses a one-time button that expires in five minutes, and sensitive approvals stay in the dashboard. See `docs/v2/telegram-ui.md`.
 
 ### Fixed
+- **Status of agy:** `aitown agent status` and the end of `aitown agent login` said "not signed in" after a good sign-in, because the check ran without the egress proxy.
 - **Agent sign-in:** `aitown agent login` now goes through the egress proxy of the CLI; before, the login of Claude Code and Codex could not reach the provider.
 
 ### Changed (agent CLIs: pi replaces omp, ADR-0017)
