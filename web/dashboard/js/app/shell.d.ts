@@ -19,6 +19,9 @@ export interface Run {
   round?: number;
   activity?: string;
   error?: string | null;
+  failure_kind?: string | null;
+  retry_at?: string | null;
+  problems?: { field?: string; problem?: string }[];
   warning?: string | null;
   blocked_reason?: string;
   review_kind?: string;
@@ -323,18 +326,18 @@ export const actions: {
   stopItem(item: BoardItem): Promise<void>;
   closeItem(item: BoardItem, options?: { withoutStaging?: boolean }): Promise<void>;
   /** These answer null when the factory refused; the reason is in a toast. */
-  returnItem(item: TaskDetail, input: { to: Stage; reason: string; keepCode: boolean }): Promise<unknown>;
-  refineItem(item: TaskDetail, note?: string): Promise<unknown>;
-  editItem(item: TaskDetail, input: { title?: string; description?: string; specification?: string }): Promise<unknown>;
-  archiveItem(item: TaskDetail, reason?: string): Promise<unknown>;
+  returnItem(item: TaskDetail, input: { to: Stage; reason: string; keepCode: boolean }, onError?: (message: string) => void): Promise<unknown>;
+  refineItem(item: TaskDetail, note?: string, onError?: (message: string) => void): Promise<unknown>;
+  editItem(item: TaskDetail, input: { title?: string; description?: string; specification?: string; contentVersion?: string }, onError?: (message: string) => void): Promise<unknown>;
+  archiveItem(item: TaskDetail, reason?: string, onError?: (message: string) => void): Promise<unknown>;
   unarchiveItem(item: ArchivedItem): Promise<unknown>;
-  deleteItem(item: TaskDetail, confirm: string): Promise<unknown>;
-  followUpItem(item: TaskDetail, input: { title: string; body: string; type: string; priority: string; sensitive: boolean }): Promise<unknown>;
-  answerReadiness(item: TaskDetail, answers: { id: string; answer: string }[]): Promise<unknown>;
+  deleteItem(item: TaskDetail, confirm: string, onError?: (message: string) => void): Promise<unknown>;
+  followUpItem(item: TaskDetail, input: { title: string; body: string; type: string; priority: string; sensitive: boolean }, onError?: (message: string) => void): Promise<unknown>;
+  answerReadiness(item: TaskDetail, answers: { id: string; answer: string }[], onError?: (message: string) => void): Promise<unknown>;
   setDivision(item: TaskDetail, choice: { mode: DivisionMode; agents: AgentSpec[] }): Promise<unknown>;
   setPartAgent(item: TaskDetail, partId: string, agent: AgentSpec | null): Promise<unknown>;
   loadArchive(before?: string): Promise<void>;
-  moveItem(item: BoardItem, stage: Stage): Promise<void>;
+  moveItem(item: BoardItem, stage: Stage, opts?: { contentVersion?: string; skipConfirm?: boolean; onError?: (message: string) => void }): Promise<boolean>;
   acceptHistory(item: BoardItem): Promise<void>;
   retryItem(item: BoardItem): Promise<void>;
   setFilter(key: keyof Filters, value: string): void;
@@ -360,6 +363,7 @@ export class ApiError extends Error {
 export const iconPaths: Record<string, string[]>;
 
 export const EVENT_KIND_LABELS: Record<string, string>;
+export const FAILURE_KIND_LABELS: Record<string, string>;
 export const PROJECT_PAUSED_MESSAGE: string;
 export const PROJECT_PAUSED_RESUME_NOTE: string;
 export const STAGING_UNCONFIGURED_MESSAGE: string;
@@ -371,6 +375,8 @@ export function canFinishWithoutStaging(item: BoardItem, projects?: Project[]): 
 export function closureOutcomeLabel(item: TaskDetail): string;
 export function eventText(event: { kind: string; text: string }): string;
 export function explainFailure(input: { item: TaskDetail; run: Run | null; trace?: Trace | null }): { id: string; what: string; why: string; next: string; known: boolean };
+export function findFailingPhaseLabel(trace?: Trace | null): string | null;
+export function findFailingStep(trace?: Trace | null): TraceStep | null;
 export function formatCorrections(value: TaskMetrics['corrections']): string;
 export function formatDateTime(value: string | null | undefined): string;
 export function formatDurationMs(ms: number | null | undefined): string;
@@ -383,7 +389,7 @@ export function isHistoricalFailedRun(item: BoardItem, run: Run | null): boolean
 export function isProjectPaused(item: BoardItem, projects?: Project[]): boolean;
 export function isRunActive(run: Run | null | undefined, trace?: Trace | null): boolean;
 export function isStagingUnconfigured(item: BoardItem, projects?: Project[]): boolean;
-export function problemMeta(item: TaskDetail, run?: Run | null): { type: string; typeLabel: string; reason: string; actor: string; ownerAction: string } | null;
+export function problemMeta(item: TaskDetail, run?: Run | null): { type: string; typeLabel: string; reason: string; actor: string; ownerAction: string; needsOwner: boolean } | null;
 export function roleLabel(role: string | undefined): string;
 export function runCurrentActivity(run: Run, trace?: Trace | null): string;
 export function sanitizeText(text: string): string;
