@@ -71,11 +71,13 @@ func parseProfile(value string) (string, error) {
 
 var run = runCmd
 
+var commandEnv = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL=C", "HOME=/", "DOCKER_CONFIG=/nonexistent", "DOCKER_HOST=unix:///run/docker.sock"}
+
 func runCmd(timeout time.Duration, binary string, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, binary, args...)
-	cmd.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL=C", "HOME=/", "DOCKER_CONFIG=/nonexistent", "DOCKER_HOST=unix:///run/docker.sock"}
+	cmd.Env = commandEnv
 	return cmd.Output()
 }
 
@@ -177,16 +179,25 @@ func (s *state) diskFindingAt(rootPath, dockerRoot string, allowRepair bool) fin
 	f.Bad = rootFull || dockerFull
 	f.Uncertain = !f.Bad && (rootErr != nil || dockerErr != nil)
 	if dockerFull && allowRepair && !s.noRepair {
-		f.Fix = func() {
-			const age = "until=168h"
-			_, _ = run(45*time.Second, "/usr/bin/docker", "builder", "prune", "--force", "--filter", age)
-			// Digest-pinned images are the installer's rollback inputs. Only
-			// explicitly disposable images may be pruned, and the daemon
-			// excludes referenced and non-dangling images atomically.
-			_, _ = run(45*time.Second, "/usr/bin/docker", "image", "prune", "--force", "--filter", "dangling=true", "--filter", age, "--filter", "label=io.aitown.watchdog.disposable=true")
-		}
+		f.Fix = s.diskRepair
 	}
 	return f
+}
+
+// diskRepair frees what can be built or pulled again: never a volume and never a pinned image.
+func (s *state) diskRepair() {
+	const age = "until=168h"
+	// A build cache is rebuilt when needed. If the old part did not free enough, the second
+	// attempt removes all of it; the disk is read again after each.
+	if s.Budgets["disk"].Attempts >= 2 {
+		_, _ = run(45*time.Second, "/usr/bin/docker", "builder", "prune", "--force", "--all")
+	} else {
+		_, _ = run(45*time.Second, "/usr/bin/docker", "builder", "prune", "--force", "--filter", age)
+	}
+	// Digest-pinned images are the installer's rollback inputs. Only
+	// explicitly disposable images may be pruned, and the daemon
+	// excludes referenced and non-dangling images atomically.
+	_, _ = run(45*time.Second, "/usr/bin/docker", "image", "prune", "--force", "--filter", "dangling=true", "--filter", age, "--filter", "label=io.aitown.watchdog.disposable=true")
 }
 
 func procNumber(path, field string) (uint64, error) {
@@ -338,7 +349,7 @@ func (s *state) check(now time.Time, save func() error) error {
 		if phase2 {
 			checks["factory-cert"] = finding{Code: "certificate", Target: "dashboard", Bad: !certValid(now, factoryCert, caddyCertPaths), Uncertain: err != nil}
 		} else {
-			delete(s.Problems, "factory-cert")
+			s.forget("factory-cert")
 		}
 		keys := make([]string, 0, len(checks))
 		for key := range checks {
@@ -370,19 +381,19 @@ func (s *state) check(now time.Time, save func() error) error {
 		for i, svc := range slices.Concat(platform, factory, telegram, agents) {
 			key := "container/" + svc.Name
 			if svc.Name == "notify-gateway" && (!phase2 || !notifyEnabled) {
-				delete(s.Problems, key)
+				s.forget(key)
 				continue
 			}
 			if svc.Name == "hermes-runner" && (!phase2 || !telegramEnabled) {
-				delete(s.Problems, key)
+				s.forget(key)
 				continue
 			}
 			if (svc.Name == "agent-agy" || svc.Name == "agent-agy-egress") && !agyEnabled {
-				delete(s.Problems, key)
+				s.forget(key)
 				continue
 			}
 			if i >= len(platform)+len(factory)+len(telegram) && !agentsEnabled {
-				delete(s.Problems, key)
+				s.forget(key)
 				continue
 			}
 			if err := s.step(key, now, func() finding {
@@ -398,8 +409,19 @@ func (s *state) check(now time.Time, save func() error) error {
 		// A paused check supplies no evidence that a problem stayed healthy or bad.
 		s.interruptObservations()
 	}
+	// A paused check observed nothing: the feed is left to grow stale, which its reader takes as unknown.
+	observed := !s.paused(now)
+	if observed {
+		s.trackHealth(now)
+	}
 	if err := save(); err != nil {
 		return err
 	}
-	return writeJSON(filepath.Join(stateDir, "status.json"), snapshot{s.Stream, time.Now().Unix(), s.paused(time.Now()), s.Events}, 0644)
+	if err := writeJSON(filepath.Join(stateDir, "status.json"), snapshot{s.Stream, time.Now().Unix(), s.paused(time.Now()), s.Events}, 0644); err != nil {
+		return err
+	}
+	if observed {
+		s.writeHealth(time.Now(), healthPath)
+	}
+	return nil
 }

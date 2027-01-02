@@ -31,6 +31,7 @@ type seenRun struct {
 	cli, model, role, prompt, id string
 	tokenLimit                   int64
 	hermes                       bool
+	memoryMB                     int
 }
 
 // fakeAgents serves the API of docs/v2/agent-runtime.md and, for the Hermes choices, the old runner.
@@ -165,7 +166,7 @@ func (f *fakeAgents) start(w http.ResponseWriter, r *http.Request, hermes bool) 
 			w.WriteHeader(400)
 			return
 		}
-		seen = seenRun{cli: req.CLI, model: req.Model, role: req.Role, prompt: req.Prompt, id: req.ID, tokenLimit: req.TokenLimit}
+		seen = seenRun{cli: req.CLI, model: req.Model, role: req.Role, prompt: req.Prompt, id: req.ID, tokenLimit: req.TokenLimit, memoryMB: req.MemoryMB}
 		out.Provider, out.CLI = fakeVendor[req.CLI], req.CLI
 	}
 	if _, started := f.results[seen.id]; started {

@@ -2712,7 +2712,79 @@ function buildOrchestrationScenario() {
   return base;
 }
 
+// Health of the factory itself (GET /api/v1/health/factory).
+function buildHealth(name) {
+  const ago = (hours) => new Date(Date.now() - hours * 3600_000).toISOString();
+  const unknown = {
+    feed_known: false, feed_at: null, open: [], repaired: [], cases: [], waiting: [],
+    solved_alone_30d: null, solved_since: null,
+    investigator: { available: false, reason: 'O repositório da factory não está configurado.', used_today: 0, per_day: 3 },
+  };
+  if (name === 'empty' || name === 'error') return unknown;
+  const hostile = '<img src=x onerror="window.__xss=1"> javascript:alert(1)';
+  const text = (normal) => (name === 'malicious' ? `${hostile} ${normal}` : normal);
+  return {
+    feed_known: true,
+    feed_at: ago(0.01),
+    open: [
+      {
+        fingerprint: 'aaaa000000000001', kind: 'health', title: text('hermes parou'), since: ago(5),
+        detail: 'O reparo automático desistiu depois de 3 tentativa(s). Aconteceu 4 vezes em 7 dias.', tasks: [],
+        investigation: 'diagnosed', can_investigate: true,
+      },
+      {
+        fingerprint: 'aaaa000000000002', kind: 'health', title: 'O certificado precisa de atenção', since: ago(1),
+        detail: 'Não há reparo automático para este problema.', tasks: [], investigation: '', can_investigate: true,
+      },
+      {
+        fingerprint: 'aaaa000000000003', kind: 'stop', title: 'Tarefa parada: A factory falhou durante a execução', since: ago(2),
+        detail: '1 tarefa(s) parada(s) por esta causa.', tasks: [{ repo: 'octo-org/example', number: 102 }],
+        investigation: 'running', can_investigate: false,
+      },
+    ],
+    repaired: [
+      { id: 'container-stopped:sandbox-broker', code: 'container-stopped', target: 'sandbox-broker', title: 'sandbox-broker parou', repair: 'restart', repair_text: 'serviço reiniciado', at: ago(20) },
+      { id: 'disk', code: 'disk', target: '', title: 'O disco está quase cheio', repair: 'prune', repair_text: 'cache antigo removido', at: ago(200) },
+    ],
+    cases: [
+      {
+        fingerprint: 'aaaa000000000001', title: text('hermes parou'), status: 'diagnosed', started_at: ago(3),
+        diagnosis: {
+          cause: text('O reparo reinicia o serviço antes de o volume estar pronto, então ele cai de novo.'),
+          evidence: [{ where: 'nodes/bright/watchdog/repair.go:42', detail: text('Não espera o volume antes do restart.') }],
+          confidence: 'high', fix: 'changed', fix_summary: 'Esperar o volume antes de reiniciar o serviço.',
+          owner_action: 'Revise o pull request e faça o merge se concordar.', tests_run: [],
+        },
+        failure: '', not_published: '', pull_url: name === 'malicious' ? 'javascript:alert(1)' : 'https://github.com/octo-org/factory/pull/41',
+        pull_closed: false, open: true, can_investigate: true,
+      },
+      {
+        fingerprint: 'aaaa000000000004', title: 'Há pouca memória livre', status: 'diagnosed', started_at: ago(50),
+        diagnosis: {
+          cause: 'Não ficou claro o que consumiu a memória.', evidence: [], confidence: 'low', fix: 'none', fix_summary: '',
+          owner_action: 'Acompanhe o uso de memória do servidor.', tests_run: [],
+        },
+        failure: '', not_published: 'Confiança baixa: só o diagnóstico.', pull_url: '', pull_closed: false, open: false, can_investigate: false,
+      },
+    ],
+    waiting: [
+      {
+        fingerprint: 'aaaa000000000001', title: text('hermes parou'), action: 'Revise o pull request e faça o merge se concordar.',
+        pull_url: 'https://github.com/octo-org/factory/pull/41',
+      },
+      { fingerprint: 'aaaa000000000002', title: 'O certificado precisa de atenção', action: 'Confira o servidor: não há reparo automático.', pull_url: '' },
+    ],
+    solved_alone_30d: 2,
+    solved_since: ago(300),
+    investigator: { available: true, reason: '', used_today: 2, per_day: 3 },
+  };
+}
+
 export function createScenarioState(name = 'default') {
+  return { ...buildScenario(name), health: buildHealth(name) };
+}
+
+function buildScenario(name) {
   switch (name) {
     case 'empty':
       return clone(buildEmptyScenario());

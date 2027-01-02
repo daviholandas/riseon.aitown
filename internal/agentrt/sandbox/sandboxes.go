@@ -37,7 +37,7 @@ type Options struct {
 	BrokerSocket string
 	// Profiles is an fs.FS of factory/profiles, used by read_skill to read the skills of the role:
 	// <profile dir>/skills/<skill>/SKILL.md. The profile of a role is architect-lead for lead, engineer for
-	// engineer and reviewer for reviewer; the housekeeper has none yet.
+	// engineer, reviewer for reviewer and housekeeper for housekeeper.
 	Profiles fs.FS
 	// ImageDigestSocket is the Unix socket of the credential gateway's image-digest endpoint
 	// (AITOWN_AGENT_IMAGE_DIGEST_SOCKET). Empty leaves the resolve_image_digest tool out.

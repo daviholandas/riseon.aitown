@@ -78,7 +78,15 @@ func run() error {
 	cfg.Socket = env("DISPATCHER_RUNNER_SOCKET", "/run/hermes-runner/runner.sock")
 	// Optional: with it, roles run on agent CLIs through the agent runtime.
 	cfg.AgentsSocket = os.Getenv("DISPATCHER_AGENTS_SOCKET")
+	// Optional: the health feed of the host watchdog, and the sandbox limit of the broker.
+	cfg.HealthDir = os.Getenv("DISPATCHER_HEALTH_DIR")
+	if limit := os.Getenv("DISPATCHER_SANDBOX_MAX_MB"); limit != "" {
+		if cfg.SandboxMaxMB, err = strconv.Atoi(limit); err != nil || cfg.SandboxMaxMB < 0 {
+			return errors.New("invalid DISPATCHER_SANDBOX_MAX_MB")
+		}
+	}
 	cfg.StaticDir = env("DISPATCHER_STATIC", "/srv/dashboard")
+	cfg.Revision = os.Getenv("DISPATCHER_REVISION")
 	cfg.MetricsToken = os.Getenv("DISPATCHER_METRICS_TOKEN")
 	cfg.NotifyKey = os.Getenv("DISPATCHER_NOTIFY_KEY")
 	key, err := os.ReadFile(env("DISPATCHER_APP_KEY", "/run/secrets/dispatcher-app.pem"))

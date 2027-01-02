@@ -113,14 +113,36 @@ On a failing required GitHub Actions check, the dispatcher tries a separately sc
 
 - One canonical table in `internal/dispatch/problem_type.go` maps every dispatcher/runner stop reason to one type (`infrastructure`, `provider`, `task`, `decision`, or `unknown`), who acts today, the concrete dashboard action available today, a grouping `cause_key`, and whether the stop counts against task attempts. An AST test fails when a new reason constant or literal callsite has no explicit entry in the table (explicit `unknown` entries are accepted for unproven Hermes exits such as `hermes_generic`, `hermes_incomplete`, and `unconfirmed_result`).
 - Types are assigned strictly from recorded dispatcher and runner facts (never from repository text, command output, or agent prose).
-- When a card is blocked and no automatic continuation is pending, `needs_owner` is `true` and the text gives the concrete dashboard action available today (`Tentar novamente`, `Responder e continuar`, move to Refinamento, renew login, etc.). Only `interrupted` while automatic continuations remain (up to 2) and an active automatic format correction report `needs_owner: false`. Once #121 (Housekeeper repair) and #142 (automatic provider switching after fallback exhaustion) land, only `reasonCatalog` needs updating.
+- When a card is blocked and no automatic continuation is pending, `needs_owner` is `true` and the text gives the concrete dashboard action available today (`Tentar novamente`, `Responder e continuar`, move to Refinamento, renew login, etc.). Only a pending [automatic continuation](#continuation-after-an-infrastructure-stop) and an active automatic format correction report `needs_owner: false`. Stops that remain are investigated by the [Housekeeper](housekeeper.md).
 - Infrastructure stops (`infrastructure`: `sandbox_memory`, `factory`, `interrupted`, `checkout_lost`, `stop_not_confirmed`) do not consume task revision rounds or the 50-run attempt budget (bounded by a hard ceiling of 100 total runs).
-- Automatic continuation runs only when the factory verifies with existing health checks that the cause is gone (currently runner availability via `GET /runs/` returning 404 after `reasonInterrupted`), capped at 2 continuations per task with a 30-second cooldown. Causes that cannot be verified with the current runner contract (`sandbox_memory`, `factory`, `checkout_lost`) are left to #121 and are not auto-continued.
+- Some infrastructure stops continue by themselves, as described below.
 - Telegram alerts include the type, who acts today, and the concrete action, and group duplicate alerts for the same `infrastructure` or `provider` `cause_key` across tasks within a 30-minute window. When the window expires or the provider recovers, the dispatcher sends one durable summary message listing how many tasks stopped and a bounded list of the affected items (surviving restarts).
+
+### Continuation after an infrastructure stop
+
+A stopped task goes on without the owner only after the dispatcher has verified that the cause is gone. The runner, and the agent runtime when it is configured, must answer healthy in every case (`GET /runs/` returning 404, `GET /healthz`). On top of that:
+
+| Stop | Also verified before continuing | Stays with the owner when |
+|---|---|---|
+| `interrupted` | Nothing else | — |
+| `factory` | The [health feed](bright-watchdog.md#health-feed), when fresh, has no open `docker`, `disk` or `memory` problem and none for the services the run needs (sandbox broker, the egress proxies, credential gateway, and Hermes or the agent runtime with its CLI) | — |
+| `checkout_lost` | As `factory`, and a new checkout of the published branch is made and removed | The task branch no longer holds what the factory saved on it: continuing would drop that work |
+| `sandbox_memory` | As `factory`, and the next run gets more memory | Nothing can change: the run goes to Hermes, `run_memory_mb` is not set (the run already gets the most the broker gives), or the sandbox is already at that limit |
+
+- `sandbox_memory` doubles the memory of the task's sandbox, up to `DISPATCHER_SANDBOX_MAX_MB` (`BROKER_MAX_MEMORY_MB`, set by the agents overlay). The task keeps the larger size. When other sandboxes hold the memory pool, the run waits for room.
+- `checkout_lost` happens when the kept checkout of a format correction cannot be proved. The unpublished changes of that run are not recoverable, with or without the owner; the run says so.
+- At most 2 continuations per task, shared by all causes, 30 seconds apart, and they consume no attempt. After them the owner is asked, in an alert of its own.
+- While a continuation is pending the card says that the factory acts. If the cause is not verified as gone within 15 minutes, the card asks the owner; the factory still continues if it later is.
+- The counters are part of the saved state and survive a restart. The parts of a divided task are not continued this way: their failures go to the Lead.
 
 ![Problem panel and run history of a failed run](img/run-history.png)
 
 ![Reason for a provider switch in the run history](img/provider-switch.png)
+
+## Problems of the factory itself
+
+The [Housekeeper](housekeeper.md) investigates them and proposes the fix in a draft pull request. The dashboard shows them on
+**Saúde da factory**.
 
 ## Delivery metrics
 
@@ -256,7 +278,7 @@ The work of a failed Engineer run is committed to the branch after the checks of
 | `agent_change_limit` | 4 | Changes of agent for each stage of a task |
 | `task_token_limit` | 4 × `run_token_reserve` | Tokens of a task, across all agents. A run gets at most what is left |
 | `run_timeout_seconds` | 3600 | Time of one run on the runtime |
-| `run_memory_mb` | the broker's default | Memory of the sandbox of a run |
+| `run_memory_mb` | the broker's default | Memory of the sandbox of a run. Set it below the broker's limit to let a run that ran out of memory continue with more |
 
 After a limit the owner decides. Retrying or moving the item starts the counters again with the order saved at that moment.
 

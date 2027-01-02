@@ -235,6 +235,15 @@
     mode: "0750"
   loop: [credential-gateway, notify-gateway, dispatcher, hermes, sandbox]
 
+# The watchdog writes here and the dispatcher only reads. It exists also while the watchdog is off.
+- name: Create the directory of the health feed
+  ansible.builtin.file:
+    path: /var/lib/aitown-watchdog-health
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
 - name: Create the shared runner socket directory for the application user
   ansible.builtin.file:
     path: "{{ bright_stack_dir }}/dispatcher/runner"

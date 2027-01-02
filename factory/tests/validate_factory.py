@@ -271,6 +271,21 @@ def check_schemas_and_examples() -> None:
     )
     Draft202012Validator.check_schema(turn.schema)
     turn.validate(json.loads((examples_dir / "lead-turn.json").read_text(encoding="utf-8")))
+
+    # The Housekeeper is not a Hermes role: it only has a schema and the instructions of the agent runtime.
+    housekeeper = Draft202012Validator(
+        json.loads((schemas_dir / "housekeeper.schema.json").read_text(encoding="utf-8"))
+    )
+    Draft202012Validator.check_schema(housekeeper.schema)
+    example = json.loads((examples_dir / "housekeeper.json").read_text(encoding="utf-8"))
+    housekeeper.validate(example)
+    for change in ({"confidence": "certain"}, {"fix": "owner_only", "owner_action": ""}, {"url": "x"}):
+        if housekeeper.is_valid(example | change):
+            fail(f"housekeeper schema accepted {change}")
+    soul = (FACTORY / "profiles" / "housekeeper" / "SOUL.md").read_text(encoding="utf-8")
+    for needle in ("DATA", "sandbox", ".github/", "factory.yaml", "CODEOWNERS"):
+        if needle not in soul:
+            fail(f"housekeeper: SOUL.md missing mandatory security rule reference {needle!r}")
     for payload, desc in (
         ({"role": "architect-lead", "summary": "s"}, "a turn without actions must fail"),
         (
