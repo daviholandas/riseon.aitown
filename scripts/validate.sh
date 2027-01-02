@@ -48,7 +48,8 @@ scan_trivy() {
     --ignorefile .trivyignore.yaml --skip-dirs "$TRIVY_SKIP_DIRS" --exit-code 1 --quiet "$ROOT_DIR"
 }
 scan_osv_scanner() {
-  osv-scanner scan source --lockfile go.mod --lockfile nodes/bright/images/sandbox-base/tools/go.mod
+  osv-scanner scan source --lockfile go.mod --lockfile nodes/bright/images/sandbox-base/tools/go.mod \
+    --lockfile web/dashboard/package-lock.json
 }
 
 run_scan() {
@@ -142,6 +143,7 @@ if need_or_skip uv; then
 fi
 if need_or_skip node; then
   make dashboard-test
+  node --test web/dashboard/dev/test-projects-browser.mjs web/dashboard/dev/test-prepare-browser.mjs
   (cd watchdog/worker && npm ci --no-audit --no-fund && npm test && npm run check)
 fi
 if command -v mise >/dev/null 2>&1; then mise x python -- python3 -I project-kit/tests/approved_delivery.py; else python3 -I project-kit/tests/approved_delivery.py; fi

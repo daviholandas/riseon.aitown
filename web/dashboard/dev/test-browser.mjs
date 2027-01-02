@@ -211,10 +211,8 @@ test('3. Item detail: agent claim vs verified proof & create item', async () => 
   assert.equal(detailCheck.runsCount, 2);
   assert.equal(detailCheck.eventsCount, 4);
 
-  // Create item flow
-  await browser.evalJs(`
-    Array.from(document.querySelectorAll('header button')).find((b) => b.textContent.includes('Novo item')).click();
-  `);
+  // Create item flow (via the sidebar)
+  await browser.evalJs(`document.querySelector('[data-focus-key="sidebar-new-item"]').click();`);
   await browser.waitFor(`document.querySelector('#new-item-title')`);
   await browser.evalJs(`
     document.querySelector('#new-item-title').value = 'Nova feature via teste E2E';
@@ -276,9 +274,9 @@ test('5. Empty state, null -> "sem dados", stale/error state, SSE, and theme tog
   await browser.evalJs(`window.location.hash = '#agents'`);
   await browser.waitFor(`document.querySelector('.alert-banner-crit') && document.querySelector('.state-error')`);
 
-  // Theme toggle
+  // Theme toggle (via the sidebar)
   const beforeTheme = await browser.evalJs(`document.documentElement.getAttribute('data-theme')`);
-  await browser.evalJs(`document.querySelector('header button[aria-label*="tema"]').click()`);
+  await browser.evalJs(`document.querySelector('[data-focus-key="sidebar-theme"]').click();`);
   const afterTheme = await browser.evalJs(`document.documentElement.getAttribute('data-theme')`);
   assert.notEqual(beforeTheme, afterTheme);
 
@@ -394,9 +392,9 @@ test('8. Out-of-order board responses do not overwrite newer data with older res
 
   // Trigger two refreshes ~40ms apart (first resolves at ~500ms, second at ~50ms)
   await browser.evalJs(`(() => {
-    document.querySelector('header button[aria-label="Atualizar dados"]').click();
+    document.querySelector('[data-focus-key="sidebar-refresh"]').click();
     setTimeout(() => {
-      document.querySelector('header button[aria-label="Atualizar dados"]').click();
+      document.querySelector('[data-focus-key="sidebar-refresh"]').click();
     }, 40);
   })()`);
 
@@ -511,9 +509,9 @@ test('10. Mid-session 401 redirects to Login instead of looping SSE and clears m
   // Must automatically transition to login screen without user clicking anything
   await browser.waitFor(`document.querySelector('#login-password')`, 5000);
 
-  // Verify in-memory state cleared via module import
-  const cleared = await browser.evalJs(`(async () => {
-    const { state } = await import('/js/state.js');
+  // Verify in-memory state cleared. The state is inside the bundle; main.tsx exposes it for this check.
+  const cleared = await browser.evalJs(`(() => {
+    const state = window.__factoryState;
     return {
       board: state.board.data,
       agents: state.agents.data,
@@ -905,7 +903,7 @@ test('14. Pending feedback (<200ms), double-click guard, error rollback, and sta
   });
 
   // Start a slow board refresh before the move resolves
-  await browser.evalJs(`document.querySelector('button[aria-label="Atualizar dados"]').click()`);
+  await browser.evalJs(`document.querySelector('[data-focus-key="sidebar-refresh"]').click();`);
 
   // Attempt a second click on the disabled Mover button while pending
   await browser.evalJs(`document.querySelector('.kanban-card[data-number="101"] button[aria-label*="Mover"]').click()`);

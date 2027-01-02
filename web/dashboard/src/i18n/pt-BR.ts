@@ -1,0 +1,53 @@
+// Visible texts of the React components. An English catalog must have the same keys.
+export const ptBR = {
+  'brand.name': 'AI TOWN',
+  'brand.tagline': 'SOFTWARE FACTORY',
+
+  'nav.label': 'Navegação principal',
+  'nav.actionsLabel': 'Ações do painel',
+  'nav.overview': 'Home',
+  'nav.board': 'Board',
+  'nav.factory': 'Task',
+  'nav.agents': 'Agentes',
+  'nav.projects': 'Projetos',
+  'nav.metrics': 'Métricas',
+  'nav.health': 'Saúde',
+
+  'header.newItem': 'Nova task',
+  'header.refresh': 'Atualizar',
+  'header.themeToLight': 'Tema claro',
+  'header.themeToDark': 'Tema escuro',
+  'header.logout': 'Sair',
+  'header.menuOpen': 'Abrir menu',
+  'header.menuClose': 'Fechar menu',
+
+  'live.live': 'Ao vivo',
+  'live.reconnecting': 'Reconectando…',
+  'live.connecting': 'Conectando…',
+  'live.offline': 'Offline',
+
+  'stale.githubDown': 'Falha ao sincronizar com o GitHub. Exibindo últimos dados conhecidos ({time}).',
+  'stale.outdated': 'Os dados exibidos estão desatualizados (última atualização às {time}).',
+  'stale.retry': 'Tentar agora',
+
+  'factory.emptyEyebrow': 'Task',
+  'factory.emptyTitle': 'Nenhuma task em execução',
+  'factory.emptyBody': 'A task que a factory estiver construindo aparece aqui.',
+  'factory.emptyAction': 'Ir para o Board',
+
+  'login.locked': 'RESTRICTED ACCESS',
+  'login.lockedDetail': 'AUTH GATE // CREDENCIAL REQUERIDA',
+  'login.granted': 'ACCESS GRANTED',
+  'login.grantedDetail': 'DESTRAVANDO PAINEL DA FACTORY…',
+  'login.password': 'SENHA DO PAINEL',
+  'login.placeholder': 'Digite a senha de acesso',
+  'login.show': 'Ver',
+  'login.showLabel': 'Mostrar a senha',
+  'login.hide': 'Ocultar',
+  'login.hideLabel': 'Ocultar a senha',
+  'login.submit': 'Entrar no painel →',
+  'login.submitted': '✓ Autenticado…',
+  'login.empty': 'Informe a senha para continuar.',
+  'login.failed': 'Falha ao autenticar.',
+  'login.createdBy': 'created by',
+} as const;

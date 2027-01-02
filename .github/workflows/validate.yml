@@ -135,5 +135,5 @@ jobs:
         run: bash scripts/validate.sh scan govulncheck
       - name: trivy fs (vuln, secret, misconfig)
         run: bash scripts/validate.sh scan trivy
-      - name: osv-scanner (Go modules)
+      - name: osv-scanner (Go modules and dashboard npm)
         run: bash scripts/validate.sh scan osv-scanner

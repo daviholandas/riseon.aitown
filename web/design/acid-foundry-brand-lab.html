@@ -1,0 +1,865 @@
+<!doctype html>
+<html lang="pt-BR" data-af-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI Town Factory — Acid Foundry Brand &amp; Logo Lab</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet">
+<style>
+  *, *::before, *::after { box-sizing: border-box; }
+
+  body {
+    margin: 0;
+    padding: 20px;
+    background: var(--background, #06080d);
+    color: var(--foreground, #f3f6fc);
+    font-family: 'Plus Jakarta Sans', system-ui, sans-serif;
+    line-height: 1.5;
+  }
+
+  .af-canvas {
+    --af-void: #07090e;
+    --af-surface: #0e121b;
+    --af-elevated: #151b28;
+    --af-hover: #1c2436;
+    --af-border: #20293d;
+    --af-border-strong: #344564;
+    --af-ink: #f3f6fc;
+    --af-ink-2: #98a7c2;
+    --af-ink-3: #647491;
+    --af-forge: #ff6b00;
+    --af-forge-hi: #ff8a2e;
+    --af-forge-tint: rgba(255, 107, 0, 0.14);
+    --af-plasma: #00e5ff;
+    --af-plasma-tint: rgba(0, 229, 255, 0.12);
+    --af-acid: #14f195;
+    --af-acid-tint: rgba(20, 241, 149, 0.12);
+    --af-warn: #ffb800;
+    --af-warn-tint: rgba(255, 184, 0, 0.14);
+    --af-crit: #ff2a5f;
+    --af-crit-tint: rgba(255, 42, 95, 0.14);
+    --af-sec: #a855f7;
+    --af-grid: rgba(0, 229, 255, 0.045);
+
+    max-width: 1080px;
+    margin: 0 auto;
+    padding: 24px;
+    border-radius: var(--radius, 14px);
+    background-color: var(--af-void);
+    background-image:
+      radial-gradient(ellipse 75% 40% at 15% -5%, rgba(255, 107, 0, 0.16), transparent 65%),
+      radial-gradient(ellipse 65% 35% at 88% 0%, rgba(0, 229, 255, 0.13), transparent 60%),
+      linear-gradient(var(--af-grid) 1px, transparent 1px),
+      linear-gradient(90deg, var(--af-grid) 1px, transparent 1px);
+    background-size: 100% 100%, 100% 100%, 28px 28px, 28px 28px;
+    border: 1px solid var(--af-border);
+    color: var(--af-ink);
+  }
+
+  .af-canvas[data-af-theme="light"] {
+    --af-void: #eff3f8;
+    --af-surface: #ffffff;
+    --af-elevated: #e7eef7;
+    --af-hover: #dde7f4;
+    --af-border: #ccd7e6;
+    --af-border-strong: #9fb2cc;
+    --af-ink: #0c1220;
+    --af-ink-2: #445570;
+    --af-ink-3: #687a96;
+    --af-forge: #e05600;
+    --af-forge-hi: #ff6b00;
+    --af-forge-tint: rgba(224, 86, 0, 0.11);
+    --af-plasma: #0088a8;
+    --af-plasma-tint: rgba(0, 136, 168, 0.11);
+    --af-acid: #059669;
+    --af-acid-tint: rgba(5, 150, 105, 0.11);
+    --af-warn: #c47f00;
+    --af-warn-tint: rgba(196, 127, 0, 0.12);
+    --af-crit: #d91c4e;
+    --af-crit-tint: rgba(217, 28, 78, 0.12);
+    --af-grid: rgba(12, 18, 32, 0.045);
+  }
+
+  .af-canvas.af-reduced-motion *,
+  .af-canvas.af-reduced-motion *::before,
+  .af-canvas.af-reduced-motion *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+
+  .mono { font-family: 'JetBrains Mono', ui-monospace, monospace; font-variant-numeric: tabular-nums; }
+  .display { font-family: 'Space Grotesk', system-ui, sans-serif; letter-spacing: -0.025em; }
+
+  /* Header */
+  .af-top {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding-bottom: 20px;
+    border-bottom: 1px solid var(--af-border);
+    margin-bottom: 26px;
+  }
+  .af-kicker {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.14em;
+    color: var(--af-forge);
+    margin-bottom: 6px;
+  }
+  .af-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 999px;
+    background: var(--af-plasma);
+    box-shadow: 0 0 10px var(--af-plasma);
+    position: relative;
+  }
+  .af-dot::after {
+    content: "";
+    position: absolute;
+    inset: -4px;
+    border-radius: 999px;
+    border: 1.5px solid var(--af-plasma);
+    animation: afPulseRing 2.2s ease-out infinite;
+  }
+  .af-title { margin: 0; font-size: 26px; line-height: 1.15; }
+  .af-sub { margin: 4px 0 0; font-size: 13.5px; color: var(--af-ink-2); }
+
+  .af-controls { display: flex; flex-wrap: wrap; gap: 8px; }
+  .af-btn {
+    border: 1px solid var(--af-border-strong);
+    background: var(--af-elevated);
+    color: var(--af-ink);
+    padding: 8px 13px;
+    border-radius: 8px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    transition: transform 140ms ease, border-color 140ms ease, background 140ms ease;
+  }
+  .af-btn:hover { border-color: var(--af-plasma); background: var(--af-hover); }
+  .af-btn:active { transform: scale(0.97); }
+  .af-btn.active { border-color: var(--af-forge); background: var(--af-forge-tint); color: var(--af-forge-hi); }
+
+  /* Sections */
+  .af-section { margin-bottom: 30px; }
+  .af-sec-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 14px;
+  }
+  .af-sec-title { margin: 0; font-size: 17px; display: flex; align-items: center; gap: 10px; }
+  .af-sec-idx {
+    font-size: 11px;
+    color: var(--af-plasma);
+    background: var(--af-plasma-tint);
+    border: 1px solid rgba(0, 229, 255, 0.28);
+    padding: 2px 7px;
+    border-radius: 5px;
+  }
+  .af-sec-hint { font-size: 12px; color: var(--af-ink-3); }
+
+  /* Chamfered Card */
+  .af-chamfer {
+    position: relative;
+    background: var(--af-surface);
+    border: 1px solid var(--af-border);
+    border-radius: 10px 2px 10px 10px;
+    clip-path: polygon(0 0, calc(100% - 16px) 0, 100% 16px, 100% 100%, 0 100%);
+    transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1), border-color 180ms ease;
+  }
+  .af-chamfer::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    right: 0;
+    width: 17px;
+    height: 17px;
+    background: linear-gradient(225deg, var(--af-forge) 0%, var(--af-forge) 46%, transparent 48%);
+    opacity: 0.85;
+    pointer-events: none;
+  }
+  .af-chamfer:hover {
+    transform: translateY(-2px);
+    border-color: var(--af-border-strong);
+  }
+
+  /* Logo Grid */
+  .logo-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+    gap: 16px;
+  }
+  .logo-card {
+    padding: 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .logo-card.selected {
+    border-color: var(--af-forge);
+    box-shadow: inset 0 0 0 1px rgba(255, 107, 0, 0.4);
+  }
+  .logo-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+  }
+  .logo-tag {
+    font-size: 10.5px;
+    text-transform: uppercase;
+    letter-spacing: 0.12em;
+    color: var(--af-forge);
+    font-weight: 700;
+  }
+  .logo-name { margin: 2px 0 0; font-size: 17px; }
+  .logo-stage {
+    background: var(--af-void);
+    border: 1px solid var(--af-border);
+    border-radius: 9px;
+    padding: 20px 14px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 132px;
+    position: relative;
+    overflow: hidden;
+  }
+  .logo-stage::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: radial-gradient(circle at 50% 50%, rgba(255, 107, 0, 0.1), transparent 65%);
+    pointer-events: none;
+  }
+  .logo-lockup {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    position: relative;
+    z-index: 1;
+  }
+  .wordmark-main {
+    font-family: 'Space Grotesk', sans-serif;
+    font-weight: 700;
+    font-size: 21px;
+    letter-spacing: 0.04em;
+    line-height: 1.05;
+  }
+  .wordmark-sub {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 9.5px;
+    letter-spacing: 0.22em;
+    color: var(--af-plasma);
+    margin-top: 3px;
+  }
+  .logo-sizes {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 10px 12px;
+    background: var(--af-elevated);
+    border-radius: 8px;
+    border: 1px solid var(--af-border);
+  }
+  .size-item {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+    font-size: 10px;
+    color: var(--af-ink-3);
+  }
+  .app-tile {
+    width: 40px;
+    height: 40px;
+    border-radius: 10px;
+    background: #090c14;
+    border: 1px solid rgba(255, 107, 0, 0.45);
+    display: grid;
+    place-items: center;
+    box-shadow: 0 4px 12px rgba(255, 107, 0, 0.18);
+  }
+  .fav-tile {
+    width: 24px;
+    height: 24px;
+    border-radius: 5px;
+    background: #090c14;
+    border: 1px solid var(--af-border-strong);
+    display: grid;
+    place-items: center;
+  }
+  .logo-desc { margin: 0; font-size: 12.5px; color: var(--af-ink-2); }
+  .logo-pick {
+    margin-top: auto;
+    width: 100%;
+    justify-content: center;
+  }
+
+  /* Icon Grid */
+  .icon-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
+    gap: 10px;
+  }
+  .icon-tile {
+    background: var(--af-surface);
+    border: 1px solid var(--af-border);
+    border-radius: 9px;
+    padding: 13px 8px 11px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    cursor: default;
+    transition: border-color 150ms ease, transform 150ms ease, background 150ms ease;
+  }
+  .icon-tile:hover {
+    border-color: var(--af-plasma);
+    background: var(--af-elevated);
+    transform: translateY(-2px);
+  }
+  .icon-tile svg {
+    width: 24px;
+    height: 24px;
+    stroke: var(--af-ink);
+    fill: none;
+    stroke-width: 1.75;
+    stroke-linecap: square;
+    stroke-linejoin: miter;
+    transition: stroke 150ms ease, filter 150ms ease;
+  }
+  .icon-tile:hover svg {
+    stroke: var(--af-plasma);
+    filter: drop-shadow(0 0 6px rgba(0, 229, 255, 0.5));
+  }
+  .icon-tile .accent-stroke { stroke: var(--af-forge); }
+  .icon-tile .acid-stroke { stroke: var(--af-acid); }
+  .icon-tile .crit-stroke { stroke: var(--af-crit); }
+  .icon-name { font-size: 11px; font-weight: 600; text-align: center; }
+  .icon-code { font-size: 9.5px; color: var(--af-ink-3); }
+
+  /* Tokens & Type */
+  .split-2 {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+    gap: 16px;
+  }
+  .swatch-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(132px, 1fr));
+    gap: 10px;
+  }
+  .swatch {
+    background: var(--af-surface);
+    border: 1px solid var(--af-border);
+    border-radius: 9px;
+    overflow: hidden;
+    cursor: pointer;
+    transition: transform 140ms ease, border-color 140ms ease;
+  }
+  .swatch:hover { transform: translateY(-2px); border-color: var(--af-border-strong); }
+  .swatch-color { height: 42px; position: relative; }
+  .swatch-meta { padding: 8px 10px; }
+  .swatch-label { font-size: 11.5px; font-weight: 600; }
+  .swatch-hex { font-size: 10.5px; color: var(--af-ink-3); }
+
+  /* Motion Playground */
+  .motion-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 12px;
+  }
+  .motion-card {
+    background: var(--af-surface);
+    border: 1px solid var(--af-border);
+    border-radius: 10px;
+    padding: 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .motion-stage {
+    height: 68px;
+    border-radius: 8px;
+    background: var(--af-void);
+    border: 1px solid var(--af-border);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0 14px;
+    overflow: hidden;
+    position: relative;
+  }
+  .sweep-bar {
+    width: 100%;
+    height: 8px;
+    border-radius: 99px;
+    background: var(--af-elevated);
+    overflow: hidden;
+    position: relative;
+  }
+  .sweep-fill {
+    width: 68%;
+    height: 100%;
+    border-radius: 99px;
+    background: linear-gradient(90deg, var(--af-forge), var(--af-plasma));
+    position: relative;
+    overflow: hidden;
+  }
+  .sweep-fill::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(90deg, transparent, rgba(255,255,255,0.55), transparent);
+    transform: translateX(-100%);
+    animation: afSweep 2.1s linear infinite;
+  }
+
+  .dag-flow-line {
+    stroke: var(--af-plasma);
+    stroke-width: 2;
+    stroke-dasharray: 6 6;
+    animation: afFlow 1.2s linear infinite;
+  }
+  .forge-spin { transform-origin: 32px 32px; animation: afSlowSpin 16s linear infinite; }
+  .core-breathe { animation: afBreathe 2.6s ease-in-out infinite; transform-origin: 32px 32px; }
+  .spire-blink-1 { animation: afBlink 2.2s ease-in-out infinite; }
+  .spire-blink-2 { animation: afBlink 2.2s ease-in-out 0.6s infinite; }
+  .spire-blink-3 { animation: afBlink 2.2s ease-in-out 1.2s infinite; }
+  .slash-glow { animation: afSlash 2.8s ease-in-out infinite; }
+
+  .toast-bar {
+    position: fixed;
+    bottom: 16px;
+    right: 16px;
+    background: var(--af-elevated);
+    border: 1px solid var(--af-plasma);
+    color: var(--af-ink);
+    padding: 9px 14px;
+    border-radius: 8px;
+    font-size: 12px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+    opacity: 0;
+    transform: translateY(8px);
+    pointer-events: none;
+    transition: opacity 180ms ease, transform 180ms ease;
+  }
+  .toast-bar.show { opacity: 1; transform: translateY(0); }
+
+  @keyframes afPulseRing {
+    0% { transform: scale(0.8); opacity: 0.9; }
+    100% { transform: scale(2.1); opacity: 0; }
+  }
+  @keyframes afSweep {
+    0% { transform: translateX(-100%); }
+    100% { transform: translateX(220%); }
+  }
+  @keyframes afFlow {
+    to { stroke-dashoffset: -24; }
+  }
+  @keyframes afSlowSpin {
+    to { transform: rotate(360deg); }
+  }
+  @keyframes afBreathe {
+    0%, 100% { opacity: 0.85; transform: scale(0.96); }
+    50% { opacity: 1; transform: scale(1.05); }
+  }
+  @keyframes afBlink {
+    0%, 100% { opacity: 0.35; }
+    50% { opacity: 1; }
+  }
+  @keyframes afSlash {
+    0%, 100% { opacity: 0.78; }
+    50% { opacity: 1; filter: drop-shadow(0 0 8px rgba(0, 229, 255, 0.7)); }
+  }
+</style>
+</head>
+<body>
+<div class="af-canvas" id="afCanvas" data-af-theme="dark">
+  <header class="af-top">
+    <div>
+      <div class="af-kicker mono"><span class="af-dot"></span> AI TOWN // ACID FOUNDRY BRAND LAB</div>
+      <h1 class="af-title display">Identidade Visual, 3 Conceitos de Logo &amp; Sistema de Ícones</h1>
+      <p class="af-sub">Cyber-industrial AI-Native Software Factory · 100% SVG/CSS replicável em React com CSP rígido</p>
+    </div>
+    <div class="af-controls">
+      <button class="af-btn active" id="btnDark" type="button">Dark Foundry</button>
+      <button class="af-btn" id="btnLight" type="button">Light Preview</button>
+      <button class="af-btn" id="btnMotion" type="button">Animações: ON</button>
+    </div>
+  </header>
+
+  <!-- 01: 3 LOGO CONCEPTS -->
+  <section class="af-section">
+    <div class="af-sec-head">
+      <h2 class="af-sec-title display"><span class="af-sec-idx mono">01</span> 3 Variações de Logo &amp; Símbolo</h2>
+      <span class="af-sec-hint mono">Clique em "Favoritar" para marcar seu preferido</span>
+    </div>
+
+    <div class="logo-grid">
+      <!-- CONCEPT A: FORGE HEX -->
+      <article class="af-chamfer logo-card selected" data-logo="A">
+        <div class="logo-head">
+          <div>
+            <div class="logo-tag mono">CONCEITO A · NÚCLEO DE FUNDIÇÃO</div>
+            <h3 class="logo-name display">FORGE HEX</h3>
+          </div>
+          <span class="mono" style="font-size:11px;color:var(--af-acid);">SVG 1.1KB</span>
+        </div>
+        <div class="logo-stage">
+          <div class="logo-lockup">
+            <svg width="64" height="64" viewBox="0 0 64 64" fill="none" aria-label="Logo Forge Hex">
+              <polygon points="32,4 56,18 56,46 32,60 8,46 8,18" stroke="#344564" stroke-width="2" fill="#0d1320"/>
+              <path class="forge-spin" d="M32 8 L52 19.5 M52 44.5 L32 56 M12 44.5 L12 19.5" stroke="#00e5ff" stroke-width="2" stroke-linecap="square" opacity="0.75"/>
+              <polygon class="core-breathe" points="32,16 46,24 46,40 32,48 18,40 18,24" fill="rgba(255,107,0,0.18)" stroke="#ff6b00" stroke-width="2.5"/>
+              <path d="M24 38 L32 22 L40 38 M27.5 33 H36.5" stroke="#f3f6fc" stroke-width="2.6" stroke-linecap="square" stroke-linejoin="miter"/>
+              <circle cx="32" cy="16" r="2.6" fill="#00e5ff"/>
+              <circle cx="46" cy="40" r="2.4" fill="#ff6b00"/>
+              <circle cx="18" cy="40" r="2.4" fill="#14f195"/>
+            </svg>
+            <div>
+              <div class="wordmark-main">AI TOWN</div>
+              <div class="wordmark-sub">SOFTWARE FACTORY</div>
+            </div>
+          </div>
+        </div>
+        <div class="logo-sizes">
+          <div class="size-item mono">
+            <div class="app-tile">
+              <svg width="26" height="26" viewBox="0 0 64 64" fill="none">
+                <polygon points="32,6 54,19 54,45 32,58 10,45 10,19" stroke="#ff6b00" stroke-width="3.5" fill="#141a26"/>
+                <path d="M24 40 L32 22 L40 40 M27 34 H37" stroke="#f3f6fc" stroke-width="3.5" stroke-linecap="square"/>
+                <circle cx="32" cy="13" r="3.2" fill="#00e5ff"/>
+              </svg>
+            </div>
+            App 40px
+          </div>
+          <div class="size-item mono">
+            <div class="fav-tile">
+              <svg width="16" height="16" viewBox="0 0 64 64" fill="none">
+                <polygon points="32,6 54,19 54,45 32,58 10,45 10,19" stroke="#ff6b00" stroke-width="5" fill="#0e121b"/>
+                <path d="M23 41 L32 21 L41 41" stroke="#00e5ff" stroke-width="5"/>
+              </svg>
+            </div>
+            Favicon
+          </div>
+          <div class="size-item mono" style="align-items:flex-end;text-align:right;">
+            <span style="color:var(--af-ink-2);font-size:11px;">Núcleo + Malha</span>
+            <span>Ideal p/ loader animado</span>
+          </div>
+        </div>
+        <p class="logo-desc">Hexágono industrial chanfrado com núcleo "A" em laranja fundição e anel neural em plasma ciano. Forte como ícone mobile, favicon e spinner de execução.</p>
+        <button class="af-btn active logo-pick" type="button" data-pick="A">★ Favoritado: Conceito A</button>
+      </article>
+
+      <!-- CONCEPT B: CYBER SKYLINE -->
+      <article class="af-chamfer logo-card" data-logo="B">
+        <div class="logo-head">
+          <div>
+            <div class="logo-tag mono">CONCEITO B · CIDADE-FÁBRICA</div>
+            <h3 class="logo-name display">CYBER SKYLINE</h3>
+          </div>
+          <span class="mono" style="font-size:11px;color:var(--af-acid);">SVG 1.2KB</span>
+        </div>
+        <div class="logo-stage">
+          <div class="logo-lockup">
+            <svg width="64" height="64" viewBox="0 0 64 64" fill="none" aria-label="Logo Cyber Skyline">
+              <path d="M8 50 H56" stroke="#00e5ff" stroke-width="2"/>
+              <path d="M14 54 H50" stroke="#ff6b00" stroke-width="1.5" stroke-dasharray="4 4"/>
+              <!-- Tower 1 -->
+              <path d="M13 50 V26 L21 20 V50 Z" fill="#151b28" stroke="#98a7c2" stroke-width="2"/>
+              <rect x="16" y="30" width="2.5" height="6" fill="#00e5ff"/>
+              <circle class="spire-blink-1" cx="21" cy="15" r="2.2" fill="#00e5ff"/>
+              <!-- Center Foundry Tower -->
+              <path d="M26 50 V16 L32 11 L38 16 V50 Z" fill="rgba(255,107,0,0.22)" stroke="#ff6b00" stroke-width="2.4"/>
+              <path d="M32 19 V43" stroke="#ff8a2e" stroke-width="2" stroke-dasharray="4 3"/>
+              <circle class="spire-blink-2" cx="32" cy="7.5" r="2.6" fill="#ff6b00"/>
+              <!-- Tower 3 -->
+              <path d="M43 50 V23 L51 28 V50 Z" fill="#151b28" stroke="#00e5ff" stroke-width="2"/>
+              <rect x="46" y="32" width="2.5" height="8" fill="#14f195"/>
+              <circle class="spire-blink-3" cx="43" cy="18" r="2.2" fill="#14f195"/>
+            </svg>
+            <div>
+              <div class="wordmark-main">AI TOWN</div>
+              <div class="wordmark-sub">AUTONOMOUS FOUNDRY</div>
+            </div>
+          </div>
+        </div>
+        <div class="logo-sizes">
+          <div class="size-item mono">
+            <div class="app-tile">
+              <svg width="26" height="26" viewBox="0 0 64 64" fill="none">
+                <path d="M8 52 H56" stroke="#00e5ff" stroke-width="3.5"/>
+                <path d="M13 50 V26 L21 20 V50 Z" fill="#1c2436" stroke="#98a7c2" stroke-width="3"/>
+                <path d="M26 50 V16 L32 11 L38 16 V50 Z" fill="#ff6b00" stroke="#ff8a2e" stroke-width="2"/>
+                <path d="M43 50 V24 L51 29 V50 Z" fill="#1c2436" stroke="#00e5ff" stroke-width="3"/>
+              </svg>
+            </div>
+            App 40px
+          </div>
+          <div class="size-item mono">
+            <div class="fav-tile">
+              <svg width="16" height="16" viewBox="0 0 64 64" fill="none">
+                <rect x="11" y="26" width="10" height="26" fill="#00e5ff"/>
+                <polygon points="26,52 26,16 32,10 38,16 38,52" fill="#ff6b00"/>
+                <rect x="43" y="24" width="10" height="28" fill="#14f195"/>
+              </svg>
+            </div>
+            Favicon
+          </div>
+          <div class="size-item mono" style="align-items:flex-end;text-align:right;">
+            <span style="color:var(--af-ink-2);font-size:11px;">Narrativa direta</span>
+            <span>"Town" + Agentes</span>
+          </div>
+        </div>
+        <p class="logo-desc">Três monólitos industriais sobre um barramento de plasma com beacons pulsantes representando os agentes trabalhando em paralelo na "cidade".</p>
+        <button class="af-btn logo-pick" type="button" data-pick="B">Favoritar Conceito B</button>
+      </article>
+
+      <!-- CONCEPT C: NEXUS MONOGRAM -->
+      <article class="af-chamfer logo-card" data-logo="C">
+        <div class="logo-head">
+          <div>
+            <div class="logo-tag mono">CONCEITO C · MONOGRAMA AT</div>
+            <h3 class="logo-name display">NEXUS STENCIL</h3>
+          </div>
+          <span class="mono" style="font-size:11px;color:var(--af-acid);">SVG 0.9KB</span>
+        </div>
+        <div class="logo-stage">
+          <div class="logo-lockup">
+            <svg width="64" height="64" viewBox="0 0 64 64" fill="none" aria-label="Logo Nexus Stencil">
+              <path d="M6 14 L14 6 H58 V50 L50 58 H6 Z" fill="#101521" stroke="#344564" stroke-width="2"/>
+              <!-- Geometric A -->
+              <path d="M13 46 L23 18 H29 L35 46" stroke="#f3f6fc" stroke-width="4.2" stroke-linecap="square" stroke-linejoin="miter"/>
+              <!-- Geometric T -->
+              <path d="M35 18 H52 M43.5 18 V46" stroke="#ff6b00" stroke-width="4.2" stroke-linecap="square"/>
+              <!-- Diagonal Plasma Cut -->
+              <path class="slash-glow" d="M15 36 L49 26" stroke="#00e5ff" stroke-width="2.6" stroke-linecap="square"/>
+              <polygon points="51,11 55,15 51,19 47,15" fill="#14f195"/>
+            </svg>
+            <div>
+              <div class="wordmark-main">AI<span style="color:var(--af-forge);">/</span>TOWN</div>
+              <div class="wordmark-sub">FACTORY OS · V2</div>
+            </div>
+          </div>
+        </div>
+        <div class="logo-sizes">
+          <div class="size-item mono">
+            <div class="app-tile">
+              <svg width="26" height="26" viewBox="0 0 64 64" fill="none">
+                <path d="M12 48 L22 16 H29 L35 48" stroke="#f3f6fc" stroke-width="5"/>
+                <path d="M35 16 H53 M44 16 V48" stroke="#ff6b00" stroke-width="5"/>
+                <path d="M14 36 L50 25" stroke="#00e5ff" stroke-width="3.5"/>
+              </svg>
+            </div>
+            App 40px
+          </div>
+          <div class="size-item mono">
+            <div class="fav-tile">
+              <svg width="16" height="16" viewBox="0 0 64 64" fill="none">
+                <path d="M10 50 L22 14 H30 L36 50" stroke="#f3f6fc" stroke-width="7"/>
+                <path d="M36 14 H56 M46 14 V50" stroke="#ff6b00" stroke-width="7"/>
+              </svg>
+            </div>
+            Favicon
+          </div>
+          <div class="size-item mono" style="align-items:flex-end;text-align:right;">
+            <span style="color:var(--af-ink-2);font-size:11px;">Editorial / CLI</span>
+            <span>Impacto instantâneo</span>
+          </div>
+        </div>
+        <p class="logo-desc">Monograma técnico "AT" chanfrado com corte diagonal de plasma ciano e diamante de telemetria verde. Estética de ferramenta dev cyberpunk premium.</p>
+        <button class="af-btn logo-pick" type="button" data-pick="C">Favoritar Conceito C</button>
+      </article>
+    </div>
+  </section>
+
+  <!-- 02: CUSTOM CYBER ICON SYSTEM -->
+  <section class="af-section">
+    <div class="af-sec-head">
+      <h2 class="af-sec-title display"><span class="af-sec-idx mono">02</span> Sistema de Ícones Acid Foundry (24×24 · React SVG)</h2>
+      <span class="af-sec-hint mono">Traço 1.75px · ângulos 45° · dual-tone funcional</span>
+    </div>
+    <div class="icon-grid">
+      <div class="icon-tile">
+        <svg viewBox="0 0 24 24"><path d="M3 10.5L12 3l9 7.5V21h-6v-6H9v6H3z"/><circle class="accent-stroke" cx="12" cy="9" r="1.5"/></svg>
+        <span class="icon-name">Visão Geral</span><span class="icon-code mono">&lt;IconOverview/&gt;</span>
+      </div>
+      <div class="icon-tile">
+        <svg viewBox="0 0 24 24"><path d="M3 4h5v16H3zM10 4h4v11h-4zM16 4h5v16h-5z"/><path class="accent-stroke" d="M10 18h4"/></svg>
+        <span class="icon-name">Quadro 8x</span><span class="icon-code mono">&lt;IconBoard/&gt;</span>
+      </div>
+      <div class="icon-tile">
+        <svg viewBox="0 0 24 24"><path d="M6 7l6-4 6 4v7l-6 4-6-4z"/><circle class="accent-stroke" cx="12" cy="10.5" r="2.2"/><path d="M9 21h6"/></svg>
+        <span class="icon-name">Agentes</span><span class="icon-code mono">&lt;IconAgents/&gt;</span>
+      </div>
+      <div class="icon-tile">
+        <svg viewBox="0 0 24 24"><path d="M4 5h6l2 2h8v12H4z"/><path class="accent-stroke" d="M8 13h8M12 10v6"/></svg>
+        <span class="icon-name">Projetos</span><span class="icon-code mono">&lt;IconProjects/&gt;</span>
+      </div>
+      <div class="icon-tile">
+        <svg viewBox="0 0 24 24"><path d="M3 20h18M6 16v-4M11 16V8M16 16v-6M20 16V5"/><path class="acid-stroke" d="M6 10l5-4 5 2 4-3"/></svg>
+        <span class="icon-name">Métricas</span><span class="icon-code mono">&lt;IconMetrics/&gt;</span>
+      </div>
+      <div class="icon-tile">
+        <svg viewBox="0 0 24 24"><rect x="3" y="4" width="6" height="5"/><rect x="15" y="4" width="6" height="5"/><rect x="9" y="15" width="6" height="5"/><path class="accent-stroke" d="M6 9v3h6v3M18 9v3h-6"/></svg>
+        <span class="icon-name">Orquestração</span><span class="icon-code mono">&lt;IconDag/&gt;</span>
+      </div>
+      <div class="icon-tile">
+        <svg viewBox="0 0 24 24"><path d="M12 2l8 4v6c0 5-3.4 8.5-8 10-4.6-1.5-8-5-8-10V6z"/><path class="acid-stroke" d="M8.5 12l2.3 2.3L16 9"/></svg>
+        <span class="icon-name">Prova GitHub</span><span class="icon-code mono">&lt;IconProof/&gt;</span>
+      </div>
+      <div class="icon-tile">
+        <svg viewBox="0 0 24 24"><path d="M12 3L2 20h20z"/><path class="crit-stroke" d="M12 9v5M12 17h.01"/></svg>
+        <span class="icon-name">Conflito Claim</span><span class="icon-code mono">&lt;IconConflict/&gt;</span>
+      </div>
+      <div class="icon-tile">
+        <svg viewBox="0 0 24 24"><path d="M4 7l8-4 8 4v10l-8 4-8-4z"/><path class="accent-stroke" d="M12 11v10M4 7l8 4 8-4"/></svg>
+        <span class="icon-name">gVisor Box</span><span class="icon-code mono">&lt;IconSandbox/&gt;</span>
+      </div>
+      <div class="icon-tile">
+        <svg viewBox="0 0 24 24"><path d="M3 5h18v14H3z"/><path class="accent-stroke" d="M7 10l3 2.5L7 15M12.5 15H17"/></svg>
+        <span class="icon-name">Live Trace</span><span class="icon-code mono">&lt;IconTrace/&gt;</span>
+      </div>
+      <div class="icon-tile">
+        <svg viewBox="0 0 24 24"><circle cx="6" cy="6" r="2.2"/><circle cx="6" cy="18" r="2.2"/><circle cx="18" cy="18" r="2.2"/><path d="M6 8.2v7.6M18 15.8V10a4 4 0 0 0-4-4h-3"/><path class="accent-stroke" d="M13 4l-2 2 2 2"/></svg>
+        <span class="icon-name">Pull Request</span><span class="icon-code mono">&lt;IconPr/&gt;</span>
+      </div>
+      <div class="icon-tile">
+        <svg viewBox="0 0 24 24"><path d="M4 4h16v12H9l-5 4z"/><path class="accent-stroke" d="M8 9h8M8 12.5h5"/></svg>
+        <span class="icon-name">Msg Lead</span><span class="icon-code mono">&lt;IconLeadMsg/&gt;</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- 03: PALETTE + MOTION GRAMMAR -->
+  <section class="af-section split-2">
+    <div>
+      <div class="af-sec-head">
+        <h2 class="af-sec-title display"><span class="af-sec-idx mono">03</span> Tokens de Cor (Clique p/ copiar)</h2>
+      </div>
+      <div class="swatch-grid">
+        <div class="swatch" data-copy="--af-void: #07090E"><div class="swatch-color" style="background:#07090E;"></div><div class="swatch-meta"><div class="swatch-label">Void Chassis</div><div class="swatch-hex mono">#07090E</div></div></div>
+        <div class="swatch" data-copy="--af-surface: #0E121B"><div class="swatch-color" style="background:#0E121B;"></div><div class="swatch-meta"><div class="swatch-label">Forged Panel</div><div class="swatch-hex mono">#0E121B</div></div></div>
+        <div class="swatch" data-copy="--af-forge: #FF6B00"><div class="swatch-color" style="background:#FF6B00;"></div><div class="swatch-meta"><div class="swatch-label">Molten Forge</div><div class="swatch-hex mono">#FF6B00</div></div></div>
+        <div class="swatch" data-copy="--af-plasma: #00E5FF"><div class="swatch-color" style="background:#00E5FF;"></div><div class="swatch-meta"><div class="swatch-label">Plasma Cyan</div><div class="swatch-hex mono">#00E5FF</div></div></div>
+        <div class="swatch" data-copy="--af-acid: #14F195"><div class="swatch-color" style="background:#14F195;"></div><div class="swatch-meta"><div class="swatch-label">Acid Verified</div><div class="swatch-hex mono">#14F195</div></div></div>
+        <div class="swatch" data-copy="--af-crit: #FF2A5F"><div class="swatch-color" style="background:#FF2A5F;"></div><div class="swatch-meta"><div class="swatch-label">Hazard Crit</div><div class="swatch-hex mono">#FF2A5F</div></div></div>
+      </div>
+    </div>
+
+    <div>
+      <div class="af-sec-head">
+        <h2 class="af-sec-title display"><span class="af-sec-idx mono">04</span> Gramática de Animações (CSS/SVG)</h2>
+      </div>
+      <div class="motion-grid">
+        <div class="motion-card">
+          <div class="motion-stage">
+            <span class="mono" style="display:inline-flex;align-items:center;gap:10px;font-size:12px;color:var(--af-plasma);">
+              <span class="af-dot"></span> SSE · AO VIVO
+            </span>
+          </div>
+          <div style="font-size:12px;font-weight:600;">Telemetry Heartbeat</div>
+          <div style="font-size:11px;color:var(--af-ink-3);">Pulso radar para stream SSE e agentes ativos</div>
+        </div>
+
+        <div class="motion-card">
+          <div class="motion-stage">
+            <div class="sweep-bar"><div class="sweep-fill"></div></div>
+          </div>
+          <div style="font-size:12px;font-weight:600;">Molten Energy Sweep</div>
+          <div style="font-size:11px;color:var(--af-ink-3);">Varredura de progresso em runs e builds ativos</div>
+        </div>
+
+        <div class="motion-card">
+          <div class="motion-stage">
+            <svg width="100%" height="44" viewBox="0 0 210 44" fill="none">
+              <rect x="4" y="10" width="52" height="24" rx="5" fill="#151b28" stroke="#14f195" stroke-width="1.5"/>
+              <text x="30" y="26" text-anchor="middle" fill="#14f195" font-family="JetBrains Mono" font-size="10">P1 OK</text>
+              <line class="dag-flow-line" x1="56" y1="22" x2="148" y2="22"/>
+              <rect x="148" y="10" width="58" height="24" rx="5" fill="#151b28" stroke="#00e5ff" stroke-width="1.5"/>
+              <text x="177" y="26" text-anchor="middle" fill="#00e5ff" font-family="JetBrains Mono" font-size="10">P2 RUN</text>
+            </svg>
+          </div>
+          <div style="font-size:12px;font-weight:600;">Neural Conduit Flow</div>
+          <div style="font-size:11px;color:var(--af-ink-3);">Fluxo SVG animado no grafo DAG de orquestração</div>
+        </div>
+      </div>
+    </div>
+  </section>
+</div>
+<div class="toast-bar mono" id="toastBar"></div>
+
+<script>
+  const canvas = document.getElementById('afCanvas');
+  const btnDark = document.getElementById('btnDark');
+  const btnLight = document.getElementById('btnLight');
+  const btnMotion = document.getElementById('btnMotion');
+  const toast = document.getElementById('toastBar');
+  let toastTimer = null;
+
+  function showToast(msg) {
+    toast.textContent = msg;
+    toast.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => toast.classList.remove('show'), 2200);
+  }
+
+  btnDark.addEventListener('click', () => {
+    canvas.setAttribute('data-af-theme', 'dark');
+    btnDark.classList.add('active');
+    btnLight.classList.remove('active');
+  });
+  btnLight.addEventListener('click', () => {
+    canvas.setAttribute('data-af-theme', 'light');
+    btnLight.classList.add('active');
+    btnDark.classList.remove('active');
+  });
+
+  let motionOn = true;
+  btnMotion.addEventListener('click', () => {
+    motionOn = !motionOn;
+    canvas.classList.toggle('af-reduced-motion', !motionOn);
+    btnMotion.textContent = motionOn ? 'Animações: ON' : 'Animações: OFF';
+  });
+
+  document.querySelectorAll('.logo-pick').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const pick = btn.dataset.pick;
+      document.querySelectorAll('.logo-card').forEach((card) => {
+        const isSel = card.dataset.logo === pick;
+        card.classList.toggle('selected', isSel);
+        const b = card.querySelector('.logo-pick');
+        b.classList.toggle('active', isSel);
+        b.textContent = isSel ? `★ Favoritado: Conceito ${card.dataset.logo}` : `Favoritar Conceito ${card.dataset.logo}`;
+      });
+      showToast(`Conceito ${pick} selecionado para comparação`);
+    });
+  });
+
+  document.querySelectorAll('.swatch').forEach((sw) => {
+    sw.addEventListener('click', () => {
+      const val = sw.dataset.copy;
+      if (navigator.clipboard) navigator.clipboard.writeText(val).catch(() => {});
+      showToast(`Copiado: ${val}`);
+    });
+  });
+</script>
+</body>
+</html>

@@ -132,7 +132,7 @@ export function openCreateItemDialog({ repos, onCreated }) {
       el(
         'div',
         { class: 'modal-head' },
-        el('h2', { id: 'create-item-title', text: 'Novo item na Factory' }),
+        el('h2', { id: 'create-item-title', text: 'Nova task na Factory' }),
         el(
           'button',
           { type: 'button', class: 'icon-btn', 'aria-label': 'Fechar', onClick: close },

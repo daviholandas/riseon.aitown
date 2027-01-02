@@ -137,6 +137,7 @@ export async function launchBrowser() {
     consoleErrors,
     pageErrors,
     send,
+    on,
     async setViewport(width, height, mobile = false) {
       await send('Emulation.setDeviceMetricsOverride', {
         width,

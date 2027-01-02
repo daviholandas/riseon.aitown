@@ -1,0 +1,3 @@
+# Local installs and builds of the dashboard never enter an image context.
+web/dashboard/node_modules
+web/dashboard/dist

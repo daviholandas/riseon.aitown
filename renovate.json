@@ -105,6 +105,29 @@
       "automerge": false
     },
     {
+      "description": "Node builds the dashboard (dispatcher image) and runs the tooling: .mise.toml, the builder image and the lockfile move together",
+      "matchPackageNames": [
+        "node",
+        "docker.io/library/node"
+      ],
+      "matchFileNames": [
+        ".mise.toml",
+        "nodes/bright/images/dispatcher/Dockerfile",
+        "security/images.lock.yaml"
+      ],
+      "groupName": "node runtime (mise + dashboard build)",
+      "automerge": false
+    },
+    {
+      "description": "The dashboard npm dependencies are exact pins, wait 7 days after a release and are reviewed",
+      "matchFileNames": [
+        "web/dashboard/package.json"
+      ],
+      "rangeStrategy": "pin",
+      "minimumReleaseAge": "7 days",
+      "automerge": false
+    },
+    {
       "description": "Images consumed by Bright compose and the same image/digest pairs in security/images.lock.yaml are updated in the same PR (one branch per image across managers)",
       "matchManagers": [
         "docker-compose",
