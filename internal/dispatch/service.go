@@ -67,9 +67,8 @@ type Config struct {
 	FactoryCISHA  string `yaml:"factory_ci_sha,omitempty"`
 	// FactoryRepo is the repository of the factory itself. The App may reach it, but it is never a project.
 	FactoryRepo string `yaml:"factory_repo,omitempty"`
-	// HealthDir holds the health feed of the watchdog. Revision is the installed commit, when known.
-	HealthDir string `yaml:"-"`
-	Revision  string `yaml:"-"`
+	// Revision is the installed commit, when known.
+	Revision string `yaml:"-"`
 }
 
 type Service struct {

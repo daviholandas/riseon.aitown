@@ -464,6 +464,11 @@ func TestHousekeeperInvestigatesStops(t *testing.T) {
 	ready(f.fixture, "bug", testOwner)
 	f.until(t, f.blocked)
 	f.ticks(8)
+	if f.runs() != 0 {
+		t.Fatal("investigated a stop that the factory still continues by itself")
+	}
+	f.s.record(testRepo, 12).InfraAutoContinues = infraAutoContinueMax
+	f.ticks(8)
 	if !f.blocked() || f.runs() != 1 {
 		t.Fatalf("blocked %t runs %d %v", f.blocked(), f.runs(), f.ran("engineer"))
 	}

@@ -178,7 +178,7 @@ func (s *Service) hkStopsLocked() []hkStop {
 		r := s.state.data.Items[k]
 		repo, _ := splitKey(k)
 		if r == nil || !blocked[k] || s.projects[repo].Repo == "" || r.Active != nil || r.Closing != nil || r.Closed != nil ||
-			r.BlockedReason == "" || r.tamperOpen() || r.isAutoContinueCandidate() {
+			r.BlockedReason == "" || r.tamperOpen() || s.continuationPending(r, utcNow()) {
 			continue
 		}
 		stop := hkStop{Key: k, Reason: r.BlockedReason}
@@ -593,7 +593,7 @@ func (s *Service) hkFollow(ctx context.Context, run *hkRun) error {
 	}
 	receipt, err := client.call(ctx, http.MethodGet, run.ID, nil)
 	if errors.Is(err, errRunnerMissing) && run.Phase == "submit" {
-		receipt, err = s.sendAgentRun(ctx, run.Agent, roleHousekeeper, run.ID, run.Prompt, nil, s.cfg.RunTokenLimit)
+		receipt, err = s.sendAgentRun(ctx, run.Agent, roleHousekeeper, run.ID, run.Prompt, nil, s.cfg.RunTokenLimit, s.cfg.RunMemoryMB)
 		switch {
 		case errors.Is(err, errNoRoom):
 			return s.hkRequeue(run, true)

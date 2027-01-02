@@ -4,6 +4,7 @@ package redact
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -21,6 +22,13 @@ var (
 	jwtRE        = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*`)
 	knownTokenRE = regexp.MustCompile(`\b(?:sk-ant-[A-Za-z0-9_-]{12,}|sk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|ya29\.[A-Za-z0-9_.-]{20,}|1//0[A-Za-z0-9_-]{30,}|AIza[0-9A-Za-z_-]{30,}|hf_[A-Za-z0-9]{20,}|glpat-[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{20,}|\d{8,12}:AA[A-Za-z0-9_-]{25,})|bot\d{8,12}:AA[A-Za-z0-9_-]{25,}`)
 )
+
+// Credential reports text that has the shape of a credential itself. Secrets also removes what only has the name of
+// one, which in source code is most often a variable.
+func Credential(text string) bool {
+	return slices.ContainsFunc([]*regexp.Regexp{pemRE, urlCredsRE, bearerRE, jwtRE, knownTokenRE},
+		func(re *regexp.Regexp) bool { return re.MatchString(text) })
+}
 
 // Secrets returns text with every recognized credential replaced by Marker.
 func Secrets(text string) string {

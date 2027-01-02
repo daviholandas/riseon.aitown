@@ -17,6 +17,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/daviholandas/riseon.aitown/internal/redact"
 )
 
 // What a change of the Housekeeper has to pass before anything leaves the server. The repository of the factory
@@ -286,8 +288,7 @@ var (
 func hkSecret(line string, code bool) bool {
 	b := []byte(line)
 	if len(findDeliverySecrets(b)) > 0 || hkBlob.MatchString(line) || hkLiteralSecret.MatchString(line) ||
-		traceKnownTokRE.MatchString(line) || traceJWTRE.MatchString(line) || tracePEMRE.MatchString(line) ||
-		traceURLCredsRE.MatchString(line) || traceBearerRE.MatchString(line) {
+		redact.Credential(line) {
 		return true
 	}
 	return !code && redactTraceSecrets(line) != line

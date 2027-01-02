@@ -75,6 +75,8 @@ services:
       DISPATCHER_APP_KEY: /run/secrets/github-app.pem
       # What the host watchdog found (docs/v2/bright-watchdog.md). Without the watchdog the directory stays empty.
       DISPATCHER_HEALTH_DIR: /run/factory-health
+      # Tells the Housekeeper which version of the code is running.
+      DISPATCHER_REVISION: ${AITOWN_IMAGES_REVISION:-}
       # Bounds the Go heap: the measured peak is 46 MiB while importing a 128 MiB tree.
       GOMEMLIMIT: "128MiB"
     # The dashboard front-end is part of the dispatcher image (/srv/dashboard): it is never mounted from the host.
