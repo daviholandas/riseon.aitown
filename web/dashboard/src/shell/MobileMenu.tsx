@@ -60,7 +60,7 @@ export function MobileMenu() {
         data-focus-key="header-menu"
         onClick={() => setOpen(!open)}
       >
-        <Icon name={open ? 'close' : 'filter'} />
+        <Icon name={open ? 'close' : 'menu'} />
       </button>
       <div id="mobile-menu-panel" className="menu-panel" hidden={!open}>
         <NavButton to={projects} className="menu-item" prefix="menu" onNavigate={close} />
