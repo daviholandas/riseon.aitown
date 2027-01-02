@@ -607,14 +607,14 @@ func (s *Service) advanceWithHealth(ctx context.Context, c *card, runnerOK bool)
 					s.discardCorrection(*c, r)
 					return s.block(ctx, *c, r, reason)
 				}
-				return s.beginExecution(ctx, *c, r, "lead", digest, base, prompt, fc)
+				return s.begin(ctx, *c, r, "lead", "", digest, base, prompt, fc)
 			}
 		}
 		prompt, fits := fitPrompt(*c, "lead", r.planNote(), s.planPrompt(r))
 		if !fits {
 			return s.block(ctx, *c, r, reasonPromptSize)
 		}
-		return s.begin(ctx, *c, r, "lead", digest, base, prompt)
+		return s.begin(ctx, *c, r, "lead", "", digest, base, prompt, nil)
 	case "ready", "in-progress":
 		digest, err := s.authorizedReady(ctx, *c, r)
 		if errors.Is(err, errUntrusted) {
@@ -679,7 +679,7 @@ func (s *Service) advanceWithHealth(ctx context.Context, c *card, runnerOK bool)
 					reason := formatOutputRejection("engineer", fc.Problems)
 					return s.block(ctx, *c, r, reason)
 				}
-				return s.beginExecution(ctx, *c, r, "engineer", digest, fc.Base, prompt, fc)
+				return s.begin(ctx, *c, r, "engineer", "", digest, fc.Base, prompt, fc)
 			}
 		}
 		note := ""
@@ -700,7 +700,7 @@ func (s *Service) advanceWithHealth(ctx context.Context, c *card, runnerOK bool)
 		if !fits {
 			return s.block(ctx, *c, r, reasonPromptSize)
 		}
-		return s.begin(ctx, *c, r, "engineer", digest, base, prompt)
+		return s.begin(ctx, *c, r, "engineer", "", digest, base, prompt, nil)
 	case "review":
 		if p == nil {
 			return nil
@@ -733,7 +733,8 @@ func (s *Service) advanceWithHealth(ctx context.Context, c *card, runnerOK bool)
 			return s.promotePullRequest(ctx, *c, p, r)
 		}
 		if nextKind != "" && r.ReviewedHead == p.Head.SHA {
-			// An item that became sensitive after one approval needs the second review before advancing.
+			// Preserve a legacy full review (if any) before clearing the premature combined result.
+			r.promoteLegacyReview(p.Head.SHA)
 			r.ReviewedHead, r.Review = "", ""
 			c.item.PR.Review = "pending"
 			if err := s.save(); err != nil {
@@ -761,20 +762,20 @@ func (s *Service) advanceWithHealth(ctx context.Context, c *card, runnerOK bool)
 					return err
 				}
 			} else {
-				prompt, fits := fitReviewCorrectionPrompt(*c, nextKind, fc.Problems, fc.Previous, suffix)
+				prompt, fits := fitRoleCorrectionPrompt(*c, "reviewer", nextKind, fc.Problems, fc.Previous, suffix)
 				if !fits {
 					reason := formatOutputRejection("reviewer", fc.Problems)
 					s.discardCorrection(*c, r)
 					return s.block(ctx, *c, r, reason)
 				}
-				return s.beginReviewExecution(ctx, *c, r, nextKind, digest, base, prompt, fc)
+				return s.begin(ctx, *c, r, "reviewer", nextKind, digest, base, prompt, fc)
 			}
 		}
-		prompt, fits := fitReviewPrompt(*c, nextKind, "", suffix)
+		prompt, fits := fitRolePrompt(*c, "reviewer", nextKind, "", suffix)
 		if !fits {
 			return s.block(ctx, *c, r, reasonPromptSize)
 		}
-		return s.beginReview(ctx, *c, r, nextKind, digest, base, prompt)
+		return s.begin(ctx, *c, r, "reviewer", nextKind, digest, base, prompt, nil)
 	case "pull-request":
 		if p == nil {
 			return nil
@@ -1215,13 +1216,10 @@ func (s *Service) applyResult(ctx context.Context, c card, r *record, ck checkou
 			if x.Role == "lead" {
 				suffix = s.planPrompt(r)
 			}
-			fits := false
 			if x.Role == "reviewer" {
 				suffix = "\n\nExact head: " + x.Parent + "\nInitial base: " + r.InitialBase
-				_, fits = fitReviewCorrectionPrompt(fresh, x.ReviewKind, problems, x.Result.Summary, suffix)
-			} else {
-				_, fits = fitCorrectionPrompt(fresh, x.Role, problems, x.Result.Summary, suffix)
 			}
+			_, fits := fitRoleCorrectionPrompt(fresh, x.Role, x.ReviewKind, problems, x.Result.Summary, suffix)
 			if fits {
 				fc := &formatCorrection{
 					Role:       x.Role,

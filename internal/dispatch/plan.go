@@ -275,7 +275,10 @@ func (s *Service) checkLeadPlanLocked(r *record, o leadOutput) []board.RunProble
 		return problems
 	}
 	sensitive := o.Sensitive || r.isSensitive()
-	return s.checkReviewersLocked(r, s.plannedAuthorsLocked(r, o.Plan.Parts), sensitive)
+	if problems := s.checkReviewersLocked(r, s.plannedAuthorsLocked(r, o.Plan.Parts, sensitive), sensitive); len(problems) > 0 && s.someEngineerPassesLocked(r, sensitive) {
+		return problems
+	}
+	return nil
 }
 
 // dividesWork reports a plan that changes the flow: one part is the work of one agent.

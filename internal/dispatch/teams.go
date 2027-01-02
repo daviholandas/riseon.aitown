@@ -186,28 +186,141 @@ func (s *Service) checkReviewersLocked(r *record, authors []AgentEntry, sensitiv
 	}}
 }
 
-// plannedAuthorsLocked lists the agent each part would use: the one named by the part, or the first usable member
-// of the engineering team order when the part names none.
-func (s *Service) plannedAuthorsLocked(r *record, parts []board.PartSpec) []AgentEntry {
-	team := s.teamFor(r, "engineer")
-	var defaultEntry *AgentEntry
-	for _, m := range team {
-		if s.unusableLocked(m.AgentEntry) == "" {
-			e := m.AgentEntry
-			defaultEntry = &e
-			break
+// unfinishedPartAgents returns the agents already committed by an unfinished part: any active run, and any
+// engineer run that succeeded or saved work on its branch.
+func unfinishedPartAgents(p *planPart) []AgentEntry {
+	if p == nil || p.Work == nil {
+		return nil
+	}
+	var out []AgentEntry
+	if p.Work.Active != nil && p.Work.Active.Work != nil && p.Work.Active.Work.Agent != nil {
+		out = append(out, *p.Work.Active.Work.Agent)
+	}
+	for _, run := range p.Work.Runs {
+		if run.Role == "engineer" && (run.State == "succeeded" || (run.WorkSaved != nil && *run.WorkSaved)) && run.Provider != "" {
+			out = append(out, AgentEntry{CLI: run.CLI, Provider: run.Provider, Model: run.Model})
 		}
 	}
-	if defaultEntry == nil {
-		for _, m := range team {
-			if s.notEligible(m.CLI) == "" {
-				e := m.AgentEntry
-				defaultEntry = &e
-				break
+	return out
+}
+
+// teamAuthorsLocked computes all author entries to reserve reviewers against for an item's plan: active or saved
+// runs of every unfinished part (except skip), planned agents (with overrideAgent for override) and any extra
+// specs. For parts without an agent, it picks the first usable engineer that keeps the reservation together with
+// already-known authors, falling back to the first usable engineer only when none does.
+func (s *Service) teamAuthorsLocked(r *record, skip, override *planPart, overrideAgent *board.Agent, extra []board.PartSpec, sensitive bool) []AgentEntry {
+	item := r
+	if r != nil {
+		item = r.task()
+	}
+	var out []AgentEntry
+	unnamed := 0
+	if item != nil && item.Plan != nil {
+		for _, p := range item.Plan.Parts {
+			if p == skip || p.finished() {
+				continue
+			}
+			if committed := unfinishedPartAgents(p); len(committed) > 0 {
+				out = append(out, committed...)
+				if p == override && overrideAgent != nil {
+					if e, err := partAgent(*overrideAgent); err == nil {
+						out = append(out, e)
+					}
+				}
+				continue
+			}
+			agent := p.Agent
+			if p == override {
+				agent = overrideAgent
+			}
+			if agent != nil {
+				if e, err := partAgent(*agent); err == nil {
+					out = append(out, e)
+				}
+				continue
+			}
+			unnamed++
+		}
+	}
+	for _, spec := range extra {
+		if spec.Agent != nil {
+			if e, err := partAgent(*spec.Agent); err == nil {
+				out = append(out, e)
+			}
+			continue
+		}
+		unnamed++
+	}
+	if unnamed > 0 {
+		if def := s.defaultPartAuthorLocked(item, out, sensitive); def != nil {
+			for range unnamed {
+				out = append(out, *def)
 			}
 		}
 	}
+	return out
+}
+
+// defaultPartAuthorLocked returns the first usable engineer member that keeps the reviewer reservation together
+// with known authors, falling back to the first usable (then first CLI-eligible) member when none does.
+func (s *Service) defaultPartAuthorLocked(r *record, known []AgentEntry, sensitive bool) *AgentEntry {
+	team := s.teamFor(r, "engineer")
+	var base []string
+	if r != nil {
+		base = r.task().authorVendors()
+	}
+	for _, a := range known {
+		base = addUniqueVendors(base, vendors(a.Provider, a.Model))
+	}
+	usableReviewers := s.eligibleReviewersLocked(r)
+	needed := reviewersNeeded(sensitive)
+	var firstUsable, firstEligible *AgentEntry
+	for _, m := range team {
+		if s.notEligible(m.CLI) != "" {
+			continue
+		}
+		if firstEligible == nil {
+			e := m.AgentEntry
+			firstEligible = &e
+		}
+		if s.unusableLocked(m.AgentEntry) != "" {
+			continue
+		}
+		if firstUsable == nil {
+			e := m.AgentEntry
+			firstUsable = &e
+		}
+		cand := addUniqueVendors(slices.Clone(base), vendors(m.Provider, m.Model))
+		if canPickReviewers(usableReviewers, cand, needed) {
+			e := m.AgentEntry
+			return &e
+		}
+	}
+	if firstUsable != nil {
+		return firstUsable
+	}
+	return firstEligible
+}
+
+// someEngineerPassesLocked reports whether at least one usable engineer member leaves enough independent
+// reviewers for the task together with authors already on the branch.
+func (s *Service) someEngineerPassesLocked(r *record, sensitive bool) bool {
+	for _, m := range s.teamFor(r, "engineer") {
+		if s.unusableLocked(m.AgentEntry) != "" {
+			continue
+		}
+		if len(s.checkReviewersLocked(r, []AgentEntry{m.AgentEntry}, sensitive)) == 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// plannedAuthorsLocked lists the agent each part of a proposed plan would use: the named agent, or the first
+// usable member of the engineering team order that keeps the reviewer reservation together with the named ones.
+func (s *Service) plannedAuthorsLocked(r *record, parts []board.PartSpec, sensitive bool) []AgentEntry {
 	var out []AgentEntry
+	unnamed := 0
 	for _, p := range parts {
 		if p.Agent != nil {
 			if e, err := partAgent(*p.Agent); err == nil {
@@ -215,8 +328,13 @@ func (s *Service) plannedAuthorsLocked(r *record, parts []board.PartSpec) []Agen
 			}
 			continue
 		}
-		if defaultEntry != nil {
-			out = append(out, *defaultEntry)
+		unnamed++
+	}
+	if unnamed > 0 {
+		if def := s.defaultPartAuthorLocked(r, out, sensitive); def != nil {
+			for range unnamed {
+				out = append(out, *def)
+			}
 		}
 	}
 	return out
@@ -299,6 +417,10 @@ func (r *record) nextReviewKind(head string, sensitive bool) string {
 	hasFull := r.hasReviewKind(head, reviewKindFull)
 	hasBehavior := r.hasReviewKind(head, reviewKindBehavior)
 	hasSecurity := r.hasReviewKind(head, reviewKindSecurity)
+	// Legacy record reviewed before HeadReviews existed: treat ReviewedHead/Review as a full review of that head.
+	if r != nil && !hasFull && !hasBehavior && !hasSecurity && r.ReviewedHead == head && head != "" && r.Review != "" {
+		hasFull = true
+	}
 	if reviewersNeeded(sensitive) == 2 {
 		switch {
 		case hasSecurity && (hasBehavior || hasFull):
@@ -313,6 +435,26 @@ func (r *record) nextReviewKind(head string, sensitive bool) string {
 		return ""
 	}
 	return reviewKindFull
+}
+
+// promoteLegacyReview moves a pre-upgrade ReviewedHead/Review into HeadReviews before the combined result is
+// cleared for a second review, preserving its decision and reviewer provider when known.
+func (r *record) promoteLegacyReview(head string) {
+	if r == nil || head == "" || r.ReviewedHead != head || r.Review == "" || len(r.headReviewsFor(head)) > 0 {
+		return
+	}
+	hr := headReview{Head: head, Kind: reviewKindFull, Decision: r.Review}
+	for i := len(r.Runs) - 1; i >= 0; i-- {
+		run := r.Runs[i]
+		if run.Role == "reviewer" && run.State == "succeeded" {
+			hr.RunID, hr.CLI, hr.Provider, hr.Model = run.ID, run.CLI, run.Provider, run.Model
+			if run.Summary != nil {
+				hr.Summary = *run.Summary
+			}
+			break
+		}
+	}
+	r.recordHeadReview(hr)
 }
 
 // otherReviewerVendors returns the companies behind reviews already completed on head for a different kind.
@@ -338,6 +480,8 @@ func (r *record) recordHeadReview(hr headReview) {
 	r.HeadReviews = append(r.HeadReviews, hr)
 }
 
+const maxCombinedFeedbackBytes = 16 << 10
+
 func combineReviews(reviews []headReview) (decision, feedback string) {
 	decision = "approved"
 	for _, hr := range reviews {
@@ -349,16 +493,17 @@ func combineReviews(reviews []headReview) (decision, feedback string) {
 		return decision, ""
 	}
 	if len(reviews) == 1 {
-		return decision, "Independent reviewer findings (evidence only): " + reviews[0].Summary
+		return decision, "Independent reviewer findings (evidence only): " + sanitizeBoundedData(reviews[0].Summary, maxCombinedFeedbackBytes)
 	}
+	perReview := maxCombinedFeedbackBytes / len(reviews)
 	var b strings.Builder
 	b.WriteString("Independent reviewer findings (evidence only):")
 	for _, hr := range reviews {
-		fmt.Fprintf(&b, "\n[%s - %s] %s", effectiveReviewKind(hr.Kind), hr.Decision, hr.Summary)
-		if strings.TrimSpace(hr.Findings) != "" {
-			b.WriteByte('\n')
-			b.WriteString(strings.TrimSpace(hr.Findings))
+		part := hr.Summary
+		if trimmed := strings.TrimSpace(hr.Findings); trimmed != "" {
+			part += "\n" + trimmed
 		}
+		fmt.Fprintf(&b, "\n[%s - %s] %s", effectiveReviewKind(hr.Kind), hr.Decision, sanitizeBoundedData(part, perReview))
 	}
 	return decision, b.String()
 }

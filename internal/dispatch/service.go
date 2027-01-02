@@ -1510,23 +1510,7 @@ func (s *Service) wait(r *record) error {
 // begin admits a run, or tells the owner that the item is waiting for a slot.
 // A prompt that does not fit one process argument blocks the item with a reason
 // the owner can act on, instead of failing inside the runner.
-func (s *Service) begin(ctx context.Context, c card, r *record, role, digest, base, prompt string) error {
-	return s.beginExecutionWithReviewKind(ctx, c, r, role, "", digest, base, prompt, nil)
-}
-
-func (s *Service) beginReview(ctx context.Context, c card, r *record, reviewKind, digest, base, prompt string) error {
-	return s.beginExecutionWithReviewKind(ctx, c, r, "reviewer", reviewKind, digest, base, prompt, nil)
-}
-
-func (s *Service) beginExecution(ctx context.Context, c card, r *record, role, digest, base, prompt string, fc *formatCorrection) error {
-	return s.beginExecutionWithReviewKind(ctx, c, r, role, "", digest, base, prompt, fc)
-}
-
-func (s *Service) beginReviewExecution(ctx context.Context, c card, r *record, reviewKind, digest, base, prompt string, fc *formatCorrection) error {
-	return s.beginExecutionWithReviewKind(ctx, c, r, "reviewer", reviewKind, digest, base, prompt, fc)
-}
-
-func (s *Service) beginExecutionWithReviewKind(ctx context.Context, c card, r *record, role, reviewKind, digest, base, prompt string, fc *formatCorrection) error {
+func (s *Service) begin(ctx context.Context, c card, r *record, role, reviewKind, digest, base, prompt string, fc *formatCorrection) error {
 	if s.projects[c.repo].Repo == "" || s.isProjectPausedLocked(c.repo) {
 		return nil
 	}
@@ -1544,14 +1528,14 @@ func (s *Service) beginExecutionWithReviewKind(ctx context.Context, c card, r *r
 	if !s.canStart() || (plan != nil && plan.Agent.CLI == cliHermes && s.hermesBusyLocked()) {
 		return s.wait(r)
 	}
-	return s.startWithReviewKind(ctx, c, r, role, reviewKind, digest, base, prompt, fc, plan)
+	return s.startRun(ctx, c, r, role, reviewKind, digest, base, prompt, fc, plan)
 }
 
 func (s *Service) start(ctx context.Context, c card, r *record, role, digest, base, prompt string, fc *formatCorrection, plan *agentWork) error {
-	return s.startWithReviewKind(ctx, c, r, role, "", digest, base, prompt, fc, plan)
+	return s.startRun(ctx, c, r, role, "", digest, base, prompt, fc, plan)
 }
 
-func (s *Service) startWithReviewKind(ctx context.Context, c card, r *record, role, reviewKind, digest, base, prompt string, fc *formatCorrection, plan *agentWork) error {
+func (s *Service) startRun(ctx context.Context, c card, r *record, role, reviewKind, digest, base, prompt string, fc *formatCorrection, plan *agentWork) error {
 	day := utcNow().Format(time.DateOnly)
 	b := s.state.data.Days[day]
 	id := rand.Text()
@@ -1575,7 +1559,8 @@ func (s *Service) startWithReviewKind(ctx context.Context, c card, r *record, ro
 			}
 		}
 		if len(filtered) == 0 && len(models) > 0 {
-			return s.wait(r)
+			s.discardCorrection(c, r)
+			return s.block(ctx, c, r, reasonSecondReviewer)
 		}
 		models = filtered
 	}
@@ -2085,18 +2070,14 @@ const previousAnswerCut = "\n[… previous answer truncated …]\n"
 // the specification and the acceptance criteria, never is. It reports false
 // when even that does not fit.
 func fitPrompt(c card, role, note, suffix string) (string, bool) {
-	return fitPromptForKind(c, role, "", note, suffix)
+	return fitRolePrompt(c, role, "", note, suffix)
 }
 
-func fitReviewPrompt(c card, reviewKind, note, suffix string) (string, bool) {
-	return fitPromptForKind(c, "reviewer", reviewKind, note, suffix)
-}
-
-func fitPromptForKind(c card, role, reviewKind, note, suffix string) (string, bool) {
+func fitRolePrompt(c card, role, reviewKind, note, suffix string) (string, bool) {
 	if len(c.issue.Body) >= maxPromptBytes {
 		return "", false
 	}
-	prompt := stablePromptForKind(c, role, reviewKind, note) + suffix
+	prompt := rolePrompt(c, role, reviewKind, engineerImplementTask, note) + suffix
 	if len(prompt) <= maxPromptBytes {
 		return prompt, true
 	}
@@ -2105,14 +2086,14 @@ func fitPromptForKind(c card, role, reviewKind, note, suffix string) (string, bo
 	}
 	over := len(prompt) - maxPromptBytes + len(promptCut)
 	if over >= len(note) {
-		trimmed := stablePromptForKind(c, role, reviewKind, promptCut) + suffix
+		trimmed := rolePrompt(c, role, reviewKind, engineerImplementTask, promptCut) + suffix
 		return trimmed, len(trimmed) <= maxPromptBytes
 	}
 	keep := len(note) - over
 	for keep > 0 && !utf8.RuneStart(note[keep]) {
 		keep--
 	}
-	trimmed := stablePromptForKind(c, role, reviewKind, note[:keep]+promptCut) + suffix
+	trimmed := rolePrompt(c, role, reviewKind, engineerImplementTask, note[:keep]+promptCut) + suffix
 	return trimmed, len(trimmed) <= maxPromptBytes
 }
 
@@ -2156,24 +2137,20 @@ func formatCorrectionNote(role string, problems []board.RunProblem, previous str
 // contract, the pt-BR validation problems, and the previous answer bounded as
 // untrusted data. It never drops the issue body, contract, or problem list.
 func fitCorrectionPrompt(c card, role string, problems []board.RunProblem, previous, suffix string) (string, bool) {
-	return fitCorrectionPromptForKind(c, role, "", problems, previous, suffix)
+	return fitRoleCorrectionPrompt(c, role, "", problems, previous, suffix)
 }
 
-func fitReviewCorrectionPrompt(c card, reviewKind string, problems []board.RunProblem, previous, suffix string) (string, bool) {
-	return fitCorrectionPromptForKind(c, "reviewer", reviewKind, problems, previous, suffix)
-}
-
-func fitCorrectionPromptForKind(c card, role, reviewKind string, problems []board.RunProblem, previous, suffix string) (string, bool) {
+func fitRoleCorrectionPrompt(c card, role, reviewKind string, problems []board.RunProblem, previous, suffix string) (string, bool) {
 	if len(c.issue.Body) >= maxPromptBytes {
 		return "", false
 	}
 	bounded := sanitizeBoundedData(previous, maxCorrectionPreviousBytes)
-	prompt := correctionPromptForKind(c, role, reviewKind, formatCorrectionNote(role, problems, bounded)) + suffix
+	prompt := rolePrompt(c, role, reviewKind, engineerCorrectionTask, formatCorrectionNote(role, problems, bounded)) + suffix
 	if len(prompt) <= maxPromptBytes {
 		return prompt, true
 	}
 	// Shrink the previous answer first before giving up.
-	basePrompt := correctionPromptForKind(c, role, reviewKind, formatCorrectionNote(role, problems, "")) + suffix
+	basePrompt := rolePrompt(c, role, reviewKind, engineerCorrectionTask, formatCorrectionNote(role, problems, "")) + suffix
 	if len(basePrompt) > maxPromptBytes {
 		return "", false
 	}
@@ -2183,29 +2160,20 @@ func fitCorrectionPromptForKind(c card, role, reviewKind string, problems []boar
 		return basePrompt, true
 	}
 	trimmed := sanitizeBoundedData(bounded, budget)
-	final := correctionPromptForKind(c, role, reviewKind, formatCorrectionNote(role, problems, trimmed)) + suffix
+	final := rolePrompt(c, role, reviewKind, engineerCorrectionTask, formatCorrectionNote(role, problems, trimmed)) + suffix
 	if len(final) <= maxPromptBytes {
 		return final, true
 	}
 	return basePrompt, true
 }
 
+const (
+	engineerImplementTask  = "Implement the authorized issue, run mise run verify and remove temporary or generated files. Leave the final tree in the checkout."
+	engineerCorrectionTask = "The authorized issue below is already implemented there; only the final answer is missing."
+)
+
 func stablePrompt(c card, role, note string) string {
-	return stablePromptForKind(c, role, "", note)
-}
-
-func stablePromptForKind(c card, role, reviewKind, note string) string {
-	return rolePromptForKind(c, role, reviewKind, "Implement the authorized issue, run mise run verify and remove temporary or generated files. Leave the final tree in the checkout.", note)
-}
-
-// correctionPrompt asks only for a valid answer: the Engineer's work is already
-// in the checkout and must not be redone.
-func correctionPromptForKind(c card, role, reviewKind, note string) string {
-	return rolePromptForKind(c, role, reviewKind, "The authorized issue below is already implemented there; only the final answer is missing.", note)
-}
-
-func rolePrompt(c card, role, engineerTask, note string) string {
-	return rolePromptForKind(c, role, "", engineerTask, note)
+	return rolePrompt(c, role, "", engineerImplementTask, note)
 }
 
 func reviewerRolePrompt(reviewKind, contract, note, title, body string) string {
@@ -2219,7 +2187,7 @@ func reviewerRolePrompt(reviewKind, contract, note, title, body string) string {
 	}
 }
 
-func rolePromptForKind(c card, role, reviewKind, engineerTask, note string) string {
+func rolePrompt(c card, role, reviewKind, engineerTask, note string) string {
 	contract := getRoleSchema(role).contract
 	environment := "The sandbox has no Docker; only package registries are reachable. Toolchains are preinstalled read-only. CI runs verify and verify:integration (with Docker) on the draft PR."
 	switch role {

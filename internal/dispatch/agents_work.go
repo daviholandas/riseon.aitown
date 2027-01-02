@@ -222,7 +222,8 @@ func (s *Service) chooseForLocked(r *record, w agentWork, chain []AgentEntry, se
 			return why
 		}
 		if w.Role == "engineer" {
-			if problems := s.checkReviewersLocked(r, []AgentEntry{e}, sensitive); len(problems) > 0 {
+			authors := append(s.teamAuthorsLocked(r, r.own, nil, nil, nil, sensitive), e)
+			if problems := s.checkReviewersLocked(r, authors, sensitive); len(problems) > 0 {
 				return problems[0].Problem
 			}
 		}
