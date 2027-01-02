@@ -22,6 +22,7 @@ export const agents = {
   'agents.modelsTested': 'Modelos testados',
   'agents.modelDefault': 'modelo padrão da CLI',
   'agents.fallback': 'ORDEM DE FALLBACK',
+  'agents.reorderNote': '↕ Arraste ou use ↑↓',
   'agents.engineer': 'Time de engenharia',
   'agents.lead': 'Lead',
   'agents.reviewer': 'Time de review',
