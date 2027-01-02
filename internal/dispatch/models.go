@@ -251,8 +251,8 @@ func openModelStore(db *store.DB) *modelStore {
 	return ms
 }
 
-func (ms *modelStore) saveLocked() error {
-	return saveDocument(ms.db, modelsDocument, ms.data)
+func (ms *modelStore) saveLocked(events ...store.Event) error {
+	return saveDocument(ms.db, modelsDocument, ms.data, events...)
 }
 
 func (ms *modelStore) pinnedForRun(role string) []ModelEntry {
@@ -274,7 +274,7 @@ func (ms *modelStore) currentLocked(role string) ([]ModelEntry, bool, int, *time
 	return slices.Clone(stored.Models), true, stored.Version, stored.ChangedAt
 }
 
-func (ms *modelStore) put(role string, entries []ModelEntry, expectedVersion int) (oldModels, newModels []ModelEntry, version int, err error) {
+func (ms *modelStore) put(role string, entries []ModelEntry, expectedVersion int, events ...store.Event) (oldModels, newModels []ModelEntry, version int, err error) {
 	if _, ok := policyForRole(role); !ok {
 		return nil, nil, 0, errUnknownRole
 	}
@@ -295,7 +295,7 @@ func (ms *modelStore) put(role string, entries []ModelEntry, expectedVersion int
 		ChangedAt: &now,
 	}
 	ms.data.Roles[role] = next
-	if err := ms.saveLocked(); err != nil {
+	if err := ms.saveLocked(events...); err != nil {
 		ms.data.Roles[role] = prev
 		return nil, nil, currentVer, err
 	}
@@ -309,7 +309,7 @@ func (ms *modelStore) put(role string, entries []ModelEntry, expectedVersion int
 	return oldModels, slices.Clone(next.Models), next.Version, nil
 }
 
-func (ms *modelStore) reset(role string, expectedVersion *int) (oldModels, newModels []ModelEntry, version int, err error) {
+func (ms *modelStore) reset(role string, expectedVersion *int, events ...store.Event) (oldModels, newModels []ModelEntry, version int, err error) {
 	policy, ok := policyForRole(role)
 	if !ok {
 		return nil, nil, 0, errUnknownRole
@@ -328,7 +328,7 @@ func (ms *modelStore) reset(role string, expectedVersion *int) (oldModels, newMo
 		ChangedAt: &now,
 	}
 	ms.data.Roles[role] = next
-	if err := ms.saveLocked(); err != nil {
+	if err := ms.saveLocked(events...); err != nil {
 		ms.data.Roles[role] = prev
 		return nil, nil, currentVer, err
 	}
@@ -753,7 +753,11 @@ func (s *Service) putRoleModels(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "Informe a versão atual da configuração para salvar.")
 		return
 	}
-	_, _, _, err := s.models.put(role, req.Models, *req.Version)
+	ev := eventFromContext(r.Context(), store.Event{
+		Kind:   "models_changed",
+		Detail: eventDetail(map[string]any{"role": role, "models": formatModelChain(req.Models), "restored": false}),
+	})
+	_, _, _, err := s.models.put(role, req.Models, *req.Version, ev)
 	switch {
 	case errors.Is(err, errUnknownRole):
 		fail(w, http.StatusNotFound, "Papel não encontrado.")
@@ -804,7 +808,11 @@ func (s *Service) deleteRoleModels(w http.ResponseWriter, r *http.Request) {
 			req.Version = &v
 		}
 	}
-	_, _, _, err := s.models.reset(role, req.Version)
+	ev := eventFromContext(r.Context(), store.Event{
+		Kind:   "models_changed",
+		Detail: eventDetail(map[string]any{"role": role, "restored": true}),
+	})
+	_, _, _, err := s.models.reset(role, req.Version, ev)
 	switch {
 	case errors.Is(err, errUnknownRole):
 		fail(w, http.StatusNotFound, "Papel não encontrado.")

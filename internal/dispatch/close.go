@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/daviholandas/riseon.aitown/internal/board"
+	"github.com/daviholandas/riseon.aitown/internal/store"
 )
 
 const (
@@ -86,6 +87,9 @@ func (s *Service) closeItem(w http.ResponseWriter, r *http.Request) {
 			if base, berr := s.g.defaultBranch(r.Context(), repo); berr == nil {
 				if p, perr := s.findPull(r.Context(), repo, branch(n), base, rec); perr == nil && p != nil && p.MergedAt != nil {
 					merged = true
+					if !rec.PullMerged {
+						s.tellLocked(r.Context(), store.Event{Task: key(repo, n), Kind: "pull_merged", Detail: eventDetail(map[string]int{"pull": p.Number})})
+					}
 					rec.PullMerged = true
 				}
 			}
@@ -249,6 +253,9 @@ func (s *Service) closeItem(w http.ResponseWriter, r *http.Request) {
 			if base, berr := s.g.defaultBranch(r.Context(), repo); berr == nil {
 				if p, perr := s.findPull(r.Context(), repo, branch(n), base, rec); perr == nil && p != nil && p.MergedAt != nil {
 					merged = true
+					if !rec.PullMerged {
+						s.tellLocked(r.Context(), store.Event{Task: key(repo, n), Kind: "pull_merged", Detail: eventDetail(map[string]int{"pull": p.Number})})
+					}
 					rec.PullMerged = true
 				}
 			}
@@ -303,6 +310,9 @@ func (s *Service) reconcilePublishBeforeCloseLocked(ctx context.Context, c card,
 		return err
 	}
 	if p != nil && (p.Head.SHA == x.Commit || p.Head.SHA == r.Head || p.Head.SHA == r.UnpublishedHead) {
+		if r.Pull != p.Number {
+			s.tellLocked(ctx, store.Event{Task: key(c.repo, c.issue.Number), Kind: "pull_opened", Detail: eventDetail(map[string]int{"pull": p.Number})})
+		}
 		r.Pull = p.Number
 		r.PullOpenedAt = p.Created.UTC()
 		r.Head = p.Head.SHA
@@ -310,6 +320,9 @@ func (s *Service) reconcilePublishBeforeCloseLocked(ctx context.Context, c card,
 			r.UnpublishedHead = ""
 		}
 		if p.MergedAt != nil {
+			if !r.PullMerged {
+				s.tellLocked(ctx, store.Event{Task: key(c.repo, c.issue.Number), Kind: "pull_merged", Detail: eventDetail(map[string]int{"pull": p.Number})})
+			}
 			r.PullMerged = true
 		}
 		return s.save()
@@ -479,6 +492,11 @@ func (s *Service) finishCloseLocked(ctx context.Context, c card, r *record) erro
 	r.HaltReason = ""
 	r.HaltWithoutBlock = false
 	slog.Info("item closed by owner", "repo", c.repo, "issue", c.issue.Number, "outcome", r.Closed.Outcome, "without_staging", r.Closed.WithoutStaging, "pr_closed", r.Closed.PRClosed)
+	s.tellLocked(ctx, store.Event{
+		Task:   key(c.repo, c.issue.Number),
+		Kind:   "closed",
+		Detail: eventDetail(map[string]string{"outcome": r.Closed.Outcome}),
+	})
 	if err := s.save(); err != nil {
 		return err
 	}

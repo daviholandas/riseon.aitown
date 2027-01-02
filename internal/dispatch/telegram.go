@@ -159,7 +159,7 @@ func (a *telegramAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(403)
 		return
 	}
-	reply(w, 200, a.command(r.Context(), req, now))
+	reply(w, 200, a.command(withOrigin(r.Context(), actorOwner, sourceTelegram), req, now))
 }
 
 // telegramDocReply is the reply of one message.

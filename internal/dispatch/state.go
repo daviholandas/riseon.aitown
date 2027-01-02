@@ -113,6 +113,8 @@ type record struct {
 
 	// PullMergedAt is when GitHub says the pull request was merged.
 	PullMergedAt *time.Time `json:",omitempty"`
+	// SeenStageEvents keeps the GitHub timeline keys of stage moves already recorded in history.
+	SeenStageEvents []string `json:",omitempty"`
 }
 
 type itemClosing struct {

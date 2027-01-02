@@ -21,6 +21,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/daviholandas/riseon.aitown/internal/board"
+	"github.com/daviholandas/riseon.aitown/internal/store"
 )
 
 const sessionCookie = "factory_session"
@@ -142,7 +143,10 @@ func (s *Service) Handler() http.Handler {
 		defer s.viewMu.RUnlock()
 		reply(w, 200, s.view)
 	})
+	mux.HandleFunc("GET /api/v1/history", s.settingsHistory)
 	mux.HandleFunc("GET /api/v1/items/{owner}/{repo}/{number}", s.detail)
+	mux.HandleFunc("GET /api/v1/items/{owner}/{repo}/{number}/history", s.itemHistory)
+	mux.HandleFunc("GET /api/v1/items/{owner}/{repo}/{number}/versions", s.itemVersions)
 	mux.HandleFunc("GET /api/v1/items/{owner}/{repo}/{number}/runs/{run_id}", s.runTrace)
 	mux.HandleFunc("GET /api/v1/items/{owner}/{repo}/{number}/messages", s.getMessages)
 	mux.HandleFunc("POST /api/v1/items/{owner}/{repo}/{number}/messages", s.postMessage)
@@ -208,6 +212,7 @@ func (s *Service) Handler() http.Handler {
 					fail(w, 401, "Faça login para continuar.")
 					return
 				}
+				r = r.WithContext(withOrigin(r.Context(), actorOwner, sourceDashboard))
 			}
 		}
 		mux.ServeHTTP(w, r)
@@ -358,22 +363,30 @@ func (s *Service) createItem(ctx context.Context, req createItemRequest) (board.
 		s.mu.Unlock()
 		return board.Item{}, &itemActionError{503, "Despachante indisponível."}
 	}
+	k := key(repo, i.Number)
+	var existed bool
+	var rec *record
+	var prevDivision *board.DivisionChoice
+	var prevEvents []board.Event
+	s.tellLocked(ctx, store.Event{Task: k, Kind: "created", To: "backlog"})
 	if division != nil {
-		k := key(repo, i.Number)
-		_, existed := s.state.data.Items[k]
-		rec := s.record(repo, i.Number)
-		prevDivision, prevEvents := rec.Division, rec.DivisionEvents
+		_, existed = s.state.data.Items[k]
+		rec = s.record(repo, i.Number)
+		prevDivision, prevEvents = rec.Division, rec.DivisionEvents
 		rec.Division = division
 		recordDivisionEvent(rec, divisionEventText(*division))
-		if s.save() != nil {
+		s.tellLocked(ctx, store.Event{Task: k, Kind: "division_chosen", Detail: eventDetail(map[string]any{"mode": division.Mode, "agents": division.Agents})})
+	}
+	if s.save() != nil {
+		if division != nil {
 			if !existed {
 				delete(s.state.data.Items, k)
 			} else {
 				rec.Division, rec.DivisionEvents = prevDivision, prevEvents
 			}
-			s.mu.Unlock()
-			return board.Item{}, &itemActionError{503, "Despachante indisponível."}
 		}
+		s.mu.Unlock()
+		return board.Item{}, &itemActionError{503, "Despachante indisponível."}
 	}
 	c.item.AllowedMoves = moves(c, nil)
 	s.bumpItemEpochLocked(key(repo, i.Number))
@@ -404,6 +417,10 @@ func (s *Service) edit(w http.ResponseWriter, r *http.Request, work func(card, *
 		return
 	}
 	rec := s.record(repo, n)
+	if err := s.syncGitHubStagesLocked(c, rec); err != nil {
+		fail(w, 503, "Despachante indisponível.")
+		return
+	}
 	c.item.AllowedMoves = moves(c, rec)
 	work(c, rec)
 }
@@ -452,8 +469,16 @@ func (s *Service) moveItemLocked(ctx context.Context, c card, rec *record, to st
 		// The approval is tied to the content and to the sensitive control,
 		// not to a comparison of clocks.
 		if approving {
+			prevDigest, prevAt := rec.ReadyDigest, rec.ReadyAt
 			rec.ReadyDigest, rec.ReadyAt = approvalDigest(digest, c), utcNow()
+			s.tellLocked(ctx, store.Event{
+				Task:   key(c.repo, c.issue.Number),
+				Kind:   "approved",
+				Detail: eventDetail(map[string]string{"content_version": digest}),
+			})
+			s.keepVersionLocked(ctx, c.repo, c.issue, digest)
 			if s.save() != nil {
+				rec.ReadyDigest, rec.ReadyAt = prevDigest, prevAt
 				return board.Item{}, &itemActionError{503, "A aprovação não foi registrada."}
 			}
 		}
@@ -539,6 +564,11 @@ func (s *Service) retryItem(w http.ResponseWriter, r *http.Request, acceptHistor
 				return
 			}
 			rec.HistoryAck = append(rec.HistoryAck, c.undetermined...)
+			s.tellLocked(r.Context(), store.Event{
+				Task:   key(c.repo, c.issue.Number),
+				Kind:   "retried",
+				Detail: eventDetail(map[string]bool{"accept_history": true}),
+			})
 			if s.save() != nil {
 				fail(w, 503, "Despachante indisponível.")
 				return
@@ -613,6 +643,11 @@ func (s *Service) retryItem(w http.ResponseWriter, r *http.Request, acceptHistor
 				return
 			}
 			rec.OwnerAnswer, rec.OwnerAnswerRun, rec.OwnerAnswerVersion = answer, runID, contentVersion(c.issue)
+			s.tellLocked(r.Context(), store.Event{
+				Task:   key(c.repo, c.issue.Number),
+				Kind:   "answered",
+				Detail: eventDetail(map[string]string{"run_id": runID}),
+			})
 			if s.save() != nil {
 				fail(w, 503, "A resposta não foi registrada.")
 				return
@@ -632,6 +667,10 @@ func (s *Service) retryItem(w http.ResponseWriter, r *http.Request, acceptHistor
 		rec.acknowledge(rec.TamperReported)
 		rec.TamperReported = nil
 		c.item.Blocked = false
+		s.tellLocked(r.Context(), store.Event{
+			Task: key(c.repo, c.issue.Number),
+			Kind: "retried",
+		})
 		if s.save() != nil {
 			fail(w, 503, "Despachante indisponível.")
 			return

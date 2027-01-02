@@ -24,6 +24,7 @@ Este diretório documenta as decisões arquiteturais centrais do **AI Town** (`r
 | [ADR-0016](ADR-0016-agent-clis-and-coordinator.md) | Agents em CLIs coordenados pelo Hermes | Aceito |
 | [ADR-0017](ADR-0017-pi-replaces-omp.md) | O pi substitui o omp | Aceito |
 | [ADR-0018](ADR-0018-react-dashboard.md) | React e TypeScript no painel | Aceito |
+| [ADR-0019](ADR-0019-factory-database.md) | Banco SQLite para o estado da fábrica | Aceita |
 
 ## Convenção & Nomenclatura
 

@@ -85,6 +85,8 @@ jobs:
           shellcheck bootstrap/install-vps-tools.sh nodes/bright/images/hermes/entrypoint.sh scripts/validate.sh \
             terraform/state.sh terraform/reinstall-vps.sh watchdog/worker/deploy.sh
           shellcheck -x -P SCRIPTDIR nodes/handover/backup/aitown-handover-backup nodes/handover/tests/*.sh
+          shellcheck -x -P SCRIPTDIR ansible/roles/bright_ops/files/aitown-bright-backup ansible/roles/bright_ops/files/aitown-bright-restore-drill nodes/bright/tests/backup-test.sh
+          bash nodes/bright/tests/backup-test.sh
           docker compose --env-file nodes/bright/.env.example -f nodes/bright/compose.yaml config --quiet
           docker compose --env-file nodes/bright/.env.example -f nodes/bright/compose.yaml -f nodes/bright/compose.factory.yaml config --quiet
           docker compose --env-file nodes/bright/.env.example -f nodes/bright/compose.yaml -f nodes/bright/compose.factory.yaml -f nodes/bright/compose.build.yaml config --quiet

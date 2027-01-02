@@ -168,7 +168,7 @@ func (st *agentStore) set(role string, entries []AgentEntry, expectedVersion int
 
 // setMerged replaces the choice of a role. For each entry whose goodAtOverride slot is nil, the previously saved
 // good_at for that same entry is preserved atomically under the store lock. No entries restores the default.
-func (st *agentStore) setMerged(role string, entries []AgentEntry, goodAtOverrides []*[]string, expectedVersion int, legacy *modelStore) error {
+func (st *agentStore) setMerged(role string, entries []AgentEntry, goodAtOverrides []*[]string, expectedVersion int, legacy *modelStore, events ...store.Event) error {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	old := st.currentLocked(role, legacy)
@@ -197,7 +197,7 @@ func (st *agentStore) setMerged(role string, entries []AgentEntry, goodAtOverrid
 	prev, had := st.data.Roles[role]
 	now := utcNow()
 	st.data.Roles[role] = storedAgents{Entries: slices.Clone(entries), GoodAt: goodAt, Version: old.Version + 1, ChangedAt: &now}
-	if err := st.saveLocked(); err != nil {
+	if err := st.saveLocked(events...); err != nil {
 		if had {
 			st.data.Roles[role] = prev
 		} else {
@@ -210,8 +210,8 @@ func (st *agentStore) setMerged(role string, entries []AgentEntry, goodAtOverrid
 	return nil
 }
 
-func (st *agentStore) saveLocked() error {
-	return saveDocument(st.db, agentsDocument, st.data)
+func (st *agentStore) saveLocked(events ...store.Event) error {
+	return saveDocument(st.db, agentsDocument, st.data, events...)
 }
 
 func formatAgentChain(entries []AgentEntry) string {

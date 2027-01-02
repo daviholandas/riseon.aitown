@@ -186,10 +186,10 @@ func encodeState(data diskState) ([]byte, map[string][]byte, error) {
 	return document, tasks, err
 }
 
-func saveDocument(db *store.DB, name string, value any) error {
+func saveDocument(db *store.DB, name string, value any, events ...store.Event) error {
 	raw, err := json.Marshal(value)
 	if err != nil {
 		return err
 	}
-	return db.Save(store.Change{Documents: map[string][]byte{name: raw}})
+	return db.Save(store.Change{Documents: map[string][]byte{name: raw}, Events: events})
 }

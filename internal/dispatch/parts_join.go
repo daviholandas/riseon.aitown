@@ -8,6 +8,7 @@ import (
 	"strconv"
 
 	"github.com/daviholandas/riseon.aitown/internal/board"
+	"github.com/daviholandas/riseon.aitown/internal/store"
 )
 
 // The task branch: accepted parts are joined into it one at a time by a merge the factory makes, and when every
@@ -287,6 +288,9 @@ func (s *Service) finalizePlan(ctx context.Context, c card, r *record) error {
 	}
 	r.Head, r.UnpublishedHead = r.Plan.Head, ""
 	r.Provider = r.writer()
+	if r.Pull != p.Number {
+		s.tellLocked(ctx, store.Event{Task: key(c.repo, c.issue.Number), Kind: "pull_opened", Detail: eventDetail(map[string]int{"pull": p.Number})})
+	}
 	r.Pull, r.PullOpenedAt, r.PullChecks = p.Number, p.Created.UTC(), "pending"
 	r.setCurrentRoundPR(p.Number)
 	r.clearReviews()

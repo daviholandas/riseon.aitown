@@ -14,6 +14,7 @@ import (
 
 	"github.com/daviholandas/riseon.aitown/internal/board"
 	"github.com/daviholandas/riseon.aitown/internal/fsx"
+	"github.com/daviholandas/riseon.aitown/internal/store"
 )
 
 const (
@@ -187,7 +188,11 @@ func (s *Service) StartPreparation(ctx context.Context, rawRepo string) (Prepare
 		return PrepareView{}, err
 	}
 	s.prepareStore.data.Records = append(s.prepareStore.data.Records, rec)
-	if err := s.prepareStore.saveLocked(); err != nil {
+	ev := eventFromContext(ctx, store.Event{
+		Kind:   "preparation_started",
+		Detail: eventDetail(map[string]string{"repo": repo}),
+	})
+	if err := s.prepareStore.saveLocked(ev); err != nil {
 		return PrepareView{}, newPrepareError(ErrPrepareUnavail, PrepareErrOther, "Não foi possível salvar a preparação no disco.")
 	}
 	slog.Info("preparation started", "repo", repo, "prep_id", rec.ID, "default_branch", meta.DefaultBranch)
@@ -328,7 +333,11 @@ func (s *Service) CancelPreparation(ctx context.Context, rawRepo string) (Prepar
 	rec.PendingFiles = nil
 	rec.CorrectionPrev = ""
 	rec.UpdatedAt = utcNow()
-	if err := s.prepareStore.saveLocked(); err != nil {
+	ev := eventFromContext(ctx, store.Event{
+		Kind:   "preparation_cancelled",
+		Detail: eventDetail(map[string]string{"repo": repo}),
+	})
+	if err := s.prepareStore.saveLocked(ev); err != nil {
 		slog.Error("failed to save cancelled preparation", "repo", repo, "error", err)
 		s.prepareStore.mu.Unlock()
 		return PrepareView{}, newPrepareError(ErrPrepareUnavail, PrepareErrOther, "Não foi possível salvar o cancelamento.")
