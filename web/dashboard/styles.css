@@ -64,7 +64,7 @@ body {
   color: var(--fg);
   font-family: var(--af-font-body);
   font-size: 15px;
-  line-height: 1.48;
+  line-height: 1.45;
   -webkit-font-smoothing: antialiased;
 }
 
@@ -145,6 +145,12 @@ textarea {
   padding: 16px 20px 48px;
   display: grid;
   gap: 18px;
+}
+
+.app-shell:has(.login-wrap) {
+  max-width: none;
+  padding: 0;
+  gap: 0;
 }
 
 .app-shell > * {

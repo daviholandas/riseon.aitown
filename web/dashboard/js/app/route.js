@@ -8,6 +8,7 @@ export function parseHash() {
   if (hash === 'projects') return { view: 'projects', repo: null, number: null };
   if (hash === 'metrics') return { view: 'metrics', repo: null, number: null };
   if (hash === 'health') return { view: 'health', repo: null, number: null };
+  if (hash === 'factory') return { view: 'factory', repo: null, number: null };
   const itemMatch = hash.match(/^item\/([^/]+\/[^/]+)\/(\d+)$/);
   if (itemMatch) {
     return {
@@ -26,6 +27,7 @@ export function setHash(route) {
   else if (route.view === 'projects') next = '#projects';
   else if (route.view === 'metrics') next = '#metrics';
   else if (route.view === 'health') next = '#health';
+  else if (route.view === 'factory') next = '#factory';
   else if (route.view === 'detail' && route.repo && route.number != null) {
     const [owner, name] = route.repo.split('/');
     next = `#item/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/${route.number}`;

@@ -1,8 +1,12 @@
-export type View = 'overview' | 'board' | 'detail' | 'agents' | 'projects' | 'metrics' | 'health';
+export type View = 'overview' | 'board' | 'detail' | 'factory' | 'agents' | 'projects' | 'metrics' | 'health';
 export type SseStatus = 'offline' | 'connecting' | 'live' | 'reconnecting';
 
 export interface BoardItem {
+  repo?: string;
+  number?: number;
+  updated_at?: string;
   needs_owner?: boolean;
+  run?: { state?: string; started_at?: string; finished_at?: string | null } | null;
 }
 
 export interface BoardData {
@@ -23,6 +27,7 @@ export const state: {
 
 export const actions: {
   navigate(view: View): void;
+  openFactory(): void;
   openCreateModal(): void;
   refreshAll(silent: boolean): Promise<void>;
   logout(): Promise<void>;

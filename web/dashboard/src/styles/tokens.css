@@ -1,55 +1,78 @@
-/* Acid Foundry tokens (web/design/DESIGN.md). Dark is the default; light only overrides values. */
+/* Acid Foundry tokens (web/design/acid-foundry-master-v2.html). Dark is the default; light overrides values. */
 
 :root {
   color-scheme: dark;
 
   --af-bg-void: #07090e;
   --af-bg-surface: #0e121b;
-  --af-bg-elevated: #151b28;
+  --af-bg-elevated: #141b29;
   --af-bg-hover: #1c2436;
-  --af-border-subtle: #20293d;
-  --af-border-strong: #334361;
+  --af-border-subtle: #202a40;
+  --af-border-strong: #324464;
 
   --af-ink-primary: #f3f6fc;
-  --af-ink-secondary: #98a7c2;
+  --af-ink-secondary: #9aa9c4;
   --af-ink-muted: #7d8cab;
 
   --af-forge: #ff6b00;
-  --af-forge-hover: #ff852e;
+  --af-forge-hover: #ff8e3b;
   --af-on-forge: #07090e;
   --af-forge-ink: #ff9c54;
-  --af-forge-tint: #261408;
+  --af-forge-tint: rgba(255, 107, 0, 0.14);
   --af-forge-line: rgba(255, 107, 0, 0.45);
 
   --af-plasma: #00e5ff;
   --af-plasma-ink: #00e5ff;
-  --af-plasma-tint: #06222b;
-  --af-plasma-line: rgba(0, 229, 255, 0.4);
+  --af-plasma-tint: rgba(0, 229, 255, 0.12);
+  --af-plasma-line: rgba(0, 229, 255, 0.45);
 
   --af-acid: #14f195;
   --af-acid-ink: #6ff7be;
-  --af-acid-tint: #072419;
-  --af-acid-line: rgba(20, 241, 149, 0.4);
+  --af-acid-tint: rgba(20, 241, 149, 0.12);
+  --af-acid-line: rgba(20, 241, 149, 0.42);
 
   --af-warn: #ffb800;
   --af-warn-ink: #ffd15c;
-  --af-warn-tint: #291f06;
-  --af-warn-line: rgba(255, 184, 0, 0.42);
+  --af-warn-tint: rgba(255, 184, 0, 0.14);
+  --af-warn-line: rgba(255, 184, 0, 0.45);
 
   --af-crit: #ff2a5f;
   --af-crit-ink: #ff8fab;
-  --af-crit-tint: #2b0a14;
-  --af-crit-line: rgba(255, 42, 95, 0.5);
+  --af-crit-tint: rgba(255, 42, 95, 0.15);
+  --af-crit-line: rgba(255, 42, 95, 0.55);
 
   --af-sec: #a855f7;
   --af-sec-ink: #d59cff;
-  --af-sec-tint: #1f1033;
-  --af-sec-line: rgba(168, 85, 247, 0.5);
+  --af-sec-tint: rgba(168, 85, 247, 0.15);
+  --af-sec-line: rgba(168, 85, 247, 0.45);
 
-  --af-grid: rgba(0, 229, 255, 0.035);
-  --af-glow-forge: rgba(255, 107, 0, 0.1);
-  --af-glow-plasma: rgba(0, 229, 255, 0.08);
+  --af-card-bg: rgba(14, 18, 27, 0.94);
+  --af-input-bg: #070a11;
+  --af-grid: rgba(0, 229, 255, 0.04);
+  --af-glow-forge: rgba(255, 107, 0, 0.12);
+  --af-glow-plasma: rgba(0, 229, 255, 0.1);
   --af-chrome: rgba(11, 14, 22, 0.94);
+  --af-sidebar-bg: #0b0e16;
+  --af-backdrop: rgba(0, 0, 0, 0.58);
+  --af-dock-bg: rgba(9, 12, 20, 0.96);
+  --af-live-bg: rgba(0, 229, 255, 0.1);
+  --af-live-line: rgba(0, 229, 255, 0.35);
+  --af-dock-active-bg: rgba(0, 229, 255, 0.11);
+  --af-dock-active-glow: 0 0 12px rgba(0, 229, 255, 0.18);
+  --af-scanner-bg: linear-gradient(135deg, rgba(255, 42, 95, 0.12), rgba(14, 18, 27, 0.96) 55%, rgba(255, 107, 0, 0.1));
+  --af-scanner-line-border: rgba(255, 42, 95, 0.45);
+  --af-scanner-ink: #ff6e93;
+  --af-scanner-emblem-bg: rgba(255, 42, 95, 0.12);
+  --af-scanner-emblem-line: rgba(255, 42, 95, 0.5);
+  --af-scanner-ring: rgba(255, 42, 95, 0.55);
+  --af-scanner-pin: #ff8c38;
+  --af-scanner-bar: rgba(255, 42, 95, 0.35);
+  --af-scanner-ok-bg: linear-gradient(135deg, rgba(20, 241, 149, 0.16), rgba(14, 18, 27, 0.96) 65%);
+  --af-scanner-ok-line: rgba(20, 241, 149, 0.7);
+  --af-scanner-ok-ink: #14f195;
+  --af-scanner-ok-emblem-bg: rgba(20, 241, 149, 0.14);
+  --af-scanner-ok-emblem-line: rgba(20, 241, 149, 0.65);
+
   --af-shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
   --af-shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.24);
 
@@ -103,10 +126,33 @@
   --af-sec-tint: #f3e8ff;
   --af-sec-line: rgba(126, 34, 206, 0.45);
 
+  --af-card-bg: #ffffff;
+  --af-input-bg: #eff3f8;
   --af-grid: rgba(12, 18, 32, 0.045);
   --af-glow-forge: rgba(224, 86, 0, 0.07);
   --af-glow-plasma: rgba(0, 136, 168, 0.07);
   --af-chrome: rgba(255, 255, 255, 0.94);
+  --af-sidebar-bg: #ffffff;
+  --af-backdrop: rgba(12, 18, 32, 0.42);
+  --af-dock-bg: rgba(255, 255, 255, 0.96);
+  --af-live-bg: rgba(0, 136, 168, 0.1);
+  --af-live-line: rgba(0, 136, 168, 0.35);
+  --af-dock-active-bg: rgba(0, 136, 168, 0.11);
+  --af-dock-active-glow: 0 0 12px rgba(0, 136, 168, 0.18);
+  --af-scanner-bg: linear-gradient(135deg, rgba(217, 28, 78, 0.1), #ffffff 55%, rgba(224, 86, 0, 0.08));
+  --af-scanner-line-border: rgba(217, 28, 78, 0.45);
+  --af-scanner-ink: #a50f39;
+  --af-scanner-emblem-bg: rgba(217, 28, 78, 0.1);
+  --af-scanner-emblem-line: rgba(217, 28, 78, 0.45);
+  --af-scanner-ring: rgba(217, 28, 78, 0.5);
+  --af-scanner-pin: #c2410c;
+  --af-scanner-bar: rgba(217, 28, 78, 0.35);
+  --af-scanner-ok-bg: linear-gradient(135deg, rgba(5, 150, 105, 0.12), #ffffff 65%);
+  --af-scanner-ok-line: rgba(5, 150, 105, 0.6);
+  --af-scanner-ok-ink: #065f46;
+  --af-scanner-ok-emblem-bg: rgba(5, 150, 105, 0.12);
+  --af-scanner-ok-emblem-line: rgba(5, 150, 105, 0.55);
+
   --af-shadow: 0 10px 28px rgba(15, 23, 42, 0.08);
   --af-shadow-sm: 0 1px 4px rgba(15, 23, 42, 0.06);
 }

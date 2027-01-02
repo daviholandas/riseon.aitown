@@ -1,7 +1,6 @@
 import { useRef, useState, type FormEvent } from 'react';
-import { api, ApiError, signedIn, state, toggleTheme } from '../../js/app/shell.js';
+import { api, ApiError, signedIn } from '../../js/app/shell.js';
 import { t } from '../i18n';
-import { Icon } from '../ui/Icon';
 import { Logo } from '../ui/Logo';
 import { Scanner } from './Scanner';
 
@@ -14,7 +13,6 @@ export function Login() {
   const [busy, setBusy] = useState(false);
   const [granted, setGranted] = useState(false);
   const [visible, setVisible] = useState(false);
-  const dark = state.theme === 'dark';
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -45,34 +43,28 @@ export function Login() {
 
   return (
     <main id="main-content" tabIndex={-1} className="login-wrap">
-      <button
-        type="button"
-        className="icon-btn login-theme"
-        aria-label={t(dark ? 'header.themeToLight' : 'header.themeToDark')}
-        onClick={() => toggleTheme()}
-      >
-        <Icon name={dark ? 'sun' : 'moon'} />
-      </button>
       <div className="login-stage">
         <div className="login-hero">
-          <span className="login-logo">
+          <div className="login-logo">
             <Logo size={56} />
-          </span>
+          </div>
           <h1 id="login-heading">{t('brand.name')}</h1>
-          <p className="login-tagline">{t('brand.tagline')}</p>
+          <div className="login-tagline">{t('brand.tagline')}</div>
           <div className="horizon" aria-hidden="true" />
         </div>
         <section className="login-card" aria-labelledby="login-heading">
           <Scanner granted={granted} />
           <form noValidate onSubmit={(event) => void submit(event)}>
-            <div className="form-field">
-              <label htmlFor="login-password">{t('login.password')}</label>
+            <div>
+              <label className="login-label" htmlFor="login-password">
+                {t('login.password')}
+              </label>
               <div className="password-row">
                 <input
                   ref={password}
                   id="login-password"
                   name="password"
-                  className="text-input"
+                  className="login-input"
                   type={visible ? 'text' : 'password'}
                   autoComplete="current-password"
                   placeholder={t('login.placeholder')}
@@ -80,7 +72,7 @@ export function Login() {
                 />
                 <button
                   type="button"
-                  className="btn btn-secondary"
+                  className="login-toggle"
                   aria-label={t(visible ? 'login.hideLabel' : 'login.showLabel')}
                   aria-controls="login-password"
                   onClick={() => setVisible(!visible)}
@@ -92,7 +84,7 @@ export function Login() {
             <div className="form-error" role="alert" hidden={!error}>
               {error}
             </div>
-            <button type="submit" className="btn btn-primary btn-block" disabled={busy}>
+            <button type="submit" className="login-submit" disabled={busy}>
               {t(granted ? 'login.submitted' : 'login.submit')}
             </button>
           </form>

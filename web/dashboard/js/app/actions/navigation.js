@@ -14,6 +14,7 @@ import {
   loadPreparations,
   refreshAll,
 } from '../loaders.js';
+import { pickActiveTask } from '../active-task.js';
 import { applyItemUpdate, isItemObject } from '../mutations.js';
 import { stopAllLivePolling } from '../polling.js';
 import { flushPendingRender } from '../render.js';
@@ -37,6 +38,14 @@ export const navigationActions = {
     notify({ userAction: true });
   },
 
+  openFactory() {
+    const task = pickActiveTask(state.board.data?.items);
+    if (task) {
+      navigationActions.openItem(task.repo, task.number);
+      return;
+    }
+    navigationActions.navigate('factory');
+  },
   openItem(repo, number, forceReload = false) {
     state.route = { view: 'detail', repo, number };
     setHash(state.route);
