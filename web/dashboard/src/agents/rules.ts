@@ -1,13 +1,15 @@
 import { NO_DATA, roleLabel } from '../../js/app/shell.js';
+import { agents } from '../i18n/pt-BR-agents.ts';
 import type { CliOption, ModelEntry, ModelRole, RoleEntry } from '../../js/app/shell.js';
 
 const PROVIDER_LABELS: Record<string, string> = {
   'claude-subscription-directsdk-experimental': 'Claude', 'claude-subscription-directsdk': 'Claude',
-  anthropic: 'Claude', 'openai-codex': 'Codex', minimax: 'MiniMax', zai: 'Z.AI', 'z-ai': 'Z.AI', kilo: 'Kilo',
+  anthropic: 'Anthropic', openai: 'OpenAI', 'openai-codex': 'Codex', google: 'Google',
+  minimax: 'MiniMax', zai: 'Z.AI', 'z-ai': 'Z.AI', kilo: 'Kilo',
 };
-const RUNTIME_PROVIDER_LABELS: Record<string, string> = {
-  anthropic: 'Anthropic', openai: 'OpenAI', 'openai-codex': 'Codex', google: 'Google', zai: 'Z.AI', minimax: 'MiniMax', kilo: 'Kilo',
-};
+function t(key: keyof typeof agents, values: Record<string, string> = {}): string {
+  return agents[key].replace(/\{(\w+)\}/g, (match, name: string) => values[name] ?? match);
+}
 const MODEL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,95}$/;
 const RANK_LABELS = ['Principal', 'Reserva 1', 'Reserva 2', 'Reserva 3'];
 
@@ -15,7 +17,7 @@ export function providerDisplayName(provider: string | null | undefined): string
   return provider ? PROVIDER_LABELS[provider] || String(provider) : NO_DATA;
 }
 export function providerName(provider: string | null | undefined): string {
-  return provider ? RUNTIME_PROVIDER_LABELS[provider] || String(provider) : NO_DATA;
+  return providerDisplayName(provider);
 }
 export function rankLabel(index: number): string { return RANK_LABELS[index] || `Reserva ${index}`; }
 export function entryKey(entry: { cli?: string; provider: string; model: string }): string {
@@ -30,30 +32,30 @@ export function optionFor(role: { options?: CliOption[] }, cli: string): CliOpti
 export function draftError(entries: RoleEntry[]): string {
   for (let i = 0; i < entries.length; i += 1) {
     const entry = entries[i];
-    if (!entry.model && (entry.cli === 'hermes' || entry.cli === 'pi')) return `${rankLabel(i)}: informe o modelo.`;
+    if (!entry.model && (entry.cli === 'hermes' || entry.cli === 'pi')) return t('agents.validation.modelRequired', { rank: rankLabel(i) });
   }
   return '';
 }
 export function validateDraftChain(roleCfg: Pick<ModelRole, 'role' | 'label' | 'allowed_providers'>, entries: ModelEntry[], kiloOwners?: string[]): string {
-  if (!Array.isArray(entries) || entries.length < 1 || entries.length > 4) return 'Escolha entre 1 e 4 modelos.';
+  if (!Array.isArray(entries) || entries.length < 1 || entries.length > 4) return t('agents.validation.count');
   const allowed = roleCfg?.allowed_providers || [];
   const owners = Array.isArray(kiloOwners) && kiloOwners.length > 0 ? kiloOwners : ['xiaomi', 'qwen', 'moonshotai', 'google', 'deepseek'];
   const seen = new Set<string>();
   for (let i = 0; i < entries.length; i += 1) {
     const provider = String(entries[i]?.provider || '').trim();
     const model = String(entries[i]?.model || '').trim();
-    if (!allowed.includes(provider)) return `${rankLabel(i)}: o provedor ${providerDisplayName(provider)} não é permitido para ${roleCfg?.label || roleLabel(roleCfg?.role)}.`;
-    if (!model) return `${rankLabel(i)}: informe o identificador do modelo.`;
-    if (!MODEL_ID_RE.test(model)) return `${rankLabel(i)}: identificador inválido. Use apenas letras, números e . _ : / - (máximo de 96 caracteres).`;
-    if (provider === 'zai' && !model.toLowerCase().startsWith('glm-')) return `${rankLabel(i)}: para Z.AI, o modelo precisa começar com "glm-".`;
+    if (!allowed.includes(provider)) return t('agents.validation.provider', { rank: rankLabel(i), provider: providerDisplayName(provider), role: roleCfg?.label || roleLabel(roleCfg?.role) });
+    if (!model) return t('agents.validation.modelIdRequired', { rank: rankLabel(i) });
+    if (!MODEL_ID_RE.test(model)) return t('agents.validation.modelId', { rank: rankLabel(i) });
+    if (provider === 'zai' && !model.toLowerCase().startsWith('glm-')) return t('agents.validation.zai', { rank: rankLabel(i) });
     if (provider === 'kilo') {
       const slash = model.indexOf('/');
       const owner = slash > 0 ? model.slice(0, slash).toLowerCase() : '';
       const name = slash > 0 ? model.slice(slash + 1) : '';
-      if (!owner || !name || !owners.includes(owner)) return `${rankLabel(i)}: no Kilo, use dono/modelo com um dos donos permitidos pela fábrica: ${owners.join(', ')}.`;
+      if (!owner || !name || !owners.includes(owner)) return t('agents.validation.kilo', { rank: rankLabel(i), owners: owners.join(', ') });
     }
     const key = `${provider}\0${model.toLowerCase()}`;
-    if (seen.has(key)) return `${rankLabel(i)}: provedor e modelo repetidos na lista.`;
+    if (seen.has(key)) return t('agents.validation.duplicate', { rank: rankLabel(i) });
     seen.add(key);
   }
   return '';
@@ -99,16 +101,16 @@ export function goodAtError(entries: RoleEntry[]): string {
   for (const entry of entries) {
     const labels = entry.good_at;
     if (!labels) continue;
-    if (labels.length > 5) return 'Use no máximo 5 especialidades por agente.';
+    if (labels.length > 5) return t('agents.validation.labelsCount');
     const seen = new Set<string>();
     for (const raw of labels) {
       const label = raw.trim();
       if (Array.from(label).length < 1 || Array.from(label).length > 24) {
-        return 'Cada especialidade deve ter entre 1 e 24 caracteres.';
+        return t('agents.validation.labelsLength');
       }
-      if (!/^[\p{L}\p{Nd} -]+$/u.test(label)) return 'Use apenas letras, números, espaço e hífen nas especialidades.';
+      if (!/^[\p{L}\p{Nd} -]+$/u.test(label)) return t('agents.validation.labelsChars');
       const key = label.toLowerCase();
-      if (seen.has(key)) return 'Não repita a mesma especialidade no mesmo agente.';
+      if (seen.has(key)) return t('agents.validation.labelsDuplicate');
       seen.add(key);
     }
   }

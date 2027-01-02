@@ -55,3 +55,11 @@
 .agents-member-fields label { margin-top: 5px; }
 .agents-member-actions, .agents-editor-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 11px; }
 .agents-test-chain { flex: 1; }
+
+.agents-edit-slot.dragging { opacity: .42; border-style: dashed; border-color: var(--af-forge); }
+.agents-edit-slot.drag-over { border-color: var(--af-plasma); background: var(--af-plasma-tint); box-shadow: 0 0 0 1px var(--af-plasma-line); }
+.agents-member-fields label { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+@media (min-width: 768px) {
+  .agents-member-fields { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .agents-specialties { grid-column: 1 / -1; }
+}
