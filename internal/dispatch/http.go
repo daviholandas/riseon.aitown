@@ -152,6 +152,7 @@ func (s *Service) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/items/{owner}/{repo}/{number}/move", s.move)
 	mux.HandleFunc("POST /api/v1/items/{owner}/{repo}/{number}/retry", s.retry)
 	mux.HandleFunc("POST /api/v1/items/{owner}/{repo}/{number}/answer", s.answer)
+	mux.HandleFunc("POST /api/v1/items/{owner}/{repo}/{number}/readiness/answers", s.postReadinessAnswers)
 	mux.HandleFunc("POST /api/v1/items/{owner}/{repo}/{number}/stop", s.stop)
 	mux.HandleFunc("POST /api/v1/items/{owner}/{repo}/{number}/close", s.closeItem)
 	mux.HandleFunc("GET /api/v1/agents", s.agents)
@@ -443,6 +444,9 @@ func (s *Service) move(w http.ResponseWriter, r *http.Request) {
 
 func (s *Service) moveItemLocked(ctx context.Context, c card, rec *record, to string, approving bool) (board.Item, *itemActionError) {
 	if to == "ready" {
+		if !readinessPassed(c, rec) {
+			return board.Item{}, &itemActionError{409, reasonReadinessRequired}
+		}
 		digest, _, err := s.instructions(ctx, c)
 		if err != nil {
 			return board.Item{}, &itemActionError{409, "A autoria das instruções precisa ser confirmada."}
@@ -473,6 +477,9 @@ func (s *Service) moveItemLocked(ctx context.Context, c card, rec *record, to st
 		rec.RevisionRefunded, rec.ReplanNote = false, ""
 		if rec.BlockedReason == reasonPlanInvalid {
 			rec.ReplanNote = planInvalidNote
+		}
+		if !isLegacyExempt(rec) {
+			ensureReadiness(rec).AutoReady = true
 		}
 	}
 	if s.agentMode() {

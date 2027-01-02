@@ -69,17 +69,18 @@ type telegramChoice struct {
 }
 
 type telegramConfirmation struct {
-	expires time.Time
-	update  int64
-	create  *createItemRequest
-	connect string
-	repo    string
-	number  int
-	to      string
-	from    string
-	digest  string
-	message *board.Message // /orientar (messages_telegram.go)
-	cancel  string         // the choice of the Cancel button
+	expires   time.Time
+	update    int64
+	create    *createItemRequest
+	connect   string
+	repo      string
+	number    int
+	to        string
+	from      string
+	digest    string
+	message   *board.Message         // /orientar (messages_telegram.go)
+	readiness []readinessAnswerInput // readiness answers (readiness_telegram.go)
+	cancel    string                 // the choice of the Cancel button
 }
 
 type telegramAPI struct {
@@ -92,7 +93,8 @@ type telegramAPI struct {
 	count, views int
 	pending      map[string]telegramConfirmation
 	choices      map[string]telegramChoice
-	drafts       map[string]*telegramDraft // telegram_new.go
+	drafts       map[string]*telegramDraft            // telegram_new.go
+	readiness    map[string]*telegramReadinessSession // readiness_telegram.go
 }
 
 // TelegramHandler is served exclusively on the private command socket.
@@ -105,6 +107,7 @@ func (s *Service) TelegramHandler(owner int64, secret string) (http.Handler, err
 		service: s, owner: owner, key: sha256.Sum256([]byte("Bearer " + secret)),
 		busy: make(chan struct{}, 1), pending: make(map[string]telegramConfirmation),
 		choices: make(map[string]telegramChoice), drafts: make(map[string]*telegramDraft),
+		readiness: make(map[string]*telegramReadinessSession),
 	}, nil
 }
 
@@ -212,6 +215,11 @@ func (a *telegramAPI) command(ctx context.Context, req telegramRequest, now time
 			a.dropDraft(id)
 		}
 	}
+	for id, d := range a.readiness {
+		if !now.Before(d.expires) {
+			a.dropReadiness(id)
+		}
+	}
 	switch req.Command {
 	case "ajuda":
 		return s.telegramHelp()
@@ -264,6 +272,8 @@ func (a *telegramAPI) press(ctx context.Context, req telegramRequest, now time.T
 		return a.startPreparation(ctx, ch.args)
 	case "draft":
 		return a.draftPress(req, ch.args, now)
+	case "readiness":
+		return a.readinessPress(ch.args, now)
 	}
 	return a.command(ctx, telegramRequest{Owner: req.Owner, Update: req.Update, Command: ch.command, Args: ch.args}, now)
 }
@@ -282,6 +292,8 @@ func (a *telegramAPI) answer(ctx context.Context, req telegramRequest, now time.
 			Args: ch.args + " " + text}, now)
 	case "draft":
 		return a.draftAnswer(ch.args, text, now)
+	case "readiness":
+		return a.readinessAnswer(ch.args, text, now)
 	}
 	return telegramWarn("Essa pergunta não vale mais")
 }
@@ -782,6 +794,10 @@ func (s *Service) telegramDashboardMove(repo string, number int) telegramReply {
 // telegramMoveAllowed is nil when Telegram may do the move, or the reply that refuses it.
 func (s *Service) telegramMoveAllowed(ctx context.Context, c card, r *record, to string) *telegramReply {
 	if to == "ready" {
+		if !readinessPassed(c, r) {
+			refused := s.telegramItemWarn(c.repo, c.issue.Number, reasonReadinessRequired)
+			return &refused
+		}
 		// Refuse re-approvals of changes, production approvals and uncertain sensitive data.
 		// The workflow also checks the actual diff before any branch is pushed.
 		if c.item.Sensitive || c.item.Blocked || c.item.Type == nil || *c.item.Type == "security" ||
@@ -897,6 +913,8 @@ func (a *telegramAPI) confirm(ctx context.Context, p telegramConfirmation, now t
 		return telegramSay("✅", "Projeto conectado", tgview.Text(project.Repo))
 	case p.message != nil:
 		return s.confirmTelegramMessage(ctx, p, now)
+	case len(p.readiness) > 0:
+		return s.confirmTelegramReadiness(ctx, p)
 	default:
 		return s.confirmTelegramMove(ctx, p, now)
 	}

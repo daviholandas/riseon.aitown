@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/daviholandas/riseon.aitown/internal/board"
 )
 
 func TestAgentDefaultsMatchFactory(t *testing.T) {
@@ -45,12 +47,14 @@ func TestAgentNewPlanAsksTheOwner(t *testing.T) {
 	f := newAgentFixture(t)
 	f.f.checksFail = true
 	f.s.cfg.DailyRuns = 100
-	f.agents.script(cliHermes, step{summary: `{"role":"architect-lead","summary":"The checks need a service the project does not have","spec_path":null,"spec_markdown":null,"acceptance_criteria":["The checks pass without an external service"],"owner_questions":["May the acceptance criteria drop the external service?"],"sensitive":false,"sensitive_reasons":[],"division_reason":"A tarefa depende de decisão do dono antes de dividir."}`})
+	f.agents.script(cliHermes, step{summary: `{"role":"architect-lead","summary":"The checks need a service the project does not have","spec_path":null,"spec_markdown":null,"acceptance_criteria":["The checks pass without an external service"],"owner_questions":["May the acceptance criteria drop the external service?"],"readiness":{"goal":"ok","criteria":"ok","verification":"missing","access_and_data":"ok","dependencies":"ok","risks":"ok","size":"ok","checked":["AGENTS.md"],"questions":[{"id":"external-service","topic":"verification","question":"May the acceptance criteria drop the external service?"}]},"sensitive":false,"sensitive_reasons":[],"division_reason":"A tarefa depende de decisão do dono antes de dividir."}`})
 	ready(f.fixture, "bug", testOwner)
-	f.until(t, f.blocked)
+	f.until(t, func() bool {
+		return f.record12().Readiness != nil && f.record12().Readiness.State == board.ReadinessQuestions
+	})
 	f.ticks(3)
-	if len(f.ran("lead")) != 1 || len(f.ran("engineer")) != 4 || !strings.Contains(f.f.i.Body, "external service") {
-		t.Fatalf("no request for change: lead %d, engineer %d, body %q", len(f.ran("lead")), len(f.ran("engineer")), f.f.i.Body)
+	if len(f.ran("lead")) != 1 || len(f.ran("engineer")) != 4 || f.blocked() || len(f.record12().Readiness.Questions) != 1 || !strings.Contains(f.record12().Readiness.Questions[0].Question, "external service") {
+		t.Fatalf("no readiness question: lead %d, engineer %d, readiness %+v", len(f.ran("lead")), len(f.ran("engineer")), f.record12().Readiness)
 	}
 }
 

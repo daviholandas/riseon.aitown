@@ -16,16 +16,18 @@ import (
 const maxRunProblems = 20
 
 type leadOutput struct {
-	Summary           string
-	Spec              *string
-	Criteria          []string
-	Questions         []string
-	Sensitive         bool
-	Reasons           []string
-	DivisionReason    string
-	HasDivisionReason bool
-	Plan              *planSpec
-	HasPlan           bool
+	Summary            string
+	Spec               *string
+	Criteria           []string
+	Questions          []string
+	Readiness          *board.ReadinessCheck
+	ReadinessQuestions []board.ReadinessQuestion
+	Sensitive          bool
+	Reasons            []string
+	DivisionReason     string
+	HasDivisionReason  bool
+	Plan               *planSpec
+	HasPlan            bool
 }
 
 func (o leadOutput) markdown() string {
@@ -38,12 +40,6 @@ func (o leadOutput) markdown() string {
 	body += "## Acceptance criteria\n"
 	for _, v := range o.Criteria {
 		body += "- " + v + "\n"
-	}
-	if len(o.Questions) > 0 {
-		body += "\n## Questions for the owner\n"
-		for _, v := range o.Questions {
-			body += "- " + v + "\n"
-		}
 	}
 	if len(o.Reasons) > 0 {
 		body += "\n## Sensitive paths and risks\n"
@@ -455,6 +451,9 @@ func parseRoleOutput(role, raw string) (roleOutput, []board.RunProblem) {
 		o.Spec = spec
 		o.Criteria, _ = parseStringArray(obj, "$", "acceptance_criteria", props["acceptance_criteria"], &problems)
 		o.Questions, _ = parseStringArray(obj, "$", "owner_questions", props["owner_questions"], &problems)
+		if rawReadiness, ok := requireField(obj, "$", "readiness", &problems); ok {
+			o.Readiness, o.ReadinessQuestions = parseReadiness(rawReadiness, props["readiness"], &problems)
+		}
 		sensitive, sensOK := parseBool(obj, "$", "sensitive", &problems)
 		o.Sensitive = sensitive
 		o.Reasons, _ = parseStringArray(obj, "$", "sensitive_reasons", props["sensitive_reasons"], &problems)

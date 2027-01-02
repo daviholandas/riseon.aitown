@@ -13,6 +13,22 @@ How one Lead and any number of agents do a task ([ADR-0016](../en/adr/ADR-0016-a
 | Lead turn | A short run of the Lead that reads what happened and answers with actions |
 | Coordinator | The interactive Hermes that talks to the owner. It is the same role, by another door |
 
+## Readiness check before Pronto
+
+Every task passes the Lead's readiness check in Refinamento before it can enter Pronto, including bugs and small tasks (which keep `spec_path: null` and `spec_markdown: null`, with criteria only). This works identically with the agent runtime and in Hermes-only mode.
+
+- The Lead inspects the repository read-only and uses `github_read` first, records what it inspected in `readiness.checked`, and evaluates seven topics (`goal`, `criteria`, `verification`, `access_and_data`, `dependencies`, `risks`, `size`) as `ok`, `missing`, or `na`.
+- Missing items are stored as state in `record.Readiness` (`checking`, `questions`, or `ready`), never written as `## Questions for the owner` text in the specification. Each question has `id`, `topic`, `question`, and optional up to 4 `options`.
+- The card (`board.Item`) exposes `readiness` with only `state` and `open_questions`, and its `problem` says what is missing. `board.Detail` exposes the full `readiness` object.
+- Answering requires all questions of the current round together via `POST /api/v1/items/{owner}/{repo}/{number}/readiness/answers` with `{"content_version","answers":[{"id","answer"}]}`. `"Não se aplica"` is valid. Answers become owner instructions for the next Lead run and are included in the published specification (`## Owner decisions`). On Telegram, questions arrive in one message and are answered one by one with confirmation; sensitive tasks get a dashboard link only.
+- There is no bypass: `moves()`, Telegram, and `stage:ready` on GitHub all refuse Pronto until the check for the current text digest is `ready`. A `stage:ready` label set on GitHub moves the task back to Refinamento, records why, and runs the check.
+- A task that does not need approval moves to Pronto automatically after passing when the owner had moved it to Refinamento or Pronto.
+- At most two rounds of questions are allowed. On the third result, the Lead must write the specification (or criteria) listing anything still missing as risks, and the task waits for the owner's approval (including bugs and small tasks).
+- Editing the task text after a check invalidates it and passes a bounded diff summary to the next Lead run so it only asks about what changed. Trust rules (`instructions`, `authorizedReady`) are unchanged.
+- If the Lead is unavailable, the task waits in Refinamento with the reason and is retried like any other run.
+- Legacy tasks from before this change with a recorded approval (`ReadyDigest`) or an Engineer run already started continue without re-running the check.
+- `board.TaskMetrics` counts `missing_info_stops` (Engineer runs stopped with `problem_type: "decision"` asked by the agent) and `readiness_rounds`.
+
 ## Plan
 
 The specification of the Lead may bring a plan. No plan, or a plan with one part, is today's flow.

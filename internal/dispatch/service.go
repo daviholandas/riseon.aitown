@@ -798,8 +798,7 @@ func needsApproval(c card) bool {
 }
 
 func recordsApproval(c card, r *record) bool {
-	return needsApproval(c) || (c.item.Blocked && r != nil &&
-		(r.BlockedReason == reasonSensitive || r.BlockedReason == reasonApproval))
+	return recordsApprovalFor(c, r)
 }
 
 func hasSpec(c card) bool {
@@ -829,7 +828,7 @@ func (s *Service) authorizedReady(ctx context.Context, c card, r *record) (strin
 	if err != nil {
 		return "", err
 	}
-	if !needsApproval(c) {
+	if !needsApprovalFor(c, r) {
 		if r.TelegramReady != "" && r.TelegramReady != digest {
 			e := c.stageEntry
 			if e.Actor == nil || !s.owner(e.Actor.Login) || e.Label.Name != "stage:ready" || !e.Created.After(updated) {
@@ -931,11 +930,14 @@ func (s *Service) labels(ctx context.Context, c card, to string, add, remove []s
 	return nil
 }
 
-// specReady reports whether Pronto is reachable: a feature needs its
-// specification, and anything sensitive or untyped needs the owner's approval.
-func specReady(c card) bool {
+// specReady reports whether Pronto is reachable: the readiness check must have passed for this text,
+// a feature needs its specification, and anything sensitive, untyped or forced waits for approval.
+func specReady(c card, r *record) bool {
+	if !readinessPassed(c, r) {
+		return false
+	}
 	feature := c.item.Type != nil && *c.item.Type == "feature"
-	awaitingLead := c.item.Stage == "refining" && !c.item.Blocked && needsApproval(c)
+	awaitingLead := c.item.Stage == "refining" && !c.item.Blocked && needsApprovalFor(c, r)
 	return (!feature && !awaitingLead) || hasSpec(c)
 }
 
@@ -949,8 +951,13 @@ func moves(c card, r *record) []string {
 	}
 	if c.item.Blocked {
 		if r != nil && (r.BlockedReason == reasonSensitive || r.BlockedReason == reasonApproval) &&
-			slices.Contains([]string{"ready", "in-progress", "refining", "review", "pull-request"}, c.item.Stage) && specReady(c) {
-			return []string{"ready"}
+			slices.Contains([]string{"ready", "in-progress", "refining", "review", "pull-request"}, c.item.Stage) {
+			if specReady(c, r) {
+				return []string{"ready"}
+			}
+			if !readinessPassed(c, r) {
+				return []string{"refining"}
+			}
 		}
 		if r != nil && (r.BlockedReason == reasonRevisions || r.BlockedReason == reasonPlanInvalid) {
 			// The owner decides whether the work starts over: back to Refinamento.
@@ -963,7 +970,7 @@ func moves(c card, r *record) []string {
 		// Refinamento and approve it again. The approval is recorded by the move
 		// itself, so it is never waived, and a feature without its specification
 		// cannot be approved at all.
-		if c.item.Stage == "refining" && specReady(c) {
+		if c.item.Stage == "refining" && specReady(c, r) {
 			return []string{"ready"}
 		}
 		return m
@@ -976,7 +983,7 @@ func moves(c card, r *record) []string {
 	case "ready":
 		m = append(m, "backlog", "refining")
 	}
-	if (c.item.Stage == "backlog" || c.item.Stage == "refining") && specReady(c) {
+	if (c.item.Stage == "backlog" || c.item.Stage == "refining") && specReady(c, r) {
 		m = append(m, "ready")
 	}
 	return m
@@ -1729,6 +1736,14 @@ func (s *Service) finishRun(ctx context.Context, c card, r *record, state, reaso
 			r.RevisionRefunded = true
 		}
 	}
+	if state == "failed" && x.Role == "lead" && r.parent == nil {
+		rd := ensureReadiness(r)
+		if rd.State != board.ReadinessQuestions {
+			rd.State = board.ReadinessChecking
+			rd.WaitReason = reason
+			rd.UpdatedAt = utcNow()
+		}
+	}
 	if block {
 		s.discardCorrection(c, r)
 	}
@@ -1951,6 +1966,7 @@ func (s *Service) entry(c card) (board.Item, board.Detail) {
 		}
 	}
 	i.AllowedMoves = moves(c, r)
+	i.Readiness = r.readinessSummary()
 	if s.agentMode() || (r != nil && r.Division != nil) {
 		i.Division = s.divisionView(c, r)
 	}
@@ -1974,6 +1990,8 @@ func (s *Service) entry(c card) (board.Item, board.Detail) {
 	switch {
 	case len(c.undetermined) > 0:
 		i.OwnerAction = ptr("accept_history")
+	case r != nil && r.Readiness != nil && r.Readiness.State == board.ReadinessQuestions && len(r.Readiness.Questions) > 0 && !i.Blocked:
+		i.OwnerAction = ptr("answer_readiness")
 	case recordsApproval(c, r) && slices.Contains(i.AllowedMoves, "ready"):
 		i.OwnerAction = ptr("approve_spec")
 	case i.Blocked:
@@ -2019,6 +2037,13 @@ func (s *Service) entry(c card) (board.Item, board.Detail) {
 		}
 		i.Problem = classifyProblemWithState(recordedReason, fk, provider, hasProblems, st)
 	}
+	if i.Problem == nil && r != nil && i.Stage == "refining" && !i.Blocked {
+		if p := readinessProblem(r.Readiness); p != nil {
+			i.Problem = p
+		} else if p := readinessWaitingProblem(r.Readiness); p != nil {
+			i.Problem = p
+		}
+	}
 	// A part that failed is the Lead's to solve while the item goes on.
 	if r.planning() && !i.Blocked {
 		i.Problem = nil
@@ -2029,7 +2054,7 @@ func (s *Service) entry(c card) (board.Item, board.Detail) {
 		i.WorkStatus = status
 	}
 	slices.SortStableFunc(events, func(a, b board.Event) int { return a.At.Compare(b.At) })
-	return i, board.Detail{Item: i, Body: c.issue.Body, Runs: runs, Events: events, Plan: s.planView(c, r, runs), Messages: r.shownMessages(), Facts: taskFacts(c, r)}
+	return i, board.Detail{Item: i, Body: c.issue.Body, Runs: runs, Events: events, Plan: s.planView(c, r, runs), Messages: r.shownMessages(), Readiness: r.readinessView(), Facts: taskFacts(c, r)}
 }
 
 // refreshItem republishes one item right after a write, so the board and the

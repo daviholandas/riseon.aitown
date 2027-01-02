@@ -317,6 +317,33 @@ var reasonCatalog = []reasonEntry{
 
 	// Decision stops (Owner acts first).
 	{
+		id:            "readiness_required",
+		typ:           ProblemDecision,
+		exact:         reasonReadinessRequired,
+		actor:         "Factory",
+		ownerAction:   "Aguarde o Lead verificar se a task tem todas as informações necessárias antes de ir para Pronto.",
+		needsOwner:    true,
+		countsAttempt: false,
+	},
+	{
+		id:            "readiness_questions",
+		typ:           ProblemDecision,
+		exact:         reasonReadinessQuestions,
+		actor:         "Dono",
+		ownerAction:   "Responda às perguntas de prontidão na task ou edite o texto para continuar.",
+		needsOwner:    true,
+		countsAttempt: false,
+	},
+	{
+		id:            "readiness_lead_unavailable",
+		typ:           ProblemInfrastructure,
+		exact:         reasonReadinessLeadUnavailable,
+		actor:         "Operador / Dono",
+		ownerAction:   "Verifique a disponibilidade do Lead na tela Agentes. A task será verificada novamente quando o Lead voltar.",
+		needsOwner:    true,
+		countsAttempt: false,
+	},
+	{
 		id:            "approval",
 		typ:           ProblemDecision,
 		exact:         reasonApproval,

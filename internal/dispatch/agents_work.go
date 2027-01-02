@@ -344,6 +344,9 @@ func (s *Service) replan(ctx context.Context, c card, r *record, p *pull, feedba
 	r.Revision, r.RevisionHead, r.RevisionRefunded = 0, "", false
 	r.LeadDone, r.ReadyDigest, r.ReadyAt = false, "", time.Time{}
 	r.ReplanNote, r.Feedback = sanitizeBoundedData(feedback, maxCorrectionPreviousBytes), feedback
+	if !needsApproval(c) {
+		ensureReadiness(r).AutoReady = true
+	}
 	slog.Warn("tests keep failing: the Lead plans again", "repo", c.repo, "issue", c.issue.Number, "replan", r.Replans)
 	if err := s.save(); err != nil {
 		return err

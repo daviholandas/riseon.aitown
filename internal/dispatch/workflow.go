@@ -17,6 +17,7 @@ import (
 
 	"github.com/daviholandas/riseon.aitown/internal/board"
 	"github.com/daviholandas/riseon.aitown/internal/fsx"
+	"github.com/daviholandas/riseon.aitown/internal/store"
 )
 
 const (
@@ -569,14 +570,36 @@ func (s *Service) advanceWithHealth(ctx context.Context, c *card, runnerOK bool)
 		if err != nil {
 			return err
 		}
-		if (hasSpec(*c) && r.ReplanNote == "") || r.LeadDone {
+		if s.agentMode() && s.reconcilePendingPlanDigest(c.issue.Body, r) {
+			if err := s.save(); err != nil {
+				return err
+			}
+		}
+		if s.invalidateReadinessIfChangedLocked(ctx, *c, r, digest) {
+			if err := s.save(); err != nil {
+				return err
+			}
+		}
+		if ownerMovedToRefineOrReady(s, *c) && !isLegacyExempt(r) {
+			rd := ensureReadiness(r)
+			if !rd.AutoReady {
+				rd.AutoReady = true
+				if err := s.save(); err != nil {
+					return err
+				}
+			}
+		}
+		if !s.leadShouldRun(*c, r, digest) {
+			if r.Readiness != nil && r.Readiness.State == board.ReadinessQuestions {
+				return nil
+			}
 			if r.FormatCorrection != nil {
 				s.discardCorrection(*c, r)
 				if err := s.save(); err != nil {
 					return err
 				}
 			}
-			if !needsApproval(*c) {
+			if !needsApprovalFor(*c, r) && (isLegacyExempt(r) || (r.Readiness != nil && r.Readiness.AutoReady)) {
 				if err := s.labels(ctx, *c, "ready", nil, nil); err != nil {
 					return err
 				}
@@ -594,6 +617,7 @@ func (s *Service) advanceWithHealth(ctx context.Context, c *card, runnerOK bool)
 		if s.isProjectPausedLocked(c.repo) {
 			return nil
 		}
+		leadSuffix := "\n\n" + readinessPromptNote(*c, r) + s.planPrompt(r)
 		if fc := r.FormatCorrection; fc != nil {
 			if fc.Role != "lead" || fc.Digest != digest {
 				s.discardCorrection(*c, r)
@@ -601,7 +625,7 @@ func (s *Service) advanceWithHealth(ctx context.Context, c *card, runnerOK bool)
 					return err
 				}
 			} else {
-				prompt, fits := fitCorrectionPrompt(*c, "lead", fc.Problems, fc.Previous, s.planPrompt(r))
+				prompt, fits := fitCorrectionPrompt(*c, "lead", fc.Problems, fc.Previous, leadSuffix)
 				if !fits {
 					reason := formatOutputRejection("lead", fc.Problems)
 					s.discardCorrection(*c, r)
@@ -610,12 +634,43 @@ func (s *Service) advanceWithHealth(ctx context.Context, c *card, runnerOK bool)
 				return s.begin(ctx, *c, r, "lead", "", digest, base, prompt, fc)
 			}
 		}
-		prompt, fits := fitPrompt(*c, "lead", r.planNote(), s.planPrompt(r))
+		prompt, fits := fitPrompt(*c, "lead", r.planNote(), leadSuffix)
 		if !fits {
 			return s.block(ctx, *c, r, reasonPromptSize)
 		}
-		return s.begin(ctx, *c, r, "lead", "", digest, base, prompt, nil)
+		err = s.begin(ctx, *c, r, "lead", "", digest, base, prompt, nil)
+		if err == nil && r.Active == nil && r.Waiting.IsZero() && !s.isProjectPausedLocked(c.repo) {
+			rd := ensureReadiness(r)
+			if rd.State != board.ReadinessChecking || rd.WaitReason != reasonReadinessLeadUnavailable {
+				rd.State = board.ReadinessChecking
+				rd.WaitReason = reasonReadinessLeadUnavailable
+				rd.UpdatedAt = utcNow()
+				_ = s.save()
+			}
+		}
+		return err
 	case "ready", "in-progress":
+		if _, _, err := s.instructions(ctx, *c); errors.Is(err, errUntrusted) {
+			return s.block(ctx, *c, r, untrustedReason(err))
+		} else if err != nil {
+			return err
+		}
+		if s.agentMode() {
+			if s.reconcilePendingPlanDigest(c.issue.Body, r) {
+				if err := s.save(); err != nil {
+					return err
+				}
+			}
+			if r.PlanDigest != "" {
+				if _, err := approvedPlan(c.issue.Body, r.PlanDigest); err != nil {
+					r.LeadDone, r.ReplanNote = false, planInvalidNote
+					return s.block(ctx, *c, r, reasonPlanInvalid)
+				}
+			}
+		}
+		if !readinessPassed(*c, r) {
+			return s.sendBackToRefiningForReadinessLocked(ctx, c, r, ownerMovedToRefineOrReady(s, *c))
+		}
 		digest, err := s.authorizedReady(ctx, *c, r)
 		if errors.Is(err, errUntrusted) {
 			return s.block(ctx, *c, r, untrustedReason(err))
@@ -630,11 +685,6 @@ func (s *Service) advanceWithHealth(ctx context.Context, c *card, runnerOK bool)
 			}
 		}
 		if s.agentMode() {
-			if s.reconcilePendingPlanDigest(c.issue.Body, r) {
-				if err := s.save(); err != nil {
-					return err
-				}
-			}
 			if _, err := approvedPlan(c.issue.Body, r.PlanDigest); err != nil {
 				// A new specification replaces the block, also when the item already had one.
 				r.LeadDone, r.ReplanNote = false, planInvalidNote
@@ -1208,6 +1258,9 @@ func (s *Service) applyResult(ctx context.Context, c card, r *record, ck checkou
 			return s.finishRun(ctx, fresh, r, "stopped", "", false, false)
 		}
 		problems = s.checkLeadPlanLocked(r, output.lead)
+		if len(problems) == 0 {
+			problems = checkReadinessOutput(output.lead, r.Readiness != nil && r.Readiness.ForceSpec)
+		}
 	}
 	if len(problems) > 0 {
 		run.Problems = problems
@@ -1219,7 +1272,7 @@ func (s *Service) applyResult(ctx context.Context, c card, r *record, ck checkou
 		canCorrect := !x.IsCorrection && digest == x.Digest && x.Join == nil
 		switch x.Role {
 		case "lead":
-			canCorrect = canCorrect && fresh.item.Stage == "refining" && (!hasSpec(fresh) || r.ReplanNote != "")
+			canCorrect = canCorrect && fresh.item.Stage == "refining" && s.leadShouldRun(fresh, r, digest)
 		case "engineer":
 			canCorrect = canCorrect && fresh.item.Stage == "in-progress"
 		case "reviewer":
@@ -1228,7 +1281,7 @@ func (s *Service) applyResult(ctx context.Context, c card, r *record, ck checkou
 		if canCorrect {
 			suffix := ""
 			if x.Role == "lead" {
-				suffix = s.planPrompt(r)
+				suffix = "\n\n" + readinessPromptNote(fresh, r) + s.planPrompt(r)
 			}
 			if x.Role == "reviewer" {
 				suffix = "\n\nExact head: " + x.Parent + "\nInitial base: " + r.InitialBase
@@ -1272,22 +1325,60 @@ func (s *Service) applyResult(ctx context.Context, c card, r *record, ck checkou
 		if fresh.item.Stage != "refining" {
 			return s.finish(ctx, fresh, r, "stopped", reasonStopped)
 		}
+		rd := ensureReadiness(r)
+		questions := combineReadinessQuestions(output.lead.ReadinessQuestions, output.lead.Questions)
 		if x.Phase == "returned" {
+			if digest != x.Digest {
+				return s.finish(ctx, fresh, r, "failed", reasonInvalidSpec)
+			}
+			if !rd.ForceSpec && rd.Rounds < maxReadinessRounds && len(questions) > 0 {
+				rd.State = board.ReadinessQuestions
+				rd.Check = output.lead.Readiness
+				rd.Questions = questions
+				rd.Digest = x.Digest
+				rd.CheckedTitle = fresh.issue.Title
+				rd.CheckedBody = fresh.issue.Body
+				rd.ChangedDiff = ""
+				rd.WaitReason = ""
+				rd.Rounds++
+				rd.UpdatedAt = utcNow()
+				if output.lead.Sensitive && !fresh.item.Sensitive {
+					if err = s.labels(ctx, fresh, "", []string{"sensitive"}, nil); err != nil {
+						return err
+					}
+					fresh.item.Sensitive = true
+					fresh.issue.Labels = append(fresh.issue.Labels, label{Name: "sensitive"})
+				}
+				s.tellLocked(ctx, store.Event{
+					Task:   key(c.repo, c.issue.Number),
+					Kind:   "readiness_questions",
+					From:   "refining",
+					To:     "refining",
+					Reason: readinessQuestionsReason(rd),
+				})
+				s.tracePhase(x.ID, "ok", "Perguntas de prontidão registradas")
+				return s.finish(ctx, fresh, r, "succeeded", "")
+			}
 			replanning := r.ReplanNote != ""
 			missing := fresh.item.Type != nil && *fresh.item.Type == "feature" && output.lead.Spec == nil
-			// A new plan changes something or asks the owner for it.
-			missing = missing || (replanning && !isDivisionReplan(r.ReplanNote) && output.lead.Spec == nil && len(output.lead.Questions) == 0)
+			// A new plan changes something.
+			missing = missing || (replanning && !isDivisionReplan(r.ReplanNote) && output.lead.Spec == nil && len(questions) == 0)
 			if x.Work != nil && digest == x.Digest && missing {
 				return s.failRun(ctx, fresh, r, deliveryFailure(*x.Work.Agent, "terminou sem a especificação"))
 			}
-			if digest != x.Digest || (hasSpec(fresh) && !replanning) || missing {
+			if (hasSpec(fresh) && !replanning && rd.ChangedDiff == "") || missing {
 				return s.finish(ctx, fresh, r, "failed", reasonInvalidSpec)
 			}
 			body := fresh.issue.Body
-			if replanning && (output.lead.Spec != nil || isDivisionReplan(r.ReplanNote)) {
+			if replanning || rd.ChangedDiff != "" || hasSpec(fresh) {
 				body, _, _ = strings.Cut(body, specMarker)
 			}
-			x.Prompt = body + output.lead.markdown()
+			specText := output.lead.markdown()
+			specText = appendOwnerDecisions(specText, rd.Answers)
+			if rd.ForceSpec && len(questions) > 0 {
+				specText = appendForcedRisks(specText, questions)
+			}
+			x.Prompt = body + specText
 			if len(x.Prompt) > 48000 {
 				return s.finish(ctx, fresh, r, "failed", reasonSpecSize)
 			}
@@ -1305,21 +1396,28 @@ func (s *Service) applyResult(ctx context.Context, c card, r *record, ck checkou
 			if err = s.g.call(ctx, c.repo, "PATCH", issuePath(c.issue.Number), map[string]any{"body": x.Prompt}, nil); err != nil {
 				return err
 			}
+			crashPoint("readiness-spec-patched")
 		}
 		r.LeadDone, r.ReplanNote = true, ""
 		r.PlanDigest = ""
 		if s.agentMode() && dividesWork(output.lead.Plan) {
 			r.PlanDigest = planBlockDigest(x.Prompt)
 		}
+		rd.State = board.ReadinessReady
+		rd.Check = output.lead.Readiness
+		rd.Questions = nil
+		rd.WaitReason = ""
+		rd.ChangedDiff = ""
+		rd.Digest = contentVersion(issue{Title: fresh.issue.Title, Body: x.Prompt})
+		rd.CheckedTitle = fresh.issue.Title
+		rd.CheckedBody = x.Prompt
+		rd.UpdatedAt = utcNow()
 		if output.lead.Sensitive && !fresh.item.Sensitive {
 			if err = s.labels(ctx, fresh, "", []string{"sensitive"}, nil); err != nil {
 				return err
 			}
 			fresh.item.Sensitive = true
 			fresh.issue.Labels = append(fresh.issue.Labels, label{Name: "sensitive"})
-		}
-		if len(output.lead.Questions) > 0 {
-			return s.finish(ctx, fresh, r, "succeeded", reasonApproval)
 		}
 		s.tracePhase(x.ID, "ok", "Publicado no GitHub")
 		return s.finish(ctx, fresh, r, "succeeded", "")

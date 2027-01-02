@@ -167,6 +167,10 @@ func (s *Service) reconcilePendingPlanDigest(body string, r *record) bool {
 	case r.PendingPlanDigest:
 		r.PlanDigest = r.PendingPlanDigest
 		r.PendingPlanDigest = ""
+		if r.Readiness != nil && r.Readiness.State == board.ReadinessReady {
+			r.Readiness.Digest = contentVersion(issue{Title: r.Readiness.CheckedTitle, Body: body})
+			r.Readiness.CheckedBody = body
+		}
 		return true
 	case r.PlanDigest:
 		r.PendingPlanDigest = ""
@@ -747,6 +751,15 @@ func (s *Service) putPartAgent(w http.ResponseWriter, r *http.Request) {
 		prevPlanDigest, prevPendingDigest, prevEvents := rec.PlanDigest, rec.PendingPlanDigest, rec.DivisionEvents
 		rec.PlanDigest = newDigest
 		rec.PendingPlanDigest = ""
+		if rec.Readiness != nil && rec.Readiness.State == board.ReadinessReady {
+			bodyNow := newBody
+			if updated.Body != "" {
+				bodyNow = updated.Body
+			}
+			rec.Readiness.Digest = contentVersion(issue{Title: c.issue.Title, Body: bodyNow})
+			rec.Readiness.CheckedTitle = c.issue.Title
+			rec.Readiness.CheckedBody = bodyNow
+		}
 		recordDivisionEvent(rec, eventText)
 		if err := s.save(); err != nil {
 			rec.PlanDigest, rec.PendingPlanDigest, rec.DivisionEvents = prevPlanDigest, prevPendingDigest, prevEvents

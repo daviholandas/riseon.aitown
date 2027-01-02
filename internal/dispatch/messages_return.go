@@ -121,6 +121,9 @@ func (s *Service) returnItem(ctx context.Context, c card, r *record, p *pull) er
 		s.discardCorrection(c, r)
 		r.ReadyDigest, r.ReadyAt, r.TelegramReady = "", time.Time{}, ""
 		r.LeadDone, r.ReplanNote, r.Question = false, scopeReplanNote, ""
+		if !needsApproval(c) {
+			ensureReadiness(r).AutoReady = true
+		}
 		// Work saved by the paused run is the head of the branch from now on.
 		if r.Head != "" && r.UnpublishedHead != "" && p != nil && p.Head.SHA == r.UnpublishedHead {
 			r.Head, r.UnpublishedHead = r.UnpublishedHead, ""

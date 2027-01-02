@@ -294,7 +294,7 @@ func TestReceiptJSONEscapesAndLeadSpecAreNotCorruptedBeforeParsing(t *testing.T)
 		id := f.worker.req[0].ID
 		out := f.worker.results[id]
 		out.State = "succeeded"
-		out.Summary = `{"role":"architect-lead","summary":"Spec","spec_path":"specs/example.md","spec_markdown":"# Spec\n\nDocument token: value for the config parser.","acceptance_criteria":["Given input, when parsed, then token: value is preserved (sandbox)."],"owner_questions":[],"sensitive":false,"sensitive_reasons":[]}`
+		out.Summary = `{"role":"architect-lead","summary":"Spec","spec_path":"specs/example.md","spec_markdown":"# Spec\n\nDocument token: value for the config parser.","acceptance_criteria":["Given input, when parsed, then token: value is preserved (sandbox)."],"owner_questions":[],"readiness":{"goal":"ok","criteria":"ok","verification":"ok","access_and_data":"ok","dependencies":"ok","risks":"ok","size":"ok","checked":["AGENTS.md"],"questions":[]},"sensitive":false,"sensitive_reasons":[]}`
 		f.worker.results[id] = out
 		f.until(t, func() bool { return f.record12() != nil && f.record12().LeadDone })
 		if !strings.Contains(f.f.i.Body, "token: value") || strings.Contains(f.f.i.Body, "[REDACTED]") {
