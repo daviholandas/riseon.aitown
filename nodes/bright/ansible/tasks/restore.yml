@@ -58,7 +58,7 @@
           - -I
           - -c
           - |
-            import os, sqlite3, sys
+            import json, os, sqlite3, sys, urllib.parse
             restore_root = sys.argv[1]
             staging = sys.argv[2]
             hs = os.path.join(staging, "volumes", "headscale-data")
@@ -66,6 +66,11 @@
                 p = os.path.join(hs, name)
                 if not os.path.isfile(p) or os.path.getsize(p) <= 0:
                     raise SystemExit(f"missing or empty required Headscale file: {name}")
+            def open_ro(path):
+                uri = f"file:{urllib.parse.quote(path, safe='/')}?mode=ro"
+                if not os.path.exists(path + "-wal"):
+                    uri += "&immutable=1"
+                return sqlite3.connect(uri, uri=True)
             checked = 0
             for root, _, files in os.walk(restore_root):
                 for fn in files:
@@ -76,7 +81,7 @@
                         magic = fh.read(15)
                     if magic != b"SQLite format 3":
                         continue
-                    db = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+                    db = open_ro(path)
                     try:
                         res = db.execute("PRAGMA integrity_check;").fetchall()
                         if res != [("ok",)]:
@@ -89,6 +94,30 @@
                     checked += 1
             if checked < 1:
                 raise SystemExit("no SQLite database found in restored snapshot")
+            ds = os.path.join(staging, "volumes", "dispatcher-state")
+            djson = os.path.join(ds, "dispatcher.json")
+            if os.path.isfile(djson) and not os.path.islink(djson):
+                try:
+                    with open(djson, "rb") as fh:
+                        notice = json.loads(fh.read(4096).decode("utf-8"))
+                except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+                    notice = None
+                if notice == {"moved_to": "factory.db"}:
+                    fdb = os.path.join(ds, "factory.db")
+                    if not os.path.isfile(fdb) or os.path.islink(fdb) or os.path.getsize(fdb) <= 0:
+                        raise SystemExit("dispatcher-state/dispatcher.json marks moved_to factory.db, but factory.db is missing or empty")
+                    with open(fdb, "rb") as fh:
+                        if fh.read(15) != b"SQLite format 3":
+                            raise SystemExit("dispatcher-state/factory.db is not a valid SQLite database")
+                    db = open_ro(fdb)
+                    try:
+                        row = db.execute("SELECT 1 FROM meta WHERE name = 'imported'").fetchone()
+                    except sqlite3.Error as exc:
+                        raise SystemExit(f"dispatcher-state/factory.db failed meta.imported check: {exc}")
+                    finally:
+                        db.close()
+                    if row != (1,):
+                        raise SystemExit("dispatcher-state/factory.db is missing the meta.imported row")
             print(f"checked {checked} SQLite database(s)")
           - /var/lib/aitown/restore-drill
           - "{{ restore_staging.stdout | trim }}"
@@ -155,6 +184,10 @@
           dst=$(docker volume inspect "$full" --format '{% raw %}{{.Mountpoint}}{% endraw %}')
           find "$dst" -mindepth 1 -delete
           cp -a "$src/." "$dst/"
+          # Never leave stale WAL/SHM/journal sidecars beside a restored SQLite database.
+          find "$dst" -type f \( -name '*.db-wal' -o -name '*.db-shm' -o -name '*.db-journal' \
+            -o -name '*.sqlite-wal' -o -name '*.sqlite-shm' -o -name '*.sqlite-journal' \
+            -o -name '*.sqlite3-wal' -o -name '*.sqlite3-shm' -o -name '*.sqlite3-journal' \) -delete
           echo "restored volume: $vol"
         done
       changed_when: true
