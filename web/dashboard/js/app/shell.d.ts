@@ -104,8 +104,6 @@ export const PRIORITIES: { id: string; label: string }[];
 export const OWNER_ACTION_LABELS: Record<string, string>;
 export const CLI_LABELS: Record<string, string>;
 export const AWAITING_OWNER_MERGE_CHIP: string;
-export const STAGING_UNCONFIGURED_CHIP: string;
-export const PROJECT_PAUSED_CHIP: string;
 
 export const api: { login(password: string): Promise<unknown> };
 
@@ -119,18 +117,14 @@ export function formatTime(value: string | undefined): string;
 export function isAwaitingOwnerMerge(item: BoardItem): boolean;
 export function isClosed(item: BoardItem): boolean;
 export function isRemoved(item: BoardItem): boolean;
-export function isStagingUnconfigured(item: BoardItem, projects?: Project[]): boolean;
-export function isProjectPaused(item: BoardItem, projects?: Project[]): boolean;
 export function hasClaimConflict(item: BoardItem): boolean;
 export function workStatusMeta(item: BoardItem, projects?: Project[]): WorkStatus;
 export function shortReason(item: BoardItem, max?: number): string;
-export function agentText(run: Run): string;
 export function typeLabel(type: string): string;
 export function priorityLabel(priority: string): string;
 export function stageLabel(stage: string): string;
 export function sanitizeSingleLine(text: string, max?: number): string;
 export function safeHttpsUrl(url: unknown): string | null;
-export function formatRelative(iso?: string | null): string;
 export function formatDurationBetween(startIso: string, endIso?: string | null, nowMs?: number): string;
 export function itemKey(repo: string, number: number): string;
 export function notifyMeta(notifications: unknown): { label: string; dot: string; title: string };

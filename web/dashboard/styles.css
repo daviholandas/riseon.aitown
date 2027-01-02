@@ -361,78 +361,11 @@ textarea {
 }
 
 /* Hero Banner */
-.hero {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-  padding: 20px;
-  border-radius: 18px;
-  border: 1px solid var(--good-border);
-  background: var(--good-bg);
-}
-
-.hero-warn {
-  border-color: var(--warn-border);
-  background: var(--warn-bg);
-}
-
-.hero-crit {
-  border-color: var(--crit-border);
-  background: var(--crit-bg);
-}
-
-.hero-orb {
-  width: 52px;
-  height: 52px;
-  border-radius: 50%;
-  display: grid;
-  place-items: center;
-  background: var(--good);
-  color: #ffffff;
-  flex: none;
-}
-
-.hero-warn .hero-orb { background: var(--warn); color: #1a1203; }
-.hero-crit .hero-orb { background: var(--crit); color: #ffffff; }
-
-.hero h1 {
-  font-size: 22px;
-  line-height: 1.2;
-  letter-spacing: -0.015em;
-  margin-bottom: 4px;
-}
-
 /* Owner-turn highlight cards */
-.owner-card {
-  display: grid;
-  gap: 12px;
-  align-content: space-between;
-  border: 1.5px solid var(--accent-border);
-  background: var(--accent-bg);
-}
-
-.owner-card-crit {
-  border-color: var(--crit-border);
-  background: var(--crit-bg);
-}
-
-.owner-card-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 8px;
-}
-
 .owner-card-title {
   font-size: 15.5px;
   font-weight: 700;
   line-height: 1.3;
-}
-
-.owner-card-actions {
-  display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
 }
 
 /* Badges & Chips */
@@ -489,42 +422,6 @@ textarea {
 .chip-crit { border-color: var(--crit-border); background: var(--crit-bg); color: var(--crit-fg); }
 
 /* Active task rows & Stepper */
-.task-list {
-  display: grid;
-  gap: 10px;
-}
-
-.task-row {
-  display: grid;
-  gap: 12px;
-  width: 100%;
-  text-align: left;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 16px;
-  padding: 15px 16px;
-  cursor: pointer;
-  transition: border-color 0.15s ease, background-color 0.15s ease;
-}
-
-.task-row:hover {
-  border-color: var(--accent-border);
-  background: var(--surface-2);
-}
-
-.task-row-head {
-  display: flex;
-  justify-content: space-between;
-  align-items: baseline;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-
-.task-row-title {
-  font-size: 15px;
-  font-weight: 650;
-}
-
 .stepper {
   display: grid;
   grid-auto-flow: column;
@@ -672,16 +569,6 @@ textarea {
   border-color: var(--accent-border);
   background: var(--accent-bg);
   color: var(--accent);
-}
-
-.clamped-reason {
-  min-width: 0;
-  overflow-wrap: anywhere;
-  word-break: break-word;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
 }
 
 /* Problem Panel (top of item detail when blocked or last run failed) */
@@ -2058,11 +1945,6 @@ dialog.modal-dialog::backdrop {
   flex-wrap: wrap;
 }
 
-.move-picker-list {
-  display: grid;
-  gap: 8px;
-}
-
 .move-option-btn {
   display: flex;
   align-items: center;
@@ -2184,20 +2066,6 @@ dialog.modal-dialog::backdrop {
     text-overflow: clip;
     line-height: 1.25;
     font-size: 13px;
-  }
-
-  .hero {
-    padding: 16px;
-    gap: 12px;
-  }
-
-  .hero-orb {
-    width: 44px;
-    height: 44px;
-  }
-
-  .hero h1 {
-    font-size: 19px;
   }
 
   .timeline-item {

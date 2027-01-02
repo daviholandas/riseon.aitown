@@ -22,7 +22,6 @@ import {
   formatPercent,
   formatReviewFindings,
   guidanceForProblem,
-  PROJECT_PAUSED_CHIP,
   PROJECT_PAUSED_MESSAGE,
   PROJECT_PAUSED_RESUME_NOTE,
   canFinishWithoutStaging,
@@ -1005,7 +1004,6 @@ test('isProjectPaused detects paused projects and exposes pt-BR notices', () => 
   assert.equal(isProjectPaused({ repo: 'octo-org/other' }, projects), false);
   assert.equal(isProjectPaused(null, projects), false);
   assert.equal(isProjectPaused({ repo: 'octo-org/paused' }, null), false);
-  assert.equal(PROJECT_PAUSED_CHIP, 'Projeto pausado');
   assert.match(PROJECT_PAUSED_MESSAGE, /Projeto pausado/i);
   assert.match(PROJECT_PAUSED_RESUME_NOTE, /retomado/i);
 });

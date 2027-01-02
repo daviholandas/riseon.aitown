@@ -2,7 +2,7 @@
 
 Strict-CSP control-plane front-end built with **React 19**, **TypeScript** and **Vite** (implements `BOARD-CONTRACT.md`, see [ADR-0018](../../docs/en/adr/ADR-0018-react-dashboard.md)).
 
-- New shell, login, tokens, i18n catalog (`src/i18n/pt-BR.ts`) and bridge live in `src/`. Existing screens stay in `js/` and mount through `src/bridge/LegacyView.tsx` while they migrate.
+- New shell, login, Home, Board, tokens, i18n catalog (`src/i18n/pt-BR.ts`) and bridge live in `src/`. Existing screens stay in `js/` and mount through `src/bridge/LegacyView.tsx` while they migrate.
 - Fonts (`Space Grotesk`, `Plus Jakarta Sans`, `JetBrains Mono`) are self-hosted via `@fontsource` (`latin` and `latin-ext` only). No CDN, no service worker, no offline cache of factory data.
 - Strict CSP compatible: no inline `<script>`, no inline `<style>`, no `style` prop or attribute, no `dangerouslySetInnerHTML`/`innerHTML`, and no `data:` URLs (`assetsInlineLimit: 0`).
 - Untrusted text from issues and agents is rendered with DOM text nodes and a safe Markdown-to-DOM subset that allows `https://` links only.
@@ -50,5 +50,7 @@ node --test web/dashboard/dev/test-projects-browser.mjs web/dashboard/dev/test-p
 
 `make dashboard-test` installs packages if the manifest or lock changed, type-checks (`tsc --noEmit`), builds `dist/`, and runs:
 - `test-unit.mjs`: unit tests for formatting, Markdown safety, state helpers, and legacy views.
-- `test-browser.mjs`: headless Chrome E2E tests covering board, filters, moves, conflicts, detail traces, orchestration, XSS, SSE, themes, and auth expiry.
+- `test-browser.mjs`: headless Chrome E2E tests covering moves, conflicts, detail traces, orchestration, XSS, SSE, themes, and auth expiry.
 - `test-shell-browser.mjs`: login states, header + sidebar rail (open/close/reload persistence/tooltips) and mobile drawer (focus/Escape/backdrop/scroll lock), bottom dock, 1024 px breakpoint, horizontal overflow at 390/768/1024/1440, strict CSP (`securitypolicyviolation`) on every route/theme/width, AA contrast for muted ink, reduced motion, manifest and icons, and zero requests outside the origin.
+- `test-home-browser.mjs`: Home: what waits for the owner, its actions, conflicts, loading, error and widths.
+- `test-board-browser.mjs`: Board: one stage at a time, cards, filters in the side menu, drag to a stage, live updates, error and widths.

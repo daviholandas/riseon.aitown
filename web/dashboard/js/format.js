@@ -197,7 +197,6 @@ export function formatInputTokensLine(run, totalInput) {
 
 export const STAGING_UNCONFIGURED_MESSAGE =
   'Este projeto ainda não tem ambiente de homologação configurado, e nada será publicado. O código já está na branch principal: use “Concluir sem homologação” ou deixe o cartão aqui até o ambiente existir.';
-export const STAGING_UNCONFIGURED_CHIP = 'Homologação não configurada';
 
 export function isStagingUnconfigured(item, projects) {
   if (!item || item.stage !== 'staging') return false;
@@ -283,7 +282,6 @@ export function workStatusMeta(item, projects = null) {
   return { state: 'idle', waitKind: null, label: 'Na fila do Backlog', since: item.stage_since || null, isRunning: false, tone: 'idle' };
 }
 
-export const PROJECT_PAUSED_CHIP = 'Projeto pausado';
 export const PROJECT_PAUSED_MESSAGE =
   'Projeto pausado: nenhuma nova execução começará até você retomar o projeto na aba Projetos.';
 export const PROJECT_PAUSED_RESUME_NOTE =

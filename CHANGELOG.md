@@ -13,6 +13,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Static gzip compression (`internal/dispatch/static.go`):** compresses dashboard static assets with gzip, sets `Vary`, `Content-Encoding`, `Content-Type`, `ETag` and `Cache-Control` (immutable for hashed build assets, revalidated for `index.html` and `manifest.webmanifest`), handles `HEAD` and conditional requests, skips already-compressed `woff2`/`png`, and never compresses or buffers `/api` or `/api/v1/stream`.
 - **Supply chain controls:** exact npm pins with integrity hashes, `npm ci --ignore-scripts`, Renovate 7-day release wait, digest-pinned Node builder stage recorded in `security/images.lock.yaml` (final image holds only `dist/`), and `osv-scanner` covering `web/dashboard/package-lock.json`.
 
+### Changed (Home and Board of the dashboard, #167)
+- **Home:** the screen of the prototype: what waits for the owner first with its action, how much is being built and the autonomy of the last 30 days. Running tasks, projects and agents are in Board, Projetos and Agentes.
+- **Board:** one stage at a time on the phone and on the desktop, with the cards of the prototype. A card moves from the page of the task or, on the desktop, by dragging it to a stage.
+- **Filters** of the board are in the side menu.
+- A divided task shows its parts on the card.
+
 ### Added (engineering and review teams, #171)
 - **Team configuration and strengths:** engineering and review teams accept up to 8 members (Lead and Housekeeper keep 4). Each role entry may carry `good_at` (up to 5 short labels, 1–24 chars) stored beside `AgentEntry` in `agents.json`, preserved when omitted on `PUT /api/v1/clis/roles/{role}` and pinned per running task. Existing `agents.json` files load unchanged.
 - **Independent reviewer reservation:** `checkReviewersLocked` reserves 1 independent reviewer for common tasks and 2 for sensitive tasks (counting quota-held members, excluding unavailable/unsigned/unchecked CLIs) across `checkLeadPlanLocked`, `split`/`add`/`assign` actions, and Engineer `chooseLocked` takeovers. `GET /api/v1/clis` exposes `review_warning` on `engineer` and `reviewer` naming the conflicting company.

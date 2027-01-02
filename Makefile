@@ -132,3 +132,5 @@ dashboard-test: dashboard-build ## Dashboard unit and headless Chrome tests (nee
 	node --test web/dashboard/dev/test-unit.mjs
 	node --test web/dashboard/dev/test-browser.mjs
 	node --test web/dashboard/dev/test-shell-browser.mjs
+	node --test web/dashboard/dev/test-home-browser.mjs
+	node --test web/dashboard/dev/test-board-browser.mjs
