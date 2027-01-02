@@ -104,9 +104,13 @@ func (s *Service) report(since, now time.Time, repo string) metricsReport {
 
 	s.mu.Lock()
 	var runs []board.Run
+	archivedByKey := map[string]board.Detail{}
 	for k, r := range s.state.data.Items {
 		if owner, _ := splitKey(k); sameRepo(owner) {
 			runs = append(runs, uniqueRuns(r.allRuns())...)
+			if r.Archived != nil && r.Archived.Facts != nil {
+				archivedByKey[k] = board.Detail{Item: r.Archived.Item, Facts: r.Archived.Facts}
+			}
 		}
 	}
 	budgets := map[string]budget{}
@@ -121,12 +125,19 @@ func (s *Service) report(since, now time.Time, repo string) metricsReport {
 
 	s.viewMu.RLock()
 	var details []board.Detail
-	for _, d := range s.details {
+	seen := map[string]bool{}
+	for k, d := range s.details {
 		if d.Facts != nil && sameRepo(d.Repo) {
 			details = append(details, d)
+			seen[k] = true
 		}
 	}
 	s.viewMu.RUnlock()
+	for k, d := range archivedByKey {
+		if !seen[k] {
+			details = append(details, d)
+		}
+	}
 
 	usage(&out, runs, budgets, since, now, repo == "")
 	delivery(&out, details, since, now)

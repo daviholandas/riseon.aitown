@@ -79,7 +79,8 @@ type telegramConfirmation struct {
 	from    string
 	digest  string
 	message *board.Message // /orientar (messages_telegram.go)
-	cancel  string         // the choice of the Cancel button
+	archive bool
+	cancel  string // the choice of the Cancel button
 }
 
 type telegramAPI struct {
@@ -897,6 +898,8 @@ func (a *telegramAPI) confirm(ctx context.Context, p telegramConfirmation, now t
 		return telegramSay("✅", "Projeto conectado", tgview.Text(project.Repo))
 	case p.message != nil:
 		return s.confirmTelegramMessage(ctx, p, now)
+	case p.archive:
+		return a.confirmTelegramArchive(ctx, p, now)
 	default:
 		return s.confirmTelegramMove(ctx, p, now)
 	}

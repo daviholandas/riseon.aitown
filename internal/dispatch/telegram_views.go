@@ -31,7 +31,7 @@ var (
 // telegramViewReadsGitHub picks the screens that count against the budget of the commands.
 func telegramViewReadsGitHub(view string) bool {
 	view = strings.TrimPrefix(strings.TrimSpace(view), telegramOpenPrefix)
-	return strings.HasPrefix(view, "move:") || strings.HasPrefix(view, "guide:")
+	return strings.HasPrefix(view, "move:") || strings.HasPrefix(view, "guide:") || strings.HasPrefix(view, "archive:")
 }
 
 // view shows a screen. Every part of the name is checked against a fixed set; anything else is the help.
@@ -64,7 +64,7 @@ func (a *telegramAPI) view(ctx context.Context, name string, now time.Time) tele
 		if n, ok := page(1); ok {
 			return s.telegramStageView(args[0], n)
 		}
-	case kind == "item" || kind == "move" || kind == "guide":
+	case kind == "item" || kind == "move" || kind == "guide" || kind == "archive":
 		if id, ok := ref(); ok {
 			return a.itemView(ctx, kind, id, now)
 		}
@@ -501,6 +501,8 @@ func (a *telegramAPI) itemView(ctx context.Context, kind, ref string, now time.T
 		return a.moveStageButtons(ctx, item.Repo, item.Number, now)
 	case "guide":
 		return a.orient(ctx, telegramRequest{Command: "orientar", Args: item.Repo + " " + strconv.Itoa(item.Number)}, now)
+	case "archive":
+		return a.prepareArchive(ctx, item.Repo, item.Number, now)
 	}
 	return s.telegramItem(item, runs, plan)
 }
@@ -607,6 +609,14 @@ func (s *Service) telegramItem(item board.Item, runs []board.Run, plan *board.Pl
 		}
 		if s.agentMode() && !only && !item.Merged && item.Stage != "staging" && item.Stage != "done" {
 			actions = append(actions, tgview.Button{Label: "💬 Orientar", View: "guide:" + ref})
+		}
+	}
+	if !only && !item.Removed {
+		if slices.Contains(item.AllowedActions, actionEdit) {
+			actions = append(actions, telegramURL("✏️ Editar", s.dashboardItemURL(item.Repo, item.Number)))
+		}
+		if slices.Contains(item.AllowedActions, actionArchive) {
+			actions = append(actions, tgview.Button{Label: "🗄️ Arquivar", View: "archive:" + ref})
 		}
 	}
 	rows = rows.Add(actions...)

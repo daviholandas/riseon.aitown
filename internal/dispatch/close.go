@@ -49,28 +49,34 @@ func (s *Service) closeItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	status, body := s.runClose(withOrigin(r.Context(), actorOwner, sourceDashboard), repo, n, req, false, "", actorOwner, sourceDashboard)
+	if item, ok := body["_item"]; ok && status == http.StatusOK {
+		reply(w, status, item)
+		return
+	}
+	reply(w, status, body)
+}
+
+func (s *Service) runClose(ctx context.Context, repo string, n int, req closeRequest, archive bool, archiveReason, actor, source string) (int, map[string]any) {
+	outcome := strings.TrimSpace(strings.ToLower(req.Outcome))
 	s.mu.Lock()
 	if s.fatal != nil {
 		s.mu.Unlock()
-		fail(w, 503, "Despachante indisponível.")
-		return
+		return 503, map[string]any{"error": "Despachante indisponível."}
 	}
-	c, err := s.readCard(r.Context(), repo, n)
+	c, err := s.readCard(ctx, repo, n)
 	if err != nil {
 		s.mu.Unlock()
 		if err == statusError(http.StatusNotFound) {
-			fail(w, 404, "Issue não encontrada.")
-		} else {
-			fail(w, 502, "Não foi possível ler a issue no GitHub.")
+			return 404, map[string]any{"error": "Issue não encontrada."}
 		}
-		return
+		return 502, map[string]any{"error": "Não foi possível ler a issue no GitHub."}
 	}
 	rec := s.record(repo, n)
 	if c.issue.State == "closed" && rec.Closing == nil {
 		item, _ := s.entry(c)
 		s.mu.Unlock()
-		reply(w, 409, map[string]any{"error": "Esta tarefa já está encerrada.", "item": item})
-		return
+		return 409, map[string]any{"error": "Esta tarefa já está encerrada.", "item": item}
 	}
 
 	if req.WithoutStaging {
@@ -78,13 +84,12 @@ func (s *Service) closeItem(w http.ResponseWriter, r *http.Request) {
 		if proj.DeployActor != "" {
 			item, _ := s.entry(c)
 			s.mu.Unlock()
-			reply(w, 409, map[string]any{"error": "Este projeto possui ambiente de homologação configurado.", "item": item})
-			return
+			return 409, map[string]any{"error": "Este projeto possui ambiente de homologação configurado.", "item": item}
 		}
 		merged := rec.PullMerged
 		if !merged && (rec.Head != "" || rec.Pull != 0 || c.item.Stage == "staging") {
-			if base, berr := s.g.defaultBranch(r.Context(), repo); berr == nil {
-				if p, perr := s.g.findPull(r.Context(), repo, branch(n), base, s.cfg.AppBot); perr == nil && p != nil && p.MergedAt != nil {
+			if base, berr := s.g.defaultBranch(ctx, repo); berr == nil {
+				if p, perr := s.g.findPull(ctx, repo, branch(n), base, s.cfg.AppBot); perr == nil && p != nil && p.MergedAt != nil {
 					merged = true
 					rec.PullMerged = true
 				}
@@ -93,8 +98,7 @@ func (s *Service) closeItem(w http.ResponseWriter, r *http.Request) {
 		if !merged {
 			item, _ := s.entry(c)
 			s.mu.Unlock()
-			reply(w, 409, map[string]any{"error": "Concluir sem homologação exige um PR já mesclado.", "item": item})
-			return
+			return 409, map[string]any{"error": "Concluir sem homologação exige um PR já mesclado.", "item": item}
 		}
 	}
 
@@ -106,12 +110,22 @@ func (s *Service) closeItem(w http.ResponseWriter, r *http.Request) {
 			ClosePR:        req.ClosePR,
 			RequestedAt:    utcNow(),
 			StopConfirmed:  !rec.busy(),
+			Archive:        archive,
+			ArchiveReason:  archiveReason,
+			Actor:          actor,
+			Source:         source,
 		}
 	} else {
 		rec.Closing.Outcome = outcome
 		rec.Closing.WithoutStaging = req.WithoutStaging
 		rec.Closing.ClosePR = req.ClosePR
 		rec.Closing.Error = ""
+		if archive {
+			rec.Closing.Archive = true
+			rec.Closing.ArchiveReason = archiveReason
+			rec.Closing.Actor = actor
+			rec.Closing.Source = source
+		}
 		if !rec.busy() {
 			rec.Closing.StopConfirmed = true
 		}
@@ -129,8 +143,7 @@ func (s *Service) closeItem(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.save() != nil {
 		s.mu.Unlock()
-		fail(w, 503, "Não foi possível registrar o encerramento.")
-		return
+		return 503, map[string]any{"error": "Não foi possível registrar o encerramento."}
 	}
 	s.bumpItemEpochLocked(key(repo, n))
 	item := s.publishItem(c)
@@ -141,20 +154,18 @@ func (s *Service) closeItem(w http.ResponseWriter, r *http.Request) {
 		var stopErr error
 		if needRunnerStop {
 			// Call runner DELETE outside s.mu so stop grace does not stall dashboard traffic.
-			receipt, stopErr = s.runnerFor(activeID).call(r.Context(), "DELETE", activeID, nil)
+			receipt, stopErr = s.runnerFor(activeID).call(ctx, "DELETE", activeID, nil)
 		}
 		s.mu.Lock()
 		if s.fatal != nil {
 			s.mu.Unlock()
-			fail(w, 503, "Não foi possível persistir o encerramento.")
-			return
+			return 503, map[string]any{"error": "Não foi possível persistir o encerramento."}
 		}
 		rec = s.record(repo, n)
 		if rec.Closing == nil {
 			item, _ := s.entry(c)
 			s.mu.Unlock()
-			reply(w, 200, item)
-			return
+			return 200, itemMap(item)
 		}
 		if rec.Active != nil && rec.Active.ID == activeID {
 			if needRunnerStop && ((stopErr != nil && !errors.Is(stopErr, errRunnerMissing)) || receipt.State == "queued" || receipt.State == "running") {
@@ -165,33 +176,29 @@ func (s *Service) closeItem(w http.ResponseWriter, r *http.Request) {
 				item = s.publishItem(c)
 				s.mu.Unlock()
 				s.signalWake()
-				reply(w, 409, map[string]any{"error": reasonStopNotConfirmed, "item": item})
-				return
+				return 409, map[string]any{"error": reasonStopNotConfirmed, "item": item}
 			}
 			if rec.Active.Phase == "publish" {
-				if err := s.reconcilePublishBeforeCloseLocked(r.Context(), c, rec); err != nil {
+				if err := s.reconcilePublishBeforeCloseLocked(ctx, c, rec); err != nil {
 					rec.Closing.Error = "Não foi possível confirmar o que já foi publicado no GitHub. A tentativa continuará automaticamente."
 					_ = s.save()
 					s.bumpItemEpochLocked(key(repo, n))
 					item = s.publishItem(c)
 					s.mu.Unlock()
 					s.signalWake()
-					reply(w, 502, map[string]any{"error": rec.Closing.Error, "item": item})
-					return
+					return 502, map[string]any{"error": rec.Closing.Error, "item": item}
 				}
 			}
-			if err := s.finalizeClosedStopLocked(r.Context(), c, rec, receipt, stopErr, needRunnerStop); err != nil {
+			if err := s.finalizeClosedStopLocked(ctx, c, rec, receipt, stopErr, needRunnerStop); err != nil {
 				s.mu.Unlock()
-				fail(w, 503, "Não foi possível concluir a parada da execução.")
-				return
+				return 503, map[string]any{"error": "Não foi possível concluir a parada da execução."}
 			}
 		}
 		rec.Closing.StopConfirmed = true
 		rec.Closing.Error = ""
 		if s.save() != nil {
 			s.mu.Unlock()
-			fail(w, 503, "Não foi possível persistir o encerramento.")
-			return
+			return 503, map[string]any{"error": "Não foi possível persistir o encerramento."}
 		}
 		s.mu.Unlock()
 	}
@@ -199,19 +206,17 @@ func (s *Service) closeItem(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	if s.fatal != nil {
 		s.mu.Unlock()
-		fail(w, 503, "Despachante indisponível.")
-		return
+		return 503, map[string]any{"error": "Despachante indisponível."}
 	}
 	rec = s.record(repo, n)
 	if rec.Closing == nil {
-		item = s.refreshItem(r.Context(), repo, n, c)
+		item = s.refreshItem(ctx, repo, n, c)
 		s.mu.Unlock()
-		reply(w, 200, item)
-		return
+		return 200, itemMap(item)
 	}
 	// Re-read the card from GitHub after waiting for the runner stop so labels,
 	// state, PR, and without_staging checks reflect the latest state.
-	fresh, readErr := s.readCard(r.Context(), repo, n)
+	fresh, readErr := s.readCard(ctx, repo, n)
 	if readErr != nil {
 		rec.Closing.Error = "Não foi possível reler a issue no GitHub antes de encerrar. A tentativa continuará automaticamente."
 		_ = s.save()
@@ -219,19 +224,17 @@ func (s *Service) closeItem(w http.ResponseWriter, r *http.Request) {
 		item = s.publishItem(c)
 		s.mu.Unlock()
 		s.signalWake()
-		reply(w, 502, map[string]any{"error": rec.Closing.Error, "item": item})
-		return
+		return 502, map[string]any{"error": rec.Closing.Error, "item": item}
 	}
 	c = fresh
-	if stopped, err := s.closeUnitsLocked(r.Context(), c, rec); err != nil || !stopped {
+	if stopped, err := s.closeUnitsLocked(ctx, c, rec); err != nil || !stopped {
 		rec.Closing.StopConfirmed, rec.Closing.Error = false, reasonStopNotConfirmed
 		_ = s.save()
 		s.bumpItemEpochLocked(key(repo, n))
 		item = s.publishItem(c)
 		s.mu.Unlock()
 		s.signalWake()
-		reply(w, 409, map[string]any{"error": reasonStopNotConfirmed, "item": item})
-		return
+		return 409, map[string]any{"error": reasonStopNotConfirmed, "item": item}
 	}
 	if rec.Closing.WithoutStaging {
 		proj := s.projects[repo]
@@ -241,13 +244,12 @@ func (s *Service) closeItem(w http.ResponseWriter, r *http.Request) {
 			s.bumpItemEpochLocked(key(repo, n))
 			item = s.publishItem(c)
 			s.mu.Unlock()
-			reply(w, 409, map[string]any{"error": "Este projeto agora possui ambiente de homologação configurado.", "item": item})
-			return
+			return 409, map[string]any{"error": "Este projeto agora possui ambiente de homologação configurado.", "item": item}
 		}
 		merged := rec.PullMerged
 		if !merged && (rec.Head != "" || rec.Pull != 0 || c.item.Stage == "staging") {
-			if base, berr := s.g.defaultBranch(r.Context(), repo); berr == nil {
-				if p, perr := s.g.findPull(r.Context(), repo, branch(n), base, s.cfg.AppBot); perr == nil && p != nil && p.MergedAt != nil {
+			if base, berr := s.g.defaultBranch(ctx, repo); berr == nil {
+				if p, perr := s.g.findPull(ctx, repo, branch(n), base, s.cfg.AppBot); perr == nil && p != nil && p.MergedAt != nil {
 					merged = true
 					rec.PullMerged = true
 				}
@@ -259,19 +261,17 @@ func (s *Service) closeItem(w http.ResponseWriter, r *http.Request) {
 			s.bumpItemEpochLocked(key(repo, n))
 			item = s.publishItem(c)
 			s.mu.Unlock()
-			reply(w, 409, map[string]any{"error": "Concluir sem homologação exige um PR já mesclado.", "item": item})
-			return
+			return 409, map[string]any{"error": "Concluir sem homologação exige um PR já mesclado.", "item": item}
 		}
 	}
-	if err := s.finishCloseLocked(r.Context(), c, rec); err != nil {
+	if err := s.finishCloseLocked(ctx, c, rec); err != nil {
 		rec.Closing.Error = "Não foi possível concluir o encerramento no GitHub. A tentativa continuará automaticamente."
 		_ = s.save()
 		s.bumpItemEpochLocked(key(repo, n))
 		item = s.publishItem(c)
 		s.mu.Unlock()
 		s.signalWake()
-		reply(w, 502, map[string]any{"error": err.Error(), "item": item})
-		return
+		return 502, map[string]any{"error": err.Error(), "item": item}
 	}
 	c.issue.State = "closed"
 	if rec.Closed != nil && rec.Closed.Outcome == closeOutcomeCompleted {
@@ -283,10 +283,19 @@ func (s *Service) closeItem(w http.ResponseWriter, r *http.Request) {
 	c.item.Blocked = false
 	c.issue.Labels = slices.DeleteFunc(c.issue.Labels, func(l label) bool { return l.Name == "blocked" })
 	s.bumpItemEpochLocked(key(repo, n))
-	item = s.refreshItem(r.Context(), repo, n, c)
+	if rec.Archived != nil {
+		s.removeFromBoardLocked(key(repo, n))
+		item = rec.Archived.Item
+	} else {
+		item = s.refreshItem(ctx, repo, n, c)
+	}
 	s.mu.Unlock()
 	s.signalWake()
-	reply(w, 200, item)
+	return 200, itemMap(item)
+}
+
+func itemMap(item board.Item) map[string]any {
+	return map[string]any{"_item": item}
 }
 
 func (s *Service) reconcilePublishBeforeCloseLocked(ctx context.Context, c card, r *record) error {
@@ -463,6 +472,9 @@ func (s *Service) finishCloseLocked(ctx context.Context, c card, r *record) erro
 			return errors.New("o GitHub não confirmou o encerramento da issue")
 		}
 	}
+	if cl.Archive {
+		crashPoint("archive-closed")
+	}
 
 	now := utcNow()
 	r.Closed = &itemClosure{
@@ -478,9 +490,23 @@ func (s *Service) finishCloseLocked(ctx context.Context, c card, r *record) erro
 	r.Waiting = time.Time{}
 	r.HaltReason = ""
 	r.HaltWithoutBlock = false
-	slog.Info("item closed by owner", "repo", c.repo, "issue", c.issue.Number, "outcome", r.Closed.Outcome, "without_staging", r.Closed.WithoutStaging, "pr_closed", r.Closed.PRClosed)
+	if cl.Archive {
+		closedCard := c
+		closedCard.issue.State = "closed"
+		closedCard.issue.StateReason = stateReason
+		if cl.Outcome == closeOutcomeCompleted {
+			closedCard.item.Stage = "done"
+		}
+		closedCard.item.Blocked = false
+		closedCard.issue.Labels = slices.DeleteFunc(slices.Clone(closedCard.issue.Labels), func(l label) bool { return l.Name == "blocked" })
+		s.recordArchivedLocked(ctx, closedCard, r, cl.Outcome, cl.ArchiveReason, cl.Actor, cl.Source)
+	}
+	slog.Info("item closed by owner", "repo", c.repo, "issue", c.issue.Number, "outcome", r.Closed.Outcome, "without_staging", r.Closed.WithoutStaging, "pr_closed", r.Closed.PRClosed, "archived", cl.Archive)
 	if err := s.save(); err != nil {
 		return err
+	}
+	if cl.Archive {
+		s.removeFromBoardLocked(key(c.repo, c.issue.Number))
 	}
 	s.phaseWake = true
 	return nil

@@ -369,6 +369,17 @@ func (s *Service) advance(ctx context.Context, c *card) error {
 
 func (s *Service) advanceWithHealth(ctx context.Context, c *card, runnerOK bool) error {
 	r := s.state.data.Items[key(c.repo, c.issue.Number)]
+	if r != nil && r.Archived != nil {
+		return nil
+	}
+	if r != nil && r.Deleting != nil {
+		return s.processDeletingLocked(ctx, c, r)
+	}
+	if r != nil && r.PendingEdit != nil {
+		if err := s.reconcilePendingEditLocked(ctx, c, r); err != nil {
+			return err
+		}
+	}
 	if r != nil && r.Closing != nil {
 		return s.processClosingLocked(ctx, c, r)
 	}
