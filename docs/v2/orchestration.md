@@ -20,7 +20,7 @@ The specification of the Lead may bring a plan. No plan, or a plan with one part
 - `contract`: the interfaces between the parts, in text. Every part receives it.
 - `parts`: `id` (`^[a-z][a-z0-9-]{0,23}$`, unique, not `engineer`, `lead` or `owner`), `title`, `task`, `files` (paths or globs the part may change), `acceptance`, `depends_on` (ids), `agent` (`cli`, `provider` and `model`, or null for the configured order) and `token_budget`.
 
-The dispatcher refuses a plan with a cycle, an unknown or repeated id, an agent that is not allowed for the Engineer, or budgets above what is left of the task. Two parts that can run together may not name the same file; globs that may overlap are a warning that the owner sees.
+The dispatcher refuses a plan with a cycle, an unknown or repeated id, an agent that is not allowed for the Engineer, budgets above what is left of the task, or authors that leave too few independent reviewers (1 for a common task, 2 for a sensitive task; a member with no `agent` counts as the first usable member of the engineering team order). Two parts that can run together may not name the same file; globs that may overlap are a warning that the owner sees.
 
 The plan is written in the specification in the issue, as a table and as a block of data. The digest the owner approves covers it, so an approval accepts the parts and their cost. A change inside the approved scope does not change the issue: it is in the history. A change of scope goes back to refinement and needs a new approval.
 
