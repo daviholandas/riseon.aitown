@@ -176,7 +176,7 @@ class TelegramPluginTests(unittest.TestCase):
         self.assertEqual(calls[0], "hermes")
         commands, scope = calls[1]
         self.assertEqual(scope.chat_id, 123)
-        self.assertEqual([c.name for c in commands], list(plugin.COMMANDS) + ["help"])
+        self.assertEqual([c.name for c in commands], [c for c in plugin.COMMANDS if c != "quadro"] + ["help"])
 
     def test_register_gated_by_env(self):
         calls = []

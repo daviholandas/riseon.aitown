@@ -90,7 +90,7 @@ func (a *telegramAPI) draftButton(id string, d *telegramDraft, action, label, st
 
 // newScreen offers the kinds of a new task.
 func (a *telegramAPI) newScreen(now time.Time) telegramReply {
-	d := tgview.New("➕", "Nova tarefa").Line(tgview.Text("Que tipo de tarefa? Vou perguntar uma coisa de cada vez.")).
+	d := tgview.New("➕", "Nova task").Line(tgview.Text("Que tipo de task? Vou perguntar uma coisa de cada vez.")).
 		Line(tgview.Text("Ou preencha tudo numa mensagem: /nova funcionalidade, erro, melhoria, debito ou seguranca.")).
 		Footer(tgview.Text("Nada é criado antes de você confirmar."))
 	var buttons []tgview.Button
@@ -214,7 +214,7 @@ func (a *telegramAPI) draftAnswer(args, text string, now time.Time) telegramRepl
 		d.title = text
 	case action == "field" && d.step < len(fields) && fields[d.step].id == field:
 		if utf8.RuneCountInString(text) > telegramAnswerRunes {
-			return a.draftScreen(id, d, fmt.Sprintf("Use até %d caracteres. O resto você completa no item.", telegramAnswerRunes))
+			return a.draftScreen(id, d, fmt.Sprintf("Use até %d caracteres. O resto você completa na task.", telegramAnswerRunes))
 		}
 		// Counted as it is sent, so that no part is left out of the confirmation.
 		total := utf8.RuneCountInString(html.EscapeString(text))
@@ -222,7 +222,7 @@ func (a *telegramAPI) draftAnswer(args, text string, now time.Time) telegramRepl
 			total += utf8.RuneCountInString(html.EscapeString(s.text))
 		}
 		if total > telegramAnswersRunes {
-			return a.draftScreen(id, d, "As respostas juntas ficaram longas demais. Resuma esta; o resto você completa no item.")
+			return a.draftScreen(id, d, "As respostas juntas ficaram longas demais. Resuma esta; o resto você completa na task.")
 		}
 		d.answers = append(d.answers, telegramSection{fields[d.step], text})
 		d.step++
@@ -269,7 +269,7 @@ func (a *telegramAPI) draftScreen(id string, d *telegramDraft, problem string) t
 		rows = rows.Add(cancel())
 		return telegramDocReply(tgview.New("📦", "Em qual projeto?").Footer(tgview.Text(telegramKindLabel(d.kind))), rows)
 	case d.title == "":
-		return question("title", "Título da tarefa", "Escreva o título, em uma linha.", 1, false)
+		return question("title", "Título da task", "Escreva o título, em uma linha.", 1, false)
 	case d.step < len(fields):
 		f := fields[d.step]
 		title := f.label
@@ -280,7 +280,7 @@ func (a *telegramAPI) draftScreen(id string, d *telegramDraft, problem string) t
 	}
 
 	m := tgview.New("🛡️", "Áreas sensíveis e prioridade").
-		Line(tgview.Text("A tarefa mexe em alguma destas áreas? Toque nas que ela muda; depois, em Nenhuma outra."))
+		Line(tgview.Text("A task mexe em alguma destas áreas? Toque nas que ela muda; depois, em Nenhuma outra."))
 	var switches []tgview.Button
 	var state []tgview.Field
 	complete, unanswered, touched := d.priority != "", false, false
@@ -341,9 +341,9 @@ func (a *telegramAPI) reviewDraft(id string, d *telegramDraft, now time.Time) te
 	create := telegramCreateRequest(d.repo, d.title, template, d.answers, d.priority, sensitive)
 	if failure := a.service.validateCreateItem(create); failure != nil {
 		a.dropDraft(id)
-		return telegramWarn("Item não aceito", tgview.Text(failure.message))
+		return telegramWarn("Task não aceita", tgview.Text(failure.message))
 	}
-	m := tgview.New("📝", "Criar este item?")
+	m := tgview.New("📝", "Criar esta task?")
 	fields := []tgview.Field{
 		{Name: "Projeto", Value: tgview.Bold(create.Repo)},
 		{Name: "Tipo", Value: tgview.Text(telegramKindLabel(d.kind))},

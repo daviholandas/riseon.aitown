@@ -288,7 +288,7 @@ func TestTelegramNovaTemplatesDedupAndDailyCap(t *testing.T) {
 	}
 	// Confirm creates the issue once.
 	_, conf := callTelegram(t, h, testTelegramOwner, 101, "token", confirmation(prep))
-	if !strings.Contains(conf.Text, "criado") || fake.created == nil {
+	if !strings.Contains(conf.Text, "criada") || fake.created == nil {
 		t.Fatalf("expected issue created: %+v fake.created=%v", conf, fake.created)
 	}
 	labels := map[string]bool{}

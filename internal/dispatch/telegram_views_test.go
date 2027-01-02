@@ -107,11 +107,11 @@ func TestTelegramViewsOnAnEmptyFactory(t *testing.T) {
 	p.s.viewMu.Unlock()
 	for view, want := range map[string]string{
 		"home": "Nenhuma execução em andamento.", "att": "Nada precisa de você", "att:9": "Nada precisa de você",
-		"board": "O quadro está vazio", "stage:review": "Nenhuma tarefa nesta etapa", "stage:review:7": "Nenhuma tarefa",
-		"item:0123456789": "Tarefa não encontrada", "move:0123456789": "Tarefa não encontrada",
-		"guide:0123456789": "Tarefa não encontrada", "agents": "Sem runtime de agentes", "metrics:today": "Nada rodou",
+		"board": "O board está vazio", "stage:review": "Nenhuma task nesta etapa", "stage:review:7": "Nenhuma task",
+		"item:0123456789": "Task não encontrada", "move:0123456789": "Task não encontrada",
+		"guide:0123456789": "Task não encontrada", "agents": "Sem runtime de agentes", "metrics:today": "Nada rodou",
 		"metrics:7d": "média por dia", "metrics:30d": "Últimos 30 dias", "servers": "Servidores", "projects": testRepo,
-		"new": "Que tipo de tarefa?", "help": "/painel",
+		"new": "Que tipo de task?", "help": "/painel",
 	} {
 		r := p.view(view)
 		if !strings.Contains(r.Text, want) || r.Ask != "" {
@@ -135,12 +135,12 @@ func TestTelegramViewsOnAnEmptyFactory(t *testing.T) {
 	if b := button(t, home, "Painel web"); b.URL != "https://factory.example.com" {
 		t.Fatalf("web button: %+v", b)
 	}
-	if button(t, home, "Nova tarefa").Style != tgview.Primary || !hasView(home, "home") || len(tokens(home)) != 0 {
+	if button(t, home, "Nova task").Style != tgview.Primary || !hasView(home, "home") || len(tokens(home)) != 0 {
 		t.Fatalf("home: %+v", home.Rows)
 	}
 	// The commands open the screens.
 	for command, want := range map[string]string{"painel": "Painel da fábrica", "status": "Painel da fábrica",
-		"quadro": "Quadro", "metricas": "Hoje (UTC)", "nova": "Nova tarefa", "ajuda": "Comandos da fábrica"} {
+		"board": "Board", "quadro": "Board", "metricas": "Hoje (UTC)", "nova": "Nova task", "ajuda": "Comandos da fábrica"} {
 		if r := p.call(command, ""); !strings.Contains(r.Text, want) {
 			t.Errorf("/%s: %s", command, r.Text)
 		}
@@ -210,7 +210,7 @@ func TestTelegramBoardStagesAndItems(t *testing.T) {
 		blocked = p.view("att:" + strconv.Itoa(page))
 	}
 	if !strings.Contains(blocked.Text, "Decida &lt;agora&gt;.") || !strings.Contains(blocked.Rich, "<blockquote>") ||
-		button(t, blocked, "Ver tarefa").View != "item:"+itemRef(testRepo, 2) || button(t, blocked, "GitHub").URL == "" {
+		button(t, blocked, "Ver task").View != "item:"+itemRef(testRepo, 2) || button(t, blocked, "GitHub").URL == "" {
 		t.Fatalf("blocked attention: %s %+v", blocked.Text, blocked.Rows)
 	}
 	pr := p.view("att")
@@ -482,7 +482,7 @@ func TestTelegramNewTaskByQuestions(t *testing.T) {
 		t.Fatalf("confirmation: %+v drafts %d", confirm, len(api.drafts))
 	}
 	done := p.press(confirmation(confirm))
-	if !strings.Contains(done.Text, "criado") || fake.created == nil || fake.created.Title != "Exportar <relatório>" {
+	if !strings.Contains(done.Text, "criada") || fake.created == nil || fake.created.Title != "Exportar <relatório>" {
 		t.Fatalf("created: %+v %+v", done, fake.created)
 	}
 	want := "## Problem & Goal\n\n/mover 12 pronto não é um comando aqui\n\n## Initial Acceptance Criteria\n\nGera o arquivo"

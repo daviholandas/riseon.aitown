@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (Telegram names)
+- **Same names as the dashboard:** the Telegram panel, commands and notifications say `Home`, `Board`, `Nova task` and `task`. `/board` opens the board and is in the command menu; `/quadro` still works.
+
 ### Added (engineering and review teams, #171)
 - **Team configuration and strengths:** engineering and review teams accept up to 8 members (Lead and Housekeeper keep 4). Each role entry may carry `good_at` (up to 5 short labels, 1–24 chars) stored beside `AgentEntry` in `agents.json`, preserved when omitted on `PUT /api/v1/clis/roles/{role}` and pinned per running task. Existing `agents.json` files load unchanged.
 - **Independent reviewer reservation:** `checkReviewersLocked` reserves 1 independent reviewer for common tasks and 2 for sensitive tasks (counting quota-held members, excluding unavailable/unsigned/unchecked CLIs) across `checkLeadPlanLocked`, `split`/`add`/`assign` actions, and Engineer `chooseLocked` takeovers. `GET /api/v1/clis` exposes `review_warning` on `engineer` and `reviewer` naming the conflicting company.

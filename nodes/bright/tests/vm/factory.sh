@@ -309,7 +309,7 @@ assert post("/v1/command", "Bearer " + "0" * 64, {"owner": 1, "update": 2, "comm
 assert post("/v1/command", f"Bearer {key}", {"owner": 2, "update": 3, "command": "ajuda", "args": ""})[0] == 403
 assert post("/api/v1/board", f"Bearer {key}", {})[0] == 404
 status, body = post("/v1/command", f"Bearer {key}", {"owner": 1, "update": 4, "command": "ajuda", "args": ""})
-assert status == 200 and b"/quadro" in body, (status, body[:200])
+assert status == 200 and b"/board" in body, (status, body[:200])
 PY
 # A gVisor sandbox must not see the key, socket, env vars, or dispatcher HTTP port.
 response=$(curl -fsS --unix-socket "$(docker volume inspect -f '{{.Mountpoint}}' aitown-bright_broker-sock)/broker.sock" \

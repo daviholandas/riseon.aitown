@@ -71,16 +71,16 @@ func noticeCases(title, reason string) []noticeCase {
 			facts: []string{"📝 Especificação pronta para aprovar", "▰▰▱▱▱▱▱▱ Refinamento", "aprove para Pronto"}},
 		{name: "sensitive", kind: "needs_owner", item: true, stage: true,
 			emit:  transition(base, with(func(i *board.Item) { i.Sensitive, i.OwnerAction = true, ptr("approve_spec") })),
-			facts: []string{"📝 Item sensível aguardando aprovação"}},
+			facts: []string{"📝 Task sensível aguardando aprovação"}},
 		{name: "pull request", kind: "needs_owner", item: true, stage: true,
 			emit:  transition(base, with(func(i *board.Item) { i.Stage, i.PR = "pull-request", pr })),
 			facts: []string{"🔀 PR #42 pronto para o seu merge", "faça o merge"}, external: "Abrir PR #42", url: testPRURL},
 		{name: "cancelled", kind: "done", item: true, stage: true,
 			emit:  transition(base, with(func(i *board.Item) { i.Closed = &board.ItemClosure{Outcome: closeOutcomeCancelled} })),
-			facts: []string{"✅ Tarefa cancelada", "Encerrada pelo dono."}},
+			facts: []string{"✅ Task cancelada", "Encerrada pelo dono."}},
 		{name: "done", kind: "done", item: true, stage: true,
 			emit:  transition(base, with(func(i *board.Item) { i.Stage = "done" })),
-			facts: []string{"✅ Tarefa concluída", "▰▰▰▰▰▰▰▰ Concluído"}},
+			facts: []string{"✅ Task concluída", "▰▰▰▰▰▰▰▰ Concluído"}},
 		{name: "merged", kind: "done", item: true, stage: true,
 			emit: func(f *fixture) {
 				p := f.s.projects[testRepo]
@@ -107,7 +107,7 @@ func noticeCases(title, reason string) []noticeCase {
 			emit: func(f *fixture) {
 				f.s.emitCauseGroupSummaryLocked(causeGroupState{Type: ProblemInfrastructure, Items: []string{testRepo + "#1", testRepo + "#2"}}, utcNow())
 			},
-			facts: []string{"🚨 2 tarefas pararam pela mesma causa", "Tipo: Infraestrutura", "Quem age: Operador / Dono", "• " + testRepo + "#2"}},
+			facts: []string{"🚨 2 tasks pararam pela mesma causa", "Tipo: Infraestrutura", "Quem age: Operador / Dono", "• " + testRepo + "#2"}},
 		{name: "login", kind: "needs_owner", item: true, stage: true,
 			emit: func(f *fixture) {
 				f.s.recordLoginExpiredLocked(c, &record{}, &board.Run{ID: "r3", Role: "engineer", State: "failed", Provider: "openai-codex", FailureKind: "login"}, "login", true)
@@ -201,7 +201,7 @@ func TestNotificationsBothForms(t *testing.T) {
 				want = append(want, c.external+"="+c.url+" primary")
 			}
 			if view != "" {
-				want = append(want, "Ver tarefa="+view+" ")
+				want = append(want, "Ver task="+view+" ")
 			}
 			want = append(want, "Abrir no painel="+link+" ")
 			if strings.Join(got, "|") != strings.Join(want, "|") {
@@ -268,7 +268,7 @@ func TestNotifyDeliversOldAndNewQueueEntries(t *testing.T) {
 	f.s.state = st
 	f.s.mu.Lock()
 	n := f.s.itemNotice(testRepo, 12, "New", "done")
-	n.icon, n.headline = "✅", "Tarefa concluída"
+	n.icon, n.headline = "✅", "Task concluída"
 	f.s.enqueueNoticeLocked("done", n, false, utcNow())
 	f.s.mu.Unlock()
 

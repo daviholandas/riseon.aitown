@@ -377,7 +377,7 @@ func notifyFailureText(item board.Item, run *board.Run) (what, next string) {
 	if run != nil {
 		provider = providerLabel(run.Provider)
 	}
-	defaultWhat := "Item bloqueado."
+	defaultWhat := "Task bloqueada."
 	if !item.Blocked && run != nil && run.State == "failed" {
 		defaultWhat = fmt.Sprintf("Execução do %s falhou.", notifyRoleLabel(run.Role))
 	}
@@ -390,34 +390,34 @@ func notifyFailureText(item board.Item, run *board.Run) (what, next string) {
 			`Confira as labels atuais desta issue no GitHub. Se estiverem corretas, clique em "Aceitar histórico" no painel.`
 	case strings.Contains(lower, "aliviou o controle desta issue"):
 		return "Outro ator aliviou o controle desta issue.",
-			"Revise no GitHub quem alterou as labels ou o controle desta issue. Se estiver correto, desbloqueie e mova o item para continuar."
+			"Revise no GitHub quem alterou as labels ou o controle desta issue. Se estiver correto, desbloqueie e mova a task para continuar."
 	case strings.Contains(lower, "mais de 1.000 edições"):
 		return "A issue tem mais de 1.000 edições e não pode ser verificada automaticamente.",
 			"Abra uma nova issue com o texto atualizado para que a verificação automática possa continuar."
 	case fk == "sensitive" || strings.Contains(lower, "caminhos sensíveis") || strings.Contains(lower, "item sensível"):
 		return "O diff toca caminhos sensíveis.",
-			"Revise as alterações sensíveis no GitHub e, se estiverem corretas, aprove movendo o item para Pronto."
+			"Revise as alterações sensíveis no GitHub e, se estiverem corretas, aprove movendo a task para Pronto."
 	case strings.Contains(lower, "precisa aprovar o conteúdo atual da issue"):
 		return "O conteúdo atual da issue precisa da sua aprovação.",
-			"Leia a versão atual da issue e, se estiver correta, mova o item para Pronto."
+			"Leia a versão atual da issue e, se estiver correta, mova a task para Pronto."
 	case strings.Contains(lower, "mudou fora do despachante"):
 		return "A branch ou o PR da fábrica mudou fora do despachante.",
 			"Confira a branch e o PR no GitHub para ver o que mudou fora da Factory. Desfaça a alteração externa e tente novamente, ou encerre a task."
 	case strings.Contains(lower, "pr foi mesclado durante a revisão"):
 		return "O PR foi mesclado durante a revisão.",
-			"O PR já foi mesclado e não há nova revisão a executar. Confira o item em Homologação."
+			"O PR já foi mesclado e não há nova revisão a executar. Confira a task em Homologação."
 	case strings.Contains(lower, "pr foi fechado sem merge"):
 		return "O PR foi fechado sem merge.",
 			"Reabra o PR no GitHub e tente novamente, ou encerre a task."
 	case strings.Contains(lower, "arquivos protegidos") || strings.Contains(lower, "repositório inseguro"):
 		return "A execução tentou devolver arquivos protegidos ou um repositório inseguro.",
-			`Abra "Ver detalhes técnicos" no painel. Ajuste a tarefa para não alterar arquivos protegidos, links simbólicos ou submódulos e tente novamente.`
+			`Abra "Ver detalhes técnicos" no painel. Ajuste a task para não alterar arquivos protegidos, links simbólicos ou submódulos e tente novamente.`
 	case strings.Contains(lower, "três voltas de ci ou revisão"):
 		return "Foram usadas as três voltas de CI ou revisão.",
-			"Revise os apontamentos do CI e da revisão no GitHub. Para liberar novas rodadas, mova o item para Refinamento."
+			"Revise os apontamentos do CI e da revisão no GitHub. Para liberar novas rodadas, mova a task para Refinamento."
 	case strings.Contains(lower, "excede 120 kib") || strings.Contains(lower, "excede 120kib"):
-		return "O contexto da tarefa excede 120 KiB.",
-			"Reduza o texto da issue ou divida a tarefa em issues menores e tente novamente."
+		return "O contexto da task excede 120 KiB.",
+			"Reduza o texto da issue ou divida a task em issues menores e tente novamente."
 	case strings.Contains(lower, "especificação excede o limite"):
 		return "A especificação excede o limite de tamanho.",
 			"Encurte a issue e tente novamente, ou encerre a task e crie features menores."
@@ -425,14 +425,14 @@ func notifyFailureText(item board.Item, run *board.Run) (what, next string) {
 		return "A especificação retornada é inválida ou a issue mudou.",
 			"Confira se a issue foi editada durante o refinamento. Revise o conteúdo atual e tente novamente."
 	case strings.Contains(lower, "limite de execuções deste item atingido"):
-		return "Este item atingiu o limite máximo de 50 execuções.",
+		return "Esta task atingiu o limite máximo de 50 execuções.",
 			"Abra uma nova issue para continuar o trabalho."
 	case strings.Contains(lower, "limite rígido de tokens") || strings.Contains(lower, "run_token_limit"):
 		return "A execução atingiu o limite rígido de tokens (run_token_limit).",
-			"Divida a tarefa em partes menores ou aumente o limite run_token_limit na configuração da Factory antes de tentar novamente."
+			"Divida a task em partes menores ou aumente o limite run_token_limit na configuração da Factory antes de tentar novamente."
 	case fk == "budget_exceeded" || fk == "usage_missing" || strings.Contains(lower, "excedeu a reserva de tokens"):
 		return "O uso de tokens excedeu a reserva ou não foi confirmado.",
-			"Verifique o limite de reserva de tokens na configuração da Factory ou divida a tarefa em partes menores antes de tentar novamente."
+			"Verifique o limite de reserva de tokens na configuração da Factory ou divida a task em partes menores antes de tentar novamente."
 	case strings.Contains(lower, "limite de memória do ambiente de trabalho"):
 		return "A execução ultrapassou o limite de memória do ambiente de trabalho.",
 			"Rode testes e builds com menos paralelismo e tente novamente."
@@ -447,7 +447,7 @@ func notifyFailureText(item board.Item, run *board.Run) (what, next string) {
 			"Leia o resumo do Engineer no painel para entender o impedimento. Resolva a pendência na issue e tente novamente."
 	case strings.Contains(lower, "árvore sem alterações"):
 		return "O Engineer devolveu uma árvore sem alterações.",
-			"Confira se a tarefa já estava resolvida ou se a especificação ficou vaga. Ajuste a issue se preciso e tente novamente."
+			"Confira se a task já estava resolvida ou se a especificação ficou vaga. Ajuste a issue se preciso e tente novamente."
 	case strings.Contains(lower, "política de caminhos sensíveis"):
 		return "A política de caminhos sensíveis da branch padrão está indisponível ou inválida.",
 			"Corrija ou restaure o arquivo factory.yaml na branch padrão do repositório e tente novamente."
@@ -484,9 +484,9 @@ func notifyFailureText(item board.Item, run *board.Run) (what, next string) {
 		return "O provedor não reconheceu o modelo.", "Confira o nome do modelo configurado para este papel na tela Agentes antes de tentar novamente."
 	case fk == "timeout" || strings.Contains(lower, "tempo limite") || strings.Contains(lower, "timeout"):
 		return "A execução atingiu o tempo limite.",
-			`Abra "Ver detalhes técnicos" no painel para ver onde parou e divida a tarefa ou tente novamente.`
+			`Abra "Ver detalhes técnicos" no painel para ver onde parou e divida a task ou tente novamente.`
 	case fk == "human_input" || strings.Contains(lower, "entrada humana"):
-		return "O agente pediu entrada humana; o despachante só executa tarefas autônomas.",
+		return "O agente pediu entrada humana; o despachante só executa tasks autônomas.",
 			"Responda às dúvidas na própria issue para deixá-la completa e tente novamente."
 	case fk == "factory" || strings.Contains(lower, "infraestrutura da factory") || strings.Contains(lower, "recusada pelo launcher"):
 		return "A execução falhou na infraestrutura da Factory.",
@@ -660,9 +660,9 @@ func (s *Service) emitItemTransitionLocked(item board.Item, prev notifiedItem, p
 		case cur.Blocked:
 			n.headline, n.action = notifyFailureText(item, item.Run)
 		case item.Sensitive:
-			n.headline, n.action = "Item sensível aguardando aprovação", "Revise o item e aprove para Pronto no painel."
+			n.headline, n.action = "Task sensível aguardando aprovação", "Revise a task e aprove para Pronto no painel."
 		default:
-			n.headline, n.action = "Especificação pronta para aprovar", "Revise o item e aprove para Pronto no painel."
+			n.headline, n.action = "Especificação pronta para aprovar", "Revise a task e aprove para Pronto no painel."
 		}
 		return s.enqueueNoticeLocked("needs_owner", n, false, now)
 
@@ -677,17 +677,17 @@ func (s *Service) emitItemTransitionLocked(item board.Item, prev notifiedItem, p
 	// Priority 2: something ended
 	n.icon = "✅"
 	if cur.ClosedOutcome == closeOutcomeCancelled && prevExists && prev.ClosedOutcome != closeOutcomeCancelled {
-		n.headline, n.note = "Tarefa cancelada", "Encerrada pelo dono."
+		n.headline, n.note = "Task cancelada", "Encerrada pelo dono."
 		return s.enqueueNoticeLocked("done", n, true, now)
 	}
 	if cur.Stage == "done" && prevExists && prev.Stage != "done" {
-		n.headline = "Tarefa concluída"
+		n.headline = "Task concluída"
 		return s.enqueueNoticeLocked("done", n, false, now)
 	}
 	if cur.Merged && prevExists && !prev.Merged && prev.Stage != "staging" && prev.Stage != "done" && cur.Stage != "done" {
 		n.headline = fmt.Sprintf("PR #%d mesclado", cur.PRNumber)
 		if s.projects[item.Repo].DeployActor == "" {
-			n.note = "O código já está na branch principal. Este projeto ainda não tem homologação configurada, e nada será publicado: conclua a tarefa no painel."
+			n.note = "O código já está na branch principal. Este projeto ainda não tem homologação configurada, e nada será publicado: conclua a task no painel."
 		}
 		n.external = prButton
 		return s.enqueueNoticeLocked("done", n, false, now)
@@ -807,12 +807,12 @@ func (s *Service) emitCauseGroupSummaryLocked(g causeGroupState, now time.Time) 
 	}
 	action := g.OwnerAction
 	if action == "" {
-		action = "Abra o painel para revisar as tarefas afetadas."
+		action = "Abra o painel para revisar as tasks afetadas."
 	}
 	return s.enqueueNoticeLocked("problem", notice{
-		icon: "🚨", headline: fmt.Sprintf("%d tarefas pararam pela mesma causa", len(g.Items)),
+		icon: "🚨", headline: fmt.Sprintf("%d tasks pararam pela mesma causa", len(g.Items)),
 		fields: problemFields(typeLabel, actor), action: action,
-		detailTitle: "Tarefas afetadas", list: shown, link: s.cfg.Origin,
+		detailTitle: "Tasks afetadas", list: shown, link: s.cfg.Origin,
 	}, false, now)
 }
 
