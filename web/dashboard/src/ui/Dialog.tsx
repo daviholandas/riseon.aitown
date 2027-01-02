@@ -16,6 +16,7 @@ interface DialogProps {
 // and an inline error banner for server refusals.
 export function Dialog({ title, onClose, error, busy = false, children, footer, describedBy }: DialogProps) {
   const ref = useRef<HTMLDialogElement>(null);
+  const pressedOnBackdrop = useRef(false);
   const onCloseRef = useRef(onClose);
   const busyRef = useRef(busy);
   const titleId = useId();
@@ -52,8 +53,13 @@ export function Dialog({ title, onClose, error, busy = false, children, footer, 
       aria-labelledby={titleId}
       aria-describedby={describedBy}
       aria-busy={busy ? 'true' : undefined}
+      onPointerDown={(ev) => {
+        pressedOnBackdrop.current = ev.target === ref.current;
+      }}
       onClick={(ev) => {
-        if (ev.target === ref.current && !busy) onClose();
+        const startedOnBackdrop = pressedOnBackdrop.current;
+        pressedOnBackdrop.current = false;
+        if (startedOnBackdrop && ev.target === ref.current && !busy) onClose();
       }}
     >
       <div className="ta-dialog-head">

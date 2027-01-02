@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   PRIORITIES,
+  PROJECT_PAUSED_RESUME_NOTE,
   STAGES,
   TYPES,
   actions,
   agentText,
   isClosed,
+  isProjectPaused,
   itemKey,
   renderSafeMarkdown,
   sanitizeSingleLine,
@@ -17,36 +19,9 @@ import {
 } from '../../../js/app/shell.js';
 import { t } from '../../i18n';
 import { Dialog } from '../../ui/Dialog';
+import { RESERVED_MARKERS, splitTaskBody, stripGeneratedBlocks } from '../body';
 
-const SPEC_MARKER = '\n\n<!-- aitown:lead-spec -->\n';
-const GENERATED_MARKERS = ['<!-- aitown:division -->\n', '<!-- aitown:plan -->\n'];
-const RESERVED_MARKERS = [
-  '<!-- aitown:lead-spec -->',
-  '<!-- aitown:division -->',
-  '<!-- /aitown:division -->',
-  '<!-- aitown:plan -->',
-  '<!-- /aitown:plan -->',
-];
 const encoder = new TextEncoder();
-
-// Mirrors splitTaskBody in internal/dispatch/task_edit.go so generated blocks are never shown or sent.
-function splitTaskBody(body: string): { description: string; spec: string; hasSpec: boolean } {
-  let idx = body.indexOf(SPEC_MARKER);
-  let source = body;
-  if (idx < 0) {
-    source = body.replaceAll('\r\n', '\n');
-    idx = source.indexOf(SPEC_MARKER);
-    if (idx < 0) return { description: body, spec: '', hasSpec: false };
-  }
-  const description = source.slice(0, idx);
-  const after = source.slice(idx + SPEC_MARKER.length);
-  let cut = after.length;
-  for (const marker of GENERATED_MARKERS) {
-    const pos = after.indexOf(marker);
-    if (pos >= 0 && pos < cut) cut = pos;
-  }
-  return { description, spec: after.slice(0, cut), hasSpec: true };
-}
 
 function hasReservedMarker(text: string): boolean {
   return RESERVED_MARKERS.some((marker) => text.includes(marker));
@@ -268,6 +243,8 @@ function ApproveDialog({ task, pending, onClose }: { task: TaskDetail; pending: 
   const [shownVersion, setShownVersion] = useState(task.content_version);
   const [error, setError] = useState<string | null>(null);
   const versionChanged = Boolean(task.content_version && shownVersion && task.content_version !== shownVersion);
+  const paused = isProjectPaused(task, state.projects.data?.projects);
+  const previewBody = stripGeneratedBlocks(task.body_markdown || '');
   const parts = task.plan?.parts || [];
   const warnings = task.plan?.warnings || [];
 
@@ -322,11 +299,16 @@ function ApproveDialog({ task, pending, onClose }: { task: TaskDetail; pending: 
           {t('taskActions.approveChangedNotice')}
         </p>
       )}
+      {paused && (
+        <p className="ta-inline-notice" role="status">
+          {PROJECT_PAUSED_RESUME_NOTE}
+        </p>
+      )}
 
       <div className="ta-approve-preview" tabIndex={0} aria-label={t('taskActions.approvePreviewLabel')}>
         <h3>{sanitizeSingleLine(task.title)}</h3>
-        {task.body_markdown && task.body_markdown.trim() ? (
-          <SafeMarkdown text={task.body_markdown} />
+        {previewBody ? (
+          <SafeMarkdown text={previewBody} />
         ) : (
           <p className="owner-card-copy">{t('taskActions.approveEmptyBody')}</p>
         )}

@@ -5,6 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createMockServer, DEV_PASSWORD } from './server.mjs';
 import { launchBrowser } from './cdp.mjs';
+import { splitTaskBody, stripGeneratedBlocks } from '../src/task/body.ts';
 
 let mock;
 let browser;
@@ -149,6 +150,54 @@ test.after(async () => {
   if (mock) await mock.close();
 });
 
+test('body helpers: splitTaskBody and stripGeneratedBlocks drop only exact closed markers', () => {
+  const withBlocks = [
+    'Descrição da task.',
+    '<!-- comentário do dono: não apagar -->',
+    '',
+    '<!-- aitown:lead-spec -->',
+    '## Especificação',
+    'Texto da spec.',
+    '<!-- aitown:division -->',
+    '## Division',
+    'Duas partes.',
+    '<!-- /aitown:division -->',
+    '<!-- aitown:plan -->',
+    '{"parts":[{"id":"a"}]}',
+    '<!-- /aitown:plan -->',
+    '<!-- nota final -->',
+  ].join('\n');
+
+  const split = splitTaskBody(withBlocks);
+  assert.equal(split.hasSpec, true);
+  assert.match(split.description, /<!-- comentário do dono: não apagar -->/);
+  assert.equal(split.spec.includes('aitown:division'), false);
+  assert.equal(split.spec.includes('aitown:plan'), false);
+
+  const stripped = stripGeneratedBlocks(withBlocks);
+  assert.equal(stripped.includes('aitown:lead-spec'), false);
+  assert.equal(stripped.includes('aitown:division'), false);
+  assert.equal(stripped.includes('aitown:plan'), false);
+  assert.equal(stripped.includes('{"parts"'), false);
+  assert.match(stripped, /Descrição da task\./);
+  assert.match(stripped, /## Especificação/);
+  assert.match(stripped, /Texto da spec\./);
+  assert.match(stripped, /<!-- comentário do dono: não apagar -->/);
+  assert.match(stripped, /<!-- nota final -->/);
+
+  // Unclosed opening marker keeps the marker and everything after it visible.
+  const unclosed = 'Intro\n<!-- aitown:plan -->\n{"parts":[]}\n<!-- instrução escondida -->';
+  assert.equal(stripGeneratedBlocks(unclosed), unclosed);
+
+  // Non-exact marker lines stay visible.
+  const nonExact = 'Antes\n<!-- aitown:plan --> extra\n<!-- aitown:lead-spec extra -->';
+  assert.equal(stripGeneratedBlocks(nonExact), nonExact);
+
+  // CRLF line endings normalize cleanly.
+  const crlf = 'Desc\r\n\r\n<!-- aitown:lead-spec -->\r\nSpec\r\n<!-- aitown:plan -->\r\n{}\r\n<!-- /aitown:plan -->\r\n';
+  assert.equal(stripGeneratedBlocks(crlf), 'Desc\n\nSpec');
+});
+
 test('OwnerCard renders nothing when nothing waits for owner (#601, #602, #610)', async () => {
   await setScenario('task');
   for (const num of [601, 602, 610]) {
@@ -173,7 +222,7 @@ test('Problem panel (#604 and traces #401): type, actor, reason, extras, actions
   })()`);
   assert.equal(info604.hasRailCrit, true);
   assert.match(info604.text, /Tipo: Task/);
-  assert.match(info604.text, /Quem age agora: owner/);
+  assert.match(info604.text, /Quem age agora: você/);
   assert.match(info604.text, /O teste de integração falhou\./);
   assert.equal(info604.detailsOpen, false, 'risks and tests details must start closed');
   assert.ok(info604.buttons.includes('Tentar novamente'));
@@ -348,15 +397,25 @@ test('Readiness card (#605): validation, refusal keeps draft, live update keeps 
     return {
       text: card?.textContent || '',
       radios: card?.querySelectorAll('input[type="radio"]').length || 0,
+      checkedQ1: card?.querySelectorAll('input[type="radio"][name="rd-q1"]:checked').length || 0,
+      hasQ1Text: Boolean(card?.querySelector('#rd-text-q1')),
+      hasQ2Text: Boolean(card?.querySelector('#rd-text-q2')),
       detailsOpen: Boolean(det?.open),
     };
   })()`);
-  assert.match(init.text, /Perguntas de prontidão/);
+  assert.match(init.text, /O Lead precisa de respostas/);
   assert.match(init.text, /De qual sistema vêm os dados do relatório\?/);
   assert.match(init.text, /Como você confere que o relatório está certo\?/);
   assert.match(init.text, /Respostas anteriores \(1\)/);
   assert.equal(init.detailsOpen, false);
+  assert.equal(init.checkedQ1, 0, 'with options nothing starts selected');
+  assert.equal(init.hasQ1Text, false, 'text box hidden until "Outra resposta" is chosen');
+  assert.equal(init.hasQ2Text, true, 'without options text box is always visible');
   assert.ok(init.radios >= 4);
+
+  // Choosing "Outra resposta" reveals the free text box for q1
+  await browser.evalJs(`Array.from(document.querySelectorAll('.owner-radio-row')).find((l) => l.textContent.includes('Outra resposta'))?.querySelector('input').click()`);
+  await browser.waitFor(`document.querySelector('#rd-text-q1')`);
 
   // Submit empty shows inline errors near unanswered questions
   await browser.evalJs(`document.querySelector('.owner-card button[type="submit"]').click()`);
@@ -447,12 +506,56 @@ test('Owner turn (#607) and approve spec (#606) cards, plus edit and approval di
   await browser.waitFor(`document.querySelector('dialog.ta-dialog .ta-inline-notice')?.textContent.includes('rascunho foi mantido')`);
   assert.equal(await browser.evalJs(`document.querySelector('#ta-edit-title').value`), 'Novo título 606');
 
+  // Dragging from inside a field and releasing on backdrop must NOT close the dialog
+  const dragBox = await browser.evalJs(`(() => {
+    const r = document.querySelector('#ta-edit-title').getBoundingClientRect();
+    return { x: r.left + 20, y: r.top + r.height / 2 };
+  })()`);
+  await browser.send('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', x: dragBox.x, y: dragBox.y, clickCount: 1 });
+  await browser.send('Input.dispatchMouseEvent', { type: 'mouseMoved', button: 'left', x: 4, y: 4 });
+  await browser.send('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', x: 4, y: 4, clickCount: 1 });
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(await browser.evalJs(`Boolean(document.querySelector('dialog.ta-dialog[open]'))`), true, 'drag release on backdrop must not close dialog');
+  assert.equal(await browser.evalJs(`document.querySelector('#ta-edit-title').value`), 'Novo título 606');
+
   // Submit stale edit -> server refuses 409, dialog stays open with error text
   await browser.evalJs(`document.querySelector('dialog.ta-dialog button[type="submit"]').click()`);
   await browser.waitFor(`document.querySelector('dialog.ta-dialog .ta-error-banner')?.textContent.includes('mudou no GitHub')`);
   assert.equal(await browser.evalJs(`Boolean(document.querySelector('dialog.ta-dialog[open]'))`), true);
   await press('Escape', { keyCode: 27 });
   await browser.waitFor(`!document.querySelector('dialog.ta-dialog[open]')`);
+
+  // Approve dialog on #606 strips generated markers & JSON, and shows paused note when project is paused
+  await setInterceptedDetail(
+    {
+      repo: 'octo-org/example',
+      number: 606,
+      title: 'Cobrança recorrente',
+      stage: 'refining',
+      owner_action: 'approve_spec',
+      allowed_moves: ['ready'],
+      content_version: 'v-606',
+      body_markdown: 'Texto visível.\n<!-- comentário do autor -->\n\n<!-- aitown:lead-spec -->\n## Especificação\nCriar cobrança.\n<!-- aitown:plan -->\n{"parts":[]}\n<!-- /aitown:plan -->\n',
+      plan: { parts: [] },
+    },
+    { projects: [{ repo: 'octo-org/example', paused: true }] },
+  );
+  await post('/__dev/trigger-sse', {});
+  await browser.waitFor(`window.__factoryState.detail.data?.content_version === 'v-606' && window.__factoryState.projects.data?.projects?.[0]?.paused === true`);
+  await browser.evalJs(`document.querySelector('[data-focus-key="approve-open-dialog"]').click()`);
+  await browser.waitFor(`document.querySelector('.ta-approve-preview')`);
+  const approvePreview = await browser.evalJs(`({
+    preview: document.querySelector('.ta-approve-preview').textContent,
+    dialog: document.querySelector('dialog.ta-dialog').textContent,
+  })`);
+  assert.equal(approvePreview.preview.includes('aitown:lead-spec'), false);
+  assert.equal(approvePreview.preview.includes('aitown:plan'), false);
+  assert.equal(approvePreview.preview.includes('{"parts"'), false);
+  assert.match(approvePreview.preview, /<!-- comentário do autor -->/);
+  assert.match(approvePreview.dialog, /O projeto está pausado: a execução só começa quando o projeto for retomado\./);
+  await press('Escape', { keyCode: 27 });
+  await browser.waitFor(`!document.querySelector('dialog.ta-dialog[open]')`);
+  await clearIntercept();
 
   // Clean #606 approve dialog test on default #101 (moved from test-browser.mjs)
   await setScenario('default');
@@ -531,7 +634,7 @@ test('Move/Return, Archive, Delete, Follow-up dialogs and TaskActionsMenu visibi
   // #609: done task has only follow_up and archive
   await openTask(609);
   const note609 = await browser.evalJs(`document.querySelector('.owner-note')?.textContent || ''`);
-  assert.match(note609, /Tarefa encerrada: Concluída/);
+  assert.match(note609, /Task encerrada: Concluída/);
   await openSidebar();
   const menu609 = await browser.evalJs(`Array.from(document.querySelectorAll('.ta-menu-group button')).map((b) => b.textContent.trim())`);
   assert.deepEqual(menu609, ['Continuar em nova task', 'Arquivar']);
@@ -611,7 +714,7 @@ test('Owner merge (#53 at 390px), close task dialog (#105), and finish without s
     document.querySelector('dialog[open] #close-task-pr').click();
     Array.from(document.querySelectorAll('dialog[open] .modal-actions button')).find((b) => b.textContent.includes('Encerrar task')).click();
   `);
-  await browser.waitFor(`document.querySelector('.owner-note')?.textContent.includes('Tarefa encerrada: Cancelada')`);
+  await browser.waitFor(`document.querySelector('.owner-note')?.textContent.includes('Task encerrada: Cancelada')`);
   const closedText = await browser.evalJs(`document.querySelector('.owner-note').textContent`);
   assert.match(closedText, /O PR aberto foi fechado sem mesclar/);
   await openSidebar();
@@ -662,6 +765,7 @@ test('Owner merge (#53 at 390px), close task dialog (#105), and finish without s
   await browser.evalJs(`window.location.hash = '#item/octo-org/example/995'`);
   await browser.waitFor(`window.__factoryState.detail.data?.number === 995 && document.querySelector('.owner-card')?.textContent.includes('Aceitar histórico')`);
   assert.match(await browser.evalJs(`document.querySelector('.owner-card')?.textContent || ''`), /Aceitar histórico/);
+  assert.match(await browser.evalJs(`document.querySelector('.owner-card')?.textContent || ''`), /A factory não conseguiu/);
 
   await setInterceptedDetail({
     repo: 'octo-org/example',

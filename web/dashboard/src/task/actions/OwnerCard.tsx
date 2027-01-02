@@ -45,11 +45,22 @@ const TOPIC_KEYS: Record<string, MessageKey> = {
   other: 'taskActions.topic.other',
 };
 
+const ACTOR_KEYS: Record<string, MessageKey> = {
+  owner: 'taskActions.actor.owner',
+  factory: 'taskActions.actor.factory',
+  lead: 'taskActions.actor.lead',
+};
+
 const NA_VALUE = 'Não se aplica';
 
 function topicLabel(topic: string): string {
   const key = TOPIC_KEYS[topic];
   return key ? t(key) : sanitizeSingleLine(topic);
+}
+
+function actorLabel(actor: string): string {
+  const key = ACTOR_KEYS[actor.toLowerCase()];
+  return key ? t(key) : sanitizeSingleLine(actor);
 }
 
 function ProblemCard({
@@ -128,7 +139,7 @@ function ProblemCard({
 
       {prob && (
         <div className="owner-card-meta">
-          <span>{t('taskActions.problemActor', { actor: prob.actor })}</span>
+          <span>{t('taskActions.problemActor', { actor: actorLabel(prob.actor) })}</span>
           <span className={prob.needsOwner ? 'owner-card-need' : undefined}>
             {prob.needsOwner
               ? t('taskActions.problemOwnerNeed', { action: prob.ownerAction })
@@ -297,7 +308,7 @@ function ProblemCard({
   );
 }
 
-type ReadinessChoice = { mode: 'option' | 'other' | 'na'; option: string; text: string };
+type ReadinessChoice = { mode: 'none' | 'option' | 'other' | 'na'; option: string; text: string };
 
 function ReadinessCard({ task, pending }: { task: TaskDetail; pending: boolean }) {
   const questions = task.readiness?.questions || [];
@@ -307,20 +318,26 @@ function ReadinessCard({ task, pending }: { task: TaskDetail; pending: boolean }
   const [formError, setFormError] = useState<string | null>(null);
   const formRef = useRef<HTMLFormElement>(null);
 
-  const getDraft = (qId: string, hasOptions: boolean): ReadinessChoice =>
-    drafts[qId] ?? { mode: hasOptions ? 'other' : 'other', option: '', text: '' };
+  const emptyDraft = (hasOptions: boolean): ReadinessChoice => ({
+    mode: hasOptions ? 'none' : 'other',
+    option: '',
+    text: '',
+  });
+
+  const getDraft = (qId: string, hasOptions: boolean): ReadinessChoice => drafts[qId] ?? emptyDraft(hasOptions);
 
   const resolveAnswer = (qId: string, hasOptions: boolean): string => {
     const d = getDraft(qId, hasOptions);
     if (d.mode === 'na') return NA_VALUE;
     if (d.mode === 'option' && d.option) return d.option;
-    return d.text.trim();
+    if (d.mode === 'other') return d.text.trim();
+    return '';
   };
 
   const updateDraft = (qId: string, hasOptions: boolean, patch: Partial<ReadinessChoice>) => {
     setDrafts((prev) => ({
       ...prev,
-      [qId]: { ...(prev[qId] ?? { mode: hasOptions ? 'other' : 'other', option: '', text: '' }), ...patch },
+      [qId]: { ...(prev[qId] ?? emptyDraft(hasOptions)), ...patch },
     }));
     setFieldErrors((prev) => {
       if (!prev[qId]) return prev;

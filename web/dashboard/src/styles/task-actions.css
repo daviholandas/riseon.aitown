@@ -216,13 +216,14 @@
   display: flex;
   align-items: flex-start;
   gap: 8px;
+  box-sizing: border-box;
   min-height: 44px;
-  padding: 8px 10px;
+  padding: 12px 10px;
   border: 1px solid var(--af-border-subtle);
   border-radius: 8px;
   background: var(--af-bg-surface);
   font-size: 13px;
-  line-height: 1.35;
+  line-height: 1.385;
   color: var(--af-ink-primary);
   cursor: pointer;
 }
@@ -233,7 +234,9 @@
 }
 
 .owner-radio-row input {
-  margin-top: 2px;
+  width: 14px;
+  height: 14px;
+  margin: 2px 0 0;
   accent-color: var(--af-forge);
   flex-shrink: 0;
 }

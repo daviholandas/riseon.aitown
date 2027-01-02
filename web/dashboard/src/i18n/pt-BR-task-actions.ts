@@ -16,13 +16,16 @@ export const taskActions = {
 
   // OwnerCard: accept_history
   'taskActions.historyChip': 'Aceitar histórico',
-  'taskActions.historyText': 'O despachante não conseguiu confirmar quem alterou as labels desta issue. Confirme para liberar a task.',
+  'taskActions.historyText': 'A factory não conseguiu confirmar quem alterou as labels desta issue. Confirme para liberar a task.',
   'taskActions.acceptHistory': 'Aceitar histórico',
 
   // OwnerCard: problem panel (renderProblemPanel)
   'taskActions.problemWhere': 'Onde falhou: {where}',
   'taskActions.problemType': 'Tipo: {type}',
   'taskActions.problemActor': 'Quem age agora: {actor}',
+  'taskActions.actor.owner': 'você',
+  'taskActions.actor.factory': 'Factory',
+  'taskActions.actor.lead': 'Lead',
   'taskActions.problemOwnerNeed': 'Você precisa agir: {action}',
   'taskActions.problemNoAction': 'Nenhuma ação necessária agora.',
   'taskActions.problemReason': 'Motivo',
@@ -48,7 +51,7 @@ export const taskActions = {
   'taskActions.answerRequired': 'Escreva uma resposta antes de enviar.',
 
   // OwnerCard: readiness questions
-  'taskActions.readinessChip': 'Perguntas de prontidão',
+  'taskActions.readinessChip': 'O Lead precisa de respostas',
   'taskActions.readinessLead': 'Responda todas as perguntas para o Lead continuar.',
   'taskActions.readinessOther': 'Outra resposta',
   'taskActions.readinessOtherPlaceholder': 'Escreva sua resposta…',
@@ -91,7 +94,7 @@ export const taskActions = {
 
   // OwnerCard: neutral mono lines
   'taskActions.removed': 'Issue removida: a execução foi parada e a vaga foi liberada.',
-  'taskActions.closedBanner': 'Tarefa encerrada: {outcome}',
+  'taskActions.closedBanner': 'Task encerrada: {outcome}',
   'taskActions.closedPrClosed': 'O PR aberto foi fechado sem mesclar. O código foi preservado.',
   'taskActions.closedPrOpen': 'O PR #{number} permanece aberto (não foi fechado nem mesclado).',
   'taskActions.closedDefault': 'Nenhuma alteração foi mesclada, publicada ou apagada.',
@@ -145,7 +148,7 @@ export const taskActions = {
   // Archive dialog
   'taskActions.archiveTitle': 'Arquivar task #{number}',
   'taskActions.archiveOpenWarning': 'Esta task está aberta: ao arquivar, ela será cancelada e removida do Board.',
-  'taskActions.archiveClosedNote': 'A task sai do Board e fica guardada no Arquivo.',
+  'taskActions.archiveClosedNote': 'A task sai do Board e fica guardada em Arquivadas.',
   'taskActions.archiveReasonLabel': 'Motivo (opcional)',
   'taskActions.archiveReasonPlaceholder': 'Ex.: não é mais prioridade…',
   'taskActions.archiveSubmit': 'Arquivar task',
