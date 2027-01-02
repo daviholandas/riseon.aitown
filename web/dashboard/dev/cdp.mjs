@@ -21,12 +21,26 @@ function findChrome() {
   throw new Error('No Chromium/Chrome binary found. Set CHROME_BIN.');
 }
 
-async function waitForDebuggerUrl(port, timeoutMs = 15_000) {
+// Chrome picks a free port and writes it to this file, so parallel browsers never collide.
+function readDebuggerPort(userDataDir) {
+  try {
+    const [port] = fs.readFileSync(path.join(userDataDir, 'DevToolsActivePort'), 'utf8').split('\n');
+    return Number(port) || 0;
+  } catch {
+    return 0;
+  }
+}
+
+async function waitForDebuggerUrl(proc, userDataDir, timeoutMs = 60_000) {
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
+    if (proc.exitCode !== null || proc.signalCode !== null) {
+      throw new Error(`Chrome stopped before it was ready (${proc.signalCode ?? proc.exitCode}).`);
+    }
+    const port = readDebuggerPort(userDataDir);
     try {
-      const res = await fetch(`http://127.0.0.1:${port}/json/list`);
-      if (res.ok) {
+      const res = port ? await fetch(`http://127.0.0.1:${port}/json/list`) : null;
+      if (res?.ok) {
         const targets = await res.json();
         const page = targets.find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
         if (page) return page.webSocketDebuggerUrl;
@@ -42,7 +56,6 @@ async function waitForDebuggerUrl(port, timeoutMs = 15_000) {
 export async function launchBrowser() {
   const chromeBin = findChrome();
   const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'factory-dash-chrome-'));
-  const port = 9222 + Math.floor(Math.random() * 600);
 
   const proc = spawn(
     chromeBin,
@@ -52,7 +65,7 @@ export async function launchBrowser() {
       '--disable-gpu',
       '--disable-dev-shm-usage',
       '--disable-extensions',
-      `--remote-debugging-port=${port}`,
+      '--remote-debugging-port=0',
       `--user-data-dir=${userDataDir}`,
       'about:blank',
     ],
@@ -65,7 +78,7 @@ export async function launchBrowser() {
   const eventListeners = new Map();
 
   try {
-    const wsUrl = await waitForDebuggerUrl(port);
+    const wsUrl = await waitForDebuggerUrl(proc, userDataDir);
     ws = new WebSocket(wsUrl);
     await new Promise((resolve, reject) => {
       ws.addEventListener('open', resolve, { once: true });
