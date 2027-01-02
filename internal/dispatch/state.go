@@ -75,6 +75,9 @@ type record struct {
 	// The plan of the task (docs/v2/orchestration.md): PlanDigest names the block the factory wrote in the
 	// specification.
 	PlanDigest string `json:",omitempty"`
+	// Division choice of the owner (issue #145).
+	Division       *board.DivisionChoice `json:",omitempty"`
+	DivisionEvents []board.Event         `json:",omitempty"`
 	// The parts of the task and the Lead turns (parts*.go, lead_turn*.go).
 	Plan    *taskPlan        `json:",omitempty"`
 	LeadRec *record          `json:",omitempty"` // the runs and counters of the Lead turns

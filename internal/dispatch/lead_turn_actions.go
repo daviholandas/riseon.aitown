@@ -157,6 +157,10 @@ func (s *Service) applyLeadAction(ctx context.Context, c card, r *record, a *boa
 		if err != nil {
 			return "Agente não permitido para o Engineer.", false
 		}
+		entry, ok := s.resolveAllowedAgentLocked(r, entry)
+		if !ok {
+			return "Agente fora da lista de agentes escolhidos pelo dono.", false
+		}
 		agent := board.Agent{CLI: entry.CLI, Provider: entry.Provider, Model: entry.Model}
 		if p.Agent != nil && *p.Agent == agent {
 			return "A parte já é desse agente.", false
@@ -242,6 +246,9 @@ func (s *Service) addParts(r *record, replaced *planPart, specs []board.PartSpec
 		budgets = append(budgets, spec.TokenBudget)
 	}
 	if problems := checkParts(whole); len(problems) > 0 {
+		return "As partes novas não seguem as regras do plano: " + problems[0].Field + " " + problems[0].Problem + "."
+	}
+	if problems := s.checkPartsAllowedLocked(r, whole[len(whole)-len(specs):]); len(problems) > 0 {
 		return "As partes novas não seguem as regras do plano: " + problems[0].Field + " " + problems[0].Problem + "."
 	}
 	if problems := checkBudgets(budgets, s.cfg.TaskTokenLimit-r.taskTokens(s.cfg.RunTokenReserve)); len(problems) > 0 {

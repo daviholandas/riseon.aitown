@@ -241,22 +241,44 @@ func checkBudgets(budgets []int64, left int64) []board.RunProblem {
 	return nil
 }
 
-// checkLeadPlanLocked checks the plan in the answer of the Lead. Without the agent runtime the field is not part of
-// the contract.
+// checkLeadPlanLocked checks the division reason and the plan in the answer of the Lead. Without the agent runtime
+// neither field is part of the contract.
 func (s *Service) checkLeadPlanLocked(r *record, o leadOutput) []board.RunProblem {
 	if !s.agentMode() {
+		extra := 0
 		if o.HasPlan {
+			extra++
+		}
+		if o.HasDivisionReason {
+			extra++
+		}
+		if extra == 1 {
 			return []board.RunProblem{{Field: "$", Problem: "há 1 campo não permitido pelo contrato"}}
+		}
+		if extra > 1 {
+			return []board.RunProblem{{Field: "$", Problem: fmt.Sprintf("há %d campos não permitidos pelo contrato", extra)}}
 		}
 		return nil
 	}
-	texts := append([]string{o.Summary}, o.Criteria...)
+	if !o.HasDivisionReason {
+		return []board.RunProblem{{Field: "division_reason", Problem: "campo obrigatório ausente"}}
+	}
+	if strings.TrimSpace(o.DivisionReason) == "" {
+		return []board.RunProblem{{Field: "division_reason", Problem: "tem 0 caractere(s); o mínimo é 1"}}
+	}
+	texts := append([]string{o.Summary, o.DivisionReason}, o.Criteria...)
 	texts = append(append(texts, o.Questions...), o.Reasons...)
 	if o.Spec != nil {
 		texts = append(texts, *o.Spec)
 	}
-	if slices.ContainsFunc(texts, hasPlanMarker) {
+	if slices.ContainsFunc(texts, hasSpecBlockMarker) {
 		return []board.RunProblem{{Field: "$", Problem: "não pode conter os marcadores do bloco do plano"}}
+	}
+	if strings.Contains(o.DivisionReason, "<!--") {
+		return []board.RunProblem{{Field: "division_reason", Problem: "não pode conter comentário HTML"}}
+	}
+	if r.divisionMode() == board.DivisionSingle && o.Plan != nil {
+		return []board.RunProblem{{Field: "plan", Problem: "deve ser null quando o dono escolheu um agente só"}}
 	}
 	if !dividesWork(o.Plan) {
 		return nil
@@ -265,6 +287,9 @@ func (s *Service) checkLeadPlanLocked(r *record, o leadOutput) []board.RunProble
 		return []board.RunProblem{{Field: "plan.contract", Problem: "não pode conter comentário HTML"}}
 	}
 	if problems := checkParts(o.Plan.Parts); len(problems) > 0 {
+		return problems
+	}
+	if problems := s.checkPartsAllowedLocked(r, o.Plan.Parts); len(problems) > 0 {
 		return problems
 	}
 	budgets := make([]int64, len(o.Plan.Parts))
@@ -466,50 +491,57 @@ func approvedPlan(body, want string) (*planSpec, error) {
 	return p, nil
 }
 
-// planPrompt tells the Lead when to divide the work, with which agents and with how much. It is empty without an
-// agent runtime. The caller holds s.mu.
+// planPrompt tells the Lead how to decide on dividing the work, with which agents and with how much. It is empty
+// without an agent runtime. The caller holds s.mu.
 func (s *Service) planPrompt(r *record) string {
 	if !s.agentMode() {
 		return ""
 	}
-	schema := getRoleSchema("lead").raw.Properties["plan"]
+	props := getRoleSchema("lead").raw.Properties
 	var b strings.Builder
-	b.WriteString("\n\nDividing the work (the optional \"plan\" field):\n")
-	b.WriteString("Divide only work that has independent pieces with a clear interface between them, so that agents work at the same time and each piece can be built and checked alone. Do not divide small or sequential work: leave \"plan\" null and one agent does the whole task. In a plan, \"contract\" is the interfaces between the parts and every part receives it. Each part has an id, a title, the task of its agent, the files (paths or globs) it may change, its acceptance criteria, the ids it depends_on (it starts when they are joined), an agent or null for the configured order, and a token_budget. Parts that can run at the same time must not change the same file. The parts end in one branch and one pull request.\n")
-	fmt.Fprintf(&b, "- plan: %s\n", describeSchema(schema))
+	b.WriteString("\n\nDividing the work (\"division_reason\" required, \"plan\" optional):\n")
+	b.WriteString(s.divisionPrompt(r))
+	b.WriteString("Divide when work splits into independent pieces with a clear contract (parallel progress and focused diffs). Keep a single agent when work is small, sequential, or tightly coupled. In both cases, explain why in \"division_reason\" in Brazilian Portuguese (1 to 400 characters). In a plan, \"contract\" is the interfaces between the parts and every part receives it. Each part has an id, a title, the task of its agent, the files (paths or globs) it may change, its acceptance criteria, the ids it depends_on (it starts when they are joined), an agent or null for the configured order, and a token_budget. Parts that can run at the same time must not change the same file. The parts end in one branch and one pull request.\n")
+	fmt.Fprintf(&b, "- division_reason: %s (required)\n", describeSchema(props["division_reason"]))
+	fmt.Fprintf(&b, "- plan: %s\n", describeSchema(props["plan"]))
 	fmt.Fprintf(&b, "Budget: %d tokens are left for this task. The token_budget of all parts must fit in it, together with your later decisions and the review. A run stops at its budget; the factory reserves %d tokens for a run of unknown size.\n",
 		max(s.cfg.TaskTokenLimit-r.taskTokens(s.cfg.RunTokenReserve), 0), s.cfg.RunTokenReserve)
 	b.WriteString(s.agentsPrompt(r))
 	return b.String()
 }
 
-// agentsPrompt lists the CLIs that can do a part, with their state and what fits now. The caller holds s.mu.
+// agentsPrompt lists the allowed engineering team members for a part, with their state, what fits now and what
+// each does best. The caller holds s.mu.
 func (s *Service) agentsPrompt(r *record) string {
 	var b strings.Builder
 	b.WriteString("Agents of a part, as they are now:\n")
 	list, _ := s.cliState.snapshot()
-	for _, cli := range append(slices.Clone(runtimeCLIs), cliHermes) {
-		providers := allowedAgentProviders("engineer", cli)
+	team := s.teamFor(r, "engineer")
+	var order []string
+	for _, m := range team {
+		e := m.AgentEntry
 		state := "ready"
-		if s.notEligible(cli) != "" {
+		if s.notEligible(e.CLI) != "" {
 			state = "not available"
 		}
-		if cli == cliHermes {
+		if e.CLI == cliHermes {
 			state += ", one run at a time"
-		} else if n := slices.IndexFunc(list, func(c cliStatus) bool { return c.CLI == cli }); n >= 0 && list[n].MaxRuns > 0 {
+		} else if n := slices.IndexFunc(list, func(c cliStatus) bool { return c.CLI == e.CLI }); n >= 0 && list[n].MaxRuns > 0 {
 			state += fmt.Sprintf(", %d of %d runs in use", list[n].Running, list[n].MaxRuns)
 		}
-		for _, provider := range providers {
-			if h, held := s.heldLocked(AgentEntry{CLI: cli, Provider: provider}); held {
-				state += fmt.Sprintf(", provider %s held until %s", provider, h.Until.UTC().Format("2006-01-02 15:04 UTC"))
-			}
+		if h, held := s.heldLocked(e); held {
+			state += fmt.Sprintf(", provider %s held until %s", e.Provider, h.Until.UTC().Format("2006-01-02 15:04 UTC"))
 		}
-		fmt.Fprintf(&b, "- cli %q, provider %s: %s\n", cli, strings.Join(providers, " or "), state)
-	}
-	var order []string
-	for _, e := range s.chainFor(r, "engineer") {
+		if len(m.GoodAt) > 0 {
+			state += ", good at: " + strings.Join(m.GoodAt, ", ")
+		}
+		entryDesc := fmt.Sprintf("cli %q, provider %q", e.CLI, e.Provider)
+		if e.Model != "" {
+			entryDesc += fmt.Sprintf(", model %q", e.Model)
+		}
+		fmt.Fprintf(&b, "- %s: %s\n", entryDesc, state)
 		order = append(order, strings.TrimSpace(e.CLI+" "+e.Provider+" "+e.Model))
 	}
-	fmt.Fprintf(&b, "Configured order, used by a part whose agent is null: %s. An empty model means the default of the CLI; cli \"pi\" and \"hermes\" need a provider and a model.", strings.Join(order, "; "))
+	fmt.Fprintf(&b, "Configured order, used by a part whose agent is null: %s. An empty model means the default of the CLI.", strings.Join(order, "; "))
 	return b.String()
 }

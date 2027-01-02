@@ -1842,6 +1842,7 @@ func (s *Service) entry(c card) (board.Item, board.Detail) {
 	}
 	if r != nil {
 		events = append(events, r.CoordinatorEvents...)
+		events = append(events, r.DivisionEvents...)
 		if r.Pull != 0 {
 			if i.PR == nil {
 				i.PR = &board.PR{Number: r.Pull, URL: "https://github.com/" + c.repo + "/pull/" + strconv.Itoa(r.Pull), Checks: "pending", Review: "pending"}
@@ -1924,6 +1925,9 @@ func (s *Service) entry(c card) (board.Item, board.Detail) {
 		}
 	}
 	i.AllowedMoves = moves(c, r)
+	if s.agentMode() || (r != nil && r.Division != nil) {
+		i.Division = s.divisionView(c, r)
+	}
 	if r != nil && r.Closed != nil && c.issue.State == "closed" {
 		i.Blocked, i.BlockedReason, i.OwnerAction, i.NeedsOwner = false, nil, nil, false
 		i.AllowedMoves = []string{}

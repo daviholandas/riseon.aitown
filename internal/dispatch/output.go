@@ -16,14 +16,16 @@ import (
 const maxRunProblems = 20
 
 type leadOutput struct {
-	Summary   string
-	Spec      *string
-	Criteria  []string
-	Questions []string
-	Sensitive bool
-	Reasons   []string
-	Plan      *planSpec
-	HasPlan   bool
+	Summary           string
+	Spec              *string
+	Criteria          []string
+	Questions         []string
+	Sensitive         bool
+	Reasons           []string
+	DivisionReason    string
+	HasDivisionReason bool
+	Plan              *planSpec
+	HasPlan           bool
 }
 
 func (o leadOutput) markdown() string {
@@ -48,6 +50,9 @@ func (o leadOutput) markdown() string {
 		for _, v := range o.Reasons {
 			body += "- " + v + "\n"
 		}
+	}
+	if o.HasDivisionReason && strings.TrimSpace(o.DivisionReason) != "" {
+		body += divisionSection(o.DivisionReason)
 	}
 	if dividesWork(o.Plan) {
 		body += o.Plan.section()
@@ -453,6 +458,10 @@ func parseRoleOutput(role, raw string) (roleOutput, []board.RunProblem) {
 		sensitive, sensOK := parseBool(obj, "$", "sensitive", &problems)
 		o.Sensitive = sensitive
 		o.Reasons, _ = parseStringArray(obj, "$", "sensitive_reasons", props["sensitive_reasons"], &problems)
+		if _, set := obj["division_reason"]; set {
+			o.HasDivisionReason = true
+			o.DivisionReason, _ = parseString(obj, "$", "division_reason", props["division_reason"], &problems)
+		}
 		if raw, set := obj["plan"]; set {
 			o.HasPlan = true
 			o.Plan = parsePlan(raw, props["plan"], &problems)

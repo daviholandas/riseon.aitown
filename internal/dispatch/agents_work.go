@@ -144,11 +144,15 @@ func (r *record) taskTokens(reserve int64) int64 {
 }
 
 // chainFor is the configuration of a role for this item: the one its first run took, until the owner restarts it.
+// For the Engineer, a division agent list chosen by the owner restricts and orders the chain.
 func (s *Service) chainFor(r *record, role string) []AgentEntry {
-	if chain := r.AgentChains[role]; len(chain) > 0 {
-		return chain
+	var chain []AgentEntry
+	if r != nil && len(r.AgentChains[role]) > 0 {
+		chain = r.AgentChains[role]
+	} else {
+		chain = s.choices.current(role, s.models).Entries
 	}
-	return s.choices.current(role, s.models).Entries
+	return s.filterEntriesByDivision(r, role, chain)
 }
 
 // authorVendors lists the companies behind every agent whose work is on the branch.
@@ -235,12 +239,16 @@ func (s *Service) planAgent(ctx context.Context, c card, r *record, role string)
 	if r.task().taskTokens(s.cfg.RunTokenReserve) >= s.cfg.TaskTokenLimit {
 		return nil, s.block(ctx, c, r, s.taskTokensReason())
 	}
-	choice := s.chooseLocked(r, w, s.chainFor(r, role))
+	chain := s.chainFor(r, role)
+	if len(chain) == 0 && role == "engineer" && r.task().Division != nil && len(r.task().Division.Agents) > 0 {
+		return nil, s.waitForAgent(c, r, w, "Nenhum dos agentes escolhidos para esta tarefa está na equipe configurada.")
+	}
+	choice := s.chooseLocked(r, w, chain)
 	// A card that waits takes the configuration the owner saved while it waited.
 	if !choice.ok && len(r.AgentChains[role]) > 0 && !w.WaitingSince.IsZero() {
 		current := s.choices.current(role, s.models)
 		if current.ChangedAt != nil && current.ChangedAt.After(w.WaitingSince) {
-			if again := s.chooseLocked(r, w, current.Entries); again.ok {
+			if again := s.chooseLocked(r, w, s.filterEntriesByDivision(r, role, current.Entries)); again.ok {
 				delete(r.AgentChains, role)
 				choice = again
 			}

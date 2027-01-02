@@ -1249,7 +1249,7 @@ func (s *Service) applyResult(ctx context.Context, c card, r *record, ck checkou
 			replanning := r.ReplanNote != ""
 			missing := fresh.item.Type != nil && *fresh.item.Type == "feature" && output.lead.Spec == nil
 			// A new plan changes something or asks the owner for it.
-			missing = missing || (replanning && output.lead.Spec == nil && len(output.lead.Questions) == 0)
+			missing = missing || (replanning && !isDivisionReplan(r.ReplanNote) && output.lead.Spec == nil && len(output.lead.Questions) == 0)
 			if x.Work != nil && digest == x.Digest && missing {
 				return s.failRun(ctx, fresh, r, deliveryFailure(*x.Work.Agent, "terminou sem a especificação"))
 			}
@@ -1257,7 +1257,7 @@ func (s *Service) applyResult(ctx context.Context, c card, r *record, ck checkou
 				return s.finish(ctx, fresh, r, "failed", reasonInvalidSpec)
 			}
 			body := fresh.issue.Body
-			if replanning && output.lead.Spec != nil {
+			if replanning && (output.lead.Spec != nil || isDivisionReplan(r.ReplanNote)) {
 				body, _, _ = strings.Cut(body, specMarker)
 			}
 			x.Prompt = body + output.lead.markdown()
