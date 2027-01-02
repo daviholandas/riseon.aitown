@@ -762,7 +762,7 @@ async function loadMetrics(silent = false) {
     notify();
   }
   try {
-    const data = await api.getMetrics();
+    const data = await api.getMetrics(state.metrics);
     if (seq !== reqSeq.metrics) return;
     state.metrics.data = data;
     state.metrics.error = null;
@@ -1101,6 +1101,13 @@ const actions = {
   },
   handleAuthError,
   loadMetrics,
+  // The select keeps the focus after a change, so this render cannot wait for it.
+  async setMetricsFilter(filter) {
+    Object.assign(state.metrics, filter);
+    notify({ userAction: true });
+    await loadMetrics();
+    notify({ userAction: true });
+  },
   refreshAll,
 
   openCreateModal() {
@@ -1681,7 +1688,7 @@ function shouldDeferRender() {
       state.selectOpen = false;
     }
   }
-  const editingSelect = Boolean(document.activeElement?.matches?.('.agent-editor select'));
+  const editingSelect = Boolean(document.activeElement?.matches?.('.agent-editor select, .metrics-filters select'));
   return state.isDragging || state.selectOpen || editingSelect;
 }
 

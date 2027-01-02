@@ -1708,3 +1708,33 @@ test('a run of the history that names omp is still shown', () => {
   assert.equal(agentText({ cli: 'omp', provider: 'zai', model: 'glm-5.3' }), 'omp · zai / glm-5.3');
   assert.equal(agentText({ cli: 'pi', provider: 'zai', model: 'glm-5.3' }), 'pi · zai / glm-5.3');
 });
+
+test('metrics screen shows samples, recent tasks with their time bar, and the period switch', () => {
+  const chosen = [];
+  const state = {
+    projects: { data: { projects: [{ repo: 'octo-org/example' }, { repo: 'octo-org/other' }] } },
+    metrics: {
+      loading: false,
+      error: null,
+      days: 30,
+      repo: '',
+      data: {
+        window_days: 30,
+        operations: { done: 3, first_pass_checks_pct: 33.333, first_pass_checks_sample: 3, lead_time_sample: 3, median_lead_time_hours: 2.5 },
+        usage: {},
+        tasks: [{ repo: 'octo-org/example', number: 7, title: 'Tarefa', lead_time_hours: 2.5, breakdown: { agents_hours: 1, ci_hours: 0, owner_hours: 1.5, other_hours: 0 } }],
+        nodes: [],
+      },
+    },
+  };
+  const root = withFakeDoc(() => renderMetricsView(state, { loadMetrics() {}, setMetricsFilter: (f) => chosen.push(f), openItem() {} }));
+  const text = nodeText(root);
+  assert.match(text, /1 de 3 tarefas/);
+  assert.match(text, /2 h 30 min/);
+  assert.match(text, /#7 Tarefa/);
+  assert.doesNotMatch(text, /primeira tarefa concluída/);
+  const nodes = collectNodes(root);
+  assert.equal(nodes.filter((n) => n.tagName === 'rect').length, 2);
+  assert.equal(nodes.filter((n) => n.tagName === 'button' && n.className === 'seg-btn').length, 3);
+  assert.equal(nodes.filter((n) => n.tagName === 'select').length, 1);
+});

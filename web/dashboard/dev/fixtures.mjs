@@ -8,6 +8,46 @@ function clone(obj) {
   return JSON.parse(JSON.stringify(obj));
 }
 
+function fixtureUsage() {
+  const group = (runs, failed, hours, total) => ({ runs, failed, hours, total, input: total, cached_input: total * 0.9, output: 0, cached_pct: 98.2 });
+  return {
+    runs: 42,
+    failed_runs: 3,
+    agent_hours: 11.4,
+    total: 132_500_000,
+    cached_pct: 97.6,
+    by_agent: [
+      { cli: 'codex', provider: 'openai', model: 'gpt-codex', ...group(20, 1, 6.1, 84_000_000) },
+      { cli: 'claude', provider: 'anthropic', model: 'claude-sonnet', ...group(14, 0, 3.9, 41_000_000) },
+      { cli: 'pi', provider: 'minimax', model: 'um-modelo-com-um-nome-bem-comprido-preview', ...group(8, 2, 1.4, 7_500_000) },
+    ],
+    by_role: [
+      { role: 'engineer', ...group(25, 3, 8, 100_000_000) },
+      { role: 'reviewer', ...group(17, 0, 3.4, 32_500_000) },
+    ],
+    daily: [
+      { date: '2026-03-01', runs: 6, tokens: 21_000_000 },
+      { date: '2026-03-02', runs: 3, tokens: 9_530_000 },
+    ],
+    daily_limits: { runs: 12, tokens: 60_000_000 },
+  };
+}
+
+function fixtureTask(number, title, stage, breakdown, lead) {
+  return {
+    repo: 'octo-org/example',
+    number,
+    title,
+    stage,
+    lead_time_hours: lead,
+    agent_hours: breakdown.agents_hours,
+    owner_wait_hours: breakdown.owner_hours,
+    breakdown,
+    tokens: { total: 9_530_000, cached_pct: 98 },
+    corrections: { total: number === 53 ? 1 : 0, ci: number === 53 ? 1 : 0 },
+  };
+}
+
 function buildDefaultScenario() {
   const items = [
     {
@@ -82,6 +122,24 @@ function buildDefaultScenario() {
       number: 102,
       title: 'Corrigir filtro de datas no relatório mensal',
       url: 'https://github.com/octo-org/example/issues/102',
+      metrics: {
+        started_at: ago(170),
+        merged_at: null,
+        lead_time_hours: null,
+        agent_hours: 0.78,
+        owner_wait_hours: 0.2,
+        breakdown: { agents_hours: 0.78, ci_hours: 0.21, owner_hours: 0.2, other_hours: 0.1 },
+        stages: [
+          { stage: 'ready', hours: 0.01, entries: 1 },
+          { stage: 'in-progress', hours: 0.53, entries: 2 },
+          { stage: 'review', hours: 0.45, entries: 2 },
+        ],
+        tokens: { total: 9_530_000, cached_pct: 98.1 },
+        runs: 3,
+        failed_runs: 0,
+        corrections: { total: 1, ci: 1, review: 0, owner: 0, unknown: 0 },
+        first_pass_checks: false,
+      },
       type: 'bug',
       stage: 'in-progress',
       priority: 'high',
@@ -688,21 +746,33 @@ function buildDefaultScenario() {
       window_days: 30,
       operations: {
         done: 14,
-        without_owner_fix_pct: 78.6,
-        first_pass_checks_pct: 71.4,
+        without_owner_fix_pct: 78.571,
+        without_owner_fix_sample: 14,
+        first_pass_checks_pct: 71.428,
+        first_pass_checks_sample: 14,
         median_lead_time_hours: 9.2,
+        lead_time_sample: 14,
+        median_owner_wait_hours: 1.5,
         stage_hours: {
           backlog: 18.5,
           refining: 2.4,
-          ready: 1.8,
-          'in-progress': 3.6,
-          review: null,
-          staging: 1.4,
+          ready: 0.01,
+          'in-progress': 0.53,
+          review: 0.6,
+          'pull-request': 1.5,
+          staging: 0.38,
+          done: null,
         },
-        deploys_failed: 1,
+        deploys_failed: null,
         owner_interventions: 3,
         provider_switches: 4,
       },
+      usage: fixtureUsage(),
+      tasks: [
+        fixtureTask(102, 'Corrigir filtro de datas no relatório mensal', 'in-progress', { agents_hours: 0.4, ci_hours: 0.2, owner_hours: 0, other_hours: 0.1 }, null),
+        fixtureTask(53, 'Exportar o extrato consolidado com filtros por período, categoria e responsável', 'done', { agents_hours: 0.78, ci_hours: 0.21, owner_hours: 1.5, other_hours: 0.01 }, 2.5),
+        fixtureTask(48, 'UmIdentificadorMuitoLongoSemEspacosParaTestarQuebraDeLinhaNaListaDeTarefasRecentes', 'done', { agents_hours: 2, ci_hours: 0.5, owner_hours: 14, other_hours: 3 }, 19.5),
+      ],
       nodes: [
         {
           name: 'bright',
@@ -748,8 +818,12 @@ function buildEmptyScenario() {
       operations: {
         done: 0,
         without_owner_fix_pct: null,
+        without_owner_fix_sample: 0,
         first_pass_checks_pct: null,
+        first_pass_checks_sample: 0,
         median_lead_time_hours: null,
+        lead_time_sample: 0,
+        median_owner_wait_hours: null,
         stage_hours: {
           backlog: null,
           refining: null,
@@ -758,9 +832,9 @@ function buildEmptyScenario() {
           review: null,
           staging: null,
         },
-        deploys_failed: 0,
+        deploys_failed: null,
         owner_interventions: 0,
-        provider_switches: 0,
+        provider_switches: null,
       },
       nodes: [],
     },

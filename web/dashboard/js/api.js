@@ -155,8 +155,10 @@ export const api = {
   testRoleAgent(role, entry) {
     return request('POST', `/api/v1/clis/roles/${encodeURIComponent(role)}/test`, { entry });
   },
-  getMetrics() {
-    return request('GET', '/api/v1/metrics');
+  getMetrics({ days = 30, repo = '' } = {}) {
+    const query = new URLSearchParams({ days: String(days) });
+    if (repo) query.set('repo', repo);
+    return request('GET', `/api/v1/metrics?${query}`);
   },
   getProjects() {
     return request('GET', '/api/v1/projects');

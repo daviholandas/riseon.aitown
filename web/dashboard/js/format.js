@@ -804,6 +804,31 @@ export function formatHours(val) {
   return formatNullable(val, (n) => `${Number(n).toLocaleString('pt-BR', { maximumFractionDigits: 1 })} h`);
 }
 
+// formatSpan reads a duration given in hours: "47 min", "2 h 30 min", "3 d 4 h".
+export function formatSpan(hours) {
+  return formatNullable(hours, (h) => {
+    const minutes = Math.round(Number(h) * 60);
+    if (minutes < 1) return Number(h) > 0 ? 'menos de 1 min' : '0 min';
+    if (minutes < 60) return `${minutes} min`;
+    if (minutes < 48 * 60) return `${Math.floor(minutes / 60)} h${minutes % 60 ? ` ${minutes % 60} min` : ''}`;
+    const total = Math.round(minutes / 60);
+    return `${Math.floor(total / 24)} d${total % 24 ? ` ${total % 24} h` : ''}`;
+  });
+}
+
+export function formatTokens(val) {
+  return formatNullable(val, (n) =>
+    Number(n).toLocaleString('pt-BR', { notation: 'compact', maximumFractionDigits: 2 }));
+}
+
+export function formatCorrections(c) {
+  if (!c) return NO_DATA;
+  const causes = [['ci', 'CI'], ['review', 'revisão'], ['owner', 'você'], ['unknown', 'causa não registrada']]
+    .filter(([key]) => c[key] > 0)
+    .map(([key, label]) => `${c[key]} por ${label}`);
+  return causes.length ? `${c.total} (${causes.join(', ')})` : '0';
+}
+
 export function formatInt(val) {
   return formatNullable(val, (n) => Math.round(Number(n)).toLocaleString('pt-BR'));
 }

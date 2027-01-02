@@ -11,6 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The Engineer sees why CI failed:** the evidence now has the log of the job that failed, not only of the required check that reports on it, and its end without the cleanup of the job. A log that cannot be read is logged with the reason (usually the missing **Actions: read** permission of the GitHub App).
 - **A project without staging says so:** after the merge the card waits for the owner with "Homologação não configurada" and how to finish it, instead of waiting for a publication that will not happen.
 - **The factory is not one of its projects:** the repository of the factory never appears in the lists of the dashboard and Telegram and cannot be connected, even when the GitHub App can reach it.
+### Added (delivery metrics)
+- **Real numbers on the metrics screen:** lead time, time per stage, waiting for the owner, first-pass checks, autonomy and agent changes, computed from the recorded runs and the label history, also for tasks that already exist. Periods of 7, 30 or 90 days, a project filter, tokens by agent, the daily limits and the recent tasks with where their time went.
+- **Metrics of a task** on the item page, and lead time, waiting and cached share in `/metricas`. Definitions and API in `docs/v2/metrics.md`.
 
 ### Changed (Telegram messages and panel)
 - **One look for every message:** the factory notifications and the watchdog alerts are Telegram rich messages with an icon, fields, what the owner has to do and buttons. When Telegram refuses the rich form, the same message goes out as plain HTML.
