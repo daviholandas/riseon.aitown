@@ -55,11 +55,12 @@ export function App(_: { version: number }) {
     <>
       <Header open={open} onToggle={toggle} toggleRef={toggleRef} />
       <Sidebar desktop={desktop} open={open} onClose={closeDrawer} toggleRef={toggleRef} />
-      <div className={desktopOpen ? 'workspace is-sidebar-open' : 'workspace is-sidebar-closed'}>
+      {/* Behind the open drawer nothing takes the focus: only the header and the menu stay reachable. */}
+      <div className={desktopOpen ? 'workspace is-sidebar-open' : 'workspace is-sidebar-closed'} inert={!desktop && open}>
         <StaleBanner />
         {state.route.view === 'factory' ? <FactoryEmpty /> : <LegacyView />}
       </div>
-      {!desktop && <MobileDock />}
+      {!desktop && <MobileDock inert={open} />}
     </>
   );
 }

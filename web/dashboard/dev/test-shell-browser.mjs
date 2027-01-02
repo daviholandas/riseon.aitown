@@ -152,6 +152,7 @@ test('desktop shell: header, sidebar rail, persistence, tooltips, Fábrica 2.5D 
   assert.ok(mainLeftClosed >= closedW, `content (${mainLeftClosed}) must not be covered by rail (${closedW})`);
   const tooltip = await browser.evalJs(`getComputedStyle(document.querySelector('[data-focus-key="sidebar-board"]'), '::after').content`);
   assert.equal(tooltip, '"Quadro"');
+  assert.equal(await browser.evalJs(`document.querySelectorAll('#sidebar-nav button[title]').length`), 0, 'one tooltip, not two');
 
   // Open sidebar: content shifts right, never covered, and state persists across reload.
   await browser.evalJs(`document.querySelector('.menu-toggle').click()`);
@@ -215,6 +216,12 @@ test('phone and tablet: dock, drawer focus, Escape, backdrop tap, scroll lock an
   await browser.waitFor(`!document.querySelector('#sidebar-nav').hidden && document.querySelector('.sidebar-backdrop')`);
   assert.equal(await browser.evalJs(`getComputedStyle(document.body).overflow`), 'hidden');
   assert.equal(await browser.evalJs(`document.activeElement.dataset.focusKey`), 'sidebar-overview');
+
+  // Nothing behind the drawer takes the focus.
+  assert.equal(
+    await browser.evalJs(`['.workspace button', '.dock button'].some((q) => { const b = document.querySelector(q); b.focus(); return document.activeElement === b; })`),
+    false,
+  );
 
   // An SSE update must NOT close the drawer or move focus out of it.
   await browser.evalJs(`document.querySelector('[data-focus-key="sidebar-health"]').focus()`);

@@ -19,7 +19,7 @@ export function Sidebar({ desktop, open, onClose, toggleRef }: Props) {
   const current = activeView(state.route.view);
   const drawer = !desktop;
 
-  // Phone/tablet drawer: lock background scroll, move focus in, close on Escape or outside tap.
+  // Phone/tablet drawer: lock background scroll, move the focus in, close on Escape or outside tap.
   useEffect(() => {
     if (!drawer || !open) return undefined;
     document.body.classList.add('drawer-open');
@@ -84,7 +84,6 @@ export function Sidebar({ desktop, open, onClose, toggleRef }: Props) {
                 data-tooltip={label}
                 aria-label={label}
                 aria-current={active ? 'page' : undefined}
-                title={desktop && !open ? label : undefined}
                 onClick={choose(item.run)}
               >
                 <Icon name={item.icon} className="icon icon-nav" />
@@ -101,7 +100,6 @@ export function Sidebar({ desktop, open, onClose, toggleRef }: Props) {
             data-focus-key="sidebar-new-item"
             data-tooltip={t('header.newItem')}
             aria-label={t('header.newItem')}
-            title={desktop && !open ? t('header.newItem') : undefined}
             onClick={choose(() => actions.openCreateModal())}
           >
             <Icon name="plus" className="icon icon-nav" />
@@ -116,9 +114,10 @@ export function Sidebar({ desktop, open, onClose, toggleRef }: Props) {
             aria-label={alerts.label}
             data-tooltip={alerts.label}
             tabIndex={0}
-            title={alerts.title || alerts.label}
+            title={alerts.title}
           >
             <span className="sidebar-dot-wrap" aria-hidden="true">
+              <Icon name="bell" className="icon icon-nav" />
               <span className={`status-dot ${alerts.dot}`} />
             </span>
             <span className="sidebar-label">{alerts.label}</span>
@@ -130,7 +129,6 @@ export function Sidebar({ desktop, open, onClose, toggleRef }: Props) {
             data-focus-key="sidebar-refresh"
             data-tooltip={t('header.refresh')}
             aria-label={t('header.refresh')}
-            title={desktop && !open ? t('header.refresh') : undefined}
             onClick={choose(() => actions.refreshAll(false))}
           >
             <Icon name="refresh" className="icon icon-nav" />
@@ -143,7 +141,6 @@ export function Sidebar({ desktop, open, onClose, toggleRef }: Props) {
             data-focus-key="sidebar-theme"
             data-tooltip={t(dark ? 'header.themeToLight' : 'header.themeToDark')}
             aria-label={t(dark ? 'header.themeToLight' : 'header.themeToDark')}
-            title={desktop && !open ? t(dark ? 'header.themeToLight' : 'header.themeToDark') : undefined}
             onClick={choose(toggleTheme)}
           >
             <Icon name={dark ? 'sun' : 'moon'} className="icon icon-nav" />
@@ -156,7 +153,6 @@ export function Sidebar({ desktop, open, onClose, toggleRef }: Props) {
             data-focus-key="sidebar-logout"
             data-tooltip={t('header.logout')}
             aria-label={t('header.logout')}
-            title={desktop && !open ? t('header.logout') : undefined}
             onClick={choose(() => actions.logout())}
           >
             <Icon name="logout" className="icon icon-nav" />

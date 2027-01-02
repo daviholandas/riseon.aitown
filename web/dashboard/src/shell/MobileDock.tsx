@@ -3,7 +3,7 @@ import { t } from '../i18n';
 import { Icon } from '../ui/Icon';
 import { activeView, dockItems } from './navigation';
 
-export function MobileDock() {
+export function MobileDock({ inert }: { inert: boolean }) {
   const [overview, board, agents, metrics] = dockItems();
   const current = activeView(state.route.view);
 
@@ -25,7 +25,7 @@ export function MobileDock() {
   };
 
   return (
-    <nav className="dock" aria-label={t('nav.label')}>
+    <nav className="dock" aria-label={t('nav.label')} inert={inert}>
       {renderItem(overview)}
       {renderItem(board)}
       <div className="dock-fab-wrap">

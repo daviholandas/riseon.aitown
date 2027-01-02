@@ -277,11 +277,19 @@ body.drawer-open {
 }
 
 .sidebar-dot-wrap {
+  position: relative;
   width: 24px;
   height: 24px;
   display: grid;
   place-items: center;
   flex: none;
+}
+
+/* The state of the alerts is a small light on the bell. */
+.sidebar-dot-wrap .status-dot {
+  position: absolute;
+  top: 0;
+  right: 0;
 }
 
 .sidebar-label {
