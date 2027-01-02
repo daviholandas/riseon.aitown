@@ -2806,6 +2806,14 @@ function buildScenario(name) {
       return clone(buildHistoryScenario());
     case 'traces':
       return clone(buildTracesScenario());
+    case 'agents-read': {
+      const fixture = buildRuntimeScenario();
+      fixture.clis.warning = 'Aviso do runtime';
+      fixture.clis.roles[0].review_warning = 'Poucos revisores independentes de OpenAI.';
+      fixture.clis.roles[0].entries[0].good_at = ['testes', '<img src=x onerror=alert(1)>'];
+      fixture.clis.roles[1].review_warning = 'Poucos revisores independentes de OpenAI.';
+      return clone(fixture);
+    }
     case 'runtime':
       return clone(buildRuntimeScenario());
     case 'default':

@@ -39,7 +39,7 @@ import {
 import { renderSafeMarkdown } from '../js/markdown.js';
 import { renderMetricsView } from '../js/views/metrics.js';
 import { renderHealthView } from '../js/views/health.js';
-import { validateDraftChain } from '../js/views/agents.js';
+import { validateDraftChain } from '../src/agents/rules.ts';
 import { computeLayout } from '../src/task/floor/layout.ts';
 import { agentLabel, layoutPlanParts, orderPlanParts, partWaitLines, waitReasonLabel } from '../src/task/plan.ts';
 import { PART_STATE_ICONS, sumPartBudgets } from '../src/task/sections/TeamHelpers.ts';
