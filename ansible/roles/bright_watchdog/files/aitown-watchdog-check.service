@@ -9,6 +9,8 @@ EnvironmentFile=/etc/aitown-watchdog/check.env
 TimeoutStartSec=150s
 StateDirectory=aitown-watchdog
 StateDirectoryMode=0755
+# The health feed the dispatcher reads; only the Bright has the directory.
+ReadWritePaths=-/var/lib/aitown-watchdog-health
 UMask=0077
 NoNewPrivileges=yes
 CapabilityBoundingSet=
