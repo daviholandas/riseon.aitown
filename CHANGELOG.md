@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (page of a task with the factory floor, #168)
+- **Factory floor:** the page of a task shows an isometric station for each part and each review, in the order of their dependencies, with the real state and time. A task without a plan shows one station. Live updates keep the animations running, and reduced motion stops them.
+- **What waits for the owner** is one card at the top: answer the questions of the Lead, approve the plan, call the Lead again, merge, or solve a problem. The approval shows the exact text and is refused if the text changed.
+- **Actions of #180 and #181 in the dashboard:** send back with a reason and the choice to keep the code, edit, archive and restore, delete a task that never ran, and continue in a new task.
+- **Console** fixed at the bottom, to write to the Lead or to one part. Division and team, conversation, runs, rounds, description, history and metrics are sections in the side menu, each with its own address.
+
 ### Added (readiness check before Pronto, #181)
 - **No task enters Pronto without the information it needs.** In Refinamento the Lead always checks readiness (including bugs and small tasks, criteria only) and asks structured questions in `readiness.questions`, saved as state with `POST .../readiness/answers`. There is no bypass through `moves()`, Telegram, or `stage:ready` on GitHub.
 - **No loop and safe edits:** at most two rounds of questions; a third round writes the specification with missing items as risks and waits for owner approval. Editing the text invalidates the check via one shared path and closes open questions; returning a task to Refinamento or Backlog resets the check while keeping former answers.
