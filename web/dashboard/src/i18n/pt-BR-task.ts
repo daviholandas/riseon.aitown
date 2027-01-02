@@ -27,6 +27,7 @@ export const task = {
 
   'task.proof.title': 'AGENTE VS PROVA GITHUB',
   'task.proof.synced': 'SINCRONIZADO',
+  'task.proof.failing': 'TESTES FALHARAM',
   'task.proof.conflict': 'CONFLITO ATIVO',
   'task.proof.none': 'SEM PROVA',
   'task.proof.agentLabel': 'RELATO DO AGENTE',
@@ -35,7 +36,7 @@ export const task = {
   'task.proof.noRun': 'Nenhuma execução registrada',
   'task.proof.noPr': 'Sem PR aberto',
   'task.proof.noCheckYet': 'Ainda sem verificação automática',
-  'task.proof.review': 'Revisão: {label}',
+  'task.proof.review': '{label}',
   'task.proof.openPrAria': 'Abrir PR #{number} no GitHub',
 
   'floor.title': 'CHÃO DE FÁBRICA ISOMÉTRICO 2.5D',

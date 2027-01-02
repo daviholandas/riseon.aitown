@@ -1,6 +1,7 @@
 import { memo, useEffect, useState } from 'react';
 import { sanitizeSingleLine } from '../../../js/app/shell.js';
 import { t } from '../../i18n';
+import { computeLayout } from './layout';
 import type { Station } from './stations';
 
 const GATE_CUBE: [string, string, string, string] = ['#5cf0ff', '#008fa3', '#005566', '#00e5ff'];
@@ -20,123 +21,6 @@ function useReducedMotion(): boolean {
     return () => mql.removeEventListener('change', onChange);
   }, []);
   return reduced;
-}
-
-interface Placed {
-  station: Station;
-  cx: number;
-  cy: number;
-}
-
-interface Layout {
-  width: number;
-  height: number;
-  wide: boolean;
-  diamond: boolean;
-  deckPoints: string;
-  deckLeft: string;
-  deckRight: string;
-  deckOutline: string;
-  corners: [number, number, number, number, number, number];
-  gridLines: [number, number, number, number][];
-  placed: Placed[];
-}
-
-function isPrototypeDiamond(stations: Station[]): boolean {
-  if (stations.length !== 4) return false;
-  const l0 = stations.filter((s) => s.level === 0);
-  const l1 = stations.filter((s) => s.level === 1);
-  const l2 = stations.filter((s) => s.level === 2);
-  if (l0.length !== 1 || l1.length !== 2 || l2.length !== 1) return false;
-  return (
-    l1[0].dependsOn.includes(l0[0].id) &&
-    l1[1].dependsOn.includes(l0[0].id) &&
-    l2[0].dependsOn.includes(l1[0].id) &&
-    l2[0].dependsOn.includes(l1[1].id)
-  );
-}
-
-function computeLayout(stations: Station[]): Layout {
-  if (isPrototypeDiamond(stations)) {
-    const l0 = stations.find((s) => s.level === 0)!;
-    const l1 = stations.filter((s) => s.level === 1);
-    const l2 = stations.find((s) => s.level === 2)!;
-    const placed: Placed[] = [
-      { station: l0, cx: 300, cy: 96 },
-      { station: l1[0], cx: 162, cy: 174 },
-      { station: l1[1], cx: 438, cy: 174 },
-      { station: l2, cx: 300, cy: 252 },
-    ];
-    return {
-      width: 600,
-      height: 356,
-      wide: false,
-      diamond: true,
-      deckPoints: '300,41 566,174 300,307 34,174',
-      deckLeft: '34,174 300,307 300,327 34,194',
-      deckRight: '566,174 300,307 300,327 566,194',
-      deckOutline: '34,174 300,307 566,174',
-      corners: [34, 174, 566, 174, 300, 307],
-      gridLines: [
-        [256, 63, 522, 196], [212, 85, 478, 218], [168, 107, 434, 240], [124, 129, 390, 262], [80, 151, 346, 284],
-        [344, 63, 78, 196], [388, 85, 122, 218], [432, 107, 166, 240], [476, 129, 210, 262], [520, 151, 254, 284],
-      ],
-      placed,
-    };
-  }
-
-  const levels = new Map<number, Station[]>();
-  let maxLevel = 0;
-  for (const st of stations) {
-    maxLevel = Math.max(maxLevel, st.level);
-    const list = levels.get(st.level);
-    if (list) list.push(st);
-    else levels.set(st.level, [st]);
-  }
-  const maxCols = Math.max(1, ...Array.from(levels.values()).map((l) => l.length));
-  const row0 = levels.get(0) || [];
-  const row0Tall = row0.some((s) => s.state === 'running' || s.state === 'delivered' || s.state === 'joining' || s.state === 'failed' || s.state === 'returned');
-  const colStep = 176;
-  const rowStep = 152;
-  const topPad = row0Tall ? 128 : 102;
-  const bottomPad = 84;
-  const width = Math.max(600, maxCols * colStep + 140);
-  const height = Math.max(356, topPad + maxLevel * rowStep + bottomPad);
-
-  const placed: Placed[] = [];
-  for (let lv = 0; lv <= maxLevel; lv += 1) {
-    const list = levels.get(lv) || [];
-    list.forEach((st, idx) => {
-      const cx = width / 2 + (idx - (list.length - 1) / 2) * colStep;
-      const cy = topPad + lv * rowStep;
-      placed.push({ station: st, cx, cy });
-    });
-  }
-
-  const padX = 24;
-  const topY = 26;
-  const botY = height - 38;
-  const gridLines: [number, number, number, number][] = [];
-  for (let x = padX + 56; x < width - padX; x += 64) {
-    gridLines.push([x, topY, x, botY]);
-  }
-  for (let y = topY + 56; y < botY; y += 64) {
-    gridLines.push([padX, y, width - padX, y]);
-  }
-
-  return {
-    width,
-    height,
-    wide: maxCols >= 3,
-    diamond: false,
-    deckPoints: `${padX},${topY + 18} ${width - padX},${topY + 18} ${width - padX},${botY} ${padX},${botY}`,
-    deckLeft: `${padX},${botY} ${width / 2},${botY} ${width / 2},${botY + 16} ${padX},${botY + 16}`,
-    deckRight: `${width / 2},${botY} ${width - padX},${botY} ${width - padX},${botY + 16} ${width / 2},${botY + 16}`,
-    deckOutline: `${padX},${botY} ${width - padX},${botY}`,
-    corners: [padX, botY, width - padX, botY, width / 2, botY],
-    gridLines,
-    placed,
-  };
 }
 
 function IsoCube({ top, left, right, stroke }: { top: string; left: string; right: string; stroke: string }) {
@@ -507,7 +391,7 @@ export function Scene({
     <div className="iso-stage-box" data-scroll-key="floor-scene">
       <svg
         className={layout.wide ? 'iso-svg iso-svg-wide' : 'iso-svg'}
-        viewBox={`0 0 ${layout.width} ${layout.height}`}
+        viewBox={`${layout.x} ${layout.y} ${layout.width} ${layout.height}`}
         fill="none"
         role="img"
         aria-label={t('floor.sceneLabel')}
@@ -551,11 +435,9 @@ export function Scene({
         </g>
 
         <polyline points={layout.deckOutline} stroke="#00e5ff" strokeOpacity="0.45" strokeWidth="1.6" fill="none" />
-        <circle cx={layout.corners[0]} cy={layout.corners[1]} r="3" fill="#ff6b00" />
-        <circle cx={layout.corners[2]} cy={layout.corners[3]} r="3" fill="#00e5ff" />
-        {layout.diamond && (
-          <circle cx={layout.corners[4]} cy={layout.corners[5]} r="3.5" fill={anyGateDone ? '#14f195' : '#ff6b00'} />
-        )}
+        <circle cx={layout.left[0]} cy={layout.left[1]} r="3" fill="#ff6b00" />
+        <circle cx={layout.right[0]} cy={layout.right[1]} r="3" fill="#00e5ff" />
+        <circle cx={layout.bottom[0]} cy={layout.bottom[1]} r="3.5" fill={anyGateDone ? '#14f195' : '#ff6b00'} />
 
         {selected && (
           <g transform={`translate(${selected.cx},${selected.cy})`}>

@@ -39,10 +39,13 @@ export function Proof({ task }: { task: TaskDetail }) {
           ? 'af-rail-crit'
           : 'af-rail-warn';
 
-  const chipTone = conflict ? 'crit' : pr ? 'plasma' : undefined;
+  const failing = pr?.checks === 'failing';
+  const chipTone = conflict || failing ? 'crit' : pr ? 'plasma' : undefined;
   const chipLabel = conflict
     ? t('task.proof.conflict')
-    : pr
+    : failing
+      ? t('task.proof.failing')
+      : pr
       ? t('task.proof.synced')
       : t('task.proof.none');
 
