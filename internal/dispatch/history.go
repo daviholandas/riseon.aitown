@@ -36,16 +36,5 @@ func originOf(ctx context.Context) origin {
 // tellLocked adds an event to the history with the next save, which writes it together with the change it tells. The
 // actor and the source come from the context when the event does not name them. Callers hold s.mu and save after it.
 func (s *Service) tellLocked(ctx context.Context, e store.Event) {
-	o := originOf(ctx)
-	if e.Actor == "" {
-		e.Actor = o.actor
-	}
-	if e.Source == "" {
-		e.Source = o.source
-	}
-	if e.At.IsZero() {
-		e.At = utcNow()
-	}
-	e.Reason = sanitizeTraceText(e.Reason, 4000)
-	s.state.events = append(s.state.events, e)
+	s.state.events = append(s.state.events, eventFromContext(ctx, e))
 }

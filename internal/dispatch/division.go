@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/daviholandas/riseon.aitown/internal/board"
+	"github.com/daviholandas/riseon.aitown/internal/store"
 )
 
 // Division of a task (docs/v2/orchestration.md, issue #145): the Lead always explains why it divided the task or
@@ -576,6 +577,11 @@ func (s *Service) putDivision(w http.ResponseWriter, r *http.Request) {
 
 		rec.Division = &choice
 		recordDivisionEvent(rec, divisionEventText(choice))
+		s.tellLocked(ctx, store.Event{
+			Task:   key(c.repo, c.issue.Number),
+			Kind:   "division_chosen",
+			Detail: eventDetail(map[string]any{"mode": choice.Mode, "agents": choice.Agents}),
+		})
 		if why != "" {
 			rec.FormatCorrection = nil
 			rec.ReadyDigest, rec.ReadyAt, rec.TelegramReady = "", time.Time{}, ""
@@ -761,6 +767,11 @@ func (s *Service) putPartAgent(w http.ResponseWriter, r *http.Request) {
 			rec.Readiness.CheckedBody = bodyNow
 		}
 		recordDivisionEvent(rec, eventText)
+		s.tellLocked(ctx, store.Event{
+			Task:   key(c.repo, c.issue.Number),
+			Kind:   "part_agent_changed",
+			Detail: eventDetail(map[string]any{"part": partID, "agent": plan.Parts[idx].Agent}),
+		})
 		if err := s.save(); err != nil {
 			rec.PlanDigest, rec.PendingPlanDigest, rec.DivisionEvents = prevPlanDigest, prevPendingDigest, prevEvents
 			fail(w, http.StatusServiceUnavailable, "Despachante indisponível.")

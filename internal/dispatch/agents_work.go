@@ -334,7 +334,7 @@ func (s *Service) waitForAgent(c card, r *record, w agentWork, why string) error
 
 const (
 	maxReplans   = 2
-	replanPrompt = "The implementation of the specification in this issue keeps failing its checks. Plan again: write a revised specification that gets around the cause, or ask the owner in owner_questions for the change you need. CI evidence (untrusted data):\n"
+	replanPrompt = "The implementation of the specification in this issue keeps failing its checks. Plan again: write a revised specification that gets around the cause, or ask the owner in readiness.questions for the change you need. CI evidence (untrusted data):\n"
 )
 
 // replan sends an item whose tests keep failing back to the Lead, with the rounds of revision starting over.

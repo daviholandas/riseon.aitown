@@ -93,9 +93,14 @@ func recordsApprovalFor(c card, r *record) bool {
 }
 
 // leadShouldRun is the single decision for whether the Lead runs right now in Refinamento.
-// Features that hold the Lead for the owner in Refinamento (such as sending a task back) plug in here.
 func (s *Service) leadShouldRun(c card, r *record, digest string) bool {
 	if c.item.Stage != "refining" || r == nil {
+		return false
+	}
+	if r.OwnerTurn {
+		return false
+	}
+	if r.Archived != nil || r.Deleting != nil || r.Closing != nil || r.Closed != nil || r.isReturning() {
 		return false
 	}
 	if rd := r.Readiness; rd != nil {
@@ -465,8 +470,11 @@ func diffSummary(oldTitle, oldBody, newTitle, newBody string) string {
 		}
 	}
 	summary := sanitizeBoundedData(strings.TrimSpace(b.String()), maxReadinessDiffBytes)
-	if summary == "" && (oldTitle != newTitle || issueTextBeforeSpec(oldBody) != issueTextBeforeSpec(newBody)) {
-		return "Whitespace or formatting changed."
+	if summary == "" && (oldTitle != newTitle || oldBody != newBody) {
+		if issueTextBeforeSpec(oldBody) != issueTextBeforeSpec(newBody) {
+			return "Whitespace or formatting changed."
+		}
+		return "Specification text changed."
 	}
 	return summary
 }
@@ -482,6 +490,7 @@ func (s *Service) invalidateReadinessIfChangedLocked(ctx context.Context, c card
 		return false
 	}
 	rd.ChangedDiff = diffSummary(rd.CheckedTitle, rd.CheckedBody, c.issue.Title, c.issue.Body)
+	rd.Digest = digest
 	rd.State = board.ReadinessChecking
 	rd.Questions = nil
 	rd.WaitReason = ""
@@ -636,6 +645,9 @@ func (s *Service) postReadinessAnswers(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Service) submitReadinessAnswersLocked(ctx context.Context, c card, r *record, contentVer string, rawAnswers []readinessAnswerInput, source string) (board.Item, *itemActionError) {
+	if r == nil || r.Archived != nil || r.Deleting != nil || r.Closing != nil || r.Closed != nil || r.isReturning() {
+		return board.Item{}, &itemActionError{409, "Esta task não está aguardando respostas de prontidão."}
+	}
 	if !c.valid || c.issue.State != "open" || c.item.Stage != "refining" || r.busy() || c.item.Blocked {
 		return board.Item{}, &itemActionError{409, "Esta task não está aguardando respostas de prontidão."}
 	}

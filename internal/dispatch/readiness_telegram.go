@@ -72,7 +72,8 @@ func (a *telegramAPI) startReadiness(ctx context.Context, ref string, now time.T
 		return s.telegramItemWarn(item.Repo, item.Number, "Task sensível: responda às perguntas pelo painel web.")
 	}
 	r := s.state.data.Items[key(item.Repo, item.Number)]
-	if r == nil || r.Readiness == nil || r.Readiness.State != board.ReadinessQuestions || len(r.Readiness.Questions) == 0 {
+	if r == nil || r.Archived != nil || r.Deleting != nil || r.Closing != nil || r.Closed != nil || r.isReturning() ||
+		r.Readiness == nil || r.Readiness.State != board.ReadinessQuestions || len(r.Readiness.Questions) == 0 {
 		return s.telegramItemWarn(item.Repo, item.Number, "Não há perguntas abertas nesta task.")
 	}
 	digest := contentVersion(c.issue)

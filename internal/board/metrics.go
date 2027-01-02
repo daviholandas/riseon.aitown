@@ -22,6 +22,7 @@ type TaskFacts struct {
 	Adjustments     []time.Time
 	LeadMessages    []time.Time
 	ReadinessRounds int
+	Returns         []ReturnFact
 }
 
 type StageChange struct {
@@ -51,6 +52,8 @@ type TaskMetrics struct {
 	Blocked          int            `json:"blocked"`
 	MissingInfoStops int            `json:"missing_info_stops"`
 	ReadinessRounds  int            `json:"readiness_rounds"`
+	Returns          int            `json:"returns"`
+	ReturnsByFrom    map[string]int `json:"returns_by_from,omitempty"`
 	Findings         map[string]int `json:"findings,omitempty"`
 }
 

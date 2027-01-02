@@ -378,10 +378,10 @@ func parsePreparations(raw []byte) (preparationsDisk, error) {
 	return loaded, nil
 }
 
-func (ps *prepareStore) saveLocked() error {
+func (ps *prepareStore) saveLocked(events ...store.Event) error {
 	ps.pruneLocked()
 	ps.data.UpdatedAt = utcNow()
-	return saveDocument(ps.db, preparationsDocument, ps.data)
+	return saveDocument(ps.db, preparationsDocument, ps.data, events...)
 }
 
 func (ps *prepareStore) pruneLocked() {

@@ -39,6 +39,11 @@ func taskFacts(c card, r *record) *board.TaskFacts {
 	if r.Readiness != nil {
 		f.ReadinessRounds = r.Readiness.Rounds
 	}
+	for _, round := range r.Rounds {
+		if round.Origin != nil {
+			f.Returns = append(f.Returns, board.ReturnFact{From: round.Origin.From, At: round.StartedAt})
+		}
+	}
 	return f
 }
 
@@ -103,7 +108,13 @@ func isMissingInfoStop(run board.Run) bool {
 }
 
 func taskMetrics(f board.TaskFacts, now time.Time) board.TaskMetrics {
-	m := board.TaskMetrics{Stages: []board.StageTime{}, Blocked: len(f.Blocks), ReadinessRounds: f.ReadinessRounds, MergedAt: mergedAt(f)}
+	m := board.TaskMetrics{Stages: []board.StageTime{}, Blocked: len(f.Blocks), ReadinessRounds: f.ReadinessRounds, Returns: len(f.Returns), MergedAt: mergedAt(f)}
+	if len(f.Returns) > 0 {
+		m.ReturnsByFrom = map[string]int{}
+		for _, ret := range f.Returns {
+			m.ReturnsByFrom[ret.From]++
+		}
+	}
 	var agents []board.TimeSpan
 	var agentTime time.Duration
 	var tokens board.TokenTotals

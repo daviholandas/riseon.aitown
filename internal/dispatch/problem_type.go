@@ -425,6 +425,15 @@ var reasonCatalog = []reasonEntry{
 		countsAttempt: true,
 	},
 	{
+		id:            "returned_by_owner",
+		typ:           ProblemDecision,
+		exact:         reasonReturnedByOwner,
+		actor:         "Dono",
+		ownerAction:   "Nenhuma ação necessária; a tarefa foi devolvida para uma nova rodada.",
+		needsOwner:    false,
+		countsAttempt: true,
+	},
+	{
 		id:            "stop_not_confirmed",
 		typ:           ProblemInfrastructure,
 		exact:         reasonStopNotConfirmed,

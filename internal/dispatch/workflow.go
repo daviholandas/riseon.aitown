@@ -82,7 +82,7 @@ func (s *Service) handleMergedDuringReview(ctx context.Context, c *card, r *reco
 	if err != nil {
 		return false, err
 	}
-	p, err := s.g.findPull(ctx, c.repo, branch(c.issue.Number), base, s.cfg.AppBot)
+	p, err := s.findPull(ctx, c.repo, branch(c.issue.Number), base, r)
 	if errors.Is(err, errUnsafePull) {
 		return false, nil
 	}
@@ -93,6 +93,9 @@ func (s *Service) handleMergedDuringReview(ctx context.Context, c *card, r *reco
 		return false, nil
 	}
 	if !r.PullMerged || r.PullMergedAt == nil {
+		if !r.PullMerged {
+			s.tellLocked(ctx, store.Event{Task: key(c.repo, c.issue.Number), Kind: "pull_merged", Detail: eventDetail(map[string]int{"pull": p.Number})})
+		}
 		r.PullMerged, r.PullMergedAt = true, p.MergedAt
 		if err := s.save(); err != nil {
 			return true, err
@@ -370,6 +373,17 @@ func (s *Service) advance(ctx context.Context, c *card) error {
 
 func (s *Service) advanceWithHealth(ctx context.Context, c *card, runnerOK bool) error {
 	r := s.state.data.Items[key(c.repo, c.issue.Number)]
+	if r != nil && r.Archived != nil {
+		return nil
+	}
+	if r != nil && r.Deleting != nil {
+		return s.processDeletingLocked(ctx, c, r)
+	}
+	if r != nil && r.PendingEdit != nil {
+		if err := s.reconcilePendingEditLocked(ctx, c, r); err != nil {
+			return err
+		}
+	}
 	if r != nil && r.Closing != nil {
 		return s.processClosingLocked(ctx, c, r)
 	}
@@ -410,6 +424,9 @@ func (s *Service) advanceWithHealth(ctx context.Context, c *card, runnerOK bool)
 		}
 		r = s.record(c.repo, c.issue.Number)
 	}
+	if err := s.syncGitHubStagesLocked(*c, r); err != nil {
+		return err
+	}
 	if !r.Vanished.IsZero() {
 		r.Vanished = time.Time{}
 		if err := s.save(); err != nil {
@@ -422,6 +439,9 @@ func (s *Service) advanceWithHealth(ctx context.Context, c *card, runnerOK bool)
 	}
 	if len(pending) > 0 {
 		return s.tamperHalt(ctx, *c, r, pending)
+	}
+	if r.isReturning() {
+		return s.processReturnLocked(ctx, c, r)
 	}
 	// An approval only authorizes the content the owner saw in Pronto.
 	if r.Active == nil && (c.item.Stage == "backlog" || c.item.Stage == "refining") && (r.ReadyDigest != "" || !r.ReadyAt.IsZero()) {
@@ -479,7 +499,7 @@ func (s *Service) advanceWithHealth(ctx context.Context, c *card, runnerOK bool)
 		if err != nil {
 			return err
 		}
-		p, err = s.g.findPull(ctx, c.repo, branch(c.issue.Number), base, s.cfg.AppBot)
+		p, err = s.findPull(ctx, c.repo, branch(c.issue.Number), base, r)
 		if errors.Is(err, errUnsafePull) {
 			return s.block(ctx, *c, r, reasonBranch)
 		}
@@ -503,6 +523,9 @@ func (s *Service) advanceWithHealth(ctx context.Context, c *card, runnerOK bool)
 		}
 		if p.MergedAt != nil {
 			if !r.PullMerged || r.PullMergedAt == nil {
+				if !r.PullMerged {
+					s.tellLocked(ctx, store.Event{Task: key(c.repo, c.issue.Number), Kind: "pull_merged", Detail: eventDetail(map[string]int{"pull": p.Number})})
+				}
 				r.PullMerged, r.PullMergedAt = true, p.MergedAt
 				if err := s.save(); err != nil {
 					return err
@@ -555,12 +578,6 @@ func (s *Service) advanceWithHealth(ctx context.Context, c *card, runnerOK bool)
 	if c.issue.State != "open" || c.item.Blocked {
 		return nil
 	}
-	if r.Return != "" {
-		if r.busy() {
-			return nil
-		}
-		return s.returnItem(ctx, *c, r, p)
-	}
 	switch c.item.Stage {
 	case "refining":
 		digest, _, err := s.instructions(ctx, *c)
@@ -575,7 +592,7 @@ func (s *Service) advanceWithHealth(ctx context.Context, c *card, runnerOK bool)
 				return err
 			}
 		}
-		if s.invalidateReadinessIfChangedLocked(ctx, *c, r, digest) {
+		if s.invalidateReadinessIfChangedLocked(withOrigin(ctx, actorFactory, sourceGitHub), *c, r, digest) {
 			if err := s.save(); err != nil {
 				return err
 			}
@@ -590,7 +607,7 @@ func (s *Service) advanceWithHealth(ctx context.Context, c *card, runnerOK bool)
 			}
 		}
 		if !s.leadShouldRun(*c, r, digest) {
-			if r.Readiness != nil && r.Readiness.State == board.ReadinessQuestions {
+			if r.OwnerTurn || (r.Readiness != nil && r.Readiness.State == board.ReadinessQuestions) {
 				return nil
 			}
 			if r.FormatCorrection != nil {
@@ -617,7 +634,7 @@ func (s *Service) advanceWithHealth(ctx context.Context, c *card, runnerOK bool)
 		if s.isProjectPausedLocked(c.repo) {
 			return nil
 		}
-		leadSuffix := "\n\n" + readinessPromptNote(*c, r) + s.planPrompt(r)
+		leadSuffix := "\n\n" + readinessPromptNote(*c, r) + s.planPrompt(r) + returnContextText(r)
 		if fc := r.FormatCorrection; fc != nil {
 			if fc.Role != "lead" || fc.Digest != digest {
 				s.discardCorrection(*c, r)
@@ -738,8 +755,11 @@ func (s *Service) advanceWithHealth(ctx context.Context, c *card, runnerOK bool)
 			}
 		}
 		note := ""
-		if r.Revision > 0 || r.RevisionRefunded || r.Replans > 0 {
+		switch {
+		case r.Revision > 0 || r.RevisionRefunded || r.Replans > 0:
 			note = "GitHub CI or review requested a revision. Check the current implementation against the original acceptance criteria.\n" + r.Feedback
+		case r.currentRound() > 1 && r.Feedback != "":
+			note = ownerReturnFeedbackPrompt(r.Feedback, r.ReturnSummary)
 		}
 		suffix := ""
 		if r.UnpublishedHead != "" {
@@ -960,7 +980,7 @@ func (s *Service) resume(ctx context.Context, c card, r *record) error {
 			if base != x.Base {
 				return s.finish(ctx, c, r, "failed", reasonBranch)
 			}
-			p, err := s.g.findPull(ctx, c.repo, branch(c.issue.Number), base, s.cfg.AppBot)
+			p, err := s.findPull(ctx, c.repo, branch(c.issue.Number), base, r)
 			if errors.Is(err, errUnsafePull) {
 				return s.finish(ctx, c, r, "failed", reasonBranch)
 			}
@@ -1281,7 +1301,7 @@ func (s *Service) applyResult(ctx context.Context, c card, r *record, ck checkou
 		if canCorrect {
 			suffix := ""
 			if x.Role == "lead" {
-				suffix = "\n\n" + readinessPromptNote(fresh, r) + s.planPrompt(r)
+				suffix = "\n\n" + readinessPromptNote(fresh, r) + s.planPrompt(r) + returnContextText(r)
 			}
 			if x.Role == "reviewer" {
 				suffix = "\n\nExact head: " + x.Parent + "\nInitial base: " + r.InitialBase
@@ -1349,7 +1369,7 @@ func (s *Service) applyResult(ctx context.Context, c card, r *record, ck checkou
 					fresh.item.Sensitive = true
 					fresh.issue.Labels = append(fresh.issue.Labels, label{Name: "sensitive"})
 				}
-				s.tellLocked(ctx, store.Event{
+				s.tellLocked(withOrigin(ctx, actorLead, sourceFactory), store.Event{
 					Task:   key(c.repo, c.issue.Number),
 					Kind:   "readiness_questions",
 					From:   "refining",
@@ -1360,9 +1380,10 @@ func (s *Service) applyResult(ctx context.Context, c card, r *record, ck checkou
 				return s.finish(ctx, fresh, r, "succeeded", "")
 			}
 			replanning := r.ReplanNote != ""
+			isSmall := fresh.item.Type != nil && *fresh.item.Type != "feature"
 			missing := fresh.item.Type != nil && *fresh.item.Type == "feature" && output.lead.Spec == nil
-			// A new plan changes something.
-			missing = missing || (replanning && !isDivisionReplan(r.ReplanNote) && output.lead.Spec == nil && len(questions) == 0)
+			// A new plan changes something (bugs and small tasks keep the short form with criteria only).
+			missing = missing || (replanning && !isSmall && !isDivisionReplan(r.ReplanNote) && output.lead.Spec == nil && len(questions) == 0)
 			if x.Work != nil && digest == x.Digest && missing {
 				return s.failRun(ctx, fresh, r, deliveryFailure(*x.Work.Agent, "terminou sem a especificação"))
 			}
@@ -1398,7 +1419,10 @@ func (s *Service) applyResult(ctx context.Context, c card, r *record, ck checkou
 			}
 			crashPoint("readiness-spec-patched")
 		}
-		r.LeadDone, r.ReplanNote = true, ""
+		r.LeadDone, r.ReplanNote, r.RefineNote, r.ReturnSummary = true, "", "", ""
+		pub := fresh.issue
+		pub.Body = x.Prompt
+		s.keepVersionLocked(withOrigin(ctx, actorLead, sourceFactory), c.repo, pub, contentVersion(pub))
 		r.PlanDigest = ""
 		if s.agentMode() && dividesWork(output.lead.Plan) {
 			r.PlanDigest = planBlockDigest(x.Prompt)
@@ -1412,6 +1436,14 @@ func (s *Service) applyResult(ctx context.Context, c card, r *record, ck checkou
 		rd.CheckedTitle = fresh.issue.Title
 		rd.CheckedBody = x.Prompt
 		rd.UpdatedAt = utcNow()
+		s.tellLocked(withOrigin(ctx, actorLead, sourceFactory), store.Event{
+			Task:   key(c.repo, c.issue.Number),
+			Kind:   "readiness_ready",
+			From:   "refining",
+			To:     "refining",
+			Reason: "Verificação de prontidão concluída.",
+			Detail: eventDetail(map[string]any{"rounds": rd.Rounds, "digest": rd.Digest}),
+		})
 		if output.lead.Sensitive && !fresh.item.Sensitive {
 			if err = s.labels(ctx, fresh, "", []string{"sensitive"}, nil); err != nil {
 				return err
@@ -1483,7 +1515,7 @@ func (s *Service) deliver(ctx context.Context, c card, r *record, ck checkout, s
 	if base != x.Base {
 		return s.finish(ctx, c, r, "failed", reasonBranch)
 	}
-	p, err := s.g.findPull(ctx, c.repo, branch(c.issue.Number), base, s.cfg.AppBot)
+	p, err := s.findPull(ctx, c.repo, branch(c.issue.Number), base, r)
 	if errors.Is(err, errUnsafePull) {
 		return s.finish(ctx, c, r, "failed", reasonBranch)
 	}
@@ -1574,7 +1606,7 @@ func (s *Service) deliver(ctx context.Context, c card, r *record, ck checkout, s
 			if r.DraftUnsupported {
 				return s.finish(ctx, c, r, "failed", reasonPRNotDraft)
 			}
-			p, err = s.g.findPull(ctx, c.repo, branch(c.issue.Number), base, s.cfg.AppBot)
+			p, err = s.findPull(ctx, c.repo, branch(c.issue.Number), base, r)
 			if err != nil {
 				return err
 			}
@@ -1647,7 +1679,7 @@ func (s *Service) deliver(ctx context.Context, c card, r *record, ck checkout, s
 		if err := s.openPull(ctx, c, r, base); err != nil {
 			return err
 		}
-		p, err = s.g.findPull(ctx, c.repo, branch(c.issue.Number), base, s.cfg.AppBot)
+		p, err = s.findPull(ctx, c.repo, branch(c.issue.Number), base, r)
 		if err != nil {
 			return err
 		}
@@ -1662,8 +1694,12 @@ func (s *Service) deliver(ctx context.Context, c card, r *record, ck checkout, s
 	}
 	r.Head = x.Commit
 	r.UnpublishedHead = ""
+	if r.Pull != p.Number {
+		s.tellLocked(ctx, store.Event{Task: key(c.repo, c.issue.Number), Kind: "pull_opened", Detail: eventDetail(map[string]int{"pull": p.Number})})
+	}
 	r.Pull = p.Number
 	r.PullOpenedAt = p.Created.UTC()
+	r.setCurrentRoundPR(p.Number)
 	r.PullChecks = "pending"
 	r.Provider = resultProvider(x)
 	r.clearReviews()
@@ -1818,7 +1854,7 @@ func (s *Service) review(ctx context.Context, c card, r *record, output roleOutp
 	if !r.independentReview(x) {
 		return s.finish(ctx, c, r, "failed", reasonReviewNotIndependent)
 	}
-	p, err := s.g.findPull(ctx, c.repo, branch(c.issue.Number), x.Base, s.cfg.AppBot)
+	p, err := s.findPull(ctx, c.repo, branch(c.issue.Number), x.Base, r)
 	if err != nil {
 		return err
 	}
