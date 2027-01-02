@@ -33,6 +33,14 @@ type Item struct {
 	WorkStatus      *WorkStatus    `json:"work_status,omitempty"`
 	Problem         *ProblemInfo   `json:"problem,omitempty"`
 	Division        *DivisionView  `json:"division,omitempty"`
+	// Parts counts the parts of a divided task. It is absent when one agent does the whole task.
+	Parts *PartsCount `json:"parts,omitempty"`
+}
+
+// PartsCount is how far the parts of a task are. Accepted includes those already joined.
+type PartsCount struct {
+	Total    int `json:"total"`
+	Accepted int `json:"accepted"`
 }
 
 type ProblemInfo struct {

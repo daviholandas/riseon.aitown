@@ -46,6 +46,13 @@
   --af-sec-tint: rgba(168, 85, 247, 0.15);
   --af-sec-line: rgba(168, 85, 247, 0.45);
 
+  /* Text in the color of the prototype. The light theme needs a darker one to be readable. */
+  --af-forge-text: var(--af-forge);
+  --af-acid-text: var(--af-acid);
+  --af-warn-text: var(--af-warn);
+  --af-crit-text: #ff6e93;
+  --af-box-bg: rgba(7, 9, 14, 0.72);
+
   --af-card-bg: rgba(14, 18, 27, 0.94);
   --af-input-bg: #070a11;
   --af-grid: rgba(0, 229, 255, 0.04);
@@ -125,6 +132,12 @@
   --af-sec-ink: #6b21a8;
   --af-sec-tint: #f3e8ff;
   --af-sec-line: rgba(126, 34, 206, 0.45);
+
+  --af-forge-text: var(--af-forge-ink);
+  --af-acid-text: var(--af-acid-ink);
+  --af-warn-text: var(--af-warn-ink);
+  --af-crit-text: var(--af-crit-ink);
+  --af-box-bg: var(--af-bg-void);
 
   --af-card-bg: #ffffff;
   --af-input-bg: #eff3f8;

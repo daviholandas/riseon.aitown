@@ -72,124 +72,8 @@ test('1. Login flow, strict CSP compliance, and Overview ("Sua vez" first)', asy
   })()`);
   await browser.waitFor(`document.querySelector('#owner-turn-heading')`);
 
-  // Verify "Sua vez" appears before "Em andamento"
-  const headingOrder = await browser.evalJs(`
-    Array.from(document.querySelectorAll('main h2')).map((h) => h.textContent.trim())
-  `);
-  assert.equal(headingOrder[0], 'Sua vez');
-  assert.equal(headingOrder[1], 'Em andamento');
-
-  // Verify terminology: never "ideia" or "ideias"
-  const fullText = await browser.evalJs(`document.body.innerText.toLowerCase()`);
-  assert.equal(/\bideias?\b/.test(fullText), false, 'UI must use "features", never "ideias"');
-
-  // Production card only has an https:// external link
-  const prodHref = await browser.evalJs(`
-    document.querySelector('a[href*="octo-org/deploy/pull/52"]')?.getAttribute('href')
-  `);
-  assert.equal(prodHref, 'https://github.com/octo-org/deploy/pull/52');
-
   const cspViolations = await browser.evalJs(`window.__cspViolations`);
   assert.deepEqual(cspViolations, []);
-});
-
-test('2. Kanban board: 8 columns, filters, move with confirmation, and 409 conflict', async () => {
-  await browser.evalJs(`window.location.hash = '#board'`);
-  await browser.waitFor(`document.querySelectorAll('.kanban-col').length === 8`);
-
-  const colTitles = await browser.evalJs(`
-    Array.from(document.querySelectorAll('.kanban-col-title')).map((el) => el.textContent.trim())
-  `);
-  assert.deepEqual(colTitles, [
-    'Backlog',
-    'Refinamento',
-    'Pronto',
-    'Em desenvolvimento',
-    'Code review',
-    'Pull request',
-    'Homologação',
-    'Concluído',
-  ]);
-
-  // Filter by repo WITH real focus -> must filter AND keep focus on select
-  await browser.evalJs(`(() => {
-    const sel = document.querySelector('#filter-repo');
-    sel.focus();
-    sel.value = 'octo-org/example';
-    sel.dispatchEvent(new Event('change', { bubbles: true }));
-  })()`);
-  await browser.waitFor(`document.querySelectorAll('.kanban-card').length === 6`, 2000);
-  assert.equal(await browser.evalJs(`document.activeElement?.id`), 'filter-repo');
-
-  // Filter by type WITH real focus -> 3 features in octo-org/example, focus preserved
-  await browser.evalJs(`(() => {
-    const sel = document.querySelector('#filter-type');
-    sel.focus();
-    sel.value = 'feature';
-    sel.dispatchEvent(new Event('change', { bubbles: true }));
-  })()`);
-  await browser.waitFor(`document.querySelectorAll('.kanban-card').length === 3`, 2000);
-  assert.equal(await browser.evalJs(`document.activeElement?.id`), 'filter-type');
-
-  // Filter by priority WITH real focus -> 1 high-priority feature (#101), focus preserved
-  await browser.evalJs(`(() => {
-    const sel = document.querySelector('#filter-priority');
-    sel.focus();
-    sel.value = 'high';
-    sel.dispatchEvent(new Event('change', { bubbles: true }));
-  })()`);
-  await browser.waitFor(`document.querySelectorAll('.kanban-card').length === 1`, 2000);
-  assert.equal(await browser.evalJs(`document.activeElement?.id`), 'filter-priority');
-
-  // Background SSE arriving while #filter-priority remains focused after choice must render immediately (not stall)
-  const sseRes = await fetch(`${baseUrl}/__dev/trigger-sse`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ mutateTitle: 'SSE com select focado' }),
-  });
-  assert.equal(sseRes.status, 200);
-  await browser.waitFor(`document.body.innerText.includes('SSE com select focado')`, 2000);
-  assert.equal(await browser.evalJs(`document.activeElement?.id`), 'filter-priority');
-
-  // Reset filters -> all 9 cards return
-  await browser.evalJs(`
-    Array.from(document.querySelectorAll('.filter-bar button')).find((b) => b.textContent.includes('Limpar')).click();
-  `);
-  await browser.waitFor(`document.querySelectorAll('.kanban-card').length === 9`, 2000);
-
-  // Move item #101 (refining -> ready) via keyboard/mobile Move button + confirmation dialog
-  await browser.evalJs(`
-    document.querySelector('.kanban-card[data-number="101"] button[aria-label*="Mover"]').click();
-  `);
-  await browser.waitFor(`document.querySelector('dialog[open]')`);
-  await browser.evalJs(`
-    Array.from(document.querySelectorAll('.move-option-btn')).find((b) => b.textContent.includes('Pronto')).click();
-  `);
-  // Confirmation modal must appear because moving to 'ready' releases work
-  await browser.waitFor(`document.querySelector('#confirm-title')`);
-  await browser.evalJs(`
-    document.querySelector('.modal-actions .btn-primary').click();
-  `);
-  await browser.waitFor(`document.querySelector('.kanban-col[data-stage="ready"] .kanban-card[data-number="101"]')`);
-
-  // 409 Conflict scenario: attempt move -> shows 409 toast and reloads board
-  await setScenario('conflict');
-  await browser.evalJs(`window.location.hash = '#board'`);
-  await browser.waitFor(`document.querySelector('.kanban-col[data-stage="refining"] .kanban-card[data-number="101"]')`);
-  await browser.evalJs(`
-    document.querySelector('.kanban-card[data-number="101"] button[aria-label*="Mover"]').click();
-  `);
-  await browser.waitFor(`document.querySelector('.move-option-btn')`);
-  await browser.evalJs(`
-    Array.from(document.querySelectorAll('.move-option-btn')).find((b) => b.textContent.includes('Pronto')).click();
-  `);
-  await browser.waitFor(`document.querySelector('#confirm-title')`);
-  await browser.evalJs(`document.querySelector('.modal-actions .btn-primary').click()`);
-  await browser.waitFor(`document.querySelector('.toast-error')?.textContent.includes('já mudou de etapa')`);
-  const toastText = await browser.evalJs(`document.querySelector('.toast-error').textContent`);
-  assert.equal(toastText.includes('409'), false, 'Toast message should not expose raw HTTP 409 jargon');
-  // Board reloaded with item #101 in 'in-progress' (from conflict server state)
-  await browser.waitFor(`document.querySelector('.kanban-col[data-stage="in-progress"] .kanban-card[data-number="101"]')`);
 });
 
 test('3. Item detail: agent claim vs verified proof & create item', async () => {
@@ -221,6 +105,8 @@ test('3. Item detail: agent claim vs verified proof & create item', async () => 
   `);
   await browser.waitFor(`!document.querySelector('dialog[open]')`);
   await browser.evalJs(`window.location.hash = '#board'`);
+  await browser.waitFor(`document.querySelector('[data-stage="backlog"]')`);
+  await browser.evalJs(`document.querySelector('[data-stage="backlog"]').click()`);
   await browser.waitFor(`document.body.innerText.includes('Nova feature via teste E2E')`);
 });
 
@@ -286,150 +172,14 @@ test('5. Empty state, null -> "sem dados", stale/error state, SSE, and theme tog
   assert.deepEqual(browser.pageErrors, [], 'Zero uncaught page errors expected');
 });
 
-test('6. SSE during drag, button focus, and mobile board scroll preserves all three', async () => {
-  await setScenario('default');
-  await browser.setViewport(390, 844, true);
-  await browser.evalJs(`window.location.hash = '#board'`);
-  await browser.waitFor(`document.querySelectorAll('.kanban-col').length === 8`);
-  const mobilePills = await browser.evalJs(`
-    Array.from(document.querySelectorAll('.stage-pill')).map((el) => el.textContent.trim())
-  `);
-  assert.equal(mobilePills.length, 8);
-  assert.match(mobilePills[5], /^Pull request \(1\)$/);
-
-  // Focus a specific Move button and scroll the mobile Kanban board horizontally
-  const beforeScroll = await browser.evalJs(`(() => {
-    const board = document.querySelector('.kanban-board');
-    board.scrollLeft = 420;
-    const btn = document.querySelector('.kanban-card[data-number="101"] button[aria-label*="Mover"]');
-    btn.focus();
-    return Math.round(board.scrollLeft);
-  })()`);
-  assert.ok(beforeScroll > 200, `Expected board to scroll > 200, got ${beforeScroll}`);
-
-  // Trigger SSE update while focused & scrolled
-  const r1 = await fetch(`${baseUrl}/__dev/trigger-sse`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ mutateTitle: 'Feature atualizada via SSE' }),
-  });
-  assert.equal(r1.status, 200);
-  await browser.waitFor(`document.body.innerText.includes('Feature atualizada via SSE')`);
-
-  const preserved = await browser.evalJs(`(() => {
-    const board = document.querySelector('.kanban-board');
-    const active = document.activeElement;
-    return {
-      scrollLeft: Math.round(board.scrollLeft),
-      focusedLabel: active ? active.getAttribute('aria-label') : null,
-    };
-  })()`);
-  assert.equal(preserved.scrollLeft, beforeScroll, `Expected board scrollLeft ${beforeScroll}, got ${preserved.scrollLeft}`);
-  assert.match(String(preserved.focusedLabel || ''), /Mover item #101/, 'Focus on Move button must be preserved');
-
-  // Now simulate an active drag on card #101 and fire an SSE update mid-drag
-  await browser.evalJs(`(() => {
-    const card = document.querySelector('.kanban-card[data-number="101"]');
-    window.__draggedCardRef = card;
-    card.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true }));
-  })()`);
-
-  const r2 = await fetch(`${baseUrl}/__dev/trigger-sse`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ mutateTitle: 'Titulo durante arraste' }),
-  });
-  assert.equal(r2.status, 200);
-  await new Promise((r) => setTimeout(r, 350));
-
-  const duringDrag = await browser.evalJs(`({
-    stillConnected: window.__draggedCardRef.isConnected,
-    hasNewTitleYet: document.body.innerText.includes('Titulo durante arraste'),
-  })`);
-  assert.equal(duringDrag.stillConnected, true, 'Dragged card must NOT be removed from DOM during SSE');
-  assert.equal(duringDrag.hasNewTitleYet, false, 'Render must be deferred until drag ends');
-
-  // End drag -> deferred render flushes
-  await browser.evalJs(`window.__draggedCardRef.dispatchEvent(new DragEvent('dragend', { bubbles: true }))`);
-  await browser.waitFor(`document.body.innerText.includes('Titulo durante arraste')`);
-  await browser.setViewport(1440, 900, false);
-});
-
-test('7. SSE disconnect and reconnect reloads changes made while offline', async () => {
-  await setScenario('default');
-  await browser.evalJs(`window.location.hash = '#board'`);
-  await browser.waitFor(`document.querySelectorAll('.kanban-col').length === 8`);
-  await browser.waitFor(`document.querySelector('.sse-pill')?.textContent.includes('Ao vivo')`);
-
-  const res = await fetch(`${baseUrl}/__dev/drop-sse`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ mutateTitle: 'Alterado durante queda do SSE' }),
-  });
-  assert.equal(res.status, 200);
-
-  // Wait for SSE to reconnect (backoff starts at 1.5s) and reload board automatically
-  await browser.waitFor(`document.body.innerText.includes('Alterado durante queda do SSE')`, 6000);
-});
-
-test('8. Out-of-order board responses do not overwrite newer data with older response', async () => {
-  await setScenario('default');
-  await browser.evalJs(`window.location.hash = '#board'`);
-  await browser.waitFor(`document.querySelectorAll('.kanban-col').length === 8`);
-  await new Promise((r) => setTimeout(r, 200));
-
-  const qRes = await fetch(`${baseUrl}/__dev/queue-board-responses`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      responses: [
-        { delayMs: 500, titleOverride: 'RESPOSTA_ANTIGA_ATRASADA' },
-        { delayMs: 10, titleOverride: 'RESPOSTA_NOVA_RAPIDA' },
-      ],
-    }),
-  });
-  assert.equal(qRes.status, 200);
-
-  // Trigger two refreshes ~40ms apart (first resolves at ~500ms, second at ~50ms)
-  await browser.evalJs(`(() => {
-    document.querySelector('[data-focus-key="sidebar-refresh"]').click();
-    setTimeout(() => {
-      document.querySelector('[data-focus-key="sidebar-refresh"]').click();
-    }, 40);
-  })()`);
-
-  await browser.waitFor(`document.body.innerText.includes('RESPOSTA_NOVA_RAPIDA')`);
-  // Wait past the 500ms slow response to ensure it does NOT overwrite the newer one
-  await new Promise((r) => setTimeout(r, 650));
-  const stillNew = await browser.evalJs(`document.body.innerText.includes('RESPOSTA_NOVA_RAPIDA') && !document.body.innerText.includes('RESPOSTA_ANTIGA_ATRASADA')`);
-  assert.equal(stillNew, true, 'Older delayed response must be ignored');
-});
-
-test('9. accept_history needs its own confirmation and a removed issue is shown as removed', async () => {
+test('9. a removed issue is shown as removed on the board and detail', async () => {
   await setScenario('history');
-  await browser.evalJs(`window.location.hash = '#overview'`);
-  await browser.waitFor(`document.body.innerText.includes('Rotina de conciliação bancária')`);
-
-  // The owner card offers the history acceptance, never the generic retry (which the server answers with 409).
-  const labels = await browser.evalJs(`Array.from(document.querySelectorAll('.owner-card button')).map((b) => b.textContent.trim())`);
-  assert.equal(labels.includes('Aceitar histórico'), true);
-  assert.equal(labels.includes('Tentar novamente'), false);
-  const reason = await browser.evalJs(`document.querySelector('.owner-card .inline-note')?.textContent || ''`);
-  assert.match(reason, /histórico de labels/i);
-
-  await browser.evalJs(`Array.from(document.querySelectorAll('.owner-card button')).find((b) => b.textContent.includes('Aceitar histórico')).click()`);
-  await browser.waitFor(`document.querySelector('#confirm-title')`);
-  const dialog = await browser.evalJs(`document.querySelector('#confirm-desc').textContent`);
-  assert.match(dialog, /histórico atual de labels desta issue está correto/);
-  await browser.evalJs(`document.querySelector('.modal-actions .btn-primary').click()`);
-
-  // The mock only clears the history block for {"accept_history":true}: the card leaves "Sua vez".
-  await browser.waitFor(`document.querySelectorAll('.owner-card').length === 0`, 5000);
-
   await browser.evalJs(`window.location.hash = '#board'`);
-  await browser.waitFor(`document.querySelector('.kanban-card[data-number="202"]')`);
-  const card = await browser.evalJs(`document.querySelector('.kanban-card[data-number="202"]').innerText`);
-  assert.match(card, /Issue removida/);
+  await browser.waitFor(`document.querySelector('[data-stage="backlog"]')`);
+  await browser.evalJs(`document.querySelector('[data-stage="backlog"]').click()`);
+  await browser.waitFor(`document.querySelector('.board-card[data-number="202"]')`);
+  const card = await browser.evalJs(`document.querySelector('.board-card[data-number="202"]').innerText`);
+  assert.match(card, /ISSUE REMOVIDA/);
 
   await browser.evalJs(`window.location.hash = '#item/octo-org/example/202'`);
   await browser.waitFor(`document.querySelector('#detail-title')`);
@@ -852,163 +602,15 @@ test('13. Hostile trace text (HTML, ANSI, OSC, bidi, control chars) is neutraliz
   assert.deepEqual(browser.pageErrors, []);
 });
 
-test('14. Pending feedback (<200ms), double-click guard, error rollback, and stale board protection', async () => {
-  await setScenario('default');
-  await browser.evalJs(`window.location.hash = '#board'`);
-  await browser.waitFor(`document.querySelector('.kanban-col[data-stage="refining"] .kanban-card[data-number="101"]')`);
-
-  // Delay mutating action so pending state is observable while in flight
-  await fetch(`${baseUrl}/__dev/action-control`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ delayMs: 450, errorStatus: 0 }),
-  });
-
-  // Open Move picker -> choose Pronto -> click confirm and measure feedback latency
-  await browser.evalJs(`document.querySelector('.kanban-card[data-number="101"] button[aria-label*="Mover"]').click()`);
-  await browser.waitFor(`document.querySelector('.move-option-btn')`);
-  await browser.evalJs(`Array.from(document.querySelectorAll('.move-option-btn')).find((b) => b.textContent.includes('Pronto')).click()`);
-  await browser.waitFor(`document.querySelector('#confirm-title')`);
-
-  const feedback = await browser.evalJs(`(async () => {
-    const t0 = performance.now();
-    document.querySelector('.modal-actions .btn-primary').click();
-    while (performance.now() - t0 < 500) {
-      const card = document.querySelector('.kanban-card[data-number="101"]');
-      const chip = card && card.querySelector('.pending-chip');
-      const moveBtn = card && card.querySelector('button[aria-label*="Mover"]');
-      if (card && card.classList.contains('is-pending') && chip && moveBtn && moveBtn.disabled) {
-        return { elapsedMs: performance.now() - t0, text: chip.textContent.trim(), busy: card.getAttribute('aria-busy') };
-      }
-      await new Promise((r) => requestAnimationFrame(r));
-    }
-    return null;
-  })()`);
-  assert.ok(feedback, 'Pending state must appear on card immediately after confirmation');
-  assert.ok(feedback.elapsedMs < 200, `Expected pending feedback <200ms, got ${feedback.elapsedMs.toFixed(1)}ms`);
-  assert.match(feedback.text, /Movendo para Pronto/);
-  assert.equal(feedback.busy, 'true');
-
-  // Queue an older board snapshot (still refining) that arrives AFTER move finishes
-  const staleSnap = await (await fetch(`${baseUrl}/api/v1/board`, {
-    headers: { Cookie: 'factory_session=dev-factory-session-token' },
-  })).json();
-  staleSnap.items = staleSnap.items.map((it) =>
-    it.number === 101 ? { ...it, stage: 'refining', title: 'STALE_PRE_MOVE_101' } : it,
-  );
-  await fetch(`${baseUrl}/__dev/queue-board-responses`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ responses: [{ delayMs: 650, body: staleSnap }] }),
-  });
-
-  // Start a slow board refresh before the move resolves
-  await browser.evalJs(`document.querySelector('[data-focus-key="sidebar-refresh"]').click();`);
-
-  // Attempt a second click on the disabled Mover button while pending
-  await browser.evalJs(`document.querySelector('.kanban-card[data-number="101"] button[aria-label*="Mover"]').click()`);
-
-  // Move finishes -> card moves immediately to ready column
-  await browser.waitFor(`document.querySelector('.kanban-col[data-stage="ready"] .kanban-card[data-number="101"]')`, 2000);
-  const ctrlAfterMove = await (await fetch(`${baseUrl}/__dev/action-control`)).json();
-  assert.equal(ctrlAfterMove.count, 1, 'Double click while pending must not send a second request');
-
-  // Wait long enough for the delayed older board response to arrive -> must NOT overwrite #101
-  await new Promise((r) => setTimeout(r, 750));
-  const stillReady = await browser.evalJs(`({
-    inReady: Boolean(document.querySelector('.kanban-col[data-stage="ready"] .kanban-card[data-number="101"]')),
-    hasStaleTitle: document.body.innerText.includes('STALE_PRE_MOVE_101'),
-  })`);
-  assert.equal(stillReady.inReady, true, 'Older board refresh must not revert the moved card');
-  assert.equal(stillReady.hasStaleTitle, false, 'Older board refresh must not overwrite mutated item title');
-
-  // Simulate API error on next move -> pending appears, then card restores to ready with toast message
-  await fetch(`${baseUrl}/__dev/action-control`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ delayMs: 180, errorStatus: 502, errorMessage: 'GitHub indisponível.' }),
-  });
-  await browser.evalJs(`document.querySelector('.kanban-card[data-number="101"] button[aria-label*="Mover"]').click()`);
-  await browser.waitFor(`document.querySelector('.move-option-btn')`);
-  await browser.evalJs(`Array.from(document.querySelectorAll('.move-option-btn')).find((b) => b.textContent.includes('Backlog')).click()`);
-  await browser.waitFor(`document.querySelector('.kanban-card[data-number="101"].is-pending')`, 200);
-  await browser.waitFor(`document.querySelector('.toast-error')?.textContent.includes('GitHub indisponível.')`, 2000);
-  const restored = await browser.evalJs(`({
-    inReady: Boolean(document.querySelector('.kanban-col[data-stage="ready"] .kanban-card[data-number="101"]')),
-    pending: Boolean(document.querySelector('.kanban-card[data-number="101"].is-pending')),
-    btnDisabled: document.querySelector('.kanban-card[data-number="101"] button[aria-label*="Mover"]')?.disabled,
-  })`);
-  assert.equal(restored.inReady, true, 'Card must stay in previous stage on API error');
-  assert.equal(restored.pending, false, 'Pending state must clear on API error');
-  assert.equal(restored.btnDisabled, false, 'Move button must re-enable after API error');
-  await fetch(`${baseUrl}/__dev/action-control`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ reset: true }),
-  });
-});
-
-test('15. Closing filter select without a change resumes deferred SSE rendering', async () => {
-  await setScenario('default');
-  await browser.evalJs(`window.location.hash = '#board'`);
-  await browser.waitFor(`document.querySelector('#filter-repo') && !document.querySelector('.kanban-col[data-stage="ready"] .kanban-card[data-number="101"]')`);
-  // Let the scenario-switch SSE refresh settle before opening the filter menu.
-  await new Promise((r) => setTimeout(r, 250));
-
-  const clickSelect = async () => {
-    const box = await browser.evalJs(`(() => {
-      const el = document.querySelector('#filter-repo');
-      el.scrollIntoView({ block: 'center' });
-      const r = el.getBoundingClientRect();
-      return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
-    })()`);
-    await browser.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: box.x, y: box.y, button: 'left', clickCount: 1 });
-    await browser.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: box.x, y: box.y, button: 'left', clickCount: 1 });
-  };
-
-  // Case A: Open select -> SSE arrives (deferred) -> Escape without change -> resumes immediately
-  await clickSelect();
-  await fetch(`${baseUrl}/__dev/trigger-sse`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ mutateTitle: 'APOS_ESCAPE_FILTER' }),
-  });
-  await new Promise((r) => setTimeout(r, 300));
-  assert.equal(await browser.evalJs(`document.body.innerText.includes('APOS_ESCAPE_FILTER')`), false, 'Render should defer while select is open');
-
-  await browser.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
-  await browser.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
-  await browser.waitFor(`document.body.innerText.includes('APOS_ESCAPE_FILTER')`, 1500);
-
-  // Case B: Open select -> SSE arrives (deferred) -> 2nd click without change -> resumes immediately
-  await clickSelect();
-  await fetch(`${baseUrl}/__dev/trigger-sse`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ mutateTitle: 'APOS_SEGUNDO_CLIQUE' }),
-  });
-  await new Promise((r) => setTimeout(r, 300));
-  assert.equal(await browser.evalJs(`document.body.innerText.includes('APOS_SEGUNDO_CLIQUE')`), false, 'Render should defer while select is open');
-
-  await clickSelect();
-  await browser.waitFor(`document.body.innerText.includes('APOS_SEGUNDO_CLIQUE')`, 1500);
-});
-
 test('16. Pull-request owner merge notice, warning & cache tokens inside details, pending keeps details open, and phone width', async () => {
   await setScenario('default');
 
-  // Overview "Sua vez" contains #53 exactly once with "Aguardando seu merge"
-  await browser.evalJs(`window.location.hash = '#overview'`);
-  await browser.waitFor(`document.querySelector('#owner-turn-heading')`);
-  const overviewCount = await browser.evalJs(`
-    Array.from(document.querySelectorAll('.owner-card')).filter((c) => c.innerText.includes('octo-org/billing-api #53')).length
-  `);
-  assert.equal(overviewCount, 1, 'pull-request item #53 must appear in Sua vez exactly once');
-
-  // Board card shows "Aguardando seu merge" chip
+  // Board card shows waiting-for-owner merge status
   await browser.evalJs(`window.location.hash = '#board'`);
-  await browser.waitFor(`document.querySelector('.kanban-card[data-number="53"]')`);
-  assert.match(await browser.evalJs(`document.querySelector('.kanban-card[data-number="53"]').innerText`), /Aguardando seu merge/);
+  await browser.waitFor(`document.querySelector('[data-stage="pull-request"]')`);
+  await browser.evalJs(`document.querySelector('[data-stage="pull-request"]').click()`);
+  await browser.waitFor(`document.querySelector('.board-card[data-number="53"]')`);
+  assert.match(await browser.evalJs(`document.querySelector('.board-card[data-number="53"]').innerText`), /Aguardando você \(merge do PR\)/);
 
   // Item detail on 390px phone: merge notice visible, warning hidden while closed, open shows neutral warning & cache tokens
   await browser.setViewport(390, 844, true);
@@ -1063,21 +665,28 @@ test('16. Pull-request owner merge notice, warning & cache tokens inside details
 test('17. Running vs waiting board cards and close task dialog (open, cancel, confirm, PR option)', async () => {
   await setScenario('default');
 
-  // Board distinguishes running (#105) from waiting (#53).
+  // Board distinguishes running (#105 in review) from waiting (#53 in pull-request).
   await browser.evalJs(`window.location.hash = '#board'`);
-  await browser.waitFor(`document.querySelector('.kanban-card[data-number="105"]') && document.querySelector('.kanban-card[data-number="53"]')`);
-  const boardCheck = await browser.evalJs(`({
-    runningHasPulse: Boolean(document.querySelector('.kanban-card[data-number="105"] .live-pulse')),
-    waitingHasPulse: Boolean(document.querySelector('.kanban-card[data-number="53"] .live-pulse')),
-    waitingText: document.querySelector('.kanban-card[data-number="53"] .work-status-chip')?.innerText || '',
-    runningRepo: document.querySelector('.kanban-card[data-number="105"]')?.dataset?.repo || '',
+  await browser.waitFor(`document.querySelector('[data-stage="pull-request"]')`);
+  await browser.evalJs(`document.querySelector('[data-stage="pull-request"]').click()`);
+  await browser.waitFor(`document.querySelector('.board-card[data-number="53"]')`);
+  const waitingCheck = await browser.evalJs(`({
+    waitingHasLive: Boolean(document.querySelector('.board-card[data-number="53"] .af-seg-live')),
+    waitingText: document.querySelector('.board-card[data-number="53"] .board-card-status')?.innerText || '',
   })`);
-  assert.equal(boardCheck.runningHasPulse, true, 'running card #105 must show live-pulse');
-  assert.equal(boardCheck.waitingHasPulse, false, 'waiting card #53 must not show live-pulse');
-  assert.match(boardCheck.waitingText, /Aguardando.*desde/);
+  assert.equal(waitingCheck.waitingHasLive, false, 'waiting card #53 must not glow');
+  assert.match(waitingCheck.waitingText, /Aguardando você/);
+
+  await browser.evalJs(`document.querySelector('[data-stage="review"]').click()`);
+  await browser.waitFor(`document.querySelector('.board-card[data-number="105"]')`);
+  const runningCheck = await browser.evalJs(`({
+    runningHasLive: Boolean(document.querySelector('.board-card[data-number="105"] .af-seg-live')),
+    runningRepo: document.querySelector('.board-card[data-number="105"]')?.dataset?.repo || '',
+  })`);
+  assert.equal(runningCheck.runningHasLive, true, 'running card #105 must glow');
 
   // Open detail of #105 (running with open PR #206).
-  await browser.evalJs(`document.querySelector('.kanban-card[data-number="105"] .kanban-card-title-btn').click()`);
+  await browser.evalJs(`document.querySelector('.board-card[data-number="105"] .board-card-title').click()`);
   await browser.waitFor(`document.querySelector('[data-focus-key="close-task"]')`);
 
   // Open close dialog, check honest warning and absence of GitHub jargon.

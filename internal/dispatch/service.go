@@ -1954,6 +1954,7 @@ func (s *Service) entry(c card) (board.Item, board.Detail) {
 	if s.agentMode() || (r != nil && r.Division != nil) {
 		i.Division = s.divisionView(c, r)
 	}
+	i.Parts = partsCount(r)
 	if r != nil && r.Closed != nil && c.issue.State == "closed" {
 		i.Blocked, i.BlockedReason, i.OwnerAction, i.NeedsOwner = false, nil, nil, false
 		i.AllowedMoves = []string{}

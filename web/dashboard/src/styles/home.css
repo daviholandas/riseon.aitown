@@ -1,0 +1,93 @@
+/* Home screen matched to web/design/acid-foundry-master-v2.html (renderOverview). */
+
+.home-eyebrow {
+  font-size: 10px;
+  color: var(--af-forge-text);
+  letter-spacing: 0.14em;
+  line-height: 1.45;
+}
+
+.home-title {
+  margin: 5px 0 0;
+  font-size: 22px;
+  font-weight: 700;
+  line-height: 1.25;
+  color: var(--af-ink-primary);
+}
+
+.home-kpis {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.home-kpi {
+  background: var(--af-box-bg);
+  border: 1px solid var(--af-border-subtle);
+  border-radius: 8px;
+  padding: 8px 10px;
+  min-width: 0;
+}
+
+.home-kpi-val {
+  font-size: 17px;
+  font-weight: 700;
+  line-height: 1.45;
+}
+
+.home-kpi-warn { color: var(--af-warn-text); }
+.home-kpi-plasma { color: var(--af-plasma-ink); }
+.home-kpi-acid { color: var(--af-acid-text); }
+
+.home-kpi-label {
+  font-size: 9.5px;
+  color: var(--af-ink-muted);
+  line-height: 1.45;
+}
+
+.home-card-head {
+  margin-bottom: 6px;
+  flex-wrap: wrap;
+}
+
+.home-repo {
+  font-size: 11px;
+  color: var(--af-ink-muted);
+  overflow-wrap: anywhere;
+}
+
+.home-card-title {
+  font-weight: 700;
+  font-size: 15px;
+  line-height: 1.4;
+  color: var(--af-ink-primary);
+  overflow-wrap: anywhere;
+}
+
+.home-status {
+  font-size: 11px;
+  line-height: 1.45;
+  margin-top: 6px;
+  color: var(--af-crit-text);
+  overflow-wrap: anywhere;
+}
+
+.home-status-pending {
+  color: var(--af-plasma-ink);
+}
+
+.home-error {
+  margin: 0;
+  font-size: 13px;
+  color: var(--af-ink-primary);
+  overflow-wrap: anywhere;
+}
+
+.home-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 12px;
+}

@@ -63,6 +63,27 @@ func (s *Service) planView(c card, r *record, runs []board.Run) *board.Plan {
 	return out
 }
 
+// partsCount counts the parts of a divided task for its card, without the cancelled ones.
+func partsCount(r *record) *board.PartsCount {
+	if r == nil || r.Plan == nil {
+		return nil
+	}
+	out := board.PartsCount{}
+	for _, p := range r.Plan.Parts {
+		switch p.State {
+		case board.PartCancelled:
+			continue
+		case board.PartAccepted, board.PartJoining, board.PartJoined:
+			out.Accepted++
+		}
+		out.Total++
+	}
+	if out.Total < 2 {
+		return nil
+	}
+	return &out
+}
+
 // working says how many agents of a task are at work, the Lead included.
 func working(r *record) string {
 	n := 0

@@ -5,6 +5,7 @@ import { openCreateItemDialog } from '../../views/create-modal.js';
 import {
   investigate,
   loadAgents,
+  loadAutonomy,
   loadAvailableProjects,
   loadCLIs,
   loadDetail,
@@ -33,6 +34,7 @@ export const navigationActions = {
     if (view === 'agents') loadCLIs(Boolean(state.clis.data));
     if (view === 'projects' && !state.availableProjects.data) loadAvailableProjects();
     if (view === 'projects' && !state.preparations.data) loadPreparations();
+    if (view === 'overview') loadAutonomy();
     if (view === 'metrics' && !state.metrics.data) loadMetrics();
     if (view === 'health') loadHealth(Boolean(state.health.data));
     notify({ userAction: true });
@@ -63,6 +65,10 @@ export const navigationActions = {
 
   resetFilters() {
     state.filters = { repo: 'all', type: 'all', priority: 'all' };
+    notify({ userAction: true });
+  },
+  setBoardStage(stage) {
+    state.boardStage = stage;
     notify({ userAction: true });
   },
   notifyUserAction() {

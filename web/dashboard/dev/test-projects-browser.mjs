@@ -133,14 +133,14 @@ test('4b. Paused project shows "Projeto pausado" on board card and item detail',
   await browser.evalJs(`document.querySelector('dialog.modal-dialog .btn-primary').click()`);
   await browser.waitFor(`document.querySelector('[data-focus-key="project-resume-octo-org/example"]')`);
 
-  // Check board card chip
+  // Check board card paused status
   await browser.evalJs(`window.location.hash = '#board'`);
-  await browser.waitFor(`document.querySelector('.kanban-card[data-repo="octo-org/example"]')`);
-  const cardText = await browser.evalJs(`document.querySelector('.kanban-card[data-repo="octo-org/example"]').innerText`);
-  assert.match(cardText, /Projeto pausado/);
+  await browser.waitFor(`document.querySelector('.board-card[data-repo="octo-org/example"]')`);
+  const cardText = await browser.evalJs(`document.querySelector('.board-card[data-repo="octo-org/example"]').innerText`);
+  assert.match(cardText, /Aguardando retomada do projeto/);
 
   // Open item detail and check paused notice
-  await browser.evalJs(`document.querySelector('.kanban-card[data-repo="octo-org/example"] .kanban-card-title-btn').click()`);
+  await browser.evalJs(`document.querySelector('.board-card[data-repo="octo-org/example"] .board-card-title').click()`);
   await browser.waitFor(`document.querySelector('#main-content .inline-note-warn')`);
   const detailText = await browser.evalJs(`document.querySelector('#main-content').innerText`);
   assert.match(detailText, /Projeto pausado/);

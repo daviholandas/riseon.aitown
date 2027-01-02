@@ -3,6 +3,7 @@
 import { applyTheme, notify, state, subscribe } from '../state.js';
 import {
   loadAgents,
+  loadAutonomy,
   loadAvailableProjects,
   loadBoard,
   loadCLIs,
@@ -32,7 +33,9 @@ export async function boot() {
       loadDetail(next.repo, next.number);
     } else {
       stopAllLivePolling();
-      if (next.view === 'metrics') {
+      if (next.view === 'overview') {
+        loadAutonomy();
+      } else if (next.view === 'metrics') {
         loadMetrics(Boolean(state.metrics.data));
       } else if (next.view === 'health') {
         loadHealth(Boolean(state.health.data));
@@ -73,6 +76,7 @@ export async function boot() {
   if (state.auth === 'authenticated') {
     stream.start();
     const extra = [loadProjects(true), loadAgents(true)];
+    if (state.route.view === 'overview') extra.push(loadAutonomy());
     if (state.route.view === 'agents') extra.push(loadModels(false), loadCLIs(false));
     if (state.route.view === 'projects') {
       extra.push(loadAvailableProjects(false));

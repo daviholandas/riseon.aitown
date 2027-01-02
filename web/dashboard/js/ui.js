@@ -3,7 +3,6 @@
 
 import { icon } from './icons.js';
 import {
-  CHECK_LABELS,
   NO_DATA,
   STAGES,
   formatRelative,
@@ -180,20 +179,6 @@ export function pendingChip(pending) {
     { class: 'pending-chip', role: 'status', 'aria-live': 'polite' },
     el('span', { class: 'spinner spinner-sm', 'aria-hidden': 'true' }),
     el('span', { text: pending.label }),
-  );
-}
-
-export function prCheckChip(pr) {
-  if (!pr) return null;
-  const tone =
-    pr.checks === 'passing' ? 'good' : pr.checks === 'failing' ? 'crit' : 'warn';
-  const icName =
-    pr.checks === 'passing' ? 'ok' : pr.checks === 'failing' ? 'no' : 'clock';
-  return el(
-    'span',
-    { class: `chip chip-${tone}` },
-    icon(icName, 'icon icon-xs'),
-    el('span', { text: `PR #${pr.number} · ${CHECK_LABELS[pr.checks] || NO_DATA}` }),
   );
 }
 
@@ -376,83 +361,6 @@ export function confirmDialog({ title, body, preview = null, confirmLabel = 'Con
 /**
  * Accessible move-stage picker dialog for mobile & keyboard users.
  */
-export function movePickerDialog({ item, onSelect }) {
-  const root = document.getElementById('modal-root');
-  if (!root) return;
-  const prevFocus = document.activeElement;
-  const allowed = Array.isArray(item.allowed_moves) ? item.allowed_moves : [];
-
-  const dialog = el('dialog', {
-    class: 'modal-dialog',
-    'aria-labelledby': 'move-picker-title',
-  });
-
-  const close = () => {
-    dialog.close();
-    dialog.remove();
-    if (prevFocus && typeof prevFocus.focus === 'function') prevFocus.focus();
-  };
-
-  dialog.addEventListener('cancel', (ev) => {
-    ev.preventDefault();
-    close();
-  });
-  dialog.addEventListener('click', (ev) => {
-    if (ev.target === dialog) close();
-  });
-
-  const list = el('div', { class: 'move-picker-list' });
-  if (allowed.length === 0) {
-    list.appendChild(el('p', { class: 'muted-text', text: 'Nenhuma movimentação permitida neste momento.' }));
-  } else {
-    for (const targetStage of allowed) {
-      const btn = el(
-        'button',
-        {
-          type: 'button',
-          class: 'move-option-btn',
-          onClick: () => {
-            close();
-            onSelect(targetStage);
-          },
-        },
-        icon('move', 'icon icon-sm'),
-        el('span', { text: stageLabel(targetStage) }),
-      );
-      list.appendChild(btn);
-    }
-  }
-
-  dialog.appendChild(
-    el(
-      'div',
-      { class: 'modal-card' },
-      el(
-        'div',
-        { class: 'modal-head' },
-        el('h2', { id: 'move-picker-title', text: `Mover #${item.number}` }),
-        el(
-          'button',
-          {
-            type: 'button',
-            class: 'icon-btn',
-            'aria-label': 'Fechar',
-            onClick: close,
-          },
-          icon('close', 'icon icon-sm'),
-        ),
-      ),
-      el('p', { class: 'muted-text', text: `Etapa atual: ${stageLabel(item.stage)}` }),
-      list,
-    ),
-  );
-
-  root.appendChild(dialog);
-  dialog.showModal();
-  const firstBtn = list.querySelector('button');
-  if (firstBtn) firstBtn.focus();
-}
-
 /**
  * Confirmation dialog for "Encerrar task" and "Concluir sem homologação".
  * Returns a Promise<{ outcome, closePr, withoutStaging } | null>.

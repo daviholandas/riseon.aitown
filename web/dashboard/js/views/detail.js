@@ -1048,7 +1048,7 @@ export function renderDetailView(state, actions) {
         onClick: () => actions.navigate('board'),
       },
       icon('back', 'icon icon-sm'),
-      'Voltar ao quadro',
+      'Voltar ao Board',
     ),
   );
   wrap.appendChild(backBar);

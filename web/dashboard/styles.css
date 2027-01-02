@@ -361,78 +361,11 @@ textarea {
 }
 
 /* Hero Banner */
-.hero {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-  padding: 20px;
-  border-radius: 18px;
-  border: 1px solid var(--good-border);
-  background: var(--good-bg);
-}
-
-.hero-warn {
-  border-color: var(--warn-border);
-  background: var(--warn-bg);
-}
-
-.hero-crit {
-  border-color: var(--crit-border);
-  background: var(--crit-bg);
-}
-
-.hero-orb {
-  width: 52px;
-  height: 52px;
-  border-radius: 50%;
-  display: grid;
-  place-items: center;
-  background: var(--good);
-  color: #ffffff;
-  flex: none;
-}
-
-.hero-warn .hero-orb { background: var(--warn); color: #1a1203; }
-.hero-crit .hero-orb { background: var(--crit); color: #ffffff; }
-
-.hero h1 {
-  font-size: 22px;
-  line-height: 1.2;
-  letter-spacing: -0.015em;
-  margin-bottom: 4px;
-}
-
 /* Owner-turn highlight cards */
-.owner-card {
-  display: grid;
-  gap: 12px;
-  align-content: space-between;
-  border: 1.5px solid var(--accent-border);
-  background: var(--accent-bg);
-}
-
-.owner-card-crit {
-  border-color: var(--crit-border);
-  background: var(--crit-bg);
-}
-
-.owner-card-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 8px;
-}
-
 .owner-card-title {
   font-size: 15.5px;
   font-weight: 700;
   line-height: 1.3;
-}
-
-.owner-card-actions {
-  display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
 }
 
 /* Badges & Chips */
@@ -489,42 +422,6 @@ textarea {
 .chip-crit { border-color: var(--crit-border); background: var(--crit-bg); color: var(--crit-fg); }
 
 /* Active task rows & Stepper */
-.task-list {
-  display: grid;
-  gap: 10px;
-}
-
-.task-row {
-  display: grid;
-  gap: 12px;
-  width: 100%;
-  text-align: left;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 16px;
-  padding: 15px 16px;
-  cursor: pointer;
-  transition: border-color 0.15s ease, background-color 0.15s ease;
-}
-
-.task-row:hover {
-  border-color: var(--accent-border);
-  background: var(--surface-2);
-}
-
-.task-row-head {
-  display: flex;
-  justify-content: space-between;
-  align-items: baseline;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-
-.task-row-title {
-  font-size: 15px;
-  font-weight: 650;
-}
-
 .stepper {
   display: grid;
   grid-auto-flow: column;
@@ -672,21 +569,6 @@ textarea {
   border-color: var(--accent-border);
   background: var(--accent-bg);
   color: var(--accent);
-}
-
-.clamped-reason {
-  min-width: 0;
-  overflow-wrap: anywhere;
-  word-break: break-word;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-}
-
-.board-blocked-reason {
-  padding: 7px 9px;
-  font-size: 12.5px;
 }
 
 /* Problem Panel (top of item detail when blocked or last run failed) */
@@ -957,18 +839,6 @@ textarea {
   color: var(--muted);
 }
 
-.kanban-card-running {
-  border-left: 3px solid var(--accent);
-}
-
-.kanban-card-waiting {
-  border-left: 3px solid var(--warn);
-}
-
-.kanban-card-closed {
-  opacity: 0.78;
-}
-
 .close-task-options {
   border: 1px solid var(--border);
   border-radius: 10px;
@@ -1049,18 +919,7 @@ textarea {
   color: var(--muted);
 }
 
-/* Kanban Board */
-.filter-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
-  gap: 10px;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 14px;
-  padding: 12px 14px;
-}
-
+/* Form inputs */
 .filter-group {
   display: grid;
   gap: 4px;
@@ -1092,122 +951,6 @@ textarea {
   resize: vertical;
 }
 
-.mobile-stage-bar {
-  display: none;
-  gap: 6px;
-  overflow-x: auto;
-  padding-bottom: 4px;
-}
-
-.stage-pill {
-  flex: none;
-  border: 1px solid var(--border);
-  background: var(--surface);
-  color: var(--muted);
-  border-radius: 999px;
-  padding: 7px 12px;
-  font-size: 13px;
-  font-weight: 600;
-  cursor: pointer;
-  min-height: 36px;
-}
-
-.stage-pill[aria-pressed="true"] {
-  background: var(--accent-bg);
-  color: var(--accent);
-  border-color: var(--accent-border);
-}
-
-.kanban-board {
-  display: grid;
-  grid-template-columns: repeat(8, minmax(160px, 1fr));
-  gap: 10px;
-  overflow-x: auto;
-  padding-bottom: 10px;
-  align-items: start;
-  min-width: 0;
-}
-
-.kanban-col {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 14px;
-  padding: 10px;
-  display: grid;
-  gap: 10px;
-  min-height: 220px;
-  min-width: 0;
-  transition: border-color 0.15s ease, background-color 0.15s ease, opacity 0.15s ease;
-}
-
-.kanban-col-drop-valid {
-  border-color: var(--accent);
-  background: var(--accent-bg);
-}
-
-.kanban-col-drop-invalid {
-  opacity: 0.45;
-}
-
-.kanban-col-drop-over {
-  box-shadow: inset 0 0 0 2px var(--accent);
-}
-
-.kanban-col-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding-bottom: 8px;
-  border-bottom: 1px solid var(--border);
-}
-
-.kanban-col-title {
-  font-size: 14px;
-  font-weight: 700;
-}
-
-.kanban-col-count {
-  font-size: 12px;
-  font-weight: 700;
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: var(--surface-2);
-  color: var(--muted);
-  font-variant-numeric: tabular-nums;
-}
-
-.kanban-cards {
-  display: grid;
-  gap: 10px;
-}
-
-.kanban-card {
-  background: var(--surface-2);
-  border: 1px solid var(--border);
-  border-radius: 13px;
-  padding: 12px;
-  display: grid;
-  gap: 8px;
-  transition: border-color 0.15s ease, transform 0.12s ease;
-}
-
-.kanban-card:hover {
-  border-color: var(--border-strong);
-}
-
-.kanban-card-owner {
-  border-color: var(--accent-border);
-}
-
-.kanban-card-blocked {
-  border-color: var(--crit-border);
-}
-
-.kanban-card-dragging {
-  opacity: 0.5;
-}
-
 .is-pending {
   opacity: 0.78;
   border-color: var(--accent-border);
@@ -1226,52 +969,6 @@ textarea {
   color: var(--accent);
   border: 1px solid var(--accent-border);
   width: fit-content;
-}
-
-.kanban-card-meta {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  font-size: 12px;
-  color: var(--muted);
-}
-
-.kanban-card-title-btn {
-  border: 0;
-  background: none;
-  padding: 0;
-  text-align: left;
-  font-size: 14px;
-  font-weight: 650;
-  line-height: 1.35;
-  color: var(--fg);
-  cursor: pointer;
-  word-break: break-word;
-}
-
-.kanban-card-title-btn:hover {
-  color: var(--accent);
-  text-decoration: underline;
-}
-
-.kanban-card-footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  flex-wrap: wrap;
-  padding-top: 4px;
-  border-top: 1px solid var(--border);
-}
-
-.col-empty {
-  font-size: 13px;
-  color: var(--muted);
-  text-align: center;
-  padding: 18px 8px;
-  border: 1px dashed var(--border);
-  border-radius: 10px;
 }
 
 /* Item Detail: Agent claim vs Verified proof */
@@ -2248,11 +1945,6 @@ dialog.modal-dialog::backdrop {
   flex-wrap: wrap;
 }
 
-.move-picker-list {
-  display: grid;
-  gap: 8px;
-}
-
 .move-option-btn {
   display: flex;
   align-items: center;
@@ -2318,14 +2010,6 @@ dialog.modal-dialog::backdrop {
 .toast-leave { opacity: 0; transition: opacity 0.2s ease; }
 
 /* Responsive */
-@media (max-width: 1320px) {
-  .mobile-stage-bar {
-    display: flex;
-  }
-  .kanban-board {
-    grid-template-columns: repeat(8, minmax(230px, 1fr));
-  }
-}
 
 @media (max-width: 960px) {
   .grid-4,
@@ -2382,33 +2066,6 @@ dialog.modal-dialog::backdrop {
     text-overflow: clip;
     line-height: 1.25;
     font-size: 13px;
-  }
-
-  .hero {
-    padding: 16px;
-    gap: 12px;
-  }
-
-  .hero-orb {
-    width: 44px;
-    height: 44px;
-  }
-
-  .hero h1 {
-    font-size: 19px;
-  }
-
-  .mobile-stage-bar {
-    display: flex;
-  }
-
-  .kanban-board {
-    grid-template-columns: repeat(8, calc(100vw - 36px));
-    scroll-snap-type: x mandatory;
-  }
-
-  .kanban-col {
-    scroll-snap-align: start;
   }
 
   .timeline-item {
