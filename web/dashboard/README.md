@@ -46,7 +46,6 @@ The factory health page (`#health`) has data in `default`, hostile texts in `mal
 
 ```sh
 make dashboard-test
-node --test web/dashboard/dev/test-projects-browser.mjs web/dashboard/dev/test-prepare-browser.mjs
 ```
 
 `make dashboard-test` installs packages if the manifest or lock changed, type-checks (`tsc --noEmit`), builds `dist/`, and runs:
@@ -59,3 +58,6 @@ node --test web/dashboard/dev/test-projects-browser.mjs web/dashboard/dev/test-p
 - `test-task-runs-browser.mjs`: Task: console of the Lead, conversation, runs with live traces, rounds, description, history and metrics.
 - `test-task-actions-browser.mjs`: Task: the card of what waits for the owner, the forms (send back, approve, edit, archive, delete, follow up) and the side menu.
 - `test-task-team-browser.mjs`: Task: division, team, decisions of the Lead, and the archive.
+- `test-agents-browser.mjs`: Agentes: the CLIs and their logins, the order of each team by drag, touch, keyboard and arrows, the test of a member and of the chain, confirmation of what was not tested, conflicts, drafts that survive navigation, and the editor of models without the runtime.
+- `test-projects-browser.mjs`: Projetos: connected projects, pause, readiness, labels, connect and disconnect.
+- `test-prepare-browser.mjs`: Projetos: the five steps that prepare a repository, from the diagnosis to the connection.

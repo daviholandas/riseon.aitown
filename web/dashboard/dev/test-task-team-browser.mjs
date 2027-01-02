@@ -164,7 +164,7 @@ test('team: warnings above all, read-only division, part details, Ver execuçõe
 test('team: approval summary, change mode and agents, change part agent, and refusal keeps choice', async () => {
   await setScenario('task');
   await openHash('#item/octo-org/example/606/team');
-  await browser.waitFor(`document.querySelector('#team-approval-heading')`);
+  await browser.waitFor(`document.querySelector('#team-approval-heading') && document.querySelector('[data-focus-key^="division-agent-codex"]')`);
 
   const initial = await browser.evalJs(`(() => {
     const approval = document.querySelector('.team-approval-banner')?.innerText || '';

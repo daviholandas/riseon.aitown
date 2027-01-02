@@ -21,8 +21,10 @@
 .projects-actions { flex-wrap: wrap; margin-top: 8px; }
 .projects-readiness { display: grid; gap: 12px; min-width: 0; font-size: 12.5px; }
 .projects-readiness h3 { margin: 0; overflow-wrap: anywhere; font: 700 11px var(--af-font-mono); letter-spacing: 0.08em; }
-.projects-readiness .chain-slot { display: block; overflow-wrap: anywhere; }
-.projects-readiness p { white-space: pre-wrap; }
+.readiness-list .chain-slot { display: block; overflow-wrap: anywhere; }
+.readiness-list .readiness-unverified { border-color: var(--af-warn-line); }
+.readiness-row-head { align-items: flex-start; }
+.readiness-list p { white-space: pre-wrap; }
 .projects-options { margin: 0; }
 .projects-fields { display: grid; gap: 10px; margin-top: 12px; }
 .projects-fields label { display: grid; gap: 4px; }
@@ -39,9 +41,9 @@
 .prepare-body h3 { margin: 0; font: 700 11px var(--af-font-mono); letter-spacing: 0.08em; }
 .prepare-body p { margin: 0; }
 .prepare-body label { display: grid; gap: 4px; min-width: 0; font-size: 11px; color: var(--af-ink-secondary); }
-.prepare-body ul, .prepare-body ol, .projects-picker ul:not(.projects-list) { padding-left: 18px; margin: 4px 0; }
+.prepare-body ul:not(.projects-list), .prepare-body ol, .projects-picker ul:not(.projects-list) { padding-left: 18px; margin: 4px 0; }
 .prepare-summary, .prepare-file, .prepare-check { display: block; min-width: 0; overflow-wrap: anywhere; }
-.prepare-summary p, .prepare-file p, .projects-readiness .chain-slot p { font-size: 11px; color: var(--af-ink-secondary); }
+.prepare-summary p, .prepare-file p, .readiness-list p { font-size: 11px; color: var(--af-ink-secondary); }
 .prepare-diff { max-width: 100%; overflow: auto; white-space: pre; background: var(--af-input-bg); padding: 10px; font: 11px var(--af-font-mono); }
 @media (max-width: 480px) {
   .projects-picker-tools { flex-wrap: wrap; }

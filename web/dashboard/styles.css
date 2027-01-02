@@ -221,32 +221,11 @@ textarea {
   filter: brightness(1.08);
 }
 
-.btn-ghost {
-  background: transparent;
-  color: var(--muted);
-  border-color: var(--border);
-}
-
-.btn-ghost:hover:not(:disabled) {
-  background: var(--surface-2);
-  color: var(--fg);
-}
-
 .btn-sm {
   min-height: 34px;
   padding: 5px 10px;
   font-size: 13px;
   border-radius: 8px;
-}
-
-.btn-wrap {
-  white-space: normal;
-  text-align: left;
-  justify-content: flex-start;
-  max-width: 100%;
-  word-break: break-word;
-  height: auto;
-  padding: 7px 11px;
 }
 
 .icon-btn {
@@ -391,7 +370,6 @@ textarea {
 .badge-crit { border-color: var(--crit-border); background: var(--crit-bg); color: var(--crit-fg); }
 .badge-good { border-color: var(--good-border); background: var(--good-bg); color: var(--good-fg); }
 .badge-warn { border-color: var(--warn-border); background: var(--warn-bg); color: var(--warn-fg); }
-.badge-accent { border-color: var(--accent-border); background: var(--accent-bg); color: var(--accent); }
 
 .chip {
   display: inline-flex;
@@ -1473,11 +1451,6 @@ dialog.modal-dialog::backdrop {
 }
 
 /* Shared with the legacy CLI list and the React projects screen. */
-.project-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
-  gap: 12px;
-}
 
 .project-card {
   display: grid;
@@ -1487,28 +1460,6 @@ dialog.modal-dialog::backdrop {
 
 .project-install-link { justify-self: start; }
 
-.available-repo-list,
-.readiness-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: grid;
-  gap: 8px;
-}
-
-.readiness-unverified {
-  border-color: var(--warn-border);
-  background: var(--warn-bg);
-}
-
-.readiness-row-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
 .project-labels-preview {
   max-height: 220px;
   overflow-y: auto;
@@ -1516,10 +1467,6 @@ dialog.modal-dialog::backdrop {
   padding-left: 20px;
   font-family: var(--af-font-mono);
   font-size: 12.5px;
-}
-
-@media (max-width: 640px) {
-  .project-grid { grid-template-columns: 1fr; }
 }
 
 /* Orchestration: plan graph, part detail, Lead turns, and the owner conversation */

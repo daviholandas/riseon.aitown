@@ -3,6 +3,7 @@ export const projects = {
   'projects.prepare': '+ Preparar',
   'projects.picker': 'Preparar repositório',
   'projects.refresh': 'Atualizar lista',
+  'projects.filterHint': 'Buscar repositório',
   'projects.filter': 'Filtrar repositórios disponíveis',
   'projects.installHint':
     'Não encontrou um repositório na lista? Conceda acesso ao GitHub App nas configurações do GitHub e atualize a lista.',

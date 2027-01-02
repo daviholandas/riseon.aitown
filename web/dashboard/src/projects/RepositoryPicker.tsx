@@ -73,6 +73,7 @@ export function RepositoryPicker({
             type="search"
             className="af-input"
             aria-label={t('projects.filter')}
+            placeholder={t('projects.filterHint')}
             data-focus-key="available-repo-filter"
             value={filter}
             onChange={(e) => {
