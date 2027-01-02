@@ -189,13 +189,16 @@ func testRuntime(t *testing.T, mode string) (*Runtime, *testSandboxes, *http.Cli
 	path := filepath.Join(t.TempDir(), "runtime.sock")
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() { _ = r.ServeUnix(ctx, path) }()
-	deadline := time.Now().Add(time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for {
-		if _, err = os.Stat(path); err == nil {
+		// The file exists before the server listens, so only a connection proves it is ready.
+		var conn net.Conn
+		if conn, err = net.Dial("unix", path); err == nil {
+			_ = conn.Close()
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("socket did not appear")
+			t.Fatalf("the runtime did not accept connections: %v", err)
 		}
 		time.Sleep(time.Millisecond)
 	}
