@@ -103,11 +103,24 @@ type record struct {
 	CoordinatorRefusals   int             `json:",omitempty"`
 	// Return is set while a message sends the item back: "adjust" or "scope" (messages_return.go).
 	Return string `json:",omitempty"`
+	// ReturnIntent is the durable intention of an owner return, scope change or adjustment (return.go).
+	ReturnIntent *returnIntent `json:",omitempty"`
+	// OwnerTurn holds the Lead after an owner return to Refinamento until POST .../refine.
+	OwnerTurn     bool        `json:",omitempty"`
+	RefineNote    string      `json:",omitempty"`
+	ReturnSummary string      `json:",omitempty"`
+	Rounds        []taskRound `json:",omitempty"`
 
 	// PullMergedAt is when GitHub says the pull request was merged.
 	PullMergedAt *time.Time `json:",omitempty"`
 	// SeenStageEvents keeps the GitHub timeline keys of stage moves already recorded in history.
 	SeenStageEvents []string `json:",omitempty"`
+
+	// Task lifecycle actions (issue #180).
+	PendingEdit *pendingEdit        `json:",omitempty"`
+	Archived    *itemArchive        `json:",omitempty"`
+	Deleting    *pendingDelete      `json:",omitempty"`
+	Related     []board.RelatedTask `json:",omitempty"`
 }
 
 type itemClosing struct {
@@ -118,6 +131,10 @@ type itemClosing struct {
 	RequestedAt    time.Time
 	StopConfirmed  bool
 	Error          string
+	Archive        bool   `json:",omitempty"`
+	ArchiveReason  string `json:",omitempty"`
+	Actor          string `json:",omitempty"`
+	Source         string `json:",omitempty"`
 }
 
 type itemClosure struct {
@@ -220,6 +237,8 @@ type diskState struct {
 	// AgentHolds keeps agents out of the queue after quota, login and provider failures.
 	AgentHolds  map[string]agentHold `json:",omitempty"`
 	Housekeeper *housekeeperState    `json:",omitempty"`
+	// Deleted tracks deleted task keys so closed issues stay off the board and reopened ones restart in Backlog.
+	Deleted map[string]deletedTask `json:",omitempty"`
 }
 
 type stateFile struct {

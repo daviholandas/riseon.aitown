@@ -36,6 +36,11 @@ func taskFacts(c card, r *record) *board.TaskFacts {
 	if r.Closed != nil && c.issue.State == "closed" {
 		f.ClosedAt, f.Cancelled = ptr(r.Closed.At), r.Closed.Outcome == closeOutcomeCancelled
 	}
+	for _, round := range r.Rounds {
+		if round.Origin != nil {
+			f.Returns = append(f.Returns, board.ReturnFact{From: round.Origin.From, At: round.StartedAt})
+		}
+	}
 	return f
 }
 
@@ -93,7 +98,13 @@ func doneAt(f board.TaskFacts) *time.Time {
 }
 
 func taskMetrics(f board.TaskFacts, now time.Time) board.TaskMetrics {
-	m := board.TaskMetrics{Stages: []board.StageTime{}, Blocked: len(f.Blocks), MergedAt: mergedAt(f)}
+	m := board.TaskMetrics{Stages: []board.StageTime{}, Blocked: len(f.Blocks), Returns: len(f.Returns), MergedAt: mergedAt(f)}
+	if len(f.Returns) > 0 {
+		m.ReturnsByFrom = map[string]int{}
+		for _, ret := range f.Returns {
+			m.ReturnsByFrom[ret.From]++
+		}
+	}
 	var agents []board.TimeSpan
 	var agentTime time.Duration
 	var tokens board.TokenTotals

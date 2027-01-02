@@ -82,7 +82,7 @@ func (s *Service) handleMergedDuringReview(ctx context.Context, c *card, r *reco
 	if err != nil {
 		return false, err
 	}
-	p, err := s.g.findPull(ctx, c.repo, branch(c.issue.Number), base, s.cfg.AppBot)
+	p, err := s.findPull(ctx, c.repo, branch(c.issue.Number), base, r)
 	if errors.Is(err, errUnsafePull) {
 		return false, nil
 	}
@@ -373,6 +373,17 @@ func (s *Service) advance(ctx context.Context, c *card) error {
 
 func (s *Service) advanceWithHealth(ctx context.Context, c *card, runnerOK bool) error {
 	r := s.state.data.Items[key(c.repo, c.issue.Number)]
+	if r != nil && r.Archived != nil {
+		return nil
+	}
+	if r != nil && r.Deleting != nil {
+		return s.processDeletingLocked(ctx, c, r)
+	}
+	if r != nil && r.PendingEdit != nil {
+		if err := s.reconcilePendingEditLocked(ctx, c, r); err != nil {
+			return err
+		}
+	}
 	if r != nil && r.Closing != nil {
 		return s.processClosingLocked(ctx, c, r)
 	}
@@ -428,6 +439,9 @@ func (s *Service) advanceWithHealth(ctx context.Context, c *card, runnerOK bool)
 	}
 	if len(pending) > 0 {
 		return s.tamperHalt(ctx, *c, r, pending)
+	}
+	if r.isReturning() {
+		return s.processReturnLocked(ctx, c, r)
 	}
 	// An approval only authorizes the content the owner saw in Pronto.
 	if r.Active == nil && (c.item.Stage == "backlog" || c.item.Stage == "refining") && (r.ReadyDigest != "" || !r.ReadyAt.IsZero()) {
@@ -485,7 +499,7 @@ func (s *Service) advanceWithHealth(ctx context.Context, c *card, runnerOK bool)
 		if err != nil {
 			return err
 		}
-		p, err = s.g.findPull(ctx, c.repo, branch(c.issue.Number), base, s.cfg.AppBot)
+		p, err = s.findPull(ctx, c.repo, branch(c.issue.Number), base, r)
 		if errors.Is(err, errUnsafePull) {
 			return s.block(ctx, *c, r, reasonBranch)
 		}
@@ -564,12 +578,6 @@ func (s *Service) advanceWithHealth(ctx context.Context, c *card, runnerOK bool)
 	if c.issue.State != "open" || c.item.Blocked {
 		return nil
 	}
-	if r.Return != "" {
-		if r.busy() {
-			return nil
-		}
-		return s.returnItem(ctx, *c, r, p)
-	}
 	switch c.item.Stage {
 	case "refining":
 		digest, _, err := s.instructions(ctx, *c)
@@ -579,7 +587,10 @@ func (s *Service) advanceWithHealth(ctx context.Context, c *card, runnerOK bool)
 		if err != nil {
 			return err
 		}
-		if (hasSpec(*c) && r.ReplanNote == "") || r.LeadDone {
+		if r.OwnerTurn {
+			return nil
+		}
+		if !s.shouldLeadRunLocked(*c, r) {
 			if r.FormatCorrection != nil {
 				s.discardCorrection(*c, r)
 				if err := s.save(); err != nil {
@@ -620,7 +631,7 @@ func (s *Service) advanceWithHealth(ctx context.Context, c *card, runnerOK bool)
 				return s.begin(ctx, *c, r, "lead", "", digest, base, prompt, fc)
 			}
 		}
-		prompt, fits := fitPrompt(*c, "lead", r.planNote(), s.planPrompt(r))
+		prompt, fits := fitPrompt(*c, "lead", r.planNote(), s.planPrompt(r)+returnContextText(r))
 		if !fits {
 			return s.block(ctx, *c, r, reasonPromptSize)
 		}
@@ -698,8 +709,11 @@ func (s *Service) advanceWithHealth(ctx context.Context, c *card, runnerOK bool)
 			}
 		}
 		note := ""
-		if r.Revision > 0 || r.RevisionRefunded || r.Replans > 0 {
+		switch {
+		case r.Revision > 0 || r.RevisionRefunded || r.Replans > 0:
 			note = "GitHub CI or review requested a revision. Check the current implementation against the original acceptance criteria.\n" + r.Feedback
+		case r.currentRound() > 1 && r.Feedback != "":
+			note = ownerReturnFeedbackPrompt(r.Feedback, r.ReturnSummary)
 		}
 		suffix := ""
 		if r.UnpublishedHead != "" {
@@ -920,7 +934,7 @@ func (s *Service) resume(ctx context.Context, c card, r *record) error {
 			if base != x.Base {
 				return s.finish(ctx, c, r, "failed", reasonBranch)
 			}
-			p, err := s.g.findPull(ctx, c.repo, branch(c.issue.Number), base, s.cfg.AppBot)
+			p, err := s.findPull(ctx, c.repo, branch(c.issue.Number), base, r)
 			if errors.Is(err, errUnsafePull) {
 				return s.finish(ctx, c, r, "failed", reasonBranch)
 			}
@@ -1316,7 +1330,7 @@ func (s *Service) applyResult(ctx context.Context, c card, r *record, ck checkou
 				return err
 			}
 		}
-		r.LeadDone, r.ReplanNote = true, ""
+		r.LeadDone, r.ReplanNote, r.RefineNote, r.ReturnSummary = true, "", "", ""
 		pub := fresh.issue
 		pub.Body = x.Prompt
 		s.keepVersionLocked(withOrigin(ctx, actorLead, sourceFactory), c.repo, pub, contentVersion(pub))
@@ -1398,7 +1412,7 @@ func (s *Service) deliver(ctx context.Context, c card, r *record, ck checkout, s
 	if base != x.Base {
 		return s.finish(ctx, c, r, "failed", reasonBranch)
 	}
-	p, err := s.g.findPull(ctx, c.repo, branch(c.issue.Number), base, s.cfg.AppBot)
+	p, err := s.findPull(ctx, c.repo, branch(c.issue.Number), base, r)
 	if errors.Is(err, errUnsafePull) {
 		return s.finish(ctx, c, r, "failed", reasonBranch)
 	}
@@ -1489,7 +1503,7 @@ func (s *Service) deliver(ctx context.Context, c card, r *record, ck checkout, s
 			if r.DraftUnsupported {
 				return s.finish(ctx, c, r, "failed", reasonPRNotDraft)
 			}
-			p, err = s.g.findPull(ctx, c.repo, branch(c.issue.Number), base, s.cfg.AppBot)
+			p, err = s.findPull(ctx, c.repo, branch(c.issue.Number), base, r)
 			if err != nil {
 				return err
 			}
@@ -1562,7 +1576,7 @@ func (s *Service) deliver(ctx context.Context, c card, r *record, ck checkout, s
 		if err := s.openPull(ctx, c, r, base); err != nil {
 			return err
 		}
-		p, err = s.g.findPull(ctx, c.repo, branch(c.issue.Number), base, s.cfg.AppBot)
+		p, err = s.findPull(ctx, c.repo, branch(c.issue.Number), base, r)
 		if err != nil {
 			return err
 		}
@@ -1582,6 +1596,7 @@ func (s *Service) deliver(ctx context.Context, c card, r *record, ck checkout, s
 	}
 	r.Pull = p.Number
 	r.PullOpenedAt = p.Created.UTC()
+	r.setCurrentRoundPR(p.Number)
 	r.PullChecks = "pending"
 	r.Provider = resultProvider(x)
 	r.clearReviews()
@@ -1736,7 +1751,7 @@ func (s *Service) review(ctx context.Context, c card, r *record, output roleOutp
 	if !r.independentReview(x) {
 		return s.finish(ctx, c, r, "failed", reasonReviewNotIndependent)
 	}
-	p, err := s.g.findPull(ctx, c.repo, branch(c.issue.Number), x.Base, s.cfg.AppBot)
+	p, err := s.findPull(ctx, c.repo, branch(c.issue.Number), x.Base, r)
 	if err != nil {
 		return err
 	}

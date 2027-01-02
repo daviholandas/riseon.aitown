@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -431,6 +432,12 @@ func (g *GitHub) defaultBranch(ctx context.Context, repo string) (string, error)
 }
 
 func (g *GitHub) findPull(ctx context.Context, repo, branch, base, app string) (*pull, error) {
+	return g.findPullSkipping(ctx, repo, branch, base, app, nil)
+}
+
+// findPullSkipping ignores previously merged pull requests recorded in earlier rounds of the task.
+// Every pull request matching the branch still has to satisfy base, bot author and SHA checks.
+func (g *GitHub) findPullSkipping(ctx context.Context, repo, branch, base, app string, skipMerged []int) (*pull, error) {
 	owner, _, _ := strings.Cut(repo, "/")
 	pulls, err := pages[pull](ctx, g, repo, "/pulls?state=all&head="+url.QueryEscape(owner+":"+branch))
 	if err != nil {
@@ -441,7 +448,26 @@ func (g *GitHub) findPull(ctx context.Context, repo, branch, base, app string) (
 		if !p.Head.matches(repo, branch) {
 			continue
 		}
-		if found != nil || !p.Base.matches(repo, base) || !strings.EqualFold(p.User.Login, app) || p.Number <= 0 || !shaPattern.MatchString(p.Head.SHA) {
+		if !p.Base.matches(repo, base) || !strings.EqualFold(p.User.Login, app) || p.Number <= 0 || !shaPattern.MatchString(p.Head.SHA) {
+			return nil, errUnsafePull
+		}
+		if slices.Contains(skipMerged, p.Number) {
+			if p.State != "closed" {
+				return nil, errUnsafePull
+			}
+			if p.MergedAt == nil {
+				var current pull
+				if err := g.call(ctx, repo, "GET", pullPath(p.Number), nil, &current); err != nil {
+					return nil, err
+				}
+				if current.Number != p.Number || !current.Head.matches(repo, branch) || !current.Base.matches(repo, base) ||
+					!strings.EqualFold(current.User.Login, app) || !shaPattern.MatchString(current.Head.SHA) || current.MergedAt == nil {
+					return nil, errUnsafePull
+				}
+			}
+			continue
+		}
+		if found != nil {
 			return nil, errUnsafePull
 		}
 		found = &p

@@ -122,7 +122,7 @@ func TestStoppedCardsTellTheTruthAboutWhoActsToday(t *testing.T) {
 		if e.typ == "" || e.actor == "" || e.ownerAction == "" {
 			t.Errorf("reasonCatalog entry %q missing type, actor, or ownerAction", e.id)
 		}
-		if e.id == "ended_by_owner" || e.id == "merged_during_review" {
+		if e.id == "ended_by_owner" || e.id == "returned_by_owner" || e.id == "merged_during_review" {
 			if e.needsOwner {
 				t.Errorf("non-actionable entry %q should not need owner", e.id)
 			}
