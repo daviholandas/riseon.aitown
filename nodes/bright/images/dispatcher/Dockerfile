@@ -6,6 +6,7 @@ RUN go mod download
 COPY cmd/dispatcher ./cmd/dispatcher
 COPY factory/schemas ./factory/schemas
 COPY internal/dispatch ./internal/dispatch
+COPY internal/redact ./internal/redact
 COPY internal/board ./internal/board
 COPY internal/tgview ./internal/tgview
 COPY internal/fsx ./internal/fsx
