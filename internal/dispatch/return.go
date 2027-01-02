@@ -537,40 +537,54 @@ func (s *Service) refineItemHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := withOrigin(r.Context(), actorOwner, sourceDashboard)
 	s.edit(w, r, func(c card, rec *record) {
-		if c.issue.State != "open" || rec.Closed != nil || rec.Archived != nil || rec.Deleting != nil || rec.Closing != nil || rec.isReturning() || rec.busy() {
-			item, _ := s.entry(c)
-			reply(w, http.StatusConflict, map[string]any{"error": "Esta task não pode ir para refinamento agora.", "item": item})
-			return
+		item, refusal := s.requestRefineLocked(ctx, c, rec, note)
+		switch {
+		case refusal == nil:
+			reply(w, http.StatusAccepted, item)
+		case refusal.status == http.StatusConflict:
+			current, _ := s.entry(c)
+			reply(w, http.StatusConflict, map[string]any{"error": refusal.message, "item": current})
+		default:
+			fail(w, refusal.status, refusal.message)
 		}
-		if returnBlockedByTrust(c, rec) {
-			item, _ := s.entry(c)
-			reply(w, http.StatusConflict, map[string]any{"error": "O controle ou o histórico desta task precisa ser resolvido antes.", "item": item})
-			return
-		}
-		if c.item.Stage != "refining" || !rec.OwnerTurn {
-			item, _ := s.entry(c)
-			reply(w, http.StatusConflict, map[string]any{"error": "Esta task não está aguardando pedido de refinamento.", "item": item})
-			return
-		}
-		rec.OwnerTurn = false
-		rec.RefineNote = note
-		rec.ReplanNote = returnReplanNote
-		s.tellLocked(ctx, store.Event{
-			Task:   key(c.repo, c.issue.Number),
-			Kind:   "refine_requested",
-			From:   "refining",
-			To:     "refining",
-			Reason: note,
-		})
-		if s.save() != nil {
-			fail(w, http.StatusServiceUnavailable, "Não foi possível registrar o pedido de refinamento.")
-			return
-		}
-		s.bumpItemEpochLocked(key(c.repo, c.issue.Number))
-		item := s.publishItem(c)
-		s.signalWake()
-		reply(w, http.StatusAccepted, item)
 	})
+}
+
+// refineRefusal tells why the owner cannot hand the task to the Lead now.
+func refineRefusal(c card, rec *record) *itemActionError {
+	switch {
+	case c.issue.State != "open" || rec == nil || rec.Closed != nil || rec.Archived != nil || rec.Deleting != nil || rec.Closing != nil || rec.isReturning() || rec.busy():
+		return &itemActionError{http.StatusConflict, "Esta task não pode ir para refinamento agora."}
+	case returnBlockedByTrust(c, rec):
+		return &itemActionError{http.StatusConflict, "O controle ou o histórico desta task precisa ser resolvido antes."}
+	case c.item.Stage != "refining" || !rec.OwnerTurn:
+		return &itemActionError{http.StatusConflict, "Esta task não está aguardando pedido de refinamento."}
+	}
+	return nil
+}
+
+// requestRefineLocked ends the turn of the owner after a return to Refinamento, so the Lead runs again.
+func (s *Service) requestRefineLocked(ctx context.Context, c card, rec *record, note string) (board.Item, *itemActionError) {
+	if refusal := refineRefusal(c, rec); refusal != nil {
+		return board.Item{}, refusal
+	}
+	rec.OwnerTurn = false
+	rec.RefineNote = note
+	rec.ReplanNote = returnReplanNote
+	s.tellLocked(ctx, store.Event{
+		Task:   key(c.repo, c.issue.Number),
+		Kind:   "refine_requested",
+		From:   "refining",
+		To:     "refining",
+		Reason: note,
+	})
+	if s.save() != nil {
+		return board.Item{}, &itemActionError{http.StatusServiceUnavailable, "Não foi possível registrar o pedido de refinamento."}
+	}
+	s.bumpItemEpochLocked(key(c.repo, c.issue.Number))
+	item := s.publishItem(c)
+	s.signalWake()
+	return item, nil
 }
 
 func (s *Service) processReturnLocked(ctx context.Context, c *card, r *record) error {

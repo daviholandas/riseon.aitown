@@ -714,6 +714,29 @@ func TestTelegramReturnFlowAndSensitiveLink(t *testing.T) {
 		t.Fatalf("expected round 2 from telegram with keep_code=true: %+v", r.Rounds)
 	}
 
+	// The Lead waits until the owner asks for the refinement, here with one button and a confirmation.
+	if !r.OwnerTurn {
+		t.Fatal("the Lead must wait for the owner after the return")
+	}
+	s.Tick(context.Background())
+	refineBtn := button(t, p.view("item:"+ref), "Refinar")
+	if refineBtn.View != "refine:"+ref {
+		t.Fatalf("expected refine view button, got %+v", refineBtn)
+	}
+	refineScreen := p.view(refineBtn.View)
+	if !r.OwnerTurn {
+		t.Fatal("nothing may change before the confirmation")
+	}
+	if out := p.press(button(t, refineScreen, "Confirmar").Token); !strings.Contains(out.Text, "O Lead vai refinar #12") {
+		t.Fatalf("refine screen: %s", out.Text)
+	}
+	if r = s.record(testRepo, 12); r.OwnerTurn || r.ReplanNote == "" {
+		t.Fatalf("the Lead was not released: owner_turn=%v", r.OwnerTurn)
+	}
+	if again := p.view("refine:" + ref); !strings.Contains(again.Text, "não") {
+		t.Fatalf("a second refine must be refused: %s", again.Text)
+	}
+
 	// Sensitive task gets dashboard link and refuses return view.
 	f.i.Labels = append(f.i.Labels, label{"sensitive"})
 	f.timeline = append(f.timeline, timelineEntry{Event: "labeled", Label: label{"sensitive"}, Actor: &identity{testOwner}, Created: utcNow()})

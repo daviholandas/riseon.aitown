@@ -122,7 +122,7 @@ On a failing required GitHub Actions check, the dispatcher tries a separately sc
 - **To `in-progress`:** approval and specification stay, and the return reason is passed as feedback to the Engineer.
 - **After merge (`staging`):** the merged PR stays recorded in the finished round. The next round opens a new PR on the same branch name; `findPullSkipping` ignores only previously merged PRs recorded in `record.Rounds`.
 - **Rounds and history:** `record.Rounds` persists each round's number, start, end, origin (`reason`, `from`, `to`, `keep_code`, `actor`, `source`), content version, PR, and outcome (`returned`, `merged`, `completed`, `cancelled`). Round 1 is synthesized for older records. Each `board.Run` carries `round`, `board.Item.Round` is set when greater than 1, and `board.Detail.Rounds` adds `runs`, `tokens`, and `duration_hours`. History records `returned` (with `detail: {"round","keep_code"}`) and `refine_requested`. Task and project metrics include `returns` and `returns_by_from`.
-- **Telegram:** non-sensitive tasks show **Devolver** (destination stage, reason reply, confirmation, always keeping the code by default). Sensitive or `security` tasks link to the dashboard.
+- **Telegram:** non-sensitive tasks show **Devolver** (destination stage, reason reply, confirmation, always keeping the code by default) and, while the Lead waits for the owner, **Refinar**. Sensitive or `security` tasks link to the dashboard.
 
 ## Editing, archiving, deleting and follow-up tasks (#180)
 
