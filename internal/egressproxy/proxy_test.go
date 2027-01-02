@@ -429,16 +429,16 @@ func TestExplicitlyEmptyPortListStaysClosed(t *testing.T) {
 		ok, _, _ := shipped.MatchHost(host)
 		return ok
 	}
-	if len(shipped.AllowedDomains) != 22 || !allowed("api.github.com") || !allowed("github.com") ||
+	if len(shipped.AllowedDomains) != 2+140 || !allowed("api.github.com") || !allowed("github.com") ||
 		!allowed("productionresultssa0.blob.core.windows.net") || !allowed("productionresultssa19.blob.core.windows.net") ||
 		allowed("pipelines.actions.githubusercontent.com") || allowed("productionresultssa20.blob.core.windows.net") ||
 		allowed("raw.githubusercontent.com") || allowed("example.com") || allowed("example.blob.core.windows.net") {
 		t.Errorf("dispatcher allowlist domains: %v", shipped.AllowedDomains)
 	}
-	for i := range 20 {
+	for i := range 210 {
 		host := fmt.Sprintf("productionresultssa%d.blob.core.windows.net", i)
-		if !allowed(host) {
-			t.Errorf("dispatcher allowlist missing %s", host)
+		if want := i < 20 || i >= 30 && i < 50 || i >= 100 && i < 200; allowed(host) != want {
+			t.Errorf("dispatcher allowlist: %s allowed = %t", host, !want)
 		}
 	}
 }
