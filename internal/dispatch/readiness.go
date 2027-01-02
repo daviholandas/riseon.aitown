@@ -485,6 +485,10 @@ func (s *Service) invalidateReadinessIfChangedLocked(ctx context.Context, c card
 	rd.State = board.ReadinessChecking
 	rd.Questions = nil
 	rd.WaitReason = ""
+	if rd.Rounds >= maxReadinessRounds {
+		// No round is left to ask in: an edit that leaves questions open needs the owner's approval, as an answer does.
+		rd.ForceSpec = true
+	}
 	rd.UpdatedAt = utcNow()
 	r.LeadDone = false
 	r.ReadyDigest, r.ReadyAt, r.TelegramReady = "", time.Time{}, ""
