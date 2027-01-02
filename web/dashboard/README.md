@@ -1,20 +1,32 @@
 # AI Town Factory Dashboard
 
-Static, zero-dependency, strict-CSP front-end for the AI Town Factory v2 control plane (implements `BOARD-CONTRACT.md`).
+Strict-CSP control-plane front-end built with **React 19**, **TypeScript** and **Vite** (implements `BOARD-CONTRACT.md`, see [ADR-0018](../../docs/en/adr/ADR-0018-react-dashboard.md)).
 
-- Plain HTML, CSS, and ES modules (`type="module"`), no framework, no build step, no CDN, system fonts only.
-- Strict CSP compatible: no inline `<script>`, no inline `<style>`, no `style="..."` attributes, no `innerHTML`.
-- Untrusted text from issues and agents is rendered with DOM text nodes and a small safe Markdown-to-DOM subset that allows `https://` links only.
+- New shell, login, tokens, i18n catalog (`src/i18n/pt-BR.ts`) and bridge live in `src/`. Existing screens stay in `js/` and mount through `src/bridge/LegacyView.tsx` while they migrate.
+- Fonts (`Space Grotesk`, `Plus Jakarta Sans`, `JetBrains Mono`) are self-hosted via `@fontsource` (`latin` and `latin-ext` only). No CDN, no service worker, no offline cache of factory data.
+- Strict CSP compatible: no inline `<script>`, no inline `<style>`, no `style` prop or attribute, no `dangerouslySetInnerHTML`/`innerHTML`, and no `data:` URLs (`assetsInlineLimit: 0`).
+- Untrusted text from issues and agents is rendered with DOM text nodes and a safe Markdown-to-DOM subset that allows `https://` links only.
+- Installable web app (`public/manifest.webmanifest` and PNG icons under `public/icons/`).
+
+## Build and supply chain
+
+The Node version is pinned in `.mise.toml`. Dependencies use exact pins in `package.json`, integrity hashes in `package-lock.json`, and install with `--ignore-scripts`.
+
+```sh
+make dashboard-build
+```
+
+The build writes static files to `web/dashboard/dist/` (gitignored). The dispatcher production image builds inside a digest-pinned Node stage and copies only `dist/` to `/srv/dashboard`.
 
 ## Local development (`dev/` — not included in the production image)
 
-Run the local mock server (Node stdlib only):
+Run the local mock server against `dist/` (Node stdlib only):
 
 ```sh
 node web/dashboard/dev/server.mjs --port=4173 --scenario=default
 ```
 
-Default dev password: `factory-dev` (override with `FACTORY_DEV_PASSWORD`, or pass `--auto-auth`).
+Default dev password: `factory-dev` (override with `FACTORY_DEV_PASSWORD`, or pass `--auto-auth`). You can also run `npm run dev` in `web/dashboard/` to proxy `/api` to the mock server.
 
 Available `--scenario` values:
 - `default`: items across all 8 columns, `needs_owner` actions, agent claim vs failing PR checks discrepancy, and `null` metric fields.
@@ -27,14 +39,16 @@ Available `--scenario` values:
 - `traces`: detailed run history examples covering rejected format (`run.problems`), quota provider switch with `retry_at`, failed command with truncated output, timeout with stderr diagnostics, live polling run, old run (`available: false`), and trace endpoint error recovery.
 - `orchestration`: agent runtime enabled; items with a one-part plan, a five-part plan with two levels and warnings, a twenty-part plan, a failed part, a conflict while joining, a waiting part with its reason, long texts, and a no-plan item with messages in every delivery state.
 
-The factory health page (`#health`) has data in `default`, hostile texts in `malicious`, and an unknown state in `empty` and
-`error`.
+The factory health page (`#health`) has data in `default`, hostile texts in `malicious`, and an unknown state in `empty` and `error`.
 
 ## Automated tests
 
 ```sh
-node --test web/dashboard/dev/test-unit.mjs
-node --test web/dashboard/dev/test-browser.mjs
+make dashboard-test
+node --test web/dashboard/dev/test-projects-browser.mjs web/dashboard/dev/test-prepare-browser.mjs
 ```
 
-`test-browser.mjs` launches headless Chrome via CDP (zero npm dependencies) and verifies strict CSP compliance, login, overview, 8-column board filters/move/409 conflict, item detail (claim vs proof), item creation, XSS resistance, empty/stale/error states, and light/dark themes.
+`make dashboard-test` installs packages if the manifest or lock changed, type-checks (`tsc --noEmit`), builds `dist/`, and runs:
+- `test-unit.mjs`: unit tests for formatting, Markdown safety, state helpers, and legacy views.
+- `test-browser.mjs`: headless Chrome E2E tests covering board, filters, moves, conflicts, detail traces, orchestration, XSS, SSE, themes, and auth expiry.
+- `test-shell-browser.mjs`: login states, desktop nav and phone dock/menu, keyboard navigation, strict CSP (`securitypolicyviolation`) on every route/theme/width, AA contrast for muted ink, reduced motion, manifest and icons, and zero requests outside the origin.

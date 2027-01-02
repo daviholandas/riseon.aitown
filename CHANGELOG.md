@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (dashboard React foundation, shell and compression, ADR-0018)
+- **React 19, TypeScript and Vite foundation:** new shell, Acid Foundry dark/light tokens, self-hosted fonts (`Space Grotesk`, `Plus Jakarta Sans`, `JetBrains Mono` via `@fontsource`, `latin` and `latin-ext` only), typed pt-BR message catalog (`src/i18n/pt-BR.ts`), web app manifest and PNG icons. Existing views stay in `web/dashboard/js/` and mount through `src/bridge/LegacyView.tsx` with no lost functionality.
+- **New shell and login:** desktop navigation for all six routes with live counters, phone bottom dock with elevated `+` button and keyboard-accessible header menu, live SSE status pill, and restricted-access login animation that unlocks only after the server accepts the password. Muted ink meets WCAG AA 4.5:1 on every surface in both themes (`#7D8CAB` dark, `#566680` light).
+- **Static gzip compression (`internal/dispatch/static.go`):** compresses dashboard static assets with gzip, sets `Vary`, `Content-Encoding`, `Content-Type`, `ETag` and `Cache-Control` (immutable for hashed build assets, revalidated for `index.html` and `manifest.webmanifest`), handles `HEAD` and conditional requests, skips already-compressed `woff2`/`png`, and never compresses or buffers `/api` or `/api/v1/stream`.
+- **Supply chain controls:** exact npm pins with integrity hashes, `npm ci --ignore-scripts`, Renovate 7-day release wait, digest-pinned Node builder stage recorded in `security/images.lock.yaml` (final image holds only `dist/`), and `osv-scanner` covering `web/dashboard/package-lock.json`.
+
 ### Added (Housekeeper: repairs by code)
 - **Stopped tasks go on by themselves:** besides an interrupted run, a factory failure, a lost checkout and a sandbox that ran out of memory continue after the dispatcher verified that the cause is gone, at most twice per task and without using an attempt. A sandbox only continues with more memory than before.
 - **Health feed:** the watchdog of the factory server writes what it found, with a cleaned log tail of the failing container, to a file the dispatcher reads (`docs/v2/bright-watchdog.md`).
