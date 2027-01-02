@@ -29,6 +29,7 @@ export const state = {
   models: { loading: true, error: null, data: null, refreshing: false },
   clis: { loading: true, error: null, data: null },
   metrics: { loading: true, error: null, data: null, days: 30, repo: '' },
+  health: { loading: true, error: null, data: null, pending: null },
   detail: { loading: false, error: null, data: null, key: null },
   runTraces: {}, // `${repo}#${number}:${runId}` -> { loading, error, data }
   detailUi: createDetailUiState(),
@@ -96,6 +97,7 @@ export function clearSessionData() {
   state.models = { loading: false, error: null, data: null, refreshing: false };
   state.clis = { loading: true, error: null, data: null };
   state.metrics = { loading: false, error: null, data: null, days: 30, repo: '' };
+  state.health = { loading: false, error: null, data: null, pending: null };
   state.detail = { loading: false, error: null, data: null, key: null };
   state.runTraces = {};
   state.detailUi = createDetailUiState();

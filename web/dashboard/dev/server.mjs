@@ -1091,6 +1091,35 @@ export function createMockServer({ scenario = 'default', autoAuth = false } = {}
         return;
       }
 
+      if (req.method === 'GET' && pathname === '/api/v1/health/factory') {
+        sendJson(res, 200, db.health);
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/v1/health/factory/investigate') {
+        if (!checkWriteHeaders(req)) {
+          sendJson(res, 403, { error: 'Cabeçalhos inválidos.' });
+          return;
+        }
+        const { fingerprint } = await readJsonBody(req);
+        const row = db.health.open.find((r) => r.fingerprint === fingerprint);
+        if (!row) {
+          sendJson(res, 404, { error: 'Este problema não está aberto agora.' });
+          return;
+        }
+        if (db.health.investigator.used_today >= db.health.investigator.per_day) {
+          sendJson(res, 409, { error: 'O limite de 3 investigações por dia foi atingido. Tente amanhã.' });
+          return;
+        }
+        db.health.investigator.used_today += 1;
+        row.investigation = 'queued';
+        row.can_investigate = false;
+        const known = db.health.cases.find((c) => c.fingerprint === fingerprint);
+        if (known) Object.assign(known, { status: 'queued', can_investigate: false });
+        sendJson(res, 202, db.health);
+        return;
+      }
+
       if (req.method === 'GET' && pathname === '/api/v1/metrics') {
         if (db.forceEndpointError) {
           sendJson(res, 503, { error: 'Falha ao consultar VictoriaMetrics.' });
