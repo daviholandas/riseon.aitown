@@ -6,7 +6,7 @@
 artifacts:
   - name: mise
     # renovate: datasource=github-releases depName=jdx/mise
-    version: "2026.12.19"
+    version: "2027.1.1"
     url: "https://github.com/jdx/mise/releases/download/v2026.12.19/install.sh"
     sha256: "109589f6d90f6a9c33f2dd36bf84c12a85daddcb809cbf0b478b2a3eebe048ad"
     dockerfile_sha256: "7fee46c8757c9f54917b913f79658f9861b0f9fe02034c415277c94a6958fcf9"
