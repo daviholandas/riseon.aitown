@@ -18,6 +18,7 @@ export const reqSeq = {
   models: 0,
   clis: 0,
   metrics: 0,
+  autonomy: 0,
   health: 0,
   detail: 0,
   traces: {}, // traceKey -> seq
@@ -276,6 +277,22 @@ export async function loadMetrics(silent = false) {
   }
 }
 
+// The metrics page has filters; Home always shows all projects. Without an answer it shows no number.
+export async function loadAutonomy() {
+  const seq = ++reqSeq.autonomy;
+  let value = null;
+  try {
+    const data = await api.getMetrics({ days: 30, repo: '' });
+    value = data.operations?.without_owner_fix_pct;
+  } catch (err) {
+    if (seq === reqSeq.autonomy) handleAuthError(err);
+    return;
+  }
+  if (seq !== reqSeq.autonomy) return;
+  state.autonomy = typeof value === 'number' ? Math.round(value) : null;
+  notify();
+}
+
 export async function loadHealth(silent = false) {
   const seq = ++reqSeq.health;
   if (!silent) {
@@ -367,6 +384,9 @@ export async function refreshAll(silent = false) {
   }
   if (state.route.view === 'agents' || state.route.view === 'detail' || state.clis.data) {
     tasks.push(loadCLIs(silent));
+  }
+  if (state.route.view === 'overview') {
+    tasks.push(loadAutonomy());
   }
   if (state.route.view === 'metrics' || state.metrics.data) {
     tasks.push(loadMetrics(silent));

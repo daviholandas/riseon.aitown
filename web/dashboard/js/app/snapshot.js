@@ -20,8 +20,6 @@ export function captureUiSnapshot(root) {
       selection = [active.selectionStart, active.selectionEnd];
     }
   }
-  const boardEl = root.querySelector('.kanban-board');
-  const mobileBarEl = root.querySelector('.mobile-stage-bar');
   const innerScrolls = [];
   for (const node of root.querySelectorAll('[data-scroll-key]')) {
     if (node.scrollTop > 0 || node.scrollLeft > 0) {
@@ -38,22 +36,12 @@ export function captureUiSnapshot(root) {
     selection,
     winX: window.scrollX,
     winY: window.scrollY,
-    boardScrollLeft: boardEl ? boardEl.scrollLeft : null,
-    mobileBarScrollLeft: mobileBarEl ? mobileBarEl.scrollLeft : null,
     innerScrolls,
   };
 }
 
 export function restoreUiSnapshot(root, snap) {
   if (!snap) return;
-  if (snap.boardScrollLeft !== null) {
-    const boardEl = root.querySelector('.kanban-board');
-    if (boardEl) boardEl.scrollLeft = snap.boardScrollLeft;
-  }
-  if (snap.mobileBarScrollLeft !== null) {
-    const mobileBarEl = root.querySelector('.mobile-stage-bar');
-    if (mobileBarEl) mobileBarEl.scrollLeft = snap.mobileBarScrollLeft;
-  }
   if (snap.innerScrolls && snap.innerScrolls.length > 0) {
     const map = new Map(snap.innerScrolls.map((s) => [s.key, s]));
     for (const node of root.querySelectorAll('[data-scroll-key]')) {

@@ -26,6 +26,7 @@ export const state = {
   models: { loading: true, error: null, data: null, refreshing: false },
   clis: { loading: true, error: null, data: null },
   metrics: { loading: true, error: null, data: null, days: 30, repo: '' },
+  autonomy: null, // of the last 30 days in all projects, for Home
   health: { loading: true, error: null, data: null, pending: null },
   detail: { loading: false, error: null, data: null, key: null },
   runTraces: {}, // `${repo}#${number}:${runId}` -> { loading, error, data }
@@ -36,9 +37,8 @@ export const state = {
     type: 'all',
     priority: 'all',
   },
-  activeMobileStage: 'backlog',
+  boardStage: 'in-progress', // the stage that the board shows
   isDragging: false,
-  selectOpen: false,
   pendingItems: {}, // `${repo}#${number}` -> { action, label, toStage? }
 };
 
@@ -99,7 +99,7 @@ export function clearSessionData() {
   state.runTraces = {};
   state.detailUi = createDetailUiState();
   state.isDragging = false;
-  state.selectOpen = false;
+  state.autonomy = null;
   state.pendingItems = {};
 }
 

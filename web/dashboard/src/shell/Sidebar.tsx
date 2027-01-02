@@ -2,16 +2,18 @@ import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { actions, notifyMeta, state, subscribeStatus, toggleTheme } from '../../js/app/shell.js';
 import { t } from '../i18n';
 import { Icon } from '../ui/Icon';
+import { BoardFilters } from './BoardFilters';
 import { activeView, NAV_ITEMS } from './navigation';
 
 interface Props {
   desktop: boolean;
   open: boolean;
   onClose: () => void;
+  onExpand: () => void;
   toggleRef: React.RefObject<HTMLButtonElement | null>;
 }
 
-export function Sidebar({ desktop, open, onClose, toggleRef }: Props) {
+export function Sidebar({ desktop, open, onClose, onExpand, toggleRef }: Props) {
   const panel = useRef<HTMLElement>(null);
   const notifications = useSyncExternalStore(subscribeStatus, () => state.board.data?.notifications);
   const alerts = notifyMeta(notifications);
@@ -92,6 +94,8 @@ export function Sidebar({ desktop, open, onClose, toggleRef }: Props) {
             );
           })}
         </nav>
+
+        {state.route.view === 'board' && <BoardFilters collapsed={desktop && !open} onExpand={onExpand} />}
 
         <div className="sidebar-group sidebar-bottom" role="group" aria-label={t('nav.actionsLabel')}>
           <button

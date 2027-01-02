@@ -1,0 +1,66 @@
+/* The pieces of the prototype (web/design/acid-foundry-master-v2.html) shared by the screens. Same values; the names
+   carry "af-" because styles.css still has .chip, .btn and .stage-pill for the screens that did not move yet. */
+.af-main { padding: 15px 14px 106px; }
+.af-stack { display: flex; flex-direction: column; gap: 14px; }
+.af-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.af-mono { font-family: var(--af-font-mono); font-variant-numeric: tabular-nums; }
+.af-display { font-family: var(--af-font-display); letter-spacing: -0.025em; }
+
+.af-card {
+  background: var(--af-card-bg);
+  border: 1px solid var(--af-border-subtle);
+  border-radius: 10px;
+  clip-path: polygon(0 0, calc(100% - 10px) 0, 100% 10px, 100% 100%, 0 100%);
+  padding: 14px;
+  position: relative;
+}
+.af-rail-forge { border-left: 3px solid var(--af-forge); }
+.af-rail-plasma { border-left: 3px solid var(--af-plasma); }
+.af-rail-acid { border-left: 3px solid var(--af-acid); }
+.af-rail-warn { border-left: 3px solid var(--af-warn); }
+.af-rail-crit { border-left: 3px solid var(--af-crit); }
+.af-rail-sec { border-left: 3px solid var(--af-sec); }
+
+.af-chip {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 3px 8px; border-radius: 6px;
+  font-family: var(--af-font-mono); font-size: 10.5px; font-weight: 700;
+  border: 1px solid var(--af-border-strong); background: var(--af-bg-elevated); color: var(--af-ink-secondary);
+}
+.af-chip-forge { background: var(--af-forge-tint); border-color: var(--af-forge-line); color: var(--af-forge-ink); }
+.af-chip-plasma { background: var(--af-plasma-tint); border-color: var(--af-plasma-line); color: var(--af-plasma-ink); }
+.af-chip-acid { background: var(--af-acid-tint); border-color: var(--af-acid-line); color: var(--af-acid-ink); }
+.af-chip-warn { background: var(--af-warn-tint); border-color: var(--af-warn-line); color: var(--af-warn-ink); }
+.af-chip-crit { background: var(--af-crit-tint); border-color: var(--af-crit-line); color: var(--af-crit-ink); }
+.af-chip-sec { background: var(--af-sec-tint); border-color: var(--af-sec-line); color: var(--af-sec-ink); }
+
+.af-btn {
+  border: 1px solid var(--af-border-strong); background: var(--af-bg-elevated); color: var(--af-ink-primary);
+  padding: 8px 12px; min-height: 34px; border-radius: 8px;
+  font-family: var(--af-font-body); font-size: 12px; font-weight: 700; text-decoration: none;
+  cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  position: relative; transition: all 140ms ease;
+}
+.af-btn:hover { border-color: var(--af-plasma); }
+.af-btn:active { transform: scale(0.97); }
+.af-btn:disabled { opacity: 0.55; cursor: default; transform: none; }
+.af-btn-forge {
+  background: linear-gradient(135deg, #ff6b00, #ff851b);
+  border-color: #ff9e4a; color: #07090e; box-shadow: 0 4px 16px rgba(255, 107, 0, 0.32);
+}
+.af-btn-crit { background: var(--af-crit-tint); border-color: var(--af-crit-line); color: var(--af-crit-ink); }
+.af-btn-xs { padding: 5px 9px; min-height: 28px; font-size: 11px; border-radius: 6px; }
+/* The touch area reaches 44 px without changing what is drawn. */
+.af-btn-xs::after { content: ''; position: absolute; inset: -8px 0; }
+
+.af-seg-bar { display: grid; grid-template-columns: repeat(8, 1fr); gap: 4px; margin-top: 8px; }
+.af-seg { height: 5px; border-radius: 2px; background: var(--af-border-subtle); }
+.af-seg-done { background: var(--af-acid); }
+.af-seg-live { background: var(--af-plasma); box-shadow: 0 0 8px var(--af-plasma); }
+
+@media (min-width: 1024px) {
+  .af-main { padding: 22px 26px 36px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .af-btn { transition: none; }
+}

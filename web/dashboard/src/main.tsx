@@ -6,6 +6,7 @@ import './styles/fonts.css';
 import './styles/tokens.css';
 import '../styles.css';
 import './styles/shell.css';
+import './styles/components.css';
 import './styles/login.css';
 
 const container = document.getElementById('app')!;

@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { state } from '../js/app/shell.js';
+import { Board } from './board/Board';
 import { LegacyView } from './bridge/LegacyView';
+import { Home } from './home/Home';
 import { Login } from './login/Login';
 import { FactoryEmpty } from './shell/FactoryEmpty';
 import { Header } from './shell/Header';
@@ -17,6 +19,19 @@ function readSidebarOpen(): boolean {
     return localStorage.getItem(SIDEBAR_KEY) === '1';
   } catch {
     return false;
+  }
+}
+
+function Screen() {
+  switch (state.route.view) {
+    case 'overview':
+      return <Home />;
+    case 'board':
+      return <Board />;
+    case 'factory':
+      return <FactoryEmpty />;
+    default:
+      return <LegacyView />;
   }
 }
 
@@ -54,11 +69,11 @@ export function App(_: { version: number }) {
   return (
     <>
       <Header open={open} onToggle={toggle} toggleRef={toggleRef} />
-      <Sidebar desktop={desktop} open={open} onClose={closeDrawer} toggleRef={toggleRef} />
+      <Sidebar desktop={desktop} open={open} onClose={closeDrawer} onExpand={toggle} toggleRef={toggleRef} />
       {/* Behind the open drawer nothing takes the focus: only the header and the menu stay reachable. */}
       <div className={desktopOpen ? 'workspace is-sidebar-open' : 'workspace is-sidebar-closed'} inert={!desktop && open}>
         <StaleBanner />
-        {state.route.view === 'factory' ? <FactoryEmpty /> : <LegacyView />}
+        <Screen />
       </div>
       {!desktop && <MobileDock inert={open} />}
     </>

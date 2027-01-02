@@ -21,6 +21,16 @@ export const ptBR = {
   'header.menuOpen': 'Abrir menu',
   'header.menuClose': 'Fechar menu',
 
+  'filters.title': 'Filtros do Board',
+  'filters.repo': 'Projeto',
+  'filters.type': 'Tipo',
+  'filters.priority': 'Prioridade',
+  'filters.allRepos': 'Todos os projetos',
+  'filters.allTypes': 'Todos os tipos',
+  'filters.allPriorities': 'Todas as prioridades',
+  'filters.noType': 'Sem tipo',
+  'filters.clear': 'Limpar filtros',
+
   'live.live': 'Ao vivo',
   'live.reconnecting': 'Reconectando…',
   'live.connecting': 'Conectando…',
