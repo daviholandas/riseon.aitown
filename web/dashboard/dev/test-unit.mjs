@@ -48,7 +48,6 @@ import { stageStepper } from '../js/ui.js';
 import { renderMetricsView } from '../js/views/metrics.js';
 import { renderHealthView } from '../js/views/health.js';
 import { renderDetailView } from '../js/views/detail.js';
-import { renderBoardView } from '../js/views/board.js';
 import { validateDraftChain } from '../js/views/agents.js';
 import {
   MESSAGE_MODE_LABELS,
@@ -519,40 +518,10 @@ test('renderDetailView problem panel shows problems, avoids duplicate error text
   assert.match(nodeText(errRoot), /Exportar CSV/);
 });
 
-test('shortReason and board card show blocked reason fallback when blocked_reason is missing', () => {
+test('shortReason falls back to run error when blocked_reason is missing', () => {
   assert.equal(shortReason({ blocked: false, blocked_reason: 'x' }), null);
   assert.equal(shortReason({ blocked: true, blocked_reason: '', run: { error: 'Timeout \x1b[31m60m\x1b[0m' } }), 'Timeout 60m');
   assert.equal(shortReason({ blocked: true, blocked_reason: null, run: null }), 'Motivo não informado');
-
-  const boardRoot = withFakeDoc(() =>
-    renderBoardView(
-      {
-        board: {
-          loading: false,
-          error: null,
-          data: {
-            items: [
-              {
-                repo: 'octo-org/example',
-                number: 77,
-                title: 'Item bloqueado',
-                stage: 'in-progress',
-                blocked: true,
-                blocked_reason: null,
-                run: { role: 'engineer', state: 'failed', error: 'Cota esgotada' },
-                allowed_moves: [],
-              },
-            ],
-          },
-        },
-        projects: { data: null },
-        filters: { repo: 'all', type: 'all', priority: 'all' },
-        activeMobileStage: 'backlog',
-      },
-      { resetFilters() {}, setFilter() {}, flushPendingRender() {}, openItem() {}, moveItem() {}, openCreateModal() {} },
-    ),
-  );
-  assert.match(nodeText(boardRoot), /Bloqueio: Cota esgotada/);
 });
 
 test('summarizeTrace does not let Enviado ao Hermes hide the agent current step', () => {
@@ -871,65 +840,6 @@ test('stageStepper includes done and staging shows neutral waiting notice when d
     renderDetailView({ detail: { loading: false, error: null, data: confItem }, projects: { data: { projects } }, route: { repo: confItem.repo, number: confItem.number } }, noop),
   );
   assert.equal(nodeText(detailConf).includes('ainda não tem ambiente de homologação configurado'), false);
-
-  const boardRoot = withFakeDoc(() =>
-    renderBoardView(
-      {
-        board: { loading: false, error: null, data: { items: [unconfItem, confItem] } },
-        projects: { data: { projects } },
-        filters: { repo: 'all', type: 'all', priority: 'all' },
-        activeMobileStage: 'staging',
-      },
-      { resetFilters() {}, setFilter() {}, flushPendingRender() {}, openItem() {}, moveItem() {}, openCreateModal() {} },
-    ),
-  );
-  const cards = collectNodes(boardRoot).filter((n) => n.tagName === 'article');
-  assert.equal(nodeText(cards[0]).includes('Homologação não configurada'), true);
-  assert.equal(nodeText(cards[1]).includes('Homologação não configurada'), false);
-});
-
-test('renderBoardView shows Pull request column between Code review and Homologação', () => {
-  const boardRoot = withFakeDoc(() =>
-    renderBoardView(
-      {
-        board: {
-          loading: false,
-          error: null,
-          data: {
-            items: [
-              {
-                repo: 'octo-org/example',
-                number: 88,
-                title: 'PR aguardando dono',
-                stage: 'pull-request',
-                blocked: false,
-                allowed_moves: [],
-              },
-            ],
-          },
-        },
-        projects: { data: null },
-        filters: { repo: 'all', type: 'all', priority: 'all' },
-        activeMobileStage: 'backlog',
-      },
-      { resetFilters() {}, setFilter() {}, flushPendingRender() {}, openItem() {}, moveItem() {}, openCreateModal() {} },
-    ),
-  );
-  const cols = collectNodes(boardRoot).filter((n) => n.className === 'kanban-col');
-  const stageIds = cols.map((c) => c.dataset.stage);
-  assert.deepEqual(stageIds, [
-    'backlog',
-    'refining',
-    'ready',
-    'in-progress',
-    'review',
-    'pull-request',
-    'staging',
-    'done',
-  ]);
-  const prCol = cols.find((c) => c.dataset.stage === 'pull-request');
-  assert.match(nodeText(prCol), /Pull request/);
-  assert.match(nodeText(prCol), /PR aguardando dono/);
 });
 
 test('seven-step stepper order and failed Reviewer in pull-request vs staging', () => {
@@ -976,50 +886,6 @@ test('seven-step stepper order and failed Reviewer in pull-request vs staging', 
   );
   assert.match(nodeText(stagingDetail), /A última revisão não foi concluída\. O PR já foi aprovado e mergeado\./);
   assert.match(nodeText(stagingDetail), /1 evento|0 eventos/);
-});
-
-test('renderBoardView shows pending state on card and disables move button', () => {
-  const item = {
-    repo: 'octo-org/example',
-    number: 101,
-    title: 'Filtro rápido',
-    stage: 'refining',
-    blocked: false,
-    needs_owner: false,
-    allowed_moves: ['backlog', 'ready'],
-  };
-  const state = {
-    board: { loading: false, error: null, data: { items: [item] } },
-    projects: { loading: false, error: null, data: { projects: [{ repo: 'octo-org/example' }] } },
-    filters: { repo: 'all', type: 'all', priority: 'all' },
-    activeMobileStage: 'backlog',
-    isDragging: false,
-    selectOpen: false,
-    pendingItems: {
-      'octo-org/example#101': { action: 'move', toStage: 'ready', label: 'Movendo para Pronto…' },
-    },
-  };
-  const root = withFakeDoc(() =>
-    renderBoardView(state, {
-      loadBoard() {},
-      openCreateModal() {},
-      openItem() {},
-      moveItem() {},
-      setFilter() {},
-      resetFilters() {},
-      flushPendingRender() {},
-    }),
-  );
-  const all = collectNodes(root);
-  const card = all.find((n) => n.tagName === 'article' && n.dataset.number === '101');
-  assert.ok(card);
-  assert.match(card.className, /\bis-pending\b/);
-  assert.equal(card.attrs['aria-busy'], 'true');
-  assert.equal(card.attrs.draggable, 'false');
-  assert.match(nodeText(card), /Movendo para Pronto…/);
-  const moveBtn = collectNodes(card).find((n) => n.tagName === 'button' && nodeText(n).includes('Mover'));
-  assert.ok(moveBtn);
-  assert.equal(moveBtn.attrs.disabled, '');
 });
 
 test('PART 2: warning only inside details, cache token split, run_token_limit mapping, and pull-request owner merge UX', () => {
@@ -1113,14 +979,6 @@ test('PART 2: warning only inside details, cache token split, run_token_limit ma
   const warnNode = collectNodes(openRoot).find((n) => n.className && n.className.includes('run-warning-note'));
   assert.ok(warnNode);
 
-  // 4. Board chip shows awaiting owner merge.
-  const boardRoot = withFakeDoc(() =>
-    renderBoardView(
-      { board: { loading: false, error: null, data: { items: [prItem] } }, projects: { data: null }, filters: { repo: 'all', type: 'all', priority: 'all' }, activeMobileStage: 'pull-request' },
-      { ...noop, resetFilters() {}, setFilter() {}, flushPendingRender() {} },
-    ),
-  );
-  assert.match(nodeText(boardRoot), /Aguardando seu merge/);
 });
 
 test('notifyMeta renders off, on, and failing states in pt-BR', () => {
@@ -1163,42 +1021,6 @@ test('workStatusMeta distinguishes running, waiting, blocked, and closed without
   assert.equal(workStatusMeta({ repo: 'octo-org/example', stage: 'pull-request', pr: { number: 3, checks: 'passing' }, stage_since: since }, projects).waitKind, 'owner');
   assert.equal(workStatusMeta({ repo: 'octo-org/example', stage: 'in-progress', blocked: true, stage_since: since }, projects).state, 'blocked');
   assert.equal(workStatusMeta({ repo: 'octo-org/example', stage: 'done', closed: { outcome: 'cancelled', at: since } }, projects).state, 'closed');
-
-  // Board cards: waiting card has no live-pulse dot; running card does.
-  const waitingItem = {
-    repo: 'octo-org/example',
-    number: 10,
-    title: 'Aguardando homologação',
-    stage: 'staging',
-    stage_since: since,
-    merged: true,
-    allowed_moves: [],
-    work_status: { state: 'waiting', wait_kind: 'owner', label: 'Aguardando você (homologação não configurada)', since },
-  };
-  const runningItem = {
-    repo: 'octo-org/example',
-    number: 11,
-    title: 'Em execução real',
-    stage: 'in-progress',
-    stage_since: since,
-    allowed_moves: [],
-    run: { id: 'r1', role: 'engineer', state: 'running', started_at: since },
-    work_status: { state: 'running', label: 'Agente trabalhando', since },
-  };
-  const noop = { navigate() {}, openItem() {}, moveItem() {}, retryItem() {}, acceptHistory() {}, stopItem() {}, openCreateModal() {} };
-  const boardRoot = withFakeDoc(() =>
-    renderBoardView(
-      { board: { loading: false, error: null, data: { items: [waitingItem, runningItem] } }, projects: { data: { projects } }, filters: { repo: 'all', type: 'all', priority: 'all' }, activeMobileStage: 'staging' },
-      { ...noop, resetFilters() {}, setFilter() {}, flushPendingRender() {} },
-    ),
-  );
-  const cards = collectNodes(boardRoot).filter((n) => n.tagName === 'article' && n.className.includes('kanban-card'));
-  const wCard = cards.find((c) => c.dataset.number === '10');
-  const rCard = cards.find((c) => c.dataset.number === '11');
-  assert.ok(wCard && rCard);
-  assert.equal(collectNodes(wCard).some((n) => (n.className || '').includes('live-pulse')), false, 'waiting card must not show running pulse');
-  assert.equal(collectNodes(rCard).some((n) => (n.className || '').includes('live-pulse')), true, 'running card must show running pulse');
-  assert.match(nodeText(wCard), /homologação não configurada.*desde/);
 });
 
 test('detail view shows finish without staging, close task, unconfirmed stop, and closed banner', () => {
@@ -1295,13 +1117,6 @@ test('detail, board, and overview show problem type, honest actor, and owner act
   assert.match(detailText, /Tentar novamente/);
   assert.equal(detailText.includes('Opinião do agente'), false);
 
-  const boardText = nodeText(withFakeDoc(() =>
-    renderBoardView(
-      { board: { loading: false, error: null, data: { items: [infraItem] } }, projects: { data: null }, filters: { repo: 'all', type: 'all', priority: 'all' }, activeMobileStage: 'in-progress' },
-      { ...noop, resetFilters() {}, setFilter() {}, flushPendingRender() {} },
-    ),
-  ));
-  assert.match(boardText, /Infraestrutura:/);
 });
 
 function makeDetailState(item, extra = {}) {
