@@ -1,11 +1,12 @@
 import { useState } from 'react';
 import { actions, sanitizeSingleLine, sanitizeText } from '../../../js/app/shell.js';
 import { t } from '../../i18n';
-import { Chip } from '../../ui/parts';
+import { ReadinessList } from '../ReadinessList';
+import { Primary } from './Primary';
 import { Dialog } from '../../ui/Dialog';
 import type { StepProps } from './types';
 
-export function Connection({ prep, busy, error, readOnly, run, onCancel }: StepProps) {
+export function Connection({ prep, busy, error, readOnly, run, onCancel, onConnected }: StepProps) {
   const [confirm, setConfirm] = useState(false);
   const report = prep.readiness;
   const missing = report?.checks?.find((item) => item.id === 'labels' && item.status === 'missing')?.items || [];
@@ -23,39 +24,12 @@ export function Connection({ prep, busy, error, readOnly, run, onCancel }: StepP
           </ol>
         </>
       )}
-      {!!report?.checks?.length && (
-        <ul className="projects-list">
-          {report.checks.map((check, i) => (
-            <li className="chain-slot prepare-check" key={`${check.id}-${i}`}>
-              <div className="af-row">
-                <span>{sanitizeSingleLine(check.label)}</span>
-                <Chip
-                  tone={
-                    check.status === 'ok' ? 'acid' : check.blocking && check.status !== 'unverified' ? 'crit' : 'warn'
-                  }
-                >
-                  {t(
-                    check.status === 'ok'
-                      ? 'projects.ok'
-                      : check.status === 'unverified'
-                        ? 'projects.unverified'
-                        : check.blocking
-                          ? 'projects.missing'
-                          : 'projects.recommended',
-                  )}
-                </Chip>
-              </div>
-              {check.detail && <p>{sanitizeText(check.detail)}</p>}
-              {check.action && <p>{sanitizeText(check.action)}</p>}
-            </li>
-          ))}
-        </ul>
-      )}
+      {!!report?.checks?.length && <ReadinessList checks={report.checks} />}
       {!readOnly && (
         <div className="projects-actions">
           <button
             type="button"
-            className="af-btn"
+            className="af-btn af-btn-xs"
             data-focus-key="prep-recheck"
             disabled={busy}
             onClick={() => void run(() => actions.refreshPreparation(prep.repo))}
@@ -65,7 +39,7 @@ export function Connection({ prep, busy, error, readOnly, run, onCancel }: StepP
           {missing.length > 0 && (
             <button
               type="button"
-              className="af-btn"
+              className="af-btn af-btn-xs"
               data-focus-key="prep-create-labels"
               disabled={busy}
               onClick={() => setConfirm(true)}
@@ -75,16 +49,7 @@ export function Connection({ prep, busy, error, readOnly, run, onCancel }: StepP
           )}
           <button
             type="button"
-            className="af-btn af-btn-forge"
-            data-focus-key="prep-connect"
-            disabled={busy || !report?.ready}
-            onClick={() => void run(() => actions.connectPreparedProject(prep.repo, { repo: prep.repo }))}
-          >
-            {t('projects.connect')}
-          </button>
-          <button
-            type="button"
-            className="af-btn af-btn-crit"
+            className="af-btn af-btn-crit af-btn-xs"
             data-focus-key="prep-cancel"
             disabled={busy}
             onClick={onCancel}
@@ -92,6 +57,20 @@ export function Connection({ prep, busy, error, readOnly, run, onCancel }: StepP
             {t('prep.cancel')}
           </button>
         </div>
+      )}
+      {!readOnly && (
+        <Primary
+          focusKey="prep-connect"
+          disabled={busy || !report?.ready}
+          onClick={() =>
+            void run(async () => {
+              await actions.connectPreparedProject(prep.repo);
+              onConnected();
+            })
+          }
+        >
+          {t('projects.connect')}
+        </Primary>
       )}
       {confirm && (
         <Dialog

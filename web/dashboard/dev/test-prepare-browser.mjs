@@ -116,7 +116,8 @@ test('3. Choices step, conflict resolution, full diff preview, and workflows per
   // Preview shows conflict for CODEOWNERS and blocks opening PR until resolved.
   await browser.evalJs(`document.querySelector('[data-focus-key="prep-preview"]').click()`);
   await browser.waitFor(`document.querySelector('[data-focus-key="prep-res-.github/CODEOWNERS-merge"]')`);
-  assert.equal(await browser.evalJs(`document.querySelector('[data-focus-key="prep-open-pr"]').disabled`), true);
+  assert.equal(await browser.evalJs(`document.querySelector('[data-focus-key="prep-open-pr"]')`), null);
+  assert.ok(await browser.evalJs(`Boolean(document.querySelector('[data-focus-key="prep-preview"]'))`));
   await shot('prepare-03-conflict-diff.png');
 
   // Resolve conflict by choosing Merge -> enables Open PR.
@@ -158,6 +159,10 @@ test('4. Open PR -> merge check -> branch rules guide -> phone width has no over
   await browser.evalJs(`document.querySelector('[data-focus-key="prep-connect"]').click()`);
   await browser.waitFor(`document.querySelector('[data-focus-key="prep-board"]')`);
   await shot('prepare-09-connected.png');
+  await browser.goto('about:blank');
+  await browser.goto(`${baseUrl}/#projects`);
+  await browser.waitFor(`document.querySelector('[data-focus-key="projects-prepare"]')`);
+  assert.equal(await browser.evalJs(`document.querySelector('[data-prepare-repo="octo-org/new-service"]')`), null);
 
   // Phone width layout must have no horizontal overflow.
   await browser.setViewport(390, 844, true);
@@ -176,7 +181,7 @@ test('5. Hostile diagnosis is rendered as text and cancellation requires confirm
   await browser.evalJs(`document.querySelector('[data-focus-key="avail-prepare-octo-org/unverified-rules"]').click()`);
   await browser.waitFor(`document.querySelector('[data-prepare-repo="octo-org/unverified-rules"]')`);
   await postDev('/__dev/prepare-control', { advanceRepo: 'octo-org/unverified-rules', state: 'choices', hostile: true });
-  await browser.evalJs(`document.querySelector('[data-prepare-repo="octo-org/unverified-rules"] [data-focus-key="projects-refresh"]').click()`);
+  await browser.evalJs(`document.querySelector('[data-prepare-repo="octo-org/unverified-rules"] [data-focus-key="prep-refresh-diag"]').click()`);
   await browser.waitFor(`document.querySelector('[data-prepare-repo="octo-org/unverified-rules"] .prepare-summary')`);
   assert.match(await browser.evalJs(`document.querySelector('[data-prepare-repo="octo-org/unverified-rules"] .prepare-summary').textContent`), /<script>/);
   assert.equal(await browser.evalJs(`document.querySelector('[data-prepare-repo="octo-org/unverified-rules"] script')`), null);

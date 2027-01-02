@@ -9,6 +9,7 @@ import { Choices } from './prepare/Choices';
 import { PullRequest } from './prepare/PullRequest';
 import { Connection } from './prepare/Connection';
 import { Done } from './prepare/Done';
+import { Primary } from './prepare/Primary';
 
 const steps: MessageKey[] = ['prep.diag', 'prep.choices', 'prep.pr', 'prep.connection', 'prep.done'];
 function stepFor(prep: PreparationRecord): number {
@@ -27,11 +28,13 @@ export function Preparation({
   focus,
   onFocused,
   onDismiss,
+  onConnected,
 }: {
   prep: PreparationRecord;
   focus: boolean;
   onFocused: () => void;
   onDismiss: () => void;
+  onConnected: () => void;
 }) {
   const current = stepFor(prep);
   const [view, setView] = useState<number | null>(null);
@@ -45,32 +48,15 @@ export function Preparation({
     card.current.focus({ preventScroll: true });
     onFocused();
   }, [focus, onFocused]);
-  const props = { prep, busy, error, run, readOnly: selected < current, onCancel: () => setConfirm(true), onDismiss };
-  const next = () => {
-    if (selected < current) {
-      setView(null);
-      return;
-    }
-    const target =
-      current === 0
-        ? prep.state === 'failed'
-          ? 'prep-retry'
-          : 'prep-refresh-diag'
-        : current === 1
-          ? prep.preview?.self_check_ok && !prep.preview.has_conflicts
-            ? 'prep-open-pr'
-            : 'prep-preview'
-          : current === 2
-            ? 'prep-check-merge'
-            : current === 3
-              ? 'prep-connect'
-              : 'prep-board';
-    const button = card.current?.querySelector<HTMLButtonElement>(`[data-focus-key="${target}"]`);
-    if (current === 1 && button?.disabled) {
-      card.current?.querySelector<HTMLButtonElement>('[data-focus-key="prep-preview"]')?.click();
-    } else {
-      button?.click();
-    }
+  const props = {
+    prep,
+    busy,
+    error,
+    run,
+    readOnly: selected < current,
+    onCancel: () => setConfirm(true),
+    onDismiss,
+    onConnected,
   };
   return (
     <section
@@ -82,19 +68,7 @@ export function Preparation({
     >
       <div className="af-row">
         <strong className="af-mono projects-name">{sanitizeSingleLine(prep.repo)}</strong>
-        <div className="projects-actions">
-          <button
-            type="button"
-            className="af-btn af-btn-xs"
-            data-focus-key="projects-refresh"
-            aria-label={t('prep.refresh')}
-            disabled={busy}
-            onClick={() => void run(() => actions.loadPreparations(true))}
-          >
-            ↻
-          </button>
-          <Chip tone="plasma">{t('prep.step', { step: String(current + 1) })}</Chip>
-        </div>
+        <Chip tone="plasma">{t('prep.step', { step: String(current + 1) })}</Chip>
       </div>
       <div className="prepare-stepper af-mono" aria-label={t('prep.step', { step: String(current + 1) })}>
         {steps.map((label, index) => (
@@ -118,15 +92,6 @@ export function Preparation({
           </button>
         ))}
       </div>
-      <button
-        type="button"
-        className="af-btn af-btn-forge prepare-next"
-        data-focus-key="prep-next"
-        disabled={busy}
-        onClick={next}
-      >
-        {t('prep.next')}
-      </button>
       {selected < current && <p className="af-mono">{t('prep.readOnly')}</p>}
       {error && (
         <p className="projects-error" role="alert">
@@ -138,6 +103,11 @@ export function Preparation({
       {selected === 2 && <PullRequest {...props} />}
       {selected === 3 && <Connection {...props} />}
       {selected === 4 && <Done {...props} />}
+      {selected < current && (
+        <Primary focusKey="prep-current" disabled={busy} onClick={() => setView(null)}>
+          {t('prep.currentShort')}
+        </Primary>
+      )}
       {confirm && (
         <Dialog
           title={t('prep.cancelTitle', { repo: sanitizeSingleLine(prep.repo) })}

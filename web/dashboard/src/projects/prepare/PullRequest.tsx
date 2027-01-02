@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { actions, NO_DATA, safeHttpsUrl, sanitizeSingleLine } from '../../../js/app/shell.js';
 import { t } from '../../i18n';
 import type { StepProps } from './types';
+import { Primary } from './Primary';
 
 export function PullRequest({ prep, busy, readOnly, run, onCancel }: StepProps) {
   const [stillOpen, setStillOpen] = useState(false);
@@ -13,7 +14,7 @@ export function PullRequest({ prep, busy, readOnly, run, onCancel }: StepProps) 
       <strong>{t('prep.prOpen', { number })}</strong>
       <p>{t('prep.prReview', { branch: sanitizeSingleLine(prep.default_branch) || NO_DATA })}</p>
       {url && (
-        <a className="af-btn" href={url} target="_blank" rel="noopener noreferrer">
+        <a className="af-btn af-btn-xs" href={url} target="_blank" rel="noopener noreferrer">
           {t('prep.prLink', { number })}
         </a>
       )}
@@ -22,21 +23,7 @@ export function PullRequest({ prep, busy, readOnly, run, onCancel }: StepProps) 
         <div className="projects-actions">
           <button
             type="button"
-            className="af-btn af-btn-forge"
-            data-focus-key="prep-check-merge"
-            disabled={busy}
-            onClick={() =>
-              void run(async () => {
-                const result = await actions.refreshPreparation(prep.repo);
-                setStillOpen(result.state !== 'merged');
-              })
-            }
-          >
-            {t('prep.checkMerge')}
-          </button>
-          <button
-            type="button"
-            className="af-btn af-btn-crit"
+            className="af-btn af-btn-crit af-btn-xs"
             data-focus-key="prep-cancel"
             disabled={busy}
             onClick={onCancel}
@@ -44,6 +31,20 @@ export function PullRequest({ prep, busy, readOnly, run, onCancel }: StepProps) 
             {t('prep.cancel')}
           </button>
         </div>
+      )}
+      {!readOnly && (
+        <Primary
+          focusKey="prep-check-merge"
+          disabled={busy}
+          onClick={() =>
+            void run(async () => {
+              const result = await actions.refreshPreparation(prep.repo);
+              setStillOpen(result.state !== 'merged');
+            })
+          }
+        >
+          {t('prep.mergeShort')}
+        </Primary>
       )}
     </div>
   );

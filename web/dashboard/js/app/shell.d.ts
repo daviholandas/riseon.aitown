@@ -371,7 +371,7 @@ export const actions: {
   previewPreparation(repo: string, choices: PrepareChoices): Promise<Preparation>;
   openPreparationPR(repo: string, diffHash: string): Promise<Preparation>;
   refreshPreparation(repo: string): Promise<Preparation>;
-  connectPreparedProject(repo: string, payload: ProjectOptions): Promise<Preparation>;
+  connectPreparedProject(repo: string): Promise<Preparation>;
   cancelPreparation(repo: string): Promise<Preparation>;
   checkProject(repo: string, checks?: string[]): Promise<ReadinessReport>;
   createProjectLabels(repo: string, labels: string[]): Promise<{ readiness?: ReadinessReport; created?: string[]; failed?: string[] }>;

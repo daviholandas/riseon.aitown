@@ -1,38 +1,14 @@
 import { actions, sanitizeSingleLine, sanitizeText } from '../../../js/app/shell.js';
 import { t } from '../../i18n';
 import type { StepProps } from './types';
+import { DiagnosisSummary } from './DiagnosisSummary';
+import { Primary } from './Primary';
 
 export function Diagnosis({ prep, busy, readOnly, run, onCancel, onDismiss }: StepProps) {
   if (readOnly && prep.diagnosis) {
-    const diagnosis = prep.diagnosis;
     return (
       <div className="prepare-body">
-        <strong>{t('prep.summary')}</strong>
-        <p>{sanitizeText(diagnosis.summary)}</p>
-        {!!diagnosis.languages?.length && (
-          <p>{t('prep.languages', { languages: diagnosis.languages.map(sanitizeSingleLine).join(', ') })}</p>
-        )}
-        {diagnosis.tests_need_docker && <p>{t('prep.docker')}</p>}
-        {!!diagnosis.risks?.length && (
-          <>
-            <strong>{t('prep.risks')}</strong>
-            <ul>
-              {diagnosis.risks.map((risk, i) => (
-                <li key={i}>{sanitizeText(risk)}</li>
-              ))}
-            </ul>
-          </>
-        )}
-        {!!diagnosis.missing?.length && (
-          <>
-            <strong>{t('prep.missing')}</strong>
-            <ul>
-              {diagnosis.missing.map((item, i) => (
-                <li key={i}>{sanitizeText(item)}</li>
-              ))}
-            </ul>
-          </>
-        )}
+        <DiagnosisSummary diagnosis={prep.diagnosis} />
       </div>
     );
   }
@@ -45,16 +21,7 @@ export function Diagnosis({ prep, busy, readOnly, run, onCancel, onDismiss }: St
           <div className="projects-actions">
             <button
               type="button"
-              className="af-btn"
-              data-focus-key="prep-refresh-diag"
-              disabled={busy}
-              onClick={() => void run(() => actions.loadPreparations(true))}
-            >
-              {t('prep.refresh')}
-            </button>
-            <button
-              type="button"
-              className="af-btn af-btn-crit"
+              className="af-btn af-btn-crit af-btn-xs"
               data-focus-key="prep-cancel"
               disabled={busy}
               onClick={onCancel}
@@ -62,6 +29,15 @@ export function Diagnosis({ prep, busy, readOnly, run, onCancel, onDismiss }: St
               {t('prep.cancel')}
             </button>
           </div>
+        )}
+        {!readOnly && (
+          <Primary
+            focusKey="prep-refresh-diag"
+            disabled={busy}
+            onClick={() => void run(() => actions.loadPreparations(true))}
+          >
+            {t('prep.refresh')}
+          </Primary>
         )}
       </div>
     );
@@ -106,26 +82,35 @@ export function Diagnosis({ prep, busy, readOnly, run, onCancel, onDismiss }: St
         <div className="projects-actions">
           <button
             type="button"
-            className="af-btn af-btn-forge"
-            data-focus-key="prep-retry"
-            disabled={busy}
-            onClick={() => void run(() => actions.retryPreparation(prep.repo))}
-          >
-            {t('prep.retry')}
-          </button>
-          <button
-            type="button"
-            className="af-btn af-btn-crit"
+            className="af-btn af-btn-crit af-btn-xs"
             data-focus-key="prep-cancel"
             disabled={busy}
             onClick={onCancel}
           >
             {t('prep.cancel')}
           </button>
-          <button type="button" className="af-btn" onClick={onDismiss}>
+          <button
+            type="button"
+            className="af-btn af-btn-xs"
+            data-focus-key="projects-refresh"
+            disabled={busy}
+            onClick={() => void run(() => actions.loadPreparations(true))}
+          >
+            {t('prep.refresh')}
+          </button>
+          <button type="button" className="af-btn af-btn-xs" onClick={onDismiss}>
             {t('prep.close')}
           </button>
         </div>
+      )}
+      {!readOnly && (
+        <Primary
+          focusKey="prep-retry"
+          disabled={busy}
+          onClick={() => void run(() => actions.retryPreparation(prep.repo))}
+        >
+          {t('prep.retryShort')}
+        </Primary>
       )}
     </div>
   );

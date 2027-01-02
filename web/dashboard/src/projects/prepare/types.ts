@@ -8,4 +8,5 @@ export interface StepProps {
   run: <T>(action: () => Promise<T>) => Promise<T | undefined>;
   onCancel: () => void;
   onDismiss: () => void;
+  onConnected: () => void;
 }

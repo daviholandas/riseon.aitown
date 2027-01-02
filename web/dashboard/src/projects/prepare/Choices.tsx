@@ -11,6 +11,8 @@ import { Chip } from '../../ui/parts';
 import { Dialog } from '../../ui/Dialog';
 import { draftFor, payload } from './draft';
 import type { StepProps } from './types';
+import { DiagnosisSummary } from './DiagnosisSummary';
+import { Primary } from './Primary';
 
 const kinds = ['service', 'web', 'worker', 'cli', 'library', 'mobile', 'desktop', 'static'];
 const deliveries: [string, MessageKey][] = [
@@ -83,36 +85,7 @@ export function Choices({ prep, busy, error, readOnly, run, onCancel }: StepProp
             )}
           </div>
         )}
-      {diag && (
-        <div className="chain-slot prepare-summary">
-          <strong>{t('prep.summary')}</strong>
-          <p>{sanitizeText(diag.summary)}</p>
-          {!!diag.languages?.length && (
-            <p>{t('prep.languages', { languages: diag.languages.map(sanitizeSingleLine).join(', ') })}</p>
-          )}
-          {diag.tests_need_docker && <p>{t('prep.docker')}</p>}
-          {!!diag.risks?.length && (
-            <>
-              <strong>{t('prep.risks')}</strong>
-              <ul>
-                {diag.risks.map((risk, i) => (
-                  <li key={i}>{sanitizeText(risk)}</li>
-                ))}
-              </ul>
-            </>
-          )}
-          {!!diag.missing?.length && (
-            <>
-              <strong>{t('prep.missing')}</strong>
-              <ul>
-                {diag.missing.map((item, i) => (
-                  <li key={i}>{sanitizeText(item)}</li>
-                ))}
-              </ul>
-            </>
-          )}
-        </div>
-      )}
+      {diag && <DiagnosisSummary diagnosis={diag} />}
       <p>{t('prep.commandNotice')}</p>
       <div className="projects-fields prepare-fields">
         <label>
@@ -252,7 +225,6 @@ export function Choices({ prep, busy, error, readOnly, run, onCancel }: StepProp
               ))}
             </ul>
           )}
-          {currentPreview.command_notice && <p>{sanitizeText(currentPreview.command_notice)}</p>}
           {currentPreview.files?.map((file, i) => (
             <div className="chain-slot prepare-file" key={`${file.path}-${i}`}>
               <div className="af-row">
@@ -295,25 +267,27 @@ export function Choices({ prep, busy, error, readOnly, run, onCancel }: StepProp
         <div className="projects-actions">
           <button
             type="button"
-            className="af-btn"
-            data-focus-key="prep-preview"
+            className="af-btn af-btn-xs"
+            data-focus-key="projects-refresh"
             disabled={busy}
-            onClick={() => void preview()}
+            onClick={() => void run(() => actions.loadPreparations(true))}
           >
-            {t('prep.preview')}
+            {t('prep.refresh')}
           </button>
+          {canOpen && (
+            <button
+              type="button"
+              className="af-btn af-btn-xs"
+              data-focus-key="prep-preview-again"
+              disabled={busy}
+              onClick={() => void preview()}
+            >
+              {t('prep.preview')}
+            </button>
+          )}
           <button
             type="button"
-            className="af-btn af-btn-forge"
-            data-focus-key="prep-open-pr"
-            disabled={busy || !canOpen}
-            onClick={() => setConfirm(true)}
-          >
-            {t('prep.openPR')}
-          </button>
-          <button
-            type="button"
-            className="af-btn af-btn-crit"
+            className="af-btn af-btn-crit af-btn-xs"
             data-focus-key="prep-cancel"
             disabled={busy}
             onClick={onCancel}
@@ -321,6 +295,15 @@ export function Choices({ prep, busy, error, readOnly, run, onCancel }: StepProp
             {t('prep.cancel')}
           </button>
         </div>
+      )}
+      {!readOnly && (
+        <Primary
+          focusKey={canOpen ? 'prep-open-pr' : 'prep-preview'}
+          disabled={busy}
+          onClick={() => (canOpen ? setConfirm(true) : void preview())}
+        >
+          {t(canOpen ? 'prep.openShort' : 'prep.previewShort')}
+        </Primary>
       )}
       {confirm && (
         <Dialog

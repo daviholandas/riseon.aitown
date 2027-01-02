@@ -8,6 +8,7 @@ import { RepositoryPicker } from './RepositoryPicker';
 import { Preparation } from './Preparation';
 
 const dismissedPreparations = new Set<string>();
+const connectedInSession = new Set<string>();
 
 export function Projects() {
   const [, redrawPreparations] = useState(0);
@@ -60,7 +61,8 @@ export function Projects() {
           .filter(
             (prep) =>
               !dismissedPreparations.has(prep.id) &&
-              ['diagnosing', 'choices', 'pr_open', 'merged', 'failed', 'connected'].includes(prep.state),
+              (['diagnosing', 'choices', 'pr_open', 'merged', 'failed'].includes(prep.state) ||
+                (prep.state === 'connected' && connectedInSession.has(prep.id))),
           )
           .map((prep) => (
             <Preparation
@@ -68,6 +70,10 @@ export function Projects() {
               prep={prep}
               focus={focusPrep === prep.repo}
               onFocused={() => setFocusPrep(null)}
+              onConnected={() => {
+                connectedInSession.add(prep.id);
+                redrawPreparations((n) => n + 1);
+              }}
               onDismiss={() => {
                 dismissedPreparations.add(prep.id);
                 redrawPreparations((n) => n + 1);
