@@ -29,9 +29,9 @@
 }
 .af-chip-forge { background: var(--af-forge-tint); border-color: var(--af-forge-line); color: var(--af-forge-ink); }
 .af-chip-plasma { background: var(--af-plasma-tint); border-color: var(--af-plasma-line); color: var(--af-plasma-ink); }
-.af-chip-acid { background: var(--af-acid-tint); border-color: var(--af-acid-line); color: var(--af-acid-ink); }
+.af-chip-acid { background: var(--af-acid-tint); border-color: var(--af-acid-line); color: var(--af-acid-text); }
 .af-chip-warn { background: var(--af-warn-tint); border-color: var(--af-warn-line); color: var(--af-warn-ink); }
-.af-chip-crit { background: var(--af-crit-tint); border-color: var(--af-crit-line); color: var(--af-crit-ink); }
+.af-chip-crit { background: var(--af-crit-tint); border-color: var(--af-crit-line); color: var(--af-crit-text); }
 .af-chip-sec { background: var(--af-sec-tint); border-color: var(--af-sec-line); color: var(--af-sec-ink); }
 
 .af-btn {
@@ -48,7 +48,7 @@
   background: linear-gradient(135deg, #ff6b00, #ff851b);
   border-color: #ff9e4a; color: #07090e; box-shadow: 0 4px 16px rgba(255, 107, 0, 0.32);
 }
-.af-btn-crit { background: var(--af-crit-tint); border-color: var(--af-crit-line); color: var(--af-crit-ink); }
+.af-btn-crit { background: var(--af-crit-tint); border-color: var(--af-crit-line); color: var(--af-crit-text); }
 .af-btn-xs { padding: 5px 9px; min-height: 28px; font-size: 11px; border-radius: 6px; }
 /* The touch area reaches 44 px without changing what is drawn. */
 .af-btn-xs::after { content: ''; position: absolute; inset: -8px 0; }

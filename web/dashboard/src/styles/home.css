@@ -2,7 +2,7 @@
 
 .home-eyebrow {
   font-size: 10px;
-  color: var(--af-forge-ink);
+  color: var(--af-forge-text);
   letter-spacing: 0.14em;
   line-height: 1.45;
 }
@@ -23,7 +23,7 @@
 }
 
 .home-kpi {
-  background: var(--af-bg-void);
+  background: var(--af-box-bg);
   border: 1px solid var(--af-border-subtle);
   border-radius: 8px;
   padding: 8px 10px;
@@ -36,9 +36,9 @@
   line-height: 1.45;
 }
 
-.home-kpi-warn { color: var(--af-warn-ink); }
+.home-kpi-warn { color: var(--af-warn-text); }
 .home-kpi-plasma { color: var(--af-plasma-ink); }
-.home-kpi-acid { color: var(--af-acid-ink); }
+.home-kpi-acid { color: var(--af-acid-text); }
 
 .home-kpi-label {
   font-size: 9.5px;
@@ -69,7 +69,7 @@
   font-size: 11px;
   line-height: 1.45;
   margin-top: 6px;
-  color: var(--af-crit-ink);
+  color: var(--af-crit-text);
   overflow-wrap: anywhere;
 }
 
