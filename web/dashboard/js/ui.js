@@ -40,33 +40,7 @@ export function el(tag, attrs = null, ...children) {
   return node;
 }
 
-export function showToast(message, tone = 'info') {
-  const region = document.getElementById('toast-region');
-  if (!region) return;
-  const toast = el(
-    'div',
-    { class: `toast toast-${tone}` },
-    icon(tone === 'error' ? 'no' : tone === 'warn' ? 'alert' : 'ok', 'icon icon-sm'),
-    el('span', { text: message }),
-  );
-  region.appendChild(toast);
-  setTimeout(() => {
-    toast.classList.add('toast-leave');
-    setTimeout(() => toast.remove(), 220);
-  }, 4500);
-}
-
-let announceClearTimer = null;
-export function announce(message) {
-  const region = document.getElementById('live-announcer');
-  if (!region || !message) return;
-  region.textContent = '';
-  if (announceClearTimer) clearTimeout(announceClearTimer);
-  announceClearTimer = setTimeout(() => {
-    region.textContent = String(message);
-    announceClearTimer = null;
-  }, 20);
-}
+export { showToast, announce } from './app/notices.js';
 
 export async function copyPlainText(text) {
   const value = String(text ?? '');

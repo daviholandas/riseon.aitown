@@ -159,8 +159,8 @@ async function main() {
           card.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: new DataTransfer() }));
           target.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: new DataTransfer() }));
         `);
-        await browser.waitFor(`document.querySelector('#confirm-title')`);
-        await browser.evalJs(`document.querySelector('.modal-actions .btn-primary').click()`);
+        await browser.waitFor(`document.querySelector('dialog[data-dialog-kind="confirm"] .ta-dialog-title')`);
+        await browser.evalJs(`document.querySelector('dialog[data-dialog-kind="confirm"] [data-dialog-confirm]').click()`);
         await browser.waitFor(`document.querySelector('.board-card[data-number="101"].is-pending')`, 1000);
         await new Promise((r) => setTimeout(r, 150));
         await browser.screenshot(path.join(OUT_DIR, `board-pending-${vp.name}-dark.png`), true);

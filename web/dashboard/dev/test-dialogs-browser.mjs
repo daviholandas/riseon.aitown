@@ -148,3 +148,100 @@ test('close task warns, restores focus on cancellation and sends the chosen outc
   await browser.waitFor(`document.querySelector('.owner-note')?.textContent.includes('Task encerrada: Cancelada')`);
   assert.match(await browser.evalJs(`document.querySelector('.owner-note').textContent`), /O PR aberto foi fechado sem mesclar/);
 });
+
+test('specification preview treats hostile markdown as text and permits only HTTPS links', async () => {
+  await open();
+  await browser.evalJs(`(() => {
+    const original = window.fetch;
+    window.fetch = async (input, init) => {
+      const response = await original(input, init);
+      if (typeof input === 'string' && input.endsWith('/items/octo-org/example/101') && !init?.method?.includes('POST')) {
+        const item = await response.clone().json();
+        item.title = '<img src=x onerror=alert(1)>';
+        item.body_markdown = 'Texto <script>window.__xss=1</script> [perigoso](javascript:alert) [seguro](https://example.com/safe)';
+        return new Response(JSON.stringify(item), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      return response;
+    };
+  })()`);
+  await browser.waitFor(`document.querySelector('[data-focus-key="home-action-octo-org/example#101"]')`);
+  await browser.evalJs(`document.querySelector('[data-focus-key="home-action-octo-org/example#101"]').click()`);
+  await browser.waitFor(`document.querySelector('.approval-preview .markdown-body')?.textContent.includes('window.__xss')`);
+  const result = await browser.evalJs(`(() => {
+    const preview = document.querySelector('.approval-preview');
+    return { text: preview.textContent, images: preview.querySelectorAll('img, script').length,
+      links: Array.from(preview.querySelectorAll('a')).map(a => [a.getAttribute('href'), a.target, a.rel]), xss: window.__xss };
+  })()`);
+  assert.match(result.text, /<script>window\.__xss=1<\/script>/);
+  assert.match(result.text, /<img src=x onerror=alert\(1\)>/);
+  assert.equal(result.images, 0);
+  assert.equal(result.xss, undefined);
+  assert.deepEqual(result.links, [['https://example.com/safe', '_blank', 'noopener noreferrer']]);
+  await pressEscape();
+});
+
+test('projects not loaded use board repositories, and loading or errors are not reported as empty', async () => {
+  await open();
+  await browser.evalJs(`(() => { window.__factoryState.projects.data = null; document.querySelector('[data-focus-key="sidebar-theme"]').click(); })()`);
+  await create();
+  assert.ok(await browser.evalJs(`document.querySelectorAll('#new-item-repo option').length > 0`));
+  assert.doesNotMatch(await browser.evalJs(`document.querySelector('dialog').textContent`), /Nenhum projeto conectado/);
+  await browser.evalJs(`document.querySelector('#new-item-title').focus()`);
+  await browser.send('Input.insertText', { text: 'texto preservado' });
+  await browser.evalJs(`(() => {
+    window.__factoryState.projects.data = { projects: [{ repo: 'new/project' }] };
+    document.querySelector('[data-focus-key="sidebar-theme"]').click();
+  })()`);
+  await browser.waitFor(`Array.from(document.querySelectorAll('#new-item-repo option')).some(o => o.value === 'new/project')`);
+  assert.equal(await browser.evalJs(`document.querySelector('#new-item-title').value`), 'texto preservado');
+  await pressEscape();
+  await browser.waitFor(`!document.querySelector('dialog[open]')`);
+  await browser.evalJs(`(() => {
+    window.__factoryState.projects.data = null; window.__factoryState.projects.error = 'Projetos indisponíveis';
+    window.__factoryState.board.data = null; document.querySelector('[data-focus-key="sidebar-theme"]').click();
+  })()`);
+  await create();
+  assert.match(await browser.evalJs(`document.querySelector('dialog').textContent`), /Projetos indisponíveis/);
+  assert.doesNotMatch(await browser.evalJs(`document.querySelector('dialog').textContent`), /Nenhum projeto conectado/);
+  await browser.evalJs(`Array.from(document.querySelectorAll('dialog button')).find(b => b.textContent.includes('Tentar novamente')).click()`);
+  await browser.waitFor(`document.querySelectorAll('#new-item-repo option').length > 0`);
+  await pressEscape();
+});
+
+test('two toasts stay above a dialog, are announced, pause on focus, and respect reduced motion', async () => {
+  await open('#health');
+  await browser.waitFor(`document.querySelector('.health-ask')`);
+  await browser.evalJs(`(() => {
+    const original = window.fetch;
+    window.fetch = (input, init) => typeof input === 'string' && input.endsWith('/health/factory/investigate')
+      ? Promise.resolve(new Response(JSON.stringify({ error: 'Falha na investigação' }),
+        { status: 500, headers: { 'Content-Type': 'application/json' } })) : original(input, init);
+  })()`);
+  await create();
+  await browser.evalJs(`document.querySelector('.health-ask').click()`);
+  await browser.waitFor(`document.querySelectorAll('.toast').length === 1`);
+  await browser.waitFor(`document.querySelector('dialog[data-dialog-kind="create"] [aria-live="polite"]')?.textContent.includes('Falha na investigação')`);
+  await browser.waitFor(`document.querySelector('.health-ask:not([disabled])')`);
+  await browser.evalJs(`document.querySelector('.health-ask').click()`);
+  await browser.waitFor(`document.querySelectorAll('.toast').length === 2`);
+  assert.equal(await browser.evalJs(`document.querySelector('#toast-region').closest('dialog')?.dataset.dialogKind`), 'create');
+  const visible = await browser.evalJs(`(() => {
+    const toast = document.querySelector('.toast'); const r = toast.getBoundingClientRect();
+    return document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)?.closest('.toast') === toast;
+  })()`);
+  assert.equal(visible, true, 'toast is above the modal');
+  await browser.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+  assert.equal(await browser.evalJs(`getComputedStyle(document.querySelector('.toast')).transitionDuration`), '0s');
+  await browser.send('Emulation.setFocusEmulationEnabled', { enabled: true });
+  await browser.evalJs(`document.querySelector('.toast').focus()`);
+  assert.equal(await browser.evalJs(`document.activeElement.classList.contains('toast')`), true);
+  await browser.evalJs(`new Promise(resolve => setTimeout(resolve, 800))`);
+  assert.equal(await browser.evalJs(`document.activeElement.classList.contains('toast')`), true, 'toast retains focus');
+  await browser.evalJs(`new Promise(resolve => setTimeout(resolve, 4100))`);
+  assert.equal(await browser.evalJs(`document.querySelectorAll('.toast').length`), 1);
+  await browser.evalJs(`document.activeElement.blur()`);
+  await browser.waitFor(`!document.querySelector('.toast')`, 5500);
+  await browser.send('Emulation.setEmulatedMedia', { features: [] });
+  await pressEscape();
+  assert.deepEqual(await browser.evalJs(`window.__violations`), []);
+});
