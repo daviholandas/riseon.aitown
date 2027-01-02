@@ -145,6 +145,8 @@ export async function launchBrowser() {
         deviceScaleFactor: mobile ? 2 : 1,
         mobile,
       });
+      // The page learns of the new width at its next frame. A click before that acts on the former layout.
+      await this.evalJs('new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))');
     },
     async goto(url) {
       const loaded = new Promise((resolve) => {
