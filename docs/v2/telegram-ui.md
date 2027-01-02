@@ -63,7 +63,7 @@ Callback data never carries text, titles or repository names. A task is referred
 | `new` | Models of a new task |
 | `help` | What each command does |
 
-`/painel` and `/status` open `home`, `/quadro` opens `board`, `/metricas` opens `metrics:today`, `/nova` without text opens `new`, `/ajuda` opens `help`. Every screen has **Atualizar** and **Início**.
+`/painel` and `/status` open `home`, `/board` (and its former name `/quadro`) opens `board`, `/metricas` opens `metrics:today`, `/nova` without text opens `new`, `/ajuda` opens `help`. Every screen has **Atualizar** and **Home**.
 
 ## The command socket
 

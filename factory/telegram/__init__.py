@@ -12,7 +12,8 @@ from collections import OrderedDict
 from pathlib import Path
 
 
-COMMANDS = ("painel", "projeto", "nova", "mover", "orientar", "quadro", "status", "metricas", "ajuda")
+# "quadro" is the former name of "board": it still works and is not in the menu.
+COMMANDS = ("painel", "projeto", "nova", "mover", "orientar", "board", "quadro", "status", "metricas", "ajuda")
 SECRETS = Path("/run/aitown-telegram")
 CALLBACK_PREFIX = "aitown:"
 # A view of a notification: the alert stays in the chat and the screen opens below it.
@@ -71,9 +72,9 @@ def register(ctx):
 
 MENU = (
     ("painel", "Abrir o painel"),
-    ("projeto", "Conectar projeto"), ("nova", "Criar item"),
-    ("mover", "Mover item"), ("orientar", "Orientar um agente"),
-    ("quadro", "Ver quadro"), ("status", "Ver estado da fábrica"),
+    ("projeto", "Conectar projeto"), ("nova", "Criar task"),
+    ("mover", "Mover task"), ("orientar", "Orientar um agente"),
+    ("board", "Ver o board"), ("status", "Ver estado da fábrica"),
     ("metricas", "Ver métricas"), ("ajuda", "Ver comandos da fábrica"),
 )
 

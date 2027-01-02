@@ -94,7 +94,7 @@ func telegramFooter(rows tgview.Rows, view, back string) tgview.Rows {
 	if back != "" {
 		rows = rows.Add(tgview.Button{Label: "◀️ Voltar", View: back})
 	}
-	return rows.Add(tgview.Button{Label: "🔄 Atualizar", View: view}, tgview.Button{Label: "🏠 Início", View: "home"})
+	return rows.Add(tgview.Button{Label: "🔄 Atualizar", View: view}, tgview.Button{Label: "🏠 Home", View: "home"})
 }
 
 // telegramPager walks the pages in a circle and shows where the owner is.
@@ -206,7 +206,7 @@ func telegramAction(item board.Item, question string) (icon, title, action strin
 	case item.Stage == "pull-request" && item.PR != nil:
 		return "🔀", fmt.Sprintf("PR #%d pronto para o seu merge", item.PR.Number), "Revise e faça o merge do PR no GitHub."
 	}
-	return "🔔", number + " precisa de você", "Abra o item no painel web."
+	return "🔔", number + " precisa de você", "Abra a task no painel web."
 }
 
 func (s *Service) telegramQuestion(item board.Item) string {
@@ -277,7 +277,7 @@ func (s *Service) telegramHome(ctx context.Context, now time.Time) telegramReply
 		}
 		rows = append(rows, []tgview.HTML{tgview.Text(notifyStageLabel(stage)), tgview.Text(strconv.FormatInt(counts[stage], 10)), tgview.Text(bar)})
 	}
-	d.Section("📋", "Tarefas por etapa").Table([]string{"Etapa", "Qtd", "Volume"}, rows, false)
+	d.Section("📋", "Tasks por etapa").Table([]string{"Etapa", "Qtd", "Volume"}, rows, false)
 
 	d.Section("⚙️", "Agora")
 	var now6 []tgview.HTML
@@ -319,12 +319,12 @@ func (s *Service) telegramHome(ctx context.Context, now time.Time) telegramReply
 		att.Style = tgview.Danger
 	}
 	keys := tgview.Rows{}.
-		Add(att, tgview.Button{Label: fmt.Sprintf("📋 Quadro (%d)", open), View: "board"}).
+		Add(att, tgview.Button{Label: fmt.Sprintf("📋 Board (%d)", open), View: "board"}).
 		Add(tgview.Button{Label: "🤖 Agentes", View: "agents"}, tgview.Button{Label: "📊 Métricas", View: "metrics:today"}).
 		Add(tgview.Button{Label: "🖥️ Servidores", View: "servers"},
 			tgview.Button{Label: fmt.Sprintf("📦 Projetos (%d)", len(projects)), View: "projects"}).
 		Add(tgview.Button{Label: "🩺 Saúde da factory", View: "health"}).
-		Add(tgview.Button{Label: "➕ Nova tarefa", Style: tgview.Primary, View: "new"}).
+		Add(tgview.Button{Label: "➕ Nova task", Style: tgview.Primary, View: "new"}).
 		Add(tgview.Button{Label: "🔄 Atualizar", View: "home"}, telegramURL("🌐 Painel web", s.cfg.Origin))
 	return telegramDocReply(d, keys)
 }
@@ -358,8 +358,8 @@ func (s *Service) telegramAttentionView(page int) telegramReply {
 	attention := telegramAttention(items)
 	if len(attention) == 0 {
 		d := tgview.New("✅", "Nada precisa de você").
-			Line(tgview.Text("A fábrica segue sozinha. Para dar mais trabalho a ela, crie uma tarefa."))
-		rows := tgview.Rows{}.Add(tgview.Button{Label: "➕ Nova tarefa", Style: tgview.Primary, View: "new"})
+			Line(tgview.Text("A fábrica segue sozinha. Para dar mais trabalho a ela, crie uma task."))
+		rows := tgview.Rows{}.Add(tgview.Button{Label: "➕ Nova task", Style: tgview.Primary, View: "new"})
 		return telegramDocReply(d, telegramFooter(rows, "att", ""))
 	}
 	// An item resolved since the button was made leaves the last page.
@@ -373,7 +373,7 @@ func (s *Service) telegramAttentionView(page int) telegramReply {
 		fields = append(fields, tgview.Field{Name: "Projeto", Value: tgview.Text(item.Repo)})
 	}
 	fields = append(fields,
-		tgview.Field{Name: "Tarefa", Value: telegramItemLine(item, false)},
+		tgview.Field{Name: "Task", Value: telegramItemLine(item, false)},
 		tgview.Field{Name: "Etapa", Value: notifyStageField(item.Stage)})
 	if item.Run != nil {
 		fields = append(fields, tgview.Field{Name: "Agente", Value: tgview.Text(notifyRoleLabel(item.Run.Role) + " · " + telegramRunAgent(*item.Run))})
@@ -393,7 +393,7 @@ func (s *Service) telegramAttentionView(page int) telegramReply {
 	if item.ProductionPRURL != nil {
 		rows = rows.Add(telegramURL("🚀 PR de produção", *item.ProductionPRURL))
 	}
-	rows = rows.Add(tgview.Button{Label: "🧩 Ver tarefa", View: "item:" + itemRef(item.Repo, item.Number)}, telegramURL("GitHub", item.URL))
+	rows = rows.Add(tgview.Button{Label: "🧩 Ver task", View: "item:" + itemRef(item.Repo, item.Number)}, telegramURL("GitHub", item.URL))
 	rows = telegramPager(rows, "att", page, len(attention))
 	return telegramDocReply(d, telegramFooter(rows, "att:"+strconv.Itoa(page), ""))
 }
@@ -402,7 +402,7 @@ func (s *Service) telegramAttentionView(page int) telegramReply {
 func (s *Service) telegramBoard() telegramReply {
 	multiple := len(s.projectSnapshot()) > 1
 	items, _ := s.telegramItems()
-	d := tgview.New("📋", "Quadro")
+	d := tgview.New("📋", "Board")
 	var buttons []tgview.Button
 	var empty []string
 	total := 0
@@ -426,11 +426,11 @@ func (s *Service) telegramBoard() telegramReply {
 		}
 	}
 	if total == 0 {
-		d.Line(tgview.Text("O quadro está vazio. Crie a primeira tarefa em ➕ Nova tarefa."))
+		d.Line(tgview.Text("O board está vazio. Crie a primeira task em ➕ Nova task."))
 	} else if len(empty) > 0 {
-		d.Footer(tgview.Text("Sem tarefas: " + strings.Join(empty, ", ") + "."))
+		d.Footer(tgview.Text("Sem tasks: " + strings.Join(empty, ", ") + "."))
 	}
-	d.Line(tgview.Link("Abrir quadro", s.cfg.Origin+"/#board"))
+	d.Line(tgview.Link("Abrir board", s.cfg.Origin+"/#board"))
 	var rows tgview.Rows
 	for pair := range slices.Chunk(buttons, 2) {
 		rows = rows.Add(pair...)
@@ -464,7 +464,7 @@ func (s *Service) telegramStageView(stage string, page int) telegramReply {
 		}
 		d.List(lines...)
 	} else {
-		d.Line(tgview.Text("Nenhuma tarefa nesta etapa. Veja as outras no quadro."))
+		d.Line(tgview.Text("Nenhuma task nesta etapa. Veja as outras no board."))
 	}
 	view := "stage:" + stage
 	rows = telegramPager(rows, view, page, pages)
@@ -492,9 +492,9 @@ func (a *telegramAPI) itemView(ctx context.Context, kind, ref string, now time.T
 	s := a.service
 	item, runs, plan, ok := s.telegramFind(ref)
 	if !ok {
-		d := tgview.New("🔍", "Tarefa não encontrada").
-			Line(tgview.Text("Ela saiu do quadro ou este botão é antigo. Abra o quadro para ver as tarefas de agora."))
-		return telegramDocReply(d, telegramFooter(tgview.Rows{}.Add(tgview.Button{Label: "📋 Quadro", View: "board"}), "item:"+ref, ""))
+		d := tgview.New("🔍", "Task não encontrada").
+			Line(tgview.Text("Ela saiu do board ou este botão é antigo. Abra o board para ver as tasks de agora."))
+		return telegramDocReply(d, telegramFooter(tgview.Rows{}.Add(tgview.Button{Label: "📋 Board", View: "board"}), "item:"+ref, ""))
 	}
 	switch kind {
 	case "move":
@@ -586,7 +586,7 @@ func (s *Service) telegramItem(item board.Item, runs []board.Run, plan *board.Pl
 	}
 	only := telegramDashboardOnly(item)
 	if only {
-		d.Footer(tgview.Text("Item protegido: aprovação e orientação só pelo painel web."))
+		d.Footer(tgview.Text("Task protegida: aprovação e orientação só pelo painel web."))
 	}
 
 	ref := itemRef(item.Repo, item.Number)
@@ -833,9 +833,9 @@ func (s *Service) telegramMetricsView(now time.Time, period, repo string) telegr
 	}
 	ops := report.Operations
 	if v := ops.MedianLeadTimeHours; v != nil {
-		noun := "tarefas"
+		noun := "tasks"
 		if ops.LeadTimeSample == 1 {
-			noun = "tarefa"
+			noun = "task"
 		}
 		lead = tgview.Text(fmt.Sprintf("%s (%d %s)", telegramDuration(hours(*v)), ops.LeadTimeSample, noun))
 		waiting = tgview.Text(telegramDuration(hours(*ops.MedianOwnerWaitHours)))
@@ -852,7 +852,7 @@ func (s *Service) telegramMetricsView(now time.Time, period, repo string) telegr
 		tgview.Field{Name: "Intervenções", Value: tgview.Text(strconv.Itoa(ops.OwnerInterventions))},
 	)
 	if report.Usage.Runs == 0 && used.Runs == 0 {
-		d.Quote(tgview.Text("Nada rodou neste período. Crie uma tarefa ou aprove uma que esteja esperando."))
+		d.Quote(tgview.Text("Nada rodou neste período. Crie uma task ou aprove uma que esteja esperando."))
 	}
 	var buttons []tgview.Button
 	for i, label := range []string{"Hoje", "7 dias", "30 dias"} {
@@ -885,12 +885,12 @@ func telegramAgentLines(source any) []string {
 func (s *Service) telegramHelp() telegramReply {
 	rows := [][]tgview.HTML{
 		{"/painel", "abrir o painel (ou /status)"},
-		{"/quadro", "ver as tarefas por etapa"},
-		{"/nova", "criar uma tarefa respondendo perguntas"},
+		{"/board", "ver as tasks por etapa"},
+		{"/nova", "criar uma task respondendo perguntas"},
 		{"/mover", "mudar a etapa"},
 	}
 	if s.agentMode() {
-		rows = append(rows, []tgview.HTML{"/orientar", "[projeto] número texto — falar com o agente de uma tarefa"})
+		rows = append(rows, []tgview.HTML{"/orientar", "[projeto] número texto — falar com o agente de uma task"})
 	}
 	rows = append(rows,
 		[]tgview.HTML{"/projeto", "conectar um projeto"},

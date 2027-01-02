@@ -369,7 +369,7 @@ func TestNotificationsGroupSameCauseAndFlushSummaryAcrossRestart(t *testing.T) {
 		t.Fatalf("expected initial alert + summary message, got %d", len(q))
 	}
 	summary := q[1].Text
-	if !strings.Contains(summary, "12 tarefas") || !strings.Contains(summary, "e mais 2") || !strings.Contains(summary, "Infraestrutura") || strings.Contains(summary, "infra:") {
+	if !strings.Contains(summary, "12 tasks") || !strings.Contains(summary, "e mais 2") || !strings.Contains(summary, "Infraestrutura") || strings.Contains(summary, "infra:") {
 		t.Fatalf("unexpected grouped summary message: %s", summary)
 	}
 

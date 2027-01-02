@@ -167,7 +167,7 @@ func telegramDocReply(d *tgview.Doc, rows tgview.Rows) telegramReply {
 
 // telegramHomeRows ends a message that is not a screen of its own.
 func telegramHomeRows(rows tgview.Rows) tgview.Rows {
-	return rows.Add(tgview.Button{Label: "🏠 Início", View: "home"})
+	return rows.Add(tgview.Button{Label: "🏠 Home", View: "home"})
 }
 
 // telegramSay is a short message: what happened in the title and the rest in lines.
@@ -231,7 +231,7 @@ func (a *telegramAPI) command(ctx context.Context, req telegramRequest, now time
 		return a.orient(ctx, req, now)
 	case "painel", "status":
 		return a.view(ctx, "home", now)
-	case "quadro":
+	case "board", "quadro": // quadro is the former name
 		return a.view(ctx, "board", now)
 	case "metricas":
 		return a.telegramMetrics(now, strings.Fields(req.Args))
@@ -387,7 +387,7 @@ func formatTelegramApprovalMessage(repo string, number int, title, digest string
 	return tgview.New("✅", "Aprovação pelo Telegram").
 		Fields(
 			tgview.Field{Name: "Projeto", Value: tgview.Text(repo)},
-			tgview.Field{Name: "Tarefa", Value: tgview.Text("#" + strconv.Itoa(number) + " " + sanitizeNotifyTitle(title))},
+			tgview.Field{Name: "Task", Value: tgview.Text("#" + strconv.Itoa(number) + " " + sanitizeNotifyTitle(title))},
 			tgview.Field{Name: "Versão aprovada", Value: tgview.Code(digest[:min(len(digest), 12)])},
 		).
 		Line(tgview.Text("Aprovação registrada pelo Telegram."))
@@ -525,7 +525,7 @@ func (a *telegramAPI) newItem(req telegramRequest, now time.Time) telegramReply 
 		if len(a.service.projectSnapshot()) != 1 {
 			header += " organização/repositório"
 		}
-		out := telegramCopy("📝", "Novo item: "+telegramKindLabel(templateKey), "Copie a mensagem e preencha os campos.",
+		out := telegramCopy("📝", "Nova task: "+telegramKindLabel(templateKey), "Copie a mensagem e preencha os campos.",
 			header+"\nTítulo: \n"+telegramTemplateFields(template))
 		if button, ok := a.addChoice("draft", "start "+templateKey, "💬 Preencher por perguntas", now); ok {
 			out.Rows = telegramHomeRows(tgview.Rows{}.Add(button))
@@ -609,9 +609,9 @@ func (a *telegramAPI) newItem(req telegramRequest, now time.Time) telegramReply 
 	}
 	create := telegramCreateRequest(repo, values["Título"], template, sections, priority, sensitive)
 	if failure := a.service.validateCreateItem(create); failure != nil {
-		return telegramCopy("⚠️", "Item não aceito", failure.message, again)
+		return telegramCopy("⚠️", "Task não aceita", failure.message, again)
 	}
-	d := tgview.New("📝", "Criar este item?").Fields(
+	d := tgview.New("📝", "Criar esta task?").Fields(
 		tgview.Field{Name: "Projeto", Value: tgview.Bold(create.Repo)},
 		tgview.Field{Name: "Título", Value: tgview.Text(sanitizeNotifyTitle(create.Title))},
 		tgview.Field{Name: "Prioridade", Value: tgview.Text(telegramPriorityPT[priority])},
@@ -667,13 +667,13 @@ func (a *telegramAPI) prepareMove(ctx context.Context, args []string, now time.T
 		rawRepo, rawNum, rawStage = args[0], args[1], args[2]
 	default:
 		if len(s.projectSnapshot()) == 1 {
-			return telegramSay("↔️", "Mover um item", tgview.Text("Use /mover número [etapa]."), tgview.Text("Etapas: backlog, refinamento ou pronto."))
+			return telegramSay("↔️", "Mover uma task", tgview.Text("Use /mover número [etapa]."), tgview.Text("Etapas: backlog, refinamento ou pronto."))
 		}
-		return telegramSay("↔️", "Mover um item", tgview.Text("Use /mover projeto número [etapa]."), tgview.Text("Etapas: backlog, refinamento ou pronto."))
+		return telegramSay("↔️", "Mover uma task", tgview.Text("Use /mover projeto número [etapa]."), tgview.Text("Etapas: backlog, refinamento ou pronto."))
 	}
 	number, err := strconv.Atoi(strings.TrimPrefix(rawNum, "#"))
 	if err != nil || number < 1 {
-		return telegramWarn("Informe um número de item válido")
+		return telegramWarn("Informe um número de task válido")
 	}
 	repo, ambiguous, ok := a.resolveProject(rawRepo)
 	if len(ambiguous) > 1 {
@@ -705,11 +705,11 @@ func (a *telegramAPI) prepareMove(ctx context.Context, args []string, now time.T
 	}
 	digest := contentVersion(c.issue)
 	d := tgview.New("↔️", fmt.Sprintf("Mover #%d para %s?", number, notifyStageLabel(to))).Fields(
-		tgview.Field{Name: "Tarefa", Value: tgview.Text(sanitizeNotifyTitle(c.issue.Title))},
+		tgview.Field{Name: "Task", Value: tgview.Text(sanitizeNotifyTitle(c.issue.Title))},
 		tgview.Field{Name: "De", Value: tgview.Text(notifyStageLabel(c.item.Stage))},
 		tgview.Field{Name: "Para", Value: tgview.Bold(notifyStageLabel(to))},
 		tgview.Field{Name: "Versão", Value: tgview.Code(digest[:12])},
-	).Line(tgview.Link("Ler item no painel", s.dashboardItemURL(repo, number)))
+	).Line(tgview.Link("Ler a task no painel", s.dashboardItemURL(repo, number)))
 	if to == "ready" && s.isProjectPausedLocked(repo) {
 		d.Quote(tgview.Text(telegramPausedNote))
 	}
@@ -720,7 +720,7 @@ const telegramPausedNote = "O projeto está pausado; o trabalho começa quando e
 
 // telegramItemRows leads back to the task after a message about it.
 func telegramItemRows(repo string, number int, rows tgview.Rows) tgview.Rows {
-	return rows.Add(tgview.Button{Label: "🧩 Ver tarefa", View: "item:" + itemRef(repo, number)}, tgview.Button{Label: "🏠 Início", View: "home"})
+	return rows.Add(tgview.Button{Label: "🧩 Ver task", View: "item:" + itemRef(repo, number)}, tgview.Button{Label: "🏠 Home", View: "home"})
 }
 
 func (a *telegramAPI) moveStageButtons(ctx context.Context, repo string, number int, now time.Time) telegramReply {
@@ -732,11 +732,11 @@ func (a *telegramAPI) moveStageButtons(ctx context.Context, repo string, number 
 	}
 	c, err := s.readCard(ctx, repo, number)
 	if err != nil {
-		return telegramWarn("Não foi possível ler o item no GitHub")
+		return telegramWarn("Não foi possível ler a task no GitHub")
 	}
 	r := s.state.data.Items[key(repo, number)]
 	if !c.accepted {
-		return s.telegramItemWarn(repo, number, "O item ainda não foi aceito")
+		return s.telegramItemWarn(repo, number, "A task ainda não foi aceita")
 	}
 	allowed := moves(c, r)
 	var buttons []tgview.Button
@@ -760,18 +760,18 @@ func (a *telegramAPI) moveStageButtons(ctx context.Context, repo string, number 
 		return s.telegramItemWarn(repo, number, "Nenhum movimento disponível pelo Telegram")
 	}
 	d := tgview.New("↔️", fmt.Sprintf("Mover #%d para qual etapa?", number)).Fields(
-		tgview.Field{Name: "Tarefa", Value: tgview.Text(sanitizeNotifyTitle(c.issue.Title))},
+		tgview.Field{Name: "Task", Value: tgview.Text(sanitizeNotifyTitle(c.issue.Title))},
 		tgview.Field{Name: "Etapa atual", Value: tgview.Bold(notifyStageLabel(c.item.Stage))},
 	)
 	if readyNeedsDashboard {
 		d.Line(tgview.Join(" ", tgview.Text("Aprovar para Pronto exige revisão no painel:"),
-			tgview.Link("Abrir item", s.dashboardItemURL(repo, number))))
+			tgview.Link("Abrir task", s.dashboardItemURL(repo, number))))
 	}
 	return telegramDocReply(d, telegramItemRows(repo, number, choiceRows(buttons)))
 }
 
 func (s *Service) telegramItemWarn(repo string, number int, title string) telegramReply {
-	d := tgview.New("⚠️", title).Line(tgview.Link("Abrir item", s.dashboardItemURL(repo, number)))
+	d := tgview.New("⚠️", title).Line(tgview.Link("Abrir task", s.dashboardItemURL(repo, number)))
 	return telegramDocReply(d, telegramItemRows(repo, number, nil))
 }
 
@@ -794,7 +794,7 @@ func (s *Service) telegramMoveAllowed(ctx context.Context, c card, r *record, to
 		}
 	}
 	if !c.accepted || !slices.Contains(moves(c, r), to) {
-		refused := s.telegramItemWarn(c.repo, c.issue.Number, "O item mudou ou esse movimento não é permitido")
+		refused := s.telegramItemWarn(c.repo, c.issue.Number, "A task mudou ou esse movimento não é permitido")
 		return &refused
 	}
 	return nil
@@ -810,7 +810,7 @@ func (s *Service) telegramMoveCard(ctx context.Context, repo string, number int,
 	}
 	c, err := s.readCard(ctx, repo, number)
 	if err != nil {
-		return refuse("Não foi possível ler o item no GitHub")
+		return refuse("Não foi possível ler a task no GitHub")
 	}
 	r := s.state.data.Items[key(repo, number)]
 	if failure := s.telegramMoveAllowed(ctx, c, r, to); failure != nil {
@@ -867,7 +867,7 @@ func (a *telegramAPI) confirm(ctx context.Context, p telegramConfirmation, now t
 		st := s.telegramStateLocked(now)
 		if _, duplicate := st.Created[p.update]; duplicate {
 			s.mu.Unlock()
-			return telegramWarn("Esta mensagem já foi processada", tgview.Text("Veja /quadro."))
+			return telegramWarn("Esta mensagem já foi processada", tgview.Text("Veja /board."))
 		}
 		if st.Create >= telegramCreateLimit {
 			s.mu.Unlock()
@@ -882,9 +882,9 @@ func (a *telegramAPI) confirm(ctx context.Context, p telegramConfirmation, now t
 		}
 		item, failure := s.createItem(ctx, *p.create)
 		if failure != nil {
-			return telegramWarn("O item não foi criado", tgview.Text(failure.message+" Confira /quadro antes de enviar de novo."))
+			return telegramWarn("A task não foi criada", tgview.Text(failure.message+" Confira /board antes de enviar de novo."))
 		}
-		d := tgview.New("✅", fmt.Sprintf("Item #%d criado", item.Number)).Line(tgview.Link("Abrir no GitHub", item.URL))
+		d := tgview.New("✅", fmt.Sprintf("Task #%d criada", item.Number)).Line(tgview.Link("Abrir no GitHub", item.URL))
 		return telegramDocReply(d, telegramItemRows(p.create.Repo, item.Number, nil))
 	case p.connect != "":
 		project, err := s.ConnectProject(ctx, ConnectProjectRequest{Repo: p.connect})
@@ -927,7 +927,7 @@ func (s *Service) confirmTelegramMove(ctx context.Context, p telegramConfirmatio
 		return *failure
 	}
 	if p.digest != contentVersion(c.issue) || p.from != c.item.Stage {
-		return s.telegramItemWarn(p.repo, p.number, "O item mudou. Envie /mover de novo para conferir a versão atual.")
+		return s.telegramItemWarn(p.repo, p.number, "A task mudou. Envie /mover de novo para conferir a versão atual.")
 	}
 	approving := p.to == "ready"
 	r := s.record(p.repo, p.number)
@@ -958,8 +958,8 @@ func (s *Service) confirmTelegramMove(ctx context.Context, p telegramConfirmatio
 			s.signalNotify()
 		}
 	}
-	d := tgview.New("✅", fmt.Sprintf("Item #%d em %s", item.Number, notifyStageLabel(p.to))).
-		Line(tgview.Link("Abrir item", s.dashboardItemURL(p.repo, p.number)))
+	d := tgview.New("✅", fmt.Sprintf("Task #%d em %s", item.Number, notifyStageLabel(p.to))).
+		Line(tgview.Link("Abrir task", s.dashboardItemURL(p.repo, p.number)))
 	if approving && s.isProjectPausedLocked(p.repo) {
 		d.Quote(tgview.Text(telegramPausedNote))
 	}

@@ -53,7 +53,7 @@ func notifyStageField(stage string) tgview.HTML {
 func (s *Service) notifyRows(n notice) tgview.Rows {
 	var view tgview.Button
 	if s.telegramCommands && n.repo != "" && n.number > 0 {
-		view = tgview.Button{Label: "Ver tarefa", View: "open-item:" + itemRef(n.repo, n.number)}
+		view = tgview.Button{Label: "Ver task", View: "open-item:" + itemRef(n.repo, n.number)}
 	}
 	external := n.external
 	external.Style = tgview.Primary
@@ -76,7 +76,7 @@ func (s *Service) enqueueNoticeLocked(kind string, n notice, silent bool, now ti
 	}
 	d.Fields(append([]tgview.Field{
 		{Name: "Projeto", Value: tgview.Text(n.repo)},
-		{Name: "Tarefa", Value: task},
+		{Name: "Task", Value: task},
 		{Name: "Etapa", Value: notifyStageField(n.stage)},
 	}, n.fields...)...)
 	d.Line(tgview.Text(note))
