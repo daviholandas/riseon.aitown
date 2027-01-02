@@ -130,9 +130,9 @@ func failedJobs(failures []check, latest map[string]check, repo string) []check 
 	return append(jobs[:min(len(jobs), 3)], failures...)
 }
 
-// GitHub Actions job-log requests redirect to productionresultssa0..19.blob.core.windows.net
-// and require the optional GitHub App permission "Actions: read".
-var actionsLogHostRE = regexp.MustCompile(`^productionresultssa(?:[0-9]|1[0-9])\.blob\.core\.windows\.net$`)
+// GitHub Actions job-log requests redirect to productionresultssa0..19, 30..49 and 100..199, the hosts GitHub publishes
+// in https://api.github.com/meta. The egress allowlist of the dispatcher has the same ones. They require the optional GitHub App permission "Actions: read".
+var actionsLogHostRE = regexp.MustCompile(`^productionresultssa(?:1?[0-9]|[34][0-9]|1[0-9]{2})\.blob\.core\.windows\.net$`)
 
 func validActionsLogHost(host string) bool {
 	return actionsLogHostRE.MatchString(strings.ToLower(host))
