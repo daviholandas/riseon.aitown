@@ -2,17 +2,16 @@ package dispatch
 
 import (
 	"encoding/json"
-	"errors"
 	"log/slog"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/daviholandas/riseon.aitown/internal/store"
 )
 
-// agents.json holds the owner's choices for the agent runtime. models.json, the choices of the Hermes-only
+// The agents document holds the owner's choices for the agent runtime. The models document, the choices of the Hermes-only
 // dispatcher, is only read: a role without a choice here takes it over, and turning the runtime off goes back
 // to it unchanged.
 const agentsFileName = "agents.json"
@@ -31,18 +30,18 @@ type agentsDisk struct {
 }
 
 type agentStore struct {
-	dir     string
+	db      *store.DB
 	mu      sync.Mutex
 	data    agentsDisk
 	warning string
 	tests   rateGate
 }
 
-func openAgentStore(dir string) *agentStore {
-	st := &agentStore{dir: dir, data: agentsDisk{Roles: map[string]storedAgents{}},
+func openAgentStore(db *store.DB) *agentStore {
+	st := &agentStore{db: db, data: agentsDisk{Roles: map[string]storedAgents{}},
 		tests: rateGate{minGap: 5 * time.Second, max: 6, window: 2 * time.Minute}}
-	raw, err := os.ReadFile(filepath.Join(dir, agentsFileName))
-	if errors.Is(err, os.ErrNotExist) {
+	raw, found, err := db.Document(agentsDocument)
+	if err == nil && !found {
 		return st
 	}
 	var loaded agentsDisk
@@ -169,7 +168,7 @@ func (st *agentStore) set(role string, entries []AgentEntry, expectedVersion int
 
 // setMerged replaces the choice of a role. For each entry whose goodAtOverride slot is nil, the previously saved
 // good_at for that same entry is preserved atomically under the store lock. No entries restores the default.
-func (st *agentStore) setMerged(role string, entries []AgentEntry, goodAtOverrides []*[]string, expectedVersion int, legacy *modelStore) error {
+func (st *agentStore) setMerged(role string, entries []AgentEntry, goodAtOverrides []*[]string, expectedVersion int, legacy *modelStore, events ...store.Event) error {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	old := st.currentLocked(role, legacy)
@@ -198,7 +197,7 @@ func (st *agentStore) setMerged(role string, entries []AgentEntry, goodAtOverrid
 	prev, had := st.data.Roles[role]
 	now := utcNow()
 	st.data.Roles[role] = storedAgents{Entries: slices.Clone(entries), GoodAt: goodAt, Version: old.Version + 1, ChangedAt: &now}
-	if err := st.saveLocked(); err != nil {
+	if err := st.saveLocked(events...); err != nil {
 		if had {
 			st.data.Roles[role] = prev
 		} else {
@@ -211,34 +210,8 @@ func (st *agentStore) setMerged(role string, entries []AgentEntry, goodAtOverrid
 	return nil
 }
 
-func (st *agentStore) saveLocked() error {
-	f, err := os.CreateTemp(st.dir, ".agents-")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
-	defer f.Close()
-	if err = json.NewEncoder(f).Encode(st.data); err != nil {
-		return err
-	}
-	if err = f.Chmod(0600); err != nil {
-		return err
-	}
-	if err = f.Sync(); err != nil {
-		return err
-	}
-	if err = f.Close(); err != nil {
-		return err
-	}
-	if err = os.Rename(f.Name(), filepath.Join(st.dir, agentsFileName)); err != nil {
-		return err
-	}
-	d, err := os.Open(st.dir)
-	if err != nil {
-		return err
-	}
-	defer d.Close()
-	return d.Sync()
+func (st *agentStore) saveLocked(events ...store.Event) error {
+	return saveDocument(st.db, agentsDocument, st.data, events...)
 }
 
 func formatAgentChain(entries []AgentEntry) string {

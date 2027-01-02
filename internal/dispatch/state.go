@@ -3,6 +3,7 @@ package dispatch
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/daviholandas/riseon.aitown/internal/board"
+	"github.com/daviholandas/riseon.aitown/internal/store"
 )
 
 type record struct {
@@ -104,6 +106,8 @@ type record struct {
 
 	// PullMergedAt is when GitHub says the pull request was merged.
 	PullMergedAt *time.Time `json:",omitempty"`
+	// SeenStageEvents keeps the GitHub timeline keys of stage moves already recorded in history.
+	SeenStageEvents []string `json:",omitempty"`
 }
 
 type itemClosing struct {
@@ -208,9 +212,9 @@ type budget struct {
 	Tokens int64
 }
 type diskState struct {
-	Telegram    *telegramState    `json:",omitempty"`
-	Coordinator *coordinatorState `json:",omitempty"`
-	Items       map[string]*record
+	Telegram    *telegramState     `json:",omitempty"`
+	Coordinator *coordinatorState  `json:",omitempty"`
+	Items       map[string]*record `json:",omitempty"` // one row each in the database
 	Days        map[string]budget
 	Notify      *notifyState `json:"Notify,omitempty"`
 	// AgentHolds keeps agents out of the queue after quota, login and provider failures.
@@ -221,8 +225,12 @@ type diskState struct {
 type stateFile struct {
 	dir     string
 	lock    *os.File
+	db      *store.DB
 	traceMu sync.Mutex
 	data    diskState
+	// events and versions wait for the next save, which writes them with the change they tell.
+	events   []store.Event
+	versions []store.Version
 }
 
 func openState(dir string) (*stateFile, error) {
@@ -237,51 +245,61 @@ func openState(dir string) (*stateFile, error) {
 		f.Close()
 		return nil, errors.New("dispatcher state is already locked")
 	}
-	s := &stateFile{dir: dir, lock: f, data: diskState{Items: map[string]*record{}, Days: map[string]budget{}}}
-	b, err := os.ReadFile(filepath.Join(dir, "dispatcher.json"))
-	b = readAsPi(b)
-	switch {
-	case errors.Is(err, os.ErrNotExist):
-		return s, nil
-	case err != nil:
+	s := &stateFile{dir: dir, lock: f}
+	if s.db, err = openDatabase(dir); err != nil {
 		f.Close()
 		return nil, err
-	case json.Unmarshal(b, &s.data) != nil || s.data.Items == nil || s.data.Days == nil:
-		f.Close()
-		return nil, errors.New("invalid dispatcher state")
-	default:
-		for _, r := range s.data.Items {
-			if r != nil {
-				r.link()
-			}
-		}
-		return s, nil
 	}
+	if err = s.load(); err != nil {
+		return nil, errors.Join(err, s.close())
+	}
+	return s, nil
+}
+
+func (s *stateFile) load() error {
+	s.data = diskState{}
+	raw, found, err := s.db.Document(stateDocument)
+	if err != nil {
+		return err
+	}
+	if found && json.Unmarshal(readAsPi(raw), &s.data) != nil {
+		return errors.New("invalid dispatcher state")
+	}
+	tasks, err := s.db.Tasks()
+	if err != nil {
+		return err
+	}
+	s.data.Items = make(map[string]*record, len(tasks))
+	for task, raw := range tasks {
+		var r *record
+		if json.Unmarshal(readAsPi(raw), &r) != nil {
+			return fmt.Errorf("invalid dispatcher state of %s", task)
+		}
+		if r != nil {
+			r.link()
+		}
+		s.data.Items[task] = r
+	}
+	if s.data.Days == nil {
+		if found {
+			return errors.New("invalid dispatcher state")
+		}
+		s.data.Days = map[string]budget{}
+	}
+	return nil
 }
 
 func (s *stateFile) save() error {
-	f, err := os.CreateTemp(s.dir, ".dispatcher-")
+	document, tasks, err := encodeState(s.data)
 	if err != nil {
 		return err
 	}
-	defer os.Remove(f.Name())
-	defer f.Close()
-	if err = json.NewEncoder(f).Encode(s.data); err != nil {
+	if err = s.db.Save(store.Change{Documents: map[string][]byte{stateDocument: document}, Tasks: tasks,
+		Events: s.events, Versions: s.versions}); err != nil {
 		return err
 	}
-	if err = f.Sync(); err != nil {
-		return err
-	}
-	if err = f.Close(); err != nil {
-		return err
-	}
-	if err = os.Rename(f.Name(), filepath.Join(s.dir, "dispatcher.json")); err != nil {
-		return err
-	}
-	d, err := os.Open(s.dir)
-	if err != nil {
-		return err
-	}
-	defer d.Close()
-	return d.Sync()
+	s.events, s.versions = nil, nil
+	return nil
 }
+
+func (s *stateFile) close() error { return errors.Join(s.db.Close(), s.lock.Close()) }

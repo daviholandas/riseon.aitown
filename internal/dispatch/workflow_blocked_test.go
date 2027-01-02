@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -249,7 +248,7 @@ func TestBlockedDetailsPersistAndReachItem(t *testing.T) {
 	if item.BlockedReason == nil || *item.BlockedReason != run.BlockedReason || detail.Runs[0].TestsRun[0].Command != "go test" {
 		t.Fatalf("details not available after restart: %+v %+v", item, detail.Runs)
 	}
-	b, err := os.ReadFile(filepath.Join(f.cfg.StateDir, "dispatcher.json"))
+	b, err := json.Marshal(savedState(t, f.s.state))
 	if err != nil || strings.Contains(string(b), "abc123") || strings.Contains(string(b), `\\u001b`) {
 		t.Fatalf("unsafe saved state: %v", err)
 	}

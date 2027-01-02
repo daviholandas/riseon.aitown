@@ -652,7 +652,7 @@ check_handover_second() {
 }
 
 check_bright_restore_interrupt() {
-  # Save node table and take a fresh backup (includes Headscale, Caddy, Hermes home, dispatcher-state with projects.json!).
+  # Save node table and take a fresh backup (includes Headscale, Caddy, Hermes home, dispatcher-state with factory.db!).
   br 'docker exec aitown-headscale headscale nodes list -o json' |
     jq -r '.[] | "\(.given_name) \(.ip_addresses | map(select(startswith("100."))) | first)"' | sort >"$LAB/nodes.before-restore"
   br 'systemctl start aitown-bright-backup'

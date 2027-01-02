@@ -17,6 +17,7 @@ import (
 
 	"github.com/daviholandas/riseon.aitown/internal/board"
 	"github.com/daviholandas/riseon.aitown/internal/fsx"
+	"github.com/daviholandas/riseon.aitown/internal/store"
 )
 
 const (
@@ -92,6 +93,9 @@ func (s *Service) handleMergedDuringReview(ctx context.Context, c *card, r *reco
 		return false, nil
 	}
 	if !r.PullMerged || r.PullMergedAt == nil {
+		if !r.PullMerged {
+			s.tellLocked(ctx, store.Event{Task: key(c.repo, c.issue.Number), Kind: "pull_merged", Detail: eventDetail(map[string]int{"pull": p.Number})})
+		}
 		r.PullMerged, r.PullMergedAt = true, p.MergedAt
 		if err := s.save(); err != nil {
 			return true, err
@@ -409,6 +413,9 @@ func (s *Service) advanceWithHealth(ctx context.Context, c *card, runnerOK bool)
 		}
 		r = s.record(c.repo, c.issue.Number)
 	}
+	if err := s.syncGitHubStagesLocked(*c, r); err != nil {
+		return err
+	}
 	if !r.Vanished.IsZero() {
 		r.Vanished = time.Time{}
 		if err := s.save(); err != nil {
@@ -502,6 +509,9 @@ func (s *Service) advanceWithHealth(ctx context.Context, c *card, runnerOK bool)
 		}
 		if p.MergedAt != nil {
 			if !r.PullMerged || r.PullMergedAt == nil {
+				if !r.PullMerged {
+					s.tellLocked(ctx, store.Event{Task: key(c.repo, c.issue.Number), Kind: "pull_merged", Detail: eventDetail(map[string]int{"pull": p.Number})})
+				}
 				r.PullMerged, r.PullMergedAt = true, p.MergedAt
 				if err := s.save(); err != nil {
 					return err
@@ -1307,6 +1317,9 @@ func (s *Service) applyResult(ctx context.Context, c card, r *record, ck checkou
 			}
 		}
 		r.LeadDone, r.ReplanNote = true, ""
+		pub := fresh.issue
+		pub.Body = x.Prompt
+		s.keepVersionLocked(withOrigin(ctx, actorLead, sourceFactory), c.repo, pub, contentVersion(pub))
 		r.PlanDigest = ""
 		if s.agentMode() && dividesWork(output.lead.Plan) {
 			r.PlanDigest = planBlockDigest(x.Prompt)
@@ -1564,6 +1577,9 @@ func (s *Service) deliver(ctx context.Context, c card, r *record, ck checkout, s
 	}
 	r.Head = x.Commit
 	r.UnpublishedHead = ""
+	if r.Pull != p.Number {
+		s.tellLocked(ctx, store.Event{Task: key(c.repo, c.issue.Number), Kind: "pull_opened", Detail: eventDetail(map[string]int{"pull": p.Number})})
+	}
 	r.Pull = p.Number
 	r.PullOpenedAt = p.Created.UTC()
 	r.PullChecks = "pending"

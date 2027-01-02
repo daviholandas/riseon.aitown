@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/daviholandas/riseon.aitown/internal/board"
+	"github.com/daviholandas/riseon.aitown/internal/store"
 )
 
 // The conversation of a task (docs/v2/orchestration.md, "Messages"). Only the owner and the Lead write
@@ -173,6 +174,19 @@ func (s *Service) addMessage(ctx context.Context, c card, r *record, m board.Mes
 		r.Plan.News = append(r.Plan.News, fmt.Sprintf("The owner wrote to part %s, which reads it if you return it: %s", part.ID, text))
 	}
 	r.LastItem = &c.item
+	kind := m.Mode
+	if changesScope {
+		kind = "scope"
+	}
+	ev := store.Event{
+		Task:   key(c.repo, c.issue.Number),
+		Kind:   "message_sent",
+		Detail: eventDetail(map[string]string{"kind": kind, "to": m.To}),
+	}
+	if m.From == fromLead {
+		ev.Actor = actorLead
+	}
+	s.tellLocked(ctx, ev)
 	if err := s.save(); err != nil {
 		return none, err
 	}

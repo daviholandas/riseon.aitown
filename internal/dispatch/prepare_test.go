@@ -953,7 +953,7 @@ func TestPrepareBranchConflictAndCorruptStore(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(badDir, preparationsFileName), []byte("{corrupt"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := openPrepareStore(badDir); err == nil {
+	if _, err := openDatabase(badDir); err == nil {
 		t.Fatal("expected corrupt preparations.json to fail closed")
 	}
 
