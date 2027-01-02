@@ -55,6 +55,7 @@ export function createDetailUiState() {
     scrollToStep: null, // { runId, seq }
     lastAnnounced: {},
     selectedPart: null,
+    selectedRun: null,
     dialog: null, // the open form of the task: move | edit | archive | delete | follow_up | approve
     messageDraft: createMessageDraft(),
   };

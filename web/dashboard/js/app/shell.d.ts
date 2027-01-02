@@ -55,7 +55,8 @@ export interface BoardItem {
   owner_action?: string | null;
   allowed_moves?: Stage[];
   production_pr_url?: string | null;
-  pr?: { number: number; url: string; checks?: string } | null;
+  pr?: { number: number; url: string; checks?: string; review?: string } | null;
+  work_status?: { state: string; wait_kind?: string | null; label?: string; since?: string | null } | null;
   run?: Run | null;
   /** Only for a task divided in parts. */
   parts?: { total: number; accepted: number } | null;
@@ -264,6 +265,7 @@ export const state: {
   /** What is open on the page of the current task. It is new for each task. */
   detailUi: {
     selectedPart: string | null;
+    selectedRun?: string | null;
     dialog: TaskDialog | null;
     expandedRuns: Set<string>;
     expandedSteps: Set<string>;
@@ -349,6 +351,9 @@ export const TYPES: { id: string; label: string }[];
 export const PRIORITIES: { id: string; label: string }[];
 export const OWNER_ACTION_LABELS: Record<string, string>;
 export const CLI_LABELS: Record<string, string>;
+export const CHECK_LABELS: Record<string, string>;
+export const REVIEW_LABELS: Record<string, string>;
+export const STEP_KIND_LABELS: Record<string, string>;
 export const AWAITING_OWNER_MERGE_CHIP: string;
 
 export const api: { login(password: string): Promise<unknown> };
@@ -365,7 +370,27 @@ export const PROJECT_PAUSED_RESUME_NOTE: string;
 export const STAGING_UNCONFIGURED_MESSAGE: string;
 
 /** "Codex · openai / gpt-6.2-sol" of a run. */
+export function agentLabel(agent: AgentSpec | null | undefined): string;
 export function agentText(run: Run): string;
+export function layoutPlanParts(parts: Part[]): Part[][];
+export function orderPlanParts(parts: Part[]): Part[];
+export function partWaitLines(part: Part, item?: Partial<TaskDetail> | null, plan?: Plan | null): string[];
+export function shortenRunSummary(raw: string | null | undefined, maxLen?: number): { text: string; full: string; truncated: boolean };
+export function summarizeTrace(trace: Trace | null | undefined, run?: Run | null): {
+  available: boolean;
+  stepCount: number;
+  commands: number;
+  failedCommands: number;
+  switches: number;
+  errors: number;
+  inputTokens: number | null;
+  outputTokens: number | null;
+  totalTokens: number | null;
+  currentStep: TraceStep | null;
+  activeProvider: string | null;
+  activeModel: string | null;
+};
+export function syncLivePolling(): void;
 export function awaitingOwnerMergeMessage(item: BoardItem): string;
 export function canFinishWithoutStaging(item: BoardItem, projects?: Project[]): boolean;
 export function closureOutcomeLabel(item: TaskDetail): string;

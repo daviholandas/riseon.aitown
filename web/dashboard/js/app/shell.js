@@ -7,9 +7,12 @@ export {
   PROJECT_PAUSED_RESUME_NOTE,
   STAGING_UNCONFIGURED_MESSAGE,
   CLI_LABELS,
+  CHECK_LABELS,
   OWNER_ACTION_LABELS,
   PRIORITIES,
+  REVIEW_LABELS,
   STAGES,
+  STEP_KIND_LABELS,
   TYPES,
   agentText,
   awaitingOwnerMergeMessage,
@@ -34,6 +37,8 @@ export {
   roleLabel,
   runCurrentActivity,
   sanitizeText,
+  shortenRunSummary,
+  summarizeTrace,
   formatTime,
   isAwaitingOwnerMerge,
   isClosed,
@@ -56,4 +61,6 @@ export { actions } from './actions/index.js';
 export { boot, signedIn } from './controller.js';
 export { renderLegacyView } from './legacy-view.js';
 export { attachView } from './render.js';
+export { agentLabel, layoutPlanParts, orderPlanParts, partWaitLines } from '../views/orchestration.js';
+export { syncLivePolling } from './polling.js';
 export { subscribeStatus } from './status.js';
