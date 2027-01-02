@@ -3,7 +3,6 @@ package dispatch
 import (
 	"context"
 	"fmt"
-	"maps"
 	"regexp"
 	"slices"
 	"strconv"
@@ -794,30 +793,13 @@ func (s *Service) telegramMetricsView(now time.Time, period, repo string) telegr
 	case "30d":
 		since, title, days = now.AddDate(0, 0, -30), "Últimos 30 dias", 30
 	}
-	var runs, completed int
-	var tokens int64
-	var duration time.Duration
+	report := s.report(since, now, repo)
+	spentInWindow := report.Usage.Total
 	s.mu.Lock()
-	for _, k := range slices.Collect(maps.Keys(s.state.data.Items)) {
-		if repo != "" && !strings.HasPrefix(k, repo+"#") {
-			continue
-		}
-		for _, run := range s.state.data.Items[k].allRuns() {
-			if run.StartedAt.Before(since) || run.StartedAt.After(now) {
-				continue
-			}
-			runs++
-			tokens += run.InputTokens + run.OutputTokens
-			if run.FinishedAt != nil && run.FinishedAt.After(run.StartedAt) {
-				completed++
-				duration += run.FinishedAt.Sub(run.StartedAt)
-			}
-		}
-	}
 	used := s.state.data.Days[now.Format(time.DateOnly)]
 	s.mu.Unlock()
-	count := tgview.Text(strconv.Itoa(runs))
-	spent := tgview.Text(telegramCount(tokens))
+	count := tgview.Text(strconv.Itoa(report.Usage.Runs))
+	spent := tgview.Text(telegramCount(spentInWindow))
 	limit := tgview.HTML("")
 	switch {
 	case period == "today" && repo == "":
@@ -829,25 +811,40 @@ func (s *Service) telegramMetricsView(now time.Time, period, repo string) telegr
 		spent = tgview.Text(telegramCount(used.Tokens))
 		limit = telegramUsage(used.Tokens, s.cfg.DailyTokens)
 	case repo == "":
-		limit = tgview.Join(" ", tgview.Text("média por dia"), telegramUsage(tokens/days, s.cfg.DailyTokens))
+		limit = tgview.Join(" ", tgview.Text("média por dia"), telegramUsage(spentInWindow/days, s.cfg.DailyTokens))
 	}
-	done, interventions := s.metricOperations(since, repo)
 	if repo != "" {
 		title += " · " + repo
 	}
-	average := tgview.HTML("")
-	if completed > 0 {
-		average = tgview.Text(telegramDuration(duration/time.Duration(completed)) + " por execução")
+	hours := func(v float64) time.Duration { return time.Duration(v * float64(time.Hour)) }
+	var average, cached, lead, waiting tgview.HTML
+	if v := report.Usage.AverageRunHours; v != nil {
+		average = tgview.Text(telegramDuration(hours(*v)) + " por execução")
+	}
+	if v := report.Usage.CachedPct; v != nil {
+		cached = tgview.Text(fmt.Sprintf("%.0f%% da entrada", *v))
+	}
+	ops := report.Operations
+	if v := ops.MedianLeadTimeHours; v != nil {
+		noun := "tarefas"
+		if ops.LeadTimeSample == 1 {
+			noun = "tarefa"
+		}
+		lead = tgview.Text(fmt.Sprintf("%s (%d %s)", telegramDuration(hours(*v)), ops.LeadTimeSample, noun))
+		waiting = tgview.Text(telegramDuration(hours(*ops.MedianOwnerWaitHours)))
 	}
 	d := tgview.New("📊", title).Fields(
 		tgview.Field{Name: "Execuções", Value: count},
 		tgview.Field{Name: "Tokens", Value: spent},
+		tgview.Field{Name: "Em cache", Value: cached},
 		tgview.Field{Name: "Limite diário", Value: limit},
 		tgview.Field{Name: "Tempo médio", Value: average},
-		tgview.Field{Name: "Concluídos", Value: tgview.Text(strconv.Itoa(done))},
-		tgview.Field{Name: "Intervenções", Value: tgview.Text(strconv.Itoa(interventions))},
+		tgview.Field{Name: "Concluídos", Value: tgview.Text(strconv.Itoa(ops.Done))},
+		tgview.Field{Name: "Entrega (mediana)", Value: lead},
+		tgview.Field{Name: "Esperando você", Value: waiting},
+		tgview.Field{Name: "Intervenções", Value: tgview.Text(strconv.Itoa(ops.OwnerInterventions))},
 	)
-	if runs == 0 && used.Runs == 0 {
+	if report.Usage.Runs == 0 && used.Runs == 0 {
 		d.Quote(tgview.Text("Nada rodou neste período. Crie uma tarefa ou aprove uma que esteja esperando."))
 	}
 	var buttons []tgview.Button

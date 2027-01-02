@@ -690,7 +690,11 @@ func TestTelegramMetricsPeriodAndProject(t *testing.T) {
 	s.record("octo-org/second", 1).Runs = []board.Run{{ID: "other", StartedAt: now.Add(-time.Hour), InputTokens: 300}}
 	s.mu.Unlock()
 	s.viewMu.Lock()
-	s.details[key(testRepo, 1)] = board.Detail{Item: board.Item{Repo: testRepo, Stage: "done", StageSince: now.Add(-time.Hour)}, Events: []board.Event{{Kind: "blocked", At: now.Add(-time.Hour)}}}
+	s.details[key(testRepo, 1)] = board.Detail{Item: board.Item{Repo: testRepo, Stage: "done"}, Facts: &board.TaskFacts{
+		History: []board.StageChange{{Stage: "done", At: now.Add(-time.Hour)}},
+		Blocks:  []board.TimeSpan{{From: now.Add(-time.Hour), To: now}},
+		Runs:    []board.Run{{ID: "recent", StartedAt: finished.Add(-time.Minute), FinishedAt: &finished}},
+	}}
 	s.viewMu.Unlock()
 	_, got := callTelegram(t, h, testTelegramOwner, 201, "metricas", "7d example")
 	for _, want := range []string{"Execuções: 1", "Tokens: 25", "1 min", "Concluídos: 1", "Intervenções: 1"} {

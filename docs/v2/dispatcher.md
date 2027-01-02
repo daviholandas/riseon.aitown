@@ -122,6 +122,10 @@ On a failing required GitHub Actions check, the dispatcher tries a separately sc
 
 ![Reason for a provider switch in the run history](img/provider-switch.png)
 
+## Delivery metrics
+
+The dashboard, the item page and Telegram show lead time, waiting, tokens and corrections from the recorded runs and label history. [Delivery metrics](metrics.md) has the API and the definition of each number.
+
 ## Telegram notifications
 
 When `notify_url` and `DISPATCHER_NOTIFY_KEY` are configured, the dispatcher sends fixed pt-BR messages (no model involved; keeps working while Hermes is down) to a dedicated `notify-gateway` instance of the signed `aitown-credential-gateway` image. Without those settings, the factory runs normally, sends nothing, logs that once at startup, and reports `notifications.state: "off"` in `GET /api/v1/board`.

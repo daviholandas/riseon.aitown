@@ -91,8 +91,8 @@ func (s *Service) handleMergedDuringReview(ctx context.Context, c *card, r *reco
 	if p == nil || p.MergedAt == nil || r.Head != p.Head.SHA || (r.Pull != 0 && r.Pull != p.Number) {
 		return false, nil
 	}
-	if !r.PullMerged {
-		r.PullMerged = true
+	if !r.PullMerged || r.PullMergedAt == nil {
+		r.PullMerged, r.PullMergedAt = true, p.MergedAt
 		if err := s.save(); err != nil {
 			return true, err
 		}
@@ -501,8 +501,8 @@ func (s *Service) advanceWithHealth(ctx context.Context, c *card, runnerOK bool)
 			c.item.PR.Review = r.Review
 		}
 		if p.MergedAt != nil {
-			if !r.PullMerged {
-				r.PullMerged = true
+			if !r.PullMerged || r.PullMergedAt == nil {
+				r.PullMerged, r.PullMergedAt = true, p.MergedAt
 				if err := s.save(); err != nil {
 					return err
 				}

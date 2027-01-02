@@ -306,6 +306,13 @@ func TestMergeDuringActiveReviewStopsAndDoesNotBlock(t *testing.T) {
 		if last.Role != "reviewer" || last.State != "stopped" || last.Error == nil || *last.Error != reasonMergedReview {
 			t.Fatalf("unexpected stopped review run: %+v", last)
 		}
+		if rec.PullMergedAt == nil {
+			t.Fatal("merge time not recorded")
+		}
+		d := f.s.details[key(testRepo, 12)]
+		if m := taskMetrics(*d.Facts, utcNow()); m.MergedAt == nil || m.LeadTimeHours == nil || m.Runs != 2 || m.Corrections.Total != 0 {
+			t.Fatalf("metrics of the merged task: %+v", m)
+		}
 	})
 
 	t.Run("merged item previously blocked by run, review, CI or limit reason is unblocked", func(t *testing.T) {
